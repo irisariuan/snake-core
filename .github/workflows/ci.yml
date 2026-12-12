@@ -48,6 +48,28 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
+      - name: what ties a helper process to its app (diagnosis)
+        run: |
+          cat > /tmp/resp.c <<'EOT'
+          #include <stdio.h>
+          #include <stdlib.h>
+          #include <sys/types.h>
+          extern pid_t responsibility_get_pid_responsible_for_pid(pid_t);
+          int main(int c, char **v) { for (int i = 1; i < c; i++) printf("%s %d\n", v[i], responsibility_get_pid_responsible_for_pid(atoi(v[i]))); return 0; }
+          EOT
+          cc -o /tmp/resp /tmp/resp.c && echo "resp built" || echo "resp did not build"
+          go build -o /tmp/e2etool ./internal/e2etool
+          open -a Safari https://example.com || true
+          open -a TextEdit || true
+          open -a Terminal || true
+          sleep 20
+          /tmp/e2etool procs > /tmp/procs.txt
+          wc -l /tmp/procs.txt
+          echo "--- pid ppid resource jetsam path | responsible"
+          grep -E -i "Safari|WebKit|TextEdit|Terminal|zsh|bash|nsurlsessiond|trustd|mDNSResponder|QuickLook|com.apple.appkit|ViewBridge|launchd|Finder|Dock" /tmp/procs.txt | while read pid rest; do
+            r=$(/tmp/resp "$pid" 2>/dev/null | cut -d' ' -f2)
+            echo "$pid $rest | resp=$r"
+          done
       - run: go test ./...
       - name: OpenVPN 3 library against a real OpenVPN server
         run: |
