@@ -1,0 +1,419 @@
+// Package engine is the core's data path: it takes the connections
+// package capture hands over, asks package decide where each one goes,
+// and carries it there: directly, through one of the device's tunnels,
+// or nowhere.
+package engine
+
+import (
+	"context"
+	"errors"
+	"io"
+	"net"
+	"net/netip"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/irisariuan/snake-core/config"
+	"github.com/irisariuan/snake-core/decide"
+)
+
+// Platform is what the operating system shim provides.
+type Platform interface {
+	// DialDirect opens a connection that leaves through the real
+	// network, outside the captured path.
+	DialDirect(ctx context.Context, network string, dst netip.AddrPort) (net.Conn, error)
+	// App finds the program that owns the connection from src to dst
+	// (network is "tcp" or "udp"). An unknown program is the zero App.
+	App(network string, src, dst netip.AddrPort) config.App
+}
+
+// Tunnel is a running tunnel (package wg implements it).
+type Tunnel interface {
+	DialContext(ctx context.Context, network, address string) (net.Conn, error)
+	Has(dst netip.Addr) bool
+	DNS() []netip.Addr
+}
+
+// Record is one decided connection, for the UI.
+type Record struct {
+	Time    time.Time      `json:"time"`
+	Network string         `json:"network"`
+	App     config.App     `json:"app"`
+	Dst     string         `json:"dst"`
+	Name    string         `json:"name,omitempty"`
+	Verdict decide.Verdict `json:"verdict"`
+	Via     string         `json:"via"`             // "direct", "block" or the tunnel id
+	Error   string         `json:"error,omitempty"` // why it could not be carried
+}
+
+// Stats are running totals.
+type Stats struct {
+	Direct, Tunnel, Blocked, Failed uint64
+	DNS                             uint64
+}
+
+// Engine implements capture.Handler.
+type Engine struct {
+	plat Platform
+
+	mu      sync.RWMutex
+	dec     *decide.Engine
+	tunnels map[string]Tunnel
+
+	names *names
+
+	direct, tunnel, blocked, failed, dns atomic.Uint64
+
+	rmu  sync.Mutex
+	recs []Record
+	rpos int
+
+	// DialTimeout bounds one outside connection attempt.
+	DialTimeout time.Duration
+	// UDPIdle ends a UDP conversation with no datagrams.
+	UDPIdle time.Duration
+}
+
+const recordsKept = 500
+
+// New makes an engine with no policies: everything goes out directly
+// until Set is called.
+func New(p Platform) *Engine {
+	return &Engine{
+		plat:        p,
+		dec:         decide.New(config.Default(), nil),
+		tunnels:     map[string]Tunnel{},
+		names:       newNames(50000),
+		recs:        make([]Record, 0, recordsKept),
+		DialTimeout: 10 * time.Second,
+		UDPIdle:     60 * time.Second,
+	}
+}
+
+// Set swaps in a compiled configuration and the running tunnels.
+// Connections already open keep their route.
+func (e *Engine) Set(dec *decide.Engine, tunnels map[string]Tunnel) {
+	e.mu.Lock()
+	e.dec, e.tunnels = dec, tunnels
+	e.mu.Unlock()
+}
+
+// Stats returns the totals.
+func (e *Engine) Stats() Stats {
+	return Stats{Direct: e.direct.Load(), Tunnel: e.tunnel.Load(), Blocked: e.blocked.Load(), Failed: e.failed.Load(), DNS: e.dns.Load()}
+}
+
+// Records returns the newest decided connections, oldest first.
+func (e *Engine) Records() []Record {
+	e.rmu.Lock()
+	defer e.rmu.Unlock()
+	out := make([]Record, 0, len(e.recs))
+	out = append(out, e.recs[e.rpos:]...)
+	return append(out, e.recs[:e.rpos]...)
+}
+
+func (e *Engine) record(r Record) {
+	switch {
+	case r.Error != "":
+		e.failed.Add(1)
+	case r.Via == "block":
+		e.blocked.Add(1)
+	case r.Via == "direct":
+		e.direct.Add(1)
+	default:
+		e.tunnel.Add(1)
+	}
+	e.rmu.Lock()
+	defer e.rmu.Unlock()
+	if len(e.recs) < recordsKept {
+		e.recs = append(e.recs, r)
+		return
+	}
+	e.recs[e.rpos] = r
+	e.rpos = (e.rpos + 1) % recordsKept
+}
+
+// route is a decided way out.
+type route struct {
+	v    decide.Verdict
+	via  string // "direct", "block" or a tunnel id
+	tuns []namedTunnel
+	// thenDirect: when no tunnel carries it, go out directly (no kill
+	// switch).
+	thenDirect bool
+}
+
+type namedTunnel struct {
+	id string
+	t  Tunnel
+}
+
+// plan decides a flow and lists the ways to try, in order.
+func (e *Engine) plan(f decide.Flow) route {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	v := e.dec.Decide(f)
+	r := route{v: v}
+	switch v.Action {
+	case config.ActionBlock:
+		r.via = "block"
+	case config.ActionTunnel:
+		for _, id := range v.Tunnels {
+			if t, ok := e.tunnels[id]; ok && (!f.Dst.IsValid() || t.Has(f.Dst)) {
+				r.tuns = append(r.tuns, namedTunnel{id, t})
+			}
+		}
+		r.thenDirect = !v.KillSwitch
+	default:
+		r.via = "direct"
+	}
+	return r
+}
+
+var errKill = errors.New("no tunnel is usable and the kill switch is on")
+
+// dial opens the outside connection for a route. It returns the way it
+// went out.
+func (e *Engine) dial(ctx context.Context, r route, network string, dst netip.AddrPort) (net.Conn, string, error) {
+	if r.via == "direct" {
+		c, err := e.dialDirect(ctx, network, dst)
+		return c, "direct", err
+	}
+	var last error
+	for _, nt := range r.tuns {
+		dctx, cancel := context.WithTimeout(ctx, e.DialTimeout)
+		c, err := nt.t.DialContext(dctx, network, dst.String())
+		cancel()
+		if err == nil {
+			return c, nt.id, nil
+		}
+		last = err
+	}
+	if r.thenDirect {
+		c, err := e.dialDirect(ctx, network, dst)
+		return c, "direct", err
+	}
+	if last == nil {
+		last = errKill
+	}
+	return nil, "block", last
+}
+
+func (e *Engine) dialDirect(ctx context.Context, network string, dst netip.AddrPort) (net.Conn, error) {
+	ctx, cancel := context.WithTimeout(ctx, e.DialTimeout)
+	defer cancel()
+	return e.plat.DialDirect(ctx, network, dst)
+}
+
+// TCP implements capture.Handler.
+func (e *Engine) TCP(src, dst netip.AddrPort, accept func() (net.Conn, error), reject func()) {
+	app := e.plat.App("tcp", src, dst)
+	chain := e.names.get(dst.Addr())
+	r := e.plan(decide.Flow{App: app, Names: chain, Dst: dst.Addr()})
+	rec := Record{Time: time.Now(), Network: "tcp", App: app, Dst: dst.String(), Verdict: r.v, Via: r.via}
+	if len(chain) > 0 {
+		rec.Name = chain[0]
+	}
+	if r.via == "block" {
+		reject()
+		e.record(rec)
+		return
+	}
+	// Open the outside connection first: if it fails the program gets
+	// an immediate refusal instead of a connection that goes nowhere.
+	out, via, err := e.dial(context.Background(), r, "tcp", dst)
+	rec.Via = via
+	if err != nil {
+		rec.Error = err.Error()
+		reject()
+		e.record(rec)
+		return
+	}
+	in, err := accept()
+	if err != nil {
+		out.Close()
+		rec.Error = err.Error()
+		e.record(rec)
+		return
+	}
+	e.record(rec)
+	relay(in, out)
+}
+
+type closeWriter interface{ CloseWrite() error }
+
+// relay copies both ways until both directions end, passing half-closes
+// on.
+func relay(a, b net.Conn) {
+	done := make(chan struct{}, 2)
+	cp := func(dst, src net.Conn) {
+		io.Copy(dst, src)
+		if cw, ok := dst.(closeWriter); ok {
+			cw.CloseWrite()
+		} else {
+			dst.Close()
+		}
+		done <- struct{}{}
+	}
+	go cp(a, b)
+	go cp(b, a)
+	<-done
+	// One direction ended. Give the other a bounded time to finish, so
+	// a silent peer cannot hold the pair open for ever.
+	select {
+	case <-done:
+	case <-time.After(2 * time.Minute):
+	}
+	a.Close()
+	b.Close()
+}
+
+// UDP implements capture.Handler.
+func (e *Engine) UDP(src, dst netip.AddrPort, in net.Conn) {
+	defer in.Close()
+	if dst.Port() == 53 {
+		e.serveDNS(src, dst, in)
+		return
+	}
+	app := e.plat.App("udp", src, dst)
+	chain := e.names.get(dst.Addr())
+	r := e.plan(decide.Flow{App: app, Names: chain, Dst: dst.Addr()})
+	rec := Record{Time: time.Now(), Network: "udp", App: app, Dst: dst.String(), Verdict: r.v, Via: r.via}
+	if len(chain) > 0 {
+		rec.Name = chain[0]
+	}
+	if r.via == "block" {
+		e.record(rec)
+		return
+	}
+	out, via, err := e.dial(context.Background(), r, "udp", dst)
+	rec.Via = via
+	if err != nil {
+		rec.Error = err.Error()
+		e.record(rec)
+		return
+	}
+	defer out.Close()
+	e.record(rec)
+	e.relayUDP(in, out)
+}
+
+// relayUDP passes datagrams both ways until the conversation is idle.
+func (e *Engine) relayUDP(in, out net.Conn) {
+	done := make(chan struct{}, 2)
+	cp := func(dst, src net.Conn) {
+		buf := make([]byte, 65535)
+		for {
+			src.SetReadDeadline(time.Now().Add(e.UDPIdle))
+			n, err := src.Read(buf)
+			if err != nil {
+				break
+			}
+			if _, err := dst.Write(buf[:n]); err != nil {
+				break
+			}
+		}
+		done <- struct{}{}
+	}
+	go cp(out, in)
+	go cp(in, out)
+	<-done
+	in.Close()
+	out.Close()
+	<-done
+}
+
+// serveDNS answers the lookups of one UDP conversation with a resolver.
+// The query goes where the policy for the asked name says (through the
+// tunnel for a tunnelled name, so the resolver sees the tunnel's
+// address and answers for its region), and the answer's addresses are
+// remembered under the name.
+func (e *Engine) serveDNS(src, dst netip.AddrPort, in net.Conn) {
+	app := e.plat.App("udp", src, dst)
+	buf := make([]byte, 65535)
+	for {
+		in.SetReadDeadline(time.Now().Add(e.UDPIdle))
+		n, err := in.Read(buf)
+		if err != nil {
+			return
+		}
+		q := append([]byte(nil), buf[:n]...)
+		go func() {
+			if resp := e.resolve(app, dst, q); resp != nil {
+				in.Write(resp)
+			}
+		}()
+	}
+}
+
+func (e *Engine) resolve(app config.App, server netip.AddrPort, q []byte) []byte {
+	e.dns.Add(1)
+	name, ok := question(q)
+	var r route
+	if ok {
+		r = e.plan(decide.Flow{App: app, Names: []string{name}})
+	} else {
+		r = route{via: "direct"}
+	}
+	// A blocked name still resolves, as on the router: the connection
+	// is what gets refused.
+	if r.via == "block" {
+		r = route{via: "direct"}
+	}
+	var resp []byte
+	for _, nt := range r.tuns {
+		target := server
+		if d := nt.t.DNS(); len(d) > 0 {
+			target = netip.AddrPortFrom(d[0], 53)
+		}
+		if !nt.t.Has(target.Addr()) {
+			continue
+		}
+		if resp = e.exchange(q, func(ctx context.Context) (net.Conn, error) {
+			return nt.t.DialContext(ctx, "udp", target.String())
+		}); resp != nil {
+			break
+		}
+	}
+	if resp == nil && (r.via == "direct" || r.thenDirect) {
+		resp = e.exchange(q, func(ctx context.Context) (net.Conn, error) {
+			return e.plat.DialDirect(ctx, "udp", server)
+		})
+	}
+	if resp == nil {
+		return nil
+	}
+	if a, ok := parseAnswer(resp); ok {
+		for _, addr := range a.addrs {
+			e.names.add(addr, a.chain, a.ttl)
+		}
+	}
+	return resp
+}
+
+// exchange sends one query and waits for its answer.
+func (e *Engine) exchange(q []byte, dial func(context.Context) (net.Conn, error)) []byte {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	c, err := dial(ctx)
+	if err != nil {
+		return nil
+	}
+	defer c.Close()
+	c.SetDeadline(time.Now().Add(5 * time.Second))
+	if _, err := c.Write(q); err != nil {
+		return nil
+	}
+	buf := make([]byte, 65535)
+	for {
+		n, err := c.Read(buf)
+		if err != nil {
+			return nil
+		}
+		// The answer carries the query's id.
+		if n >= 2 && len(q) >= 2 && buf[0] == q[0] && buf[1] == q[1] {
+			return append([]byte(nil), buf[:n]...)
+		}
+	}
+}
