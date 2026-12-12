@@ -31,6 +31,8 @@ jobs:
           sudo env "PATH=$PATH" go test -tags openvpn3 -count=1 -v ./ovpn
       - name: end to end (Linux)
         run: sudo env "PATH=$PATH" sh test/e2e-linux.sh
+      - name: end to end, OpenVPN tunnel (Linux)
+        run: sudo env "PATH=$PATH" sh test/e2e-linux-ovpn.sh
 
   mac:
     # The helper for real on macOS 26: utun, routes, sockets outside the
@@ -55,5 +57,10 @@ jobs:
           go build -tags openvpn3 -o /tmp/snaked-ovpn ./cmd/snaked
           otool -L /tmp/snaked-ovpn
           sudo env "PATH=$PATH" "CGO_CXXFLAGS=$CGO_CXXFLAGS" "CGO_LDFLAGS=$CGO_LDFLAGS" go test -tags openvpn3 -count=1 -v ./ovpn
+      - name: helper with OpenVPN inside, no Homebrew library needed to run it
+        run: |
+          sh scripts/build-mac-helper.sh /tmp/snaked-app
+          otool -L /tmp/snaked-app
+          /tmp/snaked-app -h 2>&1 | head -5 || true
       - name: end to end (macOS)
         run: sudo env "PATH=$PATH" sh test/e2e-darwin.sh

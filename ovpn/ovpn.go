@@ -15,7 +15,8 @@ package ovpn
 
 /*
 #cgo CXXFLAGS: -std=c++20 -I${SRCDIR}/../third_party/openvpn3 -DUSE_TUN_BUILDER -DASIO_STANDALONE -DUSE_ASIO -DUSE_OPENSSL -DHAVE_LZ4 -w
-#cgo LDFLAGS: -lssl -lcrypto -llz4 -lfmt
+#cgo !ovpnstatic LDFLAGS: -lssl -lcrypto -llz4 -lfmt
+#cgo ovpnstatic CXXFLAGS: -DFMT_HEADER_ONLY
 #cgo darwin LDFLAGS: -framework CoreFoundation -framework IOKit -framework CoreServices -framework SystemConfiguration
 #include <stdlib.h>
 #include "bridge.h"

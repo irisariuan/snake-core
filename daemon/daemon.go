@@ -169,19 +169,22 @@ type TunnelStatus struct {
 
 // Status is the daemon's state.
 type Status struct {
-	Version     string         `json:"version"`
-	Mode        string         `json:"mode"`
-	Interface   string         `json:"interface"`
-	Tunnels     []TunnelStatus `json:"tunnels"`
-	Stats       engine.Stats   `json:"stats"`
-	Unsupported []string       `json:"unsupported,omitempty"`
+	Version   string         `json:"version"`
+	Mode      string         `json:"mode"`
+	Interface string         `json:"interface"`
+	Tunnels   []TunnelStatus `json:"tunnels"`
+	// OpenVPN says whether this build of the helper carries the OpenVPN
+	// library; without it an OpenVPN tunnel reports an error.
+	OpenVPN     bool         `json:"openvpn"`
+	Stats       engine.Stats `json:"stats"`
+	Unsupported []string     `json:"unsupported,omitempty"`
 }
 
 // Status reports the tunnels and totals.
 func (d *Daemon) Status() Status {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	s := Status{Version: Version, Mode: d.cfg.Mode, Interface: d.sys.Name(), Stats: d.eng.Stats(), Tunnels: []TunnelStatus{}}
+	s := Status{Version: Version, Mode: d.cfg.Mode, Interface: d.sys.Name(), Stats: d.eng.Stats(), Tunnels: []TunnelStatus{}, OpenVPN: ovpn.Available}
 	for _, t := range d.cfg.Tunnels {
 		ts := TunnelStatus{ID: t.ID, Name: t.Name, Type: t.Type, Error: d.errs[t.ID]}
 		if tun, ok := d.tunnels[t.ID]; ok {
