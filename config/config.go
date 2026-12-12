@@ -65,8 +65,19 @@ type Policy struct {
 	ID      int    `json:"id"`
 	Name    string `json:"name"`
 	Enabled bool   `json:"enabled"`
-	// Action is tunnel (default), direct or block.
+	// Action is what the policy does away from saved routers: tunnel
+	// (default), via (Via), direct or block. See Place.
 	Action string `json:"action,omitempty"`
+	// Via is the saved router's key when Action is via.
+	Via string `json:"via,omitempty"`
+	// ViaFallback is FallbackTunnels ("" too) or FallbackBlock: what a
+	// via action does while the router's tunnel is not usable.
+	ViaFallback string `json:"via_fallback,omitempty"`
+	// AtRouters is what the policy does on a saved router's network, by
+	// the router's key; OtherRouters at saved routers not listed there
+	// (default: the router decides).
+	AtRouters    map[string]Place `json:"at_routers,omitempty"`
+	OtherRouters Place            `json:"other_routers,omitzero"`
 	// Tunnels are the device's own tunnels, in priority order.
 	Tunnels []string `json:"tunnels,omitempty"`
 	// RouterPolicy names the policy of the home router that carries this
@@ -79,7 +90,9 @@ type Policy struct {
 	// group. An empty name there means: at that group's routers, let
 	// the router route these connections by itself.
 	GroupPolicies map[string]string `json:"router_policies,omitempty"`
-	KillSwitch    bool              `json:"kill_switch,omitempty"` // block instead of direct when no tunnel is usable
+	// KillSwitch blocks instead of going direct when no tunnel is
+	// usable. nil: as the policy's folder, else the global settings say.
+	KillSwitch *bool `json:"kill_switch,omitempty"`
 	// Apps and ExcludeApps are app rules, see ParseApp.
 	Apps        []string `json:"apps,omitempty"`
 	ExcludeApps []string `json:"exclude_apps,omitempty"`
@@ -87,6 +100,236 @@ type Policy struct {
 	ASNs        []int    `json:"asns,omitempty"`
 	CIDRs       []string `json:"cidrs,omitempty"`
 	Lists       []string `json:"lists,omitempty"` // names of rule lists merged in
+	// Leak is leak protection, modelled on the router's policy options.
+	Leak Leak `json:"leak,omitzero"`
+	// AllTraffic makes the policy take every destination of its apps
+	// (of every app when it names none), except the local network
+	// (LocalNetwork). Policies are tried in order: first in the list it
+	// works as an ordinary VPN client, last it is the fallback for what
+	// no other policy took.
+	AllTraffic bool `json:"all_traffic,omitempty"`
+	// Folder is the policy's folder in the app's list, for organising
+	// only: it changes no routing. The apps keep a folder's policies
+	// next to each other, so the list order (which decides) reads as
+	// folder by folder.
+	Folder string `json:"folder,omitempty"`
+}
+
+// localNets are the destinations an all-traffic policy leaves alone:
+// private (RFC 1918, RFC 4193), link-local, loopback and multicast
+// addresses, so printers, file shares and the router stay reachable.
+var localNets = []netip.Prefix{
+	netip.MustParsePrefix("10.0.0.0/8"), netip.MustParsePrefix("172.16.0.0/12"), netip.MustParsePrefix("192.168.0.0/16"),
+	netip.MustParsePrefix("169.254.0.0/16"), netip.MustParsePrefix("127.0.0.0/8"), netip.MustParsePrefix("224.0.0.0/4"),
+	netip.MustParsePrefix("255.255.255.255/32"),
+	netip.MustParsePrefix("fc00::/7"), netip.MustParsePrefix("fe80::/10"), netip.MustParsePrefix("::1/128"), netip.MustParsePrefix("ff00::/8"),
+}
+
+// LocalNetwork reports whether a is on a local network.
+func LocalNetwork(a netip.Addr) bool {
+	a = a.Unmap()
+	for _, p := range localNets {
+		if p.Contains(a) {
+			return true
+		}
+	}
+	return false
+}
+
+// Places: where the device is decides what a policy does. A policy
+// says it per place:
+//
+//   - away (on no saved router's network): Action (tunnel, via, direct,
+//     block),
+//   - at a saved router: AtRouters[key], else OtherRouters, which can
+//     also hand the connections to that router's policy (PlaceRouterPolicy)
+//     or leave them to the router (PlaceRouterDecides, the default).
+//
+// "via" sends the policy's connections to a saved router, which routes
+// them by its own current policies: on that router's network they go
+// out as they are, elsewhere through the router's Tunnel (a tunnel of
+// this device that ends at the router, such as its snakey server with
+// reach "all"). ViaFallback says what happens when that tunnel is not
+// usable.
+
+// Place is what a policy does at one place.
+type Place struct {
+	// Action is one of ActionTunnel (the policy's tunnel list),
+	// ActionVia, ActionDirect, ActionBlock, PlaceRouterPolicy or
+	// PlaceRouterDecides. "" at a router: as OtherRouters says.
+	Action string `json:"action,omitempty"`
+	// Via is the saved router's key for ActionVia.
+	Via string `json:"via,omitempty"`
+	// RouterPolicy names the router's policy for PlaceRouterPolicy.
+	RouterPolicy string `json:"router_policy,omitempty"`
+}
+
+// Place actions beyond the plain ones.
+const (
+	// ActionRouter is a verdict's action for PlaceRouterPolicy.
+	ActionRouter       = "router"
+	ActionVia          = "via"            // hand to a saved router, which routes by its own rules
+	PlaceRouterPolicy  = "router_policy"  // at a router: its policy RouterPolicy carries the connections
+	PlaceRouterDecides = "router_decides" // at a router: out unmarked, the router's rules apply
+)
+
+// ViaFallback values.
+const (
+	FallbackTunnels = "tunnels" // the policy's own tunnels (then its kill switch)
+	FallbackBlock   = "block"
+)
+
+// WatchesRouters reports whether the device looks for its saved routers
+// on every network: in connected mode, or when a policy hands
+// connections to a router (which it must recognise to stop tunnelling
+// to it once on its network).
+func (c *Config) WatchesRouters() bool {
+	if c.Mode == ModeConnected {
+		return true
+	}
+	for _, p := range c.Policies {
+		if p.Action == ActionVia {
+			return true
+		}
+	}
+	return false
+}
+
+// At is the place a policy's action is decided for: "" away, else the
+// key of the saved router whose network the device is on.
+func (c *Config) PlaceOf(p Policy, at string) Place {
+	if at == "" {
+		pl := Place{Action: p.Action, Via: p.Via}
+		if pl.Action == "" {
+			pl.Action = ActionTunnel
+		}
+		return pl
+	}
+	pl := p.AtRouters[at]
+	if pl.Action == "" {
+		pl = p.OtherRouters
+	}
+	if pl.Action == "" && p.Action != "" && p.Action != ActionTunnel {
+		// Unset: direct, block and via policies do the same as away;
+		// tunnel policies leave it to the router (as connected mode
+		// always did).
+		pl = Place{Action: p.Action, Via: p.Via}
+	}
+	if pl.Action == "" || (pl.Action == ActionVia && pl.Via == at) {
+		// Handing it to the router whose network this is: the
+		// router routes it.
+		return Place{Action: PlaceRouterDecides}
+	}
+	return pl
+}
+
+// Leak protection of a policy. It covers the policy's apps (every app
+// when the policy names none), as the router's covers the policy's
+// devices, and applies while the policy sends traffic through a tunnel.
+//
+// Every field may be left unset: a policy's unset field takes its
+// folder's, an unset folder field the global settings', and an unset
+// global field is off ("policy settings > folder settings > global
+// settings").
+type Leak struct {
+	// DNSServer is the resolver asked through the tunnel for the
+	// policy's names, instead of the one the tunnel's server announced.
+	// DNSAnnounced says so explicitly (to undo a folder's or the
+	// global server).
+	DNSServer string `json:"dns_server,omitempty"`
+	BlockDoT  *bool  `json:"block_dot,omitempty"`  // refuse DNS over TLS and QUIC (port 853)
+	BlockDoH  *bool  `json:"block_doh,omitempty"`  // refuse well-known DNS-over-HTTPS resolvers (port 443)
+	BlockQUIC *bool  `json:"block_quic,omitempty"` // refuse QUIC (UDP 443): browsers fall back to TCP
+	// IPv6 is LeakIPv6Tunnel (through the tunnel where it can carry it)
+	// or LeakIPv6Block (refuse every IPv6 connection); "" inherits.
+	IPv6 string `json:"ipv6,omitempty"`
+}
+
+// Leak IPv6 modes and the announced-resolver word.
+const (
+	LeakIPv6Tunnel = "tunnel"
+	LeakIPv6Block  = "block"
+	DNSAnnounced   = "announced"
+)
+
+// On reports a setting that may be unset (unset: off).
+func On(b *bool) bool { return b != nil && *b }
+
+// Ptr returns a pointer to v, for settings in literals.
+func Ptr[T any](v T) *T { return &v }
+
+// over returns the policy's own value, else the inherited one.
+func over[T comparable](own, inherited T) T {
+	var zero T
+	if own != zero {
+		return own
+	}
+	return inherited
+}
+
+// Over layers l on top of base: l's set fields win.
+func (l Leak) Over(base Leak) Leak {
+	return Leak{
+		DNSServer: over(l.DNSServer, base.DNSServer),
+		BlockDoT:  over(l.BlockDoT, base.BlockDoT),
+		BlockDoH:  over(l.BlockDoH, base.BlockDoH),
+		BlockQUIC: over(l.BlockQUIC, base.BlockQUIC),
+		IPv6:      over(l.IPv6, base.IPv6),
+	}
+}
+
+// Server is the resolver address to ask, or "" for the announced one.
+func (l Leak) Server() string {
+	if l.DNSServer == DNSAnnounced {
+		return ""
+	}
+	return l.DNSServer
+}
+
+// Settings are what the global settings and a folder give the policies
+// under them, each field unless the level below sets it.
+type Settings struct {
+	// Tunnels are used by a tunnel policy that chooses none of its own.
+	Tunnels    []string `json:"tunnels,omitempty"`
+	KillSwitch *bool    `json:"kill_switch,omitempty"`
+	Leak       Leak     `json:"leak,omitzero"`
+}
+
+// Folder groups policies in the app's list. Its settings fill in what
+// its policies leave unset; Off turns all of its policies off.
+type Folder struct {
+	Name string `json:"name"`
+	Off  bool   `json:"off,omitempty"`
+	Settings
+}
+
+// Effective is the policy as it routes: its unset settings filled in
+// from its folder, then from the global settings, and turned off with
+// its folder.
+func (c *Config) Effective(p Policy) Policy {
+	base := c.Global
+	for _, f := range c.Folders {
+		if f.Name == p.Folder && p.Folder != "" {
+			if f.Off {
+				p.Enabled = false
+			}
+			base = Settings{
+				Tunnels:    f.Tunnels,
+				KillSwitch: over(f.KillSwitch, c.Global.KillSwitch),
+				Leak:       f.Leak.Over(c.Global.Leak),
+			}
+			if len(base.Tunnels) == 0 {
+				base.Tunnels = c.Global.Tunnels
+			}
+			break
+		}
+	}
+	if len(p.Tunnels) == 0 {
+		p.Tunnels = base.Tunnels
+	}
+	p.KillSwitch = Ptr(On(over(p.KillSwitch, base.KillSwitch)))
+	p.Leak = p.Leak.Over(base.Leak)
+	return p
 }
 
 // RuleList is a named, reusable set of rules, as on the router.
@@ -107,11 +350,21 @@ type Router struct {
 	Key  string `json:"key"`            // the router's public key, base64
 	Name string `json:"name,omitempty"` // shown in the app
 	Port int    `json:"port,omitempty"` // of the router's snake API; 0: 8444
-	// Group is the router's one group (for example Home, Office). A
-	// policy can pick a router policy per group (Policy.GroupPolicies).
+	// Group is the router's one group (for example Home, Office): a
+	// label, like Tags, that changes no routing.
 	Group string `json:"group,omitempty"`
 	// Tags are free labels for finding routers; they change no routing.
 	Tags []string `json:"tags,omitempty"`
+	// Tunnel is this device's tunnel that ends at the router, for
+	// policies that hand their connections to it (ActionVia) away from
+	// its network.
+	Tunnel string `json:"tunnel,omitempty"`
+	// Policies is the older form of the policies' AtRouters choices
+	// (policy id -> router policy); Validate moves it there.
+	Policies map[int]string `json:"policies,omitempty"`
+	// Offered are the names of the policies the router offered when the
+	// app last saw it, so they can be picked away from that router.
+	Offered []string `json:"offered,omitempty"`
 }
 
 // RouterPolicyFor is the router policy this policy uses at a router of
@@ -123,9 +376,10 @@ func (p *Policy) RouterPolicyFor(group string) string {
 	return p.RouterPolicy
 }
 
-// usesRouter reports whether the policy names a router policy anywhere.
-func (p *Policy) usesRouter() bool {
-	if p.RouterPolicy != "" {
+// usesRouter reports whether a saved router's policy carries the policy
+// somewhere.
+func (c *Config) usesRouter(p *Policy) bool {
+	if p.RouterPolicy != "" || p.OtherRouters.Action == PlaceRouterPolicy {
 		return true
 	}
 	for _, name := range p.GroupPolicies {
@@ -133,7 +387,60 @@ func (p *Policy) usesRouter() bool {
 			return true
 		}
 	}
+	for _, pl := range p.AtRouters {
+		if pl.Action == PlaceRouterPolicy {
+			return true
+		}
+	}
 	return false
+}
+
+// movePoliciesToRouters turns the older choices (a policy's
+// router_policy and router_policies by group, then a router's
+// policies by policy id) into the policies' AtRouters, then forgets
+// them.
+func (c *Config) movePoliciesToRouters() {
+	for i := range c.Policies {
+		p := &c.Policies[i]
+		for _, r := range c.Routers {
+			// A router's own list is written by apps of the version
+			// before places: it is the latest word for that router.
+			name, ok := r.Policies[p.ID]
+			if !ok && len(r.Policies) > 0 {
+				// The list leaves this policy to the router.
+				if pl, set := p.AtRouters[r.Key]; set && pl.Action == PlaceRouterPolicy {
+					delete(p.AtRouters, r.Key)
+				}
+				continue
+			}
+			if !ok {
+				if _, done := p.AtRouters[r.Key]; done {
+					continue
+				}
+				name = p.RouterPolicyFor(r.Group)
+			}
+			if name == "" {
+				if pl, set := p.AtRouters[r.Key]; set && pl.Action == PlaceRouterPolicy {
+					delete(p.AtRouters, r.Key)
+				}
+				continue
+			}
+			if p.AtRouters == nil {
+				p.AtRouters = map[string]Place{}
+			}
+			p.AtRouters[r.Key] = Place{Action: PlaceRouterPolicy, RouterPolicy: name}
+		}
+	}
+	for i := range c.Routers {
+		c.Routers[i].Policies = nil
+	}
+	if len(c.Routers) == 0 {
+		return // keep them until a router is saved
+	}
+	for i := range c.Policies {
+		c.Policies[i].RouterPolicy = ""
+		c.Policies[i].GroupPolicies = nil
+	}
 }
 
 // SavedRouter finds the saved router with this key.
@@ -187,7 +494,34 @@ type Config struct {
 	// Router is the one saved router of older versions. Validate moves
 	// it into Routers (group "Home").
 	Router *Router `json:"router,omitempty"`
+	// BlockDoT and BlockDoH are the device-wide switches of encrypted
+	// DNS, as the router's settings: BlockPolicy ("" too: each policy's
+	// leak protection decides), BlockAlways (for every app) or
+	// BlockNever (overrides every policy). Refused, programs fall back
+	// to plain DNS, which the helper answers itself.
+	BlockDoT string `json:"block_dot,omitempty"`
+	BlockDoH string `json:"block_doh,omitempty"`
+	// DoHCanary answers the canary names (Firefox's
+	// use-application-dns.net, iCloud Private Relay's mask domains) with
+	// "no such name", which makes them turn their own encrypted DNS off.
+	// nil: on, as on the router.
+	DoHCanary *bool `json:"doh_canary,omitempty"`
+	// Global settings fill in what folders and policies leave unset.
+	Global Settings `json:"global,omitzero"`
+	// Folders organise the policy list and carry settings for their
+	// policies.
+	Folders []Folder `json:"folders,omitempty"`
 }
+
+// Device-wide encrypted DNS modes.
+const (
+	BlockPolicy = "policy"
+	BlockAlways = "always"
+	BlockNever  = "never"
+)
+
+// CanaryOn reports whether the canary names are answered "no such name".
+func (c *Config) CanaryOn() bool { return c.DoHCanary == nil || *c.DoHCanary }
 
 // OldRouterGroup is the group a router saved by an older version gets.
 const OldRouterGroup = "Home"
@@ -314,6 +648,12 @@ func (c *Config) Validate() error {
 		}
 		c.Routers[i].Group = strings.TrimSpace(r.Group)
 	}
+	c.movePoliciesToRouters()
+	for _, m := range []string{c.BlockDoT, c.BlockDoH} {
+		if m != "" && m != BlockPolicy && m != BlockAlways && m != BlockNever {
+			return fmt.Errorf("encrypted DNS %q: want policy, always or never", m)
+		}
+	}
 	ids := map[string]bool{}
 	for _, t := range c.Tunnels {
 		if t.ID == "" || strings.ContainsAny(t.ID, " \t/") {
@@ -325,6 +665,11 @@ func (c *Config) Validate() error {
 		ids[t.ID] = true
 		if t.Type != TypeWireGuard && t.Type != TypeOpenVPN && t.Type != TypeSnakey {
 			return fmt.Errorf("tunnel %s: type %q: want wireguard, openvpn or snakey", t.ID, t.Type)
+		}
+	}
+	for _, r := range c.Routers {
+		if r.Tunnel != "" && !ids[r.Tunnel] {
+			return fmt.Errorf("router %q: unknown tunnel %q", r.Name, r.Tunnel)
 		}
 	}
 	lists := map[string]bool{}
@@ -340,26 +685,65 @@ func (c *Config) Validate() error {
 			return fmt.Errorf("rule list %q: %w", l.Name, err)
 		}
 	}
-	pids := map[int]bool{}
-	for _, p := range c.Policies {
-		where := fmt.Sprintf("policy %q", p.Name)
-		if pids[p.ID] {
-			return fmt.Errorf("%s: id %d is used twice", where, p.ID)
+	checkSettings := func(where string, s Settings) error {
+		if d := s.Leak.DNSServer; d != "" && d != DNSAnnounced {
+			if _, err := netip.ParseAddr(d); err != nil {
+				return fmt.Errorf("%s: DNS server %q is not an address", where, d)
+			}
 		}
-		pids[p.ID] = true
+		if v := s.Leak.IPv6; v != "" && v != LeakIPv6Tunnel && v != LeakIPv6Block {
+			return fmt.Errorf("%s: ipv6 %q: want tunnel, block or nothing", where, v)
+		}
+		for _, t := range s.Tunnels {
+			if !ids[t] {
+				return fmt.Errorf("%s: unknown tunnel %q", where, t)
+			}
+		}
+		return nil
+	}
+	if err := checkSettings("global settings", c.Global); err != nil {
+		return err
+	}
+	folders := map[string]bool{}
+	for _, f := range c.Folders {
+		if strings.TrimSpace(f.Name) == "" {
+			return errors.New("a folder has no name")
+		}
+		if folders[f.Name] {
+			return fmt.Errorf("folder %q exists twice", f.Name)
+		}
+		folders[f.Name] = true
+		if err := checkSettings(fmt.Sprintf("folder %q", f.Name), f.Settings); err != nil {
+			return err
+		}
+	}
+	pids := map[int]bool{}
+	for _, own := range c.Policies {
+		where := fmt.Sprintf("policy %q", own.Name)
+		if pids[own.ID] {
+			return fmt.Errorf("%s: id %d is used twice", where, own.ID)
+		}
+		pids[own.ID] = true
+		if own.Folder != "" && !folders[own.Folder] {
+			// A folder named only by its policies: an empty one.
+			c.Folders = append(c.Folders, Folder{Name: own.Folder})
+			folders[own.Folder] = true
+		}
+		if err := checkSettings(where, Settings{Tunnels: own.Tunnels, Leak: own.Leak}); err != nil {
+			return err
+		}
+		if err := c.checkPlaces(where, own); err != nil {
+			return err
+		}
+		p := c.Effective(own)
 		switch p.Action {
 		case "", ActionTunnel:
-			if len(p.Tunnels) == 0 && (c.Mode != ModeConnected || !p.usesRouter()) {
+			if len(p.Tunnels) == 0 && (c.Mode != ModeConnected || !c.usesRouter(&p)) {
 				return fmt.Errorf("%s: no tunnel chosen", where)
 			}
-			for _, t := range p.Tunnels {
-				if !ids[t] {
-					return fmt.Errorf("%s: unknown tunnel %q", where, t)
-				}
-			}
-		case ActionDirect, ActionBlock:
+		case ActionDirect, ActionBlock, ActionVia:
 		default:
-			return fmt.Errorf("%s: action %q: want tunnel, direct or block", where, p.Action)
+			return fmt.Errorf("%s: action %q: want tunnel, via, direct or block", where, p.Action)
 		}
 		for _, n := range p.Lists {
 			if !lists[n] {
@@ -376,6 +760,49 @@ func (c *Config) Validate() error {
 		}
 	}
 	return nil
+}
+
+// checkPlaces checks a policy's per-place actions.
+func (c *Config) checkPlaces(where string, p Policy) error {
+	if p.ViaFallback != "" && p.ViaFallback != FallbackTunnels && p.ViaFallback != FallbackBlock {
+		return fmt.Errorf("%s: via_fallback %q: want tunnels or block", where, p.ViaFallback)
+	}
+	check := func(at string, pl Place, router bool) error {
+		switch pl.Action {
+		case "", ActionTunnel, ActionDirect, ActionBlock:
+		case ActionVia:
+			if _, ok := c.SavedRouter(pl.Via); !ok {
+				return fmt.Errorf("%s %s: hands connections to a router that is not saved", where, at)
+			}
+		case PlaceRouterPolicy:
+			if !router {
+				return fmt.Errorf("%s %s: a router's policy is only there at a router", where, at)
+			}
+			if pl.RouterPolicy == "" {
+				return fmt.Errorf("%s %s: no router policy named", where, at)
+			}
+		case PlaceRouterDecides:
+			if !router {
+				return fmt.Errorf("%s %s: \"the router decides\" is only there at a router", where, at)
+			}
+		default:
+			return fmt.Errorf("%s %s: action %q", where, at, pl.Action)
+		}
+		return nil
+	}
+	if err := check("away", Place{Action: p.Action, Via: p.Via}, false); err != nil {
+		return err
+	}
+	for key, pl := range p.AtRouters {
+		r, ok := c.SavedRouter(key)
+		if !ok {
+			return fmt.Errorf("%s: a choice for a router that is not saved", where)
+		}
+		if err := check("at "+r.Name, pl, true); err != nil {
+			return err
+		}
+	}
+	return check("at other routers", p.OtherRouters, true)
 }
 
 func checkRules(domains, cidrs []string) error {

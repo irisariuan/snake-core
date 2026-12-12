@@ -18,6 +18,9 @@ func TestRoutersAndGroups(t *testing.T) {
 	if c.Router != nil || len(c.Routers) != 1 || c.Routers[0].Key != "k1" || c.Routers[0].Group != OldRouterGroup || c.RouterPort != 9000 {
 		t.Fatalf("moved: %+v, routers %+v, port %d", c.Router, c.Routers, c.RouterPort)
 	}
+	if c.Policies[0].AtRouters["k1"].RouterPolicy != "Tokyo" || c.Routers[0].Policies != nil || c.Policies[0].RouterPolicy != "" {
+		t.Fatalf("the policy's router choice was not moved to the router: %+v %+v", c.Routers[0], c.Policies[0])
+	}
 	if ports := c.RouterPorts(); len(ports) != 1 || ports[0] != 9000 {
 		t.Fatalf("ports %v", ports)
 	}
@@ -26,7 +29,7 @@ func TestRoutersAndGroups(t *testing.T) {
 	if c.Validate() == nil {
 		t.Fatal("a router saved twice was taken")
 	}
-	c.Routers = []Router{{Key: "k1", Group: " Home "}, {Key: "k2", Group: "Office", Port: 8500, Tags: []string{"5 GHz"}}}
+	c.Routers = []Router{{Key: "k1", Group: " Home ", Policies: map[int]string{1: "Tokyo"}}, {Key: "k2", Group: "Office", Port: 8500, Tags: []string{"5 GHz"}}}
 	if err := c.Validate(); err != nil || c.Routers[0].Group != "Home" {
 		t.Fatalf("%v, %+v", err, c.Routers)
 	}
@@ -43,13 +46,58 @@ func TestRoutersAndGroups(t *testing.T) {
 			t.Errorf("group %q: %q, want %q", group, got, want)
 		}
 	}
-	// A policy with no tunnel is fine in connected mode when only a group names a router policy.
+	// An older per-group choice moves to the routers of that group.
+	c.Routers[0].Policies = nil
 	c.Policies = []Policy{{ID: 1, Name: "p", Enabled: true, GroupPolicies: map[string]string{"Office": "Work"}}}
 	if err := c.Validate(); err != nil {
 		t.Fatal(err)
 	}
-	c.Policies[0].GroupPolicies = map[string]string{"Office": ""}
+	if c.Policies[0].AtRouters["k2"].RouterPolicy != "Work" || c.Policies[0].AtRouters["k1"].Action != "" || c.Policies[0].GroupPolicies != nil {
+		t.Fatalf("moved: %+v", c.Policies[0].AtRouters)
+	}
+	// An older app's router list is the latest word: "" leaves it to the router.
+	c.Routers[0].Policies = map[int]string{1: ""}
+	c.Routers[1].Policies = map[int]string{1: ""}
 	if c.Validate() == nil {
 		t.Fatal("a policy with no tunnel and no router policy was taken")
+	}
+}
+
+func TestSettingsLayers(t *testing.T) {
+	c := Default()
+	c.Tunnels = []Tunnel{{ID: "g", Type: TypeWireGuard}, {ID: "f", Type: TypeWireGuard}, {ID: "p", Type: TypeWireGuard}}
+	c.Global = Settings{Tunnels: []string{"g"}, KillSwitch: Ptr(true), Leak: Leak{BlockDoT: Ptr(true), DNSServer: "10.0.0.53", IPv6: LeakIPv6Block}}
+	c.Folders = []Folder{{Name: "Work", Settings: Settings{Tunnels: []string{"f"}, KillSwitch: Ptr(false), Leak: Leak{BlockQUIC: Ptr(true), DNSServer: DNSAnnounced}}}, {Name: "Off", Off: true}}
+	c.Policies = []Policy{
+		{ID: 1, Name: "plain", Enabled: true},
+		{ID: 2, Name: "work", Enabled: true, Folder: "Work", Leak: Leak{BlockDoT: Ptr(false), IPv6: LeakIPv6Tunnel}},
+		{ID: 3, Name: "own", Enabled: true, Folder: "Work", Tunnels: []string{"p"}, KillSwitch: Ptr(true)},
+		{ID: 4, Name: "off", Enabled: true, Folder: "Off"},
+		{ID: 5, Name: "new folder", Enabled: true, Folder: "Later"},
+	}
+	if err := c.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	p := c.Effective(c.Policies[0])
+	if p.Tunnels[0] != "g" || !On(p.KillSwitch) || !On(p.Leak.BlockDoT) || p.Leak.Server() != "10.0.0.53" || p.Leak.IPv6 != LeakIPv6Block {
+		t.Errorf("global only: %+v", p)
+	}
+	p = c.Effective(c.Policies[1])
+	if p.Tunnels[0] != "f" || On(p.KillSwitch) || On(p.Leak.BlockDoT) || !On(p.Leak.BlockQUIC) || p.Leak.Server() != "" || p.Leak.IPv6 != LeakIPv6Tunnel {
+		t.Errorf("folder + policy: %+v", p)
+	}
+	p = c.Effective(c.Policies[2])
+	if p.Tunnels[0] != "p" || !On(p.KillSwitch) {
+		t.Errorf("policy wins: %+v", p)
+	}
+	if c.Effective(c.Policies[3]).Enabled {
+		t.Error("folder off left the policy on")
+	}
+	if len(c.Folders) != 3 || c.Folders[2].Name != "Later" {
+		t.Errorf("folders: %+v", c.Folders)
+	}
+	// Policies keep their own (unset) values: the file is not rewritten.
+	if c.Policies[0].KillSwitch != nil || len(c.Policies[0].Tunnels) != 0 {
+		t.Error("policy changed in place")
 	}
 }

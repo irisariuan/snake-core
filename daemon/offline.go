@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/netip"
@@ -69,6 +70,11 @@ func (o *Offline) Status() Status {
 
 // CheckHome cannot look at the network while nothing is routed.
 func (o *Offline) CheckHome(context.Context) HomeStatus { return o.Status().Home }
+
+// Copies: nothing is asked of a router while nothing is routed.
+func (o *Offline) Copies(context.Context) (Copies, error) {
+	return Copies{}, errors.New("routing is stopped")
+}
 
 // Records: there are none while nothing is routed.
 func (o *Offline) Records() []engine.Record { return []engine.Record{} }

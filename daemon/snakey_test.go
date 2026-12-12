@@ -52,7 +52,7 @@ func TestSnakeyTunnel(t *testing.T) {
 
 	cfg := config.Default()
 	cfg.Tunnels = []config.Tunnel{{ID: "snk", Name: "Snakey", Type: config.TypeSnakey, Enabled: true, Conf: made.Conf}}
-	cfg.Policies = []config.Policy{{ID: 1, Name: "all", Enabled: true, Tunnels: []string{"snk"}, KillSwitch: true}}
+	cfg.Policies = []config.Policy{{ID: 1, Name: "all", Enabled: true, Tunnels: []string{"snk"}, KillSwitch: config.Ptr(true)}}
 	if err := cfg.Validate(); err != nil {
 		t.Fatal(err)
 	}
