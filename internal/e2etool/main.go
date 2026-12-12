@@ -263,7 +263,7 @@ func addSnakey(socket, invite string) {
 	call("GET", "/v1/config", nil, &cfg)
 	cfg.Tunnels = append(cfg.Tunnels, config.Tunnel{ID: "snk", Name: "Snakey", Type: config.TypeSnakey, Enabled: true, Conf: made.Conf})
 	cfg.Policies = append(cfg.Policies, config.Policy{ID: 9, Name: "snakey network", Enabled: true,
-		Tunnels: []string{"snk"}, KillSwitch: true, CIDRs: []string{"10.99.0.0/24"}})
+		Tunnels: []string{"snk"}, KillSwitch: config.Ptr(true), CIDRs: []string{"10.99.0.0/24"}})
 	call("PUT", "/v1/config", cfg, nil)
 	fmt.Println(made.Pin)
 }

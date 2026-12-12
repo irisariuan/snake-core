@@ -79,7 +79,9 @@ type Policy struct {
 	// group. An empty name there means: at that group's routers, let
 	// the router route these connections by itself.
 	GroupPolicies map[string]string `json:"router_policies,omitempty"`
-	KillSwitch    bool              `json:"kill_switch,omitempty"` // block instead of direct when no tunnel is usable
+	// KillSwitch blocks instead of going direct when no tunnel is
+	// usable. nil: as the policy's folder, else the global settings say.
+	KillSwitch *bool `json:"kill_switch,omitempty"`
 	// Apps and ExcludeApps are app rules, see ParseApp.
 	Apps        []string `json:"apps,omitempty"`
 	ExcludeApps []string `json:"exclude_apps,omitempty"`
@@ -150,23 +152,111 @@ func (c *Config) WatchesRouters() bool { return c.Mode == ModeConnected || c.Mim
 // Leak protection of a policy. It covers the policy's apps (every app
 // when the policy names none), as the router's covers the policy's
 // devices, and applies while the policy sends traffic through a tunnel.
+//
+// Every field may be left unset: a policy's unset field takes its
+// folder's, an unset folder field the global settings', and an unset
+// global field is off ("policy settings > folder settings > global
+// settings").
 type Leak struct {
 	// DNSServer is the resolver asked through the tunnel for the
 	// policy's names, instead of the one the tunnel's server announced.
+	// DNSAnnounced says so explicitly (to undo a folder's or the
+	// global server).
 	DNSServer string `json:"dns_server,omitempty"`
-	BlockDoT  bool   `json:"block_dot,omitempty"`  // refuse DNS over TLS and QUIC (port 853)
-	BlockDoH  bool   `json:"block_doh,omitempty"`  // refuse well-known DNS-over-HTTPS resolvers (port 443)
-	BlockQUIC bool   `json:"block_quic,omitempty"` // refuse QUIC (UDP 443): browsers fall back to TCP
-	// IPv6 is LeakIPv6Tunnel ("", through the tunnel where it can carry
-	// it) or LeakIPv6Block (refuse every IPv6 connection).
+	BlockDoT  *bool  `json:"block_dot,omitempty"`  // refuse DNS over TLS and QUIC (port 853)
+	BlockDoH  *bool  `json:"block_doh,omitempty"`  // refuse well-known DNS-over-HTTPS resolvers (port 443)
+	BlockQUIC *bool  `json:"block_quic,omitempty"` // refuse QUIC (UDP 443): browsers fall back to TCP
+	// IPv6 is LeakIPv6Tunnel (through the tunnel where it can carry it)
+	// or LeakIPv6Block (refuse every IPv6 connection); "" inherits.
 	IPv6 string `json:"ipv6,omitempty"`
 }
 
-// Leak IPv6 modes.
+// Leak IPv6 modes and the announced-resolver word.
 const (
-	LeakIPv6Tunnel = ""
+	LeakIPv6Tunnel = "tunnel"
 	LeakIPv6Block  = "block"
+	DNSAnnounced   = "announced"
 )
+
+// On reports a setting that may be unset (unset: off).
+func On(b *bool) bool { return b != nil && *b }
+
+// Ptr returns a pointer to v, for settings in literals.
+func Ptr[T any](v T) *T { return &v }
+
+// over returns the policy's own value, else the inherited one.
+func over[T comparable](own, inherited T) T {
+	var zero T
+	if own != zero {
+		return own
+	}
+	return inherited
+}
+
+// Over layers l on top of base: l's set fields win.
+func (l Leak) Over(base Leak) Leak {
+	return Leak{
+		DNSServer: over(l.DNSServer, base.DNSServer),
+		BlockDoT:  over(l.BlockDoT, base.BlockDoT),
+		BlockDoH:  over(l.BlockDoH, base.BlockDoH),
+		BlockQUIC: over(l.BlockQUIC, base.BlockQUIC),
+		IPv6:      over(l.IPv6, base.IPv6),
+	}
+}
+
+// Server is the resolver address to ask, or "" for the announced one.
+func (l Leak) Server() string {
+	if l.DNSServer == DNSAnnounced {
+		return ""
+	}
+	return l.DNSServer
+}
+
+// Settings are what the global settings and a folder give the policies
+// under them, each field unless the level below sets it.
+type Settings struct {
+	// Tunnels are used by a tunnel policy that chooses none of its own.
+	Tunnels    []string `json:"tunnels,omitempty"`
+	KillSwitch *bool    `json:"kill_switch,omitempty"`
+	Leak       Leak     `json:"leak,omitzero"`
+}
+
+// Folder groups policies in the app's list. Its settings fill in what
+// its policies leave unset; Off turns all of its policies off.
+type Folder struct {
+	Name string `json:"name"`
+	Off  bool   `json:"off,omitempty"`
+	Settings
+}
+
+// Effective is the policy as it routes: its unset settings filled in
+// from its folder, then from the global settings, and turned off with
+// its folder.
+func (c *Config) Effective(p Policy) Policy {
+	base := c.Global
+	for _, f := range c.Folders {
+		if f.Name == p.Folder && p.Folder != "" {
+			if f.Off {
+				p.Enabled = false
+			}
+			base = Settings{
+				Tunnels:    f.Tunnels,
+				KillSwitch: over(f.KillSwitch, c.Global.KillSwitch),
+				Leak:       f.Leak.Over(c.Global.Leak),
+			}
+			if len(base.Tunnels) == 0 {
+				base.Tunnels = c.Global.Tunnels
+			}
+			break
+		}
+	}
+	if len(p.Tunnels) == 0 {
+		p.Tunnels = base.Tunnels
+	}
+	p.KillSwitch = Ptr(On(over(p.KillSwitch, base.KillSwitch)))
+	p.Leak = p.Leak.Over(base.Leak)
+	return p
+}
 
 // RuleList is a named, reusable set of rules, as on the router.
 type RuleList struct {
@@ -320,6 +410,11 @@ type Config struct {
 	DoHCanary *bool `json:"doh_canary,omitempty"`
 	// Mimic, when set, hands everything to one saved router.
 	Mimic *Mimic `json:"mimic,omitempty"`
+	// Global settings fill in what folders and policies leave unset.
+	Global Settings `json:"global,omitzero"`
+	// Folders organise the policy list and carry settings for their
+	// policies.
+	Folders []Folder `json:"folders,omitempty"`
 }
 
 // Device-wide encrypted DNS modes.
@@ -497,30 +592,58 @@ func (c *Config) Validate() error {
 			return fmt.Errorf("mimic: unknown tunnel %q", m.Tunnel)
 		}
 	}
-	pids := map[int]bool{}
-	for _, p := range c.Policies {
-		where := fmt.Sprintf("policy %q", p.Name)
-		if pids[p.ID] {
-			return fmt.Errorf("%s: id %d is used twice", where, p.ID)
-		}
-		pids[p.ID] = true
-		if p.Leak.DNSServer != "" {
-			if _, err := netip.ParseAddr(p.Leak.DNSServer); err != nil {
-				return fmt.Errorf("%s: DNS server %q is not an address", where, p.Leak.DNSServer)
+	checkSettings := func(where string, s Settings) error {
+		if d := s.Leak.DNSServer; d != "" && d != DNSAnnounced {
+			if _, err := netip.ParseAddr(d); err != nil {
+				return fmt.Errorf("%s: DNS server %q is not an address", where, d)
 			}
 		}
-		if p.Leak.IPv6 != LeakIPv6Tunnel && p.Leak.IPv6 != LeakIPv6Block {
-			return fmt.Errorf("%s: ipv6 %q: want block or nothing", where, p.Leak.IPv6)
+		if v := s.Leak.IPv6; v != "" && v != LeakIPv6Tunnel && v != LeakIPv6Block {
+			return fmt.Errorf("%s: ipv6 %q: want tunnel, block or nothing", where, v)
 		}
+		for _, t := range s.Tunnels {
+			if !ids[t] {
+				return fmt.Errorf("%s: unknown tunnel %q", where, t)
+			}
+		}
+		return nil
+	}
+	if err := checkSettings("global settings", c.Global); err != nil {
+		return err
+	}
+	folders := map[string]bool{}
+	for _, f := range c.Folders {
+		if strings.TrimSpace(f.Name) == "" {
+			return errors.New("a folder has no name")
+		}
+		if folders[f.Name] {
+			return fmt.Errorf("folder %q exists twice", f.Name)
+		}
+		folders[f.Name] = true
+		if err := checkSettings(fmt.Sprintf("folder %q", f.Name), f.Settings); err != nil {
+			return err
+		}
+	}
+	pids := map[int]bool{}
+	for _, own := range c.Policies {
+		where := fmt.Sprintf("policy %q", own.Name)
+		if pids[own.ID] {
+			return fmt.Errorf("%s: id %d is used twice", where, own.ID)
+		}
+		pids[own.ID] = true
+		if own.Folder != "" && !folders[own.Folder] {
+			// A folder named only by its policies: an empty one.
+			c.Folders = append(c.Folders, Folder{Name: own.Folder})
+			folders[own.Folder] = true
+		}
+		if err := checkSettings(where, Settings{Tunnels: own.Tunnels, Leak: own.Leak}); err != nil {
+			return err
+		}
+		p := c.Effective(own)
 		switch p.Action {
 		case "", ActionTunnel:
 			if len(p.Tunnels) == 0 && (c.Mode != ModeConnected || !c.usesRouter(&p)) {
 				return fmt.Errorf("%s: no tunnel chosen", where)
-			}
-			for _, t := range p.Tunnels {
-				if !ids[t] {
-					return fmt.Errorf("%s: unknown tunnel %q", where, t)
-				}
 			}
 		case ActionDirect, ActionBlock:
 		default:

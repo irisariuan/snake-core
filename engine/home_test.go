@@ -37,11 +37,11 @@ func (w markWorld) DialDirect(ctx context.Context, network string, dst netip.Add
 // the router stopped offering.
 func TestHomeRoutes(t *testing.T) {
 	r := newRig(t, []config.Policy{
-		{ID: 1, Name: "tagged", Enabled: true, Tunnels: []string{"tokyo"}, RouterPolicy: "Tokyo apps", CIDRs: []string{"203.0.113.0/24"}, KillSwitch: true},
-		{ID: 2, Name: "registered", Enabled: true, Tunnels: []string{"nyc"}, RouterPolicy: "Work", CIDRs: []string{"198.51.100.0/24"}, KillSwitch: true},
-		{ID: 3, Name: "gone, strict", Enabled: true, Tunnels: []string{"tokyo"}, RouterPolicy: "Removed", CIDRs: []string{"192.0.2.0/25"}, KillSwitch: true},
+		{ID: 1, Name: "tagged", Enabled: true, Tunnels: []string{"tokyo"}, RouterPolicy: "Tokyo apps", CIDRs: []string{"203.0.113.0/24"}, KillSwitch: config.Ptr(true)},
+		{ID: 2, Name: "registered", Enabled: true, Tunnels: []string{"nyc"}, RouterPolicy: "Work", CIDRs: []string{"198.51.100.0/24"}, KillSwitch: config.Ptr(true)},
+		{ID: 3, Name: "gone, strict", Enabled: true, Tunnels: []string{"tokyo"}, RouterPolicy: "Removed", CIDRs: []string{"192.0.2.0/25"}, KillSwitch: config.Ptr(true)},
 		{ID: 4, Name: "gone, loose", Enabled: true, Tunnels: []string{"tokyo"}, RouterPolicy: "Removed", CIDRs: []string{"192.0.2.128/25"}},
-		{ID: 5, Name: "device only", Enabled: true, Tunnels: []string{"nyc"}, CIDRs: []string{"100.64.0.0/24"}, KillSwitch: true},
+		{ID: 5, Name: "device only", Enabled: true, Tunnels: []string{"nyc"}, CIDRs: []string{"100.64.0.0/24"}, KillSwitch: config.Ptr(true)},
 		{ID: 6, Name: "blocked", Enabled: true, Action: config.ActionBlock, CIDRs: []string{"100.64.1.0/24"}},
 	})
 	r.e.plat = markWorld{r.w}
