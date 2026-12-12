@@ -151,14 +151,13 @@ func call(method, path string, in, out any) error {
 	req, _ := http.NewRequest(method, "http://snake"+path, body)
 	resp, err := client.Do(req)
 	if err != nil {
-		var ne *net.OpError
-		if errors.As(err, &ne) {
-			if errors.Is(err, os.ErrNotExist) || strings.Contains(err.Error(), "no such file") {
-				return fmt.Errorf("the helper is not running (no %s); install it from the Snake app's Helper page", *socket)
-			}
-			if errors.Is(err, os.ErrPermission) || strings.Contains(err.Error(), "permission denied") {
-				return fmt.Errorf("the helper's socket %s belongs to another user", *socket)
-			}
+		// A unix socket fails inside a net.OpError; a Windows named pipe
+		// gives the system's own error.
+		if errors.Is(err, os.ErrNotExist) || strings.Contains(err.Error(), "no such file") {
+			return fmt.Errorf("the helper is not running (no %s); install it from the Snake app's Helper page", *socket)
+		}
+		if errors.Is(err, os.ErrPermission) || strings.Contains(err.Error(), "permission denied") {
+			return fmt.Errorf("the helper's socket %s belongs to another user", *socket)
 		}
 		return err
 	}
