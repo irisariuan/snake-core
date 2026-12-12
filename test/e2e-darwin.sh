@@ -115,7 +115,8 @@ check "installed: restarts when it stops" "$(P1=$(pgrep -f PrivilegedHelperTools
 check "reinstall over a running one" "$("$BIN/snaked" install -socket-owner "$U" 2>&1)" "installed and running"
 check "uninstall" "$("$BIN/snaked" uninstall 2>&1)" "removed"
 kill $DOG 2>/dev/null
-check "removed: no service" "$(launchctl print system/com.ariuan.snake.helper 2>/dev/null | grep -c state)" "0"
+launchctl print system/com.ariuan.snake.helper 2>&1 | head -12
+check "removed: no service" "$(launchctl print system/com.ariuan.snake.helper >/dev/null 2>&1 && echo still there || echo gone)" "gone"
 check "removed: no files" "$(ls /Library/LaunchDaemons/com.ariuan.snake.helper.plist /Library/PrivilegedHelperTools/com.ariuan.snake.helper /var/run/snake.sock 2>/dev/null | wc -l | tr -d ' ')" "0"
 check "removed: half routes gone" "$(netstat -nr -f inet | awk '$1=="0/1"||$1=="128.0/1"' | wc -l | tr -d ' ')" "0"
 check "removed: internet reachable" "$($T connect "$GH:443")" "connected"

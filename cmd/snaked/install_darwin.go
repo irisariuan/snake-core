@@ -87,6 +87,12 @@ func uninstall(args []string) error {
 		fmt.Fprintf(os.Stderr, "launchctl bootout: %v: %s\n", err, strings.TrimSpace(string(out)))
 	}
 	waitGone(socketPath, 10*time.Second)
+	// launchd forgets the job a moment after the process has gone.
+	for end := time.Now().Add(10 * time.Second); time.Now().Before(end); time.Sleep(200 * time.Millisecond) {
+		if exec.Command("launchctl", "print", "system/"+label).Run() != nil {
+			break
+		}
+	}
 	os.Remove(installJob)
 	os.Remove(installBin)
 	os.Remove(socketPath)
