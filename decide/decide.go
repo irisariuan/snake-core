@@ -87,6 +87,9 @@ func New(c *config.Config, asn ASNPrefixes) *Engine {
 		pols = []config.Policy{MimicPolicy(c)}
 	}
 	for _, p := range pols {
+		if p.ID != config.MimicPolicyID {
+			p = c.Effective(p)
+		}
 		if !p.Enabled {
 			continue
 		}
@@ -142,7 +145,7 @@ func MimicPolicy(c *config.Config) config.Policy {
 	if r, ok := c.SavedRouter(m.Router); ok && r.Name != "" {
 		name = "Mimic " + r.Name
 	}
-	p := config.Policy{ID: config.MimicPolicyID, Name: name, Enabled: true, AllTraffic: true, KillSwitch: m.KillSwitch}
+	p := config.Policy{ID: config.MimicPolicyID, Name: name, Enabled: true, AllTraffic: true, KillSwitch: config.Ptr(m.KillSwitch)}
 	if m.Tunnel != "" {
 		p.Tunnels = []string{m.Tunnel}
 	} else {
@@ -266,11 +269,11 @@ func (p *policy) leak(f Flow, dot, doh bool) string {
 		return ""
 	}
 	switch {
-	case dot && l.BlockDoT && f.Port == 853:
+	case dot && config.On(l.BlockDoT) && f.Port == 853:
 		return "leak:dot"
-	case l.BlockQUIC && f.Network == "udp" && f.Port == 443:
+	case config.On(l.BlockQUIC) && f.Network == "udp" && f.Port == 443:
 		return "leak:quic"
-	case doh && l.BlockDoH && f.Port == 443 && config.IsDoH(f.Dst, f.Names):
+	case doh && config.On(l.BlockDoH) && f.Port == 443 && config.IsDoH(f.Dst, f.Names):
 		return "leak:doh"
 	case l.IPv6 == config.LeakIPv6Block && f.Dst.IsValid() && !f.Dst.Unmap().Is4():
 		return "leak:ipv6"
@@ -317,8 +320,8 @@ func (p *policy) verdict(action, rule string) Verdict {
 	v := Verdict{Action: action, Policy: p.p.ID, PolicyName: p.p.Name, Rule: rule, Matched: true}
 	if action == config.ActionTunnel {
 		v.Tunnels = p.p.Tunnels
-		v.KillSwitch = p.p.KillSwitch
-		v.DNSServer = p.p.Leak.DNSServer
+		v.KillSwitch = config.On(p.p.KillSwitch)
+		v.DNSServer = p.p.Leak.Server()
 	}
 	return v
 }

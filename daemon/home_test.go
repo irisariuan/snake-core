@@ -70,7 +70,7 @@ func TestHome(t *testing.T) {
 	cfg := config.Default()
 	cfg.Tunnels = []config.Tunnel{{ID: "own", Type: config.TypeWireGuard}}
 	cfg.Policies = []config.Policy{
-		{ID: 1, Name: "browser", Enabled: true, Tunnels: []string{"own"}, CIDRs: []string{"127.0.0.0/8"}, KillSwitch: true},
+		{ID: 1, Name: "browser", Enabled: true, Tunnels: []string{"own"}, CIDRs: []string{"127.0.0.0/8"}, KillSwitch: config.Ptr(true)},
 		{ID: 2, Name: "work", Enabled: true, Tunnels: []string{"own"}, Apps: []string{"name:Slack"}},
 	}
 	d := &Daemon{sys: sys, eng: engine.New(sys), cfg: cfg, logf: t.Logf, homeKick: make(chan struct{}, 1)}

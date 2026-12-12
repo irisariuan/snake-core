@@ -12,7 +12,7 @@ func TestLeakProtection(t *testing.T) {
 	c.Tunnels = []config.Tunnel{{ID: "t", Type: config.TypeWireGuard, Enabled: true}}
 	c.Policies = []config.Policy{
 		{ID: 1, Name: "browser", Enabled: true, Tunnels: []string{"t"}, Apps: []string{"name:Browser"},
-			Leak: config.Leak{BlockDoT: true, BlockDoH: true, BlockQUIC: true, IPv6: config.LeakIPv6Block, DNSServer: "10.64.0.53"}},
+			Leak: config.Leak{BlockDoT: config.Ptr(true), BlockDoH: config.Ptr(true), BlockQUIC: config.Ptr(true), IPv6: config.LeakIPv6Block, DNSServer: "10.64.0.53"}},
 		{ID: 2, Name: "sites", Enabled: true, Tunnels: []string{"t"}, Domains: []string{"example.org"}},
 	}
 	if err := c.Validate(); err != nil {
@@ -67,7 +67,7 @@ func TestEncryptedDNSModes(t *testing.T) {
 		c.BlockDoT, c.BlockDoH = dot, doh
 		c.Tunnels = []config.Tunnel{{ID: "t", Type: config.TypeWireGuard, Enabled: true}}
 		c.Policies = []config.Policy{{ID: 1, Name: "browser", Enabled: true, Tunnels: []string{"t"}, Apps: []string{"name:Browser"},
-			Leak: config.Leak{BlockDoT: true, BlockDoH: true}}}
+			Leak: config.Leak{BlockDoT: config.Ptr(true), BlockDoH: config.Ptr(true)}}}
 		if err := c.Validate(); err != nil {
 			t.Fatal(err)
 		}
