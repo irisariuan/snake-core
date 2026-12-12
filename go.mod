@@ -4,7 +4,7 @@ go 1.26.0
 
 require (
 	github.com/irisariuan/snake v1.3.23-0.20261212083752-32238ff9ee2d
-	github.com/irisariuan/snakey-protocol v0.0.0-20261212164400-a0e313839bcc
+	github.com/irisariuan/snakey-protocol v0.0.0-20261212164702-7fc47cdabcef
 	golang.org/x/net v0.63.0
 	golang.org/x/sys v0.50.0
 	golang.zx2c4.com/wireguard v0.0.0-20261024220952-b3bc704ef0ee
@@ -25,4 +25,4 @@ require (
 	golang.zx2c4.com/wintun v0.0.0-20230126152724-0fa3db229ce2 // indirect
 )
 
-replace github.com/quic-go/quic-go => github.com/irisariuan/snakey-protocol/third_party/quic-go v0.0.0-20261212164400-a0e313839bcc
+replace github.com/quic-go/quic-go => github.com/irisariuan/snakey-protocol/third_party/quic-go v0.0.0-20261212164702-7fc47cdabcef
