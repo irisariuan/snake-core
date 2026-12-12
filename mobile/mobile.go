@@ -1,0 +1,225 @@
+// Package mobile is the core as a library inside a phone app, in a form
+// `gomobile bind` can hand to Kotlin and Swift: only strings, numbers,
+// byte slices and interfaces cross the border.
+//
+// The app owns everything the operating system gives only to apps: the
+// virtual interface (Android: VpnService), the lookup of the app behind
+// a connection, the state of the real network. It tells the core
+// through Host. The core routes, runs the tunnels, and answers the same
+// local API as the desktop helper (Call), whether it is routing or not.
+package mobile
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http/httptest"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/irisariuan/snake-core/config"
+	"github.com/irisariuan/snake-core/daemon"
+	"github.com/irisariuan/snake-core/platform"
+)
+
+// Host is implemented by the app.
+type Host interface {
+	// Protect keeps a socket that is not connected yet out of the
+	// virtual interface (Android: VpnService.protect). false: it could
+	// not, and the socket is not used.
+	Protect(fd int32) bool
+	// App returns the id of the app that owns a connection (Android:
+	// the package name), "" when it is not known. protocol is 6 (TCP)
+	// or 17 (UDP); the source is the app's side.
+	App(protocol int32, srcIP string, srcPort int32, dstIP string, dstPort int32) string
+	// Gateway is the address of the real network's IPv4 router, ""
+	// when there is none.
+	Gateway() string
+	// Resolvers are the addresses of the real network's resolvers,
+	// separated by commas.
+	Resolvers() string
+	// Log receives one line of the core's log.
+	Log(line string)
+}
+
+// Response is the answer to a Call.
+type Response struct {
+	Status int    // HTTP status
+	Body   []byte // JSON
+}
+
+// Core is the core inside the app.
+type Core struct {
+	path string
+	host Host
+	off  *daemon.Offline
+
+	mu   sync.Mutex
+	d    *daemon.Daemon
+	stop context.CancelFunc
+}
+
+// Open prepares the core. dir is a folder only the app can read: the
+// configuration (it holds tunnel keys) is kept there as client.json.
+func Open(dir string, host Host) (*Core, error) {
+	if host == nil {
+		return nil, errors.New("no host")
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, err
+	}
+	path := filepath.Join(dir, "client.json")
+	off, err := daemon.NewOffline(path)
+	if err != nil {
+		return nil, err
+	}
+	return &Core{path: path, host: host, off: off}, nil
+}
+
+// TunSetup is what the app must give the virtual interface before it
+// hands it to Start, as JSON: {"addr4","prefix4","addr6","prefix6",
+// "dns4","dns6","mtu"}. All traffic (0.0.0.0/0 and ::/0) is routed into
+// the interface; dns4 and dns6 are the resolvers apps are given.
+func TunSetup() string {
+	b, _ := json.Marshal(map[string]any{
+		"addr4": platform.Addr4.Addr().String(), "prefix4": platform.Addr4.Bits(),
+		"addr6": platform.Addr6.Addr().String(), "prefix6": platform.Addr6.Bits(),
+		"dns4": platform.DNS4.String(), "dns6": platform.DNS6.String(),
+		"mtu": platform.MTU,
+	})
+	return string(b)
+}
+
+// Version is the core's version.
+func Version() string { return daemon.Version }
+
+// Call runs one request of the local API (see daemon.Handler), for
+// example Call("GET", "/v1/status", nil). It works whether the core is
+// routing or not; a configuration saved while it routes applies at
+// once.
+func (c *Core) Call(method, path string, body []byte) *Response {
+	c.mu.Lock()
+	h := c.off.Handler()
+	if c.d != nil {
+		h = c.d.Handler()
+	}
+	c.mu.Unlock()
+	req := httptest.NewRequest(method, path, bytes.NewReader(body))
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	return &Response{Status: rec.Code, Body: rec.Body.Bytes()}
+}
+
+// Running reports whether the core is routing.
+func (c *Core) Running() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.d != nil
+}
+
+// start routes through sys until Stop. The core owns sys's device.
+func (c *Core) start(sys platform.System) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.d != nil {
+		sys.Device().Close()
+		return errors.New("already routing")
+	}
+	d, err := daemon.Start(c.path, sys, c.logf)
+	if err != nil {
+		sys.Close()
+		sys.Device().Close()
+		return err
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	go daemon.WatchSleep(ctx, 2*time.Second, 10*time.Second, d.Woke)
+	go d.WatchHome(ctx)
+	c.d, c.stop = d, cancel
+	c.logf("snake core %s: routing through %s", daemon.Version, sys.Name())
+	return nil
+}
+
+// Stop ends routing and closes the virtual interface. It does nothing
+// when the core is not routing.
+func (c *Core) Stop() {
+	c.mu.Lock()
+	d, stop := c.d, c.stop
+	c.d, c.stop = nil, nil
+	c.mu.Unlock()
+	if d == nil {
+		return
+	}
+	stop()
+	d.Close()
+}
+
+// NetworkChanged tells the core that the device moved to another real
+// network: the tunnels get new sessions at once and connected mode
+// looks whether this network is home.
+func (c *Core) NetworkChanged() {
+	c.mu.Lock()
+	d := c.d
+	c.mu.Unlock()
+	if d != nil {
+		d.NetworkChanged()
+	}
+}
+
+// Woke tells the core that the device has been asleep, where the app
+// hears of it sooner than the core's own clock check.
+func (c *Core) Woke() {
+	c.mu.Lock()
+	d := c.d
+	c.mu.Unlock()
+	if d != nil {
+		d.Woke(0)
+	}
+}
+
+func (c *Core) logf(format string, args ...any) {
+	c.host.Log(strings.TrimRight(fmt.Sprintf(format, args...), "\n"))
+}
+
+// hostAdapter turns the app's Host into the platform's.
+type hostAdapter struct{ h Host }
+
+func (a hostAdapter) Protect(fd int) error {
+	if !a.h.Protect(int32(fd)) {
+		return errors.New("the socket could not be kept out of the virtual interface")
+	}
+	return nil
+}
+
+func (a hostAdapter) App(network string, src, dst netip.AddrPort) config.App {
+	proto := int32(6)
+	if strings.HasPrefix(network, "udp") {
+		proto = 17
+	}
+	id := a.h.App(proto, src.Addr().Unmap().String(), int32(src.Port()), dst.Addr().Unmap().String(), int32(dst.Port()))
+	return config.App{ID: id}
+}
+
+func (a hostAdapter) Gateway() netip.Addr {
+	gw, _ := netip.ParseAddr(strings.TrimSpace(a.h.Gateway()))
+	return gw.Unmap()
+}
+
+func (a hostAdapter) Resolvers() []netip.Addr { return parseAddrs(a.h.Resolvers()) }
+
+// parseAddrs reads addresses separated by commas or spaces; a zone
+// ("fe80::1%wlan0") is kept, anything that is not an address skipped.
+func parseAddrs(s string) []netip.Addr {
+	var out []netip.Addr
+	for _, f := range strings.FieldsFunc(s, func(r rune) bool { return r == ',' || r == ' ' }) {
+		if a, err := netip.ParseAddr(f); err == nil {
+			out = append(out, a)
+		}
+	}
+	return out
+}
