@@ -257,7 +257,7 @@ type Status struct {
 func (d *Daemon) Status() Status {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	s := Status{Version: Version, Running: true, Build: Build(), Mode: d.cfg.Mode, Interface: d.sys.Name(), Stats: d.eng.Stats(), Tunnels: []TunnelStatus{}, OpenVPN: ovpn.Available, Snakey: snakeyWorks(d.sys), Home: d.home}
+	s := Status{Version: Version, Running: true, Build: Build(), Mode: d.cfg.Mode, Interface: d.sys.Name(), Stats: d.eng.Stats(), Tunnels: []TunnelStatus{}, OpenVPN: ovpn.Available, Snakey: d.snakeyWorks(), Home: d.home}
 	for _, t := range d.cfg.Tunnels {
 		ts := TunnelStatus{ID: t.ID, Name: t.Name, Type: t.Type, Error: d.errs[t.ID]}
 		if tun, ok := d.tunnels[t.ID]; ok {
@@ -404,12 +404,15 @@ func (t snakeyTunnel) counters() (uint64, uint64, time.Time) {
 	return st.Rx, st.Tx, st.Connected
 }
 
-// snakeyWorks reports whether a snakey tunnel's own sockets can be kept
-// out of the capture: not where that takes a mark (Linux) or a call
-// per socket (phones), neither of which the library offers.
-func snakeyWorks(sys platform.System) bool {
-	_, perSocket := sys.(platform.SocketProtector)
-	return sys.Mark() == 0 && !perSocket
+// snakeyWorks: the snakey library's own sockets can be kept out of the
+// capture here. That needs a route per server address (macOS); not a
+// mark (Linux) and not a call per socket (phones, SocketProtector),
+// neither of which the library offers.
+func (d *Daemon) snakeyWorks() bool {
+	if _, perSocket := d.sys.(platform.SocketProtector); perSocket {
+		return false
+	}
+	return d.sys.Mark() == 0
 }
 
 func (d *Daemon) openSnakey(t config.Tunnel, logf func(string, ...any)) (running, error) {
@@ -417,7 +420,7 @@ func (d *Daemon) openSnakey(t config.Tunnel, logf func(string, ...any)) (running
 	// mark them, and on Linux the mark is what keeps a tunnel's own
 	// traffic out of the capture. macOS uses a route per server
 	// address (Protect), which the library does ask for.
-	if !snakeyWorks(d.sys) {
+	if !d.snakeyWorks() {
 		return nil, errors.New("snakey tunnels do not work on this system yet")
 	}
 	// Both transports are tried, 5 s each, before the dial gives up.

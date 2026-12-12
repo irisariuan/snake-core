@@ -74,7 +74,7 @@ jobs:
           git clone --depth 1 --branch "$BRANCH" https://github.com/irisariuan/snake-app app || git clone --depth 1 https://github.com/irisariuan/snake-app app
           git -C app log --oneline -1
           if [ ! -d app/android ]; then echo "this branch of snake-app has no Android app yet"; exit 0; fi
-          cp snakecore.aar app/android/app/libs/
+          mkdir -p app/android/app/libs && cp snakecore.aar app/android/app/libs/
           cd app/android
           ./gradlew --no-daemon --stacktrace assembleFullDebug
           ls -l app/build/outputs/apk/full/debug/

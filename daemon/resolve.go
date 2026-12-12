@@ -38,7 +38,7 @@ func (d *Daemon) directResolver() *net.Resolver {
 				if len(all) == 0 {
 					return nil, errors.New("this network has no resolver")
 				}
-				ap = netip.AddrPortFrom(all[int(d.resolverTurn.Add(1))%len(all)].Unmap(), 53)
+				ap = netip.AddrPortFrom(all[int(d.resolverTurn.Add(1)%uint32(len(all)))].Unmap(), 53)
 			}
 			return d.sys.DialDirect(ctx, network, ap)
 		},
