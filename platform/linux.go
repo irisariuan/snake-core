@@ -1,0 +1,104 @@
+//go:build linux
+
+package platform
+
+import (
+	"context"
+	"fmt"
+	"net"
+	"net/netip"
+	"strconv"
+	"syscall"
+
+	"github.com/irisariuan/snake-core/config"
+	"github.com/irisariuan/snake-core/procinfo"
+	"golang.org/x/sys/unix"
+	"golang.zx2c4.com/wireguard/tun"
+)
+
+// Linux: every packet without the core's mark is looked up in a routing
+// table of its own whose only route is the virtual interface. The core's
+// own sockets carry the mark and use the normal tables.
+const (
+	mark  = 0x736e // "sn"
+	table = "29550"
+	prio  = "9550"
+)
+
+type linux struct {
+	dev  tun.Device
+	name string
+}
+
+// Open creates the virtual interface and routes the device's traffic
+// into it. It needs root (CAP_NET_ADMIN).
+func Open(name string) (System, error) {
+	if name == "" {
+		name = "snake0"
+	}
+	dev, err := tun.CreateTUN(name, MTU)
+	if err != nil {
+		return nil, fmt.Errorf("create %s: %w", name, err)
+	}
+	l := &linux{dev: dev, name: name}
+	steps := [][]string{
+		{"addr", "add", Addr4.String(), "dev", name},
+		{"-6", "addr", "add", Addr6.String(), "dev", name},
+		{"link", "set", name, "up"},
+		{"route", "add", "default", "dev", name, "table", table},
+		{"rule", "add", "not", "fwmark", strconv.Itoa(mark), "lookup", table, "priority", prio},
+	}
+	v6 := [][]string{
+		{"-6", "route", "add", "default", "dev", name, "table", table},
+		{"-6", "rule", "add", "not", "fwmark", strconv.Itoa(mark), "lookup", table, "priority", prio},
+	}
+	for i, s := range steps {
+		if _, err := run("ip", s...); err != nil {
+			// IPv6 can be off in the kernel: the address step may fail.
+			if i == 1 {
+				v6 = nil
+				continue
+			}
+			l.Close()
+			dev.Close()
+			return nil, err
+		}
+	}
+	for _, s := range v6 {
+		if _, err := run("ip", s...); err != nil {
+			break
+		}
+	}
+	return l, nil
+}
+
+func (l *linux) Device() tun.Device { return l.dev }
+func (l *linux) Name() string       { return l.name }
+func (l *linux) Mark() uint32       { return mark }
+
+func (l *linux) Protect(netip.Addr) error { return nil } // the mark does it
+
+func (l *linux) DialDirect(ctx context.Context, network string, dst netip.AddrPort) (net.Conn, error) {
+	d := net.Dialer{Control: func(_, _ string, c syscall.RawConn) error {
+		var serr error
+		if err := c.Control(func(fd uintptr) {
+			serr = unix.SetsockoptInt(int(fd), unix.SOL_SOCKET, unix.SO_MARK, mark)
+		}); err != nil {
+			return err
+		}
+		return serr
+	}}
+	return d.DialContext(ctx, network, dst.String())
+}
+
+func (l *linux) App(network string, src, dst netip.AddrPort) config.App {
+	a, _ := procinfo.Find(network, src, dst)
+	return a
+}
+
+func (l *linux) Close() error {
+	// The routes go with the interface; the rules do not.
+	run("ip", "rule", "del", "not", "fwmark", strconv.Itoa(mark), "lookup", table, "priority", prio)
+	run("ip", "-6", "rule", "del", "not", "fwmark", strconv.Itoa(mark), "lookup", table, "priority", prio)
+	return nil
+}

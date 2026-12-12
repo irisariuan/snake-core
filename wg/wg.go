@@ -33,15 +33,19 @@ type Options struct {
 	// Resolve turns a peer's host name into an address, outside the
 	// tunnel. nil: the system resolver.
 	Resolve func(ctx context.Context, host string) (netip.Addr, error)
+	// Mark, when not zero, is set on the tunnel's own packets (Linux
+	// SO_MARK), so routing rules can keep them out of the captured path.
+	Mark uint32
 	// Logf receives errors (nil: dropped).
 	Logf func(format string, args ...any)
 }
 
 // Tunnel is a running WireGuard tunnel.
 type Tunnel struct {
-	conf *wgconf.Conf
-	dev  *device.Device
-	net  *netstack.Net
+	conf      *wgconf.Conf
+	dev       *device.Device
+	net       *netstack.Net
+	endpoints []netip.Addr
 }
 
 // Open parses conf (a wg-quick file) and starts the tunnel.
@@ -84,11 +88,25 @@ func Open(ctx context.Context, conf string, o Options) (*Tunnel, error) {
 		dev.Close()
 		return nil, fmt.Errorf("configure: %w", err)
 	}
+	if o.Mark != 0 {
+		if err := dev.IpcSet(fmt.Sprintf("fwmark=%d\n", o.Mark)); err != nil {
+			dev.Close()
+			return nil, fmt.Errorf("mark: %w", err)
+		}
+	}
 	if err := dev.Up(); err != nil {
 		dev.Close()
 		return nil, fmt.Errorf("start: %w", err)
 	}
-	return &Tunnel{conf: c, dev: dev, net: tnet}, nil
+	t := &Tunnel{conf: c, dev: dev, net: tnet}
+	for _, line := range strings.Split(uapi, "\n") {
+		if v, ok := strings.CutPrefix(line, "endpoint="); ok {
+			if ap, err := netip.ParseAddrPort(v); err == nil {
+				t.endpoints = append(t.endpoints, ap.Addr())
+			}
+		}
+	}
+	return t, nil
 }
 
 // UAPI renders the configuration in the wireguard-go configuration
@@ -210,6 +228,10 @@ func (t *Tunnel) Has(dst netip.Addr) bool {
 	}
 	return false
 }
+
+// Endpoints lists the peers' outside addresses, as resolved when the
+// tunnel started.
+func (t *Tunnel) Endpoints() []netip.Addr { return t.endpoints }
 
 // DNS lists the resolvers the configuration names.
 func (t *Tunnel) DNS() []netip.Addr {
