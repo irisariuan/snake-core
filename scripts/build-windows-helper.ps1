@@ -7,7 +7,7 @@
 # README has "Building with MinGW"). The compiler and the library's
 # dependencies come from MSYS2 (https://www.msys2.org) and are only
 # needed to build: OpenSSL and LZ4 are linked into the helper, fmt and
-# asio are header only, so the helper that comes out needs no DLL
+# asio (fetched from its own repository) are header only, so the helper that comes out needs no DLL
 # besides Windows' own (and wintun.dll at run time, as before).
 #
 # -Test runs the OpenVPN package's test with the same setup instead of
@@ -28,11 +28,24 @@ if (-not (Test-Path 'third_party\openvpn3\client\ovpncli.cpp')) {
     if ($LASTEXITCODE -ne 0) { throw 'could not fetch the OpenVPN 3 source' }
 }
 $env:PATH = "$Msys\mingw64\bin;$Msys\usr\bin;$env:PATH"
-& "$Msys\usr\bin\pacman.exe" -S --needed --noconfirm mingw-w64-x86_64-gcc mingw-w64-x86_64-openssl mingw-w64-x86_64-lz4 mingw-w64-x86_64-fmt mingw-w64-x86_64-asio
+& "$Msys\usr\bin\pacman.exe" -S --needed --noconfirm mingw-w64-x86_64-gcc mingw-w64-x86_64-openssl mingw-w64-x86_64-lz4 mingw-w64-x86_64-fmt
 if ($LASTEXITCODE -ne 0) { throw 'pacman could not install the build tools' }
-foreach ($f in 'lib\libssl.a', 'lib\libcrypto.a', 'lib\liblz4.a', 'include\asio.hpp', 'include\fmt\format.h', 'bin\g++.exe') {
+foreach ($f in 'lib\libssl.a', 'lib\libcrypto.a', 'lib\liblz4.a', 'include\fmt\format.h', 'bin\g++.exe') {
     if (-not (Test-Path "$Msys\mingw64\$f")) { throw "missing $Msys\mingw64\$f" }
 }
+
+# asio (header only, Boost Software License) from its own repository, at
+# the release the Linux build is tested with. MSYS2 has no package of
+# the standalone asio.
+$asioTag = 'asio-1-28-1'
+$asioCommit = '1f8d154829b902dbc45a651587c6c6df948358e8'
+$asioDir = Join-Path $env:TEMP "snake-$asioTag"
+if (-not (Test-Path "$asioDir\asio\include\asio.hpp")) {
+    if (Test-Path $asioDir) { Remove-Item -Recurse -Force $asioDir }
+    git clone --quiet --depth 1 --branch $asioTag https://github.com/chriskohlhoff/asio.git $asioDir
+    if ($LASTEXITCODE -ne 0) { throw 'could not fetch asio' }
+}
+if ((git -C $asioDir rev-parse HEAD) -ne $asioCommit) { throw 'asio is not the expected release' }
 
 # One header of OpenVPN's TAP driver (the library reads the default
 # gateway's hardware address with its definitions). That file is under
@@ -50,7 +63,7 @@ if ((Get-FileHash $tapFile -Algorithm SHA256).Hash -ne $tapHash) { throw 'tap-wi
 $env:CGO_ENABLED = '1'
 $env:CC = 'gcc'
 $env:CXX = 'g++'
-$env:CGO_CXXFLAGS = "-O2 -I$($tapDir -replace '\\', '/')"
+$env:CGO_CXXFLAGS = "-O2 -I$($tapDir -replace '\\', '/') -I$($asioDir -replace '\\', '/')/asio/include"
 g++ --version | Select-Object -First 1
 
 if ($Test) {
