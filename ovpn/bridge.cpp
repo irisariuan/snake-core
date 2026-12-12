@@ -179,6 +179,8 @@ char *ovpn_run(ovpn_client *c)
 
 void ovpn_stop(ovpn_client *c) { c->client.stop(); }
 
+void ovpn_reconnect(ovpn_client *c) { c->client.reconnect(0); }
+
 void ovpn_stats(ovpn_client *c, uint64_t *in, uint64_t *out)
 {
     try

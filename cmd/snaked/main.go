@@ -65,6 +65,10 @@ run:
 	go srv.Serve(ln)
 	log.Printf("snaked %s: routing through %s, API on %s", daemon.Version, sys.Name(), *sock)
 
+	watch, stopWatch := context.WithCancel(context.Background())
+	defer stopWatch()
+	go daemon.WatchSleep(watch, 2*time.Second, 10*time.Second, d.Woke)
+
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM)
 	select {

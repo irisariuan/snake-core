@@ -280,3 +280,17 @@ func (t *Tunnel) Stats() (Stats, error) {
 
 // Close stops the tunnel.
 func (t *Tunnel) Close() { t.dev.Close() }
+
+// Refresh throws the session keys away, so the next packet starts a new
+// handshake. Needed after the machine slept: wireguard-go measures a
+// key's age with a clock that stands still during sleep (time.Since on
+// keypair.created), so it would keep sending with a key the server
+// dropped long ago, until 120 s of awake time have passed. Stopping and
+// starting the device clears the keys (Peer.Stop zeroes them). Open
+// connections survive: they live in the network stack, not the device.
+func (t *Tunnel) Refresh() error {
+	if err := t.dev.Down(); err != nil {
+		return err
+	}
+	return t.dev.Up()
+}

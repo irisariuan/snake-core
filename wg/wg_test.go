@@ -154,6 +154,26 @@ Endpoint = 127.0.0.1:1
 	if d := tun.DNS(); len(d) != 1 || d[0].String() != "10.9.0.1" {
 		t.Fatalf("dns: %v", d)
 	}
+
+	// After a wake-up the keys are thrown away; the next connection
+	// makes a new handshake and works.
+	before := st.LastHandshake
+	time.Sleep(1100 * time.Millisecond) // handshake times have one second steps
+	if err := tun.Refresh(); err != nil {
+		t.Fatal(err)
+	}
+	c, err = tun.DialContext(ctx, "tcp", "10.9.0.1:80")
+	if err != nil {
+		t.Fatalf("dial after Refresh: %v", err)
+	}
+	got, _ = io.ReadAll(c)
+	c.Close()
+	if !strings.HasPrefix(string(got), "hello from") {
+		t.Fatalf("after Refresh: %q", got)
+	}
+	if st, _ = tun.Stats(); !st.LastHandshake.After(before) {
+		t.Fatalf("no new handshake after Refresh: %v then %v", before, st.LastHandshake)
+	}
 }
 
 func TestNoFamily(t *testing.T) {

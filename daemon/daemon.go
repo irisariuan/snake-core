@@ -220,6 +220,9 @@ func (d *Daemon) Test(app config.App, name string, dst netip.Addr) (decide.Verdi
 type running interface {
 	engine.Tunnel
 	Close()
+	// refresh makes the tunnel usable again at once after the machine
+	// slept or changed network.
+	refresh()
 	// counters: bytes received and sent, and when the server was last
 	// heard from (WireGuard: last handshake; OpenVPN: connected since).
 	counters() (rx, tx uint64, seen time.Time)
@@ -235,7 +238,11 @@ func (t wgTunnel) counters() (uint64, uint64, time.Time) {
 	return st.Rx, st.Tx, st.LastHandshake
 }
 
+func (t wgTunnel) refresh() { t.Refresh() }
+
 type ovpnTunnel struct{ *ovpn.Tunnel }
+
+func (t ovpnTunnel) refresh() { t.Reconnect() }
 
 func (t ovpnTunnel) counters() (uint64, uint64, time.Time) {
 	st := t.Stats()
@@ -290,4 +297,19 @@ func (d *Daemon) openOpenVPN(t config.Tunnel, logf func(string, ...any)) (runnin
 		return nil, err
 	}
 	return ovpnTunnel{tun}, nil
+}
+
+// Woke is called when the machine has been asleep: every tunnel gets a
+// new session right away. The virtual interface and the routes stay as
+// they are the whole time, so traffic keeps coming to the helper; the
+// policies decide what happens to it until the tunnel is back (an
+// OpenVPN tunnel holds new connections for up to ovpn.Hold while it
+// reconnects; after that the kill switch setting applies).
+func (d *Daemon) Woke(slept time.Duration) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.logf("awake after %v asleep: refreshing %d tunnel(s)", slept.Round(time.Second), len(d.tunnels))
+	for _, t := range d.tunnels {
+		t.refresh()
+	}
 }

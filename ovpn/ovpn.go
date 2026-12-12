@@ -75,7 +75,13 @@ type Tunnel struct {
 	remote    netip.Addr
 	fatal     string
 	connected time.Time
+	up        chan struct{} // closed while connected; replaced when the session drops
 }
+
+// Hold is how long a new connection waits for a tunnel that is
+// reconnecting before it gives up. While it waits it goes nowhere, so
+// nothing slips out beside the tunnel during a reconnect.
+const Hold = 10 * time.Second
 
 // Open checks the profile (.ovpn text), connects and waits until the
 // server has accepted the client or ctx ends.
@@ -83,7 +89,7 @@ func Open(ctx context.Context, profile string, o Options) (*Tunnel, error) {
 	if o.Logf == nil {
 		o.Logf = func(string, ...any) {}
 	}
-	t := &Tunnel{o: o, done: make(chan struct{}), ready: make(chan struct{})}
+	t := &Tunnel{o: o, done: make(chan struct{}), ready: make(chan struct{}), up: make(chan struct{})}
 	t.h = cgo.NewHandle(t)
 	t.c = C.ovpn_new(C.uintptr_t(t.h))
 	cp, cu, cw := C.CString(profile), C.CString(o.Username), C.CString(o.Password)
@@ -167,11 +173,9 @@ func (t *Tunnel) DialContext(ctx context.Context, network, address string) (net.
 	if err != nil {
 		return nil, fmt.Errorf("dial %s: %w", address, err)
 	}
-	t.mu.RLock()
-	stack := t.net
-	t.mu.RUnlock()
-	if stack == nil {
-		return nil, fmt.Errorf("dial %s: the tunnel is reconnecting", address)
+	stack, err := t.waitUp(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("dial %s: %w", address, err)
 	}
 	if !t.Has(ap.Addr()) {
 		return nil, fmt.Errorf("dial %s: the tunnel does not carry that address", address)
@@ -183,6 +187,48 @@ func (t *Tunnel) DialContext(ctx context.Context, network, address string) (net.
 		return stack.DialUDPAddrPort(netip.AddrPort{}, ap)
 	}
 	return nil, fmt.Errorf("dial %s: unsupported network %s", address, network)
+}
+
+// waitUp returns the network stack of the connected session, waiting up
+// to Hold for a reconnect to finish.
+func (t *Tunnel) waitUp(ctx context.Context) (*netstack.Net, error) {
+	deadline := time.NewTimer(Hold)
+	defer deadline.Stop()
+	for {
+		t.mu.RLock()
+		stack, up, on := t.net, t.up, !t.connected.IsZero()
+		t.mu.RUnlock()
+		if on && stack != nil {
+			return stack, nil
+		}
+		select {
+		case <-up:
+		case <-t.done:
+			return nil, errors.New("the tunnel stopped")
+		case <-deadline.C:
+			return nil, errors.New("the tunnel is reconnecting")
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+}
+
+// Reconnect drops the session and connects again at once. Used after
+// the machine woke up or changed network, instead of waiting for the
+// keepalive to notice that the old session is dead.
+func (t *Tunnel) Reconnect() {
+	t.mu.Lock()
+	t.down()
+	t.mu.Unlock()
+	C.ovpn_reconnect(t.c)
+}
+
+// down marks the session as gone. The caller holds mu.
+func (t *Tunnel) down() {
+	if !t.connected.IsZero() {
+		t.connected = time.Time{}
+		t.up = make(chan struct{})
+	}
 }
 
 // Has reports whether the tunnel can carry traffic to dst: it has a
@@ -402,10 +448,13 @@ func snakeOvpnEvent(h C.uintptr_t, isErr, fatal C.int, name, info *C.char) {
 	t.mu.Lock()
 	switch {
 	case n == "CONNECTED":
-		t.connected = time.Now()
+		if t.connected.IsZero() {
+			t.connected = time.Now()
+			close(t.up)
+		}
 		t.fatal = ""
 	case n == "DISCONNECTED" || n == "RECONNECTING":
-		t.connected = time.Time{}
+		t.down()
 	}
 	if isErr != 0 {
 		t.fatal = strings.TrimSpace(strings.ToLower(strings.ReplaceAll(n, "_", " ")) + ": " + i)

@@ -43,3 +43,4 @@ func (t *Tunnel) Endpoints() []netip.Addr { return nil }
 func (t *Tunnel) Routes() []netip.Prefix  { return nil }
 func (t *Tunnel) Stats() Stats            { return Stats{} }
 func (t *Tunnel) Close()                  {}
+func (t *Tunnel) Reconnect()              {}
