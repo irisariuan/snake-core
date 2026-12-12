@@ -40,3 +40,42 @@ func TestAppRuleChildren(t *testing.T) {
 		t.Error("an id rule cannot cover children: parents are known by path only")
 	}
 }
+
+// A service the system runs for an app follows the app's rules without
+// children:, by path and by name; an id: rule cannot (an owner is known
+// by its path only).
+func TestAppRuleOwners(t *testing.T) {
+	net := App{
+		Path:   "/System/Library/Frameworks/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.Networking.xpc/Contents/MacOS/com.apple.WebKit.Networking",
+		Owners: []string{"/Applications/Safari.app/Contents/MacOS/Safari"},
+	}
+	for rule, want := range map[string]bool{
+		"/Applications/Safari.app":          true,
+		"name:safari":                       true,
+		"children:/Applications/Safari.app": true,
+		"name:com.apple.WebKit.Networking":  true,
+		"/Applications/Firefox.app":         false,
+		"id:com.apple.Safari":               false,
+	} {
+		r, err := ParseApp(rule)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := r.Match(net); got != want {
+			t.Errorf("%s matches Safari's network service = %v, want %v", rule, got, want)
+		}
+	}
+	// A tool that the service started is a child: only children: covers it.
+	tool := App{Path: "/usr/bin/curl", Parents: []string{net.Path}, Owners: net.Owners}
+	if r, _ := ParseApp("/Applications/Safari.app"); r.Match(tool) {
+		t.Error("a program started by a service matched without children:")
+	}
+	if r, _ := ParseApp("children:/Applications/Safari.app"); !r.Match(tool) {
+		t.Error("a program started by a service did not match with children:")
+	}
+	// The same service working for no one, or for another app, is free.
+	alone := App{Path: net.Path}
+	if r, _ := ParseApp("/Applications/Safari.app"); r.Match(alone) {
+		t.Error("a service with no owner matched an app's rule")
+	}
+}

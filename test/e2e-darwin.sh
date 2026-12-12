@@ -37,6 +37,7 @@ cat > "$BIN/client.json" <<EOF
  "policies":[
   {"id":1,"name":"blocked app","enabled":true,"action":"block","apps":["name:blockedtool"]},
   {"id":4,"name":"blocked with children","enabled":true,"action":"block","apps":["children:name:parenttool"]},
+  {"id":5,"name":"blocked Safari","enabled":true,"action":"block","apps":["/Applications/Safari.app"]},
   {"id":2,"name":"by address","enabled":true,"tunnels":["home"],"cidrs":["10.9.0.0/24"]},
   {"id":3,"name":"blocked name","enabled":true,"action":"block","domains":["example.org"]}],
  "rule_lists":[]}
@@ -52,7 +53,7 @@ check "before: internet reachable" "$($T connect "$GH:443")" "connected"
 "$BIN/snaked" -config "$BIN/client.json" -socket "$BIN/snake.sock" > "$BIN/snaked.log" 2>&1 &
 SNK=$!
 # Watchdog: whatever happens below, give the network back.
-( sleep 75; kill $SNK 2>/dev/null; sleep 2; kill -9 $SNK 2>/dev/null
+( sleep 110; kill $SNK 2>/dev/null; sleep 2; kill -9 $SNK 2>/dev/null
   for r in 0.0.0.0/1 128.0.0.0/1; do route -q -n delete -inet $r >/dev/null 2>&1; done
   for r in ::/1 8000::/1; do route -q -n delete -inet6 $r >/dev/null 2>&1; done ) &
 DOG=$!
@@ -80,6 +81,24 @@ if [ -S "$BIN/snake.sock" ]; then
 	EX=$($T lookup "$RESOLVER" example.org)
 	check "blocked name still resolves" "$([ -n "$EX" ] && echo yes)" "yes"
 	check "blocked name is refused" "$($T connect "$EX:80" | grep -c 'ERROR')" "1"
+
+	# Safari itself opens no web connection: macOS runs WebKit's
+	# network service for it, outside Safari.app and not as Safari's
+	# child. A rule that names Safari the way Finder shows it must
+	# cover that service.
+	ls -ld /Applications/Safari.app 2>&1
+	sudo -u "#${SUDO_UID:-0}" open -a Safari "http://$GH/" 2>&1
+	SAF=0
+	for i in $(seq 25); do
+		sleep 1
+		SAF=$(api http://snake/v1/records | sed 's/},{"time"/}\
+{"time"/g' | grep '/Applications/Safari.app/Contents/MacOS/Safari' | grep -c '"via":"block"')
+		[ "$SAF" -gt 0 ] && break
+	done
+	check "Safari's network service follows Safari's rule" "$([ "$SAF" -gt 0 ] && echo yes)" "yes"
+	api http://snake/v1/records | sed 's/},{"time"/}\
+{"time"/g' | grep -i 'safari\|webkit' | cut -c1-700 | head -8
+	sudo -u "#${SUDO_UID:-0}" osascript -e 'quit app "Safari"' >/dev/null 2>&1
 
 	RECORDS=$(api http://snake/v1/records)
 	STATUS=$(api http://snake/v1/status)
@@ -118,6 +137,9 @@ check "service is running" "$(launchctl print system/com.ariuan.snake.helper | g
 check "socket belongs to the user" "$(stat -f %u /var/run/snake.sock 2>&1)" "$U"
 check "the user can ask the helper" "$(sudo -u "#$U" curl -s -m 5 --unix-socket /var/run/snake.sock http://snake/v1/status | grep -c '"mode":"isolated"')" "1"
 check "another user cannot" "$(sudo -u nobody curl -s -m 5 --unix-socket /var/run/snake.sock http://snake/v1/status | grep -c mode)" "0"
+# The app tells an outdated helper by this value: the installed helper
+# must report the hash of the program file it was installed from.
+check "installed helper reports its build" "$(curl -s -m 5 --unix-socket /var/run/snake.sock http://snake/v1/status | sed -n 's/.*"build":"\([0-9a-f]*\)".*/\1/p')" "$(shasum -a 256 "$BIN/snaked" | cut -d' ' -f1)"
 check "installed: internet reachable" "$($T connect "$GH:443")" "connected"
 check "installed: restarts when it stops" "$(P1=$(pgrep -f PrivilegedHelperTools/com.ariuan.snake.helper); kill "$P1"; sleep 12; P2=$(pgrep -f PrivilegedHelperTools/com.ariuan.snake.helper); [ -n "$P2" ] && [ "$P1" != "$P2" ] && [ -S /var/run/snake.sock ] && echo yes)" "yes"
 check "reinstall over a running one" "$("$BIN/snaked" install -socket-owner "$U" 2>&1)" "installed and running"

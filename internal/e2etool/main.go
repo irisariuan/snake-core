@@ -47,6 +47,8 @@ func main() {
 		os.Exit(2)
 	}
 	switch os.Args[1] {
+	case "procs":
+		procs()
 	case "keys":
 		for i := 0; i < 2; i++ {
 			k, _ := ecdh.X25519().GenerateKey(rand.Reader)

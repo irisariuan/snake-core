@@ -56,7 +56,12 @@ func find(network string, src, dst netip.AddrPort) (config.App, bool) {
 		pid = o.pid
 		path = pidPath(pid)
 	}
-	return config.App{PID: pid, Path: path, Parents: parents(pid)}, path != ""
+	if path == "" {
+		return config.App{}, false
+	}
+	path = tidy(path)
+	up := parents(pid)
+	return config.App{PID: pid, Path: path, Parents: up, Owners: ownersOf.lookup(pid, append([]string{path}, up...))}, true
 }
 
 // parents lists the executable paths of the programs above pid in the
@@ -73,7 +78,7 @@ func parents(pid int) []string {
 		}
 		seen[pp] = true
 		if p := pidPath(pp); p != "" {
-			out = append(out, p)
+			out = append(out, tidy(p))
 		}
 		pid = pp
 	}

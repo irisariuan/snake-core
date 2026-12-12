@@ -16,10 +16,11 @@ import (
 //	children:/Applications/iTerm.app   also every program that app started, and what those started
 //	children:name:code                 (children: goes in front of any of the forms above)
 //
-// Without children: a rule covers a program only by its own file: a
-// helper inside the app's bundle is covered by the bundle's path, but a
+// Without children: a rule covers a program by its own file (a helper
+// inside the app's bundle is covered by the bundle's path) and the
+// services the system runs on the app's behalf (App.Owners), but not a
 // program from elsewhere that the app starts (a shell's curl, an
-// editor's git) is not.
+// editor's git).
 //
 // Names and ids compare without regard to case. Paths compare exactly,
 // except on Windows (see Fold).
@@ -106,6 +107,12 @@ type App struct {
 	// this one: its parent first, then that one's parent, and so on,
 	// where the platform can tell.
 	Parents []string `json:"parents,omitempty"`
+	// Owners are the apps this program works for without being
+	// started by them: the system starts an app's services itself (on
+	// macOS: XPC services, the web processes of a browser built on
+	// WebKit). Executable paths of those apps' main programs; an app
+	// that is among Parents is not listed again.
+	Owners []string `json:"owners,omitempty"`
 	// Fold: compare paths without regard to case (Windows).
 	Fold bool `json:"-"`
 }
@@ -119,13 +126,23 @@ func (a App) Name() string {
 	return p[strings.LastIndexByte(p, '/')+1:]
 }
 
-// Match reports whether the rule covers the app: by itself, or, for a
-// children: rule, through one of the programs that started it. A
-// parent is known by its path only, so an id: rule never covers
-// children.
+// Match reports whether the rule covers the app: by itself, through
+// an app it works for (Owners: a service the system runs for the app is
+// part of the app, with or without children:), or, for a children:
+// rule, through one of the programs that started it. Owners and
+// parents are known by their path only, so an id: rule covers neither.
 func (r AppRule) Match(a App) bool {
 	if r.matchOne(a) {
 		return true
+	}
+	// A service the system started itself has no parents. Something
+	// a service started is a child again: children: decides.
+	if len(a.Parents) == 0 || r.Children {
+		for _, p := range a.Owners {
+			if r.matchOne(App{Path: p, Fold: a.Fold}) {
+				return true
+			}
+		}
 	}
 	if r.Children {
 		for _, p := range a.Parents {
