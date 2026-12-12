@@ -152,6 +152,19 @@ if [ -S "$BIN/snake.sock" ]; then
 {"time"/g' | cut -c1-600
 	echo "--- scoped route to $GH"; route -n get -ifscope "$(netstat -nr -f inet | awk '$1=="default" && $NF!~/^utun/ {print $NF; exit}')" "$GH" 2>&1
 	echo "--- routes while running"; netstat -nr -f inet | head -30
+	# Quitting the app stops routing; the helper stays, so opening the
+	# app again needs no password.
+	check "stop: answers stopped" "$(api -X POST http://snake/v1/stop | grep -c '"stopped":true')" "1"
+	check "stop: half routes gone" "$(netstat -nr -f inet | awk '$1=="0/1"||$1=="128.0/1"' | wc -l | tr -d ' ')" "0"
+	check "stop: internet reachable without the helper" "$($T connect "$GH:443")" "connected"
+	check "stop: blocked app is free" "$("$BIN/blockedtool" connect "$GH:443")" "connected"
+	check "stop: settings still readable" "$(api http://snake/v1/config | grep -c '"tunnels"')" "1"
+	check "stop: remembered on disk" "$([ -f "$BIN/stopped" ] && echo yes)" "yes"
+	check "start: answers running" "$(api -X POST http://snake/v1/start | grep -c '"stopped":true')" "0"
+	IF=$(api http://snake/v1/status | sed -n 's/.*"interface":"\([^"]*\)".*/\1/p')
+	check "start: half routes back" "$(netstat -nr -f inet | awk -v i="$IF" '($1=="0/1"||$1=="128.0/1") && $NF==i' | wc -l | tr -d ' ')" "2"
+	check "start: blocked app refused again" "$("$BIN/blockedtool" connect "$GH:443" | grep -c ERROR)" "1"
+	check "start: tunnel works again" "$($T get 10.9.0.1:80 | cut -d: -f1)" "tunnel 10.9.0.2"
 else
 	check "helper started" "no" "yes"
 fi
@@ -167,7 +180,7 @@ echo "--- snaked log"; cat "$BIN/snaked.log"
 # page does it, and removes itself again.
 echo "--- install as a system service"
 U=${SUDO_UID:-501}
-( sleep 60; launchctl bootout system/com.ariuan.snake.helper 2>/dev/null
+( sleep 100; launchctl bootout system/com.ariuan.snake.helper 2>/dev/null
   rm -f /Library/LaunchDaemons/com.ariuan.snake.helper.plist
   for r in 0.0.0.0/1 128.0.0.0/1; do route -q -n delete -inet $r >/dev/null 2>&1; done ) &
 DOG=$!
@@ -183,6 +196,10 @@ check "another user cannot" "$(sudo -u nobody curl -s -m 5 --unix-socket /var/ru
 check "installed helper reports its build" "$(curl -s -m 5 --unix-socket /var/run/snake.sock http://snake/v1/status | sed -n 's/.*"build":"\([0-9a-f]*\)".*/\1/p')" "$(shasum -a 256 "$BIN/snaked" | cut -d' ' -f1)"
 check "installed: internet reachable" "$($T connect "$GH:443")" "connected"
 check "installed: restarts when it stops" "$(P1=$(pgrep -f PrivilegedHelperTools/com.ariuan.snake.helper); kill "$P1"; sleep 12; P2=$(pgrep -f PrivilegedHelperTools/com.ariuan.snake.helper); [ -n "$P2" ] && [ "$P1" != "$P2" ] && [ -S /var/run/snake.sock ] && echo yes)" "yes"
+curl -s -m 5 --unix-socket /var/run/snake.sock -X POST http://snake/v1/stop >/dev/null
+check "installed: stays stopped when restarted" "$(P1=$(pgrep -f PrivilegedHelperTools/com.ariuan.snake.helper); kill "$P1"; sleep 12; curl -s -m 5 --unix-socket /var/run/snake.sock http://snake/v1/status | grep -c '"stopped":true')" "1"
+check "installed: stopped means no half routes" "$(netstat -nr -f inet | awk '$1=="0/1"||$1=="128.0/1"' | wc -l | tr -d ' ')" "0"
+check "installed: starts again" "$(curl -s -m 5 --unix-socket /var/run/snake.sock -X POST http://snake/v1/start | grep -c '"stopped":true')" "0"
 check "reinstall over a running one" "$("$BIN/snaked" install -socket-owner "$U" 2>&1)" "installed and running"
 check "uninstall" "$("$BIN/snaked" uninstall 2>&1)" "removed"
 kill $DOG 2>/dev/null

@@ -239,7 +239,9 @@ type Status struct {
 	// library; without it an OpenVPN tunnel reports an error.
 	OpenVPN bool `json:"openvpn"`
 	// Snakey says that this helper can make and run snakey tunnels.
-	Snakey      bool         `json:"snakey"`
+	Snakey bool `json:"snakey"`
+	// Stopped: the helper runs but does not route (Switch).
+	Stopped     bool         `json:"stopped,omitempty"`
 	Stats       engine.Stats `json:"stats"`
 	Unsupported []string     `json:"unsupported,omitempty"`
 }
