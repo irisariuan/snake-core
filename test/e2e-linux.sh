@@ -17,6 +17,11 @@ fi
 BIN=$2
 T="$BIN/e2etool"
 mount -t tmpfs tmpfs /run 2>/dev/null || true
+# The system resolver is the test DNS server, which knows the WireGuard
+# server's name: the helper must look it up before it reads its
+# interface (bind mount, private to this mount namespace).
+echo "nameserver 10.0.0.1" > "$BIN/resolv.conf"
+mount --bind "$BIN/resolv.conf" /etc/resolv.conf
 mkdir -p /run/netns
 ip link set lo up
 ip netns add srv
@@ -39,7 +44,7 @@ for i in $(seq 50); do grep -q ready "$BIN/server.log" && break; sleep 0.1; done
 cat > "$BIN/client.json" <<EOF
 {"version":1,"mode":"isolated",
  "tunnels":[{"id":"home","name":"Home","type":"wireguard","enabled":true,
-   "conf":"[Interface]\nPrivateKey = $CPRIV\nAddress = 10.9.0.2/32\nDNS = 10.9.0.1\n[Peer]\nPublicKey = $SPUB\nAllowedIPs = 0.0.0.0/0\nEndpoint = 10.0.0.1:51820\n"}],
+   "conf":"[Interface]\nPrivateKey = $CPRIV\nAddress = 10.9.0.2/32\nDNS = 10.9.0.1\n[Peer]\nPublicKey = $SPUB\nAllowedIPs = 0.0.0.0/0\nEndpoint = wg.test:51820\n"}],
  "policies":[
   {"id":1,"name":"by address","enabled":true,"tunnels":["home"],"cidrs":["10.9.0.0/24"]},
   {"id":2,"name":"by name","enabled":true,"tunnels":["home"],"domains":["tunnel.test"]},
