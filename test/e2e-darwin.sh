@@ -94,5 +94,31 @@ check "after stop: half routes gone" "$(netstat -nr -f inet | awk '$1=="0/1"||$1
 check "after stop: internet reachable" "$($T connect "$GH:443")" "connected"
 kill $SRV 2>/dev/null
 echo "--- snaked log"; cat "$BIN/snaked.log"
+
+# The helper installs itself as a launch daemon, as the app's Helper
+# page does it, and removes itself again.
+echo "--- install as a system service"
+U=${SUDO_UID:-501}
+( sleep 60; launchctl bootout system/com.ariuan.snake.helper 2>/dev/null
+  rm -f /Library/LaunchDaemons/com.ariuan.snake.helper.plist
+  for r in 0.0.0.0/1 128.0.0.0/1; do route -q -n delete -inet $r >/dev/null 2>&1; done ) &
+DOG=$!
+check "install" "$("$BIN/snaked" install -socket-owner "$U" 2>&1)" "installed and running"
+plutil -lint /Library/LaunchDaemons/com.ariuan.snake.helper.plist
+launchctl print system/com.ariuan.snake.helper | grep -E "state|pid|program|path" | head -8
+check "service is running" "$(launchctl print system/com.ariuan.snake.helper | grep -c 'state = running')" "1"
+check "socket belongs to the user" "$(stat -f %u /var/run/snake.sock 2>&1)" "$U"
+check "the user can ask the helper" "$(sudo -u "#$U" curl -s -m 5 --unix-socket /var/run/snake.sock http://snake/v1/status | grep -c '"mode":"isolated"')" "1"
+check "another user cannot" "$(sudo -u nobody curl -s -m 5 --unix-socket /var/run/snake.sock http://snake/v1/status | grep -c mode)" "0"
+check "installed: internet reachable" "$($T connect "$GH:443")" "connected"
+check "installed: restarts when it stops" "$(P1=$(pgrep -f PrivilegedHelperTools/com.ariuan.snake.helper); kill "$P1"; sleep 12; P2=$(pgrep -f PrivilegedHelperTools/com.ariuan.snake.helper); [ -n "$P2" ] && [ "$P1" != "$P2" ] && [ -S /var/run/snake.sock ] && echo yes)" "yes"
+check "reinstall over a running one" "$("$BIN/snaked" install -socket-owner "$U" 2>&1)" "installed and running"
+check "uninstall" "$("$BIN/snaked" uninstall 2>&1)" "removed"
+kill $DOG 2>/dev/null
+check "removed: no service" "$(launchctl print system/com.ariuan.snake.helper 2>/dev/null | grep -c state)" "0"
+check "removed: no files" "$(ls /Library/LaunchDaemons/com.ariuan.snake.helper.plist /Library/PrivilegedHelperTools/com.ariuan.snake.helper /var/run/snake.sock 2>/dev/null | wc -l | tr -d ' ')" "0"
+check "removed: half routes gone" "$(netstat -nr -f inet | awk '$1=="0/1"||$1=="128.0/1"' | wc -l | tr -d ' ')" "0"
+check "removed: internet reachable" "$($T connect "$GH:443")" "connected"
+echo "--- service log"; tail -20 /var/log/snake.log 2>/dev/null
 [ $fail -ne 0 ] && { echo "--- server log"; cat "$BIN/server.log"; }
 exit $fail

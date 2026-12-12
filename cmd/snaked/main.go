@@ -1,10 +1,15 @@
 // snaked is the Snake client's background helper. It runs as root:
 // it creates the virtual interface and changes routes.
+//
+//	snaked [flags]                      run
+//	snaked install [-socket-owner uid]  install as a system service and start (macOS)
+//	snaked uninstall                    stop and remove the service
 package main
 
 import (
 	"context"
 	"flag"
+	"fmt"
 	"log"
 	"net/http"
 	"os"
@@ -17,6 +22,23 @@ import (
 )
 
 func main() {
+	if len(os.Args) > 1 {
+		var err error
+		switch os.Args[1] {
+		case "install":
+			err = install(os.Args[2:])
+		case "uninstall":
+			err = uninstall(os.Args[2:])
+		default:
+			goto run
+		}
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "snaked:", err)
+			os.Exit(1)
+		}
+		return
+	}
+run:
 	conf := flag.String("config", "/etc/snake/client.json", "configuration file")
 	sock := flag.String("socket", "/var/run/snake.sock", "API socket")
 	owner := flag.Int("socket-owner", -1, "user id allowed to use the API socket (default: root only)")
