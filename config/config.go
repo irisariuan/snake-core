@@ -89,63 +89,7 @@ type Policy struct {
 	Lists       []string `json:"lists,omitempty"` // names of rule lists merged in
 	// Leak is leak protection, modelled on the router's policy options.
 	Leak Leak `json:"leak,omitzero"`
-	// AllTraffic makes the policy take every destination of its apps
-	// (of every app when it names none), except the local network
-	// (LocalNetwork). Policies are tried in order: first in the list it
-	// works as an ordinary VPN client, last it is the fallback for what
-	// no other policy took.
-	AllTraffic bool `json:"all_traffic,omitempty"`
-	// Folder is the policy's folder in the app's list, for organising
-	// only: it changes no routing. The apps keep a folder's policies
-	// next to each other, so the list order (which decides) reads as
-	// folder by folder.
-	Folder string `json:"folder,omitempty"`
 }
-
-// localNets are the destinations an all-traffic policy leaves alone:
-// private (RFC 1918, RFC 4193), link-local, loopback and multicast
-// addresses, so printers, file shares and the router stay reachable.
-var localNets = []netip.Prefix{
-	netip.MustParsePrefix("10.0.0.0/8"), netip.MustParsePrefix("172.16.0.0/12"), netip.MustParsePrefix("192.168.0.0/16"),
-	netip.MustParsePrefix("169.254.0.0/16"), netip.MustParsePrefix("127.0.0.0/8"), netip.MustParsePrefix("224.0.0.0/4"),
-	netip.MustParsePrefix("255.255.255.255/32"),
-	netip.MustParsePrefix("fc00::/7"), netip.MustParsePrefix("fe80::/10"), netip.MustParsePrefix("::1/128"), netip.MustParsePrefix("ff00::/8"),
-}
-
-// LocalNetwork reports whether a is on a local network.
-func LocalNetwork(a netip.Addr) bool {
-	a = a.Unmap()
-	for _, p := range localNets {
-		if p.Contains(a) {
-			return true
-		}
-	}
-	return false
-}
-
-// Mimic hands every connection to one saved router, which routes it by
-// its own, current policies: on that router's network the device sends
-// everything out as it is (the router's rules apply), elsewhere through
-// Tunnel, a tunnel that ends at that router (for example the router's
-// own snakey server with reach "all"). Nothing of the router's rules is
-// copied to the device. While Mimic is set the device's policies are
-// not used.
-type Mimic struct {
-	Router string `json:"router"` // the saved router's key
-	// Tunnel is the device's tunnel to the router; "" sends everything
-	// out directly away from that router's network.
-	Tunnel string `json:"tunnel,omitempty"`
-	// KillSwitch refuses connections away from the router's network
-	// while Tunnel is not usable.
-	KillSwitch bool `json:"kill_switch,omitempty"`
-}
-
-// MimicPolicyID is the id of the one policy mimic mode decides with.
-const MimicPolicyID = -1
-
-// WatchesRouters reports whether the device looks for its saved routers
-// on every network (connected mode, or mimic mode).
-func (c *Config) WatchesRouters() bool { return c.Mode == ModeConnected || c.Mimic != nil }
 
 // Leak protection of a policy. It covers the policy's apps (every app
 // when the policy names none), as the router's covers the policy's
@@ -318,8 +262,6 @@ type Config struct {
 	// "no such name", which makes them turn their own encrypted DNS off.
 	// nil: on, as on the router.
 	DoHCanary *bool `json:"doh_canary,omitempty"`
-	// Mimic, when set, hands everything to one saved router.
-	Mimic *Mimic `json:"mimic,omitempty"`
 }
 
 // Device-wide encrypted DNS modes.
@@ -487,14 +429,6 @@ func (c *Config) Validate() error {
 		lists[l.Name] = true
 		if err := checkRules(l.Domains, l.CIDRs); err != nil {
 			return fmt.Errorf("rule list %q: %w", l.Name, err)
-		}
-	}
-	if m := c.Mimic; m != nil {
-		if _, ok := c.SavedRouter(m.Router); !ok {
-			return errors.New("mimic: the router is not saved")
-		}
-		if m.Tunnel != "" && !ids[m.Tunnel] {
-			return fmt.Errorf("mimic: unknown tunnel %q", m.Tunnel)
 		}
 	}
 	pids := map[int]bool{}

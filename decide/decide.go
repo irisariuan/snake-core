@@ -82,11 +82,7 @@ type Engine struct {
 func New(c *config.Config, asn ASNPrefixes) *Engine {
 	e := &Engine{dot: c.BlockDoT, doh: c.BlockDoH, canary: c.CanaryOn()}
 	e.doHNames = e.doh == config.BlockAlways
-	pols := c.Policies
-	if c.Mimic != nil {
-		pols = []config.Policy{MimicPolicy(c)}
-	}
-	for _, p := range pols {
+	for _, p := range c.Policies {
 		if !p.Enabled {
 			continue
 		}
@@ -130,25 +126,6 @@ func New(c *config.Config, asn ASNPrefixes) *Engine {
 		e.pols = append(e.pols, pol)
 	}
 	return e
-}
-
-// MimicPolicy is the one policy mimic mode decides with: every
-// destination but the local network, through the tunnel to the router
-// (directly when there is none). At that router's home it has no router
-// policy, so the router routes it by its own rules.
-func MimicPolicy(c *config.Config) config.Policy {
-	m := c.Mimic
-	name := "Mimic"
-	if r, ok := c.SavedRouter(m.Router); ok && r.Name != "" {
-		name = "Mimic " + r.Name
-	}
-	p := config.Policy{ID: config.MimicPolicyID, Name: name, Enabled: true, AllTraffic: true, KillSwitch: m.KillSwitch}
-	if m.Tunnel != "" {
-		p.Tunnels = []string{m.Tunnel}
-	} else {
-		p.Action = config.ActionDirect
-	}
-	return p
 }
 
 func asnRules(asn ASNPrefixes, n int, prefix string) []netRule {
@@ -245,13 +222,8 @@ func (e *Engine) Decide(f Flow) Verdict {
 			return p.verdict(p.action(), rule)
 		}
 		// Apps only: the whole app.
-		if len(p.apps) > 0 && !p.routes && !p.p.AllTraffic {
+		if len(p.apps) > 0 && !p.routes {
 			return p.verdict(p.action(), "app")
-		}
-		// Everything else, but the local network. A name lookup (no
-		// address) is taken too, so names resolve where the traffic goes.
-		if p.p.AllTraffic && !(f.Dst.IsValid() && config.LocalNetwork(f.Dst)) {
-			return p.verdict(p.action(), "all")
 		}
 	}
 	return Verdict{Action: config.ActionDirect}
