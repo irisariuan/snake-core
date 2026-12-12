@@ -30,8 +30,14 @@ import (
 // tunnel to a listener on the server's tunnel address.
 func TestAgainstOpenVPNServer(t *testing.T) {
 	bin, err := exec.LookPath("openvpn")
-	if err != nil || os.Geteuid() != 0 {
-		t.Skip("needs root and the openvpn program")
+	windows := runtime.GOOS == "windows"
+	if windows && err != nil {
+		// The installer's place; it is not on PATH right after installing.
+		bin = `C:\Program Files\OpenVPN\bin\openvpn.exe`
+		_, err = os.Stat(bin)
+	}
+	if err != nil || (!windows && os.Geteuid() != 0) {
+		t.Skip("needs root (an administrator) and the openvpn program")
 	}
 	dir := t.TempDir()
 	ca, caKey := cert(t, "test ca", nil, nil, true, false)
@@ -55,6 +61,19 @@ func TestAgainstOpenVPNServer(t *testing.T) {
 	if runtime.GOOS == "darwin" {
 		dev = "dev utun\ndev-type tun"
 	}
+	// A config file takes a backslash as an escape.
+	esc := func(p string) string { return strings.ReplaceAll(p, `\`, `\\`) }
+	check := write("check.sh", "#!/bin/sh\n[ \"$(sed -n 1p \"$1\")\" = alice ] && [ \"$(sed -n 2p \"$1\")\" = secret ]\n")
+	if windows {
+		// The server uses a TAP-Windows adapter (it may run as an
+		// ordinary administrator with it), named by SNAKE_TEST_TAP.
+		dev = "dev tun\nwindows-driver tap-windows6"
+		if node := os.Getenv("SNAKE_TEST_TAP"); node != "" {
+			dev += "\ndev-node \"" + node + "\""
+		}
+		cmd := write("check.cmd", "@echo off\r\nfindstr /x /c:\"alice\" %1 >nul || exit /b 1\r\nfindstr /x /c:\"secret\" %1 >nul || exit /b 1\r\nexit /b 0\r\n")
+		check = `"` + esc(filepath.Join(os.Getenv("SystemRoot"), "System32", "cmd.exe")) + " /c " + esc(cmd) + `"`
+	}
 	conf := write("server.conf", fmt.Sprintf(`
 %s
 proto udp4
@@ -75,8 +94,7 @@ push "dhcp-option DNS 10.77.0.1"
 push "route 10.99.0.0 255.255.255.0"
 keepalive 2 10
 verb 3
-`, dev, port, write("ca.crt", pemCert(ca)), write("srv.crt", pemCert(srv)), write("srv.key", pemKey(t, srvKey)), tc,
-		write("check.sh", "#!/bin/sh\n[ \"$(sed -n 1p \"$1\")\" = alice ] && [ \"$(sed -n 2p \"$1\")\" = secret ]\n")))
+`, dev, port, esc(write("ca.crt", pemCert(ca))), esc(write("srv.crt", pemCert(srv))), esc(write("srv.key", pemKey(t, srvKey))), esc(tc), check))
 	os.Chmod(filepath.Join(dir, "check.sh"), 0o755)
 	log, _ := os.Create(filepath.Join(dir, "server.log"))
 	server := exec.Command(bin, "--config", conf)
@@ -94,7 +112,8 @@ verb 3
 	}()
 	// The server's own tunnel address, where the test listens.
 	var ln net.Listener
-	for i := 0; i < 100; i++ {
+	// Windows takes some seconds to give the adapter its address.
+	for i := 0; i < 400; i++ {
 		if ln, err = net.Listen("tcp", "10.77.0.1:8080"); err == nil {
 			break
 		}

@@ -30,6 +30,8 @@ jobs:
           sudo apt-get install -y -q --no-install-recommends libasio-dev libfmt-dev liblz4-dev libssl-dev openvpn
           go vet -tags openvpn3 ./...
           sudo env "PATH=$PATH" go test -tags openvpn3 -count=1 -v ./ovpn
+          # The same with packets handed over by calls, as on Windows.
+          sudo env "PATH=$PATH" go test -tags "openvpn3 ovpnextern" -count=1 -v ./ovpn
       - name: end to end (Linux)
         run: sudo env "PATH=$PATH" sh test/e2e-linux.sh
       - name: end to end, connected mode (Linux)
@@ -83,3 +85,37 @@ jobs:
       - name: end to end (Windows)
         shell: pwsh
         run: ./test/e2e-windows.ps1
+  windows-openvpn:
+    # OpenVPN inside the Windows helper: the OpenVPN 3 library built
+    # with MinGW-w64, tested against the real openvpn program as server.
+    runs-on: windows-2025
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: build the helper with OpenVPN inside
+        run: |
+          ./scripts/build-windows-helper.ps1 -Out "$env:RUNNER_TEMP\snaked.exe"
+          & "$env:RUNNER_TEMP\snaked.exe" -h 2>&1 | Select-Object -First 3
+          "{0:N1} MB" -f ((Get-Item "$env:RUNNER_TEMP\snaked.exe").Length / 1MB)
+      - name: an OpenVPN server on this machine
+        run: |
+          choco install openvpn -y --no-progress
+          $bin = 'C:\Program Files\OpenVPN\bin'
+          & "$bin\openvpn.exe" --version | Select-Object -First 1
+          & "$bin\openvpn.exe" --show-adapters
+          & "$bin\tapctl.exe" list
+          # The server needs a TAP-Windows adapter of its own.
+          & "$bin\tapctl.exe" create --hwid root\tap0901 --name snaketest
+          & "$bin\openvpn.exe" --show-adapters
+          "SNAKE_TEST_TAP=snaketest" >> $env:GITHUB_ENV
+      - name: the OpenVPN client against that server
+        run: ./scripts/build-windows-helper.ps1 -Test
+

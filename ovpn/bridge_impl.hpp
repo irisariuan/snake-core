@@ -1,13 +1,17 @@
-//go:build openvpn3
-
+// Included at the end of ovpncli_unit.cpp, after the library itself:
+// the tunnel device below uses the library's inner types, which are
+// only complete inside that one unit.
+//
 // The OpenVPN 3 client with the tunnel device supplied by the host
 // program (USE_TUN_BUILDER): the library asks for a file handle that
 // carries IP packets, and gets one end of a socket pair from Go.
-#include <client/ovpncli.hpp>
+// (client/ovpncli.hpp is already included by the unit; it has no include guard.)
 
 #include <cstdlib>
 #include <cstring>
+#include <mutex>
 #include <string>
+#include <vector>
 
 #include "bridge.h"
 
@@ -17,6 +21,7 @@ void snakeOvpnEvent(uintptr_t h, int error, int fatal, char *name, char *info);
 void snakeOvpnLog(uintptr_t h, char *text);
 int snakeOvpnProtect(uintptr_t h, int fd, char *remote, int ipv6);
 int snakeOvpnEstablish(uintptr_t h, char *spec);
+void snakeOvpnPacket(uintptr_t h, uint8_t *data, size_t len);
 }
 
 using namespace openvpn;
@@ -26,12 +31,111 @@ namespace {
 char *dup(const std::string &s) { return strdup(s.c_str()); }
 char *cs(const std::string &s) { return const_cast<char *>(s.c_str()); }
 
+#ifdef OPENVPN_EXTERNAL_TUN_FACTORY
+class Client;
+
+// The tunnel device as calls instead of a file handle: the library's
+// hook for a host that brings its own (openvpn/tun/extern). Packets
+// from the server go to Go with snakeOvpnPacket; packets from Go arrive
+// through Client::inject, posted to the library's thread.
+class CallTun : public TunClient
+{
+  public:
+    CallTun(openvpn_io::io_context &io, Client &owner_arg, const ExternalTun::Config &conf, TunClientParent &parent_arg)
+        : io_context(io), owner(owner_arg), tun_prop(conf.tun_prop), frame(conf.frame), stats(conf.stats), parent(parent_arg), state(new TunProp::State())
+    {
+    }
+    ~CallTun() override { stop(); }
+
+    void tun_start(const OptionList &opt, TransportClient &transcli, CryptoDCSettings &) override;
+    void stop() override;
+    void set_disconnect() override {}
+    bool tun_send(BufferAllocated &buf) override;
+    std::string tun_name() const override { return "snake"; }
+    std::string vpn_ip4() const override { return state->vpn_ip4_addr.specified() ? state->vpn_ip4_addr.to_string() : ""; }
+    std::string vpn_ip6() const override { return state->vpn_ip6_addr.specified() ? state->vpn_ip6_addr.to_string() : ""; }
+    std::string vpn_gw4() const override { return state->vpn_ip4_gw.specified() ? state->vpn_ip4_gw.to_string() : ""; }
+    std::string vpn_gw6() const override { return state->vpn_ip6_gw.specified() ? state->vpn_ip6_gw.to_string() : ""; }
+    int vpn_mtu() const override { return state->mtu; }
+    void apply_push_update(const OptionList &opt, TransportClient &transcli) override
+    {
+        stop();
+        CryptoDCSettings c{};
+        tun_start(opt, transcli, c);
+    }
+
+    // A packet from Go, on the library's thread.
+    void recv(const std::vector<uint8_t> &pkt)
+    {
+        if (!running)
+            return;
+        BufferAllocated buf;
+        (*frame)[Frame::READ_TUN].prepare(buf);
+        if (pkt.size() > buf.remaining())
+            return;
+        buf.write(pkt.data(), pkt.size());
+        parent.tun_recv(buf);
+    }
+
+    openvpn_io::io_context &io_context;
+
+  private:
+    Client &owner;
+    TunProp::Config tun_prop;
+    Frame::Ptr frame;
+    SessionStats::Ptr stats;
+    TunClientParent &parent;
+    TunProp::State::Ptr state;
+    bool running = false;
+};
+
+class CallTunFactory : public TunClientFactory
+{
+  public:
+    CallTunFactory(Client &owner_arg, const ExternalTun::Config &conf_arg) : owner(owner_arg), conf(conf_arg) {}
+    TunClient::Ptr new_tun_client_obj(openvpn_io::io_context &io, TunClientParent &parent, TransportClient *) override
+    {
+        return TunClient::Ptr(new CallTun(io, owner, conf, parent));
+    }
+    bool supports_epoch_data() override { return true; }
+
+  private:
+    Client &owner;
+    ExternalTun::Config conf;
+};
+#endif
+
 class Client : public ClientAPI::OpenVPNClient
 {
   public:
     explicit Client(uintptr_t handle) : h(handle) {}
 
     uintptr_t h;
+
+#ifdef OPENVPN_EXTERNAL_TUN_FACTORY
+    TunClientFactory *new_tun_factory(const ExternalTun::Config &conf, const OptionList &) override
+    {
+        return new CallTunFactory(*this, conf);
+    }
+
+    // The running tunnel device; set and cleared on the library's
+    // thread, read by inject from Go's.
+    std::mutex tun_lock;
+    CallTun *tun = nullptr;
+
+    void inject(const uint8_t *data, size_t len)
+    {
+        std::lock_guard<std::mutex> hold(tun_lock);
+        if (!tun)
+            return;
+        CallTun *target = tun;
+        openvpn_io::post(tun->io_context, [this, target, pkt = std::vector<uint8_t>(data, data + len)]
+                         {
+            // Still the same device? (It is only replaced on this thread.)
+            if (tun == target)
+                target->recv(pkt); });
+    }
+#endif
     // What the server asked for, one setting per line, for Go.
     std::string spec;
 
@@ -120,6 +224,56 @@ class Client : public ClientAPI::OpenVPNClient
     void tun_builder_teardown(bool) override {}
 };
 
+#ifdef OPENVPN_EXTERNAL_TUN_FACTORY
+void CallTun::tun_start(const OptionList &opt, TransportClient &transcli, CryptoDCSettings &)
+{
+    if (running)
+        return;
+    try
+    {
+        const IP::Addr server_addr = transcli.server_endpoint_addr();
+        if (!owner.tun_builder_new())
+            throw Exception("tun_builder_new failed");
+        parent.tun_pre_tun_config();
+        // The server's settings, collected by the client's tun_builder_
+        // methods as text for Go, the same as with a file handle.
+        TunProp::configure_builder(&owner, state.get(), stats.get(), server_addr, tun_prop, opt, nullptr, false);
+        if (owner.tun_builder_establish() < 0)
+        {
+            parent.tun_error(Error::TUN_IFACE_CREATE, "cannot make the tunnel device");
+            return;
+        }
+        {
+            std::lock_guard<std::mutex> hold(owner.tun_lock);
+            owner.tun = this;
+        }
+        running = true;
+        parent.tun_connected();
+    }
+    catch (const std::exception &e)
+    {
+        stop();
+        parent.tun_error(Error::TUN_SETUP_FAILED, e.what());
+    }
+}
+
+void CallTun::stop()
+{
+    running = false;
+    std::lock_guard<std::mutex> hold(owner.tun_lock);
+    if (owner.tun == this)
+        owner.tun = nullptr;
+}
+
+bool CallTun::tun_send(BufferAllocated &buf)
+{
+    if (!running)
+        return false;
+    snakeOvpnPacket(owner.h, buf.data(), buf.size());
+    return true;
+}
+#endif
+
 } // namespace
 
 struct ovpn_client
@@ -197,5 +351,16 @@ void ovpn_stats(ovpn_client *c, uint64_t *in, uint64_t *out)
 }
 
 void ovpn_free(ovpn_client *c) { delete c; }
+
+void ovpn_tun_inject(ovpn_client *c, const uint8_t *data, size_t len)
+{
+#ifdef OPENVPN_EXTERNAL_TUN_FACTORY
+    c->client.inject(data, len);
+#else
+    (void)c;
+    (void)data;
+    (void)len;
+#endif
+}
 
 } // extern "C"
