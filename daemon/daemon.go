@@ -20,6 +20,7 @@ import (
 	"github.com/irisariuan/snake-core/ovpn"
 	"github.com/irisariuan/snake-core/platform"
 	"github.com/irisariuan/snake-core/router"
+	"github.com/irisariuan/snake-core/snakey"
 	"github.com/irisariuan/snake-core/wg"
 )
 
@@ -168,6 +169,8 @@ func (d *Daemon) apply(cfg *config.Config) {
 				r.tun, r.err = d.openWireGuard(t, logf)
 			case config.TypeOpenVPN:
 				r.tun, r.err = d.openOpenVPN(t, logf)
+			case config.TypeSnakey:
+				r.tun, r.err = d.openSnakey(t, logf)
 			default:
 				r.err = fmt.Errorf("unknown tunnel type %q", t.Type)
 			}
@@ -243,7 +246,9 @@ type Status struct {
 	Home      HomeStatus     `json:"home"`
 	// OpenVPN says whether this build of the helper carries the OpenVPN
 	// library; without it an OpenVPN tunnel reports an error.
-	OpenVPN     bool         `json:"openvpn"`
+	OpenVPN bool `json:"openvpn"`
+	// Snakey says that this helper can make and run snakey tunnels.
+	Snakey      bool         `json:"snakey"`
 	Stats       engine.Stats `json:"stats"`
 	Unsupported []string     `json:"unsupported,omitempty"`
 }
@@ -252,11 +257,16 @@ type Status struct {
 func (d *Daemon) Status() Status {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	s := Status{Version: Version, Running: true, Build: Build(), Mode: d.cfg.Mode, Interface: d.sys.Name(), Stats: d.eng.Stats(), Tunnels: []TunnelStatus{}, OpenVPN: ovpn.Available, Home: d.home}
+	s := Status{Version: Version, Running: true, Build: Build(), Mode: d.cfg.Mode, Interface: d.sys.Name(), Stats: d.eng.Stats(), Tunnels: []TunnelStatus{}, OpenVPN: ovpn.Available, Snakey: snakeyWorks(d.sys), Home: d.home}
 	for _, t := range d.cfg.Tunnels {
 		ts := TunnelStatus{ID: t.ID, Name: t.Name, Type: t.Type, Error: d.errs[t.ID]}
 		if tun, ok := d.tunnels[t.ID]; ok {
 			ts.Running = true
+			// A tunnel that runs but is not connected says why
+			// (snakey: the server has not allowed this device yet).
+			if p, ok := tun.(interface{ Problem() string }); ok {
+				ts.Error = p.Problem()
+			}
 			var seen time.Time
 			ts.Rx, ts.Tx, seen = tun.counters()
 			if !seen.IsZero() {
@@ -383,6 +393,50 @@ func (d *Daemon) openOpenVPN(t config.Tunnel, logf func(string, ...any)) (runnin
 		return nil, err
 	}
 	return ovpnTunnel{tun}, nil
+}
+
+type snakeyTunnel struct{ *snakey.Tunnel }
+
+func (t snakeyTunnel) refresh() { t.Reconnect() }
+
+func (t snakeyTunnel) counters() (uint64, uint64, time.Time) {
+	st := t.Stats()
+	return st.Rx, st.Tx, st.Connected
+}
+
+// snakeyWorks reports whether a snakey tunnel's own sockets can be kept
+// out of the capture: not where that takes a mark (Linux) or a call
+// per socket (phones), neither of which the library offers.
+func snakeyWorks(sys platform.System) bool {
+	_, perSocket := sys.(platform.SocketProtector)
+	return sys.Mark() == 0 && !perSocket
+}
+
+func (d *Daemon) openSnakey(t config.Tunnel, logf func(string, ...any)) (running, error) {
+	// The snakey library opens its own sockets and offers no way to
+	// mark them, and on Linux the mark is what keeps a tunnel's own
+	// traffic out of the capture. macOS uses a route per server
+	// address (Protect), which the library does ask for.
+	if !snakeyWorks(d.sys) {
+		return nil, errors.New("snakey tunnels do not work on this system yet")
+	}
+	// Both transports are tried, 5 s each, before the dial gives up.
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	tun, err := snakey.Open(ctx, t.Conf, snakey.Options{
+		Logf:    logf,
+		Resolve: d.lookup,
+		Protect: func(a netip.Addr) error {
+			if !a.IsValid() || a.IsLoopback() {
+				return nil
+			}
+			return d.sys.Protect(a)
+		},
+	})
+	if err != nil {
+		return nil, err
+	}
+	return snakeyTunnel{tun}, nil
 }
 
 // Woke is called when the machine has been asleep: every tunnel gets a

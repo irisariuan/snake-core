@@ -261,7 +261,15 @@ func (e *Engine) plan(f decide.Flow) route {
 				if f.Dst.Unmap().Is4() {
 					fam = "IPv4"
 				}
-				r.skipped = append(r.skipped, id+" has no "+fam+" address")
+				why := "has no " + fam + " address"
+				// A tunnel that knows better says so (snakey: the
+				// server's routes do not cover the destination).
+				if w, ok := t.(interface{ WhyNot(netip.Addr) string }); ok {
+					if said := w.WhyNot(f.Dst); said != "" {
+						why = said
+					}
+				}
+				r.skipped = append(r.skipped, id+" "+why)
 			default:
 				r.tuns = append(r.tuns, namedTunnel{id, t})
 			}
