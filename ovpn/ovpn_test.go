@@ -53,7 +53,7 @@ func TestAgainstOpenVPNServer(t *testing.T) {
 	// Linux names the server's interface; macOS only has utunN.
 	dev := "dev snkovt0\ndev-type tun"
 	if runtime.GOOS == "darwin" {
-		dev = "dev utun"
+		dev = "dev utun\ndev-type tun"
 	}
 	conf := write("server.conf", fmt.Sprintf(`
 %s
