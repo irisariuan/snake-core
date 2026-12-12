@@ -44,7 +44,7 @@ jobs:
     # The core as an Android library, and the Android app (snake-app,
     # public) with the core inside: the APK to install on a phone.
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -54,11 +54,30 @@ jobs:
         with:
           distribution: temurin
           java-version: 21
-      - name: core library for Android (gomobile)
+      # OpenSSL and LZ4 for three ABIs take a few minutes: kept between
+      # runs until the script that builds them changes.
+      - uses: actions/cache@v4
+        with:
+          path: build/android
+          key: android-deps-${{ hashFiles('scripts/build-android-deps.sh') }}
+      - name: core library for Android (gomobile), OpenVPN inside
         run: |
           export ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME"
           sh scripts/build-android.sh "$PWD/snakecore.aar"
           unzip -l snakecore.aar
+      - name: the OpenVPN library is in the Android library
+        run: |
+          mkdir chk && cd chk && unzip -q ../snakecore.aar
+          for so in jni/*/libgojni.so; do
+            n=$(strings -a "$so" | grep -c "OpenVPN core" || true)
+            echo "$so: $(ls -l "$so" | awk '{print $5}') bytes, OpenVPN core strings: $n"
+            [ "$n" -gt 0 ] || { echo "FAIL: no OpenVPN in $so"; exit 1; }
+            # Nothing but Android's own libraries may be needed.
+            "$ANDROID_NDK_LATEST_HOME"/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf -d "$so" | grep NEEDED
+            if "$ANDROID_NDK_LATEST_HOME"/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf -d "$so" | grep NEEDED | grep -vE "lib(c|m|dl|log|android)\.so"; then
+              echo "FAIL: $so needs a library Android does not have"; exit 1
+            fi
+          done
       - name: the libraries load on phones with 16 KB pages
         run: |
           mkdir aar && cd aar && unzip -q ../snakecore.aar

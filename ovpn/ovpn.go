@@ -11,12 +11,25 @@
 //
 // It needs cgo and the library's dependencies, so it is only built with
 // the build tag "openvpn3".
+//
+// Android: build with the tags "openvpn3 ovpnstatic" after
+// scripts/build-android-deps.sh has put the dependencies into
+// build/android (static libraries per ABI; the C++ runtime is linked in
+// too, so the app carries one library file).
 package ovpn
 
 /*
 #cgo CXXFLAGS: -std=c++20 -I${SRCDIR}/../third_party/openvpn3 -DUSE_TUN_BUILDER -DASIO_STANDALONE -DUSE_ASIO -DUSE_OPENSSL -DHAVE_LZ4 -w
 #cgo !ovpnstatic LDFLAGS: -lssl -lcrypto -llz4 -lfmt
 #cgo ovpnstatic CXXFLAGS: -DFMT_HEADER_ONLY
+#cgo android CXXFLAGS: -I${SRCDIR}/../build/android/include
+#cgo android,arm64 CXXFLAGS: -I${SRCDIR}/../build/android/arm64-v8a/include
+#cgo android,arm64 LDFLAGS: -L${SRCDIR}/../build/android/arm64-v8a/lib
+#cgo android,arm CXXFLAGS: -I${SRCDIR}/../build/android/armeabi-v7a/include
+#cgo android,arm LDFLAGS: -L${SRCDIR}/../build/android/armeabi-v7a/lib
+#cgo android,amd64 CXXFLAGS: -I${SRCDIR}/../build/android/x86_64/include
+#cgo android,amd64 LDFLAGS: -L${SRCDIR}/../build/android/x86_64/lib
+#cgo android LDFLAGS: -lssl -lcrypto -llz4 -llog -static-libstdc++
 #cgo darwin LDFLAGS: -framework CoreFoundation -framework IOKit -framework CoreServices -framework SystemConfiguration
 #include <stdlib.h>
 #include "bridge.h"
