@@ -10,14 +10,21 @@
 // the other end is pumped into the network stack.
 //
 // It needs cgo and the library's dependencies, so it is only built with
-// the build tag "openvpn3".
+// the build tag "openvpn3". On Windows the compiler is MinGW-w64 (the
+// library's README, "Building with MinGW"), everything is linked into
+// the program (-static), and the header tap-windows.h (OpenVPN's
+// tap-windows6, that file under the MIT licence) must be on the include
+// path: scripts/build-windows-helper.ps1 sets all of it up.
 package ovpn
 
 /*
 #cgo CXXFLAGS: -std=c++20 -I${SRCDIR}/../third_party/openvpn3 -DUSE_TUN_BUILDER -DASIO_STANDALONE -DUSE_ASIO -DUSE_OPENSSL -DHAVE_LZ4 -w
-#cgo !ovpnstatic LDFLAGS: -lssl -lcrypto -llz4 -lfmt
+#cgo !ovpnstatic,!windows LDFLAGS: -lssl -lcrypto -llz4 -lfmt
 #cgo ovpnstatic CXXFLAGS: -DFMT_HEADER_ONLY
 #cgo darwin LDFLAGS: -framework CoreFoundation -framework IOKit -framework CoreServices -framework SystemConfiguration
+#cgo ovpnextern CXXFLAGS: -DOPENVPN_EXTERNAL_TUN_FACTORY
+#cgo windows CXXFLAGS: -DOPENVPN_EXTERNAL_TUN_FACTORY -DFMT_HEADER_ONLY -D_WIN32_WINNT=0x0A00 -DWIN32_LEAN_AND_MEAN -DNOMINMAX -D_CRT_SECURE_NO_WARNINGS -Wa,-mbig-obj
+#cgo windows LDFLAGS: -static -lssl -lcrypto -llz4 -lfwpuclnt -liphlpapi -lwininet -lsetupapi -lrpcrt4 -lwtsapi32 -lwinmm -lws2_32 -lwsock32 -lcrypt32 -lbcrypt -luserenv -lole32 -loleaut32 -luuid -lshlwapi -lcfgmgr32
 #include <stdlib.h>
 #include "bridge.h"
 */
@@ -27,10 +34,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/netip"
-	"os"
-	"runtime"
 	"runtime/cgo"
 	"strconv"
 	"strings"
@@ -38,7 +44,6 @@ import (
 	"time"
 	"unsafe"
 
-	"golang.org/x/sys/unix"
 	"golang.zx2c4.com/wireguard/tun"
 	"golang.zx2c4.com/wireguard/tun/netstack"
 )
@@ -68,7 +73,8 @@ type Tunnel struct {
 	mu        sync.RWMutex
 	net       *netstack.Net
 	dev       tun.Device
-	pipe      *os.File
+	pipe      io.Closer      // the socket pair variant's own end
+	pumps     sync.WaitGroup // pumps that call into the library
 	addrs     []netip.Addr
 	routes    []netip.Prefix
 	excludes  []netip.Prefix
@@ -149,6 +155,7 @@ func (t *Tunnel) release() {
 	t.mu.Lock()
 	t.dropStack()
 	t.mu.Unlock()
+	t.pumps.Wait()
 	C.ovpn_free(t.c)
 	t.h.Delete()
 }
@@ -286,7 +293,8 @@ func (t *Tunnel) Stats() Stats {
 }
 
 // establish builds the network stack the server's settings describe
-// and returns the library's end of the socket pair (the library closes it).
+// and returns the library's end of the socket pair (the library closes
+// it), or 0 where packets are handed over by calls instead (tun_calls.go).
 func (t *Tunnel) establish(spec string) (int, error) {
 	var addrs, dns []netip.Addr
 	var routes, excludes []netip.Prefix
@@ -328,20 +336,11 @@ func (t *Tunnel) establish(spec string) (int, error) {
 	if err != nil {
 		return -1, err
 	}
-	// Datagrams keep packet boundaries.
-	fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_DGRAM, 0)
+	pipe, fd, err := newPipe()
 	if err != nil {
 		dev.Close()
 		return -1, err
 	}
-	for _, fd := range fds {
-		unix.SetsockoptInt(fd, unix.SOL_SOCKET, unix.SO_SNDBUF, 1<<20)
-		unix.SetsockoptInt(fd, unix.SOL_SOCKET, unix.SO_RCVBUF, 1<<20)
-	}
-	unix.SetNonblock(fds[0], true)
-	unix.CloseOnExec(fds[0])
-	unix.CloseOnExec(fds[1])
-	pipe := os.NewFile(uintptr(fds[0]), "ovpn-tun")
 
 	t.mu.Lock()
 	t.dropStack()
@@ -349,65 +348,12 @@ func (t *Tunnel) establish(spec string) (int, error) {
 	t.addrs, t.dns, t.routes, t.excludes, t.remote = addrs, dns, routes, excludes, remote
 	t.mu.Unlock()
 
-	go pumpOut(dev, pipe, mtu)
-	go pumpIn(dev, pipe, mtu)
-	return fds[1], nil
+	t.startPumps(dev, pipe, mtu)
+	return fd, nil
 }
 
 // The wireguard-go device interface wants room in front of a packet.
 const offset = 16
-
-// On Apple systems the library speaks to its tunnel device as to a utun:
-// every packet has four bytes in front, the address family in network
-// byte order (openvpn3 cliopt.hpp sets tun_prefix for Mac and iPhone;
-// tunio.hpp adds and strips it). Elsewhere packets are bare.
-var prefix = func() int {
-	if runtime.GOOS == "darwin" || runtime.GOOS == "ios" {
-		return 4
-	}
-	return 0
-}()
-
-// pumpOut: packets the stack sends go to the library.
-func pumpOut(dev tun.Device, pipe *os.File, mtu int) {
-	bufs := [][]byte{make([]byte, offset+mtu+64)}
-	sizes := []int{0}
-	for {
-		n, err := dev.Read(bufs, sizes, offset)
-		if err != nil {
-			return
-		}
-		if n == 1 && sizes[0] > 0 {
-			pkt := bufs[0][offset-prefix : offset+sizes[0]]
-			if prefix == 4 {
-				family := byte(unix.AF_INET)
-				if pkt[4]>>4 == 6 {
-					family = byte(unix.AF_INET6)
-				}
-				pkt[0], pkt[1], pkt[2], pkt[3] = 0, 0, 0, family
-			}
-			if _, err := pipe.Write(pkt); err != nil && errors.Is(err, os.ErrClosed) {
-				return
-			}
-		}
-	}
-}
-
-// pumpIn: packets from the server go into the stack.
-func pumpIn(dev tun.Device, pipe *os.File, mtu int) {
-	buf := make([]byte, offset+mtu+64)
-	for {
-		n, err := pipe.Read(buf[offset-prefix:])
-		if err != nil {
-			return
-		}
-		if n > prefix {
-			if _, err := dev.Write([][]byte{buf[:offset-prefix+n]}, offset); err != nil {
-				return
-			}
-		}
-	}
-}
 
 func tunnelOf(h C.uintptr_t) *Tunnel { return cgo.Handle(h).Value().(*Tunnel) }
 

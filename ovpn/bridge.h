@@ -1,6 +1,7 @@
 // C interface between the Go package and the OpenVPN 3 client library.
 #ifndef SNAKE_OVPN_BRIDGE_H
 #define SNAKE_OVPN_BRIDGE_H
+#include <stddef.h>
 #include <stdint.h>
 
 #ifdef __cplusplus
@@ -23,6 +24,10 @@ void ovpn_reconnect(ovpn_client *c);
 // Bytes in and out so far.
 void ovpn_stats(ovpn_client *c, uint64_t *in, uint64_t *out);
 void ovpn_free(ovpn_client *c);
+// Gives the library a packet to send through the tunnel. Only where the
+// library is built with OPENVPN_EXTERNAL_TUN_FACTORY; otherwise packets
+// travel over the socket pair and this does nothing.
+void ovpn_tun_inject(ovpn_client *c, const uint8_t *data, size_t len);
 
 #ifdef __cplusplus
 }
