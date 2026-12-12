@@ -159,7 +159,15 @@ jobs:
         run: cd ../snake-app/ios && sh scripts/ci-build.sh
       - name: the app with the core in the Simulator
         run: |
+          set -o pipefail
+          # An OpenVPN server on this Mac: the app in the Simulator has
+          # to connect a tunnel to it with the core.
+          brew install openvpn
+          P=$(brew --prefix)
+          sudo env "PATH=$P/sbin:$PATH" sh test/ios-ovpn-server.sh /tmp/ios-ovpn-profile.b64
+          export SNAKE_SELFTEST_OVPN="$(cat /tmp/ios-ovpn-profile.b64)"
           cd ../snake-app/ios
           sh scripts/ci-simulator.sh core | tee /tmp/selftest.log
           grep -q "openvpn: built in" /tmp/selftest.log
+          grep -q "^ok   an OpenVPN tunnel connects" /tmp/selftest.log || { tail -30 /tmp/ios-ovpn/server.log; exit 1; }
 
