@@ -99,6 +99,9 @@ if ($up) {
   check "blocked name is refused" (count (& $T connect "${EX}:80") 'ERROR') 1
   # A program Windows itself ships, found by its path.
   & "$env:SystemRoot\System32\curl.exe" -s -m 8 -o NUL "https://${GH}/" -k 2>&1 | Out-Null
+  # The address the helper itself saw in an answer: github.com has
+  # several, and the one from before the helper started may be another.
+  if ($viaSystem) { & $T connect "${viaSystem}:443" | Out-Null }
 
   $RECORDS = api GET /v1/records
   $STATUS = api GET /v1/status
