@@ -125,7 +125,7 @@ jobs:
     # core. Routing itself needs Apple's Network Extension: a real
     # iPhone and the paid developer account.
     runs-on: macos-26
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -133,8 +133,16 @@ jobs:
           go-version-file: go.mod
       - name: the iPhone host's sockets on this Mac (bound to the real interface)
         run: go test -count=1 -v -run 'TestAppleHost|TestChanDevice' ./platform
-      - name: core for iPhone (gomobile)
+      - name: OpenSSL and LZ4 for iPhone, kept between runs
+        uses: actions/cache@v4
+        with:
+          path: |
+            build/ios-deps/ios
+            build/ios-deps/iossimulator
+          key: ios-deps-${{ hashFiles('scripts/build-ios-deps.sh') }}
+      - name: core for iPhone with OpenVPN inside (gomobile)
         run: |
+          brew install asio fmt
           sh scripts/build-ios-core.sh build
           find build/Mobile.xcframework -maxdepth 2
           du -sh build/Mobile.xcframework/*
@@ -150,5 +158,8 @@ jobs:
       - name: app with the core, Simulator and iPhone (unsigned)
         run: cd ../snake-app/ios && sh scripts/ci-build.sh
       - name: the app with the core in the Simulator
-        run: cd ../snake-app/ios && sh scripts/ci-simulator.sh core
+        run: |
+          cd ../snake-app/ios
+          sh scripts/ci-simulator.sh core | tee /tmp/selftest.log
+          grep -q "openvpn: built in" /tmp/selftest.log
 
