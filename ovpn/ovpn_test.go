@@ -118,7 +118,7 @@ verb 3
 			}()
 		}
 	}()
-	pc, err := net.ListenPacket("udp", "10.77.0.1:5353")
+	pc, err := net.ListenPacket("udp", "10.77.0.1:8081")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -229,7 +229,7 @@ data-ciphers AES-256-GCM
 		t.Fatal("echo differs")
 	}
 
-	u, err := tun.DialContext(ctx, "udp", "10.77.0.1:5353")
+	u, err := tun.DialContext(ctx, "udp", "10.77.0.1:8081")
 	if err != nil {
 		t.Fatal(err)
 	}
