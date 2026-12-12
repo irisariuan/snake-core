@@ -202,15 +202,7 @@ func (d *Daemon) apply(cfg *config.Config) {
 // used lists the tunnels enabled policies name, in a stable order.
 func used(cfg *config.Config) []string {
 	seen := map[string]bool{}
-	if m := cfg.Mimic; m != nil {
-		// Only the tunnel to the router: the policies are not used.
-		if m.Tunnel != "" {
-			return []string{m.Tunnel}
-		}
-		return []string{}
-	}
 	for _, p := range cfg.Policies {
-		p = cfg.Effective(p)
 		if !p.Enabled || (p.Action != "" && p.Action != config.ActionTunnel) {
 			continue
 		}

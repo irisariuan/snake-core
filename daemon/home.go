@@ -173,7 +173,6 @@ func (d *Daemon) lookHome(ctx context.Context, cfg *config.Config) (HomeStatus, 
 			// The router routes everything by itself.
 			break
 		}
-		p = cfg.Effective(p)
 		want := saved.Policies[p.ID]
 		if !p.Enabled || want == "" || (p.Action != "" && p.Action != config.ActionTunnel) {
 			continue

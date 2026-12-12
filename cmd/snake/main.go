@@ -355,7 +355,7 @@ func policies() error {
 			action := firstOf(p.Action, config.ActionTunnel)
 			rules := len(p.Apps) + len(p.Domains) + len(p.CIDRs) + len(p.ASNs) + len(p.Lists)
 			fmt.Fprintf(w, "%d\t%s\t%s\t%s\t%s\t%s\t%d\n", p.ID, p.Name, yesNo(p.Enabled), action,
-				firstOf(strings.Join(p.Tunnels, ", "), "-"), yesNo(config.On(p.KillSwitch)), rules)
+				firstOf(strings.Join(p.Tunnels, ", "), "-"), yesNo(p.KillSwitch), rules)
 		}
 		w.Flush()
 	})

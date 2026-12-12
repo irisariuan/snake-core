@@ -318,7 +318,7 @@ func TestDomainPolicyEndToEnd(t *testing.T) {
 
 func TestFailoverAndKillSwitch(t *testing.T) {
 	r := newRig(t, []config.Policy{
-		{ID: 1, Name: "strict", Enabled: true, Tunnels: []string{"tokyo", "nyc"}, CIDRs: []string{"203.0.113.0/24"}, KillSwitch: config.Ptr(true)},
+		{ID: 1, Name: "strict", Enabled: true, Tunnels: []string{"tokyo", "nyc"}, CIDRs: []string{"203.0.113.0/24"}, KillSwitch: true},
 		{ID: 2, Name: "loose", Enabled: true, Tunnels: []string{"tokyo"}, CIDRs: []string{"198.51.100.0/24"}},
 	})
 	if got, _ := r.get(t, "203.0.113.1:443"); got != "tokyo:203.0.113.1:443" {
@@ -448,7 +448,7 @@ func TestNames(t *testing.T) {
 // beside a tunnel that only carries IPv4.
 func TestKillSwitchCoversIPv6(t *testing.T) {
 	r := newRig(t, []config.Policy{
-		{ID: 1, Name: "strict", Enabled: true, Tunnels: []string{"tokyo"}, KillSwitch: config.Ptr(true),
+		{ID: 1, Name: "strict", Enabled: true, Tunnels: []string{"tokyo"}, KillSwitch: true,
 			CIDRs: []string{"203.0.113.0/24", "2001:db8::/32"}},
 	})
 	dst := netip.MustParseAddr("2001:db8::1")
@@ -465,7 +465,7 @@ func TestKillSwitchCoversIPv6(t *testing.T) {
 // not looked up anywhere else: no lookup leaves outside the tunnel.
 func TestKillSwitchKeepsLookupsInside(t *testing.T) {
 	r := newRig(t, []config.Policy{
-		{ID: 1, Name: "strict", Enabled: true, Tunnels: []string{"tokyo"}, KillSwitch: config.Ptr(true), Domains: []string{"**.cdn.example"}},
+		{ID: 1, Name: "strict", Enabled: true, Tunnels: []string{"tokyo"}, KillSwitch: true, Domains: []string{"**.cdn.example"}},
 	})
 	r.w.mu.Lock()
 	r.w.down["tokyo"] = true
