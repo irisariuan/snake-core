@@ -11,7 +11,6 @@ import (
 	"net/netip"
 	"strings"
 	"sync"
-	"syscall"
 	"unsafe"
 
 	"github.com/irisariuan/snake-core/config"
@@ -342,93 +341,18 @@ func (w *win) DialDirect(ctx context.Context, network string, dst netip.AddrPort
 	if v6 && !real.gw6.IsValid() && !dst.Addr().IsLinkLocalUnicast() && !dst.Addr().IsPrivate() {
 		return nil, errors.New("the network has no IPv6")
 	}
-	dl := net.Dialer{}
-	var sock *tag.Socket
-	if m, marked := tag.From(ctx); marked {
-		sock = &tag.Socket{}
-		if m.Register != nil {
-			// The router must know the port before the first packet.
-			local, port, err := freePort(network, v6)
-			if err != nil {
-				return nil, err
-			}
-			dl.LocalAddr, sock.Port = local, port
-		}
-		ctx = tag.WithSocket(ctx, sock)
-	}
-	dl.ControlContext = func(ctx context.Context, nw, addr string, c syscall.RawConn) error {
-		var serr error
-		if err := c.Control(func(fd uintptr) {
-			// A destination on this computer is reached without an
-			// interface.
-			if !dst.Addr().IsLoopback() {
-				serr = bindToInterface(windows.Handle(fd), v6, real.index)
-			}
-			if serr == nil {
-				serr = tag.Apply(ctx, nw, addr, fd)
-			}
-		}); err != nil {
-			return err
-		}
-		return serr
-	}
 	nw := network + "4"
 	if v6 {
 		nw = network + "6"
 	}
-	c, err := dl.DialContext(ctx, nw, dst.String())
-	if err != nil {
-		sock.Release()
-		return nil, err
-	}
-	if sock == nil {
-		return c, nil
-	}
-	return &taggedConn{Conn: c, sock: sock}, nil
-}
-
-// taggedConn leaves its QoS flow when it closes.
-type taggedConn struct {
-	net.Conn
-	sock *tag.Socket
-	once sync.Once
-}
-
-func (t *taggedConn) Close() error {
-	t.once.Do(t.sock.Release)
-	return t.Conn.Close()
-}
-
-// CloseWrite passes a half-close on (the engine's relay uses it).
-func (t *taggedConn) CloseWrite() error {
-	if cw, ok := t.Conn.(interface{ CloseWrite() error }); ok {
-		return cw.CloseWrite()
-	}
-	return t.Conn.Close()
-}
-
-// freePort asks Windows for an unused local port.
-func freePort(network string, v6 bool) (net.Addr, int, error) {
-	host := "0.0.0.0:0"
-	if v6 {
-		host = "[::]:0"
-	}
-	if strings.HasPrefix(network, "udp") {
-		c, err := net.ListenPacket("udp", host)
-		if err != nil {
-			return nil, 0, err
+	return tag.Dial(ctx, nw, dst, func(fd uintptr) error {
+		// A destination on this computer is reached without an
+		// interface.
+		if dst.Addr().IsLoopback() {
+			return nil
 		}
-		a := c.LocalAddr().(*net.UDPAddr)
-		c.Close()
-		return &net.UDPAddr{Port: a.Port}, a.Port, nil
-	}
-	l, err := net.Listen("tcp", host)
-	if err != nil {
-		return nil, 0, err
-	}
-	a := l.Addr().(*net.TCPAddr)
-	l.Close()
-	return &net.TCPAddr{Port: a.Port}, a.Port, nil
+		return bindToInterface(windows.Handle(fd), v6, real.index)
+	})
 }
 
 const (

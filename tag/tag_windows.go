@@ -6,9 +6,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"net/netip"
 	"strings"
 	"sync"
+	"syscall"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -28,15 +30,15 @@ import (
 // And the socket cannot be bound here to learn its port: Go binds a TCP
 // socket itself right before it connects (ConnectEx needs a bound
 // socket), and a second bind fails. The platform picks the port first
-// and passes it in a Socket.
+// So on Windows a marked connection is opened with Dial, which chooses
+// the port before the dial and leaves the QoS flow when the connection
+// closes.
 
-// Socket is the state of one outgoing socket. The platform creates it,
-// attaches it to the dial's context and calls Release when the
-// connection is closed.
-type Socket struct {
-	// Port is the local port the platform will bind the socket to;
-	// needed when the mark registers the connection.
-	Port int
+// socket is the state of one outgoing socket.
+type socket struct {
+	// port is the local port the socket will be bound to; needed when
+	// the mark registers the connection.
+	port int
 
 	handle windows.Handle
 	flow   uint32
@@ -44,9 +46,92 @@ type Socket struct {
 
 type socketKey struct{}
 
-// WithSocket attaches a socket's state to the context of its dial.
-func WithSocket(ctx context.Context, s *Socket) context.Context {
-	return context.WithValue(ctx, socketKey{}, s)
+// Dial opens a connection to dst and carries out the context's mark on
+// it. control, when set, runs on the socket first (the platform chooses
+// the interface there). network is "tcp", "udp" or one of them with 4
+// or 6.
+func Dial(ctx context.Context, network string, dst netip.AddrPort, control func(fd uintptr) error) (net.Conn, error) {
+	dl := net.Dialer{}
+	var sock *socket
+	if m, marked := From(ctx); marked {
+		sock = &socket{}
+		if m.Register != nil {
+			// The router must know the port before the first packet.
+			local, port, err := freePort(network, !dst.Addr().Unmap().Is4())
+			if err != nil {
+				return nil, err
+			}
+			dl.LocalAddr, sock.port = local, port
+		}
+		ctx = context.WithValue(ctx, socketKey{}, sock)
+	}
+	dl.ControlContext = func(ctx context.Context, nw, addr string, c syscall.RawConn) error {
+		var serr error
+		if err := c.Control(func(fd uintptr) {
+			if control != nil {
+				serr = control(fd)
+			}
+			if serr == nil {
+				serr = Apply(ctx, nw, addr, fd)
+			}
+		}); err != nil {
+			return err
+		}
+		return serr
+	}
+	c, err := dl.DialContext(ctx, network, dst.String())
+	if err != nil {
+		sock.release()
+		return nil, err
+	}
+	if sock == nil {
+		return c, nil
+	}
+	return &taggedConn{Conn: c, sock: sock}, nil
+}
+
+// taggedConn leaves its QoS flow when it closes.
+type taggedConn struct {
+	net.Conn
+	sock *socket
+	once sync.Once
+}
+
+func (t *taggedConn) Close() error {
+	t.once.Do(t.sock.release)
+	return t.Conn.Close()
+}
+
+// CloseWrite passes a half-close on (the engine's relay uses it).
+func (t *taggedConn) CloseWrite() error {
+	if cw, ok := t.Conn.(interface{ CloseWrite() error }); ok {
+		return cw.CloseWrite()
+	}
+	return t.Conn.Close()
+}
+
+// freePort asks Windows for an unused local port.
+func freePort(network string, v6 bool) (net.Addr, int, error) {
+	host := "0.0.0.0:0"
+	if v6 {
+		host = "[::]:0"
+	}
+	if strings.HasPrefix(network, "udp") {
+		c, err := net.ListenPacket("udp", host)
+		if err != nil {
+			return nil, 0, err
+		}
+		a := c.LocalAddr().(*net.UDPAddr)
+		c.Close()
+		return &net.UDPAddr{Port: a.Port}, a.Port, nil
+	}
+	l, err := net.Listen("tcp", host)
+	if err != nil {
+		return nil, 0, err
+	}
+	a := l.Addr().(*net.TCPAddr)
+	l.Close()
+	return &net.TCPAddr{Port: a.Port}, a.Port, nil
 }
 
 var (
@@ -80,9 +165,8 @@ func qosHandle() (windows.Handle, error) {
 	return qosH, qosErr
 }
 
-// Apply carries out the context's mark on a socket that is not bound or
-// connected yet (call it from net.Dialer.ControlContext). address is
-// the destination.
+// Apply carries out the context's mark on a socket of Dial that is not
+// bound or connected yet. address is the destination.
 func Apply(ctx context.Context, network, address string, fd uintptr) error {
 	m, ok := From(ctx)
 	if !ok {
@@ -92,7 +176,7 @@ func Apply(ctx context.Context, network, address string, fd uintptr) error {
 	if err != nil {
 		return err
 	}
-	s, _ := ctx.Value(socketKey{}).(*Socket)
+	s, _ := ctx.Value(socketKey{}).(*socket)
 	if m.DSCP != 0 {
 		if s == nil {
 			return errors.New("set DSCP: no socket state in the dial's context")
@@ -104,17 +188,17 @@ func Apply(ctx context.Context, network, address string, fd uintptr) error {
 	if m.Register == nil {
 		return nil
 	}
-	if s == nil || s.Port == 0 {
+	if s == nil || s.port == 0 {
 		return errors.New("register: the local port was not chosen")
 	}
 	proto := "tcp"
 	if strings.HasPrefix(network, "udp") {
 		proto = "udp"
 	}
-	return m.Register(ctx, proto, s.Port, dst)
+	return m.Register(ctx, proto, s.port, dst)
 }
 
-func (s *Socket) setDSCP(sock windows.Handle, dst netip.AddrPort, dscp int) error {
+func (s *socket) setDSCP(sock windows.Handle, dst netip.AddrPort, dscp int) error {
 	h, err := qosHandle()
 	if err != nil {
 		return err
@@ -134,15 +218,14 @@ func (s *Socket) setDSCP(sock windows.Handle, dst netip.AddrPort, dscp int) erro
 	s.handle, s.flow = sock, flow
 	value := uint32(dscp)
 	if r, _, e := qosSetFlow.Call(uintptr(h), uintptr(flow), qosSetOutgoingDSCPValue, unsafe.Sizeof(value), uintptr(unsafe.Pointer(&value)), 0, 0); r == 0 {
-		s.Release()
+		s.release()
 		return fmt.Errorf("QOSSetFlow: %w", e)
 	}
 	return nil
 }
 
-// Release takes the socket out of its QoS flow. Call it before the
-// socket is closed.
-func (s *Socket) Release() {
+// release takes the socket out of its QoS flow, before it is closed.
+func (s *socket) release() {
 	if s == nil || s.flow == 0 {
 		return
 	}
