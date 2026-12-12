@@ -43,6 +43,7 @@ func install(args []string) error {
 	// Stop a version that is already installed; an error means there was none.
 	exec.Command("launchctl", "bootout", "system/"+label).Run()
 	waitGone(socketPath, 5*time.Second)
+	waitUnloaded()
 
 	if err := os.MkdirAll(filepath.Dir(installBin), 0o755); err != nil {
 		return err
@@ -87,12 +88,7 @@ func uninstall(args []string) error {
 		fmt.Fprintf(os.Stderr, "launchctl bootout: %v: %s\n", err, strings.TrimSpace(string(out)))
 	}
 	waitGone(socketPath, 10*time.Second)
-	// launchd forgets the job a moment after the process has gone.
-	for end := time.Now().Add(10 * time.Second); time.Now().Before(end); time.Sleep(200 * time.Millisecond) {
-		if exec.Command("launchctl", "print", "system/"+label).Run() != nil {
-			break
-		}
-	}
+	waitUnloaded()
 	os.Remove(installJob)
 	os.Remove(installBin)
 	os.Remove(socketPath)
@@ -159,6 +155,17 @@ func copyFile(from, to string, mode os.FileMode) error {
 		return err
 	}
 	return os.Rename(tmp, to)
+}
+
+// waitUnloaded: launchd forgets a job a moment after its process has
+// gone, and refuses to load it again before that ("Bootstrap failed: 5",
+// seen on macOS 26).
+func waitUnloaded() {
+	for end := time.Now().Add(10 * time.Second); time.Now().Before(end); time.Sleep(200 * time.Millisecond) {
+		if exec.Command("launchctl", "print", "system/"+label).Run() != nil {
+			return
+		}
+	}
 }
 
 func waitGone(path string, max time.Duration) {
