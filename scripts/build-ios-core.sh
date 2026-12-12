@@ -51,6 +51,26 @@ else
 			-ldflags "$ldflags" -o "$parts/$target/Mobile.xcframework" ./mobile
 		f=$(find "$parts/$target/Mobile.xcframework" -maxdepth 2 -name Mobile.framework | head -1)
 		test -n "$f"
+		# gomobile's framework is a static library: what the OpenVPN
+		# library needs is put inside it, and its module map names the
+		# system parts, so the app links without settings of its own.
+		lib=build/ios-deps/$target/lib
+		xcrun libtool -static -o "$f/Mobile.all" "$f/Mobile" "$lib/libssl.a" "$lib/libcrypto.a" "$lib/liblz4.a" 2> "$parts/libtool.log" \
+			|| { cat "$parts/libtool.log" >&2; exit 1; }
+		mv "$f/Mobile.all" "$f/Mobile"
+		map=$f/Modules/module.modulemap
+		test -f "$map"
+		sed -i '' '$d' "$map"
+		cat >> "$map" <<'MAP'
+    link "c++"
+    link framework "CoreFoundation"
+    link framework "Foundation"
+    link framework "Security"
+    link framework "SystemConfiguration"
+    link framework "UIKit"
+}
+MAP
+		cat "$map"
 		frameworks="$frameworks -framework $f"
 	done
 	rm -f build/ios-deps/current
