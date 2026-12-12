@@ -73,7 +73,7 @@ func TestAgainstOpenVPNServer(t *testing.T) {
 	if windows {
 		// The server uses a TAP-Windows adapter (it may run as an
 		// ordinary administrator with it), named by SNAKE_TEST_TAP.
-		dev = "dev tun\nwindows-driver tap-windows6"
+		dev = "dev tun\ndisable-dco"
 		if node := os.Getenv("SNAKE_TEST_TAP"); node != "" {
 			dev += "\ndev-node \"" + node + "\""
 		}
