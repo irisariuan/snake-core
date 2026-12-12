@@ -76,58 +76,48 @@ run:
 // run is the helper itself. It returns when stop is closed or the
 // virtual interface stopped. ready, when set, is called once the API
 // answers. woke, when set, delivers the system's own "awake again"
-// events; without it the helper notices sleep by the clock.
+// events, in addition to the sleep the helper notices by the clock.
 func run(o options, stop <-chan struct{}, ready func(), woke <-chan struct{}) error {
-	sys, err := platform.Open(o.ifname)
+	sw, err := daemon.NewSwitch(o.conf, func() (platform.System, error) { return platform.Open(o.ifname) }, log.Printf)
 	if err != nil {
-		return err
-	}
-	d, err := daemon.Start(o.conf, sys, log.Printf)
-	if err != nil {
-		sys.Close()
-		sys.Device().Close()
 		return err
 	}
 	ln, err := daemon.Listen(o.sock, o.owner)
 	if err != nil {
-		d.Close()
+		sw.Close()
 		return err
 	}
-	srv := &http.Server{Handler: d.Handler(), ReadHeaderTimeout: 10 * time.Second}
+	srv := &http.Server{Handler: sw.Handler(), ReadHeaderTimeout: 10 * time.Second}
 	go srv.Serve(ln)
-	log.Printf("snaked %s: routing through %s, API on %s", daemon.Version, sys.Name(), o.sock)
+	log.Printf("snaked %s: API on %s, routing %s", daemon.Version, o.sock, map[bool]string{true: "on", false: "stopped"}[sw.Running()])
 	if ready != nil {
 		ready()
 	}
 
 	watch, stopWatch := context.WithCancel(context.Background())
 	defer stopWatch()
-	if woke == nil {
-		go daemon.WatchSleep(watch, 2*time.Second, 10*time.Second, d.Woke)
-	} else {
+	if woke != nil {
 		go func() {
 			for {
 				select {
 				case <-watch.Done():
 					return
 				case <-woke:
-					d.Woke(0)
+					sw.Woke(0)
 				}
 			}
 		}()
 	}
-	go d.WatchHome(watch)
-	go d.WatchNetwork(watch, 3*time.Second)
 
 	select {
 	case <-stop:
-	case <-d.Done():
-		log.Printf("snaked: the virtual interface stopped")
+	case err := <-sw.Failed():
+		log.Printf("snaked: %v", err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	srv.Shutdown(ctx)
 	cancel()
-	d.Close()
+	sw.Close()
 	removeSocket(o.sock)
 	return nil
 }
