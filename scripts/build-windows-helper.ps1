@@ -35,8 +35,8 @@ foreach ($f in 'lib\libssl.a', 'lib\libcrypto.a', 'lib\liblz4.a', 'include\fmt\f
 }
 
 # asio (header only, Boost Software License) from its own repository, at
-# the release the Linux build is tested with. MSYS2 has no package of
-# the standalone asio.
+# the release the Linux build is tested with (pacman found no package
+# of the standalone asio).
 $asioTag = 'asio-1-28-1'
 $asioCommit = '1f8d154829b902dbc45a651587c6c6df948358e8'
 $asioDir = Join-Path $env:TEMP "snake-$asioTag"

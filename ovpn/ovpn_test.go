@@ -72,7 +72,8 @@ func TestAgainstOpenVPNServer(t *testing.T) {
 			dev += "\ndev-node \"" + node + "\""
 		}
 		cmd := write("check.cmd", "@echo off\r\nfindstr /x /c:\"alice\" %1 >nul || exit /b 1\r\nfindstr /x /c:\"secret\" %1 >nul || exit /b 1\r\nexit /b 0\r\n")
-		check = `"` + esc(filepath.Join(os.Getenv("SystemRoot"), "System32", "cmd.exe")) + " /c " + esc(cmd) + `"`
+		// The server runs a .cmd file through cmd.exe by itself.
+		check = esc(cmd)
 	}
 	conf := write("server.conf", fmt.Sprintf(`
 %s
@@ -105,6 +106,7 @@ verb 3
 	defer func() {
 		server.Process.Kill()
 		server.Wait()
+		log.Close()
 		if t.Failed() {
 			b, _ := os.ReadFile(log.Name())
 			t.Logf("server log:\n%s", b)
