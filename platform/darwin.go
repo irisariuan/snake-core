@@ -84,6 +84,21 @@ func Open(name string) (System, error) {
 			return nil, err
 		}
 	}
+	// Sockets bound to the real interface look routes up in that
+	// interface's scope. The default route of the primary interface is
+	// not scoped, and the half routes above belong to the utun, so
+	// without a scoped default route such a socket finds no route for
+	// anything beyond the local network ("network is unreachable", seen
+	// on macOS 26).
+	d.mu.Lock()
+	realIf, gw4, gw6 := d.realIf, d.gw4, d.gw6
+	d.mu.Unlock()
+	if gw4 != "" {
+		d.scoped("-inet", gw4, realIf)
+	}
+	if gw6 != "" {
+		d.scoped("-inet6", gw6, realIf)
+	}
 	for _, r := range resolvers() {
 		fam := "-inet"
 		if r.Is6() {
@@ -104,6 +119,20 @@ func (d *darwin) route(family, dst string, how ...string) error {
 	d.added = append(d.added, []string{"-q", "-n", "delete", family, dst})
 	d.mu.Unlock()
 	return nil
+}
+
+// scoped adds a default route in the real interface's scope, unless the
+// system already has one there.
+func (d *darwin) scoped(family, gateway, ifname string) {
+	// An IPv6 link-local gateway is printed with its interface.
+	gateway, _, _ = strings.Cut(gateway, "%")
+	args := []string{"-q", "-n", "add", family, "default", gateway, "-ifscope", ifname}
+	if _, err := run("route", args...); err != nil {
+		return
+	}
+	d.mu.Lock()
+	d.added = append(d.added, []string{"-q", "-n", "delete", family, "default", "-ifscope", ifname})
+	d.mu.Unlock()
 }
 
 // findReal reads the default routes: the interface and gateway traffic
