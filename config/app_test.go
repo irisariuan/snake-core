@@ -79,3 +79,50 @@ func TestAppRuleOwners(t *testing.T) {
 		t.Error("a service with no owner matched an app's rule")
 	}
 }
+
+// Name rules use the rule format of snake's lists (package match, text
+// rules); pid: rules name one process, children: also what it started.
+func TestAppRuleNamesAndPIDs(t *testing.T) {
+	chrome := App{PID: 900, Path: "/Applications/Google Chrome.app/Contents/Frameworks/x/Helpers/Google Chrome Helper (Renderer).app/Contents/MacOS/Google Chrome Helper (Renderer)"}
+	py := App{PID: 1200, Path: "/opt/homebrew/bin/python3.12", Parents: []string{"/bin/zsh"}, ParentPIDs: []int{1100, 1000}}
+	curl := App{PID: 1300, Path: "/usr/bin/curl", Parents: []string{"/bin/zsh"}, ParentPIDs: []int{1100, 1000}}
+	cases := []struct {
+		rule string
+		yes  []App
+		no   []App
+	}{
+		{"name:~chrome", []App{chrome}, []App{py, curl}},
+		{"name:Google Chrome Helper*", []App{chrome}, []App{py}},
+		{"name:/^python3(\\.\\d+)?$/", []App{py}, []App{curl, chrome}},
+		{"name:re:^PY", []App{py}, []App{curl}},
+		{"name:python3.1?", []App{py}, []App{curl}},
+		{"name:=CURL", []App{curl}, []App{py}},
+		{"curl", []App{curl}, []App{py}},
+		{"~curl", []App{curl}, []App{py}},
+		{"pid:1200", []App{py}, []App{curl, chrome}},
+		{"children:pid:1100", []App{py, curl}, []App{chrome}},
+		{"children:pid:1200", []App{py}, []App{curl}}, // the process itself counts too
+	}
+	for _, c := range cases {
+		r, err := ParseApp(c.rule)
+		if err != nil {
+			t.Errorf("%q: %v", c.rule, err)
+			continue
+		}
+		for _, a := range c.yes {
+			if !r.Match(a) {
+				t.Errorf("%q does not match %s", c.rule, a.Name())
+			}
+		}
+		for _, a := range c.no {
+			if r.Match(a) {
+				t.Errorf("%q matches %s", c.rule, a.Name())
+			}
+		}
+	}
+	for _, bad := range []string{"pid:0", "pid:x", "pid:", "name:!curl", "name:/unclosed", "name:bin/curl", "name:ssh[d"} {
+		if _, err := ParseApp(bad); err == nil {
+			t.Errorf("%q accepted", bad)
+		}
+	}
+}

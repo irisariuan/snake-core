@@ -3,7 +3,7 @@ module github.com/irisariuan/snake-core
 go 1.26.0
 
 require (
-	github.com/irisariuan/snake v1.3.23-0.20261212083752-32238ff9ee2d
+	github.com/irisariuan/snake v1.3.23-0.20261212182012-258d66798c32
 	github.com/irisariuan/snakey-protocol v0.0.0-20261212164702-7fc47cdabcef
 	golang.org/x/mobile v0.0.0-20261210021432-8278c22f72ca
 	golang.org/x/net v0.65.0
