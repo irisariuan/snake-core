@@ -52,9 +52,11 @@ func find(network string, src, dst netip.AddrPort) (config.App, bool) {
 
 func pidPath(pid int) string {
 	buf := make([]byte, procPidPathMax)
-	n, _, errno := unix.Syscall6(unix.SYS_PROC_INFO, procInfoCallPidInfo, uintptr(pid), procPidPathInfo, 0,
+	// The call returns 0 on success, not a length: libproc's
+	// proc_pidpath takes strlen of the buffer (xnu libproc.c).
+	_, _, errno := unix.Syscall6(unix.SYS_PROC_INFO, procInfoCallPidInfo, uintptr(pid), procPidPathInfo, 0,
 		uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)))
-	if errno != 0 || int(n) <= 0 {
+	if errno != 0 {
 		return ""
 	}
 	for i, c := range buf {

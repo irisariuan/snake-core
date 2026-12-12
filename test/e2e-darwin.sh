@@ -80,7 +80,10 @@ if [ -S "$BIN/snake.sock" ]; then
 	check "the helper knew the program" "$(echo "$RECORDS" | grep -c "$BIN/e2etool")" "1"
 	check "the helper knew the name" "$(echo "$RECORDS" | grep -c '"name":"github.com"')" "1"
 	check "tunnel handshake seen" "$(echo "$STATUS" | grep -c 'last_handshake')" "1"
-	echo "--- records"; echo "$RECORDS" | tr '}' '\n' | grep -o '"network":"[a-z]*","app":{[^}]*' | sort | uniq -c | head -20
+	echo "--- records"; echo "$RECORDS" | sed 's/},{"time"/}\
+{"time"/g' | cut -c1-600
+	echo "--- scoped route to $GH"; route -n get -ifscope "$(netstat -nr -f inet | awk '$1=="default" && $NF!~/^utun/ {print $NF; exit}')" "$GH" 2>&1
+	echo "--- routes while running"; netstat -nr -f inet | head -30
 else
 	check "helper started" "no" "yes"
 fi
