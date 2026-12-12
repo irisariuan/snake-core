@@ -458,3 +458,18 @@ func TestKillSwitchKeepsLookupsInside(t *testing.T) {
 		}
 	}
 }
+
+// A policy's own DNS server is asked through the tunnel instead of the
+// one the tunnel's server announced.
+func TestLeakDNSServer(t *testing.T) {
+	r := newRig(t, []config.Policy{
+		{ID: 1, Name: "video", Enabled: true, Tunnels: []string{"tokyo"}, Domains: []string{"**.cdn.example"},
+			Leak: config.Leak{DNSServer: "10.64.0.99"}},
+	})
+	r.lookup(t, "edge.cdn.example")
+	r.w.mu.Lock()
+	defer r.w.mu.Unlock()
+	if !slices.Contains(r.w.askedAt, "tokyo 10.64.0.99") || slices.Contains(r.w.askedAt, "tokyo 10.64.0.1") {
+		t.Errorf("asked: %v", r.w.askedAt)
+	}
+}

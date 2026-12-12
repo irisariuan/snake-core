@@ -87,7 +87,30 @@ type Policy struct {
 	ASNs        []int    `json:"asns,omitempty"`
 	CIDRs       []string `json:"cidrs,omitempty"`
 	Lists       []string `json:"lists,omitempty"` // names of rule lists merged in
+	// Leak is leak protection, modelled on the router's policy options.
+	Leak Leak `json:"leak,omitzero"`
 }
+
+// Leak protection of a policy. It covers the policy's apps (every app
+// when the policy names none), as the router's covers the policy's
+// devices, and applies while the policy sends traffic through a tunnel.
+type Leak struct {
+	// DNSServer is the resolver asked through the tunnel for the
+	// policy's names, instead of the one the tunnel's server announced.
+	DNSServer string `json:"dns_server,omitempty"`
+	BlockDoT  bool   `json:"block_dot,omitempty"`  // refuse DNS over TLS and QUIC (port 853)
+	BlockDoH  bool   `json:"block_doh,omitempty"`  // refuse well-known DNS-over-HTTPS resolvers (port 443)
+	BlockQUIC bool   `json:"block_quic,omitempty"` // refuse QUIC (UDP 443): browsers fall back to TCP
+	// IPv6 is LeakIPv6Tunnel ("", through the tunnel where it can carry
+	// it) or LeakIPv6Block (refuse every IPv6 connection).
+	IPv6 string `json:"ipv6,omitempty"`
+}
+
+// Leak IPv6 modes.
+const (
+	LeakIPv6Tunnel = ""
+	LeakIPv6Block  = "block"
+)
 
 // RuleList is a named, reusable set of rules, as on the router.
 type RuleList struct {
@@ -347,6 +370,14 @@ func (c *Config) Validate() error {
 			return fmt.Errorf("%s: id %d is used twice", where, p.ID)
 		}
 		pids[p.ID] = true
+		if p.Leak.DNSServer != "" {
+			if _, err := netip.ParseAddr(p.Leak.DNSServer); err != nil {
+				return fmt.Errorf("%s: DNS server %q is not an address", where, p.Leak.DNSServer)
+			}
+		}
+		if p.Leak.IPv6 != LeakIPv6Tunnel && p.Leak.IPv6 != LeakIPv6Block {
+			return fmt.Errorf("%s: ipv6 %q: want block or nothing", where, p.Leak.IPv6)
+		}
 		switch p.Action {
 		case "", ActionTunnel:
 			if len(p.Tunnels) == 0 && (c.Mode != ModeConnected || !p.usesRouter()) {

@@ -22,6 +22,10 @@ type Flow struct {
 	// address was not learned from DNS.
 	Names []string
 	Dst   netip.Addr
+	// Network ("tcp" or "udp") and Port of the connection; empty for a
+	// name lookup. Leak protection looks at them.
+	Network string
+	Port    uint16
 }
 
 // Verdict is where a flow goes.
@@ -35,6 +39,9 @@ type Verdict struct {
 	// or "app" when the policy takes the whole app.
 	Rule    string `json:"rule,omitempty"`
 	Matched bool   `json:"matched"` // false: no policy matched, the flow goes out directly
+	// DNSServer is the resolver to ask through the tunnel (the
+	// policy's leak protection), when set.
+	DNSServer string `json:"dns_server,omitempty"`
 }
 
 // ASNPrefixes returns the prefixes an autonomous system announces (nil
@@ -178,6 +185,9 @@ func (e *Engine) Decide(f Flow) Verdict {
 		if !p.applies(f.App) {
 			continue
 		}
+		if rule := p.leak(f); rule != "" {
+			return p.verdict(config.ActionBlock, rule)
+		}
 		var res match.Result
 		if len(f.Names) > 0 {
 			res = p.set.MatchAny(f.Names...)
@@ -210,6 +220,27 @@ func (e *Engine) Decide(f Flow) Verdict {
 	return Verdict{Action: config.ActionDirect}
 }
 
+// leak names the leak protection rule of the policy that refuses the
+// flow, or "". It covers every connection of the policy's apps (of every
+// app when the policy names none), like the router's covers its devices.
+func (p *policy) leak(f Flow) string {
+	l := p.p.Leak
+	if p.action() != config.ActionTunnel || f.Network == "" {
+		return ""
+	}
+	switch {
+	case l.BlockDoT && f.Port == 853:
+		return "leak:dot"
+	case l.BlockQUIC && f.Network == "udp" && f.Port == 443:
+		return "leak:quic"
+	case l.BlockDoH && f.Port == 443 && config.IsDoH(f.Dst, f.Names):
+		return "leak:doh"
+	case l.IPv6 == config.LeakIPv6Block && f.Dst.IsValid() && !f.Dst.Unmap().Is4():
+		return "leak:ipv6"
+	}
+	return ""
+}
+
 func (p *policy) action() string {
 	if p.p.Action == "" {
 		return config.ActionTunnel
@@ -222,6 +253,7 @@ func (p *policy) verdict(action, rule string) Verdict {
 	if action == config.ActionTunnel {
 		v.Tunnels = p.p.Tunnels
 		v.KillSwitch = p.p.KillSwitch
+		v.DNSServer = p.p.Leak.DNSServer
 	}
 	return v
 }

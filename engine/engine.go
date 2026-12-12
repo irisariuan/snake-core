@@ -349,7 +349,7 @@ func (e *Engine) TCP(src, dst netip.AddrPort, accept func() (net.Conn, error), r
 		dst = real
 	}
 	chain := e.names.get(dst.Addr())
-	r := e.plan(decide.Flow{App: app, Names: chain, Dst: dst.Addr()})
+	r := e.plan(decide.Flow{App: app, Names: chain, Dst: dst.Addr(), Network: "tcp", Port: dst.Port()})
 	rec := Record{Time: time.Now(), Network: "tcp", App: app, Dst: dst.String(), Verdict: r.v, Via: r.via}
 	if len(chain) > 0 {
 		rec.Name = chain[0]
@@ -420,7 +420,7 @@ func (e *Engine) UDP(src, dst netip.AddrPort, in net.Conn) {
 	}
 	app := e.plat.App("udp", src, dst)
 	chain := e.names.get(dst.Addr())
-	r := e.plan(decide.Flow{App: app, Names: chain, Dst: dst.Addr()})
+	r := e.plan(decide.Flow{App: app, Names: chain, Dst: dst.Addr(), Network: "udp", Port: dst.Port()})
 	rec := Record{Time: time.Now(), Network: "udp", App: app, Dst: dst.String(), Verdict: r.v, Via: r.via}
 	if len(chain) > 0 {
 		rec.Name = chain[0]
@@ -515,6 +515,9 @@ func (e *Engine) resolve(app config.App, server netip.AddrPort, q []byte) []byte
 		target := server
 		if d := nt.t.DNS(); len(d) > 0 {
 			target = netip.AddrPortFrom(d[0], 53)
+		}
+		if a, err := netip.ParseAddr(r.v.DNSServer); err == nil {
+			target = netip.AddrPortFrom(a, 53)
 		}
 		if !nt.t.Has(target.Addr()) {
 			continue
