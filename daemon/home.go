@@ -165,7 +165,7 @@ func (d *Daemon) lookHome(ctx context.Context, cfg *config.Config) (HomeStatus, 
 	routes := map[int]engine.RouterRoute{}
 	missing := map[string]bool{}
 	for _, p := range cfg.Policies {
-		want := p.RouterPolicyFor(saved.Group)
+		want := saved.Policies[p.ID]
 		if !p.Enabled || want == "" || (p.Action != "" && p.Action != config.ActionTunnel) {
 			continue
 		}

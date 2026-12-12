@@ -18,6 +18,9 @@ func TestRoutersAndGroups(t *testing.T) {
 	if c.Router != nil || len(c.Routers) != 1 || c.Routers[0].Key != "k1" || c.Routers[0].Group != OldRouterGroup || c.RouterPort != 9000 {
 		t.Fatalf("moved: %+v, routers %+v, port %d", c.Router, c.Routers, c.RouterPort)
 	}
+	if c.Routers[0].Policies[1] != "Tokyo" || c.Policies[0].RouterPolicy != "" {
+		t.Fatalf("the policy's router choice was not moved to the router: %+v %+v", c.Routers[0], c.Policies[0])
+	}
 	if ports := c.RouterPorts(); len(ports) != 1 || ports[0] != 9000 {
 		t.Fatalf("ports %v", ports)
 	}
@@ -26,7 +29,7 @@ func TestRoutersAndGroups(t *testing.T) {
 	if c.Validate() == nil {
 		t.Fatal("a router saved twice was taken")
 	}
-	c.Routers = []Router{{Key: "k1", Group: " Home "}, {Key: "k2", Group: "Office", Port: 8500, Tags: []string{"5 GHz"}}}
+	c.Routers = []Router{{Key: "k1", Group: " Home ", Policies: map[int]string{1: "Tokyo"}}, {Key: "k2", Group: "Office", Port: 8500, Tags: []string{"5 GHz"}}}
 	if err := c.Validate(); err != nil || c.Routers[0].Group != "Home" {
 		t.Fatalf("%v, %+v", err, c.Routers)
 	}
@@ -43,12 +46,17 @@ func TestRoutersAndGroups(t *testing.T) {
 			t.Errorf("group %q: %q, want %q", group, got, want)
 		}
 	}
-	// A policy with no tunnel is fine in connected mode when only a group names a router policy.
+	// An older per-group choice moves to the routers of that group.
+	c.Routers[0].Policies = nil
 	c.Policies = []Policy{{ID: 1, Name: "p", Enabled: true, GroupPolicies: map[string]string{"Office": "Work"}}}
 	if err := c.Validate(); err != nil {
 		t.Fatal(err)
 	}
-	c.Policies[0].GroupPolicies = map[string]string{"Office": ""}
+	if c.Routers[1].Policies[1] != "Work" || c.Routers[0].Policies[1] != "" || c.Policies[0].GroupPolicies != nil {
+		t.Fatalf("moved: %+v", c.Routers)
+	}
+	// A policy with no tunnel needs a router that carries it.
+	c.Routers[1].Policies[1] = ""
 	if c.Validate() == nil {
 		t.Fatal("a policy with no tunnel and no router policy was taken")
 	}

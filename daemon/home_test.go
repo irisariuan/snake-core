@@ -70,8 +70,8 @@ func TestHome(t *testing.T) {
 	cfg := config.Default()
 	cfg.Tunnels = []config.Tunnel{{ID: "own", Type: config.TypeWireGuard}}
 	cfg.Policies = []config.Policy{
-		{ID: 1, Name: "browser", Enabled: true, Tunnels: []string{"own"}, RouterPolicy: "Tokyo apps", CIDRs: []string{"127.0.0.0/8"}, KillSwitch: true},
-		{ID: 2, Name: "work", Enabled: true, Tunnels: []string{"own"}, RouterPolicy: "Work", Apps: []string{"name:Slack"}},
+		{ID: 1, Name: "browser", Enabled: true, Tunnels: []string{"own"}, CIDRs: []string{"127.0.0.0/8"}, KillSwitch: true},
+		{ID: 2, Name: "work", Enabled: true, Tunnels: []string{"own"}, Apps: []string{"name:Slack"}},
 	}
 	d := &Daemon{sys: sys, eng: engine.New(sys), cfg: cfg, logf: t.Logf, homeKick: make(chan struct{}, 1)}
 	set := func(change func(*config.Config)) HomeStatus {
@@ -108,7 +108,8 @@ func TestHome(t *testing.T) {
 	}
 	// This router's key saved: home.
 	st = set(func(c *config.Config) {
-		c.Routers = append(c.Routers, config.Router{Key: f.PublicKey(), Name: "Flat", Group: "Home", Tags: []string{"wifi 6"}})
+		c.Routers = append(c.Routers, config.Router{Key: f.PublicKey(), Name: "Flat", Group: "Home", Tags: []string{"wifi 6"},
+			Policies: map[int]string{1: "Tokyo apps", 2: "Work"}})
 	})
 	if st.State != HomeAt || len(st.Missing) != 1 || st.Missing[0] != "Work" || !strings.Contains(st.Error, "Work") {
 		t.Fatalf("home: %+v", st)
@@ -126,20 +127,21 @@ func TestHome(t *testing.T) {
 	if st.Name != "Flat" || st.Group != "Home" {
 		t.Fatalf("saved router: name %q, group %q", st.Name, st.Group)
 	}
-	// Per group: at the Home group, "work" uses the router's Tokyo apps
-	// policy instead of the missing Work; elsewhere Work stays.
+	// Per router: at this router, "work" uses its Tokyo apps policy
+	// instead of the missing Work; the other router keeps its own choice.
 	st = set(func(c *config.Config) {
-		c.Policies[1].GroupPolicies = map[string]string{"Home": "Tokyo apps", "Office": "Work"}
+		c.Routers[1].Policies = map[int]string{1: "Tokyo apps", 2: "Tokyo apps"}
+		c.Routers[0].Policies = map[int]string{2: "Work"}
 	})
 	if st.State != HomeAt || len(st.Missing) != 0 || st.Error != "" {
 		t.Fatalf("group choice: %+v", st)
 	}
 	// An empty choice for the group: the router routes it by itself.
-	st = set(func(c *config.Config) { c.Policies[1].GroupPolicies = map[string]string{"Home": ""} })
+	st = set(func(c *config.Config) { c.Routers[1].Policies = map[int]string{1: "Tokyo apps", 2: ""} })
 	if len(st.Missing) != 0 || st.Error != "" {
 		t.Fatalf("group choice none: %+v", st)
 	}
-	st = set(func(c *config.Config) { c.Policies[1].GroupPolicies = nil })
+	st = set(func(c *config.Config) { c.Routers[1].Policies = map[int]string{1: "Tokyo apps"} })
 
 	// The network strips the tag (or the router cannot tell): connections
 	// are registered instead, with the port they really come from.

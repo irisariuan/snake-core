@@ -130,11 +130,19 @@ type Router struct {
 	Key  string `json:"key"`            // the router's public key, base64
 	Name string `json:"name,omitempty"` // shown in the app
 	Port int    `json:"port,omitempty"` // of the router's snake API; 0: 8444
-	// Group is the router's one group (for example Home, Office). A
-	// policy can pick a router policy per group (Policy.GroupPolicies).
+	// Group is the router's one group (for example Home, Office): a
+	// label, like Tags, that changes no routing.
 	Group string `json:"group,omitempty"`
 	// Tags are free labels for finding routers; they change no routing.
 	Tags []string `json:"tags,omitempty"`
+	// Policies says, per policy of this device (by id), which policy of
+	// this router carries its connections while the device is on this
+	// router's network. A policy left out (or "") goes out as the
+	// router routes it by itself. Each router offers its own policies.
+	Policies map[int]string `json:"policies,omitempty"`
+	// Offered are the names of the policies the router offered when the
+	// app last saw it, so they can be picked away from that router.
+	Offered []string `json:"offered,omitempty"`
 }
 
 // RouterPolicyFor is the router policy this policy uses at a router of
@@ -146,8 +154,8 @@ func (p *Policy) RouterPolicyFor(group string) string {
 	return p.RouterPolicy
 }
 
-// usesRouter reports whether the policy names a router policy anywhere.
-func (p *Policy) usesRouter() bool {
+// usesRouter reports whether a saved router carries the policy.
+func (c *Config) usesRouter(p *Policy) bool {
 	if p.RouterPolicy != "" {
 		return true
 	}
@@ -156,7 +164,39 @@ func (p *Policy) usesRouter() bool {
 			return true
 		}
 	}
+	for _, r := range c.Routers {
+		if r.Policies[p.ID] != "" {
+			return true
+		}
+	}
 	return false
+}
+
+// movePoliciesToRouters turns the older choices kept in the policies
+// (router_policy, router_policies by group) into each saved router's
+// own Policies, then forgets them in the policies.
+func (c *Config) movePoliciesToRouters() {
+	for i := range c.Routers {
+		r := &c.Routers[i]
+		for _, p := range c.Policies {
+			if _, done := r.Policies[p.ID]; done {
+				continue
+			}
+			if name := p.RouterPolicyFor(r.Group); name != "" {
+				if r.Policies == nil {
+					r.Policies = map[int]string{}
+				}
+				r.Policies[p.ID] = name
+			}
+		}
+	}
+	if len(c.Routers) == 0 {
+		return // keep them until a router is saved
+	}
+	for i := range c.Policies {
+		c.Policies[i].RouterPolicy = ""
+		c.Policies[i].GroupPolicies = nil
+	}
 }
 
 // SavedRouter finds the saved router with this key.
@@ -337,6 +377,7 @@ func (c *Config) Validate() error {
 		}
 		c.Routers[i].Group = strings.TrimSpace(r.Group)
 	}
+	c.movePoliciesToRouters()
 	ids := map[string]bool{}
 	for _, t := range c.Tunnels {
 		if t.ID == "" || strings.ContainsAny(t.ID, " \t/") {
@@ -380,7 +421,7 @@ func (c *Config) Validate() error {
 		}
 		switch p.Action {
 		case "", ActionTunnel:
-			if len(p.Tunnels) == 0 && (c.Mode != ModeConnected || !p.usesRouter()) {
+			if len(p.Tunnels) == 0 && (c.Mode != ModeConnected || !c.usesRouter(&p)) {
 				return fmt.Errorf("%s: no tunnel chosen", where)
 			}
 			for _, t := range p.Tunnels {
