@@ -108,6 +108,8 @@ func Process(pid uint32) (config.App, bool) {
 		cur = parent
 	}
 	for _, p := range walkParents(pid, procs) {
+		// Every ancestor's pid, also one whose program file cannot be read.
+		app.ParentPIDs = append(app.ParentPIDs, int(p))
 		if paths[p] != "" {
 			app.Parents = append(app.Parents, paths[p])
 		}

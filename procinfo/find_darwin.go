@@ -60,16 +60,17 @@ func find(network string, src, dst netip.AddrPort) (config.App, bool) {
 		return config.App{}, false
 	}
 	path = tidy(path)
-	up := parents(pid)
-	return config.App{PID: pid, Path: path, Parents: up, Owners: ownersOf.lookup(pid, append([]string{path}, up...))}, true
+	up, upPIDs := parents(pid)
+	return config.App{PID: pid, Path: path, Parents: up, ParentPIDs: upPIDs, Owners: ownersOf.lookup(pid, append([]string{path}, up...))}, true
 }
 
 // parents lists the executable paths of the programs above pid in the
 // process tree, nearest first, up to but not including launchd (pid 1).
 // A program started by launchd itself (an app opened from the Dock, an
 // XPC service of an app) has none.
-func parents(pid int) []string {
+func parents(pid int) ([]string, []int) {
 	var out []string
+	var pids []int
 	seen := map[int]bool{pid: true}
 	for i := 0; i < maxParents; i++ {
 		pp := parentOf(pid)
@@ -77,12 +78,13 @@ func parents(pid int) []string {
 			break
 		}
 		seen[pp] = true
+		pids = append(pids, pp)
 		if p := pidPath(pp); p != "" {
 			out = append(out, tidy(p))
 		}
 		pid = pp
 	}
-	return out
+	return out, pids
 }
 
 // parentOf returns the parent's process id, 0 when it is not known.

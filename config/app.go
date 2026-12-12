@@ -3,15 +3,21 @@ package config
 import (
 	"fmt"
 	"path"
+	"strconv"
 	"strings"
+
+	"github.com/irisariuan/snake/pkg/match"
 )
 
 // AppRule matches the program that opened a connection.
 //
 //	/Applications/Safari.app   a path: that file, or everything inside that folder or bundle
 //	/opt/tools/*/bin/curl      a path with *, ? and [a-z] (within one path element)
-//	name:curl  or  curl        the executable's file name, any folder
-//	name:Google Chrome*        file name with *, ? and [a-z]
+//	name:curl  or  curl        the executable's file name, any folder, ignoring case
+//	name:Google Chrome*        a name rule in the format of snake's rule lists
+//	name:~chrome                 (package match, text rules): * ? [a-z] wildcards,
+//	name:/^python3(\.\d+)?$/      ~keyword, /regex/ or re:regex, =exact
+//	pid:4321                   the process with this id (while it runs: ids are reused)
 //	id:com.apple.Safari        the app's bundle or package id, where the platform has one
 //	children:/Applications/iTerm.app   also every program that app started, and what those started
 //	children:name:code                 (children: goes in front of any of the forms above)
@@ -26,9 +32,13 @@ import (
 // except on Windows (see Fold).
 type AppRule struct {
 	Raw  string
-	Kind string // path | name | id
+	Kind string // path | name | id | pid
 	Glob bool
 	Val  string
+	// Name is the compiled rule of a name rule.
+	Name match.TextPattern
+	// PID is the process id of a pid rule.
+	PID int
 	// Children: the rule also covers programs started by a program it
 	// covers, at any depth (App.Parents).
 	Children bool
@@ -39,6 +49,7 @@ const (
 	AppPath = "path"
 	AppName = "name"
 	AppID   = "id"
+	AppPID  = "pid"
 )
 
 // ParseApp parses one app rule.
@@ -55,20 +66,24 @@ func ParseApp(raw string) (AppRule, error) {
 		return r, fmt.Errorf("empty app rule")
 	case strings.HasPrefix(lo, "id:"):
 		r.Kind, r.Val = AppID, strings.ToLower(strings.TrimSpace(s[3:]))
+	case strings.HasPrefix(lo, "pid:"):
+		n, err := strconv.Atoi(strings.TrimSpace(s[4:]))
+		if err != nil || n <= 0 {
+			return r, fmt.Errorf("app rule %q: a process id is a number above 0", raw)
+		}
+		r.Kind, r.PID, r.Val = AppPID, n, strconv.Itoa(n)
+		return r, nil
 	case strings.HasPrefix(lo, "name:"):
-		r.Kind, r.Val = AppName, strings.ToLower(strings.TrimSpace(s[5:]))
+		return parseName(r, strings.TrimSpace(s[5:]), raw)
 	case strings.HasPrefix(lo, "path:"):
 		r.Kind, r.Val = AppPath, cleanPath(strings.TrimSpace(s[5:]))
 	case isPath(s):
 		r.Kind, r.Val = AppPath, cleanPath(s)
 	default:
-		r.Kind, r.Val = AppName, lo
+		return parseName(r, s, raw)
 	}
 	if r.Val == "" || r.Val == "/" {
 		return r, fmt.Errorf("app rule %q matches nothing useful", raw)
-	}
-	if r.Kind == AppName && strings.ContainsAny(r.Val, `/\`) {
-		return r, fmt.Errorf("app rule %q: a name has no folder; write the full path instead", raw)
 	}
 	r.Glob = strings.ContainsAny(r.Val, "*?[")
 	if r.Glob {
@@ -78,6 +93,20 @@ func ParseApp(raw string) (AppRule, error) {
 			return r, fmt.Errorf("app rule %q: bad pattern", raw)
 		}
 	}
+	return r, nil
+}
+
+// parseName reads a name rule: the rule format of snake's lists.
+func parseName(r AppRule, text, raw string) (AppRule, error) {
+	p, err := match.ParseText(text)
+	if err != nil {
+		return r, fmt.Errorf("app rule %q: %v", raw, err)
+	}
+	if p.Kind != match.Regex && strings.ContainsAny(p.Value, `/\`) {
+		return r, fmt.Errorf("app rule %q: a name has no folder; write the full path instead", raw)
+	}
+	r.Kind, r.Val, r.Name = AppName, p.Value, p
+	r.Glob = p.Kind != match.Exact
 	return r, nil
 }
 
@@ -107,6 +136,9 @@ type App struct {
 	// this one: its parent first, then that one's parent, and so on,
 	// where the platform can tell.
 	Parents []string `json:"parents,omitempty"`
+	// ParentPIDs are the process ids of the programs that started this
+	// one, parent first (all of them, also where a path is unknown).
+	ParentPIDs []int `json:"parent_pids,omitempty"`
 	// Owners are the apps this program works for without being
 	// started by them: the system starts an app's services itself (on
 	// macOS: XPC services, the web processes of a browser built on
@@ -144,6 +176,14 @@ func (r AppRule) Match(a App) bool {
 			}
 		}
 	}
+	if r.Children && r.Kind == AppPID {
+		for _, p := range a.ParentPIDs {
+			if p == r.PID {
+				return true
+			}
+		}
+		return false
+	}
 	if r.Children {
 		for _, p := range a.Parents {
 			if r.matchOne(App{Path: p, Fold: a.Fold}) {
@@ -159,15 +199,17 @@ func (r AppRule) matchOne(a App) bool {
 	case AppID:
 		return a.ID != "" && globOrEq(r, strings.ToLower(a.ID))
 	case AppName:
-		n := strings.ToLower(a.Name())
+		n := a.Name()
 		if n == "" {
 			return false
 		}
 		// On Windows "name:curl" also means curl.exe.
-		if bare, ok := strings.CutSuffix(n, ".exe"); ok && a.Fold && globOrEq(r, bare) {
+		if a.Fold && len(n) > 4 && strings.EqualFold(n[len(n)-4:], ".exe") && r.Name.Match(n[:len(n)-4]) {
 			return true
 		}
-		return globOrEq(r, n)
+		return r.Name.Match(n)
+	case AppPID:
+		return a.PID != 0 && a.PID == r.PID
 	case AppPath:
 		p, v := cleanPath(a.Path), r.Val
 		if p == "" {

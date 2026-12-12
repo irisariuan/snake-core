@@ -4,7 +4,7 @@ go 1.26.0
 
 require (
 	github.com/Microsoft/go-winio v0.6.4
-	github.com/irisariuan/snake v1.3.23-0.20261212083752-32238ff9ee2d
+	github.com/irisariuan/snake v1.3.23-0.20261212182012-258d66798c32
 	github.com/irisariuan/snakey-protocol v0.0.0-20261212164702-7fc47cdabcef
 	golang.org/x/net v0.63.0
 	golang.org/x/sys v0.50.0
