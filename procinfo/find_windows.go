@@ -92,7 +92,7 @@ func Process(pid uint32) (config.App, bool) {
 		app.Path = "System"
 	}
 	// Start times are only read for the chain above this process.
-	parents := snapshot()
+	parents := snapshot(pid)
 	procs := map[uint32]winProc{}
 	paths := map[uint32]string{}
 	for cur, n := pid, 0; n < 33; n++ {
@@ -141,11 +141,12 @@ var (
 )
 
 // snapshot lists every process with its parent's pid. It is kept for
-// a second: a browser opens many connections at once.
-func snapshot() map[uint32]uint32 {
+// a second (a browser opens many connections at once), unless the
+// process asked about started after it was taken.
+func snapshot(pid uint32) map[uint32]uint32 {
 	snapMu.Lock()
 	defer snapMu.Unlock()
-	if snapData != nil && time.Since(snapAt) < time.Second {
+	if _, known := snapData[pid]; known && time.Since(snapAt) < time.Second {
 		return snapData
 	}
 	out := map[uint32]uint32{}
