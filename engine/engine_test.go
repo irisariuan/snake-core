@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"net/netip"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -23,11 +24,12 @@ import (
 // through a tunnel answer with the way they were reached, and a resolver
 // answers from a table.
 type world struct {
-	mu    sync.Mutex
-	apps  map[uint16]config.App // by source port
-	dns   map[string][]string   // name -> CNAME target or addresses
-	asked []string              // "via name"
-	down  map[string]bool       // tunnels that fail to connect
+	mu      sync.Mutex
+	apps    map[uint16]config.App // by source port
+	dns     map[string][]string   // name -> CNAME target or addresses
+	asked   []string              // "via name"
+	askedAt []string              // "via resolver-address", per query
+	down    map[string]bool       // tunnels that fail to connect
 }
 
 func (w *world) serve(via, network string, dst netip.AddrPort) net.Conn {
@@ -41,6 +43,9 @@ func (w *world) serve(via, network string, dst netip.AddrPort) net.Conn {
 				if err != nil {
 					return
 				}
+				w.mu.Lock()
+				w.askedAt = append(w.askedAt, via+" "+dst.Addr().String())
+				w.mu.Unlock()
 				if resp := w.answer(via, buf[:n]); resp != nil {
 					b.Write(resp)
 				}
@@ -245,6 +250,19 @@ func TestDomainPolicyEndToEnd(t *testing.T) {
 	if !viaTunnel {
 		t.Errorf("policy name was not resolved through the tunnel: %v", asked)
 	}
+	// ...at the resolver the tunnel's server announced, never at the
+	// system's resolver through the tunnel (no lookup leaves outside it).
+	r.w.mu.Lock()
+	at := append([]string(nil), r.w.askedAt...)
+	r.w.mu.Unlock()
+	for _, a := range at {
+		if strings.HasPrefix(a, "tokyo ") && a != "tokyo 10.64.0.1" {
+			t.Errorf("tunnel lookup went to %s, not the announced resolver", a)
+		}
+	}
+	if !slices.Contains(at, "tokyo 10.64.0.1") {
+		t.Errorf("the announced resolver was not asked: %v", at)
+	}
 
 	// Unrelated destination: direct.
 	r.lookup(t, "plain.example")
@@ -415,5 +433,28 @@ func TestKillSwitchCoversIPv6(t *testing.T) {
 	}
 	if _, _, err := r.e.dial(context.Background(), rt, "tcp", netip.AddrPortFrom(dst, 443)); !errors.Is(err, errKill) || !strings.Contains(err.Error(), "has no IPv6 address") {
 		t.Fatalf("got %v, want the kill switch to refuse it", err)
+	}
+}
+
+// With the kill switch on and the tunnel down, a name of the policy is
+// not looked up anywhere else: no lookup leaves outside the tunnel.
+func TestKillSwitchKeepsLookupsInside(t *testing.T) {
+	r := newRig(t, []config.Policy{
+		{ID: 1, Name: "strict", Enabled: true, Tunnels: []string{"tokyo"}, KillSwitch: true, Domains: []string{"**.cdn.example"}},
+	})
+	r.w.mu.Lock()
+	r.w.down["tokyo"] = true
+	r.w.mu.Unlock()
+	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+	defer cancel()
+	if addrs, err := r.tnet.LookupContextHost(ctx, "edge.cdn.example"); err == nil {
+		t.Fatalf("a policy name resolved with its tunnel down: %v", addrs)
+	}
+	r.w.mu.Lock()
+	defer r.w.mu.Unlock()
+	for _, a := range r.w.asked {
+		if strings.HasSuffix(a, " edge.cdn.example") {
+			t.Errorf("the name was asked %s", a)
+		}
 	}
 }
