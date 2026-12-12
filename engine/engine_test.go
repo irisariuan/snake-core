@@ -400,3 +400,20 @@ func TestNames(t *testing.T) {
 		t.Fatalf("map grew to %d", len(n.m))
 	}
 }
+
+// With the kill switch on, IPv6 traffic of a policy does not leave
+// beside a tunnel that only carries IPv4.
+func TestKillSwitchCoversIPv6(t *testing.T) {
+	r := newRig(t, []config.Policy{
+		{ID: 1, Name: "strict", Enabled: true, Tunnels: []string{"tokyo"}, KillSwitch: true,
+			CIDRs: []string{"203.0.113.0/24", "2001:db8::/32"}},
+	})
+	dst := netip.MustParseAddr("2001:db8::1")
+	rt := r.e.plan(decide.Flow{Dst: dst})
+	if len(rt.tuns) != 0 || rt.thenDirect {
+		t.Fatalf("plan: tunnels %d, direct fallback %v, want none and false", len(rt.tuns), rt.thenDirect)
+	}
+	if _, _, err := r.e.dial(context.Background(), rt, "tcp", netip.AddrPortFrom(dst, 443)); err != errKill {
+		t.Fatalf("got %v, want the kill switch to refuse it", err)
+	}
+}
