@@ -1,0 +1,225 @@
+// Package capture turns the packets of a virtual interface into
+// connections the core can decide about.
+//
+// The device's traffic is routed into a TUN interface. A userspace
+// network stack (gVisor) terminates every TCP connection and UDP
+// conversation that arrives there, whatever its destination, and hands it
+// to a Handler together with the address the program was really talking
+// to. The handler then opens the matching outside connection where the
+// policy says: directly, through a tunnel, or not at all.
+package capture
+
+import (
+	"errors"
+	"fmt"
+	"net"
+	"net/netip"
+	"sync"
+
+	"golang.zx2c4.com/wireguard/tun"
+	"gvisor.dev/gvisor/pkg/buffer"
+	"gvisor.dev/gvisor/pkg/tcpip"
+	"gvisor.dev/gvisor/pkg/tcpip/adapters/gonet"
+	"gvisor.dev/gvisor/pkg/tcpip/header"
+	"gvisor.dev/gvisor/pkg/tcpip/link/channel"
+	"gvisor.dev/gvisor/pkg/tcpip/network/ipv4"
+	"gvisor.dev/gvisor/pkg/tcpip/network/ipv6"
+	"gvisor.dev/gvisor/pkg/tcpip/stack"
+	"gvisor.dev/gvisor/pkg/tcpip/transport/icmp"
+	"gvisor.dev/gvisor/pkg/tcpip/transport/tcp"
+	"gvisor.dev/gvisor/pkg/tcpip/transport/udp"
+	"gvisor.dev/gvisor/pkg/waiter"
+)
+
+// Handler receives the captured connections. Both methods are called on
+// their own goroutine.
+type Handler interface {
+	// TCP is called for a new TCP connection from src to dst before it
+	// is answered. accept completes the handshake and returns the
+	// program's side of the connection; reject refuses it with a reset.
+	// Exactly one of them must be called.
+	TCP(src, dst netip.AddrPort, accept func() (net.Conn, error), reject func())
+	// UDP is called for the first datagram of a conversation from src
+	// to dst. conn carries its datagrams; the handler closes it.
+	UDP(src, dst netip.AddrPort, conn net.Conn)
+}
+
+// offset is the room left in front of each packet: a TUN device may put
+// its own header there (4 bytes on macOS, 10 on Linux with offloads).
+// wireguard-go uses 16 for the same purpose.
+const offset = 16
+
+const nic = 1
+
+// Stack is a running capture.
+type Stack struct {
+	dev  tun.Device
+	ep   *channel.Endpoint
+	s    *stack.Stack
+	mtu  int
+	h    Handler
+	note *channel.NotificationHandle
+
+	wmu   sync.Mutex // one writer on the device at a time
+	wbuf  []byte
+	close sync.Once
+	done  chan struct{}
+}
+
+// Options tune a Stack.
+type Options struct {
+	// MaxPending is the number of TCP connections that may wait for the
+	// handler's decision at once (default 2048).
+	MaxPending int
+}
+
+// New starts capturing on dev. It owns dev from then on: Close closes it.
+func New(dev tun.Device, h Handler, o Options) (*Stack, error) {
+	mtu, err := dev.MTU()
+	if err != nil {
+		return nil, fmt.Errorf("device MTU: %w", err)
+	}
+	if o.MaxPending <= 0 {
+		o.MaxPending = 2048
+	}
+	c := &Stack{dev: dev, mtu: mtu, h: h, done: make(chan struct{}), wbuf: make([]byte, offset+mtu)}
+	c.s = stack.New(stack.Options{
+		NetworkProtocols:   []stack.NetworkProtocolFactory{ipv4.NewProtocol, ipv6.NewProtocol},
+		TransportProtocols: []stack.TransportProtocolFactory{tcp.NewProtocol, udp.NewProtocol, icmp.NewProtocol4, icmp.NewProtocol6},
+	})
+	sack := tcpip.TCPSACKEnabled(true)
+	if e := c.s.SetTransportProtocolOption(tcp.ProtocolNumber, &sack); e != nil {
+		return nil, fmt.Errorf("TCP SACK: %v", e)
+	}
+	c.ep = channel.New(1024, uint32(mtu), "")
+	if e := c.s.CreateNIC(nic, c.ep); e != nil {
+		return nil, fmt.Errorf("CreateNIC: %v", e)
+	}
+	// Accept packets for any destination and answer from any address:
+	// the stack stands in for every server the device talks to.
+	if e := c.s.SetPromiscuousMode(nic, true); e != nil {
+		return nil, fmt.Errorf("promiscuous mode: %v", e)
+	}
+	if e := c.s.SetSpoofing(nic, true); e != nil {
+		return nil, fmt.Errorf("spoofing: %v", e)
+	}
+	c.s.SetRouteTable([]tcpip.Route{
+		{Destination: header.IPv4EmptySubnet, NIC: nic},
+		{Destination: header.IPv6EmptySubnet, NIC: nic},
+	})
+	c.s.SetTransportProtocolHandler(tcp.ProtocolNumber, tcp.NewForwarder(c.s, 0, o.MaxPending, c.tcp).HandlePacket)
+	c.s.SetTransportProtocolHandler(udp.ProtocolNumber, udp.NewForwarder(c.s, c.udp).HandlePacket)
+	c.note = c.ep.AddNotify(c)
+	go c.pump()
+	return c, nil
+}
+
+// pump moves packets from the device into the stack.
+func (c *Stack) pump() {
+	defer c.Close()
+	n := c.dev.BatchSize()
+	bufs, sizes := make([][]byte, n), make([]int, n)
+	for i := range bufs {
+		bufs[i] = make([]byte, offset+c.mtu+64)
+	}
+	for {
+		got, err := c.dev.Read(bufs, sizes, offset)
+		for i := 0; i < got; i++ {
+			p := bufs[i][offset : offset+sizes[i]]
+			if len(p) == 0 {
+				continue
+			}
+			// The stack keeps the packet: give it its own copy.
+			pkb := stack.NewPacketBuffer(stack.PacketBufferOptions{Payload: buffer.MakeWithData(append([]byte(nil), p...))})
+			switch p[0] >> 4 {
+			case 4:
+				c.ep.InjectInbound(header.IPv4ProtocolNumber, pkb)
+			case 6:
+				c.ep.InjectInbound(header.IPv6ProtocolNumber, pkb)
+			}
+			pkb.DecRef()
+		}
+		if err != nil {
+			if errors.Is(err, tun.ErrTooManySegments) {
+				continue
+			}
+			return
+		}
+	}
+}
+
+// WriteNotify moves a packet from the stack to the device
+// (channel.Notification).
+func (c *Stack) WriteNotify() {
+	pkt := c.ep.Read()
+	if pkt == nil {
+		return
+	}
+	view := pkt.ToView()
+	pkt.DecRef()
+	c.wmu.Lock()
+	defer c.wmu.Unlock()
+	if view.Size() > len(c.wbuf)-offset {
+		return
+	}
+	n, _ := view.Read(c.wbuf[offset:])
+	_, _ = c.dev.Write([][]byte{c.wbuf[:offset+n]}, offset)
+}
+
+func (c *Stack) tcp(r *tcp.ForwarderRequest) {
+	id := r.ID()
+	// For the stack the program is the remote side, and the server the
+	// program wants is the local side.
+	src, dst := addrPort(id.RemoteAddress, id.RemotePort), addrPort(id.LocalAddress, id.LocalPort)
+	var once sync.Once
+	accept := func() (conn net.Conn, err error) {
+		err = errors.New("connection already answered")
+		once.Do(func() {
+			var wq waiter.Queue
+			ep, e := r.CreateEndpoint(&wq)
+			if e != nil {
+				r.Complete(true)
+				err = fmt.Errorf("accept %v: %v", dst, e)
+				return
+			}
+			r.Complete(false)
+			ep.SocketOptions().SetKeepAlive(true)
+			conn, err = gonet.NewTCPConn(&wq, ep), nil
+		})
+		return
+	}
+	reject := func() { once.Do(func() { r.Complete(true) }) }
+	go c.h.TCP(src, dst, accept, reject)
+}
+
+func (c *Stack) udp(r *udp.ForwarderRequest) {
+	id := r.ID()
+	var wq waiter.Queue
+	ep, e := r.CreateEndpoint(&wq)
+	if e != nil {
+		return
+	}
+	go c.h.UDP(addrPort(id.RemoteAddress, id.RemotePort), addrPort(id.LocalAddress, id.LocalPort), gonet.NewUDPConn(&wq, ep))
+}
+
+func addrPort(a tcpip.Address, port uint16) netip.AddrPort {
+	ip, _ := netip.AddrFromSlice(a.AsSlice())
+	return netip.AddrPortFrom(ip.Unmap(), port)
+}
+
+// Done is closed when the capture stopped (Close, or the device failed).
+func (c *Stack) Done() <-chan struct{} { return c.done }
+
+// Close stops the capture and closes the device.
+func (c *Stack) Close() error {
+	var err error
+	c.close.Do(func() {
+		close(c.done)
+		err = c.dev.Close()
+		c.ep.RemoveNotify(c.note)
+		c.s.RemoveNIC(nic)
+		c.s.Close()
+		c.ep.Close()
+	})
+	return err
+}
