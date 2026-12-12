@@ -71,6 +71,11 @@ type Engine struct {
 
 	names *names
 
+	// virtual are resolver addresses that exist only inside the
+	// capture; lookups sent there go to one of real() (SetResolvers).
+	virtual []netip.Addr
+	real    func() []netip.Addr
+
 	direct, tunnel, blocked, failed, dns atomic.Uint64
 
 	rmu  sync.Mutex
@@ -105,6 +110,39 @@ func (e *Engine) Set(dec *decide.Engine, tunnels map[string]Tunnel) {
 	e.mu.Lock()
 	e.dec, e.tunnels = dec, tunnels
 	e.mu.Unlock()
+}
+
+// SetResolvers names resolver addresses that exist only inside the
+// capture (what the apps were given as their resolver) and where the
+// real network's resolvers are found. Call it before the capture starts.
+func (e *Engine) SetResolvers(virtual []netip.Addr, real func() []netip.Addr) {
+	e.virtual, e.real = virtual, real
+}
+
+// resolver turns a virtual resolver address into a real one. ok is
+// false when dst is virtual and the real network has no resolver.
+func (e *Engine) resolver(dst netip.AddrPort) (netip.AddrPort, bool) {
+	virtual := false
+	for _, v := range e.virtual {
+		if v == dst.Addr().Unmap() {
+			virtual = true
+		}
+	}
+	if !virtual {
+		return dst, true
+	}
+	all := e.real()
+	// The same address family first: the network that has it surely
+	// carries it.
+	for _, a := range all {
+		if a.Unmap().Is4() == dst.Addr().Unmap().Is4() {
+			return netip.AddrPortFrom(a.Unmap(), dst.Port()), true
+		}
+	}
+	if len(all) > 0 {
+		return netip.AddrPortFrom(all[0].Unmap(), dst.Port()), true
+	}
+	return dst, false
 }
 
 // RouterRoute is how connections of one of the device's policies are
@@ -301,6 +339,15 @@ func (e *Engine) dialDirect(ctx context.Context, network string, dst netip.AddrP
 // TCP implements capture.Handler.
 func (e *Engine) TCP(src, dst netip.AddrPort, accept func() (net.Conn, error), reject func()) {
 	app := e.plat.App("tcp", src, dst)
+	// A lookup over TCP to the virtual resolver goes to a real one;
+	// nothing else lives at that address.
+	if real, ok := e.resolver(dst); real != dst || !ok {
+		if !ok || dst.Port() != 53 {
+			reject()
+			return
+		}
+		dst = real
+	}
 	chain := e.names.get(dst.Addr())
 	r := e.plan(decide.Flow{App: app, Names: chain, Dst: dst.Addr()})
 	rec := Record{Time: time.Now(), Network: "tcp", App: app, Dst: dst.String(), Verdict: r.v, Via: r.via}
@@ -443,7 +490,13 @@ func (e *Engine) serveDNS(src, dst netip.AddrPort, in net.Conn) {
 		}
 		q := append([]byte(nil), buf[:n]...)
 		go func() {
-			if resp := e.resolve(app, dst, q); resp != nil {
+			// Looked up per query: the real resolvers change with
+			// the network.
+			server, ok := e.resolver(dst)
+			if !ok {
+				return
+			}
+			if resp := e.resolve(app, server, q); resp != nil {
 				in.Write(resp)
 			}
 		}()

@@ -24,6 +24,8 @@ jobs:
           GOOS=darwin GOARCH=amd64 go build ./...
           GOOS=windows GOARCH=amd64 go vet ./...
           GOOS=windows GOARCH=arm64 go build ./...
+          GOOS=android GOARCH=arm64 CGO_ENABLED=0 go vet ./...
+          GOOS=ios GOARCH=arm64 CGO_ENABLED=0 go build ./mobile ./daemon ./platform
       - name: OpenVPN 3 library against a real OpenVPN server
         run: |
           sudo apt-get update -q
@@ -36,8 +38,56 @@ jobs:
         run: sudo env "PATH=$PATH" sh test/e2e-linux.sh
       - name: end to end, connected mode (Linux)
         run: sudo env "PATH=$PATH" sh test/e2e-linux-home.sh
+      - name: end to end, the core as a phone app runs it (Linux)
+        run: sudo env "PATH=$PATH" sh test/e2e-linux-phone.sh
       - name: end to end, OpenVPN tunnel (Linux)
         run: sudo env "PATH=$PATH" sh test/e2e-linux-ovpn.sh
+
+  android:
+    # The core as an Android library, and the Android app (snake-app,
+    # public) with the core inside: the APK to install on a phone.
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - name: core library for Android (gomobile)
+        run: |
+          export ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME"
+          sh scripts/build-android.sh "$PWD/snakecore.aar"
+          unzip -l snakecore.aar
+      - name: the libraries load on phones with 16 KB pages
+        run: |
+          mkdir aar && cd aar && unzip -q ../snakecore.aar
+          for so in jni/arm64-v8a/*.so jni/x86_64/*.so; do
+            align=$("$ANDROID_NDK_LATEST_HOME"/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf -lW "$so" | awk '$1=="LOAD"{print $NF}' | sort -u | tr '\n' ' ')
+            echo "$so: LOAD alignment $align"
+            case "$align" in *0x1000*) echo "FAIL: 4 KB alignment"; exit 1;; esac
+          done
+      - name: the Android app with the core inside
+        env:
+          BRANCH: ${{ github.head_ref || github.ref_name }}
+        run: |
+          git clone --depth 1 --branch "$BRANCH" https://github.com/irisariuan/snake-app app || git clone --depth 1 https://github.com/irisariuan/snake-app app
+          git -C app log --oneline -1
+          if [ ! -d app/android ]; then echo "this branch of snake-app has no Android app yet"; exit 0; fi
+          mkdir -p app/android/app/libs && cp snakecore.aar app/android/app/libs/
+          cd app/android
+          ./gradlew --no-daemon --stacktrace assembleFullDebug
+          ls -l app/build/outputs/apk/full/debug/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: snake-android
+          path: |
+            app/android/app/build/outputs/apk/full/debug/*.apk
+            snakecore.aar
+          if-no-files-found: ignore
 
   mac:
     # The helper for real on macOS 26: utun, routes, sockets outside the
@@ -118,4 +168,38 @@ jobs:
           "SNAKE_TEST_TAP=snaketest" >> $env:GITHUB_ENV
       - name: the OpenVPN client against that server
         run: ./scripts/build-windows-helper.ps1 -Test
+  ios:
+    # The core as the iPhone app uses it: built with gomobile, then the
+    # whole app (public repository snake-app) is built around it for the
+    # Simulator and, unsigned, for a real iPhone. The app is started in
+    # the Simulator, where it checks and saves a configuration with the
+    # core. Routing itself needs Apple's Network Extension: a real
+    # iPhone and the paid developer account.
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: the iPhone host's sockets on this Mac (bound to the real interface)
+        run: go test -count=1 -v -run 'TestAppleHost|TestChanDevice' ./platform
+      - name: core for iPhone (gomobile)
+        run: |
+          sh scripts/build-ios-core.sh build
+          find build/Mobile.xcframework -maxdepth 2
+          du -sh build/Mobile.xcframework/*
+      - name: the app's sources (same branch name when it exists, else main)
+        run: |
+          branch="${GITHUB_HEAD_REF:-$GITHUB_REF_NAME}"
+          git clone --depth 1 --branch "$branch" https://github.com/irisariuan/snake-app.git ../snake-app \
+            || git clone --depth 1 https://github.com/irisariuan/snake-app.git ../snake-app
+          git -C ../snake-app log --oneline -1
+          test -d ../snake-app/ios || { echo "snake-app has no ios folder on this branch yet"; exit 1; }
+          mkdir -p ../snake-app/ios/Kit/Frameworks
+          cp -R build/Mobile.xcframework ../snake-app/ios/Kit/Frameworks/
+      - name: app with the core, Simulator and iPhone (unsigned)
+        run: cd ../snake-app/ios && sh scripts/ci-build.sh
+      - name: the app with the core in the Simulator
+        run: cd ../snake-app/ios && sh scripts/ci-simulator.sh core
 

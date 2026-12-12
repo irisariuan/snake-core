@@ -48,9 +48,6 @@ type win struct {
 	endpoints map[netip.Addr]winipcfg.LUID // protected endpoint -> interface its route is on
 }
 
-// DNS4 is the resolver address Windows is given for the adapter.
-var DNS4 = netip.MustParseAddr("198.18.0.2")
-
 // adapterGUID keeps the adapter the same one across starts, so Windows
 // does not count a new network every time.
 var adapterGUID = windows.GUID{Data1: 0x536e616b, Data2: 0x6500, Data3: 0x4c69, Data4: [8]byte{0x9a, 0x21, 0x73, 0x6e, 0x61, 0x6b, 0x65, 0x01}}

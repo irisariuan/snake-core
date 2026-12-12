@@ -107,7 +107,7 @@ api() { curl -s --unix-socket "$BIN/snake.sock" "$@"; }
 
 STATUS=$(api http://snake/v1/status)
 check "helper says it has OpenVPN" "$(echo "$STATUS" | grep -c '"openvpn":true')" "1"
-check "wrong password: tunnel not running" "$(echo "$STATUS" | grep -c '"running":true')" "0"
+check "wrong password: tunnel not running" "$(echo "$STATUS" | grep -c '"type":"openvpn","running":true')" "0"
 check "wrong password: the reason is reported" "$(echo "$STATUS" | grep -ci 'auth')" "1"
 check "wrong password: kill switch refuses" "$($T get 10.77.0.1:8080 | grep -c 'direct')" "0"
 
@@ -116,7 +116,7 @@ check "right password accepted" "$(api -X PUT --data-binary @good.json http://sn
 check "policy address, through the tunnel" "$($T get 10.77.0.1:8080)" "direct 10.77.0.2"
 check "other address, not through the tunnel" "$($T get 10.0.0.1:1 2>&1 | grep -c 'refused')" "1"
 STATUS=$(api http://snake/v1/status)
-check "status: tunnel running" "$(echo "$STATUS" | grep -c '"running":true')" "1"
+check "status: tunnel running" "$(echo "$STATUS" | grep -c '"type":"openvpn","running":true')" "1"
 check "records kept" "$(api http://snake/v1/records | grep -c '"via":"work"')" "1"
 
 kill $SNK; wait $SNK 2>/dev/null || true

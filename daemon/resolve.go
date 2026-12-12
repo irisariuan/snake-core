@@ -2,10 +2,13 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/netip"
 	"strings"
+
+	"github.com/irisariuan/snake-core/platform"
 )
 
 // Tunnel servers given by name are looked up outside the capture.
@@ -27,6 +30,15 @@ func (d *Daemon) directResolver() *net.Resolver {
 			ap, err := netip.ParseAddrPort(address)
 			if err != nil {
 				return nil, err
+			}
+			// Where the app tells the resolvers (phones have no
+			// /etc/resolv.conf), ask those.
+			if rs, ok := d.sys.(platform.ResolverSource); ok {
+				all := rs.Resolvers()
+				if len(all) == 0 {
+					return nil, errors.New("this network has no resolver")
+				}
+				ap = netip.AddrPortFrom(all[int(d.resolverTurn.Add(1)%uint32(len(all)))].Unmap(), 53)
 			}
 			return d.sys.DialDirect(ctx, network, ap)
 		},
