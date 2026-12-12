@@ -1,0 +1,154 @@
+package decide
+
+import (
+	"net/netip"
+	"testing"
+
+	"github.com/irisariuan/snake-core/config"
+)
+
+func cfg() *config.Config {
+	c := config.Default()
+	c.Tunnels = []config.Tunnel{{ID: "tokyo", Type: config.TypeWireGuard, Enabled: true}, {ID: "nyc", Type: config.TypeWireGuard, Enabled: true}}
+	c.RuleLists = []config.RuleList{{Name: "video", Domains: []string{"**.nflxvideo.net"}, CIDRs: []string{"203.0.113.0/24"}}}
+	c.Policies = []config.Policy{
+		{ID: 1, Name: "steam direct", Enabled: true, Action: config.ActionDirect, Apps: []string{"name:steam*"}},
+		{ID: 2, Name: "safari tokyo", Enabled: true, Tunnels: []string{"tokyo"}, Apps: []string{"/Applications/Safari.app"}, KillSwitch: true},
+		{ID: 3, Name: "netflix from chrome", Enabled: true, Tunnels: []string{"nyc", "tokyo"},
+			Apps:    []string{"id:com.google.Chrome"},
+			Domains: []string{"netflix.com", "!=help.netflix.com", "drop:ads.netflix.com", "drop:cidr:198.51.100.7"}, Lists: []string{"video"}},
+		{ID: 4, Name: "everyone", Enabled: true, Tunnels: []string{"tokyo"}, Domains: []string{"example.org", "netflix.com"}, ASNs: []int{64500}, ExcludeApps: []string{"curl"}},
+		{ID: 5, Name: "off", Enabled: false, Tunnels: []string{"tokyo"}, Domains: []string{"disabled.test"}},
+		{ID: 6, Name: "blocker", Enabled: true, Action: config.ActionBlock, Domains: []string{"~tracker"}},
+	}
+	return c
+}
+
+func TestDecide(t *testing.T) {
+	c := cfg()
+	if err := c.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	e := New(c, func(n int) []netip.Prefix {
+		if n == 64500 {
+			return []netip.Prefix{netip.MustParsePrefix("192.0.2.0/24"), netip.MustParsePrefix("2001:db8::/32")}
+		}
+		return nil
+	})
+	safari := config.App{Path: "/Applications/Safari.app/Contents/MacOS/Safari"}
+	chrome := config.App{Path: "/Applications/Google Chrome.app/Contents/Frameworks/x/Google Chrome Helper", ID: "com.google.Chrome"}
+	steam := config.App{Path: "/Users/a/Library/Steam/steam_osx"}
+	curl := config.App{Path: "/usr/bin/curl"}
+	other := config.App{Path: "/usr/bin/ssh"}
+	ip := netip.MustParseAddr
+	tests := []struct {
+		name   string
+		f      Flow
+		action string
+		policy int
+		rule   string
+	}{
+		{"whole app direct", Flow{App: steam, Names: []string{"netflix.com"}}, config.ActionDirect, 1, "app"},
+		{"whole app tunnel", Flow{App: safari, Dst: ip("8.8.8.8")}, config.ActionTunnel, 2, "app"},
+		{"app + domain", Flow{App: chrome, Names: []string{"www.netflix.com"}}, config.ActionTunnel, 3, "netflix.com"},
+		{"app + list domain via cname", Flow{App: chrome, Names: []string{"play.partner.tv", "x1.oca.nflxvideo.net"}}, config.ActionTunnel, 3, "**.nflxvideo.net"},
+		{"app + list cidr", Flow{App: chrome, Dst: ip("203.0.113.9")}, config.ActionTunnel, 3, "cidr:203.0.113.0/24"},
+		{"drop wins over include", Flow{App: chrome, Names: []string{"ads.netflix.com"}}, config.ActionBlock, 3, "drop:ads.netflix.com"},
+		{"drop cidr", Flow{App: chrome, Dst: ip("198.51.100.7")}, config.ActionBlock, 3, "drop:cidr:198.51.100.7/32"},
+		{"exclusion falls to later policy", Flow{App: chrome, Names: []string{"help.netflix.com"}}, config.ActionTunnel, 4, "netflix.com"},
+		{"app with destinations does not take the whole app", Flow{App: chrome, Names: []string{"example.com"}}, config.ActionDirect, 0, ""},
+		{"destination only, any app", Flow{App: other, Names: []string{"a.example.org"}}, config.ActionTunnel, 4, "example.org"},
+		{"unknown app still gets destination policies", Flow{Names: []string{"example.org"}}, config.ActionTunnel, 4, "example.org"},
+		{"asn v4", Flow{App: other, Dst: ip("192.0.2.55")}, config.ActionTunnel, 4, "asn:64500"},
+		{"asn v6", Flow{App: other, Dst: ip("2001:db8::1")}, config.ActionTunnel, 4, "asn:64500"},
+		{"asn v4-mapped", Flow{App: other, Dst: ip("::ffff:192.0.2.55")}, config.ActionTunnel, 4, "asn:64500"},
+		{"excluded app", Flow{App: curl, Names: []string{"example.org"}}, config.ActionDirect, 0, ""},
+		{"disabled policy", Flow{App: other, Names: []string{"disabled.test"}}, config.ActionDirect, 0, ""},
+		{"block policy", Flow{App: other, Names: []string{"cdn.tracker-x.net"}}, config.ActionBlock, 6, "~tracker"},
+		{"nothing", Flow{App: other, Dst: ip("9.9.9.9")}, config.ActionDirect, 0, ""},
+	}
+	for _, tc := range tests {
+		v := e.Decide(tc.f)
+		if v.Action != tc.action || v.Policy != tc.policy || v.Rule != tc.rule || v.Matched != (tc.policy != 0) {
+			t.Errorf("%s: got %+v, want action %s policy %d rule %q", tc.name, v, tc.action, tc.policy, tc.rule)
+		}
+	}
+	v := e.Decide(Flow{App: chrome, Names: []string{"netflix.com"}})
+	if len(v.Tunnels) != 2 || v.Tunnels[0] != "nyc" {
+		t.Errorf("tunnels: %v", v.Tunnels)
+	}
+	if v := e.Decide(Flow{App: safari}); !v.KillSwitch {
+		t.Error("kill switch not carried")
+	}
+}
+
+func TestAppRules(t *testing.T) {
+	tests := []struct {
+		rule string
+		app  config.App
+		want bool
+	}{
+		{"/Applications/Safari.app", config.App{Path: "/Applications/Safari.app/Contents/MacOS/Safari"}, true},
+		{"/Applications/Safari.app/", config.App{Path: "/Applications/Safari.app/Contents/MacOS/Safari"}, true},
+		{"/Applications/Safari.app", config.App{Path: "/Applications/Safari.app2/x"}, false},
+		{"/Applications/Safari.app", config.App{Path: "/applications/safari.app/x"}, false},
+		{"/usr/bin/curl", config.App{Path: "/usr/bin/curl"}, true},
+		{"/Applications/*.app", config.App{Path: "/Applications/Mail.app/Contents/MacOS/Mail"}, true},
+		{"/Applications/*.app", config.App{Path: "/Users/a/Applications/Mail.app/Contents/MacOS/Mail"}, false},
+		{`C:\Program Files\Steam`, config.App{Path: `c:\program files\steam\steam.exe`, Fold: true}, true},
+		{`C:\Program Files\Steam`, config.App{Path: `c:\program files\steam\steam.exe`}, false},
+		{"curl", config.App{Path: "/opt/homebrew/bin/curl"}, true},
+		{"name:CURL", config.App{Path: "/opt/homebrew/bin/curl"}, true},
+		{"name:Google Chrome*", config.App{Path: "/x/Google Chrome Helper"}, true},
+		{"curl", config.App{Path: "/opt/homebrew/bin/curl2"}, false},
+		{"id:com.apple.safari", config.App{ID: "com.apple.Safari"}, true},
+		{"id:com.apple.*", config.App{ID: "com.apple.Safari"}, true},
+		{"id:com.apple.Safari", config.App{Path: "/Applications/Safari.app/Contents/MacOS/Safari"}, false},
+		{"curl", config.App{}, false},
+	}
+	for _, tc := range tests {
+		r, err := config.ParseApp(tc.rule)
+		if err != nil {
+			t.Errorf("%s: %v", tc.rule, err)
+			continue
+		}
+		if got := r.Match(tc.app); got != tc.want {
+			t.Errorf("%s on %+v: got %v", tc.rule, tc.app, got)
+		}
+	}
+	for _, bad := range []string{"", "  ", "/", "name:", "name:a/b", "id:", "name:[a"} {
+		if _, err := config.ParseApp(bad); err == nil {
+			t.Errorf("%q: accepted", bad)
+		}
+	}
+}
+
+func TestValidate(t *testing.T) {
+	bad := []func(*config.Config){
+		func(c *config.Config) { c.Mode = "x" },
+		func(c *config.Config) { c.Policies[1].Tunnels = []string{"nope"} },
+		func(c *config.Config) { c.Policies[1].Tunnels = nil },
+		func(c *config.Config) { c.Policies[2].Lists = []string{"nope"} },
+		func(c *config.Config) { c.Policies[2].Domains = []string{"com"} },
+		func(c *config.Config) { c.Policies[2].CIDRs = []string{"300.1.1.1"} },
+		func(c *config.Config) { c.Policies[2].Apps = []string{"name:a/b"} },
+		func(c *config.Config) { c.Policies[2].ID = 1 },
+		func(c *config.Config) { c.Tunnels[1].ID = "tokyo" },
+		func(c *config.Config) { c.Tunnels[1].Type = "ipsec" },
+		func(c *config.Config) { c.Policies[0].Action = "maybe" },
+	}
+	for i, f := range bad {
+		c := cfg()
+		f(c)
+		if err := c.Validate(); err == nil {
+			t.Errorf("case %d: accepted", i)
+		}
+	}
+	// Connected mode: tunnel ids are the router's, not checked locally.
+	c := cfg()
+	c.Mode = config.ModeConnected
+	c.Policies[1].Tunnels = []string{"wgx3"}
+	if err := c.Validate(); err != nil {
+		t.Error(err)
+	}
+}

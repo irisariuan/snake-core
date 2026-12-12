@@ -1,0 +1,227 @@
+// Package decide answers the one question the data path asks for every
+// new connection: where does it go?
+//
+// It mirrors the router's precedence (snake, internal/sniproxy
+// applicable + matchIn): first the policies that apply to the app are
+// kept, in order, as the router keeps the policies that apply to the
+// device; then the first of them whose rules match the destination wins.
+package decide
+
+import (
+	"net/netip"
+
+	"github.com/irisariuan/snake-core/config"
+	"github.com/irisariuan/snake/pkg/match"
+)
+
+// Flow is a new connection.
+type Flow struct {
+	App config.App
+	// Names are the names the destination address was looked up under:
+	// the queried name first, then its CNAME chain. Empty when the
+	// address was not learned from DNS.
+	Names []string
+	Dst   netip.Addr
+}
+
+// Verdict is where a flow goes.
+type Verdict struct {
+	Action     string   `json:"action"` // config.ActionTunnel | ActionDirect | ActionBlock
+	Policy     int      `json:"policy,omitempty"`
+	PolicyName string   `json:"policy_name,omitempty"`
+	Tunnels    []string `json:"tunnels,omitempty"` // priority order, for ActionTunnel
+	KillSwitch bool     `json:"kill_switch,omitempty"`
+	// Rule is the rule that matched: a domain rule, "cidr:..", "asn:..",
+	// or "app" when the policy takes the whole app.
+	Rule    string `json:"rule,omitempty"`
+	Matched bool   `json:"matched"` // false: no policy matched, the flow goes out directly
+}
+
+// ASNPrefixes returns the prefixes an autonomous system announces (nil
+// when not known yet).
+type ASNPrefixes func(asn int) []netip.Prefix
+
+type policy struct {
+	p            config.Policy
+	apps, noApps []config.AppRule
+	set          *match.Set
+	nets         []netRule // include cidr/asn
+	drops        []netRule // drop:cidr / drop:asn
+	// routes: the policy has destinations of its own to route. Without
+	// any, a policy with apps takes the whole app.
+	routes bool
+}
+
+type netRule struct {
+	pfx  netip.Prefix
+	rule string
+}
+
+// Engine is a compiled configuration. It is immutable: build a new one
+// when the configuration or the ASN data changes.
+type Engine struct {
+	pols []policy
+	// Unsupported lists rules the client cannot honour yet, as
+	// "policy: rule" lines, for the UI to show.
+	Unsupported []string
+}
+
+// New compiles the enabled policies. The configuration must be valid.
+func New(c *config.Config, asn ASNPrefixes) *Engine {
+	e := &Engine{}
+	for _, p := range c.Policies {
+		if !p.Enabled {
+			continue
+		}
+		pol := policy{p: p}
+		for _, a := range p.Apps {
+			if r, err := config.ParseApp(a); err == nil {
+				pol.apps = append(pol.apps, r)
+			}
+		}
+		for _, a := range p.ExcludeApps {
+			if r, err := config.ParseApp(a); err == nil {
+				pol.noApps = append(pol.noApps, r)
+			}
+		}
+		domains, asns, cidrs := c.Rules(p)
+		pol.set, _ = match.Compile(domains)
+		for _, s := range cidrs {
+			if pfx, err := config.ParsePrefix(s); err == nil {
+				pol.nets = append(pol.nets, netRule{pfx, "cidr:" + pfx.String()})
+			}
+		}
+		for _, n := range asns {
+			pol.nets = append(pol.nets, asnRules(asn, n, "asn:")...)
+		}
+		for _, s := range pol.set.DropCIDRs {
+			if pfx, err := config.ParsePrefix(s); err == nil {
+				pol.drops = append(pol.drops, netRule{pfx, "drop:cidr:" + pfx.String()})
+			}
+		}
+		for _, n := range pol.set.DropASNs {
+			pol.drops = append(pol.drops, asnRules(asn, n, "drop:asn:")...)
+		}
+		pol.routes = len(pol.set.Include)+len(pol.set.Session)+len(cidrs)+len(asns) > 0
+		// Conditional and route: rules need per-device session state the
+		// client does not keep yet.
+		for _, r := range pol.set.Routes {
+			_ = r
+			e.Unsupported = append(e.Unsupported, p.Name+": if:/route: rules are not applied on this device yet")
+			break
+		}
+		e.pols = append(e.pols, pol)
+	}
+	return e
+}
+
+func asnRules(asn ASNPrefixes, n int, prefix string) []netRule {
+	if asn == nil {
+		return nil
+	}
+	var out []netRule
+	rule := prefix + itoa(n)
+	for _, pfx := range asn(n) {
+		out = append(out, netRule{pfx.Masked(), rule})
+	}
+	return out
+}
+
+func itoa(n int) string {
+	if n == 0 {
+		return "0"
+	}
+	var b [20]byte
+	i := len(b)
+	for ; n > 0; n /= 10 {
+		i--
+		b[i] = byte('0' + n%10)
+	}
+	return string(b[i:])
+}
+
+func anyApp(rules []config.AppRule, a config.App) bool {
+	for _, r := range rules {
+		if r.Match(a) {
+			return true
+		}
+	}
+	return false
+}
+
+// applies: the policy handles this app at all.
+func (p *policy) applies(a config.App) bool {
+	if anyApp(p.noApps, a) {
+		return false
+	}
+	return len(p.apps) == 0 || anyApp(p.apps, a)
+}
+
+func inNets(nets []netRule, a netip.Addr) (string, bool) {
+	if !a.IsValid() {
+		return "", false
+	}
+	a = a.Unmap()
+	for _, n := range nets {
+		if n.pfx.Contains(a) {
+			return n.rule, true
+		}
+	}
+	return "", false
+}
+
+// Decide returns where the flow goes. A flow no policy matches goes out
+// directly (Matched false).
+func (e *Engine) Decide(f Flow) Verdict {
+	for i := range e.pols {
+		p := &e.pols[i]
+		if !p.applies(f.App) {
+			continue
+		}
+		var res match.Result
+		if len(f.Names) > 0 {
+			res = p.set.MatchAny(f.Names...)
+		}
+		// An exclusion vetoes this policy for the destination; a later
+		// policy can still match it.
+		if res.Excluded != "" {
+			continue
+		}
+		// Drop rules come before include rules.
+		if res.Matched && res.Drop {
+			return p.verdict(config.ActionBlock, res.Rule)
+		}
+		if rule, ok := inNets(p.drops, f.Dst); ok {
+			return p.verdict(config.ActionBlock, rule)
+		}
+		if res.Matched && !res.Route {
+			// On one device a session: rule is a plain rule: the device
+			// that looked the name up is this one.
+			return p.verdict(p.action(), res.Rule)
+		}
+		if rule, ok := inNets(p.nets, f.Dst); ok {
+			return p.verdict(p.action(), rule)
+		}
+		// Apps only: the whole app.
+		if len(p.apps) > 0 && !p.routes {
+			return p.verdict(p.action(), "app")
+		}
+	}
+	return Verdict{Action: config.ActionDirect}
+}
+
+func (p *policy) action() string {
+	if p.p.Action == "" {
+		return config.ActionTunnel
+	}
+	return p.p.Action
+}
+
+func (p *policy) verdict(action, rule string) Verdict {
+	v := Verdict{Action: action, Policy: p.p.ID, PolicyName: p.p.Name, Rule: rule, Matched: true}
+	if action == config.ActionTunnel {
+		v.Tunnels = p.p.Tunnels
+		v.KillSwitch = p.p.KillSwitch
+	}
+	return v
+}
