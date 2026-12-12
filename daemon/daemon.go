@@ -140,7 +140,7 @@ func (d *Daemon) apply(cfg *config.Config) {
 	// device counts as away: its own tunnels and kill switches apply.
 	d.eng.SetHome(false, nil)
 	d.home = HomeStatus{State: HomeOff, Policies: []router.Policy{}}
-	if cfg.Mode == config.ModeConnected {
+	if cfg.WatchesRouters() {
 		d.home.State = HomeAway
 	}
 	d.mu.Unlock()

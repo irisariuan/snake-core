@@ -103,7 +103,7 @@ func (d *Daemon) CheckHome(ctx context.Context) HomeStatus {
 
 func (d *Daemon) lookHome(ctx context.Context, cfg *config.Config) (HomeStatus, map[int]engine.RouterRoute) {
 	st := HomeStatus{State: HomeOff, Policies: []router.Policy{}}
-	if cfg.Mode != config.ModeConnected {
+	if !cfg.WatchesRouters() {
 		return st, nil
 	}
 	st.State = HomeAway
@@ -138,6 +138,10 @@ func (d *Daemon) lookHome(ctx context.Context, cfg *config.Config) (HomeStatus, 
 		st.Policies = h.Info.Policies
 	}
 	saved, ok := cfg.SavedRouter(h.Key)
+	// Mimic mode is at home only at the router it hands everything to.
+	if m := cfg.Mimic; m != nil && h.Key != m.Router {
+		ok = false
+	}
 	if !ok {
 		st.State = HomeFound
 		return st, nil
@@ -165,6 +169,10 @@ func (d *Daemon) lookHome(ctx context.Context, cfg *config.Config) (HomeStatus, 
 	routes := map[int]engine.RouterRoute{}
 	missing := map[string]bool{}
 	for _, p := range cfg.Policies {
+		if cfg.Mimic != nil {
+			// The router routes everything by itself.
+			break
+		}
 		want := saved.Policies[p.ID]
 		if !p.Enabled || want == "" || (p.Action != "" && p.Action != config.ActionTunnel) {
 			continue

@@ -120,3 +120,61 @@ func TestEncryptedDNSModes(t *testing.T) {
 		t.Error("bad mode accepted")
 	}
 }
+
+func TestAllTraffic(t *testing.T) {
+	c := config.Default()
+	c.Tunnels = []config.Tunnel{{ID: "t", Type: config.TypeWireGuard, Enabled: true}, {ID: "u", Type: config.TypeWireGuard, Enabled: true}}
+	c.Policies = []config.Policy{
+		{ID: 1, Name: "sites", Enabled: true, Tunnels: []string{"t"}, Domains: []string{"example.org"}},
+		{ID: 2, Name: "browser all", Enabled: true, Tunnels: []string{"t"}, Apps: []string{"name:Browser"}, AllTraffic: true},
+		{ID: 3, Name: "fallback", Enabled: true, Tunnels: []string{"u"}, AllTraffic: true, Domains: []string{"!direct.example"}},
+	}
+	if err := c.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	e := New(c, nil)
+	browser := config.App{Path: "/Applications/Browser.app/Contents/MacOS/Browser"}
+	other := config.App{Path: "/usr/bin/curl"}
+	pub := netip.MustParseAddr("93.184.215.14")
+	for _, tc := range []struct {
+		name   string
+		f      Flow
+		policy int
+		rule   string
+	}{
+		{"earlier policy wins", Flow{App: browser, Names: []string{"example.org"}, Dst: pub}, 1, "example.org"},
+		{"browser takes all", Flow{App: browser, Dst: pub}, 2, "all"},
+		{"fallback for others", Flow{App: other, Dst: pub}, 3, "all"},
+		{"lookup taken", Flow{App: other, Names: []string{"x.example"}}, 3, "all"},
+		{"local network left alone", Flow{App: other, Dst: netip.MustParseAddr("192.168.1.20")}, 0, ""},
+		{"exclusion vetoes", Flow{App: other, Names: []string{"direct.example"}, Dst: pub}, 0, ""},
+	} {
+		v := e.Decide(tc.f)
+		if v.Policy != tc.policy || v.Rule != tc.rule {
+			t.Errorf("%s: %+v", tc.name, v)
+		}
+	}
+}
+
+func TestMimic(t *testing.T) {
+	c := config.Default()
+	c.Tunnels = []config.Tunnel{{ID: "home", Type: config.TypeSnakey, Enabled: true}}
+	c.Routers = []config.Router{{Key: "k", Name: "Home"}}
+	c.Policies = []config.Policy{{ID: 1, Name: "block", Enabled: true, Action: config.ActionBlock, AllTraffic: true}}
+	c.Mimic = &config.Mimic{Router: "k", Tunnel: "home", KillSwitch: true}
+	if err := c.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	v := New(c, nil).Decide(Flow{App: config.App{Path: "/usr/bin/curl"}, Dst: netip.MustParseAddr("1.2.3.4")})
+	if v.Action != config.ActionTunnel || v.Policy != config.MimicPolicyID || !v.KillSwitch || len(v.Tunnels) != 1 || v.PolicyName != "Mimic Home" {
+		t.Errorf("%+v", v)
+	}
+	c.Mimic = &config.Mimic{Router: "k"}
+	if v := New(c, nil).Decide(Flow{Dst: netip.MustParseAddr("1.2.3.4")}); v.Action != config.ActionDirect {
+		t.Errorf("no tunnel: %+v", v)
+	}
+	c.Mimic = &config.Mimic{Router: "other"}
+	if err := c.Validate(); err == nil {
+		t.Error("unsaved router accepted")
+	}
+}
