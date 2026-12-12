@@ -29,6 +29,7 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"runtime"
 	"runtime/cgo"
 	"strconv"
 	"strings"
@@ -309,6 +310,17 @@ func (t *Tunnel) establish(spec string) (int, error) {
 // The wireguard-go device interface wants room in front of a packet.
 const offset = 16
 
+// On Apple systems the library speaks to its tunnel device as to a utun:
+// every packet has four bytes in front, the address family in network
+// byte order (openvpn3 cliopt.hpp sets tun_prefix for Mac and iPhone;
+// tunio.hpp adds and strips it). Elsewhere packets are bare.
+var prefix = func() int {
+	if runtime.GOOS == "darwin" || runtime.GOOS == "ios" {
+		return 4
+	}
+	return 0
+}()
+
 // pumpOut: packets the stack sends go to the library.
 func pumpOut(dev tun.Device, pipe *os.File, mtu int) {
 	bufs := [][]byte{make([]byte, offset+mtu+64)}
@@ -318,8 +330,16 @@ func pumpOut(dev tun.Device, pipe *os.File, mtu int) {
 		if err != nil {
 			return
 		}
-		if n == 1 {
-			if _, err := pipe.Write(bufs[0][offset : offset+sizes[0]]); err != nil && errors.Is(err, os.ErrClosed) {
+		if n == 1 && sizes[0] > 0 {
+			pkt := bufs[0][offset-prefix : offset+sizes[0]]
+			if prefix == 4 {
+				family := byte(unix.AF_INET)
+				if pkt[4]>>4 == 6 {
+					family = byte(unix.AF_INET6)
+				}
+				pkt[0], pkt[1], pkt[2], pkt[3] = 0, 0, 0, family
+			}
+			if _, err := pipe.Write(pkt); err != nil && errors.Is(err, os.ErrClosed) {
 				return
 			}
 		}
@@ -330,12 +350,12 @@ func pumpOut(dev tun.Device, pipe *os.File, mtu int) {
 func pumpIn(dev tun.Device, pipe *os.File, mtu int) {
 	buf := make([]byte, offset+mtu+64)
 	for {
-		n, err := pipe.Read(buf[offset:])
+		n, err := pipe.Read(buf[offset-prefix:])
 		if err != nil {
 			return
 		}
-		if n > 0 {
-			if _, err := dev.Write([][]byte{buf[:offset+n]}, offset); err != nil {
+		if n > prefix {
+			if _, err := dev.Write([][]byte{buf[:offset-prefix+n]}, offset); err != nil {
 				return
 			}
 		}
