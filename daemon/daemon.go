@@ -33,6 +33,11 @@ type Daemon struct {
 	cap  *capture.Stack
 	logf func(string, ...any)
 
+	// applying is held for a whole apply, so two never interleave;
+	// mu is only held for short reads and swaps, so status calls do not
+	// wait while tunnels connect.
+	applying sync.Mutex
+
 	mu      sync.Mutex
 	cfg     *config.Config
 	tunnels map[string]running
@@ -102,43 +107,28 @@ func (d *Daemon) SetConfig(cfg *config.Config) error {
 // apply restarts the tunnels the configuration uses and swaps the
 // policies in. A tunnel that cannot start is reported in Status; its
 // policies then fall back or block as their kill switch says.
+//
+// The old tunnels are closed first (a WireGuard key or an OpenVPN login
+// used twice at once confuses the server), the new policies apply at
+// once with no tunnel usable, and the tunnels are opened side by side
+// without holding d.mu, so Status, Config and Records answer while they
+// connect.
 func (d *Daemon) apply(cfg *config.Config) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	d.closeTunnels()
-	d.errs = map[string]string{}
-	d.cfg = cfg
-	live := map[string]engine.Tunnel{}
+	d.applying.Lock()
+	defer d.applying.Unlock()
+
 	// The device's own tunnels run in connected mode too: they carry
 	// the traffic whenever the device is not at home.
-	{
-		for _, id := range used(cfg) {
-			t, _ := cfg.Tunnel(id)
-			if !t.Enabled {
-				d.errs[id] = "switched off"
-				continue
-			}
-			logf := func(f string, a ...any) { d.logf("tunnel "+id+": "+f, a...) }
-			var tun running
-			var err error
-			switch t.Type {
-			case config.TypeWireGuard:
-				tun, err = d.openWireGuard(t, logf)
-			case config.TypeOpenVPN:
-				tun, err = d.openOpenVPN(t, logf)
-			default:
-				err = fmt.Errorf("unknown tunnel type %q", t.Type)
-			}
-			if err != nil {
-				d.errs[id] = err.Error()
-				d.logf("tunnel %s: %v", id, err)
-				continue
-			}
-			d.tunnels[id] = tun
-			live[id] = tun
-		}
+	ids := used(cfg)
+	d.mu.Lock()
+	old := d.tunnels
+	d.tunnels = map[string]running{}
+	d.errs = map[string]string{}
+	for _, id := range ids {
+		d.errs[id] = "starting"
 	}
-	d.eng.Set(decide.New(cfg, nil), live)
+	d.cfg = cfg
+	d.eng.Set(decide.New(cfg, nil), map[string]engine.Tunnel{})
 	// Until the network was looked at with this configuration, the
 	// device counts as away: its own tunnels and kill switches apply.
 	d.eng.SetHome(false, nil)
@@ -146,7 +136,58 @@ func (d *Daemon) apply(cfg *config.Config) {
 	if cfg.Mode == config.ModeConnected {
 		d.home.State = HomeAway
 	}
+	d.mu.Unlock()
+	for _, t := range old {
+		t.Close()
+	}
+
+	type result struct {
+		id  string
+		tun running
+		err error
+	}
+	results := make(chan result, len(ids))
+	for _, id := range ids {
+		t, _ := cfg.Tunnel(id)
+		go func() {
+			if !t.Enabled {
+				results <- result{id: id, err: errors.New("switched off")}
+				return
+			}
+			logf := func(f string, a ...any) { d.logf("tunnel "+id+": "+f, a...) }
+			var r result
+			r.id = id
+			switch t.Type {
+			case config.TypeWireGuard:
+				r.tun, r.err = d.openWireGuard(t, logf)
+			case config.TypeOpenVPN:
+				r.tun, r.err = d.openOpenVPN(t, logf)
+			default:
+				r.err = fmt.Errorf("unknown tunnel type %q", t.Type)
+			}
+			if r.err != nil && t.Enabled {
+				d.logf("tunnel %s: %v", id, r.err)
+			}
+			results <- r
+		}()
+	}
+	tunnels := map[string]running{}
+	errs := map[string]string{}
+	live := map[string]engine.Tunnel{}
+	for range ids {
+		r := <-results
+		if r.err != nil {
+			errs[r.id] = r.err.Error()
+			continue
+		}
+		tunnels[r.id] = r.tun
+		live[r.id] = r.tun
+	}
+	d.mu.Lock()
+	d.tunnels, d.errs = tunnels, errs
+	d.eng.Set(decide.New(cfg, nil), live)
 	d.kickHome()
+	d.mu.Unlock()
 }
 
 // used lists the tunnels enabled policies name, in a stable order.
@@ -271,7 +312,7 @@ func (t ovpnTunnel) counters() (uint64, uint64, time.Time) {
 func (d *Daemon) openWireGuard(t config.Tunnel, logf func(string, ...any)) (running, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	tun, err := wg.Open(ctx, t.Conf, wg.Options{Mark: d.sys.Mark(), Logf: logf})
+	tun, err := wg.Open(ctx, t.Conf, wg.Options{Mark: d.sys.Mark(), Logf: logf, Resolve: d.lookup})
 	if err != nil {
 		return nil, err
 	}
@@ -296,7 +337,9 @@ func (d *Daemon) openOpenVPN(t config.Tunnel, logf func(string, ...any)) (runnin
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	tun, err := ovpn.Open(ctx, t.Conf, ovpn.Options{
+	// Server names are looked up here, outside the capture (resolve.go).
+	profile := resolveRemotes(ctx, t.Conf, d.lookup)
+	tun, err := ovpn.Open(ctx, profile, ovpn.Options{
 		Username: t.Username, Password: t.Password, Logf: logf,
 		// Called for the tunnel's own socket before it connects: keep
 		// it out of the capture, as for a WireGuard endpoint.
@@ -325,6 +368,11 @@ func (d *Daemon) openOpenVPN(t config.Tunnel, logf func(string, ...any)) (runnin
 // OpenVPN tunnel holds new connections for up to ovpn.Hold while it
 // reconnects; after that the kill switch setting applies).
 func (d *Daemon) Woke(slept time.Duration) {
+	// The Mac may have woken up on another network: move the routes
+	// first, so the tunnels' new sessions leave the right way.
+	if _, err := d.refreshNetwork(); err != nil {
+		d.logf("network: %v", err)
+	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.logf("awake after %v asleep: refreshing %d tunnel(s)", slept.Round(time.Second), len(d.tunnels))
@@ -334,4 +382,60 @@ func (d *Daemon) Woke(slept time.Duration) {
 	// The machine may have woken up on another network.
 	d.eng.SetHome(false, nil)
 	d.kickHome()
+}
+
+// networkWatcher is a platform that can follow changes of the real
+// network (macOS: platform.darwin.Refresh).
+type networkWatcher interface {
+	Refresh() (changed bool, err error)
+}
+
+func (d *Daemon) refreshNetwork() (bool, error) {
+	w, ok := d.sys.(networkWatcher)
+	if !ok {
+		return false, nil
+	}
+	return w.Refresh()
+}
+
+// WatchNetwork looks at the real network every interval. When the
+// device moved to another network, the routes were moved by the
+// platform; the tunnels then get new sessions at once, as after sleep,
+// instead of waiting for their old ones to time out.
+func (d *Daemon) WatchNetwork(ctx context.Context, every time.Duration) {
+	if _, ok := d.sys.(networkWatcher); !ok {
+		return
+	}
+	tick := time.NewTicker(every)
+	defer tick.Stop()
+	failing := false
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+		}
+		changed, err := d.refreshNetwork()
+		if err != nil {
+			// Logged once per outage, not every interval.
+			if !failing {
+				d.logf("network: %v", err)
+			}
+			failing = true
+		} else {
+			failing = false
+		}
+		if !changed {
+			continue
+		}
+		d.mu.Lock()
+		d.logf("network changed: refreshing %d tunnel(s)", len(d.tunnels))
+		for _, t := range d.tunnels {
+			t.refresh()
+		}
+		// Another network: it may be home, or no longer home.
+		d.eng.SetHome(false, nil)
+		d.kickHome()
+		d.mu.Unlock()
+	}
 }

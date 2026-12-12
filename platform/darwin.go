@@ -42,6 +42,11 @@ type darwin struct {
 	realIdx  int
 	gw4, gw6 string
 	added    [][]string // route delete arguments, to undo
+	// Routes that follow the real network, kept apart from added so a
+	// network change can move them (see Refresh).
+	scopes    []string            // families with a scoped default route of ours
+	endpoints map[netip.Addr]bool // protected tunnel endpoints
+	dns       map[netip.Addr]bool // resolvers routed into the utun
 }
 
 // Open creates the utun and routes the device's traffic into it. It
@@ -50,10 +55,12 @@ func Open(name string) (System, error) {
 	if name == "" {
 		name = "utun"
 	}
-	d := &darwin{}
-	if err := d.findReal(); err != nil {
+	d := &darwin{endpoints: map[netip.Addr]bool{}, dns: map[netip.Addr]bool{}}
+	realIf, idx, gw4, gw6, err := findReal()
+	if err != nil {
 		return nil, err
 	}
+	d.realIf, d.realIdx, d.gw4, d.gw6 = realIf, idx, gw4, gw6
 	dev, err := tun.CreateTUN(name, MTU)
 	if err != nil {
 		return nil, fmt.Errorf("create utun: %w", err)
@@ -85,82 +92,158 @@ func Open(name string) (System, error) {
 			return nil, err
 		}
 	}
-	// Sockets bound to the real interface look routes up in that
-	// interface's scope. The default route of the primary interface is
-	// not scoped, and the half routes above belong to the utun, so
-	// without a scoped default route such a socket finds no route for
-	// anything beyond the local network ("network is unreachable", seen
-	// on macOS 26).
 	d.mu.Lock()
-	realIf, gw4, gw6 := d.realIf, d.gw4, d.gw6
+	d.addScopes()
+	d.syncResolvers()
 	d.mu.Unlock()
-	if gw4 != "" {
-		d.scoped("-inet", gw4, realIf)
-	}
-	if gw6 != "" {
-		d.scoped("-inet6", gw6, realIf)
-	}
-	for _, r := range resolvers() {
-		fam := "-inet"
-		if r.Is6() {
-			fam = "-inet6"
-		}
-		d.route(fam, r.String(), "-interface", d.name)
-	}
 	return d, nil
+}
+
+// routeCmd runs route and reads its output, since route exits 0 even
+// when the change was refused (see routeFailed).
+func routeCmd(args ...string) (exists bool, err error) {
+	out, err := run("route", args...)
+	if err != nil {
+		return false, err
+	}
+	if failed, exists := routeFailed(out); failed {
+		return exists, fmt.Errorf("route %s: %s", strings.Join(args, " "), strings.TrimSpace(out))
+	}
+	return false, nil
 }
 
 // route adds a route and remembers how to remove it.
 func (d *darwin) route(family, dst string, how ...string) error {
-	args := append([]string{"-q", "-n", "add", family, dst}, how...)
-	if _, err := run("route", args...); err != nil {
+	args := append([]string{"-n", "add", family, dst}, how...)
+	if _, err := routeCmd(args...); err != nil {
 		return err
 	}
 	d.mu.Lock()
-	d.added = append(d.added, []string{"-q", "-n", "delete", family, dst})
+	d.added = append(d.added, []string{"-n", "delete", family, dst})
 	d.mu.Unlock()
 	return nil
 }
 
-// scoped adds a default route in the real interface's scope, unless the
-// system already has one there.
-func (d *darwin) scoped(family, gateway, ifname string) {
-	// An IPv6 link-local gateway is printed with its interface.
-	gateway, _, _ = strings.Cut(gateway, "%")
-	args := []string{"-q", "-n", "add", family, "default", gateway, "-ifscope", ifname}
-	if _, err := run("route", args...); err != nil {
-		return
+// addScopes adds default routes in the real interface's scope, where
+// the system has none. Sockets bound to the real interface look routes
+// up in that interface's scope. The default route of the primary
+// interface is not scoped, and the half routes belong to the utun, so
+// without a scoped default route such a socket finds no route for
+// anything beyond the local network ("network is unreachable", seen on
+// macOS 26). d.mu is held.
+func (d *darwin) addScopes() {
+	for _, s := range [][2]string{{"-inet", d.gw4}, {"-inet6", d.gw6}} {
+		if s[1] == "" {
+			continue
+		}
+		// An IPv6 link-local gateway is printed with its interface.
+		gw, _, _ := strings.Cut(s[1], "%")
+		// "File exists": the system has its own there; leave it alone.
+		if _, err := routeCmd("-n", "add", s[0], "default", gw, "-ifscope", d.realIf); err == nil {
+			d.scopes = append(d.scopes, s[0])
+		}
 	}
-	d.mu.Lock()
-	d.added = append(d.added, []string{"-q", "-n", "delete", family, "default", "-ifscope", ifname})
-	d.mu.Unlock()
 }
 
-// findReal reads the default routes: the interface and gateway traffic
+// dropScopes removes the scoped default routes addScopes added. d.mu
+// is held.
+func (d *darwin) dropScopes() {
+	for _, fam := range d.scopes {
+		routeCmd("-n", "delete", fam, "default", "-ifscope", d.realIf)
+	}
+	d.scopes = nil
+}
+
+// syncResolvers routes the system's current resolvers into the utun and
+// removes the routes of resolvers it no longer uses. d.mu is held.
+func (d *darwin) syncResolvers() {
+	want := map[netip.Addr]bool{}
+	for _, r := range resolvers() {
+		want[r] = true
+		if d.dns[r] {
+			continue
+		}
+		if _, err := routeCmd("-n", "add", family(r), r.String(), "-interface", d.name); err == nil {
+			d.dns[r] = true
+		}
+	}
+	for r := range d.dns {
+		if !want[r] {
+			routeCmd("-n", "delete", family(r), r.String())
+			delete(d.dns, r)
+		}
+	}
+}
+
+func family(a netip.Addr) string {
+	if a.Unmap().Is4() {
+		return "-inet"
+	}
+	return "-inet6"
+}
+
+// findReal reads the default routes: the interface and gateways traffic
 // leaves through.
-func (d *darwin) findReal() error {
+func findReal() (iface string, index int, gw4, gw6 string, err error) {
 	out4, err := run("netstat", "-nr", "-f", "inet")
 	if err != nil {
-		return err
+		return "", 0, "", "", err
 	}
 	out6, _ := run("netstat", "-nr", "-f", "inet6")
 	gw4, if4 := defaultRoute(out4)
 	gw6, if6 := defaultRoute(out6)
-	name := if4
-	if name == "" {
-		name = if6
+	iface = if4
+	if iface == "" {
+		iface = if6
 	}
-	if name == "" {
-		return errors.New("no default route: the Mac is not connected to a network")
+	if iface == "" {
+		return "", 0, "", "", errors.New("no default route: the Mac is not connected to a network")
 	}
-	ifi, err := net.InterfaceByName(name)
+	// Each family's gateway only counts on the chosen interface.
+	if if4 != iface {
+		gw4 = ""
+	}
+	if if6 != iface {
+		gw6 = ""
+	}
+	ifi, err := net.InterfaceByName(iface)
 	if err != nil {
-		return err
+		return "", 0, "", "", err
 	}
+	return iface, ifi.Index, gw4, gw6, nil
+}
+
+// Refresh looks at the real network again. When the Mac moved to
+// another network (another Wi-Fi, Wi-Fi to Ethernet, a new router), it
+// moves the routes that follow the real network: the scoped default
+// routes, the tunnel endpoints' host routes and the resolvers' routes;
+// DialDirect binds to the new interface from then on. It reports
+// whether anything changed. With no network at all it keeps the old
+// state and returns an error.
+func (d *darwin) Refresh() (bool, error) {
+	iface, idx, gw4, gw6, err := findReal()
 	d.mu.Lock()
-	d.realIf, d.realIdx, d.gw4, d.gw6 = name, ifi.Index, gw4, gw6
-	d.mu.Unlock()
-	return nil
+	defer d.mu.Unlock()
+	if err != nil {
+		return false, err
+	}
+	changed := iface != d.realIf || idx != d.realIdx || gw4 != d.gw4 || gw6 != d.gw6
+	if changed {
+		d.dropScopes()
+		d.realIf, d.realIdx, d.gw4, d.gw6 = iface, idx, gw4, gw6
+		d.addScopes()
+		var errs []error
+		for ep := range d.endpoints {
+			if err := d.protectLocked(ep); err != nil {
+				errs = append(errs, err)
+			}
+		}
+		err = errors.Join(errs...)
+	}
+	// Resolvers can change without the gateway changing (a new DHCP
+	// lease), so they are checked every time.
+	d.syncResolvers()
+	return changed, err
 }
 
 // resolvers reads the name servers of /etc/resolv.conf.
@@ -183,20 +266,41 @@ func (d *darwin) Gateway() netip.Addr {
 	return a
 }
 
+// Protect gives a tunnel endpoint a host route through the real
+// gateway. The route is remembered, moved by Refresh when the network
+// changes, and removed by Close.
 func (d *darwin) Protect(endpoint netip.Addr) error {
 	d.mu.Lock()
-	gw4, gw6 := d.gw4, d.gw6
-	d.mu.Unlock()
-	if endpoint.Unmap().Is4() {
-		if gw4 == "" {
+	defer d.mu.Unlock()
+	if err := d.protectLocked(endpoint.Unmap()); err != nil {
+		return err
+	}
+	d.endpoints[endpoint.Unmap()] = true
+	return nil
+}
+
+// protectLocked adds or moves an endpoint's host route. d.mu is held.
+func (d *darwin) protectLocked(ep netip.Addr) error {
+	gw := d.gw4
+	if !ep.Is4() {
+		// A link-local gateway keeps its %interface: route needs it.
+		gw = d.gw6
+	}
+	if gw == "" {
+		if ep.Is4() {
 			return errors.New("no IPv4 gateway for the tunnel endpoint")
 		}
-		return d.route("-inet", endpoint.Unmap().String(), "-gateway", gw4)
-	}
-	if gw6 == "" {
 		return errors.New("no IPv6 gateway for the tunnel endpoint")
 	}
-	return d.route("-inet6", endpoint.String(), "-gateway", gw6)
+	args := []string{"-n", "add", family(ep), "-host", ep.String(), gw}
+	exists, err := routeCmd(args...)
+	if exists {
+		// Ours from before (an earlier configuration, or the network
+		// before a change): point it at the current gateway.
+		args[1] = "change"
+		_, err = routeCmd(args...)
+	}
+	return err
 }
 
 func (d *darwin) DialDirect(ctx context.Context, network string, dst netip.AddrPort) (net.Conn, error) {
@@ -229,11 +333,19 @@ func (d *darwin) App(network string, src, dst netip.AddrPort) config.App {
 
 func (d *darwin) Close() error {
 	d.mu.Lock()
-	added := d.added
-	d.added = nil
-	d.mu.Unlock()
-	for i := len(added) - 1; i >= 0; i-- {
-		run("route", added[i]...)
+	defer d.mu.Unlock()
+	for ep := range d.endpoints {
+		routeCmd("-n", "delete", family(ep), "-host", ep.String())
 	}
+	d.endpoints = map[netip.Addr]bool{}
+	for r := range d.dns {
+		routeCmd("-n", "delete", family(r), r.String())
+	}
+	d.dns = map[netip.Addr]bool{}
+	d.dropScopes()
+	for i := len(d.added) - 1; i >= 0; i-- {
+		routeCmd(d.added[i]...)
+	}
+	d.added = nil
 	return nil
 }
