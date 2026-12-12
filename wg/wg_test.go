@@ -1,0 +1,206 @@
+package wg
+
+import (
+	"context"
+	"crypto/ecdh"
+	"crypto/rand"
+	"encoding/base64"
+	"fmt"
+	"io"
+	"net/netip"
+	"strings"
+	"testing"
+	"time"
+
+	"golang.zx2c4.com/wireguard/conn/bindtest"
+	"golang.zx2c4.com/wireguard/device"
+	"golang.zx2c4.com/wireguard/tun/netstack"
+)
+
+func keypair(t *testing.T) (priv, pub string) {
+	t.Helper()
+	k, err := ecdh.X25519().GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return base64.StdEncoding.EncodeToString(k.Bytes()), base64.StdEncoding.EncodeToString(k.PublicKey().Bytes())
+}
+
+// A real WireGuard "server" (wireguard-go on its own in-memory stack)
+// and the client tunnel talk over an in-memory link.
+func TestTunnelCarriesTCPAndUDP(t *testing.T) {
+	cpriv, cpub := keypair(t)
+	spriv, spub := keypair(t)
+	binds := bindtest.NewChannelBinds()
+
+	// Server: 10.9.0.1, serves TCP 80 and UDP 53 on any address it is
+	// asked for inside the tunnel.
+	sdev, snet, err := netstack.CreateNetTUN([]netip.Addr{netip.MustParseAddr("10.9.0.1"), netip.MustParseAddr("fd09::1")}, nil, 1420)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := device.NewDevice(sdev, binds[1], &device.Logger{Verbosef: device.DiscardLogf, Errorf: t.Logf})
+	sk, _ := hexKey(spriv)
+	ck, _ := hexKey(cpub)
+	if err := server.IpcSet(fmt.Sprintf("private_key=%s\npublic_key=%s\nallowed_ip=10.9.0.2/32\nallowed_ip=fd09::2/128\n", sk, ck)); err != nil {
+		t.Fatal(err)
+	}
+	if err := server.Up(); err != nil {
+		t.Fatal(err)
+	}
+	defer server.Close()
+	ln, err := snet.ListenTCPAddrPort(netip.MustParseAddrPort("10.9.0.1:80"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() { defer c.Close(); io.Copy(c, strings.NewReader("hello from "+c.LocalAddr().String())) }()
+		}
+	}()
+	ln6, err := snet.ListenTCPAddrPort(netip.MustParseAddrPort("[fd09::1]:80"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		for {
+			c, err := ln6.Accept()
+			if err != nil {
+				return
+			}
+			go func() { defer c.Close(); io.WriteString(c, "hello v6") }()
+		}
+	}()
+	pc, err := snet.ListenUDPAddrPort(netip.MustParseAddrPort("10.9.0.1:53"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		buf := make([]byte, 1500)
+		for {
+			n, addr, err := pc.ReadFrom(buf)
+			if err != nil {
+				return
+			}
+			pc.WriteTo(append([]byte("re:"), buf[:n]...), addr)
+		}
+	}()
+
+	conf := fmt.Sprintf(`[Interface]
+PrivateKey = %s
+Address = 10.9.0.2/32, fd09::2/128
+DNS = 10.9.0.1
+MTU = 1420
+
+[Peer]
+PublicKey = %s
+AllowedIPs = 0.0.0.0/0, ::/0
+Endpoint = 127.0.0.1:1
+`, cpriv, spub)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	tun, err := Open(ctx, conf, Options{Bind: binds[0], Logf: t.Logf})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tun.Close()
+
+	c, err := tun.DialContext(ctx, "tcp", "10.9.0.1:80")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.SetDeadline(time.Now().Add(10 * time.Second))
+	got, err := io.ReadAll(c)
+	c.Close()
+	if err != nil || string(got) != "hello from 10.9.0.1:80" {
+		t.Fatalf("tcp: %q %v", got, err)
+	}
+
+	c, err = tun.DialContext(ctx, "tcp", "[fd09::1]:80")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.SetDeadline(time.Now().Add(10 * time.Second))
+	got, err = io.ReadAll(c)
+	c.Close()
+	if err != nil || string(got) != "hello v6" {
+		t.Fatalf("tcp6: %q %v", got, err)
+	}
+
+	u, err := tun.DialContext(ctx, "udp", "10.9.0.1:53")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer u.Close()
+	u.SetDeadline(time.Now().Add(10 * time.Second))
+	u.Write([]byte("ping"))
+	buf := make([]byte, 64)
+	n, err := u.Read(buf)
+	if err != nil || string(buf[:n]) != "re:ping" {
+		t.Fatalf("udp: %q %v", buf[:n], err)
+	}
+
+	st, err := tun.Stats()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.LastHandshake.IsZero() || st.Rx == 0 || st.Tx == 0 {
+		t.Fatalf("stats: %+v", st)
+	}
+	if d := tun.DNS(); len(d) != 1 || d[0].String() != "10.9.0.1" {
+		t.Fatalf("dns: %v", d)
+	}
+}
+
+func TestNoFamily(t *testing.T) {
+	priv, _ := keypair(t)
+	_, pub := keypair(t)
+	conf := fmt.Sprintf("[Interface]\nPrivateKey = %s\nAddress = 10.9.0.2/32\n[Peer]\nPublicKey = %s\nAllowedIPs = 0.0.0.0/0\nEndpoint = 127.0.0.1:1\n", priv, pub)
+	binds := bindtest.NewChannelBinds()
+	tun, err := Open(context.Background(), conf, Options{Bind: binds[0]})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tun.Close()
+	if _, err := tun.DialContext(context.Background(), "tcp", "[2001:db8::1]:443"); err == nil || !strings.Contains(err.Error(), "IPv6") {
+		t.Fatalf("IPv6 through an IPv4-only tunnel: %v", err)
+	}
+}
+
+func TestUAPI(t *testing.T) {
+	priv, _ := keypair(t)
+	_, pub := keypair(t)
+	_, psk := keypair(t)
+	conf := fmt.Sprintf("[Interface]\nPrivateKey = %s\nAddress = 10.9.0.2/32\n[Peer]\nPublicKey = %s\nPresharedKey = %s\nAllowedIPs = 0.0.0.0/0, ::/0\nEndpoint = vpn.example.net:51820\n", priv, pub, psk)
+	var asked string
+	binds := bindtest.NewChannelBinds()
+	tun, err := Open(context.Background(), conf, Options{Bind: binds[0], Resolve: func(_ context.Context, host string) (netip.Addr, error) {
+		asked = host
+		return netip.MustParseAddr("203.0.113.9"), nil
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tun.Close()
+	if asked != "vpn.example.net" {
+		t.Fatalf("resolver asked for %q", asked)
+	}
+	out, err := UAPI(context.Background(), tun.conf, func(context.Context, string) (netip.Addr, error) {
+		return netip.MustParseAddr("203.0.113.9"), nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"endpoint=203.0.113.9:51820\n", "persistent_keepalive_interval=25\n", "allowed_ip=0.0.0.0/0\n", "allowed_ip=::/0\n", "preshared_key="} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in:\n%s", want, out)
+		}
+	}
+	if _, err := Open(context.Background(), "[Interface]\nPrivateKey = x\n", Options{}); err == nil {
+		t.Error("bad key accepted")
+	}
+}
