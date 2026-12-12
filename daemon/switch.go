@@ -1,0 +1,221 @@
+package daemon
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"sync"
+	"time"
+
+	"github.com/irisariuan/snake-core/config"
+	"github.com/irisariuan/snake-core/ovpn"
+	"github.com/irisariuan/snake-core/platform"
+	"github.com/irisariuan/snake-core/router"
+)
+
+// Switch turns routing on and off while the helper itself keeps running,
+// so the app can stop and start routing without asking for an
+// administrator password each time (the helper is a system service that
+// the system starts again whenever it ends).
+//
+// Stopped, the helper has no virtual interface, no routes and no
+// tunnels: the Mac's traffic goes out as if the helper were not there.
+// The choice is kept in a file beside the configuration, so a stopped
+// helper stays stopped after a restart of the Mac until the app starts
+// it again.
+//
+// API, in addition to Daemon.Handler's while routing:
+//
+//	POST /v1/start   start routing -> status
+//	POST /v1/stop    stop routing -> status
+//
+// While stopped, GET /v1/status answers with "stopped": true, and
+// GET/PUT /v1/config read and save the file; the rest answers 503.
+type Switch struct {
+	path string // configuration file
+	open func() (platform.System, error)
+	logf func(string, ...any)
+
+	mu      sync.Mutex
+	d       *Daemon
+	handler http.Handler
+	cancel  context.CancelFunc // the running daemon's watchers
+	failed  chan error
+}
+
+// NewSwitch starts routing unless it was stopped before.
+func NewSwitch(path string, open func() (platform.System, error), logf func(string, ...any)) (*Switch, error) {
+	if logf == nil {
+		logf = func(string, ...any) {}
+	}
+	s := &Switch{path: path, open: open, logf: logf, failed: make(chan error, 1)}
+	if _, err := os.Stat(s.stopFile()); err == nil {
+		logf("routing is stopped (started again by the app)")
+		return s, nil
+	}
+	return s, s.Start()
+}
+
+func (s *Switch) stopFile() string { return filepath.Join(filepath.Dir(s.path), "stopped") }
+
+// Failed reports a routing session that ended by itself (the virtual
+// interface went away).
+func (s *Switch) Failed() <-chan error { return s.failed }
+
+// Running reports whether routing is on.
+func (s *Switch) Running() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.d != nil
+}
+
+// Start starts routing. Starting a running one does nothing.
+func (s *Switch) Start() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.d != nil {
+		return nil
+	}
+	sys, err := s.open()
+	if err != nil {
+		return err
+	}
+	d, err := Start(s.path, sys, s.logf)
+	if err != nil {
+		sys.Close()
+		if dev := sys.Device(); dev != nil {
+			dev.Close()
+		}
+		return err
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	go WatchSleep(ctx, 2*time.Second, 10*time.Second, d.Woke)
+	go d.WatchHome(ctx)
+	go d.WatchNetwork(ctx, 3*time.Second)
+	go func() {
+		select {
+		case <-ctx.Done():
+		case <-d.Done():
+			select {
+			case s.failed <- errors.New("the virtual interface stopped"):
+			default:
+			}
+		}
+	}()
+	s.d, s.handler, s.cancel = d, d.Handler(), cancel
+	os.Remove(s.stopFile())
+	s.logf("routing started through %s", sys.Name())
+	return nil
+}
+
+// Stop stops routing and remembers that, until Start.
+func (s *Switch) Stop() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	os.MkdirAll(filepath.Dir(s.stopFile()), 0o755)
+	if err := os.WriteFile(s.stopFile(), []byte("routing stopped by the app\n"), 0o600); err != nil {
+		s.logf("remembering the stop: %v", err)
+	}
+	s.closeLocked()
+	return nil
+}
+
+// Close stops routing without remembering it (the helper is ending).
+func (s *Switch) Close() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.closeLocked()
+}
+
+func (s *Switch) closeLocked() {
+	if s.d == nil {
+		return
+	}
+	s.cancel()
+	s.d.Close()
+	s.d, s.handler, s.cancel = nil, nil, nil
+	s.logf("routing stopped")
+}
+
+// stoppedStatus is the status of a helper that is not routing.
+func (s *Switch) stoppedStatus() Status {
+	mode := config.ModeIsolated
+	if cfg, err := config.Load(s.path); err == nil {
+		mode = cfg.Mode
+	}
+	return Status{Version: Version, Build: Build(), Mode: mode, Stopped: true, Tunnels: []TunnelStatus{},
+		OpenVPN: ovpn.Available, Snakey: true, Home: HomeStatus{State: HomeOff, Policies: []router.Policy{}}}
+}
+
+func (s *Switch) status() any {
+	s.mu.Lock()
+	d := s.d
+	s.mu.Unlock()
+	if d != nil {
+		return d.Status()
+	}
+	return s.stoppedStatus()
+}
+
+// Handler serves the API: the daemon's while routing, a small one while not.
+func (s *Switch) Handler() http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/start":
+			if err := s.Start(); err != nil {
+				fail(w, http.StatusInternalServerError, "routing could not start: "+err.Error())
+				return
+			}
+			writeJSON(w, s.status())
+			return
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/stop":
+			s.Stop()
+			writeJSON(w, s.status())
+			return
+		}
+		s.mu.Lock()
+		h := s.handler
+		s.mu.Unlock()
+		if h != nil {
+			h.ServeHTTP(w, r)
+			return
+		}
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/status":
+			writeJSON(w, s.stoppedStatus())
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/config":
+			cfg, err := config.Load(s.path)
+			if err != nil {
+				fail(w, http.StatusInternalServerError, err.Error())
+				return
+			}
+			writeJSON(w, cfg)
+		case r.Method == http.MethodPut && r.URL.Path == "/v1/config":
+			body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 8<<20))
+			if err != nil {
+				fail(w, http.StatusBadRequest, err.Error())
+				return
+			}
+			cfg := config.Default()
+			if err := json.Unmarshal(body, cfg); err != nil {
+				fail(w, http.StatusBadRequest, err.Error())
+				return
+			}
+			if err := cfg.Validate(); err != nil {
+				fail(w, http.StatusBadRequest, err.Error())
+				return
+			}
+			if err := cfg.Save(s.path); err != nil {
+				fail(w, http.StatusInternalServerError, err.Error())
+				return
+			}
+			writeJSON(w, s.stoppedStatus())
+		default:
+			fail(w, http.StatusServiceUnavailable, "routing is stopped; start it first (POST /v1/start)")
+		}
+	})
+}

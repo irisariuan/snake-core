@@ -46,41 +46,29 @@ run:
 	flag.Parse()
 	log.SetFlags(log.LstdFlags)
 
-	sys, err := platform.Open(*ifname)
+	sw, err := daemon.NewSwitch(*conf, func() (platform.System, error) { return platform.Open(*ifname) }, log.Printf)
 	if err != nil {
-		log.Fatalf("snaked: %v", err)
-	}
-	d, err := daemon.Start(*conf, sys, log.Printf)
-	if err != nil {
-		sys.Close()
-		sys.Device().Close()
 		log.Fatalf("snaked: %v", err)
 	}
 	ln, err := daemon.Listen(*sock, *owner)
 	if err != nil {
-		d.Close()
+		sw.Close()
 		log.Fatalf("snaked: %v", err)
 	}
-	srv := &http.Server{Handler: d.Handler(), ReadHeaderTimeout: 10 * time.Second}
+	srv := &http.Server{Handler: sw.Handler(), ReadHeaderTimeout: 10 * time.Second}
 	go srv.Serve(ln)
-	log.Printf("snaked %s: routing through %s, API on %s", daemon.Version, sys.Name(), *sock)
-
-	watch, stopWatch := context.WithCancel(context.Background())
-	defer stopWatch()
-	go daemon.WatchSleep(watch, 2*time.Second, 10*time.Second, d.Woke)
-	go d.WatchHome(watch)
-	go d.WatchNetwork(watch, 3*time.Second)
+	log.Printf("snaked %s: API on %s, routing %s", daemon.Version, *sock, map[bool]string{true: "on", false: "stopped"}[sw.Running()])
 
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM)
 	select {
 	case <-sig:
-	case <-d.Done():
-		log.Printf("snaked: the virtual interface stopped")
+	case err := <-sw.Failed():
+		log.Printf("snaked: %v", err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	srv.Shutdown(ctx)
 	cancel()
-	d.Close()
+	sw.Close()
 	os.Remove(*sock)
 }
