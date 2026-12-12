@@ -80,6 +80,35 @@ func TestAppRuleOwners(t *testing.T) {
 	}
 }
 
+func TestAppNameWindows(t *testing.T) {
+	win := App{Path: `C:\Program Files\Git\mingw64\bin\curl.exe`, Fold: true}
+	for rule, want := range map[string]bool{
+		"name:curl":                 true,
+		"name:curl.exe":             true,
+		"name:CURL.EXE":             true,
+		"name:cur*":                 true,
+		"name:git":                  false,
+		`C:\Program Files\Git`:      true,
+		`c:\program files\git`:      true,
+		`C:/Program Files/Git`:      true,
+		`C:\Program Files\GitHub`:   false,
+		`children:C:\Program Files`: true,
+	} {
+		r, err := ParseApp(rule)
+		if err != nil {
+			t.Fatalf("%s: %v", rule, err)
+		}
+		if got := r.Match(win); got != want {
+			t.Errorf("%s: got %v, want %v", rule, got, want)
+		}
+	}
+	// Elsewhere a file called curl.exe is not "curl".
+	r, _ := ParseApp("name:curl")
+	if r.Match(App{Path: "/usr/local/bin/curl.exe"}) {
+		t.Error("name:curl matched curl.exe without Fold")
+	}
+}
+
 // Name rules use the rule format of snake's lists (package match, text
 // rules); pid: rules name one process, children: also what it started.
 func TestAppRuleNamesAndPIDs(t *testing.T) {

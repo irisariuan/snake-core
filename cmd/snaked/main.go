@@ -1,8 +1,9 @@
-// snaked is the Snake client's background helper. It runs as root:
-// it creates the virtual interface and changes routes.
+// snaked is the Snake client's background helper. It runs as root (on
+// Windows: as the system account): it creates the virtual interface
+// and changes routes.
 //
 //	snaked [flags]                      run
-//	snaked install [-socket-owner uid]  install as a system service and start (macOS)
+//	snaked install [-socket-owner id]   install as a system service and start (macOS, Windows)
 //	snaked uninstall                    stop and remove the service
 package main
 
@@ -20,6 +21,11 @@ import (
 	"github.com/irisariuan/snake-core/daemon"
 	"github.com/irisariuan/snake-core/platform"
 )
+
+// options are the run flags.
+type options struct {
+	conf, sock, owner, ifname string
+}
 
 func main() {
 	if len(os.Args) > 1 {
@@ -39,30 +45,72 @@ func main() {
 		return
 	}
 run:
-	conf := flag.String("config", "/etc/snake/client.json", "configuration file")
-	sock := flag.String("socket", "/var/run/snake.sock", "API socket")
-	owner := flag.Int("socket-owner", -1, "user id allowed to use the API socket (default: root only)")
-	ifname := flag.String("interface", "", "virtual interface name (default: chosen by the system)")
+	var o options
+	flag.StringVar(&o.conf, "config", defaultConfig(), "configuration file")
+	flag.StringVar(&o.sock, "socket", defaultSocket, "API socket (Windows: named pipe)")
+	flag.StringVar(&o.owner, "socket-owner", "", "user allowed to use the API socket: a user id (Windows: a security identifier, S-1-...). Default: root only (Windows: administrators)")
+	flag.StringVar(&o.ifname, "interface", "", "virtual interface name (default: chosen by the system)")
 	flag.Parse()
 	log.SetFlags(log.LstdFlags)
 
-	sw, err := daemon.NewSwitch(*conf, func() (platform.System, error) { return platform.Open(*ifname) }, log.Printf)
-	if err != nil {
+	// Started by the system's service manager (Windows), the helper
+	// takes its stop and wake signals from there.
+	if ran, err := runService(o); ran {
+		if err != nil {
+			log.Fatalf("snaked: %v", err)
+		}
+		return
+	}
+	stop := make(chan struct{})
+	sig := make(chan os.Signal, 1)
+	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
+	go func() {
+		<-sig
+		close(stop)
+	}()
+	if err := run(o, stop, nil, nil); err != nil {
 		log.Fatalf("snaked: %v", err)
 	}
-	ln, err := daemon.Listen(*sock, *owner)
+}
+
+// run is the helper itself. It returns when stop is closed or the
+// virtual interface stopped. ready, when set, is called once the API
+// answers. woke, when set, delivers the system's own "awake again"
+// events, in addition to the sleep the helper notices by the clock.
+func run(o options, stop <-chan struct{}, ready func(), woke <-chan struct{}) error {
+	sw, err := daemon.NewSwitch(o.conf, func() (platform.System, error) { return platform.Open(o.ifname) }, log.Printf)
+	if err != nil {
+		return err
+	}
+	ln, err := daemon.Listen(o.sock, o.owner)
 	if err != nil {
 		sw.Close()
-		log.Fatalf("snaked: %v", err)
+		return err
 	}
 	srv := &http.Server{Handler: sw.Handler(), ReadHeaderTimeout: 10 * time.Second}
 	go srv.Serve(ln)
-	log.Printf("snaked %s: API on %s, routing %s", daemon.Version, *sock, map[bool]string{true: "on", false: "stopped"}[sw.Running()])
+	log.Printf("snaked %s: API on %s, routing %s", daemon.Version, o.sock, map[bool]string{true: "on", false: "stopped"}[sw.Running()])
+	if ready != nil {
+		ready()
+	}
 
-	sig := make(chan os.Signal, 1)
-	signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM)
+	watch, stopWatch := context.WithCancel(context.Background())
+	defer stopWatch()
+	if woke != nil {
+		go func() {
+			for {
+				select {
+				case <-watch.Done():
+					return
+				case <-woke:
+					sw.Woke(0)
+				}
+			}
+		}()
+	}
+
 	select {
-	case <-sig:
+	case <-stop:
 	case err := <-sw.Failed():
 		log.Printf("snaked: %v", err)
 	}
@@ -70,5 +118,6 @@ run:
 	srv.Shutdown(ctx)
 	cancel()
 	sw.Close()
-	os.Remove(*sock)
+	removeSocket(o.sock)
+	return nil
 }

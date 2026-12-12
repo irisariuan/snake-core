@@ -5,7 +5,6 @@ import (
 	"net"
 	"net/netip"
 	"strings"
-	"syscall"
 	"testing"
 
 	"github.com/irisariuan/snake-core/config"
@@ -31,14 +30,7 @@ func (fakeSys) App(string, netip.AddrPort, netip.AddrPort) config.App {
 	return config.App{}
 }
 func (fakeSys) DialDirect(ctx context.Context, network string, dst netip.AddrPort) (net.Conn, error) {
-	d := net.Dialer{ControlContext: func(ctx context.Context, nw, addr string, c syscall.RawConn) error {
-		var serr error
-		if err := c.Control(func(fd uintptr) { serr = tag.Apply(ctx, nw, addr, fd) }); err != nil {
-			return err
-		}
-		return serr
-	}}
-	return d.DialContext(ctx, network, dst.String())
+	return tag.Dial(ctx, network, dst, nil)
 }
 
 func TestHome(t *testing.T) {

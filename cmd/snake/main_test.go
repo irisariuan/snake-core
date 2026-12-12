@@ -29,8 +29,8 @@ func TestCommands(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	*socket = filepath.Join(dir, "s.sock")
-	ln, err := daemon.Listen(*socket, os.Getuid())
+	*socket = testSocket(dir)
+	ln, err := daemon.Listen(*socket, testOwner())
 	if err != nil {
 		t.Fatal(err)
 	}

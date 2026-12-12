@@ -417,6 +417,14 @@ func relay(a, b net.Conn) {
 func (e *Engine) UDP(src, dst netip.AddrPort, in net.Conn) {
 	defer in.Close()
 	if dst.Port() == 53 {
+		// Where the system is given a resolver address inside the
+		// virtual interface (Windows), the lookup goes to a resolver
+		// of the real network.
+		if m, ok := e.plat.(interface {
+			RealResolver(netip.AddrPort) netip.AddrPort
+		}); ok {
+			dst = m.RealResolver(dst)
+		}
 		e.serveDNS(src, dst, in)
 		return
 	}

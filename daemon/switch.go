@@ -73,6 +73,17 @@ func (s *Switch) Running() bool {
 	return s.d != nil
 }
 
+// Woke tells a running session that the system is awake again (for
+// systems that say so themselves). Stopped, it does nothing.
+func (s *Switch) Woke(asleep time.Duration) {
+	s.mu.Lock()
+	d := s.d
+	s.mu.Unlock()
+	if d != nil {
+		d.Woke(asleep)
+	}
+}
+
 // Start starts routing. Starting a running one does nothing.
 func (s *Switch) Start() error {
 	s.mu.Lock()

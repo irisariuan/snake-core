@@ -1,0 +1,228 @@
+//go:build windows
+
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/Microsoft/go-winio"
+	"golang.org/x/sys/windows"
+	"golang.org/x/sys/windows/svc"
+	"golang.org/x/sys/windows/svc/mgr"
+)
+
+// install copies the helper and wintun.dll (which must lie next to this
+// program) to %ProgramFiles%\Snake and registers the helper as a
+// service of the system account that starts with Windows and is
+// started again when it fails. It needs an administrator ("Run as
+// administrator"; the app asks for it with the system's own prompt).
+func install(args []string) error {
+	fs := flag.NewFlagSet("install", flag.ContinueOnError)
+	owner := fs.String("socket-owner", "", "security identifier (S-1-...) of the user allowed to control the helper")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if !windows.GetCurrentProcessToken().IsElevated() {
+		return errors.New("install needs an administrator")
+	}
+	if *owner != "" {
+		if _, err := windows.StringToSid(*owner); err != nil {
+			return fmt.Errorf("socket owner %q is not a security identifier", *owner)
+		}
+	}
+	self, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	m, err := mgr.Connect()
+	if err != nil {
+		return err
+	}
+	defer m.Disconnect()
+
+	// Stop a version that is already installed: its files are in use
+	// while it runs.
+	old, _ := m.OpenService(serviceName)
+	if old != nil {
+		defer old.Close()
+		if err := stopService(old); err != nil {
+			return err
+		}
+	}
+
+	dir := programDir()
+	exe := filepath.Join(dir, "snaked.exe")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	if !sameFile(self, exe) {
+		if err := copyFile(self, exe); err != nil {
+			return err
+		}
+		dll := filepath.Join(filepath.Dir(self), "wintun.dll")
+		if err := copyFile(dll, filepath.Join(dir, "wintun.dll")); err != nil {
+			return fmt.Errorf("wintun.dll must be next to snaked.exe: %w", err)
+		}
+	}
+	if err := secureDir(dataDir()); err != nil {
+		return err
+	}
+
+	run := []string{"-config", defaultConfig(), "-socket", defaultSocket}
+	if *owner != "" {
+		run = append(run, "-socket-owner", *owner)
+	}
+	s := old
+	if s != nil {
+		c, err := s.Config()
+		if err != nil {
+			return err
+		}
+		c.BinaryPathName = windows.ComposeCommandLine(append([]string{exe}, run...))
+		c.StartType = mgr.StartAutomatic
+		if err := s.UpdateConfig(c); err != nil {
+			return err
+		}
+	} else {
+		s, err = m.CreateService(serviceName, exe, mgr.Config{
+			DisplayName: serviceDisplay,
+			Description: serviceAbout,
+			StartType:   mgr.StartAutomatic,
+		}, run...)
+		if err != nil {
+			return fmt.Errorf("create the service: %w", err)
+		}
+		defer s.Close()
+	}
+	// Start again after it stopped with an error (at boot the network
+	// may not be there yet) or crashed.
+	if err := s.SetRecoveryActions([]mgr.RecoveryAction{{Type: mgr.ServiceRestart, Delay: 5 * time.Second}}, 60); err != nil {
+		return err
+	}
+	if err := s.SetRecoveryActionsOnNonCrashFailures(true); err != nil {
+		return err
+	}
+	if err := s.Start(); err != nil {
+		return fmt.Errorf("start the service: %w", err)
+	}
+	for end := time.Now().Add(20 * time.Second); time.Now().Before(end); time.Sleep(200 * time.Millisecond) {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		c, err := winio.DialPipeContext(ctx, defaultSocket)
+		cancel()
+		if err == nil {
+			c.Close()
+			fmt.Println("installed and running")
+			return nil
+		}
+	}
+	tail, _ := os.ReadFile(logPath())
+	if len(tail) > 2000 {
+		tail = tail[len(tail)-2000:]
+	}
+	return fmt.Errorf("installed, but the helper did not start: %s", strings.TrimSpace(string(tail)))
+}
+
+func uninstall([]string) error {
+	if !windows.GetCurrentProcessToken().IsElevated() {
+		return errors.New("uninstall needs an administrator")
+	}
+	m, err := mgr.Connect()
+	if err != nil {
+		return err
+	}
+	defer m.Disconnect()
+	if s, err := m.OpenService(serviceName); err == nil {
+		defer s.Close()
+		if err := stopService(s); err != nil {
+			fmt.Fprintln(os.Stderr, "snaked:", err)
+		}
+		if err := s.Delete(); err != nil {
+			return fmt.Errorf("remove the service: %w", err)
+		}
+	}
+	dir := programDir()
+	os.Remove(filepath.Join(dir, "snaked.exe"))
+	os.Remove(filepath.Join(dir, "wintun.dll"))
+	os.Remove(dir)
+	// The configuration (with tunnel keys) stays in %ProgramData%\Snake.
+	fmt.Println("removed")
+	return nil
+}
+
+// stopService stops a service and waits until it has stopped.
+func stopService(s *mgr.Service) error {
+	st, err := s.Query()
+	if err != nil {
+		return err
+	}
+	if st.State != svc.Stopped {
+		if _, err := s.Control(svc.Stop); err != nil && st.State != svc.StopPending {
+			return fmt.Errorf("stop the installed helper: %w", err)
+		}
+	}
+	for end := time.Now().Add(20 * time.Second); time.Now().Before(end); time.Sleep(200 * time.Millisecond) {
+		if st, err = s.Query(); err != nil {
+			return err
+		}
+		if st.State == svc.Stopped {
+			return nil
+		}
+	}
+	return errors.New("the installed helper did not stop")
+}
+
+// secureDir creates a folder only the system and administrators can
+// open: the configuration in it holds tunnel keys, and %ProgramData%
+// lets every user read new folders otherwise.
+func secureDir(dir string) error {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	sd, err := windows.SecurityDescriptorFromString("D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)")
+	if err != nil {
+		return err
+	}
+	dacl, _, err := sd.DACL()
+	if err != nil {
+		return err
+	}
+	return windows.SetNamedSecurityInfo(dir, windows.SE_FILE_OBJECT,
+		windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION, nil, nil, dacl, nil)
+}
+
+func sameFile(a, b string) bool {
+	sa, err1 := os.Stat(a)
+	sb, err2 := os.Stat(b)
+	return err1 == nil && err2 == nil && os.SameFile(sa, sb)
+}
+
+func copyFile(from, to string) error {
+	in, err := os.Open(from)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	tmp := to + ".new"
+	out, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o755)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(out, in); err != nil {
+		out.Close()
+		os.Remove(tmp)
+		return err
+	}
+	if err := out.Close(); err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	return os.Rename(tmp, to)
+}
