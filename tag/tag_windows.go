@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"runtime"
 	"strings"
 	"sync"
 	"syscall"
@@ -215,6 +216,7 @@ func (s *socket) setDSCP(sock windows.Handle, dst netip.AddrPort, dscp int) erro
 	if r, _, e := qosAddSocketToFlow.Call(uintptr(h), uintptr(sock), uintptr(sa), qosTrafficTypeBestEffort, qosNonAdaptiveFlow, uintptr(unsafe.Pointer(&flow))); r == 0 {
 		return fmt.Errorf("QOSAddSocketToFlow: %w", e)
 	}
+	runtime.KeepAlive(sa)
 	s.handle, s.flow = sock, flow
 	value := uint32(dscp)
 	if r, _, e := qosSetFlow.Call(uintptr(h), uintptr(flow), qosSetOutgoingDSCPValue, unsafe.Sizeof(value), uintptr(unsafe.Pointer(&value)), 0, 0); r == 0 {
