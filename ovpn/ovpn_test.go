@@ -57,7 +57,13 @@ func TestAgainstOpenVPNServer(t *testing.T) {
 	tcKey, _ := os.ReadFile(tc)
 	port := freeUDPPort(t)
 	// Linux names the server's interface; macOS only has utunN.
-	dev := "dev snkovt0\ndev-type tun"
+	// A name of this run's own: the server is killed at the end, and
+	// with kernel offload its interface can outlive it.
+	ifname := fmt.Sprintf("snkov%d", os.Getpid()%100000)
+	dev := "dev " + ifname + "\ndev-type tun"
+	if runtime.GOOS == "linux" {
+		t.Cleanup(func() { exec.Command("ip", "link", "del", ifname).Run() })
+	}
 	if runtime.GOOS == "darwin" {
 		dev = "dev utun\ndev-type tun"
 	}
