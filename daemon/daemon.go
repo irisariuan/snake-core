@@ -18,6 +18,7 @@ import (
 	"github.com/irisariuan/snake-core/engine"
 	"github.com/irisariuan/snake-core/ovpn"
 	"github.com/irisariuan/snake-core/platform"
+	"github.com/irisariuan/snake-core/router"
 	"github.com/irisariuan/snake-core/wg"
 )
 
@@ -36,6 +37,9 @@ type Daemon struct {
 	cfg     *config.Config
 	tunnels map[string]running
 	errs    map[string]string // tunnel id -> why it is not running
+	home    HomeStatus
+
+	homeKick chan struct{}
 }
 
 // Start loads the configuration at path and starts routing through sys.
@@ -47,7 +51,8 @@ func Start(path string, sys platform.System, logf func(string, ...any)) (*Daemon
 	if err != nil {
 		return nil, err
 	}
-	d := &Daemon{path: path, sys: sys, logf: logf, eng: engine.New(sys), tunnels: map[string]running{}, errs: map[string]string{}}
+	d := &Daemon{path: path, sys: sys, logf: logf, eng: engine.New(sys), tunnels: map[string]running{}, errs: map[string]string{},
+		home: HomeStatus{State: HomeOff, Policies: []router.Policy{}}, homeKick: make(chan struct{}, 1)}
 	d.apply(cfg)
 	if d.cap, err = capture.New(sys.Device(), d.eng, capture.Options{}); err != nil {
 		d.closeTunnels()
@@ -104,7 +109,9 @@ func (d *Daemon) apply(cfg *config.Config) {
 	d.errs = map[string]string{}
 	d.cfg = cfg
 	live := map[string]engine.Tunnel{}
-	if cfg.Mode == config.ModeIsolated {
+	// The device's own tunnels run in connected mode too: they carry
+	// the traffic whenever the device is not at home.
+	{
 		for _, id := range used(cfg) {
 			t, _ := cfg.Tunnel(id)
 			if !t.Enabled {
@@ -132,6 +139,14 @@ func (d *Daemon) apply(cfg *config.Config) {
 		}
 	}
 	d.eng.Set(decide.New(cfg, nil), live)
+	// Until the network was looked at with this configuration, the
+	// device counts as away: its own tunnels and kill switches apply.
+	d.eng.SetHome(false, nil)
+	d.home = HomeStatus{State: HomeOff, Policies: []router.Policy{}}
+	if cfg.Mode == config.ModeConnected {
+		d.home.State = HomeAway
+	}
+	d.kickHome()
 }
 
 // used lists the tunnels enabled policies name, in a stable order.
@@ -173,6 +188,7 @@ type Status struct {
 	Mode      string         `json:"mode"`
 	Interface string         `json:"interface"`
 	Tunnels   []TunnelStatus `json:"tunnels"`
+	Home      HomeStatus     `json:"home"`
 	// OpenVPN says whether this build of the helper carries the OpenVPN
 	// library; without it an OpenVPN tunnel reports an error.
 	OpenVPN     bool         `json:"openvpn"`
@@ -184,7 +200,7 @@ type Status struct {
 func (d *Daemon) Status() Status {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	s := Status{Version: Version, Mode: d.cfg.Mode, Interface: d.sys.Name(), Stats: d.eng.Stats(), Tunnels: []TunnelStatus{}, OpenVPN: ovpn.Available}
+	s := Status{Version: Version, Mode: d.cfg.Mode, Interface: d.sys.Name(), Stats: d.eng.Stats(), Tunnels: []TunnelStatus{}, OpenVPN: ovpn.Available, Home: d.home}
 	for _, t := range d.cfg.Tunnels {
 		ts := TunnelStatus{ID: t.ID, Name: t.Name, Type: t.Type, Error: d.errs[t.ID]}
 		if tun, ok := d.tunnels[t.ID]; ok {
@@ -315,4 +331,7 @@ func (d *Daemon) Woke(slept time.Duration) {
 	for _, t := range d.tunnels {
 		t.refresh()
 	}
+	// The machine may have woken up on another network.
+	d.eng.SetHome(false, nil)
+	d.kickHome()
 }

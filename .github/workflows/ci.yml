@@ -31,6 +31,8 @@ jobs:
           sudo env "PATH=$PATH" go test -tags openvpn3 -count=1 -v ./ovpn
       - name: end to end (Linux)
         run: sudo env "PATH=$PATH" sh test/e2e-linux.sh
+      - name: end to end, connected mode (Linux)
+        run: sudo env "PATH=$PATH" sh test/e2e-linux-home.sh
       - name: end to end, OpenVPN tunnel (Linux)
         run: sudo env "PATH=$PATH" sh test/e2e-linux-ovpn.sh
 

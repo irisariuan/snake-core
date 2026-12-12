@@ -39,3 +39,19 @@ func defaultRoute(out string) (gateway, iface string) {
 	}
 	return "", ""
 }
+
+// gatewayOf reads the gateway from `ip route show default` ("default via
+// 192.168.1.1 dev eth0 ..."): the first one listed.
+func gatewayOf(out string) netip.Addr {
+	for _, line := range strings.Split(out, "\n") {
+		f := strings.Fields(line)
+		for i := 0; i+1 < len(f); i++ {
+			if f[0] == "default" && f[i] == "via" {
+				if a, err := netip.ParseAddr(f[i+1]); err == nil {
+					return a
+				}
+			}
+		}
+	}
+	return netip.Addr{}
+}

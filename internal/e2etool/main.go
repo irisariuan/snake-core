@@ -9,6 +9,7 @@
 //	e2etool connect <ip:port>      print "connected" when a TCP connection opens
 //	e2etool lookup <server> <name> print the name's first address
 //	e2etool keys                   print two key pairs
+//	e2etool router <ip:port> [hide]  a stand-in for the home router's snake API
 package main
 
 import (
@@ -25,6 +26,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/irisariuan/snake-core/router"
+	"github.com/irisariuan/snake-core/router/routertest"
 	"golang.org/x/net/dns/dnsmessage"
 	"golang.zx2c4.com/wireguard/conn"
 	"golang.zx2c4.com/wireguard/device"
@@ -78,6 +81,22 @@ func main() {
 		fmt.Println(ips[0])
 	case "serve":
 		serve(os.Args[2], os.Args[3], os.Args[4])
+	case "router":
+		// A stand-in for the home router's snake API. Prints its key,
+		// then every connection a client registers.
+		f, err := routertest.StartAt(os.Args[2], router.Info{Version: "e2e", Flows: true, FlowSeconds: 30,
+			Policies: []router.Policy{{ID: 4, Name: "Tokyo apps", Tag: 27, Tunnels: []string{"wgc1"}}}})
+		must(err)
+		f.HideDSCP(len(os.Args) > 3 && os.Args[3] == "hide")
+		fmt.Println("key", f.PublicKey())
+		fmt.Println("ready")
+		for seen := 0; ; time.Sleep(100 * time.Millisecond) {
+			fl := f.Flows()
+			for _, x := range fl[seen:] {
+				fmt.Printf("flow policy=%d %s from=%s port=%d dst=%s\n", x.Policy, x.Proto, x.From, x.Port, x.Dst)
+			}
+			seen = len(fl)
+		}
 	}
 }
 

@@ -15,6 +15,7 @@ import (
 
 	"github.com/irisariuan/snake-core/config"
 	"github.com/irisariuan/snake-core/procinfo"
+	"github.com/irisariuan/snake-core/tag"
 	"golang.org/x/sys/unix"
 	"golang.zx2c4.com/wireguard/tun"
 )
@@ -175,6 +176,13 @@ func (d *darwin) Device() tun.Device { return d.dev }
 func (d *darwin) Name() string       { return d.name }
 func (d *darwin) Mark() uint32       { return 0 }
 
+func (d *darwin) Gateway() netip.Addr {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	a, _ := netip.ParseAddr(d.gw4)
+	return a
+}
+
 func (d *darwin) Protect(endpoint netip.Addr) error {
 	d.mu.Lock()
 	gw4, gw6 := d.gw4, d.gw6
@@ -195,13 +203,16 @@ func (d *darwin) DialDirect(ctx context.Context, network string, dst netip.AddrP
 	d.mu.Lock()
 	idx := d.realIdx
 	d.mu.Unlock()
-	dl := net.Dialer{Control: func(nw, _ string, c syscall.RawConn) error {
+	dl := net.Dialer{ControlContext: func(ctx context.Context, nw, addr string, c syscall.RawConn) error {
 		var serr error
 		if err := c.Control(func(fd uintptr) {
 			if strings.HasSuffix(nw, "6") {
 				serr = unix.SetsockoptInt(int(fd), unix.IPPROTO_IPV6, unix.IPV6_BOUND_IF, idx)
 			} else {
 				serr = unix.SetsockoptInt(int(fd), unix.IPPROTO_IP, unix.IP_BOUND_IF, idx)
+			}
+			if serr == nil {
+				serr = tag.Apply(ctx, nw, addr, fd)
 			}
 		}); err != nil {
 			return err
