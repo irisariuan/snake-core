@@ -1,0 +1,168 @@
+# End-to-end test of the helper on Windows. Needs an elevated shell and
+# a working internet connection. Run: pwsh test/e2e-windows.ps1
+#
+# It routes the whole machine through the helper for under two minutes.
+# A watchdog stops the helper whatever happens; its routes go away with
+# its network adapter, so a failure cannot leave the machine without
+# network.
+$ErrorActionPreference = 'Continue'
+Set-Location (Join-Path $PSScriptRoot '..')
+$BIN = Join-Path ([IO.Path]::GetTempPath()) ("snake-e2e-" + [Guid]::NewGuid().ToString('N').Substring(0, 8))
+New-Item -ItemType Directory -Path $BIN | Out-Null
+
+go build -o "$BIN\snaked.exe" ./cmd/snaked; if ($LASTEXITCODE) { exit 1 }
+go build -o "$BIN\e2etool.exe" ./internal/e2etool; if ($LASTEXITCODE) { exit 1 }
+Copy-Item "$BIN\e2etool.exe" "$BIN\blockedtool.exe"
+Copy-Item "$BIN\e2etool.exe" "$BIN\parenttool.exe"
+$T = "$BIN\e2etool.exe"
+
+# Wintun: the driver's library, from its makers, checked by its
+# signature.
+$arch = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'arm64' } else { 'amd64' }
+Invoke-WebRequest -Uri 'https://www.wintun.net/builds/wintun-0.14.1.zip' -OutFile "$BIN\wintun.zip"
+"wintun zip sha256: " + (Get-FileHash "$BIN\wintun.zip" -Algorithm SHA256).Hash
+Expand-Archive "$BIN\wintun.zip" -DestinationPath "$BIN\wintun-zip"
+Copy-Item "$BIN\wintun-zip\wintun\bin\$arch\wintun.dll" "$BIN\wintun.dll"
+$sig = Get-AuthenticodeSignature "$BIN\wintun.dll"
+"wintun.dll signature: $($sig.Status), $($sig.SignerCertificate.Subject)"
+
+$script:fail = 0
+function check($what, $got, $want) {
+  if ("$got" -eq "$want") { "ok   $what" } else { "FAIL ${what}: got '$got', want '$want'"; $script:fail = 1 }
+}
+function count($text, $pattern) { @($text | Select-String -Pattern $pattern -AllMatches | ForEach-Object { $_.Matches }).Count }
+function routes { @(Get-NetRoute -AddressFamily IPv4 -ErrorAction SilentlyContinue | Where-Object { $_.DestinationPrefix -in '0.0.0.0/1', '128.0.0.0/1' }).Count }
+
+check "wintun.dll is signed by its makers" ($sig.Status -eq 'Valid' -and $sig.SignerCertificate.Subject -match 'WireGuard LLC') $true
+
+"--- system"
+(Get-CimInstance Win32_OperatingSystem).Caption + " " + [Environment]::OSVersion.Version
+Get-NetRoute -AddressFamily IPv4 -DestinationPrefix 0.0.0.0/0 | Format-Table -AutoSize ifIndex, InterfaceAlias, NextHop, RouteMetric, InterfaceMetric | Out-String -Width 200
+Get-DnsClientServerAddress -AddressFamily IPv4 | Where-Object ServerAddresses | Format-Table -AutoSize InterfaceAlias, ServerAddresses | Out-String -Width 200
+
+$keys = & $T keys
+$SPRIV, $SPUB = $keys[0].Split(' ')
+$CPRIV, $CPUB = $keys[1].Split(' ')
+# The WireGuard server runs on this machine; only 10.9.0.1, inside the
+# tunnel, is reached through it.
+$SRV = Start-Process -FilePath $T -ArgumentList 'serve', '127.0.0.1', $SPRIV, $CPUB -RedirectStandardOutput "$BIN\server.log" -RedirectStandardError "$BIN\server.err" -PassThru -WindowStyle Hidden
+foreach ($i in 1..50) { if ((Get-Content "$BIN\server.log" -ErrorAction SilentlyContinue) -match 'ready') { break }; Start-Sleep -Milliseconds 100 }
+
+$conf = "[Interface]\nPrivateKey = $CPRIV\nAddress = 10.9.0.2/32\n[Peer]\nPublicKey = $SPUB\nAllowedIPs = 0.0.0.0/0\nEndpoint = 127.0.0.1:51820\n"
+@"
+{"version":1,"mode":"isolated",
+ "tunnels":[{"id":"home","name":"Home","type":"wireguard","enabled":true,"conf":"$conf"}],
+ "policies":[
+  {"id":1,"name":"blocked app","enabled":true,"action":"block","apps":["name:blockedtool"]},
+  {"id":4,"name":"blocked with children","enabled":true,"action":"block","apps":["children:name:parenttool.exe"]},
+  {"id":2,"name":"by address","enabled":true,"tunnels":["home"],"cidrs":["10.9.0.0/24"]},
+  {"id":3,"name":"blocked name","enabled":true,"action":"block","domains":["example.org"]}],
+ "rule_lists":[]}
+"@ | Set-Content -Path "$BIN\client.json" -Encoding ascii
+
+$GH = (Resolve-DnsName github.com -Type A | Where-Object Type -eq 'A' | Select-Object -First 1).IPAddress
+"github.com is $GH (before)"
+check "before: internet reachable" (& $T connect "${GH}:443") "connected"
+
+$PIPE = '\\.\pipe\snake-e2e'
+$SNK = Start-Process -FilePath "$BIN\snaked.exe" -ArgumentList '-config', "$BIN\client.json", '-socket', $PIPE -RedirectStandardOutput "$BIN\snaked.out" -RedirectStandardError "$BIN\snaked.log" -PassThru -WindowStyle Hidden
+# Watchdog: whatever happens below, give the network back.
+$DOG = Start-Job -ArgumentList $SNK.Id -ScriptBlock { param($id) Start-Sleep 150; Stop-Process -Id $id -Force -ErrorAction SilentlyContinue }
+function api { & $T api $PIPE @args }
+$up = $false
+foreach ($i in 1..100) { if (Test-Path $PIPE) { $up = $true; break }; if ($SNK.HasExited) { break }; Start-Sleep -Milliseconds 100 }
+
+if ($up) {
+  check "helper started" "yes" "yes"
+  $STATUS = api GET /v1/status
+  $IF = ($STATUS | ConvertFrom-Json).interface
+  "interface: $IF"
+  Get-NetAdapter | Format-Table -AutoSize Name, InterfaceDescription, ifIndex, Status | Out-String -Width 200
+  check "half routes point at the adapter" @(Get-NetRoute -AddressFamily IPv4 | Where-Object { $_.DestinationPrefix -in '0.0.0.0/1', '128.0.0.0/1' -and $_.InterfaceAlias -eq $IF }).Count 2
+  check "the adapter has the resolver address" ((Get-DnsClientServerAddress -InterfaceAlias $IF -AddressFamily IPv4).ServerAddresses -join ',') "198.18.0.2"
+
+  $viaSystem = (Resolve-DnsName github.com -Type A -DnsOnly -ErrorAction SilentlyContinue | Where-Object Type -eq 'A' | Select-Object -First 1).IPAddress
+  check "Windows' own lookup through the helper" ([bool]$viaSystem) $true
+  check "lookup sent to the adapter's resolver" ([bool](& $T lookup 198.18.0.2 github.com | Select-String -NotMatch ERROR)) $true
+  check "direct connection through the helper" (& $T connect "${GH}:443") "connected"
+  check "policy address through the tunnel" ((& $T get 10.9.0.1:80) -split ':')[0] "tunnel 10.9.0.2"
+  check "blocked app is refused" (count (& "$BIN\blockedtool.exe" connect "${GH}:443") 'ERROR') 1
+  # A program started by a program a children: rule names follows the
+  # rule, also through a shell in between; started by anything else,
+  # the same program is free.
+  check "child of a named program is refused" (count (& "$BIN\parenttool.exe" spawn $T connect "${GH}:443") 'ERROR') 1
+  check "grandchild is refused too" (count (& "$BIN\parenttool.exe" spawn cmd.exe /c "$T connect ${GH}:443") 'ERROR') 1
+  check "the same program alone is not" (& $T connect "${GH}:443") "connected"
+  Clear-DnsClientCache
+  $EX = (Resolve-DnsName example.org -Type A -DnsOnly -ErrorAction SilentlyContinue | Where-Object Type -eq 'A' | Select-Object -First 1).IPAddress
+  check "blocked name still resolves" ([bool]$EX) $true
+  check "blocked name is refused" (count (& $T connect "${EX}:80") 'ERROR') 1
+  # A program Windows itself ships, found by its path.
+  & "$env:SystemRoot\System32\curl.exe" -s -m 8 -o NUL "https://${GH}/" -k 2>&1 | Out-Null
+
+  $RECORDS = api GET /v1/records
+  $STATUS = api GET /v1/status
+  $STATUS
+  $recs = $RECORDS | ConvertFrom-Json
+  check "lookups were seen by the helper" (($STATUS | ConvertFrom-Json).stats.DNS -gt 0) $true
+  check "the helper knew the program" (@($recs | Where-Object { $_.app.path -eq $T }).Count -gt 0) $true
+  check "the helper knew the program's parents" (@($recs | Where-Object { $_.app.path -eq $T -and $_.app.parents -match 'parenttool' }).Count -gt 0) $true
+  check "the helper knew Windows' curl" (@($recs | Where-Object { $_.app.path -like '*\System32\curl.exe' }).Count -gt 0) $true
+  check "the helper knew the name" (@($recs | Where-Object { $_.name -eq 'github.com' }).Count -gt 0) $true
+  check "tunnel handshake seen" (count $STATUS 'last_handshake') 1
+  "--- records"
+  $recs | ForEach-Object { ($_ | ConvertTo-Json -Compress -Depth 5) } | ForEach-Object { $_.Substring(0, [Math]::Min(500, $_.Length)) }
+  "--- routes while running"
+  Get-NetRoute -AddressFamily IPv4 | Sort-Object DestinationPrefix | Format-Table -AutoSize DestinationPrefix, NextHop, InterfaceAlias, RouteMetric, InterfaceMetric | Out-String -Width 200
+} else {
+  check "helper started" "no" "yes"
+}
+
+Stop-Process -Id $SNK.Id -Force -ErrorAction SilentlyContinue
+$SNK.WaitForExit(10000) | Out-Null
+Stop-Job $DOG; Remove-Job $DOG -Force
+Start-Sleep 2
+check "after stop: half routes gone" (routes) 0
+check "after stop: internet reachable" (& $T connect "${GH}:443") "connected"
+check "after stop: Windows' own lookup works" ([bool](Resolve-DnsName github.com -Type A -DnsOnly -ErrorAction SilentlyContinue)) $true
+Stop-Process -Id $SRV.Id -Force -ErrorAction SilentlyContinue
+"--- snaked log"; Get-Content "$BIN\snaked.log" -ErrorAction SilentlyContinue
+
+# The helper installs itself as a Windows service, as the app's Helper
+# page does it, and removes itself again.
+"--- install as a system service"
+$SID = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+$PF = Join-Path $env:ProgramFiles 'Snake'
+$PD = Join-Path $env:ProgramData 'Snake'
+$DOG = Start-Job -ScriptBlock { Start-Sleep 120; sc.exe stop SnakeHelper; sc.exe delete SnakeHelper }
+$PIPE = '\\.\pipe\snake'
+check "install" (& "$BIN\snaked.exe" install -socket-owner $SID 2>&1) "installed and running"
+$svc = Get-CimInstance Win32_Service -Filter "Name='SnakeHelper'"
+$svc | Format-List Name, State, StartMode, StartName, PathName | Out-String -Width 300
+check "service is running" $svc.State "Running"
+check "service starts with Windows" $svc.StartMode "Auto"
+check "service runs as the system" $svc.StartName "LocalSystem"
+check "helper and wintun.dll are in Program Files" (@(Get-ChildItem $PF -Name | Sort-Object) -join ',') "snaked.exe,wintun.dll"
+check "the helper can be asked" (count (api GET /v1/status) '"mode":"isolated"') 1
+$acl = (Get-Acl $PD).Access | ForEach-Object { "$($_.IdentityReference)=$($_.FileSystemRights)" }
+"data folder access: $($acl -join '; ')"
+check "data folder is closed to ordinary users" (@((Get-Acl $PD).Access | Where-Object { $_.IdentityReference -notmatch 'SYSTEM|Administrators' }).Count) 0
+# The app tells an outdated helper by this value.
+check "installed helper reports its build" ((api GET /v1/status | ConvertFrom-Json).build) (Get-FileHash "$BIN\snaked.exe" -Algorithm SHA256).Hash.ToLower()
+check "installed: internet reachable" (& $T connect "${GH}:443") "connected"
+$P1 = (Get-CimInstance Win32_Service -Filter "Name='SnakeHelper'").ProcessId
+Stop-Process -Id $P1 -Force
+Start-Sleep 15
+$P2 = (Get-CimInstance Win32_Service -Filter "Name='SnakeHelper'").ProcessId
+check "installed: starts again when it is killed" ($P2 -and $P2 -ne $P1 -and (Test-Path $PIPE)) $true
+check "reinstall over a running one" (& "$BIN\snaked.exe" install -socket-owner $SID 2>&1) "installed and running"
+check "uninstall" (& "$BIN\snaked.exe" uninstall 2>&1) "removed"
+Stop-Job $DOG; Remove-Job $DOG -Force
+Start-Sleep 2
+check "removed: no service" ([bool](Get-Service SnakeHelper -ErrorAction SilentlyContinue)) $false
+check "removed: no files" (Test-Path $PF) $false
+check "removed: half routes gone" (routes) 0
+check "removed: internet reachable" (& $T connect "${GH}:443") "connected"
+"--- service log"; Get-Content "$PD\snake.log" -Tail 25 -ErrorAction SilentlyContinue
+if ($script:fail) { "--- server log"; Get-Content "$BIN\server.log", "$BIN\server.err" -ErrorAction SilentlyContinue }
+exit $script:fail

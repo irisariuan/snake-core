@@ -160,7 +160,14 @@ func (r AppRule) matchOne(a App) bool {
 		return a.ID != "" && globOrEq(r, strings.ToLower(a.ID))
 	case AppName:
 		n := strings.ToLower(a.Name())
-		return n != "" && globOrEq(r, n)
+		if n == "" {
+			return false
+		}
+		// On Windows "name:curl" also means curl.exe.
+		if bare, ok := strings.CutSuffix(n, ".exe"); ok && a.Fold && globOrEq(r, bare) {
+			return true
+		}
+		return globOrEq(r, n)
 	case AppPath:
 		p, v := cleanPath(a.Path), r.Val
 		if p == "" {

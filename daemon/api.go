@@ -3,10 +3,8 @@ package daemon
 import (
 	"encoding/json"
 	"io"
-	"net"
 	"net/http"
 	"net/netip"
-	"os"
 
 	"github.com/irisariuan/snake-core/config"
 )
@@ -20,8 +18,8 @@ import (
 //	GET  /v1/records   the newest decided connections
 //	POST /v1/test      {"app":"/path","id":"bundle.id","name":"host","dst":"1.2.3.4"} -> verdict
 //
-// It has no login of its own: it listens on a unix socket only its owner
-// can open.
+// It has no login of its own: it listens on a unix socket (Windows: a
+// named pipe) only its owner can open.
 func (d *Daemon) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/status", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, d.Status()) })
@@ -81,25 +79,4 @@ func fail(w http.ResponseWriter, code int, msg string) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(code)
 	json.NewEncoder(w).Encode(map[string]string{"error": msg})
-}
-
-// Listen opens the API's unix socket, usable by uid only (the person's
-// account; the daemon itself runs as root). uid < 0 leaves it to root.
-func Listen(path string, uid int) (net.Listener, error) {
-	os.Remove(path)
-	ln, err := net.Listen("unix", path)
-	if err != nil {
-		return nil, err
-	}
-	if err := os.Chmod(path, 0o600); err != nil {
-		ln.Close()
-		return nil, err
-	}
-	if uid >= 0 {
-		if err := os.Chown(path, uid, -1); err != nil {
-			ln.Close()
-			return nil, err
-		}
-	}
-	return ln, nil
 }

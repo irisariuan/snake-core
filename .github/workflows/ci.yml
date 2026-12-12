@@ -22,7 +22,8 @@ jobs:
         run: |
           GOOS=darwin GOARCH=arm64 go vet ./...
           GOOS=darwin GOARCH=amd64 go build ./...
-          GOOS=windows GOARCH=amd64 go build ./...
+          GOOS=windows GOARCH=amd64 go vet ./...
+          GOOS=windows GOARCH=arm64 go build ./...
       - name: OpenVPN 3 library against a real OpenVPN server
         run: |
           sudo apt-get update -q
@@ -66,3 +67,19 @@ jobs:
           /tmp/snaked-app -h 2>&1 | head -5 || true
       - name: end to end (macOS)
         run: sudo env "PATH=$PATH" sh test/e2e-darwin.sh
+
+  windows:
+    # The helper for real on Windows: Wintun adapter, routes, sockets
+    # outside the capture, the program lookup, the service. The runner's
+    # account is an administrator.
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: go test ./...
+      - name: end to end (Windows)
+        shell: pwsh
+        run: ./test/e2e-windows.ps1
