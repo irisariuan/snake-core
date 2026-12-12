@@ -18,8 +18,8 @@ package ovpn
 #cgo !ovpnstatic LDFLAGS: -lssl -lcrypto -llz4 -lfmt
 #cgo ovpnstatic CXXFLAGS: -DFMT_HEADER_ONLY
 #cgo darwin,!ios LDFLAGS: -framework CoreFoundation -framework IOKit -framework CoreServices -framework SystemConfiguration
-#cgo ios CXXFLAGS: -I${SRCDIR}/../build/ios-deps/current/include
-#cgo ios LDFLAGS: -L${SRCDIR}/../build/ios-deps/current/lib -lssl -lcrypto -llz4 -framework CoreFoundation -framework SystemConfiguration -framework Security
+#cgo ios CXXFLAGS: -I${SRCDIR}/../build/ios-deps/current/include -x objective-c++ -fobjc-arc
+#cgo ios LDFLAGS: -L${SRCDIR}/../build/ios-deps/current/lib -lssl -lcrypto -llz4 -framework CoreFoundation -framework SystemConfiguration -framework Security -framework Foundation -framework UIKit
 #include <stdlib.h>
 #include "bridge.h"
 */
