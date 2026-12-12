@@ -10,6 +10,7 @@ import (
 	"net/netip"
 	"sort"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/irisariuan/snake-core/capture"
@@ -45,6 +46,8 @@ type Daemon struct {
 	home    HomeStatus
 
 	homeKick chan struct{}
+
+	resolverTurn atomic.Uint32 // which of the host's resolvers is asked next
 }
 
 // Start loads the configuration at path and starts routing through sys.
@@ -58,6 +61,9 @@ func Start(path string, sys platform.System, logf func(string, ...any)) (*Daemon
 	}
 	d := &Daemon{path: path, sys: sys, logf: logf, eng: engine.New(sys), tunnels: map[string]running{}, errs: map[string]string{},
 		home: HomeStatus{State: HomeOff, Policies: []router.Policy{}}, homeKick: make(chan struct{}, 1)}
+	if rs, ok := sys.(platform.ResolverSource); ok {
+		d.eng.SetResolvers([]netip.Addr{platform.DNS4, platform.DNS6}, rs.Resolvers)
+	}
 	d.apply(cfg)
 	if d.cap, err = capture.New(sys.Device(), d.eng, capture.Options{}); err != nil {
 		d.closeTunnels()
@@ -226,6 +232,9 @@ type TunnelStatus struct {
 // Status is the daemon's state.
 type Status struct {
 	Version string `json:"version"`
+	// Running: traffic is being routed. false where the app can have
+	// the core stopped (phones, see Offline).
+	Running bool `json:"running"`
 	// Build is the SHA-256 of the helper's program file (see Build).
 	Build     string         `json:"build,omitempty"`
 	Mode      string         `json:"mode"`
@@ -243,7 +252,7 @@ type Status struct {
 func (d *Daemon) Status() Status {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	s := Status{Version: Version, Build: Build(), Mode: d.cfg.Mode, Interface: d.sys.Name(), Stats: d.eng.Stats(), Tunnels: []TunnelStatus{}, OpenVPN: ovpn.Available, Home: d.home}
+	s := Status{Version: Version, Running: true, Build: Build(), Mode: d.cfg.Mode, Interface: d.sys.Name(), Stats: d.eng.Stats(), Tunnels: []TunnelStatus{}, OpenVPN: ovpn.Available, Home: d.home}
 	for _, t := range d.cfg.Tunnels {
 		ts := TunnelStatus{ID: t.ID, Name: t.Name, Type: t.Type, Error: d.errs[t.ID]}
 		if tun, ok := d.tunnels[t.ID]; ok {
@@ -271,11 +280,15 @@ func (d *Daemon) Test(app config.App, name string, dst netip.Addr) (decide.Verdi
 	d.mu.Lock()
 	cfg := d.cfg
 	d.mu.Unlock()
+	return testFlow(cfg, app, name, dst), nil
+}
+
+func testFlow(cfg *config.Config, app config.App, name string, dst netip.Addr) decide.Verdict {
 	f := decide.Flow{App: app, Dst: dst}
 	if name != "" {
 		f.Names = []string{name}
 	}
-	return decide.New(cfg, nil).Decide(f), nil
+	return decide.New(cfg, nil).Decide(f)
 }
 
 // running is a tunnel the daemon started.
@@ -314,7 +327,11 @@ func (t ovpnTunnel) counters() (uint64, uint64, time.Time) {
 func (d *Daemon) openWireGuard(t config.Tunnel, logf func(string, ...any)) (running, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	tun, err := wg.Open(ctx, t.Conf, wg.Options{Mark: d.sys.Mark(), Logf: logf, Resolve: d.lookup})
+	o := wg.Options{Mark: d.sys.Mark(), Logf: logf, Resolve: d.lookup}
+	if sp, ok := d.sys.(platform.SocketProtector); ok {
+		o.Bind = wg.ProtectedBind(sp.ProtectSocket)
+	}
+	tun, err := wg.Open(ctx, t.Conf, o)
 	if err != nil {
 		return nil, err
 	}
@@ -348,6 +365,11 @@ func (d *Daemon) openOpenVPN(t config.Tunnel, logf func(string, ...any)) (runnin
 		Protect: func(fd int, remote netip.Addr) error {
 			if m := d.sys.Mark(); m != 0 {
 				if err := markSocket(fd, m); err != nil {
+					return err
+				}
+			}
+			if sp, ok := d.sys.(platform.SocketProtector); ok {
+				if err := sp.ProtectSocket(fd); err != nil {
 					return err
 				}
 			}
@@ -430,14 +452,22 @@ func (d *Daemon) WatchNetwork(ctx context.Context, every time.Duration) {
 		if !changed {
 			continue
 		}
-		d.mu.Lock()
-		d.logf("network changed: refreshing %d tunnel(s)", len(d.tunnels))
-		for _, t := range d.tunnels {
-			t.refresh()
-		}
-		// Another network: it may be home, or no longer home.
-		d.eng.SetHome(false, nil)
-		d.kickHome()
-		d.mu.Unlock()
+		d.NetworkChanged()
 	}
+}
+
+// NetworkChanged is called when the device moved to another real
+// network (by WatchNetwork, or by the app where the operating system
+// tells the app): the tunnels get new sessions at once, and connected
+// mode looks whether this network is home.
+func (d *Daemon) NetworkChanged() {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.logf("network changed: refreshing %d tunnel(s)", len(d.tunnels))
+	for _, t := range d.tunnels {
+		t.refresh()
+	}
+	// Another network: it may be home, or no longer home.
+	d.eng.SetHome(false, nil)
+	d.kickHome()
 }

@@ -23,6 +23,28 @@ var (
 	Addr6 = netip.MustParsePrefix("fd53:6e61:6b65::1/126")
 )
 
+// Addresses apps are given as their resolver where the app, not the
+// helper, sets up the interface (phones): inside the interface's own
+// network, so lookups always arrive in the capture. The engine answers
+// them through the real network's resolvers (ResolverSource).
+var (
+	DNS4 = netip.MustParseAddr("198.18.0.2")
+	DNS6 = netip.MustParseAddr("fd53:6e61:6b65::2")
+)
+
+// SocketProtector is a System that keeps single sockets out of the
+// capture (Android: VpnService.protect; iPhone: binding to the physical
+// interface). The daemon calls it for every socket a tunnel opens.
+type SocketProtector interface {
+	ProtectSocket(fd int) error
+}
+
+// ResolverSource is a System that knows the resolvers of the real
+// network and gives apps DNS4 and DNS6 as theirs.
+type ResolverSource interface {
+	Resolvers() []netip.Addr
+}
+
 // MTU of the virtual interface.
 const MTU = 1500
 

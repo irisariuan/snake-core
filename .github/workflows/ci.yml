@@ -23,6 +23,8 @@ jobs:
           GOOS=darwin GOARCH=arm64 go vet ./...
           GOOS=darwin GOARCH=amd64 go build ./...
           GOOS=windows GOARCH=amd64 go build ./...
+          GOOS=android GOARCH=arm64 CGO_ENABLED=0 go vet ./...
+          GOOS=ios GOARCH=arm64 CGO_ENABLED=0 go build ./mobile ./daemon ./platform
       - name: OpenVPN 3 library against a real OpenVPN server
         run: |
           sudo apt-get update -q
@@ -33,6 +35,8 @@ jobs:
         run: sudo env "PATH=$PATH" sh test/e2e-linux.sh
       - name: end to end, connected mode (Linux)
         run: sudo env "PATH=$PATH" sh test/e2e-linux-home.sh
+      - name: end to end, the core as a phone app runs it (Linux)
+        run: sudo env "PATH=$PATH" sh test/e2e-linux-phone.sh
       - name: end to end, OpenVPN tunnel (Linux)
         run: sudo env "PATH=$PATH" sh test/e2e-linux-ovpn.sh
 
