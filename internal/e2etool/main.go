@@ -23,6 +23,7 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"os/exec"
 	"strings"
 	"time"
 
@@ -60,6 +61,11 @@ func main() {
 		c.SetDeadline(time.Now().Add(5 * time.Second))
 		b, _ := io.ReadAll(c)
 		fmt.Println(string(b))
+	case "spawn":
+		// Runs another program and passes on what it prints: a parent
+		// process for the children: app rules.
+		out, _ := exec.Command(os.Args[2], os.Args[3:]...).CombinedOutput()
+		os.Stdout.Write(out)
 	case "connect":
 		c, err := net.DialTimeout("tcp", os.Args[2], 8*time.Second)
 		if err != nil {

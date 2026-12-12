@@ -13,6 +13,13 @@ import (
 //	name:curl  or  curl        the executable's file name, any folder
 //	name:Google Chrome*        file name with *, ? and [a-z]
 //	id:com.apple.Safari        the app's bundle or package id, where the platform has one
+//	children:/Applications/iTerm.app   also every program that app started, and what those started
+//	children:name:code                 (children: goes in front of any of the forms above)
+//
+// Without children: a rule covers a program only by its own file: a
+// helper inside the app's bundle is covered by the bundle's path, but a
+// program from elsewhere that the app starts (a shell's curl, an
+// editor's git) is not.
 //
 // Names and ids compare without regard to case. Paths compare exactly,
 // except on Windows (see Fold).
@@ -21,6 +28,9 @@ type AppRule struct {
 	Kind string // path | name | id
 	Glob bool
 	Val  string
+	// Children: the rule also covers programs started by a program it
+	// covers, at any depth (App.Parents).
+	Children bool
 }
 
 // App rule kinds.
@@ -34,6 +44,10 @@ const (
 func ParseApp(raw string) (AppRule, error) {
 	s := strings.TrimSpace(raw)
 	r := AppRule{Raw: s}
+	if len(s) >= 9 && strings.EqualFold(s[:9], "children:") {
+		r.Children = true
+		s = strings.TrimSpace(s[9:])
+	}
 	lo := strings.ToLower(s)
 	switch {
 	case s == "":
@@ -88,6 +102,10 @@ type App struct {
 	PID  int    `json:"pid,omitempty"`
 	Path string `json:"path,omitempty"` // executable path
 	ID   string `json:"id,omitempty"`   // bundle or package id, if known
+	// Parents are the executable paths of the programs that started
+	// this one: its parent first, then that one's parent, and so on,
+	// where the platform can tell.
+	Parents []string `json:"parents,omitempty"`
 	// Fold: compare paths without regard to case (Windows).
 	Fold bool `json:"-"`
 }
@@ -101,8 +119,25 @@ func (a App) Name() string {
 	return p[strings.LastIndexByte(p, '/')+1:]
 }
 
-// Match reports whether the rule covers the app.
+// Match reports whether the rule covers the app: by itself, or, for a
+// children: rule, through one of the programs that started it. A
+// parent is known by its path only, so an id: rule never covers
+// children.
 func (r AppRule) Match(a App) bool {
+	if r.matchOne(a) {
+		return true
+	}
+	if r.Children {
+		for _, p := range a.Parents {
+			if r.matchOne(App{Path: p, Fold: a.Fold}) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (r AppRule) matchOne(a App) bool {
 	switch r.Kind {
 	case AppID:
 		return a.ID != "" && globOrEq(r, strings.ToLower(a.ID))

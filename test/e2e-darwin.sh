@@ -11,6 +11,7 @@ BIN=$(mktemp -d)
 go build -o "$BIN/snaked" ./cmd/snaked || exit 1
 go build -o "$BIN/e2etool" ./internal/e2etool || exit 1
 cp "$BIN/e2etool" "$BIN/blockedtool"
+cp "$BIN/e2etool" "$BIN/parenttool"
 T="$BIN/e2etool"
 
 echo "--- system"
@@ -35,6 +36,7 @@ cat > "$BIN/client.json" <<EOF
    "conf":"[Interface]\nPrivateKey = $CPRIV\nAddress = 10.9.0.2/32\n[Peer]\nPublicKey = $SPUB\nAllowedIPs = 0.0.0.0/0\nEndpoint = 127.0.0.1:51820\n"}],
  "policies":[
   {"id":1,"name":"blocked app","enabled":true,"action":"block","apps":["name:blockedtool"]},
+  {"id":4,"name":"blocked with children","enabled":true,"action":"block","apps":["children:name:parenttool"]},
   {"id":2,"name":"by address","enabled":true,"tunnels":["home"],"cidrs":["10.9.0.0/24"]},
   {"id":3,"name":"blocked name","enabled":true,"action":"block","domains":["example.org"]}],
  "rule_lists":[]}
@@ -69,6 +71,12 @@ if [ -S "$BIN/snake.sock" ]; then
 	check "direct connection through the helper" "$($T connect "$GH:443")" "connected"
 	check "policy address through the tunnel" "$($T get 10.9.0.1:80 | cut -d: -f1)" "tunnel 10.9.0.2"
 	check "blocked app is refused" "$("$BIN/blockedtool" connect "$GH:443" | grep -c ERROR)" "1"
+	# A program started by a program a children: rule names follows the
+	# rule, also through a shell in between; started by anything else,
+	# the same program is free.
+	check "child of a named program is refused" "$("$BIN/parenttool" spawn "$T" connect "$GH:443" | grep -c ERROR)" "1"
+	check "grandchild is refused too" "$("$BIN/parenttool" spawn /bin/sh -c "'$T' connect $GH:443; true" | grep -c ERROR)" "1"
+	check "the same program alone is not" "$($T connect "$GH:443")" "connected"
 	EX=$($T lookup "$RESOLVER" example.org)
 	check "blocked name still resolves" "$([ -n "$EX" ] && echo yes)" "yes"
 	check "blocked name is refused" "$($T connect "$EX:80" | grep -c 'ERROR')" "1"

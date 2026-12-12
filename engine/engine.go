@@ -11,6 +11,7 @@ import (
 	"io"
 	"net"
 	"net/netip"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -174,6 +175,9 @@ type route struct {
 	router *RouterRoute
 	// lost: the router's policy this connection needs is not offered.
 	lost string
+	// skipped says, per tunnel of the policy that cannot carry this
+	// connection, why not.
+	skipped []string
 }
 
 type namedTunnel struct {
@@ -210,7 +214,17 @@ func (e *Engine) plan(f decide.Flow) route {
 			return r
 		}
 		for _, id := range v.Tunnels {
-			if t, ok := e.tunnels[id]; ok && (!f.Dst.IsValid() || t.Has(f.Dst)) {
+			t, ok := e.tunnels[id]
+			switch {
+			case !ok:
+				r.skipped = append(r.skipped, id+" is not connected")
+			case f.Dst.IsValid() && !t.Has(f.Dst):
+				fam := "IPv6"
+				if f.Dst.Unmap().Is4() {
+					fam = "IPv4"
+				}
+				r.skipped = append(r.skipped, id+" has no "+fam+" address")
+			default:
 				r.tuns = append(r.tuns, namedTunnel{id, t})
 			}
 		}
@@ -238,7 +252,7 @@ func (e *Engine) dial(ctx context.Context, r route, network string, dst netip.Ad
 		c, err := e.dialDirect(tag.With(ctx, m), network, dst)
 		return c, r.via, err
 	}
-	var last error
+	tried := append([]string(nil), r.skipped...)
 	for _, nt := range r.tuns {
 		dctx, cancel := context.WithTimeout(ctx, e.DialTimeout)
 		c, err := nt.t.DialContext(dctx, network, dst.String())
@@ -246,22 +260,34 @@ func (e *Engine) dial(ctx context.Context, r route, network string, dst netip.Ad
 		if err == nil {
 			return c, nt.id, nil
 		}
-		last = err
+		if errors.Is(err, context.DeadlineExceeded) {
+			err = fmt.Errorf("no answer within %v", e.DialTimeout)
+		}
+		tried = append(tried, "through "+nt.id+": "+err.Error())
 	}
 	if r.thenDirect {
 		c, err := e.dialDirect(ctx, network, dst)
 		return c, "direct", err
 	}
-	if last == nil {
-		last = errKill
+	if len(r.tuns) == 0 {
+		// Nothing was tried: say why, so an IPv6 address refused for
+		// an IPv4-only tunnel does not read like a broken tunnel.
+		if len(tried) == 0 {
+			return nil, "block", errKill
+		}
+		return nil, "block", fmt.Errorf("%w (%s)", errKill, strings.Join(tried, "; "))
 	}
-	return nil, "block", last
+	return nil, "block", errors.New(strings.Join(tried, "; "))
 }
 
 func (e *Engine) dialDirect(ctx context.Context, network string, dst netip.AddrPort) (net.Conn, error) {
 	ctx, cancel := context.WithTimeout(ctx, e.DialTimeout)
 	defer cancel()
-	return e.plat.DialDirect(ctx, network, dst)
+	c, err := e.plat.DialDirect(ctx, network, dst)
+	if errors.Is(err, context.DeadlineExceeded) {
+		err = fmt.Errorf("no answer within %v", e.DialTimeout)
+	}
+	return c, err
 }
 
 // TCP implements capture.Handler.
