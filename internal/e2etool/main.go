@@ -1,0 +1,182 @@
+// e2etool is the far side and the "programs" of the Linux end-to-end
+// test (test/e2e-linux.sh).
+//
+//	e2etool serve <listen-ip> <server-private-key> <client-public-key>
+//	    TCP <ip>:8080 answers "direct <peer address>";
+//	    UDP <ip>:53 answers A lookups from a fixed table;
+//	    WireGuard on <ip>:51820, inside it 10.9.0.1:80 answers "tunnel <peer address>".
+//	e2etool get <ip:port>          print what a TCP server says
+//	e2etool connect <ip:port>      print "connected" when a TCP connection opens
+//	e2etool lookup <server> <name> print the name's first address
+//	e2etool keys                   print two key pairs
+package main
+
+import (
+	"context"
+	"crypto/ecdh"
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/hex"
+	"fmt"
+	"io"
+	"net"
+	"net/netip"
+	"os"
+	"strings"
+	"time"
+
+	"golang.org/x/net/dns/dnsmessage"
+	"golang.zx2c4.com/wireguard/conn"
+	"golang.zx2c4.com/wireguard/device"
+	"golang.zx2c4.com/wireguard/tun/netstack"
+)
+
+var table = map[string]string{
+	"tunnel.test.":  "10.9.0.1",
+	"direct.test.":  "10.0.0.1",
+	"blocked.test.": "10.0.0.1",
+}
+
+func main() {
+	if len(os.Args) < 2 {
+		os.Exit(2)
+	}
+	switch os.Args[1] {
+	case "keys":
+		for i := 0; i < 2; i++ {
+			k, _ := ecdh.X25519().GenerateKey(rand.Reader)
+			fmt.Println(base64.StdEncoding.EncodeToString(k.Bytes()), base64.StdEncoding.EncodeToString(k.PublicKey().Bytes()))
+		}
+	case "get":
+		c, err := net.DialTimeout("tcp", os.Args[2], 5*time.Second)
+		if err != nil {
+			fmt.Println("ERROR", err)
+			os.Exit(1)
+		}
+		c.SetDeadline(time.Now().Add(5 * time.Second))
+		b, _ := io.ReadAll(c)
+		fmt.Println(string(b))
+	case "connect":
+		c, err := net.DialTimeout("tcp", os.Args[2], 8*time.Second)
+		if err != nil {
+			fmt.Println("ERROR", err)
+			os.Exit(1)
+		}
+		c.Close()
+		fmt.Println("connected")
+	case "lookup":
+		r := &net.Resolver{PreferGo: true, Dial: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, "udp", os.Args[2]+":53")
+		}}
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		ips, err := r.LookupIP(ctx, "ip4", os.Args[3])
+		if err != nil {
+			fmt.Println("ERROR", err)
+			os.Exit(1)
+		}
+		fmt.Println(ips[0])
+	case "serve":
+		serve(os.Args[2], os.Args[3], os.Args[4])
+	}
+}
+
+func hexKey(s string) string {
+	b, _ := base64.StdEncoding.DecodeString(s)
+	return hex.EncodeToString(b)
+}
+
+func serve(ip, priv, peerPub string) {
+	ln, err := net.Listen("tcp", ip+":8080")
+	must(err)
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			io.WriteString(c, "direct "+c.RemoteAddr().(*net.TCPAddr).IP.String())
+			c.Close()
+		}
+	}()
+	pc, err := net.ListenPacket("udp", ip+":53")
+	must(err)
+	go func() {
+		buf := make([]byte, 1500)
+		for {
+			n, addr, err := pc.ReadFrom(buf)
+			if err != nil {
+				return
+			}
+			var p dnsmessage.Parser
+			h, err := p.Start(buf[:n])
+			if err != nil {
+				continue
+			}
+			q, err := p.Question()
+			if err != nil {
+				continue
+			}
+			b := dnsmessage.NewBuilder(nil, dnsmessage.Header{ID: h.ID, Response: true, RecursionAvailable: true})
+			b.StartQuestions()
+			b.Question(q)
+			b.StartAnswers()
+			if a, ok := table[strings.ToLower(q.Name.String())]; ok && q.Type == dnsmessage.TypeA {
+				b.AResource(dnsmessage.ResourceHeader{Name: q.Name, Class: dnsmessage.ClassINET, TTL: 60}, dnsmessage.AResource{A: netip.MustParseAddr(a).As4()})
+			}
+			out, _ := b.Finish()
+			pc.WriteTo(out, addr)
+		}
+	}()
+	tdev, tnet, err := netstack.CreateNetTUN([]netip.Addr{netip.MustParseAddr("10.9.0.1")}, nil, 1420)
+	must(err)
+	dev := device.NewDevice(tdev, conn.NewDefaultBind(), device.NewLogger(device.LogLevelError, "wg-server "))
+	must(dev.IpcSet(fmt.Sprintf("private_key=%s\nlisten_port=51820\npublic_key=%s\nallowed_ip=10.9.0.2/32\n", hexKey(priv), hexKey(peerPub))))
+	must(dev.Up())
+	tl, err := tnet.ListenTCPAddrPort(netip.MustParseAddrPort("10.9.0.1:80"))
+	must(err)
+	// Lookups that arrive through the tunnel get the same table.
+	upc, err := tnet.ListenUDPAddrPort(netip.MustParseAddrPort("10.9.0.1:53"))
+	must(err)
+	go func() {
+		buf := make([]byte, 1500)
+		for {
+			n, addr, err := upc.ReadFrom(buf)
+			if err != nil {
+				return
+			}
+			var p dnsmessage.Parser
+			h, err := p.Start(buf[:n])
+			if err != nil {
+				continue
+			}
+			q, _ := p.Question()
+			b := dnsmessage.NewBuilder(nil, dnsmessage.Header{ID: h.ID, Response: true})
+			b.StartQuestions()
+			b.Question(q)
+			b.StartAnswers()
+			if a, ok := table[strings.ToLower(q.Name.String())]; ok && q.Type == dnsmessage.TypeA {
+				b.AResource(dnsmessage.ResourceHeader{Name: q.Name, Class: dnsmessage.ClassINET, TTL: 60}, dnsmessage.AResource{A: netip.MustParseAddr(a).As4()})
+			}
+			out, _ := b.Finish()
+			upc.WriteTo(out, addr)
+			fmt.Println("dns-via-tunnel", q.Name.String())
+		}
+	}()
+	fmt.Println("ready")
+	for {
+		c, err := tl.Accept()
+		if err != nil {
+			return
+		}
+		io.WriteString(c, "tunnel "+c.RemoteAddr().String())
+		c.Close()
+	}
+}
+
+func must(err error) {
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "e2etool:", err)
+		os.Exit(1)
+	}
+}

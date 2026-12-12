@@ -1,0 +1,125 @@
+#!/bin/sh
+# End-to-end test of the helper on macOS. Needs root and a working
+# internet connection. Run: sudo sh test/e2e-darwin.sh
+#
+# It routes the whole machine through the helper for under a minute. A
+# watchdog stops the helper and removes its routes whatever happens, so
+# a failure cannot leave the machine without network.
+set -u
+cd "$(dirname "$0")/.."
+BIN=$(mktemp -d)
+go build -o "$BIN/snaked" ./cmd/snaked || exit 1
+go build -o "$BIN/e2etool" ./internal/e2etool || exit 1
+cp "$BIN/e2etool" "$BIN/blockedtool"
+T="$BIN/e2etool"
+
+echo "--- system"
+sw_vers
+netstat -nr -f inet | head -12
+cat /etc/resolv.conf
+RESOLVER=$(awk '$1=="nameserver"{print $2; exit}' /etc/resolv.conf)
+echo "resolver: $RESOLVER"
+
+KEYS=$($T keys)
+SPRIV=$(echo "$KEYS" | sed -n 1p | cut -d' ' -f1); SPUB=$(echo "$KEYS" | sed -n 1p | cut -d' ' -f2)
+CPRIV=$(echo "$KEYS" | sed -n 2p | cut -d' ' -f1); CPUB=$(echo "$KEYS" | sed -n 2p | cut -d' ' -f2)
+# The WireGuard server runs on this machine; only 10.9.0.1, inside the
+# tunnel, is reached through it.
+"$T" serve 127.0.0.1 "$SPRIV" "$CPUB" > "$BIN/server.log" 2>&1 &
+SRV=$!
+for i in $(seq 50); do grep -q ready "$BIN/server.log" && break; sleep 0.1; done
+
+cat > "$BIN/client.json" <<EOF
+{"version":1,"mode":"isolated",
+ "tunnels":[{"id":"home","name":"Home","type":"wireguard","enabled":true,
+   "conf":"[Interface]\nPrivateKey = $CPRIV\nAddress = 10.9.0.2/32\n[Peer]\nPublicKey = $SPUB\nAllowedIPs = 0.0.0.0/0\nEndpoint = 127.0.0.1:51820\n"}],
+ "policies":[
+  {"id":1,"name":"blocked app","enabled":true,"action":"block","apps":["name:blockedtool"]},
+  {"id":2,"name":"by address","enabled":true,"tunnels":["home"],"cidrs":["10.9.0.0/24"]},
+  {"id":3,"name":"blocked name","enabled":true,"action":"block","domains":["example.org"]}],
+ "rule_lists":[]}
+EOF
+
+fail=0
+check() { if [ "$2" = "$3" ]; then echo "ok   $1"; else echo "FAIL $1: got '$2', want '$3'"; fail=1; fi; }
+
+GH=$($T lookup "$RESOLVER" github.com)
+echo "github.com is $GH (before)"
+check "before: internet reachable" "$($T connect "$GH:443")" "connected"
+
+"$BIN/snaked" -config "$BIN/client.json" -socket "$BIN/snake.sock" > "$BIN/snaked.log" 2>&1 &
+SNK=$!
+# Watchdog: whatever happens below, give the network back.
+( sleep 75; kill $SNK 2>/dev/null; sleep 2; kill -9 $SNK 2>/dev/null
+  for r in 0.0.0.0/1 128.0.0.0/1; do route -q -n delete -inet $r >/dev/null 2>&1; done
+  for r in ::/1 8000::/1; do route -q -n delete -inet6 $r >/dev/null 2>&1; done ) &
+DOG=$!
+for i in $(seq 50); do [ -S "$BIN/snake.sock" ] && break; sleep 0.1; done
+api() { curl -s -m 5 --unix-socket "$BIN/snake.sock" "$@"; }
+
+if [ -S "$BIN/snake.sock" ]; then
+	check "helper started" "yes" "yes"
+	STATUS=$(api http://snake/v1/status)
+	IF=$(echo "$STATUS" | sed -n 's/.*"interface":"\([^"]*\)".*/\1/p')
+	echo "interface: $IF"
+	ROUTES=$(netstat -nr -f inet)
+	check "half routes point at the utun" "$(echo "$ROUTES" | awk -v i="$IF" '($1=="0/1"||$1=="128.0/1") && $NF==i' | wc -l | tr -d ' ')" "2"
+
+	check "lookup through the helper" "$([ -n "$($T lookup "$RESOLVER" github.com | grep -v ERROR)" ] && echo yes)" "yes"
+	check "direct connection through the helper" "$($T connect "$GH:443")" "connected"
+	check "policy address through the tunnel" "$($T get 10.9.0.1:80 | cut -d: -f1)" "tunnel 10.9.0.2"
+	check "blocked app is refused" "$("$BIN/blockedtool" connect "$GH:443" | grep -c ERROR)" "1"
+	EX=$($T lookup "$RESOLVER" example.org)
+	check "blocked name still resolves" "$([ -n "$EX" ] && echo yes)" "yes"
+	check "blocked name is refused" "$($T connect "$EX:80" | grep -c 'ERROR')" "1"
+
+	RECORDS=$(api http://snake/v1/records)
+	STATUS=$(api http://snake/v1/status)
+	echo "$STATUS"
+	check "lookups were seen by the helper" "$(echo "$STATUS" | grep -c '"DNS":0}')" "0"
+	check "the helper knew the program" "$(echo "$RECORDS" | grep -c "$BIN/e2etool")" "1"
+	check "the helper knew the name" "$(echo "$RECORDS" | grep -c '"name":"github.com"')" "1"
+	check "tunnel handshake seen" "$(echo "$STATUS" | grep -c 'last_handshake')" "1"
+	echo "--- records"; echo "$RECORDS" | sed 's/},{"time"/}\
+{"time"/g' | cut -c1-600
+	echo "--- scoped route to $GH"; route -n get -ifscope "$(netstat -nr -f inet | awk '$1=="default" && $NF!~/^utun/ {print $NF; exit}')" "$GH" 2>&1
+	echo "--- routes while running"; netstat -nr -f inet | head -30
+else
+	check "helper started" "no" "yes"
+fi
+
+kill $SNK 2>/dev/null; wait $SNK 2>/dev/null
+kill $DOG 2>/dev/null
+check "after stop: half routes gone" "$(netstat -nr -f inet | awk '$1=="0/1"||$1=="128.0/1"' | wc -l | tr -d ' ')" "0"
+check "after stop: internet reachable" "$($T connect "$GH:443")" "connected"
+kill $SRV 2>/dev/null
+echo "--- snaked log"; cat "$BIN/snaked.log"
+
+# The helper installs itself as a launch daemon, as the app's Helper
+# page does it, and removes itself again.
+echo "--- install as a system service"
+U=${SUDO_UID:-501}
+( sleep 60; launchctl bootout system/com.ariuan.snake.helper 2>/dev/null
+  rm -f /Library/LaunchDaemons/com.ariuan.snake.helper.plist
+  for r in 0.0.0.0/1 128.0.0.0/1; do route -q -n delete -inet $r >/dev/null 2>&1; done ) &
+DOG=$!
+check "install" "$("$BIN/snaked" install -socket-owner "$U" 2>&1)" "installed and running"
+plutil -lint /Library/LaunchDaemons/com.ariuan.snake.helper.plist
+launchctl print system/com.ariuan.snake.helper | grep -E "state|pid|program|path" | head -8
+check "service is running" "$(launchctl print system/com.ariuan.snake.helper | grep -c 'state = running')" "1"
+check "socket belongs to the user" "$(stat -f %u /var/run/snake.sock 2>&1)" "$U"
+check "the user can ask the helper" "$(sudo -u "#$U" curl -s -m 5 --unix-socket /var/run/snake.sock http://snake/v1/status | grep -c '"mode":"isolated"')" "1"
+check "another user cannot" "$(sudo -u nobody curl -s -m 5 --unix-socket /var/run/snake.sock http://snake/v1/status | grep -c mode)" "0"
+check "installed: internet reachable" "$($T connect "$GH:443")" "connected"
+check "installed: restarts when it stops" "$(P1=$(pgrep -f PrivilegedHelperTools/com.ariuan.snake.helper); kill "$P1"; sleep 12; P2=$(pgrep -f PrivilegedHelperTools/com.ariuan.snake.helper); [ -n "$P2" ] && [ "$P1" != "$P2" ] && [ -S /var/run/snake.sock ] && echo yes)" "yes"
+check "reinstall over a running one" "$("$BIN/snaked" install -socket-owner "$U" 2>&1)" "installed and running"
+check "uninstall" "$("$BIN/snaked" uninstall 2>&1)" "removed"
+kill $DOG 2>/dev/null
+launchctl print system/com.ariuan.snake.helper 2>&1 | head -12
+check "removed: no service" "$(launchctl print system/com.ariuan.snake.helper >/dev/null 2>&1 && echo still there || echo gone)" "gone"
+check "removed: no files" "$(ls /Library/LaunchDaemons/com.ariuan.snake.helper.plist /Library/PrivilegedHelperTools/com.ariuan.snake.helper /var/run/snake.sock 2>/dev/null | wc -l | tr -d ' ')" "0"
+check "removed: half routes gone" "$(netstat -nr -f inet | awk '$1=="0/1"||$1=="128.0/1"' | wc -l | tr -d ' ')" "0"
+check "removed: internet reachable" "$($T connect "$GH:443")" "connected"
+echo "--- service log"; tail -20 /var/log/snake.log 2>/dev/null
+[ $fail -ne 0 ] && { echo "--- server log"; cat "$BIN/server.log"; }
+exit $fail

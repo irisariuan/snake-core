@@ -1,0 +1,12 @@
+//go:build !darwin
+
+package procinfo
+
+import (
+	"net/netip"
+
+	"github.com/irisariuan/snake-core/config"
+)
+
+// No lookup on this platform yet.
+func find(string, netip.AddrPort, netip.AddrPort) (config.App, bool) { return config.App{}, false }

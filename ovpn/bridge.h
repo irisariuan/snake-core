@@ -1,0 +1,30 @@
+// C interface between the Go package and the OpenVPN 3 client library.
+#ifndef SNAKE_OVPN_BRIDGE_H
+#define SNAKE_OVPN_BRIDGE_H
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct ovpn_client ovpn_client;
+
+// Makes a client. h is passed back to the Go callbacks.
+ovpn_client *ovpn_new(uintptr_t h);
+// Checks a profile and stores it with the credentials. Returns NULL or
+// an error text the caller frees.
+char *ovpn_prepare(ovpn_client *c, const char *profile, const char *user, const char *pass);
+// Connects and runs until ovpn_stop or a fatal error. Returns NULL or
+// an error text the caller frees.
+char *ovpn_run(ovpn_client *c);
+void ovpn_stop(ovpn_client *c);
+// Disconnects and connects again at once.
+void ovpn_reconnect(ovpn_client *c);
+// Bytes in and out so far.
+void ovpn_stats(ovpn_client *c, uint64_t *in, uint64_t *out);
+void ovpn_free(ovpn_client *c);
+
+#ifdef __cplusplus
+}
+#endif
+#endif

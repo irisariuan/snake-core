@@ -1,0 +1,86 @@
+#!/bin/sh
+# End-to-end test of the helper on Linux, in private network namespaces.
+# Needs root, iproute2 and /dev/net/tun. Run: sh test/e2e-linux.sh
+#
+#   client namespace (snaked, the test programs)  10.0.0.2
+#        | veth
+#   server namespace: TCP, DNS and a WireGuard server on 10.0.0.1,
+#                     10.9.0.1 inside the tunnel
+set -eu
+cd "$(dirname "$0")/.."
+BIN=$(mktemp -d)
+go build -o "$BIN/snaked" ./cmd/snaked
+go build -o "$BIN/e2etool" ./internal/e2etool
+if [ "${1:-}" != "inside" ]; then
+	exec unshare -n -m sh "$0" inside "$BIN"
+fi
+BIN=$2
+T="$BIN/e2etool"
+mount -t tmpfs tmpfs /run 2>/dev/null || true
+mkdir -p /run/netns
+ip link set lo up
+ip netns add srv
+ip link add c0 type veth peer name s0
+ip link set s0 netns srv
+ip addr add 10.0.0.2/24 dev c0
+ip link set c0 up
+ip route add default via 10.0.0.1
+ip netns exec srv ip link set lo up
+ip netns exec srv ip addr add 10.0.0.1/24 dev s0
+ip netns exec srv ip link set s0 up
+
+KEYS=$($T keys)
+SPRIV=$(echo "$KEYS" | sed -n 1p | cut -d' ' -f1); SPUB=$(echo "$KEYS" | sed -n 1p | cut -d' ' -f2)
+CPRIV=$(echo "$KEYS" | sed -n 2p | cut -d' ' -f1); CPUB=$(echo "$KEYS" | sed -n 2p | cut -d' ' -f2)
+ip netns exec srv "$T" serve 10.0.0.1 "$SPRIV" "$CPUB" > "$BIN/server.log" 2>&1 &
+SRV=$!
+for i in $(seq 50); do grep -q ready "$BIN/server.log" && break; sleep 0.1; done
+
+cat > "$BIN/client.json" <<EOF
+{"version":1,"mode":"isolated",
+ "tunnels":[{"id":"home","name":"Home","type":"wireguard","enabled":true,
+   "conf":"[Interface]\nPrivateKey = $CPRIV\nAddress = 10.9.0.2/32\nDNS = 10.9.0.1\n[Peer]\nPublicKey = $SPUB\nAllowedIPs = 0.0.0.0/0\nEndpoint = 10.0.0.1:51820\n"}],
+ "policies":[
+  {"id":1,"name":"by address","enabled":true,"tunnels":["home"],"cidrs":["10.9.0.0/24"]},
+  {"id":2,"name":"by name","enabled":true,"tunnels":["home"],"domains":["tunnel.test"]},
+  {"id":3,"name":"blocked","enabled":true,"action":"block","domains":["blocked.test"]}],
+ "rule_lists":[]}
+EOF
+
+fail=0
+check() { # name, got, want
+	if [ "$2" = "$3" ]; then echo "ok   $1"; else echo "FAIL $1: got '$2', want '$3'"; fail=1; fi
+}
+
+check "before: direct" "$($T get 10.0.0.1:8080)" "direct 10.0.0.2"
+
+"$BIN/snaked" -config "$BIN/client.json" -socket "$BIN/snake.sock" > "$BIN/snaked.log" 2>&1 &
+SNK=$!
+for i in $(seq 50); do [ -S "$BIN/snake.sock" ] && break; sleep 0.1; done
+api() { curl -s --unix-socket "$BIN/snake.sock" "$@"; }
+
+check "direct, through the helper" "$($T get 10.0.0.1:8080)" "direct 10.0.0.2"
+check "policy address, through the tunnel" "$($T get 10.9.0.1:80 | cut -d: -f1)" "tunnel 10.9.0.2"
+check "lookup of a policy name" "$($T lookup 10.0.0.1 tunnel.test)" "10.9.0.1"
+check "that lookup went through the tunnel" "$(grep -c 'dns-via-tunnel tunnel.test' "$BIN/server.log")" "1"
+check "lookup of another name" "$($T lookup 10.0.0.1 direct.test)" "10.0.0.1"
+check "blocked name still resolves" "$($T lookup 10.0.0.1 blocked.test)" "10.0.0.1"
+# blocked.test and direct.test share 10.0.0.1: the last lookup names the address.
+check "blocked destination is refused" "$($T get 10.0.0.1:8080 | grep -c 'connection refused')" "1"
+$T lookup 10.0.0.1 direct.test >/dev/null
+check "same address under an allowed name" "$($T get 10.0.0.1:8080)" "direct 10.0.0.2"
+
+STATUS=$(api http://snake/v1/status)
+check "status: tunnel running" "$(echo "$STATUS" | grep -c '"running":true')" "1"
+check "status: handshake seen" "$(echo "$STATUS" | grep -c 'last_handshake')" "1"
+check "rule test over the API" "$(api -X POST -d '{"name":"www.tunnel.test"}' http://snake/v1/test | grep -c '"policy_name":"by name"')" "1"
+check "direct connections went through the helper" "$(echo "$STATUS" | grep -c '"Direct":0,')" "0"
+check "records kept" "$(api http://snake/v1/records | grep -c '"via":"home"')" "1"
+check "bad configuration refused" "$(api -X PUT -d '{"mode":"nonsense"}' http://snake/v1/config | grep -c error)" "1"
+
+kill $SNK; wait $SNK 2>/dev/null || true
+check "after stop: rules removed" "$(ip rule | grep -c 29550)" "0"
+check "after stop: direct again" "$($T get 10.0.0.1:8080)" "direct 10.0.0.2"
+kill $SRV 2>/dev/null || true
+if [ $fail -ne 0 ]; then echo "--- snaked log"; cat "$BIN/snaked.log"; echo "--- server log"; cat "$BIN/server.log"; fi
+exit $fail

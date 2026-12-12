@@ -1,0 +1,419 @@
+package engine
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/netip"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/irisariuan/snake-core/capture"
+	"github.com/irisariuan/snake-core/config"
+	"github.com/irisariuan/snake-core/decide"
+	"golang.org/x/net/dns/dnsmessage"
+	"golang.zx2c4.com/wireguard/tun/netstack"
+)
+
+// world is everything outside the device: servers reached directly or
+// through a tunnel answer with the way they were reached, and a resolver
+// answers from a table.
+type world struct {
+	mu    sync.Mutex
+	apps  map[uint16]config.App // by source port
+	dns   map[string][]string   // name -> CNAME target or addresses
+	asked []string              // "via name"
+	down  map[string]bool       // tunnels that fail to connect
+}
+
+func (w *world) serve(via, network string, dst netip.AddrPort) net.Conn {
+	a, b := net.Pipe()
+	go func() {
+		defer b.Close()
+		if network == "udp" && dst.Port() == 53 {
+			buf := make([]byte, 4096)
+			for {
+				n, err := b.Read(buf)
+				if err != nil {
+					return
+				}
+				if resp := w.answer(via, buf[:n]); resp != nil {
+					b.Write(resp)
+				}
+			}
+		}
+		if network == "udp" {
+			buf := make([]byte, 4096)
+			for {
+				n, err := b.Read(buf)
+				if err != nil {
+					return
+				}
+				b.Write([]byte(via + ":" + string(buf[:n])))
+			}
+		}
+		io.WriteString(b, via+":"+dst.String())
+	}()
+	return a
+}
+
+func (w *world) answer(via string, q []byte) []byte {
+	var p dnsmessage.Parser
+	h, err := p.Start(q)
+	if err != nil {
+		return nil
+	}
+	qu, err := p.Question()
+	if err != nil {
+		return nil
+	}
+	name := cleanName(qu.Name.String())
+	w.mu.Lock()
+	w.asked = append(w.asked, via+" "+name)
+	w.mu.Unlock()
+	b := dnsmessage.NewBuilder(nil, dnsmessage.Header{ID: h.ID, Response: true, RecursionAvailable: true})
+	b.StartQuestions()
+	b.Question(qu)
+	b.StartAnswers()
+	cur := name
+	for i := 0; i < 5; i++ {
+		vals := w.dns[cur]
+		if len(vals) == 1 && !strings.ContainsAny(vals[0][:1], "0123456789") {
+			b.CNAMEResource(dnsmessage.ResourceHeader{Name: dnsmessage.MustNewName(cur + "."), Class: dnsmessage.ClassINET, TTL: 30},
+				dnsmessage.CNAMEResource{CNAME: dnsmessage.MustNewName(vals[0] + ".")})
+			cur = vals[0]
+			continue
+		}
+		for _, v := range vals {
+			ip := netip.MustParseAddr(v)
+			if ip.Is4() && qu.Type == dnsmessage.TypeA {
+				b.AResource(dnsmessage.ResourceHeader{Name: dnsmessage.MustNewName(cur + "."), Class: dnsmessage.ClassINET, TTL: 30}, dnsmessage.AResource{A: ip.As4()})
+			}
+		}
+		break
+	}
+	out, _ := b.Finish()
+	return out
+}
+
+func (w *world) DialDirect(_ context.Context, network string, dst netip.AddrPort) (net.Conn, error) {
+	return w.serve("direct", network, dst), nil
+}
+
+func (w *world) App(_ string, src, _ netip.AddrPort) config.App {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.apps[src.Port()]
+}
+
+type fakeTunnel struct {
+	w   *world
+	id  string
+	dns []netip.Addr
+	v6  bool
+}
+
+func (t *fakeTunnel) DialContext(_ context.Context, network, address string) (net.Conn, error) {
+	t.w.mu.Lock()
+	down := t.w.down[t.id]
+	t.w.mu.Unlock()
+	if down {
+		return nil, errors.New("handshake did not complete")
+	}
+	return t.w.serve(t.id, network, netip.MustParseAddrPort(address)), nil
+}
+func (t *fakeTunnel) Has(dst netip.Addr) bool { return dst.Unmap().Is4() || t.v6 }
+func (t *fakeTunnel) DNS() []netip.Addr       { return t.dns }
+
+type rig struct {
+	w    *world
+	e    *Engine
+	tnet *netstack.Net
+}
+
+func newRig(t *testing.T, pols []config.Policy) *rig {
+	t.Helper()
+	w := &world{apps: map[uint16]config.App{}, down: map[string]bool{}, dns: map[string][]string{
+		"video.example":    {"edge.cdn.example"},
+		"edge.cdn.example": {"203.0.113.10", "203.0.113.11"},
+		"plain.example":    {"198.51.100.20"},
+		"ads.example":      {"198.51.100.66"},
+	}}
+	c := config.Default()
+	c.Tunnels = []config.Tunnel{{ID: "tokyo", Type: config.TypeWireGuard, Enabled: true}, {ID: "nyc", Type: config.TypeWireGuard, Enabled: true}}
+	c.Policies = pols
+	if err := c.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	e := New(w)
+	e.DialTimeout = 2 * time.Second
+	e.Set(decide.New(c, nil), map[string]Tunnel{
+		"tokyo": &fakeTunnel{w: w, id: "tokyo", dns: []netip.Addr{netip.MustParseAddr("10.64.0.1")}},
+		"nyc":   &fakeTunnel{w: w, id: "nyc"},
+	})
+	dev, tnet, err := netstack.CreateNetTUN([]netip.Addr{netip.MustParseAddr("10.77.0.2")}, []netip.Addr{netip.MustParseAddr("192.168.1.1")}, 1420)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := capture.New(dev, e, capture.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	return &rig{w, e, tnet}
+}
+
+// get opens a TCP connection and returns what the far side said.
+func (r *rig) get(t *testing.T, dst string) (string, error) {
+	t.Helper()
+	c, err := r.tnet.DialTCPAddrPort(netip.MustParseAddrPort(dst))
+	if err != nil {
+		return "", err
+	}
+	defer c.Close()
+	c.SetDeadline(time.Now().Add(5 * time.Second))
+	b, err := io.ReadAll(c)
+	return string(b), err
+}
+
+// lookup resolves through the captured path, like a program using the
+// system resolver (192.168.1.1 here).
+func (r *rig) lookup(t *testing.T, name string) []string {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	addrs, err := r.tnet.LookupContextHost(ctx, name)
+	if err != nil {
+		t.Fatalf("lookup %s: %v", name, err)
+	}
+	return addrs
+}
+
+func last(t *testing.T, e *Engine) Record {
+	t.Helper()
+	// The record is written before the relay starts, but after the
+	// program's read can return on a refusal: wait briefly.
+	for i := 0; i < 100; i++ {
+		if r := e.Records(); len(r) > 0 {
+			return r[len(r)-1]
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("no record")
+	return Record{}
+}
+
+func TestDomainPolicyEndToEnd(t *testing.T) {
+	r := newRig(t, []config.Policy{
+		{ID: 1, Name: "video", Enabled: true, Tunnels: []string{"tokyo"}, Domains: []string{"**.cdn.example", "drop:ads.example"}},
+	})
+	// The name is not in the policy, its CNAME target is.
+	addrs := r.lookup(t, "video.example")
+	if len(addrs) != 2 || addrs[0] != "203.0.113.10" {
+		t.Fatalf("addresses: %v", addrs)
+	}
+	// The lookup itself went direct: the asked name matches no rule (as
+	// on the router, where DNS-via-tunnel follows the rule's own names).
+	got, err := r.get(t, "203.0.113.11:443")
+	if err != nil || got != "tokyo:203.0.113.11:443" {
+		t.Fatalf("policy address: %q %v", got, err)
+	}
+	rec := last(t, r.e)
+	if rec.Name != "video.example" || rec.Via != "tokyo" || rec.Verdict.Rule != "**.cdn.example" {
+		t.Fatalf("record: %+v", rec)
+	}
+
+	// A name inside the policy resolves through the tunnel, at the
+	// tunnel's resolver.
+	r.lookup(t, "edge.cdn.example")
+	r.w.mu.Lock()
+	asked := append([]string(nil), r.w.asked...)
+	r.w.mu.Unlock()
+	var viaTunnel bool
+	for _, a := range asked {
+		if a == "tokyo edge.cdn.example" {
+			viaTunnel = true
+		}
+		if a == "tokyo video.example" || a == "direct edge.cdn.example" {
+			t.Errorf("lookup went the wrong way: %s", a)
+		}
+	}
+	if !viaTunnel {
+		t.Errorf("policy name was not resolved through the tunnel: %v", asked)
+	}
+
+	// Unrelated destination: direct.
+	r.lookup(t, "plain.example")
+	if got, err := r.get(t, "198.51.100.20:80"); err != nil || got != "direct:198.51.100.20:80" {
+		t.Fatalf("plain: %q %v", got, err)
+	}
+	// Never looked up: direct, matched by address only.
+	if got, err := r.get(t, "192.0.2.1:22"); err != nil || got != "direct:192.0.2.1:22" {
+		t.Fatalf("unknown: %q %v", got, err)
+	}
+
+	// drop: the name resolves, the connection is refused at once.
+	if a := r.lookup(t, "ads.example"); len(a) != 1 {
+		t.Fatalf("dropped name must still resolve: %v", a)
+	}
+	start := time.Now()
+	if got, err := r.get(t, "198.51.100.66:443"); err == nil {
+		t.Fatalf("dropped destination answered %q", got)
+	}
+	if time.Since(start) > 2*time.Second {
+		t.Fatal("drop was a timeout, not a refusal")
+	}
+	st := r.e.Stats()
+	if st.Tunnel != 1 || st.Direct != 2 || st.Blocked != 1 || st.DNS < 4 {
+		t.Fatalf("stats: %+v", st)
+	}
+}
+
+func TestFailoverAndKillSwitch(t *testing.T) {
+	r := newRig(t, []config.Policy{
+		{ID: 1, Name: "strict", Enabled: true, Tunnels: []string{"tokyo", "nyc"}, CIDRs: []string{"203.0.113.0/24"}, KillSwitch: true},
+		{ID: 2, Name: "loose", Enabled: true, Tunnels: []string{"tokyo"}, CIDRs: []string{"198.51.100.0/24"}},
+	})
+	if got, _ := r.get(t, "203.0.113.1:443"); got != "tokyo:203.0.113.1:443" {
+		t.Fatalf("first tunnel: %q", got)
+	}
+	r.w.mu.Lock()
+	r.w.down["tokyo"] = true
+	r.w.mu.Unlock()
+	if got, _ := r.get(t, "203.0.113.1:443"); got != "nyc:203.0.113.1:443" {
+		t.Fatalf("failover: %q", got)
+	}
+	// No kill switch: falls back to direct.
+	if got, _ := r.get(t, "198.51.100.1:443"); got != "direct:198.51.100.1:443" {
+		t.Fatalf("fallback: %q", got)
+	}
+	r.w.mu.Lock()
+	r.w.down["nyc"] = true
+	r.w.mu.Unlock()
+	if got, err := r.get(t, "203.0.113.1:443"); err == nil {
+		t.Fatalf("kill switch let the connection out: %q", got)
+	}
+	if rec := last(t, r.e); rec.Error == "" || rec.Via != "block" {
+		t.Fatalf("record: %+v", rec)
+	}
+	// IPv6 destination, tunnels without IPv6, kill switch off: direct.
+	// (The rig's device has no IPv6 address, so this is checked on the
+	// plan alone.)
+	rt := r.e.plan(decide.Flow{Dst: netip.MustParseAddr("2001:db8::1")})
+	if rt.via != "direct" {
+		t.Fatalf("unmatched v6: %+v", rt)
+	}
+}
+
+// appWorld names the app by destination, standing in for the platform's
+// socket-owner lookup.
+type appWorld struct {
+	*world
+	byDst map[string]config.App
+}
+
+func (w appWorld) App(_ string, _, dst netip.AddrPort) config.App { return w.byDst[dst.String()] }
+
+func TestAppPolicies(t *testing.T) {
+	r := newRig(t, []config.Policy{
+		{ID: 1, Name: "games direct", Enabled: true, Action: config.ActionDirect, Apps: []string{"name:steam*"}},
+		{ID: 2, Name: "browser", Enabled: true, Tunnels: []string{"nyc"}, Apps: []string{"/Applications/Safari.app"}},
+		{ID: 3, Name: "no telemetry", Enabled: true, Action: config.ActionBlock, Apps: []string{"name:telemetryd"}},
+		{ID: 4, Name: "everything", Enabled: true, Tunnels: []string{"tokyo"}, CIDRs: []string{"0.0.0.0/0"}},
+	})
+	r.e.plat = appWorld{r.w, map[string]config.App{
+		"192.0.2.1:443": {Path: "/Users/a/Library/Steam/steam_osx"},
+		"192.0.2.2:443": {Path: "/Applications/Safari.app/Contents/MacOS/Safari"},
+		"192.0.2.3:443": {Path: "/usr/libexec/telemetryd"},
+		"192.0.2.4:443": {Path: "/usr/bin/ssh"},
+	}}
+	for dst, want := range map[string]string{
+		"192.0.2.1:443": "direct:192.0.2.1:443",
+		"192.0.2.2:443": "nyc:192.0.2.2:443",
+		"192.0.2.4:443": "tokyo:192.0.2.4:443",
+		"192.0.2.5:443": "tokyo:192.0.2.5:443", // unknown app
+	} {
+		if got, err := r.get(t, dst); err != nil || got != want {
+			t.Errorf("%s: %q %v, want %q", dst, got, err, want)
+		}
+	}
+	if got, err := r.get(t, "192.0.2.3:443"); err == nil {
+		t.Errorf("blocked app connected: %q", got)
+	}
+}
+
+func TestUDPRelay(t *testing.T) {
+	r := newRig(t, []config.Policy{
+		{ID: 1, Name: "quic", Enabled: true, Tunnels: []string{"tokyo"}, CIDRs: []string{"203.0.113.0/24"}},
+		{ID: 2, Name: "blocked", Enabled: true, Action: config.ActionBlock, CIDRs: []string{"198.51.100.0/24"}},
+	})
+	ask := func(dst string) (string, error) {
+		c, err := r.tnet.DialUDPAddrPort(netip.AddrPort{}, netip.MustParseAddrPort(dst))
+		if err != nil {
+			return "", err
+		}
+		defer c.Close()
+		c.SetDeadline(time.Now().Add(1500 * time.Millisecond))
+		if _, err := c.Write([]byte("hi")); err != nil {
+			return "", err
+		}
+		buf := make([]byte, 64)
+		n, err := c.Read(buf)
+		return string(buf[:n]), err
+	}
+	if got, err := ask("203.0.113.9:443"); err != nil || got != "tokyo:hi" {
+		t.Fatalf("tunnel udp: %q %v", got, err)
+	}
+	if got, err := ask("192.0.2.9:443"); err != nil || got != "direct:hi" {
+		t.Fatalf("direct udp: %q %v", got, err)
+	}
+	if got, err := ask("198.51.100.9:443"); err == nil {
+		t.Fatalf("blocked udp answered %q", got)
+	}
+}
+
+func TestNames(t *testing.T) {
+	n := newNames(3)
+	now := time.Unix(1000, 0)
+	n.now = func() time.Time { return now }
+	a := func(s string) netip.Addr { return netip.MustParseAddr(s) }
+	n.add(a("1.1.1.1"), []string{"one"}, time.Second)
+	if got := n.get(a("::ffff:1.1.1.1")); len(got) != 1 || got[0] != "one" {
+		t.Fatalf("mapped lookup: %v", got)
+	}
+	now = now.Add(minNameLife - time.Second)
+	if n.get(a("1.1.1.1")) == nil {
+		t.Fatal("entry gone before the minimum life")
+	}
+	now = now.Add(2 * time.Second)
+	if n.get(a("1.1.1.1")) != nil {
+		t.Fatal("entry outlived its life")
+	}
+	for i := 0; i < 10; i++ {
+		n.add(a(fmt.Sprintf("10.0.0.%d", i)), []string{"x"}, time.Hour)
+	}
+	if len(n.m) > 3 {
+		t.Fatalf("map grew to %d", len(n.m))
+	}
+}
+
+// With the kill switch on, IPv6 traffic of a policy does not leave
+// beside a tunnel that only carries IPv4.
+func TestKillSwitchCoversIPv6(t *testing.T) {
+	r := newRig(t, []config.Policy{
+		{ID: 1, Name: "strict", Enabled: true, Tunnels: []string{"tokyo"}, KillSwitch: true,
+			CIDRs: []string{"203.0.113.0/24", "2001:db8::/32"}},
+	})
+	dst := netip.MustParseAddr("2001:db8::1")
+	rt := r.e.plan(decide.Flow{Dst: dst})
+	if len(rt.tuns) != 0 || rt.thenDirect {
+		t.Fatalf("plan: tunnels %d, direct fallback %v, want none and false", len(rt.tuns), rt.thenDirect)
+	}
+	if _, _, err := r.e.dial(context.Background(), rt, "tcp", netip.AddrPortFrom(dst, 443)); err != errKill {
+		t.Fatalf("got %v, want the kill switch to refuse it", err)
+	}
+}
