@@ -29,6 +29,12 @@ CPRIV=$(echo "$KEYS" | sed -n 2p | cut -d' ' -f1); CPUB=$(echo "$KEYS" | sed -n 
 "$T" serve 127.0.0.1 "$SPRIV" "$CPUB" > "$BIN/server.log" 2>&1 &
 SRV=$!
 for i in $(seq 50); do grep -q ready "$BIN/server.log" && break; sleep 0.1; done
+# A snakey server on this machine too; it lets in the devices whose
+# pins are in the file.
+: > "$BIN/pins"
+"$T" snakey "$BIN/pins" > "$BIN/snakey.log" 2>&1 &
+SNKY=$!
+for i in $(seq 50); do grep -q ready "$BIN/snakey.log" && break; sleep 0.1; done
 
 cat > "$BIN/client.json" <<EOF
 {"version":1,"mode":"isolated",
@@ -53,7 +59,7 @@ check "before: internet reachable" "$($T connect "$GH:443")" "connected"
 "$BIN/snaked" -config "$BIN/client.json" -socket "$BIN/snake.sock" > "$BIN/snaked.log" 2>&1 &
 SNK=$!
 # Watchdog: whatever happens below, give the network back.
-( sleep 110; kill $SNK 2>/dev/null; sleep 2; kill -9 $SNK 2>/dev/null
+( sleep 170; kill $SNK 2>/dev/null; sleep 2; kill -9 $SNK 2>/dev/null
   for r in 0.0.0.0/1 128.0.0.0/1; do route -q -n delete -inet $r >/dev/null 2>&1; done
   for r in ::/1 8000::/1; do route -q -n delete -inet6 $r >/dev/null 2>&1; done ) &
 DOG=$!
@@ -100,13 +106,35 @@ if [ -S "$BIN/snake.sock" ]; then
 {"time"/g' | grep -i 'safari\|webkit' | cut -c1-700 | head -8
 	sudo -u "#${SUDO_UID:-0}" osascript -e 'quit app "Safari"' >/dev/null 2>&1
 
+	# A snakey tunnel, the way the app adds one: the helper makes the
+	# device's key from the server's invite; the server refuses the
+	# device until its owner allows the pin, and the tunnel then
+	# connects by itself.
+	check "helper says it runs snakey tunnels" "$(api http://snake/v1/status | grep -c '"snakey":true')" "1"
+	PIN=$($T snakey-add "$BIN/snake.sock" "$(sed -n 's/^invite //p' "$BIN/snakey.log")")
+	echo "device pin: $PIN"
+	check "snakey: a device key was made" "$(echo "$PIN" | grep -c ERROR)" "0"
+	api http://snake/v1/status | sed 's/.*"tunnels":\(\[[^]]*\]\).*/\1/'
+	check "snakey: refused before the owner allows the device" "$(api http://snake/v1/status | grep -o '"id":"snk"[^}]*' | grep -c '"error":"')" "1"
+	check "snakey: kill switch holds meanwhile" "$($T get 10.99.0.1:80 | grep -c ERROR)" "1"
+	check "other tunnels still work after the save" "$($T get 10.9.0.1:80 | cut -d: -f1)" "tunnel 10.9.0.2"
+	echo "$PIN" > "$BIN/pins"
+	SK=""
+	for i in $(seq 45); do
+		SK=$($T get 10.99.0.1:80)
+		[ "$SK" = "snakey 10.99.0.2" ] && break
+		sleep 1
+	done
+	check "snakey: connects once allowed and carries the policy" "$SK" "snakey 10.99.0.2"
+	check "snakey: status shows it connected" "$(api http://snake/v1/status | grep -o '"id":"snk"[^}]*' | grep -c '"error":"')" "0"
+
 	RECORDS=$(api http://snake/v1/records)
 	STATUS=$(api http://snake/v1/status)
 	echo "$STATUS"
 	check "lookups were seen by the helper" "$(echo "$STATUS" | grep -c '"DNS":0}')" "0"
 	check "the helper knew the program" "$(echo "$RECORDS" | grep -c "$BIN/e2etool")" "1"
 	check "the helper knew the name" "$(echo "$RECORDS" | grep -c '"name":"github.com"')" "1"
-	check "tunnel handshake seen" "$(echo "$STATUS" | grep -c 'last_handshake')" "1"
+	check "tunnel handshake seen" "$(echo "$STATUS" | grep -o '"id":"home"[^}]*' | grep -c 'last_handshake')" "1"
 	echo "--- records"; echo "$RECORDS" | sed 's/},{"time"/}\
 {"time"/g' | cut -c1-600
 	echo "--- scoped route to $GH"; route -n get -ifscope "$(netstat -nr -f inet | awk '$1=="default" && $NF!~/^utun/ {print $NF; exit}')" "$GH" 2>&1
@@ -119,7 +147,7 @@ kill $SNK 2>/dev/null; wait $SNK 2>/dev/null
 kill $DOG 2>/dev/null
 check "after stop: half routes gone" "$(netstat -nr -f inet | awk '$1=="0/1"||$1=="128.0/1"' | wc -l | tr -d ' ')" "0"
 check "after stop: internet reachable" "$($T connect "$GH:443")" "connected"
-kill $SRV 2>/dev/null
+kill $SRV $SNKY 2>/dev/null
 echo "--- snaked log"; cat "$BIN/snaked.log"
 
 # The helper installs itself as a launch daemon, as the app's Helper
@@ -151,5 +179,5 @@ check "removed: no files" "$(ls /Library/LaunchDaemons/com.ariuan.snake.helper.p
 check "removed: half routes gone" "$(netstat -nr -f inet | awk '$1=="0/1"||$1=="128.0/1"' | wc -l | tr -d ' ')" "0"
 check "removed: internet reachable" "$($T connect "$GH:443")" "connected"
 echo "--- service log"; tail -20 /var/log/snake.log 2>/dev/null
-[ $fail -ne 0 ] && { echo "--- server log"; cat "$BIN/server.log"; }
+[ $fail -ne 0 ] && { echo "--- server log"; cat "$BIN/server.log"; echo "--- snakey server log"; cat "$BIN/snakey.log"; }
 exit $fail
