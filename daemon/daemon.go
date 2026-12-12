@@ -225,7 +225,9 @@ type TunnelStatus struct {
 
 // Status is the daemon's state.
 type Status struct {
-	Version   string         `json:"version"`
+	Version string `json:"version"`
+	// Build is the SHA-256 of the helper's program file (see Build).
+	Build     string         `json:"build,omitempty"`
 	Mode      string         `json:"mode"`
 	Interface string         `json:"interface"`
 	Tunnels   []TunnelStatus `json:"tunnels"`
@@ -241,7 +243,7 @@ type Status struct {
 func (d *Daemon) Status() Status {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	s := Status{Version: Version, Mode: d.cfg.Mode, Interface: d.sys.Name(), Stats: d.eng.Stats(), Tunnels: []TunnelStatus{}, OpenVPN: ovpn.Available, Home: d.home}
+	s := Status{Version: Version, Build: Build(), Mode: d.cfg.Mode, Interface: d.sys.Name(), Stats: d.eng.Stats(), Tunnels: []TunnelStatus{}, OpenVPN: ovpn.Available, Home: d.home}
 	for _, t := range d.cfg.Tunnels {
 		ts := TunnelStatus{ID: t.ID, Name: t.Name, Type: t.Type, Error: d.errs[t.ID]}
 		if tun, ok := d.tunnels[t.ID]; ok {

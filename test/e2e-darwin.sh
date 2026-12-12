@@ -118,6 +118,9 @@ check "service is running" "$(launchctl print system/com.ariuan.snake.helper | g
 check "socket belongs to the user" "$(stat -f %u /var/run/snake.sock 2>&1)" "$U"
 check "the user can ask the helper" "$(sudo -u "#$U" curl -s -m 5 --unix-socket /var/run/snake.sock http://snake/v1/status | grep -c '"mode":"isolated"')" "1"
 check "another user cannot" "$(sudo -u nobody curl -s -m 5 --unix-socket /var/run/snake.sock http://snake/v1/status | grep -c mode)" "0"
+# The app tells an outdated helper by this value: the installed helper
+# must report the hash of the program file it was installed from.
+check "installed helper reports its build" "$(curl -s -m 5 --unix-socket /var/run/snake.sock http://snake/v1/status | sed -n 's/.*"build":"\([0-9a-f]*\)".*/\1/p')" "$(shasum -a 256 "$BIN/snaked" | cut -d' ' -f1)"
 check "installed: internet reachable" "$($T connect "$GH:443")" "connected"
 check "installed: restarts when it stops" "$(P1=$(pgrep -f PrivilegedHelperTools/com.ariuan.snake.helper); kill "$P1"; sleep 12; P2=$(pgrep -f PrivilegedHelperTools/com.ariuan.snake.helper); [ -n "$P2" ] && [ "$P1" != "$P2" ] && [ -S /var/run/snake.sock ] && echo yes)" "yes"
 check "reinstall over a running one" "$("$BIN/snaked" install -socket-owner "$U" 2>&1)" "installed and running"
