@@ -35,6 +35,7 @@ var table = map[string]string{
 	"tunnel.test.":  "10.9.0.1",
 	"direct.test.":  "10.0.0.1",
 	"blocked.test.": "10.0.0.1",
+	"wg.test.":      "10.0.0.1", // the WireGuard server, by name
 }
 
 func main() {

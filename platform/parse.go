@@ -35,7 +35,33 @@ func defaultRoute(out string) (gateway, iface string) {
 		if strings.HasPrefix(f[3], "utun") {
 			continue
 		}
+		// A route bound to one interface's scope (flag I, RTF_IFSCOPE in
+		// xnu's netstat) is not the system's default: Open adds such a
+		// route itself, and after a network change the old one would
+		// otherwise be taken for the real network.
+		if strings.Contains(f[2], "I") {
+			continue
+		}
 		return f[1], f[3]
 	}
 	return "", ""
+}
+
+// routeFailed reads the output of macOS's route command, which exits 0
+// even when the change was refused (route.tproj/route.c in Apple's
+// network_cmds: main calls newroute and then exit(0)). newroute prints
+// "add net DEST: gateway GW" on success and appends ": REASON" on
+// failure; the routing socket write also warns "writing to routing
+// socket: REASON" on standard error.
+func routeFailed(out string) (failed, exists bool) {
+	for _, line := range strings.Split(out, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		if strings.Contains(line, "routing socket") || strings.Count(line, ": ") >= 2 {
+			return true, strings.HasSuffix(line, "File exists")
+		}
+	}
+	return false, false
 }
