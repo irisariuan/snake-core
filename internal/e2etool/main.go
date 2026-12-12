@@ -15,11 +15,13 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdh"
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net"
@@ -30,8 +32,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/irisariuan/snake-core/config"
 	"github.com/irisariuan/snake-core/router"
 	"github.com/irisariuan/snake-core/router/routertest"
+	"github.com/irisariuan/snake-core/snakey/snakeytest"
 	"golang.org/x/net/dns/dnsmessage"
 	"golang.zx2c4.com/wireguard/conn"
 	"golang.zx2c4.com/wireguard/device"
@@ -106,6 +110,27 @@ func main() {
 			os.Exit(1)
 		}
 		fmt.Println(ips[0])
+	case "snakey":
+		// A snakey server in memory. Prints its invite, then lets in
+		// the devices whose pins are in the file (one per line), read
+		// again every 200 ms: the test plays the server's owner.
+		srv, err := snakeytest.Start()
+		must(err)
+		fmt.Println("invite", srv.Invite)
+		fmt.Println("ready")
+		for last := ""; ; time.Sleep(200 * time.Millisecond) {
+			b, _ := os.ReadFile(os.Args[2])
+			if string(b) != last {
+				last = string(b)
+				must(srv.Allow(strings.Fields(last)...))
+				fmt.Println("allowed", len(strings.Fields(last)))
+			}
+		}
+	case "snakey-add":
+		// What the app does with an invite: the helper makes the
+		// device's key (import), then the tunnel and a policy for the
+		// server's network are saved. Prints the device's pin.
+		addSnakey(os.Args[2], os.Args[3])
 	case "serve":
 		serve(os.Args[2], os.Args[3], os.Args[4])
 	case "router":
@@ -225,4 +250,35 @@ func must(err error) {
 		fmt.Fprintln(os.Stderr, "e2etool:", err)
 		os.Exit(1)
 	}
+}
+
+func addSnakey(socket, invite string) {
+	hc := &http.Client{Timeout: 60 * time.Second, Transport: &http.Transport{
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, "unix", socket)
+		}}}
+	call := func(method, path string, in, out any) {
+		body, _ := json.Marshal(in)
+		req, _ := http.NewRequest(method, "http://snake"+path, bytes.NewReader(body))
+		resp, err := hc.Do(req)
+		must(err)
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		if resp.StatusCode != http.StatusOK {
+			fmt.Println("ERROR", method, path, resp.StatusCode, string(b))
+			os.Exit(1)
+		}
+		if out != nil {
+			must(json.Unmarshal(b, out))
+		}
+	}
+	var made struct{ Conf, Pin string }
+	call("POST", "/v1/snakey/import", map[string]string{"invite": invite, "name": "e2e"}, &made)
+	var cfg config.Config
+	call("GET", "/v1/config", nil, &cfg)
+	cfg.Tunnels = append(cfg.Tunnels, config.Tunnel{ID: "snk", Name: "Snakey", Type: config.TypeSnakey, Enabled: true, Conf: made.Conf})
+	cfg.Policies = append(cfg.Policies, config.Policy{ID: 9, Name: "snakey network", Enabled: true,
+		Tunnels: []string{"snk"}, KillSwitch: true, CIDRs: []string{"10.99.0.0/24"}})
+	call("PUT", "/v1/config", cfg, nil)
+	fmt.Println(made.Pin)
 }

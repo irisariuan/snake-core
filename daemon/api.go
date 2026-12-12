@@ -7,6 +7,7 @@ import (
 	"net/netip"
 
 	"github.com/irisariuan/snake-core/config"
+	"github.com/irisariuan/snake-core/snakey"
 )
 
 // Handler serves the local API:
@@ -15,6 +16,7 @@ import (
 //	GET  /v1/config    the configuration (holds tunnel keys)
 //	PUT  /v1/config    validate, save and apply a configuration
 //	POST /v1/home/check  look at the network again now (connected mode) -> status
+//	POST /v1/snakey/import  {"invite":"snakey-invite:...","name":"this device"} -> {"conf","pin"}
 //	GET  /v1/records   the newest decided connections
 //	POST /v1/test      {"app":"/path","id":"bundle.id","name":"host","dst":"1.2.3.4"} -> verdict
 //
@@ -44,6 +46,22 @@ func (d *Daemon) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/home/check", func(w http.ResponseWriter, r *http.Request) {
 		d.CheckHome(r.Context())
 		writeJSON(w, d.Status())
+	})
+	// Makes this device's snakey key and the tunnel's conf from a
+	// server's invite. Nothing is saved here: the app adds a tunnel
+	// with the conf through PUT /v1/config.
+	mux.HandleFunc("POST /v1/snakey/import", func(w http.ResponseWriter, r *http.Request) {
+		var q struct{ Invite, Name string }
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&q); err != nil {
+			fail(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		c, err := snakey.Import(q.Invite, q.Name)
+		if err != nil {
+			fail(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		writeJSON(w, map[string]string{"conf": c.Text(), "pin": c.Pin})
 	})
 	mux.HandleFunc("GET /v1/records", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, d.Records()) })
 	mux.HandleFunc("POST /v1/test", func(w http.ResponseWriter, r *http.Request) {

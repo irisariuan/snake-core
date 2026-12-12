@@ -1,0 +1,546 @@
+package snakey
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"net/netip"
+	"net/url"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/irisariuan/snakey-protocol/snakey/transport"
+	"github.com/irisariuan/snakey-protocol/snakey/tunnel"
+	"golang.zx2c4.com/wireguard/tun"
+	"golang.zx2c4.com/wireguard/tun/netstack"
+)
+
+// Options adjust how a tunnel is opened.
+type Options struct {
+	// Protect is called with each server address just before the tunnel
+	// connects to it, so the caller can keep it out of the capture.
+	Protect func(netip.Addr) error
+	// Resolve looks a server name up outside the capture. If nil, the
+	// system's resolver is used.
+	Resolve func(ctx context.Context, host string) (netip.Addr, error)
+	Logf    func(format string, args ...any)
+}
+
+// Hold is how long a new connection waits for a tunnel that is
+// reconnecting before it gives up. While it waits it goes nowhere, so
+// nothing slips out beside the tunnel during a reconnect.
+const Hold = 10 * time.Second
+
+// Tunnel is a running snakey tunnel. It keeps itself connected: when a
+// session ends it dials again, at once after Reconnect and with a
+// growing pause otherwise.
+type Tunnel struct {
+	o       Options
+	dialer  *tunnel.Dialer
+	targets []transport.Target
+	cancel  context.CancelFunc
+	done    chan struct{}
+	kick    chan struct{}
+	rx, tx  atomic.Uint64
+
+	mu        sync.RWMutex
+	stack     *stack
+	params    tunnel.Params
+	underlay  netip.Addr
+	via       string
+	connected time.Time
+	up        chan struct{} // closed while connected; replaced when the session drops
+	session   context.CancelFunc
+	live      tunnel.Session // the session in use, for what it learns late (DNS)
+	problem   string         // why the last dial failed; "" while connected
+}
+
+// stack is the in-memory network of one set of session parameters. It
+// outlives a session whose successor gets the same addresses, so open
+// connections survive a reconnect.
+type stack struct {
+	dev  tun.Device
+	net  *netstack.Net
+	out  chan []byte // packets the stack wants sent
+	gone chan struct{}
+}
+
+// Open checks the configuration and makes the first try to connect
+// before it returns. A tunnel that could not connect is returned all
+// the same: it keeps trying, and Problem says what is wrong.
+func Open(ctx context.Context, conf string, o Options) (*Tunnel, error) {
+	c, err := Parse(conf)
+	if err != nil {
+		return nil, err
+	}
+	if o.Logf == nil {
+		o.Logf = func(string, ...any) {}
+	}
+	d, targets, err := c.build()
+	if err != nil {
+		return nil, err
+	}
+	d.Protect = o.Protect
+	// The library logs through slog; its lines go to the tunnel's log.
+	d.Log = slog.New(logHandler{o.Logf})
+	rctx, cancel := context.WithCancel(context.Background())
+	t := &Tunnel{o: o, dialer: d, targets: targets, cancel: cancel,
+		done: make(chan struct{}), kick: make(chan struct{}, 1), up: make(chan struct{})}
+
+	// The first dial happens here, so the tunnel is usable when Open
+	// returns. When it fails (the server's owner has not allowed this
+	// device yet, or there is no network), the tunnel keeps trying and
+	// Problem says why in the server's own words.
+	var first *attached
+	s, err := t.dial(ctx)
+	if err == nil {
+		first, err = t.attach(rctx, s)
+	}
+	if err != nil {
+		t.o.Logf("not connected, trying again: %v", err)
+		t.setProblem(err)
+	}
+	go t.run(rctx, first)
+	return t, nil
+}
+
+func (t *Tunnel) setProblem(err error) {
+	said := err.Error()
+	// The server's inner TLS answers a device whose pin it does not
+	// have with this alert (both transports), and nothing else does:
+	// the server's own certificate is checked on this side.
+	if strings.Contains(said, "remote") && strings.Contains(said, "bad certificate") {
+		said = "the server does not know this device yet: its owner has to allow this device's pin"
+	}
+	t.mu.Lock()
+	t.problem = said
+	t.mu.Unlock()
+}
+
+// Problem says why the tunnel is not connected ("" when it is).
+func (t *Tunnel) Problem() string {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	if !t.connected.IsZero() {
+		return ""
+	}
+	if t.problem == "" {
+		return "connecting"
+	}
+	return t.problem
+}
+
+func (t *Tunnel) dial(ctx context.Context) (tunnel.Session, error) {
+	t.prime(ctx)
+	return transport.Dial(ctx, t.targets, t.dialer, 0)
+}
+
+// prime looks the servers' names up outside the capture and hands the
+// answers to the library, which falls back on them when its own lookup
+// (the system's resolver, which the capture may not serve while this
+// tunnel is down) fails.
+func (t *Tunnel) prime(ctx context.Context) {
+	if t.o.Resolve == nil {
+		return
+	}
+	for _, target := range t.targets {
+		host := ""
+		switch {
+		case target.Fast != nil:
+			host, _, _ = net.SplitHostPort(target.Fast.Addr)
+		case target.WS != nil:
+			if u, err := url.Parse(target.WS.URL); err == nil {
+				host = u.Hostname()
+			}
+		}
+		if host == "" {
+			continue
+		}
+		if _, err := netip.ParseAddr(host); err == nil {
+			continue
+		}
+		lctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		a, err := t.o.Resolve(lctx, host)
+		cancel()
+		if err == nil {
+			t.dialer.Prime(host, []netip.Addr{a})
+		}
+	}
+}
+
+// run carries sessions one after another until the tunnel is closed.
+func (t *Tunnel) run(ctx context.Context, a *attached) {
+	defer close(t.done)
+	backoff := time.Second
+	for {
+		// a is nil when the first dial failed: straight to dialling.
+		if a != nil {
+			start := time.Now()
+			err := t.carry(a)
+			if ctx.Err() != nil {
+				break
+			}
+			t.o.Logf("session ended: %v", err)
+			t.setProblem(fmt.Errorf("the connection to the server ended: %w", err))
+			if time.Since(start) > time.Minute {
+				backoff = time.Second
+			}
+		} else {
+			select {
+			case <-ctx.Done():
+			case <-t.kick:
+			case <-time.After(backoff):
+				backoff *= 2
+			}
+		}
+		for a = nil; a == nil && ctx.Err() == nil; {
+			dctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+			s, err := t.dial(dctx)
+			cancel()
+			if err == nil {
+				if a, err = t.attach(ctx, s); err == nil {
+					break
+				}
+			}
+			t.o.Logf("reconnect failed, next try in %v: %v", backoff, err)
+			t.setProblem(err)
+			select {
+			case <-ctx.Done():
+			case <-t.kick:
+				backoff = time.Second
+			case <-time.After(backoff):
+				backoff = min(backoff*2, 30*time.Second)
+			}
+		}
+		if a == nil {
+			break
+		}
+	}
+	t.mu.Lock()
+	t.markDown()
+	t.dropStack()
+	t.mu.Unlock()
+}
+
+// attached is a session joined to the network stack.
+type attached struct {
+	s      tunnel.Session
+	st     *stack
+	ctx    context.Context
+	cancel context.CancelFunc
+}
+
+// attach joins a new session to the network stack and marks the tunnel
+// connected.
+func (t *Tunnel) attach(ctx context.Context, s tunnel.Session) (*attached, error) {
+	p := s.Params()
+	if len(p.Addresses) == 0 {
+		s.Close()
+		return nil, errors.New("the server assigned no address")
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.stack == nil || !sameNetwork(t.params, p) {
+		t.dropStack()
+		st, err := newStack(p)
+		if err != nil {
+			s.Close()
+			return nil, err
+		}
+		t.stack = st
+	}
+	sctx, cancel := context.WithCancel(ctx)
+	t.params, t.underlay, t.via = p, s.Underlay(), s.Transport()
+	t.connected = time.Now()
+	t.session = cancel
+	t.live = s
+	t.problem = ""
+	close(t.up)
+	t.o.Logf("connected over %s to %s: addresses %v, routes %v, dns %v, mtu %d", s.Transport(), s.Peer(), p.Addresses, p.Routes, p.DNS, p.MTU)
+	return &attached{s: s, st: t.stack, ctx: sctx, cancel: cancel}, nil
+}
+
+// carry runs one attached session until it ends.
+func (t *Tunnel) carry(a *attached) error {
+	defer a.cancel()
+	err := tunnel.Pump(a.ctx, &view{t: t, st: a.st, ctx: a.ctx}, a.s)
+	t.mu.Lock()
+	// Only if this is still the session in use: Reconnect may have
+	// marked it down already.
+	if a.ctx.Err() == nil || !t.connected.IsZero() {
+		t.markDown()
+	}
+	t.mu.Unlock()
+	return err
+}
+
+// markDown marks the session as gone. The caller holds mu.
+func (t *Tunnel) markDown() {
+	if !t.connected.IsZero() {
+		t.connected = time.Time{}
+		t.up = make(chan struct{})
+		t.session = nil
+		t.live = nil
+	}
+}
+
+// dropStack closes the network stack. The caller holds mu.
+func (t *Tunnel) dropStack() {
+	if t.stack != nil {
+		t.stack.dev.Close()
+		t.stack = nil
+	}
+}
+
+func sameNetwork(a, b tunnel.Params) bool {
+	return slices.Equal(a.Addresses, b.Addresses) && mtuOf(a) == mtuOf(b)
+}
+
+func mtuOf(p tunnel.Params) int {
+	if p.MTU <= 0 {
+		return tunnel.DefaultMTU
+	}
+	return p.MTU
+}
+
+func newStack(p tunnel.Params) (*stack, error) {
+	var local []netip.Addr
+	for _, a := range p.Addresses {
+		local = append(local, a.Addr())
+	}
+	mtu := mtuOf(p)
+	dev, nst, err := netstack.CreateNetTUN(local, nil, mtu)
+	if err != nil {
+		return nil, err
+	}
+	st := &stack{dev: dev, net: nst, out: make(chan []byte, tunnel.QueueLen), gone: make(chan struct{})}
+	// One reader for the stack's whole life: sessions come and go, and
+	// a reader per session would take a packet with it when it ends.
+	go func() {
+		defer close(st.gone)
+		bufs := [][]byte{make([]byte, mtu+64)}
+		sizes := []int{0}
+		for {
+			n, err := dev.Read(bufs, sizes, 0)
+			if err != nil {
+				return
+			}
+			if n != 1 || sizes[0] == 0 {
+				continue
+			}
+			pkt := append([]byte(nil), bufs[0][:sizes[0]]...)
+			select {
+			case st.out <- pkt:
+			default: // no session takes packets now: dropped, as a dead link would
+			}
+		}
+	}()
+	return st, nil
+}
+
+// view is the stack as one session's packet device.
+type view struct {
+	t   *Tunnel
+	st  *stack
+	ctx context.Context
+}
+
+func (v *view) Read(b []byte) (int, error) {
+	select {
+	case pkt := <-v.st.out:
+		v.t.tx.Add(uint64(len(pkt)))
+		return copy(b, pkt), nil
+	case <-v.st.gone:
+		return 0, io.EOF
+	case <-v.ctx.Done():
+		return 0, io.EOF
+	}
+}
+
+func (v *view) Write(b []byte) (int, error) {
+	v.t.rx.Add(uint64(len(b)))
+	// The stack keeps what it is given, so it gets its own copy.
+	if _, err := v.st.dev.Write([][]byte{append([]byte(nil), b...)}, 0); err != nil {
+		return 0, err
+	}
+	return len(b), nil
+}
+
+func (v *view) Close() error { return nil }
+
+// Close ends the tunnel.
+func (t *Tunnel) Close() {
+	t.cancel()
+	<-t.done
+}
+
+// Reconnect drops the session and connects again at once. Used after
+// the machine woke up or changed network, instead of waiting for the
+// session to notice that it is dead.
+func (t *Tunnel) Reconnect() {
+	t.mu.Lock()
+	if t.session != nil {
+		t.session()
+	}
+	t.markDown()
+	t.mu.Unlock()
+	select {
+	case t.kick <- struct{}{}:
+	default:
+	}
+}
+
+// DialContext opens a connection through the tunnel. network is tcp,
+// tcp4, tcp6, udp, udp4 or udp6; address is an IP address and port.
+func (t *Tunnel) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
+	ap, err := netip.ParseAddrPort(address)
+	if err != nil {
+		return nil, fmt.Errorf("dial %s: %w", address, err)
+	}
+	st, err := t.waitUp(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("dial %s: %w", address, err)
+	}
+	if !t.Has(ap.Addr()) {
+		return nil, fmt.Errorf("dial %s: the server does not carry that address", address)
+	}
+	switch network {
+	case "tcp", "tcp4", "tcp6":
+		return st.net.DialContextTCPAddrPort(ctx, ap)
+	case "udp", "udp4", "udp6":
+		return st.net.DialUDPAddrPort(netip.AddrPort{}, ap)
+	}
+	return nil, fmt.Errorf("dial %s: unsupported network %s", address, network)
+}
+
+// waitUp returns the network stack of the connected session, waiting up
+// to Hold for a reconnect to finish.
+func (t *Tunnel) waitUp(ctx context.Context) (*stack, error) {
+	deadline := time.NewTimer(Hold)
+	defer deadline.Stop()
+	for {
+		t.mu.RLock()
+		st, up, on := t.stack, t.up, !t.connected.IsZero()
+		t.mu.RUnlock()
+		if on && st != nil {
+			return st, nil
+		}
+		select {
+		case <-up:
+		case <-t.done:
+			return nil, errors.New("the tunnel stopped")
+		case <-deadline.C:
+			return nil, errors.New("the tunnel is reconnecting")
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+}
+
+// Has reports whether the tunnel can carry traffic to dst. Unlike a
+// WireGuard or OpenVPN server, a snakey server refuses packets to
+// addresses outside the routes it announced (RFC 9484 routes), so those
+// decide, together with the address families the device was given.
+func (t *Tunnel) Has(dst netip.Addr) bool {
+	dst = dst.Unmap()
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	family := false
+	for _, a := range t.params.Addresses {
+		family = family || a.Addr().Unmap().Is4() == dst.Is4()
+	}
+	if !family {
+		return false
+	}
+	for _, r := range t.params.Routes {
+		if r.Contains(dst) {
+			return true
+		}
+	}
+	return false
+}
+
+// WhyNot says why Has refuses dst, for the activity list ("" when it
+// does not, or when the reason is the plain one: no address of that
+// family).
+func (t *Tunnel) WhyNot(dst netip.Addr) string {
+	dst = dst.Unmap()
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	if len(t.params.Addresses) == 0 {
+		// Never connected: there is nothing to judge the address by.
+		if t.problem != "" {
+			return "is not connected: " + t.problem
+		}
+		return "is not connected"
+	}
+	for _, a := range t.params.Addresses {
+		if a.Addr().Unmap().Is4() != dst.Is4() {
+			continue
+		}
+		for _, r := range t.params.Routes {
+			if r.Contains(dst) {
+				return ""
+			}
+		}
+		return "does not carry " + dst.String() + " (the server's routes leave it out)"
+	}
+	return ""
+}
+
+// DNS lists the resolvers the server announced. Over quic they arrive
+// a moment after the session is up, so the session is asked each time.
+func (t *Tunnel) DNS() []netip.Addr {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	if t.live != nil {
+		return t.live.Params().DNS
+	}
+	return slices.Clone(t.params.DNS)
+}
+
+// Routes lists the networks the server carries.
+func (t *Tunnel) Routes() []netip.Prefix {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	return slices.Clone(t.params.Routes)
+}
+
+// Stats are a tunnel's counters.
+type Stats struct {
+	Connected time.Time // zero: not connected now
+	Transport string    // "quic" or "ws"
+	Rx, Tx    uint64    // bytes of tunnelled packets
+}
+
+func (t *Tunnel) Stats() Stats {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	return Stats{Connected: t.connected, Transport: t.via, Rx: t.rx.Load(), Tx: t.tx.Load()}
+}
+
+// logHandler sends the library's log lines to a printf-style logger.
+type logHandler struct {
+	logf func(string, ...any)
+}
+
+func (h logHandler) Enabled(_ context.Context, l slog.Level) bool { return l >= slog.LevelInfo }
+
+func (h logHandler) Handle(_ context.Context, r slog.Record) error {
+	line := r.Message
+	r.Attrs(func(a slog.Attr) bool {
+		line += " " + a.Key + "=" + a.Value.String()
+		return true
+	})
+	h.logf("%s", line)
+	return nil
+}
+
+func (h logHandler) WithAttrs([]slog.Attr) slog.Handler { return h }
+func (h logHandler) WithGroup(string) slog.Handler      { return h }

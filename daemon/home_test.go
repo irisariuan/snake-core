@@ -86,20 +86,22 @@ func TestHome(t *testing.T) {
 	// Connected, no router saved: the router here is reported, not trusted.
 	st := set(func(c *config.Config) {
 		c.Mode = config.ModeConnected
-		c.Router = &config.Router{Port: int(f.Addr().Port())}
+		c.RouterPort = int(f.Addr().Port())
 	})
 	if st.State != HomeFound || st.Key != f.PublicKey() || st.Fingerprint == "" || len(st.Policies) != 1 || st.Marking != "" {
 		t.Fatalf("unknown router: %+v", st)
 	}
 	// Another router's key saved: this is not home.
 	st = set(func(c *config.Config) {
-		c.Router = &config.Router{Port: int(f.Addr().Port()), Key: "O2onvM62pC1io6jQKm8Nc2UyFXcd4kOmOsBIoYtZ2ik="}
+		c.Routers = []config.Router{{Key: "O2onvM62pC1io6jQKm8Nc2UyFXcd4kOmOsBIoYtZ2ik=", Group: "Office"}}
 	})
 	if st.State != HomeFound {
 		t.Fatalf("a router with another key: %+v", st)
 	}
 	// This router's key saved: home.
-	st = set(func(c *config.Config) { c.Router = &config.Router{Port: int(f.Addr().Port()), Key: f.PublicKey()} })
+	st = set(func(c *config.Config) {
+		c.Routers = append(c.Routers, config.Router{Key: f.PublicKey(), Name: "Flat", Group: "Home", Tags: []string{"wifi 6"}})
+	})
 	if st.State != HomeAt || len(st.Missing) != 1 || st.Missing[0] != "Work" || !strings.Contains(st.Error, "Work") {
 		t.Fatalf("home: %+v", st)
 	}
@@ -113,6 +115,23 @@ func TestHome(t *testing.T) {
 	if got := d.Status().Home; got.State != HomeAt || got.Checked.IsZero() {
 		t.Fatalf("status: %+v", got)
 	}
+	if st.Name != "Flat" || st.Group != "Home" {
+		t.Fatalf("saved router: name %q, group %q", st.Name, st.Group)
+	}
+	// Per group: at the Home group, "work" uses the router's Tokyo apps
+	// policy instead of the missing Work; elsewhere Work stays.
+	st = set(func(c *config.Config) {
+		c.Policies[1].GroupPolicies = map[string]string{"Home": "Tokyo apps", "Office": "Work"}
+	})
+	if st.State != HomeAt || len(st.Missing) != 0 || st.Error != "" {
+		t.Fatalf("group choice: %+v", st)
+	}
+	// An empty choice for the group: the router routes it by itself.
+	st = set(func(c *config.Config) { c.Policies[1].GroupPolicies = map[string]string{"Home": ""} })
+	if len(st.Missing) != 0 || st.Error != "" {
+		t.Fatalf("group choice none: %+v", st)
+	}
+	st = set(func(c *config.Config) { c.Policies[1].GroupPolicies = nil })
 
 	// The network strips the tag (or the router cannot tell): connections
 	// are registered instead, with the port they really come from.
