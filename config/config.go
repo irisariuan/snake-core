@@ -14,6 +14,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/irisariuan/snake/pkg/match"
@@ -73,7 +74,12 @@ type Policy struct {
 	// mode (the router must offer it to client apps). Empty: at home
 	// the connections go out as the router routes them by itself.
 	RouterPolicy string `json:"router_policy,omitempty"`
-	KillSwitch   bool   `json:"kill_switch,omitempty"` // block instead of direct when no tunnel is usable
+	// GroupPolicies override RouterPolicy per group of saved routers:
+	// group name -> the router policy to use at the routers of that
+	// group. An empty name there means: at that group's routers, let
+	// the router route these connections by itself.
+	GroupPolicies map[string]string `json:"router_policies,omitempty"`
+	KillSwitch    bool              `json:"kill_switch,omitempty"` // block instead of direct when no tunnel is usable
 	// Apps and ExcludeApps are app rules, see ParseApp.
 	Apps        []string `json:"apps,omitempty"`
 	ExcludeApps []string `json:"exclude_apps,omitempty"`
@@ -93,13 +99,66 @@ type RuleList struct {
 	CIDRs       []string `json:"cidrs,omitempty"`
 }
 
-// Router is the home router of connected mode. The device is at home
-// when the network's router proves it holds this key. Nothing secret is
-// kept: the router gives the app no token and no tunnel settings.
+// Router is a saved router of connected mode. The device works with a
+// router when the network's router proves it holds a saved key. Nothing
+// secret is kept: the router gives the app no token and no tunnel
+// settings.
 type Router struct {
 	Key  string `json:"key"`            // the router's public key, base64
 	Name string `json:"name,omitempty"` // shown in the app
 	Port int    `json:"port,omitempty"` // of the router's snake API; 0: 8444
+	// Group is the router's one group (for example Home, Office). A
+	// policy can pick a router policy per group (Policy.GroupPolicies).
+	Group string `json:"group,omitempty"`
+	// Tags are free labels for finding routers; they change no routing.
+	Tags []string `json:"tags,omitempty"`
+}
+
+// RouterPolicyFor is the router policy this policy uses at a router of
+// the given group: the group's own choice, else RouterPolicy.
+func (p *Policy) RouterPolicyFor(group string) string {
+	if name, ok := p.GroupPolicies[group]; ok {
+		return name
+	}
+	return p.RouterPolicy
+}
+
+// usesRouter reports whether the policy names a router policy anywhere.
+func (p *Policy) usesRouter() bool {
+	if p.RouterPolicy != "" {
+		return true
+	}
+	for _, name := range p.GroupPolicies {
+		if name != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// SavedRouter finds the saved router with this key.
+func (c *Config) SavedRouter(key string) (Router, bool) {
+	for _, r := range c.Routers {
+		if r.Key == key {
+			return r, true
+		}
+	}
+	return Router{}, false
+}
+
+// RouterPorts are the API ports to look for a saved router on, the
+// default first.
+func (c *Config) RouterPorts() []int {
+	ports := []int{DefaultRouterPort}
+	if c.RouterPort != 0 {
+		ports = []int{c.RouterPort}
+	}
+	for _, r := range c.Routers {
+		if p := r.APIPort(); !slices.Contains(ports, p) {
+			ports = append(ports, p)
+		}
+	}
+	return ports
 }
 
 // DefaultRouterPort is the router's snake API port unless changed there.
@@ -120,8 +179,18 @@ type Config struct {
 	Tunnels   []Tunnel   `json:"tunnels"`
 	Policies  []Policy   `json:"policies"`
 	RuleLists []RuleList `json:"rule_lists"`
-	Router    *Router    `json:"router,omitempty"`
+	// Routers are the saved routers of connected mode.
+	Routers []Router `json:"routers,omitempty"`
+	// RouterPort is where to look for a router that is not saved yet
+	// (0: DefaultRouterPort).
+	RouterPort int `json:"router_port,omitempty"`
+	// Router is the one saved router of older versions. Validate moves
+	// it into Routers (group "Home").
+	Router *Router `json:"router,omitempty"`
 }
+
+// OldRouterGroup is the group a router saved by an older version gets.
+const OldRouterGroup = "Home"
 
 // Default is an empty isolated configuration.
 func Default() *Config { return &Config{Version: 1, Mode: ModeIsolated} }
@@ -216,6 +285,35 @@ func (c *Config) Validate() error {
 	default:
 		return fmt.Errorf("mode %q: want isolated or connected", c.Mode)
 	}
+	if c.Router != nil {
+		if c.RouterPort == 0 {
+			c.RouterPort = c.Router.Port
+		}
+		if c.Router.Key != "" {
+			if _, ok := c.SavedRouter(c.Router.Key); !ok {
+				r := *c.Router
+				if r.Group == "" {
+					r.Group = OldRouterGroup
+				}
+				c.Routers = append(c.Routers, r)
+			}
+		}
+		c.Router = nil
+	}
+	keys := map[string]bool{}
+	for i, r := range c.Routers {
+		if r.Key == "" {
+			return fmt.Errorf("saved router %d has no key", i+1)
+		}
+		if keys[r.Key] {
+			return fmt.Errorf("the router %q is saved twice", r.Name)
+		}
+		keys[r.Key] = true
+		if r.Port < 0 || r.Port > 65535 {
+			return fmt.Errorf("router %q: port %d", r.Name, r.Port)
+		}
+		c.Routers[i].Group = strings.TrimSpace(r.Group)
+	}
 	ids := map[string]bool{}
 	for _, t := range c.Tunnels {
 		if t.ID == "" || strings.ContainsAny(t.ID, " \t/") {
@@ -251,7 +349,7 @@ func (c *Config) Validate() error {
 		pids[p.ID] = true
 		switch p.Action {
 		case "", ActionTunnel:
-			if len(p.Tunnels) == 0 && (c.Mode != ModeConnected || p.RouterPolicy == "") {
+			if len(p.Tunnels) == 0 && (c.Mode != ModeConnected || !p.usesRouter()) {
 				return fmt.Errorf("%s: no tunnel chosen", where)
 			}
 			for _, t := range p.Tunnels {
