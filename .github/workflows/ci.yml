@@ -10,6 +10,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          submodules: true
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
@@ -21,6 +23,12 @@ jobs:
           GOOS=darwin GOARCH=arm64 go vet ./...
           GOOS=darwin GOARCH=amd64 go build ./...
           GOOS=windows GOARCH=amd64 go build ./...
+      - name: OpenVPN 3 library against a real OpenVPN server
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends libasio-dev libfmt-dev liblz4-dev libssl-dev openvpn
+          go vet -tags openvpn3 ./...
+          sudo env "PATH=$PATH" go test -tags openvpn3 -count=1 -v ./ovpn
       - name: end to end (Linux)
         run: sudo env "PATH=$PATH" sh test/e2e-linux.sh
 
@@ -31,9 +39,21 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
+        with:
+          submodules: true
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
       - run: go test ./...
+      - name: OpenVPN 3 library against a real OpenVPN server
+        run: |
+          brew install asio fmt lz4 openssl@3 openvpn
+          P=$(brew --prefix)
+          export CGO_CXXFLAGS="-I$P/include -I$P/opt/openssl@3/include"
+          export CGO_LDFLAGS="-L$P/lib -L$P/opt/openssl@3/lib"
+          export PATH="$P/sbin:$PATH"
+          go build -tags openvpn3 -o /tmp/snaked-ovpn ./cmd/snaked
+          otool -L /tmp/snaked-ovpn
+          sudo env "PATH=$PATH" "CGO_CXXFLAGS=$CGO_CXXFLAGS" "CGO_LDFLAGS=$CGO_LDFLAGS" go test -tags openvpn3 -count=1 -v ./ovpn
       - name: end to end (macOS)
         run: sudo env "PATH=$PATH" sh test/e2e-darwin.sh

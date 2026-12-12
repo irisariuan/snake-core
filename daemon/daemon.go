@@ -16,6 +16,7 @@ import (
 	"github.com/irisariuan/snake-core/config"
 	"github.com/irisariuan/snake-core/decide"
 	"github.com/irisariuan/snake-core/engine"
+	"github.com/irisariuan/snake-core/ovpn"
 	"github.com/irisariuan/snake-core/platform"
 	"github.com/irisariuan/snake-core/wg"
 )
@@ -33,7 +34,7 @@ type Daemon struct {
 
 	mu      sync.Mutex
 	cfg     *config.Config
-	tunnels map[string]*wg.Tunnel
+	tunnels map[string]running
 	errs    map[string]string // tunnel id -> why it is not running
 }
 
@@ -46,7 +47,7 @@ func Start(path string, sys platform.System, logf func(string, ...any)) (*Daemon
 	if err != nil {
 		return nil, err
 	}
-	d := &Daemon{path: path, sys: sys, logf: logf, eng: engine.New(sys), tunnels: map[string]*wg.Tunnel{}, errs: map[string]string{}}
+	d := &Daemon{path: path, sys: sys, logf: logf, eng: engine.New(sys), tunnels: map[string]running{}, errs: map[string]string{}}
 	d.apply(cfg)
 	if d.cap, err = capture.New(sys.Device(), d.eng, capture.Options{}); err != nil {
 		d.closeTunnels()
@@ -102,7 +103,7 @@ func (d *Daemon) apply(cfg *config.Config) {
 	d.closeTunnels()
 	d.errs = map[string]string{}
 	d.cfg = cfg
-	running := map[string]engine.Tunnel{}
+	live := map[string]engine.Tunnel{}
 	if cfg.Mode == config.ModeIsolated {
 		for _, id := range used(cfg) {
 			t, _ := cfg.Tunnel(id)
@@ -110,37 +111,27 @@ func (d *Daemon) apply(cfg *config.Config) {
 				d.errs[id] = "switched off"
 				continue
 			}
-			if t.Type != config.TypeWireGuard {
-				d.errs[id] = "OpenVPN tunnels are not supported yet"
-				continue
+			logf := func(f string, a ...any) { d.logf("tunnel "+id+": "+f, a...) }
+			var tun running
+			var err error
+			switch t.Type {
+			case config.TypeWireGuard:
+				tun, err = d.openWireGuard(t, logf)
+			case config.TypeOpenVPN:
+				tun, err = d.openOpenVPN(t, logf)
+			default:
+				err = fmt.Errorf("unknown tunnel type %q", t.Type)
 			}
-			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-			tun, err := wg.Open(ctx, t.Conf, wg.Options{Mark: d.sys.Mark(), Logf: func(f string, a ...any) { d.logf("tunnel "+id+": "+f, a...) }})
-			cancel()
 			if err != nil {
 				d.errs[id] = err.Error()
 				d.logf("tunnel %s: %v", id, err)
 				continue
 			}
-			var perr error
-			for _, ep := range tun.Endpoints() {
-				// A server on this machine is reached without leaving it.
-				if ep.IsLoopback() {
-					continue
-				}
-				perr = errors.Join(perr, d.sys.Protect(ep))
-			}
-			if perr != nil {
-				tun.Close()
-				d.errs[id] = perr.Error()
-				d.logf("tunnel %s: %v", id, perr)
-				continue
-			}
 			d.tunnels[id] = tun
-			running[id] = tun
+			live[id] = tun
 		}
 	}
-	d.eng.Set(decide.New(cfg, nil), running)
+	d.eng.Set(decide.New(cfg, nil), live)
 }
 
 // used lists the tunnels enabled policies name, in a stable order.
@@ -195,12 +186,10 @@ func (d *Daemon) Status() Status {
 		ts := TunnelStatus{ID: t.ID, Name: t.Name, Type: t.Type, Error: d.errs[t.ID]}
 		if tun, ok := d.tunnels[t.ID]; ok {
 			ts.Running = true
-			if st, err := tun.Stats(); err == nil {
-				ts.Rx, ts.Tx = st.Rx, st.Tx
-				if !st.LastHandshake.IsZero() {
-					h := st.LastHandshake
-					ts.LastHandshake = &h
-				}
+			var seen time.Time
+			ts.Rx, ts.Tx, seen = tun.counters()
+			if !seen.IsZero() {
+				ts.LastHandshake = &seen
 			}
 		}
 		s.Tunnels = append(s.Tunnels, ts)
@@ -225,4 +214,80 @@ func (d *Daemon) Test(app config.App, name string, dst netip.Addr) (decide.Verdi
 		f.Names = []string{name}
 	}
 	return decide.New(cfg, nil).Decide(f), nil
+}
+
+// running is a tunnel the daemon started.
+type running interface {
+	engine.Tunnel
+	Close()
+	// counters: bytes received and sent, and when the server was last
+	// heard from (WireGuard: last handshake; OpenVPN: connected since).
+	counters() (rx, tx uint64, seen time.Time)
+}
+
+type wgTunnel struct{ *wg.Tunnel }
+
+func (t wgTunnel) counters() (uint64, uint64, time.Time) {
+	st, err := t.Stats()
+	if err != nil {
+		return 0, 0, time.Time{}
+	}
+	return st.Rx, st.Tx, st.LastHandshake
+}
+
+type ovpnTunnel struct{ *ovpn.Tunnel }
+
+func (t ovpnTunnel) counters() (uint64, uint64, time.Time) {
+	st := t.Stats()
+	return st.Rx, st.Tx, st.Connected
+}
+
+func (d *Daemon) openWireGuard(t config.Tunnel, logf func(string, ...any)) (running, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	tun, err := wg.Open(ctx, t.Conf, wg.Options{Mark: d.sys.Mark(), Logf: logf})
+	if err != nil {
+		return nil, err
+	}
+	var perr error
+	for _, ep := range tun.Endpoints() {
+		// A server on this machine is reached without leaving it.
+		if ep.IsLoopback() {
+			continue
+		}
+		perr = errors.Join(perr, d.sys.Protect(ep))
+	}
+	if perr != nil {
+		tun.Close()
+		return nil, perr
+	}
+	return wgTunnel{tun}, nil
+}
+
+func (d *Daemon) openOpenVPN(t config.Tunnel, logf func(string, ...any)) (running, error) {
+	if !ovpn.Available {
+		return nil, errors.New("this build of the helper has no OpenVPN support")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	tun, err := ovpn.Open(ctx, t.Conf, ovpn.Options{
+		Username: t.Username, Password: t.Password, Logf: logf,
+		// Called for the tunnel's own socket before it connects: keep
+		// it out of the capture, as for a WireGuard endpoint.
+		Protect: func(fd int, remote netip.Addr) error {
+			if m := d.sys.Mark(); m != 0 {
+				if err := markSocket(fd, m); err != nil {
+					return err
+				}
+			}
+			if !remote.IsValid() || remote.IsLoopback() {
+				return nil
+			}
+			return d.sys.Protect(remote)
+		},
+	})
+	if err != nil {
+		return nil, err
+	}
+	return ovpnTunnel{tun}, nil
 }

@@ -1,0 +1,301 @@
+//go:build openvpn3
+
+package ovpn
+
+import (
+	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
+	"fmt"
+	"io"
+	"math/big"
+	"net"
+	"net/netip"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+	"time"
+)
+
+// A real OpenVPN server (the openvpn program, as root, on this
+// machine) and this package as its client: certificates, tls-crypt,
+// pushed address, route and resolver, then TCP and UDP through the
+// tunnel to a listener on the server's tunnel address.
+func TestAgainstOpenVPNServer(t *testing.T) {
+	bin, err := exec.LookPath("openvpn")
+	if err != nil || os.Geteuid() != 0 {
+		t.Skip("needs root and the openvpn program")
+	}
+	dir := t.TempDir()
+	ca, caKey := cert(t, "test ca", nil, nil, true, false)
+	srv, srvKey := cert(t, "server", ca, caKey, false, true)
+	cli, cliKey := cert(t, "client", ca, caKey, false, false)
+	write := func(name, text string) string {
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	tc := filepath.Join(dir, "tc.key")
+	if out, err := exec.Command(bin, "--genkey", "tls-crypt", tc).CombinedOutput(); err != nil {
+		t.Fatalf("genkey: %v %s", err, out)
+	}
+	tcKey, _ := os.ReadFile(tc)
+	port := freeUDPPort(t)
+	// Linux names the server's interface; macOS only has utunN.
+	dev := "dev snkovt0\ndev-type tun"
+	if runtime.GOOS == "darwin" {
+		dev = "dev utun"
+	}
+	conf := write("server.conf", fmt.Sprintf(`
+%s
+proto udp4
+local 127.0.0.1
+port %d
+server 10.77.0.0 255.255.255.0
+topology subnet
+dh none
+ca %s
+cert %s
+key %s
+tls-crypt %s
+data-ciphers AES-256-GCM
+auth-user-pass-verify %s via-file
+script-security 2
+verify-client-cert require
+push "dhcp-option DNS 10.77.0.1"
+push "route 10.99.0.0 255.255.255.0"
+keepalive 2 10
+verb 3
+`, dev, port, write("ca.crt", pemCert(ca)), write("srv.crt", pemCert(srv)), write("srv.key", pemKey(t, srvKey)), tc,
+		write("check.sh", "#!/bin/sh\n[ \"$(sed -n 1p \"$1\")\" = alice ] && [ \"$(sed -n 2p \"$1\")\" = secret ]\n")))
+	os.Chmod(filepath.Join(dir, "check.sh"), 0o755)
+	log, _ := os.Create(filepath.Join(dir, "server.log"))
+	server := exec.Command(bin, "--config", conf)
+	server.Stdout, server.Stderr = log, log
+	if err := server.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		server.Process.Kill()
+		server.Wait()
+		if t.Failed() {
+			b, _ := os.ReadFile(log.Name())
+			t.Logf("server log:\n%s", b)
+		}
+	}()
+	// The server's own tunnel address, where the test listens.
+	var ln net.Listener
+	for i := 0; i < 100; i++ {
+		if ln, err = net.Listen("tcp", "10.77.0.1:8080"); err == nil {
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if err != nil {
+		b, _ := os.ReadFile(log.Name())
+		t.Fatalf("server did not come up: %v\n%s", err, b)
+	}
+	defer ln.Close()
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer c.Close()
+				fmt.Fprintf(c, "hello %s\n", c.RemoteAddr().(*net.TCPAddr).IP)
+				io.Copy(c, c)
+			}()
+		}
+	}()
+	pc, err := net.ListenPacket("udp", "10.77.0.1:5353")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pc.Close()
+	go func() {
+		buf := make([]byte, 2000)
+		for {
+			n, from, err := pc.ReadFrom(buf)
+			if err != nil {
+				return
+			}
+			pc.WriteTo(append([]byte("echo "), buf[:n]...), from)
+		}
+	}()
+
+	profile := fmt.Sprintf(`client
+dev tun
+proto udp
+remote 127.0.0.1 %d
+nobind
+remote-cert-tls server
+auth-user-pass
+data-ciphers AES-256-GCM
+<ca>
+%s</ca>
+<cert>
+%s</cert>
+<key>
+%s</key>
+<tls-crypt>
+%s</tls-crypt>
+`, port, pemCert(ca), pemCert(cli), pemKey(t, cliKey), tcKey)
+
+	var lines []string
+	logf := func(f string, a ...any) { lines = append(lines, fmt.Sprintf(f, a...)) }
+	defer func() {
+		if t.Failed() {
+			t.Logf("client log:\n%s", strings.Join(lines, "\n"))
+		}
+	}()
+
+	// Wrong password first: a clear refusal, not a hang.
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	_, err = Open(ctx, profile, Options{Username: "alice", Password: "wrong", Logf: logf})
+	cancel()
+	if err == nil || !strings.Contains(strings.ToLower(err.Error()), "auth") {
+		t.Fatalf("wrong password: got %v, want an authentication error", err)
+	}
+	// No credentials at all is refused before connecting.
+	if _, err := Open(context.Background(), profile, Options{}); err == nil {
+		t.Fatal("missing credentials accepted")
+	}
+	// A broken profile is refused with the library's reason.
+	if _, err := Open(context.Background(), "client\nremote\n", Options{}); err == nil {
+		t.Fatal("broken profile accepted")
+	}
+
+	protected := 0
+	ctx, cancel = context.WithTimeout(context.Background(), 30*time.Second)
+	tun, err := Open(ctx, profile, Options{Username: "alice", Password: "secret", Logf: logf,
+		Protect: func(fd int, remote netip.Addr) error {
+			protected++
+			if remote != netip.MustParseAddr("127.0.0.1") {
+				t.Errorf("protect: remote %v", remote)
+			}
+			return nil
+		}})
+	cancel()
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer tun.Close()
+	if protected == 0 {
+		t.Error("the tunnel's socket was not offered for protection")
+	}
+	if got := tun.DNS(); len(got) != 1 || got[0] != netip.MustParseAddr("10.77.0.1") {
+		t.Errorf("DNS = %v", got)
+	}
+	if got := fmt.Sprint(tun.Routes()); !strings.Contains(got, "10.99.0.0/24") {
+		t.Errorf("routes = %v", got)
+	}
+	if !tun.Has(netip.MustParseAddr("10.77.0.1")) || tun.Has(netip.MustParseAddr("2001:db8::1")) {
+		t.Error("Has: want IPv4 only")
+	}
+
+	ctx, cancel = context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	c, err := tun.DialContext(ctx, "tcp", "10.77.0.1:8080")
+	if err != nil {
+		t.Fatalf("dial through the tunnel: %v", err)
+	}
+	defer c.Close()
+	c.SetDeadline(time.Now().Add(10 * time.Second))
+	hello := make([]byte, 64)
+	n, _ := c.Read(hello)
+	if got := strings.TrimSpace(string(hello[:n])); !strings.HasPrefix(got, "hello 10.77.0.") || got == "hello 10.77.0.1" {
+		t.Fatalf("server saw %q, want the client's tunnel address", got)
+	}
+	// A megabyte both ways.
+	big := make([]byte, 1<<20)
+	rand.Read(big)
+	go c.Write(big)
+	back := make([]byte, len(big))
+	if _, err := io.ReadFull(c, back); err != nil {
+		t.Fatalf("echo: %v", err)
+	}
+	if string(back) != string(big) {
+		t.Fatal("echo differs")
+	}
+
+	u, err := tun.DialContext(ctx, "udp", "10.77.0.1:5353")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer u.Close()
+	u.SetDeadline(time.Now().Add(5 * time.Second))
+	u.Write([]byte("ping"))
+	n, err = u.Read(hello)
+	if err != nil || string(hello[:n]) != "echo ping" {
+		t.Fatalf("udp: %q %v", hello[:n], err)
+	}
+
+	st := tun.Stats()
+	if st.Connected.IsZero() || st.Rx < 1<<20 || st.Tx < 1<<20 {
+		t.Errorf("stats = %+v", st)
+	}
+}
+
+func freeUDPPort(t *testing.T) int {
+	pc, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pc.Close()
+	return pc.LocalAddr().(*net.UDPAddr).Port
+}
+
+func cert(t *testing.T, name string, parent *x509.Certificate, parentKey *ecdsa.PrivateKey, isCA, server bool) (*x509.Certificate, *ecdsa.PrivateKey) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	serial, _ := rand.Int(rand.Reader, big.NewInt(1<<62))
+	tmpl := &x509.Certificate{
+		SerialNumber: serial, Subject: pkix.Name{CommonName: name},
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(24 * time.Hour),
+		KeyUsage: x509.KeyUsageDigitalSignature, BasicConstraintsValid: true,
+	}
+	switch {
+	case isCA:
+		tmpl.IsCA = true
+		tmpl.KeyUsage = x509.KeyUsageCertSign | x509.KeyUsageCRLSign
+	case server:
+		tmpl.ExtKeyUsage = []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}
+	default:
+		tmpl.ExtKeyUsage = []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}
+	}
+	signer, signKey := tmpl, key
+	if parent != nil {
+		signer, signKey = parent, parentKey
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, signer, &key.PublicKey, signKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, _ := x509.ParseCertificate(der)
+	return c, key
+}
+
+func pemCert(c *x509.Certificate) string {
+	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: c.Raw}))
+}
+
+func pemKey(t *testing.T, k *ecdsa.PrivateKey) string {
+	der, err := x509.MarshalPKCS8PrivateKey(k)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}))
+}
