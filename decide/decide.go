@@ -26,6 +26,9 @@ type Flow struct {
 	// name lookup. Leak protection looks at them.
 	Network string
 	Port    uint16
+	// At is the key of the saved router whose network the device is on,
+	// "" away: each policy's action for that place applies.
+	At string
 }
 
 // Verdict is where a flow goes.
@@ -42,6 +45,13 @@ type Verdict struct {
 	// DNSServer is the resolver to ask through the tunnel (the
 	// policy's leak protection), when set.
 	DNSServer string `json:"dns_server,omitempty"`
+	// RouterPolicy is the router's policy that carries the connection
+	// (Action config.ActionRouter).
+	RouterPolicy string `json:"router_policy,omitempty"`
+	// Via names the saved router the connection is handed to.
+	Via string `json:"via,omitempty"`
+	// Place is "away" or the name of the saved router the device is at.
+	Place string `json:"place,omitempty"`
 }
 
 // ASNPrefixes returns the prefixes an autonomous system announces (nil
@@ -68,6 +78,9 @@ type netRule struct {
 // when the configuration or the ASN data changes.
 type Engine struct {
 	pols []policy
+	cfg  *config.Config
+	// The saved routers' tunnels (for via) and names, by key.
+	routerTunnel, routerName map[string]string
 	// Device-wide encrypted DNS modes (config.BlockPolicy/Always/Never).
 	dot, doh string
 	// NoNames are names answered "no such name" (DoH names when DoH is
@@ -80,16 +93,15 @@ type Engine struct {
 
 // New compiles the enabled policies. The configuration must be valid.
 func New(c *config.Config, asn ASNPrefixes) *Engine {
-	e := &Engine{dot: c.BlockDoT, doh: c.BlockDoH, canary: c.CanaryOn()}
+	e := &Engine{dot: c.BlockDoT, doh: c.BlockDoH, canary: c.CanaryOn(), routerTunnel: map[string]string{}, routerName: map[string]string{}}
 	e.doHNames = e.doh == config.BlockAlways
-	pols := c.Policies
-	if c.Mimic != nil {
-		pols = []config.Policy{MimicPolicy(c)}
+	e.cfg = c
+	for _, r := range c.Routers {
+		e.routerTunnel[r.Key] = r.Tunnel
+		e.routerName[r.Key] = r.Name
 	}
-	for _, p := range pols {
-		if p.ID != config.MimicPolicyID {
-			p = c.Effective(p)
-		}
+	for _, p := range c.Policies {
+		p = c.Effective(p)
 		if !p.Enabled {
 			continue
 		}
@@ -133,25 +145,6 @@ func New(c *config.Config, asn ASNPrefixes) *Engine {
 		e.pols = append(e.pols, pol)
 	}
 	return e
-}
-
-// MimicPolicy is the one policy mimic mode decides with: every
-// destination but the local network, through the tunnel to the router
-// (directly when there is none). At that router's home it has no router
-// policy, so the router routes it by its own rules.
-func MimicPolicy(c *config.Config) config.Policy {
-	m := c.Mimic
-	name := "Mimic"
-	if r, ok := c.SavedRouter(m.Router); ok && r.Name != "" {
-		name = "Mimic " + r.Name
-	}
-	p := config.Policy{ID: config.MimicPolicyID, Name: name, Enabled: true, AllTraffic: true, KillSwitch: config.Ptr(m.KillSwitch)}
-	if m.Tunnel != "" {
-		p.Tunnels = []string{m.Tunnel}
-	} else {
-		p.Action = config.ActionDirect
-	}
-	return p
 }
 
 func asnRules(asn ASNPrefixes, n int, prefix string) []netRule {
@@ -220,8 +213,10 @@ func (e *Engine) Decide(f Flow) Verdict {
 		if !p.applies(f.App) {
 			continue
 		}
-		if rule := p.leak(f, e.dot != config.BlockNever, e.doh != config.BlockNever); rule != "" {
-			return p.verdict(config.ActionBlock, rule)
+		pl := e.cfg.PlaceOf(p.p, f.At)
+		tunnelled := pl.Action == config.ActionTunnel || pl.Action == config.ActionVia
+		if rule := p.leak(f, tunnelled, e.dot != config.BlockNever, e.doh != config.BlockNever); rule != "" {
+			return e.verdict(p, f, config.Place{Action: config.ActionBlock}, rule)
 		}
 		var res match.Result
 		if len(f.Names) > 0 {
@@ -234,27 +229,27 @@ func (e *Engine) Decide(f Flow) Verdict {
 		}
 		// Drop rules come before include rules.
 		if res.Matched && res.Drop {
-			return p.verdict(config.ActionBlock, res.Rule)
+			return e.verdict(p, f, config.Place{Action: config.ActionBlock}, res.Rule)
 		}
 		if rule, ok := inNets(p.drops, f.Dst); ok {
-			return p.verdict(config.ActionBlock, rule)
+			return e.verdict(p, f, config.Place{Action: config.ActionBlock}, rule)
 		}
 		if res.Matched && !res.Route {
 			// On one device a session: rule is a plain rule: the device
 			// that looked the name up is this one.
-			return p.verdict(p.action(), res.Rule)
+			return e.verdict(p, f, pl, res.Rule)
 		}
 		if rule, ok := inNets(p.nets, f.Dst); ok {
-			return p.verdict(p.action(), rule)
+			return e.verdict(p, f, pl, rule)
 		}
 		// Apps only: the whole app.
 		if len(p.apps) > 0 && !p.routes && !p.p.AllTraffic {
-			return p.verdict(p.action(), "app")
+			return e.verdict(p, f, pl, "app")
 		}
 		// Everything else, but the local network. A name lookup (no
 		// address) is taken too, so names resolve where the traffic goes.
 		if p.p.AllTraffic && !(f.Dst.IsValid() && config.LocalNetwork(f.Dst)) {
-			return p.verdict(p.action(), "all")
+			return e.verdict(p, f, pl, "all")
 		}
 	}
 	return Verdict{Action: config.ActionDirect}
@@ -263,9 +258,9 @@ func (e *Engine) Decide(f Flow) Verdict {
 // leak names the leak protection rule of the policy that refuses the
 // flow, or "". It covers every connection of the policy's apps (of every
 // app when the policy names none), like the router's covers its devices.
-func (p *policy) leak(f Flow, dot, doh bool) string {
+func (p *policy) leak(f Flow, tunnelled, dot, doh bool) string {
 	l := p.p.Leak
-	if p.action() != config.ActionTunnel || f.Network == "" {
+	if !tunnelled || f.Network == "" {
 		return ""
 	}
 	switch {
@@ -309,19 +304,40 @@ func (e *Engine) NoSuchName(name string) (string, bool) {
 	return "", false
 }
 
-func (p *policy) action() string {
-	if p.p.Action == "" {
-		return config.ActionTunnel
+// verdict says where a matched flow goes, by what the policy does at
+// the device's place.
+func (e *Engine) verdict(p *policy, f Flow, pl config.Place, rule string) Verdict {
+	v := Verdict{Policy: p.p.ID, PolicyName: p.p.Name, Rule: rule, Matched: true, Place: "away"}
+	if f.At != "" {
+		v.Place = e.routerName[f.At]
 	}
-	return p.p.Action
-}
-
-func (p *policy) verdict(action, rule string) Verdict {
-	v := Verdict{Action: action, Policy: p.p.ID, PolicyName: p.p.Name, Rule: rule, Matched: true}
-	if action == config.ActionTunnel {
+	switch pl.Action {
+	case config.ActionTunnel:
+		v.Action = config.ActionTunnel
 		v.Tunnels = p.p.Tunnels
 		v.KillSwitch = config.On(p.p.KillSwitch)
 		v.DNSServer = p.p.Leak.Server()
+	case config.ActionVia:
+		v.Action = config.ActionTunnel
+		v.Via = e.routerName[pl.Via]
+		if t := e.routerTunnel[pl.Via]; t != "" {
+			v.Tunnels = []string{t}
+		}
+		if p.p.ViaFallback == config.FallbackBlock {
+			v.KillSwitch = true
+		} else {
+			v.Tunnels = append(append([]string{}, v.Tunnels...), p.p.Tunnels...)
+			v.KillSwitch = config.On(p.p.KillSwitch)
+		}
+		v.DNSServer = p.p.Leak.Server()
+	case config.PlaceRouterPolicy:
+		v.Action = config.ActionRouter
+		v.RouterPolicy = pl.RouterPolicy
+		v.KillSwitch = config.On(p.p.KillSwitch)
+	case config.ActionBlock:
+		v.Action = config.ActionBlock
+	default: // direct, the router decides
+		v.Action = config.ActionDirect
 	}
 	return v
 }

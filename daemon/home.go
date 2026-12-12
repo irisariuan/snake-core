@@ -92,7 +92,11 @@ func (d *Daemon) CheckHome(ctx context.Context) HomeStatus {
 	if d.cfg == cfg {
 		was := d.home.State
 		d.home = st
-		d.eng.SetHome(st.State == HomeAt, routes)
+		at := ""
+		if st.State == HomeAt {
+			at = st.Key
+		}
+		d.eng.SetHome(at, routes)
 		if was != st.State {
 			d.logf("connected mode: %s%s", st.State, map[bool]string{true: " (" + st.Error + ")", false: ""}[st.Error != ""])
 		}
@@ -101,7 +105,7 @@ func (d *Daemon) CheckHome(ctx context.Context) HomeStatus {
 	return st
 }
 
-func (d *Daemon) lookHome(ctx context.Context, cfg *config.Config) (HomeStatus, map[int]engine.RouterRoute) {
+func (d *Daemon) lookHome(ctx context.Context, cfg *config.Config) (HomeStatus, map[string]engine.RouterRoute) {
 	st := HomeStatus{State: HomeOff, Policies: []router.Policy{}}
 	if !cfg.WatchesRouters() {
 		return st, nil
@@ -138,10 +142,6 @@ func (d *Daemon) lookHome(ctx context.Context, cfg *config.Config) (HomeStatus, 
 		st.Policies = h.Info.Policies
 	}
 	saved, ok := cfg.SavedRouter(h.Key)
-	// Mimic mode is at home only at the router it hands everything to.
-	if m := cfg.Mimic; m != nil && h.Key != m.Router {
-		ok = false
-	}
 	if !ok {
 		st.State = HomeFound
 		return st, nil
@@ -166,16 +166,17 @@ func (d *Daemon) lookHome(ctx context.Context, cfg *config.Config) (HomeStatus, 
 	for _, p := range h.Info.Policies {
 		offered[p.Name] = p
 	}
-	routes := map[int]engine.RouterRoute{}
+	// The router policies the policies use on this router's network.
+	routes := map[string]engine.RouterRoute{}
 	missing := map[string]bool{}
 	for _, p := range cfg.Policies {
-		if cfg.Mimic != nil {
-			// The router routes everything by itself.
-			break
-		}
 		p = cfg.Effective(p)
-		want := saved.Policies[p.ID]
-		if !p.Enabled || want == "" || (p.Action != "" && p.Action != config.ActionTunnel) {
+		pl := cfg.PlaceOf(p, saved.Key)
+		want := pl.RouterPolicy
+		if !p.Enabled || pl.Action != config.PlaceRouterPolicy {
+			continue
+		}
+		if _, done := routes[want]; done {
 			continue
 		}
 		rp, ok := offered[want]
@@ -200,7 +201,7 @@ func (d *Daemon) lookHome(ctx context.Context, cfg *config.Config) (HomeStatus, 
 				}}, nil
 			}
 		}
-		routes[p.ID] = rr
+		routes[want] = rr
 	}
 	if marking == "" && len(routes) > 0 {
 		st.Error = "the router sees neither tagged packets from this device nor can connections be registered"

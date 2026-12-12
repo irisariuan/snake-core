@@ -64,10 +64,11 @@ type Engine struct {
 	dec     *decide.Engine
 	tunnels map[string]Tunnel
 
-	// home is set while the device is at home in connected mode: the
-	// router carries the connections, see SetHome.
-	home   map[int]RouterRoute
-	atHome bool
+	// at is the key of the saved router whose network the device is
+	// on ("" away) and home the routes to that router's policies, by
+	// name; see SetHome.
+	home map[string]RouterRoute
+	at   string
 
 	names *names
 
@@ -155,14 +156,13 @@ type RouterRoute struct {
 	Mark func(dst netip.AddrPort) (tag.Mark, error)
 }
 
-// SetHome says whether the device is at home in connected mode, and the
-// route of each policy that names a policy of the router (by the
-// device's policy id). At home the device's own tunnels are not used:
-// the router routes, and the device only marks the connections of those
-// policies. Connections of other policies go out unmarked.
-func (e *Engine) SetHome(at bool, routes map[int]RouterRoute) {
+// SetHome says on which saved router's network the device is (its key,
+// "" for none) and how to reach that router's policies the device's
+// policies use there (by the router policy's name). Each policy does
+// what it says for that place.
+func (e *Engine) SetHome(at string, routes map[string]RouterRoute) {
 	e.mu.Lock()
-	e.atHome, e.home = at, routes
+	e.at, e.home = at, routes
 	e.mu.Unlock()
 }
 
@@ -227,30 +227,25 @@ type namedTunnel struct {
 func (e *Engine) plan(f decide.Flow) route {
 	e.mu.RLock()
 	defer e.mu.RUnlock()
+	f.At = e.at
 	v := e.dec.Decide(f)
 	r := route{v: v}
 	switch v.Action {
 	case config.ActionBlock:
 		r.via = "block"
-	case config.ActionTunnel:
-		if e.atHome {
-			rr, named := e.home[v.Policy]
-			switch {
-			case !named:
-				// No policy of the router chosen: the router routes
-				// it by its own rules.
-				r.via = "direct"
-			case rr.Mark != nil:
-				r.router = &rr
-				r.via = "router:" + rr.Name
-			case v.KillSwitch:
-				r.via = "block"
-				r.lost = rr.Name
-			default:
-				r.via = "direct"
-			}
-			return r
+	case config.ActionRouter:
+		rr, ok := e.home[v.RouterPolicy]
+		switch {
+		case ok && rr.Mark != nil:
+			r.router = &rr
+			r.via = "router:" + rr.Name
+		case v.KillSwitch:
+			r.via = "block"
+			r.lost = v.RouterPolicy
+		default:
+			r.via = "direct"
 		}
+	case config.ActionTunnel:
 		for _, id := range v.Tunnels {
 			t, ok := e.tunnels[id]
 			switch {

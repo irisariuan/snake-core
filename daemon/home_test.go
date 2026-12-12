@@ -190,3 +190,53 @@ func TestHome(t *testing.T) {
 		t.Fatalf("no gateway: %+v", st)
 	}
 }
+
+func TestCopies(t *testing.T) {
+	f, err := routertest.Start(router.Info{Version: "v2.1.0"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	var c router.CopyPolicy
+	c.Name, c.Enabled, c.Tunnels, c.KillSwitch, c.Domains = "Streaming", true, []string{"Tokyo"}, true, []string{"**.video.example"}
+	c.Leak.BlockDoH, c.Leak.IPv6, c.Leak.DNSServer = true, "block", "10.64.0.1"
+	var d2 router.CopyPolicy
+	d2.Name, d2.Enabled, d2.Tunnels, d2.CIDRs = "Work", true, []string{"wgc5"}, []string{"10.20.0.0/16"}
+	f.SetCopies([]router.CopyPolicy{c, d2})
+
+	sys := fakeSys{gw: f.Addr().Addr()}
+	cfg := config.Default()
+	cfg.RouterPort = int(f.Addr().Port())
+	cfg.Tunnels = []config.Tunnel{{ID: "tk", Name: "Tokyo", Type: config.TypeWireGuard}, {ID: "home", Name: "To home", Type: config.TypeSnakey}}
+	cfg.Policies = []config.Policy{{ID: 7, Name: "mine", Enabled: true, Tunnels: []string{"tk"}, Domains: []string{"a.example"}}}
+	d := &Daemon{sys: sys, eng: engine.New(sys), cfg: cfg, logf: t.Logf, homeKick: make(chan struct{}, 1)}
+	if _, err := d.Copies(context.Background()); err == nil || !strings.Contains(err.Error(), "not saved") {
+		t.Fatalf("unsaved router: %v", err)
+	}
+	cfg.Routers = []config.Router{{Key: f.PublicKey(), Name: "Flat", Port: int(f.Addr().Port()), Tunnel: "home"}}
+	got, err := d.Copies(context.Background())
+	if err != nil || got.Router != "Flat" || len(got.Policies) != 2 {
+		t.Fatalf("copies: %+v %v", got, err)
+	}
+	pols := CopyPolicies(cfg, got.Key, got.Policies)
+	if len(pols) != 2 || pols[0].ID != 8 || pols[1].ID != 9 || pols[0].Folder != "Flat" {
+		t.Fatalf("policies: %+v", pols)
+	}
+	if p := pols[0]; len(p.Tunnels) != 1 || p.Tunnels[0] != "tk" || !config.On(p.KillSwitch) || !config.On(p.Leak.BlockDoH) ||
+		p.Leak.IPv6 != "block" || p.Leak.DNSServer != "10.64.0.1" || p.AtRouters[got.Key].Action != config.PlaceRouterDecides {
+		t.Errorf("streaming: %+v", p)
+	}
+	// No tunnel of that name here: handed to the router through the tunnel to it.
+	if p := pols[1]; p.Action != config.ActionVia || p.Via != got.Key || !p.Enabled {
+		t.Errorf("work: %+v", p)
+	}
+	all := *cfg
+	all.Policies = append(append([]config.Policy{}, cfg.Policies...), pols...)
+	if err := all.Validate(); err != nil {
+		t.Fatalf("copied policies do not validate: %v", err)
+	}
+	cfg.Routers[0].Tunnel = ""
+	if p := CopyPolicies(cfg, got.Key, got.Policies)[1]; p.Enabled || p.Action != config.ActionDirect {
+		t.Errorf("work without a way to the router: %+v", p)
+	}
+}

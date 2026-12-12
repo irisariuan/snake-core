@@ -138,7 +138,7 @@ func (d *Daemon) apply(cfg *config.Config) {
 	d.eng.Set(decide.New(cfg, nil), map[string]engine.Tunnel{})
 	// Until the network was looked at with this configuration, the
 	// device counts as away: its own tunnels and kill switches apply.
-	d.eng.SetHome(false, nil)
+	d.eng.SetHome("", nil)
 	d.home = HomeStatus{State: HomeOff, Policies: []router.Policy{}}
 	if cfg.WatchesRouters() {
 		d.home.State = HomeAway
@@ -202,21 +202,37 @@ func (d *Daemon) apply(cfg *config.Config) {
 // used lists the tunnels enabled policies name, in a stable order.
 func used(cfg *config.Config) []string {
 	seen := map[string]bool{}
-	if m := cfg.Mimic; m != nil {
-		// Only the tunnel to the router: the policies are not used.
-		if m.Tunnel != "" {
-			return []string{m.Tunnel}
+	add := func(id string) {
+		if _, ok := cfg.Tunnel(id); ok {
+			seen[id] = true
 		}
-		return []string{}
 	}
 	for _, p := range cfg.Policies {
 		p = cfg.Effective(p)
-		if !p.Enabled || (p.Action != "" && p.Action != config.ActionTunnel) {
+		if !p.Enabled {
 			continue
 		}
-		for _, id := range p.Tunnels {
-			if _, ok := cfg.Tunnel(id); ok {
-				seen[id] = true
+		// Every place's action: a tunnel the policy may need anywhere
+		// is kept up, so moving between networks does not wait for it.
+		places := []config.Place{cfg.PlaceOf(p, "")}
+		for _, r := range cfg.Routers {
+			places = append(places, cfg.PlaceOf(p, r.Key))
+		}
+		for _, pl := range places {
+			switch pl.Action {
+			case config.ActionTunnel:
+				for _, id := range p.Tunnels {
+					add(id)
+				}
+			case config.ActionVia:
+				if r, ok := cfg.SavedRouter(pl.Via); ok && r.Tunnel != "" {
+					add(r.Tunnel)
+				}
+				if p.ViaFallback != config.FallbackBlock {
+					for _, id := range p.Tunnels {
+						add(id)
+					}
+				}
 			}
 		}
 	}
@@ -471,7 +487,7 @@ func (d *Daemon) Woke(slept time.Duration) {
 		t.refresh()
 	}
 	// The machine may have woken up on another network.
-	d.eng.SetHome(false, nil)
+	d.eng.SetHome("", nil)
 	d.kickHome()
 }
 
@@ -535,6 +551,6 @@ func (d *Daemon) NetworkChanged() {
 		t.refresh()
 	}
 	// Another network: it may be home, or no longer home.
-	d.eng.SetHome(false, nil)
+	d.eng.SetHome("", nil)
 	d.kickHome()
 }

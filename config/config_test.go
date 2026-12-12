@@ -18,7 +18,7 @@ func TestRoutersAndGroups(t *testing.T) {
 	if c.Router != nil || len(c.Routers) != 1 || c.Routers[0].Key != "k1" || c.Routers[0].Group != OldRouterGroup || c.RouterPort != 9000 {
 		t.Fatalf("moved: %+v, routers %+v, port %d", c.Router, c.Routers, c.RouterPort)
 	}
-	if c.Routers[0].Policies[1] != "Tokyo" || c.Policies[0].RouterPolicy != "" {
+	if c.Policies[0].AtRouters["k1"].RouterPolicy != "Tokyo" || c.Routers[0].Policies != nil || c.Policies[0].RouterPolicy != "" {
 		t.Fatalf("the policy's router choice was not moved to the router: %+v %+v", c.Routers[0], c.Policies[0])
 	}
 	if ports := c.RouterPorts(); len(ports) != 1 || ports[0] != 9000 {
@@ -52,11 +52,12 @@ func TestRoutersAndGroups(t *testing.T) {
 	if err := c.Validate(); err != nil {
 		t.Fatal(err)
 	}
-	if c.Routers[1].Policies[1] != "Work" || c.Routers[0].Policies[1] != "" || c.Policies[0].GroupPolicies != nil {
-		t.Fatalf("moved: %+v", c.Routers)
+	if c.Policies[0].AtRouters["k2"].RouterPolicy != "Work" || c.Policies[0].AtRouters["k1"].Action != "" || c.Policies[0].GroupPolicies != nil {
+		t.Fatalf("moved: %+v", c.Policies[0].AtRouters)
 	}
-	// A policy with no tunnel needs a router that carries it.
-	c.Routers[1].Policies[1] = ""
+	// An older app's router list is the latest word: "" leaves it to the router.
+	c.Routers[0].Policies = map[int]string{1: ""}
+	c.Routers[1].Policies = map[int]string{1: ""}
 	if c.Validate() == nil {
 		t.Fatal("a policy with no tunnel and no router policy was taken")
 	}

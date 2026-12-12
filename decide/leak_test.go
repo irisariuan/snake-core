@@ -156,25 +156,64 @@ func TestAllTraffic(t *testing.T) {
 	}
 }
 
-func TestMimic(t *testing.T) {
+func TestPlaces(t *testing.T) {
 	c := config.Default()
-	c.Tunnels = []config.Tunnel{{ID: "home", Type: config.TypeSnakey, Enabled: true}}
-	c.Routers = []config.Router{{Key: "k", Name: "Home"}}
-	c.Policies = []config.Policy{{ID: 1, Name: "block", Enabled: true, Action: config.ActionBlock, AllTraffic: true}}
-	c.Mimic = &config.Mimic{Router: "k", Tunnel: "home", KillSwitch: true}
+	c.Mode = config.ModeConnected
+	c.Tunnels = []config.Tunnel{{ID: "own", Type: config.TypeWireGuard, Enabled: true}, {ID: "tohome", Type: config.TypeSnakey, Enabled: true}}
+	c.Routers = []config.Router{{Key: "H", Name: "Home", Tunnel: "tohome"}, {Key: "O", Name: "Office"}}
+	c.Policies = []config.Policy{
+		{ID: 1, Name: "via home", Enabled: true, Action: config.ActionVia, Via: "H", Tunnels: []string{"own"}, Domains: []string{"via.example"}},
+		{ID: 2, Name: "via home strict", Enabled: true, Action: config.ActionVia, Via: "H", ViaFallback: config.FallbackBlock, Domains: []string{"strict.example"}},
+		{ID: 3, Name: "places", Enabled: true, Tunnels: []string{"own"}, KillSwitch: config.Ptr(true), Domains: []string{"places.example"},
+			AtRouters:    map[string]config.Place{"H": {Action: config.PlaceRouterPolicy, RouterPolicy: "Tokyo"}},
+			OtherRouters: config.Place{Action: config.ActionVia, Via: "H"}},
+		{ID: 4, Name: "plain", Enabled: true, Tunnels: []string{"own"}, Domains: []string{"plain.example"}},
+	}
 	if err := c.Validate(); err != nil {
 		t.Fatal(err)
 	}
-	v := New(c, nil).Decide(Flow{App: config.App{Path: "/usr/bin/curl"}, Dst: netip.MustParseAddr("1.2.3.4")})
-	if v.Action != config.ActionTunnel || v.Policy != config.MimicPolicyID || !v.KillSwitch || len(v.Tunnels) != 1 || v.PolicyName != "Mimic Home" {
-		t.Errorf("%+v", v)
+	e := New(c, nil)
+	ask := func(name, at string) Verdict { return e.Decide(Flow{Names: []string{name}, At: at}) }
+	for _, tc := range []struct {
+		name, at string
+		action   string
+		tunnels  []string
+		kill     bool
+		extra    string
+	}{
+		{"via.example", "", config.ActionTunnel, []string{"tohome", "own"}, false, "via Home"},
+		{"via.example", "H", config.ActionDirect, nil, false, "at Home: the router routes it"},
+		{"via.example", "O", config.ActionTunnel, []string{"tohome", "own"}, false, "unset at Office: as away"},
+		{"strict.example", "", config.ActionTunnel, []string{"tohome"}, true, "fallback block"},
+		{"places.example", "", config.ActionTunnel, []string{"own"}, true, "away: own tunnels"},
+		{"places.example", "H", config.ActionRouter, nil, true, "Tokyo"},
+		{"places.example", "O", config.ActionTunnel, []string{"tohome", "own"}, true, "other routers: via Home"},
+		{"plain.example", "O", config.ActionDirect, nil, false, "unset tunnel policy at a router: router decides"},
+	} {
+		v := ask(tc.name, tc.at)
+		if v.Action != tc.action || len(v.Tunnels) != len(tc.tunnels) || v.KillSwitch != tc.kill {
+			t.Errorf("%s at %q (%s): %+v", tc.name, tc.at, tc.extra, v)
+			continue
+		}
+		for i := range tc.tunnels {
+			if v.Tunnels[i] != tc.tunnels[i] {
+				t.Errorf("%s at %q: tunnels %v", tc.name, tc.at, v.Tunnels)
+			}
+		}
+		if tc.action == config.ActionRouter && v.RouterPolicy != "Tokyo" {
+			t.Errorf("router policy %q", v.RouterPolicy)
+		}
 	}
-	c.Mimic = &config.Mimic{Router: "k"}
-	if v := New(c, nil).Decide(Flow{Dst: netip.MustParseAddr("1.2.3.4")}); v.Action != config.ActionDirect {
-		t.Errorf("no tunnel: %+v", v)
+	if v := ask("via.example", "O"); v.Via != "Home" || v.Place != "Office" {
+		t.Errorf("names: %+v", v)
 	}
-	c.Mimic = &config.Mimic{Router: "other"}
-	if err := c.Validate(); err == nil {
-		t.Error("unsaved router accepted")
+	bad := *c
+	bad.Policies = []config.Policy{{ID: 1, Name: "x", Enabled: true, Action: config.ActionVia, Via: "nowhere", Tunnels: []string{"own"}}}
+	if err := bad.Validate(); err == nil {
+		t.Error("via an unsaved router accepted")
+	}
+	bad.Policies = []config.Policy{{ID: 1, Name: "x", Enabled: true, Tunnels: []string{"own"}, OtherRouters: config.Place{Action: config.PlaceRouterPolicy}}}
+	if err := bad.Validate(); err == nil {
+		t.Error("router policy without a name accepted")
 	}
 }
