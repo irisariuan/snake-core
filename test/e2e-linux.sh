@@ -16,12 +16,17 @@ if [ "${1:-}" != "inside" ]; then
 fi
 BIN=$2
 T="$BIN/e2etool"
+# /etc/resolv.conf is often a link into /run (systemd-resolved on the
+# CI runners): find the real file before /run is replaced.
+RC=$(readlink -f /etc/resolv.conf)
 mount -t tmpfs tmpfs /run 2>/dev/null || true
 # The system resolver is the test DNS server, which knows the WireGuard
 # server's name: the helper must look it up before it reads its
 # interface (bind mount, private to this mount namespace).
 echo "nameserver 10.0.0.1" > "$BIN/resolv.conf"
-mount --bind "$BIN/resolv.conf" /etc/resolv.conf
+mkdir -p "$(dirname "$RC")"
+[ -e "$RC" ] || touch "$RC"
+mount --bind "$BIN/resolv.conf" "$RC"
 mkdir -p /run/netns
 ip link set lo up
 ip netns add srv
