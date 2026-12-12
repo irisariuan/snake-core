@@ -79,12 +79,16 @@ func echoTCP(t *testing.T, tun *Tunnel, size int) {
 }
 
 func TestImportAndCarry(t *testing.T) {
-	for _, via := range []string{"quic", "ws"} {
+	for _, via := range []string{"quic", "quic+bbr", "ws"} {
 		t.Run(via, func(t *testing.T) {
 			s := startServer(t)
 			c, err := Import(s.Invite, "macbook")
 			if err != nil {
 				t.Fatal(err)
+			}
+			if via == "quic+bbr" {
+				via = "quic"
+				c.QUIC.Congestion = "bbr"
 			}
 			if !auth.ValidPin(c.Pin) || !strings.Contains(c.Key, "PRIVATE KEY") {
 				t.Fatalf("import made no usable key: pin %q", c.Pin)
@@ -231,3 +235,15 @@ func TestImportRefusesBadInvites(t *testing.T) {
 
 var _ = net.IPv4len
 var _ http.Handler
+
+func TestCongestionSetting(t *testing.T) {
+	s := startServer(t)
+	c, err := Import(s.Invite, "macbook")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.QUIC.Congestion = "cubic"
+	if _, err := Parse(c.Text()); err == nil {
+		t.Fatal("an unknown congestion control was taken")
+	}
+}

@@ -148,7 +148,7 @@ func Start() (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	fast, err := transport.ListenFast("127.0.0.1:0", knock, ep)
+	fast, err := transport.ListenFast("127.0.0.1:0", knock, ep, transport.CongestionNone)
 	if err != nil {
 		return nil, err
 	}

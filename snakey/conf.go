@@ -48,6 +48,11 @@ type QUIC struct {
 	Addr       string `json:"addr"`
 	ServerName string `json:"server_name,omitempty"`
 	KnockKey   string `json:"knock_key"`
+	// Congestion is the congestion control for what this device sends
+	// on the fast path: "" (none: the connections inside the tunnel
+	// run their own) or "bbr" (paced; can help on a lossy or busy
+	// uplink). The snakey library's transport.Congestion.
+	Congestion string `json:"congestion,omitempty"`
 }
 
 // WS is the WebSocket transport, for use behind a CDN.
@@ -169,7 +174,11 @@ func (c *Conf) build() (*tunnel.Dialer, []transport.Target, error) {
 		if c.QUIC.Addr == "" {
 			return nil, nil, errors.New("quic has no address")
 		}
-		byName["quic"] = transport.Target{Fast: &transport.FastTarget{Addr: c.QUIC.Addr, ServerName: c.QUIC.ServerName, Knock: knock, MTU: mtu}}
+		cc, err := transport.ParseCongestion(c.QUIC.Congestion)
+		if err != nil {
+			return nil, nil, err
+		}
+		byName["quic"] = transport.Target{Fast: &transport.FastTarget{Addr: c.QUIC.Addr, ServerName: c.QUIC.ServerName, Knock: knock, MTU: mtu, Congestion: cc}}
 	}
 	if c.WS != nil {
 		if c.WS.URL == "" {
