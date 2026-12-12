@@ -70,3 +70,39 @@ jobs:
           /tmp/snaked-app -h 2>&1 | head -5 || true
       - name: end to end (macOS)
         run: sudo env "PATH=$PATH" sh test/e2e-darwin.sh
+
+  ios:
+    # The core as the iPhone app uses it: built with gomobile, then the
+    # whole app (public repository snake-app) is built around it for the
+    # Simulator and, unsigned, for a real iPhone. The app is started in
+    # the Simulator, where it checks and saves a configuration with the
+    # core. Routing itself needs Apple's Network Extension: a real
+    # iPhone and the paid developer account.
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: the iPhone host's sockets on this Mac (bound to the real interface)
+        run: go test -count=1 -v -run 'TestAppleHost|TestChanDevice' ./platform
+      - name: core for iPhone (gomobile)
+        run: |
+          sh scripts/build-ios-core.sh build
+          find build/Mobile.xcframework -maxdepth 2
+          du -sh build/Mobile.xcframework/*
+      - name: the app's sources (same branch name when it exists, else main)
+        run: |
+          branch="${GITHUB_HEAD_REF:-$GITHUB_REF_NAME}"
+          git clone --depth 1 --branch "$branch" https://github.com/irisariuan/snake-app.git ../snake-app \
+            || git clone --depth 1 https://github.com/irisariuan/snake-app.git ../snake-app
+          git -C ../snake-app log --oneline -1
+          test -d ../snake-app/ios || { echo "snake-app has no ios folder on this branch yet"; exit 1; }
+          mkdir -p ../snake-app/ios/Kit/Frameworks
+          cp -R build/Mobile.xcframework ../snake-app/ios/Kit/Frameworks/
+      - name: app with the core, Simulator and iPhone (unsigned)
+        run: cd ../snake-app/ios && sh scripts/ci-build.sh
+      - name: the app with the core in the Simulator
+        run: cd ../snake-app/ios && sh scripts/ci-simulator.sh core
+

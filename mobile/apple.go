@@ -1,0 +1,90 @@
+//go:build darwin
+
+package mobile
+
+import (
+	"errors"
+	"runtime"
+	"runtime/debug"
+	"sync"
+
+	"github.com/irisariuan/snake-core/platform"
+)
+
+// iPhone and iPad. The core runs inside the app's packet tunnel
+// extension. Apple's API hands packets over as data, not through a
+// descriptor, so instead of Start(fd) there is StartFlow with a sink
+// for the packets going back to the system, and Inject for the ones
+// coming from it.
+//
+// Of Host, the iPhone app only needs Log: sockets are kept out of the
+// tunnel by binding them to the real interface here (SetNetwork says
+// which), iOS does not name the app behind a connection, and the
+// resolvers and the router come through SetNetwork too. Protect, App,
+// Gateway and Resolvers of the app's Host are not called.
+
+// PacketSink receives the packets for the device's apps, one IP packet
+// per call. The slice is only valid during the call.
+type PacketSink interface {
+	Packet(packet []byte)
+}
+
+// apple is the iPhone side of a Core.
+type apple struct {
+	mu   sync.Mutex
+	host *platform.AppleHost
+	dev  *platform.ChanDevice
+}
+
+var apples sync.Map // *Core -> *apple
+
+func (c *Core) apple() *apple {
+	a, _ := apples.LoadOrStore(c, &apple{host: &platform.AppleHost{}})
+	return a.(*apple)
+}
+
+// SetNetwork tells the core which real interface to use ("en0" and its
+// index, from NWPathMonitor) and the real network's resolvers
+// (addresses separated by commas). Call it before StartFlow and at
+// every change of the path; while routing, a changed network gives the
+// tunnels new sessions at once.
+func (c *Core) SetNetwork(ifName string, ifIndex int, resolvers string) {
+	if c.apple().host.SetNetwork(ifName, ifIndex, parseAddrs(resolvers)) {
+		c.NetworkChanged()
+	}
+}
+
+// StartFlow routes the packets handed to Inject until Stop. The
+// extension must have given the virtual interface the addresses and
+// resolvers of TunSetup.
+func (c *Core) StartFlow(sink PacketSink) error {
+	if sink == nil {
+		return errors.New("no packet sink")
+	}
+	if runtime.GOOS == "ios" {
+		// iOS ends a tunnel extension that uses too much memory. The
+		// limit makes Go collect sooner instead of growing.
+		debug.SetMemoryLimit(32 << 20)
+	}
+	a := c.apple()
+	dev := platform.NewChanDevice("snake", platform.MTU, 1024, sink.Packet)
+	if err := c.start(platform.NewHosted(dev, "snake", a.host)); err != nil {
+		return err
+	}
+	a.mu.Lock()
+	a.dev = dev
+	a.mu.Unlock()
+	return nil
+}
+
+// Inject hands over one IP packet the system routed into the tunnel.
+// The packet is copied.
+func (c *Core) Inject(packet []byte) {
+	a := c.apple()
+	a.mu.Lock()
+	dev := a.dev
+	a.mu.Unlock()
+	if dev != nil {
+		dev.Inject(packet)
+	}
+}
