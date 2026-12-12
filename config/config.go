@@ -63,10 +63,14 @@ type Policy struct {
 	Enabled bool   `json:"enabled"`
 	// Action is tunnel (default), direct or block.
 	Action string `json:"action,omitempty"`
-	// Tunnels in priority order. In isolated mode they are IDs of the
-	// device's own tunnels; in connected mode, tunnel IDs of the router.
-	Tunnels    []string `json:"tunnels,omitempty"`
-	KillSwitch bool     `json:"kill_switch,omitempty"` // block instead of direct when no tunnel is usable
+	// Tunnels are the device's own tunnels, in priority order.
+	Tunnels []string `json:"tunnels,omitempty"`
+	// RouterPolicy names the policy of the home router that carries this
+	// policy's connections while the device is at home in connected
+	// mode (the router must offer it to client apps). Empty: at home
+	// the connections go out as the router routes them by itself.
+	RouterPolicy string `json:"router_policy,omitempty"`
+	KillSwitch   bool   `json:"kill_switch,omitempty"` // block instead of direct when no tunnel is usable
 	// Apps and ExcludeApps are app rules, see ParseApp.
 	Apps        []string `json:"apps,omitempty"`
 	ExcludeApps []string `json:"exclude_apps,omitempty"`
@@ -86,11 +90,24 @@ type RuleList struct {
 	CIDRs       []string `json:"cidrs,omitempty"`
 }
 
-// Router is the paired router of connected mode.
+// Router is the home router of connected mode. The device is at home
+// when the network's router proves it holds this key. Nothing secret is
+// kept: the router gives the app no token and no tunnel settings.
 type Router struct {
-	URL   string `json:"url"`             // https://<router>:8445
-	Token string `json:"token,omitempty"` // this device's own token
-	Name  string `json:"name,omitempty"`
+	Key  string `json:"key"`            // the router's public key, base64
+	Name string `json:"name,omitempty"` // shown in the app
+	Port int    `json:"port,omitempty"` // of the router's snake API; 0: 8444
+}
+
+// DefaultRouterPort is the router's snake API port unless changed there.
+const DefaultRouterPort = 8444
+
+// APIPort is the port of the router's snake API.
+func (r *Router) APIPort() int {
+	if r == nil || r.Port == 0 {
+		return DefaultRouterPort
+	}
+	return r.Port
 }
 
 // Config is the whole client configuration.
@@ -231,14 +248,12 @@ func (c *Config) Validate() error {
 		pids[p.ID] = true
 		switch p.Action {
 		case "", ActionTunnel:
-			if len(p.Tunnels) == 0 {
+			if len(p.Tunnels) == 0 && (c.Mode != ModeConnected || p.RouterPolicy == "") {
 				return fmt.Errorf("%s: no tunnel chosen", where)
 			}
-			if c.Mode == ModeIsolated {
-				for _, t := range p.Tunnels {
-					if !ids[t] {
-						return fmt.Errorf("%s: unknown tunnel %q", where, t)
-					}
+			for _, t := range p.Tunnels {
+				if !ids[t] {
+					return fmt.Errorf("%s: unknown tunnel %q", where, t)
 				}
 			}
 		case ActionDirect, ActionBlock:

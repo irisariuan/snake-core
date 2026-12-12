@@ -7,15 +7,18 @@ package engine
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/netip"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/irisariuan/snake-core/config"
 	"github.com/irisariuan/snake-core/decide"
+	"github.com/irisariuan/snake-core/tag"
 )
 
 // Platform is what the operating system shim provides.
@@ -61,6 +64,11 @@ type Engine struct {
 	dec     *decide.Engine
 	tunnels map[string]Tunnel
 
+	// home is set while the device is at home in connected mode: the
+	// router carries the connections, see SetHome.
+	home   map[int]RouterRoute
+	atHome bool
+
 	names *names
 
 	direct, tunnel, blocked, failed, dns atomic.Uint64
@@ -96,6 +104,27 @@ func New(p Platform) *Engine {
 func (e *Engine) Set(dec *decide.Engine, tunnels map[string]Tunnel) {
 	e.mu.Lock()
 	e.dec, e.tunnels = dec, tunnels
+	e.mu.Unlock()
+}
+
+// RouterRoute is how connections of one of the device's policies are
+// handed to the home router: marked for a policy of the router.
+type RouterRoute struct {
+	// Name of the router's policy.
+	Name string
+	// Mark is put on each connection. The zero Mark means the router
+	// does not offer the policy (any more): the kill switch decides.
+	Mark func(dst netip.AddrPort) (tag.Mark, error)
+}
+
+// SetHome says whether the device is at home in connected mode, and the
+// route of each policy that names a policy of the router (by the
+// device's policy id). At home the device's own tunnels are not used:
+// the router routes, and the device only marks the connections of those
+// policies. Connections of other policies go out unmarked.
+func (e *Engine) SetHome(at bool, routes map[int]RouterRoute) {
+	e.mu.Lock()
+	e.atHome, e.home = at, routes
 	e.mu.Unlock()
 }
 
@@ -142,6 +171,13 @@ type route struct {
 	// thenDirect: when no tunnel carries it, go out directly (no kill
 	// switch).
 	thenDirect bool
+	// router: at home, hand the connection to this policy of the router.
+	router *RouterRoute
+	// lost: the router's policy this connection needs is not offered.
+	lost string
+	// skipped says, per tunnel of the policy that cannot carry this
+	// connection, why not.
+	skipped []string
 }
 
 type namedTunnel struct {
@@ -159,8 +195,36 @@ func (e *Engine) plan(f decide.Flow) route {
 	case config.ActionBlock:
 		r.via = "block"
 	case config.ActionTunnel:
+		if e.atHome {
+			rr, named := e.home[v.Policy]
+			switch {
+			case !named:
+				// No policy of the router chosen: the router routes
+				// it by its own rules.
+				r.via = "direct"
+			case rr.Mark != nil:
+				r.router = &rr
+				r.via = "router:" + rr.Name
+			case v.KillSwitch:
+				r.via = "block"
+				r.lost = rr.Name
+			default:
+				r.via = "direct"
+			}
+			return r
+		}
 		for _, id := range v.Tunnels {
-			if t, ok := e.tunnels[id]; ok && (!f.Dst.IsValid() || t.Has(f.Dst)) {
+			t, ok := e.tunnels[id]
+			switch {
+			case !ok:
+				r.skipped = append(r.skipped, id+" is not connected")
+			case f.Dst.IsValid() && !t.Has(f.Dst):
+				fam := "IPv6"
+				if f.Dst.Unmap().Is4() {
+					fam = "IPv4"
+				}
+				r.skipped = append(r.skipped, id+" has no "+fam+" address")
+			default:
 				r.tuns = append(r.tuns, namedTunnel{id, t})
 			}
 		}
@@ -180,7 +244,15 @@ func (e *Engine) dial(ctx context.Context, r route, network string, dst netip.Ad
 		c, err := e.dialDirect(ctx, network, dst)
 		return c, "direct", err
 	}
-	var last error
+	if r.router != nil {
+		m, err := r.router.Mark(dst)
+		if err != nil {
+			return nil, "block", err
+		}
+		c, err := e.dialDirect(tag.With(ctx, m), network, dst)
+		return c, r.via, err
+	}
+	tried := append([]string(nil), r.skipped...)
 	for _, nt := range r.tuns {
 		dctx, cancel := context.WithTimeout(ctx, e.DialTimeout)
 		c, err := nt.t.DialContext(dctx, network, dst.String())
@@ -188,22 +260,34 @@ func (e *Engine) dial(ctx context.Context, r route, network string, dst netip.Ad
 		if err == nil {
 			return c, nt.id, nil
 		}
-		last = err
+		if errors.Is(err, context.DeadlineExceeded) {
+			err = fmt.Errorf("no answer within %v", e.DialTimeout)
+		}
+		tried = append(tried, "through "+nt.id+": "+err.Error())
 	}
 	if r.thenDirect {
 		c, err := e.dialDirect(ctx, network, dst)
 		return c, "direct", err
 	}
-	if last == nil {
-		last = errKill
+	if len(r.tuns) == 0 {
+		// Nothing was tried: say why, so an IPv6 address refused for
+		// an IPv4-only tunnel does not read like a broken tunnel.
+		if len(tried) == 0 {
+			return nil, "block", errKill
+		}
+		return nil, "block", fmt.Errorf("%w (%s)", errKill, strings.Join(tried, "; "))
 	}
-	return nil, "block", last
+	return nil, "block", errors.New(strings.Join(tried, "; "))
 }
 
 func (e *Engine) dialDirect(ctx context.Context, network string, dst netip.AddrPort) (net.Conn, error) {
 	ctx, cancel := context.WithTimeout(ctx, e.DialTimeout)
 	defer cancel()
-	return e.plat.DialDirect(ctx, network, dst)
+	c, err := e.plat.DialDirect(ctx, network, dst)
+	if errors.Is(err, context.DeadlineExceeded) {
+		err = fmt.Errorf("no answer within %v", e.DialTimeout)
+	}
+	return c, err
 }
 
 // TCP implements capture.Handler.
@@ -216,6 +300,9 @@ func (e *Engine) TCP(src, dst netip.AddrPort, accept func() (net.Conn, error), r
 		rec.Name = chain[0]
 	}
 	if r.via == "block" {
+		if r.lost != "" {
+			rec.Error = fmt.Sprintf("the router does not offer its policy %q and the kill switch is on", r.lost)
+		}
 		reject()
 		e.record(rec)
 		return
@@ -358,7 +445,8 @@ func (e *Engine) resolve(app config.App, server netip.AddrPort, q []byte) []byte
 	}
 	// A blocked name still resolves, as on the router: the connection
 	// is what gets refused.
-	if r.via == "block" {
+	// At home the router resolves, by its own rules.
+	if r.via == "block" || r.router != nil {
 		r = route{via: "direct"}
 	}
 	var resp []byte

@@ -144,11 +144,24 @@ func TestValidate(t *testing.T) {
 			t.Errorf("case %d: accepted", i)
 		}
 	}
-	// Connected mode: tunnel ids are the router's, not checked locally.
+	// Connected mode: a policy may name a policy of the router and have
+	// no tunnel of the device (then it only works at home); a tunnel it
+	// does name must still exist on the device.
 	c := cfg()
 	c.Mode = config.ModeConnected
-	c.Policies[1].Tunnels = []string{"wgx3"}
+	c.Policies[1].Tunnels = nil
+	c.Policies[1].RouterPolicy = "Tokyo apps"
 	if err := c.Validate(); err != nil {
 		t.Error(err)
+	}
+	c.Policies[1].Tunnels = []string{"wgx3"}
+	if err := c.Validate(); err == nil {
+		t.Error("connected mode accepted a tunnel the device does not have")
+	}
+	c = cfg()
+	c.Policies[1].Tunnels = nil
+	c.Policies[1].RouterPolicy = "Tokyo apps"
+	if err := c.Validate(); err == nil {
+		t.Error("isolated mode accepted a policy without a tunnel")
 	}
 }

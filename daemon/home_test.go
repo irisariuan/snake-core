@@ -1,0 +1,171 @@
+package daemon
+
+import (
+	"context"
+	"net"
+	"net/netip"
+	"strings"
+	"syscall"
+	"testing"
+
+	"github.com/irisariuan/snake-core/config"
+	"github.com/irisariuan/snake-core/decide"
+	"github.com/irisariuan/snake-core/engine"
+	"github.com/irisariuan/snake-core/router"
+	"github.com/irisariuan/snake-core/router/routertest"
+	"github.com/irisariuan/snake-core/tag"
+	"golang.zx2c4.com/wireguard/tun"
+)
+
+// fakeSys is a network whose router is at gw; direct connections are real
+// loopback sockets that carry out marks, like the platforms' own.
+type fakeSys struct{ gw netip.Addr }
+
+func (fakeSys) Device() tun.Device       { return nil }
+func (fakeSys) Name() string             { return "test0" }
+func (fakeSys) Mark() uint32             { return 0 }
+func (fakeSys) Protect(netip.Addr) error { return nil }
+func (fakeSys) Close() error             { return nil }
+func (s fakeSys) Gateway() netip.Addr    { return s.gw }
+func (fakeSys) App(string, netip.AddrPort, netip.AddrPort) config.App {
+	return config.App{}
+}
+func (fakeSys) DialDirect(ctx context.Context, network string, dst netip.AddrPort) (net.Conn, error) {
+	d := net.Dialer{ControlContext: func(ctx context.Context, nw, addr string, c syscall.RawConn) error {
+		var serr error
+		if err := c.Control(func(fd uintptr) { serr = tag.Apply(ctx, nw, addr, fd) }); err != nil {
+			return err
+		}
+		return serr
+	}}
+	return d.DialContext(ctx, network, dst.String())
+}
+
+func TestHome(t *testing.T) {
+	f, err := routertest.Start(router.Info{Version: "v1.4.0", Flows: true, FlowSeconds: 30, Policies: []router.Policy{
+		{ID: 4, Name: "Tokyo apps", Tag: 27, Tunnels: []string{"wgc1"}},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	// A plain server that the "tagged" connection goes to.
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	go func() {
+		for {
+			c, err := l.Accept()
+			if err != nil {
+				return
+			}
+			c.Close()
+		}
+	}()
+	dst := netip.MustParseAddrPort(l.Addr().String())
+
+	sys := fakeSys{gw: f.Addr().Addr()}
+	cfg := config.Default()
+	cfg.Tunnels = []config.Tunnel{{ID: "own", Type: config.TypeWireGuard}}
+	cfg.Policies = []config.Policy{
+		{ID: 1, Name: "browser", Enabled: true, Tunnels: []string{"own"}, RouterPolicy: "Tokyo apps", CIDRs: []string{"127.0.0.0/8"}, KillSwitch: true},
+		{ID: 2, Name: "work", Enabled: true, Tunnels: []string{"own"}, RouterPolicy: "Work", Apps: []string{"name:Slack"}},
+	}
+	d := &Daemon{sys: sys, eng: engine.New(sys), cfg: cfg, logf: t.Logf, homeKick: make(chan struct{}, 1)}
+	set := func(change func(*config.Config)) HomeStatus {
+		t.Helper()
+		c := *d.cfg
+		change(&c)
+		if err := c.Validate(); err != nil {
+			t.Fatal(err)
+		}
+		d.mu.Lock()
+		d.cfg = &c
+		d.eng.Set(decide.New(&c, nil), nil)
+		d.mu.Unlock()
+		return d.CheckHome(context.Background())
+	}
+
+	if st := d.CheckHome(context.Background()); st.State != HomeOff || st.Router != "" {
+		t.Fatalf("isolated mode: %+v", st)
+	}
+	// Connected, no router saved: the router here is reported, not trusted.
+	st := set(func(c *config.Config) {
+		c.Mode = config.ModeConnected
+		c.Router = &config.Router{Port: int(f.Addr().Port())}
+	})
+	if st.State != HomeFound || st.Key != f.PublicKey() || st.Fingerprint == "" || len(st.Policies) != 1 || st.Marking != "" {
+		t.Fatalf("unknown router: %+v", st)
+	}
+	// Another router's key saved: this is not home.
+	st = set(func(c *config.Config) {
+		c.Router = &config.Router{Port: int(f.Addr().Port()), Key: "O2onvM62pC1io6jQKm8Nc2UyFXcd4kOmOsBIoYtZ2ik="}
+	})
+	if st.State != HomeFound {
+		t.Fatalf("a router with another key: %+v", st)
+	}
+	// This router's key saved: home.
+	st = set(func(c *config.Config) { c.Router = &config.Router{Port: int(f.Addr().Port()), Key: f.PublicKey()} })
+	if st.State != HomeAt || len(st.Missing) != 1 || st.Missing[0] != "Work" || !strings.Contains(st.Error, "Work") {
+		t.Fatalf("home: %+v", st)
+	}
+	wantMarking := "register"
+	if routertest.SeesDSCP() {
+		wantMarking = "tag"
+	}
+	if st.Marking != wantMarking {
+		t.Fatalf("marking %q, want %q", st.Marking, wantMarking)
+	}
+	if got := d.Status().Home; got.State != HomeAt || got.Checked.IsZero() {
+		t.Fatalf("status: %+v", got)
+	}
+
+	// The network strips the tag (or the router cannot tell): connections
+	// are registered instead, with the port they really come from.
+	f.HideDSCP(true)
+	if st = d.CheckHome(context.Background()); st.State != HomeAt || st.Marking != "register" {
+		t.Fatalf("no tag seen: %+v", st)
+	}
+	d.eng.TCP(netip.MustParseAddrPort("198.18.0.1:50000"), dst, func() (net.Conn, error) {
+		a, b := net.Pipe()
+		b.Close()
+		return a, nil
+	}, func() { t.Error("the connection was refused") })
+	fl := f.Flows()
+	if len(fl) != 1 || fl[0].Policy != 4 || fl[0].Proto != "tcp" || fl[0].Dst != dst.Addr().String() || fl[0].Port == 0 {
+		t.Fatalf("registered connections: %+v", fl)
+	}
+	recs := d.Records()
+	if len(recs) != 1 || recs[0].Via != "router:Tokyo apps" || recs[0].Error != "" {
+		t.Fatalf("records: %+v", recs)
+	}
+
+	// Neither works: the kill switch decides, nothing leaves unmarked.
+	f.SetInfo(router.Info{Version: "v1.4.0", Policies: []router.Policy{{ID: 4, Name: "Tokyo apps", Tag: 27}}})
+	if st = d.CheckHome(context.Background()); st.State != HomeAt || st.Marking != "" || st.Error == "" {
+		t.Fatalf("no marking possible: %+v", st)
+	}
+	refused := false
+	d.eng.TCP(netip.MustParseAddrPort("198.18.0.1:50001"), dst, func() (net.Conn, error) {
+		t.Error("a connection that cannot be marked was let out")
+		a, b := net.Pipe()
+		b.Close()
+		return a, nil
+	}, func() { refused = true })
+	if !refused {
+		t.Error("kill switch did not refuse")
+	}
+
+	// The router is gone (another network): away, own tunnels apply.
+	f.Close()
+	if st = d.CheckHome(context.Background()); st.State != HomeAway || st.Error == "" {
+		t.Fatalf("router gone: %+v", st)
+	}
+	// No router at all.
+	d.sys = fakeSys{}
+	if st = d.CheckHome(context.Background()); st.State != HomeAway {
+		t.Fatalf("no gateway: %+v", st)
+	}
+}

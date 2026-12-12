@@ -12,6 +12,7 @@ import (
 
 	"github.com/irisariuan/snake-core/config"
 	"github.com/irisariuan/snake-core/procinfo"
+	"github.com/irisariuan/snake-core/tag"
 	"golang.org/x/sys/unix"
 	"golang.zx2c4.com/wireguard/tun"
 )
@@ -76,13 +77,23 @@ func (l *linux) Device() tun.Device { return l.dev }
 func (l *linux) Name() string       { return l.name }
 func (l *linux) Mark() uint32       { return mark }
 
+func (l *linux) Gateway() netip.Addr {
+	out, err := run("ip", "-4", "route", "show", "default")
+	if err != nil {
+		return netip.Addr{}
+	}
+	return gatewayOf(out)
+}
+
 func (l *linux) Protect(netip.Addr) error { return nil } // the mark does it
 
 func (l *linux) DialDirect(ctx context.Context, network string, dst netip.AddrPort) (net.Conn, error) {
-	d := net.Dialer{Control: func(_, _ string, c syscall.RawConn) error {
+	d := net.Dialer{ControlContext: func(ctx context.Context, nw, addr string, c syscall.RawConn) error {
 		var serr error
 		if err := c.Control(func(fd uintptr) {
-			serr = unix.SetsockoptInt(int(fd), unix.SOL_SOCKET, unix.SO_MARK, mark)
+			if serr = unix.SetsockoptInt(int(fd), unix.SOL_SOCKET, unix.SO_MARK, mark); serr == nil {
+				serr = tag.Apply(ctx, nw, addr, fd)
+			}
 		}); err != nil {
 			return err
 		}

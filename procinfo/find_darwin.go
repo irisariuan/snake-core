@@ -3,6 +3,7 @@
 package procinfo
 
 import (
+	"encoding/binary"
 	"net/netip"
 	"unsafe"
 
@@ -18,6 +19,14 @@ const (
 	procInfoCallPidInfo = 2
 	procPidPathInfo     = 11
 	procPidPathMax      = 4 * 1024
+	// Flavor PROC_PIDT_SHORTBSDINFO 13 fills struct proc_bsdshortinfo
+	// (bsd/sys/proc_info.h): uint32 pbsi_pid at 0, uint32 pbsi_ppid at
+	// 4, 64 bytes in all. It needs no privilege (bsd/kern/proc_info.c
+	// proc_pidinfo: NO_CHECK_SAME_USER for this flavor).
+	procPidShortBSDInfo = 13
+	shortBSDInfoSize    = 64
+	// maxParents bounds the walk up the process tree.
+	maxParents = 16
 )
 
 func find(network string, src, dst netip.AddrPort) (config.App, bool) {
@@ -47,7 +56,39 @@ func find(network string, src, dst netip.AddrPort) (config.App, bool) {
 		pid = o.pid
 		path = pidPath(pid)
 	}
-	return config.App{PID: pid, Path: path}, path != ""
+	return config.App{PID: pid, Path: path, Parents: parents(pid)}, path != ""
+}
+
+// parents lists the executable paths of the programs above pid in the
+// process tree, nearest first, up to but not including launchd (pid 1).
+// A program started by launchd itself (an app opened from the Dock, an
+// XPC service of an app) has none.
+func parents(pid int) []string {
+	var out []string
+	seen := map[int]bool{pid: true}
+	for i := 0; i < maxParents; i++ {
+		pp := parentOf(pid)
+		if pp <= 1 || seen[pp] {
+			break
+		}
+		seen[pp] = true
+		if p := pidPath(pp); p != "" {
+			out = append(out, p)
+		}
+		pid = pp
+	}
+	return out
+}
+
+// parentOf returns the parent's process id, 0 when it is not known.
+func parentOf(pid int) int {
+	var buf [shortBSDInfoSize]byte
+	_, _, errno := unix.Syscall6(unix.SYS_PROC_INFO, procInfoCallPidInfo, uintptr(pid), procPidShortBSDInfo, 0,
+		uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)))
+	if errno != 0 || int(binary.LittleEndian.Uint32(buf[0:4])) != pid {
+		return 0
+	}
+	return int(binary.LittleEndian.Uint32(buf[4:8]))
 }
 
 func pidPath(pid int) string {

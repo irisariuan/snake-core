@@ -36,6 +36,9 @@ type System interface {
 	DialDirect(ctx context.Context, network string, dst netip.AddrPort) (net.Conn, error)
 	// App finds the program that owns a connection.
 	App(network string, src, dst netip.AddrPort) config.App
+	// Gateway is the IPv4 router of the real network, the zero address
+	// when there is none.
+	Gateway() netip.Addr
 	// Mark is the packet mark that keeps a tunnel's own packets out of
 	// the capture (0 where the platform uses Protect instead).
 	Mark() uint32

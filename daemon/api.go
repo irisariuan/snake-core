@@ -16,6 +16,7 @@ import (
 //	GET  /v1/status    tunnels, totals
 //	GET  /v1/config    the configuration (holds tunnel keys)
 //	PUT  /v1/config    validate, save and apply a configuration
+//	POST /v1/home/check  look at the network again now (connected mode) -> status
 //	GET  /v1/records   the newest decided connections
 //	POST /v1/test      {"app":"/path","id":"bundle.id","name":"host","dst":"1.2.3.4"} -> verdict
 //
@@ -40,6 +41,10 @@ func (d *Daemon) Handler() http.Handler {
 			fail(w, http.StatusBadRequest, err.Error())
 			return
 		}
+		writeJSON(w, d.Status())
+	})
+	mux.HandleFunc("POST /v1/home/check", func(w http.ResponseWriter, r *http.Request) {
+		d.CheckHome(r.Context())
 		writeJSON(w, d.Status())
 	})
 	mux.HandleFunc("GET /v1/records", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, d.Records()) })
