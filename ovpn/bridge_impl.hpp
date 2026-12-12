@@ -9,6 +9,7 @@
 
 #include <cstdlib>
 #include <cstring>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -38,13 +39,22 @@ class Client;
 // hook for a host that brings its own (openvpn/tun/extern). Packets
 // from the server go to Go with snakeOvpnPacket; packets from Go arrive
 // through Client::inject, posted to the library's thread.
+class CallTun;
+
+// Which tunnel device is running. The client and every device share
+// it, so a device that ends after the client's own members are gone
+// (the library's session is torn down last) still finds its lock.
+// (Locking a destroyed mutex is an error on Windows.)
+struct TunLink
+{
+    std::mutex lock;
+    CallTun *tun = nullptr;
+};
+
 class CallTun : public TunClient
 {
   public:
-    CallTun(openvpn_io::io_context &io, Client &owner_arg, const ExternalTun::Config &conf, TunClientParent &parent_arg)
-        : io_context(io), owner(owner_arg), tun_prop(conf.tun_prop), frame(conf.frame), stats(conf.stats), parent(parent_arg), state(new TunProp::State())
-    {
-    }
+    CallTun(openvpn_io::io_context &io, Client &owner_arg, const ExternalTun::Config &conf, TunClientParent &parent_arg);
     ~CallTun() override { stop(); }
 
     void tun_start(const OptionList &opt, TransportClient &transcli, CryptoDCSettings &) override;
@@ -81,6 +91,7 @@ class CallTun : public TunClient
 
   private:
     Client &owner;
+    std::shared_ptr<TunLink> link;
     TunProp::Config tun_prop;
     Frame::Ptr frame;
     SessionStats::Ptr stats;
@@ -120,21 +131,9 @@ class Client : public ClientAPI::OpenVPNClient
 
     // The running tunnel device; set and cleared on the library's
     // thread, read by inject from Go's.
-    std::mutex tun_lock;
-    CallTun *tun = nullptr;
+    std::shared_ptr<TunLink> link = std::make_shared<TunLink>();
 
-    void inject(const uint8_t *data, size_t len)
-    {
-        std::lock_guard<std::mutex> hold(tun_lock);
-        if (!tun)
-            return;
-        CallTun *target = tun;
-        openvpn_io::post(tun->io_context, [this, target, pkt = std::vector<uint8_t>(data, data + len)]
-                         {
-            // Still the same device? (It is only replaced on this thread.)
-            if (tun == target)
-                target->recv(pkt); });
-    }
+    void inject(const uint8_t *data, size_t len);
 #endif
     // What the server asked for, one setting per line, for Go.
     std::string spec;
@@ -244,8 +243,8 @@ void CallTun::tun_start(const OptionList &opt, TransportClient &transcli, Crypto
             return;
         }
         {
-            std::lock_guard<std::mutex> hold(owner.tun_lock);
-            owner.tun = this;
+            std::lock_guard<std::mutex> hold(link->lock);
+            link->tun = this;
         }
         running = true;
         parent.tun_connected();
@@ -260,9 +259,27 @@ void CallTun::tun_start(const OptionList &opt, TransportClient &transcli, Crypto
 void CallTun::stop()
 {
     running = false;
-    std::lock_guard<std::mutex> hold(owner.tun_lock);
-    if (owner.tun == this)
-        owner.tun = nullptr;
+    std::lock_guard<std::mutex> hold(link->lock);
+    if (link->tun == this)
+        link->tun = nullptr;
+}
+
+CallTun::CallTun(openvpn_io::io_context &io, Client &owner_arg, const ExternalTun::Config &conf, TunClientParent &parent_arg)
+    : io_context(io), owner(owner_arg), link(owner_arg.link), tun_prop(conf.tun_prop), frame(conf.frame), stats(conf.stats), parent(parent_arg), state(new TunProp::State())
+{
+}
+
+void Client::inject(const uint8_t *data, size_t len)
+{
+    std::lock_guard<std::mutex> hold(link->lock);
+    CallTun *target = link->tun;
+    if (!target)
+        return;
+    openvpn_io::post(target->io_context, [l = link, target, pkt = std::vector<uint8_t>(data, data + len)]
+                     {
+        // Still the same device? (It is only replaced on this thread.)
+        if (l->tun == target)
+            target->recv(pkt); });
 }
 
 bool CallTun::tun_send(BufferAllocated &buf)
