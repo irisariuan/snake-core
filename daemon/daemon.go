@@ -124,6 +124,10 @@ func (d *Daemon) apply(cfg *config.Config) {
 			}
 			var perr error
 			for _, ep := range tun.Endpoints() {
+				// A server on this machine is reached without leaving it.
+				if ep.IsLoopback() {
+					continue
+				}
 				perr = errors.Join(perr, d.sys.Protect(ep))
 			}
 			if perr != nil {

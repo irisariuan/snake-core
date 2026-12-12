@@ -6,6 +6,7 @@
 //	    UDP <ip>:53 answers A lookups from a fixed table;
 //	    WireGuard on <ip>:51820, inside it 10.9.0.1:80 answers "tunnel <peer address>".
 //	e2etool get <ip:port>          print what a TCP server says
+//	e2etool connect <ip:port>      print "connected" when a TCP connection opens
 //	e2etool lookup <server> <name> print the name's first address
 //	e2etool keys                   print two key pairs
 package main
@@ -55,6 +56,14 @@ func main() {
 		c.SetDeadline(time.Now().Add(5 * time.Second))
 		b, _ := io.ReadAll(c)
 		fmt.Println(string(b))
+	case "connect":
+		c, err := net.DialTimeout("tcp", os.Args[2], 8*time.Second)
+		if err != nil {
+			fmt.Println("ERROR", err)
+			os.Exit(1)
+		}
+		c.Close()
+		fmt.Println("connected")
 	case "lookup":
 		r := &net.Resolver{PreferGo: true, Dial: func(ctx context.Context, _, _ string) (net.Conn, error) {
 			return (&net.Dialer{}).DialContext(ctx, "udp", os.Args[2]+":53")

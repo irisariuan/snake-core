@@ -1,6 +1,7 @@
 name: ci
 on:
   push:
+    branches: [main]
   pull_request:
 permissions:
   contents: read
@@ -22,3 +23,17 @@ jobs:
           GOOS=windows GOARCH=amd64 go build ./...
       - name: end to end (Linux)
         run: sudo env "PATH=$PATH" sh test/e2e-linux.sh
+
+  mac:
+    # The helper for real on macOS 26: utun, routes, sockets outside the
+    # capture, the app lookup. Needs root, which the runner has.
+    runs-on: macos-26
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: go test ./...
+      - name: end to end (macOS)
+        run: sudo env "PATH=$PATH" sh test/e2e-darwin.sh
