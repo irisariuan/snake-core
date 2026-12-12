@@ -60,3 +60,63 @@ func TestLeakProtection(t *testing.T) {
 		t.Error("a DNS server name accepted")
 	}
 }
+
+func TestEncryptedDNSModes(t *testing.T) {
+	mk := func(dot, doh string) *Engine {
+		c := config.Default()
+		c.BlockDoT, c.BlockDoH = dot, doh
+		c.Tunnels = []config.Tunnel{{ID: "t", Type: config.TypeWireGuard, Enabled: true}}
+		c.Policies = []config.Policy{{ID: 1, Name: "browser", Enabled: true, Tunnels: []string{"t"}, Apps: []string{"name:Browser"},
+			Leak: config.Leak{BlockDoT: true, BlockDoH: true}}}
+		if err := c.Validate(); err != nil {
+			t.Fatal(err)
+		}
+		return New(c, nil)
+	}
+	browser := config.App{Path: "/Applications/Browser.app/Contents/MacOS/Browser"}
+	other := config.App{Path: "/usr/bin/curl"}
+	dot := func(app config.App) Flow {
+		return Flow{App: app, Dst: netip.MustParseAddr("1.1.1.1"), Network: "tcp", Port: 853}
+	}
+	doh := func(app config.App) Flow {
+		return Flow{App: app, Dst: netip.MustParseAddr("8.8.8.8"), Network: "tcp", Port: 443}
+	}
+	for _, tc := range []struct {
+		name     string
+		e        *Engine
+		f        Flow
+		wantRule string
+	}{
+		{"policy mode, policy app", mk("", ""), dot(browser), "leak:dot"},
+		{"policy mode, other app", mk("", ""), dot(other), ""},
+		{"always, other app dot", mk(config.BlockAlways, ""), dot(other), "dns:dot"},
+		{"always, other app doh", mk("", config.BlockAlways), doh(other), "dns:doh"},
+		{"always dot leaves doh", mk(config.BlockAlways, ""), doh(other), ""},
+		{"never overrides policy dot", mk(config.BlockNever, ""), dot(browser), ""},
+		{"never overrides policy doh", mk("", config.BlockNever), doh(browser), ""},
+		{"never dot keeps policy doh", mk(config.BlockNever, ""), doh(browser), "leak:doh"},
+	} {
+		v := tc.e.Decide(tc.f)
+		got := ""
+		if v.Action == config.ActionBlock {
+			got = v.Rule
+		}
+		if got != tc.wantRule {
+			t.Errorf("%s: rule %q (%+v), want %q", tc.name, got, v, tc.wantRule)
+		}
+	}
+	if why, ok := mk("", "").NoSuchName("Use-Application-DNS.net."); !ok || why != "dns:canary" {
+		t.Errorf("canary: %q %v", why, ok)
+	}
+	if _, ok := mk("", "").NoSuchName("dns.google"); ok {
+		t.Error("doh name refused in policy mode")
+	}
+	if _, ok := mk("", config.BlockAlways).NoSuchName("dns.google"); !ok {
+		t.Error("doh name resolved with always")
+	}
+	c := config.Default()
+	c.BlockDoT = "sometimes"
+	if err := c.Validate(); err == nil {
+		t.Error("bad mode accepted")
+	}
+}

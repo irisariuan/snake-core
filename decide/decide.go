@@ -68,6 +68,11 @@ type netRule struct {
 // when the configuration or the ASN data changes.
 type Engine struct {
 	pols []policy
+	// Device-wide encrypted DNS modes (config.BlockPolicy/Always/Never).
+	dot, doh string
+	// NoNames are names answered "no such name" (DoH names when DoH is
+	// refused for every app, canary names).
+	doHNames, canary bool
 	// Unsupported lists rules the client cannot honour yet, as
 	// "policy: rule" lines, for the UI to show.
 	Unsupported []string
@@ -75,7 +80,8 @@ type Engine struct {
 
 // New compiles the enabled policies. The configuration must be valid.
 func New(c *config.Config, asn ASNPrefixes) *Engine {
-	e := &Engine{}
+	e := &Engine{dot: c.BlockDoT, doh: c.BlockDoH, canary: c.CanaryOn()}
+	e.doHNames = e.doh == config.BlockAlways
 	for _, p := range c.Policies {
 		if !p.Enabled {
 			continue
@@ -180,12 +186,15 @@ func inNets(nets []netRule, a netip.Addr) (string, bool) {
 // Decide returns where the flow goes. A flow no policy matches goes out
 // directly (Matched false).
 func (e *Engine) Decide(f Flow) Verdict {
+	if rule := e.encryptedDNS(f); rule != "" {
+		return Verdict{Action: config.ActionBlock, Rule: rule, Matched: true, PolicyName: "Encrypted DNS (all apps)"}
+	}
 	for i := range e.pols {
 		p := &e.pols[i]
 		if !p.applies(f.App) {
 			continue
 		}
-		if rule := p.leak(f); rule != "" {
+		if rule := p.leak(f, e.dot != config.BlockNever, e.doh != config.BlockNever); rule != "" {
 			return p.verdict(config.ActionBlock, rule)
 		}
 		var res match.Result
@@ -223,22 +232,50 @@ func (e *Engine) Decide(f Flow) Verdict {
 // leak names the leak protection rule of the policy that refuses the
 // flow, or "". It covers every connection of the policy's apps (of every
 // app when the policy names none), like the router's covers its devices.
-func (p *policy) leak(f Flow) string {
+func (p *policy) leak(f Flow, dot, doh bool) string {
 	l := p.p.Leak
 	if p.action() != config.ActionTunnel || f.Network == "" {
 		return ""
 	}
 	switch {
-	case l.BlockDoT && f.Port == 853:
+	case dot && l.BlockDoT && f.Port == 853:
 		return "leak:dot"
 	case l.BlockQUIC && f.Network == "udp" && f.Port == 443:
 		return "leak:quic"
-	case l.BlockDoH && f.Port == 443 && config.IsDoH(f.Dst, f.Names):
+	case doh && l.BlockDoH && f.Port == 443 && config.IsDoH(f.Dst, f.Names):
 		return "leak:doh"
 	case l.IPv6 == config.LeakIPv6Block && f.Dst.IsValid() && !f.Dst.Unmap().Is4():
 		return "leak:ipv6"
 	}
 	return ""
+}
+
+// encryptedDNS refuses DNS over TLS / HTTPS for every app when the
+// device-wide switch says always.
+func (e *Engine) encryptedDNS(f Flow) string {
+	if f.Network == "" {
+		return ""
+	}
+	switch {
+	case e.dot == config.BlockAlways && f.Port == 853:
+		return "dns:dot"
+	case e.doh == config.BlockAlways && f.Port == 443 && config.IsDoH(f.Dst, f.Names):
+		return "dns:doh"
+	}
+	return ""
+}
+
+// NoSuchName reports whether a lookup of name is answered "no such
+// name" by the device itself, and why: a DoH resolver's name while DoH
+// is refused for every app, or a canary name.
+func (e *Engine) NoSuchName(name string) (string, bool) {
+	switch {
+	case e.canary && config.IsCanary(name):
+		return "dns:canary", true
+	case e.doHNames && config.IsDoHName(name):
+		return "dns:doh", true
+	}
+	return "", false
 }
 
 func (p *policy) action() string {

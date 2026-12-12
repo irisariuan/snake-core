@@ -51,6 +51,23 @@ func (w *world) serve(via, network string, dst netip.AddrPort) net.Conn {
 				}
 			}
 		}
+		if network == "tcp" && dst.Port() == 53 {
+			for {
+				var n [2]byte
+				if _, err := io.ReadFull(b, n[:]); err != nil {
+					return
+				}
+				q := make([]byte, int(n[0])<<8|int(n[1]))
+				if _, err := io.ReadFull(b, q); err != nil {
+					return
+				}
+				w.mu.Lock()
+				w.askedAt = append(w.askedAt, via+" tcp "+dst.Addr().String())
+				w.mu.Unlock()
+				resp := w.answer(via, q)
+				b.Write(append([]byte{byte(len(resp) >> 8), byte(len(resp))}, resp...))
+			}
+		}
 		if network == "udp" {
 			buf := make([]byte, 4096)
 			for {
@@ -142,6 +159,11 @@ type rig struct {
 
 func newRig(t *testing.T, pols []config.Policy) *rig {
 	t.Helper()
+	return newRigWith(t, pols, nil)
+}
+
+func newRigWith(t *testing.T, pols []config.Policy, set func(*config.Config)) *rig {
+	t.Helper()
 	w := &world{apps: map[uint16]config.App{}, down: map[string]bool{}, dns: map[string][]string{
 		"video.example":    {"edge.cdn.example"},
 		"edge.cdn.example": {"203.0.113.10", "203.0.113.11"},
@@ -151,6 +173,9 @@ func newRig(t *testing.T, pols []config.Policy) *rig {
 	c := config.Default()
 	c.Tunnels = []config.Tunnel{{ID: "tokyo", Type: config.TypeWireGuard, Enabled: true}, {ID: "nyc", Type: config.TypeWireGuard, Enabled: true}}
 	c.Policies = pols
+	if set != nil {
+		set(c)
+	}
 	if err := c.Validate(); err != nil {
 		t.Fatal(err)
 	}
@@ -471,5 +496,101 @@ func TestLeakDNSServer(t *testing.T) {
 	defer r.w.mu.Unlock()
 	if !slices.Contains(r.w.askedAt, "tokyo 10.64.0.99") || slices.Contains(r.w.askedAt, "tokyo 10.64.0.1") {
 		t.Errorf("asked: %v", r.w.askedAt)
+	}
+}
+
+// tcpLookup sends one A query over TCP to dst and returns the answer's
+// result code and addresses.
+func tcpLookup(t *testing.T, r *rig, dst, name string) (dnsmessage.RCode, []netip.Addr) {
+	t.Helper()
+	c, err := r.tnet.DialTCPAddrPort(netip.MustParseAddrPort(dst))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	c.SetDeadline(time.Now().Add(5 * time.Second))
+	b := dnsmessage.NewBuilder(nil, dnsmessage.Header{ID: 7, RecursionDesired: true})
+	b.StartQuestions()
+	b.Question(dnsmessage.Question{Name: dnsmessage.MustNewName(name + "."), Type: dnsmessage.TypeA, Class: dnsmessage.ClassINET})
+	q, _ := b.Finish()
+	if _, err := c.Write(append([]byte{0, byte(len(q))}, q...)); err != nil {
+		t.Fatal(err)
+	}
+	var n [2]byte
+	if _, err := io.ReadFull(c, n[:]); err != nil {
+		t.Fatal(err)
+	}
+	resp := make([]byte, int(n[0])<<8|int(n[1]))
+	if _, err := io.ReadFull(c, resp); err != nil {
+		t.Fatal(err)
+	}
+	var p dnsmessage.Parser
+	h, err := p.Start(resp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if h.ID != 7 {
+		t.Fatalf("id %d", h.ID)
+	}
+	a, _ := parseAnswer(resp)
+	return h.RCode, a.addrs
+}
+
+func TestDNSOverTCP(t *testing.T) {
+	r := newRig(t, []config.Policy{
+		{ID: 1, Name: "video", Enabled: true, Tunnels: []string{"tokyo"}, Domains: []string{"**.cdn.example"}},
+	})
+	// To any address: answered by the device, through the tunnel for a
+	// tunnelled name, over TCP all the way.
+	rc, addrs := tcpLookup(t, r, "8.8.8.8:53", "edge.cdn.example")
+	if rc != dnsmessage.RCodeSuccess || len(addrs) != 2 {
+		t.Fatalf("rcode %v addrs %v", rc, addrs)
+	}
+	rc, addrs = tcpLookup(t, r, "8.8.8.8:53", "plain.example")
+	if rc != dnsmessage.RCodeSuccess || len(addrs) != 1 {
+		t.Fatalf("rcode %v addrs %v", rc, addrs)
+	}
+	r.w.mu.Lock()
+	defer r.w.mu.Unlock()
+	if !slices.Contains(r.w.askedAt, "tokyo tcp 10.64.0.1") || !slices.Contains(r.w.askedAt, "direct tcp 8.8.8.8") {
+		t.Errorf("asked: %v", r.w.askedAt)
+	}
+}
+
+func TestEncryptedDNSNames(t *testing.T) {
+	pols := []config.Policy{{ID: 1, Name: "video", Enabled: true, Tunnels: []string{"tokyo"}, Domains: []string{"**.cdn.example"}}}
+	r := newRig(t, pols)
+	// Canary names: on by default.
+	if rc, _ := tcpLookup(t, r, "8.8.8.8:53", "use-application-dns.net"); rc != dnsmessage.RCodeNameError {
+		t.Errorf("canary rcode %v", rc)
+	}
+	if rc, _ := tcpLookup(t, r, "8.8.8.8:53", "mask.icloud.com"); rc != dnsmessage.RCodeNameError {
+		t.Errorf("relay canary rcode %v", rc)
+	}
+	if got := last(t, r.e); got.Via != "block" || got.Verdict.Rule != "dns:canary" {
+		t.Errorf("record %+v", got)
+	}
+	// DoH names resolve unless DoH is refused for every app.
+	r.w.dns["dns.google"] = []string{"8.8.4.4"}
+	if rc, _ := tcpLookup(t, r, "8.8.8.8:53", "dns.google"); rc != dnsmessage.RCodeSuccess {
+		t.Errorf("doh name rcode %v", rc)
+	}
+
+	off := false
+	r = newRigWith(t, pols, func(c *config.Config) { c.BlockDoH = config.BlockAlways; c.DoHCanary = &off })
+	r.w.dns["dns.google"] = []string{"8.8.4.4"}
+	r.w.dns["use-application-dns.net"] = []string{"192.0.2.1"}
+	if rc, _ := tcpLookup(t, r, "8.8.8.8:53", "dns.google"); rc != dnsmessage.RCodeNameError {
+		t.Errorf("doh name rcode %v", rc)
+	}
+	if rc, _ := tcpLookup(t, r, "8.8.8.8:53", "use-application-dns.net"); rc != dnsmessage.RCodeSuccess {
+		t.Errorf("canary off rcode %v", rc)
+	}
+	// And the connection itself is refused for every app.
+	if _, err := r.get(t, "8.8.4.4:443"); err == nil {
+		t.Error("DoH connection was carried")
+	}
+	if got := last(t, r.e); got.Verdict.Rule != "dns:doh" {
+		t.Errorf("record %+v", got)
 	}
 }

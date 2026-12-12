@@ -54,6 +54,33 @@ func mustPrefixes(list ...string) []netip.Prefix {
 	return out
 }
 
+// CanaryDomains make Firefox turn its DNS over HTTPS off and Apple
+// devices turn iCloud Private Relay off when they get "no such name"
+// (snake DefaultCanaryDomains).
+var CanaryDomains = []string{"use-application-dns.net", "mask.icloud.com", "mask-h2.icloud.com", "mask-api.icloud.com"}
+
+// IsCanary reports whether name is a canary name.
+func IsCanary(name string) bool {
+	name = strings.TrimSuffix(strings.ToLower(name), ".")
+	for _, d := range CanaryDomains {
+		if name == d {
+			return true
+		}
+	}
+	return false
+}
+
+// IsDoHName reports whether name is a well-known DoH host name.
+func IsDoHName(name string) bool {
+	name = strings.TrimSuffix(strings.ToLower(name), ".")
+	for _, d := range DoHDomains {
+		if name == d || strings.HasSuffix(name, "."+d) {
+			return true
+		}
+	}
+	return false
+}
+
 // IsDoH reports whether a connection to dst, looked up under names, goes
 // to a well-known DoH resolver.
 func IsDoH(dst netip.Addr, names []string) bool {

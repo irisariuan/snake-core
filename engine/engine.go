@@ -339,14 +339,21 @@ func (e *Engine) dialDirect(ctx context.Context, network string, dst netip.AddrP
 // TCP implements capture.Handler.
 func (e *Engine) TCP(src, dst netip.AddrPort, accept func() (net.Conn, error), reject func()) {
 	app := e.plat.App("tcp", src, dst)
-	// A lookup over TCP to the virtual resolver goes to a real one;
-	// nothing else lives at that address.
-	if real, ok := e.resolver(dst); real != dst || !ok {
-		if !ok || dst.Port() != 53 {
-			reject()
+	// Lookups over TCP are answered here as over UDP, whatever the
+	// address (the virtual resolver's goes to a real one). Nothing else
+	// lives at the virtual resolver's address.
+	real, ok := e.resolver(dst)
+	if dst.Port() == 53 && ok {
+		in, err := accept()
+		if err != nil {
 			return
 		}
-		dst = real
+		e.serveDNSTCP(app, real, in)
+		return
+	}
+	if real != dst || !ok {
+		reject()
+		return
 	}
 	chain := e.names.get(dst.Addr())
 	r := e.plan(decide.Flow{App: app, Names: chain, Dst: dst.Addr(), Network: "tcp", Port: dst.Port()})
@@ -488,16 +495,56 @@ func (e *Engine) serveDNS(src, dst netip.AddrPort, in net.Conn) {
 			if !ok {
 				return
 			}
-			if resp := e.resolve(app, server, q); resp != nil {
+			if resp := e.resolve(app, server, "udp", q); resp != nil {
 				in.Write(resp)
 			}
 		}()
 	}
 }
 
-func (e *Engine) resolve(app config.App, server netip.AddrPort, q []byte) []byte {
+// serveDNSTCP answers lookups over TCP (two-byte length before each
+// message, RFC 1035 4.2.2) the same way as over UDP, so a program
+// cannot get past the device's own answers by asking over TCP.
+func (e *Engine) serveDNSTCP(app config.App, server netip.AddrPort, in net.Conn) {
+	defer in.Close()
+	for {
+		in.SetReadDeadline(time.Now().Add(e.UDPIdle))
+		var n [2]byte
+		if _, err := io.ReadFull(in, n[:]); err != nil {
+			return
+		}
+		q := make([]byte, int(n[0])<<8|int(n[1]))
+		if _, err := io.ReadFull(in, q); err != nil {
+			return
+		}
+		resp := e.resolve(app, server, "tcp", q)
+		if resp == nil {
+			return
+		}
+		if _, err := in.Write(append([]byte{byte(len(resp) >> 8), byte(len(resp))}, resp...)); err != nil {
+			return
+		}
+	}
+}
+
+// resolve answers one lookup. network is how the program asked ("udp"
+// or "tcp"); the query goes on the same way, so a long answer that does
+// not fit a datagram still arrives whole over TCP.
+func (e *Engine) resolve(app config.App, server netip.AddrPort, network string, q []byte) []byte {
 	e.dns.Add(1)
 	name, ok := question(q)
+	if ok {
+		e.mu.RLock()
+		why, no := e.dec.NoSuchName(name)
+		e.mu.RUnlock()
+		if no {
+			if resp, err := nxdomain(q); err == nil {
+				e.record(Record{Time: time.Now(), Network: network, App: app, Dst: server.String(), Name: name,
+					Verdict: decide.Verdict{Action: config.ActionBlock, Rule: why, Matched: true, PolicyName: "Encrypted DNS (all apps)"}, Via: "block"})
+				return resp
+			}
+		}
+	}
 	var r route
 	if ok {
 		r = e.plan(decide.Flow{App: app, Names: []string{name}})
@@ -522,15 +569,15 @@ func (e *Engine) resolve(app config.App, server netip.AddrPort, q []byte) []byte
 		if !nt.t.Has(target.Addr()) {
 			continue
 		}
-		if resp = e.exchange(q, func(ctx context.Context) (net.Conn, error) {
-			return nt.t.DialContext(ctx, "udp", target.String())
+		if resp = e.exchange(network, q, func(ctx context.Context) (net.Conn, error) {
+			return nt.t.DialContext(ctx, network, target.String())
 		}); resp != nil {
 			break
 		}
 	}
 	if resp == nil && (r.via == "direct" || r.thenDirect) {
-		resp = e.exchange(q, func(ctx context.Context) (net.Conn, error) {
-			return e.plat.DialDirect(ctx, "udp", server)
+		resp = e.exchange(network, q, func(ctx context.Context) (net.Conn, error) {
+			return e.plat.DialDirect(ctx, network, server)
 		})
 	}
 	if resp == nil {
@@ -545,7 +592,7 @@ func (e *Engine) resolve(app config.App, server netip.AddrPort, q []byte) []byte
 }
 
 // exchange sends one query and waits for its answer.
-func (e *Engine) exchange(q []byte, dial func(context.Context) (net.Conn, error)) []byte {
+func (e *Engine) exchange(network string, q []byte, dial func(context.Context) (net.Conn, error)) []byte {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	c, err := dial(ctx)
@@ -554,6 +601,20 @@ func (e *Engine) exchange(q []byte, dial func(context.Context) (net.Conn, error)
 	}
 	defer c.Close()
 	c.SetDeadline(time.Now().Add(5 * time.Second))
+	if network == "tcp" {
+		if _, err := c.Write(append([]byte{byte(len(q) >> 8), byte(len(q))}, q...)); err != nil {
+			return nil
+		}
+		var n [2]byte
+		if _, err := io.ReadFull(c, n[:]); err != nil {
+			return nil
+		}
+		buf := make([]byte, int(n[0])<<8|int(n[1]))
+		if _, err := io.ReadFull(c, buf); err != nil {
+			return nil
+		}
+		return buf
+	}
 	if _, err := c.Write(q); err != nil {
 		return nil
 	}

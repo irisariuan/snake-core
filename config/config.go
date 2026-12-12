@@ -250,7 +250,29 @@ type Config struct {
 	// Router is the one saved router of older versions. Validate moves
 	// it into Routers (group "Home").
 	Router *Router `json:"router,omitempty"`
+	// BlockDoT and BlockDoH are the device-wide switches of encrypted
+	// DNS, as the router's settings: BlockPolicy ("" too: each policy's
+	// leak protection decides), BlockAlways (for every app) or
+	// BlockNever (overrides every policy). Refused, programs fall back
+	// to plain DNS, which the helper answers itself.
+	BlockDoT string `json:"block_dot,omitempty"`
+	BlockDoH string `json:"block_doh,omitempty"`
+	// DoHCanary answers the canary names (Firefox's
+	// use-application-dns.net, iCloud Private Relay's mask domains) with
+	// "no such name", which makes them turn their own encrypted DNS off.
+	// nil: on, as on the router.
+	DoHCanary *bool `json:"doh_canary,omitempty"`
 }
+
+// Device-wide encrypted DNS modes.
+const (
+	BlockPolicy = "policy"
+	BlockAlways = "always"
+	BlockNever  = "never"
+)
+
+// CanaryOn reports whether the canary names are answered "no such name".
+func (c *Config) CanaryOn() bool { return c.DoHCanary == nil || *c.DoHCanary }
 
 // OldRouterGroup is the group a router saved by an older version gets.
 const OldRouterGroup = "Home"
@@ -378,6 +400,11 @@ func (c *Config) Validate() error {
 		c.Routers[i].Group = strings.TrimSpace(r.Group)
 	}
 	c.movePoliciesToRouters()
+	for _, m := range []string{c.BlockDoT, c.BlockDoH} {
+		if m != "" && m != BlockPolicy && m != BlockAlways && m != BlockNever {
+			return fmt.Errorf("encrypted DNS %q: want policy, always or never", m)
+		}
+	}
 	ids := map[string]bool{}
 	for _, t := range c.Tunnels {
 		if t.ID == "" || strings.ContainsAny(t.ID, " \t/") {
