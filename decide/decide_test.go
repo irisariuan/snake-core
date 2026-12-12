@@ -13,7 +13,7 @@ func cfg() *config.Config {
 	c.RuleLists = []config.RuleList{{Name: "video", Domains: []string{"**.nflxvideo.net"}, CIDRs: []string{"203.0.113.0/24"}}}
 	c.Policies = []config.Policy{
 		{ID: 1, Name: "steam direct", Enabled: true, Action: config.ActionDirect, Apps: []string{"name:steam*"}},
-		{ID: 2, Name: "safari tokyo", Enabled: true, Tunnels: []string{"tokyo"}, Apps: []string{"/Applications/Safari.app"}, KillSwitch: true},
+		{ID: 2, Name: "safari tokyo", Enabled: true, Tunnels: []string{"tokyo"}, Apps: []string{"/Applications/Safari.app"}, KillSwitch: config.Ptr(true)},
 		{ID: 3, Name: "netflix from chrome", Enabled: true, Tunnels: []string{"nyc", "tokyo"},
 			Apps:    []string{"id:com.google.Chrome"},
 			Domains: []string{"netflix.com", "!=help.netflix.com", "drop:ads.netflix.com", "drop:cidr:198.51.100.7"}, Lists: []string{"video"}},

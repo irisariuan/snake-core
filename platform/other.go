@@ -1,4 +1,4 @@
-//go:build (!linux && !darwin) || ios
+//go:build (!linux && !darwin && !windows) || ios
 
 package platform
 

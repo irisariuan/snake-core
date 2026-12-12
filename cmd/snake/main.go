@@ -1,0 +1,822 @@
+// Command snake controls the snake helper from a terminal. It talks to
+// the helper's API on its unix socket, the same way the app does, so it
+// works for the user the helper's socket belongs to without sudo.
+//
+//	snake status                     state, mode, tunnels, totals
+//	snake start | stop               start or stop routing
+//	snake mode [isolated|connected]  show or set the mode
+//	snake policies                   list policies
+//	snake enable|disable <policy>    turn a policy on or off (id or name)
+//	snake tunnels                    list tunnels
+//	snake import <file> [-name N] [-user U]   add a WireGuard .conf or an OpenVPN .ovpn
+//	snake snakey <invite> [-name N] [-device D] [-bbr]   add a snakey tunnel from an invite
+//	snake remove <tunnel>            remove a tunnel (id or name)
+//	snake activity [-f] [-n N]       recent connections; -f keeps following
+//	snake test [-app P] [-name N] [-dst A]   where a connection would go
+//	snake config [file|-]            print the settings, or replace them from a file
+//
+// -json prints the helper's answer as JSON. -socket or SNAKE_SOCKET
+// names another socket.
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"text/tabwriter"
+	"time"
+
+	"github.com/irisariuan/snake-core/config"
+)
+
+var (
+	socket  = flag.String("socket", envOr("SNAKE_SOCKET", defaultSocket), "the helper's socket")
+	asJSON  = flag.Bool("json", false, "print the helper's answers as JSON")
+	version = "dev"
+)
+
+func envOr(k, def string) string {
+	if v := os.Getenv(k); v != "" {
+		return v
+	}
+	return def
+}
+
+func main() {
+	flag.Usage = usage
+	flag.Parse()
+	args := flag.Args()
+	if len(args) == 0 {
+		args = []string{"status"}
+	}
+	if err := run(args[0], args[1:]); err != nil {
+		fmt.Fprintln(os.Stderr, "snake:", err)
+		os.Exit(1)
+	}
+}
+
+func usage() {
+	fmt.Fprint(os.Stderr, `snake controls the snake helper.
+
+  snake status                       state, mode, tunnels and totals
+  snake start | stop                 start or stop routing
+  snake mode [isolated|connected]    show or set the mode
+  snake policies                     list policies
+  snake enable|disable <policy>      turn a policy on or off (id or name)
+  snake tunnels                      list tunnels
+  snake import <file> [-name N] [-user U]
+                                     add a WireGuard .conf or OpenVPN .ovpn
+  snake snakey <invite> [-name N] [-device D] [-bbr]
+                                     add a snakey tunnel from a server's invite
+  snake remove <tunnel>              remove a tunnel (id or name)
+  snake activity [-f] [-n N]         recent connections; -f keeps following
+  snake test [-app P] [-name N] [-dst A]
+                                     where such a connection would go
+  snake config [file|-]              print the settings, or replace them
+
+Options before the command: -json, -socket PATH (or SNAKE_SOCKET).
+`)
+}
+
+func run(cmd string, args []string) error {
+	switch cmd {
+	case "status":
+		return status()
+	case "start", "stop":
+		var s statusReply
+		if err := call("POST", "/v1/"+cmd, nil, &s); err != nil {
+			return err
+		}
+		return show(s, func() { fmt.Println(stateLine(s)) })
+	case "mode":
+		return mode(args)
+	case "policies":
+		return policies()
+	case "enable", "disable":
+		return enable(args, cmd == "enable")
+	case "tunnels":
+		return tunnels()
+	case "import":
+		return importFile(args)
+	case "snakey":
+		return addSnakey(args)
+	case "remove":
+		return remove(args)
+	case "activity":
+		return activity(args)
+	case "test":
+		return test(args)
+	case "config":
+		return configCmd(args)
+	case "version", "-version", "--version":
+		fmt.Println("snake", version)
+		return nil
+	case "help", "-h", "--help":
+		usage()
+		return nil
+	}
+	return fmt.Errorf("unknown command %q (snake help lists them)", cmd)
+}
+
+// --- the helper's API
+
+var client = &http.Client{
+	Timeout: 20 * time.Second,
+	Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		return dialHelper(ctx, *socket)
+	}},
+}
+
+func call(method, path string, in, out any) error {
+	var body io.Reader
+	if in != nil {
+		b, err := json.Marshal(in)
+		if err != nil {
+			return err
+		}
+		body = bytes.NewReader(b)
+	}
+	req, _ := http.NewRequest(method, "http://snake"+path, body)
+	resp, err := client.Do(req)
+	if err != nil {
+		// A unix socket fails inside a net.OpError; a Windows named pipe
+		// gives the system's own error.
+		if errors.Is(err, os.ErrNotExist) || strings.Contains(err.Error(), "no such file") {
+			return fmt.Errorf("the helper is not running (no %s); install it from the Snake app's Helper page", *socket)
+		}
+		if errors.Is(err, os.ErrPermission) || strings.Contains(err.Error(), "permission denied") {
+			return fmt.Errorf("the helper's socket %s belongs to another user", *socket)
+		}
+		return err
+	}
+	defer resp.Body.Close()
+	b, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return err
+	}
+	if resp.StatusCode/100 != 2 {
+		var e struct{ Error string }
+		if json.Unmarshal(b, &e) == nil && e.Error != "" {
+			return errors.New(e.Error)
+		}
+		if resp.StatusCode == http.StatusNotFound {
+			return fmt.Errorf("this helper does not know %s %s: update it from the Snake app", method, path)
+		}
+		return fmt.Errorf("%s %s: %s", method, path, resp.Status)
+	}
+	if raw, ok := out.(*json.RawMessage); ok {
+		*raw = b
+		return nil
+	}
+	return json.Unmarshal(b, out)
+}
+
+// show prints v as JSON with -json, otherwise runs text.
+func show(v any, text func()) error {
+	if *asJSON {
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		return enc.Encode(v)
+	}
+	text()
+	return nil
+}
+
+type tunnelState struct {
+	ID            string     `json:"id"`
+	Name          string     `json:"name"`
+	Type          string     `json:"type"`
+	Running       bool       `json:"running"`
+	Error         string     `json:"error,omitempty"`
+	LastHandshake *time.Time `json:"last_handshake,omitempty"`
+	Rx            uint64     `json:"rx"`
+	Tx            uint64     `json:"tx"`
+}
+
+type statusReply struct {
+	Version   string        `json:"version"`
+	Mode      string        `json:"mode"`
+	Interface string        `json:"interface"`
+	Stopped   bool          `json:"stopped,omitempty"`
+	OpenVPN   bool          `json:"openvpn"`
+	Snakey    bool          `json:"snakey"`
+	Tunnels   []tunnelState `json:"tunnels"`
+	Home      struct {
+		State  string `json:"state"`
+		Router string `json:"router,omitempty"`
+		Name   string `json:"name,omitempty"`
+		Group  string `json:"group,omitempty"`
+	} `json:"home"`
+	Stats struct {
+		Direct, Tunnel, Blocked, Failed, DNS uint64
+	} `json:"stats"`
+	Unsupported []string `json:"unsupported,omitempty"`
+}
+
+func stateLine(s statusReply) string {
+	if s.Stopped {
+		return "routing stopped"
+	}
+	return "routing through " + s.Interface
+}
+
+func status() error {
+	var s statusReply
+	if err := call("GET", "/v1/status", nil, &s); err != nil {
+		return err
+	}
+	return show(s, func() {
+		fmt.Printf("helper %s: %s\n", s.Version, stateLine(s))
+		m := s.Mode
+		if m == config.ModeConnected {
+			switch s.Home.State {
+			case "home":
+				m += fmt.Sprintf(", at home (%s, group %s)", firstOf(s.Home.Name, s.Home.Router), firstOf(s.Home.Group, "none"))
+			case "found":
+				m += ", a snake router is here but not saved"
+			default:
+				m += ", away from home"
+			}
+		}
+		fmt.Println("mode:", m)
+		if !s.OpenVPN {
+			fmt.Println("this helper has no OpenVPN")
+		}
+		if len(s.Tunnels) > 0 {
+			fmt.Println()
+			printTunnelStates(s.Tunnels)
+		}
+		if !s.Stopped {
+			fmt.Printf("\nconnections: %d direct, %d through tunnels, %d blocked, %d failed; %d name lookups\n",
+				s.Stats.Direct, s.Stats.Tunnel, s.Stats.Blocked, s.Stats.Failed, s.Stats.DNS)
+		}
+		for _, u := range s.Unsupported {
+			fmt.Println("not supported here:", u)
+		}
+	})
+}
+
+func firstOf(v ...string) string {
+	for _, s := range v {
+		if s != "" {
+			return s
+		}
+	}
+	return ""
+}
+
+func printTunnelStates(ts []tunnelState) {
+	w := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
+	fmt.Fprintln(w, "TUNNEL\tTYPE\tSTATE\tIN\tOUT")
+	for _, t := range ts {
+		state := "connected"
+		switch {
+		case t.Error != "":
+			state = t.Error
+		case !t.Running:
+			state = "off"
+		case t.LastHandshake == nil:
+			state = "waiting for the server"
+		}
+		fmt.Fprintf(w, "%s (%s)\t%s\t%s\t%s\t%s\n", t.Name, t.ID, t.Type, state, bytesText(t.Rx), bytesText(t.Tx))
+	}
+	w.Flush()
+}
+
+func bytesText(n uint64) string {
+	switch {
+	case n >= 1<<30:
+		return fmt.Sprintf("%.1f GB", float64(n)/(1<<30))
+	case n >= 1<<20:
+		return fmt.Sprintf("%.1f MB", float64(n)/(1<<20))
+	case n >= 1<<10:
+		return fmt.Sprintf("%.1f KB", float64(n)/(1<<10))
+	}
+	return fmt.Sprintf("%d B", n)
+}
+
+// --- settings
+
+func getConfig() (*config.Config, error) {
+	cfg := config.Default()
+	return cfg, call("GET", "/v1/config", nil, cfg)
+}
+
+func putConfig(cfg *config.Config) error {
+	var s statusReply
+	return call("PUT", "/v1/config", cfg, &s)
+}
+
+func mode(args []string) error {
+	cfg, err := getConfig()
+	if err != nil {
+		return err
+	}
+	if len(args) == 0 {
+		fmt.Println(cfg.Mode)
+		return nil
+	}
+	if args[0] != config.ModeIsolated && args[0] != config.ModeConnected {
+		return fmt.Errorf("the mode is %s or %s", config.ModeIsolated, config.ModeConnected)
+	}
+	cfg.Mode = args[0]
+	if err := putConfig(cfg); err != nil {
+		return err
+	}
+	fmt.Println("mode:", cfg.Mode)
+	return nil
+}
+
+func policies() error {
+	cfg, err := getConfig()
+	if err != nil {
+		return err
+	}
+	return show(cfg.Policies, func() {
+		w := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
+		fmt.Fprintln(w, "ID\tPOLICY\tON\tACTION\tTUNNELS\tKILL SWITCH\tRULES")
+		for _, p := range cfg.Policies {
+			action := firstOf(p.Action, config.ActionTunnel)
+			rules := len(p.Apps) + len(p.Domains) + len(p.CIDRs) + len(p.ASNs) + len(p.Lists)
+			fmt.Fprintf(w, "%d\t%s\t%s\t%s\t%s\t%s\t%d\n", p.ID, p.Name, yesNo(p.Enabled), action,
+				firstOf(strings.Join(p.Tunnels, ", "), "-"), yesNo(config.On(p.KillSwitch)), rules)
+		}
+		w.Flush()
+	})
+}
+
+func yesNo(b bool) string {
+	if b {
+		return "yes"
+	}
+	return "no"
+}
+
+func enable(args []string, on bool) error {
+	if len(args) != 1 {
+		return errors.New("name one policy, by id or name")
+	}
+	cfg, err := getConfig()
+	if err != nil {
+		return err
+	}
+	i, err := findPolicy(cfg, args[0])
+	if err != nil {
+		return err
+	}
+	cfg.Policies[i].Enabled = on
+	if err := putConfig(cfg); err != nil {
+		return err
+	}
+	fmt.Printf("%s: %s\n", cfg.Policies[i].Name, map[bool]string{true: "on", false: "off"}[on])
+	return nil
+}
+
+func findPolicy(cfg *config.Config, which string) (int, error) {
+	id, numErr := strconv.Atoi(which)
+	found := -1
+	for i, p := range cfg.Policies {
+		if (numErr == nil && p.ID == id) || strings.EqualFold(p.Name, which) {
+			if found >= 0 {
+				return 0, fmt.Errorf("%q names more than one policy: use its id", which)
+			}
+			found = i
+		}
+	}
+	if found < 0 {
+		return 0, fmt.Errorf("no policy %q (snake policies lists them)", which)
+	}
+	return found, nil
+}
+
+func findTunnel(cfg *config.Config, which string) (int, error) {
+	for i, t := range cfg.Tunnels {
+		if t.ID == which {
+			return i, nil
+		}
+	}
+	found := -1
+	for i, t := range cfg.Tunnels {
+		if strings.EqualFold(t.Name, which) {
+			if found >= 0 {
+				return 0, fmt.Errorf("%q names more than one tunnel: use its id", which)
+			}
+			found = i
+		}
+	}
+	if found < 0 {
+		return 0, fmt.Errorf("no tunnel %q (snake tunnels lists them)", which)
+	}
+	return found, nil
+}
+
+func tunnels() error {
+	var s statusReply
+	if err := call("GET", "/v1/status", nil, &s); err != nil {
+		return err
+	}
+	return show(s.Tunnels, func() {
+		if len(s.Tunnels) == 0 {
+			fmt.Println("no tunnels yet (snake import <file>, snake snakey <invite>)")
+			return
+		}
+		printTunnelStates(s.Tunnels)
+	})
+}
+
+var notID = regexp.MustCompile(`[^a-z0-9]+`)
+
+// newID makes a tunnel id from its name, unique among the tunnels.
+func newID(cfg *config.Config, name string) string {
+	base := strings.Trim(notID.ReplaceAllString(strings.ToLower(name), "-"), "-")
+	if base == "" {
+		base = "tunnel"
+	}
+	id := base
+	for n := 2; ; n++ {
+		if _, err := findTunnelByID(cfg, id); err != nil {
+			return id
+		}
+		id = fmt.Sprintf("%s-%d", base, n)
+	}
+}
+
+func findTunnelByID(cfg *config.Config, id string) (int, error) {
+	for i, t := range cfg.Tunnels {
+		if t.ID == id {
+			return i, nil
+		}
+	}
+	return 0, errors.New("none")
+}
+
+func addTunnel(t config.Tunnel) error {
+	cfg, err := getConfig()
+	if err != nil {
+		return err
+	}
+	t.ID = newID(cfg, t.Name)
+	t.Enabled = true
+	cfg.Tunnels = append(cfg.Tunnels, t)
+	if err := putConfig(cfg); err != nil {
+		return err
+	}
+	fmt.Printf("added tunnel %s (%s); use it in a policy from the Snake app\n", t.Name, t.ID)
+	return nil
+}
+
+// flags parses options that may come before or after the positional
+// arguments ("snake import home.conf -name Home").
+func flags(fs *flag.FlagSet, args []string) ([]string, error) {
+	var pos []string
+	for {
+		if err := fs.Parse(args); err != nil {
+			return nil, err
+		}
+		args = fs.Args()
+		if len(args) == 0 {
+			return pos, nil
+		}
+		pos = append(pos, args[0])
+		args = args[1:]
+	}
+}
+
+func importFile(args []string) error {
+	fs := flag.NewFlagSet("import", flag.ContinueOnError)
+	name := fs.String("name", "", "the tunnel's name (default: the file's name)")
+	user := fs.String("user", "", "OpenVPN user name; the password is asked for")
+	pos, err := flags(fs, args)
+	if err != nil {
+		return err
+	}
+	if len(pos) != 1 {
+		return errors.New("name one file: a WireGuard .conf or an OpenVPN .ovpn")
+	}
+	b, err := os.ReadFile(pos[0])
+	if err != nil {
+		return err
+	}
+	t := config.Tunnel{Name: *name, Conf: string(b)}
+	if t.Name == "" {
+		t.Name = strings.TrimSuffix(filepath.Base(pos[0]), filepath.Ext(pos[0]))
+	}
+	switch strings.ToLower(filepath.Ext(pos[0])) {
+	case ".ovpn":
+		t.Type = config.TypeOpenVPN
+	case ".conf":
+		t.Type = config.TypeWireGuard
+		if strings.Contains(t.Conf, "\nremote ") || strings.HasPrefix(t.Conf, "client") {
+			t.Type = config.TypeOpenVPN
+		}
+	default:
+		return errors.New("the file must end in .conf (WireGuard) or .ovpn (OpenVPN)")
+	}
+	if *user != "" {
+		if t.Type != config.TypeOpenVPN {
+			return errors.New("-user is for OpenVPN tunnels")
+		}
+		t.Username = *user
+		if t.Password, err = askPassword(); err != nil {
+			return err
+		}
+	}
+	return addTunnel(t)
+}
+
+func askPassword() (string, error) {
+	if p := os.Getenv("SNAKE_PASSWORD"); p != "" {
+		return p, nil
+	}
+	fmt.Fprint(os.Stderr, "password (shown as you type; or set SNAKE_PASSWORD): ")
+	line, err := bufio.NewReader(os.Stdin).ReadString('\n')
+	if err != nil && line == "" {
+		return "", err
+	}
+	return strings.TrimRight(line, "\r\n"), nil
+}
+
+func addSnakey(args []string) error {
+	fs := flag.NewFlagSet("snakey", flag.ContinueOnError)
+	name := fs.String("name", "", "the tunnel's name (default: from the invite's server)")
+	device := fs.String("device", "", "this device's name, as the server's owner sees it (default: the computer's name)")
+	bbr := fs.Bool("bbr", false, "use BBR congestion control for uploads over QUIC")
+	pos, err := flags(fs, args)
+	if err != nil {
+		return err
+	}
+	if len(pos) != 1 {
+		return errors.New("give the invite the server's owner sent (it starts with snakey:)")
+	}
+	if *device == "" {
+		*device, _ = os.Hostname()
+		*device = strings.TrimSuffix(*device, ".local")
+	}
+	var imp struct{ Conf, Pin string }
+	if err := call("POST", "/v1/snakey/import", map[string]string{"invite": pos[0], "name": *device}, &imp); err != nil {
+		return err
+	}
+	conf := imp.Conf
+	if *bbr {
+		var m map[string]any
+		if err := json.Unmarshal([]byte(conf), &m); err == nil {
+			if q, ok := m["quic"].(map[string]any); ok {
+				q["congestion"] = "bbr"
+				if b, err := json.Marshal(m); err == nil {
+					conf = string(b)
+				}
+			}
+		}
+	}
+	t := config.Tunnel{Name: *name, Type: config.TypeSnakey, Conf: conf}
+	if t.Name == "" {
+		t.Name = "snakey"
+		var m struct{ QUIC, WS struct{ Addr, URL string } }
+		if json.Unmarshal([]byte(conf), &m) == nil {
+			if h, _, err := net.SplitHostPort(firstOf(m.QUIC.Addr)); err == nil {
+				t.Name = h
+			}
+		}
+	}
+	if err := addTunnel(t); err != nil {
+		return err
+	}
+	fmt.Println("this device's pin (the server's owner must allow it):")
+	fmt.Println("  " + imp.Pin)
+	fmt.Println("on the server:  snakey device add " + imp.Pin)
+	return nil
+}
+
+func remove(args []string) error {
+	if len(args) != 1 {
+		return errors.New("name one tunnel, by id or name")
+	}
+	cfg, err := getConfig()
+	if err != nil {
+		return err
+	}
+	i, err := findTunnel(cfg, args[0])
+	if err != nil {
+		return err
+	}
+	t := cfg.Tunnels[i]
+	for _, p := range cfg.Policies {
+		for _, id := range p.Tunnels {
+			if id == t.ID {
+				return fmt.Errorf("policy %q uses %s: take it out of the policy first", p.Name, t.Name)
+			}
+		}
+	}
+	cfg.Tunnels = append(cfg.Tunnels[:i], cfg.Tunnels[i+1:]...)
+	if err := putConfig(cfg); err != nil {
+		return err
+	}
+	fmt.Println("removed", t.Name)
+	return nil
+}
+
+// --- activity
+
+type record struct {
+	Time    time.Time `json:"time"`
+	Network string    `json:"network"`
+	App     struct {
+		PID  int    `json:"pid,omitempty"`
+		Path string `json:"path,omitempty"`
+		ID   string `json:"id,omitempty"`
+	} `json:"app"`
+	Dst     string `json:"dst"`
+	Name    string `json:"name,omitempty"`
+	Verdict struct {
+		PolicyName string `json:"policy_name,omitempty"`
+	} `json:"verdict"`
+	Via   string `json:"via"`
+	Error string `json:"error,omitempty"`
+}
+
+func (r record) key() string {
+	return fmt.Sprintf("%d %s %s %d", r.Time.UnixNano(), r.Network, r.Dst, r.App.PID)
+}
+
+func activity(args []string) error {
+	fs := flag.NewFlagSet("activity", flag.ContinueOnError)
+	follow := fs.Bool("f", false, "keep printing new connections")
+	n := fs.Int("n", 30, "how many recent connections to print first")
+	if _, err := flags(fs, args); err != nil {
+		return err
+	}
+	cfg, err := getConfig()
+	if err != nil {
+		return err
+	}
+	names := map[string]string{}
+	for _, t := range cfg.Tunnels {
+		names[t.ID] = t.Name
+	}
+	seen := map[string]bool{}
+	w := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
+	if !*asJSON {
+		fmt.Fprintln(w, "TIME\tPID\tAPP\tDESTINATION\tWENT\tPOLICY")
+	}
+	first := true
+	for {
+		var rs []record
+		if err := call("GET", "/v1/records", nil, &rs); err != nil {
+			return err
+		}
+		var fresh []record
+		for _, r := range rs {
+			if k := r.key(); !seen[k] {
+				seen[k] = true
+				fresh = append(fresh, r)
+			}
+		}
+		if first && len(fresh) > *n {
+			fresh = fresh[len(fresh)-*n:]
+		}
+		first = false
+		for _, r := range fresh {
+			if *asJSON {
+				json.NewEncoder(os.Stdout).Encode(r)
+				continue
+			}
+			fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n", r.Time.Local().Format("15:04:05"), pidText(r.App.PID),
+				appName(r), firstOf(r.Name, r.Dst), went(r, names), firstOf(r.Verdict.PolicyName, "-"))
+		}
+		w.Flush()
+		if !*follow {
+			return nil
+		}
+		if len(seen) > 20000 {
+			seen = map[string]bool{}
+			for _, r := range rs {
+				seen[r.key()] = true
+			}
+		}
+		time.Sleep(time.Second)
+	}
+}
+
+func pidText(pid int) string {
+	if pid == 0 {
+		return "-"
+	}
+	return strconv.Itoa(pid)
+}
+
+func appName(r record) string {
+	if r.App.Path == "" {
+		return firstOf(r.App.ID, "unknown")
+	}
+	p := r.App.Path
+	if i := strings.Index(p, ".app/"); i >= 0 {
+		return strings.TrimSuffix(filepath.Base(p[:i+4]), ".app")
+	}
+	return filepath.Base(p)
+}
+
+func went(r record, names map[string]string) string {
+	if r.Error != "" {
+		return "failed: " + r.Error
+	}
+	switch {
+	case r.Via == "direct":
+		return "directly"
+	case r.Via == "block":
+		return "blocked"
+	case strings.HasPrefix(r.Via, "router:"):
+		return "by the router's " + strings.TrimPrefix(r.Via, "router:")
+	}
+	return "through " + firstOf(names[r.Via], r.Via)
+}
+
+// --- test and raw settings
+
+func test(args []string) error {
+	fs := flag.NewFlagSet("test", flag.ContinueOnError)
+	app := fs.String("app", "", "the program's path, e.g. /Applications/Safari.app")
+	name := fs.String("name", "", "the site's name, e.g. example.org")
+	dst := fs.String("dst", "", "the address, e.g. 93.184.215.14")
+	pos, err := flags(fs, args)
+	if err != nil {
+		return err
+	}
+	if len(pos) == 1 && *name == "" && *dst == "" {
+		if net.ParseIP(pos[0]) != nil {
+			*dst = pos[0]
+		} else {
+			*name = pos[0]
+		}
+	}
+	var v struct {
+		Action     string   `json:"action"`
+		PolicyName string   `json:"policy_name,omitempty"`
+		Tunnels    []string `json:"tunnels,omitempty"`
+		KillSwitch bool     `json:"kill_switch,omitempty"`
+		Rule       string   `json:"rule,omitempty"`
+		Matched    bool     `json:"matched"`
+	}
+	if err := call("POST", "/v1/test", map[string]string{"app": *app, "name": *name, "dst": *dst}, &v); err != nil {
+		return err
+	}
+	return show(v, func() {
+		if !v.Matched {
+			fmt.Println("no policy matches: it goes out directly")
+			return
+		}
+		fmt.Printf("policy %s (rule %s): %s", v.PolicyName, firstOf(v.Rule, "-"), v.Action)
+		if len(v.Tunnels) > 0 {
+			fmt.Printf(" through %s", strings.Join(v.Tunnels, ", then "))
+		}
+		if v.KillSwitch {
+			fmt.Print(", kill switch on")
+		}
+		fmt.Println()
+	})
+}
+
+func configCmd(args []string) error {
+	if len(args) == 0 {
+		var raw json.RawMessage
+		if err := call("GET", "/v1/config", nil, &raw); err != nil {
+			return err
+		}
+		var out bytes.Buffer
+		if json.Indent(&out, raw, "", "  ") != nil {
+			out.Write(raw)
+		}
+		os.Stdout.Write(out.Bytes())
+		return nil
+	}
+	var b []byte
+	var err error
+	if args[0] == "-" {
+		b, err = io.ReadAll(os.Stdin)
+	} else {
+		b, err = os.ReadFile(args[0])
+	}
+	if err != nil {
+		return err
+	}
+	cfg := config.Default()
+	if err := json.Unmarshal(b, cfg); err != nil {
+		return fmt.Errorf("the settings are not valid JSON: %v", err)
+	}
+	if err := putConfig(cfg); err != nil {
+		return err
+	}
+	fmt.Println("saved and applied")
+	return nil
+}

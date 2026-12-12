@@ -10,6 +10,8 @@
 //	e2etool lookup <server> <name> print the name's first address
 //	e2etool keys                   print two key pairs
 //	e2etool router <ip:port> [hide]  a stand-in for the home router's snake API
+//	e2etool api <socket> <METHOD> <path> [body]  ask the helper's API (a unix
+//	    socket, on Windows a named pipe) and print the answer
 package main
 
 import (
@@ -54,6 +56,21 @@ func main() {
 	switch os.Args[1] {
 	case "procs":
 		procs()
+	case "api":
+		body := ""
+		if len(os.Args) > 5 {
+			body = os.Args[5]
+		}
+		cl := &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{
+			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) { return dialAPI(ctx, os.Args[2]) }}}
+		req, err := http.NewRequest(os.Args[3], "http://snake"+os.Args[4], strings.NewReader(body))
+		must(err)
+		resp, err := cl.Do(req)
+		if err != nil {
+			fmt.Println("ERROR", err)
+			os.Exit(1)
+		}
+		io.Copy(os.Stdout, resp.Body)
 	case "keys":
 		for i := 0; i < 2; i++ {
 			k, _ := ecdh.X25519().GenerateKey(rand.Reader)
@@ -263,7 +280,7 @@ func addSnakey(socket, invite string) {
 	call("GET", "/v1/config", nil, &cfg)
 	cfg.Tunnels = append(cfg.Tunnels, config.Tunnel{ID: "snk", Name: "Snakey", Type: config.TypeSnakey, Enabled: true, Conf: made.Conf})
 	cfg.Policies = append(cfg.Policies, config.Policy{ID: 9, Name: "snakey network", Enabled: true,
-		Tunnels: []string{"snk"}, KillSwitch: true, CIDRs: []string{"10.99.0.0/24"}})
+		Tunnels: []string{"snk"}, KillSwitch: config.Ptr(true), CIDRs: []string{"10.99.0.0/24"}})
 	call("PUT", "/v1/config", cfg, nil)
 	fmt.Println(made.Pin)
 }

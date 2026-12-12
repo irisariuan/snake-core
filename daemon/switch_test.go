@@ -1,0 +1,75 @@
+package daemon
+
+import (
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/irisariuan/snake-core/config"
+	"github.com/irisariuan/snake-core/platform"
+)
+
+func TestSwitchStopped(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "client.json")
+	if err := config.Default().Save(path); err != nil {
+		t.Fatal(err)
+	}
+	os.WriteFile(filepath.Join(dir, "stopped"), nil, 0o600)
+	opened := 0
+	sw, err := NewSwitch(path, func() (platform.System, error) {
+		opened++
+		return nil, errors.New("no interface in this test")
+	}, t.Logf)
+	if err != nil || opened != 0 || sw.Running() {
+		t.Fatalf("a stopped helper must not start: err %v, opened %d", err, opened)
+	}
+	h := sw.Handler()
+	do := func(method, url, body string) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest(method, url, strings.NewReader(body)))
+		return w
+	}
+	w := do("GET", "/v1/status", "")
+	var st Status
+	if err := json.Unmarshal(w.Body.Bytes(), &st); err != nil || !st.Stopped || st.Tunnels == nil {
+		t.Fatalf("status %d %s", w.Code, w.Body)
+	}
+	if w := do("GET", "/v1/records", ""); w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("records while stopped: %d", w.Code)
+	}
+	w = do("GET", "/v1/config", "")
+	cfg := config.Default()
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), cfg) != nil {
+		t.Fatalf("config %d %s", w.Code, w.Body)
+	}
+	cfg.Mode = config.ModeConnected
+	body, _ := json.Marshal(cfg)
+	if w := do("PUT", "/v1/config", string(body)); w.Code != 200 {
+		t.Fatalf("save while stopped: %d %s", w.Code, w.Body)
+	}
+	if saved, err := config.Load(path); err != nil || saved.Mode != config.ModeConnected {
+		t.Fatalf("saved %v %v", saved, err)
+	}
+	if w := do("PUT", "/v1/config", `{"mode":"nonsense"}`); w.Code != 400 {
+		t.Fatalf("a bad config must be refused: %d", w.Code)
+	}
+	if w := do("POST", "/v1/start", ""); w.Code != 500 || opened != 1 {
+		t.Fatalf("start that fails: %d %s (opened %d)", w.Code, w.Body, opened)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "stopped")); err != nil {
+		t.Fatal("a failed start must keep the helper stopped")
+	}
+	os.Remove(filepath.Join(dir, "stopped"))
+	if w := do("POST", "/v1/stop", ""); w.Code != 200 {
+		t.Fatalf("stop: %d", w.Code)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "stopped")); err != nil {
+		t.Fatal("stop must be remembered")
+	}
+}

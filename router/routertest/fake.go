@@ -34,6 +34,8 @@ type Fake struct {
 	mu    sync.Mutex
 	info  router.Info
 	flows []Flow
+	// Copies are what /api/client/policies answers.
+	copies []router.CopyPolicy
 	// HideDSCP makes the router answer -1 for the DSCP value it saw, as
 	// a network that strips the value (or an old kernel) would.
 	hide bool
@@ -72,6 +74,16 @@ func StartAt(addr string, info router.Info) (*Fake, error) {
 		json.NewEncoder(w).Encode(map[string]any{
 			"info": string(info), "seen_dscp": seen, "key": f.PublicKey(),
 			"sig": base64.StdEncoding.EncodeToString(ed25519.Sign(f.Key, []byte(msg))),
+		})
+	})
+	mux.HandleFunc("GET /api/client/policies", func(w http.ResponseWriter, r *http.Request) {
+		nonce := r.URL.Query().Get("nonce")
+		f.mu.Lock()
+		body, _ := json.Marshal(f.copies)
+		f.mu.Unlock()
+		json.NewEncoder(w).Encode(map[string]any{
+			"policies": string(body), "key": f.PublicKey(),
+			"sig": base64.StdEncoding.EncodeToString(ed25519.Sign(f.Key, []byte("snake-client-policies-v1\n"+nonce+"\n"+string(body)))),
 		})
 	})
 	mux.HandleFunc("POST /api/client/flows", func(w http.ResponseWriter, r *http.Request) {
@@ -137,6 +149,13 @@ func (f *Fake) Flows() []Flow {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return append([]Flow(nil), f.flows...)
+}
+
+// SetCopies sets the policies the router lets devices copy.
+func (f *Fake) SetCopies(c []router.CopyPolicy) {
+	f.mu.Lock()
+	f.copies = c
+	f.mu.Unlock()
 }
 
 // SeesDSCP reports whether this system lets the stand-in read the DSCP
