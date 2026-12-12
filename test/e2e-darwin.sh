@@ -10,6 +10,7 @@ cd "$(dirname "$0")/.."
 BIN=$(mktemp -d)
 go build -o "$BIN/snaked" ./cmd/snaked || exit 1
 go build -o "$BIN/e2etool" ./internal/e2etool || exit 1
+go build -o "$BIN/snake" ./cmd/snake || exit 1
 cp "$BIN/e2etool" "$BIN/blockedtool"
 cp "$BIN/e2etool" "$BIN/parenttool"
 cp "$BIN/e2etool" "$BIN/Regex-Tool-7"
@@ -152,6 +153,15 @@ if [ -S "$BIN/snake.sock" ]; then
 {"time"/g' | cut -c1-600
 	echo "--- scoped route to $GH"; route -n get -ifscope "$(netstat -nr -f inet | awk '$1=="default" && $NF!~/^utun/ {print $NF; exit}')" "$GH" 2>&1
 	echo "--- routes while running"; netstat -nr -f inet | head -30
+	# The command line tool, against the same helper.
+	S="$BIN/snake -socket $BIN/snake.sock"
+	check "cli: status says it routes" "$($S status | grep -c '^helper .*: routing through utun')" "1"
+	check "cli: lists the policies" "$($S policies | grep -c 'blocked app')" "1"
+	check "cli: activity shows the program" "$([ "$($S activity -n 200 | grep -c e2etool)" -gt 0 ] && echo yes)" "yes"
+	check "cli: activity has a pid column" "$($S activity -n 5 | head -1 | grep -c 'PID')" "1"
+	check "cli: test names the policy" "$($S test -dst 10.9.0.1 | grep -c 'policy by address')" "1"
+	check "cli: disable and enable a policy" "$($S disable 'blocked app' >/dev/null && "$BIN/blockedtool" connect "$GH:443"; $S enable 1 >/dev/null)" "connected"
+	check "cli: enabled again blocks" "$("$BIN/blockedtool" connect "$GH:443" | grep -c ERROR)" "1"
 	# Quitting the app stops routing; the helper stays, so opening the
 	# app again needs no password.
 	check "stop: answers stopped" "$(api -X POST http://snake/v1/stop | grep -c '"stopped":true')" "1"

@@ -3,6 +3,8 @@
 #
 #   sh scripts/build-mac-helper.sh [output file]     (default ./snaked)
 #
+# It also builds the command line tool "snake" in the same folder.
+#
 # The OpenVPN 3 library's dependencies come from Homebrew and are only
 # needed to build:
 #
@@ -34,4 +36,7 @@ if otool -L "$out" | grep -q "$P"; then
 	otool -L "$out" >&2
 	exit 1
 fi
+# The command line tool is plain Go and goes next to the helper.
+go build -o "$(dirname "$out")/snake" ./cmd/snake
 echo "$out"
+echo "$(dirname "$out")/snake"
