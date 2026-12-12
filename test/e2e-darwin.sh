@@ -12,6 +12,7 @@ go build -o "$BIN/snaked" ./cmd/snaked || exit 1
 go build -o "$BIN/e2etool" ./internal/e2etool || exit 1
 cp "$BIN/e2etool" "$BIN/blockedtool"
 cp "$BIN/e2etool" "$BIN/parenttool"
+cp "$BIN/e2etool" "$BIN/Regex-Tool-7"
 T="$BIN/e2etool"
 
 echo "--- system"
@@ -36,6 +37,11 @@ for i in $(seq 50); do grep -q ready "$BIN/server.log" && break; sleep 0.1; done
 SNKY=$!
 for i in $(seq 50); do grep -q ready "$BIN/snakey.log" && break; sleep 0.1; done
 
+# A shell that waits, then connects: a pid: rule names it before it acts.
+mkfifo "$BIN/go"
+( read x < "$BIN/go"; "$T" connect "$(cat "$BIN/gh")" > "$BIN/pid.out" 2>&1 ) &
+WAITER=$!
+
 cat > "$BIN/client.json" <<EOF
 {"version":1,"mode":"isolated",
  "tunnels":[{"id":"home","name":"Home","type":"wireguard","enabled":true,
@@ -44,6 +50,8 @@ cat > "$BIN/client.json" <<EOF
   {"id":1,"name":"blocked app","enabled":true,"action":"block","apps":["name:blockedtool"]},
   {"id":4,"name":"blocked with children","enabled":true,"action":"block","apps":["children:name:parenttool"]},
   {"id":5,"name":"blocked Safari","enabled":true,"action":"block","apps":["/Applications/Safari.app"]},
+  {"id":6,"name":"blocked by a name pattern","enabled":true,"action":"block","apps":["name:/^regex-tool-\\\\d$/"]},
+  {"id":7,"name":"blocked by process id","enabled":true,"action":"block","apps":["children:pid:$WAITER"]},
   {"id":2,"name":"by address","enabled":true,"tunnels":["home"],"cidrs":["10.9.0.0/24"]},
   {"id":3,"name":"blocked name","enabled":true,"action":"block","domains":["example.org"]}],
  "rule_lists":[]}
@@ -54,6 +62,7 @@ check() { if [ "$2" = "$3" ]; then echo "ok   $1"; else echo "FAIL $1: got '$2',
 
 GH=$($T lookup "$RESOLVER" github.com)
 echo "github.com is $GH (before)"
+echo "$GH:443" > "$BIN/gh"
 check "before: internet reachable" "$($T connect "$GH:443")" "connected"
 
 "$BIN/snaked" -config "$BIN/client.json" -socket "$BIN/snake.sock" > "$BIN/snaked.log" 2>&1 &
@@ -84,6 +93,10 @@ if [ -S "$BIN/snake.sock" ]; then
 	check "child of a named program is refused" "$("$BIN/parenttool" spawn "$T" connect "$GH:443" | grep -c ERROR)" "1"
 	check "grandchild is refused too" "$("$BIN/parenttool" spawn /bin/sh -c "'$T' connect $GH:443; true" | grep -c ERROR)" "1"
 	check "the same program alone is not" "$($T connect "$GH:443")" "connected"
+	# Name rules in the format of snake's lists, and process ids.
+	check "name rule as a regular expression" "$("$BIN/Regex-Tool-7" connect "$GH:443" | grep -c ERROR)" "1"
+	echo go > "$BIN/go"; wait $WAITER
+	check "program started by a process named by pid is refused" "$(grep -c ERROR "$BIN/pid.out")" "1"
 	EX=$($T lookup "$RESOLVER" example.org)
 	check "blocked name still resolves" "$([ -n "$EX" ] && echo yes)" "yes"
 	check "blocked name is refused" "$($T connect "$EX:80" | grep -c 'ERROR')" "1"
@@ -147,7 +160,7 @@ kill $SNK 2>/dev/null; wait $SNK 2>/dev/null
 kill $DOG 2>/dev/null
 check "after stop: half routes gone" "$(netstat -nr -f inet | awk '$1=="0/1"||$1=="128.0/1"' | wc -l | tr -d ' ')" "0"
 check "after stop: internet reachable" "$($T connect "$GH:443")" "connected"
-kill $SRV $SNKY 2>/dev/null
+kill $SRV $SNKY $WAITER 2>/dev/null
 echo "--- snaked log"; cat "$BIN/snaked.log"
 
 # The helper installs itself as a launch daemon, as the app's Helper
