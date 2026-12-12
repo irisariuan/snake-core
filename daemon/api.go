@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net"
@@ -9,6 +10,8 @@ import (
 	"os"
 
 	"github.com/irisariuan/snake-core/config"
+	"github.com/irisariuan/snake-core/decide"
+	"github.com/irisariuan/snake-core/engine"
 	"github.com/irisariuan/snake-core/snakey"
 )
 
@@ -25,6 +28,21 @@ import (
 // It has no login of its own: it listens on a unix socket only its owner
 // can open.
 func (d *Daemon) Handler() http.Handler {
+	return handler(d)
+}
+
+// api is what the local API is served from: a running Daemon, or the
+// configuration file alone (Offline).
+type api interface {
+	Status() Status
+	Config() *config.Config
+	SetConfig(*config.Config) error
+	CheckHome(context.Context) HomeStatus
+	Records() []engine.Record
+	Test(app config.App, name string, dst netip.Addr) (decide.Verdict, error)
+}
+
+func handler(d api) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/status", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, d.Status()) })
 	mux.HandleFunc("GET /v1/config", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, d.Config()) })

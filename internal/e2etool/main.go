@@ -93,6 +93,8 @@ func main() {
 			os.Exit(1)
 		}
 		fmt.Println(ips[0])
+	case "phone":
+		phone(os.Args[2], os.Args[3], os.Args[4], os.Args[5], os.Args[6])
 	case "snakey":
 		// A snakey server in memory. Prints its invite, then lets in
 		// the devices whose pins are in the file (one per line), read

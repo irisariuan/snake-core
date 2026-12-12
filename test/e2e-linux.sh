@@ -81,7 +81,7 @@ $T lookup 10.0.0.1 direct.test >/dev/null
 check "same address under an allowed name" "$($T get 10.0.0.1:8080)" "direct 10.0.0.2"
 
 STATUS=$(api http://snake/v1/status)
-check "status: tunnel running" "$(echo "$STATUS" | grep -c '"running":true')" "1"
+check "status: tunnel running" "$(echo "$STATUS" | grep -c '"type":"wireguard","running":true')" "1"
 check "status: handshake seen" "$(echo "$STATUS" | grep -c 'last_handshake')" "1"
 check "rule test over the API" "$(api -X POST -d '{"name":"www.tunnel.test"}' http://snake/v1/test | grep -c '"policy_name":"by name"')" "1"
 check "direct connections went through the helper" "$(echo "$STATUS" | grep -c '"Direct":0,')" "0"
