@@ -36,6 +36,9 @@ const (
 const (
 	TypeWireGuard = "wireguard"
 	TypeOpenVPN   = "openvpn"
+	// TypeSnakey is a snakey tunnel; its conf is the JSON text of
+	// package snakey's Conf (made from a server's invite).
+	TypeSnakey = "snakey"
 )
 
 // Tunnel is a tunnel the device runs itself in isolated mode. The person
@@ -43,9 +46,9 @@ const (
 type Tunnel struct {
 	ID       string `json:"id"`
 	Name     string `json:"name"`
-	Type     string `json:"type"` // wireguard | openvpn
+	Type     string `json:"type"` // wireguard | openvpn | snakey
 	Enabled  bool   `json:"enabled"`
-	Conf     string `json:"conf"` // wg-quick style .conf or .ovpn text
+	Conf     string `json:"conf"` // wg-quick style .conf, .ovpn text or snakey JSON
 	Username string `json:"username,omitempty"`
 	Password string `json:"password,omitempty"`
 }
@@ -222,8 +225,8 @@ func (c *Config) Validate() error {
 			return fmt.Errorf("tunnel id %q is used twice", t.ID)
 		}
 		ids[t.ID] = true
-		if t.Type != TypeWireGuard && t.Type != TypeOpenVPN {
-			return fmt.Errorf("tunnel %s: type %q: want wireguard or openvpn", t.ID, t.Type)
+		if t.Type != TypeWireGuard && t.Type != TypeOpenVPN && t.Type != TypeSnakey {
+			return fmt.Errorf("tunnel %s: type %q: want wireguard, openvpn or snakey", t.ID, t.Type)
 		}
 	}
 	lists := map[string]bool{}
