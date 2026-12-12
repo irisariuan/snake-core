@@ -35,8 +35,11 @@ type HomeStatus struct {
 	// there is one; Key its public key (save it as the configuration's
 	// router to make this network home) and Fingerprint a short form of
 	// the key.
-	Router      string `json:"router,omitempty"`
-	Key         string `json:"key,omitempty"`
+	Router string `json:"router,omitempty"`
+	Key    string `json:"key,omitempty"`
+	// Name and Group are the saved router's, when this is one.
+	Name        string `json:"name,omitempty"`
+	Group       string `json:"group,omitempty"`
 	Fingerprint string `json:"fingerprint,omitempty"`
 	Version     string `json:"version,omitempty"`
 	// Policies are the router's policies the device may choose.
@@ -109,11 +112,24 @@ func (d *Daemon) lookHome(ctx context.Context, cfg *config.Config) (HomeStatus, 
 		st.Error = "this network has no router"
 		return st, nil
 	}
-	cl := router.New(netip.AddrPortFrom(gw, uint16(cfg.Router.APIPort())), d.sys.DialDirect)
 	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
-	h, err := cl.Hello(ctx, 0)
-	if err != nil {
+	// Saved routers may use other API ports: each one is asked.
+	var cl *router.Client
+	var h router.Hello
+	var err error
+	for _, port := range cfg.RouterPorts() {
+		c := router.New(netip.AddrPortFrom(gw, uint16(port)), d.sys.DialDirect)
+		hh, e := c.Hello(ctx, 0)
+		if e == nil {
+			cl, h, err = c, hh, nil
+			break
+		}
+		if cl == nil && err == nil {
+			err = e
+		}
+	}
+	if cl == nil {
 		st.Error = "no snake router on this network: " + err.Error()
 		return st, nil
 	}
@@ -121,11 +137,13 @@ func (d *Daemon) lookHome(ctx context.Context, cfg *config.Config) (HomeStatus, 
 	if h.Info.Policies != nil {
 		st.Policies = h.Info.Policies
 	}
-	if cfg.Router == nil || cfg.Router.Key != h.Key {
+	saved, ok := cfg.SavedRouter(h.Key)
+	if !ok {
 		st.State = HomeFound
 		return st, nil
 	}
 	st.State = HomeAt
+	st.Name, st.Group = saved.Name, saved.Group
 
 	// Does a DSCP value reach the router from here? Ask again with one.
 	marking := ""
@@ -147,16 +165,17 @@ func (d *Daemon) lookHome(ctx context.Context, cfg *config.Config) (HomeStatus, 
 	routes := map[int]engine.RouterRoute{}
 	missing := map[string]bool{}
 	for _, p := range cfg.Policies {
-		if !p.Enabled || p.RouterPolicy == "" || (p.Action != "" && p.Action != config.ActionTunnel) {
+		want := p.RouterPolicyFor(saved.Group)
+		if !p.Enabled || want == "" || (p.Action != "" && p.Action != config.ActionTunnel) {
 			continue
 		}
-		rp, ok := offered[p.RouterPolicy]
-		rr := engine.RouterRoute{Name: p.RouterPolicy}
+		rp, ok := offered[want]
+		rr := engine.RouterRoute{Name: want}
 		switch {
 		case !ok:
-			if !missing[p.RouterPolicy] {
-				missing[p.RouterPolicy] = true
-				st.Missing = append(st.Missing, p.RouterPolicy)
+			if !missing[want] {
+				missing[want] = true
+				st.Missing = append(st.Missing, want)
 			}
 		case marking == "tag":
 			rr.Mark = func(netip.AddrPort) (tag.Mark, error) { return tag.Mark{DSCP: rp.Tag}, nil }
