@@ -1,0 +1,766 @@
+// Package rules checks a policy's rule text for the apps' rule editors:
+// it splits every line into coloured parts, says what is wrong with a
+// line using the same parsers the device uses when the policy is saved
+// (config.ParseApp, the router's match format, config.ParsePrefix), and
+// suggests how to go on at the cursor.
+//
+// The text is the apps' format (PolicyRules in the Mac app):
+//
+//	app:/Applications/Safari.app   an app the policy covers
+//	!app:name:softwareupdated      an app it leaves out
+//	example.com                    a site (the router's domain rules)
+//	asn:13335                      a network number
+//	cidr:203.0.113.0/24            an address range (a bare address works too)
+//	# a comment
+//
+// Positions are counted in UTF-16 code units, as Swift's NSString,
+// Kotlin's and C#'s strings count them, so the apps can use them as they
+// are.
+package rules
+
+import (
+	"os"
+	"path"
+	"strconv"
+	"strings"
+	"unicode/utf16"
+	"unicode/utf8"
+
+	"github.com/irisariuan/snake-core/config"
+	"github.com/irisariuan/snake/pkg/match"
+)
+
+// Part kinds, for colours.
+const (
+	Comment  = "comment"  // # ...
+	Keyword  = "keyword"  // app: folder: asn: drop: if: ...
+	Negate   = "negate"   // the ! of !app: or of an exclusion
+	Operator = "operator" // = . ~ and the punctuation of if: rules
+	Wildcard = "wildcard" // * ** ? [a-z]
+	Regex    = "regex"    // /.../ or re:...
+	Number   = "number"   // a network number, an address range, a process id
+	Path     = "path"     // a file or folder
+	Name     = "name"     // a program's name or bundle id
+	Domain   = "domain"   // a site
+)
+
+// Line kinds.
+const (
+	Blank   = "blank"
+	App     = "app"     // app:
+	LeftOut = "leftout" // !app:
+	Site    = "site"
+	ASN     = "asn"
+	Address = "address"
+	Note    = "comment"
+)
+
+// Modes: which lines belong in the text.
+const (
+	ModeAny   = ""
+	ModeApps  = "apps"  // only app: and !app: lines (the Apps box)
+	ModeSites = "sites" // sites, networks, addresses (the Sites box)
+)
+
+// Part is a coloured stretch of a line.
+type Part struct {
+	Start int    `json:"start"`
+	Len   int    `json:"len"`
+	Kind  string `json:"kind"`
+}
+
+// Line is one line's parts and problems.
+type Line struct {
+	Line  int    `json:"line"` // from 1
+	Kind  string `json:"kind"`
+	Parts []Part `json:"parts"`
+	// Error: the line would be refused when the policy is saved.
+	Error string `json:"error,omitempty"`
+	// Warning: the line works but likely not as meant.
+	Warning string `json:"warning,omitempty"`
+	// Mark is the stretch of the line an error or warning is about
+	// (the rule without leading spaces and comment).
+	Mark *Part `json:"mark,omitempty"`
+}
+
+// Item is one suggestion.
+type Item struct {
+	Text   string `json:"text"`             // what replaces Start..End
+	Detail string `json:"detail,omitempty"` // a few words on what it means
+	Kind   string `json:"kind"`             // keyword | recent | path | name
+}
+
+// Completion is what can go at the cursor: Items replace the text from
+// Start to End (offsets into the whole text).
+type Completion struct {
+	Start int    `json:"start"`
+	End   int    `json:"end"`
+	Items []Item `json:"items"`
+}
+
+// Result is the answer for a whole text.
+type Result struct {
+	Lines      []Line      `json:"lines"`
+	Errors     int         `json:"errors"`
+	Warnings   int         `json:"warnings"`
+	Completion *Completion `json:"completion,omitempty"`
+}
+
+// Recent is what the device saw lately, offered as suggestions.
+type Recent struct {
+	Names []string // site names, newest first
+	Apps  []string // programs' paths, newest first
+	IDs   []string // bundle or package ids
+}
+
+// Options for Check.
+type Options struct {
+	Mode string
+	// Cursor is where the insertion point is (UTF-16 offset into the
+	// text), or -1 for no suggestions.
+	Cursor int
+	Recent Recent
+	// Stat: warn about app paths that are not on this device (desktop
+	// systems, where the paths are this device's files).
+	Stat bool
+}
+
+// Check reads the text.
+func Check(text string, o Options) Result {
+	raw := strings.Split(text, "\n")
+	res := Result{Lines: make([]Line, len(raw))}
+	var sites []string // site lines, for match.Compile (if: rules span lines)
+	var siteLine []int // their line index
+	seen := map[string]int{}
+	for i, l := range raw {
+		l = strings.TrimSuffix(l, "\r")
+		ln := Line{Line: i + 1, Parts: []Part{}}
+		lead := len(l) - len(strings.TrimLeft(l, " \t"))
+		t := strings.TrimSpace(l)
+		lo := strings.ToLower(t)
+		rule := ruleSpan(l, lead, t)
+		switch {
+		case t == "":
+			ln.Kind = Blank
+		case strings.HasPrefix(t, "#"):
+			ln.Kind = Note
+			ln.Parts = append(ln.Parts, part(l, lead, len(l), Comment))
+		case strings.HasPrefix(lo, "!app:") || strings.HasPrefix(lo, "app:"):
+			ln.Kind = App
+			at := lead
+			if t[0] == '!' {
+				ln.Kind = LeftOut
+				ln.Parts = append(ln.Parts, part(l, at, at+1, Negate))
+				at++
+			}
+			ln.Parts = append(ln.Parts, part(l, at, at+4, Keyword))
+			at += 4
+			val := strings.TrimSpace(l[at:])
+			ln.Parts = append(ln.Parts, appParts(l, at+len(l[at:])-len(strings.TrimLeft(l[at:], " \t")), val)...)
+			if val == "" {
+				ln.Error = "write an app after " + l[lead:at] + ", such as " + l[lead:at] + "/Applications/Safari.app"
+			} else if r, err := config.ParseApp(val); err != nil {
+				ln.Error = trimRule(err.Error())
+			} else if o.Stat && (r.Kind == config.AppPath || r.Kind == config.AppExact || r.Kind == config.AppFolder) && !r.Glob {
+				if _, err := os.Stat(r.Val); err != nil {
+					ln.Warning = r.Val + " is not on this device"
+				}
+			}
+			if o.Mode == ModeSites && ln.Error == "" {
+				ln.Warning = "app lines go in the Apps box"
+			}
+		case hasFold(lo, "asn:"):
+			ln.Kind = ASN
+			ln.Parts = append(ln.Parts, numberLine(l, lead, 4)...)
+			n := strings.ToUpper(strings.TrimSpace(match.StripComment(t[4:])))
+			n = strings.TrimPrefix(n, "AS")
+			if v, err := strconv.Atoi(n); err != nil || v <= 0 {
+				ln.Error = "a network number, such as asn:13335"
+			}
+		case hasFold(lo, "cidr:") || hasFold(lo, "ip:"):
+			ln.Kind = Address
+			k := strings.IndexByte(t, ':') + 1
+			ln.Parts = append(ln.Parts, numberLine(l, lead, k)...)
+			if _, err := config.ParsePrefix(match.StripComment(t[k:])); err != nil {
+				ln.Error = "an address or range, such as " + t[:k] + "203.0.113.0/24"
+			}
+		case isAddress(match.StripComment(t)):
+			ln.Kind = Address
+			ln.Parts = append(ln.Parts, numberLine(l, lead, 0)...)
+		default:
+			ln.Kind = Site
+			ln.Parts = append(ln.Parts, siteParts(l, lead)...)
+			sites = append(sites, t)
+			siteLine = append(siteLine, i)
+			if !isRegex(t) && (strings.Contains(t, "://") || strings.Contains(match.StripComment(t), "/") && !match.IsRoute(t)) {
+				if p, err := match.Parse(t); err == nil && !p.Negate && p.Kind == match.Suffix {
+					ln.Warning = "only the site's name counts: " + p.Value
+				}
+			}
+		}
+		if ln.Kind != Blank && ln.Kind != Note {
+			if o.Mode == ModeApps && ln.Kind != App && ln.Kind != LeftOut {
+				ln.Error = "start an app line with app: (or !app: to leave the app out); sites go in the Sites box"
+			}
+			key := strings.ToLower(match.StripComment(t))
+			if j, ok := seen[key]; ok && ln.Warning == "" {
+				ln.Warning = "the same rule as line " + strconv.Itoa(j+1)
+			} else if !ok {
+				seen[key] = i
+			}
+		}
+		ln.Mark = rule
+		res.Lines[i] = ln
+	}
+	if _, errs := match.Compile(sites); len(errs) > 0 {
+		for _, e := range errs {
+			if e.Index >= 0 && e.Index < len(siteLine) && res.Lines[siteLine[e.Index]].Error == "" {
+				res.Lines[siteLine[e.Index]].Error = e.Error
+			}
+		}
+	}
+	for i := range res.Lines {
+		switch {
+		case res.Lines[i].Error != "":
+			res.Lines[i].Warning = ""
+			res.Errors++
+		case res.Lines[i].Warning != "":
+			res.Warnings++
+		default:
+			res.Lines[i].Mark = nil
+		}
+	}
+	if o.Cursor >= 0 {
+		res.Completion = complete(text, o)
+	}
+	return res
+}
+
+// ruleSpan is the line's rule without spaces and comment.
+func ruleSpan(l string, lead int, t string) *Part {
+	if t == "" {
+		return nil
+	}
+	r := t
+	if !strings.HasPrefix(strings.ToLower(t), "app:") && !strings.HasPrefix(strings.ToLower(t), "!app:") {
+		r = match.StripComment(t)
+	}
+	if r == "" {
+		r = t
+	}
+	p := part(l, lead, lead+len(r), "")
+	return &p
+}
+
+func trimRule(s string) string {
+	// "app rule \"x\": what" -> "what": the editor shows it on the line.
+	if strings.HasPrefix(s, "app rule \"") {
+		if i := strings.Index(s, "\": "); i > 0 {
+			return s[i+3:]
+		}
+	}
+	return s
+}
+
+func hasFold(lo, p string) bool { return strings.HasPrefix(lo, p) }
+
+func isRegex(t string) bool {
+	t = strings.TrimPrefix(t, "!")
+	return strings.HasPrefix(t, "/") || strings.HasPrefix(strings.ToLower(t), "re:")
+}
+
+func isAddress(s string) bool {
+	s = strings.TrimSpace(s)
+	if s == "" || !strings.ContainsAny(s, ".:") {
+		return false
+	}
+	_, err := config.ParsePrefix(s)
+	return err == nil
+}
+
+// part makes a Part from byte offsets of l.
+func part(l string, from, to int, kind string) Part {
+	if from < 0 {
+		from = 0
+	}
+	if to > len(l) {
+		to = len(l)
+	}
+	if to < from {
+		to = from
+	}
+	s := u16(l[:from])
+	return Part{Start: s, Len: u16(l[from:to]), Kind: kind}
+}
+
+func u16(s string) int {
+	n := 0
+	for _, r := range s {
+		if r >= 0x10000 {
+			n += 2
+		} else {
+			n++
+		}
+	}
+	return n
+}
+
+// numberLine: keyword (k bytes), number, comment.
+func numberLine(l string, lead, k int) []Part {
+	var out []Part
+	if k > 0 {
+		out = append(out, part(l, lead, lead+k, Keyword))
+	}
+	rest := l[lead+k:]
+	if i := strings.Index(rest, " #"); i >= 0 {
+		out = append(out, part(l, lead+k, lead+k+i, Number), part(l, lead+k+i, len(l), Comment))
+	} else {
+		out = append(out, part(l, lead+k, len(l), Number))
+	}
+	return out
+}
+
+var appKinds = []string{"folder:", "exact:", "where:", "name:", "id:", "pid:", "path:"}
+
+// appParts colours an app rule starting at byte at of l.
+func appParts(l string, at int, val string) []Part {
+	var out []Part
+	end := at + len(val)
+	if len(val) >= 9 && strings.EqualFold(val[:9], "children:") {
+		out = append(out, part(l, at, at+9, Keyword))
+		at += 9
+		for at < end && (l[at] == ' ' || l[at] == '\t') {
+			at++
+		}
+	}
+	v := strings.ToLower(l[at:end])
+	kind := ""
+	for _, k := range appKinds {
+		if strings.HasPrefix(v, k) {
+			kind = k
+			out = append(out, part(l, at, at+len(k), Keyword))
+			at += len(k)
+			for at < end && (l[at] == ' ' || l[at] == '\t') {
+				at++
+			}
+			break
+		}
+	}
+	rest := l[at:end]
+	switch {
+	case kind == "pid:":
+		out = append(out, part(l, at, end, Number))
+	case kind == "where:":
+		lo := strings.ToLower(rest)
+		switch {
+		case strings.HasPrefix(lo, "re:"):
+			out = append(out, part(l, at, at+3, Keyword), part(l, at+3, end, Regex))
+		case strings.HasPrefix(rest, "~"):
+			out = append(out, part(l, at, at+1, Operator), part(l, at+1, end, Path))
+		default:
+			out = append(out, globParts(l, at, end, Path)...)
+		}
+	case kind == "name:" || kind == "id:" || kind == "" && !strings.HasPrefix(rest, "/") && !strings.HasPrefix(rest, "~/"):
+		out = append(out, textParts(l, at, end, Name)...)
+	default:
+		out = append(out, globParts(l, at, end, Path)...)
+	}
+	return out
+}
+
+// globParts colours * ** ? and [..] in l[from:to] as wildcards.
+func globParts(l string, from, to int, kind string) []Part {
+	var out []Part
+	start := from
+	flush := func(i int) {
+		if i > start {
+			out = append(out, part(l, start, i, kind))
+		}
+	}
+	for i := from; i < to; {
+		c := l[i]
+		switch {
+		case c == '*' || c == '?':
+			flush(i)
+			j := i + 1
+			if c == '*' && j < to && l[j] == '*' {
+				j++
+			}
+			out = append(out, part(l, i, j, Wildcard))
+			i, start = j, j
+		case c == '[':
+			k := strings.IndexByte(l[i:to], ']')
+			if k < 0 {
+				i++
+				continue
+			}
+			flush(i)
+			out = append(out, part(l, i, i+k+1, Wildcard))
+			i = i + k + 1
+			start = i
+		default:
+			_, n := utf8.DecodeRuneInString(l[i:])
+			i += n
+		}
+	}
+	flush(to)
+	return out
+}
+
+// textParts colours a rule in the text rule format (names): =x, ~x,
+// /re/, re:x, or a pattern with wildcards.
+func textParts(l string, from, to int, kind string) []Part {
+	if from >= to {
+		return nil
+	}
+	t := l[from:to]
+	switch {
+	case strings.HasPrefix(t, "/") || strings.HasPrefix(strings.ToLower(t), "re:"):
+		if t[0] == '/' {
+			return []Part{part(l, from, to, Regex)}
+		}
+		return []Part{part(l, from, from+3, Keyword), part(l, from+3, to, Regex)}
+	case t[0] == '~' || t[0] == '=' || t[0] == '.':
+		return append([]Part{part(l, from, from+1, Operator)}, globParts(l, from+1, to, kind)...)
+	}
+	return globParts(l, from, to, kind)
+}
+
+var routeWords = []string{"route:", "if:", "then:", "else:", "finally:", "and:", "or:", "not:", "drop:"}
+
+// siteParts colours a site line in the router's rule format.
+func siteParts(l string, lead int) []Part {
+	var out []Part
+	end := len(l)
+	if i := strings.Index(l[lead:], " #"); i >= 0 {
+		out = append(out, part(l, lead+i, end, Comment))
+		end = lead + i
+	}
+	var body []Part
+	at := lead
+	if at < end && l[at] == '!' {
+		body = append(body, part(l, at, at+1, Negate))
+		at++
+	}
+	if match.IsRoute(l[at:end]) || strings.ContainsAny(l[at:end], "();") && strings.Contains(strings.ToLower(l[at:end]), ":") {
+		body = append(body, routeParts(l, at, end)...)
+		return append(body, out...)
+	}
+	for _, p := range []string{"session", "drop"} {
+		lo := strings.ToLower(l[at:end])
+		if strings.HasPrefix(lo, p) {
+			k := len(p)
+			if k < len(lo) && lo[k] == '[' {
+				if j := strings.IndexByte(lo[k:], ']'); j >= 0 {
+					k += j + 1
+				}
+			}
+			if k < len(lo) && lo[k] == ':' {
+				body = append(body, part(l, at, at+k+1, Keyword))
+				at += k + 1
+			}
+		}
+	}
+	lo := strings.ToLower(l[at:end])
+	for _, p := range []string{"asn:", "cidr:", "ip:"} {
+		if strings.HasPrefix(lo, p) {
+			body = append(body, part(l, at, at+len(p), Keyword), part(l, at+len(p), end, Number))
+			return append(body, out...)
+		}
+	}
+	body = append(body, textParts(l, at, end, Domain)...)
+	return append(body, out...)
+}
+
+// routeParts colours if:/route: rules: keywords, punctuation, names.
+func routeParts(l string, from, to int) []Part {
+	var out []Part
+	start := from
+	flush := func(i int) {
+		if i > start {
+			out = append(out, textParts(l, start, i, Domain)...)
+		}
+	}
+	for i := from; i < to; {
+		c := l[i]
+		if c == '(' || c == ')' || c == ';' || c == ',' {
+			flush(i)
+			out = append(out, part(l, i, i+1, Operator))
+			i++
+			start = i
+			continue
+		}
+		matched := false
+		if i == from || strings.ContainsRune(" (;,:", rune(l[i-1])) {
+			lo := strings.ToLower(l[i:to])
+			for _, w := range routeWords {
+				k := strings.TrimSuffix(w, ":")
+				if strings.HasPrefix(lo, k) {
+					j := len(k)
+					if j < len(lo) && lo[j] == '[' {
+						if e := strings.IndexByte(lo[j:], ']'); e >= 0 {
+							j += e + 1
+						}
+					}
+					if j < len(lo) && lo[j] == ':' {
+						flush(i)
+						out = append(out, part(l, i, i+j+1, Keyword))
+						i += j + 1
+						start = i
+						matched = true
+						break
+					}
+				}
+			}
+		}
+		if !matched {
+			i++
+		}
+	}
+	flush(to)
+	return out
+}
+
+// ---- suggestions ----
+
+var startApps = []Item{
+	{Text: "app:", Detail: "an app this policy covers", Kind: "keyword"},
+	{Text: "!app:", Detail: "an app this policy leaves out", Kind: "keyword"},
+}
+
+var startSites = []Item{
+	{Text: "asn:", Detail: "a network by its number, such as asn:13335", Kind: "keyword"},
+	{Text: "cidr:", Detail: "an address range, such as cidr:203.0.113.0/24", Kind: "keyword"},
+	{Text: "**.", Detail: "every site under a name", Kind: "keyword"},
+	{Text: "=", Detail: "exactly this name, not its subdomains", Kind: "keyword"},
+	{Text: "~", Detail: "every name that contains a word", Kind: "keyword"},
+	{Text: "re:", Detail: "a regular expression", Kind: "keyword"},
+	{Text: "!", Detail: "leave out what the rule matches", Kind: "keyword"},
+	{Text: "drop:", Detail: "block what the rule matches", Kind: "keyword"},
+	{Text: "session:", Detail: "route only for the device that looked the name up", Kind: "keyword"},
+}
+
+var kindItems = []Item{
+	{Text: "folder:", Detail: "every program inside a folder", Kind: "keyword"},
+	{Text: "exact:", Detail: "that file only", Kind: "keyword"},
+	{Text: "where:", Detail: "a pattern over the whole path", Kind: "keyword"},
+	{Text: "name:", Detail: "the program's file name, in any folder", Kind: "keyword"},
+	{Text: "id:", Detail: "the app's bundle or package id", Kind: "keyword"},
+	{Text: "pid:", Detail: "one running process, by its id", Kind: "keyword"},
+	{Text: "children:", Detail: "also the programs it starts", Kind: "keyword"},
+}
+
+const maxItems = 50
+
+func complete(text string, o Options) *Completion {
+	// The cursor's byte offset, its line and the line's text before it.
+	cur := byteAt(text, o.Cursor)
+	ls := strings.LastIndexByte(text[:cur], '\n') + 1
+	before := text[ls:cur]
+	lead := len(before) - len(strings.TrimLeft(before, " \t"))
+	p := before[lead:]
+	lo := strings.ToLower(p)
+	c := &Completion{End: o.Cursor, Items: []Item{}}
+	from := func(b int) { c.Start = u16(text[:ls+lead+b]) }
+	add := func(items []Item, typed string) {
+		for _, it := range items {
+			if strings.HasPrefix(strings.ToLower(it.Text), strings.ToLower(typed)) && !strings.EqualFold(it.Text, typed) {
+				c.Items = append(c.Items, it)
+			}
+		}
+	}
+	recent := func(list []string, typed, kind, detail string) {
+		typed = strings.ToLower(typed)
+		var first, more []Item
+		for _, s := range list {
+			ls := strings.ToLower(s)
+			if ls == typed {
+				continue
+			}
+			it := Item{Text: s, Detail: detail, Kind: kind}
+			switch {
+			case strings.HasPrefix(ls, typed):
+				first = append(first, it)
+			case typed != "" && strings.Contains(ls, typed):
+				more = append(more, it)
+			}
+		}
+		c.Items = append(c.Items, append(first, more...)...)
+	}
+	switch {
+	case strings.HasPrefix(lo, "#"):
+		return nil
+	case strings.HasPrefix(lo, "app:") || strings.HasPrefix(lo, "!app:"):
+		at := 4
+		if lo[0] == '!' {
+			at = 5
+		}
+		rest := lo[at:]
+		if strings.HasPrefix(rest, "children:") {
+			at += 9
+			rest = rest[9:]
+		}
+		for _, k := range appKinds {
+			if strings.HasPrefix(rest, k) {
+				at += len(k)
+				typed := p[at:]
+				from(at)
+				switch k {
+				case "name:":
+					recent(names(o.Recent.Apps), typed, "recent", "a program seen lately")
+				case "id:":
+					recent(o.Recent.IDs, typed, "recent", "an app seen lately")
+				case "folder:":
+					recent(folders(o.Recent.Apps), typed, "recent", "the folder of a program seen lately")
+				case "exact:", "path:", "where:":
+					recent(o.Recent.Apps, typed, "recent", "a program seen lately")
+				}
+				return trim(c)
+			}
+		}
+		typed := p[at:]
+		from(at)
+		add(kindItems, typed)
+		if !strings.HasPrefix(typed, "/") {
+			recent(names(o.Recent.Apps), typed, "recent", "a program seen lately")
+		}
+		recent(bundles(o.Recent.Apps), typed, "recent", "an app seen lately")
+		return trim(c)
+	case strings.HasPrefix(lo, "asn:") || strings.HasPrefix(lo, "cidr:") || strings.HasPrefix(lo, "ip:"):
+		return nil
+	}
+	if o.Mode == ModeApps {
+		from(0)
+		add(startApps, p)
+		return trim(c)
+	}
+	// A site, maybe after ! or drop:/session:.
+	at := 0
+	if strings.HasPrefix(lo, "!") {
+		at = 1
+	}
+	for _, k := range []string{"drop:", "session:"} {
+		if strings.HasPrefix(lo[at:], k) {
+			at += len(k)
+		}
+	}
+	for strings.HasPrefix(lo[at:], "=") || strings.HasPrefix(lo[at:], ".") || strings.HasPrefix(lo[at:], "~") || strings.HasPrefix(lo[at:], "**.") || strings.HasPrefix(lo[at:], "*.") {
+		switch {
+		case strings.HasPrefix(lo[at:], "**."):
+			at += 3
+		case strings.HasPrefix(lo[at:], "*."):
+			at += 2
+		default:
+			at++
+		}
+	}
+	typed := p[at:]
+	from(at)
+	if at == 0 {
+		if o.Mode == ModeAny {
+			add(startApps, typed)
+		}
+		add(startSites, typed)
+	}
+	recent(o.Recent.Names, typed, "recent", "a site seen lately")
+	return trim(c)
+}
+
+func trim(c *Completion) *Completion {
+	seen := map[string]bool{}
+	out := c.Items[:0]
+	for _, it := range c.Items {
+		if !seen[it.Text] {
+			seen[it.Text] = true
+			out = append(out, it)
+		}
+	}
+	if len(out) > maxItems {
+		out = out[:maxItems]
+	}
+	c.Items = out
+	return c
+}
+
+// byteAt turns a UTF-16 offset into a byte offset of s.
+func byteAt(s string, off int) int {
+	if off <= 0 {
+		return 0
+	}
+	n := 0
+	for i, r := range s {
+		if n >= off {
+			return i
+		}
+		n += len(utf16.Encode([]rune{r}))
+	}
+	return len(s)
+}
+
+// names are the programs' file names.
+func names(paths []string) []string {
+	var out []string
+	for _, p := range paths {
+		if b := path.Base(strings.ReplaceAll(p, `\`, "/")); b != "" && b != "." && b != "/" {
+			out = append(out, b)
+		}
+	}
+	return out
+}
+
+// folders are the folders the programs are in, and the app bundles.
+func folders(paths []string) []string {
+	var out []string
+	for _, p := range paths {
+		if b := bundle(p); b != "" {
+			out = append(out, path.Dir(b))
+		}
+		out = append(out, path.Dir(p))
+	}
+	return out
+}
+
+// bundles are the apps (.app bundles) the programs belong to, else the
+// programs themselves.
+func bundles(paths []string) []string {
+	var out []string
+	for _, p := range paths {
+		if b := bundle(p); b != "" {
+			out = append(out, b)
+		} else {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+func bundle(p string) string {
+	if i := strings.Index(p, ".app/"); i >= 0 {
+		return p[:i+4]
+	}
+	return ""
+}
+
+// FromRecords picks recent names, programs and ids, newest first, each
+// once. records are oldest first.
+func FromRecords(n int, get func(i int) (name, app, id string)) Recent {
+	var r Recent
+	seen := map[string]bool{}
+	for i := n - 1; i >= 0; i-- {
+		name, app, id := get(i)
+		name = strings.TrimSuffix(strings.ToLower(name), ".")
+		if name != "" && !seen["n"+name] {
+			seen["n"+name] = true
+			r.Names = append(r.Names, name)
+		}
+		if app != "" && !seen["a"+app] {
+			seen["a"+app] = true
+			r.Apps = append(r.Apps, app)
+		}
+		if id != "" && !seen["i"+id] {
+			seen["i"+id] = true
+			r.IDs = append(r.IDs, id)
+		}
+	}
+	return r
+}

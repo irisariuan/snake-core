@@ -6,12 +6,14 @@ import (
 	"io"
 	"net/http"
 	"net/netip"
+	"runtime"
 	"time"
 
 	"github.com/irisariuan/snake-core/config"
 	"github.com/irisariuan/snake-core/decide"
 	"github.com/irisariuan/snake-core/engine"
 	"github.com/irisariuan/snake-core/router"
+	"github.com/irisariuan/snake-core/rules"
 	"github.com/irisariuan/snake-core/snakey"
 )
 
@@ -23,6 +25,7 @@ import (
 //	POST /v1/home/check  look at the network again now (connected mode) -> status
 //	POST /v1/snakey/import  {"invite":"snakey-invite:...","name":"this device"} -> {"conf","pin"}
 //	GET  /v1/records   the newest decided connections
+//	POST /v1/rules/check {"text","mode","cursor"} -> parts, problems, suggestions (package rules)
 //	POST /v1/test      {"app":"/path","id":"bundle.id","name":"host","dst":"1.2.3.4"} -> verdict
 //
 // It has no login of its own: it listens on a unix socket (Windows: a
@@ -104,6 +107,31 @@ func handler(d api) http.Handler {
 			}
 		}
 		writeJSON(w, map[string]any{"policies": CopyPolicies(d.Config(), c.Key, pick)})
+	})
+	// Checks rule text for the apps' rule editors (package rules):
+	// {"text", "mode": ""|"apps"|"sites", "cursor": UTF-16 offset or -1}.
+	// Answers the parts of every line to colour, what is wrong with a
+	// line (the same checks as saving), and suggestions at the cursor
+	// (rule words, and sites and programs seen lately).
+	mux.HandleFunc("POST /v1/rules/check", func(w http.ResponseWriter, r *http.Request) {
+		var q struct {
+			Text   string `json:"text"`
+			Mode   string `json:"mode"`
+			Cursor *int   `json:"cursor"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&q); err != nil {
+			fail(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		o := rules.Options{Mode: q.Mode, Cursor: -1, Stat: runtime.GOOS != "ios" && runtime.GOOS != "android"}
+		if q.Cursor != nil {
+			o.Cursor = *q.Cursor
+			recs := d.Records()
+			o.Recent = rules.FromRecords(len(recs), func(i int) (string, string, string) {
+				return recs[i].Name, recs[i].App.Path, recs[i].App.ID
+			})
+		}
+		writeJSON(w, rules.Check(q.Text, o))
 	})
 	// Makes this device's snakey key and the tunnel's conf from a
 	// server's invite. Nothing is saved here: the app adds a tunnel
