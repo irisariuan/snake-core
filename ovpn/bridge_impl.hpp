@@ -7,6 +7,7 @@
 // carries IP packets, and gets one end of a socket pair from Go.
 // (client/ovpncli.hpp is already included by the unit; it has no include guard.)
 
+#include <atomic>
 #include <cstdlib>
 #include <cstring>
 #include <memory>
@@ -49,6 +50,13 @@ struct TunLink
 {
     std::mutex lock;
     CallTun *tun = nullptr;
+    // Packets from Go posted to the library's thread and not yet handed
+    // over. Above maxQueued new ones are dropped, as a full tunnel
+    // device would: a fast program on a slow tunnel must not grow
+    // memory without end (the socket pair on other systems pushes back
+    // with its buffer). The snakey tunnels keep 512 too.
+    std::atomic<int> queued{0};
+    static constexpr int maxQueued = 512;
 };
 
 class CallTun : public TunClient
@@ -275,8 +283,14 @@ void Client::inject(const uint8_t *data, size_t len)
     CallTun *target = link->tun;
     if (!target)
         return;
+    if (link->queued.fetch_add(1) >= TunLink::maxQueued)
+    {
+        link->queued.fetch_sub(1);
+        return;
+    }
     openvpn_io::post(target->io_context, [l = link, target, pkt = std::vector<uint8_t>(data, data + len)]
                      {
+        l->queued.fetch_sub(1);
         // Still the same device? (It is only replaced on this thread.)
         if (l->tun == target)
             target->recv(pkt); });
