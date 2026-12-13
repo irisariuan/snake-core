@@ -8,6 +8,25 @@ import (
 	"golang.org/x/net/dns/dnsmessage"
 )
 
+// nxdomain makes the "no such name" answer to a query.
+func nxdomain(q []byte) ([]byte, error) {
+	var p dnsmessage.Parser
+	h, err := p.Start(q)
+	if err != nil {
+		return nil, err
+	}
+	qs, err := p.AllQuestions()
+	if err != nil {
+		return nil, err
+	}
+	m := dnsmessage.Message{
+		Header: dnsmessage.Header{ID: h.ID, Response: true, OpCode: h.OpCode, RecursionDesired: h.RecursionDesired,
+			RecursionAvailable: true, RCode: dnsmessage.RCodeNameError},
+		Questions: qs,
+	}
+	return m.Pack()
+}
+
 // question returns the first question's name (lower case, no trailing
 // dot) of a DNS message.
 func question(msg []byte) (string, bool) {

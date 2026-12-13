@@ -22,7 +22,8 @@ jobs:
         run: |
           GOOS=darwin GOARCH=arm64 go vet ./...
           GOOS=darwin GOARCH=amd64 go build ./...
-          GOOS=windows GOARCH=amd64 go build ./...
+          GOOS=windows GOARCH=amd64 go vet ./...
+          GOOS=windows GOARCH=arm64 go build ./...
           GOOS=android GOARCH=arm64 CGO_ENABLED=0 go vet ./...
           GOOS=ios GOARCH=arm64 CGO_ENABLED=0 go build ./mobile ./daemon ./platform
       - name: OpenVPN 3 library against a real OpenVPN server
@@ -153,6 +154,21 @@ jobs:
       - name: end to end (macOS)
         run: sudo env "PATH=$PATH" sh test/e2e-darwin.sh
 
+  windows:
+    # The helper for real on Windows: Wintun adapter, routes, sockets
+    # outside the capture, the program lookup, the service. The runner's
+    # account is an administrator.
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: go test ./...
+      - name: end to end (Windows)
+        shell: pwsh
+        run: ./test/e2e-windows.ps1
   ios:
     # The core as the iPhone app uses it: built with gomobile, then the
     # whole app (public repository snake-app) is built around it for the

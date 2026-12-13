@@ -4,14 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"io"
-	"net"
 	"net/http"
 	"net/netip"
-	"os"
 
 	"github.com/irisariuan/snake-core/config"
 	"github.com/irisariuan/snake-core/decide"
 	"github.com/irisariuan/snake-core/engine"
+	"github.com/irisariuan/snake-core/router"
 	"github.com/irisariuan/snake-core/snakey"
 )
 
@@ -25,8 +24,8 @@ import (
 //	GET  /v1/records   the newest decided connections
 //	POST /v1/test      {"app":"/path","id":"bundle.id","name":"host","dst":"1.2.3.4"} -> verdict
 //
-// It has no login of its own: it listens on a unix socket only its owner
-// can open.
+// It has no login of its own: it listens on a unix socket (Windows: a
+// named pipe) only its owner can open.
 func (d *Daemon) Handler() http.Handler {
 	return handler(d)
 }
@@ -38,6 +37,7 @@ type api interface {
 	Config() *config.Config
 	SetConfig(*config.Config) error
 	CheckHome(context.Context) HomeStatus
+	Copies(context.Context) (Copies, error)
 	Records() []engine.Record
 	Test(app config.App, name string, dst netip.Addr) (decide.Verdict, error)
 }
@@ -66,6 +66,41 @@ func handler(d api) http.Handler {
 	mux.HandleFunc("POST /v1/home/check", func(w http.ResponseWriter, r *http.Request) {
 		d.CheckHome(r.Context())
 		writeJSON(w, d.Status())
+	})
+	// The policies the router of this network lets the device copy
+	// (GET), and those of them by name turned into policies of this
+	// device (POST {"names": [...]}; none: all). Nothing is saved: the
+	// app adds the policies through PUT /v1/config.
+	mux.HandleFunc("GET /v1/home/copies", func(w http.ResponseWriter, r *http.Request) {
+		c, err := d.Copies(r.Context())
+		if err != nil {
+			fail(w, http.StatusBadGateway, err.Error())
+			return
+		}
+		writeJSON(w, c)
+	})
+	mux.HandleFunc("POST /v1/home/copies", func(w http.ResponseWriter, r *http.Request) {
+		var q struct{ Names []string }
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&q); err != nil {
+			fail(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		c, err := d.Copies(r.Context())
+		if err != nil {
+			fail(w, http.StatusBadGateway, err.Error())
+			return
+		}
+		want := map[string]bool{}
+		for _, n := range q.Names {
+			want[n] = true
+		}
+		var pick []router.CopyPolicy
+		for _, p := range c.Policies {
+			if len(want) == 0 || want[p.Name] {
+				pick = append(pick, p)
+			}
+		}
+		writeJSON(w, map[string]any{"policies": CopyPolicies(d.Config(), c.Key, pick)})
 	})
 	// Makes this device's snakey key and the tunnel's conf from a
 	// server's invite. Nothing is saved here: the app adds a tunnel
@@ -117,25 +152,4 @@ func fail(w http.ResponseWriter, code int, msg string) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(code)
 	json.NewEncoder(w).Encode(map[string]string{"error": msg})
-}
-
-// Listen opens the API's unix socket, usable by uid only (the person's
-// account; the daemon itself runs as root). uid < 0 leaves it to root.
-func Listen(path string, uid int) (net.Listener, error) {
-	os.Remove(path)
-	ln, err := net.Listen("unix", path)
-	if err != nil {
-		return nil, err
-	}
-	if err := os.Chmod(path, 0o600); err != nil {
-		ln.Close()
-		return nil, err
-	}
-	if uid >= 0 {
-		if err := os.Chown(path, uid, -1); err != nil {
-			ln.Close()
-			return nil, err
-		}
-	}
-	return ln, nil
 }

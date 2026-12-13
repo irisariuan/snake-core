@@ -4,6 +4,7 @@
 //
 //	GET  /api/client/hello?nonce=<hex>   who the router is, which policies it offers
 //	POST /api/client/flows               "this connection of mine belongs to policy N"
+//	GET  /api/client/policies?nonce=<hex> the policies' rules, to copy (newer routers)
 //
 // The answer to hello is signed with the router's key, so the device can
 // tell its home network from one that only looks like it.
@@ -136,6 +137,70 @@ func (c *Client) Hello(ctx context.Context, dscp int) (Hello, error) {
 		return Hello{}, err
 	}
 	return h, nil
+}
+
+// CopyPolicy is a router policy as a device may copy it: rules and
+// options, tunnels by name, never devices or keys (snake
+// internal/engine.CopyPolicy).
+type CopyPolicy struct {
+	Name       string   `json:"name"`
+	Enabled    bool     `json:"enabled"`
+	Tunnels    []string `json:"tunnels"`
+	KillSwitch bool     `json:"kill_switch"`
+	Domains    []string `json:"domains"`
+	ASNs       []int    `json:"asns"`
+	CIDRs      []string `json:"cidrs"`
+	Leak       struct {
+		DNSServer string `json:"dns_server,omitempty"`
+		BlockDoT  bool   `json:"block_dot"`
+		BlockDoH  bool   `json:"block_doh"`
+		BlockQUIC bool   `json:"block_quic"`
+		IPv6      string `json:"ipv6"`
+	} `json:"leak"`
+}
+
+const policiesPrefix = "snake-client-policies-v1\n"
+
+// Policies asks the router for its policies to copy and returns them
+// with the key that signed them; the caller checks the key.
+func (c *Client) Policies(ctx context.Context) ([]CopyPolicy, string, error) {
+	nonce := c.nonce()
+	req, err := http.NewRequestWithContext(ctx, "GET", "http://"+c.addr.String()+"/api/client/policies?nonce="+nonce, nil)
+	if err != nil {
+		return nil, "", err
+	}
+	resp, err := c.once.Do(req)
+	if err != nil {
+		return nil, "", err
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	if err != nil {
+		return nil, "", err
+	}
+	if resp.StatusCode == 404 {
+		return nil, "", errors.New("this router's snake is too old to share its policies")
+	}
+	if resp.StatusCode != 200 {
+		return nil, "", fmt.Errorf("the router answered %d", resp.StatusCode)
+	}
+	var raw struct{ Policies, Key, Sig string }
+	if err := json.Unmarshal(body, &raw); err != nil {
+		return nil, "", err
+	}
+	key, err := base64.StdEncoding.DecodeString(raw.Key)
+	if err != nil || len(key) != ed25519.PublicKeySize {
+		return nil, "", errors.New("the router's key is not usable")
+	}
+	sig, err := base64.StdEncoding.DecodeString(raw.Sig)
+	if err != nil || !ed25519.Verify(key, []byte(policiesPrefix+nonce+"\n"+raw.Policies), sig) {
+		return nil, "", errors.New("the router's answer is not signed with its key")
+	}
+	var out []CopyPolicy
+	if err := json.Unmarshal([]byte(raw.Policies), &out); err != nil {
+		return nil, "", err
+	}
+	return out, raw.Key, nil
 }
 
 // Register tells the router that the connection this device is about to

@@ -36,13 +36,23 @@ func (w markWorld) DialDirect(ctx context.Context, network string, dst netip.Add
 // device's own tunnels are not used, and the kill switch covers a policy
 // the router stopped offering.
 func TestHomeRoutes(t *testing.T) {
-	r := newRig(t, []config.Policy{
-		{ID: 1, Name: "tagged", Enabled: true, Tunnels: []string{"tokyo"}, RouterPolicy: "Tokyo apps", CIDRs: []string{"203.0.113.0/24"}, KillSwitch: true},
-		{ID: 2, Name: "registered", Enabled: true, Tunnels: []string{"nyc"}, RouterPolicy: "Work", CIDRs: []string{"198.51.100.0/24"}, KillSwitch: true},
-		{ID: 3, Name: "gone, strict", Enabled: true, Tunnels: []string{"tokyo"}, RouterPolicy: "Removed", CIDRs: []string{"192.0.2.0/25"}, KillSwitch: true},
-		{ID: 4, Name: "gone, loose", Enabled: true, Tunnels: []string{"tokyo"}, RouterPolicy: "Removed", CIDRs: []string{"192.0.2.128/25"}},
-		{ID: 5, Name: "device only", Enabled: true, Tunnels: []string{"nyc"}, CIDRs: []string{"100.64.0.0/24"}, KillSwitch: true},
+	at := func(name string) map[string]config.Place {
+		return map[string]config.Place{"home": {Action: config.PlaceRouterPolicy, RouterPolicy: name}}
+	}
+	r := newRigWith(t, []config.Policy{
+		{ID: 1, Name: "tagged", Enabled: true, Tunnels: []string{"tokyo"}, AtRouters: at("Tokyo apps"), CIDRs: []string{"203.0.113.0/24"}, KillSwitch: config.Ptr(true)},
+		{ID: 2, Name: "registered", Enabled: true, Tunnels: []string{"nyc"}, AtRouters: at("Work"), CIDRs: []string{"198.51.100.0/24"}, KillSwitch: config.Ptr(true)},
+		{ID: 3, Name: "gone, strict", Enabled: true, Tunnels: []string{"tokyo"}, AtRouters: at("Removed"), CIDRs: []string{"192.0.2.0/25"}, KillSwitch: config.Ptr(true)},
+		{ID: 4, Name: "gone, loose", Enabled: true, Tunnels: []string{"tokyo"}, AtRouters: at("Removed"), CIDRs: []string{"192.0.2.128/25"}},
+		{ID: 5, Name: "device only", Enabled: true, Tunnels: []string{"nyc"}, CIDRs: []string{"100.64.0.0/24"}, KillSwitch: config.Ptr(true)},
 		{ID: 6, Name: "blocked", Enabled: true, Action: config.ActionBlock, CIDRs: []string{"100.64.1.0/24"}},
+		{ID: 7, Name: "own tunnel at home", Enabled: true, Tunnels: []string{"nyc"}, CIDRs: []string{"100.64.2.0/24"},
+			AtRouters: map[string]config.Place{"home": {Action: config.ActionTunnel}}},
+		{ID: 8, Name: "direct away, block at home", Enabled: true, Action: config.ActionDirect, CIDRs: []string{"100.64.3.0/24"},
+			AtRouters: map[string]config.Place{"home": {Action: config.ActionBlock}}},
+	}, func(c *config.Config) {
+		c.Mode = config.ModeConnected
+		c.Routers = []config.Router{{Key: "home", Name: "Home"}}
 	})
 	r.e.plat = markWorld{r.w}
 	want := func(dst, say string) {
@@ -66,9 +76,9 @@ func TestHomeRoutes(t *testing.T) {
 	want("8.8.8.8:443", "direct")
 
 	var registered []string
-	r.e.SetHome(true, map[int]RouterRoute{
-		1: {Name: "Tokyo apps", Mark: func(netip.AddrPort) (tag.Mark, error) { return tag.Mark{DSCP: 27}, nil }},
-		2: {Name: "Work", Mark: func(dst netip.AddrPort) (tag.Mark, error) {
+	r.e.SetHome("home", map[string]RouterRoute{
+		"Tokyo apps": {Name: "Tokyo apps", Mark: func(netip.AddrPort) (tag.Mark, error) { return tag.Mark{DSCP: 27}, nil }},
+		"Work": {Name: "Work", Mark: func(dst netip.AddrPort) (tag.Mark, error) {
 			if dst.Addr() == netip.MustParseAddr("198.51.100.99") {
 				return tag.Mark{}, errors.New("cannot be registered")
 			}
@@ -77,8 +87,6 @@ func TestHomeRoutes(t *testing.T) {
 				return nil
 			}}, nil
 		}},
-		3: {Name: "Removed"},
-		4: {Name: "Removed"},
 	})
 	want("203.0.113.1:443", "dscp27")
 	if rec := last(t, r.e); rec.Via != "router:Tokyo apps" || rec.Error != "" {
@@ -96,10 +104,13 @@ func TestHomeRoutes(t *testing.T) {
 	want("192.0.2.129:443", "direct") // router's policy gone, kill switch off
 	want("100.64.0.1:443", "direct")  // no router policy named: the router routes by itself
 	want("100.64.1.1:443", "")        // a block policy blocks everywhere
+	want("100.64.2.1:443", "nyc")     // its own tunnel, chosen for this router
+	want("100.64.3.1:443", "")        // blocked here only
 	want("8.8.8.8:443", "direct")
 
 	// Away again.
-	r.e.SetHome(false, nil)
+	r.e.SetHome("", nil)
 	want("203.0.113.1:443", "tokyo")
 	want("100.64.0.1:443", "nyc")
+	want("100.64.3.1:443", "direct")
 }
