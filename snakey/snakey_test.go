@@ -39,6 +39,11 @@ func (s *server) admit(t *testing.T, c *Conf) {
 	if err := s.Allow(c.Pin); err != nil {
 		t.Fatal(err)
 	}
+	if c.Mamba != nil {
+		if err := s.AllowMamba(c.Pin, c.Mamba.Pub); err != nil {
+			t.Fatal(err)
+		}
+	}
 }
 
 func open(t *testing.T, c *Conf) *Tunnel {
@@ -79,7 +84,7 @@ func echoTCP(t *testing.T, tun *Tunnel, size int) {
 }
 
 func TestImportAndCarry(t *testing.T) {
-	for _, via := range []string{"quic", "quic+bbr", "ws"} {
+	for _, via := range []string{"mamba", "quic", "quic+bbr", "ws"} {
 		t.Run(via, func(t *testing.T) {
 			s := startServer(t)
 			c, err := Import(s.Invite, "macbook")
@@ -245,5 +250,54 @@ func TestCongestionSetting(t *testing.T) {
 	c.QUIC.Congestion = "cubic"
 	if _, err := Parse(c.Text()); err == nil {
 		t.Fatal("an unknown congestion control was taken")
+	}
+}
+
+// The snake family: Import offers all three in the server's order, the
+// snake names work as transport names, and a tunnel pinned to one
+// protocol uses that one.
+func TestProtocolChoice(t *testing.T) {
+	s := startServer(t)
+	c, err := Import(s.Invite, "macbook")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(c.Offered(), ","); got != "mamba,quic,ws" {
+		t.Fatalf("offered = %s", got)
+	}
+	if got := strings.Join(c.Transports, ","); got != "mamba,quic,ws" {
+		t.Fatalf("transports = %s", got)
+	}
+	if c.Mamba == nil || c.Mamba.Pub == "" || c.Mamba.Key == "" {
+		t.Fatalf("no mamba key made: %+v", c.Mamba)
+	}
+	for name, want := range map[string]string{"viper": "Viper", "boa": "Boa", "mamba": "Mamba", "quic": "Viper", "ws": "Boa"} {
+		if got := ProtocolName(name); got != want {
+			t.Errorf("ProtocolName(%s) = %s, want %s", name, got, want)
+		}
+	}
+	s.admit(t, c)
+	c.Transports = []string{"Boa"}
+	if st := open(t, c).Stats(); st.Transport != "ws" {
+		t.Fatalf("pinned to Boa, connected over %s", st.Transport)
+	}
+	// A pub that is not the key's is refused.
+	bad := *c
+	m := *c.Mamba
+	m.Pub = c.Mamba.ServerKey
+	bad.Mamba = &m
+	if _, err := Parse(bad.Text()); err == nil || !strings.Contains(err.Error(), "mamba pub") {
+		t.Fatalf("Parse with a wrong pub: %v", err)
+	}
+	// An older conf without mamba still parses; listing mamba then fails.
+	old := *c
+	old.Mamba = nil
+	old.Transports = nil
+	if _, err := Parse(old.Text()); err != nil {
+		t.Fatal(err)
+	}
+	old.Transports = []string{"mamba"}
+	if _, err := Parse(old.Text()); err == nil {
+		t.Fatal("mamba listed without settings was accepted")
 	}
 }

@@ -154,6 +154,8 @@ func (t *Tunnel) prime(ctx context.Context) {
 		switch {
 		case target.Fast != nil:
 			host, _, _ = net.SplitHostPort(target.Fast.Addr)
+		case target.Mamba != nil:
+			host, _, _ = net.SplitHostPort(target.Mamba.Addr)
 		case target.WS != nil:
 			if u, err := url.Parse(target.WS.URL); err == nil {
 				host = u.Hostname()
