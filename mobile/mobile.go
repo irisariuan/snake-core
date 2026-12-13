@@ -35,7 +35,9 @@ type Host interface {
 	// not, and the socket is not used.
 	Protect(fd int32) bool
 	// App returns the id of the app that owns a connection (Android:
-	// the package name), "" when it is not known. protocol is 6 (TCP)
+	// the package name), "" when it is not known. After the id may come
+	// a tab and the full path of the app's file (Android: its base
+	// APK), which app rules by file location match. protocol is 6 (TCP)
 	// or 17 (UDP); the source is the app's side.
 	App(protocol int32, srcIP string, srcPort int32, dstIP string, dstPort int32) string
 	// Gateway is the address of the real network's IPv4 router, ""
@@ -201,8 +203,18 @@ func (a hostAdapter) App(network string, src, dst netip.AddrPort) config.App {
 	if strings.HasPrefix(network, "udp") {
 		proto = 17
 	}
-	id := a.h.App(proto, src.Addr().Unmap().String(), int32(src.Port()), dst.Addr().Unmap().String(), int32(dst.Port()))
-	return config.App{ID: id}
+	return hostApp(a.h.App(proto, src.Addr().Unmap().String(), int32(src.Port()), dst.Addr().Unmap().String(), int32(dst.Port())))
+}
+
+// hostApp reads a host's answer about an app: its id, then optionally
+// a tab and the full path of its file.
+func hostApp(answer string) config.App {
+	id, file, _ := strings.Cut(answer, "\t")
+	app := config.App{ID: strings.TrimSpace(id)}
+	if file = strings.TrimSpace(file); strings.HasPrefix(file, "/") {
+		app.Path = file
+	}
+	return app
 }
 
 func (a hostAdapter) Gateway() netip.Addr {
