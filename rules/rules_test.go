@@ -1,0 +1,206 @@
+package rules
+
+import (
+	"os"
+	"strings"
+	"testing"
+)
+
+func kinds(t *testing.T, l Line, text string) string {
+	t.Helper()
+	u := []rune(text) // test lines are BMP only, so runes = UTF-16 units
+	var b []string
+	for _, p := range l.Parts {
+		b = append(b, p.Kind+"("+string(u[p.Start:p.Start+p.Len])+")")
+	}
+	return strings.Join(b, " ")
+}
+
+func TestParts(t *testing.T) {
+	cases := map[string]string{
+		"app:/Applications/Safari.app":      "keyword(app:) path(/Applications/Safari.app)",
+		"!app:children:name:Google Chrome*": "negate(!) keyword(app:) keyword(children:) keyword(name:) name(Google Chrome) wildcard(*)",
+		"app:where:/Users/*/Downloads/**":   "keyword(app:) keyword(where:) path(/Users/) wildcard(*) path(/Downloads/) wildcard(**)",
+		"app:where:re:^/opt/(a|b)/":         "keyword(app:) keyword(where:) keyword(re:) regex(^/opt/(a|b)/)",
+		"app:pid:4321":                      "keyword(app:) keyword(pid:) number(4321)",
+		"app:curl":                          "keyword(app:) name(curl)",
+		"**.video.example # streaming":      "wildcard(**) domain(.video.example) comment( # streaming)",
+		"!ads.example.com":                  "negate(!) domain(ads.example.com)",
+		"=example.com":                      "operator(=) domain(example.com)",
+		"~nflx":                             "operator(~) domain(nflx)",
+		"/^a\\d+\\.example$/":               "regex(/^a\\d+\\.example$/)",
+		"drop:asn:1234":                     "keyword(drop:) keyword(asn:) number(1234)",
+		"session[ttl=10m]:example.com":      "keyword(session[ttl=10m]:) domain(example.com)",
+		"asn:13335":                         "keyword(asn:) number(13335)",
+		"cidr:203.0.113.0/24 # office":      "keyword(cidr:) number(203.0.113.0/24) comment( # office)",
+		"203.0.113.7":                       "number(203.0.113.7)",
+		"# just a note":                     "comment(# just a note)",
+		"if:a.example;then:route:b.example": "keyword(if:) domain(a.example) operator(;) keyword(then:) keyword(route:) domain(b.example)",
+		"  app:/Applications/Ünïcode.app":   "keyword(app:) path(/Applications/Ünïcode.app)",
+	}
+	for in, want := range cases {
+		r := Check(in, Options{Cursor: -1})
+		if got := kinds(t, r.Lines[0], in); got != want {
+			t.Errorf("%q:\n got %s\nwant %s", in, got, want)
+		}
+	}
+}
+
+func TestUTF16(t *testing.T) {
+	// 😀 is two UTF-16 units: the path part after it starts 2 later.
+	r := Check("app:/A😀/b", Options{Cursor: -1})
+	p := r.Lines[0].Parts[1]
+	if p.Start != 4 || p.Len != 6 {
+		t.Fatalf("%+v", p)
+	}
+}
+
+func TestProblems(t *testing.T) {
+	text := strings.Join([]string{
+		"app:",                      // 1 error
+		"app:folder:relative/path",  // 2 error (full path)
+		"app:pid:0",                 // 3 error
+		"exa mple.com",              // 4 error from match
+		"com",                       // 5 error: whole TLD
+		"asn:x",                     // 6 error
+		"cidr:300.1.1.1",            // 7 error
+		"example.com",               // 8 ok
+		"Example.com",               // 9 warning duplicate
+		"https://shop.example/cart", // 10 warning only the name counts
+		"/bad(/",                    // 11 error regex
+		"# fine",                    // 12
+		"",                          // 13
+	}, "\n")
+	r := Check(text, Options{Cursor: -1})
+	want := map[int]string{1: "E", 2: "E", 3: "E", 4: "E", 5: "E", 6: "E", 7: "E", 9: "W", 10: "W", 11: "E"}
+	for _, l := range r.Lines {
+		got := ""
+		if l.Error != "" {
+			got = "E"
+		} else if l.Warning != "" {
+			got = "W"
+		}
+		if got != want[l.Line] {
+			t.Errorf("line %d: got %q want %q (%s%s)", l.Line, got, want[l.Line], l.Error, l.Warning)
+		}
+		if got != "" && l.Mark == nil {
+			t.Errorf("line %d: no mark", l.Line)
+		}
+	}
+	if r.Errors != 8 || r.Warnings != 2 {
+		t.Errorf("counts %d %d", r.Errors, r.Warnings)
+	}
+	if !strings.Contains(r.Lines[9].Warning, "shop.example") {
+		t.Errorf("line 10: %s", r.Lines[9].Warning)
+	}
+	if !strings.Contains(r.Lines[1].Error, "full path") || strings.HasPrefix(r.Lines[1].Error, "app rule") {
+		t.Errorf("line 2: %s", r.Lines[1].Error)
+	}
+}
+
+func TestModes(t *testing.T) {
+	r := Check("example.com\napp:curl", Options{Mode: ModeApps, Cursor: -1})
+	if r.Lines[0].Error == "" || r.Lines[1].Error != "" {
+		t.Errorf("apps mode: %+v", r.Lines)
+	}
+	r = Check("example.com\napp:curl", Options{Mode: ModeSites, Cursor: -1})
+	if r.Lines[0].Warning != "" || r.Lines[1].Warning == "" {
+		t.Errorf("sites mode: %+v", r.Lines)
+	}
+}
+
+func TestStat(t *testing.T) {
+	// This test's own program is surely there, on every system.
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := Check("app:/no/such/program/here\napp:exact:"+self, Options{Cursor: -1, Stat: true})
+	if !strings.Contains(r.Lines[0].Warning, "not on this device") || r.Lines[1].Warning != "" {
+		t.Errorf("%+v", r.Lines)
+	}
+}
+
+func texts(c *Completion) []string {
+	var out []string
+	for _, it := range c.Items {
+		out = append(out, it.Text)
+	}
+	return out
+}
+
+func has(list []string, s string) bool {
+	for _, x := range list {
+		if x == s {
+			return true
+		}
+	}
+	return false
+}
+
+func TestComplete(t *testing.T) {
+	rec := Recent{
+		Names: []string{"video.example", "api.shop.example"},
+		Apps:  []string{"/Applications/Zen.app/Contents/MacOS/zen", "/usr/bin/curl"},
+		IDs:   []string{"app.zen-browser.zen"},
+	}
+	at := func(text string, mode string) *Completion {
+		return Check(text, Options{Mode: mode, Cursor: len([]rune(text)), Recent: rec}).Completion
+	}
+	c := at("ap", ModeAny)
+	if c.Start != 0 || !has(texts(c), "app:") {
+		t.Errorf("start: %+v", c)
+	}
+	c = at("example.com\napp:fo", ModeApps)
+	if c.Start != 16 || texts(c)[0] != "folder:" {
+		t.Errorf("kind: %+v", c)
+	}
+	c = at("app:name:z", ModeApps)
+	if c.Start != 9 || !has(texts(c), "zen") {
+		t.Errorf("name: %+v", c)
+	}
+	c = at("app:", ModeApps)
+	if !has(texts(c), "/Applications/Zen.app") || !has(texts(c), "children:") {
+		t.Errorf("after app: %+v", texts(c))
+	}
+	c = at("app:folder:/App", ModeApps)
+	if !has(texts(c), "/Applications") {
+		t.Errorf("folder: %+v", texts(c))
+	}
+	c = at("app:id:", ModeApps)
+	if !has(texts(c), "app.zen-browser.zen") {
+		t.Errorf("id: %+v", texts(c))
+	}
+	c = at("**.vid", ModeSites)
+	if c.Start != 3 || texts(c)[0] != "video.example" {
+		t.Errorf("site: %+v", c)
+	}
+	c = at("!shop", ModeSites)
+	if c.Start != 1 || !has(texts(c), "api.shop.example") {
+		t.Errorf("contains: %+v", c)
+	}
+	if c := at("asn:1", ModeSites); c != nil {
+		t.Errorf("asn: %+v", c)
+	}
+	if c := at("# no", ModeSites); c != nil {
+		t.Errorf("comment: %+v", c)
+	}
+	c = at("", ModeApps)
+	if got := texts(c); len(got) != 2 || got[0] != "app:" {
+		t.Errorf("empty apps: %v", got)
+	}
+	// Cursor in the middle of a line: only the text before it counts.
+	r := Check("app:na\nexample.com", Options{Mode: ModeAny, Cursor: 6, Recent: rec})
+	if r.Completion.Start != 4 || texts(r.Completion)[0] != "name:" {
+		t.Errorf("middle: %+v", r.Completion)
+	}
+}
+
+func TestFromRecords(t *testing.T) {
+	type rec struct{ n, a, i string }
+	rs := []rec{{"Old.example.", "/a", ""}, {"new.example", "/b", "x"}, {"old.example", "/a", "x"}}
+	r := FromRecords(len(rs), func(i int) (string, string, string) { return rs[i].n, rs[i].a, rs[i].i })
+	if strings.Join(r.Names, ",") != "old.example,new.example" || strings.Join(r.Apps, ",") != "/a,/b" || len(r.IDs) != 1 {
+		t.Errorf("%+v", r)
+	}
+}
