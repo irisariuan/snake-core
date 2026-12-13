@@ -101,3 +101,17 @@ func TestSettingsLayers(t *testing.T) {
 		t.Error("policy changed in place")
 	}
 }
+
+// Removing a tunnel unlinks the routers that ended at it and other_dns.
+func TestRemovedTunnelUnlinks(t *testing.T) {
+	c := Default()
+	c.Tunnels = []Tunnel{{ID: "new", Type: TypeSnakey}}
+	c.Routers = []Router{{Key: "k", Tunnel: "snakey"}, {Key: "j", Tunnel: "new"}}
+	c.OtherDNS = "snakey"
+	if err := c.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if c.Routers[0].Tunnel != "" || c.Routers[1].Tunnel != "new" || c.OtherDNS != "" {
+		t.Fatalf("routers %+v, other_dns %q", c.Routers, c.OtherDNS)
+	}
+}

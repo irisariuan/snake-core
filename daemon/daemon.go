@@ -278,9 +278,51 @@ type Status struct {
 	// Snakey says that this helper can make and run snakey tunnels.
 	Snakey bool `json:"snakey"`
 	// Stopped: the helper runs but does not route (Switch).
-	Stopped     bool         `json:"stopped,omitempty"`
-	Stats       engine.Stats `json:"stats"`
-	Unsupported []string     `json:"unsupported,omitempty"`
+	Stopped bool `json:"stopped,omitempty"`
+	// Paused is the running pause (nil: not paused). Until is absent for
+	// a pause that lasts until resumed.
+	Paused *PauseStatus `json:"paused,omitempty"`
+	// Profile is the profile running now (nil: every policy runs).
+	Profile     *ProfileStatus `json:"profile,omitempty"`
+	Stats       engine.Stats   `json:"stats"`
+	Unsupported []string       `json:"unsupported,omitempty"`
+}
+
+// PauseStatus describes a pause of routing.
+type PauseStatus struct {
+	Until *time.Time `json:"until,omitempty"`
+}
+
+// Pause makes every connection and lookup go out directly, as if Snake
+// were off, for d (0: until Resume). Tunnels stay connected, so resuming
+// is immediate.
+func (d *Daemon) Pause(dur time.Duration) {
+	p := engine.Pause{On: true}
+	if dur > 0 {
+		p.Until = time.Now().Add(dur)
+	}
+	d.eng.SetPause(p)
+	if dur > 0 {
+		d.logf("routing paused for %s", dur)
+	} else {
+		d.logf("routing paused until resumed")
+	}
+}
+
+// Resume ends a pause.
+func (d *Daemon) Resume() {
+	if _, on := d.eng.Paused(); on {
+		d.logf("routing resumed")
+	}
+	d.eng.SetPause(engine.Pause{})
+}
+
+// ProfileStatus names the running profile and why it runs: "picked"
+// (by hand), "router" (linked to this network's router) or "default".
+type ProfileStatus struct {
+	ID   int    `json:"id"`
+	Name string `json:"name"`
+	Why  string `json:"why"`
 }
 
 // Status reports the tunnels and totals.
@@ -288,6 +330,20 @@ func (d *Daemon) Status() Status {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	s := Status{Version: Version, Running: true, Build: Build(), Mode: d.cfg.Mode, Interface: d.sys.Name(), Stats: d.eng.Stats(), Tunnels: []TunnelStatus{}, OpenVPN: ovpn.Available, Snakey: d.snakeyWorks(), Home: d.home}
+	at := ""
+	if d.home.State == HomeAt {
+		at = d.home.Key
+	}
+	if p, on := d.eng.Paused(); on {
+		s.Paused = &PauseStatus{}
+		if !p.Until.IsZero() {
+			u := p.Until
+			s.Paused.Until = &u
+		}
+	}
+	if p, why := d.cfg.ProfileAt(at); p != nil {
+		s.Profile = &ProfileStatus{ID: p.ID, Name: p.Name, Why: why}
+	}
 	for _, t := range d.cfg.Tunnels {
 		ts := TunnelStatus{ID: t.ID, Name: t.Name, Type: t.Type, Error: d.errs[t.ID]}
 		if tun, ok := d.tunnels[t.ID]; ok {

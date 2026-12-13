@@ -75,6 +75,9 @@ type Engine struct {
 	home map[string]RouterRoute
 	at   string
 
+	// pause: see Pause.
+	pause Pause
+
 	names *names
 
 	// virtual are resolver addresses that exist only inside the
@@ -171,6 +174,34 @@ func (e *Engine) SetHome(at string, routes map[string]RouterRoute) {
 	e.mu.Unlock()
 }
 
+// Pause is a pause of routing: until Until (zero: until resumed), every
+// connection and lookup goes out directly, as if no policy existed.
+// KeepKill leaves policies with the kill switch on as they are.
+type Pause struct {
+	On       bool
+	Until    time.Time
+	KeepKill bool
+}
+
+// Active reports whether the pause holds at t.
+func (p Pause) Active(t time.Time) bool {
+	return p.On && (p.Until.IsZero() || t.Before(p.Until))
+}
+
+// SetPause starts (p.On) or ends a pause.
+func (e *Engine) SetPause(p Pause) {
+	e.mu.Lock()
+	e.pause = p
+	e.mu.Unlock()
+}
+
+// Paused returns the pause, if it still holds.
+func (e *Engine) Paused() (Pause, bool) {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return e.pause, e.pause.Active(time.Now())
+}
+
 // Stats returns the totals.
 func (e *Engine) Stats() Stats {
 	return Stats{Direct: e.direct.Load(), Tunnel: e.tunnel.Load(), Blocked: e.blocked.Load(), Failed: e.failed.Load(), DNS: e.dns.Load()}
@@ -247,6 +278,9 @@ func (e *Engine) plan(f decide.Flow) route {
 	defer e.mu.RUnlock()
 	f.At = e.at
 	v := e.dec.Decide(f)
+	if e.pause.Active(time.Now()) && !(e.pause.KeepKill && v.Matched && v.KillSwitch) {
+		return route{v: decide.Verdict{Action: config.ActionDirect, PolicyName: "Paused"}, via: "direct"}
+	}
 	r := route{v: v}
 	switch v.Action {
 	case config.ActionBlock:
@@ -557,7 +591,9 @@ func (e *Engine) resolve(app config.App, server netip.AddrPort, network string, 
 	if ok {
 		e.mu.RLock()
 		why, no := e.dec.NoSuchName(name)
+		paused := e.pause.Active(time.Now())
 		e.mu.RUnlock()
+		no = no && !paused
 		if no {
 			if resp, err := nxdomain(q); err == nil {
 				e.record(Record{Time: time.Now(), Network: network, App: app, Dst: server.String(), Name: name,
@@ -575,17 +611,22 @@ func (e *Engine) resolve(app config.App, server netip.AddrPort, network string, 
 	// A blocked name still resolves, as on the router: the connection
 	// is what gets refused.
 	// At home the router resolves, by its own rules.
-	if r.via == "block" || r.router != nil {
-		r = route{via: "direct"}
+	// The policy stays on the record either way, so the list says which
+	// policy the lookup belongs to.
+	blocked := r.via == "block"
+	if blocked || r.router != nil {
+		r = route{v: r.v, via: "direct"}
 	}
 	// A lookup no policy took goes through the chosen tunnel, away from
 	// saved routers (at one, the router resolves by its own rules).
-	if ok && !r.v.Matched && r.via == "direct" {
+	// A blocked app's lookups count as taken by no policy here.
+	if ok && (!r.v.Matched || blocked) && r.via == "direct" {
 		e.mu.RLock()
 		id, at := e.dec.OtherDNS(), e.at
 		t, up := e.tunnels[id]
+		paused := e.pause.Active(time.Now())
 		e.mu.RUnlock()
-		if id != "" && at == "" && up {
+		if id != "" && at == "" && up && !paused {
 			r.tuns, r.thenDirect = []namedTunnel{{id, t}}, true
 		}
 	}

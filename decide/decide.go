@@ -208,8 +208,12 @@ func (e *Engine) Decide(f Flow) Verdict {
 	if rule := e.encryptedDNS(f); rule != "" {
 		return Verdict{Action: config.ActionBlock, Rule: rule, Matched: true, PolicyName: "Encrypted DNS (all apps)"}
 	}
+	prof, _ := e.cfg.ProfileAt(f.At)
 	for i := range e.pols {
 		p := &e.pols[i]
+		if prof != nil && !prof.Has(p.p.ID) {
+			continue
+		}
 		if !p.applies(f.App) {
 			continue
 		}
