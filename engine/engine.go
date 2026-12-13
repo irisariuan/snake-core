@@ -16,6 +16,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/irisariuan/snake-core/capture"
 	"github.com/irisariuan/snake-core/config"
 	"github.com/irisariuan/snake-core/decide"
 	"github.com/irisariuan/snake-core/tag"
@@ -53,6 +54,10 @@ type Record struct {
 	// went; Answers are the addresses in the reply.
 	Lookup  bool     `json:"lookup,omitempty"`
 	Answers []string `json:"answers,omitempty"`
+	// Abandoned: the program gave up on this attempt while the outside
+	// connection was being opened, usually because another attempt (to
+	// another address of the same name) connected first. Not a failure.
+	Abandoned bool `json:"abandoned,omitempty"`
 }
 
 // Stats are running totals.
@@ -219,6 +224,14 @@ func (e *Engine) Records() []Record {
 // recordLookup keeps a name lookup in the list without counting it as
 // a connection (Stats.DNS counts lookups).
 func (e *Engine) recordLookup(r Record) {
+	e.rmu.Lock()
+	defer e.rmu.Unlock()
+	e.keep(r)
+}
+
+// recordAbandoned keeps an attempt the program gave up on in the list
+// without counting it as a connection or a failure.
+func (e *Engine) recordAbandoned(r Record) {
 	e.rmu.Lock()
 	defer e.rmu.Unlock()
 	e.keep(r)
@@ -429,6 +442,11 @@ func (e *Engine) TCP(src, dst netip.AddrPort, accept func() (net.Conn, error), r
 	in, err := accept()
 	if err != nil {
 		out.Close()
+		if errors.Is(err, capture.ErrAbandoned) {
+			rec.Abandoned = true
+			e.recordAbandoned(rec)
+			return
+		}
 		rec.Error = err.Error()
 		e.record(rec)
 		return
