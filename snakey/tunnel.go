@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/irisariuan/snakey-protocol/snakey/transport"
@@ -29,6 +30,10 @@ type Options struct {
 	// Resolve looks a server name up outside the capture. If nil, the
 	// system's resolver is used.
 	Resolve func(ctx context.Context, host string) (netip.Addr, error)
+	// Control, if set, is called with every socket the tunnel opens,
+	// before it connects: a mark (Linux) or a per-socket protect
+	// (phones) keeps it out of the capture.
+	Control func(network, address string, c syscall.RawConn) error
 	Logf    func(format string, args ...any)
 }
 
@@ -87,6 +92,16 @@ func Open(ctx context.Context, conf string, o Options) (*Tunnel, error) {
 		return nil, err
 	}
 	d.Protect = o.Protect
+	d.Control = o.Control
+	if o.Resolve != nil {
+		d.Lookup = func(ctx context.Context, host string) ([]netip.Addr, error) {
+			a, err := o.Resolve(ctx, host)
+			if err != nil {
+				return nil, err
+			}
+			return []netip.Addr{a}, nil
+		}
+	}
 	// The library logs through slog; its lines go to the tunnel's log.
 	d.Log = slog.New(logHandler{o.Logf})
 	rctx, cancel := context.WithCancel(context.Background())

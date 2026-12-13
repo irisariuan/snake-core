@@ -4,6 +4,7 @@
 package snakeytest
 
 import (
+	"net"
 	"sync"
 
 	"crypto/tls"
@@ -72,7 +73,10 @@ type Server struct {
 }
 
 // Start runs a server on loopback ports. No device is allowed yet.
-func Start() (*Server, error) {
+func Start() (*Server, error) { return StartAt("127.0.0.1") }
+
+// StartAt runs a server on ports of the address host.
+func StartAt(host string) (*Server, error) {
 	certPEM, keyPEM, pin, err := auth.GenerateIdentity("server")
 	if err != nil {
 		return nil, err
@@ -153,7 +157,7 @@ func Start() (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	fast, err := transport.ListenFast("127.0.0.1:0", knock, ep, transport.CongestionNone)
+	fast, err := transport.ListenFast(net.JoinHostPort(host, "0"), knock, ep, transport.CongestionNone)
 	if err != nil {
 		return nil, err
 	}
@@ -162,7 +166,7 @@ func Start() (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	mam, err := mamba.Listen("127.0.0.1:0", mamba.Config{Key: mkey, Device: func(k mamba.Key) (auth.Device, bool) {
+	mam, err := mamba.Listen(net.JoinHostPort(host, "0"), mamba.Config{Key: mkey, Device: func(k mamba.Key) (auth.Device, bool) {
 		srv.mu.Lock()
 		defer srv.mu.Unlock()
 		d, ok := srv.mambas[k]
@@ -172,7 +176,14 @@ func Start() (*Server, error) {
 		return nil, err
 	}
 	const path = "/a-long-random-path"
-	web := httptest.NewServer(cdn.Handler(path, ep))
+	web := httptest.NewUnstartedServer(cdn.Handler(path, ep))
+	wl, err := net.Listen("tcp", net.JoinHostPort(host, "0"))
+	if err != nil {
+		return nil, err
+	}
+	web.Listener.Close()
+	web.Listener = wl
+	web.Start()
 
 	// The invite, built the way the snakey program builds it
 	// (cmd/snakey/setup.go: prefix + base64url of this JSON).

@@ -116,7 +116,11 @@ func main() {
 		// A snakey server in memory. Prints its invite, then lets in
 		// the devices whose pins are in the file (one per line), read
 		// again every 200 ms: the test plays the server's owner.
-		srv, err := snakeytest.Start()
+		host := "127.0.0.1"
+		if len(os.Args) > 3 {
+			host = os.Args[3]
+		}
+		srv, err := snakeytest.StartAt(host)
 		must(err)
 		fmt.Println("invite", srv.Invite)
 		fmt.Println("ready")
