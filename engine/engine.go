@@ -48,6 +48,11 @@ type Record struct {
 	Verdict decide.Verdict `json:"verdict"`
 	Via     string         `json:"via"`             // "direct", "block" or the tunnel id
 	Error   string         `json:"error,omitempty"` // why it could not be carried
+	// Lookup: a name lookup (DNS) the device answered, not a connection.
+	// Dst is the server the program asked; Via is where the question
+	// went; Answers are the addresses in the reply.
+	Lookup  bool     `json:"lookup,omitempty"`
+	Answers []string `json:"answers,omitempty"`
 }
 
 // Stats are running totals.
@@ -180,6 +185,14 @@ func (e *Engine) Records() []Record {
 	return append(out, e.recs[:e.rpos]...)
 }
 
+// recordLookup keeps a name lookup in the list without counting it as
+// a connection (Stats.DNS counts lookups).
+func (e *Engine) recordLookup(r Record) {
+	e.rmu.Lock()
+	defer e.rmu.Unlock()
+	e.keep(r)
+}
+
 func (e *Engine) record(r Record) {
 	switch {
 	case r.Error != "":
@@ -193,6 +206,11 @@ func (e *Engine) record(r Record) {
 	}
 	e.rmu.Lock()
 	defer e.rmu.Unlock()
+	e.keep(r)
+}
+
+// keep adds a record to the ring; e.rmu is held.
+func (e *Engine) keep(r Record) {
 	if len(e.recs) < recordsKept {
 		e.recs = append(e.recs, r)
 		return
@@ -543,7 +561,7 @@ func (e *Engine) resolve(app config.App, server netip.AddrPort, network string, 
 		if no {
 			if resp, err := nxdomain(q); err == nil {
 				e.record(Record{Time: time.Now(), Network: network, App: app, Dst: server.String(), Name: name,
-					Verdict: decide.Verdict{Action: config.ActionBlock, Rule: why, Matched: true, PolicyName: "Encrypted DNS (all apps)"}, Via: "block"})
+					Verdict: decide.Verdict{Action: config.ActionBlock, Rule: why, Matched: true, PolicyName: "Encrypted DNS (all apps)"}, Via: "block", Lookup: true})
 				return resp
 			}
 		}
@@ -560,7 +578,19 @@ func (e *Engine) resolve(app config.App, server netip.AddrPort, network string, 
 	if r.via == "block" || r.router != nil {
 		r = route{via: "direct"}
 	}
+	// A lookup no policy took goes through the chosen tunnel, away from
+	// saved routers (at one, the router resolves by its own rules).
+	if ok && !r.v.Matched && r.via == "direct" {
+		e.mu.RLock()
+		id, at := e.dec.OtherDNS(), e.at
+		t, up := e.tunnels[id]
+		e.mu.RUnlock()
+		if id != "" && at == "" && up {
+			r.tuns, r.thenDirect = []namedTunnel{{id, t}}, true
+		}
+	}
 	var resp []byte
+	via := ""
 	for _, nt := range r.tuns {
 		target := server
 		if d := nt.t.DNS(); len(d) > 0 {
@@ -575,6 +605,7 @@ func (e *Engine) resolve(app config.App, server netip.AddrPort, network string, 
 		if resp = e.exchange(network, q, func(ctx context.Context) (net.Conn, error) {
 			return nt.t.DialContext(ctx, network, target.String())
 		}); resp != nil {
+			via = nt.id
 			break
 		}
 	}
@@ -582,15 +613,26 @@ func (e *Engine) resolve(app config.App, server netip.AddrPort, network string, 
 		resp = e.exchange(network, q, func(ctx context.Context) (net.Conn, error) {
 			return e.plat.DialDirect(ctx, network, server)
 		})
+		via = "direct"
 	}
+	rec := Record{Time: time.Now(), Network: network, App: app, Dst: server.String(), Name: name,
+		Verdict: r.v, Via: via, Lookup: true}
 	if resp == nil {
+		rec.Error = "no answer"
+		if via == "" {
+			rec.Via = r.via
+			rec.Error = "no tunnel could ask"
+		}
+		e.recordLookup(rec)
 		return nil
 	}
 	if a, ok := parseAnswer(resp); ok {
 		for _, addr := range a.addrs {
 			e.names.add(addr, a.chain, a.ttl)
+			rec.Answers = append(rec.Answers, addr.String())
 		}
 	}
+	e.recordLookup(rec)
 	return resp
 }
 
