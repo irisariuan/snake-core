@@ -633,9 +633,10 @@ func (c *Config) Rules(p Policy) (domains []string, asns []int, cidrs []string) 
 // Validate reports the first problem that makes the configuration
 // unusable.
 func (c *Config) Validate() error {
+	// A removed tunnel no longer asks the other lookups: they go direct.
 	if c.OtherDNS != "" {
 		if _, ok := c.Tunnel(c.OtherDNS); !ok {
-			return fmt.Errorf("other_dns %q: no such tunnel", c.OtherDNS)
+			c.OtherDNS = ""
 		}
 	}
 	switch c.Mode {
@@ -693,9 +694,11 @@ func (c *Config) Validate() error {
 			return fmt.Errorf("tunnel %s: type %q: want wireguard, openvpn or snakey", t.ID, t.Type)
 		}
 	}
-	for _, r := range c.Routers {
-		if r.Tunnel != "" && !ids[r.Tunnel] {
-			return fmt.Errorf("router %q: unknown tunnel %q", r.Name, r.Tunnel)
+	// A removed tunnel leaves the routers that ended at it: removing the
+	// tunnel is the person's word that it is gone.
+	for i := range c.Routers {
+		if c.Routers[i].Tunnel != "" && !ids[c.Routers[i].Tunnel] {
+			c.Routers[i].Tunnel = ""
 		}
 	}
 	lists := map[string]bool{}
