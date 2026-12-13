@@ -73,6 +73,10 @@ type Mamba struct {
 	// adds to the device's entry (mamba_key). Kept for showing; Parse
 	// refuses one that does not belong to Key.
 	Pub string `json:"pub,omitempty"`
+	// NoOffload keeps the kernel from joining datagrams (UDP GSO/GRO).
+	// Offload is used only where the kernel has it (Linux, so Android);
+	// elsewhere this changes nothing.
+	NoOffload bool `json:"no_offload,omitempty"`
 }
 
 // Protocols are the config names of the snake family, in the order a
@@ -276,7 +280,7 @@ func (c *Conf) build() (*tunnel.Dialer, []transport.Target, error) {
 				return nil, nil, errors.New("mamba pub does not belong to mamba key")
 			}
 		}
-		byName["mamba"] = transport.Target{Mamba: &mamba.Target{Addr: c.Mamba.Addr, ServerKey: server, Key: key}}
+		byName["mamba"] = transport.Target{Mamba: &mamba.Target{Addr: c.Mamba.Addr, ServerKey: server, Key: key, NoOffload: c.Mamba.NoOffload}}
 	}
 	order := c.Transports
 	if len(order) == 0 {
