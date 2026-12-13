@@ -611,12 +611,16 @@ func (e *Engine) resolve(app config.App, server netip.AddrPort, network string, 
 	// A blocked name still resolves, as on the router: the connection
 	// is what gets refused.
 	// At home the router resolves, by its own rules.
-	if r.via == "block" || r.router != nil {
-		r = route{via: "direct"}
+	// The policy stays on the record either way, so the list says which
+	// policy the lookup belongs to.
+	blocked := r.via == "block"
+	if blocked || r.router != nil {
+		r = route{v: r.v, via: "direct"}
 	}
 	// A lookup no policy took goes through the chosen tunnel, away from
 	// saved routers (at one, the router resolves by its own rules).
-	if ok && !r.v.Matched && r.via == "direct" {
+	// A blocked app's lookups count as taken by no policy here.
+	if ok && (!r.v.Matched || blocked) && r.via == "direct" {
 		e.mu.RLock()
 		id, at := e.dec.OtherDNS(), e.at
 		t, up := e.tunnels[id]

@@ -10,6 +10,7 @@ import (
 
 	"github.com/irisariuan/snake-core/config"
 	"github.com/irisariuan/snake-core/tag"
+	"golang.org/x/net/dns/dnsmessage"
 )
 
 // markWorld shows the mark a direct connection was opened with.
@@ -114,3 +115,46 @@ func TestHomeRoutes(t *testing.T) {
 	want("100.64.0.1:443", "nyc")
 	want("100.64.3.1:443", "direct")
 }
+
+// A lookup the router answers (at home, for a policy that hands its
+// traffic to a policy of the router) or one for a blocked app still goes
+// out directly, but the record keeps the app's policy: the Activity list
+// showed such lookups as "no policy".
+func TestRedirectedLookupsKeepPolicy(t *testing.T) {
+	r := newRigWith(t, []config.Policy{
+		{ID: 1, Name: "apps via router", Enabled: true, Tunnels: []string{"tokyo"}, Apps: []string{"children:/Applications/Term.app"},
+			AtRouters: map[string]config.Place{"home": {Action: config.PlaceRouterPolicy, RouterPolicy: "Tokyo apps"}}},
+		{ID: 2, Name: "no telemetry", Enabled: true, Action: config.ActionBlock, Apps: []string{"name:telemetryd"}},
+	}, func(c *config.Config) {
+		c.Mode = config.ModeConnected
+		c.Routers = []config.Router{{Key: "home", Name: "Home"}}
+	})
+	child := config.App{PID: 42, Path: "/usr/bin/curl", Parents: []string{"/bin/zsh", "/Applications/Term.app/Contents/MacOS/Term"}}
+	plat := &switchApp{world: r.w, app: child}
+	r.e.plat = plat
+	r.e.SetHome("home", map[string]RouterRoute{
+		"Tokyo apps": {Name: "Tokyo apps", Mark: func(netip.AddrPort) (tag.Mark, error) { return tag.Mark{DSCP: 27}, nil }},
+	})
+	check := func(name, policy string) {
+		t.Helper()
+		if rc, _ := tcpLookup(t, r, "8.8.8.8:53", name); rc != dnsmessage.RCodeSuccess {
+			t.Fatalf("%s: rcode %v", name, rc)
+		}
+		rec := last(t, r.e)
+		if !rec.Lookup || rec.Via != "direct" || !rec.Verdict.Matched || rec.Verdict.PolicyName != policy {
+			t.Errorf("%s: record %+v, want policy %q asked directly", name, rec, policy)
+		}
+	}
+	r.w.dns["a.example"] = []string{"192.0.2.1"}
+	check("a.example", "apps via router")
+	plat.app = config.App{PID: 7, Path: "/usr/libexec/telemetryd"}
+	check("a.example", "no telemetry")
+}
+
+// switchApp answers the same app for every connection.
+type switchApp struct {
+	*world
+	app config.App
+}
+
+func (w *switchApp) App(string, netip.AddrPort, netip.AddrPort) config.App { return w.app }
