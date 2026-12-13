@@ -145,8 +145,7 @@ func TestValidate(t *testing.T) {
 		}
 	}
 	// Connected mode: a policy may name a policy of the router and have
-	// no tunnel of the device (then it only works at home); a tunnel it
-	// does name must still exist on the device.
+	// no tunnel of the device (then it only works at home).
 	c := cfg()
 	c.Mode = config.ModeConnected
 	c.Policies[1].Tunnels = nil
@@ -154,9 +153,10 @@ func TestValidate(t *testing.T) {
 	if err := c.Validate(); err != nil {
 		t.Error(err)
 	}
+	// A tunnel the device no longer has is dropped (it was deleted).
 	c.Policies[1].Tunnels = []string{"wgx3"}
-	if err := c.Validate(); err == nil {
-		t.Error("connected mode accepted a tunnel the device does not have")
+	if err := c.Validate(); err != nil || len(c.Policies[1].Tunnels) != 0 {
+		t.Errorf("deleted tunnel: %v, tunnels %v", err, c.Policies[1].Tunnels)
 	}
 	c = cfg()
 	c.Policies[1].Tunnels = nil

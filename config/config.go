@@ -750,6 +750,31 @@ func (c *Config) Validate() error {
 			return fmt.Errorf("tunnel %s: type %q: want wireguard, openvpn or snakey", t.ID, t.Type)
 		}
 	}
+	// A removed tunnel leaves the settings and policies that used it,
+	// as it leaves routers below: removing the tunnel is the person's
+	// word that it is gone. A policy left with no tunnel says so below.
+	keep := func(list []string) ([]string, bool) {
+		out := list[:0:0]
+		for _, id := range list {
+			if ids[id] {
+				out = append(out, id)
+			}
+		}
+		if len(out) == len(list) {
+			return list, false
+		}
+		return out, true
+	}
+	c.Global.Tunnels, _ = keep(c.Global.Tunnels)
+	for i := range c.Folders {
+		c.Folders[i].Tunnels, _ = keep(c.Folders[i].Tunnels)
+	}
+	lostTunnel := map[int]bool{}
+	for i := range c.Policies {
+		var lost bool
+		c.Policies[i].Tunnels, lost = keep(c.Policies[i].Tunnels)
+		lostTunnel[c.Policies[i].ID] = lost
+	}
 	// A removed tunnel leaves the routers that ended at it: removing the
 	// tunnel is the person's word that it is gone.
 	for i := range c.Routers {
@@ -824,6 +849,9 @@ func (c *Config) Validate() error {
 		switch p.Action {
 		case "", ActionTunnel:
 			if len(p.Tunnels) == 0 && (c.Mode != ModeConnected || !c.usesRouter(&p)) {
+				if lostTunnel[own.ID] {
+					return fmt.Errorf("%s: its tunnel was deleted: choose another tunnel for it", where)
+				}
 				return fmt.Errorf("%s: no tunnel chosen", where)
 			}
 		case ActionDirect, ActionBlock, ActionVia:

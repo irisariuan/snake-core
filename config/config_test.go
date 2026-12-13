@@ -144,3 +144,25 @@ func TestTunnelNames(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// A deleted tunnel leaves the policies and settings that used it; a
+// policy left with none says its tunnel was deleted.
+func TestDeletedTunnelLeavesPolicies(t *testing.T) {
+	c := Default()
+	c.Tunnels = []Tunnel{{ID: "tokyo", Name: "Tokyo", Type: TypeWireGuard}}
+	c.Global.Tunnels = []string{"snakey", "tokyo"}
+	c.Policies = []Policy{
+		{ID: 1, Name: "two", Enabled: true, Tunnels: []string{"snakey", "tokyo"}, Domains: []string{"a.example"}},
+	}
+	if err := c.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(c.Policies[0].Tunnels, []string{"tokyo"}) || !slices.Equal(c.Global.Tunnels, []string{"tokyo"}) {
+		t.Fatalf("policy %v, global %v", c.Policies[0].Tunnels, c.Global.Tunnels)
+	}
+	c.Global.Tunnels = nil
+	c.Policies = append(c.Policies, Policy{ID: 2, Name: "Claude", Enabled: true, Tunnels: []string{"snakey"}, Apps: []string{"name:claude"}})
+	if err := c.Validate(); err == nil || !strings.Contains(err.Error(), `policy "Claude": its tunnel was deleted`) {
+		t.Fatalf("Validate: %v", err)
+	}
+}
