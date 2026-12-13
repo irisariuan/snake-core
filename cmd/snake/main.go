@@ -279,7 +279,7 @@ func firstOf(v ...string) string {
 
 func printTunnelStates(ts []tunnelState) {
 	w := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(w, "TUNNEL\tTYPE\tSTATE\tIN\tOUT")
+	fmt.Fprintln(w, "TUNNEL\tID\tSTATE\tIN\tOUT")
 	for _, t := range ts {
 		state := "connected"
 		switch {
@@ -290,7 +290,7 @@ func printTunnelStates(ts []tunnelState) {
 		case t.LastHandshake == nil:
 			state = "waiting for the server"
 		}
-		fmt.Fprintf(w, "%s (%s)\t%s\t%s\t%s\t%s\n", t.Name, t.ID, t.Type, state, bytesText(t.Rx), bytesText(t.Tx))
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", config.Tunnel{Name: t.Name, Type: t.Type}.Label(), t.ID, state, bytesText(t.Rx), bytesText(t.Tx))
 	}
 	w.Flush()
 }
@@ -350,8 +350,16 @@ func policies() error {
 		for _, p := range cfg.Policies {
 			action := firstOf(p.Action, config.ActionTunnel)
 			rules := len(p.Apps) + len(p.Domains) + len(p.CIDRs) + len(p.ASNs) + len(p.Lists)
+			var tuns []string
+			for _, id := range p.Tunnels {
+				if t, ok := cfg.Tunnel(id); ok {
+					tuns = append(tuns, t.Label())
+				} else {
+					tuns = append(tuns, id)
+				}
+			}
 			fmt.Fprintf(w, "%d\t%s\t%s\t%s\t%s\t%s\t%d\n", p.ID, p.Name, yesNo(p.Enabled), action,
-				firstOf(strings.Join(p.Tunnels, ", "), "-"), yesNo(config.On(p.KillSwitch)), rules)
+				firstOf(strings.Join(tuns, ", "), "-"), yesNo(config.On(p.KillSwitch)), rules)
 		}
 		w.Flush()
 	})
@@ -473,7 +481,7 @@ func addTunnel(t config.Tunnel) error {
 	if err := putConfig(cfg); err != nil {
 		return err
 	}
-	fmt.Printf("added tunnel %s (%s); use it in a policy from the Snake app\n", t.Name, t.ID)
+	fmt.Printf("added tunnel %s, id %s; use it in a policy from the Snake app\n", t.Label(), t.ID)
 	return nil
 }
 
@@ -615,7 +623,7 @@ func remove(args []string) error {
 	for _, p := range cfg.Policies {
 		for _, id := range p.Tunnels {
 			if id == t.ID {
-				return fmt.Errorf("policy %q uses %s: take it out of the policy first", p.Name, t.Name)
+				return fmt.Errorf("could not remove: the tunnel %s is still in use by the policy %q; take it out of the policy first", t.Label(), p.Name)
 			}
 		}
 	}
@@ -623,7 +631,7 @@ func remove(args []string) error {
 	if err := putConfig(cfg); err != nil {
 		return err
 	}
-	fmt.Println("removed", t.Name)
+	fmt.Println("removed", t.Label())
 	return nil
 }
 
@@ -663,7 +671,7 @@ func activity(args []string) error {
 	}
 	names := map[string]string{}
 	for _, t := range cfg.Tunnels {
-		names[t.ID] = t.Name
+		names[t.ID] = t.Label()
 	}
 	seen := map[string]bool{}
 	w := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)

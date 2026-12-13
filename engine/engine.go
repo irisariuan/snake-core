@@ -16,6 +16,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/irisariuan/snake-core/capture"
 	"github.com/irisariuan/snake-core/config"
 	"github.com/irisariuan/snake-core/decide"
 	"github.com/irisariuan/snake-core/tag"
@@ -53,6 +54,21 @@ type Record struct {
 	// went; Answers are the addresses in the reply.
 	Lookup  bool     `json:"lookup,omitempty"`
 	Answers []string `json:"answers,omitempty"`
+	// Abandoned: the program gave up on this attempt while the outside
+	// connection was being opened, usually because another attempt (to
+	// another address of the same name) connected first. Not a failure.
+	Abandoned bool `json:"abandoned,omitempty"`
+	// TookMS is how long the device took to answer the program, in
+	// milliseconds: for a connection the outside connection's setup,
+	// for a lookup the whole question and answer.
+	TookMS int64 `json:"took_ms,omitempty"`
+}
+
+// took sets TookMS from the record's time to now.
+func (r *Record) took() {
+	if r.TookMS == 0 && !r.Time.IsZero() {
+		r.TookMS = time.Since(r.Time).Milliseconds()
+	}
 }
 
 // Stats are running totals.
@@ -219,12 +235,23 @@ func (e *Engine) Records() []Record {
 // recordLookup keeps a name lookup in the list without counting it as
 // a connection (Stats.DNS counts lookups).
 func (e *Engine) recordLookup(r Record) {
+	r.took()
+	e.rmu.Lock()
+	defer e.rmu.Unlock()
+	e.keep(r)
+}
+
+// recordAbandoned keeps an attempt the program gave up on in the list
+// without counting it as a connection or a failure.
+func (e *Engine) recordAbandoned(r Record) {
+	r.took()
 	e.rmu.Lock()
 	defer e.rmu.Unlock()
 	e.keep(r)
 }
 
 func (e *Engine) record(r Record) {
+	r.took()
 	switch {
 	case r.Error != "":
 		e.failed.Add(1)
@@ -429,6 +456,11 @@ func (e *Engine) TCP(src, dst netip.AddrPort, accept func() (net.Conn, error), r
 	in, err := accept()
 	if err != nil {
 		out.Close()
+		if errors.Is(err, capture.ErrAbandoned) {
+			rec.Abandoned = true
+			e.recordAbandoned(rec)
+			return
+		}
 		rec.Error = err.Error()
 		e.record(rec)
 		return
@@ -586,6 +618,7 @@ func (e *Engine) serveDNSTCP(app config.App, server netip.AddrPort, in net.Conn)
 // or "tcp"); the query goes on the same way, so a long answer that does
 // not fit a datagram still arrives whole over TCP.
 func (e *Engine) resolve(app config.App, server netip.AddrPort, network string, q []byte) []byte {
+	start := time.Now()
 	e.dns.Add(1)
 	name, ok := question(q)
 	if ok {
@@ -656,7 +689,7 @@ func (e *Engine) resolve(app config.App, server netip.AddrPort, network string, 
 		})
 		via = "direct"
 	}
-	rec := Record{Time: time.Now(), Network: network, App: app, Dst: server.String(), Name: name,
+	rec := Record{Time: start, Network: network, App: app, Dst: server.String(), Name: name,
 		Verdict: r.v, Via: via, Lookup: true}
 	if resp == nil {
 		rec.Error = "no answer"

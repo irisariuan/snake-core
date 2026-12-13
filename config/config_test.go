@@ -2,6 +2,8 @@ package config
 
 import (
 	"encoding/json"
+	"slices"
+	"strings"
 	"testing"
 )
 
@@ -113,5 +115,54 @@ func TestRemovedTunnelUnlinks(t *testing.T) {
 	}
 	if c.Routers[0].Tunnel != "" || c.Routers[1].Tunnel != "new" || c.OtherDNS != "" {
 		t.Fatalf("routers %+v, other_dns %q", c.Routers, c.OtherDNS)
+	}
+}
+
+// No two tunnels of one type share a name (case and spaces aside); a
+// file from before that rule gets numbers on load.
+func TestTunnelNames(t *testing.T) {
+	c := Default()
+	c.Tunnels = []Tunnel{
+		{ID: "a", Name: "Tokyo", Type: TypeWireGuard},
+		{ID: "b", Name: "Tokyo", Type: TypeSnakey},
+		{ID: "c", Name: " tokyo ", Type: TypeWireGuard},
+	}
+	if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "tokyo (WireGuard)") {
+		t.Fatalf("Validate: %v", err)
+	}
+	c.Tunnels = append(c.Tunnels, Tunnel{ID: "d", Name: "Tokyo 2", Type: TypeWireGuard})
+	c.RenameDuplicateTunnels()
+	var got []string
+	for _, tu := range c.Tunnels {
+		got = append(got, tu.Label())
+	}
+	want := []string{"Tokyo (WireGuard)", "Tokyo (Snakey)", "tokyo 3 (WireGuard)", "Tokyo 2 (WireGuard)"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+	if err := c.Validate(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A deleted tunnel leaves the policies and settings that used it; a
+// policy left with none says its tunnel was deleted.
+func TestDeletedTunnelLeavesPolicies(t *testing.T) {
+	c := Default()
+	c.Tunnels = []Tunnel{{ID: "tokyo", Name: "Tokyo", Type: TypeWireGuard}}
+	c.Global.Tunnels = []string{"snakey", "tokyo"}
+	c.Policies = []Policy{
+		{ID: 1, Name: "two", Enabled: true, Tunnels: []string{"snakey", "tokyo"}, Domains: []string{"a.example"}},
+	}
+	if err := c.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(c.Policies[0].Tunnels, []string{"tokyo"}) || !slices.Equal(c.Global.Tunnels, []string{"tokyo"}) {
+		t.Fatalf("policy %v, global %v", c.Policies[0].Tunnels, c.Global.Tunnels)
+	}
+	c.Global.Tunnels = nil
+	c.Policies = append(c.Policies, Policy{ID: 2, Name: "Claude", Enabled: true, Tunnels: []string{"snakey"}, Apps: []string{"name:claude"}})
+	if err := c.Validate(); err == nil || err.Error() != `the tunnel "snakey" was deleted, but the policy "Claude" still uses it: choose another tunnel for the policy` {
+		t.Fatalf("Validate: %v", err)
 	}
 }

@@ -133,9 +133,26 @@ func (t *Tunnel) setProblem(err error) {
 	if strings.Contains(said, "remote") && strings.Contains(said, "bad certificate") {
 		said = "the server does not know this device yet: its owner has to allow this device's pin"
 	}
+	said = explainMamba(said)
 	t.mu.Lock()
 	t.problem = said
 	t.mu.Unlock()
+}
+
+// mambaSilent is how a Mamba handshake that got no answer ends: the
+// server stays silent to anything it cannot authenticate, so a server
+// without Mamba, one that does not have this device's Mamba key, and a
+// network that drops UDP all look the same.
+const mambaSilent = "mamba: context deadline exceeded"
+
+// explainMamba says in words what a silent Mamba server can mean.
+func explainMamba(said string) string {
+	if !strings.Contains(said, mambaSilent) {
+		return said
+	}
+	return strings.Replace(said, mambaSilent, "the server did not answer Mamba within 5 seconds. "+
+		"Check that the server offers Mamba (on the router: Offer Mamba, UDP port 7443), "+
+		"that this device's Mamba key is added next to its pin there, and that this network lets UDP through", 1)
 }
 
 // Problem says why the tunnel is not connected ("" when it is).
@@ -411,6 +428,17 @@ func (t *Tunnel) Reconnect() {
 	case t.kick <- struct{}{}:
 	default:
 	}
+}
+
+// Protocol names the snake the connected session uses ("Mamba",
+// "Viper" or "Boa"); "" while not connected.
+func (t *Tunnel) Protocol() string {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	if t.live == nil || t.connected.IsZero() {
+		return ""
+	}
+	return transport.ProtocolName(t.live.Transport())
 }
 
 // DialContext opens a connection through the tunnel. network is tcp,

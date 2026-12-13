@@ -2,6 +2,8 @@ package capture
 
 import (
 	"bytes"
+	"context"
+	"errors"
 	"io"
 	"net"
 	"net/netip"
@@ -191,5 +193,41 @@ func TestUDP(t *testing.T) {
 	// One conversation per destination, not one per datagram.
 	if len(h.udp) != 2 || h.udp[0].String() != "8.8.8.8:53" || h.udp[1].String() != "[2001:4860:4860::8888]:53" {
 		t.Fatalf("conversations: %v", h.udp)
+	}
+}
+
+// slowAccept answers only after the program gave up on its attempt.
+type slowAccept struct{ got chan error }
+
+func (h slowAccept) TCP(_, _ netip.AddrPort, accept func() (net.Conn, error), _ func()) {
+	time.Sleep(500 * time.Millisecond)
+	c, err := accept()
+	if c != nil {
+		c.Close()
+	}
+	h.got <- err
+}
+
+func (slowAccept) UDP(_, _ netip.AddrPort, c net.Conn) { c.Close() }
+
+// A program that cancels its attempt before the handler accepts (as
+// Happy Eyeballs does with the slower attempts) answers the late
+// SYN-ACK with a reset: accept says ErrAbandoned.
+func TestAbandonedAttempt(t *testing.T) {
+	h := slowAccept{got: make(chan error, 1)}
+	tnet := setup(t, h)
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	if c, err := tnet.DialContextTCPAddrPort(ctx, netip.MustParseAddrPort("192.0.2.80:443")); err == nil {
+		c.Close()
+		t.Fatal("connected")
+	}
+	select {
+	case err := <-h.got:
+		if !errors.Is(err, ErrAbandoned) {
+			t.Fatalf("accept: %v, want ErrAbandoned", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("handler never accepted")
 	}
 }

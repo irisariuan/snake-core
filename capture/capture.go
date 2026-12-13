@@ -166,6 +166,11 @@ func (c *Stack) WriteNotify() {
 	_, _ = c.dev.Write([][]byte{c.wbuf[:offset+n]}, offset)
 }
 
+// ErrAbandoned is what accept returns when the program gave up on the
+// connection attempt before it was answered, typically because another
+// attempt of the same program (another address) connected first.
+var ErrAbandoned = errors.New("the app no longer wanted this attempt")
+
 func (c *Stack) tcp(r *tcp.ForwarderRequest) {
 	id := r.ID()
 	// For the stack the program is the remote side, and the server the
@@ -180,6 +185,13 @@ func (c *Stack) tcp(r *tcp.ForwarderRequest) {
 			if e != nil {
 				r.Complete(true)
 				err = fmt.Errorf("accept %v: %v", dst, e)
+				// The program answered our SYN-ACK with a reset: it no
+				// longer wants this attempt (Happy Eyeballs, RFC 8305
+				// section 5: once one attempt connects, the others
+				// are cancelled).
+				if _, ok := e.(*tcpip.ErrConnectionRefused); ok {
+					err = fmt.Errorf("%w (%v)", ErrAbandoned, err)
+				}
 				return
 			}
 			r.Complete(false)
