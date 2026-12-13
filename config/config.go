@@ -753,25 +753,28 @@ func (c *Config) Validate() error {
 	// A removed tunnel leaves the settings and policies that used it,
 	// as it leaves routers below: removing the tunnel is the person's
 	// word that it is gone. A policy left with no tunnel says so below.
-	keep := func(list []string) ([]string, bool) {
+	keep := func(list []string) ([]string, []string) {
 		out := list[:0:0]
+		var gone []string
 		for _, id := range list {
 			if ids[id] {
 				out = append(out, id)
+			} else {
+				gone = append(gone, id)
 			}
 		}
-		if len(out) == len(list) {
-			return list, false
+		if len(gone) == 0 {
+			return list, nil
 		}
-		return out, true
+		return out, gone
 	}
 	c.Global.Tunnels, _ = keep(c.Global.Tunnels)
 	for i := range c.Folders {
 		c.Folders[i].Tunnels, _ = keep(c.Folders[i].Tunnels)
 	}
-	lostTunnel := map[int]bool{}
+	lostTunnel := map[int][]string{}
 	for i := range c.Policies {
-		var lost bool
+		var lost []string
 		c.Policies[i].Tunnels, lost = keep(c.Policies[i].Tunnels)
 		lostTunnel[c.Policies[i].ID] = lost
 	}
@@ -849,8 +852,8 @@ func (c *Config) Validate() error {
 		switch p.Action {
 		case "", ActionTunnel:
 			if len(p.Tunnels) == 0 && (c.Mode != ModeConnected || !c.usesRouter(&p)) {
-				if lostTunnel[own.ID] {
-					return fmt.Errorf("%s: its tunnel was deleted: choose another tunnel for it", where)
+				if gone := lostTunnel[own.ID]; len(gone) > 0 {
+					return fmt.Errorf("the tunnel %q was deleted, but the policy %q still uses it: choose another tunnel for the policy", gone[0], own.Name)
 				}
 				return fmt.Errorf("%s: no tunnel chosen", where)
 			}

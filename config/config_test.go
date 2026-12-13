@@ -162,7 +162,7 @@ func TestDeletedTunnelLeavesPolicies(t *testing.T) {
 	}
 	c.Global.Tunnels = nil
 	c.Policies = append(c.Policies, Policy{ID: 2, Name: "Claude", Enabled: true, Tunnels: []string{"snakey"}, Apps: []string{"name:claude"}})
-	if err := c.Validate(); err == nil || !strings.Contains(err.Error(), `policy "Claude": its tunnel was deleted`) {
+	if err := c.Validate(); err == nil || err.Error() != `the tunnel "snakey" was deleted, but the policy "Claude" still uses it: choose another tunnel for the policy` {
 		t.Fatalf("Validate: %v", err)
 	}
 }

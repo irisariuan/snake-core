@@ -623,7 +623,7 @@ func remove(args []string) error {
 	for _, p := range cfg.Policies {
 		for _, id := range p.Tunnels {
 			if id == t.ID {
-				return fmt.Errorf("policy %q uses %s: take it out of the policy first", p.Name, t.Label())
+				return fmt.Errorf("could not remove: the tunnel %s is still in use by the policy %q; take it out of the policy first", t.Label(), p.Name)
 			}
 		}
 	}
