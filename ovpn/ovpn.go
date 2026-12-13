@@ -30,7 +30,9 @@ package ovpn
 #cgo android,amd64 CXXFLAGS: -I${SRCDIR}/../build/android/x86_64/include
 #cgo android,amd64 LDFLAGS: -L${SRCDIR}/../build/android/x86_64/lib
 #cgo android LDFLAGS: -lssl -lcrypto -llz4 -llog -static-libstdc++
-#cgo darwin LDFLAGS: -framework CoreFoundation -framework IOKit -framework CoreServices -framework SystemConfiguration
+#cgo darwin,!ios LDFLAGS: -framework CoreFoundation -framework IOKit -framework CoreServices -framework SystemConfiguration
+#cgo ios CXXFLAGS: -I${SRCDIR}/../build/ios-deps/current/include -x objective-c++ -fobjc-arc
+#cgo ios LDFLAGS: -L${SRCDIR}/../build/ios-deps/current/lib -lssl -lcrypto -llz4 -framework CoreFoundation -framework SystemConfiguration -framework Security -framework Foundation -framework UIKit
 #include <stdlib.h>
 #include "bridge.h"
 */
