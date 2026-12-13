@@ -38,6 +38,12 @@ CPRIV=$(echo "$KEYS" | sed -n 2p | cut -d' ' -f1); CPUB=$(echo "$KEYS" | sed -n 
 ip netns exec srv "$T" serve 10.0.0.1 "$SPRIV" "$CPUB" > "$BIN/server.log" 2>&1 &
 SRV=$!
 for i in $(seq 50); do grep -q ready "$BIN/server.log" && break; sleep 0.1; done
+# A snakey server too: the core must protect the library's sockets one
+# by one, as on a phone.
+: > "$BIN/pins"
+ip netns exec srv "$T" snakey "$BIN/pins" 10.0.0.1 > "$BIN/snakey.log" 2>&1 &
+SNKY=$!
+for i in $(seq 50); do grep -q ready "$BIN/snakey.log" && break; sleep 0.1; done
 
 mkdir "$BIN/data"
 cat > "$BIN/data/client.json" <<EOT
@@ -81,8 +87,22 @@ check "status: tunnel running (its server was looked up by name)" "$(echo "$STAT
 check "status: handshake seen" "$(echo "$STATUS" | grep -c 'last_handshake')" "1"
 check "records name the app the host told" "$(api http://snake/v1/records | grep -c '"id":"com.test.browser"')" "1"
 
+# A snakey tunnel, the way the app adds one.
+check "the core says it runs snakey tunnels" "$(api http://snake/v1/status | grep -c '"snakey":true')" "1"
+PIN=$($T snakey-add "$BIN/snake.sock" "$(sed -n 's/^invite //p' "$BIN/snakey.log")")
+check "snakey: a device key was made" "$(echo "$PIN" | grep -c ERROR)" "0"
+echo "$PIN" > "$BIN/pins"
+SK=""
+for i in $(seq 45); do
+	SK=$($T get 10.99.0.1:80 || true)
+	[ "$SK" = "snakey 10.99.0.2" ] && break
+	sleep 1
+done
+check "snakey: connects and carries the policy" "$SK" "snakey 10.99.0.2"
+check "snakey's own packets stay outside the capture" "$(api http://snake/v1/records | grep -o '"dst":"10.0.0.1:[0-9]*"' | grep -vc ':8080"\|:53"\|:51820"' || true)" "0"
+
 # An app rule, saved while routing.
-api http://snake/v1/config | sed 's/"policies":\[/"policies":[{"id":9,"name":"app","enabled":true,"action":"block","apps":["id:com.test.browser"]},/' > "$BIN/new.json"
+api http://snake/v1/config | sed 's/"policies":\[/"policies":[{"id":99,"name":"app","enabled":true,"action":"block","apps":["id:com.test.browser"]},/' > "$BIN/new.json"
 check "configuration saved while routing" "$(api -X PUT --data-binary "@$BIN/new.json" http://snake/v1/config | grep -c '"running":true,')" "1"
 check "the app's connections are refused" "$($T get 10.0.0.1:8080 | grep -c 'connection refused')" "1"
 
@@ -92,7 +112,7 @@ check "off: direct, no core" "$($T get 10.0.0.1:8080)" "direct 10.0.0.2"
 check "off: rules removed" "$(ip rule | grep -c 29550)" "0"
 check "off: status says so" "$(api http://snake/v1/status | grep -c '"running":false,')" "1"
 check "off: the configuration is there" "$(api http://snake/v1/config | grep -c '"name":"app"')" "1"
-sed 's/{"id":9,[^}]*},//' "$BIN/new.json" > "$BIN/old.json"
+sed 's/{"id":99,[^}]*},//' "$BIN/new.json" > "$BIN/old.json"
 check "off: configuration saved" "$(api -X PUT --data-binary "@$BIN/old.json" http://snake/v1/config | grep -c '"running":false,')" "1"
 check "off: bad configuration refused" "$(api -X PUT -d '{"mode":"nonsense"}' http://snake/v1/config | grep -c error)" "1"
 check "switched on again" "$(api -X POST http://snake/start)" "started"
@@ -101,6 +121,6 @@ check "on again: through the tunnel" "$($T get 10.9.0.1:80 | cut -d: -f1)" "tunn
 
 kill $APP; wait $APP 2>/dev/null || true
 check "after the app ends: direct again" "$($T get 10.0.0.1:8080)" "direct 10.0.0.2"
-kill $SRV 2>/dev/null || true
+kill $SRV $SNKY 2>/dev/null || true
 if [ $fail -ne 0 ]; then echo "--- app log"; cat "$BIN/phone.log"; echo "--- server log"; cat "$BIN/server.log"; fi
 exit $fail
