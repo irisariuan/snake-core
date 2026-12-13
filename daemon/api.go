@@ -116,7 +116,13 @@ func handler(d api) http.Handler {
 			fail(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		writeJSON(w, map[string]string{"conf": c.Text(), "pin": c.Pin})
+		out := map[string]string{"conf": c.Text(), "pin": c.Pin}
+		if c.Mamba != nil {
+			// The device's Mamba public key: the server's owner adds it
+			// to the device's entry (mamba_key) beside the pin.
+			out["mamba_key"] = c.Mamba.Pub
+		}
+		writeJSON(w, out)
 	})
 	mux.HandleFunc("GET /v1/records", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, d.Records()) })
 	mux.HandleFunc("POST /v1/test", func(w http.ResponseWriter, r *http.Request) {

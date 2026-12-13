@@ -106,6 +106,18 @@ jobs:
           disable-animations: true
           emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
           script: ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME" sh test/e2e-android-ovpn.sh
+      # Gradle's downloads for the app, kept between runs: the plugin
+      # repositories have answered "not found" for a plugin that exists
+      # (three times on 2026-12-12/13), and a filled cache does not ask
+      # them. The app is cloned later, so the key cannot hash its files;
+      # each run saves a new entry and restores the newest.
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-snake-app-${{ github.run_id }}
+          restore-keys: gradle-snake-app-
       - name: the Android app with the core inside
         env:
           BRANCH: ${{ github.head_ref || github.ref_name }}
@@ -115,7 +127,8 @@ jobs:
           if [ ! -d app/android ]; then echo "this branch of snake-app has no Android app yet"; exit 0; fi
           mkdir -p app/android/app/libs && cp snakecore.aar app/android/app/libs/
           cd app/android
-          ./gradlew --no-daemon --stacktrace assembleFullDebug
+          # Older app branches have no scripts/gradle.sh yet.
+          if [ -f scripts/gradle.sh ]; then sh scripts/gradle.sh assembleFullDebug; else ./gradlew --no-daemon --stacktrace assembleFullDebug; fi
           ls -l app/build/outputs/apk/full/debug/
       - uses: actions/upload-artifact@v4
         with:
