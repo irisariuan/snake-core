@@ -637,3 +637,51 @@ func TestOtherDNS(t *testing.T) {
 		t.Errorf("asked directly: %v", asked)
 	}
 }
+
+// A pause sends everything directly, lookups too; KeepKill leaves kill
+// switch policies alone; a pause with an end ends by itself.
+func TestPause(t *testing.T) {
+	pols := []config.Policy{
+		{ID: 1, Name: "video", Enabled: true, Tunnels: []string{"tokyo"}, Domains: []string{"**.cdn.example"}},
+		{ID: 2, Name: "safe", Enabled: true, Tunnels: []string{"tokyo"}, Domains: []string{"**.safe.example"}, KillSwitch: config.Ptr(true)},
+	}
+	r := newRigWith(t, pols, func(c *config.Config) { c.OtherDNS = "nyc" })
+	via := func(name string) string {
+		rt := r.e.plan(decide.Flow{Names: []string{name}})
+		if rt.via == "" && len(rt.tuns) > 0 {
+			return rt.tuns[0].id
+		}
+		return rt.via
+	}
+	if got := via("a.cdn.example"); got != "tokyo" {
+		t.Fatalf("not paused: via %q", got)
+	}
+	r.e.SetPause(Pause{On: true})
+	if got := via("a.cdn.example"); got != "direct" {
+		t.Errorf("paused: via %q, want direct", got)
+	}
+	if got := via("a.safe.example"); got != "direct" {
+		t.Errorf("paused, kill switch policy: via %q, want direct", got)
+	}
+	if rc, _ := tcpLookup(t, r, "8.8.8.8:53", "plain.example"); rc != dnsmessage.RCodeSuccess {
+		t.Fatalf("rcode %v", rc)
+	}
+	recs := r.e.Records()
+	if last := recs[len(recs)-1]; !last.Lookup || last.Via != "direct" {
+		t.Errorf("paused lookup went %q, want direct (not other_dns)", last.Via)
+	}
+	r.e.SetPause(Pause{On: true, KeepKill: true})
+	if got := via("a.safe.example"); got != "tokyo" {
+		t.Errorf("paused keeping kill switch: via %q, want tokyo", got)
+	}
+	if got := via("a.cdn.example"); got != "direct" {
+		t.Errorf("paused keeping kill switch, other policy: via %q", got)
+	}
+	r.e.SetPause(Pause{On: true, Until: time.Now().Add(-time.Second)})
+	if _, on := r.e.Paused(); on {
+		t.Error("a pause that ended still holds")
+	}
+	if got := via("a.cdn.example"); got != "tokyo" {
+		t.Errorf("after the pause: via %q", got)
+	}
+}

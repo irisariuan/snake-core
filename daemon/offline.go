@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/netip"
 	"sync"
+	"time"
 
 	"github.com/irisariuan/snake-core/config"
 	"github.com/irisariuan/snake-core/decide"
@@ -75,6 +76,10 @@ func (o *Offline) CheckHome(context.Context) HomeStatus { return o.Status().Home
 func (o *Offline) Copies(context.Context) (Copies, error) {
 	return Copies{}, errors.New("routing is stopped")
 }
+
+// Pause and Resume: nothing is routed, so there is nothing to pause.
+func (o *Offline) Pause(time.Duration) {}
+func (o *Offline) Resume()             {}
 
 // Records: there are none while nothing is routed.
 func (o *Offline) Records() []engine.Record { return []engine.Record{} }

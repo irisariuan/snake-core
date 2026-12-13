@@ -279,10 +279,42 @@ type Status struct {
 	Snakey bool `json:"snakey"`
 	// Stopped: the helper runs but does not route (Switch).
 	Stopped bool `json:"stopped,omitempty"`
+	// Paused is the running pause (nil: not paused). Until is absent for
+	// a pause that lasts until resumed.
+	Paused *PauseStatus `json:"paused,omitempty"`
 	// Profile is the profile running now (nil: every policy runs).
 	Profile     *ProfileStatus `json:"profile,omitempty"`
 	Stats       engine.Stats   `json:"stats"`
 	Unsupported []string       `json:"unsupported,omitempty"`
+}
+
+// PauseStatus describes a pause of routing.
+type PauseStatus struct {
+	Until *time.Time `json:"until,omitempty"`
+}
+
+// Pause makes every connection and lookup go out directly, as if Snake
+// were off, for d (0: until Resume). Tunnels stay connected, so resuming
+// is immediate.
+func (d *Daemon) Pause(dur time.Duration) {
+	p := engine.Pause{On: true}
+	if dur > 0 {
+		p.Until = time.Now().Add(dur)
+	}
+	d.eng.SetPause(p)
+	if dur > 0 {
+		d.logf("routing paused for %s", dur)
+	} else {
+		d.logf("routing paused until resumed")
+	}
+}
+
+// Resume ends a pause.
+func (d *Daemon) Resume() {
+	if _, on := d.eng.Paused(); on {
+		d.logf("routing resumed")
+	}
+	d.eng.SetPause(engine.Pause{})
 }
 
 // ProfileStatus names the running profile and why it runs: "picked"
@@ -301,6 +333,13 @@ func (d *Daemon) Status() Status {
 	at := ""
 	if d.home.State == HomeAt {
 		at = d.home.Key
+	}
+	if p, on := d.eng.Paused(); on {
+		s.Paused = &PauseStatus{}
+		if !p.Until.IsZero() {
+			u := p.Until
+			s.Paused.Until = &u
+		}
 	}
 	if p, why := d.cfg.ProfileAt(at); p != nil {
 		s.Profile = &ProfileStatus{ID: p.ID, Name: p.Name, Why: why}

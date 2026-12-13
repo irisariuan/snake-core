@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/netip"
+	"time"
 
 	"github.com/irisariuan/snake-core/config"
 	"github.com/irisariuan/snake-core/decide"
@@ -40,6 +41,8 @@ type api interface {
 	Copies(context.Context) (Copies, error)
 	Records() []engine.Record
 	Test(app config.App, name string, dst netip.Addr) (decide.Verdict, error)
+	Pause(time.Duration)
+	Resume()
 }
 
 func handler(d api) http.Handler {
@@ -123,6 +126,26 @@ func handler(d api) http.Handler {
 			out["mamba_key"] = c.Mamba.Pub
 		}
 		writeJSON(w, out)
+	})
+	// Pauses routing: {"minutes": N}, 0 or absent until resumed.
+	mux.HandleFunc("POST /v1/pause", func(w http.ResponseWriter, r *http.Request) {
+		var q struct{ Minutes int }
+		if r.ContentLength != 0 {
+			if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<12)).Decode(&q); err != nil {
+				fail(w, http.StatusBadRequest, err.Error())
+				return
+			}
+		}
+		if q.Minutes < 0 || q.Minutes > 7*24*60 {
+			fail(w, http.StatusBadRequest, "minutes must be between 0 (until resumed) and one week")
+			return
+		}
+		d.Pause(time.Duration(q.Minutes) * time.Minute)
+		writeJSON(w, d.Status())
+	})
+	mux.HandleFunc("POST /v1/resume", func(w http.ResponseWriter, r *http.Request) {
+		d.Resume()
+		writeJSON(w, d.Status())
 	})
 	mux.HandleFunc("GET /v1/records", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, d.Records()) })
 	mux.HandleFunc("POST /v1/test", func(w http.ResponseWriter, r *http.Request) {
