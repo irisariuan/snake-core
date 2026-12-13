@@ -1,3 +1,4 @@
 dist/
 *.test
 .DS_Store
+build/

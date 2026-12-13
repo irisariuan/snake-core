@@ -135,6 +135,13 @@ func main() {
 		addSnakey(os.Args[2], os.Args[3])
 	case "serve":
 		serve(os.Args[2], os.Args[3], os.Args[4])
+	case "echo":
+		// A TCP echo server: echo <address:port>.
+		echoServer(os.Args[2])
+	case "ovpn-echo":
+		// An OpenVPN tunnel from a profile file, then an echo through
+		// it: ovpn-echo <profile> <user> <password> <address:port>.
+		ovpnEcho(os.Args[2], os.Args[3], os.Args[4], os.Args[5])
 	case "router":
 		// A stand-in for the home router's snake API. Prints its key,
 		// then every connection a client registers.

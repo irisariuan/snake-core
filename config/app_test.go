@@ -155,3 +155,52 @@ func TestAppRuleNamesAndPIDs(t *testing.T) {
 		}
 	}
 }
+
+func TestAppLocationRules(t *testing.T) {
+	at := func(p string) App { return App{Path: p} }
+	cases := []struct {
+		rule string
+		yes  []string
+		no   []string
+	}{
+		{"folder:/Users/me/Tools", []string{"/Users/me/Tools/curl", "/Users/me/Tools/a/b/c"},
+			[]string{"/Users/me/Tools", "/Users/me/Toolsx/curl", "/usr/bin/curl"}},
+		{"folder:/Users/me/Tools/", []string{"/Users/me/Tools/curl"}, []string{"/Users/me/Tools"}},
+		{"exact:/usr/bin/curl", []string{"/usr/bin/curl"}, []string{"/usr/bin/curl/x", "/usr/bin/curlx", "/usr/bin/CURL"}},
+		{"where:/Users/*/Downloads/**", []string{"/Users/me/Downloads/x", "/Users/ME/downloads/a/b/c"},
+			[]string{"/Users/me/x/Downloads/y", "/Users/Downloads/x"}},
+		{"where:/opt/*/bin/tool?", []string{"/opt/a/bin/tool1"}, []string{"/opt/a/b/bin/tool1", "/opt/a/bin/tool12"}},
+		{"where:~/node_modules/", []string{"/Users/me/p/node_modules/.bin/esbuild"}, []string{"/usr/bin/node"}},
+		{`where:re:^/opt/(a|b)/bin/`, []string{"/opt/a/bin/x", "/opt/B/bin/y"}, []string{"/opt/c/bin/x", "/x/opt/a/bin/y"}},
+		{"children:folder:/Applications/Tools", []string{"/usr/bin/git"}, nil},
+	}
+	for _, c := range cases {
+		r, err := ParseApp(c.rule)
+		if err != nil {
+			t.Fatalf("%s: %v", c.rule, err)
+		}
+		for _, p := range c.yes {
+			a := at(p)
+			if r.Children {
+				a.Parents = []string{"/Applications/Tools/Shell.app/Contents/MacOS/Shell"}
+			}
+			if !r.Match(a) {
+				t.Errorf("%s should match %s", c.rule, p)
+			}
+		}
+		for _, p := range c.no {
+			if r.Match(at(p)) {
+				t.Errorf("%s should not match %s", c.rule, p)
+			}
+		}
+	}
+	win, _ := ParseApp(`folder:C:\Tools`)
+	if !win.Match(App{Path: `c:\tools\x.exe`, Fold: true}) {
+		t.Error("folder: on Windows should ignore case and take backslashes")
+	}
+	for _, bad := range []string{"folder:Tools", "exact:curl", "folder:/a/*", "where:", "where:Downloads", "where:re:(", "where:~", "folder:/"} {
+		if _, err := ParseApp(bad); err == nil {
+			t.Errorf("%q should be refused", bad)
+		}
+	}
+}

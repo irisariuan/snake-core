@@ -15,16 +15,32 @@
 // the program (-static), and the header tap-windows.h (OpenVPN's
 // tap-windows6, that file under the MIT licence) must be on the include
 // path: scripts/build-windows-helper.ps1 sets all of it up.
+//
+//
+// Android: build with the tags "openvpn3 ovpnstatic" after
+// scripts/build-android-deps.sh has put the dependencies into
+// build/android (static libraries per ABI; the C++ runtime is linked in
+// too, so the app carries one library file).
 package ovpn
 
 /*
 #cgo CXXFLAGS: -std=c++20 -I${SRCDIR}/../third_party/openvpn3 -DUSE_TUN_BUILDER -DASIO_STANDALONE -DUSE_ASIO -DUSE_OPENSSL -DHAVE_LZ4 -w
 #cgo !ovpnstatic,!windows LDFLAGS: -lssl -lcrypto -llz4 -lfmt
 #cgo ovpnstatic CXXFLAGS: -DFMT_HEADER_ONLY
-#cgo darwin LDFLAGS: -framework CoreFoundation -framework IOKit -framework CoreServices -framework SystemConfiguration
 #cgo ovpnextern CXXFLAGS: -DOPENVPN_EXTERNAL_TUN_FACTORY
 #cgo windows CXXFLAGS: -DOPENVPN_EXTERNAL_TUN_FACTORY -DFMT_HEADER_ONLY -D_WIN32_WINNT=0x0A00 -DWIN32_LEAN_AND_MEAN -DNOMINMAX -D_CRT_SECURE_NO_WARNINGS -Wa,-mbig-obj
 #cgo windows LDFLAGS: -static -lssl -lcrypto -llz4 -lfwpuclnt -liphlpapi -lwininet -lsetupapi -lrpcrt4 -lwtsapi32 -lwinmm -lws2_32 -lwsock32 -lcrypt32 -lbcrypt -luserenv -lole32 -loleaut32 -luuid -lshlwapi -lcfgmgr32
+#cgo android CXXFLAGS: -I${SRCDIR}/../build/android/include
+#cgo android,arm64 CXXFLAGS: -I${SRCDIR}/../build/android/arm64-v8a/include
+#cgo android,arm64 LDFLAGS: -L${SRCDIR}/../build/android/arm64-v8a/lib
+#cgo android,arm CXXFLAGS: -I${SRCDIR}/../build/android/armeabi-v7a/include
+#cgo android,arm LDFLAGS: -L${SRCDIR}/../build/android/armeabi-v7a/lib
+#cgo android,amd64 CXXFLAGS: -I${SRCDIR}/../build/android/x86_64/include
+#cgo android,amd64 LDFLAGS: -L${SRCDIR}/../build/android/x86_64/lib
+#cgo android LDFLAGS: -lssl -lcrypto -llz4 -llog -static-libstdc++
+#cgo darwin,!ios LDFLAGS: -framework CoreFoundation -framework IOKit -framework CoreServices -framework SystemConfiguration
+#cgo ios CXXFLAGS: -I${SRCDIR}/../build/ios-deps/current/include -x objective-c++ -fobjc-arc
+#cgo ios LDFLAGS: -L${SRCDIR}/../build/ios-deps/current/lib -lssl -lcrypto -llz4 -framework CoreFoundation -framework SystemConfiguration -framework Security -framework Foundation -framework UIKit
 #include <stdlib.h>
 #include "bridge.h"
 */

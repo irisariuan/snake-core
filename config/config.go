@@ -506,6 +506,12 @@ type Config struct {
 	// "no such name", which makes them turn their own encrypted DNS off.
 	// nil: on, as on the router.
 	DoHCanary *bool `json:"doh_canary,omitempty"`
+	// OtherDNS is the tunnel (id) that asks the name lookups no policy
+	// takes, away from saved routers; "" asks them directly. On macOS
+	// apps look names up through a system service, so a policy with
+	// app rules only never sees its apps' lookups: this keeps them off
+	// the local network. When the tunnel cannot ask, lookups go direct.
+	OtherDNS string `json:"other_dns,omitempty"`
 	// Global settings fill in what folders and policies leave unset.
 	Global Settings `json:"global,omitzero"`
 	// Folders organise the policy list and carry settings for their
@@ -612,6 +618,11 @@ func (c *Config) Rules(p Policy) (domains []string, asns []int, cidrs []string) 
 // Validate reports the first problem that makes the configuration
 // unusable.
 func (c *Config) Validate() error {
+	if c.OtherDNS != "" {
+		if _, ok := c.Tunnel(c.OtherDNS); !ok {
+			return fmt.Errorf("other_dns %q: no such tunnel", c.OtherDNS)
+		}
+	}
 	switch c.Mode {
 	case "":
 		c.Mode = ModeIsolated

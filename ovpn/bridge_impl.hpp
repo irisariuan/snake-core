@@ -310,6 +310,12 @@ char *ovpn_prepare(ovpn_client *c, const char *profile, const char *user, const 
         ClientAPI::Config config;
         config.content = profile;
         config.dco = false;
+#ifdef OPENVPN_PLATFORM_ANDROID
+        // The library would rewrite excluded routes into included ones
+        // for Android's VpnService before Android 13. The routes go to
+        // the core here, as on every other system, never to VpnService.
+        config.enableRouteEmulation = false;
+#endif
         config.guiVersion = "snake";
         const ClientAPI::EvalConfig eval = c->client.eval_config(config);
         if (eval.error)

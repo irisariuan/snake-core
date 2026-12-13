@@ -47,7 +47,7 @@ jobs:
     # The core as an Android library, and the Android app (snake-app,
     # public) with the core inside: the APK to install on a phone.
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -57,11 +57,30 @@ jobs:
         with:
           distribution: temurin
           java-version: 21
-      - name: core library for Android (gomobile)
+      # OpenSSL and LZ4 for three ABIs take a few minutes: kept between
+      # runs until the script that builds them changes.
+      - uses: actions/cache@v4
+        with:
+          path: build/android
+          key: android-deps-${{ hashFiles('scripts/build-android-deps.sh') }}
+      - name: core library for Android (gomobile), OpenVPN inside
         run: |
           export ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME"
           sh scripts/build-android.sh "$PWD/snakecore.aar"
           unzip -l snakecore.aar
+      - name: the OpenVPN library is in the Android library
+        run: |
+          mkdir chk && cd chk && unzip -q ../snakecore.aar
+          for so in jni/*/libgojni.so; do
+            n=$(strings -a "$so" | grep -c "OpenVPN core" || true)
+            echo "$so: $(ls -l "$so" | awk '{print $5}') bytes, OpenVPN core strings: $n"
+            [ "$n" -gt 0 ] || { echo "FAIL: no OpenVPN in $so"; exit 1; }
+            # Nothing but Android's own libraries may be needed.
+            "$ANDROID_NDK_LATEST_HOME"/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf -d "$so" | grep NEEDED
+            if "$ANDROID_NDK_LATEST_HOME"/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf -d "$so" | grep NEEDED | grep -vE "lib(c|m|dl|log|android)\.so"; then
+              echo "FAIL: $so needs a library Android does not have"; exit 1
+            fi
+          done
       - name: the libraries load on phones with 16 KB pages
         run: |
           mkdir aar && cd aar && unzip -q ../snakecore.aar
@@ -70,6 +89,23 @@ jobs:
             echo "$so: LOAD alignment $align"
             case "$align" in *0x1000*) echo "FAIL: 4 KB alignment"; exit 1;; esac
           done
+      # The OpenVPN code as built for Android, run inside an emulator
+      # against an OpenVPN server on the runner.
+      - name: let the emulator use the processor's virtualization
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends openvpn
+      - name: end to end, OpenVPN tunnel from inside Android (emulator)
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          disable-animations: true
+          emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
+          script: ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME" sh test/e2e-android-ovpn.sh
       - name: the Android app with the core inside
         env:
           BRANCH: ${{ github.head_ref || github.ref_name }}
@@ -177,7 +213,7 @@ jobs:
     # core. Routing itself needs Apple's Network Extension: a real
     # iPhone and the paid developer account.
     runs-on: macos-26
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -185,8 +221,16 @@ jobs:
           go-version-file: go.mod
       - name: the iPhone host's sockets on this Mac (bound to the real interface)
         run: go test -count=1 -v -run 'TestAppleHost|TestChanDevice' ./platform
-      - name: core for iPhone (gomobile)
+      - name: OpenSSL and LZ4 for iPhone, kept between runs
+        uses: actions/cache@v4
+        with:
+          path: |
+            build/ios-deps/ios
+            build/ios-deps/iossimulator
+          key: ios-deps-${{ hashFiles('scripts/build-ios-deps.sh') }}
+      - name: core for iPhone with OpenVPN inside (gomobile)
         run: |
+          brew install asio fmt
           sh scripts/build-ios-core.sh build
           find build/Mobile.xcframework -maxdepth 2
           du -sh build/Mobile.xcframework/*
@@ -202,5 +246,16 @@ jobs:
       - name: app with the core, Simulator and iPhone (unsigned)
         run: cd ../snake-app/ios && sh scripts/ci-build.sh
       - name: the app with the core in the Simulator
-        run: cd ../snake-app/ios && sh scripts/ci-simulator.sh core
+        run: |
+          set -o pipefail
+          # An OpenVPN server on this Mac: the app in the Simulator has
+          # to connect a tunnel to it with the core.
+          brew install openvpn
+          P=$(brew --prefix)
+          sudo env "PATH=$P/sbin:$PATH" sh test/ios-ovpn-server.sh /tmp/ios-ovpn-profile.b64
+          export SNAKE_SELFTEST_OVPN="$(cat /tmp/ios-ovpn-profile.b64)"
+          cd ../snake-app/ios
+          sh scripts/ci-simulator.sh core | tee /tmp/selftest.log
+          grep -q "openvpn: built in" /tmp/selftest.log
+          grep -q "^ok   an OpenVPN tunnel connects" /tmp/selftest.log || { tail -30 /tmp/ios-ovpn/server.log; exit 1; }
 

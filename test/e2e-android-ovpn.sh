@@ -1,0 +1,115 @@
+#!/bin/sh
+# End-to-end test of the OpenVPN client as it is built for Android, on a
+# running emulator (or a phone on adb): the core's OpenVPN code (the
+# OpenVPN 3 library, OpenSSL and LZ4 built for Android) connects from
+# inside Android to an OpenVPN server on this computer and sends data
+# through the tunnel.
+#
+#   emulator: e2etool ovpn-echo  --UDP 10.0.2.2:1194-->  openvpn server here
+#                                 (certificates, tls-crypt, user + password)
+#             echo through the tunnel to 10.77.0.1:7000 (an echo server here)
+#
+# Needs: adb with one device, sudo, the openvpn and openssl programs,
+# ANDROID_NDK_HOME, and scripts/build-android-deps.sh done before.
+# It does not test the app or VpnService: only the tunnel code.
+#
+#   sh test/e2e-android-ovpn.sh [address of this computer as the device sees it]
+set -eu
+cd "$(dirname "$0")/.."
+HOSTADDR=${1:-10.0.2.2} # the emulator's name for the computer it runs on
+: "${ANDROID_NDK_HOME:?set ANDROID_NDK_HOME to the Android NDK folder}"
+W=$(mktemp -d)
+chmod 755 "$W"
+abi=$(adb shell getprop ro.product.cpu.abi | tr -d '\r')
+case "$abi" in
+x86_64) goarch=amd64 triple=x86_64-linux-android ;;
+arm64-v8a) goarch=arm64 triple=aarch64-linux-android ;;
+*) echo "no build for the device's ABI $abi" >&2; exit 1 ;;
+esac
+NDKBIN=$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/$(uname -s | tr '[:upper:]' '[:lower:]')-x86_64/bin
+echo "== building the test tool for Android $abi"
+CC="$NDKBIN/${triple}31-clang" CXX="$NDKBIN/${triple}31-clang++" GOOS=android GOARCH=$goarch CGO_ENABLED=1 \
+	go build -tags "openvpn3 ovpnstatic" -o "$W/e2etool-android" ./internal/e2etool
+go build -o "$W/e2etool" ./internal/e2etool
+
+cd "$W"
+key() { openssl ecparam -name prime256v1 -genkey -noout -out "$1" 2>/dev/null; }
+key ca.key
+openssl req -x509 -new -key ca.key -subj "/CN=test ca" -days 2 -out ca.crt
+printf 'basicConstraints=CA:FALSE\nkeyUsage=digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\n' > server.ext
+printf 'basicConstraints=CA:FALSE\nkeyUsage=digitalSignature\nextendedKeyUsage=clientAuth\n' > client.ext
+for n in server client; do
+	key $n.key
+	openssl req -new -key $n.key -subj "/CN=$n" -out $n.csr
+	openssl x509 -req -in $n.csr -CA ca.crt -CAkey ca.key -CAcreateserial -days 2 -extfile $n.ext -out $n.crt 2>/dev/null
+done
+openvpn --genkey tls-crypt tc.key
+cat > verify.sh <<'V'
+#!/bin/sh
+[ "$(sed -n 1p "$1")" = alice ] && [ "$(sed -n 2p "$1")" = secret ]
+V
+chmod 755 verify.sh
+chmod 644 ./*.key
+cat > server.conf <<S
+dev snkovt1
+dev-type tun
+proto udp
+port 1194
+server 10.77.0.0 255.255.255.0
+topology subnet
+ca $W/ca.crt
+cert $W/server.crt
+key $W/server.key
+dh none
+tls-crypt $W/tc.key
+script-security 2
+auth-user-pass-verify $W/verify.sh via-file
+verify-client-cert require
+keepalive 2 10
+verb 3
+S
+sudo openvpn --config server.conf > ovpn-server.log 2>&1 &
+cleanup() {
+	sudo pkill -f "openvpn --config $W/server.conf" 2>/dev/null || true
+	sudo pkill -f "openvpn --config server.conf" 2>/dev/null || true
+	[ -n "${ECHO:-}" ] && kill "$ECHO" 2>/dev/null || true
+}
+trap cleanup EXIT
+for i in $(seq 100); do ip addr show snkovt1 2>/dev/null | grep -q 10.77.0.1 && break; sleep 0.1; done
+ip addr show snkovt1 | grep -q 10.77.0.1 || { echo "the OpenVPN server did not start"; cat ovpn-server.log; exit 1; }
+./e2etool echo 10.77.0.1:7000 > echo.log 2>&1 &
+ECHO=$!
+for i in $(seq 50); do grep -q ready echo.log 2>/dev/null && break; sleep 0.1; done
+
+{
+	printf 'client\ndev tun\nproto udp\nremote %s 1194\nnobind\nremote-cert-tls server\nauth-user-pass\nverb 3\n' "$HOSTADDR"
+	echo "<ca>"; cat ca.crt; echo "</ca>"
+	echo "<cert>"; cat client.crt; echo "</cert>"
+	echo "<key>"; cat client.key; echo "</key>"
+	echo "<tls-crypt>"; cat tc.key; echo "</tls-crypt>"
+} > client.ovpn
+
+D=/data/local/tmp/snake-ovpn
+adb shell "rm -rf $D && mkdir -p $D"
+adb push e2etool-android $D/e2etool >/dev/null
+adb push client.ovpn $D/client.ovpn >/dev/null
+adb shell chmod 755 $D/e2etool
+
+fail=0
+check() { # name, got, want
+	if [ "$2" = "$3" ]; then echo "ok   $1"; else echo "FAIL $1: got '$2', want '$3'"; fail=1; fi
+}
+echo "== Android $(adb shell getprop ro.build.version.release | tr -d '\r'), $abi"
+adb shell "$D/e2etool ovpn-echo $D/client.ovpn alice secret 10.77.0.1:7000" > right.log 2>&1 || true
+cat right.log
+check "the tunnel connects from Android" "$(grep -c '^connected' right.log)" 1
+check "200 kB echoed through the tunnel" "$(grep -c '^echo ok 200000 bytes' right.log)" 1
+adb shell "$D/e2etool ovpn-echo $D/client.ovpn alice wrong 10.77.0.1:7000" > wrong.log 2>&1 || true
+tail -5 wrong.log
+check "a wrong password does not connect" "$(grep -c '^connected' wrong.log)" 0
+if [ $fail != 0 ]; then
+	echo "---- server log"
+	tail -40 ovpn-server.log
+fi
+adb shell rm -rf $D
+exit $fail
