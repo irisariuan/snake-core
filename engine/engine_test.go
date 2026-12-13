@@ -693,7 +693,9 @@ func TestAbandonedAttempt(t *testing.T) {
 	r := newRig(t, []config.Policy{{ID: 1, Name: "video", Enabled: true, Tunnels: []string{"tokyo"}, CIDRs: []string{"203.0.113.0/24"}}})
 	before := r.e.Stats()
 	r.e.TCP(netip.MustParseAddrPort("10.0.0.2:50000"), netip.MustParseAddrPort("203.0.113.9:443"),
-		func() (net.Conn, error) { return nil, fmt.Errorf("%w (accept: connection was refused)", capture.ErrAbandoned) },
+		func() (net.Conn, error) {
+			return nil, fmt.Errorf("%w (accept: connection was refused)", capture.ErrAbandoned)
+		},
 		func() { t.Error("rejected") })
 	rec := last(t, r.e)
 	if !rec.Abandoned || rec.Error != "" || rec.Via != "tokyo" {
