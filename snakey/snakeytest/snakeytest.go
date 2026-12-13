@@ -4,10 +4,13 @@
 package snakeytest
 
 import (
+	"sync"
+
 	"crypto/tls"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"github.com/irisariuan/snakey-protocol/snakey/mamba"
 	"io"
 	"net/http/httptest"
 	"net/netip"
@@ -59,9 +62,11 @@ func (d stackDevice) Close() error { return d.dev.Close() }
 
 // Server is a running snakey server.
 type Server struct {
-	// Invite is the invite line, with both transports.
+	// Invite is the invite line, with all three protocols.
 	Invite  string
 	allow   *auth.AllowList
+	mu      sync.Mutex
+	mambas  map[mamba.Key]auth.Device
 	fast    *transport.FastServer
 	closers []func()
 }
@@ -152,6 +157,20 @@ func Start() (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
+	srv := &Server{allow: allow, fast: fast, mambas: map[mamba.Key]auth.Device{}}
+	mkey, mpub, err := mamba.GenerateKey()
+	if err != nil {
+		return nil, err
+	}
+	mam, err := mamba.Listen("127.0.0.1:0", mamba.Config{Key: mkey, Device: func(k mamba.Key) (auth.Device, bool) {
+		srv.mu.Lock()
+		defer srv.mu.Unlock()
+		d, ok := srv.mambas[k]
+		return d, ok
+	}}, ep)
+	if err != nil {
+		return nil, err
+	}
 	const path = "/a-long-random-path"
 	web := httptest.NewServer(cdn.Handler(path, ep))
 
@@ -161,11 +180,13 @@ func Start() (*Server, error) {
 		Version   int    `json:"v"`
 		ServerPin string `json:"server_pin"`
 		KnockKey  string `json:"knock_key"`
+		MambaKey  string `json:"mamba_key"`
 		Endpoints struct {
-			QUICAddr string   `json:"quic_addr,omitempty"`
-			WSURL    string   `json:"ws_url,omitempty"`
-			PinOuter bool     `json:"pin_outer,omitempty"`
-			Order    []string `json:"order,omitempty"`
+			QUICAddr  string   `json:"quic_addr,omitempty"`
+			MambaAddr string   `json:"mamba_addr,omitempty"`
+			WSURL     string   `json:"ws_url,omitempty"`
+			PinOuter  bool     `json:"pin_outer,omitempty"`
+			Order     []string `json:"order,omitempty"`
 		} `json:"endpoints"`
 	}
 	inv.Version = 1
@@ -173,10 +194,26 @@ func Start() (*Server, error) {
 	inv.KnockKey = knock.String()
 	inv.Endpoints.QUICAddr = fast.Addr().String()
 	inv.Endpoints.WSURL = "ws" + strings.TrimPrefix(web.URL, "http") + path
-	inv.Endpoints.Order = []string{"quic", "ws"}
+	inv.MambaKey = mpub.String()
+	inv.Endpoints.MambaAddr = mam.Addr().String()
+	inv.Endpoints.Order = []string{"mamba", "quic", "ws"}
 	raw, _ := json.Marshal(inv)
-	return &Server{allow: allow, fast: fast, closers: []func(){web.Close, func() { fast.Close() }, func() { dev.Close() }},
-		Invite: "snakey-invite:" + base64.RawURLEncoding.EncodeToString(raw)}, nil
+	srv.closers = []func(){web.Close, func() { fast.Close() }, func() { mam.Close() }, func() { dev.Close() }}
+	srv.Invite = "snakey-invite:" + base64.RawURLEncoding.EncodeToString(raw)
+	return srv, nil
+}
+
+// AllowMamba lets in, over Mamba, the device with this pin and Mamba
+// public key (the way the snakey program's device entry pairs them).
+func (s *Server) AllowMamba(pin, pub string) error {
+	k, err := mamba.ParseKey(pub)
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.mambas[k] = auth.Device{Name: "mamba-" + pin[:8], Pin: pin}
+	return nil
 }
 
 // Allow replaces the list of devices the server lets in, by their pins.
