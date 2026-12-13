@@ -16,7 +16,6 @@
 // tap-windows6, that file under the MIT licence) must be on the include
 // path: scripts/build-windows-helper.ps1 sets all of it up.
 //
-//
 // Android: build with the tags "openvpn3 ovpnstatic" after
 // scripts/build-android-deps.sh has put the dependencies into
 // build/android (static libraries per ABI; the C++ runtime is linked in
