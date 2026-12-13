@@ -609,3 +609,31 @@ func TestEncryptedDNSNames(t *testing.T) {
 		t.Errorf("record %+v", got)
 	}
 }
+
+func TestOtherDNS(t *testing.T) {
+	pols := []config.Policy{{ID: 1, Name: "video", Enabled: true, Tunnels: []string{"tokyo"}, Domains: []string{"**.cdn.example"}}}
+	r := newRigWith(t, pols, func(c *config.Config) { c.OtherDNS = "nyc" })
+	// A name no policy takes: asked through the chosen tunnel.
+	if rc, addrs := tcpLookup(t, r, "8.8.8.8:53", "plain.example"); rc != dnsmessage.RCodeSuccess || len(addrs) != 1 {
+		t.Fatalf("rcode %v addrs %v", rc, addrs)
+	}
+	// A policy's name: through the policy's tunnel, as before.
+	if rc, _ := tcpLookup(t, r, "8.8.8.8:53", "edge.cdn.example"); rc != dnsmessage.RCodeSuccess {
+		t.Fatalf("rcode %v", rc)
+	}
+	var vias []string
+	for _, rec := range r.e.Records() {
+		if rec.Lookup {
+			vias = append(vias, rec.Name+" "+rec.Via)
+		}
+	}
+	if !slices.Equal(vias, []string{"plain.example nyc", "edge.cdn.example tokyo"}) {
+		t.Errorf("lookups went %v", vias)
+	}
+	r.w.mu.Lock()
+	asked := slices.Clone(r.w.askedAt)
+	r.w.mu.Unlock()
+	if slices.Contains(asked, "direct tcp 8.8.8.8") {
+		t.Errorf("asked directly: %v", asked)
+	}
+}

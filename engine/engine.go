@@ -578,6 +578,17 @@ func (e *Engine) resolve(app config.App, server netip.AddrPort, network string, 
 	if r.via == "block" || r.router != nil {
 		r = route{via: "direct"}
 	}
+	// A lookup no policy took goes through the chosen tunnel, away from
+	// saved routers (at one, the router resolves by its own rules).
+	if ok && !r.v.Matched && r.via == "direct" {
+		e.mu.RLock()
+		id, at := e.dec.OtherDNS(), e.at
+		t, up := e.tunnels[id]
+		e.mu.RUnlock()
+		if id != "" && at == "" && up {
+			r.tuns, r.thenDirect = []namedTunnel{{id, t}}, true
+		}
+	}
 	var resp []byte
 	via := ""
 	for _, nt := range r.tuns {
