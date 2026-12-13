@@ -11,6 +11,7 @@ import (
 	"sort"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/irisariuan/snake-core/capture"
@@ -424,6 +425,25 @@ func (d *Daemon) openOpenVPN(t config.Tunnel, logf func(string, ...any)) (runnin
 	return ovpnTunnel{tun}, nil
 }
 
+// controlSocket keeps one of a tunnel library's own sockets out of the
+// capture: the mark on Linux, a per-socket protect on phones.
+func (d *Daemon) controlSocket(_, _ string, c syscall.RawConn) error {
+	var err error
+	if cerr := c.Control(func(fd uintptr) {
+		if m := d.sys.Mark(); m != 0 {
+			if err = markSocket(int(fd), m); err != nil {
+				return
+			}
+		}
+		if sp, ok := d.sys.(platform.SocketProtector); ok {
+			err = sp.ProtectSocket(int(fd))
+		}
+	}); cerr != nil {
+		return cerr
+	}
+	return err
+}
+
 type snakeyTunnel struct{ *snakey.Tunnel }
 
 func (t snakeyTunnel) refresh() { t.Reconnect() }
@@ -434,24 +454,12 @@ func (t snakeyTunnel) counters() (uint64, uint64, time.Time) {
 }
 
 // snakeyWorks: the snakey library's own sockets can be kept out of the
-// capture here. That needs a route per server address (macOS); not a
-// mark (Linux) and not a call per socket (phones, SocketProtector),
-// neither of which the library offers.
-func (d *Daemon) snakeyWorks() bool {
-	if _, perSocket := d.sys.(platform.SocketProtector); perSocket {
-		return false
-	}
-	return d.sys.Mark() == 0
-}
+// capture on every system: a route per server address (macOS, Protect),
+// a mark (Linux) or a call per socket (phones), the last two through the
+// library's Control hook.
+func (d *Daemon) snakeyWorks() bool { return true }
 
 func (d *Daemon) openSnakey(t config.Tunnel, logf func(string, ...any)) (running, error) {
-	// The snakey library opens its own sockets and offers no way to
-	// mark them, and on Linux the mark is what keeps a tunnel's own
-	// traffic out of the capture. macOS uses a route per server
-	// address (Protect), which the library does ask for.
-	if !d.snakeyWorks() {
-		return nil, errors.New("snakey tunnels do not work on this system yet")
-	}
 	// Both transports are tried, 5 s each, before the dial gives up.
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
@@ -464,6 +472,7 @@ func (d *Daemon) openSnakey(t config.Tunnel, logf func(string, ...any)) (running
 			}
 			return d.sys.Protect(a)
 		},
+		Control: d.controlSocket,
 	})
 	if err != nil {
 		return nil, err

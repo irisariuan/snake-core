@@ -45,6 +45,12 @@ CPRIV=$(echo "$KEYS" | sed -n 2p | cut -d' ' -f1); CPUB=$(echo "$KEYS" | sed -n 
 ip netns exec srv "$T" serve 10.0.0.1 "$SPRIV" "$CPUB" > "$BIN/server.log" 2>&1 &
 SRV=$!
 for i in $(seq 50); do grep -q ready "$BIN/server.log" && break; sleep 0.1; done
+# A snakey server on the other side too, reached only outside the
+# capture: its packets must carry the helper's mark.
+: > "$BIN/pins"
+ip netns exec srv "$T" snakey "$BIN/pins" 10.0.0.1 > "$BIN/snakey.log" 2>&1 &
+SNKY=$!
+for i in $(seq 50); do grep -q ready "$BIN/snakey.log" && break; sleep 0.1; done
 
 cat > "$BIN/client.json" <<EOF
 {"version":1,"mode":"isolated",
@@ -86,11 +92,28 @@ check "status: handshake seen" "$(echo "$STATUS" | grep -c 'last_handshake')" "1
 check "rule test over the API" "$(api -X POST -d '{"name":"www.tunnel.test"}' http://snake/v1/test | grep -c '"policy_name":"by name"')" "1"
 check "direct connections went through the helper" "$(echo "$STATUS" | grep -c '"Direct":0,')" "0"
 check "records kept" "$(api http://snake/v1/records | grep -c '"via":"home"')" "1"
+# A snakey tunnel, the way the app adds one (the library's sockets are
+# marked through its Control hook).
+check "helper says it runs snakey tunnels" "$(api http://snake/v1/status | grep -c '"snakey":true')" "1"
+PIN=$($T snakey-add "$BIN/snake.sock" "$(sed -n 's/^invite //p' "$BIN/snakey.log")")
+check "snakey: a device key was made" "$(echo "$PIN" | grep -c ERROR)" "0"
+echo "$PIN" > "$BIN/pins"
+SK=""
+for i in $(seq 45); do
+	SK=$($T get 10.99.0.1:80 || true)
+	[ "$SK" = "snakey 10.99.0.2" ] && break
+	sleep 1
+done
+check "snakey: connects and carries the policy" "$SK" "snakey 10.99.0.2"
+# Its packets to the server never come back through the capture (the
+# server's other ports are the test web, DNS and WireGuard servers).
+check "snakey's own packets stay outside the capture" "$(api http://snake/v1/records | grep -o '"dst":"10.0.0.1:[0-9]*"' | grep -vc ':8080"\|:53"\|:51820"' || true)" "0"
+check "wireguard still works next to it" "$($T get 10.9.0.1:80 | cut -d: -f1)" "tunnel 10.9.0.2"
 check "bad configuration refused" "$(api -X PUT -d '{"mode":"nonsense"}' http://snake/v1/config | grep -c error)" "1"
 
 kill $SNK; wait $SNK 2>/dev/null || true
 check "after stop: rules removed" "$(ip rule | grep -c 29550)" "0"
 check "after stop: direct again" "$($T get 10.0.0.1:8080)" "direct 10.0.0.2"
-kill $SRV 2>/dev/null || true
+kill $SRV $SNKY 2>/dev/null || true
 if [ $fail -ne 0 ]; then echo "--- snaked log"; cat "$BIN/snaked.log"; echo "--- server log"; cat "$BIN/server.log"; fi
 exit $fail
