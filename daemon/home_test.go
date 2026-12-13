@@ -206,6 +206,13 @@ func TestCopies(t *testing.T) {
 		t.Fatalf("unsaved router: %v", err)
 	}
 	cfg.Routers = []config.Router{{Key: f.PublicKey(), Name: "Flat", Port: int(f.Addr().Port()), Tunnel: "home"}}
+	// Until the router's owner opens copying, the person is told what
+	// the router says to do.
+	f.CloseCopying(true)
+	if _, err := d.Copies(context.Background()); err == nil || !strings.Contains(err.Error(), "Let a device copy") {
+		t.Fatalf("copying closed: %v", err)
+	}
+	f.CloseCopying(false)
 	got, err := d.Copies(context.Background())
 	if err != nil || got.Router != "Flat" || len(got.Policies) != 2 {
 		t.Fatalf("copies: %+v %v", got, err)

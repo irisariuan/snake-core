@@ -6,6 +6,9 @@
 //	POST /api/client/flows               "this connection of mine belongs to policy N"
 //	GET  /api/client/policies?nonce=<hex> the policies' rules, to copy (newer routers)
 //
+// policies answers only for a few minutes after the router's owner opens
+// copying in the router's web UI ("Let a device copy"); otherwise the
+// router refuses and says what to press, and Policies passes that on.
 // The answer to hello is signed with the router's key, so the device can
 // tell its home network from one that only looks like it.
 package router
@@ -182,6 +185,14 @@ func (c *Client) Policies(ctx context.Context) ([]CopyPolicy, string, error) {
 		return nil, "", errors.New("this router's snake is too old to share its policies")
 	}
 	if resp.StatusCode != 200 {
+		// Newer routers give policies only while their owner has opened
+		// copying, and say so: pass their words on to the person.
+		var e struct {
+			Error string `json:"error"`
+		}
+		if json.Unmarshal(body, &e) == nil && e.Error != "" {
+			return nil, "", fmt.Errorf("the router refused (%d): %s", resp.StatusCode, e.Error)
+		}
 		return nil, "", fmt.Errorf("the router answered %d", resp.StatusCode)
 	}
 	var raw struct{ Policies, Key, Sig string }

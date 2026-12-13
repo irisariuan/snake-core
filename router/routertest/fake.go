@@ -36,6 +36,9 @@ type Fake struct {
 	flows []Flow
 	// Copies are what /api/client/policies answers.
 	copies []router.CopyPolicy
+	// copyClosed makes /api/client/policies refuse, as a router does
+	// while its owner has not opened copying.
+	copyClosed bool
 	// HideDSCP makes the router answer -1 for the DSCP value it saw, as
 	// a network that strips the value (or an old kernel) would.
 	hide bool
@@ -80,7 +83,12 @@ func StartAt(addr string, info router.Info) (*Fake, error) {
 		nonce := r.URL.Query().Get("nonce")
 		f.mu.Lock()
 		body, _ := json.Marshal(f.copies)
+		closed := f.copyClosed
 		f.mu.Unlock()
+		if closed {
+			http.Error(w, `{"error":"copying is closed on the router: press \"Let a device copy\""}`, 403)
+			return
+		}
 		json.NewEncoder(w).Encode(map[string]any{
 			"policies": string(body), "key": f.PublicKey(),
 			"sig": base64.StdEncoding.EncodeToString(ed25519.Sign(f.Key, []byte("snake-client-policies-v1\n"+nonce+"\n"+string(body)))),
@@ -161,6 +169,14 @@ func (f *Fake) SetCopies(c []router.CopyPolicy) {
 // SeesDSCP reports whether this system lets the stand-in read the DSCP
 // value a connection arrived with.
 func SeesDSCP() bool { return seesDSCP }
+
+// CloseCopying makes the router refuse to give its policies (true), as
+// a router does until its owner opens copying, or give them (false).
+func (f *Fake) CloseCopying(closed bool) {
+	f.mu.Lock()
+	f.copyClosed = closed
+	f.mu.Unlock()
+}
 
 // Close stops it.
 func (f *Fake) Close() { f.srv.Close() }
