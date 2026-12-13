@@ -81,7 +81,7 @@ func TestSnakeyTunnel(t *testing.T) {
 			break
 		}
 	}
-	if ts.Error != "" || ts.LastHandshake == nil {
+	if ts.Error != "" || ts.LastHandshake == nil || ts.Protocol == "" {
 		t.Fatalf("after the device is allowed: %+v", ts)
 	}
 

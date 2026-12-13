@@ -250,11 +250,14 @@ func used(cfg *config.Config) []string {
 
 // TunnelStatus is one tunnel's state.
 type TunnelStatus struct {
-	ID            string     `json:"id"`
-	Name          string     `json:"name"`
-	Type          string     `json:"type"`
-	Running       bool       `json:"running"`
-	Error         string     `json:"error,omitempty"`
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	Type    string `json:"type"`
+	Running bool   `json:"running"`
+	Error   string `json:"error,omitempty"`
+	// Protocol is the snake a connected snakey tunnel uses (Mamba,
+	// Viper or Boa).
+	Protocol      string     `json:"protocol,omitempty"`
 	LastHandshake *time.Time `json:"last_handshake,omitempty"`
 	Rx            uint64     `json:"rx"`
 	Tx            uint64     `json:"tx"`
@@ -352,6 +355,9 @@ func (d *Daemon) Status() Status {
 			// (snakey: the server has not allowed this device yet).
 			if p, ok := tun.(interface{ Problem() string }); ok {
 				ts.Error = p.Problem()
+			}
+			if p, ok := tun.(interface{ Protocol() string }); ok {
+				ts.Protocol = p.Protocol()
 			}
 			var seen time.Time
 			ts.Rx, ts.Tx, seen = tun.counters()

@@ -430,6 +430,17 @@ func (t *Tunnel) Reconnect() {
 	}
 }
 
+// Protocol names the snake the connected session uses ("Mamba",
+// "Viper" or "Boa"); "" while not connected.
+func (t *Tunnel) Protocol() string {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	if t.live == nil || t.connected.IsZero() {
+		return ""
+	}
+	return transport.ProtocolName(t.live.Transport())
+}
+
 // DialContext opens a connection through the tunnel. network is tcp,
 // tcp4, tcp6, udp, udp4 or udp6; address is an IP address and port.
 func (t *Tunnel) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
