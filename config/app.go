@@ -3,6 +3,7 @@ package config
 import (
 	"fmt"
 	"path"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -13,6 +14,12 @@ import (
 //
 //	/Applications/Safari.app   a path: that file, or everything inside that folder or bundle
 //	/opt/tools/*/bin/curl      a path with *, ? and [a-z] (within one path element)
+//	folder:/Users/me/Tools     every program inside that folder, at any depth
+//	exact:/usr/bin/curl        that file only (not a folder or bundle around it)
+//	where:/Users/*/Downloads/**   the program's full path, ignoring case:
+//	where:~/node_modules/          * ? [a-z] within one folder name, ** any
+//	where:re:^/opt/(a|b)/bin/      number of folders; ~text the path contains
+//	                               text; re:regex a regular expression (RE2)
 //	name:curl  or  curl        the executable's file name, any folder, ignoring case
 //	name:Google Chrome*        a name rule in the format of snake's rule lists
 //	name:~chrome                 (package match, text rules): * ? [a-z] wildcards,
@@ -39,6 +46,8 @@ type AppRule struct {
 	Name match.TextPattern
 	// PID is the process id of a pid rule.
 	PID int
+	// Where is the compiled pattern of a where: rule.
+	Where *regexp.Regexp
 	// Children: the rule also covers programs started by a program it
 	// covers, at any depth (App.Parents).
 	Children bool
@@ -50,6 +59,12 @@ const (
 	AppName = "name"
 	AppID   = "id"
 	AppPID  = "pid"
+	// AppFolder: programs inside a folder, not the folder itself.
+	AppFolder = "folder"
+	// AppExact: one file.
+	AppExact = "exact"
+	// AppWhere: a pattern over the whole path.
+	AppWhere = "where"
 )
 
 // ParseApp parses one app rule.
@@ -75,6 +90,22 @@ func ParseApp(raw string) (AppRule, error) {
 		return r, nil
 	case strings.HasPrefix(lo, "name:"):
 		return parseName(r, strings.TrimSpace(s[5:]), raw)
+	case strings.HasPrefix(lo, "folder:"), strings.HasPrefix(lo, "exact:"):
+		i := strings.IndexByte(s, ':')
+		v := strings.TrimSpace(s[i+1:])
+		if !isPath(v) {
+			return r, fmt.Errorf("app rule %q: write a full path, such as %s/Users/me/Tools", raw, lo[:i+1])
+		}
+		r.Kind, r.Val = lo[:i], cleanPath(v)
+		if r.Val == "/" {
+			return r, fmt.Errorf("app rule %q matches nothing useful", raw)
+		}
+		if strings.ContainsAny(r.Val, "*?[") {
+			return r, fmt.Errorf("app rule %q: for a pattern, use where:", raw)
+		}
+		return r, nil
+	case strings.HasPrefix(lo, "where:"):
+		return parseWhere(r, strings.TrimSpace(s[6:]), raw)
 	case strings.HasPrefix(lo, "path:"):
 		r.Kind, r.Val = AppPath, cleanPath(strings.TrimSpace(s[5:]))
 	case isPath(s):
@@ -109,6 +140,78 @@ func parseName(r AppRule, text, raw string) (AppRule, error) {
 	r.Glob = p.Kind != match.Exact
 	return r, nil
 }
+
+// parseWhere reads a where: rule: a pattern over the whole path.
+func parseWhere(r AppRule, text, raw string) (AppRule, error) {
+	var expr string
+	lo := strings.ToLower(text)
+	switch {
+	case text == "":
+		return r, fmt.Errorf("app rule %q: a pattern after where:", raw)
+	case strings.HasPrefix(lo, "re:"):
+		expr = strings.TrimSpace(text[3:])
+	case strings.HasPrefix(text, "~"):
+		kw := cleanSlashes(text[1:])
+		if kw == "" {
+			return r, fmt.Errorf("app rule %q: text after ~", raw)
+		}
+		expr = regexp.QuoteMeta(kw)
+	case isPath(text):
+		g, err := pathGlob(cleanPath(text))
+		if err != nil {
+			return r, fmt.Errorf("app rule %q: %v", raw, err)
+		}
+		expr = g
+	default:
+		return r, fmt.Errorf("app rule %q: after where: write a path pattern (/Users/*/Downloads/**), ~text or re:regex", raw)
+	}
+	re, err := regexp.Compile("(?i)" + expr)
+	if err != nil || expr == "" {
+		return r, fmt.Errorf("app rule %q: bad pattern", raw)
+	}
+	r.Kind, r.Val, r.Where, r.Glob = AppWhere, text, re, true
+	return r, nil
+}
+
+// pathGlob turns a path pattern into a regular expression: * ? and
+// [...] stay within one folder name, ** spans any number of folders.
+func pathGlob(g string) (string, error) {
+	var b strings.Builder
+	b.WriteString("^")
+	for i := 0; i < len(g); i++ {
+		switch c := g[i]; c {
+		case '*':
+			if i+1 < len(g) && g[i+1] == '*' {
+				for i+1 < len(g) && g[i+1] == '*' {
+					i++
+				}
+				b.WriteString(`.*`)
+			} else {
+				b.WriteString(`[^/]*`)
+			}
+		case '?':
+			b.WriteString(`[^/]`)
+		case '[':
+			end := strings.IndexByte(g[i+1:], ']')
+			if end <= 0 {
+				return "", fmt.Errorf("[ without ]")
+			}
+			set := g[i+1 : i+1+end]
+			if strings.HasPrefix(set, "!") {
+				set = "^" + set[1:]
+			}
+			b.WriteString("[" + strings.ReplaceAll(set, `\`, `\\`) + "]")
+			i += end + 1
+		default:
+			b.WriteString(regexp.QuoteMeta(string(c)))
+		}
+	}
+	b.WriteString("$")
+	return b.String(), nil
+}
+
+// cleanSlashes uses forward slashes.
+func cleanSlashes(s string) string { return strings.ReplaceAll(s, `\`, "/") }
 
 // isPath: absolute Unix path, or a Windows drive or UNC path.
 func isPath(s string) bool {
@@ -210,6 +313,21 @@ func (r AppRule) matchOne(a App) bool {
 		return r.Name.Match(n)
 	case AppPID:
 		return a.PID != 0 && a.PID == r.PID
+	case AppFolder, AppExact:
+		p, v := cleanPath(a.Path), r.Val
+		if p == "" {
+			return false
+		}
+		if a.Fold {
+			p, v = strings.ToLower(p), strings.ToLower(v)
+		}
+		if r.Kind == AppExact {
+			return p == v
+		}
+		return strings.HasPrefix(p, v+"/")
+	case AppWhere:
+		p := cleanPath(a.Path)
+		return p != "" && r.Where != nil && r.Where.MatchString(p)
 	case AppPath:
 		p, v := cleanPath(a.Path), r.Val
 		if p == "" {
