@@ -563,10 +563,60 @@ func Load(path string) (*Config, error) {
 	if err := json.Unmarshal(b, c); err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
+	// A file from before names had to differ keeps working.
+	c.RenameDuplicateTunnels()
 	if err := c.Validate(); err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
 	return c, nil
+}
+
+// TypeLabel is how a tunnel type is written for people.
+func TypeLabel(typ string) string {
+	switch typ {
+	case TypeWireGuard:
+		return "WireGuard"
+	case TypeOpenVPN:
+		return "OpenVPN"
+	case TypeSnakey:
+		return "Snakey"
+	}
+	return typ
+}
+
+// Label is how a tunnel is shown and mentioned: "Name (Type)".
+func (t Tunnel) Label() string {
+	return t.Name + " (" + TypeLabel(t.Type) + ")"
+}
+
+// nameKey compares tunnel names: case and surrounding spaces do not
+// make two names different.
+func nameKey(n string) string { return strings.ToLower(strings.TrimSpace(n)) }
+
+// RenameDuplicateTunnels gives a tunnel whose name another tunnel of
+// the same type already has a number ("Tokyo 2"), so no two tunnels of
+// one type share a name.
+func (c *Config) RenameDuplicateTunnels() {
+	taken := map[string]bool{}
+	for _, t := range c.Tunnels {
+		taken[t.Type+"\x00"+nameKey(t.Name)] = false
+	}
+	for i, t := range c.Tunnels {
+		key := t.Type + "\x00" + nameKey(t.Name)
+		if !taken[key] || nameKey(t.Name) == "" {
+			taken[key] = true
+			continue
+		}
+		for n := 2; ; n++ {
+			name := fmt.Sprintf("%s %d", strings.TrimSpace(t.Name), n)
+			k := t.Type + "\x00" + nameKey(name)
+			if _, used := taken[k]; !used {
+				c.Tunnels[i].Name = name
+				taken[k] = true
+				break
+			}
+		}
+	}
 }
 
 // Save writes the configuration atomically, readable by its owner only
@@ -682,7 +732,13 @@ func (c *Config) Validate() error {
 		}
 	}
 	ids := map[string]bool{}
+	names := map[string]bool{}
 	for _, t := range c.Tunnels {
+		key := t.Type + "\x00" + nameKey(t.Name)
+		if names[key] && nameKey(t.Name) != "" {
+			return fmt.Errorf("two tunnels are called %s: give one another name", Tunnel{Name: strings.TrimSpace(t.Name), Type: t.Type}.Label())
+		}
+		names[key] = true
 		if t.ID == "" || strings.ContainsAny(t.ID, " \t/") {
 			return fmt.Errorf("tunnel id %q is not usable", t.ID)
 		}

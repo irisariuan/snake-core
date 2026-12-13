@@ -2,6 +2,8 @@ package config
 
 import (
 	"encoding/json"
+	"slices"
+	"strings"
 	"testing"
 )
 
@@ -113,5 +115,32 @@ func TestRemovedTunnelUnlinks(t *testing.T) {
 	}
 	if c.Routers[0].Tunnel != "" || c.Routers[1].Tunnel != "new" || c.OtherDNS != "" {
 		t.Fatalf("routers %+v, other_dns %q", c.Routers, c.OtherDNS)
+	}
+}
+
+// No two tunnels of one type share a name (case and spaces aside); a
+// file from before that rule gets numbers on load.
+func TestTunnelNames(t *testing.T) {
+	c := Default()
+	c.Tunnels = []Tunnel{
+		{ID: "a", Name: "Tokyo", Type: TypeWireGuard},
+		{ID: "b", Name: "Tokyo", Type: TypeSnakey},
+		{ID: "c", Name: " tokyo ", Type: TypeWireGuard},
+	}
+	if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "tokyo (WireGuard)") {
+		t.Fatalf("Validate: %v", err)
+	}
+	c.Tunnels = append(c.Tunnels, Tunnel{ID: "d", Name: "Tokyo 2", Type: TypeWireGuard})
+	c.RenameDuplicateTunnels()
+	var got []string
+	for _, tu := range c.Tunnels {
+		got = append(got, tu.Label())
+	}
+	want := []string{"Tokyo (WireGuard)", "Tokyo (Snakey)", "tokyo 3 (WireGuard)", "Tokyo 2 (WireGuard)"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+	if err := c.Validate(); err != nil {
+		t.Fatal(err)
 	}
 }
