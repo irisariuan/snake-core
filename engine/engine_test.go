@@ -550,6 +550,21 @@ func TestDNSOverTCP(t *testing.T) {
 	if rc != dnsmessage.RCodeSuccess || len(addrs) != 1 {
 		t.Fatalf("rcode %v addrs %v", rc, addrs)
 	}
+	// Both lookups are in the activity list, with where they went and
+	// the answers; they are not counted as connections.
+	var looked []Record
+	for _, rec := range r.e.Records() {
+		if rec.Lookup {
+			looked = append(looked, rec)
+		}
+	}
+	if len(looked) != 2 || looked[0].Name != "edge.cdn.example" || looked[0].Via != "tokyo" || len(looked[0].Answers) != 2 ||
+		looked[1].Name != "plain.example" || looked[1].Via != "direct" || len(looked[1].Answers) != 1 {
+		t.Errorf("lookups %+v", looked)
+	}
+	if st := r.e.Stats(); st.Direct+st.Tunnel+st.Blocked+st.Failed != 0 || st.DNS != 2 {
+		t.Errorf("stats %+v", st)
+	}
 	r.w.mu.Lock()
 	defer r.w.mu.Unlock()
 	if !slices.Contains(r.w.askedAt, "tokyo tcp 10.64.0.1") || !slices.Contains(r.w.askedAt, "direct tcp 8.8.8.8") {
