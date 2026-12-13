@@ -360,12 +360,20 @@ func appParts(l string, at int, val string) []Part {
 		default:
 			out = append(out, globParts(l, at, end, Path)...)
 		}
-	case kind == "name:" || kind == "id:" || kind == "" && !strings.HasPrefix(rest, "/") && !strings.HasPrefix(rest, "~/"):
+	case kind == "name:" || kind == "id:" || kind == "" && !looksLikePath(rest):
 		out = append(out, textParts(l, at, end, Name)...)
 	default:
 		out = append(out, globParts(l, at, end, Path)...)
 	}
 	return out
+}
+
+// looksLikePath: a full path (Unix, Windows drive or share) or ~/.
+func looksLikePath(s string) bool {
+	if strings.HasPrefix(s, "/") || strings.HasPrefix(s, "~/") || strings.HasPrefix(s, `\\`) {
+		return true
+	}
+	return len(s) >= 3 && s[1] == ':' && (s[2] == '\\' || s[2] == '/')
 }
 
 // globParts colours * ** ? and [..] in l[from:to] as wildcards.
