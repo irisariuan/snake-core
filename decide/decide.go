@@ -294,6 +294,9 @@ func (e *Engine) encryptedDNS(f Flow) string {
 // NoSuchName reports whether a lookup of name is answered "no such
 // name" by the device itself, and why: a DoH resolver's name while DoH
 // is refused for every app, or a canary name.
+// OtherDNS is the tunnel for lookups no policy takes, or "".
+func (e *Engine) OtherDNS() string { return e.cfg.OtherDNS }
+
 func (e *Engine) NoSuchName(name string) (string, bool) {
 	switch {
 	case e.canary && config.IsCanary(name):

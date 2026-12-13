@@ -550,6 +550,21 @@ func TestDNSOverTCP(t *testing.T) {
 	if rc != dnsmessage.RCodeSuccess || len(addrs) != 1 {
 		t.Fatalf("rcode %v addrs %v", rc, addrs)
 	}
+	// Both lookups are in the activity list, with where they went and
+	// the answers; they are not counted as connections.
+	var looked []Record
+	for _, rec := range r.e.Records() {
+		if rec.Lookup {
+			looked = append(looked, rec)
+		}
+	}
+	if len(looked) != 2 || looked[0].Name != "edge.cdn.example" || looked[0].Via != "tokyo" || len(looked[0].Answers) != 2 ||
+		looked[1].Name != "plain.example" || looked[1].Via != "direct" || len(looked[1].Answers) != 1 {
+		t.Errorf("lookups %+v", looked)
+	}
+	if st := r.e.Stats(); st.Direct+st.Tunnel+st.Blocked+st.Failed != 0 || st.DNS != 2 {
+		t.Errorf("stats %+v", st)
+	}
 	r.w.mu.Lock()
 	defer r.w.mu.Unlock()
 	if !slices.Contains(r.w.askedAt, "tokyo tcp 10.64.0.1") || !slices.Contains(r.w.askedAt, "direct tcp 8.8.8.8") {
@@ -592,5 +607,33 @@ func TestEncryptedDNSNames(t *testing.T) {
 	}
 	if got := last(t, r.e); got.Verdict.Rule != "dns:doh" {
 		t.Errorf("record %+v", got)
+	}
+}
+
+func TestOtherDNS(t *testing.T) {
+	pols := []config.Policy{{ID: 1, Name: "video", Enabled: true, Tunnels: []string{"tokyo"}, Domains: []string{"**.cdn.example"}}}
+	r := newRigWith(t, pols, func(c *config.Config) { c.OtherDNS = "nyc" })
+	// A name no policy takes: asked through the chosen tunnel.
+	if rc, addrs := tcpLookup(t, r, "8.8.8.8:53", "plain.example"); rc != dnsmessage.RCodeSuccess || len(addrs) != 1 {
+		t.Fatalf("rcode %v addrs %v", rc, addrs)
+	}
+	// A policy's name: through the policy's tunnel, as before.
+	if rc, _ := tcpLookup(t, r, "8.8.8.8:53", "edge.cdn.example"); rc != dnsmessage.RCodeSuccess {
+		t.Fatalf("rcode %v", rc)
+	}
+	var vias []string
+	for _, rec := range r.e.Records() {
+		if rec.Lookup {
+			vias = append(vias, rec.Name+" "+rec.Via)
+		}
+	}
+	if !slices.Equal(vias, []string{"plain.example nyc", "edge.cdn.example tokyo"}) {
+		t.Errorf("lookups went %v", vias)
+	}
+	r.w.mu.Lock()
+	asked := slices.Clone(r.w.askedAt)
+	r.w.mu.Unlock()
+	if slices.Contains(asked, "direct tcp 8.8.8.8") {
+		t.Errorf("asked directly: %v", asked)
 	}
 }

@@ -236,6 +236,9 @@ func used(cfg *config.Config) []string {
 			}
 		}
 	}
+	if cfg.OtherDNS != "" {
+		add(cfg.OtherDNS)
+	}
 	out := make([]string, 0, len(seen))
 	for id := range seen {
 		out = append(out, id)
