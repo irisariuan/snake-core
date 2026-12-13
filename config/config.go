@@ -192,6 +192,12 @@ func (c *Config) WatchesRouters() bool {
 			return true
 		}
 	}
+	// A profile linked to a router switches on that router's network.
+	for _, p := range c.Profiles {
+		if len(p.Routers) > 0 {
+			return true
+		}
+	}
 	return false
 }
 
@@ -517,6 +523,15 @@ type Config struct {
 	// Folders organise the policy list and carry settings for their
 	// policies.
 	Folders []Folder `json:"folders,omitempty"`
+	// Profiles are named sets of the policies above; see Profile. None:
+	// every policy runs, as before profiles.
+	Profiles []Profile `json:"profiles,omitempty"`
+	// DefaultProfile (id) runs away from the routers linked to a profile.
+	// 0: every policy runs there.
+	DefaultProfile int `json:"default_profile,omitempty"`
+	// ProfilePick (id) is the profile picked by hand: it runs everywhere
+	// until the pick is cleared (0: switch by router).
+	ProfilePick int `json:"profile_pick,omitempty"`
 }
 
 // Device-wide encrypted DNS modes.
@@ -770,7 +785,7 @@ func (c *Config) Validate() error {
 			return fmt.Errorf("%s: %w", where, err)
 		}
 	}
-	return nil
+	return c.validateProfiles()
 }
 
 // checkPlaces checks a policy's per-place actions.

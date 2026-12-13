@@ -165,3 +165,66 @@ func TestValidate(t *testing.T) {
 		t.Error("isolated mode accepted a policy without a tunnel")
 	}
 }
+
+// Profiles: one runs at a time; a policy shared by two profiles works in
+// both; a router linked to a profile switches to it; a pick by hand wins.
+func TestProfiles(t *testing.T) {
+	c := cfg()
+	c.Routers = []config.Router{{Key: "home-key", Name: "Home"}, {Key: "office-key", Name: "Office"}}
+	c.Profiles = []config.Profile{
+		{ID: 1, Name: "Away", Policies: []int{2, 4, 99}},
+		{ID: 2, Name: "Home", Routers: []string{"home-key", "gone-key"}, Policies: []int{1, 2}},
+	}
+	c.DefaultProfile = 1
+	if err := c.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if got := c.Profiles[0].Policies; len(got) != 2 {
+		t.Fatalf("removed policy kept: %v", got)
+	}
+	if got := c.Profiles[1].Routers; len(got) != 1 {
+		t.Fatalf("forgotten router kept: %v", got)
+	}
+	safari := config.App{Path: "/Applications/Safari.app/Contents/MacOS/Safari"}
+	steam := config.App{Path: "/Users/a/Library/Steam/steam_osx"}
+	other := config.App{Path: "/usr/bin/true"}
+	org := []string{"example.org"}
+	check := func(c *config.Config, at string, app config.App, names []string, want string) {
+		t.Helper()
+		v := New(c, nil).Decide(Flow{App: app, Names: names, At: at})
+		if v.PolicyName != want {
+			t.Errorf("at %q, %s %v: policy %q, want %q", at, app.Path, names, v.PolicyName, want)
+		}
+	}
+	// Away: default profile "Away" (policies 2 and 4).
+	check(c, "", steam, nil, "")
+	check(c, "", other, org, "everyone")
+	check(c, "", safari, nil, "safari tokyo")
+	// Office is linked to no profile: the default runs.
+	check(c, "office-key", other, org, "everyone")
+	// Home router: profile "Home" (1 and 2); policy 2 is shared.
+	check(c, "home-key", steam, nil, "steam direct")
+	check(c, "home-key", other, org, "")
+	check(c, "home-key", safari, nil, "safari tokyo")
+	if p, why := c.ProfileAt("home-key"); p == nil || p.Name != "Home" || why != config.ProfileByRouter {
+		t.Fatalf("ProfileAt(home) = %v, %q", p, why)
+	}
+	// Picked by hand: "Away" even at home.
+	c.ProfilePick = 1
+	check(c, "home-key", other, org, "everyone")
+	// No default and no pick: every policy runs away.
+	c.ProfilePick, c.DefaultProfile = 0, 0
+	check(c, "", steam, nil, "steam direct")
+
+	// A router linked to two profiles is refused.
+	bad := cfg()
+	bad.Routers = c.Routers
+	bad.Profiles = []config.Profile{{ID: 1, Name: "A", Routers: []string{"home-key"}}, {ID: 2, Name: "B", Routers: []string{"home-key"}}}
+	if err := bad.Validate(); err == nil {
+		t.Fatal("a router linked to two profiles was accepted")
+	}
+	bad.Profiles = []config.Profile{{ID: 1, Name: "A"}, {ID: 1, Name: "B"}}
+	if err := bad.Validate(); err == nil {
+		t.Fatal("two profiles with one id were accepted")
+	}
+}
