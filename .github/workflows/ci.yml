@@ -125,7 +125,8 @@ jobs:
           if [ ! -d app/android ]; then echo "this branch of snake-app has no Android app yet"; exit 0; fi
           mkdir -p app/android/app/libs && cp snakecore.aar app/android/app/libs/
           cd app/android
-          ./gradlew --no-daemon --stacktrace assembleFullDebug
+          # Older app branches have no scripts/gradle.sh yet.
+          if [ -f scripts/gradle.sh ]; then sh scripts/gradle.sh assembleFullDebug; else ./gradlew --no-daemon --stacktrace assembleFullDebug; fi
           ls -l app/build/outputs/apk/full/debug/
       - uses: actions/upload-artifact@v4
         with:
