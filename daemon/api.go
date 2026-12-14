@@ -3,10 +3,12 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/netip"
 	"runtime"
+	"strconv"
 	"time"
 
 	"github.com/irisariuan/snake-core/config"
@@ -27,6 +29,7 @@ import (
 //	GET  /v1/records   the newest decided connections
 //	POST /v1/rules/check {"text","mode","cursor"} -> parts, problems, suggestions (package rules)
 //	POST /v1/test      {"app":"/path","id":"bundle.id","name":"host","dst":"1.2.3.4"} -> verdict
+//	POST /v1/tunnels/{id}/restart  close one tunnel and open it again -> status
 //
 // It has no login of its own: it listens on a unix socket (Windows: a
 // named pipe) only its owner can open.
@@ -46,6 +49,7 @@ type api interface {
 	Test(app config.App, name string, dst netip.Addr) (decide.Verdict, error)
 	Pause(time.Duration)
 	Resume()
+	RestartTunnel(id string) error
 }
 
 func handler(d api) http.Handler {
@@ -173,6 +177,27 @@ func handler(d api) http.Handler {
 	})
 	mux.HandleFunc("POST /v1/resume", func(w http.ResponseWriter, r *http.Request) {
 		d.Resume()
+		writeJSON(w, d.Status())
+	})
+	// Restarts one tunnel. Answers at once with the status (the tunnel
+	// "restarting"); the new session comes up in the background, and
+	// the status calls after show how it went.
+	mux.HandleFunc("POST /v1/tunnels/{id}/restart", func(w http.ResponseWriter, r *http.Request) {
+		id := r.PathValue("id")
+		if _, ok := d.Config().Tunnel(id); !ok {
+			fail(w, http.StatusNotFound, "no tunnel "+strconv.Quote(id))
+			return
+		}
+		done := make(chan error, 1)
+		go func() { done <- d.RestartTunnel(id) }()
+		select {
+		case err := <-done:
+			if errors.Is(err, ErrNotUsed) {
+				fail(w, http.StatusConflict, err.Error())
+				return
+			}
+		case <-time.After(300 * time.Millisecond):
+		}
 		writeJSON(w, d.Status())
 	})
 	mux.HandleFunc("GET /v1/records", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, d.Records()) })

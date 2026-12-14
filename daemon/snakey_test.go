@@ -100,4 +100,42 @@ func TestSnakeyTunnel(t *testing.T) {
 	if string(said) != "snakey "+snakeytest.Device.String() {
 		t.Fatalf("the server said %q", said)
 	}
+
+	// Restart: a new tunnel object with a new session, which works again.
+	resp, err = http.Post(api.URL+"/v1/tunnels/snk/restart", "application/json", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != 200 {
+		t.Fatalf("restart: %d", resp.StatusCode)
+	}
+	for end := time.Now().Add(30 * time.Second); time.Now().Before(end); time.Sleep(100 * time.Millisecond) {
+		d.mu.Lock()
+		again := d.tunnels["snk"]
+		d.mu.Unlock()
+		if again != nil && again != tun {
+			if ts = status(); ts.Error == "" && ts.LastHandshake != nil {
+				break
+			}
+		}
+	}
+	d.mu.Lock()
+	again := d.tunnels["snk"]
+	d.mu.Unlock()
+	if again == nil || again == tun || ts.Error != "" {
+		t.Fatalf("after the restart: %+v", ts)
+	}
+	c2, err := again.DialContext(ctx, "tcp", netip.AddrPortFrom(snakeytest.Gateway, 80).String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c2.Close()
+	c2.SetDeadline(time.Now().Add(10 * time.Second))
+	if said, _ := io.ReadAll(c2); string(said) != "snakey "+snakeytest.Device.String() {
+		t.Fatalf("after the restart the server said %q", said)
+	}
+	if err := d.RestartTunnel("nope"); err == nil {
+		t.Fatal("restarted a tunnel that does not exist")
+	}
 }
