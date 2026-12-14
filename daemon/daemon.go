@@ -48,6 +48,7 @@ type Daemon struct {
 	home    HomeStatus
 
 	homeKick chan struct{}
+	direct   directs // direct paths to router policies' far servers (direct.go)
 
 	resolverTurn atomic.Uint32 // which of the host's resolvers is asked next
 }
@@ -79,6 +80,7 @@ func (d *Daemon) Done() <-chan struct{} { return d.cap.Done() }
 
 // Close stops everything and removes the routes.
 func (d *Daemon) Close() {
+	d.stopDirects()
 	d.sys.Close()
 	d.cap.Close()
 	d.mu.Lock()
@@ -275,6 +277,9 @@ type Status struct {
 	Interface string         `json:"interface"`
 	Tunnels   []TunnelStatus `json:"tunnels"`
 	Home      HomeStatus     `json:"home"`
+	// Directs are this device's own sessions with the far servers of
+	// router policies, on passes from the router (direct.go).
+	Directs []DirectStatus `json:"directs,omitempty"`
 	// OpenVPN says whether this build of the helper carries the OpenVPN
 	// library; without it an OpenVPN tunnel reports an error.
 	OpenVPN bool `json:"openvpn"`
@@ -333,6 +338,9 @@ func (d *Daemon) Status() Status {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	s := Status{Version: Version, Running: true, Build: Build(), Mode: d.cfg.Mode, Interface: d.sys.Name(), Stats: d.eng.Stats(), Tunnels: []TunnelStatus{}, OpenVPN: ovpn.Available, Snakey: d.snakeyWorks(), Home: d.home}
+	if ds := d.Directs(); len(ds) > 0 {
+		s.Directs = ds
+	}
 	at := ""
 	if d.home.State == HomeAt {
 		at = d.home.Key
@@ -525,7 +533,18 @@ func (d *Daemon) openSnakey(t config.Tunnel, logf func(string, ...any)) (running
 	// Both transports are tried, 5 s each, before the dial gives up.
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	tun, err := snakey.Open(ctx, t.Conf, snakey.Options{
+	tun, err := snakey.Open(ctx, t.Conf, d.snakeyOptions(logf, false))
+	if err != nil {
+		return nil, err
+	}
+	return snakeyTunnel{tun}, nil
+}
+
+// snakeyOptions are the options of the snakey sessions this device
+// opens: their own sockets stay out of the capture. once: for a pass,
+// good for one session.
+func (d *Daemon) snakeyOptions(logf func(string, ...any), once bool) snakey.Options {
+	return snakey.Options{
 		Logf:    logf,
 		Resolve: d.lookup,
 		Protect: func(a netip.Addr) error {
@@ -535,11 +554,8 @@ func (d *Daemon) openSnakey(t config.Tunnel, logf func(string, ...any)) (running
 			return d.sys.Protect(a)
 		},
 		Control: d.controlSocket,
-	})
-	if err != nil {
-		return nil, err
+		Once:    once,
 	}
-	return snakeyTunnel{tun}, nil
 }
 
 // Woke is called when the machine has been asleep: every tunnel gets a
@@ -562,6 +578,8 @@ func (d *Daemon) Woke(slept time.Duration) {
 	}
 	// The machine may have woken up on another network.
 	d.eng.SetHome("", nil)
+	d.eng.SetAwayDirect(nil)
+	go d.kickDirects()
 	d.kickHome()
 }
 

@@ -11,11 +11,14 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
-	"github.com/irisariuan/snakey-protocol/snakey/mamba"
 	"io"
 	"net/http/httptest"
 	"net/netip"
 	"strings"
+	"time"
+
+	"github.com/irisariuan/snakey-protocol/snakey/mamba"
+	"github.com/irisariuan/snakey-protocol/snakey/pass"
 
 	"github.com/irisariuan/snakey-protocol/snakey/auth"
 	"github.com/irisariuan/snakey-protocol/snakey/cdn"
@@ -70,6 +73,7 @@ type Server struct {
 	mambas  map[mamba.Key]auth.Device
 	fast    *transport.FastServer
 	closers []func()
+	token   pass.Token // the server's part of a pass token
 }
 
 // Start runs a server on loopback ports. No device is allowed yet.
@@ -211,6 +215,8 @@ func StartAt(host string) (*Server, error) {
 	raw, _ := json.Marshal(inv)
 	srv.closers = []func(){web.Close, func() { fast.Close() }, func() { mam.Close() }, func() { dev.Close() }}
 	srv.Invite = "snakey-invite:" + base64.RawURLEncoding.EncodeToString(raw)
+	srv.token = pass.Token{ServerPin: pin, QUICAddr: inv.Endpoints.QUICAddr, KnockKey: inv.KnockKey,
+		MambaAddr: inv.Endpoints.MambaAddr, MambaKey: inv.MambaKey, WSURL: inv.Endpoints.WSURL, Order: inv.Endpoints.Order}
 	return srv, nil
 }
 
@@ -234,6 +240,22 @@ func (s *Server) Allow(pins ...string) error {
 		list = append(list, auth.Device{Name: fmt.Sprintf("device%d", i), Pin: p})
 	}
 	return s.allow.Replace(list)
+}
+
+// Pass lets in the device with this pin and Mamba public key, as a pass
+// with this id would, and returns the token for it. (The real server's
+// passes, with one session each, are snakey-protocol's snakey/pass;
+// this stands in for them.)
+func (s *Server) Pass(id, pin, mambaPub string) (string, error) {
+	if err := s.Allow(pin); err != nil {
+		return "", err
+	}
+	if err := s.AllowMamba(pin, mambaPub); err != nil {
+		return "", err
+	}
+	t := s.token
+	t.ID, t.Issuer, t.UseBy = id, "router", time.Now().Add(5*time.Minute).Unix()
+	return t.String(), nil
 }
 
 // DropQUIC closes the quic listener, as a network that blocks UDP would.

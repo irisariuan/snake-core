@@ -9,6 +9,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"net"
 	"net/http"
 	"net/netip"
@@ -42,6 +43,14 @@ type Fake struct {
 	// HideDSCP makes the router answer -1 for the DSCP value it saw, as
 	// a network that strips the value (or an old kernel) would.
 	hide bool
+
+	// Passes: Issue makes the token for a pass request (nil: passes are
+	// refused); alive are the passes heartbeats keep.
+	Issue     func(router.PassRequest, string) (string, error)
+	alive     map[string]bool
+	cancelled []string
+	passN     int
+	beats     int
 
 	l   net.Listener
 	srv *http.Server
@@ -123,6 +132,62 @@ func StartAt(addr string, info router.Info) (*Fake, error) {
 		}
 		w.Write([]byte(`{"ok":true}`))
 	})
+	mux.HandleFunc("POST /api/client/pass", func(w http.ResponseWriter, r *http.Request) {
+		var req router.PassRequest
+		if r.Header.Get("X-Snake-Client") == "" || json.NewDecoder(r.Body).Decode(&req) != nil {
+			http.Error(w, `{"error":"bad request"}`, 400)
+			return
+		}
+		f.mu.Lock()
+		issue := f.Issue
+		f.passN++
+		id := fmt.Sprintf("pass%02d-0123456789", f.passN)
+		f.mu.Unlock()
+		if issue == nil {
+			http.Error(w, `{"error":"no passes"}`, 409)
+			return
+		}
+		tok, err := issue(req, id)
+		if err != nil {
+			b, _ := json.Marshal(map[string]string{"error": err.Error()})
+			http.Error(w, string(b), 409)
+			return
+		}
+		f.mu.Lock()
+		if f.alive == nil {
+			f.alive = map[string]bool{}
+		}
+		f.alive[id] = true
+		f.mu.Unlock()
+		json.NewEncoder(w).Encode(router.Pass{Token: tok, ID: id, Tunnel: "skx1", HeartbeatSeconds: 1, TimeoutSeconds: 3})
+	})
+	mux.HandleFunc("POST /api/client/heartbeat", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			IDs []string `json:"ids"`
+		}
+		json.NewDecoder(r.Body).Decode(&req)
+		f.mu.Lock()
+		f.beats++
+		alive := []string{}
+		for _, id := range req.IDs {
+			if f.alive[id] {
+				alive = append(alive, id)
+			}
+		}
+		f.mu.Unlock()
+		json.NewEncoder(w).Encode(map[string][]string{"alive": alive})
+	})
+	mux.HandleFunc("POST /api/client/pass/cancel", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ID string `json:"id"`
+		}
+		json.NewDecoder(r.Body).Decode(&req)
+		f.mu.Lock()
+		delete(f.alive, req.ID)
+		f.cancelled = append(f.cancelled, req.ID)
+		f.mu.Unlock()
+		w.WriteHeader(204)
+	})
 	f.srv = &http.Server{Handler: mux, ConnContext: func(ctx context.Context, c net.Conn) context.Context {
 		return context.WithValue(ctx, dscpKey{}, synDSCP(c))
 	}}
@@ -169,6 +234,31 @@ func (f *Fake) SetCopies(c []router.CopyPolicy) {
 // SeesDSCP reports whether this system lets the stand-in read the DSCP
 // value a connection arrived with.
 func SeesDSCP() bool { return seesDSCP }
+
+// SetIssue sets how passes are made (see Fake.Issue).
+func (f *Fake) SetIssue(issue func(router.PassRequest, string) (string, error)) {
+	f.mu.Lock()
+	f.Issue = issue
+	f.mu.Unlock()
+}
+
+// EndPass forgets a pass, as the router does when its far server ends it.
+func (f *Fake) EndPass(id string) {
+	f.mu.Lock()
+	delete(f.alive, id)
+	f.mu.Unlock()
+}
+
+// Passes reports the live passes, the cancelled ones and how many
+// heartbeats came.
+func (f *Fake) Passes() (alive, cancelled []string, beats int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for id := range f.alive {
+		alive = append(alive, id)
+	}
+	return alive, append([]string(nil), f.cancelled...), f.beats
+}
 
 // CloseCopying makes the router refuse to give its policies (true), as
 // a router does until its owner opens copying, or give them (false).

@@ -456,7 +456,7 @@ func TestKillSwitchCoversIPv6(t *testing.T) {
 	if len(rt.tuns) != 0 || rt.thenDirect {
 		t.Fatalf("plan: tunnels %d, direct fallback %v, want none and false", len(rt.tuns), rt.thenDirect)
 	}
-	if _, _, err := r.e.dial(context.Background(), rt, "tcp", netip.AddrPortFrom(dst, 443)); !errors.Is(err, errKill) || !strings.Contains(err.Error(), "has no IPv6 address") {
+	if _, _, _, err := r.e.dial(context.Background(), rt, "tcp", netip.AddrPortFrom(dst, 443)); !errors.Is(err, errKill) || !strings.Contains(err.Error(), "has no IPv6 address") {
 		t.Fatalf("got %v, want the kill switch to refuse it", err)
 	}
 }

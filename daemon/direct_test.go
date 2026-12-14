@@ -1,0 +1,227 @@
+package daemon
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"net"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"slices"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/irisariuan/snake-core/config"
+	"github.com/irisariuan/snake-core/decide"
+	"github.com/irisariuan/snake-core/engine"
+	"github.com/irisariuan/snake-core/router"
+	"github.com/irisariuan/snake-core/router/routertest"
+	"github.com/irisariuan/snake-core/snakey/snakeytest"
+)
+
+// At home, a policy handed to a router policy whose tunnel is snakey
+// gets a direct session with the far server: the device asks the router
+// for a pass, connects with the token, sends heartbeats, asks for a new
+// pass when the router ends the old one, and stops (cancelling the pass)
+// when the router no longer offers it direct.
+func TestDirectAtHome(t *testing.T) {
+	srv, err := snakeytest.Start()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	pol := router.Policy{ID: 4, Name: "Tokyo apps", Tag: 27, Tunnels: []string{"skx1"}, Active: "skx1", Direct: true}
+	f, err := routertest.Start(router.Info{Version: "v2.1.0", Flows: true, FlowSeconds: 30, Policies: []router.Policy{pol}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	var mu sync.Mutex
+	var askedList []router.PassRequest
+	asked := func() []router.PassRequest {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(askedList)
+	}
+	f.SetIssue(func(req router.PassRequest, id string) (string, error) {
+		mu.Lock()
+		askedList = append(askedList, req)
+		mu.Unlock()
+		return srv.Pass(id, req.Pin, req.MambaKey)
+	})
+
+	sys := fakeSys{gw: f.Addr().Addr()}
+	cfg := config.Default()
+	cfg.Mode = config.ModeConnected
+	cfg.RouterPort = int(f.Addr().Port())
+	cfg.Tunnels = []config.Tunnel{{ID: "own", Type: config.TypeWireGuard}}
+	cfg.Policies = []config.Policy{{ID: 1, Name: "far", Enabled: true, Tunnels: []string{"own"}, CIDRs: []string{"10.99.0.0/24"},
+		AtRouters: map[string]config.Place{f.PublicKey(): {Action: config.PlaceRouterPolicy, RouterPolicy: "Tokyo apps"}}}}
+	cfg.Routers = []config.Router{{Key: f.PublicKey(), Name: "Flat"}}
+	if err := cfg.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	d := &Daemon{path: filepath.Join(dir, "config.json"), sys: sys, eng: engine.New(sys), cfg: cfg, logf: t.Logf, homeKick: make(chan struct{}, 1)}
+	d.eng.Set(decide.New(cfg, nil), nil)
+	defer d.stopDirects()
+
+	if st := d.CheckHome(context.Background()); st.State != HomeAt {
+		t.Fatalf("home: %+v", st)
+	}
+	waitUp := func(why string) DirectStatus {
+		t.Helper()
+		var ds []DirectStatus
+		for end := time.Now().Add(20 * time.Second); time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
+			if ds = d.Directs(); len(ds) == 1 && ds[0].State == "up" {
+				return ds[0]
+			}
+		}
+		t.Fatalf("%s: not up: %+v", why, ds)
+		return DirectStatus{}
+	}
+	st := waitUp("first pass")
+	if st.RouterPolicy != "Tokyo apps" || st.RouterName != "Flat" || st.Protocol == "" {
+		t.Errorf("status: %+v", st)
+	}
+	if s := d.Status(); len(s.Directs) != 1 {
+		t.Errorf("status has no directs: %+v", s.Directs)
+	}
+	// Only public keys went to the router, the same ones each time.
+	id, err := d.passIdentity()
+	if a := asked(); err != nil || len(a) != 1 || a[0].Pin != id.Pin || a[0].MambaKey != id.MambaPub || a[0].Policy != 4 {
+		t.Fatalf("asked %+v (identity %v)", a, err)
+	}
+	// The store beside the configuration: private to this user, with
+	// the router's address for asking it away from home.
+	fi, err := os.Stat(d.directFile())
+	if err != nil || fi.Mode().Perm() != 0o600 {
+		t.Fatalf("store: %v %v", fi, err)
+	}
+	var store directStore
+	b, _ := os.ReadFile(d.directFile())
+	if json.Unmarshal(b, &store) != nil || store.Routers[f.PublicKey()] != f.Addr().String() {
+		t.Errorf("store: %s", b)
+	}
+
+	// Traffic goes through the session, as the pass's device.
+	p := d.direct.paths[directSpec{router: f.PublicKey(), policy: pol}.key()]
+	if p == nil {
+		t.Fatal("no path")
+	}
+	c, err := p.DialContext(context.Background(), "tcp", "10.99.0.1:80")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, _ := io.ReadAll(c)
+	c.Close()
+	if string(got) != "snakey "+snakeytest.Device.String() {
+		t.Errorf("through the direct session: %q", got)
+	}
+
+	// Heartbeats keep the pass.
+	time.Sleep(2500 * time.Millisecond)
+	alive, _, beats := f.Passes()
+	if beats < 2 || len(alive) != 1 {
+		t.Errorf("after 2.5 s: alive %v, %d heartbeats", alive, beats)
+	}
+
+	// The router ends the pass: the device asks for a new one.
+	f.EndPass(alive[0])
+	for end := time.Now().Add(10 * time.Second); len(asked()) < 2 && time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
+	}
+	waitUp("second pass")
+	if n := len(asked()); n != 2 {
+		t.Fatalf("asked %d times", n)
+	}
+	_, cancelled, _ := f.Passes()
+	if !slices.Contains(cancelled, alive[0]) {
+		t.Errorf("the ended pass was not cancelled: %v", cancelled)
+	}
+
+	// The router's policy is no longer direct: the session stops and its
+	// pass is cancelled.
+	pol.Direct = false
+	f.SetInfo(router.Info{Version: "v2.1.0", Flows: true, FlowSeconds: 30, Policies: []router.Policy{pol}})
+	d.CheckHome(context.Background())
+	if ds := d.Directs(); len(ds) != 0 {
+		t.Fatalf("still direct: %+v", ds)
+	}
+	for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
+		if alive, _, _ := f.Passes(); len(alive) == 0 {
+			return
+		}
+	}
+	alive, _, _ = f.Passes()
+	t.Errorf("passes left at the router: %v", alive)
+}
+
+// loopTunnel stands in for the device's tunnel to its router: it dials
+// on this machine.
+type loopTunnel struct{}
+
+func (loopTunnel) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
+	var d net.Dialer
+	return d.DialContext(ctx, network, address)
+}
+func (loopTunnel) Has(netip.Addr) bool                   { return true }
+func (loopTunnel) DNS() []netip.Addr                     { return nil }
+func (loopTunnel) Close()                                {}
+func (loopTunnel) refresh()                              {}
+func (loopTunnel) counters() (uint64, uint64, time.Time) { return 0, 0, time.Time{} }
+
+// Away, a policy that hands its connections to a saved router, and that
+// uses a direct router policy there, gets a direct path too: the router
+// is asked through the device's tunnel to it, at its address from home.
+func TestDirectAway(t *testing.T) {
+	srv, err := snakeytest.Start()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	pol := router.Policy{ID: 4, Name: "Tokyo apps", Tag: 27, Active: "skx1", Direct: true}
+	f, err := routertest.Start(router.Info{Version: "v2.1.0", Policies: []router.Policy{pol}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	f.SetIssue(func(req router.PassRequest, id string) (string, error) { return srv.Pass(id, req.Pin, req.MambaKey) })
+
+	sys := fakeSys{} // no router on this network
+	cfg := config.Default()
+	cfg.Tunnels = []config.Tunnel{{ID: "home", Type: config.TypeWireGuard}}
+	cfg.Routers = []config.Router{{Key: f.PublicKey(), Name: "Flat", Tunnel: "home"}}
+	cfg.Policies = []config.Policy{
+		{ID: 1, Name: "far", Enabled: true, Action: config.ActionVia, Via: f.PublicKey(), CIDRs: []string{"10.99.0.0/24"},
+			AtRouters: map[string]config.Place{f.PublicKey(): {Action: config.PlaceRouterPolicy, RouterPolicy: "Tokyo apps"}}},
+		{ID: 2, Name: "via, router decides", Enabled: true, Action: config.ActionVia, Via: f.PublicKey(), CIDRs: []string{"10.98.0.0/24"}},
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	d := &Daemon{sys: sys, eng: engine.New(sys), cfg: cfg, logf: t.Logf, homeKick: make(chan struct{}, 1),
+		tunnels: map[string]running{"home": loopTunnel{}}}
+	d.eng.Set(decide.New(cfg, nil), nil)
+	defer d.stopDirects()
+
+	// Never at home yet: the router's address is not known.
+	if st := d.CheckHome(context.Background()); st.State != HomeAway {
+		t.Fatalf("state: %+v", st)
+	}
+	if ds := d.Directs(); len(ds) != 0 {
+		t.Fatalf("direct without the router's address: %+v", ds)
+	}
+	d.rememberRouter(f.PublicKey(), f.Addr())
+	d.CheckHome(context.Background())
+	var ds []DirectStatus
+	for end := time.Now().Add(20 * time.Second); time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
+		if ds = d.Directs(); len(ds) == 1 && ds[0].State == "up" {
+			break
+		}
+	}
+	if len(ds) != 1 || ds[0].State != "up" || !ds[0].Away || ds[0].RouterName != "Flat" {
+		t.Fatalf("away: %+v", ds)
+	}
+}

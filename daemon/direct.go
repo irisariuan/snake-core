@@ -1,0 +1,598 @@
+package daemon
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"net/netip"
+	"os"
+	"slices"
+	"sort"
+	"sync"
+	"time"
+
+	"github.com/irisariuan/snake-core/config"
+	"github.com/irisariuan/snake-core/engine"
+	"github.com/irisariuan/snake-core/router"
+	"github.com/irisariuan/snake-core/snakey"
+)
+
+// Direct paths. When a policy hands its connections to one of a saved
+// router's policies, and that policy goes out through a snakey tunnel of
+// the router (the router says so: router.Policy.Direct), the device asks
+// the router for a pass, the router asks its far server for it and hands
+// back a token, and the device connects to the far server itself with
+// that token (the person's flow: client -> router (request), router ->
+// client (token), client -> server (one-time token)). The engine races
+// that session against the router's way (engine/race.go).
+//
+// The pass is kept valid by a heartbeat to the router every 20 s (the
+// router cancels it after 2 minutes without one), it is good for one
+// session (when the session ends the device asks for a new pass), and
+// the token works only with this device's own keys, which never leave
+// it (Identity, kept beside the configuration).
+//
+// At home the router is asked on the local network. Away, a policy that
+// hands its connections to a saved router (ActionVia) whose place at
+// that router is one of its policies gets a direct path too: the router
+// is asked through the device's tunnel that ends at it (Router.Tunnel),
+// at the address it had at home.
+
+// DirectStatus is one direct path, for the app.
+type DirectStatus struct {
+	Router       string `json:"router"`        // saved router's key
+	RouterName   string `json:"router_name"`   // and its name
+	RouterPolicy string `json:"router_policy"` // the router's policy
+	// Away: asked through the device's tunnel to the router.
+	Away bool `json:"away,omitempty"`
+	// State: "asking" (for a pass), "connecting", "up" or "waiting"
+	// (after a failure, until the next try).
+	State    string `json:"state"`
+	Protocol string `json:"protocol,omitempty"`
+	Error    string `json:"error,omitempty"`
+	// Since is when the session came up (State "up").
+	Since time.Time `json:"since,omitzero"`
+	// RouterMS and DirectMS are the smoothed connect times of each way,
+	// and the wins how often each way was faster (engine.RaceStat).
+	engine.RaceStat
+}
+
+// directSpec is a direct path the configuration and the router ask for.
+type directSpec struct {
+	router     string // saved router's key
+	routerName string
+	policy     router.Policy
+	away       bool
+	client     *router.Client
+}
+
+func (s directSpec) key() string {
+	k := s.router + "\x00" + s.policy.Name
+	if s.away {
+		k += "\x00away"
+	}
+	return k
+}
+
+type directs struct {
+	mu    sync.Mutex
+	paths map[string]*directPath
+	store *directStore
+}
+
+// directStore is kept in a file beside the configuration: this device's
+// keys for passes and the address of each saved router's API, for
+// asking it away from home.
+type directStore struct {
+	Identity *snakey.Identity  `json:"identity,omitempty"`
+	Routers  map[string]string `json:"routers,omitempty"` // key -> address:port
+}
+
+func (d *Daemon) directFile() string {
+	if d.path == "" {
+		return ""
+	}
+	return d.path + ".passes"
+}
+
+// directStoreLocked loads the store once; d.direct.mu is held.
+func (d *Daemon) directStoreLocked() *directStore {
+	if d.direct.store != nil {
+		return d.direct.store
+	}
+	s := &directStore{}
+	if f := d.directFile(); f != "" {
+		if b, err := os.ReadFile(f); err == nil {
+			json.Unmarshal(b, s)
+		}
+	}
+	if s.Routers == nil {
+		s.Routers = map[string]string{}
+	}
+	d.direct.store = s
+	return s
+}
+
+func (d *Daemon) saveDirectStoreLocked() {
+	f := d.directFile()
+	if f == "" {
+		return
+	}
+	b, _ := json.MarshalIndent(d.direct.store, "", "  ")
+	tmp := f + ".tmp"
+	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+		d.logf("passes: %v", err)
+		return
+	}
+	if err := os.Rename(tmp, f); err != nil {
+		d.logf("passes: %v", err)
+	}
+}
+
+// passIdentity returns this device's keys for passes, made on first use.
+func (d *Daemon) passIdentity() (*snakey.Identity, error) {
+	d.direct.mu.Lock()
+	defer d.direct.mu.Unlock()
+	s := d.directStoreLocked()
+	if s.Identity.Valid() {
+		return s.Identity, nil
+	}
+	name, _ := os.Hostname()
+	if name == "" {
+		name = "snake app"
+	}
+	id, err := snakey.NewIdentity(name)
+	if err != nil {
+		return nil, err
+	}
+	s.Identity = id
+	d.saveDirectStoreLocked()
+	return id, nil
+}
+
+// rememberRouter keeps the API address of a saved router seen at home.
+func (d *Daemon) rememberRouter(key string, addr netip.AddrPort) {
+	d.direct.mu.Lock()
+	defer d.direct.mu.Unlock()
+	s := d.directStoreLocked()
+	if s.Routers[key] == addr.String() {
+		return
+	}
+	s.Routers[key] = addr.String()
+	d.saveDirectStoreLocked()
+}
+
+func (d *Daemon) routerAddr(key string) (netip.AddrPort, bool) {
+	d.direct.mu.Lock()
+	defer d.direct.mu.Unlock()
+	ap, err := netip.ParseAddrPort(d.directStoreLocked().Routers[key])
+	return ap, err == nil
+}
+
+// setDirects starts the direct paths in want and stops the others. It
+// returns the running path of each spec, by key.
+func (d *Daemon) setDirects(want []directSpec) map[string]*directPath {
+	d.direct.mu.Lock()
+	defer d.direct.mu.Unlock()
+	if d.direct.paths == nil {
+		d.direct.paths = map[string]*directPath{}
+	}
+	keep := map[string]bool{}
+	out := map[string]*directPath{}
+	for _, s := range want {
+		k := s.key()
+		keep[k] = true
+		p := d.direct.paths[k]
+		if p == nil {
+			p = d.startDirect(s)
+			d.direct.paths[k] = p
+		} else {
+			p.update(s)
+		}
+		out[k] = p
+	}
+	for k, p := range d.direct.paths {
+		if !keep[k] {
+			p.stop()
+			delete(d.direct.paths, k)
+		}
+	}
+	return out
+}
+
+// Directs lists the direct paths, for the app.
+func (d *Daemon) Directs() []DirectStatus {
+	d.direct.mu.Lock()
+	paths := make([]*directPath, 0, len(d.direct.paths))
+	for _, p := range d.direct.paths {
+		paths = append(paths, p)
+	}
+	d.direct.mu.Unlock()
+	races := d.eng.RaceStats()
+	out := []DirectStatus{}
+	for _, p := range paths {
+		st := p.status()
+		name := st.RouterPolicy
+		if st.Away {
+			name = "via:" + st.RouterName
+		}
+		st.RaceStat = races[name]
+		out = append(out, st)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].RouterName != out[j].RouterName {
+			return out[i].RouterName < out[j].RouterName
+		}
+		return out[i].RouterPolicy < out[j].RouterPolicy
+	})
+	return out
+}
+
+func (d *Daemon) stopDirects() { d.setDirects(nil) }
+
+// kickDirects makes waiting direct paths try again now (after sleep).
+func (d *Daemon) kickDirects() {
+	d.direct.mu.Lock()
+	defer d.direct.mu.Unlock()
+	for _, p := range d.direct.paths {
+		select {
+		case p.kick <- struct{}{}:
+		default:
+		}
+	}
+}
+
+// directPath is one direct session with a router policy's far server,
+// renewed with a new pass each time it ends. It is an engine.Tunnel:
+// Has is false while no session is up.
+type directPath struct {
+	d      *Daemon
+	cancel context.CancelFunc
+
+	mu    sync.Mutex
+	spec  directSpec
+	tun   *snakey.Tunnel
+	state string
+	err   string
+	since time.Time
+	kick  chan struct{}
+}
+
+// Retry waits after a failed try: doubled from RetryMin up to RetryMax.
+var (
+	directRetryMin = 5 * time.Second
+	directRetryMax = 2 * time.Minute
+	directAgain    = time.Second // after a session that was up
+)
+
+func (d *Daemon) startDirect(s directSpec) *directPath {
+	ctx, cancel := context.WithCancel(context.Background())
+	p := &directPath{d: d, cancel: cancel, spec: s, state: "asking", kick: make(chan struct{}, 1)}
+	go p.run(ctx)
+	return p
+}
+
+func (p *directPath) update(s directSpec) {
+	p.mu.Lock()
+	p.spec = s
+	p.mu.Unlock()
+}
+
+func (p *directPath) stop() { p.cancel() }
+
+func (p *directPath) status() DirectStatus {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	st := DirectStatus{Router: p.spec.router, RouterName: p.spec.routerName, RouterPolicy: p.spec.policy.Name, Away: p.spec.away,
+		State: p.state, Error: p.err}
+	if p.state == "up" && p.tun != nil {
+		st.Protocol, st.Since = p.tun.Protocol(), p.since
+	}
+	return st
+}
+
+func (p *directPath) set(state string, err error) {
+	p.mu.Lock()
+	p.state = state
+	if err != nil {
+		p.err = err.Error()
+	} else if state == "up" {
+		p.err = ""
+	}
+	p.mu.Unlock()
+}
+
+func (p *directPath) current() *snakey.Tunnel {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.state != "up" {
+		return nil
+	}
+	return p.tun
+}
+
+// DialContext implements engine.Tunnel.
+func (p *directPath) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
+	t := p.current()
+	if t == nil {
+		return nil, errors.New("the direct session is not up")
+	}
+	return t.DialContext(ctx, network, address)
+}
+
+// Has implements engine.Tunnel.
+func (p *directPath) Has(dst netip.Addr) bool {
+	t := p.current()
+	return t != nil && t.Has(dst)
+}
+
+// DNS implements engine.Tunnel.
+func (p *directPath) DNS() []netip.Addr {
+	if t := p.current(); t != nil {
+		return t.DNS()
+	}
+	return nil
+}
+
+func (p *directPath) run(ctx context.Context) {
+	wait := directRetryMin
+	for ctx.Err() == nil {
+		up, err := p.once(ctx)
+		if ctx.Err() != nil {
+			break
+		}
+		p.set("waiting", err)
+		if err != nil {
+			p.d.logf("direct to %q: %v", p.status().RouterPolicy, err)
+		}
+		// A session that was up ending is no failure (the server went
+		// away, or the network changed): ask again at once. Failures
+		// wait longer each time.
+		sleep := wait
+		if up {
+			sleep, wait = directAgain, directRetryMin
+		} else {
+			wait = min(wait*2, directRetryMax)
+		}
+		select {
+		case <-ctx.Done():
+		case <-time.After(sleep):
+		case <-p.kick:
+		}
+	}
+	p.mu.Lock()
+	if p.tun != nil {
+		p.tun.Close()
+		p.tun = nil
+	}
+	p.mu.Unlock()
+}
+
+// once asks for a pass, connects with it and keeps it alive until the
+// session ends. up says whether the session came up.
+func (p *directPath) once(ctx context.Context) (up bool, err error) {
+	p.mu.Lock()
+	s := p.spec
+	p.mu.Unlock()
+	id, err := p.d.passIdentity()
+	if err != nil {
+		return false, err
+	}
+	p.set("asking", nil)
+	pass, err := s.client.Pass(ctx, router.PassRequest{Policy: s.policy.ID, Name: id.Name, Pin: id.Pin, MambaKey: id.MambaPub})
+	if err != nil {
+		return false, fmt.Errorf("asking the router for a pass: %w", err)
+	}
+	// Whatever happens next, the pass is ended at the router.
+	defer func() {
+		cctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		s.client.CancelPass(cctx, pass.ID)
+	}()
+	conf, err := snakey.FromPass(pass.Token, id)
+	if err != nil {
+		return false, err
+	}
+	p.set("connecting", nil)
+	octx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	tun, err := snakey.Open(octx, conf.Text(), p.d.snakeyOptions(func(f string, a ...any) {
+		p.d.logf("direct to %q: "+f, append([]any{s.policy.Name}, a...)...)
+	}, true))
+	cancel()
+	if err != nil {
+		return false, err
+	}
+	defer tun.Close()
+	if prob := tun.Problem(); prob != "" {
+		select {
+		case <-tun.Done():
+			return false, errors.New(prob)
+		default:
+		}
+	}
+	p.mu.Lock()
+	p.tun, p.state, p.err, p.since = tun, "up", "", time.Now()
+	p.mu.Unlock()
+	p.d.logf("direct to %q: up (%s), pass %s", s.policy.Name, tun.Protocol(), short(pass.ID))
+	defer func() {
+		p.mu.Lock()
+		p.tun = nil
+		p.mu.Unlock()
+	}()
+
+	every := time.Duration(pass.HeartbeatSeconds) * time.Second
+	if every <= 0 {
+		every = 20 * time.Second
+	}
+	timeout := time.Duration(pass.TimeoutSeconds) * time.Second
+	if timeout <= 0 {
+		timeout = 2 * time.Minute
+	}
+	tick := time.NewTicker(every)
+	defer tick.Stop()
+	heard := time.Now()
+	for {
+		select {
+		case <-ctx.Done():
+			return true, nil
+		case <-tun.Done():
+			return true, errors.New("the direct session ended")
+		case <-tick.C:
+			hctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			alive, err := s.client.Heartbeat(hctx, []string{pass.ID})
+			cancel()
+			switch {
+			case err == nil && !slices.Contains(alive, pass.ID):
+				return true, errors.New("the router ended the pass")
+			case err == nil:
+				heard = time.Now()
+			case time.Since(heard) > timeout:
+				// The router has cancelled the pass by now.
+				return true, fmt.Errorf("no heartbeat reached the router for %v: %w", timeout, err)
+			}
+		}
+	}
+}
+
+func short(id string) string {
+	if len(id) > 8 {
+		return id[:8]
+	}
+	return id
+}
+
+// lookDirect works out the direct paths for the network the device is
+// on and tells the engine. home is the router the device is at (nil
+// when away); routes are the at-home router routes, which get their
+// Direct set here.
+func (d *Daemon) lookDirect(ctx context.Context, cfg *config.Config, home *homeRouter, routes map[string]engine.RouterRoute) {
+	var want []directSpec
+	var away []awayDirect
+	if home != nil {
+		for name, rr := range routes {
+			rp, ok := home.offered[name]
+			if !ok || !rp.Direct || rr.Mark == nil {
+				continue
+			}
+			want = append(want, directSpec{router: home.key, routerName: home.name, policy: rp, client: home.client})
+		}
+	} else {
+		away = d.awayDirects(ctx, cfg)
+		for _, a := range away {
+			want = append(want, a.spec)
+		}
+	}
+	paths := d.setDirects(want)
+	if home != nil {
+		for name, rr := range routes {
+			if rp, ok := home.offered[name]; ok {
+				if p := paths[directSpec{router: home.key, policy: rp}.key()]; p != nil {
+					rr.Direct = p
+					routes[name] = rr
+				}
+			}
+		}
+		d.eng.SetAwayDirect(nil)
+		return
+	}
+	m := map[int]engine.Tunnel{}
+	for _, a := range away {
+		if p := paths[a.spec.key()]; p != nil {
+			m[a.policy] = p
+		}
+	}
+	d.eng.SetAwayDirect(m)
+}
+
+// awayDirect is a direct path away from home and the device's policy
+// whose connections race on it.
+type awayDirect struct {
+	spec   directSpec
+	policy int
+}
+
+// homeRouter is the saved router the device is at.
+type homeRouter struct {
+	key, name string
+	client    *router.Client
+	offered   map[string]router.Policy
+}
+
+// awayDirects: away from home, each policy that hands its connections
+// to a saved router (via) whose place at that router is one of its
+// policies, when that policy is direct, gets a direct path; the router
+// is asked through the device's tunnel to it.
+func (d *Daemon) awayDirects(ctx context.Context, cfg *config.Config) (out []awayDirect) {
+	type use struct {
+		router string
+		rp     string
+		policy int
+	}
+	var uses []use
+	for _, p := range cfg.Policies {
+		p = cfg.Effective(p)
+		if !p.Enabled {
+			continue
+		}
+		pl := cfg.PlaceOf(p, "")
+		if pl.Action != config.ActionVia || pl.Via == "" {
+			continue
+		}
+		at := cfg.PlaceOf(p, pl.Via)
+		if at.Action != config.PlaceRouterPolicy || at.RouterPolicy == "" {
+			continue
+		}
+		uses = append(uses, use{pl.Via, at.RouterPolicy, p.ID})
+	}
+	if len(uses) == 0 {
+		return nil
+	}
+	// One look per router.
+	looked := map[string]map[string]router.Policy{}
+	clients := map[string]*router.Client{}
+	for _, u := range uses {
+		if _, done := looked[u.router]; done {
+			continue
+		}
+		looked[u.router] = nil
+		saved, ok := cfg.SavedRouter(u.router)
+		if !ok || saved.Tunnel == "" {
+			continue
+		}
+		addr, ok := d.routerAddr(u.router)
+		if !ok {
+			continue
+		}
+		d.mu.Lock()
+		tun := d.tunnels[saved.Tunnel]
+		d.mu.Unlock()
+		if tun == nil {
+			continue
+		}
+		cl := router.New(addr, func(ctx context.Context, network string, dst netip.AddrPort) (net.Conn, error) {
+			return tun.DialContext(ctx, network, dst.String())
+		})
+		hctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+		h, err := cl.Hello(hctx, 0)
+		cancel()
+		if err != nil || h.Key != saved.Key {
+			continue
+		}
+		pols := map[string]router.Policy{}
+		for _, rp := range h.Info.Policies {
+			pols[rp.Name] = rp
+		}
+		looked[u.router], clients[u.router] = pols, cl
+	}
+	for _, u := range uses {
+		rp, ok := looked[u.router][u.rp]
+		if !ok || !rp.Direct {
+			continue
+		}
+		saved, _ := cfg.SavedRouter(u.router)
+		out = append(out, awayDirect{directSpec{router: u.router, routerName: saved.Name, policy: rp, away: true, client: clients[u.router]}, u.policy})
+	}
+	return out
+}
