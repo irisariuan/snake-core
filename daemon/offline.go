@@ -81,6 +81,9 @@ func (o *Offline) Copies(context.Context) (Copies, error) {
 func (o *Offline) Pause(time.Duration) {}
 func (o *Offline) Resume()             {}
 
+// RestartTunnel: nothing runs while offline.
+func (o *Offline) RestartTunnel(string) error { return ErrNotUsed }
+
 // Records: there are none while nothing is routed.
 func (o *Offline) Records() []engine.Record { return []engine.Record{} }
 

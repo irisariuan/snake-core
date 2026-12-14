@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"slices"
 	"sort"
 	"sync"
 	"sync/atomic"
@@ -164,19 +165,9 @@ func (d *Daemon) apply(cfg *config.Config) {
 				results <- result{id: id, err: errors.New("switched off")}
 				return
 			}
-			logf := func(f string, a ...any) { d.logf("tunnel "+id+": "+f, a...) }
 			var r result
 			r.id = id
-			switch t.Type {
-			case config.TypeWireGuard:
-				r.tun, r.err = d.openWireGuard(t, logf)
-			case config.TypeOpenVPN:
-				r.tun, r.err = d.openOpenVPN(t, logf)
-			case config.TypeSnakey:
-				r.tun, r.err = d.openSnakey(t, logf)
-			default:
-				r.err = fmt.Errorf("unknown tunnel type %q", t.Type)
-			}
+			r.tun, r.err = d.open(t)
 			if r.err != nil && t.Enabled {
 				d.logf("tunnel %s: %v", id, r.err)
 			}
@@ -200,6 +191,87 @@ func (d *Daemon) apply(cfg *config.Config) {
 	d.eng.Set(decide.New(cfg, nil), live)
 	d.kickHome()
 	d.mu.Unlock()
+}
+
+// open starts one tunnel of the configuration.
+func (d *Daemon) open(t config.Tunnel) (running, error) {
+	logf := func(f string, a ...any) { d.logf("tunnel "+t.ID+": "+f, a...) }
+	switch t.Type {
+	case config.TypeWireGuard:
+		return d.openWireGuard(t, logf)
+	case config.TypeOpenVPN:
+		return d.openOpenVPN(t, logf)
+	case config.TypeSnakey:
+		return d.openSnakey(t, logf)
+	}
+	return nil, fmt.Errorf("unknown tunnel type %q", t.Type)
+}
+
+// ErrNotUsed: a restart of a tunnel that no policy uses now (it is not
+// running, so there is nothing to restart).
+var ErrNotUsed = errors.New("no policy uses this tunnel now, so it is not running")
+
+// RestartTunnel closes one tunnel and opens it again with a new
+// session, leaving the others alone. While it reconnects, its status
+// says "restarting" and the policies' kill switch settings decide what
+// happens to its traffic, as when a tunnel drops.
+func (d *Daemon) RestartTunnel(id string) error {
+	d.applying.Lock()
+	defer d.applying.Unlock()
+	d.mu.Lock()
+	cfg := d.cfg
+	t, ok := cfg.Tunnel(id)
+	if !ok {
+		d.mu.Unlock()
+		return fmt.Errorf("no tunnel %q", id)
+	}
+	if !slices.Contains(used(cfg), id) {
+		d.mu.Unlock()
+		return ErrNotUsed
+	}
+	if !t.Enabled {
+		d.mu.Unlock()
+		return errors.New("this tunnel is switched off")
+	}
+	old := d.tunnels[id]
+	delete(d.tunnels, id)
+	d.errs[id] = "restarting"
+	d.eng.Set(decide.New(cfg, nil), d.liveLocked())
+	d.kickHome()
+	d.mu.Unlock()
+	if old != nil {
+		old.Close()
+	}
+	d.logf("tunnel %s: restarting", id)
+	tun, err := d.open(t)
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.cfg != cfg {
+		// A new configuration came meanwhile (it waits for applying,
+		// so this does not happen; kept as a guard).
+		if tun != nil {
+			tun.Close()
+		}
+		return nil
+	}
+	if err != nil {
+		d.logf("tunnel %s: %v", id, err)
+		d.errs[id] = err.Error()
+	} else {
+		delete(d.errs, id)
+		d.tunnels[id] = tun
+	}
+	d.eng.Set(decide.New(cfg, nil), d.liveLocked())
+	d.kickHome()
+	return err
+}
+
+func (d *Daemon) liveLocked() map[string]engine.Tunnel {
+	live := map[string]engine.Tunnel{}
+	for id, t := range d.tunnels {
+		live[id] = t
+	}
+	return live
 }
 
 // used lists the tunnels enabled policies name, in a stable order.
