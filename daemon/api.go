@@ -192,7 +192,7 @@ func handler(d api) http.Handler {
 		go func() { done <- d.RestartTunnel(id) }()
 		select {
 		case err := <-done:
-			if errors.Is(err, ErrNotUsed) {
+			if errors.Is(err, ErrNotUsed) || errors.Is(err, ErrSwitchedOff) || errors.Is(err, ErrClosed) {
 				fail(w, http.StatusConflict, err.Error())
 				return
 			}
