@@ -101,6 +101,7 @@ func (d *Daemon) CheckHome(ctx context.Context) HomeStatus {
 			at = st.Key
 		}
 		d.eng.SetHome(at, routes)
+		d.setLocalLocked(cfg, home)
 		if was != st.State {
 			d.logf("connected mode: %s%s", st.State, map[bool]string{true: " (" + st.Error + ")", false: ""}[st.Error != ""])
 		}
@@ -215,4 +216,29 @@ func (d *Daemon) lookHome(ctx context.Context, cfg *config.Config) (HomeStatus, 
 		st.Error = fmt.Sprintf("the router does not offer: %v", st.Missing)
 	}
 	return st, routes, &homeRouter{key: saved.Key, name: saved.Name, client: cl, offered: offered}
+}
+
+// setLocalLocked tells the snakey tunnel that ends at the router this
+// device is at (Router.Tunnel) the router's address on this network, so
+// it connects there rather than at the public name or address, which may
+// be stale (a public IP that changed) or not reachable from inside. Every
+// other snakey tunnel forgets it. home is nil away. d.mu is held.
+func (d *Daemon) setLocalLocked(cfg *config.Config, home *homeRouter) {
+	id, at := "", netip.Addr{}
+	if home != nil && home.client != nil {
+		if saved, ok := cfg.SavedRouter(home.key); ok && saved.Tunnel != "" {
+			id, at = saved.Tunnel, home.client.Addr().Addr()
+		}
+	}
+	for tid, rt := range d.tunnels {
+		st, ok := rt.(snakeyTunnel)
+		if !ok {
+			continue
+		}
+		if tid == id {
+			st.SetLocal(at)
+		} else {
+			st.SetLocal(netip.Addr{})
+		}
+	}
 }

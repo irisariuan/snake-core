@@ -301,3 +301,52 @@ func TestProtocolChoice(t *testing.T) {
 		t.Fatal("mamba listed without settings was accepted")
 	}
 }
+
+// A tunnel whose public address is stale (a public IP that changed)
+// still connects at the server's address on this network (SetLocal, the
+// router at home), and its problem names the address it knocked at.
+func TestLocalAddressFirst(t *testing.T) {
+	for _, via := range []string{"mamba", "quic"} {
+		t.Run(via, func(t *testing.T) {
+			s := startServer(t)
+			c, err := Import(s.Invite, "macbook")
+			if err != nil {
+				t.Fatal(err)
+			}
+			c.Transports = []string{via}
+			s.admit(t, c)
+			stale := func(addr string) string {
+				_, port, err := net.SplitHostPort(addr)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return net.JoinHostPort("192.0.2.1", port)
+			}
+			c.QUIC.Addr = stale(c.QUIC.Addr)
+			c.Mamba.Addr = stale(c.Mamba.Addr)
+
+			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+			defer cancel()
+			tun, err := Open(ctx, c.Text(), Options{Logf: t.Logf})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tun.Close()
+			if p := tun.Problem(); !strings.Contains(p, "server address 192.0.2.1") {
+				t.Fatalf("Problem = %q, want it to name the address tried", p)
+			}
+
+			tun.SetLocal(netip.MustParseAddr("127.0.0.1"))
+			for end := time.Now().Add(15 * time.Second); tun.Problem() != "" && time.Now().Before(end); {
+				time.Sleep(50 * time.Millisecond)
+			}
+			if p := tun.Problem(); p != "" {
+				t.Fatalf("not connected at the local address: %s", p)
+			}
+			if st := tun.Stats(); st.Transport != via {
+				t.Fatalf("transport = %q, want %q", st.Transport, via)
+			}
+			echoTCP(t, tun, 4096)
+		})
+	}
+}
