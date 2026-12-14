@@ -551,6 +551,12 @@ func (d *Daemon) snakeyOptions(logf func(string, ...any), once bool) snakey.Opti
 			if !a.IsValid() || a.IsLoopback() {
 				return nil
 			}
+			// The router this network goes out through (a tunnel that
+			// ends at it, at home: SetLocal) is reached on the link;
+			// a host route to the gateway through itself would cut it off.
+			if a.Unmap() == d.sys.Gateway().Unmap() {
+				return nil
+			}
 			return d.sys.Protect(a)
 		},
 		Control: d.controlSocket,
@@ -573,6 +579,8 @@ func (d *Daemon) Woke(slept time.Duration) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.logf("awake after %v asleep: refreshing %d tunnel(s)", slept.Round(time.Second), len(d.tunnels))
+	// The router's home address may not be on this network.
+	d.setLocalLocked(nil, nil)
 	for _, t := range d.tunnels {
 		t.refresh()
 	}
@@ -638,6 +646,8 @@ func (d *Daemon) NetworkChanged() {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.logf("network changed: refreshing %d tunnel(s)", len(d.tunnels))
+	// The router's home address may not be on this network.
+	d.setLocalLocked(nil, nil)
 	for _, t := range d.tunnels {
 		t.refresh()
 	}
