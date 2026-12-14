@@ -47,6 +47,7 @@ type Daemon struct {
 	tunnels map[string]running
 	errs    map[string]string // tunnel id -> why it is not running
 	home    HomeStatus
+	closed  bool // Close ran: no tunnel may be added after it
 
 	homeKick chan struct{}
 	direct   directs // direct paths to router policies' far servers (direct.go)
@@ -86,6 +87,7 @@ func (d *Daemon) Close() {
 	d.cap.Close()
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	d.closed = true
 	d.closeTunnels()
 }
 
@@ -187,6 +189,14 @@ func (d *Daemon) apply(cfg *config.Config) {
 		live[r.id] = r.tun
 	}
 	d.mu.Lock()
+	if d.closed {
+		// Close ran while the tunnels connected: drop them.
+		d.mu.Unlock()
+		for _, t := range tunnels {
+			t.Close()
+		}
+		return
+	}
 	d.tunnels, d.errs = tunnels, errs
 	d.eng.Set(decide.New(cfg, nil), live)
 	d.kickHome()
@@ -211,6 +221,12 @@ func (d *Daemon) open(t config.Tunnel) (running, error) {
 // running, so there is nothing to restart).
 var ErrNotUsed = errors.New("no policy uses this tunnel now, so it is not running")
 
+// ErrSwitchedOff: a restart of a tunnel that is switched off.
+var ErrSwitchedOff = errors.New("this tunnel is switched off; switch it on to start it")
+
+// ErrClosed: the helper is shutting down.
+var ErrClosed = errors.New("Snake is shutting down")
+
 // RestartTunnel closes one tunnel and opens it again with a new
 // session, leaving the others alone. While it reconnects, its status
 // says "restarting" and the policies' kill switch settings decide what
@@ -219,6 +235,10 @@ func (d *Daemon) RestartTunnel(id string) error {
 	d.applying.Lock()
 	defer d.applying.Unlock()
 	d.mu.Lock()
+	if d.closed {
+		d.mu.Unlock()
+		return ErrClosed
+	}
 	cfg := d.cfg
 	t, ok := cfg.Tunnel(id)
 	if !ok {
@@ -231,7 +251,7 @@ func (d *Daemon) RestartTunnel(id string) error {
 	}
 	if !t.Enabled {
 		d.mu.Unlock()
-		return errors.New("this tunnel is switched off")
+		return ErrSwitchedOff
 	}
 	old := d.tunnels[id]
 	delete(d.tunnels, id)
@@ -246,6 +266,12 @@ func (d *Daemon) RestartTunnel(id string) error {
 	tun, err := d.open(t)
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	if d.closed {
+		if tun != nil {
+			tun.Close()
+		}
+		return ErrClosed
+	}
 	if d.cfg != cfg {
 		// A new configuration came meanwhile (it waits for applying,
 		// so this does not happen; kept as a guard).

@@ -51,10 +51,25 @@ func TestRestartTunnelAPI(t *testing.T) {
 	if c := post("/v1/tunnels/home/restart"); c != http.StatusConflict {
 		t.Fatalf("not used: %d", c)
 	}
+	r.err = ErrSwitchedOff
+	if c := post("/v1/tunnels/home/restart"); c != http.StatusConflict {
+		t.Fatalf("switched off: %d", c)
+	}
 	// A tunnel that fails to come back still answers the status (its
 	// error shows there).
 	r.err = errors.New("handshake timed out")
 	if c := post("/v1/tunnels/home/restart"); c != http.StatusOK {
 		t.Fatalf("failed restart: %d", c)
+	}
+}
+
+// After Close, a restart adds no tunnel to the stopped daemon.
+func TestRestartAfterClose(t *testing.T) {
+	d := &Daemon{closed: true, tunnels: map[string]running{}, errs: map[string]string{}}
+	if err := d.RestartTunnel("home"); !errors.Is(err, ErrClosed) {
+		t.Fatalf("got %v", err)
+	}
+	if len(d.tunnels) != 0 {
+		t.Fatal("tunnel added after Close")
 	}
 }
