@@ -8,6 +8,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"sync"
 	"testing"
@@ -97,7 +98,7 @@ func TestDirectAtHome(t *testing.T) {
 	// The store beside the configuration: private to this user, with
 	// the router's address for asking it away from home.
 	fi, err := os.Stat(d.directFile())
-	if err != nil || fi.Mode().Perm() != 0o600 {
+	if err != nil || (runtime.GOOS != "windows" && fi.Mode().Perm() != 0o600) {
 		t.Fatalf("store: %v %v", fi, err)
 	}
 	var store directStore
