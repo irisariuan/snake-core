@@ -68,6 +68,7 @@ type Tunnel struct {
 	session   context.CancelFunc
 	live      tunnel.Session // the session in use, for what it learns late (DNS)
 	problem   string         // why the last dial failed; "" while connected
+	local     netip.Addr     // the server's address on this network (SetLocal); tried first
 }
 
 // stack is the in-memory network of one set of session parameters. It
@@ -172,9 +173,143 @@ func (t *Tunnel) Problem() string {
 	return t.problem
 }
 
+// LocalAttempt is how long each protocol gets at the server's address on
+// this network (SetLocal) before the usual address is tried.
+const LocalAttempt = 2 * time.Second
+
 func (t *Tunnel) dial(ctx context.Context) (tunnel.Session, error) {
+	t.mu.RLock()
+	local := t.local
+	t.mu.RUnlock()
+	var lerr error
+	if lt := localTargets(t.targets, local); len(lt) > 0 {
+		s, err := transport.Dial(ctx, lt, t.dialer, LocalAttempt)
+		if err == nil {
+			return s, nil
+		}
+		t.o.Logf("not reachable at %v on this network, trying its usual address: %v", local, err)
+		lerr = fmt.Errorf("at its address on this network %v: %w", local, err)
+		if ctx.Err() != nil {
+			return nil, lerr
+		}
+	}
 	t.prime(ctx)
-	return transport.Dial(ctx, t.targets, t.dialer, 0)
+	s, err := transport.Dial(ctx, t.targets, t.dialer, 0)
+	if err != nil {
+		// Say where it knocked: a name that still points to an old
+		// address (a public IP that changed) looks like a silent server.
+		if w := t.where(); w != "" {
+			err = fmt.Errorf("%w (%s)", err, w)
+		}
+		if lerr != nil {
+			err = errors.Join(err, lerr)
+		}
+	}
+	return s, err
+}
+
+// SetLocal gives the server's address on the network the device is on
+// now (the router's LAN address, when this tunnel ends at the router the
+// device is at), or the zero Addr when there is none. Dials try it first,
+// so the tunnel does not depend on the public address or name, which may
+// be stale or not reachable from inside. A tunnel that is not connected
+// dials again at once.
+func (t *Tunnel) SetLocal(a netip.Addr) {
+	a = a.Unmap()
+	t.mu.Lock()
+	same := t.local == a
+	t.local = a
+	down := t.connected.IsZero()
+	t.mu.Unlock()
+	if same || !down {
+		return
+	}
+	select {
+	case t.kick <- struct{}{}:
+	default:
+	}
+}
+
+// Local returns what SetLocal set.
+func (t *Tunnel) Local() netip.Addr {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	return t.local
+}
+
+// localTargets returns the Viper and Mamba targets with their host
+// replaced by a, keeping ports (Boa's URL is left alone). nil when a is
+// not set.
+func localTargets(targets []transport.Target, a netip.Addr) []transport.Target {
+	if !a.IsValid() {
+		return nil
+	}
+	var out []transport.Target
+	for _, t := range targets {
+		switch {
+		case t.Fast != nil:
+			host, port, err := net.SplitHostPort(t.Fast.Addr)
+			if err != nil {
+				continue
+			}
+			f := *t.Fast
+			f.Addr = net.JoinHostPort(a.String(), port)
+			if f.ServerName == "" {
+				// The certificate is pinned; the name only goes in SNI
+				// and the HTTP authority, which stay as configured.
+				f.ServerName = host
+			}
+			out = append(out, transport.Target{Fast: &f})
+		case t.Mamba != nil:
+			_, port, err := net.SplitHostPort(t.Mamba.Addr)
+			if err != nil {
+				continue
+			}
+			m := *t.Mamba
+			m.Addr = net.JoinHostPort(a.String(), port)
+			out = append(out, transport.Target{Mamba: &m})
+		}
+	}
+	return out
+}
+
+// where says which address each server name was last found at.
+func (t *Tunnel) where() string {
+	known := t.dialer.Known()
+	var parts []string
+	for _, target := range t.targets {
+		host := targetHost(target)
+		if host == "" {
+			continue
+		}
+		var s string
+		if _, err := netip.ParseAddr(host); err == nil {
+			s = "server address " + host
+		} else if addrs := known[host]; len(addrs) > 0 {
+			s = fmt.Sprintf("%s was found at %v", host, addrs[0])
+		} else {
+			s = host + " was not found"
+		}
+		if !slices.Contains(parts, s) {
+			parts = append(parts, s)
+		}
+	}
+	return strings.Join(parts, "; ")
+}
+
+func targetHost(target transport.Target) string {
+	host := ""
+	switch {
+	case target.Fast != nil:
+		host, _, _ = net.SplitHostPort(target.Fast.Addr)
+	case target.Mamba != nil:
+		host, _, _ = net.SplitHostPort(target.Mamba.Addr)
+	case target.WS != nil:
+		if u, err := url.Parse(target.WS.URL); err == nil {
+			host = u.Hostname()
+		}
+	}
+	return host
 }
 
 // prime looks the servers' names up outside the capture and hands the
@@ -186,17 +321,7 @@ func (t *Tunnel) prime(ctx context.Context) {
 		return
 	}
 	for _, target := range t.targets {
-		host := ""
-		switch {
-		case target.Fast != nil:
-			host, _, _ = net.SplitHostPort(target.Fast.Addr)
-		case target.Mamba != nil:
-			host, _, _ = net.SplitHostPort(target.Mamba.Addr)
-		case target.WS != nil:
-			if u, err := url.Parse(target.WS.URL); err == nil {
-				host = u.Hostname()
-			}
-		}
+		host := targetHost(target)
 		if host == "" {
 			continue
 		}
