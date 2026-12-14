@@ -62,6 +62,10 @@ type Record struct {
 	// milliseconds: for a connection the outside connection's setup,
 	// for a lookup the whole question and answer.
 	TookMS int64 `json:"took_ms,omitempty"`
+	// Straight: the connection went on this device's own session with
+	// the far server of the router's tunnel (a pass), not through the
+	// router. Via still names the router's policy or tunnel.
+	Straight bool `json:"straight,omitempty"`
 }
 
 // took sets TookMS from the record's time to now.
@@ -89,7 +93,10 @@ type Engine struct {
 	// on ("" away) and home the routes to that router's policies, by
 	// name; see SetHome.
 	home map[string]RouterRoute
-	at   string
+	// awayDirect: per policy id, a direct path raced against ActionVia.
+	awayDirect map[int]Tunnel
+	races      raceStats
+	at         string
 
 	// pause: see Pause.
 	pause Pause
@@ -178,6 +185,20 @@ type RouterRoute struct {
 	// Mark is put on each connection. The zero Mark means the router
 	// does not offer the policy (any more): the kill switch decides.
 	Mark func(dst netip.AddrPort) (tag.Mark, error)
+	// Direct, when set, is this device's own session with the far
+	// server of the policy's tunnel (a pass from the router), raced
+	// against the router's way (race.go). Its Has is false while it is
+	// not connected.
+	Direct Tunnel
+}
+
+// SetAwayDirect gives, per policy id, a direct path to race against the
+// policy's way through a saved router's tunnel away from that router's
+// network (ActionVia whose place at that router is one of its policies).
+func (e *Engine) SetAwayDirect(m map[int]Tunnel) {
+	e.mu.Lock()
+	e.awayDirect = m
+	e.mu.Unlock()
 }
 
 // SetHome says on which saved router's network the device is (its key,
@@ -292,6 +313,10 @@ type route struct {
 	// skipped says, per tunnel of the policy that cannot carry this
 	// connection, why not.
 	skipped []string
+	// direct is a second way raced against the first (race.go), named
+	// directName in the race statistics.
+	direct     Tunnel
+	directName string
 }
 
 type namedTunnel struct {
@@ -318,6 +343,7 @@ func (e *Engine) plan(f decide.Flow) route {
 		case ok && rr.Mark != nil:
 			r.router = &rr
 			r.via = "router:" + rr.Name
+			r.direct, r.directName = rr.Direct, raceName(rr.Direct, rr.Name)
 		case v.KillSwitch:
 			r.via = "block"
 			r.lost = v.RouterPolicy
@@ -349,6 +375,11 @@ func (e *Engine) plan(f decide.Flow) route {
 			}
 		}
 		r.thenDirect = !v.KillSwitch
+		if v.Via != "" {
+			if t := e.awayDirect[v.Policy]; t != nil {
+				r.direct, r.directName = t, raceName(t, "via:"+v.Via)
+			}
+		}
 	default:
 		r.via = "direct"
 	}
@@ -358,8 +389,35 @@ func (e *Engine) plan(f decide.Flow) route {
 var errKill = errors.New("no tunnel is usable and the kill switch is on")
 
 // dial opens the outside connection for a route. It returns the way it
-// went out.
-func (e *Engine) dial(ctx context.Context, r route, network string, dst netip.AddrPort) (net.Conn, string, error) {
+// went out, and whether it went on the direct path to the far server
+// (race.go).
+func (e *Engine) dial(ctx context.Context, r route, network string, dst netip.AddrPort) (net.Conn, string, bool, error) {
+	if r.direct != nil && dst.IsValid() && r.direct.Has(dst.Addr()) {
+		usual := func(ctx context.Context) (net.Conn, string, error) { return e.dialUsual(ctx, r, network, dst) }
+		// What a direct connection is recorded as going through: the
+		// router's policy, or away the tunnel to the router.
+		via := r.via
+		if via == "" && len(r.tuns) > 0 {
+			via = r.tuns[0].id
+		}
+		if network == "tcp" {
+			return e.race(ctx, r.directName, via, usual, r.direct, dst)
+		}
+		if e.races.preferDirect(r.directName) {
+			dctx, cancel := context.WithTimeout(ctx, e.DialTimeout)
+			c, err := r.direct.DialContext(dctx, network, dst.String())
+			cancel()
+			if err == nil {
+				return c, via, true, nil
+			}
+		}
+	}
+	c, via, err := e.dialUsual(ctx, r, network, dst)
+	return c, via, false, err
+}
+
+// dialUsual opens the outside connection the route's usual way.
+func (e *Engine) dialUsual(ctx context.Context, r route, network string, dst netip.AddrPort) (net.Conn, string, error) {
 	if r.via == "direct" {
 		c, err := e.dialDirect(ctx, network, dst)
 		return c, "direct", err
@@ -445,8 +503,8 @@ func (e *Engine) TCP(src, dst netip.AddrPort, accept func() (net.Conn, error), r
 	}
 	// Open the outside connection first: if it fails the program gets
 	// an immediate refusal instead of a connection that goes nowhere.
-	out, via, err := e.dial(context.Background(), r, "tcp", dst)
-	rec.Via = via
+	out, via, direct, err := e.dial(context.Background(), r, "tcp", dst)
+	rec.Via, rec.Straight = via, direct
 	if err != nil {
 		rec.Error = err.Error()
 		reject()
@@ -523,8 +581,8 @@ func (e *Engine) UDP(src, dst netip.AddrPort, in net.Conn) {
 		e.record(rec)
 		return
 	}
-	out, via, err := e.dial(context.Background(), r, "udp", dst)
-	rec.Via = via
+	out, via, direct, err := e.dial(context.Background(), r, "udp", dst)
+	rec.Via, rec.Straight = via, direct
 	if err != nil {
 		rec.Error = err.Error()
 		e.record(rec)

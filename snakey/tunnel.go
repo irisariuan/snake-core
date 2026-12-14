@@ -35,6 +35,10 @@ type Options struct {
 	// (phones) keeps it out of the capture.
 	Control func(network, address string, c syscall.RawConn) error
 	Logf    func(format string, args ...any)
+	// Once makes the tunnel carry one session only: when that session
+	// ends, or the first dial fails, the tunnel stops instead of dialling
+	// again (Done is closed). For a pass, which is good for one session.
+	Once bool
 }
 
 // Hold is how long a new connection waits for a tunnel that is
@@ -222,10 +226,16 @@ func (t *Tunnel) run(ctx context.Context, a *attached) {
 			}
 			t.o.Logf("session ended: %v", err)
 			t.setProblem(fmt.Errorf("the connection to the server ended: %w", err))
+			if t.o.Once {
+				break
+			}
 			if time.Since(start) > time.Minute {
 				backoff = time.Second
 			}
 		} else {
+			if t.o.Once {
+				break
+			}
 			select {
 			case <-ctx.Done():
 			case <-t.kick:
@@ -407,6 +417,10 @@ func (v *view) Write(b []byte) (int, error) {
 }
 
 func (v *view) Close() error { return nil }
+
+// Done is closed once the tunnel has stopped: after Close, or with Once
+// when its one session ended.
+func (t *Tunnel) Done() <-chan struct{} { return t.done }
 
 // Close ends the tunnel.
 func (t *Tunnel) Close() {

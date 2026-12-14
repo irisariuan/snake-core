@@ -41,6 +41,33 @@ type Policy struct {
 	Tunnels []string `json:"tunnels"`
 	// Restricted: only the devices the policy lists may use it.
 	Restricted bool `json:"restricted"`
+	// Active is the tunnel the policy uses right now (routers that
+	// report it).
+	Active string `json:"active,omitempty"`
+	// Direct: the active tunnel is a connected snakey tunnel, so an app
+	// may ask for a pass (Client.Pass) and connect to its server itself.
+	Direct bool `json:"direct,omitempty"`
+}
+
+// PassRequest asks the router for a pass to a policy's snakey server.
+// Only public keys are sent: the token is useless without the matching
+// private keys.
+type PassRequest struct {
+	Policy   int    `json:"policy"`
+	Name     string `json:"name"`
+	Pin      string `json:"pin"`
+	MambaKey string `json:"mamba_key,omitempty"`
+	Nonce    string `json:"nonce"` // set by Client.Pass
+}
+
+// Pass is the router's answer: a token for one session with the
+// server, kept valid by heartbeats (Client.Heartbeat).
+type Pass struct {
+	Token            string `json:"token"`
+	ID               string `json:"id"`
+	Tunnel           string `json:"tunnel"`
+	HeartbeatSeconds int    `json:"heartbeat_seconds"`
+	TimeoutSeconds   int    `json:"timeout_seconds"`
 }
 
 // Info is what the router says about itself.
@@ -239,6 +266,89 @@ func (c *Client) Register(policy int, proto string, port int, dst netip.Addr) er
 	}
 	io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 	return nil
+}
+
+const passPrefix = "snake-client-pass-v1\n"
+
+// Pass asks the router for a pass (see PassRequest). The router asks
+// the far server, so this can take some seconds. The answer must be
+// signed with key (the router's key, base64, as Hello gives it): the
+// token names the server the device then sends traffic to.
+func (c *Client) Pass(ctx context.Context, r PassRequest, key string) (Pass, error) {
+	r.Nonce = c.nonce()
+	var signed struct {
+		Pass string `json:"pass"`
+		Key  string `json:"key"`
+		Sig  string `json:"sig"`
+	}
+	if err := c.call(ctx, 25*time.Second, "/api/client/pass", r, &signed); err != nil {
+		return Pass{}, err
+	}
+	pub, err := base64.StdEncoding.DecodeString(key)
+	if err != nil || len(pub) != ed25519.PublicKeySize || signed.Key != key {
+		return Pass{}, errors.New("the pass is not from the expected router")
+	}
+	sig, err := base64.StdEncoding.DecodeString(signed.Sig)
+	if err != nil || !ed25519.Verify(pub, []byte(passPrefix+r.Nonce+"\n"+signed.Pass), sig) {
+		return Pass{}, errors.New("the pass is not signed with the router's key")
+	}
+	var p Pass
+	if err := json.Unmarshal([]byte(signed.Pass), &p); err != nil {
+		return Pass{}, err
+	}
+	if p.Token == "" || p.ID == "" {
+		return Pass{}, errors.New("the router's answer has no pass")
+	}
+	return p, nil
+}
+
+// Heartbeat keeps passes alive. The answer lists the ids the router
+// still knows; a pass missing from it has ended.
+func (c *Client) Heartbeat(ctx context.Context, ids []string) ([]string, error) {
+	var a struct {
+		Alive []string `json:"alive"`
+	}
+	err := c.call(ctx, 5*time.Second, "/api/client/heartbeat", map[string]any{"ids": ids}, &a)
+	return a.Alive, err
+}
+
+// CancelPass ends a pass at once.
+func (c *Client) CancelPass(ctx context.Context, id string) error {
+	return c.call(ctx, 5*time.Second, "/api/client/pass/cancel", map[string]string{"id": id}, nil)
+}
+
+// call posts body as JSON and reads the JSON answer into out.
+func (c *Client) call(ctx context.Context, timeout time.Duration, path string, body, out any) error {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	b, _ := json.Marshal(body)
+	req, err := http.NewRequestWithContext(ctx, "POST", "http://"+c.addr.String()+path, bytes.NewReader(b))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Snake-Client", "1")
+	hc := &http.Client{Transport: c.once.Transport}
+	resp, err := hc.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode/100 != 2 {
+		var e struct {
+			Error string `json:"error"`
+		}
+		json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&e)
+		if e.Error == "" {
+			e.Error = resp.Status
+		}
+		return fmt.Errorf("the router refused (%d): %s", resp.StatusCode, e.Error)
+	}
+	if out == nil {
+		io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		return nil
+	}
+	return json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(out)
 }
 
 // Fingerprint is a short form of a key for people to compare.

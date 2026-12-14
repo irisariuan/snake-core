@@ -85,7 +85,11 @@ func (d *Daemon) kickHome() {
 // CheckHome looks at the network once and tells the engine.
 func (d *Daemon) CheckHome(ctx context.Context) HomeStatus {
 	cfg := d.Config()
-	st, routes := d.lookHome(ctx, cfg)
+	st, routes, home := d.lookHome(ctx, cfg)
+	// A configuration saved meanwhile looks again (apply kicks it).
+	if d.Config() == cfg {
+		d.lookDirect(ctx, cfg, home, routes)
+	}
 	st.Checked = time.Now()
 	d.mu.Lock()
 	// A configuration saved while this ran decides again.
@@ -105,16 +109,16 @@ func (d *Daemon) CheckHome(ctx context.Context) HomeStatus {
 	return st
 }
 
-func (d *Daemon) lookHome(ctx context.Context, cfg *config.Config) (HomeStatus, map[string]engine.RouterRoute) {
+func (d *Daemon) lookHome(ctx context.Context, cfg *config.Config) (HomeStatus, map[string]engine.RouterRoute, *homeRouter) {
 	st := HomeStatus{State: HomeOff, Policies: []router.Policy{}}
 	if !cfg.WatchesRouters() {
-		return st, nil
+		return st, nil, nil
 	}
 	st.State = HomeAway
 	gw := d.sys.Gateway()
 	if !gw.IsValid() {
 		st.Error = "this network has no router"
-		return st, nil
+		return st, nil, nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
@@ -135,7 +139,7 @@ func (d *Daemon) lookHome(ctx context.Context, cfg *config.Config) (HomeStatus, 
 	}
 	if cl == nil {
 		st.Error = "no snake router on this network: " + err.Error()
-		return st, nil
+		return st, nil, nil
 	}
 	st.Router, st.Key, st.Fingerprint, st.Version = gw.String(), h.Key, router.Fingerprint(h.Key), h.Info.Version
 	if h.Info.Policies != nil {
@@ -144,10 +148,11 @@ func (d *Daemon) lookHome(ctx context.Context, cfg *config.Config) (HomeStatus, 
 	saved, ok := cfg.SavedRouter(h.Key)
 	if !ok {
 		st.State = HomeFound
-		return st, nil
+		return st, nil, nil
 	}
 	st.State = HomeAt
 	st.Name, st.Group = saved.Name, saved.Group
+	d.rememberRouter(saved.Key, cl.Addr())
 
 	// Does a DSCP value reach the router from here? Ask again with one.
 	marking := ""
@@ -209,5 +214,5 @@ func (d *Daemon) lookHome(ctx context.Context, cfg *config.Config) (HomeStatus, 
 	if len(st.Missing) > 0 {
 		st.Error = fmt.Sprintf("the router does not offer: %v", st.Missing)
 	}
-	return st, routes
+	return st, routes, &homeRouter{key: saved.Key, name: saved.Name, client: cl, offered: offered}
 }
