@@ -86,7 +86,10 @@ func (d *Daemon) kickHome() {
 func (d *Daemon) CheckHome(ctx context.Context) HomeStatus {
 	cfg := d.Config()
 	st, routes, home := d.lookHome(ctx, cfg)
-	d.lookDirect(ctx, cfg, home, routes)
+	// A configuration saved meanwhile looks again (apply kicks it).
+	if d.Config() == cfg {
+		d.lookDirect(ctx, cfg, home, routes)
+	}
 	st.Checked = time.Now()
 	d.mu.Lock()
 	// A configuration saved while this ran decides again.

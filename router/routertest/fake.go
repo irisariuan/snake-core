@@ -159,7 +159,12 @@ func StartAt(addr string, info router.Info) (*Fake, error) {
 		}
 		f.alive[id] = true
 		f.mu.Unlock()
-		json.NewEncoder(w).Encode(router.Pass{Token: tok, ID: id, Tunnel: "skx1", HeartbeatSeconds: 1, TimeoutSeconds: 3})
+		body, _ := json.Marshal(router.Pass{Token: tok, ID: id, Tunnel: "skx1", HeartbeatSeconds: 1, TimeoutSeconds: 3})
+		json.NewEncoder(w).Encode(map[string]string{
+			"pass": string(body),
+			"key":  f.PublicKey(),
+			"sig":  base64.StdEncoding.EncodeToString(ed25519.Sign(f.Key, []byte("snake-client-pass-v1\n"+req.Nonce+"\n"+string(body)))),
+		})
 	})
 	mux.HandleFunc("POST /api/client/heartbeat", func(w http.ResponseWriter, r *http.Request) {
 		var req struct {

@@ -579,8 +579,7 @@ func (d *Daemon) Woke(slept time.Duration) {
 	// The machine may have woken up on another network.
 	d.eng.SetHome("", nil)
 	d.eng.SetAwayDirect(nil)
-	go d.kickDirects()
-	d.kickHome()
+	d.kickHome() // direct paths get the new network's router there
 }
 
 // networkWatcher is a platform that can follow changes of the real
@@ -644,5 +643,6 @@ func (d *Daemon) NetworkChanged() {
 	}
 	// Another network: it may be home, or no longer home.
 	d.eng.SetHome("", nil)
+	d.eng.SetAwayDirect(nil)
 	d.kickHome()
 }

@@ -21,6 +21,15 @@ import (
 // have connected faster lately, and the router's way until both have
 // been measured.
 
+// raceName is a direct path's name in the statistics: its own when it
+// has one (RaceName), else def.
+func raceName(t Tunnel, def string) string {
+	if n, ok := t.(interface{ RaceName() string }); ok {
+		return n.RaceName()
+	}
+	return def
+}
+
 // raceStats keeps how fast each way connected lately, per direct path.
 type raceStats struct {
 	mu sync.Mutex
@@ -111,8 +120,8 @@ type dialResult struct {
 
 // race opens a TCP connection both ways and keeps the first.
 func (e *Engine) race(ctx context.Context, name, via string, viaRouter func(context.Context) (net.Conn, string, error), direct Tunnel, dst netip.AddrPort) (net.Conn, string, bool, error) {
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
+	// The loser is not cancelled: it runs to its own timeout, so how
+	// slow it was is known, then it is closed.
 	start := time.Now()
 	ch := make(chan dialResult, 2)
 	go func() {
@@ -134,9 +143,8 @@ func (e *Engine) race(ctx context.Context, name, via string, viaRouter func(cont
 			if r.c != nil {
 				r.c.Close()
 			}
-			if r.err == nil {
-				e.races.slower(name, r.direct, r.took)
-			}
+			// Failing counts as at least that slow.
+			e.races.slower(name, r.direct, r.took)
 		}()
 		return first.c, first.via, first.direct, nil
 	}

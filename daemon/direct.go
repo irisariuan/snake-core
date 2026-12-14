@@ -77,9 +77,10 @@ func (s directSpec) key() string {
 }
 
 type directs struct {
-	mu    sync.Mutex
-	paths map[string]*directPath
-	store *directStore
+	mu     sync.Mutex
+	paths  map[string]*directPath
+	store  *directStore
+	closed bool // the daemon stopped: no new paths
 }
 
 // directStore is kept in a file beside the configuration: this device's
@@ -179,6 +180,9 @@ func (d *Daemon) setDirects(want []directSpec) map[string]*directPath {
 	if d.direct.paths == nil {
 		d.direct.paths = map[string]*directPath{}
 	}
+	if d.direct.closed {
+		want = nil
+	}
 	keep := map[string]bool{}
 	out := map[string]*directPath{}
 	for _, s := range want {
@@ -214,11 +218,7 @@ func (d *Daemon) Directs() []DirectStatus {
 	out := []DirectStatus{}
 	for _, p := range paths {
 		st := p.status()
-		name := st.RouterPolicy
-		if st.Away {
-			name = "via:" + st.RouterName
-		}
-		st.RaceStat = races[name]
+		st.RaceStat = races[p.RaceName()]
 		out = append(out, st)
 	}
 	sort.Slice(out, func(i, j int) bool {
@@ -230,18 +230,12 @@ func (d *Daemon) Directs() []DirectStatus {
 	return out
 }
 
-func (d *Daemon) stopDirects() { d.setDirects(nil) }
-
-// kickDirects makes waiting direct paths try again now (after sleep).
-func (d *Daemon) kickDirects() {
+// stopDirects stops every direct path for good (the daemon stops).
+func (d *Daemon) stopDirects() {
 	d.direct.mu.Lock()
-	defer d.direct.mu.Unlock()
-	for _, p := range d.direct.paths {
-		select {
-		case p.kick <- struct{}{}:
-		default:
-		}
-	}
+	d.direct.closed = true
+	d.direct.mu.Unlock()
+	d.setDirects(nil)
 }
 
 // directPath is one direct session with a router policy's far server,
@@ -274,10 +268,31 @@ func (d *Daemon) startDirect(s directSpec) *directPath {
 	return p
 }
 
+// update gives the path the latest way to ask its router; a path that
+// waits after a failure tries again now (the network may have changed).
 func (p *directPath) update(s directSpec) {
 	p.mu.Lock()
 	p.spec = s
+	waiting := p.state == "waiting"
 	p.mu.Unlock()
+	if waiting {
+		select {
+		case p.kick <- struct{}{}:
+		default:
+		}
+	}
+}
+
+// RaceName names the path in the engine's race statistics: one per
+// router, router policy and place.
+func (p *directPath) RaceName() string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	n := p.spec.router + "/" + p.spec.policy.Name
+	if p.spec.away {
+		n += "/away"
+	}
+	return n
 }
 
 func (p *directPath) stop() { p.cancel() }
@@ -381,7 +396,7 @@ func (p *directPath) once(ctx context.Context) (up bool, err error) {
 		return false, err
 	}
 	p.set("asking", nil)
-	pass, err := s.client.Pass(ctx, router.PassRequest{Policy: s.policy.ID, Name: id.Name, Pin: id.Pin, MambaKey: id.MambaPub})
+	pass, err := s.client.Pass(ctx, router.PassRequest{Policy: s.policy.ID, Name: id.Name, Pin: id.Pin, MambaKey: id.MambaPub}, s.router)
 	if err != nil {
 		return false, fmt.Errorf("asking the router for a pass: %w", err)
 	}
@@ -405,12 +420,14 @@ func (p *directPath) once(ctx context.Context) (up bool, err error) {
 		return false, err
 	}
 	defer tun.Close()
-	if prob := tun.Problem(); prob != "" {
-		select {
-		case <-tun.Done():
-			return false, errors.New(prob)
-		default:
+	// Open makes the first try before it returns; with Once a failed
+	// try is the end (the pass is not good for another).
+	if tun.Stats().Connected.IsZero() {
+		prob := tun.Problem()
+		if prob == "" {
+			prob = "the far server did not answer"
 		}
+		return false, errors.New(prob)
 	}
 	p.mu.Lock()
 	p.tun, p.state, p.err, p.since = tun, "up", "", time.Now()

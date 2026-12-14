@@ -225,3 +225,63 @@ func TestDirectAway(t *testing.T) {
 		t.Fatalf("away: %+v", ds)
 	}
 }
+
+// A pass answer must be signed by the expected router; a far server that
+// cannot be reached is a failure (backing off), never "up"; and a stopped
+// daemon starts no direct path again.
+func TestDirectFailures(t *testing.T) {
+	srv, err := snakeytest.Start()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pol := router.Policy{ID: 4, Name: "Tokyo apps", Active: "skx1", Direct: true}
+	f, err := routertest.Start(router.Info{Version: "v2.1.0", Policies: []router.Policy{pol}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	var mu sync.Mutex
+	asked := 0
+	f.SetIssue(func(req router.PassRequest, id string) (string, error) {
+		mu.Lock()
+		asked++
+		mu.Unlock()
+		return srv.Pass(id, req.Pin, req.MambaKey)
+	})
+	sys := fakeSys{}
+	cl := router.New(f.Addr(), sys.DialDirect)
+	other, _ := routertest.Start(router.Info{})
+	defer other.Close()
+	if _, err := cl.Pass(context.Background(), router.PassRequest{Policy: 4, Pin: "x"}, other.PublicKey()); err == nil {
+		t.Fatal("a pass from another router's key was taken")
+	}
+
+	srv.Close() // the far server is gone
+	mu.Lock()
+	asked = 0
+	mu.Unlock()
+	d := &Daemon{sys: sys, eng: engine.New(sys), cfg: config.Default(), logf: t.Logf, homeKick: make(chan struct{}, 1)}
+	d.setDirects([]directSpec{{router: f.PublicKey(), routerName: "Flat", policy: pol, client: cl}})
+	var ds []DirectStatus
+	for end := time.Now().Add(30 * time.Second); time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
+		ds = d.Directs()
+		if len(ds) == 1 && ds[0].State == "up" {
+			t.Fatalf("up with the far server gone: %+v", ds)
+		}
+		if len(ds) == 1 && ds[0].State == "waiting" {
+			break
+		}
+	}
+	mu.Lock()
+	n := asked
+	mu.Unlock()
+	if len(ds) != 1 || ds[0].State != "waiting" || ds[0].Error == "" || n != 1 {
+		t.Fatalf("far server down: %+v, asked %d times", ds, n)
+	}
+	t.Logf("failure: %s", ds[0].Error)
+	d.stopDirects()
+	d.setDirects([]directSpec{{router: f.PublicKey(), policy: pol, client: cl}})
+	if ds := d.Directs(); len(ds) != 0 {
+		t.Fatalf("a stopped daemon started a direct path: %+v", ds)
+	}
+}

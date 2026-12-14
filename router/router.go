@@ -57,6 +57,7 @@ type PassRequest struct {
 	Name     string `json:"name"`
 	Pin      string `json:"pin"`
 	MambaKey string `json:"mamba_key,omitempty"`
+	Nonce    string `json:"nonce"` // set by Client.Pass
 }
 
 // Pass is the router's answer: a token for one session with the
@@ -267,15 +268,38 @@ func (c *Client) Register(policy int, proto string, port int, dst netip.Addr) er
 	return nil
 }
 
+const passPrefix = "snake-client-pass-v1\n"
+
 // Pass asks the router for a pass (see PassRequest). The router asks
-// the far server, so this can take some seconds.
-func (c *Client) Pass(ctx context.Context, r PassRequest) (Pass, error) {
-	var p Pass
-	err := c.call(ctx, 25*time.Second, "/api/client/pass", r, &p)
-	if err == nil && (p.Token == "" || p.ID == "") {
-		err = errors.New("the router's answer has no pass")
+// the far server, so this can take some seconds. The answer must be
+// signed with key (the router's key, base64, as Hello gives it): the
+// token names the server the device then sends traffic to.
+func (c *Client) Pass(ctx context.Context, r PassRequest, key string) (Pass, error) {
+	r.Nonce = c.nonce()
+	var signed struct {
+		Pass string `json:"pass"`
+		Key  string `json:"key"`
+		Sig  string `json:"sig"`
 	}
-	return p, err
+	if err := c.call(ctx, 25*time.Second, "/api/client/pass", r, &signed); err != nil {
+		return Pass{}, err
+	}
+	pub, err := base64.StdEncoding.DecodeString(key)
+	if err != nil || len(pub) != ed25519.PublicKeySize || signed.Key != key {
+		return Pass{}, errors.New("the pass is not from the expected router")
+	}
+	sig, err := base64.StdEncoding.DecodeString(signed.Sig)
+	if err != nil || !ed25519.Verify(pub, []byte(passPrefix+r.Nonce+"\n"+signed.Pass), sig) {
+		return Pass{}, errors.New("the pass is not signed with the router's key")
+	}
+	var p Pass
+	if err := json.Unmarshal([]byte(signed.Pass), &p); err != nil {
+		return Pass{}, err
+	}
+	if p.Token == "" || p.ID == "" {
+		return Pass{}, errors.New("the router's answer has no pass")
+	}
+	return p, nil
 }
 
 // Heartbeat keeps passes alive. The answer lists the ids the router

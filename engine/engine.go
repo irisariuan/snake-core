@@ -343,7 +343,7 @@ func (e *Engine) plan(f decide.Flow) route {
 		case ok && rr.Mark != nil:
 			r.router = &rr
 			r.via = "router:" + rr.Name
-			r.direct, r.directName = rr.Direct, rr.Name
+			r.direct, r.directName = rr.Direct, raceName(rr.Direct, rr.Name)
 		case v.KillSwitch:
 			r.via = "block"
 			r.lost = v.RouterPolicy
@@ -377,7 +377,7 @@ func (e *Engine) plan(f decide.Flow) route {
 		r.thenDirect = !v.KillSwitch
 		if v.Via != "" {
 			if t := e.awayDirect[v.Policy]; t != nil {
-				r.direct, r.directName = t, "via:"+v.Via
+				r.direct, r.directName = t, raceName(t, "via:"+v.Via)
 			}
 		}
 	default:
@@ -394,15 +394,21 @@ var errKill = errors.New("no tunnel is usable and the kill switch is on")
 func (e *Engine) dial(ctx context.Context, r route, network string, dst netip.AddrPort) (net.Conn, string, bool, error) {
 	if r.direct != nil && dst.IsValid() && r.direct.Has(dst.Addr()) {
 		usual := func(ctx context.Context) (net.Conn, string, error) { return e.dialUsual(ctx, r, network, dst) }
+		// What a direct connection is recorded as going through: the
+		// router's policy, or away the tunnel to the router.
+		via := r.via
+		if via == "" && len(r.tuns) > 0 {
+			via = r.tuns[0].id
+		}
 		if network == "tcp" {
-			return e.race(ctx, r.directName, r.via, usual, r.direct, dst)
+			return e.race(ctx, r.directName, via, usual, r.direct, dst)
 		}
 		if e.races.preferDirect(r.directName) {
 			dctx, cancel := context.WithTimeout(ctx, e.DialTimeout)
 			c, err := r.direct.DialContext(dctx, network, dst.String())
 			cancel()
 			if err == nil {
-				return c, r.via, true, nil
+				return c, via, true, nil
 			}
 		}
 	}
