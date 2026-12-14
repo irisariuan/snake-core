@@ -166,3 +166,36 @@ func TestDeletedTunnelLeavesPolicies(t *testing.T) {
 		t.Fatalf("Validate: %v", err)
 	}
 }
+
+// Folders in folders: settings come from the innermost folder out, then
+// the global settings; an outer folder that is off turns all inside off.
+func TestNestedFolders(t *testing.T) {
+	c := Default()
+	c.Tunnels = []Tunnel{{ID: "g", Type: TypeWireGuard}, {ID: "o", Type: TypeWireGuard}}
+	c.Global = Settings{Tunnels: []string{"g"}, KillSwitch: Ptr(false), Leak: Leak{BlockDoT: Ptr(true)}}
+	c.Folders = []Folder{
+		{Name: "Inner", Parent: "Outer", Settings: Settings{Leak: Leak{BlockQUIC: Ptr(true)}}},
+		{Name: "Outer", Settings: Settings{Tunnels: []string{"o"}, KillSwitch: Ptr(true)}},
+		{Name: "Gone", Parent: "Deleted"},
+	}
+	c.Policies = []Policy{{ID: 1, Name: "deep", Enabled: true, Folder: "Inner"}}
+	if err := c.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	p := c.Effective(c.Policies[0])
+	if p.Tunnels[0] != "o" || !On(p.KillSwitch) || !On(p.Leak.BlockQUIC) || !On(p.Leak.BlockDoT) {
+		t.Errorf("nested: %+v", p)
+	}
+	if c.Folders[2].Parent != "" {
+		t.Error("a missing parent was kept")
+	}
+	c.Folders[1].Off = true
+	if c.Effective(c.Policies[0]).Enabled {
+		t.Error("outer folder off left the policy on")
+	}
+	c.Folders[1].Off = false
+	c.Folders[1].Parent = "Inner"
+	if c.Validate() == nil {
+		t.Error("folders inside each other were taken")
+	}
+}

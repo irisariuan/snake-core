@@ -306,28 +306,61 @@ type Settings struct {
 type Folder struct {
 	Name string `json:"name"`
 	Off  bool   `json:"off,omitempty"`
+	// Parent is the folder this one is in ("" for none). A folder's
+	// policies inherit from it, then from its parent, and so on, then
+	// from the global settings; a folder that is off turns off all
+	// that is in it.
+	Parent string `json:"parent,omitempty"`
+	// At places a folder that holds no policies (nor folders with
+	// policies) in the list: how many policies come before it. Apps
+	// keep it up to date; it does not change routing.
+	At *int `json:"at,omitempty"`
 	Settings
 }
 
+// folderChain lists the folder named name and the folders it is in,
+// innermost first. A loop or a missing folder ends the chain.
+func (c *Config) folderChain(name string) []Folder {
+	var chain []Folder
+	seen := map[string]bool{}
+	for name != "" && !seen[name] {
+		seen[name] = true
+		found := false
+		for _, f := range c.Folders {
+			if f.Name == name {
+				chain = append(chain, f)
+				name = f.Parent
+				found = true
+				break
+			}
+		}
+		if !found {
+			break
+		}
+	}
+	return chain
+}
+
 // Effective is the policy as it routes: its unset settings filled in
-// from its folder, then from the global settings, and turned off with
-// its folder.
+// from its folder, then from the folders that folder is in (innermost
+// first), then from the global settings; and turned off with any of
+// those folders.
 func (c *Config) Effective(p Policy) Policy {
 	base := c.Global
-	for _, f := range c.Folders {
-		if f.Name == p.Folder && p.Folder != "" {
-			if f.Off {
-				p.Enabled = false
-			}
-			base = Settings{
-				Tunnels:    f.Tunnels,
-				KillSwitch: over(f.KillSwitch, c.Global.KillSwitch),
-				Leak:       f.Leak.Over(c.Global.Leak),
-			}
-			if len(base.Tunnels) == 0 {
-				base.Tunnels = c.Global.Tunnels
-			}
-			break
+	chain := c.folderChain(p.Folder)
+	for i := len(chain) - 1; i >= 0; i-- {
+		f := chain[i]
+		if f.Off {
+			p.Enabled = false
+		}
+		tunnels := f.Tunnels
+		if len(tunnels) == 0 {
+			tunnels = base.Tunnels
+		}
+		base = Settings{
+			Tunnels:    tunnels,
+			KillSwitch: over(f.KillSwitch, base.KillSwitch),
+			Leak:       f.Leak.Over(base.Leak),
 		}
 	}
 	if len(p.Tunnels) == 0 {
@@ -828,6 +861,18 @@ func (c *Config) Validate() error {
 		folders[f.Name] = true
 		if err := checkSettings(fmt.Sprintf("folder %q", f.Name), f.Settings); err != nil {
 			return err
+		}
+	}
+	for i := range c.Folders {
+		f := &c.Folders[i]
+		// A folder whose parent was deleted moves to the top level.
+		if f.Parent == f.Name || (f.Parent != "" && !folders[f.Parent]) {
+			f.Parent = ""
+		}
+	}
+	for _, f := range c.Folders {
+		if chain := c.folderChain(f.Name); chain[len(chain)-1].Parent != "" {
+			return fmt.Errorf("folder %q is inside itself (through %q)", f.Name, chain[len(chain)-1].Name)
 		}
 	}
 	pids := map[int]bool{}
