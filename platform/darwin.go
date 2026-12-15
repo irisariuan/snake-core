@@ -33,6 +33,9 @@ import (
 //   - The system's resolvers get host routes into the utun: they are
 //     usually on the local network, which the two half routes do not
 //     cover, and the core must see the lookups to know names.
+//   - A resolver on the local network (most often the router itself)
+//     also gets a route of its own in the real interface's scope, so
+//     the core's bound sockets still find it on the link (linkRoute).
 type darwin struct {
 	dev  tun.Device
 	name string
@@ -48,9 +51,10 @@ type darwin struct {
 	added    [][]string // route delete arguments, to undo
 	// Routes that follow the real network, kept apart from added so a
 	// network change can move them (see Refresh).
-	scopes    []string            // families with a scoped default route of ours
-	endpoints map[netip.Addr]bool // protected tunnel endpoints
-	dns       map[netip.Addr]bool // resolvers routed into the utun
+	scopes    []string              // families with a scoped default route of ours
+	endpoints map[netip.Addr]bool   // protected tunnel endpoints
+	dns       map[netip.Addr]bool   // resolvers routed into the utun
+	links     map[netip.Addr]string // resolvers on the local network: the interface of their link route
 }
 
 // Open creates the utun and routes the device's traffic into it. It
@@ -59,7 +63,7 @@ func Open(name string) (System, error) {
 	if name == "" {
 		name = "utun"
 	}
-	d := &darwin{endpoints: map[netip.Addr]bool{}, dns: map[netip.Addr]bool{}, changes: make(chan struct{}, 1), rtsock: -1}
+	d := &darwin{endpoints: map[netip.Addr]bool{}, dns: map[netip.Addr]bool{}, links: map[netip.Addr]string{}, changes: make(chan struct{}, 1), rtsock: -1}
 	// With no network (a Mac starting up before Wi-Fi joined, or with
 	// none in reach) the interface and its routes are made all the
 	// same: Refresh fills in the network when one comes. Failing here
@@ -220,6 +224,8 @@ func (d *darwin) syncResolvers() {
 	want := map[netip.Addr]bool{}
 	for _, r := range resolvers() {
 		want[r] = true
+		// First, so the link-layer entry is never without a way back.
+		d.linkRoute(r)
 		if d.dns[r] {
 			continue
 		}
@@ -233,6 +239,67 @@ func (d *darwin) syncResolvers() {
 			delete(d.dns, r)
 		}
 	}
+	for r := range d.links {
+		if !want[r] {
+			d.dropLink(r)
+		}
+	}
+}
+
+// onLink reports whether a is on the real interface's own network: it
+// is reached on the link, not through the gateway. d.mu is held.
+func (d *darwin) onLink(a netip.Addr) bool {
+	a = a.Unmap()
+	for _, s := range strings.Split(d.addrs, ",") {
+		if p, err := netip.ParsePrefix(s); err == nil && p.Masked().Contains(a) && p.Addr() != a {
+			return true
+		}
+	}
+	return false
+}
+
+// OnLink reports whether a is on the network the Mac is connected to.
+func (d *darwin) OnLink(a netip.Addr) bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.onLink(a)
+}
+
+// linkRoute keeps a resolver on the local network reachable for the
+// core's own sockets. Its route into the utun hides the network's own
+// route from lookups in the real interface's scope (xnu bsd/net/route.c
+// rt_lookup_common: an unscoped best match on another interface is
+// dropped, and only routes of the scope are searched). The resolver's
+// link-layer (ARP) entry, a route of that scope, is still found while
+// it lives; once it is gone (expired, or the link went down and came
+// back) nothing can make a new one, and the lookup ends at the scoped
+// default route. When the resolver is the router, that route's gateway
+// is the address being looked up: every bound connection then fails at
+// once, to the router and through it (measured on macOS 26.7: curl
+// --interface fails in 2 ms until the entry can come back). A cloning
+// route for the address in the interface's scope, like the ones the
+// system keeps for interfaces that are not the primary one, gives such
+// lookups a route that makes link-layer entries again. d.mu is held.
+func (d *darwin) linkRoute(r netip.Addr) {
+	if !d.onLink(r) || d.realIf == "" {
+		return
+	}
+	if at, ok := d.links[r]; ok {
+		if at == d.realIf {
+			return
+		}
+		d.dropLink(r)
+	}
+	exists, err := routeCmd("-n", "add", family(r), "-net", netip.PrefixFrom(r, r.BitLen()).String(), "-interface", d.realIf, "-ifscope", d.realIf, "-cloning")
+	if err == nil || exists {
+		d.links[r] = d.realIf
+	}
+}
+
+// dropLink removes a resolver's link route. d.mu is held.
+func (d *darwin) dropLink(r netip.Addr) {
+	routeCmd("-n", "delete", family(r), "-net", netip.PrefixFrom(r, r.BitLen()).String(), "-ifscope", d.links[r])
+	delete(d.links, r)
 }
 
 func family(a netip.Addr) string {
@@ -295,6 +362,10 @@ func (d *darwin) Refresh() (bool, error) {
 	// (192.168.1.1); the Mac's own address on it tells the networks apart.
 	changed := iface != d.realIf || idx != d.realIdx || gw4 != d.gw4 || gw6 != d.gw6 || addrs != d.addrs
 	if changed {
+		// The link routes belong to the network that was left.
+		for r := range d.links {
+			d.dropLink(r)
+		}
 		d.dropScopes()
 		d.realIf, d.realIdx, d.gw4, d.gw6, d.addrs = iface, idx, gw4, gw6, addrs
 		d.addScopes()
@@ -347,6 +418,20 @@ func (d *darwin) Protect(endpoint netip.Addr) error {
 
 // protectLocked adds or moves an endpoint's host route. d.mu is held.
 func (d *darwin) protectLocked(ep netip.Addr) error {
+	// An endpoint on the local network (a server at home, or the router
+	// itself) is reached on the link: the half routes do not cover it,
+	// and a route through the gateway would send its packets the long
+	// way round (or, for the gateway itself, be refused: xnu rt_setgate
+	// "a host route with the destination equal to the gateway").
+	if d.onLink(ep) {
+		// Its route through the gateway of the network before a change
+		// goes (not a resolver's route into the utun, which has the
+		// same destination).
+		if d.endpoints[ep] && !d.dns[ep] {
+			routeCmd("-n", "delete", family(ep), "-host", ep.String())
+		}
+		return nil
+	}
 	gw := d.gw4
 	if !ep.Is4() {
 		// A link-local gateway keeps its %interface: route needs it.
@@ -412,6 +497,9 @@ func (d *darwin) Close() error {
 		routeCmd("-n", "delete", family(r), r.String())
 	}
 	d.dns = map[netip.Addr]bool{}
+	for r := range d.links {
+		d.dropLink(r)
+	}
 	d.dropScopes()
 	for i := len(d.added) - 1; i >= 0; i-- {
 		routeCmd(d.added[i]...)

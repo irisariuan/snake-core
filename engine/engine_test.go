@@ -705,3 +705,49 @@ func TestAbandonedAttempt(t *testing.T) {
 		t.Errorf("counted: %+v -> %+v", before, after)
 	}
 }
+
+// linkWorld is a platform that knows the network it is connected to.
+type linkWorld struct {
+	appWorld
+	net netip.Prefix
+}
+
+func (w linkWorld) OnLink(a netip.Addr) bool { return w.net.Contains(a) }
+
+// The router is the network's resolver, so its address comes through
+// the capture: an app with a policy must still reach the router's own
+// pages directly, as it reaches every other device at home.
+func TestLocalNetworkIsDirect(t *testing.T) {
+	r := newRig(t, []config.Policy{
+		{ID: 1, Name: "browser", Enabled: true, Tunnels: []string{"nyc"}, Apps: []string{"/Applications/Safari.app"}},
+		{ID: 2, Name: "no telemetry", Enabled: true, Action: config.ActionBlock, Apps: []string{"name:telemetryd"}},
+		{ID: 3, Name: "everything", Enabled: true, Tunnels: []string{"tokyo"}, CIDRs: []string{"0.0.0.0/0"}},
+	})
+	safari := config.App{Path: "/Applications/Safari.app/Contents/MacOS/Safari"}
+	r.e.plat = linkWorld{appWorld{r.w, map[string]config.App{
+		"192.168.1.1:80":  safari,
+		"192.168.1.9:80":  {Path: "/usr/libexec/telemetryd"},
+		"192.168.2.1:80":  safari,
+		"192.0.2.2:443":   safari,
+		"192.168.1.1:443": {Path: "/usr/bin/curl"},
+	}}, netip.MustParsePrefix("192.168.1.0/24")}
+	for dst, want := range map[string]string{
+		"192.168.1.1:80":  "direct:192.168.1.1:80",  // the router, from an app with a tunnel policy
+		"192.168.1.9:80":  "direct:192.168.1.9:80",  // from a blocked app
+		"192.168.1.1:443": "direct:192.168.1.1:443", // the address policy does not take it either
+		"192.168.2.1:80":  "nyc:192.168.2.1:80",     // another private network is not this one
+		"192.0.2.2:443":   "nyc:192.0.2.2:443",
+	} {
+		if got, err := r.get(t, dst); err != nil || got != want {
+			t.Errorf("%s: %q %v, want %q", dst, got, err, want)
+		}
+	}
+	if _, err := r.get(t, "192.168.1.1:80"); err != nil {
+		t.Fatal(err)
+	}
+	if rec := last(t, r.e); rec.Verdict.PolicyName != LocalName || rec.Via != "direct" {
+		t.Errorf("record: %+v", rec)
+	}
+	// Lookups still go where the policies send them.
+	r.lookup(t, "plain.example")
+}

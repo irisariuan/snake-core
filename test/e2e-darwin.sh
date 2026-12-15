@@ -91,6 +91,27 @@ if [ -S "$BIN/snake.sock" ]; then
 
 	check "lookup through the helper" "$([ -n "$($T lookup "$RESOLVER" github.com | grep -v ERROR)" ] && echo yes)" "yes"
 	check "direct connection through the helper" "$($T connect "$GH:443")" "connected"
+	# The router's link-layer entry going away (it expires, or the link
+	# drops and comes back) must not cut the helper off. On the runner
+	# the router is the resolver, whose address is routed into the utun.
+	GWAY=$(echo "$ROUTES" | awk '$1=="default" && $2 !~ /link/ {print $2; exit}')
+	REALIF=$(echo "$ROUTES" | awk '$1=="default" && $2 !~ /link/ {print $4; exit}')
+	echo "router: $GWAY on $REALIF"
+	if [ "$GWAY" = "$RESOLVER" ]; then
+		check "the resolver on this network has a link route" "$(echo "$ROUTES" | awk -v r="$RESOLVER/32" -v i="$REALIF" '$1==r && $3 ~ /C/ && $3 ~ /I/ && $4==i' | wc -l | tr -d ' ')" "1"
+		arp -d "$RESOLVER" ifscope "$REALIF" 2>&1 || arp -d "$RESOLVER" 2>&1
+		check "direct connection after the router's link-layer entry went" "$($T connect "$GH:443")" "connected"
+		check "lookup after it" "$([ -n "$($T lookup "$RESOLVER" github.com | grep -v ERROR)" ] && echo yes)" "yes"
+		check "the entry is back" "$(arp -n "$RESOLVER" | grep -c ' at [0-9a-f]')" "1"
+		# A connection to the router itself comes through the capture
+		# (its address is the resolver's): no policy takes it.
+		"$BIN/blockedtool" connect "$RESOLVER:9" >/dev/null 2>&1
+		sleep 1
+		check "connection to the router is left alone" "$(api http://snake/v1/records | sed 's/},{"time"/}\
+{"time"/g' | grep "\"dst\":\"$RESOLVER:9\"" | grep -c '"via":"direct"')" "1"
+	else
+		echo "skip: the router is not the resolver here"
+	fi
 	check "policy address through the tunnel" "$($T get 10.9.0.1:80 | cut -d: -f1)" "tunnel 10.9.0.2"
 	check "blocked app is refused" "$("$BIN/blockedtool" connect "$GH:443" | grep -c ERROR)" "1"
 	# A program started by a program a children: rule names follows the
@@ -186,6 +207,7 @@ fi
 
 kill $SNK 2>/dev/null; wait $SNK 2>/dev/null
 kill $DOG 2>/dev/null
+check "after stop: link routes gone" "$(netstat -nr -f inet | awk '$1 ~ /\/32$/ && $3 ~ /C/ && $3 ~ /I/ && $3 ~ /S/' | wc -l | tr -d ' ')" "0"
 check "after stop: half routes gone" "$(netstat -nr -f inet | awk '$1=="0/1"||$1=="128.0/1"' | wc -l | tr -d ' ')" "0"
 check "after stop: internet reachable" "$($T connect "$GH:443")" "connected"
 kill $SRV $SNKY $WAITER 2>/dev/null

@@ -324,11 +324,27 @@ type namedTunnel struct {
 	t  Tunnel
 }
 
+// LocalName is what the records name as the policy of a connection to
+// a device on the network this one is connected to.
+const LocalName = "Local Network"
+
 // plan decides a flow and lists the ways to try, in order.
 func (e *Engine) plan(f decide.Flow) route {
 	e.mu.RLock()
 	defer e.mu.RUnlock()
 	f.At = e.at
+	// A connection to a device on the network this one is connected to
+	// goes there as it is, whatever the policies say. Such connections
+	// do not come here at all on the systems that can tell (the
+	// network's own route wins over the capture's); the one exception
+	// is a resolver on that network, most often the router, whose
+	// address is routed here for its lookups. Without this an app with
+	// a policy could reach every device at home but the router.
+	if f.Network != "" && f.Dst.IsValid() {
+		if l, ok := e.plat.(interface{ OnLink(netip.Addr) bool }); ok && l.OnLink(f.Dst) {
+			return route{v: decide.Verdict{Action: config.ActionDirect, PolicyName: LocalName}, via: "direct"}
+		}
+	}
 	v := e.dec.Decide(f)
 	if e.pause.Active(time.Now()) && !(e.pause.KeepKill && v.Matched && v.KillSwitch) {
 		return route{v: decide.Verdict{Action: config.ActionDirect, PolicyName: "Paused"}, via: "direct"}
