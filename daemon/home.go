@@ -58,18 +58,55 @@ type HomeStatus struct {
 // HomeEvery is how often the network is looked at again.
 var HomeEvery = 30 * time.Second
 
+// HomeRetry is how soon the network is looked at again after the home
+// router did not answer, and HomeMisses how many such looks in a row
+// are needed before the device counts as away. One request that got no
+// answer (a busy router, a moment without Wi-Fi) must not turn the
+// device away from home: every connection handed to the router would
+// be refused, or go another way, until the next look. A network that
+// really changed is noticed apart from this (NetworkChanged), and
+// forgets the router at once.
+var (
+	HomeRetry  = 3 * time.Second
+	HomeMisses = 3
+)
+
+// seenRouter is what the last look at the network found: the snake
+// router there and how its policies are reached. It does not depend on
+// the configuration, so a saved configuration is applied to it without
+// asking the router again.
+type seenRouter struct {
+	gw      netip.Addr
+	client  *router.Client
+	hello   router.Hello
+	marking string
+	// asked: the router's key was a saved one, so it was asked whether
+	// the tag arrives (marking is known).
+	asked bool
+	// misses counts looks in a row that got no answer from this router
+	// (noAnswer) or no tag through to it (noTag).
+	noAnswer, noTag int
+}
+
 // WatchHome keeps the home state current until ctx ends. Changes of the
 // configuration and waking from sleep trigger a look of their own.
 func (d *Daemon) WatchHome(ctx context.Context) {
-	t := time.NewTicker(HomeEvery)
-	defer t.Stop()
 	for {
 		d.CheckHome(ctx)
+		d.mu.Lock()
+		wait := HomeEvery
+		if s := d.seen; s != nil && (s.noAnswer > 0 || s.noTag > 0) {
+			wait = HomeRetry
+		}
+		d.mu.Unlock()
+		t := time.NewTimer(wait)
 		select {
 		case <-ctx.Done():
+			t.Stop()
 			return
 		case <-t.C:
 		case <-d.homeKick:
+			t.Stop()
 		}
 	}
 }
@@ -84,17 +121,22 @@ func (d *Daemon) kickHome() {
 
 // CheckHome looks at the network once and tells the engine.
 func (d *Daemon) CheckHome(ctx context.Context) HomeStatus {
-	cfg := d.Config()
-	st, routes, home := d.lookHome(ctx, cfg)
+	d.mu.Lock()
+	cfg, prev, gen := d.cfg, d.seen, d.seenGen
+	d.mu.Unlock()
+	seen, problem := d.probeHome(ctx, cfg, prev)
+	st, routes, home := d.homeFor(cfg, seen, problem)
 	// A configuration saved meanwhile looks again (apply kicks it).
 	if d.Config() == cfg {
 		d.lookDirect(ctx, cfg, home, routes)
 	}
 	st.Checked = time.Now()
 	d.mu.Lock()
-	// A configuration saved while this ran decides again.
-	if d.cfg == cfg {
+	// A configuration saved while this ran decides again, and so does
+	// a network that changed meanwhile.
+	if d.cfg == cfg && d.seenGen == gen {
 		was := d.home.State
+		d.seen = seen
 		d.home = st
 		at := ""
 		if st.State == HomeAt {
@@ -110,16 +152,45 @@ func (d *Daemon) CheckHome(ctx context.Context) HomeStatus {
 	return st
 }
 
-func (d *Daemon) lookHome(ctx context.Context, cfg *config.Config) (HomeStatus, map[string]engine.RouterRoute, *homeRouter) {
-	st := HomeStatus{State: HomeOff, Policies: []router.Policy{}}
-	if !cfg.WatchesRouters() {
-		return st, nil, nil
+// forgetRouterLocked drops what was seen of the network's router: the
+// device moved to another network. d.mu is held.
+func (d *Daemon) forgetRouterLocked() {
+	d.seen = nil
+	d.seenGen++
+}
+
+// applyHomeLocked puts a new configuration to use on the network as it
+// was last seen, without asking the router again: at home, connections
+// keep being handed to the router while the settings are saved. The
+// look that follows (kickHome) checks the router and adds the direct
+// paths. d.mu is held.
+func (d *Daemon) applyHomeLocked(cfg *config.Config) {
+	st, routes, _ := d.homeFor(cfg, d.seen, "")
+	if st.State == HomeAt && !d.seen.asked {
+		// A router saved just now: how its policies are reached was
+		// not asked yet. The look that follows does.
+		st, routes = HomeStatus{State: HomeAway, Policies: []router.Policy{}}, nil
 	}
-	st.State = HomeAway
+	st.Checked = d.home.Checked
+	at := ""
+	if st.State == HomeAt {
+		at = st.Key
+	}
+	d.home = st
+	d.eng.SetHome(at, routes)
+}
+
+// probeHome asks the network's router who it is and whether a tag on
+// the packets reaches it. It returns nil and the reason when no snake
+// router answered. prev is what the look before found: the same router
+// not answering once or twice is still there.
+func (d *Daemon) probeHome(ctx context.Context, cfg *config.Config, prev *seenRouter) (*seenRouter, string) {
+	if !cfg.WatchesRouters() {
+		return nil, ""
+	}
 	gw := d.sys.Gateway()
 	if !gw.IsValid() {
-		st.Error = "this network has no router"
-		return st, nil, nil
+		return nil, "this network has no router"
 	}
 	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
@@ -139,10 +210,50 @@ func (d *Daemon) lookHome(ctx context.Context, cfg *config.Config) (HomeStatus, 
 		}
 	}
 	if cl == nil {
-		st.Error = "no snake router on this network: " + err.Error()
+		if prev != nil && prev.gw == gw && prev.noAnswer+1 < HomeMisses {
+			keep := *prev
+			keep.noAnswer++
+			return &keep, ""
+		}
+		return nil, "no snake router on this network: " + err.Error()
+	}
+	seen := &seenRouter{gw: gw, client: cl, hello: h}
+	if _, ok := cfg.SavedRouter(h.Key); !ok {
+		return seen, ""
+	}
+	// Does a DSCP value reach the router from here? Ask again with one.
+	seen.asked = true
+	if len(h.Info.Policies) > 0 {
+		probe := h.Info.Policies[0].Tag
+		if h2, err := cl.Hello(ctx, probe); err == nil && h2.Key == h.Key && h2.SeenDSCP == probe {
+			seen.marking = "tag"
+		} else if err != nil && prev != nil && prev.gw == gw && prev.hello.Key == h.Key && prev.marking == "tag" && prev.noTag+1 < HomeMisses {
+			// The question got no answer; that does not say the tag
+			// stopped arriving.
+			seen.marking, seen.noTag = "tag", prev.noTag+1
+		}
+	}
+	if seen.marking == "" && h.Info.Flows {
+		seen.marking = "register"
+	}
+	return seen, ""
+}
+
+// homeFor works out the home state of a configuration on the network as
+// seen: the status, the routes to the router's policies the device's
+// policies use there, and the saved router the device is at.
+func (d *Daemon) homeFor(cfg *config.Config, seen *seenRouter, problem string) (HomeStatus, map[string]engine.RouterRoute, *homeRouter) {
+	st := HomeStatus{State: HomeOff, Policies: []router.Policy{}}
+	if !cfg.WatchesRouters() {
 		return st, nil, nil
 	}
-	st.Router, st.Key, st.Fingerprint, st.Version = gw.String(), h.Key, router.Fingerprint(h.Key), h.Info.Version
+	st.State = HomeAway
+	if seen == nil {
+		st.Error = problem
+		return st, nil, nil
+	}
+	cl, h, marking := seen.client, seen.hello, seen.marking
+	st.Router, st.Key, st.Fingerprint, st.Version = seen.gw.String(), h.Key, router.Fingerprint(h.Key), h.Info.Version
 	if h.Info.Policies != nil {
 		st.Policies = h.Info.Policies
 	}
@@ -154,18 +265,6 @@ func (d *Daemon) lookHome(ctx context.Context, cfg *config.Config) (HomeStatus, 
 	st.State = HomeAt
 	st.Name, st.Group = saved.Name, saved.Group
 	d.rememberRouter(saved.Key, cl.Addr())
-
-	// Does a DSCP value reach the router from here? Ask again with one.
-	marking := ""
-	if len(h.Info.Policies) > 0 {
-		probe := h.Info.Policies[0].Tag
-		if h2, err := cl.Hello(ctx, probe); err == nil && h2.Key == h.Key && h2.SeenDSCP == probe {
-			marking = "tag"
-		}
-	}
-	if marking == "" && h.Info.Flows {
-		marking = "register"
-	}
 	st.Marking = marking
 
 	offered := map[string]router.Policy{}

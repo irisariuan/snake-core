@@ -56,7 +56,11 @@ type Daemon struct {
 	waiting map[string]time.Time
 
 	homeKick chan struct{}
-	direct   directs // direct paths to router policies' far servers (direct.go)
+	// seen is the router the last look at the network found (nil: none
+	// answered); seenGen changes when the network does.
+	seen    *seenRouter
+	seenGen int
+	direct  directs // direct paths to router policies' far servers (direct.go)
 
 	resolverTurn atomic.Uint32 // which of the host's resolvers is asked next
 }
@@ -173,13 +177,13 @@ func (d *Daemon) swapConfig(cfg *config.Config) []string {
 	d.cfg = cfg
 	d.eng.SetWaiting(maps.Clone(d.waiting))
 	d.eng.Set(decide.New(cfg, nil), map[string]engine.Tunnel{})
-	// Until the network was looked at with this configuration, the
-	// device counts as away: its own tunnels and kill switches apply.
-	d.eng.SetHome("", nil)
-	d.home = HomeStatus{State: HomeOff, Policies: []router.Policy{}}
-	if cfg.WatchesRouters() {
-		d.home.State = HomeAway
-	}
+	// The network did not change with the configuration: at the home
+	// router the device stays at home, with the new policies. (Counting
+	// as away until the next look refused, or sent another way, every
+	// connection handed to the router after each save.) The look that
+	// follows asks the router again.
+	d.applyHomeLocked(cfg)
+	d.kickHome()
 	d.mu.Unlock()
 	for _, t := range old {
 		t.Close()
@@ -825,7 +829,11 @@ func (d *Daemon) renewLocked() {
 		d.eng.SetWaiting(maps.Clone(d.waiting))
 	}
 	// Another network: it may be home, or no longer home.
+	d.forgetRouterLocked()
 	d.eng.SetHome("", nil)
+	if d.cfg.WatchesRouters() {
+		d.eng.AwaitHome()
+	}
 	d.eng.SetAwayDirect(nil)
 	d.kickHome() // direct paths get the new network's router there
 }

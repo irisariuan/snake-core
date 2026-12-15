@@ -102,6 +102,8 @@ type Engine struct {
 	awayDirect map[int]Tunnel
 	races      raceStats
 	at         string
+	// homeBy: see AwaitHome (zero: not waiting).
+	homeBy time.Time
 
 	// pause: see Pause.
 	pause Pause
@@ -246,6 +248,24 @@ func (e *Engine) SetAwayDirect(m map[int]Tunnel) {
 func (e *Engine) SetHome(at string, routes map[string]RouterRoute) {
 	e.mu.Lock()
 	e.at, e.home = at, routes
+	e.homeBy = time.Time{}
+	e.notifyLocked()
+	e.mu.Unlock()
+}
+
+// HomeWait is how long new connections wait for the answer to "is this
+// network home?" after AwaitHome.
+var HomeWait = 3 * time.Second
+
+// AwaitHome says that the network changed and SetHome will follow
+// shortly with what it is. Until then (HomeWait at most) new connections
+// and lookups wait instead of being decided as away from home: decided
+// at once, a connection meant for the home router would be refused by
+// its kill switch, or leave another way, in the moment the network is
+// looked at again.
+func (e *Engine) AwaitHome() {
+	e.mu.Lock()
+	e.homeBy = time.Now().Add(HomeWait)
 	e.mu.Unlock()
 }
 
@@ -471,7 +491,16 @@ func (e *Engine) planWait(f decide.Flow) route {
 	for {
 		e.mu.RLock()
 		ch := e.setCh
+		home := time.Until(e.homeBy)
 		e.mu.RUnlock()
+		if home > 0 {
+			// Whether this network is home is being found out.
+			select {
+			case <-ch:
+			case <-time.After(home):
+			}
+			continue
+		}
 		r := e.plan(f)
 		left := time.Until(deadline)
 		if len(r.tuns) > 0 || len(r.held) == 0 || left <= 0 {
