@@ -88,6 +88,11 @@ type Engine struct {
 	mu      sync.RWMutex
 	dec     *decide.Engine
 	tunnels map[string]Tunnel
+	// waiting are tunnels expected to be usable soon (SetWaiting), by
+	// id, until when; setCh is closed and replaced at every Set and
+	// SetWaiting, for connections that wait for a tunnel.
+	waiting map[string]time.Time
+	setCh   chan struct{}
 
 	// at is the key of the saved router whose network the device is
 	// on ("" away) and home the routes to that router's policies, by
@@ -116,6 +121,9 @@ type Engine struct {
 
 	// DialTimeout bounds one outside connection attempt.
 	DialTimeout time.Duration
+	// HoldTimeout is how long a new connection waits for a tunnel that
+	// is still starting (SetWaiting) before it is refused.
+	HoldTimeout time.Duration
 	// UDPIdle ends a UDP conversation with no datagrams.
 	UDPIdle time.Duration
 }
@@ -132,7 +140,9 @@ func New(p Platform) *Engine {
 		names:       newNames(50000),
 		recs:        make([]Record, 0, recordsKept),
 		DialTimeout: 10 * time.Second,
+		HoldTimeout: 10 * time.Second,
 		UDPIdle:     60 * time.Second,
+		setCh:       make(chan struct{}),
 	}
 }
 
@@ -141,7 +151,35 @@ func New(p Platform) *Engine {
 func (e *Engine) Set(dec *decide.Engine, tunnels map[string]Tunnel) {
 	e.mu.Lock()
 	e.dec, e.tunnels = dec, tunnels
+	e.notifyLocked()
 	e.mu.Unlock()
+}
+
+// SetWaiting names the tunnels that are expected to be usable soon,
+// each until when (the zero time: until the next SetWaiting): starting,
+// waiting for a network, or reconnecting after the device changed
+// network or woke up. While a policy's tunnel waits, the policy never
+// falls back to going out directly, whatever its kill switch says: its
+// connections and lookups wait for the tunnel (up to HoldTimeout) or
+// are refused. The kill switch's fallback is for a tunnel that failed,
+// not for one that is on its way.
+func (e *Engine) SetWaiting(w map[string]time.Time) {
+	e.mu.Lock()
+	e.waiting = w
+	e.notifyLocked()
+	e.mu.Unlock()
+}
+
+// notifyLocked wakes connections that wait for a tunnel. e.mu is held.
+func (e *Engine) notifyLocked() {
+	close(e.setCh)
+	e.setCh = make(chan struct{})
+}
+
+// waitingLocked reports whether tunnel id is expected soon. e.mu is held.
+func (e *Engine) waitingLocked(id string, now time.Time) bool {
+	until, ok := e.waiting[id]
+	return ok && (until.IsZero() || now.Before(until))
 }
 
 // SetResolvers names resolver addresses that exist only inside the
@@ -313,6 +351,13 @@ type route struct {
 	// skipped says, per tunnel of the policy that cannot carry this
 	// connection, why not.
 	skipped []string
+	// held are the policy's tunnels that are not usable now but
+	// expected soon (SetWaiting): the connection waits for them and
+	// never goes out directly meanwhile.
+	held []string
+	// hold: one of the policy's tunnels is expected soon, so the
+	// connection never goes out directly.
+	hold bool
 	// direct is a second way raced against the first (race.go), named
 	// directName in the race statistics.
 	direct     Tunnel
@@ -351,8 +396,18 @@ func (e *Engine) plan(f decide.Flow) route {
 			r.via = "direct"
 		}
 	case config.ActionTunnel:
+		now := time.Now()
+		hold := false
 		for _, id := range v.Tunnels {
 			t, ok := e.tunnels[id]
+			if e.waitingLocked(id, now) {
+				hold = true
+				if !ok {
+					r.held = append(r.held, id)
+					r.skipped = append(r.skipped, id+" is still connecting")
+					continue
+				}
+			}
 			switch {
 			case !ok:
 				r.skipped = append(r.skipped, id+" is not connected")
@@ -374,7 +429,8 @@ func (e *Engine) plan(f decide.Flow) route {
 				r.tuns = append(r.tuns, namedTunnel{id, t})
 			}
 		}
-		r.thenDirect = !v.KillSwitch
+		r.thenDirect = !v.KillSwitch && !hold
+		r.hold = hold
 		if v.Via != "" {
 			if t := e.awayDirect[v.Policy]; t != nil {
 				r.direct, r.directName = t, raceName(t, "via:"+v.Via)
@@ -387,6 +443,30 @@ func (e *Engine) plan(f decide.Flow) route {
 }
 
 var errKill = errors.New("no tunnel is usable and the kill switch is on")
+
+// errHeld: a policy without kill switch whose tunnel is on its way does
+// not go out directly meanwhile.
+var errHeld = errors.New("the tunnel is still connecting; the connection was not let out directly meanwhile")
+
+// planWait plans a flow; when the policy's tunnels are all still
+// starting, it waits up to HoldTimeout for one of them first.
+func (e *Engine) planWait(f decide.Flow) route {
+	deadline := time.Now().Add(e.HoldTimeout)
+	for {
+		e.mu.RLock()
+		ch := e.setCh
+		e.mu.RUnlock()
+		r := e.plan(f)
+		left := time.Until(deadline)
+		if len(r.tuns) > 0 || len(r.held) == 0 || left <= 0 {
+			return r
+		}
+		select {
+		case <-ch:
+		case <-time.After(left):
+		}
+	}
+}
 
 // dial opens the outside connection for a route. It returns the way it
 // went out, and whether it went on the direct path to the far server
@@ -447,6 +527,12 @@ func (e *Engine) dialUsual(ctx context.Context, r route, network string, dst net
 		c, err := e.dialDirect(ctx, network, dst)
 		return c, "direct", err
 	}
+	if !r.v.KillSwitch && (len(r.held) > 0 || len(r.tuns) > 0 && r.hold) {
+		if len(tried) == 0 {
+			return nil, "block", errHeld
+		}
+		return nil, "block", fmt.Errorf("%w (%s)", errHeld, strings.Join(tried, "; "))
+	}
 	if len(r.tuns) == 0 {
 		// Nothing was tried: say why, so an IPv6 address refused for
 		// an IPv4-only tunnel does not read like a broken tunnel.
@@ -488,7 +574,7 @@ func (e *Engine) TCP(src, dst netip.AddrPort, accept func() (net.Conn, error), r
 		return
 	}
 	chain := e.names.get(dst.Addr())
-	r := e.plan(decide.Flow{App: app, Names: chain, Dst: dst.Addr(), Network: "tcp", Port: dst.Port()})
+	r := e.planWait(decide.Flow{App: app, Names: chain, Dst: dst.Addr(), Network: "tcp", Port: dst.Port()})
 	rec := Record{Time: time.Now(), Network: "tcp", App: app, Dst: dst.String(), Verdict: r.v, Via: r.via}
 	if len(chain) > 0 {
 		rec.Name = chain[0]
@@ -572,7 +658,7 @@ func (e *Engine) UDP(src, dst netip.AddrPort, in net.Conn) {
 	}
 	app := e.plat.App("udp", src, dst)
 	chain := e.names.get(dst.Addr())
-	r := e.plan(decide.Flow{App: app, Names: chain, Dst: dst.Addr(), Network: "udp", Port: dst.Port()})
+	r := e.planWait(decide.Flow{App: app, Names: chain, Dst: dst.Addr(), Network: "udp", Port: dst.Port()})
 	rec := Record{Time: time.Now(), Network: "udp", App: app, Dst: dst.String(), Verdict: r.v, Via: r.via}
 	if len(chain) > 0 {
 		rec.Name = chain[0]
@@ -695,7 +781,7 @@ func (e *Engine) resolve(app config.App, server netip.AddrPort, network string, 
 	}
 	var r route
 	if ok {
-		r = e.plan(decide.Flow{App: app, Names: []string{name}})
+		r = e.planWait(decide.Flow{App: app, Names: []string{name}})
 	} else {
 		r = route{via: "direct"}
 	}
@@ -716,9 +802,20 @@ func (e *Engine) resolve(app config.App, server netip.AddrPort, network string, 
 		id, at := e.dec.OtherDNS(), e.at
 		t, up := e.tunnels[id]
 		paused := e.pause.Active(time.Now())
+		waiting := e.waitingLocked(id, time.Now())
 		e.mu.RUnlock()
-		if id != "" && at == "" && up && !paused {
-			r.tuns, r.thenDirect = []namedTunnel{{id, t}}, true
+		if id != "" && at == "" && !paused {
+			switch {
+			case up:
+				// Directly only when the tunnel failed to answer, not
+				// while it is on its way.
+				r.tuns, r.thenDirect, r.hold = []namedTunnel{{id, t}}, !waiting, waiting
+				if waiting {
+					r.via = ""
+				}
+			case waiting:
+				r.via, r.held, r.hold = "", []string{id}, true
+			}
 		}
 	}
 	var resp []byte

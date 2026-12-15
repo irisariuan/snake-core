@@ -262,3 +262,59 @@ func TestNetworkChangeSeenAtOnce(t *testing.T) {
 	sys.set(false, 7)
 	waitFor(t, 2*time.Second, "the change was looked at", func() bool { return sys.looks.Load() > 0 })
 }
+
+// The helper tells the engine which tunnels are on their way, so their
+// policies never go out directly meanwhile (engine
+// TestNoLeakWhileTunnelWaits shows the effect): from Start until each
+// tunnel is up, the whole time there is no network, and for Settle after
+// the network changed or came back. A tunnel that failed to open is not
+// waited for: the kill switch settings decide.
+func TestTunnelsWaitAcrossNetworkChanges(t *testing.T) {
+	_, good := allowedSnakey(t)
+	path := saveConfig(t,
+		config.Tunnel{ID: "snk", Name: "S", Type: config.TypeSnakey, Enabled: true, Conf: good},
+		config.Tunnel{ID: "bad", Name: "B", Type: config.TypeOpenVPN, Enabled: true, Conf: "client\nremote 192.0.2.1 1194\n"})
+	sys := newWatchSys()
+	d, err := Start(path, sys, t.Logf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	waiting := func(id string) (bool, time.Time) {
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		u, ok := d.waiting[id]
+		return ok && (u.IsZero() || time.Now().Before(u)), u
+	}
+	if w, u := waiting("snk"); !w || !u.IsZero() {
+		t.Fatalf("right after Start: waiting %v until %v", w, u)
+	}
+	waitFor(t, 5*time.Second, "both tunnels opened or failed", func() bool {
+		return tunnelState(d, "snk").Running && tunnelState(d, "bad").Error != "starting"
+	})
+	if w, u := waiting("snk"); !w || time.Until(u) < Settle-2*time.Second {
+		t.Fatalf("just up: waiting %v until %v", w, u)
+	}
+	if w, _ := waiting("bad"); w {
+		t.Fatalf("a tunnel that failed (%s) is still waited for", tunnelState(d, "bad").Error)
+	}
+
+	d.setOffline(true)
+	for _, id := range []string{"snk", "bad"} {
+		if w, u := waiting(id); !w || !u.IsZero() {
+			t.Fatalf("offline, %s: waiting %v until %v", id, w, u)
+		}
+	}
+	d.setOffline(false)
+	if w, u := waiting("snk"); !w || u.IsZero() || time.Until(u) < Settle-2*time.Second {
+		t.Fatalf("back online: waiting %v until %v", w, u)
+	}
+
+	d.mu.Lock()
+	d.waiting["snk"] = time.Now().Add(-time.Second) // long settled
+	d.mu.Unlock()
+	d.NetworkChanged()
+	if w, _ := waiting("snk"); !w {
+		t.Fatal("not waited for after a network change")
+	}
+}
