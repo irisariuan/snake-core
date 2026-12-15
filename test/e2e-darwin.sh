@@ -75,9 +75,14 @@ SNK=$!
 DOG=$!
 for i in $(seq 50); do [ -S "$BIN/snake.sock" ] && break; sleep 0.1; done
 api() { curl -s -m 5 --unix-socket "$BIN/snake.sock" "$@"; }
+# Routing starts at once and the tunnels connect in the background:
+# wait until none is still starting.
+for i in $(seq 300); do S=$(api http://snake/v1/status); echo "$S" | grep -q '"version"' && ! echo "$S" | grep -q '"error":"starting"' && break; sleep 0.1; done
 
 if [ -S "$BIN/snake.sock" ]; then
 	check "helper started" "yes" "yes"
+	# Start times, measured by the helper itself.
+	grep -E 'ready in|routing started|ready after' "$BIN/snaked.log"
 	STATUS=$(api http://snake/v1/status)
 	IF=$(echo "$STATUS" | sed -n 's/.*"interface":"\([^"]*\)".*/\1/p')
 	echo "interface: $IF"

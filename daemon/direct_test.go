@@ -171,6 +171,7 @@ func (loopTunnel) Has(netip.Addr) bool                   { return true }
 func (loopTunnel) DNS() []netip.Addr                     { return nil }
 func (loopTunnel) Close()                                {}
 func (loopTunnel) refresh()                              {}
+func (loopTunnel) setOffline(bool)                       {}
 func (loopTunnel) counters() (uint64, uint64, time.Time) { return 0, 0, time.Time{} }
 
 // Away, a policy that hands its connections to a saved router, and that

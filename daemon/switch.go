@@ -91,10 +91,12 @@ func (s *Switch) Start() error {
 	if s.d != nil {
 		return nil
 	}
+	began := time.Now()
 	sys, err := s.open()
 	if err != nil {
 		return err
 	}
+	opened := time.Since(began)
 	d, err := Start(s.path, sys, s.logf)
 	if err != nil {
 		sys.Close()
@@ -119,7 +121,8 @@ func (s *Switch) Start() error {
 	}()
 	s.d, s.handler, s.cancel = d, d.Handler(), cancel
 	os.Remove(s.stopFile())
-	s.logf("routing started through %s", sys.Name())
+	s.logf("routing started through %s in %v (interface and routes %v); tunnels connect in the background",
+		sys.Name(), time.Since(began).Round(time.Millisecond), opened.Round(time.Millisecond))
 	return nil
 }
 

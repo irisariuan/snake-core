@@ -41,6 +41,10 @@ type darwin struct {
 	realIf   string
 	realIdx  int
 	gw4, gw6 string
+	addrs    string // the real interface's own addresses: a new network can have the same gateway
+	offline  bool   // no default route at the last look
+	changes  chan struct{}
+	rtsock   int        // routing socket (route(4)) whose messages signal changes; -1 when none
 	added    [][]string // route delete arguments, to undo
 	// Routes that follow the real network, kept apart from added so a
 	// network change can move them (see Refresh).
@@ -55,12 +59,20 @@ func Open(name string) (System, error) {
 	if name == "" {
 		name = "utun"
 	}
-	d := &darwin{endpoints: map[netip.Addr]bool{}, dns: map[netip.Addr]bool{}}
-	realIf, idx, gw4, gw6, err := findReal()
-	if err != nil {
+	d := &darwin{endpoints: map[netip.Addr]bool{}, dns: map[netip.Addr]bool{}, changes: make(chan struct{}, 1), rtsock: -1}
+	// With no network (a Mac starting up before Wi-Fi joined, or with
+	// none in reach) the interface and its routes are made all the
+	// same: Refresh fills in the network when one comes. Failing here
+	// would only have the service manager start the helper again and
+	// again.
+	realIf, idx, gw4, gw6, addrs, err := findReal()
+	switch {
+	case errors.Is(err, ErrNoNetwork):
+		d.offline = true
+	case err != nil:
 		return nil, err
 	}
-	d.realIf, d.realIdx, d.gw4, d.gw6 = realIf, idx, gw4, gw6
+	d.realIf, d.realIdx, d.gw4, d.gw6, d.addrs = realIf, idx, gw4, gw6, addrs
 	dev, err := tun.CreateTUN(name, MTU)
 	if err != nil {
 		return nil, fmt.Errorf("create utun: %w", err)
@@ -96,7 +108,55 @@ func Open(name string) (System, error) {
 	d.addScopes()
 	d.syncResolvers()
 	d.mu.Unlock()
+	d.watchRoutes()
 	return d, nil
+}
+
+// watchRoutes reads the routing socket (route(4); message layout in xnu
+// bsd/net/route.h) and signals Changes when a route that is not a host
+// or link-layer entry, or an interface or its addresses, changed. Host
+// routes are left out: the helper adds them itself (endpoints,
+// resolvers), and the system adds one per neighbour (ARP).
+func (d *darwin) watchRoutes() {
+	fd, err := unix.Socket(unix.AF_ROUTE, unix.SOCK_RAW, unix.AF_UNSPEC)
+	if err != nil {
+		return // the interval check still runs
+	}
+	d.rtsock = fd
+	go func() {
+		buf := make([]byte, 2048)
+		for {
+			n, err := unix.Read(fd, buf)
+			if err != nil {
+				if err == unix.EINTR || err == unix.ENOBUFS {
+					// ENOBUFS: messages were lost; something changed.
+					d.signal()
+					continue
+				}
+				return // closed by Close
+			}
+			if routeMatters(buf[:n]) {
+				d.signal()
+			}
+		}
+	}()
+}
+
+func (d *darwin) signal() {
+	select {
+	case d.changes <- struct{}{}:
+	default:
+	}
+}
+
+// Changes signals soon after the routes or addresses changed.
+func (d *darwin) Changes() <-chan struct{} { return d.changes }
+
+// Offline: there was no default route at the last look.
+func (d *darwin) Offline() bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.offline
 }
 
 // routeCmd runs route and reads its output, since route exits 0 even
@@ -184,10 +244,10 @@ func family(a netip.Addr) string {
 
 // findReal reads the default routes: the interface and gateways traffic
 // leaves through.
-func findReal() (iface string, index int, gw4, gw6 string, err error) {
+func findReal() (iface string, index int, gw4, gw6, addrs string, err error) {
 	out4, err := run("netstat", "-nr", "-f", "inet")
 	if err != nil {
-		return "", 0, "", "", err
+		return "", 0, "", "", "", err
 	}
 	out6, _ := run("netstat", "-nr", "-f", "inet6")
 	gw4, if4 := defaultRoute(out4)
@@ -197,7 +257,7 @@ func findReal() (iface string, index int, gw4, gw6 string, err error) {
 		iface = if6
 	}
 	if iface == "" {
-		return "", 0, "", "", errors.New("no default route: the Mac is not connected to a network")
+		return "", 0, "", "", "", ErrNoNetwork
 	}
 	// Each family's gateway only counts on the chosen interface.
 	if if4 != iface {
@@ -208,9 +268,9 @@ func findReal() (iface string, index int, gw4, gw6 string, err error) {
 	}
 	ifi, err := net.InterfaceByName(iface)
 	if err != nil {
-		return "", 0, "", "", err
+		return "", 0, "", "", "", err
 	}
-	return iface, ifi.Index, gw4, gw6, nil
+	return iface, ifi.Index, gw4, gw6, ifAddrs(ifi), nil
 }
 
 // Refresh looks at the real network again. When the Mac moved to
@@ -221,16 +281,22 @@ func findReal() (iface string, index int, gw4, gw6 string, err error) {
 // whether anything changed. With no network at all it keeps the old
 // state and returns an error.
 func (d *darwin) Refresh() (bool, error) {
-	iface, idx, gw4, gw6, err := findReal()
+	iface, idx, gw4, gw6, addrs, err := findReal()
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if err != nil {
+		if errors.Is(err, ErrNoNetwork) {
+			d.offline = true
+		}
 		return false, err
 	}
-	changed := iface != d.realIf || idx != d.realIdx || gw4 != d.gw4 || gw6 != d.gw6
+	d.offline = false
+	// Another Wi-Fi often has its router at the same address
+	// (192.168.1.1); the Mac's own address on it tells the networks apart.
+	changed := iface != d.realIf || idx != d.realIdx || gw4 != d.gw4 || gw6 != d.gw6 || addrs != d.addrs
 	if changed {
 		d.dropScopes()
-		d.realIf, d.realIdx, d.gw4, d.gw6 = iface, idx, gw4, gw6
+		d.realIf, d.realIdx, d.gw4, d.gw6, d.addrs = iface, idx, gw4, gw6, addrs
 		d.addScopes()
 		var errs []error
 		for ep := range d.endpoints {
@@ -334,6 +400,10 @@ func (d *darwin) App(network string, src, dst netip.AddrPort) config.App {
 func (d *darwin) Close() error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	if d.rtsock >= 0 {
+		unix.Close(d.rtsock)
+		d.rtsock = -1
+	}
 	for ep := range d.endpoints {
 		routeCmd("-n", "delete", family(ep), "-host", ep.String())
 	}

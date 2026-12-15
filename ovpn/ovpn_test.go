@@ -299,6 +299,36 @@ data-ciphers AES-256-GCM
 	if st.Connected.IsZero() || false {
 		t.Errorf("stats = %+v", st)
 	}
+
+	// No network: the library stops trying; a dial waits and gives up.
+	// Back online it connects again by itself.
+	tun.Pause()
+	time.Sleep(500 * time.Millisecond)
+	if !tun.Stats().Connected.IsZero() {
+		t.Error("still connected while paused")
+	}
+	pctx, pcancel := context.WithTimeout(ctx, 2*time.Second)
+	if c, err := tun.DialContext(pctx, "tcp", "10.77.0.1:8080"); err == nil {
+		c.Close()
+		t.Error("a dial while paused worked")
+	}
+	pcancel()
+	if !tun.Stats().Connected.IsZero() {
+		t.Error("connected again while paused")
+	}
+	began = time.Now()
+	tun.Resume()
+	c3, err := tun.DialContext(ctx, "tcp", "10.77.0.1:8080")
+	if err != nil {
+		t.Fatalf("dial after Resume: %v", err)
+	}
+	c3.SetDeadline(time.Now().Add(10 * time.Second))
+	n, _ = c3.Read(hello)
+	c3.Close()
+	if !strings.HasPrefix(string(hello[:n]), "hello 10.77.0.") {
+		t.Fatalf("after Resume the server said %q", hello[:n])
+	}
+	t.Logf("connected %v after Resume", time.Since(began).Round(time.Millisecond))
 }
 
 func freeUDPPort(t *testing.T) int {

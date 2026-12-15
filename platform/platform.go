@@ -5,6 +5,7 @@ package platform
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/netip"
@@ -43,6 +44,27 @@ type SocketProtector interface {
 // network and gives apps DNS4 and DNS6 as theirs.
 type ResolverSource interface {
 	Resolvers() []netip.Addr
+}
+
+// ErrNoNetwork: the device is connected to no network (no default
+// route). Open still succeeds then; Refresh reports it until a network
+// comes.
+var ErrNoNetwork = errors.New("no default route: the device is not connected to a network")
+
+// NetworkWatcher is a System that follows the real network (macOS,
+// Windows).
+type NetworkWatcher interface {
+	// Refresh looks at the real network again and moves the routes
+	// that follow it. It reports whether the network changed, and
+	// ErrNoNetwork while there is none (the old state is kept, so a
+	// return to the same network is no change).
+	Refresh() (changed bool, err error)
+	// Offline: there was no network at the last look.
+	Offline() bool
+	// Changes delivers a signal soon after the system's routes or
+	// addresses changed, so a change is looked at without waiting for
+	// the next interval. Signals may come for changes that matter not.
+	Changes() <-chan struct{}
 }
 
 // MTU of the virtual interface.

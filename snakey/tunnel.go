@@ -70,6 +70,7 @@ type Tunnel struct {
 	live      tunnel.Session // the session in use, for what it learns late (DNS)
 	problem   string         // why the last dial failed; "" while connected
 	local     netip.Addr     // the server's address on this network (SetLocal); tried first
+	offline   bool           // no network: no dialling until SetOffline(false)
 }
 
 // stack is the in-memory network of one set of session parameters. It
@@ -179,10 +180,40 @@ func (t *Tunnel) Problem() string {
 	if !t.connected.IsZero() {
 		return ""
 	}
+	if t.offline {
+		return OfflineProblem
+	}
 	if t.problem == "" {
 		return "connecting"
 	}
 	return t.problem
+}
+
+// OfflineProblem is what Problem says while the device has no network.
+const OfflineProblem = "waiting for a network connection"
+
+// SetOffline tells the tunnel whether the device has a network. Offline,
+// it stops dialling (a session that is up is left alone: it may survive
+// a short gap); back online, a tunnel that is not connected dials again
+// at once.
+func (t *Tunnel) SetOffline(off bool) {
+	t.mu.Lock()
+	was := t.offline
+	t.offline = off
+	down := t.connected.IsZero()
+	t.mu.Unlock()
+	if was && !off && down {
+		select {
+		case t.kick <- struct{}{}:
+		default:
+		}
+	}
+}
+
+func (t *Tunnel) isOffline() bool {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	return t.offline
 }
 
 // LocalAttempt is how long each protocol gets at the server's address on
@@ -391,6 +422,15 @@ func (t *Tunnel) run(ctx context.Context, a *attached) {
 			}
 		}
 		for a = nil; a == nil && ctx.Err() == nil; {
+			if t.isOffline() {
+				// No network: wait for it instead of trying.
+				select {
+				case <-ctx.Done():
+				case <-t.kick:
+					backoff = time.Second
+				}
+				continue
+			}
 			dctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 			s, err := t.dial(dctx)
 			cancel()

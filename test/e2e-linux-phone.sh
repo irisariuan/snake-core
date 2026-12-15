@@ -69,6 +69,9 @@ check "before: direct" "$($T get 10.0.0.1:8080)" "direct 10.0.0.2"
 APP=$!
 for i in $(seq 80); do [ -S "$BIN/snake.sock" ] && break; sleep 0.1; done
 api() { curl -s --unix-socket "$BIN/snake.sock" "$@"; }
+# Routing starts at once and the tunnels connect in the background:
+# wait until none is still starting.
+for i in $(seq 300); do S=$(api http://snake/v1/status); echo "$S" | grep -q '"version"' && ! echo "$S" | grep -q '"error":"starting"' && break; sleep 0.1; done
 
 check "direct, through the core" "$($T get 10.0.0.1:8080)" "direct 10.0.0.2"
 check "policy address, through the tunnel" "$($T get 10.9.0.1:80 | cut -d: -f1)" "tunnel 10.9.0.2"

@@ -65,6 +65,9 @@ check() { # name, got, want
 SNK=$!
 for i in $(seq 50); do [ -S "$BIN/snake.sock" ] && break; sleep 0.1; done
 api() { curl -s --unix-socket "$BIN/snake.sock" "$@"; }
+# Routing starts at once and the tunnels connect in the background:
+# wait until none is still starting.
+for i in $(seq 300); do S=$(api http://snake/v1/status); echo "$S" | grep -q '"version"' && ! echo "$S" | grep -q '"error":"starting"' && break; sleep 0.1; done
 state() { api -X POST http://snake/v1/home/check | sed 's/.*"home":{"state":"\([a-z]*\)".*/\1/'; }
 marking() { api http://snake/v1/status | sed -n 's/.*"marking":"\([a-z]*\)".*/\1/p'; }
 
