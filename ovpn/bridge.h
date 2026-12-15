@@ -21,6 +21,10 @@ char *ovpn_run(ovpn_client *c);
 void ovpn_stop(ovpn_client *c);
 // Disconnects and connects again at once.
 void ovpn_reconnect(ovpn_client *c);
+// Stops trying to connect while the device has no network, and connects
+// again when resumed (ClientAPI::OpenVPNClient::pause / resume).
+void ovpn_pause(ovpn_client *c);
+void ovpn_resume(ovpn_client *c);
 // Bytes in and out so far.
 void ovpn_stats(ovpn_client *c, uint64_t *in, uint64_t *out);
 void ovpn_free(ovpn_client *c);

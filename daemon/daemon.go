@@ -48,6 +48,7 @@ type Daemon struct {
 	errs    map[string]string // tunnel id -> why it is not running
 	home    HomeStatus
 	closed  bool // Close ran: no tunnel may be added after it
+	offline bool // no network: tunnels do not try to connect (setOffline)
 
 	homeKick chan struct{}
 	direct   directs // direct paths to router policies' far servers (direct.go)
@@ -56,6 +57,9 @@ type Daemon struct {
 }
 
 // Start loads the configuration at path and starts routing through sys.
+// It returns as soon as the capture runs: the tunnels connect in the
+// background (Status says "starting" until each one is up), so a slow or
+// unreachable server does not hold up the helper and its API.
 func Start(path string, sys platform.System, logf func(string, ...any)) (*Daemon, error) {
 	if logf == nil {
 		logf = func(string, ...any) {}
@@ -69,11 +73,23 @@ func Start(path string, sys platform.System, logf func(string, ...any)) (*Daemon
 	if rs, ok := sys.(platform.ResolverSource); ok {
 		d.eng.SetResolvers([]netip.Addr{platform.DNS4, platform.DNS6}, rs.Resolvers)
 	}
-	d.apply(cfg)
+	if w, ok := sys.(platform.NetworkWatcher); ok && w.Offline() {
+		d.offline = true
+		logf("no network yet: tunnels wait for one")
+	}
+	d.applying.Lock()
+	ids := d.swapConfig(cfg)
 	if d.cap, err = capture.New(sys.Device(), d.eng, capture.Options{}); err != nil {
-		d.closeTunnels()
+		d.applying.Unlock()
+		d.mu.Lock()
+		d.closed = true
+		d.mu.Unlock()
 		return nil, err
 	}
+	go func() {
+		defer d.applying.Unlock()
+		d.openTunnels(cfg, ids)
+	}()
 	return d, nil
 }
 
@@ -125,11 +141,18 @@ func (d *Daemon) SetConfig(cfg *config.Config) error {
 // used twice at once confuses the server), the new policies apply at
 // once with no tunnel usable, and the tunnels are opened side by side
 // without holding d.mu, so Status, Config and Records answer while they
-// connect.
+// connect. Each tunnel is put to use as soon as it is up: a slow one
+// does not hold up the others.
 func (d *Daemon) apply(cfg *config.Config) {
 	d.applying.Lock()
 	defer d.applying.Unlock()
+	d.openTunnels(cfg, d.swapConfig(cfg))
+}
 
+// swapConfig makes cfg the configuration with none of its tunnels up
+// yet, closes the old tunnels and returns the ids of those to open.
+// d.applying is held.
+func (d *Daemon) swapConfig(cfg *config.Config) []string {
 	// The device's own tunnels run in connected mode too: they carry
 	// the traffic whenever the device is not at home.
 	ids := used(cfg)
@@ -153,54 +176,103 @@ func (d *Daemon) apply(cfg *config.Config) {
 	for _, t := range old {
 		t.Close()
 	}
+	return ids
+}
 
-	type result struct {
-		id  string
-		tun running
-		err error
-	}
-	results := make(chan result, len(ids))
+// errOffline is the status of a tunnel that waits for a network.
+var errOffline = errors.New(snakey.OfflineProblem)
+
+// openTunnels opens the tunnels ids of cfg side by side and puts each to
+// use as soon as it is up. With no network they are not tried: they
+// wait (errOffline) until the network is back (reopenMissing).
+// d.applying is held.
+func (d *Daemon) openTunnels(cfg *config.Config, ids []string) {
+	d.mu.Lock()
+	offline := d.offline
+	d.mu.Unlock()
+	var wg sync.WaitGroup
 	for _, id := range ids {
 		t, _ := cfg.Tunnel(id)
-		go func() {
-			if !t.Enabled {
-				results <- result{id: id, err: errors.New("switched off")}
-				return
-			}
-			var r result
-			r.id = id
-			r.tun, r.err = d.open(t)
-			if r.err != nil && t.Enabled {
-				d.logf("tunnel %s: %v", id, r.err)
-			}
-			results <- r
-		}()
-	}
-	tunnels := map[string]running{}
-	errs := map[string]string{}
-	live := map[string]engine.Tunnel{}
-	for range ids {
-		r := <-results
-		if r.err != nil {
-			errs[r.id] = r.err.Error()
+		switch {
+		case !t.Enabled:
+			d.publish(cfg, id, nil, errors.New("switched off"))
+			continue
+		case offline:
+			d.publish(cfg, id, nil, errOffline)
 			continue
 		}
-		tunnels[r.id] = r.tun
-		live[r.id] = r.tun
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			began := time.Now()
+			tun, err := d.open(t)
+			if err != nil {
+				d.logf("tunnel %s: %v", id, err)
+			} else {
+				d.logf("tunnel %s: ready after %v", id, time.Since(began).Round(time.Millisecond))
+			}
+			d.publish(cfg, id, tun, err)
+		}()
 	}
+	wg.Wait()
+}
+
+// publish puts one opened tunnel to use (or records why it did not
+// open), unless the configuration changed or the helper closed meanwhile.
+func (d *Daemon) publish(cfg *config.Config, id string, tun running, err error) {
 	d.mu.Lock()
-	if d.closed {
-		// Close ran while the tunnels connected: drop them.
+	if d.closed || d.cfg != cfg {
 		d.mu.Unlock()
-		for _, t := range tunnels {
-			t.Close()
+		if tun != nil {
+			tun.Close()
 		}
 		return
 	}
-	d.tunnels, d.errs = tunnels, errs
-	d.eng.Set(decide.New(cfg, nil), live)
+	if err != nil {
+		d.errs[id] = err.Error()
+	} else {
+		delete(d.errs, id)
+		d.tunnels[id] = tun
+		if d.offline {
+			// The network went away while it connected.
+			tun.setOffline(true)
+		}
+	}
+	d.eng.Set(decide.New(cfg, nil), d.liveLocked())
+	// Connected mode looks again: a snakey tunnel that ends at the
+	// router of this network learns the router's address there.
 	d.kickHome()
 	d.mu.Unlock()
+}
+
+// reopenMissing opens the tunnels the configuration uses that are not
+// running (they failed, or waited for a network), after the network came
+// back or changed. Switched-off ones stay off.
+func (d *Daemon) reopenMissing() {
+	d.applying.Lock()
+	defer d.applying.Unlock()
+	d.mu.Lock()
+	if d.closed || d.offline {
+		d.mu.Unlock()
+		return
+	}
+	cfg := d.cfg
+	var ids []string
+	for _, id := range used(cfg) {
+		if _, up := d.tunnels[id]; up {
+			continue
+		}
+		if t, _ := cfg.Tunnel(id); !t.Enabled {
+			continue
+		}
+		ids = append(ids, id)
+		d.errs[id] = "starting"
+	}
+	d.mu.Unlock()
+	if len(ids) > 0 {
+		d.logf("starting %d tunnel(s) that were not running", len(ids))
+		d.openTunnels(cfg, ids)
+	}
 }
 
 // open starts one tunnel of the configuration.
@@ -385,6 +457,9 @@ type Status struct {
 	Snakey bool `json:"snakey"`
 	// Stopped: the helper runs but does not route (Switch).
 	Stopped bool `json:"stopped,omitempty"`
+	// Offline: the device has no network; tunnels wait for one instead
+	// of trying to connect.
+	Offline bool `json:"offline,omitempty"`
 	// Paused is the running pause (nil: not paused). Until is absent for
 	// a pause that lasts until resumed.
 	Paused *PauseStatus `json:"paused,omitempty"`
@@ -435,7 +510,7 @@ type ProfileStatus struct {
 func (d *Daemon) Status() Status {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	s := Status{Version: Version, Running: true, Build: Build(), Mode: d.cfg.Mode, Interface: d.sys.Name(), Stats: d.eng.Stats(), Tunnels: []TunnelStatus{}, OpenVPN: ovpn.Available, Snakey: d.snakeyWorks(), Home: d.home}
+	s := Status{Version: Version, Running: true, Build: Build(), Mode: d.cfg.Mode, Interface: d.sys.Name(), Stats: d.eng.Stats(), Tunnels: []TunnelStatus{}, OpenVPN: ovpn.Available, Snakey: d.snakeyWorks(), Home: d.home, Offline: d.offline}
 	if ds := d.Directs(); len(ds) > 0 {
 		s.Directs = ds
 	}
@@ -506,6 +581,9 @@ type running interface {
 	// refresh makes the tunnel usable again at once after the machine
 	// slept or changed network.
 	refresh()
+	// setOffline(true) stops the tunnel trying to connect while the
+	// device has no network; setOffline(false) has it connect again.
+	setOffline(bool)
 	// counters: bytes received and sent, and when the server was last
 	// heard from (WireGuard: last handshake; OpenVPN: connected since).
 	counters() (rx, tx uint64, seen time.Time)
@@ -523,9 +601,25 @@ func (t wgTunnel) counters() (uint64, uint64, time.Time) {
 
 func (t wgTunnel) refresh() { t.Refresh() }
 
+func (t wgTunnel) setOffline(off bool) {
+	if off {
+		t.Pause()
+	} else {
+		t.Resume()
+	}
+}
+
 type ovpnTunnel struct{ *ovpn.Tunnel }
 
 func (t ovpnTunnel) refresh() { t.Reconnect() }
+
+func (t ovpnTunnel) setOffline(off bool) {
+	if off {
+		t.Pause()
+	} else {
+		t.Resume()
+	}
+}
 
 func (t ovpnTunnel) counters() (uint64, uint64, time.Time) {
 	st := t.Stats()
@@ -616,6 +710,8 @@ type snakeyTunnel struct{ *snakey.Tunnel }
 
 func (t snakeyTunnel) refresh() { t.Reconnect() }
 
+func (t snakeyTunnel) setOffline(off bool) { t.SetOffline(off) }
+
 func (t snakeyTunnel) counters() (uint64, uint64, time.Time) {
 	st := t.Stats()
 	return st.Rx, st.Tx, st.Connected
@@ -667,47 +763,103 @@ func (d *Daemon) snakeyOptions(logf func(string, ...any), once bool) snakey.Opti
 // they are the whole time, so traffic keeps coming to the helper; the
 // policies decide what happens to it until the tunnel is back (an
 // OpenVPN tunnel holds new connections for up to ovpn.Hold while it
-// reconnects; after that the kill switch setting applies).
+// reconnects; after that the kill switch setting applies). Woken with
+// no network, the tunnels wait for one instead.
 func (d *Daemon) Woke(slept time.Duration) {
-	// The Mac may have woken up on another network: move the routes
-	// first, so the tunnels' new sessions leave the right way.
-	if _, err := d.refreshNetwork(); err != nil {
-		d.logf("network: %v", err)
+	// The Mac may have woken up on another network, or on none: move
+	// the routes first, so the tunnels' new sessions leave the right way.
+	_, err := d.refreshNetwork()
+	if errors.Is(err, platform.ErrNoNetwork) {
+		d.setOffline(true)
+	} else {
+		if err != nil {
+			d.logf("network: %v", err)
+		}
+		d.setOffline(false)
+		// Tunnels that failed or waited for a network try again.
+		go d.reopenMissing()
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.logf("awake after %v asleep: refreshing %d tunnel(s)", slept.Round(time.Second), len(d.tunnels))
+	d.renewLocked()
+}
+
+// renewLocked gives every tunnel a new session (none while offline: they
+// wait for the network) and forgets what was known about the network.
+// d.mu is held.
+func (d *Daemon) renewLocked() {
 	// The router's home address may not be on this network.
 	d.setLocalLocked(nil, nil)
-	for _, t := range d.tunnels {
-		t.refresh()
+	if !d.offline {
+		for _, t := range d.tunnels {
+			t.refresh()
+		}
 	}
-	// The machine may have woken up on another network.
+	// Another network: it may be home, or no longer home.
 	d.eng.SetHome("", nil)
 	d.eng.SetAwayDirect(nil)
 	d.kickHome() // direct paths get the new network's router there
 }
 
-// networkWatcher is a platform that can follow changes of the real
-// network (macOS: platform.darwin.Refresh).
-type networkWatcher interface {
-	Refresh() (changed bool, err error)
+// setOffline records whether the device has a network and tells the
+// running tunnels: offline, they stop trying to connect; back online,
+// those that are down connect at once. It reports whether the state
+// changed.
+func (d *Daemon) setOffline(off bool) bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.closed || d.offline == off {
+		return false
+	}
+	d.offline = off
+	if off {
+		d.logf("no network: %d tunnel(s) wait for one", len(d.tunnels))
+	} else {
+		d.logf("network is back")
+	}
+	for _, t := range d.tunnels {
+		t.setOffline(off)
+	}
+	return true
+}
+
+// SetOnline is for systems where the app, not the helper, hears that
+// the device lost its network or got one again (phones): offline, the
+// tunnels stop trying to connect; back online they connect at once and
+// connected mode looks at the network again.
+func (d *Daemon) SetOnline(online bool) {
+	if !d.setOffline(!online) || !online {
+		return
+	}
+	d.mu.Lock()
+	d.renewLocked()
+	d.mu.Unlock()
+	go d.reopenMissing()
 }
 
 func (d *Daemon) refreshNetwork() (bool, error) {
-	w, ok := d.sys.(networkWatcher)
+	w, ok := d.sys.(platform.NetworkWatcher)
 	if !ok {
 		return false, nil
 	}
 	return w.Refresh()
 }
 
-// WatchNetwork looks at the real network every interval. When the
-// device moved to another network, the routes were moved by the
-// platform; the tunnels then get new sessions at once, as after sleep,
-// instead of waiting for their old ones to time out.
+// settle is how long WatchNetwork waits after the system signalled a
+// change before it looks: joining a network changes routes and
+// addresses in several steps.
+var settle = 300 * time.Millisecond
+
+// WatchNetwork follows the real network: at once when the system says
+// that routes or addresses changed, and every interval in any case.
+// When the device moved to another network, the routes were moved by
+// the platform; the tunnels then get new sessions at once, as after
+// sleep, instead of waiting for their old ones to time out. With no
+// network the tunnels stop trying until one comes back.
 func (d *Daemon) WatchNetwork(ctx context.Context, every time.Duration) {
-	if _, ok := d.sys.(networkWatcher); !ok {
+	w, ok := d.sys.(platform.NetworkWatcher)
+	if !ok {
 		return
 	}
 	tick := time.NewTicker(every)
@@ -718,8 +870,23 @@ func (d *Daemon) WatchNetwork(ctx context.Context, every time.Duration) {
 		case <-ctx.Done():
 			return
 		case <-tick.C:
+		case <-w.Changes():
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(settle):
+			}
+			// Signals that came while settling are covered by this look.
+			select {
+			case <-w.Changes():
+			default:
+			}
 		}
 		changed, err := d.refreshNetwork()
+		if errors.Is(err, platform.ErrNoNetwork) {
+			d.setOffline(true)
+			continue
+		}
 		if err != nil {
 			// Logged once per outage, not every interval.
 			if !failing {
@@ -729,10 +896,14 @@ func (d *Daemon) WatchNetwork(ctx context.Context, every time.Duration) {
 		} else {
 			failing = false
 		}
-		if !changed {
-			continue
+		back := d.setOffline(false)
+		if changed {
+			d.NetworkChanged()
 		}
-		d.NetworkChanged()
+		if back || changed {
+			// Tunnels that failed or waited for a network try again.
+			go d.reopenMissing()
+		}
 	}
 }
 
@@ -744,13 +915,5 @@ func (d *Daemon) NetworkChanged() {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.logf("network changed: refreshing %d tunnel(s)", len(d.tunnels))
-	// The router's home address may not be on this network.
-	d.setLocalLocked(nil, nil)
-	for _, t := range d.tunnels {
-		t.refresh()
-	}
-	// Another network: it may be home, or no longer home.
-	d.eng.SetHome("", nil)
-	d.eng.SetAwayDirect(nil)
-	d.kickHome()
+	d.renewLocked()
 }

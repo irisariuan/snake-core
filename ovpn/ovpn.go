@@ -246,6 +246,18 @@ func (t *Tunnel) Reconnect() {
 	C.ovpn_reconnect(t.c)
 }
 
+// Pause disconnects and stops trying to connect, for while the device
+// has no network. Resume connects again.
+func (t *Tunnel) Pause() {
+	t.mu.Lock()
+	t.down()
+	t.mu.Unlock()
+	C.ovpn_pause(t.c)
+}
+
+// Resume ends a Pause: the library connects again at once.
+func (t *Tunnel) Resume() { C.ovpn_resume(t.c) }
+
 // down marks the session as gone. The caller holds mu.
 func (t *Tunnel) down() {
 	if !t.connected.IsZero() {

@@ -78,18 +78,21 @@ run:
 // answers. woke, when set, delivers the system's own "awake again"
 // events, in addition to the sleep the helper notices by the clock.
 func run(o options, stop <-chan struct{}, ready func(), woke <-chan struct{}) error {
-	sw, err := daemon.NewSwitch(o.conf, func() (platform.System, error) { return platform.Open(o.ifname) }, log.Printf)
+	began := time.Now()
+	// The socket first: the app can connect while routing starts (its
+	// requests wait in the socket's queue instead of failing).
+	ln, err := daemon.Listen(o.sock, o.owner)
 	if err != nil {
 		return err
 	}
-	ln, err := daemon.Listen(o.sock, o.owner)
+	sw, err := daemon.NewSwitch(o.conf, func() (platform.System, error) { return platform.Open(o.ifname) }, log.Printf)
 	if err != nil {
-		sw.Close()
+		ln.Close()
 		return err
 	}
 	srv := &http.Server{Handler: sw.Handler(), ReadHeaderTimeout: 10 * time.Second}
 	go srv.Serve(ln)
-	log.Printf("snaked %s: API on %s, routing %s", daemon.Version, o.sock, map[bool]string{true: "on", false: "stopped"}[sw.Running()])
+	log.Printf("snaked %s: API on %s, routing %s, ready in %v", daemon.Version, o.sock, map[bool]string{true: "on", false: "stopped"}[sw.Running()], time.Since(began).Round(time.Millisecond))
 	if ready != nil {
 		ready()
 	}

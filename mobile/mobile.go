@@ -173,6 +173,19 @@ func (c *Core) NetworkChanged() {
 	}
 }
 
+// SetOnline tells the core that the device lost its network (false) or
+// has one again (true), where the app hears of it (NWPathMonitor,
+// ConnectivityManager). Offline, the tunnels stop trying to connect;
+// back online they connect at once.
+func (c *Core) SetOnline(online bool) {
+	c.mu.Lock()
+	d := c.d
+	c.mu.Unlock()
+	if d != nil {
+		d.SetOnline(online)
+	}
+}
+
 // Woke tells the core that the device has been asleep, where the app
 // hears of it sooner than the core's own clock check.
 func (c *Core) Woke() {

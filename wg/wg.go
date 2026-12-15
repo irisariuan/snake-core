@@ -294,3 +294,11 @@ func (t *Tunnel) Refresh() error {
 	}
 	return t.dev.Up()
 }
+
+// Pause stops the device while the computer has no network: it sends
+// no handshakes, which could only fail. Resume starts it again with
+// fresh keys, as Refresh does.
+func (t *Tunnel) Pause() error { return t.dev.Down() }
+
+// Resume ends a Pause.
+func (t *Tunnel) Resume() error { return t.dev.Up() }

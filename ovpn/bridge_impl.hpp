@@ -372,6 +372,10 @@ void ovpn_stop(ovpn_client *c) { c->client.stop(); }
 
 void ovpn_reconnect(ovpn_client *c) { c->client.reconnect(0); }
 
+void ovpn_pause(ovpn_client *c) { c->client.pause("no network"); }
+
+void ovpn_resume(ovpn_client *c) { c->client.resume(); }
+
 void ovpn_stats(ovpn_client *c, uint64_t *in, uint64_t *out)
 {
     try

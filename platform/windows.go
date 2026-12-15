@@ -45,7 +45,11 @@ type win struct {
 
 	mu        sync.Mutex
 	real      realNet
+	offline   bool                         // no default route at the last look
 	endpoints map[netip.Addr]winipcfg.LUID // protected endpoint -> interface its route is on
+
+	changes chan struct{}
+	unwatch []func() error // the change callbacks' Unregister
 }
 
 // adapterGUID keeps the adapter the same one across starts, so Windows
@@ -58,10 +62,14 @@ type realNet struct {
 	index    uint32
 	gw4, gw6 netip.Addr
 	dns      []netip.Addr
+	// addrs are the interface's own addresses: another Wi-Fi often has
+	// its router at the same address, and the computer's own address
+	// there tells the networks apart.
+	addrs string
 }
 
 func (r realNet) same(o realNet) bool {
-	return r.luid == o.luid && r.index == o.index && r.gw4 == o.gw4 && r.gw6 == o.gw6
+	return r.luid == o.luid && r.index == o.index && r.gw4 == o.gw4 && r.gw6 == o.gw6 && r.addrs == o.addrs
 }
 
 // Open creates the adapter and routes the device's traffic into it.
@@ -69,8 +77,12 @@ func Open(name string) (System, error) {
 	if name == "" {
 		name = "Snake"
 	}
+	// With no network the adapter is made all the same; Refresh fills
+	// the network in when one comes. Failing here would only have the
+	// service manager start the helper again and again.
 	real, err := findReal(0)
-	if err != nil {
+	offline := errors.Is(err, ErrNoNetwork)
+	if err != nil && !offline {
 		return nil, err
 	}
 	tun.WintunTunnelType = "Snake"
@@ -78,13 +90,52 @@ func Open(name string) (System, error) {
 	if err != nil {
 		return nil, fmt.Errorf("create the Wintun adapter: %w", err)
 	}
-	w := &win{dev: dev, name: name, real: real, endpoints: map[netip.Addr]winipcfg.LUID{}}
+	w := &win{dev: dev, name: name, real: real, offline: offline, endpoints: map[netip.Addr]winipcfg.LUID{}, changes: make(chan struct{}, 1)}
 	w.luid = winipcfg.LUID(dev.(*tun.NativeTun).LUID())
 	if err := w.configure(); err != nil {
 		dev.Close()
 		return nil, err
 	}
+	w.watch()
 	return w, nil
+}
+
+// watch asks Windows to call back when a default route or an address of
+// another interface changes (NotifyRouteChange2 and
+// NotifyUnicastIpAddressChange, through winipcfg), to signal Changes.
+// Without the callbacks the interval check still runs.
+func (w *win) watch() {
+	if cb, err := winipcfg.RegisterRouteChangeCallback(func(_ winipcfg.MibNotificationType, r *winipcfg.MibIPforwardRow2) {
+		if r != nil && r.DestinationPrefix.PrefixLength == 0 && r.InterfaceLUID != w.luid {
+			w.signal()
+		}
+	}); err == nil {
+		w.unwatch = append(w.unwatch, cb.Unregister)
+	}
+	if cb, err := winipcfg.RegisterUnicastAddressChangeCallback(func(_ winipcfg.MibNotificationType, a *winipcfg.MibUnicastIPAddressRow) {
+		if a != nil && a.InterfaceLUID != w.luid {
+			w.signal()
+		}
+	}); err == nil {
+		w.unwatch = append(w.unwatch, cb.Unregister)
+	}
+}
+
+func (w *win) signal() {
+	select {
+	case w.changes <- struct{}{}:
+	default:
+	}
+}
+
+// Changes signals soon after a default route or an address changed.
+func (w *win) Changes() <-chan struct{} { return w.changes }
+
+// Offline: there was no default route at the last look.
+func (w *win) Offline() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.offline
 }
 
 func (w *win) configure() error {
@@ -176,9 +227,12 @@ func findReal(self winipcfg.LUID) (realNet, error) {
 	case b6.ok:
 		n.luid, n.index, n.gw6 = b6.luid, b6.index, b6.gw
 	default:
-		return n, errors.New("no default route: the computer is not connected to a network")
+		return n, ErrNoNetwork
 	}
 	n.dns = resolversOf(n.luid)
+	if ifi, err := net.InterfaceByIndex(int(n.index)); err == nil {
+		n.addrs = ifAddrs(ifi)
+	}
 	return n, nil
 }
 
@@ -255,8 +309,12 @@ func (w *win) Refresh() (bool, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if err != nil {
+		if errors.Is(err, ErrNoNetwork) {
+			w.offline = true
+		}
 		return false, err
 	}
+	w.offline = false
 	changed := !real.same(w.real)
 	w.real = real
 	if !changed {
@@ -377,6 +435,10 @@ func (w *win) App(network string, src, dst netip.AddrPort) config.App {
 // Close removes the endpoint routes. The adapter's own routes and
 // resolver go away with the adapter, which the capture closes.
 func (w *win) Close() error {
+	for _, un := range w.unwatch {
+		un()
+	}
+	w.unwatch = nil
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	for ep, luid := range w.endpoints {

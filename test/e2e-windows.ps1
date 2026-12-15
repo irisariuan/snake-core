@@ -71,6 +71,9 @@ $DOG = Start-Job -ArgumentList $SNK.Id -ScriptBlock { param($id) Start-Sleep 150
 function api { & $T api $PIPE @args }
 $up = $false
 foreach ($i in 1..100) { if (Test-Path $PIPE) { $up = $true; break }; if ($SNK.HasExited) { break }; Start-Sleep -Milliseconds 100 }
+# Routing starts at once and the tunnels connect in the background:
+# wait until none is still starting.
+if ($up) { foreach ($i in 1..300) { $S = api GET /v1/status; if ("$S" -match '"version"' -and "$S" -notmatch '"error":"starting"') { break }; Start-Sleep -Milliseconds 100 } }
 
 if ($up) {
   check "helper started" "yes" "yes"
