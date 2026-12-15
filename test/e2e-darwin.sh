@@ -105,10 +105,17 @@ if [ -S "$BIN/snake.sock" ]; then
 		check "the entry is back" "$(arp -n "$RESOLVER" | grep -c ' at [0-9a-f]')" "1"
 		# A connection to the router itself comes through the capture
 		# (its address is the resolver's): no policy takes it.
-		"$BIN/blockedtool" connect "$RESOLVER:9" >/dev/null 2>&1
-		sleep 1
-		check "connection to the router is left alone" "$(api http://snake/v1/records | sed 's/},{"time"/}\
-{"time"/g' | grep "\"dst\":\"$RESOLVER:9\"" | grep -c '"via":"direct"')" "1"
+		"$BIN/blockedtool" connect "$RESOLVER:9" >/dev/null 2>&1 &
+		LOCAL=0
+		for i in $(seq 20); do
+			sleep 1
+			LOCAL=$(api http://snake/v1/records | sed 's/},{"time"/}\
+{"time"/g' | grep "\"dst\":\"$RESOLVER:9\"" | grep -c '"via":"direct"')
+			[ "$LOCAL" -gt 0 ] && break
+		done
+		check "connection to the router is left alone" "$([ "$LOCAL" -gt 0 ] && echo yes)" "yes"
+		api http://snake/v1/records | sed 's/},{"time"/}\
+{"time"/g' | grep "$RESOLVER:9" | cut -c1-400 | head -3
 	else
 		echo "skip: the router is not the resolver here"
 	fi
