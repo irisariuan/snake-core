@@ -33,6 +33,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"text/tabwriter"
@@ -384,12 +385,43 @@ func enable(args []string, on bool) error {
 	if err != nil {
 		return err
 	}
-	cfg.Policies[i].Enabled = on
+	// While a profile runs, the switch is the profile's.
+	var s struct {
+		Profile *struct {
+			ID int `json:"id"`
+		} `json:"profile"`
+	}
+	if err := call("GET", "/v1/status", nil, &s); err != nil {
+		return err
+	}
+	where := ""
+	if prof, ok := runningProfile(cfg, s.Profile); ok {
+		has := prof.Has(cfg.Policies[i].ID)
+		switch {
+		case on && !has:
+			prof.Policies = append(prof.Policies, cfg.Policies[i].ID)
+		case !on && has:
+			prof.Policies = slices.DeleteFunc(prof.Policies, func(id int) bool { return id == cfg.Policies[i].ID })
+		}
+		where = " in profile " + prof.Name
+	} else {
+		cfg.Policies[i].Enabled = on
+	}
 	if err := putConfig(cfg); err != nil {
 		return err
 	}
-	fmt.Printf("%s: %s\n", cfg.Policies[i].Name, map[bool]string{true: "on", false: "off"}[on])
+	fmt.Printf("%s: %s%s\n", cfg.Policies[i].Name, map[bool]string{true: "on", false: "off"}[on], where)
 	return nil
+}
+
+// runningProfile is the profile the helper runs now, in cfg.
+func runningProfile(cfg *config.Config, ps *struct {
+	ID int `json:"id"`
+}) (*config.Profile, bool) {
+	if ps == nil {
+		return nil, false
+	}
+	return cfg.Profile(ps.ID)
 }
 
 func findPolicy(cfg *config.Config, which string) (int, error) {

@@ -549,10 +549,10 @@ func (d *Daemon) awayDirects(ctx context.Context, cfg *config.Config) (out []awa
 	}
 	var uses []use
 	for _, p := range cfg.Policies {
-		p = cfg.Effective(p)
-		if !p.Enabled {
+		if !cfg.MayRun(p) {
 			continue
 		}
+		p = cfg.Effective(p)
 		pl := cfg.PlaceOf(p, "")
 		if pl.Action != config.ActionVia || pl.Via == "" {
 			continue

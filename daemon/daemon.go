@@ -406,10 +406,10 @@ func used(cfg *config.Config) []string {
 		}
 	}
 	for _, p := range cfg.Policies {
-		p = cfg.Effective(p)
-		if !p.Enabled {
+		if !cfg.MayRun(p) {
 			continue
 		}
+		p = cfg.Effective(p)
 		// Every place's action: a tunnel the policy may need anywhere
 		// is kept up, so moving between networks does not wait for it.
 		places := []config.Place{cfg.PlaceOf(p, "")}

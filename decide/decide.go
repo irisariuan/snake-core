@@ -59,7 +59,10 @@ type Verdict struct {
 type ASNPrefixes func(asn int) []netip.Prefix
 
 type policy struct {
-	p            config.Policy
+	p config.Policy
+	// own is the policy's own switch, which counts while no profile
+	// runs (a profile has its own set: config.Config.On).
+	own          bool
 	apps, noApps []config.AppRule
 	set          *match.Set
 	nets         []netRule // include cidr/asn
@@ -101,11 +104,12 @@ func New(c *config.Config, asn ASNPrefixes) *Engine {
 		e.routerName[r.Key] = r.Name
 	}
 	for _, p := range c.Policies {
-		p = c.Effective(p)
-		if !p.Enabled {
+		if !c.MayRun(p) {
 			continue
 		}
-		pol := policy{p: p}
+		own := p.Enabled
+		p = c.Effective(p)
+		pol := policy{p: p, own: own}
 		for _, a := range p.Apps {
 			if r, err := config.ParseApp(a); err == nil {
 				pol.apps = append(pol.apps, r)
@@ -211,7 +215,7 @@ func (e *Engine) Decide(f Flow) Verdict {
 	prof, _ := e.cfg.ProfileAt(f.At)
 	for i := range e.pols {
 		p := &e.pols[i]
-		if prof != nil && !prof.Has(p.p.ID) {
+		if prof != nil && !prof.Has(p.p.ID) || prof == nil && !p.own {
 			continue
 		}
 		if !p.applies(f.App) {

@@ -228,3 +228,61 @@ func TestProfiles(t *testing.T) {
 		t.Fatal("two profiles with one id were accepted")
 	}
 }
+
+// A policy's switch belongs to the running profile: a policy switched
+// off on its own runs in a profile that has it on, and a folder that is
+// off turns it off in every profile. An older app's config (no
+// profile_switches) keeps what ran: switched-off policies leave every
+// profile.
+func TestProfileSwitches(t *testing.T) {
+	disabled := config.App{Path: "/usr/bin/true"}
+	check := func(c *config.Config, want string) {
+		t.Helper()
+		v := New(c, nil).Decide(Flow{App: disabled, Names: []string{"disabled.test"}})
+		if v.PolicyName != want {
+			t.Errorf("policy %q, want %q", v.PolicyName, want)
+		}
+	}
+	// Policy 5 ("off") is switched off on its own.
+	c := cfg()
+	c.Profiles = []config.Profile{{ID: 1, Name: "Away", Policies: []int{5}}}
+	c.DefaultProfile = 1
+	c.ProfileSwitches = true
+	if err := c.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	check(c, "off")
+	if !c.MayRun(c.Policies[4]) {
+		t.Error("MayRun: policy on in a profile")
+	}
+	// No profile runs: its own switch counts.
+	c.DefaultProfile = 0
+	check(c, "")
+	// A folder that is off wins over the profile.
+	c.DefaultProfile = 1
+	c.Folders = []config.Folder{{Name: "F", Off: true}}
+	c.Policies[4].Folder = "F"
+	check(c, "")
+	if c.MayRun(c.Policies[4]) {
+		t.Error("MayRun: policy in a folder that is off")
+	}
+
+	// An older app's config: policy 5 was off, so it leaves the profile.
+	old := cfg()
+	old.Profiles = []config.Profile{{ID: 1, Name: "Away", Policies: []int{4, 5}}}
+	old.DefaultProfile = 1
+	if err := old.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if got := old.Profiles[0].Policies; len(got) != 1 || got[0] != 4 || !old.ProfileSwitches {
+		t.Fatalf("after migration: %v, switches %v", got, old.ProfileSwitches)
+	}
+	// Validating again keeps it (a new app's own switch off no longer drops it).
+	old.Profiles[0].Policies = []int{4, 5}
+	if err := old.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if got := old.Profiles[0].Policies; len(got) != 2 {
+		t.Fatalf("second validate dropped: %v", got)
+	}
+}

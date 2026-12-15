@@ -175,11 +175,13 @@ func (d *Daemon) lookHome(ctx context.Context, cfg *config.Config) (HomeStatus, 
 	// The router policies the policies use on this router's network.
 	routes := map[string]engine.RouterRoute{}
 	missing := map[string]bool{}
+	prof, _ := cfg.ProfileAt(saved.Key)
 	for _, p := range cfg.Policies {
+		on := cfg.On(p, prof)
 		p = cfg.Effective(p)
 		pl := cfg.PlaceOf(p, saved.Key)
 		want := pl.RouterPolicy
-		if !p.Enabled || pl.Action != config.PlaceRouterPolicy {
+		if !on || pl.Action != config.PlaceRouterPolicy {
 			continue
 		}
 		if _, done := routes[want]; done {

@@ -7,8 +7,10 @@ import (
 )
 
 // Profile is a named set of policies. The policy list is shared: each
-// profile names the policies it uses, so one policy can serve several
-// profiles. One profile runs at a time: the one linked to the saved
+// profile names the policies that are on in it, so one policy can serve
+// several profiles. While a profile runs, a policy's switch in the apps
+// is the profile's (Policies), not the policy's own Enabled, which only
+// counts while no profile runs. One profile runs at a time: the one linked to the saved
 // router whose network the device is on, else the default profile, or
 // the one the person picked by hand (ProfilePick).
 type Profile struct {
@@ -17,8 +19,8 @@ type Profile struct {
 	// Routers are the keys of saved routers whose network switches the
 	// device to this profile. A router is linked to one profile at most.
 	Routers []string `json:"routers,omitempty"`
-	// Policies are the ids of the policies this profile uses. They keep
-	// the policy list's order (first match wins).
+	// Policies are the ids of the policies that are on in this profile.
+	// They keep the policy list's order (first match wins).
 	Policies []int `json:"policies"`
 }
 
@@ -33,6 +35,47 @@ func (c *Config) Profile(id int) (*Profile, bool) {
 		}
 	}
 	return nil, false
+}
+
+// FolderOn reports whether every folder the policy is in is on.
+func (c *Config) FolderOn(p Policy) bool {
+	for _, f := range c.folderChain(p.Folder) {
+		if f.Off {
+			return false
+		}
+	}
+	return true
+}
+
+// On reports whether a policy is on while prof runs (nil: no profile
+// runs, so its own switch counts). A folder that is off turns it off in
+// every profile.
+func (c *Config) On(p Policy, prof *Profile) bool {
+	if !c.FolderOn(p) {
+		return false
+	}
+	if prof == nil {
+		return p.Enabled
+	}
+	return prof.Has(p.ID)
+}
+
+// MayRun reports whether a policy is on in any profile, or on by its own
+// switch while no profile runs: whether it can route somewhere, so its
+// tunnels are kept up.
+func (c *Config) MayRun(p Policy) bool {
+	if !c.FolderOn(p) {
+		return false
+	}
+	if p.Enabled {
+		return true
+	}
+	for i := range c.Profiles {
+		if c.Profiles[i].Has(p.ID) {
+			return true
+		}
+	}
+	return false
 }
 
 // Why a profile runs, as ProfileAt reports it.
@@ -76,7 +119,9 @@ func (c *Config) validateProfiles() error {
 	linked := map[string]string{}
 	policies := map[int]bool{}
 	for _, p := range c.Policies {
-		policies[p.ID] = true
+		// Before ProfileSwitches, a profile ran only its policies that
+		// were switched on: keep the others out of it.
+		policies[p.ID] = p.Enabled || c.ProfileSwitches
 	}
 	for i := range c.Profiles {
 		p := &c.Profiles[i]
@@ -121,5 +166,6 @@ func (c *Config) validateProfiles() error {
 	if !ids[c.ProfilePick] {
 		c.ProfilePick = 0
 	}
+	c.ProfileSwitches = true
 	return nil
 }
