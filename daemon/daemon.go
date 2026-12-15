@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/netip"
 	"slices"
 	"sort"
@@ -49,6 +50,10 @@ type Daemon struct {
 	home    HomeStatus
 	closed  bool // Close ran: no tunnel may be added after it
 	offline bool // no network: tunnels do not try to connect (setOffline)
+	// waiting are the tunnels expected to be usable soon, until when
+	// (zero: until further notice); see engine.SetWaiting. While one
+	// waits, its policies never go out directly.
+	waiting map[string]time.Time
 
 	homeKick chan struct{}
 	direct   directs // direct paths to router policies' far servers (direct.go)
@@ -160,10 +165,13 @@ func (d *Daemon) swapConfig(cfg *config.Config) []string {
 	old := d.tunnels
 	d.tunnels = map[string]running{}
 	d.errs = map[string]string{}
+	d.waiting = map[string]time.Time{}
 	for _, id := range ids {
 		d.errs[id] = "starting"
+		d.waitLocked()[id] = time.Time{}
 	}
 	d.cfg = cfg
+	d.eng.SetWaiting(maps.Clone(d.waiting))
 	d.eng.Set(decide.New(cfg, nil), map[string]engine.Tunnel{})
 	// Until the network was looked at with this configuration, the
 	// device counts as away: its own tunnels and kill switches apply.
@@ -228,16 +236,26 @@ func (d *Daemon) publish(cfg *config.Config, id string, tun running, err error) 
 		}
 		return
 	}
-	if err != nil {
+	switch {
+	case errors.Is(err, errOffline):
 		d.errs[id] = err.Error()
-	} else {
+		d.waitLocked()[id] = time.Time{}
+	case err != nil:
+		// Failed: the policies' kill switch settings decide now.
+		d.errs[id] = err.Error()
+		delete(d.waiting, id)
+	default:
 		delete(d.errs, id)
 		d.tunnels[id] = tun
 		if d.offline {
 			// The network went away while it connected.
 			tun.setOffline(true)
+			d.waitLocked()[id] = time.Time{}
+		} else {
+			d.waitLocked()[id] = time.Now().Add(Settle)
 		}
 	}
+	d.eng.SetWaiting(maps.Clone(d.waiting))
 	d.eng.Set(decide.New(cfg, nil), d.liveLocked())
 	// Connected mode looks again: a snakey tunnel that ends at the
 	// router of this network learns the router's address there.
@@ -267,7 +285,9 @@ func (d *Daemon) reopenMissing() {
 		}
 		ids = append(ids, id)
 		d.errs[id] = "starting"
+		d.waitLocked()[id] = time.Time{}
 	}
+	d.eng.SetWaiting(maps.Clone(d.waiting))
 	d.mu.Unlock()
 	if len(ids) > 0 {
 		d.logf("starting %d tunnel(s) that were not running", len(ids))
@@ -328,6 +348,8 @@ func (d *Daemon) RestartTunnel(id string) error {
 	old := d.tunnels[id]
 	delete(d.tunnels, id)
 	d.errs[id] = "restarting"
+	d.waitLocked()[id] = time.Time{}
+	d.eng.SetWaiting(maps.Clone(d.waiting))
 	d.eng.Set(decide.New(cfg, nil), d.liveLocked())
 	d.kickHome()
 	d.mu.Unlock()
@@ -355,10 +377,13 @@ func (d *Daemon) RestartTunnel(id string) error {
 	if err != nil {
 		d.logf("tunnel %s: %v", id, err)
 		d.errs[id] = err.Error()
+		delete(d.waiting, id)
 	} else {
 		delete(d.errs, id)
 		d.tunnels[id] = tun
+		d.waitLocked()[id] = time.Now().Add(Settle)
 	}
+	d.eng.SetWaiting(maps.Clone(d.waiting))
 	d.eng.Set(decide.New(cfg, nil), d.liveLocked())
 	d.kickHome()
 	return err
@@ -792,9 +817,12 @@ func (d *Daemon) renewLocked() {
 	// The router's home address may not be on this network.
 	d.setLocalLocked(nil, nil)
 	if !d.offline {
-		for _, t := range d.tunnels {
+		until := time.Now().Add(Settle)
+		for id, t := range d.tunnels {
 			t.refresh()
+			d.waitLocked()[id] = until
 		}
+		d.eng.SetWaiting(maps.Clone(d.waiting))
 	}
 	// Another network: it may be home, or no longer home.
 	d.eng.SetHome("", nil)
@@ -821,8 +849,39 @@ func (d *Daemon) setOffline(off bool) bool {
 	for _, t := range d.tunnels {
 		t.setOffline(off)
 	}
+	// No network: every tunnel waits for it, and nothing of a tunnel
+	// policy goes out directly meanwhile (when the network comes back,
+	// before the tunnels are). Back: the running ones get Settle to
+	// connect again; the others wait until reopenMissing opened them.
+	until := time.Time{}
+	if !off {
+		until = time.Now().Add(Settle)
+	}
+	for _, id := range used(d.cfg) {
+		if t, _ := d.cfg.Tunnel(id); !t.Enabled {
+			continue
+		}
+		if _, up := d.tunnels[id]; up || off {
+			d.waitLocked()[id] = until
+		}
+	}
+	d.eng.SetWaiting(maps.Clone(d.waiting))
 	return true
 }
+
+// waitLocked returns d.waiting, made when missing. d.mu is held.
+func (d *Daemon) waitLocked() map[string]time.Time {
+	if d.waiting == nil {
+		d.waiting = map[string]time.Time{}
+	}
+	return d.waiting
+}
+
+// Settle is how long a tunnel counts as on its way after it started, or
+// after the device woke up, changed network or got its network back:
+// meanwhile a failed connection through it does not go out directly
+// even where the kill switch is off.
+var Settle = 30 * time.Second
 
 // SetOnline is for systems where the app, not the helper, hears that
 // the device lost its network or got one again (phones): offline, the
