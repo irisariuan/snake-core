@@ -126,7 +126,12 @@ func TestSnakeyTunnel(t *testing.T) {
 	if again == nil || again == tun || ts.Error != "" {
 		t.Fatalf("after the restart: %+v", ts)
 	}
-	c2, err := again.DialContext(ctx, "tcp", netip.AddrPortFrom(snakeytest.Gateway, 80).String())
+	// A fresh deadline: the restart above can take longer than the
+	// first one's 10 s (a device whose Mamba key is not added waits for
+	// Mamba and Cobra to time out before Viper).
+	ctx2, cancel2 := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel2()
+	c2, err := again.DialContext(ctx2, "tcp", netip.AddrPortFrom(snakeytest.Gateway, 80).String())
 	if err != nil {
 		t.Fatal(err)
 	}
