@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/netip"
 	"net/url"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -138,7 +139,7 @@ func (t *Tunnel) setProblem(err error) {
 	if strings.Contains(said, "remote") && strings.Contains(said, "bad certificate") {
 		said = "the server does not know this device yet: its owner has to allow this device's pin"
 	}
-	said = explainMamba(said)
+	said = explainCobra(explainMamba(said))
 	t.mu.Lock()
 	t.problem = said
 	t.mu.Unlock()
@@ -158,6 +159,17 @@ func explainMamba(said string) string {
 	return strings.Replace(said, mambaSilent, "the server did not answer Mamba within 5 seconds. "+
 		"Check that the server offers Mamba (on the router: Offer Mamba, UDP port 7443), "+
 		"that this device's Mamba key is added next to its pin there, and that this network lets UDP through", 1)
+}
+
+// cobraSilent matches how a Cobra handshake that got no answer ends: like
+// Mamba's server, Cobra's reads and ignores what it cannot authenticate.
+var cobraSilent = regexp.MustCompile(`cobra: read tcp \S+: i/o timeout`)
+
+// explainCobra says in words what a silent Cobra server can mean.
+func explainCobra(said string) string {
+	return cobraSilent.ReplaceAllLiteralString(said, "the server did not answer Cobra. "+
+		"Check that the server offers Cobra (on the router: Offer Cobra, TCP port 7443) "+
+		"and that this device's Mamba key is added next to its pin there (Cobra uses it too)")
 }
 
 // Problem says why the tunnel is not connected ("" when it is).
@@ -237,7 +249,7 @@ func (t *Tunnel) Local() netip.Addr {
 	return t.local
 }
 
-// localTargets returns the Viper and Mamba targets with their host
+// localTargets returns the Viper, Mamba and Cobra targets with their host
 // replaced by a, keeping ports (Boa's URL is left alone). nil when a is
 // not set.
 func localTargets(targets []transport.Target, a netip.Addr) []transport.Target {
@@ -268,6 +280,14 @@ func localTargets(targets []transport.Target, a netip.Addr) []transport.Target {
 			m := *t.Mamba
 			m.Addr = net.JoinHostPort(a.String(), port)
 			out = append(out, transport.Target{Mamba: &m})
+		case t.Cobra != nil:
+			_, port, err := net.SplitHostPort(t.Cobra.Addr)
+			if err != nil {
+				continue
+			}
+			c := *t.Cobra
+			c.Addr = net.JoinHostPort(a.String(), port)
+			out = append(out, transport.Target{Cobra: &c})
 		}
 	}
 	return out
@@ -304,6 +324,8 @@ func targetHost(target transport.Target) string {
 		host, _, _ = net.SplitHostPort(target.Fast.Addr)
 	case target.Mamba != nil:
 		host, _, _ = net.SplitHostPort(target.Mamba.Addr)
+	case target.Cobra != nil:
+		host, _, _ = net.SplitHostPort(target.Cobra.Addr)
 	case target.WS != nil:
 		if u, err := url.Parse(target.WS.URL); err == nil {
 			host = u.Hostname()

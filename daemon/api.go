@@ -152,10 +152,11 @@ func handler(d api) http.Handler {
 			return
 		}
 		out := map[string]string{"conf": c.Text(), "pin": c.Pin}
-		if c.Mamba != nil {
-			// The device's Mamba public key: the server's owner adds it
-			// to the device's entry (mamba_key) beside the pin.
-			out["mamba_key"] = c.Mamba.Pub
+		if k := c.MambaPub(); k != "" {
+			// The device's Mamba public key (Mamba and Cobra): the
+			// server's owner adds it to the device's entry (mamba_key)
+			// beside the pin.
+			out["mamba_key"] = k
 		}
 		writeJSON(w, out)
 	})

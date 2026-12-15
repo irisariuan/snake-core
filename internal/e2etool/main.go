@@ -114,8 +114,9 @@ func main() {
 		phone(os.Args[2], os.Args[3], os.Args[4], os.Args[5], os.Args[6])
 	case "snakey":
 		// A snakey server in memory. Prints its invite, then lets in
-		// the devices whose pins are in the file (one per line), read
-		// again every 200 ms: the test plays the server's owner.
+		// the devices in the file, one per line: a pin, then its Mamba
+		// key if it has one (Mamba and Cobra use it). Read again every
+		// 200 ms: the test plays the server's owner.
 		host := "127.0.0.1"
 		if len(os.Args) > 3 {
 			host = os.Args[3]
@@ -128,8 +129,19 @@ func main() {
 			b, _ := os.ReadFile(os.Args[2])
 			if string(b) != last {
 				last = string(b)
-				must(srv.Allow(strings.Fields(last)...))
-				fmt.Println("allowed", len(strings.Fields(last)))
+				var pins []string
+				for _, line := range strings.Split(last, "\n") {
+					f := strings.Fields(line)
+					if len(f) == 0 {
+						continue
+					}
+					pins = append(pins, f[0])
+					if len(f) > 1 {
+						must(srv.AllowMamba(f[0], f[1]))
+					}
+				}
+				must(srv.Allow(pins...))
+				fmt.Println("allowed", len(pins))
 			}
 		}
 	case "snakey-add":
@@ -285,7 +297,10 @@ func addSnakey(socket, invite string) {
 			must(json.Unmarshal(b, out))
 		}
 	}
-	var made struct{ Conf, Pin string }
+	var made struct {
+		Conf, Pin string
+		MambaKey  string `json:"mamba_key"`
+	}
 	call("POST", "/v1/snakey/import", map[string]string{"invite": invite, "name": "e2e"}, &made)
 	var cfg config.Config
 	call("GET", "/v1/config", nil, &cfg)
@@ -293,5 +308,7 @@ func addSnakey(socket, invite string) {
 	cfg.Policies = append(cfg.Policies, config.Policy{ID: 9, Name: "snakey network", Enabled: true,
 		Tunnels: []string{"snk"}, KillSwitch: config.Ptr(true), CIDRs: []string{"10.99.0.0/24"}})
 	call("PUT", "/v1/config", cfg, nil)
-	fmt.Println(made.Pin)
+	// The pin, then the Mamba key when there is one: what the
+	// server's owner adds (snakey device add pairs them the same way).
+	fmt.Println(strings.TrimSpace(made.Pin + " " + made.MambaKey))
 }

@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/irisariuan/snakey-protocol/snakey/cobra"
 	"github.com/irisariuan/snakey-protocol/snakey/mamba"
 	"github.com/irisariuan/snakey-protocol/snakey/pass"
 
@@ -179,6 +180,17 @@ func StartAt(host string) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
+	// Cobra shares the Mamba key and the Mamba device list.
+	cob, err := cobra.Listen(net.JoinHostPort(host, "0"), cobra.Config{Key: mkey, Passthrough: true, Device: func(k mamba.Key) (auth.Device, bool) {
+		srv.mu.Lock()
+		defer srv.mu.Unlock()
+		d, ok := srv.mambas[k]
+		return d, ok
+	}}, ep)
+	if err != nil {
+		mam.Close()
+		return nil, err
+	}
 	const path = "/a-long-random-path"
 	web := httptest.NewUnstartedServer(cdn.Handler(path, ep))
 	wl, err := net.Listen("tcp", net.JoinHostPort(host, "0"))
@@ -199,6 +211,7 @@ func StartAt(host string) (*Server, error) {
 		Endpoints struct {
 			QUICAddr  string   `json:"quic_addr,omitempty"`
 			MambaAddr string   `json:"mamba_addr,omitempty"`
+			CobraAddr string   `json:"cobra_addr,omitempty"`
 			WSURL     string   `json:"ws_url,omitempty"`
 			PinOuter  bool     `json:"pin_outer,omitempty"`
 			Order     []string `json:"order,omitempty"`
@@ -211,9 +224,10 @@ func StartAt(host string) (*Server, error) {
 	inv.Endpoints.WSURL = "ws" + strings.TrimPrefix(web.URL, "http") + path
 	inv.MambaKey = mpub.String()
 	inv.Endpoints.MambaAddr = mam.Addr().String()
-	inv.Endpoints.Order = []string{"mamba", "quic", "ws"}
+	inv.Endpoints.CobraAddr = cob.Addr().String()
+	inv.Endpoints.Order = []string{"mamba", "cobra", "quic", "ws"}
 	raw, _ := json.Marshal(inv)
-	srv.closers = []func(){web.Close, func() { fast.Close() }, func() { mam.Close() }, func() { dev.Close() }}
+	srv.closers = []func(){web.Close, func() { fast.Close() }, func() { mam.Close() }, func() { cob.Close() }, func() { dev.Close() }}
 	srv.Invite = "snakey-invite:" + base64.RawURLEncoding.EncodeToString(raw)
 	srv.token = pass.Token{ServerPin: pin, QUICAddr: inv.Endpoints.QUICAddr, KnockKey: inv.KnockKey,
 		MambaAddr: inv.Endpoints.MambaAddr, MambaKey: inv.MambaKey, WSURL: inv.Endpoints.WSURL, Order: inv.Endpoints.Order}

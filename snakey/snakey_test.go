@@ -39,8 +39,8 @@ func (s *server) admit(t *testing.T, c *Conf) {
 	if err := s.Allow(c.Pin); err != nil {
 		t.Fatal(err)
 	}
-	if c.Mamba != nil {
-		if err := s.AllowMamba(c.Pin, c.Mamba.Pub); err != nil {
+	if k := c.MambaPub(); k != "" {
+		if err := s.AllowMamba(c.Pin, k); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -84,12 +84,15 @@ func echoTCP(t *testing.T, tun *Tunnel, size int) {
 }
 
 func TestImportAndCarry(t *testing.T) {
-	for _, via := range []string{"mamba", "quic", "quic+bbr", "ws"} {
+	for _, via := range []string{"mamba", "mamba+passthrough", "cobra", "cobra+passthrough", "quic", "quic+bbr", "ws"} {
 		t.Run(via, func(t *testing.T) {
 			s := startServer(t)
 			c, err := Import(s.Invite, "macbook")
 			if err != nil {
 				t.Fatal(err)
+			}
+			if v, ok := strings.CutSuffix(via, "+passthrough"); ok {
+				via, c.Passthrough = v, true
 			}
 			if via == "quic+bbr" {
 				via = "quic"
@@ -262,16 +265,20 @@ func TestProtocolChoice(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := strings.Join(c.Offered(), ","); got != "mamba,quic,ws" {
+	if got := strings.Join(c.Offered(), ","); got != "mamba,cobra,quic,ws" {
 		t.Fatalf("offered = %s", got)
 	}
-	if got := strings.Join(c.Transports, ","); got != "mamba,quic,ws" {
+	if got := strings.Join(c.Transports, ","); got != "mamba,cobra,quic,ws" {
 		t.Fatalf("transports = %s", got)
 	}
 	if c.Mamba == nil || c.Mamba.Pub == "" || c.Mamba.Key == "" {
 		t.Fatalf("no mamba key made: %+v", c.Mamba)
 	}
-	for name, want := range map[string]string{"viper": "Viper", "boa": "Boa", "mamba": "Mamba", "quic": "Viper", "ws": "Boa"} {
+	// Cobra shares the Mamba key: it keeps no copy of its own.
+	if c.Cobra == nil || c.Cobra.Addr == "" || c.Cobra.Key != "" || c.MambaPub() != c.Mamba.Pub {
+		t.Fatalf("cobra: %+v", c.Cobra)
+	}
+	for name, want := range map[string]string{"viper": "Viper", "boa": "Boa", "mamba": "Mamba", "quic": "Viper", "ws": "Boa", "cobra": "Cobra"} {
 		if got := ProtocolName(name); got != want {
 			t.Errorf("ProtocolName(%s) = %s, want %s", name, got, want)
 		}
@@ -291,7 +298,7 @@ func TestProtocolChoice(t *testing.T) {
 	}
 	// An older conf without mamba still parses; listing mamba then fails.
 	old := *c
-	old.Mamba = nil
+	old.Mamba, old.Cobra = nil, nil
 	old.Transports = nil
 	if _, err := Parse(old.Text()); err != nil {
 		t.Fatal(err)
@@ -300,13 +307,28 @@ func TestProtocolChoice(t *testing.T) {
 	if _, err := Parse(old.Text()); err == nil {
 		t.Fatal("mamba listed without settings was accepted")
 	}
+	// Cobra without Mamba must carry its own keys.
+	old.Transports = nil
+	old.Cobra = &Cobra{Addr: c.Cobra.Addr}
+	if _, err := Parse(old.Text()); err == nil || !strings.Contains(err.Error(), "cobra") {
+		t.Fatalf("cobra without keys: %v", err)
+	}
+	old.Cobra = &Cobra{Addr: c.Cobra.Addr, ServerKey: c.Mamba.ServerKey, Key: c.Mamba.Key, Pub: c.Mamba.Pub, Lanes: 2}
+	old.Transports = []string{"cobra"}
+	if _, err := Parse(old.Text()); err != nil {
+		t.Fatal(err)
+	}
+	old.Cobra.Lanes = 99
+	if _, err := Parse(old.Text()); err == nil {
+		t.Fatal("99 lanes accepted")
+	}
 }
 
 // A tunnel whose public address is stale (a public IP that changed)
 // still connects at the server's address on this network (SetLocal, the
 // router at home), and its problem names the address it knocked at.
 func TestLocalAddressFirst(t *testing.T) {
-	for _, via := range []string{"mamba", "quic"} {
+	for _, via := range []string{"mamba", "cobra", "quic"} {
 		t.Run(via, func(t *testing.T) {
 			s := startServer(t)
 			c, err := Import(s.Invite, "macbook")
@@ -324,6 +346,7 @@ func TestLocalAddressFirst(t *testing.T) {
 			}
 			c.QUIC.Addr = stale(c.QUIC.Addr)
 			c.Mamba.Addr = stale(c.Mamba.Addr)
+			c.Cobra.Addr = stale(c.Cobra.Addr)
 
 			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 			defer cancel()
@@ -348,5 +371,12 @@ func TestLocalAddressFirst(t *testing.T) {
 			}
 			echoTCP(t, tun, 4096)
 		})
+	}
+}
+
+func TestExplainCobra(t *testing.T) {
+	got := explainCobra("Cobra (cobra): cobra: read tcp 127.0.0.1:1->127.0.0.1:2: i/o timeout\n  Boa (ws): x")
+	if !strings.Contains(got, "did not answer Cobra") || !strings.Contains(got, "Boa (ws): x") || strings.Contains(got, "i/o timeout") {
+		t.Fatalf("explainCobra: %q", got)
 	}
 }
