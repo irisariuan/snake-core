@@ -565,6 +565,13 @@ type Config struct {
 	// ProfilePick (id) is the profile picked by hand: it runs everywhere
 	// until the pick is cleared (0: switch by router).
 	ProfilePick int `json:"profile_pick,omitempty"`
+	// ProfileSwitches is true once a policy's on/off belongs to each
+	// profile (Profile.Policies is the set that is on in it). A config
+	// without it comes from an older app, where a policy ran only when
+	// its own switch was on and its profile used it: Validate drops the
+	// policies that are switched off from every profile, which keeps
+	// what runs the same, and sets it.
+	ProfileSwitches bool `json:"profile_switches,omitempty"`
 }
 
 // Device-wide encrypted DNS modes.
