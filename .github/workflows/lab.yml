@@ -1,0 +1,15 @@
+# TEMPORARY lab run; removed before any pull request.
+name: lab
+on:
+  push:
+    branches: [claude/project-thread-txbhi7]
+jobs:
+  mac:
+    runs-on: macos-26
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: sudo env "PATH=$PATH" sh test/lab/darwin-fresh-dns.sh
