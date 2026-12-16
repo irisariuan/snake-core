@@ -74,6 +74,9 @@ type Record struct {
 	// the far server of the router's tunnel (a pass), not through the
 	// router. Via still names the router's policy or tunnel.
 	Straight bool `json:"straight,omitempty"`
+	// Way is the phrase for the way it went, filled in by the daemon
+	// for the app (daemon/way.go); "" for a lookup.
+	Way string `json:"way,omitempty"`
 }
 
 // took sets TookMS from the record's time to now.

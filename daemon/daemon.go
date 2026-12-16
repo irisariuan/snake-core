@@ -493,9 +493,12 @@ type Status struct {
 	// a pause that lasts until resumed.
 	Paused *PauseStatus `json:"paused,omitempty"`
 	// Profile is the profile running now (nil: every policy runs).
-	Profile     *ProfileStatus `json:"profile,omitempty"`
-	Stats       engine.Stats   `json:"stats"`
-	Unsupported []string       `json:"unsupported,omitempty"`
+	Profile *ProfileStatus `json:"profile,omitempty"`
+	// Policies say how each policy's connections go right now, in the
+	// configuration's order (way.go).
+	Policies    []PolicyWay  `json:"policies,omitempty"`
+	Stats       engine.Stats `json:"stats"`
+	Unsupported []string     `json:"unsupported,omitempty"`
 }
 
 // PauseStatus describes a pause of routing.
@@ -578,11 +581,20 @@ func (d *Daemon) Status() Status {
 		s.Tunnels = append(s.Tunnels, ts)
 	}
 	s.Unsupported = decide.New(d.cfg, nil).Unsupported
+	s.Policies = d.policyWaysLocked(at, s.Paused != nil, s.Directs)
 	return s
 }
 
-// Records returns the newest decided connections.
-func (d *Daemon) Records() []engine.Record { return d.eng.Records() }
+// Records returns the newest decided connections, each with the phrase
+// for the way it went (Record.Way).
+func (d *Daemon) Records() []engine.Record {
+	recs := d.eng.Records()
+	cfg := d.Config()
+	for i := range recs {
+		recs[i].Way = recordWay(cfg, recs[i])
+	}
+	return recs
+}
 
 // Test says where a connection would go, without making one.
 func (d *Daemon) Test(app config.App, name string, dst netip.Addr) (decide.Verdict, error) {
