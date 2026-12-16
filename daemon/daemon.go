@@ -46,6 +46,10 @@ type Daemon struct {
 	mu      sync.Mutex
 	cfg     *config.Config
 	tunnels map[string]running
+	// invites are the snakey tunnels' configurations taken from their
+	// servers' new invites (tunnel id -> the conf it replaces and the
+	// new one); see takeInvite.
+	invites map[string]takenInvite
 	errs    map[string]string // tunnel id -> why it is not running
 	home    HomeStatus
 	closed  bool // Close ran: no tunnel may be added after it
@@ -123,15 +127,96 @@ func (d *Daemon) closeTunnels() {
 	}
 }
 
-// Config returns the current configuration.
+// Config returns the current configuration, with the snakey
+// configurations its tunnels took from their servers' new invites.
 func (d *Daemon) Config() *config.Config {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	return d.cfg
+	return d.withInvitesLocked(d.cfg)
+}
+
+// takenInvite is a snakey tunnel's configuration brought up to its
+// server's new invite (another address, port, protocol or key): to
+// replaces from, the conf text the configuration holds.
+type takenInvite struct{ from, to string }
+
+// withInvitesLocked returns cfg with the taken invites in place: cfg
+// itself when there are none to put in, else a copy. d.mu is held.
+func (d *Daemon) withInvitesLocked(cfg *config.Config) *config.Config {
+	if cfg == nil {
+		return nil
+	}
+	var out *config.Config
+	for i, t := range cfg.Tunnels {
+		inv, ok := d.invites[t.ID]
+		if !ok || t.Conf != inv.from {
+			continue
+		}
+		if out == nil {
+			c := *cfg
+			c.Tunnels = slices.Clone(cfg.Tunnels)
+			out = &c
+		}
+		out.Tunnels[i].Conf = inv.to
+	}
+	if out == nil {
+		return cfg
+	}
+	return out
+}
+
+// takeInvite keeps a snakey tunnel's configuration that took its server's
+// new invite (snakey.Options.OnInvite): the saved configuration gets it
+// and Config shows it, so the apps keep it. The running tunnel uses it
+// already, so nothing restarts. from is the conf the tunnel was opened
+// with; a configuration that changed it since wins.
+func (d *Daemon) takeInvite(id, from, to string) {
+	d.mu.Lock()
+	t, ok := d.cfg.Tunnel(id)
+	if !ok || t.Conf != from || d.closed {
+		d.mu.Unlock()
+		return
+	}
+	if d.invites == nil {
+		d.invites = map[string]takenInvite{}
+	}
+	d.invites[id] = takenInvite{from: from, to: to}
+	cfg := d.withInvitesLocked(d.cfg)
+	d.mu.Unlock()
+	d.logf("tunnel %s: took the server's new invite (address, port, protocol or key changed)", id)
+	if err := cfg.Save(d.path); err != nil {
+		d.logf("tunnel %s: could not save the server's new invite: %v", id, err)
+	}
+}
+
+// snakeyConf is the conf a snakey tunnel opens with: the configuration's,
+// or what it became from the server's new invite.
+func (d *Daemon) snakeyConf(t config.Tunnel) string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if inv, ok := d.invites[t.ID]; ok && inv.from == t.Conf {
+		return inv.to
+	}
+	return t.Conf
 }
 
 // SetConfig validates, saves and applies a configuration.
 func (d *Daemon) SetConfig(cfg *config.Config) error {
+	// An app that still had a snakey conf from before its server's new
+	// invite sends the newer one: the old one no longer reaches the
+	// server.
+	d.mu.Lock()
+	for i, t := range cfg.Tunnels {
+		if inv, ok := d.invites[t.ID]; ok && t.Conf == inv.from {
+			cfg.Tunnels[i].Conf = inv.to
+		}
+	}
+	for id, inv := range d.invites {
+		if t, ok := cfg.Tunnel(id); !ok || t.Conf != inv.to {
+			delete(d.invites, id)
+		}
+	}
+	d.mu.Unlock()
 	if err := cfg.Validate(); err != nil {
 		return err
 	}
@@ -756,7 +841,10 @@ func (d *Daemon) openSnakey(t config.Tunnel, logf func(string, ...any)) (running
 	// Both transports are tried, 5 s each, before the dial gives up.
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	tun, err := snakey.Open(ctx, t.Conf, d.snakeyOptions(logf, false))
+	conf := d.snakeyConf(t)
+	o := d.snakeyOptions(logf, false)
+	o.OnInvite = func(next string) { d.takeInvite(t.ID, t.Conf, next) }
+	tun, err := snakey.Open(ctx, conf, o)
 	if err != nil {
 		return nil, err
 	}
