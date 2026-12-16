@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net"
 	"net/netip"
@@ -11,6 +12,7 @@ import (
 	"runtime"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -285,5 +287,70 @@ func TestDirectFailures(t *testing.T) {
 	d.setDirects([]directSpec{{router: f.PublicKey(), policy: pol, client: cl}})
 	if ds := d.Directs(); len(ds) != 0 {
 		t.Fatalf("a stopped daemon started a direct path: %+v", ds)
+	}
+}
+
+// A direct session that ends is opened again with the same pass while the
+// pass's grace time runs; a pass without one is asked for again.
+func TestDirectRejoinsInGrace(t *testing.T) {
+	for _, grace := range []int{30, 0} {
+		t.Run(fmt.Sprintf("grace %d s", grace), func(t *testing.T) {
+			srv, err := snakeytest.Start()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer srv.Close()
+			srv.Grace = grace
+			pol := router.Policy{ID: 4, Name: "Tokyo apps", Tag: 27, Tunnels: []string{"skx1"}, Active: "skx1", Direct: true}
+			f, err := routertest.Start(router.Info{Version: "v2.1.0", Flows: true, FlowSeconds: 30, Policies: []router.Policy{pol}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer f.Close()
+			var asked atomic.Int32
+			f.SetIssue(func(req router.PassRequest, id string) (string, error) {
+				asked.Add(1)
+				return srv.Pass(id, req.Pin, req.MambaKey)
+			})
+			sys := fakeSys{gw: f.Addr().Addr()}
+			cfg := config.Default()
+			cfg.Mode = config.ModeConnected
+			cfg.RouterPort = int(f.Addr().Port())
+			cfg.Tunnels = []config.Tunnel{{ID: "own", Type: config.TypeWireGuard}}
+			cfg.Policies = []config.Policy{{ID: 1, Name: "far", Enabled: true, Tunnels: []string{"own"}, CIDRs: []string{"10.99.0.0/24"},
+				AtRouters: map[string]config.Place{f.PublicKey(): {Action: config.PlaceRouterPolicy, RouterPolicy: "Tokyo apps"}}}}
+			cfg.Routers = []config.Router{{Key: f.PublicKey(), Name: "Flat"}}
+			if err := cfg.Validate(); err != nil {
+				t.Fatal(err)
+			}
+			d := &Daemon{path: filepath.Join(t.TempDir(), "config.json"), sys: sys, eng: engine.New(sys), cfg: cfg, logf: t.Logf, homeKick: make(chan struct{}, 1)}
+			d.eng.Set(decide.New(cfg, nil), nil)
+			defer d.stopDirects()
+			if st := d.CheckHome(context.Background()); st.State != HomeAt {
+				t.Fatalf("home: %+v", st)
+			}
+			waitUp := func(why string, after time.Time) {
+				t.Helper()
+				var ds []DirectStatus
+				for end := time.Now().Add(20 * time.Second); time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
+					if ds = d.Directs(); len(ds) == 1 && ds[0].State == "up" && ds[0].Since.After(after) {
+						return
+					}
+				}
+				t.Fatalf("%s: not up: %+v", why, ds)
+			}
+			waitUp("first session", time.Time{})
+			// The session ends, as after an outage or a network change.
+			cut := time.Now()
+			srv.Kick()
+			waitUp("after the session ended", cut)
+			want := int32(1) // the same pass again
+			if grace == 0 {
+				want = 2 // a new pass
+			}
+			if n := asked.Load(); n != want {
+				t.Fatalf("asked the router %d times, want %d", n, want)
+			}
+		})
 	}
 }
