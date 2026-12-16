@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"fmt"
 	"slices"
 	"time"
 
@@ -102,16 +103,34 @@ func (d *Daemon) tunnelUpLocked(id string) bool {
 	return true
 }
 
-// straightWins: the direct path to the router's policy is up and has
-// connected faster lately than the router's way (what the engine goes
-// by for each new connection, engine/race.go).
-func straightWins(ds []DirectStatus, routerKey, policy string, away bool) bool {
+// raced is how the direct path to the router's policy fares: whether it
+// is up, and how many of the raced connections went straight (each new
+// connection takes the way that connects first, engine/race.go).
+func raced(ds []DirectStatus, routerKey, policy string, away bool) (up bool, straight, all int) {
 	for _, s := range ds {
 		if s.Router == routerKey && s.RouterPolicy == policy && s.Away == away {
-			return s.State == "up" && s.DirectMS > 0 && s.RouterMS > 0 && s.DirectMS < s.RouterMS
+			return s.State == "up", s.DirectWins, s.DirectWins + s.RouterWins
 		}
 	}
-	return false
+	return false, 0, 0
+}
+
+// racedWay words a router policy with its direct path up. Both ways are
+// in use, so both are named, with how the connections split: at home
+// the two are about as fast, and which one wins changes all the time.
+func racedWay(w *PolicyWay, router, policy string, straight, all int) {
+	switch {
+	case all == 0:
+		w.State, w.Text = WayRouter, routerText(router, policy)+"; the straight way to its server is ready"
+	case straight == all:
+		w.State, w.Text = WayServer, serverText(policy)
+	default:
+		w.State = WayRouter
+		if straight*2 > all {
+			w.State = WayServer
+		}
+		w.Text = fmt.Sprintf("%s and straight to its server (%d of %d connections went straight)", routerText(router, policy), straight, all)
+	}
 }
 
 // policyWaysLocked says how each policy's connections go now. at is the
@@ -162,8 +181,8 @@ func (d *Daemon) policyWayLocked(w *PolicyWay, p config.Policy, at string, ds []
 			}
 			return
 		}
-		if straightWins(ds, at, pl.RouterPolicy, false) {
-			w.State, w.Text = WayServer, serverText(pl.RouterPolicy)
+		if up, n, all := raced(ds, at, pl.RouterPolicy, false); up {
+			racedWay(w, here.Name, pl.RouterPolicy, n, all)
 			return
 		}
 		w.State, w.Text = WayRouter, routerText(here.Name, pl.RouterPolicy)
@@ -198,8 +217,8 @@ func (d *Daemon) policyWayLocked(w *PolicyWay, p config.Policy, at string, ds []
 			w.Tunnel = id
 			if via.Key != "" && id == via.Tunnel {
 				w.Router, w.RouterPolicy = via.Name, viaPolicy
-				if viaPolicy != "" && straightWins(ds, via.Key, viaPolicy, true) {
-					w.State, w.Text = WayServer, serverText(viaPolicy)
+				if up, n, all := raced(ds, via.Key, viaPolicy, true); viaPolicy != "" && up {
+					racedWay(w, via.Name, viaPolicy, n, all)
 					return
 				}
 				w.State, w.Text = WayRouter, routerText(via.Name, viaPolicy)

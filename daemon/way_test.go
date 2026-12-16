@@ -79,8 +79,9 @@ func TestPolicyWays(t *testing.T) {
 		t.Errorf("nothing up: %q", got)
 	}
 
-	// Away, the direct path to the router policy's server faster.
-	fast := []DirectStatus{{Router: "k", RouterPolicy: "Snakey Tunnel", Away: true, State: "up", RaceStat: engine.RaceStat{RouterMS: 80, DirectMS: 30}}}
+	// Away, the direct path to the router policy's server up: every
+	// raced connection went straight.
+	fast := []DirectStatus{{Router: "k", RouterPolicy: "Snakey Tunnel", Away: true, State: "up", RaceStat: engine.RaceStat{DirectWins: 4}}}
 	if got := ways(d, "", fast)[2]; got != "Connected straight to the server of “Snakey Tunnel”" {
 		t.Errorf("away straight: %q", got)
 	}
@@ -99,6 +100,20 @@ func TestPolicyWays(t *testing.T) {
 	fast[0].Away = false
 	if got := ways(d, "k", fast)[2]; got != "Connected straight to the server of “Snakey Tunnel”" {
 		t.Errorf("home straight: %q", got)
+	}
+	// Both ways win races (at home they are about as fast): both are
+	// named, with the split; before the first race, the pass is ready.
+	fast[0].RaceStat = engine.RaceStat{DirectWins: 12, RouterWins: 18}
+	if got := ways(d, "k", fast)[2]; got != "Connected through router “Home” to “Snakey Tunnel” and straight to its server (12 of 30 connections went straight)" {
+		t.Errorf("home both: %q", got)
+	}
+	fast[0].RaceStat = engine.RaceStat{}
+	if got := ways(d, "k", fast)[2]; got != "Connected through router “Home” to “Snakey Tunnel”; the straight way to its server is ready" {
+		t.Errorf("home ready: %q", got)
+	}
+	fast[0].State = "connecting"
+	if got := ways(d, "k", fast)[2]; got != "Connected through router “Home” to “Snakey Tunnel”" {
+		t.Errorf("home, pass not up: %q", got)
 	}
 	d.home.Missing = []string{"Snakey Tunnel"}
 	if got := ways(d, "k", nil)[2]; got != "Not tunnelled: router “Home” does not offer “Snakey Tunnel”" {
