@@ -161,6 +161,13 @@ Stop-Process -Id $P1 -Force
 Start-Sleep 15
 $P2 = (Get-CimInstance Win32_Service -Filter "Name='SnakeHelper'").ProcessId
 check "installed: starts again when it is killed" ($P2 -and $P2 -ne $P1 -and (Test-Path $PIPE)) $true
+# The app's Restart: the helper ends with a non-zero code and the
+# service's recovery action (restart after 5 s) starts it again.
+$P1 = (Get-CimInstance Win32_Service -Filter "Name='SnakeHelper'").ProcessId
+check "the app can ask for a restart" (count (api POST /v1/restart) 'restarting') 1
+Start-Sleep 15
+$P2 = (Get-CimInstance Win32_Service -Filter "Name='SnakeHelper'").ProcessId
+check "installed: restarts when the app asks" ($P2 -and $P2 -ne $P1 -and (Test-Path $PIPE)) $true
 check "reinstall over a running one" (& "$BIN\snaked.exe" install -socket-owner $SID 2>&1) "installed and running"
 check "uninstall" (& "$BIN\snaked.exe" uninstall 2>&1) "removed"
 Stop-Job $DOG; Remove-Job $DOG -Force

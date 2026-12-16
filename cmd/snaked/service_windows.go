@@ -85,6 +85,8 @@ func (s *service) Execute(_ []string, req <-chan svc.ChangeRequest, status chan<
 		if err == nil {
 			err = errors.New("stopped by itself")
 		}
+		// A restart the app asked for ends the same way: the recovery
+		// action starts the helper again.
 		log.Printf("snaked: %v", err)
 		// A service-specific exit code: the service manager counts it
 		// as a failure and starts the helper again (see install).

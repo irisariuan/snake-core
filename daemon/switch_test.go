@@ -73,3 +73,34 @@ func TestSwitchStopped(t *testing.T) {
 		t.Fatal("stop must be remembered")
 	}
 }
+
+func TestSwitchRestart(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "client.json")
+	if err := config.Default().Save(path); err != nil {
+		t.Fatal(err)
+	}
+	os.WriteFile(filepath.Join(dir, "stopped"), nil, 0o600)
+	sw, err := NewSwitch(path, func() (platform.System, error) { return nil, errors.New("no interface in this test") }, t.Logf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-sw.Restarts():
+		t.Fatal("restart reported before it was asked for")
+	default:
+	}
+	for i := 0; i < 2; i++ { // a second request while one waits must not block
+		w := httptest.NewRecorder()
+		sw.Handler().ServeHTTP(w, httptest.NewRequest("POST", "/v1/restart", nil))
+		var got struct{ Restarting bool }
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &got) != nil || !got.Restarting {
+			t.Fatalf("restart answer %d %s", w.Code, w.Body)
+		}
+	}
+	select {
+	case <-sw.Restarts():
+	default:
+		t.Fatal("restart not reported")
+	}
+}
