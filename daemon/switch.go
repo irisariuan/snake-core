@@ -32,6 +32,7 @@ import (
 //
 //	POST /v1/start   start routing -> status
 //	POST /v1/stop    stop routing -> status
+//	POST /v1/restart end the helper so its service manager starts it again -> {"restarting": true}
 //
 // While stopped, GET /v1/status answers with "stopped": true, and
 // GET/PUT /v1/config read and save the file; the rest answers 503.
@@ -45,6 +46,7 @@ type Switch struct {
 	handler http.Handler
 	cancel  context.CancelFunc // the running daemon's watchers
 	failed  chan error
+	restart chan struct{}
 }
 
 // NewSwitch starts routing unless it was stopped before.
@@ -52,7 +54,7 @@ func NewSwitch(path string, open func() (platform.System, error), logf func(stri
 	if logf == nil {
 		logf = func(string, ...any) {}
 	}
-	s := &Switch{path: path, open: open, logf: logf, failed: make(chan error, 1)}
+	s := &Switch{path: path, open: open, logf: logf, failed: make(chan error, 1), restart: make(chan struct{}, 1)}
 	// Whatever an earlier helper that did not stop cleanly left behind.
 	platform.Cleanup()
 	if _, err := os.Stat(s.stopFile()); err == nil {
@@ -67,6 +69,16 @@ func (s *Switch) stopFile() string { return filepath.Join(filepath.Dir(s.path), 
 // Failed reports a routing session that ended by itself (the virtual
 // interface went away).
 func (s *Switch) Failed() <-chan error { return s.failed }
+
+// Restarts reports a request to restart the helper (POST /v1/restart).
+// The helper then ends with RestartExitCode, and the service manager
+// starts it again: launchd for a KeepAlive job, Windows for a service
+// whose recovery action is a restart (see snaked install).
+func (s *Switch) Restarts() <-chan struct{} { return s.restart }
+
+// RestartExitCode is what the helper ends with when asked to restart:
+// not 0, so Windows counts it as a failure and runs the recovery action.
+const RestartExitCode = 3
 
 // Running reports whether routing is on.
 func (s *Switch) Running() bool {
@@ -191,6 +203,15 @@ func (s *Switch) Handler() http.Handler {
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/stop":
 			s.Stop()
 			writeJSON(w, s.status())
+			return
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/restart":
+			// The answer goes out first: the helper shuts its API down
+			// gracefully, so this request completes before it ends.
+			writeJSON(w, map[string]bool{"restarting": true})
+			select {
+			case s.restart <- struct{}{}:
+			default: // already asked
+			}
 			return
 		}
 		s.mu.Lock()

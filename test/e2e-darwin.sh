@@ -258,6 +258,18 @@ check "installed: restarts when it stops" "$(P1=$(pgrep -f PrivilegedHelperTools
 # A helper that is killed cannot clean up: the next one must, before
 # anything else, or every lookup would go to an address nobody answers.
 check "installed: killed and restarted, system lookups work" "$(pkill -9 -f PrivilegedHelperTools/com.ariuan.snake.helper; sleep 14; [ "$(dscacheutil -q host -a name www.github.com | grep -c 'ip_address\|ipv6_address')" -gt 0 ] && echo yes)" "yes"
+# The app's Restart: the helper ends cleanly and launchd starts it again
+# (it has run for more than launchd's 10 s throttle by now).
+# A function, not a case inside $(...): macOS's bash 3.2 cannot parse that.
+asked_restart() {
+	P1=$(pgrep -f PrivilegedHelperTools/com.ariuan.snake.helper)
+	A=$(sudo -u "#$U" curl -s -m 5 --unix-socket /var/run/snake.sock -X POST http://snake/v1/restart)
+	sleep 8
+	P2=$(pgrep -f PrivilegedHelperTools/com.ariuan.snake.helper)
+	echo "$A" | grep -q restarting && [ -n "$P2" ] && [ "$P1" != "$P2" ] && [ -S /var/run/snake.sock ] && echo yes
+}
+check "installed: restarts when the app asks" "$(asked_restart)" "yes"
+check "installed: routing again after the restart" "$(curl -s -m 5 --unix-socket /var/run/snake.sock http://snake/v1/status | grep -c '"stopped":true')" "0"
 curl -s -m 5 --unix-socket /var/run/snake.sock -X POST http://snake/v1/stop >/dev/null
 check "installed: stays stopped when restarted" "$(P1=$(pgrep -f PrivilegedHelperTools/com.ariuan.snake.helper); kill "$P1"; sleep 12; curl -s -m 5 --unix-socket /var/run/snake.sock http://snake/v1/status | grep -c '"stopped":true')" "1"
 check "installed: stopped means no resolver address" "$(scutil --dns | grep -c '198.18.0.2')" "0"

@@ -9,6 +9,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"log"
@@ -69,9 +70,18 @@ run:
 		close(stop)
 	}()
 	if err := run(o, stop, nil, nil); err != nil {
+		if errors.Is(err, errRestart) {
+			// launchd starts a KeepAlive job again when it ends.
+			os.Exit(daemon.RestartExitCode)
+		}
 		log.Fatalf("snaked: %v", err)
 	}
 }
+
+// errRestart: run ended because the app asked the helper to restart.
+// Routing was shut down cleanly; the process now ends with
+// daemon.RestartExitCode so the service manager starts it again.
+var errRestart = errors.New("restart asked for by the app")
 
 // run is the helper itself. It returns when stop is closed or the
 // virtual interface stopped. ready, when set, is called once the API
@@ -112,15 +122,19 @@ func run(o options, stop <-chan struct{}, ready func(), woke <-chan struct{}) er
 		}()
 	}
 
+	var result error
 	select {
 	case <-stop:
 	case err := <-sw.Failed():
 		log.Printf("snaked: %v", err)
+	case <-sw.Restarts():
+		log.Printf("snaked: restarting, as the app asked")
+		result = errRestart
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	srv.Shutdown(ctx)
 	cancel()
 	sw.Close()
 	removeSocket(o.sock)
-	return nil
+	return result
 }
