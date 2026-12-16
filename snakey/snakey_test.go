@@ -9,12 +9,14 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/irisariuan/snake-core/snakey/snakeytest"
 	"github.com/irisariuan/snakey-protocol/snakey/auth"
+	"github.com/irisariuan/snakey-protocol/snakey/pass"
 )
 
 var (
@@ -378,5 +380,43 @@ func TestExplainCobra(t *testing.T) {
 	got := explainCobra("Cobra (cobra): cobra: read tcp 127.0.0.1:1->127.0.0.1:2: i/o timeout\n  Boa (ws): x")
 	if !strings.Contains(got, "did not answer Cobra") || !strings.Contains(got, "Boa (ws): x") || strings.Contains(got, "i/o timeout") {
 		t.Fatalf("explainCobra: %q", got)
+	}
+}
+
+// TestPassOverCobra checks that a pass token's Cobra address makes a
+// working Cobra tunnel, with the identity's Mamba key.
+func TestPassOverCobra(t *testing.T) {
+	s := startServer(t)
+	id, err := NewIdentity("phone")
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, err := s.Pass("p1", id.Pin, id.MambaPub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := FromPass(token, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Cobra == nil || !slices.Contains(c.Transports, "cobra") {
+		t.Fatalf("pass gave no Cobra: %+v, order %v", c.Cobra, c.Transports)
+	}
+	c.Transports = []string{"cobra"}
+	tun := open(t, c)
+	if st := tun.Stats(); st.Transport != "cobra" {
+		t.Fatalf("connected over %q, want cobra", st.Transport)
+	}
+	echoTCP(t, tun, 1<<16)
+
+	// A pass from a server with Cobra but no Mamba: Cobra keeps the keys.
+	tok, _ := pass.ParseToken(token)
+	tok.MambaAddr = ""
+	c, err = FromPass(tok.String(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Mamba != nil || c.Cobra == nil || c.Cobra.Key != id.MambaKey || c.Cobra.Pub != id.MambaPub || c.Cobra.ServerKey != tok.MambaKey {
+		t.Fatalf("cobra without mamba: %+v", c.Cobra)
 	}
 }
