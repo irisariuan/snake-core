@@ -684,6 +684,8 @@ type record struct {
 	} `json:"verdict"`
 	Via   string `json:"via"`
 	Error string `json:"error,omitempty"`
+	// NoAnswer: it connected and asked, and nothing came back.
+	NoAnswer bool `json:"no_answer,omitempty"`
 }
 
 func (r record) key() string {
@@ -771,15 +773,19 @@ func went(r record, names map[string]string) string {
 	if r.Error != "" {
 		return "failed: " + r.Error
 	}
+	silent := ""
+	if r.NoAnswer {
+		silent = "no answer, "
+	}
 	switch {
 	case r.Via == "direct":
-		return "directly"
+		return silent + "directly"
 	case r.Via == "block":
 		return "blocked"
 	case strings.HasPrefix(r.Via, "router:"):
-		return "by the router's " + strings.TrimPrefix(r.Via, "router:")
+		return silent + "by the router's " + strings.TrimPrefix(r.Via, "router:")
 	}
-	return "through " + firstOf(names[r.Via], r.Via)
+	return silent + "through " + firstOf(names[r.Via], r.Via)
 }
 
 // --- test and raw settings
