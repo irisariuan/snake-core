@@ -75,6 +75,14 @@ func FromPass(token string, id *Identity) (*Conf, error) {
 	if t.MambaAddr != "" && t.MambaKey != "" {
 		c.Mamba = &Mamba{Addr: t.MambaAddr, ServerKey: t.MambaKey, Key: id.MambaKey, Pub: id.MambaPub}
 	}
+	if t.CobraAddr != "" && t.MambaKey != "" {
+		// Cobra uses the Mamba keys; it keeps its own copy only when
+		// the pass offers no Mamba.
+		c.Cobra = &Cobra{Addr: t.CobraAddr}
+		if c.Mamba == nil {
+			c.Cobra.ServerKey, c.Cobra.Key, c.Cobra.Pub = t.MambaKey, id.MambaKey, id.MambaPub
+		}
+	}
 	offered := c.Offered()
 	for _, n := range t.Order {
 		if n = canonical(n); slices.Contains(offered, n) && !slices.Contains(c.Transports, n) {
