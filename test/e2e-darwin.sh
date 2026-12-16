@@ -260,7 +260,15 @@ check "installed: restarts when it stops" "$(P1=$(pgrep -f PrivilegedHelperTools
 check "installed: killed and restarted, system lookups work" "$(pkill -9 -f PrivilegedHelperTools/com.ariuan.snake.helper; sleep 14; [ "$(dscacheutil -q host -a name www.github.com | grep -c 'ip_address\|ipv6_address')" -gt 0 ] && echo yes)" "yes"
 # The app's Restart: the helper ends cleanly and launchd starts it again
 # (it has run for more than launchd's 10 s throttle by now).
-check "installed: restarts when the app asks" "$(P1=$(pgrep -f PrivilegedHelperTools/com.ariuan.snake.helper); A=$(sudo -u "#$U" curl -s -m 5 --unix-socket /var/run/snake.sock -X POST http://snake/v1/restart); sleep 8; P2=$(pgrep -f PrivilegedHelperTools/com.ariuan.snake.helper); case "$A" in *restarting*) [ -n "$P2" ] && [ "$P1" != "$P2" ] && [ -S /var/run/snake.sock ] && echo yes;; esac)" "yes"
+# A function, not a case inside $(...): macOS's bash 3.2 cannot parse that.
+asked_restart() {
+	P1=$(pgrep -f PrivilegedHelperTools/com.ariuan.snake.helper)
+	A=$(sudo -u "#$U" curl -s -m 5 --unix-socket /var/run/snake.sock -X POST http://snake/v1/restart)
+	sleep 8
+	P2=$(pgrep -f PrivilegedHelperTools/com.ariuan.snake.helper)
+	echo "$A" | grep -q restarting && [ -n "$P2" ] && [ "$P1" != "$P2" ] && [ -S /var/run/snake.sock ] && echo yes
+}
+check "installed: restarts when the app asks" "$(asked_restart)" "yes"
 check "installed: routing again after the restart" "$(curl -s -m 5 --unix-socket /var/run/snake.sock http://snake/v1/status | grep -c '"stopped":true')" "0"
 curl -s -m 5 --unix-socket /var/run/snake.sock -X POST http://snake/v1/stop >/dev/null
 check "installed: stays stopped when restarted" "$(P1=$(pgrep -f PrivilegedHelperTools/com.ariuan.snake.helper); kill "$P1"; sleep 12; curl -s -m 5 --unix-socket /var/run/snake.sock http://snake/v1/status | grep -c '"stopped":true')" "1"
