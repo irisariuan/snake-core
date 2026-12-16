@@ -3,6 +3,7 @@ package snakey
 import (
 	"errors"
 	"slices"
+	"time"
 
 	"github.com/irisariuan/snakey-protocol/snakey/auth"
 	"github.com/irisariuan/snakey-protocol/snakey/mamba"
@@ -54,9 +55,21 @@ func (id *Identity) Valid() bool {
 // IsPass reports whether text looks like a pass token.
 func IsPass(text string) bool { _, err := pass.ParseToken(text); return err == nil }
 
+// PassGrace is how long a pass stays good after its session ended, as its
+// token says: within it the device may connect again with the same token
+// (0: the pass ends with the session, or the token is not one).
+func PassGrace(token string) time.Duration {
+	t, err := pass.ParseToken(token)
+	if err != nil || t.Grace <= 0 {
+		return 0
+	}
+	return time.Duration(t.Grace) * time.Second
+}
+
 // FromPass makes a tunnel configuration from a pass token and the
-// identity the pass was booked for. Such a tunnel is good for one
-// session: open it with Options.Once.
+// identity the pass was booked for. Open such a tunnel with Options.Once:
+// when its session ends, the pass is good for another one only within
+// PassGrace.
 func FromPass(token string, id *Identity) (*Conf, error) {
 	t, err := pass.ParseToken(token)
 	if err != nil {

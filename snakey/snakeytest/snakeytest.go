@@ -79,6 +79,9 @@ type Server struct {
 	told    string         // the invite devices are told (Tell)
 	closers []func()
 	token   pass.Token // the server's part of a pass token
+	router  *tunnel.Router
+	// Grace is the grace time, in seconds, the tokens of Pass name.
+	Grace int
 }
 
 // Start runs a server on loopback ports. No device is allowed yet.
@@ -178,7 +181,7 @@ func StartAt(host string) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	srv.fast, srv.ep = fast, ep
+	srv.fast, srv.ep, srv.router = fast, ep, router
 	mkey, mpub, err := mamba.GenerateKey()
 	if err != nil {
 		return nil, err
@@ -308,9 +311,12 @@ func (s *Server) Pass(id, pin, mambaPub string) (string, error) {
 		return "", err
 	}
 	t := s.token
-	t.ID, t.Issuer, t.UseBy = id, "router", time.Now().Add(5*time.Minute).Unix()
+	t.ID, t.Issuer, t.UseBy, t.Grace = id, "router", time.Now().Add(5*time.Minute).Unix(), s.Grace
 	return t.String(), nil
 }
+
+// Kick closes the sessions of the device, as an outage would end them.
+func (s *Server) Kick() { s.router.Kick([]netip.Prefix{netip.PrefixFrom(Device, Device.BitLen())}) }
 
 // DropQUIC closes the quic listener, as a network that blocks UDP would.
 func (s *Server) DropQUIC() { s.fast.Close() }

@@ -259,6 +259,10 @@ var (
 	directRetryMin = 5 * time.Second
 	directRetryMax = 2 * time.Minute
 	directAgain    = time.Second // after a session that was up
+	// A session that ended is tried again with the same pass for the
+	// pass's grace time less directGraceMargin, every directRejoinEvery.
+	directGraceMargin = 5 * time.Second
+	directRejoinEvery = time.Second
 )
 
 func (d *Daemon) startDirect(s directSpec) *directPath {
@@ -411,33 +415,71 @@ func (p *directPath) once(ctx context.Context) (up bool, err error) {
 		return false, err
 	}
 	p.set("connecting", nil)
-	octx, cancel := context.WithTimeout(ctx, 20*time.Second)
-	tun, err := snakey.Open(octx, conf.Text(), p.d.snakeyOptions(func(f string, a ...any) {
-		p.d.logf("direct to %q: "+f, append([]any{s.policy.Name}, a...)...)
-	}, true))
-	cancel()
+	// open makes one session with the pass. Open makes the first try
+	// before it returns; with Once a failed try is the end.
+	open := func() (*snakey.Tunnel, error) {
+		octx, cancel := context.WithTimeout(ctx, 20*time.Second)
+		defer cancel()
+		tun, err := snakey.Open(octx, conf.Text(), p.d.snakeyOptions(func(f string, a ...any) {
+			p.d.logf("direct to %q: "+f, append([]any{s.policy.Name}, a...)...)
+		}, true))
+		if err != nil {
+			return nil, err
+		}
+		if tun.Stats().Connected.IsZero() {
+			prob := tun.Problem()
+			if prob == "" {
+				prob = "the far server did not answer"
+			}
+			tun.Close()
+			return nil, errors.New(prob)
+		}
+		return tun, nil
+	}
+	tun, err := open()
 	if err != nil {
 		return false, err
 	}
-	defer tun.Close()
-	// Open makes the first try before it returns; with Once a failed
-	// try is the end (the pass is not good for another).
-	if tun.Stats().Connected.IsZero() {
-		prob := tun.Problem()
-		if prob == "" {
-			prob = "the far server did not answer"
-		}
-		return false, errors.New(prob)
+	use := func(t *snakey.Tunnel) {
+		p.mu.Lock()
+		p.tun, p.state, p.err, p.since = t, "up", "", time.Now()
+		p.mu.Unlock()
+		p.d.logf("direct to %q: up (%s), pass %s", s.policy.Name, t.Protocol(), short(pass.ID))
 	}
-	p.mu.Lock()
-	p.tun, p.state, p.err, p.since = tun, "up", "", time.Now()
-	p.mu.Unlock()
-	p.d.logf("direct to %q: up (%s), pass %s", s.policy.Name, tun.Protocol(), short(pass.ID))
+	use(tun)
 	defer func() {
 		p.mu.Lock()
+		t := p.tun
 		p.tun = nil
 		p.mu.Unlock()
+		if t != nil {
+			t.Close()
+		}
 	}()
+	// The pass stays good for a while after a session ended (a network
+	// change, a short outage): connect again with it meanwhile, a little
+	// short of the server's time. Connections go through the router
+	// until the session is back.
+	grace := snakey.PassGrace(pass.Token) - directGraceMargin
+	rejoin := func() *snakey.Tunnel {
+		p.mu.Lock()
+		old := p.tun
+		p.tun, p.state = nil, "connecting"
+		p.mu.Unlock()
+		if old != nil {
+			old.Close()
+		}
+		for end := time.Now().Add(grace); time.Now().Before(end) && ctx.Err() == nil; {
+			if t, err := open(); err == nil {
+				return t
+			}
+			select {
+			case <-ctx.Done():
+			case <-time.After(directRejoinEvery):
+			}
+		}
+		return nil
+	}
 
 	every := time.Duration(pass.HeartbeatSeconds) * time.Second
 	if every <= 0 {
@@ -455,7 +497,10 @@ func (p *directPath) once(ctx context.Context) (up bool, err error) {
 		case <-ctx.Done():
 			return true, nil
 		case <-tun.Done():
-			return true, errors.New("the direct session ended")
+			if tun = rejoin(); tun == nil {
+				return true, errors.New("the direct session ended")
+			}
+			use(tun)
 		case <-tick.C:
 			hctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 			alive, err := s.client.Heartbeat(hctx, []string{pass.ID})
