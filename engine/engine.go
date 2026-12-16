@@ -58,6 +58,14 @@ type Record struct {
 	// connection was being opened, usually because another attempt (to
 	// another address of the same name) connected first. Not a failure.
 	Abandoned bool `json:"abandoned,omitempty"`
+	// NoAnswer: the connection opened and the program sent something,
+	// and nothing has come back for NoAnswerAfter. The far side took
+	// the connection and stays silent: a server that hangs, or a
+	// router that pretends to accept what it blocks. It is taken back
+	// when an answer does arrive.
+	NoAnswer bool `json:"no_answer,omitempty"`
+	// seq names the record in the list, to change it later.
+	seq uint64
 	// TookMS is how long the device took to answer the program, in
 	// milliseconds: for a connection the outside connection's setup,
 	// for a lookup the whole question and answer.
@@ -120,6 +128,7 @@ type Engine struct {
 	rmu  sync.Mutex
 	recs []Record
 	rpos int
+	rseq uint64
 
 	// DialTimeout bounds one outside connection attempt.
 	DialTimeout time.Duration
@@ -329,7 +338,7 @@ func (e *Engine) recordAbandoned(r Record) {
 	e.keep(r)
 }
 
-func (e *Engine) record(r Record) {
+func (e *Engine) record(r Record) uint64 {
 	r.took()
 	switch {
 	case r.Error != "":
@@ -343,17 +352,41 @@ func (e *Engine) record(r Record) {
 	}
 	e.rmu.Lock()
 	defer e.rmu.Unlock()
-	e.keep(r)
+	return e.keep(r)
 }
 
-// keep adds a record to the ring; e.rmu is held.
-func (e *Engine) keep(r Record) {
+// NoAnswerAfter is how long a connection may stay without a first
+// answer to what the program sent before its record says so.
+var NoAnswerAfter = 10 * time.Second
+
+// setNoAnswer changes the NoAnswer mark of a kept record, if it is
+// still in the list.
+func (e *Engine) setNoAnswer(seq uint64, v bool) {
+	e.rmu.Lock()
+	defer e.rmu.Unlock()
+	for i := range e.recs {
+		if e.recs[i].seq == seq {
+			e.recs[i].NoAnswer = v
+			return
+		}
+	}
+}
+
+// keep adds a record to the ring and returns its seq; e.rmu is held.
+func (e *Engine) keep(r Record) uint64 {
+	e.rseq++
+	r.seq = e.rseq
+	return e.keepLocked(r)
+}
+
+func (e *Engine) keepLocked(r Record) uint64 {
 	if len(e.recs) < recordsKept {
 		e.recs = append(e.recs, r)
-		return
+		return r.seq
 	}
 	e.recs[e.rpos] = r
 	e.rpos = (e.rpos + 1) % recordsKept
+	return r.seq
 }
 
 // route is a decided way out.
@@ -654,8 +687,89 @@ func (e *Engine) TCP(src, dst netip.AddrPort, accept func() (net.Conn, error), r
 		e.record(rec)
 		return
 	}
-	e.record(rec)
-	relay(in, out)
+	seq := e.record(rec)
+	// The program's side is watched for what it sends, the outside for
+	// a first answer.
+	w := &answerWatch{e: e, seq: seq}
+	defer w.stop()
+	relay(&watched{Conn: in, onRead: w.asked}, &watched{Conn: out, onRead: w.answered})
+}
+
+// answerWatch marks a connection's record NoAnswer when the program
+// sent something and nothing came back for NoAnswerAfter.
+type answerWatch struct {
+	e   *Engine
+	seq uint64
+
+	mu     sync.Mutex
+	timer  *time.Timer
+	got    bool
+	marked bool
+}
+
+// asked: the program sent its first bytes.
+func (w *answerWatch) asked() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.got || w.timer != nil {
+		return
+	}
+	w.timer = time.AfterFunc(NoAnswerAfter, func() {
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		if !w.got {
+			w.marked = true
+			w.e.setNoAnswer(w.seq, true)
+		}
+	})
+}
+
+// answered: the first bytes came back.
+func (w *answerWatch) answered() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.got = true
+	if w.timer != nil {
+		w.timer.Stop()
+	}
+	if w.marked {
+		w.marked = false
+		w.e.setNoAnswer(w.seq, false)
+	}
+}
+
+// stop: the connection ended. A connection the program gave up on
+// before NoAnswerAfter says nothing about the far side.
+func (w *answerWatch) stop() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.timer != nil {
+		w.timer.Stop()
+	}
+	w.got = true
+}
+
+// watched calls onRead once, when the first bytes are read from Conn.
+type watched struct {
+	net.Conn
+	onRead func()
+	once   sync.Once
+}
+
+func (c *watched) Read(p []byte) (int, error) {
+	n, err := c.Conn.Read(p)
+	if n > 0 {
+		c.once.Do(c.onRead)
+	}
+	return n, err
+}
+
+// CloseWrite passes a half close on, as relay needs it.
+func (c *watched) CloseWrite() error {
+	if cw, ok := c.Conn.(closeWriter); ok {
+		return cw.CloseWrite()
+	}
+	return c.Conn.Close()
 }
 
 type closeWriter interface{ CloseWrite() error }
