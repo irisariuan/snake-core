@@ -230,7 +230,7 @@ func StartAt(host string) (*Server, error) {
 	srv.closers = []func(){web.Close, func() { fast.Close() }, func() { mam.Close() }, func() { cob.Close() }, func() { dev.Close() }}
 	srv.Invite = "snakey-invite:" + base64.RawURLEncoding.EncodeToString(raw)
 	srv.token = pass.Token{ServerPin: pin, QUICAddr: inv.Endpoints.QUICAddr, KnockKey: inv.KnockKey,
-		MambaAddr: inv.Endpoints.MambaAddr, MambaKey: inv.MambaKey, WSURL: inv.Endpoints.WSURL, Order: inv.Endpoints.Order}
+		MambaAddr: inv.Endpoints.MambaAddr, CobraAddr: inv.Endpoints.CobraAddr, MambaKey: inv.MambaKey, WSURL: inv.Endpoints.WSURL, Order: inv.Endpoints.Order}
 	return srv, nil
 }
 
