@@ -84,6 +84,11 @@ check "connection goes out through the router" "$($T get 10.0.0.1:8080)" "direct
 check "its packets carry the policy's value" "$([ "$(tagged)" -gt 0 ] && echo yes)" "yes"
 check "recorded as handed to the router" "$(api http://snake/v1/records | grep -c '"via":"router:Tokyo apps"')" "1"
 check "nothing was registered" "$(grep -c '^flow' "$BIN/router.log")" "0"
+# Saving the settings does not turn the device away from home: the very
+# next connection is handed to the router, with no look in between.
+check "settings saved again" "$(api -X PUT --data-binary @"$BIN/home.json" http://snake/v1/config | grep -c error)" "0"
+check "connection right after the save" "$($T get 10.0.0.1:8080)" "direct 10.0.0.2"
+check "it was handed to the router too" "$(api http://snake/v1/records | grep -o '"via":"router:Tokyo apps"' | wc -l | tr -d ' ')" "2"
 
 # The same router key, but the value is not seen: register instead.
 kill $RTR; wait $RTR 2>/dev/null || true
@@ -102,7 +107,11 @@ check "and not tagged" "$(tagged)" "$before"
 
 # The router goes away: the device is away, its own rules apply.
 kill $RTR; wait $RTR 2>/dev/null || true
-check "router gone: away" "$(state)" "away"
+# One look without an answer is not enough to count as away (a busy
+# router, a moment without Wi-Fi); three in a row are.
+check "router gone, first look: still home" "$(state)" "home"
+state >/dev/null
+check "router gone, third look: away" "$(state)" "away"
 check "away: kill switch blocks" "$($T get 10.0.0.1:8080 | grep -c direct)" "0"
 
 kill $SNK; wait $SNK 2>/dev/null || true

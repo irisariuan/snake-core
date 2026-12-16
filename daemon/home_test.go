@@ -171,10 +171,58 @@ func TestHome(t *testing.T) {
 		t.Error("kill switch did not refuse")
 	}
 
-	// The router is gone (another network): away, own tunnels apply.
+	// A saved configuration is applied to the network as it was last
+	// seen: the device stays at home, with no look in between.
+	f.SetInfo(router.Info{Version: "v1.4.0", Flows: true, FlowSeconds: 30, Policies: []router.Policy{{ID: 4, Name: "Tokyo apps", Tag: 27}}})
+	if st = d.CheckHome(context.Background()); st.State != HomeAt || st.Marking == "" {
+		t.Fatalf("marking back: %+v", st)
+	}
+	saved := *d.cfg
+	saved.Policies = append([]config.Policy(nil), saved.Policies...)
+	saved.Policies[0].Name = "browser, renamed"
+	d.mu.Lock()
+	d.cfg = &saved
+	d.eng.Set(decide.New(&saved, nil), nil)
+	d.applyHomeLocked(&saved)
+	d.mu.Unlock()
+	if got := d.Status().Home; got.State != HomeAt || got.Marking == "" || got.Checked.IsZero() {
+		t.Fatalf("after a save: %+v", got)
+	}
+	before := len(f.Flows())
+	d.eng.TCP(netip.MustParseAddrPort("198.18.0.1:50002"), dst, func() (net.Conn, error) {
+		a, b := net.Pipe()
+		b.Close()
+		return a, nil
+	}, func() { t.Error("a connection right after a save was refused") })
+	if st.Marking == "register" && len(f.Flows()) != before+1 {
+		t.Errorf("the connection after a save was not handed to the router")
+	}
+
+	// The router does not answer once or twice (busy, a moment without
+	// Wi-Fi): still home. Only several looks in a row say it is gone.
 	f.Close()
+	for i := 1; i < HomeMisses; i++ {
+		if st = d.CheckHome(context.Background()); st.State != HomeAt {
+			t.Fatalf("no answer %d time(s): %+v", i, st)
+		}
+	}
 	if st = d.CheckHome(context.Background()); st.State != HomeAway || st.Error == "" {
 		t.Fatalf("router gone: %+v", st)
+	}
+	// On another network nothing is kept: one look decides.
+	f2, err := routertest.StartAt(f.Addr().String(), router.Info{Version: "v1.4.0", Flows: true, Policies: []router.Policy{{ID: 4, Name: "Tokyo apps", Tag: 27}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st = d.CheckHome(context.Background()); st.State != HomeFound {
+		t.Fatalf("another router at the same address: %+v", st)
+	}
+	f2.Close()
+	d.mu.Lock()
+	d.forgetRouterLocked()
+	d.mu.Unlock()
+	if st = d.CheckHome(context.Background()); st.State != HomeAway {
+		t.Fatalf("after a network change: %+v", st)
 	}
 	// No router at all.
 	d.sys = fakeSys{}

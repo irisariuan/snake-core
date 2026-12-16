@@ -7,8 +7,10 @@ import (
 	"net"
 	"net/netip"
 	"testing"
+	"time"
 
 	"github.com/irisariuan/snake-core/config"
+	"github.com/irisariuan/snake-core/decide"
 	"github.com/irisariuan/snake-core/tag"
 	"golang.org/x/net/dns/dnsmessage"
 )
@@ -158,3 +160,41 @@ type switchApp struct {
 }
 
 func (w *switchApp) App(string, netip.AddrPort, netip.AddrPort) config.App { return w.app }
+
+// A connection made while the network is being looked at again waits
+// for the answer instead of being decided as away from home.
+func TestAwaitHome(t *testing.T) {
+	old := HomeWait
+	HomeWait = 5 * time.Second
+	defer func() { HomeWait = old }()
+	e := New(nil)
+	e.AwaitHome()
+	done := make(chan time.Duration, 1)
+	start := time.Now()
+	go func() {
+		e.planWait(decide.Flow{})
+		done <- time.Since(start)
+	}()
+	select {
+	case <-done:
+		t.Fatal("decided before the network was known")
+	case <-time.After(150 * time.Millisecond):
+	}
+	e.SetHome("", nil)
+	select {
+	case d := <-done:
+		if d > 2*time.Second {
+			t.Fatalf("waited %v after the answer", d)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("still waiting after the answer")
+	}
+	// With no answer the wait ends by itself.
+	HomeWait = 100 * time.Millisecond
+	e.AwaitHome()
+	start = time.Now()
+	e.planWait(decide.Flow{})
+	if d := time.Since(start); d < 80*time.Millisecond || d > time.Second {
+		t.Fatalf("waited %v without an answer, want about 100ms", d)
+	}
+}
