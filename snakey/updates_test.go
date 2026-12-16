@@ -64,6 +64,7 @@ func TestServerChangesReachTunnel(t *testing.T) {
 			if tun.Has(netip.MustParseAddr("10.55.0.1")) {
 				t.Fatal("Has an address outside the routes")
 			}
+			waitFor(t, "the server's session", func() bool { return s.Sessions() == 1 })
 			if up, cut := s.SetRoutes(snakeytest.Route, extra); up != 1 || cut != 0 {
 				t.Fatalf("refresh: %d updated, %d cut", up, cut)
 			}

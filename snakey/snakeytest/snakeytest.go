@@ -255,6 +255,10 @@ func (s *Server) SetRoutes(routes ...netip.Prefix) (updated, closed int) {
 	return s.ep.Refresh()
 }
 
+// Sessions is how many sessions the server runs now. A client's dial can
+// return a moment before the server has counted its session.
+func (s *Server) Sessions() int { return s.ep.Sessions() }
+
 // Tell changes the invite devices are told (as if the server moved) and
 // tells connected devices.
 func (s *Server) Tell(invite string) (updated, closed int) {

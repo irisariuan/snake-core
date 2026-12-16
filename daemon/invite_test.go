@@ -56,8 +56,13 @@ func TestSnakeyTakesNewInvite(t *testing.T) {
 	}
 
 	// The server stops offering Boa.
-	if up, _ := srv.Tell(stripWS(t, srv.Invite)); up != 1 {
-		t.Fatalf("%d sessions told", up)
+	for end := time.Now().Add(5 * time.Second); srv.Sessions() == 0; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal("the server has no session")
+		}
+	}
+	if up, cut := srv.Tell(stripWS(t, srv.Invite)); up != 1 {
+		t.Fatalf("%d sessions told, %d cut", up, cut)
 	}
 	var got string
 	for end := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) {
