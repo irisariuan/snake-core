@@ -127,7 +127,10 @@ func (d *Daemon) CheckHome(ctx context.Context) HomeStatus {
 	seen, problem := d.probeHome(ctx, cfg, prev)
 	st, routes, home := d.homeFor(cfg, seen, problem)
 	// A configuration saved meanwhile looks again (apply kicks it).
-	if d.Config() == cfg {
+	d.mu.Lock()
+	same := d.cfg == cfg
+	d.mu.Unlock()
+	if same {
 		d.lookDirect(ctx, cfg, home, routes)
 	}
 	st.Checked = time.Now()

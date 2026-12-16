@@ -370,3 +370,102 @@ func (c *Conf) build() (*tunnel.Dialer, []transport.Target, error) {
 	}
 	return &tunnel.Dialer{Identity: id, ServerPin: c.ServerPin, Shape: shape.Default}, targets, nil
 }
+
+// ApplyInvite brings the configuration's server details up to a newer
+// invite line from the same server (a session tells its device the
+// server's current invite): its pin, and the address and keys of each
+// protocol it offers. Protocols it no longer offers are dropped. New ones
+// are added where this device can use them (Mamba and Cobra need this
+// device's Mamba key, which the server must already know), and join the
+// order unless it pins one protocol. This device's own keys and choices
+// stay. It reports whether anything changed; on an error the
+// configuration is unchanged.
+func (c *Conf) ApplyInvite(line string) (bool, error) {
+	rest, ok := strings.CutPrefix(strings.TrimSpace(line), invitePrefix)
+	if !ok {
+		return false, errors.New("an invite starts with " + invitePrefix)
+	}
+	var inv invite
+	raw, err := base64.RawURLEncoding.DecodeString(rest)
+	if err != nil || json.Unmarshal(raw, &inv) != nil {
+		return false, errors.New("the invite is damaged")
+	}
+	if inv.Version != 1 || !auth.ValidPin(inv.ServerPin) {
+		return false, fmt.Errorf("this invite (version %d) is not one this app reads", inv.Version)
+	}
+	next := *c
+	ep := inv.Endpoints
+	next.ServerPin = inv.ServerPin
+	next.QUIC = nil
+	if ep.QUICAddr != "" {
+		q := QUIC{}
+		if c.QUIC != nil {
+			q = *c.QUIC
+		}
+		q.Addr, q.KnockKey = ep.QUICAddr, inv.KnockKey
+		next.QUIC = &q
+	}
+	next.WS = nil
+	if ep.WSURL != "" {
+		w := WS{}
+		if c.WS != nil {
+			w = *c.WS
+		}
+		w.URL, w.PinOuter = ep.WSURL, ep.PinOuter
+		next.WS = &w
+	}
+	key, pub := "", ""
+	switch {
+	case c.Mamba != nil:
+		key, pub = c.Mamba.Key, c.Mamba.Pub
+	case c.Cobra != nil:
+		key, pub = c.Cobra.Key, c.Cobra.Pub
+	}
+	next.Mamba = nil
+	if ep.MambaAddr != "" && key != "" && inv.MambaKey != "" {
+		m := Mamba{}
+		if c.Mamba != nil {
+			m = *c.Mamba
+		}
+		m.Addr, m.ServerKey, m.Key, m.Pub = ep.MambaAddr, inv.MambaKey, key, pub
+		next.Mamba = &m
+	}
+	next.Cobra = nil
+	if ep.CobraAddr != "" && key != "" && inv.MambaKey != "" {
+		k := Cobra{}
+		if c.Cobra != nil {
+			k = *c.Cobra
+		}
+		k.Addr = ep.CobraAddr
+		k.ServerKey, k.Key, k.Pub = "", "", ""
+		if next.Mamba == nil {
+			k.ServerKey, k.Key, k.Pub = inv.MambaKey, key, pub
+		}
+		next.Cobra = &k
+	}
+	if len(c.Transports) > 0 {
+		had, offered := c.Offered(), next.Offered()
+		var order []string
+		for _, t := range c.Transports {
+			if t = canonical(t); slices.Contains(offered, t) && !slices.Contains(order, t) {
+				order = append(order, t)
+			}
+		}
+		if len(c.Transports) > 1 {
+			for _, t := range append(slices.Clone(ep.Order), Protocols...) {
+				if t = canonical(t); slices.Contains(offered, t) && !slices.Contains(had, t) && !slices.Contains(order, t) {
+					order = append(order, t)
+				}
+			}
+		}
+		next.Transports = order // empty: every configured one
+	}
+	if _, _, err := next.build(); err != nil {
+		return false, fmt.Errorf("the server's new invite leaves this device no way in: %w", err)
+	}
+	if next.Text() == c.Text() {
+		return false, nil
+	}
+	*c = next
+	return true, nil
+}

@@ -14,6 +14,7 @@ import (
 	"io"
 	"net/http/httptest"
 	"net/netip"
+	"slices"
 	"strings"
 	"time"
 
@@ -73,6 +74,9 @@ type Server struct {
 	mu      sync.Mutex
 	mambas  map[mamba.Key]auth.Device
 	fast    *transport.FastServer
+	ep      *tunnel.Endpoint
+	routes  []netip.Prefix // what Lookup gives devices (SetRoutes)
+	told    string         // the invite devices are told (Tell)
 	closers []func()
 	token   pass.Token // the server's part of a pass token
 }
@@ -144,15 +148,23 @@ func StartAt(host string) (*Server, error) {
 		}
 	}()
 
+	srv := &Server{allow: allow, mambas: map[mamba.Key]auth.Device{}, routes: []netip.Prefix{Route}}
 	ep := &tunnel.Endpoint{
 		Identity: id,
 		Allow:    allow,
 		Lookup: func(auth.Device) (tunnel.Params, bool) {
+			srv.mu.Lock()
+			defer srv.mu.Unlock()
 			return tunnel.Params{
 				Addresses: []netip.Prefix{netip.PrefixFrom(Device, 32)},
-				Routes:    []netip.Prefix{Route},
+				Routes:    slices.Clone(srv.routes),
 				DNS:       []netip.Addr{Gateway},
 			}, true
+		},
+		Invite: func(auth.Device) string {
+			srv.mu.Lock()
+			defer srv.mu.Unlock()
+			return srv.told
 		},
 		Gateways: []netip.Addr{Gateway},
 		Shape:    shape.Default,
@@ -166,7 +178,7 @@ func StartAt(host string) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	srv := &Server{allow: allow, fast: fast, mambas: map[mamba.Key]auth.Device{}}
+	srv.fast, srv.ep = fast, ep
 	mkey, mpub, err := mamba.GenerateKey()
 	if err != nil {
 		return nil, err
@@ -234,6 +246,28 @@ func StartAt(host string) (*Server, error) {
 	return srv, nil
 }
 
+// SetRoutes changes the routes devices are given and tells connected
+// devices in their sessions.
+func (s *Server) SetRoutes(routes ...netip.Prefix) (updated, closed int) {
+	s.mu.Lock()
+	s.routes = routes
+	s.mu.Unlock()
+	return s.ep.Refresh()
+}
+
+// Sessions is how many sessions the server runs now. A client's dial can
+// return a moment before the server has counted its session.
+func (s *Server) Sessions() int { return s.ep.Sessions() }
+
+// Tell changes the invite devices are told (as if the server moved) and
+// tells connected devices.
+func (s *Server) Tell(invite string) (updated, closed int) {
+	s.mu.Lock()
+	s.told = invite
+	s.mu.Unlock()
+	return s.ep.Refresh()
+}
+
 // AllowMamba lets in, over Mamba, the device with this pin and Mamba
 // public key (the way the snakey program's device entry pairs them).
 func (s *Server) AllowMamba(pin, pub string) error {
@@ -241,9 +275,15 @@ func (s *Server) AllowMamba(pin, pub string) error {
 	if err != nil {
 		return err
 	}
+	// The same name as the pin's entry, as the snakey program pairs
+	// them (Endpoint.Refresh checks it).
+	name := "mamba-" + pin[:8]
+	if d, ok := s.allow.Lookup(pin); ok {
+		name = d.Name
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.mambas[k] = auth.Device{Name: "mamba-" + pin[:8], Pin: pin}
+	s.mambas[k] = auth.Device{Name: name, Pin: pin}
 	return nil
 }
 

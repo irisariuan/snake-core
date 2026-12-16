@@ -40,6 +40,11 @@ type Options struct {
 	// ends, or the first dial fails, the tunnel stops instead of dialling
 	// again (Done is closed). For a pass, which is good for one session.
 	Once bool
+	// OnInvite, if set, is called (from another goroutine) with the
+	// tunnel's configuration text after it took its server's new invite
+	// (another address, port, protocol or server key), so the caller can
+	// save it. The tunnel uses it already, from its next connection.
+	OnInvite func(conf string)
 }
 
 // Hold is how long a new connection waits for a tunnel that is
@@ -51,7 +56,10 @@ const Hold = 10 * time.Second
 // session ends it dials again, at once after Reconnect and with a
 // growing pause otherwise.
 type Tunnel struct {
-	o       Options
+	o Options
+
+	dmu     sync.Mutex // guards conf, dialer and targets
+	conf    *Conf
 	dialer  *tunnel.Dialer
 	targets []transport.Target
 	cancel  context.CancelFunc
@@ -98,22 +106,10 @@ func Open(ctx context.Context, conf string, o Options) (*Tunnel, error) {
 	if err != nil {
 		return nil, err
 	}
-	d.Protect = o.Protect
-	d.Control = o.Control
-	if o.Resolve != nil {
-		d.Lookup = func(ctx context.Context, host string) ([]netip.Addr, error) {
-			a, err := o.Resolve(ctx, host)
-			if err != nil {
-				return nil, err
-			}
-			return []netip.Addr{a}, nil
-		}
-	}
-	// The library logs through slog; its lines go to the tunnel's log.
-	d.Log = slog.New(logHandler{o.Logf})
 	rctx, cancel := context.WithCancel(context.Background())
-	t := &Tunnel{o: o, dialer: d, targets: targets, cancel: cancel,
+	t := &Tunnel{o: o, conf: c, dialer: d, targets: targets, cancel: cancel,
 		done: make(chan struct{}), kick: make(chan struct{}, 1), up: make(chan struct{})}
+	t.setup(d)
 
 	// The first dial happens here, so the tunnel is usable when Open
 	// returns. When it fails (the server's owner has not allowed this
@@ -130,6 +126,102 @@ func Open(ctx context.Context, conf string, o Options) (*Tunnel, error) {
 	}
 	go t.run(rctx, first)
 	return t, nil
+}
+
+// setup gives a dialer the tunnel's hooks.
+func (t *Tunnel) setup(d *tunnel.Dialer) {
+	o := t.o
+	d.Protect = o.Protect
+	d.Control = o.Control
+	if o.Resolve != nil {
+		d.Lookup = func(ctx context.Context, host string) ([]netip.Addr, error) {
+			a, err := o.Resolve(ctx, host)
+			if err != nil {
+				return nil, err
+			}
+			return []netip.Addr{a}, nil
+		}
+	}
+	// The library logs through slog; its lines go to the tunnel's log.
+	d.Log = slog.New(logHandler{o.Logf})
+}
+
+// dialing returns what the next dial uses.
+func (t *Tunnel) dialing() (*tunnel.Dialer, []transport.Target) {
+	t.dmu.Lock()
+	defer t.dmu.Unlock()
+	return t.dialer, t.targets
+}
+
+// Conf is the tunnel's configuration as it is now: the one it was
+// opened with, or a newer one it took from its server's invite.
+func (t *Tunnel) Conf() string {
+	t.dmu.Lock()
+	defer t.dmu.Unlock()
+	return t.conf.Text()
+}
+
+// takeInvite brings the configuration up to the server's current invite
+// (a session's Params.Invite). The session in use stays; the next dial
+// uses the new configuration, and OnInvite is told.
+func (t *Tunnel) takeInvite(line string) {
+	if line == "" {
+		return
+	}
+	t.dmu.Lock()
+	next := *t.conf
+	changed, err := next.ApplyInvite(line)
+	var d *tunnel.Dialer
+	var targets []transport.Target
+	if err == nil && changed {
+		d, targets, err = next.build()
+	}
+	if err != nil || !changed {
+		t.dmu.Unlock()
+		if err != nil {
+			t.o.Logf("the server's new invite was not taken: %v", err)
+		}
+		return
+	}
+	t.setup(d)
+	// What the old dialer learned about server names still holds.
+	for host, addrs := range t.dialer.Known() {
+		d.Prime(host, addrs)
+	}
+	t.conf, t.dialer, t.targets = &next, d, targets
+	text := next.Text()
+	t.dmu.Unlock()
+	t.o.Logf("took the server's new invite; the next connection uses it")
+	if t.o.OnInvite != nil {
+		go t.o.OnInvite(text)
+	}
+}
+
+// follow keeps the tunnel's view of a session current while the server
+// changes it (routes, DNS, its invite), until the session ends.
+func (t *Tunnel) follow(ctx context.Context, s tunnel.Session, w tunnel.Watchable) {
+	for {
+		ch := w.Changed()
+		select {
+		case <-ctx.Done():
+			return
+		case <-ch:
+		}
+		p := s.Params()
+		t.mu.Lock()
+		old := t.params.Invite
+		if t.live == s {
+			// The addresses stay: a session whose addresses change
+			// ends (tunnel.ErrParamsChanged), and the next one gets
+			// a new stack.
+			t.params.Routes, t.params.DNS, t.params.Invite = p.Routes, p.DNS, p.Invite
+			t.o.Logf("the server changed the session: routes %v, dns %v", p.Routes, p.DNS)
+		}
+		t.mu.Unlock()
+		if p.Invite != old {
+			t.takeInvite(p.Invite)
+		}
+	}
 }
 
 func (t *Tunnel) setProblem(err error) {
@@ -224,9 +316,10 @@ func (t *Tunnel) dial(ctx context.Context) (tunnel.Session, error) {
 	t.mu.RLock()
 	local := t.local
 	t.mu.RUnlock()
+	dialer, targets := t.dialing()
 	var lerr error
-	if lt := localTargets(t.targets, local); len(lt) > 0 {
-		s, err := transport.Dial(ctx, lt, t.dialer, LocalAttempt)
+	if lt := localTargets(targets, local); len(lt) > 0 {
+		s, err := transport.Dial(ctx, lt, dialer, LocalAttempt)
 		if err == nil {
 			return s, nil
 		}
@@ -236,12 +329,12 @@ func (t *Tunnel) dial(ctx context.Context) (tunnel.Session, error) {
 			return nil, lerr
 		}
 	}
-	t.prime(ctx)
-	s, err := transport.Dial(ctx, t.targets, t.dialer, 0)
+	t.prime(ctx, dialer, targets)
+	s, err := transport.Dial(ctx, targets, dialer, 0)
 	if err != nil {
 		// Say where it knocked: a name that still points to an old
 		// address (a public IP that changed) looks like a silent server.
-		if w := t.where(); w != "" {
+		if w := where(dialer, targets); w != "" {
 			err = fmt.Errorf("%w (%s)", err, w)
 		}
 		if lerr != nil {
@@ -325,10 +418,10 @@ func localTargets(targets []transport.Target, a netip.Addr) []transport.Target {
 }
 
 // where says which address each server name was last found at.
-func (t *Tunnel) where() string {
-	known := t.dialer.Known()
+func where(d *tunnel.Dialer, targets []transport.Target) string {
+	known := d.Known()
 	var parts []string
-	for _, target := range t.targets {
+	for _, target := range targets {
 		host := targetHost(target)
 		if host == "" {
 			continue
@@ -369,11 +462,11 @@ func targetHost(target transport.Target) string {
 // answers to the library, which falls back on them when its own lookup
 // (the system's resolver, which the capture may not serve while this
 // tunnel is down) fails.
-func (t *Tunnel) prime(ctx context.Context) {
+func (t *Tunnel) prime(ctx context.Context, d *tunnel.Dialer, targets []transport.Target) {
 	if t.o.Resolve == nil {
 		return
 	}
-	for _, target := range t.targets {
+	for _, target := range targets {
 		host := targetHost(target)
 		if host == "" {
 			continue
@@ -385,7 +478,7 @@ func (t *Tunnel) prime(ctx context.Context) {
 		a, err := t.o.Resolve(lctx, host)
 		cancel()
 		if err == nil {
-			t.dialer.Prime(host, []netip.Addr{a})
+			d.Prime(host, []netip.Addr{a})
 		}
 	}
 }
@@ -494,6 +587,10 @@ func (t *Tunnel) attach(ctx context.Context, s tunnel.Session) (*attached, error
 	t.problem = ""
 	close(t.up)
 	t.o.Logf("connected over %s to %s: addresses %v, routes %v, dns %v, mtu %d", s.Transport(), s.Peer(), p.Addresses, p.Routes, p.DNS, p.MTU)
+	if w, ok := s.(tunnel.Watchable); ok {
+		go t.follow(sctx, s, w)
+	}
+	go t.takeInvite(p.Invite)
 	return &attached{s: s, st: t.stack, ctx: sctx, cancel: cancel}, nil
 }
 
