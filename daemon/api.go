@@ -9,6 +9,7 @@ import (
 	"net/netip"
 	"runtime"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/irisariuan/snake-core/config"
@@ -26,6 +27,9 @@ import (
 //	PUT  /v1/config    validate, save and apply a configuration
 //	POST /v1/home/check  look at the network again now (connected mode) -> status
 //	POST /v1/snakey/import  {"invite":"snakey-invite:...","name":"this device"} -> {"conf","pin"}
+//	GET  /v1/snakey/pair/nearby  servers waiting for a device on the LAN -> [{"name","addr"}]
+//	POST /v1/snakey/pair/join  {"where":"address or snakey-pair:…","name":"this device"} -> {"id","icons":[{"n","name"}]}
+//	POST /v1/snakey/pair/join/{id}/answer  {"match":true} -> {"conf","pin","mamba_key","listed"} or {"error"}
 //	GET  /v1/records   the newest decided connections
 //	POST /v1/rules/check {"text","mode","cursor"} -> parts, problems, suggestions (package rules)
 //	POST /v1/test      {"app":"/path","id":"bundle.id","name":"host","dst":"1.2.3.4"} -> verdict
@@ -156,6 +160,59 @@ func handler(d api) http.Handler {
 			// The device's Mamba public key (Mamba and Cobra): the
 			// server's owner adds it to the device's entry (mamba_key)
 			// beside the pin.
+			out["mamba_key"] = k
+		}
+		writeJSON(w, out)
+	})
+	// Pairing by matching icons: join a server that waits for a device.
+	// Nothing is saved here either: the app adds the tunnel.
+	var joinMu sync.Mutex
+	joins := map[string]*snakey.Joining{}
+	mux.HandleFunc("GET /v1/snakey/pair/nearby", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, snakey.FindNearby(r.Context(), 2*time.Second))
+	})
+	mux.HandleFunc("POST /v1/snakey/pair/join", func(w http.ResponseWriter, r *http.Request) {
+		var q struct{ Where, Name string }
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<12)).Decode(&q); err != nil {
+			fail(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		j, err := snakey.Join(r.Context(), q.Where, q.Name, nil)
+		if err != nil {
+			fail(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		joinMu.Lock()
+		for id, old := range joins { // one at a time
+			old.Cancel()
+			delete(joins, id)
+		}
+		joins[j.ID] = j
+		joinMu.Unlock()
+		writeJSON(w, j)
+	})
+	mux.HandleFunc("POST /v1/snakey/pair/join/{id}/answer", func(w http.ResponseWriter, r *http.Request) {
+		var q struct{ Match bool }
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<12)).Decode(&q); err != nil {
+			fail(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		joinMu.Lock()
+		j := joins[r.PathValue("id")]
+		delete(joins, r.PathValue("id"))
+		joinMu.Unlock()
+		if j == nil {
+			fail(w, http.StatusNotFound, "this pairing is over: start again")
+			return
+		}
+		p, err := j.Answer(q.Match)
+		if err != nil {
+			// A no on either side is an outcome, not a failed call.
+			writeJSON(w, map[string]string{"error": err.Error()})
+			return
+		}
+		out := map[string]string{"conf": p.Conf.Text(), "pin": p.Conf.Pin, "listed": p.Listed}
+		if k := p.Conf.MambaPub(); k != "" {
 			out["mamba_key"] = k
 		}
 		writeJSON(w, out)
