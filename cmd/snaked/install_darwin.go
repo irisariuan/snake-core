@@ -4,6 +4,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"github.com/irisariuan/snake-core/platform"
 	"io"
 	"os"
 	"os/exec"
@@ -89,6 +90,7 @@ func uninstall(args []string) error {
 	}
 	waitGone(socketPath, 10*time.Second)
 	waitUnloaded()
+	platform.Cleanup()
 	os.Remove(installJob)
 	os.Remove(installBin)
 	os.Remove(socketPath)

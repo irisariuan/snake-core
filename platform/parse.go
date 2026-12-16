@@ -81,3 +81,59 @@ func routeFailed(out string) (failed, exists bool) {
 	}
 	return false, false
 }
+
+// parseScutilDNS returns the real network's resolvers from the output
+// of `scutil --dns`: the name servers the system asks for any name. The
+// output lists the resolvers in use first, then, under "DNS
+// configuration (for scoped queries)", those of each interface. A
+// resolver with a "domain" line only answers for that domain (mDNS, a
+// company's own names); skip lists addresses that are not the
+// network's (the helper's own resolver address). When no resolver for
+// all names is left, the interfaces' own are used.
+func parseScutilDNS(text string, skip ...netip.Addr) []netip.Addr {
+	general, scoped, _ := strings.Cut(text, "DNS configuration (for scoped queries)")
+	for _, part := range []string{general, scoped} {
+		var out []netip.Addr
+		seen := map[netip.Addr]bool{}
+		for _, block := range strings.Split(part, "\nresolver #") {
+			var addrs []netip.Addr
+			domain := false
+			for _, line := range strings.Split(block, "\n") {
+				k, v, ok := strings.Cut(line, ":")
+				if !ok {
+					continue
+				}
+				k, v = strings.TrimSpace(k), strings.TrimSpace(v)
+				switch {
+				case k == "domain":
+					domain = true
+				case strings.HasPrefix(k, "nameserver["):
+					// An IPv6 link-local server carries its interface.
+					host, _, _ := strings.Cut(v, "%")
+					if a, err := netip.ParseAddr(host); err == nil && !a.IsLoopback() && !a.IsLinkLocalUnicast() {
+						addrs = append(addrs, a.Unmap())
+					}
+				}
+			}
+			if domain {
+				continue
+			}
+		next:
+			for _, a := range addrs {
+				for _, s := range skip {
+					if a == s {
+						continue next
+					}
+				}
+				if !seen[a] {
+					seen[a] = true
+					out = append(out, a)
+				}
+			}
+		}
+		if len(out) > 0 {
+			return out
+		}
+	}
+	return nil
+}

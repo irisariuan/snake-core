@@ -53,6 +53,8 @@ func NewSwitch(path string, open func() (platform.System, error), logf func(stri
 		logf = func(string, ...any) {}
 	}
 	s := &Switch{path: path, open: open, logf: logf, failed: make(chan error, 1)}
+	// Whatever an earlier helper that did not stop cleanly left behind.
+	platform.Cleanup()
 	if _, err := os.Stat(s.stopFile()); err == nil {
 		logf("routing is stopped (started again by the app)")
 		return s, nil

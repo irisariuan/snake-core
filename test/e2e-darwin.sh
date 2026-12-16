@@ -70,6 +70,7 @@ check "before: internet reachable" "$($T connect "$GH:443")" "connected"
 SNK=$!
 # Watchdog: whatever happens below, give the network back.
 ( sleep 170; kill $SNK 2>/dev/null; sleep 2; kill -9 $SNK 2>/dev/null
+  echo "remove State:/Network/Service/com.ariuan.snake.helper/DNS" | scutil
   for r in 0.0.0.0/1 128.0.0.0/1; do route -q -n delete -inet $r >/dev/null 2>&1; done
   for r in ::/1 8000::/1; do route -q -n delete -inet6 $r >/dev/null 2>&1; done ) &
 DOG=$!
@@ -182,6 +183,15 @@ if [ -S "$BIN/snake.sock" ]; then
 	check "the helper knew the program" "$(echo "$RECORDS" | grep -c "$BIN/e2etool")" "1"
 	check "the helper knew the name" "$(echo "$RECORDS" | grep -c '"name":"github.com"')" "1"
 	check "tunnel handshake seen" "$(echo "$STATUS" | grep -o '"id":"home"[^}]*' | grep -c 'last_handshake')" "1"
+	# Lookups by the system resolver (Safari, curl and most programs ask
+	# it): it must ask the helper's resolver address inside the capture,
+	# or those lookups leave on the network itself, unseen.
+	echo "--- scutil --dns while running"; scutil --dns | head -40
+	check "system resolver: the helper's address is listed" "$([ "$(scutil --dns | grep -c 'nameserver\[0\] : 198.18.0.2')" -gt 0 ] && echo yes)" "yes"
+	SYS=$(dscacheutil -q host -a name www.wikipedia.org 2>&1)
+	check "system resolver: a lookup is answered" "$([ "$(echo "$SYS" | grep -c 'ip_address\|ipv6_address')" -gt 0 ] && echo yes || echo "$SYS")" "yes"
+	check "system resolver: the helper saw the lookup" "$([ "$(api http://snake/v1/records | grep -c '"name":"www.wikipedia.org"')" -gt 0 ] && echo yes)" "yes"
+	check "system resolver: a program using it connects" "$(curl -s -m 10 -o /dev/null -w '%{http_code}' https://www.wikipedia.org/ | grep -c '^[23]')" "1"
 	echo "--- records"; echo "$RECORDS" | sed 's/},{"time"/}\
 {"time"/g' | cut -c1-600
 	echo "--- scoped route to $GH"; route -n get -ifscope "$(netstat -nr -f inet | awk '$1=="default" && $NF!~/^utun/ {print $NF; exit}')" "$GH" 2>&1
@@ -199,6 +209,8 @@ if [ -S "$BIN/snake.sock" ]; then
 	# app again needs no password.
 	check "stop: answers stopped" "$(api -X POST http://snake/v1/stop | grep -c '"stopped":true')" "1"
 	check "stop: half routes gone" "$(netstat -nr -f inet | awk '$1=="0/1"||$1=="128.0/1"' | wc -l | tr -d ' ')" "0"
+	check "stop: the helper's resolver address is gone" "$(scutil --dns | grep -c '198.18.0.2')" "0"
+	check "stop: system lookups work without the helper" "$([ "$(dscacheutil -q host -a name www.apple.com | grep -c 'ip_address\|ipv6_address')" -gt 0 ] && echo yes)" "yes"
 	check "stop: internet reachable without the helper" "$($T connect "$GH:443")" "connected"
 	check "stop: blocked app is free" "$("$BIN/blockedtool" connect "$GH:443")" "connected"
 	check "stop: settings still readable" "$(api http://snake/v1/config | grep -c '"tunnels"')" "1"
@@ -206,6 +218,7 @@ if [ -S "$BIN/snake.sock" ]; then
 	check "start: answers running" "$(api -X POST http://snake/v1/start | grep -c '"stopped":true')" "0"
 	IF=$(api http://snake/v1/status | sed -n 's/.*"interface":"\([^"]*\)".*/\1/p')
 	check "start: half routes back" "$(netstat -nr -f inet | awk -v i="$IF" '($1=="0/1"||$1=="128.0/1") && $NF==i' | wc -l | tr -d ' ')" "2"
+	check "start: the helper's resolver address is back" "$([ "$(scutil --dns | grep -c '198.18.0.2')" -gt 0 ] && echo yes)" "yes"
 	check "start: blocked app refused again" "$("$BIN/blockedtool" connect "$GH:443" | grep -c ERROR)" "1"
 	check "start: tunnel works again" "$($T get 10.9.0.1:80 | cut -d: -f1)" "tunnel 10.9.0.2"
 else
@@ -216,6 +229,7 @@ kill $SNK 2>/dev/null; wait $SNK 2>/dev/null
 kill $DOG 2>/dev/null
 check "after stop: link routes gone" "$(netstat -nr -f inet | awk '$1 ~ /\/32$/ && $3 ~ /C/ && $3 ~ /I/ && $3 ~ /S/' | wc -l | tr -d ' ')" "0"
 check "after stop: half routes gone" "$(netstat -nr -f inet | awk '$1=="0/1"||$1=="128.0/1"' | wc -l | tr -d ' ')" "0"
+check "after stop: the helper's resolver address is gone" "$(scutil --dns | grep -c '198.18.0.2')" "0"
 check "after stop: internet reachable" "$($T connect "$GH:443")" "connected"
 kill $SRV $SNKY $WAITER 2>/dev/null
 echo "--- snaked log"; cat "$BIN/snaked.log"
@@ -224,7 +238,8 @@ echo "--- snaked log"; cat "$BIN/snaked.log"
 # page does it, and removes itself again.
 echo "--- install as a system service"
 U=${SUDO_UID:-501}
-( sleep 100; launchctl bootout system/com.ariuan.snake.helper 2>/dev/null
+( sleep 130; launchctl bootout system/com.ariuan.snake.helper 2>/dev/null
+  echo "remove State:/Network/Service/com.ariuan.snake.helper/DNS" | scutil
   rm -f /Library/LaunchDaemons/com.ariuan.snake.helper.plist
   for r in 0.0.0.0/1 128.0.0.0/1; do route -q -n delete -inet $r >/dev/null 2>&1; done ) &
 DOG=$!
@@ -240,8 +255,12 @@ check "another user cannot" "$(sudo -u nobody curl -s -m 5 --unix-socket /var/ru
 check "installed helper reports its build" "$(curl -s -m 5 --unix-socket /var/run/snake.sock http://snake/v1/status | sed -n 's/.*"build":"\([0-9a-f]*\)".*/\1/p')" "$(shasum -a 256 "$BIN/snaked" | cut -d' ' -f1)"
 check "installed: internet reachable" "$($T connect "$GH:443")" "connected"
 check "installed: restarts when it stops" "$(P1=$(pgrep -f PrivilegedHelperTools/com.ariuan.snake.helper); kill "$P1"; sleep 12; P2=$(pgrep -f PrivilegedHelperTools/com.ariuan.snake.helper); [ -n "$P2" ] && [ "$P1" != "$P2" ] && [ -S /var/run/snake.sock ] && echo yes)" "yes"
+# A helper that is killed cannot clean up: the next one must, before
+# anything else, or every lookup would go to an address nobody answers.
+check "installed: killed and restarted, system lookups work" "$(pkill -9 -f PrivilegedHelperTools/com.ariuan.snake.helper; sleep 14; [ "$(dscacheutil -q host -a name www.github.com | grep -c 'ip_address\|ipv6_address')" -gt 0 ] && echo yes)" "yes"
 curl -s -m 5 --unix-socket /var/run/snake.sock -X POST http://snake/v1/stop >/dev/null
 check "installed: stays stopped when restarted" "$(P1=$(pgrep -f PrivilegedHelperTools/com.ariuan.snake.helper); kill "$P1"; sleep 12; curl -s -m 5 --unix-socket /var/run/snake.sock http://snake/v1/status | grep -c '"stopped":true')" "1"
+check "installed: stopped means no resolver address" "$(scutil --dns | grep -c '198.18.0.2')" "0"
 check "installed: stopped means no half routes" "$(netstat -nr -f inet | awk '$1=="0/1"||$1=="128.0/1"' | wc -l | tr -d ' ')" "0"
 check "installed: starts again" "$(curl -s -m 5 --unix-socket /var/run/snake.sock -X POST http://snake/v1/start | grep -c '"stopped":true')" "0"
 check "reinstall over a running one" "$("$BIN/snaked" install -socket-owner "$U" 2>&1)" "installed and running"
@@ -250,6 +269,7 @@ kill $DOG 2>/dev/null
 launchctl print system/com.ariuan.snake.helper 2>&1 | head -12
 check "removed: no service" "$(launchctl print system/com.ariuan.snake.helper >/dev/null 2>&1 && echo still there || echo gone)" "gone"
 check "removed: no files" "$(ls /Library/LaunchDaemons/com.ariuan.snake.helper.plist /Library/PrivilegedHelperTools/com.ariuan.snake.helper /var/run/snake.sock 2>/dev/null | wc -l | tr -d ' ')" "0"
+check "removed: no resolver address" "$(scutil --dns | grep -c '198.18.0.2')" "0"
 check "removed: half routes gone" "$(netstat -nr -f inet | awk '$1=="0/1"||$1=="128.0/1"' | wc -l | tr -d ' ')" "0"
 check "removed: internet reachable" "$($T connect "$GH:443")" "connected"
 echo "--- service log"; tail -20 /var/log/snake.log 2>/dev/null

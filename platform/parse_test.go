@@ -1,6 +1,10 @@
 package platform
 
-import "testing"
+import (
+	"net/netip"
+	"reflect"
+	"testing"
+)
 
 func TestDefaultRoute(t *testing.T) {
 	// Shape of `netstat -nr -f inet` on macOS: header lines, then
@@ -58,5 +62,58 @@ func TestRouteFailed(t *testing.T) {
 		if f != c.failed || e != c.exists {
 			t.Errorf("%q: got failed=%v exists=%v", c.out, f, e)
 		}
+	}
+}
+
+// The output of `scutil --dns` on macOS 26.7 with the helper's entry
+// set (a GitHub macos-26 runner, 2026-12-16), plus an mDNS resolver.
+const scutilDNS = `DNS configuration
+
+resolver #1
+  nameserver[0] : 198.18.0.2
+  flags    : Supplemental, Request A records
+  reach    : 0x00000003 (Reachable,Transient Connection)
+  order    : 101000
+
+resolver #2
+  search domain[0] : lan
+  nameserver[0] : 192.168.64.1
+  nameserver[1] : fe80::1%en0
+  nameserver[2] : 2001:db8::53
+  if_index : 14 (en0)
+  flags    : Request A records
+  reach    : 0x00020002 (Reachable,Directly Reachable Address)
+  order    : 200000
+
+resolver #3
+  domain   : local
+  options  : mdns
+  nameserver[0] : 10.9.9.9
+  timeout  : 5
+  order    : 300000
+
+DNS configuration (for scoped queries)
+
+resolver #1
+  search domain[0] : lan
+  nameserver[0] : 192.168.64.1
+  if_index : 14 (en0)
+  flags    : Scoped, Request A records
+`
+
+func TestParseScutilDNS(t *testing.T) {
+	skip := netip.MustParseAddr("198.18.0.2")
+	got := parseScutilDNS(scutilDNS, skip)
+	want := []netip.Addr{netip.MustParseAddr("192.168.64.1"), netip.MustParseAddr("2001:db8::53")}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+	// Only the helper's entry is listed for all names: the interface's own.
+	only := "DNS configuration\n\nresolver #1\n  nameserver[0] : 198.18.0.2\n\nDNS configuration (for scoped queries)\n\nresolver #1\n  nameserver[0] : 10.0.0.1\n  if_index : 14 (en0)\n"
+	if got := parseScutilDNS(only, skip); !reflect.DeepEqual(got, []netip.Addr{netip.MustParseAddr("10.0.0.1")}) {
+		t.Fatalf("scoped: got %v", got)
+	}
+	if got := parseScutilDNS("No DNS configuration available\n", skip); got != nil {
+		t.Fatalf("none: got %v", got)
 	}
 }
