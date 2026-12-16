@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"os/exec"
 	"strings"
 	"sync"
 	"syscall"
@@ -49,12 +50,15 @@ type darwin struct {
 	changes  chan struct{}
 	rtsock   int        // routing socket (route(4)) whose messages signal changes; -1 when none
 	added    [][]string // route delete arguments, to undo
+	// resolverSet: the system was given the helper's resolver address.
+	resolverSet bool
 	// Routes that follow the real network, kept apart from added so a
 	// network change can move them (see Refresh).
 	scopes    []string              // families with a scoped default route of ours
 	endpoints map[netip.Addr]bool   // protected tunnel endpoints
 	dns       map[netip.Addr]bool   // resolvers routed into the utun
 	links     map[netip.Addr]string // resolvers on the local network: the interface of their link route
+	real      []netip.Addr          // the real network's resolvers, as last read
 }
 
 // Open creates the utun and routes the device's traffic into it. It
@@ -112,6 +116,9 @@ func Open(name string) (System, error) {
 	d.addScopes()
 	d.syncResolvers()
 	d.mu.Unlock()
+	// Last: lookups go to the helper's resolver address from here on.
+	// If it cannot be set, lookups stay as the system had them.
+	d.resolverSet = setSystemResolver() == nil
 	d.watchRoutes()
 	return d, nil
 }
@@ -222,7 +229,8 @@ func (d *darwin) dropScopes() {
 // removes the routes of resolvers it no longer uses. d.mu is held.
 func (d *darwin) syncResolvers() {
 	want := map[netip.Addr]bool{}
-	for _, r := range resolvers() {
+	d.real = resolvers()
+	for _, r := range d.real {
 		want[r] = true
 		// First, so the link-layer entry is never without a way back.
 		d.linkRoute(r)
@@ -383,13 +391,77 @@ func (d *darwin) Refresh() (bool, error) {
 	return changed, err
 }
 
-// resolvers reads the name servers of /etc/resolv.conf.
+// resolvers lists the real network's name servers: those the system
+// asks for any name (`scutil --dns`), without the helper's own entry.
+// /etc/resolv.conf, the file read before, names the helper's resolver
+// address while its entry is set.
 func resolvers() []netip.Addr {
+	if out, err := run("scutil", "--dns"); err == nil {
+		if r := parseScutilDNS(out, DNS4, DNS6); len(r) > 0 {
+			return r
+		}
+	}
 	b, err := os.ReadFile("/etc/resolv.conf")
 	if err != nil {
 		return nil
 	}
-	return parseResolvConf(string(b))
+	var real []netip.Addr
+	for _, a := range parseResolvConf(string(b)) {
+		if a != DNS4 && a != DNS6 {
+			real = append(real, a)
+		}
+	}
+	return real
+}
+
+// The system resolver (mDNSResponder, which answers the lookups of
+// Safari, curl and most programs) sends its queries from sockets bound
+// to the real interface when its resolver belongs to that interface:
+// they leave on the network itself, whatever the routes say, and the
+// core never sees them (measured on macOS 26.7 with tcpdump: with the
+// network's resolver routed into the utun, every query still left on
+// en0). Without the names the core cannot match site rules for those
+// programs, nor list their lookups.
+//
+// So the system is given a resolver of its own inside the capture: an
+// entry in the dynamic store with the address DNS4 for all names (an
+// empty SupplementalMatchDomains entry, as VPN scripts set it). The
+// system lists it first and without an interface, its queries follow
+// the routes into the utun (measured the same way), and the engine
+// answers them through the real network's resolvers (Resolvers). The
+// entry is not a saved setting: it lives in configd's memory and is
+// removed by Close, by Cleanup at the next start, and by a restart of
+// the Mac. The network's own resolver stays in the system's list for
+// programs that ask through one interface.
+const resolverKey = "State:/Network/Service/com.ariuan.snake.helper/DNS"
+
+func setSystemResolver() error {
+	return scutil("d.init\nd.add ServerAddresses * " + DNS4.String() + "\nd.add SupplementalMatchDomains * \"\"\nset " + resolverKey + "\n")
+}
+
+// Cleanup removes what a helper that did not stop cleanly left in the
+// system: its resolver entry, which without the helper's interface
+// would send every lookup nowhere. Call it when the helper starts and
+// when it is removed.
+func Cleanup() {
+	scutil("remove " + resolverKey + "\n")
+}
+
+func scutil(commands string) error {
+	cmd := exec.Command("scutil")
+	cmd.Stdin = strings.NewReader(commands)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("scutil: %v: %s", err, strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
+// Resolvers lists the real network's resolvers, for the lookups sent to
+// the helper's resolver address (ResolverSource).
+func (d *darwin) Resolvers() []netip.Addr {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return append([]netip.Addr(nil), d.real...)
 }
 
 func (d *darwin) Device() tun.Device { return d.dev }
@@ -485,6 +557,12 @@ func (d *darwin) App(network string, src, dst netip.AddrPort) config.App {
 func (d *darwin) Close() error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	// First: lookups go back to the network's resolver before the
+	// routes into the utun are gone.
+	if d.resolverSet {
+		Cleanup()
+		d.resolverSet = false
+	}
 	if d.rtsock >= 0 {
 		unix.Close(d.rtsock)
 		d.rtsock = -1
