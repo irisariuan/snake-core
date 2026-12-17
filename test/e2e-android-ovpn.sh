@@ -39,10 +39,11 @@ cleanup() {
 			sleep 0.1
 		done
 		# Check the ID is a number and still belongs to openvpn (it may have
-		# exited and the ID been reused).
+		# exited and the ID been reused). Check and kill as root in one go:
+		# with /proc mounted hidepid this user cannot see root's processes.
 		case "$pid" in
 		'' | *[!0-9]*) ;;
-		*) if [ "$(ps -o comm= -p "$pid" 2>/dev/null)" = openvpn ]; then sudo kill "$pid" 2>/dev/null || true; fi ;;
+		*) sudo sh -c '[ "$(ps -o comm= -p "$1")" = openvpn ] && kill "$1"' sh "$pid" 2>/dev/null || true ;;
 		esac
 		# sudo exits once openvpn has. Wait (up to 5 s) for that so port 1194
 		# and snkovt1 are free for a rerun; an exited sudo stays a zombie
