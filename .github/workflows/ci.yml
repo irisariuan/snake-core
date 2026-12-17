@@ -353,21 +353,24 @@ jobs:
 
   ios:
     # The app with the core in the Simulator, where it checks and saves
-    # a configuration with the core and connects an OpenVPN tunnel.
-    # Routing itself needs Apple's Network Extension: a real iPhone and
-    # the paid developer account.
+    # a configuration with the core and connects an OpenVPN tunnel (part
+    # 1), and pictures of every page, split over two Simulators side by
+    # side. Routing itself needs Apple's Network Extension: a real
+    # iPhone and the paid developer account.
     needs: ios-core
     runs-on: macos-26
-    # A Simulator's very first start takes about 10 min (6.5 min data
-    # migration + 3.7 min first launch, measured 2026-12-17); with the
-    # warm Simulator from the cache the job is far shorter. The limit
-    # leaves room for a run that fills the cache.
-    timeout-minutes: 30
+    # With the warm Simulator from the cache (snake-app's
+    # ios/scripts/ci-sim.sh) the job fits 7 min. A run that fills the
+    # cache (new runner image or Xcode) waits for a Simulator's first
+    # start, about 10 min, once.
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2]
     steps:
       - uses: actions/checkout@v4
       - *app-sources
-      # A warm Simulator, kept between runs (snake-app's
-      # ios/scripts/ci-sim.sh says how); this repository's cache.
       - name: which Simulator, and its cache key
         id: sim
         run: cd ../snake-app/ios && sh scripts/ci-sim.sh key
@@ -375,15 +378,18 @@ jobs:
         id: warm
         uses: actions/cache/restore@v4
         with:
-          path: |
-            ${{ steps.sim.outputs.devdir }}
-            ${{ steps.sim.outputs.dyld }}
+          path: ${{ steps.sim.outputs.devdir }}
           key: ${{ steps.sim.outputs.key }}
-      - name: start the Simulator now (it boots while the app builds)
+      # A cold Simulator needs minutes: it starts now and boots while
+      # the app builds. A warm one boots in well under a minute, and
+      # booting it during the build would only slow the build down.
+      - name: start the cold Simulator now (it boots while the app builds)
+        if: steps.warm.outputs.cache-hit != 'true'
         run: cd ../snake-app/ios && sh scripts/ci-sim.sh boot
       # An OpenVPN server on this Mac: the app in the Simulator has to
-      # connect a tunnel to it with the core.
+      # connect a tunnel to it with the core (self test, part 1).
       - name: an OpenVPN server on this Mac
+        if: matrix.part == 1
         run: |
           brew install openvpn
           P=$(brew --prefix)
@@ -401,17 +407,19 @@ jobs:
         if: steps.warm.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
-          path: |
-            ${{ steps.sim.outputs.devdir }}
-            ${{ steps.sim.outputs.dyld }}
+          path: ${{ steps.sim.outputs.devdir }}
           key: ${{ steps.sim.outputs.key }}
-      - name: the Simulator is up
+      - name: start the Simulator
         run: cd ../snake-app/ios && sh scripts/ci-sim.sh wait
-      - name: the app with the core in the Simulator
+      - name: the app with the core in the Simulator (part ${{ matrix.part }} of 2)
+        env:
+          PART: ${{ matrix.part }}
         run: |
           set -o pipefail
-          export SNAKE_SELFTEST_OVPN="$(cat /tmp/ios-ovpn-profile.b64)"
+          if [ "$PART" = 1 ]; then export SNAKE_SELFTEST_OVPN="$(cat /tmp/ios-ovpn-profile.b64)"; fi
           cd ../snake-app/ios
-          sh scripts/ci-simulator.sh core | tee /tmp/selftest.log
-          grep -q "openvpn: built in" /tmp/selftest.log
-          grep -q "^ok   an OpenVPN tunnel connects" /tmp/selftest.log || { tail -30 /tmp/ios-ovpn/server.log; exit 1; }
+          sh scripts/ci-simulator.sh core "$PART/2" | tee /tmp/selftest.log
+          if [ "$PART" = 1 ]; then
+            grep -q "openvpn: built in" /tmp/selftest.log
+            grep -q "^ok   an OpenVPN tunnel connects" /tmp/selftest.log || { tail -30 /tmp/ios-ovpn/server.log; exit 1; }
+          fi
