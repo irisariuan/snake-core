@@ -74,7 +74,7 @@ func TestChanDeviceInjectAfterClose(t *testing.T) {
 			t.Fatal("a closed device took a packet")
 		}
 	})
-	if allocs > 1 {
+	if allocs > 0 {
 		t.Fatalf("Inject on a closed device allocated %v times per call", allocs)
 	}
 }
