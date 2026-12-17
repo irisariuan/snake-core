@@ -83,6 +83,13 @@ func Open(ctx context.Context, conf string, o Options) (*Tunnel, error) {
 	if o.Logf != nil {
 		logger.Errorf = o.Logf
 	}
+	// Where the sockets send many packets per system call (Linux,
+	// Android), the stack hands its packets over in batches too. With
+	// one packet per call there is nothing to gain (measured), and a
+	// batch would only cost wireguard-go's larger buffers.
+	if bind.BatchSize() > 1 {
+		tdev = newBatched(tdev, c.Mtu())
+	}
 	dev := device.NewDevice(tdev, bind, logger)
 	if err := dev.IpcSet(uapi); err != nil {
 		dev.Close()
