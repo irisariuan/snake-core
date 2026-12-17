@@ -264,7 +264,7 @@ jobs:
       - uses: actions/cache@v4
         with:
           path: C:\msys64\var\cache\pacman\pkg
-          key: msys2-pkgs-${{ hashFiles('scripts/build-windows-helper.ps1') }}
+          key: msys2-pkgs-${{ env.ImageVersion }}-${{ hashFiles('scripts/build-windows-helper.ps1') }}
       - name: build the helper with OpenVPN inside
         run: |
           ./scripts/build-windows-helper.ps1 -Out "$env:RUNNER_TEMP\snaked.exe"
