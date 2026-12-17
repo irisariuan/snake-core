@@ -53,15 +53,14 @@ const nic = 1
 
 // Stack is a running capture.
 type Stack struct {
-	dev  tun.Device
-	ep   *channel.Endpoint
-	s    *stack.Stack
-	mtu  int
-	h    Handler
-	note *channel.NotificationHandle
+	dev     tun.Device
+	ep      *channel.Endpoint
+	s       *stack.Stack
+	mtu     int
+	h       Handler
+	note    *channel.NotificationHandle
+	writeCh chan struct{}
 
-	wmu   sync.Mutex // one writer on the device at a time
-	wbuf  []byte
 	close sync.Once
 	done  chan struct{}
 }
@@ -82,7 +81,7 @@ func New(dev tun.Device, h Handler, o Options) (*Stack, error) {
 	if o.MaxPending <= 0 {
 		o.MaxPending = 2048
 	}
-	c := &Stack{dev: dev, mtu: mtu, h: h, done: make(chan struct{}), wbuf: make([]byte, offset+mtu)}
+	c := &Stack{dev: dev, mtu: mtu, h: h, done: make(chan struct{}), writeCh: make(chan struct{}, 1)}
 	c.s = stack.New(stack.Options{
 		NetworkProtocols:   []stack.NetworkProtocolFactory{ipv4.NewProtocol, ipv6.NewProtocol},
 		TransportProtocols: []stack.TransportProtocolFactory{tcp.NewProtocol, udp.NewProtocol, icmp.NewProtocol4, icmp.NewProtocol6},
@@ -91,7 +90,19 @@ func New(dev tun.Device, h Handler, o Options) (*Stack, error) {
 	if e := c.s.SetTransportProtocolOption(tcp.ProtocolNumber, &sack); e != nil {
 		return nil, fmt.Errorf("TCP SACK: %v", e)
 	}
-	c.ep = channel.New(1024, uint32(mtu), "")
+	moderate := tcpip.TCPModerateReceiveBufferOption(true)
+	if e := c.s.SetTransportProtocolOption(tcp.ProtocolNumber, &moderate); e != nil {
+		return nil, fmt.Errorf("TCP moderate receive buffer: %v", e)
+	}
+	rcvBuf := tcpip.TCPReceiveBufferSizeRangeOption{Min: 4 << 10, Default: 1 << 20, Max: 8 << 20}
+	if e := c.s.SetTransportProtocolOption(tcp.ProtocolNumber, &rcvBuf); e != nil {
+		return nil, fmt.Errorf("TCP receive buffer: %v", e)
+	}
+	sndBuf := tcpip.TCPSendBufferSizeRangeOption{Min: 4 << 10, Default: 1 << 20, Max: 8 << 20}
+	if e := c.s.SetTransportProtocolOption(tcp.ProtocolNumber, &sndBuf); e != nil {
+		return nil, fmt.Errorf("TCP send buffer: %v", e)
+	}
+	c.ep = channel.New(2048, uint32(mtu), "")
 	if e := c.s.CreateNIC(nic, c.ep); e != nil {
 		return nil, fmt.Errorf("CreateNIC: %v", e)
 	}
@@ -107,9 +118,10 @@ func New(dev tun.Device, h Handler, o Options) (*Stack, error) {
 		{Destination: header.IPv4EmptySubnet, NIC: nic},
 		{Destination: header.IPv6EmptySubnet, NIC: nic},
 	})
-	c.s.SetTransportProtocolHandler(tcp.ProtocolNumber, tcp.NewForwarder(c.s, 0, o.MaxPending, c.tcp).HandlePacket)
+	c.s.SetTransportProtocolHandler(tcp.ProtocolNumber, tcp.NewForwarder(c.s, 1<<20, o.MaxPending, c.tcp).HandlePacket)
 	c.s.SetTransportProtocolHandler(udp.ProtocolNumber, udp.NewForwarder(c.s, c.udp).HandlePacket)
 	c.note = c.ep.AddNotify(c)
+	go c.writer()
 	go c.pump()
 	return c, nil
 }
@@ -148,22 +160,65 @@ func (c *Stack) pump() {
 	}
 }
 
-// WriteNotify moves a packet from the stack to the device
+// WriteNotify wakes writer when the stack has packets for the device
 // (channel.Notification).
 func (c *Stack) WriteNotify() {
-	pkt := c.ep.Read()
-	if pkt == nil {
-		return
+	select {
+	case c.writeCh <- struct{}{}:
+	default:
 	}
-	view := pkt.ToView()
-	pkt.DecRef()
-	c.wmu.Lock()
-	defer c.wmu.Unlock()
-	if view.Size() > len(c.wbuf)-offset {
-		return
+}
+
+// writer drains outbound packets from the stack in batches and writes
+// them to the device, keeping device syscalls off the stack's own
+// goroutines.
+func (c *Stack) writer() {
+	batch := c.dev.BatchSize()
+	if batch < 1 {
+		batch = 1
 	}
-	n, _ := view.Read(c.wbuf[offset:])
-	_, _ = c.dev.Write([][]byte{c.wbuf[:offset+n]}, offset)
+	raw := make([][]byte, batch)
+	for i := range raw {
+		raw[i] = make([]byte, offset+c.mtu)
+	}
+	out := make([][]byte, 0, batch)
+	for {
+		select {
+		case <-c.done:
+			return
+		case <-c.writeCh:
+		}
+		for {
+			out = out[:0]
+			for len(out) < batch {
+				pkt := c.ep.Read()
+				if pkt == nil {
+					break
+				}
+				view := pkt.ToView()
+				pkt.DecRef()
+				if view.Size() > c.mtu {
+					continue
+				}
+				buf := raw[len(out)]
+				n, _ := view.Read(buf[offset:])
+				out = append(out, buf[:offset+n])
+			}
+			if len(out) == 0 {
+				break
+			}
+			if _, err := c.dev.Write(out, offset); err != nil {
+				select {
+				case <-c.done:
+					return
+				default:
+				}
+			}
+			if len(out) < batch {
+				break
+			}
+		}
+	}
 }
 
 // ErrAbandoned is what accept returns when the program gave up on the

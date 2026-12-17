@@ -419,6 +419,94 @@ func TestUDPRelay(t *testing.T) {
 	}
 }
 
+type flakyUDPConn struct {
+	net.Conn
+	maxWrite int
+}
+
+func (c *flakyUDPConn) Write(p []byte) (int, error) {
+	if c.maxWrite > 0 && len(p) > c.maxWrite {
+		return 0, errors.New("write udp: message too long")
+	}
+	return c.Conn.Write(p)
+}
+
+func TestUDPRelaySurvivesOversizedDatagram(t *testing.T) {
+	e := New(nil)
+	e.UDPIdle = 2 * time.Second
+	appSide, engIn := net.Pipe()
+	engOutRaw, srvSide := net.Pipe()
+	engOut := &flakyUDPConn{Conn: engOutRaw, maxWrite: 10}
+	defer appSide.Close()
+	defer srvSide.Close()
+
+	done := make(chan struct{})
+	go func() {
+		e.relayUDP(engIn, engOut)
+		close(done)
+	}()
+
+	// Send an oversized datagram (dropped by engOut with "message too long"),
+	// followed by a normal datagram: the session must stay alive.
+	if _, err := appSide.Write([]byte("0123456789abcdef")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := appSide.Write([]byte("ok")); err != nil {
+		t.Fatal(err)
+	}
+	buf := make([]byte, 32)
+	srvSide.SetReadDeadline(time.Now().Add(time.Second))
+	n, err := srvSide.Read(buf)
+	if err != nil || string(buf[:n]) != "ok" {
+		t.Fatalf("after oversized write: got %q, %v; want \"ok\"", buf[:n], err)
+	}
+	// Reply back through the same session.
+	if _, err := srvSide.Write([]byte("reply")); err != nil {
+		t.Fatal(err)
+	}
+	appSide.SetReadDeadline(time.Now().Add(time.Second))
+	n, err = appSide.Read(buf)
+	if err != nil || string(buf[:n]) != "reply" {
+		t.Fatalf("reply: got %q, %v; want \"reply\"", buf[:n], err)
+	}
+	appSide.Close()
+	srvSide.Close()
+	<-done
+}
+
+func TestUDPRelaySurvivesOneWayTraffic(t *testing.T) {
+	e := New(nil)
+	e.UDPIdle = 80 * time.Millisecond
+	appSide, engIn := net.Pipe()
+	engOut, srvSide := net.Pipe()
+	defer appSide.Close()
+	defer srvSide.Close()
+
+	done := make(chan struct{})
+	go func() {
+		e.relayUDP(engIn, engOut)
+		close(done)
+	}()
+
+	// Send only from app -> server for longer than UDPIdle: the quiet
+	// server -> app direction must not tear down the flow.
+	buf := make([]byte, 16)
+	for i := 0; i < 4; i++ {
+		time.Sleep(40 * time.Millisecond)
+		if _, err := appSide.Write([]byte("ping")); err != nil {
+			t.Fatalf("write %d: %v", i, err)
+		}
+		srvSide.SetReadDeadline(time.Now().Add(time.Second))
+		n, err := srvSide.Read(buf)
+		if err != nil || string(buf[:n]) != "ping" {
+			t.Fatalf("read %d: %q %v", i, buf[:n], err)
+		}
+	}
+	appSide.Close()
+	srvSide.Close()
+	<-done
+}
+
 func TestNames(t *testing.T) {
 	n := newNames(3)
 	now := time.Unix(1000, 0)

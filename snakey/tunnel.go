@@ -89,6 +89,30 @@ type stack struct {
 	net  *netstack.Net
 	out  chan []byte // packets the stack wants sent
 	gone chan struct{}
+
+	smu     sync.Mutex
+	session <-chan struct{} // active session's Done channel; nil when detached
+}
+
+func (s *stack) setSession(done <-chan struct{}) {
+	s.smu.Lock()
+	s.session = done
+	s.smu.Unlock()
+}
+
+func (s *stack) clearSession(done <-chan struct{}) {
+	s.smu.Lock()
+	if s.session == done {
+		s.session = nil
+	}
+	s.smu.Unlock()
+}
+
+func (s *stack) sessionDone() <-chan struct{} {
+	s.smu.Lock()
+	done := s.session
+	s.smu.Unlock()
+	return done
 }
 
 // Open checks the configuration and makes the first try to connect
@@ -580,6 +604,7 @@ func (t *Tunnel) attach(ctx context.Context, s tunnel.Session) (*attached, error
 		t.stack = st
 	}
 	sctx, cancel := context.WithCancel(ctx)
+	t.stack.setSession(sctx.Done())
 	t.params, t.underlay, t.via = p, s.Underlay(), s.Transport()
 	t.connected = time.Now()
 	t.session = cancel
@@ -596,7 +621,10 @@ func (t *Tunnel) attach(ctx context.Context, s tunnel.Session) (*attached, error
 
 // carry runs one attached session until it ends.
 func (t *Tunnel) carry(a *attached) error {
-	defer a.cancel()
+	defer func() {
+		a.cancel()
+		a.st.clearSession(a.ctx.Done())
+	}()
 	err := tunnel.Pump(a.ctx, &view{t: t, st: a.st, ctx: a.ctx}, a.s)
 	t.mu.Lock()
 	// Only if this is still the session in use: Reconnect may have
@@ -647,7 +675,7 @@ func newStack(p tunnel.Params) (*stack, error) {
 	if err != nil {
 		return nil, err
 	}
-	st := &stack{dev: dev, net: nst, out: make(chan []byte, tunnel.QueueLen), gone: make(chan struct{})}
+	st := &stack{dev: dev, net: nst, out: make(chan []byte, max(tunnel.QueueLen, 1024)), gone: make(chan struct{})}
 	// One reader for the stack's whole life: sessions come and go, and
 	// a reader per session would take a packet with it when it ends.
 	go func() {
@@ -663,9 +691,16 @@ func newStack(p tunnel.Params) (*stack, error) {
 				continue
 			}
 			pkt := append([]byte(nil), bufs[0][:sizes[0]]...)
-			select {
-			case st.out <- pkt:
-			default: // no session takes packets now: dropped, as a dead link would
+			// While a session is attached, apply backpressure to netstack
+			// instead of dropping packets under burst load. While detached
+			// (reconnecting), drop as a dead link would.
+			if done := st.sessionDone(); done != nil {
+				select {
+				case st.out <- pkt:
+				case <-done:
+				case <-st.gone:
+					return
+				}
 			}
 		}
 	}()
