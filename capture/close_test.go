@@ -1,6 +1,7 @@
 package capture
 
 import (
+	"errors"
 	"net"
 	"net/netip"
 	"os"
@@ -377,8 +378,8 @@ func TestCloseWakesUnabortedHandshake(t *testing.T) {
 	c.wakeAccepts()
 	select {
 	case err := <-h.got:
-		if err == nil {
-			t.Fatal("accept succeeded while closing")
+		if !errors.Is(err, net.ErrClosed) {
+			t.Fatalf("accept said %v, want net.ErrClosed", err)
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("accept still waits for its handshake after the wake")

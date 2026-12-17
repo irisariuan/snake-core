@@ -295,10 +295,13 @@ func (c *Stack) tcp(r *tcp.ForwarderRequest) {
 			delete(c.accepting, wq)
 			closing := c.closing
 			c.mu.Unlock()
-			if e == nil && closing {
-				// Done just as Close ran, perhaps registered after
-				// Close aborted the stack's endpoints: end it here.
-				ep.Abort()
+			if closing {
+				// Close ran meanwhile. A handshake it woke failed; one
+				// that connected may have registered after Close
+				// aborted the stack's endpoints: end it here.
+				if e == nil {
+					ep.Abort()
+				}
 				r.Complete(true)
 				err = fmt.Errorf("accept %v: %w", dst, net.ErrClosed)
 				return
@@ -398,8 +401,9 @@ func (c *Stack) wakeAccepts() {
 //
 // It does not use the stack's Wait (or Destroy), which also waits for
 // every registered endpoint to reach CLOSED or ERROR, including the
-// connections the handlers still hold. TCP endpoints in this gVisor have no goroutines of their own;
-// their work runs on the processors waited for here. Their timers
+// connections the handlers still hold. TCP endpoints in this gVisor have
+// no goroutines of their own; their work runs on the processors waited
+// for here. Their timers
 // (handshake retransmit, keepalive, FIN-WAIT-2, TIME-WAIT) may still fire
 // after Close, on runtime timer goroutines; anything they send ends in
 // the closed channel queue.
