@@ -5,11 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/netip"
 	"runtime"
 	"strconv"
-	"sync"
 	"time"
 
 	"github.com/irisariuan/snake-core/config"
@@ -165,9 +165,9 @@ func handler(d api) http.Handler {
 		writeJSON(w, out)
 	})
 	// Pairing by matching icons: join a server that waits for a device.
-	// Nothing is saved here either: the app adds the tunnel.
-	var joinMu sync.Mutex
-	joins := map[string]*snakey.Joining{}
+	// Nothing is saved here either: the app adds the tunnel. The pairing
+	// in progress lives in pairings, not in this handler: phones build a
+	// handler per call (mobile.Core.Call), so join and answer meet there.
 	mux.HandleFunc("GET /v1/snakey/pair/nearby", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, snakey.FindNearby(r.Context(), 2*time.Second))
 	})
@@ -177,19 +177,34 @@ func handler(d api) http.Handler {
 			fail(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		j, err := snakey.Join(r.Context(), q.Where, q.Name, nil)
+		var dial func(context.Context, string) (net.Conn, error)
+		if pd, ok := d.(pairDialer); ok {
+			dial = pd.pairDial
+		}
+		// The apps give up after 30 s; past that a late connection would
+		// use up the server's one chance with nobody left to answer.
+		ctx, cancel := context.WithTimeout(r.Context(), pairJoinWait)
+		defer cancel()
+		j, err := snakey.Join(ctx, q.Where, q.Name, dial)
 		if err != nil {
 			fail(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		joinMu.Lock()
-		for id, old := range joins { // one at a time
-			old.Cancel()
-			delete(joins, id)
+		if r.Context().Err() != nil {
+			// The app left while connecting: free the server at once.
+			j.Cancel()
+			fail(w, http.StatusBadRequest, "pairing cancelled")
+			return
 		}
-		joins[j.ID] = j
-		joinMu.Unlock()
+		pairings.put(j)
 		writeJSON(w, j)
+		if r.Context().Err() != nil {
+			// Gone before the reply arrived: nobody holds the id to
+			// answer, so free the server now rather than in pairForget.
+			if t := pairings.take(j.ID); t != nil {
+				t.Cancel()
+			}
+		}
 	})
 	mux.HandleFunc("POST /v1/snakey/pair/join/{id}/answer", func(w http.ResponseWriter, r *http.Request) {
 		var q struct{ Match bool }
@@ -197,10 +212,7 @@ func handler(d api) http.Handler {
 			fail(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		joinMu.Lock()
-		j := joins[r.PathValue("id")]
-		delete(joins, r.PathValue("id"))
-		joinMu.Unlock()
+		j := pairings.take(r.PathValue("id"))
 		if j == nil {
 			fail(w, http.StatusNotFound, "this pairing is over: start again")
 			return
