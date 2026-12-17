@@ -26,7 +26,10 @@ D=/data/local/tmp/snake-ovpn
 SERVER= ECHO= PUSHED=
 cleanup() {
 	if [ -n "$SERVER" ]; then
-		sudo pkill -f "openvpn --config server.conf" 2>/dev/null || true
+		# [o] keeps the pattern from matching this pkill's own command line.
+		sudo pkill -f '[o]penvpn --config server.conf' 2>/dev/null || true
+		# Wait (up to 5 s) so port 1194 and snkovt1 are free for a rerun.
+		for i in $(seq 50); do pgrep -f '[o]penvpn --config server.conf' >/dev/null || break; sleep 0.1; done
 	fi
 	if [ -n "$ECHO" ]; then kill "$ECHO" 2>/dev/null || true; fi
 	if [ -n "$PUSHED" ]; then adb shell rm -rf $D 2>/dev/null || true; fi
@@ -99,7 +102,7 @@ for i in $(seq 50); do grep -q ready echo.log 2>/dev/null && break; sleep 0.1; d
 } > client.ovpn
 
 PUSHED=1
-adb shell "rm -rf $D && mkdir -p $D"
+adb shell "rm -rf $D && mkdir -p -m 700 $D"
 adb push e2etool-android $D/e2etool >/dev/null
 adb push client.ovpn $D/client.ovpn >/dev/null
 adb shell chmod 755 $D/e2etool
