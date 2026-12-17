@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/irisariuan/snake-core/capture"
@@ -777,12 +778,19 @@ func (c *watched) CloseWrite() error {
 
 type closeWriter interface{ CloseWrite() error }
 
+var (
+	tcpBufPool = sync.Pool{New: func() any { b := make([]byte, 128<<10); return &b }}
+	udpBufPool = sync.Pool{New: func() any { b := make([]byte, 65535); return &b }}
+)
+
 // relay copies both ways until both directions end, passing half-closes
 // on.
 func relay(a, b net.Conn) {
 	done := make(chan struct{}, 2)
 	cp := func(dst, src net.Conn) {
-		io.Copy(dst, src)
+		bp := tcpBufPool.Get().(*[]byte)
+		io.CopyBuffer(dst, src, *bp)
+		tcpBufPool.Put(bp)
 		if cw, ok := dst.(closeWriter); ok {
 			cw.CloseWrite()
 		} else {
@@ -841,18 +849,35 @@ func (e *Engine) UDP(src, dst netip.AddrPort, in net.Conn) {
 	e.relayUDP(in, out)
 }
 
-// relayUDP passes datagrams both ways until the conversation is idle.
+// relayUDP passes datagrams both ways until both directions are idle.
+// Per-datagram errors (such as a packet exceeding the tunnel's MTU or a
+// brief buffer exhaustion) drop that datagram rather than tearing down
+// the whole UDP session and changing its source port.
 func (e *Engine) relayUDP(in, out net.Conn) {
+	var lastActive atomic.Int64
+	lastActive.Store(time.Now().UnixNano())
 	done := make(chan struct{}, 2)
 	cp := func(dst, src net.Conn) {
-		buf := make([]byte, 65535)
+		bp := udpBufPool.Get().(*[]byte)
+		buf := *bp
+		defer udpBufPool.Put(bp)
 		for {
 			src.SetReadDeadline(time.Now().Add(e.UDPIdle))
 			n, err := src.Read(buf)
 			if err != nil {
+				var ne net.Error
+				if errors.As(err, &ne) && ne.Timeout() {
+					if time.Since(time.Unix(0, lastActive.Load())) < e.UDPIdle {
+						continue
+					}
+				}
 				break
 			}
+			lastActive.Store(time.Now().UnixNano())
 			if _, err := dst.Write(buf[:n]); err != nil {
+				if isDatagramWriteErr(err) {
+					continue
+				}
 				break
 			}
 		}
@@ -864,6 +889,17 @@ func (e *Engine) relayUDP(in, out net.Conn) {
 	in.Close()
 	out.Close()
 	<-done
+}
+
+// isDatagramWriteErr reports whether err is a per-datagram write error
+// (oversized packet for the path MTU, or momentary buffer pressure) that
+// should drop only that datagram rather than closing the UDP session.
+func isDatagramWriteErr(err error) bool {
+	if errors.Is(err, syscall.EMSGSIZE) || errors.Is(err, syscall.ENOBUFS) || errors.Is(err, syscall.EAGAIN) {
+		return true
+	}
+	s := strings.ToLower(err.Error())
+	return strings.Contains(s, "message too long") || strings.Contains(s, "no buffer space")
 }
 
 // serveDNS answers the lookups of one UDP conversation with a resolver.
