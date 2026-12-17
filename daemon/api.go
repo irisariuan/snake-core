@@ -181,7 +181,11 @@ func handler(d api) http.Handler {
 		if pd, ok := d.(pairDialer); ok {
 			dial = pd.pairDial
 		}
-		j, err := snakey.Join(r.Context(), q.Where, q.Name, dial)
+		// The apps give up after 30 s; past that a late connection would
+		// use up the server's one chance with nobody left to answer.
+		ctx, cancel := context.WithTimeout(r.Context(), pairJoinWait)
+		defer cancel()
+		j, err := snakey.Join(ctx, q.Where, q.Name, dial)
 		if err != nil {
 			fail(w, http.StatusBadRequest, err.Error())
 			return
