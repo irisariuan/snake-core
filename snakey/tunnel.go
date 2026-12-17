@@ -87,7 +87,8 @@ type Tunnel struct {
 type stack struct {
 	dev  tun.Device
 	net  *netstack.Net
-	out  chan []byte // packets the stack wants sent
+	out  chan *[]byte // packets the stack wants sent; the buffers are from pool
+	pool sync.Pool    // *[]byte with room for one packet
 	gone chan struct{}
 
 	smu     sync.Mutex
@@ -675,32 +676,40 @@ func newStack(p tunnel.Params) (*stack, error) {
 	if err != nil {
 		return nil, err
 	}
-	st := &stack{dev: dev, net: nst, out: make(chan []byte, max(tunnel.QueueLen, 1024)), gone: make(chan struct{})}
+	st := &stack{dev: dev, net: nst, out: make(chan *[]byte, max(tunnel.QueueLen, 1024)), gone: make(chan struct{})}
+	st.pool.New = func() any { b := make([]byte, mtu+64); return &b }
 	// One reader for the stack's whole life: sessions come and go, and
 	// a reader per session would take a packet with it when it ends.
 	go func() {
 		defer close(st.gone)
-		bufs := [][]byte{make([]byte, mtu+64)}
+		bufs := make([][]byte, 1)
 		sizes := []int{0}
 		for {
+			// The stack's packet is read straight into the buffer
+			// that travels to the session: no copy in between.
+			bp := st.pool.Get().(*[]byte)
+			bufs[0] = (*bp)[:cap(*bp)]
 			n, err := dev.Read(bufs, sizes, 0)
 			if err != nil {
 				return
 			}
 			if n != 1 || sizes[0] == 0 {
+				st.pool.Put(bp)
 				continue
 			}
-			pkt := append([]byte(nil), bufs[0][:sizes[0]]...)
+			*bp = bufs[0][:sizes[0]]
 			// While a session is attached, apply backpressure to netstack
 			// instead of dropping packets under burst load. While detached
 			// (reconnecting), drop as a dead link would.
-			if done := st.sessionDone(); done != nil {
-				select {
-				case st.out <- pkt:
-				case <-done:
-				case <-st.gone:
-					return
-				}
+			done := st.sessionDone()
+			if done == nil {
+				st.pool.Put(bp)
+				continue
+			}
+			select {
+			case st.out <- bp:
+			case <-done:
+				st.pool.Put(bp)
 			}
 		}
 	}()
@@ -712,13 +721,13 @@ type view struct {
 	t   *Tunnel
 	st  *stack
 	ctx context.Context
+	one [1][]byte // Write's argument for the stack; one writer at a time
 }
 
 func (v *view) Read(b []byte) (int, error) {
 	select {
-	case pkt := <-v.st.out:
-		v.t.tx.Add(uint64(len(pkt)))
-		return copy(b, pkt), nil
+	case bp := <-v.st.out:
+		return v.take(b, bp), nil
 	case <-v.st.gone:
 		return 0, io.EOF
 	case <-v.ctx.Done():
@@ -726,13 +735,60 @@ func (v *view) Read(b []byte) (int, error) {
 	}
 }
 
+// take copies a packet of the stack into b and gives its buffer back.
+func (v *view) take(b []byte, bp *[]byte) int {
+	n := copy(b, *bp)
+	v.t.tx.Add(uint64(len(*bp)))
+	v.st.pool.Put(bp)
+	return n
+}
+
+// ReadBatch waits for one packet and takes every packet that is waiting
+// with it (tunnel.BatchDevice), so that a transport that sends batches
+// makes one system call for all of them.
+func (v *view) ReadBatch(bufs [][]byte, sizes []int) (int, error) {
+	if len(bufs) == 0 {
+		return 0, nil
+	}
+	n, err := v.Read(bufs[0])
+	if err != nil {
+		return 0, err
+	}
+	sizes[0] = n
+	for n = 1; n < len(bufs); n++ {
+		select {
+		case bp := <-v.st.out:
+			sizes[n] = v.take(bufs[n], bp)
+		default:
+			return n, nil
+		}
+	}
+	return n, nil
+}
+
+// Write gives the stack a packet from the session. The stack copies
+// what it is given (netstack makes its packet buffer with
+// buffer.MakeWithData), so b is the caller's again afterwards.
 func (v *view) Write(b []byte) (int, error) {
 	v.t.rx.Add(uint64(len(b)))
-	// The stack keeps what it is given, so it gets its own copy.
-	if _, err := v.st.dev.Write([][]byte{append([]byte(nil), b...)}, 0); err != nil {
+	v.one[0] = b
+	_, err := v.st.dev.Write(v.one[:], 0)
+	v.one[0] = nil
+	if err != nil {
 		return 0, err
 	}
 	return len(b), nil
+}
+
+// WriteBatch gives the stack the packets in order (tunnel.BatchDevice).
+func (v *view) WriteBatch(pkts [][]byte) error {
+	total := 0
+	for _, p := range pkts {
+		total += len(p)
+	}
+	v.t.rx.Add(uint64(total))
+	_, err := v.st.dev.Write(pkts, 0)
+	return err
 }
 
 func (v *view) Close() error { return nil }

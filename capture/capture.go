@@ -141,8 +141,9 @@ func (c *Stack) pump() {
 			if len(p) == 0 {
 				continue
 			}
-			// The stack keeps the packet: give it its own copy.
-			pkb := stack.NewPacketBuffer(stack.PacketBufferOptions{Payload: buffer.MakeWithData(append([]byte(nil), p...))})
+			// The stack keeps the packet: MakeWithData copies it,
+			// so the read buffer is free for the next read.
+			pkb := stack.NewPacketBuffer(stack.PacketBufferOptions{Payload: buffer.MakeWithData(p)})
 			switch p[0] >> 4 {
 			case 4:
 				c.ep.InjectInbound(header.IPv4ProtocolNumber, pkb)
@@ -195,14 +196,18 @@ func (c *Stack) writer() {
 				if pkt == nil {
 					break
 				}
-				view := pkt.ToView()
-				pkt.DecRef()
-				if view.Size() > c.mtu {
+				if pkt.Size() > c.mtu {
+					pkt.DecRef()
 					continue
 				}
-				buf := raw[len(out)]
-				n, _ := view.Read(buf[offset:])
-				out = append(out, buf[:offset+n])
+				// Straight from the stack's memory into the write
+				// buffer: one copy, nothing allocated to hold it.
+				buf := raw[len(out)][:offset]
+				for _, part := range pkt.AsSlices() {
+					buf = append(buf, part...)
+				}
+				pkt.DecRef()
+				out = append(out, buf)
 			}
 			if len(out) == 0 {
 				break

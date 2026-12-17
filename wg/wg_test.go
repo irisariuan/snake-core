@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/netip"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -222,5 +223,80 @@ func TestUAPI(t *testing.T) {
 	}
 	if _, err := Open(context.Background(), "[Interface]\nPrivateKey = x\n", Options{}); err == nil {
 		t.Error("bad key accepted")
+	}
+}
+
+// A tunnel closed in the middle of uploads ends cleanly: nothing hangs
+// and nothing panics, whatever the network stack was about to hand over.
+func TestCloseDuringUploads(t *testing.T) {
+	for round := range 12 {
+		cpriv, cpub := keypair(t)
+		spriv, spub := keypair(t)
+		binds := bindtest.NewChannelBinds()
+		sdev, snet, err := netstack.CreateNetTUN([]netip.Addr{netip.MustParseAddr("10.9.0.1")}, nil, 1420)
+		if err != nil {
+			t.Fatal(err)
+		}
+		server := device.NewDevice(sdev, binds[1], &device.Logger{Verbosef: device.DiscardLogf, Errorf: device.DiscardLogf})
+		sk, _ := hexKey(spriv)
+		ck, _ := hexKey(cpub)
+		if err := server.IpcSet(fmt.Sprintf("private_key=%s\npublic_key=%s\nallowed_ip=10.9.0.2/32\n", sk, ck)); err != nil {
+			t.Fatal(err)
+		}
+		if err := server.Up(); err != nil {
+			t.Fatal(err)
+		}
+		ln, err := snet.ListenTCPAddrPort(netip.MustParseAddrPort("10.9.0.1:80"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		go func() {
+			for {
+				c, err := ln.Accept()
+				if err != nil {
+					return
+				}
+				go func() { defer c.Close(); io.Copy(io.Discard, c) }()
+			}
+		}()
+		conf := fmt.Sprintf("[Interface]\nPrivateKey = %s\nAddress = 10.9.0.2/32\nMTU = 1420\n[Peer]\nPublicKey = %s\nAllowedIPs = 0.0.0.0/0\nEndpoint = 127.0.0.1:1\n", cpriv, spub)
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		tun, err := Open(ctx, conf, Options{Bind: binds[0]})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var sent atomic.Int64
+		for range 4 {
+			c, err := tun.DialContext(ctx, "tcp", "10.9.0.1:80")
+			if err != nil {
+				t.Fatalf("round %d: %v", round, err)
+			}
+			go func() {
+				defer c.Close()
+				buf := make([]byte, 32<<10)
+				for {
+					n, err := c.Write(buf)
+					sent.Add(int64(n))
+					if err != nil {
+						return
+					}
+				}
+			}()
+		}
+		for i := 0; sent.Load() < 1<<20 && i < 500; i++ {
+			time.Sleep(10 * time.Millisecond)
+		}
+		if sent.Load() < 1<<20 {
+			t.Fatalf("round %d: only %d bytes went up", round, sent.Load())
+		}
+		closed := make(chan struct{})
+		go func() { tun.Close(); close(closed) }()
+		select {
+		case <-closed:
+		case <-time.After(10 * time.Second):
+			t.Fatalf("round %d: Close hangs", round)
+		}
+		server.Close()
+		cancel()
 	}
 }

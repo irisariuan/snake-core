@@ -83,7 +83,7 @@ func Open(ctx context.Context, conf string, o Options) (*Tunnel, error) {
 	if o.Logf != nil {
 		logger.Errorf = o.Logf
 	}
-	dev := device.NewDevice(tdev, bind, logger)
+	dev := device.NewDevice(newBatched(tdev, c.Mtu()), bind, logger)
 	if err := dev.IpcSet(uapi); err != nil {
 		dev.Close()
 		return nil, fmt.Errorf("configure: %w", err)
