@@ -89,8 +89,8 @@ func New(dev tun.Device, h Handler, o Options) (*Stack, error) {
 	// (one per GOMAXPROCS), so a failure after it must tear the stack
 	// down again.
 	c.s = stack.New(stack.Options{
-		NetworkProtocols:   []stack.NetworkProtocolFactory{ipv4.NewProtocol, ipv6.NewProtocol},
-		TransportProtocols: []stack.TransportProtocolFactory{tcp.NewProtocol, udp.NewProtocol, icmp.NewProtocol4, icmp.NewProtocol6},
+		NetworkProtocols:   networkProtocols,
+		TransportProtocols: transportProtocols,
 	})
 	c.ep = channel.New(2048, uint32(mtu), "")
 	if err := configure(c, o); err != nil {
@@ -103,6 +103,15 @@ func New(dev tun.Device, h Handler, o Options) (*Stack, error) {
 	go c.pump()
 	return c, nil
 }
+
+// The stack's protocols. The numbers are what Close waits for, so they
+// must list the same protocols as the factories (a test checks this).
+var (
+	networkProtocols   = []stack.NetworkProtocolFactory{ipv4.NewProtocol, ipv6.NewProtocol}
+	networkNumbers     = []tcpip.NetworkProtocolNumber{ipv4.ProtocolNumber, ipv6.ProtocolNumber}
+	transportProtocols = []stack.TransportProtocolFactory{tcp.NewProtocol, udp.NewProtocol, icmp.NewProtocol4, icmp.NewProtocol6}
+	transportNumbers   = []tcpip.TransportProtocolNumber{tcp.ProtocolNumber, udp.ProtocolNumber, icmp.ProtocolNumber4, icmp.ProtocolNumber6}
+)
 
 // configure sets up the stack's options, NIC and handlers. A variable so
 // a test can make it fail.
@@ -306,9 +315,12 @@ func addrPort(a tcpip.Address, port uint16) netip.AddrPort {
 // Done is closed when the capture stopped (Close, or the device failed).
 func (c *Stack) Done() <-chan struct{} { return c.done }
 
-// Close stops the capture and closes the device. It returns once the
-// stack's own goroutines have stopped; calls made while one Close is
-// running wait for it too.
+// Close stops the capture and closes the device. It returns once gVisor's
+// protocol goroutines (the TCP processors) have stopped; calls made
+// while one Close is running wait for it too. The capture's own pump and
+// writer goroutines are not waited for (pump calls Close itself): they
+// stop on their own, and by then the device is closed and the stack has
+// no NIC, so they can no longer move a packet.
 func (c *Stack) Close() error {
 	c.close.Do(func() {
 		close(c.done)
@@ -333,16 +345,15 @@ func (c *Stack) Close() error {
 // handler's accept registers while Close runs is not aborted by Close,
 // and its handshake can keep that wait blocked until the handshake times
 // out. TCP endpoints in this gVisor have no goroutines of their own;
-// their work runs on the processors waited for here.
+// their work runs on the processors waited for here. Their timers
+// (handshake retransmit, keepalive, FIN-WAIT-2, TIME-WAIT) may still fire
+// after Close, on runtime timer goroutines; anything they send ends in
+// the closed channel queue.
 func (c *Stack) waitProtocols() {
-	for _, n := range []tcpip.TransportProtocolNumber{tcp.ProtocolNumber, udp.ProtocolNumber, icmp.ProtocolNumber4, icmp.ProtocolNumber6} {
-		if p := c.s.TransportProtocolInstance(n); p != nil {
-			p.Wait()
-		}
+	for _, n := range transportNumbers {
+		c.s.TransportProtocolInstance(n).Wait()
 	}
-	for _, n := range []tcpip.NetworkProtocolNumber{ipv4.ProtocolNumber, ipv6.ProtocolNumber} {
-		if p := c.s.NetworkProtocolInstance(n); p != nil {
-			p.Wait()
-		}
+	for _, n := range networkNumbers {
+		c.s.NetworkProtocolInstance(n).Wait()
 	}
 }

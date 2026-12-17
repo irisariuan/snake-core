@@ -14,6 +14,7 @@ import (
 	"gvisor.dev/gvisor/pkg/tcpip"
 	"gvisor.dev/gvisor/pkg/tcpip/checksum"
 	"gvisor.dev/gvisor/pkg/tcpip/header"
+	"gvisor.dev/gvisor/pkg/tcpip/stack"
 )
 
 // chanDev is a device whose inbound packets come from a channel. Read
@@ -95,6 +96,15 @@ type lateAccept struct {
 	got    chan error
 }
 
+// release lets the handler accept; it may be called more than once.
+func (h lateAccept) release() {
+	select {
+	case <-h.start:
+	default:
+		close(h.start)
+	}
+}
+
 func (h lateAccept) TCP(_, _ netip.AddrPort, accept func() (net.Conn, error), _ func()) {
 	close(h.called)
 	<-h.start
@@ -112,8 +122,8 @@ func moreProcs(t *testing.T) {
 	t.Cleanup(func() { runtime.GOMAXPROCS(prev) })
 }
 
-// Once Close returns, the stack's TCP processors have stopped: none are
-// left to count, without waiting.
+// Once Close returns, the stack's TCP processors have stopped: none is
+// still in its loop, without waiting.
 func TestCloseWaitsForProcessors(t *testing.T) {
 	moreProcs(t)
 	for i := 0; i < 20; i++ {
@@ -128,7 +138,7 @@ func TestCloseWaitsForProcessors(t *testing.T) {
 			t.Fatal("stack started no TCP processors")
 		}
 		c.Close()
-		if n := processors(); n > 0 {
+		if n := running(); n > 0 {
 			t.Fatalf("run %d: %d TCP processors still running after Close returned", i, n)
 		}
 	}
@@ -152,7 +162,7 @@ func TestConcurrentCloseWaits(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			c.Close()
-			left[i] = processors()
+			left[i] = running()
 		}()
 	}
 	wg.Wait()
@@ -168,19 +178,24 @@ func TestConcurrentCloseWaits(t *testing.T) {
 // return promptly.
 func TestCloseDuringHandshake(t *testing.T) {
 	moreProcs(t)
+	if n := settle(0); n > 0 {
+		t.Fatalf("%d TCP processors of earlier stacks still running", n)
+	}
 	dev := newChanDev()
 	h := lateAccept{called: make(chan struct{}), start: make(chan struct{}), got: make(chan error, 1)}
 	c, err := New(dev, h, Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(h.release)
+	t.Cleanup(func() { c.Close() })
 	dev.in <- syn(netip.MustParseAddrPort("10.77.0.2:40000"), netip.MustParseAddrPort("192.0.2.1:443"))
 	select {
 	case <-h.called:
 	case <-time.After(5 * time.Second):
 		t.Fatal("handler never called")
 	}
-	close(h.start)
+	h.release()
 	// The SYN-ACK on the device shows accept is waiting for the ACK.
 	select {
 	case p := <-dev.out:
@@ -206,7 +221,7 @@ func TestCloseDuringHandshake(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("accept hangs after Close")
 	}
-	if n := processors(); n > 0 {
+	if n := running(); n > 0 {
 		t.Fatalf("%d TCP processors still running after Close returned", n)
 	}
 }
@@ -220,6 +235,8 @@ func TestAcceptAfterClose(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(h.release)
+	t.Cleanup(func() { c.Close() })
 	dev.in <- syn(netip.MustParseAddrPort("10.77.0.2:40001"), netip.MustParseAddrPort("192.0.2.1:443"))
 	select {
 	case <-h.called:
@@ -227,7 +244,7 @@ func TestAcceptAfterClose(t *testing.T) {
 		t.Fatal("handler never called")
 	}
 	c.Close()
-	close(h.start)
+	h.release()
 	select {
 	case err := <-h.got:
 		if err == nil {
@@ -251,12 +268,18 @@ func TestCloseEndsHeldConnection(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { c.Close() })
 	pc, err := tnet.DialTCPAddrPort(netip.MustParseAddrPort("192.0.2.1:443"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer pc.Close()
-	conn := <-held
+	var conn net.Conn
+	select {
+	case conn = <-held:
+	case <-time.After(5 * time.Second):
+		t.Fatal("handler got no connection")
+	}
 	defer conn.Close()
 	read := make(chan error, 1)
 	go func() {
@@ -296,4 +319,29 @@ func (h holdTCP) TCP(_, _ netip.AddrPort, accept func() (net.Conn, error), _ fun
 
 func newNetTUN(local []netip.Addr) (tun.Device, *netstack.Net, error) {
 	return netstack.CreateNetTUN(local, nil, 1420)
+}
+
+// Close waits for the protocols listed by number; they must be the ones
+// the stack was built with, or one would go unwaited (or Close would
+// call Wait on nil).
+func TestProtocolListsMatch(t *testing.T) {
+	s := stack.New(stack.Options{NetworkProtocols: networkProtocols, TransportProtocols: transportProtocols})
+	defer s.Destroy()
+	if len(networkNumbers) != len(networkProtocols) || len(transportNumbers) != len(transportProtocols) {
+		t.Fatalf("%d/%d network and %d/%d transport protocols listed by number", len(networkNumbers), len(networkProtocols), len(transportNumbers), len(transportProtocols))
+	}
+	seen := map[tcpip.NetworkProtocolNumber]bool{}
+	for _, n := range networkNumbers {
+		if s.NetworkProtocolInstance(n) == nil || seen[n] {
+			t.Fatalf("network protocol %d not in the stack, or listed twice", n)
+		}
+		seen[n] = true
+	}
+	seenT := map[tcpip.TransportProtocolNumber]bool{}
+	for _, n := range transportNumbers {
+		if s.TransportProtocolInstance(n) == nil || seenT[n] {
+			t.Fatalf("transport protocol %d not in the stack, or listed twice", n)
+		}
+		seenT[n] = true
+	}
 }
