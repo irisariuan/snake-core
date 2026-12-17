@@ -26,10 +26,28 @@ D=/data/local/tmp/snake-ovpn
 SERVER= ECHO= PUSHED=
 cleanup() {
 	if [ -n "$SERVER" ]; then
-		# [o] keeps the pattern from matching this pkill's own command line.
-		sudo pkill -f '[o]penvpn --config server.conf' 2>/dev/null || true
-		# Wait (up to 5 s) so port 1194 and snkovt1 are free for a rerun.
-		for i in $(seq 50); do pgrep -f '[o]penvpn --config server.conf' >/dev/null || break; sleep 0.1; done
+		# Stop only this test's server, never other openvpn processes on the
+		# computer. openvpn writes its own process ID to server.pid before it
+		# opens the tunnel; root owns the file, so read it with sudo. If the
+		# script ends just after starting openvpn, wait (up to 5 s) for that
+		# file, unless sudo ($SERVER) has already exited.
+		pid=
+		for i in $(seq 50); do
+			pid=$(sudo cat "$W/server.pid" 2>/dev/null || true)
+			[ -n "$pid" ] && break
+			ps -o stat= -p "$SERVER" 2>/dev/null | grep -qv Z || break
+			sleep 0.1
+		done
+		# Check the ID is a number and still belongs to openvpn (it may have
+		# exited and the ID been reused).
+		case "$pid" in
+		'' | *[!0-9]*) ;;
+		*) if [ "$(ps -o comm= -p "$pid" 2>/dev/null)" = openvpn ]; then sudo kill "$pid" 2>/dev/null || true; fi ;;
+		esac
+		# sudo exits once openvpn has. Wait (up to 5 s) for that so port 1194
+		# and snkovt1 are free for a rerun; an exited sudo stays a zombie
+		# (Z) until this shell collects it.
+		for i in $(seq 50); do ps -o stat= -p "$SERVER" 2>/dev/null | grep -qv Z || break; sleep 0.1; done
 	fi
 	if [ -n "$ECHO" ]; then kill "$ECHO" 2>/dev/null || true; fi
 	if [ -n "$PUSHED" ]; then adb shell rm -rf $D 2>/dev/null || true; fi
@@ -85,8 +103,8 @@ verify-client-cert require
 keepalive 2 10
 verb 3
 S
-SERVER=1
-sudo openvpn --config server.conf > ovpn-server.log 2>&1 &
+sudo openvpn --config server.conf --writepid "$W/server.pid" > ovpn-server.log 2>&1 &
+SERVER=$! # sudo's process ID
 for i in $(seq 100); do ip addr show snkovt1 2>/dev/null | grep -q 10.77.0.1 && break; sleep 0.1; done
 ip addr show snkovt1 | grep -q 10.77.0.1 || { echo "the OpenVPN server did not start"; cat ovpn-server.log; exit 1; }
 ./e2etool echo 10.77.0.1:7000 > echo.log 2>&1 &
