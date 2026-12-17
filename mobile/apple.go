@@ -39,6 +39,11 @@ type apple struct {
 var apples sync.Map // *Core -> *apple
 
 func (c *Core) apple() *apple {
+	// Load first: Inject asks for every packet, and LoadOrStore would
+	// build a new apple each time only to throw it away.
+	if a, ok := apples.Load(c); ok {
+		return a.(*apple)
+	}
 	a, _ := apples.LoadOrStore(c, &apple{host: &platform.AppleHost{}})
 	return a.(*apple)
 }
@@ -68,13 +73,22 @@ func (c *Core) StartFlow(sink PacketSink) error {
 	}
 	a := c.apple()
 	dev := platform.NewChanDevice("snake", platform.MTU, 1024, sink.Packet)
-	if err := c.start(platform.NewHosted(dev, "snake", a.host)); err != nil {
-		return err
-	}
+	// The device is set while start holds the core's lock, so a Stop
+	// that follows clears this device and not an older one.
+	return c.start(platform.NewHosted(dev, "snake", a.host), func() {
+		a.mu.Lock()
+		a.dev = dev
+		a.mu.Unlock()
+	})
+}
+
+// dropFlow forgets the stopped core's device, so Inject no longer hands
+// packets to it. Called with c.mu held (Stop).
+func (c *Core) dropFlow() {
+	a := c.apple()
 	a.mu.Lock()
-	a.dev = dev
+	a.dev = nil
 	a.mu.Unlock()
-	return nil
 }
 
 // Inject hands over one IP packet the system routed into the tunnel.

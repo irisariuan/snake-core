@@ -64,3 +64,17 @@ func TestChanDevice(t *testing.T) {
 		t.Error("a closed device took a packet")
 	}
 }
+
+// A closed device drops a packet before taking a buffer for it.
+func TestChanDeviceInjectAfterClose(t *testing.T) {
+	d := NewChanDevice("t", 1500, 4, func([]byte) {})
+	d.Close()
+	allocs := testing.AllocsPerRun(100, func() {
+		if d.Inject(make([]byte, 0, 1)[:1]) {
+			t.Fatal("a closed device took a packet")
+		}
+	})
+	if allocs > 0 {
+		t.Fatalf("Inject on a closed device allocated %v times per call", allocs)
+	}
+}
