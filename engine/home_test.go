@@ -91,8 +91,9 @@ func TestHomeRoutes(t *testing.T) {
 			}}, nil
 		}},
 	})
+	since := newest(r.e)
 	want("203.0.113.1:443", "dscp27")
-	if rec := last(t, r.e); rec.Via != "router:Tokyo apps" || rec.Error != "" {
+	if rec := last(t, r.e, since); rec.Via != "router:Tokyo apps" || rec.Error != "" {
 		t.Errorf("record of a tagged connection: %+v", rec)
 	}
 	want("198.51.100.1:443", "registered")
@@ -100,8 +101,9 @@ func TestHomeRoutes(t *testing.T) {
 		t.Errorf("registered: %v", registered)
 	}
 	want("198.51.100.99:443", "") // the mark could not be made: refused, not sent unmarked
-	want("192.0.2.1:443", "")     // router's policy gone, kill switch on
-	if rec := last(t, r.e); rec.Via != "block" || rec.Error == "" {
+	since = newest(r.e)
+	want("192.0.2.1:443", "") // router's policy gone, kill switch on
+	if rec := last(t, r.e, since); rec.Via != "block" || rec.Error == "" {
 		t.Errorf("record of a connection whose router policy is gone: %+v", rec)
 	}
 	want("192.0.2.129:443", "direct") // router's policy gone, kill switch off
@@ -139,10 +141,11 @@ func TestRedirectedLookupsKeepPolicy(t *testing.T) {
 	})
 	check := func(name, policy string) {
 		t.Helper()
+		since := newest(r.e)
 		if rc, _ := tcpLookup(t, r, "8.8.8.8:53", name); rc != dnsmessage.RCodeSuccess {
 			t.Fatalf("%s: rcode %v", name, rc)
 		}
-		rec := last(t, r.e)
+		rec := last(t, r.e, since)
 		if !rec.Lookup || rec.Via != "direct" || !rec.Verdict.Matched || rec.Verdict.PolicyName != policy {
 			t.Errorf("%s: record %+v, want policy %q asked directly", name, rec, policy)
 		}

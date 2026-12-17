@@ -223,18 +223,30 @@ func (r *rig) lookup(t *testing.T, name string) []string {
 	return addrs
 }
 
-func last(t *testing.T, e *Engine) Record {
+// newest returns the seq of the newest record so far. Take it before
+// the step whose record a test wants, and pass it to last.
+func newest(e *Engine) uint64 {
+	e.rmu.Lock()
+	defer e.rmu.Unlock()
+	return e.rseq
+}
+
+// last returns the newest record written after since (from newest).
+// A refusal reaches the program before its record is written, so the
+// record of the step just taken may not be there yet: wait for one
+// newer than since, never return an older one.
+func last(t *testing.T, e *Engine, since uint64) Record {
 	t.Helper()
-	// The record is written before the relay starts, but after the
-	// program's read can return on a refusal: wait briefly.
-	for i := 0; i < 100; i++ {
-		if r := e.Records(); len(r) > 0 {
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if r := e.Records(); len(r) > 0 && r[len(r)-1].seq > since {
 			return r[len(r)-1]
 		}
-		time.Sleep(10 * time.Millisecond)
+		if time.Now().After(deadline) {
+			t.Fatalf("no record after #%d", since)
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
-	t.Fatal("no record")
-	return Record{}
 }
 
 func TestDomainPolicyEndToEnd(t *testing.T) {
@@ -248,11 +260,12 @@ func TestDomainPolicyEndToEnd(t *testing.T) {
 	}
 	// The lookup itself went direct: the asked name matches no rule (as
 	// on the router, where DNS-via-tunnel follows the rule's own names).
+	since := newest(r.e)
 	got, err := r.get(t, "203.0.113.11:443")
 	if err != nil || got != "tokyo:203.0.113.11:443" {
 		t.Fatalf("policy address: %q %v", got, err)
 	}
-	rec := last(t, r.e)
+	rec := last(t, r.e, since)
 	if rec.Name != "video.example" || rec.Via != "tokyo" || rec.Verdict.Rule != "**.cdn.example" {
 		t.Fatalf("record: %+v", rec)
 	}
@@ -303,12 +316,17 @@ func TestDomainPolicyEndToEnd(t *testing.T) {
 	if a := r.lookup(t, "ads.example"); len(a) != 1 {
 		t.Fatalf("dropped name must still resolve: %v", a)
 	}
+	since = newest(r.e)
 	start := time.Now()
 	if got, err := r.get(t, "198.51.100.66:443"); err == nil {
 		t.Fatalf("dropped destination answered %q", got)
 	}
 	if time.Since(start) > 2*time.Second {
 		t.Fatal("drop was a timeout, not a refusal")
+	}
+	// The refusal's record (and its count) follows the refusal.
+	if rec := last(t, r.e, since); rec.Via != "block" {
+		t.Fatalf("drop record: %+v", rec)
 	}
 	st := r.e.Stats()
 	if st.Tunnel != 1 || st.Direct != 2 || st.Blocked != 1 || st.DNS < 4 {
@@ -337,10 +355,11 @@ func TestFailoverAndKillSwitch(t *testing.T) {
 	r.w.mu.Lock()
 	r.w.down["nyc"] = true
 	r.w.mu.Unlock()
+	since := newest(r.e)
 	if got, err := r.get(t, "203.0.113.1:443"); err == nil {
 		t.Fatalf("kill switch let the connection out: %q", got)
 	}
-	if rec := last(t, r.e); rec.Error == "" || rec.Via != "block" {
+	if rec := last(t, r.e, since); rec.Error == "" || rec.Via != "block" {
 		t.Fatalf("record: %+v", rec)
 	}
 	// IPv6 destination, tunnels without IPv6, kill switch off: direct.
@@ -667,10 +686,11 @@ func TestEncryptedDNSNames(t *testing.T) {
 	if rc, _ := tcpLookup(t, r, "8.8.8.8:53", "use-application-dns.net"); rc != dnsmessage.RCodeNameError {
 		t.Errorf("canary rcode %v", rc)
 	}
+	since := newest(r.e)
 	if rc, _ := tcpLookup(t, r, "8.8.8.8:53", "mask.icloud.com"); rc != dnsmessage.RCodeNameError {
 		t.Errorf("relay canary rcode %v", rc)
 	}
-	if got := last(t, r.e); got.Via != "block" || got.Verdict.Rule != "dns:canary" {
+	if got := last(t, r.e, since); got.Via != "block" || got.Verdict.Rule != "dns:canary" {
 		t.Errorf("record %+v", got)
 	}
 	// DoH names resolve unless DoH is refused for every app.
@@ -690,10 +710,11 @@ func TestEncryptedDNSNames(t *testing.T) {
 		t.Errorf("canary off rcode %v", rc)
 	}
 	// And the connection itself is refused for every app.
+	since = newest(r.e)
 	if _, err := r.get(t, "8.8.4.4:443"); err == nil {
 		t.Error("DoH connection was carried")
 	}
-	if got := last(t, r.e); got.Verdict.Rule != "dns:doh" {
+	if got := last(t, r.e, since); got.Verdict.Rule != "dns:doh" {
 		t.Errorf("record %+v", got)
 	}
 }
@@ -780,12 +801,13 @@ func TestPause(t *testing.T) {
 func TestAbandonedAttempt(t *testing.T) {
 	r := newRig(t, []config.Policy{{ID: 1, Name: "video", Enabled: true, Tunnels: []string{"tokyo"}, CIDRs: []string{"203.0.113.0/24"}}})
 	before := r.e.Stats()
+	since := newest(r.e)
 	r.e.TCP(netip.MustParseAddrPort("10.0.0.2:50000"), netip.MustParseAddrPort("203.0.113.9:443"),
 		func() (net.Conn, error) {
 			return nil, fmt.Errorf("%w (accept: connection was refused)", capture.ErrAbandoned)
 		},
 		func() { t.Error("rejected") })
-	rec := last(t, r.e)
+	rec := last(t, r.e, since)
 	if !rec.Abandoned || rec.Error != "" || rec.Via != "tokyo" {
 		t.Errorf("record %+v", rec)
 	}
@@ -830,10 +852,11 @@ func TestLocalNetworkIsDirect(t *testing.T) {
 			t.Errorf("%s: %q %v, want %q", dst, got, err, want)
 		}
 	}
+	since := newest(r.e)
 	if _, err := r.get(t, "192.168.1.1:80"); err != nil {
 		t.Fatal(err)
 	}
-	if rec := last(t, r.e); rec.Verdict.PolicyName != LocalName || rec.Via != "direct" {
+	if rec := last(t, r.e, since); rec.Verdict.PolicyName != LocalName || rec.Via != "direct" {
 		t.Errorf("record: %+v", rec)
 	}
 	// Lookups still go where the policies send them.
