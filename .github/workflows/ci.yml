@@ -5,9 +5,13 @@ on:
   pull_request:
 permissions:
   contents: read
+# Every job is kept under 7 minutes of run time where the runner allows
+# it (timeout-minutes): long jobs are split into jobs that run side by
+# side, each with the same commands as before.
 jobs:
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 7
     steps:
       - uses: actions/checkout@v4
         with:
@@ -18,6 +22,17 @@ jobs:
       - run: test -z "$(gofmt -l .)"
       - run: go vet ./...
       - run: go test -race ./...
+
+  cross-compile:
+    runs-on: ubuntu-latest
+    timeout-minutes: 7
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
       - name: cross-compile
         run: |
           GOOS=darwin GOARCH=arm64 go vet ./...
@@ -26,6 +41,17 @@ jobs:
           GOOS=windows GOARCH=arm64 go build ./...
           GOOS=android GOARCH=arm64 CGO_ENABLED=0 go vet ./...
           GOOS=ios GOARCH=arm64 CGO_ENABLED=0 go build ./mobile ./daemon ./platform
+
+  openvpn-linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 7
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
       - name: OpenVPN 3 library against a real OpenVPN server
         run: |
           sudo apt-get update -q
@@ -34,20 +60,32 @@ jobs:
           sudo env "PATH=$PATH" go test -tags openvpn3 -count=1 -v ./ovpn
           # The same with packets handed over by calls, as on Windows.
           sudo env "PATH=$PATH" go test -tags "openvpn3 ovpnextern" -count=1 -v ./ovpn
+      - name: end to end, OpenVPN tunnel (Linux)
+        run: sudo env "PATH=$PATH" sh test/e2e-linux-ovpn.sh
+
+  e2e-linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 7
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
       - name: end to end (Linux)
         run: sudo env "PATH=$PATH" sh test/e2e-linux.sh
       - name: end to end, connected mode (Linux)
         run: sudo env "PATH=$PATH" sh test/e2e-linux-home.sh
       - name: end to end, the core as a phone app runs it (Linux)
         run: sudo env "PATH=$PATH" sh test/e2e-linux-phone.sh
-      - name: end to end, OpenVPN tunnel (Linux)
-        run: sudo env "PATH=$PATH" sh test/e2e-linux-ovpn.sh
 
   android:
-    # The core as an Android library, and the Android app (snake-app,
-    # public) with the core inside: the APK to install on a phone.
+    # The core as an Android library, checked and run in an emulator.
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    # About 5 min; a new build-android-deps.sh also builds OpenSSL and
+    # LZ4 for three ABIs once (then kept between runs), which takes longer.
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -106,6 +144,27 @@ jobs:
           disable-animations: true
           emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
           script: ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME" sh test/e2e-android-ovpn.sh
+      # The Android library for the app job below.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: snakecore-aar
+          path: snakecore.aar
+          retention-days: 1
+
+  android-app:
+    # The Android app (snake-app, public) with the core library built by
+    # the job above inside: the APK to install on a phone.
+    needs: android
+    runs-on: ubuntu-latest
+    timeout-minutes: 7
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: actions/download-artifact@v4
+        with:
+          name: snakecore-aar
       # Gradle's downloads for the app, kept between runs: the plugin
       # repositories have answered "not found" for a plugin that exists
       # (three times on 2026-12-12/13), and a filled cache does not ask
@@ -142,7 +201,7 @@ jobs:
     # The helper for real on macOS 26: utun, routes, sockets outside the
     # capture, the app lookup. Needs root, which the runner has.
     runs-on: macos-26
-    timeout-minutes: 10
+    timeout-minutes: 7
     steps:
       - uses: actions/checkout@v4
         with:
@@ -174,7 +233,7 @@ jobs:
     # outside the capture, the program lookup, the service. The runner's
     # account is an administrator.
     runs-on: windows-2025
-    timeout-minutes: 15
+    timeout-minutes: 7
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -188,7 +247,8 @@ jobs:
     # OpenVPN inside the Windows helper: the OpenVPN 3 library built
     # with MinGW-w64, tested against the real openvpn program as server.
     runs-on: windows-2025
-    timeout-minutes: 30
+    # Usually 3-5 min; the slowest seen was 6.8 min (downloads).
+    timeout-minutes: 10
     defaults:
       run:
         shell: pwsh
@@ -199,6 +259,15 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
+      # MSYS2's downloaded packages (MinGW-w64 GCC, OpenSSL, LZ4, fmt),
+      # kept between runs; pacman still checks each package's signature.
+      - name: runner image version (for the cache key)
+        id: image
+        run: '$v = if ($env:ImageVersion) { $env:ImageVersion } else { "unknown-$env:ImageOS" }; "version=$v" >> $env:GITHUB_OUTPUT'
+      - uses: actions/cache@v4
+        with:
+          path: C:\msys64\var\cache\pacman\pkg
+          key: msys2-pkgs-${{ steps.image.outputs.version }}-${{ hashFiles('scripts/build-windows-helper.ps1') }}
       - name: build the helper with OpenVPN inside
         run: |
           ./scripts/build-windows-helper.ps1 -Out "$env:RUNNER_TEMP\snaked.exe"
@@ -218,15 +287,13 @@ jobs:
           "SNAKE_TEST_LOG=1" >> $env:GITHUB_ENV
       - name: the OpenVPN client against that server
         run: ./scripts/build-windows-helper.ps1 -Test
-  ios:
-    # The core as the iPhone app uses it: built with gomobile, then the
-    # whole app (public repository snake-app) is built around it for the
-    # Simulator and, unsigned, for a real iPhone. The app is started in
-    # the Simulator, where it checks and saves a configuration with the
-    # core. Routing itself needs Apple's Network Extension: a real
-    # iPhone and the paid developer account.
+  ios-core:
+    # The core as the iPhone app uses it, built with gomobile (OpenVPN
+    # inside), for the two app jobs below.
     runs-on: macos-26
-    timeout-minutes: 60
+    # About 5 min; a new build-ios-deps.sh also builds OpenSSL and LZ4
+    # for iPhone once (then kept between runs), which takes longer.
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -247,28 +314,115 @@ jobs:
           sh scripts/build-ios-core.sh build
           find build/Mobile.xcframework -maxdepth 2
           du -sh build/Mobile.xcframework/*
-      - name: the app's sources (same branch name when it exists, else main)
+          # tar keeps the framework's links and modes.
+          tar -C build -czf Mobile.xcframework.tgz Mobile.xcframework
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ios-core
+          path: Mobile.xcframework.tgz
+          retention-days: 1
+
+  ios-device:
+    # The whole app (public repository snake-app) around the core,
+    # built without signing for a real iPhone: it compiles and links for
+    # the device. Installing needs the paid developer account.
+    needs: ios-core
+    runs-on: macos-26
+    timeout-minutes: 7
+    steps:
+      - uses: actions/checkout@v4
+      - &app-sources
+        name: the app's sources (same branch name when it exists, else main)
         run: |
           branch="${GITHUB_HEAD_REF:-$GITHUB_REF_NAME}"
           git clone --depth 1 --branch "$branch" https://github.com/irisariuan/snake-app.git ../snake-app \
             || git clone --depth 1 https://github.com/irisariuan/snake-app.git ../snake-app
           git -C ../snake-app log --oneline -1
           test -d ../snake-app/ios || { echo "snake-app has no ios folder on this branch yet"; exit 1; }
-          mkdir -p ../snake-app/ios/Kit/Frameworks
-          cp -R build/Mobile.xcframework ../snake-app/ios/Kit/Frameworks/
-      - name: app with the core, Simulator and iPhone (unsigned)
-        run: cd ../snake-app/ios && sh scripts/ci-build.sh
-      - name: the app with the core in the Simulator
+      - &core-in-app
+        uses: actions/download-artifact@v4
+        with:
+          name: ios-core
+      - &unpack-core
+        name: the core into the app
         run: |
-          set -o pipefail
-          # An OpenVPN server on this Mac: the app in the Simulator has
-          # to connect a tunnel to it with the core.
+          mkdir -p ../snake-app/ios/Kit/Frameworks
+          tar -C ../snake-app/ios/Kit/Frameworks -xzf Mobile.xcframework.tgz
+      - name: app with the core, iPhone (unsigned)
+        run: cd ../snake-app/ios && sh scripts/ci-build.sh device
+
+  ios:
+    # The app with the core in the Simulator, where it checks and saves
+    # a configuration with the core and connects an OpenVPN tunnel (part
+    # 2, which has fewer pictures), and pictures of every page, split over two Simulators side by
+    # side. Routing itself needs Apple's Network Extension: a real
+    # iPhone and the paid developer account.
+    needs: ios-core
+    runs-on: macos-26
+    # With the warm Simulator from the cache (snake-app's
+    # ios/scripts/ci-sim.sh) the job fits 7 min. A run that fills the
+    # cache (new runner image or Xcode) waits for a Simulator's first
+    # start, about 10 min, once.
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2]
+    steps:
+      - uses: actions/checkout@v4
+      - *app-sources
+      - name: which Simulator, and its cache key
+        id: sim
+        run: cd ../snake-app/ios && sh scripts/ci-sim.sh key
+      - name: the warm Simulator from an earlier run
+        id: warm
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ steps.sim.outputs.devdir }}
+          key: ${{ steps.sim.outputs.key }}
+      # A cold Simulator needs minutes: it starts now and boots while
+      # the app builds. A warm one boots in well under a minute, and
+      # booting it during the build would only slow the build down.
+      - name: start the cold Simulator now (it boots while the app builds)
+        if: steps.warm.outputs.cache-hit != 'true'
+        run: cd ../snake-app/ios && sh scripts/ci-sim.sh boot
+      # An OpenVPN server on this Mac: the app in the Simulator has to
+      # connect a tunnel to it with the core (self test, part 2).
+      - name: an OpenVPN server on this Mac
+        if: matrix.part == 2
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
+        run: |
           brew install openvpn
           P=$(brew --prefix)
           sudo env "PATH=$P/sbin:$PATH" sh test/ios-ovpn-server.sh /tmp/ios-ovpn-profile.b64
-          export SNAKE_SELFTEST_OVPN="$(cat /tmp/ios-ovpn-profile.b64)"
+      - *core-in-app
+      - *unpack-core
+      - name: app with the core, Simulator
+        run: cd ../snake-app/ios && sh scripts/ci-build.sh simulator
+      # Only a run without a warm Simulator saves one: started once,
+      # shut down, no app on it yet.
+      - name: shut the Simulator down for the cache
+        if: steps.warm.outputs.cache-hit != 'true'
+        run: cd ../snake-app/ios && sh scripts/ci-sim.sh park
+      - name: keep the warm Simulator for later runs
+        if: steps.warm.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ steps.sim.outputs.devdir }}
+          key: ${{ steps.sim.outputs.key }}
+      - name: start the Simulator
+        run: cd ../snake-app/ios && sh scripts/ci-sim.sh wait
+      - name: the app with the core in the Simulator (part ${{ matrix.part }} of 2)
+        env:
+          PART: ${{ matrix.part }}
+        run: |
+          set -o pipefail
+          if [ "$PART" = 2 ]; then export SNAKE_SELFTEST_OVPN="$(cat /tmp/ios-ovpn-profile.b64)"; fi
           cd ../snake-app/ios
-          sh scripts/ci-simulator.sh core | tee /tmp/selftest.log
-          grep -q "openvpn: built in" /tmp/selftest.log
-          grep -q "^ok   an OpenVPN tunnel connects" /tmp/selftest.log || { tail -30 /tmp/ios-ovpn/server.log; exit 1; }
-
+          sh scripts/ci-simulator.sh core "$PART/2" | tee /tmp/selftest.log
+          if [ "$PART" = 2 ]; then
+            grep -q "openvpn: built in" /tmp/selftest.log
+            grep -q "^ok   an OpenVPN tunnel connects" /tmp/selftest.log || { tail -30 /tmp/ios-ovpn/server.log; exit 1; }
+          fi
