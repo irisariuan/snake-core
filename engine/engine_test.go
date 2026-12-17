@@ -231,19 +231,23 @@ func newest(e *Engine) uint64 {
 	return e.rseq
 }
 
-// last returns the newest record written after since (from newest).
-// A refusal reaches the program before its record is written, so the
-// record of the step just taken may not be there yet: wait for one
-// newer than since, never return an older one.
-func last(t *testing.T, e *Engine, since uint64) Record {
+// last returns the first record written after since (from newest)
+// for key: a connection's destination ("203.0.113.1:443"), or the name
+// of a lookup. A refusal reaches the program before its record is
+// written, so the record may not be there yet, and an earlier step's
+// refusal may be written after since was taken: wait for the record
+// of this destination, never return an older or another one.
+func last(t *testing.T, e *Engine, since uint64, key string) Record {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
 	for {
-		if r := e.Records(); len(r) > 0 && r[len(r)-1].seq > since {
-			return r[len(r)-1]
+		for _, r := range e.Records() {
+			if r.seq > since && (r.Dst == key || r.Lookup && r.Name == key) {
+				return r
+			}
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("no record after #%d", since)
+			t.Fatalf("no record for %s after #%d", key, since)
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
@@ -265,7 +269,7 @@ func TestDomainPolicyEndToEnd(t *testing.T) {
 	if err != nil || got != "tokyo:203.0.113.11:443" {
 		t.Fatalf("policy address: %q %v", got, err)
 	}
-	rec := last(t, r.e, since)
+	rec := last(t, r.e, since, "203.0.113.11:443")
 	if rec.Name != "video.example" || rec.Via != "tokyo" || rec.Verdict.Rule != "**.cdn.example" {
 		t.Fatalf("record: %+v", rec)
 	}
@@ -325,7 +329,7 @@ func TestDomainPolicyEndToEnd(t *testing.T) {
 		t.Fatal("drop was a timeout, not a refusal")
 	}
 	// The refusal's record (and its count) follows the refusal.
-	if rec := last(t, r.e, since); rec.Via != "block" {
+	if rec := last(t, r.e, since, "198.51.100.66:443"); rec.Via != "block" {
 		t.Fatalf("drop record: %+v", rec)
 	}
 	st := r.e.Stats()
@@ -359,7 +363,7 @@ func TestFailoverAndKillSwitch(t *testing.T) {
 	if got, err := r.get(t, "203.0.113.1:443"); err == nil {
 		t.Fatalf("kill switch let the connection out: %q", got)
 	}
-	if rec := last(t, r.e, since); rec.Error == "" || rec.Via != "block" {
+	if rec := last(t, r.e, since, "203.0.113.1:443"); rec.Error == "" || rec.Via != "block" {
 		t.Fatalf("record: %+v", rec)
 	}
 	// IPv6 destination, tunnels without IPv6, kill switch off: direct.
@@ -690,7 +694,7 @@ func TestEncryptedDNSNames(t *testing.T) {
 	if rc, _ := tcpLookup(t, r, "8.8.8.8:53", "mask.icloud.com"); rc != dnsmessage.RCodeNameError {
 		t.Errorf("relay canary rcode %v", rc)
 	}
-	if got := last(t, r.e, since); got.Via != "block" || got.Verdict.Rule != "dns:canary" {
+	if got := last(t, r.e, since, "mask.icloud.com"); got.Via != "block" || got.Verdict.Rule != "dns:canary" {
 		t.Errorf("record %+v", got)
 	}
 	// DoH names resolve unless DoH is refused for every app.
@@ -714,7 +718,7 @@ func TestEncryptedDNSNames(t *testing.T) {
 	if _, err := r.get(t, "8.8.4.4:443"); err == nil {
 		t.Error("DoH connection was carried")
 	}
-	if got := last(t, r.e, since); got.Verdict.Rule != "dns:doh" {
+	if got := last(t, r.e, since, "8.8.4.4:443"); got.Verdict.Rule != "dns:doh" {
 		t.Errorf("record %+v", got)
 	}
 }
@@ -807,7 +811,7 @@ func TestAbandonedAttempt(t *testing.T) {
 			return nil, fmt.Errorf("%w (accept: connection was refused)", capture.ErrAbandoned)
 		},
 		func() { t.Error("rejected") })
-	rec := last(t, r.e, since)
+	rec := last(t, r.e, since, "203.0.113.9:443")
 	if !rec.Abandoned || rec.Error != "" || rec.Via != "tokyo" {
 		t.Errorf("record %+v", rec)
 	}
@@ -856,7 +860,7 @@ func TestLocalNetworkIsDirect(t *testing.T) {
 	if _, err := r.get(t, "192.168.1.1:80"); err != nil {
 		t.Fatal(err)
 	}
-	if rec := last(t, r.e, since); rec.Verdict.PolicyName != LocalName || rec.Via != "direct" {
+	if rec := last(t, r.e, since, "192.168.1.1:80"); rec.Verdict.PolicyName != LocalName || rec.Via != "direct" {
 		t.Errorf("record: %+v", rec)
 	}
 	// Lookups still go where the policies send them.

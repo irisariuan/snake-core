@@ -69,7 +69,7 @@ func TestRaceDirect(t *testing.T) {
 		if err != nil || got != say+":203.0.113.1:443" {
 			t.Fatalf("got %q %v, want %s", got, err, say)
 		}
-		if rec := last(t, r.e, since); rec.Straight != straight || rec.Via != "router:Tokyo apps" {
+		if rec := last(t, r.e, since, "203.0.113.1:443"); rec.Straight != straight || rec.Via != "router:Tokyo apps" {
 			t.Errorf("record: %+v", rec)
 		}
 	}
