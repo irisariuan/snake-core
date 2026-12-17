@@ -797,7 +797,8 @@ func (v *view) Write(b []byte) (int, error) {
 }
 
 // WriteBatch gives the stack the packets in order (tunnel.BatchDevice).
-// It may reorder pkts itself: the packets it skips move to the end.
+// It may overwrite entries of pkts: the packets it skips are dropped
+// from the front part of the slice, which is what the stack gets.
 func (v *view) WriteBatch(pkts [][]byte) error {
 	total, n := 0, 0
 	for _, p := range pkts {

@@ -28,6 +28,11 @@ S=cbench-srv-$$
 C=cbench-cli-$$
 MADE=""
 PIDS=""
+# wireguard-go keeps a control socket per interface name in
+# /var/run/wireguard, which all namespaces share: the names are this
+# run's own too.
+WGS=wgs$$
+WGC=wgc$$
 IPERF_T=${IPERF_T:-8}
 STREAMS=${STREAMS:-1}
 # CASES picks what to measure. "helper_*" go through the helper.
@@ -56,6 +61,10 @@ cleanup() {
 	rm -rf "$WORK"
 }
 trap cleanup EXIT
+# A killed run cleans up too (dash runs the EXIT trap only on exit).
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 # SNAKED, if set, is a helper built earlier (to compare two builds).
 if [ -n "${SNAKED:-}" ]; then cp "$SNAKED" "$WORK/snaked"; else (cd "$ROOT" && go build -o "$WORK/snaked" ./cmd/snaked); fi
@@ -129,12 +138,12 @@ wait_for() {
 listening() { ip netns exec $S ss -lnH "$@" | grep -q .; }
 
 server_wireguard() {
-	ip netns exec $S env WG_PROCESS_FOREGROUND=1 ./wireguard-go wgs 2>> bg.log &
+	ip netns exec $S env WG_PROCESS_FOREGROUND=1 ./wireguard-go $WGS 2>> bg.log &
 	PIDS="$PIDS $!"
-	wait_for ip -n $S link show wgs
-	ip netns exec $S wg set wgs private-key wgs.key listen-port 51820 peer "$(cat wgc.pub)" allowed-ips 10.98.0.2/32
-	ip -n $S addr add 10.98.0.1/24 dev wgs
-	ip -n $S link set wgs up
+	wait_for ip -n $S link show $WGS
+	ip netns exec $S wg set $WGS private-key wgs.key listen-port 51820 peer "$(cat wgc.pub)" allowed-ips 10.98.0.2/32
+	ip -n $S addr add 10.98.0.1/24 dev $WGS
+	ip -n $S link set $WGS up
 }
 server_snakey() {
 	bg ip netns exec $S ./snakey server -config server.json
@@ -153,12 +162,12 @@ start_helper() { # $1 = tunnel type
 case_none() { TARGET=172.31.0.1; }
 case_wireguard_go() {
 	server_wireguard
-	ip netns exec $C env WG_PROCESS_FOREGROUND=1 ./wireguard-go wgc 2>> bg.log &
+	ip netns exec $C env WG_PROCESS_FOREGROUND=1 ./wireguard-go $WGC 2>> bg.log &
 	PIDS="$PIDS $!"
-	wait_for ip -n $C link show wgc
-	ip netns exec $C wg set wgc private-key wgc.key peer "$(cat wgs.pub)" endpoint 172.31.0.1:51820 allowed-ips 10.98.0.0/24
-	ip -n $C addr add 10.98.0.2/24 dev wgc
-	ip -n $C link set wgc up
+	wait_for ip -n $C link show $WGC
+	ip netns exec $C wg set $WGC private-key wgc.key peer "$(cat wgs.pub)" endpoint 172.31.0.1:51820 allowed-ips 10.98.0.0/24
+	ip -n $C addr add 10.98.0.2/24 dev $WGC
+	ip -n $C link set $WGC up
 	TARGET=10.98.0.1
 }
 case_helper_direct() { start_helper direct; TARGET=172.31.0.1; }
@@ -226,6 +235,7 @@ while True:
 			stop_all
 			kill $EMU 2>/dev/null || true
 			wait $EMU 2>/dev/null || true
+			EMU=""
 			drop_ns
 			rm -f "$WORK/snake.sock"
 		done

@@ -230,10 +230,9 @@ func TestUAPI(t *testing.T) {
 	}
 }
 
-// A tunnel closed in the middle of uploads ends cleanly. The queue
-// between the network stack and WireGuard (batched) must keep taking the
-// stack's packets while the tunnel closes: if it stopped, the stack's
-// Close would wait for a sender that nobody serves.
+// A tunnel closed in the middle of uploads ends cleanly, with the queue
+// (batched) between the network stack and WireGuard. That the queue
+// keeps serving the stack while it closes is TestBatchedReads' part.
 func TestCloseDuringUploads(t *testing.T) {
 	for round := range 12 {
 		cpriv, cpub := keypair(t)
