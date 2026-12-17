@@ -190,6 +190,12 @@ func handler(d api) http.Handler {
 			fail(w, http.StatusBadRequest, err.Error())
 			return
 		}
+		if r.Context().Err() != nil {
+			// The app left while connecting: free the server at once.
+			j.Cancel()
+			fail(w, http.StatusBadRequest, "pairing cancelled")
+			return
+		}
 		pairings.put(j)
 		writeJSON(w, j)
 	})
