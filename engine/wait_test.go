@@ -56,10 +56,11 @@ func TestNoLeakWhileTunnelWaits(t *testing.T) {
 	// 1. Starting: the tunnels are not up yet.
 	r.e.Set(dec, map[string]Tunnel{})
 	r.e.SetWaiting(map[string]time.Time{"tokyo": {}, "nyc": {}})
+	since := newest(r.e)
 	if got, err := r.get(t, "198.51.100.1:443"); err == nil {
 		t.Fatalf("starting: connected %q", got)
 	}
-	if rec := last(t, r.e); rec.Via != "block" || !strings.Contains(rec.Error, "still connecting") {
+	if rec := last(t, r.e, since, "198.51.100.1:443"); rec.Via != "block" || !strings.Contains(rec.Error, "still connecting") {
 		t.Fatalf("starting: %+v", rec)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
@@ -90,10 +91,11 @@ func TestNoLeakWhileTunnelWaits(t *testing.T) {
 	r.w.mu.Lock()
 	r.w.down["tokyo"], r.w.down["nyc"] = true, true
 	r.w.mu.Unlock()
+	since = newest(r.e)
 	if got, err := r.get(t, "198.51.100.3:443"); err == nil {
 		t.Fatalf("reconnecting: connected %q", got)
 	}
-	if rec := last(t, r.e); rec.Via != "block" || !strings.Contains(rec.Error, "not let out directly") {
+	if rec := last(t, r.e, since, "198.51.100.3:443"); rec.Via != "block" || !strings.Contains(rec.Error, "not let out directly") {
 		t.Fatalf("reconnecting: %+v", rec)
 	}
 	ctx, cancel = context.WithTimeout(context.Background(), 12*time.Second)
@@ -105,10 +107,11 @@ func TestNoLeakWhileTunnelWaits(t *testing.T) {
 
 	// 4. Leak protection holds while waiting: DNS over TLS and IPv6 are
 	// refused by the policy's rules, not held.
+	since = newest(r.e)
 	if _, err := r.get(t, "198.51.100.1:853"); err == nil {
 		t.Fatal("DoT let through")
 	}
-	if rec := last(t, r.e); rec.Verdict.Rule != "leak:dot" {
+	if rec := last(t, r.e, since, "198.51.100.1:853"); rec.Verdict.Rule != "leak:dot" {
 		t.Fatalf("DoT: %+v", rec)
 	}
 	if rt := r.e.plan(decide.Flow{Dst: mustAddr("2001:db8::1"), Network: "tcp", Port: 443, Names: []string{"edge.cdn.example"}}); rt.via != "block" || rt.v.Rule != "leak:ipv6" {

@@ -18,8 +18,26 @@ set -eu
 cd "$(dirname "$0")/.."
 HOSTADDR=${1:-10.0.2.2} # the emulator's name for the computer it runs on
 : "${ANDROID_NDK_HOME:?set ANDROID_NDK_HOME to the Android NDK folder}"
+# The work folder holds the test's private keys. mktemp makes it 0700
+# (only this user), the server reads it as root, and cleanup() removes it
+# and the copy on the device however the script ends.
 W=$(mktemp -d)
-chmod 755 "$W"
+D=/data/local/tmp/snake-ovpn
+SERVER= ECHO= PUSHED=
+cleanup() {
+	if [ -n "$SERVER" ]; then
+		# [o] keeps the pattern from matching this pkill's own command line.
+		sudo pkill -f '[o]penvpn --config server.conf' 2>/dev/null || true
+		# Wait (up to 5 s) so port 1194 and snkovt1 are free for a rerun.
+		for i in $(seq 50); do pgrep -f '[o]penvpn --config server.conf' >/dev/null || break; sleep 0.1; done
+	fi
+	if [ -n "$ECHO" ]; then kill "$ECHO" 2>/dev/null || true; fi
+	if [ -n "$PUSHED" ]; then adb shell rm -rf $D 2>/dev/null || true; fi
+	cd /
+	rm -rf "$W"
+}
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
 abi=$(adb shell getprop ro.product.cpu.abi | tr -d '\r')
 case "$abi" in
 x86_64) goarch=amd64 triple=x86_64-linux-android ;;
@@ -49,7 +67,6 @@ cat > verify.sh <<'V'
 [ "$(sed -n 1p "$1")" = alice ] && [ "$(sed -n 2p "$1")" = secret ]
 V
 chmod 755 verify.sh
-chmod 644 ./*.key
 cat > server.conf <<S
 dev snkovt1
 dev-type tun
@@ -68,13 +85,8 @@ verify-client-cert require
 keepalive 2 10
 verb 3
 S
+SERVER=1
 sudo openvpn --config server.conf > ovpn-server.log 2>&1 &
-cleanup() {
-	sudo pkill -f "openvpn --config $W/server.conf" 2>/dev/null || true
-	sudo pkill -f "openvpn --config server.conf" 2>/dev/null || true
-	[ -n "${ECHO:-}" ] && kill "$ECHO" 2>/dev/null || true
-}
-trap cleanup EXIT
 for i in $(seq 100); do ip addr show snkovt1 2>/dev/null | grep -q 10.77.0.1 && break; sleep 0.1; done
 ip addr show snkovt1 | grep -q 10.77.0.1 || { echo "the OpenVPN server did not start"; cat ovpn-server.log; exit 1; }
 ./e2etool echo 10.77.0.1:7000 > echo.log 2>&1 &
@@ -89,8 +101,8 @@ for i in $(seq 50); do grep -q ready echo.log 2>/dev/null && break; sleep 0.1; d
 	echo "<tls-crypt>"; cat tc.key; echo "</tls-crypt>"
 } > client.ovpn
 
-D=/data/local/tmp/snake-ovpn
-adb shell "rm -rf $D && mkdir -p $D"
+PUSHED=1
+adb shell "rm -rf $D && mkdir -p -m 700 $D"
 adb push e2etool-android $D/e2etool >/dev/null
 adb push client.ovpn $D/client.ovpn >/dev/null
 adb shell chmod 755 $D/e2etool
@@ -111,5 +123,4 @@ if [ $fail != 0 ]; then
 	echo "---- server log"
 	tail -40 ovpn-server.log
 fi
-adb shell rm -rf $D
 exit $fail

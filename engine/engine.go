@@ -898,6 +898,11 @@ func isDatagramWriteErr(err error) bool {
 	if errors.Is(err, syscall.EMSGSIZE) || errors.Is(err, syscall.ENOBUFS) || errors.Is(err, syscall.EAGAIN) {
 		return true
 	}
+	for _, target := range platformDatagramErrs {
+		if errors.Is(err, target) {
+			return true
+		}
+	}
 	s := strings.ToLower(err.Error())
 	return strings.Contains(s, "message too long") || strings.Contains(s, "no buffer space")
 }
