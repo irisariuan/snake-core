@@ -64,11 +64,12 @@ func TestRaceDirect(t *testing.T) {
 	})
 	want := func(say string, straight bool) {
 		t.Helper()
+		since := newest(r.e)
 		got, err := r.get(t, "203.0.113.1:443")
 		if err != nil || got != say+":203.0.113.1:443" {
 			t.Fatalf("got %q %v, want %s", got, err, say)
 		}
-		if rec := last(t, r.e); rec.Straight != straight || rec.Via != "router:Tokyo apps" {
+		if rec := last(t, r.e, since, "203.0.113.1:443"); rec.Straight != straight || rec.Via != "router:Tokyo apps" {
 			t.Errorf("record: %+v", rec)
 		}
 	}

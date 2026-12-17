@@ -1,8 +1,11 @@
 package daemon
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
+	"io"
+	"net/netip"
 	"strings"
 	"testing"
 	"time"
@@ -55,12 +58,33 @@ func TestSnakeyTakesNewInvite(t *testing.T) {
 		t.Fatalf("not running: %+v", d.Status())
 	}
 
-	// The server stops offering Boa.
+	// Wait until the server's session takes updates in place. The server
+	// counts a Mamba session as soon as it answers the handshake, but it
+	// learns that the client takes updates only from a notice the client
+	// sends after that answer; a Tell before the notice arrives ends the
+	// session instead (snakey-protocol mamba serverSession.Update). The
+	// client sends the notice before any packet of this connection, and
+	// the server reads one client's packets in order, so once the server
+	// has answered over the tunnel it has read the notice.
 	for end := time.Now().Add(5 * time.Second); srv.Sessions() == 0; time.Sleep(10 * time.Millisecond) {
 		if time.Now().After(end) {
 			t.Fatal("the server has no session")
 		}
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	conn, err := before.DialContext(ctx, "tcp", netip.AddrPortFrom(snakeytest.Gateway, 80).String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn.SetDeadline(time.Now().Add(10 * time.Second))
+	said, err := io.ReadAll(conn)
+	conn.Close()
+	if err != nil || len(said) == 0 {
+		t.Fatalf("over the tunnel: %q, %v", said, err)
+	}
+
+	// The server stops offering Boa.
 	if up, cut := srv.Tell(stripWS(t, srv.Invite)); up != 1 {
 		t.Fatalf("%d sessions told, %d cut", up, cut)
 	}
