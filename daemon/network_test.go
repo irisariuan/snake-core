@@ -318,3 +318,66 @@ func TestTunnelsWaitAcrossNetworkChanges(t *testing.T) {
 		t.Fatal("not waited for after a network change")
 	}
 }
+
+// phoneSys is a platform that does not follow the network itself, as on
+// phones: the app tells the core with SetOnline.
+type phoneSys struct {
+	fakeSys
+	dev *platform.ChanDevice
+}
+
+func (s *phoneSys) Device() tun.Device { return s.dev }
+
+// On phones only the app knows whether there is a network. A wake while
+// the app said offline must leave the core offline: the tunnels keep
+// waiting and nothing is dialled until the app says the network is back.
+func TestWokeKeepsAppOffline(t *testing.T) {
+	_, good := allowedSnakey(t)
+	path := saveConfig(t, config.Tunnel{ID: "snk", Name: "S", Type: config.TypeSnakey, Enabled: true, Conf: good})
+	sys := &phoneSys{dev: platform.NewChanDevice("test0", platform.MTU, 64, func([]byte) {})}
+	if _, ok := any(sys).(platform.NetworkWatcher); ok {
+		t.Fatal("phoneSys must not watch the network")
+	}
+	var dials atomic.Int32
+	logf := func(f string, a ...any) {
+		if strings.Contains(f, "ready after") || strings.Contains(f, "connected over") {
+			dials.Add(1)
+		}
+		t.Logf(f, a...)
+	}
+	d, err := Start(path, sys, logf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	waitFor(t, 3*time.Second, "connected", func() bool { return tunnelState(d, "snk").Running })
+
+	d.SetOnline(false)
+	waitFor(t, time.Second, "offline", func() bool { return d.Status().Offline })
+	n := dials.Load()
+
+	d.Woke(time.Minute)
+	if !d.Status().Offline {
+		t.Fatal("a wake marked the core online although the app said offline")
+	}
+	time.Sleep(time.Second)
+	if got := dials.Load(); got != n {
+		t.Fatalf("dialled %d time(s) after a wake with no network", got-n)
+	}
+
+	// The app says the network is back: the tunnel connects at once.
+	d.SetOnline(true)
+	waitFor(t, 3*time.Second, "connected again", func() bool {
+		ts := tunnelState(d, "snk")
+		return !d.Status().Offline && ts.Running && ts.Error == ""
+	})
+	// Online, a wake still renews the sessions and stays online.
+	d.Woke(time.Minute)
+	if d.Status().Offline {
+		t.Fatal("online wake went offline")
+	}
+	waitFor(t, 3*time.Second, "connected after an online wake", func() bool {
+		ts := tunnelState(d, "snk")
+		return ts.Running && ts.Error == ""
+	})
+}
