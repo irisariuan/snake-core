@@ -1075,9 +1075,9 @@ func (d *Daemon) WatchNetwork(ctx context.Context, every time.Duration) {
 		}
 		back := d.setOffline(false)
 		if changed {
+			// Also has tunnels that failed try again.
 			d.NetworkChanged()
-		}
-		if back || changed {
+		} else if back {
 			// Tunnels that failed or waited for a network try again.
 			go d.reopenMissing()
 		}
@@ -1086,11 +1086,15 @@ func (d *Daemon) WatchNetwork(ctx context.Context, every time.Duration) {
 
 // NetworkChanged is called when the device moved to another real
 // network (by WatchNetwork, or by the app where the operating system
-// tells the app): the tunnels get new sessions at once, and connected
-// mode looks whether this network is home.
+// tells the app): the tunnels get new sessions at once, tunnels that
+// are not running are opened again, and connected mode looks whether
+// this network is home.
 func (d *Daemon) NetworkChanged() {
 	d.mu.Lock()
-	defer d.mu.Unlock()
 	d.logf("network changed: refreshing %d tunnel(s)", len(d.tunnels))
 	d.renewLocked()
+	d.mu.Unlock()
+	// Tunnels that failed on the old network try again at once on the
+	// new one (nothing happens while offline).
+	go d.reopenMissing()
 }

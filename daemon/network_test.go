@@ -381,3 +381,31 @@ func TestWokeKeepsAppOffline(t *testing.T) {
 		return ts.Running && ts.Error == ""
 	})
 }
+
+// On phones the app says when the device moved to another network
+// (Wi-Fi to mobile data with no gap between). Tunnels that failed on the
+// old network are tried again at once on the new one, as when the
+// network comes back, instead of waiting for their own retry.
+func TestNetworkChangedReopensFailedTunnels(t *testing.T) {
+	path := saveConfig(t, config.Tunnel{ID: "bad", Name: "B", Type: config.TypeOpenVPN, Enabled: true, Conf: "client\nremote 192.0.2.1 1194\n"})
+	sys := &phoneSys{dev: platform.NewChanDevice("test0", platform.MTU, 64, func([]byte) {})}
+	var reopens atomic.Int32
+	logf := func(f string, a ...any) {
+		if strings.Contains(f, "that were not running") {
+			reopens.Add(1)
+		}
+		t.Logf(f, a...)
+	}
+	d, err := Start(path, sys, logf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	waitFor(t, 5*time.Second, "the tunnel failed", func() bool {
+		e := tunnelState(d, "bad").Error
+		return e != "" && e != "starting"
+	})
+	n := reopens.Load()
+	d.NetworkChanged()
+	waitFor(t, 3*time.Second, "the failed tunnel tried again", func() bool { return reopens.Load() > n })
+}
