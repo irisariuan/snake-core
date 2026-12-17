@@ -498,8 +498,17 @@ func TestUDPRelaySurvivesOversizedDatagram(t *testing.T) {
 }
 
 func TestUDPRelaySurvivesOneWayTraffic(t *testing.T) {
+	// The gap between datagrams is a tenth of UDPIdle, so a late timer
+	// wake or a descheduled goroutine (Windows CI) has 270 ms of slack
+	// before the flow could rightly idle out. The test runs on time, not
+	// a count, so a stall cannot shorten what it covers: the server ->
+	// app direction stays silent for more than twice UDPIdle.
+	const (
+		idle = 300 * time.Millisecond
+		gap  = idle / 10
+	)
 	e := New(nil)
-	e.UDPIdle = 80 * time.Millisecond
+	e.UDPIdle = idle
 	appSide, engIn := net.Pipe()
 	engOut, srvSide := net.Pipe()
 	defer appSide.Close()
@@ -514,16 +523,19 @@ func TestUDPRelaySurvivesOneWayTraffic(t *testing.T) {
 	// Send only from app -> server for longer than UDPIdle: the quiet
 	// server -> app direction must not tear down the flow.
 	buf := make([]byte, 16)
-	for i := 0; i < 4; i++ {
-		time.Sleep(40 * time.Millisecond)
+	start := time.Now()
+	last := start
+	for i := 0; time.Since(start) < 2*idle+gap; i++ {
+		time.Sleep(gap)
 		if _, err := appSide.Write([]byte("ping")); err != nil {
-			t.Fatalf("write %d: %v", i, err)
+			t.Fatalf("write %d at %v (%v after the last one): %v", i, time.Since(start), time.Since(last), err)
 		}
 		srvSide.SetReadDeadline(time.Now().Add(time.Second))
 		n, err := srvSide.Read(buf)
 		if err != nil || string(buf[:n]) != "ping" {
 			t.Fatalf("read %d: %q %v", i, buf[:n], err)
 		}
+		last = time.Now()
 	}
 	appSide.Close()
 	srvSide.Close()
