@@ -5,7 +5,7 @@ go 1.26.12
 require (
 	github.com/Microsoft/go-winio v0.6.4
 	github.com/irisariuan/snake v1.3.23-0.20261212182012-258d66798c32
-	github.com/irisariuan/snakey-protocol v0.4.1-0.20261216170120-d46cd6d0493a
+	github.com/irisariuan/snakey-protocol v0.4.1-0.20261217122710-f5aaae75c7f1
 	golang.org/x/mobile v0.0.0-20261210021432-8278c22f72ca
 	golang.org/x/net v0.65.0
 	golang.org/x/sys v0.51.0
@@ -19,7 +19,6 @@ require (
 	github.com/dunglas/httpsfv v1.1.1 // indirect
 	github.com/flynn/noise v1.1.0 // indirect
 	github.com/google/btree v1.1.2 // indirect
-	github.com/quic-go/connect-ip-go v0.8.0 // indirect
 	github.com/quic-go/qpack v0.6.0 // indirect
 	github.com/quic-go/quic-go v0.66.0 // indirect
 	github.com/yosida95/uritemplate/v3 v3.0.2 // indirect
@@ -32,4 +31,4 @@ require (
 	golang.zx2c4.com/wintun v0.0.0-20230126152724-0fa3db229ce2 // indirect
 )
 
-replace github.com/quic-go/quic-go => github.com/irisariuan/snakey-protocol/third_party/quic-go v0.0.0-20261216170120-d46cd6d0493a
+replace github.com/quic-go/quic-go => github.com/irisariuan/snakey-protocol/third_party/quic-go v0.0.0-20261217122710-f5aaae75c7f1
