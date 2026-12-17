@@ -78,3 +78,29 @@ func TestChanDeviceInjectAfterClose(t *testing.T) {
 		t.Fatalf("Inject on a closed device allocated %v times per call", allocs)
 	}
 }
+
+// A batch device gives back all the packets of one Write in one call.
+func TestChanDeviceBatch(t *testing.T) {
+	var calls int
+	var got [][]byte
+	d := NewChanDeviceBatch("t", 1500, 4, func(bufs [][]byte, offset int) {
+		calls++
+		for _, b := range bufs {
+			got = append(got, append([]byte(nil), b[offset:]...))
+		}
+	})
+	bufs := [][]byte{append(make([]byte, 4), 1), append(make([]byte, 4), 2, 2), append(make([]byte, 4), 3, 3, 3)}
+	if n, err := d.Write(bufs, 4); n != 3 || err != nil {
+		t.Fatalf("Write = %d, %v", n, err)
+	}
+	if calls != 1 || len(got) != 3 || !bytes.Equal(got[2], []byte{3, 3, 3}) {
+		t.Fatalf("calls %d, got %v", calls, got)
+	}
+	if n, err := d.Write([][]byte{make([]byte, 2)}, 4); err == nil || n != 0 || calls != 1 {
+		t.Fatalf("short buffer: Write = %d, %v, calls %d", n, err, calls)
+	}
+	d.Close()
+	if _, err := d.Write(bufs, 4); err != os.ErrClosed || calls != 1 {
+		t.Fatalf("Write after Close = %v, calls %d", err, calls)
+	}
+}

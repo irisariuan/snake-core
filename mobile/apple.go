@@ -29,6 +29,13 @@ type PacketSink interface {
 	Packet(packet []byte)
 }
 
+// PacketBatchSink receives the packets for the device's apps several at
+// a time: batch is a run of packets, each preceded by its length as
+// two bytes, big-endian. The slice is only valid during the call.
+type PacketBatchSink interface {
+	Packets(batch []byte)
+}
+
 // apple is the iPhone side of a Core.
 type apple struct {
 	mu   sync.Mutex
@@ -66,13 +73,40 @@ func (c *Core) StartFlow(sink PacketSink) error {
 	if sink == nil {
 		return errors.New("no packet sink")
 	}
+	return c.startFlow(platform.NewChanDevice("snake", platform.MTU, 1024, sink.Packet))
+}
+
+// StartBatchFlow is StartFlow with packets going back to the system
+// several at a time (all the packets of one write of the core), so the
+// extension can give them to NEPacketTunnelFlow.writePackets in one
+// call instead of one call per packet.
+func (c *Core) StartBatchFlow(sink PacketBatchSink) error {
+	if sink == nil {
+		return errors.New("no packet sink")
+	}
+	return c.startFlow(platform.NewChanDeviceBatch("snake", platform.MTU, 1024, func(bufs [][]byte, offset int) {
+		bp := batchPool.Get().(*[]byte)
+		b := appendBatch((*bp)[:0], bufs, offset)
+		sink.Packets(b)
+		*bp = b
+		batchPool.Put(bp)
+	}))
+}
+
+// Buffers for StartBatchFlow's batches: the core may write from several
+// goroutines at once.
+var batchPool = sync.Pool{New: func() any {
+	b := make([]byte, 0, 32*(platform.MTU+2))
+	return &b
+}}
+
+func (c *Core) startFlow(dev *platform.ChanDevice) error {
 	if runtime.GOOS == "ios" {
 		// iOS ends a tunnel extension that uses too much memory. The
 		// limit makes Go collect sooner instead of growing.
 		debug.SetMemoryLimit(32 << 20)
 	}
 	a := c.apple()
-	dev := platform.NewChanDevice("snake", platform.MTU, 1024, sink.Packet)
 	// The device is set while start holds the core's lock, so a Stop
 	// that follows clears this device and not an older one.
 	return c.start(platform.NewHosted(dev, "snake", a.host), func() {

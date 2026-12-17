@@ -17,6 +17,9 @@ type ChanDevice struct {
 	name string
 	mtu  int
 	out  func(packet []byte)
+	// outBatch, when set, takes the place of out: one call per Write
+	// with all its packets (bufs[i][offset:]).
+	outBatch func(bufs [][]byte, offset int)
 
 	in     chan []byte
 	events chan tun.Event
@@ -34,6 +37,17 @@ func NewChanDevice(name string, mtu, queue int, out func(packet []byte)) *ChanDe
 		events: make(chan tun.Event, 1), done: make(chan struct{})}
 	d.pool.New = func() any { b := make([]byte, 0, mtu+64); return &b }
 	d.events <- tun.EventUp
+	return d
+}
+
+// NewChanDeviceBatch makes a device that gives back the packets of
+// one Write in one call of out: the packets are bufs[i][offset:], and
+// bufs is only valid during the call. For hosts where handing over
+// packets costs per call (the iPhone's NEPacketTunnelFlow.writePackets
+// takes an array).
+func NewChanDeviceBatch(name string, mtu, queue int, out func(bufs [][]byte, offset int)) *ChanDevice {
+	d := NewChanDevice(name, mtu, queue, nil)
+	d.outBatch = out
 	return d
 }
 
@@ -99,7 +113,12 @@ func (d *ChanDevice) Write(bufs [][]byte, offset int) (int, error) {
 		if len(b) < offset {
 			return i, errors.New("short packet buffer")
 		}
-		d.out(b[offset:])
+		if d.outBatch == nil {
+			d.out(b[offset:])
+		}
+	}
+	if d.outBatch != nil {
+		d.outBatch(bufs, offset)
 	}
 	return len(bufs), nil
 }
