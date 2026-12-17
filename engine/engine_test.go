@@ -839,3 +839,26 @@ func TestLocalNetworkIsDirect(t *testing.T) {
 	// Lookups still go where the policies send them.
 	r.lookup(t, "plain.example")
 }
+
+// A datagram larger than UDP allows must fail with an error that
+// isDatagramWriteErr knows, on every OS the helper runs on (Windows
+// returns WSAEMSGSIZE, not syscall.EMSGSIZE).
+func TestOversizedUDPWriteIsDatagramErr(t *testing.T) {
+	ln, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	c, err := net.DialUDP("udp4", nil, ln.LocalAddr().(*net.UDPAddr))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	_, err = c.Write(make([]byte, 70000)) // over the 65,507-byte IPv4 UDP limit
+	if err == nil {
+		t.Fatal("70000-byte UDP write succeeded; want an error")
+	}
+	if !isDatagramWriteErr(err) {
+		t.Fatalf("isDatagramWriteErr(%v) = false; want true (%#v)", err, err)
+	}
+}
