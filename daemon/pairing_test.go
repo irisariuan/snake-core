@@ -171,3 +171,41 @@ func TestUnansweredPairingIsDropped(t *testing.T) {
 		t.Fatal("the unanswered pairing kept its connection")
 	}
 }
+
+func TestPairDialTriesIPv4FirstWithAShare(t *testing.T) {
+	old := pairAddrWait
+	pairAddrWait = 50 * time.Millisecond
+	defer func() { pairAddrWait = old }()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	port := uint16(ln.Addr().(*net.TCPAddr).Port)
+	var order []netip.Addr
+	dial := func(ctx context.Context, network string, dst netip.AddrPort) (net.Conn, error) {
+		order = append(order, dst.Addr())
+		if dst.Addr() != netip.MustParseAddr("127.0.0.1") {
+			<-ctx.Done() // a dead route: hangs until its share ends
+			return nil, ctx.Err()
+		}
+		var d net.Dialer
+		return d.DialContext(ctx, network, dst.String())
+	}
+	ips := []netip.Addr{netip.MustParseAddr("2001:db8::1"), netip.MustParseAddr("192.0.2.1"), netip.MustParseAddr("127.0.0.1")}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	start := time.Now()
+	c, err := dialEach(ctx, ips, port, dial)
+	if err != nil {
+		t.Fatalf("dial: %v (order %v)", err, order)
+	}
+	c.Close()
+	if len(order) != 2 || !order[0].Is4() || !order[1].Is4() {
+		t.Fatalf("want both IPv4 addresses first, got %v", order)
+	}
+	if time.Since(start) > time.Second {
+		t.Fatal("too slow")
+	}
+
+}

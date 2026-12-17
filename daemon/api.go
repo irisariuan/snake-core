@@ -198,6 +198,13 @@ func handler(d api) http.Handler {
 		}
 		pairings.put(j)
 		writeJSON(w, j)
+		if r.Context().Err() != nil {
+			// Gone before the reply arrived: nobody holds the id to
+			// answer, so free the server now rather than in pairForget.
+			if t := pairings.take(j.ID); t != nil {
+				t.Cancel()
+			}
+		}
 	})
 	mux.HandleFunc("POST /v1/snakey/pair/join/{id}/answer", func(w http.ResponseWriter, r *http.Request) {
 		var q struct{ Match bool }

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net"
 	"net/netip"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -23,7 +24,7 @@ const pairJoinWait = 25 * time.Second
 var pairForget = 5 * time.Minute
 
 // pairAddrWait caps one address when a name has more to try.
-const pairAddrWait = 4 * time.Second
+var pairAddrWait = 4 * time.Second
 
 // pairings holds the icon pairing in progress (at most one) between the
 // join call and the answer call.
@@ -96,16 +97,22 @@ func (d *Daemon) pairDial(ctx context.Context, addr string) (net.Conn, error) {
 		var plain net.Dialer
 		return plain.DialContext(ctx, "tcp", addr)
 	}
-	// IPv4 first, like pickAddr: a dead IPv6 route must not use up the
-	// whole wait. Every address but the last gets a share of the time.
+	return dialEach(ctx, ips, uint16(pn), d.sys.DialDirect)
+}
+
+// dialEach tries the addresses IPv4 first, like pickAddr: a dead IPv6
+// route must not use up the whole wait. Every address but the last gets
+// a share of the time.
+func dialEach(ctx context.Context, ips []netip.Addr, port uint16, dial func(context.Context, string, netip.AddrPort) (net.Conn, error)) (net.Conn, error) {
+	ips = slices.Clone(ips)
 	sort.SliceStable(ips, func(a, b int) bool { return ips[a].Unmap().Is4() && !ips[b].Unmap().Is4() })
-	last := errors.New("no address for " + host)
+	last := errors.New("no address to dial")
 	for i, ip := range ips {
 		try, cancel := ctx, context.CancelFunc(func() {})
 		if i < len(ips)-1 {
 			try, cancel = context.WithTimeout(ctx, pairAddrWait)
 		}
-		c, err := d.sys.DialDirect(try, "tcp", netip.AddrPortFrom(ip.Unmap(), uint16(pn)))
+		c, err := dial(try, "tcp", netip.AddrPortFrom(ip.Unmap(), port))
 		cancel()
 		if err == nil {
 			return c, nil
