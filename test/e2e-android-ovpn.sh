@@ -51,16 +51,50 @@ CC="$NDKBIN/${triple}31-clang" CXX="$NDKBIN/${triple}31-clang++" GOOS=android GO
 go build -o "$W/e2etool" ./internal/e2etool
 
 cd "$W"
+# The certificates start a day in the past. They are made here seconds
+# before the device checks them, and the device's clock can be behind
+# this computer's (an emulator's clock is set at boot): a certificate
+# that starts "now" was then "not yet valid at depth 1" on the device
+# (CI, 2026-12-17). `openssl req -x509` and `openssl x509 -req` of
+# OpenSSL 3.0 (Ubuntu 24.04) can only start a certificate now, so all
+# three are issued with `openssl ca`, which takes -startdate.
+echo "== clocks: this computer $(date -u +%s), device $(adb shell date -u +%s | tr -d '\r') (seconds since 1970)"
+start=$(date -u -d '1 day ago' +%y%m%d%H%M%SZ)
+end=$(date -u -d '2 days' +%y%m%d%H%M%SZ)
+cat > ca.cnf <<'C'
+[ca]
+default_ca = test
+[test]
+database = index.txt
+new_certs_dir = .
+serial = serial
+default_md = sha256
+policy = any
+unique_subject = no
+[any]
+commonName = supplied
+C
+: > index.txt
+echo 01 > serial
+issue() { # name, extensions, then -selfsign or -cert ca.crt
+	n=$1 ext=$2
+	shift 2
+	openssl ca -batch -notext -config ca.cnf -keyfile ca.key -startdate "$start" -enddate "$end" \
+		-extfile "$ext" -in "$n.csr" -out "$n.crt" "$@" > ca.log 2>&1 || { cat ca.log >&2; exit 1; }
+}
 key() { openssl ecparam -name prime256v1 -genkey -noout -out "$1" 2>/dev/null; }
 key ca.key
-openssl req -x509 -new -key ca.key -subj "/CN=test ca" -days 2 -out ca.crt
+openssl req -new -key ca.key -subj "/CN=test ca" -out ca.csr
+printf 'basicConstraints=critical,CA:TRUE\nkeyUsage=critical,keyCertSign,cRLSign\nsubjectKeyIdentifier=hash\n' > ca.ext
+issue ca ca.ext -selfsign
 printf 'basicConstraints=CA:FALSE\nkeyUsage=digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\n' > server.ext
 printf 'basicConstraints=CA:FALSE\nkeyUsage=digitalSignature\nextendedKeyUsage=clientAuth\n' > client.ext
 for n in server client; do
 	key $n.key
 	openssl req -new -key $n.key -subj "/CN=$n" -out $n.csr
-	openssl x509 -req -in $n.csr -CA ca.crt -CAkey ca.key -CAcreateserial -days 2 -extfile $n.ext -out $n.crt 2>/dev/null
+	issue $n $n.ext -cert ca.crt
 done
+openssl verify -CAfile ca.crt server.crt client.crt
 openvpn --genkey tls-crypt tc.key
 cat > verify.sh <<'V'
 #!/bin/sh
