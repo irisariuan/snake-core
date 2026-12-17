@@ -354,9 +354,9 @@ jobs:
   ios:
     # The app with the core in the Simulator, where it checks and saves
     # a configuration with the core and connects an OpenVPN tunnel (part
-    # 2, which has fewer pictures), and pictures of every page, split over two Simulators side by
-    # side. Routing itself needs Apple's Network Extension: a real
-    # iPhone and the paid developer account.
+    # 3, which has fewer pictures), and pictures of every page, split
+    # over three Simulators side by side. Routing itself needs Apple's
+    # Network Extension: a real iPhone and the paid developer account.
     needs: ios-core
     runs-on: macos-26
     # With the warm Simulator from the cache (snake-app's
@@ -367,7 +367,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2]
+        part: [1, 2, 3]
     steps:
       - uses: actions/checkout@v4
       - *app-sources
@@ -387,9 +387,9 @@ jobs:
         if: steps.warm.outputs.cache-hit != 'true'
         run: cd ../snake-app/ios && sh scripts/ci-sim.sh boot
       # An OpenVPN server on this Mac: the app in the Simulator has to
-      # connect a tunnel to it with the core (self test, part 2).
+      # connect a tunnel to it with the core (self test, part 3).
       - name: an OpenVPN server on this Mac
-        if: matrix.part == 2
+        if: matrix.part == 3
         env:
           HOMEBREW_NO_AUTO_UPDATE: "1"
           HOMEBREW_NO_INSTALL_CLEANUP: "1"
@@ -414,15 +414,15 @@ jobs:
           key: ${{ steps.sim.outputs.key }}
       - name: start the Simulator
         run: cd ../snake-app/ios && sh scripts/ci-sim.sh wait
-      - name: the app with the core in the Simulator (part ${{ matrix.part }} of 2)
+      - name: the app with the core in the Simulator (part ${{ matrix.part }} of 3)
         env:
           PART: ${{ matrix.part }}
         run: |
           set -o pipefail
-          if [ "$PART" = 2 ]; then export SNAKE_SELFTEST_OVPN="$(cat /tmp/ios-ovpn-profile.b64)"; fi
+          if [ "$PART" = 3 ]; then export SNAKE_SELFTEST_OVPN="$(cat /tmp/ios-ovpn-profile.b64)"; fi
           cd ../snake-app/ios
-          sh scripts/ci-simulator.sh core "$PART/2" | tee /tmp/selftest.log
-          if [ "$PART" = 2 ]; then
+          sh scripts/ci-simulator.sh core "$PART/3" | tee /tmp/selftest.log
+          if [ "$PART" = 3 ]; then
             grep -q "openvpn: built in" /tmp/selftest.log
             grep -q "^ok   an OpenVPN tunnel connects" /tmp/selftest.log || { tail -30 /tmp/ios-ovpn/server.log; exit 1; }
           fi
