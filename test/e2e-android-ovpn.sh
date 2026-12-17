@@ -27,28 +27,28 @@ SERVER= ECHO= PUSHED=
 cleanup() {
 	if [ -n "$SERVER" ]; then
 		# Stop only this test's server, never other openvpn processes on the
-		# computer. openvpn writes its own process ID to server.pid before it
-		# opens the tunnel; root owns the file, so read it with sudo. If the
-		# script ends just after starting openvpn, wait (up to 5 s) for that
-		# file, unless sudo ($SERVER) has already exited.
-		pid=
-		for i in $(seq 50); do
-			pid=$(sudo cat "$W/server.pid" 2>/dev/null || true)
-			[ -n "$pid" ] && break
-			ps -o stat= -p "$SERVER" 2>/dev/null | grep -qv Z || break
-			sleep 0.1
-		done
-		# Check the ID is a number and still belongs to openvpn (it may have
-		# exited and the ID been reused). Check and kill as root in one go:
-		# with /proc mounted hidepid this user cannot see root's processes.
-		case "$pid" in
-		'' | *[!0-9]*) ;;
-		*) sudo sh -c '[ "$(ps -o comm= -p "$1")" = openvpn ] && kill "$1"' sh "$pid" 2>/dev/null || true ;;
-		esac
-		# sudo exits once openvpn has. Wait (up to 5 s) for that so port 1194
-		# and snkovt1 are free for a rerun; an exited sudo stays a zombie
-		# (Z) until this shell collects it.
-		for i in $(seq 50); do ps -o stat= -p "$SERVER" 2>/dev/null | grep -qv Z || break; sleep 0.1; done
+		# computer: openvpn writes its own process ID to server.pid (before it
+		# opens the tunnel) and only that ID is killed. All of it runs as root,
+		# because root owns server.pid, and with /proc mounted hidepid this
+		# user cannot see root's processes (sudo, $SERVER, included).
+		# 1. Wait (up to 5 s) for the file if the script ends just after
+		#    starting openvpn, unless sudo has already exited (Z: not yet
+		#    collected by this shell).
+		# 2. Kill the ID only if it still belongs to openvpn (not reused).
+		# 3. Wait (up to 5 s) for it to exit, so port 1194 and snkovt1 are
+		#    free for a rerun.
+		sudo sh -c '
+			pid=
+			for i in $(seq 50); do
+				pid=$(cat "$1/server.pid" 2>/dev/null) && [ -n "$pid" ] && break
+				ps -o stat= -p "$2" | grep -qv Z || exit 0
+				sleep 0.1
+			done
+			case "$pid" in "" | *[!0-9]*) exit 0 ;; esac
+			[ "$(ps -o comm= -p "$pid")" = openvpn ] || exit 0
+			kill "$pid"
+			for i in $(seq 50); do [ "$(ps -o comm= -p "$pid")" = openvpn ] || break; sleep 0.1; done
+		' sh "$W" "$SERVER" 2>/dev/null || true
 	fi
 	if [ -n "$ECHO" ]; then kill "$ECHO" 2>/dev/null || true; fi
 	if [ -n "$PUSHED" ]; then adb shell rm -rf $D 2>/dev/null || true; fi
