@@ -893,19 +893,29 @@ func (d *Daemon) snakeyOptions(logf func(string, ...any), once bool) snakey.Opti
 // policies decide what happens to it until the tunnel is back (an
 // OpenVPN tunnel holds new connections for up to ovpn.Hold while it
 // reconnects; after that the kill switch setting applies). Woken with
-// no network, the tunnels wait for one instead.
+// no network, the tunnels wait for one instead: where the helper watches
+// the network it looks again; elsewhere (phones) the state the app last
+// gave with SetOnline stays.
 func (d *Daemon) Woke(slept time.Duration) {
-	// The Mac may have woken up on another network, or on none: move
-	// the routes first, so the tunnels' new sessions leave the right way.
-	_, err := d.refreshNetwork()
-	if errors.Is(err, platform.ErrNoNetwork) {
-		d.setOffline(true)
-	} else {
-		if err != nil {
-			d.logf("network: %v", err)
+	if _, ok := d.sys.(platform.NetworkWatcher); ok {
+		// The Mac may have woken up on another network, or on none: move
+		// the routes first, so the tunnels' new sessions leave the right
+		// way.
+		_, err := d.refreshNetwork()
+		if errors.Is(err, platform.ErrNoNetwork) {
+			d.setOffline(true)
+		} else {
+			if err != nil {
+				d.logf("network: %v", err)
+			}
+			d.setOffline(false)
+			// Tunnels that failed or waited for a network try again.
+			go d.reopenMissing()
 		}
-		d.setOffline(false)
-		// Tunnels that failed or waited for a network try again.
+	} else {
+		// Phones: only the app knows whether there is a network, and it
+		// says so with SetOnline. A wake leaves that as it is; tunnels
+		// that failed try again (reopenMissing does nothing offline).
 		go d.reopenMissing()
 	}
 	d.mu.Lock()
