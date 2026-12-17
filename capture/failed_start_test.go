@@ -25,8 +25,10 @@ func (d *idleDev) Close() error                           { d.closed = true; ret
 func (d *idleDev) BatchSize() int                         { return 1 }
 
 // processors counts the gVisor TCP processor goroutines that are running.
-// Only these are counted, so goroutines of earlier tests still on their
-// way out (Stack.Close does not wait for them) cannot skew the result.
+// Only these are counted, so other goroutines of earlier tests still on
+// their way out cannot skew the result. Stack.Close waits for its own
+// processors, but the program-side stacks of the netstack tests
+// (wireguard-go's netstack) are closed without waiting.
 func processors() int {
 	buf := make([]byte, 1<<20)
 	for {
@@ -36,6 +38,38 @@ func processors() int {
 		}
 		buf = make([]byte, 2*len(buf))
 	}
+}
+
+// running counts the gVisor TCP processors that have not yet told the
+// stack they stopped: those still waiting for work, handling an
+// endpoint, or releasing their sleeper. processor.start signals the
+// WaitGroup that the protocol's Wait waits on in its last deferred call,
+// after all of these (transport/tcp/dispatcher.go, processor.start), so
+// once Close has waited none can be left. One that already signalled may
+// still be on its way out of the goroutine, so processors() could still
+// see it: running does not count it.
+func running() int {
+	buf := make([]byte, 1<<20)
+	for {
+		n := runtime.Stack(buf, true)
+		if n < len(buf) {
+			buf = buf[:n]
+			break
+		}
+		buf = make([]byte, 2*len(buf))
+	}
+	count := 0
+	for _, g := range strings.Split(string(buf), "\n\n") {
+		if !strings.Contains(g, "created by gvisor.dev/gvisor/pkg/tcpip/transport/tcp.(*dispatcher).startLocked") {
+			continue
+		}
+		if strings.Contains(g, "sleep.(*Sleeper).Fetch") ||
+			strings.Contains(g, "sleep.(*Sleeper).Done") ||
+			strings.Contains(g, "transport/tcp.handle") {
+			count++
+		}
+	}
+	return count
 }
 
 // settle waits until at most want processors run, and returns the last
