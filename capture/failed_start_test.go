@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -23,11 +24,25 @@ func (d *idleDev) Events() <-chan tun.Event               { return nil }
 func (d *idleDev) Close() error                           { d.closed = true; return nil }
 func (d *idleDev) BatchSize() int                         { return 1 }
 
-// settle waits until the goroutine count is at most want, and returns
-// the last count seen.
+// processors counts the gVisor TCP processor goroutines that are running.
+// Only these are counted, so goroutines of earlier tests still on their
+// way out (Stack.Close does not wait for them) cannot skew the result.
+func processors() int {
+	buf := make([]byte, 1<<20)
+	for {
+		n := runtime.Stack(buf, true)
+		if n < len(buf) {
+			return strings.Count(string(buf[:n]), "created by gvisor.dev/gvisor/pkg/tcpip/transport/tcp.(*dispatcher).startLocked")
+		}
+		buf = make([]byte, 2*len(buf))
+	}
+}
+
+// settle waits until at most want processors run, and returns the last
+// count seen.
 func settle(want int) int {
-	n := runtime.NumGoroutine()
-	for end := time.Now().Add(5 * time.Second); n > want && time.Now().Before(end); n = runtime.NumGoroutine() {
+	n := processors()
+	for end := time.Now().Add(5 * time.Second); n > want && time.Now().Before(end); n = processors() {
 		time.Sleep(10 * time.Millisecond)
 	}
 	return n
@@ -36,8 +51,8 @@ func settle(want int) int {
 // A New that fails after the gVisor stack exists must not leave the
 // stack's goroutines behind, and must leave the device to the caller.
 func TestNewFailureTearsDownStack(t *testing.T) {
-	real := configure
-	t.Cleanup(func() { configure = real })
+	orig := configure
+	t.Cleanup(func() { configure = orig })
 	boom := errors.New("boom")
 	cases := []struct {
 		name string
@@ -45,7 +60,7 @@ func TestNewFailureTearsDownStack(t *testing.T) {
 	}{
 		{"before the NIC", func(*Stack, Options) error { return boom }},
 		{"after the NIC", func(c *Stack, o Options) error {
-			if err := real(c, o); err != nil {
+			if err := orig(c, o); err != nil {
 				return err
 			}
 			return boom
@@ -56,10 +71,14 @@ func TestNewFailureTearsDownStack(t *testing.T) {
 	t.Cleanup(func() { runtime.GOMAXPROCS(prev) })
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			before := runtime.NumGoroutine()
+			// Earlier tests' stacks are closed but may still be stopping.
+			if n := settle(0); n > 0 {
+				t.Fatalf("%d TCP processors of earlier stacks still running", n)
+			}
+			before := 0
 			built := 0
 			configure = func(c *Stack, o Options) error {
-				built = runtime.NumGoroutine()
+				built = processors()
 				return tc.fail(c, o)
 			}
 			dev := &idleDev{}
@@ -70,10 +89,10 @@ func TestNewFailureTearsDownStack(t *testing.T) {
 			// The check means something only if the stack had started
 			// goroutines of its own.
 			if built <= before {
-				t.Fatalf("stack started no goroutines (%d before, %d built)", before, built)
+				t.Fatalf("stack started no TCP processors (%d before, %d built)", before, built)
 			}
 			if n := settle(before); n > before {
-				t.Fatalf("%d goroutines left after the failed New, %d before", n, before)
+				t.Fatalf("%d TCP processors left after the failed New, %d before", n, before)
 			}
 			if dev.closed {
 				t.Fatal("failed New closed the caller's device")
