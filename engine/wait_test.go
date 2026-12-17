@@ -110,11 +110,18 @@ func TestNoLeakWhileTunnelWaits(t *testing.T) {
 	if rec := last(t, r.e, m.seq, "198.51.100.3:443"); rec.Via != "block" || !strings.Contains(rec.Error, "not let out directly") {
 		t.Fatalf("reconnecting: %+v", rec)
 	}
-	ctx, cancel = context.WithTimeout(context.Background(), 12*time.Second)
+	// The engine never answers a lookup its tunnel cannot carry, so the
+	// program waits out its own time: keep that short, and check from
+	// the record that the lookup did reach the engine and was refused
+	// there by the policy (not dropped before reaching the engine).
+	ctx, cancel = context.WithTimeout(context.Background(), 3*time.Second)
 	if a, err := r.tnet.LookupContextHost(ctx, "edge.cdn.example"); err == nil {
 		t.Fatalf("reconnecting: a policy name resolved: %v", a)
 	}
 	cancel()
+	if rec := last(t, r.e, m.seq, "edge.cdn.example"); rec.Via != "" || rec.Error != "no tunnel could ask" || rec.Verdict.PolicyName != "loose" {
+		t.Fatalf("reconnecting lookup: %+v", rec)
+	}
 	noDirect("reconnecting", m, "198.51.100.3:443", "edge.cdn.example")
 
 	// 4. Leak protection holds while waiting: DNS over TLS and IPv6 are
