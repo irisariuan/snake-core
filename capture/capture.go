@@ -73,6 +73,8 @@ type Options struct {
 }
 
 // New starts capturing on dev. It owns dev from then on: Close closes it.
+// When New fails it has not started anything and dev stays the caller's
+// to close.
 func New(dev tun.Device, h Handler, o Options) (*Stack, error) {
 	mtu, err := dev.MTU()
 	if err != nil {
@@ -82,37 +84,54 @@ func New(dev tun.Device, h Handler, o Options) (*Stack, error) {
 		o.MaxPending = 2048
 	}
 	c := &Stack{dev: dev, mtu: mtu, h: h, done: make(chan struct{}), writeCh: make(chan struct{}, 1)}
+	// stack.New already starts the TCP protocol's processor goroutines
+	// (one per GOMAXPROCS), so a failure after it must tear the stack
+	// down again.
 	c.s = stack.New(stack.Options{
 		NetworkProtocols:   []stack.NetworkProtocolFactory{ipv4.NewProtocol, ipv6.NewProtocol},
 		TransportProtocols: []stack.TransportProtocolFactory{tcp.NewProtocol, udp.NewProtocol, icmp.NewProtocol4, icmp.NewProtocol6},
 	})
+	c.ep = channel.New(2048, uint32(mtu), "")
+	if err := configure(c, o); err != nil {
+		c.s.Destroy()
+		c.ep.Close()
+		return nil, err
+	}
+	c.note = c.ep.AddNotify(c)
+	go c.writer()
+	go c.pump()
+	return c, nil
+}
+
+// configure sets up the stack's options, NIC and handlers. A variable so
+// a test can make it fail.
+var configure = func(c *Stack, o Options) error {
 	sack := tcpip.TCPSACKEnabled(true)
 	if e := c.s.SetTransportProtocolOption(tcp.ProtocolNumber, &sack); e != nil {
-		return nil, fmt.Errorf("TCP SACK: %v", e)
+		return fmt.Errorf("TCP SACK: %v", e)
 	}
 	moderate := tcpip.TCPModerateReceiveBufferOption(true)
 	if e := c.s.SetTransportProtocolOption(tcp.ProtocolNumber, &moderate); e != nil {
-		return nil, fmt.Errorf("TCP moderate receive buffer: %v", e)
+		return fmt.Errorf("TCP moderate receive buffer: %v", e)
 	}
 	rcvBuf := tcpip.TCPReceiveBufferSizeRangeOption{Min: 4 << 10, Default: 1 << 20, Max: 8 << 20}
 	if e := c.s.SetTransportProtocolOption(tcp.ProtocolNumber, &rcvBuf); e != nil {
-		return nil, fmt.Errorf("TCP receive buffer: %v", e)
+		return fmt.Errorf("TCP receive buffer: %v", e)
 	}
 	sndBuf := tcpip.TCPSendBufferSizeRangeOption{Min: 4 << 10, Default: 1 << 20, Max: 8 << 20}
 	if e := c.s.SetTransportProtocolOption(tcp.ProtocolNumber, &sndBuf); e != nil {
-		return nil, fmt.Errorf("TCP send buffer: %v", e)
+		return fmt.Errorf("TCP send buffer: %v", e)
 	}
-	c.ep = channel.New(2048, uint32(mtu), "")
 	if e := c.s.CreateNIC(nic, c.ep); e != nil {
-		return nil, fmt.Errorf("CreateNIC: %v", e)
+		return fmt.Errorf("CreateNIC: %v", e)
 	}
 	// Accept packets for any destination and answer from any address:
 	// the stack stands in for every server the device talks to.
 	if e := c.s.SetPromiscuousMode(nic, true); e != nil {
-		return nil, fmt.Errorf("promiscuous mode: %v", e)
+		return fmt.Errorf("promiscuous mode: %v", e)
 	}
 	if e := c.s.SetSpoofing(nic, true); e != nil {
-		return nil, fmt.Errorf("spoofing: %v", e)
+		return fmt.Errorf("spoofing: %v", e)
 	}
 	c.s.SetRouteTable([]tcpip.Route{
 		{Destination: header.IPv4EmptySubnet, NIC: nic},
@@ -120,10 +139,7 @@ func New(dev tun.Device, h Handler, o Options) (*Stack, error) {
 	})
 	c.s.SetTransportProtocolHandler(tcp.ProtocolNumber, tcp.NewForwarder(c.s, 1<<20, o.MaxPending, c.tcp).HandlePacket)
 	c.s.SetTransportProtocolHandler(udp.ProtocolNumber, udp.NewForwarder(c.s, c.udp).HandlePacket)
-	c.note = c.ep.AddNotify(c)
-	go c.writer()
-	go c.pump()
-	return c, nil
+	return nil
 }
 
 // pump moves packets from the device into the stack.

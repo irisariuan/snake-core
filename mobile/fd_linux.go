@@ -17,5 +17,5 @@ func (c *Core) Start(tunFd int32) error {
 	if err != nil {
 		return err
 	}
-	return c.start(sys)
+	return c.start(sys, nil)
 }

@@ -126,10 +126,14 @@ func (c *Core) Running() bool {
 }
 
 // start routes through sys until Stop. The core owns sys's device.
-func (c *Core) start(sys platform.System) error {
+// started (may be nil) runs once routing began, still under the lock
+// that Stop takes, so a Stop cannot come between the start and it.
+func (c *Core) start(sys platform.System, started func()) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.d != nil {
+		// Closed as on a failed start: the core owns sys from here on.
+		sys.Close()
 		sys.Device().Close()
 		return errors.New("already routing")
 	}
@@ -143,6 +147,9 @@ func (c *Core) start(sys platform.System) error {
 	go daemon.WatchSleep(ctx, 2*time.Second, 10*time.Second, d.Woke)
 	go d.WatchHome(ctx)
 	c.d, c.stop = d, cancel
+	if started != nil {
+		started()
+	}
 	c.logf("snake core %s: routing through %s", daemon.Version, sys.Name())
 	return nil
 }
@@ -153,6 +160,11 @@ func (c *Core) Stop() {
 	c.mu.Lock()
 	d, stop := c.d, c.stop
 	c.d, c.stop = nil, nil
+	if d != nil {
+		// With c.d, under the same lock: a start right after this Stop
+		// sets its own device, which must not be wiped by this one.
+		c.dropFlow()
+	}
 	c.mu.Unlock()
 	if d == nil {
 		return
