@@ -1,6 +1,7 @@
 package capture
 
 import (
+	"errors"
 	"net"
 	"net/netip"
 	"os"
@@ -343,5 +344,50 @@ func TestProtocolListsMatch(t *testing.T) {
 			t.Fatalf("transport protocol %d not in the stack, or listed twice", n)
 		}
 		seenT[n] = true
+	}
+}
+
+// A handshake that Stack.Close did not abort (its endpoint registered
+// after Close's abort, which a test cannot time) still ends at once:
+// Close wakes every accept in progress. Here only that wake runs, on a
+// stack that is otherwise still up.
+func TestCloseWakesUnabortedHandshake(t *testing.T) {
+	dev := newChanDev()
+	h := lateAccept{called: make(chan struct{}), start: make(chan struct{}), got: make(chan error, 1)}
+	c, err := New(dev, h, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(h.release)
+	t.Cleanup(func() { c.Close() })
+	dev.in <- syn(netip.MustParseAddrPort("10.77.0.2:40002"), netip.MustParseAddrPort("192.0.2.1:443"))
+	select {
+	case <-h.called:
+	case <-time.After(5 * time.Second):
+		t.Fatal("handler never called")
+	}
+	h.release()
+	select {
+	case <-dev.out: // SYN-ACK: accept waits for the ACK
+	case <-time.After(5 * time.Second):
+		t.Fatal("no SYN-ACK")
+	}
+	c.mu.Lock()
+	c.closing = true
+	c.mu.Unlock()
+	c.wakeAccepts()
+	select {
+	case err := <-h.got:
+		if !errors.Is(err, net.ErrClosed) {
+			t.Fatalf("accept said %v, want net.ErrClosed", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("accept still waits for its handshake after the wake")
+	}
+	c.mu.Lock()
+	left := len(c.accepting)
+	c.mu.Unlock()
+	if left != 0 {
+		t.Fatalf("%d accepts still listed", left)
 	}
 }
