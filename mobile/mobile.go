@@ -130,6 +130,8 @@ func (c *Core) start(sys platform.System) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.d != nil {
+		// Closed as on a failed start: the core owns sys from here on.
+		sys.Close()
 		sys.Device().Close()
 		return errors.New("already routing")
 	}
@@ -159,6 +161,7 @@ func (c *Core) Stop() {
 	}
 	stop()
 	d.Close()
+	c.dropFlow()
 }
 
 // NetworkChanged tells the core that the device moved to another real

@@ -45,13 +45,13 @@ func (d *ChanDevice) Inject(packet []byte) bool {
 	if len(packet) == 0 || len(packet) > d.mtu+64 {
 		return false
 	}
-	bp := d.pool.Get().(*[]byte)
-	b := append((*bp)[:0], packet...)
 	select {
 	case <-d.done:
 		return false
 	default:
 	}
+	bp := d.pool.Get().(*[]byte)
+	b := append((*bp)[:0], packet...)
 	select {
 	case d.in <- b:
 		return true

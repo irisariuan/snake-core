@@ -77,6 +77,15 @@ func (c *Core) StartFlow(sink PacketSink) error {
 	return nil
 }
 
+// dropFlow forgets the stopped core's device, so Inject no longer hands
+// packets to it.
+func (c *Core) dropFlow() {
+	a := c.apple()
+	a.mu.Lock()
+	a.dev = nil
+	a.mu.Unlock()
+}
+
 // Inject hands over one IP packet the system routed into the tunnel.
 // The packet is copied.
 func (c *Core) Inject(packet []byte) {
