@@ -403,10 +403,9 @@ func (c *Stack) wakeAccepts() {
 // every registered endpoint to reach CLOSED or ERROR, including the
 // connections the handlers still hold. TCP endpoints in this gVisor have
 // no goroutines of their own; their work runs on the processors waited
-// for here. Their timers
-// (handshake retransmit, keepalive, FIN-WAIT-2, TIME-WAIT) may still fire
-// after Close, on runtime timer goroutines; anything they send ends in
-// the closed channel queue.
+// for here. Their timers (handshake retransmit, keepalive, FIN-WAIT-2,
+// TIME-WAIT) may still fire after Close, on runtime timer goroutines;
+// anything they send ends in the closed channel queue.
 func (c *Stack) waitProtocols() {
 	for _, n := range transportNumbers {
 		c.s.TransportProtocolInstance(n).Wait()
