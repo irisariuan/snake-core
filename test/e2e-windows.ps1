@@ -45,10 +45,20 @@ $SPRIV, $SPUB = $keys[0].Split(' ')
 $CPRIV, $CPUB = $keys[1].Split(' ')
 # The WireGuard server runs on this machine; only 10.9.0.1, inside the
 # tunnel, is reached through it.
-$SRV = Start-Process -FilePath $T -ArgumentList 'serve', '127.0.0.1', $SPRIV, $CPUB -RedirectStandardOutput "$BIN\server.log" -RedirectStandardError "$BIN\server.err" -PassThru -WindowStyle Hidden
+# Its WireGuard port is any free one (the 0), which the server names in
+# its log. With the fixed port 51820 some runs failed at bind with
+# "forbidden by its access permissions" (WSAEACCES). 51820 is in
+# Windows' default dynamic port range, 49152 to 65535, and WSAEACCES at
+# bind can mean that another program holds the port with exclusive
+# access; which program it was on the runner is not known.
+$SRV = Start-Process -FilePath $T -ArgumentList 'serve', '127.0.0.1', $SPRIV, $CPUB, '0' -RedirectStandardOutput "$BIN\server.log" -RedirectStandardError "$BIN\server.err" -PassThru -WindowStyle Hidden
 foreach ($i in 1..50) { if ((Get-Content "$BIN\server.log" -ErrorAction SilentlyContinue) -match 'ready') { break }; Start-Sleep -Milliseconds 100 }
+$m = Get-Content "$BIN\server.log" -ErrorAction SilentlyContinue | Select-String -Pattern '^wireguard-port (\d+)$' | Select-Object -First 1
+$WGPORT = if ($m) { $m.Matches[0].Groups[1].Value } else { '' }
+check "the test server is ready" ([bool]$WGPORT -and [bool]((Get-Content "$BIN\server.log" -ErrorAction SilentlyContinue) -match 'ready')) $true
+"test server: WireGuard on port $WGPORT"
 
-$conf = "[Interface]\nPrivateKey = $CPRIV\nAddress = 10.9.0.2/32\n[Peer]\nPublicKey = $SPUB\nAllowedIPs = 0.0.0.0/0\nEndpoint = 127.0.0.1:51820\n"
+$conf = "[Interface]\nPrivateKey = $CPRIV\nAddress = 10.9.0.2/32\n[Peer]\nPublicKey = $SPUB\nAllowedIPs = 0.0.0.0/0\nEndpoint = 127.0.0.1:${WGPORT}\n"
 @"
 {"version":1,"mode":"isolated",
  "tunnels":[{"id":"home","name":"Home","type":"wireguard","enabled":true,"conf":"$conf"}],
