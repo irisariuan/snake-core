@@ -111,6 +111,10 @@ func (d *ChanDevice) Write(bufs [][]byte, offset int) (int, error) {
 	}
 	for i, b := range bufs {
 		if len(b) < offset {
+			if d.outBatch != nil && i > 0 {
+				// The packets before it still go, so n counts them.
+				d.outBatch(bufs[:i], offset)
+			}
 			return i, errors.New("short packet buffer")
 		}
 		if d.outBatch == nil {

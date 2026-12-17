@@ -14,3 +14,10 @@ func TestAppendBatch(t *testing.T) {
 		t.Fatalf("appendBatch = %v, want %v", got, want)
 	}
 }
+
+func TestAppendBatchSkipsOversized(t *testing.T) {
+	got := appendBatch(nil, [][]byte{make([]byte, 0x10000), {4}}, 0)
+	if want := []byte{0, 1, 4}; !bytes.Equal(got, want) {
+		t.Fatalf("appendBatch = %v, want %v", got, want)
+	}
+}

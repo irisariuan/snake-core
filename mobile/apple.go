@@ -93,8 +93,8 @@ func (c *Core) StartBatchFlow(sink PacketBatchSink) error {
 	}))
 }
 
-// Buffers for StartBatchFlow's batches: the core may write from several
-// goroutines at once.
+// Buffers for StartBatchFlow's batches. One writer per stack today; a
+// pool stays right if there are ever several.
 var batchPool = sync.Pool{New: func() any {
 	b := make([]byte, 0, 32*(platform.MTU+2))
 	return &b

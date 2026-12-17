@@ -99,8 +99,13 @@ func TestChanDeviceBatch(t *testing.T) {
 	if n, err := d.Write([][]byte{make([]byte, 2)}, 4); err == nil || n != 0 || calls != 1 {
 		t.Fatalf("short buffer: Write = %d, %v, calls %d", n, err, calls)
 	}
+	// A short buffer after good ones: those still go, and n counts them.
+	got = nil
+	if n, err := d.Write([][]byte{append(make([]byte, 4), 5), make([]byte, 2)}, 4); err == nil || n != 1 || calls != 2 || len(got) != 1 {
+		t.Fatalf("short second buffer: Write = %d, %v, calls %d, got %v", n, err, calls, got)
+	}
 	d.Close()
-	if _, err := d.Write(bufs, 4); err != os.ErrClosed || calls != 1 {
+	if _, err := d.Write(bufs, 4); err != os.ErrClosed || calls != 2 {
 		t.Fatalf("Write after Close = %v, calls %d", err, calls)
 	}
 }
