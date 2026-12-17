@@ -162,8 +162,9 @@ func (c *Core) Stop() {
 }
 
 // NetworkChanged tells the core that the device moved to another real
-// network: the tunnels get new sessions at once and connected mode
-// looks whether this network is home.
+// network: the tunnels get new sessions at once, tunnels that are not
+// running are opened again, and connected mode looks whether this
+// network is home.
 func (c *Core) NetworkChanged() {
 	c.mu.Lock()
 	d := c.d
