@@ -854,8 +854,12 @@ func (e *Engine) UDP(src, dst netip.AddrPort, in net.Conn) {
 // brief buffer exhaustion) drop that datagram rather than tearing down
 // the whole UDP session and changing its source port.
 func (e *Engine) relayUDP(in, out net.Conn) {
+	// lastActive holds the time since base of the last datagram. Both
+	// are measured on the monotonic clock (time.Now carries a monotonic
+	// reading, time.Unix does not), so a wall clock step from NTP or a
+	// manual change neither ends a live flow nor keeps an idle one.
+	base := time.Now()
 	var lastActive atomic.Int64
-	lastActive.Store(time.Now().UnixNano())
 	done := make(chan struct{}, 2)
 	cp := func(dst, src net.Conn) {
 		bp := udpBufPool.Get().(*[]byte)
@@ -867,13 +871,13 @@ func (e *Engine) relayUDP(in, out net.Conn) {
 			if err != nil {
 				var ne net.Error
 				if errors.As(err, &ne) && ne.Timeout() {
-					if time.Since(time.Unix(0, lastActive.Load())) < e.UDPIdle {
+					if time.Since(base)-time.Duration(lastActive.Load()) < e.UDPIdle {
 						continue
 					}
 				}
 				break
 			}
-			lastActive.Store(time.Now().UnixNano())
+			lastActive.Store(int64(time.Since(base)))
 			if _, err := dst.Write(buf[:n]); err != nil {
 				if isDatagramWriteErr(err) {
 					continue
