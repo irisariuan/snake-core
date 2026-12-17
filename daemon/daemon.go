@@ -67,6 +67,9 @@ type Daemon struct {
 	direct  directs // direct paths to router policies' far servers (direct.go)
 
 	resolverTurn atomic.Uint32 // which of the host's resolvers is asked next
+	// reopenQueued: a reopenMissing waits for applying; another ask
+	// meanwhile is covered by it (see queueReopen).
+	reopenQueued atomic.Bool
 }
 
 // Start loads the configuration at path and starts routing through sys.
@@ -352,12 +355,27 @@ func (d *Daemon) publish(cfg *config.Config, id string, tun running, err error) 
 	d.mu.Unlock()
 }
 
+// queueReopen runs reopenMissing in the background. Asks that come
+// while one still waits for its turn are covered by that one (it looks
+// at the state once it runs), so a burst of network changes does not
+// queue one open after another of an unreachable server, each holding
+// applying (and so a settings save) for its whole timeout.
+func (d *Daemon) queueReopen() {
+	if !d.reopenQueued.CompareAndSwap(false, true) {
+		return
+	}
+	go d.reopenMissing()
+}
+
 // reopenMissing opens the tunnels the configuration uses that are not
 // running (they failed, or waited for a network), after the network came
 // back or changed. Switched-off ones stay off.
 func (d *Daemon) reopenMissing() {
 	d.applying.Lock()
 	defer d.applying.Unlock()
+	// From here on, a new ask needs a new look: the state may change
+	// while this one opens.
+	d.reopenQueued.Store(false)
 	d.mu.Lock()
 	if d.closed || d.offline {
 		d.mu.Unlock()
@@ -910,13 +928,13 @@ func (d *Daemon) Woke(slept time.Duration) {
 			}
 			d.setOffline(false)
 			// Tunnels that failed or waited for a network try again.
-			go d.reopenMissing()
+			d.queueReopen()
 		}
 	} else {
 		// Phones: only the app knows whether there is a network, and it
 		// says so with SetOnline. A wake leaves that as it is; tunnels
 		// that failed try again (reopenMissing does nothing offline).
-		go d.reopenMissing()
+		d.queueReopen()
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -1012,7 +1030,7 @@ func (d *Daemon) SetOnline(online bool) {
 	d.mu.Lock()
 	d.renewLocked()
 	d.mu.Unlock()
-	go d.reopenMissing()
+	d.queueReopen()
 }
 
 func (d *Daemon) refreshNetwork() (bool, error) {
@@ -1079,7 +1097,7 @@ func (d *Daemon) WatchNetwork(ctx context.Context, every time.Duration) {
 			d.NetworkChanged()
 		} else if back {
 			// Tunnels that failed or waited for a network try again.
-			go d.reopenMissing()
+			d.queueReopen()
 		}
 	}
 }
@@ -1096,5 +1114,5 @@ func (d *Daemon) NetworkChanged() {
 	d.mu.Unlock()
 	// Tunnels that failed on the old network try again at once on the
 	// new one (nothing happens while offline).
-	go d.reopenMissing()
+	d.queueReopen()
 }

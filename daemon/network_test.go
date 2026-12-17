@@ -409,3 +409,43 @@ func TestNetworkChangedReopensFailedTunnels(t *testing.T) {
 	d.NetworkChanged()
 	waitFor(t, 3*time.Second, "the failed tunnel tried again", func() bool { return reopens.Load() > n })
 }
+
+// Many network changes while a reopen still waits for its turn (an
+// apply or an earlier open holds it) add no further reopens: the waiting
+// one looks at the state when it runs. A change after it started gets
+// its own.
+func TestReopensCoalesce(t *testing.T) {
+	path := saveConfig(t, config.Tunnel{ID: "bad", Name: "B", Type: config.TypeOpenVPN, Enabled: true, Conf: "client\nremote 192.0.2.1 1194\n"})
+	sys := &phoneSys{dev: platform.NewChanDevice("test0", platform.MTU, 64, func([]byte) {})}
+	var reopens atomic.Int32
+	logf := func(f string, a ...any) {
+		if strings.Contains(f, "that were not running") {
+			reopens.Add(1)
+		}
+		t.Logf(f, a...)
+	}
+	d, err := Start(path, sys, logf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	failed := func() bool {
+		e := tunnelState(d, "bad").Error
+		return e != "" && e != "starting"
+	}
+	waitFor(t, 5*time.Second, "the tunnel failed", failed)
+
+	d.applying.Lock() // as a long apply would
+	for range 5 {
+		d.NetworkChanged()
+	}
+	time.Sleep(100 * time.Millisecond)
+	d.applying.Unlock()
+	waitFor(t, 3*time.Second, "one reopen", func() bool { return reopens.Load() == 1 && failed() })
+	time.Sleep(300 * time.Millisecond)
+	if n := reopens.Load(); n != 1 {
+		t.Fatalf("%d reopens for one burst", n)
+	}
+	d.NetworkChanged()
+	waitFor(t, 3*time.Second, "a later change reopens again", func() bool { return reopens.Load() == 2 })
+}
