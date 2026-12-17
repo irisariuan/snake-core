@@ -64,6 +64,13 @@ type Stack struct {
 	close    sync.Once
 	closeErr error
 	done     chan struct{}
+
+	// mu guards closing and accepting: the waiter queues of handshakes
+	// that accept has started and that have not returned yet. Close
+	// wakes them (see wakeAccepts).
+	mu        sync.Mutex
+	closing   bool
+	accepting map[*waiter.Queue]struct{}
 }
 
 // Options tune a Stack.
@@ -84,7 +91,7 @@ func New(dev tun.Device, h Handler, o Options) (*Stack, error) {
 	if o.MaxPending <= 0 {
 		o.MaxPending = 2048
 	}
-	c := &Stack{dev: dev, mtu: mtu, h: h, done: make(chan struct{}), writeCh: make(chan struct{}, 1)}
+	c := &Stack{dev: dev, mtu: mtu, h: h, done: make(chan struct{}), writeCh: make(chan struct{}, 1), accepting: map[*waiter.Queue]struct{}{}}
 	// stack.New already starts the TCP protocol's processor goroutines
 	// (one per GOMAXPROCS), so a failure after it must tear the stack
 	// down again.
@@ -273,8 +280,29 @@ func (c *Stack) tcp(r *tcp.ForwarderRequest) {
 	accept := func() (conn net.Conn, err error) {
 		err = errors.New("connection already answered")
 		once.Do(func() {
-			var wq waiter.Queue
-			ep, e := r.CreateEndpoint(&wq)
+			wq := new(waiter.Queue)
+			c.mu.Lock()
+			if c.closing {
+				c.mu.Unlock()
+				r.Complete(true)
+				err = fmt.Errorf("accept %v: %w", dst, net.ErrClosed)
+				return
+			}
+			c.accepting[wq] = struct{}{}
+			c.mu.Unlock()
+			ep, e := r.CreateEndpoint(wq)
+			c.mu.Lock()
+			delete(c.accepting, wq)
+			closing := c.closing
+			c.mu.Unlock()
+			if e == nil && closing {
+				// Done just as Close ran, perhaps registered after
+				// Close aborted the stack's endpoints: end it here.
+				ep.Abort()
+				r.Complete(true)
+				err = fmt.Errorf("accept %v: %w", dst, net.ErrClosed)
+				return
+			}
 			if e != nil {
 				r.Complete(true)
 				err = fmt.Errorf("accept %v: %v", dst, e)
@@ -289,7 +317,7 @@ func (c *Stack) tcp(r *tcp.ForwarderRequest) {
 			}
 			r.Complete(false)
 			ep.SocketOptions().SetKeepAlive(true)
-			conn, err = gonet.NewTCPConn(&wq, ep), nil
+			conn, err = gonet.NewTCPConn(wq, ep), nil
 		})
 		return
 	}
@@ -323,6 +351,9 @@ func (c *Stack) Done() <-chan struct{} { return c.done }
 // no NIC, so they can no longer move a packet.
 func (c *Stack) Close() error {
 	c.close.Do(func() {
+		c.mu.Lock()
+		c.closing = true
+		c.mu.Unlock()
 		close(c.done)
 		c.closeErr = c.dev.Close()
 		c.ep.RemoveNotify(c.note)
@@ -330,10 +361,35 @@ func (c *Stack) Close() error {
 		// Close aborts every endpoint and tells the protocols to stop;
 		// it does not wait for them (gVisor's Stack.Close/Wait).
 		c.s.Close()
+		c.wakeAccepts()
 		c.ep.Close()
 		c.waitProtocols()
 	})
 	return c.closeErr
+}
+
+// wakeAccepts ends the handshakes that accept is still waiting on.
+//
+// Stack.Close aborts the endpoints registered when it runs, but a
+// handshake that looked up its route before RemoveNIC can register its
+// endpoint after that, and would then wait for an ACK that can no longer
+// arrive until its SYN-ACK retries give up (about a minute). gVisor's
+// forwarder (listenContext.performHandshake) waits on the queue passed
+// to CreateEndpoint for a writable event, registered before it looks up
+// the route; on waking it closes an endpoint that is not connected and
+// returns an error. So a writable event sent here, after RemoveNIC,
+// reaches every handshake that got a route, and the rest fail to find
+// one.
+func (c *Stack) wakeAccepts() {
+	c.mu.Lock()
+	qs := make([]*waiter.Queue, 0, len(c.accepting))
+	for q := range c.accepting {
+		qs = append(qs, q)
+	}
+	c.mu.Unlock()
+	for _, q := range qs {
+		q.Notify(waiter.WritableEvents)
+	}
 }
 
 // waitProtocols waits until the stack's protocols have stopped their
@@ -341,10 +397,8 @@ func (c *Stack) Close() error {
 // stack.New) are the ones that otherwise outlive Close.
 //
 // It does not use the stack's Wait (or Destroy), which also waits for
-// every registered endpoint to reach CLOSED or ERROR: an endpoint that a
-// handler's accept registers while Close runs is not aborted by Close,
-// and its handshake can keep that wait blocked until the handshake times
-// out. TCP endpoints in this gVisor have no goroutines of their own;
+// every registered endpoint to reach CLOSED or ERROR, including the
+// connections the handlers still hold. TCP endpoints in this gVisor have no goroutines of their own;
 // their work runs on the processors waited for here. Their timers
 // (handshake retransmit, keepalive, FIN-WAIT-2, TIME-WAIT) may still fire
 // after Close, on runtime timer goroutines; anything they send ends in
