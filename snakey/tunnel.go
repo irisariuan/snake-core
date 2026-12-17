@@ -721,10 +721,12 @@ type view struct {
 	t   *Tunnel
 	st  *stack
 	ctx context.Context
-	one [1][]byte // Write's argument for the stack; one writer at a time
 }
 
 func (v *view) Read(b []byte) (int, error) {
+	if v.ctx.Err() != nil {
+		return 0, io.EOF
+	}
 	select {
 	case bp := <-v.st.out:
 		return v.take(b, bp), nil
@@ -756,6 +758,11 @@ func (v *view) ReadBatch(bufs [][]byte, sizes []int) (int, error) {
 	}
 	sizes[0] = n
 	for n = 1; n < len(bufs); n++ {
+		// A session that has ended takes no more than the packet it
+		// already has: the rest is for the session after it.
+		if v.ctx.Err() != nil {
+			return n, nil
+		}
 		select {
 		case bp := <-v.st.out:
 			sizes[n] = v.take(bufs[n], bp)
@@ -766,28 +773,45 @@ func (v *view) ReadBatch(bufs [][]byte, sizes []int) (int, error) {
 	return n, nil
 }
 
+// ipPacket says whether b starts like an IPv4 or IPv6 packet. The stack
+// fails a write of anything else (and with it the rest of a batch), and
+// a failed write ends the session: such a packet is skipped instead.
+func ipPacket(b []byte) bool {
+	return len(b) > 0 && (b[0]>>4 == 4 || b[0]>>4 == 6)
+}
+
 // Write gives the stack a packet from the session. The stack copies
 // what it is given (netstack makes its packet buffer with
-// buffer.MakeWithData), so b is the caller's again afterwards.
+// buffer.MakeWithData), so b is the caller's again afterwards. Write
+// may be called by two goroutines at once (tunnel.Pump: the packets of
+// the session, and the ICMP answer to a packet that was too large).
 func (v *view) Write(b []byte) (int, error) {
+	if !ipPacket(b) {
+		return len(b), nil
+	}
 	v.t.rx.Add(uint64(len(b)))
-	v.one[0] = b
-	_, err := v.st.dev.Write(v.one[:], 0)
-	v.one[0] = nil
-	if err != nil {
+	if _, err := v.st.dev.Write([][]byte{b}, 0); err != nil {
 		return 0, err
 	}
 	return len(b), nil
 }
 
 // WriteBatch gives the stack the packets in order (tunnel.BatchDevice).
+// It may reorder pkts itself: the packets it skips move to the end.
 func (v *view) WriteBatch(pkts [][]byte) error {
-	total := 0
+	total, n := 0, 0
 	for _, p := range pkts {
-		total += len(p)
+		if ipPacket(p) {
+			pkts[n] = p
+			n++
+			total += len(p)
+		}
+	}
+	if n == 0 {
+		return nil
 	}
 	v.t.rx.Add(uint64(total))
-	_, err := v.st.dev.Write(pkts, 0)
+	_, err := v.st.dev.Write(pkts[:n], 0)
 	return err
 }
 

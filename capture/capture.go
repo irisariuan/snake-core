@@ -203,8 +203,15 @@ func (c *Stack) writer() {
 				// Straight from the stack's memory into the write
 				// buffer: one copy, nothing allocated to hold it.
 				buf := raw[len(out)][:offset]
-				for _, part := range pkt.AsSlices() {
-					buf = append(buf, part...)
+				views, skip := pkt.AsViewList()
+				for v := views.Front(); v != nil; v = v.Next() {
+					part := v.AsSlice()
+					if skip >= len(part) {
+						skip -= len(part)
+						continue
+					}
+					buf = append(buf, part[skip:]...)
+					skip = 0
 				}
 				pkt.DecRef()
 				out = append(out, buf)

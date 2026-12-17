@@ -136,6 +136,59 @@ func TestViewBatches(t *testing.T) {
 		t.Fatal("received bytes were not counted")
 	}
 
+	// Two writers at once (the session's packets and an ICMP answer,
+	// see tunnel.Pump), and packets that are no IP packets: these are
+	// skipped, alone and inside a batch, and the rest arrives.
+	const each = 200
+	done := make(chan error, 2)
+	for w := range 2 {
+		go func() {
+			for i := range each {
+				p := udp4(netip.AddrPortFrom(far, 9), netip.AddrPortFrom(local, 5000), []byte{byte(w), byte(i)})
+				if _, err := v.Write(p); err != nil {
+					done <- err
+					return
+				}
+				if _, err := v.Write([]byte{0x10, 1, 2, 3}); err != nil {
+					done <- err
+					return
+				}
+			}
+			done <- nil
+		}()
+	}
+	next := [2]int{}
+	for range 2 * each {
+		n, _, err := pc.ReadFrom(buf)
+		if err != nil || n != 2 || buf[0] > 1 || int(buf[1]) != next[buf[0]] {
+			t.Fatalf("with two writers: %d bytes % x, %v (want next %v)", n, buf[:n], err, next)
+		}
+		next[buf[0]]++
+	}
+	for range 2 {
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+	}
+	mixed := [][]byte{
+		{0x00},
+		udp4(netip.AddrPortFrom(far, 9), netip.AddrPortFrom(local, 5000), []byte{7}),
+		{0xf5, 0, 0, 0},
+		{},
+		udp4(netip.AddrPortFrom(far, 9), netip.AddrPortFrom(local, 5000), []byte{8}),
+	}
+	if err := v.WriteBatch(mixed); err != nil {
+		t.Fatalf("a batch with packets that are no IP packets: %v", err)
+	}
+	for _, want := range []byte{7, 8} {
+		if n, _, err := pc.ReadFrom(buf); err != nil || n != 1 || buf[0] != want {
+			t.Fatalf("after a mixed batch: %d bytes, first %d, %v", n, buf[0], err)
+		}
+	}
+	if err := v.WriteBatch([][]byte{{0x00}}); err != nil {
+		t.Fatal(err)
+	}
+
 	// A read with nothing waiting ends with the session.
 	cancel()
 	if _, err := v.ReadBatch(bufs, sizes); err != io.EOF {
@@ -149,6 +202,7 @@ func TestViewBatches(t *testing.T) {
 func TestDropAndCloseDuringUploads(t *testing.T) {
 	for _, via := range []string{"mamba", "cobra", "quic", "ws"} {
 		t.Run(via, func(t *testing.T) {
+			t.Parallel()
 			s := startServer(t)
 			c, err := Import(s.Invite, "macbook")
 			if err != nil {

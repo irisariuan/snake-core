@@ -5,9 +5,13 @@ import (
 	"crypto/ecdh"
 	"crypto/rand"
 	"encoding/base64"
+	"encoding/binary"
 	"fmt"
+	"golang.zx2c4.com/wireguard/conn"
+	"golang.zx2c4.com/wireguard/tun"
 	"io"
 	"net/netip"
+	"os"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -226,8 +230,10 @@ func TestUAPI(t *testing.T) {
 	}
 }
 
-// A tunnel closed in the middle of uploads ends cleanly: nothing hangs
-// and nothing panics, whatever the network stack was about to hand over.
+// A tunnel closed in the middle of uploads ends cleanly. The queue
+// between the network stack and WireGuard (batched) must keep taking the
+// stack's packets while the tunnel closes: if it stopped, the stack's
+// Close would wait for a sender that nobody serves.
 func TestCloseDuringUploads(t *testing.T) {
 	for round := range 12 {
 		cpriv, cpub := keypair(t)
@@ -261,7 +267,7 @@ func TestCloseDuringUploads(t *testing.T) {
 		}()
 		conf := fmt.Sprintf("[Interface]\nPrivateKey = %s\nAddress = 10.9.0.2/32\nMTU = 1420\n[Peer]\nPublicKey = %s\nAllowedIPs = 0.0.0.0/0\nEndpoint = 127.0.0.1:1\n", cpriv, spub)
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-		tun, err := Open(ctx, conf, Options{Bind: binds[0]})
+		tun, err := Open(ctx, conf, Options{Bind: manyBind{binds[0]}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -298,5 +304,94 @@ func TestCloseDuringUploads(t *testing.T) {
 		}
 		server.Close()
 		cancel()
+	}
+}
+
+// manyBind is a bind that says it sends many packets per call, as the
+// sockets of Linux and Android do: Open then puts the queue (batched)
+// between the network stack and WireGuard.
+type manyBind struct{ conn.Bind }
+
+func (manyBind) BatchSize() int { return batchSize }
+
+// fakeTun is a device that hands out numbered packets as fast as they
+// are read, until it is closed.
+type fakeTun struct {
+	tun.Device
+	next   atomic.Uint32
+	closed chan struct{}
+}
+
+func (f *fakeTun) Read(bufs [][]byte, sizes []int, offset int) (int, error) {
+	select {
+	case <-f.closed:
+		return 0, os.ErrClosed
+	default:
+	}
+	n := f.next.Add(1)
+	p := bufs[0][offset:]
+	binary.BigEndian.PutUint32(p, n)
+	sizes[0] = 4 + int(n%1000)
+	return 1, nil
+}
+
+func (f *fakeTun) Close() error { close(f.closed); return nil }
+
+// The queue hands over the stack's packets whole, in order and many per
+// read, at the offset the reader asks for; and once it is closed its
+// reader gets an error, while the stack is still served to the end.
+func TestBatchedReads(t *testing.T) {
+	f := &fakeTun{closed: make(chan struct{})}
+	b := newBatched(f, 1420)
+	bufs, sizes := make([][]byte, batchSize), make([]int, batchSize)
+	for i := range bufs {
+		bufs[i] = make([]byte, 16+1420+64)
+	}
+	want, most := uint32(1), 0
+	for want < 5000 {
+		n, err := b.Read(bufs, sizes, 16)
+		if err != nil || n == 0 {
+			t.Fatalf("read: n=%d err=%v", n, err)
+		}
+		most = max(most, n)
+		for i := range n {
+			if got := binary.BigEndian.Uint32(bufs[i][16:]); got != want || sizes[i] != 4+int(want%1000) {
+				t.Fatalf("packet %d: number %d, %d bytes", want, got, sizes[i])
+			}
+			want++
+		}
+	}
+	if most < 2 {
+		t.Fatal("no read returned more than one packet")
+	}
+	// The queue is full again by now. Close must not wait for a
+	// reader, and the device below keeps being read until it ends.
+	for end := time.Now().Add(5 * time.Second); len(b.q) < cap(b.q); time.Sleep(time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal("the queue did not fill")
+		}
+	}
+	before := f.next.Load()
+	b.once.Do(func() { close(b.done) })
+	for end := time.Now().Add(5 * time.Second); f.next.Load() < before+1000; time.Sleep(time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal("the device was no longer read while closing")
+		}
+	}
+	if err := b.Close(); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.After(5 * time.Second)
+	for {
+		done := make(chan error, 1)
+		go func() { _, err := b.Read(bufs, sizes, 16); done <- err }()
+		select {
+		case err := <-done:
+			if err != nil {
+				return
+			}
+		case <-deadline:
+			t.Fatal("a read after Close hangs")
+		}
 	}
 }

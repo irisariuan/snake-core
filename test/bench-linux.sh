@@ -22,8 +22,11 @@ REPS=${1:-3}
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 SNAKEY=$(cd "${SNAKEY:-$ROOT/../snakey-protocol}" && pwd)
 WORK=$(mktemp -d)
-S=cbench-srv
-C=cbench-cli
+# The namespaces are this run's own: their names carry its process id,
+# and only the ones it made are cleaned up.
+S=cbench-srv-$$
+C=cbench-cli-$$
+MADE=""
 PIDS=""
 IPERF_T=${IPERF_T:-8}
 STREAMS=${STREAMS:-1}
@@ -36,12 +39,20 @@ stop_all() {
 	for p in $PIDS; do wait "$p" 2>/dev/null || true; done
 	PIDS=""
 }
+# drop_ns removes the namespaces this run made, with what still runs in
+# them (an iperf3 server whose test never came).
+drop_ns() {
+	for N in $MADE; do
+		ip netns pids "$N" 2>/dev/null | xargs -r kill 2>/dev/null || true
+		ip netns del "$N" 2>/dev/null || true
+	done
+	MADE=""
+}
 cleanup() {
 	stop_all
+	[ -z "${EMU:-}" ] || kill "$EMU" 2>/dev/null || true
 	[ -z "${KEEP_LOG:-}" ] || cat "$WORK"/*.log > "$KEEP_LOG" 2>/dev/null || true
-	for N in $S $C; do ip netns pids $N 2>/dev/null | xargs -r kill 2>/dev/null || true; done
-	ip netns del $S 2>/dev/null || true
-	ip netns del $C 2>/dev/null || true
+	drop_ns
 	rm -rf "$WORK"
 }
 trap cleanup EXIT
@@ -170,8 +181,8 @@ while read -r COND RATE DELAY LOSS; do
 	case " ${ONLY:-clean} " in *" $COND "*) ;; *) continue ;; esac
 	for CASE in $CASES; do
 		for REP in $(seq "$REPS"); do
-			ip netns add $S
-			ip netns add $C
+			ip netns add $S; MADE="$S"
+			ip netns add $C; MADE="$S $C"
 			for N in $S $C; do
 				ip -n $N link set lo up
 				ip netns exec $N sysctl -q -w net.core.rmem_max=7500000 net.core.wmem_max=7500000 2>/dev/null || true
@@ -179,7 +190,12 @@ while read -r COND RATE DELAY LOSS; do
 			: > emu.out
 			./linkemu -ns-a $S -ns-b $C -rate "$RATE" -delay "$DELAY" -loss "$LOSS" > emu.out 2>> bg.log &
 			EMU=$!
-			until grep -q ready emu.out 2>/dev/null; do sleep 0.05; done
+			i=0
+			until grep -q ready emu.out 2>/dev/null; do
+				i=$((i + 1))
+				if [ $i -gt 200 ] || ! kill -0 $EMU 2>/dev/null; then log "FAIL: the link did not come up"; tail -5 bg.log >&2; exit 1; fi
+				sleep 0.05
+			done
 
 			ip netns exec $S iperf3 -s -D -1 -p 5201 > /dev/null 2>&1 || true
 			ip netns exec $S iperf3 -s -D -1 -p 5202 > /dev/null 2>&1 || true
@@ -208,12 +224,9 @@ while True:
 			log "$COND $CASE #$REP: up in ${CONNECT} ms, down $DOWN, up $UP Mbit/s"
 
 			stop_all
-			kill $EMU 2>/dev/null; wait $EMU 2>/dev/null || true
-			# What is left in the two namespaces (an iperf3 server whose
-			# test never came) ends with them.
-			for N in $S $C; do ip netns pids $N | xargs -r kill 2>/dev/null || true; done
-			ip netns del $S
-			ip netns del $C
+			kill $EMU 2>/dev/null || true
+			wait $EMU 2>/dev/null || true
+			drop_ns
 			rm -f "$WORK/snake.sock"
 		done
 	done
