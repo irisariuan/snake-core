@@ -4,6 +4,7 @@ package platform
 
 import (
 	"errors"
+	"os"
 	"testing"
 
 	"golang.org/x/sys/unix"
@@ -38,9 +39,8 @@ func writeEndOpen(t *testing.T, r int) bool {
 	}
 }
 
-// A descriptor that is no virtual interface fails past the point where
-// the wireguard tun package has wrapped it in a file of its own: OpenFD
-// still lets go of it at once, not at some later garbage collection.
+// A descriptor that is no virtual interface is refused and closed at
+// once, not at some later garbage collection.
 func TestOpenFDFailedReleasesDescriptor(t *testing.T) {
 	r, w := pipe(t)
 	if !writeEndOpen(t, r) {
@@ -52,10 +52,22 @@ func TestOpenFDFailedReleasesDescriptor(t *testing.T) {
 	if writeEndOpen(t, r) {
 		t.Fatal("OpenFD failed and the descriptor still holds the interface")
 	}
-	// The number now holds /dev/null until the tun package's file is
-	// collected; it is not an interface any more.
+}
+
+// release, for a number some *os.File still holds: the pipe closes at
+// once and the file's own close later finds /dev/null there.
+func TestReleaseSwapsInDevNull(t *testing.T) {
+	r, w := pipe(t)
+	f := os.NewFile(uintptr(w), "held")
+	release(w)
+	if writeEndOpen(t, r) {
+		t.Fatal("release left the pipe open")
+	}
 	var st unix.Stat_t
-	if err := unix.Fstat(w, &st); err == nil && st.Mode&unix.S_IFMT == unix.S_IFIFO {
-		t.Fatal("the number still holds the pipe")
+	if err := unix.Fstat(w, &st); err != nil || st.Mode&unix.S_IFMT != unix.S_IFCHR {
+		t.Fatalf("number %d after release: err=%v mode=%o, want /dev/null", w, err, st.Mode)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatalf("closing the held file: %v", err)
 	}
 }
