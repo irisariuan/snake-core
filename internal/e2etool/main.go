@@ -1,10 +1,12 @@
 // e2etool is the far side and the "programs" of the Linux end-to-end
 // test (test/e2e-linux.sh).
 //
-//	e2etool serve <listen-ip> <server-private-key> <client-public-key>
+//	e2etool serve <listen-ip> <server-private-key> <client-public-key> [wireguard-port]
 //	    TCP <ip>:8080 answers "direct <peer address>";
 //	    UDP <ip>:53 answers A lookups from a fixed table;
 //	    WireGuard on <ip>:51820, inside it 10.9.0.1:80 answers "tunnel <peer address>".
+//	    With a port, WireGuard listens there; 0 takes any free port. The
+//	    line "wireguard-port <n>", printed before "ready", names it.
 //	e2etool get <ip:port>          print what a TCP server says
 //	e2etool connect <ip:port>      print "connected" when a TCP connection opens
 //	e2etool lookup <server> <name> print the name's first address
@@ -29,6 +31,7 @@ import (
 	"net/netip"
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
 	"time"
 
@@ -150,7 +153,11 @@ func main() {
 		// server's network are saved. Prints the device's pin.
 		addSnakey(os.Args[2], os.Args[3])
 	case "serve":
-		serve(os.Args[2], os.Args[3], os.Args[4])
+		port := "51820"
+		if len(os.Args) > 5 {
+			port = os.Args[5]
+		}
+		serve(os.Args[2], os.Args[3], os.Args[4], port)
 	case "echo":
 		// A TCP echo server: echo <address:port>.
 		echoServer(os.Args[2])
@@ -177,12 +184,40 @@ func main() {
 	}
 }
 
+// listenWG makes the device, which must be up, listen on the port and
+// returns it. Port 0 stands for any free port: the system names one,
+// and when the device cannot open it after all (another program was
+// quicker), the next one is tried.
+func listenWG(dev *device.Device, wgPort string) int {
+	want, err := strconv.ParseUint(wgPort, 10, 16)
+	if err != nil {
+		must(fmt.Errorf("wireguard port %q: %w", wgPort, err))
+	}
+	if want != 0 {
+		must(dev.IpcSet(fmt.Sprintf("listen_port=%d\n", want)))
+		return int(want)
+	}
+	for try := 1; ; try++ {
+		pc, err := net.ListenPacket("udp4", ":0")
+		must(err)
+		port := pc.LocalAddr().(*net.UDPAddr).Port
+		pc.Close()
+		err = dev.IpcSet(fmt.Sprintf("listen_port=%d\n", port))
+		if err == nil {
+			return port
+		}
+		if try == 20 {
+			must(fmt.Errorf("no free WireGuard port in %d tries, last %d: %w", try, port, err))
+		}
+	}
+}
+
 func hexKey(s string) string {
 	b, _ := base64.StdEncoding.DecodeString(s)
 	return hex.EncodeToString(b)
 }
 
-func serve(ip, priv, peerPub string) {
+func serve(ip, priv, peerPub, wgPort string) {
 	ln, err := net.Listen("tcp", ip+":8080")
 	must(err)
 	go func() {
@@ -227,8 +262,19 @@ func serve(ip, priv, peerPub string) {
 	tdev, tnet, err := netstack.CreateNetTUN([]netip.Addr{netip.MustParseAddr("10.9.0.1")}, nil, 1420)
 	must(err)
 	dev := device.NewDevice(tdev, conn.NewDefaultBind(), device.NewLogger(device.LogLevelError, "wg-server "))
-	must(dev.IpcSet(fmt.Sprintf("private_key=%s\nlisten_port=51820\npublic_key=%s\nallowed_ip=10.9.0.2/32\n", hexKey(priv), hexKey(peerPub))))
-	must(dev.Up())
+	must(dev.IpcSet(fmt.Sprintf("private_key=%s\npublic_key=%s\nallowed_ip=10.9.0.2/32\n", hexKey(priv), hexKey(peerPub))))
+	// Up first: only a device that is up opens its socket when the
+	// port is set, and so only then says that it could not. Up itself
+	// opens a socket on a port the system chooses, which can fail when
+	// the IPv6 side of that port is taken: try again then.
+	for try := 1; ; try++ {
+		err = dev.Up()
+		if err == nil || try == 20 {
+			break
+		}
+	}
+	must(err)
+	fmt.Println("wireguard-port", listenWG(dev, wgPort))
 	tl, err := tnet.ListenTCPAddrPort(netip.MustParseAddrPort("10.9.0.1:80"))
 	must(err)
 	// Lookups that arrive through the tunnel get the same table.
