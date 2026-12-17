@@ -263,7 +263,7 @@ jobs:
       # kept between runs; pacman still checks each package's signature.
       - name: runner image version (for the cache key)
         id: image
-        run: '"version=$env:ImageVersion" >> $env:GITHUB_OUTPUT'
+        run: '$v = if ($env:ImageVersion) { $env:ImageVersion } else { "unknown-$env:ImageOS" }; "version=$v" >> $env:GITHUB_OUTPUT'
       - uses: actions/cache@v4
         with:
           path: C:\msys64\var\cache\pacman\pkg
@@ -354,7 +354,7 @@ jobs:
   ios:
     # The app with the core in the Simulator, where it checks and saves
     # a configuration with the core and connects an OpenVPN tunnel (part
-    # 1), and pictures of every page, split over two Simulators side by
+    # 2, which has fewer pictures), and pictures of every page, split over two Simulators side by
     # side. Routing itself needs Apple's Network Extension: a real
     # iPhone and the paid developer account.
     needs: ios-core
@@ -387,9 +387,12 @@ jobs:
         if: steps.warm.outputs.cache-hit != 'true'
         run: cd ../snake-app/ios && sh scripts/ci-sim.sh boot
       # An OpenVPN server on this Mac: the app in the Simulator has to
-      # connect a tunnel to it with the core (self test, part 1).
+      # connect a tunnel to it with the core (self test, part 2).
       - name: an OpenVPN server on this Mac
-        if: matrix.part == 1
+        if: matrix.part == 2
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
         run: |
           brew install openvpn
           P=$(brew --prefix)
@@ -416,10 +419,10 @@ jobs:
           PART: ${{ matrix.part }}
         run: |
           set -o pipefail
-          if [ "$PART" = 1 ]; then export SNAKE_SELFTEST_OVPN="$(cat /tmp/ios-ovpn-profile.b64)"; fi
+          if [ "$PART" = 2 ]; then export SNAKE_SELFTEST_OVPN="$(cat /tmp/ios-ovpn-profile.b64)"; fi
           cd ../snake-app/ios
           sh scripts/ci-simulator.sh core "$PART/2" | tee /tmp/selftest.log
-          if [ "$PART" = 1 ]; then
+          if [ "$PART" = 2 ]; then
             grep -q "openvpn: built in" /tmp/selftest.log
             grep -q "^ok   an OpenVPN tunnel connects" /tmp/selftest.log || { tail -30 /tmp/ios-ovpn/server.log; exit 1; }
           fi
