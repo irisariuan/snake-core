@@ -61,8 +61,9 @@ type Stack struct {
 	note    *channel.NotificationHandle
 	writeCh chan struct{}
 
-	close sync.Once
-	done  chan struct{}
+	close    sync.Once
+	closeErr error
+	done     chan struct{}
 }
 
 // Options tune a Stack.
@@ -305,16 +306,43 @@ func addrPort(a tcpip.Address, port uint16) netip.AddrPort {
 // Done is closed when the capture stopped (Close, or the device failed).
 func (c *Stack) Done() <-chan struct{} { return c.done }
 
-// Close stops the capture and closes the device.
+// Close stops the capture and closes the device. It returns once the
+// stack's own goroutines have stopped; calls made while one Close is
+// running wait for it too.
 func (c *Stack) Close() error {
-	var err error
 	c.close.Do(func() {
 		close(c.done)
-		err = c.dev.Close()
+		c.closeErr = c.dev.Close()
 		c.ep.RemoveNotify(c.note)
 		c.s.RemoveNIC(nic)
+		// Close aborts every endpoint and tells the protocols to stop;
+		// it does not wait for them (gVisor's Stack.Close/Wait).
 		c.s.Close()
 		c.ep.Close()
+		c.waitProtocols()
 	})
-	return err
+	return c.closeErr
+}
+
+// waitProtocols waits until the stack's protocols have stopped their
+// goroutines: the TCP processors (one per GOMAXPROCS, started by
+// stack.New) are the ones that otherwise outlive Close.
+//
+// It does not use the stack's Wait (or Destroy), which also waits for
+// every registered endpoint to reach CLOSED or ERROR: an endpoint that a
+// handler's accept registers while Close runs is not aborted by Close,
+// and its handshake can keep that wait blocked until the handshake times
+// out. TCP endpoints in this gVisor have no goroutines of their own;
+// their work runs on the processors waited for here.
+func (c *Stack) waitProtocols() {
+	for _, n := range []tcpip.TransportProtocolNumber{tcp.ProtocolNumber, udp.ProtocolNumber, icmp.ProtocolNumber4, icmp.ProtocolNumber6} {
+		if p := c.s.TransportProtocolInstance(n); p != nil {
+			p.Wait()
+		}
+	}
+	for _, n := range []tcpip.NetworkProtocolNumber{ipv4.ProtocolNumber, ipv6.ProtocolNumber} {
+		if p := c.s.NetworkProtocolInstance(n); p != nil {
+			p.Wait()
+		}
+	}
 }

@@ -25,8 +25,10 @@ func (d *idleDev) Close() error                           { d.closed = true; ret
 func (d *idleDev) BatchSize() int                         { return 1 }
 
 // processors counts the gVisor TCP processor goroutines that are running.
-// Only these are counted, so goroutines of earlier tests still on their
-// way out (Stack.Close does not wait for them) cannot skew the result.
+// Only these are counted, so other goroutines of earlier tests still on
+// their way out cannot skew the result. Stack.Close waits for its own
+// processors, but the program-side stacks of the netstack tests
+// (wireguard-go's netstack) are closed without waiting.
 func processors() int {
 	buf := make([]byte, 1<<20)
 	for {
