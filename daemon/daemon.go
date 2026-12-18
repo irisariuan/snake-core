@@ -27,9 +27,6 @@ import (
 	"github.com/irisariuan/snake-core/wg"
 )
 
-// Version is set at build time.
-var Version = "dev"
-
 // Daemon is a running core.
 type Daemon struct {
 	path string

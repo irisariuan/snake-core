@@ -2,3 +2,9 @@ dist/
 *.test
 .DS_Store
 build/
+# What scripts/build-mac-helper.sh and build-windows-helper.ps1 write by
+# default; left in the folder they would mark the next build "-dirty".
+/snaked
+/snake
+/snaked.exe
+/snake.exe
