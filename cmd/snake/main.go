@@ -40,6 +40,7 @@ import (
 	"time"
 
 	"github.com/irisariuan/snake-core/config"
+	"github.com/irisariuan/snake-core/internal/buildversion"
 )
 
 var (
@@ -122,7 +123,13 @@ func run(cmd string, args []string) error {
 	case "config":
 		return configCmd(args)
 	case "version", "-version", "--version":
-		fmt.Println("snake", version)
+		v := version
+		if v == "dev" {
+			if b := buildversion.Get(); b != "" {
+				v = b
+			}
+		}
+		fmt.Println("snake", v)
 		return nil
 	case "help", "-h", "--help":
 		usage()
