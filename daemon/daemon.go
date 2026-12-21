@@ -42,7 +42,7 @@ type Daemon struct {
 	// srvLoadErr: the server's file could not be read; it is kept as
 	// it is (its keys are the devices' trust) until that is fixed.
 	srvLoadErr string
-	logf    func(string, ...any)
+	logf       func(string, ...any)
 
 	// applying is held for a whole apply, so two never interleave;
 	// mu is only held for short reads and swaps, so status calls do not
