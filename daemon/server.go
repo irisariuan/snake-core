@@ -6,6 +6,7 @@ import (
 	"slices"
 
 	"github.com/irisariuan/snake-core/config"
+	"github.com/irisariuan/snake-core/gateway"
 	"github.com/irisariuan/snake-core/platform"
 	"github.com/irisariuan/snake-core/server"
 )
@@ -21,11 +22,16 @@ import (
 //	PUT /v1/server   server configuration -> the same; keys left out are kept
 //
 // It runs while routing runs: stopped, the helper serves no one.
+//
+// The same file holds gateway mode (config.Gateway, package gateway),
+// which runs apart from the server; its state is in "gateway".
 
 // ServerView is what GET /v1/server answers.
 type ServerView struct {
 	Config *config.Server `json:"config"`
 	Status server.Status  `json:"status"`
+	// Gateway is gateway mode's state.
+	Gateway gateway.Status `json:"gateway"`
 	// FileError: the server's file could not be read. PUT is refused
 	// until it is fixed or removed, so the server's keys (which its
 	// devices trust) are not replaced by new ones.
@@ -39,7 +45,19 @@ func (d *Daemon) newServer() {
 		o.Control = lc.ListenControl
 	}
 	d.srv = server.New(o)
-	d.eng.SetDevices(d.srv.Device)
+	gopt := gateway.Options{Logf: d.logf}
+	if fw, ok := d.sys.(platform.Forwarder); ok {
+		gopt.Forwarder = fw
+	}
+	d.gw = gateway.New(gopt)
+	srv, gw := d.srv, d.gw
+	d.eng.SetDevices(func(a netip.Addr) (string, bool) {
+		if name, ok := srv.Device(a); ok {
+			return name, true
+		}
+		return gw.Device(a)
+	})
+	d.eng.SetStrangers(gw.Stranger)
 }
 
 // startServer loads the server's file and starts the server if it is on.
@@ -61,9 +79,17 @@ func (d *Daemon) startServer() {
 	}
 	// A file written by hand may say just "on": the keys are made now
 	// and kept, so the invite stays the same from then on.
-	if changed, err := server.Fill(c); err != nil {
+	changed, err := server.Fill(c)
+	if err != nil {
 		d.logf("snakey server: %v", err)
-	} else if changed {
+	}
+	if g := &c.Gateway; g.On && g.Home == nil {
+		// Switched on by hand in the file: home is where it starts.
+		if here, err := d.gw.Here(); err == nil {
+			g.Home, changed = here, true
+		}
+	}
+	if changed {
 		if err := c.Save(path); err != nil {
 			d.logf("snakey server: %v", err)
 		}
@@ -73,6 +99,9 @@ func (d *Daemon) startServer() {
 	d.mu.Unlock()
 	if err := d.srv.Apply(c); err != nil {
 		d.logf("%v", err)
+	}
+	if err := d.gw.Apply(c.Gateway); err != nil {
+		d.logf("gateway: %v", err)
 	}
 }
 
@@ -85,6 +114,9 @@ func (d *Daemon) Server() ServerView {
 	d.mu.Unlock()
 	if d.srv != nil {
 		v.Status = d.srv.Status()
+	}
+	if d.gw != nil {
+		v.Gateway = d.gw.Status()
 	}
 	if c != nil {
 		p := c.Public()
@@ -121,11 +153,17 @@ func (d *Daemon) SetServer(c *config.Server) error {
 	if err := server.Check(c); err != nil {
 		return err
 	}
+	if err := d.gatewayHome(c, old); err != nil {
+		return err
+	}
 	if d.srv == nil {
 		return errors.New("the helper is not routing")
 	}
 	if c.On && d.srv.CannotRun() {
 		return errors.New("this device cannot run a snakey server")
+	}
+	if c.Gateway.On && d.gw.CannotRun() {
+		return errors.New("this device cannot be a gateway")
 	}
 	if err := c.Save(config.ServerPath(d.path)); err != nil {
 		return err
@@ -133,7 +171,55 @@ func (d *Daemon) SetServer(c *config.Server) error {
 	d.mu.Lock()
 	d.srvConf = c
 	d.mu.Unlock()
-	return d.srv.Apply(c)
+	// Gateway mode does not wait on the server, nor the server on it:
+	// each reports its own trouble in its status.
+	gerr := d.gw.Apply(c.Gateway)
+	if err := d.srv.Apply(c); err != nil {
+		return err
+	}
+	return gerr
+}
+
+// gatewayHome records the home network of gateway mode: the real
+// network it is switched on at, where it runs while it is on the real
+// network's interface. Apps cannot set it; it stays while gateway mode
+// stays on with the same interface.
+func (d *Daemon) gatewayHome(c, old *config.Server) error {
+	g := &c.Gateway
+	g.Home = nil
+	if !g.On {
+		return nil
+	}
+	if old != nil && old.Gateway.On && old.Gateway.Interface == g.Interface && old.Gateway.Home != nil {
+		g.Home = old.Gateway.Home
+		return nil
+	}
+	if d.gw == nil {
+		return errors.New("the helper is not routing")
+	}
+	here, err := d.gw.Here()
+	if err != nil {
+		if g.Interface == "" {
+			return errors.New("gateway: " + err.Error())
+		}
+		// Another interface than the real network's, chosen while
+		// there is no real network: no home to record.
+		return nil
+	}
+	g.Home = here
+	return nil
+}
+
+// gatewayStatus is gateway mode's state, nil when it is off.
+func (d *Daemon) gatewayStatus() *gateway.Status {
+	if d.gw == nil {
+		return nil
+	}
+	st := d.gw.Status()
+	if !st.On {
+		return nil
+	}
+	return &st
 }
 
 // serverStatus is the server's state, nil when none is set up.
@@ -158,6 +244,7 @@ func (d *Daemon) rebindServer() {
 	if d.srv == nil {
 		return
 	}
+	d.gw.NetworkChanged()
 	d.srv.NetworkChanged()
 	lc, ok := d.sys.(platform.ListenControl)
 	if !ok || !lc.ListenFollowsNetwork() {

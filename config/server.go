@@ -55,6 +55,42 @@ type Server struct {
 	// everything, 0.0.0.0/0).
 	Routes  []string       `json:"routes,omitempty"`
 	Devices []ServerDevice `json:"devices,omitempty"`
+	// Gateway is gateway mode, apart from the snakey server (On does not
+	// switch it).
+	Gateway Gateway `json:"gateway"`
+}
+
+// Gateway mode: devices without the app (a TV, a games console) set
+// this computer's address as their gateway (router) and DNS4
+// (198.18.0.2) as their DNS server. Their connections then go through
+// this computer's policies like its own, each named as a device (match
+// it with a device:NAME app rule).
+type Gateway struct {
+	On bool `json:"on"`
+	// Interface is the network interface the devices are on (""
+	// : the real network's, the one with the default route).
+	Interface string `json:"interface,omitempty"`
+	// Devices names devices by their address. Others on the interface's
+	// network are named by their address ("192.168.1.23").
+	Devices []GatewayDevice `json:"devices,omitempty"`
+	// Home is the network gateway mode was switched on at, recorded
+	// then (by the helper) when Interface is "". On another network
+	// (a café's) it pauses: strangers there may not use the tunnels.
+	Home *GatewayHome `json:"home,omitempty"`
+}
+
+// GatewayHome tells the home network apart: its IPv4 network, its
+// router's address and, where known, the router's hardware address.
+type GatewayHome struct {
+	Network string `json:"network"`
+	Router  string `json:"router"`
+	MAC     string `json:"mac,omitempty"`
+}
+
+// GatewayDevice names a device of gateway mode.
+type GatewayDevice struct {
+	Name    string `json:"name"`
+	Address string `json:"address"`
 }
 
 // ServerDevice is a device the server lets in.
@@ -202,6 +238,39 @@ func (s *Server) Validate() error {
 				return fmt.Errorf("server: device %q: address %q is not an IPv4 address", n, d.Address)
 			}
 		}
+	}
+	g := &s.Gateway
+	g.Interface = strings.TrimSpace(g.Interface)
+	if strings.ContainsAny(g.Interface, " /\n\r\t") {
+		return fmt.Errorf("gateway: %q is not an interface name", g.Interface)
+	}
+	if g.Interface == "lo" || strings.HasPrefix(g.Interface, "lo0") {
+		return fmt.Errorf("gateway: %s is the loopback interface", g.Interface)
+	}
+	addrs := map[netip.Addr]bool{}
+	for i, d := range g.Devices {
+		n := strings.TrimSpace(d.Name)
+		if n == "" {
+			return fmt.Errorf("gateway: device %d has no name", i+1)
+		}
+		if strings.ContainsAny(n, "\n\r\t") {
+			return fmt.Errorf("gateway: device %q: a name is one line", n)
+		}
+		// One name space with the server's devices: a device:NAME rule
+		// must mean one device.
+		if names[strings.ToLower(n)] {
+			return fmt.Errorf("gateway: a device is already called %q", n)
+		}
+		names[strings.ToLower(n)] = true
+		a, err := netip.ParseAddr(strings.TrimSpace(d.Address))
+		if err != nil || !a.Is4() {
+			return fmt.Errorf("gateway: device %q: %q is not an IPv4 address", n, d.Address)
+		}
+		if addrs[a] {
+			return fmt.Errorf("gateway: two devices have the address %s", a)
+		}
+		addrs[a] = true
+		g.Devices[i].Name, g.Devices[i].Address = n, a.String()
 	}
 	return nil
 }

@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/netip"
 	"strconv"
+	"sync"
 	"syscall"
 
 	"github.com/irisariuan/snake-core/config"
@@ -29,6 +30,21 @@ const (
 type linux struct {
 	dev  tun.Device
 	name string
+
+	fwMu sync.Mutex
+	fw   *forwarding // gateway mode (forward_linux.go), nil when off
+}
+
+// RealInterface: the main table's default route's interface.
+func (l *linux) RealInterface() (string, error) {
+	out, err := run("ip", "-4", "route", "show", "default")
+	if err != nil {
+		return "", err
+	}
+	if dev := devOf(out); dev != "" {
+		return dev, nil
+	}
+	return "", ErrNoNetwork
 }
 
 // Open creates the virtual interface and routes the device's traffic
@@ -42,6 +58,16 @@ func Open(name string) (System, error) {
 		return nil, fmt.Errorf("create %s: %w", name, err)
 	}
 	l := &linux{dev: dev, name: name}
+	// What a helper that died left behind: the capture's rule (adding
+	// it again would fail) and gateway mode's changes.
+	for _, fam := range []string{"-4", "-6"} {
+		for i := 0; i < 8; i++ {
+			if _, err := run("ip", fam, "rule", "del", "not", "fwmark", strconv.Itoa(mark), "lookup", table, "priority", prio); err != nil {
+				break
+			}
+		}
+	}
+	cleanupForwarding()
 	steps := [][]string{
 		{"addr", "add", Addr4.String(), "dev", name},
 		{"-6", "addr", "add", Addr6.String(), "dev", name},
@@ -124,6 +150,9 @@ func (l *linux) App(network string, src, dst netip.AddrPort) config.App {
 }
 
 func (l *linux) Close() error {
+	l.fwMu.Lock()
+	l.unforwardLocked()
+	l.fwMu.Unlock()
 	// The routes go with the interface; the rules do not.
 	run("ip", "rule", "del", "not", "fwmark", strconv.Itoa(mark), "lookup", table, "priority", prio)
 	run("ip", "-6", "rule", "del", "not", "fwmark", strconv.Itoa(mark), "lookup", table, "priority", prio)

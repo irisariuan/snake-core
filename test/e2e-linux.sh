@@ -57,6 +57,7 @@ cat > "$BIN/client.json" <<EOF
  "tunnels":[{"id":"home","name":"Home","type":"wireguard","enabled":true,
    "conf":"[Interface]\nPrivateKey = $CPRIV\nAddress = 10.9.0.2/32\nDNS = 10.9.0.1\n[Peer]\nPublicKey = $SPUB\nAllowedIPs = 0.0.0.0/0\nEndpoint = wg.test:51820\n"}],
  "policies":[
+  {"id":4,"name":"tv may not reach the web server","enabled":true,"action":"block","apps":["device:TV"],"cidrs":["10.0.0.1/32"]},
   {"id":1,"name":"by address","enabled":true,"tunnels":["home"],"cidrs":["10.9.0.0/24"]},
   {"id":2,"name":"by name","enabled":true,"tunnels":["home"],"domains":["tunnel.test"]},
   {"id":3,"name":"blocked","enabled":true,"action":"block","domains":["blocked.test"]}],
@@ -112,10 +113,69 @@ check "snakey: connects and carries the policy" "$SK" "snakey 10.99.0.2"
 # server's other ports are the test web, DNS and WireGuard servers).
 check "snakey's own packets stay outside the capture" "$(api http://snake/v1/records | grep -o '"dst":"10.0.0.1:[0-9]*"' | grep -vc ':8080"\|:53"\|:51820"' || true)" "0"
 check "wireguard still works next to it" "$($T get 10.9.0.1:80 | cut -d: -f1)" "tunnel 10.9.0.2"
+# Gateway mode: a device without the app (namespace tv) has this
+# namespace as its gateway and the helper's DNS address as its DNS.
+ip netns add tv
+ip link add l0 type veth peer name t0
+ip link set t0 netns tv
+ip addr add 192.168.7.1/24 dev l0
+# A second address in the same network (one set of rules all the same).
+ip addr add 192.168.7.4/24 dev l0
+ip link set l0 up
+ip netns exec tv ip link set lo up
+ip netns exec tv ip addr add 192.168.7.2/24 dev t0
+ip netns exec tv ip addr add 192.168.7.3/24 dev t0
+ip netns exec tv ip link set t0 up
+ip netns exec tv ip route add default via 192.168.7.1 src 192.168.7.2
+TV="ip netns exec tv $T"
+# A desktop forwards nothing (a CI runner with Docker may start new
+# namespaces with forwarding on).
+echo 0 > /proc/sys/net/ipv4/conf/l0/forwarding
+echo 0 > /proc/sys/net/ipv4/conf/c0/forwarding
+# Strict reverse path filtering (RHEL's default) on the devices' side.
+echo 1 > /proc/sys/net/ipv4/conf/l0/rp_filter
+check "gateway: off, the device gets nowhere" "$($TV get 10.0.0.1:8080 2>&1 | grep -c '^direct')" "0"
+api -X PUT -d '{"on":false,"gateway":{"on":true,"interface":"l0","devices":[{"name":"TV","address":"192.168.7.2"}]}}' http://snake/v1/server > "$BIN/gw.json"
+check "gateway: switched on" "$(grep -c '"error"' "$BIN/gw.json")" "0"
+GW=$(api http://snake/v1/server)
+check "gateway: running on l0" "$(echo "$GW" | grep -c '"running":true,"interface":"l0","address":"192.168.7.1","dns":"198.18.0.2"')" "1"
+check "gateway: in the status" "$(api http://snake/v1/status | grep -c '"gateway":{"on":true,"running":true')" "1"
+check "gateway: forwarding on l0 only" "$(cat /proc/sys/net/ipv4/conf/l0/forwarding /proc/sys/net/ipv4/conf/c0/forwarding | tr -d '\n')" "10"
+check "gateway: tunnel policy for the device" "$($TV get 10.9.0.1:80 | cut -d: -f1)" "tunnel 10.9.0.2"
+check "gateway: lookup through the helper's DNS" "$($TV lookup 198.18.0.2 tunnel.test)" "10.9.0.1"
+check "gateway: device:TV policy blocks it" "$($TV get 10.0.0.1:8080 2>&1 | grep -c '^direct')" "0"
+check "gateway: another device is not TV" "$(ip netns exec tv sh -c "ip route replace default via 192.168.7.1 src 192.168.7.3 && $T get 10.0.0.1:8080")" "direct 10.0.0.2"
+check "gateway: records name the devices" "$(api http://snake/v1/records | grep -o '"device":"[^"]*"' | sort -u | tr -d '\n')" '"device":"192.168.7.3""device":"TV"'
+check "gateway: this computer is not blocked" "$($T get 10.0.0.1:8080)" "direct 10.0.0.2"
+api -X PUT -d '{"on":false,"gateway":{"on":false}}' http://snake/v1/server > /dev/null
+check "gateway: off again, forwarding off" "$(cat /proc/sys/net/ipv4/conf/l0/forwarding)" "0"
+check "gateway: off again, strict filtering back" "$(cat /proc/sys/net/ipv4/conf/l0/rp_filter)" "1"
+check "gateway: off again, rules gone" "$(ip rule | grep -c 'iif snake0\|iif l0')" "0"
+check "gateway: off again, firewall rules gone" "$(iptables -w -S FORWARD | grep -c snake-gateway)" "0"
+check "gateway: off again, the device gets nowhere" "$($TV get 10.0.0.1:8080 2>&1 | grep -c '^direct')" "0"
+api -X PUT -d '{"on":false,"gateway":{"on":true,"interface":"l0"}}' http://snake/v1/server > /dev/null
+
+# The helper dies with gateway mode on: the kernel must not forward the
+# devices' packets past the policies, and the next start cleans up.
+check "gateway: on for the crash" "$($TV get 10.0.0.1:8080)" "direct 10.0.0.2"
+kill -9 $SNK; wait $SNK 2>/dev/null || true
+check "crash: the device gets nowhere" "$($TV get 10.0.0.1:8080 2>&1 | grep -c '^direct')" "0"
+"$BIN/snaked" -config "$BIN/client.json" -socket "$BIN/snake.sock" > "$BIN/snaked2.log" 2>&1 &
+SNK=$!
+for i in $(seq 300); do S=$(api http://snake/v1/status 2>/dev/null || true); echo "$S" | grep -q '"gateway":{"on":true,"running":true' && break; sleep 0.1; done
+check "restart: gateway mode back" "$(api http://snake/v1/status | grep -c '"gateway":{"on":true,"running":true')" "1"
+check "restart: one set of rules" "$(ip rule | grep -c 'iif l0 prohibit')" "1"
+check "restart: one set of firewall rules" "$(iptables -w -S FORWARD | grep -c snake-gateway)" "2"
+check "restart: the device works" "$($TV get 10.0.0.1:8080)" "direct 10.0.0.2"
+
 check "bad configuration refused" "$(api -X PUT -d '{"mode":"nonsense"}' http://snake/v1/config | grep -c error)" "1"
 
 kill $SNK; wait $SNK 2>/dev/null || true
 check "after stop: rules removed" "$(ip rule | grep -c 29550)" "0"
+check "after stop: gateway rules removed" "$(ip rule | grep -c 'iif snake0\|iif l0')" "0"
+check "after stop: forwarding off" "$(cat /proc/sys/net/ipv4/conf/l0/forwarding)" "0"
+check "after stop: strict filtering back" "$(cat /proc/sys/net/ipv4/conf/l0/rp_filter)" "1"
+check "after stop: no state left" "$(ls /run/snake-gateway.json 2>/dev/null | wc -l)" "0"
 check "after stop: direct again" "$($T get 10.0.0.1:8080)" "direct 10.0.0.2"
 kill $SRV $SNKY 2>/dev/null || true
 if [ $fail -ne 0 ]; then echo "--- snaked log"; cat "$BIN/snaked.log"; echo "--- server log"; cat "$BIN/server.log"; fi

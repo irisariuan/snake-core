@@ -78,3 +78,27 @@ func TestServerFile(t *testing.T) {
 		}
 	}
 }
+
+func TestGatewayValidate(t *testing.T) {
+	ok := &Server{Devices: []ServerDevice{{Name: "Phone", Pin: "x"}},
+		Gateway: Gateway{On: true, Interface: " eth0.10 ", Devices: []GatewayDevice{{Name: " TV ", Address: "192.168.1.50"}}}}
+	if err := ok.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if ok.Gateway.Interface != "eth0.10" || ok.Gateway.Devices[0].Name != "TV" {
+		t.Fatalf("not trimmed: %+v", ok.Gateway)
+	}
+	for name, g := range map[string]Gateway{
+		"name of a server device": {Devices: []GatewayDevice{{Name: "phone", Address: "192.168.1.5"}}},
+		"no name":                 {Devices: []GatewayDevice{{Address: "192.168.1.5"}}},
+		"IPv6 address":            {Devices: []GatewayDevice{{Name: "TV", Address: "fd00::5"}}},
+		"two with one address":    {Devices: []GatewayDevice{{Name: "TV", Address: "192.168.1.5"}, {Name: "Box", Address: "192.168.1.5"}}},
+		"two with one name":       {Devices: []GatewayDevice{{Name: "TV", Address: "192.168.1.5"}, {Name: "tv", Address: "192.168.1.6"}}},
+		"bad interface":           {Interface: "eth0/1"},
+	} {
+		s := &Server{Devices: []ServerDevice{{Name: "Phone", Pin: "x"}}, Gateway: g}
+		if s.Validate() == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}
