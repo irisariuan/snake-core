@@ -39,6 +39,9 @@ type Daemon struct {
 	// held while it is changed.
 	srvMu   sync.Mutex
 	srvConf *config.Server
+	// srvLoadErr: the server's file could not be read; it is kept as
+	// it is (its keys are the devices' trust) until that is fixed.
+	srvLoadErr string
 	logf    func(string, ...any)
 
 	// applying is held for a whole apply, so two never interleave;
@@ -653,6 +656,9 @@ type ProfileStatus struct {
 
 // Status reports the tunnels and totals.
 func (d *Daemon) Status() Status {
+	// The server's state first, without d.mu: its lock can be held
+	// while it starts listening.
+	srv := d.serverStatus()
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	s := Status{Version: Version, Running: true, Build: Build(), Mode: d.cfg.Mode, Interface: d.sys.Name(), Stats: d.eng.Stats(), Tunnels: []TunnelStatus{}, OpenVPN: ovpn.Available, Snakey: d.snakeyWorks(), Home: d.home, Offline: d.offline}
@@ -693,10 +699,7 @@ func (d *Daemon) Status() Status {
 		}
 		s.Tunnels = append(s.Tunnels, ts)
 	}
-	if d.srvConf != nil && d.srv != nil {
-		ss := d.srv.Status()
-		s.Server = &ss
-	}
+	s.Server = srv
 	s.Unsupported = decide.New(d.cfg, nil).Unsupported
 	s.Policies = d.policyWaysLocked(at, s.Paused != nil, s.Directs)
 	return s

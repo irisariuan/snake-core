@@ -15,7 +15,7 @@ import (
 // system is involved, so the server needs no forwarding, NAT or TUN.
 type bridge struct {
 	dev  *platform.ChanDevice // the capture stack's side
-	out  chan []byte          // packets from the stack, for Read
+	out  chan *[]byte         // packets from the stack, for Read
 	done chan struct{}
 	once sync.Once
 	pool sync.Pool
@@ -26,7 +26,7 @@ type bridge struct {
 const bridgeQueue = 1024
 
 func newBridge(mtu int) *bridge {
-	b := &bridge{out: make(chan []byte, bridgeQueue), done: make(chan struct{})}
+	b := &bridge{out: make(chan *[]byte, bridgeQueue), done: make(chan struct{})}
 	b.pool.New = func() any { p := make([]byte, 0, mtu+64); return &p }
 	b.dev = platform.NewChanDevice("snakey-server", mtu, bridgeQueue, b.fromStack)
 	return b
@@ -36,11 +36,10 @@ func newBridge(mtu int) *bridge {
 // during the call.
 func (b *bridge) fromStack(p []byte) {
 	bp := b.pool.Get().(*[]byte)
-	buf := append((*bp)[:0], p...)
+	*bp = append((*bp)[:0], p...)
 	select {
-	case b.out <- buf:
+	case b.out <- bp:
 	default:
-		*bp = buf
 		b.pool.Put(bp)
 	}
 }
@@ -50,10 +49,9 @@ func (b *bridge) Read(p []byte) (int, error) {
 	select {
 	case <-b.done:
 		return 0, tunnel.ErrClosed
-	case buf := <-b.out:
-		n := copy(p, buf)
-		buf = buf[:0]
-		b.pool.Put(&buf)
+	case bp := <-b.out:
+		n := copy(p, *bp)
+		b.pool.Put(bp)
 		return n, nil
 	}
 }

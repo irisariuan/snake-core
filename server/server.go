@@ -66,6 +66,12 @@ type Server struct {
 	o   Options
 	log *slog.Logger
 
+	// op is held for a whole Apply, Rebind or Close, which let go of mu
+	// on the way (to stop listeners and tell sessions): two never run
+	// side by side. closed: Close ran; nothing starts after it.
+	op     sync.Mutex
+	closed bool
+
 	mu       sync.Mutex
 	conf     *config.Server // the configuration it runs (or failed to)
 	hash     string         // of conf
@@ -79,6 +85,11 @@ type Server struct {
 
 	live   atomic.Pointer[built] // nil: not running
 	invite atomic.Value          // string: the invite devices are told
+	// inviteErr says why there is no invite (string).
+	inviteErr atomic.Value
+	// local are this computer's own addresses, which devices may not
+	// reach (see dest); refreshed at start and by NetworkChanged.
+	local atomic.Pointer[map[netip.Addr]bool]
 }
 
 // New makes a server that is off.
@@ -144,6 +155,15 @@ func (s *Server) Device(a netip.Addr) (string, bool) {
 // the server, after telling connected devices the new invite so they
 // find it. c must have been through Fill.
 func (s *Server) Apply(c *config.Server) error {
+	s.op.Lock()
+	defer s.op.Unlock()
+	if s.closed {
+		return nil
+	}
+	return s.apply(c)
+}
+
+func (s *Server) apply(c *config.Server) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if c == nil || !c.On {
@@ -156,7 +176,12 @@ func (s *Server) Apply(c *config.Server) error {
 	cc.Routes = append([]string(nil), c.Routes...)
 	c = &cc
 	h, base := hashOf(c, false), hashOf(c, true)
-	inv, _ := Invite(c, c.Host)
+	inv, ierr := Invite(c, c.Host)
+	if ierr != nil {
+		s.inviteErr.Store(ierr.Error())
+	} else {
+		s.inviteErr.Store("")
+	}
 	if s.stop != nil && s.hash == h {
 		return nil
 	}
@@ -193,9 +218,11 @@ var announceWait = time.Second
 // a socket is bound to the network's interface (macOS, Windows), after
 // the device moved to another network. Devices connect again.
 func (s *Server) Rebind() error {
+	s.op.Lock()
+	defer s.op.Unlock()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.conf == nil {
+	if s.closed || s.conf == nil {
 		return nil
 	}
 	s.halt()
@@ -208,8 +235,32 @@ func (s *Server) Rebind() error {
 	return nil
 }
 
-// Close stops the server.
-func (s *Server) Close() { _ = s.Apply(nil) }
+// Close stops the server for good: Apply and Rebind do nothing after it.
+func (s *Server) Close() {
+	s.op.Lock()
+	defer s.op.Unlock()
+	_ = s.apply(nil)
+	s.closed = true
+}
+
+// NetworkChanged looks at this computer's own addresses again (devices
+// may not reach them).
+func (s *Server) NetworkChanged() { s.local.Store(ownAddrs()) }
+
+// interfaceAddrs lists this computer's addresses; tests replace it.
+var interfaceAddrs = net.InterfaceAddrs
+
+// ownAddrs are the addresses of this computer's interfaces.
+func ownAddrs() *map[netip.Addr]bool {
+	m := map[netip.Addr]bool{}
+	addrs, _ := interfaceAddrs()
+	for _, a := range addrs {
+		if p, err := netip.ParsePrefix(a.String()); err == nil {
+			m[p.Addr().Unmap()] = true
+		}
+	}
+	return &m
+}
 
 func hashOf(c *config.Server, base bool) string {
 	cc := *c
@@ -250,6 +301,9 @@ func (s *Server) update(c *config.Server, h, inv string) error {
 		return fmt.Errorf("snakey server: %w", err)
 	}
 	old := s.live.Load()
+	if old == nil || s.allow == nil {
+		return errors.New("snakey server: not running")
+	}
 	if err := s.allow.Replace(nb.devs); err != nil {
 		s.err = err.Error()
 		return fmt.Errorf("snakey server: %w", err)
@@ -313,8 +367,10 @@ func (s *Server) start(c *config.Server) (func(), error) {
 	}
 	router := tunnel.NewRouter(br, s.log)
 	go router.Run()
-	s.live.Store(b)
-	s.allow = allow
+	// s.live is set only once every listener is up, so a server that
+	// fails to start names no devices (a device that connects in the
+	// moment between is refused and tries again).
+	s.local.Store(ownAddrs())
 	ep := &tunnel.Endpoint{
 		Identity: b.id,
 		Allow:    allow,
@@ -332,7 +388,6 @@ func (s *Server) start(c *config.Server) (func(), error) {
 		Log:      s.log,
 		Invite:   func(auth.Device) string { return s.told() },
 	}
-	s.ep = ep
 	ep.Serve = func(ts tunnel.Session) error {
 		from := ""
 		if u := ts.Underlay(); u.IsValid() {
@@ -368,12 +423,14 @@ func (s *Server) start(c *config.Server) (func(), error) {
 		br.Close()
 		stk.Close()
 	}
-	// Viper, Cobra and Boa listen on IPv4: on macOS and Windows a
-	// dual-stack socket would need both families' interface options to
-	// stay outside the capture. Mamba opens one socket per family.
+	// Each listens on every address of both families: Viper, Cobra and
+	// Boa on one dual-stack socket, which Control sees as udp6/tcp6
+	// (it sets the IPv6 option and, on Windows, the IPv4 one too; on
+	// macOS IPV6_BOUND_IF binds the whole socket, IPv4-mapped traffic
+	// included), Mamba on one socket per family.
 	port := strconv.Itoa(c.Port)
 	if !c.NoViper {
-		fast, err := transport.ListenFastWith("0.0.0.0:"+port, b.knock, ep, b.cc, transport.FastOptions{Control: s.o.Control})
+		fast, err := transport.ListenFastWith(":"+port, b.knock, ep, b.cc, transport.FastOptions{Control: s.o.Control})
 		if err != nil {
 			closeAll()
 			return nil, fmt.Errorf("UDP port %d (Viper): %w", c.Port, err)
@@ -391,7 +448,7 @@ func (s *Server) start(c *config.Server) (func(), error) {
 		s.offload = [2]bool{gso, gro}
 	}
 	if c.CobraPort != 0 {
-		cs, err := cobra.Listen("0.0.0.0:"+strconv.Itoa(c.CobraPort), cobra.Config{Key: b.mkey, Passthrough: c.Passthrough, Control: s.o.Control, Device: mambaDevice}, ep)
+		cs, err := cobra.Listen(":"+strconv.Itoa(c.CobraPort), cobra.Config{Key: b.mkey, Passthrough: c.Passthrough, Control: s.o.Control, Device: mambaDevice}, ep)
 		if err != nil {
 			closeAll()
 			return nil, fmt.Errorf("TCP port %d (Cobra): %w", c.CobraPort, err)
@@ -399,7 +456,7 @@ func (s *Server) start(c *config.Server) (func(), error) {
 		closers = append(closers, func() { cs.Close() })
 	}
 	if c.WS {
-		ln, err := (&net.ListenConfig{Control: s.o.Control}).Listen(context.Background(), "tcp4", "0.0.0.0:"+port)
+		ln, err := (&net.ListenConfig{Control: s.o.Control}).Listen(context.Background(), "tcp", ":"+port)
 		if err != nil {
 			closeAll()
 			return nil, fmt.Errorf("TCP port %d (Boa): %w", c.Port, err)
@@ -419,6 +476,9 @@ func (s *Server) start(c *config.Server) (func(), error) {
 		go hs.Serve(tln)
 		closers = append(closers, func() { hs.Close() })
 	}
+	// Up: devices are named and the session handlers find the server.
+	s.live.Store(b)
+	s.allow, s.ep = allow, ep
 	s.o.Logf("snakey server listening: network %s, Viper %v (UDP %d), Boa %v (TCP %d), Mamba %d, Cobra %d, %d device(s)",
 		b.gw, !c.NoViper, c.Port, c.WS, c.Port, c.MambaPort, c.CobraPort, len(b.devs))
 	return func() {
@@ -454,11 +514,8 @@ func (s *Server) Status() Status {
 		if gw, err := gateway(c); err == nil {
 			st.Address = gw.String()
 		}
-		if inv, err := Invite(c, c.Host); err == nil {
-			st.Invite = inv
-		} else {
-			st.InviteError = err.Error()
-		}
+		st.Invite = s.told()
+		st.InviteError, _ = s.inviteErr.Load().(string)
 		if st.Running && c.MambaPort != 0 {
 			st.GSO, st.GRO = s.offload[0], s.offload[1]
 		}

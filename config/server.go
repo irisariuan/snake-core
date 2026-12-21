@@ -166,6 +166,9 @@ func (s *Server) Validate() error {
 		return nil
 	}
 	s.Host = strings.TrimSpace(s.Host)
+	if strings.ContainsAny(s.Host, "/ ") || strings.Count(s.Host, ":") == 1 || strings.HasPrefix(s.Host, "[") {
+		return fmt.Errorf("server: host %q: write a name or an address without a port (the ports are set apart)", s.Host)
+	}
 	addr := s.Address
 	if addr == "" {
 		addr = DefaultServerAddress
@@ -175,8 +178,9 @@ func (s *Server) Validate() error {
 		return fmt.Errorf("server: the tunnel network must be an IPv4 address with a prefix length of 16 to 30, like %s", DefaultServerAddress)
 	}
 	for _, r := range s.Routes {
-		if _, err := netip.ParsePrefix(strings.TrimSpace(r)); err != nil {
-			return fmt.Errorf("server: route %q is not a network like 192.168.1.0/24", r)
+		p, err := netip.ParsePrefix(strings.TrimSpace(r))
+		if err != nil || !p.Addr().Is4() {
+			return fmt.Errorf("server: route %q is not an IPv4 network like 192.168.1.0/24 (devices get IPv4 addresses only)", r)
 		}
 	}
 	names := map[string]bool{}

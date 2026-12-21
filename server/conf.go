@@ -74,10 +74,17 @@ func Fill(c *config.Server) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	// A device whose address is outside the tunnel network (the network
+	// was changed) gets a new one.
+	network := gw.Masked()
 	var used []netip.Addr
-	for _, d := range c.Devices {
-		if a, err := netip.ParseAddr(d.Address); err == nil {
+	for i, d := range c.Devices {
+		a, err := netip.ParseAddr(d.Address)
+		if err == nil && network.Contains(a) && a != network.Addr() && a != lastAddr(network) {
 			used = append(used, a)
+		} else if d.Address != "" {
+			c.Devices[i].Address = ""
+			changed = true
 		}
 	}
 	for i, d := range c.Devices {

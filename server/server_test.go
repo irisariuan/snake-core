@@ -73,6 +73,10 @@ type world struct {
 
 func newWorld(t *testing.T, mutate func(*config.Server)) *world {
 	t.Helper()
+	// The test hosts listen on this machine's own address, which
+	// devices may not reach: here it stands in for another host.
+	interfaceAddrs = func() ([]net.Addr, error) { return nil, nil }
+	t.Cleanup(func() { interfaceAddrs = net.InterfaceAddrs })
 	w := &world{t: t, eng: engine.New(plat{})}
 	w.srv = New(Options{
 		Handler: w.eng,
@@ -309,6 +313,10 @@ func TestDest(t *testing.T) {
 	phone := netip.AddrPortFrom(netip.MustParseAddr(w.conf.Devices[0].Address), 5555)
 	resolver := netip.MustParseAddrPort("192.168.1.1:53")
 	w.srv.o.Resolver = func() (netip.AddrPort, bool) { return resolver, true }
+	interfaceAddrs = func() ([]net.Addr, error) {
+		return []net.Addr{&net.IPNet{IP: net.IPv4(192, 168, 1, 50), Mask: net.CIDRMask(24, 32)}}, nil
+	}
+	w.srv.NetworkChanged()
 	for _, tc := range []struct {
 		src, dst string
 		want     string // "" refused
@@ -327,6 +335,7 @@ func TestDest(t *testing.T) {
 		{phone.String(), "169.254.169.254:80", ""},
 		{phone.String(), "[fe80::1]:80", ""},
 		{phone.String(), "198.18.0.2:53", ""},
+		{phone.String(), "192.168.1.50:22", ""}, // this computer's own address
 		{"10.98.0.77:5555", "93.184.216.34:443", ""},
 	} {
 		got, ok := w.srv.dest(netip.MustParseAddrPort(tc.src), netip.MustParseAddrPort(tc.dst))

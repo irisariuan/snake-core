@@ -3,6 +3,7 @@ package daemon
 import (
 	"errors"
 	"net/netip"
+	"slices"
 
 	"github.com/irisariuan/snake-core/config"
 	"github.com/irisariuan/snake-core/platform"
@@ -25,6 +26,10 @@ import (
 type ServerView struct {
 	Config *config.Server `json:"config"`
 	Status server.Status  `json:"status"`
+	// FileError: the server's file could not be read. PUT is refused
+	// until it is fixed or removed, so the server's keys (which its
+	// devices trust) are not replaced by new ones.
+	FileError string `json:"file_error,omitempty"`
 }
 
 // newServer makes the server (off) and lets the engine name its devices.
@@ -46,6 +51,9 @@ func (d *Daemon) startServer() {
 	c, err := config.LoadServer(path)
 	if err != nil {
 		d.logf("snakey server: %v", err)
+		d.mu.Lock()
+		d.srvLoadErr = err.Error()
+		d.mu.Unlock()
 		return
 	}
 	if c == nil {
@@ -73,8 +81,8 @@ func (d *Daemon) startServer() {
 func (d *Daemon) Server() ServerView {
 	d.mu.Lock()
 	c := d.srvConf
+	v := ServerView{FileError: d.srvLoadErr}
 	d.mu.Unlock()
-	v := ServerView{}
 	if d.srv != nil {
 		v.Status = d.srv.Status()
 	}
@@ -95,9 +103,15 @@ func (d *Daemon) SetServer(c *config.Server) error {
 	d.srvMu.Lock()
 	defer d.srvMu.Unlock()
 	d.mu.Lock()
-	old := d.srvConf
+	old, loadErr := d.srvConf, d.srvLoadErr
 	d.mu.Unlock()
+	if loadErr != "" {
+		return errors.New("the server's file could not be read (" + loadErr + "): fix or remove " + config.ServerPath(d.path) + " and restart the helper")
+	}
 	c.KeepSecrets(old)
+	if (c.Cert == "") != (c.Key == "") {
+		return errors.New("the server's certificate and key go together: send both or neither")
+	}
 	if err := c.Validate(); err != nil {
 		return err
 	}
@@ -122,11 +136,28 @@ func (d *Daemon) SetServer(c *config.Server) error {
 	return d.srv.Apply(c)
 }
 
-// rebindServer gives the server new sockets after a network change
-// where they are bound to the network's interface (macOS, Windows).
+// serverStatus is the server's state, nil when none is set up.
+func (d *Daemon) serverStatus() *server.Status {
+	d.mu.Lock()
+	has := d.srvConf != nil
+	d.mu.Unlock()
+	if !has || d.srv == nil {
+		return nil
+	}
+	st := d.srv.Status()
+	return &st
+}
+
+// rebindServer follows a network change: the server looks at this
+// computer's addresses again, and gets new sockets where they are bound
+// to the network's interface (macOS, Windows).
 func (d *Daemon) rebindServer() {
+	if d.srv == nil {
+		return
+	}
+	d.srv.NetworkChanged()
 	lc, ok := d.sys.(platform.ListenControl)
-	if !ok || !lc.ListenFollowsNetwork() || d.srv == nil {
+	if !ok || !lc.ListenFollowsNetwork() {
 		return
 	}
 	if err := d.srv.Rebind(); err != nil {
@@ -135,23 +166,43 @@ func (d *Daemon) rebindServer() {
 }
 
 // serverResolver is where the devices' lookups sent to the server's own
-// address go: a resolver of the real network.
+// address go: a resolver of the real network, never one on this
+// computer (a local stub such as systemd-resolved's 127.0.0.53 would
+// ask again as this computer, and a tunnel cannot reach it) nor a
+// link-local one. IPv4 first, as the engine picks real resolvers.
 func (d *Daemon) serverResolver() (netip.AddrPort, bool) {
 	if m, ok := d.sys.(interface {
 		RealResolver(netip.AddrPort) netip.AddrPort
 	}); ok {
 		r := m.RealResolver(netip.AddrPortFrom(platform.DNS4, 53))
-		return r, r.Addr() != platform.DNS4
+		return r, r.Addr() != platform.DNS4 && usableResolver(r.Addr())
 	}
 	var all []netip.Addr
 	if rs, ok := d.sys.(platform.ResolverSource); ok {
 		all = rs.Resolvers()
 	} else {
 		all = platform.ResolvConf("/etc/resolv.conf")
+		if !slices.ContainsFunc(all, usableResolver) {
+			// systemd-resolved: its stub in /etc/resolv.conf, the
+			// real resolvers here.
+			all = platform.ResolvConf("/run/systemd/resolve/resolv.conf")
+		}
 	}
-	for _, a := range all {
-		if a = a.Unmap(); a != platform.DNS4 && a != platform.DNS6 {
-			return netip.AddrPortFrom(a, 53), true
+	return pickResolver(all)
+}
+
+func usableResolver(a netip.Addr) bool {
+	a = a.Unmap()
+	return a.IsValid() && !a.IsLoopback() && !a.IsUnspecified() && !a.IsLinkLocalUnicast() &&
+		a != platform.DNS4 && a != platform.DNS6
+}
+
+func pickResolver(all []netip.Addr) (netip.AddrPort, bool) {
+	for _, want4 := range []bool{true, false} {
+		for _, a := range all {
+			if a = a.Unmap(); usableResolver(a) && a.Is4() == want4 {
+				return netip.AddrPortFrom(a, 53), true
+			}
 		}
 	}
 	return netip.AddrPort{}, false
