@@ -91,7 +91,8 @@ type Server struct {
 	// inviteErr says why there is no invite (string).
 	inviteErr atomic.Value
 	// local are this computer's own addresses, which devices may not
-	// reach (see dest); refreshed at start and by NetworkChanged.
+	// reach (see dest); refreshed at start, by NetworkChanged, by recheck
+	// and when older than localMaxAge.
 	local     atomic.Pointer[ownSet]
 	localBusy atomic.Bool
 }
@@ -467,8 +468,8 @@ func (s *Server) start(c *config.Server) (func(), error) {
 		return nil, err
 	}
 	// Also checked here: the file may be written by hand, and this
-	// computer may have joined such a network since (it starts again
-	// on the next network change on macOS and Windows).
+	// computer may have joined such a network since (recheck starts it
+	// once this computer has left that network).
 	if err := overlapsLocal(b.gw); err != nil {
 		return nil, err
 	}
