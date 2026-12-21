@@ -55,8 +55,12 @@ type win struct {
 	unwatch []func() error // the change callbacks' Unregister
 
 	fwMu sync.Mutex
-	fw   *forwarding // gateway mode's changes (forward_windows.go)
-	wfp  *wf.Session // open while gateway mode runs
+	// fwClosed: Close ran, interfaceBack does nothing more; fwBack
+	// counts the interfaceBack calls running.
+	fwClosed bool
+	fwBack   sync.WaitGroup
+	fw       *forwarding // gateway mode's changes (forward_windows.go)
+	wfp      *wf.Session // open while gateway mode runs
 }
 
 // adapterGUID keeps the adapter the same one across starts, so Windows
@@ -102,7 +106,10 @@ func Open(name string) (System, error) {
 	// Gateway mode's changes that a helper that died left behind; the
 	// adapter first, in case its forwarding setting outlived it. What
 	// cannot be undone now stays recorded (cleanupForwarding).
-	if err := cleanupForwarding(nil, false); err != nil {
+	fwState.Lock()
+	err = cleanupForwarding(nil, false)
+	fwState.Unlock()
+	if err != nil {
 		log.Printf("gateway: left over from before, not undone yet: %v", err)
 	}
 	if err := w.configure(); err != nil {
@@ -127,10 +134,19 @@ func (w *win) watch() {
 	}
 	// An interface that comes (back): forwarding it had before gateway
 	// mode, when it was missing at cleanup, is put back now (see
-	// restoreGoneLocked), whether gateway mode runs or not.
+	// restoreGoneLocked), whether gateway mode runs or not, while
+	// routing is on; otherwise at the next start.
 	if cb, err := winipcfg.RegisterInterfaceChangeCallback(func(t winipcfg.MibNotificationType, ifc *winipcfg.MibIPInterfaceRow) {
-		if t == winipcfg.MibAddInstance && ifc != nil && ifc.InterfaceLUID != w.luid {
-			go w.interfaceBack()
+		if t == winipcfg.MibAddInstance && ifc != nil && ifc.Family == windows.AF_INET && ifc.InterfaceLUID != w.luid {
+			w.fwMu.Lock()
+			closed := w.fwClosed
+			if !closed {
+				w.fwBack.Add(1)
+			}
+			w.fwMu.Unlock()
+			if !closed {
+				go func() { defer w.fwBack.Done(); w.interfaceBack() }()
+			}
 		}
 	}); err == nil {
 		w.unwatch = append(w.unwatch, cb.Unregister)
@@ -495,12 +511,16 @@ func (w *win) App(network string, src, dst netip.AddrPort) config.App {
 // capture closes.
 func (w *win) Close() error {
 	w.fwMu.Lock()
+	w.fwClosed = true
+	fwState.Lock()
 	w.unforwardLocked()
+	fwState.Unlock()
 	w.fwMu.Unlock()
 	for _, un := range w.unwatch {
 		un()
 	}
 	w.unwatch = nil
+	w.fwBack.Wait()
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	for ep, luid := range w.endpoints {

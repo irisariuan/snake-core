@@ -196,7 +196,10 @@ func pfRules(ins []fwIn, capture string, self netip.Addr) string {
 		devs[i] = strings.Join(d, ", ")
 		fmt.Fprintf(&b, "table <snake-gw-devs%d> const { %s }\ntable <snake-gw-nets%d> const { %s }\n", i, devs[i], i, strings.Join(ns, ", "))
 	}
-	// Before any pass: the order of ins must not matter.
+	// Before any pass: the order of ins must not matter. The capture
+	// never sends with a device's source (it answers a device as the
+	// host it reached, and reaches other devices as this computer), so
+	// these drop nothing it sends.
 	for i, in := range ins {
 		fmt.Fprintf(&b, "block drop in quick on ! %s inet from <snake-gw-devs%d>\n", in.Lan, i)
 	}

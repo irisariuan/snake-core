@@ -103,7 +103,9 @@ func (d *darwin) Forward(ins []ForwardIn) error {
 		// pf ties the devices to lan: this computer on the same network
 		// through another interface (Ethernet and Wi-Fi at once) would
 		// lose that network there.
-		if other := alsoOn(in.Lan, in.Nets); other != "" {
+		if other, err := alsoOn(in.Lan, in.Nets); err != nil {
+			return err
+		} else if other != "" {
 			return fmt.Errorf("%s is on %s's network too: use one of them", other, in.Lan)
 		}
 		want = append(want, fwIn{Lan: in.Lan, Nets: in.Nets, Own: own})
@@ -147,31 +149,34 @@ func (d *darwin) Forward(ins []ForwardIn) error {
 	return nil
 }
 
-// alsoOn is another interface of this computer with an IPv4 address in
-// nets ("": none).
-func alsoOn(lan string, nets []netip.Prefix) string {
+// alsoOn is another up interface of this computer on a network that
+// overlaps nets ("": none).
+func alsoOn(lan string, nets []netip.Prefix) (string, error) {
 	ifs, err := net.Interfaces()
 	if err != nil {
-		return ""
+		return "", err
 	}
 	for _, ifc := range ifs {
 		if ifc.Name == lan || ifc.Flags&net.FlagUp == 0 {
 			continue
 		}
-		addrs, _ := ifc.Addrs()
+		addrs, err := ifc.Addrs()
+		if err != nil {
+			return "", fmt.Errorf("interface %s: %w", ifc.Name, err)
+		}
 		for _, a := range addrs {
 			p, err := netip.ParsePrefix(a.String())
 			if err != nil || !p.Addr().Is4() {
 				continue
 			}
 			for _, n := range nets {
-				if n.Contains(p.Addr()) {
-					return ifc.Name
+				if n.Overlaps(p.Masked()) {
+					return ifc.Name, nil
 				}
 			}
 		}
 	}
-	return ""
+	return "", nil
 }
 
 func sameIns(a, b []fwIn) bool {

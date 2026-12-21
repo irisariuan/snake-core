@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/netip"
 	"slices"
+	"sync"
 	"syscall"
 	"time"
 
@@ -97,6 +98,11 @@ var (
 	fwRuleOwn  = wf.RuleID{Data1: 0x536e616b, Data2: 0x6567, Data3: 0x7738, Data4: [8]byte{0x9a, 0x21, 0x73, 0x6e, 0x61, 0x6b, 0x65, 0x17}}
 )
 
+// fwState is held for any work on gateway mode's record and WFP objects,
+// so that two instances in one process (the app stopped and started
+// again) never interleave: after w.fwMu where both are held.
+var fwState sync.Mutex
+
 // fwMaxIns is how many interfaces' devices Forward takes: each has
 // filters of its own, with keys made from fwRuleLan, fwRuleDevs and
 // fwRuleOwn by their place (ruleFor).
@@ -152,6 +158,8 @@ func sameIn(a, b winIn) bool {
 func (w *win) Forward(ins []ForwardIn) error {
 	w.fwMu.Lock()
 	defer w.fwMu.Unlock()
+	fwState.Lock()
+	defer fwState.Unlock()
 	if len(ins) == 0 {
 		return w.unforwardLocked()
 	}
@@ -308,6 +316,11 @@ func (w *win) restoreGoneLocked(fw *forwarding) {
 func (w *win) interfaceBack() {
 	w.fwMu.Lock()
 	defer w.fwMu.Unlock()
+	if w.fwClosed {
+		return
+	}
+	fwState.Lock()
+	defer fwState.Unlock()
 	if w.fw != nil {
 		w.restoreGoneLocked(w.fw)
 		return
@@ -450,7 +463,10 @@ func addObjects(s *wf.Session, fw *forwarding) error {
 }
 
 // filterRules are gateway mode's WFP filters (see the top of the file):
-// the forward and inbound ones once, the lan ones per interface.
+// the forward and inbound ones once, the lan ones per interface. The
+// capture never sends with a device's source (it answers a device as
+// the host it reached, and reaches other devices as this computer), so
+// fwRuleOut dropping such packets keeps nothing from working.
 // Matches on different fields must all hold, on the same field one.
 func filterRules(fw *forwarding) []*wf.Rule {
 	var from, to []*wf.Match
@@ -591,7 +607,11 @@ func cleanupForwarding(mine *forwarding, force bool) error {
 
 // CleanupGateway undoes what gateway mode left behind, for good: for
 // the helper's uninstall (no helper will start again to finish it).
-func CleanupGateway() error { return cleanupForwarding(nil, true) }
+func CleanupGateway() error {
+	fwState.Lock()
+	defer fwState.Unlock()
+	return cleanupForwarding(nil, true)
+}
 
 // readState is the record of gateway mode's changes (nil: none).
 func readState() (*forwarding, error) {
