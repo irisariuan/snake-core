@@ -21,6 +21,8 @@ import (
 	"github.com/irisariuan/snake-core/decide"
 	"github.com/irisariuan/snake-core/engine"
 	"github.com/irisariuan/snake-core/gateway"
+	"github.com/irisariuan/snake-core/inbound"
+	"github.com/irisariuan/snake-core/keepawake"
 	"github.com/irisariuan/snake-core/ovpn"
 	"github.com/irisariuan/snake-core/ovpnsrv"
 	"github.com/irisariuan/snake-core/platform"
@@ -55,7 +57,11 @@ type Daemon struct {
 	// srvLoadErr: the server's file could not be read; it is kept as
 	// it is (its keys are the devices' trust) until that is fixed.
 	srvLoadErr string
-	logf       func(string, ...any)
+	// awake keeps the computer awake while it serves; servingSt is what
+	// that and the firewall rules came to (serving.go).
+	awake     keepawake.Lock
+	servingSt ServingStatus
+	logf      func(string, ...any)
 
 	// applying is held for a whole apply, so two never interleave;
 	// mu is only held for short reads and swaps, so status calls do not
@@ -145,6 +151,10 @@ func (d *Daemon) Close() {
 	}
 	if d.gw != nil {
 		d.gw.Close()
+	}
+	d.awake.Release()
+	if err := inbound.Set(ServingRules, nil); err != nil {
+		d.logf("%v", err)
 	}
 	d.sys.Close()
 	d.cap.Close()

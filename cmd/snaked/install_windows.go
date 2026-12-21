@@ -18,6 +18,8 @@ import (
 	"unsafe"
 
 	"github.com/Microsoft/go-winio"
+	"github.com/irisariuan/snake-core/daemon"
+	"github.com/irisariuan/snake-core/inbound"
 	"github.com/irisariuan/snake-core/ovpnsrv"
 	"github.com/irisariuan/snake-core/platform"
 	"golang.org/x/sys/windows"
@@ -162,6 +164,10 @@ func uninstall([]string) error {
 	// left them: no helper starts again to undo them.
 	if err := platform.CleanupGateway(); err != nil {
 		fmt.Fprintln(os.Stderr, "snaked: gateway mode:", err)
+	}
+	// The server's firewall rules, if the helper died with them.
+	if err := inbound.Set(daemon.ServingRules, nil); err != nil {
+		fmt.Fprintln(os.Stderr, "snaked:", err)
 	}
 	dir := programDir()
 	os.Remove(filepath.Join(dir, "snaked.exe"))

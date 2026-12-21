@@ -57,7 +57,7 @@ jobs:
           sudo apt-get update -q
           sudo apt-get install -y -q --no-install-recommends libasio-dev libfmt-dev liblz4-dev libssl-dev openvpn
           go vet -tags openvpn3 ./...
-          sudo env "PATH=$PATH" go test -tags openvpn3 -count=1 -v ./ovpn ./ovpnsrv
+          sudo env "PATH=$PATH" go test -tags openvpn3 -count=1 -v ./ovpn ./ovpnsrv ./keepawake
           # The same with packets handed over by calls, as on Windows.
           sudo env "PATH=$PATH" go test -tags "openvpn3 ovpnextern" -count=1 -v ./ovpn
       - name: end to end, OpenVPN tunnel (Linux)
