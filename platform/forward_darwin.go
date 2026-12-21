@@ -56,8 +56,10 @@ type forwarding struct {
 	Old  map[string]string `json:"old"` // sysctl name -> value before
 	// Capture is the utun the devices' packets may leave through.
 	Capture string `json:"capture"`
-	// Tokens are pf's enable references (pfctl -E), released when done.
-	Tokens []string `json:"tokens,omitempty"`
+	// Ref is our pf enable reference (pfctl -E): its token and the pid
+	// of the pfctl that took it, which pf keeps with it (a freed
+	// token's value can come back as another program's).
+	Ref *pfRef `json:"ref,omitempty"`
 }
 
 func sysctlGet(name string) (string, error) {
@@ -114,7 +116,7 @@ func (d *darwin) Forward(lan string, nets []netip.Prefix) error {
 		// (pfctl -d drops every reference, pf_ioctl.c DIOCSTOP), our
 		// reference gone, the rules flushed, or a main ruleset that no
 		// longer evaluates them (pfOnLocked refuses that).
-		if !pfEnabled() || !tokenLive(fw.Tokens) || !anchorLoaded() || !mainEvaluates() {
+		if !pfEnabled() || !refLive(fw.Ref) || !anchorLoaded() || !mainEvaluates() {
 			if err := d.pfOnLocked(fw); err != nil {
 				return err
 			}
@@ -152,35 +154,48 @@ func (d *darwin) Forward(lan string, nets []netip.Prefix) error {
 // before it is used) and loads the rules, once macOS's ruleset is seen
 // to evaluate the anchor. d.fwMu is held.
 func (d *darwin) pfOnLocked(fw *forwarding) error {
-	on := pfEnabled()
-	if !on || !tokenLive(fw.Tokens) {
-		// pfctl -d freed every token, and a freed token's value can be
-		// given to another program's next one (VM_KERNEL_ADDRHASH of
-		// its memory, pf_ioctl.c generate_token): ours are forgotten,
-		// never released, so no other program's reference is dropped.
-		fw.Tokens = nil
-		if err := writeState(fw); err != nil {
-			return err
-		}
-		out, err := run("pfctl", "-E")
-		if err != nil {
-			return err
-		}
-		tok := tokenOf(out)
-		if tok == "" {
-			return fmt.Errorf("pfctl -E gave no token: %s", strings.TrimSpace(out))
-		}
-		fw.Tokens = []string{tok}
-		if err := writeState(fw); err != nil {
-			return err
-		}
-	}
 	// The rules work only where the main ruleset steps into com.apple's
 	// anchors (macOS's /etc/pf.conf does; another firewall's may not).
+	// Checked first: without it pf is not switched on at all.
 	if !mainEvaluates() {
 		return errors.New(`pf's ruleset does not evaluate anchor "com.apple/*" (was /etc/pf.conf replaced?): gateway mode cannot keep the devices to the policies`)
 	}
+	if !pfEnabled() || !refLive(fw.Ref) {
+		// Gone (pfctl -d frees every reference): forgotten, never
+		// released, so no other program's reference is dropped.
+		fw.Ref = nil
+		if err := writeState(fw); err != nil {
+			return err
+		}
+		ref, err := pfEnable()
+		if err != nil {
+			return err
+		}
+		fw.Ref = ref
+		if err := writeState(fw); err != nil {
+			return err
+		}
+	}
 	return loadAnchor(pfRules(fw.Lan, fw.Capture, Addr4.Addr(), fw.Nets, fw.Own))
+}
+
+// pfEnable takes a pf enable reference (pfctl -E).
+func pfEnable() (*pfRef, error) {
+	cmd := exec.Command("pfctl", "-E")
+	var out strings.Builder
+	cmd.Stdout, cmd.Stderr = &out, &out
+	if err := cmd.Start(); err != nil {
+		return nil, err
+	}
+	pid := cmd.Process.Pid
+	if err := cmd.Wait(); err != nil {
+		return nil, fmt.Errorf("pfctl -E: %v: %s", err, strings.TrimSpace(out.String()))
+	}
+	tok := tokenOf(out.String())
+	if tok == "" {
+		return nil, fmt.Errorf("pfctl -E gave no token: %s", strings.TrimSpace(out.String()))
+	}
+	return &pfRef{Token: tok, PID: pid}, nil
 }
 
 var mainAnchorRe = regexp.MustCompile(`(?m)^anchor "com\.apple/\*"`)
@@ -192,25 +207,21 @@ func mainEvaluates() bool {
 	return err == nil && mainAnchorRe.MatchString(out)
 }
 
-// tokenLive: our pf reference is still held (pfctl -s References lists
-// the references, DIOCGETSTARTERS). An answer without any token value
-// in it says nothing either way.
-func tokenLive(tokens []string) bool {
-	if len(tokens) == 0 {
+// refLive: pf still holds ref, by token and pid. pfctl -s References
+// lists the references (DIOCGETSTARTERS, which fails when there are
+// none). An answer in a form not understood counts as held: taking a
+// new reference every look would pile them up.
+func refLive(ref *pfRef) bool {
+	if ref == nil {
 		return false
 	}
 	out, err := run("pfctl", "-s", "References")
 	if err != nil {
-		return true
+		return false
 	}
-	vals := longNumRe.FindAllString(out, -1)
-	if len(vals) == 0 {
-		return true
-	}
-	return slices.Contains(vals, tokens[len(tokens)-1])
+	refs, known := references(out)
+	return !known || slices.Contains(refs, *ref)
 }
-
-var longNumRe = regexp.MustCompile(`\b\d{6,}\b`)
 
 func pfEnabled() bool {
 	out, err := run("pfctl", "-s", "info")
@@ -274,8 +285,12 @@ func cleanupForwarding() error {
 		}
 	}
 	run("pfctl", "-a", pfAnchor, "-F", "all")
-	for _, tok := range fw.Tokens {
-		run("pfctl", "-X", tok)
+	// Released only while pf still lists it as ours (token and pid).
+	if fw.Ref != nil {
+		out, _ := run("pfctl", "-s", "References")
+		if refs, _ := references(out); slices.Contains(refs, *fw.Ref) {
+			run("pfctl", "-X", fw.Ref.Token)
+		}
 	}
 	if err := os.Remove(stateFile); err != nil {
 		errs = append(errs, err)

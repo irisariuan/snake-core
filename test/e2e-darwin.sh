@@ -248,10 +248,17 @@ pfctl -a com.apple/000.snake.gateway -s rules 2>/dev/null
 check "gateway: pf rules loaded" "$(pfctl -a com.apple/000.snake.gateway -s rules 2>/dev/null | grep -c 'snake-gw-devs')" "3"
 check "gateway: the capture's address is guarded" "$(pfctl -a com.apple/000.snake.gateway -s rules 2>/dev/null | grep -c '198.18.0.1')" "2"
 echo "--- pfctl -s References"; pfctl -s References 2>&1 | head -12
-TOK1=$(sed -n 's/.*"tokens":\[\([^]]*\)\].*/\1/p' /var/run/snake-gateway.json)
+tok() { sed -n 's/.*"ref":{"token":"\([0-9]*\)".*/\1/p' /var/run/snake-gateway.json; }
+TOK1=$(tok)
 check "gateway: our pf reference is recorded" "$([ -n "$TOK1" ] && echo yes)" "yes"
 sleep 6
-check "gateway: our pf reference is kept, not taken again" "$(sed -n 's/.*"tokens":\[\([^]]*\)\].*/\1/p' /var/run/snake-gateway.json)" "$TOK1"
+check "gateway: our pf reference is kept, not taken again" "$(tok)" "$TOK1"
+check "gateway: pf lists our reference" "$(pfctl -s References 2>/dev/null | grep -c "$TOK1")" "1"
+# Our reference released behind our back: the next look takes another.
+pfctl -X "$TOK1" >/dev/null 2>&1
+sleep 6
+check "gateway: a new pf reference after ours was released" "$([ -n "$(tok)" ] && [ "$(tok)" != "$TOK1" ] && echo yes)" "yes"
+check "gateway: pf on with the rules after that" "$(pfctl -s info 2>/dev/null | grep -c 'Status: Enabled')$(pfctl -a com.apple/000.snake.gateway -s rules 2>/dev/null | grep -c 'snake-gw-devs')" "13"
 check "gateway: tunnel still works for this computer" "$($T get 10.9.0.1:80 | cut -d: -f1)" "tunnel 10.9.0.2"
 check "gateway: lookups still work for this computer" "$([ "$(dscacheutil -q host -a name www.github.com | grep -c 'ip_address')" -gt 0 ] && echo yes)" "yes"
 # Another program switches pf off: the next look puts it back.

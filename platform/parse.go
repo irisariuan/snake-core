@@ -5,6 +5,8 @@ import (
 	"net/netip"
 	"os"
 	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -164,6 +166,46 @@ func tokenOf(out string) string {
 		return m[1]
 	}
 	return ""
+}
+
+// references reads pfctl -s References on macOS:
+//
+//	TOKENS:
+//	PID      Process Name                 TOKEN                    TIMESTAMP
+//	4635     pfctl                        15478970101416328736     0 days 00:00:00
+//
+// known is false for any other form.
+func references(out string) (refs []pfRef, known bool) {
+	lines := strings.Split(out, "\n")
+	for i, line := range lines {
+		f := strings.Fields(line)
+		if len(f) < 3 || f[0] != "PID" || !slices.Contains(f, "TOKEN") {
+			continue
+		}
+		known = true
+		for _, row := range lines[i+1:] {
+			r := strings.Fields(row)
+			// pid, name (words), token, then "N days HH:MM:SS".
+			if len(r) < 6 {
+				continue
+			}
+			pid, err := strconv.Atoi(r[0])
+			tok := r[len(r)-4]
+			if err != nil || strings.Trim(tok, "0123456789") != "" {
+				continue
+			}
+			refs = append(refs, pfRef{Token: tok, PID: pid})
+		}
+		break
+	}
+	return refs, known
+}
+
+// pfRef is a pf enable reference (macOS): its token and the pid of the
+// program that took it.
+type pfRef struct {
+	Token string `json:"token"`
+	PID   int    `json:"pid"`
 }
 
 // routeFailed reads the output of macOS's route command, which exits 0
