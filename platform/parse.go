@@ -170,6 +170,9 @@ type fwIn struct {
 //     through lan nor any other interface (another VPN's, a bridge's,
 //     another interface's devices), where they would pass the policies
 //     by. Each interface (ins) has its own devices and networks.
+//   - Packets from them may arrive only on their own interface: pf
+//     does not tie a source address to an interface, and a device on
+//     one could pose as another interface's.
 //   - Packets to them may arrive only from lan or the capture: macOS
 //     forwards between all interfaces, and other networks may not reach
 //     the devices through this computer.
@@ -191,10 +194,11 @@ func pfRules(ins []fwIn, capture string, self netip.Addr) string {
 		}
 		fmt.Fprintf(&b, `table <snake-gw-devs%d> const { %s }
 table <snake-gw-nets%d> const { %s }
+block drop in quick on ! %s inet from <snake-gw-devs%d>
 block drop out quick on ! %s inet from <snake-gw-devs%d> to ! <snake-gw-nets%d>
 pass in quick on %s inet to <snake-gw-devs%d> no state
 block drop in quick on ! %s inet to <snake-gw-devs%d>
-`, i, strings.Join(devs, ", "), i, strings.Join(ns, ", "), capture, i, i, capture, i, in.Lan, i)
+`, i, strings.Join(devs, ", "), i, strings.Join(ns, ", "), in.Lan, i, capture, i, i, capture, i, in.Lan, i)
 	}
 	fmt.Fprintf(&b, `pass in quick on lo0 inet to %s no state
 block drop in quick on ! %s inet to %s

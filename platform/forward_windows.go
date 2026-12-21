@@ -37,6 +37,7 @@ import (
 //
 //	forward layer (FWPM_LAYER_IPFORWARD_V4, only packets that are
 //	forwarded, not this computer's own):
+//	per interface whose devices are forwarded (lan; filters of their own):
 //	  block everything that came in on lan
 //	        (FWPM_CONDITION_SOURCE_INTERFACE_INDEX, "the source network
 //	        interface for forwarded packets"), but
@@ -214,6 +215,7 @@ func (w *win) Forward(ins []ForwardIn) error {
 			}
 			fw.checked = time.Now()
 		}
+		w.restoreGoneLocked(fw)
 		_, _, err := setForwarding(fw, true)
 		return err
 	}
@@ -262,6 +264,44 @@ func (w *win) Forward(ins []ForwardIn) error {
 	return nil
 }
 
+// restoreGoneLocked puts back the forwarding setting of interfaces the
+// record keeps that forwarding no longer uses (missing when they left
+// it: a VPN's adapter, a USB one), as soon as they are there again:
+// their filters are gone, so forwarding left on there would pass the
+// capture by. w.fwMu is held.
+func (w *win) restoreGoneLocked(fw *forwarding) {
+	used := map[uint64]bool{fw.CaptureLUID: true}
+	for _, in := range fw.Ins {
+		used[in.LUID] = true
+	}
+	gone := &forwarding{Old: map[uint64]bool{}}
+	for luid, v := range fw.Old {
+		if !used[luid] {
+			gone.Old[luid] = v
+		}
+	}
+	if len(gone.Old) == 0 {
+		return
+	}
+	missing, failed, _ := setForwarding(gone, false)
+	changed := false
+	for luid := range gone.Old {
+		if _, m := missing[luid]; m {
+			continue
+		}
+		if _, f := failed[luid]; f {
+			continue
+		}
+		delete(fw.Old, luid)
+		changed = true
+	}
+	if changed {
+		if err := writeState(fw); err != nil {
+			log.Printf("gateway: %v", err)
+		}
+	}
+}
+
 // inLocked is the running forwarding's interface named lan (nil:
 // none). w.fwMu is held.
 func (w *win) inLocked(lan string) *winIn {
@@ -276,7 +316,7 @@ func (w *win) inLocked(lan string) *winIn {
 	return nil
 }
 
-// setForwarding switches forwarding on for fw's lan and adapter (on), or
+// setForwarding switches forwarding on for fw's interfaces and adapter (on), or
 // puts back the settings fw recorded. Putting back, it returns the
 // interfaces that are missing now and those it could not put back, with
 // their settings.

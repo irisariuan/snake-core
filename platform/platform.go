@@ -79,8 +79,8 @@ type Forwarder interface {
 	// Called again with the same arguments, it puts back what changed
 	// behind its back. Close stops it too. It fails closed: without the
 	// helper, the devices' packets are dropped, never forwarded past the
-	// policies. Devices on one interface reach another's only through
-	// the capture.
+	// policies. Devices on one interface never reach another's
+	// directly, nor pose as them.
 	Forward(ins []ForwardIn) error
 	// RealInterface is the real network's interface (the default
 	// route's) now.
@@ -134,7 +134,7 @@ func normalForward(ins []ForwardIn, capture string, valid func(string) bool) ([]
 			for _, x := range a.Nets {
 				for _, y := range b.Nets {
 					if x.Overlaps(y) {
-						return nil, fmt.Errorf("%s and %s share the network %s", a.Lan, b.Lan, x)
+						return nil, fmt.Errorf("%s (%s) and %s (%s) overlap", a.Lan, x, b.Lan, y)
 					}
 				}
 			}

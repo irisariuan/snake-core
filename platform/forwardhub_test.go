@@ -54,6 +54,27 @@ func TestForwardHub(t *testing.T) {
 	if got := lans(fw.got[len(fw.got)-1]); got != "en0" {
 		t.Fatalf("after a refusal: %q, want gateway's alone", got)
 	}
+	// The VPN's interface goes away: the gateway's next call fails, and
+	// nothing is forwarded rather than a set no one asked for; once it
+	// is back, both run again.
+	if err := vpn.Forward("tun1", []netip.Prefix{netip.MustParsePrefix("10.99.0.0/24")}); err != nil {
+		t.Fatal(err)
+	}
+	fw.fail = "tun1"
+	if err := gw.Forward("en0", n); err == nil {
+		t.Fatal("no error with the VPN's interface gone")
+	}
+	if got := fw.got[len(fw.got)-1]; len(got) != 0 {
+		t.Fatalf("after the failure: %v, want nothing forwarded", lans(got))
+	}
+	fw.fail = ""
+	if err := gw.Forward("en0", n); err != nil {
+		t.Fatal(err)
+	}
+	if got := lans(fw.got[len(fw.got)-1]); got != "en0,tun1" {
+		t.Fatalf("back: %q", got)
+	}
+	vpn.Forward("", nil)
 	if err := gw.Forward("", nil); err != nil {
 		t.Fatal(err)
 	}

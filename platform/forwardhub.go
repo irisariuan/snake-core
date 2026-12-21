@@ -1,6 +1,7 @@
 package platform
 
 import (
+	"errors"
 	"net/netip"
 	"slices"
 	"strings"
@@ -23,7 +24,11 @@ func NewForwardHub(fw Forwarder) *ForwardHub {
 
 // Set makes who's interfaces ins (none: who forwards nothing) and
 // passes everyone's to the Forwarder. When that fails, who's are left
-// out and the others' kept.
+// out and the others' kept; when the others' fail too (one of theirs
+// went away), nothing is forwarded until the next Set, so what the
+// system does is known: nothing, never a set no one asked for. Every
+// user calls again on its own (gateway mode each look), so the others
+// come back once theirs work.
 func (h *ForwardHub) Set(who string, ins []ForwardIn) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -33,9 +38,19 @@ func (h *ForwardHub) Set(who string, ins []ForwardIn) error {
 		h.sets[who] = slices.Clone(ins)
 	}
 	err := h.fw.Forward(h.allLocked())
-	if err != nil && len(ins) > 0 {
+	if err == nil {
+		return nil
+	}
+	if len(ins) > 0 {
 		delete(h.sets, who)
-		h.fw.Forward(h.allLocked())
+		rerr := h.fw.Forward(h.allLocked())
+		if rerr == nil {
+			return err
+		}
+		h.sets[who] = slices.Clone(ins) // not who's fault: kept for the next try
+	}
+	if nerr := h.fw.Forward(nil); nerr != nil {
+		return errors.Join(err, nerr)
 	}
 	return err
 }

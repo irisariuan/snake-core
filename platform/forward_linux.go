@@ -15,7 +15,8 @@ import (
 
 // Gateway mode on Linux (Forwarder).
 //
-// Packets that arrive on the devices' interface (lan) are forwarded:
+// Packets that arrive on a devices' interface (lan; there may be several,
+// each with rules of its own) are forwarded:
 // that interface's own forwarding setting, not the global ip_forward,
 // whose change resets every interface's settings (ip-sysctl.rst); the
 // kernel looks at the incoming interface's setting only (route.c,
@@ -220,7 +221,7 @@ func cleanupForwarding() error {
 		}
 	}
 	for _, p := range []string{fwPrioIn, fwPrioBlock, fwPrioReturn} {
-		for i := 0; i < 64; i++ {
+		for i := 0; i < 4096; i++ {
 			if _, err := run("ip", "rule", "del", "priority", p); err != nil {
 				break
 			}

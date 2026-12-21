@@ -160,10 +160,12 @@ func TestDarwinGatewayParts(t *testing.T) {
 		{Lan: "utun7", Nets: []netip.Prefix{netip.MustParsePrefix("10.99.0.0/24")}, Own: []netip.Addr{netip.MustParseAddr("10.99.0.1")}},
 	}, "utun5", netip.MustParseAddr("198.18.0.1"))
 	want := "table <snake-gw-devs0> const { 192.168.1.0/24, !192.168.1.10 }\ntable <snake-gw-nets0> const { 192.168.1.0/24 }\n" +
+		"block drop in quick on ! en0 inet from <snake-gw-devs0>\n" +
 		"block drop out quick on ! utun5 inet from <snake-gw-devs0> to ! <snake-gw-nets0>\n" +
 		"pass in quick on utun5 inet to <snake-gw-devs0> no state\n" +
 		"block drop in quick on ! en0 inet to <snake-gw-devs0>\n" +
 		"table <snake-gw-devs1> const { 10.99.0.0/24, !10.99.0.1 }\ntable <snake-gw-nets1> const { 10.99.0.0/24 }\n" +
+		"block drop in quick on ! utun7 inet from <snake-gw-devs1>\n" +
 		"block drop out quick on ! utun5 inet from <snake-gw-devs1> to ! <snake-gw-nets1>\n" +
 		"pass in quick on utun5 inet to <snake-gw-devs1> no state\n" +
 		"block drop in quick on ! utun7 inet to <snake-gw-devs1>\n" +

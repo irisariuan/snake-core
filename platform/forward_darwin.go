@@ -70,7 +70,8 @@ func sysctlSet(name, v string) error {
 	return err
 }
 
-// Forward makes lan's devices on nets (IPv4) reach the capture; "" stops.
+// Forward makes each interface's devices on its networks (IPv4) reach
+// the capture; none stops.
 func (d *darwin) Forward(ins []ForwardIn) error {
 	d.fwMu.Lock()
 	defer d.fwMu.Unlock()
