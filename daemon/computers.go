@@ -70,8 +70,14 @@ func (d *Daemon) localDial(ctx context.Context, addr string) (net.Conn, error) {
 	name := strings.TrimSuffix(strings.ToLower(host), ".")
 	var ips []netip.Addr
 	if !strings.HasSuffix(name, ".local") {
-		ips, err = d.directResolver().LookupNetIP(ctx, "ip", host)
-		if len(ips) == 0 && !strings.Contains(name, ".") {
+		bare := !strings.Contains(name, ".")
+		look, cancel := ctx, context.CancelFunc(func() {})
+		if bare { // leaves time for .local below
+			look, cancel = context.WithTimeout(ctx, computerDialWait/3)
+		}
+		ips, err = d.directResolver().LookupNetIP(look, "ip", host)
+		cancel()
+		if len(ips) == 0 && bare {
 			name += ".local" // a computer's bare name
 		}
 	}
