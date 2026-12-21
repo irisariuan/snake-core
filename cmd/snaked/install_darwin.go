@@ -22,10 +22,13 @@ import (
 const (
 	label      = "com.ariuan.snake.helper"
 	installBin = "/Library/PrivilegedHelperTools/" + label
-	installJob = "/Library/LaunchDaemons/" + label + ".plist"
-	installLog = "/var/log/snake.log"
-	configDir  = "/etc/snake"
-	socketPath = "/var/run/snake.sock"
+	// The openvpn program for the OpenVPN server, when the app carries
+	// one next to the helper (ovpnsrv.Find looks here).
+	installOpenVPN = installBin + ".openvpn"
+	installJob     = "/Library/LaunchDaemons/" + label + ".plist"
+	installLog     = "/var/log/snake.log"
+	configDir      = "/etc/snake"
+	socketPath     = "/var/run/snake.sock"
 )
 
 func install(args []string) error {
@@ -51,6 +54,12 @@ func install(args []string) error {
 	}
 	if err := copyFile(self, installBin, 0o755); err != nil {
 		return err
+	}
+	if ovpn := filepath.Join(filepath.Dir(self), "openvpn"); fileExists(ovpn) && ovpn != installOpenVPN {
+		if err := copyFile(ovpn, installOpenVPN, 0o755); err != nil {
+			return fmt.Errorf("openvpn: %w", err)
+		}
+		os.Chown(installOpenVPN, 0, 0)
 	}
 	if err := os.MkdirAll(configDir, 0o700); err != nil {
 		return err
@@ -93,6 +102,7 @@ func uninstall(args []string) error {
 	platform.Cleanup()
 	os.Remove(installJob)
 	os.Remove(installBin)
+	os.Remove(installOpenVPN)
 	os.Remove(socketPath)
 	// The configuration (with tunnel keys) stays in /etc/snake.
 	fmt.Println("removed")
@@ -130,6 +140,11 @@ func jobPlist(owner int) string {
 </plist>
 `)
 	return b.String()
+}
+
+func fileExists(path string) bool {
+	fi, err := os.Stat(path)
+	return err == nil && fi.Mode().IsRegular()
 }
 
 func copyFile(from, to string, mode os.FileMode) error {

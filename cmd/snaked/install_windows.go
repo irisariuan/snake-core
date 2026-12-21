@@ -7,8 +7,10 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"github.com/irisariuan/snake-core/ovpnsrv"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
@@ -76,6 +78,7 @@ func install(args []string) error {
 	if err := secureDir(dataDir()); err != nil {
 		return err
 	}
+	installOpenVPN(self)
 
 	run := []string{"-config", defaultConfig(), "-socket", defaultSocket}
 	if *owner != "" {
@@ -231,4 +234,36 @@ func copyFile(from, to string) error {
 		return err
 	}
 	return os.Rename(tmp, to)
+}
+
+// openvpnFeatures are the parts of OpenVPN's own installer the OpenVPN
+// server needs: the program and the two adapter drivers (data channel
+// offload for UDP, which also makes an adapter, needs Windows 10 2004;
+// TAP-Windows6 for TCP), not its GUI or its service (openvpn-build
+// windows-msi/msi.wxs: features OpenVPN, Drivers, Drivers.OvpnDco,
+// Drivers.TAPWindows6).
+const openvpnFeatures = "OpenVPN,Drivers,Drivers.OvpnDco,Drivers.TAPWindows6"
+
+// installOpenVPN runs OpenVPN's own signed installer, which the app
+// carries in helper\openvpn\OpenVPN.msi, when no openvpn program is
+// installed yet. Without it the helper still runs; only the OpenVPN
+// server says why it cannot start.
+func installOpenVPN(self string) {
+	if _, err := ovpnsrv.Find(); err == nil {
+		return
+	}
+	msi := filepath.Join(filepath.Dir(self), "openvpn", "OpenVPN.msi")
+	if _, err := os.Stat(msi); err != nil {
+		return
+	}
+	fmt.Println("installing OpenVPN for the OpenVPN server")
+	cmd := exec.Command(filepath.Join(os.Getenv("SystemRoot"), "System32", "msiexec.exe"), "/i", msi, "ADDLOCAL="+openvpnFeatures, "/qn", "/norestart")
+	err := cmd.Run()
+	var ee *exec.ExitError
+	if errors.As(err, &ee) && (ee.ExitCode() == 3010 || ee.ExitCode() == 1641) {
+		err = nil // installed; Windows asks for a restart
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "snaked: OpenVPN's installer:", err)
+	}
 }

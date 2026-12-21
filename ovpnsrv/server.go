@@ -109,8 +109,10 @@ func New(o Options) *Server {
 }
 
 // Find is the openvpn program: SNAKE_OPENVPN, the one shipped beside
-// this program (in openvpn/ or the same folder), then PATH and the
-// places installers put it.
+// this program (in openvpn/, the same folder, or the installed Mac
+// helper's name plus ".openvpn"), then PATH and the places installers
+// put it (Windows: OpenVPN's own installer, which the helper's install
+// runs; Linux: the system's package).
 func Find() (string, error) {
 	if p := os.Getenv("SNAKE_OPENVPN"); p != "" {
 		return p, nil
@@ -122,7 +124,9 @@ func Find() (string, error) {
 	var try []string
 	if exe, err := os.Executable(); err == nil {
 		d := filepath.Dir(exe)
-		try = append(try, filepath.Join(d, "openvpn", name), filepath.Join(d, name))
+		// The installed Mac helper's: its own name plus ".openvpn"
+		// (snaked install copies it there).
+		try = append(try, filepath.Join(d, "openvpn", name), filepath.Join(d, name), exe+".openvpn")
 	}
 	if p, err := exec.LookPath(name); err == nil {
 		try = append(try, p)
@@ -140,7 +144,10 @@ func Find() (string, error) {
 			return p, nil
 		}
 	}
-	return "", errors.New("openvpn: the openvpn program was not found")
+	if runtime.GOOS == "linux" {
+		return "", errors.New("openvpn: the openvpn program was not found: install your system's openvpn package")
+	}
+	return "", errors.New("openvpn: the openvpn program was not found: install the helper again from the app")
 }
 
 // Apply starts, restarts or stops the server for c. c's keys must be
