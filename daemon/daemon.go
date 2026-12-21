@@ -22,6 +22,7 @@ import (
 	"github.com/irisariuan/snake-core/engine"
 	"github.com/irisariuan/snake-core/gateway"
 	"github.com/irisariuan/snake-core/ovpn"
+	"github.com/irisariuan/snake-core/ovpnsrv"
 	"github.com/irisariuan/snake-core/platform"
 	"github.com/irisariuan/snake-core/router"
 	"github.com/irisariuan/snake-core/server"
@@ -40,6 +41,8 @@ type Daemon struct {
 	// fwd shares the system's forwarding (nil: none) among gateway
 	// mode and the VPN servers' tunnel interfaces.
 	fwd *platform.ForwardHub
+	// ovpn is the OpenVPN server (server.go).
+	ovpn *ovpnsrv.Server
 	// srvConf is the server's configuration (its own file); srvMu is
 	// held while it is changed.
 	srvMu   sync.Mutex
@@ -136,6 +139,9 @@ func (d *Daemon) Close() {
 	d.stopPairing(true)
 	if d.srv != nil {
 		d.srv.Close()
+	}
+	if d.ovpn != nil {
+		d.ovpn.Close()
 	}
 	if d.gw != nil {
 		d.gw.Close()

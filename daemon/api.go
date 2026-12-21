@@ -10,6 +10,7 @@ import (
 	"net/netip"
 	"runtime"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/irisariuan/snake-core/config"
@@ -40,6 +41,8 @@ import (
 //	GET  /v1/server/pair  the pairing in progress or last -> {"id","state","icons","addresses","qr",…}
 //	POST /v1/server/pair/{id}/answer  {"match":true} -> pairing
 //	POST /v1/server/pair/{id}/cancel  -> pairing
+//	POST   /v1/server/openvpn/clients  {"name","host"} -> {"name","profile"} (openvpn.go)
+//	DELETE /v1/server/openvpn/clients/{name}  -> the server view
 //
 // It has no login of its own: it listens on a unix socket (Windows: a
 // named pipe) only its owner can open.
@@ -51,11 +54,13 @@ func (d *Daemon) Handler() http.Handler {
 // running Daemon).
 type serverAPI interface {
 	Server() ServerView
-	SetServer(*config.Server) error
+	SetServer(c *config.Server, sentOpenVPN bool) error
 	PairWait(name string) (snakey.PairStatus, error)
 	PairStatus(id string) (snakey.PairStatus, error)
 	PairAnswer(id string, match bool) (snakey.PairStatus, error)
 	PairCancel(id string) (snakey.PairStatus, error)
+	OpenVPNAddClient(name, host string) (string, error)
+	OpenVPNRemoveClient(name string) error
 }
 
 // api is what the local API is served from: a running Daemon, or the
@@ -290,12 +295,21 @@ func handler(d api) http.Handler {
 	if sv, ok := d.(serverAPI); ok {
 		mux.HandleFunc("GET /v1/server", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, sv.Server()) })
 		mux.HandleFunc("PUT /v1/server", func(w http.ResponseWriter, r *http.Request) {
-			var c config.Server
-			if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&c); err != nil {
+			body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
+			if err != nil {
 				fail(w, http.StatusBadRequest, err.Error())
 				return
 			}
-			if err := sv.SetServer(&c); err != nil {
+			var c config.Server
+			var has struct {
+				OpenVPN json.RawMessage `json:"openvpn"`
+			}
+			if err := json.Unmarshal(body, &c); err != nil {
+				fail(w, http.StatusBadRequest, err.Error())
+				return
+			}
+			json.Unmarshal(body, &has)
+			if err := sv.SetServer(&c, len(has.OpenVPN) > 0 && string(has.OpenVPN) != "null"); err != nil {
 				fail(w, http.StatusBadRequest, err.Error())
 				return
 			}
@@ -339,6 +353,30 @@ func handler(d api) http.Handler {
 		mux.HandleFunc("POST /v1/server/pair/{id}/cancel", func(w http.ResponseWriter, r *http.Request) {
 			st, err := sv.PairCancel(r.PathValue("id"))
 			pairOut(w, st, err)
+		})
+		mux.HandleFunc("POST /v1/server/openvpn/clients", func(w http.ResponseWriter, r *http.Request) {
+			var q struct{ Name, Host string }
+			if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<12)).Decode(&q); err != nil {
+				fail(w, http.StatusBadRequest, err.Error())
+				return
+			}
+			profile, err := sv.OpenVPNAddClient(q.Name, q.Host)
+			if err != nil {
+				fail(w, http.StatusBadRequest, err.Error())
+				return
+			}
+			writeJSON(w, map[string]string{"name": strings.TrimSpace(q.Name), "profile": profile})
+		})
+		mux.HandleFunc("DELETE /v1/server/openvpn/clients/{name}", func(w http.ResponseWriter, r *http.Request) {
+			if err := sv.OpenVPNRemoveClient(r.PathValue("name")); err != nil {
+				code := http.StatusBadRequest
+				if errors.Is(err, errNoClient) {
+					code = http.StatusNotFound
+				}
+				fail(w, code, err.Error())
+				return
+			}
+			writeJSON(w, sv.Server())
 		})
 	}
 	mux.HandleFunc("GET /v1/records", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, d.Records()) })

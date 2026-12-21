@@ -5,9 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -58,7 +60,51 @@ type Server struct {
 	// Gateway is gateway mode, apart from the snakey server (On does not
 	// switch it).
 	Gateway Gateway `json:"gateway"`
+	// OpenVPN is the OpenVPN server (package ovpnsrv), apart from the
+	// snakey server too.
+	OpenVPN OpenVPN `json:"openvpn"`
 }
+
+// OpenVPN is an OpenVPN 2 server this computer runs (the openvpn
+// program) for devices with any OpenVPN app: each gets a profile with a
+// certificate of its own and a fixed address, by which its connections
+// are named (device:NAME rules), as gateway mode's devices are.
+type OpenVPN struct {
+	On bool `json:"on"`
+	// Port is the UDP port (TCP with TCP); 0: DefaultOpenVPNPort.
+	Port int  `json:"port,omitempty"`
+	TCP  bool `json:"tcp,omitempty"`
+	// Network is the clients' IPv4 network, the server first in it
+	// ("": DefaultOpenVPNNetwork).
+	Network string `json:"network,omitempty"`
+	// CA and CAKey sign the server's and the clients' certificates;
+	// Cert and Key are the server's, TLSCrypt the key that hides the
+	// handshake (made when the server is first switched on).
+	CA       string          `json:"ca,omitempty"`
+	CAKey    string          `json:"ca_key,omitempty"`
+	Cert     string          `json:"cert,omitempty"`
+	Key      string          `json:"key,omitempty"`
+	TLSCrypt string          `json:"tls_crypt,omitempty"`
+	Clients  []OpenVPNClient `json:"clients,omitempty"`
+	// Revoked are the certificate names of removed clients: they never
+	// come back, also when an app sends an old list (KeepSecrets).
+	Revoked []string `json:"revoked,omitempty"`
+}
+
+// OpenVPNClient is a device with an OpenVPN profile from this server.
+// Only clients listed connect: a removed one's certificate is refused.
+type OpenVPNClient struct {
+	Name string `json:"name"`
+	// CN is its certificate's common name (random, so that a name used
+	// again does not take an old certificate back).
+	CN      string `json:"cn"`
+	Address string `json:"address"`
+}
+
+const (
+	DefaultOpenVPNPort    = 1194
+	DefaultOpenVPNNetwork = "10.99.0.0/24"
+)
 
 // Gateway mode: devices without the app (a TV, a games console) set
 // this computer's address as their gateway (router) and DNS4
@@ -167,6 +213,10 @@ func (s *Server) Save(path string) error {
 // Public is the server without its private keys, for apps.
 func (s Server) Public() Server {
 	s.Key, s.KnockKey, s.MambaKey = "", "", ""
+	s.OpenVPN.CAKey, s.OpenVPN.Key, s.OpenVPN.TLSCrypt = "", "", ""
+	s.OpenVPN.Clients = append([]OpenVPNClient(nil), s.OpenVPN.Clients...)
+	s.OpenVPN.Revoked = append([]string(nil), s.OpenVPN.Revoked...)
+	s.Gateway.Devices = append([]GatewayDevice(nil), s.Gateway.Devices...)
 	s.Devices = append([]ServerDevice(nil), s.Devices...)
 	s.Routes = append([]string(nil), s.Routes...)
 	return s
@@ -192,6 +242,37 @@ func (s *Server) KeepSecrets(old *Server) {
 	}
 	if s.WSPath == "" {
 		s.WSPath = old.WSPath
+	}
+	// OpenVPN's keys go with its CA: kept when the app sends the same
+	// (or none).
+	o, oo := &s.OpenVPN, &old.OpenVPN
+	// A client that was there and is not now is removed for good.
+	revoked := map[string]bool{}
+	for _, cn := range append(slices.Clone(oo.Revoked), o.Revoked...) {
+		revoked[cn] = true
+	}
+	now := map[string]bool{}
+	for _, c := range o.Clients {
+		now[c.CN] = true
+	}
+	for _, c := range oo.Clients {
+		if !now[c.CN] {
+			revoked[c.CN] = true
+		}
+	}
+	// A new list: s.Revoked may be shared with another copy.
+	o.Revoked = nil
+	if len(revoked) > 0 {
+		o.Revoked = slices.Sorted(maps.Keys(revoked))
+	}
+	if o.CA == "" || o.CA == oo.CA {
+		o.CA, o.CAKey = oo.CA, oo.CAKey
+		if o.Cert == "" || o.Cert == oo.Cert {
+			o.Cert, o.Key = oo.Cert, oo.Key
+		}
+		if o.TLSCrypt == "" {
+			o.TLSCrypt = oo.TLSCrypt
+		}
 	}
 }
 
@@ -274,5 +355,102 @@ func (s *Server) Validate() error {
 		addrs[a] = true
 		g.Devices[i].Name, g.Devices[i].Address = n, a.String()
 	}
+	return s.OpenVPN.validate(names, gw.Masked(), addrs)
+}
+
+// OpenVPNNet is the clients' network.
+func (o *OpenVPN) OpenVPNNet() (netip.Prefix, error) {
+	n := strings.TrimSpace(o.Network)
+	if n == "" {
+		n = DefaultOpenVPNNetwork
+	}
+	p, err := netip.ParsePrefix(n)
+	if err != nil || !p.Addr().Is4() || p.Bits() < 16 || p.Bits() > 29 {
+		return netip.Prefix{}, fmt.Errorf("openvpn: network %q is not an IPv4 network from /16 to /29 like %s", o.Network, DefaultOpenVPNNetwork)
+	}
+	return p.Masked(), nil
+}
+
+// OpenVPNServerAddr is the server's own address in the network: the
+// first.
+func (o *OpenVPN) OpenVPNServerAddr() netip.Addr {
+	p, err := o.OpenVPNNet()
+	if err != nil {
+		return netip.Addr{}
+	}
+	return p.Addr().Next()
+}
+
+// captureNets are the helper's own addresses (the capture's, its DNS
+// server's): no clients' network may hold them.
+var captureNets = netip.MustParsePrefix("198.18.0.0/15")
+
+// validate checks o; tunnel is the snakey server's devices' network,
+// which the clients' network may not overlap (connections are named by
+// their source address), nor hold gateway mode's devices' addresses.
+func (o *OpenVPN) validate(names map[string]bool, tunnel netip.Prefix, gwDevs map[netip.Addr]bool) error {
+	if o.Port < 0 || o.Port > 65535 {
+		return fmt.Errorf("openvpn: port %d", o.Port)
+	}
+	p, err := o.OpenVPNNet()
+	if err != nil {
+		return err
+	}
+	if p.Overlaps(captureNets) {
+		return fmt.Errorf("openvpn: the network %s overlaps the helper's own %s", p, captureNets)
+	}
+	if p.Overlaps(tunnel) {
+		return fmt.Errorf("openvpn: the network %s overlaps the snakey server's %s", p, tunnel)
+	}
+	for a := range gwDevs {
+		if p.Contains(a) {
+			return fmt.Errorf("openvpn: the network %s holds gateway mode's device %s", p, a)
+		}
+	}
+	srv := p.Addr().Next()
+	last := lastAddr(p)
+	cns, addrs := map[string]bool{}, map[netip.Addr]bool{}
+	for i, c := range o.Clients {
+		n := strings.TrimSpace(c.Name)
+		if n == "" || strings.ContainsAny(n, "\n\r\t") {
+			return fmt.Errorf("openvpn: client %d: a name is one line", i+1)
+		}
+		if names[strings.ToLower(n)] {
+			return fmt.Errorf("openvpn: a device is already called %q", n)
+		}
+		names[strings.ToLower(n)] = true
+		// The common name is a file name (client-config-dir).
+		if !validCN(c.CN) || cns[c.CN] || slices.Contains(o.Revoked, c.CN) {
+			return fmt.Errorf("openvpn: client %q has no certificate name of its own", n)
+		}
+		cns[c.CN] = true
+		a, err := netip.ParseAddr(strings.TrimSpace(c.Address))
+		if err != nil || !p.Contains(a) || a == p.Addr() || a == srv || a == last || addrs[a] {
+			return fmt.Errorf("openvpn: client %q: %q is not a free address in %s", n, c.Address, p)
+		}
+		addrs[a] = true
+		o.Clients[i].Name, o.Clients[i].Address = n, a.String()
+	}
 	return nil
+}
+
+// validCN: lowercase letters and digits, 8 to 40 of them.
+func validCN(cn string) bool {
+	if len(cn) < 8 || len(cn) > 40 {
+		return false
+	}
+	for _, r := range cn {
+		if !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9') {
+			return false
+		}
+	}
+	return true
+}
+
+// lastAddr is a network's broadcast address.
+func lastAddr(p netip.Prefix) netip.Addr {
+	a := p.Masked().Addr().As4()
+	n := uint32(a[0])<<24 | uint32(a[1])<<16 | uint32(a[2])<<8 | uint32(a[3])
+	n |= 1<<(32-p.Bits()) - 1
+	return netip.AddrFrom4([4]byte{byte(n >> 24), byte(n >> 16), byte(n >> 8), byte(n)})
 }
