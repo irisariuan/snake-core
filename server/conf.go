@@ -113,15 +113,21 @@ func Check(c *config.Server) error {
 	if _, err := build(c); err != nil {
 		return err
 	}
-	// The tunnel network may not be one this computer is on: the
-	// engine tells devices apart by their address, so this computer's
-	// own connections from such an address would count as a device's.
 	gw, _ := gateway(c)
-	if addrs, err := interfaceAddrs(); err == nil {
-		for _, a := range addrs {
-			if p, err := netip.ParsePrefix(a.String()); err == nil && p.Addr().Is4() && p.Masked().Overlaps(gw.Masked()) {
-				return fmt.Errorf("the tunnel network %s overlaps this computer's network %s: pick another", gw.Masked(), p.Masked())
-			}
+	return overlapsLocal(gw)
+}
+
+// overlapsLocal refuses a tunnel network this computer is on: the
+// engine tells devices apart by their address, so this computer's own
+// connections from such an address would count as a device's.
+func overlapsLocal(gw netip.Prefix) error {
+	addrs, err := interfaceAddrs()
+	if err != nil {
+		return nil
+	}
+	for _, a := range addrs {
+		if p, err := netip.ParsePrefix(a.String()); err == nil && p.Addr().Is4() && p.Masked().Overlaps(gw.Masked()) {
+			return fmt.Errorf("the tunnel network %s overlaps this computer's network %s: pick another", gw.Masked(), p.Masked())
 		}
 	}
 	return nil

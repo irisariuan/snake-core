@@ -122,10 +122,11 @@ type Engine struct {
 
 	names *names
 	// devNames are names learned from lookups of the snakey server's
-	// devices. They are kept apart so that a device (which may ask any
-	// resolver it likes) cannot change how this computer's own
-	// connections are matched; only devices' connections read them.
-	devNames *names
+	// devices, one cache per device. They are kept apart so that a
+	// device (which may ask any resolver it likes) cannot change how
+	// this computer's or another device's connections are matched.
+	devMu    sync.Mutex
+	devNames map[string]*names
 
 	// virtual are resolver addresses that exist only inside the
 	// capture; lookups sent there go to one of real() (SetResolvers).
@@ -162,7 +163,7 @@ func New(p Platform) *Engine {
 		dec:         decide.New(config.Default(), nil),
 		tunnels:     map[string]Tunnel{},
 		names:       newNames(50000),
-		devNames:    newNames(50000),
+		devNames:    map[string]*names{},
 		recs:        make([]Record, 0, recordsKept),
 		DialTimeout: 10 * time.Second,
 		HoldTimeout: 10 * time.Second,
@@ -175,11 +176,26 @@ func New(p Platform) *Engine {
 // a device sees its own (devices') lookups first, then this computer's.
 func (e *Engine) namesOf(app config.App, addr netip.Addr) []string {
 	if app.Device != "" {
-		if c := e.devNames.get(addr); c != nil {
+		if c := e.deviceNames(app.Device).get(addr); c != nil {
 			return c
 		}
 	}
 	return e.names.get(addr)
+}
+
+// deviceNamesMax: names kept per device of the snakey server.
+const deviceNamesMax = 10000
+
+// deviceNames is the name cache of one device of the snakey server.
+func (e *Engine) deviceNames(device string) *names {
+	e.devMu.Lock()
+	defer e.devMu.Unlock()
+	n := e.devNames[device]
+	if n == nil {
+		n = newNames(deviceNamesMax)
+		e.devNames[device] = n
+	}
+	return n
 }
 
 // SetDevices names the devices of this device's snakey server (package
@@ -1109,7 +1125,7 @@ func (e *Engine) resolve(app config.App, server netip.AddrPort, network string, 
 	if a, ok := parseAnswer(resp); ok {
 		for _, addr := range a.addrs {
 			if app.Device != "" {
-				e.devNames.add(addr, a.chain, a.ttl)
+				e.deviceNames(app.Device).add(addr, a.chain, a.ttl)
 			} else {
 				e.names.add(addr, a.chain, a.ttl)
 			}

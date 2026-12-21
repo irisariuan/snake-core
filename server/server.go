@@ -408,6 +408,12 @@ func (s *Server) start(c *config.Server) (func(), error) {
 	if err != nil {
 		return nil, err
 	}
+	// Also checked here: the file may be written by hand, and this
+	// computer may have joined such a network since (it starts again
+	// on the next network change on macOS and Windows).
+	if err := overlapsLocal(b.gw); err != nil {
+		return nil, err
+	}
 	allow, err := auth.NewAllowList(b.devs)
 	if err != nil {
 		return nil, err
