@@ -181,14 +181,15 @@ check "snake server: stopped, waits no more" "$(api http://snake/v1/server/pair 
 api -X PUT -d '{"on":false,"wireguard":{"on":true}}' http://snake/v1/server > "$BIN/wg.json"
 check "wireguard server: running" "$(grep -c '"running":true,"address":"10.97.0.1/24","port":51820' "$BIN/wg.json")" "1"
 check "wireguard server: its key stays here" "$(grep -c private_key "$BIN/wg.json")" "0"
-api -X POST -d '{"name":"Tab","host":"10.0.0.2"}' http://snake/v1/server/wireguard/clients | sed 's/.*"profile":"//; s/"}.*//; s/\\n/\n/g' > "$BIN/tab.conf"
+$SNAKE server wireguard add Tab -host 10.0.0.2 -o "$BIN/tab.conf" > /dev/null
 WG=$(ip netns exec srv $T wg "$BIN/tab.conf" 10.9.0.1:80 10.0.0.1:8080 198.18.0.1:53 10.0.0.2:22)
 check "wireguard server: tunnel policy for the client" "$(echo "$WG" | sed -n 1p | cut -d: -f1)" "tunnel 10.9.0.2"
 check "wireguard server: direct" "$(echo "$WG" | sed -n 2p)" "direct 10.0.0.2"
 check "wireguard server: not this computer" "$(echo "$WG" | sed -n '3,4p' | grep -c ERROR)" "2"
 check "wireguard server: names the client" "$(api http://snake/v1/records | grep -c '"device":"Tab"')" "1"
 check "wireguard server: connected" "$(api http://snake/v1/server | grep -c '"connected":\[{"name":"Tab","from":"10.0.0.1:')" "1"
-check "wireguard server: client removed" "$(api -X DELETE http://snake/v1/server/wireguard/clients/tab | grep -c '"name":"Tab"')" "0"
+check "wireguard server: client removed" "$($SNAKE server remove tab; $SNAKE server | grep -c '^Tab')" "removed Tab
+0"
 check "wireguard server: a removed client is refused" "$(ip netns exec srv $T wg "$BIN/tab.conf" 10.0.0.1:8080 | grep -c ERROR)" "1"
 api -X PUT -d '{"on":false,"gateway":{"on":false,"interface":"l0"},"wireguard":{"on":false}}' http://snake/v1/server > /dev/null
 check "wireguard server: off" "$(ss -lnu | grep -c ':51820')" "0"
