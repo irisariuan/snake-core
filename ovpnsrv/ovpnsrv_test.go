@@ -1,0 +1,84 @@
+package ovpnsrv
+
+import (
+	"net/netip"
+	"strings"
+	"testing"
+
+	"github.com/irisariuan/snake-core/config"
+)
+
+// Keys are made once and go together; clients get the next free
+// address and a profile that pins this server.
+func TestFillAndClients(t *testing.T) {
+	var c config.OpenVPN
+	changed, err := Fill(&c)
+	if err != nil || !changed {
+		t.Fatalf("fill: %v %v", changed, err)
+	}
+	if err := Check(&c); err != nil {
+		t.Fatal(err)
+	}
+	if changed, _ := Fill(&c); changed {
+		t.Error("filled again")
+	}
+	if _, err := AddClient(&c, "phone", ""); err == nil {
+		t.Error("a profile without a host")
+	}
+	p1, err := AddClient(&c, "phone", "home.example.net")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := AddClient(&c, "laptop", "home.example.net"); err != nil {
+		t.Fatal(err)
+	}
+	if c.Clients[0].Address != "10.99.0.2" || c.Clients[1].Address != "10.99.0.3" || c.Clients[0].CN == c.Clients[1].CN {
+		t.Fatalf("clients %+v", c.Clients)
+	}
+	for _, want := range []string{"remote home.example.net 1194", "proto udp", "verify-x509-name snake-openvpn-server name", "remote-cert-tls server", "<tls-crypt>", "BEGIN PRIVATE KEY"} {
+		if !strings.Contains(p1, want) {
+			t.Errorf("profile lacks %q", want)
+		}
+	}
+	// A removed client's address is free again, its name never.
+	s := config.Server{OpenVPN: c}
+	old := s
+	old.OpenVPN.Clients = append([]config.OpenVPNClient(nil), c.Clients...)
+	s.OpenVPN.Clients = s.OpenVPN.Clients[1:]
+	s.KeepSecrets(&old)
+	if len(s.OpenVPN.Revoked) != 1 || s.OpenVPN.Revoked[0] != c.Clients[0].CN {
+		t.Fatalf("revoked %v", s.OpenVPN.Revoked)
+	}
+	// An app sending the old list back does not bring it back.
+	again := old
+	again.OpenVPN.Revoked = nil
+	again.KeepSecrets(&s)
+	if err := again.Validate(); err == nil {
+		t.Error("a removed client came back")
+	}
+	if a, _ := freeAddr(&s.OpenVPN); a != netip.MustParseAddr("10.99.0.2") {
+		t.Errorf("free address %v", a)
+	}
+}
+
+func TestServerConf(t *testing.T) {
+	var c config.OpenVPN
+	Fill(&c)
+	c.TCP, c.Port, c.Network = true, 443, "10.50.0.0/16"
+	text := ServerConf(&c, ServerConfOptions{Dev: "dev snakeovpn\ndev-type tun", CCD: `C:\x\ccd`, Status: "/run/s", DNS: netip.MustParseAddr("198.18.0.2"), User: "nobody", Group: "nogroup"})
+	for _, want := range []string{"proto tcp-server", "port 443", "server 10.50.0.0 255.255.0.0", "topology subnet", "ccd-exclusive",
+		`client-config-dir "C:\\x\\ccd"`, `push "dhcp-option DNS 198.18.0.2"`, `push "redirect-gateway def1"`, "verify-client-cert require",
+		"user nobody", "group nogroup", "dh none", "<key>\n-----BEGIN PRIVATE KEY"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("configuration lacks %q:\n%s", want, text)
+		}
+	}
+}
+
+func TestConnected(t *testing.T) {
+	status := "TITLE,OpenVPN\nHEADER,CLIENT_LIST,Common Name,Real Address,Virtual Address\nCLIENT_LIST,cabc12345,192.0.2.7:51000,10.99.0.2,,1,2\nCLIENT_LIST,cunknown1,192.0.2.8:1,10.99.0.9\nEND\n"
+	got := connected(status, map[string]string{"cabc12345": "phone"})
+	if len(got) != 1 || got[0] != (Connected{Name: "phone", From: "192.0.2.7:51000"}) {
+		t.Fatalf("%+v", got)
+	}
+}

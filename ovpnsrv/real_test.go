@@ -1,0 +1,184 @@
+//go:build openvpn3
+
+package ovpnsrv
+
+import (
+	"bufio"
+	"context"
+	"fmt"
+	"net"
+	"net/netip"
+	"os"
+	"os/exec"
+	"runtime"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/irisariuan/snake-core/config"
+	"github.com/irisariuan/snake-core/ovpn"
+)
+
+// The real openvpn program as this package's server, the OpenVPN 3
+// library as the client: a profile from AddClient connects, the client
+// gets its fixed address and reaches the server's, the interface is
+// handed to forwarding, the status names it; a removed client is
+// refused.
+func TestRealServer(t *testing.T) {
+	bin, err := Find()
+	if err != nil || os.Geteuid() != 0 || runtime.GOOS == "windows" {
+		t.Skip("needs root and the openvpn program")
+	}
+	var c config.OpenVPN
+	if _, err := Fill(&c); err != nil {
+		t.Fatal(err)
+	}
+	c.On, c.Network = true, "10.231.7.0/24"
+	l, _ := net.ListenPacket("udp4", "127.0.0.1:0")
+	c.Port = l.LocalAddr().(*net.UDPAddr).Port
+	l.Close()
+	profile, err := AddClient(&c, "phone", "127.0.0.1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = AddClient(&c, "tablet", "127.0.0.1")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var mu sync.Mutex
+	var forwarded []string
+	var logs []string
+	dir := t.TempDir()
+	// openvpn reads the clients' files as nobody: a folder it can reach
+	// (t.TempDir's are private).
+	run, err := os.MkdirTemp("", "snakeovpn")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(run)
+	os.Chmod(run, 0o755)
+	s := New(Options{Binary: bin, Dir: dir + "/priv", RunDir: run,
+		Forward: func(ifname string, nets []netip.Prefix) error {
+			mu.Lock()
+			defer mu.Unlock()
+			if len(forwarded) == 0 || forwarded[len(forwarded)-1] != ifname {
+				forwarded = append(forwarded, ifname)
+			}
+			if ifname != "" && (len(nets) != 1 || nets[0] != netip.MustParsePrefix("10.231.7.0/24")) {
+				t.Errorf("forward %s %v", ifname, nets)
+			}
+			return nil
+		},
+		DNS: netip.MustParseAddr("198.18.0.2"),
+		Logf: func(f string, a ...any) {
+			mu.Lock()
+			logs = append(logs, fmt.Sprintf(f, a...))
+			mu.Unlock()
+		}})
+	defer func() {
+		s.Close()
+		if runtime.GOOS == "linux" {
+			exec.Command("ip", "link", "del", "snakeovpn").Run()
+		}
+		if t.Failed() {
+			mu.Lock()
+			t.Logf("server log:\n%s", strings.Join(logs, "\n"))
+			mu.Unlock()
+		}
+	}()
+	if err := s.Apply(c); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "running", func() bool { return s.Status().Running })
+	if n, ok := s.Device(netip.MustParseAddr("10.231.7.2")); !ok || n != "phone" {
+		t.Errorf("device 10.231.7.2: %q %v", n, ok)
+	}
+	if !s.Has(netip.MustParseAddr("10.231.7.77")) || s.Has(netip.MustParseAddr("10.231.8.1")) {
+		t.Error("Has")
+	}
+
+	ln, err := net.Listen("tcp", "10.231.7.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		for {
+			cn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			fmt.Fprintf(cn, "from %s\n", cn.RemoteAddr().(*net.TCPAddr).IP)
+			cn.Close()
+		}
+	}()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	tun, err := ovpn.Open(ctx, profile, ovpn.Options{Logf: t.Logf})
+	cancel()
+	if err != nil {
+		t.Fatalf("client: %v", err)
+	}
+	if got := tun.DNS(); len(got) != 1 || got[0] != netip.MustParseAddr("198.18.0.2") {
+		t.Errorf("pushed DNS %v", got)
+	}
+	ctx, cancel = context.WithTimeout(context.Background(), 10*time.Second)
+	conn, err := tun.DialContext(ctx, "tcp", ln.Addr().String())
+	cancel()
+	if err != nil {
+		tun.Close()
+		t.Fatalf("dial through the tunnel: %v", err)
+	}
+	line, _ := bufio.NewReader(conn).ReadString('\n')
+	conn.Close()
+	if strings.TrimSpace(line) != "from 10.231.7.2" {
+		t.Errorf("server saw %q, want the fixed address", line)
+	}
+	waitFor(t, "status names the client", func() bool {
+		st := s.Status()
+		return len(st.Connected) == 1 && st.Connected[0].Name == "phone"
+	})
+	tun.Close()
+	mu.Lock()
+	if len(forwarded) == 0 || forwarded[0] != s.Status().Interface || forwarded[0] == "" {
+		t.Errorf("forwarded %v, interface %q", forwarded, s.Status().Interface)
+	}
+	mu.Unlock()
+
+	// Removed: the same profile is refused.
+	c.Clients = c.Clients[1:]
+	if err := s.Apply(c); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "running again", func() bool { return s.Status().Running })
+	ctx, cancel = context.WithTimeout(context.Background(), 15*time.Second)
+	tun2, err := ovpn.Open(ctx, profile, ovpn.Options{Logf: t.Logf})
+	cancel()
+	if err == nil {
+		tun2.Close()
+		t.Fatal("a removed client connected")
+	}
+
+	// Off: forwarding stops.
+	c.On = false
+	s.Apply(c)
+	mu.Lock()
+	last := forwarded[len(forwarded)-1]
+	mu.Unlock()
+	if last != "" || s.Status().Running {
+		t.Errorf("after off: forwarded %q, status %+v", last, s.Status())
+	}
+}
+
+func waitFor(t *testing.T, what string, f func() bool) {
+	t.Helper()
+	for i := 0; i < 300; i++ {
+		if f() {
+			return
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting: %s", what)
+}

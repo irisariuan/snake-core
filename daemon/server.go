@@ -3,10 +3,13 @@ package daemon
 import (
 	"errors"
 	"net/netip"
+	"path/filepath"
+	"runtime"
 	"slices"
 
 	"github.com/irisariuan/snake-core/config"
 	"github.com/irisariuan/snake-core/gateway"
+	"github.com/irisariuan/snake-core/ovpnsrv"
 	"github.com/irisariuan/snake-core/platform"
 	"github.com/irisariuan/snake-core/server"
 )
@@ -23,8 +26,10 @@ import (
 //
 // It runs while routing runs: stopped, the helper serves no one.
 //
-// The same file holds gateway mode (config.Gateway, package gateway),
-// which runs apart from the server; its state is in "gateway".
+// The same file holds gateway mode (config.Gateway, package gateway)
+// and the OpenVPN server (config.OpenVPN, package ovpnsrv), which run
+// apart from the snakey server; their states are in "gateway" and
+// "openvpn".
 
 // ServerView is what GET /v1/server answers.
 type ServerView struct {
@@ -32,6 +37,8 @@ type ServerView struct {
 	Status server.Status  `json:"status"`
 	// Gateway is gateway mode's state.
 	Gateway gateway.Status `json:"gateway"`
+	// OpenVPN is the OpenVPN server's state.
+	OpenVPN ovpnsrv.Status `json:"openvpn"`
 	// FileError: the server's file could not be read. PUT is refused
 	// until it is fixed or removed, so the server's keys (which its
 	// devices trust) are not replaced by new ones.
@@ -51,14 +58,44 @@ func (d *Daemon) newServer() {
 		gopt.Forwarder = d.fwd.Part("gateway")
 	}
 	d.gw = gateway.New(gopt)
-	srv, gw := d.srv, d.gw
+	oo := ovpnsrv.Options{Dir: filepath.Join(filepath.Dir(d.path), "openvpn"), RunDir: ovpnRunDir(), DNS: platform.DNS4, Logf: d.logf}
+	if d.fwd != nil {
+		oo.Forward = d.fwd.Part("openvpn").Forward
+	}
+	d.ovpn = ovpnsrv.New(oo)
+	srv, gw, ov := d.srv, d.gw, d.ovpn
 	d.eng.SetDevices(func(a netip.Addr) (string, bool) {
 		if name, ok := srv.Device(a); ok {
 			return name, true
 		}
+		if name, ok := ov.Device(a); ok {
+			return name, true
+		}
 		return gw.Device(a)
 	})
-	d.eng.SetStrangers(gw.Stranger)
+	// The OpenVPN server's clients are forwarded too: not strangers.
+	d.eng.SetStrangers(func(a netip.Addr) bool { return gw.Stranger(a) && !ov.Has(a) })
+}
+
+// ovpnRunDir is where openvpn finds the clients' files once it has
+// dropped root: outside the helper's private folder.
+func ovpnRunDir() string {
+	switch runtime.GOOS {
+	case "linux":
+		return "/run/snake-openvpn"
+	case "darwin":
+		return "/var/run/snake-openvpn"
+	}
+	return ""
+}
+
+// applyOpenVPN applies the OpenVPN server's part of c, logging trouble
+// (it is in the status too).
+func (d *Daemon) applyOpenVPN(c *config.Server) error {
+	if d.ovpn == nil {
+		return nil
+	}
+	return d.ovpn.Apply(c.OpenVPN)
 }
 
 // startServer loads the server's file and starts the server if it is on.
@@ -84,6 +121,13 @@ func (d *Daemon) startServer() {
 	if err != nil {
 		d.logf("snakey server: %v", err)
 	}
+	if c.OpenVPN.On {
+		ch, err := ovpnsrv.Fill(&c.OpenVPN)
+		if err != nil {
+			d.logf("%v", err)
+		}
+		changed = changed || ch
+	}
 	if g := &c.Gateway; g.On && g.Home == nil {
 		// Switched on by hand in the file: home is where it starts.
 		if here, err := d.gw.Here(); err == nil {
@@ -104,6 +148,9 @@ func (d *Daemon) startServer() {
 	if err := d.gw.Apply(c.Gateway); err != nil {
 		d.logf("gateway: %v", err)
 	}
+	if err := d.applyOpenVPN(c); err != nil {
+		d.logf("%v", err)
+	}
 }
 
 // Server returns the server's configuration without its private keys,
@@ -118,6 +165,9 @@ func (d *Daemon) Server() ServerView {
 	}
 	if d.gw != nil {
 		v.Gateway = d.gw.Status()
+	}
+	if d.ovpn != nil {
+		v.OpenVPN = d.ovpn.Status()
 	}
 	if c != nil {
 		p := c.Public()
@@ -160,6 +210,11 @@ func (d *Daemon) setServerLocked(c *config.Server) error {
 	if _, err := server.Fill(c); err != nil {
 		return err
 	}
+	if c.OpenVPN.On {
+		if _, err := ovpnsrv.Fill(&c.OpenVPN); err != nil {
+			return err
+		}
+	}
 	if err := server.Check(c); err != nil {
 		return err
 	}
@@ -181,13 +236,17 @@ func (d *Daemon) setServerLocked(c *config.Server) error {
 	d.mu.Lock()
 	d.srvConf = c
 	d.mu.Unlock()
-	// Gateway mode does not wait on the server, nor the server on it:
-	// each reports its own trouble in its status.
+	// Gateway mode, the OpenVPN server and the snakey server do not
+	// wait on each other: each reports its own trouble in its status.
 	gerr := d.gw.Apply(c.Gateway)
+	oerr := d.applyOpenVPN(c)
 	if err := d.srv.Apply(c); err != nil {
 		return err
 	}
-	return gerr
+	if gerr != nil {
+		return gerr
+	}
+	return oerr
 }
 
 // gatewayHome records the home network of gateway mode: the real
