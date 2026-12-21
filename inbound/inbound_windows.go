@@ -41,7 +41,7 @@ func set(names []string, rules []Rule) error {
 		}
 		out, err := run(netsh, "advfirewall firewall add rule name="+quote(r.Name)+
 			" dir=in action=allow enable=yes profile=any program="+quote(r.Program)+
-			" protocol="+proto+" localport="+strings.Join(ports, ","))
+			" protocol="+proto+" localport="+strings.Join(ports, ",")+remote(r.RemoteIP))
 		if err != nil {
 			errs = append(errs, fmt.Errorf("firewall rule %q: %v: %s", r.Name, err, strings.TrimSpace(string(out))))
 		}
@@ -59,3 +59,10 @@ func run(netsh, args string) ([]byte, error) {
 
 // quote puts s in double quotes; names and paths here hold none.
 func quote(s string) string { return `"` + strings.ReplaceAll(s, `"`, "") + `"` }
+
+func remote(ip string) string {
+	if ip == "" {
+		return ""
+	}
+	return " remoteip=" + strings.ReplaceAll(ip, " ", "")
+}

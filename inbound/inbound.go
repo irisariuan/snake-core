@@ -15,6 +15,9 @@ type Rule struct {
 	Program string
 	TCP     bool
 	Ports   []int
+	// RemoteIP limits who may connect ("": anyone), in netsh's words,
+	// such as "LocalSubnet".
+	RemoteIP string
 }
 
 // Set makes the firewall hold exactly these rules among names (rules

@@ -128,3 +128,73 @@ func testDevicePin(t *testing.T) string {
 	}
 	return pin
 }
+
+// Serving keeps the computer awake (unless sleep is allowed) and sets
+// the firewall rules only when they change; Close undoes both for good.
+func TestServingAwakeAndFirewall(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.json")
+	if err := config.Default().Save(path); err != nil {
+		t.Fatal(err)
+	}
+	sys := listenSys{}
+	d := &Daemon{path: path, sys: sys, eng: engine.New(sys), cfg: config.Default(), logf: t.Logf, homeKick: make(chan struct{}, 1)}
+	d.newServer()
+	t.Cleanup(d.srv.Close)
+	p1, p2 := freeUDP(t), freeUDP(t)
+	set := func(allowSleep bool) {
+		t.Helper()
+		c := &config.Server{On: true, Host: "127.0.0.1", Port: p1, MambaPort: p2, AllowSleep: allowSleep}
+		if err := d.SetServer(c, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sets := func() int { testRules.Lock(); defer testRules.Unlock(); return testRules.sets }
+	before := sets()
+	set(false)
+	v := d.Server()
+	if !v.Serving.Awake || !d.awake.Held() {
+		t.Fatalf("serving %+v: not kept awake", v.Serving)
+	}
+	testRules.Lock()
+	rules := testRules.last
+	testRules.Unlock()
+	var udp []int
+	for _, r := range rules {
+		if r.Name == "Snake server (UDP)" {
+			udp = r.Ports
+		}
+		if strings.HasPrefix(r.Name, "Snake pairing") && r.RemoteIP != "LocalSubnet" {
+			t.Errorf("%s open to %q", r.Name, r.RemoteIP)
+		}
+	}
+	if len(udp) != 2 || udp[0] != p1 || udp[1] != p2 {
+		t.Errorf("UDP rule ports %v, want %d %d (rules %+v)", udp, p1, p2, rules)
+	}
+	n := sets()
+	if n != before+1 {
+		t.Errorf("%d firewall changes, want 1", n-before)
+	}
+	set(true) // same rules: no firewall change
+	if sets() != n {
+		t.Error("the firewall was set again with the same rules")
+	}
+	if d.Server().Serving.Awake || d.awake.Held() {
+		t.Error("allow_sleep: still kept awake")
+	}
+	set(false)
+	d.stopServing()
+	if d.awake.Held() {
+		t.Error("held after Close")
+	}
+	testRules.Lock()
+	left := testRules.last
+	testRules.Unlock()
+	if left != nil {
+		t.Errorf("rules left after Close: %+v", left)
+	}
+	set(false) // a late apply after Close
+	if d.awake.Held() {
+		t.Error("a late apply took the lock again")
+	}
+}

@@ -49,6 +49,7 @@ type ServerView struct {
 
 // newServer makes the server (off) and lets the engine name its devices.
 func (d *Daemon) newServer() {
+	d.awake = newAwake()
 	o := server.Options{Handler: d.eng, Resolver: d.serverResolver, Logf: d.logf}
 	if lc, ok := d.sys.(platform.ListenControl); ok {
 		o.Control = lc.ListenControl

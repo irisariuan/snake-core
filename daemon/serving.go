@@ -2,9 +2,11 @@ package daemon
 
 import (
 	"os"
+	"slices"
 
 	"github.com/irisariuan/snake-core/config"
 	"github.com/irisariuan/snake-core/inbound"
+	"github.com/irisariuan/snake-core/keepawake"
 	"github.com/irisariuan/snake-core/ovpnsrv"
 	"github.com/irisariuan/snakey-protocol/snakey/pair"
 )
@@ -16,7 +18,26 @@ import (
 
 // ServingRules are the firewall rules the helper keeps (Windows
 // Firewall names).
-var ServingRules = []string{"Snake server (UDP)", "Snake server (TCP)", "Snake OpenVPN server"}
+var ServingRules = []string{
+	"Snake server (UDP)", "Snake server (TCP)", "Snake OpenVPN server",
+	"Snake pairing (TCP)", "Snake pairing (mDNS)",
+}
+
+// The system's side of serving; tests replace them (setting the real
+// firewall or keeping a test machine awake is not theirs to do).
+var (
+	setInbound = inbound.Set
+	newAwake   = func() awaker { return new(keepawake.Lock) }
+)
+
+type awaker interface {
+	Hold(why string) error
+	Renew(why string) error
+	Release()
+	Held() bool
+}
+
+const awakeWhy = "Snake serves other devices"
 
 // ServingStatus is what keeping the computer awake and the firewall
 // rules came to.
@@ -30,12 +51,16 @@ type ServingStatus struct {
 }
 
 // serving makes keeping awake and the firewall rules follow c (nil:
-// nothing served).
+// nothing served). Called with d.srvMu held; after Close it does
+// nothing, so a late apply leaves no lock or rule behind.
 func (d *Daemon) serving(c *config.Server) {
+	if d.servingClosed {
+		return
+	}
 	on := c != nil && (c.On || c.Gateway.On || c.OpenVPN.On)
 	var st ServingStatus
 	if on && !c.AllowSleep {
-		if err := d.awake.Hold("Snake serves other devices"); err != nil {
+		if err := d.awake.Hold(awakeWhy); err != nil {
 			st.AwakeError = err.Error()
 			d.logf("%v", err)
 		}
@@ -43,16 +68,56 @@ func (d *Daemon) serving(c *config.Server) {
 		d.awake.Release()
 	}
 	st.Awake = d.awake.Held()
-	if err := inbound.Set(ServingRules, firewallRules(c)); err != nil {
-		st.FirewallError = err.Error()
-		d.logf("%v", err)
+	// Rules change only when they differ from the last ones set (each
+	// change is several netsh runs); the first call clears what a
+	// helper that died left.
+	rules := firewallRules(c)
+	if !d.rulesSet || !slices.EqualFunc(rules, d.rules, sameRule) {
+		if err := setInbound(ServingRules, rules); err != nil {
+			st.FirewallError = err.Error()
+			d.logf("%v", err)
+			d.rulesSet = false
+		} else {
+			d.rules, d.rulesSet = rules, true
+		}
 	}
 	d.mu.Lock()
 	d.servingSt = st
 	d.mu.Unlock()
 }
 
-// firewallRules are the inbound rules c needs.
+// stopServing lets the computer sleep and removes the firewall rules,
+// for good (Close).
+func (d *Daemon) stopServing() {
+	d.srvMu.Lock()
+	defer d.srvMu.Unlock()
+	d.servingClosed = true
+	d.awake.Release()
+	if err := setInbound(ServingRules, nil); err != nil {
+		d.logf("%v", err)
+	}
+}
+
+// renewAwake takes the lock again after the computer woke.
+func (d *Daemon) renewAwake() {
+	d.srvMu.Lock()
+	defer d.srvMu.Unlock()
+	if d.servingClosed {
+		return
+	}
+	if err := d.awake.Renew(awakeWhy); err != nil {
+		d.logf("%v", err)
+	}
+}
+
+func sameRule(a, b inbound.Rule) bool {
+	return a.Name == b.Name && a.Program == b.Program && a.TCP == b.TCP && a.RemoteIP == b.RemoteIP && slices.Equal(a.Ports, b.Ports)
+}
+
+// firewallRules are the inbound rules c needs. The server's own ports
+// are meant to be reached from anywhere (devices away from home), on
+// every network profile (Windows puts new networks in Public); pairing
+// only from the local network (pairAllowed refuses others too).
 func firewallRules(c *config.Server) []inbound.Rule {
 	if c == nil {
 		return nil
@@ -74,11 +139,9 @@ func firewallRules(c *config.Server) []inbound.Rule {
 			if c.CobraPort > 0 {
 				tcp.Ports = append(tcp.Ports, c.CobraPort)
 			}
-			// Pairing: nearby devices find the server by mDNS and
-			// connect to it while it waits.
-			udp.Ports = append(udp.Ports, 5353)
-			tcp.Ports = append(tcp.Ports, pair.Port)
-			rules = append(rules, udp, tcp)
+			rules = append(rules, udp, tcp,
+				inbound.Rule{Name: ServingRules[3], Program: self, TCP: true, Ports: []int{pair.Port}, RemoteIP: "LocalSubnet"},
+				inbound.Rule{Name: ServingRules[4], Program: self, Ports: []int{5353}, RemoteIP: "LocalSubnet"})
 		}
 	}
 	if o := c.OpenVPN; o.On {

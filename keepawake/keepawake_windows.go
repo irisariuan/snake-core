@@ -29,22 +29,22 @@ const (
 // hold makes a power request that the system stay on
 // (PowerCreateRequest, PowerSetRequest with PowerRequestSystemRequired;
 // Windows ends it when the person puts the computer to sleep).
-func hold(why string) (func(), error) {
+func hold(why string) (func(), <-chan struct{}, error) {
 	s, err := windows.UTF16PtrFromString(why)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	rc := reasonContext{version: powerRequestContextVersion, flags: powerRequestContextSimpleString, reason: s}
 	h, _, err := powerCreateRequest.Call(uintptr(unsafe.Pointer(&rc)))
 	if windows.Handle(h) == windows.InvalidHandle {
-		return nil, err
+		return nil, nil, err
 	}
 	if ok, _, err := powerSetRequest.Call(h, powerRequestSystemRequired); ok == 0 {
 		windows.CloseHandle(windows.Handle(h))
-		return nil, err
+		return nil, nil, err
 	}
 	return func() {
 		powerClearRequest.Call(h, powerRequestSystemRequired)
 		windows.CloseHandle(windows.Handle(h))
-	}, nil
+	}, nil, nil
 }

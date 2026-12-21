@@ -30,7 +30,9 @@ func TestSetAndRemove(t *testing.T) {
 	if err := Set([]string{name}, nil); err != nil {
 		t.Fatal(err)
 	}
-	if out := show(name); strings.Contains(out, "40123") {
+	// netsh's words vary with the language: the rule is gone when
+	// neither its name nor its ports are listed.
+	if out := show(name); out == "" || strings.Contains(out, "40123") || strings.Contains(out, name) {
 		t.Fatalf("rule still there:\n%s", out)
 	}
 }
