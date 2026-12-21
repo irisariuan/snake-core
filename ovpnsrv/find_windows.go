@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
 )
 
@@ -19,8 +20,8 @@ func findPlaces() []string {
 	if p := registryOpenVPN(); p != "" {
 		try = append(try, p)
 	}
-	if pf := os.Getenv("ProgramFiles"); pf != "" {
-		try = append(try, filepath.Join(pf, "OpenVPN", "bin", "openvpn.exe"))
+	if pf := programRoots(); len(pf) > 0 {
+		try = append(try, filepath.Join(pf[0], "OpenVPN", "bin", "openvpn.exe"))
 	}
 	return try
 }
@@ -56,17 +57,26 @@ func trusted(p string) (real string, ok bool) {
 	if fi, err := os.Stat(real); err != nil || !fi.Mode().IsRegular() {
 		return "", false
 	}
-	for _, v := range []string{"ProgramFiles", "ProgramFiles(x86)"} {
-		pf := os.Getenv(v)
-		if pf == "" {
-			continue
-		}
+	for _, pf := range programRoots() {
 		rel, err := filepath.Rel(pf, real)
 		if err == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel) {
 			return real, true
 		}
 	}
 	return "", false
+}
+
+// programRoots are the Program Files folders, as Windows knows them
+// (not from the environment, which the person may set for an elevated
+// installer), 64-bit first. None if Windows does not say.
+func programRoots() []string {
+	var roots []string
+	for _, id := range []*windows.KNOWNFOLDERID{windows.FOLDERID_ProgramFiles, windows.FOLDERID_ProgramFilesX86} {
+		if p, err := windows.KnownFolderPath(id, 0); err == nil && p != "" {
+			roots = append(roots, p)
+		}
+	}
+	return roots
 }
 
 // Registered is the openvpn program OpenVPN's installer recorded, or ""

@@ -253,9 +253,10 @@ const openvpnFeatures = "OpenVPN,Drivers,Drivers.OvpnDco,Drivers.TAPWindows6"
 // openvpnMSIVersion is the OpenVPN the app carries in
 // helper\openvpn\OpenVPN.msi, and openvpnMSISHA256 that file's SHA-256
 // (hex), when the helper's build sets it (-ldflags -X
-// main.openvpnMSISHA256=...). The installer sits beside this program,
-// so whoever could change it could change this program too; its
-// signature is checked either way.
+// main.openvpnMSISHA256=...). The installer is in the folder this
+// program (and wintun.dll) is installed from, so whoever could change
+// it could change this program too; its signature is checked either
+// way.
 var (
 	openvpnMSIVersion = "2.7.10"
 	openvpnMSISHA256  = ""
@@ -274,7 +275,9 @@ func installOpenVPN(self string) error {
 		if !older(openvpnVersion(p), openvpnMSIVersion) {
 			return nil
 		}
-		features = "" // upgrade
+		if ovpnsrv.Registered() != "" {
+			features = "" // an upgrade of OpenVPN's own install
+		}
 	} else if r := ovpnsrv.Registered(); r != "" {
 		return fmt.Errorf("OpenVPN is installed in %s; the helper runs it only from Program Files: install OpenVPN there", filepath.Dir(r))
 	}
@@ -303,9 +306,13 @@ func installOpenVPN(self string) error {
 	if features != "" {
 		args = append(args, features)
 	}
+	sys, err := windows.GetSystemDirectory()
+	if err != nil {
+		return fmt.Errorf("OpenVPN's installer: %w", err)
+	}
 	var code int
 	for try := 0; ; try++ {
-		err := exec.Command(filepath.Join(os.Getenv("SystemRoot"), "System32", "msiexec.exe"), args...).Run()
+		err := exec.Command(filepath.Join(sys, "msiexec.exe"), args...).Run()
 		var ee *exec.ExitError
 		switch {
 		case err == nil:
