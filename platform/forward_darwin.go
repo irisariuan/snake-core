@@ -100,6 +100,12 @@ func (d *darwin) Forward(ins []ForwardIn) error {
 			}
 		}
 		slices.SortFunc(own, netip.Addr.Compare)
+		// pf ties the devices to lan: this computer on the same network
+		// through another interface (Ethernet and Wi-Fi at once) would
+		// lose that network there.
+		if other := alsoOn(in.Lan, in.Nets); other != "" {
+			return fmt.Errorf("%s is on %s's network too: use one of them", other, in.Lan)
+		}
 		want = append(want, fwIn{Lan: in.Lan, Nets: in.Nets, Own: own})
 	}
 	if fw := d.fw; fw != nil && sameIns(fw.Ins, want) && fw.Capture == d.name {
@@ -139,6 +145,33 @@ func (d *darwin) Forward(ins []ForwardIn) error {
 		return err
 	}
 	return nil
+}
+
+// alsoOn is another interface of this computer with an IPv4 address in
+// nets ("": none).
+func alsoOn(lan string, nets []netip.Prefix) string {
+	ifs, err := net.Interfaces()
+	if err != nil {
+		return ""
+	}
+	for _, ifc := range ifs {
+		if ifc.Name == lan || ifc.Flags&net.FlagUp == 0 {
+			continue
+		}
+		addrs, _ := ifc.Addrs()
+		for _, a := range addrs {
+			p, err := netip.ParsePrefix(a.String())
+			if err != nil || !p.Addr().Is4() {
+				continue
+			}
+			for _, n := range nets {
+				if n.Contains(p.Addr()) {
+					return ifc.Name
+				}
+			}
+		}
+	}
+	return ""
 }
 
 func sameIns(a, b []fwIn) bool {

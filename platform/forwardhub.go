@@ -28,7 +28,9 @@ func NewForwardHub(fw Forwarder) *ForwardHub {
 // went away), nothing is forwarded until the next Set, so what the
 // system does is known: nothing, never a set no one asked for. Every
 // user calls again on its own (gateway mode each look), so the others
-// come back once theirs work.
+// come back once theirs work. After an error, who's set may still be
+// kept for later (when the fault was another's): a user that does not
+// want it applied later calls Set(who, nil).
 func (h *ForwardHub) Set(who string, ins []ForwardIn) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()

@@ -125,6 +125,16 @@ func (w *win) watch() {
 	}); err == nil {
 		w.unwatch = append(w.unwatch, cb.Unregister)
 	}
+	// An interface that comes (back): forwarding it had before gateway
+	// mode, when it was missing at cleanup, is put back now (see
+	// restoreGoneLocked), whether gateway mode runs or not.
+	if cb, err := winipcfg.RegisterInterfaceChangeCallback(func(t winipcfg.MibNotificationType, ifc *winipcfg.MibIPInterfaceRow) {
+		if t == winipcfg.MibAddInstance && ifc != nil && ifc.InterfaceLUID != w.luid {
+			go w.interfaceBack()
+		}
+	}); err == nil {
+		w.unwatch = append(w.unwatch, cb.Unregister)
+	}
 	if cb, err := winipcfg.RegisterUnicastAddressChangeCallback(func(_ winipcfg.MibNotificationType, a *winipcfg.MibUnicastIPAddressRow) {
 		if a != nil && a.InterfaceLUID != w.luid {
 			w.signal()

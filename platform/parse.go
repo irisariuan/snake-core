@@ -183,22 +183,28 @@ type fwIn struct {
 //     device could inject into this computer's own connections.
 func pfRules(ins []fwIn, capture string, self netip.Addr) string {
 	var b strings.Builder
+	devs := make([]string, len(ins))
 	for i, in := range ins {
-		var devs, ns []string
+		var d, ns []string
 		for _, n := range in.Nets {
-			devs = append(devs, n.String())
+			d = append(d, n.String())
 			ns = append(ns, n.String())
 		}
 		for _, a := range in.Own {
-			devs = append(devs, "!"+a.String())
+			d = append(d, "!"+a.String())
 		}
-		fmt.Fprintf(&b, `table <snake-gw-devs%d> const { %s }
-table <snake-gw-nets%d> const { %s }
-block drop in quick on ! %s inet from <snake-gw-devs%d>
-block drop out quick on ! %s inet from <snake-gw-devs%d> to ! <snake-gw-nets%d>
+		devs[i] = strings.Join(d, ", ")
+		fmt.Fprintf(&b, "table <snake-gw-devs%d> const { %s }\ntable <snake-gw-nets%d> const { %s }\n", i, devs[i], i, strings.Join(ns, ", "))
+	}
+	// Before any pass: the order of ins must not matter.
+	for i, in := range ins {
+		fmt.Fprintf(&b, "block drop in quick on ! %s inet from <snake-gw-devs%d>\n", in.Lan, i)
+	}
+	for i, in := range ins {
+		fmt.Fprintf(&b, `block drop out quick on ! %s inet from <snake-gw-devs%d> to ! <snake-gw-nets%d>
 pass in quick on %s inet to <snake-gw-devs%d> no state
 block drop in quick on ! %s inet to <snake-gw-devs%d>
-`, i, strings.Join(devs, ", "), i, strings.Join(ns, ", "), in.Lan, i, capture, i, i, capture, i, in.Lan, i)
+`, capture, i, i, capture, i, in.Lan, i)
 	}
 	fmt.Fprintf(&b, `pass in quick on lo0 inet to %s no state
 block drop in quick on ! %s inet to %s

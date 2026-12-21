@@ -302,6 +302,24 @@ func (w *win) restoreGoneLocked(fw *forwarding) {
 	}
 }
 
+// interfaceBack runs when an interface appears: interfaces the record
+// keeps as missing get their settings back, and a cleanup that waited
+// for them finishes.
+func (w *win) interfaceBack() {
+	w.fwMu.Lock()
+	defer w.fwMu.Unlock()
+	if w.fw != nil {
+		w.restoreGoneLocked(w.fw)
+		return
+	}
+	if left, err := readState(); err != nil || left == nil {
+		return
+	}
+	if err := cleanupForwarding(nil, false); err != nil {
+		log.Printf("gateway: left over from before, not undone yet: %v", err)
+	}
+}
+
 // inLocked is the running forwarding's interface named lan (nil:
 // none). w.fwMu is held.
 func (w *win) inLocked(lan string) *winIn {
