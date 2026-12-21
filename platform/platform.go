@@ -80,9 +80,10 @@ type Forwarder interface {
 	// behind its back. Close stops it too. It fails closed: without the
 	// helper, the devices' packets are dropped, never forwarded past the
 	// policies. Devices on one interface never reach another's
-	// directly, nor pose as them: on Linux such packets go into the
-	// capture (its policies decide), on macOS and Windows the system
-	// routes them on-link and they are dropped.
+	// directly: on Linux such packets go into the capture (its policies
+	// decide), on macOS and Windows they are dropped. Nor can they pose
+	// as them: packets from another interface's networks are dropped
+	// everywhere.
 	Forward(ins []ForwardIn) error
 	// RealInterface is the real network's interface (the default
 	// route's) now.
