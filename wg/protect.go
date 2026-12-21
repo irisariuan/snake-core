@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net"
 	"net/netip"
+	"runtime"
 	"sync"
 	"syscall"
 
@@ -23,6 +24,13 @@ func ProtectedBind(protect func(fd int) error) conn.Bind {
 		return &peekBind{Bind: std, protect: protect}
 	}
 	return &plainBind{protect: protect}
+}
+
+// ControlBind carries a tunnel's encrypted packets on sockets control was
+// called for before they are bound, as net.ListenConfig calls it: for a
+// server, whose clients may be anywhere (platform.ListenControl).
+func ControlBind(control func(network, address string, c syscall.RawConn) error) conn.Bind {
+	return &plainBind{control: control}
 }
 
 // peekBind protects wireguard-go's sockets right after they are opened.
@@ -60,13 +68,17 @@ func (b *peekBind) Open(port uint16) ([]conn.ReceiveFunc, uint16, error) {
 // created.
 type plainBind struct {
 	protect func(fd int) error
+	control func(network, address string, c syscall.RawConn) error // instead of protect
 
 	mu     sync.Mutex
 	v4, v6 *net.UDPConn
 }
 
 func (b *plainBind) listen(network string, port int) (*net.UDPConn, int, error) {
-	lc := net.ListenConfig{Control: func(_, _ string, c syscall.RawConn) error {
+	lc := net.ListenConfig{Control: func(network, address string, c syscall.RawConn) error {
+		if b.control != nil {
+			return b.control(network, address, c)
+		}
 		var perr error
 		if err := c.Control(func(fd uintptr) { perr = b.protect(int(fd)) }); err != nil {
 			return err
@@ -78,7 +90,26 @@ func (b *plainBind) listen(network string, port int) (*net.UDPConn, int, error) 
 		return nil, 0, err
 	}
 	u := pc.(*net.UDPConn)
+	if b.control != nil {
+		// As wireguard-go asks for on its own sockets: a server gets
+		// bursts from many clients. The system may give less.
+		u.SetReadBuffer(socketBuffer)
+		u.SetWriteBuffer(socketBuffer)
+	}
 	return u, u.LocalAddr().(*net.UDPAddr).Port, nil
+}
+
+// socketBuffer is wireguard-go's (conn/controlfns.go).
+const socketBuffer = 7 << 20
+
+// addrInUse: another socket has the port. On Windows Go's EADDRINUSE is
+// not the system's: it says WSAEADDRINUSE, or WSAEACCES when the other
+// socket is exclusive.
+func addrInUse(err error) bool {
+	if runtime.GOOS == "windows" {
+		return errors.Is(err, syscall.Errno(10048)) || errors.Is(err, syscall.Errno(10013))
+	}
+	return errors.Is(err, syscall.EADDRINUSE)
 }
 
 func itoa(n int) string {
@@ -111,15 +142,33 @@ func (b *plainBind) Open(port uint16) ([]conn.ReceiveFunc, uint16, error) {
 		if err4 != nil {
 			p = int(port)
 		}
-		v6, p, err6 = b.listen("udp6", p)
-		if err6 != nil && port == 0 && v4 != nil && errors.Is(err6, syscall.EADDRINUSE) {
+		var p6 int
+		v6, p6, err6 = b.listen("udp6", p)
+		if err6 != nil && port == 0 && v4 != nil && addrInUse(err6) {
 			v4.Close()
 			v4 = nil
 			continue
 		}
+		// Without IPv6, the port is IPv4's: the caller opens it again
+		// after a network change.
+		if err6 == nil {
+			p = p6
+		}
 		break
 	}
 	if v4 == nil && v6 == nil {
+		return nil, 0, errors.Join(err4, err6)
+	}
+	// A server's clients dial one port, mostly over IPv4: with that taken
+	// by another program, half a server would look like a working one. (A
+	// machine without IPv6 has only IPv4.)
+	if b.control != nil && (v4 == nil || addrInUse(err6)) {
+		if v4 != nil {
+			v4.Close()
+		}
+		if v6 != nil {
+			v6.Close()
+		}
 		return nil, 0, errors.Join(err4, err6)
 	}
 	var fns []conn.ReceiveFunc

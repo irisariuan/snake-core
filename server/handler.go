@@ -29,16 +29,7 @@ func (h handler) UDP(src, dst netip.AddrPort, conn net.Conn) {
 	h.s.o.Handler.UDP(src, to, conn)
 }
 
-// dest says where a device's connection to dst may go: the same place,
-// a real resolver for a lookup sent to the server's own address, or
-// nowhere (ok false). The engine dials what it is handed as this
-// computer, so a device must not reach what only this computer may:
-// its loopback services, the helper's own virtual interface, other
-// devices of the server (they are not each other's network), its own
-// addresses (a connection to them would arrive as one from this
-// computer itself, past its firewall; its public address would carry
-// a device's tunnel inside itself), and addresses that mean "every
-// host" or need an interface to make sense.
+// dest says where a device's connection from src to dst may go (reach).
 func (s *Server) dest(src, dst netip.AddrPort) (netip.AddrPort, bool) {
 	b := s.live.Load()
 	if b == nil {
@@ -49,25 +40,40 @@ func (s *Server) dest(src, dst netip.AddrPort) (netip.AddrPort, bool) {
 		// anything else is not a device's.
 		return dst, false
 	}
+	return reach(b.gw, s.o.Resolver, s.isLocal, dst)
+}
+
+// reach says where a device's connection to dst may go: the same place,
+// a real resolver for a lookup sent to the server's own address, or
+// nowhere (ok false). The engine dials what it is handed as this
+// computer, so a device must not reach what only this computer may:
+// its loopback services, the helper's own virtual interface, other
+// devices of the server (they are not each other's network), its own
+// addresses (a connection to them would arrive as one from this
+// computer itself, past its firewall; its public address would carry
+// a device's tunnel inside itself), and addresses that mean "every
+// host" or need an interface to make sense.
+// gw is the server's address in the devices' network.
+func reach(gw netip.Prefix, resolver func() (netip.AddrPort, bool), isLocal func(netip.Addr) bool, dst netip.AddrPort) (netip.AddrPort, bool) {
 	a := dst.Addr().Unmap()
 	switch {
-	case a == b.gw.Addr():
-		if dst.Port() != 53 || s.o.Resolver == nil {
+	case a == gw.Addr():
+		if dst.Port() != 53 || resolver == nil {
 			return dst, false
 		}
-		r, ok := s.o.Resolver()
+		r, ok := resolver()
 		if !ok {
 			return dst, false
 		}
 		return netip.AddrPortFrom(r.Addr(), 53), true
-	case b.gw.Masked().Contains(a),
+	case gw.Masked().Contains(a),
 		!a.IsValid(), a.IsUnspecified(), a.IsLoopback(), a.IsMulticast(),
 		a.IsLinkLocalUnicast(), a.IsLinkLocalMulticast(), a.IsInterfaceLocalMulticast(),
 		a == netip.AddrFrom4([4]byte{255, 255, 255, 255}),
 		platform.Addr4.Masked().Contains(a), platform.Addr6.Masked().Contains(a):
 		return dst, false
 	}
-	if s.isLocal(a) {
+	if isLocal(a) {
 		return dst, false
 	}
 	return netip.AddrPortFrom(a, dst.Port()), true

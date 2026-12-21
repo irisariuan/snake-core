@@ -229,6 +229,7 @@ func cloneServer(c *config.Server) *config.Server {
 	n.Routes = slices.Clone(c.Routes)
 	n.Devices = slices.Clone(c.Devices)
 	n.Gateway.Devices = slices.Clone(c.Gateway.Devices)
+	n.WireGuard.Clients = slices.Clone(c.WireGuard.Clients)
 	n.OpenVPN.Clients = slices.Clone(c.OpenVPN.Clients)
 	n.OpenVPN.Revoked = slices.Clone(c.OpenVPN.Revoked)
 	if c.Gateway.Home != nil {
@@ -254,7 +255,7 @@ func goodName(n string) bool {
 }
 
 // nameTaken: device names are unique, ignoring case, across the server's
-// devices, gateway mode's and the OpenVPN server's clients.
+// devices, gateway mode's and the OpenVPN and WireGuard servers' clients.
 func nameTaken(c *config.Server, name string) bool {
 	for _, x := range c.Devices {
 		if strings.EqualFold(x.Name, name) {
@@ -267,6 +268,11 @@ func nameTaken(c *config.Server, name string) bool {
 		}
 	}
 	for _, x := range c.OpenVPN.Clients {
+		if strings.EqualFold(x.Name, name) {
+			return true
+		}
+	}
+	for _, x := range c.WireGuard.Clients {
 		if strings.EqualFold(x.Name, name) {
 			return true
 		}

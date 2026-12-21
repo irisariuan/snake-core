@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -147,7 +148,7 @@ func TestServingAwakeAndFirewall(t *testing.T) {
 	set := func(allowSleep bool) {
 		t.Helper()
 		c := &config.Server{On: true, Host: "127.0.0.1", Port: p1, MambaPort: p2, AllowSleep: allowSleep}
-		if err := d.SetServer(c, false, ""); err != nil {
+		if err := d.SetServer(c, SentParts{}, ""); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -158,17 +159,47 @@ func TestServingAwakeAndFirewall(t *testing.T) {
 	mk := func() *config.Server {
 		return &config.Server{On: true, Host: "127.0.0.1", Port: p1, MambaPort: p2}
 	}
-	if err := d.SetServer(mk(), false, first); err != nil {
+	if err := d.SetServer(mk(), SentParts{}, first); err != nil {
 		t.Fatal(err)
 	}
-	if err := d.SetServer(mk(), false, first); !errors.Is(err, errServerChanged) {
+	if err := d.SetServer(mk(), SentParts{}, first); !errors.Is(err, errServerChanged) {
 		t.Fatalf("an old revision: %v", err)
 	}
-	if err := d.SetServer(mk(), false, d.Server().Revision); err != nil {
+	if err := d.SetServer(mk(), SentParts{}, d.Server().Revision); err != nil {
 		t.Fatal(err)
 	}
-	if err := d.SetServer(&config.Server{Host: "127.0.0.1", Port: p1, MambaPort: p2}, false, ""); err != nil {
+	if err := d.SetServer(&config.Server{Host: "127.0.0.1", Port: p1, MambaPort: p2}, SentParts{}, ""); err != nil {
 		t.Fatal(err)
+	}
+	// The WireGuard server: its clients come and go only by their own
+	// calls, and a PUT without its part keeps it.
+	wgPort := freeUDP(t)
+	if err := d.SetServer(&config.Server{WireGuard: config.WireGuard{On: true, Port: wgPort}}, SentParts{WireGuard: true}, ""); err != nil {
+		t.Fatal(err)
+	}
+	profile, err := d.WireGuardAddClient("Tab", "vpn.example.org")
+	if err != nil || !strings.Contains(profile, fmt.Sprintf("Endpoint = vpn.example.org:%d\n", wgPort)) {
+		t.Fatalf("%v: %s", err, profile)
+	}
+	if _, err := d.WireGuardAddClient("tab", "vpn.example.org"); err == nil {
+		t.Fatal("a name was used twice")
+	}
+	for _, sent := range []SentParts{{}, {WireGuard: true}} {
+		if err := d.SetServer(&config.Server{WireGuard: config.WireGuard{On: true, Port: wgPort}}, sent, ""); err != nil {
+			t.Fatal(err)
+		}
+		if v := d.Server(); !v.WireGuard.Running || len(v.Config.WireGuard.Clients) != 1 || v.Config.WireGuard.PrivateKey != "" {
+			t.Fatalf("after a PUT: %+v %+v", v.WireGuard, v.Config.WireGuard)
+		}
+	}
+	if err := d.WireGuardRemoveClient("nobody"); !errors.Is(err, errNoClient) {
+		t.Fatalf("removing no one: %v", err)
+	}
+	if err := d.WireGuardRemoveClient("TAB"); err != nil || len(d.Server().Config.WireGuard.Clients) != 0 {
+		t.Fatalf("remove: %v", err)
+	}
+	if err := d.SetServer(&config.Server{}, SentParts{WireGuard: true}, ""); err != nil || d.Server().WireGuard.Running {
+		t.Fatalf("off: %v", err)
 	}
 	sets := func() int { testRules.Lock(); defer testRules.Unlock(); return testRules.sets }
 	before := sets()

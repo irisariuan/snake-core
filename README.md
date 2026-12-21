@@ -25,7 +25,7 @@ Two modes:
 | `engine` | The data path: app lookup, name memory from DNS, decide, carry |
 | `procinfo` | The program behind a connection (macOS so far) |
 | `platform` | Per operating system: virtual interface, routes, sockets outside the capture (Linux, macOS) |
-| `server` | A snakey server for other devices (computers): their connections go through this device's policies, matched with `device:NAME` |
+| `server` | A snakey server for other devices (computers): their connections go through this device's policies, matched with `device:NAME`. Also a WireGuard server for devices with any WireGuard app, the same way |
 | `gateway` | Gateway mode (Linux, macOS, Windows): devices without the app use this computer as their gateway and DNS, and go through its policies as `device:NAME` |
 | `daemon`, `cmd/snaked` | The background helper and its local API |
 | `cmd/snake` | The terminal command: status, tunnels, policies, and `snake server` (this computer as a server for other devices; on Linux, where there is no app yet, the only way to set it up). `snake help` and `snake server help` list the commands |

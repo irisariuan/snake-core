@@ -1,6 +1,7 @@
 package config
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -63,6 +64,9 @@ type Server struct {
 	// OpenVPN is the OpenVPN server (package ovpnsrv), apart from the
 	// snakey server too.
 	OpenVPN OpenVPN `json:"openvpn"`
+	// WireGuard is the WireGuard server (package server), apart from the
+	// snakey server too.
+	WireGuard WireGuard `json:"wireguard"`
 	// AllowSleep lets the computer sleep while it serves other devices
 	// (package keepawake); by default it is kept awake.
 	AllowSleep bool `json:"allow_sleep,omitempty"`
@@ -103,6 +107,38 @@ type OpenVPNClient struct {
 	CN      string `json:"cn"`
 	Address string `json:"address"`
 }
+
+// WireGuard is a WireGuard server this computer runs inside the helper,
+// for devices with any WireGuard app: each has a key and a fixed address
+// of its own, by which its connections are named (device:NAME rules).
+type WireGuard struct {
+	On bool `json:"on"`
+	// Port is the UDP port; 0: DefaultWireGuardPort.
+	Port int `json:"port,omitempty"`
+	// Network is the clients' IPv4 network, the server first in it
+	// ("": DefaultWireGuardNetwork).
+	Network string `json:"network,omitempty"`
+	// PrivateKey is the server's (made when it is first needed).
+	PrivateKey string            `json:"private_key,omitempty"`
+	Clients    []WireGuardClient `json:"clients,omitempty"`
+	// LastAddress is the address given out last. The next client gets
+	// one after it, not one just freed: what was still on its way to a
+	// removed client must not reach another.
+	LastAddress string `json:"last_address,omitempty"`
+}
+
+// WireGuardClient is a device the WireGuard server lets in. Its private
+// key is not kept: it was in the configuration handed out once.
+type WireGuardClient struct {
+	Name      string `json:"name"`
+	PublicKey string `json:"public_key"`
+	Address   string `json:"address"`
+}
+
+const (
+	DefaultWireGuardPort    = 51820
+	DefaultWireGuardNetwork = "10.97.0.0/24"
+)
 
 const (
 	DefaultOpenVPNPort    = 1194
@@ -219,6 +255,8 @@ func (s Server) Public() Server {
 	s.OpenVPN.CAKey, s.OpenVPN.Key, s.OpenVPN.TLSCrypt = "", "", ""
 	s.OpenVPN.Clients = append([]OpenVPNClient(nil), s.OpenVPN.Clients...)
 	s.OpenVPN.Revoked = append([]string(nil), s.OpenVPN.Revoked...)
+	s.WireGuard.PrivateKey = ""
+	s.WireGuard.Clients = append([]WireGuardClient(nil), s.WireGuard.Clients...)
 	s.Gateway.Devices = append([]GatewayDevice(nil), s.Gateway.Devices...)
 	s.Devices = append([]ServerDevice(nil), s.Devices...)
 	s.Routes = append([]string(nil), s.Routes...)
@@ -245,6 +283,9 @@ func (s *Server) KeepSecrets(old *Server) {
 	}
 	if s.WSPath == "" {
 		s.WSPath = old.WSPath
+	}
+	if s.WireGuard.PrivateKey == "" {
+		s.WireGuard.PrivateKey = old.WireGuard.PrivateKey
 	}
 	// OpenVPN's keys go with its CA: kept when the app sends the same
 	// (or none).
@@ -358,7 +399,90 @@ func (s *Server) Validate() error {
 		addrs[a] = true
 		g.Devices[i].Name, g.Devices[i].Address = n, a.String()
 	}
-	return s.OpenVPN.validate(names, gw.Masked(), addrs)
+	if err := s.OpenVPN.validate(names, gw.Masked(), addrs); err != nil {
+		return err
+	}
+	nets := []netip.Prefix{gw.Masked()}
+	if s.OpenVPN.On || len(s.OpenVPN.Clients) > 0 {
+		p, _ := s.OpenVPN.OpenVPNNet() // validated
+		nets = append(nets, p)
+	}
+	return s.WireGuard.validate(names, nets, addrs)
+}
+
+// WireGuardNet is the clients' network.
+func (w *WireGuard) WireGuardNet() (netip.Prefix, error) {
+	n := strings.TrimSpace(w.Network)
+	if n == "" {
+		n = DefaultWireGuardNetwork
+	}
+	p, err := netip.ParsePrefix(n)
+	if err != nil || !p.Addr().Is4() || p.Bits() < 16 || p.Bits() > 29 {
+		return netip.Prefix{}, fmt.Errorf("wireguard: network %q is not an IPv4 network from /16 to /29 like %s", w.Network, DefaultWireGuardNetwork)
+	}
+	return p.Masked(), nil
+}
+
+// UDPPort is the port it listens on.
+func (w *WireGuard) UDPPort() int {
+	if w.Port == 0 {
+		return DefaultWireGuardPort
+	}
+	return w.Port
+}
+
+// validate checks w; nets are the other servers' networks, which the
+// clients' may not overlap (connections are named by their source
+// address), nor hold gateway mode's devices' addresses.
+func (w *WireGuard) validate(names map[string]bool, nets []netip.Prefix, gwDevs map[netip.Addr]bool) error {
+	if w.Port < 0 || w.Port > 65535 {
+		return fmt.Errorf("wireguard: port %d", w.Port)
+	}
+	p, err := w.WireGuardNet()
+	if err != nil {
+		return err
+	}
+	if !w.On && len(w.Clients) == 0 {
+		// Not in use: its network is no one's, and a file from before
+		// there was a WireGuard server may use it elsewhere.
+		return nil
+	}
+	for _, n := range append([]netip.Prefix{captureNets}, nets...) {
+		if p.Overlaps(n) {
+			return fmt.Errorf("wireguard: the network %s overlaps %s, which is in use here: choose another", p, n)
+		}
+	}
+	for a := range gwDevs {
+		if p.Contains(a) {
+			return fmt.Errorf("wireguard: the network %s holds gateway mode's device %s", p, a)
+		}
+	}
+	srv, last := p.Addr().Next(), lastAddr(p)
+	keys, addrs := map[string]bool{}, map[netip.Addr]bool{}
+	for i, c := range w.Clients {
+		n := strings.TrimSpace(c.Name)
+		if n == "" || strings.ContainsAny(n, "\n\r\t") {
+			return fmt.Errorf("wireguard: client %d: a name is one line", i+1)
+		}
+		if names[strings.ToLower(n)] {
+			return fmt.Errorf("wireguard: a device is already called %q", n)
+		}
+		names[strings.ToLower(n)] = true
+		if k, err := base64.StdEncoding.DecodeString(c.PublicKey); err != nil || len(k) != 32 {
+			return fmt.Errorf("wireguard: client %q has no valid public key", n)
+		} else if keys[string(k)] {
+			return fmt.Errorf("wireguard: client %q repeats another client's key", n)
+		} else {
+			keys[string(k)] = true
+		}
+		a, err := netip.ParseAddr(strings.TrimSpace(c.Address))
+		if err != nil || !p.Contains(a) || a == p.Addr() || a == srv || a == last || addrs[a] {
+			return fmt.Errorf("wireguard: client %q: %q is not a free address in %s", n, c.Address, p)
+		}
+		addrs[a] = true
+		w.Clients[i].Name, w.Clients[i].Address = n, a.String()
+	}
+	return nil
 }
 
 // OpenVPNNet is the clients' network.
