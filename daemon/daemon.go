@@ -41,6 +41,11 @@ type Daemon struct {
 	// held while it is changed.
 	srvMu   sync.Mutex
 	srvConf *config.Server
+	// waits is the server waiting for a device to pair (serverpair.go).
+	waits waitStore
+	// pairListen is where to wait for devices (tests; "": pair.Port
+	// on every address, announced over mDNS).
+	pairListen string
 	// srvLoadErr: the server's file could not be read; it is kept as
 	// it is (its keys are the devices' trust) until that is fixed.
 	srvLoadErr string
@@ -125,6 +130,7 @@ func (d *Daemon) Done() <-chan struct{} { return d.cap.Done() }
 // Close stops everything and removes the routes.
 func (d *Daemon) Close() {
 	d.stopDirects()
+	d.stopPairing(true)
 	if d.srv != nil {
 		d.srv.Close()
 	}

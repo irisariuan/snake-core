@@ -36,6 +36,10 @@ import (
 //	POST /v1/tunnels/{id}/restart  close one tunnel and open it again -> status
 //	GET  /v1/server    the snakey server for other devices (server.go)
 //	PUT  /v1/server    save and apply its configuration -> the same
+//	POST /v1/server/pair  {"name":"optional"} wait for a device to pair by icons -> pairing (serverpair.go)
+//	GET  /v1/server/pair  the pairing in progress or last -> {"id","state","icons","addresses","qr",…}
+//	POST /v1/server/pair/{id}/answer  {"match":true} -> pairing
+//	POST /v1/server/pair/{id}/cancel  -> pairing
 //
 // It has no login of its own: it listens on a unix socket (Windows: a
 // named pipe) only its owner can open.
@@ -48,6 +52,10 @@ func (d *Daemon) Handler() http.Handler {
 type serverAPI interface {
 	Server() ServerView
 	SetServer(*config.Server) error
+	PairWait(name string) (snakey.PairStatus, error)
+	PairStatus(id string) (snakey.PairStatus, error)
+	PairAnswer(id string, match bool) (snakey.PairStatus, error)
+	PairCancel(id string) (snakey.PairStatus, error)
 }
 
 // api is what the local API is served from: a running Daemon, or the
@@ -292,6 +300,45 @@ func handler(d api) http.Handler {
 				return
 			}
 			writeJSON(w, sv.Server())
+		})
+		// Pairing a device with this server by matching icons.
+		pairOut := func(w http.ResponseWriter, st snakey.PairStatus, err error) {
+			switch {
+			case errors.Is(err, errNoPairing):
+				fail(w, http.StatusNotFound, err.Error())
+			case err != nil:
+				fail(w, http.StatusConflict, err.Error())
+			default:
+				writeJSON(w, st)
+			}
+		}
+		mux.HandleFunc("POST /v1/server/pair", func(w http.ResponseWriter, r *http.Request) {
+			var q struct{ Name string }
+			if r.ContentLength != 0 {
+				if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<12)).Decode(&q); err != nil {
+					fail(w, http.StatusBadRequest, err.Error())
+					return
+				}
+			}
+			st, err := sv.PairWait(q.Name)
+			pairOut(w, st, err)
+		})
+		mux.HandleFunc("GET /v1/server/pair", func(w http.ResponseWriter, r *http.Request) {
+			st, err := sv.PairStatus("")
+			pairOut(w, st, err)
+		})
+		mux.HandleFunc("POST /v1/server/pair/{id}/answer", func(w http.ResponseWriter, r *http.Request) {
+			var q struct{ Match bool }
+			if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<12)).Decode(&q); err != nil {
+				fail(w, http.StatusBadRequest, err.Error())
+				return
+			}
+			st, err := sv.PairAnswer(r.PathValue("id"), q.Match)
+			pairOut(w, st, err)
+		})
+		mux.HandleFunc("POST /v1/server/pair/{id}/cancel", func(w http.ResponseWriter, r *http.Request) {
+			st, err := sv.PairCancel(r.PathValue("id"))
+			pairOut(w, st, err)
 		})
 	}
 	mux.HandleFunc("GET /v1/records", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, d.Records()) })
