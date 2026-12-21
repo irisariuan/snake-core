@@ -787,7 +787,10 @@ func addVPN(vpn string, args []string) error {
 		return err
 	}
 	if *file == "" {
-		*file = fileName(name) + map[string]string{"openvpn": ".ovpn", "wireguard": ".conf"}[vpn]
+		*file = fileName(name) + ".ovpn"
+		if vpn == "wireguard" {
+			*file = tunnelName(name) + ".conf"
+		}
 	}
 	// Interrupted now, the helper would still add the client, and its
 	// profile would be gone: finish first, or say so at the second try.
@@ -874,6 +877,20 @@ func fileName(name string) string {
 		return r
 	}, name)
 	return firstOf(strings.Trim(s, ". "), "client")
+}
+
+// tunnelName is name as the name of a WireGuard file: the WireGuard
+// programs name the tunnel after the file, and wg-quick and the Android
+// app take only 15 of these characters.
+func tunnelName(name string) string {
+	s := strings.Map(func(r rune) rune {
+		if r < 0x80 && (r >= '0' && r <= '9' || r >= 'A' && r <= 'Z' || r >= 'a' && r <= 'z' || strings.ContainsRune("_=+.-", r)) {
+			return r
+		}
+		return '-'
+	}, name)
+	s = strings.TrimLeft(s, ".-")
+	return firstOf(strings.TrimRight(s[:min(len(s), 15)], ".-"), "client")
 }
 
 // --- pairing by icons

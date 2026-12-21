@@ -300,7 +300,7 @@ func TestServerWireGuard(t *testing.T) {
 	must(t, "set", "wireguard-network=")
 	t.Chdir(t.TempDir())
 	must(t, "wireguard", "add", "Old TV", "-host", "vpn.example.org")
-	if b, err := os.ReadFile("Old TV.conf"); err != nil || string(b) != "WG for vpn.example.org" {
+	if b, err := os.ReadFile("Old-TV.conf"); err != nil || string(b) != "WG for vpn.example.org" {
 		t.Fatalf("profile %q: %v", b, err)
 	}
 	if out := must(t); !strings.Contains(out, "Old TV  WireGuard  10.97.0.2") {
@@ -580,5 +580,16 @@ func TestServerPair(t *testing.T) {
 	_, done, _ = pairing(stop)
 	if err := <-done; err == nil || h.pair["state"] != "canceled" {
 		t.Fatalf("interrupt: %v %v", err, h.pair)
+	}
+}
+
+func TestTunnelName(t *testing.T) {
+	for name, want := range map[string]string{
+		"Tab": "Tab", "Old TV": "Old-TV", "Johns-Android-Phone": "Johns-Android-P",
+		"Müller": "M-ller", "電視": "client", "..a/b": "a-b", "Living room TV 2": "Living-room-TV",
+	} {
+		if got := tunnelName(name); got != want {
+			t.Errorf("%q: %q, not %q", name, got, want)
+		}
 	}
 }
