@@ -129,3 +129,20 @@ func TestDevAndLladdrOf(t *testing.T) {
 		t.Error("empty cases")
 	}
 }
+
+func TestDarwinGatewayParts(t *testing.T) {
+	if m := arpMAC("? (192.168.1.1) at 0:1a:2b:c:dd:ef on en0 ifscope [ethernet]\n"); m != "00:1a:2b:0c:dd:ef" {
+		t.Errorf("arpMAC: %q", m)
+	}
+	if m := arpMAC("? (192.168.1.1) at (incomplete) on en0 ifscope [ethernet]"); m != "" {
+		t.Errorf("arpMAC incomplete: %q", m)
+	}
+	if tok := tokenOf("No ALTQ support in kernel\nALTQ related functions disabled\npf enabled\nToken : 14156594485226577143\n"); tok != "14156594485226577143" {
+		t.Errorf("tokenOf: %q", tok)
+	}
+	got := pfRules("en0", []netip.Prefix{netip.MustParsePrefix("192.168.1.0/24")}, []netip.Addr{netip.MustParseAddr("192.168.1.10")})
+	want := "table <snake-gw-devs> const { 192.168.1.0/24, !192.168.1.10 }\ntable <snake-gw-nets> const { 192.168.1.0/24 }\nblock drop out quick on en0 inet from <snake-gw-devs> to ! <snake-gw-nets>\n"
+	if got != want {
+		t.Errorf("pfRules:\n%s\nwant\n%s", got, want)
+	}
+}

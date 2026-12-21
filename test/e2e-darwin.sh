@@ -65,6 +65,16 @@ GH=$($T lookup "$RESOLVER" github.com)
 echo "github.com is $GH (before)"
 echo "$GH:443" > "$BIN/gh"
 check "before: internet reachable" "$($T connect "$GH:443")" "connected"
+# Gateway mode's pf rule lives in an anchor under com.apple: the system's
+# own /etc/pf.conf must evaluate it. Proof with a test rule there that
+# refuses (block return) a connection that would otherwise time out.
+echo "--- /etc/pf.conf"; cat /etc/pf.conf
+PFT=$(pfctl -E 2>&1 | sed -n 's/^Token : //p')
+echo 'block return out quick proto tcp from any to 192.0.2.77 port 9' | pfctl -a com.apple/snake.test -f - 2>&1
+check "pf: an anchor under com.apple is evaluated" "$($T connect 192.0.2.77:9 2>&1 | grep -c 'refused')" "1"
+pfctl -a com.apple/snake.test -F all >/dev/null 2>&1
+[ -n "$PFT" ] && pfctl -X "$PFT" >/dev/null 2>&1
+FWD0=$(sysctl -n net.inet.ip.forwarding); RED0=$(sysctl -n net.inet.ip.redirect)
 
 "$BIN/snaked" -config "$BIN/client.json" -socket "$BIN/snake.sock" > "$BIN/snaked.log" 2>&1 &
 SNK=$!
@@ -225,8 +235,28 @@ else
 	check "helper started" "no" "yes"
 fi
 
+# Gateway mode on the real interface (no device to forward for here:
+# the system's side is checked).
+REAL=$(route -n get default | awk '/interface:/{print $2}')
+api -X PUT -d "{\"on\":false,\"gateway\":{\"on\":true,\"interface\":\"$REAL\"}}" http://snake/v1/server > "$BIN/gw.json"
+cat "$BIN/gw.json"; echo
+check "gateway: switched on" "$(grep -c '"error"' "$BIN/gw.json")" "0"
+check "gateway: running" "$(api http://snake/v1/server | grep -c "\"running\":true,\"interface\":\"$REAL\"")" "1"
+check "gateway: home network recorded" "$(api http://snake/v1/server | grep -c '"home":{"network":')" "1"
+check "gateway: forwarding on, redirects off" "$(sysctl -n net.inet.ip.forwarding)$(sysctl -n net.inet.ip.redirect)" "10"
+pfctl -a com.apple/snake.gateway -s rules 2>/dev/null
+check "gateway: pf rule loaded" "$(pfctl -a com.apple/snake.gateway -s rules 2>/dev/null | grep -c "block drop out quick on $REAL inet from <snake-gw-devs> to ! <snake-gw-nets>")" "1"
+check "gateway: this computer still reaches the internet" "$($T connect "$GH:443")" "connected"
+api -X PUT -d '{"on":false,"gateway":{"on":false}}' http://snake/v1/server > /dev/null
+check "gateway: off, settings back" "$(sysctl -n net.inet.ip.forwarding)$(sysctl -n net.inet.ip.redirect)" "$FWD0$RED0"
+check "gateway: off, pf rule gone" "$(pfctl -a com.apple/snake.gateway -s rules 2>/dev/null | grep -c block)" "0"
+api -X PUT -d "{\"on\":false,\"gateway\":{\"on\":true,\"interface\":\"$REAL\"}}" http://snake/v1/server > /dev/null
+
 kill $SNK 2>/dev/null; wait $SNK 2>/dev/null
 kill $DOG 2>/dev/null
+check "after stop: gateway settings back" "$(sysctl -n net.inet.ip.forwarding)$(sysctl -n net.inet.ip.redirect)" "$FWD0$RED0"
+check "after stop: gateway pf rule gone" "$(pfctl -a com.apple/snake.gateway -s rules 2>/dev/null | grep -c block)" "0"
+check "after stop: no gateway state left" "$(ls /var/run/snake-gateway.json 2>/dev/null | wc -l | tr -d ' ')" "0"
 check "after stop: link routes gone" "$(netstat -nr -f inet | awk '$1 ~ /\/32$/ && $3 ~ /C/ && $3 ~ /I/ && $3 ~ /S/' | wc -l | tr -d ' ')" "0"
 check "after stop: half routes gone" "$(netstat -nr -f inet | awk '$1=="0/1"||$1=="128.0/1"' | wc -l | tr -d ' ')" "0"
 check "after stop: the helper's resolver address is gone" "$(scutil --dns | grep -c '198.18.0.2')" "0"

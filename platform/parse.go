@@ -1,8 +1,10 @@
 package platform
 
 import (
+	"fmt"
 	"net/netip"
 	"os"
+	"regexp"
 	"strings"
 )
 
@@ -95,6 +97,53 @@ func lladdrOf(out string) string {
 		if f[i] == "lladdr" {
 			return strings.ToLower(f[i+1])
 		}
+	}
+	return ""
+}
+
+// arpMAC is the hardware address in macOS arp(8) output ("? (A) at
+// HW on IF ..."), with each byte in two digits (arp leaves out
+// leading zeros).
+func arpMAC(out string) string {
+	f := strings.Fields(out)
+	for i := 0; i+1 < len(f); i++ {
+		if f[i] == "at" {
+			parts := strings.Split(f[i+1], ":")
+			if len(parts) != 6 {
+				return ""
+			}
+			for j, p := range parts {
+				if len(p) == 1 {
+					parts[j] = "0" + p
+				}
+			}
+			return strings.ToLower(strings.Join(parts, ":"))
+		}
+	}
+	return ""
+}
+
+// pfRules: the devices' packets (from their networks, but not from this
+// computer's own addresses) may not leave through lan to elsewhere.
+func pfRules(lan string, nets []netip.Prefix, own []netip.Addr) string {
+	var devs, ns []string
+	for _, n := range nets {
+		devs = append(devs, n.String())
+		ns = append(ns, n.String())
+	}
+	for _, a := range own {
+		devs = append(devs, "!"+a.String())
+	}
+	return fmt.Sprintf("table <snake-gw-devs> const { %s }\ntable <snake-gw-nets> const { %s }\nblock drop out quick on %s inet from <snake-gw-devs> to ! <snake-gw-nets>\n",
+		strings.Join(devs, ", "), strings.Join(ns, ", "), lan)
+}
+
+var tokenRe = regexp.MustCompile(`(?m)^Token\s*:\s*(\d+)`)
+
+// tokenOf reads the token pfctl -E prints ("Token : 123").
+func tokenOf(out string) string {
+	if m := tokenRe.FindStringSubmatch(out); m != nil {
+		return m[1]
 	}
 	return ""
 }
