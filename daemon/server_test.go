@@ -147,9 +147,28 @@ func TestServingAwakeAndFirewall(t *testing.T) {
 	set := func(allowSleep bool) {
 		t.Helper()
 		c := &config.Server{On: true, Host: "127.0.0.1", Port: p1, MambaPort: p2, AllowSleep: allowSleep}
-		if err := d.SetServer(c, false); err != nil {
+		if err := d.SetServer(c, false, ""); err != nil {
 			t.Fatal(err)
 		}
+	}
+	// A change made from an old reading is refused.
+	d.mu.Lock()
+	first := d.serverRevision()
+	d.mu.Unlock()
+	mk := func() *config.Server {
+		return &config.Server{On: true, Host: "127.0.0.1", Port: p1, MambaPort: p2}
+	}
+	if err := d.SetServer(mk(), false, first); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.SetServer(mk(), false, first); !errors.Is(err, errServerChanged) {
+		t.Fatalf("an old revision: %v", err)
+	}
+	if err := d.SetServer(mk(), false, d.Server().Revision); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.SetServer(&config.Server{Host: "127.0.0.1", Port: p1, MambaPort: p2}, false, ""); err != nil {
+		t.Fatal(err)
 	}
 	sets := func() int { testRules.Lock(); defer testRules.Unlock(); return testRules.sets }
 	before := sets()

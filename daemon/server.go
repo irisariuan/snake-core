@@ -1,7 +1,9 @@
 package daemon
 
 import (
+	"crypto/rand"
 	"errors"
+	"fmt"
 	"net/netip"
 	"path/filepath"
 	"runtime"
@@ -24,6 +26,10 @@ import (
 //	GET /v1/server   -> {"config": server without private keys, "status": ...}
 //	PUT /v1/server   server configuration -> the same; keys left out are kept
 //
+// The view has a "revision". A PUT with it in an If-Match header is
+// refused with 409 when the configuration changed since (another app, a
+// device paired or removed): read again and redo the change.
+//
 // It runs while routing runs: stopped, the helper serves no one.
 //
 // The same file holds gateway mode (config.Gateway, package gateway)
@@ -34,7 +40,9 @@ import (
 // ServerView is what GET /v1/server answers.
 type ServerView struct {
 	Config *config.Server `json:"config"`
-	Status server.Status  `json:"status"`
+	// Revision changes whenever Config does.
+	Revision string        `json:"revision"`
+	Status   server.Status `json:"status"`
 	// Gateway is gateway mode's state.
 	Gateway gateway.Status `json:"gateway"`
 	// OpenVPN is the OpenVPN server's state.
@@ -49,6 +57,7 @@ type ServerView struct {
 
 // newServer makes the server (off) and lets the engine name its devices.
 func (d *Daemon) newServer() {
+	d.srvID = rand.Text()
 	d.awake = newAwake(d.lostAwake)
 	o := server.Options{Handler: d.eng, Resolver: d.serverResolver, Logf: d.logf}
 	if lc, ok := d.sys.(platform.ListenControl); ok {
@@ -146,6 +155,7 @@ func (d *Daemon) startServer() {
 	}
 	d.mu.Lock()
 	d.srvConf = c
+	d.srvRev++
 	d.mu.Unlock()
 	if err := d.srv.Apply(c); err != nil {
 		d.logf("%v", err)
@@ -163,7 +173,7 @@ func (d *Daemon) startServer() {
 func (d *Daemon) Server() ServerView {
 	d.mu.Lock()
 	c := d.srvConf
-	v := ServerView{FileError: d.srvLoadErr, Serving: d.servingSt}
+	v := ServerView{FileError: d.srvLoadErr, Serving: d.servingSt, Revision: d.serverRevision()}
 	d.mu.Unlock()
 	if d.srv != nil {
 		v.Status = d.srv.Status()
@@ -181,20 +191,31 @@ func (d *Daemon) Server() ServerView {
 	return v
 }
 
+// serverRevision names the configuration as it is now. d.mu is held.
+func (d *Daemon) serverRevision() string { return fmt.Sprintf("%s-%d", d.srvID, d.srvRev) }
+
+var errServerChanged = errors.New("the server's settings changed meanwhile: read them again and redo the change")
+
 // SetServer checks, saves and applies the server's configuration. Keys
 // it lacks are kept from the running one (apps get it without them), or
 // made when the server is new. The OpenVPN server's clients are not
 // changed here (only by OpenVPNAddClient and OpenVPNRemoveClient, so an
 // app's old copy never removes one, which cannot be undone), and without
 // sentOpenVPN (an app that does not know it) its whole part is kept.
-func (d *Daemon) SetServer(c *config.Server, sentOpenVPN bool) error {
+// With a revision, c was made from that one, and is refused with
+// errServerChanged if it is no longer the current one.
+func (d *Daemon) SetServer(c *config.Server, sentOpenVPN bool, revision string) error {
 	if c == nil {
 		return errors.New("no server configuration")
 	}
 	d.srvMu.Lock()
 	d.mu.Lock()
-	old := d.srvConf
+	old, now := d.srvConf, d.serverRevision()
 	d.mu.Unlock()
+	if revision != "" && revision != now {
+		d.srvMu.Unlock()
+		return errServerChanged
+	}
 	if old == nil {
 		old = &config.Server{}
 	}
@@ -257,6 +278,7 @@ func (d *Daemon) setServerLocked(c *config.Server) error {
 	}
 	d.mu.Lock()
 	d.srvConf = c
+	d.srvRev++
 	d.mu.Unlock()
 	// Gateway mode, the OpenVPN server and the snakey server do not
 	// wait on each other: each reports its own trouble in its status.

@@ -10,6 +10,7 @@ set -eu
 cd "$(dirname "$0")/.."
 BIN=$(mktemp -d)
 go build -o "$BIN/snaked" ./cmd/snaked
+go build -o "$BIN/snake" ./cmd/snake
 go build -o "$BIN/e2etool" ./internal/e2etool
 if [ "${1:-}" != "inside" ]; then
 	exec unshare -n -m sh "$0" inside "$BIN"
@@ -154,6 +155,29 @@ check "gateway: off again, rules gone" "$(ip rule | grep -c 'iif snake0\|iif l0'
 check "gateway: off again, firewall rules gone" "$(iptables -w -S FORWARD | grep -c snake-gateway)" "0"
 check "gateway: off again, the device gets nowhere" "$($TV get 10.0.0.1:8080 2>&1 | grep -c '^direct')" "0"
 api -X PUT -d '{"on":false,"gateway":{"on":true,"interface":"l0"}}' http://snake/v1/server > /dev/null
+
+# The same setup from the command line, and a snakey server beside it.
+SNAKE="$BIN/snake -socket $BIN/snake.sock"
+check "snake server: gateway off" "$($SNAKE server off gateway | grep -c '^gateway: off')" "1"
+check "snake server: settings" "$($SNAKE server set host=10.0.0.2 mamba=17443 cobra=17443 port=14443 | grep -c '^snakey server: off')" "1"
+check "snake server: running" "$($SNAKE server on | grep -c '^snakey server: running\|protocols: Mamba 17443/UDP, Cobra 17443/TCP, Viper 14443/UDP')" "2"
+check "snake server: invite" "$($SNAKE server invite | grep -c '^snakey')" "1"
+$SNAKE server add 192.168.7.2 -name TV > /dev/null
+check "snake server: names a gateway device" "$($SNAKE server | grep -c '^TV *gateway *192.168.7.2')" "1"
+$SNAKE server remove tv > /dev/null
+check "snake server: removes it" "$($SNAKE server | grep -c '^TV')" "0"
+PIDS=""
+for i in 1 2 3 4 5 6; do $SNAKE server add 192.168.7.$((i+20)) -name D$i > /dev/null & PIDS="$PIDS $!"; done
+wait $PIDS
+check "snake server: six at once" "$($SNAKE server | grep -c "^D[1-6]")" "6"
+$SNAKE server pair < /dev/null > "$BIN/pair.log" 2>&1 &
+PAIR=$!
+for i in $(seq 100); do grep -q ':7445' "$BIN/pair.log" && break; sleep 0.1; done
+check "snake server: waits for a device" "$(api http://snake/v1/server/pair | grep -c '"state":"waiting"')" "1"
+kill -TERM $PAIR; wait $PAIR 2>/dev/null || true
+check "snake server: stopped, waits no more" "$(api http://snake/v1/server/pair | grep -c '"state":"canceled"')" "1"
+check "snake server: off" "$($SNAKE server off | grep -c '^snakey server: off')" "1"
+check "snake server: gateway on again" "$($SNAKE server on gateway | grep -c '^gateway: running')" "1"
 
 # The helper dies with gateway mode on: the kernel must not forward the
 # devices' packets past the policies, and the next start cleans up.
