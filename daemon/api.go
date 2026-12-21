@@ -54,7 +54,7 @@ func (d *Daemon) Handler() http.Handler {
 // running Daemon).
 type serverAPI interface {
 	Server() ServerView
-	SetServer(*config.Server) error
+	SetServer(c *config.Server, sentOpenVPN bool) error
 	PairWait(name string) (snakey.PairStatus, error)
 	PairStatus(id string) (snakey.PairStatus, error)
 	PairAnswer(id string, match bool) (snakey.PairStatus, error)
@@ -295,12 +295,21 @@ func handler(d api) http.Handler {
 	if sv, ok := d.(serverAPI); ok {
 		mux.HandleFunc("GET /v1/server", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, sv.Server()) })
 		mux.HandleFunc("PUT /v1/server", func(w http.ResponseWriter, r *http.Request) {
-			var c config.Server
-			if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&c); err != nil {
+			body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
+			if err != nil {
 				fail(w, http.StatusBadRequest, err.Error())
 				return
 			}
-			if err := sv.SetServer(&c); err != nil {
+			var c config.Server
+			var has struct {
+				OpenVPN json.RawMessage `json:"openvpn"`
+			}
+			if err := json.Unmarshal(body, &c); err != nil {
+				fail(w, http.StatusBadRequest, err.Error())
+				return
+			}
+			json.Unmarshal(body, &has)
+			if err := sv.SetServer(&c, len(has.OpenVPN) > 0 && string(has.OpenVPN) != "null"); err != nil {
 				fail(w, http.StatusBadRequest, err.Error())
 				return
 			}
@@ -360,7 +369,11 @@ func handler(d api) http.Handler {
 		})
 		mux.HandleFunc("DELETE /v1/server/openvpn/clients/{name}", func(w http.ResponseWriter, r *http.Request) {
 			if err := sv.OpenVPNRemoveClient(r.PathValue("name")); err != nil {
-				fail(w, http.StatusNotFound, err.Error())
+				code := http.StatusBadRequest
+				if errors.Is(err, errNoClient) {
+					code = http.StatusNotFound
+				}
+				fail(w, code, err.Error())
 				return
 			}
 			writeJSON(w, sv.Server())

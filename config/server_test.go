@@ -107,3 +107,12 @@ func TestGatewayValidate(t *testing.T) {
 		}
 	}
 }
+
+func TestOpenVPNNetworkOverlaps(t *testing.T) {
+	for net, ok := range map[string]bool{"10.99.0.0/24": true, "198.18.0.0/24": false, "10.98.0.0/16": false, "192.168.5.0/24": false} {
+		s := Server{OpenVPN: OpenVPN{Network: net}, Gateway: Gateway{Devices: []GatewayDevice{{Name: "tv", Address: "192.168.5.9"}}}}
+		if err := s.Validate(); (err == nil) != ok {
+			t.Errorf("%s: %v", net, err)
+		}
+	}
+}

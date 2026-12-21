@@ -90,7 +90,7 @@ func AddClient(c *config.OpenVPN, name, host string) (string, error) {
 		return "", errors.New("openvpn: the client needs a name")
 	}
 	host = strings.TrimSpace(host)
-	if host == "" || strings.ContainsAny(host, " \t\r\n\"'#;") {
+	if !goodHost(host) {
 		return "", errors.New("openvpn: set the server's host (the name or address devices dial)")
 	}
 	ca, caKey, err := parsePair(c.CA, c.CAKey)
@@ -134,6 +134,20 @@ func freeAddr(c *config.OpenVPN) (netip.Addr, error) {
 		}
 	}
 	return netip.Addr{}, fmt.Errorf("openvpn: no free address left in %s", p)
+}
+
+// goodHost: a name or address, nothing openvpn would read as another
+// word or option on the client's remote line.
+func goodHost(h string) bool {
+	if h == "" || len(h) > 253 {
+		return false
+	}
+	for _, r := range h {
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '.' || r == '-' || r == ':' || r == '_') {
+			return false
+		}
+	}
+	return h[0] != '-'
 }
 
 // Profile is a client's .ovpn file.

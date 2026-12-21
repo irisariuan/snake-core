@@ -5,6 +5,7 @@ package ovpnsrv
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/netip"
@@ -59,10 +60,14 @@ func TestRealServer(t *testing.T) {
 	}
 	defer os.RemoveAll(run)
 	os.Chmod(run, 0o755)
-	s := New(Options{Binary: bin, Dir: dir + "/priv", RunDir: run,
+	var refuse bool
+	s := New(Options{Binary: bin, Dir: dir + "/priv", RunDir: run + "/run",
 		Forward: func(ifname string, nets []netip.Prefix) error {
 			mu.Lock()
 			defer mu.Unlock()
+			if refuse && ifname != "" {
+				return errors.New("refused by the test")
+			}
 			if len(forwarded) == 0 || forwarded[len(forwarded)-1] != ifname {
 				forwarded = append(forwarded, ifname)
 			}
@@ -92,6 +97,13 @@ func TestRealServer(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitFor(t, "running", func() bool { return s.Status().Running })
+	if runtime.GOOS == "linux" {
+		// Nothing routes the clients but the helper's forwarding.
+		if b, _ := os.ReadFile("/proc/sys/net/ipv4/conf/snakeovpn/forwarding"); strings.TrimSpace(string(b)) != "0" {
+			t.Errorf("snakeovpn forwarding %q before the helper forwards it", b)
+		}
+	}
+	pid, _ := os.ReadFile(dir + "/priv/openvpn.pid")
 	if n, ok := s.Device(netip.MustParseAddr("10.231.7.2")); !ok || n != "phone" {
 		t.Errorf("device 10.231.7.2: %q %v", n, ok)
 	}
@@ -147,6 +159,25 @@ func TestRealServer(t *testing.T) {
 	}
 	mu.Unlock()
 
+	// Added: no restart, and the new client gets in.
+	profile2, err := AddClient(&c, "laptop", "127.0.0.1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Apply(c); err != nil {
+		t.Fatal(err)
+	}
+	if now, _ := os.ReadFile(dir + "/priv/openvpn.pid"); string(now) != string(pid) || len(pid) == 0 {
+		t.Errorf("openvpn restarted for an added client: %q -> %q", pid, now)
+	}
+	ctx, cancel = context.WithTimeout(context.Background(), 30*time.Second)
+	tun3, err := ovpn.Open(ctx, profile2, ovpn.Options{Logf: t.Logf})
+	cancel()
+	if err != nil {
+		t.Fatalf("added client: %v", err)
+	}
+	tun3.Close()
+
 	// Removed: the same profile is refused.
 	c.Clients = c.Clients[1:]
 	if err := s.Apply(c); err != nil {
@@ -161,6 +192,20 @@ func TestRealServer(t *testing.T) {
 		t.Fatal("a removed client connected")
 	}
 
+	// Forwarding fails: openvpn stops (no client is left outside the
+	// policies), and starts again once it works.
+	mu.Lock()
+	refuse = true
+	mu.Unlock()
+	waitFor(t, "stopped when forwarding fails", func() bool { return !s.Status().Running && s.Status().Error != "" })
+	if _, err := os.Stat(dir + "/priv/openvpn.pid"); err == nil {
+		t.Error("openvpn still runs after forwarding failed")
+	}
+	mu.Lock()
+	refuse = false
+	mu.Unlock()
+	waitFor(t, "running after forwarding works again", func() bool { return s.Status().Running })
+
 	// Off: forwarding stops.
 	c.On = false
 	s.Apply(c)
@@ -169,6 +214,11 @@ func TestRealServer(t *testing.T) {
 	mu.Unlock()
 	if last != "" || s.Status().Running {
 		t.Errorf("after off: forwarded %q, status %+v", last, s.Status())
+	}
+	if runtime.GOOS == "linux" {
+		if _, err := net.InterfaceByName("snakeovpn"); err == nil {
+			t.Error("snakeovpn is left after off")
+		}
 	}
 }
 

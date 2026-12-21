@@ -1,0 +1,70 @@
+package ovpnsrv
+
+import (
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"syscall"
+
+	"golang.org/x/sys/unix"
+)
+
+// linuxDev is openvpn's interface on Linux.
+const linuxDev = "snakeovpn"
+
+// prepareDev makes openvpn's interface before openvpn starts, without
+// forwarding: until the helper forwards it into the capture (and its
+// rules refuse the rest), nothing from the clients is routed anywhere,
+// even where conf/default/forwarding is 1. A left-over one (with old
+// addresses, or another kind of interface) goes first.
+func prepareDev() error {
+	removeDev()
+	fd, err := unix.Open("/dev/net/tun", unix.O_RDWR|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return fmt.Errorf("openvpn: /dev/net/tun: %w", err)
+	}
+	defer unix.Close(fd)
+	ifr, err := unix.NewIfreq(linuxDev)
+	if err != nil {
+		return err
+	}
+	ifr.SetUint16(unix.IFF_TUN | unix.IFF_NO_PI)
+	if err := unix.IoctlIfreq(fd, unix.TUNSETIFF, ifr); err != nil {
+		return fmt.Errorf("openvpn: make %s: %w", linuxDev, err)
+	}
+	if err := unix.IoctlSetInt(fd, unix.TUNSETPERSIST, 1); err != nil {
+		return fmt.Errorf("openvpn: keep %s: %w", linuxDev, err)
+	}
+	if err := os.WriteFile(filepath.Join("/proc/sys/net/ipv4/conf", linuxDev, "forwarding"), []byte("0"), 0o644); err != nil {
+		removeDev()
+		return fmt.Errorf("openvpn: %s forwarding off: %w", linuxDev, err)
+	}
+	return nil
+}
+
+// removeDev removes openvpn's interface (after openvpn has gone).
+func removeDev() {
+	exec.Command("ip", "link", "delete", linuxDev).Run()
+}
+
+// devLine names the interface.
+func devLine() string { return "dev " + linuxDev }
+
+// ownInterface: on Linux, only the interface made for openvpn.
+func ownInterface(name string) bool { return name == linuxDev }
+
+// childAttr ends openvpn with the helper (the signal comes when the
+// thread that started it ends: startChild keeps it until openvpn ends).
+func childAttr() *syscall.SysProcAttr {
+	return &syscall.SysProcAttr{Pdeathsig: syscall.SIGTERM}
+}
+
+// exeName is the program process pid runs ("": none).
+func exeName(pid int) string {
+	p, err := os.Readlink(fmt.Sprintf("/proc/%d/exe", pid))
+	if err != nil {
+		return ""
+	}
+	return filepath.Base(p)
+}

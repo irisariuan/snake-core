@@ -2,12 +2,15 @@
 // devices with any OpenVPN app, as package server runs the snakey
 // server. OpenVPN 3, whose library the client side uses, has no server.
 //
-// openvpn makes a tun interface of its own (Linux: snakeovpn; macOS: a
-// utun; Windows: its data channel offload adapter, or TAP-Windows6 for
-// TCP, which offload does not serve). Its clients' packets are
-// forwarded from there into the capture as gateway mode's devices are
-// (platform.ForwardHub): the same fail-closed rules keep them to the
-// policies. Each client has a certificate of its own and a fixed
+// openvpn has a tun interface of its own (Linux: snakeovpn, made by the
+// helper without forwarding; macOS: a utun; Windows: its data channel
+// offload adapter, or TAP-Windows6 for TCP, which offload does not
+// serve). Its clients' packets are forwarded from there into the
+// capture as gateway mode's devices are (platform.ForwardHub): the same
+// fail-closed rules keep them to the policies. When that forwarding
+// fails, openvpn is stopped. Clients' IPv6 is sent into the tunnel and
+// refused there (block-ipv6), and Windows clients may not ask other
+// DNS servers (block-outside-dns). Each client has a certificate of its own and a fixed
 // address (client-config-dir, ccd-exclusive: only listed clients get
 // in), by which its connections are named.
 package ovpnsrv
@@ -17,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/netip"
 	"os"
@@ -24,6 +28,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -68,6 +73,10 @@ type Connected struct {
 // Server runs openvpn while its configuration is on.
 type Server struct {
 	o Options
+
+	// applyMu keeps Apply and Close apart.
+	applyMu sync.Mutex
+	closed  bool
 
 	mu      sync.Mutex
 	conf    config.OpenVPN
@@ -129,11 +138,25 @@ func Find() (string, error) {
 // Apply starts, restarts or stops the server for c. c's keys must be
 // there (Fill).
 func (s *Server) Apply(c config.OpenVPN) error {
+	s.applyMu.Lock()
+	defer s.applyMu.Unlock()
+	if s.closed {
+		return errors.New("openvpn: the helper is closing")
+	}
 	s.mu.Lock()
-	same := reflect.DeepEqual(s.conf, c) && s.cancel != nil
+	old, running := s.conf, s.cancel != nil
 	s.mu.Unlock()
-	if same {
+	if running && reflect.DeepEqual(old, c) {
 		return nil
+	}
+	// A new client needs only its file (openvpn reads it when the client
+	// connects): the others stay connected.
+	if running && onlyAdded(old, c) {
+		if err := s.addClients(&c, len(old.Clients)); err == nil {
+			return nil
+		} else {
+			s.o.Logf("openvpn: %v; starting again", err)
+		}
 	}
 	s.stop()
 	s.mu.Lock()
@@ -158,6 +181,13 @@ func (s *Server) Apply(c config.OpenVPN) error {
 		if bin, err = Find(); err != nil {
 			return s.fail(err)
 		}
+	}
+	s.killStale()
+	removeDev()
+	// The clients are named by their addresses: no other interface may
+	// be on their network.
+	if ifname := interfaceIn(p); ifname != "" {
+		return s.fail(fmt.Errorf("openvpn: %s is already on the network %s: choose another", ifname, p))
 	}
 	confPath, err := s.write(&c)
 	if err != nil {
@@ -185,8 +215,81 @@ func (s *Server) fail(err error) error {
 	return err
 }
 
-// Close stops the server.
-func (s *Server) Close() { s.stop() }
+// Close stops the server for good.
+func (s *Server) Close() {
+	s.applyMu.Lock()
+	defer s.applyMu.Unlock()
+	s.closed = true
+	s.stop()
+}
+
+// onlyAdded: c is old with clients added at the end.
+func onlyAdded(old, c config.OpenVPN) bool {
+	if len(c.Clients) <= len(old.Clients) {
+		return false
+	}
+	cut := c
+	cut.Clients = c.Clients[:len(old.Clients)]
+	return reflect.DeepEqual(old, cut)
+}
+
+// addClients writes the files of c's clients from index from on, while
+// openvpn runs.
+func (s *Server) addClients(c *config.OpenVPN, from int) error {
+	p, err := c.OpenVPNNet()
+	if err != nil {
+		return err
+	}
+	ccd := filepath.Join(s.o.RunDir, "ccd")
+	for _, cl := range c.Clients[from:] {
+		if err := writeCCD(ccd, cl, p); err != nil {
+			return err
+		}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.conf = *c
+	for _, cl := range c.Clients[from:] {
+		if a, err := netip.ParseAddr(cl.Address); err == nil {
+			s.names[a] = cl.Name
+		}
+	}
+	return nil
+}
+
+// writeCCD writes a client's file: its fixed address. openvpn reads it
+// when the client connects, so it appears whole (renamed into place).
+func writeCCD(ccd string, cl config.OpenVPNClient, p netip.Prefix) error {
+	mask := net.IP(net.CIDRMask(p.Bits(), 32)).String()
+	tmp := filepath.Join(ccd, "."+cl.CN+".tmp")
+	if err := os.WriteFile(tmp, []byte("ifconfig-push "+cl.Address+" "+mask+"\n"), 0o644); err != nil {
+		return err
+	}
+	return os.Rename(tmp, filepath.Join(ccd, cl.CN))
+}
+
+// pidFile holds the pid of the openvpn the helper runs: one left by a
+// helper that ended without stopping it is ended at the next start.
+func (s *Server) pidFile() string { return filepath.Join(s.o.Dir, "openvpn.pid") }
+
+func (s *Server) killStale() {
+	b, err := os.ReadFile(s.pidFile())
+	if err != nil {
+		return
+	}
+	os.Remove(s.pidFile())
+	pid, err := strconv.Atoi(strings.TrimSpace(string(b)))
+	if err != nil || pid <= 0 || !strings.HasPrefix(exeName(pid), "openvpn") {
+		return
+	}
+	if p, err := os.FindProcess(pid); err == nil {
+		s.o.Logf("openvpn: ending the openvpn (%d) left from before", pid)
+		p.Kill()
+		for i := 0; i < 50 && strings.HasPrefix(exeName(pid), "openvpn"); i++ {
+			time.Sleep(100 * time.Millisecond)
+		}
+	}
+}
 
 func (s *Server) stop() {
 	s.mu.Lock()
@@ -205,19 +308,25 @@ func (s *Server) write(c *config.OpenVPN) (string, error) {
 	if err := os.MkdirAll(s.o.Dir, 0o700); err != nil {
 		return "", err
 	}
+	if s.o.RunDir != s.o.Dir {
+		if err := trustDir(s.o.RunDir); err != nil {
+			return "", err
+		}
+	}
 	ccd := filepath.Join(s.o.RunDir, "ccd")
 	// Made again each time: a removed client's file goes with it.
 	if err := os.RemoveAll(ccd); err != nil {
 		return "", err
 	}
-	if err := os.MkdirAll(ccd, 0o755); err != nil {
+	if err := os.Mkdir(ccd, 0o755); err != nil {
 		return "", err
 	}
-	os.Chmod(s.o.RunDir, 0o755)
+	if err := os.Chmod(ccd, 0o755); err != nil {
+		return "", err
+	}
 	p, _ := c.OpenVPNNet()
-	mask := net.IP(net.CIDRMask(p.Bits(), 32)).String()
 	for _, cl := range c.Clients {
-		if err := os.WriteFile(filepath.Join(ccd, cl.CN), []byte("ifconfig-push "+cl.Address+" "+mask+"\n"), 0o644); err != nil {
+		if err := writeCCD(ccd, cl, p); err != nil {
 			return "", err
 		}
 	}
@@ -238,9 +347,11 @@ func (s *Server) write(c *config.OpenVPN) (string, error) {
 func devLines(c *config.OpenVPN) string {
 	switch runtime.GOOS {
 	case "linux":
-		return "dev snakeovpn\ndev-type tun"
-	case "darwin":
-		return "dev utun\ndev-type tun"
+		// Without data channel offload: openvpn uses the tun the
+		// helper made (offload would make an interface of its own,
+		// forwarding as the system's default says, and keep it when
+		// openvpn is killed).
+		return devLine() + "\ndev-type tun\ndisable-dco"
 	case "windows":
 		if c.TCP {
 			// Data channel offload serves UDP servers only
@@ -249,8 +360,13 @@ func devLines(c *config.OpenVPN) string {
 		}
 		return "dev tun"
 	}
-	return "dev tun"
+	return devLine() + "\ndev-type tun"
 }
+
+// blockedV6 is the IPv6 address clients are given so that their IPv6
+// goes into the tunnel, where the server refuses it (block-ipv6, as the
+// openvpn manual's example): it does not go around the policies.
+const blockedV6 = "fd53:6e61:6b65::2/64 fd53:6e61:6b65::1"
 
 // ServerConfOptions are the parts of the configuration that depend on
 // the computer.
@@ -285,8 +401,17 @@ verify-client-cert require
 remote-cert-tls client
 client-config-dir %s
 ccd-exclusive
-push "redirect-gateway def1"
-`, o.Dev, proto, port, p.Addr(), net.IP(net.CIDRMask(p.Bits(), 32)), esc(o.CCD))
+push "redirect-gateway def1 ipv6"
+push "ifconfig-ipv6 %s"
+push "block-ipv6"
+block-ipv6
+push "block-outside-dns"
+`, o.Dev, proto, port, p.Addr(), net.IP(net.CIDRMask(p.Bits(), 32)), esc(o.CCD), blockedV6)
+	if !c.TCP {
+		// UDP clients are told when the server stops, so they connect
+		// again at once.
+		b.WriteString("explicit-exit-notify 1\n")
+	}
 	if o.DNS.IsValid() {
 		fmt.Fprintf(&b, "push \"dhcp-option DNS %s\"\n", o.DNS)
 	}
@@ -311,17 +436,6 @@ verb 3
 // run keeps openvpn running until ctx ends, and forwards its interface.
 func (s *Server) run(ctx context.Context, done chan struct{}, bin, conf string, self netip.Addr) {
 	defer close(done)
-	defer func() {
-		s.mu.Lock()
-		forwarded := s.ifname != ""
-		s.ifname, s.running = "", false
-		s.mu.Unlock()
-		if forwarded {
-			if err := s.o.Forward("", nil); err != nil {
-				s.o.Logf("openvpn: %v", err)
-			}
-		}
-	}()
 	wait := time.Second
 	for ctx.Err() == nil {
 		started := time.Now()
@@ -345,73 +459,124 @@ func (s *Server) run(ctx context.Context, done chan struct{}, bin, conf string, 
 	}
 }
 
-// once runs openvpn until it exits or ctx ends.
-func (s *Server) once(ctx context.Context, bin, conf string, self netip.Addr) error {
-	cmd := exec.Command(bin, "--config", conf)
+// once runs openvpn until it exits or ctx ends, or its clients cannot
+// be forwarded into the policies.
+func (s *Server) once(ctx context.Context, bin, conf string, self netip.Addr) (err error) {
+	if err := prepareDev(); err != nil {
+		return err
+	}
+	defer removeDev()
+	ch := newChild(bin, conf)
+	defer ch.release()
+	cmd := ch.cmd
 	cmd.Dir = s.o.Dir
 	out, err := cmd.StdoutPipe()
 	if err != nil {
 		return err
 	}
 	cmd.Stderr = cmd.Stdout
-	if err := cmd.Start(); err != nil {
-		return fmt.Errorf("start openvpn: %w", err)
-	}
-	exited := make(chan error, 1)
+	startErr, exited := make(chan error, 1), make(chan error, 1)
 	go func() {
+		// Never unlocked: this thread ends with this goroutine, after
+		// openvpn (Linux sends openvpn its parent-death signal when the
+		// thread that started it ends).
+		runtime.LockOSThread()
+		if err := cmd.Start(); err != nil {
+			startErr <- err
+			return
+		}
+		startErr <- nil
 		sc := bufio.NewScanner(out)
+		sc.Buffer(make([]byte, 4096), 1<<20)
 		for sc.Scan() {
 			s.o.Logf("openvpn: %s", sc.Text())
 		}
+		io.Copy(io.Discard, out) // a line too long: openvpn must not block
 		exited <- cmd.Wait()
 	}()
-	tick := time.NewTicker(time.Second)
-	defer tick.Stop()
+	if err := <-startErr; err != nil {
+		return fmt.Errorf("start openvpn: %w", err)
+	}
+	os.WriteFile(s.pidFile(), []byte(strconv.Itoa(cmd.Process.Pid)+"\n"), 0o600)
+	defer os.Remove(s.pidFile())
+	stop := func() {
+		ch.terminate()
+		select {
+		case <-exited:
+		case <-time.After(5 * time.Second):
+			cmd.Process.Kill()
+			<-exited
+		}
+	}
+	defer s.unforward()
+	if err := ch.started(); err != nil {
+		stop()
+		return err
+	}
+	// Often until the interface is there, then now and then.
+	every := 100 * time.Millisecond
+	timer := time.NewTimer(every)
+	defer timer.Stop()
 	for {
 		select {
 		case <-ctx.Done():
-			cmd.Process.Kill()
-			<-exited
+			stop()
 			return ctx.Err()
 		case err := <-exited:
-			s.mu.Lock()
-			s.running = false
-			s.mu.Unlock()
 			if err == nil {
 				err = errors.New("openvpn stopped")
 			}
 			return fmt.Errorf("openvpn: %w", err)
-		case <-tick.C:
-			s.look(self)
+		case <-timer.C:
+			up, err := s.look(self)
+			if err != nil {
+				stop()
+				return err
+			}
+			if up {
+				every = lookEvery
+			}
+			timer.Reset(every)
+		}
+	}
+}
+
+// lookEvery is how often the forwarding is put back (as gateway mode's).
+const lookEvery = 5 * time.Second
+
+// unforward stops forwarding openvpn's interface.
+func (s *Server) unforward() {
+	s.mu.Lock()
+	forwarded := s.ifname != ""
+	s.ifname, s.running = "", false
+	s.mu.Unlock()
+	if forwarded {
+		if err := s.o.Forward("", nil); err != nil {
+			s.o.Logf("openvpn: %v", err)
 		}
 	}
 }
 
 // look finds openvpn's interface by the server's address and keeps it
-// forwarded (again each time: forwarding puts back what changed).
-func (s *Server) look(self netip.Addr) {
+// forwarded (again each time: forwarding puts back what changed). An
+// error stops openvpn: its clients are not left unforwarded or
+// forwarded elsewhere.
+func (s *Server) look(self netip.Addr) (bool, error) {
 	ifname := interfaceWith(self)
 	s.mu.Lock()
 	p, old := s.net, s.ifname
 	s.mu.Unlock()
 	if ifname == "" {
 		if old != "" {
-			// Gone: nothing is forwarded from a name that may come back
-			// as another interface.
-			s.o.Forward("", nil)
-			s.mu.Lock()
-			s.ifname, s.running = "", false
-			s.mu.Unlock()
+			return false, errors.New("openvpn: its interface went away")
 		}
-		return
+		return false, nil
+	}
+	if !ownInterface(ifname) || old != "" && old != ifname {
+		return false, fmt.Errorf("openvpn: %s has the server's address %s", ifname, self)
 	}
 	if err := s.o.Forward(ifname, []netip.Prefix{p}); err != nil {
-		s.o.Forward("", nil)
-		s.fail(fmt.Errorf("openvpn: %w", err))
-		s.mu.Lock()
-		s.ifname, s.running = "", false
-		s.mu.Unlock()
-		return
+		return false, fmt.Errorf("openvpn: %w", err)
 	}
 	s.mu.Lock()
 	if old != ifname {
@@ -419,6 +584,24 @@ func (s *Server) look(self netip.Addr) {
 	}
 	s.ifname, s.running, s.err = ifname, true, ""
 	s.mu.Unlock()
+	return true, nil
+}
+
+// interfaceIn is an interface with an address in p ("": none).
+func interfaceIn(p netip.Prefix) string {
+	ifs, err := net.Interfaces()
+	if err != nil {
+		return ""
+	}
+	for _, ifc := range ifs {
+		addrs, _ := ifc.Addrs()
+		for _, x := range addrs {
+			if a, err := netip.ParsePrefix(x.String()); err == nil && p.Contains(a.Addr().Unmap()) {
+				return ifc.Name
+			}
+		}
+	}
+	return ""
 }
 
 // interfaceWith is the interface that has address a ("": none).

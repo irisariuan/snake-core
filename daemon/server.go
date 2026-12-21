@@ -84,7 +84,8 @@ func ovpnRunDir() string {
 	case "linux":
 		return "/run/snake-openvpn"
 	case "darwin":
-		return "/var/run/snake-openvpn"
+		// Not /var/run: its group (daemon) may write there.
+		return "/var/db/snake-openvpn"
 	}
 	return ""
 }
@@ -178,12 +179,26 @@ func (d *Daemon) Server() ServerView {
 
 // SetServer checks, saves and applies the server's configuration. Keys
 // it lacks are kept from the running one (apps get it without them), or
-// made when the server is new.
-func (d *Daemon) SetServer(c *config.Server) error {
+// made when the server is new. The OpenVPN server's clients are not
+// changed here (only by OpenVPNAddClient and OpenVPNRemoveClient, so an
+// app's old copy never removes one, which cannot be undone), and without
+// sentOpenVPN (an app that does not know it) its whole part is kept.
+func (d *Daemon) SetServer(c *config.Server, sentOpenVPN bool) error {
 	if c == nil {
 		return errors.New("no server configuration")
 	}
 	d.srvMu.Lock()
+	d.mu.Lock()
+	old := d.srvConf
+	d.mu.Unlock()
+	if old == nil {
+		old = &config.Server{}
+	}
+	if !sentOpenVPN {
+		c.OpenVPN = cloneServer(old).OpenVPN
+	}
+	c.OpenVPN.Clients = slices.Clone(old.OpenVPN.Clients)
+	c.OpenVPN.Revoked = slices.Clone(old.OpenVPN.Revoked)
 	err := d.setServerLocked(c)
 	d.srvMu.Unlock()
 	if err == nil && !c.On {

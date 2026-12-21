@@ -18,6 +18,16 @@ import (
 // A profile holds the client's private key, which the helper does not
 // keep: it is handed out once. A removed client is refused at once.
 
+var errNoClient = errors.New("no OpenVPN client is called")
+
+// saved: c is the server's configuration now (setServerLocked saved it,
+// whatever went wrong after).
+func (d *Daemon) saved(c *config.Server) bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.srvConf == c
+}
+
 // OpenVPNAddClient adds a client and returns its profile (.ovpn). host
 // is what devices dial ("": the server's Host).
 func (d *Daemon) OpenVPNAddClient(name, host string) (string, error) {
@@ -47,8 +57,13 @@ func (d *Daemon) OpenVPNAddClient(name, host string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if err := d.setServerLocked(c); err != nil {
+	if err := d.setServerLocked(c); err != nil && !d.saved(c) {
 		return "", err
+	} else if err != nil {
+		// Saved, but the server did not start: that is in its status.
+		// The profile is still handed out (its key is kept nowhere
+		// else).
+		d.logf("%v", err)
 	}
 	return profile, nil
 }
@@ -62,13 +77,18 @@ func (d *Daemon) OpenVPNRemoveClient(name string) error {
 	cur := d.srvConf
 	d.mu.Unlock()
 	if cur == nil {
-		return fmt.Errorf("no OpenVPN client is called %q", name)
+		return fmt.Errorf("%w %q", errNoClient, name)
 	}
 	c := cloneServer(cur)
 	n := len(c.OpenVPN.Clients)
 	c.OpenVPN.Clients = slices.DeleteFunc(c.OpenVPN.Clients, func(x config.OpenVPNClient) bool { return strings.EqualFold(x.Name, name) })
 	if len(c.OpenVPN.Clients) == n {
-		return fmt.Errorf("no OpenVPN client is called %q", name)
+		return fmt.Errorf("%w %q", errNoClient, name)
 	}
-	return d.setServerLocked(c)
+	if err := d.setServerLocked(c); err != nil && !d.saved(c) {
+		return err
+	} else if err != nil {
+		d.logf("%v", err) // removed; the server's trouble is in its status
+	}
+	return nil
 }

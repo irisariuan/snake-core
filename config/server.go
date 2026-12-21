@@ -356,7 +356,7 @@ func (s *Server) Validate() error {
 		addrs[a] = true
 		g.Devices[i].Name, g.Devices[i].Address = n, a.String()
 	}
-	return s.OpenVPN.validate(names)
+	return s.OpenVPN.validate(names, gw.Masked(), addrs)
 }
 
 // OpenVPNNet is the clients' network.
@@ -382,13 +382,31 @@ func (o *OpenVPN) OpenVPNServerAddr() netip.Addr {
 	return p.Addr().Next()
 }
 
-func (o *OpenVPN) validate(names map[string]bool) error {
+// captureNets are the helper's own addresses (the capture's, its DNS
+// server's): no clients' network may hold them.
+var captureNets = netip.MustParsePrefix("198.18.0.0/15")
+
+// validate checks o; tunnel is the snakey server's devices' network,
+// which the clients' network may not overlap (connections are named by
+// their source address), nor hold gateway mode's devices' addresses.
+func (o *OpenVPN) validate(names map[string]bool, tunnel netip.Prefix, gwDevs map[netip.Addr]bool) error {
 	if o.Port < 0 || o.Port > 65535 {
 		return fmt.Errorf("openvpn: port %d", o.Port)
 	}
 	p, err := o.OpenVPNNet()
 	if err != nil {
 		return err
+	}
+	if p.Overlaps(captureNets) {
+		return fmt.Errorf("openvpn: the network %s overlaps the helper's own %s", p, captureNets)
+	}
+	if p.Overlaps(tunnel) {
+		return fmt.Errorf("openvpn: the network %s overlaps the snakey server's %s", p, tunnel)
+	}
+	for a := range gwDevs {
+		if p.Contains(a) {
+			return fmt.Errorf("openvpn: the network %s holds gateway mode's device %s", p, a)
+		}
 	}
 	srv := p.Addr().Next()
 	last := lastAddr(p)
