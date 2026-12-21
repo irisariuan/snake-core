@@ -71,6 +71,9 @@ type Server struct {
 	// side by side. closed: Close ran; nothing starts after it.
 	op     sync.Mutex
 	closed bool
+	// quit ends watch; watchOnce starts it with the first server.
+	quit      chan struct{}
+	watchOnce sync.Once
 
 	mu       sync.Mutex
 	conf     *config.Server // the configuration it runs (or failed to)
@@ -98,7 +101,58 @@ func New(o Options) *Server {
 	if o.Logf == nil {
 		o.Logf = func(string, ...any) {}
 	}
-	return &Server{o: o, log: slog.New(slog.NewTextHandler(logWriter(o.Logf), &slog.HandlerOptions{Level: slog.LevelInfo}))}
+	return &Server{o: o, quit: make(chan struct{}), log: slog.New(slog.NewTextHandler(logWriter(o.Logf), &slog.HandlerOptions{Level: slog.LevelInfo}))}
+}
+
+// recheckEvery: how often the server looks again at this computer's
+// networks, on every OS (Linux reports no network changes).
+const recheckEvery = 5 * time.Second
+
+// watch runs recheck until Close.
+func (s *Server) watch() {
+	t := time.NewTicker(recheckEvery)
+	defer t.Stop()
+	for {
+		select {
+		case <-s.quit:
+			return
+		case <-t.C:
+			s.recheck()
+		}
+	}
+}
+
+// recheck stops a running server whose tunnel network this computer has
+// joined since, and starts one that could not start (that network, no
+// network yet, a port in use) once it can.
+func (s *Server) recheck() {
+	s.op.Lock()
+	defer s.op.Unlock()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed || s.conf == nil {
+		return
+	}
+	gw, err := gateway(s.conf)
+	if err != nil {
+		return
+	}
+	s.refreshLocal()
+	oerr := overlapsLocal(gw)
+	switch {
+	case s.stop != nil && oerr != nil:
+		s.halt()
+		s.err = oerr.Error()
+		s.o.Logf("snakey server: stopped: %v", oerr)
+	case s.stop == nil && oerr == nil:
+		stop, err := s.start(s.conf)
+		if err != nil {
+			s.err = err.Error()
+			return
+		}
+		s.stop, s.err = stop, ""
+		s.o.Logf("snakey server: started")
+	}
 }
 
 type logWriter func(string, ...any)
@@ -172,6 +226,7 @@ func (s *Server) apply(c *config.Server) error {
 		s.conf, s.hash, s.base, s.err = nil, "", "", ""
 		return nil
 	}
+	s.watchOnce.Do(func() { go s.watch() })
 	cc := *c
 	cc.Devices = append([]config.ServerDevice(nil), c.Devices...)
 	cc.Routes = append([]string(nil), c.Routes...)
@@ -241,6 +296,9 @@ func (s *Server) Close() {
 	s.op.Lock()
 	defer s.op.Unlock()
 	_ = s.apply(nil)
+	if !s.closed {
+		close(s.quit)
+	}
 	s.closed = true
 }
 
