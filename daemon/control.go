@@ -387,7 +387,12 @@ func computerName() string {
 func (d *Daemon) Policies() []PolicySwitch {
 	st := d.Status()
 	cfg := d.Config()
-	prof := profileOf(cfg, st)
+	// The profile as SetPolicy finds it: cfg may not be applied yet.
+	at := ""
+	if st.Home.State == HomeAt {
+		at = st.Home.Key
+	}
+	prof, _ := cfg.ProfileAt(at)
 	text := map[int]string{}
 	for _, w := range st.Policies {
 		text[w.ID] = w.Text
@@ -401,14 +406,6 @@ func (d *Daemon) Policies() []PolicySwitch {
 		out = append(out, PolicySwitch{ID: p.ID, Name: p.Name, On: on, FolderOff: !cfg.FolderOn(p), Text: text[p.ID]})
 	}
 	return out
-}
-
-func profileOf(cfg *config.Config, st Status) *config.Profile {
-	if st.Profile == nil {
-		return nil
-	}
-	p, _ := cfg.Profile(st.Profile.ID)
-	return p
 }
 
 // SetPolicy switches a policy on or off: in the profile that runs, or

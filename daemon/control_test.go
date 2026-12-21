@@ -242,6 +242,24 @@ func TestPolicySwitchInProfile(t *testing.T) {
 	}
 }
 
+// The profile picked last counts, also before it is applied.
+func TestPolicySwitchInWaitingProfile(t *testing.T) {
+	cfg := config.Default()
+	cfg.ProfileSwitches = true
+	cfg.Policies = []config.Policy{{ID: 1, Name: "A", Action: config.ActionBlock, Domains: []string{"a.example"}}}
+	cfg.Profiles = []config.Profile{{ID: 1, Name: "Home", Policies: []int{1}}, {ID: 2, Name: "Work"}}
+	cfg.ProfilePick = 1
+	d, _ := controlDaemon(t, cfg)
+	next := *cfg
+	next.ProfilePick = 2
+	d.mu.Lock()
+	d.next = &next
+	d.mu.Unlock()
+	if d.Policies()[0].On {
+		t.Error("shows the profile that runs no more")
+	}
+}
+
 // A file that cannot be read is not replaced.
 func TestControlKeepsBadFile(t *testing.T) {
 	d, call := controlDaemon(t, config.Default())
