@@ -623,6 +623,14 @@ func (s *Server) look(self netip.Addr) (bool, error) {
 	return true, nil
 }
 
+// counts: ifc's addresses are in use. On Windows an adapter keeps the
+// address openvpn gave it (netsh, store=active) when openvpn is killed
+// with the helper; it is down then, and openvpn sets the address again
+// when it starts.
+func counts(ifc net.Interface) bool {
+	return runtime.GOOS != "windows" || ifc.Flags&net.FlagUp != 0
+}
+
 // interfaceIn is an interface with an address in p ("": none).
 func interfaceIn(p netip.Prefix) string {
 	ifs, err := net.Interfaces()
@@ -630,6 +638,9 @@ func interfaceIn(p netip.Prefix) string {
 		return ""
 	}
 	for _, ifc := range ifs {
+		if !counts(ifc) {
+			continue
+		}
 		addrs, _ := ifc.Addrs()
 		for _, x := range addrs {
 			if a, err := netip.ParsePrefix(x.String()); err == nil && p.Contains(a.Addr().Unmap()) {
@@ -647,6 +658,9 @@ func interfaceWith(a netip.Addr) string {
 		return ""
 	}
 	for _, ifc := range ifs {
+		if !counts(ifc) {
+			continue
+		}
 		addrs, _ := ifc.Addrs()
 		for _, x := range addrs {
 			if p, err := netip.ParsePrefix(x.String()); err == nil && p.Addr() == a {
