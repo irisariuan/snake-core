@@ -45,6 +45,7 @@ import (
 //	DELETE /v1/server/openvpn/clients/{name}  -> the server view
 //	POST   /v1/server/wireguard/clients  {"name","host"} -> {"name","profile"} (wireguard.go)
 //	DELETE /v1/server/wireguard/clients/{name}  -> the server view
+//	     /v1/control…, /v1/policies  devices that manage this computer (control.go)
 //
 // It has no login of its own: it listens on a unix socket (Windows: a
 // named pipe) only its owner can open.
@@ -326,44 +327,7 @@ func handler(d api) http.Handler {
 			writeJSON(w, sv.Server())
 		})
 		// Pairing a device with this server by matching icons.
-		pairOut := func(w http.ResponseWriter, st snakey.PairStatus, err error) {
-			switch {
-			case errors.Is(err, errNoPairing):
-				fail(w, http.StatusNotFound, err.Error())
-			case err != nil:
-				fail(w, http.StatusConflict, err.Error())
-			default:
-				writeJSON(w, st)
-			}
-		}
-		mux.HandleFunc("POST /v1/server/pair", func(w http.ResponseWriter, r *http.Request) {
-			var q struct{ Name string }
-			if r.ContentLength != 0 {
-				if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<12)).Decode(&q); err != nil {
-					fail(w, http.StatusBadRequest, err.Error())
-					return
-				}
-			}
-			st, err := sv.PairWait(q.Name)
-			pairOut(w, st, err)
-		})
-		mux.HandleFunc("GET /v1/server/pair", func(w http.ResponseWriter, r *http.Request) {
-			st, err := sv.PairStatus("")
-			pairOut(w, st, err)
-		})
-		mux.HandleFunc("POST /v1/server/pair/{id}/answer", func(w http.ResponseWriter, r *http.Request) {
-			var q struct{ Match bool }
-			if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<12)).Decode(&q); err != nil {
-				fail(w, http.StatusBadRequest, err.Error())
-				return
-			}
-			st, err := sv.PairAnswer(r.PathValue("id"), q.Match)
-			pairOut(w, st, err)
-		})
-		mux.HandleFunc("POST /v1/server/pair/{id}/cancel", func(w http.ResponseWriter, r *http.Request) {
-			st, err := sv.PairCancel(r.PathValue("id"))
-			pairOut(w, st, err)
-		})
+		pairRoutes(mux, "/v1/server/pair", sv.PairWait, sv.PairStatus, sv.PairAnswer, sv.PairCancel)
 		addClient := func(add func(name, host string) (string, error)) http.HandlerFunc {
 			return func(w http.ResponseWriter, r *http.Request) {
 				var q struct{ Name, Host string }
@@ -397,6 +361,9 @@ func handler(d api) http.Handler {
 		mux.HandleFunc("POST /v1/server/wireguard/clients", addClient(sv.WireGuardAddClient))
 		mux.HandleFunc("DELETE /v1/server/wireguard/clients/{name}", removeClient(sv.WireGuardRemoveClient))
 	}
+	if c, ok := d.(controlAPI); ok {
+		controlRoutes(mux, c)
+	}
 	mux.HandleFunc("GET /v1/records", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, d.Records()) })
 	mux.HandleFunc("POST /v1/test", func(w http.ResponseWriter, r *http.Request) {
 		var q struct{ App, ID, Name, Dst string }
@@ -420,6 +387,44 @@ func handler(d api) http.Handler {
 		writeJSON(w, v)
 	})
 	return mux
+}
+
+// pairRoutes adds the calls of a wait for a device under path.
+func pairRoutes(mux *http.ServeMux, path string, wait, status func(string) (snakey.PairStatus, error), answer func(string, bool) (snakey.PairStatus, error), cancel func(string) (snakey.PairStatus, error)) {
+	out := func(w http.ResponseWriter, st snakey.PairStatus, err error) {
+		switch {
+		case errors.Is(err, errNoPairing):
+			fail(w, http.StatusNotFound, err.Error())
+		case err != nil:
+			fail(w, http.StatusConflict, err.Error())
+		default:
+			writeJSON(w, st)
+		}
+	}
+	mux.HandleFunc("POST "+path, func(w http.ResponseWriter, r *http.Request) {
+		var q struct{ Name string }
+		if r.ContentLength != 0 && !readJSON(w, r, &q) {
+			return
+		}
+		st, err := wait(q.Name)
+		out(w, st, err)
+	})
+	mux.HandleFunc("GET "+path, func(w http.ResponseWriter, r *http.Request) {
+		st, err := status("")
+		out(w, st, err)
+	})
+	mux.HandleFunc("POST "+path+"/{id}/answer", func(w http.ResponseWriter, r *http.Request) {
+		var q struct{ Match bool }
+		if !readJSON(w, r, &q) {
+			return
+		}
+		st, err := answer(r.PathValue("id"), q.Match)
+		out(w, st, err)
+	})
+	mux.HandleFunc("POST "+path+"/{id}/cancel", func(w http.ResponseWriter, r *http.Request) {
+		st, err := cancel(r.PathValue("id"))
+		out(w, st, err)
+	})
 }
 
 func writeJSON(w http.ResponseWriter, v any) {

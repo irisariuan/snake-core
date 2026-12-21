@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
-	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -25,12 +24,16 @@ import (
 // the apps show the addresses, the QR code and then the icons, and
 // pass the person's answer.
 
-var errNoPairing = errors.New("no pairing in progress: start again")
+var (
+	errNoPairing = errors.New("no pairing in progress: start again")
+	errBadName   = errors.New("a device name is one line of up to 40 letters, without control characters")
+)
 
 type waitStore struct {
 	mu     sync.Mutex
 	w      *snakey.Waiting
-	closed bool // the helper closes: no new wait
+	kind   *pair.Kind // what w pairs for
+	closed bool       // the helper closes: no new wait
 }
 
 // PairWait starts waiting for a device; name, if set, is the name to
@@ -38,7 +41,7 @@ type waitStore struct {
 func (d *Daemon) PairWait(name string) (snakey.PairStatus, error) {
 	name = strings.TrimSpace(name)
 	if name != "" && !goodName(name) {
-		return snakey.PairStatus{}, errors.New("a device name is one line of up to 40 letters, without control characters")
+		return snakey.PairStatus{}, errBadName
 	}
 	d.mu.Lock()
 	c := d.srvConf
@@ -49,14 +52,30 @@ func (d *Daemon) PairWait(name string) (snakey.PairStatus, error) {
 	if name != "" && nameTaken(c, name) {
 		return snakey.PairStatus{}, fmt.Errorf("a device is already called %q", name)
 	}
+	on := func() error {
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		if d.srvConf == nil || !d.srvConf.On {
+			return errors.New("the snakey server was switched off")
+		}
+		return nil
+	}
+	return d.startWait(pair.Tunnel, c, on, func(dev pair.Device, at string) (string, string, func(), error) {
+		return d.addPaired(dev, name, at)
+	})
+}
+
+// startWait waits for a device to pair for kind; c says which networks
+// are this computer's own. on is asked again once it waits: what the
+// pairing is for may have been switched off meanwhile, which saves that
+// before it ends the wait (stopPairing needs d.waits.mu).
+func (d *Daemon) startWait(kind *pair.Kind, c *config.Server, on func() error, add snakey.AddDevice) (snakey.PairStatus, error) {
+	if err := on(); err != nil {
+		return snakey.PairStatus{}, err
+	}
 	var control func(string, string, syscall.RawConn) error
 	if lc, ok := d.sys.(platform.ListenControl); ok {
 		control = lc.ListenControl
-	}
-	host, _ := os.Hostname()
-	host, _, _ = strings.Cut(host, ".")
-	if host == "" {
-		host = "snakey server"
 	}
 	d.waits.mu.Lock()
 	defer d.waits.mu.Unlock()
@@ -67,54 +86,54 @@ func (d *Daemon) PairWait(name string) (snakey.PairStatus, error) {
 	if d.waits.closed {
 		return snakey.PairStatus{}, ErrClosed
 	}
-	o := snakey.WaitOptions{Name: host, Listen: d.pairListen, Addrs: pairAddrs(c), Control: control, Allow: pairAllowed(c)}
+	o := snakey.WaitOptions{Name: computerName(), Listen: d.pairListen, Addrs: pairAddrs(c), Control: control, Allow: pairAllowed(c), Kind: kind}
 	if d.pairListen != "" {
 		o.Name = "" // tests: no mDNS
 	}
-	w, err := snakey.WaitForDevice(o, func(dev pair.Device, at string) (string, string, func(), error) {
-		return d.addPaired(dev, name, at)
-	})
+	w, err := snakey.WaitForDevice(o, add)
 	if err != nil {
 		return snakey.PairStatus{}, err
 	}
-	d.waits.w = w
-	// The server may have been switched off meanwhile: SetServer saves
-	// that before it ends the wait, which needs d.waits.mu.
-	d.mu.Lock()
-	c = d.srvConf
-	d.mu.Unlock()
-	if c == nil || !c.On {
+	d.waits.w, d.waits.kind = w, kind
+	if err := on(); err != nil {
 		w.Cancel()
 		w.Wait()
-		return snakey.PairStatus{}, errors.New("the snakey server was switched off")
+		return snakey.PairStatus{}, err
 	}
 	return w.Status(), nil
 }
 
 // PairStatus is the pairing in progress (or the last one).
 func (d *Daemon) PairStatus(id string) (snakey.PairStatus, error) {
-	w := d.waitOf(id)
-	if w == nil {
-		return snakey.PairStatus{}, errNoPairing
-	}
-	return w.Status(), nil
+	return pairStatus(d.waitOf(pair.Tunnel, id))
 }
 
 // PairAnswer passes the person's verdict on the icons.
 func (d *Daemon) PairAnswer(id string, match bool) (snakey.PairStatus, error) {
-	w := d.waitOf(id)
-	if w == nil {
-		return snakey.PairStatus{}, errNoPairing
-	}
-	if err := w.Answer(match); err != nil {
-		return w.Status(), err
-	}
-	return w.Status(), nil
+	return pairAnswer(d.waitOf(pair.Tunnel, id), match)
 }
 
 // PairCancel stops waiting.
 func (d *Daemon) PairCancel(id string) (snakey.PairStatus, error) {
-	w := d.waitOf(id)
+	return pairCancel(d.waitOf(pair.Tunnel, id))
+}
+
+func pairStatus(w *snakey.Waiting) (snakey.PairStatus, error) {
+	if w == nil {
+		return snakey.PairStatus{}, errNoPairing
+	}
+	return w.Status(), nil
+}
+
+func pairAnswer(w *snakey.Waiting, match bool) (snakey.PairStatus, error) {
+	if w == nil {
+		return snakey.PairStatus{}, errNoPairing
+	}
+	err := w.Answer(match)
+	return w.Status(), err
+}
+
+func pairCancel(w *snakey.Waiting) (snakey.PairStatus, error) {
 	if w == nil {
 		return snakey.PairStatus{}, errNoPairing
 	}
@@ -122,22 +141,27 @@ func (d *Daemon) PairCancel(id string) (snakey.PairStatus, error) {
 	return w.Status(), nil
 }
 
-func (d *Daemon) waitOf(id string) *snakey.Waiting {
+// waitOf is the pairing of that kind (and id, unless ""), nil if there
+// is none: a controller of this computer never sees or answers the
+// pairing of another one.
+func (d *Daemon) waitOf(kind *pair.Kind, id string) *snakey.Waiting {
 	d.waits.mu.Lock()
 	defer d.waits.mu.Unlock()
-	if d.waits.w == nil || (id != "" && d.waits.w.Status().ID != id) {
+	if d.waits.w == nil || d.waits.kind != kind || (id != "" && d.waits.w.Status().ID != id) {
 		return nil
 	}
 	return d.waits.w
 }
 
-// stopPairing ends a wait (the server is off, or with closing, the
-// helper closes).
-func (d *Daemon) stopPairing(closing bool) {
+// stopPairing ends a wait of that kind (what it is for is off); nil: any,
+// for good (the helper closes).
+func (d *Daemon) stopPairing(kind *pair.Kind) {
 	d.waits.mu.Lock()
 	w := d.waits.w
-	if closing {
+	if kind == nil {
 		d.waits.closed = true
+	} else if d.waits.kind != kind {
+		w = nil
 	}
 	d.waits.mu.Unlock()
 	if w != nil {

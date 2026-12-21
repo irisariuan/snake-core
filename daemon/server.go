@@ -14,6 +14,7 @@ import (
 	"github.com/irisariuan/snake-core/ovpnsrv"
 	"github.com/irisariuan/snake-core/platform"
 	"github.com/irisariuan/snake-core/server"
+	"github.com/irisariuan/snakey-protocol/snakey/pair"
 )
 
 // The snakey server for other devices (package server): its devices'
@@ -260,7 +261,7 @@ func (d *Daemon) SetServer(c *config.Server, sent SentParts, revision string) er
 	off := !c.On && (err == nil || d.saved(c))
 	d.srvMu.Unlock()
 	if off {
-		d.stopPairing(false) // waits for addPaired, which takes srvMu
+		d.stopPairing(pair.Tunnel) // waits for addPaired, which takes srvMu
 	}
 	return err
 }
@@ -408,6 +409,9 @@ func (d *Daemon) rebindServer() {
 		return
 	}
 	d.pairingNetworkChanged()
+	if d.ctl != nil {
+		d.ctl.Rebind() // logs trouble and tries again
+	}
 	if err := d.srv.Rebind(); err != nil {
 		d.logf("%v", err)
 	}

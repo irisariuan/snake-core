@@ -18,6 +18,7 @@ import (
 
 	"github.com/irisariuan/snake-core/capture"
 	"github.com/irisariuan/snake-core/config"
+	"github.com/irisariuan/snake-core/control"
 	"github.com/irisariuan/snake-core/decide"
 	"github.com/irisariuan/snake-core/engine"
 	"github.com/irisariuan/snake-core/gateway"
@@ -53,6 +54,14 @@ type Daemon struct {
 	// srvID and srvRev name srvConf as it is now (ServerView.Revision).
 	srvID  string
 	srvRev int
+	// ctl lets controllers in (control.go). ctlConf is its settings,
+	// ctlLoadErr why they could not be read; ctlMu is held while they
+	// change, and taken before srvMu.
+	ctlMu      sync.Mutex
+	ctl        *control.Server
+	ctlConf    *control.Config
+	ctlLoadErr string
+	policyMu   sync.Mutex // one SetPolicy at a time
 	// waits is the server waiting for a device to pair (serverpair.go).
 	waits waitStore
 	// pairListen is where to wait for devices (tests; "": pair.Port
@@ -128,6 +137,7 @@ func Start(path string, sys platform.System, logf func(string, ...any)) (*Daemon
 		logf("no network yet: tunnels wait for one")
 	}
 	d.newServer()
+	d.newControl()
 	d.applying.Lock()
 	ids := d.swapConfig(cfg)
 	if d.cap, err = capture.New(sys.Device(), d.eng, capture.Options{}); err != nil {
@@ -137,6 +147,7 @@ func Start(path string, sys platform.System, logf func(string, ...any)) (*Daemon
 		d.mu.Unlock()
 		return nil, err
 	}
+	d.startControl()
 	d.startServer()
 	go func() {
 		defer d.applying.Unlock()
@@ -151,7 +162,10 @@ func (d *Daemon) Done() <-chan struct{} { return d.cap.Done() }
 // Close stops everything and removes the routes.
 func (d *Daemon) Close() {
 	d.stopDirects()
-	d.stopPairing(true)
+	d.stopPairing(nil)
+	if d.ctl != nil {
+		d.ctl.Close()
+	}
 	if d.srv != nil {
 		d.srv.Close()
 	}

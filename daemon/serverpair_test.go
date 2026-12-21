@@ -42,7 +42,7 @@ func TestServerPairsDeviceByIcons(t *testing.T) {
 	d.pairListen = freeTCP(t)
 	d.newServer()
 	t.Cleanup(d.srv.Close)
-	t.Cleanup(func() { d.stopPairing(true) })
+	t.Cleanup(func() { d.stopPairing(nil) })
 	api := httptest.NewServer(d.Handler())
 	defer api.Close()
 

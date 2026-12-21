@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/irisariuan/snake-core/config"
+	"github.com/irisariuan/snake-core/control"
 	"github.com/irisariuan/snake-core/inbound"
 	"github.com/irisariuan/snake-core/keepawake"
 	"github.com/irisariuan/snake-core/ovpnsrv"
@@ -23,6 +24,7 @@ import (
 var ServingRules = []string{
 	"Snake server (UDP)", "Snake server (TCP)", "Snake OpenVPN server",
 	"Snake pairing (TCP)", "Snake pairing (mDNS)", "Snake WireGuard server",
+	"Snake control (TCP)",
 }
 
 // The system's side of serving; tests replace them (setting the real
@@ -64,7 +66,10 @@ func (d *Daemon) serving(c *config.Server) {
 	// Rules change only when they differ from the last ones set (each
 	// change is several netsh runs); the first call clears what a
 	// helper that died left.
-	rules := firewallRules(c)
+	d.mu.Lock()
+	ctl := d.ctlConf
+	d.mu.Unlock()
+	rules := firewallRules(c, ctl)
 	if !d.rulesSet || !slices.EqualFunc(rules, d.rules, sameRule) {
 		if err := setInbound(ServingRules, rules); err != nil {
 			st.FirewallError = err.Error()
@@ -188,15 +193,27 @@ func sameRule(a, b inbound.Rule) bool {
 	return a.Name == b.Name && a.Program == b.Program && a.TCP == b.TCP && a.RemoteIP == b.RemoteIP && slices.Equal(a.Ports, b.Ports)
 }
 
-// firewallRules are the inbound rules c needs. The server's own ports
+// firewallRules are the inbound rules c and ctl (either may be nil) need. The server's own ports
 // are meant to be reached from anywhere (devices away from home), on
 // every network profile (Windows puts new networks in Public); pairing
-// only from the local network (pairAllowed refuses others too).
-func firewallRules(c *config.Server) []inbound.Rule {
-	if c == nil {
-		return nil
-	}
+// and managing this computer only from the local network (pairAllowed and
+// controlAllowed refuse others too).
+func firewallRules(c *config.Server, ctl *control.Config) []inbound.Rule {
 	var rules []inbound.Rule
+	controlled := ctl != nil && ctl.On
+	if c == nil {
+		c = &config.Server{}
+	}
+	if c.On || controlled {
+		if self, err := os.Executable(); err == nil {
+			rules = append(rules,
+				inbound.Rule{Name: ServingRules[3], Program: self, TCP: true, Ports: []int{pair.Port}, RemoteIP: "LocalSubnet"},
+				inbound.Rule{Name: ServingRules[4], Program: self, Ports: []int{5353}, RemoteIP: "LocalSubnet"})
+			if controlled {
+				rules = append(rules, inbound.Rule{Name: ServingRules[6], Program: self, TCP: true, Ports: []int{ctl.TCPPort()}, RemoteIP: "LocalSubnet"})
+			}
+		}
+	}
 	if c.On {
 		if self, err := os.Executable(); err == nil {
 			udp := inbound.Rule{Name: ServingRules[0], Program: self}
@@ -213,9 +230,7 @@ func firewallRules(c *config.Server) []inbound.Rule {
 			if c.CobraPort > 0 {
 				tcp.Ports = append(tcp.Ports, c.CobraPort)
 			}
-			rules = append(rules, udp, tcp,
-				inbound.Rule{Name: ServingRules[3], Program: self, TCP: true, Ports: []int{pair.Port}, RemoteIP: "LocalSubnet"},
-				inbound.Rule{Name: ServingRules[4], Program: self, Ports: []int{5353}, RemoteIP: "LocalSubnet"})
+			rules = append(rules, udp, tcp)
 		}
 	}
 	if o := c.OpenVPN; o.On {

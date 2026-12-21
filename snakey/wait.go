@@ -78,6 +78,7 @@ type Waiting struct {
 	ln     net.Listener
 	ann    *pair.Announcer
 	allow  func(netip.Addr) bool
+	kind   *pair.Kind
 	answer chan bool
 	add    AddDevice
 	ctx    context.Context
@@ -100,11 +101,16 @@ type WaitOptions struct {
 	Control func(network, address string, c syscall.RawConn) error
 	// Allow says which addresses devices may connect from (nil: any).
 	Allow func(netip.Addr) bool
+	// Kind is what the pairing is for (nil: pair.Tunnel).
+	Kind *pair.Kind
 }
 
 // WaitForDevice starts waiting for one device; add adds it once both
 // sides confirmed the icons.
 func WaitForDevice(o WaitOptions, add AddDevice) (*Waiting, error) {
+	if o.Kind == nil {
+		o.Kind = pair.Tunnel
+	}
 	if o.Listen == "" {
 		o.Listen = ":" + strconv.Itoa(pair.Port)
 	}
@@ -121,13 +127,13 @@ func WaitForDevice(o WaitOptions, add AddDevice) (*Waiting, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), PairWait)
 	id := make([]byte, 8)
 	rand.Read(id)
-	w := &Waiting{ln: ln, allow: o.Allow, answer: make(chan bool, 1), add: add, ctx: ctx, cancel: cancel, done: make(chan struct{})}
+	w := &Waiting{ln: ln, allow: o.Allow, kind: o.Kind, answer: make(chan bool, 1), add: add, ctx: ctx, cancel: cancel, done: make(chan struct{})}
 	w.st = PairStatus{ID: hex.EncodeToString(id), State: PairWaiting, Addresses: shown, Until: time.Now().Add(PairWait).UnixMilli()}
 	if len(shown) > 0 {
-		w.st.QR = PairPrefix + strings.Join(shown, ",")
+		w.st.QR = prefixOf(o.Kind) + strings.Join(shown, ",")
 	}
 	if o.Name != "" {
-		if a, err := pair.Announce(o.Name, ln.Addr().(*net.TCPAddr).Port); err == nil {
+		if a, err := o.Kind.Announce(o.Name, ln.Addr().(*net.TCPAddr).Port); err == nil {
 			w.ann, w.st.Nearby = a, true
 		}
 	}
@@ -291,7 +297,7 @@ func (w *Waiting) run() {
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				s := handshake(hctx, conn)
+				s := handshake(hctx, w.kind, conn)
 				mu.Lock()
 				busy--
 				if perIP[ip]--; perIP[ip] == 0 {
@@ -364,11 +370,11 @@ func (w *Waiting) ended() (string, string) {
 
 // handshake runs the key agreement with one connection; nil: it did
 // not get as far as icons.
-func handshake(ctx context.Context, conn net.Conn) *pair.Session {
+func handshake(ctx context.Context, kind *pair.Kind, conn net.Conn) *pair.Session {
 	stop := context.AfterFunc(ctx, func() { conn.Close() })
 	defer stop()
 	conn.SetDeadline(time.Now().Add(pairHandshake))
-	s, err := pair.Accept(conn)
+	s, err := kind.Accept(conn)
 	if err != nil || ctx.Err() != nil {
 		conn.Close()
 		return nil
