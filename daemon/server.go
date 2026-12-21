@@ -204,10 +204,12 @@ func (d *Daemon) SetServer(c *config.Server, sentOpenVPN bool) error {
 	c.OpenVPN.Clients = slices.Clone(old.OpenVPN.Clients)
 	c.OpenVPN.Revoked = slices.Clone(old.OpenVPN.Revoked)
 	err := d.setServerLocked(c)
+	// No device can be added to a server that is off, also when another
+	// part had trouble after that was saved.
+	off := !c.On && (err == nil || d.saved(c))
 	d.srvMu.Unlock()
-	// Also when another part had trouble after it was saved.
-	if !c.On && (err == nil || d.saved(c)) {
-		d.stopPairing(false) // no device can be added to a server that is off
+	if off {
+		d.stopPairing(false) // waits for addPaired, which takes srvMu
 	}
 	return err
 }
