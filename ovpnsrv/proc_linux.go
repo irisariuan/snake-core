@@ -41,7 +41,7 @@ func prepareDev() error {
 		return fmt.Errorf("openvpn: keep %s: %w", linuxDev, err)
 	}
 	if err := os.WriteFile(filepath.Join("/proc/sys/net/ipv4/conf", linuxDev, "forwarding"), []byte("0"), 0o644); err != nil {
-		removeDev()
+		unix.IoctlSetInt(fd, unix.TUNSETPERSIST, 0) // goes with fd
 		return fmt.Errorf("openvpn: %s forwarding off: %w", linuxDev, err)
 	}
 	return nil
