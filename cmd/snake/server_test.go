@@ -129,6 +129,20 @@ func startFake(t *testing.T) *fakeHelper {
 		h.c.OpenVPN.Clients = nil
 		out(w, h.view())
 	})
+	handle("POST /v1/server/wireguard/clients", func(w http.ResponseWriter, r *http.Request) {
+		var q struct{ Name, Host string }
+		json.NewDecoder(r.Body).Decode(&q)
+		h.c.WireGuard.Clients = append(h.c.WireGuard.Clients, config.WireGuardClient{Name: q.Name, Address: "10.97.0.2"})
+		out(w, map[string]string{"name": q.Name, "profile": "WG for " + q.Host})
+	})
+	handle("DELETE /v1/server/wireguard/clients/{name}", func(w http.ResponseWriter, r *http.Request) {
+		if len(h.c.WireGuard.Clients) != 1 || h.c.WireGuard.Clients[0].Name != r.PathValue("name") {
+			bad(w, "no client")
+			return
+		}
+		h.c.WireGuard.Clients = nil
+		out(w, h.view())
+	})
 	handle("POST /v1/server/pair", func(w http.ResponseWriter, r *http.Request) {
 		h.pair = map[string]any{"id": "p1", "state": "waiting", "addresses": []string{"192.168.1.5"}, "nearby": true}
 		out(w, h.pair)
@@ -275,6 +289,32 @@ func TestServerSettings(t *testing.T) {
 	}
 }
 
+func TestServerWireGuard(t *testing.T) {
+	h := startFake(t)
+	startWait = time.Millisecond // the fake starts nothing
+	defer func() { startWait = 10 * time.Second }()
+	must(t, "set", "wireguard-port=4000", "wireguard-network=10.50.0.0/24")
+	if out := must(t, "on", "wireguard"); !strings.Contains(out, "port: 4000/UDP") || !strings.Contains(out, "clients' network: 10.50.0.0/24") {
+		t.Fatalf("on: %s", out)
+	}
+	must(t, "set", "wireguard-network=")
+	t.Chdir(t.TempDir())
+	must(t, "wireguard", "add", "Old TV", "-host", "vpn.example.org")
+	if b, err := os.ReadFile("Old-TV.conf"); err != nil || string(b) != "WG for vpn.example.org" {
+		t.Fatalf("profile %q: %v", b, err)
+	}
+	if out := must(t); !strings.Contains(out, "Old TV  WireGuard  10.97.0.2") {
+		t.Fatalf("state: %s", out)
+	}
+	if _, err := snakeServer(t, "openvpn", "add", "old tv"); err == nil {
+		t.Fatal("a name was used twice")
+	}
+	must(t, "remove", "OLD TV")
+	if len(h.c.WireGuard.Clients) != 0 {
+		t.Fatal("the client is still there")
+	}
+}
+
 func TestServerSavedDespiteError(t *testing.T) {
 	h := startFake(t)
 	h.set(func() { h.problem = "port 443 is taken" })
@@ -416,7 +456,7 @@ func TestServerOpenVPNClients(t *testing.T) {
 	stop := make(chan os.Signal, 1)
 	h.set(func() { h.onAdd = func() { stop <- os.Interrupt; time.Sleep(100 * time.Millisecond) } })
 	kept := filepath.Join(filepath.Dir(file), "c.ovpn")
-	if _, err := printed(t, func() error { return writeOpenVPN("Box", "h.example", kept, true, stop) }); err != nil {
+	if _, err := printed(t, func() error { return writeProfile("openvpn", "Box", "h.example", kept, true, stop) }); err != nil {
 		t.Fatal(err)
 	}
 	if b, _ := os.ReadFile(kept); string(b) != "PROFILE of Box" {
@@ -540,5 +580,16 @@ func TestServerPair(t *testing.T) {
 	_, done, _ = pairing(stop)
 	if err := <-done; err == nil || h.pair["state"] != "canceled" {
 		t.Fatalf("interrupt: %v %v", err, h.pair)
+	}
+}
+
+func TestTunnelName(t *testing.T) {
+	for name, want := range map[string]string{
+		"Tab": "Tab", "Old TV": "Old-TV", "Johns-Android-Phone": "Johns-Android-P",
+		"Müller": "M-ller", "電視": "client", "..a/b": "a-b", "Living room TV 2": "Living-room-TV",
+	} {
+		if got := tunnelName(name); got != want {
+			t.Errorf("%q: %q, not %q", name, got, want)
+		}
 	}
 }

@@ -28,12 +28,12 @@ import (
 )
 
 // The server for other devices, as the apps' Server pages show it: the
-// snakey server, gateway mode and the OpenVPN server.
+// snakey server, gateway mode, the OpenVPN and the WireGuard server.
 
 const serverUsage = `snake server: let other devices use this computer as their server.
 
   snake server                       what runs, and the devices
-  snake server on|off [snakey|gateway|openvpn]
+  snake server on|off [snakey|gateway|openvpn|wireguard]
                                      switch a part on or off (default snakey)
   snake server set key=value ...     change the settings:
       host=NAME                      the name or address devices dial
@@ -44,15 +44,17 @@ const serverUsage = `snake server: let other devices use this computer as their 
       mtu=N, passthrough=, bbr=      (mtu=0: automatic)
       interface=                     the gateway's interface (empty: automatic)
       openvpn-port=N, openvpn-tcp=, openvpn-network=
+      wireguard-port=N, wireguard-network=
       awake=                         keep this computer awake while it serves
   snake server pair [-name N]        add a device by matching icons
   snake server add <device code or pin> [-name N] [-mamba-key K]
                                      add a device by the code it shows
   snake server add <IP address> -name N
                                      name a device that uses the gateway
-  snake server openvpn add <name> [-host H] [-o FILE]
-                                     add an OpenVPN client, write its profile
-  snake server remove <name>         remove a device or an OpenVPN client
+  snake server openvpn|wireguard add <name> [-host H] [-o FILE]
+                                     add a device with any OpenVPN or WireGuard
+                                     app, write its profile
+  snake server remove <name>         remove a device or client
   snake server invite                the invite for devices added by code
 `
 
@@ -76,11 +78,11 @@ func serverCmd(args []string) error {
 		return pairDevice(rest)
 	case "add":
 		return addDevice(rest)
-	case "openvpn":
+	case "openvpn", "wireguard":
 		if len(rest) > 0 && rest[0] == "add" {
-			return addOpenVPN(rest[1:])
+			return addVPN(args[0], rest[1:])
 		}
-		return errors.New("write: snake server openvpn add <name>")
+		return fmt.Errorf("write: snake server %s add <name>", args[0])
 	case "remove":
 		return removeDevice(rest)
 	case "invite":
@@ -122,6 +124,14 @@ type serverView struct {
 			From string `json:"from"`
 		} `json:"connected"`
 	} `json:"openvpn"`
+	WireGuard struct {
+		Running   bool   `json:"running"`
+		Error     string `json:"error"`
+		Connected []struct {
+			Name string `json:"name"`
+			From string `json:"from"`
+		} `json:"connected"`
+	} `json:"wireguard"`
 	Serving struct {
 		Awake         bool   `json:"awake"`
 		AwakeError    string `json:"awake_error"`
@@ -210,13 +220,18 @@ func (v *serverView) write(out io.Writer) {
 		fmt.Fprintf(out, "  port: %d/%s\n", port, map[bool]string{true: "TCP", false: "UDP"}[c.OpenVPN.TCP])
 		fmt.Fprintln(out, "  clients' network:", firstOf(c.OpenVPN.Network, config.DefaultOpenVPNNetwork))
 	}
+	fmt.Fprintln(out, "WireGuard server:", partState(c.WireGuard.On, v.WireGuard.Running, v.WireGuard.Error))
+	if c.WireGuard.On {
+		fmt.Fprintf(out, "  port: %d/UDP\n", c.WireGuard.UDPPort())
+		fmt.Fprintln(out, "  clients' network:", firstOf(c.WireGuard.Network, config.DefaultWireGuardNetwork))
+	}
 	if v.Serving.AwakeError != "" {
 		fmt.Fprintln(out, "this computer may fall asleep:", v.Serving.AwakeError)
 	}
 	if v.Serving.FirewallError != "" {
 		fmt.Fprintln(out, "the firewall may keep devices out:", v.Serving.FirewallError)
 	}
-	if len(c.Devices)+len(c.Gateway.Devices)+len(c.OpenVPN.Clients) == 0 {
+	if len(c.Devices)+len(c.Gateway.Devices)+len(c.OpenVPN.Clients)+len(c.WireGuard.Clients) == 0 {
 		return
 	}
 	fmt.Fprintln(out)
@@ -228,6 +243,10 @@ func (v *serverView) write(out io.Writer) {
 	for _, s := range v.OpenVPN.Connected {
 		ovpn[strings.ToLower(s.Name)] = "from " + s.From
 	}
+	wire := map[string]string{}
+	for _, s := range v.WireGuard.Connected {
+		wire[strings.ToLower(s.Name)] = "from " + s.From
+	}
 	w := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
 	fmt.Fprintln(w, "DEVICE\tKIND\tADDRESS\tCONNECTED")
 	for _, d := range c.Devices {
@@ -238,6 +257,9 @@ func (v *serverView) write(out io.Writer) {
 	}
 	for _, d := range c.OpenVPN.Clients {
 		fmt.Fprintf(w, "%s\tOpenVPN\t%s\t%s\n", d.Name, d.Address, firstOf(ovpn[strings.ToLower(d.Name)], "no"))
+	}
+	for _, d := range c.WireGuard.Clients {
+		fmt.Fprintf(w, "%s\tWireGuard\t%s\t%s\n", d.Name, d.Address, firstOf(wire[strings.ToLower(d.Name)], "no"))
 	}
 	w.Flush()
 }
@@ -342,7 +364,8 @@ func (v *serverView) starting() bool {
 	c := v.Config
 	return c.On && !v.Status.Running && v.Status.Error == "" ||
 		c.Gateway.On && !v.Gateway.Running && v.Gateway.Error == "" ||
-		c.OpenVPN.On && !v.OpenVPN.Running && v.OpenVPN.Error == ""
+		c.OpenVPN.On && !v.OpenVPN.Running && v.OpenVPN.Error == "" ||
+		c.WireGuard.On && !v.WireGuard.Running && v.WireGuard.Error == ""
 }
 
 func switchServer(args []string, on bool) error {
@@ -350,8 +373,8 @@ func switchServer(args []string, on bool) error {
 	if len(args) == 1 {
 		part = strings.ToLower(args[0])
 	}
-	if len(args) > 1 || !slices.Contains([]string{"snakey", "gateway", "openvpn"}, part) {
-		return errors.New("name one part: snakey, gateway or openvpn")
+	if len(args) > 1 || !slices.Contains([]string{"snakey", "gateway", "openvpn", "wireguard"}, part) {
+		return errors.New("name one part: snakey, gateway, openvpn or wireguard")
 	}
 	v, err := changeAndWait(func(c *config.Server) error {
 		switch part {
@@ -359,6 +382,8 @@ func switchServer(args []string, on bool) error {
 			c.Gateway.On = on
 		case "openvpn":
 			c.OpenVPN.On = on
+		case "wireguard":
+			c.WireGuard.On = on
 		default:
 			c.On = on
 		}
@@ -480,6 +505,10 @@ func setOne(c *config.Server, key, val string) error {
 		return onOff(&c.OpenVPN.TCP, false)
 	case "openvpn-network":
 		c.OpenVPN.Network = val
+	case "wireguard-port":
+		return number(&c.WireGuard.Port, 1, 65535)
+	case "wireguard-network":
+		c.WireGuard.Network = val
 	case "awake":
 		return onOff(&c.AllowSleep, true)
 	default:
@@ -541,6 +570,9 @@ func deviceNames(c *config.Server) []string {
 		out = append(out, d.Name)
 	}
 	for _, d := range c.OpenVPN.Clients {
+		out = append(out, d.Name)
+	}
+	for _, d := range c.WireGuard.Clients {
 		out = append(out, d.Name)
 	}
 	return out
@@ -675,13 +707,13 @@ func nameGatewayDevice(name string, a netip.Addr) error {
 
 func removeDevice(args []string) error {
 	if len(args) != 1 {
-		return errors.New("name one device or OpenVPN client")
+		return errors.New("name one device or client")
 	}
 	v, err := getServer()
 	if err != nil {
 		return err
 	}
-	// Names are unique across the three lists, ignoring case.
+	// Names are unique across the lists, ignoring case.
 	name := ""
 	for _, n := range deviceNames(v.Config) {
 		if strings.EqualFold(n, strings.TrimSpace(args[0])) {
@@ -691,13 +723,12 @@ func removeDevice(args []string) error {
 	if name == "" {
 		return fmt.Errorf("no device %q (snake server lists them)", args[0])
 	}
-	client := func(x config.OpenVPNClient) bool { return x.Name == name }
-	if slices.ContainsFunc(v.Config.OpenVPN.Clients, client) {
-		out, err := serverCall("", "DELETE", "/v1/server/openvpn/clients/"+url.PathEscape(name), nil)
+	if vpn := vpnOf(v.Config, name); vpn != "" {
+		out, err := serverCall("", "DELETE", "/v1/server/"+vpn+"/clients/"+url.PathEscape(name), nil)
 		if err != nil {
 			// The answer can be lost after the client is gone.
 			now, rerr := getServer()
-			if rerr != nil || slices.ContainsFunc(now.Config.OpenVPN.Clients, client) {
+			if rerr != nil || vpnOf(now.Config, name) != "" {
 				return err
 			}
 			out = now
@@ -716,14 +747,27 @@ func removeDevice(args []string) error {
 	return v.show(func() { fmt.Println("removed", clean(name)) })
 }
 
-// addOpenVPN adds an OpenVPN client and writes its profile. The profile
+// vpnOf is the VPN server ("openvpn", "wireguard") name is a client of,
+// "" for none.
+func vpnOf(c *config.Server, name string) string {
+	switch {
+	case slices.ContainsFunc(c.OpenVPN.Clients, func(x config.OpenVPNClient) bool { return x.Name == name }):
+		return "openvpn"
+	case slices.ContainsFunc(c.WireGuard.Clients, func(x config.WireGuardClient) bool { return x.Name == name }):
+		return "wireguard"
+	}
+	return ""
+}
+
+// addVPN adds a client of the VPN server vpn ("openvpn" or "wireguard")
+// and writes its profile. The profile
 // holds the client's private key, which the helper hands out once and
 // does not keep: the file is made before the client, so that a folder
 // that cannot be written to does not lose it.
-func addOpenVPN(args []string) error {
-	fs := flag.NewFlagSet("server openvpn add", flag.ContinueOnError)
+func addVPN(vpn string, args []string) error {
+	fs := flag.NewFlagSet("server "+vpn+" add", flag.ContinueOnError)
 	host := fs.String("host", "", "the name or address this device dials (default: the server's)")
-	file := fs.String("o", "", "the profile's file (default: the name with .ovpn)")
+	file := fs.String("o", "", "the profile's file (default: the name with .ovpn or .conf)")
 	pos, err := flags(fs, args)
 	if err != nil {
 		return err
@@ -744,6 +788,9 @@ func addOpenVPN(args []string) error {
 	}
 	if *file == "" {
 		*file = fileName(name) + ".ovpn"
+		if vpn == "wireguard" {
+			*file = tunnelName(name) + ".conf"
+		}
 	}
 	// Interrupted now, the helper would still add the client, and its
 	// profile would be gone: finish first, or say so at the second try.
@@ -755,10 +802,14 @@ func addOpenVPN(args []string) error {
 	pipe := make(chan os.Signal, 1)
 	signal.Notify(pipe, syscall.SIGPIPE)
 	defer signal.Stop(pipe)
-	return writeOpenVPN(name, *host, *file, v.Config.OpenVPN.On, stop)
+	on := v.Config.OpenVPN.On
+	if vpn == "wireguard" {
+		on = v.Config.WireGuard.On
+	}
+	return writeProfile(vpn, name, *host, *file, on, stop)
 }
 
-func writeOpenVPN(name, host, file string, on bool, stop <-chan os.Signal) error {
+func writeProfile(vpn, name, host, file string, on bool, stop <-chan os.Signal) error {
 	f, err := os.OpenFile(file, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if errors.Is(err, os.ErrExist) {
 		return fmt.Errorf("%s exists already: name another file with -o", file)
@@ -769,7 +820,7 @@ func writeOpenVPN(name, host, file string, on bool, stop <-chan os.Signal) error
 	var out struct{ Name, Profile string }
 	added := make(chan error, 1)
 	go func() {
-		added <- callFor(serverWait, "", "POST", "/v1/server/openvpn/clients", map[string]string{"name": name, "host": host}, &out)
+		added <- callFor(serverWait, "", "POST", "/v1/server/"+vpn+"/clients", map[string]string{"name": name, "host": host}, &out)
 	}()
 	for stops, waiting := 0, true; waiting; {
 		select {
@@ -812,7 +863,7 @@ func writeOpenVPN(name, host, file string, on bool, stop <-chan os.Signal) error
 		fmt.Printf("added %s; its profile is in %s\n", name, file)
 		fmt.Println("It holds the device's private key: move it there safely, then delete it here.")
 		if !on {
-			fmt.Println("the OpenVPN server is off: snake server on openvpn")
+			fmt.Printf("the server is off: snake server on %s\n", vpn)
 		}
 	})
 }
@@ -826,6 +877,20 @@ func fileName(name string) string {
 		return r
 	}, name)
 	return firstOf(strings.Trim(s, ". "), "client")
+}
+
+// tunnelName is name as the name of a WireGuard file: the WireGuard
+// programs name the tunnel after the file, and wg-quick and the Android
+// app take only 15 of these characters.
+func tunnelName(name string) string {
+	s := strings.Map(func(r rune) rune {
+		if r < 0x80 && (r >= '0' && r <= '9' || r >= 'A' && r <= 'Z' || r >= 'a' && r <= 'z' || strings.ContainsRune("_=+.-", r)) {
+			return r
+		}
+		return '-'
+	}, name)
+	s = strings.TrimLeft(s, ".-")
+	return firstOf(strings.TrimRight(s[:min(len(s), 15)], ".-"), "client")
 }
 
 // --- pairing by icons
