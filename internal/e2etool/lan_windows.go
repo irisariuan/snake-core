@@ -34,7 +34,8 @@ import (
 //	/get?to=ip:port       what a TCP server says
 //	/lookup?server=ip&name=n  the name's first IPv4 address
 //
-// Failures answer "ERROR ...". It prints "ready" once all are up.
+// Failures answer "ERROR ..." (dev prints "CONTROL-FAILED ..." when
+// lan-device cannot be asked). It prints "ready" once all are up.
 func lanDevices(ctl string, specs []string) {
 	if len(specs) == 0 || len(specs)%3 != 0 {
 		fmt.Fprintln(os.Stderr, "lan-device <control> {<adapter> <host/bits> <stack>}...")
@@ -157,7 +158,8 @@ func devGet(ctl, path string) {
 	c := &http.Client{Timeout: 20 * time.Second}
 	resp, err := c.Get("http://" + ctl + path)
 	if err != nil {
-		fmt.Println("ERROR", err)
+		// Not "ERROR": the test counts that as the device refused.
+		fmt.Println("CONTROL-FAILED", err)
 		os.Exit(1)
 	}
 	defer resp.Body.Close()

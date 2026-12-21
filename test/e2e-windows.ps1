@@ -164,13 +164,19 @@ if ($up) {
   check "gateway: records name the device" ((count (api GET /v1/records) '"device":"tv"') -gt 0) $true
   check "gateway: this computer's address on its network is reached" (dev connect "to=10.77.0.1:8099") "connected"
   check "gateway: the adapter's own address is not" (count (dev connect "to=198.18.0.1:8099") 'ERROR') 1
+  # With forwarding on there too, only the filters stop it (the control
+  # at the end shows Windows would forward it).
+  Set-NetIPInterface -InterfaceAlias SnakeTestFar -AddressFamily IPv4 -Forwarding Enabled
   check "gateway: another network of this computer's is not" (count (dev get "to=10.78.0.2:80") 'ERROR') 1
+  Set-NetIPInterface -InterfaceAlias SnakeTestFar -AddressFamily IPv4 -Forwarding Disabled
   check "gateway: this computer still reaches the internet" (& $T connect "${GH}:443") "connected"
 
   # The helper dies with gateway mode on: Windows must not forward the
   # device past the policies (forwarding stays on, the filters drop it).
   Stop-Process -Id $SNK.Id -Force
   $SNK.WaitForExit(10000) | Out-Null
+  # Its watchdog must not hit a later process that gets the same id.
+  Stop-Job $DOG
   Start-Sleep 2
   check "crash: forwarding still on" (fwd SnakeTestLan) "Enabled"
   check "crash: the filters stay" (wfpFilters) 3
@@ -185,23 +191,23 @@ if ($up) {
   $IF = (api GET /v1/status | ConvertFrom-Json).interface
   $g = gwRunning
   check "restart: gateway mode back" "$($g.running)" "True"
+  check "restart: forwarding on again" "$(fwd SnakeTestLan) $(fwd $IF)" "Enabled Enabled"
   check "restart: one set of filters" (wfpFilters) 3
   check "restart: the device reaches the internet" (dev connect "to=${GH}:443") "connected"
 
   '{"on":false,"gateway":{"on":false}}' | Set-Content -Path "$BIN\gw.json" -Encoding ascii
   api PUT /v1/server "@$BIN\gw.json" | Out-Null
-  check "gateway off: forwarding off" (fwd SnakeTestLan) "Disabled"
+  check "gateway off: forwarding off" "$(fwd SnakeTestLan) $(fwd $IF)" "Disabled Disabled"
   check "gateway off: filters gone" (wfpFilters) 0
   check "gateway off: record gone" (gwState) $false
   check "gateway off: the device gets nowhere" (count (dev connect "to=${GH}:443") 'ERROR') 1
-  # The far network is reachable once Windows forwards with no filters:
-  # the checks above were the filters' doing.
-  Set-NetIPInterface -InterfaceAlias SnakeTestLan -AddressFamily IPv4 -Forwarding Enabled
-  Set-NetIPInterface -InterfaceAlias SnakeTestFar -AddressFamily IPv4 -Forwarding Enabled
+  # The same forwarding as with gateway mode on, without the filters:
+  # Windows forwards to the far network and delivers to the adapter's
+  # address by itself, so the checks above were the filters' doing.
+  foreach ($a in 'SnakeTestLan', 'SnakeTestFar', $IF) { Set-NetIPInterface -InterfaceAlias $a -AddressFamily IPv4 -Forwarding Enabled }
   check "control: Windows forwards to the far network by itself" (dev get "to=10.78.0.2:80") "far 10.77.0.2"
   check "control: and to the adapter's own address" (dev connect "to=198.18.0.1:8099") "connected"
-  Set-NetIPInterface -InterfaceAlias SnakeTestLan -AddressFamily IPv4 -Forwarding Disabled
-  Set-NetIPInterface -InterfaceAlias SnakeTestFar -AddressFamily IPv4 -Forwarding Disabled
+  foreach ($a in 'SnakeTestLan', 'SnakeTestFar', $IF) { Set-NetIPInterface -InterfaceAlias $a -AddressFamily IPv4 -Forwarding Disabled }
   Stop-Process -Id $DEV.Id, $ECHO.Id -Force -ErrorAction SilentlyContinue
   Remove-NetFirewallRule -DisplayName 'snake-e2e' -ErrorAction SilentlyContinue
   if ($script:fail) { "--- lan-device log"; Get-Content "$BIN\dev.err" -ErrorAction SilentlyContinue; "--- first helper's log"; Get-Content "$BIN\snaked.log" -Tail 40 -ErrorAction SilentlyContinue }
