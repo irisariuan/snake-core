@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/irisariuan/snake-core/config"
 	"github.com/irisariuan/snake-core/inbound"
 )
 
@@ -52,4 +53,12 @@ func TestMain(m *testing.M) {
 	newAwake = func(lost func()) awaker { return &fakeAwake{lost: lost} }
 	awakeRetry = time.Millisecond
 	os.Exit(m.Run())
+}
+
+// apply applies cfg without saving it.
+func (d *Daemon) apply(cfg *config.Config) {
+	d.mu.Lock()
+	d.next = cfg
+	d.mu.Unlock()
+	d.applyNext()
 }

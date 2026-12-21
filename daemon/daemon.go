@@ -18,6 +18,7 @@ import (
 
 	"github.com/irisariuan/snake-core/capture"
 	"github.com/irisariuan/snake-core/config"
+	"github.com/irisariuan/snake-core/control"
 	"github.com/irisariuan/snake-core/decide"
 	"github.com/irisariuan/snake-core/engine"
 	"github.com/irisariuan/snake-core/gateway"
@@ -53,6 +54,13 @@ type Daemon struct {
 	// srvID and srvRev name srvConf as it is now (ServerView.Revision).
 	srvID  string
 	srvRev int
+	// ctl lets controllers in (control.go). ctlConf is its settings,
+	// ctlLoadErr why they could not be read; ctlMu is held while they
+	// change, and taken before srvMu.
+	ctlMu      sync.Mutex
+	ctl        *control.Server
+	ctlConf    *control.Config
+	ctlLoadErr string
 	// waits is the server waiting for a device to pair (serverpair.go).
 	waits waitStore
 	// pairListen is where to wait for devices (tests; "": pair.Port
@@ -76,6 +84,12 @@ type Daemon struct {
 	// mu is only held for short reads and swaps, so status calls do not
 	// wait while tunnels connect.
 	applying sync.Mutex
+	// cfgMu orders the writes of the configuration file; it is held
+	// briefly, never while tunnels open. next (mu) is the configuration
+	// saved last while it waits to be applied: a change starts from it,
+	// not from cfg.
+	cfgMu sync.Mutex
+	next  *config.Config
 
 	mu      sync.Mutex
 	cfg     *config.Config
@@ -128,6 +142,7 @@ func Start(path string, sys platform.System, logf func(string, ...any)) (*Daemon
 		logf("no network yet: tunnels wait for one")
 	}
 	d.newServer()
+	d.newControl()
 	d.applying.Lock()
 	ids := d.swapConfig(cfg)
 	if d.cap, err = capture.New(sys.Device(), d.eng, capture.Options{}); err != nil {
@@ -137,6 +152,7 @@ func Start(path string, sys platform.System, logf func(string, ...any)) (*Daemon
 		d.mu.Unlock()
 		return nil, err
 	}
+	d.startControl()
 	d.startServer()
 	go func() {
 		defer d.applying.Unlock()
@@ -151,7 +167,10 @@ func (d *Daemon) Done() <-chan struct{} { return d.cap.Done() }
 // Close stops everything and removes the routes.
 func (d *Daemon) Close() {
 	d.stopDirects()
-	d.stopPairing(true)
+	d.stopPairing(nil)
+	if d.ctl != nil {
+		d.ctl.Close()
+	}
 	if d.srv != nil {
 		d.srv.Close()
 	}
@@ -185,7 +204,7 @@ func (d *Daemon) closeTunnels() {
 func (d *Daemon) Config() *config.Config {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	return d.withInvitesLocked(d.cfg)
+	return d.latestLocked()
 }
 
 // takenInvite is a snakey tunnel's configuration brought up to its
@@ -224,6 +243,8 @@ func (d *Daemon) withInvitesLocked(cfg *config.Config) *config.Config {
 // already, so nothing restarts. from is the conf the tunnel was opened
 // with; a configuration that changed it since wins.
 func (d *Daemon) takeInvite(id, from, to string) {
+	d.cfgMu.Lock()
+	defer d.cfgMu.Unlock()
 	d.mu.Lock()
 	t, ok := d.cfg.Tunnel(id)
 	if !ok || t.Conf != from || d.closed {
@@ -234,7 +255,7 @@ func (d *Daemon) takeInvite(id, from, to string) {
 		d.invites = map[string]takenInvite{}
 	}
 	d.invites[id] = takenInvite{from: from, to: to}
-	cfg := d.withInvitesLocked(d.cfg)
+	cfg := d.latestLocked()
 	d.mu.Unlock()
 	d.logf("tunnel %s: took the server's new invite (address, port, protocol or key changed)", id)
 	if err := cfg.Save(d.path); err != nil {
@@ -255,6 +276,38 @@ func (d *Daemon) snakeyConf(t config.Tunnel) string {
 
 // SetConfig validates, saves and applies a configuration.
 func (d *Daemon) SetConfig(cfg *config.Config) error {
+	return d.changeConfig(func() (*config.Config, error) { return cfg, nil })
+}
+
+// latestLocked is the configuration saved last, with the taken invites;
+// it may not be applied yet. d.mu is held.
+func (d *Daemon) latestLocked() *config.Config {
+	if d.next != nil {
+		return d.withInvitesLocked(d.next)
+	}
+	return d.withInvitesLocked(d.cfg)
+}
+
+// changeConfig saves the configuration make returns and applies it. make
+// may start from latestLocked: no other change comes in between. nil:
+// nothing to change.
+func (d *Daemon) changeConfig(make func() (*config.Config, error)) error {
+	d.cfgMu.Lock()
+	cfg, err := make()
+	if err == nil && cfg != nil {
+		err = d.saveConfig(cfg)
+	}
+	d.cfgMu.Unlock()
+	if err != nil || cfg == nil {
+		return err
+	}
+	d.applyNext()
+	return nil
+}
+
+// saveConfig validates and saves cfg, to be applied next. d.cfgMu is
+// held.
+func (d *Daemon) saveConfig(cfg *config.Config) error {
 	// An app that still had a snakey conf from before its server's new
 	// invite sends the newer one: the old one no longer reaches the
 	// server.
@@ -276,11 +329,13 @@ func (d *Daemon) SetConfig(cfg *config.Config) error {
 	if err := cfg.Save(d.path); err != nil {
 		return err
 	}
-	d.apply(cfg)
+	d.mu.Lock()
+	d.next = cfg
+	d.mu.Unlock()
 	return nil
 }
 
-// apply restarts the tunnels the configuration uses and swaps the
+// applyNext restarts the tunnels the configuration uses and swaps the
 // policies in. A tunnel that cannot start is reported in Status; its
 // policies then fall back or block as their kill switch says.
 //
@@ -290,9 +345,18 @@ func (d *Daemon) SetConfig(cfg *config.Config) error {
 // without holding d.mu, so Status, Config and Records answer while they
 // connect. Each tunnel is put to use as soon as it is up: a slow one
 // does not hold up the others.
-func (d *Daemon) apply(cfg *config.Config) {
+//
+// It applies what was saved last; when an apply that came after that has
+// done so already, there is nothing left to do.
+func (d *Daemon) applyNext() {
 	d.applying.Lock()
 	defer d.applying.Unlock()
+	d.mu.Lock()
+	cfg := d.next
+	d.mu.Unlock()
+	if cfg == nil {
+		return
+	}
 	d.openTunnels(cfg, d.swapConfig(cfg))
 }
 
@@ -313,6 +377,9 @@ func (d *Daemon) swapConfig(cfg *config.Config) []string {
 		d.waitLocked()[id] = time.Time{}
 	}
 	d.cfg = cfg
+	if d.next == cfg {
+		d.next = nil
+	}
 	d.eng.SetWaiting(maps.Clone(d.waiting))
 	d.eng.Set(decide.New(cfg, nil), map[string]engine.Tunnel{})
 	// The network did not change with the configuration: at the home

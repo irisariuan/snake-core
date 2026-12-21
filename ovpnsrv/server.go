@@ -456,8 +456,7 @@ verb 3
 	if o.Group != "" {
 		fmt.Fprintf(&b, "group %s\n", o.Group)
 	}
-	fmt.Fprintf(&b, "<ca>\n%s</ca>\n<cert>\n%s</cert>\n<key>\n%s</key>\n<tls-crypt>\n%s</tls-crypt>\n",
-		ensureNL(c.CA), ensureNL(c.Cert), ensureNL(c.Key), ensureNL(c.TLSCrypt))
+	b.WriteString(inline(c.CA, c.Cert, c.Key, c.TLSCrypt))
 	return b.String()
 }
 

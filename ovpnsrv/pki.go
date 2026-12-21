@@ -75,10 +75,36 @@ func Check(c *config.OpenVPN) error {
 	if _, err := parseKey(c.Key); err != nil {
 		return fmt.Errorf("openvpn: the server's key: %w", err)
 	}
-	if !strings.Contains(c.TLSCrypt, "-----BEGIN OpenVPN Static key V1-----") {
-		return errors.New("openvpn: the tls-crypt key is not an OpenVPN static key")
+	_, err = parseStaticKey(c.TLSCrypt)
+	return err
+}
+
+// inline is c's keys as they go into a configuration openvpn reads:
+// written anew from what they decode to, never the text as it came. Text
+// around a key could end the inline file and go on with options, and
+// openvpn runs commands (as root) that its options name. A key that does
+// not decode is left empty, which openvpn refuses.
+func inline(ca, cert, key, tlsCrypt string) string {
+	var b strings.Builder
+	part := func(tag, text string) { fmt.Fprintf(&b, "<%s>\n%s</%s>\n", tag, text, tag) }
+	part("ca", cleanPEM("CERTIFICATE", ca))
+	part("cert", cleanPEM("CERTIFICATE", cert))
+	part("key", cleanPEM("PRIVATE KEY", key))
+	k, err := parseStaticKey(tlsCrypt)
+	if err == nil {
+		part("tls-crypt", staticKeyText(k))
+	} else {
+		part("tls-crypt", "")
 	}
-	return nil
+	return b.String()
+}
+
+func cleanPEM(kind, s string) string {
+	b, _ := pem.Decode([]byte(s))
+	if b == nil {
+		return ""
+	}
+	return string(pem.EncodeToMemory(&pem.Block{Type: kind, Bytes: b.Bytes}))
 }
 
 // AddClient adds a client called name to c and returns its profile, for
@@ -174,22 +200,7 @@ verify-x509-name %s name
 data-ciphers AES-256-GCM:AES-128-GCM:CHACHA20-POLY1305
 tls-version-min 1.2
 verb 3
-<ca>
-%s</ca>
-<cert>
-%s</cert>
-<key>
-%s</key>
-<tls-crypt>
-%s</tls-crypt>
-`, proto, host, port, serverCN, ensureNL(c.CA), ensureNL(cert), ensureNL(key), ensureNL(c.TLSCrypt))
-}
-
-func ensureNL(s string) string {
-	if !strings.HasSuffix(s, "\n") {
-		return s + "\n"
-	}
-	return s
+%s`, proto, host, port, serverCN, inline(c.CA, cert, key, c.TLSCrypt))
 }
 
 func newCert(ca *x509.Certificate, caKey *ecdsa.PrivateKey, cn string, isCA, server bool) (certPEM, keyPEM string, err error) {
@@ -272,19 +283,40 @@ func parseKey(keyPEM string) (*ecdsa.PrivateKey, error) {
 	return ek, nil
 }
 
-// newStaticKey is a 2048-bit OpenVPN static key file (two keys, as
-// openvpn --genkey tls-crypt writes: crypto.c write_key_file, 16 bytes
-// a line in hex).
+const (
+	staticKeySize  = 256
+	staticKeyBegin = "-----BEGIN OpenVPN Static key V1-----"
+	staticKeyEnd   = "-----END OpenVPN Static key V1-----"
+)
+
+// newStaticKey is a new 2048-bit OpenVPN static key file.
 func newStaticKey() (string, error) {
-	k := make([]byte, 256)
+	k := make([]byte, staticKeySize)
 	if _, err := rand.Read(k); err != nil {
 		return "", err
 	}
+	return staticKeyText(k), nil
+}
+
+// parseStaticKey reads a static key file.
+func parseStaticKey(s string) ([]byte, error) {
+	_, rest, ok := strings.Cut(s, staticKeyBegin)
+	body, _, ok2 := strings.Cut(rest, staticKeyEnd)
+	k, err := hex.DecodeString(strings.Join(strings.Fields(body), ""))
+	if !ok || !ok2 || err != nil || len(k) != staticKeySize {
+		return nil, errors.New("openvpn: the tls-crypt key is not an OpenVPN static key")
+	}
+	return k, nil
+}
+
+// staticKeyText is a static key file (two keys, as openvpn --genkey
+// tls-crypt writes: crypto.c write_key_file, 16 bytes a line in hex).
+func staticKeyText(k []byte) string {
 	var b strings.Builder
-	b.WriteString("#\n# 2048 bit OpenVPN static key\n#\n-----BEGIN OpenVPN Static key V1-----\n")
+	b.WriteString("#\n# 2048 bit OpenVPN static key\n#\n" + staticKeyBegin + "\n")
 	for i := 0; i < len(k); i += 16 {
 		b.WriteString(hex.EncodeToString(k[i:i+16]) + "\n")
 	}
-	b.WriteString("-----END OpenVPN Static key V1-----\n")
-	return b.String(), nil
+	b.WriteString(staticKeyEnd + "\n")
+	return b.String()
 }

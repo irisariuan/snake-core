@@ -263,6 +263,16 @@ func (s Server) Public() Server {
 	return s
 }
 
+// DropSecrets forgets every key and secret s came with, so KeepSecrets
+// brings back the ones in use: who may change the settings from another
+// device never sets them.
+func (s *Server) DropSecrets() {
+	s.Cert, s.Key, s.KnockKey, s.MambaKey, s.WSPath = "", "", "", "", ""
+	o := &s.OpenVPN
+	o.CA, o.CAKey, o.Cert, o.Key, o.TLSCrypt = "", "", "", "", ""
+	s.WireGuard.PrivateKey = ""
+}
+
 // KeepSecrets fills the keys s lacks from old: an app sends the server
 // back without them (Public).
 func (s *Server) KeepSecrets(old *Server) {

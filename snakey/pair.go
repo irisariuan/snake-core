@@ -26,6 +26,17 @@ import (
 // PairPrefix starts the text of a server's QR code.
 const PairPrefix = "snakey-pair:"
 
+// ControlPrefix is PairPrefix of a computer that waits for a device that
+// may manage it (pair.Control).
+const ControlPrefix = "snake-control:"
+
+func prefixOf(k *pair.Kind) string {
+	if k == pair.Control {
+		return ControlPrefix
+	}
+	return PairPrefix
+}
+
 // pairConfirm is how long one pairing may take once connected.
 const pairConfirm = 5 * time.Minute
 
