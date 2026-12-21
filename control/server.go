@@ -75,6 +75,7 @@ type Server struct {
 	mu     sync.Mutex
 	conf   *Config
 	srv    *http.Server // nil: not listening
+	ln     net.Listener // of srv
 	err    error
 	retry  *time.Timer
 	closed bool
@@ -147,7 +148,8 @@ func (s *Server) halt() {
 	}
 	if s.srv != nil {
 		s.srv.Close()
-		s.srv = nil
+		s.ln.Close() // srv does not know it before its Serve has started
+		s.srv, s.ln = nil, nil
 	}
 	s.err = nil
 }
@@ -196,7 +198,7 @@ func (s *Server) listen() error {
 		MaxHeaderBytes:    16 << 10,
 		ErrorLog:          log.New(io.Discard, "", 0), // strangers' handshakes
 	}
-	s.srv = srv
+	s.srv, s.ln = srv, ln
 	go func() {
 		err := srv.Serve(tls.NewListener(&limited{Listener: ln, allow: s.o.Allow, perIP: map[netip.Addr]int{}}, auth.ServerTLS(id, s.allow, ALPN)))
 		s.mu.Lock()
