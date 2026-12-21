@@ -502,7 +502,7 @@ func TestServerPair(t *testing.T) {
 		done := make(chan error, 1)
 		var buf bytes.Buffer
 		go func() {
-			out, err := printed(t, func() error { return pairWith("", theirs, stop) })
+			out, err := printed(t, func() error { return pairWith(serverPairing, "", theirs, stop) })
 			buf.WriteString(out)
 			done <- err
 		}()

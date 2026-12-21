@@ -14,10 +14,13 @@
 //	snake activity [-f] [-n N]       recent connections; -f keeps following
 //	snake test [-app P] [-name N] [-dst A]   where a connection would go
 //	snake server …                   be a server for other devices (snake server help)
+//	snake control …                  let paired devices manage this computer (snake control help)
+//	snake computers …                computers this one manages (snake computers help)
 //	snake config [file|-]            print the settings, or replace them from a file
 //
 // -json prints the helper's answer as JSON. -socket or SNAKE_SOCKET
-// names another socket.
+// names another socket. -on NAME runs status, policies, enable, disable,
+// pause, resume and server on a computer this one manages.
 package main
 
 import (
@@ -31,6 +34,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -49,6 +53,7 @@ import (
 var (
 	socket  = flag.String("socket", envOr("SNAKE_SOCKET", defaultSocket), "the helper's socket")
 	asJSON  = flag.Bool("json", false, "print the helper's answers as JSON")
+	onName  = flag.String("on", "", "the computer to run the command on (see snake computers)")
 	version = "dev"
 )
 
@@ -91,13 +96,41 @@ func usage() {
                                      where such a connection would go
   snake server ...                   be a server for other devices
                                      (snake server help lists its commands)
+  snake pause [minutes] | resume     let everything go directly for a while
+  snake control ...                  let paired devices manage this computer
+                                     (snake control help lists its commands)
+  snake computers ...                computers this one manages
+                                     (snake computers help lists its commands)
   snake config [file|-]              print the settings, or replace them
 
-Options before the command: -json, -socket PATH (or SNAKE_SOCKET).
+Options before the command: -json, -socket PATH (or SNAKE_SOCKET), and
+-on NAME, which runs status, policies, enable, disable, pause, resume or
+server on a computer this one manages.
 `)
 }
 
 func run(cmd string, args []string) error {
+	remote = ""
+	for _, a := range args {
+		if k, _, _ := strings.Cut(strings.TrimLeft(a, "-"), "="); k == "on" && strings.HasPrefix(a, "-") {
+			return errors.New("write -on NAME before the command: snake -on NAME " + cmd)
+		}
+	}
+	given := *onName != ""
+	flag.Visit(func(f *flag.Flag) { given = given || f.Name == "on" })
+	if given {
+		if strings.TrimSpace(*onName) == "" {
+			return errors.New("-on needs the computer's name")
+		}
+		if !slices.Contains(onOthers, cmd) {
+			return fmt.Errorf("snake %s works on this computer only; -on is for %s", cmd, strings.Join(onOthers, ", "))
+		}
+		c, err := findComputer(*onName)
+		if err != nil {
+			return err
+		}
+		remote = "/v1/remote/" + url.PathEscape(c.ID)
+	}
 	switch cmd {
 	case "status":
 		return status()
@@ -125,8 +158,14 @@ func run(cmd string, args []string) error {
 		return activity(args)
 	case "test":
 		return test(args)
+	case "pause", "resume":
+		return pause(cmd, args)
 	case "server":
 		return serverCmd(args)
+	case "control":
+		return controlCmd(args)
+	case "computers":
+		return computersCmd(args)
 	case "config":
 		return configCmd(args)
 	case "version", "-version", "--version":
@@ -168,6 +207,13 @@ func (e *apiError) Error() string { return e.msg }
 // callFor is call with another limit on how long the helper may take,
 // and the revision the change was made from ("": none).
 func callFor(limit time.Duration, revision, method, path string, in, out any) error {
+	ctx, cancel := context.WithTimeout(context.Background(), limit)
+	defer cancel()
+	return callCtx(ctx, revision, method, path, in, out)
+}
+
+func callCtx(ctx context.Context, revision, method, path string, in, out any) error {
+	at := remote
 	var body io.Reader
 	if in != nil {
 		b, err := json.Marshal(in)
@@ -176,9 +222,13 @@ func callFor(limit time.Duration, revision, method, path string, in, out any) er
 		}
 		body = bytes.NewReader(b)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), limit)
-	defer cancel()
-	req, _ := http.NewRequestWithContext(ctx, method, "http://snake"+path, body)
+	if at != "" {
+		path = at + strings.TrimPrefix(path, "/v1")
+	}
+	req, err := http.NewRequestWithContext(ctx, method, "http://snake"+path, body)
+	if err != nil {
+		return err
+	}
 	if revision != "" {
 		req.Header.Set("If-Match", `"`+revision+`"`)
 	}
@@ -210,8 +260,13 @@ func callFor(limit time.Duration, revision, method, path string, in, out any) er
 		return fmt.Errorf("%s %s: %s", method, path, resp.Status)
 	}
 	if raw, ok := out.(*json.RawMessage); ok {
-		*raw = b
+		*raw = b // as it came: it may be changed and sent back
 		return nil
+	}
+	if at != "" {
+		if b, err = cleanJSON(b); err != nil {
+			return err
+		}
 	}
 	return json.Unmarshal(b, out)
 }
@@ -234,6 +289,36 @@ func clean(s string) string {
 		}
 		return '?'
 	}, s)
+}
+
+// cleanJSON is another computer's answer with every text in it clean.
+func cleanJSON(b []byte) ([]byte, error) {
+	var v any
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.UseNumber()
+	if err := dec.Decode(&v); err != nil {
+		return nil, err
+	}
+	return json.Marshal(cleanValue(v))
+}
+
+// cleanValue is decoded JSON with every text and key in it clean.
+func cleanValue(v any) any {
+	switch v := v.(type) {
+	case string:
+		return clean(v)
+	case []any:
+		for i := range v {
+			v[i] = cleanValue(v[i])
+		}
+	case map[string]any:
+		out := make(map[string]any, len(v))
+		for k, x := range v {
+			out[clean(k)] = cleanValue(x)
+		}
+		return out
+	}
+	return v
 }
 
 // shows: r is shown rather than acted on; every kind of space counts, as
@@ -263,14 +348,17 @@ type tunnelState struct {
 }
 
 type statusReply struct {
-	Version   string        `json:"version"`
-	Mode      string        `json:"mode"`
-	Interface string        `json:"interface"`
-	Stopped   bool          `json:"stopped,omitempty"`
-	OpenVPN   bool          `json:"openvpn"`
-	Snakey    bool          `json:"snakey"`
-	Tunnels   []tunnelState `json:"tunnels"`
-	Home      struct {
+	Version   string `json:"version"`
+	Mode      string `json:"mode"`
+	Interface string `json:"interface"`
+	Stopped   bool   `json:"stopped,omitempty"`
+	Paused    *struct {
+		Until *time.Time `json:"until,omitempty"`
+	} `json:"paused,omitempty"`
+	OpenVPN bool          `json:"openvpn"`
+	Snakey  bool          `json:"snakey"`
+	Tunnels []tunnelState `json:"tunnels"`
+	Home    struct {
 		State  string `json:"state"`
 		Router string `json:"router,omitempty"`
 		Name   string `json:"name,omitempty"`
@@ -285,6 +373,11 @@ type statusReply struct {
 func stateLine(s statusReply) string {
 	if s.Stopped {
 		return "routing stopped"
+	}
+	if p := s.Paused; p != nil && p.Until != nil {
+		return "paused until " + p.Until.Local().Format("2006-01-02 15:04") + ", connections go out directly"
+	} else if p != nil {
+		return "paused until snake resume, connections go out directly"
 	}
 	return "routing through " + s.Interface
 }
@@ -397,6 +490,9 @@ func mode(args []string) error {
 }
 
 func policies() error {
+	if remote != "" {
+		return policySwitches()
+	}
 	cfg, err := getConfig()
 	if err != nil {
 		return err
@@ -432,6 +528,9 @@ func yesNo(b bool) string {
 func enable(args []string, on bool) error {
 	if len(args) != 1 {
 		return errors.New("name one policy, by id or name")
+	}
+	if remote != "" {
+		return switchPolicy(args[0], on)
 	}
 	cfg, err := getConfig()
 	if err != nil {
