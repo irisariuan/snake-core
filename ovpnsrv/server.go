@@ -386,7 +386,9 @@ func devLines(c *config.OpenVPN) string {
 		// helper made (offload would make an interface of its own,
 		// forwarding as the system's default says, and keep it when
 		// openvpn is killed).
-		return devLine() + "\ndev-type tun\ndisable-dco"
+		// openvpn 2.5 (Ubuntu 22.04's) has neither offload nor the
+		// option: it is ignored there.
+		return devLine() + "\ndev-type tun\nignore-unknown-option disable-dco\ndisable-dco"
 	case "windows":
 		if c.TCP {
 			// Data channel offload serves UDP servers only
