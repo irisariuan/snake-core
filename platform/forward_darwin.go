@@ -10,6 +10,7 @@ import (
 	"net/netip"
 	"os"
 	"os/exec"
+	"regexp"
 	"slices"
 	"strings"
 )
@@ -110,9 +111,10 @@ func (d *darwin) Forward(lan string, nets []netip.Prefix) error {
 	slices.SortFunc(own, netip.Addr.Compare)
 	if fw := d.fw; fw != nil && fw.Lan == lan && slices.Equal(fw.Nets, v4) && slices.Equal(fw.Own, own) && fw.Capture == d.name {
 		// Put back what changed behind our back: pf switched off
-		// (pfctl -d drops every reference, pf_ioctl.c DIOCSTOP) or the
-		// rules flushed.
-		if !pfEnabled() || !anchorLoaded() {
+		// (pfctl -d drops every reference, pf_ioctl.c DIOCSTOP), our
+		// reference gone, the rules flushed, or a main ruleset that no
+		// longer evaluates them (pfOnLocked refuses that).
+		if !pfEnabled() || !tokenLive(fw.Tokens) || !anchorLoaded() || !mainEvaluates() {
 			if err := d.pfOnLocked(fw); err != nil {
 				return err
 			}
@@ -150,7 +152,16 @@ func (d *darwin) Forward(lan string, nets []netip.Prefix) error {
 // before it is used) and loads the rules, once macOS's ruleset is seen
 // to evaluate the anchor. d.fwMu is held.
 func (d *darwin) pfOnLocked(fw *forwarding) error {
-	if !pfEnabled() || len(fw.Tokens) == 0 {
+	on := pfEnabled()
+	if !on || !tokenLive(fw.Tokens) {
+		// pfctl -d freed every token, and a freed token's value can be
+		// given to another program's next one (VM_KERNEL_ADDRHASH of
+		// its memory, pf_ioctl.c generate_token): ours are forgotten,
+		// never released, so no other program's reference is dropped.
+		fw.Tokens = nil
+		if err := writeState(fw); err != nil {
+			return err
+		}
 		out, err := run("pfctl", "-E")
 		if err != nil {
 			return err
@@ -159,18 +170,47 @@ func (d *darwin) pfOnLocked(fw *forwarding) error {
 		if tok == "" {
 			return fmt.Errorf("pfctl -E gave no token: %s", strings.TrimSpace(out))
 		}
-		fw.Tokens = append(fw.Tokens, tok)
+		fw.Tokens = []string{tok}
 		if err := writeState(fw); err != nil {
 			return err
 		}
 	}
-	// The rule works only where the main ruleset steps into com.apple's
+	// The rules work only where the main ruleset steps into com.apple's
 	// anchors (macOS's /etc/pf.conf does; another firewall's may not).
-	if out, err := run("pfctl", "-s", "rules"); err != nil || !strings.Contains(out, `anchor "com.apple/*"`) {
+	if !mainEvaluates() {
 		return errors.New(`pf's ruleset does not evaluate anchor "com.apple/*" (was /etc/pf.conf replaced?): gateway mode cannot keep the devices to the policies`)
 	}
-	return loadAnchor(pfRules(fw.Lan, fw.Capture, fw.Nets, fw.Own))
+	return loadAnchor(pfRules(fw.Lan, fw.Capture, Addr4.Addr(), fw.Nets, fw.Own))
 }
+
+var mainAnchorRe = regexp.MustCompile(`(?m)^anchor "com\.apple/\*"`)
+
+// mainEvaluates: the main ruleset steps into com.apple's anchors (a
+// filter anchor line, not scrub-anchor and the like).
+func mainEvaluates() bool {
+	out, err := run("pfctl", "-s", "rules")
+	return err == nil && mainAnchorRe.MatchString(out)
+}
+
+// tokenLive: our pf reference is still held (pfctl -s References lists
+// the references, DIOCGETSTARTERS). An answer without any token value
+// in it says nothing either way.
+func tokenLive(tokens []string) bool {
+	if len(tokens) == 0 {
+		return false
+	}
+	out, err := run("pfctl", "-s", "References")
+	if err != nil {
+		return true
+	}
+	vals := longNumRe.FindAllString(out, -1)
+	if len(vals) == 0 {
+		return true
+	}
+	return slices.Contains(vals, tokens[len(tokens)-1])
+}
+
+var longNumRe = regexp.MustCompile(`\b\d{6,}\b`)
 
 func pfEnabled() bool {
 	out, err := run("pfctl", "-s", "info")

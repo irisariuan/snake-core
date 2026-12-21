@@ -140,11 +140,13 @@ func TestDarwinGatewayParts(t *testing.T) {
 	if tok := tokenOf("No ALTQ support in kernel\nALTQ related functions disabled\npf enabled\nToken : 14156594485226577143\n"); tok != "14156594485226577143" {
 		t.Errorf("tokenOf: %q", tok)
 	}
-	got := pfRules("en0", "utun5", []netip.Prefix{netip.MustParsePrefix("192.168.1.0/24")}, []netip.Addr{netip.MustParseAddr("192.168.1.10")})
+	got := pfRules("en0", "utun5", netip.MustParseAddr("198.18.0.1"), []netip.Prefix{netip.MustParsePrefix("192.168.1.0/24")}, []netip.Addr{netip.MustParseAddr("192.168.1.10")})
 	want := "table <snake-gw-devs> const { 192.168.1.0/24, !192.168.1.10 }\ntable <snake-gw-nets> const { 192.168.1.0/24 }\n" +
 		"block drop out quick on ! utun5 inet from <snake-gw-devs> to ! <snake-gw-nets>\n" +
 		"pass in quick on utun5 inet to <snake-gw-devs> no state\n" +
-		"block drop in quick on ! en0 inet to <snake-gw-devs>\n"
+		"block drop in quick on ! en0 inet to <snake-gw-devs>\n" +
+		"pass in quick on lo0 inet to 198.18.0.1 no state\n" +
+		"block drop in quick on ! utun5 inet to 198.18.0.1\n"
 	if got != want {
 		t.Errorf("pfRules:\n%s\nwant\n%s", got, want)
 	}

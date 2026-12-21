@@ -246,6 +246,14 @@ check "gateway: home network recorded" "$(api http://snake/v1/server | grep -c '
 check "gateway: forwarding on, redirects off" "$(sysctl -n net.inet.ip.forwarding)$(sysctl -n net.inet.ip.redirect)" "10"
 pfctl -a com.apple/000.snake.gateway -s rules 2>/dev/null
 check "gateway: pf rules loaded" "$(pfctl -a com.apple/000.snake.gateway -s rules 2>/dev/null | grep -c 'snake-gw-devs')" "3"
+check "gateway: the capture's address is guarded" "$(pfctl -a com.apple/000.snake.gateway -s rules 2>/dev/null | grep -c '198.18.0.1')" "2"
+echo "--- pfctl -s References"; pfctl -s References 2>&1 | head -12
+TOK1=$(sed -n 's/.*"tokens":\[\([^]]*\)\].*/\1/p' /var/run/snake-gateway.json)
+check "gateway: our pf reference is recorded" "$([ -n "$TOK1" ] && echo yes)" "yes"
+sleep 6
+check "gateway: our pf reference is kept, not taken again" "$(sed -n 's/.*"tokens":\[\([^]]*\)\].*/\1/p' /var/run/snake-gateway.json)" "$TOK1"
+check "gateway: tunnel still works for this computer" "$($T get 10.9.0.1:80 | cut -d: -f1)" "tunnel 10.9.0.2"
+check "gateway: lookups still work for this computer" "$([ "$(dscacheutil -q host -a name www.github.com | grep -c 'ip_address')" -gt 0 ] && echo yes)" "yes"
 # Another program switches pf off: the next look puts it back.
 pfctl -d >/dev/null 2>&1
 sleep 7

@@ -132,7 +132,12 @@ func arpMAC(out string) string {
 //   - Packets to them may arrive only from lan or the capture: macOS
 //     forwards between all interfaces, and other networks may not reach
 //     the devices through this computer.
-func pfRules(lan, capture string, nets []netip.Prefix, own []netip.Addr) string {
+//   - Packets to the capture's own address may arrive only through the
+//     capture (or from this computer, lo0): with forwarding on, macOS
+//     no longer drops them on other interfaces (ip_input.c, the check
+//     for utun addresses applies only while ipforwarding is 0), and a
+//     device could inject into this computer's own connections.
+func pfRules(lan, capture string, self netip.Addr, nets []netip.Prefix, own []netip.Addr) string {
 	var devs, ns []string
 	for _, n := range nets {
 		devs = append(devs, n.String())
@@ -146,7 +151,9 @@ table <snake-gw-nets> const { %s }
 block drop out quick on ! %s inet from <snake-gw-devs> to ! <snake-gw-nets>
 pass in quick on %s inet to <snake-gw-devs> no state
 block drop in quick on ! %s inet to <snake-gw-devs>
-`, strings.Join(devs, ", "), strings.Join(ns, ", "), capture, capture, lan)
+pass in quick on lo0 inet to %s no state
+block drop in quick on ! %s inet to %s
+`, strings.Join(devs, ", "), strings.Join(ns, ", "), capture, capture, lan, self, capture, self)
 }
 
 var tokenRe = regexp.MustCompile(`(?m)^Token\s*:\s*(\d+)`)
