@@ -94,84 +94,111 @@ var (
 	fwRuleLan  = wf.RuleID{Data1: 0x536e616b, Data2: 0x6567, Data3: 0x7736, Data4: [8]byte{0x9a, 0x21, 0x73, 0x6e, 0x61, 0x6b, 0x65, 0x15}}
 	fwRuleDevs = wf.RuleID{Data1: 0x536e616b, Data2: 0x6567, Data3: 0x7737, Data4: [8]byte{0x9a, 0x21, 0x73, 0x6e, 0x61, 0x6b, 0x65, 0x16}}
 	fwRuleOwn  = wf.RuleID{Data1: 0x536e616b, Data2: 0x6567, Data3: 0x7738, Data4: [8]byte{0x9a, 0x21, 0x73, 0x6e, 0x61, 0x6b, 0x65, 0x17}}
-	fwRules    = []wf.RuleID{fwRuleOut, fwRuleLan, fwRuleDevs, fwRuleOwn, fwRuleIn, fwRuleSelf}
 )
+
+// fwMaxIns is how many interfaces' devices Forward takes: each has
+// filters of its own, with keys made from fwRuleLan, fwRuleDevs and
+// fwRuleOwn by their place (ruleFor).
+const fwMaxIns = 8
+
+// ruleFor is filter id's key for the i-th interface (0 is id itself).
+func ruleFor(id wf.RuleID, i int) wf.RuleID {
+	id.Data4[6] += byte(i)
+	return id
+}
+
+// allRules are every filter key gateway mode may have made.
+func allRules() []wf.RuleID {
+	ids := []wf.RuleID{fwRuleOut, fwRuleIn, fwRuleSelf}
+	for i := range fwMaxIns {
+		ids = append(ids, ruleFor(fwRuleLan, i), ruleFor(fwRuleDevs, i), ruleFor(fwRuleOwn, i))
+	}
+	return ids
+}
 
 // forwarding is what Forward changed, to undo it.
 type forwarding struct {
-	Lan  string         `json:"lan"`
-	Nets []netip.Prefix `json:"nets"`
-	// LanLUID and CaptureLUID are the interfaces whose forwarding is
-	// switched on. Old are the settings to put back (LUID -> enabled):
-	// these two, and interfaces a record left over from before still
-	// names (missing ones are kept until they come back).
-	LanLUID     uint64          `json:"lan_luid"`
+	Ins []winIn `json:"ins"`
+	// CaptureLUID and each interface's LUID are the interfaces whose
+	// forwarding is switched on. Old are the settings to put back
+	// (LUID -> enabled): these, and interfaces a record left over from
+	// before still names (missing ones are kept until they come back).
 	CaptureLUID uint64          `json:"capture_luid"`
 	Old         map[uint64]bool `json:"old"`
-	// lanIndex and captureIndex are the interfaces' indexes, own this
-	// computer's addresses on lan, for the filters.
-	lanIndex, captureIndex uint32
-	own                    []netip.Addr
-	checked                time.Time // filters last re-added
+	// captureIndex is the adapter's index, for the filters.
+	captureIndex uint32
+	checked      time.Time // filters last re-added
 }
 
-// Forward makes lan's devices on nets (IPv4) reach the capture; "" stops.
-// Called again with the same arguments, it puts back what was changed
-// behind its back.
-func (w *win) Forward(lan string, nets []netip.Prefix) error {
+// winIn is one interface's devices.
+type winIn struct {
+	Lan  string         `json:"lan"`
+	Nets []netip.Prefix `json:"nets"`
+	LUID uint64         `json:"luid"`
+	// index is the interface's index, own this computer's addresses
+	// there, for the filters.
+	index uint32
+	own   []netip.Addr
+}
+
+func sameIn(a, b winIn) bool {
+	return a.Lan == b.Lan && slices.Equal(a.Nets, b.Nets) && a.LUID == b.LUID && a.index == b.index && slices.Equal(a.own, b.own)
+}
+
+// Forward makes each interface's devices on its networks (IPv4) reach
+// the capture; none stops. Called again with the same arguments, it puts
+// back what was changed behind its back.
+func (w *win) Forward(ins []ForwardIn) error {
 	w.fwMu.Lock()
 	defer w.fwMu.Unlock()
-	if lan == "" {
+	if len(ins) == 0 {
 		return w.unforwardLocked()
 	}
-	if lan == w.name {
-		return fmt.Errorf("%q cannot be the devices' interface", lan)
-	}
-	var v4 []netip.Prefix
-	for _, p := range nets {
-		if p.Addr().Is4() {
-			v4 = append(v4, p.Masked())
-		}
-	}
-	slices.SortFunc(v4, netip.Prefix.Compare)
-	v4 = slices.Compact(v4)
-	if len(v4) == 0 {
-		return fmt.Errorf("%s has no IPv4 network", lan)
-	}
-	ifc, err := net.InterfaceByName(lan)
+	norm, err := normalForward(ins, w.name, func(n string) bool { return n != "" })
 	if err != nil {
-		return fmt.Errorf("interface %s: %w", lan, err)
+		return err
 	}
-	if ifc.Flags&net.FlagLoopback != 0 {
-		return fmt.Errorf("%s is the loopback interface", lan)
-	}
-	lanLUID, err := winipcfg.LUIDFromIndex(uint32(ifc.Index))
-	if err != nil {
-		return fmt.Errorf("interface %s: %w", lan, err)
-	}
-	if lanLUID == w.luid {
-		return fmt.Errorf("%q cannot be the devices' interface", lan)
+	if len(norm) > fwMaxIns {
+		return fmt.Errorf("at most %d interfaces can forward devices", fwMaxIns)
 	}
 	capRow, err := w.luid.Interface()
 	if err != nil {
 		return fmt.Errorf("the adapter: %w", err)
 	}
-	own := []netip.Addr{Addr4.Addr()}
-	if addrs, err := ifc.Addrs(); err == nil {
-		for _, a := range addrs {
-			if p, err := netip.ParsePrefix(a.String()); err == nil && p.Addr().Is4() {
-				own = append(own, p.Addr())
-			}
+	want := make([]winIn, 0, len(norm))
+	for _, in := range norm {
+		ifc, err := net.InterfaceByName(in.Lan)
+		if err != nil {
+			return fmt.Errorf("interface %s: %w", in.Lan, err)
 		}
-		slices.SortFunc(own, netip.Addr.Compare)
-		own = slices.Compact(own)
-	} else if w.fw != nil && w.fw.Lan == lan && w.fw.lanIndex == uint32(ifc.Index) {
-		own = w.fw.own // unreadable this time: as before
-	} else {
-		return fmt.Errorf("interface %s: %w", lan, err)
+		if ifc.Flags&net.FlagLoopback != 0 {
+			return fmt.Errorf("%s is the loopback interface", in.Lan)
+		}
+		luid, err := winipcfg.LUIDFromIndex(uint32(ifc.Index))
+		if err != nil {
+			return fmt.Errorf("interface %s: %w", in.Lan, err)
+		}
+		if luid == w.luid {
+			return fmt.Errorf("%q cannot be the devices' interface", in.Lan)
+		}
+		x := winIn{Lan: in.Lan, Nets: in.Nets, LUID: uint64(luid), index: uint32(ifc.Index)}
+		x.own = []netip.Addr{Addr4.Addr()}
+		if addrs, err := ifc.Addrs(); err == nil {
+			for _, a := range addrs {
+				if p, err := netip.ParsePrefix(a.String()); err == nil && p.Addr().Is4() {
+					x.own = append(x.own, p.Addr())
+				}
+			}
+			slices.SortFunc(x.own, netip.Addr.Compare)
+			x.own = slices.Compact(x.own)
+		} else if old := w.inLocked(in.Lan); old != nil && old.index == x.index {
+			x.own = old.own // unreadable this time: as before
+		} else {
+			return fmt.Errorf("interface %s: %w", in.Lan, err)
+		}
+		want = append(want, x)
 	}
-	if fw := w.fw; fw != nil && fw.Lan == lan && slices.Equal(fw.Nets, v4) && fw.LanLUID == uint64(lanLUID) &&
-		fw.lanIndex == uint32(ifc.Index) && fw.captureIndex == capRow.InterfaceIndex && slices.Equal(fw.own, own) {
+	if fw := w.fw; fw != nil && slices.EqualFunc(fw.Ins, want, sameIn) && fw.captureIndex == capRow.InterfaceIndex {
 		// Put back what was changed behind our back: the record, the
 		// filters (each add, even of one already there, takes WFP's
 		// lock for the whole system: not every look), the settings
@@ -193,9 +220,12 @@ func (w *win) Forward(lan string, nets []netip.Prefix) error {
 	if err := w.unforwardLocked(); err != nil {
 		return err
 	}
-	fw := &forwarding{Lan: lan, Nets: v4, LanLUID: uint64(lanLUID), CaptureLUID: uint64(w.luid), Old: map[uint64]bool{},
-		lanIndex: uint32(ifc.Index), captureIndex: capRow.InterfaceIndex, own: own}
-	for _, luid := range []winipcfg.LUID{lanLUID, w.luid} {
+	fw := &forwarding{Ins: want, CaptureLUID: uint64(w.luid), Old: map[uint64]bool{}, captureIndex: capRow.InterfaceIndex}
+	luids := []winipcfg.LUID{w.luid}
+	for _, in := range want {
+		luids = append(luids, winipcfg.LUID(in.LUID))
+	}
+	for _, luid := range luids {
 		row, err := luid.IPInterface(windows.AF_INET)
 		if err != nil {
 			return fmt.Errorf("interface %d: %w", luid, err)
@@ -232,6 +262,20 @@ func (w *win) Forward(lan string, nets []netip.Prefix) error {
 	return nil
 }
 
+// inLocked is the running forwarding's interface named lan (nil:
+// none). w.fwMu is held.
+func (w *win) inLocked(lan string) *winIn {
+	if w.fw == nil {
+		return nil
+	}
+	for i := range w.fw.Ins {
+		if w.fw.Ins[i].Lan == lan {
+			return &w.fw.Ins[i]
+		}
+	}
+	return nil
+}
+
 // setForwarding switches forwarding on for fw's lan and adapter (on), or
 // puts back the settings fw recorded. Putting back, it returns the
 // interfaces that are missing now and those it could not put back, with
@@ -241,7 +285,10 @@ func setForwarding(fw *forwarding, on bool) (missing, failed map[uint64]bool, er
 	missing, failed = map[uint64]bool{}, map[uint64]bool{}
 	set := fw.Old
 	if on {
-		set = map[uint64]bool{fw.LanLUID: true, fw.CaptureLUID: true}
+		set = map[uint64]bool{fw.CaptureLUID: true}
+		for _, in := range fw.Ins {
+			set[in.LUID] = true
+		}
 	}
 	for luid, want := range set {
 		row, err := winipcfg.LUID(luid).IPInterface(windows.AF_INET)
@@ -314,7 +361,7 @@ func addFilters(s *wf.Session, fw *forwarding, replace bool) error {
 			return err
 		}
 		defer tx.Abort()
-		for _, id := range fwRules {
+		for _, id := range allRules() {
 			if err := s.DeleteRule(id); err != nil && !isErr(err, windows.FWP_E_FILTER_NOT_FOUND) {
 				return fmt.Errorf("delete a WFP filter: %w", err)
 			}
@@ -344,20 +391,18 @@ func addObjects(s *wf.Session, fw *forwarding) error {
 	return nil
 }
 
-// filterRules are gateway mode's WFP filters (see the top of the file).
+// filterRules are gateway mode's WFP filters (see the top of the file):
+// the forward and inbound ones once, the lan ones per interface.
 // Matches on different fields must all hold, on the same field one.
 func filterRules(fw *forwarding) []*wf.Rule {
 	var from, to []*wf.Match
-	for _, n := range fw.Nets {
-		from = append(from, &wf.Match{Field: wf.FieldIPSourceAddress, Op: wf.MatchTypeEqual, Value: n})
-		to = append(to, &wf.Match{Field: wf.FieldIPDestinationAddress, Op: wf.MatchTypeEqual, Value: n})
-	}
-	var ownSrc []*wf.Match
-	for _, a := range fw.own {
-		ownSrc = append(ownSrc, &wf.Match{Field: wf.FieldIPSourceAddress, Op: wf.MatchTypeEqual, Value: a})
+	for _, in := range fw.Ins {
+		for _, n := range in.Nets {
+			from = append(from, &wf.Match{Field: wf.FieldIPSourceAddress, Op: wf.MatchTypeEqual, Value: n})
+			to = append(to, &wf.Match{Field: wf.FieldIPDestinationAddress, Op: wf.MatchTypeEqual, Value: n})
+		}
 	}
 	notCapture := &wf.Match{Field: wf.FieldIPForwardInterface, Op: wf.MatchTypeNotEqual, Value: fw.CaptureLUID}
-	fromLan := &wf.Match{Field: wf.FieldSourceInterfaceIndex, Op: wf.MatchTypeEqual, Value: fw.lanIndex}
 	// In one sublayer the matching filter with the highest weight
 	// decides (Filter Arbitration).
 	ruleW := func(id wf.RuleID, name string, layer wf.LayerID, weight uint64, action wf.Action, conds ...*wf.Match) *wf.Rule {
@@ -369,22 +414,36 @@ func filterRules(fw *forwarding) []*wf.Rule {
 	rule := func(id wf.RuleID, name string, layer wf.LayerID, conds ...*wf.Match) *wf.Rule {
 		return ruleW(id, name, layer, 10, wf.ActionBlock, conds...)
 	}
-	return []*wf.Rule{
+	rules := []*wf.Rule{
 		rule(fwRuleOut, "Snake gateway: devices only into the adapter", wf.LayerIPForwardV4,
 			append(append([]*wf.Match{}, from...), notCapture)...),
-		rule(fwRuleLan, "Snake gateway: nothing forwarded from their network", wf.LayerIPForwardV4, fromLan),
-		ruleW(fwRuleDevs, "Snake gateway: but the devices into the adapter", wf.LayerIPForwardV4, 20, wf.ActionPermit,
-			append(append([]*wf.Match{}, from...), fromLan,
-				&wf.Match{Field: wf.FieldIPForwardInterface, Op: wf.MatchTypeEqual, Value: fw.CaptureLUID})...),
-		ruleW(fwRuleOwn, "Snake gateway: not as this computer", wf.LayerIPForwardV4, 30, wf.ActionBlock,
-			append(ownSrc, fromLan)...),
+	}
+	for i, in := range fw.Ins {
+		var src, ownSrc []*wf.Match
+		for _, n := range in.Nets {
+			src = append(src, &wf.Match{Field: wf.FieldIPSourceAddress, Op: wf.MatchTypeEqual, Value: n})
+		}
+		for _, a := range in.own {
+			ownSrc = append(ownSrc, &wf.Match{Field: wf.FieldIPSourceAddress, Op: wf.MatchTypeEqual, Value: a})
+		}
+		fromLan := &wf.Match{Field: wf.FieldSourceInterfaceIndex, Op: wf.MatchTypeEqual, Value: in.index}
+		rules = append(rules,
+			rule(ruleFor(fwRuleLan, i), "Snake gateway: nothing forwarded from their network", wf.LayerIPForwardV4, fromLan),
+			ruleW(ruleFor(fwRuleDevs, i), "Snake gateway: but the devices into the adapter", wf.LayerIPForwardV4, 20, wf.ActionPermit,
+				append(append([]*wf.Match{}, src...), fromLan,
+					&wf.Match{Field: wf.FieldIPForwardInterface, Op: wf.MatchTypeEqual, Value: fw.CaptureLUID})...),
+			ruleW(ruleFor(fwRuleOwn, i), "Snake gateway: not as this computer", wf.LayerIPForwardV4, 30, wf.ActionBlock,
+				append(ownSrc, fromLan)...),
+		)
+	}
+	return append(rules,
 		rule(fwRuleIn, "Snake gateway: to the devices only from the adapter", wf.LayerIPForwardV4,
 			append(to, &wf.Match{Field: wf.FieldSourceInterfaceIndex, Op: wf.MatchTypeNotEqual, Value: fw.captureIndex})...),
 		rule(fwRuleSelf, "Snake gateway: the adapter's address only through it", wf.LayerInboundIPPacketV4,
 			&wf.Match{Field: wf.FieldIPLocalAddress, Op: wf.MatchTypeEqual, Value: Addr4.Addr()},
 			&wf.Match{Field: wf.FieldInterfaceIndex, Op: wf.MatchTypeNotEqual, Value: fw.captureIndex},
 			&wf.Match{Field: wf.FieldFlags, Op: wf.MatchTypeFlagsNoneSet, Value: wf.ConditionFlagIsLoopback}),
-	}
+	)
 }
 
 // unforwardLocked undoes Forward. w.fwMu is held. When that fails, it
@@ -452,7 +511,7 @@ func cleanupForwarding(mine *forwarding, force bool) error {
 	}
 	defer s.Close()
 	var errs []error
-	for _, id := range fwRules {
+	for _, id := range allRules() {
 		if err := s.DeleteRule(id); err != nil && !isErr(err, windows.FWP_E_FILTER_NOT_FOUND) {
 			errs = append(errs, fmt.Errorf("delete a WFP filter: %w", err))
 		}

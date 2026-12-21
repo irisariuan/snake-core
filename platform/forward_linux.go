@@ -10,7 +10,6 @@ import (
 	"net/netip"
 	"os"
 	"os/exec"
-	"slices"
 	"strings"
 )
 
@@ -48,8 +47,7 @@ var stateFile = "/run/snake-gateway.json"
 
 // forwarding is what Forward changed, to undo it.
 type forwarding struct {
-	Lan  string         `json:"lan"`
-	Nets []netip.Prefix `json:"nets"`
+	Ins []ForwardIn `json:"ins"`
 	// Old are the settings before (sysctl path -> value).
 	Old map[string]string `json:"old"`
 }
@@ -63,48 +61,43 @@ func readSysctl(path string) (string, error) {
 	return strings.TrimSpace(string(b)), err
 }
 
-// Forward makes lan's devices on nets (IPv4) reach the capture; "" stops.
-// Called again with the same arguments, it puts back what was changed
-// behind its back (an interface made again starts with forwarding off).
-func (l *linux) Forward(lan string, nets []netip.Prefix) error {
+// Forward makes each interface's devices on its networks (IPv4) reach
+// the capture; none stops. Called again with the same arguments, it puts
+// back what was changed behind its back (an interface made again starts
+// with forwarding off).
+func (l *linux) Forward(ins []ForwardIn) error {
 	l.fwMu.Lock()
 	defer l.fwMu.Unlock()
-	if lan == "" {
+	if len(ins) == 0 {
 		return l.unforwardLocked()
 	}
-	if lan == l.name || !validIfName(lan) {
-		return fmt.Errorf("%q cannot be the devices' interface", lan)
+	ins, err := normalForward(ins, l.name, validIfName)
+	if err != nil {
+		return err
 	}
-	var v4 []netip.Prefix
-	for _, p := range nets {
-		if p.Addr().Is4() {
-			v4 = append(v4, p.Masked())
+	for _, in := range ins {
+		ifc, err := net.InterfaceByName(in.Lan)
+		if err != nil {
+			return fmt.Errorf("interface %s: %w", in.Lan, err)
+		}
+		// An iif rule on loopback matches this computer's own packets
+		// (ip-rule(8)): the prohibit rule would cut it off.
+		if ifc.Flags&net.FlagLoopback != 0 {
+			return fmt.Errorf("%s is the loopback interface", in.Lan)
 		}
 	}
-	// Two addresses in one network give one network (the same rule
-	// twice is refused: File exists).
-	slices.SortFunc(v4, netip.Prefix.Compare)
-	v4 = slices.Compact(v4)
-	if len(v4) == 0 {
-		return fmt.Errorf("%s has no IPv4 network", lan)
-	}
-	ifc, err := net.InterfaceByName(lan)
-	if err != nil {
-		return fmt.Errorf("interface %s: %w", lan, err)
-	}
-	// An iif rule on loopback matches this computer's own packets
-	// (ip-rule(8)): the prohibit rule would cut it off.
-	if ifc.Flags&net.FlagLoopback != 0 {
-		return fmt.Errorf("%s is the loopback interface", lan)
-	}
-	if fw := l.fw; fw != nil && fw.Lan == lan && slices.Equal(fw.Nets, v4) {
+	if fw := l.fw; fw != nil && sameForward(fw.Ins, ins) {
 		return l.settingsLocked(fw)
 	}
 	if err := l.unforwardLocked(); err != nil {
 		return err
 	}
-	fw := &forwarding{Lan: lan, Nets: v4, Old: map[string]string{}}
-	for _, ifname := range []string{lan, l.name} {
+	fw := &forwarding{Ins: ins, Old: map[string]string{}}
+	ifnames := []string{l.name}
+	for _, in := range ins {
+		ifnames = append(ifnames, in.Lan)
+	}
+	for _, ifname := range ifnames {
 		path := sysctlPath(ifname, "forwarding")
 		v, err := readSysctl(path)
 		if err != nil {
@@ -118,13 +111,15 @@ func (l *linux) Forward(lan string, nets []netip.Prefix) error {
 	// kernel uses the larger of "all" and the interface's; loose (2)
 	// on lan is enough.
 	rpAll, _ := readSysctl(sysctlPath("all", "rp_filter"))
-	rpPath := sysctlPath(lan, "rp_filter")
-	rpLan, err := readSysctl(rpPath)
-	if err != nil {
-		return err
-	}
-	if rpAll == "1" || rpLan == "1" {
-		fw.Old[rpPath] = rpLan
+	for _, in := range ins {
+		rpPath := sysctlPath(in.Lan, "rp_filter")
+		rpLan, err := readSysctl(rpPath)
+		if err != nil {
+			return err
+		}
+		if rpAll == "1" || rpLan == "1" {
+			fw.Old[rpPath] = rpLan
+		}
 	}
 	// Recorded before anything changes: a crash from here on is undone
 	// at the next start.
@@ -132,20 +127,24 @@ func (l *linux) Forward(lan string, nets []netip.Prefix) error {
 		return err
 	}
 	l.fw = fw
-	// The rules before forwarding is switched on, the prohibit rule
+	// The rules before forwarding is switched on, the prohibit rules
 	// first: a crash in between leaves nothing forwarded past them.
-	if _, err := run("ip", "rule", "add", "iif", lan, "prohibit", "priority", fwPrioBlock); err != nil {
-		l.unforwardLocked()
-		return err
-	}
-	for _, n := range v4 {
-		if _, err := run("ip", "rule", "add", "iif", lan, "from", n.String(), "lookup", table, "priority", fwPrioIn); err != nil {
+	for _, in := range ins {
+		if _, err := run("ip", "rule", "add", "iif", in.Lan, "prohibit", "priority", fwPrioBlock); err != nil {
 			l.unforwardLocked()
 			return err
 		}
-		if _, err := run("ip", "rule", "add", "iif", l.name, "to", n.String(), "lookup", "main", "priority", fwPrioReturn); err != nil {
-			l.unforwardLocked()
-			return err
+	}
+	for _, in := range ins {
+		for _, n := range in.Nets {
+			if _, err := run("ip", "rule", "add", "iif", in.Lan, "from", n.String(), "lookup", table, "priority", fwPrioIn); err != nil {
+				l.unforwardLocked()
+				return err
+			}
+			if _, err := run("ip", "rule", "add", "iif", l.name, "to", n.String(), "lookup", "main", "priority", fwPrioReturn); err != nil {
+				l.unforwardLocked()
+				return err
+			}
 		}
 	}
 	if err := l.settingsLocked(fw); err != nil {
@@ -156,9 +155,11 @@ func (l *linux) Forward(lan string, nets []netip.Prefix) error {
 	// through, tagged so they are found again. Without iptables (or its
 	// comment match) the firewall decides.
 	if _, err := exec.LookPath("iptables"); err == nil {
-		for _, n := range v4 {
-			run("iptables", "-w", "-I", "FORWARD", "-i", lan, "-o", l.name, "-s", n.String(), "-m", "comment", "--comment", fwComment, "-j", "ACCEPT")
-			run("iptables", "-w", "-I", "FORWARD", "-i", l.name, "-o", lan, "-d", n.String(), "-m", "comment", "--comment", fwComment, "-j", "ACCEPT")
+		for _, in := range ins {
+			for _, n := range in.Nets {
+				run("iptables", "-w", "-I", "FORWARD", "-i", in.Lan, "-o", l.name, "-s", n.String(), "-m", "comment", "--comment", fwComment, "-j", "ACCEPT")
+				run("iptables", "-w", "-I", "FORWARD", "-i", l.name, "-o", in.Lan, "-d", n.String(), "-m", "comment", "--comment", fwComment, "-j", "ACCEPT")
+			}
 		}
 	}
 	return nil
