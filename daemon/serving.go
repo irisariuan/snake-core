@@ -170,10 +170,10 @@ func (d *Daemon) setAwakeStatus(awake bool, trouble string) {
 	d.mu.Unlock()
 }
 
-// clearRules removes, in the background, the firewall rules a helper
-// that died left, when this one serves nothing: routing need not wait
-// for it.
-func (d *Daemon) clearRules() {
+// startServing is the first serving, with the configuration the helper
+// started with; it also removes the firewall rules a helper that died
+// left. A SetServer that came first has done both.
+func (d *Daemon) startServing() {
 	d.srvMu.Lock()
 	defer d.srvMu.Unlock()
 	if !d.rulesSet {

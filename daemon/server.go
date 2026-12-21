@@ -107,6 +107,7 @@ func (d *Daemon) applyOpenVPN(c *config.Server) error {
 func (d *Daemon) startServer() {
 	d.srvMu.Lock()
 	defer d.srvMu.Unlock()
+	go d.startServing() // once this is done; routing need not wait for it
 	path := config.ServerPath(d.path)
 	c, err := config.LoadServer(path)
 	if err != nil {
@@ -114,11 +115,9 @@ func (d *Daemon) startServer() {
 		d.mu.Lock()
 		d.srvLoadErr = err.Error()
 		d.mu.Unlock()
-		go d.clearRules()
 		return
 	}
 	if c == nil {
-		go d.clearRules()
 		return
 	}
 	// A file written by hand may say just "on": the keys are made now
@@ -157,7 +156,6 @@ func (d *Daemon) startServer() {
 	if err := d.applyOpenVPN(c); err != nil {
 		d.logf("%v", err)
 	}
-	d.serving(c)
 }
 
 // Server returns the server's configuration without its private keys,
