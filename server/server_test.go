@@ -6,6 +6,7 @@ import (
 	"io"
 	"net"
 	"net/netip"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -80,9 +81,9 @@ func newWorld(t *testing.T, mutate func(*config.Server)) *world {
 	w := &world{t: t, eng: engine.New(plat{})}
 	w.srv = New(Options{
 		Handler: w.eng,
-		Control: func(network, _ string, _ syscall.RawConn) error {
+		Control: func(network, address string, _ syscall.RawConn) error {
 			w.mu.Lock()
-			w.controls = append(w.controls, network)
+			w.controls = append(w.controls, network+" "+address)
 			w.mu.Unlock()
 			return nil
 		},
@@ -222,17 +223,31 @@ func TestEverySocketIsControlled(t *testing.T) {
 	w := newWorld(t, func(c *config.Server) { c.CobraPort = freePort(t, "tcp"); c.WS = true })
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	got := strings.Join(w.controls, " ")
-	// Viper and Mamba on UDP, Cobra and Boa on TCP. A host-less address
-	// is one dual-stack socket (seen as udp6/tcp6) where the machine has
-	// IPv6, an IPv4 one (udp4/tcp4) where it has not; Mamba adds udp4.
-	udp := strings.Count(got, "udp4") + strings.Count(got, "udp6")
-	tcp := strings.Count(got, "tcp4") + strings.Count(got, "tcp6")
-	if udp < 2 {
-		t.Errorf("Control saw %d UDP listeners (%q), want Viper and Mamba", udp, got)
+	got := strings.Join(w.controls, ", ")
+	// Each protocol by its port, whether or not the machine has IPv6
+	// (a host-less address is one dual-stack socket, seen as udp6/tcp6,
+	// where it has).
+	has := func(proto string, port int) bool {
+		for _, c := range w.controls {
+			network, address, _ := strings.Cut(c, " ")
+			if strings.HasPrefix(network, proto) && strings.HasSuffix(address, ":"+strconv.Itoa(port)) {
+				return true
+			}
+		}
+		return false
 	}
-	if tcp != 2 {
-		t.Errorf("Control saw %d TCP listeners (%q), want Cobra and Boa", tcp, got)
+	for _, want := range []struct {
+		name, proto string
+		port        int
+	}{
+		{"Viper", "udp", w.conf.Port},
+		{"Mamba", "udp", w.conf.MambaPort},
+		{"Cobra", "tcp", w.conf.CobraPort},
+		{"Boa", "tcp", w.conf.Port},
+	} {
+		if !has(want.proto, want.port) {
+			t.Errorf("Control did not see %s (%s port %d); it saw %q", want.name, want.proto, want.port, got)
+		}
 	}
 }
 
