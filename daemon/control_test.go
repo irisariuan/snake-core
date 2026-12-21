@@ -388,6 +388,10 @@ func TestPolicySwitchKeepsWaitingConfig(t *testing.T) {
 	saved(func(c *config.Config) bool { return len(c.Policies) == 2 })
 	go func() { done <- d.SetPolicy(1, true) }()
 	saved(func(c *config.Config) bool { return c.Policies[0].Enabled })
+	// Who reads it now, to change it, gets both too.
+	if c := d.Config(); len(c.Policies) != 2 || !c.Policies[0].Enabled || !d.Policies()[0].On {
+		t.Errorf("read while it waits: %+v", c.Policies)
+	}
 	d.applying.Unlock()
 	for range 2 {
 		if err := <-done; err != nil {

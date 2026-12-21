@@ -204,7 +204,7 @@ func (d *Daemon) closeTunnels() {
 func (d *Daemon) Config() *config.Config {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	return d.withInvitesLocked(d.cfg)
+	return d.latestLocked()
 }
 
 // takenInvite is a snakey tunnel's configuration brought up to its
