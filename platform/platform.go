@@ -72,13 +72,19 @@ type NetworkWatcher interface {
 // this computer as their gateway, into the capture (gateway mode), and
 // send the capture's answers back to them.
 type Forwarder interface {
-	// Forward starts doing that for packets that arrive on the
-	// interface named lan, and stops it for any interface before; ""
-	// stops it. Close stops it too.
-	Forward(lan string) error
+	// Forward starts doing that for packets from nets (the devices'
+	// IPv4 networks) that arrive on the interface named lan, and stops
+	// it for any interface before; "" stops it. Called again with the
+	// same arguments, it puts back what changed behind its back. Close
+	// stops it too. It fails closed: without the helper, the devices'
+	// packets are dropped, never forwarded past the policies.
+	Forward(lan string, nets []netip.Prefix) error
 	// RealInterface is the real network's interface (the default
 	// route's) now.
 	RealInterface() (string, error)
+	// RealRouter is the real network's router and its hardware address
+	// ("" if unknown), to tell one network from another.
+	RealRouter() (netip.Addr, string, error)
 }
 
 // ListenControl is a System that keeps the sockets of a server this

@@ -11,20 +11,39 @@ import (
 )
 
 type fakeFW struct {
-	mu    sync.Mutex
-	real  string
-	calls []string
-	fail  error
+	mu     sync.Mutex
+	real   string
+	router string
+	mac    string
+	calls  []string
+	fail   error
 }
 
-func (f *fakeFW) Forward(lan string) error {
+// Forward records changes of interface ("" = stopped); a call again
+// with the same interface is a refresh.
+func (f *fakeFW) Forward(lan string, nets []netip.Prefix) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.fail != nil && lan != "" {
 		return f.fail
 	}
+	if lan != "" && len(nets) == 0 {
+		panic("Forward without networks")
+	}
+	if n := len(f.calls); n == 0 && lan == "" || n > 0 && f.calls[n-1] == lan {
+		return nil
+	}
 	f.calls = append(f.calls, lan)
 	return nil
+}
+
+func (f *fakeFW) RealRouter() (netip.Addr, string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.router == "" {
+		return netip.Addr{}, "", errors.New("no router")
+	}
+	return netip.MustParseAddr(f.router), f.mac, nil
 }
 
 func (f *fakeFW) RealInterface() (string, error) {
@@ -66,13 +85,17 @@ func TestDevicesAndStrangers(t *testing.T) {
 		"docker": pfx("172.17.0.1/16"),
 		"snake0": pfx("198.18.0.1/30"),
 	})
-	fw := &fakeFW{real: "eth0"}
+	fw := &fakeFW{real: "eth0", router: "192.168.1.1", mac: "aa:bb:cc:00:00:01"}
 	g := New(Options{Forwarder: fw})
 	defer g.Close()
 	if _, ok := g.Device(a("192.168.1.23")); ok || g.Stranger(a("8.8.8.8")) {
 		t.Fatal("off: no devices and no strangers")
 	}
-	if err := g.Apply(config.Gateway{On: true, Devices: []config.GatewayDevice{{Name: "TV", Address: "192.168.1.50"}}}); err != nil {
+	home, err := g.Here()
+	if err != nil || *home != (config.GatewayHome{Network: "192.168.1.0/24", Router: "192.168.1.1", MAC: "aa:bb:cc:00:00:01"}) {
+		t.Fatalf("here: %+v %v", home, err)
+	}
+	if err := g.Apply(config.Gateway{On: true, Home: home, Devices: []config.GatewayDevice{{Name: "TV", Address: "192.168.1.50"}}}); err != nil {
 		t.Fatal(err)
 	}
 	if fw.log() != "eth0" {
@@ -89,7 +112,7 @@ func TestDevicesAndStrangers(t *testing.T) {
 		{"::ffff:192.168.1.23", "192.168.1.23", true, false},
 		{"192.168.1.10", "", false, false}, // this computer
 		{"198.18.0.1", "", false, false},   // the capture's address
-		{"172.17.0.5", "", false, false},   // a container: a program of this computer
+		{"172.17.0.5", "", false, true},    // another network: containers reach the capture with NAT
 		{"127.0.0.1", "", false, false},
 		{"8.8.8.8", "", false, true},
 		{"2001:db8::1", "", false, true},
@@ -115,19 +138,19 @@ func TestDevicesAndStrangers(t *testing.T) {
 	}
 }
 
-// The real network moves: forwarding follows it.
-func TestFollowsRealNetwork(t *testing.T) {
+// The chosen interface changes: forwarding follows it.
+func TestFollowsInterface(t *testing.T) {
 	m := map[string][]netip.Prefix{"eth0": pfx("192.168.1.10/24"), "wlan0": pfx("10.1.2.3/24")}
 	setIfs(t, m)
-	fw := &fakeFW{real: "eth0"}
+	fw := &fakeFW{real: "eth0", router: "192.168.1.1"}
 	g := New(Options{Forwarder: fw})
 	defer g.Close()
-	if err := g.Apply(config.Gateway{On: true}); err != nil {
+	if err := g.Apply(config.Gateway{On: true, Interface: "eth0"}); err != nil {
 		t.Fatal(err)
 	}
-	fw.mu.Lock()
-	fw.real = "wlan0"
-	fw.mu.Unlock()
+	if err := g.Apply(config.Gateway{On: true, Interface: "wlan0"}); err != nil {
+		t.Fatal(err)
+	}
 	g.NetworkChanged()
 	if fw.log() != "eth0,wlan0" {
 		t.Fatalf("forwarding: %q", fw.log())
@@ -138,11 +161,12 @@ func TestFollowsRealNetwork(t *testing.T) {
 	if n, ok := g.Device(a("10.1.2.9")); !ok || n != "10.1.2.9" {
 		t.Fatal("the new network's addresses are devices")
 	}
-	// No network: forwarding stops, the error says why.
+	// Following the real network, with none: forwarding stops, the
+	// error says why.
 	fw.mu.Lock()
 	fw.real = ""
 	fw.mu.Unlock()
-	g.NetworkChanged()
+	g.Apply(config.Gateway{On: true, Home: &config.GatewayHome{Network: "10.1.2.0/24", Router: "10.1.2.1"}})
 	if st := g.Status(); st.Running || !strings.Contains(st.Error, "no network") || fw.log() != "eth0,wlan0," {
 		t.Fatalf("status %+v, forwarding %q", st, fw.log())
 	}
@@ -162,7 +186,7 @@ func TestCannotRun(t *testing.T) {
 	fw := &fakeFW{real: "eth0", fail: errors.New("refused")}
 	g2 := New(Options{Forwarder: fw})
 	defer g2.Close()
-	if err := g2.Apply(config.Gateway{On: true}); err == nil || g2.Status().Running {
+	if err := g2.Apply(config.Gateway{On: true, Interface: "eth0"}); err == nil || g2.Status().Running {
 		t.Fatal("a refused Forward must leave it stopped")
 	}
 	if _, ok := g2.Device(a("192.168.1.23")); ok {
@@ -172,5 +196,67 @@ func TestCannotRun(t *testing.T) {
 	defer g3.Close()
 	if err := g3.Apply(config.Gateway{On: true, Interface: "eth9"}); err == nil || !strings.Contains(err.Error(), "eth9") {
 		t.Fatalf("missing interface: %v", err)
+	}
+}
+
+// Following the real network, gateway mode runs only on the network it
+// was switched on at: elsewhere it pauses, and comes back at home.
+func TestHomeNetworkOnly(t *testing.T) {
+	m := map[string][]netip.Prefix{"wlan0": pfx("192.168.1.10/24")}
+	old := interfaces
+	var mu sync.Mutex
+	interfaces = func() (map[string][]netip.Prefix, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		return m, nil
+	}
+	defer func() { interfaces = old }()
+	fw := &fakeFW{real: "wlan0", router: "192.168.1.1", mac: "aa:bb:cc:00:00:01"}
+	g := New(Options{Forwarder: fw})
+	defer g.Close()
+	home, _ := g.Here()
+	if err := g.Apply(config.Gateway{On: true, Home: home}); err != nil || !g.Status().Running {
+		t.Fatalf("at home: %v %+v", err, g.Status())
+	}
+	// A café with the same addresses but another router.
+	fw.mu.Lock()
+	fw.mac = "11:22:33:44:55:66"
+	fw.mu.Unlock()
+	g.NetworkChanged()
+	if st := g.Status(); st.Running || !strings.Contains(st.Error, "paused") || g.Stranger(a("192.168.1.23")) {
+		t.Fatalf("at the café: %+v", st)
+	}
+	if _, ok := g.Device(a("192.168.1.23")); ok {
+		t.Fatal("at the café: no devices")
+	}
+	if fw.log() != "wlan0," {
+		t.Fatalf("forwarding: %q", fw.log())
+	}
+	// Another network altogether.
+	mu.Lock()
+	m = map[string][]netip.Prefix{"wlan0": pfx("10.0.0.7/24")}
+	mu.Unlock()
+	fw.mu.Lock()
+	fw.mac, fw.router = "", "10.0.0.1"
+	fw.mu.Unlock()
+	g.NetworkChanged()
+	if g.Status().Running {
+		t.Fatal("on another network: paused")
+	}
+	// Home again.
+	mu.Lock()
+	m = map[string][]netip.Prefix{"wlan0": pfx("192.168.1.10/24")}
+	mu.Unlock()
+	fw.mu.Lock()
+	fw.mac, fw.router = "aa:bb:cc:00:00:01", "192.168.1.1"
+	fw.mu.Unlock()
+	g.NetworkChanged()
+	if !g.Status().Running || fw.log() != "wlan0,,wlan0" {
+		t.Fatalf("home again: %+v %q", g.Status(), fw.log())
+	}
+	// No home recorded: it does not run.
+	g.Apply(config.Gateway{On: true})
+	if g.Status().Running {
+		t.Fatal("no home: it must not run")
 	}
 }

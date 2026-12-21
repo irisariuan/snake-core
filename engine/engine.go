@@ -223,25 +223,20 @@ func (e *Engine) SetStrangers(f func(netip.Addr) bool) {
 	e.strangers.Store(&f)
 }
 
-// stranger tells whether src may not use the engine. A device of the
-// server or of gateway mode never is one.
-func (e *Engine) stranger(app config.App, src netip.AddrPort) bool {
-	if app.Device != "" {
-		return false
-	}
-	f := e.strangers.Load()
-	return f != nil && (*f)(src.Addr().Unmap())
-}
-
-// app finds who opened a connection: a device of the server, or a
-// program of this device.
-func (e *Engine) app(network string, src, dst netip.AddrPort) config.App {
+// who finds who opened a connection, or refuses it (a stranger, see
+// SetStrangers). Devices and strangers are told apart before the
+// platform is asked about programs, which can cost (Linux reads /proc).
+func (e *Engine) who(network string, src, dst netip.AddrPort) (config.App, bool) {
+	a := src.Addr().Unmap()
 	if f := e.devices.Load(); f != nil {
-		if name, ok := (*f)(src.Addr().Unmap()); ok {
-			return config.App{Device: name}
+		if name, ok := (*f)(a); ok {
+			return config.App{Device: name}, true
 		}
 	}
-	return e.plat.App(network, src, dst)
+	if f := e.strangers.Load(); f != nil && (*f)(a) {
+		return config.App{}, false
+	}
+	return e.plat.App(network, src, dst), true
 }
 
 // Set swaps in a compiled configuration and the running tunnels.
@@ -721,8 +716,8 @@ func (e *Engine) dialDirect(ctx context.Context, network string, dst netip.AddrP
 
 // TCP implements capture.Handler.
 func (e *Engine) TCP(src, dst netip.AddrPort, accept func() (net.Conn, error), reject func()) {
-	app := e.app("tcp", src, dst)
-	if e.stranger(app, src) {
+	app, ok := e.who("tcp", src, dst)
+	if !ok {
 		reject()
 		return
 	}
@@ -913,8 +908,8 @@ func (e *Engine) UDP(src, dst netip.AddrPort, in net.Conn) {
 		e.serveDNS(src, dst, in)
 		return
 	}
-	app := e.app("udp", src, dst)
-	if e.stranger(app, src) {
+	app, ok := e.who("udp", src, dst)
+	if !ok {
 		return
 	}
 	chain := e.namesOf(app, dst.Addr())
@@ -1007,8 +1002,8 @@ func isDatagramWriteErr(err error) bool {
 // address and answers for its region), and the answer's addresses are
 // remembered under the name.
 func (e *Engine) serveDNS(src, dst netip.AddrPort, in net.Conn) {
-	app := e.app("udp", src, dst)
-	if e.stranger(app, src) {
+	app, ok := e.who("udp", src, dst)
+	if !ok {
 		return
 	}
 	buf := make([]byte, 65535)

@@ -126,6 +126,8 @@ ip netns exec tv ip addr add 192.168.7.3/24 dev t0
 ip netns exec tv ip link set t0 up
 ip netns exec tv ip route add default via 192.168.7.1 src 192.168.7.2
 TV="ip netns exec tv $T"
+# Strict reverse path filtering (RHEL's default) on the devices' side.
+echo 1 > /proc/sys/net/ipv4/conf/l0/rp_filter
 check "gateway: off, the device gets nowhere" "$($TV get 10.0.0.1:8080 2>&1 | grep -c '^direct')" "0"
 api -X PUT -d '{"on":false,"gateway":{"on":true,"interface":"l0","devices":[{"name":"TV","address":"192.168.7.2"}]}}' http://snake/v1/server > "$BIN/gw.json"
 check "gateway: switched on" "$(grep -c '"error"' "$BIN/gw.json")" "0"
@@ -141,16 +143,33 @@ check "gateway: records name the devices" "$(api http://snake/v1/records | grep 
 check "gateway: this computer is not blocked" "$($T get 10.0.0.1:8080)" "direct 10.0.0.2"
 api -X PUT -d '{"on":false,"gateway":{"on":false}}' http://snake/v1/server > /dev/null
 check "gateway: off again, forwarding off" "$(cat /proc/sys/net/ipv4/conf/l0/forwarding)" "0"
-check "gateway: off again, rule gone" "$(ip rule | grep -c 'iif snake0')" "0"
+check "gateway: off again, strict filtering back" "$(cat /proc/sys/net/ipv4/conf/l0/rp_filter)" "1"
+check "gateway: off again, rules gone" "$(ip rule | grep -c 'iif snake0\|iif l0')" "0"
+check "gateway: off again, firewall rules gone" "$(iptables -w -S FORWARD | grep -c snake-gateway)" "0"
 check "gateway: off again, the device gets nowhere" "$($TV get 10.0.0.1:8080 2>&1 | grep -c '^direct')" "0"
 api -X PUT -d '{"on":false,"gateway":{"on":true,"interface":"l0"}}' http://snake/v1/server > /dev/null
+
+# The helper dies with gateway mode on: the kernel must not forward the
+# devices' packets past the policies, and the next start cleans up.
+check "gateway: on for the crash" "$($TV get 10.0.0.1:8080)" "direct 10.0.0.2"
+kill -9 $SNK; wait $SNK 2>/dev/null || true
+check "crash: the device gets nowhere" "$($TV get 10.0.0.1:8080 2>&1 | grep -c '^direct')" "0"
+"$BIN/snaked" -config "$BIN/client.json" -socket "$BIN/snake.sock" > "$BIN/snaked2.log" 2>&1 &
+SNK=$!
+for i in $(seq 300); do S=$(api http://snake/v1/status 2>/dev/null || true); echo "$S" | grep -q '"gateway":{"on":true,"running":true' && break; sleep 0.1; done
+check "restart: gateway mode back" "$(api http://snake/v1/status | grep -c '"gateway":{"on":true,"running":true')" "1"
+check "restart: one set of rules" "$(ip rule | grep -c 'iif l0 prohibit')" "1"
+check "restart: one set of firewall rules" "$(iptables -w -S FORWARD | grep -c snake-gateway)" "2"
+check "restart: the device works" "$($TV get 10.0.0.1:8080)" "direct 10.0.0.2"
 
 check "bad configuration refused" "$(api -X PUT -d '{"mode":"nonsense"}' http://snake/v1/config | grep -c error)" "1"
 
 kill $SNK; wait $SNK 2>/dev/null || true
 check "after stop: rules removed" "$(ip rule | grep -c 29550)" "0"
-check "after stop: gateway rule removed" "$(ip rule | grep -c 'iif snake0')" "0"
+check "after stop: gateway rules removed" "$(ip rule | grep -c 'iif snake0\|iif l0')" "0"
 check "after stop: forwarding off" "$(cat /proc/sys/net/ipv4/conf/l0/forwarding)" "0"
+check "after stop: strict filtering back" "$(cat /proc/sys/net/ipv4/conf/l0/rp_filter)" "1"
+check "after stop: no state left" "$(ls /run/snake-gateway.json 2>/dev/null | wc -l)" "0"
 check "after stop: direct again" "$($T get 10.0.0.1:8080)" "direct 10.0.0.2"
 kill $SRV $SNKY 2>/dev/null || true
 if [ $fail -ne 0 ]; then echo "--- snaked log"; cat "$BIN/snaked.log"; echo "--- server log"; cat "$BIN/server.log"; fi

@@ -73,6 +73,18 @@ type Gateway struct {
 	// Devices names devices by their address. Others on the interface's
 	// network are named by their address ("192.168.1.23").
 	Devices []GatewayDevice `json:"devices,omitempty"`
+	// Home is the network gateway mode was switched on at, recorded
+	// then (by the helper) when Interface is "". On another network
+	// (a café's) it pauses: strangers there may not use the tunnels.
+	Home *GatewayHome `json:"home,omitempty"`
+}
+
+// GatewayHome tells the home network apart: its IPv4 network, its
+// router's address and, where known, the router's hardware address.
+type GatewayHome struct {
+	Network string `json:"network"`
+	Router  string `json:"router"`
+	MAC     string `json:"mac,omitempty"`
 }
 
 // GatewayDevice names a device of gateway mode.

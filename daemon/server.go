@@ -79,9 +79,17 @@ func (d *Daemon) startServer() {
 	}
 	// A file written by hand may say just "on": the keys are made now
 	// and kept, so the invite stays the same from then on.
-	if changed, err := server.Fill(c); err != nil {
+	changed, err := server.Fill(c)
+	if err != nil {
 		d.logf("snakey server: %v", err)
-	} else if changed {
+	}
+	if g := &c.Gateway; g.On && g.Interface == "" && g.Home == nil {
+		// Switched on by hand in the file: home is where it starts.
+		if here, err := d.gw.Here(); err == nil {
+			g.Home, changed = here, true
+		}
+	}
+	if changed {
 		if err := c.Save(path); err != nil {
 			d.logf("snakey server: %v", err)
 		}
@@ -145,6 +153,9 @@ func (d *Daemon) SetServer(c *config.Server) error {
 	if err := server.Check(c); err != nil {
 		return err
 	}
+	if err := d.gatewayHome(c, old); err != nil {
+		return err
+	}
 	if d.srv == nil {
 		return errors.New("the helper is not routing")
 	}
@@ -167,6 +178,30 @@ func (d *Daemon) SetServer(c *config.Server) error {
 		return err
 	}
 	return gerr
+}
+
+// gatewayHome records the home network of gateway mode following the
+// real network: the network it is switched on at. Apps cannot set it;
+// it stays while gateway mode stays on.
+func (d *Daemon) gatewayHome(c, old *config.Server) error {
+	g := &c.Gateway
+	if !g.On || g.Interface != "" {
+		g.Home = nil
+		return nil
+	}
+	if old != nil && old.Gateway.On && old.Gateway.Interface == "" && old.Gateway.Home != nil {
+		g.Home = old.Gateway.Home
+		return nil
+	}
+	if d.gw == nil {
+		return errors.New("the helper is not routing")
+	}
+	here, err := d.gw.Here()
+	if err != nil {
+		return errors.New("gateway: " + err.Error())
+	}
+	g.Home = here
+	return nil
 }
 
 // gatewayStatus is gateway mode's state, nil when it is off.

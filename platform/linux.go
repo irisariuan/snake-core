@@ -7,10 +7,7 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
-	"os"
-	"os/exec"
 	"strconv"
-	"strings"
 	"sync"
 	"syscall"
 
@@ -35,108 +32,7 @@ type linux struct {
 	name string
 
 	fwMu sync.Mutex
-	fw   *forwarding // gateway mode, nil when off
-}
-
-// forwarding is what Forward changed, to undo it.
-type forwarding struct {
-	lan string
-	// old are the interfaces' forwarding settings before (path -> value).
-	old map[string]string
-	// rules are the commands that added rules (ip rule, iptables), each
-	// undone by the same with -D / del.
-	rules [][]string
-}
-
-// fwPrio: the rule sending the capture's answers to forwarded packets
-// back through the main table comes before the capture's own rule.
-const fwPrio = "9549"
-
-// Forward: packets that arrive on lan are forwarded (that interface's
-// forwarding setting, not the global ip_forward, whose change resets
-// every interface's settings), and, carrying no mark, the capture's rule
-// sends them into the virtual interface. The capture's answers to them
-// leave the virtual interface through the main table (a rule for
-// packets coming in on it), so that interface forwards too. Where
-// iptables exists, its FORWARD chain lets both ways through (a firewall
-// may drop forwarded packets by default).
-func (l *linux) Forward(lan string) error {
-	l.fwMu.Lock()
-	defer l.fwMu.Unlock()
-	if l.fw != nil && l.fw.lan == lan {
-		return nil
-	}
-	l.unforwardLocked()
-	if lan == "" {
-		return nil
-	}
-	if lan == l.name || !validIfName(lan) {
-		return fmt.Errorf("%q cannot be the devices' interface", lan)
-	}
-	if _, err := net.InterfaceByName(lan); err != nil {
-		return fmt.Errorf("interface %s: %w", lan, err)
-	}
-	fw := &forwarding{lan: lan, old: map[string]string{}}
-	l.fw = fw
-	for _, ifname := range []string{lan, l.name} {
-		path := "/proc/sys/net/ipv4/conf/" + ifname + "/forwarding"
-		old, err := os.ReadFile(path)
-		if err != nil {
-			l.unforwardLocked()
-			return err
-		}
-		fw.old[path] = strings.TrimSpace(string(old))
-		if err := os.WriteFile(path, []byte("1"), 0o644); err != nil {
-			l.unforwardLocked()
-			return err
-		}
-	}
-	rule := []string{"ip", "rule", "add", "iif", l.name, "lookup", "main", "priority", fwPrio}
-	if _, err := run(rule[0], rule[1:]...); err != nil {
-		l.unforwardLocked()
-		return err
-	}
-	fw.rules = append(fw.rules, rule)
-	if _, err := exec.LookPath("iptables"); err == nil {
-		for _, r := range [][]string{
-			{"iptables", "-I", "FORWARD", "-i", lan, "-o", l.name, "-j", "ACCEPT"},
-			{"iptables", "-I", "FORWARD", "-i", l.name, "-o", lan, "-j", "ACCEPT"},
-		} {
-			if _, err := run(r[0], r[1:]...); err == nil {
-				fw.rules = append(fw.rules, r)
-			}
-		}
-	}
-	return nil
-}
-
-// validIfName: Linux interface names may hold dots ("eth0.10"), never
-// a slash.
-// (IFNAMSIZ 16 with the closing zero).
-func validIfName(n string) bool {
-	return n != "" && len(n) < 16 && !strings.ContainsAny(n, "/ \t\n") && n != "." && n != ".."
-}
-
-// unforwardLocked undoes Forward. l.fwMu is held.
-func (l *linux) unforwardLocked() {
-	fw := l.fw
-	if fw == nil {
-		return
-	}
-	l.fw = nil
-	for i := len(fw.rules) - 1; i >= 0; i-- {
-		r := append([]string(nil), fw.rules[i]...)
-		switch r[0] {
-		case "ip":
-			r[2] = "del"
-		case "iptables":
-			r[1] = "-D"
-		}
-		run(r[0], r[1:]...)
-	}
-	for path, v := range fw.old {
-		os.WriteFile(path, []byte(v), 0o644)
-	}
+	fw   *forwarding // gateway mode (forward_linux.go), nil when off
 }
 
 // RealInterface: the main table's default route's interface.
@@ -162,6 +58,16 @@ func Open(name string) (System, error) {
 		return nil, fmt.Errorf("create %s: %w", name, err)
 	}
 	l := &linux{dev: dev, name: name}
+	// What a helper that died left behind: the capture's rule (adding
+	// it again would fail) and gateway mode's changes.
+	for _, fam := range []string{"-4", "-6"} {
+		for i := 0; i < 8; i++ {
+			if _, err := run("ip", fam, "rule", "del", "not", "fwmark", strconv.Itoa(mark), "lookup", table, "priority", prio); err != nil {
+				break
+			}
+		}
+	}
+	cleanupForwarding()
 	steps := [][]string{
 		{"addr", "add", Addr4.String(), "dev", name},
 		{"-6", "addr", "add", Addr6.String(), "dev", name},

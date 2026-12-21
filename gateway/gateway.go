@@ -7,8 +7,9 @@
 // pick its policy.
 //
 // While it is on, the engine also refuses connections from sources that
-// are on none of this computer's networks (Stranger): forwarded packets
-// from far away may not use this computer's tunnels.
+// are neither this computer's nor on the devices' network (Stranger).
+// Following the real network (no interface chosen), it runs only on the
+// network it was switched on at (config.Gateway.Home).
 package gateway
 
 import (
@@ -16,6 +17,7 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -51,7 +53,6 @@ type Status struct {
 // replaced whole.
 type view struct {
 	lan   []netip.Prefix // the devices' interface's IPv4 networks
-	all   []netip.Prefix // every network this computer is on
 	own   map[netip.Addr]bool
 	names map[netip.Addr]string
 }
@@ -138,12 +139,14 @@ func (g *Gateway) watch() {
 
 // stopLocked stops forwarding and answers no device. g.op is held.
 func (g *Gateway) stopLocked(why string) {
-	g.v.Store(nil)
+	// Forwarding stops first: until then the engine still names the
+	// devices and refuses strangers.
 	if g.lan != "" && g.o.Forwarder != nil {
-		if err := g.o.Forwarder.Forward(""); err != nil {
+		if err := g.o.Forwarder.Forward("", nil); err != nil {
 			g.o.Logf("gateway: %v", err)
 		}
 	}
+	g.v.Store(nil)
 	g.lan, g.addr, g.network, g.err = "", netip.Addr{}, netip.Prefix{}, why
 }
 
@@ -198,13 +201,53 @@ func (g *Gateway) lookLocked() error {
 		g.stopLocked(err.Error())
 		return err
 	}
+	if _, ok := ifs[lan]; !ok {
+		g.stopLocked(fmt.Sprintf("there is no interface %s", lan))
+		return errors.New(g.err)
+	}
+	v, addr, network := makeView(ifs, lan, g.conf.Devices)
+	if len(v.lan) == 0 {
+		g.stopLocked(fmt.Sprintf("%s has no IPv4 address", lan))
+		return errors.New(g.err)
+	}
+	// Following the real network, gateway mode stays on the network it
+	// was switched on at: on another (a café's), the people there may
+	// not use this computer's tunnels.
+	if g.conf.Interface == "" {
+		if g.conf.Home == nil {
+			g.stopLocked("no home network is recorded: switch gateway mode off and on again")
+			return errors.New(g.err)
+		}
+		here, err := g.hereLocked(network)
+		if err != nil || !SameHome(g.conf.Home, here) {
+			g.stopLocked(fmt.Sprintf("paused: this is not the network gateway mode was switched on at (%s)", g.conf.Home.Network))
+			return nil
+		}
+	}
+	// The view first: forwarded packets find their devices named and
+	// strangers refused from the first one on.
+	if lan != g.lan && g.lan != "" {
+		g.o.Logf("gateway: devices now on %s", lan)
+	}
+	g.v.Store(v)
+	if err := fw.Forward(lan, v.lan); err != nil {
+		g.lan = lan // so that stopLocked undoes what Forward did
+		g.stopLocked(err.Error())
+		return fmt.Errorf("gateway: %w", err)
+	}
+	g.lan, g.addr, g.network, g.err = lan, addr, network, ""
+	return nil
+}
+
+// makeView is what the engine's questions are answered from, for the
+// devices on lan.
+func makeView(ifs map[string][]netip.Prefix, lan string, devs []config.GatewayDevice) (*view, netip.Addr, netip.Prefix) {
 	v := &view{own: map[netip.Addr]bool{}, names: map[netip.Addr]string{}}
 	var addr netip.Addr
 	var network netip.Prefix
 	for name, ps := range ifs {
 		for _, p := range ps {
 			v.own[p.Addr()] = true
-			v.all = append(v.all, p.Masked())
 			if name == lan && p.Addr().Is4() && !p.Addr().IsLinkLocalUnicast() {
 				v.lan = append(v.lan, p.Masked())
 				if !addr.IsValid() {
@@ -213,32 +256,55 @@ func (g *Gateway) lookLocked() error {
 			}
 		}
 	}
-	if _, ok := ifs[lan]; !ok {
-		g.stopLocked(fmt.Sprintf("there is no interface %s", lan))
-		return errors.New(g.err)
-	}
-	if len(v.lan) == 0 {
-		g.stopLocked(fmt.Sprintf("%s has no IPv4 address", lan))
-		return errors.New(g.err)
-	}
-	for _, d := range g.conf.Devices {
+	for _, d := range devs {
 		if a, err := netip.ParseAddr(d.Address); err == nil {
 			v.names[a] = d.Name
 		}
 	}
-	if lan != g.lan {
-		if err := fw.Forward(lan); err != nil {
-			g.stopLocked(err.Error())
-			return fmt.Errorf("gateway: %w", err)
-		}
-		if g.lan != "" {
-			g.o.Logf("gateway: devices now on %s", lan)
-		}
-		g.lan = lan
+	return v, addr, network
+}
+
+// hereLocked describes the real network of now. g.op is held.
+func (g *Gateway) hereLocked(network netip.Prefix) (*config.GatewayHome, error) {
+	router, mac, err := g.o.Forwarder.RealRouter()
+	if err != nil {
+		return nil, err
 	}
-	g.addr, g.network, g.err = addr, network, ""
-	g.v.Store(v)
-	return nil
+	return &config.GatewayHome{Network: network.String(), Router: router.String(), MAC: mac}, nil
+}
+
+// Here describes the real network of now, to record as the home
+// network when gateway mode is switched on.
+func (g *Gateway) Here() (*config.GatewayHome, error) {
+	g.op.Lock()
+	defer g.op.Unlock()
+	fw := g.o.Forwarder
+	if fw == nil {
+		return nil, errors.New("this computer cannot be a gateway")
+	}
+	lan, err := fw.RealInterface()
+	if err != nil {
+		return nil, err
+	}
+	ifs, err := interfaces()
+	if err != nil {
+		return nil, err
+	}
+	_, _, network := makeView(ifs, lan, nil)
+	if !network.IsValid() {
+		return nil, fmt.Errorf("%s has no IPv4 address", lan)
+	}
+	return g.hereLocked(network)
+}
+
+// SameHome tells whether here is the home network: the same network
+// and router, and the same router hardware where both are known.
+func SameHome(home, here *config.GatewayHome) bool {
+	if home == nil || here == nil {
+		return false
+	}
+	return home.Network == here.Network && home.Router == here.Router &&
+		(home.MAC == "" || here.MAC == "" || strings.EqualFold(home.MAC, here.MAC))
 }
 
 // Device names the gateway device a source address belongs to.
@@ -262,8 +328,11 @@ func (g *Gateway) Device(a netip.Addr) (string, bool) {
 	return "", false
 }
 
-// Stranger tells whether a source address is on none of this
-// computer's networks while gateway mode runs: forwarded from far away.
+// Stranger tells whether a source address may not use this computer
+// while gateway mode runs: neither this computer's own nor on the
+// devices' network (forwarded from elsewhere). Containers and virtual
+// machines that reach the capture through NAT carry this computer's
+// address.
 func (g *Gateway) Stranger(a netip.Addr) bool {
 	v := g.v.Load()
 	if v == nil {
@@ -273,7 +342,7 @@ func (g *Gateway) Stranger(a netip.Addr) bool {
 	if v.own[a] {
 		return false
 	}
-	for _, p := range v.all {
+	for _, p := range v.lan {
 		if p.Contains(a) {
 			return false
 		}

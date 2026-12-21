@@ -88,6 +88,17 @@ func devOf(out string) string {
 	return ""
 }
 
+// lladdrOf is the hardware address in the output of `ip neigh show A`.
+func lladdrOf(out string) string {
+	f := strings.Fields(out)
+	for i := 0; i+1 < len(f); i++ {
+		if f[i] == "lladdr" {
+			return strings.ToLower(f[i+1])
+		}
+	}
+	return ""
+}
+
 // routeFailed reads the output of macOS's route command, which exits 0
 // even when the change was refused (route.tproj/route.c in Apple's
 // network_cmds: main calls newroute and then exit(0)). newroute prints

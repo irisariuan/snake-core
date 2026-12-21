@@ -47,11 +47,12 @@ func TestStrangersAreRefused(t *testing.T) {
 		t.Fatal("a stranger's connection was not refused")
 	}
 	e.SetDevices(func(a netip.Addr) (string, bool) { return "far", a == stranger })
-	if e.stranger(e.app("tcp", netip.AddrPortFrom(stranger, 1), netip.MustParseAddrPort("198.51.100.20:443")), netip.AddrPortFrom(stranger, 1)) {
+	if app, ok := e.who("tcp", netip.AddrPortFrom(stranger, 1), netip.MustParseAddrPort("198.51.100.20:443")); !ok || app.Device != "far" {
 		t.Fatal("a device is never a stranger")
 	}
+	e.SetDevices(nil)
 	e.SetStrangers(nil)
-	if e.stranger(config.App{}, netip.AddrPortFrom(stranger, 1)) {
+	if _, ok := e.who("tcp", netip.AddrPortFrom(stranger, 1), netip.MustParseAddrPort("198.51.100.20:443")); !ok {
 		t.Fatal("no test: nobody is a stranger")
 	}
 }
