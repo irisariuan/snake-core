@@ -465,6 +465,18 @@ func TestOddAnswersOfComputer(t *testing.T) {
 	if rec := get(); rec.Code != http.StatusBadGateway {
 		t.Errorf("status 000: %d %s", rec.Code, rec.Body)
 	}
+	hold := make(chan struct{})
+	defer close(hold)
+	serve(func(conn net.Conn) {
+		tc := tls.Server(conn, auth.ServerTLS(id, allow, control.ALPN))
+		http.ReadRequest(bufio.NewReader(tc))
+		io.WriteString(tc, "HTTP/1.1 101 x\r\nConnection: Upgrade\r\nUpgrade: x\r\n\r\n")
+		<-hold
+	})
+	began := time.Now()
+	if rec := get(); rec.Code != http.StatusBadGateway || time.Since(began) > 5*time.Second {
+		t.Errorf("status 101: %d %s after %v", rec.Code, rec.Body, time.Since(began))
+	}
 	serve(func(conn net.Conn) { // protocol_version, before any key
 		io.ReadFull(conn, make([]byte, 5))
 		conn.Write([]byte{21, 3, 3, 0, 2, 2, 70})

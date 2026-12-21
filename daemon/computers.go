@@ -67,11 +67,17 @@ func (d *Daemon) localDial(ctx context.Context, addr string) (net.Conn, error) {
 	if ip, err := netip.ParseAddr(host); err == nil {
 		return d.sys.DialDirect(ctx, "tcp", netip.AddrPortFrom(ip.Unmap(), uint16(pn)))
 	}
-	res := net.DefaultResolver
-	if !strings.HasSuffix(strings.TrimSuffix(strings.ToLower(host), "."), ".local") {
-		res = d.directResolver()
+	name := strings.TrimSuffix(strings.ToLower(host), ".")
+	var ips []netip.Addr
+	if !strings.HasSuffix(name, ".local") {
+		ips, err = d.directResolver().LookupNetIP(ctx, "ip", host)
+		if len(ips) == 0 && !strings.Contains(name, ".") {
+			name += ".local" // a computer's bare name
+		}
 	}
-	ips, err := res.LookupNetIP(ctx, "ip", host)
+	if len(ips) == 0 && strings.HasSuffix(name, ".local") {
+		ips, err = net.DefaultResolver.LookupNetIP(ctx, "ip", name)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -267,6 +273,12 @@ func passOn(w http.ResponseWriter, r *http.Request, c control.Computer, dial dia
 		return
 	}
 	defer resp.Body.Close()
+	// WriteHeader panics for some, and the body of a 101 is the bare
+	// connection, which ctx does not end.
+	if resp.StatusCode < 200 || resp.StatusCode > 599 {
+		fail(w, http.StatusBadGateway, "the answer of "+c.Name+" is not valid")
+		return
+	}
 	out, err := io.ReadAll(io.LimitReader(resp.Body, computerMax+1))
 	if err != nil || len(out) > computerMax {
 		fail(w, http.StatusBadGateway, "the answer of "+c.Name+" did not arrive whole")
@@ -275,10 +287,6 @@ func passOn(w http.ResponseWriter, r *http.Request, c control.Computer, dial dia
 	if resp.StatusCode == http.StatusForbidden && !strings.HasPrefix(resp.Header.Get("Content-Type"), "application/json") {
 		// Removed while connected: the computer's API refuses in JSON.
 		failWith(w, http.StatusBadGateway, refusedBy(c))
-		return
-	}
-	if resp.StatusCode < 200 || resp.StatusCode > 599 { // WriteHeader panics for some
-		fail(w, http.StatusBadGateway, "the answer of "+c.Name+" is not valid")
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
