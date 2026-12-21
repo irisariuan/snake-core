@@ -1,6 +1,7 @@
 package ovpnsrv
 
 import (
+	"net"
 	"os"
 	"os/exec"
 	"strconv"
@@ -40,5 +41,25 @@ func TestKillStaleOnlyThatProcess(t *testing.T) {
 			cmd.Process.Kill()
 			<-done
 		}
+	}
+}
+
+// A left-over interface (a helper and its openvpn killed) goes when the
+// helper starts, so its address does not block the server.
+func TestNewRemovesLeftOverInterface(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("needs root")
+	}
+	if err := prepareDev(); err != nil {
+		t.Skip(err)
+	}
+	if err := exec.Command("ip", "addr", "add", "10.231.9.1/24", "dev", linuxDev).Run(); err != nil {
+		removeDev()
+		t.Fatal(err)
+	}
+	New(Options{Dir: t.TempDir()})
+	if _, err := net.InterfaceByName(linuxDev); err == nil {
+		removeDev()
+		t.Fatal("left-over interface kept")
 	}
 }

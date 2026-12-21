@@ -102,6 +102,9 @@ func New(o Options) *Server {
 	// One left by a helper that ended, also if the server is not
 	// switched on again.
 	s.killStale()
+	// Nothing of this helper runs yet: openvpn's interface, if there
+	// is one, is left over (with its addresses) and goes.
+	removeDev()
 	return s
 }
 
