@@ -82,8 +82,9 @@ type Forwarder interface {
 	// policies. Devices on one interface never reach another's
 	// directly: on Linux such packets go into the capture (its policies
 	// decide), on macOS and Windows they are dropped. Nor can they pose
-	// as them: packets from another interface's networks are dropped
-	// everywhere.
+	// as them: packets from another interface's networks are never
+	// forwarded (on macOS they are dropped even when sent to this
+	// computer).
 	Forward(ins []ForwardIn) error
 	// RealInterface is the real network's interface (the default
 	// route's) now.
