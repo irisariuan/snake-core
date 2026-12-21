@@ -21,6 +21,7 @@ import (
 	"github.com/irisariuan/snake-core/decide"
 	"github.com/irisariuan/snake-core/engine"
 	"github.com/irisariuan/snake-core/gateway"
+	"github.com/irisariuan/snake-core/inbound"
 	"github.com/irisariuan/snake-core/ovpn"
 	"github.com/irisariuan/snake-core/ovpnsrv"
 	"github.com/irisariuan/snake-core/platform"
@@ -55,7 +56,16 @@ type Daemon struct {
 	// srvLoadErr: the server's file could not be read; it is kept as
 	// it is (its keys are the devices' trust) until that is fixed.
 	srvLoadErr string
-	logf       func(string, ...any)
+	// awake keeps the computer awake while it serves; servingSt is what
+	// that and the firewall rules came to (serving.go).
+	awake         awaker
+	servingSt     ServingStatus
+	rules         []inbound.Rule // the firewall rules last set
+	rulesSet      bool
+	servingClosed bool
+	awakeTimer    *time.Timer // the next try for a lost or refused lock
+	awakeTries    int
+	logf          func(string, ...any)
 
 	// applying is held for a whole apply, so two never interleave;
 	// mu is only held for short reads and swaps, so status calls do not
@@ -146,6 +156,7 @@ func (d *Daemon) Close() {
 	if d.gw != nil {
 		d.gw.Close()
 	}
+	d.stopServing()
 	d.sys.Close()
 	d.cap.Close()
 	d.mu.Lock()
@@ -976,6 +987,9 @@ func (d *Daemon) Woke(slept time.Duration) {
 		// that failed try again (reopenMissing does nothing offline).
 		d.queueReopen()
 	}
+	// Windows ends a power request when the person puts the computer
+	// to sleep.
+	go d.renewAwake()
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.logf("awake after %v asleep: refreshing %d tunnel(s)", slept.Round(time.Second), len(d.tunnels))

@@ -1,0 +1,25 @@
+// Package inbound lets other devices reach the ports this computer
+// serves on, where the system's firewall would refuse them.
+//
+// Only Windows is handled: Windows Firewall refuses unasked inbound
+// connections by default. A Linux firewall (ufw, firewalld) is left to
+// its administrator, as is the macOS application firewall (off by
+// default).
+package inbound
+
+// Rule lets inbound connections reach Program on Ports.
+type Rule struct {
+	// Name names the rule in the firewall; Set replaces rules of the
+	// same name.
+	Name    string
+	Program string
+	TCP     bool
+	Ports   []int
+	// RemoteIP limits who may connect ("": anyone), in netsh's words,
+	// such as "LocalSubnet".
+	RemoteIP string
+}
+
+// Set makes the firewall hold exactly these rules among names (rules
+// of a name in names that rules lack are removed).
+func Set(names []string, rules []Rule) error { return set(names, rules) }

@@ -39,6 +39,8 @@ type ServerView struct {
 	Gateway gateway.Status `json:"gateway"`
 	// OpenVPN is the OpenVPN server's state.
 	OpenVPN ovpnsrv.Status `json:"openvpn"`
+	// Serving: whether the computer is kept awake, and firewall trouble.
+	Serving ServingStatus `json:"serving"`
 	// FileError: the server's file could not be read. PUT is refused
 	// until it is fixed or removed, so the server's keys (which its
 	// devices trust) are not replaced by new ones.
@@ -47,6 +49,7 @@ type ServerView struct {
 
 // newServer makes the server (off) and lets the engine name its devices.
 func (d *Daemon) newServer() {
+	d.awake = newAwake(d.lostAwake)
 	o := server.Options{Handler: d.eng, Resolver: d.serverResolver, Logf: d.logf}
 	if lc, ok := d.sys.(platform.ListenControl); ok {
 		o.Control = lc.ListenControl
@@ -104,6 +107,7 @@ func (d *Daemon) applyOpenVPN(c *config.Server) error {
 func (d *Daemon) startServer() {
 	d.srvMu.Lock()
 	defer d.srvMu.Unlock()
+	go d.startServing() // once this is done; routing need not wait for it
 	path := config.ServerPath(d.path)
 	c, err := config.LoadServer(path)
 	if err != nil {
@@ -159,7 +163,7 @@ func (d *Daemon) startServer() {
 func (d *Daemon) Server() ServerView {
 	d.mu.Lock()
 	c := d.srvConf
-	v := ServerView{FileError: d.srvLoadErr}
+	v := ServerView{FileError: d.srvLoadErr, Serving: d.servingSt}
 	d.mu.Unlock()
 	if d.srv != nil {
 		v.Status = d.srv.Status()
@@ -255,6 +259,7 @@ func (d *Daemon) setServerLocked(c *config.Server) error {
 	// wait on each other: each reports its own trouble in its status.
 	gerr := d.gw.Apply(c.Gateway)
 	oerr := d.applyOpenVPN(c)
+	defer d.serving(c)
 	if err := d.srv.Apply(c); err != nil {
 		return err
 	}

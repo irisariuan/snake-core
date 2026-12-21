@@ -1,0 +1,55 @@
+package daemon
+
+import (
+	"os"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/irisariuan/snake-core/inbound"
+)
+
+// fakeAwake stands for keepawake.Lock in tests.
+type fakeAwake struct {
+	mu    sync.Mutex
+	held  bool
+	holds int
+	err   error // what Hold answers
+	lost  func()
+}
+
+func (f *fakeAwake) Hold(string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.holds++
+	if f.err == nil {
+		f.held = true
+	}
+	return f.err
+}
+func (f *fakeAwake) Release()   { f.mu.Lock(); f.held = false; f.mu.Unlock() }
+func (f *fakeAwake) Held() bool { f.mu.Lock(); defer f.mu.Unlock(); return f.held }
+func (f *fakeAwake) fail(err error) {
+	f.mu.Lock()
+	f.err = err
+	f.mu.Unlock()
+}
+
+// testRules records the rules the daemons set.
+var testRules struct {
+	sync.Mutex
+	last []inbound.Rule
+	sets int
+}
+
+func TestMain(m *testing.M) {
+	setInbound = func(_ []string, rules []inbound.Rule) error {
+		testRules.Lock()
+		testRules.last, testRules.sets = rules, testRules.sets+1
+		testRules.Unlock()
+		return nil
+	}
+	newAwake = func(lost func()) awaker { return &fakeAwake{lost: lost} }
+	awakeRetry = time.Millisecond
+	os.Exit(m.Run())
+}

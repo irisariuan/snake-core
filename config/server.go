@@ -63,6 +63,9 @@ type Server struct {
 	// OpenVPN is the OpenVPN server (package ovpnsrv), apart from the
 	// snakey server too.
 	OpenVPN OpenVPN `json:"openvpn"`
+	// AllowSleep lets the computer sleep while it serves other devices
+	// (package keepawake); by default it is kept awake.
+	AllowSleep bool `json:"allow_sleep,omitempty"`
 }
 
 // OpenVPN is an OpenVPN 2 server this computer runs (the openvpn

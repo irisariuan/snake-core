@@ -59,6 +59,9 @@ func NewSwitch(path string, open func() (platform.System, error), logf func(stri
 	platform.Cleanup()
 	if _, err := os.Stat(s.stopFile()); err == nil {
 		logf("routing is stopped (started again by the app)")
+		if err := setInbound(ServingRules, nil); err != nil {
+			logf("%v", err)
+		}
 		return s, nil
 	}
 	return s, s.Start()
