@@ -181,8 +181,12 @@ func (d *Daemon) addPaired(dev pair.Device, name, at string) (string, string, fu
 		added.MambaKey = "" // a device always sends one
 	}
 	c.Devices = append(c.Devices, added)
-	if err := d.setServerLocked(c); err != nil {
+	if err := d.setServerLocked(c); err != nil && !d.saved(c) {
 		return "", "", nil, err
+	} else if err != nil {
+		// Saved: the device is let in. What did not start (gateway mode,
+		// the OpenVPN server) says so in its status.
+		d.logf("%v", err)
 	}
 	host := c.Host
 	if host == "" {
@@ -201,7 +205,7 @@ func (d *Daemon) addPaired(dev pair.Device, name, at string) (string, string, fu
 		if len(c.Devices) == len(cur.Devices) {
 			return
 		}
-		if err := d.setServerLocked(c); err != nil {
+		if err := d.setServerLocked(c); err != nil && !d.saved(c) {
 			d.logf("snakey server: could not remove %s again: %v", name, err)
 		}
 	}

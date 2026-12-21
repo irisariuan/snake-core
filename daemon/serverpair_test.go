@@ -208,9 +208,20 @@ func TestServerPairsDeviceByIcons(t *testing.T) {
 		t.Error("goodName lets a bad name through or refuses a good one")
 	}
 
-	// Switching the server off ends a wait.
+	// The OpenVPN server cannot start here (nothing forwards for it).
+	// That is saved all the same, and does not keep a device from
+	// pairing: it is let in, so it gets its invite too.
+	on := `{"on":true,"host":"127.0.0.1","port":` + itoa(p1) + `,"mamba_port":` + itoa(p2) + `,"openvpn":{"on":true}}`
+	if code, raw := call(http.MethodPut, "/v1/server", on); code != http.StatusBadRequest || !strings.Contains(string(raw), "openvpn") {
+		t.Fatalf("PUT with an OpenVPN server that cannot start: %d %s", code, raw)
+	}
+	if p, err, _ := pairOnce("laptop", true); err != nil || p.Listed != "laptop" {
+		t.Fatalf("pairing beside an OpenVPN server that cannot start: %+v, %v", p, err)
+	}
+
+	// Switching the server off ends a wait, also with that trouble.
 	st = status("/v1/server/pair", `{}`)
-	if code, raw := call(http.MethodPut, "/v1/server", `{"on":false}`); code != http.StatusOK {
+	if code, raw := call(http.MethodPut, "/v1/server", `{"on":false}`); code != http.StatusBadRequest || !strings.Contains(string(raw), "openvpn") {
 		t.Fatalf("PUT off: %d %s", code, raw)
 	}
 	if got := status("/v1/server/pair", ""); got.ID != st.ID || got.State != snakey.PairCanceled {
