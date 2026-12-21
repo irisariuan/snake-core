@@ -257,6 +257,15 @@ func (w *Waiting) run() {
 		for {
 			conn, err := w.ln.Accept()
 			if err != nil {
+				// A passing error (out of file descriptors, a connection
+				// aborted) is waited out, as net/http does.
+				if w.ctx.Err() == nil && !errors.Is(err, net.ErrClosed) {
+					select {
+					case <-time.After(100 * time.Millisecond):
+						continue
+					case <-w.ctx.Done():
+					}
+				}
 				accErr <- err
 				return
 			}
@@ -470,7 +479,11 @@ func (w *Waiting) pair(conn net.Conn, s *pair.Session) {
 	w.mu.Lock()
 	if w.ctx.Err() != nil || w.st.State != PairOther {
 		w.mu.Unlock()
-		w.fail(w.ended())
+		if errors.Is(w.ctx.Err(), context.DeadlineExceeded) {
+			w.fail(PairFailed, "the time ran out before the device was added")
+		} else {
+			w.fail(PairCanceled, "")
+		}
 		return
 	}
 	w.adding = true
