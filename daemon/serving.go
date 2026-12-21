@@ -196,8 +196,8 @@ func sameRule(a, b inbound.Rule) bool {
 // firewallRules are the inbound rules c and ctl (either may be nil) need. The server's own ports
 // are meant to be reached from anywhere (devices away from home), on
 // every network profile (Windows puts new networks in Public); pairing
-// and managing this computer only from the local network (pairAllowed and
-// controlAllowed refuse others too).
+// and managing this computer only from the local network (localOnly refuses
+// others too).
 func firewallRules(c *config.Server, ctl *control.Config) []inbound.Rule {
 	var rules []inbound.Rule
 	controlled := ctl != nil && ctl.On

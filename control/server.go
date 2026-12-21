@@ -1,6 +1,7 @@
 package control
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"errors"
@@ -28,6 +29,10 @@ const (
 	maxConns   = 64
 	maxPerAddr = 8
 )
+
+// maxBody is the longest request, as the helper's API has it for the
+// server's settings.
+const maxBody = 1 << 20
 
 // relisten is how often listening is tried again when it failed.
 var relisten = 10 * time.Second
@@ -186,6 +191,7 @@ func (s *Server) listen() error {
 	srv := &http.Server{
 		Handler:           http.HandlerFunc(s.serve),
 		ReadHeaderTimeout: 10 * time.Second, // the handshake too
+		ReadTimeout:       30 * time.Second,
 		IdleTimeout:       2 * time.Minute,
 		MaxHeaderBytes:    16 << 10,
 		ErrorLog:          log.New(io.Discard, "", 0), // strangers' handshakes
@@ -219,6 +225,14 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		refuse(http.StatusForbidden)
 		return
 	}
+	// The whole request first: a controller removed while it still sends
+	// one is refused too.
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBody))
+	if err != nil {
+		refuse(http.StatusBadRequest)
+		return
+	}
+	r.Body, r.ContentLength = io.NopCloser(bytes.NewReader(body)), int64(len(body))
 	dev, ok := s.allow.Lookup(pin)
 	if !ok {
 		w.Header().Set("Connection", "close")

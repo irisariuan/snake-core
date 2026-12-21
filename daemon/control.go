@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -83,11 +84,19 @@ var (
 	errNoPolicy     = errors.New("no such policy")
 )
 
+type controllerKey struct{}
+
+// fromController: the request is a controller's, not an app's here.
+func fromController(r *http.Request) bool { return r.Context().Value(controllerKey{}) != nil }
+
 // controlled answers controllers: only these calls, never the
 // configuration (it holds the tunnels' keys), the activity, who else
 // may manage this computer, or starting and stopping the helper.
 func controlled(h http.Handler) http.Handler {
 	mux := http.NewServeMux()
+	marked := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), controllerKey{}, true)))
+	})
 	for _, p := range []string{
 		"GET /v1/status",
 		"GET /v1/policies",
@@ -106,7 +115,7 @@ func controlled(h http.Handler) http.Handler {
 		"POST /v1/server/wireguard/clients",
 		"DELETE /v1/server/wireguard/clients/{name}",
 	} {
-		mux.Handle(p, h)
+		mux.Handle(p, marked)
 	}
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusForbidden, "this can only be done on the computer itself")
@@ -171,6 +180,9 @@ func (d *Daemon) Control() ControlView {
 
 // SetControl switches it on or off; port 0 is the default one.
 func (d *Daemon) SetControl(on bool, port int) error {
+	if port == pair.Port {
+		return fmt.Errorf("port %d is where devices pair: choose another", port)
+	}
 	d.ctlMu.Lock()
 	err := d.changeControl(func(c *control.Config) error {
 		if port == control.DefaultPort {
@@ -188,15 +200,11 @@ func (d *Daemon) SetControl(on bool, port int) error {
 
 // RemoveController lets a device manage this computer no more.
 func (d *Daemon) RemoveController(name string) error {
-	return d.dropController(func(x control.Controller) bool { return strings.EqualFold(x.Name, name) })
-}
-
-func (d *Daemon) dropController(which func(control.Controller) bool) error {
 	d.ctlMu.Lock()
 	defer d.ctlMu.Unlock()
 	return d.changeControl(func(c *control.Config) error {
 		n := len(c.Controllers)
-		c.Controllers = slices.DeleteFunc(c.Controllers, which)
+		c.Controllers = slices.DeleteFunc(c.Controllers, func(x control.Controller) bool { return strings.EqualFold(x.Name, name) })
 		if len(c.Controllers) == n {
 			return errNoController
 		}
@@ -261,7 +269,7 @@ func (d *Daemon) ControlPairWait(name string) (snakey.PairStatus, error) {
 		}
 		return nil
 	}
-	return d.startWait(pair.Control, d.pairServer(), on, func(dev pair.Device, _ string) (string, string, func(), error) {
+	return d.startWait(pair.Control, d.pairServer(), d.controlAllowed, on, func(dev pair.Device, _ string) (string, string, func(), error) {
 		return d.addController(dev, name)
 	})
 }
@@ -287,6 +295,8 @@ func (d *Daemon) addController(dev pair.Device, name string) (string, string, fu
 	d.ctlMu.Lock()
 	defer d.ctlMu.Unlock()
 	var tk control.Ticket
+	var before []control.Controller // the same key's earlier entry
+	same := func(x control.Controller) bool { return auth.PinsEqual(x.Pin, dev.Pin) }
 	err := d.changeControl(func(c *control.Config) error {
 		if !c.On {
 			return errors.New("managing this computer was switched off")
@@ -295,7 +305,10 @@ func (d *Daemon) addController(dev pair.Device, name string) (string, string, fu
 			return errors.New("the device sent no valid key")
 		}
 		// The same key again is the same device.
-		c.Controllers = slices.DeleteFunc(c.Controllers, func(x control.Controller) bool { return auth.PinsEqual(x.Pin, dev.Pin) })
+		if i := slices.IndexFunc(c.Controllers, same); i >= 0 {
+			before = []control.Controller{c.Controllers[i]}
+			c.Controllers = slices.Delete(c.Controllers, i, i+1)
+		}
 		want := name
 		if want == "" {
 			want = strings.TrimSpace(dev.Name)
@@ -322,7 +335,22 @@ func (d *Daemon) addController(dev pair.Device, name string) (string, string, fu
 		return "", "", nil, err
 	}
 	undo := func() {
-		err := d.dropController(func(x control.Controller) bool { return auth.PinsEqual(x.Pin, dev.Pin) })
+		d.ctlMu.Lock()
+		defer d.ctlMu.Unlock()
+		err := d.changeControl(func(c *control.Config) error {
+			n := len(c.Controllers)
+			c.Controllers = slices.DeleteFunc(c.Controllers, same)
+			if len(c.Controllers) == n {
+				return errNoController // removed by the person meanwhile
+			}
+			// What it had before stays, unless its name went to another.
+			for _, b := range before {
+				if !slices.ContainsFunc(c.Controllers, func(x control.Controller) bool { return strings.EqualFold(x.Name, b.Name) }) {
+					c.Controllers = append(c.Controllers, b)
+				}
+			}
+			return nil
+		})
 		if err != nil && !errors.Is(err, errNoController) {
 			d.logf("control: could not remove %s again: %v", name, err)
 		}
@@ -330,26 +358,9 @@ func (d *Daemon) addController(dev pair.Device, name string) (string, string, fu
 	return name, tk.String(), undo, nil
 }
 
-// controlAllowed: controllers connect from this computer's networks
-// only (pairAllowed), not from the networks of its servers' devices.
-func (d *Daemon) controlAllowed(a netip.Addr) bool {
-	c := d.pairServer()
-	if !pairAllowed(c)(a) {
-		return false
-	}
-	for _, n := range []struct{ set, def string }{
-		{c.OpenVPN.Network, config.DefaultOpenVPNNetwork},
-		{c.WireGuard.Network, config.DefaultWireGuardNetwork},
-	} {
-		if n.set == "" {
-			n.set = n.def
-		}
-		if p, err := netip.ParsePrefix(n.set); err == nil && p.Masked().Contains(a.Unmap()) {
-			return false
-		}
-	}
-	return true
-}
+// controlAllowed: controllers pair and connect from this computer's
+// networks only (localOnly).
+func (d *Daemon) controlAllowed(a netip.Addr) bool { return localOnly(d.pairServer())(a) }
 
 // pairServer is the server's configuration, an empty one if none is set
 // up: its networks and host matter to who may pair and where.
@@ -403,36 +414,43 @@ func profileOf(cfg *config.Config, st Status) *config.Profile {
 // SetPolicy switches a policy on or off: in the profile that runs, or
 // by its own switch while none does.
 func (d *Daemon) SetPolicy(id int, on bool) error {
-	d.policyMu.Lock()
-	defer d.policyMu.Unlock()
-	b, err := json.Marshal(d.Config())
-	if err != nil {
-		return err
-	}
-	cfg := config.Default()
-	if err := json.Unmarshal(b, cfg); err != nil {
-		return err
-	}
-	i := slices.IndexFunc(cfg.Policies, func(p config.Policy) bool { return p.ID == id })
-	if i < 0 {
-		return errNoPolicy
-	}
-	if prof := profileOf(cfg, d.Status()); prof != nil {
-		if prof.Has(id) == on {
-			return nil
+	return d.changeConfig(func() (*config.Config, error) {
+		d.mu.Lock()
+		cur, at := d.latestLocked(), ""
+		if d.home.State == HomeAt {
+			at = d.home.Key
 		}
-		if on {
-			prof.Policies = append(prof.Policies, id)
-		} else {
-			prof.Policies = slices.DeleteFunc(prof.Policies, func(x int) bool { return x == id })
+		d.mu.Unlock()
+		// A copy: the running one is read without a lock.
+		b, err := json.Marshal(cur)
+		if err != nil {
+			return nil, err
 		}
-	} else {
+		cfg := config.Default()
+		if err := json.Unmarshal(b, cfg); err != nil {
+			return nil, err
+		}
+		i := slices.IndexFunc(cfg.Policies, func(p config.Policy) bool { return p.ID == id })
+		if i < 0 {
+			return nil, errNoPolicy
+		}
+		if prof, _ := cfg.ProfileAt(at); prof != nil {
+			if prof.Has(id) == on {
+				return nil, nil
+			}
+			if on {
+				prof.Policies = append(prof.Policies, id)
+			} else {
+				prof.Policies = slices.DeleteFunc(prof.Policies, func(x int) bool { return x == id })
+			}
+			return cfg, nil
+		}
 		if cfg.Policies[i].Enabled == on {
-			return nil
+			return nil, nil
 		}
 		cfg.Policies[i].Enabled = on
-	}
-	return d.SetConfig(cfg)
+		return cfg, nil
+	})
 }
 
 // controlRoutes adds the API above to mux.

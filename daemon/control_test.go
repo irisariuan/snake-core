@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"bufio"
 	"context"
 	"crypto/tls"
 	"encoding/json"
@@ -13,6 +14,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -259,14 +261,165 @@ func TestControlKeepsBadFile(t *testing.T) {
 
 func TestControlAllowed(t *testing.T) {
 	d, _ := controlDaemon(t, config.Default())
-	for a, want := range map[string]bool{
+	check := func(when string, want map[string]bool) {
+		t.Helper()
+		for a, ok := range want {
+			if got := d.controlAllowed(netip.MustParseAddr(a)); got != ok {
+				t.Errorf("%s: %s: %v", when, a, got)
+			}
+		}
+	}
+	check("no server", map[string]bool{
 		"192.168.1.5": true, "127.0.0.1": true, "fd00::5": true,
 		"8.8.8.8": false, "2001:db8::1": false, "198.18.0.1": false,
-		"10.98.0.2": false, "10.99.0.2": false, "10.97.0.2": false, "::ffff:10.97.0.2": false,
-	} {
-		if got := d.controlAllowed(netip.MustParseAddr(a)); got != want {
-			t.Errorf("%s: %v", a, got)
+		// A home network may be where a server's would be.
+		"10.98.0.2": true, "10.99.0.2": true, "10.97.0.2": true,
+	})
+	d.mu.Lock()
+	d.srvConf = &config.Server{On: true, OpenVPN: config.OpenVPN{On: true, Network: " 10.50.0.0/24"},
+		WireGuard: config.WireGuard{Clients: []config.WireGuardClient{{Name: "tab"}}}}
+	d.mu.Unlock()
+	check("servers", map[string]bool{"192.168.1.5": true, "10.98.0.2": false, "10.50.0.2": false, "10.99.0.2": true, "10.97.0.2": false, "::ffff:10.97.0.2": false})
+}
+
+// letIn adds a controller without the icons and returns its client.
+func letIn(t *testing.T, d *Daemon, name string) (*http.Client, tls.Certificate, string) {
+	t.Helper()
+	cert, key, pin, err := auth.GenerateIdentity(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, _ := tls.X509KeyPair(cert, key)
+	_, text, _, err := d.addController(pair.Device{Name: name, Pin: pin}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tk, err := control.ParseTicket(text)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return controller(t, id, tk.Pin, control.ALPN), id, tk.Pin
+}
+
+func controlOn(t *testing.T, d *Daemon) (addr string) {
+	t.Helper()
+	addr = freeTCP(t)
+	_, port, _ := net.SplitHostPort(addr)
+	n, _ := strconv.Atoi(port)
+	if err := d.SetControl(true, n); err != nil {
+		t.Fatal(err)
+	}
+	return addr
+}
+
+// A controller never sets the server's keys: the ones in use stay.
+func TestControllerSetsNoKeys(t *testing.T) {
+	d, call := controlDaemon(t, config.Default())
+	addr := controlOn(t, d)
+	phone, _, _ := letIn(t, d, "Phone")
+	body := `{"on":false,"cert":"x","key":"x","knock_key":"x","mamba_key":"x","ws_path":"x","openvpn":{"ca":"x","ca_key":"x","cert":"x","key":"x","TLS_CRYPT":"x"},"wireguard":{"private_key":"x"}}`
+	if code, b := callAt(t, phone, "PUT", "https://"+addr+"/v1/server", body); code != http.StatusOK {
+		t.Fatalf("PUT: %d %s", code, b)
+	}
+	b, err := os.ReadFile(config.ServerPath(d.path))
+	if err != nil || strings.Contains(string(b), `"x"`) {
+		t.Errorf("saved: %v %s", err, b)
+	}
+	// The apps here still may (moving a server's keys).
+	k := strings.Repeat("A", 43)
+	call("PUT", "/v1/server", `{"on":false,"knock_key":"`+k+`"}`)
+	if b, _ := os.ReadFile(config.ServerPath(d.path)); !strings.Contains(string(b), k) {
+		t.Errorf("the app's key was not saved: %s", b)
+	}
+}
+
+// Removed while its request is still on the way: refused.
+func TestControllerRemovedMidRequest(t *testing.T) {
+	cfg := config.Default()
+	cfg.Policies = []config.Policy{{ID: 1, Name: "Work", Action: config.ActionDirect, Domains: []string{"example.com"}}}
+	d, _ := controlDaemon(t, cfg)
+	addr := controlOn(t, d)
+	_, id, pin := letIn(t, d, "Phone")
+	conf, _ := auth.ClientTLS(id, pin, "", control.ALPN)
+	c, err := tls.Dial("tcp", addr, conf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	c.SetDeadline(time.Now().Add(10 * time.Second))
+	body := `{"on":true}`
+	io.WriteString(c, "POST /v1/policies/1 HTTP/1.1\r\nHost: x\r\nContent-Length: "+itoa(len(body))+"\r\n\r\n"+body[:4])
+	time.Sleep(100 * time.Millisecond)
+	if err := d.RemoveController("Phone"); err != nil {
+		t.Fatal(err)
+	}
+	io.WriteString(c, body[4:])
+	resp, err := http.ReadResponse(bufio.NewReader(c), nil)
+	if err == nil && resp.StatusCode != http.StatusForbidden {
+		t.Errorf("answered %d", resp.StatusCode)
+	}
+	if d.Config().Policies[0].Enabled {
+		t.Error("the policy was switched on")
+	}
+}
+
+// A switch flipped while the app's new configuration still waits to be
+// applied keeps both.
+func TestPolicySwitchKeepsWaitingConfig(t *testing.T) {
+	cfg := config.Default()
+	cfg.Policies = []config.Policy{{ID: 1, Name: "A", Action: config.ActionDirect, Domains: []string{"a.example"}}}
+	d, _ := controlDaemon(t, cfg)
+	d.applying.Lock() // a tunnel restarts
+	done := make(chan error, 2)
+	next := config.Default()
+	next.Policies = append(slices.Clone(cfg.Policies), config.Policy{ID: 2, Name: "B", Action: config.ActionDirect, Domains: []string{"b.example"}})
+	saved := func(ok func(*config.Config) bool) {
+		t.Helper()
+		for end := time.Now().Add(10 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+			if c, err := config.Load(d.path); err == nil && ok(c) {
+				return
+			}
+			if time.Now().After(end) {
+				t.Fatal("not saved")
+			}
 		}
+	}
+	go func() { done <- d.SetConfig(next) }()
+	saved(func(c *config.Config) bool { return len(c.Policies) == 2 })
+	go func() { done <- d.SetPolicy(1, true) }()
+	saved(func(c *config.Config) bool { return c.Policies[0].Enabled })
+	d.applying.Unlock()
+	for range 2 {
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+	}
+	file, _ := config.Load(d.path)
+	for what, c := range map[string]*config.Config{"running": d.Config(), "file": file} {
+		if len(c.Policies) != 2 || !c.Policies[0].Enabled {
+			t.Errorf("%s: %+v", what, c.Policies)
+		}
+	}
+}
+
+// Pairing again that fails leaves the access it had.
+func TestFailedPairingAgainKeepsController(t *testing.T) {
+	d, _ := controlDaemon(t, config.Default())
+	controlOn(t, d)
+	_, _, pin, _ := auth.GenerateIdentity("Phone")
+	if _, _, _, err := d.addController(pair.Device{Name: "Phone", Pin: pin}, ""); err != nil {
+		t.Fatal(err)
+	}
+	name, _, undo, err := d.addController(pair.Device{Name: "Phone", Pin: pin}, "New name")
+	if err != nil || name != "New name" {
+		t.Fatalf("%q %v", name, err)
+	}
+	undo()
+	if c := d.Control().Controllers; len(c) != 1 || c[0].Name != "Phone" {
+		t.Errorf("controllers %+v", c)
+	}
+	if err := d.SetControl(true, pair.Port); err == nil {
+		t.Error("the pairing port was taken")
 	}
 }
 

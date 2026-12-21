@@ -60,7 +60,7 @@ func (d *Daemon) PairWait(name string) (snakey.PairStatus, error) {
 		}
 		return nil
 	}
-	return d.startWait(pair.Tunnel, c, on, func(dev pair.Device, at string) (string, string, func(), error) {
+	return d.startWait(pair.Tunnel, c, localOnly(c), on, func(dev pair.Device, at string) (string, string, func(), error) {
 		return d.addPaired(dev, name, at)
 	})
 }
@@ -69,7 +69,7 @@ func (d *Daemon) PairWait(name string) (snakey.PairStatus, error) {
 // are this computer's own. on is asked again once it waits: what the
 // pairing is for may have been switched off meanwhile, which saves that
 // before it ends the wait (stopPairing needs d.waits.mu).
-func (d *Daemon) startWait(kind *pair.Kind, c *config.Server, on func() error, add snakey.AddDevice) (snakey.PairStatus, error) {
+func (d *Daemon) startWait(kind *pair.Kind, c *config.Server, allow func(netip.Addr) bool, on func() error, add snakey.AddDevice) (snakey.PairStatus, error) {
 	if err := on(); err != nil {
 		return snakey.PairStatus{}, err
 	}
@@ -86,7 +86,7 @@ func (d *Daemon) startWait(kind *pair.Kind, c *config.Server, on func() error, a
 	if d.waits.closed {
 		return snakey.PairStatus{}, ErrClosed
 	}
-	o := snakey.WaitOptions{Name: computerName(), Listen: d.pairListen, Addrs: pairAddrs(c), Control: control, Allow: pairAllowed(c), Kind: kind}
+	o := snakey.WaitOptions{Name: computerName(), Listen: d.pairListen, Addrs: pairAddrs(c), Control: control, Allow: allow, Kind: kind}
 	if d.pairListen != "" {
 		o.Name = "" // tests: no mDNS
 	}
@@ -322,19 +322,40 @@ func freeName(c *config.Server, name string) string {
 	}
 }
 
-// pairAllowed: devices pair from this computer's networks only, IPv4
-// private, link-local or loopback addresses and IPv6 unique local or
-// loopback ones, never from the capture's or the server's tunnel
-// network (a device already connected through it).
-func pairAllowed(c *config.Server) func(netip.Addr) bool {
-	tun, _ := netip.ParsePrefix(c.Address)
-	if !tun.IsValid() {
-		tun, _ = netip.ParsePrefix(config.DefaultServerAddress)
+// servedNets are the networks of the devices c's servers let in: those
+// that are on or have devices.
+func servedNets(c *config.Server) []netip.Prefix {
+	var out []netip.Prefix
+	if c.On || len(c.Devices) > 0 {
+		tun, _ := netip.ParsePrefix(c.Address)
+		if !tun.IsValid() {
+			tun, _ = netip.ParsePrefix(config.DefaultServerAddress)
+		}
+		out = append(out, tun.Masked())
 	}
-	tun = tun.Masked()
+	if c.OpenVPN.On || len(c.OpenVPN.Clients) > 0 {
+		if p, err := c.OpenVPN.OpenVPNNet(); err == nil {
+			out = append(out, p)
+		}
+	}
+	if c.WireGuard.On || len(c.WireGuard.Clients) > 0 {
+		if p, err := c.WireGuard.WireGuardNet(); err == nil {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// localOnly: devices pair (and controllers connect) from this computer's
+// networks only, IPv4 private, link-local or loopback addresses and IPv6
+// unique local or loopback ones, never from the capture's or a network
+// this computer serves (a device already connected through it).
+func localOnly(c *config.Server) func(netip.Addr) bool {
+	served := servedNets(c)
 	return func(a netip.Addr) bool {
 		a = a.Unmap()
-		if platform.Addr4.Contains(a) || tun.Contains(a) || platform.Addr6.Contains(a) {
+		if platform.Addr4.Contains(a) || platform.Addr6.Contains(a) ||
+			slices.ContainsFunc(served, func(p netip.Prefix) bool { return p.Contains(a) }) {
 			return false
 		}
 		if a.Is4() {
@@ -347,14 +368,11 @@ func pairAllowed(c *config.Server) func(netip.Addr) bool {
 }
 
 // pairAddrs are where devices on this computer's networks reach it: its
-// private IPv4 addresses (not the capture's, nor the server's tunnel
-// network's), then the server's host.
+// private IPv4 addresses (not the capture's, nor those of the networks
+// it serves), then the server's host.
 func pairAddrs(c *config.Server) []string {
 	var out []string
-	tun, _ := netip.ParsePrefix(c.Address)
-	if !tun.IsValid() {
-		tun, _ = netip.ParsePrefix(config.DefaultServerAddress)
-	}
+	served := servedNets(c)
 	addrs, _ := net.InterfaceAddrs()
 	for _, a := range addrs {
 		p, err := netip.ParsePrefix(a.String())
@@ -362,7 +380,8 @@ func pairAddrs(c *config.Server) []string {
 			continue
 		}
 		ip := p.Addr()
-		if !ip.Is4() || !ip.IsPrivate() || platform.Addr4.Contains(ip) || tun.Masked().Contains(ip) {
+		if !ip.Is4() || !ip.IsPrivate() || platform.Addr4.Contains(ip) ||
+			slices.ContainsFunc(served, func(p netip.Prefix) bool { return p.Contains(ip) }) {
 			continue
 		}
 		out = append(out, ip.String())

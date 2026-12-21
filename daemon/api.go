@@ -315,6 +315,9 @@ func handler(d api) http.Handler {
 				return
 			}
 			json.Unmarshal(body, &has)
+			if fromController(r) {
+				c.DropSecrets()
+			}
 			rev := strings.Trim(r.Header.Get("If-Match"), `"`)
 			if err := sv.SetServer(&c, SentParts{OpenVPN: there(has.OpenVPN), WireGuard: there(has.WireGuard)}, rev); err != nil {
 				code := http.StatusBadRequest
