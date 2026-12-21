@@ -156,7 +156,7 @@ if ($up) {
   "gateway status: $($g | ConvertTo-Json -Compress)"
   check "gateway: running on the device's network" "$($g.running) $($g.interface) $($g.address) $($g.dns)" "True SnakeTestLan 10.77.0.1 198.18.0.2"
   check "gateway: forwarding on the device's network and the adapter" "$(fwd SnakeTestLan) $(fwd $IF) $(fwd SnakeTestFar)" "Enabled Enabled Disabled"
-  check "gateway: three WFP filters" (wfpFilters) 3
+  check "gateway: four WFP filters" (wfpFilters) 4
   check "gateway: recorded for a crash" (gwState) $true
   check "gateway: the device reaches the internet" (dev connect "to=${GH}:443") "connected"
   check "gateway: lookup through the helper's DNS" ([bool]((dev lookup "server=198.18.0.2&name=github.com") -match '^\d+\.\d+\.\d+\.\d+$')) $true
@@ -179,7 +179,7 @@ if ($up) {
   Stop-Job $DOG
   Start-Sleep 2
   check "crash: forwarding still on" (fwd SnakeTestLan) "Enabled"
-  check "crash: the filters stay" (wfpFilters) 3
+  check "crash: the filters stay" (wfpFilters) 4
   check "crash: the device gets nowhere" (count (dev connect "to=${GH}:443") 'ERROR') 1
   Set-NetIPInterface -InterfaceAlias SnakeTestFar -AddressFamily IPv4 -Forwarding Enabled
   check "crash: nor to another network" (count (dev get "to=10.78.0.2:80") 'ERROR') 1
@@ -192,7 +192,7 @@ if ($up) {
   $g = gwRunning
   check "restart: gateway mode back" "$($g.running)" "True"
   check "restart: forwarding on again" "$(fwd SnakeTestLan) $(fwd $IF)" "Enabled Enabled"
-  check "restart: one set of filters" (wfpFilters) 3
+  check "restart: one set of filters" (wfpFilters) 4
   check "restart: the device reaches the internet" (dev connect "to=${GH}:443") "connected"
 
   '{"on":false,"gateway":{"on":false}}' | Set-Content -Path "$BIN\gw.json" -Encoding ascii
