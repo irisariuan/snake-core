@@ -493,6 +493,14 @@ func (s *Server) run(ctx context.Context, done chan struct{}, bin, conf string, 
 // once runs openvpn until it exits or ctx ends, or its clients cannot
 // be forwarded into the policies.
 func (s *Server) once(ctx context.Context, bin, conf string, self netip.Addr) (err error) {
+	// As in Apply, again at each start: openvpn's own interface is
+	// gone or down now.
+	s.mu.Lock()
+	p := s.net
+	s.mu.Unlock()
+	if n := interfaceIn(p); n != "" {
+		return fmt.Errorf("openvpn: %s is on the clients' network %s", n, p)
+	}
 	if err := prepareDev(); err != nil {
 		return err
 	}
@@ -598,10 +606,11 @@ func (s *Server) look(self netip.Addr) (bool, error) {
 	s.mu.Lock()
 	p, old := s.net, s.ifname
 	s.mu.Unlock()
-	ifname, other := interfaceWith(self, p)
-	if ifname != "" && other != "" {
+	ifname, other := interfaceWith(self, p, old)
+	if other != "" {
 		// Another interface came onto the clients' network (or came
-		// up): replies to clients could leave there.
+		// up): replies to clients could leave there. (openvpn's own
+		// holds only the server's address.)
 		return false, fmt.Errorf("openvpn: %s is on the clients' network %s", other, p)
 	}
 	if ifname == "" {
@@ -656,9 +665,10 @@ func interfaceIn(p netip.Prefix) string {
 	return ""
 }
 
-// interfaceWith is the interface that has address a ("": none), and
-// another that has an address in p ("": none).
-func interfaceWith(a netip.Addr, p netip.Prefix) (own, other string) {
+// interfaceWith is the interface that has address a ("": none;
+// prefer if it has it), and another that has an address in p ("":
+// none).
+func interfaceWith(a netip.Addr, p netip.Prefix, prefer string) (own, other string) {
 	ifs, err := net.Interfaces()
 	if err != nil {
 		return "", ""
@@ -676,7 +686,10 @@ func interfaceWith(a netip.Addr, p netip.Prefix) (own, other string) {
 			}
 		}
 		switch {
-		case has && own == "":
+		case has && (own == "" || ifc.Name == prefer):
+			if own != "" {
+				other = own
+			}
 			own = ifc.Name
 		case in || has:
 			other = ifc.Name
