@@ -128,6 +128,10 @@ ip netns exec tv ip addr add 192.168.7.3/24 dev t0
 ip netns exec tv ip link set t0 up
 ip netns exec tv ip route add default via 192.168.7.1 src 192.168.7.2
 TV="ip netns exec tv $T"
+# A desktop forwards nothing (a CI runner with Docker may start new
+# namespaces with forwarding on).
+echo 0 > /proc/sys/net/ipv4/conf/l0/forwarding
+echo 0 > /proc/sys/net/ipv4/conf/c0/forwarding
 # Strict reverse path filtering (RHEL's default) on the devices' side.
 echo 1 > /proc/sys/net/ipv4/conf/l0/rp_filter
 check "gateway: off, the device gets nowhere" "$($TV get 10.0.0.1:8080 2>&1 | grep -c '^direct')" "0"
