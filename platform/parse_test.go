@@ -153,9 +153,9 @@ func TestDarwinGatewayParts(t *testing.T) {
 }
 
 func TestReferences(t *testing.T) {
-	out := "No ALTQ support in kernel\nALTQ related functions disabled\nTOKENS:\nPID      Process Name                 TOKEN                    TIMESTAMP\n4635     pfctl                        15478970101416328736     0 days 00:00:00\n812      Some App Helper              998877665544332211       1 days 02:03:04\n"
+	out := "No ALTQ support in kernel\nALTQ related functions disabled\nTOKENS:\nPID      Process Name                 TOKEN                    TIMESTAMP\n4635     pfctl                        15478970101416328736     0 days 00:00:00\n812      Some App Helper              99887766554433221        1 day, 02:03:04\n"
 	refs, known := references(out)
-	if !known || len(refs) != 2 || refs[0] != (pfRef{Token: "15478970101416328736", PID: 4635}) || refs[1] != (pfRef{Token: "998877665544332211", PID: 812}) {
+	if !known || len(refs) != 2 || refs[0] != (pfRef{Token: "15478970101416328736", PID: 4635}) || refs[1] != (pfRef{Token: "99887766554433221", PID: 812}) {
 		t.Fatalf("%v %+v", known, refs)
 	}
 	if _, known := references("something else\n"); known {

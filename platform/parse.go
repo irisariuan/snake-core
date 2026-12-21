@@ -185,16 +185,22 @@ func references(out string) (refs []pfRef, known bool) {
 		known = true
 		for _, row := range lines[i+1:] {
 			r := strings.Fields(row)
-			// pid, name (words), token, then "N days HH:MM:SS".
-			if len(r) < 6 {
+			// pid, name (words), token, then the age. Not by position
+			// (the age's form is not known for sure): every long number
+			// after the pid is taken as a token of that pid; a pid and
+			// token pair that is not ours never matches ours.
+			if len(r) < 3 {
 				continue
 			}
 			pid, err := strconv.Atoi(r[0])
-			tok := r[len(r)-4]
-			if err != nil || strings.Trim(tok, "0123456789") != "" {
+			if err != nil {
 				continue
 			}
-			refs = append(refs, pfRef{Token: tok, PID: pid})
+			for _, f := range r[1:] {
+				if len(f) >= 10 && strings.Trim(f, "0123456789") == "" {
+					refs = append(refs, pfRef{Token: f, PID: pid})
+				}
+			}
 		}
 		break
 	}

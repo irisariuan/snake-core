@@ -217,7 +217,10 @@ func refLive(ref *pfRef) bool {
 	}
 	out, err := run("pfctl", "-s", "References")
 	if err != nil {
-		return false
+		// None at all (ENOENT: no references) is gone; any other
+		// failure says nothing, and a new reference each time would
+		// leave the old one held for good.
+		return !strings.Contains(out, "No such file") && pfEnabled()
 	}
 	refs, known := references(out)
 	return !known || slices.Contains(refs, *ref)
