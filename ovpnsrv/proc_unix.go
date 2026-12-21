@@ -13,6 +13,7 @@ type child struct{ cmd *exec.Cmd }
 func newChild(bin, conf string) *child {
 	cmd := exec.Command(bin, "--config", conf)
 	cmd.SysProcAttr = childAttr()
+	cmd.Env = childEnv()
 	return &child{cmd: cmd}
 }
 

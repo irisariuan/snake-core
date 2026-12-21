@@ -3,7 +3,9 @@
 #
 #   sh scripts/build-mac-helper.sh [output file]     (default ./snaked)
 #
-# It also builds the command line tool "snake" in the same folder.
+# It also builds the command line tool "snake" and the openvpn program
+# (scripts/build-mac-openvpn.sh; its build tools: brew install autoconf
+# automake libtool pkg-config) in the same folder.
 #
 # The OpenVPN 3 library's dependencies come from Homebrew and are only
 # needed to build:
@@ -38,5 +40,11 @@ if otool -L "$out" | grep -q "$P"; then
 fi
 # The command line tool is plain Go and goes next to the helper.
 go build -o "$(dirname "$out")/snake" ./cmd/snake
+# The openvpn program for the helper's OpenVPN server, also next to it
+# (the app carries it; snaked install copies it beside the helper).
+# SKIP_OPENVPN=1 leaves it out.
+if [ -z "${SKIP_OPENVPN:-}" ]; then
+	sh scripts/build-mac-openvpn.sh "$(dirname "$out")/openvpn"
+fi
 echo "$out"
 echo "$(dirname "$out")/snake"

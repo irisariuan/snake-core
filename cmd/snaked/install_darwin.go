@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -22,10 +23,13 @@ import (
 const (
 	label      = "com.ariuan.snake.helper"
 	installBin = "/Library/PrivilegedHelperTools/" + label
-	installJob = "/Library/LaunchDaemons/" + label + ".plist"
-	installLog = "/var/log/snake.log"
-	configDir  = "/etc/snake"
-	socketPath = "/var/run/snake.sock"
+	// The openvpn program for the OpenVPN server, when the app carries
+	// one next to the helper (ovpnsrv.Find looks here).
+	installOpenVPN = installBin + ".openvpn"
+	installJob     = "/Library/LaunchDaemons/" + label + ".plist"
+	installLog     = "/var/log/snake.log"
+	configDir      = "/etc/snake"
+	socketPath     = "/var/run/snake.sock"
 )
 
 func install(args []string) error {
@@ -51,6 +55,18 @@ func install(args []string) error {
 	}
 	if err := copyFile(self, installBin, 0o755); err != nil {
 		return err
+	}
+	// The app's openvpn, for the OpenVPN server, goes beside the helper
+	// (ovpnsrv.Find). Without it, or when it cannot be copied, the
+	// helper still runs; only the OpenVPN server says why it cannot
+	// start. An older copy is not kept.
+	if ovpn := filepath.Join(filepath.Dir(self), "openvpn"); regularFile(ovpn) {
+		if err := copyFile(ovpn, installOpenVPN, 0o755); err != nil {
+			fmt.Fprintln(os.Stderr, "snaked: openvpn:", err)
+			os.Remove(installOpenVPN)
+		}
+	} else {
+		os.Remove(installOpenVPN)
 	}
 	if err := os.MkdirAll(configDir, 0o700); err != nil {
 		return err
@@ -93,6 +109,8 @@ func uninstall(args []string) error {
 	platform.Cleanup()
 	os.Remove(installJob)
 	os.Remove(installBin)
+	os.Remove(installOpenVPN)
+	os.Remove(installOpenVPN + ".new")
 	os.Remove(socketPath)
 	// The configuration (with tunnel keys) stays in /etc/snake.
 	fmt.Println("removed")
@@ -132,12 +150,24 @@ func jobPlist(owner int) string {
 	return b.String()
 }
 
+// regularFile: path is a file, not a link.
+func regularFile(path string) bool {
+	fi, err := os.Lstat(path)
+	return err == nil && fi.Mode().IsRegular()
+}
+
 func copyFile(from, to string, mode os.FileMode) error {
-	in, err := os.Open(from)
+	// Not through a link, and only a file (checked on what was opened).
+	in, err := os.OpenFile(from, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
 	if err != nil {
 		return err
 	}
 	defer in.Close()
+	if fi, err := in.Stat(); err != nil {
+		return err
+	} else if !fi.Mode().IsRegular() {
+		return fmt.Errorf("%s is not a file", from)
+	}
 	tmp := to + ".new"
 	out, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, mode)
 	if err != nil {

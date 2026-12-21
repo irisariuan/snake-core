@@ -24,7 +24,6 @@ import (
 	"net"
 	"net/netip"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"reflect"
 	"runtime"
@@ -108,39 +107,28 @@ func New(o Options) *Server {
 	return s
 }
 
-// Find is the openvpn program: SNAKE_OPENVPN, the one shipped beside
-// this program (in openvpn/ or the same folder), then PATH and the
-// places installers put it.
+// testProgram is the openvpn program the package's tests name
+// (SNAKE_TEST_OPENVPN, read only in tests: the root/SYSTEM helper and
+// its elevated installer take no program from the environment).
+var testProgram string
+
+// Find is the openvpn program: the tests' own, else the first
+// of the places this system's helper keeps it (findPlaces: the one
+// installed with the helper first) that only root or the
+// administrators can change, as the helper runs it with their rights.
 func Find() (string, error) {
-	if p := os.Getenv("SNAKE_OPENVPN"); p != "" {
-		return p, nil
+	if testProgram != "" {
+		return testProgram, nil
 	}
-	name := "openvpn"
-	if runtime.GOOS == "windows" {
-		name = "openvpn.exe"
-	}
-	var try []string
-	if exe, err := os.Executable(); err == nil {
-		d := filepath.Dir(exe)
-		try = append(try, filepath.Join(d, "openvpn", name), filepath.Join(d, name))
-	}
-	if p, err := exec.LookPath(name); err == nil {
-		try = append(try, p)
-	}
-	switch runtime.GOOS {
-	case "windows":
-		try = append(try, `C:\Program Files\OpenVPN\bin\openvpn.exe`)
-	case "darwin":
-		try = append(try, "/opt/homebrew/sbin/openvpn", "/usr/local/sbin/openvpn")
-	default:
-		try = append(try, "/usr/sbin/openvpn", "/usr/local/sbin/openvpn")
-	}
-	for _, p := range try {
-		if fi, err := os.Stat(p); err == nil && !fi.IsDir() {
-			return p, nil
+	for _, p := range findPlaces() {
+		if real, ok := trusted(p); ok {
+			return real, nil
 		}
 	}
-	return "", errors.New("openvpn: the openvpn program was not found")
+	if runtime.GOOS == "linux" {
+		return "", errors.New("openvpn: the openvpn program was not found: install your system's openvpn package")
+	}
+	return "", errors.New("openvpn: the openvpn program was not found: install the helper again from the app")
 }
 
 // Apply starts, restarts or stops the server for c. c's keys must be
