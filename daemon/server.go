@@ -47,7 +47,8 @@ func (d *Daemon) newServer() {
 	d.srv = server.New(o)
 	gopt := gateway.Options{Logf: d.logf}
 	if fw, ok := d.sys.(platform.Forwarder); ok {
-		gopt.Forwarder = fw
+		d.fwd = platform.NewForwardHub(fw)
+		gopt.Forwarder = d.fwd.Part("gateway")
 	}
 	d.gw = gateway.New(gopt)
 	srv, gw := d.srv, d.gw

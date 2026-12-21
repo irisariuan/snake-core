@@ -50,10 +50,8 @@ const (
 var stateFile = "/var/run/snake-gateway.json"
 
 type forwarding struct {
-	Lan  string            `json:"lan"`
-	Nets []netip.Prefix    `json:"nets"`
-	Own  []netip.Addr      `json:"own"`
-	Old  map[string]string `json:"old"` // sysctl name -> value before
+	Ins []fwIn            `json:"ins"`
+	Old map[string]string `json:"old"` // sysctl name -> value before
 	// Capture is the utun the devices' packets may leave through.
 	Capture string `json:"capture"`
 	// Ref is our pf enable reference (pfctl -E): its token and the pid
@@ -72,46 +70,47 @@ func sysctlSet(name, v string) error {
 	return err
 }
 
-// Forward makes lan's devices on nets (IPv4) reach the capture; "" stops.
-func (d *darwin) Forward(lan string, nets []netip.Prefix) error {
+// Forward makes each interface's devices on its networks (IPv4) reach
+// the capture; none stops.
+func (d *darwin) Forward(ins []ForwardIn) error {
 	d.fwMu.Lock()
 	defer d.fwMu.Unlock()
-	if lan == "" {
+	if len(ins) == 0 {
 		return d.unforwardLocked()
 	}
-	if lan == d.name || !validIfName(lan) {
-		return fmt.Errorf("%q cannot be the devices' interface", lan)
-	}
-	var v4 []netip.Prefix
-	for _, p := range nets {
-		if p.Addr().Is4() {
-			v4 = append(v4, p.Masked())
-		}
-	}
-	slices.SortFunc(v4, netip.Prefix.Compare)
-	v4 = slices.Compact(v4)
-	if len(v4) == 0 {
-		return fmt.Errorf("%s has no IPv4 network", lan)
-	}
-	ifc, err := net.InterfaceByName(lan)
+	norm, err := normalForward(ins, d.name, validIfName)
 	if err != nil {
-		return fmt.Errorf("interface %s: %w", lan, err)
+		return err
 	}
-	if ifc.Flags&net.FlagLoopback != 0 {
-		return fmt.Errorf("%s is the loopback interface", lan)
-	}
-	// This computer's own addresses there: its own packets leave
-	// through lan, the devices' must not.
-	var own []netip.Addr
-	if addrs, err := ifc.Addrs(); err == nil {
-		for _, a := range addrs {
-			if p, err := netip.ParsePrefix(a.String()); err == nil && p.Addr().Is4() {
-				own = append(own, p.Addr())
+	want := make([]fwIn, 0, len(norm))
+	for _, in := range norm {
+		ifc, err := net.InterfaceByName(in.Lan)
+		if err != nil {
+			return fmt.Errorf("interface %s: %w", in.Lan, err)
+		}
+		if ifc.Flags&net.FlagLoopback != 0 {
+			return fmt.Errorf("%s is the loopback interface", in.Lan)
+		}
+		var own []netip.Addr
+		if addrs, err := ifc.Addrs(); err == nil {
+			for _, a := range addrs {
+				if p, err := netip.ParsePrefix(a.String()); err == nil && p.Addr().Is4() {
+					own = append(own, p.Addr())
+				}
 			}
 		}
+		slices.SortFunc(own, netip.Addr.Compare)
+		// pf ties the devices to lan: this computer on the same network
+		// through another interface (Ethernet and Wi-Fi at once) would
+		// lose that network there.
+		if other, err := alsoOn(in.Lan, in.Nets); err != nil {
+			return err
+		} else if other != "" {
+			return fmt.Errorf("%s is on %s's network too: use one of them", other, in.Lan)
+		}
+		want = append(want, fwIn{Lan: in.Lan, Nets: in.Nets, Own: own})
 	}
-	slices.SortFunc(own, netip.Addr.Compare)
-	if fw := d.fw; fw != nil && fw.Lan == lan && slices.Equal(fw.Nets, v4) && slices.Equal(fw.Own, own) && fw.Capture == d.name {
+	if fw := d.fw; fw != nil && sameIns(fw.Ins, want) && fw.Capture == d.name {
 		// Put back what changed behind our back: pf switched off
 		// (pfctl -d drops every reference, pf_ioctl.c DIOCSTOP), our
 		// reference gone, the rules flushed, or a main ruleset that no
@@ -126,7 +125,7 @@ func (d *darwin) Forward(lan string, nets []netip.Prefix) error {
 	if err := d.unforwardLocked(); err != nil {
 		return err
 	}
-	fw := &forwarding{Lan: lan, Nets: v4, Own: own, Capture: d.name, Old: map[string]string{}}
+	fw := &forwarding{Ins: want, Capture: d.name, Old: map[string]string{}}
 	for _, name := range []string{sysFwd, sysRedir} {
 		v, err := sysctlGet(name)
 		if err != nil {
@@ -142,12 +141,48 @@ func (d *darwin) Forward(lan string, nets []netip.Prefix) error {
 		d.unforwardLocked()
 		return err
 	}
-	// The rule before forwarding is switched on.
+	// The rules before forwarding is switched on.
 	if err := d.settingsLocked(); err != nil {
 		d.unforwardLocked()
 		return err
 	}
 	return nil
+}
+
+// alsoOn is another up interface of this computer on a network that
+// overlaps nets ("": none).
+func alsoOn(lan string, nets []netip.Prefix) (string, error) {
+	ifs, err := net.Interfaces()
+	if err != nil {
+		return "", err
+	}
+	for _, ifc := range ifs {
+		if ifc.Name == lan || ifc.Flags&net.FlagUp == 0 {
+			continue
+		}
+		addrs, err := ifc.Addrs()
+		if err != nil {
+			return "", fmt.Errorf("interface %s: %w", ifc.Name, err)
+		}
+		for _, a := range addrs {
+			p, err := netip.ParsePrefix(a.String())
+			if err != nil || !p.Addr().Is4() {
+				continue
+			}
+			for _, n := range nets {
+				if n.Overlaps(p.Masked()) {
+					return ifc.Name, nil
+				}
+			}
+		}
+	}
+	return "", nil
+}
+
+func sameIns(a, b []fwIn) bool {
+	return slices.EqualFunc(a, b, func(x, y fwIn) bool {
+		return x.Lan == y.Lan && slices.Equal(x.Nets, y.Nets) && slices.Equal(x.Own, y.Own)
+	})
 }
 
 // pfOnLocked switches pf on with a reference of our own (recorded
@@ -176,7 +211,7 @@ func (d *darwin) pfOnLocked(fw *forwarding) error {
 			return err
 		}
 	}
-	return loadAnchor(pfRules(fw.Lan, fw.Capture, Addr4.Addr(), fw.Nets, fw.Own))
+	return loadAnchor(pfRules(fw.Ins, fw.Capture, Addr4.Addr()))
 }
 
 // pfEnable takes a pf enable reference (pfctl -E).

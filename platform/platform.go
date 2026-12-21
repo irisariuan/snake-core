@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/netip"
 	"os/exec"
+	"slices"
 	"strings"
 	"syscall"
 
@@ -72,19 +73,82 @@ type NetworkWatcher interface {
 // this computer as their gateway, into the capture (gateway mode), and
 // send the capture's answers back to them.
 type Forwarder interface {
-	// Forward starts doing that for packets from nets (the devices'
-	// IPv4 networks) that arrive on the interface named lan, and stops
-	// it for any interface before; "" stops it. Called again with the
-	// same arguments, it puts back what changed behind its back. Close
-	// stops it too. It fails closed: without the helper, the devices'
-	// packets are dropped, never forwarded past the policies.
-	Forward(lan string, nets []netip.Prefix) error
+	// Forward starts doing that for each ForwardIn: packets from its
+	// Nets (the devices' IPv4 networks) that arrive on its interface
+	// Lan. It stops it for every interface not named; none stops it.
+	// Called again with the same arguments, it puts back what changed
+	// behind its back. Close stops it too. It fails closed: without the
+	// helper, the devices' packets are dropped, never forwarded past the
+	// policies. Devices on one interface never reach another's
+	// directly: on Linux such packets go into the capture (its policies
+	// decide), on macOS and Windows they are dropped. Nor can they pose
+	// as them: packets from another interface's networks are never
+	// forwarded (on macOS they are dropped even when sent to this
+	// computer).
+	Forward(ins []ForwardIn) error
 	// RealInterface is the real network's interface (the default
 	// route's) now.
 	RealInterface() (string, error)
 	// RealRouter is the real network's router and its hardware address
 	// ("" if unknown), to tell one network from another.
 	RealRouter() (netip.Addr, string, error)
+}
+
+// ForwardIn is one interface whose devices' packets go into the
+// capture (Forwarder): gateway mode's LAN, or the tunnel interface of
+// a VPN server this computer runs.
+type ForwardIn struct {
+	Lan  string
+	Nets []netip.Prefix
+}
+
+// normalForward checks and sorts ins for Forward: IPv4 networks only,
+// masked, sorted and without repeats; interfaces sorted, each once, with
+// a network, and never capture's own.
+func normalForward(ins []ForwardIn, capture string, valid func(string) bool) ([]ForwardIn, error) {
+	out := make([]ForwardIn, 0, len(ins))
+	seen := map[string]bool{}
+	for _, in := range ins {
+		if in.Lan == capture || !valid(in.Lan) {
+			return nil, fmt.Errorf("%q cannot be the devices' interface", in.Lan)
+		}
+		if seen[in.Lan] {
+			return nil, fmt.Errorf("%s is named twice", in.Lan)
+		}
+		seen[in.Lan] = true
+		var v4 []netip.Prefix
+		for _, p := range in.Nets {
+			if p.Addr().Is4() {
+				v4 = append(v4, p.Masked())
+			}
+		}
+		// Two addresses in one network give one network.
+		slices.SortFunc(v4, netip.Prefix.Compare)
+		v4 = slices.Compact(v4)
+		if len(v4) == 0 {
+			return nil, fmt.Errorf("%s has no IPv4 network", in.Lan)
+		}
+		out = append(out, ForwardIn{Lan: in.Lan, Nets: v4})
+	}
+	slices.SortFunc(out, func(a, b ForwardIn) int { return strings.Compare(a.Lan, b.Lan) })
+	// One network behind two interfaces would make a device of one
+	// look like the other's.
+	for i, a := range out {
+		for _, b := range out[i+1:] {
+			for _, x := range a.Nets {
+				for _, y := range b.Nets {
+					if x.Overlaps(y) {
+						return nil, fmt.Errorf("%s (%s) and %s (%s) overlap", a.Lan, x, b.Lan, y)
+					}
+				}
+			}
+		}
+	}
+	return out, nil
+}
+
+func sameForward(a, b []ForwardIn) bool {
+	return slices.EqualFunc(a, b, func(x, y ForwardIn) bool { return x.Lan == y.Lan && slices.Equal(x.Nets, y.Nets) })
 }
 
 // ListenControl is a System that keeps the sockets of a server this

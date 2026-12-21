@@ -26,11 +26,21 @@ import (
 	"github.com/irisariuan/snake-core/platform"
 )
 
+// Forwarder is the system's forwarding as gateway mode uses it: one
+// interface at a time (platform.ForwardPart).
+type Forwarder interface {
+	// Forward forwards lan's devices on nets into the capture ("":
+	// stops); see platform.Forwarder.
+	Forward(lan string, nets []netip.Prefix) error
+	RealInterface() (string, error)
+	RealRouter() (netip.Addr, string, error)
+}
+
 // Options are what a Gateway needs.
 type Options struct {
 	// Forwarder is the system's forwarding (nil: this computer cannot
 	// be a gateway).
-	Forwarder platform.Forwarder
+	Forwarder Forwarder
 	Logf      func(string, ...any)
 }
 

@@ -154,12 +154,25 @@ func arpWindowsMAC(out string, gw netip.Addr) string {
 	return ""
 }
 
+// fwIn is one interface's devices (macOS, forward_darwin.go), with this computer's own addresses
+// there: its own packets leave through that interface, the devices'
+// must not.
+type fwIn struct {
+	Lan  string         `json:"lan"`
+	Nets []netip.Prefix `json:"nets"`
+	Own  []netip.Addr   `json:"own"`
+}
+
 // pfRules is gateway mode's pf anchor on macOS (forward_darwin.go).
 // The devices are their networks without this computer's own addresses
 // there.
 //   - Their packets may leave only through the capture (utun): not
-//     through lan nor any other interface (another VPN's, a bridge's),
-//     where they would pass the policies by.
+//     through lan nor any other interface (another VPN's, a bridge's,
+//     another interface's devices), where they would pass the policies
+//     by. Each interface (ins) has its own devices and networks.
+//   - Packets from them may arrive only on their own interface: pf
+//     does not tie a source address to an interface, and a device on
+//     one could pose as another interface's.
 //   - Packets to them may arrive only from lan or the capture: macOS
 //     forwards between all interfaces, and other networks may not reach
 //     the devices through this computer.
@@ -168,23 +181,38 @@ func arpWindowsMAC(out string, gw netip.Addr) string {
 //     no longer drops them on other interfaces (ip_input.c, the check
 //     for utun addresses applies only while ipforwarding is 0), and a
 //     device could inject into this computer's own connections.
-func pfRules(lan, capture string, self netip.Addr, nets []netip.Prefix, own []netip.Addr) string {
-	var devs, ns []string
-	for _, n := range nets {
-		devs = append(devs, n.String())
-		ns = append(ns, n.String())
+func pfRules(ins []fwIn, capture string, self netip.Addr) string {
+	var b strings.Builder
+	devs := make([]string, len(ins))
+	for i, in := range ins {
+		var d, ns []string
+		for _, n := range in.Nets {
+			d = append(d, n.String())
+			ns = append(ns, n.String())
+		}
+		for _, a := range in.Own {
+			d = append(d, "!"+a.String())
+		}
+		devs[i] = strings.Join(d, ", ")
+		fmt.Fprintf(&b, "table <snake-gw-devs%d> const { %s }\ntable <snake-gw-nets%d> const { %s }\n", i, devs[i], i, strings.Join(ns, ", "))
 	}
-	for _, a := range own {
-		devs = append(devs, "!"+a.String())
+	// Before any pass: the order of ins must not matter. The capture
+	// never sends with a device's source (it answers a device as the
+	// host it reached, and reaches other devices as this computer), so
+	// these drop nothing it sends.
+	for i, in := range ins {
+		fmt.Fprintf(&b, "block drop in quick on ! %s inet from <snake-gw-devs%d>\n", in.Lan, i)
 	}
-	return fmt.Sprintf(`table <snake-gw-devs> const { %s }
-table <snake-gw-nets> const { %s }
-block drop out quick on ! %s inet from <snake-gw-devs> to ! <snake-gw-nets>
-pass in quick on %s inet to <snake-gw-devs> no state
-block drop in quick on ! %s inet to <snake-gw-devs>
-pass in quick on lo0 inet to %s no state
+	for i, in := range ins {
+		fmt.Fprintf(&b, `block drop out quick on ! %s inet from <snake-gw-devs%d> to ! <snake-gw-nets%d>
+pass in quick on %s inet to <snake-gw-devs%d> no state
+block drop in quick on ! %s inet to <snake-gw-devs%d>
+`, capture, i, i, capture, i, in.Lan, i)
+	}
+	fmt.Fprintf(&b, `pass in quick on lo0 inet to %s no state
 block drop in quick on ! %s inet to %s
-`, strings.Join(devs, ", "), strings.Join(ns, ", "), capture, capture, lan, self, capture, self)
+`, self, capture, self)
+	return b.String()
 }
 
 var tokenRe = regexp.MustCompile(`(?m)^Token\s*:\s*(\d+)`)
