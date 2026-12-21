@@ -133,7 +133,16 @@ func (d *Daemon) SetServer(c *config.Server) error {
 		return errors.New("no server configuration")
 	}
 	d.srvMu.Lock()
-	defer d.srvMu.Unlock()
+	err := d.setServerLocked(c)
+	d.srvMu.Unlock()
+	if err == nil && !c.On {
+		d.stopPairing() // no device can be added to a server that is off
+	}
+	return err
+}
+
+// setServerLocked is SetServer with d.srvMu held.
+func (d *Daemon) setServerLocked(c *config.Server) error {
 	d.mu.Lock()
 	old, loadErr := d.srvConf, d.srvLoadErr
 	d.mu.Unlock()
