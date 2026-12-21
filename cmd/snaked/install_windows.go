@@ -7,15 +7,16 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"github.com/irisariuan/snake-core/ovpnsrv"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
+	"unsafe"
 
 	"github.com/Microsoft/go-winio"
+	"github.com/irisariuan/snake-core/ovpnsrv"
 	"github.com/irisariuan/snake-core/platform"
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/svc"
@@ -78,7 +79,10 @@ func install(args []string) error {
 	if err := secureDir(dataDir()); err != nil {
 		return err
 	}
-	installOpenVPN(self)
+	if err := installOpenVPN(self); err != nil {
+		// The helper works without it; only the OpenVPN server waits.
+		fmt.Fprintln(os.Stderr, "snaked:", err)
+	}
 
 	run := []string{"-config", defaultConfig(), "-socket", defaultSocket}
 	if *owner != "" {
@@ -245,25 +249,84 @@ func copyFile(from, to string) error {
 const openvpnFeatures = "OpenVPN,Drivers,Drivers.OvpnDco,Drivers.TAPWindows6"
 
 // installOpenVPN runs OpenVPN's own signed installer, which the app
-// carries in helper\openvpn\OpenVPN.msi, when no openvpn program is
-// installed yet. Without it the helper still runs; only the OpenVPN
-// server says why it cannot start.
-func installOpenVPN(self string) {
+// carries in helper\openvpn\OpenVPN.msi, when OpenVPN is not installed
+// (neither its registry entry nor its Program Files folder: running it
+// over an install would drop the features the person chose, such as
+// OpenVPN GUI). It installs openvpn.exe, its drivers and OpenVPN's
+// Interactive Service (openvpnserv.exe, as in any OpenVPN install).
+// Without it the helper still runs; only the OpenVPN server says why
+// it cannot start.
+func installOpenVPN(self string) error {
 	if _, err := ovpnsrv.Find(); err == nil {
-		return
+		return nil
 	}
 	msi := filepath.Join(filepath.Dir(self), "openvpn", "OpenVPN.msi")
 	if _, err := os.Stat(msi); err != nil {
-		return
+		return nil
+	}
+	// The copy in the administrators-only data folder is the one that
+	// is checked and run, so it cannot change in between.
+	run := filepath.Join(dataDir(), "OpenVPN.msi")
+	if err := copyFile(msi, run); err != nil {
+		return fmt.Errorf("OpenVPN's installer: %w", err)
+	}
+	defer os.Remove(run)
+	if err := signed(run); err != nil {
+		return fmt.Errorf("OpenVPN's installer is not signed: %w", err)
 	}
 	fmt.Println("installing OpenVPN for the OpenVPN server")
-	cmd := exec.Command(filepath.Join(os.Getenv("SystemRoot"), "System32", "msiexec.exe"), "/i", msi, "ADDLOCAL="+openvpnFeatures, "/qn", "/norestart")
-	err := cmd.Run()
-	var ee *exec.ExitError
-	if errors.As(err, &ee) && (ee.ExitCode() == 3010 || ee.ExitCode() == 1641) {
-		err = nil // installed; Windows asks for a restart
+	log := filepath.Join(dataDir(), "openvpn-install.log")
+	var code int
+	for try := 0; ; try++ {
+		err := exec.Command(filepath.Join(os.Getenv("SystemRoot"), "System32", "msiexec.exe"),
+			"/i", run, "ADDLOCAL="+openvpnFeatures, "/qn", "/norestart", "/l*v", log).Run()
+		var ee *exec.ExitError
+		switch {
+		case err == nil:
+			return nil
+		case !errors.As(err, &ee):
+			return fmt.Errorf("OpenVPN's installer: %w", err)
+		}
+		code = ee.ExitCode()
+		if code != 1618 || try == 5 {
+			break
+		}
+		time.Sleep(10 * time.Second) // another installation is running
 	}
+	switch code {
+	case 3010, 1641:
+		return nil // installed; Windows asks for a restart
+	case 1618:
+		return errors.New("OpenVPN's installer: another installation is running; install the helper again after it ends")
+	case 1638:
+		return errors.New("OpenVPN's installer: another version of OpenVPN is installed")
+	case 1603:
+		return fmt.Errorf("OpenVPN's installer failed; see %s", log)
+	}
+	return fmt.Errorf("OpenVPN's installer ended with code %d; see %s", code, log)
+}
+
+// signed: Windows trusts path's Authenticode signature
+// (WinVerifyTrust). The app pins the installer's SHA-256 when it is
+// built.
+func signed(path string) error {
+	p, err := windows.UTF16PtrFromString(path)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "snaked: OpenVPN's installer:", err)
+		return err
 	}
+	data := &windows.WinTrustData{
+		Size:             uint32(unsafe.Sizeof(windows.WinTrustData{})),
+		UIChoice:         windows.WTD_UI_NONE,
+		RevocationChecks: windows.WTD_REVOKE_NONE,
+		UnionChoice:      windows.WTD_CHOICE_FILE,
+		StateAction:      windows.WTD_STATEACTION_VERIFY,
+		FileOrCatalogOrBlobOrSgnrOrCert: unsafe.Pointer(&windows.WinTrustFileInfo{
+			Size:     uint32(unsafe.Sizeof(windows.WinTrustFileInfo{})),
+			FilePath: p,
+		}),
+	}
+	err = windows.WinVerifyTrustEx(windows.InvalidHWND, &windows.WINTRUST_ACTION_GENERIC_VERIFY_V2, data)
+	data.StateAction = windows.WTD_STATEACTION_CLOSE
+	windows.WinVerifyTrustEx(windows.InvalidHWND, &windows.WINTRUST_ACTION_GENERIC_VERIFY_V2, data)
+	return err
 }

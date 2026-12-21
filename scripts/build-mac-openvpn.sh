@@ -31,14 +31,17 @@ for t in autoreconf libtoolize pkg-config make; do
 	command -v "$t" >/dev/null 2>&1 || command -v "g$t" >/dev/null 2>&1 || {
 		echo "missing $t: run  brew install autoconf automake libtool pkg-config" >&2; exit 1; }
 done
-src="${TMPDIR:-/tmp}/snake-openvpn-$tag"
-if [ ! -d "$src/.git" ]; then
-	rm -rf "$src"
-	git clone --quiet --depth 1 --branch "$tag" https://github.com/OpenVPN/openvpn.git "$src"
-fi
+# The Mac app's oldest macOS.
+export MACOSX_DEPLOYMENT_TARGET=26.0
+# A new source tree each time: nothing left by an earlier build (or by
+# anyone else in /tmp) goes into the program.
+work=$(mktemp -d "${TMPDIR:-/tmp}/snake-openvpn.XXXXXX")
+trap 'rm -rf "$work"' EXIT
+src="$work/openvpn"
+git clone --quiet --depth 1 --branch "$tag" https://github.com/OpenVPN/openvpn.git "$src"
 [ "$(git -C "$src" rev-parse HEAD)" = "$commit" ] || { echo "$src is not openvpn $tag" >&2; exit 1; }
 cd "$src"
-[ -x configure ] || autoreconf -fi >/dev/null
+autoreconf -fi >/dev/null
 extra=""
 [ "$(uname)" = Linux ] && extra="--disable-dco"
 ./configure --quiet --disable-lzo --disable-lz4 --disable-plugins --disable-debug $extra \

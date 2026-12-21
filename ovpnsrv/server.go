@@ -24,7 +24,6 @@ import (
 	"net"
 	"net/netip"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"reflect"
 	"runtime"
@@ -108,39 +107,16 @@ func New(o Options) *Server {
 	return s
 }
 
-// Find is the openvpn program: SNAKE_OPENVPN, the one shipped beside
-// this program (in openvpn/, the same folder, or the installed Mac
-// helper's name plus ".openvpn"), then PATH and the places installers
-// put it (Windows: OpenVPN's own installer, which the helper's install
-// runs; Linux: the system's package).
+// Find is the openvpn program: SNAKE_OPENVPN (tests), else the first
+// of the places this system's helper keeps it (findPlaces: the one
+// installed with the helper first) that only root or the
+// administrators can change, as the helper runs it with their rights.
 func Find() (string, error) {
 	if p := os.Getenv("SNAKE_OPENVPN"); p != "" {
 		return p, nil
 	}
-	name := "openvpn"
-	if runtime.GOOS == "windows" {
-		name = "openvpn.exe"
-	}
-	var try []string
-	if exe, err := os.Executable(); err == nil {
-		d := filepath.Dir(exe)
-		// The installed Mac helper's: its own name plus ".openvpn"
-		// (snaked install copies it there).
-		try = append(try, filepath.Join(d, "openvpn", name), filepath.Join(d, name), exe+".openvpn")
-	}
-	if p, err := exec.LookPath(name); err == nil {
-		try = append(try, p)
-	}
-	switch runtime.GOOS {
-	case "windows":
-		try = append(try, `C:\Program Files\OpenVPN\bin\openvpn.exe`)
-	case "darwin":
-		try = append(try, "/opt/homebrew/sbin/openvpn", "/usr/local/sbin/openvpn")
-	default:
-		try = append(try, "/usr/sbin/openvpn", "/usr/local/sbin/openvpn")
-	}
-	for _, p := range try {
-		if fi, err := os.Stat(p); err == nil && !fi.IsDir() {
+	for _, p := range findPlaces() {
+		if fi, err := os.Stat(p); err == nil && fi.Mode().IsRegular() && trusted(p) {
 			return p, nil
 		}
 	}

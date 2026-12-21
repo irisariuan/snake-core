@@ -55,11 +55,17 @@ func install(args []string) error {
 	if err := copyFile(self, installBin, 0o755); err != nil {
 		return err
 	}
-	if ovpn := filepath.Join(filepath.Dir(self), "openvpn"); fileExists(ovpn) && ovpn != installOpenVPN {
+	// The app's openvpn, for the OpenVPN server, goes beside the helper
+	// (ovpnsrv.Find). Without it, or when it cannot be copied, the
+	// helper still runs; only the OpenVPN server says why it cannot
+	// start. An older copy is not kept.
+	if ovpn := filepath.Join(filepath.Dir(self), "openvpn"); regularFile(ovpn) {
 		if err := copyFile(ovpn, installOpenVPN, 0o755); err != nil {
-			return fmt.Errorf("openvpn: %w", err)
+			fmt.Fprintln(os.Stderr, "snaked: openvpn:", err)
+			os.Remove(installOpenVPN)
 		}
-		os.Chown(installOpenVPN, 0, 0)
+	} else {
+		os.Remove(installOpenVPN)
 	}
 	if err := os.MkdirAll(configDir, 0o700); err != nil {
 		return err
@@ -142,8 +148,9 @@ func jobPlist(owner int) string {
 	return b.String()
 }
 
-func fileExists(path string) bool {
-	fi, err := os.Stat(path)
+// regularFile: path is a file, not a link.
+func regularFile(path string) bool {
+	fi, err := os.Lstat(path)
 	return err == nil && fi.Mode().IsRegular()
 }
 
