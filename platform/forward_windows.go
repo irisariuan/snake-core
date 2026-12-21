@@ -68,6 +68,13 @@ import (
 // and the adapter's address, if forwarding is on there, until the next
 // start.
 //
+// Persistent filters are put in place once the Base Filtering Engine
+// starts at boot (WFP's Basic Operation); before that, only boot-time
+// filters apply, which this does not add. That matters only if a
+// forwarding setting outlives a restart of the machine (the
+// SetIpInterfaceEntry documentation does not say) after the helper died
+// with gateway mode on, for the few seconds until the engine starts.
+//
 // What was changed is recorded in the registry first (HKLM, which only
 // administrators can change), so the next start undoes what a helper
 // that died left behind (cleanupForwarding).
