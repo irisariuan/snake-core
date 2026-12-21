@@ -67,7 +67,7 @@ func (s *Server) dest(src, dst netip.AddrPort) (netip.AddrPort, bool) {
 		platform.Addr4.Masked().Contains(a), platform.Addr6.Masked().Contains(a):
 		return dst, false
 	}
-	if own := s.local.Load(); own != nil && (*own)[a] {
+	if s.isLocal(a) {
 		return dst, false
 	}
 	return netip.AddrPortFrom(a, dst.Port()), true

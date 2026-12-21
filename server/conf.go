@@ -7,8 +7,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/irisariuan/snake-core/platform"
 	"net"
 	"net/netip"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -80,7 +82,8 @@ func Fill(c *config.Server) (bool, error) {
 	var used []netip.Addr
 	for i, d := range c.Devices {
 		a, err := netip.ParseAddr(d.Address)
-		if err == nil && network.Contains(a) && a != network.Addr() && a != lastAddr(network) {
+		if err == nil && network.Contains(a) && a != network.Addr() && a != lastAddr(network) &&
+			a != gw.Addr() && !slices.Contains(used, a) {
 			used = append(used, a)
 		} else if d.Address != "" {
 			c.Devices[i].Address = ""
@@ -107,8 +110,21 @@ func Check(c *config.Server) error {
 	if c == nil || !c.On {
 		return nil
 	}
-	_, err := build(c)
-	return err
+	if _, err := build(c); err != nil {
+		return err
+	}
+	// The tunnel network may not be one this computer is on: the
+	// engine tells devices apart by their address, so this computer's
+	// own connections from such an address would count as a device's.
+	gw, _ := gateway(c)
+	if addrs, err := interfaceAddrs(); err == nil {
+		for _, a := range addrs {
+			if p, err := netip.ParsePrefix(a.String()); err == nil && p.Addr().Is4() && p.Masked().Overlaps(gw.Masked()) {
+				return fmt.Errorf("the tunnel network %s overlaps this computer's network %s: pick another", gw.Masked(), p.Masked())
+			}
+		}
+	}
+	return nil
 }
 
 func gateway(c *config.Server) (netip.Prefix, error) {
@@ -119,6 +135,9 @@ func gateway(c *config.Server) (netip.Prefix, error) {
 	gw, err := netip.ParsePrefix(s)
 	if err != nil || !gw.Addr().Is4() || gw.Bits() < 16 || gw.Bits() > 30 || gw.Addr() == gw.Masked().Addr() {
 		return netip.Prefix{}, fmt.Errorf("the tunnel network must be an IPv4 address with a prefix length of 16 to 30, like %s", config.DefaultServerAddress)
+	}
+	if gw.Masked().Overlaps(platform.Addr4.Masked()) {
+		return netip.Prefix{}, fmt.Errorf("the tunnel network %s overlaps the helper's own %s", gw.Masked(), platform.Addr4.Masked())
 	}
 	return gw, nil
 }

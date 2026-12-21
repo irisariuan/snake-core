@@ -121,6 +121,11 @@ type Engine struct {
 	pause Pause
 
 	names *names
+	// devNames are names learned from lookups of the snakey server's
+	// devices. They are kept apart so that a device (which may ask any
+	// resolver it likes) cannot change how this computer's own
+	// connections are matched; only devices' connections read them.
+	devNames *names
 
 	// virtual are resolver addresses that exist only inside the
 	// capture; lookups sent there go to one of real() (SetResolvers).
@@ -157,12 +162,24 @@ func New(p Platform) *Engine {
 		dec:         decide.New(config.Default(), nil),
 		tunnels:     map[string]Tunnel{},
 		names:       newNames(50000),
+		devNames:    newNames(50000),
 		recs:        make([]Record, 0, recordsKept),
 		DialTimeout: 10 * time.Second,
 		HoldTimeout: 10 * time.Second,
 		UDPIdle:     60 * time.Second,
 		setCh:       make(chan struct{}),
 	}
+}
+
+// namesOf is the names an address was looked up by, as app sees them:
+// a device sees its own (devices') lookups first, then this computer's.
+func (e *Engine) namesOf(app config.App, addr netip.Addr) []string {
+	if app.Device != "" {
+		if c := e.devNames.get(addr); c != nil {
+			return c
+		}
+	}
+	return e.names.get(addr)
 }
 
 // SetDevices names the devices of this device's snakey server (package
@@ -682,7 +699,7 @@ func (e *Engine) TCP(src, dst netip.AddrPort, accept func() (net.Conn, error), r
 		reject()
 		return
 	}
-	chain := e.names.get(dst.Addr())
+	chain := e.namesOf(app, dst.Addr())
 	r := e.planWait(decide.Flow{App: app, Names: chain, Dst: dst.Addr(), Network: "tcp", Port: dst.Port()})
 	rec := Record{Time: time.Now(), Network: "tcp", App: app, Dst: dst.String(), Verdict: r.v, Via: r.via}
 	if len(chain) > 0 {
@@ -854,7 +871,7 @@ func (e *Engine) UDP(src, dst netip.AddrPort, in net.Conn) {
 		return
 	}
 	app := e.app("udp", src, dst)
-	chain := e.names.get(dst.Addr())
+	chain := e.namesOf(app, dst.Addr())
 	r := e.planWait(decide.Flow{App: app, Names: chain, Dst: dst.Addr(), Network: "udp", Port: dst.Port()})
 	rec := Record{Time: time.Now(), Network: "udp", App: app, Dst: dst.String(), Verdict: r.v, Via: r.via}
 	if len(chain) > 0 {
@@ -1091,7 +1108,11 @@ func (e *Engine) resolve(app config.App, server netip.AddrPort, network string, 
 	}
 	if a, ok := parseAnswer(resp); ok {
 		for _, addr := range a.addrs {
-			e.names.add(addr, a.chain, a.ttl)
+			if app.Device != "" {
+				e.devNames.add(addr, a.chain, a.ttl)
+			} else {
+				e.names.add(addr, a.chain, a.ttl)
+			}
 			rec.Answers = append(rec.Answers, addr.String())
 		}
 	}

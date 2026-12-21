@@ -436,7 +436,10 @@ func (w *win) ListenControl(network, _ string, c syscall.RawConn) error {
 	idx := w.real.index
 	w.mu.Unlock()
 	if idx == 0 {
-		return nil // no network: nothing to bind to yet
+		// No network yet: an unbound server's replies would follow the
+		// helper's routes into its own capture. Refuse; the server
+		// starts on the next network change.
+		return errors.New("no network yet")
 	}
 	var serr error
 	if err := c.Control(func(fd uintptr) {

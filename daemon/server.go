@@ -145,6 +145,9 @@ func (d *Daemon) serverStatus() *server.Status {
 		return nil
 	}
 	st := d.srv.Status()
+	// The invite holds the knock key and Boa's path: only GET
+	// /v1/server gives it out, not the status every app polls.
+	st.Invite = ""
 	return &st
 }
 

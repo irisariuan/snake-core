@@ -89,7 +89,8 @@ type Server struct {
 	inviteErr atomic.Value
 	// local are this computer's own addresses, which devices may not
 	// reach (see dest); refreshed at start and by NetworkChanged.
-	local atomic.Pointer[map[netip.Addr]bool]
+	local     atomic.Pointer[ownSet]
+	localBusy atomic.Bool
 }
 
 // New makes a server that is off.
@@ -245,21 +246,73 @@ func (s *Server) Close() {
 
 // NetworkChanged looks at this computer's own addresses again (devices
 // may not reach them).
-func (s *Server) NetworkChanged() { s.local.Store(ownAddrs()) }
+func (s *Server) NetworkChanged() { s.refreshLocal() }
+
+// localMaxAge: how long the list of this computer's addresses is
+// trusted. Addresses also change without a network change (a new
+// DHCP lease, a VM bridge, another VPN), and Linux reports no network
+// changes at all.
+const localMaxAge = 3 * time.Second
+
+// ownSet is this computer's addresses at a time; ok is false when they
+// could not be read (then isLocal fails closed).
+type ownSet struct {
+	at    time.Time
+	addrs map[netip.Addr]bool
+	ok    bool
+}
+
+// refreshLocal reads this computer's addresses again. A failed read
+// keeps the previous list.
+func (s *Server) refreshLocal() {
+	m, err := ownAddrs()
+	now := time.Now()
+	if err != nil {
+		if old := s.local.Load(); old != nil && old.ok {
+			s.local.Store(&ownSet{at: now, addrs: old.addrs, ok: true})
+			return
+		}
+		s.local.Store(&ownSet{at: now})
+		return
+	}
+	s.local.Store(&ownSet{at: now, addrs: m, ok: true})
+}
+
+// isLocal tells whether a belongs to this computer. It fails closed: an
+// unknown list counts every address as this computer's.
+func (s *Server) isLocal(a netip.Addr) bool {
+	cur := s.local.Load()
+	if cur == nil || time.Since(cur.at) > localMaxAge {
+		if s.localBusy.CompareAndSwap(false, true) {
+			s.refreshLocal()
+			s.localBusy.Store(false)
+		}
+		if c := s.local.Load(); c != nil {
+			cur = c
+		}
+	}
+	if cur == nil || !cur.ok {
+		return true
+	}
+	return cur.addrs[a]
+}
 
 // interfaceAddrs lists this computer's addresses; tests replace it.
 var interfaceAddrs = net.InterfaceAddrs
 
 // ownAddrs are the addresses of this computer's interfaces.
-func ownAddrs() *map[netip.Addr]bool {
+func ownAddrs() (map[netip.Addr]bool, error) {
+	addrs, err := interfaceAddrs()
+	if err != nil {
+		return nil, err
+	}
 	m := map[netip.Addr]bool{}
-	addrs, _ := interfaceAddrs()
 	for _, a := range addrs {
 		if p, err := netip.ParsePrefix(a.String()); err == nil {
 			m[p.Addr().Unmap()] = true
 		}
 	}
-	return &m
+	return m, nil
 }
 
 func hashOf(c *config.Server, base bool) string {
@@ -370,7 +423,7 @@ func (s *Server) start(c *config.Server) (func(), error) {
 	// s.live is set only once every listener is up, so a server that
 	// fails to start names no devices (a device that connects in the
 	// moment between is refused and tries again).
-	s.local.Store(ownAddrs())
+	s.refreshLocal()
 	ep := &tunnel.Endpoint{
 		Identity: b.id,
 		Allow:    allow,
@@ -471,7 +524,12 @@ func (s *Server) start(c *config.Server) (func(), error) {
 		hs := &http.Server{
 			Handler:           cdn.Handler(c.WSPath, ep),
 			ReadHeaderTimeout: 10 * time.Second,
-			ErrorLog:          slog.NewLogLogger(slog.DiscardHandler, slog.LevelError),
+			// Nobody may hold a connection open between requests for
+			// long (WebSocket sessions are taken over, so this does not
+			// limit them).
+			IdleTimeout:    60 * time.Second,
+			MaxHeaderBytes: 16 << 10,
+			ErrorLog:       slog.NewLogLogger(slog.DiscardHandler, slog.LevelError),
 		}
 		go hs.Serve(tln)
 		closers = append(closers, func() { hs.Close() })
