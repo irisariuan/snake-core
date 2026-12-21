@@ -168,7 +168,7 @@ if ($up) {
   # tells. The same from its own address is the control.
   dev lookup "server=198.18.0.2&name=spoof-outside.github.com&from=10.99.0.2" | Out-Null
   dev lookup "server=198.18.0.2&name=spoof-own.github.com&from=10.77.0.1" | Out-Null
-  dev lookup "server=198.18.0.2&name=spoof-control.github.com&from=10.77.0.2" | Out-Null
+  dev lookup "server=198.18.0.2&name=spoof-control.github.com" | Out-Null
   $names = api GET /v1/records
   check "gateway: a lookup from the device's address is seen (control)" ((count $names 'spoof-control.github.com') -gt 0) $true
   check "gateway: none from an address outside its network" (count $names 'spoof-outside.github.com') 0
