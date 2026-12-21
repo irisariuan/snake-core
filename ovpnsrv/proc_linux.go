@@ -2,9 +2,11 @@ package ovpnsrv
 
 import (
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"syscall"
 
 	"golang.org/x/sys/unix"
@@ -45,6 +47,9 @@ func prepareDev() error {
 
 // removeDev removes openvpn's interface (after openvpn has gone).
 func removeDev() {
+	if _, err := net.InterfaceByName(linuxDev); err != nil {
+		return
+	}
 	exec.Command("ip", "link", "delete", linuxDev).Run()
 }
 
@@ -63,11 +68,30 @@ func childAttr() *syscall.SysProcAttr {
 	return &syscall.SysProcAttr{Pdeathsig: syscall.SIGTERM}
 }
 
-// exeName is the program process pid runs ("": none).
-func exeName(pid int) string {
-	p, err := os.Readlink(fmt.Sprintf("/proc/%d/exe", pid))
+// procID tells process pid apart from any other with that pid, before
+// or after: this boot, its start time, its program ("": none).
+func procID(pid int) string {
+	exe, err := os.Readlink(fmt.Sprintf("/proc/%d/exe", pid))
 	if err != nil {
 		return ""
 	}
-	return filepath.Base(p)
+	boot, err := os.ReadFile("/proc/sys/kernel/random/boot_id")
+	if err != nil {
+		return ""
+	}
+	stat, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+	if err != nil {
+		return ""
+	}
+	// After the name (which may hold spaces and parentheses): field 3
+	// on; the start time is field 22 (proc_pid_stat(5)).
+	i := strings.LastIndexByte(string(stat), ')')
+	if i < 0 {
+		return ""
+	}
+	f := strings.Fields(string(stat)[i+1:])
+	if len(f) < 20 {
+		return ""
+	}
+	return strings.TrimSpace(string(boot)) + " " + f[19] + " " + strings.TrimSuffix(exe, " (deleted)")
 }

@@ -4,7 +4,6 @@ import (
 	"crypto/rand"
 	"fmt"
 	"os/exec"
-	"path/filepath"
 	"sync"
 	"syscall"
 	"unsafe"
@@ -120,17 +119,6 @@ func (c *child) release() {
 	}
 }
 
-// exeName is the program process pid runs ("": none).
-func exeName(pid int) string {
-	p, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, uint32(pid))
-	if err != nil {
-		return ""
-	}
-	defer windows.CloseHandle(p)
-	buf := make([]uint16, windows.MAX_LONG_PATH)
-	n := uint32(len(buf))
-	if err := windows.QueryFullProcessImageName(p, 0, &buf[0], &n); err != nil {
-		return ""
-	}
-	return filepath.Base(windows.UTF16ToString(buf[:n]))
-}
+// procID: none on Windows, so no openvpn is ended by its pid file: the
+// job ends openvpn with the helper.
+func procID(int) string { return "" }

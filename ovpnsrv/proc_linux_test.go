@@ -1,0 +1,44 @@
+package ovpnsrv
+
+import (
+	"os"
+	"os/exec"
+	"strconv"
+	"testing"
+	"time"
+)
+
+// Only the very process in the pid file is ended, never another that
+// got its pid later.
+func TestKillStaleOnlyThatProcess(t *testing.T) {
+	dir := t.TempDir()
+	for _, same := range []bool{false, true} {
+		cmd := exec.Command("sleep", "30")
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan struct{})
+		go func() { cmd.Wait(); close(done) }()
+		id := procID(cmd.Process.Pid)
+		if id == "" {
+			t.Fatal("no process identity")
+		}
+		if !same {
+			id = "another " + id
+		}
+		os.WriteFile(dir+"/openvpn.pid", []byte(strconv.Itoa(cmd.Process.Pid)+"\n"+id+"\n"), 0o600)
+		New(Options{Dir: dir})
+		select {
+		case <-done:
+			if !same {
+				t.Error("another process was ended")
+			}
+		case <-time.After(time.Second):
+			if same {
+				t.Error("the left-over process still runs")
+			}
+			cmd.Process.Kill()
+			<-done
+		}
+	}
+}

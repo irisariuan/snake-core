@@ -21,15 +21,12 @@ func ownInterface(name string) bool { return strings.HasPrefix(name, "utun") }
 // ended at the next start (its pid file).
 func childAttr() *syscall.SysProcAttr { return nil }
 
-// exeName is the program process pid runs ("": none).
-func exeName(pid int) string {
-	out, err := exec.Command("/bin/ps", "-p", strconv.Itoa(pid), "-o", "comm=").Output()
+// procID tells process pid apart from any other with that pid: its
+// start time and program, as ps(1) shows them ("": none).
+func procID(pid int) string {
+	out, err := exec.Command("/bin/ps", "-p", strconv.Itoa(pid), "-o", "lstart=,comm=").Output()
 	if err != nil {
 		return ""
 	}
-	s := strings.TrimSpace(string(out))
-	if i := strings.LastIndexByte(s, '/'); i >= 0 {
-		s = s[i+1:]
-	}
-	return s
+	return strings.TrimSpace(string(out))
 }

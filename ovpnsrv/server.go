@@ -167,8 +167,9 @@ func (s *Server) Apply(c config.OpenVPN) error {
 	// An openvpn a helper left running (on Linux it outlives the helper
 	// once it has dropped root, which clears the parent-death signal)
 	// ends here, also when the server stays off.
-	s.killStale()
-	removeDev()
+	if s.killStale() {
+		removeDev() // its interface (openvpn's own goes when it stops)
+	}
 	s.mu.Lock()
 	s.conf = c
 	s.err = ""
@@ -276,27 +277,43 @@ func writeCCD(ccd string, cl config.OpenVPNClient, p netip.Prefix) error {
 	return os.Rename(tmp, filepath.Join(ccd, cl.CN))
 }
 
-// pidFile holds the pid of the openvpn the helper runs: one left by a
-// helper that ended without stopping it is ended at the next start.
+// pidFile holds the pid of the openvpn the helper runs, with what
+// tells that process apart from a later one with the same pid
+// (procID): one left by a helper that ended without stopping it is
+// ended at the next start.
 func (s *Server) pidFile() string { return filepath.Join(s.o.Dir, "openvpn.pid") }
 
-func (s *Server) killStale() {
+func (s *Server) writePid(pid int) {
+	id := procID(pid)
+	if id == "" {
+		return // cannot be told apart later: not killed then
+	}
+	os.WriteFile(s.pidFile(), []byte(strconv.Itoa(pid)+"\n"+id+"\n"), 0o600)
+}
+
+// killStale ends the openvpn named by the pid file, if that very
+// process still runs, and says whether it did.
+func (s *Server) killStale() bool {
 	b, err := os.ReadFile(s.pidFile())
 	if err != nil {
-		return
+		return false
 	}
 	os.Remove(s.pidFile())
-	pid, err := strconv.Atoi(strings.TrimSpace(string(b)))
-	if err != nil || pid <= 0 || !strings.HasPrefix(exeName(pid), "openvpn") {
-		return
+	pidText, id, ok := strings.Cut(strings.TrimSpace(string(b)), "\n")
+	pid, err := strconv.Atoi(pidText)
+	if !ok || err != nil || pid <= 0 || id == "" || procID(pid) != id {
+		return false
 	}
-	if p, err := os.FindProcess(pid); err == nil {
-		s.o.Logf("openvpn: ending the openvpn (%d) left from before", pid)
-		p.Kill()
-		for i := 0; i < 50 && strings.HasPrefix(exeName(pid), "openvpn"); i++ {
-			time.Sleep(100 * time.Millisecond)
-		}
+	p, err := os.FindProcess(pid)
+	if err != nil {
+		return false
 	}
+	s.o.Logf("openvpn: ending the openvpn (%d) left from before", pid)
+	p.Kill()
+	for i := 0; i < 50 && procID(pid) == id; i++ {
+		time.Sleep(100 * time.Millisecond)
+	}
+	return true
 }
 
 func (s *Server) stop() {
@@ -508,7 +525,7 @@ func (s *Server) once(ctx context.Context, bin, conf string, self netip.Addr) (e
 	if err := <-startErr; err != nil {
 		return fmt.Errorf("start openvpn: %w", err)
 	}
-	os.WriteFile(s.pidFile(), []byte(strconv.Itoa(cmd.Process.Pid)+"\n"), 0o600)
+	s.writePid(cmd.Process.Pid)
 	defer os.Remove(s.pidFile())
 	stop := func() {
 		ch.terminate()
