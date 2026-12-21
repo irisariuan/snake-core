@@ -255,8 +255,8 @@ const openvpnFeatures = "OpenVPN,Drivers,Drivers.OvpnDco,Drivers.TAPWindows6"
 // (hex), when the helper's build sets it (-ldflags -X
 // main.openvpnMSISHA256=...). The installer is in the folder this
 // program (and wintun.dll) is installed from, so whoever could change
-// it could change this program too; its signature is checked either
-// way.
+// it could change this program too. Its signature is checked either
+// way (any signer Windows trusts).
 var (
 	openvpnMSIVersion = "2.7.10"
 	openvpnMSISHA256  = ""
@@ -275,8 +275,15 @@ func installOpenVPN(self string) error {
 		if !older(openvpnVersion(p), openvpnMSIVersion) {
 			return nil
 		}
-		if ovpnsrv.Registered() != "" {
-			features = "" // an upgrade of OpenVPN's own install
+		// Upgrade OpenVPN's own install without changing its features,
+		// only when it is the one the helper runs: the installer
+		// upgrades the registered folder.
+		if r := ovpnsrv.Registered(); r != "" {
+			rr, err := filepath.EvalSymlinks(r)
+			if err != nil || !strings.EqualFold(filepath.Clean(rr), filepath.Clean(p)) {
+				return fmt.Errorf("OpenVPN is installed in %s; the helper runs it only from Program Files: install OpenVPN there", filepath.Dir(r))
+			}
+			features = ""
 		}
 	} else if r := ovpnsrv.Registered(); r != "" {
 		return fmt.Errorf("OpenVPN is installed in %s; the helper runs it only from Program Files: install OpenVPN there", filepath.Dir(r))

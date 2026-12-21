@@ -29,9 +29,9 @@ import (
 func TestRealServer(t *testing.T) {
 	bin, err := Find()
 	if err != nil || os.Geteuid() != 0 || runtime.GOOS == "windows" {
-		if os.Getenv("SNAKE_OPENVPN") != "" {
+		if testProgram != "" {
 			// CI asked for this test: a skip would pass unseen.
-			t.Fatalf("SNAKE_OPENVPN is set but the test cannot run (root: %v, %v)", os.Geteuid() == 0, err)
+			t.Fatalf("SNAKE_TEST_OPENVPN is set but the test cannot run (root: %v, %v)", os.Geteuid() == 0, err)
 		}
 		t.Skip("needs root and the openvpn program")
 	}

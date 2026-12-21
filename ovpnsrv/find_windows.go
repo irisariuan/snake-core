@@ -82,7 +82,3 @@ func programRoots() []string {
 // Registered is the openvpn program OpenVPN's installer recorded, or ""
 // when OpenVPN is not installed.
 func Registered() string { return registryOpenVPN() }
-
-// childEnv: the service's own environment (openvpn.exe points OpenSSL
-// at its own folder when OPENSSL_CONF is not set; openvpn win32.c).
-func childEnv() []string { return nil }

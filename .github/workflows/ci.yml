@@ -253,7 +253,7 @@ jobs:
           P=$(brew --prefix)
           export CGO_CXXFLAGS="-I$P/include -I$P/opt/openssl@3/include"
           export CGO_LDFLAGS="-L$P/lib -L$P/opt/openssl@3/lib"
-          sudo env "PATH=$PATH" "CGO_CXXFLAGS=$CGO_CXXFLAGS" "CGO_LDFLAGS=$CGO_LDFLAGS" SNAKE_OPENVPN=/tmp/openvpn \
+          sudo env "PATH=$PATH" "CGO_CXXFLAGS=$CGO_CXXFLAGS" "CGO_LDFLAGS=$CGO_LDFLAGS" SNAKE_TEST_OPENVPN=/tmp/openvpn \
             go test -tags openvpn3 -count=1 -v -run TestRealServer ./ovpnsrv
 
   windows:

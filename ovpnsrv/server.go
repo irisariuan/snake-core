@@ -107,13 +107,18 @@ func New(o Options) *Server {
 	return s
 }
 
-// Find is the openvpn program: SNAKE_OPENVPN (tests), else the first
+// testProgram is the openvpn program the package's tests name
+// (SNAKE_TEST_OPENVPN, read only in tests: the root/SYSTEM helper and
+// its elevated installer take no program from the environment).
+var testProgram string
+
+// Find is the openvpn program: the tests' own, else the first
 // of the places this system's helper keeps it (findPlaces: the one
 // installed with the helper first) that only root or the
 // administrators can change, as the helper runs it with their rights.
 func Find() (string, error) {
-	if p := os.Getenv("SNAKE_OPENVPN"); p != "" {
-		return p, nil
+	if testProgram != "" {
+		return testProgram, nil
 	}
 	for _, p := range findPlaces() {
 		if real, ok := trusted(p); ok {

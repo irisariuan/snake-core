@@ -42,8 +42,14 @@ git clone --quiet --depth 1 --branch "$tag" https://github.com/OpenVPN/openvpn.g
 [ "$(git -C "$src" rev-parse HEAD)" = "$commit" ] || { echo "$src is not openvpn $tag" >&2; exit 1; }
 cd "$src"
 autoreconf -fi >/dev/null
-extra=""
-[ "$(uname)" = Linux ] && extra="--disable-dco"
+# The tools openvpn runs as root are the system's own (configure would
+# take the first on the build machine's PATH), and no dns-updown script
+# from the install prefix runs by default.
+extra="--disable-dns-updown-by-default"
+case "$(uname)" in
+Linux) extra="$extra --disable-dco" ;;
+Darwin) extra="$extra IFCONFIG=/sbin/ifconfig ROUTE=/sbin/route" ;;
+esac
 ./configure --quiet --disable-lzo --disable-lz4 --disable-plugins --disable-debug $extra \
 	OPENSSL_CFLAGS="-I$OPENSSL_INC" \
 	OPENSSL_LIBS="$OPENSSL_LIB/libssl.a $OPENSSL_LIB/libcrypto.a" >/dev/null
