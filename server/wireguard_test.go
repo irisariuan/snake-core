@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"net"
 	"net/netip"
@@ -153,6 +154,10 @@ func TestWireGuardClients(t *testing.T) {
 		t.Errorf("an open connection did not outlive the changes: %v", err)
 	}
 
+	// The freed address is not the next client's.
+	if _, err := AddWireGuardClient(&w.conf, "new", "127.0.0.1"); err != nil || w.conf.Clients[1].Address != "10.97.0.4" {
+		t.Errorf("after 10.97.0.3 was freed: %v %+v", err, w.conf.Clients)
+	}
 	w.conf.On = false
 	w.apply()
 	if _, ok := w.srv.Device(netip.MustParseAddr("10.97.0.2")); ok || w.srv.Status().Running {
@@ -224,6 +229,58 @@ func TestWireGuardPortTaken(t *testing.T) {
 	w.srv.recheck()
 	if st := w.srv.Status(); !st.Running {
 		t.Errorf("status after leaving it %+v", st)
+	}
+}
+
+// Without IPv6 the server runs on IPv4, and keeps its port when it gets
+// new sockets.
+func TestWireGuardRebindWithoutIPv6(t *testing.T) {
+	w := newWGWorld(t)
+	w.srv.halt(nil)
+	w.srv.o.Control = func(network, _ string, _ syscall.RawConn) error {
+		if network == "udp6" {
+			return syscall.EAFNOSUPPORT
+		}
+		return nil
+	}
+	w.srv.recheck()
+	for range 2 {
+		if err := w.srv.Rebind(); err != nil {
+			t.Fatal(err)
+		}
+		c, err := net.ListenPacket("udp4", fmt.Sprintf(":%d", w.conf.Port))
+		if err == nil {
+			c.Close()
+			t.Fatal("the server left its port")
+		}
+	}
+}
+
+func TestWireGuardAddresses(t *testing.T) {
+	c := config.WireGuard{Network: "10.0.0.0/29"}
+	FillWireGuard(&c)
+	add := func() string {
+		if _, err := AddWireGuardClient(&c, "x", "h"); err != nil {
+			return ""
+		}
+		return c.Clients[len(c.Clients)-1].Address
+	}
+	for _, want := range []string{"10.0.0.2", "10.0.0.3", "10.0.0.4", "10.0.0.5", "10.0.0.6", ""} {
+		if got := add(); got != want {
+			t.Fatalf("got %q, want %q", got, want)
+		}
+	}
+	c.Clients = c.Clients[2:]
+	if got := add(); got != "10.0.0.2" {
+		t.Fatalf("wrapped to %q", got)
+	}
+	c.Clients, c.Network = nil, "10.1.0.0/24"
+	if got := add(); got != "10.1.0.2" {
+		t.Fatalf("another network: %q", got)
+	}
+	c.PrivateKey = "no key"
+	if _, err := FillWireGuard(&c); err == nil {
+		t.Fatal("a bad key was accepted")
 	}
 }
 

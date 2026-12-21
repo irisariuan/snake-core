@@ -121,6 +121,10 @@ type WireGuard struct {
 	// PrivateKey is the server's (made when it is first needed).
 	PrivateKey string            `json:"private_key,omitempty"`
 	Clients    []WireGuardClient `json:"clients,omitempty"`
+	// LastAddress is the address given out last. The next client gets
+	// one after it, not one just freed: what was still on its way to a
+	// removed client must not reach another.
+	LastAddress string `json:"last_address,omitempty"`
 }
 
 // WireGuardClient is a device the WireGuard server lets in. Its private

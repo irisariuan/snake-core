@@ -251,6 +251,7 @@ func (d *Daemon) SetServer(c *config.Server, sent SentParts, revision string) er
 		c.WireGuard = cloneServer(old).WireGuard
 	}
 	c.WireGuard.Clients = slices.Clone(old.WireGuard.Clients)
+	c.WireGuard.LastAddress = old.WireGuard.LastAddress
 	c.OpenVPN.Clients = slices.Clone(old.OpenVPN.Clients)
 	c.OpenVPN.Revoked = slices.Clone(old.OpenVPN.Revoked)
 	err := d.setServerLocked(c)

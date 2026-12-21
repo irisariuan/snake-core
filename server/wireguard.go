@@ -108,10 +108,11 @@ func NewWireGuard(o Options) *WireGuard {
 func (w *WireGuard) CannotRun() bool { return w.o.Control == nil }
 
 // FillWireGuard makes the server's key if c lacks it, and says whether it
-// did.
+// did. A key that is no key is an error.
 func FillWireGuard(c *config.WireGuard) (bool, error) {
 	if c.PrivateKey != "" {
-		return false, nil
+		_, err := wgKey(c.PrivateKey)
+		return false, err
 	}
 	k, err := ecdh.X25519().GenerateKey(rand.Reader)
 	if err != nil {
@@ -155,14 +156,8 @@ func AddWireGuardClient(c *config.WireGuard, name, host string) (string, error) 
 	if err != nil {
 		return "", err
 	}
-	used := []netip.Addr{}
-	for _, cl := range c.Clients {
-		if a, err := netip.ParseAddr(cl.Address); err == nil {
-			used = append(used, a)
-		}
-	}
 	gw := wgGateway(p)
-	a, err := nextAddress(gw, used)
+	a, err := wgNextAddress(c, p)
 	if err != nil {
 		return "", err
 	}
@@ -170,6 +165,7 @@ func AddWireGuardClient(c *config.WireGuard, name, host string) (string, error) 
 	if err != nil {
 		return "", err
 	}
+	c.LastAddress = a.String()
 	c.Clients = append(c.Clients, config.WireGuardClient{Name: strings.TrimSpace(name), PublicKey: wgPublic(k), Address: a.String()})
 	return fmt.Sprintf(`[Interface]
 PrivateKey = %s
@@ -183,6 +179,30 @@ Endpoint = %s
 PersistentKeepalive = 25
 `, base64.StdEncoding.EncodeToString(k.Bytes()), a, wgAddr6(a), gw.Addr(), wgPublic(srv),
 		net.JoinHostPort(host, strconv.Itoa(c.UDPPort()))), nil
+}
+
+// wgNextAddress is the first free address after the last one given out,
+// or else the first free one at all.
+func wgNextAddress(c *config.WireGuard, p netip.Prefix) (netip.Addr, error) {
+	used := map[netip.Addr]bool{}
+	for _, cl := range c.Clients {
+		if a, err := netip.ParseAddr(cl.Address); err == nil {
+			used[a] = true
+		}
+	}
+	first := p.Addr().Next().Next() // after the server's own
+	starts := []netip.Addr{first}
+	if last, err := netip.ParseAddr(c.LastAddress); err == nil && p.Contains(last) && !last.Less(first) {
+		starts = []netip.Addr{last.Next(), first}
+	}
+	for _, a := range starts {
+		for ; a.IsValid() && a.Less(lastAddr(p)); a = a.Next() {
+			if !used[a] {
+				return a, nil
+			}
+		}
+	}
+	return netip.Addr{}, fmt.Errorf("wireguard: no free address left in %s", p)
 }
 
 // goodHost: a name or address, without a port, that can stand in the
@@ -205,7 +225,7 @@ func wgGateway(p netip.Prefix) netip.Prefix { return netip.PrefixFrom(p.Addr().N
 
 // wgNet6 is where clients get an IPv6 address, the last four bytes their
 // IPv4 one. The server carries no IPv6: with an address, the clients'
-// IPv6 comes here and is refused at once, instead of going around the
+// IPv6 comes here and is refused, instead of going around the
 // policies (without one, some systems leave IPv6 out of the tunnel).
 var wgNet6 = netip.MustParseAddr("fd53:6e61:6b66::")
 
@@ -245,7 +265,7 @@ func (w *WireGuard) Apply(c config.WireGuard) error {
 	w.watchOnce.Do(func() { go w.watch() })
 	if run != nil {
 		same := old
-		same.Clients = c.Clients
+		same.Clients, same.LastAddress = c.Clients, c.LastAddress
 		if reflect.DeepEqual(same, c) {
 			err := w.setClients(run, &c, old.Clients)
 			if err == nil {
@@ -371,7 +391,14 @@ func (w *WireGuard) open(c *config.WireGuard) (*wgRun, error) {
 	if w.o.Mark != 0 {
 		bind = conn.NewStdNetBind()
 	}
-	dev := device.NewDevice(t, bind, &device.Logger{Verbosef: device.DiscardLogf, Errorf: func(f string, a ...any) { w.o.Logf("wireguard server: "+f, a...) }})
+	// What keeps it from starting is returned, and in the status: not
+	// logged as well at each new try (recheck).
+	var up atomic.Bool
+	dev := device.NewDevice(t, bind, &device.Logger{Verbosef: device.DiscardLogf, Errorf: func(f string, a ...any) {
+		if up.Load() {
+			w.o.Logf("wireguard server: "+f, a...)
+		}
+	}})
 	run := &wgRun{dev: dev, stk: stk}
 	var b strings.Builder
 	fmt.Fprintf(&b, "private_key=%s\nlisten_port=%d\n", hex.EncodeToString(key.Bytes()), c.UDPPort())
@@ -394,6 +421,7 @@ func (w *WireGuard) open(c *config.WireGuard) (*wgRun, error) {
 		run.close()
 		return nil, fmt.Errorf("UDP port %d: %w", c.UDPPort(), err)
 	}
+	up.Store(true)
 	return run, nil
 }
 
