@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"runtime"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -88,7 +89,9 @@ func TestServerAPIKeepsKeysInside(t *testing.T) {
 	if !bytes.Contains(file, []byte("PRIVATE KEY")) {
 		t.Fatal("the server's file has no key")
 	}
-	if fi, _ := os.Stat(config.ServerPath(path)); fi.Mode().Perm() != 0o600 {
+	// Windows has no mode bits (Go reports 0666); there the folder's
+	// access list, set by the installer, keeps the file private.
+	if fi, _ := os.Stat(config.ServerPath(path)); runtime.GOOS != "windows" && fi.Mode().Perm() != 0o600 {
 		t.Errorf("the server's file is %v, want 0600", fi.Mode().Perm())
 	}
 	main, _ := os.ReadFile(path)

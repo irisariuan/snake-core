@@ -223,15 +223,16 @@ func TestEverySocketIsControlled(t *testing.T) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	got := strings.Join(w.controls, " ")
-	// Viper udp4, Mamba udp4 (+ udp6 where the machine has IPv6),
-	// Cobra tcp4, Boa tcp4.
-	for _, want := range []string{"udp4", "tcp4"} {
-		if !strings.Contains(got, want) {
-			t.Errorf("Control saw %q, want %s among them", got, want)
-		}
+	// Viper and Mamba on UDP, Cobra and Boa on TCP. A host-less address
+	// is one dual-stack socket (seen as udp6/tcp6) where the machine has
+	// IPv6, an IPv4 one (udp4/tcp4) where it has not; Mamba adds udp4.
+	udp := strings.Count(got, "udp4") + strings.Count(got, "udp6")
+	tcp := strings.Count(got, "tcp4") + strings.Count(got, "tcp6")
+	if udp < 2 {
+		t.Errorf("Control saw %d UDP listeners (%q), want Viper and Mamba", udp, got)
 	}
-	if n := strings.Count(got, "tcp4"); n != 2 {
-		t.Errorf("Control saw %d TCP listeners (%q), want Cobra and Boa", n, got)
+	if tcp != 2 {
+		t.Errorf("Control saw %d TCP listeners (%q), want Cobra and Boa", tcp, got)
 	}
 }
 
