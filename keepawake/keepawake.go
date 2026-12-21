@@ -18,6 +18,10 @@ import (
 	"time"
 )
 
+// ErrCannot: this system has nothing that keeps it awake; trying again
+// does not help.
+var ErrCannot = errors.New("keep awake: this system has nothing for it")
+
 // holdFn is hold (tests replace it).
 var holdFn = hold
 

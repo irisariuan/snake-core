@@ -63,6 +63,8 @@ type Daemon struct {
 	rules         []inbound.Rule // the firewall rules last set
 	rulesSet      bool
 	servingClosed bool
+	awakeTimer    *time.Timer // the next try for a lost or refused lock
+	awakeTries    int
 	logf          func(string, ...any)
 
 	// applying is held for a whole apply, so two never interleave;

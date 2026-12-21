@@ -114,11 +114,11 @@ func (d *Daemon) startServer() {
 		d.mu.Lock()
 		d.srvLoadErr = err.Error()
 		d.mu.Unlock()
-		d.serving(nil)
+		go d.clearRules()
 		return
 	}
 	if c == nil {
-		d.serving(nil)
+		go d.clearRules()
 		return
 	}
 	// A file written by hand may say just "on": the keys are made now

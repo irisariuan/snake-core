@@ -14,6 +14,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/irisariuan/snake-core/config"
 	"github.com/irisariuan/snake-core/engine"
@@ -189,20 +190,32 @@ func TestServingAwakeAndFirewall(t *testing.T) {
 	// says so, and the next wake tries again.
 	fake := d.awake.(*fakeAwake)
 	fake.Release()
-	fake.lost()
-	if !d.awake.Held() || !d.Server().Serving.Awake {
-		t.Error("a lost lock was not taken again")
+	awake := func(what string) {
+		t.Helper()
+		for i := 0; i < 500; i++ {
+			if s := d.Server().Serving; s.Awake && s.AwakeError == "" && d.awake.Held() {
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		t.Fatalf("%s: not taken again: %+v", what, d.Server().Serving)
 	}
+	fake.lost()
+	awake("lost")
 	fake.fail(errors.New("refused"))
 	d.renewAwake()
 	if s := d.Server().Serving; s.Awake || s.AwakeError != "refused" {
 		t.Errorf("after a refused lock: %+v", s)
 	}
+	time.Sleep(20 * time.Millisecond) // refused a few times
 	fake.fail(nil)
-	d.renewAwake()
-	if s := d.Server().Serving; !s.Awake || s.AwakeError != "" {
-		t.Errorf("after the next wake: %+v", s)
+	awake("refused")
+	set(true) // sleep allowed just as the lock is lost
+	fake.lost()
+	if s := d.Server().Serving; s.Awake || s.AwakeError != "" {
+		t.Errorf("no lock wanted: %+v", s)
 	}
+	set(false)
 
 	d.stopServing()
 	if d.awake.Held() {

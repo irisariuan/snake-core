@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"errors"
 	"os"
 	"slices"
 	"time"
@@ -84,28 +85,56 @@ func (d *Daemon) stopServing() {
 	d.srvMu.Lock()
 	defer d.srvMu.Unlock()
 	d.servingClosed = true
-	d.awake.Release()
+	d.holdAwake(nil)
+	if d.rulesSet && len(d.rules) == 0 {
+		return // none there
+	}
 	if err := setInbound(ServingRules, nil); err != nil {
 		d.logf("%v", err)
 	}
 }
 
-// holdAwake keeps the computer awake if c serves and does not allow
-// sleep, and lets it sleep otherwise.
+// wantsAwake: c serves and does not allow sleep.
+func wantsAwake(c *config.Server) bool {
+	return c != nil && !c.AllowSleep && (c.On || c.Gateway.On || c.OpenVPN.On)
+}
+
+// holdAwake keeps the computer awake if c wants it, and lets it sleep
+// otherwise. A refused lock is tried again later. Called with d.srvMu
+// held.
 func (d *Daemon) holdAwake(c *config.Server) (awake bool, trouble string) {
-	if c == nil || c.AllowSleep || !(c.On || c.Gateway.On || c.OpenVPN.On) {
+	if d.awakeTimer != nil {
+		d.awakeTimer.Stop()
+		d.awakeTimer = nil
+	}
+	if !wantsAwake(c) {
 		d.awake.Release()
+		d.awakeTries = 0
 		return false, ""
 	}
-	if err := d.awake.Hold(awakeWhy); err != nil {
-		d.logf("%v", err)
-		return false, err.Error()
+	err := d.awake.Hold(awakeWhy)
+	if err == nil {
+		d.awakeTries = 0
+		return true, ""
 	}
-	return true, ""
+	if d.awakeTries == 0 {
+		d.logf("%v", err) // the first of a row; the status has the rest
+	}
+	if !errors.Is(err, keepawake.ErrCannot) {
+		d.retryAwake()
+	}
+	return false, err.Error()
+}
+
+// retryAwake takes the lock anew later: after awakeRetry, then twice as
+// long each time, up to 32 times that. Called with d.srvMu held.
+func (d *Daemon) retryAwake() {
+	d.awakeTimer = time.AfterFunc(awakeRetry<<min(d.awakeTries, 5), d.renewAwake)
+	d.awakeTries++
 }
 
 // renewAwake takes the lock anew: after the computer woke, or after the
-// lock was lost.
+// lock was lost or refused.
 func (d *Daemon) renewAwake() {
 	d.srvMu.Lock()
 	defer d.srvMu.Unlock()
@@ -116,29 +145,43 @@ func (d *Daemon) renewAwake() {
 	c := d.srvConf
 	d.mu.Unlock()
 	d.awake.Release()
-	awake, trouble := d.holdAwake(c)
-	d.mu.Lock()
-	d.servingSt.Awake, d.servingSt.AwakeError = awake, trouble
-	d.mu.Unlock()
+	d.setAwakeStatus(d.holdAwake(c))
 }
 
 // lostAwake: what kept the computer awake ended by itself. The status
 // says so, and the lock is taken again after a while.
 func (d *Daemon) lostAwake() {
 	d.srvMu.Lock()
-	lost := !d.servingClosed && !d.awake.Held() // not taken again meanwhile
-	if lost {
+	defer d.srvMu.Unlock()
+	d.mu.Lock()
+	c := d.srvConf
+	d.mu.Unlock()
+	if d.servingClosed || !wantsAwake(c) || d.awake.Held() || d.awakeTimer != nil {
+		return // not wanted any more, or taken care of meanwhile
+	}
+	d.logf("keep awake: the system's lock ended; trying again")
+	d.setAwakeStatus(false, "keep awake: the system's lock ended; trying again")
+	d.retryAwake()
+}
+
+func (d *Daemon) setAwakeStatus(awake bool, trouble string) {
+	d.mu.Lock()
+	d.servingSt.Awake, d.servingSt.AwakeError = awake, trouble
+	d.mu.Unlock()
+}
+
+// clearRules removes, in the background, the firewall rules a helper
+// that died left, when this one serves nothing: routing need not wait
+// for it.
+func (d *Daemon) clearRules() {
+	d.srvMu.Lock()
+	defer d.srvMu.Unlock()
+	if !d.rulesSet {
 		d.mu.Lock()
-		d.servingSt.Awake, d.servingSt.AwakeError = false, "keep awake: the system's lock ended; trying again"
+		c := d.srvConf
 		d.mu.Unlock()
+		d.serving(c)
 	}
-	d.srvMu.Unlock()
-	if !lost {
-		return
-	}
-	d.logf("keep awake: the system's lock ended; trying again in %v", awakeRetry)
-	time.Sleep(awakeRetry)
-	d.renewAwake()
 }
 
 func sameRule(a, b inbound.Rule) bool {

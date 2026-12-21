@@ -1,7 +1,7 @@
 package keepawake
 
 import (
-	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"strconv"
@@ -22,7 +22,7 @@ func hold(why string) (func(), <-chan struct{}, error) {
 		}
 	}
 	if inhibit == "" {
-		return nil, nil, errors.New("keep awake: no systemd-inhibit on this system")
+		return nil, nil, fmt.Errorf("%w (no systemd-inhibit)", ErrCannot)
 	}
 	tail := "/usr/bin/tail"
 	if _, err := os.Stat(tail); err != nil {
