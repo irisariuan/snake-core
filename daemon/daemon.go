@@ -48,6 +48,9 @@ type Daemon struct {
 	// held while it is changed.
 	srvMu   sync.Mutex
 	srvConf *config.Server
+	// srvID and srvRev name srvConf as it is now (ServerView.Revision).
+	srvID  string
+	srvRev int
 	// waits is the server waiting for a device to pair (serverpair.go).
 	waits waitStore
 	// pairListen is where to wait for devices (tests; "": pair.Port

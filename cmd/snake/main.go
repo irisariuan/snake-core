@@ -34,11 +34,13 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
 	"text/tabwriter"
 	"time"
+	"unicode"
 
 	"github.com/irisariuan/snake-core/config"
 	"github.com/irisariuan/snake-core/internal/buildversion"
@@ -65,7 +67,7 @@ func main() {
 		args = []string{"status"}
 	}
 	if err := run(args[0], args[1:]); err != nil {
-		fmt.Fprintln(os.Stderr, "snake:", err)
+		fmt.Fprintln(os.Stderr, "snake:", clean(err.Error()))
 		os.Exit(1)
 	}
 }
@@ -152,11 +154,20 @@ var client = &http.Client{
 }
 
 func call(method, path string, in, out any) error {
-	return callFor(20*time.Second, method, path, in, out)
+	return callFor(20*time.Second, "", method, path, in, out)
 }
 
-// callFor is call with another limit on how long the helper may take.
-func callFor(limit time.Duration, method, path string, in, out any) error {
+// apiError is the helper's own answer that something is wrong.
+type apiError struct {
+	code int
+	msg  string
+}
+
+func (e *apiError) Error() string { return e.msg }
+
+// callFor is call with another limit on how long the helper may take,
+// and the revision the change was made from ("": none).
+func callFor(limit time.Duration, revision, method, path string, in, out any) error {
 	var body io.Reader
 	if in != nil {
 		b, err := json.Marshal(in)
@@ -168,12 +179,15 @@ func callFor(limit time.Duration, method, path string, in, out any) error {
 	ctx, cancel := context.WithTimeout(context.Background(), limit)
 	defer cancel()
 	req, _ := http.NewRequestWithContext(ctx, method, "http://snake"+path, body)
+	if revision != "" {
+		req.Header.Set("If-Match", `"`+revision+`"`)
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		// A unix socket fails inside a net.OpError; a Windows named pipe
 		// gives the system's own error.
 		if errors.Is(err, os.ErrNotExist) || strings.Contains(err.Error(), "no such file") {
-			return fmt.Errorf("the helper is not running (no %s); install it from the Snake app's Helper page", *socket)
+			return fmt.Errorf("the helper is not running (no %s); %s", *socket, fromApp("start snaked", "install it from the Snake app's Helper page"))
 		}
 		if errors.Is(err, os.ErrPermission) || strings.Contains(err.Error(), "permission denied") {
 			return fmt.Errorf("the helper's socket %s belongs to another user", *socket)
@@ -188,10 +202,10 @@ func callFor(limit time.Duration, method, path string, in, out any) error {
 	if resp.StatusCode/100 != 2 {
 		var e struct{ Error string }
 		if json.Unmarshal(b, &e) == nil && e.Error != "" {
-			return errors.New(e.Error)
+			return &apiError{resp.StatusCode, e.Error}
 		}
 		if resp.StatusCode == http.StatusNotFound {
-			return fmt.Errorf("this helper does not know %s %s: update it from the Snake app", method, path)
+			return fmt.Errorf("this helper does not know %s %s: %s", method, path, fromApp("update snaked", "update it from the Snake app"))
 		}
 		return fmt.Errorf("%s %s: %s", method, path, resp.Status)
 	}
@@ -200,6 +214,26 @@ func callFor(limit time.Duration, method, path string, in, out any) error {
 		return nil
 	}
 	return json.Unmarshal(b, out)
+}
+
+// fromApp is app where the Snake app looks after the helper; Linux has
+// no app.
+func fromApp(linux, app string) string {
+	if runtime.GOOS == "linux" {
+		return linux
+	}
+	return app
+}
+
+// clean is s without what a terminal would act on instead of show: names
+// and errors can come from other devices.
+func clean(s string) string {
+	return strings.Map(func(r rune) rune {
+		if r == '\n' || unicode.IsPrint(r) {
+			return r
+		}
+		return '?'
+	}, s)
 }
 
 // show prints v as JSON with -json, otherwise runs text.

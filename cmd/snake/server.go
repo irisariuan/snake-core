@@ -8,6 +8,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net/http"
 	"net/netip"
 	"net/url"
 	"os"
@@ -94,8 +95,9 @@ func serverCmd(args []string) error {
 
 // serverView is what GET /v1/server answers.
 type serverView struct {
-	Config *config.Server `json:"config"`
-	Status struct {
+	Config   *config.Server `json:"config"`
+	Revision string         `json:"revision"`
+	Status   struct {
 		Running     bool   `json:"running"`
 		Error       string `json:"error"`
 		Invite      string `json:"invite"`
@@ -131,9 +133,9 @@ type serverView struct {
 	raw json.RawMessage
 }
 
-func serverCall(method, path string, in any) (*serverView, error) {
+func serverCall(revision, method, path string, in any) (*serverView, error) {
 	var raw json.RawMessage
-	if err := callFor(serverWait, method, path, in, &raw); err != nil {
+	if err := callFor(serverWait, revision, method, path, in, &raw); err != nil {
 		return nil, err
 	}
 	v := &serverView{raw: raw}
@@ -146,7 +148,7 @@ func serverCall(method, path string, in any) (*serverView, error) {
 	return v, nil
 }
 
-func getServer() (*serverView, error) { return serverCall("GET", "/v1/server", nil) }
+func getServer() (*serverView, error) { return serverCall("", "GET", "/v1/server", nil) }
 
 func showServer() error {
 	v, err := getServer()
@@ -157,8 +159,8 @@ func showServer() error {
 }
 
 // show prints the helper's answer with -json, otherwise runs text. The
-// invite is left out: it holds the server's knock key, and only "snake
-// server invite" prints it.
+// invite and Boa's path are left out: they are secrets, which only "snake
+// server invite" prints.
 func (v *serverView) show(text func()) error {
 	if !*asJSON {
 		text()
@@ -171,45 +173,54 @@ func (v *serverView) show(text func()) error {
 	if st, ok := m["status"].(map[string]any); ok {
 		delete(st, "invite")
 	}
+	if c, ok := m["config"].(map[string]any); ok {
+		delete(c, "ws_path")
+	}
 	return show(m, nil)
 }
 
 func (v *serverView) print() {
+	var b strings.Builder
+	v.write(&b)
+	fmt.Print(clean(b.String()))
+}
+
+func (v *serverView) write(out io.Writer) {
 	c := v.Config
 	if v.FileError != "" {
-		fmt.Println("the server's file cannot be read:", v.FileError)
+		fmt.Fprintln(out, "the server's file cannot be read:", v.FileError)
 	}
-	fmt.Println("snakey server:", partState(c.On, v.Status.Running, v.Status.Error))
+	fmt.Fprintln(out, "snakey server:", partState(c.On, v.Status.Running, v.Status.Error))
 	if c.On {
-		fmt.Println("  host:", firstOf(c.Host, "not set (snake server set host=NAME)"))
-		fmt.Println("  protocols:", protocols(c))
-		fmt.Println("  tunnel network:", firstOf(c.Address, config.DefaultServerAddress))
-		fmt.Println("  devices send:", firstOf(strings.Join(c.Routes, ", "), "everything"))
+		fmt.Fprintln(out, "  host:", firstOf(c.Host, "not set (snake server set host=NAME)"))
+		fmt.Fprintln(out, "  protocols:", protocols(c))
+		fmt.Fprintln(out, "  tunnel network:", firstOf(c.Address, config.DefaultServerAddress))
+		fmt.Fprintln(out, "  devices send:", firstOf(strings.Join(c.Routes, ", "), "everything"))
 	}
-	fmt.Println("gateway:", partState(c.Gateway.On, v.Gateway.Running, v.Gateway.Error))
+	fmt.Fprintln(out, "gateway:", partState(c.Gateway.On, v.Gateway.Running, v.Gateway.Error))
 	if v.Gateway.Running {
-		fmt.Printf("  on %s: devices set %s as their router (gateway) and %s as their DNS server\n",
+		fmt.Fprintf(out, "  on %s: devices set %s as their router (gateway) and %s as their DNS server\n",
 			v.Gateway.Interface, v.Gateway.Address, v.Gateway.DNS)
 	}
-	fmt.Println("OpenVPN server:", partState(c.OpenVPN.On, v.OpenVPN.Running, v.OpenVPN.Error))
+	fmt.Fprintln(out, "OpenVPN server:", partState(c.OpenVPN.On, v.OpenVPN.Running, v.OpenVPN.Error))
 	if c.OpenVPN.On {
 		port := c.OpenVPN.Port
 		if port == 0 {
 			port = config.DefaultOpenVPNPort
 		}
-		fmt.Printf("  port: %d/%s\n", port, map[bool]string{true: "TCP", false: "UDP"}[c.OpenVPN.TCP])
-		fmt.Println("  clients' network:", firstOf(c.OpenVPN.Network, config.DefaultOpenVPNNetwork))
+		fmt.Fprintf(out, "  port: %d/%s\n", port, map[bool]string{true: "TCP", false: "UDP"}[c.OpenVPN.TCP])
+		fmt.Fprintln(out, "  clients' network:", firstOf(c.OpenVPN.Network, config.DefaultOpenVPNNetwork))
 	}
 	if v.Serving.AwakeError != "" {
-		fmt.Println("this computer may fall asleep:", v.Serving.AwakeError)
+		fmt.Fprintln(out, "this computer may fall asleep:", v.Serving.AwakeError)
 	}
 	if v.Serving.FirewallError != "" {
-		fmt.Println("the firewall may keep devices out:", v.Serving.FirewallError)
+		fmt.Fprintln(out, "the firewall may keep devices out:", v.Serving.FirewallError)
 	}
 	if len(c.Devices)+len(c.Gateway.Devices)+len(c.OpenVPN.Clients) == 0 {
 		return
 	}
-	fmt.Println()
+	fmt.Fprintln(out)
 	conn := map[string]string{}
 	for _, s := range v.Status.Sessions {
 		conn[strings.ToLower(s.Device)] = s.Transport + " from " + s.From
@@ -218,7 +229,7 @@ func (v *serverView) print() {
 	for _, s := range v.OpenVPN.Connected {
 		ovpn[strings.ToLower(s.Name)] = "from " + s.From
 	}
-	w := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
+	w := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
 	fmt.Fprintln(w, "DEVICE\tKIND\tADDRESS\tCONNECTED")
 	for _, d := range c.Devices {
 		fmt.Fprintf(w, "%s\tsnakey\t%s\t%s\n", d.Name, firstOf(d.Address, "-"), firstOf(conn[strings.ToLower(d.Name)], "no"))
@@ -239,7 +250,7 @@ func partState(on, running bool, problem string) string {
 	case problem != "":
 		return "on, but " + problem
 	case !running:
-		return "on, not running"
+		return "on, still starting (snake server shows how it went)"
 	}
 	return "running"
 }
@@ -265,8 +276,21 @@ func protocols(c *config.Server) string {
 // The helper can save a change and still answer an error (a part could
 // not start), and an answer can be lost: after an error the setup is read
 // again, and the error says "saved" when it holds the change. For that
-// edit must change nothing when made a second time.
+// edit must change nothing when made a second time. When something else
+// (a paired device, an app, another command) changed the setup between
+// reading and sending, the helper refuses and the edit is made again.
 func changeServer(edit func(*config.Server) error) (*serverView, error) {
+	for try := 1; ; try++ {
+		v, err := changeOnce(edit)
+		var e *apiError
+		if try < 50 && errors.As(err, &e) && e.code == http.StatusConflict {
+			continue
+		}
+		return v, err
+	}
+}
+
+func changeOnce(edit func(*config.Server) error) (*serverView, error) {
 	v, err := getServer()
 	if err != nil {
 		return nil, err
@@ -277,9 +301,13 @@ func changeServer(edit func(*config.Server) error) (*serverView, error) {
 	if err := edit(v.Config); err != nil {
 		return nil, err
 	}
-	out, err := serverCall("PUT", "/v1/server", v.Config)
+	out, err := serverCall(v.Revision, "PUT", "/v1/server", v.Config)
 	if err == nil {
 		return out, nil
+	}
+	var e *apiError
+	if errors.As(err, &e) && e.code == http.StatusConflict {
+		return nil, err
 	}
 	now, rerr := getServer()
 	if rerr != nil {
@@ -295,6 +323,29 @@ func changeServer(edit func(*config.Server) error) (*serverView, error) {
 	return nil, fmt.Errorf("saved, but %w", err)
 }
 
+// startWait is how long changeAndWait waits for a part to start.
+var startWait = 10 * time.Second
+
+// changeAndWait is changeServer that then waits until each part that is
+// on runs or says why not: openvpn starts after the helper answered.
+func changeAndWait(edit func(*config.Server) error) (*serverView, error) {
+	v, err := changeServer(edit)
+	for end := time.Now().Add(startWait); err == nil && v.starting() && time.Now().Before(end); {
+		time.Sleep(200 * time.Millisecond)
+		if now, err := getServer(); err == nil {
+			v = now
+		}
+	}
+	return v, err
+}
+
+func (v *serverView) starting() bool {
+	c := v.Config
+	return c.On && !v.Status.Running && v.Status.Error == "" ||
+		c.Gateway.On && !v.Gateway.Running && v.Gateway.Error == "" ||
+		c.OpenVPN.On && !v.OpenVPN.Running && v.OpenVPN.Error == ""
+}
+
 func switchServer(args []string, on bool) error {
 	part := "snakey"
 	if len(args) == 1 {
@@ -303,7 +354,7 @@ func switchServer(args []string, on bool) error {
 	if len(args) > 1 || !slices.Contains([]string{"snakey", "gateway", "openvpn"}, part) {
 		return errors.New("name one part: snakey, gateway or openvpn")
 	}
-	v, err := changeServer(func(c *config.Server) error {
+	v, err := changeAndWait(func(c *config.Server) error {
 		switch part {
 		case "gateway":
 			c.Gateway.On = on
@@ -324,7 +375,7 @@ func setServer(args []string) error {
 	if len(args) == 0 {
 		return errors.New("write what to change, like host=vpn.example.org (snake server help lists the settings)")
 	}
-	v, err := changeServer(func(c *config.Server) error {
+	v, err := changeAndWait(func(c *config.Server) error {
 		// A new server gets its ports when it is first switched on, but
 		// only while none is set: set them now, or naming one protocol
 		// would switch the others off.
@@ -466,6 +517,9 @@ func goodDeviceName(n string) error {
 	}
 	if !utf8.ValidString(n) || utf8.RuneCountInString(n) > 40 || strings.ContainsFunc(n, func(r rune) bool { return !unicode.IsPrint(r) }) {
 		return errors.New("a device name is one line of up to 40 letters, without control characters")
+	}
+	if n == "." || n == ".." {
+		return fmt.Errorf("a device cannot be called %q", n)
 	}
 	return nil
 }
@@ -640,7 +694,7 @@ func removeDevice(args []string) error {
 	}
 	client := func(x config.OpenVPNClient) bool { return x.Name == name }
 	if slices.ContainsFunc(v.Config.OpenVPN.Clients, client) {
-		out, err := serverCall("DELETE", "/v1/server/openvpn/clients/"+url.PathEscape(name), nil)
+		out, err := serverCall("", "DELETE", "/v1/server/openvpn/clients/"+url.PathEscape(name), nil)
 		if err != nil {
 			// The answer can be lost after the client is gone.
 			now, rerr := getServer()
@@ -660,7 +714,7 @@ func removeDevice(args []string) error {
 			return err
 		}
 	}
-	return v.show(func() { fmt.Println("removed", name) })
+	return v.show(func() { fmt.Println("removed", clean(name)) })
 }
 
 // addOpenVPN adds an OpenVPN client and writes its profile. The profile
@@ -692,17 +746,44 @@ func addOpenVPN(args []string) error {
 	if *file == "" {
 		*file = fileName(name) + ".ovpn"
 	}
-	f, err := os.OpenFile(*file, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	// Interrupted now, the helper would still add the client, and its
+	// profile would be gone: finish first, or say so at the second try.
+	stop := make(chan os.Signal, 2)
+	signal.Notify(stop, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+	defer signal.Stop(stop)
+	return writeOpenVPN(name, *host, *file, v.Config.OpenVPN.On, stop)
+}
+
+func writeOpenVPN(name, host, file string, on bool, stop <-chan os.Signal) error {
+	f, err := os.OpenFile(file, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if errors.Is(err, os.ErrExist) {
-		return fmt.Errorf("%s exists already: name another file with -o", *file)
+		return fmt.Errorf("%s exists already: name another file with -o", file)
 	}
 	if err != nil {
 		return err
 	}
 	var out struct{ Name, Profile string }
-	if err := callFor(serverWait, "POST", "/v1/server/openvpn/clients", map[string]string{"name": name, "host": *host}, &out); err != nil {
+	added := make(chan error, 1)
+	go func() {
+		added <- callFor(serverWait, "", "POST", "/v1/server/openvpn/clients", map[string]string{"name": name, "host": host}, &out)
+	}()
+	for stops, waiting := 0, true; waiting; {
+		select {
+		case err = <-added:
+			waiting = false
+		case <-stop:
+			if stops++; stops == 1 {
+				fmt.Fprintln(os.Stderr, "finishing: the profile is handed out only once (interrupt again to lose it)")
+				continue
+			}
+			f.Close()
+			os.Remove(file)
+			return fmt.Errorf("stopped: if snake server lists %s, its profile is lost: remove it and add it again", name)
+		}
+	}
+	if err != nil {
 		f.Close()
-		os.Remove(*file)
+		os.Remove(file)
 		if now, rerr := getServer(); rerr == nil && nameTaken(now.Config, name) != nil {
 			return fmt.Errorf("%w\n%s was added, but its profile was lost and cannot be made again: remove it (snake server remove) and add it again", err, name)
 		}
@@ -713,14 +794,14 @@ func addOpenVPN(args []string) error {
 		werr = err
 	}
 	if werr != nil {
-		os.Remove(*file)
+		os.Remove(file)
 		fmt.Println(out.Profile)
 		return fmt.Errorf("%w\nthe profile could not be written, so it is printed above: keep it, it cannot be made again", werr)
 	}
-	return show(map[string]string{"name": name, "file": *file}, func() {
-		fmt.Printf("added %s; its profile is in %s\n", name, *file)
+	return show(map[string]string{"name": name, "file": file}, func() {
+		fmt.Printf("added %s; its profile is in %s\n", name, file)
 		fmt.Println("It holds the device's private key: move it there safely, then delete it here.")
-		if !v.Config.OpenVPN.On {
+		if !on {
 			fmt.Println("the OpenVPN server is off: snake server on openvpn")
 		}
 	})
@@ -774,7 +855,8 @@ func pairDevice(args []string) error {
 
 // pairWith runs one pairing: it shows where devices reach this computer,
 // then the icons, and passes on whether they match. in is read from the
-// start, so a line typed before the icons are shown answers nothing.
+// start and each line's time kept, so a line typed before the icons are
+// shown answers nothing.
 func pairWith(name string, in io.Reader, stop <-chan os.Signal) error {
 	say := io.Writer(os.Stdout)
 	if *asJSON {
@@ -793,9 +875,11 @@ func pairWith(name string, in io.Reader, stop <-chan os.Signal) error {
 		}
 	}()
 
-	lines := make(chan string)
-	quit := make(chan struct{})
-	defer close(quit)
+	type line struct {
+		text string
+		at   time.Time
+	}
+	lines := make(chan line, 64)
 	go func() {
 		defer close(lines)
 		r := bufio.NewReader(in)
@@ -803,9 +887,8 @@ func pairWith(name string, in io.Reader, stop <-chan os.Signal) error {
 			l, err := r.ReadString('\n')
 			if l != "" {
 				select {
-				case lines <- l:
-				case <-quit:
-					return
+				case lines <- line{l, time.Now()}:
+				default: // far more than answers: not a person
 				}
 			}
 			if err != nil {
@@ -827,6 +910,7 @@ func pairWith(name string, in io.Reader, stop <-chan os.Signal) error {
 	}
 	tick := time.NewTicker(pairPoll)
 	defer tick.Stop()
+	var askedAt time.Time
 	asked, answered, ended, stopping, bad := false, false, false, false, 0
 	// cancel asks the helper to stop. A device that is being added just
 	// then stays added, so the outcome is still waited for.
@@ -844,6 +928,7 @@ func pairWith(name string, in io.Reader, stop <-chan os.Signal) error {
 					fmt.Fprintf(say, "  %d. %s\n", i+1, ic.Name)
 				}
 				fmt.Fprint(say, "Are they the same? [yes/no] ")
+				askedAt = time.Now()
 			}
 			if ended && !answered && !stopping {
 				fmt.Fprintln(say, "no answer")
@@ -854,7 +939,7 @@ func pairWith(name string, in io.Reader, stop <-chan os.Signal) error {
 			}
 		case "done":
 			over = true
-			return show(st, func() { fmt.Println("paired:", st.Device) })
+			return show(st, func() { fmt.Println("paired:", clean(st.Device)) })
 		case "failed", "canceled":
 			over = true
 			return errors.New(firstOf(st.Error, "pairing stopped"))
@@ -872,11 +957,11 @@ func pairWith(name string, in io.Reader, stop <-chan os.Signal) error {
 				lines, ended = nil, true
 				continue
 			}
-			if !asked || answered || stopping {
+			if !asked || answered || stopping || !l.at.After(askedAt) {
 				continue
 			}
 			var match bool
-			switch strings.ToLower(strings.TrimSpace(l)) {
+			switch strings.ToLower(strings.TrimSpace(l.text)) {
 			case "yes", "y":
 				match = true
 			case "no", "n":

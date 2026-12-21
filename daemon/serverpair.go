@@ -240,9 +240,9 @@ func cloneServer(c *config.Server) *config.Server {
 
 // goodName: a device name is one line of up to 40 characters, valid
 // UTF-8, without control or formatting characters (bidi overrides
-// among them).
+// among them), and not "." or "..", which a request's path cannot name.
 func goodName(n string) bool {
-	if !utf8.ValidString(n) || utf8.RuneCountInString(n) > 40 {
+	if !utf8.ValidString(n) || utf8.RuneCountInString(n) > 40 || n == "." || n == ".." {
 		return false
 	}
 	for _, r := range n {

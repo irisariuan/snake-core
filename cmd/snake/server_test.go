@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -34,12 +35,17 @@ type fakeHelper struct {
 	lose    bool   // adding a client saves it, then fails
 	pair    map[string]any
 	answers []bool
+	rev     int
+	openvpn map[string]any // the OpenVPN server's state
+	onGet   func()         // runs before a pairing's state is answered
+	onAdd   func()         // runs before a client is added
 }
 
 func (h *fakeHelper) set(f func()) { h.mu.Lock(); defer h.mu.Unlock(); f() }
 
 func (h *fakeHelper) view() map[string]any {
-	v := map[string]any{"config": nil, "status": map[string]any{"running": h.c != nil && h.c.On, "invite": "snakey:secret"}}
+	v := map[string]any{"config": nil, "status": map[string]any{"running": h.c != nil && h.c.On, "invite": "snakey:secret"},
+		"revision": fmt.Sprint("r", h.rev), "openvpn": h.openvpn}
 	if h.c != nil {
 		v["config"] = h.c.Public()
 	}
@@ -69,6 +75,11 @@ func startFake(t *testing.T) *fakeHelper {
 			bad(w, err.Error())
 			return
 		}
+		if m := r.Header.Get("If-Match"); m != fmt.Sprintf(`"r%d"`, h.rev) {
+			w.WriteHeader(http.StatusConflict)
+			out(w, map[string]string{"error": "changed"})
+			return
+		}
 		if h.refuse {
 			bad(w, "refused")
 			return
@@ -83,6 +94,7 @@ func startFake(t *testing.T) *fakeHelper {
 			return
 		}
 		h.c = &c
+		h.rev++
 		if h.problem != "" {
 			bad(w, h.problem)
 			return
@@ -92,6 +104,9 @@ func startFake(t *testing.T) *fakeHelper {
 	handle("POST /v1/server/openvpn/clients", func(w http.ResponseWriter, r *http.Request) {
 		var q struct{ Name, Host string }
 		json.NewDecoder(r.Body).Decode(&q)
+		if h.onAdd != nil {
+			h.onAdd()
+		}
 		if q.Host == "" && h.c.Host == "" {
 			bad(w, "set the server's host")
 			return
@@ -115,7 +130,12 @@ func startFake(t *testing.T) *fakeHelper {
 		h.pair = map[string]any{"id": "p1", "state": "waiting", "addresses": []string{"192.168.1.5"}, "nearby": true}
 		out(w, h.pair)
 	})
-	handle("GET /v1/server/pair", func(w http.ResponseWriter, r *http.Request) { out(w, h.pair) })
+	handle("GET /v1/server/pair", func(w http.ResponseWriter, r *http.Request) {
+		if h.onGet != nil {
+			h.onGet()
+		}
+		out(w, h.pair)
+	})
 	handle("POST /v1/server/pair/{id}/answer", func(w http.ResponseWriter, r *http.Request) {
 		var q struct{ Match bool }
 		json.NewDecoder(r.Body).Decode(&q)
@@ -227,8 +247,22 @@ func TestServerSettings(t *testing.T) {
 			t.Errorf("set %s was accepted", bad)
 		}
 	}
+	startWait = time.Millisecond // the fake starts neither
 	must(t, "on", "gateway")
-	must(t, "on", "openvpn")
+	if out := must(t, "on", "openvpn"); !strings.Contains(out, "OpenVPN server: on, still starting") {
+		t.Fatalf("openvpn did not start yet: %s", out)
+	}
+	startWait = 10 * time.Second
+	h.set(func() { h.c.Gateway.On = false })
+	time.AfterFunc(300*time.Millisecond, func() {
+		h.set(func() { h.openvpn = map[string]any{"on": true, "error": "exit status 1\x1b[31m"} })
+	})
+	if out := must(t, "on", "openvpn"); !strings.Contains(out, "OpenVPN server: on, but exit status 1?[31m") {
+		t.Fatalf("openvpn failed after the answer: %q", out)
+	}
+	h.set(func() { h.c.Gateway.On = true; h.openvpn = map[string]any{"running": true} })
+	startWait = time.Millisecond
+	defer func() { startWait = 10 * time.Second }()
 	must(t, "off")
 	if h.c.On || !h.c.Gateway.On || !h.c.OpenVPN.On {
 		t.Fatalf("on/off: %+v", h.c)
@@ -254,7 +288,11 @@ func TestServerJSONHidesInvite(t *testing.T) {
 	h := startFake(t)
 	*asJSON = true
 	defer func() { *asJSON = false }()
+	must(t, "set", "boa=on")
 	out := must(t, "on")
+	if h.c.WSPath == "" || strings.Contains(out, h.c.WSPath) {
+		t.Fatalf("Boa's path %q is missing or shown: %s", h.c.WSPath, out)
+	}
 	if strings.Contains(out, "secret") || !strings.Contains(out, `"running": true`) {
 		t.Fatalf("state: %s", out)
 	}
@@ -306,6 +344,9 @@ func TestServerDevices(t *testing.T) {
 	if _, err := snakeServer(t, "add", evil); err == nil {
 		t.Fatal("a name with control characters was accepted")
 	}
+	if _, err := snakeServer(t, "add", pin2, "-name", ".."); err == nil {
+		t.Fatal("a device called .. was added")
+	}
 	if _, err := snakeServer(t, "add", code[:len(code)-9]); err == nil {
 		t.Fatal("a cut code was accepted")
 	}
@@ -356,8 +397,42 @@ func TestServerOpenVPNClients(t *testing.T) {
 	if _, err := snakeServer(t, "openvpn", "add", "TV", "-host", "h.example", "-o", lost); err == nil || !strings.Contains(err.Error(), "profile was lost") {
 		t.Fatalf("a lost profile: %v", err)
 	}
+	h.set(func() { h.lose = false; h.c.OpenVPN.Clients = nil })
+
+	// Interrupted while the helper adds the client: the profile is kept.
+	stop := make(chan os.Signal, 1)
+	h.set(func() { h.onAdd = func() { stop <- os.Interrupt; time.Sleep(100 * time.Millisecond) } })
+	kept := filepath.Join(filepath.Dir(file), "c.ovpn")
+	if _, err := printed(t, func() error { return writeOpenVPN("Box", "h.example", kept, true, stop) }); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(kept); string(b) != "PROFILE of Box" {
+		t.Fatalf("the profile was lost: %q", b)
+	}
 	if fileName("../a/b:c") != "-a-b-c" || fileName("..") != "client" {
 		t.Fatalf("file names: %q %q", fileName("../a/b:c"), fileName(".."))
+	}
+}
+
+// Commands at the same time: each change is made on the newest setup.
+func TestServerChangesTogether(t *testing.T) {
+	h := startFake(t)
+	var wg sync.WaitGroup
+	for i := range 8 {
+		wg.Go(func() {
+			_, err := changeServer(func(c *config.Server) error {
+				a := fmt.Sprintf("192.168.7.%d", i+10)
+				c.Gateway.Devices = append(c.Gateway.Devices, config.GatewayDevice{Name: a, Address: a})
+				return nil
+			})
+			if err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	wg.Wait()
+	if n := len(h.c.Gateway.Devices); n != 8 {
+		t.Fatalf("%d of 8 changes are left", n)
 	}
 }
 
@@ -412,8 +487,26 @@ func TestServerPair(t *testing.T) {
 		}
 	}
 
+	// Nor does one typed while the state that brings them is read.
 	in, done, _ = pairing(nil)
 	io.WriteString(*in, "\n") // the reader runs
+	h.set(func() {
+		h.onGet = func() {
+			h.onGet = nil
+			io.WriteString(*in, "yes\n")
+			time.Sleep(20 * time.Millisecond)
+			icons()
+		}
+	})
+	time.Sleep(200 * time.Millisecond)
+	if s, n := state(); s != "icons" || n != 0 {
+		t.Fatalf("a line typed during the poll answered: %v %d", s, n)
+	}
+	(*in).Close()
+	<-done
+
+	in, done, _ = pairing(nil)
+	io.WriteString(*in, "\n")
 	h.set(icons)
 	time.Sleep(50 * time.Millisecond)
 	io.WriteString(*in, "no\n")

@@ -54,7 +54,7 @@ func (d *Daemon) Handler() http.Handler {
 // running Daemon).
 type serverAPI interface {
 	Server() ServerView
-	SetServer(c *config.Server, sentOpenVPN bool) error
+	SetServer(c *config.Server, sentOpenVPN bool, revision string) error
 	PairWait(name string) (snakey.PairStatus, error)
 	PairStatus(id string) (snakey.PairStatus, error)
 	PairAnswer(id string, match bool) (snakey.PairStatus, error)
@@ -309,8 +309,13 @@ func handler(d api) http.Handler {
 				return
 			}
 			json.Unmarshal(body, &has)
-			if err := sv.SetServer(&c, len(has.OpenVPN) > 0 && string(has.OpenVPN) != "null"); err != nil {
-				fail(w, http.StatusBadRequest, err.Error())
+			rev := strings.Trim(r.Header.Get("If-Match"), `"`)
+			if err := sv.SetServer(&c, len(has.OpenVPN) > 0 && string(has.OpenVPN) != "null", rev); err != nil {
+				code := http.StatusBadRequest
+				if errors.Is(err, errServerChanged) {
+					code = http.StatusConflict
+				}
+				fail(w, code, err.Error())
 				return
 			}
 			writeJSON(w, sv.Server())
