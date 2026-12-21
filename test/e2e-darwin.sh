@@ -245,7 +245,9 @@ check "gateway: running" "$(api http://snake/v1/server | grep -c "\"running\":tr
 check "gateway: home network recorded" "$(api http://snake/v1/server | grep -c '"home":{"network":')" "1"
 check "gateway: forwarding on, redirects off" "$(sysctl -n net.inet.ip.forwarding)$(sysctl -n net.inet.ip.redirect)" "10"
 pfctl -a com.apple/000.snake.gateway -s rules 2>/dev/null
-check "gateway: pf rules loaded" "$(pfctl -a com.apple/000.snake.gateway -s rules 2>/dev/null | grep -c 'snake-gw-devs')" "3"
+# One interface: four rules name its devices (pfRules: the source block,
+# the out block, the capture pass and the in block).
+check "gateway: pf rules loaded" "$(pfctl -a com.apple/000.snake.gateway -s rules 2>/dev/null | grep -c 'snake-gw-devs')" "4"
 check "gateway: the capture's address is guarded" "$(pfctl -a com.apple/000.snake.gateway -s rules 2>/dev/null | grep -c '198.18.0.1')" "2"
 echo "--- pfctl -s References"; pfctl -s References 2>&1 | head -12
 tok() { sed -n 's/.*"ref":{"token":"\([0-9]*\)".*/\1/p' /var/run/snake-gateway.json; }
@@ -258,14 +260,14 @@ check "gateway: pf lists our reference" "$(pfctl -s References 2>/dev/null | gre
 pfctl -X "$TOK1" >/dev/null 2>&1
 sleep 6
 check "gateway: a new pf reference after ours was released" "$([ -n "$(tok)" ] && [ "$(tok)" != "$TOK1" ] && echo yes)" "yes"
-check "gateway: pf on with the rules after that" "$(pfctl -s info 2>/dev/null | grep -c 'Status: Enabled')$(pfctl -a com.apple/000.snake.gateway -s rules 2>/dev/null | grep -c 'snake-gw-devs')" "13"
+check "gateway: pf on with the rules after that" "$(pfctl -s info 2>/dev/null | grep -c 'Status: Enabled')$(pfctl -a com.apple/000.snake.gateway -s rules 2>/dev/null | grep -c 'snake-gw-devs')" "14"
 check "gateway: tunnel still works for this computer" "$($T get 10.9.0.1:80 | cut -d: -f1)" "tunnel 10.9.0.2"
 check "gateway: lookups still work for this computer" "$([ "$(dscacheutil -q host -a name www.github.com | grep -c 'ip_address')" -gt 0 ] && echo yes)" "yes"
 # Another program switches pf off: the next look puts it back.
 pfctl -d >/dev/null 2>&1
 sleep 7
 check "gateway: pf back on after pfctl -d" "$(pfctl -s info 2>/dev/null | grep -c 'Status: Enabled')" "1"
-check "gateway: rules back after pfctl -d" "$(pfctl -a com.apple/000.snake.gateway -s rules 2>/dev/null | grep -c 'snake-gw-devs')" "3"
+check "gateway: rules back after pfctl -d" "$(pfctl -a com.apple/000.snake.gateway -s rules 2>/dev/null | grep -c 'snake-gw-devs')" "4"
 check "gateway: this computer still reaches the internet" "$($T connect "$GH:443")" "connected"
 api -X PUT -d '{"on":false,"gateway":{"on":false}}' http://snake/v1/server > /dev/null
 check "gateway: off, settings back" "$(sysctl -n net.inet.ip.forwarding)$(sysctl -n net.inet.ip.redirect)" "$FWD0$RED0"
@@ -276,12 +278,12 @@ api -X PUT -d "{\"on\":false,\"gateway\":{\"on\":true,\"interface\":\"$REAL\"}}"
 # (devices cut off); the next start (the installed helper below)
 # undoes them.
 kill -9 $SNK 2>/dev/null; wait $SNK 2>/dev/null
-check "crash: pf rule stays" "$(pfctl -a com.apple/000.snake.gateway -s rules 2>/dev/null | grep -c 'snake-gw-devs')" "3"
+check "crash: pf rule stays" "$(pfctl -a com.apple/000.snake.gateway -s rules 2>/dev/null | grep -c 'snake-gw-devs')" "4"
 check "crash: state left for the next start" "$(ls /var/run/snake-gateway.json 2>/dev/null | wc -l | tr -d ' ')" "1"
 "$BIN/snaked" -config "$BIN/client.json" -socket "$BIN/snake.sock" > "$BIN/snaked3.log" 2>&1 &
 SNK=$!
 for i in $(seq 100); do api http://snake/v1/status 2>/dev/null | grep -q '"version"' && break; sleep 0.1; done
-check "restart: gateway mode cleaned up and on again" "$(pfctl -a com.apple/000.snake.gateway -s rules 2>/dev/null | grep -c 'snake-gw-devs')" "3"
+check "restart: gateway mode cleaned up and on again" "$(pfctl -a com.apple/000.snake.gateway -s rules 2>/dev/null | grep -c 'snake-gw-devs')" "4"
 kill $SNK 2>/dev/null; wait $SNK 2>/dev/null
 kill $DOG 2>/dev/null
 check "after stop: gateway settings back" "$(sysctl -n net.inet.ip.forwarding)$(sysctl -n net.inet.ip.redirect)" "$FWD0$RED0"
