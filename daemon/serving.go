@@ -14,7 +14,7 @@ import (
 )
 
 // While the computer serves other devices (the snakey server, gateway
-// mode or the OpenVPN server) it is kept awake, unless the server's
+// mode, the OpenVPN or the WireGuard server) it is kept awake, unless the server's
 // configuration allows sleep, and on Windows the firewall lets devices
 // reach the ports it serves on (package inbound).
 
@@ -22,7 +22,7 @@ import (
 // Firewall names).
 var ServingRules = []string{
 	"Snake server (UDP)", "Snake server (TCP)", "Snake OpenVPN server",
-	"Snake pairing (TCP)", "Snake pairing (mDNS)",
+	"Snake pairing (TCP)", "Snake pairing (mDNS)", "Snake WireGuard server",
 }
 
 // The system's side of serving; tests replace them (setting the real
@@ -96,7 +96,7 @@ func (d *Daemon) stopServing() {
 
 // wantsAwake: c serves and does not allow sleep.
 func wantsAwake(c *config.Server) bool {
-	return c != nil && !c.AllowSleep && (c.On || c.Gateway.On || c.OpenVPN.On)
+	return c != nil && !c.AllowSleep && (c.On || c.Gateway.On || c.OpenVPN.On || c.WireGuard.On)
 }
 
 // holdAwake keeps the computer awake if c wants it, and lets it sleep
@@ -225,6 +225,11 @@ func firewallRules(c *config.Server) []inbound.Rule {
 				port = config.DefaultOpenVPNPort
 			}
 			rules = append(rules, inbound.Rule{Name: ServingRules[2], Program: bin, TCP: o.TCP, Ports: []int{port}})
+		}
+	}
+	if c.WireGuard.On {
+		if self, err := os.Executable(); err == nil {
+			rules = append(rules, inbound.Rule{Name: ServingRules[5], Program: self, Ports: []int{c.WireGuard.UDPPort()}})
 		}
 	}
 	return rules

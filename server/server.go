@@ -58,7 +58,11 @@ type Options struct {
 	// resolver of the real network. ok false: none, the lookup is
 	// refused.
 	Resolver func() (netip.AddrPort, bool)
-	Logf     func(string, ...any)
+	// Mark does what Control does, where a mark is enough (Linux): the
+	// WireGuard server then uses wireguard-go's own sockets, which send
+	// many packets per system call. 0: Control.
+	Mark uint32
+	Logf func(string, ...any)
 }
 
 // Server is the snakey server. The zero value is not usable; see New.
@@ -90,9 +94,13 @@ type Server struct {
 	invite atomic.Value          // string: the invite devices are told
 	// inviteErr says why there is no invite (string).
 	inviteErr atomic.Value
-	// local are this computer's own addresses, which devices may not
-	// reach (see dest); refreshed at start, by NetworkChanged, by recheck
-	// and when older than localMaxAge.
+	locals
+}
+
+// locals are this computer's own addresses, which devices may not reach
+// (see reach); refreshed at start, by NetworkChanged, by recheck and when
+// older than localMaxAge.
+type locals struct {
 	local     atomic.Pointer[ownSet]
 	localBusy atomic.Bool
 }
@@ -323,7 +331,7 @@ type ownSet struct {
 
 // refreshLocal reads this computer's addresses again. A failed read
 // keeps the previous list.
-func (s *Server) refreshLocal() {
+func (s *locals) refreshLocal() {
 	m, err := ownAddrs()
 	now := time.Now()
 	if err != nil {
@@ -339,7 +347,7 @@ func (s *Server) refreshLocal() {
 
 // isLocal tells whether a belongs to this computer. It fails closed: an
 // unknown list counts every address as this computer's.
-func (s *Server) isLocal(a netip.Addr) bool {
+func (s *locals) isLocal(a netip.Addr) bool {
 	cur := s.local.Load()
 	if cur == nil || time.Since(cur.at) > localMaxAge {
 		if s.localBusy.CompareAndSwap(false, true) {
@@ -376,7 +384,8 @@ func ownAddrs() (map[netip.Addr]bool, error) {
 
 func hashOf(c *config.Server, base bool) string {
 	cc := *c
-	cc.Gateway = config.Gateway{} // gateway mode is not the server's
+	// These are not this server's.
+	cc.Gateway, cc.OpenVPN, cc.WireGuard, cc.AllowSleep = config.Gateway{}, config.OpenVPN{}, config.WireGuard{}, false
 	if base {
 		cc.Devices, cc.Routes, cc.Host = nil, nil, ""
 	}

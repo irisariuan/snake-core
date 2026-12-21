@@ -43,6 +43,8 @@ import (
 //	POST /v1/server/pair/{id}/cancel  -> pairing
 //	POST   /v1/server/openvpn/clients  {"name","host"} -> {"name","profile"} (openvpn.go)
 //	DELETE /v1/server/openvpn/clients/{name}  -> the server view
+//	POST   /v1/server/wireguard/clients  {"name","host"} -> {"name","profile"} (wireguard.go)
+//	DELETE /v1/server/wireguard/clients/{name}  -> the server view
 //
 // It has no login of its own: it listens on a unix socket (Windows: a
 // named pipe) only its owner can open.
@@ -54,13 +56,15 @@ func (d *Daemon) Handler() http.Handler {
 // running Daemon).
 type serverAPI interface {
 	Server() ServerView
-	SetServer(c *config.Server, sentOpenVPN bool, revision string) error
+	SetServer(c *config.Server, sent SentParts, revision string) error
 	PairWait(name string) (snakey.PairStatus, error)
 	PairStatus(id string) (snakey.PairStatus, error)
 	PairAnswer(id string, match bool) (snakey.PairStatus, error)
 	PairCancel(id string) (snakey.PairStatus, error)
 	OpenVPNAddClient(name, host string) (string, error)
 	OpenVPNRemoveClient(name string) error
+	WireGuardAddClient(name, host string) (string, error)
+	WireGuardRemoveClient(name string) error
 }
 
 // api is what the local API is served from: a running Daemon, or the
@@ -302,7 +306,8 @@ func handler(d api) http.Handler {
 			}
 			var c config.Server
 			var has struct {
-				OpenVPN json.RawMessage `json:"openvpn"`
+				OpenVPN   json.RawMessage `json:"openvpn"`
+				WireGuard json.RawMessage `json:"wireguard"`
 			}
 			if err := json.Unmarshal(body, &c); err != nil {
 				fail(w, http.StatusBadRequest, err.Error())
@@ -310,7 +315,7 @@ func handler(d api) http.Handler {
 			}
 			json.Unmarshal(body, &has)
 			rev := strings.Trim(r.Header.Get("If-Match"), `"`)
-			if err := sv.SetServer(&c, len(has.OpenVPN) > 0 && string(has.OpenVPN) != "null", rev); err != nil {
+			if err := sv.SetServer(&c, SentParts{OpenVPN: there(has.OpenVPN), WireGuard: there(has.WireGuard)}, rev); err != nil {
 				code := http.StatusBadRequest
 				if errors.Is(err, errServerChanged) {
 					code = http.StatusConflict
@@ -359,30 +364,38 @@ func handler(d api) http.Handler {
 			st, err := sv.PairCancel(r.PathValue("id"))
 			pairOut(w, st, err)
 		})
-		mux.HandleFunc("POST /v1/server/openvpn/clients", func(w http.ResponseWriter, r *http.Request) {
-			var q struct{ Name, Host string }
-			if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<12)).Decode(&q); err != nil {
-				fail(w, http.StatusBadRequest, err.Error())
-				return
-			}
-			profile, err := sv.OpenVPNAddClient(q.Name, q.Host)
-			if err != nil {
-				fail(w, http.StatusBadRequest, err.Error())
-				return
-			}
-			writeJSON(w, map[string]string{"name": strings.TrimSpace(q.Name), "profile": profile})
-		})
-		mux.HandleFunc("DELETE /v1/server/openvpn/clients/{name}", func(w http.ResponseWriter, r *http.Request) {
-			if err := sv.OpenVPNRemoveClient(r.PathValue("name")); err != nil {
-				code := http.StatusBadRequest
-				if errors.Is(err, errNoClient) {
-					code = http.StatusNotFound
+		addClient := func(add func(name, host string) (string, error)) http.HandlerFunc {
+			return func(w http.ResponseWriter, r *http.Request) {
+				var q struct{ Name, Host string }
+				if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<12)).Decode(&q); err != nil {
+					fail(w, http.StatusBadRequest, err.Error())
+					return
 				}
-				fail(w, code, err.Error())
-				return
+				profile, err := add(q.Name, q.Host)
+				if err != nil {
+					fail(w, http.StatusBadRequest, err.Error())
+					return
+				}
+				writeJSON(w, map[string]string{"name": strings.TrimSpace(q.Name), "profile": profile})
 			}
-			writeJSON(w, sv.Server())
-		})
+		}
+		removeClient := func(remove func(name string) error) http.HandlerFunc {
+			return func(w http.ResponseWriter, r *http.Request) {
+				if err := remove(r.PathValue("name")); err != nil {
+					code := http.StatusBadRequest
+					if errors.Is(err, errNoClient) {
+						code = http.StatusNotFound
+					}
+					fail(w, code, err.Error())
+					return
+				}
+				writeJSON(w, sv.Server())
+			}
+		}
+		mux.HandleFunc("POST /v1/server/openvpn/clients", addClient(sv.OpenVPNAddClient))
+		mux.HandleFunc("DELETE /v1/server/openvpn/clients/{name}", removeClient(sv.OpenVPNRemoveClient))
+		mux.HandleFunc("POST /v1/server/wireguard/clients", addClient(sv.WireGuardAddClient))
+		mux.HandleFunc("DELETE /v1/server/wireguard/clients/{name}", removeClient(sv.WireGuardRemoveClient))
 	}
 	mux.HandleFunc("GET /v1/records", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, d.Records()) })
 	mux.HandleFunc("POST /v1/test", func(w http.ResponseWriter, r *http.Request) {
@@ -413,6 +426,9 @@ func writeJSON(w http.ResponseWriter, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(v)
 }
+
+// there: a PUT had this part.
+func there(b json.RawMessage) bool { return len(b) > 0 && string(b) != "null" }
 
 func fail(w http.ResponseWriter, code int, msg string) {
 	w.Header().Set("Content-Type", "application/json")

@@ -44,6 +44,8 @@ type Daemon struct {
 	fwd *platform.ForwardHub
 	// ovpn is the OpenVPN server (server.go).
 	ovpn *ovpnsrv.Server
+	// wgs is the WireGuard server (server.go).
+	wgs *server.WireGuard
 	// srvConf is the server's configuration (its own file); srvMu is
 	// held while it is changed.
 	srvMu   sync.Mutex
@@ -152,6 +154,9 @@ func (d *Daemon) Close() {
 	d.stopPairing(true)
 	if d.srv != nil {
 		d.srv.Close()
+	}
+	if d.wgs != nil {
+		d.wgs.Close()
 	}
 	if d.ovpn != nil {
 		d.ovpn.Close()

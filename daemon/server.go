@@ -32,10 +32,11 @@ import (
 //
 // It runs while routing runs: stopped, the helper serves no one.
 //
-// The same file holds gateway mode (config.Gateway, package gateway)
-// and the OpenVPN server (config.OpenVPN, package ovpnsrv), which run
-// apart from the snakey server; their states are in "gateway" and
-// "openvpn".
+// The same file holds gateway mode (config.Gateway, package gateway),
+// the OpenVPN server (config.OpenVPN, package ovpnsrv) and the WireGuard
+// server (config.WireGuard, package server), which run apart from the
+// snakey server; their states are in "gateway", "openvpn" and
+// "wireguard".
 
 // ServerView is what GET /v1/server answers.
 type ServerView struct {
@@ -47,6 +48,8 @@ type ServerView struct {
 	Gateway gateway.Status `json:"gateway"`
 	// OpenVPN is the OpenVPN server's state.
 	OpenVPN ovpnsrv.Status `json:"openvpn"`
+	// WireGuard is the WireGuard server's state.
+	WireGuard server.WireGuardStatus `json:"wireguard"`
 	// Serving: whether the computer is kept awake, and firewall trouble.
 	Serving ServingStatus `json:"serving"`
 	// FileError: the server's file could not be read. PUT is refused
@@ -64,6 +67,8 @@ func (d *Daemon) newServer() {
 		o.Control = lc.ListenControl
 	}
 	d.srv = server.New(o)
+	o.Mark = d.sys.Mark()
+	d.wgs = server.NewWireGuard(o)
 	gopt := gateway.Options{Logf: d.logf}
 	if fw, ok := d.sys.(platform.Forwarder); ok {
 		d.fwd = platform.NewForwardHub(fw)
@@ -75,12 +80,15 @@ func (d *Daemon) newServer() {
 		oo.Forward = d.fwd.Part("openvpn").Forward
 	}
 	d.ovpn = ovpnsrv.New(oo)
-	srv, gw, ov := d.srv, d.gw, d.ovpn
+	srv, gw, ov, wgs := d.srv, d.gw, d.ovpn, d.wgs
 	d.eng.SetDevices(func(a netip.Addr) (string, bool) {
 		if name, ok := srv.Device(a); ok {
 			return name, true
 		}
 		if name, ok := ov.Device(a); ok {
+			return name, true
+		}
+		if name, ok := wgs.Device(a); ok {
 			return name, true
 		}
 		return gw.Device(a)
@@ -142,6 +150,13 @@ func (d *Daemon) startServer() {
 		}
 		changed = changed || ch
 	}
+	if c.WireGuard.On {
+		ch, err := server.FillWireGuard(&c.WireGuard)
+		if err != nil {
+			d.logf("%v", err)
+		}
+		changed = changed || ch
+	}
 	if g := &c.Gateway; g.On && g.Home == nil {
 		// Switched on by hand in the file: home is where it starts.
 		if here, err := d.gw.Here(); err == nil {
@@ -166,6 +181,9 @@ func (d *Daemon) startServer() {
 	if err := d.applyOpenVPN(c); err != nil {
 		d.logf("%v", err)
 	}
+	if err := d.wgs.Apply(c.WireGuard); err != nil {
+		d.logf("%v", err)
+	}
 }
 
 // Server returns the server's configuration without its private keys,
@@ -184,6 +202,9 @@ func (d *Daemon) Server() ServerView {
 	if d.ovpn != nil {
 		v.OpenVPN = d.ovpn.Status()
 	}
+	if d.wgs != nil {
+		v.WireGuard = d.wgs.Status()
+	}
 	if c != nil {
 		p := c.Public()
 		v.Config = &p
@@ -194,17 +215,21 @@ func (d *Daemon) Server() ServerView {
 // serverRevision names the configuration as it is now. d.mu is held.
 func (d *Daemon) serverRevision() string { return fmt.Sprintf("%s-%d", d.srvID, d.srvRev) }
 
+// SentParts are the parts of the configuration a PUT had.
+type SentParts struct{ OpenVPN, WireGuard bool }
+
 var errServerChanged = errors.New("the server's settings changed meanwhile: read them again and redo the change")
 
 // SetServer checks, saves and applies the server's configuration. Keys
 // it lacks are kept from the running one (apps get it without them), or
-// made when the server is new. The OpenVPN server's clients are not
-// changed here (only by OpenVPNAddClient and OpenVPNRemoveClient, so an
-// app's old copy never removes one, which cannot be undone), and without
-// sentOpenVPN (an app that does not know it) its whole part is kept.
+// made when the server is new. The OpenVPN and WireGuard servers' clients
+// are not changed here (only by OpenVPNAddClient, WireGuardAddClient and
+// so on, so an app's old copy never removes one, which cannot be undone),
+// and a part that was not sent (by an app that does not know it) is kept
+// whole.
 // With a revision, c was made from that one, and is refused with
 // errServerChanged if it is no longer the current one.
-func (d *Daemon) SetServer(c *config.Server, sentOpenVPN bool, revision string) error {
+func (d *Daemon) SetServer(c *config.Server, sent SentParts, revision string) error {
 	if c == nil {
 		return errors.New("no server configuration")
 	}
@@ -219,9 +244,13 @@ func (d *Daemon) SetServer(c *config.Server, sentOpenVPN bool, revision string) 
 	if old == nil {
 		old = &config.Server{}
 	}
-	if !sentOpenVPN {
+	if !sent.OpenVPN {
 		c.OpenVPN = cloneServer(old).OpenVPN
 	}
+	if !sent.WireGuard {
+		c.WireGuard = cloneServer(old).WireGuard
+	}
+	c.WireGuard.Clients = slices.Clone(old.WireGuard.Clients)
 	c.OpenVPN.Clients = slices.Clone(old.OpenVPN.Clients)
 	c.OpenVPN.Revoked = slices.Clone(old.OpenVPN.Revoked)
 	err := d.setServerLocked(c)
@@ -258,6 +287,11 @@ func (d *Daemon) setServerLocked(c *config.Server) error {
 			return err
 		}
 	}
+	if c.WireGuard.On {
+		if _, err := server.FillWireGuard(&c.WireGuard); err != nil {
+			return err
+		}
+	}
 	if err := server.Check(c); err != nil {
 		return err
 	}
@@ -270,6 +304,9 @@ func (d *Daemon) setServerLocked(c *config.Server) error {
 	if c.On && d.srv.CannotRun() {
 		return errors.New("this device cannot run a snakey server")
 	}
+	if c.WireGuard.On && d.wgs.CannotRun() {
+		return errors.New("this device cannot run a WireGuard server")
+	}
 	if c.Gateway.On && d.gw.CannotRun() {
 		return errors.New("this device cannot be a gateway")
 	}
@@ -280,10 +317,11 @@ func (d *Daemon) setServerLocked(c *config.Server) error {
 	d.srvConf = c
 	d.srvRev++
 	d.mu.Unlock()
-	// Gateway mode, the OpenVPN server and the snakey server do not
-	// wait on each other: each reports its own trouble in its status.
+	// Gateway mode, the VPN servers and the snakey server do not wait on
+	// each other: each reports its own trouble in its status.
 	gerr := d.gw.Apply(c.Gateway)
 	oerr := d.applyOpenVPN(c)
+	werr := d.wgs.Apply(c.WireGuard)
 	defer d.serving(c)
 	if err := d.srv.Apply(c); err != nil {
 		return err
@@ -291,7 +329,10 @@ func (d *Daemon) setServerLocked(c *config.Server) error {
 	if gerr != nil {
 		return gerr
 	}
-	return oerr
+	if oerr != nil {
+		return oerr
+	}
+	return werr
 }
 
 // gatewayHome records the home network of gateway mode: the real
@@ -360,12 +401,16 @@ func (d *Daemon) rebindServer() {
 	}
 	d.gw.NetworkChanged()
 	d.srv.NetworkChanged()
+	d.wgs.NetworkChanged()
 	lc, ok := d.sys.(platform.ListenControl)
 	if !ok || !lc.ListenFollowsNetwork() {
 		return
 	}
 	d.pairingNetworkChanged()
 	if err := d.srv.Rebind(); err != nil {
+		d.logf("%v", err)
+	}
+	if err := d.wgs.Rebind(); err != nil {
 		d.logf("%v", err)
 	}
 }

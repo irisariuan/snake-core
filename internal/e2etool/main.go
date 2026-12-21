@@ -8,6 +8,8 @@
 //	    With a port, WireGuard listens there; 0 takes any free port. The
 //	    line "wireguard-port <n>", printed before "ready", names it.
 //	e2etool get <ip:port>          print what a TCP server says
+//	e2etool wg <file> <ip:port>... print what TCP servers say through the
+//	    WireGuard configuration in file (a client of the helper's server)
 //	e2etool connect <ip:port>      print "connected" when a TCP connection opens
 //	e2etool lookup <server> <name> print the name's first address
 //	e2etool keys                   print two key pairs
@@ -41,6 +43,7 @@ import (
 	"github.com/irisariuan/snake-core/router"
 	"github.com/irisariuan/snake-core/router/routertest"
 	"github.com/irisariuan/snake-core/snakey/snakeytest"
+	"github.com/irisariuan/snake-core/wg"
 	"golang.org/x/net/dns/dnsmessage"
 	"golang.zx2c4.com/wireguard/conn"
 	"golang.zx2c4.com/wireguard/device"
@@ -96,6 +99,24 @@ func main() {
 		c.SetDeadline(time.Now().Add(5 * time.Second))
 		b, _ := io.ReadAll(c)
 		fmt.Println(string(b))
+	case "wg":
+		conf, err := os.ReadFile(os.Args[2])
+		must(err)
+		tun, err := wg.Open(context.Background(), string(conf), wg.Options{})
+		must(err)
+		for _, dst := range os.Args[3:] {
+			ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+			c, err := tun.DialContext(ctx, "tcp", dst)
+			cancel()
+			if err != nil {
+				fmt.Println("ERROR", err)
+				continue
+			}
+			c.SetDeadline(time.Now().Add(5 * time.Second))
+			b, _ := io.ReadAll(c)
+			c.Close()
+			fmt.Println(string(b))
+		}
 	case "spawn":
 		// Runs another program and passes on what it prints: a parent
 		// process for the children: app rules.
