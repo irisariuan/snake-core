@@ -156,16 +156,20 @@ func (w *win) Forward(lan string, nets []netip.Prefix) error {
 				own = append(own, p.Addr())
 			}
 		}
+		slices.SortFunc(own, netip.Addr.Compare)
+		own = slices.Compact(own)
+	} else if w.fw != nil {
+		own = w.fw.own // unreadable this time: as before
+	} else {
+		return fmt.Errorf("interface %s: %w", lan, err)
 	}
-	slices.SortFunc(own, netip.Addr.Compare)
-	own = slices.Compact(own)
 	if fw := w.fw; fw != nil && fw.Lan == lan && slices.Equal(fw.Nets, v4) && fw.LanLUID == uint64(lanLUID) &&
 		fw.lanIndex == uint32(ifc.Index) && fw.captureIndex == capRow.InterfaceIndex && slices.Equal(fw.own, own) {
 		// Put back what was changed behind our back: the record, the
 		// filters (each add, even of one already there, takes WFP's
 		// lock for the whole system: not every look), the settings
 		// (an interface made again starts with forwarding off).
-		if left, err := readState(); err == nil && left == nil {
+		if left, err := readState(); err != nil || left == nil {
 			if err := writeState(fw); err != nil {
 				return err
 			}

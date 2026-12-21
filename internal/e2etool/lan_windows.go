@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/tailscale/wf"
 	"golang.org/x/sys/windows"
 	"golang.zx2c4.com/wireguard/tun"
 	"golang.zx2c4.com/wireguard/tun/netstack"
@@ -116,7 +117,12 @@ func lanDevices(ctl string, specs []string) {
 		server := r.URL.Query().Get("server")
 		var from netip.AddrPort
 		if f := r.URL.Query().Get("from"); f != "" {
-			from = netip.AddrPortFrom(netip.MustParseAddr(f), 0)
+			a, err := netip.ParseAddr(f)
+			if err != nil || ghost == nil {
+				fmt.Fprintln(w, "ERROR bad from", f)
+				return
+			}
+			from = netip.AddrPortFrom(a, 0)
 		}
 		res := &net.Resolver{PreferGo: true, Dial: func(context.Context, string, string) (net.Conn, error) {
 			a, err := netip.ParseAddr(server)
@@ -207,6 +213,17 @@ func pumpSplit(from, main, ghost tun.Device, ghostAddrs []netip.Addr) {
 			to.Write([][]byte{p}, off)
 		}
 	}
+}
+
+// wfpDelete deletes a WFP filter by its key: wfp-delete <guid>.
+func wfpDelete(key string) {
+	g, err := windows.GUIDFromString(key)
+	must(err)
+	s, err := wf.New(nil)
+	must(err)
+	defer s.Close()
+	must(s.DeleteRule(wf.RuleID(g)))
+	fmt.Println("deleted")
 }
 
 // devGet asks lan-device's control address: dev <control> <path>.

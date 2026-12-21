@@ -170,6 +170,8 @@ func main() {
 		// Stand-ins for other computers on this one's networks
 		// (Windows only, lan_windows.go).
 		lanDevices(os.Args[2], os.Args[3:])
+	case "wfp-delete":
+		wfpDelete(os.Args[2])
 	case "dev":
 		// Ask lan-device: dev <control> <path>.
 		devGet(os.Args[2], os.Args[3])

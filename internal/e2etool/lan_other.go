@@ -16,3 +16,8 @@ func devGet(string, string) {
 	fmt.Fprintln(os.Stderr, "dev: Windows only")
 	os.Exit(2)
 }
+
+func wfpDelete(string) {
+	fmt.Fprintln(os.Stderr, "wfp-delete: Windows only")
+	os.Exit(2)
+}

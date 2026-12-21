@@ -171,8 +171,16 @@ if ($up) {
   dev lookup "server=198.18.0.2&name=spoof-control.github.com" | Out-Null
   $names = api GET /v1/records
   check "gateway: a lookup from the device's address is seen (control)" ((count $names 'spoof-control.github.com') -gt 0) $true
-  check "gateway: none from an address outside its network" (count $names 'spoof-outside.github.com') 0
+  check "gateway: none from an address outside its network (filters, then the helper)" (count $names 'spoof-outside.github.com') 0
   check "gateway: none posing as this computer" (count $names 'spoof-own.github.com') 0
+  # Control: without the filter for this computer's own addresses,
+  # Windows forwards the same into the helper, which takes it for this
+  # computer's own. The helper puts the filter back by itself (30 s).
+  & $T wfp-delete '{536E616B-6567-7738-9A21-736E616B6517}' | Out-Null
+  dev lookup "server=198.18.0.2&name=spoof-own2.github.com&from=10.77.0.1" | Out-Null
+  check "control: without its filter, a lookup posing as this computer gets in" ((count (api GET /v1/records) 'spoof-own2.github.com') -gt 0) $true
+  foreach ($i in 1..45) { if ((wfpFilters) -eq 6) { break }; Start-Sleep 1 }
+  check "gateway: a deleted filter comes back" (wfpFilters) 6
   check "gateway: this computer's address on its network is reached" (dev connect "to=10.77.0.1:8099") "connected"
   check "gateway: the adapter's own address is not" (count (dev connect "to=198.18.0.1:8099") 'ERROR') 1
   # With forwarding on there too, only the filters stop it (the control
