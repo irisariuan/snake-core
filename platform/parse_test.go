@@ -117,3 +117,15 @@ func TestParseScutilDNS(t *testing.T) {
 		t.Fatalf("none: got %v", got)
 	}
 }
+
+func TestDevAndLladdrOf(t *testing.T) {
+	if d := devOf("default via 192.168.1.1 dev wlp2s0 proto dhcp src 192.168.1.10 metric 600\n"); d != "wlp2s0" {
+		t.Errorf("devOf: %q", d)
+	}
+	if m := lladdrOf("192.168.1.1 dev wlp2s0 lladdr AA:BB:cc:00:00:01 REACHABLE\n"); m != "aa:bb:cc:00:00:01" {
+		t.Errorf("lladdrOf: %q", m)
+	}
+	if devOf("") != "" || lladdrOf("192.168.1.1 dev eth0 FAILED") != "" {
+		t.Error("empty cases")
+	}
+}

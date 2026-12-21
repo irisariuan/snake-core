@@ -83,7 +83,7 @@ func (d *Daemon) startServer() {
 	if err != nil {
 		d.logf("snakey server: %v", err)
 	}
-	if g := &c.Gateway; g.On && g.Interface == "" && g.Home == nil {
+	if g := &c.Gateway; g.On && g.Home == nil {
 		// Switched on by hand in the file: home is where it starts.
 		if here, err := d.gw.Here(); err == nil {
 			g.Home, changed = here, true
@@ -180,16 +180,17 @@ func (d *Daemon) SetServer(c *config.Server) error {
 	return gerr
 }
 
-// gatewayHome records the home network of gateway mode following the
-// real network: the network it is switched on at. Apps cannot set it;
-// it stays while gateway mode stays on.
+// gatewayHome records the home network of gateway mode: the real
+// network it is switched on at, where it runs while it is on the real
+// network's interface. Apps cannot set it; it stays while gateway mode
+// stays on with the same interface.
 func (d *Daemon) gatewayHome(c, old *config.Server) error {
 	g := &c.Gateway
-	if !g.On || g.Interface != "" {
-		g.Home = nil
+	g.Home = nil
+	if !g.On {
 		return nil
 	}
-	if old != nil && old.Gateway.On && old.Gateway.Interface == "" && old.Gateway.Home != nil {
+	if old != nil && old.Gateway.On && old.Gateway.Interface == g.Interface && old.Gateway.Home != nil {
 		g.Home = old.Gateway.Home
 		return nil
 	}
@@ -198,7 +199,12 @@ func (d *Daemon) gatewayHome(c, old *config.Server) error {
 	}
 	here, err := d.gw.Here()
 	if err != nil {
-		return errors.New("gateway: " + err.Error())
+		if g.Interface == "" {
+			return errors.New("gateway: " + err.Error())
+		}
+		// Another interface than the real network's, chosen while
+		// there is no real network: no home to record.
+		return nil
 	}
 	g.Home = here
 	return nil

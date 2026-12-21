@@ -142,7 +142,8 @@ func TestDevicesAndStrangers(t *testing.T) {
 func TestFollowsInterface(t *testing.T) {
 	m := map[string][]netip.Prefix{"eth0": pfx("192.168.1.10/24"), "wlan0": pfx("10.1.2.3/24")}
 	setIfs(t, m)
-	fw := &fakeFW{real: "eth0", router: "192.168.1.1"}
+	// Neither is the real network's interface (no default route).
+	fw := &fakeFW{router: "192.168.1.1"}
 	g := New(Options{Forwarder: fw})
 	defer g.Close()
 	if err := g.Apply(config.Gateway{On: true, Interface: "eth0"}); err != nil {
@@ -183,7 +184,7 @@ func TestCannotRun(t *testing.T) {
 	if !g.CannotRun() || g.Apply(config.Gateway{On: true}) == nil || g.Status().Running {
 		t.Fatal("no forwarder: gateway mode cannot run")
 	}
-	fw := &fakeFW{real: "eth0", fail: errors.New("refused")}
+	fw := &fakeFW{fail: errors.New("refused")}
 	g2 := New(Options{Forwarder: fw})
 	defer g2.Close()
 	if err := g2.Apply(config.Gateway{On: true, Interface: "eth0"}); err == nil || g2.Status().Running {
@@ -258,5 +259,14 @@ func TestHomeNetworkOnly(t *testing.T) {
 	g.Apply(config.Gateway{On: true})
 	if g.Status().Running {
 		t.Fatal("no home: it must not run")
+	}
+	// The real network's interface chosen by name: the home check
+	// still holds.
+	fw.mu.Lock()
+	fw.mac = "11:22:33:44:55:66"
+	fw.mu.Unlock()
+	g.Apply(config.Gateway{On: true, Interface: "wlan0", Home: home})
+	if st := g.Status(); st.Running || !strings.Contains(st.Error, "paused") {
+		t.Fatalf("wlan0 by name at the café: %+v", st)
 	}
 }

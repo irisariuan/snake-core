@@ -119,6 +119,8 @@ ip netns add tv
 ip link add l0 type veth peer name t0
 ip link set t0 netns tv
 ip addr add 192.168.7.1/24 dev l0
+# A second address in the same network (one set of rules all the same).
+ip addr add 192.168.7.4/24 dev l0
 ip link set l0 up
 ip netns exec tv ip link set lo up
 ip netns exec tv ip addr add 192.168.7.2/24 dev t0

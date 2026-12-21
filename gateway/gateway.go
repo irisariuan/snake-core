@@ -183,11 +183,11 @@ func (g *Gateway) lookLocked() error {
 		g.stopLocked("this computer cannot be a gateway")
 		return errors.New(g.err)
 	}
+	real, rerr := fw.RealInterface()
 	lan := g.conf.Interface
 	if lan == "" {
-		real, err := fw.RealInterface()
-		if err != nil {
-			g.stopLocked("no network: " + err.Error())
+		if rerr != nil {
+			g.stopLocked("no network: " + rerr.Error())
 			return errors.New(g.err)
 		}
 		lan = real
@@ -210,10 +210,11 @@ func (g *Gateway) lookLocked() error {
 		g.stopLocked(fmt.Sprintf("%s has no IPv4 address", lan))
 		return errors.New(g.err)
 	}
-	// Following the real network, gateway mode stays on the network it
-	// was switched on at: on another (a café's), the people there may
+	// On the real network's interface, gateway mode stays on the network
+	// it was switched on at: on another (a café's), the people there may
 	// not use this computer's tunnels.
-	if g.conf.Interface == "" {
+	// (Also when that interface was chosen by name.)
+	if rerr == nil && lan == real {
 		if g.conf.Home == nil {
 			g.stopLocked("no home network is recorded: switch gateway mode off and on again")
 			return errors.New(g.err)

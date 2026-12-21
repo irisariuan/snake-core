@@ -81,11 +81,21 @@ func (l *linux) Forward(lan string, nets []netip.Prefix) error {
 			v4 = append(v4, p.Masked())
 		}
 	}
+	// Two addresses in one network give one network (the same rule
+	// twice is refused: File exists).
+	slices.SortFunc(v4, netip.Prefix.Compare)
+	v4 = slices.Compact(v4)
 	if len(v4) == 0 {
 		return fmt.Errorf("%s has no IPv4 network", lan)
 	}
-	if _, err := net.InterfaceByName(lan); err != nil {
+	ifc, err := net.InterfaceByName(lan)
+	if err != nil {
 		return fmt.Errorf("interface %s: %w", lan, err)
+	}
+	// An iif rule on loopback matches this computer's own packets
+	// (ip-rule(8)): the prohibit rule would cut it off.
+	if ifc.Flags&net.FlagLoopback != 0 {
+		return fmt.Errorf("%s is the loopback interface", lan)
 	}
 	if fw := l.fw; fw != nil && fw.Lan == lan && slices.Equal(fw.Nets, v4) {
 		return l.settingsLocked(fw)
@@ -122,7 +132,9 @@ func (l *linux) Forward(lan string, nets []netip.Prefix) error {
 		return err
 	}
 	l.fw = fw
-	if err := l.settingsLocked(fw); err != nil {
+	// The rules before forwarding is switched on, the prohibit rule
+	// first: a crash in between leaves nothing forwarded past them.
+	if _, err := run("ip", "rule", "add", "iif", lan, "prohibit", "priority", fwPrioBlock); err != nil {
 		l.unforwardLocked()
 		return err
 	}
@@ -136,7 +148,7 @@ func (l *linux) Forward(lan string, nets []netip.Prefix) error {
 			return err
 		}
 	}
-	if _, err := run("ip", "rule", "add", "iif", lan, "prohibit", "priority", fwPrioBlock); err != nil {
+	if err := l.settingsLocked(fw); err != nil {
 		l.unforwardLocked()
 		return err
 	}
@@ -187,6 +199,25 @@ func (l *linux) unforwardLocked() error {
 // that died).
 func cleanupForwarding() error {
 	var errs []error
+	// Forwarding off first: until the rules are gone they still send
+	// the devices into the capture or drop them.
+	b, err := os.ReadFile(stateFile)
+	if err == nil {
+		var fw forwarding
+		if json.Unmarshal(b, &fw) == nil {
+			for path, v := range fw.Old {
+				if !strings.HasPrefix(path, "/proc/sys/net/ipv4/conf/") || strings.Contains(path, "..") {
+					continue
+				}
+				if err := os.WriteFile(path, []byte(v), 0o644); err != nil && !errors.Is(err, os.ErrNotExist) {
+					errs = append(errs, err)
+				}
+			}
+		}
+		if err := os.Remove(stateFile); err != nil {
+			errs = append(errs, err)
+		}
+	}
 	for _, p := range []string{fwPrioIn, fwPrioBlock, fwPrioReturn} {
 		for i := 0; i < 64; i++ {
 			if _, err := run("ip", "rule", "del", "priority", p); err != nil {
@@ -206,23 +237,6 @@ func cleanupForwarding() error {
 					errs = append(errs, err)
 				}
 			}
-		}
-	}
-	b, err := os.ReadFile(stateFile)
-	if err == nil {
-		var fw forwarding
-		if json.Unmarshal(b, &fw) == nil {
-			for path, v := range fw.Old {
-				if !strings.HasPrefix(path, "/proc/sys/net/ipv4/conf/") || strings.Contains(path, "..") {
-					continue
-				}
-				if err := os.WriteFile(path, []byte(v), 0o644); err != nil && !errors.Is(err, os.ErrNotExist) {
-					errs = append(errs, err)
-				}
-			}
-		}
-		if err := os.Remove(stateFile); err != nil {
-			errs = append(errs, err)
 		}
 	}
 	return errors.Join(errs...)

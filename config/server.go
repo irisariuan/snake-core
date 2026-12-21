@@ -244,6 +244,9 @@ func (s *Server) Validate() error {
 	if strings.ContainsAny(g.Interface, " /\n\r\t") {
 		return fmt.Errorf("gateway: %q is not an interface name", g.Interface)
 	}
+	if g.Interface == "lo" || strings.HasPrefix(g.Interface, "lo0") {
+		return fmt.Errorf("gateway: %s is the loopback interface", g.Interface)
+	}
 	addrs := map[netip.Addr]bool{}
 	for i, d := range g.Devices {
 		n := strings.TrimSpace(d.Name)
