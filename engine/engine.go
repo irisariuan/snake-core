@@ -136,6 +136,8 @@ type Engine struct {
 	// devices names the devices of this device's snakey server by
 	// tunnel address (SetDevices); nil: none.
 	devices atomic.Pointer[func(netip.Addr) (string, bool)]
+	// strangers: see SetStrangers.
+	strangers atomic.Pointer[func(netip.Addr) bool]
 
 	direct, tunnel, blocked, failed, dns atomic.Uint64
 
@@ -208,6 +210,27 @@ func (e *Engine) SetDevices(f func(netip.Addr) (string, bool)) {
 		return
 	}
 	e.devices.Store(&f)
+}
+
+// SetStrangers gives the engine a test for source addresses that may
+// not use it (gateway mode: forwarded packets from far away). Their
+// connections are refused. nil: every source may.
+func (e *Engine) SetStrangers(f func(netip.Addr) bool) {
+	if f == nil {
+		e.strangers.Store(nil)
+		return
+	}
+	e.strangers.Store(&f)
+}
+
+// stranger tells whether src may not use the engine. A device of the
+// server or of gateway mode never is one.
+func (e *Engine) stranger(app config.App, src netip.AddrPort) bool {
+	if app.Device != "" {
+		return false
+	}
+	f := e.strangers.Load()
+	return f != nil && (*f)(src.Addr().Unmap())
 }
 
 // app finds who opened a connection: a device of the server, or a
@@ -699,6 +722,10 @@ func (e *Engine) dialDirect(ctx context.Context, network string, dst netip.AddrP
 // TCP implements capture.Handler.
 func (e *Engine) TCP(src, dst netip.AddrPort, accept func() (net.Conn, error), reject func()) {
 	app := e.app("tcp", src, dst)
+	if e.stranger(app, src) {
+		reject()
+		return
+	}
 	// Lookups over TCP are answered here as over UDP, whatever the
 	// address (the virtual resolver's goes to a real one). Nothing else
 	// lives at the virtual resolver's address.
@@ -887,6 +914,9 @@ func (e *Engine) UDP(src, dst netip.AddrPort, in net.Conn) {
 		return
 	}
 	app := e.app("udp", src, dst)
+	if e.stranger(app, src) {
+		return
+	}
 	chain := e.namesOf(app, dst.Addr())
 	r := e.planWait(decide.Flow{App: app, Names: chain, Dst: dst.Addr(), Network: "udp", Port: dst.Port()})
 	rec := Record{Time: time.Now(), Network: "udp", App: app, Dst: dst.String(), Verdict: r.v, Via: r.via}
@@ -978,6 +1008,9 @@ func isDatagramWriteErr(err error) bool {
 // remembered under the name.
 func (e *Engine) serveDNS(src, dst netip.AddrPort, in net.Conn) {
 	app := e.app("udp", src, dst)
+	if e.stranger(app, src) {
+		return
+	}
 	buf := make([]byte, 65535)
 	for {
 		in.SetReadDeadline(time.Now().Add(e.UDPIdle))

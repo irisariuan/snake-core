@@ -20,6 +20,7 @@ import (
 	"github.com/irisariuan/snake-core/config"
 	"github.com/irisariuan/snake-core/decide"
 	"github.com/irisariuan/snake-core/engine"
+	"github.com/irisariuan/snake-core/gateway"
 	"github.com/irisariuan/snake-core/ovpn"
 	"github.com/irisariuan/snake-core/platform"
 	"github.com/irisariuan/snake-core/router"
@@ -34,7 +35,8 @@ type Daemon struct {
 	sys  platform.System
 	eng  *engine.Engine
 	cap  *capture.Stack
-	srv  *server.Server // the snakey server for other devices (server.go)
+	srv  *server.Server   // the snakey server for other devices (server.go)
+	gw   *gateway.Gateway // gateway mode (server.go)
 	// srvConf is the server's configuration (its own file); srvMu is
 	// held while it is changed.
 	srvMu   sync.Mutex
@@ -125,6 +127,9 @@ func (d *Daemon) Close() {
 	d.stopDirects()
 	if d.srv != nil {
 		d.srv.Close()
+	}
+	if d.gw != nil {
+		d.gw.Close()
 	}
 	d.sys.Close()
 	d.cap.Close()
@@ -615,6 +620,8 @@ type Status struct {
 	Unsupported []string     `json:"unsupported,omitempty"`
 	// Server is the snakey server for other devices (nil: none set up).
 	Server *server.Status `json:"server,omitempty"`
+	// Gateway is gateway mode's state, when it is on.
+	Gateway *gateway.Status `json:"gateway,omitempty"`
 }
 
 // PauseStatus describes a pause of routing.
@@ -658,7 +665,7 @@ type ProfileStatus struct {
 func (d *Daemon) Status() Status {
 	// The server's state first, without d.mu: its lock can be held
 	// while it starts listening.
-	srv := d.serverStatus()
+	srv, gws := d.serverStatus(), d.gatewayStatus()
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	s := Status{Version: Version, Running: true, Build: Build(), Mode: d.cfg.Mode, Interface: d.sys.Name(), Stats: d.eng.Stats(), Tunnels: []TunnelStatus{}, OpenVPN: ovpn.Available, Snakey: d.snakeyWorks(), Home: d.home, Offline: d.offline}
@@ -700,6 +707,7 @@ func (d *Daemon) Status() Status {
 		s.Tunnels = append(s.Tunnels, ts)
 	}
 	s.Server = srv
+	s.Gateway = gws
 	s.Unsupported = decide.New(d.cfg, nil).Unsupported
 	s.Policies = d.policyWaysLocked(at, s.Paused != nil, s.Directs)
 	return s

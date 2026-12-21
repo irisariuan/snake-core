@@ -376,6 +376,7 @@ func ownAddrs() (map[netip.Addr]bool, error) {
 
 func hashOf(c *config.Server, base bool) string {
 	cc := *c
+	cc.Gateway = config.Gateway{} // gateway mode is not the server's
 	if base {
 		cc.Devices, cc.Routes, cc.Host = nil, nil, ""
 	}

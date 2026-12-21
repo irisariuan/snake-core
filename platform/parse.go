@@ -74,6 +74,20 @@ func gatewayOf(out string) netip.Addr {
 	return netip.Addr{}
 }
 
+// devOf is the interface of the first default route in the output of
+// `ip route show default`.
+func devOf(out string) string {
+	for _, line := range strings.Split(out, "\n") {
+		f := strings.Fields(line)
+		for i := 0; i+1 < len(f); i++ {
+			if f[0] == "default" && f[i] == "dev" {
+				return f[i+1]
+			}
+		}
+	}
+	return ""
+}
+
 // routeFailed reads the output of macOS's route command, which exits 0
 // even when the change was refused (route.tproj/route.c in Apple's
 // network_cmds: main calls newroute and then exit(0)). newroute prints

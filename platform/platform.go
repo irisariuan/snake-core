@@ -68,6 +68,19 @@ type NetworkWatcher interface {
 	Changes() <-chan struct{}
 }
 
+// Forwarder is a System that can take other devices' packets, sent to
+// this computer as their gateway, into the capture (gateway mode), and
+// send the capture's answers back to them.
+type Forwarder interface {
+	// Forward starts doing that for packets that arrive on the
+	// interface named lan, and stops it for any interface before; ""
+	// stops it. Close stops it too.
+	Forward(lan string) error
+	// RealInterface is the real network's interface (the default
+	// route's) now.
+	RealInterface() (string, error)
+}
+
 // ListenControl is a System that keeps the sockets of a server this
 // device runs (package server) outside the capture, so answers to its
 // clients leave through the real network: a mark (Linux) or a bound

@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"net"
 	"net/netip"
 	"testing"
 	"time"
@@ -28,5 +29,29 @@ func TestDeviceNamesStayWithDevices(t *testing.T) {
 	e.names.add(b, []string{"news.example"}, time.Hour)
 	if got := e.namesOf(config.App{Device: "phone"}, b); len(got) != 1 || got[0] != "news.example" {
 		t.Fatalf("a device falls back to this computer's names, got %v", got)
+	}
+}
+
+// Gateway mode: connections from a stranger (far away, forwarded) are
+// refused before anything else; a device never counts as one.
+func TestStrangersAreRefused(t *testing.T) {
+	r := newRig(t, nil)
+	e := r.e
+	stranger := netip.MustParseAddr("203.0.113.99")
+	e.SetStrangers(func(a netip.Addr) bool { return a == stranger })
+	refused := false
+	e.TCP(netip.AddrPortFrom(stranger, 40000), netip.MustParseAddrPort("198.51.100.20:443"),
+		func() (net.Conn, error) { t.Fatal("a stranger's connection was taken"); return nil, nil },
+		func() { refused = true })
+	if !refused {
+		t.Fatal("a stranger's connection was not refused")
+	}
+	e.SetDevices(func(a netip.Addr) (string, bool) { return "far", a == stranger })
+	if e.stranger(e.app("tcp", netip.AddrPortFrom(stranger, 1), netip.MustParseAddrPort("198.51.100.20:443")), netip.AddrPortFrom(stranger, 1)) {
+		t.Fatal("a device is never a stranger")
+	}
+	e.SetStrangers(nil)
+	if e.stranger(config.App{}, netip.AddrPortFrom(stranger, 1)) {
+		t.Fatal("no test: nobody is a stranger")
 	}
 }
