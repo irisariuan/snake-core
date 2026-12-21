@@ -176,9 +176,15 @@ if ($up) {
   # Control: without the filter for this computer's own addresses,
   # Windows forwards the same into the helper, which takes it for this
   # computer's own. The helper puts the filter back by itself (30 s).
-  & $T wfp-delete '{536E616B-6567-7738-9A21-736E616B6517}' | Out-Null
-  dev lookup "server=198.18.0.2&name=spoof-own2.github.com&from=10.77.0.1" | Out-Null
-  check "control: without its filter, a lookup posing as this computer gets in" ((count (api GET /v1/records) 'spoof-own2.github.com') -gt 0) $true
+  # (Tried up to three times: the helper's own re-add can come between
+  # the delete and the lookup.)
+  $in = $false
+  foreach ($try in 1..3) {
+    & $T wfp-delete '{536E616B-6567-7738-9A21-736E616B6517}' | Out-Null
+    dev lookup "server=198.18.0.2&name=spoof-own$try.github.com&from=10.77.0.1" | Out-Null
+    if ((count (api GET /v1/records) "spoof-own$try.github.com") -gt 0) { $in = $true; break }
+  }
+  check "control: without its filter, a lookup posing as this computer gets in" $in $true
   foreach ($i in 1..45) { if ((wfpFilters) -eq 6) { break }; Start-Sleep 1 }
   check "gateway: a deleted filter comes back" (wfpFilters) 6
   check "gateway: this computer's address on its network is reached" (dev connect "to=10.77.0.1:8099") "connected"

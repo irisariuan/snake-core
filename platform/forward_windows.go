@@ -165,7 +165,7 @@ func (w *win) Forward(lan string, nets []netip.Prefix) error {
 		}
 		slices.SortFunc(own, netip.Addr.Compare)
 		own = slices.Compact(own)
-	} else if w.fw != nil {
+	} else if w.fw != nil && w.fw.Lan == lan && w.fw.lanIndex == uint32(ifc.Index) {
 		own = w.fw.own // unreadable this time: as before
 	} else {
 		return fmt.Errorf("interface %s: %w", lan, err)
