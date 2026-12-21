@@ -254,12 +254,15 @@ func (w *Waiting) run() {
 		accErr = make(chan error, 1)
 	)
 	go func() {
+		retries := 0
 		for {
 			conn, err := w.ln.Accept()
 			if err != nil {
 				// A passing error (out of file descriptors, a connection
 				// aborted) is waited out, as net/http does.
-				if w.ctx.Err() == nil && !errors.Is(err, net.ErrClosed) {
+				// A lasting one ends the wait, saying why.
+				if w.ctx.Err() == nil && !errors.Is(err, net.ErrClosed) && retries < 50 {
+					retries++
 					select {
 					case <-time.After(100 * time.Millisecond):
 						continue
@@ -269,6 +272,7 @@ func (w *Waiting) run() {
 				accErr <- err
 				return
 			}
+			retries = 0
 			ra, _ := netip.ParseAddrPort(conn.RemoteAddr().String())
 			ip := ra.Addr().Unmap()
 			if w.allow != nil && !w.allow(ip) {
@@ -439,7 +443,12 @@ func (w *Waiting) pair(conn net.Conn, s *pair.Session) {
 			w.fail(PairFailed, "nobody confirmed the icons in time")
 			return
 		case <-w.ctx.Done():
-			w.fail(w.ended())
+			// The device has said yes: only the person here can be late.
+			if errors.Is(w.ctx.Err(), context.DeadlineExceeded) {
+				w.fail(PairFailed, "the time ran out before the device was added")
+			} else {
+				w.fail(PairCanceled, "")
+			}
 			return
 		}
 	case <-timer.C:
