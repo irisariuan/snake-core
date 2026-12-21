@@ -1,8 +1,12 @@
 package platform
 
 import (
+	"fmt"
 	"net/netip"
 	"os"
+	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -97,6 +101,117 @@ func lladdrOf(out string) string {
 		}
 	}
 	return ""
+}
+
+// arpMAC is the hardware address in macOS arp(8) output ("? (A) at
+// HW on IF ..."), with each byte in two digits (arp leaves out
+// leading zeros).
+func arpMAC(out string) string {
+	f := strings.Fields(out)
+	for i := 0; i+1 < len(f); i++ {
+		if f[i] == "at" {
+			parts := strings.Split(f[i+1], ":")
+			if len(parts) != 6 {
+				return ""
+			}
+			for j, p := range parts {
+				if len(p) == 1 {
+					parts[j] = "0" + p
+				}
+			}
+			return strings.ToLower(strings.Join(parts, ":"))
+		}
+	}
+	return ""
+}
+
+// pfRules is gateway mode's pf anchor on macOS (forward_darwin.go).
+// The devices are their networks without this computer's own addresses
+// there.
+//   - Their packets may leave only through the capture (utun): not
+//     through lan nor any other interface (another VPN's, a bridge's),
+//     where they would pass the policies by.
+//   - Packets to them may arrive only from lan or the capture: macOS
+//     forwards between all interfaces, and other networks may not reach
+//     the devices through this computer.
+//   - Packets to the capture's own address may arrive only through the
+//     capture (or from this computer, lo0): with forwarding on, macOS
+//     no longer drops them on other interfaces (ip_input.c, the check
+//     for utun addresses applies only while ipforwarding is 0), and a
+//     device could inject into this computer's own connections.
+func pfRules(lan, capture string, self netip.Addr, nets []netip.Prefix, own []netip.Addr) string {
+	var devs, ns []string
+	for _, n := range nets {
+		devs = append(devs, n.String())
+		ns = append(ns, n.String())
+	}
+	for _, a := range own {
+		devs = append(devs, "!"+a.String())
+	}
+	return fmt.Sprintf(`table <snake-gw-devs> const { %s }
+table <snake-gw-nets> const { %s }
+block drop out quick on ! %s inet from <snake-gw-devs> to ! <snake-gw-nets>
+pass in quick on %s inet to <snake-gw-devs> no state
+block drop in quick on ! %s inet to <snake-gw-devs>
+pass in quick on lo0 inet to %s no state
+block drop in quick on ! %s inet to %s
+`, strings.Join(devs, ", "), strings.Join(ns, ", "), capture, capture, lan, self, capture, self)
+}
+
+var tokenRe = regexp.MustCompile(`(?m)^Token\s*:\s*(\d+)`)
+
+// tokenOf reads the token pfctl -E prints ("Token : 123").
+func tokenOf(out string) string {
+	if m := tokenRe.FindStringSubmatch(out); m != nil {
+		return m[1]
+	}
+	return ""
+}
+
+// references reads pfctl -s References on macOS:
+//
+//	TOKENS:
+//	PID      Process Name                 TOKEN                    TIMESTAMP
+//	4635     pfctl                        15478970101416328736     0 days 00:00:00
+//
+// known is false for any other form.
+func references(out string) (refs []pfRef, known bool) {
+	lines := strings.Split(out, "\n")
+	for i, line := range lines {
+		f := strings.Fields(line)
+		if len(f) < 3 || f[0] != "PID" || !slices.Contains(f, "TOKEN") {
+			continue
+		}
+		known = true
+		for _, row := range lines[i+1:] {
+			r := strings.Fields(row)
+			// pid, name (words), token, then the age. Not by position
+			// (the age's form is not known for sure): every long number
+			// after the pid is taken as a token of that pid; a pid and
+			// token pair that is not ours never matches ours.
+			if len(r) < 3 {
+				continue
+			}
+			pid, err := strconv.Atoi(r[0])
+			if err != nil {
+				continue
+			}
+			for _, f := range r[1:] {
+				if len(f) >= 10 && strings.Trim(f, "0123456789") == "" {
+					refs = append(refs, pfRef{Token: f, PID: pid})
+				}
+			}
+		}
+		break
+	}
+	return refs, known
+}
+
+// pfRef is a pf enable reference (macOS): its token and the pid of the
+// program that took it.
+type pfRef struct {
+	Token string `json:"token"`
+	PID   int    `json:"pid"`
 }
 
 // routeFailed reads the output of macOS's route command, which exits 0

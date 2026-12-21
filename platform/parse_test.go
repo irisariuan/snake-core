@@ -129,3 +129,36 @@ func TestDevAndLladdrOf(t *testing.T) {
 		t.Error("empty cases")
 	}
 }
+
+func TestDarwinGatewayParts(t *testing.T) {
+	if m := arpMAC("? (192.168.1.1) at 0:1a:2b:c:dd:ef on en0 ifscope [ethernet]\n"); m != "00:1a:2b:0c:dd:ef" {
+		t.Errorf("arpMAC: %q", m)
+	}
+	if m := arpMAC("? (192.168.1.1) at (incomplete) on en0 ifscope [ethernet]"); m != "" {
+		t.Errorf("arpMAC incomplete: %q", m)
+	}
+	if tok := tokenOf("No ALTQ support in kernel\nALTQ related functions disabled\npf enabled\nToken : 14156594485226577143\n"); tok != "14156594485226577143" {
+		t.Errorf("tokenOf: %q", tok)
+	}
+	got := pfRules("en0", "utun5", netip.MustParseAddr("198.18.0.1"), []netip.Prefix{netip.MustParsePrefix("192.168.1.0/24")}, []netip.Addr{netip.MustParseAddr("192.168.1.10")})
+	want := "table <snake-gw-devs> const { 192.168.1.0/24, !192.168.1.10 }\ntable <snake-gw-nets> const { 192.168.1.0/24 }\n" +
+		"block drop out quick on ! utun5 inet from <snake-gw-devs> to ! <snake-gw-nets>\n" +
+		"pass in quick on utun5 inet to <snake-gw-devs> no state\n" +
+		"block drop in quick on ! en0 inet to <snake-gw-devs>\n" +
+		"pass in quick on lo0 inet to 198.18.0.1 no state\n" +
+		"block drop in quick on ! utun5 inet to 198.18.0.1\n"
+	if got != want {
+		t.Errorf("pfRules:\n%s\nwant\n%s", got, want)
+	}
+}
+
+func TestReferences(t *testing.T) {
+	out := "No ALTQ support in kernel\nALTQ related functions disabled\nTOKENS:\nPID      Process Name                 TOKEN                    TIMESTAMP\n4635     pfctl                        15478970101416328736     0 days 00:00:00\n812      Some App Helper              99887766554433221        1 day, 02:03:04\n"
+	refs, known := references(out)
+	if !known || len(refs) != 2 || refs[0] != (pfRef{Token: "15478970101416328736", PID: 4635}) || refs[1] != (pfRef{Token: "99887766554433221", PID: 812}) {
+		t.Fatalf("%v %+v", known, refs)
+	}
+	if _, known := references("something else\n"); known {
+		t.Fatal("unknown form")
+	}
+}

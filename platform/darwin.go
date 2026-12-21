@@ -58,7 +58,10 @@ type darwin struct {
 	endpoints map[netip.Addr]bool   // protected tunnel endpoints
 	dns       map[netip.Addr]bool   // resolvers routed into the utun
 	links     map[netip.Addr]string // resolvers on the local network: the interface of their link route
-	real      []netip.Addr          // the real network's resolvers, as last read
+
+	fwMu sync.Mutex
+	fw   *forwarding  // gateway mode (forward_darwin.go), nil when off
+	real []netip.Addr // the real network's resolvers, as last read
 }
 
 // Open creates the utun and routes the device's traffic into it. It
@@ -81,6 +84,8 @@ func Open(name string) (System, error) {
 		return nil, err
 	}
 	d.realIf, d.realIdx, d.gw4, d.gw6, d.addrs = realIf, idx, gw4, gw6, addrs
+	// Gateway mode's changes that a helper that died left behind.
+	cleanupForwarding()
 	dev, err := tun.CreateTUN(name, MTU)
 	if err != nil {
 		return nil, fmt.Errorf("create utun: %w", err)
@@ -587,6 +592,9 @@ func (d *darwin) App(network string, src, dst netip.AddrPort) config.App {
 }
 
 func (d *darwin) Close() error {
+	d.fwMu.Lock()
+	d.unforwardLocked()
+	d.fwMu.Unlock()
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	// First: lookups go back to the network's resolver before the
