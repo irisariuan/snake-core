@@ -10,6 +10,8 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/irisariuan/snake-core/config"
 	"github.com/irisariuan/snake-core/platform"
@@ -26,16 +28,17 @@ import (
 var errNoPairing = errors.New("no pairing in progress: start again")
 
 type waitStore struct {
-	mu sync.Mutex
-	w  *snakey.Waiting
+	mu     sync.Mutex
+	w      *snakey.Waiting
+	closed bool // the helper closes: no new wait
 }
 
 // PairWait starts waiting for a device; name, if set, is the name to
 // add it under (otherwise its own). A wait already running is stopped.
 func (d *Daemon) PairWait(name string) (snakey.PairStatus, error) {
 	name = strings.TrimSpace(name)
-	if strings.ContainsAny(name, "\n\r\t") {
-		return snakey.PairStatus{}, errors.New("a name is one line")
+	if name != "" && !goodName(name) {
+		return snakey.PairStatus{}, errors.New("a device name is one line of up to 40 letters, without control characters")
 	}
 	d.mu.Lock()
 	c := d.srvConf
@@ -61,17 +64,30 @@ func (d *Daemon) PairWait(name string) (snakey.PairStatus, error) {
 		old.Cancel()
 		old.Wait()
 	}
-	o := snakey.WaitOptions{Name: host, Listen: d.pairListen, Addrs: pairAddrs(c), Control: control}
+	if d.waits.closed {
+		return snakey.PairStatus{}, ErrClosed
+	}
+	o := snakey.WaitOptions{Name: host, Listen: d.pairListen, Addrs: pairAddrs(c), Control: control, Allow: pairAllowed(c)}
 	if d.pairListen != "" {
 		o.Name = "" // tests: no mDNS
 	}
-	w, err := snakey.WaitForDevice(o, func(dev pair.Device, at string) (string, string, error) {
+	w, err := snakey.WaitForDevice(o, func(dev pair.Device, at string) (string, string, func(), error) {
 		return d.addPaired(dev, name, at)
 	})
 	if err != nil {
 		return snakey.PairStatus{}, err
 	}
 	d.waits.w = w
+	// The server may have been switched off meanwhile: SetServer saves
+	// that before it ends the wait, which needs d.waits.mu.
+	d.mu.Lock()
+	c = d.srvConf
+	d.mu.Unlock()
+	if c == nil || !c.On {
+		w.Cancel()
+		w.Wait()
+		return snakey.PairStatus{}, errors.New("the snakey server was switched off")
+	}
 	return w.Status(), nil
 }
 
@@ -115,10 +131,14 @@ func (d *Daemon) waitOf(id string) *snakey.Waiting {
 	return d.waits.w
 }
 
-// stopPairing ends a wait (the helper closes).
-func (d *Daemon) stopPairing() {
+// stopPairing ends a wait (the server is off, or with closing, the
+// helper closes).
+func (d *Daemon) stopPairing(closing bool) {
 	d.waits.mu.Lock()
 	w := d.waits.w
+	if closing {
+		d.waits.closed = true
+	}
 	d.waits.mu.Unlock()
 	if w != nil {
 		w.Cancel()
@@ -126,40 +146,101 @@ func (d *Daemon) stopPairing() {
 	}
 }
 
+// pairingNetworkChanged ends a wait whose socket is bound to the old
+// network's interface (macOS, Windows).
+func (d *Daemon) pairingNetworkChanged() {
+	d.waits.mu.Lock()
+	w := d.waits.w
+	d.waits.mu.Unlock()
+	if w != nil {
+		w.Stop("the network changed: start again")
+	}
+}
+
 // addPaired adds a paired device to the server and returns the name it
-// was added under and its invite. The invite names the server by its
-// host, or else by the address the device reached it at.
-func (d *Daemon) addPaired(dev pair.Device, name, at string) (string, string, error) {
+// was added under, its invite and how to remove it again. The invite
+// names the server by its host, or else by the address the device
+// reached it at.
+func (d *Daemon) addPaired(dev pair.Device, name, at string) (string, string, func(), error) {
 	d.srvMu.Lock()
 	defer d.srvMu.Unlock()
 	d.mu.Lock()
 	cur := d.srvConf
 	d.mu.Unlock()
 	if cur == nil || !cur.On {
-		return "", "", errors.New("the server was switched off")
+		return "", "", nil, errors.New("the server was switched off")
 	}
 	if name == "" {
 		name = freeName(cur, dev.Name)
 	} else if nameTaken(cur, name) {
-		return "", "", fmt.Errorf("a device is already called %q", name)
+		return "", "", nil, fmt.Errorf("a device is already called %q", name)
 	}
-	c := *cur
-	c.Devices = append(slices.Clone(cur.Devices), config.ServerDevice{Name: name, Pin: dev.Pin, MambaKey: dev.MambaKey})
+	c := cloneServer(cur)
+	added := config.ServerDevice{Name: name, Pin: dev.Pin, MambaKey: dev.MambaKey}
 	if c.MambaPort == 0 && c.CobraPort == 0 {
-		c.Devices[len(c.Devices)-1].MambaKey = "" // a device always sends one
+		added.MambaKey = "" // a device always sends one
 	}
-	if err := d.setServerLocked(&c); err != nil {
-		return "", "", err
+	c.Devices = append(c.Devices, added)
+	if err := d.setServerLocked(c); err != nil {
+		return "", "", nil, err
 	}
 	host := c.Host
 	if host == "" {
 		host = at
 	}
-	inv, err := server.Invite(&c, host)
-	if err != nil {
-		return "", "", err
+	undo := func() {
+		d.srvMu.Lock()
+		defer d.srvMu.Unlock()
+		d.mu.Lock()
+		cur := d.srvConf
+		d.mu.Unlock()
+		if cur == nil {
+			return
+		}
+		c := cloneServer(cur)
+		c.Devices = slices.DeleteFunc(c.Devices, func(x config.ServerDevice) bool { return x.Name == name && x.Pin == added.Pin })
+		if len(c.Devices) == len(cur.Devices) {
+			return
+		}
+		if err := d.setServerLocked(c); err != nil {
+			d.logf("snakey server: could not remove %s again: %v", name, err)
+		}
 	}
-	return name, inv, nil
+	inv, err := server.Invite(c, host)
+	if err != nil {
+		undo()
+		return "", "", nil, err
+	}
+	return name, inv, undo, nil
+}
+
+// cloneServer copies c deeply enough to change and save it while the
+// running one is read.
+func cloneServer(c *config.Server) *config.Server {
+	n := *c
+	n.Routes = slices.Clone(c.Routes)
+	n.Devices = slices.Clone(c.Devices)
+	n.Gateway.Devices = slices.Clone(c.Gateway.Devices)
+	if c.Gateway.Home != nil {
+		h := *c.Gateway.Home
+		n.Gateway.Home = &h
+	}
+	return &n
+}
+
+// goodName: a device name is one line of up to 40 characters, valid
+// UTF-8, without control or formatting characters (bidi overrides
+// among them).
+func goodName(n string) bool {
+	if !utf8.ValidString(n) || utf8.RuneCountInString(n) > 40 {
+		return false
+	}
+	for _, r := range n {
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
+			return false
+		}
+	}
+	return true
 }
 
 // nameTaken: device names are unique, ignoring case, across the server's
@@ -182,7 +263,7 @@ func nameTaken(c *config.Server, name string) bool {
 // that is free; "device" if it sent none that fits.
 func freeName(c *config.Server, name string) string {
 	name = strings.TrimSpace(name)
-	if name == "" || len(name) > 40 || strings.ContainsAny(name, "\n\r\t") {
+	if name == "" || !goodName(name) {
 		name = "device"
 	}
 	if !nameTaken(c, name) {
@@ -193,6 +274,28 @@ func freeName(c *config.Server, name string) string {
 		if !nameTaken(c, n) {
 			return n
 		}
+	}
+}
+
+// pairAllowed: devices pair from this computer's networks only, IPv4
+// private, link-local or loopback addresses and IPv6 link-local or
+// unique local ones, never from the capture's or the server's tunnel
+// network (a device already connected through it).
+func pairAllowed(c *config.Server) func(netip.Addr) bool {
+	tun, _ := netip.ParsePrefix(c.Address)
+	if !tun.IsValid() {
+		tun, _ = netip.ParsePrefix(config.DefaultServerAddress)
+	}
+	tun = tun.Masked()
+	return func(a netip.Addr) bool {
+		a = a.Unmap()
+		if platform.Addr4.Contains(a) || tun.Contains(a) || platform.Addr6.Contains(a) {
+			return false
+		}
+		if a.Is4() {
+			return a.IsPrivate() || a.IsLinkLocalUnicast() || a.IsLoopback()
+		}
+		return a.IsLinkLocalUnicast() || a.IsPrivate() || a.IsLoopback()
 	}
 }
 

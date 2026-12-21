@@ -136,7 +136,7 @@ func (d *Daemon) SetServer(c *config.Server) error {
 	err := d.setServerLocked(c)
 	d.srvMu.Unlock()
 	if err == nil && !c.On {
-		d.stopPairing() // no device can be added to a server that is off
+		d.stopPairing(false) // no device can be added to a server that is off
 	}
 	return err
 }
@@ -259,6 +259,7 @@ func (d *Daemon) rebindServer() {
 	if !ok || !lc.ListenFollowsNetwork() {
 		return
 	}
+	d.pairingNetworkChanged()
 	if err := d.srv.Rebind(); err != nil {
 		d.logf("%v", err)
 	}

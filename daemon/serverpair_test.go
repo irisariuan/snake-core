@@ -42,7 +42,7 @@ func TestServerPairsDeviceByIcons(t *testing.T) {
 	d.pairListen = freeTCP(t)
 	d.newServer()
 	t.Cleanup(d.srv.Close)
-	t.Cleanup(d.stopPairing)
+	t.Cleanup(func() { d.stopPairing(true) })
 	api := httptest.NewServer(d.Handler())
 	defer api.Close()
 
@@ -168,6 +168,38 @@ func TestServerPairsDeviceByIcons(t *testing.T) {
 	json.Unmarshal(raw, &v)
 	if len(v.Config.Devices) != 2 {
 		t.Fatalf("devices %+v after a no, want 2", v.Config.Devices)
+	}
+
+	// A connection that is not a device does not end the wait, and a
+	// device whose person says no first ends it at once.
+	st = status("/v1/server/pair", `{}`)
+	junk, err := net.Dial("tcp", d.pairListen)
+	if err != nil {
+		t.Fatal(err)
+	}
+	junk.Write([]byte("GET / HTTP/1.0\r\n\r\n"))
+	junk.Close()
+	time.Sleep(100 * time.Millisecond)
+	if got := status("/v1/server/pair", ""); got.State != snakey.PairWaiting {
+		t.Fatalf("after a stray connection: %+v, want still waiting", got)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	j, err := snakey.Join(ctx, d.pairListen, "tablet", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitState(snakey.PairIcons)
+	if _, err := j.Answer(false); err == nil {
+		t.Fatal("no on the device paired anyway")
+	}
+	if got := waitState(snakey.PairFailed); !strings.Contains(got.Error, "device said") {
+		t.Fatalf("after the device's no: %+v", got)
+	}
+
+	// Remote names are cleaned: control and bidi characters are not kept.
+	if goodName("evil\u202eexe") || goodName("a\x00b") || !goodName("Ann's iPhone") {
+		t.Error("goodName lets a bad name through or refuses a good one")
 	}
 
 	// Switching the server off ends a wait.

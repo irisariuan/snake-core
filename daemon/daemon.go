@@ -130,7 +130,7 @@ func (d *Daemon) Done() <-chan struct{} { return d.cap.Done() }
 // Close stops everything and removes the routes.
 func (d *Daemon) Close() {
 	d.stopDirects()
-	d.stopPairing()
+	d.stopPairing(true)
 	if d.srv != nil {
 		d.srv.Close()
 	}
