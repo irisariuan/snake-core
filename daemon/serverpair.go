@@ -226,6 +226,7 @@ func cloneServer(c *config.Server) *config.Server {
 	n.Devices = slices.Clone(c.Devices)
 	n.Gateway.Devices = slices.Clone(c.Gateway.Devices)
 	n.OpenVPN.Clients = slices.Clone(c.OpenVPN.Clients)
+	n.OpenVPN.Revoked = slices.Clone(c.OpenVPN.Revoked)
 	if c.Gateway.Home != nil {
 		h := *c.Gateway.Home
 		n.Gateway.Home = &h

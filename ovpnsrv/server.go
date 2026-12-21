@@ -79,6 +79,7 @@ type Server struct {
 	closed  bool
 
 	mu      sync.Mutex
+	tried   bool // Forward was called for this run of openvpn
 	conf    config.OpenVPN
 	names   map[netip.Addr]string // client address -> name, while running
 	net     netip.Prefix
@@ -97,7 +98,11 @@ func New(o Options) *Server {
 	if o.RunDir == "" {
 		o.RunDir = o.Dir
 	}
-	return &Server{o: o}
+	s := &Server{o: o}
+	// One left by a helper that ended, also if the server is not
+	// switched on again.
+	s.killStale()
+	return s
 }
 
 // Find is the openvpn program: SNAKE_OPENVPN, the one shipped beside
@@ -159,6 +164,11 @@ func (s *Server) Apply(c config.OpenVPN) error {
 		}
 	}
 	s.stop()
+	// An openvpn a helper left running (on Linux it outlives the helper
+	// once it has dropped root, which clears the parent-death signal)
+	// ends here, also when the server stays off.
+	s.killStale()
+	removeDev()
 	s.mu.Lock()
 	s.conf = c
 	s.err = ""
@@ -182,8 +192,6 @@ func (s *Server) Apply(c config.OpenVPN) error {
 			return s.fail(err)
 		}
 	}
-	s.killStale()
-	removeDev()
 	// The clients are named by their addresses: no other interface may
 	// be on their network.
 	if ifname := interfaceIn(p); ifname != "" {
@@ -358,6 +366,9 @@ func devLines(c *config.OpenVPN) string {
 			// (ovpn-dco-win's README): TAP-Windows6 then.
 			return "dev tun\ndisable-dco\nwindows-driver tap-windows6"
 		}
+		// Offload checks each client's source address against its own
+		// (ovpn-dco-win socket.cpp, "Reverse Path Filtering") and drops
+		// IPv6 of clients that have no IPv6 address, as here.
 		return "dev tun"
 	}
 	return devLine() + "\ndev-type tun"
@@ -547,8 +558,10 @@ const lookEvery = 5 * time.Second
 // unforward stops forwarding openvpn's interface.
 func (s *Server) unforward() {
 	s.mu.Lock()
-	forwarded := s.ifname != ""
-	s.ifname, s.running = "", false
+	// Also after a failed Forward: the hub may keep the set it could
+	// not apply.
+	forwarded := s.tried || s.ifname != ""
+	s.ifname, s.running, s.tried = "", false, false
 	s.mu.Unlock()
 	if forwarded {
 		if err := s.o.Forward("", nil); err != nil {
@@ -575,6 +588,9 @@ func (s *Server) look(self netip.Addr) (bool, error) {
 	if !ownInterface(ifname) || old != "" && old != ifname {
 		return false, fmt.Errorf("openvpn: %s has the server's address %s", ifname, self)
 	}
+	s.mu.Lock()
+	s.tried = true
+	s.mu.Unlock()
 	if err := s.o.Forward(ifname, []netip.Prefix{p}); err != nil {
 		return false, fmt.Errorf("openvpn: %w", err)
 	}

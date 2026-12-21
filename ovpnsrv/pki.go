@@ -147,7 +147,8 @@ func goodHost(h string) bool {
 			return false
 		}
 	}
-	return h[0] != '-'
+	// A port is set apart (one colon would be name:port).
+	return h[0] != '-' && strings.Count(h, ":") != 1
 }
 
 // Profile is a client's .ovpn file.

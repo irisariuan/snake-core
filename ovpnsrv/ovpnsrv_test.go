@@ -107,7 +107,7 @@ func TestOnlyAdded(t *testing.T) {
 
 func TestGoodHost(t *testing.T) {
 	for h, want := range map[string]bool{"vpn.example.com": true, "192.0.2.1": true, "2001:db8::1": true,
-		"": false, "a b": false, "x\vy": false, "-x": false, "a;b": false, "a\x00": false} {
+		"": false, "a b": false, "x\vy": false, "-x": false, "a;b": false, "vpn.example:443": false, "a\x00": false} {
 		if goodHost(h) != want {
 			t.Errorf("goodHost(%q) = %v", h, !want)
 		}

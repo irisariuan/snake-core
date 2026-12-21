@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -214,6 +215,7 @@ func (s Server) Public() Server {
 	s.Key, s.KnockKey, s.MambaKey = "", "", ""
 	s.OpenVPN.CAKey, s.OpenVPN.Key, s.OpenVPN.TLSCrypt = "", "", ""
 	s.OpenVPN.Clients = append([]OpenVPNClient(nil), s.OpenVPN.Clients...)
+	s.OpenVPN.Revoked = append([]string(nil), s.OpenVPN.Revoked...)
 	s.Gateway.Devices = append([]GatewayDevice(nil), s.Gateway.Devices...)
 	s.Devices = append([]ServerDevice(nil), s.Devices...)
 	s.Routes = append([]string(nil), s.Routes...)
@@ -258,13 +260,10 @@ func (s *Server) KeepSecrets(old *Server) {
 			revoked[c.CN] = true
 		}
 	}
-	o.Revoked = o.Revoked[:0]
-	for cn := range revoked {
-		o.Revoked = append(o.Revoked, cn)
-	}
-	slices.Sort(o.Revoked)
-	if len(o.Revoked) == 0 {
-		o.Revoked = nil
+	// A new list: s.Revoked may be shared with another copy.
+	o.Revoked = nil
+	if len(revoked) > 0 {
+		o.Revoked = slices.Sorted(maps.Keys(revoked))
 	}
 	if o.CA == "" || o.CA == oo.CA {
 		o.CA, o.CAKey = oo.CA, oo.CAKey

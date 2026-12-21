@@ -54,8 +54,11 @@ func devLine() string { return "dev " + linuxDev }
 // ownInterface: on Linux, only the interface made for openvpn.
 func ownInterface(name string) bool { return name == linuxDev }
 
-// childAttr ends openvpn with the helper (the signal comes when the
-// thread that started it ends: startChild keeps it until openvpn ends).
+// childAttr ends openvpn if the helper ends before openvpn drops root
+// (the kernel clears the signal when it does: commit_creds in
+// kernel/cred.c); after that the pid file ends a left-over openvpn
+// (Apply). The signal comes when the thread that started openvpn ends:
+// once keeps that thread until openvpn ends.
 func childAttr() *syscall.SysProcAttr {
 	return &syscall.SysProcAttr{Pdeathsig: syscall.SIGTERM}
 }

@@ -1,12 +1,11 @@
 package ovpnsrv
 
 import (
+	"crypto/rand"
 	"fmt"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"sync"
-	"sync/atomic"
 	"syscall"
 	"unsafe"
 
@@ -54,8 +53,6 @@ func killJob() (windows.Handle, error) {
 	return job.h, job.err
 }
 
-var events atomic.Uint64
-
 // child is a running openvpn. It stops when its exit event is set
 // (openvpn's --service option, made for programs that run it).
 type child struct {
@@ -65,10 +62,22 @@ type child struct {
 
 func newChild(bin, conf string) *child {
 	c := &child{}
-	name := fmt.Sprintf("snake-openvpn-exit-%d-%d", os.Getpid(), events.Add(1))
-	if n, err := windows.UTF16PtrFromString(name); err == nil {
-		if h, err := windows.CreateEvent(nil, 1, 0, n); err == nil {
+	var name string
+	for range 3 {
+		// Unguessable, and new: an event someone else made first
+		// (CreateEvent then opens theirs) is not used.
+		name = "snake-openvpn-exit-" + rand.Text()
+		n, err := windows.UTF16PtrFromString(name)
+		if err != nil {
+			break
+		}
+		h, err := windows.CreateEvent(nil, 1, 0, n)
+		if err == nil {
 			c.ev = h
+			break
+		}
+		if h != 0 {
+			windows.CloseHandle(h)
 		}
 	}
 	args := []string{"--config", conf}
