@@ -8,10 +8,12 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/irisariuan/snake-core/config"
+	"github.com/irisariuan/snake-core/control"
 	"github.com/irisariuan/snake-core/ovpn"
 	"github.com/irisariuan/snake-core/platform"
 	"github.com/irisariuan/snake-core/router"
@@ -35,7 +37,8 @@ import (
 //	POST /v1/restart end the helper so its service manager starts it again -> {"restarting": true}
 //
 // While stopped, GET /v1/status answers with "stopped": true, and
-// GET/PUT /v1/config read and save the file; the rest answers 503.
+// GET/PUT /v1/config read and save the file, /v1/computers and
+// /v1/remote work as ever; the rest answers 503.
 type Switch struct {
 	path string // configuration file
 	open func() (platform.System, error)
@@ -225,6 +228,10 @@ func (s *Switch) Handler() http.Handler {
 			return
 		}
 		switch {
+		case strings.HasPrefix(r.URL.Path, "/v1/computers"), strings.HasPrefix(r.URL.Path, "/v1/remote/"):
+			mux := http.NewServeMux()
+			computerRoutes(mux, control.ComputersPath(s.path), nil)
+			mux.ServeHTTP(w, r)
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/status":
 			writeJSON(w, s.stoppedStatus())
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/config":

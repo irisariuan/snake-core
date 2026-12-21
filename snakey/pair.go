@@ -54,7 +54,17 @@ type Nearby struct {
 
 // FindNearby lists servers waiting for a device on the local networks.
 func FindNearby(ctx context.Context, wait time.Duration) []Nearby {
-	found, _ := pair.Browse(ctx, wait)
+	return findNearby(ctx, pair.Tunnel, wait)
+}
+
+// FindComputers lists computers waiting for a device that may manage
+// them.
+func FindComputers(ctx context.Context, wait time.Duration) []Nearby {
+	return findNearby(ctx, pair.Control, wait)
+}
+
+func findNearby(ctx context.Context, kind *pair.Kind, wait time.Duration) []Nearby {
+	found, _ := kind.Browse(ctx, wait)
 	out := []Nearby{}
 	for _, f := range found {
 		out = append(out, Nearby{Name: f.Name, Addr: f.Addr.String()})
@@ -64,8 +74,17 @@ func FindNearby(ctx context.Context, wait time.Duration) []Nearby {
 
 // PairTargets turns what the person typed (an address, host:port, or a
 // snakey-pair: line from a QR code) into addresses to try, in order.
-func PairTargets(s string) ([]string, error) {
-	s = strings.TrimPrefix(strings.TrimSpace(s), PairPrefix)
+func PairTargets(s string) ([]string, error) { return pairTargets(pair.Tunnel, s) }
+
+func pairTargets(kind *pair.Kind, s string) ([]string, error) {
+	s = strings.TrimSpace(s)
+	if kind == pair.Control && strings.HasPrefix(s, PairPrefix) {
+		return nil, errors.New("this code is for connecting through a server, not for managing a computer")
+	}
+	if kind != pair.Control && strings.HasPrefix(s, ControlPrefix) {
+		return nil, errors.New("this code is for managing a computer, not for connecting through a server")
+	}
+	s = strings.TrimPrefix(s, prefixOf(kind))
 	var out []string
 	for _, part := range strings.Split(s, ",") {
 		if part = strings.TrimSpace(part); part == "" {
@@ -75,6 +94,9 @@ func PairTargets(s string) ([]string, error) {
 			part = net.JoinHostPort(strings.Trim(part, "[]"), strconv.Itoa(pair.Port))
 		}
 		out = append(out, part)
+	}
+	if len(out) == 0 && kind == pair.Control {
+		return nil, errors.New("enter the computer's address, or scan its QR code")
 	}
 	if len(out) == 0 {
 		return nil, errors.New("enter the server's address, or scan its QR code")
@@ -98,12 +120,29 @@ type Joining struct {
 	name string
 	keys deviceKeys
 	once sync.Once
+	// other is what the other side is called in messages, host where it
+	// was reached.
+	other, host string
 }
 
 // Join connects to a waiting server and runs the key agreement. dial nil
 // uses a plain dial.
 func Join(ctx context.Context, where, name string, dial func(ctx context.Context, addr string) (net.Conn, error)) (*Joining, error) {
-	targets, err := PairTargets(where)
+	return join(ctx, pair.Tunnel, where, name, dial)
+}
+
+// JoinControl is Join with a computer that waits for a device that may
+// manage it; AnswerControl finishes it.
+func JoinControl(ctx context.Context, where, name string, dial func(ctx context.Context, addr string) (net.Conn, error)) (*Joining, error) {
+	return join(ctx, pair.Control, where, name, dial)
+}
+
+func join(ctx context.Context, kind *pair.Kind, where, name string, dial func(ctx context.Context, addr string) (net.Conn, error)) (*Joining, error) {
+	other := "server"
+	if kind == pair.Control {
+		other = "computer"
+	}
+	targets, err := pairTargets(kind, where)
 	if err != nil {
 		return nil, err
 	}
@@ -122,34 +161,45 @@ func Join(ctx context.Context, where, name string, dial func(ctx context.Context
 	if err != nil {
 		return nil, err
 	}
-	priv, pub, err := mamba.GenerateKey()
-	if err != nil {
-		return nil, err
+	k.cert, k.key, k.pin = string(certPEM), string(keyPEM), pin
+	if kind == pair.Tunnel {
+		priv, pub, err := mamba.GenerateKey()
+		if err != nil {
+			return nil, err
+		}
+		k.mambaPriv, k.mambaPub = priv, pub.String()
 	}
-	k.cert, k.key, k.pin, k.mambaPriv, k.mambaPub = string(certPEM), string(keyPEM), pin, priv, pub.String()
 
 	var conn net.Conn
+	var host string
 	lastErr := errors.New("no address")
 	for _, t := range targets {
 		dctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		conn, lastErr = dial(dctx, t)
 		cancel()
 		if lastErr == nil {
+			host, _, _ = net.SplitHostPort(t)
 			break
 		}
 	}
 	if conn == nil {
-		return nil, fmt.Errorf("cannot reach the server (does it wait for a device?): %w", lastErr)
+		return nil, fmt.Errorf("cannot reach the %s (does it wait for a device?): %w", other, lastErr)
 	}
+	// The key agreement counts towards ctx too: an address that accepts
+	// but says nothing must not hold the call.
+	stop := context.AfterFunc(ctx, func() { conn.Close() })
 	conn.SetDeadline(time.Now().Add(pairConfirm))
-	s, err := pair.Dial(conn)
+	s, err := kind.Dial(conn)
+	if !stop() && ctx.Err() != nil {
+		return nil, fmt.Errorf("the %s did not answer in time", other)
+	}
 	if err != nil {
 		conn.Close()
 		return nil, err
 	}
 	id := make([]byte, 8)
 	rand.Read(id)
-	j := &Joining{ID: hex.EncodeToString(id), s: s, conn: conn, name: name, keys: k}
+	j := &Joining{ID: hex.EncodeToString(id), s: s, conn: conn, name: name, keys: k, other: other, host: host}
 	for _, n := range s.Icons {
 		j.Icons = append(j.Icons, PairIcon{N: n, Name: pair.IconName(n)})
 	}
@@ -169,6 +219,35 @@ type Paired struct {
 // returns the new tunnel's configuration. It can be called once.
 func (j *Joining) Answer(match bool) (Paired, error) {
 	var res Paired
+	err := j.answer(match, func(m pair.Message) error {
+		c, err := importWith(m.Invite, j.name, &j.keys)
+		if err != nil {
+			return fmt.Errorf("the server sent a bad invite: %w", err)
+		}
+		res = Paired{Conf: c, Listed: m.Name}
+		return nil
+	})
+	return res, err
+}
+
+// PairedControl is what a finished JoinControl gives: this device's key
+// for that computer, what the computer sent (control.Ticket) and the
+// host it was reached at.
+type PairedControl struct {
+	Cert, Key, Ticket, Host string
+}
+
+// AnswerControl is Answer for JoinControl.
+func (j *Joining) AnswerControl(match bool) (PairedControl, error) {
+	var res PairedControl
+	err := j.answer(match, func(m pair.Message) error {
+		res = PairedControl{Cert: j.keys.cert, Key: j.keys.key, Ticket: m.Invite, Host: j.host}
+		return nil
+	})
+	return res, err
+}
+
+func (j *Joining) answer(match bool, done func(pair.Message) error) error {
 	err := errors.New("this pairing is over: start again")
 	j.once.Do(func() {
 		defer j.conn.Close()
@@ -178,29 +257,24 @@ func (j *Joining) Answer(match bool) (Paired, error) {
 			return
 		}
 		if e := j.s.Send(pair.Message{Type: pair.Match, Device: &pair.Device{Name: j.name, Pin: j.keys.pin, MambaKey: j.keys.mambaPub}}); e != nil {
-			err = errors.New("the server went away")
+			err = fmt.Errorf("the %s went away", j.other)
 			return
 		}
 		m, e := j.s.Recv()
 		if e != nil {
-			err = errors.New("the server went away before it confirmed")
+			err = fmt.Errorf("the %s went away before it confirmed", j.other)
 			return
 		}
 		if m.Type != pair.Match {
-			err = errors.New("the server did not add this device")
+			err = fmt.Errorf("the %s did not add this device", j.other)
 			if m.Error != "" {
-				err = errors.New("the server did not add this device: " + m.Error)
+				err = fmt.Errorf("the %s did not add this device: %s", j.other, m.Error)
 			}
 			return
 		}
-		c, e := importWith(m.Invite, j.name, &j.keys)
-		if e != nil {
-			err = fmt.Errorf("the server sent a bad invite: %w", e)
-			return
-		}
-		res, err = Paired{Conf: c, Listed: m.Name}, nil
+		err = done(m)
 	})
-	return res, err
+	return err
 }
 
 // Cancel stops the pairing.
