@@ -25,6 +25,7 @@ Two modes:
 | `engine` | The data path: app lookup, name memory from DNS, decide, carry |
 | `procinfo` | The program behind a connection (macOS so far) |
 | `platform` | Per operating system: virtual interface, routes, sockets outside the capture (Linux, macOS) |
+| `server` | A snakey server for other devices (computers): their connections go through this device's policies, matched with `device:NAME` |
 | `daemon`, `cmd/snaked` | The background helper and its local API |
 
 Rule matching, the rule file format and ASN lookup come from

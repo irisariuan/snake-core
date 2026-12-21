@@ -1,0 +1,203 @@
+package config
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"strings"
+)
+
+// Server is the snakey server this computer runs for other devices, as
+// a router does: they connect with Mamba, Cobra, Viper or Boa, and their
+// connections go through this device's policies (match them with
+// device:NAME app rules). Package server runs it; the keys are made
+// there when the server is first switched on.
+//
+// It is kept in a file of its own beside the configuration
+// (ServerPath), not in Config: apps that predate it would drop it when
+// they save the configuration, and its private keys stay out of what
+// GET /v1/config hands every app.
+type Server struct {
+	On bool `json:"on"`
+	// Host is the name or address devices dial, put into the invite.
+	Host string `json:"host,omitempty"`
+	// Cert and Key are the server's key pair (PEM), KnockKey Viper's
+	// knock secret, MambaKey the Mamba and Cobra private key.
+	Cert     string `json:"cert,omitempty"`
+	Key      string `json:"key,omitempty"`
+	KnockKey string `json:"knock_key,omitempty"`
+	MambaKey string `json:"mamba_key,omitempty"`
+	// Port is Viper's UDP port and, with WS, Boa's TCP port. NoViper
+	// leaves Viper off.
+	Port    int  `json:"port,omitempty"`
+	NoViper bool `json:"no_viper,omitempty"`
+	WS      bool `json:"ws,omitempty"`
+	// WSPath is Boa's secret path (made when Boa is switched on).
+	WSPath string `json:"ws_path,omitempty"`
+	// MambaPort and CobraPort: 0 leaves that protocol off.
+	MambaPort int `json:"mamba_port,omitempty"`
+	CobraPort int `json:"cobra_port,omitempty"`
+	// Passthrough: Mamba and Cobra encrypt only the headers of packets
+	// that are already encrypted (TLS, QUIC). Off by default.
+	Passthrough bool `json:"passthrough,omitempty"`
+	// Congestion is Viper's congestion control for what the server
+	// sends: "" or "none", or "bbr".
+	Congestion string `json:"congestion,omitempty"`
+	MTU        int    `json:"mtu,omitempty"`
+	// Address is the server's own address in the tunnel network with
+	// the network's prefix length ("" : DefaultServerAddress).
+	Address string `json:"address,omitempty"`
+	// Routes are the networks devices send through the server (none:
+	// everything, 0.0.0.0/0).
+	Routes  []string       `json:"routes,omitempty"`
+	Devices []ServerDevice `json:"devices,omitempty"`
+}
+
+// ServerDevice is a device the server lets in.
+type ServerDevice struct {
+	Name string `json:"name"`
+	// Pin is the device's key pin, MambaKey its Mamba public key (""
+	// keeps it off Mamba and Cobra).
+	Pin      string `json:"pin"`
+	MambaKey string `json:"mamba_key,omitempty"`
+	// Address is its tunnel address ("": the next free one, given when
+	// the configuration is saved).
+	Address string `json:"address,omitempty"`
+}
+
+// DefaultServerAddress is the server's tunnel address when none is set:
+// another network than the router's snakey server (10.99.0.1/24), so a
+// device can use both.
+const DefaultServerAddress = "10.98.0.1/24"
+
+// Defaults for a server switched on with nothing else set.
+const (
+	DefaultServerPort      = 4443
+	DefaultServerMambaPort = 7443
+)
+
+// ServerPath is the server's file beside the configuration at path.
+func ServerPath(path string) string { return filepath.Join(filepath.Dir(path), "server.json") }
+
+// LoadServer reads the server's file; a missing file is no server (nil).
+func LoadServer(path string) (*Server, error) {
+	b, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var s Server
+	if err := json.Unmarshal(b, &s); err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	if err := s.Validate(); err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	return &s, nil
+}
+
+// Save writes the server's file, readable by its owner only (it holds
+// the server's private keys).
+func (s *Server) Save(path string) error {
+	b, err := json.MarshalIndent(s, "", "  ")
+	if err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".server-*.json")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	if err := tmp.Chmod(0o600); err != nil {
+		tmp.Close()
+		return err
+	}
+	if _, err := tmp.Write(append(b, '\n')); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), path)
+}
+
+// Public is the server without its private keys, for apps.
+func (s Server) Public() Server {
+	s.Key, s.KnockKey, s.MambaKey = "", "", ""
+	s.Devices = append([]ServerDevice(nil), s.Devices...)
+	s.Routes = append([]string(nil), s.Routes...)
+	return s
+}
+
+// KeepSecrets fills the keys s lacks from old: an app sends the server
+// back without them (Public).
+func (s *Server) KeepSecrets(old *Server) {
+	if old == nil {
+		return
+	}
+	if s.Key == "" && s.Cert == old.Cert {
+		s.Key = old.Key
+	}
+	if s.Cert == "" && s.Key == "" {
+		s.Cert, s.Key = old.Cert, old.Key
+	}
+	if s.KnockKey == "" {
+		s.KnockKey = old.KnockKey
+	}
+	if s.MambaKey == "" {
+		s.MambaKey = old.MambaKey
+	}
+	if s.WSPath == "" {
+		s.WSPath = old.WSPath
+	}
+}
+
+// Validate checks what can be checked without the keys (package server
+// checks the rest).
+func (s *Server) Validate() error {
+	if s == nil {
+		return nil
+	}
+	s.Host = strings.TrimSpace(s.Host)
+	addr := s.Address
+	if addr == "" {
+		addr = DefaultServerAddress
+	}
+	gw, err := netip.ParsePrefix(addr)
+	if err != nil || !gw.Addr().Is4() || gw.Bits() < 16 || gw.Bits() > 30 || gw.Addr() == gw.Masked().Addr() {
+		return fmt.Errorf("server: the tunnel network must be an IPv4 address with a prefix length of 16 to 30, like %s", DefaultServerAddress)
+	}
+	for _, r := range s.Routes {
+		if _, err := netip.ParsePrefix(strings.TrimSpace(r)); err != nil {
+			return fmt.Errorf("server: route %q is not a network like 192.168.1.0/24", r)
+		}
+	}
+	names := map[string]bool{}
+	for i, d := range s.Devices {
+		n := strings.TrimSpace(d.Name)
+		if n == "" {
+			return fmt.Errorf("server: device %d has no name", i+1)
+		}
+		if strings.ContainsAny(n, "\n\r\t") {
+			return fmt.Errorf("server: device %q: a name is one line", n)
+		}
+		if names[strings.ToLower(n)] {
+			return fmt.Errorf("server: two devices are called %q", n)
+		}
+		names[strings.ToLower(n)] = true
+		s.Devices[i].Name = n
+		if d.Address != "" {
+			if _, err := netip.ParseAddr(d.Address); err != nil {
+				return fmt.Errorf("server: device %q: address %q is not an IPv4 address", n, d.Address)
+			}
+		}
+	}
+	return nil
+}

@@ -11,6 +11,7 @@ import (
 	"net/netip"
 	"strings"
 	"sync"
+	"syscall"
 	"unsafe"
 
 	"github.com/irisariuan/snake-core/config"
@@ -426,6 +427,38 @@ func bindToInterface(h windows.Handle, v6 bool, index uint32) error {
 	binary.BigEndian.PutUint32(b[:], index)
 	return windows.SetsockoptInt(h, windows.IPPROTO_IP, ipUnicastIF, int(*(*uint32)(unsafe.Pointer(&b[0]))))
 }
+
+// ListenControl makes a server socket send through the real network's
+// interface (IP_UNICAST_IF, IPV6_UNICAST_IF), as DialDirect does; it
+// still receives on every interface. A dual-stack socket gets both.
+func (w *win) ListenControl(network, _ string, c syscall.RawConn) error {
+	w.mu.Lock()
+	idx := w.real.index
+	w.mu.Unlock()
+	if idx == 0 {
+		return nil // no network: nothing to bind to yet
+	}
+	var serr error
+	if err := c.Control(func(fd uintptr) {
+		h := windows.Handle(fd)
+		if strings.HasSuffix(network, "6") {
+			if serr = bindToInterface(h, true, idx); serr != nil {
+				return
+			}
+			// IPv4 on a dual-stack socket goes by the IPv4 option;
+			// an IPv6-only socket refuses it, which is fine.
+			_ = bindToInterface(h, false, idx)
+			return
+		}
+		serr = bindToInterface(h, false, idx)
+	}); err != nil {
+		return err
+	}
+	return serr
+}
+
+// ListenFollowsNetwork: the binding names the interface of the moment.
+func (w *win) ListenFollowsNetwork() bool { return true }
 
 func (w *win) App(network string, src, dst netip.AddrPort) config.App {
 	a, _ := procinfo.Find(network, src, dst)

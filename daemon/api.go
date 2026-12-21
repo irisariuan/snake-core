@@ -34,11 +34,20 @@ import (
 //	POST /v1/rules/check {"text","mode","cursor"} -> parts, problems, suggestions (package rules)
 //	POST /v1/test      {"app":"/path","id":"bundle.id","name":"host","dst":"1.2.3.4"} -> verdict
 //	POST /v1/tunnels/{id}/restart  close one tunnel and open it again -> status
+//	GET  /v1/server    the snakey server for other devices (server.go)
+//	PUT  /v1/server    save and apply its configuration -> the same
 //
 // It has no login of its own: it listens on a unix socket (Windows: a
 // named pipe) only its owner can open.
 func (d *Daemon) Handler() http.Handler {
 	return handler(d)
+}
+
+// serverAPI is a source of the API that runs the snakey server (a
+// running Daemon).
+type serverAPI interface {
+	Server() ServerView
+	SetServer(*config.Server) error
 }
 
 // api is what the local API is served from: a running Daemon, or the
@@ -270,6 +279,21 @@ func handler(d api) http.Handler {
 		}
 		writeJSON(w, d.Status())
 	})
+	if sv, ok := d.(serverAPI); ok {
+		mux.HandleFunc("GET /v1/server", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, sv.Server()) })
+		mux.HandleFunc("PUT /v1/server", func(w http.ResponseWriter, r *http.Request) {
+			var c config.Server
+			if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&c); err != nil {
+				fail(w, http.StatusBadRequest, err.Error())
+				return
+			}
+			if err := sv.SetServer(&c); err != nil {
+				fail(w, http.StatusBadRequest, err.Error())
+				return
+			}
+			writeJSON(w, sv.Server())
+		})
+	}
 	mux.HandleFunc("GET /v1/records", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, d.Records()) })
 	mux.HandleFunc("POST /v1/test", func(w http.ResponseWriter, r *http.Request) {
 		var q struct{ App, ID, Name, Dst string }

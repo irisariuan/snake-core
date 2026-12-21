@@ -549,6 +549,35 @@ func (d *darwin) DialDirect(ctx context.Context, network string, dst netip.AddrP
 	return dl.DialContext(ctx, network, dst.String())
 }
 
+// ListenControl binds a server socket to the real network's interface
+// (IP_BOUND_IF, IPV6_BOUND_IF), as DialDirect does: what it sends then
+// leaves there instead of following the virtual interface's routes.
+// TCP connections accepted on it inherit the binding (xnu tcp_input.c).
+// A bound socket still receives on every interface (the binding limits
+// receiving only on interfaces marked for restricted receive).
+func (d *darwin) ListenControl(network, _ string, c syscall.RawConn) error {
+	d.mu.Lock()
+	idx := d.realIdx
+	d.mu.Unlock()
+	if idx == 0 {
+		return nil // no network: nothing to bind to yet
+	}
+	var serr error
+	if err := c.Control(func(fd uintptr) {
+		if strings.HasSuffix(network, "6") {
+			serr = unix.SetsockoptInt(int(fd), unix.IPPROTO_IPV6, unix.IPV6_BOUND_IF, idx)
+		} else {
+			serr = unix.SetsockoptInt(int(fd), unix.IPPROTO_IP, unix.IP_BOUND_IF, idx)
+		}
+	}); err != nil {
+		return err
+	}
+	return serr
+}
+
+// ListenFollowsNetwork: the binding names the interface of the moment.
+func (d *darwin) ListenFollowsNetwork() bool { return true }
+
 func (d *darwin) App(network string, src, dst netip.AddrPort) config.App {
 	a, _ := procinfo.Find(network, src, dst)
 	return a

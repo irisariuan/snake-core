@@ -23,6 +23,7 @@ import (
 	"github.com/irisariuan/snake-core/ovpn"
 	"github.com/irisariuan/snake-core/platform"
 	"github.com/irisariuan/snake-core/router"
+	"github.com/irisariuan/snake-core/server"
 	"github.com/irisariuan/snake-core/snakey"
 	"github.com/irisariuan/snake-core/wg"
 )
@@ -33,7 +34,12 @@ type Daemon struct {
 	sys  platform.System
 	eng  *engine.Engine
 	cap  *capture.Stack
-	logf func(string, ...any)
+	srv  *server.Server // the snakey server for other devices (server.go)
+	// srvConf is the server's configuration (its own file); srvMu is
+	// held while it is changed.
+	srvMu   sync.Mutex
+	srvConf *config.Server
+	logf    func(string, ...any)
 
 	// applying is held for a whole apply, so two never interleave;
 	// mu is only held for short reads and swaps, so status calls do not
@@ -90,6 +96,7 @@ func Start(path string, sys platform.System, logf func(string, ...any)) (*Daemon
 		d.offline = true
 		logf("no network yet: tunnels wait for one")
 	}
+	d.newServer()
 	d.applying.Lock()
 	ids := d.swapConfig(cfg)
 	if d.cap, err = capture.New(sys.Device(), d.eng, capture.Options{}); err != nil {
@@ -99,6 +106,7 @@ func Start(path string, sys platform.System, logf func(string, ...any)) (*Daemon
 		d.mu.Unlock()
 		return nil, err
 	}
+	d.startServer()
 	go func() {
 		defer d.applying.Unlock()
 		d.openTunnels(cfg, ids)
@@ -112,6 +120,9 @@ func (d *Daemon) Done() <-chan struct{} { return d.cap.Done() }
 // Close stops everything and removes the routes.
 func (d *Daemon) Close() {
 	d.stopDirects()
+	if d.srv != nil {
+		d.srv.Close()
+	}
 	d.sys.Close()
 	d.cap.Close()
 	d.mu.Lock()
@@ -599,6 +610,8 @@ type Status struct {
 	Policies    []PolicyWay  `json:"policies,omitempty"`
 	Stats       engine.Stats `json:"stats"`
 	Unsupported []string     `json:"unsupported,omitempty"`
+	// Server is the snakey server for other devices (nil: none set up).
+	Server *server.Status `json:"server,omitempty"`
 }
 
 // PauseStatus describes a pause of routing.
@@ -679,6 +692,10 @@ func (d *Daemon) Status() Status {
 			}
 		}
 		s.Tunnels = append(s.Tunnels, ts)
+	}
+	if d.srvConf != nil && d.srv != nil {
+		ss := d.srv.Status()
+		s.Server = &ss
 	}
 	s.Unsupported = decide.New(d.cfg, nil).Unsupported
 	s.Policies = d.policyWaysLocked(at, s.Paused != nil, s.Directs)
@@ -1109,6 +1126,7 @@ func (d *Daemon) NetworkChanged() {
 	d.logf("network changed: refreshing %d tunnel(s)", len(d.tunnels))
 	d.renewLocked()
 	d.mu.Unlock()
+	d.rebindServer()
 	// Tunnels that failed on the old network try again at once on the
 	// new one (nothing happens while offline).
 	d.queueReopen()

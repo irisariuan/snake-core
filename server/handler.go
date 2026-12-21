@@ -1,0 +1,68 @@
+package server
+
+import (
+	"net"
+	"net/netip"
+
+	"github.com/irisariuan/snake-core/platform"
+)
+
+// handler takes the connections the devices open (from the server's
+// capture stack) and hands those a device may make to the engine.
+type handler struct{ s *Server }
+
+func (h handler) TCP(src, dst netip.AddrPort, accept func() (net.Conn, error), reject func()) {
+	to, ok := h.s.dest(src, dst)
+	if !ok {
+		reject()
+		return
+	}
+	h.s.o.Handler.TCP(src, to, accept, reject)
+}
+
+func (h handler) UDP(src, dst netip.AddrPort, conn net.Conn) {
+	to, ok := h.s.dest(src, dst)
+	if !ok {
+		conn.Close()
+		return
+	}
+	h.s.o.Handler.UDP(src, to, conn)
+}
+
+// dest says where a device's connection to dst may go: the same place,
+// a real resolver for a lookup sent to the server's own address, or
+// nowhere (ok false). The engine dials what it is handed as this
+// computer, so a device must not reach what only this computer may:
+// its loopback services, the helper's own virtual interface, other
+// devices of the server (they are not each other's network), and
+// addresses that mean "every host" or need an interface to make sense.
+func (s *Server) dest(src, dst netip.AddrPort) (netip.AddrPort, bool) {
+	b := s.live.Load()
+	if b == nil {
+		return dst, false
+	}
+	if _, ok := b.byAddr[src.Addr().Unmap()]; !ok {
+		// The router lets a session send only from its own address;
+		// anything else is not a device's.
+		return dst, false
+	}
+	a := dst.Addr().Unmap()
+	switch {
+	case a == b.gw.Addr():
+		if dst.Port() != 53 || s.o.Resolver == nil {
+			return dst, false
+		}
+		r, ok := s.o.Resolver()
+		if !ok {
+			return dst, false
+		}
+		return netip.AddrPortFrom(r.Addr(), 53), true
+	case b.gw.Masked().Contains(a),
+		!a.IsValid(), a.IsUnspecified(), a.IsLoopback(), a.IsMulticast(),
+		a.IsLinkLocalUnicast(), a.IsLinkLocalMulticast(), a.IsInterfaceLocalMulticast(),
+		a == netip.AddrFrom4([4]byte{255, 255, 255, 255}),
+		platform.Addr4.Masked().Contains(a), platform.Addr6.Masked().Contains(a):
+		return dst, false
+	}
+	return netip.AddrPortFrom(a, dst.Port()), true
+}

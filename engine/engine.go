@@ -127,6 +127,10 @@ type Engine struct {
 	virtual []netip.Addr
 	real    func() []netip.Addr
 
+	// devices names the devices of this device's snakey server by
+	// tunnel address (SetDevices); nil: none.
+	devices atomic.Pointer[func(netip.Addr) (string, bool)]
+
 	direct, tunnel, blocked, failed, dns atomic.Uint64
 
 	rmu  sync.Mutex
@@ -159,6 +163,29 @@ func New(p Platform) *Engine {
 		UDPIdle:     60 * time.Second,
 		setCh:       make(chan struct{}),
 	}
+}
+
+// SetDevices names the devices of this device's snakey server (package
+// server) by their tunnel address: a connection from one of them has
+// that device as its app (config.App.Device) instead of a program of
+// this device. nil: none.
+func (e *Engine) SetDevices(f func(netip.Addr) (string, bool)) {
+	if f == nil {
+		e.devices.Store(nil)
+		return
+	}
+	e.devices.Store(&f)
+}
+
+// app finds who opened a connection: a device of the server, or a
+// program of this device.
+func (e *Engine) app(network string, src, dst netip.AddrPort) config.App {
+	if f := e.devices.Load(); f != nil {
+		if name, ok := (*f)(src.Addr().Unmap()); ok {
+			return config.App{Device: name}
+		}
+	}
+	return e.plat.App(network, src, dst)
 }
 
 // Set swaps in a compiled configuration and the running tunnels.
@@ -638,7 +665,7 @@ func (e *Engine) dialDirect(ctx context.Context, network string, dst netip.AddrP
 
 // TCP implements capture.Handler.
 func (e *Engine) TCP(src, dst netip.AddrPort, accept func() (net.Conn, error), reject func()) {
-	app := e.plat.App("tcp", src, dst)
+	app := e.app("tcp", src, dst)
 	// Lookups over TCP are answered here as over UDP, whatever the
 	// address (the virtual resolver's goes to a real one). Nothing else
 	// lives at the virtual resolver's address.
@@ -826,7 +853,7 @@ func (e *Engine) UDP(src, dst netip.AddrPort, in net.Conn) {
 		e.serveDNS(src, dst, in)
 		return
 	}
-	app := e.plat.App("udp", src, dst)
+	app := e.app("udp", src, dst)
 	chain := e.names.get(dst.Addr())
 	r := e.planWait(decide.Flow{App: app, Names: chain, Dst: dst.Addr(), Network: "udp", Port: dst.Port()})
 	rec := Record{Time: time.Now(), Network: "udp", App: app, Dst: dst.String(), Verdict: r.v, Via: r.via}
@@ -917,7 +944,7 @@ func isDatagramWriteErr(err error) bool {
 // address and answers for its region), and the answer's addresses are
 // remembered under the name.
 func (e *Engine) serveDNS(src, dst netip.AddrPort, in net.Conn) {
-	app := e.plat.App("udp", src, dst)
+	app := e.app("udp", src, dst)
 	buf := make([]byte, 65535)
 	for {
 		in.SetReadDeadline(time.Now().Add(e.UDPIdle))
