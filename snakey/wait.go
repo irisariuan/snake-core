@@ -216,6 +216,12 @@ func (w *Waiting) Active() bool {
 // nothing more).
 func (w *Waiting) Wait() { <-w.done }
 
+// won is a connection that got as far as icons.
+type won struct {
+	conn net.Conn
+	s    *pair.Session
+}
+
 // pairHandshakes is how many connections may run the key agreement at
 // once (pairPerAddr from one address), so stray connections cannot
 // hold up a device.
@@ -238,10 +244,6 @@ func (w *Waiting) run() {
 
 	// Each connection runs the key agreement on its own; the first to
 	// get as far as icons is the one, and the others are dropped.
-	type won struct {
-		conn net.Conn
-		s    *pair.Session
-	}
 	hctx, stopAll := context.WithCancel(w.ctx)
 	var (
 		mu     sync.Mutex
@@ -306,6 +308,7 @@ func (w *Waiting) run() {
 		}
 		stopAll()
 		wg.Wait()
+		dropLate(first)
 		return
 	}
 	// One device per wait: no one else gets a second guess.
@@ -317,12 +320,19 @@ func (w *Waiting) run() {
 	}
 	stopAll()
 	wg.Wait()
+	// Another may have reached icons before stopAll: it is dropped.
+	dropLate(first)
+	w.pair(got.conn, got.s)
+}
+
+// dropLate closes a connection that reached icons after the wait was
+// decided (all handshakes have returned).
+func dropLate(first chan won) {
 	select {
-	case other := <-first: // cannot happen (buffer of one, taken), kept safe
-		other.conn.Close()
+	case o := <-first:
+		o.conn.Close()
 	default:
 	}
-	w.pair(got.conn, got.s)
 }
 
 // ended is the state and message for a wait whose context ended.
@@ -330,6 +340,9 @@ func (w *Waiting) ended() (string, string) {
 	if errors.Is(w.ctx.Err(), context.DeadlineExceeded) {
 		if w.Status().State == PairWaiting {
 			return PairFailed, "no device came within 10 minutes"
+		}
+		if w.Status().State == PairOther {
+			return PairFailed, "the device did not confirm in time"
 		}
 		return PairFailed, "nobody confirmed the icons in time"
 	}
