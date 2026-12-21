@@ -1,6 +1,7 @@
 package keepawake
 
 import (
+	"fmt"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -32,16 +33,16 @@ const (
 func hold(why string) (func(), <-chan struct{}, error) {
 	s, err := windows.UTF16PtrFromString(why)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, fmt.Errorf("keep awake: %w", err)
 	}
 	rc := reasonContext{version: powerRequestContextVersion, flags: powerRequestContextSimpleString, reason: s}
 	h, _, err := powerCreateRequest.Call(uintptr(unsafe.Pointer(&rc)))
 	if windows.Handle(h) == windows.InvalidHandle {
-		return nil, nil, err
+		return nil, nil, fmt.Errorf("keep awake: %w", err)
 	}
 	if ok, _, err := powerSetRequest.Call(h, powerRequestSystemRequired); ok == 0 {
 		windows.CloseHandle(windows.Handle(h))
-		return nil, nil, err
+		return nil, nil, fmt.Errorf("keep awake: %w", err)
 	}
 	return func() {
 		powerClearRequest.Call(h, powerRequestSystemRequired)

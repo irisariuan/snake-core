@@ -3,6 +3,7 @@ package daemon
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -183,6 +184,26 @@ func TestServingAwakeAndFirewall(t *testing.T) {
 		t.Error("allow_sleep: still kept awake")
 	}
 	set(false)
+
+	// Lost by itself: taken again. Refused after a wake: the status
+	// says so, and the next wake tries again.
+	fake := d.awake.(*fakeAwake)
+	fake.Release()
+	fake.lost()
+	if !d.awake.Held() || !d.Server().Serving.Awake {
+		t.Error("a lost lock was not taken again")
+	}
+	fake.fail(errors.New("refused"))
+	d.renewAwake()
+	if s := d.Server().Serving; s.Awake || s.AwakeError != "refused" {
+		t.Errorf("after a refused lock: %+v", s)
+	}
+	fake.fail(nil)
+	d.renewAwake()
+	if s := d.Server().Serving; !s.Awake || s.AwakeError != "" {
+		t.Errorf("after the next wake: %+v", s)
+	}
+
 	d.stopServing()
 	if d.awake.Held() {
 		t.Error("held after Close")

@@ -3,6 +3,7 @@ package daemon
 import (
 	"os"
 	"slices"
+	"time"
 
 	"github.com/irisariuan/snake-core/config"
 	"github.com/irisariuan/snake-core/inbound"
@@ -27,12 +28,12 @@ var ServingRules = []string{
 // firewall or keeping a test machine awake is not theirs to do).
 var (
 	setInbound = inbound.Set
-	newAwake   = func() awaker { return new(keepawake.Lock) }
+	newAwake   = func(lost func()) awaker { return &keepawake.Lock{Lost: lost} }
+	awakeRetry = 30 * time.Second // until a lost lock is taken again
 )
 
 type awaker interface {
 	Hold(why string) error
-	Renew(why string) error
 	Release()
 	Held() bool
 }
@@ -57,17 +58,8 @@ func (d *Daemon) serving(c *config.Server) {
 	if d.servingClosed {
 		return
 	}
-	on := c != nil && (c.On || c.Gateway.On || c.OpenVPN.On)
 	var st ServingStatus
-	if on && !c.AllowSleep {
-		if err := d.awake.Hold(awakeWhy); err != nil {
-			st.AwakeError = err.Error()
-			d.logf("%v", err)
-		}
-	} else {
-		d.awake.Release()
-	}
-	st.Awake = d.awake.Held()
+	st.Awake, st.AwakeError = d.holdAwake(c)
 	// Rules change only when they differ from the last ones set (each
 	// change is several netsh runs); the first call clears what a
 	// helper that died left.
@@ -98,16 +90,55 @@ func (d *Daemon) stopServing() {
 	}
 }
 
-// renewAwake takes the lock again after the computer woke.
+// holdAwake keeps the computer awake if c serves and does not allow
+// sleep, and lets it sleep otherwise.
+func (d *Daemon) holdAwake(c *config.Server) (awake bool, trouble string) {
+	if c == nil || c.AllowSleep || !(c.On || c.Gateway.On || c.OpenVPN.On) {
+		d.awake.Release()
+		return false, ""
+	}
+	if err := d.awake.Hold(awakeWhy); err != nil {
+		d.logf("%v", err)
+		return false, err.Error()
+	}
+	return true, ""
+}
+
+// renewAwake takes the lock anew: after the computer woke, or after the
+// lock was lost.
 func (d *Daemon) renewAwake() {
 	d.srvMu.Lock()
 	defer d.srvMu.Unlock()
 	if d.servingClosed {
 		return
 	}
-	if err := d.awake.Renew(awakeWhy); err != nil {
-		d.logf("%v", err)
+	d.mu.Lock()
+	c := d.srvConf
+	d.mu.Unlock()
+	d.awake.Release()
+	awake, trouble := d.holdAwake(c)
+	d.mu.Lock()
+	d.servingSt.Awake, d.servingSt.AwakeError = awake, trouble
+	d.mu.Unlock()
+}
+
+// lostAwake: what kept the computer awake ended by itself. The status
+// says so, and the lock is taken again after a while.
+func (d *Daemon) lostAwake() {
+	d.srvMu.Lock()
+	lost := !d.servingClosed && !d.awake.Held() // not taken again meanwhile
+	if lost {
+		d.mu.Lock()
+		d.servingSt.Awake, d.servingSt.AwakeError = false, "keep awake: the system's lock ended; trying again"
+		d.mu.Unlock()
 	}
+	d.srvMu.Unlock()
+	if !lost {
+		return
+	}
+	d.logf("keep awake: the system's lock ended; trying again in %v", awakeRetry)
+	time.Sleep(awakeRetry)
+	d.renewAwake()
 }
 
 func sameRule(a, b inbound.Rule) bool {

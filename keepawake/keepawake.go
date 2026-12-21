@@ -6,7 +6,8 @@
 // the request when the person puts the computer to sleep (power button,
 // lid, Start menu), and on Modern Standby on battery 5 minutes after the
 // sleep timeout (PowerSetRequest); a Linux system's administrators may
-// override the lock (systemd-inhibit). Only idle sleep is stopped.
+// override the lock (systemd-inhibit), which also refuses other users'
+// own request to suspend.
 package keepawake
 
 import (
@@ -24,6 +25,10 @@ var holdFn = hold
 // helper program ends (killed, or refused late) is no longer held, and
 // the next Hold takes it again.
 type Lock struct {
+	// Lost, if set, is called on a goroutine of its own when the lock
+	// was lost, not released. Set it before the first Hold.
+	Lost func()
+
 	mu      sync.Mutex
 	release func()
 	gen     uint64
@@ -48,10 +53,14 @@ func (l *Lock) Hold(why string) error {
 		go func() {
 			<-gone
 			l.mu.Lock()
-			if l.gen == gen && l.release != nil {
+			lost := l.gen == gen && l.release != nil
+			if lost {
 				l.release = nil
 			}
 			l.mu.Unlock()
+			if lost && l.Lost != nil {
+				l.Lost()
+			}
 		}()
 	}
 	return nil
@@ -65,16 +74,6 @@ func (l *Lock) Release() {
 		l.release()
 		l.release = nil
 	}
-}
-
-// Renew takes a held lock again (after the computer woke: Windows ends
-// the request when the person puts it to sleep).
-func (l *Lock) Renew(why string) error {
-	if !l.Held() {
-		return nil
-	}
-	l.Release()
-	return l.Hold(why)
 }
 
 // Held reports whether the lock is held.

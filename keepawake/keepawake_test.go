@@ -14,6 +14,9 @@ func TestHoldAndRelease(t *testing.T) {
 		if _, err := os.Stat("/run/systemd/system"); err != nil {
 			t.Skip("no systemd here")
 		}
+		if os.Geteuid() != 0 {
+			t.Skip("needs root: logind asks others for a password")
+		}
 	}
 	var l Lock
 	if err := l.Hold("Snake test"); err != nil {
@@ -45,9 +48,6 @@ func TestHoldAndRelease(t *testing.T) {
 			t.Errorf("no Snake lock:\n%s", out)
 		}
 	}
-	if err := l.Renew("renewed"); err != nil || !l.Held() {
-		t.Fatalf("renew: %v, held %v", err, l.Held())
-	}
 	l.Release()
 	if l.Held() {
 		t.Fatal("still held")
@@ -65,13 +65,16 @@ func TestLostLockIsTakenAgain(t *testing.T) {
 		return func() {}, g, nil
 	}
 	defer func() { holdFn = hold }()
-	var l Lock
+	lost := make(chan struct{}, 3)
+	l := Lock{Lost: func() { lost <- struct{}{} }}
 	if err := l.Hold("x"); err != nil {
 		t.Fatal(err)
 	}
 	close(gones[0])
-	for i := 0; i < 100 && l.Held(); i++ {
-		time.Sleep(10 * time.Millisecond)
+	select {
+	case <-lost:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the loss was not told")
 	}
 	if l.Held() {
 		t.Fatal("a lost lock is still held")
@@ -87,5 +90,8 @@ func TestLostLockIsTakenAgain(t *testing.T) {
 	time.Sleep(50 * time.Millisecond)
 	if !l.Held() {
 		t.Fatal("an old program's end dropped the new lock")
+	}
+	if len(lost) != 0 {
+		t.Fatal("a released lock was told as lost")
 	}
 }

@@ -40,7 +40,7 @@ func set(names []string, rules []Rule) error {
 			proto = "TCP"
 		}
 		out, err := run(netsh, "advfirewall firewall add rule name="+quote(r.Name)+
-			" dir=in action=allow enable=yes profile=any program="+quote(r.Program)+
+			" dir=in action=allow enable=yes profile=any program="+quote(longPath(r.Program))+
 			" protocol="+proto+" localport="+strings.Join(ports, ",")+remote(r.RemoteIP))
 		if err != nil {
 			errs = append(errs, fmt.Errorf("firewall rule %q: %v: %s", r.Name, err, strings.TrimSpace(string(out))))
@@ -55,6 +55,21 @@ func run(netsh, args string) ([]byte, error) {
 	cmd := exec.Command(netsh)
 	cmd.SysProcAttr = &syscall.SysProcAttr{CmdLine: `"` + netsh + `" ` + args, HideWindow: true}
 	return cmd.CombinedOutput()
+}
+
+// longPath is p without short (8.3) names such as RUNNER~1, which netsh
+// does not find ("The application name could not be resolved").
+func longPath(p string) string {
+	in, err := windows.UTF16PtrFromString(p)
+	if err != nil {
+		return p
+	}
+	buf := make([]uint16, windows.MAX_LONG_PATH)
+	n, err := windows.GetLongPathName(in, &buf[0], uint32(len(buf)))
+	if err != nil || n == 0 || int(n) > len(buf) {
+		return p
+	}
+	return windows.UTF16ToString(buf[:n])
 }
 
 // quote puts s in double quotes; names and paths here hold none.
