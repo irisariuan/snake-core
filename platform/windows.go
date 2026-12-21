@@ -102,7 +102,7 @@ func Open(name string) (System, error) {
 	// Gateway mode's changes that a helper that died left behind; the
 	// adapter first, in case its forwarding setting outlived it. What
 	// cannot be undone now stays recorded (cleanupForwarding).
-	if err := cleanupForwarding(false); err != nil {
+	if err := cleanupForwarding(nil, false); err != nil {
 		log.Printf("gateway: left over from before, not undone yet: %v", err)
 	}
 	if err := w.configure(); err != nil {

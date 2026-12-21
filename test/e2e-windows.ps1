@@ -138,7 +138,7 @@ if ($up) {
   New-NetFirewallRule -DisplayName 'snake-e2e' -Direction Inbound -Program $T -Action Allow | Out-Null
   $ECHO = Start-Process -FilePath $T -ArgumentList 'echo', '0.0.0.0:8099' -PassThru -WindowStyle Hidden
   $CTL = '127.0.0.1:8098'
-  $DEV = Start-Process -FilePath $T -ArgumentList 'lan-device', $CTL, 'SnakeTestLan', '10.77.0.1/24', '10.77.0.2', 'SnakeTestFar', '10.78.0.1/24', '10.78.0.2' -RedirectStandardOutput "$BIN\dev.log" -RedirectStandardError "$BIN\dev.err" -PassThru -WindowStyle Hidden
+  $DEV = Start-Process -FilePath $T -ArgumentList 'lan-device', $CTL, 'SnakeTestLan', '10.77.0.1/24', '10.77.0.2,10.99.0.2,10.77.0.1', 'SnakeTestFar', '10.78.0.1/24', '10.78.0.2' -RedirectStandardOutput "$BIN\dev.log" -RedirectStandardError "$BIN\dev.err" -PassThru -WindowStyle Hidden
   foreach ($i in 1..100) { if ((Get-Content "$BIN\dev.log" -ErrorAction SilentlyContinue) -match 'ready') { break }; Start-Sleep -Milliseconds 100 }
   check "gateway: stand-in devices ready" ([bool]((Get-Content "$BIN\dev.log" -ErrorAction SilentlyContinue) -match 'ready')) $true
   Start-Sleep 2 # the adapters' addresses settle
@@ -156,12 +156,23 @@ if ($up) {
   "gateway status: $($g | ConvertTo-Json -Compress)"
   check "gateway: running on the device's network" "$($g.running) $($g.interface) $($g.address) $($g.dns)" "True SnakeTestLan 10.77.0.1 198.18.0.2"
   check "gateway: forwarding on the device's network and the adapter" "$(fwd SnakeTestLan) $(fwd $IF) $(fwd SnakeTestFar)" "Enabled Enabled Disabled"
-  check "gateway: four WFP filters" (wfpFilters) 4
+  check "gateway: six WFP filters" (wfpFilters) 6
   check "gateway: recorded for a crash" (gwState) $true
   check "gateway: the device reaches the internet" (dev connect "to=${GH}:443") "connected"
   check "gateway: lookup through the helper's DNS" ([bool]((dev lookup "server=198.18.0.2&name=github.com") -match '^\d+\.\d+\.\d+\.\d+$')) $true
   check "gateway: address policy through the tunnel" ((dev get "to=10.9.0.1:80") -split ':')[0] "tunnel 10.9.0.2"
   check "gateway: records name the device" ((count (api GET /v1/records) '"device":"tv"') -gt 0) $true
+  # Lookups the device sends from addresses not its own: one outside its
+  # network, and this computer's own there (posing as this computer).
+  # The answers cannot come back; whether the helper saw the names
+  # tells. The same from its own address is the control.
+  dev lookup "server=198.18.0.2&name=spoof-outside.github.com&from=10.99.0.2" | Out-Null
+  dev lookup "server=198.18.0.2&name=spoof-own.github.com&from=10.77.0.1" | Out-Null
+  dev lookup "server=198.18.0.2&name=spoof-control.github.com&from=10.77.0.2" | Out-Null
+  $names = api GET /v1/records
+  check "gateway: a lookup from the device's address is seen (control)" ((count $names 'spoof-control.github.com') -gt 0) $true
+  check "gateway: none from an address outside its network" (count $names 'spoof-outside.github.com') 0
+  check "gateway: none posing as this computer" (count $names 'spoof-own.github.com') 0
   check "gateway: this computer's address on its network is reached" (dev connect "to=10.77.0.1:8099") "connected"
   check "gateway: the adapter's own address is not" (count (dev connect "to=198.18.0.1:8099") 'ERROR') 1
   # With forwarding on there too, only the filters stop it (the control
@@ -179,7 +190,7 @@ if ($up) {
   Stop-Job $DOG
   Start-Sleep 2
   check "crash: forwarding still on" (fwd SnakeTestLan) "Enabled"
-  check "crash: the filters stay" (wfpFilters) 4
+  check "crash: the filters stay" (wfpFilters) 6
   check "crash: the device gets nowhere" (count (dev connect "to=${GH}:443") 'ERROR') 1
   Set-NetIPInterface -InterfaceAlias SnakeTestFar -AddressFamily IPv4 -Forwarding Enabled
   check "crash: nor to another network" (count (dev get "to=10.78.0.2:80") 'ERROR') 1
@@ -192,7 +203,7 @@ if ($up) {
   $g = gwRunning
   check "restart: gateway mode back" "$($g.running)" "True"
   check "restart: forwarding on again" "$(fwd SnakeTestLan) $(fwd $IF)" "Enabled Enabled"
-  check "restart: one set of filters" (wfpFilters) 4
+  check "restart: one set of filters" (wfpFilters) 6
   check "restart: the device reaches the internet" (dev connect "to=${GH}:443") "connected"
 
   '{"on":false,"gateway":{"on":false}}' | Set-Content -Path "$BIN\gw.json" -Encoding ascii

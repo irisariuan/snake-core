@@ -10,6 +10,8 @@ import (
 	"net/http"
 	"net/netip"
 	"os"
+	"slices"
+	"strings"
 	"time"
 
 	"golang.org/x/sys/windows"
@@ -32,7 +34,8 @@ import (
 //
 //	/connect?to=ip:port   "connected" once a TCP connection opens
 //	/get?to=ip:port       what a TCP server says
-//	/lookup?server=ip&name=n  the name's first IPv4 address
+//	/lookup?server=ip&name=n[&from=ip]  the name's first IPv4 address
+//	    (from: send from another of the stack's addresses)
 //
 // Failures answer "ERROR ..." (dev prints "CONTROL-FAILED ..." when
 // lan-device cannot be asked). It prints "ready" once all are up.
@@ -42,17 +45,34 @@ func lanDevices(ctl string, specs []string) {
 		os.Exit(2)
 	}
 	tun.WintunTunnelType = "SnakeTest"
-	var dev *netstack.Net
+	var dev, ghost *netstack.Net
 	for i := 0; i < len(specs); i += 3 {
 		host := netip.MustParsePrefix(specs[i+1])
-		stackAddr := netip.MustParseAddr(specs[i+2])
+		// More addresses after commas: sources the device can send
+		// from besides its own (/lookup?from=), to pose as others.
+		var stackAddrs []netip.Addr
+		for _, a := range strings.Split(specs[i+2], ",") {
+			stackAddrs = append(stackAddrs, netip.MustParseAddr(a))
+		}
+		stackAddr := stackAddrs[0]
 		ad, err := tun.CreateTUN(specs[i], 1420)
 		must(err)
 		luid := winipcfg.LUID(ad.(*tun.NativeTun).LUID())
 		must(luid.SetIPAddressesForFamily(windows.AF_INET, []netip.Prefix{host}))
-		st, nst, err := netstack.CreateNetTUN([]netip.Addr{stackAddr}, nil, 1420)
+		st, nst, err := netstack.CreateNetTUN(stackAddrs[:1], nil, 1420)
 		must(err)
-		go pump(ad, st)
+		if len(stackAddrs) > 1 {
+			// The other sources live in a stack of their own: in one
+			// stack they would be picked as sources for ordinary
+			// connections too (gVisor prefers the longest prefix match).
+			gst, gnst, err := netstack.CreateNetTUN(stackAddrs[1:], nil, 1420)
+			must(err)
+			ghost = gnst
+			go pumpSplit(ad, st, gst, stackAddrs[1:])
+			go pump(gst, ad)
+		} else {
+			go pump(ad, st)
+		}
 		go pump(st, ad)
 		if i == 0 {
 			dev = nst
@@ -94,12 +114,19 @@ func lanDevices(ctl string, specs []string) {
 	})
 	mux.HandleFunc("/lookup", func(w http.ResponseWriter, r *http.Request) {
 		server := r.URL.Query().Get("server")
+		var from netip.AddrPort
+		if f := r.URL.Query().Get("from"); f != "" {
+			from = netip.AddrPortFrom(netip.MustParseAddr(f), 0)
+		}
 		res := &net.Resolver{PreferGo: true, Dial: func(context.Context, string, string) (net.Conn, error) {
 			a, err := netip.ParseAddr(server)
 			if err != nil {
 				return nil, err
 			}
-			return dev.DialUDPAddrPort(netip.AddrPort{}, netip.AddrPortFrom(a, 53))
+			if from.IsValid() {
+				return ghost.DialUDPAddrPort(from, netip.AddrPortFrom(a, 53))
+			}
+			return dev.DialUDPAddrPort(from, netip.AddrPortFrom(a, 53))
 		}}
 		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 		defer cancel()
@@ -149,6 +176,35 @@ func pump(from, to tun.Device) {
 		}
 		if len(out) > 0 {
 			to.Write(out, off)
+		}
+	}
+}
+
+// pumpSplit copies packets from one device to main, or to ghost when
+// they are for one of ghost's addresses.
+func pumpSplit(from, main, ghost tun.Device, ghostAddrs []netip.Addr) {
+	const off = 16
+	n := from.BatchSize()
+	bufs := make([][]byte, n)
+	for i := range bufs {
+		bufs[i] = make([]byte, off+65535)
+	}
+	sizes := make([]int, n)
+	for {
+		k, err := from.Read(bufs, sizes, off)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "read:", err)
+			return
+		}
+		for i := 0; i < k; i++ {
+			p := bufs[i][:off+sizes[i]]
+			to := main
+			if sizes[i] >= 20 && p[off]>>4 == 4 {
+				if dst, ok := netip.AddrFromSlice(p[off+16 : off+20]); ok && slices.Contains(ghostAddrs, dst) {
+					to = ghost
+				}
+			}
+			to.Write([][]byte{p}, off)
 		}
 	}
 }

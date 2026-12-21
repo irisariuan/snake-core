@@ -6,10 +6,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net"
 	"net/netip"
 	"slices"
 	"syscall"
+	"time"
 
 	"github.com/tailscale/wf"
 	"golang.org/x/sys/windows"
@@ -35,14 +37,20 @@ import (
 //
 //	forward layer (FWPM_LAYER_IPFORWARD_V4, only packets that are
 //	forwarded, not this computer's own):
-//	  block what came in on lan (FWPM_CONDITION_SOURCE_INTERFACE_INDEX,
-//	        "the source network interface for forwarded packets"), and
-//	  block what comes from NET, whatever source address or interface,
-//	        when the interface it would leave by is not the adapter
-//	        (FWPM_CONDITION_IP_FORWARD_INTERFACE, "the network interface
-//	        on which the packet being forwarded is to be sent out"): the
-//	        helper gone (its routes go with the adapter), a tunnel
-//	        endpoint's host route, another network of this computer's
+//	  block everything that came in on lan
+//	        (FWPM_CONDITION_SOURCE_INTERFACE_INDEX, "the source network
+//	        interface for forwarded packets"), but
+//	  permit (a higher weight) what came in on lan from NET into the
+//	        adapter (FWPM_CONDITION_IP_FORWARD_INTERFACE, "the network
+//	        interface on which the packet being forwarded is to be sent
+//	        out"), and
+//	  block (higher still) what came in on lan from this computer's own
+//	        addresses there: a device posing as this computer would get
+//	        its policies instead of its own
+//	  block what comes from NET on any interface when the interface it
+//	        would leave by is not the adapter: the helper gone (its
+//	        routes go with the adapter), a tunnel endpoint's host route,
+//	        another network of this computer's
 //	  block to NET when the packet came from any interface but the
 //	        adapter: other networks may not reach the devices through
 //	        this computer
@@ -52,10 +60,13 @@ import (
 //	        aside: a device must not inject into this computer's own
 //	        connections, whose answers the capture sends to that address
 //
-// The adapter is named by its interface index where the layer offers no
-// LUID: an index that a dead helper's adapter freed could go to another
-// interface before the next start replaces the filters. The lan filter
-// errs the safe way then (it blocks that interface's forwarding).
+// Interfaces are named by their index where the layer offers no LUID
+// for them: an index freed by a dead helper's adapter could go to
+// another interface before the next start replaces the filters. The lan
+// filters err the safe way then (they block that interface's
+// forwarding); the adapter's would let that interface reach the devices
+// and the adapter's address, if forwarding is on there, until the next
+// start.
 //
 // What was changed is recorded in the registry first (HKLM, which only
 // administrators can change), so the next start undoes what a helper
@@ -74,7 +85,9 @@ var (
 	fwRuleIn   = wf.RuleID{Data1: 0x536e616b, Data2: 0x6567, Data3: 0x7734, Data4: [8]byte{0x9a, 0x21, 0x73, 0x6e, 0x61, 0x6b, 0x65, 0x13}}
 	fwRuleSelf = wf.RuleID{Data1: 0x536e616b, Data2: 0x6567, Data3: 0x7735, Data4: [8]byte{0x9a, 0x21, 0x73, 0x6e, 0x61, 0x6b, 0x65, 0x14}}
 	fwRuleLan  = wf.RuleID{Data1: 0x536e616b, Data2: 0x6567, Data3: 0x7736, Data4: [8]byte{0x9a, 0x21, 0x73, 0x6e, 0x61, 0x6b, 0x65, 0x15}}
-	fwRules    = []wf.RuleID{fwRuleOut, fwRuleLan, fwRuleIn, fwRuleSelf}
+	fwRuleDevs = wf.RuleID{Data1: 0x536e616b, Data2: 0x6567, Data3: 0x7737, Data4: [8]byte{0x9a, 0x21, 0x73, 0x6e, 0x61, 0x6b, 0x65, 0x16}}
+	fwRuleOwn  = wf.RuleID{Data1: 0x536e616b, Data2: 0x6567, Data3: 0x7738, Data4: [8]byte{0x9a, 0x21, 0x73, 0x6e, 0x61, 0x6b, 0x65, 0x17}}
+	fwRules    = []wf.RuleID{fwRuleOut, fwRuleLan, fwRuleDevs, fwRuleOwn, fwRuleIn, fwRuleSelf}
 )
 
 // forwarding is what Forward changed, to undo it.
@@ -88,9 +101,11 @@ type forwarding struct {
 	LanLUID     uint64          `json:"lan_luid"`
 	CaptureLUID uint64          `json:"capture_luid"`
 	Old         map[uint64]bool `json:"old"`
-	// lanIndex and captureIndex are the interfaces' indexes, for the
-	// filters.
+	// lanIndex and captureIndex are the interfaces' indexes, own this
+	// computer's addresses on lan, for the filters.
 	lanIndex, captureIndex uint32
+	own                    []netip.Addr
+	checked                time.Time // filters last re-added
 }
 
 // Forward makes lan's devices on nets (IPv4) reach the capture; "" stops.
@@ -134,21 +149,41 @@ func (w *win) Forward(lan string, nets []netip.Prefix) error {
 	if err != nil {
 		return fmt.Errorf("the adapter: %w", err)
 	}
-	if fw := w.fw; fw != nil && fw.Lan == lan && slices.Equal(fw.Nets, v4) && fw.LanLUID == uint64(lanLUID) &&
-		fw.lanIndex == uint32(ifc.Index) && fw.captureIndex == capRow.InterfaceIndex {
-		// Put back filters deleted and settings changed behind our
-		// back (an interface made again starts with forwarding off).
-		if err := w.wfpLocked(func(s *wf.Session) error { return addFilters(s, fw, false) }); err != nil {
-			return err
+	own := []netip.Addr{Addr4.Addr()}
+	if addrs, err := ifc.Addrs(); err == nil {
+		for _, a := range addrs {
+			if p, err := netip.ParsePrefix(a.String()); err == nil && p.Addr().Is4() {
+				own = append(own, p.Addr())
+			}
 		}
-		_, err := setForwarding(fw, true)
+	}
+	slices.SortFunc(own, netip.Addr.Compare)
+	own = slices.Compact(own)
+	if fw := w.fw; fw != nil && fw.Lan == lan && slices.Equal(fw.Nets, v4) && fw.LanLUID == uint64(lanLUID) &&
+		fw.lanIndex == uint32(ifc.Index) && fw.captureIndex == capRow.InterfaceIndex && slices.Equal(fw.own, own) {
+		// Put back what was changed behind our back: the record, the
+		// filters (each add, even of one already there, takes WFP's
+		// lock for the whole system: not every look), the settings
+		// (an interface made again starts with forwarding off).
+		if left, err := readState(); err == nil && left == nil {
+			if err := writeState(fw); err != nil {
+				return err
+			}
+		}
+		if time.Since(fw.checked) > 30*time.Second {
+			if err := w.wfpLocked(func(s *wf.Session) error { return addFilters(s, fw, false) }); err != nil {
+				return err
+			}
+			fw.checked = time.Now()
+		}
+		_, _, err := setForwarding(fw, true)
 		return err
 	}
 	if err := w.unforwardLocked(); err != nil {
 		return err
 	}
 	fw := &forwarding{Lan: lan, Nets: v4, LanLUID: uint64(lanLUID), CaptureLUID: uint64(w.luid), Old: map[uint64]bool{},
-		lanIndex: uint32(ifc.Index), captureIndex: capRow.InterfaceIndex}
+		lanIndex: uint32(ifc.Index), captureIndex: capRow.InterfaceIndex, own: own}
 	for _, luid := range []winipcfg.LUID{lanLUID, w.luid} {
 		row, err := luid.IPInterface(windows.AF_INET)
 		if err != nil {
@@ -178,7 +213,8 @@ func (w *win) Forward(lan string, nets []netip.Prefix) error {
 		w.unforwardLocked()
 		return err
 	}
-	if _, err := setForwarding(fw, true); err != nil {
+	fw.checked = time.Now()
+	if _, _, err := setForwarding(fw, true); err != nil {
 		w.unforwardLocked()
 		return err
 	}
@@ -187,10 +223,11 @@ func (w *win) Forward(lan string, nets []netip.Prefix) error {
 
 // setForwarding switches forwarding on for fw's lan and adapter (on), or
 // puts back the settings fw recorded. Putting back, it returns the
-// interfaces that are missing now, with their settings.
-func setForwarding(fw *forwarding, on bool) (map[uint64]bool, error) {
+// interfaces that are missing now and those it could not put back, with
+// their settings.
+func setForwarding(fw *forwarding, on bool) (missing, failed map[uint64]bool, err error) {
 	var errs []error
-	missing := map[uint64]bool{}
+	missing, failed = map[uint64]bool{}, map[uint64]bool{}
 	set := fw.Old
 	if on {
 		set = map[uint64]bool{fw.LanLUID: true, fw.CaptureLUID: true}
@@ -203,6 +240,7 @@ func setForwarding(fw *forwarding, on bool) (map[uint64]bool, error) {
 				continue
 			}
 			errs = append(errs, fmt.Errorf("interface %d: %w", luid, err))
+			failed[luid] = want
 			continue
 		}
 		if row.ForwardingEnabled == want {
@@ -214,9 +252,10 @@ func setForwarding(fw *forwarding, on bool) (map[uint64]bool, error) {
 		row.SitePrefixLength = 0
 		if err := row.Set(); err != nil {
 			errs = append(errs, fmt.Errorf("forwarding on interface %d: %w", luid, err))
+			failed[luid] = want
 		}
 	}
-	return missing, errors.Join(errs...)
+	return missing, failed, errors.Join(errs...)
 }
 
 func openWFP() (*wf.Session, error) {
@@ -252,10 +291,11 @@ func isErr(err error, code windows.Handle) bool {
 }
 
 // addFilters adds the WFP filters fw needs. Filters already there stay
-// (a filter cannot change, and Forward made those with these values):
-// a check that takes no transaction, WFP's lock for the whole system.
-// With replace, ones left behind with other values are deleted first,
-// in one transaction with the new ones.
+// (a filter cannot change, and Forward made those with these values);
+// each call is a transaction of its own all the same ("executed within
+// an implicit transaction", WFP's Object Management). With replace,
+// ones left behind with other values are deleted first, in one
+// transaction with the new ones.
 func addFilters(s *wf.Session, fw *forwarding, replace bool) error {
 	if replace {
 		tx, err := s.BeginTransaction()
@@ -301,18 +341,32 @@ func filterRules(fw *forwarding) []*wf.Rule {
 		from = append(from, &wf.Match{Field: wf.FieldIPSourceAddress, Op: wf.MatchTypeEqual, Value: n})
 		to = append(to, &wf.Match{Field: wf.FieldIPDestinationAddress, Op: wf.MatchTypeEqual, Value: n})
 	}
+	var ownSrc []*wf.Match
+	for _, a := range fw.own {
+		ownSrc = append(ownSrc, &wf.Match{Field: wf.FieldIPSourceAddress, Op: wf.MatchTypeEqual, Value: a})
+	}
 	notCapture := &wf.Match{Field: wf.FieldIPForwardInterface, Op: wf.MatchTypeNotEqual, Value: fw.CaptureLUID}
-	rule := func(id wf.RuleID, name string, layer wf.LayerID, conds ...*wf.Match) *wf.Rule {
+	fromLan := &wf.Match{Field: wf.FieldSourceInterfaceIndex, Op: wf.MatchTypeEqual, Value: fw.lanIndex}
+	// In one sublayer the matching filter with the highest weight
+	// decides (Filter Arbitration).
+	ruleW := func(id wf.RuleID, name string, layer wf.LayerID, weight uint64, action wf.Action, conds ...*wf.Match) *wf.Rule {
 		return &wf.Rule{
 			ID: id, Name: name, Layer: layer, Sublayer: fwSublayer, Provider: fwProvider,
-			Weight: 10, Conditions: conds, Action: wf.ActionBlock, Persistent: true,
+			Weight: weight, Conditions: conds, Action: action, Persistent: true,
 		}
+	}
+	rule := func(id wf.RuleID, name string, layer wf.LayerID, conds ...*wf.Match) *wf.Rule {
+		return ruleW(id, name, layer, 10, wf.ActionBlock, conds...)
 	}
 	return []*wf.Rule{
 		rule(fwRuleOut, "Snake gateway: devices only into the adapter", wf.LayerIPForwardV4,
-			append(from, notCapture)...),
-		rule(fwRuleLan, "Snake gateway: their network only into the adapter", wf.LayerIPForwardV4,
-			&wf.Match{Field: wf.FieldSourceInterfaceIndex, Op: wf.MatchTypeEqual, Value: fw.lanIndex}, notCapture),
+			append(append([]*wf.Match{}, from...), notCapture)...),
+		rule(fwRuleLan, "Snake gateway: nothing forwarded from their network", wf.LayerIPForwardV4, fromLan),
+		ruleW(fwRuleDevs, "Snake gateway: but the devices into the adapter", wf.LayerIPForwardV4, 20, wf.ActionPermit,
+			append(append([]*wf.Match{}, from...), fromLan,
+				&wf.Match{Field: wf.FieldIPForwardInterface, Op: wf.MatchTypeEqual, Value: fw.CaptureLUID})...),
+		ruleW(fwRuleOwn, "Snake gateway: not as this computer", wf.LayerIPForwardV4, 30, wf.ActionBlock,
+			append(ownSrc, fromLan)...),
 		rule(fwRuleIn, "Snake gateway: to the devices only from the adapter", wf.LayerIPForwardV4,
 			append(to, &wf.Match{Field: wf.FieldSourceInterfaceIndex, Op: wf.MatchTypeNotEqual, Value: fw.captureIndex})...),
 		rule(fwRuleSelf, "Snake gateway: the adapter's address only through it", wf.LayerInboundIPPacketV4,
@@ -332,7 +386,7 @@ func (w *win) unforwardLocked() error {
 	if w.fw == nil {
 		return nil
 	}
-	if err := cleanupForwarding(false); err != nil {
+	if err := cleanupForwarding(w.fw, false); err != nil {
 		return err
 	}
 	w.fw = nil
@@ -340,58 +394,66 @@ func (w *win) unforwardLocked() error {
 }
 
 // cleanupForwarding puts back the forwarding settings the registry
-// recorded and deletes gateway mode's WFP objects, whoever made them
-// (this helper, or one that died). The filters stay while a setting
-// could not be put back (they drop what forwarding would let pass), and
-// so does the record of what is left to do: an interface that is
-// missing now (a USB adapter) is put back when it is there again at a
-// later start. With force (the helper is uninstalled) everything goes
-// all the same.
-func cleanupForwarding(force bool) error {
+// recorded (or, with no record, mine's) and deletes gateway mode's WFP
+// objects, whoever made them (this helper, or one that died). The
+// filters stay while a setting could not be put back (they drop what
+// forwarding would let pass), and so does the record of what is left to
+// do: an interface that is missing now (a USB adapter) is put back when
+// it is there again at a later start. With force (the helper is
+// uninstalled) missing interfaces are given up on.
+func cleanupForwarding(mine *forwarding, force bool) error {
 	left, err := readState()
-	if err != nil && !force {
-		return err
+	if err != nil {
+		if !force {
+			return err
+		}
+		// Unreadable: keep the filters, which are safe without it.
+		return fmt.Errorf("gateway mode's record, filters kept: %w", err)
 	}
-	var errs []error
+	if left == nil {
+		left = mine
+	}
 	if left != nil {
-		missing, err := setForwarding(left, false)
-		if err != nil {
-			errs = append(errs, err)
+		missing, failed, err := setForwarding(left, false)
+		if force {
+			missing = nil
 		}
-		if len(missing) > 0 && !force {
-			left.Old = missing
-			if err := writeState(left); err != nil {
-				errs = append(errs, err)
+		if len(missing) > 0 || len(failed) > 0 {
+			keep := map[uint64]bool{}
+			for luid, v := range missing {
+				keep[luid] = v
 			}
-			return errors.Join(errs...)
+			for luid, v := range failed {
+				keep[luid] = v
+			}
+			left.Old = keep
+			werr := writeState(left)
+			if len(failed) == 0 && werr == nil {
+				log.Printf("gateway: forwarding to put back on %d missing interface(s) at a later start; their filters stay", len(missing))
+				return nil
+			}
+			return errors.Join(err, werr)
 		}
-		if len(missing) > 0 {
-			errs = append(errs, fmt.Errorf("%d interface(s) missing: forwarding not put back there", len(missing)))
-		}
-	}
-	if len(errs) > 0 && !force {
-		return errors.Join(errs...)
 	}
 	s, err := openWFP()
 	if err != nil {
-		return errors.Join(append(errs, err)...)
+		return err
 	}
 	defer s.Close()
-	var wfpErrs []error
+	var errs []error
 	for _, id := range fwRules {
 		if err := s.DeleteRule(id); err != nil && !isErr(err, windows.FWP_E_FILTER_NOT_FOUND) {
-			wfpErrs = append(wfpErrs, fmt.Errorf("delete a WFP filter: %w", err))
+			errs = append(errs, fmt.Errorf("delete a WFP filter: %w", err))
 		}
 	}
 	if err := s.DeleteSublayer(fwSublayer); err != nil && !isErr(err, windows.FWP_E_SUBLAYER_NOT_FOUND) {
-		wfpErrs = append(wfpErrs, fmt.Errorf("delete the WFP sublayer: %w", err))
+		errs = append(errs, fmt.Errorf("delete the WFP sublayer: %w", err))
 	}
 	if err := s.DeleteProvider(fwProvider); err != nil && !isErr(err, windows.FWP_E_PROVIDER_NOT_FOUND) {
-		wfpErrs = append(wfpErrs, fmt.Errorf("delete the WFP provider: %w", err))
+		errs = append(errs, fmt.Errorf("delete the WFP provider: %w", err))
 	}
-	errs = append(errs, wfpErrs...)
 	// The record goes last, once nothing is left to undo.
-	if left != nil && (len(wfpErrs) == 0 || force) {
+	if len(errs) == 0 {
 		if err := deleteState(); err != nil {
 			errs = append(errs, err)
 		}
@@ -401,7 +463,7 @@ func cleanupForwarding(force bool) error {
 
 // CleanupGateway undoes what gateway mode left behind, for good: for
 // the helper's uninstall (no helper will start again to finish it).
-func CleanupGateway() error { return cleanupForwarding(true) }
+func CleanupGateway() error { return cleanupForwarding(nil, true) }
 
 // readState is the record of gateway mode's changes (nil: none).
 func readState() (*forwarding, error) {
