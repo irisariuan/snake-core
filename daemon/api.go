@@ -45,6 +45,7 @@ import (
 //	DELETE /v1/server/openvpn/clients/{name}  -> the server view
 //	POST   /v1/server/wireguard/clients  {"name","host"} -> {"name","profile"} (wireguard.go)
 //	DELETE /v1/server/wireguard/clients/{name}  -> the server view
+//	     /v1/computers…, /v1/remote/…  computers this device manages (computers.go)
 //	     /v1/control…, /v1/policies  devices that manage this computer (control.go)
 //
 // It has no login of its own: it listens on a unix socket (Windows: a
@@ -199,39 +200,13 @@ func handler(d api) http.Handler {
 		writeJSON(w, snakey.FindNearby(r.Context(), 2*time.Second))
 	})
 	mux.HandleFunc("POST /v1/snakey/pair/join", func(w http.ResponseWriter, r *http.Request) {
-		var q struct{ Where, Name string }
-		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<12)).Decode(&q); err != nil {
-			fail(w, http.StatusBadRequest, err.Error())
-			return
-		}
 		var dial func(context.Context, string) (net.Conn, error)
 		if pd, ok := d.(pairDialer); ok {
 			dial = pd.pairDial
 		}
-		// The apps give up after 30 s; past that a late connection would
-		// use up the server's one chance with nobody left to answer.
-		ctx, cancel := context.WithTimeout(r.Context(), pairJoinWait)
-		defer cancel()
-		j, err := snakey.Join(ctx, q.Where, q.Name, dial)
-		if err != nil {
-			fail(w, http.StatusBadRequest, err.Error())
-			return
-		}
-		if r.Context().Err() != nil {
-			// The app left while connecting: free the server at once.
-			j.Cancel()
-			fail(w, http.StatusBadRequest, "pairing cancelled")
-			return
-		}
-		pairings.put(j)
-		writeJSON(w, j)
-		if r.Context().Err() != nil {
-			// Gone before the reply arrived: nobody holds the id to
-			// answer, so free the server now rather than in pairForget.
-			if t := pairings.take(j.ID); t != nil {
-				t.Cancel()
-			}
-		}
+		joinPairing(w, r, &pairings, func(ctx context.Context, where, name string) (*snakey.Joining, error) {
+			return snakey.Join(ctx, where, name, dial)
+		})
 	})
 	mux.HandleFunc("POST /v1/snakey/pair/join/{id}/answer", func(w http.ResponseWriter, r *http.Request) {
 		var q struct{ Match bool }
@@ -364,6 +339,10 @@ func handler(d api) http.Handler {
 		mux.HandleFunc("POST /v1/server/wireguard/clients", addClient(sv.WireGuardAddClient))
 		mux.HandleFunc("DELETE /v1/server/wireguard/clients/{name}", removeClient(sv.WireGuardRemoveClient))
 	}
+	// The computers this device manages, whether or not it routes.
+	if c, ok := d.(computersAPI); ok {
+		computerRoutes(mux, c.computersPath(), c.computerDial())
+	}
 	if c, ok := d.(controlAPI); ok {
 		controlRoutes(mux, c)
 	}
@@ -390,6 +369,39 @@ func handler(d api) http.Handler {
 		writeJSON(w, v)
 	})
 	return mux
+}
+
+// joinPairing joins a side that waits for a device and keeps the pairing
+// in store until it is answered.
+func joinPairing(w http.ResponseWriter, r *http.Request, store *joinStore, join func(ctx context.Context, where, name string) (*snakey.Joining, error)) {
+	var q struct{ Where, Name string }
+	if !readJSON(w, r, &q) {
+		return
+	}
+	// The apps give up after 30 s; past that a late connection would
+	// use up the other side's one chance with nobody left to answer.
+	ctx, cancel := context.WithTimeout(r.Context(), pairJoinWait)
+	defer cancel()
+	j, err := join(ctx, q.Where, q.Name)
+	if err != nil {
+		fail(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if r.Context().Err() != nil {
+		// The app left while connecting: free the other side at once.
+		j.Cancel()
+		fail(w, http.StatusBadRequest, "pairing cancelled")
+		return
+	}
+	store.put(j)
+	writeJSON(w, j)
+	if r.Context().Err() != nil {
+		// Gone before the reply arrived: nobody holds the id to
+		// answer, so free it now rather than in pairForget.
+		if t := store.take(j.ID); t != nil {
+			t.Cancel()
+		}
+	}
 }
 
 // pairRoutes adds the calls of a wait for a device under path.
@@ -439,7 +451,11 @@ func writeJSON(w http.ResponseWriter, v any) {
 func there(b json.RawMessage) bool { return len(b) > 0 && string(b) != "null" }
 
 func fail(w http.ResponseWriter, code int, msg string) {
+	failWith(w, code, map[string]any{"error": msg})
+}
+
+func failWith(w http.ResponseWriter, code int, v map[string]any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(code)
-	json.NewEncoder(w).Encode(map[string]string{"error": msg})
+	json.NewEncoder(w).Encode(v)
 }

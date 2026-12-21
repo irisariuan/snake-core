@@ -319,6 +319,177 @@ func letIn(t *testing.T, d *Daemon, name string) (*http.Client, tls.Certificate,
 	return controller(t, id, tk.Pin, control.ALPN), id, tk.Pin
 }
 
+// One daemon pairs with another by icons and manages it through the API
+// of its own apps, until the other removes it.
+func TestManageAnotherComputer(t *testing.T) {
+	cfg := config.Default()
+	cfg.Policies = []config.Policy{{ID: 1, Name: "Work", Action: config.ActionDirect, Domains: []string{"example.com"}}}
+	far, farCall := controlDaemon(t, cfg)
+	controlOn(t, far)
+	path := filepath.Join(t.TempDir(), "client.json")
+	off, err := NewOffline(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	api := httptest.NewServer(off.Handler())
+	defer api.Close()
+	call := func(method, p, body string) (int, string) {
+		return callAt(t, http.DefaultClient, method, api.URL+p, body)
+	}
+
+	if code, b := call("GET", "/v1/computers", ""); code != http.StatusOK || strings.TrimSpace(b) != "[]" {
+		t.Fatalf("none yet: %d %s", code, b)
+	}
+	if code, b := call("POST", "/v1/computers/pair", `{"where":"snakey-pair:127.0.0.1","name":"Tablet"}`); code != http.StatusBadRequest || !strings.Contains(b, "not for managing") {
+		t.Errorf("a server's code: %d %s", code, b)
+	}
+	var st snakey.PairStatus
+	_, b := farCall("POST", "/v1/control/pair", "{}")
+	json.Unmarshal([]byte(b), &st)
+	code, b := call("POST", "/v1/computers/pair", `{"where":"snake-control:`+far.pairListen+`","name":"Tablet"}`)
+	var j struct {
+		ID    string            `json:"id"`
+		Icons []snakey.PairIcon `json:"icons"`
+	}
+	json.Unmarshal([]byte(b), &j)
+	if code != http.StatusOK || len(j.Icons) != 7 {
+		t.Fatalf("join: %d %s", code, b)
+	}
+	for end := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		if code, _ := farCall("POST", "/v1/control/pair/"+st.ID+"/answer", `{"match":true}`); code == http.StatusOK {
+			break
+		}
+		if time.Now().After(end) {
+			t.Fatal("no icons there")
+		}
+	}
+	code, b = call("POST", "/v1/computers/pair/"+j.ID+"/answer", `{"match":true}`)
+	var c control.Computer
+	json.Unmarshal([]byte(b), &c)
+	if code != http.StatusOK || c.ID == "" || strings.Contains(b, "PRIVATE") || strings.Contains(b, "pin") {
+		t.Fatalf("answer: %d %s", code, b)
+	}
+	if fi, err := os.Stat(control.ComputersPath(path)); err != nil || runtime.GOOS != "windows" && fi.Mode().Perm() != 0o600 {
+		t.Fatalf("file: %v %v", fi, err)
+	}
+
+	at, on := "/v1/computers/"+c.ID, "/v1/remote/"+c.ID
+	if code, b := call("POST", on+"/policies/1", `{"on":true}`); code != http.StatusOK || !far.Config().Policies[0].Enabled {
+		t.Errorf("policy there: %d %s", code, b)
+	}
+	if code, b := call("GET", on+"/server", ""); code != http.StatusOK || !strings.Contains(b, "revision") {
+		t.Errorf("server there: %d %s", code, b)
+	}
+	if code, b := call("PUT", on+"/server", `{"on":false,"mtu":1300}`); code != http.StatusOK || far.Server().Config.MTU != 1300 {
+		t.Errorf("set server there: %d %s", code, b)
+	}
+	// What the other side does not allow comes back as it says it.
+	for _, p := range []string{"config", "control", "%2e%2e/v1/config"} {
+		if code, b := call("GET", on+"/"+p, ""); code != http.StatusForbidden || !strings.Contains(b, "computer itself") {
+			t.Errorf("%s: %d %s", p, code, b)
+		}
+	}
+	// Its address changes, then it is not there.
+	_, port, _ := net.SplitHostPort(c.Addr)
+	if code, b := call("PUT", at, `{"name":"Desk","addr":"localhost"}`); code != http.StatusOK || !strings.Contains(b, `"localhost:`+port) || !strings.Contains(b, "Desk") {
+		t.Errorf("change: %d %s", code, b)
+	}
+	for _, a := range []string{"a/b", "x@y", "h:99999", ":5", "a?b", "a#b", "a%zz"} {
+		if code, _ := call("PUT", at, `{"addr":"`+a+`"}`); code != http.StatusBadRequest {
+			t.Errorf("address %q: %d", a, code)
+		}
+	}
+	call("PUT", at, `{"addr":"`+freeTCP(t)+`"}`)
+	if code, b := call("GET", on+"/status", ""); code != http.StatusBadGateway || !strings.Contains(b, "cannot reach Desk") || strings.Contains(b, "refused") {
+		t.Errorf("not there: %d %s", code, b)
+	}
+	call("PUT", at, `{"addr":"127.0.0.1:`+port+`"}`)
+	// Another computer at the address: it lacks the key.
+	other, _ := controlDaemon(t, config.Default())
+	call("PUT", at, `{"addr":"`+controlOn(t, other)+`"}`)
+	if code, _ := call("GET", on+"/status", ""); code != http.StatusBadGateway {
+		t.Errorf("an impostor: %d", code)
+	}
+	call("PUT", at, `{"addr":"127.0.0.1:`+port+`"}`)
+
+	if err := far.RemoveController("Tablet"); err != nil {
+		t.Fatal(err)
+	}
+	for range 5 {
+		if code, b := call("GET", on+"/status", ""); code != http.StatusBadGateway || !strings.Contains(b, "let this device manage it any more") {
+			t.Errorf("removed there: %d %s", code, b)
+		}
+	}
+	if code, b := call("DELETE", at, ""); code != http.StatusOK || strings.TrimSpace(b) != "[]" {
+		t.Errorf("forget: %d %s", code, b)
+	}
+	if code, _ := call("GET", on+"/status", ""); code != http.StatusNotFound {
+		t.Errorf("forgotten: %d", code)
+	}
+}
+
+// What a computer (or whoever is at its address) answers cannot stop the
+// app or make it forget the computer.
+func TestOddAnswersOfComputer(t *testing.T) {
+	cert, key, pin, _ := auth.GenerateIdentity("far")
+	id, _ := tls.X509KeyPair(cert, key)
+	mine, myKey, myPin, _ := auth.GenerateIdentity("me")
+	allow, _ := auth.NewAllowList([]auth.Device{{Name: "me", Pin: myPin}})
+	c := control.Computer{Name: "Desk", Pin: pin, Cert: string(mine), Key: string(myKey)}
+	serve := func(answer func(net.Conn)) {
+		ln, err := net.Listen("tcp4", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { ln.Close() })
+		c.Addr = ln.Addr().String()
+		go func() {
+			if conn, err := ln.Accept(); err == nil {
+				defer conn.Close()
+				answer(conn)
+			}
+		}()
+	}
+	get := func() *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		passOn(rec, httptest.NewRequest("GET", "/v1/remote/x/status", nil), c, func(ctx context.Context, addr string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, "tcp", addr)
+		})
+		return rec
+	}
+	serve(func(conn net.Conn) {
+		tc := tls.Server(conn, auth.ServerTLS(id, allow, control.ALPN))
+		http.ReadRequest(bufio.NewReader(tc))
+		io.WriteString(tc, "HTTP/1.1 000 x\r\nContent-Length: 0\r\n\r\n")
+	})
+	if rec := get(); rec.Code != http.StatusBadGateway {
+		t.Errorf("status 000: %d %s", rec.Code, rec.Body)
+	}
+	serve(func(conn net.Conn) { // protocol_version, before any key
+		io.ReadFull(conn, make([]byte, 5))
+		conn.Write([]byte{21, 3, 3, 0, 2, 2, 70})
+		io.Copy(io.Discard, conn)
+	})
+	if rec := get(); rec.Code != http.StatusBadGateway || strings.Contains(rec.Body.String(), "refused") {
+		t.Errorf("a stranger's alert: %d %s", rec.Code, rec.Body)
+	}
+}
+
+// Whoever accepts but says nothing does not hold the call.
+func TestJoinSilentComputer(t *testing.T) {
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	began := time.Now()
+	if _, err := snakey.JoinControl(ctx, ln.Addr().String(), "me", nil); err == nil || time.Since(began) > 5*time.Second {
+		t.Errorf("%v after %v", err, time.Since(began))
+	}
+}
+
 func controlOn(t *testing.T, d *Daemon) (addr string) {
 	t.Helper()
 	addr = freeTCP(t)

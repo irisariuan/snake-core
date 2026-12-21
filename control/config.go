@@ -150,12 +150,17 @@ func (c *Config) Save(path string) error {
 	if err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".control-*.json")
+	return writeFile(path, append(b, '\n'))
+}
+
+// writeFile replaces the file at path, readable by its owner only.
+func writeFile(path string, b []byte) error {
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".control-*.tmp")
 	if err != nil {
 		return err
 	}
 	defer os.Remove(tmp.Name())
-	_, err = tmp.Write(append(b, '\n'))
+	_, err = tmp.Write(b)
 	if err == nil {
 		err = tmp.Chmod(0o600)
 	}
