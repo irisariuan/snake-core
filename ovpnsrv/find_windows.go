@@ -40,25 +40,39 @@ func registryOpenVPN() string {
 	return p
 }
 
-// trusted: under Program Files (only administrators may change it), or
-// what OpenVPN's installer recorded in the machine's registry (only
-// administrators may write there).
-func trusted(p string) bool {
-	if r := registryOpenVPN(); r != "" && strings.EqualFold(filepath.Clean(r), filepath.Clean(p)) {
-		return true
+// trusted: p is a file under Program Files, where only administrators
+// may change files; real is its own path (links followed), the one to
+// run. OpenVPN installed in another folder (its installer's custom
+// folder, which before 2.6.9 kept the rights of the folder above, such
+// as C:\ where any user may change files) is not run by the helper.
+func trusted(p string) (real string, ok bool) {
+	real, err := filepath.EvalSymlinks(p)
+	if err != nil {
+		return "", false
+	}
+	if real, err = filepath.Abs(real); err != nil {
+		return "", false
+	}
+	if fi, err := os.Stat(real); err != nil || !fi.Mode().IsRegular() {
+		return "", false
 	}
 	for _, v := range []string{"ProgramFiles", "ProgramFiles(x86)"} {
 		pf := os.Getenv(v)
 		if pf == "" {
 			continue
 		}
-		rel, err := filepath.Rel(pf, p)
-		if err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel) {
-			return true
+		rel, err := filepath.Rel(pf, real)
+		if err == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel) {
+			return real, true
 		}
 	}
-	return false
+	return "", false
 }
 
-// childEnv: the service's own environment.
+// Registered is the openvpn program OpenVPN's installer recorded, or ""
+// when OpenVPN is not installed.
+func Registered() string { return registryOpenVPN() }
+
+// childEnv: the service's own environment (openvpn.exe points OpenSSL
+// at its own folder when OPENSSL_CONF is not set; openvpn win32.c).
 func childEnv() []string { return nil }

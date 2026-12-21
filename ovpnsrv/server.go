@@ -116,8 +116,8 @@ func Find() (string, error) {
 		return p, nil
 	}
 	for _, p := range findPlaces() {
-		if fi, err := os.Stat(p); err == nil && fi.Mode().IsRegular() && trusted(p) {
-			return p, nil
+		if real, ok := trusted(p); ok {
+			return real, nil
 		}
 	}
 	if runtime.GOOS == "linux" {

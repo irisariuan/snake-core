@@ -4,6 +4,8 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"flag"
 	"fmt"
@@ -248,17 +250,33 @@ func copyFile(from, to string) error {
 // Drivers.TAPWindows6).
 const openvpnFeatures = "OpenVPN,Drivers,Drivers.OvpnDco,Drivers.TAPWindows6"
 
-// installOpenVPN runs OpenVPN's own signed installer, which the app
-// carries in helper\openvpn\OpenVPN.msi, when OpenVPN is not installed
-// (neither its registry entry nor its Program Files folder: running it
-// over an install would drop the features the person chose, such as
-// OpenVPN GUI). It installs openvpn.exe, its drivers and OpenVPN's
-// Interactive Service (openvpnserv.exe, as in any OpenVPN install).
-// Without it the helper still runs; only the OpenVPN server says why
-// it cannot start.
+// openvpnMSIVersion is the OpenVPN the app carries in
+// helper\openvpn\OpenVPN.msi, and openvpnMSISHA256 that file's SHA-256
+// (hex), when the helper's build sets it (-ldflags -X
+// main.openvpnMSISHA256=...). The installer sits beside this program,
+// so whoever could change it could change this program too; its
+// signature is checked either way.
+var (
+	openvpnMSIVersion = "2.7.10"
+	openvpnMSISHA256  = ""
+)
+
+// installOpenVPN runs OpenVPN's own installer, which the app carries in
+// helper\openvpn\OpenVPN.msi, when OpenVPN is not installed or is older
+// than that one. A first install picks openvpn.exe, its drivers and
+// OpenVPN's Interactive Service (openvpnserv.exe, as in any OpenVPN
+// install); an upgrade keeps the features the person chose (the
+// installer's MajorUpgrade carries them over). Without it the helper
+// still runs; only the OpenVPN server says why it cannot start.
 func installOpenVPN(self string) error {
-	if _, err := ovpnsrv.Find(); err == nil {
-		return nil
+	features := "ADDLOCAL=" + openvpnFeatures
+	if p, err := ovpnsrv.Find(); err == nil {
+		if !older(openvpnVersion(p), openvpnMSIVersion) {
+			return nil
+		}
+		features = "" // upgrade
+	} else if r := ovpnsrv.Registered(); r != "" {
+		return fmt.Errorf("OpenVPN is installed in %s; the helper runs it only from Program Files: install OpenVPN there", filepath.Dir(r))
 	}
 	msi := filepath.Join(filepath.Dir(self), "openvpn", "OpenVPN.msi")
 	if _, err := os.Stat(msi); err != nil {
@@ -271,15 +289,23 @@ func installOpenVPN(self string) error {
 		return fmt.Errorf("OpenVPN's installer: %w", err)
 	}
 	defer os.Remove(run)
+	if openvpnMSISHA256 != "" {
+		if err := sameHash(run, openvpnMSISHA256); err != nil {
+			return fmt.Errorf("OpenVPN's installer: %w", err)
+		}
+	}
 	if err := signed(run); err != nil {
 		return fmt.Errorf("OpenVPN's installer is not signed: %w", err)
 	}
-	fmt.Println("installing OpenVPN for the OpenVPN server")
+	fmt.Println("installing OpenVPN", openvpnMSIVersion, "for the OpenVPN server")
 	log := filepath.Join(dataDir(), "openvpn-install.log")
+	args := []string{"/i", run, "/qn", "/norestart", "/l*v", log}
+	if features != "" {
+		args = append(args, features)
+	}
 	var code int
 	for try := 0; ; try++ {
-		err := exec.Command(filepath.Join(os.Getenv("SystemRoot"), "System32", "msiexec.exe"),
-			"/i", run, "ADDLOCAL="+openvpnFeatures, "/qn", "/norestart", "/l*v", log).Run()
+		err := exec.Command(filepath.Join(os.Getenv("SystemRoot"), "System32", "msiexec.exe"), args...).Run()
 		var ee *exec.ExitError
 		switch {
 		case err == nil:
@@ -306,9 +332,36 @@ func installOpenVPN(self string) error {
 	return fmt.Errorf("OpenVPN's installer ended with code %d; see %s", code, log)
 }
 
+// openvpnVersion is the version openvpn --version prints first
+// ("OpenVPN 2.6.12 x86_64-w64-mingw32 ..."), or "" when it says none.
+func openvpnVersion(bin string) string {
+	out, _ := exec.Command(bin, "--version").Output()
+	f := strings.Fields(string(out))
+	if len(f) < 2 || f[0] != "OpenVPN" {
+		return ""
+	}
+	return f[1]
+}
+
+// sameHash: path's SHA-256 is want (hex).
+func sameHash(path, want string) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return err
+	}
+	if got := hex.EncodeToString(h.Sum(nil)); !strings.EqualFold(got, want) {
+		return fmt.Errorf("SHA-256 %s, want %s", got, want)
+	}
+	return nil
+}
+
 // signed: Windows trusts path's Authenticode signature
-// (WinVerifyTrust). The app pins the installer's SHA-256 when it is
-// built.
+// (WinVerifyTrust).
 func signed(path string) error {
 	p, err := windows.UTF16PtrFromString(path)
 	if err != nil {
