@@ -276,7 +276,7 @@ func (w *win) Forward(ins []ForwardIn) error {
 // record keeps that forwarding no longer uses (missing when they left
 // it: a VPN's adapter, a USB one), as soon as they are there again:
 // their filters are gone, so forwarding left on there would pass the
-// capture by. w.fwMu is held.
+// capture by. w.fwMu and fwState are held.
 func (w *win) restoreGoneLocked(fw *forwarding) {
 	used := map[uint64]bool{fw.CaptureLUID: true}
 	for _, in := range fw.Ins {
@@ -398,7 +398,7 @@ func openWFP() (*wf.Session, error) {
 // wfpLocked runs f with the WFP session kept open while gateway mode
 // runs (opening one reads every layer's fields); one that failed is
 // opened again next time, in case the filtering engine restarted.
-// w.fwMu is held.
+// w.fwMu and fwState are held.
 func (w *win) wfpLocked(f func(*wf.Session) error) error {
 	if w.wfp == nil {
 		s, err := openWFP()
@@ -520,7 +520,7 @@ func filterRules(fw *forwarding) []*wf.Rule {
 	)
 }
 
-// unforwardLocked undoes Forward. w.fwMu is held. When that fails, it
+// unforwardLocked undoes Forward. w.fwMu and fwState are held. When that fails, it
 // is still recorded, and tried again by the next stop or start.
 func (w *win) unforwardLocked() error {
 	if w.wfp != nil {
