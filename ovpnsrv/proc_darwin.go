@@ -9,7 +9,7 @@ import (
 
 // prepareDev: openvpn makes a new utun each time.
 func prepareDev() error { return nil }
-func removeDev()        {}
+func removeDev() error  { return nil }
 
 func devLine() string { return "dev utun" }
 

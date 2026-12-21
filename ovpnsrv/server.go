@@ -104,7 +104,7 @@ func New(o Options) *Server {
 	s.killStale()
 	// Nothing of this helper runs yet: openvpn's interface, if there
 	// is one, is left over (with its addresses) and goes.
-	removeDev()
+	s.removeDev()
 	return s
 }
 
@@ -171,7 +171,7 @@ func (s *Server) Apply(c config.OpenVPN) error {
 	// once it has dropped root, which clears the parent-death signal)
 	// ends here, also when the server stays off.
 	if s.killStale() {
-		removeDev() // its interface (openvpn's own goes when it stops)
+		s.removeDev() // its interface (openvpn's own goes when it stops)
 	}
 	s.mu.Lock()
 	s.conf = c
@@ -225,6 +225,13 @@ func (s *Server) fail(err error) error {
 	s.err = err.Error()
 	s.mu.Unlock()
 	return err
+}
+
+// removeDev removes openvpn's interface, logging trouble.
+func (s *Server) removeDev() {
+	if err := removeDev(); err != nil {
+		s.o.Logf("%v", err)
+	}
 }
 
 // Close stops the server for good.
@@ -493,18 +500,18 @@ func (s *Server) run(ctx context.Context, done chan struct{}, bin, conf string, 
 // once runs openvpn until it exits or ctx ends, or its clients cannot
 // be forwarded into the policies.
 func (s *Server) once(ctx context.Context, bin, conf string, self netip.Addr) (err error) {
-	// As in Apply, again at each start: openvpn's own interface is
-	// gone or down now.
+	if err := prepareDev(); err != nil {
+		return err
+	}
+	defer s.removeDev()
+	// As in Apply, again at each start: openvpn's own interface is new
+	// (no address yet), gone or down now.
 	s.mu.Lock()
 	p := s.net
 	s.mu.Unlock()
 	if n := interfaceIn(p); n != "" {
 		return fmt.Errorf("openvpn: %s is on the clients' network %s", n, p)
 	}
-	if err := prepareDev(); err != nil {
-		return err
-	}
-	defer removeDev()
 	ch := newChild(bin, conf)
 	defer ch.release()
 	cmd := ch.cmd

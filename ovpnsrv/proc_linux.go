@@ -21,7 +21,9 @@ const linuxDev = "snakeovpn"
 // even where conf/default/forwarding is 1. A left-over one (with old
 // addresses, or another kind of interface) goes first.
 func prepareDev() error {
-	removeDev()
+	if err := removeDev(); err != nil {
+		return err
+	}
 	fd, err := unix.Open("/dev/net/tun", unix.O_RDWR|unix.O_CLOEXEC, 0)
 	if err != nil {
 		return fmt.Errorf("openvpn: /dev/net/tun: %w", err)
@@ -45,12 +47,29 @@ func prepareDev() error {
 	return nil
 }
 
-// removeDev removes openvpn's interface (after openvpn has gone).
-func removeDev() {
+// removeDev removes openvpn's interface (after openvpn has gone): a
+// tun stops being kept; another kind (data channel offload's) is
+// deleted with ip(8).
+func removeDev() error {
 	if _, err := net.InterfaceByName(linuxDev); err != nil {
-		return
+		return nil
 	}
-	exec.Command("ip", "link", "delete", linuxDev).Run()
+	if fd, err := unix.Open("/dev/net/tun", unix.O_RDWR|unix.O_CLOEXEC, 0); err == nil {
+		if ifr, err := unix.NewIfreq(linuxDev); err == nil {
+			ifr.SetUint16(unix.IFF_TUN | unix.IFF_NO_PI)
+			if unix.IoctlIfreq(fd, unix.TUNSETIFF, ifr) == nil {
+				unix.IoctlSetInt(fd, unix.TUNSETPERSIST, 0)
+			}
+		}
+		unix.Close(fd) // the last holder: the interface goes
+	}
+	if _, err := net.InterfaceByName(linuxDev); err != nil {
+		return nil
+	}
+	if out, err := exec.Command("ip", "link", "delete", linuxDev).CombinedOutput(); err != nil {
+		return fmt.Errorf("openvpn: remove %s: %v: %s", linuxDev, err, strings.TrimSpace(string(out)))
+	}
+	return nil
 }
 
 // devLine names the interface.

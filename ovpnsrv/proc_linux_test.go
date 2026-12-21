@@ -57,6 +57,7 @@ func TestNewRemovesLeftOverInterface(t *testing.T) {
 		removeDev()
 		t.Fatal(err)
 	}
+	t.Setenv("PATH", "") // without ip(8): the tun is let go
 	New(Options{Dir: t.TempDir()})
 	if _, err := net.InterfaceByName(linuxDev); err == nil {
 		removeDev()

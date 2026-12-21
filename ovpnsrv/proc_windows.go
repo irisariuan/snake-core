@@ -12,7 +12,7 @@ import (
 )
 
 func prepareDev() error { return nil }
-func removeDev()        {}
+func removeDev() error  { return nil }
 
 // devLine: openvpn picks its data channel offload adapter (UDP) or a
 // TAP-Windows6 one (devLines).
