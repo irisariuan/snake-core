@@ -11,6 +11,7 @@ import (
 	"net/netip"
 	"os/exec"
 	"strings"
+	"syscall"
 
 	"github.com/irisariuan/snake-core/config"
 	"golang.zx2c4.com/wireguard/tun"
@@ -65,6 +66,19 @@ type NetworkWatcher interface {
 	// addresses changed, so a change is looked at without waiting for
 	// the next interval. Signals may come for changes that matter not.
 	Changes() <-chan struct{}
+}
+
+// ListenControl is a System that keeps the sockets of a server this
+// device runs (package server) outside the capture, so answers to its
+// clients leave through the real network: a mark (Linux) or a bound
+// interface (macOS, Windows). It is a net.ListenConfig Control
+// function. On macOS and Windows the binding names the real interface
+// of the moment: after a network change the server must listen again.
+type ListenControl interface {
+	ListenControl(network, address string, c syscall.RawConn) error
+	// ListenFollowsNetwork: the binding names the interface of the
+	// moment, so a network change needs new sockets.
+	ListenFollowsNetwork() bool
 }
 
 // MTU of the virtual interface.

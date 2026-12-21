@@ -2,8 +2,19 @@ package platform
 
 import (
 	"net/netip"
+	"os"
 	"strings"
 )
+
+// ResolvConf returns the nameserver addresses of the resolv.conf at
+// path (none when it cannot be read).
+func ResolvConf(path string) []netip.Addr {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	return parseResolvConf(string(b))
+}
 
 // parseResolvConf returns the nameserver addresses of a resolv.conf.
 func parseResolvConf(text string) []netip.Addr {

@@ -26,6 +26,8 @@ import (
 //	name:/^python3(\.\d+)?$/      ~keyword, /regex/ or re:regex, =exact
 //	pid:4321                   the process with this id (while it runs: ids are reused)
 //	id:com.apple.Safari        the app's bundle or package id, where the platform has one
+//	device:phone               a device connected to this computer's snakey server
+//	device:~ipad                 (Server.Devices, by name), in the format of name:
 //	children:/Applications/iTerm.app   also every program that app started, and what those started
 //	children:name:code                 (children: goes in front of any of the forms above)
 //
@@ -65,6 +67,8 @@ const (
 	AppExact = "exact"
 	// AppWhere: a pattern over the whole path.
 	AppWhere = "where"
+	// AppDevice: a device connected to this computer's server.
+	AppDevice = "device"
 )
 
 // ParseApp parses one app rule.
@@ -90,6 +94,18 @@ func ParseApp(raw string) (AppRule, error) {
 		return r, nil
 	case strings.HasPrefix(lo, "name:"):
 		return parseName(r, strings.TrimSpace(s[5:]), raw)
+	case strings.HasPrefix(lo, "device:"):
+		if r.Children {
+			return r, fmt.Errorf("app rule %q: a device starts no programs; leave out children:", raw)
+		}
+		text := strings.TrimSpace(s[7:])
+		p, err := match.ParseText(text)
+		if err != nil || text == "" {
+			return r, fmt.Errorf("app rule %q: write the device's name after device:", raw)
+		}
+		r.Kind, r.Val, r.Name = AppDevice, p.Value, p
+		r.Glob = p.Kind != match.Exact
+		return r, nil
 	case strings.HasPrefix(lo, "folder:"), strings.HasPrefix(lo, "exact:"):
 		i := strings.IndexByte(s, ':')
 		v := strings.TrimSpace(s[i+1:])
@@ -250,10 +266,14 @@ type App struct {
 	Owners []string `json:"owners,omitempty"`
 	// Fold: compare paths without regard to case (Windows).
 	Fold bool `json:"-"`
+	// Device names the device a connection came from through this
+	// computer's snakey server (config.Server): set for those only,
+	// with nothing else.
+	Device string `json:"device,omitempty"`
 }
 
 // Known reports whether anything is known about the app.
-func (a App) Known() bool { return a.Path != "" || a.ID != "" }
+func (a App) Known() bool { return a.Path != "" || a.ID != "" || a.Device != "" }
 
 // Name is the executable's file name.
 func (a App) Name() string {
@@ -299,6 +319,8 @@ func (r AppRule) Match(a App) bool {
 
 func (r AppRule) matchOne(a App) bool {
 	switch r.Kind {
+	case AppDevice:
+		return a.Device != "" && r.Name.Match(a.Device)
 	case AppID:
 		return a.ID != "" && globOrEq(r, strings.ToLower(a.ID))
 	case AppName:

@@ -102,6 +102,22 @@ func (l *linux) DialDirect(ctx context.Context, network string, dst netip.AddrPo
 	return d.DialContext(ctx, network, dst.String())
 }
 
+// ListenControl marks a server socket like the helper's own: the mark's
+// rule sends its packets (TCP connections accepted on it inherit the
+// mark) through the main routing table, past the virtual interface.
+func (l *linux) ListenControl(_, _ string, c syscall.RawConn) error {
+	var serr error
+	if err := c.Control(func(fd uintptr) {
+		serr = unix.SetsockoptInt(int(fd), unix.SOL_SOCKET, unix.SO_MARK, mark)
+	}); err != nil {
+		return err
+	}
+	return serr
+}
+
+// ListenFollowsNetwork: the mark does not name an interface.
+func (l *linux) ListenFollowsNetwork() bool { return false }
+
 func (l *linux) App(network string, src, dst netip.AddrPort) config.App {
 	a, _ := procinfo.Find(network, src, dst)
 	return a
