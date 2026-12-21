@@ -19,7 +19,6 @@ import (
 	"syscall"
 	"text/tabwriter"
 	"time"
-	"unicode"
 	"unicode/utf8"
 
 	"github.com/irisariuan/snakey-protocol/snakey/auth"
@@ -515,7 +514,7 @@ func goodDeviceName(n string) error {
 	if n == "" {
 		return errors.New("give the device a name with -name")
 	}
-	if !utf8.ValidString(n) || utf8.RuneCountInString(n) > 40 || strings.ContainsFunc(n, func(r rune) bool { return !unicode.IsPrint(r) }) {
+	if !utf8.ValidString(n) || utf8.RuneCountInString(n) > 40 || strings.ContainsFunc(n, func(r rune) bool { return !shows(r) }) {
 		return errors.New("a device name is one line of up to 40 letters, without control characters")
 	}
 	if n == "." || n == ".." {
@@ -751,6 +750,11 @@ func addOpenVPN(args []string) error {
 	stop := make(chan os.Signal, 2)
 	signal.Notify(stop, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer signal.Stop(stop)
+	// Ctrl-C also ends what the output is piped to ("| tee"): writing to
+	// it must not end this program either. Never read: not an interrupt.
+	pipe := make(chan os.Signal, 1)
+	signal.Notify(pipe, syscall.SIGPIPE)
+	defer signal.Stop(pipe)
 	return writeOpenVPN(name, *host, *file, v.Config.OpenVPN.On, stop)
 }
 
@@ -784,6 +788,12 @@ func writeOpenVPN(name, host, file string, on bool, stop <-chan os.Signal) error
 	if err != nil {
 		f.Close()
 		os.Remove(file)
+		// The helper refuses only what it did not add; without an answer
+		// of its own, the client may be there.
+		var e *apiError
+		if errors.As(err, &e) {
+			return err
+		}
 		if now, rerr := getServer(); rerr == nil && nameTaken(now.Config, name) != nil {
 			return fmt.Errorf("%w\n%s was added, but its profile was lost and cannot be made again: remove it (snake server remove) and add it again", err, name)
 		}

@@ -32,7 +32,7 @@ type fakeHelper struct {
 	c       *config.Server
 	problem string // answered to a PUT after it saved
 	refuse  bool   // a PUT saves nothing
-	lose    bool   // adding a client saves it, then fails
+	lose    bool   // adding a client saves it, but the answer is lost
 	pair    map[string]any
 	answers []bool
 	rev     int
@@ -107,14 +107,17 @@ func startFake(t *testing.T) *fakeHelper {
 		if h.onAdd != nil {
 			h.onAdd()
 		}
+		if nameTaken(h.c, q.Name) != nil {
+			bad(w, "a device is already called that")
+			return
+		}
 		if q.Host == "" && h.c.Host == "" {
 			bad(w, "set the server's host")
 			return
 		}
 		h.c.OpenVPN.Clients = append(h.c.OpenVPN.Clients, config.OpenVPNClient{Name: q.Name, CN: "c1", Address: "10.99.0.2"})
 		if h.lose {
-			bad(w, "lost")
-			return
+			panic(http.ErrAbortHandler) // no answer
 		}
 		out(w, map[string]string{"name": q.Name, "profile": "PROFILE of " + q.Name})
 	})
@@ -397,7 +400,17 @@ func TestServerOpenVPNClients(t *testing.T) {
 	if _, err := snakeServer(t, "openvpn", "add", "TV", "-host", "h.example", "-o", lost); err == nil || !strings.Contains(err.Error(), "profile was lost") {
 		t.Fatalf("a lost profile: %v", err)
 	}
-	h.set(func() { h.lose = false; h.c.OpenVPN.Clients = nil })
+	// The name taken by someone else meanwhile: no advice to remove it.
+	h.set(func() {
+		h.lose = false
+		h.onAdd = func() {
+			h.c.OpenVPN.Clients = append(h.c.OpenVPN.Clients, config.OpenVPNClient{Name: "Tab", CN: "c2", Address: "10.99.0.3"})
+		}
+	})
+	if _, err := snakeServer(t, "openvpn", "add", "Tab", "-host", "h.example", "-o", lost); err == nil || strings.Contains(err.Error(), "remove it") {
+		t.Fatalf("the name was taken meanwhile: %v", err)
+	}
+	h.set(func() { h.c.OpenVPN.Clients = nil })
 
 	// Interrupted while the helper adds the client: the profile is kept.
 	stop := make(chan os.Signal, 1)

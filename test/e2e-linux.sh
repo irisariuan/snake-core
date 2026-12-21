@@ -166,7 +166,9 @@ $SNAKE server add 192.168.7.2 -name TV > /dev/null
 check "snake server: names a gateway device" "$($SNAKE server | grep -c '^TV *gateway *192.168.7.2')" "1"
 $SNAKE server remove tv > /dev/null
 check "snake server: removes it" "$($SNAKE server | grep -c '^TV')" "0"
-for i in 1 2 3 4 5 6; do $SNAKE server add 192.168.7.$((i+20)) -name D$i > /dev/null & done; sleep 3
+PIDS=""
+for i in 1 2 3 4 5 6; do $SNAKE server add 192.168.7.$((i+20)) -name D$i > /dev/null & PIDS="$PIDS $!"; done
+wait $PIDS
 check "snake server: six at once" "$($SNAKE server | grep -c "^D[1-6]")" "6"
 $SNAKE server pair < /dev/null > "$BIN/pair.log" 2>&1 &
 PAIR=$!

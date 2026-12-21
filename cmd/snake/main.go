@@ -229,12 +229,16 @@ func fromApp(linux, app string) string {
 // and errors can come from other devices.
 func clean(s string) string {
 	return strings.Map(func(r rune) rune {
-		if r == '\n' || unicode.IsPrint(r) {
+		if r == '\n' || shows(r) {
 			return r
 		}
 		return '?'
 	}, s)
 }
+
+// shows: r is shown rather than acted on; every kind of space counts, as
+// for the helper's names.
+func shows(r rune) bool { return unicode.IsPrint(r) || unicode.Is(unicode.Zs, r) }
 
 // show prints v as JSON with -json, otherwise runs text.
 func show(v any, text func()) error {
