@@ -244,18 +244,33 @@ check "gateway: switched on" "$(grep -c '"error"' "$BIN/gw.json")" "0"
 check "gateway: running" "$(api http://snake/v1/server | grep -c "\"running\":true,\"interface\":\"$REAL\"")" "1"
 check "gateway: home network recorded" "$(api http://snake/v1/server | grep -c '"home":{"network":')" "1"
 check "gateway: forwarding on, redirects off" "$(sysctl -n net.inet.ip.forwarding)$(sysctl -n net.inet.ip.redirect)" "10"
-pfctl -a com.apple/snake.gateway -s rules 2>/dev/null
-check "gateway: pf rule loaded" "$(pfctl -a com.apple/snake.gateway -s rules 2>/dev/null | grep -c "block drop out quick on $REAL inet from <snake-gw-devs> to ! <snake-gw-nets>")" "1"
+pfctl -a com.apple/000.snake.gateway -s rules 2>/dev/null
+check "gateway: pf rules loaded" "$(pfctl -a com.apple/000.snake.gateway -s rules 2>/dev/null | grep -c 'snake-gw-devs')" "3"
+# Another program switches pf off: the next look puts it back.
+pfctl -d >/dev/null 2>&1
+sleep 7
+check "gateway: pf back on after pfctl -d" "$(pfctl -s info 2>/dev/null | grep -c 'Status: Enabled')" "1"
+check "gateway: rules back after pfctl -d" "$(pfctl -a com.apple/000.snake.gateway -s rules 2>/dev/null | grep -c 'snake-gw-devs')" "3"
 check "gateway: this computer still reaches the internet" "$($T connect "$GH:443")" "connected"
 api -X PUT -d '{"on":false,"gateway":{"on":false}}' http://snake/v1/server > /dev/null
 check "gateway: off, settings back" "$(sysctl -n net.inet.ip.forwarding)$(sysctl -n net.inet.ip.redirect)" "$FWD0$RED0"
-check "gateway: off, pf rule gone" "$(pfctl -a com.apple/snake.gateway -s rules 2>/dev/null | grep -c block)" "0"
+check "gateway: off, pf rule gone" "$(pfctl -a com.apple/000.snake.gateway -s rules 2>/dev/null | grep -c block)" "0"
 api -X PUT -d "{\"on\":false,\"gateway\":{\"on\":true,\"interface\":\"$REAL\"}}" http://snake/v1/server > /dev/null
 
+# The helper dies with gateway mode on: the rule and settings stay
+# (devices cut off); the next start (the installed helper below)
+# undoes them.
+kill -9 $SNK 2>/dev/null; wait $SNK 2>/dev/null
+check "crash: pf rule stays" "$(pfctl -a com.apple/000.snake.gateway -s rules 2>/dev/null | grep -c 'snake-gw-devs')" "3"
+check "crash: state left for the next start" "$(ls /var/run/snake-gateway.json 2>/dev/null | wc -l | tr -d ' ')" "1"
+"$BIN/snaked" -config "$BIN/client.json" -socket "$BIN/snake.sock" > "$BIN/snaked3.log" 2>&1 &
+SNK=$!
+for i in $(seq 100); do api http://snake/v1/status 2>/dev/null | grep -q '"version"' && break; sleep 0.1; done
+check "restart: gateway mode cleaned up and on again" "$(pfctl -a com.apple/000.snake.gateway -s rules 2>/dev/null | grep -c 'snake-gw-devs')" "3"
 kill $SNK 2>/dev/null; wait $SNK 2>/dev/null
 kill $DOG 2>/dev/null
 check "after stop: gateway settings back" "$(sysctl -n net.inet.ip.forwarding)$(sysctl -n net.inet.ip.redirect)" "$FWD0$RED0"
-check "after stop: gateway pf rule gone" "$(pfctl -a com.apple/snake.gateway -s rules 2>/dev/null | grep -c block)" "0"
+check "after stop: gateway pf rule gone" "$(pfctl -a com.apple/000.snake.gateway -s rules 2>/dev/null | grep -c block)" "0"
 check "after stop: no gateway state left" "$(ls /var/run/snake-gateway.json 2>/dev/null | wc -l | tr -d ' ')" "0"
 check "after stop: link routes gone" "$(netstat -nr -f inet | awk '$1 ~ /\/32$/ && $3 ~ /C/ && $3 ~ /I/ && $3 ~ /S/' | wc -l | tr -d ' ')" "0"
 check "after stop: half routes gone" "$(netstat -nr -f inet | awk '$1=="0/1"||$1=="128.0/1"' | wc -l | tr -d ' ')" "0"

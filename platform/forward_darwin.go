@@ -1,4 +1,4 @@
-//go:build darwin
+//go:build darwin && !ios
 
 package platform
 
@@ -37,7 +37,11 @@ import (
 // What was changed is written to stateFile first, so the next start
 // undoes what a helper that died left behind (cleanupForwarding).
 const (
-	pfAnchor = "com.apple/snake.gateway"
+	// Children of com.apple/* are evaluated in name order
+	// (pf_step_into_anchor walks the anchor's red-black tree): 000
+	// comes before Apple's own (numbered 100 and up), so a pass rule of
+	// theirs cannot win first.
+	pfAnchor = "com.apple/000.snake.gateway"
 	sysFwd   = "net.inet.ip.forwarding"
 	sysRedir = "net.inet.ip.redirect"
 )
@@ -49,8 +53,10 @@ type forwarding struct {
 	Nets []netip.Prefix    `json:"nets"`
 	Own  []netip.Addr      `json:"own"`
 	Old  map[string]string `json:"old"` // sysctl name -> value before
-	// Token is pf's enable reference (pfctl -E), released when done.
-	Token string `json:"token,omitempty"`
+	// Capture is the utun the devices' packets may leave through.
+	Capture string `json:"capture"`
+	// Tokens are pf's enable references (pfctl -E), released when done.
+	Tokens []string `json:"tokens,omitempty"`
 }
 
 func sysctlGet(name string) (string, error) {
@@ -102,13 +108,21 @@ func (d *darwin) Forward(lan string, nets []netip.Prefix) error {
 		}
 	}
 	slices.SortFunc(own, netip.Addr.Compare)
-	if fw := d.fw; fw != nil && fw.Lan == lan && slices.Equal(fw.Nets, v4) && slices.Equal(fw.Own, own) {
+	if fw := d.fw; fw != nil && fw.Lan == lan && slices.Equal(fw.Nets, v4) && slices.Equal(fw.Own, own) && fw.Capture == d.name {
+		// Put back what changed behind our back: pf switched off
+		// (pfctl -d drops every reference, pf_ioctl.c DIOCSTOP) or the
+		// rules flushed.
+		if !pfEnabled() || !anchorLoaded() {
+			if err := d.pfOnLocked(fw); err != nil {
+				return err
+			}
+		}
 		return d.settingsLocked()
 	}
 	if err := d.unforwardLocked(); err != nil {
 		return err
 	}
-	fw := &forwarding{Lan: lan, Nets: v4, Own: own, Old: map[string]string{}}
+	fw := &forwarding{Lan: lan, Nets: v4, Own: own, Capture: d.name, Old: map[string]string{}}
 	for _, name := range []string{sysFwd, sysRedir} {
 		v, err := sysctlGet(name)
 		if err != nil {
@@ -120,19 +134,7 @@ func (d *darwin) Forward(lan string, nets []netip.Prefix) error {
 		return err
 	}
 	d.fw = fw
-	// pf on, with a reference of our own; its token goes into the
-	// state too.
-	out, err := run("pfctl", "-E")
-	if err != nil {
-		d.unforwardLocked()
-		return err
-	}
-	fw.Token = tokenOf(out)
-	if err := writeState(fw); err != nil {
-		d.unforwardLocked()
-		return err
-	}
-	if err := loadAnchor(pfRules(lan, v4, own)); err != nil {
+	if err := d.pfOnLocked(fw); err != nil {
 		d.unforwardLocked()
 		return err
 	}
@@ -142,6 +144,42 @@ func (d *darwin) Forward(lan string, nets []netip.Prefix) error {
 		return err
 	}
 	return nil
+}
+
+// pfOnLocked switches pf on with a reference of our own (recorded
+// before it is used) and loads the rules, once macOS's ruleset is seen
+// to evaluate the anchor. d.fwMu is held.
+func (d *darwin) pfOnLocked(fw *forwarding) error {
+	if !pfEnabled() || len(fw.Tokens) == 0 {
+		out, err := run("pfctl", "-E")
+		if err != nil {
+			return err
+		}
+		tok := tokenOf(out)
+		if tok == "" {
+			return fmt.Errorf("pfctl -E gave no token: %s", strings.TrimSpace(out))
+		}
+		fw.Tokens = append(fw.Tokens, tok)
+		if err := writeState(fw); err != nil {
+			return err
+		}
+	}
+	// The rule works only where the main ruleset steps into com.apple's
+	// anchors (macOS's /etc/pf.conf does; another firewall's may not).
+	if out, err := run("pfctl", "-s", "rules"); err != nil || !strings.Contains(out, `anchor "com.apple/*"`) {
+		return errors.New(`pf's ruleset does not evaluate anchor "com.apple/*" (was /etc/pf.conf replaced?): gateway mode cannot keep the devices to the policies`)
+	}
+	return loadAnchor(pfRules(fw.Lan, fw.Capture, fw.Nets, fw.Own))
+}
+
+func pfEnabled() bool {
+	out, err := run("pfctl", "-s", "info")
+	return err == nil && strings.Contains(out, "Status: Enabled")
+}
+
+func anchorLoaded() bool {
+	out, err := run("pfctl", "-a", pfAnchor, "-s", "rules")
+	return err == nil && strings.Contains(out, "block drop")
 }
 
 func loadAnchor(rules string) error {
@@ -196,8 +234,8 @@ func cleanupForwarding() error {
 		}
 	}
 	run("pfctl", "-a", pfAnchor, "-F", "all")
-	if fw.Token != "" {
-		run("pfctl", "-X", fw.Token)
+	for _, tok := range fw.Tokens {
+		run("pfctl", "-X", tok)
 	}
 	if err := os.Remove(stateFile); err != nil {
 		errs = append(errs, err)

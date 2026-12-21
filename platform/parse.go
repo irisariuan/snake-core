@@ -123,9 +123,16 @@ func arpMAC(out string) string {
 	return ""
 }
 
-// pfRules: the devices' packets (from their networks, but not from this
-// computer's own addresses) may not leave through lan to elsewhere.
-func pfRules(lan string, nets []netip.Prefix, own []netip.Addr) string {
+// pfRules is gateway mode's pf anchor on macOS (forward_darwin.go).
+// The devices are their networks without this computer's own addresses
+// there.
+//   - Their packets may leave only through the capture (utun): not
+//     through lan nor any other interface (another VPN's, a bridge's),
+//     where they would pass the policies by.
+//   - Packets to them may arrive only from lan or the capture: macOS
+//     forwards between all interfaces, and other networks may not reach
+//     the devices through this computer.
+func pfRules(lan, capture string, nets []netip.Prefix, own []netip.Addr) string {
 	var devs, ns []string
 	for _, n := range nets {
 		devs = append(devs, n.String())
@@ -134,8 +141,12 @@ func pfRules(lan string, nets []netip.Prefix, own []netip.Addr) string {
 	for _, a := range own {
 		devs = append(devs, "!"+a.String())
 	}
-	return fmt.Sprintf("table <snake-gw-devs> const { %s }\ntable <snake-gw-nets> const { %s }\nblock drop out quick on %s inet from <snake-gw-devs> to ! <snake-gw-nets>\n",
-		strings.Join(devs, ", "), strings.Join(ns, ", "), lan)
+	return fmt.Sprintf(`table <snake-gw-devs> const { %s }
+table <snake-gw-nets> const { %s }
+block drop out quick on ! %s inet from <snake-gw-devs> to ! <snake-gw-nets>
+pass in quick on %s inet to <snake-gw-devs> no state
+block drop in quick on ! %s inet to <snake-gw-devs>
+`, strings.Join(devs, ", "), strings.Join(ns, ", "), capture, capture, lan)
 }
 
 var tokenRe = regexp.MustCompile(`(?m)^Token\s*:\s*(\d+)`)

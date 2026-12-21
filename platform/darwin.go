@@ -60,8 +60,8 @@ type darwin struct {
 	links     map[netip.Addr]string // resolvers on the local network: the interface of their link route
 
 	fwMu sync.Mutex
-	fw   *forwarding // gateway mode (forward_darwin.go), nil when off
-	real      []netip.Addr          // the real network's resolvers, as last read
+	fw   *forwarding  // gateway mode (forward_darwin.go), nil when off
+	real []netip.Addr // the real network's resolvers, as last read
 }
 
 // Open creates the utun and routes the device's traffic into it. It
