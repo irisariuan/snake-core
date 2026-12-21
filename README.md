@@ -28,6 +28,7 @@ Two modes:
 | `server` | A snakey server for other devices (computers): their connections go through this device's policies, matched with `device:NAME` |
 | `gateway` | Gateway mode (Linux, macOS, Windows): devices without the app use this computer as their gateway and DNS, and go through its policies as `device:NAME` |
 | `daemon`, `cmd/snaked` | The background helper and its local API |
+| `cmd/snake` | The terminal command: status, tunnels, policies, and `snake server` (this computer as a server for other devices; on Linux, where there is no app yet, the only way to set it up). `snake help` and `snake server help` list the commands |
 
 Rule matching, the rule file format and ASN lookup come from
 `github.com/irisariuan/snake/pkg/...`, so the client and the router read

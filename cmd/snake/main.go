@@ -13,6 +13,7 @@
 //	snake remove <tunnel>            remove a tunnel (id or name)
 //	snake activity [-f] [-n N]       recent connections; -f keeps following
 //	snake test [-app P] [-name N] [-dst A]   where a connection would go
+//	snake server …                   be a server for other devices (snake server help)
 //	snake config [file|-]            print the settings, or replace them from a file
 //
 // -json prints the helper's answer as JSON. -socket or SNAKE_SOCKET
@@ -86,6 +87,8 @@ func usage() {
   snake activity [-f] [-n N]         recent connections; -f keeps following
   snake test [-app P] [-name N] [-dst A]
                                      where such a connection would go
+  snake server ...                   be a server for other devices
+                                     (snake server help lists its commands)
   snake config [file|-]              print the settings, or replace them
 
 Options before the command: -json, -socket PATH (or SNAKE_SOCKET).
@@ -120,6 +123,8 @@ func run(cmd string, args []string) error {
 		return activity(args)
 	case "test":
 		return test(args)
+	case "server":
+		return serverCmd(args)
 	case "config":
 		return configCmd(args)
 	case "version", "-version", "--version":
@@ -141,13 +146,17 @@ func run(cmd string, args []string) error {
 // --- the helper's API
 
 var client = &http.Client{
-	Timeout: 20 * time.Second,
 	Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 		return dialHelper(ctx, *socket)
 	}},
 }
 
 func call(method, path string, in, out any) error {
+	return callFor(20*time.Second, method, path, in, out)
+}
+
+// callFor is call with another limit on how long the helper may take.
+func callFor(limit time.Duration, method, path string, in, out any) error {
 	var body io.Reader
 	if in != nil {
 		b, err := json.Marshal(in)
@@ -156,7 +165,9 @@ func call(method, path string, in, out any) error {
 		}
 		body = bytes.NewReader(b)
 	}
-	req, _ := http.NewRequest(method, "http://snake"+path, body)
+	ctx, cancel := context.WithTimeout(context.Background(), limit)
+	defer cancel()
+	req, _ := http.NewRequestWithContext(ctx, method, "http://snake"+path, body)
 	resp, err := client.Do(req)
 	if err != nil {
 		// A unix socket fails inside a net.OpError; a Windows named pipe
