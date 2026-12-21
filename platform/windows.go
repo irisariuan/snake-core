@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"log"
 	"net"
 	"net/netip"
 	"strings"
@@ -17,6 +18,7 @@ import (
 	"github.com/irisariuan/snake-core/config"
 	"github.com/irisariuan/snake-core/procinfo"
 	"github.com/irisariuan/snake-core/tag"
+	"github.com/tailscale/wf"
 	"golang.org/x/sys/windows"
 	"golang.zx2c4.com/wireguard/tun"
 	"golang.zx2c4.com/wireguard/windows/tunnel/winipcfg"
@@ -51,6 +53,10 @@ type win struct {
 
 	changes chan struct{}
 	unwatch []func() error // the change callbacks' Unregister
+
+	fwMu sync.Mutex
+	fw   *forwarding // gateway mode's changes (forward_windows.go)
+	wfp  *wf.Session // open while gateway mode runs
 }
 
 // adapterGUID keeps the adapter the same one across starts, so Windows
@@ -93,6 +99,12 @@ func Open(name string) (System, error) {
 	}
 	w := &win{dev: dev, name: name, real: real, offline: offline, endpoints: map[netip.Addr]winipcfg.LUID{}, changes: make(chan struct{}, 1)}
 	w.luid = winipcfg.LUID(dev.(*tun.NativeTun).LUID())
+	// Gateway mode's changes that a helper that died left behind; the
+	// adapter first, in case its forwarding setting outlived it. What
+	// cannot be undone now stays recorded (cleanupForwarding).
+	if err := cleanupForwarding(nil, false); err != nil {
+		log.Printf("gateway: left over from before, not undone yet: %v", err)
+	}
 	if err := w.configure(); err != nil {
 		dev.Close()
 		return nil, err
@@ -468,9 +480,13 @@ func (w *win) App(network string, src, dst netip.AddrPort) config.App {
 	return a
 }
 
-// Close removes the endpoint routes. The adapter's own routes and
-// resolver go away with the adapter, which the capture closes.
+// Close undoes gateway mode and removes the endpoint routes. The
+// adapter's own routes and resolver go away with the adapter, which the
+// capture closes.
 func (w *win) Close() error {
+	w.fwMu.Lock()
+	w.unforwardLocked()
+	w.fwMu.Unlock()
 	for _, un := range w.unwatch {
 		un()
 	}

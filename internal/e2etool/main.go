@@ -12,6 +12,8 @@
 //	e2etool lookup <server> <name> print the name's first address
 //	e2etool keys                   print two key pairs
 //	e2etool router <ip:port> [hide]  a stand-in for the home router's snake API
+//	e2etool lan-device ... / dev <control> <path>  stand-in devices for
+//	    gateway mode on Windows (lan_windows.go)
 //	e2etool api <socket> <METHOD> <path> [body]  ask the helper's API (a unix
 //	    socket, on Windows a named pipe) and print the answer
 package main
@@ -63,6 +65,12 @@ func main() {
 		body := ""
 		if len(os.Args) > 5 {
 			body = os.Args[5]
+		}
+		// @file: the body is the file's (quotes survive no shell).
+		if f, ok := strings.CutPrefix(body, "@"); ok {
+			b, err := os.ReadFile(f)
+			must(err)
+			body = string(b)
 		}
 		cl := &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{
 			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) { return dialAPI(ctx, os.Args[2]) }}}
@@ -158,6 +166,15 @@ func main() {
 			port = os.Args[5]
 		}
 		serve(os.Args[2], os.Args[3], os.Args[4], port)
+	case "lan-device":
+		// Stand-ins for other computers on this one's networks
+		// (Windows only, lan_windows.go).
+		lanDevices(os.Args[2], os.Args[3:])
+	case "wfp-delete":
+		wfpDelete(os.Args[2])
+	case "dev":
+		// Ask lan-device: dev <control> <path>.
+		devGet(os.Args[2], os.Args[3])
 	case "echo":
 		// A TCP echo server: echo <address:port>.
 		echoServer(os.Args[2])

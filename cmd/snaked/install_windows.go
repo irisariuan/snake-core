@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/Microsoft/go-winio"
+	"github.com/irisariuan/snake-core/platform"
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/svc"
 	"golang.org/x/sys/windows/svc/mgr"
@@ -147,6 +148,11 @@ func uninstall([]string) error {
 		if err := s.Delete(); err != nil {
 			return fmt.Errorf("remove the service: %w", err)
 		}
+	}
+	// Gateway mode's filters and forwarding, if a helper that died
+	// left them: no helper starts again to undo them.
+	if err := platform.CleanupGateway(); err != nil {
+		fmt.Fprintln(os.Stderr, "snaked: gateway mode:", err)
 	}
 	dir := programDir()
 	os.Remove(filepath.Join(dir, "snaked.exe"))

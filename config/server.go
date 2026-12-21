@@ -241,7 +241,9 @@ func (s *Server) Validate() error {
 	}
 	g := &s.Gateway
 	g.Interface = strings.TrimSpace(g.Interface)
-	if strings.ContainsAny(g.Interface, " /\n\r\t") {
+	// Windows names interfaces with spaces ("Ethernet 2"); the systems
+	// that cannot have one refuse it when gateway mode starts.
+	if strings.ContainsAny(g.Interface, "/\n\r\t") {
 		return fmt.Errorf("gateway: %q is not an interface name", g.Interface)
 	}
 	if g.Interface == "lo" || strings.HasPrefix(g.Interface, "lo0") {
