@@ -125,6 +125,35 @@ func arpMAC(out string) string {
 	return ""
 }
 
+// arpWindowsMAC is gw's hardware address in Windows "arp -a" output
+// (a line "  ADDRESS  PHYSICAL-ADDRESS  TYPE" per entry, the physical
+// address in hyphenated hex, Microsoft's arp reference), in the
+// colon form the other systems give. An empty or broadcast entry is
+// no address.
+func arpWindowsMAC(out string, gw netip.Addr) string {
+	for _, line := range strings.Split(out, "\n") {
+		f := strings.Fields(line)
+		if len(f) < 2 || f[0] != gw.String() {
+			continue
+		}
+		parts := strings.Split(f[1], "-")
+		if len(parts) != 6 {
+			continue
+		}
+		ok := true
+		for _, p := range parts {
+			if _, err := strconv.ParseUint(p, 16, 8); err != nil || len(p) != 2 {
+				ok = false
+			}
+		}
+		m := strings.ToLower(strings.Join(parts, ":"))
+		if ok && m != "00:00:00:00:00:00" && m != "ff:ff:ff:ff:ff:ff" {
+			return m
+		}
+	}
+	return ""
+}
+
 // pfRules is gateway mode's pf anchor on macOS (forward_darwin.go).
 // The devices are their networks without this computer's own addresses
 // there.

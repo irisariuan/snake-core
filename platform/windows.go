@@ -51,6 +51,9 @@ type win struct {
 
 	changes chan struct{}
 	unwatch []func() error // the change callbacks' Unregister
+
+	fwMu sync.Mutex
+	fw   *forwarding // gateway mode's changes (forward_windows.go)
 }
 
 // adapterGUID keeps the adapter the same one across starts, so Windows
@@ -86,6 +89,8 @@ func Open(name string) (System, error) {
 	if err != nil && !offline {
 		return nil, err
 	}
+	// Gateway mode's changes that a helper that died left behind.
+	cleanupForwarding()
 	tun.WintunTunnelType = "Snake"
 	dev, err := tun.CreateTUNWithRequestedGUID(name, &adapterGUID, MTU)
 	if err != nil {
@@ -468,9 +473,13 @@ func (w *win) App(network string, src, dst netip.AddrPort) config.App {
 	return a
 }
 
-// Close removes the endpoint routes. The adapter's own routes and
-// resolver go away with the adapter, which the capture closes.
+// Close undoes gateway mode and removes the endpoint routes. The
+// adapter's own routes and resolver go away with the adapter, which the
+// capture closes.
 func (w *win) Close() error {
+	w.fwMu.Lock()
+	w.unforwardLocked()
+	w.fwMu.Unlock()
 	for _, un := range w.unwatch {
 		un()
 	}

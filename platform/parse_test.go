@@ -130,6 +130,21 @@ func TestDevAndLladdrOf(t *testing.T) {
 	}
 }
 
+func TestArpWindowsMAC(t *testing.T) {
+	gw := netip.MustParseAddr("192.168.1.1")
+	out := "\r\nInterface: 192.168.1.20 --- 0xb\r\n  Internet Address      Physical Address      Type\r\n  192.168.1.1           00-AA-00-4F-2A-9C     dynamic   \r\n"
+	if m := arpWindowsMAC(out, gw); m != "00:aa:00:4f:2a:9c" {
+		t.Errorf("arpWindowsMAC: %q", m)
+	}
+	// Another address that starts the same, and an entry with no address.
+	if m := arpWindowsMAC("  192.168.1.10   00-aa-00-4f-2a-9d   dynamic\r\n  192.168.1.1   00-00-00-00-00-00   invalid\r\n", gw); m != "" {
+		t.Errorf("arpWindowsMAC wrong entry: %q", m)
+	}
+	if m := arpWindowsMAC("No ARP Entries Found.\r\n", gw); m != "" {
+		t.Errorf("arpWindowsMAC none: %q", m)
+	}
+}
+
 func TestDarwinGatewayParts(t *testing.T) {
 	if m := arpMAC("? (192.168.1.1) at 0:1a:2b:c:dd:ef on en0 ifscope [ethernet]\n"); m != "00:1a:2b:0c:dd:ef" {
 		t.Errorf("arpMAC: %q", m)

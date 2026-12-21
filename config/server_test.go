@@ -88,6 +88,10 @@ func TestGatewayValidate(t *testing.T) {
 	if ok.Gateway.Interface != "eth0.10" || ok.Gateway.Devices[0].Name != "TV" {
 		t.Fatalf("not trimmed: %+v", ok.Gateway)
 	}
+	win := &Server{Gateway: Gateway{Interface: "Ethernet 2"}}
+	if err := win.Validate(); err != nil {
+		t.Errorf("a Windows interface name: %v", err)
+	}
 	for name, g := range map[string]Gateway{
 		"name of a server device": {Devices: []GatewayDevice{{Name: "phone", Address: "192.168.1.5"}}},
 		"no name":                 {Devices: []GatewayDevice{{Address: "192.168.1.5"}}},
@@ -95,6 +99,7 @@ func TestGatewayValidate(t *testing.T) {
 		"two with one address":    {Devices: []GatewayDevice{{Name: "TV", Address: "192.168.1.5"}, {Name: "Box", Address: "192.168.1.5"}}},
 		"two with one name":       {Devices: []GatewayDevice{{Name: "TV", Address: "192.168.1.5"}, {Name: "tv", Address: "192.168.1.6"}}},
 		"bad interface":           {Interface: "eth0/1"},
+		"tab in interface":        {Interface: "eth\t0"},
 	} {
 		s := &Server{Devices: []ServerDevice{{Name: "Phone", Pin: "x"}}, Gateway: g}
 		if s.Validate() == nil {
