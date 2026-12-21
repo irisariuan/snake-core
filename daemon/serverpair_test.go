@@ -179,6 +179,12 @@ func TestServerPairsDeviceByIcons(t *testing.T) {
 	}
 	junk.Write([]byte("GET / HTTP/1.0\r\n\r\n"))
 	junk.Close()
+	// One that stays silent does not hold the device up either.
+	silent, err := net.Dial("tcp", d.pairListen)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer silent.Close()
 	time.Sleep(100 * time.Millisecond)
 	if got := status("/v1/server/pair", ""); got.State != snakey.PairWaiting {
 		t.Fatalf("after a stray connection: %+v, want still waiting", got)
@@ -198,7 +204,7 @@ func TestServerPairsDeviceByIcons(t *testing.T) {
 	}
 
 	// Remote names are cleaned: control and bidi characters are not kept.
-	if goodName("evil\u202eexe") || goodName("a\x00b") || !goodName("Ann's iPhone") {
+	if goodName("two\u2028lines") || goodName("evil\u202eexe") || goodName("a\x00b") || !goodName("Ann's iPhone") {
 		t.Error("goodName lets a bad name through or refuses a good one")
 	}
 

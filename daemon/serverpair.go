@@ -188,9 +188,8 @@ func (d *Daemon) addPaired(dev pair.Device, name, at string) (string, string, fu
 	if host == "" {
 		host = at
 	}
-	undo := func() {
-		d.srvMu.Lock()
-		defer d.srvMu.Unlock()
+	// undoLocked removes the device again, with d.srvMu held.
+	undoLocked := func() {
 		d.mu.Lock()
 		cur := d.srvConf
 		d.mu.Unlock()
@@ -206,9 +205,14 @@ func (d *Daemon) addPaired(dev pair.Device, name, at string) (string, string, fu
 			d.logf("snakey server: could not remove %s again: %v", name, err)
 		}
 	}
+	undo := func() {
+		d.srvMu.Lock()
+		defer d.srvMu.Unlock()
+		undoLocked()
+	}
 	inv, err := server.Invite(c, host)
 	if err != nil {
-		undo()
+		undoLocked()
 		return "", "", nil, err
 	}
 	return name, inv, undo, nil
@@ -236,7 +240,7 @@ func goodName(n string) bool {
 		return false
 	}
 	for _, r := range n {
-		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
+		if unicode.IsControl(r) || unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp) {
 			return false
 		}
 	}
@@ -278,8 +282,8 @@ func freeName(c *config.Server, name string) string {
 }
 
 // pairAllowed: devices pair from this computer's networks only, IPv4
-// private, link-local or loopback addresses and IPv6 link-local or
-// unique local ones, never from the capture's or the server's tunnel
+// private, link-local or loopback addresses and IPv6 unique local or
+// loopback ones, never from the capture's or the server's tunnel
 // network (a device already connected through it).
 func pairAllowed(c *config.Server) func(netip.Addr) bool {
 	tun, _ := netip.ParsePrefix(c.Address)
@@ -295,7 +299,9 @@ func pairAllowed(c *config.Server) func(netip.Addr) bool {
 		if a.Is4() {
 			return a.IsPrivate() || a.IsLinkLocalUnicast() || a.IsLoopback()
 		}
-		return a.IsLinkLocalUnicast() || a.IsPrivate() || a.IsLoopback()
+		// Not IPv6 link-local: the invite would name this computer by
+		// an address with a zone only it understands.
+		return a.IsPrivate() || a.IsLoopback()
 	}
 }
 

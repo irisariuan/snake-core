@@ -216,57 +216,134 @@ func (w *Waiting) Active() bool {
 // nothing more).
 func (w *Waiting) Wait() { <-w.done }
 
+// pairHandshakes is how many connections may run the key agreement at
+// once (pairPerAddr from one address), so stray connections cannot
+// hold up a device.
+const (
+	pairHandshakes = 8
+	pairPerAddr    = 2
+)
+
 func (w *Waiting) run() {
 	defer close(w.done)
 	defer w.cancel()
-	closeAnn := func() {
+	defer func() {
 		if w.ann != nil {
 			w.ann.Close()
-			w.ann = nil
 		}
-	}
-	defer closeAnn()
+	}()
 	stopLn := context.AfterFunc(w.ctx, func() { w.ln.Close() })
 	defer stopLn()
 	defer w.ln.Close()
-	for {
-		conn, err := w.ln.Accept()
-		if err != nil {
-			switch {
-			case errors.Is(w.ctx.Err(), context.DeadlineExceeded):
-				w.fail(PairFailed, "no device came within 10 minutes")
-			case w.ctx.Err() != nil:
-				w.fail(PairCanceled, "")
-			default:
-				w.fail(PairFailed, "cannot wait for a device: "+err.Error())
+
+	// Each connection runs the key agreement on its own; the first to
+	// get as far as icons is the one, and the others are dropped.
+	type won struct {
+		conn net.Conn
+		s    *pair.Session
+	}
+	hctx, stopAll := context.WithCancel(w.ctx)
+	var (
+		mu     sync.Mutex
+		busy   int
+		perIP  = map[netip.Addr]int{}
+		first  = make(chan won, 1)
+		wg     sync.WaitGroup
+		accErr = make(chan error, 1)
+	)
+	go func() {
+		for {
+			conn, err := w.ln.Accept()
+			if err != nil {
+				accErr <- err
+				return
 			}
-			return
+			ra, _ := netip.ParseAddrPort(conn.RemoteAddr().String())
+			ip := ra.Addr().Unmap()
+			if w.allow != nil && !w.allow(ip) {
+				conn.Close()
+				continue
+			}
+			mu.Lock()
+			if busy >= pairHandshakes || perIP[ip] >= pairPerAddr {
+				mu.Unlock()
+				conn.Close()
+				continue
+			}
+			busy++
+			perIP[ip]++
+			mu.Unlock()
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				s := handshake(hctx, conn)
+				mu.Lock()
+				busy--
+				if perIP[ip]--; perIP[ip] == 0 {
+					delete(perIP, ip)
+				}
+				mu.Unlock()
+				if s == nil {
+					return
+				}
+				select {
+				case first <- won{conn, s}:
+				default:
+					conn.Close() // another got there first
+				}
+			}()
 		}
-		s := w.handshake(conn)
-		if s == nil {
-			continue // not a device that got as far as icons: wait on
+	}()
+	var got won
+	select {
+	case got = <-first:
+	case err := <-accErr:
+		switch {
+		case w.ctx.Err() != nil:
+			w.fail(w.ended())
+		default:
+			w.fail(PairFailed, "cannot wait for a device: "+err.Error())
 		}
-		// One device per wait: no one else gets a second guess.
-		w.ln.Close()
-		closeAnn()
-		w.pair(conn, s)
+		stopAll()
+		wg.Wait()
 		return
 	}
+	// One device per wait: no one else gets a second guess.
+	w.ln.Close()
+	<-accErr
+	if w.ann != nil {
+		w.ann.Close()
+		w.ann = nil
+	}
+	stopAll()
+	wg.Wait()
+	select {
+	case other := <-first: // cannot happen (buffer of one, taken), kept safe
+		other.conn.Close()
+	default:
+	}
+	w.pair(got.conn, got.s)
 }
 
-// handshake runs the key agreement with one connection; nil: it was
-// not from an allowed address or did not get as far as icons.
-func (w *Waiting) handshake(conn net.Conn) *pair.Session {
-	ra, _ := netip.ParseAddrPort(conn.RemoteAddr().String())
-	if w.allow != nil && !w.allow(ra.Addr().Unmap()) {
-		conn.Close()
-		return nil
+// ended is the state and message for a wait whose context ended.
+func (w *Waiting) ended() (string, string) {
+	if errors.Is(w.ctx.Err(), context.DeadlineExceeded) {
+		if w.Status().State == PairWaiting {
+			return PairFailed, "no device came within 10 minutes"
+		}
+		return PairFailed, "nobody confirmed the icons in time"
 	}
-	stop := context.AfterFunc(w.ctx, func() { conn.Close() })
+	return PairCanceled, ""
+}
+
+// handshake runs the key agreement with one connection; nil: it did
+// not get as far as icons.
+func handshake(ctx context.Context, conn net.Conn) *pair.Session {
+	stop := context.AfterFunc(ctx, func() { conn.Close() })
 	defer stop()
 	conn.SetDeadline(time.Now().Add(pairHandshake))
 	s, err := pair.Accept(conn)
-	if err != nil {
+	if err != nil || ctx.Err() != nil {
 		conn.Close()
 		return nil
 	}
@@ -305,6 +382,8 @@ func (w *Waiting) pair(conn net.Conn, s *pair.Session) {
 	var dev *recvd
 	gone := func(r recvd) bool {
 		switch {
+		case r.err != nil && w.ctx.Err() != nil:
+			w.fail(w.ended())
 		case r.err != nil:
 			w.fail(PairFailed, "the device went away before it confirmed")
 		case r.m.Type != pair.Match || r.m.Device == nil:
@@ -338,14 +417,14 @@ func (w *Waiting) pair(conn net.Conn, s *pair.Session) {
 			w.fail(PairFailed, "nobody confirmed the icons in time")
 			return
 		case <-w.ctx.Done():
-			w.fail(PairCanceled, "")
+			w.fail(w.ended())
 			return
 		}
 	case <-timer.C:
 		w.fail(PairFailed, "nobody confirmed the icons in time")
 		return
 	case <-w.ctx.Done():
-		w.fail(PairCanceled, "")
+		w.fail(w.ended())
 		return
 	}
 	if dev == nil {
@@ -359,7 +438,7 @@ func (w *Waiting) pair(conn net.Conn, s *pair.Session) {
 			w.fail(PairFailed, "the device did not confirm in time")
 			return
 		case <-w.ctx.Done():
-			w.fail(PairCanceled, "")
+			w.fail(w.ended())
 			return
 		}
 	}
@@ -378,7 +457,7 @@ func (w *Waiting) pair(conn net.Conn, s *pair.Session) {
 	w.mu.Lock()
 	if w.ctx.Err() != nil || w.st.State != PairOther {
 		w.mu.Unlock()
-		w.fail(PairCanceled, "")
+		w.fail(w.ended())
 		return
 	}
 	w.adding = true
