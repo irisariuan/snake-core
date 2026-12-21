@@ -595,10 +595,15 @@ func (s *Server) unforward() {
 // error stops openvpn: its clients are not left unforwarded or
 // forwarded elsewhere.
 func (s *Server) look(self netip.Addr) (bool, error) {
-	ifname := interfaceWith(self)
 	s.mu.Lock()
 	p, old := s.net, s.ifname
 	s.mu.Unlock()
+	ifname, other := interfaceWith(self, p)
+	if ifname != "" && other != "" {
+		// Another interface came onto the clients' network (or came
+		// up): replies to clients could leave there.
+		return false, fmt.Errorf("openvpn: %s is on the clients' network %s", other, p)
+	}
 	if ifname == "" {
 		if old != "" {
 			return false, errors.New("openvpn: its interface went away")
@@ -651,24 +656,33 @@ func interfaceIn(p netip.Prefix) string {
 	return ""
 }
 
-// interfaceWith is the interface that has address a ("": none).
-func interfaceWith(a netip.Addr) string {
+// interfaceWith is the interface that has address a ("": none), and
+// another that has an address in p ("": none).
+func interfaceWith(a netip.Addr, p netip.Prefix) (own, other string) {
 	ifs, err := net.Interfaces()
 	if err != nil {
-		return ""
+		return "", ""
 	}
 	for _, ifc := range ifs {
 		if !counts(ifc) {
 			continue
 		}
 		addrs, _ := ifc.Addrs()
+		has, in := false, false
 		for _, x := range addrs {
-			if p, err := netip.ParsePrefix(x.String()); err == nil && p.Addr() == a {
-				return ifc.Name
+			if q, err := netip.ParsePrefix(x.String()); err == nil {
+				has = has || q.Addr() == a
+				in = in || p.Contains(q.Addr().Unmap())
 			}
 		}
+		switch {
+		case has && own == "":
+			own = ifc.Name
+		case in || has:
+			other = ifc.Name
+		}
 	}
-	return ""
+	return own, other
 }
 
 // Device names a client by its address while the server runs.
