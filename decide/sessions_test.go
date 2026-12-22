@@ -326,6 +326,7 @@ func TestUncoveredDevice(t *testing.T) {
 	m := newSim(t)
 	m.e = New(c, nil)
 	m.lookup("phone", "x.example")
+	m.lookup("", "x.example")
 	if len(m.s.m) != 0 {
 		t.Error(m.s.m)
 	}

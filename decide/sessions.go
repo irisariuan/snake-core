@@ -569,10 +569,11 @@ func (a action) apply(x *session, by string, now time.Time) *session {
 
 // Looked applies the rules for a name a device looked up: names is the
 // name and its CNAME chain, addrs what they led to, at the place as
-// Flow.At. Which app asked does not matter: on most systems a service
-// asks for all of them. A device of this computer's server is its own
-// app, so a policy that is not for it stays out. killOnly: only for policies with the kill switch
-// on (the others are paused).
+// Flow.At. Which app of this computer asked does not matter: on most
+// systems a service asks for all of them. A device of its server is its
+// own app, and policies that are not for the one who asked stay out.
+// killOnly: only for policies with the kill switch on (the others are
+// paused).
 func (e *Engine) Looked(s *Sessions, device, at string, names []string, addrs []netip.Addr, killOnly bool) {
 	if len(addrs) == 0 {
 		return
@@ -582,6 +583,9 @@ func (e *Engine) Looked(s *Sessions, device, at string, names []string, addrs []
 		p := &e.pols[i]
 		if !p.runs(prof) || len(p.steps.list) == 0 || killOnly && !config.On(p.p.KillSwitch) {
 			continue
+		}
+		if device == "" && len(p.apps) > 0 && !slices.ContainsFunc(p.apps, func(r config.AppRule) bool { return r.Kind != config.AppDevice }) {
+			continue // only for devices
 		}
 		if device != "" {
 			if _, covered := p.dests(config.App{Device: device}, nil); !covered {
