@@ -131,7 +131,8 @@ type healthNeed struct {
 }
 
 // healthNeeds are the tunnels to check, by id: those of the policies that
-// run and have several, or want a country.
+// run and have several, want a country, or may do their encrypted lookups
+// unencrypted once no tunnel works.
 func healthNeeds(cfg *config.Config, at string) map[string]healthNeed {
 	prof, _ := cfg.ProfileAt(at)
 	out := map[string]healthNeed{}
@@ -144,7 +145,16 @@ func healthNeeds(cfg *config.Config, at string) map[string]healthNeed {
 		// The tunnel to a router comes first whatever a check says, so
 		// only the ones after it count.
 		own := pl.Action == config.ActionTunnel || pl.Action == config.ActionVia && p.ViaFallback != config.FallbackBlock
-		if !own || len(p.Tunnels) < 2 && p.Country == "" {
+		if !own {
+			continue
+		}
+		lookups := p.Leak.Encrypted().Over != "" && !config.On(p.KillSwitch)
+		if lookups && pl.Action == config.ActionVia {
+			if r, ok := cfg.SavedRouter(pl.Via); ok && r.Tunnel != "" {
+				out[r.Tunnel] = out[r.Tunnel]
+			}
+		}
+		if len(p.Tunnels) < 2 && p.Country == "" && !lookups {
 			continue
 		}
 		for _, id := range p.Tunnels {
@@ -382,7 +392,7 @@ func (d *Daemon) sendHealthLocked() {
 			delete(d.health, id)
 			continue
 		}
-		m[id] = engine.Health{Of: h.of, Down: h.Down, Country: h.Country}
+		m[id] = engine.Health{Of: h.of, Down: h.Down, Dead: h.fails >= healthFails, Country: h.Country}
 	}
 	d.eng.SetHealth(m, d.picksLocked(time.Now()))
 }

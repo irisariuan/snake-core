@@ -19,6 +19,10 @@ type Health struct {
 	// other tunnels of their policy, never instead of one: a check can
 	// be wrong.
 	Down bool
+	// Dead: the last checks in a row found nothing, also of a tunnel that
+	// never answered and is not Down for that: it may be fine and lead to
+	// its server's network alone.
+	Dead bool
 	// Country is where its connections come out ("" not known).
 	Country string
 }
@@ -109,4 +113,17 @@ func (e *Engine) noteUse(id string, err error) {
 		u.Failed = now
 	}
 	e.use[id] = u
+}
+
+// allDead reports whether nothing answers through any of tuns, by the
+// checks.
+func (e *Engine) allDead(tuns []namedTunnel) bool {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	for _, t := range tuns {
+		if h := e.health[t.id]; !h.Dead || h.Of != t.t {
+			return false
+		}
+	}
+	return true
 }
