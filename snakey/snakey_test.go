@@ -185,6 +185,9 @@ func TestRefusedUntilAllowed(t *testing.T) {
 	if tun.Problem() == "" || tun.Problem() == "connecting" {
 		t.Fatalf("a device the server does not know: Problem = %q", tun.Problem())
 	}
+	if !tun.NeverUp() {
+		t.Error("NeverUp = false before the first session")
+	}
 	if tun.Has(gateway) || !strings.HasPrefix(tun.WhyNot(gateway), "is not connected") {
 		t.Fatalf("Has = %v, WhyNot = %q", tun.Has(gateway), tun.WhyNot(gateway))
 	}
@@ -193,6 +196,9 @@ func TestRefusedUntilAllowed(t *testing.T) {
 	tun.Reconnect()
 	for end := time.Now().Add(15 * time.Second); tun.Problem() != "" && time.Now().Before(end); {
 		time.Sleep(50 * time.Millisecond)
+	}
+	if tun.NeverUp() {
+		t.Error("NeverUp = true after a session")
 	}
 	if p := tun.Problem(); p != "" {
 		t.Fatalf("still not connected after the device was allowed: %s", p)

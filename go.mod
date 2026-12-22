@@ -5,7 +5,7 @@ go 1.26.12
 require (
 	github.com/Microsoft/go-winio v0.6.4
 	github.com/irisariuan/snake v1.3.23-0.20261212182012-258d66798c32
-	github.com/irisariuan/snakey-protocol v0.5.1-0.20261222184422-f975026b6fee
+	github.com/irisariuan/snakey-protocol v0.5.1-0.20261222193838-f4a8ad04be98
 	github.com/tailscale/wf v0.0.0-20261217075928-a7e78b7e3968
 	golang.org/x/mobile v0.0.0-20261210021432-8278c22f72ca
 	golang.org/x/net v0.65.0

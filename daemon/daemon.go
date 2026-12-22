@@ -118,6 +118,9 @@ type Daemon struct {
 	// asn are the address lists for asn: rules (asn.go).
 	asn asnLists
 
+	// sessions keeps what rules with ttl=-1 decided (sessions.go).
+	sessions *sessionsFile
+
 	homeKick chan struct{}
 	// seen is the router the last look at the network found (nil: none
 	// answered); seenGen changes when the network does.
@@ -146,6 +149,7 @@ func Start(path string, sys platform.System, logf func(string, ...any)) (*Daemon
 	d := &Daemon{path: path, sys: sys, logf: logf, eng: engine.New(sys), tunnels: map[string]running{}, errs: map[string]string{},
 		home: HomeStatus{State: HomeOff, Policies: []router.Policy{}}, homeKick: make(chan struct{}, 1), cfgID: rand.Text(),
 		asn: asnLists{dir: asnDir(path), kick: make(chan struct{}, 1)}}
+	d.sessions = keepSessions(path, d.eng.Sessions(), logf)
 	if rs, ok := sys.(platform.ResolverSource); ok {
 		d.eng.SetResolvers([]netip.Addr{platform.DNS4, platform.DNS6}, rs.Resolvers)
 	}
@@ -201,6 +205,9 @@ func (d *Daemon) Close() {
 	d.stopServing()
 	d.sys.Close()
 	d.cap.Close()
+	if d.sessions != nil {
+		d.sessions.close()
+	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.closed = true
@@ -428,6 +435,7 @@ func (d *Daemon) swapConfig(cfg *config.Config) []string {
 	}
 	d.eng.SetWaiting(maps.Clone(d.waiting))
 	d.eng.Set(decide.New(cfg, d.asn.prefixes), map[string]engine.Tunnel{})
+	d.eng.Sessions().Prune(cfg)
 	d.asn.look() // the rules may name other networks
 	// The network did not change with the configuration: at the home
 	// router the device stays at home, with the new policies. (Counting
@@ -891,11 +899,11 @@ func (d *Daemon) Test(app config.App, name string, dst netip.Addr) (decide.Verdi
 	d.mu.Lock()
 	cfg := d.cfg
 	d.mu.Unlock()
-	return testFlow(cfg, d.asn.prefixes, d.eng.At(), app, name, dst), nil
+	return testFlow(cfg, d.asn.prefixes, d.eng.At(), d.eng.Sessions(), app, name, dst), nil
 }
 
-func testFlow(cfg *config.Config, asn decide.ASNPrefixes, at string, app config.App, name string, dst netip.Addr) decide.Verdict {
-	f := decide.Flow{At: at, App: app, Dst: dst}
+func testFlow(cfg *config.Config, asn decide.ASNPrefixes, at string, s *decide.Sessions, app config.App, name string, dst netip.Addr) decide.Verdict {
+	f := decide.Flow{At: at, App: app, Dst: dst, Sessions: s}
 	if name != "" {
 		f.Names = []string{name}
 	}
@@ -1062,8 +1070,7 @@ func (t snakeyTunnel) counters() (uint64, uint64, time.Time) {
 func (d *Daemon) snakeyWorks() bool { return true }
 
 func (d *Daemon) openSnakey(t config.Tunnel, logf func(string, ...any)) (running, error) {
-	// Both transports are tried, 5 s each, before the dial gives up.
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), snakey.DialLimit)
 	defer cancel()
 	conf := d.snakeyConf(t)
 	o := d.snakeyOptions(logf, false)
@@ -1079,9 +1086,15 @@ func (d *Daemon) openSnakey(t config.Tunnel, logf func(string, ...any)) (running
 // opens: their own sockets stay out of the capture. once: for a pass,
 // good for one session.
 func (d *Daemon) snakeyOptions(logf func(string, ...any), once bool) snakey.Options {
+	var bind func(string, string, syscall.RawConn) error
+	if lc, ok := d.sys.(platform.ListenControl); ok {
+		bind = lc.ListenControl
+	}
 	return snakey.Options{
-		Logf:    logf,
-		Resolve: d.lookup,
+		Logf:       logf,
+		Bind:       bind,
+		Resolve:    d.lookup,
+		ResolveAll: d.lookupAll,
 		Protect: func(a netip.Addr) error {
 			if !a.IsValid() || a.IsLoopback() {
 				return nil
@@ -1145,6 +1158,7 @@ func (d *Daemon) Woke(slept time.Duration) {
 	} else if d.gw != nil {
 		// Maybe on another network that looks the same.
 		d.gw.NetworkChanged()
+		d.srv.Recheck()
 	}
 }
 
@@ -1225,8 +1239,9 @@ func (d *Daemon) waitLocked() map[string]time.Time {
 // Settle is how long a tunnel counts as on its way after it started, or
 // after the device woke up, changed network or got its network back:
 // meanwhile a failed connection through it does not go out directly
-// even where the kill switch is off.
-var Settle = 30 * time.Second
+// even where the kill switch is off. Long enough for one try of every
+// protocol: the last one may be the one that works.
+var Settle = snakey.DialLimit + 5*time.Second
 
 // SetOnline is for systems where the app, not the helper, hears that
 // the device lost its network or got one again (phones): offline, the
@@ -1311,6 +1326,7 @@ func (d *Daemon) WatchNetwork(ctx context.Context, every time.Duration) {
 				// The network that is back may be another with the
 				// same numbers.
 				d.gw.NetworkChanged()
+				d.srv.Recheck()
 			}
 		}
 	}

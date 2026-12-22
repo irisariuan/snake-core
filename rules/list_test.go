@@ -1,0 +1,257 @@
+package rules
+
+import (
+	"encoding/json"
+	"fmt"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/irisariuan/snake-core/config"
+)
+
+func TestReadList(t *testing.T) {
+	r, err := ReadList("\uFEFF# snake rules v1\r\n@name Video\r\n@source https://lists.example/video.rules\r\n" +
+		"netflix.com\r\n||ads.example.com^\r\n0.0.0.0 track.example.org\r\nasn:2906\r\ncidr:23.246.0.0/18\r\n" +
+		"!192.0.2.0/24\r\napp:(name:curl):example.net\r\napp[tag=x]:example.net\r\nnot a rule\r\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := config.RuleList{Name: "Video", Source: "https://lists.example/video.rules",
+		Domains: []string{"netflix.com", "ads.example.com", "=track.example.org", "!192.0.2.0/24", "app:(name:curl):example.net"},
+		ASNs:    []int{2906}, CIDRs: []string{"23.246.0.0/18"}}
+	if !reflect.DeepEqual(r.List, want) {
+		t.Errorf("list %+v", r.List)
+	}
+	if r.Converted != 2 || r.LeftOutCount != 2 || r.LeftOut[0].Line != 11 || r.LeftOut[1].Line != 12 {
+		t.Errorf("%+v", r)
+	}
+	// What was read can be saved, and read again.
+	c := config.Default()
+	c.RuleLists = []config.RuleList{r.List}
+	if err := c.Validate(); err != nil {
+		t.Error(err)
+	}
+	again, err := ReadList(ListText(r.List))
+	if err != nil || !reflect.DeepEqual(again.List, want) || again.LeftOutCount != 0 {
+		t.Errorf("again: %+v %v", again, err)
+	}
+}
+
+func TestReadListRefuses(t *testing.T) {
+	for _, text := range []string{"", "# only a comment\n", "<!DOCTYPE html>\n<html>\n<body class=\"x\">\nexample.com\n</body>\n</html>\n"} {
+		if r, err := ReadList(text); err == nil {
+			t.Errorf("%q: %+v", text, r)
+		}
+	}
+	// Many lines left out are counted, not all told.
+	text := strings.Repeat("a b c\n", 60)
+	for i := range 100 {
+		text += fmt.Sprintf("x%d.example\n", i)
+	}
+	r, err := ReadList(text)
+	if err != nil || r.LeftOutCount != 60 || len(r.LeftOut) != LeftOutMax || len(r.List.Domains) != 100 {
+		t.Errorf("%d %d %d %v", r.LeftOutCount, len(r.LeftOut), len(r.List.Domains), err)
+	}
+}
+
+// readBack fails when a list that was read cannot be saved, or is not
+// the same after it was written and read again.
+func readBack(t *testing.T, text string) config.RuleList {
+	t.Helper()
+	r, err := ReadList(text)
+	if err != nil {
+		t.Fatalf("%q: %v", text, err)
+	}
+	c := config.Default()
+	r.List.Name = "x"
+	c.RuleLists = []config.RuleList{r.List}
+	if err := c.Validate(); err != nil {
+		t.Errorf("%q: %v", text, err)
+	}
+	again, err := ReadList(ListText(r.List))
+	slices.Sort(r.List.ASNs) // ListText sorts them
+	if err != nil || !reflect.DeepEqual(again.List, r.List) {
+		t.Errorf("%q: %+v, again %+v %v", text, r.List, again.List, err)
+	}
+	return r.List
+}
+
+func TestReadListAddresses(t *testing.T) {
+	l := readBack(t, "1.2.3.0/24 # home\n5.6.7.8\n2001:db8::/32\ncidr:192.0.2.0/24\n||203.0.113.9^\n5.6.7.8\n!10.0.0.1\na.example\n")
+	if !slices.Equal(l.CIDRs, []string{"1.2.3.0/24", "5.6.7.8", "2001:db8::/32", "192.0.2.0/24", "203.0.113.9"}) || !slices.Equal(l.Domains, []string{"!10.0.0.1", "a.example"}) {
+		t.Errorf("%+v", l)
+	}
+	r, _ := ReadList("a.example\nb.example\nc.example\n!10.0.0.0/33\n10.0.0.0/33\ncidr:1.2.3.0/024\nd.example\ne.example\n||ads*.example.com/banner\n*.example..\n")
+	if r.LeftOutCount != 5 || len(r.List.CIDRs) != 0 || len(r.List.Domains) != 5 {
+		t.Errorf("%+v", r)
+	}
+}
+
+func TestReadListRoutes(t *testing.T) {
+	// The end of a rule stays its end without the lines after it.
+	l := readBack(t, "route:b.example;\n\nexample.com\nif:or:(a.example,\n  c.example)\nthen:route:d.example\nroute:e.example;\napp:(name:curl):f.example\ng.example\n")
+	if len(l.Domains) != 6 || strings.HasSuffix(l.Domains[0], ";") {
+		t.Errorf("%q", l.Domains)
+	}
+	// One without an end takes none of the others with it.
+	r, err := ReadList("if:or:(a.example,\n" + strings.Repeat("b.example\nc.example\n", 100))
+	if err != nil || r.LeftOutCount != 1 || r.LeftOut[0].Line != 1 || len(r.List.Domains) != 2 {
+		t.Errorf("%+v %v", r, err)
+	}
+}
+
+func TestReadListLimits(t *testing.T) {
+	long := strings.Repeat("a", 1<<20)
+	plain := ""
+	for i := range 5000 {
+		plain += fmt.Sprintf("x%d.example\n", i)
+	}
+	for name, text := range map[string]string{
+		"open":     plain + "if:(\n" + strings.Repeat("a.example\n", 20000),
+		"many":     plain + strings.Repeat("if:(\n", 4500),
+		"branches": plain + "if:a.example;\n" + strings.Repeat("then:b.example;\n", 4500),
+		"regex":    plain + strings.Repeat("/1.{1000}/\n", 5000),
+		"nested":   plain + strings.Repeat("if:(/a.{1000}/ or /b.{1000}/);then:route:c.example\n", 500),
+		"slow":     plain + strings.Repeat("app:(name:curl):/"+strings.Repeat(`\pL`, 1300)+"/\n", 2000),
+		"line":     plain + long,
+		"names":    plain + "@name " + long + "\n@source " + long,
+	} {
+		start := time.Now()
+		r, err := ReadList(text)
+		if err != nil || len(r.List.Domains) < 5000 {
+			t.Errorf("%s: %d %v", name, len(r.List.Domains), err)
+		}
+		if d := time.Since(start); d > 10*time.Second {
+			t.Errorf("%s took %v", name, d)
+		}
+		if b, _ := json.Marshal(r.LeftOut); len(b) > 50000 {
+			t.Errorf("%s: %d bytes about lines left out", name, len(b))
+		}
+		if n := len(r.List.Domains); n > 5100 {
+			t.Errorf("%s: %d rules", name, n)
+		}
+	}
+	// A small text of big expressions holds little.
+	for name, line := range map[string]string{
+		"nested":     "/(((" + strings.Repeat("a", 100) + "){10}){10}){10}/",
+		"classes":    "/" + strings.Repeat(`\pL`, 1300) + "/",
+		"drop":       "drop:/(((" + strings.Repeat("a", 100) + "){10}){10}){10}/",
+		"drop share": "drop[type=pretend]:/((a{100}){100})/",
+		"dnsmasq":    "server=/re:((a{100}){9})1/1.1.1.1",
+		"case":       "server=/Re:((a{100}){9})1/1.1.1.1",
+		"drop in":    "server=/drop:re:((a{100}){9})1/1.1.1.1",
+		"session in": "address=/session:re:((a{100}){9})1/1.1.1.1",
+		"not in":     "server=/!re:((a{100}){9})1/1.1.1.1",
+		"space in":   "server=/a.example/ re:((a{100}){9})1/1.1.1.1",
+		"twice":      "drop:drop:/" + strings.Repeat(`\pL`, 1300) + "/",
+		"two words":  "session:drop:/" + strings.Repeat(`\pL`, 1300) + "/",
+		"options":    "drop[type=pretend]: Drop:/" + strings.Repeat(`\pL`, 1300) + "/",
+		"drop not":   "drop:!/" + strings.Repeat(`\pL`, 1300) + "/",
+		"app class":  "app:(name:curl):/" + strings.Repeat(`\pL`, 1300) + "/",
+		"if":         "if:/((a{10}){10}){10}/;then:route:b.example",
+		"app":        "app:(name:curl):/((a{10}){10}){10}/",
+	} {
+		r, err := ReadList("/^good$/\n" + plain + strings.Repeat(line+"\n", 150) + "/^also$/\n*.good.example\n")
+		if err != nil || r.LeftOutCount != 150 || len(r.List.Domains) != 5003 {
+			t.Errorf("%s: %d left out, %d rules, %v", name, r.LeftOutCount, len(r.List.Domains), err)
+		}
+	}
+	// A comment behind a line is not read as part of it.
+	if l := readBack(t, "server=/a.example/1.1.1.1 #/re:((a{100}){9})1/\n0.0.0.0 b.example # re:x\n"); !slices.Equal(l.Domains, []string{"a.example", "=b.example"}) {
+		t.Errorf("%q", l.Domains)
+	}
+	// Long lists of plain rules are read whole.
+	for _, form := range []string{"server=/x%d.example/192.0.2.1", "address=/x%d.example/", "cidr:10.%d.0.0/16", "https://x%d.example/", "||x%d.example^", "||x%d.example^$domain=*.b.example", "0.0.0.0 x%d.example", "x%d.example"} {
+		text, n := "", 5000
+		if strings.HasPrefix(form, "cidr") {
+			n = 250
+		}
+		for i := range n {
+			text += fmt.Sprintf(form+"\n", i)
+		}
+		r, err := ReadList(text)
+		if err != nil || r.LeftOutCount != 0 || len(r.List.Domains)+len(r.List.CIDRs) != n {
+			t.Errorf("%s: %d left out, %d + %d rules, %v", form, r.LeftOutCount, len(r.List.Domains), len(r.List.CIDRs), err)
+		}
+	}
+	globs := ""
+	for i := range 6000 {
+		globs += fmt.Sprintf("*.x%d.example\n", i)
+	}
+	if _, err := ReadList(globs); err == nil || err.Error() != errPatterns {
+		t.Errorf("too many patterns: %v", err)
+	}
+	r, _ := ReadList("@name A\x1b[2J\u202eb\x00c\n@source javascript:alert(1)\na.example\n")
+	if r.List.Name != "A[2Jbc" || r.List.Source != "" {
+		t.Errorf("%q %q", r.List.Name, r.List.Source)
+	}
+}
+
+func FuzzReadList(f *testing.F) {
+	f.Add("route:b.example;\n\nexample.com\n||a.example^$third-party\n!10.0.0.0/8\nif:a.example;then:drop:b.example;else:route:/x/")
+	f.Add("app:(name:curl):example.net\ncidr:1.2.3.4\ndrop[type=pretend]:asn:5\nsession:x.example\nasn:9\n# c\nroute:a.example;if:b.example")
+	f.Fuzz(func(t *testing.T, text string) {
+		if _, err := ReadList(text); err != nil {
+			return
+		}
+		readBack(t, text)
+	})
+}
+
+func TestReadListNoRules(t *testing.T) {
+	good := "a.example\nb.example\nc.example\nd.example\ne.example\nf.example\n"
+	for _, line := range []string{"fe80::1%lo0 localhost", "!fe80::1%lo0", "fe80::1%en0", "cidr:fe80::1%en0",
+		"!cidr:10.0.0.0/33", "!asn:5", "!foo", "drop:10.0.0.0/8", "drop[type=pretend]:1.2.3.4"} {
+		r, err := ReadList(good + line + "\n")
+		if err != nil || r.LeftOutCount != 1 || len(r.List.Domains) != 6 || len(r.List.CIDRs) != 0 {
+			t.Errorf("%s: %+v %v", line, r, err)
+		}
+	}
+	// The comments of AdBlock lists are none of these.
+	r, err := ReadList(good + "! Title: x\n!-----\n!\n!g.example\n!10.0.0.1\ndrop:cidr:10.0.0.0/8\n")
+	if err != nil || r.LeftOutCount != 0 || len(r.List.Domains) != 9 {
+		t.Errorf("%+v %v", r, err)
+	}
+	// A % is only wrong in an address, and a list keeps its own words.
+	r, err = ReadList(good + "@name 100% ads/re:x\n@source https://l.example/a%20b.rules\n! 50% more\nhttps://x.example/a%20b\n")
+	if err != nil || r.LeftOutCount != 0 || len(r.List.Domains) != 7 || r.List.Name != "100% ads/re:x" || r.List.Source != "https://l.example/a%20b.rules" {
+		t.Errorf("%+v %v", r, err)
+	}
+	text := good
+	for i := range asnMax + 5 {
+		text += fmt.Sprintf("asn:%d\n", i+1)
+	}
+	if r, err := ReadList(text); err != nil || len(r.List.ASNs) != asnMax || r.LeftOutCount != 5 {
+		t.Errorf("%d networks, %v", len(r.List.ASNs), err)
+	}
+}
+
+func TestPhoneLimit(t *testing.T) {
+	defer func(was int) { phoneMax = was }(phoneMax)
+	text := "a.example\nb.example\nc.example\n"
+	phoneMax = 3
+	r, err := ReadList(text)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := &config.Config{RuleLists: []config.RuleList{r.List}, Policies: []config.Policy{{Lists: []string{r.List.Name}}}}
+	c.RuleLists[0].Domains = append(c.RuleLists[0].Domains, "# a comment")
+	if err := CheckSize(c); err != nil {
+		t.Error(err)
+	}
+	c.Policies = append(c.Policies, c.Policies[0])
+	if CheckSize(c) == nil {
+		t.Error("a list used twice over the limit was taken")
+	}
+	c.Policies = nil
+	c.RuleLists = append(c.RuleLists, config.RuleList{Name: "2", Domains: []string{"d.example"}})
+	if CheckSize(c) == nil {
+		t.Error("two lists over the limit were taken")
+	}
+	if _, err := ReadList(text + "d.example"); err == nil {
+		t.Error("a list over the limit was read")
+	}
+}

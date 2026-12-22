@@ -847,7 +847,7 @@ func (c *Config) Validate() error {
 			return fmt.Errorf("rule list %q exists twice", l.Name)
 		}
 		lists[l.Name] = true
-		if err := checkRules(l.Domains, l.CIDRs, nil); err != nil {
+		if err := CheckList(l); err != nil {
 			return fmt.Errorf("rule list %q: %w", l.Name, err)
 		}
 	}
@@ -1002,6 +1002,9 @@ func (c *Config) checkPlaces(where string, p Policy) error {
 	}
 	return check("at other routers", p.OtherRouters, true)
 }
+
+// CheckList reports what keeps the rules of a list from being saved.
+func CheckList(l RuleList) error { return checkRules(l.Domains, l.CIDRs, nil) }
 
 // checkRules checks rule lines. tags are the policy's app tags; nil for a
 // rule list, which policies with different tags may use.

@@ -34,6 +34,8 @@ import (
 //	POST /v1/snakey/pair/join/{id}/answer  {"icons":[7 numbers]} the server shows, {"match":true} after comparing, or {} to stop -> {"conf","pin","mamba_key","listed"} or {"error"}
 //	GET  /v1/records   the newest decided connections
 //	POST /v1/rules/check {"text","mode","cursor"} -> parts, problems, suggestions (package rules)
+//	POST /v1/lists/read  {"text"} -> {"list","left_out","left_out_count","converted"} a rule list from a file's text
+//	POST /v1/lists/text  a rule list -> {"text"} the same as a .rules file
 //	POST /v1/test      {"app":"/path","id":"bundle.id","name":"host","dst":"1.2.3.4"} -> verdict
 //	POST /v1/tunnels/{id}/restart  close one tunnel and open it again -> status
 //	GET  /v1/server    the snakey server for other devices (server.go)
@@ -96,6 +98,18 @@ type configAt interface {
 // configMax is the longest configuration taken.
 const configMax = control.MaxBody
 
+// readConfig reads a configuration that is to be saved; false: it was
+// too long, or did not arrive, and that is answered.
+func readConfig(w http.ResponseWriter, r *http.Request) ([]byte, bool) {
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, configMax))
+	if e := (*http.MaxBytesError)(nil); errors.As(err, &e) {
+		fail(w, http.StatusRequestEntityTooLarge, "the settings are too large to save: a rule list has too many rules")
+	} else if err != nil {
+		fail(w, http.StatusBadRequest, err.Error())
+	}
+	return body, err == nil
+}
+
 func handler(d api) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/status", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, d.Status()) })
@@ -123,13 +137,17 @@ func handler(d api) http.Handler {
 			fail(w, http.StatusPreconditionRequired, "say which revision of the settings the change was made from")
 			return
 		}
-		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, configMax))
-		if err != nil {
+		body, ok := readConfig(w, r)
+		if !ok {
+			return
+		}
+		var err error
+		cfg := config.Default()
+		if err := json.Unmarshal(body, cfg); err != nil {
 			fail(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		cfg := config.Default()
-		if err := json.Unmarshal(body, cfg); err != nil {
+		if err := rules.CheckSize(cfg); err != nil {
 			fail(w, http.StatusBadRequest, err.Error())
 			return
 		}
@@ -220,6 +238,31 @@ func handler(d api) http.Handler {
 			})
 		}
 		writeJSON(w, rules.Check(q.Text, o))
+	})
+	// Reads the text of a rule list and writes one as text. Nothing is
+	// saved: the app adds the list through PUT /v1/config. The app also
+	// downloads a list from the web itself, so that the download follows
+	// the policies as the app's other connections do.
+	mux.HandleFunc("POST /v1/lists/read", func(w http.ResponseWriter, r *http.Request) {
+		var q struct{ Text string }
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, configMax)).Decode(&q); err != nil {
+			fail(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		got, err := rules.ReadList(q.Text)
+		if err != nil {
+			fail(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		writeJSON(w, got)
+	})
+	mux.HandleFunc("POST /v1/lists/text", func(w http.ResponseWriter, r *http.Request) {
+		var l config.RuleList
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, configMax)).Decode(&l); err != nil {
+			fail(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		writeJSON(w, map[string]string{"text": rules.ListText(l)})
 	})
 	// Makes this device's snakey key and the tunnel's conf from a
 	// server's invite. Nothing is saved here: the app adds a tunnel
@@ -350,6 +393,7 @@ func handler(d api) http.Handler {
 			var has struct {
 				OpenVPN   json.RawMessage `json:"openvpn"`
 				WireGuard json.RawMessage `json:"wireguard"`
+				Krait     json.RawMessage `json:"krait"`
 			}
 			if err := json.Unmarshal(body, &c); err != nil {
 				fail(w, http.StatusBadRequest, err.Error())
@@ -360,7 +404,7 @@ func handler(d api) http.Handler {
 				c.DropSecrets()
 			}
 			rev := strings.Trim(r.Header.Get("If-Match"), `"`)
-			if err := sv.SetServer(&c, SentParts{OpenVPN: there(has.OpenVPN), WireGuard: there(has.WireGuard)}, rev); err != nil {
+			if err := sv.SetServer(&c, SentParts{OpenVPN: there(has.OpenVPN), WireGuard: there(has.WireGuard), Krait: there(has.Krait)}, rev); err != nil {
 				code := http.StatusBadRequest
 				if errors.Is(err, errServerChanged) {
 					code = http.StatusConflict

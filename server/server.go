@@ -1,5 +1,5 @@
 // Package server runs a snakey server on this device for other devices,
-// as the router does: they connect with Mamba, Cobra, Viper or Boa, and
+// as the router does: they connect with Mamba, Krait, Cobra, Viper or Boa, and
 // what they send goes through this device's policies.
 //
 // The router hands its devices' packets to the Linux kernel (a TUN
@@ -36,6 +36,7 @@ import (
 	"github.com/irisariuan/snakey-protocol/snakey/auth"
 	"github.com/irisariuan/snakey-protocol/snakey/cdn"
 	"github.com/irisariuan/snakey-protocol/snakey/cobra"
+	"github.com/irisariuan/snakey-protocol/snakey/krait"
 	"github.com/irisariuan/snakey-protocol/snakey/mamba"
 	"github.com/irisariuan/snakey-protocol/snakey/shape"
 	"github.com/irisariuan/snakey-protocol/snakey/transport"
@@ -58,6 +59,9 @@ type Options struct {
 	// resolver of the real network. ok false: none, the lookup is
 	// refused.
 	Resolver func() (netip.AddrPort, bool)
+	// Lookup finds a name's address outside the capture (the meeting
+	// point Krait waits at). nil: the system's resolver.
+	Lookup func(ctx context.Context, host string) (netip.Addr, error)
 	// Mark does what Control does, where a mark is enough (Linux): the
 	// WireGuard server then uses wireguard-go's own sockets, which send
 	// many packets per system call. 0: Control.
@@ -89,6 +93,7 @@ type Server struct {
 	ep       *tunnel.Endpoint
 	sessions map[tunnel.Session]Session
 	offload  [2]bool
+	krait    *krait.Server // nil: off
 
 	live   atomic.Pointer[built] // nil: not running
 	invite atomic.Value          // string: the invite devices are told
@@ -194,6 +199,12 @@ type Status struct {
 	WS          bool   `json:"ws,omitempty"`
 	Mamba       int    `json:"mamba_port,omitempty"`
 	Cobra       int    `json:"cobra_port,omitempty"`
+	Krait       bool   `json:"krait"` // always there: apps see whether this helper has Krait
+	// KraitRoom is the server's room at the meeting point, which may
+	// serve only rooms it was told of; KraitOnline: it waits there now, so
+	// devices can find it.
+	KraitRoom   string `json:"krait_room,omitempty"`
+	KraitOnline bool   `json:"krait_online,omitempty"`
 	// GSO and GRO: Mamba's UDP offload works (Linux).
 	GSO      bool      `json:"gso,omitempty"`
 	GRO      bool      `json:"gro,omitempty"`
@@ -239,6 +250,7 @@ func (s *Server) apply(c *config.Server) error {
 	cc := *c
 	cc.Devices = append([]config.ServerDevice(nil), c.Devices...)
 	cc.Routes = append([]string(nil), c.Routes...)
+	cc.KraitSTUN = append([]string(nil), c.KraitSTUN...)
 	c = &cc
 	h, base := hashOf(c, false), hashOf(c, true)
 	inv, ierr := Invite(c, c.Host)
@@ -278,6 +290,18 @@ func (s *Server) apply(c *config.Server) error {
 // announceWait is how long a restarting server gives connected devices to
 // take its new invite.
 var announceWait = time.Second
+
+// Recheck looks whether the server is still at Krait's meeting point,
+// and goes back at once if not: after a sleep, or when the network is
+// back. Sessions go on.
+func (s *Server) Recheck() {
+	s.mu.Lock()
+	k := s.krait
+	s.mu.Unlock()
+	if k != nil {
+		k.Recheck()
+	}
+}
 
 // Rebind starts a running server again on new sockets: on systems where
 // a socket is bound to the network's interface (macOS, Windows), after
@@ -465,7 +489,7 @@ func (s *Server) halt() {
 		s.mu.Lock()
 	}
 	s.live.Store(nil)
-	s.sessions, s.ep, s.allow = nil, nil, nil
+	s.sessions, s.ep, s.allow, s.krait = nil, nil, nil, nil
 }
 
 // start runs c. s.mu is held.
@@ -583,6 +607,26 @@ func (s *Server) start(c *config.Server) (func(), error) {
 		gso, gro := ms.Offload()
 		s.offload = [2]bool{gso, gro}
 	}
+	var ks *krait.Server
+	if c.Krait {
+		// On any free UDP port: nothing has to know or open it. This only
+		// starts it; that the meeting point cannot be reached shows in
+		// the status.
+		var lookup func(context.Context, string) ([]netip.Addr, error)
+		if s.o.Lookup != nil {
+			lookup = func(ctx context.Context, host string) ([]netip.Addr, error) {
+				a, err := s.o.Lookup(ctx, host)
+				return []netip.Addr{a}, err
+			}
+		}
+		ks, err = krait.Listen(krait.Config{Meet: c.KraitMeet, STUN: c.KraitSTUN, Key: b.mkey, Passthrough: c.Passthrough,
+			Control: s.o.Control, Lookup: lookup, Device: mambaDevice}, ep)
+		if err != nil {
+			closeAll()
+			return nil, fmt.Errorf("Krait: %w", err)
+		}
+		closers = append(closers, func() { ks.Close() })
+	}
 	if c.CobraPort != 0 {
 		cs, err := cobra.Listen(":"+strconv.Itoa(c.CobraPort), cobra.Config{Key: b.mkey, Passthrough: c.Passthrough, Control: s.o.Control, Device: mambaDevice}, ep)
 		if err != nil {
@@ -619,9 +663,9 @@ func (s *Server) start(c *config.Server) (func(), error) {
 	}
 	// Up: devices are named and the session handlers find the server.
 	s.live.Store(b)
-	s.allow, s.ep = allow, ep
-	s.o.Logf("snakey server listening: network %s, Viper %v (UDP %d), Boa %v (TCP %d), Mamba %d, Cobra %d, %d device(s)",
-		b.gw, !c.NoViper, c.Port, c.WS, c.Port, c.MambaPort, c.CobraPort, len(b.devs))
+	s.allow, s.ep, s.krait = allow, ep, ks
+	s.o.Logf("snakey server listening: network %s, Viper %v (UDP %d), Boa %v (TCP %d), Mamba %d, Krait %v, Cobra %d, %d device(s)",
+		b.gw, !c.NoViper, c.Port, c.WS, c.Port, c.MambaPort, c.Krait, c.CobraPort, len(b.devs))
 	return func() {
 		closeListeners := closers
 		closers = nil
@@ -653,6 +697,12 @@ func (s *Server) Status() Status {
 	if c := s.conf; c != nil {
 		st.On = true
 		st.Port, st.Viper, st.WS, st.Mamba, st.Cobra = c.Port, !c.NoViper, c.WS, c.MambaPort, c.CobraPort
+		if st.Krait = c.Krait; c.Krait {
+			if k, err := mamba.ParseKey(c.MambaKey); err == nil {
+				st.KraitRoom = krait.Room(k)
+			}
+			st.KraitOnline = s.krait != nil && s.krait.Online()
+		}
 		if gw, err := gateway(c); err == nil {
 			st.Address = gw.String()
 		}

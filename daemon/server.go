@@ -63,7 +63,7 @@ type ServerView struct {
 func (d *Daemon) newServer() {
 	d.srvID = rand.Text()
 	d.awake = newAwake(d.lostAwake)
-	o := server.Options{Handler: d.eng, Resolver: d.serverResolver, Logf: d.logf}
+	o := server.Options{Handler: d.eng, Resolver: d.serverResolver, Lookup: d.lookup, Logf: d.logf}
 	if lc, ok := d.sys.(platform.ListenControl); ok {
 		o.Control = lc.ListenControl
 	}
@@ -236,8 +236,9 @@ func (d *Daemon) Server() ServerView {
 // serverRevision names the configuration as it is now. d.mu is held.
 func (d *Daemon) serverRevision() string { return fmt.Sprintf("%s-%d", d.srvID, d.srvRev) }
 
-// SentParts are the parts of the configuration a PUT had.
-type SentParts struct{ OpenVPN, WireGuard bool }
+// SentParts are the parts of the configuration a PUT had. Those it lacks
+// (an older app does not know them) stay as they are.
+type SentParts struct{ OpenVPN, WireGuard, Krait bool }
 
 var errServerChanged = errors.New("the server's settings changed meanwhile: read them again and redo the change")
 
@@ -270,6 +271,10 @@ func (d *Daemon) SetServer(c *config.Server, sent SentParts, revision string) er
 	}
 	if !sent.WireGuard {
 		c.WireGuard = cloneServer(old).WireGuard
+	}
+	if !sent.Krait {
+		was := cloneServer(old)
+		c.Krait, c.KraitMeet, c.KraitSTUN = was.Krait, was.KraitMeet, was.KraitSTUN
 	}
 	c.WireGuard.Clients = slices.Clone(old.WireGuard.Clients)
 	c.WireGuard.LastAddress = old.WireGuard.LastAddress
@@ -410,8 +415,9 @@ func (d *Daemon) serverStatus() *server.Status {
 	}
 	st := d.srv.Status()
 	// The invite holds the knock key and Boa's path: only GET
-	// /v1/server gives it out, not the status every app polls.
-	st.Invite = ""
+	// /v1/server gives it out, not the status every app polls. The same
+	// for Krait's room.
+	st.Invite, st.KraitRoom = "", ""
 	return &st
 }
 

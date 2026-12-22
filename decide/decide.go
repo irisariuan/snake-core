@@ -32,6 +32,14 @@ type Flow struct {
 	// At is the key of the saved router whose network the device is on,
 	// "" away: each policy's action for that place applies.
 	At string
+	// Sessions is what if:, route: and drop[...]: rules remember; nil:
+	// nothing is open and nothing was decided before.
+	Sessions *Sessions
+	// Opening: the connection is about to be opened, so what the rules
+	// decide is remembered. Not set by who only asks.
+	Opening bool
+	// Lookup: the name is being looked up (there is no Dst yet).
+	Lookup bool
 }
 
 // Verdict is where a flow goes.
@@ -100,9 +108,12 @@ type dest struct {
 	// routes: there are destinations to route. Without any, a policy
 	// with apps takes the whole app.
 	routes bool
-	// Drop rules written for a router: switches are left out (set=0,
-	// set=toggle), pretends refuse at once like the others (type=pretend).
-	switches, pretends bool
+	// steps are the if:, route: and drop[...]: rules (sessions.go), taken
+	// out of set.
+	steps steps
+	// Rules written for a router: pretends refuse at once like the others
+	// (type=pretend), shares name a device or group (share=).
+	pretends, shares bool
 	// asns are the network numbers in the rules, noList those whose
 	// ranges are not known yet: their rules do nothing.
 	asns, noList []int
@@ -116,13 +127,15 @@ func newDest(prefix string, domains []string, asns []int, cidrs []string, asn AS
 		d.excl = append(d.excl, netRule{pfx: pfx, rule: "!" + pfx.String()})
 	}
 	d.set, _ = match.Compile(domains)
-	d.localDrops()
-	// Steps start sessions, which the client does not keep. Left in, the
-	// names of a route: rule or of a then:, else: or finally: part would
-	// match without going anywhere and hide the plain rules for them. The
-	// names after if: match without Steps: like on a router they are
-	// routed like plain rules.
+	// Left in the set, the names of these rules would match there without
+	// going anywhere and hide the plain rules for them.
+	d.steps = newSteps(d.set.Steps)
 	d.set.Steps = nil
+	d.shares, d.pretends = d.steps.notes()
+	for _, p := range d.set.Drop {
+		d.pretends = d.pretends || p.Opts.Type == match.TypePretend
+	}
+	d.pretends = d.pretends || slices.Contains(d.set.DropCIDRTypes, match.TypePretend) || slices.Contains(d.set.DropASNTypes, match.TypePretend)
 	for _, s := range cidrs {
 		if pfx, err := config.ParsePrefix(s); err == nil {
 			d.nets = append(d.nets, netRule{pfx: pfx, rule: "cidr:" + pfx.String()})
@@ -139,35 +152,15 @@ func newDest(prefix string, domains []string, asns []int, cidrs []string, asn AS
 	for _, n := range d.set.DropASNs {
 		d.drops = d.asnRule(d.drops, asn, n, "drop:asn:")
 	}
-	d.routes = len(d.set.Include)+len(d.set.Session)+len(cidrs)+len(asns) > 0
+	d.routes = len(d.set.Include)+len(d.set.Session)+len(cidrs)+len(asns) > 0 || d.steps.route()
 	return d
 }
 
-// localDrops makes drop[ttl=...] rules plain drop rules. On a router they
-// block for the device that looked the name up; that device is this one.
-// Rules that switch such a block off (set=0) or over (set=toggle) at each
-// lookup are left out: the client keeps no such state.
-func (d *dest) localDrops() {
-	drops := d.set.Drop[:0]
-	for _, p := range d.set.Drop {
-		if m := p.Opts.SetMode(); m == match.SetOff || m == match.SetToggle {
-			d.switches = true
-			continue
-		}
-		p.Opts = match.Opts{Type: p.Opts.Type}
-		d.pretends = d.pretends || p.Opts.Type == match.TypePretend
-		drops = append(drops, p)
-	}
-	d.set.Drop = drops
-	d.pretends = d.pretends || slices.Contains(d.set.DropCIDRTypes, match.TypePretend) || slices.Contains(d.set.DropASNTypes, match.TypePretend)
-}
-
 // acts: there are destinations to route or to refuse. Comments do
-// nothing, and exclusions only take away from the policy. Rules the
-// client does not apply count: the policy is about every app's traffic.
+// nothing, and exclusions only take away from the policy.
 func (d *dest) acts() bool {
 	s := d.set
-	return d.routes || d.switches || len(s.Drop)+len(s.DropASNs)+len(s.DropCIDRs)+len(s.Routes) > 0
+	return d.routes || len(d.steps.list)+len(s.Drop)+len(s.DropASNs)+len(s.DropCIDRs) > 0
 }
 
 // newScopes groups the site rules for single apps by app. tagged are the
@@ -284,10 +277,10 @@ func New(c *config.Config, asn ASNPrefixes) *Engine {
 			e.Unsupported = append(e.Unsupported, p.Name+": "+config.UnknownTag(t).Error())
 		}
 		pol.base = len(pol.apps) > 0 || p.AllTraffic || pol.acts() || !limited && len(scoped) == 0
-		switches, pretends, noList := pol.switches, pol.pretends, pol.noList
+		pretends, noList := pol.pretends, pol.noList
 		e.ASNs = append(e.ASNs, pol.asns...)
 		for _, s := range pol.scopes {
-			switches, pretends = switches || s.switches, pretends || s.pretends
+			pretends = pretends || s.pretends
 			noList = append(noList, s.noList...)
 			e.ASNs = append(e.ASNs, s.asns...)
 		}
@@ -299,18 +292,11 @@ func New(c *config.Config, asn ASNPrefixes) *Engine {
 			}
 			e.Unsupported = append(e.Unsupported, p.Name+": "+strings.Join(names, ", ")+": not applied until the address list is downloaded")
 		}
-		if switches {
-			e.Unsupported = append(e.Unsupported, p.Name+": drop rules with set=0 or set=toggle are not applied on this device")
+		if pol.shares {
+			e.Unsupported = append(e.Unsupported, p.Name+": share= with a device or a group is not applied on this device")
 		}
 		if pretends {
 			e.Unsupported = append(e.Unsupported, p.Name+": drop rules with type=pretend refuse at once on this device")
-		}
-		// Conditional and route: rules need per-device session state the
-		// client does not keep yet.
-		if pol.set.HasConds() {
-			e.Unsupported = append(e.Unsupported, p.Name+": if:/route: rules are not applied on this device yet; names after if: are still routed")
-		} else if len(pol.set.Routes) > 0 {
-			e.Unsupported = append(e.Unsupported, p.Name+": if:/route: rules are not applied on this device yet")
 		}
 		e.pols = append(e.pols, pol)
 	}
@@ -330,6 +316,14 @@ func (d *dest) asnRule(rules []netRule, asn ASNPrefixes, n int, prefix string) [
 	}
 	d.noList = append(d.noList, n)
 	return rules
+}
+
+// runs: the policy is on, by the profile that runs or its own switch.
+func (p *policy) runs(prof *config.Profile) bool {
+	if prof != nil {
+		return prof.Has(p.p.ID)
+	}
+	return p.own
 }
 
 func anyApp(rules []config.AppRule, a config.App) bool {
@@ -376,8 +370,10 @@ const (
 
 // matchDests finds the rule for the flow in the destination rules of an app,
 // in the router's order: an exclusion in any of them leaves the flow to
-// later policies, then drop rules come before include rules.
-func matchDests(ds []*dest, f Flow) (string, found) {
+// later policies, then drop rules come before include rules. if:, route:
+// and drop[...]: rules do one or the other (steps); when they say nothing
+// the other rules for the name do.
+func matchDests(policy int, ds []*dest, f Flow) (string, found) {
 	var buf [4]match.Result
 	res := buf[:0]
 	for _, d := range ds {
@@ -393,6 +389,23 @@ func matchDests(ds []*dest, f Flow) (string, found) {
 		}
 		res = append(res, r)
 	}
+	// What the steps of each say.
+	type said struct {
+		rule string
+		what found
+	}
+	var sbuf [4]said
+	say := sbuf[:0]
+	for i, d := range ds {
+		var x said
+		if _, drop := inNets(d.drops, f.Dst); !drop && !(res[i].Matched && res[i].Drop) {
+			list, drops := d.steps.matching(f.Names)
+			if drops || !beforeSteps(res[i]) {
+				x.rule, x.what = d.steps.decide(f.Sessions, policy, f, list)
+			}
+		}
+		say = append(say, x)
+	}
 	for i, d := range ds {
 		if res[i].Matched && res[i].Drop {
 			return d.prefix + res[i].Rule, foundDrop
@@ -400,8 +413,14 @@ func matchDests(ds []*dest, f Flow) (string, found) {
 		if rule, ok := inNets(d.drops, f.Dst); ok {
 			return d.prefix + rule, foundDrop
 		}
+		if say[i].what == foundDrop {
+			return d.prefix + say[i].rule, foundDrop
+		}
 	}
 	for i, d := range ds {
+		if say[i].what == foundRoute {
+			return d.prefix + say[i].rule, foundRoute
+		}
 		// On one device a session: rule is a plain rule: the device
 		// that looked the name up is this one.
 		if res[i].Matched {
@@ -436,7 +455,7 @@ func (e *Engine) Decide(f Flow) Verdict {
 	prof, _ := e.cfg.ProfileAt(f.At)
 	for i := range e.pols {
 		p := &e.pols[i]
-		if prof != nil && !prof.Has(p.p.ID) || prof == nil && !p.own {
+		if !p.runs(prof) {
 			continue
 		}
 		var buf [4]*dest
@@ -449,7 +468,7 @@ func (e *Engine) Decide(f Flow) Verdict {
 		if rule := p.leak(f, tunnelled, e.dot != config.BlockNever, e.doh != config.BlockNever); rule != "" {
 			return e.verdict(p, f, config.Place{Action: config.ActionBlock}, rule)
 		}
-		switch rule, what := matchDests(dests, f); what {
+		switch rule, what := matchDests(p.p.ID, dests, f); what {
 		case foundLeave:
 			// A later policy can still match it.
 			continue

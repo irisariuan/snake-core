@@ -15,7 +15,7 @@ import (
 )
 
 // Server is the snakey server this computer runs for other devices, as
-// a router does: they connect with Mamba, Cobra, Viper or Boa, and their
+// a router does: they connect with Mamba, Krait, Cobra, Viper or Boa, and their
 // connections go through this device's policies (match them with
 // device:NAME app rules). Package server runs it; the keys are made
 // there when the server is first switched on.
@@ -29,7 +29,8 @@ type Server struct {
 	// Host is the name or address devices dial, put into the invite.
 	Host string `json:"host,omitempty"`
 	// Cert and Key are the server's key pair (PEM), KnockKey Viper's
-	// knock secret, MambaKey the Mamba and Cobra private key.
+	// knock secret, MambaKey the private key of Mamba, Krait and
+	// Cobra.
 	Cert     string `json:"cert,omitempty"`
 	Key      string `json:"key,omitempty"`
 	KnockKey string `json:"knock_key,omitempty"`
@@ -44,7 +45,16 @@ type Server struct {
 	// MambaPort and CobraPort: 0 leaves that protocol off.
 	MambaPort int `json:"mamba_port,omitempty"`
 	CobraPort int `json:"cobra_port,omitempty"`
-	// Passthrough: Mamba and Cobra encrypt only the headers of packets
+	// Krait lets devices connect with no port open or forwarded: both
+	// sides find each other through the meeting point at KraitMeet
+	// (https://…), which carries no traffic. KraitSTUN are the servers
+	// that tell a side its public address, host:port (none: Cloudflare's).
+	// Krait is always written: a PUT without it comes from an app that
+	// does not know Krait, and changes nothing about it.
+	Krait     bool     `json:"krait"`
+	KraitMeet string   `json:"krait_meet,omitempty"`
+	KraitSTUN []string `json:"krait_stun,omitempty"`
+	// Passthrough: Mamba, Krait and Cobra encrypt only the headers of packets
 	// that are already encrypted (TLS, QUIC). Off by default.
 	Passthrough bool `json:"passthrough,omitempty"`
 	// Congestion is Viper's congestion control for what the server
@@ -182,7 +192,7 @@ type GatewayDevice struct {
 type ServerDevice struct {
 	Name string `json:"name"`
 	// Pin is the device's key pin, MambaKey its Mamba public key (""
-	// keeps it off Mamba and Cobra).
+	// keeps it off Mamba, Krait and Cobra).
 	Pin      string `json:"pin"`
 	MambaKey string `json:"mamba_key,omitempty"`
 	// Address is its tunnel address ("": the next free one, given when
@@ -249,6 +259,9 @@ func (s *Server) Save(path string) error {
 	return os.Rename(tmp.Name(), path)
 }
 
+// UsesMambaKey: a protocol is on that knows devices by their Mamba key.
+func (s *Server) UsesMambaKey() bool { return s.MambaPort != 0 || s.CobraPort != 0 || s.Krait }
+
 // Public is the server without its private keys, for apps.
 func (s Server) Public() Server {
 	s.Key, s.KnockKey, s.MambaKey = "", "", ""
@@ -260,6 +273,7 @@ func (s Server) Public() Server {
 	s.Gateway.Devices = append([]GatewayDevice(nil), s.Gateway.Devices...)
 	s.Devices = append([]ServerDevice(nil), s.Devices...)
 	s.Routes = append([]string(nil), s.Routes...)
+	s.KraitSTUN = append([]string(nil), s.KraitSTUN...)
 	return s
 }
 

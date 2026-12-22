@@ -174,6 +174,7 @@ func TestControlByPairedDevice(t *testing.T) {
 	}
 	// What it may do besides; the answers are the local API's own.
 	for p, want := range map[string]int{`POST /v1/test {"name":"example.com"}`: 200, `POST /v1/rules/check {"text":"app:/no/such/program"}`: 200,
+		`POST /v1/lists/read {"text":"a.example"}`: 200, `POST /v1/lists/text {"name":"x","domains":["a.example"]}`: 200,
 		`POST /v1/home/check {}`: 200, `POST /v1/home/copies {}`: 502, `GET /v1/home/copies `: 502, `POST /v1/snakey/import {}`: 400,
 		`GET /v1/snakey/pair/nearby `: 200, `POST /v1/snakey/pair/join {}`: 400, `POST /v1/snakey/pair/join/x/answer {}`: 404} {
 		f := strings.SplitN(p, " ", 3)
@@ -571,6 +572,36 @@ func TestControllerSetsNoKeys(t *testing.T) {
 	call("PUT", "/v1/server", `{"on":false,"knock_key":"`+k+`"}`)
 	if b, _ := os.ReadFile(config.ServerPath(d.path)); !strings.Contains(string(b), k) {
 		t.Errorf("the app's key was not saved: %s", b)
+	}
+}
+
+// An app that does not know Krait leaves it as it is.
+func TestOldAppKeepsKrait(t *testing.T) {
+	_, call := controlDaemon(t, config.Default())
+	var v struct {
+		Config config.Server `json:"config"`
+	}
+	put := func(body string) {
+		t.Helper()
+		call("PUT", "/v1/server", body)
+		_, b := call("GET", "/v1/server", "")
+		v.Config = config.Server{}
+		if err := json.Unmarshal([]byte(b), &v); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put(`{"on":false,"krait":true,"krait_meet":"https://meet.example.org","krait_stun":["stun.example.org:3478"]}`)
+	put(`{"on":false,"host":"vpn.example.org"}`)
+	if c := v.Config; !c.Krait || c.KraitMeet != "https://meet.example.org" || len(c.KraitSTUN) != 1 || c.Host != "vpn.example.org" {
+		t.Errorf("after an old app's PUT: %+v", c)
+	}
+	// What this version's own programs send for "off" is not left out.
+	off := v.Config
+	off.Krait = false
+	b, _ := json.Marshal(off)
+	put(string(b))
+	if v.Config.Krait {
+		t.Error("Krait could not be switched off")
 	}
 }
 
