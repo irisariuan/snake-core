@@ -173,6 +173,12 @@ type fwIn struct {
 //   - Packets from them may arrive only on their own interface: pf
 //     does not tie a source address to an interface, and a device on
 //     one could pose as another interface's.
+//   - A device may send only as one of its interface's devices, unless
+//     the packet is for this computer itself (its addresses there, a
+//     broadcast, a multicast): with another source, this computer's own
+//     included, it would be forwarded unseen by the rules above, past
+//     the policies where a route leads around the capture (tunnel
+//     endpoints). Linux and Windows drop such packets too.
 //   - Packets to them may arrive only from lan or the capture: macOS
 //     forwards between all interfaces, and other networks may not reach
 //     the devices through this computer.
@@ -183,18 +189,23 @@ type fwIn struct {
 //     device could inject into this computer's own connections.
 func pfRules(ins []fwIn, capture string, self netip.Addr) string {
 	var b strings.Builder
-	devs := make([]string, len(ins))
 	for i, in := range ins {
-		var d, ns []string
+		var d, ns, here []string
 		for _, n := range in.Nets {
 			d = append(d, n.String())
 			ns = append(ns, n.String())
 		}
 		for _, a := range in.Own {
 			d = append(d, "!"+a.String())
+			here = append(here, a.String())
 		}
-		devs[i] = strings.Join(d, ", ")
-		fmt.Fprintf(&b, "table <snake-gw-devs%d> const { %s }\ntable <snake-gw-nets%d> const { %s }\n", i, devs[i], i, strings.Join(ns, ", "))
+		here = append(here, "224.0.0.0/4", "255.255.255.255")
+		for _, t := range []struct {
+			name  string
+			addrs []string
+		}{{"devs", d}, {"nets", ns}, {"here", here}} {
+			fmt.Fprintf(&b, "table <snake-gw-%s%d> const { %s }\n", t.name, i, strings.Join(t.addrs, ", "))
+		}
 	}
 	// Before any pass: the order of ins must not matter. The capture
 	// never sends with a device's source (it answers a device as the
@@ -202,6 +213,7 @@ func pfRules(ins []fwIn, capture string, self netip.Addr) string {
 	// these drop nothing it sends.
 	for i, in := range ins {
 		fmt.Fprintf(&b, "block drop in quick on ! %s inet from <snake-gw-devs%d>\n", in.Lan, i)
+		fmt.Fprintf(&b, "block drop in quick on %s inet from ! <snake-gw-devs%d> to ! <snake-gw-here%d>\n", in.Lan, i, i)
 	}
 	for i, in := range ins {
 		fmt.Fprintf(&b, `block drop out quick on ! %s inet from <snake-gw-devs%d> to ! <snake-gw-nets%d>
