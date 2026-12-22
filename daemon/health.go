@@ -439,7 +439,9 @@ func probeTunnel(ctx context.Context, tun engine.Tunnel) (time.Duration, error) 
 		cancel()
 		if derr == nil {
 			c.Close()
-			return time.Since(start), nil
+			// Never 0, which means not measured: Windows' clock moves in
+			// steps of up to 15 ms.
+			return max(time.Since(start), 100*time.Microsecond), nil
 		}
 		if err = derr; errors.Is(derr, context.DeadlineExceeded) {
 			err = fmt.Errorf("no answer within %v", probeWait)
