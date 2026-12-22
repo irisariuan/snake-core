@@ -1,33 +1,34 @@
-// Package flows takes connections from Apple's network extension: the
+// Package flows takes TCP connections from Apple's network extension: the
 // Mac app's transparent proxy (NETransparentProxyProvider in
-// snake-app/mac/Extension), which the system hands every connection a
-// program opens. It is the other way into the engine beside package
-// capture, which makes connections out of a virtual interface's packets.
+// snake-app/mac/Extension), which the system hands the connections that
+// programs open.
+//
+// It works beside the virtual interface (package capture), never instead
+// of it. What the extension knows better is whose a connection is and
+// the name it was opened by; and the system's own TCP carries the
+// program's side. Whatever does not come this way goes through the
+// virtual interface as ever, under the same policies: UDP, lookups,
+// connections older than the extension, and all of them when the
+// extension is off, ends, or does not get an answer. (A socket the
+// extension has once left alone never comes back to it, xnu
+// flow_divert.c SOF1_FLOW_DIVERT_SKIP: so it must not be the only way.)
 //
 // The extension decides nothing itself. It opens one stream on the
-// helper's flow socket per connection, says whose it is and where it
-// goes, and is told what to do. Each message is one line of JSON:
+// helper's flow socket per connection and asks. Messages are lines of
+// JSON:
 //
-//	-> {"v":1,"kind":"tcp","pid":812,"id":"com.apple.curl","host":"example.org","dst":"93.184.215.14:443"}
-//	<- {"do":"pass"}    leave it to the system: it goes out as if there were no Snake
-//	<- {"do":"take"}    keep it; for tcp one of these follows:
+//	-> {"v":1,"pid":812,"host":"example.org","dst":"93.184.215.14:443"}
+//	<- {"do":"pass"}    leave it to the system (and so to the virtual interface)
+//	<- {"do":"take"}    keep it; one of these follows:
 //	<- {"do":"open"}    the way out is open: answer the program
 //	<- {"do":"refuse"}  refuse the program
 //	-> {"do":"opened"}  after open: the program's data follows, both ways
 //
-// The first answer (pass or take) comes at once, since the system waits
-// for it. After take of a udp flow both ways carry datagrams, each with
-// the far address it goes to or comes from (see appendDatagram).
-//
-// One more stream stays open for as long as the extension runs:
-//
-//	-> {"v":1,"kind":"hello"}
-//	<- {"do":"hello"}
+// The first answer comes at once, since the system waits for it.
 package flows
 
 import (
 	"bufio"
-	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -43,40 +44,35 @@ import (
 	"github.com/irisariuan/snake-core/config"
 )
 
-// Version of the messages; a flow of another version is refused.
+// Version of the messages. A connection of another version is passed.
 const Version = 1
 
 // Handler takes the connections (engine.Engine).
 type Handler interface {
-	capture.Handler
-	// Pass reports whether a new connection may be left to the system:
-	// it would go out directly, unchanged. It must not wait for anything.
-	Pass(network string, src, dst netip.AddrPort) bool
-	// Learn says that a program connects to addr by this name.
-	Learn(addr netip.Addr, name string)
+	// Captures reports whether a connection to dst is one that the
+	// virtual interface would get too. It must not wait for anything.
+	Captures(dst netip.AddrPort) bool
+	// Flow handles a connection as capture.Handler's TCP does, for a
+	// program that is known. name is the name the program connects to
+	// ("": it gave an address).
+	Flow(app config.App, name string, dst netip.AddrPort, accept func() (net.Conn, error), reject func())
 }
 
 // Server answers the extension.
 type Server struct {
 	// AppOf finds the program with a process id.
-	AppOf func(pid int) config.App
-	// Changed, when set, is called when the extension came or went.
-	// Set it before Serve.
-	Changed func()
-	Logf    func(string, ...any)
+	AppOf func(pid int) (config.App, bool)
+	Logf  func(string, ...any)
 
 	mu    sync.Mutex
 	h     Handler
-	hold  bool
-	turn  chan struct{} // closed and replaced when h or hold changes
-	hello int
-	apps  map[netip.AddrPort]config.App
-	next  uint64
+	taken map[net.Conn]struct{} // of h
+	odd   sync.Once
 }
 
 // NewServer makes a server that passes everything until Route.
-func NewServer(appOf func(pid int) config.App) *Server {
-	return &Server{AppOf: appOf, Logf: func(string, ...any) {}, turn: make(chan struct{}), apps: map[netip.AddrPort]config.App{}}
+func NewServer(appOf func(pid int) (config.App, bool)) *Server {
+	return &Server{AppOf: appOf, Logf: func(string, ...any) {}, taken: map[net.Conn]struct{}{}}
 }
 
 // Listen opens the flow socket. Only root may use it: the extension runs
@@ -110,54 +106,52 @@ func (s *Server) Serve(ln net.Listener) error {
 	}
 }
 
-// Connected reports whether the extension runs.
-func (s *Server) Connected() bool {
+// Route hands new connections to h; nil passes them all. The connections
+// of the handler before it end, as they do with the virtual interface.
+func (s *Server) Route(h Handler) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.hello > 0
+	old := s.taken
+	s.h, s.taken = h, map[net.Conn]struct{}{}
+	s.mu.Unlock()
+	for c := range old {
+		c.Close()
+	}
 }
 
-func (s *Server) set(h Handler, hold bool) {
+// takenMax connections may come this way at once; more go through the
+// virtual interface, which costs no file descriptor for the program's
+// side.
+const takenMax = 2048
+
+// take notes that h has c; false: h is not the handler any more, or
+// there are too many.
+func (s *Server) take(h Handler, c net.Conn) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.h, s.hold = h, hold
-	close(s.turn)
-	s.turn = make(chan struct{})
+	if s.h != h || len(s.taken) >= takenMax {
+		return false
+	}
+	s.taken[c] = struct{}{}
+	return true
 }
 
-// Route hands new connections to h.
-func (s *Server) Route(h Handler) { s.set(h, false) }
-
-// Off passes every new connection.
-func (s *Server) Off() { s.set(nil, false) }
-
-// Hold keeps new connections waiting for Route, so none slips past the
-// policies while the engine is exchanged. After Off they are refused:
-// the program tries again.
-func (s *Server) Hold() { s.set(nil, true) }
-
-// App is the program of a flow, by the source address the flow was given
-// to the handler with.
-func (s *Server) App(src netip.AddrPort) config.App {
+func (s *Server) leave(c net.Conn) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.apps[src]
+	delete(s.taken, c)
 }
 
 type message struct {
-	V    int    `json:"v"`
-	Kind string `json:"kind"`
-	PID  int    `json:"pid"`
-	ID   string `json:"id"`
-	Host string `json:"host"`
-	Dst  string `json:"dst"`
-	Do   string `json:"do"`
+	V    int    `json:"v,omitempty"`
+	PID  int    `json:"pid,omitempty"`
+	Host string `json:"host,omitempty"`
+	Dst  string `json:"dst,omitempty"`
+	Do   string `json:"do,omitempty"`
 }
 
 const (
-	helloWait = 5 * time.Second
+	askWait   = 5 * time.Second
 	openWait  = 10 * time.Second
-	holdWait  = 10 * time.Second
 	writeWait = 10 * time.Second
 	lineMax   = 16 << 10
 )
@@ -181,79 +175,22 @@ func say(c net.Conn, do string) error {
 
 func (s *Server) serve(c net.Conn) {
 	r := bufio.NewReaderSize(c, lineMax)
-	c.SetReadDeadline(time.Now().Add(helloWait))
+	c.SetReadDeadline(time.Now().Add(askWait))
 	m, err := readLine(r)
 	if err != nil {
 		return
 	}
 	c.SetReadDeadline(time.Time{})
-	if m.V != Version {
-		s.Logf("the extension speaks version %d, not %d: update the app and the helper together", m.V, Version)
-		say(c, "take")
-		say(c, "refuse")
-		return
-	}
-	if m.Kind == "hello" {
-		s.serveHello(c, r)
-		return
-	}
-	dst, err := netip.ParseAddrPort(m.Dst)
-	if err != nil || (m.Kind != "tcp" && m.Kind != "udp") {
-		say(c, "take")
-		say(c, "refuse")
-		return
-	}
-	dst = netip.AddrPortFrom(dst.Addr().Unmap(), dst.Port())
-	if m.PID == os.Getpid() || stays(dst.Addr()) {
+	h, app, dst, ok := s.wants(m)
+	if !ok || !s.take(h, c) {
 		say(c, "pass")
 		return
 	}
-	app := s.AppOf(m.PID)
-	app.ID = m.ID
-	// What the helper starts (its OpenVPN server) is its own.
-	if slices.Contains(app.ParentPIDs, os.Getpid()) {
-		say(c, "pass")
+	defer s.leave(c)
+	if say(c, "take") != nil {
 		return
 	}
-	s.mu.Lock()
-	h, hold, turn := s.h, s.hold, s.turn
-	s.mu.Unlock()
-	took := false
-	if hold {
-		if say(c, "take") != nil {
-			return
-		}
-		took = true
-		h = s.await(turn)
-		if h == nil {
-			say(c, "refuse")
-			return
-		}
-	}
-	if h == nil {
-		say(c, "pass")
-		return
-	}
-	src := s.enter(app)
-	defer s.leave(src)
-	// For a lookup the name is the one asked for, not the resolver's.
-	if m.Host != "" && dst.Port() != 53 {
-		h.Learn(dst.Addr(), m.Host)
-	}
-	if !took {
-		if h.Pass(m.Kind, src, dst) {
-			say(c, "pass")
-			return
-		}
-		if say(c, "take") != nil {
-			return
-		}
-	}
-	if m.Kind == "udp" {
-		s.serveUDP(h, src, c, r)
-		return
-	}
-	h.TCP(src, dst, func() (net.Conn, error) {
+	h.Flow(app, m.Host, dst, func() (net.Conn, error) {
 		if err := say(c, "open"); err != nil {
 			return nil, fmt.Errorf("%w (%v)", capture.ErrAbandoned, err)
 		}
@@ -267,76 +204,35 @@ func (s *Server) serve(c net.Conn) {
 	}, func() { say(c, "refuse") })
 }
 
-// await waits for Route after Hold; nil: it did not come.
-func (s *Server) await(turn <-chan struct{}) Handler {
-	end := time.NewTimer(holdWait)
-	defer end.Stop()
-	for {
-		select {
-		case <-turn:
-		case <-end.C:
-			return nil
-		}
-		s.mu.Lock()
-		h, hold, t := s.h, s.hold, s.turn
-		s.mu.Unlock()
-		if !hold {
-			return h
-		}
-		turn = t
-	}
-}
-
-func (s *Server) serveHello(c net.Conn, r *bufio.Reader) {
-	if say(c, "hello") != nil {
+// wants tells whether a connection is one for the handler; if not, it is
+// passed.
+func (s *Server) wants(m message) (h Handler, app config.App, dst netip.AddrPort, ok bool) {
+	s.mu.Lock()
+	h = s.h
+	s.mu.Unlock()
+	if h == nil {
 		return
 	}
-	s.count(1)
-	defer s.count(-1)
-	io.Copy(io.Discard, r) // until the extension ends
-}
-
-func (s *Server) count(n int) {
-	s.mu.Lock()
-	before := s.hello > 0
-	s.hello += n
-	changed := before != (s.hello > 0)
-	s.mu.Unlock()
-	if changed && s.Changed != nil {
-		s.Changed()
+	if m.V != Version {
+		s.odd.Do(func() {
+			s.Logf("the network extension speaks version %d, not %d, and is not used: update the app and the helper together", m.V, Version)
+		})
+		return
 	}
+	dst, err := netip.ParseAddrPort(m.Dst)
+	if err != nil || m.PID <= 0 || m.PID == os.Getpid() {
+		return
+	}
+	dst = netip.AddrPortFrom(dst.Addr().Unmap(), dst.Port())
+	if a := dst.Addr(); !a.IsGlobalUnicast() || !h.Captures(dst) {
+		return
+	}
+	// What the helper starts (its OpenVPN server) is its own.
+	app, ok = s.AppOf(m.PID)
+	return h, app, dst, ok && !slices.Contains(app.ParentPIDs, os.Getpid())
 }
 
-// stays: addresses that never went through the virtual interface either
-// (this computer, the link, multicast).
-func stays(a netip.Addr) bool {
-	return a.IsLoopback() || a.IsMulticast() || a.IsLinkLocalUnicast() || a.IsUnspecified() ||
-		a == netip.AddrFrom4([4]byte{255, 255, 255, 255})
-}
-
-// flowNet is where the flows' source addresses are from. The extension
-// is not told the program's port, so each flow gets an address of its
-// own, which only names it (App).
-var flowNet = netip.MustParseAddr("fd53:6e61:6b65:f::")
-
-func (s *Server) enter(app config.App) netip.AddrPort {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.next++
-	b := flowNet.As16()
-	binary.BigEndian.PutUint64(b[8:], s.next)
-	src := netip.AddrPortFrom(netip.AddrFrom16(b), 1)
-	s.apps[src] = app
-	return src
-}
-
-func (s *Server) leave(src netip.AddrPort) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	delete(s.apps, src)
-}
-
-// stream is the program's side of a TCP connection.
+// stream is the program's side of a connection.
 type stream struct {
 	net.Conn
 	r *bufio.Reader

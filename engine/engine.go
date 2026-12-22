@@ -91,6 +91,9 @@ func (r *Record) took() {
 type Stats struct {
 	Direct, Tunnel, Blocked, Failed uint64
 	DNS                             uint64
+	// Extension counts the connections that came by Flow; they are
+	// counted above as well.
+	Extension uint64
 }
 
 // Engine implements capture.Handler.
@@ -141,7 +144,7 @@ type Engine struct {
 	// clients: see SetClients.
 	clients atomic.Pointer[func(netip.Addr) bool]
 
-	direct, tunnel, blocked, failed, dns atomic.Uint64
+	direct, tunnel, blocked, failed, dns, extension atomic.Uint64
 
 	rmu  sync.Mutex
 	recs []Record
@@ -415,7 +418,7 @@ func (e *Engine) Paused() (Pause, bool) {
 
 // Stats returns the totals.
 func (e *Engine) Stats() Stats {
-	return Stats{Direct: e.direct.Load(), Tunnel: e.tunnel.Load(), Blocked: e.blocked.Load(), Failed: e.failed.Load(), DNS: e.dns.Load()}
+	return Stats{Direct: e.direct.Load(), Tunnel: e.tunnel.Load(), Blocked: e.blocked.Load(), Failed: e.failed.Load(), DNS: e.dns.Load(), Extension: e.extension.Load()}
 }
 
 // Records returns the newest decided connections, oldest first.
@@ -762,7 +765,11 @@ func (e *Engine) TCP(src, dst netip.AddrPort, accept func() (net.Conn, error), r
 		reject()
 		return
 	}
-	chain := e.namesOf(app, dst.Addr())
+	e.tcp(app, e.namesOf(app, dst.Addr()), dst, accept, reject)
+}
+
+// tcp carries a connection of app to dst, known by the names in chain.
+func (e *Engine) tcp(app config.App, chain []string, dst netip.AddrPort, accept func() (net.Conn, error), reject func()) {
 	r := e.planWait(decide.Flow{App: app, Names: chain, Dst: dst.Addr(), Network: "tcp", Port: dst.Port()})
 	rec := Record{Time: time.Now(), Network: "tcp", App: app, Dst: dst.String(), Verdict: r.v, Via: r.via}
 	if len(chain) > 0 {

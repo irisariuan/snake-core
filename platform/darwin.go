@@ -22,7 +22,7 @@ import (
 )
 
 // macOS, without Apple's Network Extension (which needs a paid developer
-// account; see darwin_flows.go for that way): a root process opens a utun interface and adds routes, with
+// account): a root process opens a utun interface and adds routes, with
 // the commands wg-quick's darwin.bash uses.
 //
 //   - 0.0.0.0/1 and 128.0.0.0/1 (and ::/1, 8000::/1) point at the utun:
@@ -133,15 +133,12 @@ func Open(name string) (System, error) {
 // or link-layer entry, or an interface or its addresses, changed. Host
 // routes are left out: the helper adds them itself (endpoints,
 // resolvers), and the system adds one per neighbour (ARP).
-func (d *darwin) watchRoutes() { d.rtsock = watchRoutes(d.signal) }
-
-// watchRoutes calls signal for such changes until the socket it returns
-// is closed (-1: there is none, and the interval check still runs).
-func watchRoutes(signal func()) int {
+func (d *darwin) watchRoutes() {
 	fd, err := unix.Socket(unix.AF_ROUTE, unix.SOCK_RAW, unix.AF_UNSPEC)
 	if err != nil {
-		return -1
+		return // the interval check still runs
 	}
+	d.rtsock = fd
 	go func() {
 		buf := make([]byte, 2048)
 		for {
@@ -149,17 +146,16 @@ func watchRoutes(signal func()) int {
 			if err != nil {
 				if err == unix.EINTR || err == unix.ENOBUFS {
 					// ENOBUFS: messages were lost; something changed.
-					signal()
+					d.signal()
 					continue
 				}
 				return // closed by Close
 			}
 			if routeMatters(buf[:n]) {
-				signal()
+				d.signal()
 			}
 		}
 	}()
-	return fd
 }
 
 func (d *darwin) signal() {
@@ -265,11 +261,9 @@ func (d *darwin) syncResolvers() {
 
 // onLink reports whether a is on the real interface's own network: it
 // is reached on the link, not through the gateway. d.mu is held.
-func (d *darwin) onLink(a netip.Addr) bool { return onLink(d.addrs, a) }
-
-func onLink(addrs string, a netip.Addr) bool {
+func (d *darwin) onLink(a netip.Addr) bool {
 	a = a.Unmap()
-	for _, s := range strings.Split(addrs, ",") {
+	for _, s := range strings.Split(d.addrs, ",") {
 		if p, err := netip.ParsePrefix(s); err == nil && p.Masked().Contains(a) && p.Addr() != a {
 			return true
 		}
@@ -283,6 +277,10 @@ func (d *darwin) OnLink(a netip.Addr) bool {
 	defer d.mu.Unlock()
 	return d.onLink(a)
 }
+
+// Captures reports whether the system's routes lead connections to a into
+// the utun.
+func (d *darwin) Captures(a netip.Addr) bool { return leaves(a, Addr4.Addr(), Addr6.Addr()) }
 
 // linkRoute keeps a resolver on the local network reachable for the
 // core's own sockets. Its route into the utun hides the network's own

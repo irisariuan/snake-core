@@ -4,10 +4,8 @@ import (
 	"log"
 	"os"
 
-	"github.com/irisariuan/snake-core/config"
 	"github.com/irisariuan/snake-core/daemon"
 	"github.com/irisariuan/snake-core/flows"
-	"github.com/irisariuan/snake-core/platform"
 	"github.com/irisariuan/snake-core/procinfo"
 )
 
@@ -23,12 +21,9 @@ func serveFlows(sw *daemon.Switch) func() {
 		log.Printf("snaked: %v", err)
 		return func() {}
 	}
-	srv := flows.NewServer(func(pid int) config.App {
-		a, _ := procinfo.ByPID(pid)
-		return a
-	})
+	srv := flows.NewServer(procinfo.ByPID)
 	srv.Logf = log.Printf
-	sw.UseFlows(srv, func() (platform.System, error) { return platform.OpenFlows(srv.App) })
+	sw.UseFlows(srv)
 	go srv.Serve(ln)
 	return func() {
 		ln.Close()

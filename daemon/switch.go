@@ -35,7 +35,6 @@ import (
 //
 //	POST /v1/start   start routing -> status
 //	POST /v1/stop    stop routing -> status
-//	GET, PUT /v1/capture   Apple's network extension (macOS; flows.go)
 //	POST /v1/restart end the helper so its service manager starts it again -> {"restarting": true}
 //
 // While stopped, GET /v1/status answers with "stopped": true, and
@@ -52,15 +51,7 @@ type Switch struct {
 	cancel  context.CancelFunc // the running daemon's watchers
 	failed  chan error
 	restart chan struct{}
-	closed  bool // Close ran: nothing starts any more
-
-	// Apple's network extension (flows.go); flows is nil without it.
-	flows     *flows.Server
-	openFlows func() (platform.System, error)
-	byFlows   bool   // the running session gets its connections from it
-	flowsErr  string // why it could not be used
-	// flowsGrace is flowsGrace; tests shorten it.
-	flowsGrace time.Duration
+	flows   *flows.Server // see UseFlows; nil without one
 }
 
 // NewSwitch starts routing unless it was stopped before.
@@ -68,7 +59,7 @@ func NewSwitch(path string, open func() (platform.System, error), logf func(stri
 	if logf == nil {
 		logf = func(string, ...any) {}
 	}
-	s := &Switch{path: path, open: open, logf: logf, failed: make(chan error, 1), restart: make(chan struct{}, 1), flowsGrace: flowsGrace}
+	s := &Switch{path: path, open: open, logf: logf, failed: make(chan error, 1), restart: make(chan struct{}, 1)}
 	// Whatever an earlier helper that did not stop cleanly left behind.
 	platform.Cleanup()
 	if _, err := os.Stat(s.stopFile()); err == nil {
@@ -115,20 +106,27 @@ func (s *Switch) Woke(asleep time.Duration) {
 	}
 }
 
+// UseFlows gives the connections that f takes (Apple's network extension
+// on the Mac) to the running session, beside those of its virtual
+// interface. Call it once.
+func (s *Switch) UseFlows(f *flows.Server) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.flows = f
+	if s.d != nil {
+		f.Route(s.d.eng)
+	}
+}
+
 // Start starts routing. Starting a running one does nothing.
 func (s *Switch) Start() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.d != nil || s.closed {
+	if s.d != nil {
 		return nil
 	}
-	return s.startLocked()
-}
-
-// startLocked starts routing. s.mu is held.
-func (s *Switch) startLocked() error {
 	began := time.Now()
-	sys, err := s.openLocked()
+	sys, err := s.open()
 	if err != nil {
 		return err
 	}
@@ -156,7 +154,9 @@ func (s *Switch) startLocked() error {
 		}
 	}()
 	s.d, s.handler, s.cancel = d, d.Handler(), cancel
-	s.routeFlows()
+	if s.flows != nil {
+		s.flows.Route(d.eng)
+	}
 	os.Remove(s.stopFile())
 	s.logf("routing started through %s in %v (interface and routes %v); tunnels connect in the background",
 		sys.Name(), time.Since(began).Round(time.Millisecond), opened.Round(time.Millisecond))
@@ -172,7 +172,6 @@ func (s *Switch) Stop() error {
 		s.logf("remembering the stop: %v", err)
 	}
 	s.closeLocked()
-	s.routeFlows()
 	return nil
 }
 
@@ -180,9 +179,7 @@ func (s *Switch) Stop() error {
 func (s *Switch) Close() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.closed = true
 	s.closeLocked()
-	s.routeFlows()
 }
 
 func (s *Switch) closeLocked() {
@@ -190,6 +187,9 @@ func (s *Switch) closeLocked() {
 		return
 	}
 	s.cancel()
+	if s.flows != nil {
+		s.flows.Route(nil)
+	}
 	s.d.Close()
 	s.d, s.handler, s.cancel = nil, nil, nil
 	s.logf("routing stopped")
@@ -238,9 +238,6 @@ func (s *Switch) Handler() http.Handler {
 			case s.restart <- struct{}{}:
 			default: // already asked
 			}
-			return
-		}
-		if s.serveCapture(w, r) {
 			return
 		}
 		s.mu.Lock()
