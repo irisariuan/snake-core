@@ -94,7 +94,10 @@ func install(args []string) error {
 
 	if fresh {
 		for _, f := range []string{dll, exe} {
-			if err := os.Rename(f+".new", f); err != nil {
+			if err := replace(f+".new", f); err != nil {
+				if old != nil {
+					old.Start()
+				}
 				return err
 			}
 		}
@@ -217,6 +220,17 @@ func stopService(s *mgr.Service) error {
 		}
 	}
 	return errors.New("the installed helper did not stop")
+}
+
+// replace renames from to to. A stopped service's process may take a
+// moment to end, and its program and DLLs cannot be replaced before.
+func replace(from, to string) error {
+	for end := time.Now().Add(10 * time.Second); ; time.Sleep(200 * time.Millisecond) {
+		err := os.Rename(from, to)
+		if err == nil || time.Now().After(end) {
+			return err
+		}
+	}
 }
 
 // secureDir creates a folder only the system and administrators can
