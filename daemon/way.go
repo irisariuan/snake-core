@@ -287,8 +287,7 @@ func recordWay(cfg *config.Config, r engine.Record) string {
 		return "Blocked"
 	case r.Via == "direct":
 		switch {
-		case v.Matched && v.Action == config.ActionDirect && v.Place != "" && v.Place != "away":
-			// At a router that decides itself: the router routes it.
+		case v.RouterDecides:
 			return routerText(v.Place, "")
 		case v.Matched && (v.Action == config.ActionTunnel || v.Action == config.ActionRouter):
 			if r.Elsewhere {
