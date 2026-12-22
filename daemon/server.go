@@ -94,6 +94,12 @@ func (d *Daemon) newServer() {
 		}
 		return gw.Device(a)
 	})
+	// Any device's connection leaves as this computer's, which on Linux
+	// has a route to the OpenVPN server's clients: refused, as between
+	// one server's devices (server.reach). The snakey and WireGuard
+	// servers' networks are on no interface; refused all the same, so
+	// such a connection does not leave for some other network.
+	d.eng.SetClients(d.isClient)
 	// The OpenVPN server's clients are forwarded too: not strangers.
 	d.eng.SetStrangers(func(a netip.Addr) bool { return gw.Stranger(a) && !ov.Has(a) })
 }
@@ -173,6 +179,7 @@ func (d *Daemon) startServer() {
 	d.srvConf = c
 	d.srvRev++
 	d.mu.Unlock()
+	defer d.changeClientNets(nil, c)()
 	if err := d.srv.Apply(c); err != nil {
 		d.logf("%v", err)
 	}
@@ -319,6 +326,7 @@ func (d *Daemon) setServerLocked(c *config.Server) error {
 	d.srvConf = c
 	d.srvRev++
 	d.mu.Unlock()
+	defer d.changeClientNets(old, c)()
 	// Gateway mode, the VPN servers and the snakey server do not wait on
 	// each other: each reports its own trouble in its status.
 	gerr := d.gw.Apply(c.Gateway)

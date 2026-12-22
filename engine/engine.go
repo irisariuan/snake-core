@@ -138,6 +138,8 @@ type Engine struct {
 	devices atomic.Pointer[func(netip.Addr) (string, bool)]
 	// strangers: see SetStrangers.
 	strangers atomic.Pointer[func(netip.Addr) bool]
+	// clients: see SetClients.
+	clients atomic.Pointer[func(netip.Addr) bool]
 
 	direct, tunnel, blocked, failed, dns atomic.Uint64
 
@@ -223,13 +225,36 @@ func (e *Engine) SetStrangers(f func(netip.Addr) bool) {
 	e.strangers.Store(&f)
 }
 
+// SetClients gives the engine a test for the addresses of this
+// computer's VPN servers' clients. A device's connection to one is
+// refused: the clients are not each other's network, nor another
+// server's devices'. This computer's own programs may reach them. nil:
+// there are none.
+func (e *Engine) SetClients(f func(netip.Addr) bool) {
+	if f == nil {
+		e.clients.Store(nil)
+		return
+	}
+	e.clients.Store(&f)
+}
+
+// isClient tells the addresses of the VPN servers' clients (SetClients).
+func (e *Engine) isClient(a netip.Addr) bool {
+	f := e.clients.Load()
+	return f != nil && (*f)(a.Unmap())
+}
+
 // who finds who opened a connection, or refuses it (a stranger, see
-// SetStrangers). Devices and strangers are told apart before the
+// SetStrangers, or a device on its way to a VPN server's client, see
+// SetClients). Devices and strangers are told apart before the
 // platform is asked about programs, which can cost (Linux reads /proc).
 func (e *Engine) who(network string, src, dst netip.AddrPort) (config.App, bool) {
 	a := src.Addr().Unmap()
 	if f := e.devices.Load(); f != nil {
 		if name, ok := (*f)(a); ok {
+			if e.isClient(dst.Addr()) {
+				return config.App{}, false
+			}
 			return config.App{Device: name}, true
 		}
 	}
@@ -761,6 +786,13 @@ func (e *Engine) TCP(src, dst netip.AddrPort, accept func() (net.Conn, error), r
 		e.record(rec)
 		return
 	}
+	// Asked again: a server may have been switched on while this dialled,
+	// and its client answered.
+	if app.Device != "" && e.isClient(dst.Addr()) {
+		out.Close()
+		reject()
+		return
+	}
 	in, err := accept()
 	if err != nil {
 		out.Close()
@@ -930,8 +962,39 @@ func (e *Engine) UDP(src, dst netip.AddrPort, in net.Conn) {
 		return
 	}
 	defer out.Close()
+	if app.Device != "" {
+		// Asked for each datagram: nothing shows that the far side of a
+		// flow has become another server's client.
+		if e.isClient(dst.Addr()) {
+			return
+		}
+		in = &deviceFlow{in, e, dst.Addr()}
+	}
 	e.record(rec)
 	e.relayUDP(in, out)
+}
+
+// deviceFlow is the device's side of its UDP flow with dst. It ends when
+// dst becomes a VPN server's client (SetClients).
+type deviceFlow struct {
+	net.Conn
+	e   *Engine
+	dst netip.Addr
+}
+
+func (c *deviceFlow) Read(p []byte) (int, error) {
+	n, err := c.Conn.Read(p)
+	if err == nil && c.e.isClient(c.dst) {
+		return 0, net.ErrClosed
+	}
+	return n, err
+}
+
+func (c *deviceFlow) Write(p []byte) (int, error) {
+	if c.e.isClient(c.dst) {
+		return 0, net.ErrClosed
+	}
+	return c.Conn.Write(p)
 }
 
 // relayUDP passes datagrams both ways until both directions are idle.
@@ -1057,6 +1120,10 @@ func (e *Engine) serveDNSTCP(app config.App, server netip.AddrPort, in net.Conn)
 // or "tcp"); the query goes on the same way, so a long answer that does
 // not fit a datagram still arrives whole over TCP.
 func (e *Engine) resolve(app config.App, server netip.AddrPort, network string, q []byte) []byte {
+	// For each lookup, as the conversation may be older than the client.
+	if app.Device != "" && e.isClient(server.Addr()) {
+		return nil
+	}
 	start := time.Now()
 	e.dns.Add(1)
 	name, ok := question(q)
@@ -1132,6 +1199,9 @@ func (e *Engine) resolve(app config.App, server netip.AddrPort, network string, 
 			via = nt.id
 			break
 		}
+	}
+	if app.Device != "" && e.isClient(server.Addr()) {
+		return nil // since the check above
 	}
 	if resp == nil && (r.via == "direct" || r.thenDirect) {
 		resp = e.exchange(network, q, func(ctx context.Context) (net.Conn, error) {

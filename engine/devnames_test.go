@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/irisariuan/snake-core/config"
+	"golang.org/x/net/dns/dnsmessage"
 )
 
 // A device's lookups may not change how this computer's own connections
@@ -54,5 +55,111 @@ func TestStrangersAreRefused(t *testing.T) {
 	e.SetStrangers(nil)
 	if _, ok := e.who("tcp", netip.AddrPortFrom(stranger, 1), netip.MustParseAddrPort("198.51.100.20:443")); !ok {
 		t.Fatal("no test: nobody is a stranger")
+	}
+}
+
+// A device's connection to a VPN server's client is refused, over TCP
+// and UDP, whatever the policies say; one of this computer's own is not.
+func TestDevicesDoNotReachClients(t *testing.T) {
+	r := newRig(t, nil)
+	e := r.e
+	phone, client := netip.MustParseAddr("10.98.0.2"), netip.MustParseAddr("10.99.0.2")
+	e.SetDevices(func(a netip.Addr) (string, bool) { return "phone", a == phone })
+	e.SetClients(func(a netip.Addr) bool { return a == client })
+	from, to := netip.AddrPortFrom(phone, 40000), netip.AddrPortFrom(client, 22)
+	refused := false
+	e.TCP(from, to, func() (net.Conn, error) { t.Fatal("the connection was taken"); return nil, nil }, func() { refused = true })
+	if !refused {
+		t.Fatal("TCP to another server's client was not refused")
+	}
+	for _, network := range []string{"tcp", "udp"} {
+		if _, ok := e.who(network, from, to); ok {
+			t.Fatalf("%s to another server's client was let through", network)
+		}
+		if _, ok := e.who(network, from, netip.MustParseAddrPort("198.51.100.20:443")); !ok {
+			t.Fatalf("%s elsewhere was refused", network)
+		}
+		if _, ok := e.who(network, netip.MustParseAddrPort("198.18.0.1:40000"), to); !ok {
+			t.Fatalf("%s from this computer was refused", network)
+		}
+	}
+	e.SetClients(nil)
+	if _, ok := e.who("tcp", from, to); !ok {
+		t.Fatal("refused without any clients")
+	}
+}
+
+// A server switched on while a device's connection to one of its
+// clients is being opened: the connection is refused all the same.
+func TestClientsNamedDuringDial(t *testing.T) {
+	r := newRig(t, nil)
+	e := r.e
+	phone, client := netip.MustParseAddr("10.98.0.2"), netip.MustParseAddr("10.99.0.2")
+	from, to := netip.AddrPortFrom(phone, 40000), netip.AddrPortFrom(client, 22)
+	e.SetDevices(func(a netip.Addr) (string, bool) { return "phone", a == phone })
+	dialled := 0
+	r.w.onDial = func() {
+		dialled++
+		e.SetClients(func(a netip.Addr) bool { return a == client })
+	}
+	refused := false
+	e.TCP(from, to, func() (net.Conn, error) { t.Fatal("the connection was taken"); return nil, nil }, func() { refused = true })
+	if !refused || dialled != 1 {
+		t.Fatalf("TCP: refused %v after %d dials", refused, dialled)
+	}
+	e.SetClients(nil)
+	in, app := net.Pipe()
+	defer app.Close()
+	done := make(chan struct{})
+	go func() { e.UDP(from, to, in); close(done) }()
+	app.SetDeadline(time.Now().Add(5 * time.Second))
+	go app.Write([]byte("hi"))
+	if n, err := app.Read(make([]byte, 100)); err == nil {
+		t.Fatalf("UDP: %d bytes of an answer came back", n)
+	}
+	<-done
+	if dialled != 2 {
+		t.Fatalf("UDP: %d dials", dialled)
+	}
+}
+
+// The same for a UDP flow and for lookups that were going on before.
+func TestClientsNamedDuringFlow(t *testing.T) {
+	r := newRig(t, nil)
+	e := r.e
+	phone, client := netip.MustParseAddr("10.98.0.2"), netip.MustParseAddr("10.99.0.2")
+	e.SetDevices(func(a netip.Addr) (string, bool) { return "phone", a == phone })
+	in, app := net.Pipe()
+	defer app.Close()
+	done := make(chan struct{})
+	go func() {
+		e.UDP(netip.AddrPortFrom(phone, 40000), netip.AddrPortFrom(client, 9), in)
+		close(done)
+	}()
+	app.SetDeadline(time.Now().Add(5 * time.Second))
+	b := make([]byte, 100)
+	app.Write([]byte("hi"))
+	if n, err := app.Read(b); err != nil || string(b[:n]) != "direct:hi" {
+		t.Fatalf("no test: before, the answer is %q, %v", b[:n], err)
+	}
+	lookup := dnsmessage.NewBuilder(nil, dnsmessage.Header{ID: 7})
+	lookup.StartQuestions()
+	lookup.Question(dnsmessage.Question{Name: dnsmessage.MustNewName("plain.example."), Type: dnsmessage.TypeA, Class: dnsmessage.ClassINET})
+	q, _ := lookup.Finish()
+	dev, server := config.App{Device: "phone"}, netip.AddrPortFrom(client, 53)
+	if e.resolve(dev, server, "udp", q) == nil {
+		t.Fatal("no test: before, the lookup is not answered")
+	}
+	e.SetClients(func(a netip.Addr) bool { return a == client })
+	app.Write([]byte("again"))
+	if n, err := app.Read(b); err == nil {
+		t.Fatalf("an answer still came: %q", b[:n])
+	}
+	<-done
+	if e.resolve(dev, server, "udp", q) != nil {
+		t.Fatal("a lookup still reached the client")
+	}
+	if e.resolve(config.App{Path: "/bin/dig"}, server, "udp", q) == nil {
+		t.Fatal("this computer's own lookup was refused")
 	}
 }

@@ -30,6 +30,7 @@ type world struct {
 	asked   []string              // "via name"
 	askedAt []string              // "via resolver-address", per query
 	down    map[string]bool       // tunnels that fail to connect
+	onDial  func()                // called in each direct dial
 }
 
 func (w *world) serve(via, network string, dst netip.AddrPort) net.Conn {
@@ -123,6 +124,9 @@ func (w *world) answer(via string, q []byte) []byte {
 }
 
 func (w *world) DialDirect(_ context.Context, network string, dst netip.AddrPort) (net.Conn, error) {
+	if w.onDial != nil {
+		w.onDial()
+	}
 	return w.serve("direct", network, dst), nil
 }
 
