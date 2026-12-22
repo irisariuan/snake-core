@@ -181,7 +181,7 @@ func (s *Sessions) put(k devAddr, id site, x session) {
 		s.del(k, id)
 		s.count[x.by]++
 	}
-	if x.permanent && (!had || !old.permanent || old.drop != x.drop) || had && old.permanent && !x.permanent {
+	if x.permanent && (!had || !old.permanent || old.drop != x.drop || old.rule != x.rule) || had && old.permanent && !x.permanent {
 		s.dirty = true
 	}
 	if s.m[k] == nil {
@@ -229,7 +229,7 @@ func (s *Sessions) trim(by string) {
 		}
 	}
 	const left = maxSessions * 3 / 4
-	if s.count[by] <= left {
+	if s.count[by] < maxSessions {
 		return
 	}
 	slices.SortFunc(all, func(a, b entry) int {
@@ -403,6 +403,9 @@ func (t *steps) decide(s *Sessions, policy int, f Flow, list []match.Step) (stri
 				return st.Raw(), foundRoute
 			}
 		}
+		// Blocking is for connections. The policy's other rules say
+		// where the name is asked for, not directly past its tunnel.
+		return "", foundNone
 	}
 	if s == nil {
 		s = NewSessions()
@@ -494,6 +497,11 @@ func (t *steps) locked(s *Sessions, policy int, f Flow, acts []action, list []ma
 		}
 		for i := range cur {
 			if i == 1 && !slices.Contains(a.opts.Share, match.ShareGlobal) {
+				// The device's own session, shared before, ends or is
+				// replaced for all.
+				if x := cur[1]; x != nil && x.by == device && a.ends(x) {
+					cur[1] = nil
+				}
 				continue
 			}
 			cur[i] = a.apply(cur[i], device, now)
@@ -528,6 +536,13 @@ func (t *steps) locked(s *Sessions, policy int, f Flow, acts []action, list []ma
 	return win.rule, foundRoute
 }
 
+// ends: the action switches the session off or decides otherwise.
+func (a action) ends(x *session) bool {
+	same, mode := x.drop == a.drop, a.opts.SetMode()
+	off := mode == match.SetOff || mode == match.SetToggle && same
+	return same == off
+}
+
 // apply does the action to a session (nil: none) and returns what it
 // becomes, as the router's AddSessions.
 func (a action) apply(x *session, by string, now time.Time) *session {
@@ -555,7 +570,8 @@ func (a action) apply(x *session, by string, now time.Time) *session {
 // Looked applies the rules for a name a device looked up: names is the
 // name and its CNAME chain, addrs what they led to, at the place as
 // Flow.At. Which app asked does not matter: on most systems a service
-// asks for all of them. killOnly: only for policies with the kill switch
+// asks for all of them. A device of this computer's server is its own
+// app, so a policy that is not for it stays out. killOnly: only for policies with the kill switch
 // on (the others are paused).
 func (e *Engine) Looked(s *Sessions, device, at string, names []string, addrs []netip.Addr, killOnly bool) {
 	if len(addrs) == 0 {
@@ -566,6 +582,11 @@ func (e *Engine) Looked(s *Sessions, device, at string, names []string, addrs []
 		p := &e.pols[i]
 		if !p.runs(prof) || len(p.steps.list) == 0 || killOnly && !config.On(p.p.KillSwitch) {
 			continue
+		}
+		if device != "" {
+			if _, covered := p.dests(config.App{Device: device}, nil); !covered {
+				continue
+			}
 		}
 		r := p.set.MatchAny(names...)
 		list, drops := p.steps.matching(names)

@@ -281,3 +281,56 @@ func TestDevicesApart(t *testing.T) {
 		t.Error(n)
 	}
 }
+
+// set=0 and the other branch end what the device shared.
+func TestEndsShared(t *testing.T) {
+	m := newSim(t, "drop[ttl=-1;share=global]:ads.example", "drop[ttl=-1;set=0]:=ok.ads.example",
+		"if:a.example;then:drop[ttl=-1;share=global]:x.example;else:drop[ttl=-1;set=0]:x.example",
+		"if:a.example;then:drop[share=global]:y.example;else:route:y.example")
+	m.try("ads", "", "ads.example", block)
+	m.try("ok", "", "ok.ads.example", direct)
+	_, a := m.open("", "a.example")
+	m.try("x while a", "", "x.example", block)
+	m.try("y while a", "", "y.example", block)
+	m.try("x on the tv", "tv", "y.example", tun)
+	a.Close()
+	m.now = m.now.Add(time.Second)
+	m.try("x after a", "", "x.example", direct)
+	m.try("y after a", "", "y.example", tun)
+}
+
+// A changed rule text is kept too: the session counts by it.
+func TestKeptWithItsRule(t *testing.T) {
+	m := newSim(t, "route[ttl=-1]:y.example")
+	m.lookup("", "y.example")
+	changes := 0
+	m.s.OnChange = func() { changes++ }
+	m.lookup("", "y.example")
+	if changes != 0 {
+		t.Error("nothing changed")
+	}
+	m.rules("route[ttl=-1]:or:(y.example,z.example)")
+	m.lookup("", "y.example")
+	if l := m.s.Permanent(); changes != 1 || len(l) != 1 || l[0].Rule != "route[ttl=-1]:or:(y.example,z.example)" {
+		t.Error(changes, l)
+	}
+}
+
+// A device the policy is not for decides nothing for those it is for.
+func TestUncoveredDevice(t *testing.T) {
+	c := &config.Config{Version: 1, Tunnels: []config.Tunnel{{ID: "t", Name: "T", Type: "wireguard", Enabled: true}},
+		Policies: []config.Policy{{ID: 1, Name: "p", Enabled: true, Tunnels: []string{"t"}, Apps: []string{"device:tv"}, Domains: []string{"drop[share=global]:x.example"}}}}
+	if err := c.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	m := newSim(t)
+	m.e = New(c, nil)
+	m.lookup("phone", "x.example")
+	if len(m.s.m) != 0 {
+		t.Error(m.s.m)
+	}
+	m.lookup("tv", "x.example")
+	if len(m.s.m) != 2 {
+		t.Error(m.s.m)
+	}
+}

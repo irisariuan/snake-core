@@ -78,6 +78,11 @@ func TestRouteRulesInContext(t *testing.T) {
 		// Asked for where its connections may go, whatever holds now.
 		{"lookup of a branch", []config.Policy{{Domains: []string{"if:c.example;then:route:x.example;else:drop:x.example"}}},
 			Flow{Names: []string{"x.example"}, Lookup: true}, 1, "if:c.example;then:route:x.example;else:drop:x.example"},
+		// An app with sites of its own does not switch the rule off for others.
+		{"beside a site of one app", []config.Policy{{Domains: []string{"if:c.example;then:drop:x.example;else:drop:x.example", "app:(name:wget):y.example"}}},
+			Flow{App: curl, Names: []string{"x.example"}, Network: "tcp", Port: 443}, 1, "if:c.example;then:drop:x.example;else:drop:x.example"},
+		{"lookup of a blocked branch", []config.Policy{{Domains: []string{"if:c.example;then:drop:x.example;else:drop:x.example", "x.example"}}},
+			Flow{Names: []string{"x.example"}, Lookup: true}, 1, "x.example"},
 		{"site of one app", []config.Policy{{Domains: []string{idle, "app:(name:curl):x.example"}}},
 			Flow{App: curl, Names: []string{"x.example"}, Network: "tcp", Port: 443}, 1, "app:(name:curl):x.example"},
 		{"later policy", []config.Policy{{Domains: []string{idle}}, {Domains: []string{"x.example"}}},

@@ -59,3 +59,26 @@ func TestConditionalLookup(t *testing.T) {
 		t.Errorf("decided in a pause: %+v", l)
 	}
 }
+
+// What only blocks does not send the name's lookups past the tunnel.
+func TestBlockedLookupStaysInside(t *testing.T) {
+	on := true
+	for _, p := range []config.Policy{
+		{AllTraffic: true, Domains: []string{"if:video.example;then:drop:ads.example;else:drop:ads.example"}},
+		{Domains: []string{"ads.example", "drop[ttl=-1;set=toggle]:ads.example"}},
+	} {
+		p.ID, p.Name, p.Enabled, p.Tunnels, p.KillSwitch = 1, "p", true, []string{"tokyo"}, &on
+		r := newRig(t, []config.Policy{p})
+		ads := r.lookup(t, "ads.example")[0] + ":443"
+		r.w.mu.Lock()
+		for _, a := range r.w.asked {
+			if a != "tokyo ads.example" {
+				t.Errorf("%q: asked %s", p.Domains, a)
+			}
+		}
+		r.w.mu.Unlock()
+		if got, err := r.get(t, ads); err == nil {
+			t.Errorf("%q: not blocked: %s", p.Domains, got)
+		}
+	}
+}

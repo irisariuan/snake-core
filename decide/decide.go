@@ -155,7 +155,7 @@ func newDest(prefix string, domains []string, asns []int, cidrs []string, asn AS
 // nothing, and exclusions only take away from the policy.
 func (d *dest) acts() bool {
 	s := d.set
-	return d.routes || len(s.Drop)+len(s.DropASNs)+len(s.DropCIDRs) > 0
+	return d.routes || len(d.steps.list)+len(s.Drop)+len(s.DropASNs)+len(s.DropCIDRs) > 0
 }
 
 // newScopes groups the site rules for single apps by app. tagged are the
