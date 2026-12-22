@@ -309,15 +309,21 @@ if ($up) {
   check "read: this computer's address on its network is reached" (dev connect "to=10.77.0.1:8099") "connected"
   check "read: the adapter's own address is not" (count (dev connect "to=198.18.0.1:8099") 'ERROR') 1
   check "read: another network of this computer's is not" (count (dev get "to=10.78.0.2:80") 'ERROR') 1
-  # Switched off and on, and the firewall's rule deleted.
-  Restart-NetAdapter -Name SnakeTestLan
-  Start-Sleep 2
-  if (-not (Get-NetIPAddress -InterfaceAlias SnakeTestLan -IPAddress 10.77.0.1 -ErrorAction SilentlyContinue)) { "the address went too"; New-NetIPAddress -InterfaceAlias SnakeTestLan -IPAddress 10.77.0.1 -PrefixLength 24 -PolicyStore ActiveStore | Out-Null }
+  # Someone deletes the firewall's rule.
   netsh advfirewall firewall delete rule name="Snake gateway" | Out-Null
   foreach ($i in 1..45) { if ((fwRule) -eq 1) { break }; Start-Sleep 1 }
   check "read: a deleted firewall rule comes back" (fwRule) 1
-  Start-Sleep 6 # a look
-  check "read: after its network card was off and on, the device reaches the internet" (dev connect "to=${GH}:443") "connected"
+  check "read: and the device reaches the internet" (dev connect "to=${GH}:443") "connected"
+  # The interface goes and comes back, for IPv4 (the stand-in's adapter
+  # does not survive being switched off altogether).
+  Disable-NetAdapterBinding -Name SnakeTestLan -ComponentID ms_tcpip
+  Enable-NetAdapterBinding -Name SnakeTestLan -ComponentID ms_tcpip
+  foreach ($i in 1..50) { if (Get-NetIPInterface -InterfaceAlias SnakeTestLan -AddressFamily IPv4 -ErrorAction SilentlyContinue) { break }; Start-Sleep -Milliseconds 100 }
+  if (-not (Get-NetIPAddress -InterfaceAlias SnakeTestLan -IPAddress 10.77.0.1 -ErrorAction SilentlyContinue)) { "the address went too"; New-NetIPAddress -InterfaceAlias SnakeTestLan -IPAddress 10.77.0.1 -PrefixLength 24 -PolicyStore ActiveStore | Out-Null }
+  foreach ($i in 1..100) { if ((Get-NetIPAddress -IPAddress 10.77.0.1 -ErrorAction SilentlyContinue).AddressState -eq 'Preferred') { break }; Start-Sleep -Milliseconds 100 }
+  Start-Sleep 7 # a look
+  (api GET /v1/status | ConvertFrom-Json).gateway | ConvertTo-Json -Compress
+  check "read: after its interface was gone, the device reaches the internet" (dev connect "to=${GH}:443") "connected"
   check "read: this computer still reaches the internet" (& $T connect "${GH}:443") "connected"
   Stop-Process -Id $SNK.Id -Force
   $SNK.WaitForExit(10000) | Out-Null
