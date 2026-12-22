@@ -113,6 +113,9 @@ type Daemon struct {
 	// waits, its policies never go out directly.
 	waiting map[string]time.Time
 
+	// asn are the address lists for asn: rules (asn.go).
+	asn asnLists
+
 	homeKick chan struct{}
 	// seen is the router the last look at the network found (nil: none
 	// answered); seenGen changes when the network does.
@@ -139,7 +142,8 @@ func Start(path string, sys platform.System, logf func(string, ...any)) (*Daemon
 		return nil, err
 	}
 	d := &Daemon{path: path, sys: sys, logf: logf, eng: engine.New(sys), tunnels: map[string]running{}, errs: map[string]string{},
-		home: HomeStatus{State: HomeOff, Policies: []router.Policy{}}, homeKick: make(chan struct{}, 1), cfgID: rand.Text()}
+		home: HomeStatus{State: HomeOff, Policies: []router.Policy{}}, homeKick: make(chan struct{}, 1), cfgID: rand.Text(),
+		asn: asnLists{dir: asnDir(path), kick: make(chan struct{}, 1)}}
 	if rs, ok := sys.(platform.ResolverSource); ok {
 		d.eng.SetResolvers([]netip.Addr{platform.DNS4, platform.DNS6}, rs.Resolvers)
 	}
@@ -421,7 +425,8 @@ func (d *Daemon) swapConfig(cfg *config.Config) []string {
 		d.next = nil
 	}
 	d.eng.SetWaiting(maps.Clone(d.waiting))
-	d.eng.Set(decide.New(cfg, nil), map[string]engine.Tunnel{})
+	d.eng.Set(decide.New(cfg, d.asn.prefixes), map[string]engine.Tunnel{})
+	d.asn.look() // the rules may name other networks
 	// The network did not change with the configuration: at the home
 	// router the device stays at home, with the new policies. (Counting
 	// as away until the next look refused, or sent another way, every
@@ -505,7 +510,7 @@ func (d *Daemon) publish(cfg *config.Config, id string, tun running, err error) 
 		}
 	}
 	d.eng.SetWaiting(maps.Clone(d.waiting))
-	d.eng.Set(decide.New(cfg, nil), d.liveLocked())
+	d.eng.Set(decide.New(cfg, d.asn.prefixes), d.liveLocked())
 	// Connected mode looks again: a snakey tunnel that ends at the
 	// router of this network learns the router's address there.
 	d.kickHome()
@@ -614,7 +619,7 @@ func (d *Daemon) RestartTunnel(id string) error {
 	d.errs[id] = "restarting"
 	d.waitLocked()[id] = time.Time{}
 	d.eng.SetWaiting(maps.Clone(d.waiting))
-	d.eng.Set(decide.New(cfg, nil), d.liveLocked())
+	d.eng.Set(decide.New(cfg, d.asn.prefixes), d.liveLocked())
 	d.kickHome()
 	d.mu.Unlock()
 	if old != nil {
@@ -648,7 +653,7 @@ func (d *Daemon) RestartTunnel(id string) error {
 		d.waitLocked()[id] = time.Now().Add(Settle)
 	}
 	d.eng.SetWaiting(maps.Clone(d.waiting))
-	d.eng.Set(decide.New(cfg, nil), d.liveLocked())
+	d.eng.Set(decide.New(cfg, d.asn.prefixes), d.liveLocked())
 	d.kickHome()
 	return err
 }
@@ -852,7 +857,8 @@ func (d *Daemon) Status() Status {
 	}
 	s.Server = srv
 	s.Gateway = gws
-	s.Unsupported = decide.New(d.cfg, nil).Unsupported
+	dec := decide.New(d.cfg, d.asn.prefixes)
+	s.Unsupported = append(dec.Unsupported, d.asn.problems(dec.ASNs)...)
 	s.Policies = d.policyWaysLocked(at, s.Paused != nil, s.Directs)
 	return s
 }
@@ -876,15 +882,15 @@ func (d *Daemon) Test(app config.App, name string, dst netip.Addr) (decide.Verdi
 	d.mu.Lock()
 	cfg := d.cfg
 	d.mu.Unlock()
-	return testFlow(cfg, app, name, dst), nil
+	return testFlow(cfg, d.asn.prefixes, app, name, dst), nil
 }
 
-func testFlow(cfg *config.Config, app config.App, name string, dst netip.Addr) decide.Verdict {
+func testFlow(cfg *config.Config, asn decide.ASNPrefixes, app config.App, name string, dst netip.Addr) decide.Verdict {
 	f := decide.Flow{App: app, Dst: dst}
 	if name != "" {
 		f.Names = []string{name}
 	}
-	return decide.New(cfg, nil).Decide(f)
+	return decide.New(cfg, asn).Decide(f)
 }
 
 // running is a tunnel the daemon started.
@@ -1145,6 +1151,7 @@ func (d *Daemon) renewLocked() {
 	}
 	d.eng.SetAwayDirect(nil)
 	d.kickHome() // direct paths get the new network's router there
+	d.asn.again()
 }
 
 // setOffline records whether the device has a network and tells the
@@ -1162,6 +1169,7 @@ func (d *Daemon) setOffline(off bool) bool {
 		d.logf("no network: %d tunnel(s) wait for one", len(d.tunnels))
 	} else {
 		d.logf("network is back")
+		d.asn.again()
 	}
 	for _, t := range d.tunnels {
 		t.setOffline(off)

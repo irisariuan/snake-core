@@ -32,7 +32,9 @@ Two modes:
 
 Rule matching, the rule file format and ASN lookup come from
 `github.com/irisariuan/snake/pkg/...`, so the client and the router read
-rules the same way.
+rules the same way. For `asn:` rules the helper downloads the network's
+address ranges from RIPEstat (`daemon/asn.go`), once a day, over a
+connection that follows the policies like any other.
 
 ## Development
 

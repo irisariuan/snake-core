@@ -23,6 +23,7 @@ import (
 type Offline struct {
 	path string
 	mu   sync.Mutex
+	asn  asnLists // what a running helper downloaded (asn.go)
 }
 
 // NewOffline checks that the configuration at path can be read.
@@ -30,7 +31,7 @@ func NewOffline(path string) (*Offline, error) {
 	if _, err := config.Load(path); err != nil {
 		return nil, err
 	}
-	return &Offline{path: path}, nil
+	return &Offline{path: path, asn: asnLists{dir: asnDir(path)}}, nil
 }
 
 // Handler serves the same API as a running Daemon's.
@@ -65,7 +66,7 @@ func (o *Offline) Status() Status {
 	for _, t := range cfg.Tunnels {
 		s.Tunnels = append(s.Tunnels, TunnelStatus{ID: t.ID, Name: t.Name, Type: t.Type})
 	}
-	s.Unsupported = decide.New(cfg, nil).Unsupported
+	s.Unsupported = decide.New(cfg, o.asn.prefixes).Unsupported
 	return s
 }
 
@@ -92,5 +93,5 @@ func (o *Offline) Test(app config.App, name string, dst netip.Addr) (decide.Verd
 	if name == "" && !dst.IsValid() && !app.Known() {
 		return decide.Verdict{}, fmt.Errorf("give a name, an address or an app")
 	}
-	return testFlow(o.Config(), app, name, dst), nil
+	return testFlow(o.Config(), o.asn.prefixes, app, name, dst), nil
 }

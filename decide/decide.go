@@ -10,6 +10,8 @@ package decide
 import (
 	"net/netip"
 	"slices"
+	"strconv"
+	"strings"
 
 	"github.com/irisariuan/snake-core/config"
 	"github.com/irisariuan/snake/pkg/match"
@@ -55,9 +57,9 @@ type Verdict struct {
 	Place string `json:"place,omitempty"`
 }
 
-// ASNPrefixes returns the prefixes an autonomous system announces (nil
+// ASNPrefixes returns the ranges an autonomous system announces (nil
 // when not known yet).
-type ASNPrefixes func(asn int) []netip.Prefix
+type ASNPrefixes func(asn int) *Prefixes
 
 type policy struct {
 	p config.Policy
@@ -96,6 +98,9 @@ type dest struct {
 	// Drop rules written for a router: switches are left out (set=0,
 	// set=toggle), pretends refuse at once like the others (type=pretend).
 	switches, pretends bool
+	// asns are the network numbers in the rules, noList those whose
+	// ranges are not known yet: their rules do nothing.
+	asns, noList []int
 }
 
 // newDest compiles destination rules.
@@ -103,25 +108,25 @@ func newDest(prefix string, domains []string, asns []int, cidrs []string, asn AS
 	d := dest{prefix: prefix}
 	domains, excl, _ := config.SplitExcluded(domains)
 	for _, pfx := range excl {
-		d.excl = append(d.excl, netRule{pfx, "!" + pfx.String()})
+		d.excl = append(d.excl, netRule{pfx: pfx, rule: "!" + pfx.String()})
 	}
 	d.set, _ = match.Compile(domains)
 	d.localDrops()
 	for _, s := range cidrs {
 		if pfx, err := config.ParsePrefix(s); err == nil {
-			d.nets = append(d.nets, netRule{pfx, "cidr:" + pfx.String()})
+			d.nets = append(d.nets, netRule{pfx: pfx, rule: "cidr:" + pfx.String()})
 		}
 	}
 	for _, n := range asns {
-		d.nets = append(d.nets, asnRules(asn, n, "asn:")...)
+		d.nets = d.asnRule(d.nets, asn, n, "asn:")
 	}
 	for _, s := range d.set.DropCIDRs {
 		if pfx, err := config.ParsePrefix(s); err == nil {
-			d.drops = append(d.drops, netRule{pfx, "drop:cidr:" + pfx.String()})
+			d.drops = append(d.drops, netRule{pfx: pfx, rule: "drop:cidr:" + pfx.String()})
 		}
 	}
 	for _, n := range d.set.DropASNs {
-		d.drops = append(d.drops, asnRules(asn, n, "drop:asn:")...)
+		d.drops = d.asnRule(d.drops, asn, n, "drop:asn:")
 	}
 	d.routes = len(d.set.Include)+len(d.set.Session)+len(cidrs)+len(asns) > 0
 	return d
@@ -150,7 +155,7 @@ func (d *dest) localDrops() {
 		}
 	}
 	d.set.Steps = steps
-	d.pretends = d.pretends || slices.Contains(d.set.DropCIDRTypes, match.TypePretend)
+	d.pretends = d.pretends || slices.Contains(d.set.DropCIDRTypes, match.TypePretend) || slices.Contains(d.set.DropASNTypes, match.TypePretend)
 }
 
 // acts: there are destinations to route or to refuse. Comments do
@@ -202,8 +207,10 @@ func newScopes(rules []config.AppSite, tagged map[string][]config.AppRule, asn A
 	return out, unknown
 }
 
+// netRule is a rule for the addresses in pfx or, when set, in list.
 type netRule struct {
 	pfx  netip.Prefix
+	list *Prefixes
 	rule string
 }
 
@@ -222,6 +229,9 @@ type Engine struct {
 	// Unsupported lists rules the client cannot honour yet, as
 	// "policy: rule" lines, for the UI to show.
 	Unsupported []string
+	// ASNs are the network numbers the policies' rules name, sorted:
+	// those the ASNPrefixes given to New should know.
+	ASNs []int
 }
 
 // New compiles the enabled policies. The configuration must be valid.
@@ -269,20 +279,21 @@ func New(c *config.Config, asn ASNPrefixes) *Engine {
 		for _, t := range unknown {
 			e.Unsupported = append(e.Unsupported, p.Name+": "+config.UnknownTag(t).Error())
 		}
-		if asn == nil {
-			if len(asns)+len(pol.set.DropASNs) > 0 {
-				e.Unsupported = append(e.Unsupported, p.Name+": asn: rules are not applied on this device yet")
-			}
-			for _, r := range scoped {
-				if r.ASN != 0 {
-					e.Unsupported = append(e.Unsupported, p.Name+": "+r.Raw+": network numbers are not applied on this device yet")
-				}
-			}
-		}
 		pol.base = len(pol.apps) > 0 || p.AllTraffic || pol.acts() || !limited && len(scoped) == 0
-		switches, pretends := pol.switches, pol.pretends
+		switches, pretends, noList := pol.switches, pol.pretends, pol.noList
+		e.ASNs = append(e.ASNs, pol.asns...)
 		for _, s := range pol.scopes {
 			switches, pretends = switches || s.switches, pretends || s.pretends
+			noList = append(noList, s.noList...)
+			e.ASNs = append(e.ASNs, s.asns...)
+		}
+		if len(noList) > 0 {
+			slices.Sort(noList)
+			var names []string
+			for _, n := range slices.Compact(noList) {
+				names = append(names, "asn:"+strconv.Itoa(n))
+			}
+			e.Unsupported = append(e.Unsupported, p.Name+": "+strings.Join(names, ", ")+": not applied until the address list is downloaded")
 		}
 		if switches {
 			e.Unsupported = append(e.Unsupported, p.Name+": drop rules with set=0 or set=toggle are not applied on this device")
@@ -299,32 +310,22 @@ func New(c *config.Config, asn ASNPrefixes) *Engine {
 		}
 		e.pols = append(e.pols, pol)
 	}
+	slices.Sort(e.ASNs)
+	e.ASNs = slices.Compact(e.ASNs)
 	return e
 }
 
-func asnRules(asn ASNPrefixes, n int, prefix string) []netRule {
-	if asn == nil {
-		return nil
+// asnRule adds the rule for network number n to rules, if its ranges are
+// known.
+func (d *dest) asnRule(rules []netRule, asn ASNPrefixes, n int, prefix string) []netRule {
+	d.asns = append(d.asns, n)
+	if asn != nil {
+		if list := asn(n); list != nil {
+			return append(rules, netRule{list: list, rule: prefix + strconv.Itoa(n)})
+		}
 	}
-	var out []netRule
-	rule := prefix + itoa(n)
-	for _, pfx := range asn(n) {
-		out = append(out, netRule{pfx.Masked(), rule})
-	}
-	return out
-}
-
-func itoa(n int) string {
-	if n == 0 {
-		return "0"
-	}
-	var b [20]byte
-	i := len(b)
-	for ; n > 0; n /= 10 {
-		i--
-		b[i] = byte('0' + n%10)
-	}
-	return string(b[i:])
+	d.noList = append(d.noList, n)
+	return rules
 }
 
 func anyApp(rules []config.AppRule, a config.App) bool {
@@ -415,7 +416,7 @@ func inNets(nets []netRule, a netip.Addr) (string, bool) {
 	}
 	a = a.Unmap()
 	for _, n := range nets {
-		if n.pfx.Contains(a) {
+		if n.list != nil && n.list.Contains(a) || n.list == nil && n.pfx.Contains(a) {
 			return n.rule, true
 		}
 	}

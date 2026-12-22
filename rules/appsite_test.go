@@ -15,7 +15,7 @@ func TestAppSiteLines(t *testing.T) {
 		{"app[tag=web]:youtube.com", Site, ""},
 		{"app[tag=WEB]:cidr:192.0.2.0/24", Address, ""},
 		{"app[tag=web]:192.0.2.1", Address, ""},
-		{"app[tag=web]:asn:13335", ASN, "network numbers"},
+		{"app[tag=web]:asn:13335", ASN, ""},
 		{"app:(name:curl):example.com # note", Site, ""},
 		{"app[tag=nope]:example.com", Site, "no app has the tag"},
 		{"app[tag=git]:example.com", Site, "write route=false"},

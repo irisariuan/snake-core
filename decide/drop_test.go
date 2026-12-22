@@ -2,6 +2,8 @@ package decide
 
 import (
 	"net/netip"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/irisariuan/snake-core/config"
@@ -26,7 +28,7 @@ func TestDropOptions(t *testing.T) {
 		// Left out, it does not get in the way of the other rules.
 		{[]string{"drop[ttl=-1;set=0]:example.com", "example.com"}, "example.com", 1},
 		{[]string{"drop[ttl=-1;set=toggle]:example.com", "drop[type=pretend]:example.org"}, "", 2},
-		{[]string{"drop[type=pretend]:asn:1", "example.com"}, "example.com", 1},
+		{[]string{"drop[type=pretend]:asn:1", "example.com"}, "example.com", 2},
 		{[]string{"app:(name:x):drop[type=pretend]:example.org", "example.com"}, "example.com", 1},
 	} {
 		p := config.Policy{ID: 1, Name: "p", Enabled: true, Tunnels: []string{"t"}, Domains: tc.domains}
@@ -57,11 +59,47 @@ func TestLeftOutDropKeepsLeakProtection(t *testing.T) {
 
 // asn: rules are reported, once a policy, while no ranges are known.
 func TestASNReported(t *testing.T) {
-	c := &config.Config{Version: 1, Policies: []config.Policy{{ID: 1, Name: "p", Enabled: true, ASNs: []int{13335, 15169}, Domains: []string{"drop:asn:1"}}}}
-	if u := New(c, nil).Unsupported; len(u) != 1 {
+	c := &config.Config{Version: 1, Policies: []config.Policy{{ID: 1, Name: "p", Enabled: true, ASNs: []int{13335, 15169},
+		Domains: []string{"drop:asn:1", "app:(name:x):asn:2", "app:(name:x):asn:1"}}}}
+	want := "p: asn:1, asn:2, asn:13335, asn:15169: not applied until the address list is downloaded"
+	none := New(c, nil)
+	if u := none.Unsupported; len(u) != 1 || u[0] != want {
 		t.Error(u)
 	}
-	if u := New(c, func(int) []netip.Prefix { return nil }).Unsupported; len(u) != 0 {
+	if a := none.ASNs; !slices.Equal(a, []int{1, 2, 13335, 15169}) {
+		t.Error(a)
+	}
+	some := New(c, func(n int) *Prefixes {
+		if n == 2 {
+			return nil
+		}
+		return NewPrefixes([]netip.Prefix{netip.MustParsePrefix("192.0.2.0/24")})
+	})
+	if u := some.Unsupported; len(u) != 1 || !strings.HasPrefix(u[0], "p: asn:2: ") {
 		t.Error(u)
+	}
+	if v := some.Decide(Flow{Dst: netip.MustParseAddr("192.0.2.1")}); v.Action != config.ActionBlock || v.Rule != "drop:asn:1" {
+		t.Errorf("%+v", v)
+	}
+}
+
+func TestPrefixes(t *testing.T) {
+	var all []netip.Prefix
+	for _, p := range []string{"203.0.113.0/24", "0.0.0.0/0", "::/0", "192.168.0.0/16", "8.0.0.0/8", "8.8.8.0/24", "8.8.8.0/25",
+		"2001:db8::/32", "2001:db8:1::/48", "10.1.0.0/16", "9.9.9.9/32", "64.0.0.0/3", "fd00::/8"} {
+		all = append(all, netip.MustParsePrefix(p))
+	}
+	s := NewPrefixes(all)
+	if s.Len() != 4 {
+		t.Errorf("%v", s.list)
+	}
+	for a, want := range map[string]bool{"203.0.113.255": true, "203.0.114.0": false, "203.0.112.255": false, "8.8.8.200": true, "8.255.0.1": true,
+		"9.9.9.9": true, "9.9.9.10": false, "2001:db8:ffff::1": true, "2001:db9::": false, "0.0.0.0": false, "192.168.1.1": false, "ff00::": false} {
+		if got := s.Contains(netip.MustParseAddr(a)); got != want {
+			t.Errorf("%s: %v", a, got)
+		}
+	}
+	if NewPrefixes(all[1:4]) != nil {
+		t.Error("nothing usable left, but not nil")
 	}
 }
