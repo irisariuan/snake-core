@@ -344,7 +344,7 @@ func TestPrune(t *testing.T) {
 		return &config.Config{Version: 1, Tunnels: []config.Tunnel{{ID: "t", Name: "T", Type: "wireguard", Enabled: true}},
 			Policies: []config.Policy{
 				{ID: 1, Name: "p", Enabled: true, Tunnels: []string{"t"}, Domains: []string{x, y}},
-				{ID: 2, Name: "q", Enabled: true, Tunnels: []string{"t"}, Apps: []string{"[tag=a]:name:a"}, Domains: []string{"app[tag=a]:" + z}},
+				{ID: 2, Name: "q", Enabled: true, Tunnels: []string{"t"}, Apps: []string{"[tag=a]:name:a"}, Domains: []string{"app[tag=a]:other.example", z}},
 			}}
 	}
 	for _, tc := range []struct {
@@ -364,7 +364,6 @@ func TestPrune(t *testing.T) {
 		}, []string{x, y, z}},
 		{"rule removed", func(c *config.Config) { c.Policies[0].Domains = []string{y} }, []string{y, z}},
 		{"rule changed", func(c *config.Config) { c.Policies[0].Domains[0] = "drop[ttl=-1]:x.example" }, []string{y, z}},
-		{"app's rule removed", func(c *config.Config) { c.Policies[1].Domains = []string{"app[tag=a]:other.example"} }, []string{x, y}},
 		{"policy removed", func(c *config.Config) { c.Policies = c.Policies[1:] }, []string{z}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

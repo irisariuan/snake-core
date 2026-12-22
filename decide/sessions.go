@@ -1,7 +1,6 @@
 package decide
 
 import (
-	"maps"
 	"net/netip"
 	"slices"
 	"strings"
@@ -344,21 +343,11 @@ func (s *Sessions) Prune(c *config.Config) {
 }
 
 // stepTexts are the texts of a policy's if:, route: and drop[...]:
-// rules, those for single apps included.
+// rules. Site rules for single apps cannot be of these kinds.
 func stepTexts(c *config.Config, p config.Policy) map[string]bool {
 	domains, _, _ := c.Rules(c.Effective(p))
-	domains, scoped, _ := config.SplitAppSites(domains)
-	texts := newDest("", domains, nil, nil, nil).steps.rules
-	by := map[string][]string{}
-	for _, r := range scoped {
-		if r.Domain != "" {
-			by[r.Prefix()] = append(by[r.Prefix()], r.Domain)
-		}
-	}
-	for _, l := range by {
-		maps.Copy(texts, newDest("", l, nil, nil, nil).steps.rules)
-	}
-	return texts
+	domains, _, _ = config.SplitAppSites(domains)
+	return newDest("", domains, nil, nil, nil).steps.rules
 }
 
 // ---- the rules ----
