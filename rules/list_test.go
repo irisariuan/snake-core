@@ -141,6 +141,15 @@ func TestReadListLimits(t *testing.T) {
 		"drop":       "drop:/(((" + strings.Repeat("a", 100) + "){10}){10}){10}/",
 		"drop share": "drop[type=pretend]:/((a{100}){100})/",
 		"dnsmasq":    "server=/re:((a{100}){9})1/1.1.1.1",
+		"case":       "server=/Re:((a{100}){9})1/1.1.1.1",
+		"drop in":    "server=/drop:re:((a{100}){9})1/1.1.1.1",
+		"session in": "address=/session:re:((a{100}){9})1/1.1.1.1",
+		"not in":     "server=/!re:((a{100}){9})1/1.1.1.1",
+		"space in":   "server=/a.example/ re:((a{100}){9})1/1.1.1.1",
+		"twice":      "drop:drop:/" + strings.Repeat(`\pL`, 1300) + "/",
+		"two words":  "session:drop:/" + strings.Repeat(`\pL`, 1300) + "/",
+		"options":    "drop[type=pretend]: Drop:/" + strings.Repeat(`\pL`, 1300) + "/",
+		"drop not":   "drop:!/" + strings.Repeat(`\pL`, 1300) + "/",
 		"app class":  "app:(name:curl):/" + strings.Repeat(`\pL`, 1300) + "/",
 		"if":         "if:/((a{10}){10}){10}/;then:route:b.example",
 		"app":        "app:(name:curl):/((a{10}){10}){10}/",
@@ -202,6 +211,11 @@ func TestReadListNoRules(t *testing.T) {
 	if err != nil || r.LeftOutCount != 0 || len(r.List.Domains) != 9 {
 		t.Errorf("%+v %v", r, err)
 	}
+	// A % is only wrong in an address, and a list keeps its own words.
+	r, err = ReadList(good + "@name 100% ads/re:x\n@source https://l.example/a%20b.rules\n! 50% more\nhttps://x.example/a%20b\n")
+	if err != nil || r.LeftOutCount != 0 || len(r.List.Domains) != 7 || r.List.Name != "100% ads/re:x" || r.List.Source != "https://l.example/a%20b.rules" {
+		t.Errorf("%+v %v", r, err)
+	}
 	text := good
 	for i := range asnMax + 5 {
 		text += fmt.Sprintf("asn:%d\n", i+1)
@@ -219,10 +233,18 @@ func TestPhoneLimit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := CheckSize([]config.RuleList{r.List}); err != nil {
+	c := &config.Config{RuleLists: []config.RuleList{r.List}, Policies: []config.Policy{{Lists: []string{r.List.Name}}}}
+	c.RuleLists[0].Domains = append(c.RuleLists[0].Domains, "# a comment")
+	if err := CheckSize(c); err != nil {
 		t.Error(err)
 	}
-	if CheckSize([]config.RuleList{r.List, {Domains: []string{"d.example"}}}) == nil {
+	c.Policies = append(c.Policies, c.Policies[0])
+	if CheckSize(c) == nil {
+		t.Error("a list used twice over the limit was taken")
+	}
+	c.Policies = nil
+	c.RuleLists = append(c.RuleLists, config.RuleList{Name: "2", Domains: []string{"d.example"}})
+	if CheckSize(c) == nil {
 		t.Error("two lists over the limit were taken")
 	}
 	if _, err := ReadList(text + "d.example"); err == nil {

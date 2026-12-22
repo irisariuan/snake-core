@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/netip"
 	"net/url"
+	"regexp"
 	"regexp/syntax"
 	"runtime"
 	"strconv"
@@ -50,14 +51,30 @@ var phoneMax = func() int {
 	return 0
 }()
 
-// CheckSize reports lists that are too much for this device.
-func CheckSize(lists []config.RuleList) error {
-	n := 0
-	for _, l := range lists {
-		n += len(l.Domains) + len(l.CIDRs) + len(l.ASNs)
+// CheckSize reports lists that are too much for this device. Each policy
+// holds the rules of its lists by itself, so a list counts once for each.
+func CheckSize(c *config.Config) error {
+	if phoneMax == 0 {
+		return nil
 	}
-	if phoneMax > 0 && n > phoneMax {
-		return fmt.Errorf("the rule lists have more than %d rules together, too many for a phone", phoneMax)
+	uses := map[string]int{}
+	for _, p := range c.Policies {
+		for _, name := range p.Lists {
+			uses[name]++
+		}
+	}
+	n := 0
+	for _, l := range c.RuleLists {
+		one := len(l.CIDRs) + len(l.ASNs)
+		for _, d := range l.Domains {
+			if !strings.HasPrefix(d, "#") {
+				one++
+			}
+		}
+		n += one * max(uses[l.Name], 1)
+	}
+	if n > phoneMax {
+		return fmt.Errorf("the rule lists have more than %d rules together, too many for a phone (a list counts once for each policy that uses it)", phoneMax)
 	}
 	return nil
 }
@@ -158,6 +175,11 @@ func (r *listReader) line(lines []string, i int) int {
 	plain := match.StripComment(t)
 	route := match.IsRoute(plain)
 	expr, isRegex := regex(plain)
+	if _, twice := bare(plain); twice && (isRegex || !strings.HasPrefix(plain, "!")) {
+		// Before its regular expression is compiled.
+		r.leave(i, t, "only one of !, drop: and session: can stand in front of a rule")
+		return 1
+	}
 	if !route && !isRegex {
 		if why := noRule(plain); why != "" {
 			r.leave(i, t, why)
@@ -325,13 +347,24 @@ func (r *listReader) spend(cost func() int) bool {
 // noRule says why a line is no rule, where the router's reader would
 // take it for another one, or for a comment.
 func noRule(plain string) string {
-	if strings.Contains(plain, "%") {
-		// An address of one network card (fe80::1%en0) is often the
-		// router's; without the card it would mean another.
-		return "a rule has no %"
+	if strings.HasPrefix(plain, "@") {
+		return ""
 	}
-	if strings.Contains(plain, "/re:") {
-		return "a regular expression stands in a line of its own" // server=/re:…/
+	if a, _, ok := strings.Cut(address(plain), "%"); ok {
+		if _, err := netip.ParseAddr(a); err == nil {
+			// An address of one network card (fe80::1%en0) is often the
+			// router's; without the card it would mean another.
+			return "an address in a rule has no %"
+		}
+	}
+	if m := dnsmasqRe.FindStringSubmatch(plain); m != nil {
+		// Each is read as a rule of its own (rulefile.Parse), so none
+		// may be more than a name.
+		for _, name := range strings.Split(m[1], "/") {
+			if name = strings.TrimSpace(name); name != "" && name != "#" && !nameRe.MatchString(name) {
+				return fmt.Sprintf("%q is not a name", short(name))
+			}
+		}
 	}
 	if in := inner(plain); in != strings.TrimPrefix(plain, "!") {
 		if _, err := config.ParsePrefix(in); err == nil {
@@ -353,27 +386,59 @@ func noRule(plain string) string {
 	return ""
 }
 
+var (
+	// dnsmasqRe is a line of dnsmasq's settings, as rulefile.Parse sees
+	// it, nameRe what may stand for a name there.
+	dnsmasqRe = regexp.MustCompile(`(?i)^(?:server|ipset|nftset|address|local)=/(.+)/`)
+	nameRe    = regexp.MustCompile(`^[.=]?[a-zA-Z0-9_*?.-]+$`)
+)
+
+// address is what stands where a rule has its address.
+func address(plain string) string {
+	s := inner(plain)
+	for _, k := range []string{"cidr:", "ip:"} {
+		if len(s) > len(k) && strings.EqualFold(s[:len(k)], k) {
+			s = strings.TrimSpace(s[len(k):])
+			break
+		}
+	}
+	s, _, _ = strings.Cut(s, " ")
+	return s
+}
+
 // inner returns a site rule without !, drop: or session: in front.
 func inner(rule string) string {
-	s := strings.TrimPrefix(rule, "!")
-	for _, word := range []string{"drop", "session"} {
-		if len(s) <= len(word) || !strings.EqualFold(s[:len(word)], word) {
-			continue
+	s, _ := bare(rule)
+	return s
+}
+
+// bare returns a site rule without all of the !, drop: and session: in
+// front, and whether that is more than a rule can have: one of them.
+func bare(rule string) (string, bool) {
+	s, n := strings.TrimSpace(rule), 0
+	for {
+		next, ok := strings.CutPrefix(s, "!")
+		for _, word := range []string{"drop", "session"} {
+			if ok || len(s) <= len(word) || !strings.EqualFold(s[:len(word)], word) {
+				continue
+			}
+			rest := s[len(word):]
+			if k := strings.Index(rest, "]:"); rest[0] == '[' && k > 0 {
+				next, ok = rest[k+2:], true
+			} else if rest[0] == ':' {
+				next, ok = rest[1:], true
+			}
 		}
-		rest := s[len(word):]
-		if k := strings.Index(rest, "]:"); rest[0] == '[' && k > 0 {
-			s = rest[k+2:]
-		} else if rest[0] == ':' {
-			s = rest[1:]
+		if !ok {
+			return s, n > 1
 		}
-		break
+		s, n = strings.TrimSpace(next), n+1
 	}
-	return strings.TrimSpace(s)
 }
 
 // regex returns the regular expression of a site rule that is one.
 func regex(rule string) (string, bool) {
-	s := strings.TrimPrefix(inner(rule), "!")
+	s := inner(rule)
 	if len(s) > 2 && s[0] == '/' && s[len(s)-1] == '/' {
 		return s[1 : len(s)-1], true
 	}
