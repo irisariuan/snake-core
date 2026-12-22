@@ -31,6 +31,9 @@ type world struct {
 	askedAt []string              // "via resolver-address", per query
 	down    map[string]bool       // tunnels that fail to connect
 	onDial  func()                // called in each direct dial
+	// dnsVia are answers that differ by the way asked: "via name" -> as
+	// dns, or "NXDOMAIN", "SERVFAIL".
+	dnsVia map[string][]string
 }
 
 func (w *world) serve(via, network string, dst netip.AddrPort) net.Conn {
@@ -97,14 +100,27 @@ func (w *world) answer(via string, q []byte) []byte {
 	name := cleanName(qu.Name.String())
 	w.mu.Lock()
 	w.asked = append(w.asked, via+" "+name)
+	special, isSpecial := w.dnsVia[via+" "+name]
 	w.mu.Unlock()
-	b := dnsmessage.NewBuilder(nil, dnsmessage.Header{ID: h.ID, Response: true, RecursionAvailable: true})
+	hdr := dnsmessage.Header{ID: h.ID, Response: true, RecursionAvailable: true}
+	if len(special) == 1 {
+		switch special[0] {
+		case "NXDOMAIN":
+			hdr.RCode, special = dnsmessage.RCodeNameError, nil
+		case "SERVFAIL":
+			hdr.RCode, special = dnsmessage.RCodeServerFailure, nil
+		}
+	}
+	b := dnsmessage.NewBuilder(nil, hdr)
 	b.StartQuestions()
 	b.Question(qu)
 	b.StartAnswers()
 	cur := name
 	for i := 0; i < 5; i++ {
 		vals := w.dns[cur]
+		if isSpecial && cur == name {
+			vals = special
+		}
 		if len(vals) == 1 && !strings.ContainsAny(vals[0][:1], "0123456789") {
 			b.CNAMEResource(dnsmessage.ResourceHeader{Name: dnsmessage.MustNewName(cur + "."), Class: dnsmessage.ClassINET, TTL: 30},
 				dnsmessage.CNAMEResource{CNAME: dnsmessage.MustNewName(vals[0] + ".")})
@@ -266,8 +282,8 @@ func TestDomainPolicyEndToEnd(t *testing.T) {
 	if len(addrs) != 2 || addrs[0] != "203.0.113.10" {
 		t.Fatalf("addresses: %v", addrs)
 	}
-	// The lookup itself went direct: the asked name matches no rule (as
-	// on the router, where DNS-via-tunnel follows the rule's own names).
+	// The first lookup itself went direct: the asked name matches no rule
+	// and what it is an alias of was not known (TestAliasLookups).
 	since := newest(r.e)
 	got, err := r.get(t, "203.0.113.11:443")
 	if err != nil || got != "tokyo:203.0.113.11:443" {
@@ -289,7 +305,7 @@ func TestDomainPolicyEndToEnd(t *testing.T) {
 		if a == "tokyo edge.cdn.example" {
 			viaTunnel = true
 		}
-		if a == "tokyo video.example" || a == "direct edge.cdn.example" {
+		if a == "direct edge.cdn.example" {
 			t.Errorf("lookup went the wrong way: %s", a)
 		}
 	}
