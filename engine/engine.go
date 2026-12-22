@@ -473,6 +473,7 @@ func (e *Engine) SetPause(p Pause) {
 	e.mu.Lock()
 	e.pause = p
 	e.mu.Unlock()
+	e.held.closeAll()
 }
 
 // Paused returns the pause, if it still holds.
