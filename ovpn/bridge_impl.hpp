@@ -15,6 +15,10 @@
 #include <string>
 #include <vector>
 
+#include <openssl/crypto.h>
+#include <openssl/evp.h>
+#include <openssl/ssl.h>
+
 #include "bridge.h"
 
 extern "C" {
@@ -314,6 +318,26 @@ struct ovpn_client
 };
 
 extern "C" {
+
+// The helper runs as root (SYSTEM on Windows) with an OpenSSL built by
+// Homebrew or MSYS2 linked in. The first use of TLS would read that
+// build's openssl.cnf, which can name a library to load: on a Mac it is
+// in Homebrew's folder, which its user may change without a password.
+// The helper needs nothing from it. The first call decides for the whole
+// process (OPENSSL_init_crypto(3), OPENSSL_INIT_NO_LOAD_CONFIG). Linux
+// keeps the system's own configuration, which only root can change.
+void ovpn_no_openssl_conf(void)
+{
+#if !defined(__linux__) || defined(__ANDROID__)
+    OPENSSL_init_crypto(OPENSSL_INIT_NO_LOAD_CONFIG, nullptr);
+#endif
+}
+
+int ovpn_openssl_conf_read(void)
+{
+    OPENSSL_init_ssl(0, nullptr);
+    return EVP_default_properties_is_fips_enabled(nullptr);
+}
 
 ovpn_client *ovpn_new(uintptr_t h) { return new ovpn_client(h); }
 
