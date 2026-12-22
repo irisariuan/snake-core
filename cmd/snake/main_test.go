@@ -62,6 +62,12 @@ func TestCommands(t *testing.T) {
 	if err := run("mode", []string{"connected"}); err != nil || load().Mode != config.ModeConnected {
 		t.Fatalf("mode: %v", err)
 	}
+	if err := run("check", []string{"home"}); err == nil {
+		t.Fatal("a tunnel that does not run was checked")
+	}
+	if err := run("check", nil); err == nil {
+		t.Fatal("check without a tunnel must be an error")
+	}
 	ovpn := filepath.Join(dir, "Office VPN.ovpn")
 	os.WriteFile(ovpn, []byte("client\ndev tun\nremote vpn.example.org 1194\n"), 0o600)
 	t.Setenv("SNAKE_PASSWORD", "secret")

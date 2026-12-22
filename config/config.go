@@ -94,6 +94,11 @@ type Policy struct {
 	// KillSwitch blocks instead of going direct when no tunnel is
 	// usable. nil: as the policy's folder, else the global settings say.
 	KillSwitch *bool `json:"kill_switch,omitempty"`
+	// Country is the country (two letters) the policy's connections
+	// must come out in: one of its tunnels known to come out elsewhere
+	// is not used. "": any. A saved router's tunnel (ActionVia) is not
+	// held to it.
+	Country string `json:"expected_country,omitempty"`
 	// Apps and ExcludeApps are app rules, see ParseApp.
 	Apps        []string `json:"apps,omitempty"`
 	ExcludeApps []string `json:"exclude_apps,omitempty"`
@@ -146,7 +151,8 @@ func LocalNetwork(a netip.Addr) bool {
 //     block),
 //   - at a saved router: AtRouters[key], else OtherRouters, which can
 //     also hand the connections to that router's policy (PlaceRouterPolicy)
-//     or leave them to the router (PlaceRouterDecides, the default).
+//     or leave them to the router (PlaceRouterDecides, the default in
+//     connected mode; alone, a policy keeps its own tunnels).
 //
 // "via" sends the policy's connections to a saved router, which routes
 // them by its own current policies: on that router's network they go
@@ -380,6 +386,12 @@ func (c *Config) Effective(p Policy) Policy {
 	return p
 }
 
+// IsCountry reports whether s is written like a country's code: two
+// capital letters.
+func IsCountry(s string) bool {
+	return len(s) == 2 && s[0] >= 'A' && s[0] <= 'Z' && s[1] >= 'A' && s[1] <= 'Z'
+}
+
 // RuleList is a named, reusable set of rules, as on the router.
 type RuleList struct {
 	Name        string   `json:"name"`
@@ -555,7 +567,8 @@ type Config struct {
 	// nil: on, as on the router.
 	DoHCanary *bool `json:"doh_canary,omitempty"`
 	// OtherDNS is the tunnel (id) that asks the name lookups no policy
-	// takes, away from saved routers; "" asks them directly. On macOS
+	// takes; "" asks them directly. In connected mode it is used away
+	// from saved routers only. On macOS
 	// apps look names up through a system service, so a policy with
 	// app rules only never sees its apps' lookups: this keeps them off
 	// the local network. When the tunnel cannot ask, lookups go direct.
@@ -892,8 +905,15 @@ func (c *Config) Validate() error {
 		}
 	}
 	pids := map[int]bool{}
-	for _, own := range c.Policies {
+	for i, own := range c.Policies {
 		where := fmt.Sprintf("policy %q", own.Name)
+		if own.Country != "" {
+			own.Country = strings.ToUpper(strings.TrimSpace(own.Country))
+			if !IsCountry(own.Country) {
+				return fmt.Errorf("%s: country %q: want its code of two letters, such as JP", where, own.Country)
+			}
+			c.Policies[i].Country = own.Country
+		}
 		if pids[own.ID] {
 			return fmt.Errorf("%s: id %d is used twice", where, own.ID)
 		}

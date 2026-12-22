@@ -61,6 +61,11 @@ type Verdict struct {
 	RouterPolicy string `json:"router_policy,omitempty"`
 	// Via names the saved router the connection is handed to.
 	Via string `json:"via,omitempty"`
+	// ViaTunnel is this device's tunnel to that router.
+	ViaTunnel string `json:"-"`
+	// Country is where the connection must come out ("" anywhere, see
+	// config.Policy.Country).
+	Country string `json:"expected_country,omitempty"`
 	// Place is "away" or the name of the saved router the device is at.
 	Place string `json:"place,omitempty"`
 }
@@ -529,8 +534,16 @@ func (e *Engine) encryptedDNS(f Flow) string {
 // NoSuchName reports whether a lookup of name is answered "no such
 // name" by the device itself, and why: a DoH resolver's name while DoH
 // is refused for every app, or a canary name.
-// OtherDNS is the tunnel for lookups no policy takes, or "".
-func (e *Engine) OtherDNS() string { return e.cfg.OtherDNS }
+// OtherDNS is the tunnel for lookups no policy takes at a place (see
+// config.PlaceOf), or "" to ask them directly. In connected mode a saved
+// router resolves them by its own rules; alone, the device's own tunnels
+// carry its policies there too, and so these lookups.
+func (e *Engine) OtherDNS(at string) string {
+	if at != "" && e.cfg.Mode != config.ModeIsolated {
+		return ""
+	}
+	return e.cfg.OtherDNS
+}
 
 func (e *Engine) NoSuchName(name string) (string, bool) {
 	switch {
@@ -553,6 +566,7 @@ func (e *Engine) verdict(p *policy, f Flow, pl config.Place, rule string) Verdic
 	case config.ActionTunnel:
 		v.Action = config.ActionTunnel
 		v.Tunnels = p.p.Tunnels
+		v.Country = p.p.Country
 		v.KillSwitch = config.On(p.p.KillSwitch)
 		v.DNSServer = p.p.Leak.Server()
 	case config.ActionVia:
@@ -560,11 +574,13 @@ func (e *Engine) verdict(p *policy, f Flow, pl config.Place, rule string) Verdic
 		v.Via = e.routerName[pl.Via]
 		if t := e.routerTunnel[pl.Via]; t != "" {
 			v.Tunnels = []string{t}
+			v.ViaTunnel = t
 		}
 		if p.p.ViaFallback == config.FallbackBlock {
 			v.KillSwitch = true
 		} else {
 			v.Tunnels = append(append([]string{}, v.Tunnels...), p.p.Tunnels...)
+			v.Country = p.p.Country
 			v.KillSwitch = config.On(p.p.KillSwitch)
 		}
 		v.DNSServer = p.p.Leak.Server()

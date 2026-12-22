@@ -155,6 +155,28 @@ func (d *Daemon) policyWaysLocked(at string, paused bool, ds []DirectStatus) []P
 	return out
 }
 
+// byHealthLocked orders a policy's tunnels as the engine does
+// (engine/health.go): those nothing answers through last, those known to
+// come out in another country not at all. via is the tunnel to a saved
+// router, which keeps its place. d.mu is held.
+func (d *Daemon) byHealthLocked(tunnels []string, via, country string) []string {
+	var up, down []string
+	for _, id := range tunnels {
+		h := TunnelHealth{}
+		if t, ok := d.tunnels[id]; ok && id != via {
+			h = d.healthOfLocked(id, t)
+		}
+		switch {
+		case country != "" && h.Country != "" && h.Country != country:
+		case h.Down:
+			down = append(down, id)
+		default:
+			up = append(up, id)
+		}
+	}
+	return append(up, down...)
+}
+
 func (d *Daemon) policyWayLocked(w *PolicyWay, p config.Policy, at string, ds []DirectStatus) {
 	cfg := d.cfg
 	kill := config.On(p.KillSwitch)
@@ -207,6 +229,8 @@ func (d *Daemon) policyWayLocked(w *PolicyWay, p config.Policy, at string, ds []
 		}
 		waiting := ""
 		now := time.Now()
+		all := len(tunnels)
+		tunnels = d.byHealthLocked(tunnels, via.Tunnel, p.Country)
 		for _, id := range tunnels {
 			if until, ok := d.waiting[id]; ok && (until.IsZero() || now.Before(until)) && waiting == "" {
 				waiting = id
@@ -230,9 +254,13 @@ func (d *Daemon) policyWayLocked(w *PolicyWay, p config.Policy, at string, ds []
 		switch {
 		case waiting != "":
 			w.State, w.Tunnel, w.Text = WayConnecting, waiting, "Connecting to tunnel "+quoted(tunnelName(cfg, waiting))
-		case len(tunnels) == 0 && kill:
+		case all > 0 && len(tunnels) == 0 && kill:
+			w.State, w.Text = WayBlock, "Blocked: no tunnel comes out in "+p.Country
+		case all > 0 && len(tunnels) == 0:
+			w.State, w.Text = WayDirect, "Not tunnelled: no tunnel comes out in "+p.Country
+		case all == 0 && kill:
 			w.State, w.Text = WayBlock, "Blocked: no tunnel is chosen"
-		case len(tunnels) == 0:
+		case all == 0:
 			w.State, w.Text = WayDirect, "Not tunnelled: no tunnel is chosen"
 		case kill:
 			w.State, w.Text = WayBlock, "Blocked: no tunnel is up"
@@ -258,6 +286,9 @@ func recordWay(cfg *config.Config, r engine.Record) string {
 			// At a router that decides itself: the router routes it.
 			return routerText(v.Place, "")
 		case v.Matched && (v.Action == config.ActionTunnel || v.Action == config.ActionRouter):
+			if r.Elsewhere {
+				return "Not tunnelled: no tunnel comes out in " + v.Country
+			}
 			return "Not tunnelled: no tunnel was up"
 		}
 		return "Not tunnelled"

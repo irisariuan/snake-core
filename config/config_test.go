@@ -223,3 +223,17 @@ func TestPlaceOfAlone(t *testing.T) {
 		}
 	}
 }
+
+func TestPolicyCountry(t *testing.T) {
+	c := Default()
+	c.Policies = []Policy{{ID: 1, Name: "p", Action: ActionDirect, AllTraffic: true, Country: " jp"}}
+	if err := c.Validate(); err != nil || c.Policies[0].Country != "JP" {
+		t.Errorf("%q: %v", c.Policies[0].Country, err)
+	}
+	for _, bad := range []string{"Japan", "J", "J1", "日本", " "} {
+		c.Policies[0].Country = bad
+		if err := c.Validate(); err == nil {
+			t.Errorf("%q was taken", bad)
+		}
+	}
+}

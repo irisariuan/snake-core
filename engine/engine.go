@@ -79,6 +79,9 @@ type Record struct {
 	// the far server of the router's tunnel (a pass), not through the
 	// router. Via still names the router's policy or tunnel.
 	Straight bool `json:"straight,omitempty"`
+	// Elsewhere: no tunnel was taken because all that are up come out in
+	// other countries than the policy's (for Way).
+	Elsewhere bool `json:"-"`
 	// Way is the phrase for the way it went, filled in by the daemon
 	// for the app (daemon/way.go); "" for a lookup.
 	Way string `json:"way,omitempty"`
@@ -126,6 +129,13 @@ type Engine struct {
 
 	// pause: see Pause.
 	pause Pause
+
+	// health: see SetHealth. use is when each tunnel was last used, and
+	// lastUse when any was.
+	health  map[string]Health
+	useMu   sync.Mutex
+	use     map[string]Use
+	lastUse time.Time
 
 	names *names
 	// sessions is what the policies' if:, route: and drop[...]: rules
@@ -544,6 +554,9 @@ type route struct {
 	// skipped says, per tunnel of the policy that cannot carry this
 	// connection, why not.
 	skipped []string
+	// elsewhere: tunnels are up, but none comes out in the policy's
+	// country.
+	elsewhere bool
 	// held are the policy's tunnels that are not usable now but
 	// expected soon (SetWaiting): the connection waits for them and
 	// never goes out directly meanwhile.
@@ -616,8 +629,17 @@ func (e *Engine) plan(f decide.Flow) route {
 	case config.ActionTunnel:
 		now := time.Now()
 		hold := false
+		wrong := 0
 		for _, id := range v.Tunnels {
 			t, ok := e.tunnels[id]
+			if ok {
+				// Nothing to wait for either.
+				if why := e.wrongCountryLocked(v, id, t); why != "" {
+					r.skipped = append(r.skipped, id+" "+why)
+					wrong++
+					continue
+				}
+			}
 			if e.waitingLocked(id, now) {
 				hold = true
 				if !ok {
@@ -647,6 +669,11 @@ func (e *Engine) plan(f decide.Flow) route {
 				r.tuns = append(r.tuns, namedTunnel{id, t})
 			}
 		}
+		if wrong > 0 {
+			e.noteWanted()
+		}
+		r.elsewhere = wrong > 0 && len(r.tuns)+len(r.held) == 0
+		e.downLastLocked(v, r.tuns)
 		r.thenDirect = !v.KillSwitch && !hold
 		r.hold = hold
 		if v.Via != "" {
@@ -755,6 +782,7 @@ func (e *Engine) dialUsual(ctx context.Context, r route, network string, dst net
 		dctx, cancel := context.WithTimeout(ctx, e.DialTimeout)
 		c, err := nt.t.DialContext(dctx, network, dst.String())
 		cancel()
+		e.noteUse(nt.id, err)
 		if err == nil {
 			return c, nt.id, nil
 		}
@@ -823,7 +851,7 @@ func (e *Engine) TCP(src, dst netip.AddrPort, accept func() (net.Conn, error), r
 // tcp carries a connection of app to dst, known by the names in chain.
 func (e *Engine) tcp(app config.App, chain []string, dst netip.AddrPort, accept func() (net.Conn, error), reject func()) {
 	r := e.planWait(decide.Flow{App: app, Names: chain, Dst: dst.Addr(), Network: "tcp", Port: dst.Port()})
-	rec := Record{Time: time.Now(), Network: "tcp", App: app, Dst: dst.String(), Verdict: r.v, Via: r.via}
+	rec := Record{Time: time.Now(), Network: "tcp", App: app, Dst: dst.String(), Verdict: r.v, Via: r.via, Elsewhere: r.elsewhere}
 	if len(chain) > 0 {
 		rec.Name = chain[0]
 	}
@@ -1006,7 +1034,7 @@ func (e *Engine) UDP(src, dst netip.AddrPort, in net.Conn) {
 	}
 	chain := e.namesOf(app, dst.Addr())
 	r := e.planWait(decide.Flow{App: app, Names: chain, Dst: dst.Addr(), Network: "udp", Port: dst.Port()})
-	rec := Record{Time: time.Now(), Network: "udp", App: app, Dst: dst.String(), Verdict: r.v, Via: r.via}
+	rec := Record{Time: time.Now(), Network: "udp", App: app, Dst: dst.String(), Verdict: r.v, Via: r.via, Elsewhere: r.elsewhere}
 	if len(chain) > 0 {
 		rec.Name = chain[0]
 	}
@@ -1226,17 +1254,18 @@ func (e *Engine) answer(ctx context.Context, app config.App, server netip.AddrPo
 	if blocked || r.router != nil {
 		r = route{v: r.v, via: "direct"}
 	}
-	// A lookup no policy took goes through the chosen tunnel, away from
-	// saved routers (at one, the router resolves by its own rules).
+	// A lookup no policy took goes through the chosen tunnel. In
+	// connected mode only away from saved routers (at one, the router
+	// resolves by its own rules).
 	// A blocked app's lookups count as taken by no policy here.
 	if ok && (!r.v.Matched || blocked) && r.via == "direct" {
 		e.mu.RLock()
-		id, at := e.dec.OtherDNS(), e.at
+		id := e.dec.OtherDNS(e.at)
 		t, up := e.tunnels[id]
 		paused := e.pause.Active(time.Now())
 		waiting := e.waitingLocked(id, time.Now())
 		e.mu.RUnlock()
-		if id != "" && at == "" && !paused {
+		if id != "" && !paused {
 			switch {
 			case up:
 				// Directly only when the tunnel failed to answer, not
@@ -1265,9 +1294,11 @@ func (e *Engine) answer(ctx context.Context, app config.App, server netip.AddrPo
 		if resp = e.exchange(ctx, network, q, func(ctx context.Context) (net.Conn, error) {
 			return nt.t.DialContext(ctx, network, target.String())
 		}); resp != nil {
+			e.noteUse(nt.id, nil)
 			via = nt.id
 			break
 		}
+		e.noteUse(nt.id, context.DeadlineExceeded)
 		silent = append(silent, nt.id)
 	}
 	if app.Device != "" && e.isClient(server.Addr()) {
@@ -1409,9 +1440,9 @@ func (e *Engine) planLookup(ctx context.Context, app config.App, server netip.Ad
 	}
 	f := decide.Flow{App: app, Names: chain, Lookup: true}
 	e.mu.RLock()
-	id := e.dec.OtherDNS()
+	id := e.dec.OtherDNS(e.at)
 	_, up := e.tunnels[id]
-	other := id != "" && e.at == "" && (up || e.waitingLocked(id, time.Now()))
+	other := id != "" && (up || e.waitingLocked(id, time.Now()))
 	e.mu.RUnlock()
 	use := func(r *route) bool {
 		if r.v.Action != config.ActionTunnel || !r.v.KillSwitch && other {
