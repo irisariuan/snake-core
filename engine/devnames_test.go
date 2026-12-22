@@ -56,3 +56,34 @@ func TestStrangersAreRefused(t *testing.T) {
 		t.Fatal("no test: nobody is a stranger")
 	}
 }
+
+// A device's connection to a VPN server's client is refused, over TCP
+// and UDP, whatever the policies say; one of this computer's own is not.
+func TestDevicesDoNotReachClients(t *testing.T) {
+	r := newRig(t, nil)
+	e := r.e
+	phone, client := netip.MustParseAddr("10.98.0.2"), netip.MustParseAddr("10.99.0.2")
+	e.SetDevices(func(a netip.Addr) (string, bool) { return "phone", a == phone })
+	e.SetClients(func(a netip.Addr) bool { return a == client })
+	from, to := netip.AddrPortFrom(phone, 40000), netip.AddrPortFrom(client, 22)
+	refused := false
+	e.TCP(from, to, func() (net.Conn, error) { t.Fatal("the connection was taken"); return nil, nil }, func() { refused = true })
+	if !refused {
+		t.Fatal("TCP to another server's client was not refused")
+	}
+	for _, network := range []string{"tcp", "udp"} {
+		if _, ok := e.who(network, from, to); ok {
+			t.Fatalf("%s to another server's client was let through", network)
+		}
+		if _, ok := e.who(network, from, netip.MustParseAddrPort("198.51.100.20:443")); !ok {
+			t.Fatalf("%s elsewhere was refused", network)
+		}
+		if _, ok := e.who(network, netip.MustParseAddrPort("198.18.0.1:40000"), to); !ok {
+			t.Fatalf("%s from this computer was refused", network)
+		}
+	}
+	e.SetClients(nil)
+	if _, ok := e.who("tcp", from, to); !ok {
+		t.Fatal("refused without any clients")
+	}
+}

@@ -138,6 +138,8 @@ type Engine struct {
 	devices atomic.Pointer[func(netip.Addr) (string, bool)]
 	// strangers: see SetStrangers.
 	strangers atomic.Pointer[func(netip.Addr) bool]
+	// clients: see SetClients.
+	clients atomic.Pointer[func(netip.Addr) bool]
 
 	direct, tunnel, blocked, failed, dns atomic.Uint64
 
@@ -223,13 +225,30 @@ func (e *Engine) SetStrangers(f func(netip.Addr) bool) {
 	e.strangers.Store(&f)
 }
 
+// SetClients gives the engine a test for the addresses of this
+// computer's VPN servers' clients. A device's connection to one is
+// refused: the clients are not each other's network, nor another
+// server's devices'. This computer's own programs may reach them. nil:
+// there are none.
+func (e *Engine) SetClients(f func(netip.Addr) bool) {
+	if f == nil {
+		e.clients.Store(nil)
+		return
+	}
+	e.clients.Store(&f)
+}
+
 // who finds who opened a connection, or refuses it (a stranger, see
-// SetStrangers). Devices and strangers are told apart before the
+// SetStrangers, or a device on its way to a VPN server's client, see
+// SetClients). Devices and strangers are told apart before the
 // platform is asked about programs, which can cost (Linux reads /proc).
 func (e *Engine) who(network string, src, dst netip.AddrPort) (config.App, bool) {
 	a := src.Addr().Unmap()
 	if f := e.devices.Load(); f != nil {
 		if name, ok := (*f)(a); ok {
+			if c := e.clients.Load(); c != nil && (*c)(dst.Addr().Unmap()) {
+				return config.App{}, false
+			}
 			return config.App{Device: name}, true
 		}
 	}

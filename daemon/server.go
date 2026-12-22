@@ -94,6 +94,12 @@ func (d *Daemon) newServer() {
 		}
 		return gw.Device(a)
 	})
+	// Any device's connection leaves as this computer's, which on Linux
+	// has a route to the OpenVPN server's clients: refused, as between
+	// one server's devices (server.reach). The snakey and WireGuard
+	// servers' networks are on no interface; refused all the same, so
+	// such a connection does not leave for some other network.
+	d.eng.SetClients(func(a netip.Addr) bool { return ov.Has(a) || srv.Has(a) || wgs.Has(a) })
 	// The OpenVPN server's clients are forwarded too: not strangers.
 	d.eng.SetStrangers(func(a netip.Addr) bool { return gw.Stranger(a) && !ov.Has(a) })
 }
