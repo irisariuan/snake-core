@@ -168,23 +168,26 @@ const guardEvery = 5 * time.Second
 
 // watchGuard keeps the guard in place until quit: a firewall that loads
 // its rules again may flush everyone's (nftables' own service does). It
-// logs when that starts or stops working, not each time.
+// logs what fails when that changes, not each time.
 func (l *linux) watchGuard(quit, done chan struct{}) {
 	defer close(done)
 	t := time.NewTicker(guardEvery)
 	defer t.Stop()
-	failed := false
+	said := ""
 	for {
 		l.fwMu.Lock()
 		err4, err6 := l.guard()
 		l.fwMu.Unlock()
-		err := errors.Join(err4, err6)
-		if err != nil && !failed {
-			log.Printf("snaked: %v", err)
-		} else if err == nil && failed {
+		now := ""
+		if err := errors.Join(err4, err6); err != nil {
+			now = err.Error()
+		}
+		if now != said && now != "" {
+			log.Printf("snaked: %s", now)
+		} else if now != said {
 			log.Print("snaked: other devices are kept from the helper's own addresses again")
 		}
-		failed = err != nil
+		said = now
 		select {
 		case <-quit:
 			return
