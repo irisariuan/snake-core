@@ -268,27 +268,42 @@ func secureDir(dir string) error {
 	if why == nil && !open {
 		return nil
 	}
-	aside := dir + time.Now().Format(".2006-01-02-150405.old")
-	if err := os.Rename(dir, aside); err != nil {
-		return fmt.Errorf("%s is not safe to use (%v) and cannot be moved: %w", dir, cmp.Or(why, errOpened), err)
-	}
-	if why != nil {
-		fmt.Fprintf(os.Stderr, "snaked: %s is not used: %v; it is now %s\n", dir, why, aside)
-	}
-	if err := windows.CreateDirectory(p, sa); err != nil { // fails if it is there again
+	stamp := time.Now().Format(".2006-01-02-150405")
+	fresh, aside := dir+stamp+".new", dir+stamp+".old"
+	f, err := windows.UTF16PtrFromString(fresh)
+	if err != nil {
 		return err
 	}
-	if why != nil {
-		return nil
+	if err := windows.CreateDirectory(f, sa); err != nil { // fails if it is there
+		return err
 	}
 	// Ours, but opened up later, as Explorer does for one who clicks
 	// "Continue". Closing it would not be enough: whoever got in may own
-	// files in it, or hold them open. So its files are copied.
-	if err := copyFiles(aside, dir); err != nil {
-		os.RemoveAll(dir)
-		return errors.Join(fmt.Errorf("copy %s: %w", dir, err), os.Rename(aside, dir))
+	// files in it. So its files are copied, before anything is moved: an
+	// install cut short leaves the folder as it was.
+	if why == nil {
+		if err := copyFiles(dir, fresh); err != nil {
+			os.RemoveAll(fresh)
+			return fmt.Errorf("copy %s: %w", dir, err)
+		}
 	}
-	if err := os.RemoveAll(aside); err != nil {
+	// Windows moves no folder with an open file in it. A program that is
+	// just ending, or a virus scanner, lets go soon.
+	err = os.Rename(dir, aside)
+	for end := time.Now().Add(5 * time.Second); err != nil && time.Now().Before(end); err = os.Rename(dir, aside) {
+		time.Sleep(200 * time.Millisecond)
+	}
+	if err != nil {
+		os.RemoveAll(fresh)
+		return fmt.Errorf("%s is not safe to use (%v) and cannot be moved; close programs that have a file in it open, or restart the computer, and try again: %w", dir, cmp.Or(why, errOpened), err)
+	}
+	if err := os.Rename(fresh, dir); err != nil {
+		os.RemoveAll(fresh)
+		return errors.Join(err, os.Rename(aside, dir))
+	}
+	if why != nil {
+		fmt.Fprintf(os.Stderr, "snaked: %s is not used: %v; it is now %s\n", dir, why, aside)
+	} else if err := os.RemoveAll(aside); err != nil {
 		fmt.Fprintf(os.Stderr, "snaked: %s holds tunnel keys and is open to others; remove it: %v\n", aside, err)
 	}
 	return nil

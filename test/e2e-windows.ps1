@@ -297,6 +297,11 @@ Set-Content "$PD\kept.txt" 'kept'
 icacls $PD /grant 'Users:(OI)(CI)F' | Out-Null
 Start-Process -FilePath "$env:SystemRoot\System32\cmd.exe" -Credential $CRED -WorkingDirectory "$env:SystemRoot\System32" -Wait -WindowStyle Hidden -ArgumentList "/c mkdir $PD\sub && echo theirs> $PD\sub\theirs.txt"
 check "data folder: an ordinary user gets into an opened one" "$((Get-Acl "$PD\sub\theirs.txt").Owner)" "$env:COMPUTERNAME\snaketest"
+$HELD = [IO.File]::Open("$PD\kept.txt", 'Open', 'Read', 'ReadWrite')
+$out = "$(& "$BIN\snaked.exe" install -socket-owner $SID 2>&1)"; $out
+$SVC = Get-Service SnakeHelper; $SVC.WaitForStatus('Running', [TimeSpan]::FromSeconds(20))
+check "data folder: an open file in it is named as the reason" ("$($out -match 'close programs')," + $SVC.Status + ',' + @(Get-Item "$PD.*.new").Count) "True,Running,0"
+$HELD.Close()
 check "data folder: ours stays at the next install" ("$(& "$BIN\snaked.exe" install -socket-owner $SID 2>&1)," + (Get-Content "$PD\kept.txt")) "installed and running,kept"
 check "data folder: files are the administrators'" ((Get-Acl "$PD\sub\theirs.txt").Owner) "BUILTIN\Administrators"
 check "data folder: the opened one is gone" (@(Get-Item "$PD.*.old").Count) 1
