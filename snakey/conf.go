@@ -16,6 +16,8 @@ import (
 	"github.com/irisariuan/snakey-protocol/snakey/auth"
 	"github.com/irisariuan/snakey-protocol/snakey/cdn"
 	"github.com/irisariuan/snakey-protocol/snakey/cobra"
+	"github.com/irisariuan/snakey-protocol/snakey/krait"
+	"github.com/irisariuan/snakey-protocol/snakey/krait/meet"
 	"github.com/irisariuan/snakey-protocol/snakey/mamba"
 	"github.com/irisariuan/snakey-protocol/snakey/shape"
 	"github.com/irisariuan/snakey-protocol/snakey/transport"
@@ -38,17 +40,18 @@ type Conf struct {
 	// ServerPin is the only server key this device accepts.
 	ServerPin string `json:"server_pin"`
 	// Transports is the order to try. The protocols are named after
-	// snakes and each has a config name: "mamba" (Mamba), "cobra"
-	// (Cobra), "quic" or "viper" (Viper), "ws" or "boa" (Boa). One entry
+	// snakes and each has a config name: "mamba" (Mamba), "krait"
+	// (Krait), "cobra" (Cobra), "quic" or "viper" (Viper), "ws" or "boa" (Boa). One entry
 	// pins the tunnel to that protocol. Empty means every configured one,
-	// in the order Mamba, Cobra, Viper, Boa (the snakey program's
+	// in the order Mamba, Krait, Cobra, Viper, Boa (the snakey program's
 	// default).
 	Transports []string `json:"transports,omitempty"`
 	QUIC       *QUIC    `json:"quic,omitempty"`
 	WS         *WS      `json:"ws,omitempty"`
 	Mamba      *Mamba   `json:"mamba,omitempty"`
+	Krait      *Krait   `json:"krait,omitempty"`
 	Cobra      *Cobra   `json:"cobra,omitempty"`
-	// Passthrough makes Mamba and Cobra encrypt only the headers of
+	// Passthrough makes Mamba, Krait and Cobra encrypt only the headers of
 	// packets whose payload is already encrypted (TLS after its
 	// handshake, QUIC short headers). Off by default: those payloads then
 	// cross unencrypted and unchecked by the tunnel. It covers what this
@@ -88,6 +91,23 @@ type Mamba struct {
 	NoOffload bool `json:"no_offload,omitempty"`
 }
 
+// Krait is Mamba to a server that has no open port: both sides find each
+// other through a meeting point and connect directly. It uses the Mamba
+// keys, as Cobra does.
+type Krait struct {
+	// Meet is the meeting point's URL, Room the server's room there.
+	Meet string `json:"meet"`
+	Room string `json:"room"`
+	// STUN are the servers that tell this device its public address,
+	// host:port (empty: the library's default).
+	STUN      []string `json:"stun,omitempty"`
+	ServerKey string   `json:"server_key,omitempty"`
+	Key       string   `json:"key,omitempty"`
+	Pub       string   `json:"pub,omitempty"`
+	// NoOffload is as for Mamba.
+	NoOffload bool `json:"no_offload,omitempty"`
+}
+
 // Cobra is the Cobra protocol: Noise-encrypted bytes over several TCP
 // connections, for networks that block UDP. It uses the Mamba keys: when
 // ServerKey and Key are empty, the Mamba block's are used.
@@ -101,23 +121,26 @@ type Cobra struct {
 	Lanes int `json:"lanes,omitempty"`
 }
 
-// MambaPub is this device's Mamba public key (Mamba and Cobra share
-// it): what the server's owner adds beside the pin. Empty without one.
+// MambaPub is this device's Mamba public key (Mamba, Krait and
+// Cobra share it): what the server's owner adds beside the pin. Empty without one.
 func (c *Conf) MambaPub() string {
 	if c.Mamba != nil && c.Mamba.Pub != "" {
 		return c.Mamba.Pub
 	}
-	if c.Cobra != nil {
+	if c.Cobra != nil && c.Cobra.Pub != "" {
 		return c.Cobra.Pub
+	}
+	if c.Krait != nil {
+		return c.Krait.Pub
 	}
 	return ""
 }
 
 // Protocols are the config names of the snake family, in the order a
 // tunnel tries them when it lists none.
-var Protocols = []string{"mamba", "cobra", "quic", "ws"}
+var Protocols = []string{"mamba", "krait", "cobra", "quic", "ws"}
 
-// ProtocolName is a config name's snake name: Mamba, Cobra, Viper or Boa.
+// ProtocolName is a config name's snake name: Mamba, Krait, Cobra, Viper or Boa.
 func ProtocolName(name string) string { return transport.ProtocolName(canonical(name)) }
 
 // canonical maps a snake name to its config name: viper is quic, boa
@@ -138,7 +161,7 @@ func canonical(name string) string {
 func (c *Conf) Offered() []string {
 	var out []string
 	for _, n := range Protocols {
-		if n == "mamba" && c.Mamba != nil || n == "cobra" && c.Cobra != nil || n == "quic" && c.QUIC != nil || n == "ws" && c.WS != nil {
+		if n == "mamba" && c.Mamba != nil || n == "krait" && c.Krait != nil || n == "cobra" && c.Cobra != nil || n == "quic" && c.QUIC != nil || n == "ws" && c.WS != nil {
 			out = append(out, n)
 		}
 	}
@@ -168,6 +191,9 @@ type invite struct {
 		QUICAddr  string   `json:"quic_addr,omitempty"`
 		MambaAddr string   `json:"mamba_addr,omitempty"`
 		CobraAddr string   `json:"cobra_addr,omitempty"`
+		KraitMeet string   `json:"krait_meet,omitempty"`
+		KraitRoom string   `json:"krait_room,omitempty"`
+		KraitSTUN []string `json:"krait_stun,omitempty"`
 		WSURL     string   `json:"ws_url,omitempty"`
 		PinOuter  bool     `json:"pin_outer,omitempty"`
 		Order     []string `json:"order"`
@@ -213,10 +239,10 @@ func importWith(inviteLine, name string, keys *deviceKeys) (*Conf, error) {
 	if inv.Endpoints.WSURL != "" {
 		c.WS = &WS{URL: inv.Endpoints.WSURL, PinOuter: inv.Endpoints.PinOuter}
 	}
-	if (inv.Endpoints.MambaAddr != "" || inv.Endpoints.CobraAddr != "") && inv.MambaKey != "" {
+	if (inv.Endpoints.MambaAddr != "" || inv.Endpoints.CobraAddr != "" || inv.Endpoints.KraitMeet != "") && inv.MambaKey != "" {
 		// This device's own Mamba key (the snakey program uses a key
 		// apart from the TLS one), made here like the TLS key. Cobra
-		// uses the same key; it keeps its own copy only without Mamba.
+		// and Krait use the same key; they keep a copy only without Mamba.
 		priv, pub, err := mamba.GenerateKey()
 		if keys != nil {
 			priv, err = keys.mambaPriv, nil
@@ -232,6 +258,12 @@ func importWith(inviteLine, name string, keys *deviceKeys) (*Conf, error) {
 			c.Cobra = &Cobra{Addr: inv.Endpoints.CobraAddr}
 			if c.Mamba == nil {
 				c.Cobra.ServerKey, c.Cobra.Key, c.Cobra.Pub = inv.MambaKey, priv.String(), pub.String()
+			}
+		}
+		if ep := inv.Endpoints; ep.KraitMeet != "" {
+			c.Krait = &Krait{Meet: ep.KraitMeet, Room: ep.KraitRoom, STUN: ep.KraitSTUN}
+			if c.Mamba == nil {
+				c.Krait.ServerKey, c.Krait.Key, c.Krait.Pub = inv.MambaKey, priv.String(), pub.String()
 			}
 		}
 	}
@@ -340,27 +372,32 @@ func (c *Conf) build() (*tunnel.Dialer, []transport.Target, error) {
 		}
 		byName["mamba"] = transport.Target{Mamba: &mamba.Target{Addr: c.Mamba.Addr, ServerKey: server, Key: key, NoOffload: c.Mamba.NoOffload, Passthrough: c.Passthrough}}
 	}
+	if c.Krait != nil {
+		if err := krait.CheckMeet(c.Krait.Meet); err != nil {
+			return nil, nil, fmt.Errorf("krait: %w", err)
+		}
+		if !meet.ValidRoom(c.Krait.Room) {
+			return nil, nil, errors.New("krait has no valid room")
+		}
+		for _, s := range c.Krait.STUN {
+			if err := krait.CheckSTUN(s); err != nil {
+				return nil, nil, fmt.Errorf("krait: %w", err)
+			}
+		}
+		server, key, err := c.sharedKeys("krait", c.Krait.ServerKey, c.Krait.Key, c.Krait.Pub)
+		if err != nil {
+			return nil, nil, err
+		}
+		byName["krait"] = transport.Target{Krait: &krait.Target{Meet: c.Krait.Meet, Room: c.Krait.Room, STUN: c.Krait.STUN,
+			ServerKey: server, Key: key, NoOffload: c.Krait.NoOffload, Passthrough: c.Passthrough}}
+	}
 	if c.Cobra != nil {
 		if c.Cobra.Addr == "" {
 			return nil, nil, errors.New("cobra has no address")
 		}
-		sk, k, pubText := c.Cobra.ServerKey, c.Cobra.Key, c.Cobra.Pub
-		if sk == "" && k == "" && c.Mamba != nil {
-			sk, k, pubText = c.Mamba.ServerKey, c.Mamba.Key, ""
-		}
-		server, err := mamba.ParseKey(sk)
+		server, key, err := c.sharedKeys("cobra", c.Cobra.ServerKey, c.Cobra.Key, c.Cobra.Pub)
 		if err != nil {
-			return nil, nil, fmt.Errorf("cobra server_key: %w", err)
-		}
-		key, err := mamba.ParseKey(k)
-		if err != nil {
-			return nil, nil, fmt.Errorf("cobra key: %w", err)
-		}
-		if pubText != "" {
-			pub, err := mamba.PublicKey(key)
-			if err != nil || pub.String() != pubText {
-				return nil, nil, errors.New("cobra pub does not belong to cobra key")
-			}
+			return nil, nil, err
 		}
 		if c.Cobra.Lanes < 0 || c.Cobra.Lanes > cobra.MaxLanes {
 			return nil, nil, fmt.Errorf("cobra lanes %d is outside 0..%d", c.Cobra.Lanes, cobra.MaxLanes)
@@ -385,11 +422,31 @@ func (c *Conf) build() (*tunnel.Dialer, []transport.Target, error) {
 	return &tunnel.Dialer{Identity: id, ServerPin: c.ServerPin, Shape: shape.Default}, targets, nil
 }
 
+// sharedKeys are the keys of a protocol that uses the Mamba keys: its own
+// copy (sk, k and pub), or the Mamba block's when it has none.
+func (c *Conf) sharedKeys(name, sk, k, pubText string) (server, key mamba.Key, err error) {
+	if sk == "" && k == "" && c.Mamba != nil {
+		sk, k, pubText = c.Mamba.ServerKey, c.Mamba.Key, ""
+	}
+	if server, err = mamba.ParseKey(sk); err != nil {
+		return server, key, fmt.Errorf("%s server_key: %w", name, err)
+	}
+	if key, err = mamba.ParseKey(k); err != nil {
+		return server, key, fmt.Errorf("%s key: %w", name, err)
+	}
+	if pubText != "" {
+		if pub, err := mamba.PublicKey(key); err != nil || pub.String() != pubText {
+			return server, key, fmt.Errorf("%s pub does not belong to %s key", name, name)
+		}
+	}
+	return server, key, nil
+}
+
 // ApplyInvite brings the configuration's server details up to a newer
 // invite line from the same server (a session tells its device the
 // server's current invite): its pin, and the address and keys of each
 // protocol it offers. Protocols it no longer offers are dropped. New ones
-// are added where this device can use them (Mamba and Cobra need this
+// are added where this device can use them (Mamba, Krait and Cobra need this
 // device's Mamba key, which the server must already know), and join the
 // order unless it pins one protocol. This device's own keys and choices
 // stay. It reports whether anything changed; on an error the
@@ -434,6 +491,8 @@ func (c *Conf) ApplyInvite(line string) (bool, error) {
 		key, pub = c.Mamba.Key, c.Mamba.Pub
 	case c.Cobra != nil:
 		key, pub = c.Cobra.Key, c.Cobra.Pub
+	case c.Krait != nil:
+		key, pub = c.Krait.Key, c.Krait.Pub
 	}
 	next.Mamba = nil
 	if ep.MambaAddr != "" && key != "" && inv.MambaKey != "" {
@@ -443,6 +502,19 @@ func (c *Conf) ApplyInvite(line string) (bool, error) {
 		}
 		m.Addr, m.ServerKey, m.Key, m.Pub = ep.MambaAddr, inv.MambaKey, key, pub
 		next.Mamba = &m
+	}
+	next.Krait = nil
+	if ep.KraitMeet != "" && key != "" && inv.MambaKey != "" {
+		k := Krait{}
+		if c.Krait != nil {
+			k = *c.Krait
+		}
+		k.Meet, k.Room, k.STUN = ep.KraitMeet, ep.KraitRoom, ep.KraitSTUN
+		k.ServerKey, k.Key, k.Pub = "", "", ""
+		if next.Mamba == nil {
+			k.ServerKey, k.Key, k.Pub = inv.MambaKey, key, pub
+		}
+		next.Krait = &k
 	}
 	next.Cobra = nil
 	if ep.CobraAddr != "" && key != "" && inv.MambaKey != "" {

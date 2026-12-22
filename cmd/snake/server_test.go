@@ -270,6 +270,14 @@ func TestServerSettings(t *testing.T) {
 		!c.OpenVPN.TCP || c.OpenVPN.Network != "10.77.0.0/24" || c.Host != "vpn.example.org" || c.Key != key || !c.On {
 		t.Fatalf("set: %+v", c)
 	}
+	must(t, "set", "krait=on", "krait-meet=https://meet.example.org", "krait-stun=a.example.org:3478, b.example.org:3478")
+	if c := h.c; !c.Krait || c.KraitMeet != "https://meet.example.org" || len(c.KraitSTUN) != 2 {
+		t.Fatalf("krait: %+v", c)
+	}
+	must(t, "set", "krait=off", "krait-stun=")
+	if h.c.Krait || h.c.KraitSTUN != nil {
+		t.Fatalf("krait off: %+v", h.c)
+	}
 	must(t, "set", "routes=everything", "mamba=on", "awake=on")
 	if h.c.Routes != nil || h.c.MambaPort != 9000 || h.c.AllowSleep {
 		t.Fatalf("set again: %+v", h.c)

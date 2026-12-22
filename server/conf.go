@@ -15,6 +15,7 @@ import (
 	"strings"
 
 	"github.com/irisariuan/snakey-protocol/snakey/auth"
+	"github.com/irisariuan/snakey-protocol/snakey/krait"
 	"github.com/irisariuan/snakey-protocol/snakey/mamba"
 	"github.com/irisariuan/snakey-protocol/snakey/transport"
 	"github.com/irisariuan/snakey-protocol/snakey/tunnel"
@@ -39,7 +40,7 @@ func Fill(c *config.Server) (bool, error) {
 		}
 		c.Cert, c.Key = string(cert), string(key)
 		// A new server: the ports a router's server uses too.
-		if c.Port == 0 && c.MambaPort == 0 && c.CobraPort == 0 && !c.NoViper {
+		if c.Port == 0 && c.MambaPort == 0 && c.CobraPort == 0 && !c.Krait && !c.NoViper {
 			c.Port, c.MambaPort = config.DefaultServerPort, config.DefaultServerMambaPort
 		}
 		changed = true
@@ -214,8 +215,21 @@ func build(c *config.Server) (*built, error) {
 	if b.cc, err = transport.ParseCongestion(c.Congestion); err != nil {
 		return nil, err
 	}
-	if c.NoViper && !c.WS && c.MambaPort == 0 && c.CobraPort == 0 {
-		return nil, errors.New("turn on at least one protocol: Viper, Boa, Mamba or Cobra")
+	if c.NoViper && !c.WS && !c.UsesMambaKey() {
+		return nil, errors.New("turn on at least one protocol: Viper, Boa, Mamba, Krait or Cobra")
+	}
+	if c.Krait {
+		if strings.TrimSpace(c.KraitMeet) == "" {
+			return nil, errors.New("Krait needs a meeting point: enter its address (https://…)")
+		}
+		if err := krait.CheckMeet(c.KraitMeet); err != nil {
+			return nil, fmt.Errorf("Krait: %w", err)
+		}
+		for _, s := range c.KraitSTUN {
+			if err := krait.CheckSTUN(s); err != nil {
+				return nil, fmt.Errorf("Krait: %w", err)
+			}
+		}
 	}
 	for _, p := range []struct {
 		on   bool
@@ -294,7 +308,8 @@ func build(c *config.Server) (*built, error) {
 }
 
 // Invite is the line devices are set up with: host is the name or
-// address they dial.
+// address they dial. With Krait there need not be one: the invite then
+// offers only Krait.
 func Invite(c *config.Server, host string) (string, error) {
 	if c == nil || !c.On {
 		return "", errors.New("the server is off")
@@ -304,7 +319,7 @@ func Invite(c *config.Server, host string) (string, error) {
 		return "", err
 	}
 	host = strings.TrimSpace(host)
-	if host == "" {
+	if host == "" && !c.Krait {
 		return "", errors.New("no host: enter the name or address devices reach this computer at")
 	}
 	pin, err := auth.IdentityPin(b.id)
@@ -317,23 +332,30 @@ func Invite(c *config.Server, host string) (string, error) {
 	}
 	inv := invite{Version: 1, ServerPin: pin}
 	inv.Endpoints.Order = []string{}
-	if c.MambaPort != 0 {
+	if c.MambaPort != 0 && host != "" {
 		inv.MambaKey = pub.String()
 		inv.Endpoints.MambaAddr = net.JoinHostPort(host, strconv.Itoa(c.MambaPort))
 		inv.Endpoints.Order = append(inv.Endpoints.Order, "mamba")
 	}
-	if c.CobraPort != 0 {
+	if c.Krait {
+		inv.MambaKey = pub.String()
+		inv.Endpoints.KraitMeet = c.KraitMeet
+		inv.Endpoints.KraitRoom = krait.Room(b.mkey)
+		inv.Endpoints.KraitSTUN = c.KraitSTUN
+		inv.Endpoints.Order = append(inv.Endpoints.Order, "krait")
+	}
+	if c.CobraPort != 0 && host != "" {
 		inv.MambaKey = pub.String()
 		inv.Endpoints.CobraAddr = net.JoinHostPort(host, strconv.Itoa(c.CobraPort))
 		inv.Endpoints.Order = append(inv.Endpoints.Order, "cobra")
 	}
 	hp := net.JoinHostPort(host, strconv.Itoa(c.Port))
-	if !c.NoViper {
+	if !c.NoViper && host != "" {
 		inv.KnockKey = c.KnockKey
 		inv.Endpoints.QUICAddr = hp
 		inv.Endpoints.Order = append(inv.Endpoints.Order, "quic")
 	}
-	if c.WS {
+	if c.WS && host != "" {
 		inv.Endpoints.WSURL = "wss://" + hp + c.WSPath
 		inv.Endpoints.PinOuter = true
 		inv.Endpoints.Order = append(inv.Endpoints.Order, "ws")
@@ -356,6 +378,9 @@ type invite struct {
 		QUICAddr  string   `json:"quic_addr,omitempty"`
 		MambaAddr string   `json:"mamba_addr,omitempty"`
 		CobraAddr string   `json:"cobra_addr,omitempty"`
+		KraitMeet string   `json:"krait_meet,omitempty"`
+		KraitRoom string   `json:"krait_room,omitempty"`
+		KraitSTUN []string `json:"krait_stun,omitempty"`
 		WSURL     string   `json:"ws_url,omitempty"`
 		PinOuter  bool     `json:"pin_outer,omitempty"`
 		Order     []string `json:"order"`

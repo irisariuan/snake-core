@@ -1060,8 +1060,13 @@ func (d *Daemon) openSnakey(t config.Tunnel, logf func(string, ...any)) (running
 // opens: their own sockets stay out of the capture. once: for a pass,
 // good for one session.
 func (d *Daemon) snakeyOptions(logf func(string, ...any), once bool) snakey.Options {
+	var bind func(string, string, syscall.RawConn) error
+	if lc, ok := d.sys.(platform.ListenControl); ok {
+		bind = lc.ListenControl
+	}
 	return snakey.Options{
 		Logf:    logf,
+		Bind:    bind,
 		Resolve: d.lookup,
 		Protect: func(a netip.Addr) error {
 			if !a.IsValid() || a.IsLoopback() {

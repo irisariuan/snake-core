@@ -35,7 +35,13 @@ type Options struct {
 	// before it connects: a mark (Linux) or a per-socket protect
 	// (phones) keeps it out of the capture.
 	Control func(network, address string, c syscall.RawConn) error
-	Logf    func(format string, args ...any)
+	// Bind, if set, takes the place of Protect and Control for Krait: it
+	// keeps a socket out of the capture by itself, whatever address it
+	// talks to (platform.ListenControl). Krait asks a meeting point and
+	// STUN servers, at addresses other programs use too; a route for each
+	// (Protect) would let those programs around the policies.
+	Bind func(network, address string, c syscall.RawConn) error
+	Logf func(format string, args ...any)
 	// Once makes the tunnel carry one session only: when that session
 	// ends, or the first dial fails, the tunnel stops instead of dialling
 	// again (Done is closed). For a pass, which is good for one session.
@@ -134,7 +140,7 @@ func Open(ctx context.Context, conf string, o Options) (*Tunnel, error) {
 	rctx, cancel := context.WithCancel(context.Background())
 	t := &Tunnel{o: o, conf: c, dialer: d, targets: targets, cancel: cancel,
 		done: make(chan struct{}), kick: make(chan struct{}, 1), up: make(chan struct{})}
-	t.setup(d)
+	t.setup(d, targets)
 
 	// The first dial happens here, so the tunnel is usable when Open
 	// returns. When it fails (the server's owner has not allowed this
@@ -153,9 +159,14 @@ func Open(ctx context.Context, conf string, o Options) (*Tunnel, error) {
 	return t, nil
 }
 
-// setup gives a dialer the tunnel's hooks.
-func (t *Tunnel) setup(d *tunnel.Dialer) {
+// setup gives a dialer and its targets the tunnel's hooks.
+func (t *Tunnel) setup(d *tunnel.Dialer, targets []transport.Target) {
 	o := t.o
+	for _, target := range targets {
+		if target.Krait != nil {
+			target.Krait.Control = o.Bind
+		}
+	}
 	d.Protect = o.Protect
 	d.Control = o.Control
 	if o.Resolve != nil {
@@ -208,7 +219,7 @@ func (t *Tunnel) takeInvite(line string) {
 		}
 		return
 	}
-	t.setup(d)
+	t.setup(d, targets)
 	// What the old dialer learned about server names still holds.
 	for host, addrs := range t.dialer.Known() {
 		d.Prime(host, addrs)
@@ -399,7 +410,8 @@ func (t *Tunnel) Local() netip.Addr {
 }
 
 // localTargets returns the Viper, Mamba and Cobra targets with their host
-// replaced by a, keeping ports (Boa's URL is left alone). nil when a is
+// replaced by a, keeping ports (Boa's URL is left alone, and Krait finds a server on
+// this network by itself). nil when a is
 // not set.
 func localTargets(targets []transport.Target, a netip.Addr) []transport.Target {
 	if !a.IsValid() {
@@ -447,26 +459,33 @@ func where(d *tunnel.Dialer, targets []transport.Target) string {
 	known := d.Known()
 	var parts []string
 	for _, target := range targets {
-		host := targetHost(target)
-		if host == "" {
-			continue
+		what := "server address "
+		if target.Krait != nil {
+			what = "helper address " // not the server's: see targetHosts
 		}
-		var s string
-		if _, err := netip.ParseAddr(host); err == nil {
-			s = "server address " + host
-		} else if addrs := known[host]; len(addrs) > 0 {
-			s = fmt.Sprintf("%s was found at %v", host, addrs[0])
-		} else {
-			s = host + " was not found"
-		}
-		if !slices.Contains(parts, s) {
-			parts = append(parts, s)
+		for _, host := range targetHosts(target) {
+			if host == "" {
+				continue
+			}
+			var s string
+			if _, err := netip.ParseAddr(host); err == nil {
+				s = what + host
+			} else if addrs := known[host]; len(addrs) > 0 {
+				s = fmt.Sprintf("%s was found at %v", host, addrs[0])
+			} else {
+				s = host + " was not found"
+			}
+			if !slices.Contains(parts, s) {
+				parts = append(parts, s)
+			}
 		}
 	}
 	return strings.Join(parts, "; ")
 }
 
-func targetHost(target transport.Target) string {
+// targetHosts are the names a target's dial looks up: the server's, or
+// for Krait those of the meeting point and the STUN servers.
+func targetHosts(target transport.Target) []string {
 	host := ""
 	switch {
 	case target.Fast != nil:
@@ -479,8 +498,10 @@ func targetHost(target transport.Target) string {
 		if u, err := url.Parse(target.WS.URL); err == nil {
 			host = u.Hostname()
 		}
+	case target.Krait != nil:
+		return target.Krait.Hosts()
 	}
-	return host
+	return []string{host}
 }
 
 // prime looks the servers' names up outside the capture and hands the
@@ -491,21 +512,27 @@ func (t *Tunnel) prime(ctx context.Context, d *tunnel.Dialer, targets []transpor
 	if t.o.Resolve == nil {
 		return
 	}
+	var wg sync.WaitGroup
+	seen := map[string]bool{}
 	for _, target := range targets {
-		host := targetHost(target)
-		if host == "" {
-			continue
-		}
-		if _, err := netip.ParseAddr(host); err == nil {
-			continue
-		}
-		lctx, cancel := context.WithTimeout(ctx, 3*time.Second)
-		a, err := t.o.Resolve(lctx, host)
-		cancel()
-		if err == nil {
-			d.Prime(host, []netip.Addr{a})
+		for _, host := range targetHosts(target) {
+			if host == "" || seen[host] {
+				continue
+			}
+			seen[host] = true
+			if _, err := netip.ParseAddr(host); err == nil {
+				continue
+			}
+			wg.Go(func() {
+				lctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+				defer cancel()
+				if a, err := t.o.Resolve(lctx, host); err == nil {
+					d.Prime(host, []netip.Addr{a})
+				}
+			})
 		}
 	}
+	wg.Wait()
 }
 
 // run carries sessions one after another until the tunnel is closed.
@@ -549,7 +576,8 @@ func (t *Tunnel) run(ctx context.Context, a *attached) {
 				}
 				continue
 			}
-			dctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+			// Every protocol gets its 5 seconds, Krait 10.
+			dctx, cancel := context.WithTimeout(ctx, 40*time.Second)
 			s, err := t.dial(dctx)
 			cancel()
 			if err == nil {
