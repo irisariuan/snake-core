@@ -172,6 +172,19 @@ for i in $(seq 70); do [ "$(guards)" = "2 0 0" ] && break; sleep 0.1; done
 check "guard: put back after a flush" "$(guards)" "2 0 0"
 nft flush table inet snake_guard
 echo 1 > /proc/sys/net/ipv4/conf/l0/rp_filter
+# With forwarding on for reasons of its own (Docker sets ip_forward),
+# this computer routes for others too: what another computer sends
+# through it is not this computer's, and no policy or tunnel is for it.
+echo 1 > /proc/sys/net/ipv4/conf/l0/forwarding
+echo 0 > /proc/sys/net/ipv4/conf/l0/rp_filter
+$TV udp-say 10.9.0.1:4001 hi
+$T udp-say 10.9.0.1:4002 hi
+sleep 0.5
+api http://snake/v1/records > "$BIN/records"
+check "forwarding: another computer's packets do not use the tunnel" "$(grep -c '"dst":"10.9.0.1:4001"' "$BIN/records")" "0"
+check "forwarding: this computer's do" "$(grep -c '"dst":"10.9.0.1:4002"' "$BIN/records")" "1"
+echo 0 > /proc/sys/net/ipv4/conf/l0/forwarding
+echo 1 > /proc/sys/net/ipv4/conf/l0/rp_filter
 check "gateway: off, the device gets nowhere" "$($TV get 10.0.0.1:8080 2>&1 | grep -c '^direct')" "0"
 api -X PUT -d '{"on":false,"gateway":{"on":true,"interface":"l0","devices":[{"name":"TV","address":"192.168.7.2"}]}}' http://snake/v1/server > "$BIN/gw.json"
 check "gateway: switched on" "$(grep -c '"error"' "$BIN/gw.json")" "0"

@@ -88,7 +88,7 @@ func TestDevicesAndStrangers(t *testing.T) {
 	fw := &fakeFW{real: "eth0", router: "192.168.1.1", mac: "aa:bb:cc:00:00:01"}
 	g := New(Options{Forwarder: fw})
 	defer g.Close()
-	if _, ok := g.Device(a("192.168.1.23")); ok || g.Stranger(a("8.8.8.8")) {
+	if _, ok := g.Device(a("192.168.1.23")); ok || stranger(g, "8.8.8.8") {
 		t.Fatal("off: no devices and no strangers")
 	}
 	home, err := g.Here()
@@ -118,8 +118,8 @@ func TestDevicesAndStrangers(t *testing.T) {
 		{"2001:db8::1", "", false, true},
 	} {
 		name, ok := g.Device(a(c.src))
-		if ok != c.dev || name != c.name || g.Stranger(a(c.src)) != c.str {
-			t.Errorf("%s: device %q %v, stranger %v", c.src, name, ok, g.Stranger(a(c.src)))
+		if ok != c.dev || name != c.name || stranger(g, c.src) != c.str {
+			t.Errorf("%s: device %q %v, stranger %v", c.src, name, ok, stranger(g, c.src))
 		}
 	}
 	st := g.Status()
@@ -133,7 +133,7 @@ func TestDevicesAndStrangers(t *testing.T) {
 	if fw.log() != "eth0," {
 		t.Fatalf("forwarding: %q", fw.log())
 	}
-	if _, ok := g.Device(a("192.168.1.23")); ok || g.Stranger(a("8.8.8.8")) {
+	if _, ok := g.Device(a("192.168.1.23")); ok || stranger(g, "8.8.8.8") {
 		t.Fatal("off again: no devices and no strangers")
 	}
 }
@@ -224,7 +224,7 @@ func TestHomeNetworkOnly(t *testing.T) {
 	fw.mac = "11:22:33:44:55:66"
 	fw.mu.Unlock()
 	g.NetworkChanged()
-	if st := g.Status(); st.Running || !strings.Contains(st.Error, "paused") || g.Stranger(a("192.168.1.23")) {
+	if st := g.Status(); st.Running || !strings.Contains(st.Error, "paused") || stranger(g, "192.168.1.23") {
 		t.Fatalf("at the café: %+v", st)
 	}
 	if _, ok := g.Device(a("192.168.1.23")); ok {
@@ -269,4 +269,9 @@ func TestHomeNetworkOnly(t *testing.T) {
 	if st := g.Status(); st.Running || !strings.Contains(st.Error, "paused") {
 		t.Fatalf("wlan0 by name at the café: %+v", st)
 	}
+}
+
+func stranger(g *Gateway, src string) bool {
+	s, running := g.Stranger(netip.MustParseAddr(src))
+	return s && running
 }

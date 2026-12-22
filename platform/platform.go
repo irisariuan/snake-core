@@ -69,6 +69,12 @@ type NetworkWatcher interface {
 	Changes() <-chan struct{}
 }
 
+// Locals is a System whose capture may get other computers' packets
+// without gateway mode, and that can tell this computer's addresses.
+type Locals interface {
+	Local(netip.Addr) bool
+}
+
 // Forwarder is a System that can take other devices' packets, sent to
 // this computer as their gateway, into the capture (gateway mode), and
 // send the capture's answers back to them.
