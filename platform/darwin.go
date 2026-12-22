@@ -22,7 +22,7 @@ import (
 )
 
 // macOS, without Apple's Network Extension (which needs a paid developer
-// account): a root process opens a utun interface and adds routes, with
+// account; see darwin_flows.go for that way): a root process opens a utun interface and adds routes, with
 // the commands wg-quick's darwin.bash uses.
 //
 //   - 0.0.0.0/1 and 128.0.0.0/1 (and ::/1, 8000::/1) point at the utun:
@@ -133,12 +133,15 @@ func Open(name string) (System, error) {
 // or link-layer entry, or an interface or its addresses, changed. Host
 // routes are left out: the helper adds them itself (endpoints,
 // resolvers), and the system adds one per neighbour (ARP).
-func (d *darwin) watchRoutes() {
+func (d *darwin) watchRoutes() { d.rtsock = watchRoutes(d.signal) }
+
+// watchRoutes calls signal for such changes until the socket it returns
+// is closed (-1: there is none, and the interval check still runs).
+func watchRoutes(signal func()) int {
 	fd, err := unix.Socket(unix.AF_ROUTE, unix.SOCK_RAW, unix.AF_UNSPEC)
 	if err != nil {
-		return // the interval check still runs
+		return -1
 	}
-	d.rtsock = fd
 	go func() {
 		buf := make([]byte, 2048)
 		for {
@@ -146,16 +149,17 @@ func (d *darwin) watchRoutes() {
 			if err != nil {
 				if err == unix.EINTR || err == unix.ENOBUFS {
 					// ENOBUFS: messages were lost; something changed.
-					d.signal()
+					signal()
 					continue
 				}
 				return // closed by Close
 			}
 			if routeMatters(buf[:n]) {
-				d.signal()
+				signal()
 			}
 		}
 	}()
+	return fd
 }
 
 func (d *darwin) signal() {
@@ -261,9 +265,11 @@ func (d *darwin) syncResolvers() {
 
 // onLink reports whether a is on the real interface's own network: it
 // is reached on the link, not through the gateway. d.mu is held.
-func (d *darwin) onLink(a netip.Addr) bool {
+func (d *darwin) onLink(a netip.Addr) bool { return onLink(d.addrs, a) }
+
+func onLink(addrs string, a netip.Addr) bool {
 	a = a.Unmap()
-	for _, s := range strings.Split(d.addrs, ",") {
+	for _, s := range strings.Split(addrs, ",") {
 		if p, err := netip.ParsePrefix(s); err == nil && p.Masked().Contains(a) && p.Addr() != a {
 			return true
 		}

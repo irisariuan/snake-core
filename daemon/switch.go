@@ -14,6 +14,7 @@ import (
 
 	"github.com/irisariuan/snake-core/config"
 	"github.com/irisariuan/snake-core/control"
+	"github.com/irisariuan/snake-core/flows"
 	"github.com/irisariuan/snake-core/ovpn"
 	"github.com/irisariuan/snake-core/platform"
 	"github.com/irisariuan/snake-core/router"
@@ -34,6 +35,7 @@ import (
 //
 //	POST /v1/start   start routing -> status
 //	POST /v1/stop    stop routing -> status
+//	GET, PUT /v1/capture   Apple's network extension (macOS; flows.go)
 //	POST /v1/restart end the helper so its service manager starts it again -> {"restarting": true}
 //
 // While stopped, GET /v1/status answers with "stopped": true, and
@@ -50,6 +52,15 @@ type Switch struct {
 	cancel  context.CancelFunc // the running daemon's watchers
 	failed  chan error
 	restart chan struct{}
+	closed  bool // Close ran: nothing starts any more
+
+	// Apple's network extension (flows.go); flows is nil without it.
+	flows     *flows.Server
+	openFlows func() (platform.System, error)
+	byFlows   bool   // the running session gets its connections from it
+	flowsErr  string // why it could not be used
+	// flowsGrace is flowsGrace; tests shorten it.
+	flowsGrace time.Duration
 }
 
 // NewSwitch starts routing unless it was stopped before.
@@ -57,7 +68,7 @@ func NewSwitch(path string, open func() (platform.System, error), logf func(stri
 	if logf == nil {
 		logf = func(string, ...any) {}
 	}
-	s := &Switch{path: path, open: open, logf: logf, failed: make(chan error, 1), restart: make(chan struct{}, 1)}
+	s := &Switch{path: path, open: open, logf: logf, failed: make(chan error, 1), restart: make(chan struct{}, 1), flowsGrace: flowsGrace}
 	// Whatever an earlier helper that did not stop cleanly left behind.
 	platform.Cleanup()
 	if _, err := os.Stat(s.stopFile()); err == nil {
@@ -108,11 +119,16 @@ func (s *Switch) Woke(asleep time.Duration) {
 func (s *Switch) Start() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.d != nil {
+	if s.d != nil || s.closed {
 		return nil
 	}
+	return s.startLocked()
+}
+
+// startLocked starts routing. s.mu is held.
+func (s *Switch) startLocked() error {
 	began := time.Now()
-	sys, err := s.open()
+	sys, err := s.openLocked()
 	if err != nil {
 		return err
 	}
@@ -140,6 +156,7 @@ func (s *Switch) Start() error {
 		}
 	}()
 	s.d, s.handler, s.cancel = d, d.Handler(), cancel
+	s.routeFlows()
 	os.Remove(s.stopFile())
 	s.logf("routing started through %s in %v (interface and routes %v); tunnels connect in the background",
 		sys.Name(), time.Since(began).Round(time.Millisecond), opened.Round(time.Millisecond))
@@ -155,6 +172,7 @@ func (s *Switch) Stop() error {
 		s.logf("remembering the stop: %v", err)
 	}
 	s.closeLocked()
+	s.routeFlows()
 	return nil
 }
 
@@ -162,7 +180,9 @@ func (s *Switch) Stop() error {
 func (s *Switch) Close() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.closed = true
 	s.closeLocked()
+	s.routeFlows()
 }
 
 func (s *Switch) closeLocked() {
@@ -218,6 +238,9 @@ func (s *Switch) Handler() http.Handler {
 			case s.restart <- struct{}{}:
 			default: // already asked
 			}
+			return
+		}
+		if s.serveCapture(w, r) {
 			return
 		}
 		s.mu.Lock()

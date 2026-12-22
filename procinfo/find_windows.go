@@ -165,3 +165,6 @@ func snapshot(pid uint32) map[uint32]uint32 {
 	snapData, snapAt = out, time.Now()
 	return out
 }
+
+// Nothing on Windows knows a connection by its process id alone.
+func byPID(int) (config.App, bool) { return config.App{}, false }
