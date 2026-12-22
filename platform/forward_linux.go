@@ -90,7 +90,8 @@ func (l *linux) Forward(ins []ForwardIn) error {
 	}
 	// Devices whose packets come here anyway must not reach the capture's
 	// own address (guard_linux.go).
-	if err := l.keepGuardLocked(); err != nil {
+	// Only IPv4 is forwarded; IPv6's guard is watchGuard's concern.
+	if err, _ := l.guard(); err != nil {
 		l.unforwardLocked()
 		return err
 	}

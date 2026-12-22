@@ -5,7 +5,6 @@ package platform
 import (
 	"context"
 	"fmt"
-	"log"
 	"net"
 	"net/netip"
 	"strconv"
@@ -102,10 +101,8 @@ func Open(name string) (System, error) {
 		}
 	}
 	// The capture works without the guard (a kernel without netfilter);
-	// gateway mode does not start then (Forward).
-	if err := l.guard(); err != nil {
-		log.Printf("snaked: %v", err)
-	}
+	// gateway mode does not start then (Forward). watchGuard logs it.
+	l.guard()
 	l.quit, l.done = make(chan struct{}), make(chan struct{})
 	go l.watchGuard(l.quit, l.done)
 	return l, nil

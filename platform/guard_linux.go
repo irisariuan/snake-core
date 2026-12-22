@@ -46,30 +46,28 @@ table inet %[1]s {
 `, guardTable, ifname, self4, self6)
 }
 
-// guardRules are the iptables form, as a chain of its own: packets from
-// this computer (on lo) and from the capture pass, others are dropped.
-func guardRules(ifname string) [][]string {
-	return [][]string{{"-i", "lo", "-j", "RETURN"}, {"-i", ifname, "-j", "RETURN"}, {"-j", "DROP"}}
+// guardedAddr is an address to guard and the iptables program for it.
+type guardedAddr struct {
+	bin  string
+	self netip.Addr
 }
 
-// guardJump sends the packets for self there.
-func guardJump(self netip.Addr) []string {
-	return []string{"-d", self.String(), "-j", guardTable}
-}
+// jump sends the packets for the address to the guard's chain.
+func (g guardedAddr) jump() []string { return []string{"-d", g.self.String(), "-j", guardTable} }
 
-// guards are the iptables programs and the address each has to guard:
-// without IPv6 in the kernel the interface has no address of it.
-func (l *linux) guards() map[string]netip.Addr {
-	m := map[string]netip.Addr{"iptables": Addr4.Addr()}
+// guards are the addresses to guard, IPv4's first. Without IPv6 in the
+// kernel the interface has no address of it.
+func (l *linux) guards() []guardedAddr {
+	gs := []guardedAddr{{"iptables", Addr4.Addr()}}
 	if ifc, err := net.InterfaceByName(l.name); err == nil {
 		addrs, _ := ifc.Addrs()
 		for _, a := range addrs {
 			if p, err := netip.ParsePrefix(a.String()); err == nil && p.Addr() == Addr6.Addr() {
-				m["ip6tables"] = Addr6.Addr()
+				return append(gs, guardedAddr{"ip6tables", Addr6.Addr()})
 			}
 		}
 	}
-	return m
+	return gs
 }
 
 // iptablesRaw runs an iptables command on the raw table.
@@ -78,58 +76,73 @@ func iptablesRaw(bin string, args ...string) error {
 	return err
 }
 
-// guarded: the guard is in place, with its rules.
-func (l *linux) guarded() bool {
-	if out, err := run("nft", "list", "table", "inet", guardTable); err == nil {
-		return strings.Count(out, " drop") == 2 && !strings.Contains(out, "dormant")
-	}
-	for bin, self := range l.guards() {
-		if iptablesRaw(bin, append([]string{"-C", "PREROUTING"}, guardJump(self)...)...) != nil {
-			return false
-		}
-		for _, r := range guardRules(l.name) {
-			if iptablesRaw(bin, append([]string{"-C", guardTable}, r...)...) != nil {
-				return false
-			}
-		}
-	}
-	return true
+// guardRules are the iptables form's chain: packets from this computer
+// (on lo) and from the capture pass, others are dropped.
+func guardRules(ifname string) [][]string {
+	return [][]string{{"-i", "lo", "-j", "RETURN"}, {"-i", ifname, "-j", "RETURN"}, {"-j", "DROP"}}
 }
 
-// guard puts the guard in place. The interface has its addresses.
-func (l *linux) guard() error {
-	// In one step, also in place of an older one.
-	cmd := exec.Command("nft", "-f", "-")
-	cmd.Stdin = strings.NewReader(guardRuleset(l.name, Addr4.Addr(), Addr6.Addr()))
-	out, err := cmd.CombinedOutput()
-	if err == nil {
-		unguardIptables()
-		return nil
-	}
-	errs := []error{fmt.Errorf("nft: %v: %s", err, strings.TrimSpace(string(out)))}
-	unguardIptables()
-	failed := false
-	for bin, self := range l.guards() {
-		if err := guardIptables(bin, l.name, self); err != nil {
-			errs, failed = append(errs, err), true
-		}
-	}
-	if !failed {
-		return nil
-	}
-	return fmt.Errorf("other devices cannot be kept from the helper's own address: %w", errors.Join(errs...))
-}
-
-func guardIptables(bin, ifname string, self netip.Addr) error {
-	if err := iptablesRaw(bin, "-N", guardTable); err != nil {
-		return err
-	}
+// keep puts one address's guard in place with iptables if it is not, in
+// one step.
+func (g guardedAddr) keep(ifname string) error {
+	jumps := iptablesRaw(g.bin, append([]string{"-C", "PREROUTING"}, g.jump()...)...) == nil
+	good := jumps
+	var b strings.Builder
+	fmt.Fprintf(&b, "*raw\n:%s - [0:0]\n", guardTable)
 	for _, r := range guardRules(ifname) {
-		if err := iptablesRaw(bin, append([]string{"-A", guardTable}, r...)...); err != nil {
-			return err
+		good = good && iptablesRaw(g.bin, append([]string{"-C", guardTable}, r...)...) == nil
+		fmt.Fprintf(&b, "-A %s %s\n", guardTable, strings.Join(r, " "))
+	}
+	if good {
+		return nil
+	}
+	if !jumps {
+		fmt.Fprintf(&b, "-I PREROUTING %s\n", strings.Join(g.jump(), " "))
+	}
+	b.WriteString("COMMIT\n")
+	return runIn(b.String(), g.bin+"-restore", "-w", "--noflush")
+}
+
+// runIn runs a program with in as its input.
+func runIn(in, name string, args ...string) error {
+	cmd := exec.Command(name, args...)
+	cmd.Stdin = strings.NewReader(in)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("%s: %v: %s", name, err, strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
+// guard puts the guard in place where it is not. The interface has its
+// addresses. err4 is what kept it from the IPv4 address, err6 from the
+// IPv6 one.
+func (l *linux) guard() (err4, err6 error) {
+	if out, err := run("nft", "list", "table", "inet", guardTable); err == nil && l.nftGood(out) {
+		return nil, nil
+	}
+	nerr := runIn(guardRuleset(l.name, Addr4.Addr(), Addr6.Addr()), "nft", "-f", "-")
+	if nerr == nil {
+		unguardIptables() // left by a helper that found no nft
+		return nil, nil
+	}
+	for i, g := range l.guards() {
+		err := g.keep(l.name)
+		if err == nil {
+			continue
+		}
+		err = fmt.Errorf("other devices cannot be kept from the helper's own address %s: %w", g.self, errors.Join(err, nerr))
+		if i == 0 {
+			err4 = err
+		} else {
+			err6 = err
 		}
 	}
-	return iptablesRaw(bin, append([]string{"-I", "PREROUTING"}, guardJump(self)...)...)
+	return err4, err6
+}
+
+// nftGood: the table nft lists has this interface's rules and is in use.
+func (l *linux) nftGood(table string) bool {
+	return strings.Count(table, " drop") == 2 && strings.Count(table, `"`+l.name+`"`) == 2 && !strings.Contains(table, "dormant")
 }
 
 // unguard takes the guard away, whichever form it has.
@@ -139,14 +152,14 @@ func unguard() {
 }
 
 func unguardIptables() {
-	for bin, self := range map[string]netip.Addr{"iptables": Addr4.Addr(), "ip6tables": Addr6.Addr()} {
-		if iptablesRaw(bin, "-S", guardTable) != nil {
+	for _, g := range []guardedAddr{{"iptables", Addr4.Addr()}, {"ip6tables", Addr6.Addr()}} {
+		if iptablesRaw(g.bin, "-S", guardTable) != nil {
 			continue
 		}
-		for i := 0; i < 8 && iptablesRaw(bin, append([]string{"-D", "PREROUTING"}, guardJump(self)...)...) == nil; i++ {
+		for i := 0; i < 8 && iptablesRaw(g.bin, append([]string{"-D", "PREROUTING"}, g.jump()...)...) == nil; i++ {
 		}
-		iptablesRaw(bin, "-F", guardTable)
-		iptablesRaw(bin, "-X", guardTable)
+		iptablesRaw(g.bin, "-F", guardTable)
+		iptablesRaw(g.bin, "-X", guardTable)
 	}
 }
 
@@ -154,41 +167,28 @@ func unguardIptables() {
 const guardEvery = 5 * time.Second
 
 // watchGuard keeps the guard in place until quit: a firewall that loads
-// its rules again may flush everyone's (nftables' own service does).
-// It logs when that starts or stops working, not each time.
+// its rules again may flush everyone's (nftables' own service does). It
+// logs when that starts or stops working, not each time.
 func (l *linux) watchGuard(quit, done chan struct{}) {
 	defer close(done)
 	t := time.NewTicker(guardEvery)
 	defer t.Stop()
-	said := ""
+	failed := false
 	for {
 		l.fwMu.Lock()
-		err := l.keepGuardLocked()
+		err4, err6 := l.guard()
 		l.fwMu.Unlock()
-		now := ""
-		if err != nil {
-			now = err.Error()
+		err := errors.Join(err4, err6)
+		if err != nil && !failed {
+			log.Printf("snaked: %v", err)
+		} else if err == nil && failed {
+			log.Print("snaked: other devices are kept from the helper's own addresses again")
 		}
-		switch {
-		case now == said:
-		case now == "":
-			log.Print("snaked: other devices are kept from the helper's own address again")
-		default:
-			log.Printf("snaked: %s", now)
-		}
-		said = now
+		failed = err != nil
 		select {
 		case <-quit:
 			return
 		case <-t.C:
 		}
 	}
-}
-
-// keepGuardLocked puts the guard in place if it is not. l.fwMu is held.
-func (l *linux) keepGuardLocked() error {
-	if l.guarded() {
-		return nil
-	}
-	return l.guard()
 }
