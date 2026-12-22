@@ -669,6 +669,9 @@ func (e *Engine) plan(f decide.Flow) route {
 				r.tuns = append(r.tuns, namedTunnel{id, t})
 			}
 		}
+		if wrong > 0 {
+			e.noteWanted()
+		}
 		r.elsewhere = wrong > 0 && len(r.tuns)+len(r.held) == 0
 		e.downLastLocked(v, r.tuns)
 		r.thenDirect = !v.KillSwitch && !hold

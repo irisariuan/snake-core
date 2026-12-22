@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/irisariuan/snake-core/config"
+	"github.com/irisariuan/snake-core/decide"
 	"github.com/irisariuan/snake-core/engine"
 	"golang.org/x/net/dns/dnsmessage"
 )
@@ -369,6 +370,50 @@ func TestCheckDue(t *testing.T) {
 	cfg.Policies[0].KillSwitch = config.Ptr(true)
 	if got := ways(d, "", nil)[1]; got != "Blocked: no tunnel comes out in JP" {
 		t.Errorf("way with a kill switch: %q", got)
+	}
+}
+
+// The policy's only tunnel is left out for its country, so nothing uses any
+// tunnel: what the policy wants has it asked again all the same.
+func TestWrongCountryIsAskedAgain(t *testing.T) {
+	cfg := healthConfig()
+	cfg.Policies = []config.Policy{{ID: 1, Name: "jp", Enabled: true, Tunnels: []string{"a"}, Country: "JP", CIDRs: []string{"203.0.113.0/24"}, KillSwitch: config.Ptr(true)}}
+	d, _ := controlDaemon(t, cfg)
+	country := "DE"
+	exit := newExit(t, func() string { return `{"ip":"203.0.113.9","country":"` + country + `"}` })
+	d.tunnels["a"] = exit
+	d.eng.Set(decide.New(cfg, nil), map[string]engine.Tunnel{"a": exit})
+	connect := func() error {
+		c, err := d.eng.DialOwn(context.Background(), netip.AddrPort{}, "203.0.113.7", 443)
+		if err == nil {
+			c.Close()
+		}
+		return err
+	}
+	later := func() {
+		d.mu.Lock()
+		h := d.health["a"]
+		h.asked, h.Checked = h.asked.Add(-countryEvery), h.Checked.Add(-countryEvery)
+		d.health["a"] = h
+		d.mu.Unlock()
+	}
+	d.checkDue(context.Background())
+	country = "JP"
+	later()
+	n := len(exit.dialed)
+	d.checkDue(context.Background())
+	if len(exit.dialed) != n {
+		t.Fatalf("asked though nothing was wanted: %v", exit.dialed[n:])
+	}
+	if err := connect(); err == nil || !strings.Contains(err.Error(), "comes out in DE") {
+		t.Fatalf("connection: %v", err)
+	}
+	d.checkDue(context.Background())
+	if h := d.health["a"]; h.Country != "JP" {
+		t.Fatalf("not asked again: %+v", h.TunnelHealth)
+	}
+	if err := connect(); err != nil {
+		t.Errorf("connection after: %v", err)
 	}
 }
 

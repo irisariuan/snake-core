@@ -64,7 +64,8 @@ func (e *Engine) downLastLocked(v decide.Verdict, tuns []namedTunnel) {
 }
 
 // Use is when a tunnel was last asked to carry a connection, when that
-// last got no answer in time, and when any tunnel was asked.
+// last got no answer in time, and when any tunnel was asked, or would have
+// been but for its country.
 type Use struct{ Last, Failed, Any time.Time }
 
 // TunnelUse tells when the tunnel id was used lately.
@@ -74,6 +75,14 @@ func (e *Engine) TunnelUse(id string) Use {
 	u := e.use[id]
 	u.Any = e.lastUse
 	return u
+}
+
+// noteWanted: a connection would have used a tunnel that was left out. It
+// counts as use of any, so what left it out is looked at again.
+func (e *Engine) noteWanted() {
+	e.useMu.Lock()
+	e.lastUse = time.Now()
+	e.useMu.Unlock()
 }
 
 func (e *Engine) noteUse(id string, err error) {
