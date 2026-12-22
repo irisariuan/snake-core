@@ -1,6 +1,7 @@
 package decide
 
 import (
+	"net/netip"
 	"testing"
 
 	"github.com/irisariuan/snake-core/config"
@@ -25,7 +26,7 @@ func TestDropOptions(t *testing.T) {
 		// Left out, it does not get in the way of the other rules.
 		{[]string{"drop[ttl=-1;set=0]:example.com", "example.com"}, "example.com", 1},
 		{[]string{"drop[ttl=-1;set=toggle]:example.com", "drop[type=pretend]:example.org"}, "", 2},
-		{[]string{"drop[type=pretend]:asn:1", "example.com"}, "example.com", 0},
+		{[]string{"drop[type=pretend]:asn:1", "example.com"}, "example.com", 1},
 		{[]string{"app:(name:x):drop[type=pretend]:example.org", "example.com"}, "example.com", 1},
 	} {
 		p := config.Policy{ID: 1, Name: "p", Enabled: true, Tunnels: []string{"t"}, Domains: tc.domains}
@@ -51,5 +52,16 @@ func TestLeftOutDropKeepsLeakProtection(t *testing.T) {
 	c := &config.Config{Version: 1, Tunnels: []config.Tunnel{{ID: "t", Name: "T", Type: "wireguard", Enabled: true}}, Policies: []config.Policy{p}}
 	if v := New(c, nil).Decide(Flow{App: config.App{Path: "/usr/bin/other"}, Names: []string{"example.com"}, Network: "udp", Port: 443}); v.Rule != "leak:quic" {
 		t.Errorf("%+v", v)
+	}
+}
+
+// asn: rules are reported, once a policy, while no ranges are known.
+func TestASNReported(t *testing.T) {
+	c := &config.Config{Version: 1, Policies: []config.Policy{{ID: 1, Name: "p", Enabled: true, ASNs: []int{13335, 15169}, Domains: []string{"drop:asn:1"}}}}
+	if u := New(c, nil).Unsupported; len(u) != 1 {
+		t.Error(u)
+	}
+	if u := New(c, func(int) []netip.Prefix { return nil }).Unsupported; len(u) != 0 {
+		t.Error(u)
 	}
 }

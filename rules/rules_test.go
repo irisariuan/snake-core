@@ -228,13 +228,16 @@ func TestExcludedAddressLines(t *testing.T) {
 	}
 }
 
-// Drop rules written for a router say what this device does not do.
-func TestDropNotes(t *testing.T) {
+// Rules this device does not apply as written say so.
+func TestNotes(t *testing.T) {
 	for line, want := range map[string]string{
 		"drop:example.com":                                 "",
 		"drop[ttl=10m]:example.com":                        "",
 		"drop[type=reject]:example.com":                    "",
 		"drop[ttl=-1;set=toggle]:example.com":              "does not apply the rule",
+		"asn:13335":                                        "network numbers",
+		"drop:asn:AS13335":                                 "network numbers",
+		"app:(name:x):asn:13335":                           "network numbers",
 		"drop[type=pretend]:cidr:192.0.2.1":                "refuses the connection at once",
 		"drop[ttl=10m;type=pretend]:https://example.com/x": "refuses the connection at once",
 		"app:(name:x):drop[type=pretend]:example.com":      "refuses the connection at once",

@@ -267,7 +267,7 @@ func Check(text string, o Options) Result {
 				note = dropNote(s.Domain)
 			}
 			if s.ASN != 0 {
-				ln.Warning = "network numbers are not applied on this device yet; use cidr: ranges"
+				note = noASN + "; use cidr: ranges"
 			}
 			if err == nil && s.Tag != "" && known != nil {
 				if takes, ok := known[s.Tag]; !ok {
@@ -284,6 +284,7 @@ func Check(text string, o Options) Result {
 			if v, err := strconv.Atoi(n); err != nil || v <= 0 {
 				ln.Error = "a network number, such as asn:13335"
 			}
+			note = noASN + "; use cidr: ranges"
 		case hasFold(lo, "cidr:") || hasFold(lo, "ip:"):
 			ln.Kind = Address
 			k := strings.IndexByte(t, ':') + 1
@@ -363,6 +364,8 @@ func Check(text string, o Options) Result {
 	return res
 }
 
+const noASN = "network numbers are not applied on this device yet"
+
 // dropNote says what a drop rule written for a router does not do on this
 // device (see decide), or "".
 func dropNote(rule string) string {
@@ -374,6 +377,8 @@ func dropNote(rule string) string {
 		return ""
 	}
 	switch m := p.Opts.SetMode(); {
+	case p.Kind == match.ASN:
+		return noASN + "; use drop:cidr: ranges"
 	case m == match.SetOff || m == match.SetToggle:
 		return "set=0 and set=toggle work on routers only: this device does not apply the rule"
 	case p.Opts.Type == match.TypePretend && p.Kind != match.ASN:
