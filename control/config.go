@@ -1,7 +1,6 @@
 // Package control lets other devices on the local network manage this
-// computer: its status, its server and its policies' switches. Each is
-// paired once by matching icons and from then on known by its key
-// (mutual TLS 1.3, both keys pinned).
+// computer as its own apps do. Each is paired once by matching icons and
+// from then on known by its key (mutual TLS 1.3, both keys pinned).
 package control
 
 import (

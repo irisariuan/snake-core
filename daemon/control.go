@@ -23,7 +23,7 @@ import (
 
 // Managing this computer from other devices on the local network
 // (package control). Its settings are a file of their own
-// (control.Path), so nothing a controller may change holds them.
+// (control.Path), not in the configuration, which controllers change.
 //
 // API, for the apps of this computer only:
 //
@@ -89,9 +89,10 @@ type controllerKey struct{}
 // fromController: the request is a controller's, not an app's here.
 func fromController(r *http.Request) bool { return r.Context().Value(controllerKey{}) != nil }
 
-// controlled answers controllers: only these calls, never the
-// configuration (it holds the tunnels' keys), the activity, who else
-// may manage this computer, or starting and stopping the helper.
+// controlled answers controllers. They may do what the apps here do, the
+// tunnels' keys and the activity included (the person's choice), but
+// not say who else may manage this computer, manage others through it,
+// or start and stop the helper: that would shut them out.
 func controlled(h http.Handler) http.Handler {
 	mux := http.NewServeMux()
 	marked := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -99,6 +100,18 @@ func controlled(h http.Handler) http.Handler {
 	})
 	for _, p := range []string{
 		"GET /v1/status",
+		"GET /v1/config",
+		"PUT /v1/config",
+		"GET /v1/records",
+		"POST /v1/test",
+		"POST /v1/rules/check",
+		"POST /v1/home/check",
+		"GET /v1/home/copies",
+		"POST /v1/home/copies",
+		"POST /v1/snakey/import",
+		"GET /v1/snakey/pair/nearby",
+		"POST /v1/snakey/pair/join",
+		"POST /v1/snakey/pair/join/{id}/answer",
 		"GET /v1/policies",
 		"POST /v1/policies/{id}",
 		"POST /v1/pause",

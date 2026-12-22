@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/irisariuan/snake-core/config"
+	"github.com/irisariuan/snake-core/control"
 	"github.com/irisariuan/snake-core/decide"
 	"github.com/irisariuan/snake-core/engine"
 	"github.com/irisariuan/snake-core/router"
@@ -84,12 +85,42 @@ type api interface {
 	RestartTunnel(id string) error
 }
 
+// configAt is a source of the API whose configuration has a revision (a
+// running Daemon: a computer that manages it may change it as well).
+type configAt interface {
+	ConfigAt() (*config.Config, string)
+	SetConfigAt(cfg *config.Config, revision string) error
+}
+
+// configMax is the longest configuration taken.
+const configMax = control.MaxBody
+
 func handler(d api) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/status", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, d.Status()) })
-	mux.HandleFunc("GET /v1/config", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, d.Config()) })
+	// The configuration, with its "revision" where others may change it
+	// too. A PUT with ?revision= is refused with 409 when that is no
+	// longer the current one. (Not a header: phones' calls have none.)
+	ca, _ := d.(configAt)
+	mux.HandleFunc("GET /v1/config", func(w http.ResponseWriter, r *http.Request) {
+		if ca == nil {
+			writeJSON(w, d.Config())
+			return
+		}
+		cfg, rev := ca.ConfigAt()
+		writeJSON(w, struct {
+			*config.Config
+			Revision string `json:"revision"`
+		}{cfg, rev})
+	})
 	mux.HandleFunc("PUT /v1/config", func(w http.ResponseWriter, r *http.Request) {
-		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 8<<20))
+		rev := r.URL.Query().Get("revision")
+		if rev == "" && fromController(r) {
+			// The person at the computer may be changing it too.
+			fail(w, http.StatusPreconditionRequired, "say which revision of the settings the change was made from")
+			return
+		}
+		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, configMax))
 		if err != nil {
 			fail(w, http.StatusBadRequest, err.Error())
 			return
@@ -99,8 +130,16 @@ func handler(d api) http.Handler {
 			fail(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		if err := d.SetConfig(cfg); err != nil {
-			fail(w, http.StatusBadRequest, err.Error())
+		set := d.SetConfig
+		if rev != "" && ca != nil {
+			set = func(cfg *config.Config) error { return ca.SetConfigAt(cfg, rev) }
+		}
+		if err := set(cfg); err != nil {
+			code := http.StatusBadRequest
+			if errors.Is(err, errConfigChanged) {
+				code = http.StatusConflict
+			}
+			fail(w, code, err.Error())
 			return
 		}
 		writeJSON(w, d.Status())

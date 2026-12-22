@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -157,14 +158,15 @@ func TestControlByPairedDevice(t *testing.T) {
 
 	base := "https://127.0.0.1:" + port
 	phone := controller(t, id, tk.Pin, control.ALPN)
-	for _, p := range []string{"/v1/status", "/v1/server", "/v1/policies"} {
+	for _, p := range []string{"/v1/status", "/v1/server", "/v1/policies", "/v1/config", "/v1/records"} {
 		if code, b := callAt(t, phone, "GET", base+p, ""); code != http.StatusOK {
 			t.Errorf("GET %s: %d %s", p, code, b)
 		}
 	}
-	for _, p := range []string{"GET /v1/config", "PUT /v1/config", "GET /v1/records", "POST /v1/test", "GET /v1/control", "PUT /v1/control",
-		"POST /v1/control/pair", "GET /v1/control/pair", "DELETE /v1/control/controllers/Phone", "POST /v1/stop", "POST /v1/restart",
-		"POST /v1/snakey/import", "POST /v1/snakey/pair/join", "GET /v1/home/copies", "POST /v1/home/check", "GET /v1/server/../config", "GET /v1//config"} {
+	// Never who else manages it, other computers through it, or its stop.
+	for _, p := range []string{"GET /v1/control", "PUT /v1/control", "POST /v1/control/pair", "GET /v1/control/pair",
+		"DELETE /v1/control/controllers/Phone", "POST /v1/start", "POST /v1/stop", "POST /v1/restart",
+		"GET /v1/computers", "POST /v1/computers/pair", "GET /v1/remote/x/status", "GET /v1/server/../control", "GET /v1//control"} {
 		method, path, _ := strings.Cut(p, " ")
 		if code, b := callAt(t, phone, method, base+path, "{}"); code != http.StatusForbidden {
 			t.Errorf("%s: %d %s, want 403", p, code, b)
@@ -383,8 +385,29 @@ func TestManageAnotherComputer(t *testing.T) {
 	if code, b := call("PUT", on+"/server", `{"on":false,"mtu":1300}`); code != http.StatusOK || far.Server().Config.MTU != 1300 {
 		t.Errorf("set server there: %d %s", code, b)
 	}
+	// Its settings, from the revision they were read at, long ones too.
+	var cf struct {
+		config.Config
+		Revision string `json:"revision"`
+	}
+	_, b = call("GET", on+"/config", "")
+	json.Unmarshal([]byte(b), &cf)
+	cf.RuleLists = []config.RuleList{{Name: "Long", Domains: []string{}}}
+	for i := range 60000 {
+		cf.RuleLists[0].Domains = append(cf.RuleLists[0].Domains, "a-rather-long-name-"+itoa(i)+".example.com")
+	}
+	long, _ := json.Marshal(cf.Config)
+	if code, b := call("PUT", on+"/config?revision="+cf.Revision, string(long)); len(long) < 1<<20 || code != http.StatusOK || len(far.Config().RuleLists) != 1 {
+		t.Errorf("set config there: %d %.200s", code, b)
+	}
+	if code, b := call("PUT", on+"/config?revision="+cf.Revision, string(long)); code != http.StatusConflict {
+		t.Errorf("an old revision: %d %.200s", code, b)
+	}
+	if code, b := call("PUT", on+"/config", string(long)); code != http.StatusPreconditionRequired {
+		t.Errorf("no revision: %d %.200s", code, b)
+	}
 	// What the other side does not allow comes back as it says it.
-	for _, p := range []string{"config", "control", "%2e%2e/v1/config"} {
+	for _, p := range []string{"control", "remote/x/status", "%2e%2e/v1/control"} {
 		if code, b := call("GET", on+"/"+p, ""); code != http.StatusForbidden || !strings.Contains(b, "computer itself") {
 			t.Errorf("%s: %d %s", p, code, b)
 		}
@@ -642,5 +665,50 @@ func TestControlFirewallRules(t *testing.T) {
 	}
 	if n := len(firewallRules(nil, &control.Config{})); n != 0 {
 		t.Errorf("off: %d rules", n)
+	}
+}
+
+// Every change of the saved configuration gives it another revision; the
+// apps of the computer itself need not name one.
+func TestConfigRevision(t *testing.T) {
+	cfg := config.Default()
+	cfg.Tunnels = []config.Tunnel{{ID: "t", Name: "T", Type: config.TypeSnakey, Conf: "old"}}
+	cfg.Policies = []config.Policy{{ID: 1, Name: "A", Action: config.ActionDirect, Domains: []string{"a.example"}}}
+	path := filepath.Join(t.TempDir(), "config.json")
+	sys := listenSys{}
+	d := &Daemon{path: path, sys: sys, eng: engine.New(sys), cfg: cfg, logf: t.Logf, tunnels: map[string]running{}, errs: map[string]string{}, homeKick: make(chan struct{}, 1), cfgID: "x"}
+	seen := map[string]bool{}
+	next := func(what string) {
+		t.Helper()
+		_, rev := d.ConfigAt()
+		if rev != d.Status().ConfigRevision || seen[rev] {
+			t.Errorf("%s: revision %q, status %q", what, rev, d.Status().ConfigRevision)
+		}
+		seen[rev] = true
+	}
+	next("start")
+	d.takeInvite("t", "old", "new")
+	next("invite")
+	if c, _ := d.ConfigAt(); c.Tunnels[0].Conf != "new" {
+		t.Errorf("conf %q", c.Tunnels[0].Conf)
+	}
+	d.mu.Lock()
+	d.cfg = config.Default()
+	d.cfg.Policies = cfg.Policies
+	d.mu.Unlock()
+	if err := d.SetPolicy(1, true); err != nil {
+		t.Fatal(err)
+	}
+	next("switch")
+	_, was := d.ConfigAt()
+	if err := d.SetConfig(config.Default()); err != nil {
+		t.Fatal(err)
+	}
+	next("saved")
+	if err := d.SetConfigAt(cfg, was); !errors.Is(err, errConfigChanged) {
+		t.Errorf("an old revision: %v", err)
+	}
+	if c, _ := d.ConfigAt(); len(c.Policies) != 0 {
+		t.Error("it was saved")
 	}
 }

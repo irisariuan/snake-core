@@ -214,7 +214,7 @@ func passOn(w http.ResponseWriter, r *http.Request, c control.Computer, dial dia
 		fail(w, http.StatusBadGateway, err.Error())
 		return
 	}
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, configMax))
 	if err != nil {
 		fail(w, http.StatusBadRequest, err.Error())
 		return

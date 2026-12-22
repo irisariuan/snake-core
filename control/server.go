@@ -30,9 +30,8 @@ const (
 	maxPerAddr = 8
 )
 
-// maxBody is the longest request, as the helper's API has it for the
-// server's settings.
-const maxBody = 1 << 20
+// MaxBody is the longest request: a configuration with its rule lists.
+const MaxBody = 8 << 20
 
 // relisten is how often listening is tried again when it failed.
 var relisten = 10 * time.Second
@@ -229,7 +228,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	// The whole request first: a controller removed while it still sends
 	// one is refused too.
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBody))
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, MaxBody))
 	if err != nil {
 		refuse(http.StatusBadRequest)
 		return
