@@ -498,6 +498,19 @@ func (w *win) ListenControl(network, _ string, c syscall.RawConn) error {
 	return serr
 }
 
+// ListenAddr is this computer's IPv4 address on the real network, for a
+// server that is another program (openvpn). What a socket bound to an
+// address sends leaves by that address's interface, not by the capture's
+// routes. That does not hold while the interface forwards (gateway mode
+// on it): Windows then goes by the routes alone, for ListenControl's
+// sockets too.
+func (w *win) ListenAddr() (netip.Addr, error) {
+	w.mu.Lock()
+	addrs, gw := w.real.addrs, w.real.gw4
+	w.mu.Unlock()
+	return addrOn(addrs, gw)
+}
+
 // ListenFollowsNetwork: the binding names the interface of the moment.
 func (w *win) ListenFollowsNetwork() bool { return true }
 

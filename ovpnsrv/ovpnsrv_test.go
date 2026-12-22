@@ -66,11 +66,12 @@ func TestServerConf(t *testing.T) {
 	var c config.OpenVPN
 	Fill(&c)
 	c.TCP, c.Port, c.Network = true, 443, "10.50.0.0/16"
-	text := ServerConf(&c, ServerConfOptions{Dev: "dev snakeovpn\ndev-type tun", CCD: `C:\x\ccd`, Status: "/run/s", DNS: netip.MustParseAddr("198.18.0.2"), User: "nobody", Group: "nogroup", Mark: 7})
+	text := ServerConf(&c, ServerConfOptions{Dev: "dev snakeovpn\ndev-type tun", CCD: `C:\x\ccd`, Status: "/run/s", DNS: netip.MustParseAddr("198.18.0.2"), User: "nobody", Group: "nogroup", Mark: 7,
+		Local: netip.MustParseAddr("192.0.2.4"), Multihome: "multihome"})
 	for _, want := range []string{"proto tcp-server", "port 443", "server 10.50.0.0 255.255.0.0", "topology subnet", "ccd-exclusive",
 		`client-config-dir "C:\\x\\ccd"`, `push "dhcp-option DNS 198.18.0.2"`, `push "redirect-gateway def1 ipv6"`, `push "ifconfig-ipv6 fd53:6e61:6b65::2/64 fd53:6e61:6b65::1"`,
 		`push "block-ipv6"`, "\nblock-ipv6\n", `push "block-outside-dns"`, "verify-client-cert require",
-		"\nmark 7\n", "user nobody", "group nogroup", "dh none", "<key>\n-----BEGIN PRIVATE KEY"} {
+		"\nmark 7\n", "\nlocal 192.0.2.4\n", "user nobody", "group nogroup", "dh none", "<key>\n-----BEGIN PRIVATE KEY"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("configuration lacks %q:\n%s", want, text)
 		}
@@ -78,11 +79,19 @@ func TestServerConf(t *testing.T) {
 	if strings.Contains(text, "explicit-exit-notify") {
 		t.Error("explicit-exit-notify is for UDP")
 	}
+	if strings.Contains(text, "multihome") {
+		t.Error("multihome is for UDP")
+	}
 	c.TCP = false
 	if text := ServerConf(&c, ServerConfOptions{}); !strings.Contains(text, "explicit-exit-notify 1\n") {
 		t.Error("UDP server does not tell its clients when it stops")
 	} else if strings.Contains(text, "\nmark ") {
 		t.Error("a mark where there is none (macOS and Windows refuse the option)")
+	} else if strings.Contains(text, "\nlocal ") || strings.Contains(text, "multihome") {
+		t.Error("an address or multihome where there is none")
+	}
+	if text := ServerConf(&c, ServerConfOptions{Multihome: "multihome same-interface"}); !strings.Contains(text, "\nmultihome same-interface\n") {
+		t.Error("no multihome")
 	}
 }
 

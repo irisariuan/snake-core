@@ -27,6 +27,7 @@ ip netns add dev
 ip link add c0 type veth peer name d0
 ip link set d0 netns dev
 ip addr add 10.0.0.2/24 dev c0
+ip addr add 10.0.0.3/24 dev c0
 ip link set c0 up
 ip route add default via 10.0.0.1
 ip netns exec dev ip link set lo up
@@ -46,6 +47,8 @@ for i in $(seq 100); do api http://snake/v1/status | grep -q '"version"' && brea
 api -X PUT -d '{"on":false,"openvpn":{"on":true},"wireguard":{"on":true}}' http://snake/v1/server > "$BIN/server.json"
 SNAKE="$BIN/snake -socket $BIN/snake.sock"
 $SNAKE server openvpn add Laptop -host 10.0.0.2 -o "$BIN/laptop.ovpn" > /dev/null
+# The second address: the answers must come from there too.
+$SNAKE server openvpn add Second -host 10.0.0.3 -o "$BIN/second.ovpn" > /dev/null
 $SNAKE server wireguard add Tab -host 10.0.0.2 -o "$BIN/tab.conf" > /dev/null
 for i in $(seq 100); do ip addr show snakeovpn 2>/dev/null | grep -q 'inet ' && break; sleep 0.1; done
 # Only its interface: the routes it is pushed are not this test's.
@@ -57,6 +60,11 @@ $DEV "$T" hello "$A:8080" &
 HELLO=$!
 $DEV "$T" hello 10.0.0.1:8080 &
 HELLO2=$!
+$DEV openvpn --config "$BIN/second.ovpn" --dev-type tun --dev second0 --route-nopull --pull-filter ignore ifconfig-ipv6 > "$BIN/second.log" 2>&1 &
+OVPN2=$!
+for i in $(seq 100); do $DEV ip addr show second0 2>/dev/null | grep -q 'inet ' && break; sleep 0.1; done
+check "a client connects to the computer's second address" "$($DEV ip -4 -o addr show second0 2>/dev/null | wc -l)" "1"
+kill $OVPN2
 sleep 0.3
 check "this computer reaches the OpenVPN client" "$($T get "$A:8080")" "hello"
 WG=$($DEV "$T" wg "$BIN/tab.conf" "$A:8080" 10.0.0.1:8080)
