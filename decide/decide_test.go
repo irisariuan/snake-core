@@ -29,9 +29,9 @@ func TestDecide(t *testing.T) {
 	if err := c.Validate(); err != nil {
 		t.Fatal(err)
 	}
-	e := New(c, func(n int) []netip.Prefix {
+	e := New(c, func(n int) *Prefixes {
 		if n == 64500 {
-			return []netip.Prefix{netip.MustParsePrefix("192.0.2.0/24"), netip.MustParsePrefix("2001:db8::/32")}
+			return NewPrefixes([]netip.Prefix{netip.MustParsePrefix("192.0.2.0/24"), netip.MustParsePrefix("2001:db8::/32")})
 		}
 		return nil
 	})
