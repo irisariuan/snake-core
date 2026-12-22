@@ -181,11 +181,12 @@ func TestDarwinGatewayParts(t *testing.T) {
 	got = pfRules(ins, fwOthers{
 		Ins:  []fwOther{{If: "en7", Nets: []netip.Prefix{netip.MustParsePrefix("172.16.4.0/22")}}},
 		Self: []netip.Addr{netip.MustParseAddr("172.16.5.9"), netip.MustParseAddr("192.168.1.10")},
+		VMs:  []netip.Prefix{netip.MustParsePrefix("192.168.64.0/24")},
 	}, "utun5", netip.MustParseAddr("198.18.0.1"))
 	tables, rules, _ := strings.Cut(want, "block")
 	want = "table <snake-gw-other0> const { 172.16.4.0/22 }\n" +
-		"table <snake-gw-self> const { 224.0.0.0/4, 255.255.255.255, 172.16.7.255, 172.16.5.9, 192.168.1.10 }\n" + tables +
-		"pass in quick on en7 inet proto udp from <snake-gw-other0> port 67 to any port 68 no state\n" +
+		"table <snake-gw-self> const { 224.0.0.0/4, 255.255.255.255, 172.16.7.255, 172.16.5.9, 192.168.1.10, 192.168.64.0/24 }\n" + tables +
+		"pass in quick on en7 inet proto udp from <snake-gw-other0> port 67 to <snake-gw-other0> port 68 no state\n" +
 		"block drop in quick on en7 inet from <snake-gw-other0> to ! <snake-gw-self>\nblock" + rules
 	if got != want {
 		t.Errorf("pfRules with another network:\n%s\nwant\n%s", got, want)

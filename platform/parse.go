@@ -168,6 +168,9 @@ type fwIn struct {
 type fwOthers struct {
 	Ins  []fwOther    `json:"ins,omitempty"`
 	Self []netip.Addr `json:"self,omitempty"`
+	// VMs are the networks macOS routes for itself (ownBridge): the
+	// others may reach what it forwards to them.
+	VMs []netip.Prefix `json:"vms,omitempty"`
 }
 
 type fwOther struct {
@@ -176,7 +179,7 @@ type fwOther struct {
 }
 
 func (o fwOthers) equal(p fwOthers) bool {
-	return slices.Equal(o.Self, p.Self) && slices.EqualFunc(o.Ins, p.Ins, func(a, b fwOther) bool {
+	return slices.Equal(o.Self, p.Self) && slices.Equal(o.VMs, p.VMs) && slices.EqualFunc(o.Ins, p.Ins, func(a, b fwOther) bool {
 		return a.If == b.If && slices.Equal(a.Nets, b.Nets)
 	})
 }
@@ -207,7 +210,9 @@ func (o fwOthers) equal(p fwOthers) bool {
 //     cut this computer off on a network it has just joined, until the
 //     rules are loaded again (or for good, with the helper gone). So a
 //     made-up source still passes, one way: no answer comes back to it.
-//     A DHCP server's answer goes to an address not ours yet.
+//     A DHCP server's answer goes to an address not ours yet. A new
+//     address on a network of the same numbers is out of its
+//     neighbours' reach until the rules are loaded again.
 //   - Packets to the capture's own address may arrive only through the
 //     capture (or from this computer, lo0): with forwarding on, macOS
 //     no longer drops them on other interfaces (ip_input.c, the check
@@ -227,6 +232,9 @@ func pfRules(ins []fwIn, others fwOthers, capture string, self netip.Addr) strin
 		}
 		for _, a := range others.Self {
 			here = append(here, a.String())
+		}
+		for _, n := range others.VMs {
+			here = append(here, n.String())
 		}
 		fmt.Fprintf(&b, "table <snake-gw-self> const { %s }\n", strings.Join(here, ", "))
 	}
@@ -249,7 +257,7 @@ func pfRules(ins []fwIn, others fwOthers, capture string, self netip.Addr) strin
 		}
 	}
 	for i, o := range others.Ins {
-		fmt.Fprintf(&b, "pass in quick on %s inet proto udp from <snake-gw-other%d> port 67 to any port 68 no state\n", o.If, i)
+		fmt.Fprintf(&b, "pass in quick on %s inet proto udp from <snake-gw-other%d> port 67 to <snake-gw-other%d> port 68 no state\n", o.If, i, i)
 		fmt.Fprintf(&b, "block drop in quick on %s inet from <snake-gw-other%d> to ! <snake-gw-self>\n", o.If, i)
 	}
 	// Before any pass: the order of ins must not matter. The capture
