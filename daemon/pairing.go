@@ -19,9 +19,12 @@ import (
 // together): below the apps' 30 s timeout.
 const pairJoinWait = 25 * time.Second
 
-// pairForget is how long an unanswered pairing is kept: the server gives
-// up after 5 minutes too (snakey-protocol pairConfirm).
-var pairForget = 5 * time.Minute
+// pairForget is how long an unanswered pairing is kept, at most as long
+// as the server waits: icons to compare, and icons to enter.
+var (
+	pairForget      = 5 * time.Minute
+	pairForgetEnter = snakey.PairWait
+)
 
 // pairAddrWait caps one address when a name has more to try.
 var pairAddrWait = 4 * time.Second
@@ -45,7 +48,11 @@ func (s *joinStore) put(j *snakey.Joining) {
 	if old != nil {
 		old.Cancel()
 	}
-	time.AfterFunc(pairForget, func() {
+	forget := pairForget
+	if j.Enter {
+		forget = pairForgetEnter
+	}
+	time.AfterFunc(forget, func() {
 		if left := s.take(j.ID); left != nil {
 			left.Cancel()
 		}

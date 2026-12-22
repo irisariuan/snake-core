@@ -29,9 +29,9 @@ import (
 //
 //	GET    /v1/control   -> {"on","port","controllers":[{"name","pin","added"}],"status"}
 //	PUT    /v1/control   {"on":true,"port":7446} -> the same; controllers are not changed
-//	POST   /v1/control/pair  {"name":"optional"} wait for a device by icons -> pairing
+//	POST   /v1/control/pair  {"name":"optional","enter":true} wait for a device by icons -> pairing
 //	GET    /v1/control/pair  the pairing in progress or last
-//	POST   /v1/control/pair/{id}/answer  {"match":true} -> pairing
+//	POST   /v1/control/pair/{id}/answer  {"match":true} an older device's icons -> pairing
 //	POST   /v1/control/pair/{id}/cancel  -> pairing
 //	DELETE /v1/control/controllers/{name} -> as GET /v1/control
 //
@@ -70,7 +70,7 @@ type PolicySwitch struct {
 type controlAPI interface {
 	Control() ControlView
 	SetControl(on bool, port int) error
-	ControlPairWait(name string) (snakey.PairStatus, error)
+	ControlPairWait(name string, enter bool) (snakey.PairStatus, error)
 	ControlPairStatus(id string) (snakey.PairStatus, error)
 	ControlPairAnswer(id string, match bool) (snakey.PairStatus, error)
 	ControlPairCancel(id string) (snakey.PairStatus, error)
@@ -269,7 +269,7 @@ func (d *Daemon) changeControl(change func(*control.Config) error) error {
 
 // ControlPairWait starts waiting for a device that may manage this
 // computer; name, if set, is the name to list it under.
-func (d *Daemon) ControlPairWait(name string) (snakey.PairStatus, error) {
+func (d *Daemon) ControlPairWait(name string, enter bool) (snakey.PairStatus, error) {
 	name = strings.TrimSpace(name)
 	if name != "" && !goodName(name) {
 		return snakey.PairStatus{}, errBadName
@@ -282,7 +282,7 @@ func (d *Daemon) ControlPairWait(name string) (snakey.PairStatus, error) {
 		}
 		return nil
 	}
-	return d.startWait(pair.Control, d.pairServer(), d.controlAllowed, on, func(dev pair.Device, _ string) (string, string, func(), error) {
+	return d.startWait(pair.Control, enter, d.pairServer(), d.controlAllowed, on, func(dev pair.Device, _ string) (string, string, func(), error) {
 		return d.addController(dev, name)
 	})
 }
