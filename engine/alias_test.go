@@ -360,11 +360,25 @@ func TestAliasWaitsForOtherTunnel(t *testing.T) {
 	}
 }
 
-// neverUp is a tunnel that never had a session: it has no address yet.
-type neverUp struct{ *fakeTunnel }
+// neverUpTunnel never had a session: it has no address yet.
+type neverUpTunnel struct{ *fakeTunnel }
 
-func (neverUp) Has(netip.Addr) bool { return false }
-func (neverUp) DNS() []netip.Addr   { return nil }
+func (neverUpTunnel) Has(netip.Addr) bool { return false }
+func (neverUpTunnel) DNS() []netip.Addr   { return nil }
+
+func (neverUpTunnel) NeverUp() bool { return true }
+
+// A connected tunnel without a resolver of its own that does not carry
+// the program's (here: IPv6): the lookup goes as before.
+func TestAliasResolverNotCarried(t *testing.T) {
+	r := newRig(t, cdnPolicy(func(p *config.Policy) { p.Tunnels, p.KillSwitch = []string{"nyc"}, config.Ptr(true) }))
+	r.e.names.learnAlias(answer{chain: []string{"video.example", "edge.cdn.example"}})
+	for _, server := range []string{"[fe80::1]:53", "[2001:db8::53]:53"} {
+		if rt, _ := r.e.planLookup(config.App{}, netip.MustParseAddrPort(server), "video.example"); rt.via != "direct" {
+			t.Errorf("resolver %s: route %+v", server, rt)
+		}
+	}
+}
 
 func TestAliasTunnelNeverConnected(t *testing.T) {
 	for _, server := range []string{"8.8.8.8:53", "192.168.1.1:53"} {
@@ -372,7 +386,7 @@ func TestAliasTunnelNeverConnected(t *testing.T) {
 			r := newRig(t, cdnPolicy(func(p *config.Policy) { p.KillSwitch = config.Ptr(kill) }))
 			r.e.names.learnAlias(answer{chain: []string{"video.example", "edge.cdn.example"}})
 			r.e.mu.Lock()
-			r.e.tunnels = map[string]Tunnel{"tokyo": neverUp{&fakeTunnel{w: r.w, id: "tokyo"}}}
+			r.e.tunnels = map[string]Tunnel{"tokyo": neverUpTunnel{&fakeTunnel{w: r.w, id: "tokyo"}}}
 			r.e.mu.Unlock()
 			if !kill {
 				r.e.SetWaiting(map[string]time.Time{"tokyo": {}})

@@ -1322,6 +1322,13 @@ func tunnelResolver(t Tunnel, v decide.Verdict, asked netip.AddrPort) (_ netip.A
 	return asked, false
 }
 
+// neverUp reports whether t had no session yet and says so (snakey): it
+// does not know its addresses and resolvers.
+func neverUp(t Tunnel) bool {
+	n, ok := t.(interface{ NeverUp() bool })
+	return ok && n.NeverUp()
+}
+
 // planLookup plans the lookup of name. What the name is an alias (CNAME)
 // of is only known once it was asked: the first lookup goes by the name
 // alone. After that, a name no policy takes whose alias a policy sends
@@ -1331,8 +1338,9 @@ func tunnelResolver(t Tunnel, v decide.Verdict, asked netip.AddrPort) (_ netip.A
 // from it, and where OtherDNS already asks through one, only a policy
 // with a kill switch, which does not fall back to asking directly.
 //
-// A tunnel is left out when the only resolver to ask through it is one of
-// the local network, which is not there, and, unless the policy has a
+// A tunnel is left out when it has no resolver of its own and the asked
+// one is on the local network, which is not there, or not carried by it,
+// and, unless the policy has a
 // kill switch, when it could not look the name up lately. With none left
 // the name goes as if its alias were not known. (Whether a tunnel that is
 // still starting has a resolver is not known: the lookup waits for it.)
@@ -1363,9 +1371,7 @@ func (e *Engine) planLookup(app config.App, server netip.AddrPort, name string) 
 		r.held = slices.DeleteFunc(r.held, avoid)
 		r.tuns = slices.DeleteFunc(r.tuns, func(nt namedTunnel) bool {
 			to, named := tunnelResolver(nt.t, r.v, server)
-			// One that has no address at all yet (snakey, before its first
-			// session) does not know its resolvers either: it stays.
-			return !named && config.LocalNetwork(to.Addr()) && nt.t.Has(to.Addr()) || avoid(nt.id)
+			return !named && !neverUp(nt.t) && (config.LocalNetwork(to.Addr()) || !nt.t.Has(to.Addr())) || avoid(nt.id)
 		})
 		return had == 0 || len(r.tuns)+len(r.held) > 0
 	}

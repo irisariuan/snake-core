@@ -953,6 +953,14 @@ func (t *Tunnel) WhyNot(dst netip.Addr) string {
 	return ""
 }
 
+// NeverUp reports whether the tunnel had no session yet: what Has and
+// DNS say then is nothing about the server.
+func (t *Tunnel) NeverUp() bool {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	return len(t.params.Addresses) == 0
+}
+
 // DNS lists the resolvers the server announced. Over quic they arrive
 // a moment after the session is up, so the session is asked each time.
 func (t *Tunnel) DNS() []netip.Addr {
