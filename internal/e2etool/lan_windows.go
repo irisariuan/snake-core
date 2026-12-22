@@ -37,6 +37,8 @@ import (
 //	/get?to=ip:port       what a TCP server says
 //	/lookup?server=ip&name=n[&from=ip]  the name's first IPv4 address
 //	    (from: send from another of the stack's addresses)
+//	/udp?to=ip:port&from=ip  "answered" when a packet that looks like an
+//	    OpenVPN client's first is answered from that address
 //
 // Failures answer "ERROR ..." (dev prints "CONTROL-FAILED ..." when
 // lan-device cannot be asked). It prints "ready" once all are up.
@@ -142,6 +144,28 @@ func lanDevices(ctl string, specs []string) {
 			return
 		}
 		fmt.Fprintln(w, ips[0])
+	})
+	mux.HandleFunc("/udp", func(w http.ResponseWriter, r *http.Request) {
+		to, err := netip.ParseAddrPort(r.URL.Query().Get("to"))
+		from, ferr := netip.ParseAddr(r.URL.Query().Get("from"))
+		if err != nil || ferr != nil || ghost == nil {
+			fmt.Fprintln(w, "ERROR bad to or from")
+			return
+		}
+		c, err := ghost.DialUDPAddrPort(netip.AddrPortFrom(from, 0), to)
+		if err != nil {
+			fmt.Fprintln(w, "ERROR", err)
+			return
+		}
+		defer c.Close()
+		c.SetDeadline(time.Now().Add(2 * time.Second))
+		fmt.Fprintf(c, "\x38%-60s", "hello")
+		b := make([]byte, 2000)
+		if _, err := c.Read(b); err != nil {
+			fmt.Fprintln(w, "ERROR", err)
+			return
+		}
+		fmt.Fprintln(w, "answered")
 	})
 	l, err := net.Listen("tcp", ctl)
 	must(err)

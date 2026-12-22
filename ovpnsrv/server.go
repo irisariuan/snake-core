@@ -531,7 +531,7 @@ func (s *Server) once(ctx context.Context, bin, conf string, self netip.Addr) (e
 		if err != nil {
 			return err
 		}
-		r, err := newRelay(tcp, port, inner)
+		r, err := newRelay(tcp, port, inner, s.o.Logf)
 		if err != nil {
 			return err
 		}
@@ -783,7 +783,8 @@ func (s *Server) Status() Status {
 }
 
 // connected reads status-version 2's CLIENT_LIST lines
-// (CLIENT_LIST,Common Name,Real Address,...).
+// (CLIENT_LIST,Common Name,Real Address,...). openvpn 2.7 puts the
+// protocol before the address (udp4:192.0.2.7:51000).
 func connected(status string, byCN map[string]string) []Connected {
 	var out []Connected
 	for _, line := range strings.Split(status, "\n") {
@@ -792,7 +793,11 @@ func connected(status string, byCN map[string]string) []Connected {
 			continue
 		}
 		if n, ok := byCN[f[1]]; ok {
-			out = append(out, Connected{Name: n, From: f[2]})
+			from := f[2]
+			if proto, rest, ok := strings.Cut(from, ":"); ok && (strings.HasPrefix(proto, "udp") || strings.HasPrefix(proto, "tcp")) {
+				from = rest
+			}
+			out = append(out, Connected{Name: n, From: from})
 		}
 	}
 	return out

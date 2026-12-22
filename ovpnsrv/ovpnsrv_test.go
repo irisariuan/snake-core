@@ -125,9 +125,17 @@ func TestGoodHost(t *testing.T) {
 }
 
 func TestConnected(t *testing.T) {
-	status := "TITLE,OpenVPN\nHEADER,CLIENT_LIST,Common Name,Real Address,Virtual Address\nCLIENT_LIST,cabc12345,192.0.2.7:51000,10.99.0.2,,1,2\nCLIENT_LIST,cunknown1,192.0.2.8:1,10.99.0.9\nEND\n"
-	got := connected(status, map[string]string{"cabc12345": "phone"})
-	if len(got) != 1 || got[0] != (Connected{Name: "phone", From: "192.0.2.7:51000"}) {
-		t.Fatalf("%+v", got)
+	for line, want := range map[string]string{
+		"192.0.2.7:51000":             "192.0.2.7:51000",
+		"udp4:192.0.2.7:51000":        "192.0.2.7:51000",
+		"tcp4-server:192.0.2.7:51000": "192.0.2.7:51000",
+		"udp6:[2001:db8::7]:51000":    "[2001:db8::7]:51000",
+		"2001:db8::7":                 "2001:db8::7",
+	} {
+		status := "TITLE,OpenVPN\nHEADER,CLIENT_LIST,Common Name,Real Address,Virtual Address\nCLIENT_LIST,cabc12345," + line + ",10.99.0.2,,1,2\nCLIENT_LIST,cunknown1,192.0.2.8:1,10.99.0.9\nEND\n"
+		got := connected(status, map[string]string{"cabc12345": "phone"})
+		if len(got) != 1 || got[0] != (Connected{Name: "phone", From: want}) {
+			t.Errorf("%s: %+v", line, got)
+		}
 	}
 }

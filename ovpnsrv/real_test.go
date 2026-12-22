@@ -69,7 +69,11 @@ func TestRealServer(t *testing.T) {
 	defer os.RemoveAll(run)
 	os.Chmod(run, 0o755)
 	var refuse bool
-	s := New(Options{Binary: bin, Dir: dir + "/priv", RunDir: run + "/run",
+	runDir := run + "/run"
+	if runtime.GOOS == "windows" {
+		runDir = "" // no user to drop to there
+	}
+	s := New(Options{Binary: bin, Dir: dir + "/priv", RunDir: runDir,
 		Forward: func(ifname string, nets []netip.Prefix) error {
 			mu.Lock()
 			defer mu.Unlock()
@@ -158,7 +162,7 @@ func TestRealServer(t *testing.T) {
 	}
 	waitFor(t, "status names the client", func() bool {
 		st := s.Status()
-		return len(st.Connected) == 1 && st.Connected[0].Name == "phone" && strings.HasPrefix(st.Connected[0].From, "127.0.0.1:")
+		return len(st.Connected) == 1 && st.Connected[0].Name == "phone" && knownFrom(s, st.Connected[0].From)
 	})
 	tun.Close()
 	mu.Lock()
@@ -239,4 +243,22 @@ func waitFor(t *testing.T, what string, f func() bool) {
 		time.Sleep(100 * time.Millisecond)
 	}
 	t.Fatalf("timed out waiting: %s", what)
+}
+
+// knownFrom: from is a client's own address, not the relay's for it.
+func knownFrom(s *Server, from string) bool {
+	s.mu.Lock()
+	r := s.relay
+	s.mu.Unlock()
+	if r == nil {
+		return strings.HasPrefix(from, "127.0.0.1:")
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, client := range r.from {
+		if client == from {
+			return true
+		}
+	}
+	return false
 }

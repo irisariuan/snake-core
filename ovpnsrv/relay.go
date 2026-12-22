@@ -32,7 +32,8 @@ import (
 // tells the clients apart.
 type relay struct {
 	target netip.AddrPort // openvpn
-	ln     []io.Closer    // the listening sockets
+	logf   func(string, ...any)
+	ln     []io.Closer // the listening sockets
 	wg     sync.WaitGroup
 	closed atomic.Bool
 
@@ -44,18 +45,35 @@ type relay struct {
 	waiting *list.List
 	conns   map[net.Conn]bool // TCP
 	from    map[uint16]string // loopback port -> client
+	// second and made: how many flows were made in this second.
+	second int64
+	made   int
+	// failed: an answer could not be sent, and it is logged.
+	failed bool
+}
+
+// udpSocket is a listening socket. How answers name their interface
+// differs per system (send).
+type udpSocket struct {
+	*net.UDPConn
+	v6    bool
+	mu    sync.Mutex
+	bound int // macOS: the interface the socket is bound to
 }
 
 type flow struct {
 	client netip.AddrPort
 	conn   *net.UDPConn           // to openvpn
-	info   atomic.Pointer[[]byte] // the control message to answer with
+	info   atomic.Pointer[[]byte] // the control message its packets come with
 	wait   *list.Element          // in relay.waiting; nil once answered
 }
 
 const (
 	maxWaiting = 256
 	maxFlows   = 4096
+	// maxNew bounds the work a flood can make, per second. (openvpn
+	// itself takes 100 new clients in 10 s: connect-freq-initial.)
+	maxNew = 500
 	// waitAnswer is how long a flow waits for openvpn's first answer,
 	// idleFlow how long after its last one (openvpn pings its clients
 	// every 10 s: keepalive).
@@ -63,6 +81,7 @@ const (
 	idleFlow   = 3 * time.Minute
 	// maxPacket: openvpn's packets stay near the usual 1500 bytes.
 	maxPacket = 9 << 10
+	buffer    = 1 << 20
 )
 
 // relayed: openvpn cannot answer around the capture itself (on Linux it
@@ -90,8 +109,8 @@ func freePort(tcp bool) (netip.AddrPort, error) {
 }
 
 // newRelay listens on port (every address, IPv4 and IPv6) for target.
-func newRelay(tcp bool, port int, target netip.AddrPort) (*relay, error) {
-	r := &relay{target: target, flows: map[netip.AddrPort]*flow{}, waiting: list.New(), conns: map[net.Conn]bool{}, from: map[uint16]string{}}
+func newRelay(tcp bool, port int, target netip.AddrPort, logf func(string, ...any)) (*relay, error) {
+	r := &relay{target: target, logf: logf, flows: map[netip.AddrPort]*flow{}, waiting: list.New(), conns: map[net.Conn]bool{}, from: map[uint16]string{}}
 	for _, v6 := range []bool{false, true} {
 		var err error
 		if tcp {
@@ -99,7 +118,9 @@ func newRelay(tcp bool, port int, target netip.AddrPort) (*relay, error) {
 		} else {
 			err = r.listenUDP(port, v6)
 		}
-		if err != nil && !v6 { // a computer may be without IPv6
+		if err != nil && v6 { // a computer may be without IPv6
+			logf("openvpn: no clients over IPv6: %v", err)
+		} else if err != nil {
 			r.close()
 			return nil, err
 		}
@@ -120,20 +141,20 @@ func (r *relay) listenUDP(port int, v6 bool) error {
 	if err != nil {
 		return err
 	}
-	c := pc.(*net.UDPConn)
-	if err := wantPktinfo(c, v6); err != nil {
+	c := &udpSocket{UDPConn: pc.(*net.UDPConn), v6: v6}
+	if err := wantPktinfo(c.UDPConn, v6); err != nil {
 		c.Close()
 		return err
 	}
-	c.SetReadBuffer(1 << 20)
-	c.SetWriteBuffer(1 << 20)
+	c.SetReadBuffer(buffer)
+	c.SetWriteBuffer(buffer)
 	r.ln = append(r.ln, c)
 	r.wg.Add(1)
 	go r.serveUDP(c)
 	return nil
 }
 
-func (r *relay) serveUDP(c *net.UDPConn) {
+func (r *relay) serveUDP(c *udpSocket) {
 	defer r.wg.Done()
 	buf, oob := make([]byte, 64<<10), make([]byte, 256)
 	for {
@@ -142,19 +163,34 @@ func (r *relay) serveUDP(c *net.UDPConn) {
 			return
 		}
 		if err != nil {
-			// Windows reports here that an earlier answer did not
-			// arrive (WSAECONNRESET).
-			time.Sleep(time.Millisecond)
+			time.Sleep(time.Millisecond) // about one packet, or passing
 			continue
 		}
-		if f := r.flow(c, from, oob[:on]); f != nil {
+		if f := r.flow(c, from, oob[:on], buf[:n]); f != nil {
 			f.conn.Write(buf[:n])
 		}
 	}
 }
 
-// flow is the client's, new if there is none (nil: no room).
-func (r *relay) flow(c *net.UDPConn, client netip.AddrPort, info []byte) *flow {
+// opens: a packet that may begin a flow: a client's first (hard reset,
+// with tls-crypt's part), or data of one whose address changed (openvpn
+// knows it by its peer id and checks the packet).
+func opens(p []byte) bool {
+	if len(p) == 0 {
+		return false
+	}
+	switch p[0] >> 3 { // ssl_pkt.h
+	case 7, 10: // P_CONTROL_HARD_RESET_CLIENT_V2, _V3
+		return len(p) >= 54
+	case 9: // P_DATA_V2
+		return len(p) >= 24
+	}
+	return false
+}
+
+// flow is the client's, new if there is none and packet may begin one
+// (nil: it may not, or there is no room).
+func (r *relay) flow(c *udpSocket, client netip.AddrPort, info, packet []byte) *flow {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if f := r.flows[client]; f != nil {
@@ -163,6 +199,15 @@ func (r *relay) flow(c *net.UDPConn, client netip.AddrPort, info []byte) *flow {
 			f.info.Store(&info)
 		}
 		return f
+	}
+	if !opens(packet) {
+		return nil
+	}
+	if now := time.Now().Unix(); now != r.second {
+		r.second, r.made = now, 0
+	}
+	if r.made++; r.made > maxNew {
+		return nil
 	}
 	if r.waiting.Len() >= maxWaiting {
 		r.drop(r.waiting.Front().Value.(*flow))
@@ -186,7 +231,7 @@ func (r *relay) flow(c *net.UDPConn, client netip.AddrPort, info []byte) *flow {
 }
 
 // answers passes openvpn's packets for one client on.
-func (r *relay) answers(c *net.UDPConn, f *flow) {
+func (r *relay) answers(c *udpSocket, f *flow) {
 	defer r.wg.Done()
 	defer func() {
 		r.mu.Lock()
@@ -205,6 +250,8 @@ func (r *relay) answers(c *net.UDPConn, f *flow) {
 		}
 		if first {
 			first = false
+			// This client's whole download comes through here.
+			f.conn.SetReadBuffer(buffer)
 			r.mu.Lock()
 			if f.wait != nil {
 				r.waiting.Remove(f.wait)
@@ -213,7 +260,14 @@ func (r *relay) answers(c *net.UDPConn, f *flow) {
 			r.mu.Unlock()
 		}
 		f.conn.SetReadDeadline(time.Now().Add(idleFlow))
-		c.WriteMsgUDPAddrPort(buf[:n], *f.info.Load(), f.client)
+		if err := c.send(buf[:n], *f.info.Load(), f.client); err != nil && !r.closed.Load() {
+			r.mu.Lock()
+			if !r.failed {
+				r.failed = true
+				r.logf("openvpn: answer a client: %v", err)
+			}
+			r.mu.Unlock()
+		}
 	}
 }
 

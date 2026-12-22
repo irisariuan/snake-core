@@ -1,11 +1,68 @@
 package ovpnsrv
 
 import (
+	"encoding/binary"
 	"errors"
 	"net"
+	"net/netip"
+	"sync"
+	"syscall"
 
 	"golang.org/x/sys/unix"
 )
+
+// send answers a packet that came with info. For IPv6 the control
+// message received is the one to answer with. For IPv4 it is not:
+// ipi_spec_dst is empty in it, and with an interface in it macOS takes
+// that interface's own address, also when the client asked another there
+// (xnu udp_usrreq.c, udp_check_pktinfo). So the message names the
+// address, and the socket is bound to the interface, which does not
+// limit where it receives.
+func (c *udpSocket) send(b, info []byte, to netip.AddrPort) error {
+	if c.v6 {
+		_, _, err := c.WriteMsgUDPAddrPort(b, info, to)
+		return err
+	}
+	idx, info := addressOnly(info)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if idx != c.bound {
+		if err := bindTo(c.UDPConn, false, idx); err != nil {
+			return err
+		}
+		c.bound = idx
+	}
+	_, _, err := c.WriteMsgUDPAddrPort(b, info, to)
+	return err
+}
+
+// addressOnly turns a received IP_PKTINFO message into one that names
+// only the address to answer from, and gives its interface (0 for
+// loopback: this computer's own packets need none).
+func addressOnly(info []byte) (int, []byte) {
+	at := unix.CmsgLen(0) // struct in_pktinfo: ipi_ifindex, ipi_spec_dst, ipi_addr
+	if len(info) < at+12 {
+		return 0, nil
+	}
+	out := make([]byte, len(info))
+	copy(out, info[:at])
+	copy(out[at+4:at+8], info[at+8:at+12])
+	idx := int(binary.NativeEndian.Uint32(info[at:]))
+	if idx == loopback() {
+		idx = 0
+	}
+	return idx, out
+}
+
+var loopback = sync.OnceValue(func() int {
+	ifs, _ := net.Interfaces()
+	for _, ifc := range ifs {
+		if ifc.Flags&net.FlagLoopback != 0 {
+			return ifc.Index
+		}
+	}
+	return 0
+})
 
 // pin keeps a TCP connection on the interface that has its local
 // address. The kernel starts it there but looks for a route anew when
@@ -20,6 +77,12 @@ func pin(c *net.TCPConn, v6 bool) error {
 	if idx == 0 {
 		return errors.New("no interface has the address")
 	}
+	return bindTo(c, v6, idx)
+}
+
+// bindTo makes what the socket sends leave by interface idx (0: by the
+// routes).
+func bindTo(c syscall.Conn, v6 bool, idx int) error {
 	raw, err := c.SyscallConn()
 	if err != nil {
 		return err
