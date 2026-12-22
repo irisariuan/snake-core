@@ -89,13 +89,10 @@ func (l *linux) Forward(ins []ForwardIn) error {
 		}
 	}
 	// Devices whose packets come here anyway must not reach the capture's
-	// own address (guard_linux.go). Looked at each time: a firewall that
-	// loads its rules again may flush everyone's.
-	if !l.guarded() {
-		if err := l.guard(); err != nil {
-			l.unforwardLocked()
-			return err
-		}
+	// own address (guard_linux.go).
+	if err := l.keepGuardLocked(); err != nil {
+		l.unforwardLocked()
+		return err
 	}
 	if fw := l.fw; fw != nil && sameForward(fw.Ins, ins) {
 		return l.settingsLocked(fw)

@@ -154,7 +154,7 @@ gets() { # address:port...
 	echo
 }
 guards() { # rules of nftables, iptables and ip6tables
-	echo "$(nft list table inet snake_guard 2>/dev/null | grep -c drop) $(iptables -w -t raw -S PREROUTING | grep -c snake-guard) $(ip6tables -w -t raw -S PREROUTING 2>/dev/null | grep -c snake-guard)"
+	echo "$(nft list table inet snake_guard 2>/dev/null | grep -c drop) $(iptables -w -t raw -S PREROUTING | grep -c snake_guard) $(ip6tables -w -t raw -S PREROUTING 2>/dev/null | grep -c snake_guard)"
 }
 # A desktop forwards nothing (a CI runner with Docker may start new
 # namespaces with forwarding on).
@@ -166,8 +166,11 @@ echo 0 > /proc/sys/net/ipv4/conf/l0/rp_filter
 check "guard: rules" "$(guards)" "2 0 0"
 gets 192.168.7.1:8090 > "$BIN/gets"; check "guard: a device's packet to this computer arrives" "$(cat "$BIN/gets")" "yes"
 gets $OURS > "$BIN/gets"; check "guard: to the capture's own address it does not" "$(cat "$BIN/gets")" "$NONE"
-nft delete table inet snake_guard
+nft flush ruleset
 gets $OURS > "$BIN/gets"; check "guard: it did without the guard" "$(cat "$BIN/gets")" "$BOTH"
+for i in $(seq 70); do [ "$(guards)" = "2 0 0" ] && break; sleep 0.1; done
+check "guard: put back after a flush" "$(guards)" "2 0 0"
+nft flush table inet snake_guard
 echo 1 > /proc/sys/net/ipv4/conf/l0/rp_filter
 check "gateway: off, the device gets nowhere" "$($TV get 10.0.0.1:8080 2>&1 | grep -c '^direct')" "0"
 api -X PUT -d '{"on":false,"gateway":{"on":true,"interface":"l0","devices":[{"name":"TV","address":"192.168.7.2"}]}}' http://snake/v1/server > "$BIN/gw.json"

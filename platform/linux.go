@@ -34,6 +34,10 @@ type linux struct {
 
 	fwMu sync.Mutex
 	fw   *forwarding // gateway mode (forward_linux.go), nil when off
+
+	// quit ends watchGuard, which closes done (nil: not started).
+	quit, done chan struct{}
+	quitOnce   sync.Once
 }
 
 // RealInterface: the main table's default route's interface.
@@ -102,6 +106,8 @@ func Open(name string) (System, error) {
 	if err := l.guard(); err != nil {
 		log.Printf("snaked: %v", err)
 	}
+	l.quit, l.done = make(chan struct{}), make(chan struct{})
+	go l.watchGuard(l.quit, l.done)
 	return l, nil
 }
 
@@ -162,6 +168,13 @@ func (l *linux) Close() error {
 	// The routes go with the interface; the rules do not.
 	run("ip", "rule", "del", "not", "fwmark", strconv.Itoa(mark), "lookup", table, "priority", prio)
 	run("ip", "-6", "rule", "del", "not", "fwmark", strconv.Itoa(mark), "lookup", table, "priority", prio)
+	if l.quit != nil {
+		l.quitOnce.Do(func() { close(l.quit) })
+		<-l.done
+	}
+	// The addresses go before their guard (closing the device twice does
+	// nothing).
+	l.dev.Close()
 	unguard()
 	return nil
 }
