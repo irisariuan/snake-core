@@ -273,7 +273,7 @@ func (d *Daemon) asnClient(ctx context.Context) *http.Client {
 				if err != nil {
 					return nil, err
 				}
-				server, err := d.ownResolver(runtime.GOOS)
+				server, err := d.ownResolver()
 				if err != nil {
 					return nil, err
 				}
@@ -295,25 +295,28 @@ func (d *Daemon) asnClient(ctx context.Context) *http.Client {
 
 // ownResolver is the resolver to ask for a lookup of the helper's own; the
 // zero one: let the system look the name up.
-func (d *Daemon) ownResolver(goos string) (netip.AddrPort, error) {
+//
+// Only Linux with a stub on this computer (systemd-resolved's 127.0.0.53)
+// is left to the system: a tunnel cannot reach the stub, and what it asks
+// in turn is captured like any program's lookup. Elsewhere the system's
+// own lookups can leave past the capture (macOS binds them to the real
+// interface; phones do not capture this app), so none is made.
+func (d *Daemon) ownResolver() (netip.AddrPort, error) {
 	if server, ok := d.serverResolver(); ok {
 		return server, nil
 	}
-	// A link-local one, which the apps' lookups go to as well.
-	if rs, ok := d.sys.(platform.ResolverSource); ok {
+	rs, ok := d.sys.(platform.ResolverSource)
+	if ok {
+		// A link-local one, which the apps' lookups go to as well.
 		for _, a := range rs.Resolvers() {
 			if a = a.Unmap(); a.IsValid() && !a.IsLoopback() && !a.IsUnspecified() {
 				return netip.AddrPortFrom(a, 53), nil
 			}
 		}
+	} else if runtime.GOOS == "linux" && platform.OnlyStub("/etc/resolv.conf", "/run/systemd/resolve/resolv.conf") {
+		return netip.AddrPort{}, nil
 	}
-	// On phones the system's lookups for this app can go around the
-	// capture. On computers they are captured like any program's, and
-	// only the system reaches a stub on this computer (127.0.0.53).
-	if goos == "android" || goos == "ios" {
-		return netip.AddrPort{}, errors.New("this network has no resolver")
-	}
-	return netip.AddrPort{}, nil
+	return netip.AddrPort{}, errors.New("this network has no DNS server that Snake can ask")
 }
 
 // endingConn is a connection that something else may close; stop ends

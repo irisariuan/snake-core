@@ -18,7 +18,8 @@ import (
 // traffic takes it through its tunnel, kill switch included. (The
 // helper's sockets do not pass the capture on every system, so a plain
 // dial could leave directly there.) server is the resolver to ask; the
-// zero one: the lookup is made as another program's, through the system.
+// zero one: the system looks the name up, which only follows the policies
+// where the capture has all its lookups.
 func (e *Engine) DialOwn(ctx context.Context, server netip.AddrPort, host string, port uint16) (net.Conn, error) {
 	ips := []netip.Addr{}
 	if ip, err := netip.ParseAddr(host); err == nil {

@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -146,26 +147,28 @@ func TestOwnResolver(t *testing.T) {
 		return out
 	}
 	for _, tc := range []struct {
-		goos, want string // "": the system's
-		sys        platform.System
+		want string
+		sys  platform.System
 	}{
-		{"android", "192.0.2.1:53", listSys{list: ips("fe80::1%wlan0", "192.0.2.1")}},
-		{"android", "[fe80::1%wlan0]:53", listSys{list: ips("127.0.0.1", "fe80::1%wlan0")}},
-		{"android", "none", listSys{}},
-		{"ios", "none", listSys{list: ips("127.0.0.1")}},
-		{"darwin", "", listSys{}},
-		{"windows", "", winSys{}},
+		{"192.0.2.1:53", listSys{list: ips("fe80::1%wlan0", "192.0.2.1")}},
+		{"[fe80::1%wlan0]:53", listSys{list: ips("127.0.0.1", "fe80::1%wlan0")}},
+		// Never the system's own lookup: it can leave past the capture.
+		{"none", listSys{}},
+		{"none", listSys{list: ips("127.0.0.1")}},
 	} {
 		d := &Daemon{sys: tc.sys}
-		server, err := d.ownResolver(tc.goos)
-		got := ""
+		server, err := d.ownResolver()
+		got := server.String()
 		if err != nil {
 			got = "none"
-		} else if server.IsValid() {
-			got = server.String()
 		}
 		if got != tc.want {
-			t.Errorf("%s %+v: %q, want %q", tc.goos, tc.sys, got, tc.want)
+			t.Errorf("%+v: %q, want %q", tc.sys, got, tc.want)
+		}
+	}
+	if runtime.GOOS != "linux" {
+		if server, err := (&Daemon{sys: winSys{}}).ownResolver(); err == nil {
+			t.Errorf("no real resolver known: %v", server)
 		}
 	}
 }
