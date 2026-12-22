@@ -277,3 +277,46 @@ func TestSettingsOfAnotherComputer(t *testing.T) {
 		t.Errorf("an old one: %v", err)
 	}
 }
+
+func TestNamesShownHere(t *testing.T) {
+	startLog(t, map[string]string{
+		"GET /v1/config": `{"version":1,"mode":"isolated","policies":[{"id":1,"name":"P\u001b]0;x\u0007"}],"tunnels":[{"id":"h","name":"H\u001b[2J","type":"snakey","conf":"{}"}]}`,
+		"GET /v1/status": `{"tunnels":[{"id":"h","name":"H\u001b[2J","type":"snakey"}]}`,
+	})
+	for _, c := range []string{"policies", "tunnels", "status"} {
+		if out, err := snake(t, c); err != nil || strings.Contains(out, "\x1b") || !strings.Contains(out, "?") {
+			t.Errorf("%s: %v %q", c, err, out)
+		}
+	}
+}
+
+func TestAppNameOfAWindowsComputer(t *testing.T) {
+	defer func() { remote = "" }()
+	remote = "a1"
+	var r record
+	r.App.Path = `C:\Program Files\Mozilla Firefox\firefox.exe`
+	if n := appName(r); n != "firefox.exe" {
+		t.Error(n)
+	}
+}
+
+func TestNewerSettingsOfAnotherComputer(t *testing.T) {
+	defer func() { *onName, remote, remoteName = "", "", "" }()
+	*onName = "desk"
+	// A newer Snake there: what this one does not know is not removed, and
+	// a file goes as it is.
+	newer := `{"version":1,"mode":"isolated","revision":"r-2","tunnels":[],"policies":[{"id":1,"name":"P","enabled":true,"shield":true}]}`
+	calls := startLog(t, map[string]string{
+		"GET /v1/computers":        `[{"id":"a1","name":"Desk"}]`,
+		"GET /v1/remote/a1/config": newer,
+		"PUT /v1/remote/a1/config": `{}`,
+	})
+	if _, err := snake(t, "mode", "connected"); err == nil || !strings.Contains(err.Error(), "update Snake on this computer") {
+		t.Errorf("a newer one: %v", err)
+	}
+	file := t.TempDir() + "/c.json"
+	os.WriteFile(file, []byte(newer), 0o600)
+	if _, err := snake(t, "config", file); err != nil || !strings.Contains(strings.Join(calls(), "\n"), `"shield":true`) {
+		t.Errorf("a newer one's file: %v %q", err, calls())
+	}
+}

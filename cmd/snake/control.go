@@ -20,8 +20,10 @@ import (
 // devices manage this one, "snake computers" keeps those this one
 // manages, and -on runs a command on one of them.
 
-const controlUsage = `snake control: let paired devices on your network manage this computer
-(its status, pausing, its server and its policies' switches).
+const controlUsage = `snake control: let paired devices on your network manage this computer.
+They may do what the Snake app here can, also see its activity and its
+tunnels' keys and change every setting. They may not stop the helper or
+choose who manages this computer.
 
   snake control                      whether it is on, and the devices
   snake control on [port=N] | off    switch it on or off
@@ -70,7 +72,8 @@ type controlView struct {
 	FileError string `json:"file_error,omitempty"`
 }
 
-var controlPairing = pairing{"/v1/control/pair", "On it, add this computer to the ones it manages (a terminal: snake computers pair).", "may manage this computer"}
+var controlPairing = pairing{"/v1/control/pair", "It will see this computer's activity and its tunnels' keys, and may change every setting.\n" +
+	"On it, add this computer to the ones it manages (a terminal: snake computers pair).", "may manage this computer"}
 
 func controlCmd(args []string) error {
 	var v controlView
@@ -139,7 +142,7 @@ func (v *controlView) print() {
 	case v.Status.Error != "":
 		fmt.Println("on, but not running:", clean(v.Status.Error))
 	default:
-		fmt.Printf("on: paired devices on your network may manage this computer (TCP port %d)\n", v.Port)
+		fmt.Printf("on: paired devices on your network may manage this computer, its tunnels' keys and activity included (TCP port %d)\n", v.Port)
 	}
 	if len(v.Controllers) == 0 {
 		return
