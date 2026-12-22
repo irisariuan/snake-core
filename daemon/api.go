@@ -194,21 +194,23 @@ func handler(d api) http.Handler {
 		writeJSON(w, map[string]any{"policies": CopyPolicies(d.Config(), c.Key, pick)})
 	})
 	// Checks rule text for the apps' rule editors (package rules):
-	// {"text", "mode": ""|"apps"|"sites", "cursor": UTF-16 offset or -1}.
+	// {"text", "mode": ""|"apps"|"sites", "cursor": UTF-16 offset or -1,
+	// "apps": the Apps box's text, for the tags the Sites box uses}.
 	// Answers the parts of every line to colour, what is wrong with a
 	// line (the same checks as saving), and suggestions at the cursor
 	// (rule words, and sites and programs seen lately).
 	mux.HandleFunc("POST /v1/rules/check", func(w http.ResponseWriter, r *http.Request) {
 		var q struct {
-			Text   string `json:"text"`
-			Mode   string `json:"mode"`
-			Cursor *int   `json:"cursor"`
+			Text   string  `json:"text"`
+			Mode   string  `json:"mode"`
+			Cursor *int    `json:"cursor"`
+			Apps   *string `json:"apps"`
 		}
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&q); err != nil {
 			fail(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		o := rules.Options{Mode: q.Mode, Cursor: -1, Stat: runtime.GOOS != "ios" && runtime.GOOS != "android" && !fromController(r)}
+		o := rules.Options{Mode: q.Mode, Cursor: -1, Apps: q.Apps, Stat: runtime.GOOS != "ios" && runtime.GOOS != "android" && !fromController(r)}
 		if q.Cursor != nil {
 			o.Cursor = *q.Cursor
 			recs := d.Records()
