@@ -130,6 +130,16 @@ func main() {
 		}
 		c.Close()
 		fmt.Println("connected")
+	case "hello":
+		// A service that says hello: hello <address:port>.
+		ln, err := net.Listen("tcp", os.Args[2])
+		must(err)
+		for {
+			c, err := ln.Accept()
+			must(err)
+			io.WriteString(c, "hello")
+			c.Close()
+		}
 	case "lookup":
 		r := &net.Resolver{PreferGo: true, Dial: func(ctx context.Context, _, _ string) (net.Conn, error) {
 			return (&net.Dialer{}).DialContext(ctx, "udp", os.Args[2]+":53")
