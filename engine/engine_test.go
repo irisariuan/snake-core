@@ -941,3 +941,36 @@ func TestOversizedUDPWriteIsDatagramErr(t *testing.T) {
 		t.Fatalf("isDatagramWriteErr(%v) = false; want true (%#v)", err, err)
 	}
 }
+
+// A policy's own choice about encrypted DNS counts for its app's
+// lookups, and only while the policy runs where the device is.
+func TestEncryptedDNSNamesPerPolicy(t *testing.T) {
+	no := config.Ptr(false)
+	r := newRigWith(t, []config.Policy{{ID: 1, Name: "browser", Enabled: true, Action: config.ActionDirect, Apps: []string{"name:Browser"},
+		Leak: config.Leak{DoHCanary: no, BlockDoH: no, OwnDoH: true}}}, func(c *config.Config) {
+		c.BlockDoH = config.BlockAlways
+		c.Routers = []config.Router{{Key: "k", Name: "Home"}}
+		c.ProfileSwitches, c.DefaultProfile = true, 1
+		c.Profiles = []config.Profile{{ID: 1, Name: "Away", Policies: []int{1}}, {ID: 2, Name: "Home", Routers: []string{"k"}, Policies: []int{}}}
+	})
+	r.e.plat = appWorld{r.w, map[string]config.App{
+		"8.8.8.8:53": {Path: "/Applications/Browser.app/Contents/MacOS/Browser"},
+		"9.9.9.9:53": {Path: "/usr/bin/curl"},
+	}}
+	names := []string{"use-application-dns.net", "dns.google"}
+	for _, n := range names {
+		r.w.dns[n] = []string{"192.0.2.1"}
+	}
+	check := func(where, server string, want dnsmessage.RCode) {
+		t.Helper()
+		for _, n := range names {
+			if rc, _ := tcpLookup(t, r, server, n); rc != want {
+				t.Errorf("%s, %s from %s: %v, want %v", where, n, server, rc, want)
+			}
+		}
+	}
+	check("away", "8.8.8.8:53", dnsmessage.RCodeSuccess)
+	check("away", "9.9.9.9:53", dnsmessage.RCodeNameError)
+	r.e.SetHome("k", nil)
+	check("home", "8.8.8.8:53", dnsmessage.RCodeNameError)
+}
