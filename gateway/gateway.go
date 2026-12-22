@@ -80,6 +80,9 @@ type Gateway struct {
 	addr    netip.Addr
 	network netip.Prefix
 	err     string
+	// changed: the network changed since the router's hardware address
+	// was last seen.
+	changed bool
 	closed  bool
 	quit    chan struct{}
 	once    sync.Once
@@ -129,10 +132,13 @@ func (g *Gateway) Close() {
 }
 
 // NetworkChanged looks at the networks again at once.
-func (g *Gateway) NetworkChanged() {
+func (g *Gateway) NetworkChanged() { g.look(true) }
+
+func (g *Gateway) look(changed bool) {
 	g.op.Lock()
 	defer g.op.Unlock()
 	if !g.closed {
+		g.changed = g.changed || changed
 		g.lookLocked()
 	}
 }
@@ -145,7 +151,7 @@ func (g *Gateway) watch() {
 		case <-g.quit:
 			return
 		case <-t.C:
-			g.NetworkChanged()
+			g.look(false)
 		}
 	}
 }
@@ -237,10 +243,18 @@ func (g *Gateway) lookLocked() error {
 			return errors.New(g.err)
 		}
 		here, err := g.hereLocked(network)
+		if err == nil && here.MAC == "" && g.conf.Home.MAC != "" && (g.changed || g.lan != lan || g.network != network) {
+			// Another network can have the same numbers. While it runs
+			// and nothing changed, a moment without the router's
+			// address is no reason to stop.
+			g.stopLocked("paused: waiting for the router to answer, to tell whether this is the network gateway mode was switched on at")
+			return nil
+		}
 		if err != nil || !SameHome(g.conf.Home, here) {
 			g.stopLocked(fmt.Sprintf("paused: this is not the network gateway mode was switched on at (%s)", g.conf.Home.Network))
 			return nil
 		}
+		g.changed = g.changed && here.MAC == ""
 	}
 	// The view first: forwarded packets find their devices named and
 	// strangers refused from the first one on.
