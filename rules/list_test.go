@@ -133,6 +133,41 @@ func TestReadListLimits(t *testing.T) {
 			t.Errorf("%s: %d rules", name, n)
 		}
 	}
+	// A small text of big expressions holds little.
+	for name, line := range map[string]string{
+		"nested":     "/(((" + strings.Repeat("a", 100) + "){10}){10}){10}/",
+		"classes":    "/" + strings.Repeat(`\pL`, 1300) + "/",
+		"drop":       "drop:/(((" + strings.Repeat("a", 100) + "){10}){10}){10}/",
+		"drop share": "drop[type=pretend]:/((a{100}){100})/",
+		"if":         "if:/((a{10}){10}){10}/;then:route:b.example",
+		"app":        "app:(name:curl):/((a{10}){10}){10}/",
+	} {
+		r, err := ReadList("/^good$/\n" + plain + strings.Repeat(line+"\n", 300) + "/^also$/\n*.good.example\n")
+		if err != nil || r.LeftOutCount != 300 || len(r.List.Domains) != 20003 {
+			t.Errorf("%s: %d left out, %d rules, %v", name, r.LeftOutCount, len(r.List.Domains), err)
+		}
+	}
+	// Long lists of plain rules are read whole.
+	for _, form := range []string{"server=/x%d.example/192.0.2.1", "address=/x%d.example/", "cidr:10.%d.0.0/16", "https://x%d.example/", "||x%d.example^", "||x%d.example^$domain=*.b.example", "0.0.0.0 x%d.example", "x%d.example"} {
+		text, n := "", 5000
+		if strings.HasPrefix(form, "cidr") {
+			n = 250
+		}
+		for i := range n {
+			text += fmt.Sprintf(form+"\n", i)
+		}
+		r, err := ReadList(text)
+		if err != nil || r.LeftOutCount != 0 || len(r.List.Domains)+len(r.List.CIDRs) != n {
+			t.Errorf("%s: %d left out, %d + %d rules, %v", form, r.LeftOutCount, len(r.List.Domains), len(r.List.CIDRs), err)
+		}
+	}
+	globs := ""
+	for i := range 6000 {
+		globs += fmt.Sprintf("*.x%d.example\n", i)
+	}
+	if _, err := ReadList(globs); err == nil || err.Error() != errPatterns {
+		t.Errorf("too many patterns: %v", err)
+	}
 	r, _ := ReadList("@name A\x1b[2J\u202eb\x00c\n@source javascript:alert(1)\na.example\n")
 	if r.List.Name != "A[2Jbc" || r.List.Source != "" {
 		t.Errorf("%q %q", r.List.Name, r.List.Source)

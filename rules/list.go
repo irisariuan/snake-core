@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/netip"
 	"net/url"
+	"regexp/syntax"
 	"strconv"
 	"strings"
 	"unicode"
@@ -20,11 +21,12 @@ const LeftOutMax = 50
 // The limits of a list from elsewhere. A rule with a pattern (*, a
 // regular expression, if:) is tried on every name and holds some
 // kilobytes, and a phone has little memory for its VPN: listCost is
-// about 2000 of them, or fewer long ones (see cost).
+// about 2000 of them, or fewer long ones (see regexCost).
 const (
 	listCost  = 200_000
-	lineMax   = 4096 // bytes
-	groupMax  = 50   // lines of one if: rule
+	ruleCost  = 5_000 // of one rule
+	lineMax   = 4096  // bytes
+	groupMax  = 50    // lines of one if: rule
 	nameMax   = 100
 	wordsMax  = 300
 	sourceMax = 2048
@@ -64,6 +66,8 @@ func ReadList(text string) (Imported, error) {
 		l.Source = ""
 	}
 	switch {
+	case r.patterns > len(r.seen):
+		return r.got, errors.New(errPatterns)
 	case len(r.seen) == 0:
 		return r.got, errors.New("there is no rule in it")
 	case r.got.LeftOutCount > len(r.seen):
@@ -76,6 +80,8 @@ type listReader struct {
 	got    Imported
 	seen   map[string]bool // the rules taken
 	budget int             // see listCost
+	// patterns counts the rules left out for what they cost.
+	patterns int
 }
 
 func (r *listReader) leave(i int, text, why string) {
@@ -106,7 +112,7 @@ func (r *listReader) line(lines []string, i int) int {
 			r.leave(i, t, err.Error())
 		case scoped[0].Tag != "":
 			r.leave(i, t, "a list cannot use the tag of a policy's app")
-		case !r.spend(t):
+		case !r.spend(cost(t)):
 			r.leave(i, t, errPatterns)
 		default:
 			r.site(t)
@@ -129,9 +135,14 @@ func (r *listReader) line(lines []string, i int) int {
 		}
 	}
 	text, n, route := t, 1, match.IsRoute(plain)
-	if route || strings.ContainsAny(plain, "*?") || strings.Contains(plain, "/") || strings.Contains(plain, "re:") {
-		// Before the lines of a rule are put together: that takes time too.
-		if !r.spend(plain) {
+	if expr, ok := regex(plain); ok || route {
+		// Before the rule is compiled, and before the lines of an if:
+		// rule are put together: that takes time and memory too.
+		c := 0
+		if ok {
+			c = regexCost(expr)
+		}
+		if !r.spend(100 + c) {
 			r.leave(i, t, errPatterns)
 			return 1
 		}
@@ -139,8 +150,12 @@ func (r *listReader) line(lines []string, i int) int {
 	if route {
 		text = match.Group(lines[i:min(len(lines), i+groupMax+1)])[0].Text
 		n = strings.Count(text, "\n") + 1
-		if n > groupMax || len(text) > lineMax || !r.spend(text) {
+		if n > groupMax || len(text) > lineMax {
 			r.leave(i, t, "the rule has no end, or is too long")
+			return 1
+		}
+		if !r.spend(cost(text)) {
+			r.leave(i, t, errPatterns)
 			return 1
 		}
 	}
@@ -195,6 +210,19 @@ func (r *listReader) line(lines []string, i int) int {
 			r.leave(i, t, fmt.Sprintf("%q is not a rule", d))
 			continue
 		}
+		if !route && !strings.HasPrefix(d, "#") {
+			c := 0
+			switch p, _ := match.Parse(d); p.Kind {
+			case match.Glob:
+				c = 100 + len(d)
+			case match.Keyword:
+				c = 10
+			}
+			if !r.spend(c) {
+				r.leave(i, t, errPatterns)
+				continue
+			}
+		}
 		r.site(d)
 	}
 	return n
@@ -237,25 +265,80 @@ func (r *listReader) address(p netip.Prefix) {
 	}
 }
 
-// spend takes what a rule with a pattern costs from what is left. The
-// size of a regular expression is at most its length times its largest
-// count ({1000}).
-func (r *listReader) spend(rule string) bool {
-	most := 1
-	for s := rule; ; {
+// spend takes what a rule with a pattern costs from what is left. A rule
+// that does not fit takes nothing.
+func (r *listReader) spend(c int) bool {
+	if c > ruleCost || c > r.budget {
+		r.patterns++
+		return false
+	}
+	r.budget -= c
+	return true
+}
+
+// regex returns the regular expression of a site rule that is one,
+// also after !, drop: or session:.
+func regex(rule string) (string, bool) {
+	s := strings.TrimPrefix(rule, "!")
+	if lo := strings.ToLower(s); strings.HasPrefix(lo, "drop") || strings.HasPrefix(lo, "session") {
+		at := strings.IndexByte(s, ':')
+		if k := strings.Index(s, "]:"); strings.Contains(s[:max(at, 0)], "[") && k > 0 {
+			at = k + 1
+		}
+		s = strings.TrimPrefix(strings.TrimSpace(s[at+1:]), "!")
+	}
+	s = strings.TrimSpace(s)
+	if len(s) > 2 && s[0] == '/' && s[len(s)-1] == '/' {
+		return s[1 : len(s)-1], true
+	}
+	return strings.CutPrefix(s, "re:")
+}
+
+// regexCost is about how many steps a compiled regular expression has.
+func regexCost(expr string) int {
+	re, err := syntax.Parse(expr, syntax.Perl)
+	if err != nil {
+		return 0 // refused without being compiled
+	}
+	var walk func(re *syntax.Regexp) int
+	walk = func(re *syntax.Regexp) int {
+		n := 1
+		switch re.Op {
+		case syntax.OpLiteral:
+			n = len(re.Rune)
+		case syntax.OpCharClass:
+			n = 1 + len(re.Rune)/8
+		}
+		for _, s := range re.Sub {
+			n = min(n+walk(s), ruleCost+1)
+		}
+		if re.Op == syntax.OpRepeat {
+			n *= max(re.Min, re.Max, 1)
+		}
+		return min(n, ruleCost+1)
+	}
+	return walk(re)
+}
+
+// cost is what a rule made of parts (if:, app:) costs at most: as if all
+// its counts ({10}) were inside each other.
+func cost(rule string) int {
+	c := 100 + len(rule) + 100*strings.Count(rule, `\p`) + 100*strings.Count(rule, `\P`)
+	for s := rule; c <= ruleCost; {
 		_, after, ok := strings.Cut(s, "{")
 		if !ok {
 			break
 		}
 		s = after
+		most := 1
 		for _, n := range strings.Split(after[:max(0, strings.IndexByte(after, '}'))], ",") {
 			if v, err := strconv.Atoi(n); err == nil {
 				most = max(most, min(v, 1000))
 			}
 		}
+		c *= most
 	}
-	r.budget -= 100 + len(rule)*most
-	return r.budget >= 0
+	return c
 }
 
 func or(a, b string) string {
