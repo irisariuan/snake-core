@@ -53,6 +53,16 @@ func TestSwitchStopped(t *testing.T) {
 	if w := do("PUT", "/v1/config", string(body)); w.Code != 200 {
 		t.Fatalf("save while stopped: %d %s", w.Code, w.Body)
 	}
+	// No change made from another one's revision goes in unseen.
+	off, err := NewOffline(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := httptest.NewRecorder()
+	off.Handler().ServeHTTP(old, httptest.NewRequest("PUT", "/v1/config?revision=a-1", strings.NewReader("{}")))
+	if w := do("PUT", "/v1/config?revision=a-1", "{}"); w.Code != 409 || old.Code != 409 {
+		t.Fatalf("a revision while stopped: %d, offline %d", w.Code, old.Code)
+	}
 	if saved, err := config.Load(path); err != nil || saved.Mode != config.ModeConnected {
 		t.Fatalf("saved %v %v", saved, err)
 	}

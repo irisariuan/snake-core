@@ -101,8 +101,9 @@ const (
 	// nothing: a server's change takes long.
 	computerWait = 95 * time.Second
 	computerRead = 15 * time.Second
-	// computerMax is the longest answer passed on.
-	computerMax = 8 << 20
+	// computerMax is the longest answer passed on: a configuration, which
+	// can come back a little longer than it was sent.
+	computerMax = configMax + 1<<20
 )
 
 func computerRoutes(mux *http.ServeMux, path string, dial dialFunc) {

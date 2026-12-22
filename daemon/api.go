@@ -89,7 +89,7 @@ type api interface {
 // running Daemon: a computer that manages it may change it as well).
 type configAt interface {
 	ConfigAt() (*config.Config, string)
-	SetConfigAt(cfg *config.Config, revision string) error
+	SetConfigAt(cfg *config.Config, revision string) (string, error)
 }
 
 // configMax is the longest configuration taken.
@@ -100,7 +100,9 @@ func handler(d api) http.Handler {
 	mux.HandleFunc("GET /v1/status", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, d.Status()) })
 	// The configuration, with its "revision" where others may change it
 	// too. A PUT with ?revision= is refused with 409 when that is no
-	// longer the current one. (Not a header: phones' calls have none.)
+	// longer the current one, or cannot be told; its answer has the
+	// "revision" it made. (Not the status's config_revision: another
+	// change can have come since.) Not a header: phones' calls have none.
 	ca, _ := d.(configAt)
 	mux.HandleFunc("GET /v1/config", func(w http.ResponseWriter, r *http.Request) {
 		if ca == nil {
@@ -130,11 +132,16 @@ func handler(d api) http.Handler {
 			fail(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		set := d.SetConfig
-		if rev != "" && ca != nil {
-			set = func(cfg *config.Config) error { return ca.SetConfigAt(cfg, rev) }
+		made := ""
+		switch {
+		case rev == "":
+			err = d.SetConfig(cfg)
+		case ca == nil:
+			err = errConfigChanged
+		default:
+			made, err = ca.SetConfigAt(cfg, rev)
 		}
-		if err := set(cfg); err != nil {
+		if err != nil {
 			code := http.StatusBadRequest
 			if errors.Is(err, errConfigChanged) {
 				code = http.StatusConflict
@@ -142,7 +149,10 @@ func handler(d api) http.Handler {
 			fail(w, code, err.Error())
 			return
 		}
-		writeJSON(w, d.Status())
+		writeJSON(w, struct {
+			Status
+			Revision string `json:"revision,omitempty"`
+		}{d.Status(), made})
 	})
 	mux.HandleFunc("POST /v1/home/check", func(w http.ResponseWriter, r *http.Request) {
 		d.CheckHome(r.Context())
@@ -198,7 +208,7 @@ func handler(d api) http.Handler {
 			fail(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		o := rules.Options{Mode: q.Mode, Cursor: -1, Stat: runtime.GOOS != "ios" && runtime.GOOS != "android"}
+		o := rules.Options{Mode: q.Mode, Cursor: -1, Stat: runtime.GOOS != "ios" && runtime.GOOS != "android" && !fromController(r)}
 		if q.Cursor != nil {
 			o.Cursor = *q.Cursor
 			recs := d.Records()
@@ -483,7 +493,9 @@ func pairRoutes(mux *http.ServeMux, path string, wait, status func(string) (snak
 
 func writeJSON(w http.ResponseWriter, v any) {
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(v)
+	enc := json.NewEncoder(w)
+	enc.SetEscapeHTML(false) // & as six bytes, in long lists
+	enc.Encode(v)
 }
 
 // there: a PUT had this part.

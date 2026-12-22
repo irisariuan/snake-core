@@ -204,3 +204,14 @@ func TestFromRecords(t *testing.T) {
 		t.Errorf("%+v", r)
 	}
 }
+
+func TestLocal(t *testing.T) {
+	for path, want := range map[string]bool{"C:/Program Files/x.exe": true, "//10.0.0.1/s/x": false, "//?/UNC/h/s/x": false, "/??/UNC/h/s": false, "x.exe": false, "": false} {
+		if local(path, "windows") != want {
+			t.Errorf("%q: %v", path, !want)
+		}
+	}
+	if !local("/usr/bin/curl", "linux") {
+		t.Error("a unix path")
+	}
+}

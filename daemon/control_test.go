@@ -172,6 +172,19 @@ func TestControlByPairedDevice(t *testing.T) {
 			t.Errorf("%s: %d %s, want 403", p, code, b)
 		}
 	}
+	// What it may do besides; the answers are the local API's own.
+	for p, want := range map[string]int{`POST /v1/test {"name":"example.com"}`: 200, `POST /v1/rules/check {"text":"app:/no/such/program"}`: 200,
+		`POST /v1/home/check {}`: 200, `POST /v1/home/copies {}`: 502, `GET /v1/home/copies `: 502, `POST /v1/snakey/import {}`: 400,
+		`GET /v1/snakey/pair/nearby `: 200, `POST /v1/snakey/pair/join {}`: 400, `POST /v1/snakey/pair/join/x/answer {}`: 404} {
+		f := strings.SplitN(p, " ", 3)
+		code, b := callAt(t, phone, f[0], base+f[1], f[2])
+		if code != want {
+			t.Errorf("%s: %d %s, want %d", p, code, b, want)
+		}
+		if strings.Contains(b, "not on this device") {
+			t.Errorf("%s says which files are here: %s", p, b)
+		}
+	}
 	// The policies' switches.
 	code, b = callAt(t, phone, "POST", base+"/v1/policies/1", `{"on":true}`)
 	if p, _ := d.Config().Policies[0], 0; code != http.StatusOK || !p.Enabled {
@@ -405,6 +418,16 @@ func TestManageAnotherComputer(t *testing.T) {
 	}
 	if code, b := call("PUT", on+"/config", string(long)); code != http.StatusPreconditionRequired {
 		t.Errorf("no revision: %d %.200s", code, b)
+	}
+	// The apps there need not name a revision; what they get back fits
+	// the way here, however it is written.
+	cf.RuleLists = []config.RuleList{{Name: strings.Repeat("&", 7<<20)}}
+	long, _ = json.Marshal(cf.Config)
+	if code, b := farCall("PUT", "/v1/config", strings.ReplaceAll(string(long), `\u0026`, "&")); code != http.StatusOK {
+		t.Errorf("an app there: %d %.200s", code, b)
+	}
+	if code, b := call("GET", on+"/config", ""); code != http.StatusOK || len(b) < 7<<20 {
+		t.Errorf("a long one read there: %d %.200s", code, b)
 	}
 	// What the other side does not allow comes back as it says it.
 	for _, p := range []string{"control", "remote/x/status", "%2e%2e/v1/control"} {
@@ -692,6 +715,14 @@ func TestConfigRevision(t *testing.T) {
 	if c, _ := d.ConfigAt(); c.Tunnels[0].Conf != "new" {
 		t.Errorf("conf %q", c.Tunnels[0].Conf)
 	}
+	// A refused change leaves the configuration as its revision names it.
+	_, at := d.ConfigAt()
+	if _, err := d.SetConfigAt(&config.Config{Mode: "nonsense"}, at); err == nil {
+		t.Error("nonsense was saved")
+	}
+	if c, rev := d.ConfigAt(); rev != at || c.Tunnels[0].Conf != "new" {
+		t.Errorf("after a refusal: %q (%q before), conf %q", rev, at, c.Tunnels[0].Conf)
+	}
 	d.mu.Lock()
 	d.cfg = config.Default()
 	d.cfg.Policies = cfg.Policies
@@ -705,10 +736,16 @@ func TestConfigRevision(t *testing.T) {
 		t.Fatal(err)
 	}
 	next("saved")
-	if err := d.SetConfigAt(cfg, was); !errors.Is(err, errConfigChanged) {
+	if _, err := d.SetConfigAt(cfg, was); !errors.Is(err, errConfigChanged) {
 		t.Errorf("an old revision: %v", err)
 	}
-	if c, _ := d.ConfigAt(); len(c.Policies) != 0 {
+	c, now := d.ConfigAt()
+	if len(c.Policies) != 0 {
 		t.Error("it was saved")
 	}
+	made, err := d.SetConfigAt(cfg, now)
+	if _, rev := d.ConfigAt(); err != nil || made != rev {
+		t.Errorf("made %q, now %q: %v", made, rev, err)
+	}
+	next("saved at a revision")
 }

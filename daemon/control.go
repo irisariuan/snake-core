@@ -424,7 +424,7 @@ func (d *Daemon) Policies() []PolicySwitch {
 // SetPolicy switches a policy on or off: in the profile that runs, or
 // by its own switch while none does.
 func (d *Daemon) SetPolicy(id int, on bool) error {
-	return d.changeConfig(func() (*config.Config, error) {
+	_, err := d.changeConfig(func() (*config.Config, error) {
 		d.mu.Lock()
 		cur, at := d.latestLocked(), ""
 		if d.home.State == HomeAt {
@@ -461,6 +461,7 @@ func (d *Daemon) SetPolicy(id int, on bool) error {
 		cfg.Policies[i].Enabled = on
 		return cfg, nil
 	})
+	return err
 }
 
 // controlRoutes adds the API above to mux.

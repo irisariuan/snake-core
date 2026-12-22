@@ -227,8 +227,8 @@ var errConfigChanged = errors.New("the settings changed meanwhile: read them aga
 
 // SetConfigAt is SetConfig for a configuration made from the given
 // revision, refused with errConfigChanged if that is no longer the
-// current one.
-func (d *Daemon) SetConfigAt(cfg *config.Config, revision string) error {
+// current one. It returns the revision this made.
+func (d *Daemon) SetConfigAt(cfg *config.Config, revision string) (string, error) {
 	return d.changeConfig(func() (*config.Config, error) {
 		d.mu.Lock()
 		now := d.configRevision()
@@ -310,7 +310,8 @@ func (d *Daemon) snakeyConf(t config.Tunnel) string {
 
 // SetConfig validates, saves and applies a configuration.
 func (d *Daemon) SetConfig(cfg *config.Config) error {
-	return d.changeConfig(func() (*config.Config, error) { return cfg, nil })
+	_, err := d.changeConfig(func() (*config.Config, error) { return cfg, nil })
+	return err
 }
 
 // latestLocked is the configuration saved last, with the taken invites;
@@ -324,24 +325,25 @@ func (d *Daemon) latestLocked() *config.Config {
 
 // changeConfig saves the configuration make returns and applies it. make
 // may start from latestLocked: no other change comes in between. nil:
-// nothing to change.
-func (d *Daemon) changeConfig(make func() (*config.Config, error)) error {
+// nothing to change. It returns the revision this made ("": none).
+func (d *Daemon) changeConfig(make func() (*config.Config, error)) (string, error) {
 	d.cfgMu.Lock()
 	cfg, err := make()
+	rev := ""
 	if err == nil && cfg != nil {
-		err = d.saveConfig(cfg)
+		rev, err = d.saveConfig(cfg)
 	}
 	d.cfgMu.Unlock()
 	if err != nil || cfg == nil {
-		return err
+		return "", err
 	}
 	d.applyNext()
-	return nil
+	return rev, nil
 }
 
-// saveConfig validates and saves cfg, to be applied next. d.cfgMu is
-// held.
-func (d *Daemon) saveConfig(cfg *config.Config) error {
+// saveConfig validates and saves cfg, to be applied next, and returns
+// its revision. d.cfgMu is held.
+func (d *Daemon) saveConfig(cfg *config.Config) (string, error) {
 	// An app that still had a snakey conf from before its server's new
 	// invite sends the newer one: the old one no longer reaches the
 	// server.
@@ -351,23 +353,23 @@ func (d *Daemon) saveConfig(cfg *config.Config) error {
 			cfg.Tunnels[i].Conf = inv.to
 		}
 	}
+	d.mu.Unlock()
+	if err := cfg.Validate(); err != nil {
+		return "", err
+	}
+	if err := cfg.Save(d.path); err != nil {
+		return "", err
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
 	for id, inv := range d.invites {
 		if t, ok := cfg.Tunnel(id); !ok || t.Conf != inv.to {
 			delete(d.invites, id)
 		}
 	}
-	d.mu.Unlock()
-	if err := cfg.Validate(); err != nil {
-		return err
-	}
-	if err := cfg.Save(d.path); err != nil {
-		return err
-	}
-	d.mu.Lock()
 	d.next = cfg
 	d.cfgRev++
-	d.mu.Unlock()
-	return nil
+	return d.configRevision(), nil
 }
 
 // applyNext restarts the tunnels the configuration uses and swaps the
