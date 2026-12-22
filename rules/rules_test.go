@@ -215,3 +215,15 @@ func TestLocal(t *testing.T) {
 		t.Error("a unix path")
 	}
 }
+
+func TestExcludedAddressLines(t *testing.T) {
+	r := Check("!192.0.2.1 # x\n!cidr:192.0.2.0/24\n!2001:db8::1\n!ip:nope\napp:(name:curl):!192.0.2.1", Options{Mode: ModeSites, Cursor: -1})
+	for i, l := range r.Lines {
+		if (l.Error != "") != (i == 3) || l.Warning != "" || i < 4 && l.Kind != Address {
+			t.Errorf("%+v", l)
+		}
+	}
+	if p := r.Lines[1].Parts; len(p) != 3 || p[0].Kind != Negate || p[1].Kind != Keyword || p[1].Len != 5 || p[2].Kind != Number {
+		t.Errorf("%+v", p)
+	}
+}

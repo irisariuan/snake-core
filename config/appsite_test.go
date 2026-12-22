@@ -106,3 +106,32 @@ func TestValidateTags(t *testing.T) {
 		t.Error("a bad line in a list")
 	}
 }
+
+func TestExcludedAddress(t *testing.T) {
+	for _, tc := range []struct {
+		line, want string // "" for not one
+		bad        bool
+	}{
+		{"!192.0.2.1", "192.0.2.1/32", false},
+		{" ! 192.0.2.9/24 # note", "192.0.2.0/24", false},
+		{"!IP:2001:db8::1", "2001:db8::1/128", false},
+		{"!cidr:nope", "", true},
+		{"!example.com", "", false},
+		{"!~192", "", false},
+		{"192.0.2.1", "", false},
+		{"!app[tag=a]:x.com", "", false},
+	} {
+		p, ok, err := ExcludedAddress(tc.line)
+		if ok != (tc.want != "" || tc.bad) || (err != nil) != tc.bad || tc.want != "" && p.String() != tc.want {
+			t.Errorf("%q: %v %v %v", tc.line, p, ok, err)
+		}
+	}
+	if err := checkRules([]string{"!2001:db8::1", "!192.0.2.0/24", "app:(name:curl):!192.0.2.1"}, nil, nil); err != nil {
+		t.Error(err)
+	}
+	for _, bad := range []string{"!cidr:nope", "app:(name:curl):!ip:nope"} {
+		if checkRules([]string{bad}, nil, nil) == nil {
+			t.Errorf("%s accepted", bad)
+		}
+	}
+}

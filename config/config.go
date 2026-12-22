@@ -997,6 +997,10 @@ func checkRules(domains, cidrs []string, tags map[string]bool) error {
 			return fmt.Errorf("rule %q: %w", s.Raw, UnknownTag(s.Tag))
 		}
 	}
+	domains, _, err = SplitExcluded(domains)
+	if err != nil {
+		return err
+	}
 	if _, errs := match.Compile(domains); len(errs) > 0 {
 		return fmt.Errorf("rule %q: %s", errs[0].Rule, errs[0].Error)
 	}
@@ -1006,6 +1010,43 @@ func checkRules(domains, cidrs []string, tags map[string]bool) error {
 		}
 	}
 	return nil
+}
+
+// ExcludedAddress reads an exclusion of an address or a range:
+// !192.0.2.1, !192.0.2.0/24, !cidr:192.0.2.0/24 or !ip:192.0.2.1. ok is
+// false for any other line. The router's rule format has exclusions for
+// names only: it reads !192.0.2.1 as a name that no site has.
+func ExcludedAddress(line string) (p netip.Prefix, ok bool, err error) {
+	s, ok := strings.CutPrefix(match.StripComment(line), "!")
+	if !ok {
+		return p, false, nil
+	}
+	s = strings.TrimSpace(s)
+	if k, v, found := strings.Cut(s, ":"); found && (strings.EqualFold(k, "cidr") || strings.EqualFold(k, "ip")) {
+		p, err = ParsePrefix(v)
+		return p, true, err
+	}
+	p, err = ParsePrefix(s)
+	return p, err == nil, nil
+}
+
+// SplitExcluded takes the exclusions of addresses out of domain rules.
+// The error is about the first bad one, which is left out.
+func SplitExcluded(domains []string) (rest []string, nets []netip.Prefix, err error) {
+	for _, d := range domains {
+		p, ok, e := ExcludedAddress(d)
+		switch {
+		case !ok:
+			rest = append(rest, d)
+		case e != nil:
+			if err == nil {
+				err = fmt.Errorf("rule %q: %w", d, e)
+			}
+		default:
+			nets = append(nets, p)
+		}
+	}
+	return rest, nets, err
 }
 
 // ParsePrefix reads an address range or a single address.
