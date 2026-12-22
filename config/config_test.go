@@ -167,8 +167,6 @@ func TestDeletedTunnelLeavesPolicies(t *testing.T) {
 	}
 }
 
-// Folders in folders: settings come from the innermost folder out, then
-// the global settings; an outer folder that is off turns all inside off.
 // Alone, a policy goes through another router or a profile is linked to
 // one, so the device knows when it is at a saved router. The policies
 // that say nothing about that router keep their own tunnels.
@@ -193,6 +191,8 @@ func TestPlaceOfAlone(t *testing.T) {
 	}
 }
 
+// Folders in folders: settings come from the innermost folder out, then
+// the global settings; an outer folder that is off turns all inside off.
 func TestNestedFolders(t *testing.T) {
 	c := Default()
 	c.Tunnels = []Tunnel{{ID: "g", Type: TypeWireGuard}, {ID: "o", Type: TypeWireGuard}}
