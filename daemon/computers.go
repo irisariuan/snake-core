@@ -101,8 +101,9 @@ const (
 	// nothing: a server's change takes long.
 	computerWait = 95 * time.Second
 	computerRead = 15 * time.Second
-	// computerMax is the longest answer passed on.
-	computerMax = 8 << 20
+	// computerMax is the longest answer passed on: a configuration, which
+	// can come back a little longer than it was sent.
+	computerMax = configMax + 1<<20
 )
 
 func computerRoutes(mux *http.ServeMux, path string, dial dialFunc) {
@@ -214,7 +215,7 @@ func passOn(w http.ResponseWriter, r *http.Request, c control.Computer, dial dia
 		fail(w, http.StatusBadGateway, err.Error())
 		return
 	}
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, configMax))
 	if err != nil {
 		fail(w, http.StatusBadRequest, err.Error())
 		return

@@ -5,6 +5,7 @@ package daemon
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"maps"
@@ -100,6 +101,9 @@ type Daemon struct {
 	// servers' new invites (tunnel id -> the conf it replaces and the
 	// new one); see takeInvite.
 	invites map[string]takenInvite
+	// cfgID and cfgRev name the configuration as it is now (ConfigAt).
+	cfgID   string
+	cfgRev  int
 	errs    map[string]string // tunnel id -> why it is not running
 	home    HomeStatus
 	closed  bool // Close ran: no tunnel may be added after it
@@ -135,7 +139,7 @@ func Start(path string, sys platform.System, logf func(string, ...any)) (*Daemon
 		return nil, err
 	}
 	d := &Daemon{path: path, sys: sys, logf: logf, eng: engine.New(sys), tunnels: map[string]running{}, errs: map[string]string{},
-		home: HomeStatus{State: HomeOff, Policies: []router.Policy{}}, homeKick: make(chan struct{}, 1)}
+		home: HomeStatus{State: HomeOff, Policies: []router.Policy{}}, homeKick: make(chan struct{}, 1), cfgID: rand.Text()}
 	if rs, ok := sys.(platform.ResolverSource); ok {
 		d.eng.SetResolvers([]netip.Addr{platform.DNS4, platform.DNS6}, rs.Resolvers)
 	}
@@ -209,6 +213,33 @@ func (d *Daemon) Config() *config.Config {
 	return d.latestLocked()
 }
 
+// configRevision names the configuration as it is now. d.mu is held.
+func (d *Daemon) configRevision() string { return fmt.Sprintf("%s-%d", d.cfgID, d.cfgRev) }
+
+// ConfigAt is Config and its revision.
+func (d *Daemon) ConfigAt() (*config.Config, string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.latestLocked(), d.configRevision()
+}
+
+var errConfigChanged = errors.New("the settings changed meanwhile: read them again and redo the change")
+
+// SetConfigAt is SetConfig for a configuration made from the given
+// revision, refused with errConfigChanged if that is no longer the
+// current one. It returns the revision this made.
+func (d *Daemon) SetConfigAt(cfg *config.Config, revision string) (string, error) {
+	return d.changeConfig(func() (*config.Config, error) {
+		d.mu.Lock()
+		now := d.configRevision()
+		d.mu.Unlock()
+		if revision != now {
+			return nil, errConfigChanged
+		}
+		return cfg, nil
+	})
+}
+
 // takenInvite is a snakey tunnel's configuration brought up to its
 // server's new invite (another address, port, protocol or key): to
 // replaces from, the conf text the configuration holds.
@@ -257,6 +288,7 @@ func (d *Daemon) takeInvite(id, from, to string) {
 		d.invites = map[string]takenInvite{}
 	}
 	d.invites[id] = takenInvite{from: from, to: to}
+	d.cfgRev++
 	cfg := d.latestLocked()
 	d.mu.Unlock()
 	d.logf("tunnel %s: took the server's new invite (address, port, protocol or key changed)", id)
@@ -278,7 +310,8 @@ func (d *Daemon) snakeyConf(t config.Tunnel) string {
 
 // SetConfig validates, saves and applies a configuration.
 func (d *Daemon) SetConfig(cfg *config.Config) error {
-	return d.changeConfig(func() (*config.Config, error) { return cfg, nil })
+	_, err := d.changeConfig(func() (*config.Config, error) { return cfg, nil })
+	return err
 }
 
 // latestLocked is the configuration saved last, with the taken invites;
@@ -292,24 +325,25 @@ func (d *Daemon) latestLocked() *config.Config {
 
 // changeConfig saves the configuration make returns and applies it. make
 // may start from latestLocked: no other change comes in between. nil:
-// nothing to change.
-func (d *Daemon) changeConfig(make func() (*config.Config, error)) error {
+// nothing to change. It returns the revision this made ("": none).
+func (d *Daemon) changeConfig(make func() (*config.Config, error)) (string, error) {
 	d.cfgMu.Lock()
 	cfg, err := make()
+	rev := ""
 	if err == nil && cfg != nil {
-		err = d.saveConfig(cfg)
+		rev, err = d.saveConfig(cfg)
 	}
 	d.cfgMu.Unlock()
 	if err != nil || cfg == nil {
-		return err
+		return "", err
 	}
 	d.applyNext()
-	return nil
+	return rev, nil
 }
 
-// saveConfig validates and saves cfg, to be applied next. d.cfgMu is
-// held.
-func (d *Daemon) saveConfig(cfg *config.Config) error {
+// saveConfig validates and saves cfg, to be applied next, and returns
+// its revision. d.cfgMu is held.
+func (d *Daemon) saveConfig(cfg *config.Config) (string, error) {
 	// An app that still had a snakey conf from before its server's new
 	// invite sends the newer one: the old one no longer reaches the
 	// server.
@@ -319,22 +353,23 @@ func (d *Daemon) saveConfig(cfg *config.Config) error {
 			cfg.Tunnels[i].Conf = inv.to
 		}
 	}
+	d.mu.Unlock()
+	if err := cfg.Validate(); err != nil {
+		return "", err
+	}
+	if err := cfg.Save(d.path); err != nil {
+		return "", err
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
 	for id, inv := range d.invites {
 		if t, ok := cfg.Tunnel(id); !ok || t.Conf != inv.to {
 			delete(d.invites, id)
 		}
 	}
-	d.mu.Unlock()
-	if err := cfg.Validate(); err != nil {
-		return err
-	}
-	if err := cfg.Save(d.path); err != nil {
-		return err
-	}
-	d.mu.Lock()
 	d.next = cfg
-	d.mu.Unlock()
-	return nil
+	d.cfgRev++
+	return d.configRevision(), nil
 }
 
 // applyNext restarts the tunnels the configuration uses and swaps the
@@ -693,11 +728,14 @@ type Status struct {
 	// the core stopped (phones, see Offline).
 	Running bool `json:"running"`
 	// Build is the SHA-256 of the helper's program file (see Build).
-	Build     string         `json:"build,omitempty"`
-	Mode      string         `json:"mode"`
-	Interface string         `json:"interface"`
-	Tunnels   []TunnelStatus `json:"tunnels"`
-	Home      HomeStatus     `json:"home"`
+	Build string `json:"build,omitempty"`
+	Mode  string `json:"mode"`
+	// ConfigRevision names the saved configuration: another one, and
+	// GET /v1/config answers something else than before.
+	ConfigRevision string         `json:"config_revision,omitempty"`
+	Interface      string         `json:"interface"`
+	Tunnels        []TunnelStatus `json:"tunnels"`
+	Home           HomeStatus     `json:"home"`
 	// Directs are this device's own sessions with the far servers of
 	// router policies, on passes from the router (direct.go).
 	Directs []DirectStatus `json:"directs,omitempty"`
@@ -771,7 +809,7 @@ func (d *Daemon) Status() Status {
 	srv, gws := d.serverStatus(), d.gatewayStatus()
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	s := Status{Version: Version, Running: true, Build: Build(), Mode: d.cfg.Mode, Interface: d.sys.Name(), Stats: d.eng.Stats(), Tunnels: []TunnelStatus{}, OpenVPN: ovpn.Available, Snakey: d.snakeyWorks(), Home: d.home, Offline: d.offline}
+	s := Status{Version: Version, Running: true, Build: Build(), Mode: d.cfg.Mode, Interface: d.sys.Name(), Stats: d.eng.Stats(), Tunnels: []TunnelStatus{}, OpenVPN: ovpn.Available, Snakey: d.snakeyWorks(), Home: d.home, Offline: d.offline, ConfigRevision: d.configRevision()}
 	if ds := d.Directs(); len(ds) > 0 {
 		s.Directs = ds
 	}

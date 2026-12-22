@@ -242,7 +242,11 @@ func (s *Switch) Handler() http.Handler {
 			}
 			writeJSON(w, cfg)
 		case r.Method == http.MethodPut && r.URL.Path == "/v1/config":
-			body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 8<<20))
+			if r.URL.Query().Has("revision") { // there is none while stopped
+				fail(w, http.StatusConflict, errConfigChanged.Error())
+				return
+			}
+			body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, configMax))
 			if err != nil {
 				fail(w, http.StatusBadRequest, err.Error())
 				return

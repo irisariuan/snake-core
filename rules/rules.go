@@ -21,6 +21,7 @@ package rules
 import (
 	"os"
 	"path"
+	"runtime"
 	"strconv"
 	"strings"
 	"unicode/utf16"
@@ -161,7 +162,7 @@ func Check(text string, o Options) Result {
 				ln.Error = "write an app after " + l[lead:at] + ", such as " + l[lead:at] + "/Applications/Safari.app"
 			} else if r, err := config.ParseApp(val); err != nil {
 				ln.Error = trimRule(err.Error())
-			} else if o.Stat && (r.Kind == config.AppPath || r.Kind == config.AppExact || r.Kind == config.AppFolder) && !r.Glob {
+			} else if o.Stat && (r.Kind == config.AppPath || r.Kind == config.AppExact || r.Kind == config.AppFolder) && !r.Glob && local(r.Val, runtime.GOOS) {
 				if _, err := os.Stat(r.Val); err != nil {
 					ln.Warning = r.Val + " is not on this device"
 				}
@@ -771,4 +772,11 @@ func FromRecords(n int, get func(i int) (name, app, id string)) Recent {
 		}
 	}
 	return r
+}
+
+// local: looking for the file at path (as config.ParseApp has it) asks
+// this device only. On Windows, //host/share is another computer, which
+// the helper would sign in to as the system.
+func local(path, goos string) bool {
+	return goos != "windows" || len(path) > 2 && path[1] == ':' && path[2] == '/'
 }

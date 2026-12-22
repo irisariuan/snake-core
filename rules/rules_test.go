@@ -115,7 +115,7 @@ func TestStat(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := Check("app:/no/such/program/here\napp:exact:"+self, Options{Cursor: -1, Stat: true})
+	r := Check("app:"+self+"-not-there\napp:exact:"+self, Options{Cursor: -1, Stat: true})
 	if !strings.Contains(r.Lines[0].Warning, "not on this device") || r.Lines[1].Warning != "" {
 		t.Errorf("%+v", r.Lines)
 	}
@@ -202,5 +202,16 @@ func TestFromRecords(t *testing.T) {
 	r := FromRecords(len(rs), func(i int) (string, string, string) { return rs[i].n, rs[i].a, rs[i].i })
 	if strings.Join(r.Names, ",") != "old.example,new.example" || strings.Join(r.Apps, ",") != "/a,/b" || len(r.IDs) != 1 {
 		t.Errorf("%+v", r)
+	}
+}
+
+func TestLocal(t *testing.T) {
+	for path, want := range map[string]bool{"C:/Program Files/x.exe": true, "//10.0.0.1/s/x": false, "//?/UNC/h/s/x": false, "/??/UNC/h/s": false, "x.exe": false, "": false} {
+		if local(path, "windows") != want {
+			t.Errorf("%q: %v", path, !want)
+		}
+	}
+	if !local("/usr/bin/curl", "linux") {
+		t.Error("a unix path")
 	}
 }
