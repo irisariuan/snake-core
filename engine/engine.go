@@ -238,6 +238,12 @@ func (e *Engine) SetClients(f func(netip.Addr) bool) {
 	e.clients.Store(&f)
 }
 
+// isClient tells the addresses of the VPN servers' clients (SetClients).
+func (e *Engine) isClient(a netip.Addr) bool {
+	f := e.clients.Load()
+	return f != nil && (*f)(a.Unmap())
+}
+
 // who finds who opened a connection, or refuses it (a stranger, see
 // SetStrangers, or a device on its way to a VPN server's client, see
 // SetClients). Devices and strangers are told apart before the
@@ -246,7 +252,7 @@ func (e *Engine) who(network string, src, dst netip.AddrPort) (config.App, bool)
 	a := src.Addr().Unmap()
 	if f := e.devices.Load(); f != nil {
 		if name, ok := (*f)(a); ok {
-			if c := e.clients.Load(); c != nil && (*c)(dst.Addr().Unmap()) {
+			if e.isClient(dst.Addr()) {
 				return config.App{}, false
 			}
 			return config.App{Device: name}, true
@@ -780,6 +786,13 @@ func (e *Engine) TCP(src, dst netip.AddrPort, accept func() (net.Conn, error), r
 		e.record(rec)
 		return
 	}
+	// Asked again: a server may have been switched on while this dialled,
+	// and its client answered.
+	if app.Device != "" && e.isClient(dst.Addr()) {
+		out.Close()
+		reject()
+		return
+	}
 	in, err := accept()
 	if err != nil {
 		out.Close()
@@ -949,6 +962,9 @@ func (e *Engine) UDP(src, dst netip.AddrPort, in net.Conn) {
 		return
 	}
 	defer out.Close()
+	if app.Device != "" && e.isClient(dst.Addr()) { // as in TCP
+		return
+	}
 	e.record(rec)
 	e.relayUDP(in, out)
 }

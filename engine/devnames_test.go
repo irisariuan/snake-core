@@ -87,3 +87,37 @@ func TestDevicesDoNotReachClients(t *testing.T) {
 		t.Fatal("refused without any clients")
 	}
 }
+
+// A server switched on while a device's connection to one of its
+// clients is being opened: the connection is refused all the same.
+func TestClientsNamedDuringDial(t *testing.T) {
+	r := newRig(t, nil)
+	e := r.e
+	phone, client := netip.MustParseAddr("10.98.0.2"), netip.MustParseAddr("10.99.0.2")
+	from, to := netip.AddrPortFrom(phone, 40000), netip.AddrPortFrom(client, 22)
+	e.SetDevices(func(a netip.Addr) (string, bool) { return "phone", a == phone })
+	dialled := 0
+	r.w.onDial = func() {
+		dialled++
+		e.SetClients(func(a netip.Addr) bool { return a == client })
+	}
+	refused := false
+	e.TCP(from, to, func() (net.Conn, error) { t.Fatal("the connection was taken"); return nil, nil }, func() { refused = true })
+	if !refused || dialled != 1 {
+		t.Fatalf("TCP: refused %v after %d dials", refused, dialled)
+	}
+	e.SetClients(nil)
+	in, app := net.Pipe()
+	defer app.Close()
+	done := make(chan struct{})
+	go func() { e.UDP(from, to, in); close(done) }()
+	app.SetDeadline(time.Now().Add(5 * time.Second))
+	go app.Write([]byte("hi"))
+	if n, err := app.Read(make([]byte, 100)); err == nil {
+		t.Fatalf("UDP: %d bytes of an answer came back", n)
+	}
+	<-done
+	if dialled != 2 {
+		t.Fatalf("UDP: %d dials", dialled)
+	}
+}
