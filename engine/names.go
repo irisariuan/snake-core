@@ -28,8 +28,10 @@ type nameEntry struct {
 
 // aliasEntry is a name's CNAME chain: the name itself, then its targets.
 type aliasEntry struct {
-	chain []string // nil: the tunnel's resolver does not know the name (unusable)
+	chain []string
 	exp   time.Time
+	// avoid are tunnels (ids) that could not look the name up, until when.
+	avoid map[string]time.Time
 }
 
 const othersMax = 7
@@ -38,6 +40,13 @@ const othersMax = 7
 // Far longer than its TTL: once it is forgotten, a lookup leaves outside
 // the tunnel again. Answers that lead to the same policy renew it.
 const aliasLife = 24 * time.Hour
+
+// A tunnel whose resolver does not know a name is not asked again by the
+// name's alias for unknownLife, one that did not answer for silentLife.
+const (
+	unknownLife = 24 * time.Hour
+	silentLife  = 5 * time.Minute
+)
 
 // minNameLife: programs keep using an address after its DNS TTL ran out
 // (connection pools, their own caches), so entries live at least this
@@ -92,52 +101,73 @@ func (n *names) add(addr netip.Addr, chain []string, ttl time.Duration) {
 }
 
 // learnAlias keeps the CNAME chain of an answer. An answer with addresses
-// and no CNAME says the name has none (any more).
-func (n *names) learnAlias(a answer) {
+// and no CNAME says the name has none (any more). Without replace only a
+// name that has no chain yet is learned.
+func (n *names) learnAlias(a answer, replace bool) {
 	if len(a.chain) == 0 || len(a.chain) == 1 && len(a.addrs) == 0 {
 		return
 	}
 	name := a.chain[0]
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	if old, ok := n.aliases[name]; ok && old.chain == nil && !n.now().After(old.exp) {
+	old, ok := n.aliases[name]
+	if ok && !replace && !n.now().After(old.exp) {
 		return
 	}
 	if len(a.chain) == 1 {
 		delete(n.aliases, name)
 		return
 	}
-	n.setAliasLocked(name, a.chain)
+	n.setAliasLocked(name, aliasEntry{a.chain, n.now().Add(aliasLife), old.avoid})
 }
 
-// aliasUnusable keeps name from being asked by its alias for aliasLife:
-// the tunnel's resolver does not know it, the network's own does.
-func (n *names) aliasUnusable(name string) {
+// renewAlias keeps the chain for its next lookups; a name not known yet
+// here gets it.
+func (n *names) renewAlias(chain []string) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	n.setAliasLocked(name, nil)
+	n.setAliasLocked(chain[0], aliasEntry{chain, n.now().Add(aliasLife), n.aliases[chain[0]].avoid})
 }
 
-func (n *names) setAliasLocked(name string, chain []string) {
+// avoidTunnel notes that tunnel id could not look up the name of chain:
+// its alias does not send its lookups there for that long.
+func (n *names) avoidTunnel(chain []string, id string, long time.Duration) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	e, ok := n.aliases[chain[0]]
+	if !ok {
+		e = aliasEntry{chain: chain, exp: n.now().Add(aliasLife)}
+	}
+	avoid := map[string]time.Time{id: n.now().Add(long)} // a new map: alias hands the old one out
+	for t, until := range e.avoid {
+		if t != id && !n.now().After(until) {
+			avoid[t] = until
+		}
+	}
+	e.avoid = avoid
+	n.setAliasLocked(chain[0], e)
+}
+
+func (n *names) setAliasLocked(name string, e aliasEntry) {
 	if _, ok := n.aliases[name]; !ok && len(n.aliases) >= n.max {
 		for old := range n.aliases { // any one
 			delete(n.aliases, old)
 			break
 		}
 	}
-	n.aliases[name] = aliasEntry{chain, n.now().Add(aliasLife)}
+	n.aliases[name] = e
 }
 
-// alias is the CNAME chain name had when it was last looked up, the name
-// first; nil when it had none or is not known.
-func (n *names) alias(name string) []string {
+// alias is what is known of name's CNAME chain; chain is nil when it had
+// none or is not known.
+func (n *names) alias(name string) aliasEntry {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	e, ok := n.aliases[name]
 	if !ok || n.now().After(e.exp) {
-		return nil
+		return aliasEntry{}
 	}
-	return e.chain
+	return e
 }
 
 func (n *names) get(addr netip.Addr) []string { return n.entry(addr).names }
