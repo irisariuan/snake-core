@@ -3,6 +3,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -10,6 +11,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -103,6 +105,9 @@ func install(args []string) error {
 		}
 	}
 	if err := secureDir(dataDir()); err != nil {
+		if old != nil {
+			old.Start()
+		}
 		return err
 	}
 	if err := installOpenVPN(self); err != nil {
@@ -223,7 +228,9 @@ func stopService(s *mgr.Service) error {
 }
 
 // replace renames from to to. A stopped service's process may take a
-// moment to end, and its program and DLLs cannot be replaced before.
+// moment to end, and its program and DLLs cannot be replaced before. Nor
+// does Windows move a folder with an open file in it, and a virus scanner
+// opens what is new.
 func replace(from, to string) error {
 	for end := time.Now().Add(10 * time.Second); ; time.Sleep(200 * time.Millisecond) {
 		err := os.Rename(from, to)
@@ -233,23 +240,166 @@ func replace(from, to string) error {
 	}
 }
 
-// secureDir creates a folder only the system and administrators can
-// open: the configuration in it holds tunnel keys, and %ProgramData%
-// lets every user read new folders otherwise.
+// adminsOnly: owned by the administrators, and only they and the system
+// get in, also to what is made inside.
+const adminsOnly = "O:BAD:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)"
+
+// secureDir makes sure of a folder only the system and administrators
+// can open: the configuration in it holds tunnel keys, and installers
+// are run from it. %ProgramData% lets every user make new folders, and
+// a folder's owner can always open it up again (WRITE_DAC comes with
+// owning it), so one that somebody else made is not used, nor what is
+// in it: it is moved aside.
 func secureDir(dir string) error {
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
-	}
-	sd, err := windows.SecurityDescriptorFromString("D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)")
+	sd, err := windows.SecurityDescriptorFromString(adminsOnly)
 	if err != nil {
 		return err
+	}
+	p, err := windows.UTF16PtrFromString(dir)
+	if err != nil {
+		return err
+	}
+	// Made with its permissions, so there is no moment without them.
+	sa := &windows.SecurityAttributes{SecurityDescriptor: sd}
+	sa.Length = uint32(unsafe.Sizeof(*sa))
+	err = windows.CreateDirectory(p, sa)
+	if !errors.Is(err, windows.ERROR_ALREADY_EXISTS) {
+		return err
+	}
+	open, why := foreign(p)
+	if why == nil && !open {
+		return nil
+	}
+	stamp := time.Now().Format(".2006-01-02-150405")
+	fresh, aside := dir+stamp+".new", dir+stamp+".old"
+	f, err := windows.UTF16PtrFromString(fresh)
+	if err != nil {
+		return err
+	}
+	if err := windows.CreateDirectory(f, sa); err != nil { // fails if it is there
+		return err
+	}
+	// Ours, but opened up later, as Explorer does for one who clicks
+	// "Continue". Closing it would not be enough: whoever got in may own
+	// files in it. So its files are copied, before anything is moved: an
+	// install cut short leaves the folder as it was.
+	if why == nil {
+		if err := copyFiles(dir, fresh); err != nil {
+			os.RemoveAll(fresh)
+			return fmt.Errorf("copy %s; close programs that have a file in it open, or restart the computer, and try again: %w", dir, err)
+		}
+	}
+	if err := replace(dir, aside); err != nil {
+		os.RemoveAll(fresh)
+		return fmt.Errorf("%s is not safe to use (%v) and cannot be moved; close programs that have a file in it open, or restart the computer, and try again: %w", dir, cmp.Or(why, errOpened), err)
+	}
+	if err := replace(fresh, dir); err != nil {
+		if back := replace(aside, dir); back != nil {
+			return fmt.Errorf("%w; the folder is now %s, its copy %s: %v", err, aside, fresh, back)
+		}
+		os.RemoveAll(fresh)
+		return err
+	}
+	if why != nil {
+		fmt.Fprintf(os.Stderr, "snaked: %s is not used: %v; it is now %s\n", dir, why, aside)
+	} else if err := os.RemoveAll(aside); err != nil {
+		fmt.Fprintf(os.Stderr, "snaked: %s holds tunnel keys and is open to others; remove it: %v\n", aside, err)
+	}
+	return nil
+}
+
+var errOpened = errors.New("others were let in")
+
+// copyFiles copies the folders and files of from into to, which is
+// empty. Links are left out, and none leads out of from.
+func copyFiles(from, to string) error {
+	root, err := os.OpenRoot(from)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	return fs.WalkDir(root.FS(), ".", func(name string, d fs.DirEntry, err error) error {
+		if err != nil || name == "." {
+			return err
+		}
+		dst := filepath.Join(to, filepath.FromSlash(name))
+		if d.IsDir() {
+			return os.Mkdir(dst, 0o700)
+		}
+		if !d.Type().IsRegular() {
+			return nil
+		}
+		in, err := root.Open(name)
+		if err != nil {
+			return err
+		}
+		defer in.Close()
+		out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		if err != nil {
+			return err
+		}
+		_, err = io.Copy(out, in)
+		return errors.Join(err, out.Close())
+	})
+}
+
+// foreign says why a folder is not one the installer made; nil when it
+// is. open: others than the system and administrators were let in since.
+func foreign(dir *uint16) (open bool, why error) {
+	h, err := windows.CreateFile(dir, windows.READ_CONTROL|windows.FILE_READ_ATTRIBUTES,
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, nil, windows.OPEN_EXISTING,
+		windows.FILE_FLAG_BACKUP_SEMANTICS|windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
+	if err != nil {
+		return false, err
+	}
+	defer windows.CloseHandle(h)
+	var info windows.ByHandleFileInformation
+	if err := windows.GetFileInformationByHandle(h, &info); err != nil {
+		return false, err
+	}
+	if info.FileAttributes&windows.FILE_ATTRIBUTE_DIRECTORY == 0 || info.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+		return false, errors.New("it is a file or a link")
+	}
+	sd, err := windows.GetSecurityInfo(h, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION)
+	if err != nil {
+		return false, err
+	}
+	admin := func(sid *windows.SID) bool {
+		return sid.IsWellKnown(windows.WinLocalSystemSid) || sid.IsWellKnown(windows.WinBuiltinAdministratorsSid)
+	}
+	owner, _, err := sd.Owner()
+	if err != nil {
+		return false, err
+	}
+	if owner == nil || !admin(owner) {
+		return false, errors.New("an ordinary user made it")
+	}
+	// The installer's takes nothing from %ProgramData%'s permissions. One
+	// that does was made elsewhere or by another program, whoever owns it.
+	control, _, err := sd.Control()
+	if err != nil {
+		return false, err
+	}
+	if control&windows.SE_DACL_PROTECTED == 0 {
+		return false, errors.New("its permissions are not the installer's")
 	}
 	dacl, _, err := sd.DACL()
 	if err != nil {
-		return err
+		return false, err
 	}
-	return windows.SetNamedSecurityInfo(dir, windows.SE_FILE_OBJECT,
-		windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION, nil, nil, dacl, nil)
+	if dacl == nil {
+		return false, errors.New("everyone may open it")
+	}
+	for i := range uint32(dacl.AceCount) {
+		var ace *windows.ACCESS_ALLOWED_ACE
+		if err := windows.GetAce(dacl, i, &ace); err != nil {
+			return false, err
+		}
+		if ace.Header.AceType != windows.ACCESS_ALLOWED_ACE_TYPE || !admin((*windows.SID)(unsafe.Pointer(&ace.SidStart))) {
+			open = true
+		}
+	}
+	return open, nil
 }
 
 func sameFile(a, b string) bool {
