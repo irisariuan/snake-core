@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"net/netip"
 	"testing"
 	"time"
 
@@ -148,5 +149,31 @@ func TestRecordWay(t *testing.T) {
 		if got := recordWay(cfg, c.r); got != c.want {
 			t.Errorf("%+v: %q, want %q", c.r, got, c.want)
 		}
+	}
+}
+
+// A test answers for the network the device is on: at a saved router the
+// policy does what it says for that router.
+func TestTestAtHome(t *testing.T) {
+	cfg := wayConfig(t)
+	cfg.Policies = cfg.Policies[1:2]
+	d := &Daemon{cfg: cfg, eng: engine.New(nil)}
+	v, err := d.Test(config.App{}, "example.com", netip.Addr{})
+	if err != nil || v.Action != config.ActionTunnel || v.Place != "away" {
+		t.Errorf("away: %+v %v", v, err)
+	}
+	d.eng.SetHome("k", nil)
+	v, err = d.Test(config.App{}, "example.com", netip.Addr{})
+	if err != nil || v.Action != config.ActionRouter || v.RouterPolicy != "Snakey Tunnel" || v.Place != "Home" {
+		t.Errorf("at home: %+v %v", v, err)
+	}
+	// Without a choice for the router it goes via, the router decides.
+	cfg.Policies[0].AtRouters = nil
+	if v, err = d.Test(config.App{}, "example.com", netip.Addr{}); err != nil || v.Action != config.ActionRouter || v.RouterPolicy != "" {
+		t.Errorf("the router decides: %+v %v", v, err)
+	}
+	cfg.Policies[0].AtRouters = map[string]config.Place{"k": {Action: config.ActionDirect}}
+	if v, err = d.Test(config.App{}, "example.com", netip.Addr{}); err != nil || v.Action != config.ActionDirect {
+		t.Errorf("direct: %+v %v", v, err)
 	}
 }
