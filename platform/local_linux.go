@@ -17,8 +17,7 @@ import (
 // (ip_forward, as Docker sets it) and somebody uses this computer as
 // their router: the capture's rule takes every packet without the mark,
 // forwarded ones too. Containers' and virtual machines' come with this
-// computer's address (NAT); without it no answer finds the way back to
-// them outside gateway mode.
+// computer's address (NAT) and count as its own.
 func (l *linux) Local(a netip.Addr) bool {
 	a = a.Unmap()
 	if a == Addr4.Addr() || a == Addr6.Addr() {
