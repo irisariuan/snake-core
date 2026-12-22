@@ -3,12 +3,14 @@ package server
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"net"
 	"net/netip"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -16,6 +18,7 @@ import (
 	"github.com/irisariuan/snake-core/config"
 	"github.com/irisariuan/snake-core/engine"
 	"github.com/irisariuan/snake-core/snakey"
+	"github.com/irisariuan/snakey-protocol/snakey/tunnel"
 )
 
 // plat is the engine's platform in the tests: direct connections are
@@ -45,22 +48,45 @@ func lanAddr(t *testing.T) netip.Addr {
 	return netip.Addr{}
 }
 
-func freePort(t *testing.T, network string) int {
+// freePort is a port free for UDP and for TCP: the server uses one
+// number for both.
+func freePort(t *testing.T) int {
 	t.Helper()
-	if network == "udp" {
+	for range 50 {
 		c, err := net.ListenPacket("udp4", "127.0.0.1:0")
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer c.Close()
-		return c.LocalAddr().(*net.UDPAddr).Port
+		port := c.LocalAddr().(*net.UDPAddr).Port
+		l, err := net.Listen("tcp4", ":"+strconv.Itoa(port))
+		c.Close()
+		if err == nil {
+			l.Close()
+			return port
+		}
 	}
-	l, err := net.Listen("tcp4", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
+	t.Fatal("no port free for both UDP and TCP")
+	return 0
+}
+
+// logf is t.Logf until the test ends. Handlers of connections that a
+// server or tunnel has closed may still log a moment later, and a test
+// that has ended must not be logged to (the race detector sees it).
+func logf(t *testing.T) func(string, ...any) {
+	var mu sync.Mutex
+	over := false
+	t.Cleanup(func() {
+		mu.Lock()
+		defer mu.Unlock()
+		over = true
+	})
+	return func(format string, args ...any) {
+		mu.Lock()
+		defer mu.Unlock()
+		if !over {
+			t.Logf(format, args...)
+		}
 	}
-	defer l.Close()
-	return l.Addr().(*net.TCPAddr).Port
 }
 
 type world struct {
@@ -88,10 +114,12 @@ func newWorld(t *testing.T, mutate func(*config.Server)) *world {
 			return nil
 		},
 		Resolver: func() (netip.AddrPort, bool) { return netip.AddrPort{}, false },
-		Logf:     t.Logf,
+		Logf:     logf(t),
 	})
+	// Before Apply, which may start it and still fail.
+	t.Cleanup(w.srv.Close)
 	w.eng.SetDevices(w.srv.Device)
-	w.conf = &config.Server{On: true, Host: "127.0.0.1", Port: freePort(t, "udp"), MambaPort: freePort(t, "udp")}
+	w.conf = &config.Server{On: true, Host: "127.0.0.1", Port: freePort(t), MambaPort: freePort(t)}
 	if mutate != nil {
 		mutate(w.conf)
 	}
@@ -101,7 +129,6 @@ func newWorld(t *testing.T, mutate func(*config.Server)) *world {
 	if err := w.srv.Apply(w.conf); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(w.srv.Close)
 	return w
 }
 
@@ -130,7 +157,7 @@ func (w *world) join(name string, transports ...string) *snakey.Tunnel {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	tun, err := snakey.Open(ctx, c.Text(), snakey.Options{Logf: t.Logf})
+	tun, err := snakey.Open(ctx, c.Text(), snakey.Options{Logf: logf(t)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -190,8 +217,8 @@ func TestDeviceReachesHostThroughEngine(t *testing.T) {
 	}{
 		{"mamba", nil},
 		{"quic", nil},
-		{"cobra", func(c *config.Server) { c.CobraPort = freePort(t, "tcp") }},
-		{"ws", func(c *config.Server) { c.WS = true; c.Port = freePort(t, "tcp") }},
+		{"cobra", func(c *config.Server) { c.CobraPort = freePort(t) }},
+		{"ws", func(c *config.Server) { c.WS = true; c.Port = freePort(t) }},
 	} {
 		t.Run(tc.proto, func(t *testing.T) {
 			w := newWorld(t, tc.mutate)
@@ -220,7 +247,7 @@ func TestDeviceReachesHostThroughEngine(t *testing.T) {
 // Every listening socket goes through Control (so it stays outside the
 // computer's own capture).
 func TestEverySocketIsControlled(t *testing.T) {
-	w := newWorld(t, func(c *config.Server) { c.CobraPort = freePort(t, "tcp"); c.WS = true })
+	w := newWorld(t, func(c *config.Server) { c.CobraPort = freePort(t); c.WS = true })
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	got := strings.Join(w.controls, ", ")
@@ -360,6 +387,53 @@ func TestDest(t *testing.T) {
 		}
 		if tc.want != "" && (!ok || got.String() != tc.want) {
 			t.Errorf("%s -> %s = %s %v, want %s", tc.src, tc.dst, got, ok, tc.want)
+		}
+	}
+}
+
+// lateSession is a session whose handshake ends only now.
+type lateSession struct {
+	tunnel.Session
+	closed atomic.Bool
+}
+
+func (l *lateSession) Close() error                   { l.closed.Store(true); return nil }
+func (l *lateSession) Peer() string                   { return "late" }
+func (l *lateSession) Transport() string              { return "ws" }
+func (l *lateSession) Underlay() netip.Addr           { return netip.Addr{} }
+func (l *lateSession) Params() tunnel.Params          { return tunnel.Params{} }
+func (l *lateSession) ReadPacket([]byte) (int, error) { select {} }
+
+// A session that comes up while the server stops ends with it, and is
+// not among a later start's.
+func TestSessionDuringStop(t *testing.T) {
+	w := newWorld(t, nil)
+	w.srv.mu.Lock()
+	old := w.srv.ep
+	w.srv.mu.Unlock()
+	off := *w.conf
+	off.On = false
+	if err := w.srv.Apply(&off); err != nil {
+		t.Fatal(err)
+	}
+	for _, again := range []bool{false, true} {
+		if again {
+			if err := w.srv.Apply(w.conf); err != nil {
+				t.Fatal(err)
+			}
+		}
+		ts, ended := &lateSession{}, make(chan error, 1)
+		go func() { ended <- old.Serve(ts) }()
+		select {
+		case err := <-ended:
+			if !errors.Is(err, tunnel.ErrClosed) || !ts.closed.Load() {
+				t.Errorf("started again %v: %v, closed %v", again, err, ts.closed.Load())
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("still served")
+		}
+		if st := w.srv.Status(); len(st.Sessions) != 0 {
+			t.Errorf("started again %v: sessions %v", again, st.Sessions)
 		}
 	}
 }

@@ -11,6 +11,7 @@
 //	example.com                    a site (the router's domain rules)
 //	asn:13335                      a network number
 //	cidr:203.0.113.0/24            an address range (a bare address works too)
+//	!203.0.113.9                   an address left out (a range works too)
 //	app[tag=web;route=false]:/Applications/Safari.app
 //	                               an app with a name, only named here
 //	app[tag=web]:example.com       a site, for the apps with that name only
@@ -200,6 +201,7 @@ func Check(text string, o Options) Result {
 		lo := strings.ToLower(t)
 		isApp := isAppLine(t, o.Mode)
 		rule := ruleSpan(l, lead, t, isApp)
+		note := "" // the device does not do all the rule says
 		switch {
 		case t == "":
 			ln.Kind = Blank
@@ -261,6 +263,9 @@ func Check(text string, o Options) Result {
 			case s.CIDR != "":
 				ln.Kind = Address
 			}
+			if err == nil {
+				note = dropNote(s.Domain)
+			}
 			if s.ASN != 0 {
 				ln.Warning = "network numbers are not applied on this device yet; use cidr: ranges"
 			}
@@ -289,11 +294,18 @@ func Check(text string, o Options) Result {
 		case isAddress(match.StripComment(t)):
 			ln.Kind = Address
 			ln.Parts = append(ln.Parts, numberLine(l, lead, 0)...)
+		case isExcludedAddress(t):
+			ln.Kind = Address
+			ln.Parts = append(ln.Parts, excludedParts(l, lead)...)
+			if _, _, err := config.ExcludedAddress(t); err != nil {
+				ln.Error = "an address or range after the !, such as !203.0.113.0/24"
+			}
 		default:
 			ln.Kind = Site
 			ln.Parts = append(ln.Parts, siteParts(l, lead)...)
 			sites = append(sites, t)
 			siteLine = append(siteLine, i)
+			note = dropNote(t)
 			if !isRegex(t) && (strings.Contains(t, "://") || strings.Contains(match.StripComment(t), "/") && !match.IsRoute(t)) {
 				if p, err := match.Parse(t); err == nil && !p.Negate && p.Kind == match.Suffix {
 					ln.Warning = "only the site's name counts: " + p.Value
@@ -312,6 +324,9 @@ func Check(text string, o Options) Result {
 				ln.Warning = "the same rule as line " + strconv.Itoa(j+1)
 			} else if !ok {
 				seen[key] = i
+				if note != "" {
+					ln.Warning = note
+				}
 			}
 		}
 		ln.Mark = rule
@@ -346,6 +361,25 @@ func Check(text string, o Options) Result {
 		res.Completion = complete(text, o)
 	}
 	return res
+}
+
+// dropNote says what a drop rule written for a router does not do on this
+// device (see decide), or "".
+func dropNote(rule string) string {
+	if !isDrop(rule) {
+		return ""
+	}
+	p, err := match.Parse(rule)
+	if err != nil {
+		return ""
+	}
+	switch m := p.Opts.SetMode(); {
+	case m == match.SetOff || m == match.SetToggle:
+		return "set=0 and set=toggle work on routers only: this device does not apply the rule"
+	case p.Opts.Type == match.TypePretend && p.Kind != match.ASN:
+		return "type=pretend works on routers only: this device refuses the connection at once"
+	}
+	return ""
 }
 
 // isDrop: a rule that refuses what it matches (not dropbox.com).
@@ -394,6 +428,28 @@ func isAddress(s string) bool {
 	}
 	_, err := config.ParsePrefix(s)
 	return err == nil
+}
+
+// isExcludedAddress: !address, !range, !cidr:... or !ip:...
+func isExcludedAddress(t string) bool {
+	_, ok, _ := config.ExcludedAddress(t)
+	return ok
+}
+
+// excludedParts colours the exclusion of an address at byte at of l.
+func excludedParts(l string, at int) []Part {
+	out := []Part{part(l, at, at+1, Negate)}
+	at++
+	for at < len(l) && (l[at] == ' ' || l[at] == '\t') {
+		at++
+	}
+	k := 0
+	for _, w := range []string{"cidr:", "ip:"} {
+		if hasFold(strings.ToLower(l[at:]), w) {
+			k = len(w)
+		}
+	}
+	return append(out, numberLine(l, at, k)...)
 }
 
 // part makes a Part from byte offsets of l.
@@ -503,6 +559,9 @@ func appSiteParts(l string, lead int) []Part {
 	rule := l[at:]
 	if isAddress(match.StripComment(rule)) {
 		return append(out, numberLine(l, at, 0)...)
+	}
+	if isExcludedAddress(rule) {
+		return append(out, excludedParts(l, at)...)
 	}
 	return append(out, siteParts(l, at)...)
 }

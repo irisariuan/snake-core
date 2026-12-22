@@ -215,3 +215,39 @@ func TestLocal(t *testing.T) {
 		t.Error("a unix path")
 	}
 }
+
+func TestExcludedAddressLines(t *testing.T) {
+	r := Check("!192.0.2.1 # x\n!cidr:192.0.2.0/24\n!2001:db8::1\n!ip:nope\napp:(name:curl):!192.0.2.1", Options{Mode: ModeSites, Cursor: -1})
+	for i, l := range r.Lines {
+		if (l.Error != "") != (i == 3) || l.Warning != "" || i < 4 && l.Kind != Address {
+			t.Errorf("%+v", l)
+		}
+	}
+	if p := r.Lines[1].Parts; len(p) != 3 || p[0].Kind != Negate || p[1].Kind != Keyword || p[1].Len != 5 || p[2].Kind != Number {
+		t.Errorf("%+v", p)
+	}
+}
+
+// Drop rules written for a router say what this device does not do.
+func TestDropNotes(t *testing.T) {
+	for line, want := range map[string]string{
+		"drop:example.com":                                 "",
+		"drop[ttl=10m]:example.com":                        "",
+		"drop[type=reject]:example.com":                    "",
+		"drop[ttl=-1;set=toggle]:example.com":              "does not apply the rule",
+		"drop[type=pretend]:cidr:192.0.2.1":                "refuses the connection at once",
+		"drop[ttl=10m;type=pretend]:https://example.com/x": "refuses the connection at once",
+		"app:(name:x):drop[type=pretend]:example.com":      "refuses the connection at once",
+	} {
+		r := Check(line+"\n"+line, Options{Mode: ModeSites, Cursor: -1})
+		if l := r.Lines[0]; l.Error != "" || (want == "") != (l.Warning == "") || !strings.Contains(l.Warning, want) {
+			t.Errorf("%s: %+v", line, l)
+		}
+		if l := r.Lines[1]; !strings.Contains(l.Warning, "same rule") && !strings.Contains(line, "https") {
+			t.Errorf("%s twice: %+v", line, l)
+		}
+	}
+	if l := Check("drop[ttl=x]:example.com", Options{Mode: ModeSites, Cursor: -1}).Lines[0]; l.Error == "" {
+		t.Errorf("%+v", l)
+	}
+}

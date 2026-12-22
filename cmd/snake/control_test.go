@@ -262,6 +262,12 @@ func TestSettingsOfAnotherComputer(t *testing.T) {
 	if json.Unmarshal([]byte(out), &back); err != nil || strings.Contains(out, dirty) || back.RuleLists[0].Name != dirty+"x\u200d\U000e0001" {
 		t.Errorf("config: %v %q", err, out)
 	}
+	if _, err := snake(t, "activity", "-n", "-1"); err == nil || !strings.Contains(err.Error(), "0 or more") {
+		t.Errorf("less than no connections: %v", err)
+	}
+	if out, err := snake(t, "activity", "-n", "0"); err != nil || strings.Contains(out, "through") {
+		t.Errorf("no connections: %v %q", err, out)
+	}
 	if out, err := snake(t, "activity"); err != nil || strings.Contains(out, dirty) || !strings.Contains(out, "through Ho?me") {
 		t.Errorf("activity: %v %q", err, out)
 	}

@@ -624,6 +624,9 @@ func TestPolicySwitchKeepsWaitingConfig(t *testing.T) {
 		t.Helper()
 		for end := time.Now().Add(10 * time.Second); ; time.Sleep(5 * time.Millisecond) {
 			if c, err := config.Load(d.path); err == nil && ok(c) {
+				// The file is written first; the change is over when this is free.
+				d.cfgMu.Lock()
+				d.cfgMu.Unlock()
 				return
 			}
 			if time.Now().After(end) {

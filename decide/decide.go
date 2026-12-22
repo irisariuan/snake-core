@@ -9,6 +9,7 @@ package decide
 
 import (
 	"net/netip"
+	"slices"
 
 	"github.com/irisariuan/snake-core/config"
 	"github.com/irisariuan/snake/pkg/match"
@@ -88,15 +89,24 @@ type dest struct {
 	set    *match.Set
 	nets   []netRule // include cidr/asn
 	drops  []netRule // drop:cidr / drop:asn
+	excl   []netRule // !address
 	// routes: there are destinations to route. Without any, a policy
 	// with apps takes the whole app.
 	routes bool
+	// Drop rules written for a router: switches are left out (set=0,
+	// set=toggle), pretends refuse at once like the others (type=pretend).
+	switches, pretends bool
 }
 
 // newDest compiles destination rules.
 func newDest(prefix string, domains []string, asns []int, cidrs []string, asn ASNPrefixes) dest {
 	d := dest{prefix: prefix}
+	domains, excl, _ := config.SplitExcluded(domains)
+	for _, pfx := range excl {
+		d.excl = append(d.excl, netRule{pfx, "!" + pfx.String()})
+	}
 	d.set, _ = match.Compile(domains)
+	d.localDrops()
 	for _, s := range cidrs {
 		if pfx, err := config.ParsePrefix(s); err == nil {
 			d.nets = append(d.nets, netRule{pfx, "cidr:" + pfx.String()})
@@ -117,11 +127,38 @@ func newDest(prefix string, domains []string, asns []int, cidrs []string, asn AS
 	return d
 }
 
+// localDrops makes drop[ttl=...] rules plain drop rules. On a router they
+// block for the device that looked the name up; that device is this one.
+// Rules that switch such a block off (set=0) or over (set=toggle) at each
+// lookup are left out: the client keeps no such state.
+func (d *dest) localDrops() {
+	drops := d.set.Drop[:0]
+	for _, p := range d.set.Drop {
+		if m := p.Opts.SetMode(); m == match.SetOff || m == match.SetToggle {
+			d.switches = true
+			continue
+		}
+		p.Opts = match.Opts{Type: p.Opts.Type}
+		d.pretends = d.pretends || p.Opts.Type == match.TypePretend
+		drops = append(drops, p)
+	}
+	d.set.Drop = drops
+	steps := d.set.Steps[:0]
+	for _, s := range d.set.Steps {
+		if s.Drop == nil {
+			steps = append(steps, s)
+		}
+	}
+	d.set.Steps = steps
+	d.pretends = d.pretends || slices.Contains(d.set.DropCIDRTypes, match.TypePretend)
+}
+
 // acts: there are destinations to route or to refuse. Comments do
-// nothing, and exclusions only take away from the policy.
+// nothing, and exclusions only take away from the policy. Rules the
+// client does not apply count: the policy is about every app's traffic.
 func (d *dest) acts() bool {
 	s := d.set
-	return d.routes || len(s.Drop)+len(s.DropASNs)+len(s.DropCIDRs)+len(s.Routes) > 0
+	return d.routes || d.switches || len(s.Drop)+len(s.DropASNs)+len(s.DropCIDRs)+len(s.Routes) > 0
 }
 
 // newScopes groups the site rules for single apps by app. tagged are the
@@ -240,6 +277,16 @@ func New(c *config.Config, asn ASNPrefixes) *Engine {
 			}
 		}
 		pol.base = len(pol.apps) > 0 || p.AllTraffic || pol.acts() || !limited && len(scoped) == 0
+		switches, pretends := pol.switches, pol.pretends
+		for _, s := range pol.scopes {
+			switches, pretends = switches || s.switches, pretends || s.pretends
+		}
+		if switches {
+			e.Unsupported = append(e.Unsupported, p.Name+": drop rules with set=0 or set=toggle are not applied on this device")
+		}
+		if pretends {
+			e.Unsupported = append(e.Unsupported, p.Name+": drop rules with type=pretend refuse at once on this device")
+		}
 		// Conditional and route: rules need per-device session state the
 		// client does not keep yet.
 		for _, r := range pol.set.Routes {
@@ -303,7 +350,7 @@ func (p *policy) dests(a config.App, out []*dest) (_ []*dest, plain bool) {
 		}
 	}
 	// Exclusions for every app hold for an app's own sites too.
-	if !p.base && len(p.apps) == 0 && len(out) > 0 && len(p.set.Exclude) > 0 {
+	if !p.base && len(p.apps) == 0 && len(out) > 0 && len(p.set.Exclude)+len(p.excl) > 0 {
 		out = append(out, &p.dest)
 	}
 	return out, plain
@@ -331,6 +378,9 @@ func matchDests(ds []*dest, f Flow) (string, found) {
 			r = d.set.MatchAny(f.Names...)
 		}
 		if r.Excluded != "" {
+			return "", foundLeave
+		}
+		if _, ok := inNets(d.excl, f.Dst); ok {
 			return "", foundLeave
 		}
 		res = append(res, r)

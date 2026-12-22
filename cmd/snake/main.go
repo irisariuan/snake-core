@@ -974,6 +974,9 @@ func activity(args []string) error {
 	if _, err := flags(fs, args); err != nil {
 		return err
 	}
+	if *n < 0 {
+		return errors.New("-n takes 0 or more connections")
+	}
 	cfg, err := getConfig()
 	if err != nil {
 		return err
