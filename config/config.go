@@ -96,10 +96,12 @@ type Policy struct {
 	// Apps and ExcludeApps are app rules, see ParseApp.
 	Apps        []string `json:"apps,omitempty"`
 	ExcludeApps []string `json:"exclude_apps,omitempty"`
-	Domains     []string `json:"domains,omitempty"` // rule lines, the router's format
-	ASNs        []int    `json:"asns,omitempty"`
-	CIDRs       []string `json:"cidrs,omitempty"`
-	Lists       []string `json:"lists,omitempty"` // names of rule lists merged in
+	// Domains are rule lines in the router's format, and site rules for
+	// one app (see AppSite).
+	Domains []string `json:"domains,omitempty"`
+	ASNs    []int    `json:"asns,omitempty"`
+	CIDRs   []string `json:"cidrs,omitempty"`
+	Lists   []string `json:"lists,omitempty"` // names of rule lists merged in
 	// Leak is leak protection, modelled on the router's policy options.
 	Leak Leak `json:"leak,omitzero"`
 	// AllTraffic makes the policy take every destination of its apps
@@ -834,7 +836,7 @@ func (c *Config) Validate() error {
 			return fmt.Errorf("rule list %q exists twice", l.Name)
 		}
 		lists[l.Name] = true
-		if err := checkRules(l.Domains, l.CIDRs); err != nil {
+		if err := checkRules(l.Domains, l.CIDRs, nil); err != nil {
 			return fmt.Errorf("rule list %q: %w", l.Name, err)
 		}
 	}
@@ -918,12 +920,22 @@ func (c *Config) Validate() error {
 				return fmt.Errorf("%s: unknown rule list %q", where, n)
 			}
 		}
-		for _, a := range append(append([]string{}, p.Apps...), p.ExcludeApps...) {
-			if _, err := ParseApp(a); err != nil {
+		tags := map[string]bool{}
+		for _, a := range p.Apps {
+			r, err := ParseApp(a)
+			if err != nil {
+				return fmt.Errorf("%s: %w", where, err)
+			}
+			if r.Tag != "" {
+				tags[r.Tag] = true
+			}
+		}
+		for _, a := range p.ExcludeApps {
+			if err := CheckLeftOut(a); err != nil {
 				return fmt.Errorf("%s: %w", where, err)
 			}
 		}
-		if err := checkRules(p.Domains, p.CIDRs); err != nil {
+		if err := checkRules(p.Domains, p.CIDRs, tags); err != nil {
 			return fmt.Errorf("%s: %w", where, err)
 		}
 	}
@@ -973,7 +985,18 @@ func (c *Config) checkPlaces(where string, p Policy) error {
 	return check("at other routers", p.OtherRouters, true)
 }
 
-func checkRules(domains, cidrs []string) error {
+// checkRules checks rule lines. tags are the policy's app tags; nil for a
+// rule list, which policies with different tags may use.
+func checkRules(domains, cidrs []string, tags map[string]bool) error {
+	domains, scoped, err := SplitAppSites(domains)
+	if err != nil {
+		return err
+	}
+	for _, s := range scoped {
+		if tags != nil && s.Tag != "" && !tags[s.Tag] {
+			return fmt.Errorf("rule %q: %w", s.Raw, UnknownTag(s.Tag))
+		}
+	}
 	if _, errs := match.Compile(domains); len(errs) > 0 {
 		return fmt.Errorf("rule %q: %s", errs[0].Rule, errs[0].Error)
 	}

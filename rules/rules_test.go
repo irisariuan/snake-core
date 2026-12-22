@@ -186,7 +186,7 @@ func TestComplete(t *testing.T) {
 		t.Errorf("comment: %+v", c)
 	}
 	c = at("", ModeApps)
-	if got := texts(c); len(got) != 2 || got[0] != "app:" {
+	if got := texts(c); len(got) != 3 || got[0] != "app:" || got[2] != "app[tag=" {
 		t.Errorf("empty apps: %v", got)
 	}
 	// Cursor in the middle of a line: only the text before it counts.
