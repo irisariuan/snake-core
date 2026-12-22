@@ -13,6 +13,8 @@
 //	snake remove <tunnel>            remove a tunnel (id or name)
 //	snake activity [-f] [-n N]       recent connections; -f keeps following
 //	snake test [-app P] [-name N] [-dst A]   where a connection would go
+//	snake lookup <name> [type] [-via W] [-server A]   ask DNS about a name
+//	snake logs [-f]                  what the helper reported; -f keeps following
 //	snake server …                   be a server for other devices (snake server help)
 //	snake control …                  let paired devices manage this computer (snake control help)
 //	snake computers …                computers this one manages (snake computers help)
@@ -48,6 +50,7 @@ import (
 	"unicode/utf16"
 
 	"github.com/irisariuan/snake-core/config"
+	"github.com/irisariuan/snake-core/dnslookup"
 	"github.com/irisariuan/snake-core/internal/buildversion"
 )
 
@@ -95,6 +98,10 @@ func usage() {
   snake activity [-f] [-n N]         recent connections; -f keeps following
   snake test [-app P] [-name N] [-dst A]
                                      where such a connection would go
+  snake lookup <name> [type] [-via direct|TUNNEL] [-server ADDRESS]
+                                     ask DNS about a name or an address, where
+                                     the policies send it unless -via says so
+  snake logs [-f]                    what the helper reported lately
   snake server ...                   be a server for other devices
                                      (snake server help lists its commands)
   snake pause [minutes] | resume     let everything go directly for a while
@@ -159,6 +166,10 @@ func run(cmd string, args []string) error {
 		return activity(args)
 	case "test":
 		return test(args)
+	case "lookup":
+		return lookup(args)
+	case "logs":
+		return logs(args)
 	case "pause", "resume":
 		return pause(cmd, args)
 	case "server":
@@ -758,7 +769,7 @@ func newID(cfg *config.Config, name string) string {
 	}
 	id := base
 	for n := 2; ; n++ {
-		if _, err := findTunnelByID(cfg, id); err != nil {
+		if _, err := findTunnelByID(cfg, id); err != nil && id != "direct" && id != "block" { // those are no tunnels (engine.Record.Via)
 			return id
 		}
 		id = fmt.Sprintf("%s-%d", base, n)
@@ -1112,6 +1123,96 @@ func test(args []string) error {
 		}
 		fmt.Println()
 	})
+}
+
+func lookup(args []string) error {
+	fs := flag.NewFlagSet("lookup", flag.ContinueOnError)
+	via := fs.String("via", "", "direct, or a tunnel (id or name); default: where the policies send it")
+	server := fs.String("server", "", "the DNS server's address; default: the network's, or the tunnel's own")
+	pos, err := flags(fs, args)
+	if err != nil {
+		return err
+	}
+	if len(pos) < 1 || len(pos) > 2 {
+		return errors.New("snake lookup needs a name, and may have a type: snake lookup example.com MX")
+	}
+	cfg, err := getConfig()
+	if err != nil {
+		return err
+	}
+	if *via != "" && *via != "direct" {
+		t, err := findTunnel(cfg.Config, *via)
+		if err != nil {
+			return err
+		}
+		*via = cfg.Tunnels[t].ID
+	}
+	typ := ""
+	if len(pos) == 2 {
+		typ = pos[1]
+	}
+	var r dnslookup.Result
+	if err := callFor(30*time.Second, "", "POST", "/v1/lookup", map[string]string{"name": pos[0], "type": typ, "via": *via, "server": *server}, &r); err != nil {
+		return err
+	}
+	return show(r, func() {
+		way := "directly"
+		switch t, ok := cfg.Tunnel(r.Via); {
+		case r.Via == "block":
+			way = "answered by Snake itself"
+		case ok:
+			way = "through " + t.Label()
+		case r.Via != "direct":
+			way = "not sent"
+		}
+		if r.Server != "" && way != "not sent" {
+			way += ", asked " + r.Server
+		}
+		if r.PolicyName != "" {
+			way += ", policy " + r.PolicyName
+		}
+		fmt.Printf("%s %s: %s (%s, %.0f ms)\n", line(r.Name), line(r.Type), line(firstOf(r.Error, r.Rcode)), line(way), r.TookMs)
+		w := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
+		for _, a := range r.Records {
+			fmt.Fprintf(w, "%s\t%s\t%d\t%s\n", line(a.Name), line(a.Type), a.TTL, line(a.Data))
+		}
+		w.Flush()
+		if r.Cut {
+			fmt.Println("The answer has more than this.")
+		}
+	})
+}
+
+func logs(args []string) error {
+	fs := flag.NewFlagSet("logs", flag.ContinueOnError)
+	follow := fs.Bool("f", false, "keep printing new lines")
+	if _, err := flags(fs, args); err != nil {
+		return err
+	}
+	type logLine struct {
+		Seq  int64     `json:"seq"`
+		Time time.Time `json:"time"`
+		Text string    `json:"text"`
+	}
+	var after int64
+	for {
+		var ls []logLine
+		if err := call("GET", fmt.Sprintf("/v1/logs?after=%d", after), nil, &ls); err != nil {
+			return err
+		}
+		for _, l := range ls {
+			after = l.Seq
+			if *asJSON {
+				printJSON(l, "")
+				continue
+			}
+			fmt.Println(l.Time.Local().Format("2006-01-02 15:04:05"), line(l.Text))
+		}
+		if !*follow {
+			return nil
+		}
+		time.Sleep(time.Second)
+	}
 }
 
 func configCmd(args []string) error {

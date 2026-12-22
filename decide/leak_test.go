@@ -364,13 +364,18 @@ func TestEncryptedDNSOwnChoiceOrder(t *testing.T) {
 			ownRig(t, both(config.BlockAlways), app(1, tun, config.Leak{}), all(2, allow)), refuse, canary, true},
 		{"a policy that is off chooses nothing",
 			ownRig(t, both(config.BlockAlways), off(app(1, tun, allow))), refuse, canary, true},
+		{"nor one switched off that a profile not running has", ownRig(t, func(c *config.Config) {
+			both(config.BlockAlways)(c)
+			c.ProfileSwitches = true
+			c.Profiles = []config.Profile{{ID: 1, Name: "P", Policies: []int{1}}}
+		}, off(app(1, tun, allow))), refuse, canary, true},
 		{"nor one outside the profile", ownRig(t, func(c *config.Config) {
 			both(config.BlockAlways)(c)
 			c.ProfileSwitches, c.ProfilePick = true, 1
 			c.Profiles = []config.Profile{{ID: 1, Name: "P", Policies: []int{}}}
 		}, app(1, tun, allow)), refuse, canary, true},
 		{"site rules of an app do not speak for the whole app",
-			ownRig(t, both(config.BlockAlways), config.Policy{ID: 1, Name: "p", Enabled: true, Tunnels: []string{"t"}, Domains: []string{"app:(name:Browser):example.com"}, Leak: allow}),
+			ownRig(t, both(config.BlockAlways), config.Policy{ID: 1, Name: "p", Enabled: true, Tunnels: []string{"t"}, Apps: []string{"name:Mail"}, Domains: []string{"app:(name:Browser):example.com"}, Leak: allow}),
 			refuse, canary, true},
 		{"never leaves out a global block", ownRig(t, func(c *config.Config) {
 			both(config.BlockNever)(c)
@@ -388,6 +393,27 @@ func TestEncryptedDNSOwnChoiceOrder(t *testing.T) {
 		if v, no := tc.e.NoSuchName(Flow{App: browser, Names: []string{tc.look}, Lookup: true}); no != tc.none {
 			t.Errorf("%s: %s: %+v %v, want %v", tc.name, tc.look, v, no, tc.none)
 		}
+	}
+	// A policy without apps: its own block of what it takes stays, and a
+	// drop counts as taking.
+	site := func(rule string, l config.Leak) *Engine {
+		return ownRig(t, both(config.BlockAlways), config.Policy{ID: 1, Name: "p", Enabled: true, Action: direct, Domains: []string{rule}, Leak: l}, all(2, allow))
+	}
+	at := Flow{App: browser, Names: []string{doh}, Dst: netip.MustParseAddr("8.8.8.8"), Network: "tcp", Port: 853}
+	if v := site(doh, block).Decide(at); v.Action != refuse {
+		t.Errorf("own block of its site: %+v", v)
+	}
+	if v, no := site("drop:"+canary, config.Leak{DoHCanary: yes}).NoSuchName(Flow{App: browser, Names: []string{canary}, Lookup: true}); !no || v.PolicyName != "p" {
+		t.Errorf("dropped name: %+v %v", v, no)
+	}
+	// Refused by the device: its word is on the record, whatever else the
+	// policy refuses. By the policy's own choice: the policy's.
+	quic := Flow{App: browser, Dst: netip.MustParseAddr("8.8.8.8"), Network: "udp", Port: 443}
+	if v := ownRig(t, both(config.BlockAlways), app(1, tun, config.Leak{BlockQUIC: yes})).Decide(quic); v.Rule != "dns:doh" || v.PolicyName != allApps {
+		t.Errorf("record: %+v", v)
+	}
+	if v := ownRig(t, both(config.BlockAlways), app(1, direct, block)).Decide(quic); v.Rule != "leak:doh" || v.PolicyName != "app" {
+		t.Errorf("record of an own block: %+v", v)
 	}
 	// Each mode by itself.
 	e := ownRig(t, func(c *config.Config) { c.BlockDoT, c.BlockDoH = config.BlockAlways, config.BlockNever }, app(1, tun, config.Leak{BlockDoH: yes, OwnDoH: true}))
@@ -419,15 +445,17 @@ func TestEncryptedDNSRemembers(t *testing.T) {
 	}
 	// The policy lets DoT through but drops the site: that is remembered
 	// for the address, as without a device-wide setting.
-	c := func() (*Engine, *Sessions, Flow) {
+	c := func(apps ...string) (*Engine, *Sessions, Flow) {
 		s := NewSessions()
 		e := ownRig(t, func(c *config.Config) { c.BlockDoT = config.BlockAlways },
-			config.Policy{ID: 1, Name: "p", Enabled: true, Tunnels: []string{"t"}, Apps: []string{"name:Browser"}, Domains: []string{"drop[ttl=1h]:x.example"}, Leak: allow})
+			config.Policy{ID: 1, Name: "p", Enabled: true, Tunnels: []string{"t"}, Apps: apps, Domains: []string{"drop[ttl=1h]:x.example"}, Leak: allow})
 		return e, s, Flow{App: config.App{Path: "/Browser"}, Names: []string{"x.example"}, Dst: netip.MustParseAddr("192.0.2.1"), Network: "tcp", Port: 853, Sessions: s, Opening: true}
 	}
-	e, s, f = c()
-	if v := e.Decide(f); v.Action != refuse || len(s.m) == 0 {
-		t.Errorf("dropped: %+v, remembered %v", v, s.m)
+	for _, apps := range [][]string{{"name:Browser"}, nil} {
+		e, s, f = c(apps...)
+		if v := e.Decide(f); v.Action != refuse || len(s.m) == 0 {
+			t.Errorf("dropped, apps %v: %+v, remembered %v", apps, v, s.m)
+		}
 	}
 	// The condition ends between the two looks Decide takes: refused, not
 	// sent out directly.

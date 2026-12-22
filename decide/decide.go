@@ -466,7 +466,8 @@ func (e *Engine) Decide(f Flow) Verdict {
 		wide = rule
 		v = e.decide(f, &wide)
 	}
-	if wide != "" && v.Action != config.ActionBlock {
+	// The device's word, unless the policy refuses the same by its own.
+	if wide != "" && v.Rule != "leak:dot" && v.Rule != "leak:doh" {
 		return refused
 	}
 	return v
@@ -518,18 +519,18 @@ func (e *Engine) decide(f Flow, wide *string) Verdict {
 			if *own {
 				// No later policy allows it, also when this one does
 				// not use a tunnel and so has no leak protection.
-				return Verdict{Action: config.ActionDirect}
+				return e.verdict(p, f, config.Place{Action: config.ActionBlock}, "leak:"+strings.TrimPrefix(*wide, "dns:"))
 			}
 			*wide = ""
 		}
 		rule, what := p.takes(dests, plain, f)
-		if what == foundDrop {
-			return e.verdict(p, f, config.Place{Action: config.ActionBlock}, rule)
+		if (what == foundDrop || what == foundRoute) && own != nil && !*own {
+			*wide = ""
 		}
-		if what == foundRoute {
-			if own != nil && !*own {
-				*wide = ""
-			}
+		switch what {
+		case foundDrop:
+			return e.verdict(p, f, config.Place{Action: config.ActionBlock}, rule)
+		case foundRoute:
 			return e.verdict(p, f, pl, rule)
 		}
 		// A later policy can still match it.

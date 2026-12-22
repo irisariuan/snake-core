@@ -16,6 +16,7 @@ import (
 	"github.com/irisariuan/snake-core/config"
 	"github.com/irisariuan/snake-core/control"
 	"github.com/irisariuan/snake-core/decide"
+	"github.com/irisariuan/snake-core/dnslookup"
 	"github.com/irisariuan/snake-core/engine"
 	"github.com/irisariuan/snake-core/router"
 	"github.com/irisariuan/snake-core/rules"
@@ -37,6 +38,8 @@ import (
 //	POST /v1/lists/read  {"text"} -> {"list","left_out","left_out_count","converted"} a rule list from a file's text
 //	POST /v1/lists/text  a rule list -> {"text"} the same as a .rules file
 //	POST /v1/test      {"app":"/path","id":"bundle.id","name":"host","dst":"1.2.3.4"} -> verdict
+//	POST /v1/lookup    {"name":"host or address","type":"A","via":"","server":""} ask DNS; via "": where the policies send it, "direct" or a tunnel's id -> dnslookup.Result
+//	GET  /v1/logs?after=SEQ  what the helper reported lately -> [{"seq","time","text"}]
 //	POST /v1/tunnels/{id}/restart  close one tunnel and open it again -> status
 //	GET  /v1/server    the snakey server for other devices (server.go)
 //	PUT  /v1/server    save and apply its configuration -> the same
@@ -82,6 +85,8 @@ type api interface {
 	Copies(context.Context) (Copies, error)
 	Records() []engine.Record
 	Test(app config.App, name string, dst netip.Addr) (decide.Verdict, error)
+	Lookup(context.Context, Lookup) (dnslookup.Result, error)
+	Logs() *Log
 	Pause(time.Duration)
 	Resume()
 	RestartTunnel(id string) error
@@ -464,6 +469,19 @@ func handler(d api) http.Handler {
 		}
 		writeJSON(w, v)
 	})
+	mux.HandleFunc("POST /v1/lookup", func(w http.ResponseWriter, r *http.Request) {
+		var q Lookup
+		if !readJSON(w, r, &q) {
+			return
+		}
+		res, err := d.Lookup(r.Context(), q)
+		if err != nil {
+			fail(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		writeJSON(w, res)
+	})
+	mux.HandleFunc("GET /v1/logs", d.Logs().serve)
 	return mux
 }
 

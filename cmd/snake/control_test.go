@@ -183,8 +183,9 @@ func TestJoinComputer(t *testing.T) {
 	calls := startLog(t, answers)
 	join := func(type_ func(io.Writer), stop chan os.Signal) (string, error) {
 		mine, theirs := net.Pipe()
+		screen.Store("")
 		go func() {
-			time.Sleep(50 * time.Millisecond) // the icons are shown
+			awaitPrinted(t, "Are they the same?")
 			type_(mine)
 			mine.Close()
 		}()
@@ -242,8 +243,9 @@ func TestJoinComputerByEntering(t *testing.T) {
 	calls := startLog(t, map[string]string{pairPath: `{"id":"p1","enter":true,"icons":[]}`,
 		pairPath + "/p1/answer": `{"id":"a1","name":"Desk","addr":"192.168.1.4:7446"}`})
 	mine, theirs := net.Pipe()
+	screen.Store("")
 	go func() {
-		time.Sleep(50 * time.Millisecond)
+		awaitPrinted(t, "Icons: ")
 		io.WriteString(mine, "key fork\nkey fork gaze bell pin priv eye\n")
 		mine.Close()
 	}()

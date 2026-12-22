@@ -100,7 +100,7 @@ func TestASNLists(t *testing.T) {
 		t.Errorf("asked %d more times", m-n)
 	}
 	// It is there without the network, at the next start and offline.
-	o, err := NewOffline(path)
+	o, err := NewOffline(path, NewLog(nil))
 	if err != nil {
 		t.Fatal(err)
 	}

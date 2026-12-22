@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"context"
 	"fmt"
 	"net/netip"
 	"slices"
@@ -204,7 +205,7 @@ func TestAliasUnknownForDevice(t *testing.T) {
 	if !slices.Equal(r.w.asked, want) {
 		t.Errorf("asked %v, want %v", r.w.asked, want)
 	}
-	if rt, _ := r.e.planLookup(config.App{}, server, "video.example"); len(rt.tuns) != 1 {
+	if rt, _ := r.e.planLookup(context.Background(), config.App{}, server, "video.example"); len(rt.tuns) != 1 {
 		t.Error("the device's finding changed this computer's lookups")
 	}
 }
@@ -216,7 +217,7 @@ func TestAliasTunnelWithoutResolver(t *testing.T) {
 	r := newRig(t, cdnPolicy(func(p *config.Policy) { p.Tunnels, p.KillSwitch = []string{"nyc"}, config.Ptr(true) }))
 	r.e.names.learnAlias(answer{chain: []string{"video.example", "edge.cdn.example"}})
 	for server, want := range map[string]string{"192.168.1.1:53": "direct", "8.8.8.8:53": "nyc"} {
-		rt, _ := r.e.planLookup(config.App{}, netip.MustParseAddrPort(server), "video.example")
+		rt, _ := r.e.planLookup(context.Background(), config.App{}, netip.MustParseAddrPort(server), "video.example")
 		got := rt.via
 		if len(rt.tuns) > 0 {
 			got = rt.tuns[0].id
@@ -299,7 +300,7 @@ func TestAliasWhileTunnelStarts(t *testing.T) {
 func TestAliasSameResolverAddress(t *testing.T) {
 	r := newRig(t, cdnPolicy(nil))
 	askedFor(t, r, "video.example", 1)
-	if rt, _ := r.e.planLookup(config.App{}, netip.MustParseAddrPort("10.64.0.1:53"), "video.example"); len(rt.tuns) != 1 {
+	if rt, _ := r.e.planLookup(context.Background(), config.App{}, netip.MustParseAddrPort("10.64.0.1:53"), "video.example"); len(rt.tuns) != 1 {
 		t.Errorf("route %+v", rt)
 	}
 }
@@ -374,7 +375,7 @@ func TestAliasResolverNotCarried(t *testing.T) {
 	r := newRig(t, cdnPolicy(func(p *config.Policy) { p.Tunnels, p.KillSwitch = []string{"nyc"}, config.Ptr(true) }))
 	r.e.names.learnAlias(answer{chain: []string{"video.example", "edge.cdn.example"}})
 	for _, server := range []string{"[fe80::1]:53", "[2001:db8::53]:53"} {
-		if rt, _ := r.e.planLookup(config.App{}, netip.MustParseAddrPort(server), "video.example"); rt.via != "direct" {
+		if rt, _ := r.e.planLookup(context.Background(), config.App{}, netip.MustParseAddrPort(server), "video.example"); rt.via != "direct" {
 			t.Errorf("resolver %s: route %+v", server, rt)
 		}
 	}
@@ -480,7 +481,7 @@ func TestAliasLearning(t *testing.T) {
 	server := netip.MustParseAddrPort("8.8.8.8:53")
 	r.e.resolve(config.App{Device: "phone"}, server, "udp", query(t, "video.example", dnsmessage.TypeAAAA))
 	via := func(app config.App) string {
-		rt, _ := r.e.planLookup(app, server, "video.example")
+		rt, _ := r.e.planLookup(context.Background(), app, server, "video.example")
 		if len(rt.tuns) > 0 {
 			return rt.tuns[0].id
 		}
