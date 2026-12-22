@@ -261,8 +261,7 @@ jobs:
         run: sudo env "PATH=$PATH" sh test/e2e-darwin-ovpn-server.sh /tmp/openvpn
 
   windows:
-    # The helper for real on Windows: Wintun adapter, routes, sockets
-    # outside the capture, the program lookup, the service. The runner's
+    # The tests, and the helper as a Windows service. The runner's
     # account is an administrator.
     runs-on: windows-2025
     timeout-minutes: 7
@@ -272,9 +271,24 @@ jobs:
         with:
           go-version-file: go.mod
       - run: go test ./...
+      - name: end to end, the service (Windows)
+        shell: pwsh
+        run: ./test/e2e-windows-service.ps1
+
+  windows-e2e:
+    # The helper for real on Windows: Wintun adapter, routes, sockets
+    # outside the capture, the program lookup, gateway mode.
+    runs-on: windows-2025
+    timeout-minutes: 7
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
       - name: end to end (Windows)
         shell: pwsh
         run: ./test/e2e-windows.ps1
+
   windows-openvpn:
     # OpenVPN inside the Windows helper: the OpenVPN 3 library built
     # with MinGW-w64, tested against the real openvpn program as server.
