@@ -343,7 +343,7 @@ func TestManageAnotherComputer(t *testing.T) {
 	far, farCall := controlDaemon(t, cfg)
 	controlOn(t, far)
 	path := filepath.Join(t.TempDir(), "client.json")
-	off, err := NewOffline(path)
+	off, err := NewOffline(path, NewLog(nil))
 	if err != nil {
 		t.Fatal(err)
 	}

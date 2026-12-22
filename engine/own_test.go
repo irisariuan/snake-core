@@ -3,11 +3,15 @@ package engine
 import (
 	"context"
 	"io"
+	"net"
 	"net/netip"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/irisariuan/snake-core/config"
+
+	"golang.org/x/net/dns/dnsmessage"
 )
 
 // A connection of the helper's own, and the lookup before it, go where
@@ -60,3 +64,37 @@ func TestDialOwn(t *testing.T) {
 		t.Errorf("asked around the kill switch: %v", r.w.asked)
 	}
 }
+
+// Nobody is asked any more once the one who asked has gone.
+func TestAskOwnEnds(t *testing.T) {
+	r := newRig(t, []config.Policy{{ID: 1, Name: "all", Enabled: true, KillSwitch: config.Ptr(false), Tunnels: []string{"tokyo", "nyc"}, Domains: []string{"x.example"}}})
+	asked := make(chan string, 9)
+	r.e.Set(r.e.dec, map[string]Tunnel{"tokyo": silent{asked, "tokyo"}, "nyc": silent{asked, "nyc"}})
+	q := dnsmessage.Message{Questions: []dnsmessage.Question{{Name: dnsmessage.MustNewName("x.example."), Type: dnsmessage.TypeA, Class: dnsmessage.ClassINET}}}
+	b, err := q.Pack()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	resp, rec := r.e.AskOwn(ctx, netip.MustParseAddrPort("192.0.2.1:53"), "udp", b)
+	if d := time.Since(start); resp != nil || d > 3*time.Second || len(asked) != 1 || rec.Via != "" {
+		t.Errorf("%v, %v, %d asked, %+v", resp, d, len(asked), rec)
+	}
+}
+
+// silent is a tunnel that takes a question and never answers.
+type silent struct {
+	asked chan string
+	id    string
+}
+
+func (s silent) DialContext(context.Context, string, string) (net.Conn, error) {
+	s.asked <- s.id
+	c, far := net.Pipe()
+	go io.Copy(io.Discard, far)
+	return c, nil
+}
+func (silent) Has(netip.Addr) bool { return true }
+func (silent) DNS() []netip.Addr   { return nil }

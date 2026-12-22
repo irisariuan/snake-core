@@ -82,6 +82,12 @@ func TestCommands(t *testing.T) {
 	if err := run("activity", nil); err == nil {
 		t.Fatal("activity while stopped should say routing is stopped")
 	}
+	if err := run("lookup", []string{"example.com"}); err == nil {
+		t.Fatal("a lookup while stopped should say routing is stopped")
+	}
+	if err := run("logs", nil); err != nil {
+		t.Fatalf("logs: %v", err)
+	}
 	if err := run("start", nil); err == nil {
 		t.Fatal("start must report that the interface could not open")
 	}
