@@ -267,10 +267,10 @@ func secureDir(dir string) error {
 		return nil
 	}
 	aside := dir + time.Now().Format(".2006-01-02-150405.old")
-	fmt.Fprintf(os.Stderr, "snaked: %s is not used: %v; it is now %s\n", dir, why, aside)
 	if err := os.Rename(dir, aside); err != nil {
 		return fmt.Errorf("%s is not safe to use (%v) and cannot be moved: %w", dir, why, err)
 	}
+	fmt.Fprintf(os.Stderr, "snaked: %s is not used: %v; it is now %s\n", dir, why, aside)
 	return windows.CreateDirectory(p, sa) // fails if it is there again
 }
 
