@@ -38,6 +38,8 @@ type Flow struct {
 	// Opening: the connection is about to be opened, so what the rules
 	// decide is remembered. Not set by who only asks.
 	Opening bool
+	// Lookup: the name is being looked up (there is no Dst yet).
+	Lookup bool
 }
 
 // Verdict is where a flow goes.
@@ -145,7 +147,7 @@ func newDest(prefix string, domains []string, asns []int, cidrs []string, asn AS
 	for _, n := range d.set.DropASNs {
 		d.drops = d.asnRule(d.drops, asn, n, "drop:asn:")
 	}
-	d.routes = len(d.set.Include)+len(d.set.Session)+len(d.set.Routes)+len(cidrs)+len(asns) > 0
+	d.routes = len(d.set.Include)+len(d.set.Session)+len(cidrs)+len(asns) > 0 || d.steps.route()
 	return d
 }
 
@@ -389,16 +391,12 @@ func matchDests(policy int, ds []*dest, f Flow) (string, found) {
 	}
 	var sbuf [4]said
 	say := sbuf[:0]
-	why := whenAsked
-	if f.Opening {
-		why = whenOpened
-	}
 	for i, d := range ds {
 		var x said
 		if _, drop := inNets(d.drops, f.Dst); !drop && !(res[i].Matched && res[i].Drop) {
 			list, drops := d.steps.matching(f.Names)
 			if drops || !beforeSteps(res[i]) {
-				x.rule, x.what = d.steps.decide(f.Sessions, policy, f, list, why)
+				x.rule, x.what = d.steps.decide(f.Sessions, policy, f, list)
 			}
 		}
 		say = append(say, x)

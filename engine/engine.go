@@ -548,7 +548,8 @@ func (e *Engine) plan(f decide.Flow) route {
 	e.mu.RLock()
 	defer e.mu.RUnlock()
 	f.At = e.at
-	f.Sessions, f.Opening = e.sessions, f.Network != ""
+	paused := e.pause.Active(time.Now())
+	f.Sessions, f.Opening = e.sessions, f.Network != "" && !paused
 	// A connection to a device on the network this one is connected to
 	// goes there as it is, whatever the policies say. Such connections
 	// do not come here at all on the systems that can tell (the
@@ -562,8 +563,15 @@ func (e *Engine) plan(f decide.Flow) route {
 		}
 	}
 	v := e.dec.Decide(f)
-	if e.pause.Active(time.Now()) && !(e.pause.KeepKill && v.Matched && v.KillSwitch) {
-		return route{v: decide.Verdict{Action: config.ActionDirect, PolicyName: "Paused"}, via: "direct"}
+	if paused {
+		if !(e.pause.KeepKill && v.Matched && v.KillSwitch) {
+			return route{v: decide.Verdict{Action: config.ActionDirect, PolicyName: "Paused"}, via: "direct"}
+		}
+		if f.Network != "" {
+			// This policy is not paused: what it decides is remembered.
+			f.Opening = true
+			v = e.dec.Decide(f)
+		}
 	}
 	r := route{v: v}
 	switch v.Action {
@@ -1160,7 +1168,7 @@ func (e *Engine) resolve(app config.App, server netip.AddrPort, network string, 
 	}
 	var r route
 	if ok {
-		r = e.planWait(decide.Flow{App: app, Names: []string{name}})
+		r = e.planWait(decide.Flow{App: app, Names: []string{name}, Lookup: true})
 	} else {
 		r = route{via: "direct"}
 	}
@@ -1247,9 +1255,11 @@ func (e *Engine) resolve(app config.App, server netip.AddrPort, network string, 
 			rec.Answers = append(rec.Answers, addr.String())
 		}
 		e.mu.RLock()
-		dec, at := e.dec, e.at
+		dec, at, pause := e.dec, e.at, e.pause
 		e.mu.RUnlock()
-		dec.Looked(e.sessions, app.Device, at, a.chain, a.addrs)
+		if paused := pause.Active(time.Now()); !paused || pause.KeepKill {
+			dec.Looked(e.sessions, app.Device, at, a.chain, a.addrs, paused)
+		}
 	}
 	e.recordLookup(rec)
 	return resp

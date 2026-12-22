@@ -23,6 +23,8 @@ type sessionsFile struct {
 	s    *decide.Sessions
 	logf func(string, ...any)
 
+	writing sync.Mutex // held while the file is written; before mu
+
 	mu     sync.Mutex
 	timer  *time.Timer // set: a write is due
 	closed bool
@@ -55,12 +57,16 @@ func (f *sessionsFile) changed() {
 }
 
 func (f *sessionsFile) write() {
+	f.writing.Lock()
+	defer f.writing.Unlock()
 	f.mu.Lock()
-	defer f.mu.Unlock()
-	if f.timer == nil {
-		return // close wrote it
-	}
+	due := f.timer != nil
 	f.timer = nil
+	f.mu.Unlock()
+	// Not under mu: a connection may wait for it (changed).
+	if !due {
+		return // written meanwhile
+	}
 	if err := f.save(); err != nil {
 		f.logf("sessions: %v", err)
 	}
@@ -69,15 +75,12 @@ func (f *sessionsFile) write() {
 // close writes what is still due.
 func (f *sessionsFile) close() {
 	f.mu.Lock()
-	due := f.timer != nil
-	if due {
+	if f.timer != nil {
 		f.timer.Stop()
 	}
 	f.closed = true
 	f.mu.Unlock()
-	if due {
-		f.write()
-	}
+	f.write() // also waits for one that runs
 }
 
 // save replaces the file, readable by its owner only.

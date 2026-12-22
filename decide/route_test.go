@@ -72,6 +72,12 @@ func TestRouteRulesInContext(t *testing.T) {
 		// Such rules are the policy's sites: it does not take the whole app.
 		{"app, another site", []config.Policy{{Apps: []string{"name:curl"}, Domains: []string{idle}}},
 			Flow{App: curl, Names: []string{"y.example"}, Network: "tcp", Port: 443}, 0, ""},
+		// One that only blocks leaves it a policy for the whole app.
+		{"app, only a block", []config.Policy{{Apps: []string{"name:curl"}, Domains: []string{"if:c.example;then:drop:x.example"}}},
+			Flow{App: curl, Names: []string{"y.example"}, Network: "tcp", Port: 443}, 1, "app"},
+		// Asked for where its connections may go, whatever holds now.
+		{"lookup of a branch", []config.Policy{{Domains: []string{"if:c.example;then:route:x.example;else:drop:x.example"}}},
+			Flow{Names: []string{"x.example"}, Lookup: true}, 1, "if:c.example;then:route:x.example;else:drop:x.example"},
 		{"site of one app", []config.Policy{{Domains: []string{idle, "app:(name:curl):x.example"}}},
 			Flow{App: curl, Names: []string{"x.example"}, Network: "tcp", Port: 443}, 1, "app:(name:curl):x.example"},
 		{"later policy", []config.Policy{{Domains: []string{idle}}, {Domains: []string{"x.example"}}},

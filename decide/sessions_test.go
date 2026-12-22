@@ -43,7 +43,7 @@ func (m *sim) addr(name string) netip.Addr {
 }
 
 func (m *sim) lookup(device, name string) {
-	m.e.Looked(m.s, device, "", []string{name}, []netip.Addr{m.addr(name)})
+	m.e.Looked(m.s, device, "", []string{name}, []netip.Addr{m.addr(name)}, false)
 }
 
 func (m *sim) flow(device, name string) Flow {
@@ -96,8 +96,8 @@ func TestConditionFollowsOpenConnections(t *testing.T) {
 	c.Close()
 	c.Close() // twice does no harm
 	m.try("closed", "", "one.example", tun)
-	if len(m.s.open)+len(m.s.opens) != 0 {
-		t.Error("connections left", m.s.open, m.s.opens)
+	if len(m.s.names)+len(m.s.opens) != 0 {
+		t.Error("connections left", m.s.names, m.s.opens)
 	}
 }
 
@@ -216,8 +216,8 @@ func TestAskingRemembersNothing(t *testing.T) {
 	if v := m.e.Decide(m.flow("", "x.example")); v.Action != tun {
 		t.Error(v)
 	}
-	if m.s.n != 0 {
-		t.Error("sessions:", m.s.n)
+	if len(m.s.m) != 0 {
+		t.Error("sessions:", m.s.m)
 	}
 }
 
@@ -228,17 +228,56 @@ func TestSessionsBounded(t *testing.T) {
 	for range maxSessions * 2 {
 		a = a.Next()
 		m.now = m.now.Add(time.Millisecond)
-		m.e.Looked(m.s, "", "", []string{"x.example"}, []netip.Addr{a})
+		m.e.Looked(m.s, "", "", []string{"x.example"}, []netip.Addr{a}, false)
 	}
 	n := 0
 	for _, x := range m.s.m {
 		n += len(x)
 	}
-	if n != m.s.n || n > maxSessions {
-		t.Error(n, m.s.n)
+	if n != m.s.count[""] || n > maxSessions {
+		t.Error(n, m.s.count)
 	}
 	m.try("permanent ones stay", "", "keep.example", block)
 	if v := m.e.Decide(Flow{Dst: a, Network: "tcp", Port: 443, Sessions: m.s}); v.Action != tun {
 		t.Error("the newest is gone")
+	}
+}
+
+// What is decided for a site is not for another at the same address.
+func TestSitesSharingAnAddress(t *testing.T) {
+	for _, tc := range []struct{ x, y, want string }{
+		{"route[ttl=-1]:x.example", "route[ttl=1m]:y.example", tun},
+		{"drop[ttl=-1;set=toggle]:x.example", "drop[ttl=1m]:y.example", block},
+		{"route[onlookup=1;ttl=1h]:x.example", "route:y.example", tun},
+	} {
+		m := newSim(t, tc.x, tc.y)
+		m.addrs["y.example"] = m.addr("x.example")
+		m.lookup("", "x.example")
+		m.lookup("", "y.example")
+		m.open("", "y.example")
+		m.try(tc.x, "", "x.example", tc.want)
+	}
+}
+
+// A device of this computer's server does not change what holds for the
+// others.
+func TestDevicesApart(t *testing.T) {
+	m := newSim(t, "route[ttl=-1]:keep.example", "drop[ttl=-1;share=global]:z.example")
+	m.lookup("", "keep.example")
+	a := netip.MustParseAddr("10.0.0.0")
+	for range maxSessions + 10 {
+		a = a.Next()
+		m.e.Looked(m.s, "phone", "", []string{"z.example"}, []netip.Addr{a}, false)
+	}
+	bare := Flow{Dst: a, Network: "tcp", Port: 443, Sessions: m.s}
+	if v := m.e.Decide(bare); v.Matched {
+		t.Errorf("the phone's answer counts here: %+v", v)
+	}
+	bare.Dst = m.addr("keep.example")
+	if v := m.e.Decide(bare); v.Action != tun {
+		t.Errorf("pushed out: %+v", v)
+	}
+	if n := m.s.count["phone"]; n > maxSessions {
+		t.Error(n)
 	}
 }

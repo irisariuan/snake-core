@@ -332,7 +332,8 @@ func Check(text string, o Options) Result {
 		ln.Mark = rule
 		res.Lines[i] = ln
 	}
-	if _, errs := match.Compile(sites); len(errs) > 0 {
+	set, errs := match.Compile(sites)
+	if len(errs) > 0 {
 		for _, e := range errs {
 			if e.Index >= 0 && e.Index < len(siteLine) && res.Lines[siteLine[e.Index]].Error == "" {
 				res.Lines[siteLine[e.Index]].Error = e.Error
@@ -342,21 +343,19 @@ func Check(text string, o Options) Result {
 	// Rules over several lines: their lines are no rules of their own,
 	// so a repeated one ("else:drop:(") says nothing.
 	inRule := map[int]bool{}
-	for _, g := range match.Group(sites) {
-		if !match.IsRoute(g.Text) {
+	for _, st := range set.Steps {
+		if st.Route == nil {
 			continue
 		}
-		lines := siteLine[g.First : g.First+strings.Count(g.Text, "\n")+1]
+		lines := siteLine[st.Line:min(st.Line+strings.Count(st.Raw(), "\n")+1, len(siteLine))]
 		if len(lines) > 1 {
 			for _, i := range lines {
 				inRule[i] = true
 			}
 		}
-		if rt, err := match.ParseRoute(g.Text); err == nil {
-			for _, b := range rt.Branches() {
-				if note := optsNote(b.Opts, b.Kind == match.ActDrop); note != "" && res.Lines[lines[0]].Warning == "" {
-					res.Lines[lines[0]].Warning = note
-				}
+		for _, b := range st.Route.Branches() {
+			if note := optsNote(b.Opts, b.Kind == match.ActDrop); note != "" && res.Lines[lines[0]].Warning == "" {
+				res.Lines[lines[0]].Warning = note
 			}
 		}
 	}
@@ -895,7 +894,7 @@ func ruleItems(before string) (items []Item, names bool) {
 // one of lines belongs to, and whether the last line is surely part of it.
 func openRule(lines []string) (rule string, within bool) {
 	n := len(lines) - 1
-	if n == 0 {
+	if n == 0 || !slices.ContainsFunc(lines[:n], match.IsRoute) {
 		return "", false
 	}
 	// Any text on the last line: Group ends a rule at a blank one.

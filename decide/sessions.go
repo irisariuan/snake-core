@@ -29,11 +29,12 @@ import (
 // unless its rule says so (ttl=): the router's session_ttl default.
 const sessionTTL = 10 * time.Minute
 
-// maxSessions bounds the sessions kept.
-const maxSessions = 8192
+// maxSessions bounds the sessions each device may cause, so that one
+// device cannot push out another's.
+const maxSessions = 4096
 
 // everyone is the device of a session shared with every device
-// (share=global). A name of a device is never empty nor has a line end.
+// (share=global). A name of a device never has a line end.
 const everyone = "\n"
 
 // Sessions is what is remembered between connections: the ones open now,
@@ -41,13 +42,16 @@ const everyone = "\n"
 // outlives an Engine, which is replaced whenever the configuration
 // changes. The zero Sessions is not usable: call NewSessions.
 type Sessions struct {
-	mu   sync.Mutex
-	open map[*Conn]struct{}
+	mu sync.Mutex
 	// opens counts the open connections by device and address, and for
-	// everyone together.
+	// everyone together; names those of each device by the names they
+	// are known by.
 	opens map[devAddr]int
-	m     map[devAddr]map[int]session // by policy id
-	n     int                         // sessions in m
+	names map[string]map[string]int
+	m     map[devAddr]map[site]session
+	count map[string]int // sessions in m by the device that caused them
+	// dirty: a permanent session changed since OnChange was called.
+	dirty bool
 	now   func() time.Time
 	// OnChange, when set (before use), is called after the sessions that
 	// never expire changed. It must return at once: a connection waits.
@@ -59,16 +63,25 @@ type devAddr struct {
 	addr   netip.Addr
 }
 
+// site is what an address has a session for: several sites can share
+// one, and what is decided for one is not for the others.
+type site struct {
+	policy int
+	name   string // as looked up
+}
+
 // Conn is an open connection.
 type Conn struct {
 	s     *Sessions
 	key   devAddr
 	names []string
+	once  sync.Once
 }
 
-// session is what a rule decided for an address.
+// session is what a rule decided for a site at an address.
 type session struct {
 	rule      string // the rule's text
+	by        string // the device whose lookup or connection it was
 	drop      bool
 	permanent bool // ttl=-1
 	onLookup  bool
@@ -79,7 +92,7 @@ type session struct {
 
 // NewSessions makes an empty Sessions.
 func NewSessions() *Sessions {
-	return &Sessions{open: map[*Conn]struct{}{}, opens: map[devAddr]int{}, m: map[devAddr]map[int]session{}, now: time.Now}
+	return &Sessions{opens: map[devAddr]int{}, names: map[string]map[string]int{}, m: map[devAddr]map[site]session{}, count: map[string]int{}, now: time.Now}
 }
 
 // Opened notes that the device (config.App.Device) has a connection to
@@ -89,7 +102,7 @@ func (s *Sessions) Opened(device string, names []string, addr netip.Addr) *Conn 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := s.now()
-	for _, k := range []devAddr{c.key, {everyone, c.key.addr}} {
+	for _, k := range c.keys() {
 		// A session that ended does not come back with the connection.
 		for id, x := range s.m[k] {
 			if !s.alive(k, x, now) {
@@ -98,22 +111,27 @@ func (s *Sessions) Opened(device string, names []string, addr netip.Addr) *Conn 
 		}
 		s.opens[k]++
 	}
-	s.open[c] = struct{}{}
+	if s.names[device] == nil {
+		s.names[device] = map[string]int{}
+	}
+	for _, n := range names {
+		s.names[device][n]++
+	}
 	return c
 }
 
+func (c *Conn) keys() [2]devAddr { return [2]devAddr{c.key, {everyone, c.key.addr}} }
+
 // Close notes that the connection ended: the time its address's sessions
 // have left counts from now.
-func (c *Conn) Close() {
+func (c *Conn) Close() { c.once.Do(c.close) }
+
+func (c *Conn) close() {
 	s := c.s
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if _, ok := s.open[c]; !ok {
-		return
-	}
-	delete(s.open, c)
 	now := s.now()
-	for _, k := range []devAddr{c.key, {everyone, c.key.addr}} {
+	for _, k := range c.keys() {
 		if s.opens[k]--; s.opens[k] <= 0 {
 			delete(s.opens, k)
 		}
@@ -126,13 +144,22 @@ func (c *Conn) Close() {
 			}
 		}
 	}
+	open := s.names[c.key.device]
+	for _, n := range c.names {
+		if open[n]--; open[n] <= 0 {
+			delete(open, n)
+		}
+	}
+	if len(open) == 0 {
+		delete(s.names, c.key.device)
+	}
 }
 
 // holds evaluates a condition for a device. s.mu is held.
 func (s *Sessions) holds(cond *match.Expr, device string) bool {
 	return cond.Eval(func(a *match.Expr) bool {
-		for c := range s.open {
-			if c.key.device == device && slices.ContainsFunc(c.names, a.Atom.Match) {
+		for n := range s.names[device] {
+			if a.Atom.Match(n) {
 				return true
 			}
 		}
@@ -140,53 +167,60 @@ func (s *Sessions) holds(cond *match.Expr, device string) bool {
 	})
 }
 
-// get returns the live session of a policy for k. s.mu is held.
-func (s *Sessions) get(k devAddr, policy int, now time.Time) (session, bool) {
-	x, ok := s.m[k][policy]
-	return x, ok && s.alive(k, x, now)
-}
-
 func (s *Sessions) alive(k devAddr, x session, now time.Time) bool {
 	return x.permanent || now.Sub(x.used) < x.ttl || !x.drop && !x.onLookup && s.opens[k] > 0
 }
 
-func (s *Sessions) put(k devAddr, policy int, x session) {
-	if s.n >= maxSessions {
-		s.trim()
+// put keeps a session (x.by says whose). s.mu is held, as for the others.
+func (s *Sessions) put(k devAddr, id site, x session) {
+	old, had := s.m[k][id]
+	if !had || old.by != x.by {
+		if s.count[x.by] >= maxSessions {
+			s.trim(x.by)
+		}
+		s.del(k, id)
+		s.count[x.by]++
+	}
+	if x.permanent && (!had || !old.permanent || old.drop != x.drop) || had && old.permanent && !x.permanent {
+		s.dirty = true
 	}
 	if s.m[k] == nil {
-		s.m[k] = map[int]session{}
+		s.m[k] = map[site]session{}
 	}
-	if _, ok := s.m[k][policy]; !ok {
-		s.n++
-	}
-	s.m[k][policy] = x
+	s.m[k][id] = x
 }
 
-func (s *Sessions) del(k devAddr, policy int) {
-	if _, ok := s.m[k][policy]; !ok {
+func (s *Sessions) del(k devAddr, id site) {
+	x, ok := s.m[k][id]
+	if !ok {
 		return
 	}
-	s.n--
-	delete(s.m[k], policy)
+	if s.count[x.by]--; s.count[x.by] <= 0 {
+		delete(s.count, x.by)
+	}
+	s.dirty = s.dirty || x.permanent
+	delete(s.m[k], id)
 	if len(s.m[k]) == 0 {
 		delete(s.m, k)
 	}
 }
 
-// trim makes room: sessions that ended go, and when that is not enough
-// the quarter unused for longest, the permanent ones last. s.mu is held.
-func (s *Sessions) trim() {
+// trim makes room for a device's sessions: those that ended go, and when
+// that is not enough the quarter unused for longest, the permanent ones
+// last.
+func (s *Sessions) trim(by string) {
 	type entry struct {
 		k  devAddr
-		id int
+		id site
 		x  session
 	}
 	now := s.now()
 	var all []entry
 	for k, m := range s.m {
 		for id, x := range m {
-			all = append(all, entry{k, id, x})
+			if x.by == by {
+				all = append(all, entry{k, id, x})
+			}
 		}
 	}
 	for _, e := range all {
@@ -194,7 +228,8 @@ func (s *Sessions) trim() {
 			s.del(e.k, e.id)
 		}
 	}
-	if s.n < maxSessions*3/4 {
+	const left = maxSessions * 3 / 4
+	if s.count[by] <= left {
 		return
 	}
 	slices.SortFunc(all, func(a, b entry) int {
@@ -207,10 +242,21 @@ func (s *Sessions) trim() {
 		return a.x.used.Compare(b.x.used)
 	})
 	for _, e := range all {
-		if s.n < maxSessions*3/4 {
+		if s.count[by] <= left {
 			return
 		}
 		s.del(e.k, e.id)
+	}
+}
+
+// changed calls OnChange if a permanent session changed. s.mu is not held.
+func (s *Sessions) changed() {
+	s.mu.Lock()
+	d := s.dirty
+	s.dirty = false
+	s.mu.Unlock()
+	if d && s.OnChange != nil {
+		s.OnChange()
 	}
 }
 
@@ -219,7 +265,8 @@ func (s *Sessions) trim() {
 type SavedSession struct {
 	Policy int        `json:"policy"`
 	Device string     `json:"device,omitempty"`
-	Shared bool       `json:"shared,omitempty"` // share=global
+	Shared bool       `json:"shared,omitempty"` // share=global, by Device
+	Name   string     `json:"name"`
 	Addr   netip.Addr `json:"addr"`
 	Rule   string     `json:"rule"`
 	Drop   bool       `json:"drop,omitempty"`
@@ -236,10 +283,7 @@ func (s *Sessions) Permanent() []SavedSession {
 			if !x.permanent {
 				continue
 			}
-			v := SavedSession{Policy: id, Device: k.device, Addr: k.addr, Rule: x.rule, Drop: x.drop, At: x.at}
-			if k.device == everyone {
-				v.Device, v.Shared = "", true
-			}
+			v := SavedSession{Policy: id.policy, Device: x.by, Shared: k.device == everyone, Name: id.name, Addr: k.addr, Rule: x.rule, Drop: x.drop, At: x.at}
 			out = append(out, v)
 		}
 	}
@@ -259,8 +303,9 @@ func (s *Sessions) Load(list []SavedSession) {
 		if v.Shared {
 			k.device = everyone
 		}
-		s.put(k, v.Policy, session{rule: v.Rule, drop: v.Drop, permanent: true, at: v.At, used: v.At})
+		s.put(k, site{v.Policy, v.Name}, session{rule: v.Rule, by: v.Device, drop: v.Drop, permanent: true, at: v.At, used: v.At})
 	}
+	s.dirty = false
 }
 
 // ---- the rules ----
@@ -279,43 +324,99 @@ const (
 
 // steps are the if:, route: and drop[...]: rules of a policy.
 type steps struct {
-	set   *match.Set // only its Steps
-	rules map[string]bool
+	list  []match.Step
+	rules map[string]bool // their texts
+	// Lists of drop[...]: rules can be long: those of plain names are
+	// found by the name and its parents, the rest is gone through.
+	whole, sub map[string][]int
+	slow       []int
 }
 
 func newSteps(list []match.Step) steps {
-	t := steps{set: &match.Set{Steps: list}, rules: map[string]bool{}}
-	for _, st := range list {
+	t := steps{list: list, rules: map[string]bool{}, whole: map[string][]int{}, sub: map[string][]int{}}
+	for i, st := range list {
 		t.rules[st.Raw()] = true
+		kind := match.Regex
+		if st.Drop != nil {
+			kind = st.Drop.Kind
+		}
+		if kind == match.Suffix || kind == match.Exact {
+			t.whole[st.Drop.Value] = append(t.whole[st.Drop.Value], i)
+		}
+		if kind == match.Suffix || kind == match.Subdomains {
+			t.sub[st.Drop.Value] = append(t.sub[st.Drop.Value], i)
+		}
+		if kind != match.Suffix && kind != match.Exact && kind != match.Subdomains {
+			t.slow = append(t.slow, i)
+		}
 	}
 	return t
 }
 
-// matching lists the rules that have one of the names; drops says that a
-// drop[...]: rule is one of them.
+// matching lists the rules that have one of the names, in their order;
+// drops says that a drop[...]: rule is one of them.
 func (t *steps) matching(names []string) (list []match.Step, drops bool) {
-	if len(t.set.Steps) == 0 || len(names) == 0 {
+	if len(t.list) == 0 || len(names) == 0 {
 		return nil, false
 	}
-	list = t.set.StepsFor(names...)
-	return list, slices.ContainsFunc(list, func(st match.Step) bool { return st.Drop != nil })
+	var at []int
+	for _, n := range names {
+		at = append(at, t.whole[n]...)
+		for rest := n; ; {
+			_, parent, ok := strings.Cut(rest, ".")
+			if !ok {
+				break
+			}
+			rest = parent
+			at = append(at, t.sub[rest]...)
+		}
+		for _, i := range t.slow {
+			if t.list[i].Match(n) {
+				at = append(at, i)
+			}
+		}
+	}
+	slices.Sort(at)
+	for _, i := range slices.Compact(at) {
+		list = append(list, t.list[i])
+		drops = drops || t.list[i].Drop != nil
+	}
+	return list, drops
 }
 
 // decide says what the rules in list, those matching the flow's names,
 // do with it, and which rule that was. They apply top to bottom, so the
 // last one wins. For a flow without names, a session its address has from
 // one of the policy's rules counts.
-func (t *steps) decide(s *Sessions, policy int, f Flow, list []match.Step, why when) (string, found) {
-	if len(t.set.Steps) == 0 || len(list) == 0 && (len(f.Names) > 0 || s == nil) {
+func (t *steps) decide(s *Sessions, policy int, f Flow, list []match.Step) (string, found) {
+	if len(t.list) == 0 || len(list) == 0 && (len(f.Names) > 0 || s == nil) {
 		return "", foundNone
+	}
+	if f.Lookup {
+		// The name of a route action is asked for where its connections
+		// may go, whatever the condition says now (a router does the
+		// same): a session can outlast the condition.
+		for _, st := range list {
+			if st.Route != nil && slices.ContainsFunc(st.Route.Branches(), func(b *match.Action) bool {
+				return b.Kind == match.ActRoute && slices.ContainsFunc(f.Names, b.Match)
+			}) {
+				return st.Raw(), foundRoute
+			}
+		}
 	}
 	if s == nil {
 		s = NewSessions()
-		why = whenAsked
+		f.Opening = false
 	}
-	rule, what, changed := t.locked(s, policy, f, list, why)
-	if changed && s.OnChange != nil {
-		s.OnChange()
+	why := whenAsked
+	if f.Opening {
+		why = whenOpened
+	}
+	s.mu.Lock()
+	rule, what := t.locked(s, policy, f, t.actions(s, f, list), list, why)
+	s.mu.Unlock()
+	if f.Opening {
+		s.changed()
 	}
 	return rule, what
 }
@@ -327,39 +428,13 @@ type action struct {
 	opts match.Opts
 }
 
-func (t *steps) locked(s *Sessions, policy int, f Flow, list []match.Step, why when) (_ string, _ found, changed bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	now := s.now()
-	device := f.App.Device
-	addr := f.Dst.Unmap()
-
-	// cur is the device's own session for the address and the shared one.
-	keys := [2]devAddr{{device, addr}, {everyone, addr}}
-	var old, cur [2]*session
-	ours := func(rule string) bool {
-		if len(f.Names) == 0 {
-			return t.rules[rule]
-		}
-		// Of another site at the same address: not this flow's.
-		return slices.ContainsFunc(list, func(st match.Step) bool { return st.Raw() == rule })
-	}
-	if addr.IsValid() {
-		for i, k := range keys {
-			if x, ok := s.get(k, policy, now); ok && ours(x.rule) {
-				old[i] = &x
-				c := x
-				cur[i] = &c
-			}
-		}
-	}
-
-	var acts []action
-	lookupOnly := false
+// actions are what the rules ask for with the connections open now.
+// s.mu is held.
+func (t *steps) actions(s *Sessions, f Flow, list []match.Step) (acts []action) {
 	for _, st := range list {
 		a := action{rule: st.Raw()}
 		if st.Route != nil {
-			cond := st.Route.If == nil || s.holds(st.Route.If, device)
+			cond := st.Route.If == nil || s.holds(st.Route.If, f.App.Device)
 			b := st.Route.Pick(cond, f.Names...)
 			if b == nil {
 				continue
@@ -368,25 +443,60 @@ func (t *steps) locked(s *Sessions, policy int, f Flow, list []match.Step, why w
 		} else {
 			a.drop, a.opts = true, st.Drop.Opts
 		}
-		if a.opts.OnLookup || a.opts.SetMode() == match.SetToggle {
-			lookupOnly = true
-		}
 		acts = append(acts, a)
 	}
+	return acts
+}
+
+func (a action) lookupOnly() bool { return a.opts.OnLookup || a.opts.SetMode() == match.SetToggle }
+
+// locked is decide for one address. s.mu is held.
+func (t *steps) locked(s *Sessions, policy int, f Flow, acts []action, list []match.Step, why when) (string, found) {
+	now := s.now()
+	device := f.App.Device
+	addr := f.Dst.Unmap()
+
+	// cur is the device's own session for the site and the shared one.
+	keys := [2]devAddr{{device, addr}, {everyone, addr}}
+	var ids [2]site
+	var had [2]bool
+	var cur [2]*session
+	if addr.IsValid() {
+		for i, k := range keys {
+			if len(f.Names) > 0 {
+				ids[i] = site{policy, f.Names[0]}
+				x, ok := s.m[k][ids[i]]
+				had[i] = ok
+				if ok && s.alive(k, x, now) && slices.ContainsFunc(list, func(st match.Step) bool { return st.Raw() == x.rule }) {
+					cur[i] = &x
+				}
+				continue
+			}
+			// Which site is not known: the latest decision counts. Not
+			// one shared by another device: that may ask any resolver
+			// it likes, so its answers do not say what an address is.
+			for id, x := range s.m[k] {
+				if id.policy == policy && t.rules[x.rule] && (x.by == "" || x.by == device) && s.alive(k, x, now) && (cur[i] == nil || x.at.After(cur[i].at)) {
+					ids[i], cur[i], had[i] = id, &x, true
+				}
+			}
+		}
+	}
+
 	// A name asked for before it was looked up: what a lookup would do.
 	looked := why == whenLooked || !addr.IsValid()
-	if !looked && lookupOnly && (cur[0] != nil || cur[1] != nil) {
+	if !looked && (cur[0] != nil || cur[1] != nil) && slices.ContainsFunc(acts, action.lookupOnly) {
 		acts = nil // the lookup said it
 	}
 	for _, a := range acts {
-		if !looked && (a.opts.OnLookup || a.opts.SetMode() == match.SetToggle) {
+		if !looked && a.lookupOnly() {
 			continue
 		}
 		for i := range cur {
 			if i == 1 && !slices.Contains(a.opts.Share, match.ShareGlobal) {
 				continue
 			}
-			cur[i] = a.apply(cur[i], now)
+			cur[i] = a.apply(cur[i], device, now)
 		}
 	}
 
@@ -403,27 +513,24 @@ func (t *steps) locked(s *Sessions, policy int, f Flow, list []match.Step, why w
 		for i, k := range keys {
 			switch {
 			case cur[i] != nil:
-				s.put(k, policy, *cur[i])
-			case old[i] != nil:
-				s.del(k, policy)
-			}
-			if old[i] != nil && old[i].permanent != (cur[i] != nil && cur[i].permanent) || cur[i] != nil && cur[i].permanent && (old[i] == nil || old[i].drop != cur[i].drop) {
-				changed = true
+				s.put(k, ids[i], *cur[i])
+			case had[i]:
+				s.del(k, ids[i])
 			}
 		}
 	}
 	switch {
 	case win == nil:
-		return "", foundNone, changed
+		return "", foundNone
 	case win.drop:
-		return win.rule, foundDrop, changed
+		return win.rule, foundDrop
 	}
-	return win.rule, foundRoute, changed
+	return win.rule, foundRoute
 }
 
 // apply does the action to a session (nil: none) and returns what it
 // becomes, as the router's AddSessions.
-func (a action) apply(x *session, now time.Time) *session {
+func (a action) apply(x *session, by string, now time.Time) *session {
 	same := x != nil && x.drop == a.drop
 	mode := a.opts.SetMode()
 	switch {
@@ -442,18 +549,22 @@ func (a action) apply(x *session, now time.Time) *session {
 	if ttl == 0 {
 		ttl = sessionTTL
 	}
-	return &session{rule: a.rule, drop: a.drop, permanent: a.opts.Permanent(), onLookup: a.opts.OnLookup, ttl: ttl, at: now, used: now}
+	return &session{rule: a.rule, by: by, drop: a.drop, permanent: a.opts.Permanent(), onLookup: a.opts.OnLookup, ttl: ttl, at: now, used: now}
 }
 
 // Looked applies the rules for a name a device looked up: names is the
 // name and its CNAME chain, addrs what they led to, at the place as
 // Flow.At. Which app asked does not matter: on most systems a service
-// asks for all of them.
-func (e *Engine) Looked(s *Sessions, device, at string, names []string, addrs []netip.Addr) {
+// asks for all of them. killOnly: only for policies with the kill switch
+// on (the others are paused).
+func (e *Engine) Looked(s *Sessions, device, at string, names []string, addrs []netip.Addr, killOnly bool) {
+	if len(addrs) == 0 {
+		return
+	}
 	prof, _ := e.cfg.ProfileAt(at)
 	for i := range e.pols {
 		p := &e.pols[i]
-		if !p.runs(prof) || len(p.steps.set.Steps) == 0 {
+		if !p.runs(prof) || len(p.steps.list) == 0 || killOnly && !config.On(p.p.KillSwitch) {
 			continue
 		}
 		r := p.set.MatchAny(names...)
@@ -461,18 +572,31 @@ func (e *Engine) Looked(s *Sessions, device, at string, names []string, addrs []
 		if len(list) == 0 || r.Excluded != "" || r.Drop || !drops && beforeSteps(r) {
 			continue
 		}
-		for _, a := range addrs {
-			if _, out := inNets(p.excl, a); !out {
-				p.steps.decide(s, p.p.ID, Flow{App: config.App{Device: device}, Names: names, Dst: a}, list, whenLooked)
+		f := Flow{App: config.App{Device: device}, Names: names}
+		s.mu.Lock()
+		acts := p.steps.actions(s, f, list)
+		for _, f.Dst = range addrs {
+			if _, out := inNets(p.excl, f.Dst); !out {
+				p.steps.locked(s, p.p.ID, f, acts, list, whenLooked)
 			}
 		}
+		s.mu.Unlock()
 	}
+	s.changed()
 }
 
 // beforeSteps: the match is of a session: rule or of a name after if:,
 // which come before the names of route: rules and of the parts of if:
 // rules.
 func beforeSteps(r match.Result) bool { return r.Session || len(r.Cond) > 0 }
+
+// route: one of the rules can route a site. One that only blocks does not
+// turn a policy for whole apps into one for the sites after if:.
+func (t *steps) route() bool {
+	return slices.ContainsFunc(t.list, func(st match.Step) bool {
+		return st.Route != nil && slices.ContainsFunc(st.Route.Branches(), func(b *match.Action) bool { return b.Kind == match.ActRoute })
+	})
+}
 
 // notes says which options the rules have that this device does not
 // apply: share= with a device or group, type=pretend.
@@ -481,7 +605,7 @@ func (t *steps) notes() (share, pretend bool) {
 		share = share || slices.ContainsFunc(o.Share, func(v string) bool { return !strings.EqualFold(v, match.ShareGlobal) })
 		pretend = pretend || o.Type == match.TypePretend
 	}
-	for _, st := range t.set.Steps {
+	for _, st := range t.list {
 		if st.Drop != nil {
 			look(st.Drop.Opts)
 			continue

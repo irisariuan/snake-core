@@ -36,3 +36,26 @@ func TestConditionalRule(t *testing.T) {
 		t.Fatalf("video open, ads got through: %q", got)
 	}
 }
+
+// A site a session still routes is looked up inside the tunnel, also
+// after the condition stopped to hold; and nothing is decided in a pause.
+func TestConditionalLookup(t *testing.T) {
+	r := newRig(t, []config.Policy{{ID: 1, Name: "p", Enabled: true, Tunnels: []string{"tokyo"},
+		Domains: []string{"if:video.example;then:route:ads.example", "drop[ttl=-1]:plain.example"}}})
+	r.lookup(t, "ads.example")
+	r.w.mu.Lock()
+	for _, a := range r.w.asked {
+		if a != "tokyo ads.example" {
+			t.Errorf("asked %s", a)
+		}
+	}
+	r.w.mu.Unlock()
+	r.e.SetPause(Pause{On: true})
+	plain := r.lookup(t, "plain.example")[0] + ":443"
+	if got, err := r.get(t, plain); err != nil || got != "direct:"+plain {
+		t.Errorf("paused: %q %v", got, err)
+	}
+	if l := r.e.Sessions().Permanent(); len(l) != 0 {
+		t.Errorf("decided in a pause: %+v", l)
+	}
+}
