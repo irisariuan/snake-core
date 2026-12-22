@@ -115,7 +115,7 @@ func TestStat(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := Check("app:/no/such/program/here\napp:exact:"+self, Options{Cursor: -1, Stat: true})
+	r := Check("app:"+self+"-not-there\napp:exact:"+self, Options{Cursor: -1, Stat: true})
 	if !strings.Contains(r.Lines[0].Warning, "not on this device") || r.Lines[1].Warning != "" {
 		t.Errorf("%+v", r.Lines)
 	}
