@@ -95,5 +95,5 @@ func (o *Offline) Test(app config.App, name string, dst netip.Addr) (decide.Verd
 	if name == "" && !dst.IsValid() && !app.Known() {
 		return decide.Verdict{}, fmt.Errorf("give a name, an address or an app")
 	}
-	return testFlow(o.Config(), o.asn.prefixes, "", app, name, dst), nil
+	return testFlow(o.Config(), o.asn.prefixes, "", nil, app, name, dst), nil
 }

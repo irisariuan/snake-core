@@ -117,6 +117,9 @@ type Daemon struct {
 	// asn are the address lists for asn: rules (asn.go).
 	asn asnLists
 
+	// sessions keeps what rules with ttl=-1 decided (sessions.go).
+	sessions *sessionsFile
+
 	homeKick chan struct{}
 	// seen is the router the last look at the network found (nil: none
 	// answered); seenGen changes when the network does.
@@ -149,6 +152,7 @@ func StartLog(path string, sys platform.System, log *Log) (*Daemon, error) {
 	d := &Daemon{path: path, sys: sys, log: log, logf: logf, eng: engine.New(sys), tunnels: map[string]running{}, errs: map[string]string{},
 		home: HomeStatus{State: HomeOff, Policies: []router.Policy{}}, homeKick: make(chan struct{}, 1), cfgID: rand.Text(),
 		asn: asnLists{dir: asnDir(path), kick: make(chan struct{}, 1)}}
+	d.sessions = keepSessions(path, d.eng.Sessions(), logf)
 	if rs, ok := sys.(platform.ResolverSource); ok {
 		d.eng.SetResolvers([]netip.Addr{platform.DNS4, platform.DNS6}, rs.Resolvers)
 	}
@@ -204,6 +208,9 @@ func (d *Daemon) Close() {
 	d.stopServing()
 	d.sys.Close()
 	d.cap.Close()
+	if d.sessions != nil {
+		d.sessions.close()
+	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.closed = true
@@ -431,6 +438,7 @@ func (d *Daemon) swapConfig(cfg *config.Config) []string {
 	}
 	d.eng.SetWaiting(maps.Clone(d.waiting))
 	d.eng.Set(decide.New(cfg, d.asn.prefixes), map[string]engine.Tunnel{})
+	d.eng.Sessions().Prune(cfg)
 	d.asn.look() // the rules may name other networks
 	// The network did not change with the configuration: at the home
 	// router the device stays at home, with the new policies. (Counting
@@ -888,11 +896,11 @@ func (d *Daemon) Test(app config.App, name string, dst netip.Addr) (decide.Verdi
 	d.mu.Lock()
 	cfg := d.cfg
 	d.mu.Unlock()
-	return testFlow(cfg, d.asn.prefixes, d.eng.At(), app, name, dst), nil
+	return testFlow(cfg, d.asn.prefixes, d.eng.At(), d.eng.Sessions(), app, name, dst), nil
 }
 
-func testFlow(cfg *config.Config, asn decide.ASNPrefixes, at string, app config.App, name string, dst netip.Addr) decide.Verdict {
-	f := decide.Flow{At: at, App: app, Dst: dst}
+func testFlow(cfg *config.Config, asn decide.ASNPrefixes, at string, s *decide.Sessions, app config.App, name string, dst netip.Addr) decide.Verdict {
+	f := decide.Flow{At: at, App: app, Dst: dst, Sessions: s}
 	if name != "" {
 		f.Names = []string{name}
 	}
