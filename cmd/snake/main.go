@@ -19,8 +19,8 @@
 //	snake config [file|-]            print the settings, or replace them from a file
 //
 // -json prints the helper's answer as JSON. -socket or SNAKE_SOCKET
-// names another socket. -on NAME runs status, policies, enable, disable,
-// pause, resume and server on a computer this one manages.
+// names another socket. -on NAME runs the command on a computer this one
+// manages: all but start, stop, control and computers.
 package main
 
 import (
@@ -45,6 +45,7 @@ import (
 	"text/tabwriter"
 	"time"
 	"unicode"
+	"unicode/utf16"
 
 	"github.com/irisariuan/snake-core/config"
 	"github.com/irisariuan/snake-core/internal/buildversion"
@@ -104,13 +105,13 @@ func usage() {
   snake config [file|-]              print the settings, or replace them
 
 Options before the command: -json, -socket PATH (or SNAKE_SOCKET), and
--on NAME, which runs status, policies, enable, disable, pause, resume or
-server on a computer this one manages.
+-on NAME, which runs the command on a computer this one manages (all but
+start, stop, control and computers).
 `)
 }
 
 func run(cmd string, args []string) error {
-	remote = ""
+	remote, remoteName = "", ""
 	for _, a := range args {
 		if k, _, _ := strings.Cut(strings.TrimLeft(a, "-"), "="); k == "on" && strings.HasPrefix(a, "-") {
 			return errors.New("write -on NAME before the command: snake -on NAME " + cmd)
@@ -129,7 +130,7 @@ func run(cmd string, args []string) error {
 		if err != nil {
 			return err
 		}
-		remote = "/v1/remote/" + url.PathEscape(c.ID)
+		remote, remoteName = "/v1/remote/"+url.PathEscape(c.ID), c.Name
 	}
 	switch cmd {
 	case "status":
@@ -249,6 +250,9 @@ func callCtx(ctx context.Context, revision, method, path string, in, out any) er
 	if err != nil {
 		return err
 	}
+	if at != "" && resp.StatusCode == http.StatusForbidden {
+		return fmt.Errorf("%s does not let this computer do that: update Snake there", remoteName)
+	}
 	if resp.StatusCode/100 != 2 {
 		var e struct{ Error string }
 		if json.Unmarshal(b, &e) == nil && e.Error != "" {
@@ -291,6 +295,27 @@ func clean(s string) string {
 	}, s)
 }
 
+// line is s clean and in one line, for a name in a table or a sentence.
+func line(s string) string { return strings.ReplaceAll(clean(s), "\n", "?") }
+
+// escaped is JSON with what a terminal would act on written as \u, so it
+// is still the same JSON.
+func escaped(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		switch {
+		case r == '\n' || shows(r):
+			b.WriteRune(r)
+		case r > 0xffff:
+			r1, r2 := utf16.EncodeRune(r)
+			fmt.Fprintf(&b, "\\u%04x\\u%04x", r1, r2)
+		default:
+			fmt.Fprintf(&b, "\\u%04x", r)
+		}
+	}
+	return b.String()
+}
+
 // cleanJSON is another computer's answer with every text in it clean.
 func cleanJSON(b []byte) ([]byte, error) {
 	var v any
@@ -328,12 +353,21 @@ func shows(r rune) bool { return unicode.IsPrint(r) || unicode.Is(unicode.Zs, r)
 // show prints v as JSON with -json, otherwise runs text.
 func show(v any, text func()) error {
 	if *asJSON {
-		enc := json.NewEncoder(os.Stdout)
-		enc.SetIndent("", "  ")
-		return enc.Encode(v)
+		return printJSON(v, "  ")
 	}
 	text()
 	return nil
+}
+
+func printJSON(v any, indent string) error {
+	var b strings.Builder
+	enc := json.NewEncoder(&b)
+	enc.SetIndent("", indent)
+	if err := enc.Encode(v); err != nil {
+		return err
+	}
+	_, err := os.Stdout.WriteString(escaped(b.String()))
+	return err
 }
 
 type tunnelState struct {
@@ -400,7 +434,7 @@ func status() error {
 				m += ", away from home"
 			}
 		}
-		fmt.Println("mode:", m)
+		fmt.Println("mode:", line(m))
 		if !s.OpenVPN {
 			fmt.Println("this helper has no OpenVPN")
 		}
@@ -413,7 +447,7 @@ func status() error {
 				s.Stats.Direct, s.Stats.Tunnel, s.Stats.Blocked, s.Stats.Failed, s.Stats.DNS)
 		}
 		for _, u := range s.Unsupported {
-			fmt.Println("not supported here:", u)
+			fmt.Println("not supported here:", line(u))
 		}
 	})
 }
@@ -440,7 +474,7 @@ func printTunnelStates(ts []tunnelState) {
 		case t.LastHandshake == nil:
 			state = "waiting for the server"
 		}
-		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", config.Tunnel{Name: t.Name, Type: t.Type}.Label(), t.ID, state, bytesText(t.Rx), bytesText(t.Tx))
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", line(config.Tunnel{Name: t.Name, Type: t.Type}.Label()), line(t.ID), line(state), bytesText(t.Rx), bytesText(t.Tx))
 	}
 	w.Flush()
 }
@@ -459,14 +493,85 @@ func bytesText(n uint64) string {
 
 // --- settings
 
-func getConfig() (*config.Config, error) {
-	cfg := config.Default()
-	return cfg, call("GET", "/v1/config", nil, cfg)
+// settings are the helper's, with the revision they were read at.
+type settings struct {
+	*config.Config
+	rev   string
+	newer bool // they hold something this version does not know
 }
 
-func putConfig(cfg *config.Config) error {
+func getConfig() (*settings, error) {
+	// As it came: it is changed and sent back. What is shown of another
+	// computer's is made clean then.
+	var raw json.RawMessage
+	if err := call("GET", "/v1/config", nil, &raw); err != nil {
+		return nil, err
+	}
+	s := &settings{Config: config.Default()}
+	if err := json.Unmarshal(raw, s.Config); err != nil {
+		return nil, err
+	}
+	var r struct{ Revision string }
+	if err := json.Unmarshal(raw, &r); err != nil {
+		return nil, err
+	}
+	s.rev = r.Revision
+	var there, known map[string]any
+	b, err := json.Marshal(s.Config)
+	if err == nil {
+		err = errors.Join(json.Unmarshal(raw, &there), json.Unmarshal(b, &known))
+	}
+	delete(there, "revision")
+	s.newer = lacks(known, there)
+	return s, err
+}
+
+// lacks: something set in there (both decoded JSON) is missing in known.
+func lacks(known, there any) bool {
+	switch t := there.(type) {
+	case map[string]any:
+		k, _ := known.(map[string]any)
+		for name, v := range t {
+			// An off or an empty one counts: left out may mean on.
+			if kv, ok := k[name]; !ok && v != nil && !empty(v) || ok && lacks(kv, v) {
+				return true
+			}
+		}
+	case []any:
+		k, _ := known.([]any)
+		for i, v := range t {
+			if i >= len(k) || lacks(k[i], v) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// empty: a list or an object with nothing in it.
+func empty(v any) bool {
+	l, isList := v.([]any)
+	m, isMap := v.(map[string]any)
+	return isList && len(l) == 0 || isMap && len(m) == 0
+}
+
+// putConfig saves what getConfig read, changed; it is refused if the
+// settings were changed by somebody else meanwhile.
+func putConfig(s *settings) error {
+	if s.newer {
+		return errors.New("the settings hold something this version of snake does not know and would remove; update Snake on this computer")
+	}
+	return sendConfig(s.Config, s.rev)
+}
+
+func sendConfig(cfg any, rev string) error {
+	path := "/v1/config"
+	if rev != "" {
+		path += "?revision=" + url.QueryEscape(rev)
+	}
 	var s statusReply
-	return call("PUT", "/v1/config", cfg, &s)
+	// The tunnels start again before it answers.
+	return callFor(serverWait, "", "PUT", path, cfg, &s)
 }
 
 func mode(args []string) error {
@@ -475,7 +580,7 @@ func mode(args []string) error {
 		return err
 	}
 	if len(args) == 0 {
-		fmt.Println(cfg.Mode)
+		fmt.Println(line(cfg.Mode))
 		return nil
 	}
 	if args[0] != config.ModeIsolated && args[0] != config.ModeConnected {
@@ -511,8 +616,8 @@ func policies() error {
 					tuns = append(tuns, id)
 				}
 			}
-			fmt.Fprintf(w, "%d\t%s\t%s\t%s\t%s\t%s\t%d\n", p.ID, p.Name, yesNo(p.Enabled), action,
-				firstOf(strings.Join(tuns, ", "), "-"), yesNo(config.On(p.KillSwitch)), rules)
+			fmt.Fprintf(w, "%d\t%s\t%s\t%s\t%s\t%s\t%d\n", p.ID, line(p.Name), yesNo(p.Enabled), action,
+				line(firstOf(strings.Join(tuns, ", "), "-")), yesNo(config.On(p.KillSwitch)), rules)
 		}
 		w.Flush()
 	})
@@ -536,7 +641,7 @@ func enable(args []string, on bool) error {
 	if err != nil {
 		return err
 	}
-	i, err := findPolicy(cfg, args[0])
+	i, err := findPolicy(cfg.Config, args[0])
 	if err != nil {
 		return err
 	}
@@ -550,7 +655,7 @@ func enable(args []string, on bool) error {
 		return err
 	}
 	where := ""
-	if prof, ok := runningProfile(cfg, s.Profile); ok {
+	if prof, ok := runningProfile(cfg.Config, s.Profile); ok {
 		has := prof.Has(cfg.Policies[i].ID)
 		switch {
 		case on && !has:
@@ -558,14 +663,14 @@ func enable(args []string, on bool) error {
 		case !on && has:
 			prof.Policies = slices.DeleteFunc(prof.Policies, func(id int) bool { return id == cfg.Policies[i].ID })
 		}
-		where = " in profile " + prof.Name
+		where = " in profile " + line(prof.Name)
 	} else {
 		cfg.Policies[i].Enabled = on
 	}
 	if err := putConfig(cfg); err != nil {
 		return err
 	}
-	fmt.Printf("%s: %s%s\n", cfg.Policies[i].Name, map[bool]string{true: "on", false: "off"}[on], where)
+	fmt.Printf("%s: %s%s\n", line(cfg.Policies[i].Name), map[bool]string{true: "on", false: "off"}[on], where)
 	return nil
 }
 
@@ -662,13 +767,13 @@ func addTunnel(t config.Tunnel) error {
 	if err != nil {
 		return err
 	}
-	t.ID = newID(cfg, t.Name)
+	t.ID = newID(cfg.Config, t.Name)
 	t.Enabled = true
 	cfg.Tunnels = append(cfg.Tunnels, t)
 	if err := putConfig(cfg); err != nil {
 		return err
 	}
-	fmt.Printf("added tunnel %s, id %s; use it in a policy from the Snake app\n", t.Label(), t.ID)
+	fmt.Printf("added tunnel %s, id %s; use it in a policy from the Snake app\n", line(t.Label()), t.ID)
 	return nil
 }
 
@@ -756,6 +861,9 @@ func addSnakey(args []string) error {
 		return errors.New("give the invite the server's owner sent (it starts with snakey:)")
 	}
 	if *device == "" {
+		*device = remoteName // the key is made there
+	}
+	if *device == "" {
 		*device, _ = os.Hostname()
 		*device = strings.TrimSuffix(*device, ".local")
 	}
@@ -802,7 +910,7 @@ func remove(args []string) error {
 	if err != nil {
 		return err
 	}
-	i, err := findTunnel(cfg, args[0])
+	i, err := findTunnel(cfg.Config, args[0])
 	if err != nil {
 		return err
 	}
@@ -818,7 +926,7 @@ func remove(args []string) error {
 	if err := putConfig(cfg); err != nil {
 		return err
 	}
-	fmt.Println("removed", t.Label())
+	fmt.Println("removed", line(t.Label()))
 	return nil
 }
 
@@ -886,11 +994,11 @@ func activity(args []string) error {
 		first = false
 		for _, r := range fresh {
 			if *asJSON {
-				json.NewEncoder(os.Stdout).Encode(r)
+				printJSON(r, "")
 				continue
 			}
 			fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n", r.Time.Local().Format("15:04:05"), pidText(r.App.PID),
-				appName(r), firstOf(r.Name, r.Dst), went(r, names), firstOf(r.Verdict.PolicyName, "-"))
+				line(appName(r)), line(firstOf(r.Name, r.Dst)), line(went(r, names)), line(firstOf(r.Verdict.PolicyName, "-")))
 		}
 		w.Flush()
 		if !*follow {
@@ -920,6 +1028,9 @@ func appName(r record) string {
 	p := r.App.Path
 	if i := strings.Index(p, ".app/"); i >= 0 {
 		return strings.TrimSuffix(filepath.Base(p[:i+4]), ".app")
+	}
+	if remote != "" { // it may run Windows
+		return p[strings.LastIndexAny(p, `/\`)+1:]
 	}
 	return filepath.Base(p)
 }
@@ -977,9 +1088,9 @@ func test(args []string) error {
 			fmt.Println("no policy matches: it goes out directly")
 			return
 		}
-		fmt.Printf("policy %s (rule %s): %s", v.PolicyName, firstOf(v.Rule, "-"), v.Action)
+		fmt.Printf("policy %s (rule %s): %s", line(v.PolicyName), line(firstOf(v.Rule, "-")), v.Action)
 		if len(v.Tunnels) > 0 {
-			fmt.Printf(" through %s", strings.Join(v.Tunnels, ", then "))
+			fmt.Printf(" through %s", line(strings.Join(v.Tunnels, ", then ")))
 		}
 		if v.KillSwitch {
 			fmt.Print(", kill switch on")
@@ -998,7 +1109,7 @@ func configCmd(args []string) error {
 		if json.Indent(&out, raw, "", "  ") != nil {
 			out.Write(raw)
 		}
-		os.Stdout.Write(out.Bytes())
+		os.Stdout.WriteString(escaped(out.String()))
 		return nil
 	}
 	var b []byte
@@ -1011,11 +1122,20 @@ func configCmd(args []string) error {
 	if err != nil {
 		return err
 	}
-	cfg := config.Default()
-	if err := json.Unmarshal(b, cfg); err != nil {
+	// Checked here, and sent as it is: a newer Snake there may know more.
+	if err := json.Unmarshal(b, config.Default()); err != nil {
 		return fmt.Errorf("the settings are not valid JSON: %v", err)
 	}
-	if err := putConfig(cfg); err != nil {
+	// The file replaces what is there, whatever it is.
+	rev := ""
+	if remote != "" { // which wants to be told what that was
+		was, err := getConfig()
+		if err != nil {
+			return err
+		}
+		rev = was.rev
+	}
+	if err := sendConfig(json.RawMessage(b), rev); err != nil {
 		return err
 	}
 	fmt.Println("saved and applied")
