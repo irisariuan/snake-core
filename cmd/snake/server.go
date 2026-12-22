@@ -364,8 +364,14 @@ func changeOnce(edit func(*config.Server) error) (*serverView, error) {
 	if after, _ := json.Marshal(now.Config); string(before) != string(after) {
 		return nil, err
 	}
-	return nil, fmt.Errorf("saved, but %w", err)
+	return nil, savedError{err}
 }
+
+// savedError: the change is saved, though a part could not start.
+type savedError struct{ error }
+
+func (e savedError) Error() string { return "saved, but " + e.error.Error() }
+func (e savedError) Unwrap() error { return e.error }
 
 // startWait is how long changeAndWait waits for a part to start.
 var startWait = 10 * time.Second
@@ -422,9 +428,9 @@ func setServer(args []string) error {
 	if len(args) == 0 {
 		return errors.New("write what to change, like host=vpn.example.org (snake server help lists the settings)")
 	}
-	var before config.Server
+	var stale []string
 	v, err := changeAndWait(func(c *config.Server) error {
-		before = *c
+		before := *c
 		// A new server gets its ports when it is first switched on, but
 		// only while none is set: set them now, or naming one protocol
 		// would switch the others off.
@@ -440,13 +446,21 @@ func setServer(args []string) error {
 				return err
 			}
 		}
+		// Not when it changes nothing: changeOnce runs this once more
+		// to see whether a change was saved.
+		if s := staleProfiles(&before, c); s != nil {
+			stale = s
+		}
 		return nil
 	})
+	var saved savedError
+	if err == nil || errors.As(err, &saved) {
+		for _, kind := range stale {
+			fmt.Fprintf(os.Stderr, "The %s profiles handed out before no longer work: remove those clients and add them again.\n", kind)
+		}
+	}
 	if err != nil {
 		return err
-	}
-	for _, kind := range staleProfiles(&before, v.Config) {
-		fmt.Fprintf(os.Stderr, "The %s profiles handed out before no longer work: remove those clients and add them again.\n", kind)
 	}
 	return v.show(v.print)
 }

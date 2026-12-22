@@ -751,3 +751,31 @@ func TestStaleProfiles(t *testing.T) {
 		}
 	}
 }
+
+// The change is saved though a part cannot start: the profiles are dead
+// all the same, and the person is told.
+func TestStaleProfilesToldDespiteError(t *testing.T) {
+	h := startFake(t)
+	must(t, "wireguard", "add", "TV", "-host", "vpn.example.org", "-o", filepath.Join(t.TempDir(), "tv.conf"))
+	told := func(args ...string) string {
+		r, w, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		old := os.Stderr
+		os.Stderr = w
+		snakeServer(t, args...)
+		os.Stderr = old
+		w.Close()
+		b, _ := io.ReadAll(r)
+		return string(b)
+	}
+	h.set(func() { h.problem = "port 443 is taken" })
+	if got := told("set", "wireguard-port=4000"); !strings.Contains(got, "WireGuard profiles") {
+		t.Errorf("saved with an error: %q", got)
+	}
+	h.set(func() { h.problem, h.refuse = "", true })
+	if got := told("set", "wireguard-port=4001"); got != "" {
+		t.Errorf("not saved: %q", got)
+	}
+}
