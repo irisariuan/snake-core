@@ -270,6 +270,9 @@ func New(c *config.Config, asn ASNPrefixes) *Engine {
 			e.Unsupported = append(e.Unsupported, p.Name+": "+config.UnknownTag(t).Error())
 		}
 		if asn == nil {
+			if len(asns)+len(pol.set.DropASNs) > 0 {
+				e.Unsupported = append(e.Unsupported, p.Name+": asn: rules are not applied on this device yet")
+			}
 			for _, r := range scoped {
 				if r.ASN != 0 {
 					e.Unsupported = append(e.Unsupported, p.Name+": "+r.Raw+": network numbers are not applied on this device yet")
