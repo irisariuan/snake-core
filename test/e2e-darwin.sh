@@ -257,9 +257,15 @@ sleep 6
 check "gateway: our pf reference is kept, not taken again" "$(tok)" "$TOK1"
 check "gateway: pf lists our reference" "$(pfctl -s References 2>/dev/null | grep -c "$TOK1")" "1"
 # Our reference released behind our back: the next look takes another.
+# It is told by the pid too: a token is made from an address in the
+# kernel's memory (xnu pf_ioctl.c, generate_token), so a new one can have
+# the same value.
+ref() { sed -n 's/.*"ref":\({"token":"[0-9]*"[^}]*}\).*/\1/p' /var/run/snake-gateway.json; }
+REF1=$(ref)
 pfctl -X "$TOK1" >/dev/null 2>&1
-sleep 6
-check "gateway: a new pf reference after ours was released" "$([ -n "$(tok)" ] && [ "$(tok)" != "$TOK1" ] && echo yes)" "yes"
+for i in $(seq 30); do sleep 0.5; [ -n "$(ref)" ] && [ "$(ref)" != "$REF1" ] && break; done
+echo "reference before: $REF1, after: $(ref)"
+check "gateway: a new pf reference after ours was released" "$([ -n "$(ref)" ] && [ "$(ref)" != "$REF1" ] && echo yes)" "yes"
 check "gateway: pf on with the rules after that" "$(pfctl -s info 2>/dev/null | grep -c 'Status: Enabled')$(pfctl -a com.apple/000.snake.gateway -s rules 2>/dev/null | grep -c 'snake-gw-devs')" "15"
 check "gateway: tunnel still works for this computer" "$($T get 10.9.0.1:80 | cut -d: -f1)" "tunnel 10.9.0.2"
 check "gateway: lookups still work for this computer" "$([ "$(dscacheutil -q host -a name www.github.com | grep -c 'ip_address')" -gt 0 ] && echo yes)" "yes"
