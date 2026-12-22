@@ -937,7 +937,7 @@ func addSnakey(args []string) error {
 		return err
 	}
 	if len(pos) != 1 {
-		return errors.New("give the invite the server's owner sent (it starts with snakey:)")
+		return errors.New("give the invite the server's owner sent (it starts with snakey-invite:)")
 	}
 	if *device == "" {
 		*device = remoteName // the key is made there
@@ -946,7 +946,10 @@ func addSnakey(args []string) error {
 		*device, _ = os.Hostname()
 		*device = strings.TrimSuffix(*device, ".local")
 	}
-	var imp struct{ Conf, Pin string }
+	var imp struct {
+		Conf, Pin string
+		MambaKey  string `json:"mamba_key"`
+	}
 	if err := call("POST", "/v1/snakey/import", map[string]string{"invite": pos[0], "name": *device}, &imp); err != nil {
 		return err
 	}
@@ -975,9 +978,13 @@ func addSnakey(args []string) error {
 	if err := addTunnel(t); err != nil {
 		return err
 	}
-	fmt.Println("this device's pin (the server's owner must allow it):")
-	fmt.Println("  " + imp.Pin)
-	fmt.Println("on the server:  snakey device add " + imp.Pin)
+	code := codeOf(config.ServerDevice{Name: *device, Pin: imp.Pin, MambaKey: imp.MambaKey})
+	fmt.Println("this device's code, for the server's owner (it holds only public keys):")
+	fmt.Println("  " + code)
+	fmt.Println("the server lets this device in once its owner adds the code:")
+	fmt.Println("  with the snakey program:       snakey device add   (paste the code when it asks)")
+	fmt.Println("  on a computer with Snake:      snake server add <code>")
+	fmt.Println("  on a snake router:             its web page, under the snakey server")
 	return nil
 }
 

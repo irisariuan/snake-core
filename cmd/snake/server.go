@@ -364,8 +364,14 @@ func changeOnce(edit func(*config.Server) error) (*serverView, error) {
 	if after, _ := json.Marshal(now.Config); string(before) != string(after) {
 		return nil, err
 	}
-	return nil, fmt.Errorf("saved, but %w", err)
+	return nil, savedError{err}
 }
+
+// savedError: the change is saved, though a part could not start.
+type savedError struct{ error }
+
+func (e savedError) Error() string { return "saved, but " + e.error.Error() }
+func (e savedError) Unwrap() error { return e.error }
 
 // startWait is how long changeAndWait waits for a part to start.
 var startWait = 10 * time.Second
@@ -422,7 +428,9 @@ func setServer(args []string) error {
 	if len(args) == 0 {
 		return errors.New("write what to change, like host=vpn.example.org (snake server help lists the settings)")
 	}
+	var stale []string
 	v, err := changeAndWait(func(c *config.Server) error {
+		before := *c
 		// A new server gets its ports when it is first switched on, but
 		// only while none is set: set them now, or naming one protocol
 		// would switch the others off.
@@ -438,12 +446,44 @@ func setServer(args []string) error {
 				return err
 			}
 		}
+		// Not when it changes nothing: changeOnce runs this once more
+		// to see whether a change was saved.
+		if s := staleProfiles(&before, c); s != nil {
+			stale = s
+		}
 		return nil
 	})
+	var saved savedError
+	if err == nil || errors.As(err, &saved) {
+		for _, kind := range stale {
+			fmt.Fprintf(os.Stderr, "The %s profiles handed out before no longer work: remove those clients and add them again.\n", kind)
+		}
+	}
 	if err != nil {
 		return err
 	}
 	return v.show(v.print)
+}
+
+// staleProfiles names the servers whose clients cannot connect any more
+// after a change: their port, and UDP or TCP, are written into each
+// client's profile.
+func staleProfiles(was, is *config.Server) []string {
+	var out []string
+	port := func(n, usual int) int {
+		if n == 0 {
+			return usual
+		}
+		return n
+	}
+	a, b := was.OpenVPN, is.OpenVPN
+	if len(b.Clients) > 0 && (a.TCP != b.TCP || port(a.Port, config.DefaultOpenVPNPort) != port(b.Port, config.DefaultOpenVPNPort)) {
+		out = append(out, "OpenVPN")
+	}
+	if len(is.WireGuard.Clients) > 0 && port(was.WireGuard.Port, config.DefaultWireGuardPort) != port(is.WireGuard.Port, config.DefaultWireGuardPort) {
+		out = append(out, "WireGuard")
+	}
+	return out
 }
 
 func setOne(c *config.Server, key, val string) error {
@@ -616,6 +656,17 @@ func deviceNames(c *config.Server) []string {
 // deviceCodePrefix starts the code a device shows (snakey-protocol,
 // cmd/snakey/devicecode.go): its name and public keys.
 const deviceCodePrefix = "snakey-device:"
+
+// codeOf is the code of a device, read back by parseDevice.
+func codeOf(d config.ServerDevice) string {
+	b, _ := json.Marshal(struct {
+		V        int    `json:"v"`
+		Name     string `json:"name,omitempty"`
+		Pin      string `json:"pin"`
+		MambaKey string `json:"mamba_key,omitempty"`
+	}{1, d.Name, d.Pin, d.MambaKey})
+	return deviceCodePrefix + base64.RawURLEncoding.EncodeToString(b)
+}
 
 func parseDevice(s string) (config.ServerDevice, error) {
 	var d config.ServerDevice
