@@ -61,6 +61,11 @@ type Verdict struct {
 	RouterPolicy string `json:"router_policy,omitempty"`
 	// Via names the saved router the connection is handed to.
 	Via string `json:"via,omitempty"`
+	// ViaTunnel is this device's tunnel to that router.
+	ViaTunnel string `json:"-"`
+	// Country is where the connection must come out ("" anywhere, see
+	// config.Policy.Country).
+	Country string `json:"expected_country,omitempty"`
 	// Place is "away" or the name of the saved router the device is at.
 	Place string `json:"place,omitempty"`
 }
@@ -662,6 +667,7 @@ func (e *Engine) verdict(p *policy, f Flow, pl config.Place, rule string) Verdic
 	case config.ActionTunnel:
 		v.Action = config.ActionTunnel
 		v.Tunnels = p.p.Tunnels
+		v.Country = p.p.Country
 		v.KillSwitch = config.On(p.p.KillSwitch)
 		v.DNSServer = p.p.Leak.Server()
 	case config.ActionVia:
@@ -669,11 +675,13 @@ func (e *Engine) verdict(p *policy, f Flow, pl config.Place, rule string) Verdic
 		v.Via = e.routerName[pl.Via]
 		if t := e.routerTunnel[pl.Via]; t != "" {
 			v.Tunnels = []string{t}
+			v.ViaTunnel = t
 		}
 		if p.p.ViaFallback == config.FallbackBlock {
 			v.KillSwitch = true
 		} else {
 			v.Tunnels = append(append([]string{}, v.Tunnels...), p.p.Tunnels...)
+			v.Country = p.p.Country
 			v.KillSwitch = config.On(p.p.KillSwitch)
 		}
 		v.DNSServer = p.p.Leak.Server()

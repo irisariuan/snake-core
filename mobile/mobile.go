@@ -149,6 +149,7 @@ func (c *Core) start(sys platform.System, started func()) error {
 	go daemon.WatchSleep(ctx, 2*time.Second, 10*time.Second, d.Woke)
 	go d.WatchHome(ctx)
 	go d.WatchASN(ctx)
+	go d.WatchHealth(ctx)
 	c.d, c.stop = d, cancel
 	if started != nil {
 		started()

@@ -38,7 +38,7 @@ func (e *Engine) DialOwn(ctx context.Context, server netip.AddrPort, host string
 		}
 		dst := netip.AddrPortFrom(ip.Unmap(), port)
 		r := e.planWait(decide.Flow{Names: []string{host}, Dst: dst.Addr(), Network: "tcp", Port: port})
-		rec := Record{Time: time.Now(), Network: "tcp", Dst: dst.String(), Name: host, Verdict: r.v, Via: r.via}
+		rec := Record{Time: time.Now(), Network: "tcp", Dst: dst.String(), Name: host, Verdict: r.v, Via: r.via, Elsewhere: r.elsewhere}
 		if r.via == "block" {
 			e.record(rec)
 			if first == nil {
