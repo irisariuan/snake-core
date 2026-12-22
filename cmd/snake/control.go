@@ -39,15 +39,17 @@ const computersUsage = `snake computers: computers on your network that this one
   snake computers set <computer> name=N | address=A
   snake computers remove <computer>  forget one
 
-  snake -on <computer> status        run a command there: status, policies,
-                                     enable, disable, pause, resume, server
+  snake -on <computer> status        run a command there: all but start, stop,
+                                     control and computers
 `
 
 // onOthers are the commands -on is for.
-var onOthers = []string{"status", "policies", "enable", "disable", "pause", "resume", "server"}
+var onOthers = []string{"status", "mode", "policies", "enable", "disable", "tunnels", "import", "snakey", "remove",
+	"activity", "test", "pause", "resume", "server", "config"}
 
-// remote is where the calls go with -on ("": this computer).
-var remote string
+// remote is where the calls go with -on ("": this computer), and
+// remoteName what that computer is called.
+var remote, remoteName string
 
 type controlView struct {
 	On          bool `json:"on"`
