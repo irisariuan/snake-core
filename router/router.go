@@ -47,6 +47,43 @@ type Policy struct {
 	// Direct: the active tunnel is a connected snakey tunnel, so an app
 	// may ask for a pass (Client.Pass) and connect to its server itself.
 	Direct bool `json:"direct,omitempty"`
+	// Choices are the tunnels a device may pick for its own connections
+	// (routers that let it).
+	Choices []Choice `json:"choices,omitempty"`
+}
+
+// Choice is a tunnel of a policy that a device may pick. It has an id of
+// its own, which connections are registered and passes asked for with.
+type Choice struct {
+	ID     int    `json:"id"`
+	Tunnel string `json:"tunnel"`
+	Name   string `json:"name"`
+	// Active and Direct are as in Policy. Active is another tunnel while
+	// this one cannot be used: the pick then follows the policy.
+	Active string `json:"active,omitempty"`
+	Direct bool   `json:"direct,omitempty"`
+}
+
+// Pick is the policy for connections that picked one of its tunnels:
+// they can only be registered, not tagged (Tag 0). name is the tunnel's,
+// "" while it cannot be used. ok is false when the router does not let
+// devices pick it.
+func (p Policy) Pick(tunnel string) (pick Policy, name string, ok bool) {
+	for _, c := range p.Choices {
+		if c.Tunnel != tunnel {
+			continue
+		}
+		pick, name = p, c.Name
+		pick.ID, pick.Tag, pick.Active, pick.Direct = c.ID, 0, c.Active, c.Direct
+		if name == "" {
+			name = c.Tunnel
+		}
+		if c.Active != c.Tunnel {
+			name = ""
+		}
+		return pick, name, true
+	}
+	return p, "", false
 }
 
 // PassRequest asks the router for a pass to a policy's snakey server.
