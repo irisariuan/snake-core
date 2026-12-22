@@ -319,6 +319,18 @@ func changeOnce(edit func(*config.Server) error) (*serverView, error) {
 	if v.FileError != "" {
 		return nil, errors.New("the server's file cannot be read: " + v.FileError)
 	}
+	var got struct{ Config json.RawMessage }
+	if err := json.Unmarshal(v.raw, &got); err != nil {
+		return nil, err
+	}
+	// The setup is sent back whole. No setup yet comes as null.
+	if len(got.Config) > 0 {
+		if newer, err := drops(got.Config, v.Config); err != nil {
+			return nil, err
+		} else if newer {
+			return nil, errNewer
+		}
+	}
 	if err := edit(v.Config); err != nil {
 		return nil, err
 	}

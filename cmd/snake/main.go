@@ -516,15 +516,27 @@ func getConfig() (*settings, error) {
 		return nil, err
 	}
 	s.rev = r.Revision
+	var err error
+	s.newer, err = drops(raw, s.Config, "revision")
+	return s, err
+}
+
+// drops: read, which was decoded from raw, does not hold everything set in
+// it, so sending read back would remove that. beside: keys next to it.
+func drops(raw []byte, read any, beside ...string) (bool, error) {
 	var there, known map[string]any
-	b, err := json.Marshal(s.Config)
+	b, err := json.Marshal(read)
 	if err == nil {
 		err = errors.Join(json.Unmarshal(raw, &there), json.Unmarshal(b, &known))
 	}
-	delete(there, "revision")
-	s.newer = lacks(known, there)
-	return s, err
+	for _, k := range beside {
+		delete(there, k)
+	}
+	return lacks(known, there), err
 }
+
+// errNewer refuses to send back what drops found.
+var errNewer = errors.New("the settings hold something this version of snake does not know and would remove; update Snake on this computer")
 
 // lacks: something set in there (both decoded JSON) is missing in known.
 func lacks(known, there any) bool {
@@ -559,7 +571,7 @@ func empty(v any) bool {
 // settings were changed by somebody else meanwhile.
 func putConfig(s *settings) error {
 	if s.newer {
-		return errors.New("the settings hold something this version of snake does not know and would remove; update Snake on this computer")
+		return errNewer
 	}
 	return sendConfig(s.Config, s.rev)
 }
