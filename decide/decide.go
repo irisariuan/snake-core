@@ -112,6 +112,12 @@ func newDest(prefix string, domains []string, asns []int, cidrs []string, asn AS
 	}
 	d.set, _ = match.Compile(domains)
 	d.localDrops()
+	// Steps start sessions, which the client does not keep. Left in, the
+	// names of a route: rule or of a then:, else: or finally: part would
+	// match without going anywhere and hide the plain rules for them. The
+	// names after if: match without Steps: like on a router they are
+	// routed like plain rules.
+	d.set.Steps = nil
 	for _, s := range cidrs {
 		if pfx, err := config.ParsePrefix(s); err == nil {
 			d.nets = append(d.nets, netRule{pfx: pfx, rule: "cidr:" + pfx.String()})
@@ -148,13 +154,6 @@ func (d *dest) localDrops() {
 		drops = append(drops, p)
 	}
 	d.set.Drop = drops
-	steps := d.set.Steps[:0]
-	for _, s := range d.set.Steps {
-		if s.Drop == nil {
-			steps = append(steps, s)
-		}
-	}
-	d.set.Steps = steps
 	d.pretends = d.pretends || slices.Contains(d.set.DropCIDRTypes, match.TypePretend) || slices.Contains(d.set.DropASNTypes, match.TypePretend)
 }
 
@@ -303,10 +302,10 @@ func New(c *config.Config, asn ASNPrefixes) *Engine {
 		}
 		// Conditional and route: rules need per-device session state the
 		// client does not keep yet.
-		for _, r := range pol.set.Routes {
-			_ = r
+		if pol.set.HasConds() {
+			e.Unsupported = append(e.Unsupported, p.Name+": if:/route: rules are not applied on this device yet; names after if: are still routed")
+		} else if len(pol.set.Routes) > 0 {
 			e.Unsupported = append(e.Unsupported, p.Name+": if:/route: rules are not applied on this device yet")
-			break
 		}
 		e.pols = append(e.pols, pol)
 	}
@@ -400,7 +399,7 @@ func matchDests(ds []*dest, f Flow) (string, found) {
 	for i, d := range ds {
 		// On one device a session: rule is a plain rule: the device
 		// that looked the name up is this one.
-		if res[i].Matched && !res[i].Route {
+		if res[i].Matched {
 			return d.prefix + res[i].Rule, foundRoute
 		}
 		if rule, ok := inNets(d.nets, f.Dst); ok {
