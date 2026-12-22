@@ -54,6 +54,26 @@ func TestListensOncePortIsFree(t *testing.T) {
 	}
 }
 
+// The port is free at once, also just after listening began.
+func TestRebindsAtOnce(t *testing.T) {
+	ln, err := net.Listen("tcp", ":0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := testConfig(t, ln.Addr().(*net.TCPAddr).Port)
+	ln.Close()
+	s := New(Options{Handler: http.NotFoundHandler(), Logf: t.Logf})
+	defer s.Close()
+	if err := s.Apply(c); err != nil {
+		t.Fatal(err)
+	}
+	for range 200 {
+		if err := s.Rebind(); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 // One address cannot take every connection; closed ones count no more.
 func TestConnectionsPerAddress(t *testing.T) {
 	ln, err := net.Listen("tcp4", "127.0.0.1:0")
