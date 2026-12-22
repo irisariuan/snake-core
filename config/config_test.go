@@ -199,3 +199,27 @@ func TestNestedFolders(t *testing.T) {
 		t.Error("folders inside each other were taken")
 	}
 }
+
+// Alone, a policy goes through another router or a profile is linked to
+// one, so the device knows when it is at a saved router. The policies
+// that say nothing about that router keep their own tunnels.
+func TestPlaceOfAlone(t *testing.T) {
+	own := Policy{}
+	chosen := Policy{AtRouters: map[string]Place{"home": {Action: PlaceRouterDecides}}}
+	via := Policy{Action: ActionVia, Via: "home"}
+	for _, c := range []struct {
+		mode string
+		p    Policy
+		want string
+	}{
+		{ModeIsolated, own, ActionTunnel},
+		{ModeConnected, own, PlaceRouterDecides},
+		{ModeIsolated, chosen, PlaceRouterDecides},
+		{ModeIsolated, via, PlaceRouterDecides},
+		{ModeIsolated, Policy{Action: ActionDirect}, ActionDirect},
+	} {
+		if got := (&Config{Mode: c.mode}).PlaceOf(c.p, "home"); got.Action != c.want {
+			t.Errorf("%s %+v: %q, want %q", c.mode, c.p, got.Action, c.want)
+		}
+	}
+}

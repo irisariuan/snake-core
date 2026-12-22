@@ -75,7 +75,8 @@ type Policy struct {
 	ViaFallback string `json:"via_fallback,omitempty"`
 	// AtRouters is what the policy does on a saved router's network, by
 	// the router's key; OtherRouters at saved routers not listed there
-	// (default: the router decides).
+	// (default: the router decides in connected mode, the policy's own
+	// tunnels in isolated mode).
 	AtRouters    map[string]Place `json:"at_routers,omitempty"`
 	OtherRouters Place            `json:"other_routers,omitzero"`
 	// Tunnels are the device's own tunnels, in priority order.
@@ -222,6 +223,12 @@ func (c *Config) PlaceOf(p Policy, at string) Place {
 		// tunnel policies leave it to the router (as connected mode
 		// always did).
 		pl = Place{Action: p.Action, Via: p.Via}
+	}
+	if pl.Action == "" && c.Mode == ModeIsolated {
+		// Alone: the device looks for routers only for the policies that
+		// go via one and the profiles linked to one. A policy that says
+		// nothing about this router keeps its own tunnels.
+		return Place{Action: ActionTunnel}
 	}
 	if pl.Action == "" || (pl.Action == ActionVia && pl.Via == at) {
 		// Handing it to the router whose network this is: the
