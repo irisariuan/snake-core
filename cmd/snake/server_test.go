@@ -14,6 +14,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -218,6 +219,20 @@ func startFake(t *testing.T) *fakeHelper {
 }
 
 // printed runs f and returns what it printed to standard output.
+// screen is what printed has caught so far.
+var screen atomic.Value
+
+// awaitPrinted waits until the program printed text, as somebody who types
+// an answer does. It runs beside the test, so it only reports.
+func awaitPrinted(t *testing.T, text string) {
+	for end := time.Now().Add(10 * time.Second); time.Now().Before(end); time.Sleep(time.Millisecond) {
+		if s, _ := screen.Load().(string); strings.Contains(s, text) {
+			return
+		}
+	}
+	t.Errorf("not printed: %q", text)
+}
+
 func printed(t *testing.T, f func() error) (string, error) {
 	t.Helper()
 	r, w, err := os.Pipe()
@@ -227,7 +242,19 @@ func printed(t *testing.T, f func() error) (string, error) {
 	old := os.Stdout
 	os.Stdout = w
 	got := make(chan string)
-	go func() { b, _ := io.ReadAll(r); got <- string(b) }()
+	screen.Store("")
+	go func() {
+		var all []byte
+		for b := make([]byte, 4096); ; {
+			n, err := r.Read(b)
+			all = append(all, b[:n]...)
+			screen.Store(string(all))
+			if err != nil {
+				break
+			}
+		}
+		got <- string(all)
+	}()
 	err = f()
 	os.Stdout = old
 	w.Close()
