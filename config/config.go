@@ -179,6 +179,11 @@ type Place struct {
 	Via string `json:"via,omitempty"`
 	// RouterPolicy names the router's policy for PlaceRouterPolicy.
 	RouterPolicy string `json:"router_policy,omitempty"`
+	// RouterTunnel is the tunnel of RouterPolicy these connections use, by
+	// its id at the router, one the router lets devices pick. "": the one
+	// the router's policy uses, as also when the pick is not offered (any
+	// more).
+	RouterTunnel string `json:"router_tunnel,omitempty"`
 }
 
 // Place actions beyond the plain ones.
@@ -273,9 +278,22 @@ type Leak struct {
 	DNSProtocol string `json:"dns_protocol,omitempty"`
 	DNSTLSName  string `json:"dns_tls_name,omitempty"`
 	DNSDoHPath  string `json:"dns_doh_path,omitempty"`
-	BlockDoT    *bool  `json:"block_dot,omitempty"`  // refuse DNS over TLS and QUIC (port 853)
-	BlockDoH    *bool  `json:"block_doh,omitempty"`  // refuse well-known DNS-over-HTTPS resolvers (port 443)
-	BlockQUIC   *bool  `json:"block_quic,omitempty"` // refuse QUIC (UDP 443): browsers fall back to TCP
+	BlockDoT    *bool  `json:"block_dot,omitempty"` // refuse DNS over TLS and QUIC (port 853)
+	BlockDoH    *bool  `json:"block_doh,omitempty"` // refuse well-known DNS-over-HTTPS resolvers (port 443)
+	// OwnDoT and OwnDoH: BlockDoT / BlockDoH wins over the device-wide
+	// mode (Config.BlockDoT, BlockDoH) too. Without it BlockAlways and
+	// BlockNever win, as they did before there was a choice: apps set it
+	// when the person chooses for this policy or folder, not for the
+	// values a new policy starts with. It goes with its value and means
+	// nothing in the global settings. Like all leak protection a block
+	// covers connections of a policy that uses a tunnel; past BlockNever,
+	// a policy that does not refuses nothing.
+	OwnDoT bool `json:"own_dot,omitempty"`
+	OwnDoH bool `json:"own_doh,omitempty"`
+	// DoHCanary is Config.DoHCanary for this policy's lookups. Not used
+	// in the global settings.
+	DoHCanary *bool `json:"doh_canary,omitempty"`
+	BlockQUIC *bool `json:"block_quic,omitempty"` // refuse QUIC (UDP 443): browsers fall back to TCP
 	// WebRTC has the calls (WebRTC) an app begins while it is connected
 	// to the policy's sites go the policy's way, though no rule names where
 	// they go.
@@ -407,11 +425,20 @@ func over[T comparable](own, inherited T) T {
 
 // Over layers l on top of base: l's set fields win.
 func (l Leak) Over(base Leak) Leak {
+	if l.BlockDoT == nil {
+		l.OwnDoT = base.OwnDoT
+	}
+	if l.BlockDoH == nil {
+		l.OwnDoH = base.OwnDoH
+	}
 	dns := l
 	if l.DNSServer == "" {
 		dns = base
 	}
 	return Leak{
+		OwnDoT:    l.OwnDoT,
+		OwnDoH:    l.OwnDoH,
+		DoHCanary: over(l.DoHCanary, base.DoHCanary),
 		DNSServer: dns.DNSServer, DNSProtocol: dns.DNSProtocol, DNSTLSName: dns.DNSTLSName, DNSDoHPath: dns.DNSDoHPath,
 		BlockDoT:  over(l.BlockDoT, base.BlockDoT),
 		BlockDoH:  over(l.BlockDoH, base.BlockDoH),
@@ -478,12 +505,27 @@ func (c *Config) folderChain(name string) []Folder {
 	return chain
 }
 
+// chosen is l without the encrypted DNS values that a device-wide
+// BlockAlways or BlockNever wins over: they count as unset.
+func (c *Config) chosen(l Leak) Leak {
+	wins := func(mode string) bool { return mode == BlockAlways || mode == BlockNever }
+	if wins(c.BlockDoT) && !l.OwnDoT {
+		l.BlockDoT = nil
+	}
+	if wins(c.BlockDoH) && !l.OwnDoH {
+		l.BlockDoH = nil
+	}
+	return l
+}
+
 // Effective is the policy as it routes: its unset settings filled in
 // from its folder, then from the folders that folder is in (innermost
 // first), then from the global settings; and turned off with any of
 // those folders.
 func (c *Config) Effective(p Policy) Policy {
 	base := c.Global
+	base.Leak.OwnDoT, base.Leak.OwnDoH, base.Leak.DoHCanary = false, false, nil
+	base.Leak = c.chosen(base.Leak)
 	chain := c.folderChain(p.Folder)
 	for i := len(chain) - 1; i >= 0; i-- {
 		f := chain[i]
@@ -497,14 +539,14 @@ func (c *Config) Effective(p Policy) Policy {
 		base = Settings{
 			Tunnels:    tunnels,
 			KillSwitch: over(f.KillSwitch, base.KillSwitch),
-			Leak:       f.Leak.Over(base.Leak),
+			Leak:       c.chosen(f.Leak).Over(base.Leak),
 		}
 	}
 	if len(p.Tunnels) == 0 {
 		p.Tunnels = base.Tunnels
 	}
 	p.KillSwitch = Ptr(On(over(p.KillSwitch, base.KillSwitch)))
-	p.Leak = p.Leak.Over(base.Leak)
+	p.Leak = c.chosen(p.Leak).Over(base.Leak)
 	return p
 }
 
@@ -686,14 +728,16 @@ type Config struct {
 	// BlockDoT and BlockDoH are the device-wide switches of encrypted
 	// DNS, as the router's settings: BlockPolicy ("" too: each policy's
 	// leak protection decides), BlockAlways (for every app) or
-	// BlockNever (overrides every policy). Refused, programs fall back
+	// BlockNever (refused for none). A policy that chose for itself
+	// (Leak.OwnDoT, OwnDoH) wins over both. Refused, programs fall back
 	// to plain DNS, which the helper answers itself.
 	BlockDoT string `json:"block_dot,omitempty"`
 	BlockDoH string `json:"block_doh,omitempty"`
 	// DoHCanary answers the canary names (Firefox's
 	// use-application-dns.net, iCloud Private Relay's mask domains) with
 	// "no such name", which makes them turn their own encrypted DNS off.
-	// nil: on, as on the router.
+	// nil: on, as on the router. A policy may choose otherwise
+	// (Leak.DoHCanary).
 	DoHCanary *bool `json:"doh_canary,omitempty"`
 	// SniffSNI has a connection to port 443 whose address was not looked
 	// up here (a program that asks its own encrypted DNS server) go by the

@@ -110,7 +110,7 @@ func TestDirectAtHome(t *testing.T) {
 	}
 
 	// Traffic goes through the session, as the pass's device.
-	p := d.direct.paths[directSpec{router: f.PublicKey(), policy: pol}.key()]
+	p := d.direct.paths[directSpec{router: f.PublicKey(), policy: pol}.pathKey()]
 	if p == nil {
 		t.Fatal("no path")
 	}

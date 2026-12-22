@@ -128,6 +128,9 @@ type Daemon struct {
 	sessions *sessionsFile
 
 	homeKick chan struct{}
+	// refusalLook is when a router that refused a connection was last
+	// looked at for it (lookAfterRefusal).
+	refusalLook atomic.Int64
 	// healthKick has WatchHealth look at once (kickHealth).
 	healthKick chan struct{}
 	// seen is the router the last look at the network found (nil: none
@@ -759,8 +762,10 @@ type TunnelStatus struct {
 // features are Status.Features: "country" is a policy's expected_country,
 // "selection" its choice of the fastest tunnel, "dns_protocol" encrypted
 // lookups (config.Leak.DNSProtocol), "sniff_sni" config.Config.SniffSNI,
-// "drop_mode" config.Policy.DropMode, "webrtc" config.Leak.WebRTC.
-var features = []string{"country", "selection", "dns_protocol", "sniff_sni", "drop_mode", "webrtc"}
+// "drop_mode" config.Policy.DropMode, "webrtc" config.Leak.WebRTC,
+// "own_dns": a policy's own choice about encrypted DNS wins over the
+// device-wide one (config.Leak OwnDoT, OwnDoH, DoHCanary).
+var features = []string{"country", "selection", "dns_protocol", "own_dns", "sniff_sni", "drop_mode", "webrtc"}
 
 // Status is the daemon's state.
 type Status struct {
