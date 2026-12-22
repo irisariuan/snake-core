@@ -12,6 +12,7 @@ New-Item -ItemType Directory -Path $BIN | Out-Null
 
 go build -o "$BIN\snaked.exe" ./cmd/snaked; if ($LASTEXITCODE) { exit 1 }
 go build -o "$BIN\e2etool.exe" ./internal/e2etool; if ($LASTEXITCODE) { exit 1 }
+go test -c -o "$BIN\ovpnsrv.test.exe" ./ovpnsrv
 Copy-Item "$BIN\e2etool.exe" "$BIN\blockedtool.exe"
 Copy-Item "$BIN\e2etool.exe" "$BIN\parenttool.exe"
 $T = "$BIN\e2etool.exe"
@@ -152,7 +153,6 @@ if ($up) {
   # outside the local networks by the way it came, while the helper's
   # routes take the answers of a plain socket. The client asks a second
   # address of this computer's there.
-  go test -c -o "$BIN\ovpnsrv.test.exe" ./ovpnsrv
   New-NetFirewallRule -DisplayName 'snake-e2e' -Direction Inbound -Program "$BIN\ovpnsrv.test.exe" -Action Allow | Out-Null
   New-NetRoute -DestinationPrefix 0.0.0.0/0 -InterfaceAlias SnakeTestLan -NextHop 10.77.0.2 -RouteMetric 9000 -PolicyStore ActiveStore | Out-Null
   New-NetIPAddress -InterfaceAlias SnakeTestLan -IPAddress 10.77.0.9 -PrefixLength 24 -PolicyStore ActiveStore | Out-Null
@@ -168,6 +168,30 @@ if ($up) {
   $env:SNAKE_TEST_AWAY = ''
   Remove-NetRoute -DestinationPrefix 0.0.0.0/0 -InterfaceAlias SnakeTestLan -Confirm:$false
   Remove-NetIPAddress -InterfaceAlias SnakeTestLan -IPAddress 10.77.0.9 -Confirm:$false
+
+  # On the network this computer reaches the Internet by, gateway mode is
+  # refused, by name or not, and direct connections go on.
+  $REAL = (Get-NetRoute -AddressFamily IPv4 -DestinationPrefix 0.0.0.0/0 | Where-Object InterfaceAlias -notlike 'SnakeTest*' | Sort-Object { $_.RouteMetric + $_.InterfaceMetric } | Select-Object -First 1).InterfaceAlias
+  foreach ($i in '', $REAL) {
+    @{ on = $false; gateway = @{ on = $true; interface = $i } } | ConvertTo-Json -Compress | Set-Content -Path "$BIN\gw.json" -Encoding ascii
+    $r = "$(api PUT /v1/server "@$BIN\gw.json")"; $r
+    $g = (api GET /v1/status | ConvertFrom-Json).gateway
+    check "real network ('$i'): gateway mode is refused" "$($g.running) $("$($g.error)" -like "*$REAL, the network this computer reaches the Internet by*")" "False True"
+    check "real network ('$i'): Windows does not forward there" (fwd $REAL) "Disabled"
+    check "real network ('$i'): this computer reaches the internet" (& $T connect "${GH}:443") "connected"
+  }
+  '{"on":false,"gateway":{"on":false}}' | Set-Content -Path "$BIN\gw.json" -Encoding ascii
+  api PUT /v1/server "@$BIN\gw.json" | Out-Null
+  # Windows' own doing (control): when this fails, Windows may have
+  # changed and the refusal can go.
+  try {
+    Set-NetIPInterface -InterfaceAlias $REAL -AddressFamily IPv4 -Forwarding Enabled
+    check "real network: with forwarding on, it does not (control)" (count (& $T connect "${GH}:443") 'ERROR') 1
+  } finally {
+    # As it was: the checks above found it off.
+    Set-NetIPInterface -InterfaceAlias $REAL -AddressFamily IPv4 -Forwarding Disabled
+  }
+  check "real network: with forwarding off again, it does" (& $T connect "${GH}:443") "connected"
 
   check "gateway: off, the device gets nowhere" (count (dev connect "to=${GH}:443") 'ERROR') 1
   '{"on":false,"gateway":{"on":true,"interface":"SnakeTestLan","devices":[{"name":"tv","address":"10.77.0.2"}]}}' | Set-Content -Path "$BIN\gw.json" -Encoding ascii
