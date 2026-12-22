@@ -24,6 +24,10 @@
 //	<- {"do":"refuse"}  refuse the program
 //	-> {"do":"opened"}  after open: the program's data follows, both ways
 //
+// The extension asks only about connections it may carry elsewhere: one
+// that its program bound to an interface it leaves alone itself, as the
+// virtual interface never gets those either.
+//
 // The first answer comes at once, since the system waits for it.
 package flows
 
@@ -224,7 +228,8 @@ func (s *Server) wants(m message) (h Handler, app config.App, dst netip.AddrPort
 		return
 	}
 	dst = netip.AddrPortFrom(dst.Addr().Unmap(), dst.Port())
-	if a := dst.Addr(); !a.IsGlobalUnicast() || !h.Captures(dst) {
+	// Rules know addresses without a zone, as packets have them.
+	if a := dst.Addr(); a.Zone() != "" || !a.IsGlobalUnicast() || !h.Captures(dst) {
 		return
 	}
 	// What the helper starts (its OpenVPN server) is its own.

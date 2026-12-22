@@ -156,7 +156,7 @@ func TestPassed(t *testing.T) {
 	ask(77, "203.0.113.5:443").want("pass") // started by the helper
 	ask(99, "203.0.113.5:443").want("pass") // not found: the interface asks its own way
 	for _, dst := range []string{
-		"127.0.0.1:443", "[fe80::1%en0]:443", "0.0.0.0:80", "[ff02::1]:80", // never captured
+		"127.0.0.1:443", "[fe80::1%en0]:443", "0.0.0.0:80", "[ff02::1]:80", "[2001:db8::1%en0]:443", // never captured
 		"198.51.100.7:443",             // another way out
 		"192.0.2.1:53", "198.18.0.2:1", // lookups, the capture's own address
 		"nonsense",

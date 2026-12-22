@@ -2,6 +2,7 @@ package engine
 
 import (
 	"net/netip"
+	"strings"
 	"sync"
 	"time"
 )
@@ -17,8 +18,13 @@ type names struct {
 
 type nameEntry struct {
 	names []string // queried name first, then its CNAME chain
-	exp   time.Time
+	// others are those of the lookups of other names before that led to
+	// the same address, newest first (at most othersMax).
+	others [][]string
+	exp    time.Time
 }
+
+const othersMax = 7
 
 // minNameLife: programs keep using an address after its DNS TTL ran out
 // (connection pools, their own caches), so entries live at least this
@@ -51,15 +57,58 @@ func (n *names) add(addr netip.Addr, chain []string, ttl time.Duration) {
 			delete(n.m, a)
 		}
 	}
-	n.m[addr.Unmap()] = nameEntry{names: chain, exp: now.Add(ttl)}
+	addr = addr.Unmap()
+	e := nameEntry{names: chain, exp: now.Add(ttl)}
+	if old, ok := n.m[addr]; ok && !now.After(old.exp) {
+		if old.names[0] == chain[0] {
+			e.others = old.others
+		} else {
+			// A new list: getNamed may still read the old one.
+			e.others = append(make([][]string, 0, min(len(old.others)+1, othersMax)), old.names)
+			for _, o := range old.others {
+				if len(e.others) < othersMax && o[0] != chain[0] {
+					e.others = append(e.others, o)
+				}
+			}
+		}
+	}
+	n.m[addr] = e
 }
 
-func (n *names) get(addr netip.Addr) []string {
+func (n *names) get(addr netip.Addr) []string { return n.entry(addr).names }
+
+func (n *names) entry(addr netip.Addr) nameEntry {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	e, ok := n.m[addr.Unmap()]
 	if !ok || n.now().After(e.exp) {
-		return nil
+		return nameEntry{}
 	}
-	return e.names
+	return e
+}
+
+// getNamed is the names of addr for a program that said it connects to
+// name: of the lookups that led to addr, the one of that name. (A short
+// name may have been looked up with a search domain behind it.) Without
+// one, name goes before those of the last lookup, so what holds for the
+// address as get knows it still counts.
+func (n *names) getNamed(addr netip.Addr, name string) []string {
+	e := n.entry(addr)
+	if len(e.names) == 0 {
+		return []string{name}
+	}
+	if e.names[0] == name {
+		return e.names
+	}
+	for _, o := range e.others {
+		if o[0] == name {
+			return o
+		}
+	}
+	for _, o := range append([][]string{e.names}, e.others...) {
+		if strings.HasPrefix(o[0], name+".") {
+			return o
+		}
+	}
+	return append([]string{name}, e.names...)
 }

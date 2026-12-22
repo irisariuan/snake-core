@@ -30,14 +30,12 @@ func (e *Engine) Captures(dst netip.AddrPort) bool {
 // where several share an address.
 func (e *Engine) Flow(app config.App, name string, dst netip.AddrPort, accept func() (net.Conn, error), reject func()) {
 	e.extension.Add(1)
-	chain := e.namesOf(app, dst.Addr())
+	var chain []string
 	name = cleanName(name)
-	if _, err := netip.ParseAddr(name); err == nil {
-		name = ""
-	}
-	// A lookup of the same name is worth more: it has the names in between.
-	if name != "" && (len(chain) == 0 || chain[0] != name) {
-		chain = []string{name}
+	if _, err := netip.ParseAddr(name); err == nil || name == "" {
+		chain = e.names.get(dst.Addr())
+	} else {
+		chain = e.names.getNamed(dst.Addr(), name)
 	}
 	e.tcp(app, chain, dst, accept, reject)
 }
