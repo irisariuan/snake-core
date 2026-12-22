@@ -369,6 +369,7 @@ func joinComputer(where, name string, in io.Reader, stop <-chan os.Signal) error
 	}
 	match := func(yes bool) any { return map[string]bool{"match": yes} }
 	enter := string(j.Enter) == "true"
+	asked := time.Now()
 	if enter {
 		fmt.Fprintln(say, "Type the names of the 7 icons the other computer shows, in order (they can be cut short).")
 		fmt.Fprint(say, "Icons: ")
@@ -378,7 +379,6 @@ func joinComputer(where, name string, in io.Reader, stop <-chan os.Signal) error
 		sayPairIcons(say, j.Icons)
 		fmt.Fprint(say, "Are they the same? [yes/no] ")
 	}
-	asked := time.Now()
 	for {
 		select {
 		case <-stop:
