@@ -234,6 +234,23 @@ func TestJoinComputer(t *testing.T) {
 	}
 }
 
+func TestJoinComputerByEntering(t *testing.T) {
+	pairPath := "POST /v1/computers/pair"
+	calls := startLog(t, map[string]string{pairPath: `{"id":"p1","enter":true,"icons":[]}`,
+		pairPath + "/p1/answer": `{"id":"a1","name":"Desk","addr":"192.168.1.4:7446"}`})
+	mine, theirs := net.Pipe()
+	go func() {
+		time.Sleep(50 * time.Millisecond)
+		io.WriteString(mine, "key fork\nkey fork gaze bell pin priv eye\n")
+		mine.Close()
+	}()
+	out, err := printed(t, func() error { return joinComputer("192.168.1.4", "Laptop", theirs, nil) })
+	c := calls()
+	if err != nil || !strings.Contains(c[len(c)-1], `{"icons":[6,0,1,47,43,8,60]}`) || !strings.Contains(out, "that was 2") || !strings.Contains(out, "paired: Desk") {
+		t.Fatalf("%v %q\n%s", err, c, out)
+	}
+}
+
 // The settings of another computer: read as they are, shown clean, sent
 // back with the revision they were read at.
 func TestSettingsOfAnotherComputer(t *testing.T) {

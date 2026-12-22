@@ -26,8 +26,8 @@ import (
 //
 //	GET    /v1/computers         -> [{"id","name","addr","added"}]
 //	GET    /v1/computers/nearby  computers waiting for a device -> [{"name","addr"}]
-//	POST   /v1/computers/pair    {"where":"address or snake-control:…","name":"this device"} -> {"id","icons"}
-//	POST   /v1/computers/pair/{id}/answer  {"match":true} -> the computer, or {"error"}
+//	POST   /v1/computers/pair    {"where":"address or snake-control:…","name":"this device","enter":true} -> {"id","enter"} or {"id","icons"}, as /v1/snakey/pair/join
+//	POST   /v1/computers/pair/{id}/answer  {"icons":[…]} or {"match":true} -> the computer, or {"error"}
 //	PUT    /v1/computers/{id}    {"name","addr"} (either) -> the computer
 //	DELETE /v1/computers/{id}    -> the list
 //	*      /v1/remote/{id}/…    the same call as /v1/… on that computer
@@ -136,12 +136,13 @@ func computerRoutes(mux *http.ServeMux, path string, dial dialFunc) {
 		writeJSON(w, snakey.FindComputers(r.Context(), 2*time.Second))
 	})
 	mux.HandleFunc("POST /v1/computers/pair", func(w http.ResponseWriter, r *http.Request) {
-		joinPairing(w, r, &computerPairings, func(ctx context.Context, where, name string) (*snakey.Joining, error) {
-			return snakey.JoinControl(ctx, where, name, dial)
+		joinPairing(w, r, &computerPairings, func(ctx context.Context, where string, o snakey.JoinOptions) (*snakey.Joining, error) {
+			o.Dial = dial
+			return snakey.JoinControl(ctx, where, o)
 		})
 	})
 	mux.HandleFunc("POST /v1/computers/pair/{id}/answer", func(w http.ResponseWriter, r *http.Request) {
-		var q struct{ Match bool }
+		var q snakey.Verdict
 		if !readJSON(w, r, &q) {
 			return
 		}
@@ -150,9 +151,9 @@ func computerRoutes(mux *http.ServeMux, path string, dial dialFunc) {
 			fail(w, http.StatusNotFound, "this pairing is over: start again")
 			return
 		}
-		c, err := pairedComputer(path, j, q.Match)
+		c, err := pairedComputer(path, j, q)
 		if err != nil {
-			// A no on either side is an outcome, not a failed call.
+			// Wrong icons, or a no on either side, is an outcome, not a failed call.
 			writeJSON(w, map[string]string{"error": err.Error()})
 			return
 		}
@@ -191,8 +192,8 @@ func computerRoutes(mux *http.ServeMux, path string, dial dialFunc) {
 	})
 }
 
-func pairedComputer(path string, j *snakey.Joining, match bool) (control.Computer, error) {
-	p, err := j.AnswerControl(match)
+func pairedComputer(path string, j *snakey.Joining, v snakey.Verdict) (control.Computer, error) {
+	p, err := j.AnswerControl(v)
 	if err != nil {
 		return control.Computer{}, err
 	}

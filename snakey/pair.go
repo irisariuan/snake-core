@@ -17,11 +17,12 @@ import (
 	"github.com/irisariuan/snakey-protocol/snakey/pair"
 )
 
-// Pairing by matching icons (snakey-protocol snakey/pair): this device
-// joins a server that waits for a device ("Pair a device" on a router,
-// "snakey device pair"). Both show the same 7 icons; the person confirms
-// on both, and the server hands over its invite. The apps draw the icons
-// from their numbers (0-63, order fixed by snakey/pair/icons).
+// Pairing by icons (snakey-protocol snakey/pair): this device joins a
+// server that waits for a device ("Pair a device" on a router, "snakey
+// device pair"). The server shows 7 icons, the person enters them here,
+// and the server hands over its invite. With a server of an older version
+// both show the same icons and the person confirms on both. The apps draw
+// the icons from their numbers (0-63, order fixed by snakey/pair/icons).
 
 // PairPrefix starts the text of a server's QR code.
 const PairPrefix = "snakey-pair:"
@@ -37,8 +38,11 @@ func prefixOf(k *pair.Kind) string {
 	return PairPrefix
 }
 
-// pairConfirm is how long one pairing may take once connected.
+// pairConfirm is how long comparing icons may take once connected.
 const pairConfirm = 5 * time.Minute
+
+// PairCount is how many icons the person enters.
+const PairCount = pair.IconCount
 
 // PairIcon is one icon: its number and name.
 type PairIcon struct {
@@ -112,7 +116,10 @@ type deviceKeys struct {
 
 // Joining is one pairing in progress.
 type Joining struct {
-	ID    string     `json:"id"`
+	ID string `json:"id"`
+	// Enter says that the server shows icons to enter here (EnterIcons).
+	Enter bool `json:"enter,omitempty"`
+	// Icons are the icons to compare otherwise (Answer).
 	Icons []PairIcon `json:"icons"`
 
 	s    *pair.Session
@@ -125,19 +132,29 @@ type Joining struct {
 	other, host string
 }
 
-// Join connects to a waiting server and runs the key agreement. dial nil
-// uses a plain dial.
-func Join(ctx context.Context, where, name string, dial func(ctx context.Context, addr string) (net.Conn, error)) (*Joining, error) {
-	return join(ctx, pair.Tunnel, where, name, dial)
+// JoinOptions say how to join a waiting side.
+type JoinOptions struct {
+	// Name is what this device asks to be listed as.
+	Name string
+	// Enter says that the person can enter icons here. Without it (an
+	// app from before that) icons are compared.
+	Enter bool
+	// Dial connects; nil uses a plain dial.
+	Dial func(ctx context.Context, addr string) (net.Conn, error)
+}
+
+// Join connects to a waiting server and runs the key agreement.
+func Join(ctx context.Context, where string, o JoinOptions) (*Joining, error) {
+	return join(ctx, pair.Tunnel, where, o)
 }
 
 // JoinControl is Join with a computer that waits for a device that may
 // manage it; AnswerControl finishes it.
-func JoinControl(ctx context.Context, where, name string, dial func(ctx context.Context, addr string) (net.Conn, error)) (*Joining, error) {
-	return join(ctx, pair.Control, where, name, dial)
+func JoinControl(ctx context.Context, where string, o JoinOptions) (*Joining, error) {
+	return join(ctx, pair.Control, where, o)
 }
 
-func join(ctx context.Context, kind *pair.Kind, where, name string, dial func(ctx context.Context, addr string) (net.Conn, error)) (*Joining, error) {
+func join(ctx context.Context, kind *pair.Kind, where string, o JoinOptions) (*Joining, error) {
 	other := "server"
 	if kind == pair.Control {
 		other = "computer"
@@ -146,7 +163,7 @@ func join(ctx context.Context, kind *pair.Kind, where, name string, dial func(ct
 	if err != nil {
 		return nil, err
 	}
-	name = strings.TrimSpace(name)
+	name, dial := strings.TrimSpace(o.Name), o.Dial
 	if name == "" {
 		return nil, errors.New("the device needs a name")
 	}
@@ -189,7 +206,11 @@ func join(ctx context.Context, kind *pair.Kind, where, name string, dial func(ct
 	// but says nothing must not hold the call.
 	stop := context.AfterFunc(ctx, func() { conn.Close() })
 	conn.SetDeadline(time.Now().Add(pairConfirm))
-	s, err := kind.Dial(conn)
+	agree := kind.Dial
+	if o.Enter {
+		agree = kind.DialEnter
+	}
+	s, err := agree(conn)
 	if !stop() && ctx.Err() != nil {
 		return nil, fmt.Errorf("the %s did not answer in time", other)
 	}
@@ -199,9 +220,11 @@ func join(ctx context.Context, kind *pair.Kind, where, name string, dial func(ct
 	}
 	id := make([]byte, 8)
 	rand.Read(id)
-	j := &Joining{ID: hex.EncodeToString(id), s: s, conn: conn, name: name, keys: k, other: other, host: host}
-	for _, n := range s.Icons {
-		j.Icons = append(j.Icons, PairIcon{N: n, Name: pair.IconName(n)})
+	j := &Joining{ID: hex.EncodeToString(id), Enter: s.Entering, Icons: []PairIcon{}, s: s, conn: conn, name: name, keys: k, other: other, host: host}
+	if j.Enter {
+		conn.SetDeadline(time.Now().Add(PairWait)) // the other side waits no longer
+	} else {
+		j.Icons = pairIcons(s.Icons)
 	}
 	return j, nil
 }
@@ -214,12 +237,19 @@ type Paired struct {
 	Listed string
 }
 
-// Answer passes the person's verdict on the icons. On a match it sends
-// this device's public keys, waits for the server to confirm too, and
-// returns the new tunnel's configuration. It can be called once.
-func (j *Joining) Answer(match bool) (Paired, error) {
+// Verdict is what the person did with the icons: entered those the other
+// side shows (Joining.Enter), or compared.
+type Verdict struct {
+	Icons []int `json:"icons"`
+	Match bool  `json:"match"`
+}
+
+// Answer passes the person's verdict. If it proves right it sends this
+// device's public keys and returns the new tunnel's configuration. It can
+// be called once.
+func (j *Joining) Answer(v Verdict) (Paired, error) {
 	var res Paired
-	err := j.answer(match, func(m pair.Message) error {
+	err := j.answer(v, func(m pair.Message) error {
 		c, err := importWith(m.Invite, j.name, &j.keys)
 		if err != nil {
 			return fmt.Errorf("the server sent a bad invite: %w", err)
@@ -238,22 +268,20 @@ type PairedControl struct {
 }
 
 // AnswerControl is Answer for JoinControl.
-func (j *Joining) AnswerControl(match bool) (PairedControl, error) {
+func (j *Joining) AnswerControl(v Verdict) (PairedControl, error) {
 	var res PairedControl
-	err := j.answer(match, func(m pair.Message) error {
+	err := j.answer(v, func(m pair.Message) error {
 		res = PairedControl{Cert: j.keys.cert, Key: j.keys.key, Ticket: m.Invite, Host: j.host}
 		return nil
 	})
 	return res, err
 }
 
-func (j *Joining) answer(match bool, done func(pair.Message) error) error {
+func (j *Joining) answer(v Verdict, done func(pair.Message) error) error {
 	err := errors.New("this pairing is over: start again")
 	j.once.Do(func() {
 		defer j.conn.Close()
-		if !match {
-			j.s.Send(pair.Message{Type: pair.NoMatch, Error: "the device's owner said the icons differ"})
-			err = errors.New("the icons differ, so someone may be in between: stopped")
+		if err = j.prove(v); err != nil {
 			return
 		}
 		if e := j.s.Send(pair.Message{Type: pair.Match, Device: &pair.Device{Name: j.name, Pin: j.keys.pin, MambaKey: j.keys.mambaPub}}); e != nil {
@@ -275,6 +303,36 @@ func (j *Joining) answer(match bool, done func(pair.Message) error) error {
 		err = done(m)
 	})
 	return err
+}
+
+// prove settles the icons: nil once the link is known to lead to the
+// other side the person sees.
+func (j *Joining) prove(v Verdict) error {
+	if !j.Enter {
+		if !v.Match {
+			j.s.Send(pair.Message{Type: pair.NoMatch, Error: "the device's owner said the icons differ"})
+			return errors.New("the icons differ, so someone may be in between: stopped")
+		}
+		return nil
+	}
+	if len(v.Icons) == 0 {
+		return errors.New("pairing stopped") // the other side goes on waiting
+	}
+	var icons pair.Icons
+	if len(v.Icons) != len(icons) {
+		return fmt.Errorf("enter all %d icons: start again", len(icons))
+	}
+	copy(icons[:], v.Icons)
+	j.conn.SetDeadline(time.Now().Add(pairFinish))
+	switch err := j.s.Enter(icons); {
+	case err == nil:
+		j.conn.SetDeadline(time.Now().Add(2 * pairFinish)) // adding this device may take a while
+		return nil
+	case errors.Is(err, pair.ErrWrongIcons):
+		return fmt.Errorf("the icons differ from those of the %s: start again there and enter its new ones. If it still shows the same icons, something else answered in its place: pair on a network you trust", j.other)
+	default:
+		return fmt.Errorf("the %s stopped waiting: start again there", j.other)
+	}
 }
 
 // Cancel stops the pairing.
