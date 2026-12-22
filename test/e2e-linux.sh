@@ -129,11 +129,48 @@ ip netns exec tv ip addr add 192.168.7.3/24 dev t0
 ip netns exec tv ip link set t0 up
 ip netns exec tv ip route add default via 192.168.7.1 src 192.168.7.2
 TV="ip netns exec tv $T"
+# Linux takes a packet to any of its addresses on any interface: the
+# capture's own are guarded. A program of this computer listens on every
+# address; gets says which of them a datagram from the device reaches it
+# on.
+"$T" udp-log 8090 > "$BIN/udp.log" &
+UDPLOG=$!
+OURS=198.18.0.1:8090
+NONE=no
+BOTH=yes
+if ip addr add fd00:7::1/64 dev l0 nodad 2>/dev/null; then # the kernel has IPv6
+	ip netns exec tv ip addr add fd00:7::2/64 dev t0 nodad
+	ip netns exec tv ip route add fd53:6e61:6b65::/64 via fd00:7::1
+	OURS="$OURS [fd53:6e61:6b65::1]:8090"
+	NONE=nono
+	BOTH=yesyes
+fi
+SAID=0
+gets() { # address:port...
+	SAID=$((SAID+1))
+	for a in "$@"; do $TV udp-say "$a" "$$ $SAID $a" >/dev/null 2>&1 || true; done
+	sleep 0.3
+	for a in "$@"; do grep -qxF "$$ $SAID $a" "$BIN/udp.log" && printf yes || printf no; done
+	echo
+}
+guards() { # rules of nftables, iptables and ip6tables
+	echo "$(nft list table inet snake_guard 2>/dev/null | grep -c drop) $(iptables -w -t raw -S PREROUTING | grep -c snake_guard) $(ip6tables -w -t raw -S PREROUTING 2>/dev/null | grep -c snake_guard)"
+}
 # A desktop forwards nothing (a CI runner with Docker may start new
 # namespaces with forwarding on).
 echo 0 > /proc/sys/net/ipv4/conf/l0/forwarding
 echo 0 > /proc/sys/net/ipv4/conf/c0/forwarding
 # Strict reverse path filtering (RHEL's default) on the devices' side.
+echo 1 > /proc/sys/net/ipv4/conf/l0/rp_filter
+echo 0 > /proc/sys/net/ipv4/conf/l0/rp_filter
+check "guard: rules" "$(guards)" "2 0 0"
+gets 192.168.7.1:8090 > "$BIN/gets"; check "guard: a device's packet to this computer arrives" "$(cat "$BIN/gets")" "yes"
+gets $OURS > "$BIN/gets"; check "guard: to the capture's own address it does not" "$(cat "$BIN/gets")" "$NONE"
+nft flush ruleset
+gets $OURS > "$BIN/gets"; check "guard: it did without the guard" "$(cat "$BIN/gets")" "$BOTH"
+for i in $(seq 70); do [ "$(guards)" = "2 0 0" ] && break; sleep 0.1; done
+check "guard: put back after a flush" "$(guards)" "2 0 0"
+nft flush table inet snake_guard
 echo 1 > /proc/sys/net/ipv4/conf/l0/rp_filter
 check "gateway: off, the device gets nowhere" "$($TV get 10.0.0.1:8080 2>&1 | grep -c '^direct')" "0"
 api -X PUT -d '{"on":false,"gateway":{"on":true,"interface":"l0","devices":[{"name":"TV","address":"192.168.7.2"}]}}' http://snake/v1/server > "$BIN/gw.json"
@@ -142,6 +179,8 @@ GW=$(api http://snake/v1/server)
 check "gateway: running on l0" "$(echo "$GW" | grep -c '"running":true,"interface":"l0","address":"192.168.7.1","dns":"198.18.0.2"')" "1"
 check "gateway: in the status" "$(api http://snake/v1/status | grep -c '"gateway":{"on":true,"running":true')" "1"
 check "gateway: forwarding on l0 only" "$(cat /proc/sys/net/ipv4/conf/l0/forwarding /proc/sys/net/ipv4/conf/c0/forwarding | tr -d '\n')" "10"
+check "gateway: the guard is put back" "$(guards)" "2 0 0"
+gets 192.168.7.1:8090 $OURS > "$BIN/gets"; check "gateway: a device's packets do not reach the capture's own address" "$(cat "$BIN/gets")" "yes$NONE"
 check "gateway: tunnel policy for the device" "$($TV get 10.9.0.1:80 | cut -d: -f1)" "tunnel 10.9.0.2"
 check "gateway: lookup through the helper's DNS" "$($TV lookup 198.18.0.2 tunnel.test)" "10.9.0.1"
 check "gateway: device:TV policy blocks it" "$($TV get 10.0.0.1:8080 2>&1 | grep -c '^direct')" "0"
@@ -201,12 +240,22 @@ check "snake server: gateway on again" "$($SNAKE server on gateway | grep -c '^g
 check "gateway: on for the crash" "$($TV get 10.0.0.1:8080)" "direct 10.0.0.2"
 kill -9 $SNK; wait $SNK 2>/dev/null || true
 check "crash: the device gets nowhere" "$($TV get 10.0.0.1:8080 2>&1 | grep -c '^direct')" "0"
-"$BIN/snaked" -config "$BIN/client.json" -socket "$BIN/snake.sock" > "$BIN/snaked2.log" 2>&1 &
+check "crash: the guard stays" "$(guards)" "2 0 0"
+# The next one finds no nft: iptables guards.
+mkdir "$BIN/no-nft"
+printf '#!/bin/sh\nexit 127\n' > "$BIN/no-nft/nft"
+chmod +x "$BIN/no-nft/nft"
+nft delete table inet snake_guard
+PATH="$BIN/no-nft:$PATH" "$BIN/snaked" -config "$BIN/client.json" -socket "$BIN/snake.sock" > "$BIN/snaked2.log" 2>&1 &
 SNK=$!
 for i in $(seq 300); do S=$(api http://snake/v1/status 2>/dev/null || true); echo "$S" | grep -q '"gateway":{"on":true,"running":true' && break; sleep 0.1; done
 check "restart: gateway mode back" "$(api http://snake/v1/status | grep -c '"gateway":{"on":true,"running":true')" "1"
 check "restart: one set of rules" "$(ip rule | grep -c 'iif l0 prohibit')" "1"
 check "restart: one set of firewall rules" "$(iptables -w -S FORWARD | grep -c snake-gateway)" "2"
+check "restart: guarded by iptables" "$(guards)" "0 1 $([ $NONE = nono ] && echo 1 || echo 0)"
+gets 192.168.7.1:8090 $OURS > "$BIN/gets"; check "restart: a device's packets do not reach the capture's own address" "$(cat "$BIN/gets")" "yes$NONE"
+"$T" udp-say 198.18.0.1:8090 self; sleep 0.3
+check "restart: this computer's own do" "$(grep -cx self "$BIN/udp.log")" "1"
 check "restart: the device works" "$($TV get 10.0.0.1:8080)" "direct 10.0.0.2"
 
 check "bad configuration refused" "$(api -X PUT -d '{"mode":"nonsense"}' http://snake/v1/config | grep -c error)" "1"
@@ -217,7 +266,8 @@ check "after stop: gateway rules removed" "$(ip rule | grep -c 'iif snake0\|iif 
 check "after stop: forwarding off" "$(cat /proc/sys/net/ipv4/conf/l0/forwarding)" "0"
 check "after stop: strict filtering back" "$(cat /proc/sys/net/ipv4/conf/l0/rp_filter)" "1"
 check "after stop: no state left" "$(ls /run/snake-gateway.json 2>/dev/null | wc -l)" "0"
+check "after stop: guard gone" "$(guards)" "0 0 0"
 check "after stop: direct again" "$($T get 10.0.0.1:8080)" "direct 10.0.0.2"
-kill $SRV $SNKY 2>/dev/null || true
+kill $SRV $SNKY $UDPLOG 2>/dev/null || true
 if [ $fail -ne 0 ]; then echo "--- snaked log"; cat "$BIN/snaked.log"; echo "--- server log"; cat "$BIN/server.log"; fi
 exit $fail

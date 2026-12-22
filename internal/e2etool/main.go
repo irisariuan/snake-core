@@ -130,6 +130,23 @@ func main() {
 		}
 		c.Close()
 		fmt.Println("connected")
+	case "udp-log":
+		// Prints every datagram sent to any address of this computer:
+		// udp-log <port>.
+		pc, err := net.ListenPacket("udp", ":"+os.Args[2])
+		must(err)
+		b := make([]byte, 2048)
+		for {
+			n, _, err := pc.ReadFrom(b)
+			must(err)
+			fmt.Println(string(b[:n]))
+		}
+	case "udp-say":
+		// Sends one datagram: udp-say <address:port> <text>.
+		c, err := net.Dial("udp", os.Args[2])
+		must(err)
+		_, err = c.Write([]byte(os.Args[3]))
+		must(err)
 	case "hello":
 		// A service that says hello: hello <address:port>.
 		ln, err := net.Listen("tcp", os.Args[2])
