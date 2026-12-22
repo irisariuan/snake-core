@@ -83,7 +83,8 @@ type session struct {
 	rule      string // the rule's text
 	by        string // the device whose lookup or connection it was
 	drop      bool
-	permanent bool // ttl=-1
+	dropType  string // its type=
+	permanent bool   // ttl=-1
 	onLookup  bool
 	ttl       time.Duration
 	at        time.Time // decided
@@ -181,7 +182,7 @@ func (s *Sessions) put(k devAddr, id site, x session) {
 		s.del(k, id)
 		s.count[x.by]++
 	}
-	if x.permanent && (!had || !old.permanent || old.drop != x.drop || old.rule != x.rule) || had && old.permanent && !x.permanent {
+	if x.permanent && (!had || !old.permanent || old.drop != x.drop || old.dropType != x.dropType || old.rule != x.rule) || had && old.permanent && !x.permanent {
 		s.dirty = true
 	}
 	if s.m[k] == nil {
@@ -270,6 +271,7 @@ type SavedSession struct {
 	Addr   netip.Addr `json:"addr"`
 	Rule   string     `json:"rule"`
 	Drop   bool       `json:"drop,omitempty"`
+	Type   string     `json:"type,omitempty"` // of a drop, type=
 	At     time.Time  `json:"at"`
 }
 
@@ -283,7 +285,7 @@ func (s *Sessions) Permanent() []SavedSession {
 			if !x.permanent {
 				continue
 			}
-			v := SavedSession{Policy: id.policy, Device: x.by, Shared: k.device == everyone, Name: id.name, Addr: k.addr, Rule: x.rule, Drop: x.drop, At: x.at}
+			v := SavedSession{Policy: id.policy, Device: x.by, Shared: k.device == everyone, Name: id.name, Addr: k.addr, Rule: x.rule, Drop: x.drop, Type: x.dropType, At: x.at}
 			out = append(out, v)
 		}
 	}
@@ -303,7 +305,7 @@ func (s *Sessions) Load(list []SavedSession) {
 		if v.Shared {
 			k.device = everyone
 		}
-		s.put(k, site{v.Policy, v.Name}, session{rule: v.Rule, by: v.Device, drop: v.Drop, permanent: true, at: v.At, used: v.At})
+		s.put(k, site{v.Policy, v.Name}, session{rule: v.Rule, by: v.Device, drop: v.Drop, dropType: v.Type, permanent: true, at: v.At, used: v.At})
 	}
 	s.dirty = false
 }
@@ -430,9 +432,9 @@ func (t *steps) matching(names []string) (list []match.Step, drops bool) {
 // do with it, and which rule that was. They apply top to bottom, so the
 // last one wins. For a flow without names, a session its address has from
 // one of the policy's rules counts.
-func (t *steps) decide(s *Sessions, policy int, f Flow, list []match.Step) (string, found) {
+func (t *steps) decide(s *Sessions, policy int, f Flow, list []match.Step) (rule string, what found, drop string) {
 	if len(t.list) == 0 || len(list) == 0 && (len(f.Names) > 0 || s == nil) {
-		return "", foundNone
+		return "", foundNone, ""
 	}
 	if f.Lookup {
 		// The name of a route action is asked for where its connections
@@ -442,12 +444,12 @@ func (t *steps) decide(s *Sessions, policy int, f Flow, list []match.Step) (stri
 			if st.Route != nil && slices.ContainsFunc(st.Route.Branches(), func(b *match.Action) bool {
 				return b.Kind == match.ActRoute && slices.ContainsFunc(f.Names, b.Match)
 			}) {
-				return st.Raw(), foundRoute
+				return st.Raw(), foundRoute, ""
 			}
 		}
 		// Blocking is for connections. The policy's other rules say
 		// where the name is asked for, not directly past its tunnel.
-		return "", foundNone
+		return "", foundNone, ""
 	}
 	if s == nil {
 		s = NewSessions()
@@ -458,12 +460,12 @@ func (t *steps) decide(s *Sessions, policy int, f Flow, list []match.Step) (stri
 		why = whenOpened
 	}
 	s.mu.Lock()
-	rule, what := t.locked(s, policy, f, t.actions(s, f, list), list, why)
+	rule, what, drop = t.locked(s, policy, f, t.actions(s, f, list), list, why)
 	s.mu.Unlock()
 	if f.Opening {
 		s.changed()
 	}
-	return rule, what
+	return rule, what, drop
 }
 
 // action is a rule's action for a flow.
@@ -496,7 +498,7 @@ func (t *steps) actions(s *Sessions, f Flow, list []match.Step) (acts []action) 
 func (a action) lookupOnly() bool { return a.opts.OnLookup || a.opts.SetMode() == match.SetToggle }
 
 // locked is decide for one address. s.mu is held.
-func (t *steps) locked(s *Sessions, policy int, f Flow, acts []action, list []match.Step, why when) (string, found) {
+func (t *steps) locked(s *Sessions, policy int, f Flow, acts []action, list []match.Step, why when) (rule string, what found, drop string) {
 	now := s.now()
 	device := f.App.Device
 	addr := f.Dst.Unmap()
@@ -571,11 +573,11 @@ func (t *steps) locked(s *Sessions, policy int, f Flow, acts []action, list []ma
 	}
 	switch {
 	case win == nil:
-		return "", foundNone
+		return "", foundNone, ""
 	case win.drop:
-		return win.rule, foundDrop
+		return win.rule, foundDrop, win.dropType
 	}
-	return win.rule, foundRoute
+	return win.rule, foundRoute, ""
 }
 
 // ends: the action switches the session off or decides otherwise.
@@ -599,14 +601,14 @@ func (a action) apply(x *session, by string, now time.Time) *session {
 		return x
 	case same && x.permanent:
 		// A timed rule does not shorten a permanent session.
-		x.rule, x.at = a.rule, now
+		x.rule, x.dropType, x.at = a.rule, a.opts.Type, now
 		return x
 	}
 	ttl := a.opts.TTL
 	if ttl == 0 {
 		ttl = sessionTTL
 	}
-	return &session{rule: a.rule, by: by, drop: a.drop, permanent: a.opts.Permanent(), onLookup: a.opts.OnLookup, ttl: ttl, at: now, used: now}
+	return &session{rule: a.rule, by: by, drop: a.drop, dropType: a.opts.Type, permanent: a.opts.Permanent(), onLookup: a.opts.OnLookup, ttl: ttl, at: now, used: now}
 }
 
 // Looked applies the rules for a name a device looked up: names is the
@@ -665,21 +667,16 @@ func (t *steps) route() bool {
 	})
 }
 
-// notes says which options the rules have that this device does not
-// apply: share= with a device or group, type=pretend.
-func (t *steps) notes() (share, pretend bool) {
-	look := func(o match.Opts) {
-		share = share || slices.ContainsFunc(o.Share, func(v string) bool { return !strings.EqualFold(v, match.ShareGlobal) })
-		pretend = pretend || o.Type == match.TypePretend
+// shares says that a rule names a device or a group in share=, which this
+// device does not apply.
+func (t *steps) shares() bool {
+	named := func(o match.Opts) bool {
+		return slices.ContainsFunc(o.Share, func(v string) bool { return !strings.EqualFold(v, match.ShareGlobal) })
 	}
-	for _, st := range t.list {
+	return slices.ContainsFunc(t.list, func(st match.Step) bool {
 		if st.Drop != nil {
-			look(st.Drop.Opts)
-			continue
+			return named(st.Drop.Opts)
 		}
-		for _, b := range st.Route.Branches() {
-			look(b.Opts)
-		}
-	}
-	return share, pretend
+		return slices.ContainsFunc(st.Route.Branches(), func(b *match.Action) bool { return named(b.Opts) })
+	})
 }
