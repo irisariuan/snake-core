@@ -63,6 +63,13 @@ import (
 	"golang.zx2c4.com/wireguard/tun/netstack"
 )
 
+// Before anything uses OpenSSL.
+func init() { C.ovpn_no_openssl_conf() }
+
+// opensslConfRead: OpenSSL read a configuration file with fips=yes
+// (TestNoOpenSSLConf; a test file cannot use cgo).
+func opensslConfRead() bool { return C.ovpn_openssl_conf_read() != 0 }
+
 // Available reports whether this build can run OpenVPN tunnels.
 const Available = true
 
