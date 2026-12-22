@@ -3,6 +3,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -10,6 +11,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -263,25 +265,68 @@ func secureDir(dir string) error {
 		return err
 	}
 	open, why := foreign(p)
-	if why == nil && open {
-		// Opened up later, as Explorer does for one who clicks
-		// "Continue": closed again, with what is in it.
-		dacl, _, err := sd.DACL()
-		if err != nil {
-			return err
-		}
-		return windows.SetNamedSecurityInfo(dir, windows.SE_FILE_OBJECT,
-			windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION, nil, nil, dacl, nil)
-	}
-	if why == nil {
+	if why == nil && !open {
 		return nil
 	}
 	aside := dir + time.Now().Format(".2006-01-02-150405.old")
 	if err := os.Rename(dir, aside); err != nil {
-		return fmt.Errorf("%s is not safe to use (%v) and cannot be moved: %w", dir, why, err)
+		return fmt.Errorf("%s is not safe to use (%v) and cannot be moved: %w", dir, cmp.Or(why, errOpened), err)
 	}
-	fmt.Fprintf(os.Stderr, "snaked: %s is not used: %v; it is now %s\n", dir, why, aside)
-	return windows.CreateDirectory(p, sa) // fails if it is there again
+	if why != nil {
+		fmt.Fprintf(os.Stderr, "snaked: %s is not used: %v; it is now %s\n", dir, why, aside)
+	}
+	if err := windows.CreateDirectory(p, sa); err != nil { // fails if it is there again
+		return err
+	}
+	if why != nil {
+		return nil
+	}
+	// Ours, but opened up later, as Explorer does for one who clicks
+	// "Continue". Closing it would not be enough: whoever got in may own
+	// files in it, or hold them open. So its files are copied.
+	if err := copyFiles(aside, dir); err != nil {
+		os.RemoveAll(dir)
+		return errors.Join(fmt.Errorf("copy %s: %w", dir, err), os.Rename(aside, dir))
+	}
+	if err := os.RemoveAll(aside); err != nil {
+		fmt.Fprintf(os.Stderr, "snaked: %s holds tunnel keys and is open to others; remove it: %v\n", aside, err)
+	}
+	return nil
+}
+
+var errOpened = errors.New("others were let in")
+
+// copyFiles copies the folders and files of from into to, which is
+// empty. Links are left out, and none leads out of from.
+func copyFiles(from, to string) error {
+	root, err := os.OpenRoot(from)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	return fs.WalkDir(root.FS(), ".", func(name string, d fs.DirEntry, err error) error {
+		if err != nil || name == "." {
+			return err
+		}
+		dst := filepath.Join(to, filepath.FromSlash(name))
+		if d.IsDir() {
+			return os.Mkdir(dst, 0o700)
+		}
+		if !d.Type().IsRegular() {
+			return nil
+		}
+		in, err := root.Open(name)
+		if err != nil {
+			return err
+		}
+		defer in.Close()
+		out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		if err != nil {
+			return err
+		}
+		_, err = io.Copy(out, in)
+		return errors.Join(err, out.Close())
+	})
 }
 
 // foreign says why a folder is not one the installer made; nil when it

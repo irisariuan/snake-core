@@ -292,10 +292,15 @@ check "data folder: it was moved aside" (@(Get-Content "$PD.*.old\client.json") 
 "owner: $((Get-Acl $PD).Owner)"
 check "data folder: the administrators own it" ((Get-Acl $PD).Owner) "BUILTIN\Administrators"
 Set-Content "$PD\kept.txt" 'kept'
-# Explorer's "Continue" lets the person in: closed again, data kept.
+# Explorer's "Continue" lets the person in: closed again, data kept, and
+# a file they made in between is no longer theirs.
 icacls $PD /grant 'Users:(OI)(CI)F' | Out-Null
+Start-Process -FilePath "$env:SystemRoot\System32\cmd.exe" -Credential $CRED -WorkingDirectory "$env:SystemRoot\System32" -Wait -WindowStyle Hidden -ArgumentList "/c mkdir $PD\sub && echo theirs> $PD\sub\theirs.txt"
+check "data folder: an ordinary user gets into an opened one" "$((Get-Acl "$PD\sub\theirs.txt").Owner)" "$env:COMPUTERNAME\snaketest"
 check "data folder: ours stays at the next install" ("$(& "$BIN\snaked.exe" install -socket-owner $SID 2>&1)," + (Get-Content "$PD\kept.txt")) "installed and running,kept"
-check "data folder: closed again" (@((Get-Acl $PD).Access + (Get-Acl "$PD\kept.txt").Access | Where-Object { $_.IdentityReference -notmatch 'SYSTEM|Administrators' }).Count) 0
+check "data folder: files are the administrators'" ((Get-Acl "$PD\sub\theirs.txt").Owner) "BUILTIN\Administrators"
+check "data folder: the opened one is gone" (@(Get-Item "$PD.*.old").Count) 1
+check "data folder: closed again" (@((Get-Acl $PD).Access + (Get-Acl "$PD\kept.txt").Access + (Get-Acl "$PD\sub\theirs.txt").Access | Where-Object { $_.IdentityReference -notmatch 'SYSTEM|Administrators' }).Count) 0
 check "data folder: uninstall" (& "$BIN\snaked.exe" uninstall 2>&1) "removed"
 Remove-Item -Recurse -Force $PD, "$PD.*.old"
 $LINKED = Join-Path $BIN 'linked'
