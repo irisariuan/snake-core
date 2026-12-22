@@ -29,7 +29,8 @@ import (
 // devices' interface (their packets, into the adapter by the half
 // routes) and for the adapter (the capture's answers, back to them by
 // their network's route). No NAT is involved: the capture answers the
-// devices itself.
+// devices itself. The devices' interface is never the one this computer
+// reaches the Internet by (isReal).
 //
 // So that Windows fails closed, persistent Windows Filtering Platform
 // filters, in a sublayer of our own, stay when the helper dies (WFP
@@ -152,6 +153,19 @@ func sameIn(a, b winIn) bool {
 	return a.Lan == b.Lan && slices.Equal(a.Nets, b.Nets) && a.LUID == b.LUID && a.index == b.index && slices.Equal(a.own, b.own)
 }
 
+// isReal: luid is the interface the helper's own sockets are bound to.
+// Windows cannot forward there: with forwarding on, it sends this
+// computer's own packets by the routes as well, whatever interface or
+// address their socket names, so the helper's went back into the
+// adapter (seen on Windows Server 2025: a packet trace shows them there
+// with their time to live lowered, and not on the network. WeakHostSend
+// off, other routes, or FwpmConnectionPolicyAdd0 do not change it).
+func (w *win) isReal(luid winipcfg.LUID) bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return luid == w.real.luid
+}
+
 // Forward makes each interface's devices on its networks (IPv4) reach
 // the capture; none stops. Called again with the same arguments, it puts
 // back what was changed behind its back.
@@ -189,6 +203,9 @@ func (w *win) Forward(ins []ForwardIn) error {
 		}
 		if luid == w.luid {
 			return fmt.Errorf("%q cannot be the devices' interface", in.Lan)
+		}
+		if w.isReal(luid) {
+			return fmt.Errorf("Windows cannot forward devices on %s, the network this computer reaches the Internet by: its own direct connections would stop. Put the devices on another network card, or use a Mac or a Linux computer", in.Lan)
 		}
 		x := winIn{Lan: in.Lan, Nets: in.Nets, LUID: uint64(luid), index: uint32(ifc.Index)}
 		x.own = []netip.Addr{Addr4.Addr()}
