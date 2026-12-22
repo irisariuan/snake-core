@@ -11,6 +11,7 @@
 //	example.com                    a site (the router's domain rules)
 //	asn:13335                      a network number
 //	cidr:203.0.113.0/24            an address range (a bare address works too)
+//	!203.0.113.9                   an address left out (a range works too)
 //	app[tag=web;route=false]:/Applications/Safari.app
 //	                               an app with a name, only named here
 //	app[tag=web]:example.com       a site, for the apps with that name only
@@ -289,6 +290,12 @@ func Check(text string, o Options) Result {
 		case isAddress(match.StripComment(t)):
 			ln.Kind = Address
 			ln.Parts = append(ln.Parts, numberLine(l, lead, 0)...)
+		case isExcludedAddress(t):
+			ln.Kind = Address
+			ln.Parts = append(ln.Parts, excludedParts(l, lead)...)
+			if _, _, err := config.ExcludedAddress(t); err != nil {
+				ln.Error = "an address or range after the !, such as !203.0.113.0/24"
+			}
 		default:
 			ln.Kind = Site
 			ln.Parts = append(ln.Parts, siteParts(l, lead)...)
@@ -394,6 +401,28 @@ func isAddress(s string) bool {
 	}
 	_, err := config.ParsePrefix(s)
 	return err == nil
+}
+
+// isExcludedAddress: !address, !range, !cidr:... or !ip:...
+func isExcludedAddress(t string) bool {
+	_, ok, _ := config.ExcludedAddress(t)
+	return ok
+}
+
+// excludedParts colours the exclusion of an address at byte at of l.
+func excludedParts(l string, at int) []Part {
+	out := []Part{part(l, at, at+1, Negate)}
+	at++
+	for at < len(l) && (l[at] == ' ' || l[at] == '\t') {
+		at++
+	}
+	k := 0
+	for _, w := range []string{"cidr:", "ip:"} {
+		if hasFold(strings.ToLower(l[at:]), w) {
+			k = len(w)
+		}
+	}
+	return append(out, numberLine(l, at, k)...)
 }
 
 // part makes a Part from byte offsets of l.
@@ -503,6 +532,9 @@ func appSiteParts(l string, lead int) []Part {
 	rule := l[at:]
 	if isAddress(match.StripComment(rule)) {
 		return append(out, numberLine(l, at, 0)...)
+	}
+	if isExcludedAddress(rule) {
+		return append(out, excludedParts(l, at)...)
 	}
 	return append(out, siteParts(l, at)...)
 }

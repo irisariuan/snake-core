@@ -193,6 +193,10 @@ func ParseAppSite(line string) (AppSite, error) {
 		s.CIDR = p.String()
 		return s, nil
 	}
+	if _, ok, err := ExcludedAddress(rule); ok {
+		s.Domain = rule
+		return s, err
+	}
 	set, errs := match.Compile([]string{rule})
 	if len(errs) > 0 {
 		return s, errors.New(errs[0].Error)
