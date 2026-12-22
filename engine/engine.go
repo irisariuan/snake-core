@@ -124,6 +124,9 @@ type Engine struct {
 	pause Pause
 
 	names *names
+	// sessions is what the policies' if:, route: and drop[...]: rules
+	// remember between connections.
+	sessions *decide.Sessions
 	// devNames are names learned from lookups of the snakey server's
 	// devices, one cache per device. They are kept apart so that a
 	// device (which may ask any resolver it likes) cannot change how
@@ -170,6 +173,7 @@ func New(p Platform) *Engine {
 		dec:         decide.New(config.Default(), nil),
 		tunnels:     map[string]Tunnel{},
 		names:       newNames(50000),
+		sessions:    decide.NewSessions(),
 		devNames:    map[string]*names{},
 		recs:        make([]Record, 0, recordsKept),
 		DialTimeout: 10 * time.Second,
@@ -178,6 +182,9 @@ func New(p Platform) *Engine {
 		setCh:       make(chan struct{}),
 	}
 }
+
+// Sessions is what the policies' rules remember between connections.
+func (e *Engine) Sessions() *decide.Sessions { return e.sessions }
 
 // namesOf is the names an address was looked up by, as app sees them:
 // a device sees its own (devices') lookups first, then this computer's.
@@ -541,6 +548,7 @@ func (e *Engine) plan(f decide.Flow) route {
 	e.mu.RLock()
 	defer e.mu.RUnlock()
 	f.At = e.at
+	f.Sessions, f.Opening = e.sessions, f.Network != ""
 	// A connection to a device on the network this one is connected to
 	// goes there as it is, whatever the policies say. Such connections
 	// do not come here at all on the systems that can tell (the
@@ -813,6 +821,7 @@ func (e *Engine) tcp(app config.App, chain []string, dst netip.AddrPort, accept 
 		return
 	}
 	seq := e.record(rec)
+	defer e.sessions.Opened(app.Device, chain, dst.Addr()).Close()
 	// The program's side is watched for what it sends, the outside for
 	// a first answer.
 	w := &answerWatch{e: e, seq: seq}
@@ -978,6 +987,7 @@ func (e *Engine) UDP(src, dst netip.AddrPort, in net.Conn) {
 		in = &deviceFlow{in, e, dst.Addr()}
 	}
 	e.record(rec)
+	defer e.sessions.Opened(app.Device, chain, dst.Addr()).Close()
 	e.relayUDP(in, out)
 }
 
@@ -1236,6 +1246,10 @@ func (e *Engine) resolve(app config.App, server netip.AddrPort, network string, 
 			}
 			rec.Answers = append(rec.Answers, addr.String())
 		}
+		e.mu.RLock()
+		dec, at := e.dec, e.at
+		e.mu.RUnlock()
+		dec.Looked(e.sessions, app.Device, at, a.chain, a.addrs)
 	}
 	e.recordLookup(rec)
 	return resp
