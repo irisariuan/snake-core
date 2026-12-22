@@ -60,6 +60,9 @@ func (n *names) add(addr netip.Addr, chain []string, ttl time.Duration) {
 	addr = addr.Unmap()
 	e := nameEntry{names: chain, exp: now.Add(ttl)}
 	if old, ok := n.m[addr]; ok && !now.After(old.exp) {
+		if old.exp.After(e.exp) {
+			e.exp = old.exp
+		}
 		if old.names[0] == chain[0] {
 			e.others = old.others
 		} else {
@@ -107,7 +110,7 @@ func (n *names) getNamed(addr netip.Addr, name string) []string {
 	}
 	for _, o := range append([][]string{e.names}, e.others...) {
 		if strings.HasPrefix(o[0], name+".") {
-			return o
+			return append([]string{name}, o...)
 		}
 	}
 	return append([]string{name}, e.names...)

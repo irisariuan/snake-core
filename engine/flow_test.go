@@ -22,7 +22,7 @@ func TestNamesByName(t *testing.T) {
 	n.add(a, []string{"b.example", "edge.cdn.example"}, time.Minute)
 	want("a.example", "a.example", "edge.cdn.example")
 	want("b.example", "b.example", "edge.cdn.example")
-	want("nas", "nas.corp.example")
+	want("nas", "nas", "nas.corp.example")
 	want("new.example", "new.example", "b.example", "edge.cdn.example")
 	if got := n.get(a); got[0] != "b.example" {
 		t.Errorf("the last lookup: %v", got)
