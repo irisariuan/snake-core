@@ -881,7 +881,8 @@ func (d *Daemon) Records() []engine.Record {
 	return recs
 }
 
-// Test says where a connection would go, without making one.
+// Test says where a connection would go, without making one: at the
+// place the device is now.
 func (d *Daemon) Test(app config.App, name string, dst netip.Addr) (decide.Verdict, error) {
 	if name == "" && !dst.IsValid() && !app.Known() {
 		return decide.Verdict{}, fmt.Errorf("give a name, an address or an app")
@@ -889,15 +890,25 @@ func (d *Daemon) Test(app config.App, name string, dst netip.Addr) (decide.Verdi
 	d.mu.Lock()
 	cfg := d.cfg
 	d.mu.Unlock()
-	return testFlow(cfg, d.asn.prefixes, d.eng.Sessions(), app, name, dst), nil
+	return testFlow(cfg, d.asn.prefixes, d.eng.At(), d.eng.Sessions(), app, name, dst), nil
 }
 
-func testFlow(cfg *config.Config, asn decide.ASNPrefixes, s *decide.Sessions, app config.App, name string, dst netip.Addr) decide.Verdict {
-	f := decide.Flow{App: app, Dst: dst, Sessions: s}
+func testFlow(cfg *config.Config, asn decide.ASNPrefixes, at string, s *decide.Sessions, app config.App, name string, dst netip.Addr) decide.Verdict {
+	f := decide.Flow{At: at, App: app, Dst: dst, Sessions: s}
 	if name != "" {
 		f.Names = []string{name}
 	}
-	return decide.New(cfg, asn).Decide(f)
+	v := decide.New(cfg, asn).Decide(f)
+	// "The router decides" goes out as it is (ActionDirect), but it is
+	// the router's rules that say where: not the same answer.
+	if v.Matched && v.Action == config.ActionDirect {
+		for _, p := range cfg.Policies {
+			if p.ID == v.Policy && cfg.PlaceOf(cfg.Effective(p), at).Action == config.PlaceRouterDecides {
+				v.Action = config.ActionRouter
+			}
+		}
+	}
+	return v
 }
 
 // running is a tunnel the daemon started.

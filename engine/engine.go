@@ -379,6 +379,14 @@ func (e *Engine) SetHome(at string, routes map[string]RouterRoute) {
 	e.mu.Unlock()
 }
 
+// At is the key of the saved router whose network the device is on, "" for
+// none.
+func (e *Engine) At() string {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return e.at
+}
+
 // HomeWait is how long new connections wait for the answer to "is this
 // network home?" after AwaitHome.
 var HomeWait = 3 * time.Second
