@@ -185,7 +185,7 @@ func (v *serverView) show(text func()) error {
 	if c, ok := m["config"].(map[string]any); ok {
 		delete(c, "ws_path")
 	}
-	return show(m, nil)
+	return show(cleanValue(m), nil)
 }
 
 func (v *serverView) print() {
@@ -528,8 +528,9 @@ func invite() error {
 	case v.Status.Invite == "":
 		return errors.New(firstOf(v.Status.InviteError, v.Status.Error, "the server has no invite yet"))
 	}
-	return show(map[string]string{"invite": v.Status.Invite}, func() {
-		fmt.Println(v.Status.Invite)
+	inv := clean(v.Status.Invite)
+	return show(map[string]string{"invite": inv}, func() {
+		fmt.Println(inv)
 		fmt.Fprintln(os.Stderr, "Only devices you added can connect with it. Keep it private all the same.")
 	})
 }
@@ -842,7 +843,7 @@ func writeProfile(vpn, name, host, file string, on bool, stop <-chan os.Signal) 
 		// The helper refuses only what it did not add; without an answer
 		// of its own, the client may be there.
 		var e *apiError
-		if errors.As(err, &e) {
+		if errors.As(err, &e) && e.code != http.StatusBadGateway { // 502: another computer's answer was lost
 			return err
 		}
 		if now, rerr := getServer(); rerr == nil && nameTaken(now.Config, name) != nil {
@@ -895,6 +896,45 @@ func tunnelName(name string) string {
 
 // --- pairing by icons
 
+// typed is a line and when it was typed.
+type typed struct {
+	text string
+	at   time.Time
+}
+
+// readLines reads in until it ends.
+func readLines(in io.Reader) <-chan typed {
+	lines := make(chan typed, 64)
+	go func() {
+		defer close(lines)
+		r := bufio.NewReader(in)
+		for {
+			l, err := r.ReadString('\n')
+			if l != "" {
+				select {
+				case lines <- typed{l, time.Now()}:
+				default: // far more than answers: not a person
+				}
+			}
+			if err != nil {
+				return
+			}
+		}
+	}()
+	return lines
+}
+
+// yesOrNo reads an answer; ok is false for anything else.
+func yesOrNo(s string) (yes, ok bool) {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "yes", "y":
+		return true, true
+	case "no", "n":
+		return false, true
+	}
+	return false, false
+}
+
 type pairReply struct {
 	ID    string `json:"id"`
 	State string `json:"state"`
@@ -922,27 +962,31 @@ func pairDevice(args []string) error {
 	if len(pos) != 0 {
 		return errors.New("name the device with -name")
 	}
-	stop := make(chan os.Signal, 1)
-	signal.Notify(stop, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
-	defer signal.Stop(stop)
-	return pairWith(strings.TrimSpace(*name), os.Stdin, stop)
+	stop, end := stopSignals()
+	defer end()
+	return pairWith(serverPairing, strings.TrimSpace(*name), os.Stdin, stop)
 }
+
+// pairing is what a wait for a device is for.
+type pairing struct{ path, intro, done string }
+
+var serverPairing = pairing{"/v1/server/pair", "In its Snake app, choose to pair with a server by icons.", "paired"}
 
 // pairWith runs one pairing: it shows where devices reach this computer,
 // then the icons, and passes on whether they match. in is read from the
 // start and each line's time kept, so a line typed before the icons are
 // shown answers nothing.
-func pairWith(name string, in io.Reader, stop <-chan os.Signal) error {
+func pairWith(p pairing, name string, in io.Reader, stop <-chan os.Signal) error {
 	say := io.Writer(os.Stdout)
 	if *asJSON {
 		say = os.Stderr
 	}
 	var st pairReply
-	if err := call("POST", "/v1/server/pair", map[string]string{"name": name}, &st); err != nil {
+	if err := call("POST", p.path, map[string]string{"name": name}, &st); err != nil {
 		return err
 	}
 	id := st.ID
-	path := "/v1/server/pair/" + url.PathEscape(id)
+	path := p.path + "/" + url.PathEscape(id)
 	over := false
 	defer func() {
 		if !over {
@@ -950,29 +994,8 @@ func pairWith(name string, in io.Reader, stop <-chan os.Signal) error {
 		}
 	}()
 
-	type line struct {
-		text string
-		at   time.Time
-	}
-	lines := make(chan line, 64)
-	go func() {
-		defer close(lines)
-		r := bufio.NewReader(in)
-		for {
-			l, err := r.ReadString('\n')
-			if l != "" {
-				select {
-				case lines <- line{l, time.Now()}:
-				default: // far more than answers: not a person
-				}
-			}
-			if err != nil {
-				return
-			}
-		}
-	}()
-
-	fmt.Fprintln(say, "Waiting for a device. In its Snake app, choose to pair with a server by icons.")
+	lines := readLines(in)
+	fmt.Fprintln(say, "Waiting for a device. "+p.intro)
 	if len(st.Addresses) > 0 {
 		if st.Nearby {
 			fmt.Fprintln(say, "If it does not list this computer, type one of these addresses there:")
@@ -1014,7 +1037,7 @@ func pairWith(name string, in io.Reader, stop <-chan os.Signal) error {
 			}
 		case "done":
 			over = true
-			return show(st, func() { fmt.Println("paired:", clean(st.Device)) })
+			return show(st, func() { fmt.Println(p.done+":", clean(st.Device)) })
 		case "failed", "canceled":
 			over = true
 			return errors.New(firstOf(st.Error, "pairing stopped"))
@@ -1035,12 +1058,8 @@ func pairWith(name string, in io.Reader, stop <-chan os.Signal) error {
 			if !asked || answered || stopping || !l.at.After(askedAt) {
 				continue
 			}
-			var match bool
-			switch strings.ToLower(strings.TrimSpace(l.text)) {
-			case "yes", "y":
-				match = true
-			case "no", "n":
-			default:
+			match, ok := yesOrNo(l.text)
+			if !ok {
 				fmt.Fprint(say, "Write yes or no: ")
 				continue
 			}
@@ -1048,7 +1067,7 @@ func pairWith(name string, in io.Reader, stop <-chan os.Signal) error {
 			if err := call("POST", path+"/answer", map[string]bool{"match": match}, &st); err != nil {
 				// The device may have gone just before: the state says why.
 				var now pairReply
-				if call("GET", "/v1/server/pair", nil, &now) != nil || now.ID != id || (now.State != "failed" && now.State != "canceled") {
+				if call("GET", p.path, nil, &now) != nil || now.ID != id || (now.State != "failed" && now.State != "canceled") {
 					return err
 				}
 				st = now
@@ -1058,7 +1077,7 @@ func pairWith(name string, in io.Reader, stop <-chan os.Signal) error {
 			}
 		case <-tick.C:
 			var now pairReply
-			if err := call("GET", "/v1/server/pair", nil, &now); err != nil {
+			if err := call("GET", p.path, nil, &now); err != nil {
 				if bad++; bad < 5 {
 					continue
 				}
