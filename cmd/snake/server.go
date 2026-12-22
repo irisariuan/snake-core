@@ -46,7 +46,7 @@ const serverUsage = `snake server: let other devices use this computer as their 
       openvpn-port=N, openvpn-tcp=, openvpn-network=
       wireguard-port=N, wireguard-network=
       awake=                         keep this computer awake while it serves
-  snake server pair [-name N]        add a device by matching icons
+  snake server pair [-name N]        add a device: shows icons to enter on it
   snake server add <device code or pin> [-name N] [-mamba-key K]
                                      add a device by the code it shows
   snake server add <IP address> -name N
@@ -947,18 +947,34 @@ func yesOrNo(s string) (yes, ok bool) {
 	return false, false
 }
 
+type pairIcon struct {
+	N    int    `json:"n"`
+	Name string `json:"name"`
+}
+
+func sayPairIcons(w io.Writer, icons []pairIcon) {
+	for i, ic := range icons {
+		fmt.Fprintf(w, "  %d. %s\n", i+1, ic.Name)
+	}
+}
+
 type pairReply struct {
 	ID    string `json:"id"`
 	State string `json:"state"`
-	Icons []struct {
-		N    int    `json:"n"`
-		Name string `json:"name"`
-	} `json:"icons,omitempty"`
-	From      string   `json:"from,omitempty"`
-	Device    string   `json:"device,omitempty"`
-	Error     string   `json:"error,omitempty"`
-	Addresses []string `json:"addresses,omitempty"`
-	Nearby    bool     `json:"nearby"`
+	// Enter: icons to enter on the device (a wait), or that this side
+	// enters them (a join, where it is true).
+	Enter json.RawMessage `json:"enter,omitempty"`
+	Older *struct {
+		From  string     `json:"from"`
+		Icons []pairIcon `json:"icons"`
+	} `json:"older,omitempty"`
+	OlderRefused bool       `json:"older_refused,omitempty"`
+	Icons        []pairIcon `json:"icons,omitempty"`
+	From         string     `json:"from,omitempty"`
+	Device       string     `json:"device,omitempty"`
+	Error        string     `json:"error,omitempty"`
+	Addresses    []string   `json:"addresses,omitempty"`
+	Nearby       bool       `json:"nearby"`
 }
 
 // pairPoll is how often the pairing's state is read.
@@ -984,17 +1000,19 @@ type pairing struct{ path, intro, done string }
 
 var serverPairing = pairing{"/v1/server/pair", "In its Snake app, choose to pair with a server by icons.", "paired"}
 
-// pairWith runs one pairing: it shows where devices reach this computer,
-// then the icons, and passes on whether they match. in is read from the
-// start and each line's time kept, so a line typed before the icons are
-// shown answers nothing.
+// pairWith runs one pairing: it shows where devices reach this computer
+// and the icons to enter there. For a device of an older version, which
+// shows icons to compare, it asks first whether to (the helper has not
+// checked anything about it) and then whether they match; with an older
+// helper that is the only way. in is read from the start and each line's
+// time kept, so a line typed before a question is asked answers nothing.
 func pairWith(p pairing, name string, in io.Reader, stop <-chan os.Signal) error {
 	say := io.Writer(os.Stdout)
 	if *asJSON {
 		say = os.Stderr
 	}
 	var st pairReply
-	if err := call("POST", p.path, map[string]string{"name": name}, &st); err != nil {
+	if err := call("POST", p.path, map[string]any{"name": name, "enter": true}, &st); err != nil {
 		return err
 	}
 	id := st.ID
@@ -1018,10 +1036,32 @@ func pairWith(p pairing, name string, in io.Reader, stop <-chan os.Signal) error
 			fmt.Fprintln(say, "  "+a)
 		}
 	}
+	var enter []pairIcon
+	json.Unmarshal(st.Enter, &enter) // absent: an older helper
+	if len(enter) > 0 {
+		fmt.Fprintln(say, "Enter these icons on the device, in this order:")
+		sayPairIcons(say, enter)
+	}
 	tick := time.NewTicker(pairPoll)
 	defer tick.Stop()
-	var askedAt time.Time
-	asked, answered, ended, stopping, bad := false, false, false, false, 0
+	const (
+		none    = iota
+		wanted  // compare icons with the older device at all?
+		same    // are they the same?
+		settled // nothing more to ask
+	)
+	question, askedAt := none, time.Time{}
+	ask := func(q int, text string) {
+		question, askedAt = q, time.Now()
+		fmt.Fprint(say, text)
+	}
+	askSame := func(from string, icons []pairIcon) {
+		fmt.Fprintf(say, "\nA device connected from %s. Compare these icons with the ones it shows, in order:\n", from)
+		sayPairIcons(say, icons)
+		ask(same, "Are they the same? [yes/no] ")
+		askedAt = time.Now()
+	}
+	ended, stopping, refused, bad := false, false, false, 0
 	// cancel asks the helper to stop. A device that is being added just
 	// then stays added, so the outcome is still waited for.
 	cancel := func() error {
@@ -1030,17 +1070,28 @@ func pairWith(p pairing, name string, in io.Reader, stop <-chan os.Signal) error
 	}
 	for {
 		switch st.State {
-		case "icons":
-			if !asked {
-				asked = true
-				fmt.Fprintf(say, "\nA device connected from %s. Compare these icons with the ones it shows, in order:\n", st.From)
-				for i, ic := range st.Icons {
-					fmt.Fprintf(say, "  %d. %s\n", i+1, ic.Name)
-				}
-				fmt.Fprint(say, "Are they the same? [yes/no] ")
-				askedAt = time.Now()
+		case "waiting":
+			if st.OlderRefused && !refused {
+				refused = true
+				fmt.Fprintln(say, "\nA device with an older version was turned away: to compare icons with it, stop and start again.")
 			}
-			if ended && !answered && !stopping {
+			switch {
+			case st.Older != nil && question == none:
+				fmt.Fprintf(say, "\nA device with an older version connected from %s. It cannot take the icons above.\n", st.Older.From)
+				ask(wanted, "Compare other icons with it instead? Say no if it is not yours. [yes/no] ")
+			case st.Older == nil && (question == wanted || question == same):
+				question = settled // one older device per wait
+				fmt.Fprintln(say, "\nThat device has gone. The icons above can still be entered.")
+			}
+			if ended && (question == wanted || question == same) && !stopping {
+				question = settled
+				fmt.Fprintln(say, "no answer")
+			}
+		case "icons": // an older helper
+			if question == none {
+				askSame(st.From, st.Icons)
+			}
+			if ended && question == same && !stopping {
 				fmt.Fprintln(say, "no answer")
 				if err := cancel(); err != nil {
 					return err
@@ -1067,24 +1118,36 @@ func pairWith(p pairing, name string, in io.Reader, stop <-chan os.Signal) error
 				lines, ended = nil, true
 				continue
 			}
-			if !asked || answered || stopping || !l.at.After(askedAt) {
+			if question != wanted && question != same || stopping || !l.at.After(askedAt) {
 				continue
 			}
-			match, ok := yesOrNo(l.text)
+			yes, ok := yesOrNo(l.text)
 			if !ok {
 				fmt.Fprint(say, "Write yes or no: ")
 				continue
 			}
-			answered = true
-			if err := call("POST", path+"/answer", map[string]bool{"match": match}, &st); err != nil {
+			if question == wanted {
+				question = settled
+				if yes && st.Older != nil {
+					askSame(st.Older.From, st.Older.Icons)
+				} else {
+					fmt.Fprintln(say, "Still waiting for the icons above to be entered.")
+				}
+				continue
+			}
+			question = settled
+			if err := call("POST", path+"/answer", map[string]bool{"match": yes}, &st); err != nil {
 				// The device may have gone just before: the state says why.
 				var now pairReply
-				if call("GET", p.path, nil, &now) != nil || now.ID != id || (now.State != "failed" && now.State != "canceled") {
+				if call("GET", p.path, nil, &now) != nil || now.ID != id || now.State == "icons" {
 					return err
 				}
 				st = now
+				if st.State == "waiting" {
+					fmt.Fprintln(say, "That device has gone. The icons above can still be entered.")
+				}
 			}
-			if match && st.State == "other" {
+			if yes && st.State == "other" {
 				fmt.Fprintln(say, "Now confirm on the device.")
 			}
 		case <-tick.C:

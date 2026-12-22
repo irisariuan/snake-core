@@ -111,7 +111,7 @@ func TestServerPairsDeviceByIcons(t *testing.T) {
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		j, err := snakey.Join(ctx, d.pairListen, device, nil)
+		j, err := snakey.Join(ctx, d.pairListen, snakey.JoinOptions{Name: device, Enter: true})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -124,7 +124,7 @@ func TestServerPairsDeviceByIcons(t *testing.T) {
 			err error
 		}
 		done := make(chan res, 1)
-		go func() { p, err := j.Answer(true); done <- res{p, err} }()
+		go func() { p, err := j.Answer(snakey.Verdict{Match: true}); done <- res{p, err} }()
 		status("/v1/server/pair/"+st.ID+"/answer", `{"match":`+map[bool]string{true: "true", false: "false"}[match]+`}`)
 		r := <-done
 		if match {
@@ -191,17 +191,35 @@ func TestServerPairsDeviceByIcons(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	j, err := snakey.Join(ctx, d.pairListen, "tablet", nil)
+	j, err := snakey.Join(ctx, d.pairListen, snakey.JoinOptions{Name: "tablet"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	waitState(snakey.PairIcons)
-	if _, err := j.Answer(false); err == nil {
+	if _, err := j.Answer(snakey.Verdict{}); err == nil {
 		t.Fatal("no on the device paired anyway")
 	}
 	if got := waitState(snakey.PairFailed); !strings.Contains(got.Error, "device said") {
 		t.Fatalf("after the device's no: %+v", got)
 	}
+
+	// An app that shows icons to enter says so; the device's person enters
+	// them, and nobody answers here.
+	st = status("/v1/server/pair", `{"enter":true}`)
+	if len(st.Enter) != snakey.PairCount {
+		t.Fatalf("no icons to enter: %+v", st)
+	}
+	if j, err = snakey.Join(ctx, d.pairListen, snakey.JoinOptions{Name: "watch", Enter: true}); err != nil {
+		t.Fatal(err)
+	}
+	var enter snakey.Verdict
+	for _, i := range st.Enter {
+		enter.Icons = append(enter.Icons, i.N)
+	}
+	if p, err := j.Answer(enter); err != nil || p.Listed != "watch" {
+		t.Fatalf("entered: %+v, %v", p, err)
+	}
+	waitState(snakey.PairDone)
 
 	// Remote names are cleaned: control and bidi characters are not kept.
 	if goodName("two\u2028lines") || goodName("evil\u202eexe") || goodName("a\x00b") || !goodName("Ann's iPhone") {
