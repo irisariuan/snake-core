@@ -124,7 +124,7 @@ func controlCmd(args []string) error {
 		if err := call("DELETE", "/v1/control/controllers/"+url.PathEscape(rest[0]), nil, &v); err != nil {
 			return err
 		}
-		return show(v, func() { fmt.Println("removed:", clean(rest[0])) })
+		return show(v, func() { fmt.Println("removed:", line(rest[0])) })
 	case "help", "-h", "--help":
 		fmt.Fprint(os.Stderr, controlUsage)
 		return nil
@@ -134,13 +134,13 @@ func controlCmd(args []string) error {
 
 func (v *controlView) print() {
 	if v.FileError != "" {
-		fmt.Println("the settings cannot be read:", clean(v.FileError))
+		fmt.Println("the settings cannot be read:", line(v.FileError))
 	}
 	switch {
 	case !v.On:
 		fmt.Println("no device may manage this computer (snake control on)")
 	case v.Status.Error != "":
-		fmt.Println("on, but not running:", clean(v.Status.Error))
+		fmt.Println("on, but not running:", line(v.Status.Error))
 	default:
 		fmt.Printf("on: paired devices on your network may manage this computer, its tunnels' keys and activity included (TCP port %d)\n", v.Port)
 	}
@@ -156,7 +156,7 @@ func (v *controlView) print() {
 				seen = s.At.Local().Format("2006-01-02 15:04") + " from " + s.From
 			}
 		}
-		fmt.Fprintf(w, "%s\t%s\t%s\n", clean(c.Name), c.Added.Local().Format("2006-01-02"), clean(seen))
+		fmt.Fprintf(w, "%s\t%s\t%s\n", line(c.Name), c.Added.Local().Format("2006-01-02"), line(seen))
 	}
 	w.Flush()
 }
@@ -194,7 +194,7 @@ func computersCmd(args []string) error {
 			w := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
 			fmt.Fprintln(w, "COMPUTER\tADDRESS\tID")
 			for _, c := range all {
-				fmt.Fprintf(w, "%s\t%s\t%s\n", clean(c.Name), clean(c.Addr), c.ID)
+				fmt.Fprintf(w, "%s\t%s\t%s\n", line(c.Name), line(c.Addr), c.ID)
 			}
 			w.Flush()
 		})
@@ -208,7 +208,7 @@ func computersCmd(args []string) error {
 				fmt.Println("no computer waits for a device (there: snake control pair)")
 			}
 			for _, n := range all {
-				fmt.Printf("%s  %s\n", n.Addr, clean(n.Name))
+				fmt.Printf("%s  %s\n", n.Addr, line(n.Name))
 			}
 		})
 	case "pair":
@@ -241,7 +241,7 @@ func computersCmd(args []string) error {
 				where = all[0].Addr
 			default:
 				for _, n := range all {
-					fmt.Fprintf(os.Stderr, "%s  %s\n", n.Addr, clean(n.Name))
+					fmt.Fprintf(os.Stderr, "%s  %s\n", n.Addr, line(n.Name))
 				}
 				return errors.New("several computers wait for a device: give the address of one")
 			}
@@ -265,7 +265,7 @@ func computersCmd(args []string) error {
 		if err := call("PUT", "/v1/computers/"+url.PathEscape(c.ID), map[string]string{field: v}, &c); err != nil {
 			return err
 		}
-		return show(c, func() { fmt.Println(clean(c.Name), "at", clean(c.Addr)) })
+		return show(c, func() { fmt.Println(line(c.Name), "at", line(c.Addr)) })
 	case "remove":
 		if len(rest) != 1 {
 			return errors.New("name one computer")
@@ -279,7 +279,7 @@ func computersCmd(args []string) error {
 			return err
 		}
 		return show(all, func() {
-			fmt.Println("removed:", clean(c.Name))
+			fmt.Println("removed:", line(c.Name))
 			fmt.Println("(it still lists this one: remove it there too with snake control remove)")
 		})
 	case "help", "-h", "--help":
@@ -298,7 +298,7 @@ func nearbyComputers() ([]nearbyComputer, error) {
 	var all []nearbyComputer
 	err := call("GET", "/v1/computers/nearby", nil, &all)
 	for i := range all { // anyone on the network can send these
-		all[i].Name = clean(all[i].Name)
+		all[i].Name = line(all[i].Name)
 	}
 	return all, err
 }
@@ -400,8 +400,8 @@ func joinComputer(where, name string, in io.Reader, stop <-chan os.Signal) error
 					return c.err
 				}
 				return show(c.computer, func() {
-					fmt.Println("paired:", clean(c.Name))
-					fmt.Printf("try: snake -on %q status\n", clean(c.Name))
+					fmt.Println("paired:", line(c.Name))
+					fmt.Printf("try: snake -on %q status\n", line(c.Name))
 				})
 			case <-stop:
 				return errors.New("stopped waiting; if it is confirmed there, the computers are still paired (snake computers)")
@@ -433,7 +433,7 @@ func policySwitches() error {
 			if p.FolderOff {
 				on += " (its folder is off)"
 			}
-			fmt.Fprintf(w, "%d\t%s\t%s\t%s\n", p.ID, clean(p.Name), on, clean(p.Text))
+			fmt.Fprintf(w, "%d\t%s\t%s\t%s\n", p.ID, line(p.Name), on, line(p.Text))
 		}
 		w.Flush()
 	})
@@ -466,7 +466,7 @@ func switchPolicy(which string, on bool) error {
 		return err
 	}
 	return show(all, func() {
-		fmt.Printf("%s: %s\n", clean(found[0].Name), map[bool]string{true: "on", false: "off"}[on])
+		fmt.Printf("%s: %s\n", line(found[0].Name), map[bool]string{true: "on", false: "off"}[on])
 	})
 }
 

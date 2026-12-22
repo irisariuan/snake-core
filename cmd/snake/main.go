@@ -295,6 +295,9 @@ func clean(s string) string {
 	}, s)
 }
 
+// line is s clean and in one line, for a name in a table or a sentence.
+func line(s string) string { return strings.ReplaceAll(clean(s), "\n", "?") }
+
 // escaped is JSON with what a terminal would act on written as \u, so it
 // is still the same JSON.
 func escaped(s string) string {
@@ -350,12 +353,21 @@ func shows(r rune) bool { return unicode.IsPrint(r) || unicode.Is(unicode.Zs, r)
 // show prints v as JSON with -json, otherwise runs text.
 func show(v any, text func()) error {
 	if *asJSON {
-		enc := json.NewEncoder(os.Stdout)
-		enc.SetIndent("", "  ")
-		return enc.Encode(v)
+		return printJSON(v, "  ")
 	}
 	text()
 	return nil
+}
+
+func printJSON(v any, indent string) error {
+	var b strings.Builder
+	enc := json.NewEncoder(&b)
+	enc.SetIndent("", indent)
+	if err := enc.Encode(v); err != nil {
+		return err
+	}
+	_, err := os.Stdout.WriteString(escaped(b.String()))
+	return err
 }
 
 type tunnelState struct {
@@ -422,7 +434,7 @@ func status() error {
 				m += ", away from home"
 			}
 		}
-		fmt.Println("mode:", clean(m))
+		fmt.Println("mode:", line(m))
 		if !s.OpenVPN {
 			fmt.Println("this helper has no OpenVPN")
 		}
@@ -435,7 +447,7 @@ func status() error {
 				s.Stats.Direct, s.Stats.Tunnel, s.Stats.Blocked, s.Stats.Failed, s.Stats.DNS)
 		}
 		for _, u := range s.Unsupported {
-			fmt.Println("not supported here:", clean(u))
+			fmt.Println("not supported here:", line(u))
 		}
 	})
 }
@@ -462,7 +474,7 @@ func printTunnelStates(ts []tunnelState) {
 		case t.LastHandshake == nil:
 			state = "waiting for the server"
 		}
-		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", clean(config.Tunnel{Name: t.Name, Type: t.Type}.Label()), clean(t.ID), clean(state), bytesText(t.Rx), bytesText(t.Tx))
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", line(config.Tunnel{Name: t.Name, Type: t.Type}.Label()), line(t.ID), line(state), bytesText(t.Rx), bytesText(t.Tx))
 	}
 	w.Flush()
 }
@@ -520,11 +532,11 @@ func lacks(known, there any) bool {
 	case map[string]any:
 		k, _ := known.(map[string]any)
 		for name, v := range t {
-			if lacks(k[name], v) {
+			// An off or an empty one counts: left out may mean on.
+			if kv, ok := k[name]; !ok && v != nil && !empty(v) || ok && lacks(kv, v) {
 				return true
 			}
 		}
-		return false
 	case []any:
 		k, _ := known.([]any)
 		for i, v := range t {
@@ -532,11 +544,15 @@ func lacks(known, there any) bool {
 				return true
 			}
 		}
-		return false
-	case nil:
-		return false
 	}
-	return known == nil && there != "" && there != false && there != 0.0
+	return false
+}
+
+// empty: a list or an object with nothing in it.
+func empty(v any) bool {
+	l, isList := v.([]any)
+	m, isMap := v.(map[string]any)
+	return isList && len(l) == 0 || isMap && len(m) == 0
 }
 
 // putConfig saves what getConfig read, changed; it is refused if the
@@ -564,7 +580,7 @@ func mode(args []string) error {
 		return err
 	}
 	if len(args) == 0 {
-		fmt.Println(clean(cfg.Mode))
+		fmt.Println(line(cfg.Mode))
 		return nil
 	}
 	if args[0] != config.ModeIsolated && args[0] != config.ModeConnected {
@@ -600,8 +616,8 @@ func policies() error {
 					tuns = append(tuns, id)
 				}
 			}
-			fmt.Fprintf(w, "%d\t%s\t%s\t%s\t%s\t%s\t%d\n", p.ID, clean(p.Name), yesNo(p.Enabled), action,
-				clean(firstOf(strings.Join(tuns, ", "), "-")), yesNo(config.On(p.KillSwitch)), rules)
+			fmt.Fprintf(w, "%d\t%s\t%s\t%s\t%s\t%s\t%d\n", p.ID, line(p.Name), yesNo(p.Enabled), action,
+				line(firstOf(strings.Join(tuns, ", "), "-")), yesNo(config.On(p.KillSwitch)), rules)
 		}
 		w.Flush()
 	})
@@ -647,14 +663,14 @@ func enable(args []string, on bool) error {
 		case !on && has:
 			prof.Policies = slices.DeleteFunc(prof.Policies, func(id int) bool { return id == cfg.Policies[i].ID })
 		}
-		where = " in profile " + prof.Name
+		where = " in profile " + line(prof.Name)
 	} else {
 		cfg.Policies[i].Enabled = on
 	}
 	if err := putConfig(cfg); err != nil {
 		return err
 	}
-	fmt.Printf("%s: %s%s\n", clean(cfg.Policies[i].Name), map[bool]string{true: "on", false: "off"}[on], where)
+	fmt.Printf("%s: %s%s\n", line(cfg.Policies[i].Name), map[bool]string{true: "on", false: "off"}[on], where)
 	return nil
 }
 
@@ -757,7 +773,7 @@ func addTunnel(t config.Tunnel) error {
 	if err := putConfig(cfg); err != nil {
 		return err
 	}
-	fmt.Printf("added tunnel %s, id %s; use it in a policy from the Snake app\n", clean(t.Label()), t.ID)
+	fmt.Printf("added tunnel %s, id %s; use it in a policy from the Snake app\n", line(t.Label()), t.ID)
 	return nil
 }
 
@@ -910,7 +926,7 @@ func remove(args []string) error {
 	if err := putConfig(cfg); err != nil {
 		return err
 	}
-	fmt.Println("removed", clean(t.Label()))
+	fmt.Println("removed", line(t.Label()))
 	return nil
 }
 
@@ -978,11 +994,11 @@ func activity(args []string) error {
 		first = false
 		for _, r := range fresh {
 			if *asJSON {
-				json.NewEncoder(os.Stdout).Encode(r)
+				printJSON(r, "")
 				continue
 			}
 			fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n", r.Time.Local().Format("15:04:05"), pidText(r.App.PID),
-				clean(appName(r)), clean(firstOf(r.Name, r.Dst)), clean(went(r, names)), clean(firstOf(r.Verdict.PolicyName, "-")))
+				line(appName(r)), line(firstOf(r.Name, r.Dst)), line(went(r, names)), line(firstOf(r.Verdict.PolicyName, "-")))
 		}
 		w.Flush()
 		if !*follow {
@@ -1072,9 +1088,9 @@ func test(args []string) error {
 			fmt.Println("no policy matches: it goes out directly")
 			return
 		}
-		fmt.Printf("policy %s (rule %s): %s", clean(v.PolicyName), clean(firstOf(v.Rule, "-")), v.Action)
+		fmt.Printf("policy %s (rule %s): %s", line(v.PolicyName), line(firstOf(v.Rule, "-")), v.Action)
 		if len(v.Tunnels) > 0 {
-			fmt.Printf(" through %s", clean(strings.Join(v.Tunnels, ", then ")))
+			fmt.Printf(" through %s", line(strings.Join(v.Tunnels, ", then ")))
 		}
 		if v.KillSwitch {
 			fmt.Print(", kill switch on")

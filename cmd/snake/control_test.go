@@ -280,13 +280,18 @@ func TestSettingsOfAnotherComputer(t *testing.T) {
 
 func TestNamesShownHere(t *testing.T) {
 	startLog(t, map[string]string{
-		"GET /v1/config": `{"version":1,"mode":"isolated","policies":[{"id":1,"name":"P\u001b]0;x\u0007"}],"tunnels":[{"id":"h","name":"H\u001b[2J","type":"snakey","conf":"{}"}]}`,
+		"GET /v1/config": `{"version":1,"mode":"isolated","policies":[{"id":1,"name":"P\u001b]0;x\u0007\nQ\u009b"}],"tunnels":[{"id":"h","name":"H\u001b[2J","type":"snakey","conf":"{}"}]}`,
 		"GET /v1/status": `{"tunnels":[{"id":"h","name":"H\u001b[2J","type":"snakey"}]}`,
 	})
 	for _, c := range []string{"policies", "tunnels", "status"} {
-		if out, err := snake(t, c); err != nil || strings.Contains(out, "\x1b") || !strings.Contains(out, "?") {
+		if out, err := snake(t, c); err != nil || strings.Contains(out, "\x1b") || !strings.Contains(out, "?") || strings.Contains(out, "\nQ") {
 			t.Errorf("%s: %v %q", c, err, out)
 		}
+	}
+	*asJSON = true
+	defer func() { *asJSON = false }()
+	if out, err := snake(t, "policies"); err != nil || strings.Contains(out, "\u009b") {
+		t.Errorf("as JSON: %v %q", err, out)
 	}
 }
 
@@ -305,14 +310,21 @@ func TestNewerSettingsOfAnotherComputer(t *testing.T) {
 	*onName = "desk"
 	// A newer Snake there: what this one does not know is not removed, and
 	// a file goes as it is.
-	newer := `{"version":1,"mode":"isolated","revision":"r-2","tunnels":[],"policies":[{"id":1,"name":"P","enabled":true,"shield":true}]}`
-	calls := startLog(t, map[string]string{
+	settings := func(more string) string {
+		return `{"version":1,"mode":"isolated","revision":"r-2","tunnels":[],"policies":[{"id":1,"name":"P","enabled":true` + more + `}]}`
+	}
+	newer := settings(`,"shield":true`)
+	answers := map[string]string{
 		"GET /v1/computers":        `[{"id":"a1","name":"Desk"}]`,
 		"GET /v1/remote/a1/config": newer,
 		"PUT /v1/remote/a1/config": `{}`,
-	})
-	if _, err := snake(t, "mode", "connected"); err == nil || !strings.Contains(err.Error(), "update Snake on this computer") {
-		t.Errorf("a newer one: %v", err)
+	}
+	calls := startLog(t, answers)
+	for _, more := range []string{`,"shield":true`, `,"shield":false`, `,"at2":0`, `,"groups":{"Office":""}`} {
+		answers["GET /v1/remote/a1/config"] = settings(more)
+		if _, err := snake(t, "mode", "connected"); err == nil || !strings.Contains(err.Error(), "update Snake on this computer") {
+			t.Errorf("a newer one with %s: %v", more, err)
+		}
 	}
 	file := t.TempDir() + "/c.json"
 	os.WriteFile(file, []byte(newer), 0o600)
