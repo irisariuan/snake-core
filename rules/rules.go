@@ -354,7 +354,7 @@ func Check(text string, o Options) Result {
 			}
 		}
 		for _, b := range st.Route.Branches() {
-			if note := optsNote(b.Opts, b.Kind == match.ActDrop); note != "" && res.Lines[lines[0]].Warning == "" {
+			if note := optsNote(b.Opts); note != "" && res.Lines[lines[0]].Warning == "" {
 				res.Lines[lines[0]].Warning = note
 			}
 		}
@@ -398,16 +398,13 @@ func dropNote(rule string) string {
 	if err != nil {
 		return ""
 	}
-	return optsNote(p.Opts, true)
+	return optsNote(p.Opts)
 }
 
 // optsNote says which of a rule's options this device does not apply, or "".
-func optsNote(o match.Opts, drop bool) string {
-	switch {
-	case slices.ContainsFunc(o.Share, func(v string) bool { return v != match.ShareGlobal }):
+func optsNote(o match.Opts) string {
+	if slices.ContainsFunc(o.Share, func(v string) bool { return v != match.ShareGlobal }) {
 		return "share= with a device or a group works on routers only: this device applies the rule without it"
-	case drop && o.Type == match.TypePretend:
-		return "type=pretend works on routers only: this device refuses the connection at once"
 	}
 	return ""
 }

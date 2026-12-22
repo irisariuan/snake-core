@@ -236,16 +236,16 @@ func TestNotes(t *testing.T) {
 		"drop[type=reject]:example.com":                   "",
 		"drop[ttl=-1;set=toggle]:example.com":             "",
 		"drop[share=kids]:example.com":                    "applies the rule without it",
-		"if:a.example;then:drop[type=pretend]:b.example":  "refuses the connection at once",
+		"if:a.example;then:drop[type=pretend]:b.example":  "",
 		"if:a.example;then:route[share=kids]:b.example":   "applies the rule without it",
 		"if:a.example;then:route[share=global]:b.example": "",
 		"asn:13335":                                        "",
 		"drop:asn:AS13335":                                 "",
 		"app:(name:x):asn:13335":                           "",
-		"drop[type=pretend]:asn:13335":                     "refuses the connection at once",
-		"drop[type=pretend]:cidr:192.0.2.1":                "refuses the connection at once",
-		"drop[ttl=10m;type=pretend]:https://example.com/x": "refuses the connection at once",
-		"app:(name:x):drop[type=pretend]:example.com":      "refuses the connection at once",
+		"drop[type=pretend]:asn:13335":                     "",
+		"drop[type=pretend]:cidr:192.0.2.1":                "",
+		"drop[ttl=10m;type=pretend]:https://example.com/x": "",
+		"app:(name:x):drop[type=pretend]:example.com":      "",
 	} {
 		r := Check(line+"\n"+line, Options{Mode: ModeSites, Cursor: -1})
 		if l := r.Lines[0]; l.Error != "" || (want == "") != (l.Warning == "") || !strings.Contains(l.Warning, want) {
