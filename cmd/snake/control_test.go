@@ -52,6 +52,9 @@ func startLog(t *testing.T, answers map[string]string) func() []string {
 		}
 		io.WriteString(w, a)
 	})}
+	// The program keeps connections open for its next call. Without this a
+	// test may reuse one to the server an earlier test just closed.
+	srv.SetKeepAlivesEnabled(false)
 	go srv.Serve(ln)
 	t.Cleanup(func() { srv.Close() })
 	return func() (calls []string) {
@@ -231,6 +234,23 @@ func TestJoinComputer(t *testing.T) {
 	time.Sleep(50 * time.Millisecond) // the call left behind ends
 	if err == nil || !strings.Contains(err.Error(), "still paired") {
 		t.Errorf("interrupt after yes: %v", err)
+	}
+}
+
+func TestJoinComputerByEntering(t *testing.T) {
+	pairPath := "POST /v1/computers/pair"
+	calls := startLog(t, map[string]string{pairPath: `{"id":"p1","enter":true,"icons":[]}`,
+		pairPath + "/p1/answer": `{"id":"a1","name":"Desk","addr":"192.168.1.4:7446"}`})
+	mine, theirs := net.Pipe()
+	go func() {
+		time.Sleep(50 * time.Millisecond)
+		io.WriteString(mine, "key fork\nkey fork gaze bell pin priv eye\n")
+		mine.Close()
+	}()
+	out, err := printed(t, func() error { return joinComputer("192.168.1.4", "Laptop", theirs, nil) })
+	c := calls()
+	if err != nil || !strings.Contains(c[len(c)-1], `{"icons":[6,0,1,47,43,8,60]}`) || !strings.Contains(out, "that was 2") || !strings.Contains(out, "paired: Desk") {
+		t.Fatalf("%v %q\n%s", err, c, out)
 	}
 }
 

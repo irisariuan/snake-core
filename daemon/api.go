@@ -30,8 +30,8 @@ import (
 //	POST /v1/home/check  look at the network again now (connected mode) -> status
 //	POST /v1/snakey/import  {"invite":"snakey-invite:...","name":"this device"} -> {"conf","pin"}
 //	GET  /v1/snakey/pair/nearby  servers waiting for a device on the LAN -> [{"name","addr"}]
-//	POST /v1/snakey/pair/join  {"where":"address or snakey-pair:…","name":"this device"} -> {"id","icons":[{"n","name"}]}
-//	POST /v1/snakey/pair/join/{id}/answer  {"match":true} -> {"conf","pin","mamba_key","listed"} or {"error"}
+//	POST /v1/snakey/pair/join  {"where":"address or snakey-pair:…","name":"this device","enter":true} -> {"id","enter":true}, or with an older server {"id","icons":[{"n","name"}]} to compare
+//	POST /v1/snakey/pair/join/{id}/answer  {"icons":[7 numbers]} the server shows, {"match":true} after comparing, or {} to stop -> {"conf","pin","mamba_key","listed"} or {"error"}
 //	GET  /v1/records   the newest decided connections
 //	POST /v1/rules/check {"text","mode","cursor"} -> parts, problems, suggestions (package rules)
 //	POST /v1/lists/read  {"text"} -> {"list","left_out","left_out_count","converted"} a rule list from a file's text
@@ -40,9 +40,9 @@ import (
 //	POST /v1/tunnels/{id}/restart  close one tunnel and open it again -> status
 //	GET  /v1/server    the snakey server for other devices (server.go)
 //	PUT  /v1/server    save and apply its configuration -> the same
-//	POST /v1/server/pair  {"name":"optional"} wait for a device to pair by icons -> pairing (serverpair.go)
-//	GET  /v1/server/pair  the pairing in progress or last -> {"id","state","icons","addresses","qr",…}
-//	POST /v1/server/pair/{id}/answer  {"match":true} -> pairing
+//	POST /v1/server/pair  {"name":"optional","enter":true} wait for a device to pair by icons; "enter": the app shows those to enter on the device -> pairing (serverpair.go)
+//	GET  /v1/server/pair  the pairing in progress or last -> {"id","state","enter":[icons],"older":{"from","icons"},"addresses","qr",…}
+//	POST /v1/server/pair/{id}/answer  {"match":true} the icons of the older device -> pairing
 //	POST /v1/server/pair/{id}/cancel  -> pairing
 //	POST   /v1/server/openvpn/clients  {"name","host"} -> {"name","profile"} (openvpn.go)
 //	DELETE /v1/server/openvpn/clients/{name}  -> the server view
@@ -62,7 +62,7 @@ func (d *Daemon) Handler() http.Handler {
 type serverAPI interface {
 	Server() ServerView
 	SetServer(c *config.Server, sent SentParts, revision string) error
-	PairWait(name string) (snakey.PairStatus, error)
+	PairWait(name string, enter bool) (snakey.PairStatus, error)
 	PairStatus(id string) (snakey.PairStatus, error)
 	PairAnswer(id string, match bool) (snakey.PairStatus, error)
 	PairCancel(id string) (snakey.PairStatus, error)
@@ -274,7 +274,7 @@ func handler(d api) http.Handler {
 		}
 		writeJSON(w, out)
 	})
-	// Pairing by matching icons: join a server that waits for a device.
+	// Pairing by icons: join a server that waits for a device.
 	// Nothing is saved here either: the app adds the tunnel. The pairing
 	// in progress lives in pairings, not in this handler: phones build a
 	// handler per call (mobile.Core.Call), so join and answer meet there.
@@ -286,12 +286,13 @@ func handler(d api) http.Handler {
 		if pd, ok := d.(pairDialer); ok {
 			dial = pd.pairDial
 		}
-		joinPairing(w, r, &pairings, func(ctx context.Context, where, name string) (*snakey.Joining, error) {
-			return snakey.Join(ctx, where, name, dial)
+		joinPairing(w, r, &pairings, func(ctx context.Context, where string, o snakey.JoinOptions) (*snakey.Joining, error) {
+			o.Dial = dial
+			return snakey.Join(ctx, where, o)
 		})
 	})
 	mux.HandleFunc("POST /v1/snakey/pair/join/{id}/answer", func(w http.ResponseWriter, r *http.Request) {
-		var q struct{ Match bool }
+		var q snakey.Verdict
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<12)).Decode(&q); err != nil {
 			fail(w, http.StatusBadRequest, err.Error())
 			return
@@ -301,9 +302,9 @@ func handler(d api) http.Handler {
 			fail(w, http.StatusNotFound, "this pairing is over: start again")
 			return
 		}
-		p, err := j.Answer(q.Match)
+		p, err := j.Answer(q)
 		if err != nil {
-			// A no on either side is an outcome, not a failed call.
+			// Wrong icons, or a no on either side, is an outcome, not a failed call.
 			writeJSON(w, map[string]string{"error": err.Error()})
 			return
 		}
@@ -386,7 +387,7 @@ func handler(d api) http.Handler {
 			}
 			writeJSON(w, sv.Server())
 		})
-		// Pairing a device with this server by matching icons.
+		// Pairing a device with this server by icons.
 		pairRoutes(mux, "/v1/server/pair", sv.PairWait, sv.PairStatus, sv.PairAnswer, sv.PairCancel)
 		addClient := func(add func(name, host string) (string, error)) http.HandlerFunc {
 			return func(w http.ResponseWriter, r *http.Request) {
@@ -455,8 +456,11 @@ func handler(d api) http.Handler {
 
 // joinPairing joins a side that waits for a device and keeps the pairing
 // in store until it is answered.
-func joinPairing(w http.ResponseWriter, r *http.Request, store *joinStore, join func(ctx context.Context, where, name string) (*snakey.Joining, error)) {
-	var q struct{ Where, Name string }
+func joinPairing(w http.ResponseWriter, r *http.Request, store *joinStore, join func(ctx context.Context, where string, o snakey.JoinOptions) (*snakey.Joining, error)) {
+	var q struct {
+		Where, Name string
+		Enter       bool
+	}
 	if !readJSON(w, r, &q) {
 		return
 	}
@@ -464,7 +468,7 @@ func joinPairing(w http.ResponseWriter, r *http.Request, store *joinStore, join 
 	// use up the other side's one chance with nobody left to answer.
 	ctx, cancel := context.WithTimeout(r.Context(), pairJoinWait)
 	defer cancel()
-	j, err := join(ctx, q.Where, q.Name)
+	j, err := join(ctx, q.Where, snakey.JoinOptions{Name: q.Name, Enter: q.Enter})
 	if err != nil {
 		fail(w, http.StatusBadRequest, err.Error())
 		return
@@ -487,7 +491,7 @@ func joinPairing(w http.ResponseWriter, r *http.Request, store *joinStore, join 
 }
 
 // pairRoutes adds the calls of a wait for a device under path.
-func pairRoutes(mux *http.ServeMux, path string, wait, status func(string) (snakey.PairStatus, error), answer func(string, bool) (snakey.PairStatus, error), cancel func(string) (snakey.PairStatus, error)) {
+func pairRoutes(mux *http.ServeMux, path string, wait func(name string, enter bool) (snakey.PairStatus, error), status func(string) (snakey.PairStatus, error), answer func(string, bool) (snakey.PairStatus, error), cancel func(string) (snakey.PairStatus, error)) {
 	out := func(w http.ResponseWriter, st snakey.PairStatus, err error) {
 		switch {
 		case errors.Is(err, errNoPairing):
@@ -499,11 +503,14 @@ func pairRoutes(mux *http.ServeMux, path string, wait, status func(string) (snak
 		}
 	}
 	mux.HandleFunc("POST "+path, func(w http.ResponseWriter, r *http.Request) {
-		var q struct{ Name string }
+		var q struct {
+			Name  string
+			Enter bool
+		}
 		if r.ContentLength != 0 && !readJSON(w, r, &q) {
 			return
 		}
-		st, err := wait(q.Name)
+		st, err := wait(q.Name, q.Enter)
 		out(w, st, err)
 	})
 	mux.HandleFunc("GET "+path, func(w http.ResponseWriter, r *http.Request) {

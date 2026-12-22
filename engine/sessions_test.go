@@ -1,0 +1,84 @@
+package engine
+
+import (
+	"net/netip"
+	"testing"
+	"time"
+
+	"github.com/irisariuan/snake-core/config"
+)
+
+// if:/then:/else: through the captured path: blocked while the site in
+// if: is open, through the tunnel otherwise.
+func TestConditionalRule(t *testing.T) {
+	r := newRig(t, []config.Policy{{ID: 1, Name: "p", Enabled: true, Tunnels: []string{"tokyo"},
+		Domains: []string{"if:video.example;", "then:drop:ads.example;", "else:route:ads.example"}}})
+	ads := r.lookup(t, "ads.example")[0] + ":443"
+	if got, err := r.get(t, ads); err != nil || got != "tokyo:"+ads {
+		t.Fatalf("nothing open: %q %v", got, err)
+	}
+	// A datagram conversation stays open until it is closed.
+	video := netip.MustParseAddr(r.lookup(t, "video.example")[0])
+	c, err := r.tnet.DialUDPAddrPort(netip.AddrPort{}, netip.AddrPortFrom(video, 443))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	c.SetDeadline(time.Now().Add(5 * time.Second))
+	buf := make([]byte, 100)
+	if _, err := c.Write([]byte("hi")); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := c.Read(buf); err != nil || string(buf[:n]) != "tokyo:hi" {
+		t.Fatalf("%q %v", buf[:n], err)
+	}
+	if got, err := r.get(t, ads); err == nil {
+		t.Fatalf("video open, ads got through: %q", got)
+	}
+}
+
+// A site a session still routes is looked up inside the tunnel, also
+// after the condition stopped to hold; and nothing is decided in a pause.
+func TestConditionalLookup(t *testing.T) {
+	r := newRig(t, []config.Policy{{ID: 1, Name: "p", Enabled: true, Tunnels: []string{"tokyo"},
+		Domains: []string{"if:video.example;then:route:ads.example", "drop[ttl=-1]:plain.example"}}})
+	r.lookup(t, "ads.example")
+	r.w.mu.Lock()
+	for _, a := range r.w.asked {
+		if a != "tokyo ads.example" {
+			t.Errorf("asked %s", a)
+		}
+	}
+	r.w.mu.Unlock()
+	r.e.SetPause(Pause{On: true})
+	plain := r.lookup(t, "plain.example")[0] + ":443"
+	if got, err := r.get(t, plain); err != nil || got != "direct:"+plain {
+		t.Errorf("paused: %q %v", got, err)
+	}
+	if l := r.e.Sessions().Permanent(); len(l) != 0 {
+		t.Errorf("decided in a pause: %+v", l)
+	}
+}
+
+// What only blocks does not send the name's lookups past the tunnel.
+func TestBlockedLookupStaysInside(t *testing.T) {
+	on := true
+	for _, p := range []config.Policy{
+		{AllTraffic: true, Domains: []string{"if:video.example;then:drop:ads.example;else:drop:ads.example"}},
+		{Domains: []string{"ads.example", "drop[ttl=-1;set=toggle]:ads.example"}},
+	} {
+		p.ID, p.Name, p.Enabled, p.Tunnels, p.KillSwitch = 1, "p", true, []string{"tokyo"}, &on
+		r := newRig(t, []config.Policy{p})
+		ads := r.lookup(t, "ads.example")[0] + ":443"
+		r.w.mu.Lock()
+		for _, a := range r.w.asked {
+			if a != "tokyo ads.example" {
+				t.Errorf("%q: asked %s", p.Domains, a)
+			}
+		}
+		r.w.mu.Unlock()
+		if got, err := r.get(t, ads); err == nil {
+			t.Errorf("%q: not blocked: %s", p.Domains, got)
+		}
+	}
+}

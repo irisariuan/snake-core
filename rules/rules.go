@@ -27,6 +27,7 @@ import (
 	"os"
 	"path"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf16"
@@ -190,6 +191,7 @@ func Check(text string, o Options) Result {
 	var sites []string // site lines, for match.Compile (if: rules span lines)
 	var siteLine []int // their line index
 	seen := map[string]int{}
+	dupOf := map[int]int{} // line index -> the line it repeats
 	known, _ := o.known(text)
 	plain := false      // there are sites to route for every app of the policy
 	whole := []int(nil) // sites for an app the policy takes whole
@@ -318,6 +320,7 @@ func Check(text string, o Options) Result {
 			}
 			key := strings.ToLower(match.StripComment(t))
 			if j, ok := seen[key]; ok && ln.Warning == "" {
+				dupOf[i] = j
 				ln.Warning = "the same rule as line " + strconv.Itoa(j+1)
 			} else if !ok {
 				seen[key] = i
@@ -329,11 +332,36 @@ func Check(text string, o Options) Result {
 		ln.Mark = rule
 		res.Lines[i] = ln
 	}
-	if _, errs := match.Compile(sites); len(errs) > 0 {
+	set, errs := match.Compile(sites)
+	if len(errs) > 0 {
 		for _, e := range errs {
 			if e.Index >= 0 && e.Index < len(siteLine) && res.Lines[siteLine[e.Index]].Error == "" {
 				res.Lines[siteLine[e.Index]].Error = e.Error
 			}
+		}
+	}
+	// Rules over several lines: their lines are no rules of their own,
+	// so a repeated one ("else:drop:(") says nothing.
+	inRule := map[int]bool{}
+	for _, st := range set.Steps {
+		if st.Route == nil {
+			continue
+		}
+		lines := siteLine[st.Line:min(st.Line+strings.Count(st.Raw(), "\n")+1, len(siteLine))]
+		if len(lines) > 1 {
+			for _, i := range lines {
+				inRule[i] = true
+			}
+		}
+		for _, b := range st.Route.Branches() {
+			if note := optsNote(b.Opts, b.Kind == match.ActDrop); note != "" && res.Lines[lines[0]].Warning == "" {
+				res.Lines[lines[0]].Warning = note
+			}
+		}
+	}
+	for i, j := range dupOf {
+		if inRule[i] || inRule[j] {
+			res.Lines[i].Warning = ""
 		}
 	}
 	if !plain {
@@ -370,10 +398,15 @@ func dropNote(rule string) string {
 	if err != nil {
 		return ""
 	}
-	switch m := p.Opts.SetMode(); {
-	case m == match.SetOff || m == match.SetToggle:
-		return "set=0 and set=toggle work on routers only: this device does not apply the rule"
-	case p.Opts.Type == match.TypePretend:
+	return optsNote(p.Opts, true)
+}
+
+// optsNote says which of a rule's options this device does not apply, or "".
+func optsNote(o match.Opts, drop bool) string {
+	switch {
+	case slices.ContainsFunc(o.Share, func(v string) bool { return v != match.ShareGlobal }):
+		return "share= with a device or a group works on routers only: this device applies the rule without it"
+	case drop && o.Type == match.TypePretend:
 		return "type=pretend works on routers only: this device refuses the connection at once"
 	}
 	return ""
@@ -795,6 +828,8 @@ var startSites = []Item{
 	{Text: "re:", Detail: "a regular expression", Kind: "keyword"},
 	{Text: "!", Detail: "leave out what the rule matches", Kind: "keyword"},
 	{Text: "drop:", Detail: "block what the rule matches", Kind: "keyword"},
+	{Text: "if:", Detail: "a rule that depends on which sites are open", Kind: "keyword"},
+	{Text: "route:", Detail: "route what and:( ), or:( ) and not: describe", Kind: "keyword"},
 	{Text: "session:", Detail: "route only for the device that looked the name up", Kind: "keyword"},
 }
 
@@ -806,6 +841,72 @@ var kindItems = []Item{
 	{Text: "id:", Detail: "the app's bundle or package id", Kind: "keyword"},
 	{Text: "pid:", Detail: "one running process, by its id", Kind: "keyword"},
 	{Text: "children:", Detail: "also the programs it starts", Kind: "keyword"},
+}
+
+// How an if: or route: rule goes on.
+var (
+	thenItem = Item{Text: "then:", Detail: "while one of the if: sites is open", Kind: "keyword"}
+	elseItem = Item{Text: "else:", Detail: "while none is", Kind: "keyword"}
+	lastItem = Item{Text: "finally:", Detail: "either way", Kind: "keyword"}
+
+	actionItems = []Item{
+		{Text: "route:", Detail: "route these sites", Kind: "keyword"},
+		{Text: "drop:", Detail: "block these sites", Kind: "keyword"},
+	}
+	exprItems = []Item{
+		{Text: "or:(", Detail: "any of the sites, with commas between them", Kind: "keyword"},
+		{Text: "and:(", Detail: "all of them hold", Kind: "keyword"},
+		{Text: "not:", Detail: "the site is not it", Kind: "keyword"},
+	}
+)
+
+// ruleItems are the words that can follow at the end of before, the part
+// of an if: or route: rule in front of the word being typed. names says
+// that a site can follow.
+func ruleItems(before string) (items []Item, names bool) {
+	b := strings.NewReplacer(" ", "", "\t", "").Replace(strings.ToLower(before))
+	next := strings.HasSuffix(b, ";") || strings.HasSuffix(b, "\n") // a part can start here
+	has := func(w string) bool { return strings.Contains(b, ";"+w) || strings.Contains(b, "\n"+w) }
+	b = strings.TrimSpace(b)
+	for _, w := range []string{"then:", "else:", "finally:"} {
+		if strings.HasSuffix(b, w) {
+			return actionItems, false
+		}
+	}
+	switch {
+	case strings.HasSuffix(b, "and:") || strings.HasSuffix(b, "or:"):
+		return []Item{{Text: "(", Detail: "the sites, with commas between them", Kind: "keyword"}}, false
+	case strings.HasSuffix(b, ":") || strings.HasSuffix(b, "(") || strings.HasSuffix(b, ","):
+		return exprItems, true
+	case !next || !strings.HasPrefix(b, "if:"):
+		return nil, false
+	case !has("then:"):
+		return []Item{thenItem}, false
+	case has("finally:"):
+		return nil, false
+	case has("else:"):
+		return []Item{lastItem}, false
+	}
+	return []Item{elseItem, lastItem}, false
+}
+
+// openRule returns the if: or route: rule that the line before the last
+// one of lines belongs to, and whether the last line is surely part of it.
+func openRule(lines []string) (rule string, within bool) {
+	n := len(lines) - 1
+	if n == 0 || !slices.ContainsFunc(lines[:n], match.IsRoute) {
+		return "", false
+	}
+	// Any text on the last line: Group ends a rule at a blank one.
+	g := match.Group(append(slices.Clone(lines[:n]), "x"))
+	last := g[len(g)-1]
+	if last.First < n {
+		return strings.TrimSuffix(last.Text, "x"), match.IsRoute(last.Text)
+	}
+	if prev := g[len(g)-2]; match.IsRoute(prev.Text) {
+		return prev.Text + "\n", false
+	}
+	return "", false
 }
 
 const maxItems = 50
@@ -960,6 +1061,26 @@ func complete(text string, o Options) *Completion {
 		from(0)
 		add(startApps, p)
 		return trim(c)
+	}
+	// An if: or route: rule, which may have begun on a line above.
+	above, within := openRule(strings.Split(text[:cur], "\n"))
+	word := strings.LastIndexAny(p, "(,;: \t") + 1
+	if within || base == 0 && (match.IsRoute(p) || lo == "if:" || lo == "route:") || above != "" && word > 0 && strings.Contains(lo, ":") && slices.ContainsFunc([]string{"then:", "else:", "finally:"}, func(w string) bool { return strings.HasPrefix(lo, w) }) {
+		if strings.LastIndexByte(p, '[') > strings.LastIndexByte(p, ']') || strings.Contains(p, " #") {
+			return nil // within options, or a comment
+		}
+		typed := p[word:]
+		from(word)
+		items, names := ruleItems(above + p[:word])
+		add(items, typed)
+		if names {
+			recent(o.Recent.Names, typed, "recent", "a site seen lately")
+		}
+		return trim(c)
+	}
+	if above != "" && word == 0 {
+		items, _ := ruleItems(above)
+		add(items, p)
 	}
 	// A site, maybe after ! or drop:/session:.
 	at := base

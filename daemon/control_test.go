@@ -360,26 +360,20 @@ func TestManageAnotherComputer(t *testing.T) {
 		t.Errorf("a server's code: %d %s", code, b)
 	}
 	var st snakey.PairStatus
-	_, b := farCall("POST", "/v1/control/pair", "{}")
+	_, b := farCall("POST", "/v1/control/pair", `{"enter":true}`)
 	json.Unmarshal([]byte(b), &st)
-	code, b := call("POST", "/v1/computers/pair", `{"where":"snake-control:`+far.pairListen+`","name":"Tablet"}`)
-	var j struct {
-		ID    string            `json:"id"`
-		Icons []snakey.PairIcon `json:"icons"`
-	}
+	code, b := call("POST", "/v1/computers/pair", `{"where":"snake-control:`+far.pairListen+`","name":"Tablet","enter":true}`)
+	var j snakey.Joining
 	json.Unmarshal([]byte(b), &j)
-	if code != http.StatusOK || len(j.Icons) != 7 {
+	if code != http.StatusOK || !j.Enter || len(st.Enter) != 7 {
 		t.Fatalf("join: %d %s", code, b)
 	}
-	for end := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
-		if code, _ := farCall("POST", "/v1/control/pair/"+st.ID+"/answer", `{"match":true}`); code == http.StatusOK {
-			break
-		}
-		if time.Now().After(end) {
-			t.Fatal("no icons there")
-		}
+	var enter snakey.Verdict
+	for _, i := range st.Enter {
+		enter.Icons = append(enter.Icons, i.N)
 	}
-	code, b = call("POST", "/v1/computers/pair/"+j.ID+"/answer", `{"match":true}`)
+	v, _ := json.Marshal(enter)
+	code, b = call("POST", "/v1/computers/pair/"+j.ID+"/answer", string(v))
 	var c control.Computer
 	json.Unmarshal([]byte(b), &c)
 	if code != http.StatusOK || c.ID == "" || strings.Contains(b, "PRIVATE") || strings.Contains(b, "pin") {
@@ -544,7 +538,7 @@ func TestJoinSilentComputer(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 	defer cancel()
 	began := time.Now()
-	if _, err := snakey.JoinControl(ctx, ln.Addr().String(), "me", nil); err == nil || time.Since(began) > 5*time.Second {
+	if _, err := snakey.JoinControl(ctx, ln.Addr().String(), snakey.JoinOptions{Name: "me"}); err == nil || time.Since(began) > 5*time.Second {
 		t.Errorf("%v after %v", err, time.Since(began))
 	}
 }

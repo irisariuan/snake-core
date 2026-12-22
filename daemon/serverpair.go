@@ -19,10 +19,11 @@ import (
 	"github.com/irisariuan/snakey-protocol/snakey/pair"
 )
 
-// Pairing a device with this computer's snakey server by matching
-// icons: the server waits for one device at a time (snakey.Waiting);
-// the apps show the addresses, the QR code and then the icons, and
-// pass the person's answer.
+// Pairing a device with this computer's snakey server by icons: the
+// server waits for one device at a time (snakey.Waiting); the apps show
+// the addresses, the QR code and the icons to enter on the device. For a
+// device of an older version they show icons to compare and pass the
+// person's answer.
 
 var (
 	errNoPairing = errors.New("no pairing in progress: start again")
@@ -37,8 +38,9 @@ type waitStore struct {
 }
 
 // PairWait starts waiting for a device; name, if set, is the name to
-// add it under (otherwise its own). A wait already running is stopped.
-func (d *Daemon) PairWait(name string) (snakey.PairStatus, error) {
+// add it under (otherwise its own); enter says that the app shows the
+// icons to enter on the device. A wait already running is stopped.
+func (d *Daemon) PairWait(name string, enter bool) (snakey.PairStatus, error) {
 	name = strings.TrimSpace(name)
 	if name != "" && !goodName(name) {
 		return snakey.PairStatus{}, errBadName
@@ -60,7 +62,7 @@ func (d *Daemon) PairWait(name string) (snakey.PairStatus, error) {
 		}
 		return nil
 	}
-	return d.startWait(pair.Tunnel, c, localOnly(c), on, func(dev pair.Device, at string) (string, string, func(), error) {
+	return d.startWait(pair.Tunnel, enter, c, localOnly(c), on, func(dev pair.Device, at string) (string, string, func(), error) {
 		return d.addPaired(dev, name, at)
 	})
 }
@@ -69,7 +71,7 @@ func (d *Daemon) PairWait(name string) (snakey.PairStatus, error) {
 // are this computer's own. on is asked again once it waits: what the
 // pairing is for may have been switched off meanwhile, which saves that
 // before it ends the wait (stopPairing needs d.waits.mu).
-func (d *Daemon) startWait(kind *pair.Kind, c *config.Server, allow func(netip.Addr) bool, on func() error, add snakey.AddDevice) (snakey.PairStatus, error) {
+func (d *Daemon) startWait(kind *pair.Kind, enter bool, c *config.Server, allow func(netip.Addr) bool, on func() error, add snakey.AddDevice) (snakey.PairStatus, error) {
 	if err := on(); err != nil {
 		return snakey.PairStatus{}, err
 	}
@@ -86,7 +88,7 @@ func (d *Daemon) startWait(kind *pair.Kind, c *config.Server, allow func(netip.A
 	if d.waits.closed {
 		return snakey.PairStatus{}, ErrClosed
 	}
-	o := snakey.WaitOptions{Name: computerName(), Listen: d.pairListen, Addrs: pairAddrs(c), Control: control, Allow: allow, Kind: kind}
+	o := snakey.WaitOptions{Name: computerName(), Listen: d.pairListen, Addrs: pairAddrs(c), Control: control, Allow: allow, Enter: enter, Kind: kind}
 	if d.pairListen != "" {
 		o.Name = "" // tests: no mDNS
 	}
@@ -108,7 +110,7 @@ func (d *Daemon) PairStatus(id string) (snakey.PairStatus, error) {
 	return pairStatus(d.waitOf(pair.Tunnel, id))
 }
 
-// PairAnswer passes the person's verdict on the icons.
+// PairAnswer passes the person's verdict on an older device's icons.
 func (d *Daemon) PairAnswer(id string, match bool) (snakey.PairStatus, error) {
 	return pairAnswer(d.waitOf(pair.Tunnel, id), match)
 }
