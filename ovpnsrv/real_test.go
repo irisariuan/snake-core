@@ -123,6 +123,16 @@ func TestRealServer(t *testing.T) {
 		t.Error("Has")
 	}
 
+	if runtime.GOOS == "windows" {
+		// The client's connection comes in by a network Windows does not
+		// know (a public one for its firewall).
+		exe, _ := os.Executable()
+		rule := []string{"advfirewall", "firewall"}
+		if out, err := exec.Command("netsh", append(rule, "add", "rule", "name=snake-ovpnsrv-test", "dir=in", "action=allow", "program="+exe)...).CombinedOutput(); err != nil {
+			t.Fatalf("firewall: %v: %s", err, out)
+		}
+		defer exec.Command("netsh", append(rule, "delete", "rule", "name=snake-ovpnsrv-test")...).Run()
+	}
 	// (Windows first checks that no one else has a new address.)
 	var ln net.Listener
 	waitFor(t, "the server's address", func() bool {
