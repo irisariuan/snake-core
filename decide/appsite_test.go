@@ -92,6 +92,14 @@ func TestAppSites(t *testing.T) {
 			{"named", name(safari, "a.example"), ""},
 			{"named, its site", name(safari, "youtube.com"), "app[tag=web]:youtube.com"},
 		}},
+		{"comments and exclusions bring in no other app", config.Policy{
+			Apps:    []string{limited},
+			Domains: []string{"# note", "", "app[tag=web]:youtube.com", "!help.youtube.com"},
+		}, []check{
+			{"site", name(safari, "youtube.com"), "app[tag=web]:youtube.com"},
+			{"exclusion", name(safari, "help.youtube.com"), ""},
+			{"another app's QUIC", Flow{App: curl, Dst: netip.MustParseAddr("192.0.2.1"), Network: "udp", Port: 443}, ""},
+		}},
 		{"only named", config.Policy{Apps: []string{limited}}, []check{
 			{"itself", name(safari, "a.example"), ""}, {"another", name(curl, "a.example"), ""},
 		}},
@@ -124,6 +132,7 @@ func TestAppSiteLeaks(t *testing.T) {
 	c.RuleLists = []config.RuleList{{Name: "l", Domains: []string{"app[tag=gone]:example.com"}}}
 	c.Policies = []config.Policy{{ID: 1, Name: "p", Enabled: true, Tunnels: []string{"t"}, Lists: []string{"l"},
 		Domains: []string{"app:(name:curl):example.com"}, Leak: config.Leak{BlockQUIC: config.Ptr(true)}}}
+	c.Policies[0].Domains = append(c.Policies[0].Domains, "app:(name:curl):asn:64500")
 	e := New(c, nil)
 	quic := func(path string) string {
 		return e.Decide(Flow{App: config.App{Path: path}, Dst: netip.MustParseAddr("192.0.2.1"), Network: "udp", Port: 443}).Rule
@@ -134,7 +143,7 @@ func TestAppSiteLeaks(t *testing.T) {
 	if got := quic("/usr/bin/ssh"); got != "" {
 		t.Errorf("an app the policy has nothing for: %q", got)
 	}
-	if len(e.Unsupported) != 1 {
-		t.Errorf("a list's unknown tag is not reported: %v", e.Unsupported)
+	if len(e.Unsupported) != 2 {
+		t.Errorf("an unknown tag and a network number are reported: %v", e.Unsupported)
 	}
 }

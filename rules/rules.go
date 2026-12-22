@@ -190,7 +190,7 @@ func Check(text string, o Options) Result {
 	var siteLine []int // their line index
 	seen := map[string]int{}
 	known, _ := o.known(text)
-	plain := false      // there are sites for every app of the policy
+	plain := false      // there are sites to route for every app of the policy
 	whole := []int(nil) // sites for an app the policy takes whole
 	for i, l := range raw {
 		l = strings.TrimSuffix(l, "\r")
@@ -261,6 +261,9 @@ func Check(text string, o Options) Result {
 			case s.CIDR != "":
 				ln.Kind = Address
 			}
+			if s.ASN != 0 {
+				ln.Warning = "network numbers are not applied on this device yet; use cidr: ranges"
+			}
 			if err == nil && s.Tag != "" && known != nil {
 				if takes, ok := known[s.Tag]; !ok {
 					ln.Error = config.UnknownTag(s.Tag).Error()
@@ -297,7 +300,7 @@ func Check(text string, o Options) Result {
 				}
 			}
 		}
-		if (ln.Kind == Site || ln.Kind == ASN || ln.Kind == Address) && !config.IsAppSite(t) {
+		if (ln.Kind == Site || ln.Kind == ASN || ln.Kind == Address) && !config.IsAppSite(t) && t[0] != '!' && !hasFold(lo, "drop") {
 			plain = true
 		}
 		if ln.Kind != Blank && ln.Kind != Note {

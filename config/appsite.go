@@ -193,8 +193,12 @@ func ParseAppSite(line string) (AppSite, error) {
 		s.CIDR = p.String()
 		return s, nil
 	}
-	if _, errs := match.Compile([]string{rule}); len(errs) > 0 {
+	set, errs := match.Compile([]string{rule})
+	if len(errs) > 0 {
 		return s, errors.New(errs[0].Error)
+	}
+	if len(set.Steps) > 0 {
+		return s, errors.New("drop with a time cannot be for one app; write drop: alone")
 	}
 	s.Domain = rule
 	return s, nil

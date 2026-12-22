@@ -117,6 +117,13 @@ func newDest(prefix string, domains []string, asns []int, cidrs []string, asn AS
 	return d
 }
 
+// acts: there are destinations to route or to refuse. Comments do
+// nothing, and exclusions only take away from the policy.
+func (d *dest) acts() bool {
+	s := d.set
+	return d.routes || len(s.Drop)+len(s.DropASNs)+len(s.DropCIDRs)+len(s.Routes) > 0
+}
+
 // newScopes groups the site rules for single apps by app. tagged are the
 // policy's apps by tag; unknown lists tags it does not have.
 func newScopes(rules []config.AppSite, tagged map[string][]config.AppRule, asn ASNPrefixes) (out []scope, unknown []string) {
@@ -225,7 +232,14 @@ func New(c *config.Config, asn ASNPrefixes) *Engine {
 		for _, t := range unknown {
 			e.Unsupported = append(e.Unsupported, p.Name+": "+config.UnknownTag(t).Error())
 		}
-		pol.base = len(pol.apps) > 0 || p.AllTraffic || len(domains)+len(asns)+len(cidrs) > 0 || !limited && len(scoped) == 0
+		if asn == nil {
+			for _, r := range scoped {
+				if r.ASN != 0 {
+					e.Unsupported = append(e.Unsupported, p.Name+": "+r.Raw+": network numbers are not applied on this device yet")
+				}
+			}
+		}
+		pol.base = len(pol.apps) > 0 || p.AllTraffic || pol.acts() || !limited && len(scoped) == 0
 		// Conditional and route: rules need per-device session state the
 		// client does not keep yet.
 		for _, r := range pol.set.Routes {
@@ -287,6 +301,10 @@ func (p *policy) dests(a config.App, out []*dest) (_ []*dest, plain bool) {
 		if s := &p.scopes[i]; anyApp(s.apps, a) {
 			out = append(out, &s.dest)
 		}
+	}
+	// Exclusions for every app hold for an app's own sites too.
+	if !p.base && len(p.apps) == 0 && len(out) > 0 && len(p.set.Exclude) > 0 {
+		out = append(out, &p.dest)
 	}
 	return out, plain
 }

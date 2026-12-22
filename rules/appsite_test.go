@@ -15,7 +15,7 @@ func TestAppSiteLines(t *testing.T) {
 		{"app[tag=web]:youtube.com", Site, ""},
 		{"app[tag=WEB]:cidr:192.0.2.0/24", Address, ""},
 		{"app[tag=web]:192.0.2.1", Address, ""},
-		{"app[tag=web]:asn:13335", ASN, ""},
+		{"app[tag=web]:asn:13335", ASN, "network numbers"},
 		{"app:(name:curl):example.com # note", Site, ""},
 		{"app[tag=nope]:example.com", Site, "no app has the tag"},
 		{"app[tag=git]:example.com", Site, "write route=false"},
@@ -37,6 +37,9 @@ func TestAppSiteLines(t *testing.T) {
 	}
 	// Plain sites narrow the whole apps, so the warning would be wrong.
 	if r := Check("app[tag=git]:example.com\nexample.org", Options{Mode: ModeSites, Cursor: -1, Apps: &apps}); r.Warnings != 0 {
+		t.Errorf("%+v", r.Lines)
+	}
+	if r := Check("app[tag=git]:example.com\n!example.org\ndrop:example.net", Options{Mode: ModeSites, Cursor: -1, Apps: &apps}); r.Warnings != 1 {
 		t.Errorf("%+v", r.Lines)
 	}
 	for _, line := range []string{"!app[tag=a]:curl", "app[tag=a;route=x]:curl", "app[tag=a]:", "app[tag=a", "app:(name:curl):example.com"} {

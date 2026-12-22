@@ -52,7 +52,7 @@ func TestParseAppSite(t *testing.T) {
 	for _, in := range []string{
 		"app[tag=a]", "app[tag=a]:", "app[tag=a]: # x", "app[tag=a:example.com", "app[tag=a;route=false]:example.com", "app[]:example.com",
 		"app:(name:curl:example.com", "app:(name:curl)example.com", "app:():example.com", "app:([tag=a]:curl):example.com",
-		"app[tag=a]:if:x.example;then:route:y.example", "!app[tag=a]:example.com", "app[tag=a]:exa mple.com", "app[tag=a]:asn:x", "app[tag=a]:cidr:x",
+		"app[tag=a]:if:x.example;then:route:y.example", "!app[tag=a]:example.com", "app[tag=a]:exa mple.com", "app[tag=a]:asn:x", "app[tag=a]:drop[ttl=60]:x.com", "app[tag=a]:cidr:x",
 	} {
 		if s, err := ParseAppSite(in); err == nil || !IsAppSite(in) {
 			t.Errorf("%s: no error, %+v", in, s)
