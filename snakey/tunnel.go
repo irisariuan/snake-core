@@ -35,6 +35,10 @@ type Options struct {
 	// Resolve looks a server name up outside the capture. If nil, the
 	// system's resolver is used.
 	Resolve func(ctx context.Context, host string) (netip.Addr, error)
+	// ResolveAll, if set, is used in place of Resolve for the hosts Krait
+	// asks (its meeting point, STUN servers): any of their addresses
+	// will do, and on a network with IPv6 alone only some work.
+	ResolveAll func(ctx context.Context, host string) ([]netip.Addr, error)
 	// Control, if set, is called with every socket the tunnel opens,
 	// before it connects: a mark (Linux) or a per-socket protect
 	// (phones) keeps it out of the capture.
@@ -174,16 +178,32 @@ func (t *Tunnel) setup(d *tunnel.Dialer, targets []transport.Target) {
 	d.Protect = o.Protect
 	d.Control = o.Control
 	if o.Resolve != nil {
-		d.Lookup = func(ctx context.Context, host string) ([]netip.Addr, error) {
-			a, err := o.Resolve(ctx, host)
-			if err != nil {
-				return nil, err
-			}
-			return []netip.Addr{a}, nil
-		}
+		d.Lookup = t.resolver(targets)
 	}
 	// The library logs through slog; its lines go to the tunnel's log.
 	d.Log = slog.New(logHandler{o.Logf})
+}
+
+// resolver looks the names in targets up outside the capture.
+func (t *Tunnel) resolver(targets []transport.Target) func(context.Context, string) ([]netip.Addr, error) {
+	kraits := map[string]bool{}
+	for _, target := range targets {
+		if target.Krait != nil && t.o.ResolveAll != nil {
+			for _, h := range target.Krait.Hosts() {
+				kraits[h] = true
+			}
+		}
+	}
+	return func(ctx context.Context, host string) ([]netip.Addr, error) {
+		if kraits[host] {
+			return t.o.ResolveAll(ctx, host)
+		}
+		a, err := t.o.Resolve(ctx, host)
+		if err != nil {
+			return nil, err
+		}
+		return []netip.Addr{a}, nil
+	}
 }
 
 // dialing returns what the next dial uses.
@@ -516,6 +536,7 @@ func (t *Tunnel) prime(ctx context.Context, d *tunnel.Dialer, targets []transpor
 	if t.o.Resolve == nil {
 		return
 	}
+	resolve := t.resolver(targets)
 	var wg sync.WaitGroup
 	seen := map[string]bool{}
 	for _, target := range targets {
@@ -530,8 +551,8 @@ func (t *Tunnel) prime(ctx context.Context, d *tunnel.Dialer, targets []transpor
 			wg.Go(func() {
 				lctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 				defer cancel()
-				if a, err := t.o.Resolve(lctx, host); err == nil {
-					d.Prime(host, []netip.Addr{a})
+				if as, err := resolve(lctx, host); err == nil {
+					d.Prime(host, as)
 				}
 			})
 		}

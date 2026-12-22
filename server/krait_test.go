@@ -118,8 +118,8 @@ func TestKraitWithoutHost(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := strings.Join(phone.Transports, ","); got != "krait" {
-		t.Errorf("the invite offers %s", got)
+	if got := strings.Join(phone.Offered(), ","); got != "krait" || len(phone.Transports) != 0 {
+		t.Errorf("the invite offers %s, order %v", got, phone.Transports)
 	}
 	if changed, err := paired.ApplyInvite(w.srv.told()); err != nil || changed {
 		t.Errorf("a device paired nearby was changed (%v): %s, had %s", err, strings.Join(paired.Transports, ","), all)
@@ -147,5 +147,10 @@ func TestKraitWithoutHost(t *testing.T) {
 	}
 	if got := strings.Join(paired.Transports, ","); got != all {
 		t.Errorf("the paired device has %s, had %s", got, all)
+	}
+	// The server gets a host: the device that knew only Krait has the
+	// others now, and nothing holds it to Krait.
+	if _, err := phone.ApplyInvite(near); err != nil || phone.Mamba == nil || phone.QUIC == nil || phone.Krait == nil || len(phone.Transports) != 0 {
+		t.Errorf("%v: order %v, offered %v", err, phone.Transports, phone.Offered())
 	}
 }

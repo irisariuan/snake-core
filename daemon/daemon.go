@@ -1075,9 +1075,10 @@ func (d *Daemon) snakeyOptions(logf func(string, ...any), once bool) snakey.Opti
 		bind = lc.ListenControl
 	}
 	return snakey.Options{
-		Logf:    logf,
-		Bind:    bind,
-		Resolve: d.lookup,
+		Logf:       logf,
+		Bind:       bind,
+		Resolve:    d.lookup,
+		ResolveAll: d.lookupAll,
 		Protect: func(a netip.Addr) error {
 			if !a.IsValid() || a.IsLoopback() {
 				return nil
@@ -1221,8 +1222,9 @@ func (d *Daemon) waitLocked() map[string]time.Time {
 // Settle is how long a tunnel counts as on its way after it started, or
 // after the device woke up, changed network or got its network back:
 // meanwhile a failed connection through it does not go out directly
-// even where the kill switch is off.
-var Settle = 30 * time.Second
+// even where the kill switch is off. Long enough for one try of every
+// protocol: the last one may be the one that works.
+var Settle = snakey.DialLimit + 5*time.Second
 
 // SetOnline is for systems where the app, not the helper, hears that
 // the device lost its network or got one again (phones): offline, the

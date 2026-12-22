@@ -336,6 +336,7 @@ func handler(d api) http.Handler {
 			var has struct {
 				OpenVPN   json.RawMessage `json:"openvpn"`
 				WireGuard json.RawMessage `json:"wireguard"`
+				Krait     json.RawMessage `json:"krait"`
 			}
 			if err := json.Unmarshal(body, &c); err != nil {
 				fail(w, http.StatusBadRequest, err.Error())
@@ -346,7 +347,7 @@ func handler(d api) http.Handler {
 				c.DropSecrets()
 			}
 			rev := strings.Trim(r.Header.Get("If-Match"), `"`)
-			if err := sv.SetServer(&c, SentParts{OpenVPN: there(has.OpenVPN), WireGuard: there(has.WireGuard)}, rev); err != nil {
+			if err := sv.SetServer(&c, SentParts{OpenVPN: there(has.OpenVPN), WireGuard: there(has.WireGuard), Krait: there(has.Krait)}, rev); err != nil {
 				code := http.StatusBadRequest
 				if errors.Is(err, errServerChanged) {
 					code = http.StatusConflict

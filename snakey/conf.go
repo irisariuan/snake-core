@@ -270,9 +270,16 @@ func importWith(inviteLine, name string, keys *deviceKeys) (*Conf, error) {
 			}
 		}
 	}
-	// The server's preferred order, kept to what the invite offers.
+	// The server's preferred order, kept to what the invite offers. Krait
+	// alone is no order (a server without a host has nothing else to
+	// name): it would read as this device's choice of one protocol, and
+	// those the server names later would never be tried.
+	order := inv.Endpoints.Order
+	if len(order) == 1 && canonical(order[0]) == "krait" {
+		order = nil
+	}
 	offered := c.Offered()
-	for _, t := range inv.Endpoints.Order {
+	for _, t := range order {
 		if t = canonical(t); slices.Contains(offered, t) && !slices.Contains(c.Transports, t) {
 			c.Transports = append(c.Transports, t)
 		}
@@ -445,11 +452,27 @@ func (c *Conf) sharedKeys(name, sk, k, pubText string) (server, key mamba.Key, e
 	return server, key, nil
 }
 
+// serverMambaKey is the server's Mamba key as this configuration knows it:
+// Mamba's, or without Mamba the copy Cobra or Krait keeps.
+func (c *Conf) serverMambaKey() string {
+	switch {
+	case c.Mamba != nil:
+		return c.Mamba.ServerKey
+	case c.Cobra != nil:
+		return c.Cobra.ServerKey
+	case c.Krait != nil:
+		return c.Krait.ServerKey
+	}
+	return ""
+}
+
 // ApplyInvite brings the configuration's server details up to a newer
 // invite line from the same server (a session tells its device the
 // server's current invite): its pin, and the address and keys of each
 // protocol it offers. Protocols it no longer offers are dropped, unless
-// the invite is partial: then they stay, with the server's new keys. New ones
+// the invite is partial: then they stay, with the server's new keys (but a
+// changed port or path, or a protocol switched off, stays unknown to this
+// device until the server has a host to name). New ones
 // are added where this device can use them (Mamba, Krait and Cobra need this
 // device's Mamba key, which the server must already know), and join the
 // order unless it pins one protocol. This device's own keys and choices
@@ -486,6 +509,12 @@ func (c *Conf) ApplyInvite(line string) (bool, error) {
 		}
 		if ep.CobraAddr == "" && c.Cobra != nil {
 			ep.CobraAddr = c.Cobra.Addr
+		}
+		if ep.KraitMeet == "" && c.Krait != nil {
+			ep.KraitMeet, ep.KraitRoom, ep.KraitSTUN = c.Krait.Meet, c.Krait.Room, c.Krait.STUN
+		}
+		if inv.MambaKey == "" {
+			inv.MambaKey = c.serverMambaKey()
 		}
 	}
 	next.QUIC = nil

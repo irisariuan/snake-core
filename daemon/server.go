@@ -236,8 +236,9 @@ func (d *Daemon) Server() ServerView {
 // serverRevision names the configuration as it is now. d.mu is held.
 func (d *Daemon) serverRevision() string { return fmt.Sprintf("%s-%d", d.srvID, d.srvRev) }
 
-// SentParts are the parts of the configuration a PUT had.
-type SentParts struct{ OpenVPN, WireGuard bool }
+// SentParts are the parts of the configuration a PUT had. Those it lacks
+// (an older app does not know them) stay as they are.
+type SentParts struct{ OpenVPN, WireGuard, Krait bool }
 
 var errServerChanged = errors.New("the server's settings changed meanwhile: read them again and redo the change")
 
@@ -270,6 +271,10 @@ func (d *Daemon) SetServer(c *config.Server, sent SentParts, revision string) er
 	}
 	if !sent.WireGuard {
 		c.WireGuard = cloneServer(old).WireGuard
+	}
+	if !sent.Krait {
+		was := cloneServer(old)
+		c.Krait, c.KraitMeet, c.KraitSTUN = was.Krait, was.KraitMeet, was.KraitSTUN
 	}
 	c.WireGuard.Clients = slices.Clone(old.WireGuard.Clients)
 	c.WireGuard.LastAddress = old.WireGuard.LastAddress

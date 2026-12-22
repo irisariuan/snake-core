@@ -49,7 +49,9 @@ type Server struct {
 	// sides find each other through the meeting point at KraitMeet
 	// (https://…), which carries no traffic. KraitSTUN are the servers
 	// that tell a side its public address, host:port (none: Cloudflare's).
-	Krait     bool     `json:"krait,omitempty"`
+	// Krait is always written: a PUT without it comes from an app that
+	// does not know Krait, and changes nothing about it.
+	Krait     bool     `json:"krait"`
 	KraitMeet string   `json:"krait_meet,omitempty"`
 	KraitSTUN []string `json:"krait_stun,omitempty"`
 	// Passthrough: Mamba, Krait and Cobra encrypt only the headers of packets

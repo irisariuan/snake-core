@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/netip"
+	"slices"
 	"testing"
 )
 
@@ -26,6 +27,14 @@ func TestResolveRemotes(t *testing.T) {
 	}
 	if calls != 3 {
 		t.Fatalf("each name should be looked up once, got %d lookups", calls)
+	}
+}
+
+func TestIPv4First(t *testing.T) {
+	a := netip.MustParseAddr
+	got := ipv4First([]netip.Addr{a("2001:db8::1"), a("::ffff:192.0.2.9"), a("192.0.2.8")})
+	if want := []netip.Addr{a("192.0.2.9"), a("192.0.2.8"), a("2001:db8::1")}; !slices.Equal(got, want) {
+		t.Fatalf("got %v", got)
 	}
 }
 
