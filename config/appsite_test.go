@@ -115,6 +115,8 @@ func TestExcludedAddress(t *testing.T) {
 		{"!192.0.2.1", "192.0.2.1/32", false},
 		{" ! 192.0.2.9/24 # note", "192.0.2.0/24", false},
 		{"!IP:2001:db8::1", "2001:db8::1/128", false},
+		{"!::ffff:192.0.2.1", "192.0.2.1/32", false},
+		{"!::ffff:192.0.2.0/120", "192.0.2.0/24", false},
 		{"!cidr:nope", "", true},
 		{"!example.com", "", false},
 		{"!~192", "", false},
