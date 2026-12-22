@@ -716,3 +716,38 @@ func TestTunnelName(t *testing.T) {
 		}
 	}
 }
+
+func TestDeviceCode(t *testing.T) {
+	pin := auth.PinPrefix + strings.Repeat("A", 43)
+	for _, d := range []config.ServerDevice{{Name: "Ann's PC??>", Pin: pin, MambaKey: "k="}, {Pin: pin}} {
+		got, err := parseDevice(codeOf(d))
+		if err != nil || got.Name != d.Name || got.Pin != d.Pin || got.MambaKey != d.MambaKey {
+			t.Errorf("%+v came back as %+v: %v", d, got, err)
+		}
+	}
+}
+
+func TestStaleProfiles(t *testing.T) {
+	ov := func(port int, tcp bool, clients int) *config.Server {
+		return &config.Server{OpenVPN: config.OpenVPN{Port: port, TCP: tcp, Clients: make([]config.OpenVPNClient, clients)}}
+	}
+	wg := func(port, clients int) *config.Server {
+		return &config.Server{WireGuard: config.WireGuard{Port: port, Clients: make([]config.WireGuardClient, clients)}}
+	}
+	for i, c := range []struct {
+		was, is *config.Server
+		want    string
+	}{
+		{ov(0, false, 1), ov(config.DefaultOpenVPNPort, false, 1), ""},
+		{ov(0, false, 1), ov(1195, false, 1), "OpenVPN"},
+		{ov(0, false, 1), ov(0, true, 1), "OpenVPN"},
+		{ov(0, false, 0), ov(1195, true, 0), ""},
+		{wg(0, 1), wg(config.DefaultWireGuardPort, 1), ""},
+		{wg(0, 1), wg(4000, 1), "WireGuard"},
+		{wg(0, 0), wg(4000, 0), ""},
+	} {
+		if got := strings.Join(staleProfiles(c.was, c.is), ","); got != c.want {
+			t.Errorf("%d: %q, want %q", i, got, c.want)
+		}
+	}
+}
