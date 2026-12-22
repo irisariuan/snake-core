@@ -52,6 +52,9 @@ func startLog(t *testing.T, answers map[string]string) func() []string {
 		}
 		io.WriteString(w, a)
 	})}
+	// The program keeps connections open for its next call. Without this a
+	// test may reuse one to the server an earlier test just closed.
+	srv.SetKeepAlivesEnabled(false)
 	go srv.Serve(ln)
 	t.Cleanup(func() { srv.Close() })
 	return func() (calls []string) {
