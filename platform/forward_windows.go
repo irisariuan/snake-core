@@ -50,7 +50,7 @@ import (
 //	        interface on which the packet being forwarded is to be sent
 //	        out"), and
 //	  block (higher still) what came in on lan from this computer's own
-//	        addresses there: a device posing as this computer would get
+//	        addresses there (ownAddrs): a device posing as this computer would get
 //	        its policies instead of its own
 //	  block what comes from NET on any interface when the interface it
 //	        would leave by is not the adapter: the helper gone (its
@@ -149,6 +149,7 @@ type winIn struct {
 	// there, for the filters.
 	index uint32
 	own   []netip.Addr
+	at    netip.Addr // the interface's own, to read by
 	// Read: Windows forwards nothing from there, the helper reads the
 	// devices' packets (devread_windows.go). mtu is the interface's.
 	Read bool `json:"read,omitempty"`
@@ -161,7 +162,7 @@ func (fw *forwarding) reads() bool {
 }
 
 func sameIn(a, b winIn) bool {
-	return a.Lan == b.Lan && slices.Equal(a.Nets, b.Nets) && a.LUID == b.LUID && a.index == b.index && a.Read == b.Read && a.mtu == b.mtu && slices.Equal(a.own, b.own)
+	return a.Lan == b.Lan && slices.Equal(a.Nets, b.Nets) && a.LUID == b.LUID && a.index == b.index && a.Read == b.Read && a.mtu == b.mtu && a.at == b.at && slices.Equal(a.own, b.own)
 }
 
 // isReal: luid is the interface the helper's own sockets are bound to.
@@ -211,17 +212,10 @@ func (w *win) Forward(ins []ForwardIn) error {
 		}
 		x := winIn{Lan: in.Lan, Nets: in.Nets, LUID: uint64(luid), index: uint32(ifc.Index), mtu: ifc.MTU}
 		x.Read = w.isReal(luid) || testReal != "" && in.Lan == testReal
-		x.own = []netip.Addr{Addr4.Addr()}
-		if addrs, err := ifc.Addrs(); err == nil {
-			for _, a := range addrs {
-				if p, err := netip.ParsePrefix(a.String()); err == nil && p.Addr().Is4() {
-					x.own = append(x.own, p.Addr())
-				}
-			}
-			slices.SortFunc(x.own, netip.Addr.Compare)
-			x.own = slices.Compact(x.own)
+		if own, at, err := ownAddrs(in.Lan, in.Nets); err == nil {
+			x.own, x.at = append(own, Addr4.Addr()), at
 		} else if old := w.inLocked(in.Lan); old != nil && old.index == x.index {
-			x.own = old.own // unreadable this time: as before
+			x.own, x.at = old.own, old.at // unreadable this time: as before
 		} else {
 			return fmt.Errorf("interface %s: %w", in.Lan, err)
 		}

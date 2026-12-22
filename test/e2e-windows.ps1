@@ -358,7 +358,8 @@ Stop-Process -Id $SNK.Id -Force -ErrorAction SilentlyContinue
 $SNK.WaitForExit(10000) | Out-Null
 Stop-Job $DOG; Remove-Job $DOG -Force
 foreach ($d in $DOG2, $DOG3, $DOG4) { if ($d) { Stop-Job $d; Remove-Job $d -Force } }
-Start-Sleep 2
+# Windows removes a killed helper's adapter by itself, mostly within 2 s.
+foreach ($i in 1..30) { if ((routes) -eq 0) { "gone after about $($i / 2) s"; break }; Start-Sleep -Milliseconds 500 }
 check "after stop: half routes gone" (routes) 0
 check "after stop: internet reachable" (& $T connect "${GH}:443") "connected"
 check "after stop: Windows' own lookup works" ([bool](Resolve-DnsName github.com -Type A -DnsOnly -ErrorAction SilentlyContinue)) $true
