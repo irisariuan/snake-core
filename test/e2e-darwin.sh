@@ -282,8 +282,9 @@ sleep 1
 FMAC=$(ifconfig feth7700 | awk '$1=="ether"{print $2}')
 api -X PUT -d '{"on":false,"gateway":{"on":true,"interface":"feth7700"}}' http://snake/v1/server > "$BIN/feth.json"
 check "source: gateway mode on feth" "$(grep -c '"running":true,"interface":"feth7700"' "$BIN/feth.json")" "1"
-stopped() { # source, destination: packets the rule dropped of one sent
-	count() { pfctl -a com.apple/000.snake.gateway -v -s rules 2>/dev/null | grep -A1 'from ! <snake-gw-devs0>' | sed -n 's/.*Packets: \([0-9]*\).*/\1/p'; }
+RULE='from ! <snake-gw-devs0>'
+stopped() { # source, destination: packets the rule RULE dropped of one sent
+	count() { pfctl -a com.apple/000.snake.gateway -v -s rules 2>/dev/null | grep -A1 "$RULE" | sed -n 's/.*Packets: \([0-9]*\).*/\1/p'; }
 	WAS=$(count)
 	python3 test/bpf-udp.py feth7701 "$FMAC" "$1" "$2" || echo failed
 	sleep 0.5
@@ -295,6 +296,17 @@ check "source: this computer's address is dropped" "$(stopped 192.168.77.1 203.0
 check "source: from elsewhere to this computer passes" "$(stopped 203.0.113.50 192.168.77.1)" "0"
 check "source: multicast passes" "$(stopped 169.254.3.4 224.0.0.251)" "0"
 pfctl -a com.apple/000.snake.gateway -v -s rules 2>/dev/null
+# Gateway mode on the real interface: the pair is another network now.
+api -X PUT -d "{\"on\":false,\"gateway\":{\"on\":true,\"interface\":\"$REAL\"}}" http://snake/v1/server > /dev/null
+RULE='from <snake-gw-others>'
+check "other network: known" "$(pfctl -a com.apple/000.snake.gateway -t snake-gw-others -T show 2>/dev/null | grep -c '192.168.77.0/24')" "1"
+check "other network: through this computer is dropped" "$(stopped 192.168.77.2 203.0.113.9)" "1"
+check "other network: to this computer passes" "$(stopped 192.168.77.2 192.168.77.1)" "0"
+check "other network: a broadcast passes" "$(stopped 192.168.77.2 192.168.77.255)" "0"
+check "other network: multicast passes" "$(stopped 192.168.77.2 224.0.0.251)" "0"
+ifconfig feth7700 inet 192.168.78.1/24
+sleep 6
+check "other network: a new address is known at the next look" "$(pfctl -a com.apple/000.snake.gateway -t snake-gw-others -T show 2>/dev/null | grep -c '192.168.78.0/24')$(stopped 192.168.78.2 192.168.78.1)$(stopped 192.168.78.2 203.0.113.9)" "101"
 api -X PUT -d '{"on":false,"gateway":{"on":false}}' http://snake/v1/server > /dev/null
 ifconfig feth7700 destroy; ifconfig feth7701 destroy
 api -X PUT -d "{\"on\":false,\"gateway\":{\"on\":true,\"interface\":\"$REAL\"}}" http://snake/v1/server > /dev/null

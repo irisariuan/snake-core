@@ -163,6 +163,17 @@ type fwIn struct {
 	Own  []netip.Addr   `json:"own"`
 }
 
+// fwOthers are the networks this computer is on besides the devices',
+// and all of its addresses.
+type fwOthers struct {
+	Nets []netip.Prefix `json:"nets,omitempty"`
+	Self []netip.Addr   `json:"self,omitempty"`
+}
+
+func (o fwOthers) equal(p fwOthers) bool {
+	return slices.Equal(o.Nets, p.Nets) && slices.Equal(o.Self, p.Self)
+}
+
 // pfRules is gateway mode's pf anchor on macOS (forward_darwin.go).
 // The devices are their networks without this computer's own addresses
 // there.
@@ -182,13 +193,28 @@ type fwIn struct {
 //   - Packets to them may arrive only from lan or the capture: macOS
 //     forwards between all interfaces, and other networks may not reach
 //     the devices through this computer.
+//   - Computers on its other networks (others) may send to this one
+//     only, as before macOS forwarded: it would pass them on to
+//     wherever a route leads around the capture, such as another VPN.
 //   - Packets to the capture's own address may arrive only through the
 //     capture (or from this computer, lo0): with forwarding on, macOS
 //     no longer drops them on other interfaces (ip_input.c, the check
 //     for utun addresses applies only while ipforwarding is 0), and a
 //     device could inject into this computer's own connections.
-func pfRules(ins []fwIn, capture string, self netip.Addr) string {
+func pfRules(ins []fwIn, others fwOthers, capture string, self netip.Addr) string {
 	var b strings.Builder
+	if len(others.Nets) > 0 {
+		here := []string{"224.0.0.0/4", "255.255.255.255"}
+		var ns []string
+		for _, n := range others.Nets {
+			ns = append(ns, n.String())
+			here = append(here, broadcastOf(n).String())
+		}
+		for _, a := range others.Self {
+			here = append(here, a.String())
+		}
+		fmt.Fprintf(&b, "table <snake-gw-others> const { %s }\ntable <snake-gw-self> const { %s }\n", strings.Join(ns, ", "), strings.Join(here, ", "))
+	}
 	for i, in := range ins {
 		var d, ns, here []string
 		for _, n := range in.Nets {
@@ -206,6 +232,9 @@ func pfRules(ins []fwIn, capture string, self netip.Addr) string {
 		}{{"devs", d}, {"nets", ns}, {"here", here}} {
 			fmt.Fprintf(&b, "table <snake-gw-%s%d> const { %s }\n", t.name, i, strings.Join(t.addrs, ", "))
 		}
+	}
+	if len(others.Nets) > 0 {
+		b.WriteString("block drop in quick inet from <snake-gw-others> to ! <snake-gw-self>\n")
 	}
 	// Before any pass: the order of ins must not matter. The capture
 	// never sends with a device's source (it answers a device as the
@@ -225,6 +254,15 @@ block drop in quick on ! %s inet to <snake-gw-devs%d>
 block drop in quick on ! %s inet to %s
 `, self, capture, self)
 	return b.String()
+}
+
+// broadcastOf is the last address of an IPv4 network.
+func broadcastOf(p netip.Prefix) netip.Addr {
+	b := p.Masked().Addr().As4()
+	for i := p.Bits(); i < 32; i++ {
+		b[i/8] |= 0x80 >> (i % 8)
+	}
+	return netip.AddrFrom4(b)
 }
 
 var tokenRe = regexp.MustCompile(`(?m)^Token\s*:\s*(\d+)`)

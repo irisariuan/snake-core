@@ -3,6 +3,7 @@
 package platform
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -50,8 +51,9 @@ const (
 var stateFile = "/var/run/snake-gateway.json"
 
 type forwarding struct {
-	Ins []fwIn            `json:"ins"`
-	Old map[string]string `json:"old"` // sysctl name -> value before
+	Ins    []fwIn            `json:"ins"`
+	Others fwOthers          `json:"others"`
+	Old    map[string]string `json:"old"` // sysctl name -> value before
 	// Capture is the utun the devices' packets may leave through.
 	Capture string `json:"capture"`
 	// Ref is our pf enable reference (pfctl -E): its token and the pid
@@ -110,13 +112,20 @@ func (d *darwin) Forward(ins []ForwardIn) error {
 		}
 		want = append(want, fwIn{Lan: in.Lan, Nets: in.Nets, Own: own})
 	}
+	others, err := otherNets(want, d.name)
+	if err != nil {
+		return err
+	}
 	if fw := d.fw; fw != nil && sameIns(fw.Ins, want) && fw.Capture == d.name {
 		// Put back what changed behind our back: pf switched off
 		// (pfctl -d drops every reference, pf_ioctl.c DIOCSTOP), our
 		// reference gone, the rules flushed, or a main ruleset that no
 		// longer evaluates them (pfOnLocked refuses that).
-		if !pfEnabled() || !refLive(fw.Ref) || !anchorLoaded() || !mainEvaluates() {
+		moved := !fw.Others.equal(others)
+		fw.Others = others
+		if moved || !pfEnabled() || !refLive(fw.Ref) || !anchorLoaded() || !mainEvaluates() {
 			if err := d.pfOnLocked(fw); err != nil {
+				fw.Others = fwOthers{} // not loaded: again at the next look
 				return err
 			}
 		}
@@ -125,7 +134,7 @@ func (d *darwin) Forward(ins []ForwardIn) error {
 	if err := d.unforwardLocked(); err != nil {
 		return err
 	}
-	fw := &forwarding{Ins: want, Capture: d.name, Old: map[string]string{}}
+	fw := &forwarding{Ins: want, Others: others, Capture: d.name, Old: map[string]string{}}
 	for _, name := range []string{sysFwd, sysRedir} {
 		v, err := sysctlGet(name)
 		if err != nil {
@@ -179,6 +188,47 @@ func alsoOn(lan string, nets []netip.Prefix) (string, error) {
 	return "", nil
 }
 
+// otherNets are the IPv4 networks of the interfaces that are neither
+// the devices' nor the capture. A bridge's is left out: macOS makes one
+// for the virtual machines and the shared connections it routes for
+// itself (bridge100).
+func otherNets(ins []fwIn, capture string) (fwOthers, error) {
+	var o fwOthers
+	ifs, err := net.Interfaces()
+	if err != nil {
+		return o, err
+	}
+	for _, ifc := range ifs {
+		if ifc.Flags&net.FlagUp == 0 {
+			continue
+		}
+		addrs, err := ifc.Addrs()
+		if err != nil {
+			return o, fmt.Errorf("interface %s: %w", ifc.Name, err)
+		}
+		// Only where there are neighbours: not a tunnel's or lo0's.
+		neighbours := ifc.Flags&net.FlagBroadcast != 0 && ifc.Name != capture && !strings.HasPrefix(ifc.Name, "bridge") &&
+			!slices.ContainsFunc(ins, func(in fwIn) bool { return in.Lan == ifc.Name })
+		for _, a := range addrs {
+			p, err := netip.ParsePrefix(a.String())
+			if err != nil || !p.Addr().Is4() {
+				continue
+			}
+			o.Self = append(o.Self, p.Addr())
+			if neighbours {
+				o.Nets = append(o.Nets, p.Masked())
+			}
+		}
+	}
+	slices.SortFunc(o.Self, netip.Addr.Compare)
+	o.Self = slices.Compact(o.Self)
+	slices.SortFunc(o.Nets, func(a, b netip.Prefix) int {
+		return cmp.Or(a.Addr().Compare(b.Addr()), a.Bits()-b.Bits())
+	})
+	o.Nets = slices.Compact(o.Nets)
+	return o, nil
+}
+
 func sameIns(a, b []fwIn) bool {
 	return slices.EqualFunc(a, b, func(x, y fwIn) bool {
 		return x.Lan == y.Lan && slices.Equal(x.Nets, y.Nets) && slices.Equal(x.Own, y.Own)
@@ -211,7 +261,7 @@ func (d *darwin) pfOnLocked(fw *forwarding) error {
 			return err
 		}
 	}
-	return loadAnchor(pfRules(fw.Ins, fw.Capture, Addr4.Addr()))
+	return loadAnchor(pfRules(fw.Ins, fw.Others, fw.Capture, Addr4.Addr()))
 }
 
 // pfEnable takes a pf enable reference (pfctl -E).
