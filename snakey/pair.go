@@ -41,6 +41,11 @@ func prefixOf(k *pair.Kind) string {
 // pairConfirm is how long comparing icons may take once connected.
 const pairConfirm = 5 * time.Minute
 
+// pairAdd is how long the other side may take to add this device once
+// the icons have proven it: longer than starting its servers again may
+// take, so that it does not list a device that has given up.
+const pairAdd = 2 * time.Minute
+
 // PairCount is how many icons the person enters.
 const PairCount = pair.IconCount
 
@@ -326,7 +331,7 @@ func (j *Joining) prove(v Verdict) error {
 	j.conn.SetDeadline(time.Now().Add(pairFinish))
 	switch err := j.s.Enter(icons); {
 	case err == nil:
-		j.conn.SetDeadline(time.Now().Add(2 * pairFinish)) // adding this device may take a while
+		j.conn.SetDeadline(time.Now().Add(pairAdd))
 		return nil
 	case errors.Is(err, pair.ErrWrongIcons):
 		return fmt.Errorf("the icons differ from those of the %s: start again there and enter its new ones. If it still shows the same icons, something else answered in its place: pair on a network you trust", j.other)

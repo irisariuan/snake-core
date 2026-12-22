@@ -269,7 +269,11 @@ func (w *Waiting) run() {
 	}
 	switch {
 	case errors.Is(r.Err, context.DeadlineExceeded):
-		w.fail(PairFailed, "no device came within 10 minutes")
+		if w.Status().State == PairOther {
+			w.fail(PairFailed, "the device did not confirm in time")
+			return
+		}
+		w.fail(PairFailed, "no device was paired within 10 minutes")
 		return
 	case errors.Is(r.Err, context.Canceled):
 		w.fail(PairCanceled, "")
