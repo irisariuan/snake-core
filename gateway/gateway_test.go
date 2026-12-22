@@ -299,6 +299,33 @@ func TestHomeNetworkOnly(t *testing.T) {
 	if g.look(false); !g.Status().Running {
 		t.Fatalf("known again: %+v", g.Status())
 	}
+	// The network goes (seen by a look) and comes back: chosen by name,
+	// it goes on, but must see the router again.
+	byName := config.Gateway{On: true, Interface: "wlan0", Home: home}
+	if err := g.Apply(byName); err != nil || !g.Status().Running {
+		t.Fatalf("by name at home: %v", err)
+	}
+	fw.mu.Lock()
+	fw.real, fw.mac = "", ""
+	fw.mu.Unlock()
+	g.look(false)
+	fw.mu.Lock()
+	fw.real = "wlan0"
+	fw.mu.Unlock()
+	if g.look(false); g.Status().Running {
+		t.Fatal("back, router not seen yet: it must wait")
+	}
+	if _, err := g.Here(); err == nil {
+		t.Fatal("a home without its router's address must not be recorded")
+	}
+	fw.mu.Lock()
+	fw.mac = "aa:bb:cc:00:00:01"
+	fw.mu.Unlock()
+	noMAC := *home
+	noMAC.MAC = ""
+	if g.Apply(config.Gateway{On: true, Home: &noMAC}); g.Status().Running {
+		t.Fatal("a home without its router's address: it must not run")
+	}
 	// No home recorded: it does not run.
 	g.Apply(config.Gateway{On: true})
 	if g.Status().Running {

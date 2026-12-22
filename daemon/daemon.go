@@ -1085,7 +1085,7 @@ func (d *Daemon) Woke(slept time.Duration) {
 		// The Mac may have woken up on another network, or on none: move
 		// the routes first, so the tunnels' new sessions leave the right
 		// way.
-		_, err := d.refreshNetwork()
+		changed, err := d.refreshNetwork()
 		if errors.Is(err, platform.ErrNoNetwork) {
 			d.setOffline(true)
 		} else {
@@ -1093,6 +1093,10 @@ func (d *Daemon) Woke(slept time.Duration) {
 				d.logf("network: %v", err)
 			}
 			d.setOffline(false)
+			if changed {
+				// Only this look sees it, not WatchNetwork's.
+				d.rebindServer()
+			}
 			// Tunnels that failed or waited for a network try again.
 			d.queueReopen()
 		}
@@ -1101,6 +1105,10 @@ func (d *Daemon) Woke(slept time.Duration) {
 		// says so with SetOnline. A wake leaves that as it is; tunnels
 		// that failed try again (reopenMissing does nothing offline).
 		d.queueReopen()
+	}
+	if d.gw != nil {
+		// Maybe on another network that looks the same.
+		d.gw.NetworkChanged()
 	}
 	// Windows ends a power request when the person puts the computer
 	// to sleep.
@@ -1267,6 +1275,11 @@ func (d *Daemon) WatchNetwork(ctx context.Context, every time.Duration) {
 		} else if back {
 			// Tunnels that failed or waited for a network try again.
 			d.queueReopen()
+			if d.gw != nil {
+				// The network that is back may be another with the
+				// same numbers.
+				d.gw.NetworkChanged()
+			}
 		}
 	}
 }

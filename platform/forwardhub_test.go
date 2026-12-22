@@ -1,7 +1,9 @@
 package platform
 
 import (
+	"context"
 	"errors"
+	"net"
 	"net/netip"
 	"strings"
 	"testing"
@@ -103,6 +105,36 @@ func TestNormalForward(t *testing.T) {
 		valid := func(n string) bool { return n != "" }
 		if _, err := normalForward(ins, "snake0", valid); err == nil {
 			t.Errorf("%s: accepted", name)
+		}
+	}
+}
+
+// askedFW learns its router's hardware address once it is sent something.
+type askedFW struct {
+	Forwarder
+	asked string
+}
+
+func (f *askedFW) RealRouter() (netip.Addr, string, error) {
+	mac := ""
+	if f.asked != "" {
+		mac = "aa:bb:cc:00:00:01"
+	}
+	return netip.MustParseAddr("127.0.0.1"), mac, nil
+}
+
+func (f *askedFW) DialDirect(ctx context.Context, network string, dst netip.AddrPort) (net.Conn, error) {
+	f.asked += network + " " + dst.String()
+	var d net.Dialer
+	return d.DialContext(ctx, network, dst.String())
+}
+
+func TestRealRouterAsks(t *testing.T) {
+	f := &askedFW{}
+	p := NewForwardHub(f).Part("gateway")
+	for range 2 {
+		if _, mac, err := p.RealRouter(); err != nil || mac != "aa:bb:cc:00:00:01" || f.asked != "udp 127.0.0.1:9" {
+			t.Fatalf("%q %v, asked %q", mac, err, f.asked)
 		}
 	}
 }

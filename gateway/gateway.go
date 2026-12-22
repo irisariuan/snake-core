@@ -80,13 +80,13 @@ type Gateway struct {
 	addr    netip.Addr
 	network netip.Prefix
 	err     string
-	// changed: the network changed since the router's hardware address
-	// was last seen.
-	changed bool
-	closed  bool
-	quit    chan struct{}
-	once    sync.Once
-	v       atomic.Pointer[view]
+	// verified: the home network's router was seen by its hardware
+	// address, and nothing has changed since.
+	verified bool
+	closed   bool
+	quit     chan struct{}
+	once     sync.Once
+	v        atomic.Pointer[view]
 }
 
 // lookEvery: how often the networks are looked at again (addresses and
@@ -138,7 +138,7 @@ func (g *Gateway) look(changed bool) {
 	g.op.Lock()
 	defer g.op.Unlock()
 	if !g.closed {
-		g.changed = g.changed || changed
+		g.verified = g.verified && !changed
 		g.lookLocked()
 	}
 }
@@ -167,6 +167,7 @@ func (g *Gateway) stopLocked(why string) {
 	}
 	g.v.Store(nil)
 	g.lan, g.addr, g.network, g.err = "", netip.Addr{}, netip.Prefix{}, why
+	g.verified = false
 }
 
 // interfaces lists the interfaces and their addresses; tests replace it.
@@ -243,7 +244,11 @@ func (g *Gateway) lookLocked() error {
 			return errors.New(g.err)
 		}
 		here, err := g.hereLocked(network)
-		if err == nil && here.MAC == "" && g.conf.Home.MAC != "" && (g.changed || g.lan != lan || g.network != network) {
+		if g.conf.Home.MAC == "" {
+			g.stopLocked("the home network was recorded without its router's address: switch gateway mode off and on again")
+			return errors.New(g.err)
+		}
+		if err == nil && here.MAC == "" && !(g.verified && g.lan == lan && g.network == network) {
 			// Another network can have the same numbers. While it runs
 			// and nothing changed, a moment without the router's
 			// address is no reason to stop.
@@ -254,7 +259,9 @@ func (g *Gateway) lookLocked() error {
 			g.stopLocked(fmt.Sprintf("paused: this is not the network gateway mode was switched on at (%s)", g.conf.Home.Network))
 			return nil
 		}
-		g.changed = g.changed && here.MAC == ""
+		g.verified = g.verified || here.MAC != ""
+	} else {
+		g.verified = false
 	}
 	// The view first: forwarded packets find their devices named and
 	// strangers refused from the first one on.
@@ -326,17 +333,22 @@ func (g *Gateway) Here() (*config.GatewayHome, error) {
 	if !network.IsValid() {
 		return nil, fmt.Errorf("%s has no IPv4 address", lan)
 	}
-	return g.hereLocked(network)
+	here, err := g.hereLocked(network)
+	if err == nil && here.MAC == "" {
+		// Any network of the same numbers would be home.
+		return nil, errors.New("the network's router does not answer: try again")
+	}
+	return here, err
 }
 
 // SameHome tells whether here is the home network: the same network
-// and router, and the same router hardware where both are known.
+// and router, and the same router hardware where it is known now.
 func SameHome(home, here *config.GatewayHome) bool {
 	if home == nil || here == nil {
 		return false
 	}
 	return home.Network == here.Network && home.Router == here.Router &&
-		(home.MAC == "" || here.MAC == "" || strings.EqualFold(home.MAC, here.MAC))
+		(here.MAC == "" || strings.EqualFold(home.MAC, here.MAC))
 }
 
 // Device names the gateway device a source address belongs to.
