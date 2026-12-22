@@ -128,7 +128,7 @@ func (s *sniffed) failed(app config.App, dst netip.Addr, rec Record, err error) 
 		return
 	}
 	life := turnedAwayLife
-	if rec.Via != "block" {
+	if err != nil {
 		life = noIPv6Life
 	}
 	// The next one may be for another site at this address.
@@ -208,7 +208,7 @@ func (e *Engine) sniffTCP(app config.App, dst netip.AddrPort, accept func() (net
 	if !dst.Addr().Unmap().Is4() {
 		r := e.planOr(decide.Flow{App: app, Dst: dst.Addr(), Network: "tcp", Port: dst.Port()}, false)
 		rec, no := e.sniffed.refused(app, dst, r.via == "direct")
-		if r.via == "block" {
+		if r.via == "block" && !r.v.Pretend { // one that pretends is to be answered
 			rec, no = Record{Time: time.Now(), Network: "tcp", App: app, Dst: dst.String(), Verdict: r.v, Via: r.via}, true
 		}
 		if no {

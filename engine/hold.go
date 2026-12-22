@@ -51,3 +51,15 @@ func (h *held) hold(c net.Conn) {
 		}
 	}
 }
+
+// closeAll lets go of them: what blocked them may do so no longer, and
+// their programs are to try again.
+func (h *held) closeAll() {
+	h.mu.Lock()
+	list := h.list
+	h.list = nil
+	h.mu.Unlock()
+	for _, c := range list {
+		c.Close()
+	}
+}
