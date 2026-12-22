@@ -209,8 +209,8 @@ func data(b []byte, t dnsmessage.Type, off, end int) string {
 
 // params writes the parameters of an HTTPS or SVCB record as RFC 9460 does.
 func params(b []byte) (string, bool) {
-	out := ""
-	for len(b) > 0 {
+	var out strings.Builder
+	for len(b) > 0 && out.Len() <= textMax { // records cuts it anyway
 		if len(b) < 4 || len(b) < 4+int(binary.BigEndian.Uint16(b[2:])) {
 			return "", false
 		}
@@ -223,24 +223,24 @@ func params(b []byte) (string, bool) {
 				ids = append(ids, string(v[1:1+int(v[0])]))
 				v = v[1+int(v[0]):]
 			}
-			out += " alpn=" + strconv.Quote(strings.Join(ids, ","))
+			out.WriteString(" alpn=" + strconv.Quote(strings.Join(ids, ",")))
 		case dnsmessage.SVCParamNoDefaultALPN:
-			out += " no-default-alpn"
+			out.WriteString(" no-default-alpn")
 		case dnsmessage.SVCParamPort:
 			if len(v) == 2 {
-				out += fmt.Sprintf(" port=%d", binary.BigEndian.Uint16(v))
+				fmt.Fprintf(&out, " port=%d", binary.BigEndian.Uint16(v))
 			}
 		case dnsmessage.SVCParamIPv4Hint:
-			out += " ipv4hint=" + hints(v, 4)
+			out.WriteString(" ipv4hint=" + hints(v, 4))
 		case dnsmessage.SVCParamIPv6Hint:
-			out += " ipv6hint=" + hints(v, 16)
+			out.WriteString(" ipv6hint=" + hints(v, 16))
 		case dnsmessage.SVCParamECH:
-			out += " ech=" + base64.StdEncoding.EncodeToString(v)
+			out.WriteString(" ech=" + base64.StdEncoding.EncodeToString(v))
 		default:
-			out += fmt.Sprintf(" key%d=%s", uint16(key), strconv.Quote(string(v)))
+			fmt.Fprintf(&out, " key%d=%s", uint16(key), strconv.Quote(string(v)))
 		}
 	}
-	return out, true
+	return out.String(), true
 }
 
 func hints(v []byte, size int) string {
