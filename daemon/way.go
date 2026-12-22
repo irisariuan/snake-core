@@ -18,6 +18,7 @@ import (
 //	Connected through router “Home” to “Snakey Tunnel”  relayed by a saved router to one of its policies
 //	Connected through router “Home”                     the router's own rules route it
 //	Connected straight to the server of “Snakey Tunnel” this device's own session with that policy's server (a pass)
+//	… “Snakey Tunnel · US server” …                     the tunnel picked in that policy, while it is in use
 //	Connecting to tunnel “Home WG”                      the tunnel is expected up soon; connections wait for it
 //	Not tunnelled / Not tunnelled: <why>                out as it is
 //	Blocked / Blocked: <why>                            refused
@@ -45,6 +46,9 @@ type PolicyWay struct {
 	// RouterPolicy that router's policy.
 	Router       string `json:"router,omitempty"`
 	RouterPolicy string `json:"router_policy,omitempty"`
+	// RouterTunnel is the name of the tunnel picked in that policy, ""
+	// when the router's policy chooses.
+	RouterTunnel string `json:"router_tunnel,omitempty"`
 	// Text is the phrase to show.
 	Text string `json:"text"`
 }
@@ -67,6 +71,14 @@ func routerText(router, policy string) string {
 		return "Connected through router " + quoted(router)
 	}
 	return "Connected through router " + quoted(router) + " to " + quoted(policy)
+}
+
+// policyLabel is a router's policy with the tunnel picked in it.
+func policyLabel(policy, tunnelName string) string {
+	if policy == "" || tunnelName == "" {
+		return policy
+	}
+	return policy + " · " + tunnelName
 }
 
 func serverText(policy string) string {
@@ -106,9 +118,9 @@ func (d *Daemon) tunnelUpLocked(id string) bool {
 // raced is how the direct path to the router's policy fares: whether it
 // is up, and how many of the raced connections went straight (each new
 // connection takes the way that connects first, engine/race.go).
-func raced(ds []DirectStatus, routerKey, policy string, away bool) (up bool, straight, all int) {
+func raced(ds []DirectStatus, routerKey, policy, tunnel string, away bool) (up bool, straight, all int) {
 	for _, s := range ds {
-		if s.Router == routerKey && s.RouterPolicy == policy && s.Away == away {
+		if s.Router == routerKey && s.RouterPolicy == policy && s.RouterTunnel == tunnel && s.Away == away {
 			return s.State == "up", s.DirectWins, s.DirectWins + s.RouterWins
 		}
 	}
@@ -208,19 +220,25 @@ func (d *Daemon) policyWayLocked(w *PolicyWay, p config.Policy, at string, ds []
 			}
 			return
 		}
-		if up, n, all := raced(ds, at, pl.RouterPolicy, false); up {
-			racedWay(w, here.Name, pl.RouterPolicy, n, all)
+		for _, rp := range d.home.Policies {
+			if rp.Name == pl.RouterPolicy {
+				_, w.RouterTunnel, _ = rp.Pick(pl.RouterTunnel)
+			}
+		}
+		label := policyLabel(pl.RouterPolicy, w.RouterTunnel)
+		if up, n, all := raced(ds, at, pl.RouterPolicy, pl.RouterTunnel, false); up {
+			racedWay(w, here.Name, label, n, all)
 			return
 		}
-		w.State, w.Text = WayRouter, routerText(here.Name, pl.RouterPolicy)
+		w.State, w.Text = WayRouter, routerText(here.Name, label)
 	default: // tunnel, via
 		tunnels := p.Tunnels
 		var via config.Router
-		viaPolicy := ""
+		viaPolicy, viaTunnel := "", ""
 		if pl.Action == config.ActionVia {
 			via, _ = routerByKey(cfg, pl.Via)
 			if rp := cfg.PlaceOf(p, pl.Via); rp.Action == config.PlaceRouterPolicy {
-				viaPolicy = rp.RouterPolicy
+				viaPolicy, viaTunnel = rp.RouterPolicy, rp.RouterTunnel
 			}
 			tunnels = nil
 			if via.Tunnel != "" {
@@ -246,7 +264,7 @@ func (d *Daemon) policyWayLocked(w *PolicyWay, p config.Policy, at string, ds []
 			w.Tunnel = id
 			if via.Key != "" && id == via.Tunnel {
 				w.Router, w.RouterPolicy = via.Name, viaPolicy
-				if up, n, all := raced(ds, via.Key, viaPolicy, true); viaPolicy != "" && up {
+				if up, n, all := raced(ds, via.Key, viaPolicy, viaTunnel, true); viaPolicy != "" && up {
 					racedWay(w, via.Name, viaPolicy, n, all)
 					return
 				}
@@ -299,6 +317,7 @@ func recordWay(cfg *config.Config, r engine.Record) string {
 		return "Not tunnelled"
 	case len(r.Via) > 7 && r.Via[:7] == "router:":
 		policy := r.Via[7:]
+		policy = policyLabel(policy, v.RouterTunnelName)
 		if r.Straight {
 			return serverText(policy)
 		}

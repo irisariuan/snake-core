@@ -445,3 +445,24 @@ func TestCheckOffline(t *testing.T) {
 		t.Errorf("offline: %v", err)
 	}
 }
+
+// Without a kill switch, a policy's encrypted lookups go out unencrypted
+// only when its tunnel is known not to work: so it is checked.
+func TestHealthNeedsForEncryptedLookups(t *testing.T) {
+	cfg := healthConfig()
+	leak := config.Leak{DNSServer: "9.9.9.9", DNSProtocol: config.DNSOverTLS}
+	cfg.Policies = []config.Policy{{ID: 1, Name: "p", Enabled: true, Tunnels: []string{"a"}, Leak: leak, AllTraffic: true}}
+	if n := healthNeeds(cfg, ""); len(n) != 1 {
+		t.Errorf("not checked: %v", n)
+	}
+	cfg.Policies[0].KillSwitch = config.Ptr(true)
+	if n := healthNeeds(cfg, ""); len(n) != 0 {
+		t.Errorf("checked for nothing: %v", n)
+	}
+	cfg.Policies[0].KillSwitch = nil
+	cfg.Routers = []config.Router{{Key: "k", Name: "Home", Tunnel: "b"}}
+	cfg.Policies[0].Action, cfg.Policies[0].Via = config.ActionVia, "k"
+	if n := healthNeeds(cfg, ""); len(n) != 2 {
+		t.Errorf("the router's tunnel: %v", n)
+	}
+}
