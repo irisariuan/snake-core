@@ -642,6 +642,13 @@ var errHeld = errors.New("the tunnel is still connecting; the connection was not
 // planWait plans a flow; when the policy's tunnels are all still
 // starting, it waits up to HoldTimeout for one of them first.
 func (e *Engine) planWait(f decide.Flow) route {
+	r, _ := e.planWaitIf(f, func(*route) bool { return true })
+	return r
+}
+
+// planWaitIf is planWait for a route that use, which may take tunnels
+// away from it, has to accept: ok is false, at once, when it does not.
+func (e *Engine) planWaitIf(f decide.Flow, use func(*route) bool) (_ route, ok bool) {
 	deadline := time.Now().Add(e.HoldTimeout)
 	for {
 		e.mu.RLock()
@@ -657,9 +664,12 @@ func (e *Engine) planWait(f decide.Flow) route {
 			continue
 		}
 		r := e.plan(f)
+		if !use(&r) {
+			return r, false
+		}
 		left := time.Until(deadline)
 		if len(r.tuns) > 0 || len(r.held) == 0 || left <= 0 {
-			return r
+			return r, true
 		}
 		select {
 		case <-ch:
@@ -1232,7 +1242,12 @@ func (e *Engine) resolve(app config.App, server netip.AddrPort, network string, 
 	// Not while a tunnel is on its way: it is not its resolver's fault then.
 	if alias != nil && resp != nil && !r.hold && asksAddress(q) {
 		for _, id := range silent {
-			known.avoidTunnel(alias, id, silentLife)
+			e.mu.RLock()
+			waiting := e.waitingLocked(id, time.Now()) // since it was asked
+			e.mu.RUnlock()
+			if !waiting {
+				known.avoidTunnel(alias, id, silentLife)
+			}
 		}
 	}
 	// The name itself has no rule, so where the policy allows it, a name
@@ -1339,8 +1354,6 @@ func (e *Engine) planLookup(app config.App, server netip.AddrPort, name string) 
 	_, up := e.tunnels[id]
 	other := id != "" && e.at == "" && (up || e.waitingLocked(id, time.Now()))
 	e.mu.RUnlock()
-	// Planned without waiting first: a policy that is not used must not
-	// hold the lookup up.
 	use := func(r *route) bool {
 		if r.v.Action != config.ActionTunnel || !r.v.KillSwitch && other {
 			return false
@@ -1350,14 +1363,13 @@ func (e *Engine) planLookup(app config.App, server netip.AddrPort, name string) 
 		r.held = slices.DeleteFunc(r.held, avoid)
 		r.tuns = slices.DeleteFunc(r.tuns, func(nt namedTunnel) bool {
 			to, named := tunnelResolver(nt.t, r.v, server)
-			return !nt.t.Has(to.Addr()) || !named && config.LocalNetwork(to.Addr()) || avoid(nt.id)
+			// One that has no address at all yet (snakey, before its first
+			// session) does not know its resolvers either: it stays.
+			return !named && config.LocalNetwork(to.Addr()) && nt.t.Has(to.Addr()) || avoid(nt.id)
 		})
 		return had == 0 || len(r.tuns)+len(r.held) > 0
 	}
-	if a := e.plan(f); !use(&a) {
-		return r, nil
-	}
-	if a := e.planWait(f); use(&a) {
+	if a, ok := e.planWaitIf(f, use); ok {
 		return a, chain
 	}
 	return r, nil

@@ -334,6 +334,57 @@ func TestAliasOtherTypeFails(t *testing.T) {
 	}
 }
 
+// The one usable tunnel does not know the name, the other still starts:
+// the lookup waits for that one.
+func TestAliasWaitsForOtherTunnel(t *testing.T) {
+	r := newRig(t, cdnPolicy(func(p *config.Policy) { p.Tunnels = []string{"tokyo", "nyc"} }))
+	server := netip.MustParseAddrPort("8.8.8.8:53")
+	chain := []string{"video.example", "edge.cdn.example"}
+	r.e.names.learnAlias(answer{chain: chain})
+	r.e.names.avoidTunnel(chain, "nyc", unknownLife)
+	r.e.mu.Lock()
+	all := r.e.tunnels
+	dec := r.e.dec
+	r.e.tunnels = map[string]Tunnel{"nyc": all["nyc"]}
+	r.e.mu.Unlock()
+	r.e.SetWaiting(map[string]time.Time{"tokyo": {}})
+	time.AfterFunc(100*time.Millisecond, func() {
+		r.e.Set(dec, all)
+		r.e.SetWaiting(nil)
+	})
+	if resp := r.e.resolve(config.App{}, server, "udp", query(t, "video.example", dnsmessage.TypeA)); resp == nil {
+		t.Error("no answer")
+	}
+	if !slices.Equal(r.w.asked, []string{"tokyo video.example"}) {
+		t.Errorf("asked %v", r.w.asked)
+	}
+}
+
+// neverUp is a tunnel that never had a session: it has no address yet.
+type neverUp struct{ *fakeTunnel }
+
+func (neverUp) Has(netip.Addr) bool { return false }
+func (neverUp) DNS() []netip.Addr   { return nil }
+
+func TestAliasTunnelNeverConnected(t *testing.T) {
+	for _, server := range []string{"8.8.8.8:53", "192.168.1.1:53"} {
+		for _, kill := range []bool{true, false} {
+			r := newRig(t, cdnPolicy(func(p *config.Policy) { p.KillSwitch = config.Ptr(kill) }))
+			r.e.names.learnAlias(answer{chain: []string{"video.example", "edge.cdn.example"}})
+			r.e.mu.Lock()
+			r.e.tunnels = map[string]Tunnel{"tokyo": neverUp{&fakeTunnel{w: r.w, id: "tokyo"}}}
+			r.e.mu.Unlock()
+			if !kill {
+				r.e.SetWaiting(map[string]time.Time{"tokyo": {}})
+			}
+			r.e.resolve(config.App{}, netip.MustParseAddrPort(server), "udp", query(t, "video.example", dnsmessage.TypeA))
+			if len(r.w.asked) != 0 {
+				t.Errorf("resolver %s, kill switch %v: asked %v", server, kill, r.w.asked)
+			}
+		}
+	}
+}
+
 func query(t *testing.T, name string, typ dnsmessage.Type) []byte {
 	t.Helper()
 	b := dnsmessage.NewBuilder(nil, dnsmessage.Header{ID: 7, RecursionDesired: true})
