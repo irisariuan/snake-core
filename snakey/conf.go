@@ -196,7 +196,10 @@ type invite struct {
 		KraitSTUN []string `json:"krait_stun,omitempty"`
 		WSURL     string   `json:"ws_url,omitempty"`
 		PinOuter  bool     `json:"pin_outer,omitempty"`
-		Order     []string `json:"order"`
+		// Partial: the server has more protocols than the invite names
+		// (without a host it can name only Krait).
+		Partial bool     `json:"partial,omitempty"`
+		Order   []string `json:"order"`
 	} `json:"endpoints"`
 }
 
@@ -445,7 +448,8 @@ func (c *Conf) sharedKeys(name, sk, k, pubText string) (server, key mamba.Key, e
 // ApplyInvite brings the configuration's server details up to a newer
 // invite line from the same server (a session tells its device the
 // server's current invite): its pin, and the address and keys of each
-// protocol it offers. Protocols it no longer offers are dropped. New ones
+// protocol it offers. Protocols it no longer offers are dropped, unless
+// the invite is partial: then they stay, with the server's new keys. New ones
 // are added where this device can use them (Mamba, Krait and Cobra need this
 // device's Mamba key, which the server must already know), and join the
 // order unless it pins one protocol. This device's own keys and choices
@@ -467,6 +471,23 @@ func (c *Conf) ApplyInvite(line string) (bool, error) {
 	next := *c
 	ep := inv.Endpoints
 	next.ServerPin = inv.ServerPin
+	if ep.Partial {
+		if ep.QUICAddr == "" && c.QUIC != nil {
+			ep.QUICAddr = c.QUIC.Addr
+			if inv.KnockKey == "" {
+				inv.KnockKey = c.QUIC.KnockKey
+			}
+		}
+		if ep.WSURL == "" && c.WS != nil {
+			ep.WSURL, ep.PinOuter = c.WS.URL, c.WS.PinOuter
+		}
+		if ep.MambaAddr == "" && c.Mamba != nil {
+			ep.MambaAddr = c.Mamba.Addr
+		}
+		if ep.CobraAddr == "" && c.Cobra != nil {
+			ep.CobraAddr = c.Cobra.Addr
+		}
+	}
 	next.QUIC = nil
 	if ep.QUICAddr != "" {
 		q := QUIC{}

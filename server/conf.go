@@ -309,7 +309,8 @@ func build(c *config.Server) (*built, error) {
 
 // Invite is the line devices are set up with: host is the name or
 // address they dial. With Krait there need not be one: the invite then
-// offers only Krait.
+// offers only Krait, and says if there is more ("partial"), so that a
+// device paired nearby keeps the addresses it has for the rest.
 func Invite(c *config.Server, host string) (string, error) {
 	if c == nil || !c.On {
 		return "", errors.New("the server is off")
@@ -332,6 +333,12 @@ func Invite(c *config.Server, host string) (string, error) {
 	}
 	inv := invite{Version: 1, ServerPin: pin}
 	inv.Endpoints.Order = []string{}
+	if host == "" && (c.MambaPort != 0 || c.CobraPort != 0 || !c.NoViper || c.WS) {
+		inv.Endpoints.Partial = true
+		if !c.NoViper {
+			inv.KnockKey = c.KnockKey
+		}
+	}
 	if c.MambaPort != 0 && host != "" {
 		inv.MambaKey = pub.String()
 		inv.Endpoints.MambaAddr = net.JoinHostPort(host, strconv.Itoa(c.MambaPort))
@@ -383,6 +390,7 @@ type invite struct {
 		KraitSTUN []string `json:"krait_stun,omitempty"`
 		WSURL     string   `json:"ws_url,omitempty"`
 		PinOuter  bool     `json:"pin_outer,omitempty"`
+		Partial   bool     `json:"partial,omitempty"`
 		Order     []string `json:"order"`
 	} `json:"endpoints"`
 }

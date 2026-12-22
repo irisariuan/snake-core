@@ -96,33 +96,56 @@ func TestKraitSettings(t *testing.T) {
 	}
 }
 
-// Without a host the invite to set devices up with offers Krait alone. A
-// device paired nearby knows an address for the other protocols too, and
-// keeps them when it connects.
+// Without a host the invite names Krait alone. A device paired nearby
+// knows an address for the other protocols and keeps it; one set up over
+// Krait follows the server to another meeting point.
 func TestKraitWithoutHost(t *testing.T) {
 	url, stun := meeting(t)
 	w := newWorld(t, func(c *config.Server) {
 		c.Host, c.MambaPort = "", freePort(t)
 		c.Krait, c.KraitMeet, c.KraitSTUN = true, url, []string{stun}
 	})
-	st := w.srv.Status()
-	dev, err := snakey.Import(st.Invite, "phone")
+	near, err := Invite(w.conf, "192.168.1.2")
 	if err != nil {
-		t.Fatalf("invite: %v", err)
+		t.Fatal(err)
 	}
-	if got := strings.Join(dev.Transports, ","); got != "krait" {
+	paired, err := snakey.Import(near, "tablet")
+	if err != nil {
+		t.Fatal(err)
+	}
+	all := strings.Join(paired.Transports, ",")
+	phone, err := snakey.Import(w.srv.Status().Invite, "phone")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(phone.Transports, ","); got != "krait" {
 		t.Errorf("the invite offers %s", got)
 	}
-	if told := w.srv.told(); told != "" {
-		t.Error("connected devices are told an invite that drops the other protocols")
+	if changed, err := paired.ApplyInvite(w.srv.told()); err != nil || changed {
+		t.Errorf("a device paired nearby was changed (%v): %s, had %s", err, strings.Join(paired.Transports, ","), all)
 	}
-	// With Krait alone there is nothing to lose.
+
+	other, _ := meeting(t)
 	c := *w.conf
-	c.MambaPort, c.CobraPort, c.NoViper, c.WS = 0, 0, true, false
+	c.KraitMeet, c.MambaKey, c.KnockKey = other, "", ""
+	if _, err := Fill(&c); err != nil { // new keys
+		t.Fatal(err)
+	}
 	if err := w.srv.Apply(&c); err != nil {
 		t.Fatal(err)
 	}
-	if w.srv.told() == "" {
-		t.Error("a server with Krait alone tells connected devices nothing")
+	for _, d := range []*snakey.Conf{paired, phone} {
+		if changed, err := d.ApplyInvite(w.srv.told()); err != nil || !changed || d.Krait.Meet != other {
+			t.Errorf("%s did not follow the server (%v)", d.Name, err)
+		}
+	}
+	if near, err = Invite(&c, "192.168.1.2"); err != nil {
+		t.Fatal(err)
+	}
+	if changed, err := paired.ApplyInvite(near); err != nil || changed {
+		t.Errorf("the paired device's other protocols did not get the new keys (%v)", err)
+	}
+	if got := strings.Join(paired.Transports, ","); got != all {
+		t.Errorf("the paired device has %s, had %s", got, all)
 	}
 }

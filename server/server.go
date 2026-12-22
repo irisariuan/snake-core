@@ -94,7 +94,6 @@ type Server struct {
 	sessions map[tunnel.Session]Session
 	offload  [2]bool
 	krait    *krait.Server // nil: off
-	shown    string        // the invite to set devices up with; told() is what connected ones get
 
 	live   atomic.Pointer[built] // nil: not running
 	invite atomic.Value          // string: the invite devices are told
@@ -200,7 +199,7 @@ type Status struct {
 	WS          bool   `json:"ws,omitempty"`
 	Mamba       int    `json:"mamba_port,omitempty"`
 	Cobra       int    `json:"cobra_port,omitempty"`
-	Krait       bool   `json:"krait,omitempty"`
+	Krait       bool   `json:"krait"` // always there: apps see whether this helper has Krait
 	// KraitRoom is the server's room at the meeting point, which may
 	// serve only rooms it was told of; KraitOnline: it waits there now, so
 	// devices can find it.
@@ -259,13 +258,6 @@ func (s *Server) apply(c *config.Server) error {
 		s.inviteErr.Store(ierr.Error())
 	} else {
 		s.inviteErr.Store("")
-	}
-	s.shown = inv
-	if c.Host == "" && (c.MambaPort != 0 || c.CobraPort != 0 || !c.NoViper || c.WS) {
-		// Without a host the invite offers Krait alone. Devices paired
-		// nearby know an address for the other protocols, and would let
-		// them go: they are told nothing, as without Krait.
-		inv = ""
 	}
 	if s.stop != nil && s.hash == h {
 		return nil
@@ -714,7 +706,7 @@ func (s *Server) Status() Status {
 		if gw, err := gateway(c); err == nil {
 			st.Address = gw.String()
 		}
-		st.Invite = s.shown
+		st.Invite = s.told()
 		st.InviteError, _ = s.inviteErr.Load().(string)
 		if st.Running && c.MambaPort != 0 {
 			st.GSO, st.GRO = s.offload[0], s.offload[1]
