@@ -58,11 +58,10 @@ type udpSocket struct {
 	*net.UDPConn
 	v6 bool
 	mu sync.Mutex
-	// macOS: the interface the socket is bound to, and the one that
-	// owned was last found on.
-	bound int
-	owned [4]byte
-	owner int
+	// macOS: the interface the socket is bound to, and the ones that
+	// addresses were found on.
+	bound  int
+	owners map[[4]byte]int
 }
 
 type flow struct {

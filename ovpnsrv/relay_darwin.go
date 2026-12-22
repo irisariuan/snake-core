@@ -20,6 +20,8 @@ import (
 // limit where it receives.
 func (c *udpSocket) send(b, info []byte, to netip.AddrPort) error {
 	if c.v6 {
+		// (Not answered, unlike IPv4 below: a question that came in by
+		// one interface for another's address.)
 		_, _, err := c.WriteMsgUDPAddrPort(b, info, to)
 		return err
 	}
@@ -33,14 +35,21 @@ func (c *udpSocket) send(b, info []byte, to netip.AddrPort) error {
 	// It came in by one interface for another's address: answer by that
 	// one (never by the routes: they lead into the capture).
 	addr := [4]byte(info[unix.CmsgLen(0)+4:])
-	if addr == c.owned && c.owner != 0 && c.sendBy(c.owner, b, info, to) == nil {
-		return nil
+	if owner := c.owners[addr]; owner != 0 {
+		if err := c.sendBy(owner, b, info, to); !errors.Is(err, unix.EADDRNOTAVAIL) && !errors.Is(err, unix.ENXIO) {
+			return err
+		}
+		delete(c.owners, addr) // it moved, or its interface is gone
 	}
-	c.owned, c.owner = addr, indexOf(addr[:])
-	if c.owner == 0 {
+	owner := indexOf(addr[:])
+	if owner == 0 {
 		return err
 	}
-	return c.sendBy(c.owner, b, info, to)
+	if c.owners == nil {
+		c.owners = map[[4]byte]int{}
+	}
+	c.owners[addr] = owner // only this computer's addresses: a few
+	return c.sendBy(owner, b, info, to)
 }
 
 // sendBy sends by interface idx (0: by the routes). c.mu is held.
