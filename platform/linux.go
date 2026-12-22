@@ -5,6 +5,7 @@ package platform
 import (
 	"context"
 	"fmt"
+	"log"
 	"net"
 	"net/netip"
 	"strconv"
@@ -96,6 +97,11 @@ func Open(name string) (System, error) {
 			break
 		}
 	}
+	// The capture works without the guard (a kernel without netfilter);
+	// gateway mode does not start then (Forward).
+	if err := l.guard(); err != nil {
+		log.Printf("snaked: %v", err)
+	}
 	return l, nil
 }
 
@@ -156,5 +162,6 @@ func (l *linux) Close() error {
 	// The routes go with the interface; the rules do not.
 	run("ip", "rule", "del", "not", "fwmark", strconv.Itoa(mark), "lookup", table, "priority", prio)
 	run("ip", "-6", "rule", "del", "not", "fwmark", strconv.Itoa(mark), "lookup", table, "priority", prio)
+	unguard()
 	return nil
 }

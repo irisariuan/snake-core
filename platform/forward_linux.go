@@ -31,7 +31,8 @@ import (
 // loses its only route with the interface, the lookup falls through and
 // the prohibit rule drops the devices' packets instead of forwarding
 // them past the policies. Packets to this computer's own addresses are
-// not affected (the local table comes first, priority 0).
+// not affected (the local table comes first, priority 0); the capture's
+// own address, which is one of them, is guarded apart (guard_linux.go).
 //
 // What was changed is written to stateFile first, so the next start
 // undoes what a helper that died left behind (cleanupForwarding).
@@ -85,6 +86,15 @@ func (l *linux) Forward(ins []ForwardIn) error {
 		// (ip-rule(8)): the prohibit rule would cut it off.
 		if ifc.Flags&net.FlagLoopback != 0 {
 			return fmt.Errorf("%s is the loopback interface", in.Lan)
+		}
+	}
+	// Devices whose packets come here anyway must not reach the capture's
+	// own address (guard_linux.go). Looked at each time: a firewall that
+	// loads its rules again may flush everyone's.
+	if !l.guarded() {
+		if err := l.guard(); err != nil {
+			l.unforwardLocked()
+			return err
 		}
 	}
 	if fw := l.fw; fw != nil && sameForward(fw.Ins, ins) {
