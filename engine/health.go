@@ -53,8 +53,8 @@ func (e *Engine) wrongCountryLocked(v decide.Verdict, id string, t Tunnel) strin
 }
 
 // orderLocked puts the policy's fastest tunnel first (SetHealth), and those
-// nothing answers through behind the others. A saved router's tunnel keeps its place: it may lead to that
-// router's network alone. e.mu is held.
+// nothing answers through behind the others. A saved router's tunnel keeps
+// its place: it may lead to that router's network alone. e.mu is held.
 func (e *Engine) orderLocked(v decide.Verdict, tuns []namedTunnel) {
 	first := e.first[v.Policy]
 	if first == "" && len(e.health) == 0 {

@@ -55,9 +55,20 @@ func TestFastestTunnel(t *testing.T) {
 	step("one miss", time.Hour, map[int]string{1: "a", 3: "b"})
 	set("a", 20, "US", 3)
 	set("b", 50, "JP", 3)
-	step("down", 0, map[int]string{1: "c"})
+	step("down", 0, map[int]string{1: "c", 3: "b"}) // 3 has none left: its choice stands
+	set("a", 2, "US", 0)
+	step("back, and faster than what was left", time.Second, map[int]string{1: "a", 3: "b"})
+	set("c", 1, "DE", 0)
+	step("held again after that", time.Second, map[int]string{1: "a", 3: "b"})
+	set("a", 20, "US", 0)
+	d.health["a"] = healthOf{d.tunnels["a"], TunnelHealth{Checked: now, fails: healthFails}}
+	step("started anew and never answered", time.Second, map[int]string{1: "c", 3: "b"})
+	set("a", 20, "US", 3)
 	set("b", 0, "", 0)
-	step("not measurable", time.Hour, map[int]string{1: "c"})
+	step("not measurable", time.Hour, map[int]string{1: "c", 3: "b"})
+	set("c", 5, "DE", 3)
+	set("b", 50, "JP", 3)
+	step("all down", time.Second, map[int]string{1: "c", 3: "b"})
 
 	d.mu.Lock()
 	d.recheckLocked()
@@ -109,5 +120,26 @@ func TestFastestTunnelCompares(t *testing.T) {
 	}
 	if probe, _ := h.due(healthNeed{}, engine.Use{Any: now}, now); probe {
 		t.Error("measured though nobody compares")
+	}
+}
+
+// A changed policy has a say at once, not at the next check.
+func TestFastestTunnelFollowsSettings(t *testing.T) {
+	cfg := healthConfig()
+	cfg.Policies = []config.Policy{{ID: 1, Name: "fast", Enabled: true, Tunnels: []string{"a", "b"}, Selection: config.SelectLatency, AllTraffic: true}}
+	d, _ := controlDaemon(t, cfg)
+	d.picks = map[int]pick{1: {id: "b"}}
+	next := *cfg
+	d.applying.Lock()
+	defer d.applying.Unlock()
+	d.swapConfig(&next)
+	if d.picks[1].id != "b" {
+		t.Error("another setting undid the choice")
+	}
+	last := *cfg
+	last.Policies = []config.Policy{{ID: 1, Name: "fast", Enabled: true, Tunnels: []string{"a", "b"}, AllTraffic: true}}
+	d.swapConfig(&last)
+	if len(d.picks) != 0 {
+		t.Errorf("still chosen: %v", d.picks)
 	}
 }

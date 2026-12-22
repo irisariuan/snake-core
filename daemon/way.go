@@ -157,8 +157,8 @@ func (d *Daemon) policyWaysLocked(at string, paused bool, ds []DirectStatus) []P
 
 // byHealthLocked orders a policy's tunnels as the engine does
 // (engine/health.go): those nothing answers through last, those known to
-// come out in another country not at all; first, the fastest, first. via is the tunnel to a saved
-// router, which keeps its place. d.mu is held.
+// come out in another country not at all; first, the fastest, first. via is
+// the tunnel to a saved router, which keeps its place. d.mu is held.
 func (d *Daemon) byHealthLocked(tunnels []string, via, country, first string) []string {
 	var front, up, down []string
 	for _, id := range tunnels {

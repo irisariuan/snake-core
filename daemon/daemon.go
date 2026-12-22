@@ -456,6 +456,7 @@ func (d *Daemon) swapConfig(cfg *config.Config) []string {
 	// follows asks the router again.
 	d.applyHomeLocked(cfg)
 	d.kickHome()
+	d.sendHealthLocked() // by the new policies
 	d.mu.Unlock()
 	for _, t := range old {
 		t.Close()

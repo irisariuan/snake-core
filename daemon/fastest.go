@@ -28,8 +28,9 @@ type pick struct {
 }
 
 // pickLocked chooses for one policy among tunnels, the usable ones in the
-// policy's order. d.mu is held.
-func (d *Daemon) pickLocked(policy int, tunnels []string, now time.Time) pick {
+// policy's order; short says that others of its tunnels are not usable now.
+// d.mu is held.
+func (d *Daemon) pickLocked(policy int, tunnels []string, short bool, now time.Time) pick {
 	cur := d.picks[policy]
 	curAt := slices.Index(tunnels, cur.id)
 	best, all := -1, true
@@ -54,6 +55,10 @@ func (d *Daemon) pickLocked(policy int, tunnels []string, now time.Time) pick {
 		return pick{}
 	case curAt < 0 && best < 0:
 		return pick{}
+	case curAt < 0 && short:
+		// Whichever is left: a faster one may come back any moment, and
+		// need not wait out switchHold.
+		return pick{id: tunnels[best]}
 	case curAt < 0:
 		return pick{tunnels[best], now}
 	case best < 0 || best == curAt || rtt[curAt] == 0:
@@ -73,23 +78,35 @@ func (d *Daemon) picksLocked(now time.Time) map[int]string {
 			continue
 		}
 		p := d.cfg.Effective(own)
+		was := d.picks[p.ID]
 		var usable []string
+		short := false
 		for _, id := range p.Tunnels {
 			t, ok := d.tunnels[id]
-			if !ok {
+			var h TunnelHealth
+			if ok {
+				h = d.healthOfLocked(id, t)
+			}
+			// One that never answered is not Down, as it may lead to its
+			// server's own network alone. It is not the fastest either.
+			if !ok || h.Down || h.fails >= healthFails {
+				short = true
 				continue
 			}
-			h := d.healthOfLocked(id, t)
-			if h.Down || p.Country != "" && h.Country != "" && h.Country != p.Country {
+			if p.Country != "" && h.Country != "" && h.Country != p.Country {
 				continue
 			}
 			usable = append(usable, id)
 		}
 		if len(usable) == 0 {
+			// A short outage, or a changed setting has them all start
+			// anew: the choice stands for when they are back.
+			if slices.Contains(p.Tunnels, was.id) {
+				picks[p.ID], first[p.ID] = was, was.id
+			}
 			continue
 		}
-		was := d.picks[p.ID]
-		c := d.pickLocked(p.ID, usable, now)
+		c := d.pickLocked(p.ID, usable, short, now)
 		if c.id == "" {
 			continue
 		}
