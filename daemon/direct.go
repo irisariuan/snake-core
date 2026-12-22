@@ -28,6 +28,11 @@ import (
 // client (token), client -> server (one-time token)). The engine races
 // that session against the router's way (engine/race.go).
 //
+// The far server knows this device by one pair of keys and lets it have one
+// session: a second pass ends the first. So there is one path per router
+// and tunnel, shared by all the router's policies and picked tunnels that
+// go out through that tunnel now.
+//
 // The pass is kept valid by a heartbeat to the router every 20 s (the
 // router cancels it after 2 minutes without one), it is good for one
 // session (when the session ends the device asks for a new pass), and
@@ -74,12 +79,23 @@ type directSpec struct {
 	client     *router.Client
 }
 
-func (s directSpec) key() string {
-	k := s.router + "\x00" + engine.RouteKey(s.policy.Name, s.tunnel)
-	if s.away {
-		k += "\x00away"
+// key tells what the path is for: one router policy or pick at one place.
+func (s directSpec) key() string { return s.at() + engine.RouteKey(s.policy.Name, s.tunnel) }
+
+// pathKey tells which path that is: the server is that of the tunnel in
+// use. A router that does not say which one gets a path per policy.
+func (s directSpec) pathKey() string {
+	if s.policy.Active == "" {
+		return s.at() + "policy\x00" + s.policy.Name
 	}
-	return k
+	return s.at() + "tunnel\x00" + s.policy.Active
+}
+
+func (s directSpec) at() string {
+	if s.away {
+		return "away\x00" + s.router + "\x00"
+	}
+	return "home\x00" + s.router + "\x00"
 }
 
 type directs struct {
@@ -179,7 +195,7 @@ func (d *Daemon) routerAddr(key string) (netip.AddrPort, bool) {
 }
 
 // setDirects starts the direct paths in want and stops the others. It
-// returns the running path of each spec, by key.
+// returns the path each spec uses, by its key.
 func (d *Daemon) setDirects(want []directSpec) map[string]*directPath {
 	d.direct.mu.Lock()
 	defer d.direct.mu.Unlock()
@@ -189,22 +205,39 @@ func (d *Daemon) setDirects(want []directSpec) map[string]*directPath {
 	if d.direct.closed {
 		want = nil
 	}
-	keep := map[string]bool{}
-	out := map[string]*directPath{}
+	users := map[string][]directSpec{}
 	for _, s := range want {
-		k := s.key()
-		keep[k] = true
+		users[s.pathKey()] = append(users[s.pathKey()], s)
+	}
+	out := map[string]*directPath{}
+	for k, us := range users {
+		sort.Slice(us, func(i, j int) bool { return us[i].key() < us[j].key() })
 		p := d.direct.paths[k]
 		if p == nil {
-			p = d.startDirect(s)
-			d.direct.paths[k] = p
-		} else {
-			p.update(s)
+			// The policy moved to another tunnel, and a path with a
+			// session through that one is there: the router moves a
+			// policy that keeps everybody on one tunnel when it gives
+			// the pass.
+			for old, o := range d.direct.paths {
+				if users[old] == nil && o.through(us) {
+					p = o
+					delete(d.direct.paths, old)
+					break
+				}
+			}
 		}
-		out[k] = p
+		if p == nil {
+			p = d.startDirect(us)
+		} else {
+			p.update(us)
+		}
+		d.direct.paths[k] = p
+		for _, s := range us {
+			out[s.key()] = p
+		}
 	}
 	for k, p := range d.direct.paths {
-		if !keep[k] {
+		if users[k] == nil {
 			p.stop()
 			delete(d.direct.paths, k)
 		}
@@ -212,7 +245,8 @@ func (d *Daemon) setDirects(want []directSpec) map[string]*directPath {
 	return out
 }
 
-// Directs lists the direct paths, for the app.
+// Directs lists the direct paths, for the app: one entry for each router
+// policy or pick that uses one.
 func (d *Daemon) Directs() []DirectStatus {
 	d.direct.mu.Lock()
 	paths := make([]*directPath, 0, len(d.direct.paths))
@@ -223,9 +257,12 @@ func (d *Daemon) Directs() []DirectStatus {
 	races := d.eng.RaceStats()
 	out := []DirectStatus{}
 	for _, p := range paths {
-		st := p.status()
-		st.RaceStat = races[p.RaceName()]
-		out = append(out, st)
+		for _, st := range p.statuses() {
+			st.RaceStat = races[p.RaceName()]
+			if !slices.Contains(out, st) {
+				out = append(out, st)
+			}
+		}
 	}
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].RouterName != out[j].RouterName {
@@ -247,7 +284,7 @@ func (d *Daemon) stopDirects() {
 	d.setDirects(nil)
 }
 
-// directPath is one direct session with a router policy's far server,
+// directPath is one direct session with a router tunnel's far server,
 // renewed with a new pass each time it ends. It is an engine.Tunnel:
 // Has is false while no session is up.
 type directPath struct {
@@ -255,7 +292,9 @@ type directPath struct {
 	cancel context.CancelFunc
 
 	mu    sync.Mutex
-	spec  directSpec
+	spec  directSpec   // the one passes are asked for
+	users []directSpec // all that use the path, that one among them
+	via   string       // the router's tunnel the pass is for
 	tun   *snakey.Tunnel
 	state string
 	err   string
@@ -274,18 +313,25 @@ var (
 	directRejoinEvery = time.Second
 )
 
-func (d *Daemon) startDirect(s directSpec) *directPath {
+func (d *Daemon) startDirect(us []directSpec) *directPath {
 	ctx, cancel := context.WithCancel(context.Background())
-	p := &directPath{d: d, cancel: cancel, spec: s, state: "asking", kick: make(chan struct{}, 1)}
+	p := &directPath{d: d, cancel: cancel, spec: us[0], users: us, state: "asking", kick: make(chan struct{}, 1)}
 	go p.run(ctx)
 	return p
 }
 
 // update gives the path the latest way to ask its router; a path that
-// waits after a failure tries again now (the network may have changed).
-func (p *directPath) update(s directSpec) {
+// waits after a failure tries again now (the network may have changed). The
+// next pass is asked for the same router policy as long as it uses the path.
+func (p *directPath) update(us []directSpec) {
 	p.mu.Lock()
-	p.spec = s
+	next := us[0]
+	for _, u := range us {
+		if u.key() == p.spec.key() {
+			next = u
+		}
+	}
+	p.spec, p.users = next, us
 	waiting := p.state == "waiting"
 	p.mu.Unlock()
 	if waiting {
@@ -296,30 +342,44 @@ func (p *directPath) update(s directSpec) {
 	}
 }
 
-// RaceName names the path in the engine's race statistics: one per
-// router, router policy, picked tunnel and place.
+// through reports whether the path's pass is for the tunnel that us use,
+// at the same place.
+func (p *directPath) through(us []directSpec) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.via != "" && p.via == us[0].policy.Active && p.spec.at() == us[0].at()
+}
+
+// RaceName names the path in the engine's race statistics.
 func (p *directPath) RaceName() string {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	n := p.spec.router + "/" + engine.RouteKey(p.spec.policy.Name, p.spec.tunnel)
-	if p.spec.away {
-		n += "/away"
-	}
-	return n
+	return p.spec.pathKey()
 }
 
 func (p *directPath) stop() { p.cancel() }
 
-func (p *directPath) status() DirectStatus {
+// statuses is the state of the path for each of its users.
+func (p *directPath) statuses() (out []DirectStatus) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	st := DirectStatus{Router: p.spec.router, RouterName: p.spec.routerName, RouterPolicy: p.spec.policy.Name,
-		RouterTunnel: p.spec.tunnel, RouterTunnelName: p.spec.tunnelName, Away: p.spec.away,
-		State: p.state, Error: p.err}
-	if p.state == "up" && p.tun != nil {
-		st.Protocol, st.Since = p.tun.Protocol(), p.since
+	for _, u := range p.users {
+		st := DirectStatus{Router: u.router, RouterName: u.routerName, RouterPolicy: u.policy.Name,
+			RouterTunnel: u.tunnel, RouterTunnelName: u.tunnelName, Away: u.away,
+			State: p.state, Error: p.err}
+		if p.state == "up" && p.tun != nil {
+			st.Protocol, st.Since = p.tun.Protocol(), p.since
+		}
+		out = append(out, st)
 	}
-	return st
+	return out
+}
+
+// name is the router policy passes are asked for, for the log.
+func (p *directPath) name() string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.spec.policy.Name
 }
 
 func (p *directPath) set(state string, err error) {
@@ -374,7 +434,7 @@ func (p *directPath) run(ctx context.Context) {
 		}
 		p.set("waiting", err)
 		if err != nil {
-			p.d.logf("direct to %q: %v", p.status().RouterPolicy, err)
+			p.d.logf("direct to %q: %v", p.name(), err)
 		}
 		// A session that was up ending is no failure (the server went
 		// away, or the network changed): ask again at once. Failures
@@ -413,6 +473,14 @@ func (p *directPath) once(ctx context.Context) (up bool, err error) {
 	pass, err := s.client.Pass(ctx, router.PassRequest{Policy: s.policy.ID, Name: id.Name, Pin: id.Pin, MambaKey: id.MambaPub}, s.router)
 	if err != nil {
 		return false, fmt.Errorf("asking the router for a pass: %w", err)
+	}
+	p.mu.Lock()
+	p.via = pass.Tunnel
+	p.mu.Unlock()
+	if pass.Tunnel != "" && pass.Tunnel != s.policy.Active {
+		// The router moved the policy for this pass: another path may
+		// have a session with that server already.
+		p.d.kickHome()
 	}
 	// Whatever happens next, the pass is ended at the router.
 	defer func() {

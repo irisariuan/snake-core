@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
-	"sync"
 	"time"
 
 	"github.com/irisariuan/snake-core/config"
@@ -117,6 +116,19 @@ func (d *Daemon) kickHome() {
 	select {
 	case d.homeKick <- struct{}{}:
 	default:
+	}
+}
+
+// refusalLookGap is the least time between two looks for this reason: a
+// router that keeps refusing is not asked for each connection.
+const refusalLookGap = 10 * time.Second
+
+// lookAfterRefusal looks at the router again after it did not take a
+// connection.
+func (d *Daemon) lookAfterRefusal() {
+	now, last := time.Now().UnixNano(), d.refusalLook.Load()
+	if now-last >= int64(refusalLookGap) && d.refusalLook.CompareAndSwap(last, now) {
+		d.kickHome()
 	}
 }
 
@@ -276,7 +288,6 @@ func (d *Daemon) homeFor(cfg *config.Config, seen *seenRouter, problem string) (
 		offered[p.Name] = p
 	}
 	used := map[string]directSpec{}
-	var again sync.Once // per look: a router that keeps refusing is not asked all the time
 	// The router policies the policies use on this router's network.
 	routes := map[string]engine.RouterRoute{}
 	missing := map[string]bool{}
@@ -318,7 +329,7 @@ func (d *Daemon) homeFor(cfg *config.Config, seen *seenRouter, problem string) (
 					if err != nil {
 						// The policy or the picked tunnel may be gone:
 						// look now, not only at the next turn.
-						again.Do(d.kickHome)
+						d.lookAfterRefusal()
 					}
 					return err
 				}}, nil
