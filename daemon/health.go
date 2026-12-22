@@ -32,6 +32,9 @@ import (
 var (
 	// healthTick is how often it is looked whether a check is due.
 	healthTick = 10 * time.Second
+	// healthSoon is the same while a tunnel is about to connect, whose
+	// first check should not wait long.
+	healthSoon = time.Second
 	// healthEvery is how long a check of a tunnel that is used counts.
 	healthEvery = 30 * time.Second
 	// healthDown is how often a tunnel that is down is tried again:
@@ -48,7 +51,7 @@ var (
 )
 
 // healthFails is how many checks in a row fail before a tunnel counts as
-// down.
+// down, if it answered one before.
 const healthFails = 3
 
 // probeTargets are asked in turn, as on the router: public resolvers,
@@ -78,9 +81,10 @@ type TunnelHealth struct {
 	Country      string `json:"country,omitempty"`
 	CountryError string `json:"country_error,omitempty"`
 
-	fails int
-	asked time.Time // when the country was last asked for
-	stale bool      // the network changed since
+	fails    int
+	answered bool      // to a check, ever
+	asked    time.Time // when the country was last asked for
+	stale    bool      // the network changed since
 }
 
 // healthOf is the health of the tunnel that was open then.
@@ -92,14 +96,20 @@ type healthOf struct {
 // observe takes one check's outcome.
 func (h *TunnelHealth) observe(rtt time.Duration, err error) {
 	h.Checked, h.stale = time.Now(), false
+	if errors.Is(err, errNotCheckable) {
+		h.fails, h.Error, h.OK, h.Down = 0, err.Error(), false, false
+		return
+	}
 	if err != nil {
 		h.fails++
 		h.Error = err.Error()
-		h.Down = h.fails >= healthFails
-		h.OK = h.OK && !h.Down
+		// One that never answered may lead to its server's own network
+		// alone, and be fine.
+		h.Down = h.answered && h.fails >= healthFails
+		h.OK = h.OK && h.fails < healthFails
 		return
 	}
-	h.fails, h.Error, h.OK, h.Down = 0, "", true, false
+	h.fails, h.Error, h.OK, h.Down, h.answered = 0, "", true, false, true
 	ms := float64(rtt.Microseconds()) / 1000
 	if h.RTTMs == 0 {
 		h.RTTMs = ms
@@ -108,8 +118,9 @@ func (h *TunnelHealth) observe(rtt time.Duration, err error) {
 	}
 }
 
-// healthNeed is what the policies need to know about a tunnel.
-type healthNeed struct{ country bool }
+// healthNeed is what the policies need to know about a tunnel: whether it
+// answers, and whether it comes out in one of these countries.
+type healthNeed struct{ countries []string }
 
 // healthNeeds are the tunnels to check, by id: those of the policies that
 // run and have several, or want a country.
@@ -130,7 +141,9 @@ func healthNeeds(cfg *config.Config, at string) map[string]healthNeed {
 		}
 		for _, id := range p.Tunnels {
 			n := out[id]
-			n.country = n.country || p.Country != ""
+			if p.Country != "" {
+				n.countries = append(n.countries, p.Country)
+			}
 			out[id] = n
 		}
 	}
@@ -143,17 +156,28 @@ func (h *TunnelHealth) due(n healthNeed, u engine.Use, now time.Time) (probe, co
 	switch since := now.Sub(h.Checked); {
 	case h.Checked.IsZero(), h.stale:
 		probe = true
-	case h.Down:
-		// Nothing uses it, so ask while the others are used.
+	case h.fails >= healthFails:
+		// Maybe nothing uses it, so ask while the others are used.
 		probe = since >= healthDown && u.Any.After(h.Checked)
 	case h.fails > 0:
 		probe = true
 	default:
 		probe = u.Failed.After(h.Checked) || used && since >= healthEvery
 	}
-	if n.country {
-		since := now.Sub(h.asked)
-		country = h.asked.IsZero() || h.CountryError != "" && since >= countryRetry || used && since >= countryEvery
+	// Nothing says the country through a tunnel that does not answer.
+	if len(n.countries) > 0 && (probe || h.Error == "") {
+		switch since := now.Sub(h.asked); {
+		case h.asked.IsZero():
+			country = true
+		case h.CountryError != "":
+			country = since >= countryRetry && u.Any.After(h.asked)
+		case slices.Contains(n.countries, h.Country):
+			country = since >= countryEvery && u.Last.After(h.asked)
+		default:
+			// Its policies leave it out, so nothing uses it: ask while
+			// the others are used, as the answer may have been wrong.
+			country = since >= countryEvery && u.Any.After(h.asked)
+		}
 	}
 	return probe, country
 }
@@ -161,19 +185,35 @@ func (h *TunnelHealth) due(n healthNeed, u engine.Use, now time.Time) (probe, co
 // WatchHealth checks the tunnels the policies need to know about until
 // ctx ends.
 func (d *Daemon) WatchHealth(ctx context.Context) {
-	t := time.NewTicker(healthTick)
-	defer t.Stop()
 	for {
-		d.checkDue(ctx)
+		wait := healthTick
+		if d.checkDue(ctx) {
+			wait = healthSoon
+		}
+		t := time.NewTimer(wait)
 		select {
 		case <-ctx.Done():
+			t.Stop()
 			return
 		case <-t.C:
+		case <-d.healthKick:
+			t.Stop()
 		}
 	}
 }
 
-func (d *Daemon) checkDue(ctx context.Context) {
+// kickHealth has WatchHealth look now: tunnels opened, or the network or
+// the settings changed.
+func (d *Daemon) kickHealth() {
+	select {
+	case d.healthKick <- struct{}{}:
+	default:
+	}
+}
+
+// checkDue checks the tunnels that are due. soon: one is about to connect
+// and will be then.
+func (d *Daemon) checkDue(ctx context.Context) (soon bool) {
 	type job struct {
 		id             string
 		tun            running
@@ -191,7 +231,8 @@ func (d *Daemon) checkDue(ctx context.Context) {
 				continue
 			}
 			if until, ok := d.waiting[id]; ok && (until.IsZero() || now.Before(until)) && !d.connectedLocked(id) {
-				continue // still connecting
+				soon = soon || !until.IsZero() // it opened a moment ago
+				continue
 			}
 			h := d.healthOfLocked(id, tun)
 			if probe, country := h.due(n, d.eng.TunnelUse(id), now); probe || country {
@@ -210,6 +251,7 @@ func (d *Daemon) checkDue(ctx context.Context) {
 	for range jobs {
 		<-done
 	}
+	return soon
 }
 
 // connectedLocked: the tunnel's server answered already. d.mu is held.
@@ -225,8 +267,58 @@ func (d *Daemon) healthOfLocked(id string, tun running) TunnelHealth {
 	return TunnelHealth{}
 }
 
-// check looks at one tunnel, through it, and keeps what it found.
+// healthCheck is a check on its way.
+type healthCheck struct {
+	of      running
+	country bool
+	done    chan struct{}
+	// found is what it found; ok false when it was given up. Read after
+	// done.
+	found TunnelHealth
+	ok    bool
+}
+
+// check looks at one tunnel, through it, and keeps what it found. One
+// that is being checked already is not checked twice at the same time: one
+// moment without an answer is one miss.
 func (d *Daemon) check(ctx context.Context, id string, tun running, probe, country bool) TunnelHealth {
+	c := &healthCheck{of: tun, country: country, done: make(chan struct{})}
+	d.mu.Lock()
+	for {
+		was := d.checks[id]
+		if was == nil || was.of != tun {
+			break
+		}
+		d.mu.Unlock()
+		select {
+		case <-was.done:
+		case <-ctx.Done():
+			d.mu.Lock()
+			defer d.mu.Unlock()
+			return d.healthOfLocked(id, tun)
+		}
+		if was.ok && (was.country || !country) {
+			return was.found
+		}
+		d.mu.Lock()
+	}
+	if d.checks == nil {
+		d.checks = map[string]*healthCheck{}
+	}
+	d.checks[id] = c
+	d.mu.Unlock()
+	c.found = d.checkNow(ctx, id, tun, probe, country)
+	c.ok = ctx.Err() == nil
+	d.mu.Lock()
+	if d.checks[id] == c {
+		delete(d.checks, id)
+	}
+	d.mu.Unlock()
+	close(c.done)
+	return c.found
+}
+
+func (d *Daemon) checkNow(ctx context.Context, id string, tun running, probe, country bool) TunnelHealth {
 	var rtt time.Duration
 	var err error
 	if probe {
@@ -318,10 +410,14 @@ func (o *Offline) CheckTunnel(context.Context, string) (TunnelHealth, error) {
 	return TunnelHealth{}, ErrNotUsed
 }
 
+// errNotCheckable: the tunnel leads to none of the servers a check asks,
+// only to a network of its own. That is no fault.
+var errNotCheckable = errors.New("the tunnel does not lead to the internet")
+
 // probeTunnel opens a connection through the tunnel and says how long
 // that took.
 func probeTunnel(ctx context.Context, tun engine.Tunnel) (time.Duration, error) {
-	err := errors.New("the tunnel does not lead to the internet")
+	err := errNotCheckable
 	for _, to := range probeTargets {
 		if !tun.Has(netip.MustParseAddrPort(to).Addr()) {
 			continue
@@ -375,7 +471,7 @@ func tunnelCountry(ctx context.Context, tun engine.Tunnel) (ip, country string, 
 			}
 			// IPv4 first, as most tunnels carry nothing else.
 			slices.SortStableFunc(ips, func(a, b netip.Addr) int { return a.Unmap().BitLen() - b.Unmap().BitLen() })
-			err = errors.New("the tunnel does not lead to the internet")
+			err = errNotCheckable
 			for _, a := range ips {
 				if a = a.Unmap(); !tun.Has(a) {
 					continue

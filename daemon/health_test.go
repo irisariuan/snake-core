@@ -11,6 +11,7 @@ import (
 	"net/netip"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -193,6 +194,67 @@ func TestCheckDownAndBack(t *testing.T) {
 	}
 }
 
+// A tunnel that leads to its server's own network alone is not down, so it
+// keeps its place before one that leads to the internet.
+func TestNotCheckable(t *testing.T) {
+	d, _ := controlDaemon(t, healthConfig())
+	inside, dead := &insideTunnel{}, &exitTunnel{}
+	dead.setSilent(true)
+	d.tunnels["a"], d.tunnels["b"] = inside, dead
+	for range healthFails + 1 {
+		if h, err := d.CheckTunnel(context.Background(), "a"); err != nil || h.OK || h.Down || h.Error == "" {
+			t.Fatalf("%+v %v", h, err)
+		}
+		// Dials, but nothing out there answers and never did.
+		if h, err := d.CheckTunnel(context.Background(), "b"); err != nil || h.OK || h.Down || h.Error == "" {
+			t.Fatalf("%+v %v", h, err)
+		}
+	}
+	if len(inside.dialed) != 0 {
+		t.Errorf("dialled: %v", inside.dialed)
+	}
+}
+
+type insideTunnel struct{ exitTunnel }
+
+func (*insideTunnel) Has(a netip.Addr) bool { return a.IsPrivate() }
+
+// Checks of one tunnel at the same time are one check.
+func TestChecksAtOnce(t *testing.T) {
+	d, _ := controlDaemon(t, healthConfig())
+	slow := &slowTunnel{gate: make(chan struct{})}
+	d.tunnels["a"] = slow
+	d.health = map[string]healthOf{"a": {slow, TunnelHealth{OK: true, answered: true}}}
+	var wg sync.WaitGroup
+	for range 5 {
+		wg.Go(func() { d.CheckTunnel(context.Background(), "a") })
+	}
+	for slow.asked.Load() == 0 {
+		time.Sleep(time.Millisecond)
+	}
+	time.Sleep(20 * time.Millisecond)
+	close(slow.gate)
+	wg.Wait()
+	if h := d.health["a"]; h.fails != 1 || h.Down {
+		t.Errorf("five at once: %+v", h.TunnelHealth)
+	}
+	if len(d.checks) != 0 {
+		t.Errorf("left: %v", d.checks)
+	}
+}
+
+type slowTunnel struct {
+	loopTunnel
+	gate  chan struct{}
+	asked atomic.Int32
+}
+
+func (s *slowTunnel) DialContext(context.Context, string, string) (net.Conn, error) {
+	s.asked.Add(1)
+	<-s.gate
+	return nil, errors.New("refused")
+}
+
 func TestCountryNotSaid(t *testing.T) {
 	answer := ""
 	exit := newExit(t, func() string { return answer })
@@ -213,11 +275,11 @@ func TestHealthNeeds(t *testing.T) {
 		t.Errorf("nothing to choose, yet checked: %v", n)
 	}
 	cfg.Policies = append(cfg.Policies, config.Policy{ID: 3, Name: "two", Enabled: true, Tunnels: []string{"a", "b"}, AllTraffic: true})
-	if n := healthNeeds(cfg, ""); len(n) != 2 || n["a"].country || n["b"].country {
+	if n := healthNeeds(cfg, ""); len(n) != 2 || n["a"].countries != nil || n["b"].countries != nil {
 		t.Errorf("two tunnels: %v", n)
 	}
 	cfg.Policies = append(cfg.Policies, config.Policy{ID: 4, Name: "jp", Enabled: true, Tunnels: []string{"c"}, Country: "JP", AllTraffic: true})
-	if n := healthNeeds(cfg, ""); len(n) != 3 || n["a"].country || !n["c"].country {
+	if n := healthNeeds(cfg, ""); len(n) != 3 || n["a"].countries != nil || len(n["c"].countries) != 1 {
 		t.Errorf("a country: %v", n)
 	}
 	cfg.Policies[2].Action, cfg.Policies[3].Action = config.ActionBlock, config.ActionDirect
@@ -228,6 +290,7 @@ func TestHealthNeeds(t *testing.T) {
 
 func TestHealthDue(t *testing.T) {
 	now := time.Now()
+	jp := healthNeed{countries: []string{"JP"}}
 	ago := func(d time.Duration) time.Time { return now.Add(-d) }
 	for _, c := range []struct {
 		name           string
@@ -237,7 +300,7 @@ func TestHealthDue(t *testing.T) {
 		probe, country bool
 	}{
 		{name: "first", h: TunnelHealth{}, probe: true},
-		{name: "first, country", n: healthNeed{country: true}, probe: true, country: true},
+		{name: "first, country", n: jp, probe: true, country: true},
 		{name: "fresh", h: TunnelHealth{OK: true, Checked: ago(5 * time.Second)}, u: engine.Use{Last: now, Any: now}},
 		{name: "old and used", h: TunnelHealth{OK: true, Checked: ago(time.Minute)}, u: engine.Use{Last: now, Any: now}, probe: true},
 		{name: "old and idle", h: TunnelHealth{OK: true, Checked: ago(time.Hour)}, u: engine.Use{Last: ago(2 * time.Hour), Any: now}},
@@ -247,9 +310,17 @@ func TestHealthDue(t *testing.T) {
 		{name: "down long", h: TunnelHealth{fails: 3, Down: true, Checked: ago(2 * time.Minute)}, u: engine.Use{Any: now}, probe: true},
 		{name: "down, nothing used", h: TunnelHealth{fails: 3, Down: true, Checked: ago(time.Hour)}, u: engine.Use{Any: ago(2 * time.Hour)}},
 		{name: "another network", h: TunnelHealth{OK: true, stale: true, Checked: ago(time.Second)}, probe: true},
-		{name: "country known", h: TunnelHealth{OK: true, Checked: ago(time.Second), asked: ago(time.Minute)}, n: healthNeed{country: true}, u: engine.Use{Last: now, Any: now}},
-		{name: "country old", h: TunnelHealth{OK: true, Checked: ago(time.Second), asked: ago(time.Hour)}, n: healthNeed{country: true}, u: engine.Use{Last: now, Any: now}, country: true},
-		{name: "country failed", h: TunnelHealth{OK: true, Checked: ago(time.Second), asked: ago(2 * time.Minute), CountryError: "x"}, n: healthNeed{country: true}, country: true},
+		{name: "country known", h: TunnelHealth{OK: true, Checked: ago(time.Second), Country: "JP", asked: ago(time.Minute)}, n: jp, u: engine.Use{Last: now, Any: now}},
+		{name: "country old", h: TunnelHealth{OK: true, Checked: ago(time.Second), Country: "JP", asked: ago(time.Hour)}, n: jp, u: engine.Use{Last: now, Any: now}, country: true},
+		{name: "country failed", h: TunnelHealth{OK: true, Checked: ago(time.Second), asked: ago(2 * time.Minute), CountryError: "x"}, n: jp, u: engine.Use{Any: now}, country: true},
+		{name: "country failed, nothing used", h: TunnelHealth{OK: true, Checked: ago(time.Hour), asked: ago(time.Hour), CountryError: "x"}, n: jp, u: engine.Use{Any: ago(2 * time.Hour)}},
+		{name: "country old, not used", h: TunnelHealth{OK: true, Checked: ago(time.Hour), Country: "JP", asked: ago(time.Hour)}, n: jp, u: engine.Use{Any: now}},
+		// Left out for its country, so never used itself.
+		{name: "wrong country old", h: TunnelHealth{OK: true, Checked: ago(time.Hour), Country: "DE", asked: ago(time.Hour)}, n: jp, u: engine.Use{Any: now}, country: true},
+		{name: "wrong country fresh", h: TunnelHealth{OK: true, Checked: ago(time.Minute), Country: "DE", asked: ago(time.Minute)}, n: jp, u: engine.Use{Any: now}},
+		{name: "wrong country, nothing used", h: TunnelHealth{OK: true, Checked: ago(time.Hour), Country: "DE", asked: ago(time.Hour)}, n: jp, u: engine.Use{Any: ago(2 * time.Hour)}},
+		{name: "down, country never known", h: TunnelHealth{fails: 3, Down: true, Error: "x", Checked: ago(5 * time.Second)}, n: jp, u: engine.Use{Any: now}},
+		{name: "never answered", h: TunnelHealth{fails: 5, Error: "x", Checked: ago(5 * time.Second)}, u: engine.Use{Last: now, Any: now}},
 	} {
 		if p, cc := c.h.due(c.n, c.u, now); p != c.probe || cc != c.country {
 			t.Errorf("%s: %v %v", c.name, p, cc)
@@ -269,7 +340,13 @@ func TestCheckDue(t *testing.T) {
 	exit, other := newExit(t, func() string { return `{"ip":"203.0.113.9","country":"DE"}` }), &exitTunnel{}
 	d.tunnels["a"], d.tunnels["b"] = exit, other
 	d.waiting = map[string]time.Time{"a": {}}
-	d.checkDue(context.Background())
+	if d.checkDue(context.Background()) {
+		t.Error("to be looked at again soon, though it waits for a network")
+	}
+	d.waiting["a"] = time.Now().Add(time.Minute)
+	if !d.checkDue(context.Background()) {
+		t.Error("not to be looked at again soon, though it is connecting")
+	}
 	d.offline = true
 	delete(d.waiting, "a")
 	d.checkDue(context.Background())

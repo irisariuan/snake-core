@@ -56,6 +56,9 @@ type Record struct {
 	// went; Answers are the addresses in the reply.
 	Lookup  bool     `json:"lookup,omitempty"`
 	Answers []string `json:"answers,omitempty"`
+	// Resolver is the resolver that was asked last (AskOwn); not valid
+	// when none was.
+	Resolver netip.AddrPort `json:"-"`
 	// Abandoned: the program gave up on this attempt while the outside
 	// connection was being opened, usually because another attempt (to
 	// another address of the same name) connected first. Not a failure.
@@ -76,6 +79,9 @@ type Record struct {
 	// the far server of the router's tunnel (a pass), not through the
 	// router. Via still names the router's policy or tunnel.
 	Straight bool `json:"straight,omitempty"`
+	// Elsewhere: no tunnel was taken because all that are up come out in
+	// other countries than the policy's (for Way).
+	Elsewhere bool `json:"-"`
 	// Way is the phrase for the way it went, filled in by the daemon
 	// for the app (daemon/way.go); "" for a lookup.
 	Way string `json:"way,omitempty"`
@@ -548,6 +554,9 @@ type route struct {
 	// skipped says, per tunnel of the policy that cannot carry this
 	// connection, why not.
 	skipped []string
+	// elsewhere: tunnels are up, but none comes out in the policy's
+	// country.
+	elsewhere bool
 	// held are the policy's tunnels that are not usable now but
 	// expected soon (SetWaiting): the connection waits for them and
 	// never goes out directly meanwhile.
@@ -620,8 +629,17 @@ func (e *Engine) plan(f decide.Flow) route {
 	case config.ActionTunnel:
 		now := time.Now()
 		hold := false
+		wrong := 0
 		for _, id := range v.Tunnels {
 			t, ok := e.tunnels[id]
+			if ok {
+				// Nothing to wait for either.
+				if why := e.wrongCountryLocked(v, id, t); why != "" {
+					r.skipped = append(r.skipped, id+" "+why)
+					wrong++
+					continue
+				}
+			}
 			if e.waitingLocked(id, now) {
 				hold = true
 				if !ok {
@@ -647,12 +665,11 @@ func (e *Engine) plan(f decide.Flow) route {
 					}
 				}
 				r.skipped = append(r.skipped, id+" "+why)
-			case e.wrongCountryLocked(v, id, t) != "":
-				r.skipped = append(r.skipped, id+" "+e.wrongCountryLocked(v, id, t))
 			default:
 				r.tuns = append(r.tuns, namedTunnel{id, t})
 			}
 		}
+		r.elsewhere = wrong > 0 && len(r.tuns)+len(r.held) == 0
 		e.downLastLocked(v, r.tuns)
 		r.thenDirect = !v.KillSwitch && !hold
 		r.hold = hold
@@ -676,24 +693,26 @@ var errHeld = errors.New("the tunnel is still connecting; the connection was not
 // planWait plans a flow; when the policy's tunnels are all still
 // starting, it waits up to HoldTimeout for one of them first.
 func (e *Engine) planWait(f decide.Flow) route {
-	r, _ := e.planWaitIf(f, func(*route) bool { return true })
+	r, _ := e.planWaitIf(context.Background(), f, func(*route) bool { return true })
 	return r
 }
 
-// planWaitIf is planWait for a route that use, which may take tunnels
-// away from it, has to accept: ok is false, at once, when it does not.
-func (e *Engine) planWaitIf(f decide.Flow, use func(*route) bool) (_ route, ok bool) {
+// planWaitIf is planWait, no longer than ctx, for a route that use, which
+// may take tunnels away from it, has to accept: ok is false, at once, when
+// it does not.
+func (e *Engine) planWaitIf(ctx context.Context, f decide.Flow, use func(*route) bool) (_ route, ok bool) {
 	deadline := time.Now().Add(e.HoldTimeout)
 	for {
 		e.mu.RLock()
 		ch := e.setCh
 		home := time.Until(e.homeBy)
 		e.mu.RUnlock()
-		if home > 0 {
+		if home > 0 && ctx.Err() == nil {
 			// Whether this network is home is being found out.
 			select {
 			case <-ch:
 			case <-time.After(home):
+			case <-ctx.Done():
 			}
 			continue
 		}
@@ -702,12 +721,13 @@ func (e *Engine) planWaitIf(f decide.Flow, use func(*route) bool) (_ route, ok b
 			return r, false
 		}
 		left := time.Until(deadline)
-		if len(r.tuns) > 0 || len(r.held) == 0 || left <= 0 {
+		if len(r.tuns) > 0 || len(r.held) == 0 || left <= 0 || ctx.Err() != nil {
 			return r, true
 		}
 		select {
 		case <-ch:
 		case <-time.After(left):
+		case <-ctx.Done():
 		}
 	}
 }
@@ -828,7 +848,7 @@ func (e *Engine) TCP(src, dst netip.AddrPort, accept func() (net.Conn, error), r
 // tcp carries a connection of app to dst, known by the names in chain.
 func (e *Engine) tcp(app config.App, chain []string, dst netip.AddrPort, accept func() (net.Conn, error), reject func()) {
 	r := e.planWait(decide.Flow{App: app, Names: chain, Dst: dst.Addr(), Network: "tcp", Port: dst.Port()})
-	rec := Record{Time: time.Now(), Network: "tcp", App: app, Dst: dst.String(), Verdict: r.v, Via: r.via}
+	rec := Record{Time: time.Now(), Network: "tcp", App: app, Dst: dst.String(), Verdict: r.v, Via: r.via, Elsewhere: r.elsewhere}
 	if len(chain) > 0 {
 		rec.Name = chain[0]
 	}
@@ -1011,7 +1031,7 @@ func (e *Engine) UDP(src, dst netip.AddrPort, in net.Conn) {
 	}
 	chain := e.namesOf(app, dst.Addr())
 	r := e.planWait(decide.Flow{App: app, Names: chain, Dst: dst.Addr(), Network: "udp", Port: dst.Port()})
-	rec := Record{Time: time.Now(), Network: "udp", App: app, Dst: dst.String(), Verdict: r.v, Via: r.via}
+	rec := Record{Time: time.Now(), Network: "udp", App: app, Dst: dst.String(), Verdict: r.v, Via: r.via, Elsewhere: r.elsewhere}
 	if len(chain) > 0 {
 		rec.Name = chain[0]
 	}
@@ -1186,9 +1206,16 @@ func (e *Engine) serveDNSTCP(app config.App, server netip.AddrPort, in net.Conn)
 // or "tcp"); the query goes on the same way, so a long answer that does
 // not fit a datagram still arrives whole over TCP.
 func (e *Engine) resolve(app config.App, server netip.AddrPort, network string, q []byte) []byte {
+	resp, _ := e.answer(context.Background(), app, server, network, q)
+	return resp
+}
+
+// answer is resolve, with the record it left. It asks nobody any more
+// once ctx has ended.
+func (e *Engine) answer(ctx context.Context, app config.App, server netip.AddrPort, network string, q []byte) ([]byte, Record) {
 	// For each lookup, as the conversation may be older than the client.
 	if app.Device != "" && e.isClient(server.Addr()) {
-		return nil
+		return nil, Record{}
 	}
 	start := time.Now()
 	e.dns.Add(1)
@@ -1201,16 +1228,17 @@ func (e *Engine) resolve(app config.App, server netip.AddrPort, network string, 
 		no = no && !paused
 		if no {
 			if resp, err := nxdomain(q); err == nil {
-				e.record(Record{Time: time.Now(), Network: network, App: app, Dst: server.String(), Name: name,
-					Verdict: decide.Verdict{Action: config.ActionBlock, Rule: why, Matched: true, PolicyName: "Encrypted DNS (all apps)"}, Via: "block", Lookup: true})
-				return resp
+				rec := Record{Time: time.Now(), Network: network, App: app, Dst: server.String(), Name: name,
+					Verdict: decide.Verdict{Action: config.ActionBlock, Rule: why, Matched: true, PolicyName: "Encrypted DNS (all apps)"}, Via: "block", Lookup: true}
+				e.record(rec)
+				return resp, rec
 			}
 		}
 	}
 	var r route
 	var alias []string // the known CNAME chain that chose r, if one did
 	if ok {
-		r, alias = e.planLookup(app, server, name)
+		r, alias = e.planLookup(ctx, app, server, name)
 	} else {
 		r = route{via: "direct"}
 	}
@@ -1248,14 +1276,18 @@ func (e *Engine) resolve(app config.App, server netip.AddrPort, network string, 
 		}
 	}
 	var resp []byte
-	via := ""
+	via, asked := "", netip.AddrPort{}
 	var silent []string // tunnels that were asked and did not answer
 	for _, nt := range r.tuns {
+		if ctx.Err() != nil {
+			break
+		}
 		target, _ := tunnelResolver(nt.t, r.v, server)
 		if !nt.t.Has(target.Addr()) {
 			continue
 		}
-		if resp = e.exchange(network, q, func(ctx context.Context) (net.Conn, error) {
+		asked = target
+		if resp = e.exchange(ctx, network, q, func(ctx context.Context) (net.Conn, error) {
 			return nt.t.DialContext(ctx, network, target.String())
 		}); resp != nil {
 			e.noteUse(nt.id, nil)
@@ -1266,10 +1298,11 @@ func (e *Engine) resolve(app config.App, server netip.AddrPort, network string, 
 		silent = append(silent, nt.id)
 	}
 	if app.Device != "" && e.isClient(server.Addr()) {
-		return nil // since the check above
+		return nil, Record{} // since the check above
 	}
-	if resp == nil && (r.via == "direct" || r.thenDirect) {
-		resp = e.exchange(network, q, func(ctx context.Context) (net.Conn, error) {
+	if resp == nil && (r.via == "direct" || r.thenDirect) && ctx.Err() == nil {
+		asked = server
+		resp = e.exchange(ctx, network, q, func(ctx context.Context) (net.Conn, error) {
 			return e.plat.DialDirect(ctx, network, server)
 		})
 		via = "direct"
@@ -1296,7 +1329,7 @@ func (e *Engine) resolve(app config.App, server netip.AddrPort, network string, 
 	// without those.)
 	if alias != nil && resp != nil && via != "direct" && r.thenDirect {
 		if unknown, failed := unknownName(resp); unknown || failed && asksAddress(q) {
-			if d := e.exchange(network, q, func(ctx context.Context) (net.Conn, error) {
+			if d := e.exchange(ctx, network, q, func(ctx context.Context) (net.Conn, error) {
 				return e.plat.DialDirect(ctx, network, server)
 			}); d != nil {
 				if no, bad := unknownName(d); !no && !bad {
@@ -1305,13 +1338,13 @@ func (e *Engine) resolve(app config.App, server netip.AddrPort, network string, 
 						long = unknownLife
 					}
 					known.avoidTunnel(alias, via, long)
-					resp, via = d, "direct"
+					resp, via, asked = d, "direct", server
 				}
 			}
 		}
 	}
 	rec := Record{Time: start, Network: network, App: app, Dst: server.String(), Name: name,
-		Verdict: r.v, Via: via, Lookup: true}
+		Verdict: r.v, Via: via, Lookup: true, Resolver: asked}
 	if resp == nil {
 		rec.Error = "no answer"
 		if via == "" {
@@ -1319,7 +1352,7 @@ func (e *Engine) resolve(app config.App, server netip.AddrPort, network string, 
 			rec.Error = "no tunnel could ask"
 		}
 		e.recordLookup(rec)
-		return nil
+		return nil, rec
 	}
 	a, ok := parseAnswer(resp)
 	switch {
@@ -1352,7 +1385,7 @@ func (e *Engine) resolve(app config.App, server netip.AddrPort, network string, 
 		}
 	}
 	e.recordLookup(rec)
-	return resp
+	return resp, rec
 }
 
 // tunnelResolver is the resolver to ask through a tunnel: the policy's,
@@ -1391,8 +1424,8 @@ func neverUp(t Tunnel) bool {
 // still starting has a resolver is not known: the lookup waits for it.)
 //
 // alias is the chain when it chose the route.
-func (e *Engine) planLookup(app config.App, server netip.AddrPort, name string) (_ route, alias []string) {
-	r := e.planWait(decide.Flow{App: app, Names: []string{name}, Lookup: true})
+func (e *Engine) planLookup(ctx context.Context, app config.App, server netip.AddrPort, name string) (_ route, alias []string) {
+	r, _ := e.planWaitIf(ctx, decide.Flow{App: app, Names: []string{name}, Lookup: true}, func(*route) bool { return true })
 	if r.v.Matched {
 		return r, nil
 	}
@@ -1420,7 +1453,7 @@ func (e *Engine) planLookup(app config.App, server netip.AddrPort, name string) 
 		})
 		return had == 0 || len(r.tuns)+len(r.held) > 0
 	}
-	if a, ok := e.planWaitIf(f, use); ok {
+	if a, ok := e.planWaitIf(ctx, f, use); ok {
 		return a, chain
 	}
 	return r, nil
@@ -1437,14 +1470,15 @@ func (e *Engine) sameWay(app config.App, chain []string, r route) bool {
 }
 
 // exchange sends one query and waits for its answer.
-func (e *Engine) exchange(network string, q []byte, dial func(context.Context) (net.Conn, error)) []byte {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+func (e *Engine) exchange(ctx context.Context, network string, q []byte, dial func(context.Context) (net.Conn, error)) []byte {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	c, err := dial(ctx)
 	if err != nil {
 		return nil
 	}
 	defer c.Close()
+	defer context.AfterFunc(ctx, func() { c.Close() })()
 	c.SetDeadline(time.Now().Add(5 * time.Second))
 	if network == "tcp" {
 		if _, err := c.Write(append([]byte{byte(len(q) >> 8), byte(len(q))}, q...)); err != nil {

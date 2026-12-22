@@ -23,7 +23,7 @@ func TestPairAnswerReachesJoinAcrossHandlers(t *testing.T) {
 	if err := config.Default().Save(path); err != nil {
 		t.Fatal(err)
 	}
-	off, err := NewOffline(path)
+	off, err := NewOffline(path, NewLog(nil))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -133,7 +133,7 @@ func TestUnansweredPairingIsDropped(t *testing.T) {
 	if err := config.Default().Save(path); err != nil {
 		t.Fatal(err)
 	}
-	off, err := NewOffline(path)
+	off, err := NewOffline(path, NewLog(nil))
 	if err != nil {
 		t.Fatal(err)
 	}

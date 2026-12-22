@@ -38,7 +38,7 @@ func (e *Engine) DialOwn(ctx context.Context, server netip.AddrPort, host string
 		}
 		dst := netip.AddrPortFrom(ip.Unmap(), port)
 		r := e.planWait(decide.Flow{Names: []string{host}, Dst: dst.Addr(), Network: "tcp", Port: port})
-		rec := Record{Time: time.Now(), Network: "tcp", Dst: dst.String(), Name: host, Verdict: r.v, Via: r.via}
+		rec := Record{Time: time.Now(), Network: "tcp", Dst: dst.String(), Name: host, Verdict: r.v, Via: r.via, Elsewhere: r.elsewhere}
 		if r.via == "block" {
 			e.record(rec)
 			if first == nil {
@@ -83,4 +83,12 @@ func (e *Engine) ownDNS(server netip.AddrPort) net.Conn {
 		}
 	}()
 	return out
+}
+
+// AskOwn sends a DNS question of the helper's own where the policies send
+// a lookup of a program that is not known, and returns the answer (nil:
+// none) with the lookup's record. server is the resolver to ask, network
+// "udp" or "tcp".
+func (e *Engine) AskOwn(ctx context.Context, server netip.AddrPort, network string, q []byte) ([]byte, Record) {
+	return e.answer(ctx, config.App{}, server, network, q)
 }

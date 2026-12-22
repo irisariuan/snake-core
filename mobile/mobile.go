@@ -61,6 +61,7 @@ type Core struct {
 	path string
 	host Host
 	off  *daemon.Offline
+	log  *daemon.Log
 
 	mu   sync.Mutex
 	d    *daemon.Daemon
@@ -77,11 +78,12 @@ func Open(dir string, host Host) (*Core, error) {
 		return nil, err
 	}
 	path := filepath.Join(dir, "client.json")
-	off, err := daemon.NewOffline(path)
+	log := daemon.NewLog(func(format string, args ...any) { host.Log(strings.TrimRight(fmt.Sprintf(format, args...), "\n")) })
+	off, err := daemon.NewOffline(path, log)
 	if err != nil {
 		return nil, err
 	}
-	return &Core{path: path, host: host, off: off}, nil
+	return &Core{path: path, host: host, off: off, log: log}, nil
 }
 
 // TunSetup is what the app must give the virtual interface before it
@@ -137,7 +139,7 @@ func (c *Core) start(sys platform.System, started func()) error {
 		sys.Device().Close()
 		return errors.New("already routing")
 	}
-	d, err := daemon.Start(c.path, sys, c.logf)
+	d, err := daemon.StartLog(c.path, sys, c.log)
 	if err != nil {
 		sys.Close()
 		sys.Device().Close()
@@ -152,7 +154,7 @@ func (c *Core) start(sys platform.System, started func()) error {
 	if started != nil {
 		started()
 	}
-	c.logf("snake core %s: routing through %s", daemon.Version, sys.Name())
+	c.log.Logf("snake core %s: routing through %s", daemon.Version, sys.Name())
 	return nil
 }
 
@@ -210,10 +212,6 @@ func (c *Core) Woke() {
 	if d != nil {
 		d.Woke(0)
 	}
-}
-
-func (c *Core) logf(format string, args ...any) {
-	c.host.Log(strings.TrimRight(fmt.Sprintf(format, args...), "\n"))
 }
 
 // hostAdapter turns the app's Host into the platform's.

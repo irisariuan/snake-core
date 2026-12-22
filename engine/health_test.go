@@ -2,7 +2,9 @@ package engine
 
 import (
 	"context"
+	"net/netip"
 	"testing"
+	"time"
 
 	"github.com/irisariuan/snake-core/config"
 	"github.com/irisariuan/snake-core/decide"
@@ -42,6 +44,15 @@ func TestHealthOrder(t *testing.T) {
 	r.e.SetHealth(map[string]Health{"tokyo": {Of: tokyo, Country: "DE"}, "nyc": {Of: nyc, Country: "US"}})
 	want("none there, kill switch", jp, "")
 	want("no country wanted", any, "tokyo")
+
+	// After a change of network they may be on their way again: one that
+	// is left out is not waited for.
+	r.e.SetWaiting(map[string]time.Time{"nyc": time.Now().Add(time.Minute)})
+	want("left out and connecting", jpOrDirect, "direct")
+	if rt := r.e.plan(decide.Flow{Dst: netip.MustParseAddr(jpOrDirect)}); rt.hold || !rt.elsewhere {
+		t.Errorf("%+v", rt)
+	}
+	r.e.SetWaiting(nil)
 
 	// Both down: they are tried all the same.
 	r.e.SetHealth(map[string]Health{"tokyo": {Of: tokyo, Down: true}, "nyc": {Of: nyc, Down: true}})

@@ -286,6 +286,9 @@ func recordWay(cfg *config.Config, r engine.Record) string {
 			// At a router that decides itself: the router routes it.
 			return routerText(v.Place, "")
 		case v.Matched && (v.Action == config.ActionTunnel || v.Action == config.ActionRouter):
+			if r.Elsewhere {
+				return "Not tunnelled: no tunnel comes out in " + v.Country
+			}
 			return "Not tunnelled: no tunnel was up"
 		}
 		return "Not tunnelled"

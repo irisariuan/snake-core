@@ -118,6 +118,7 @@ func Open(ctx context.Context, profile string, o Options) (*Tunnel, error) {
 	if o.Logf == nil {
 		o.Logf = func(string, ...any) {}
 	}
+	o.Logf = masked(o.Logf, o.Username)
 	t := &Tunnel{o: o, done: make(chan struct{}), ready: make(chan struct{}), up: make(chan struct{})}
 	t.h = cgo.NewHandle(t)
 	t.c = C.ovpn_new(C.uintptr_t(t.h))

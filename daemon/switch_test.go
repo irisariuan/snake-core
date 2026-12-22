@@ -54,7 +54,7 @@ func TestSwitchStopped(t *testing.T) {
 		t.Fatalf("save while stopped: %d %s", w.Code, w.Body)
 	}
 	// No change made from another one's revision goes in unseen.
-	off, err := NewOffline(path)
+	off, err := NewOffline(path, NewLog(nil))
 	if err != nil {
 		t.Fatal(err)
 	}

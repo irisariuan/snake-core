@@ -24,14 +24,16 @@ type Offline struct {
 	path string
 	mu   sync.Mutex
 	asn  asnLists // what a running helper downloaded (asn.go)
+	log  *Log
 }
 
-// NewOffline checks that the configuration at path can be read.
-func NewOffline(path string) (*Offline, error) {
+// NewOffline checks that the configuration at path can be read. log is
+// what it shows as the log.
+func NewOffline(path string, log *Log) (*Offline, error) {
 	if _, err := config.Load(path); err != nil {
 		return nil, err
 	}
-	return &Offline{path: path, asn: asnLists{dir: asnDir(path)}}, nil
+	return &Offline{path: path, asn: asnLists{dir: asnDir(path)}, log: log}, nil
 }
 
 // Handler serves the same API as a running Daemon's.
