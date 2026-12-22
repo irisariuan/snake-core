@@ -138,6 +138,8 @@ type Engine struct {
 	use     map[string]Use
 	lastUse time.Time
 
+	secure secureDNS
+
 	names *names
 	// sessions is what the policies' if:, route: and drop[...]: rules
 	// remember between connections.
@@ -307,6 +309,7 @@ func (e *Engine) Set(dec *decide.Engine, tunnels map[string]Tunnel) {
 	e.dec, e.tunnels = dec, tunnels
 	e.notifyLocked()
 	e.mu.Unlock()
+	e.secure.keep(tunnels)
 }
 
 // SetWaiting names the tunnels that are expected to be usable soon,
@@ -1175,7 +1178,7 @@ func (e *Engine) serveDNS(src, dst netip.AddrPort, in net.Conn) {
 				return
 			}
 			if resp := e.resolve(app, server, "udp", q); resp != nil {
-				in.Write(resp)
+				in.Write(fitDatagram(resp, q))
 			}
 		}()
 	}
@@ -1282,6 +1285,7 @@ func (e *Engine) answer(ctx context.Context, app config.App, server netip.AddrPo
 	var resp []byte
 	via, asked := "", netip.AddrPort{}
 	var silent []string // tunnels that were asked and did not answer
+	var failed error    // of the encrypted DNS server, though a tunnel reached it
 	for _, nt := range r.tuns {
 		if ctx.Err() != nil {
 			break
@@ -1291,11 +1295,22 @@ func (e *Engine) answer(ctx context.Context, app config.App, server netip.AddrPo
 			continue
 		}
 		asked = target
-		if resp = e.exchange(ctx, network, q, func(ctx context.Context) (net.Conn, error) {
-			return nt.t.DialContext(ctx, network, target.String())
-		}); resp != nil {
+		if r.v.Encrypted.Over != "" {
+			var err error
+			if resp, err = e.secure.client(nt.t, r.v.Encrypted).exchange(ctx, q); err != nil && !errors.Is(err, errNotReached) {
+				// Not the tunnel's fault.
+				e.noteUse(nt.id, nil)
+				failed, via = err, nt.id
+				continue
+			}
+		} else {
+			resp = e.exchange(ctx, network, q, func(ctx context.Context) (net.Conn, error) {
+				return nt.t.DialContext(ctx, network, target.String())
+			})
+		}
+		if resp != nil {
 			e.noteUse(nt.id, nil)
-			via = nt.id
+			via, failed = nt.id, nil
 			break
 		}
 		e.noteUse(nt.id, context.DeadlineExceeded)
@@ -1304,7 +1319,9 @@ func (e *Engine) answer(ctx context.Context, app config.App, server netip.AddrPo
 	if app.Device != "" && e.isClient(server.Addr()) {
 		return nil, Record{} // since the check above
 	}
-	if resp == nil && (r.via == "direct" || r.thenDirect) && ctx.Err() == nil {
+	// Not unencrypted while a tunnel works and only the encrypted server
+	// does not: nobody would notice.
+	if resp == nil && (r.via == "direct" || r.thenDirect) && failed == nil && ctx.Err() == nil {
 		asked = server
 		resp = e.exchange(ctx, network, q, func(ctx context.Context) (net.Conn, error) {
 			return e.plat.DialDirect(ctx, network, server)
@@ -1355,6 +1372,9 @@ func (e *Engine) answer(ctx context.Context, app config.App, server netip.AddrPo
 			rec.Via = r.via
 			rec.Error = "no tunnel could ask"
 		}
+		if failed != nil {
+			rec.Error = secureError(failed)
+		}
 		e.recordLookup(rec)
 		return nil, rec
 	}
@@ -1395,6 +1415,9 @@ func (e *Engine) answer(ctx context.Context, app config.App, server netip.AddrPo
 // tunnelResolver is the resolver to ask through a tunnel: the policy's,
 // else the tunnel's own, else (named false) the one the program asked.
 func tunnelResolver(t Tunnel, v decide.Verdict, asked netip.AddrPort) (_ netip.AddrPort, named bool) {
+	if v.Encrypted.Over != "" {
+		return v.Encrypted.AddrPort(), true
+	}
 	if a, err := netip.ParseAddr(v.DNSServer); err == nil {
 		return netip.AddrPortFrom(a, 53), true
 	}

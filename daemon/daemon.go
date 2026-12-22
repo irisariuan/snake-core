@@ -757,8 +757,9 @@ type TunnelStatus struct {
 }
 
 // features are Status.Features: "country" is a policy's expected_country,
-// "selection" its choice of the fastest tunnel.
-var features = []string{"country", "selection"}
+// "selection" its choice of the fastest tunnel, "dns_protocol" encrypted
+// lookups (config.Leak.DNSProtocol).
+var features = []string{"country", "selection", "dns_protocol"}
 
 // Status is the daemon's state.
 type Status struct {
