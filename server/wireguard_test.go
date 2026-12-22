@@ -37,11 +37,11 @@ func newWGWorld(t *testing.T) *wgWorld {
 			return nil
 		},
 		Resolver: func() (netip.AddrPort, bool) { return netip.AddrPort{}, false },
-		Logf:     t.Logf,
+		Logf:     logf(t),
 	})
 	t.Cleanup(w.srv.Close)
 	w.eng.SetDevices(w.srv.Device)
-	w.conf = config.WireGuard{On: true, Port: freePort(t, "udp")}
+	w.conf = config.WireGuard{On: true, Port: freePort(t)}
 	if changed, err := FillWireGuard(&w.conf); err != nil || !changed {
 		t.Fatal(changed, err)
 	}
@@ -67,7 +67,7 @@ func (w *wgWorld) join(name string) *wg.Tunnel {
 		w.t.Fatal(err)
 	}
 	w.apply()
-	tun, err := wg.Open(context.Background(), profile, wg.Options{Logf: w.t.Logf})
+	tun, err := wg.Open(context.Background(), profile, wg.Options{Logf: logf(w.t)})
 	if err != nil {
 		w.t.Fatalf("%v in\n%s", err, profile)
 	}
