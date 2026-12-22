@@ -185,6 +185,7 @@ type CopyPolicy struct {
 		BlockDoT  bool   `json:"block_dot"`
 		BlockDoH  bool   `json:"block_doh"`
 		BlockQUIC bool   `json:"block_quic"`
+		WebRTC    string `json:"webrtc,omitempty"` // "track" or "off"
 		IPv6      string `json:"ipv6"`
 	} `json:"leak"`
 }

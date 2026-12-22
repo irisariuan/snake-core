@@ -38,6 +38,9 @@ type Flow struct {
 	// Opening: the connection is about to be opened, so what the rules
 	// decide is remembered. Not set by who only asks.
 	Opening bool
+	// As, when not 0, is the policy that takes the flow though none of its
+	// rules does (config.Leak.WebRTC), if it runs.
+	As int
 	// Lookup: the name is being looked up (there is no Dst yet).
 	Lookup bool
 }
@@ -56,6 +59,8 @@ type Verdict struct {
 	// Pretend: a blocked TCP connection is opened and never answered
 	// (config.Policy.DropMode) instead of refused.
 	Pretend bool `json:"pretend,omitempty"`
+	// WebRTC: the calls of the same app go this way too.
+	WebRTC bool `json:"-"`
 	// DNSServer is the resolver to ask through the tunnel (the
 	// policy's leak protection), when set.
 	DNSServer string `json:"dns_server,omitempty"`
@@ -477,9 +482,12 @@ func (e *Engine) Decide(f Flow) Verdict {
 		if !p.runs(prof) {
 			continue
 		}
+		if f.As != 0 && f.As != p.p.ID {
+			continue
+		}
 		var buf [4]*dest
 		dests, plain := p.dests(f.App, buf[:0])
-		if len(dests) == 0 {
+		if len(dests) == 0 && f.As == 0 {
 			continue
 		}
 		pl := e.cfg.PlaceOf(p.p, f.At)
@@ -499,6 +507,9 @@ func (e *Engine) Decide(f Flow) Verdict {
 			return v
 		case foundRoute:
 			return e.verdict(p, f, pl, rule)
+		}
+		if f.As != 0 {
+			return e.verdict(p, f, pl, "leak:webrtc")
 		}
 		if !plain {
 			continue
@@ -581,7 +592,7 @@ func (e *Engine) NoSuchName(name string) (string, bool) {
 // verdict says where a matched flow goes, by what the policy does at
 // the device's place.
 func (e *Engine) verdict(p *policy, f Flow, pl config.Place, rule string) Verdict {
-	v := Verdict{Policy: p.p.ID, PolicyName: p.p.Name, Rule: rule, Matched: true, Place: "away"}
+	v := Verdict{Policy: p.p.ID, PolicyName: p.p.Name, Rule: rule, Matched: true, Place: "away", WebRTC: config.On(p.p.Leak.WebRTC)}
 	if f.At != "" {
 		v.Place = e.routerName[f.At]
 	}
