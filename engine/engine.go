@@ -55,6 +55,8 @@ type Record struct {
 	// went; Answers are the addresses in the reply.
 	Lookup  bool     `json:"lookup,omitempty"`
 	Answers []string `json:"answers,omitempty"`
+	// Resolver is the resolver that was asked in the end (AskOwn).
+	Resolver netip.AddrPort `json:"-"`
 	// Abandoned: the program gave up on this attempt while the outside
 	// connection was being opened, usually because another attempt (to
 	// another address of the same name) connected first. Not a failure.
@@ -1135,9 +1137,15 @@ func (e *Engine) serveDNSTCP(app config.App, server netip.AddrPort, in net.Conn)
 // or "tcp"); the query goes on the same way, so a long answer that does
 // not fit a datagram still arrives whole over TCP.
 func (e *Engine) resolve(app config.App, server netip.AddrPort, network string, q []byte) []byte {
+	resp, _ := e.answer(app, server, network, q)
+	return resp
+}
+
+// answer is resolve, with the record it left.
+func (e *Engine) answer(app config.App, server netip.AddrPort, network string, q []byte) ([]byte, Record) {
 	// For each lookup, as the conversation may be older than the client.
 	if app.Device != "" && e.isClient(server.Addr()) {
-		return nil
+		return nil, Record{}
 	}
 	start := time.Now()
 	e.dns.Add(1)
@@ -1150,9 +1158,10 @@ func (e *Engine) resolve(app config.App, server netip.AddrPort, network string, 
 		no = no && !paused
 		if no {
 			if resp, err := nxdomain(q); err == nil {
-				e.record(Record{Time: time.Now(), Network: network, App: app, Dst: server.String(), Name: name,
-					Verdict: decide.Verdict{Action: config.ActionBlock, Rule: why, Matched: true, PolicyName: "Encrypted DNS (all apps)"}, Via: "block", Lookup: true})
-				return resp
+				rec := Record{Time: time.Now(), Network: network, App: app, Dst: server.String(), Name: name,
+					Verdict: decide.Verdict{Action: config.ActionBlock, Rule: why, Matched: true, PolicyName: "Encrypted DNS (all apps)"}, Via: "block", Lookup: true}
+				e.record(rec)
+				return resp, rec
 			}
 		}
 	}
@@ -1196,7 +1205,7 @@ func (e *Engine) resolve(app config.App, server netip.AddrPort, network string, 
 		}
 	}
 	var resp []byte
-	via := ""
+	via, asked := "", server
 	for _, nt := range r.tuns {
 		target := server
 		if d := nt.t.DNS(); len(d) > 0 {
@@ -1211,12 +1220,12 @@ func (e *Engine) resolve(app config.App, server netip.AddrPort, network string, 
 		if resp = e.exchange(network, q, func(ctx context.Context) (net.Conn, error) {
 			return nt.t.DialContext(ctx, network, target.String())
 		}); resp != nil {
-			via = nt.id
+			via, asked = nt.id, target
 			break
 		}
 	}
 	if app.Device != "" && e.isClient(server.Addr()) {
-		return nil // since the check above
+		return nil, Record{} // since the check above
 	}
 	if resp == nil && (r.via == "direct" || r.thenDirect) {
 		resp = e.exchange(network, q, func(ctx context.Context) (net.Conn, error) {
@@ -1225,7 +1234,7 @@ func (e *Engine) resolve(app config.App, server netip.AddrPort, network string, 
 		via = "direct"
 	}
 	rec := Record{Time: start, Network: network, App: app, Dst: server.String(), Name: name,
-		Verdict: r.v, Via: via, Lookup: true}
+		Verdict: r.v, Via: via, Lookup: true, Resolver: asked}
 	if resp == nil {
 		rec.Error = "no answer"
 		if via == "" {
@@ -1233,7 +1242,7 @@ func (e *Engine) resolve(app config.App, server netip.AddrPort, network string, 
 			rec.Error = "no tunnel could ask"
 		}
 		e.recordLookup(rec)
-		return nil
+		return nil, rec
 	}
 	if a, ok := parseAnswer(resp); ok {
 		for _, addr := range a.addrs {
@@ -1246,7 +1255,7 @@ func (e *Engine) resolve(app config.App, server netip.AddrPort, network string, 
 		}
 	}
 	e.recordLookup(rec)
-	return resp
+	return resp, rec
 }
 
 // exchange sends one query and waits for its answer.

@@ -49,7 +49,7 @@ const computersUsage = `snake computers: computers on your network that this one
 
 // onOthers are the commands -on is for.
 var onOthers = []string{"status", "mode", "policies", "enable", "disable", "tunnels", "import", "snakey", "remove",
-	"activity", "test", "pause", "resume", "server", "config"}
+	"activity", "test", "lookup", "logs", "pause", "resume", "server", "config"}
 
 // remote is where the calls go with -on ("": this computer), and
 // remoteName what that computer is called.

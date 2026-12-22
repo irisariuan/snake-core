@@ -81,7 +81,8 @@ type Daemon struct {
 	servingClosed bool
 	awakeTimer    *time.Timer // the next try for a lost or refused lock
 	awakeTries    int
-	logf          func(string, ...any)
+	log           *Log
+	logf          func(string, ...any) // log.Logf
 
 	// applying is held for a whole apply, so two never interleave;
 	// mu is only held for short reads and swaps, so status calls do not
@@ -134,14 +135,18 @@ type Daemon struct {
 // background (Status says "starting" until each one is up), so a slow or
 // unreachable server does not hold up the helper and its API.
 func Start(path string, sys platform.System, logf func(string, ...any)) (*Daemon, error) {
-	if logf == nil {
-		logf = func(string, ...any) {}
-	}
+	return StartLog(path, sys, NewLog(logf))
+}
+
+// StartLog is Start with the log to report to, which may outlive the
+// daemon.
+func StartLog(path string, sys platform.System, log *Log) (*Daemon, error) {
+	logf := log.Logf
 	cfg, err := config.Load(path)
 	if err != nil {
 		return nil, err
 	}
-	d := &Daemon{path: path, sys: sys, logf: logf, eng: engine.New(sys), tunnels: map[string]running{}, errs: map[string]string{},
+	d := &Daemon{path: path, sys: sys, log: log, logf: logf, eng: engine.New(sys), tunnels: map[string]running{}, errs: map[string]string{},
 		home: HomeStatus{State: HomeOff, Policies: []router.Policy{}}, homeKick: make(chan struct{}, 1), cfgID: rand.Text(),
 		asn: asnLists{dir: asnDir(path), kick: make(chan struct{}, 1)}}
 	if rs, ok := sys.(platform.ResolverSource); ok {

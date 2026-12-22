@@ -84,3 +84,11 @@ func (e *Engine) ownDNS(server netip.AddrPort) net.Conn {
 	}()
 	return out
 }
+
+// AskOwn sends a DNS question of the helper's own where the policies send
+// a lookup of a program that is not known, and returns the answer (nil:
+// none) with the lookup's record. server is the resolver to ask, network
+// "udp" or "tcp".
+func (e *Engine) AskOwn(server netip.AddrPort, network string, q []byte) ([]byte, Record) {
+	return e.answer(config.App{}, server, network, q)
+}

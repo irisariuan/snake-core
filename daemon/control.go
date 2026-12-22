@@ -104,6 +104,8 @@ func controlled(h http.Handler) http.Handler {
 		"PUT /v1/config",
 		"GET /v1/records",
 		"POST /v1/test",
+		"POST /v1/lookup",
+		"GET /v1/logs",
 		"POST /v1/rules/check",
 		"POST /v1/home/check",
 		"GET /v1/home/copies",

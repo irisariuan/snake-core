@@ -38,12 +38,13 @@ import (
 //	POST /v1/restart end the helper so its service manager starts it again -> {"restarting": true}
 //
 // While stopped, GET /v1/status answers with "stopped": true, and
-// GET/PUT /v1/config read and save the file, /v1/computers and
-// /v1/remote work as ever; the rest answers 503.
+// GET/PUT /v1/config read and save the file, GET /v1/logs,
+// /v1/computers and /v1/remote work as ever; the rest answers 503.
 type Switch struct {
 	path string // configuration file
 	open func() (platform.System, error)
-	logf func(string, ...any)
+	log  *Log
+	logf func(string, ...any) // log.Logf
 
 	mu      sync.Mutex
 	d       *Daemon
@@ -56,10 +57,9 @@ type Switch struct {
 
 // NewSwitch starts routing unless it was stopped before.
 func NewSwitch(path string, open func() (platform.System, error), logf func(string, ...any)) (*Switch, error) {
-	if logf == nil {
-		logf = func(string, ...any) {}
-	}
-	s := &Switch{path: path, open: open, logf: logf, failed: make(chan error, 1), restart: make(chan struct{}, 1)}
+	log := NewLog(logf)
+	logf = log.Logf
+	s := &Switch{path: path, open: open, log: log, logf: logf, failed: make(chan error, 1), restart: make(chan struct{}, 1)}
 	// Whatever an earlier helper that did not stop cleanly left behind.
 	platform.Cleanup()
 	if _, err := os.Stat(s.stopFile()); err == nil {
@@ -131,7 +131,7 @@ func (s *Switch) Start() error {
 		return err
 	}
 	opened := time.Since(began)
-	d, err := Start(s.path, sys, s.logf)
+	d, err := StartLog(s.path, sys, s.log)
 	if err != nil {
 		sys.Close()
 		if dev := sys.Device(); dev != nil {
@@ -249,6 +249,8 @@ func (s *Switch) Handler() http.Handler {
 			return
 		}
 		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/logs":
+			s.log.serve(w, r)
 		case strings.HasPrefix(r.URL.Path, "/v1/computers"), strings.HasPrefix(r.URL.Path, "/v1/remote/"):
 			mux := http.NewServeMux()
 			computerRoutes(mux, control.ComputersPath(s.path), nil)

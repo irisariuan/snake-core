@@ -1,0 +1,122 @@
+package daemon
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net"
+	"net/netip"
+	"strings"
+	"time"
+
+	"github.com/irisariuan/snake-core/config"
+	"github.com/irisariuan/snake-core/dnslookup"
+	"github.com/irisariuan/snake-core/engine"
+)
+
+// The ways a lookup can go, besides a tunnel's id.
+const (
+	lookupPolicies = "" // where the policies send it, as a program's
+	lookupDirect   = "direct"
+)
+
+// lookupWait is how long a lookup may take in all; the apps give up after
+// 30 s.
+const lookupWait = 20 * time.Second
+
+// tunnelResolver is asked through a tunnel whose server names no
+// resolver, when the person gives none.
+var tunnelResolver = netip.MustParseAddr("1.1.1.1")
+
+// Lookup is what POST /v1/lookup asks for.
+type Lookup struct {
+	Name string // or an IP address, for its name
+	Type string // A, AAAA, MX...; "": A
+	// Via is "", "direct" or a tunnel's id.
+	Via string
+	// Server is the resolver to ask, an IP address with an optional
+	// port; "": the network's own, or through a tunnel the tunnel's.
+	Server string
+}
+
+// Lookup asks DNS one question and returns the whole answer. It never
+// goes another way than the one asked for.
+func (d *Daemon) Lookup(ctx context.Context, q Lookup) (dnslookup.Result, error) {
+	ctx, cancel := context.WithTimeout(ctx, lookupWait)
+	defer cancel()
+	var server netip.AddrPort
+	var err error
+	if strings.TrimSpace(q.Server) != "" {
+		if server, err = dnslookup.Server(q.Server); err != nil {
+			return dnslookup.Result{}, err
+		}
+	} else if q.Via == lookupPolicies || q.Via == lookupDirect {
+		if server, err = d.ownResolver(); err != nil {
+			return dnslookup.Result{}, err
+		}
+	}
+	var ask dnslookup.Asker
+	via, policy := q.Via, ""
+	switch q.Via {
+	case lookupPolicies:
+		ask = func(ctx context.Context, network string, b []byte) ([]byte, error) {
+			resp, rec := d.eng.AskOwn(server, network, b)
+			via, policy = rec.Via, rec.Verdict.PolicyName
+			if rec.Resolver.IsValid() {
+				server = rec.Resolver
+			}
+			if resp == nil {
+				if rec.Error == "" {
+					rec.Error = "no answer"
+				}
+				return nil, errors.New(rec.Error)
+			}
+			return resp, nil
+		}
+	case lookupDirect:
+		ask = dnslookup.Over(func(ctx context.Context, network string) (net.Conn, error) {
+			return d.sys.DialDirect(ctx, network, server)
+		})
+	default:
+		t, err := d.tunnelNow(q.Via)
+		if err != nil {
+			return dnslookup.Result{}, err
+		}
+		if !server.IsValid() {
+			server = netip.AddrPortFrom(tunnelResolver, 53)
+			if own := t.DNS(); len(own) > 0 {
+				server = netip.AddrPortFrom(own[0], 53)
+			}
+		}
+		if !t.Has(server.Addr()) {
+			return dnslookup.Result{}, fmt.Errorf("the tunnel does not carry connections to %s", server.Addr())
+		}
+		ask = dnslookup.Over(func(ctx context.Context, network string) (net.Conn, error) {
+			return t.DialContext(ctx, network, server.String())
+		})
+	}
+	res := dnslookup.Lookup(ctx, ask, q.Name, q.Type)
+	res.Via, res.PolicyName = via, policy
+	if via != "block" {
+		res.Server = server.String()
+	}
+	return res, nil
+}
+
+// tunnelNow is the running tunnel id.
+func (d *Daemon) tunnelNow(id string) (engine.Tunnel, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if t, ok := d.tunnels[id]; ok {
+		return t, nil
+	}
+	if t, ok := d.cfg.Tunnel(id); ok {
+		return nil, fmt.Errorf("the tunnel %q is not running", config.Tunnel{Name: t.Name, Type: t.Type}.Label())
+	}
+	return nil, errors.New("there is no such tunnel")
+}
+
+// Lookup: nothing is asked while nothing is routed.
+func (o *Offline) Lookup(context.Context, Lookup) (dnslookup.Result, error) {
+	return dnslookup.Result{}, errors.New("routing is stopped")
+}
