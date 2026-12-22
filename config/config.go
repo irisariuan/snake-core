@@ -252,7 +252,9 @@ type Leak struct {
 	// BlockNever win, as they did before there was a choice: apps set it
 	// when the person chooses for this policy or folder, not for the
 	// values a new policy starts with. It goes with its value and means
-	// nothing in the global settings.
+	// nothing in the global settings. Like all leak protection a block
+	// covers connections of a policy that uses a tunnel; past BlockNever,
+	// a policy that does not refuses nothing.
 	OwnDoT bool `json:"own_dot,omitempty"`
 	OwnDoH bool `json:"own_doh,omitempty"`
 	// DoHCanary is Config.DoHCanary for this policy's lookups. Not used

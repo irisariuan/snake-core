@@ -218,6 +218,8 @@ type Engine struct {
 	// NoNames are names answered "no such name" (DoH names when DoH is
 	// refused for every app, canary names).
 	doHNames, canary bool
+	// between runs between the two looks of Decide, for tests.
+	between func()
 	// Unsupported lists rules the client cannot honour yet, as
 	// "policy: rule" lines, for the UI to show.
 	Unsupported []string
@@ -444,21 +446,28 @@ func inNets(nets []netRule, a netip.Addr) (string, bool) {
 // Decide returns where the flow goes. A flow no policy matches goes out
 // directly (Matched false).
 func (e *Engine) Decide(f Flow) Verdict {
-	wide := e.encryptedDNS(f)
-	if wide == "" {
+	rule := e.encryptedDNS(f)
+	wide := rule
+	if rule == "" {
 		return e.decide(f, &wide)
 	}
-	// Nothing is remembered of a connection that does not open.
+	refused := Verdict{Action: config.ActionBlock, Rule: rule, Matched: true, PolicyName: allApps}
+	// Nothing is remembered of a connection the device refuses, so ask
+	// first.
 	ask := f
 	ask.Opening = false
 	v := e.decide(ask, &wide)
-	switch {
-	case v.Action == config.ActionBlock:
-		return v
-	case wide != "":
-		return Verdict{Action: config.ActionBlock, Rule: wide, Matched: true, PolicyName: allApps}
-	case f.Opening:
-		return e.decide(f, &wide)
+	if wide == "" && f.Opening {
+		// Other connections may have closed since: it has to be allowed
+		// this time too.
+		if e.between != nil {
+			e.between()
+		}
+		wide = rule
+		v = e.decide(f, &wide)
+	}
+	if wide != "" && v.Action != config.ActionBlock {
+		return refused
 	}
 	return v
 }
@@ -467,17 +476,20 @@ func (e *Engine) Decide(f Flow) Verdict {
 // encrypted DNS settings refuse.
 const allApps = "Encrypted DNS (all apps)"
 
-// allows reports whether the policy itself lets through what the
-// device-wide setting named by rule refuses.
-func (p *policy) allows(rule string) bool {
+// choice is what was chosen for the policy itself about what the
+// device-wide setting named by rule refuses: true refuses it, nil leaves
+// it to the setting.
+func (p *policy) choice(rule string) *bool {
 	l := &p.p.Leak
-	switch rule {
-	case "dns:dot":
-		return l.OwnDoT && l.BlockDoT != nil && !*l.BlockDoT
-	case "dns:doh":
-		return l.OwnDoH && l.BlockDoH != nil && !*l.BlockDoH
+	switch {
+	case rule == "dns:dot" && l.OwnDoT:
+		return l.BlockDoT
+	case rule == "dns:doh" && l.OwnDoH:
+		return l.BlockDoH
+	case rule == "dns:canary":
+		return l.DoHCanary
 	}
-	return false
+	return nil
 }
 
 // decide is Decide by the policies alone. wide is the device-wide rule
@@ -501,8 +513,13 @@ func (e *Engine) decide(f Flow, wide *string) Verdict {
 		if rule := p.leak(f, tunnelled); rule != "" {
 			return e.verdict(p, f, config.Place{Action: config.ActionBlock}, rule)
 		}
-		allows := *wide != "" && p.allows(*wide)
-		if allows && plain && len(p.apps) > 0 {
+		own := p.choice(*wide)
+		if own != nil && plain && len(p.apps) > 0 {
+			if *own {
+				// No later policy allows it, also when this one does
+				// not use a tunnel and so has no leak protection.
+				return Verdict{Action: config.ActionDirect}
+			}
 			*wide = ""
 		}
 		rule, what := p.takes(dests, plain, f)
@@ -510,7 +527,7 @@ func (e *Engine) decide(f Flow, wide *string) Verdict {
 			return e.verdict(p, f, config.Place{Action: config.ActionBlock}, rule)
 		}
 		if what == foundRoute {
-			if allows {
+			if own != nil && !*own {
 				*wide = ""
 			}
 			return e.verdict(p, f, pl, rule)
@@ -619,18 +636,13 @@ func (e *Engine) chooser(f Flow, rule string) (*policy, bool) {
 		if len(dests) == 0 {
 			continue
 		}
-		var chose, refuses bool
-		if rule == "dns:canary" {
-			chose, refuses = p.p.Leak.DoHCanary != nil, config.On(p.p.Leak.DoHCanary)
-		} else {
-			chose = p.allows(rule)
-		}
-		if chose && plain && len(p.apps) > 0 {
-			return p, refuses
+		own := p.choice(rule)
+		if own != nil && plain && len(p.apps) > 0 {
+			return p, *own
 		}
 		if _, what := p.takes(dests, plain, f); what == foundRoute || what == foundDrop {
-			if chose {
-				return p, refuses
+			if own != nil {
+				return p, *own
 			}
 			return nil, false
 		}

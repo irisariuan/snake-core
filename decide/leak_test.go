@@ -312,3 +312,129 @@ func TestEncryptedDNSOwnChoice(t *testing.T) {
 		}
 	}
 }
+
+// ownRig is an engine with one tunnel, "t".
+func ownRig(t *testing.T, set func(*config.Config), pols ...config.Policy) *Engine {
+	t.Helper()
+	c := config.Default()
+	c.Tunnels = []config.Tunnel{{ID: "t", Type: config.TypeWireGuard, Enabled: true}}
+	c.Folders = []config.Folder{{Name: "F"}}
+	c.Policies = pols
+	set(c)
+	if err := c.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	return New(c, nil)
+}
+
+func TestEncryptedDNSOwnChoiceOrder(t *testing.T) {
+	yes, no := config.Ptr(true), config.Ptr(false)
+	allow := config.Leak{BlockDoT: no, OwnDoT: true, BlockDoH: no, OwnDoH: true, DoHCanary: no}
+	block := config.Leak{BlockDoT: yes, OwnDoT: true, BlockDoH: yes, OwnDoH: true, DoHCanary: yes}
+	both := func(mode string) func(*config.Config) {
+		return func(c *config.Config) { c.BlockDoT, c.BlockDoH = mode, mode }
+	}
+	browser := config.App{Path: "/Applications/Browser.app/Contents/MacOS/Browser"}
+	app := func(id int, action string, l config.Leak, sites ...string) config.Policy {
+		p := config.Policy{ID: id, Name: "app", Enabled: true, Action: action, Apps: []string{"name:Browser"}, Domains: sites, Leak: l}
+		if action == config.ActionTunnel {
+			p.Tunnels = []string{"t"}
+		}
+		return p
+	}
+	all := func(id int, l config.Leak) config.Policy {
+		return config.Policy{ID: id, Name: "all", Enabled: true, Tunnels: []string{"t"}, AllTraffic: true, Leak: l}
+	}
+	off := func(p config.Policy) config.Policy { p.Enabled = false; return p }
+	const doh, canary = "dns.google", "use-application-dns.net"
+	for _, tc := range []struct {
+		name   string
+		e      *Engine
+		action string // for port 853
+		look   string
+		none   bool // "no such name"
+	}{
+		{"an own block without a tunnel is not undone by a later policy",
+			ownRig(t, both(config.BlockAlways), app(1, direct, block, "example.com"), all(2, allow)), refuse, doh, true},
+		{"nor its canary",
+			ownRig(t, both(config.BlockAlways), app(1, direct, block, "example.com"), all(2, allow)), refuse, canary, true},
+		{"allowed through the tunnel", ownRig(t, both(config.BlockAlways), all(2, allow)), tun, doh, false},
+		{"allowed directly", ownRig(t, both(config.BlockAlways), app(1, direct, allow)), direct, doh, false},
+		{"a policy that takes it and chose nothing ends the search",
+			ownRig(t, both(config.BlockAlways), app(1, tun, config.Leak{}), all(2, allow)), refuse, canary, true},
+		{"a policy that is off chooses nothing",
+			ownRig(t, both(config.BlockAlways), off(app(1, tun, allow))), refuse, canary, true},
+		{"nor one outside the profile", ownRig(t, func(c *config.Config) {
+			both(config.BlockAlways)(c)
+			c.ProfileSwitches, c.ProfilePick = true, 1
+			c.Profiles = []config.Profile{{ID: 1, Name: "P", Policies: []int{}}}
+		}, app(1, tun, allow)), refuse, canary, true},
+		{"site rules of an app do not speak for the whole app",
+			ownRig(t, both(config.BlockAlways), config.Policy{ID: 1, Name: "p", Enabled: true, Tunnels: []string{"t"}, Domains: []string{"app:(name:Browser):example.com"}, Leak: allow}),
+			refuse, canary, true},
+		{"never leaves out a global block", ownRig(t, func(c *config.Config) {
+			both(config.BlockNever)(c)
+			c.Global.Leak = config.Leak{BlockDoT: yes, BlockDoH: yes}
+		}, app(1, tun, config.Leak{})), tun, doh, false},
+		{"and a folder's", ownRig(t, func(c *config.Config) {
+			both(config.BlockNever)(c)
+			c.Folders[0].Leak = config.Leak{BlockDoT: yes, BlockDoH: yes}
+			c.Policies[0].Folder = "F"
+		}, app(1, tun, config.Leak{})), tun, doh, false},
+	} {
+		if v := tc.e.Decide(Flow{App: browser, Dst: netip.MustParseAddr("8.8.8.8"), Network: "tcp", Port: 853}); v.Action != tc.action {
+			t.Errorf("%s: %+v, want %s", tc.name, v, tc.action)
+		}
+		if v, no := tc.e.NoSuchName(Flow{App: browser, Names: []string{tc.look}, Lookup: true}); no != tc.none {
+			t.Errorf("%s: %s: %+v %v, want %v", tc.name, tc.look, v, no, tc.none)
+		}
+	}
+	// Each mode by itself.
+	e := ownRig(t, func(c *config.Config) { c.BlockDoT, c.BlockDoH = config.BlockAlways, config.BlockNever }, app(1, tun, config.Leak{BlockDoH: yes, OwnDoH: true}))
+	for port, want := range map[uint16]string{853: "dns:dot", 443: "leak:doh"} {
+		if v := e.Decide(Flow{App: browser, Dst: netip.MustParseAddr("8.8.8.8"), Network: "tcp", Port: port}); v.Rule != want {
+			t.Errorf("port %d: %+v, want %s", port, v, want)
+		}
+	}
+}
+
+const refuse = config.ActionBlock
+
+// What if: and drop[...]: rules remember when the device refuses DoT.
+func TestEncryptedDNSRemembers(t *testing.T) {
+	allow := config.Leak{BlockDoT: config.Ptr(false), OwnDoT: true}
+	mk := func(l config.Leak, sites ...string) (*Engine, *Sessions, Flow) {
+		s := NewSessions()
+		e := ownRig(t, func(c *config.Config) { c.BlockDoT = config.BlockAlways },
+			config.Policy{ID: 1, Name: "p", Enabled: true, Tunnels: []string{"t"}, Domains: sites, Leak: l})
+		return e, s, Flow{Names: []string{"x.example"}, Dst: netip.MustParseAddr("192.0.2.1"), Network: "tcp", Port: 853, Sessions: s, Opening: true}
+	}
+	e, s, f := mk(config.Leak{}, "route:x.example")
+	if v := e.Decide(f); v.Rule != "dns:dot" || len(s.m) != 0 {
+		t.Errorf("refused: %+v, remembered %v", v, s.m)
+	}
+	e, s, f = mk(allow, "route:x.example")
+	if v := e.Decide(f); v.Action != tun || len(s.m) == 0 {
+		t.Errorf("allowed: %+v, remembered %v", v, s.m)
+	}
+	// The policy lets DoT through but drops the site: that is remembered
+	// for the address, as without a device-wide setting.
+	c := func() (*Engine, *Sessions, Flow) {
+		s := NewSessions()
+		e := ownRig(t, func(c *config.Config) { c.BlockDoT = config.BlockAlways },
+			config.Policy{ID: 1, Name: "p", Enabled: true, Tunnels: []string{"t"}, Apps: []string{"name:Browser"}, Domains: []string{"drop[ttl=1h]:x.example"}, Leak: allow})
+		return e, s, Flow{App: config.App{Path: "/Browser"}, Names: []string{"x.example"}, Dst: netip.MustParseAddr("192.0.2.1"), Network: "tcp", Port: 853, Sessions: s, Opening: true}
+	}
+	e, s, f = c()
+	if v := e.Decide(f); v.Action != refuse || len(s.m) == 0 {
+		t.Errorf("dropped: %+v, remembered %v", v, s.m)
+	}
+	// The condition ends between the two looks Decide takes: refused, not
+	// sent out directly.
+	e, s, f = mk(allow, "if:a.example;then:route:x.example")
+	open := s.Opened("", []string{"a.example"}, netip.MustParseAddr("192.0.2.9"))
+	e.between = func() { open.Close() }
+	if v := e.Decide(f); v.Rule != "dns:dot" {
+		t.Errorf("no longer allowed: %+v", v)
+	}
+}
