@@ -962,11 +962,39 @@ func (e *Engine) UDP(src, dst netip.AddrPort, in net.Conn) {
 		return
 	}
 	defer out.Close()
-	if app.Device != "" && e.isClient(dst.Addr()) { // as in TCP
-		return
+	if app.Device != "" {
+		// Asked for each datagram: nothing shows that the far side of a
+		// flow has become another server's client.
+		if e.isClient(dst.Addr()) {
+			return
+		}
+		in = &deviceFlow{in, e, dst.Addr()}
 	}
 	e.record(rec)
 	e.relayUDP(in, out)
+}
+
+// deviceFlow is the device's side of its UDP flow with dst. It ends when
+// dst becomes a VPN server's client (SetClients).
+type deviceFlow struct {
+	net.Conn
+	e   *Engine
+	dst netip.Addr
+}
+
+func (c *deviceFlow) Read(p []byte) (int, error) {
+	n, err := c.Conn.Read(p)
+	if err == nil && c.e.isClient(c.dst) {
+		return 0, net.ErrClosed
+	}
+	return n, err
+}
+
+func (c *deviceFlow) Write(p []byte) (int, error) {
+	if c.e.isClient(c.dst) {
+		return 0, net.ErrClosed
+	}
+	return c.Conn.Write(p)
 }
 
 // relayUDP passes datagrams both ways until both directions are idle.
@@ -1092,6 +1120,10 @@ func (e *Engine) serveDNSTCP(app config.App, server netip.AddrPort, in net.Conn)
 // or "tcp"); the query goes on the same way, so a long answer that does
 // not fit a datagram still arrives whole over TCP.
 func (e *Engine) resolve(app config.App, server netip.AddrPort, network string, q []byte) []byte {
+	// For each lookup, as the conversation may be older than the client.
+	if app.Device != "" && e.isClient(server.Addr()) {
+		return nil
+	}
 	start := time.Now()
 	e.dns.Add(1)
 	name, ok := question(q)
