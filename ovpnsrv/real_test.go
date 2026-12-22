@@ -123,10 +123,12 @@ func TestRealServer(t *testing.T) {
 		t.Error("Has")
 	}
 
-	ln, err := net.Listen("tcp", "10.231.7.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
+	// (Windows first checks that no one else has a new address.)
+	var ln net.Listener
+	waitFor(t, "the server's address", func() bool {
+		ln, err = net.Listen("tcp", "10.231.7.1:0")
+		return err == nil
+	})
 	defer ln.Close()
 	go func() {
 		for {

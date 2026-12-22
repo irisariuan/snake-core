@@ -150,20 +150,24 @@ if ($up) {
 
   # The OpenVPN server's relay (package ovpnsrv) answers a client
   # outside the local networks by the way it came, while the helper's
-  # routes take the answers of a plain socket.
+  # routes take the answers of a plain socket. The client asks a second
+  # address of this computer's there.
   go test -c -o "$BIN\ovpnsrv.test.exe" ./ovpnsrv
   New-NetFirewallRule -DisplayName 'snake-e2e' -Direction Inbound -Program "$BIN\ovpnsrv.test.exe" -Action Allow | Out-Null
   New-NetRoute -DestinationPrefix 0.0.0.0/0 -InterfaceAlias SnakeTestLan -NextHop 10.77.0.2 -RouteMetric 9000 -PolicyStore ActiveStore | Out-Null
+  New-NetIPAddress -InterfaceAlias SnakeTestLan -IPAddress 10.77.0.9 -PrefixLength 24 -PolicyStore ActiveStore | Out-Null
+  foreach ($i in 1..100) { if ((Get-NetIPAddress -IPAddress 10.77.0.9 -ErrorAction SilentlyContinue).AddressState -eq 'Preferred') { break }; Start-Sleep -Milliseconds 100 }
   $env:SNAKE_TEST_AWAY = '11940'
   $AWAY = Start-Process -FilePath "$BIN\ovpnsrv.test.exe" -ArgumentList '-test.run', 'TestRelayAway' -RedirectStandardOutput "$BIN\away.log" -PassThru -WindowStyle Hidden
   foreach ($i in 1..50) { if ((Get-Content "$BIN\away.log" -ErrorAction SilentlyContinue) -match 'ready') { break }; Start-Sleep -Milliseconds 100 }
-  check "away: the relay answers a client outside the local networks" (dev udp 'to=10.77.0.1:11940&from=203.0.113.9') "answered"
-  check "away: a plain socket's answer does not arrive (control)" (count (dev udp 'to=10.77.0.1:11941&from=203.0.113.9') 'ERROR') 1
+  check "away: the relay answers a client outside the local networks" (dev udp 'to=10.77.0.9:11940&from=203.0.113.9') "answered"
+  check "away: a plain socket's answer does not arrive (control)" (count (dev udp 'to=10.77.0.9:11941&from=203.0.113.9') 'ERROR .*timeout') 1
   check "away: only the control's went into the capture" (@(api GET /v1/records | ConvertFrom-Json | Where-Object { "$($_.dst)" -like '203.0.113.9:*' }).Count) 1
   Get-Content "$BIN\away.log"
   Stop-Process -Id $AWAY.Id -Force -ErrorAction SilentlyContinue
   $env:SNAKE_TEST_AWAY = ''
   Remove-NetRoute -DestinationPrefix 0.0.0.0/0 -InterfaceAlias SnakeTestLan -Confirm:$false
+  Remove-NetIPAddress -InterfaceAlias SnakeTestLan -IPAddress 10.77.0.9 -Confirm:$false
 
   check "gateway: off, the device gets nowhere" (count (dev connect "to=${GH}:443") 'ERROR') 1
   '{"on":false,"gateway":{"on":true,"interface":"SnakeTestLan","devices":[{"name":"tv","address":"10.77.0.2"}]}}' | Set-Content -Path "$BIN\gw.json" -Encoding ascii

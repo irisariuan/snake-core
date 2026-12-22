@@ -56,9 +56,13 @@ type relay struct {
 // differs per system (send).
 type udpSocket struct {
 	*net.UDPConn
-	v6    bool
-	mu    sync.Mutex
-	bound int // macOS: the interface the socket is bound to
+	v6 bool
+	mu sync.Mutex
+	// macOS: the interface the socket is bound to, and the one that
+	// owned was last found on.
+	bound int
+	owned [4]byte
+	owner int
 }
 
 type flow struct {
@@ -71,9 +75,10 @@ type flow struct {
 const (
 	maxWaiting = 256
 	maxFlows   = 4096
-	// maxNew bounds the work a flood can make, per second. (openvpn
-	// itself takes 100 new clients in 10 s: connect-freq-initial.)
-	maxNew = 500
+	// maxNew bounds the work a flood can make, per second (each costs
+	// some 30 µs). Past it, new clients wait too: a flood of forged data
+	// packets cannot be told from clients whose address changed.
+	maxNew = 3000
 	// waitAnswer is how long a flow waits for openvpn's first answer,
 	// idleFlow how long after its last one (openvpn pings its clients
 	// every 10 s: keepalive).

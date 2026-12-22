@@ -22,7 +22,7 @@ check() { if [ "$2" = "$3" ]; then echo "ok   $1"; else echo "FAIL $1: got '$2',
 echo '{"version":1,"mode":"isolated","tunnels":[],"policies":[],"rule_lists":[]}' > "$BIN/client.json"
 "$BIN/snaked" -config "$BIN/client.json" -socket "$BIN/snake.sock" > "$BIN/snaked.log" 2>&1 &
 SNK=$!
-( sleep 100; kill $SNK 2>/dev/null; sleep 2; kill -9 $SNK 2>/dev/null
+( sleep 120; kill $SNK 2>/dev/null; sleep 2; kill -9 $SNK 2>/dev/null
   for r in 0.0.0.0/1 128.0.0.0/1; do route -q -n delete -inet $r >/dev/null 2>&1; done
   for r in ::/1 8000::/1; do route -q -n delete -inet6 $r >/dev/null 2>&1; done ) &
 DOG=$!
@@ -63,9 +63,24 @@ kill $DUMP 2>/dev/null
 wait $DUMP 2>/dev/null
 cat "$BIN/answer"
 check "the answer goes back the way the question came, from the address it went to" "$(grep -c '192.168.78.7.1194 > 203.0.113.9.40000' "$BIN/answer")" "1"
+# To another interface's address: the answer goes by that one.
+ifconfig feth7712 create; ifconfig feth7713 create
+ifconfig feth7712 peer feth7713
+ifconfig feth7712 inet 192.168.79.1/24 up; ifconfig feth7713 up
+sleep 1
+arp -n -s 192.168.79.2 02:00:00:00:00:98 ifscope feth7712
+route -n add -ifscope feth7712 -inet default 192.168.79.2
+tcpdump -n -i feth7713 -c 1 'udp src port 1194 and dst host 203.0.113.9' > "$BIN/answer" 2>> "$BIN/tcpdump.log" &
+DUMP=$!
+sleep 1
+for i in 1 2 3; do python3 test/bpf-udp.py feth7711 "$MAC" 203.0.113.9 192.168.79.1 40001 1194 "$BIN/first"; sleep 1; done
+kill $DUMP 2>/dev/null
+wait $DUMP 2>/dev/null
+cat "$BIN/answer"
+check "asked at another interface's address, by that interface" "$(grep -c '192.168.79.1.1194 > 203.0.113.9.40001' "$BIN/answer")" "1"
 check "and not into the capture" "$(api http://snake/v1/records > "$BIN/records" && [ -s "$BIN/records" ] && grep -c '203\.0\.113\.9' "$BIN/records")" "0"
 check "the relay ends with the server" "$(api -X PUT -d '{"on":false,"openvpn":{"on":false}}' http://snake/v1/server > /dev/null; sleep 1; netstat -an -p udp | grep -c '\.1194 ')" "0"
-ifconfig feth7710 destroy; ifconfig feth7711 destroy
+for i in feth7710 feth7711 feth7712 feth7713; do ifconfig $i destroy; done
 kill $SNK; wait $SNK 2>/dev/null
 kill $DOG 2>/dev/null
 if [ $fail -ne 0 ]; then cat "$BIN/snaked.log" "$BIN/first.log" "$BIN/tcpdump.log"; netstat -nr -f inet; fi

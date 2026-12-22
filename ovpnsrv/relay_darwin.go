@@ -26,6 +26,25 @@ func (c *udpSocket) send(b, info []byte, to netip.AddrPort) error {
 	idx, info := addressOnly(info)
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	err := c.sendBy(idx, b, info, to)
+	if !errors.Is(err, unix.EADDRNOTAVAIL) || info == nil {
+		return err
+	}
+	// It came in by one interface for another's address: answer by that
+	// one (never by the routes: they lead into the capture).
+	addr := [4]byte(info[unix.CmsgLen(0)+4:])
+	if addr == c.owned && c.owner != 0 && c.sendBy(c.owner, b, info, to) == nil {
+		return nil
+	}
+	c.owned, c.owner = addr, indexOf(addr[:])
+	if c.owner == 0 {
+		return err
+	}
+	return c.sendBy(c.owner, b, info, to)
+}
+
+// sendBy sends by interface idx (0: by the routes). c.mu is held.
+func (c *udpSocket) sendBy(idx int, b, info []byte, to netip.AddrPort) error {
 	if idx != c.bound {
 		if err := bindTo(c.UDPConn, false, idx); err != nil {
 			return err
