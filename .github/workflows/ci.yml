@@ -3,13 +3,85 @@ on:
   push:
     branches: [main]
   pull_request:
+    # "closed" (merged ones too) only stops the pull request's older run,
+    # see concurrency below: every job skips itself then.
+    types: [opened, synchronize, reopened, closed]
 permissions:
   contents: read
+# A pull request's new push stops its older run. On main the run in
+# progress finishes (it fills the caches the pull requests read), and of
+# the runs waiting behind it only the newest stays. The number, not
+# github.ref, names a pull request: once merged its ref is main.
+concurrency:
+  group: ci-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 # Every job is kept under 7 minutes of run time where the runner allows
 # it (timeout-minutes): long jobs are split into jobs that run side by
 # side, each with the same commands as before.
 jobs:
+  changes:
+    # What a pull request has to test, by the files it changes. A file
+    # no line below names runs everything, and so does a push to main.
+    # The Linux jobs are quick and always run.
+    if: github.event.action != 'closed'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      android: ${{ steps.pick.outputs.android }}
+      mac: ${{ steps.pick.outputs.mac }}
+      windows: ${{ steps.pick.outputs.windows }}
+      ios: ${{ steps.pick.outputs.ios }}
+    steps:
+      # The pull request merged into main, and that commit's two parents:
+      # the first is main without the pull request.
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - id: pick
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          all='android mac windows ios'
+          run=
+          if [ "$EVENT" = pull_request ]; then
+            # No renames: a moved file counts in its old and new place.
+            git diff --name-only --no-renames -z HEAD^1 HEAD > "$RUNNER_TEMP/files"
+            [ -s "$RUNNER_TEMP/files" ] || run=$all
+            while IFS= read -r -d '' f; do
+              case "$f" in
+                README.md) apps= ;;
+                # Go builds a file with one of these endings for that system
+                # only; Android counts as Linux too, and iOS as darwin.
+                *_windows.go|*_windows_test.go) apps=windows ;;
+                *_darwin.go) apps='mac ios' ;;
+                *_linux.go) apps=android ;;
+                *_linux_test.go) apps= ;;
+                # The iPhone job runs tests of platform; no other phone job
+                # runs or builds Go tests.
+                platform/*_test.go) apps='mac windows ios' ;;
+                *_test.go) apps='mac windows' ;;
+                # The programs for computers; the phones build mobile.
+                cmd/*) apps='mac windows' ;;
+                test/e2e-windows*.ps1|scripts/build-windows-*.ps1) apps=windows ;;
+                test/e2e-darwin*.sh|scripts/build-mac-*.sh) apps=mac ;;
+                test/e2e-android-*.sh|scripts/build-android*.sh) apps=android ;;
+                test/ios-*.sh|scripts/build-ios-*.sh) apps=ios ;;
+                test/e2e-linux*.sh|test/bench-linux.sh) apps= ;;
+                *) apps=$all ;;
+              esac
+              printf '%s -> %s\n' "$f" "${apps:-nothing more}"
+              run="$run $apps"
+            done < "$RUNNER_TEMP/files"
+          else
+            run=$all
+          fi
+          for app in $all; do
+            case " $run " in *" $app "*) on=true ;; *) on=false ;; esac
+            echo "$app=$on" | tee -a "$GITHUB_OUTPUT"
+          done
+
   test:
+    if: github.event.action != 'closed'
     runs-on: ubuntu-latest
     timeout-minutes: 7
     steps:
@@ -24,6 +96,7 @@ jobs:
       - run: go test -race ./...
 
   cross-compile:
+    if: github.event.action != 'closed'
     runs-on: ubuntu-latest
     timeout-minutes: 7
     steps:
@@ -43,6 +116,7 @@ jobs:
           GOOS=ios GOARCH=arm64 CGO_ENABLED=0 go build ./mobile ./daemon ./platform
 
   openvpn-linux:
+    if: github.event.action != 'closed'
     runs-on: ubuntu-latest
     timeout-minutes: 7
     steps:
@@ -66,6 +140,7 @@ jobs:
         run: sudo env "PATH=$PATH" sh test/e2e-linux-ovpn-server.sh
 
   e2e-linux:
+    if: github.event.action != 'closed'
     runs-on: ubuntu-latest
     timeout-minutes: 7
     steps:
@@ -84,6 +159,8 @@ jobs:
 
   android:
     # The core as an Android library, checked and run in an emulator.
+    needs: changes
+    if: needs.changes.outputs.android == 'true'
     runs-on: ubuntu-latest
     # About 5 min; a new build-android-deps.sh also builds OpenSSL and
     # LZ4 for three ABIs once (then kept between runs), which takes longer.
@@ -202,6 +279,8 @@ jobs:
   mac:
     # The helper for real on macOS 26: utun, routes, sockets outside the
     # capture, the app lookup. Needs root, which the runner has.
+    needs: changes
+    if: needs.changes.outputs.mac == 'true'
     runs-on: macos-26
     timeout-minutes: 7
     steps:
@@ -236,6 +315,8 @@ jobs:
     # The helper's OpenVPN server on macOS: the openvpn program the app
     # carries (scripts/build-mac-openvpn.sh, OpenSSL linked in) as the
     # server, the OpenVPN 3 library as a client.
+    needs: changes
+    if: needs.changes.outputs.mac == 'true'
     runs-on: macos-26
     timeout-minutes: 10
     steps:
@@ -263,6 +344,8 @@ jobs:
   windows:
     # The tests, and the helper as a Windows service. The runner's
     # account is an administrator.
+    needs: changes
+    if: needs.changes.outputs.windows == 'true'
     runs-on: windows-2025
     timeout-minutes: 7
     steps:
@@ -278,6 +361,8 @@ jobs:
   windows-e2e:
     # The helper for real on Windows: Wintun adapter, routes, sockets
     # outside the capture, the program lookup, gateway mode.
+    needs: changes
+    if: needs.changes.outputs.windows == 'true'
     runs-on: windows-2025
     timeout-minutes: 7
     steps:
@@ -292,6 +377,8 @@ jobs:
   windows-openvpn:
     # OpenVPN inside the Windows helper: the OpenVPN 3 library built
     # with MinGW-w64, tested against the real openvpn program as server.
+    needs: changes
+    if: needs.changes.outputs.windows == 'true'
     runs-on: windows-2025
     # Usually 3-5 min; the slowest seen was 6.8 min (downloads).
     timeout-minutes: 10
@@ -337,6 +424,8 @@ jobs:
   ios-core:
     # The core as the iPhone app uses it, built with gomobile (OpenVPN
     # inside), for the two app jobs below.
+    needs: changes
+    if: needs.changes.outputs.ios == 'true'
     runs-on: macos-26
     # About 5 min; a new build-ios-deps.sh also builds OpenSSL and LZ4
     # for iPhone once (then kept between runs), which takes longer.
