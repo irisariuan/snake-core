@@ -39,15 +39,30 @@ type fakeHelper struct {
 	openvpn map[string]any // the OpenVPN server's state
 	onGet   func()         // runs before a pairing's state is answered
 	onAdd   func()         // runs before a client is added
+	more    map[string]any // settings only a newer helper has
 }
 
 func (h *fakeHelper) set(f func()) { h.mu.Lock(); defer h.mu.Unlock(); f() }
+
+// withMore is c as a newer helper answers it: with a key this version does not know.
+func withMore(c config.Server, more map[string]any) map[string]any {
+	b, _ := json.Marshal(c)
+	var m map[string]any
+	json.Unmarshal(b, &m)
+	for k, v := range more {
+		m[k] = v
+	}
+	return m
+}
 
 func (h *fakeHelper) view() map[string]any {
 	v := map[string]any{"config": nil, "status": map[string]any{"running": h.c != nil && h.c.On, "invite": "snakey:secret"},
 		"revision": fmt.Sprint("r", h.rev), "openvpn": h.openvpn}
 	if h.c != nil {
 		v["config"] = h.c.Public()
+		if h.more != nil {
+			v["config"] = withMore(h.c.Public(), h.more)
+		}
 	}
 	return v
 }
@@ -324,6 +339,31 @@ func TestServerSavedDespiteError(t *testing.T) {
 	h.set(func() { h.refuse = true })
 	if _, err := snakeServer(t, "off"); err == nil || err.Error() != "refused" {
 		t.Fatalf("not saved: %v", err)
+	}
+}
+
+// A newer helper's setup is sent back whole or not at all.
+func TestServerOfANewerHelper(t *testing.T) {
+	h := startFake(t)
+	if _, err := snake(t, "server", "on"); err != nil {
+		t.Fatal(err)
+	}
+	for _, more := range []map[string]any{{"shield": true}, {"shield": false}, {"shield": map[string]any{"on": true}}} {
+		h.set(func() { h.more = more })
+		rev := h.rev
+		if _, err := snake(t, "server", "off"); err == nil || !strings.Contains(err.Error(), "update Snake on this computer") {
+			t.Errorf("%v: %v", more, err)
+		}
+		if h.rev != rev || !h.c.On {
+			t.Errorf("%v: the setup was changed", more)
+		}
+		if _, err := snake(t, "server"); err != nil {
+			t.Errorf("%v: showing it: %v", more, err)
+		}
+	}
+	h.set(func() { h.more = nil })
+	if _, err := snake(t, "server", "off"); err != nil {
+		t.Error(err)
 	}
 }
 
