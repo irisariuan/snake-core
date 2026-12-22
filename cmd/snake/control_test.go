@@ -22,7 +22,14 @@ var slow atomic.Pointer[func(call string)]
 func startLog(t *testing.T, answers map[string]string) func() []string {
 	t.Helper()
 	log := make(chan string, 100)
-	*socket = testSocket(t.TempDir())
+	// t.TempDir() with a long test name is too long a path for a socket on
+	// macOS.
+	dir, err := os.MkdirTemp("", "s")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	*socket = testSocket(dir)
 	ln, err := daemon.Listen(*socket, testOwner())
 	if err != nil {
 		t.Fatal(err)
