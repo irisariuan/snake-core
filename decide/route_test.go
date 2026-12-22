@@ -13,7 +13,7 @@ import (
 func TestRouteRulesDoNotHideOthers(t *testing.T) {
 	const cond = "if:c.example;then:route:t.example;else:drop:e.example;finally:route:f.example"
 	const plainNote = "p: if:/route: rules are not applied on this device yet"
-	const condNote = plainNote + ", only the names after if: are routed"
+	const condNote = plainNote + "; names after if: count as plain rules (not those with not:)"
 	for _, tc := range []struct {
 		domains []string
 		name    string
@@ -48,6 +48,41 @@ func TestRouteRulesDoNotHideOthers(t *testing.T) {
 		}
 		if !slices.Equal(e.Unsupported, []string{tc.note}) {
 			t.Errorf("%q: %q", tc.domains, e.Unsupported)
+		}
+	}
+}
+
+// The same with a CNAME chain, for a policy's apps, for a lookup (no
+// network yet), and with a later policy.
+func TestRouteRulesDoNotHideOthersInContext(t *testing.T) {
+	curl := config.App{Path: "/usr/bin/curl"}
+	for _, tc := range []struct {
+		what     string
+		policies []config.Policy
+		flow     Flow
+		policy   int
+		rule     string
+	}{
+		{"alias has the plain rule", []config.Policy{{Domains: []string{"route:x.example", "cdn.example"}}},
+			Flow{Names: []string{"x.example", "cdn.example"}, Network: "tcp", Port: 443}, 1, "cdn.example"},
+		{"alias has the route: rule", []config.Policy{{Domains: []string{"route:cdn.example", "x.example"}}},
+			Flow{Names: []string{"x.example", "cdn.example"}, Network: "tcp", Port: 443}, 1, "x.example"},
+		{"app", []config.Policy{{Apps: []string{"name:curl"}, Domains: []string{"route:x.example", "x.example"}}},
+			Flow{App: curl, Names: []string{"x.example"}, Network: "tcp", Port: 443}, 1, "x.example"},
+		{"site of one app", []config.Policy{{Domains: []string{"route:x.example", "app:(name:curl):x.example"}}},
+			Flow{App: curl, Names: []string{"x.example"}, Network: "tcp", Port: 443}, 1, "app:(name:curl):x.example"},
+		{"lookup", []config.Policy{{Domains: []string{"route:x.example", "x.example"}}},
+			Flow{Names: []string{"x.example"}}, 1, "x.example"},
+		{"later policy", []config.Policy{{Domains: []string{"route:x.example"}}, {Domains: []string{"x.example"}}},
+			Flow{Names: []string{"x.example"}, Network: "tcp", Port: 443}, 2, "x.example"},
+	} {
+		c := &config.Config{Version: 1, Tunnels: []config.Tunnel{{ID: "t", Name: "T", Type: "wireguard", Enabled: true}}}
+		for i, p := range tc.policies {
+			p.ID, p.Name, p.Enabled, p.Tunnels = i+1, "p", true, []string{"t"}
+			c.Policies = append(c.Policies, p)
+		}
+		if v := New(c, nil).Decide(tc.flow); v.Action != config.ActionTunnel || v.Policy != tc.policy || v.Rule != tc.rule {
+			t.Errorf("%s: %+v", tc.what, v)
 		}
 	}
 }

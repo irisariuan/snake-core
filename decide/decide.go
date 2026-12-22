@@ -303,7 +303,7 @@ func New(c *config.Config, asn ASNPrefixes) *Engine {
 		// Conditional and route: rules need per-device session state the
 		// client does not keep yet.
 		if pol.set.HasConds() {
-			e.Unsupported = append(e.Unsupported, p.Name+": if:/route: rules are not applied on this device yet, only the names after if: are routed")
+			e.Unsupported = append(e.Unsupported, p.Name+": if:/route: rules are not applied on this device yet; names after if: count as plain rules (not those with not:)")
 		} else if len(pol.set.Routes) > 0 {
 			e.Unsupported = append(e.Unsupported, p.Name+": if:/route: rules are not applied on this device yet")
 		}
