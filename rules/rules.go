@@ -201,6 +201,7 @@ func Check(text string, o Options) Result {
 		lo := strings.ToLower(t)
 		isApp := isAppLine(t, o.Mode)
 		rule := ruleSpan(l, lead, t, isApp)
+		note := "" // the device does not do all the rule says
 		switch {
 		case t == "":
 			ln.Kind = Blank
@@ -262,6 +263,9 @@ func Check(text string, o Options) Result {
 			case s.CIDR != "":
 				ln.Kind = Address
 			}
+			if err == nil {
+				note = dropNote(s.Domain)
+			}
 			if s.ASN != 0 {
 				ln.Warning = "network numbers are not applied on this device yet; use cidr: ranges"
 			}
@@ -301,6 +305,7 @@ func Check(text string, o Options) Result {
 			ln.Parts = append(ln.Parts, siteParts(l, lead)...)
 			sites = append(sites, t)
 			siteLine = append(siteLine, i)
+			note = dropNote(t)
 			if !isRegex(t) && (strings.Contains(t, "://") || strings.Contains(match.StripComment(t), "/") && !match.IsRoute(t)) {
 				if p, err := match.Parse(t); err == nil && !p.Negate && p.Kind == match.Suffix {
 					ln.Warning = "only the site's name counts: " + p.Value
@@ -319,6 +324,9 @@ func Check(text string, o Options) Result {
 				ln.Warning = "the same rule as line " + strconv.Itoa(j+1)
 			} else if !ok {
 				seen[key] = i
+				if note != "" {
+					ln.Warning = note
+				}
 			}
 		}
 		ln.Mark = rule
@@ -353,6 +361,25 @@ func Check(text string, o Options) Result {
 		res.Completion = complete(text, o)
 	}
 	return res
+}
+
+// dropNote says what a drop rule written for a router does not do on this
+// device (see decide), or "".
+func dropNote(rule string) string {
+	if !isDrop(rule) {
+		return ""
+	}
+	p, err := match.Parse(rule)
+	if err != nil {
+		return ""
+	}
+	switch m := p.Opts.SetMode(); {
+	case m == match.SetOff || m == match.SetToggle:
+		return "set=0 and set=toggle work on routers only: this device does not apply the rule"
+	case p.Opts.Type == match.TypePretend && p.Kind != match.ASN:
+		return "type=pretend works on routers only: this device refuses the connection at once"
+	}
+	return ""
 }
 
 // isDrop: a rule that refuses what it matches (not dropbox.com).
