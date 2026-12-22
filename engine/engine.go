@@ -11,6 +11,7 @@ import (
 	"io"
 	"net"
 	"net/netip"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1160,8 +1161,9 @@ func (e *Engine) resolve(app config.App, server netip.AddrPort, network string, 
 		}
 	}
 	var r route
+	var alias []string // the known CNAME chain that chose r, if one did
 	if ok {
-		r = e.planLookup(app, name)
+		r, alias = e.planLookup(app, name)
 	} else {
 		r = route{via: "direct"}
 	}
@@ -1227,6 +1229,28 @@ func (e *Engine) resolve(app config.App, server netip.AddrPort, network string, 
 		})
 		via = "direct"
 	}
+	known := e.names
+	if app.Device != "" {
+		known = e.deviceNames(app.Device)
+	}
+	// The name itself has no rule, so where the policy allows it, a name
+	// the tunnel's resolver cannot find (one only the network's own
+	// resolver knows) is asked directly, as it was before its alias was
+	// known.
+	if alias != nil && resp != nil && via != "direct" && r.thenDirect {
+		if unknown, failed := unknownName(resp); unknown || failed {
+			if d := e.exchange(network, q, func(ctx context.Context) (net.Conn, error) {
+				return e.plat.DialDirect(ctx, network, server)
+			}); d != nil {
+				if no, bad := unknownName(d); !no && !bad {
+					resp, via = d, "direct"
+					if unknown {
+						known.aliasUnusable(name)
+					}
+				}
+			}
+		}
+	}
 	rec := Record{Time: start, Network: network, App: app, Dst: server.String(), Name: name,
 		Verdict: r.v, Via: via, Lookup: true}
 	if resp == nil {
@@ -1239,11 +1263,15 @@ func (e *Engine) resolve(app config.App, server netip.AddrPort, network string, 
 		return nil
 	}
 	a, ok := parseAnswer(resp)
-	known := e.names
-	if app.Device != "" {
-		known = e.deviceNames(app.Device)
+	if alias == nil || via == "direct" || e.sameWay(app, a.chain, r) {
+		known.learnAlias(a)
+	} else if ok {
+		// Many names lead elsewhere by where they are asked from. The
+		// tunnel's answer does not undo what sent the lookup there: else
+		// every second lookup would go out directly, and connections to
+		// the tunnel's addresses too.
+		a.chain = append(slices.Clone(a.chain), alias[1:]...)
 	}
-	known.learnAlias(a)
 	if ok {
 		for _, addr := range a.addrs {
 			known.add(addr, a.chain, a.ttl)
@@ -1262,18 +1290,22 @@ func (e *Engine) resolve(app config.App, server netip.AddrPort, network string, 
 // The alias never takes a lookup out of a tunnel: only a tunnel is taken
 // from it, and where OtherDNS already asks through one, only a policy
 // with a kill switch, which does not fall back to asking directly.
-func (e *Engine) planLookup(app config.App, name string) route {
+//
+// alias is the chain when it chose the route.
+func (e *Engine) planLookup(app config.App, name string) (_ route, alias []string) {
 	r := e.planWait(decide.Flow{App: app, Names: []string{name}})
 	if r.v.Matched {
-		return r
+		return r, nil
 	}
 	chain := e.aliasOf(app, name)
 	if chain == nil {
-		return r
+		return r, nil
 	}
 	f := decide.Flow{App: app, Names: chain}
 	e.mu.RLock()
-	other := e.dec.OtherDNS() != "" && e.at == ""
+	id := e.dec.OtherDNS()
+	_, up := e.tunnels[id]
+	other := id != "" && e.at == "" && (up || e.waitingLocked(id, time.Now()))
 	e.mu.RUnlock()
 	// Planned without waiting first: a policy that is not used must not
 	// hold the lookup up.
@@ -1281,12 +1313,21 @@ func (e *Engine) planLookup(app config.App, name string) route {
 		return r.v.Action == config.ActionTunnel && (r.v.KillSwitch || !other)
 	}
 	if !use(e.plan(f)) {
-		return r
+		return r, nil
 	}
 	if a := e.planWait(f); use(a) {
-		return a
+		return a, chain
 	}
-	return r
+	return r, nil
+}
+
+// sameWay reports whether the policy of r also takes the names of chain.
+func (e *Engine) sameWay(app config.App, chain []string, r route) bool {
+	if len(chain) == 0 {
+		return false
+	}
+	v := e.plan(decide.Flow{App: app, Names: chain}).v
+	return v.Matched && v.Policy == r.v.Policy
 }
 
 // exchange sends one query and waits for its answer.

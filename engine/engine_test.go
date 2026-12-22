@@ -31,6 +31,9 @@ type world struct {
 	askedAt []string              // "via resolver-address", per query
 	down    map[string]bool       // tunnels that fail to connect
 	onDial  func()                // called in each direct dial
+	// dnsVia are answers that differ by the way asked: "via name" -> as
+	// dns, or "NXDOMAIN", "SERVFAIL".
+	dnsVia map[string][]string
 }
 
 func (w *world) serve(via, network string, dst netip.AddrPort) net.Conn {
@@ -97,14 +100,27 @@ func (w *world) answer(via string, q []byte) []byte {
 	name := cleanName(qu.Name.String())
 	w.mu.Lock()
 	w.asked = append(w.asked, via+" "+name)
+	special, isSpecial := w.dnsVia[via+" "+name]
 	w.mu.Unlock()
-	b := dnsmessage.NewBuilder(nil, dnsmessage.Header{ID: h.ID, Response: true, RecursionAvailable: true})
+	hdr := dnsmessage.Header{ID: h.ID, Response: true, RecursionAvailable: true}
+	if len(special) == 1 {
+		switch special[0] {
+		case "NXDOMAIN":
+			hdr.RCode, special = dnsmessage.RCodeNameError, nil
+		case "SERVFAIL":
+			hdr.RCode, special = dnsmessage.RCodeServerFailure, nil
+		}
+	}
+	b := dnsmessage.NewBuilder(nil, hdr)
 	b.StartQuestions()
 	b.Question(qu)
 	b.StartAnswers()
 	cur := name
 	for i := 0; i < 5; i++ {
 		vals := w.dns[cur]
+		if isSpecial && cur == name {
+			vals = special
+		}
 		if len(vals) == 1 && !strings.ContainsAny(vals[0][:1], "0123456789") {
 			b.CNAMEResource(dnsmessage.ResourceHeader{Name: dnsmessage.MustNewName(cur + "."), Class: dnsmessage.ClassINET, TTL: 30},
 				dnsmessage.CNAMEResource{CNAME: dnsmessage.MustNewName(vals[0] + ".")})

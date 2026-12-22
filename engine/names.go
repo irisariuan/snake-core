@@ -28,7 +28,7 @@ type nameEntry struct {
 
 // aliasEntry is a name's CNAME chain: the name itself, then its targets.
 type aliasEntry struct {
-	chain []string
+	chain []string // nil: the tunnel's resolver does not know the name (unusable)
 	exp   time.Time
 }
 
@@ -36,8 +36,7 @@ const othersMax = 7
 
 // aliasLife is how long a name's CNAME chain counts for its next lookups.
 // Far longer than its TTL: once it is forgotten, a lookup leaves outside
-// the tunnel again. Every answer renews or corrects it; the end is for a
-// name that moved while its policy's tunnel could not ask.
+// the tunnel again. Answers that lead to the same policy renew it.
 const aliasLife = 24 * time.Hour
 
 // minNameLife: programs keep using an address after its DNS TTL ran out
@@ -101,17 +100,32 @@ func (n *names) learnAlias(a answer) {
 	name := a.chain[0]
 	n.mu.Lock()
 	defer n.mu.Unlock()
+	if old, ok := n.aliases[name]; ok && old.chain == nil && !n.now().After(old.exp) {
+		return
+	}
 	if len(a.chain) == 1 {
 		delete(n.aliases, name)
 		return
 	}
+	n.setAliasLocked(name, a.chain)
+}
+
+// aliasUnusable keeps name from being asked by its alias for aliasLife:
+// the tunnel's resolver does not know it, the network's own does.
+func (n *names) aliasUnusable(name string) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.setAliasLocked(name, nil)
+}
+
+func (n *names) setAliasLocked(name string, chain []string) {
 	if _, ok := n.aliases[name]; !ok && len(n.aliases) >= n.max {
 		for old := range n.aliases { // any one
 			delete(n.aliases, old)
 			break
 		}
 	}
-	n.aliases[name] = aliasEntry{a.chain, n.now().Add(aliasLife)}
+	n.aliases[name] = aliasEntry{chain, n.now().Add(aliasLife)}
 }
 
 // alias is the CNAME chain name had when it was last looked up, the name
