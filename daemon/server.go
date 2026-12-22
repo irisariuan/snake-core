@@ -101,7 +101,19 @@ func (d *Daemon) newServer() {
 	// such a connection does not leave for some other network.
 	d.eng.SetClients(d.isClient)
 	// The OpenVPN server's clients are forwarded too: not strangers.
-	d.eng.SetStrangers(func(a netip.Addr) bool { return gw.Stranger(a) && !ov.Has(a) })
+	// Without gateway mode another computer's packets are here only
+	// where the system forwards by its own settings: not this computer's
+	// programs', so no policy or tunnel of theirs is for it.
+	local := func(netip.Addr) bool { return true }
+	if l, ok := d.sys.(platform.Locals); ok {
+		local = l.Local
+	}
+	d.eng.SetStrangers(func(a netip.Addr) bool {
+		if gw.Running() {
+			return gw.Stranger(a) && !ov.Has(a)
+		}
+		return !local(a) && !ov.Has(a)
+	})
 }
 
 // ovpnRunDir is where openvpn finds the clients' files once it has

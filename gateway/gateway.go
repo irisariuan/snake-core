@@ -339,6 +339,9 @@ func (g *Gateway) Device(a netip.Addr) (string, bool) {
 	return "", false
 }
 
+// Running tells whether gateway mode runs.
+func (g *Gateway) Running() bool { return g.v.Load() != nil }
+
 // Stranger tells whether a source address may not use this computer
 // while gateway mode runs: neither this computer's own nor on the
 // devices' network (forwarded from elsewhere). Containers and virtual
