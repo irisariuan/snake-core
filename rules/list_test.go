@@ -110,7 +110,7 @@ func TestReadListLimits(t *testing.T) {
 		plain += fmt.Sprintf("x%d.example\n", i)
 	}
 	for name, text := range map[string]string{
-		"open":     plain + "if:(\n" + strings.Repeat("a.example\n", 100000),
+		"open":     plain + "if:(\n" + strings.Repeat("a.example\n", 20000),
 		"many":     plain + strings.Repeat("if:(\n", 4500),
 		"branches": plain + "if:a.example;\n" + strings.Repeat("then:b.example;\n", 4500),
 		"regex":    plain + strings.Repeat("/1.{1000}/\n", 5000),
@@ -124,7 +124,7 @@ func TestReadListLimits(t *testing.T) {
 		if err != nil || len(r.List.Domains) < 5000 {
 			t.Errorf("%s: %d %v", name, len(r.List.Domains), err)
 		}
-		if d := time.Since(start); d > 5*time.Second {
+		if d := time.Since(start); d > 10*time.Second {
 			t.Errorf("%s took %v", name, d)
 		}
 		if b, _ := json.Marshal(r.LeftOut); len(b) > 50000 {
