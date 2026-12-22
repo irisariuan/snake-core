@@ -10,7 +10,7 @@
 # asio (fetched from its own repository) are header only, so the helper that comes out needs no DLL
 # besides Windows' own (and wintun.dll at run time, as before).
 #
-# -Test runs the OpenVPN package's test with the same setup instead of
+# -Test runs the OpenVPN client's and server's tests with the same setup instead of
 # building the helper (it needs the openvpn program and an
 # administrator).
 param(
@@ -68,6 +68,8 @@ g++ --version | Select-Object -First 1
 
 if ($Test) {
     go test -tags openvpn3 -count=1 -v ./ovpn
+    if ($LASTEXITCODE -ne 0) { throw 'the OpenVPN test failed' }
+    go test -tags openvpn3 -count=1 -v -run TestRealServer ./ovpnsrv
     if ($LASTEXITCODE -ne 0) { throw 'the OpenVPN test failed' }
     return
 }

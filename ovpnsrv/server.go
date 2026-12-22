@@ -91,6 +91,7 @@ type Server struct {
 	cancel  context.CancelFunc
 	done    chan struct{}
 	running bool
+	relay   *relay // nil: none runs
 }
 
 // New makes a Server; Apply starts it.
@@ -361,6 +362,7 @@ func (s *Server) write(c *config.OpenVPN) (string, error) {
 	text := ServerConf(c, ServerConfOptions{
 		Dev: devLines(c), CCD: ccd, Status: filepath.Join(s.o.RunDir, "status"),
 		DNS: s.o.DNS, User: user, Group: group, Mark: s.o.Mark,
+		Multihome: runtime.GOOS == "linux",
 	})
 	path := filepath.Join(s.o.Dir, "server.conf")
 	tmp := path + ".tmp"
@@ -407,15 +409,23 @@ type ServerConfOptions struct {
 	DNS              netip.Addr
 	User, Group      string
 	Mark             uint32
+	// Multihome: a UDP server answers from the address the client sent
+	// to, not from the one the system would pick: a client takes no
+	// answer from another. (openvpn before 2.7 then also answers
+	// through the interface the packet came by.)
+	Multihome bool
+}
+
+func listenPort(c *config.OpenVPN) int {
+	if c.Port == 0 {
+		return config.DefaultOpenVPNPort
+	}
+	return c.Port
 }
 
 // ServerConf is openvpn's configuration for c.
 func ServerConf(c *config.OpenVPN, o ServerConfOptions) string {
 	p, _ := c.OpenVPNNet()
-	port := c.Port
-	if port == 0 {
-		port = config.DefaultOpenVPNPort
-	}
 	proto := "udp"
 	if c.TCP {
 		proto = "tcp-server"
@@ -439,11 +449,14 @@ push "ifconfig-ipv6 %s"
 push "block-ipv6"
 block-ipv6
 push "block-outside-dns"
-`, o.Dev, proto, port, p.Addr(), net.IP(net.CIDRMask(p.Bits(), 32)), esc(o.CCD), blockedV6)
+`, o.Dev, proto, listenPort(c), p.Addr(), net.IP(net.CIDRMask(p.Bits(), 32)), esc(o.CCD), blockedV6)
 	if !c.TCP {
 		// UDP clients are told when the server stops, so they connect
 		// again at once.
 		b.WriteString("explicit-exit-notify 1\n")
+		if o.Multihome {
+			b.WriteString("multihome\n")
+		}
 	}
 	if o.DNS.IsValid() {
 		fmt.Fprintf(&b, "push \"dhcp-option DNS %s\"\n", o.DNS)
@@ -509,7 +522,32 @@ func (s *Server) once(ctx context.Context, bin, conf string, self netip.Addr) (e
 	if n := interfaceIn(p); n != "" {
 		return fmt.Errorf("openvpn: %s is on the clients' network %s", n, p)
 	}
-	ch := newChild(bin, conf)
+	args := []string{"--config", conf}
+	if relayed() {
+		s.mu.Lock()
+		tcp, port := s.conf.TCP, listenPort(&s.conf)
+		s.mu.Unlock()
+		inner, err := freePort(tcp)
+		if err != nil {
+			return err
+		}
+		r, err := newRelay(tcp, port, inner, s.o.Logf)
+		if err != nil {
+			return err
+		}
+		s.mu.Lock()
+		s.relay = r
+		s.mu.Unlock()
+		defer func() {
+			s.mu.Lock()
+			s.relay = nil
+			s.mu.Unlock()
+			r.close()
+		}()
+		// These win over the file's port.
+		args = append(args, "--local", inner.Addr().String(), "--port", strconv.Itoa(int(inner.Port())))
+	}
+	ch := newChild(bin, args)
 	defer ch.release()
 	cmd := ch.cmd
 	cmd.Dir = s.o.Dir
@@ -729,18 +767,24 @@ func (s *Server) Status() Status {
 	for _, c := range s.conf.Clients {
 		byCN[c.CN] = c.Name
 	}
-	running := s.running
+	running, r := s.running, s.relay
 	s.mu.Unlock()
 	if running {
 		if b, err := os.ReadFile(filepath.Join(s.o.RunDir, "status")); err == nil {
 			st.Connected = connected(string(b), byCN)
+			for i, c := range st.Connected {
+				if r != nil {
+					st.Connected[i].From = r.client(c.From)
+				}
+			}
 		}
 	}
 	return st
 }
 
 // connected reads status-version 2's CLIENT_LIST lines
-// (CLIENT_LIST,Common Name,Real Address,...).
+// (CLIENT_LIST,Common Name,Real Address,...). openvpn 2.7 puts the
+// protocol before the address (udp4:192.0.2.7:51000).
 func connected(status string, byCN map[string]string) []Connected {
 	var out []Connected
 	for _, line := range strings.Split(status, "\n") {
@@ -749,7 +793,11 @@ func connected(status string, byCN map[string]string) []Connected {
 			continue
 		}
 		if n, ok := byCN[f[1]]; ok {
-			out = append(out, Connected{Name: n, From: f[2]})
+			from := f[2]
+			if proto, rest, ok := strings.Cut(from, ":"); ok && (strings.HasPrefix(proto, "udp") || strings.HasPrefix(proto, "tcp")) {
+				from = rest
+			}
+			out = append(out, Connected{Name: n, From: from})
 		}
 	}
 	return out

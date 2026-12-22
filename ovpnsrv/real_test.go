@@ -28,10 +28,14 @@ import (
 // refused.
 func TestRealServer(t *testing.T) {
 	bin, err := Find()
-	if err != nil || os.Geteuid() != 0 || runtime.GOOS == "windows" {
+	root := os.Geteuid() == 0
+	if runtime.GOOS == "windows" {
+		root = testProgram != "" // CI's account is an administrator
+	}
+	if err != nil || !root {
 		if testProgram != "" {
 			// CI asked for this test: a skip would pass unseen.
-			t.Fatalf("SNAKE_TEST_OPENVPN is set but the test cannot run (root: %v, %v)", os.Geteuid() == 0, err)
+			t.Fatalf("SNAKE_TEST_OPENVPN is set but the test cannot run (root: %v, %v)", root, err)
 		}
 		t.Skip("needs root and the openvpn program")
 	}
@@ -65,7 +69,11 @@ func TestRealServer(t *testing.T) {
 	defer os.RemoveAll(run)
 	os.Chmod(run, 0o755)
 	var refuse bool
-	s := New(Options{Binary: bin, Dir: dir + "/priv", RunDir: run + "/run",
+	runDir := run + "/run"
+	if runtime.GOOS == "windows" {
+		runDir = "" // no user to drop to there
+	}
+	s := New(Options{Binary: bin, Dir: dir + "/priv", RunDir: runDir,
 		Forward: func(ifname string, nets []netip.Prefix) error {
 			mu.Lock()
 			defer mu.Unlock()
@@ -115,10 +123,21 @@ func TestRealServer(t *testing.T) {
 		t.Error("Has")
 	}
 
-	ln, err := net.Listen("tcp", "10.231.7.1:0")
-	if err != nil {
-		t.Fatal(err)
+	if runtime.GOOS == "windows" {
+		// The client's connection comes in by a network Windows does not
+		// know (a public one for its firewall).
+		ps := func(cmd string) *exec.Cmd { return exec.Command("powershell", "-NoProfile", "-Command", cmd) }
+		if out, err := ps("New-NetFirewallRule -DisplayName snake-ovpnsrv-test -Direction Inbound -Action Allow -InterfaceAlias '" + s.Status().Interface + "'").CombinedOutput(); err != nil {
+			t.Fatalf("firewall: %v: %s", err, out)
+		}
+		defer ps("Remove-NetFirewallRule -DisplayName snake-ovpnsrv-test").Run()
 	}
+	// (Windows first checks that no one else has a new address.)
+	var ln net.Listener
+	waitFor(t, "the server's address", func() bool {
+		ln, err = net.Listen("tcp", "10.231.7.1:0")
+		return err == nil
+	})
 	defer ln.Close()
 	go func() {
 		for {
@@ -154,7 +173,7 @@ func TestRealServer(t *testing.T) {
 	}
 	waitFor(t, "status names the client", func() bool {
 		st := s.Status()
-		return len(st.Connected) == 1 && st.Connected[0].Name == "phone"
+		return len(st.Connected) == 1 && st.Connected[0].Name == "phone" && knownFrom(s, st.Connected[0].From)
 	})
 	tun.Close()
 	mu.Lock()
@@ -171,7 +190,7 @@ func TestRealServer(t *testing.T) {
 	if err := s.Apply(c); err != nil {
 		t.Fatal(err)
 	}
-	if now, _ := os.ReadFile(dir + "/priv/openvpn.pid"); string(now) != string(pid) || len(pid) == 0 {
+	if now, _ := os.ReadFile(dir + "/priv/openvpn.pid"); string(now) != string(pid) || len(pid) == 0 && runtime.GOOS != "windows" { // which has none
 		t.Errorf("openvpn restarted for an added client: %q -> %q", pid, now)
 	}
 	ctx, cancel = context.WithTimeout(context.Background(), 30*time.Second)
@@ -235,4 +254,22 @@ func waitFor(t *testing.T, what string, f func() bool) {
 		time.Sleep(100 * time.Millisecond)
 	}
 	t.Fatalf("timed out waiting: %s", what)
+}
+
+// knownFrom: from is a client's own address, not the relay's for it.
+func knownFrom(s *Server, from string) bool {
+	s.mu.Lock()
+	r := s.relay
+	s.mu.Unlock()
+	if r == nil {
+		return strings.HasPrefix(from, "127.0.0.1:")
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, client := range r.from {
+		if client == from {
+			return true
+		}
+	}
+	return false
 }

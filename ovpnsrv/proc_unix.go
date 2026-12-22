@@ -10,8 +10,8 @@ import (
 // child is a running openvpn.
 type child struct{ cmd *exec.Cmd }
 
-func newChild(bin, conf string) *child {
-	cmd := exec.Command(bin, "--config", conf)
+func newChild(bin string, args []string) *child {
+	cmd := exec.Command(bin, args...)
 	cmd.SysProcAttr = childAttr()
 	cmd.Env = childEnv()
 	return &child{cmd: cmd}

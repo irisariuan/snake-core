@@ -234,12 +234,14 @@ func firewallRules(c *config.Server, ctl *control.Config) []inbound.Rule {
 		}
 	}
 	if o := c.OpenVPN; o.On {
-		if bin, err := ovpnsrv.Find(); err == nil {
+		// The helper listens for openvpn (ovpnsrv's relay).
+		self, err := os.Executable()
+		if _, ferr := ovpnsrv.Find(); err == nil && ferr == nil {
 			port := o.Port
 			if port == 0 {
 				port = config.DefaultOpenVPNPort
 			}
-			rules = append(rules, inbound.Rule{Name: ServingRules[2], Program: bin, TCP: o.TCP, Ports: []int{port}})
+			rules = append(rules, inbound.Rule{Name: ServingRules[2], Program: self, TCP: o.TCP, Ports: []int{port}})
 		}
 	}
 	if c.WireGuard.On {

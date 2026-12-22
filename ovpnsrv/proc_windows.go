@@ -59,7 +59,7 @@ type child struct {
 	ev  windows.Handle
 }
 
-func newChild(bin, conf string) *child {
+func newChild(bin string, args []string) *child {
 	c := &child{}
 	var name string
 	for range 3 {
@@ -79,7 +79,6 @@ func newChild(bin, conf string) *child {
 			windows.CloseHandle(h)
 		}
 	}
-	args := []string{"--config", conf}
 	if c.ev != 0 {
 		args = append(args, "--service", name, "0")
 	}

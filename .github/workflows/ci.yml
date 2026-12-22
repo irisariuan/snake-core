@@ -257,6 +257,8 @@ jobs:
           export CGO_LDFLAGS="-L$P/lib -L$P/opt/openssl@3/lib"
           sudo env "PATH=$PATH" "CGO_CXXFLAGS=$CGO_CXXFLAGS" "CGO_LDFLAGS=$CGO_LDFLAGS" SNAKE_TEST_OPENVPN=/tmp/openvpn \
             go test -tags openvpn3 -count=1 -v -run TestRealServer ./ovpnsrv
+      - name: clients outside the local networks
+        run: sudo env "PATH=$PATH" sh test/e2e-darwin-ovpn-server.sh /tmp/openvpn
 
   windows:
     # The helper for real on Windows: Wintun adapter, routes, sockets
@@ -315,7 +317,8 @@ jobs:
           New-NetFirewallRule -DisplayName snaketest -Direction Inbound -InterfaceAlias snaketest -Action Allow | Out-Null
           "SNAKE_TEST_TAP=snaketest" >> $env:GITHUB_ENV
           "SNAKE_TEST_LOG=1" >> $env:GITHUB_ENV
-      - name: the OpenVPN client against that server
+          "SNAKE_TEST_OPENVPN=$bin\openvpn.exe" >> $env:GITHUB_ENV
+      - name: the OpenVPN client against that server, and against the helper's own
         run: ./scripts/build-windows-helper.ps1 -Test
   ios-core:
     # The core as the iPhone app uses it, built with gomobile (OpenVPN

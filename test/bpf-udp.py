@@ -1,6 +1,6 @@
 """Sends a UDP packet with any source address out of an interface (macOS):
 bpf-udp.py <interface> <destination MAC> <source address> <destination address>
-[source port] [destination port]"""
+[source port] [destination port] [file with the payload]"""
 import fcntl, os, socket, struct, sys
 
 BIOCSETIF = 0x8020426C  # net/bpf.h: _IOW('B', 108, struct ifreq)
@@ -16,7 +16,8 @@ def checksum(b):
 
 ifname, mac, src, dst = sys.argv[1:5]
 ports = [int(p) for p in sys.argv[5:7]] or [40000, 9]
-udp = struct.pack("!HHHH", *ports, 12, 0) + b"test"  # no UDP checksum
+data = open(sys.argv[7], "rb").read() if len(sys.argv) > 7 else b"test"
+udp = struct.pack("!HHHH", *ports, 8 + len(data), 0) + data  # no UDP checksum
 addrs = socket.inet_aton(src) + socket.inet_aton(dst)
 head = struct.pack("!BBHHHBBH", 0x45, 0, 20 + len(udp), 1, 0, 64, 17, 0) + addrs
 head = head[:10] + struct.pack("!H", checksum(head)) + head[12:]

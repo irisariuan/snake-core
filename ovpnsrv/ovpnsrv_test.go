@@ -66,7 +66,7 @@ func TestServerConf(t *testing.T) {
 	var c config.OpenVPN
 	Fill(&c)
 	c.TCP, c.Port, c.Network = true, 443, "10.50.0.0/16"
-	text := ServerConf(&c, ServerConfOptions{Dev: "dev snakeovpn\ndev-type tun", CCD: `C:\x\ccd`, Status: "/run/s", DNS: netip.MustParseAddr("198.18.0.2"), User: "nobody", Group: "nogroup", Mark: 7})
+	text := ServerConf(&c, ServerConfOptions{Dev: "dev snakeovpn\ndev-type tun", CCD: `C:\x\ccd`, Status: "/run/s", DNS: netip.MustParseAddr("198.18.0.2"), User: "nobody", Group: "nogroup", Mark: 7, Multihome: true})
 	for _, want := range []string{"proto tcp-server", "port 443", "server 10.50.0.0 255.255.0.0", "topology subnet", "ccd-exclusive",
 		`client-config-dir "C:\\x\\ccd"`, `push "dhcp-option DNS 198.18.0.2"`, `push "redirect-gateway def1 ipv6"`, `push "ifconfig-ipv6 fd53:6e61:6b65::2/64 fd53:6e61:6b65::1"`,
 		`push "block-ipv6"`, "\nblock-ipv6\n", `push "block-outside-dns"`, "verify-client-cert require",
@@ -78,11 +78,19 @@ func TestServerConf(t *testing.T) {
 	if strings.Contains(text, "explicit-exit-notify") {
 		t.Error("explicit-exit-notify is for UDP")
 	}
+	if strings.Contains(text, "multihome") {
+		t.Error("multihome is for UDP")
+	}
 	c.TCP = false
 	if text := ServerConf(&c, ServerConfOptions{}); !strings.Contains(text, "explicit-exit-notify 1\n") {
 		t.Error("UDP server does not tell its clients when it stops")
 	} else if strings.Contains(text, "\nmark ") {
 		t.Error("a mark where there is none (macOS and Windows refuse the option)")
+	} else if strings.Contains(text, "multihome") {
+		t.Error("multihome where there is none")
+	}
+	if text := ServerConf(&c, ServerConfOptions{Multihome: true}); !strings.Contains(text, "\nmultihome\n") {
+		t.Error("no multihome")
 	}
 }
 
@@ -117,9 +125,17 @@ func TestGoodHost(t *testing.T) {
 }
 
 func TestConnected(t *testing.T) {
-	status := "TITLE,OpenVPN\nHEADER,CLIENT_LIST,Common Name,Real Address,Virtual Address\nCLIENT_LIST,cabc12345,192.0.2.7:51000,10.99.0.2,,1,2\nCLIENT_LIST,cunknown1,192.0.2.8:1,10.99.0.9\nEND\n"
-	got := connected(status, map[string]string{"cabc12345": "phone"})
-	if len(got) != 1 || got[0] != (Connected{Name: "phone", From: "192.0.2.7:51000"}) {
-		t.Fatalf("%+v", got)
+	for line, want := range map[string]string{
+		"192.0.2.7:51000":             "192.0.2.7:51000",
+		"udp4:192.0.2.7:51000":        "192.0.2.7:51000",
+		"tcp4-server:192.0.2.7:51000": "192.0.2.7:51000",
+		"udp6:[2001:db8::7]:51000":    "[2001:db8::7]:51000",
+		"2001:db8::7":                 "2001:db8::7",
+	} {
+		status := "TITLE,OpenVPN\nHEADER,CLIENT_LIST,Common Name,Real Address,Virtual Address\nCLIENT_LIST,cabc12345," + line + ",10.99.0.2,,1,2\nCLIENT_LIST,cunknown1,192.0.2.8:1,10.99.0.9\nEND\n"
+		got := connected(status, map[string]string{"cabc12345": "phone"})
+		if len(got) != 1 || got[0] != (Connected{Name: "phone", From: want}) {
+			t.Errorf("%s: %+v", line, got)
+		}
 	}
 }
