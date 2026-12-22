@@ -48,7 +48,7 @@ type Options struct {
 	// stops); nil: this computer cannot (the server does not start).
 	Forward func(ifname string, nets []netip.Prefix) error
 	// DNS is the address clients use for lookups (the capture's).
-	DNS  netip.Addr
+	DNS netip.Addr
 	// Mark is the mark of the helper's own packets (Linux): openvpn's
 	// have it too, so its answers to the clients leave by the real
 	// network and not into the capture. 0: none.
