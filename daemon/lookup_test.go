@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -15,7 +16,9 @@ import (
 	"golang.org/x/net/dns/dnsmessage"
 
 	"github.com/irisariuan/snake-core/config"
+	"github.com/irisariuan/snake-core/decide"
 	"github.com/irisariuan/snake-core/dnslookup"
+	"github.com/irisariuan/snake-core/engine"
 )
 
 // dnsServer answers every question for an address with addr.
@@ -70,7 +73,9 @@ func TestLookupWays(t *testing.T) {
 	if err := cfg.Save(path); err != nil {
 		t.Fatal(err)
 	}
-	d, err := Start(path, resolverSys{newWatchSys()}, t.Logf)
+	real := dnsServer(t, [4]byte{198, 51, 100, 1})
+	sys := &lookupSys{resolverSys{newWatchSys()}, real, make(chan string, 9)}
+	d, err := Start(path, sys, t.Logf)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -79,7 +84,6 @@ func TestLookupWays(t *testing.T) {
 	d.mu.Lock()
 	d.tunnels["nl"] = tun
 	d.mu.Unlock()
-	real := dnsServer(t, [4]byte{198, 51, 100, 1})
 	api := httptest.NewServer(d.Handler())
 	defer api.Close()
 	ask := func(q string) (int, dnslookup.Result, string) {
@@ -100,8 +104,8 @@ func TestLookupWays(t *testing.T) {
 	}
 
 	for _, via := range []string{"", "direct"} {
-		code, r, no := ask(fmt.Sprintf(`{"name":"www.work.example","via":%q,"server":%q}`, via, real))
-		if code != 200 || no != "" || len(r.Records) != 1 || r.Records[0].Data != "198.51.100.1" || r.Via != "direct" || r.Server != real {
+		code, r, no := ask(fmt.Sprintf(`{"name":"www.work.example","via":%q,"server":"192.0.2.9"}`, via))
+		if code != 200 || no != "" || len(r.Records) != 1 || r.Records[0].Data != "198.51.100.1" || r.Via != "direct" || r.Server != "192.0.2.9:53" || <-sys.asked != "udp 192.0.2.9:53" {
 			t.Errorf("via %q: %d %q %+v", via, code, no, r)
 		}
 		if want := map[string]string{"": "Work"}[via]; r.PolicyName != want {
@@ -126,13 +130,83 @@ func TestLookupWays(t *testing.T) {
 		`{"name":"example.com","via":"gone"}`:                           "no such tunnel",
 		`{"name":"example.com","via":"nl","server":"2001:db8::1"}`:      "does not carry",
 		`{"name":"example.com","via":"direct","server":"dns.example."}`: "must be an IP address",
+		`{"name":"example.com","server":"192.0.2.9:5353"}`:              "port 53",
 	} {
 		if code, _, no := ask(q); code != 400 || !strings.Contains(no, why) {
 			t.Errorf("%s: %d %q", q, code, no)
 		}
 	}
-	if len(tun.asked) != 0 {
-		t.Error("the tunnel was asked")
+	if len(tun.asked) != 0 || len(sys.asked) != 0 {
+		t.Error("something was asked")
+	}
+	if _, r, no := ask(`{"name":"a..b","via":"direct"}`); no == "" || r.Server != "" {
+		t.Errorf("nothing was asked, yet: %+v", r)
+	}
+	// A tunnel whose id means something else is not mistaken for that.
+	d.mu.Lock()
+	c := *d.cfg
+	c.Tunnels = []config.Tunnel{{ID: "direct", Name: "Direct", Type: config.TypeWireGuard}}
+	d.cfg = &c
+	d.mu.Unlock()
+	if code, _, no := ask(`{"name":"example.com","via":"direct"}`); code != 400 || !strings.Contains(no, "another name") || len(sys.asked) != 0 {
+		t.Errorf("%d %q", code, no)
+	}
+}
+
+// lookupSys sends direct connections to a server of the test, whatever
+// address they ask for, and says which that was.
+type lookupSys struct {
+	resolverSys
+	to    string
+	asked chan string
+}
+
+func (s *lookupSys) DialDirect(ctx context.Context, network string, dst netip.AddrPort) (net.Conn, error) {
+	s.asked <- network + " " + dst.String()
+	return (&net.Dialer{}).DialContext(ctx, network, s.to)
+}
+
+// cutTunnel answers over UDP that the answer does not fit, and has no TCP.
+type cutTunnel struct{ tunnelTo }
+
+func (t *cutTunnel) DialContext(_ context.Context, network, address string) (net.Conn, error) {
+	t.asked <- network + " " + address
+	if network == "tcp" {
+		return nil, errors.New("refused")
+	}
+	in, out := net.Pipe()
+	go func() {
+		defer in.Close()
+		b := make([]byte, 4096)
+		if n, err := in.Read(b); err == nil {
+			b[2] |= 0x82 // an answer, cut short
+			in.Write(b[:n])
+		}
+	}()
+	return out, nil
+}
+
+// The second question goes to the resolver that was asked for as well: a
+// resolver inside a tunnel is never dialled outside.
+func TestLookupKeepsItsServer(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "client.json")
+	cfg := config.Default()
+	cfg.Tunnels = []config.Tunnel{{ID: "nl", Name: "NL", Type: config.TypeWireGuard}}
+	cfg.Policies = []config.Policy{{ID: 1, Name: "Work", Enabled: true, KillSwitch: config.Ptr(false), Tunnels: []string{"nl"}, Domains: []string{"work.example"}}}
+	if err := cfg.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	sys := &lookupSys{resolverSys{newWatchSys()}, dnsServer(t, [4]byte{198, 51, 100, 1}), make(chan string, 9)}
+	d := &Daemon{path: path, sys: sys, eng: engine.New(sys), cfg: cfg, logf: t.Logf}
+	tun := &cutTunnel{tunnelTo{dns: []netip.Addr{netip.MustParseAddr("10.0.0.53")}, asked: make(chan string, 9)}}
+	d.tunnels = map[string]running{"nl": tun}
+	d.eng.Set(decide.New(cfg, nil), d.liveLocked())
+	d.Lookup(t.Context(), Lookup{Name: "www.work.example", Server: "192.0.2.9"})
+	if a, b := <-tun.asked, <-tun.asked; a != "udp 10.0.0.53:53" || b != "tcp 10.0.0.53:53" {
+		t.Errorf("the tunnel: %s, %s", a, b)
+	}
+	if got := <-sys.asked; got != "tcp 192.0.2.9:53" {
+		t.Errorf("directly: %s", got)
 	}
 }
 

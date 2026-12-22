@@ -5,7 +5,6 @@ package dnslookup
 import (
 	"context"
 	"crypto/rand"
-	"encoding/base64"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -54,7 +53,10 @@ type Result struct {
 	TookMs  float64  `json:"took_ms"`
 	TCP     bool     `json:"tcp,omitempty"` // the UDP answer was truncated
 	Records []Record `json:"records"`
-	Error   string   `json:"error,omitempty"`
+	// Cut: the answer has more than Records holds, or a part that cannot
+	// be read.
+	Cut   bool   `json:"cut,omitempty"`
+	Error string `json:"error,omitempty"`
 }
 
 // Asker sends a question to a resolver and returns the answer; network is
@@ -142,19 +144,16 @@ func Lookup(ctx context.Context, ask Asker, name, typ string) Result {
 		return res
 	}
 	start := time.Now()
-	try := func(network string) (*dnsmessage.Message, error) {
-		b, err := ask(ctx, network, buf)
-		if err != nil {
-			return nil, err
-		}
-		return parse(b, q)
-	}
-	resp, err := try("udp")
-	if err == nil && resp.Truncated {
+	var resp []byte
+	resp, err = ask(ctx, "udp", buf)
+	if err == nil && len(resp) > 2 && resp[2]&0x02 != 0 { // cut short
 		res.TCP = true
-		resp, err = try("tcp")
+		resp, err = ask(ctx, "tcp", buf)
 	}
 	res.TookMs = float64(time.Since(start).Microseconds()) / 1000
+	if err == nil && !answers(resp, buf) {
+		err = errors.New("the answer is to another question")
+	}
 	if err != nil {
 		res.Error = err.Error()
 		if ne := net.Error(nil); ctx.Err() != nil || errors.As(err, &ne) && ne.Timeout() {
@@ -162,18 +161,8 @@ func Lookup(ctx context.Context, ask Asker, name, typ string) Result {
 		}
 		return res
 	}
-	res.Rcode = rcode(resp.RCode)
-	add := func(sec string, rs []dnsmessage.Resource) {
-		for _, r := range rs {
-			if r.Header.Type == dnsmessage.TypeOPT {
-				continue
-			}
-			res.Records = append(res.Records, Record{Section: sec, Name: host(r.Header.Name),
-				Type: typeName(r.Header.Type), TTL: r.Header.TTL, Data: data(r.Body)})
-		}
-	}
-	add("answer", resp.Answers)
-	add("authority", resp.Authorities)
+	res.Rcode = rcode(dnsmessage.RCode(resp[3] & 0x0f))
+	res.Records, res.Cut = records(resp)
 	return res
 }
 
@@ -235,36 +224,8 @@ func overUDP(ctx context.Context, c net.Conn, q []byte) ([]byte, error) {
 	}
 }
 
-// answers reports whether b is an answer to the question q.
-func answers(b, q []byte) bool {
-	var m dnsmessage.Message
-	if m.Unpack(q) != nil {
-		return false
-	}
-	_, err := parse(b, m)
-	return err == nil
-}
-
 // resend is how long to wait before a question is sent again.
 var resend = 2 * time.Second
-
-func parse(b []byte, q dnsmessage.Message) (*dnsmessage.Message, error) {
-	var m dnsmessage.Message
-	if err := m.Unpack(b); err != nil {
-		return nil, err
-	}
-	if m.ID != q.ID || !m.Response {
-		return nil, errors.New("the answer is to another question")
-	}
-	// A server that could not read the question may leave it out.
-	if len(m.Questions) > 0 {
-		a, b := m.Questions[0], q.Questions[0]
-		if a.Type != b.Type || !strings.EqualFold(a.Name.String(), b.Name.String()) {
-			return nil, errors.New("the answer is to another question")
-		}
-	}
-	return &m, nil
-}
 
 func typeName(t dnsmessage.Type) string {
 	for k, v := range Types {
@@ -272,7 +233,10 @@ func typeName(t dnsmessage.Type) string {
 			return k
 		}
 	}
-	return strings.TrimPrefix(t.String(), "Type")
+	if s := t.String(); strings.HasPrefix(s, "Type") {
+		return s[4:]
+	}
+	return "TYPE" + strconv.Itoa(int(t)) // RFC 3597
 }
 
 func rcode(r dnsmessage.RCode) string {
@@ -291,99 +255,4 @@ func rcode(r dnsmessage.RCode) string {
 		return "REFUSED"
 	}
 	return "RCODE" + strconv.Itoa(int(r))
-}
-
-func host(n dnsmessage.Name) string { return strings.TrimSuffix(n.String(), ".") }
-
-func data(b dnsmessage.ResourceBody) string {
-	switch r := b.(type) {
-	case *dnsmessage.AResource:
-		return netip.AddrFrom4(r.A).String()
-	case *dnsmessage.AAAAResource:
-		return netip.AddrFrom16(r.AAAA).String()
-	case *dnsmessage.CNAMEResource:
-		return host(r.CNAME)
-	case *dnsmessage.NSResource:
-		return host(r.NS)
-	case *dnsmessage.PTRResource:
-		return host(r.PTR)
-	case *dnsmessage.MXResource:
-		return fmt.Sprintf("%d %s", r.Pref, host(r.MX))
-	case *dnsmessage.SRVResource:
-		return fmt.Sprintf("%d %d %d %s", r.Priority, r.Weight, r.Port, host(r.Target))
-	case *dnsmessage.TXTResource:
-		q := make([]string, len(r.TXT))
-		for i, s := range r.TXT {
-			q[i] = strconv.Quote(s)
-		}
-		return strings.Join(q, " ")
-	case *dnsmessage.SOAResource:
-		return fmt.Sprintf("%s %s %d %d %d %d %d", host(r.NS), host(r.MBox), r.Serial, r.Refresh, r.Retry, r.Expire, r.MinTTL)
-	case *dnsmessage.HTTPSResource:
-		return svcb(&r.SVCBResource)
-	case *dnsmessage.SVCBResource:
-		return svcb(r)
-	case *dnsmessage.UnknownResource:
-		if r.Type == Types["CAA"] {
-			if s, ok := caa(r.Data); ok {
-				return s
-			}
-		}
-		return fmt.Sprintf("\\# %d %x", len(r.Data), r.Data)
-	}
-	return ""
-}
-
-// svcb writes an HTTPS or SVCB record as RFC 9460 does.
-func svcb(r *dnsmessage.SVCBResource) string {
-	target := host(r.Target)
-	if target == "" {
-		target = "."
-	}
-	out := fmt.Sprintf("%d %s", r.Priority, target)
-	for _, p := range r.Params {
-		v := p.Value
-		switch p.Key {
-		case dnsmessage.SVCParamALPN:
-			var ids []string
-			for len(v) > 0 && len(v) > int(v[0]) {
-				ids = append(ids, string(v[1:1+int(v[0])]))
-				v = v[1+int(v[0]):]
-			}
-			out += " alpn=" + strconv.Quote(strings.Join(ids, ","))
-		case dnsmessage.SVCParamNoDefaultALPN:
-			out += " no-default-alpn"
-		case dnsmessage.SVCParamPort:
-			if len(v) == 2 {
-				out += fmt.Sprintf(" port=%d", binary.BigEndian.Uint16(v))
-			}
-		case dnsmessage.SVCParamIPv4Hint:
-			out += " ipv4hint=" + hints(v, 4)
-		case dnsmessage.SVCParamIPv6Hint:
-			out += " ipv6hint=" + hints(v, 16)
-		case dnsmessage.SVCParamECH:
-			out += " ech=" + base64.StdEncoding.EncodeToString(v)
-		default:
-			out += fmt.Sprintf(" key%d=%s", uint16(p.Key), strconv.Quote(string(v)))
-		}
-	}
-	return out
-}
-
-func hints(v []byte, size int) string {
-	var out []string
-	for ; len(v) >= size; v = v[size:] {
-		a, _ := netip.AddrFromSlice(v[:size])
-		out = append(out, a.String())
-	}
-	return strings.Join(out, ",")
-}
-
-// caa writes a CAA record as RFC 8659 does: flags, a tag and its value.
-func caa(b []byte) (string, bool) {
-	if len(b) < 2 || len(b) < 2+int(b[1]) {
-		return "", false
-	}
-	n := 2 + int(b[1])
-	return fmt.Sprintf("%d %s %s", b[0], strings.Trim(strconv.Quote(string(b[2:n])), `"`), strconv.Quote(string(b[n:]))), true
 }

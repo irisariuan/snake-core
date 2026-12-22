@@ -178,21 +178,89 @@ func TestBadNames(t *testing.T) {
 	}
 }
 
+// message is an answer with these records, packed.
+func message(t *testing.T, answers ...dnsmessage.Resource) []byte {
+	t.Helper()
+	b, err := (&dnsmessage.Message{Answers: answers}).Pack()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
 func TestData(t *testing.T) {
 	h := &dnsmessage.HTTPSResource{SVCBResource: dnsmessage.SVCBResource{Priority: 1, Target: dnsmessage.MustNewName(".")}}
 	h.SetParam(dnsmessage.SVCParamALPN, []byte("\x02h3\x02h2"))
 	h.SetParam(dnsmessage.SVCParamPort, []byte{1, 187})
 	h.SetParam(dnsmessage.SVCParamIPv4Hint, []byte{192, 0, 2, 1, 192, 0, 2, 2})
 	h.SetParam(dnsmessage.SVCParamECH, []byte{1, 2, 3})
-	for want, b := range map[string]dnsmessage.ResourceBody{
-		`1 . alpn="h3,h2" port=443 ipv4hint=192.0.2.1,192.0.2.2 ech=AQID`: h,
-		`0 issue "letsencrypt.org"`:                                       &dnsmessage.UnknownResource{Type: Types["CAA"], Data: []byte("\x00\x05issueletsencrypt.org")},
-		`\# 2 0009`:                                                       &dnsmessage.UnknownResource{Type: Types["CAA"], Data: []byte{0, 9}},
+	n := dnsmessage.MustNewName
+	cut := &dnsmessage.HTTPSResource{SVCBResource: dnsmessage.SVCBResource{Priority: 1, Target: n("x.example.")}}
+	cut.SetParam(dnsmessage.SVCParamALPN, []byte{9, 'h'})
+	for _, c := range []struct {
+		typ  dnsmessage.Type
+		body dnsmessage.ResourceBody
+		want string
+	}{
+		{dnsmessage.TypeHTTPS, h, `1 . alpn="h3,h2" port=443 ipv4hint=192.0.2.1,192.0.2.2 ech=AQID`},
+		{dnsmessage.TypeHTTPS, cut, `1 x.example alpn=""`},
+		{Types["CAA"], &dnsmessage.UnknownResource{Type: Types["CAA"], Data: []byte("\x00\x05issueletsencrypt.org")}, `0 issue "letsencrypt.org"`},
+		{Types["CAA"], &dnsmessage.UnknownResource{Type: Types["CAA"], Data: []byte{0, 9}}, `\# 2 0009`},
+		{dnsmessage.TypeAAAA, &dnsmessage.AAAAResource{AAAA: [16]byte{0x20, 1, 0xd, 0xb8, 15: 1}}, "2001:db8::1"},
+		{dnsmessage.TypeA, &dnsmessage.UnknownResource{Type: dnsmessage.TypeA, Data: []byte{1, 2}}, `\# 2 0102`},
+		{dnsmessage.TypeSRV, &dnsmessage.SRVResource{Priority: 1, Weight: 2, Port: 3, Target: n("a.example.")}, "1 2 3 a.example"},
+		{dnsmessage.TypeSOA, &dnsmessage.SOAResource{NS: n("ns.x.example."), MBox: n("me.x.example."), Serial: 5, Refresh: 4, Retry: 3, Expire: 2, MinTTL: 1}, "ns.x.example me.x.example 5 4 3 2 1"},
+		{dnsmessage.TypeTXT, &dnsmessage.TXTResource{TXT: []string{"a", "b c"}}, `"a" "b c"`},
 	} {
-		if got := data(b); got != want {
-			t.Errorf("%s, want %s", got, want)
+		r, cut := records(message(t, dnsmessage.Resource{Header: dnsmessage.ResourceHeader{Name: n("x.example."), Type: c.typ, Class: dnsmessage.ClassINET}, Body: c.body}))
+		if cut || len(r) != 1 || r[0].Data != c.want || r[0].Name != "x.example" || r[0].Type != typeName(c.typ) {
+			t.Errorf("%+v %v, want %s", r, cut, c.want)
 		}
 	}
-	h.SetParam(dnsmessage.SVCParamALPN, []byte{9, 'h'}) // cut short
-	data(h)
+}
+
+// One odd record does not lose the others, and an answer that unfolds
+// into far more text than it has bytes is cut.
+func TestOddAnswers(t *testing.T) {
+	n := dnsmessage.MustNewName
+	h := func(typ dnsmessage.Type) dnsmessage.ResourceHeader {
+		return dnsmessage.ResourceHeader{Name: n("x.example."), Type: typ, Class: dnsmessage.ClassINET}
+	}
+	b := message(t, dnsmessage.Resource{Header: h(dnsmessage.TypeSOA), Body: &dnsmessage.SOAResource{NS: n("ns.example."), MBox: n("first_last.example.")}},
+		dnsmessage.Resource{Header: h(dnsmessage.TypeA), Body: &dnsmessage.AResource{A: [4]byte{192, 0, 2, 1}}})
+	b[strings.Index(string(b), "first_last")+5] = '.'
+	if r, cut := records(b); cut || len(r) != 2 || r[0].Data != `ns.example first\.last.example 0 0 0 0 0` || r[1].Data != "192.0.2.1" {
+		t.Errorf("%+v %v", r, cut)
+	}
+	for l := range b { // cut anywhere: no panic
+		if l >= headerLen {
+			records(b[:l])
+		}
+	}
+	long := n(strings.Repeat(strings.Repeat("a", 62)+".", 3) + strings.Repeat("b", 55) + ".")
+	var many []dnsmessage.Resource
+	for range 4000 {
+		many = append(many, dnsmessage.Resource{Header: h(dnsmessage.TypeMX), Body: &dnsmessage.MXResource{MX: long}})
+	}
+	r, cut := records(message(t, many...))
+	size := 0
+	for _, r := range r {
+		size += len(r.Name) + len(r.Data)
+	}
+	if !cut || len(r) < 100 || len(r) > recordsMax || size > textMax {
+		t.Errorf("%d records, %d bytes, %v", len(r), size, cut)
+	}
+	// A name that points at itself.
+	if _, cut := records([]byte("\x00\x01\x80\x00\x00\x00\x00\x01\x00\x00\x00\x00\xc0\x0c\x00\x01\x00\x01\x00\x00\x00\x00\x00\x00")); !cut {
+		t.Error("a loop was read")
+	}
+}
+
+func FuzzRecords(f *testing.F) {
+	f.Add([]byte("\x00\x01\x80\x00\x00\x01\x00\x01\x00\x01\x00\x00\x01a\x00\x00\x06\x00\x01\xc0\x0c\x00\x06\x00\x01\x00\x00\x00\x00\x00\x16\x00\x00aaaaaaaaaaaaaaaaaaaa"))
+	f.Fuzz(func(t *testing.T, b []byte) {
+		if len(b) >= headerLen {
+			records(b)
+		}
+	})
 }

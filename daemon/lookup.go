@@ -55,16 +55,27 @@ func (d *Daemon) Lookup(ctx context.Context, q Lookup) (dnslookup.Result, error)
 			return dnslookup.Result{}, err
 		}
 	}
+	if q.Via == lookupPolicies && server.Port() != 53 {
+		// A program's packets to another port are no lookup to the
+		// engine but a connection, with other rules.
+		return dnslookup.Result{}, errors.New("a lookup sent as the policies say goes to port 53: choose a tunnel or a direct lookup for another port")
+	}
+	if q.Via == lookupDirect || q.Via == "block" {
+		// An id that Result.Via uses for something else. The apps and
+		// newID no longer give it.
+		if t, ok := d.Config().Tunnel(q.Via); ok {
+			return dnslookup.Result{}, fmt.Errorf("the tunnel %q has an id with another meaning here: add it again under another name", config.Tunnel{Name: t.Name, Type: t.Type}.Label())
+		}
+	}
 	var ask dnslookup.Asker
 	via, policy := q.Via, ""
+	var asked netip.AddrPort
 	switch q.Via {
 	case lookupPolicies:
 		ask = func(ctx context.Context, network string, b []byte) ([]byte, error) {
-			resp, rec := d.eng.AskOwn(server, network, b)
+			resp, rec := d.eng.AskOwn(ctx, server, network, b)
 			via, policy = rec.Via, rec.Verdict.PolicyName
-			if rec.Resolver.IsValid() {
-				server = rec.Resolver
-			}
+			asked = rec.Resolver
 			if resp == nil {
 				if rec.Error == "" {
 					rec.Error = "no answer"
@@ -75,6 +86,7 @@ func (d *Daemon) Lookup(ctx context.Context, q Lookup) (dnslookup.Result, error)
 		}
 	case lookupDirect:
 		ask = dnslookup.Over(func(ctx context.Context, network string) (net.Conn, error) {
+			asked = server
 			return d.sys.DialDirect(ctx, network, server)
 		})
 	default:
@@ -92,13 +104,14 @@ func (d *Daemon) Lookup(ctx context.Context, q Lookup) (dnslookup.Result, error)
 			return dnslookup.Result{}, fmt.Errorf("the tunnel does not carry connections to %s", server.Addr())
 		}
 		ask = dnslookup.Over(func(ctx context.Context, network string) (net.Conn, error) {
+			asked = server
 			return t.DialContext(ctx, network, server.String())
 		})
 	}
 	res := dnslookup.Lookup(ctx, ask, q.Name, q.Type)
 	res.Via, res.PolicyName = via, policy
-	if via != "block" {
-		res.Server = server.String()
+	if asked.IsValid() {
+		res.Server = asked.String()
 	}
 	return res, nil
 }

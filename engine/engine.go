@@ -55,7 +55,8 @@ type Record struct {
 	// went; Answers are the addresses in the reply.
 	Lookup  bool     `json:"lookup,omitempty"`
 	Answers []string `json:"answers,omitempty"`
-	// Resolver is the resolver that was asked in the end (AskOwn).
+	// Resolver is the resolver that was asked last (AskOwn); not valid
+	// when none was.
 	Resolver netip.AddrPort `json:"-"`
 	// Abandoned: the program gave up on this attempt while the outside
 	// connection was being opened, usually because another attempt (to
@@ -655,29 +656,34 @@ var errHeld = errors.New("the tunnel is still connecting; the connection was not
 
 // planWait plans a flow; when the policy's tunnels are all still
 // starting, it waits up to HoldTimeout for one of them first.
-func (e *Engine) planWait(f decide.Flow) route {
+func (e *Engine) planWait(f decide.Flow) route { return e.planWithin(context.Background(), f) }
+
+// planWithin is planWait that waits no longer than ctx.
+func (e *Engine) planWithin(ctx context.Context, f decide.Flow) route {
 	deadline := time.Now().Add(e.HoldTimeout)
 	for {
 		e.mu.RLock()
 		ch := e.setCh
 		home := time.Until(e.homeBy)
 		e.mu.RUnlock()
-		if home > 0 {
+		if home > 0 && ctx.Err() == nil {
 			// Whether this network is home is being found out.
 			select {
 			case <-ch:
 			case <-time.After(home):
+			case <-ctx.Done():
 			}
 			continue
 		}
 		r := e.plan(f)
 		left := time.Until(deadline)
-		if len(r.tuns) > 0 || len(r.held) == 0 || left <= 0 {
+		if len(r.tuns) > 0 || len(r.held) == 0 || left <= 0 || ctx.Err() != nil {
 			return r
 		}
 		select {
 		case <-ch:
 		case <-time.After(left):
+		case <-ctx.Done():
 		}
 	}
 }
@@ -1155,12 +1161,13 @@ func (e *Engine) serveDNSTCP(app config.App, server netip.AddrPort, in net.Conn)
 // or "tcp"); the query goes on the same way, so a long answer that does
 // not fit a datagram still arrives whole over TCP.
 func (e *Engine) resolve(app config.App, server netip.AddrPort, network string, q []byte) []byte {
-	resp, _ := e.answer(app, server, network, q)
+	resp, _ := e.answer(context.Background(), app, server, network, q)
 	return resp
 }
 
-// answer is resolve, with the record it left.
-func (e *Engine) answer(app config.App, server netip.AddrPort, network string, q []byte) ([]byte, Record) {
+// answer is resolve, with the record it left. It asks nobody any more
+// once ctx has ended.
+func (e *Engine) answer(ctx context.Context, app config.App, server netip.AddrPort, network string, q []byte) ([]byte, Record) {
 	// For each lookup, as the conversation may be older than the client.
 	if app.Device != "" && e.isClient(server.Addr()) {
 		return nil, Record{}
@@ -1185,7 +1192,7 @@ func (e *Engine) answer(app config.App, server netip.AddrPort, network string, q
 	}
 	var r route
 	if ok {
-		r = e.planWait(decide.Flow{App: app, Names: []string{name}, Lookup: true})
+		r = e.planWithin(ctx, decide.Flow{App: app, Names: []string{name}, Lookup: true})
 	} else {
 		r = route{via: "direct"}
 	}
@@ -1223,8 +1230,11 @@ func (e *Engine) answer(app config.App, server netip.AddrPort, network string, q
 		}
 	}
 	var resp []byte
-	via, asked := "", server
+	via, asked := "", netip.AddrPort{}
 	for _, nt := range r.tuns {
+		if ctx.Err() != nil {
+			break
+		}
 		target := server
 		if d := nt.t.DNS(); len(d) > 0 {
 			target = netip.AddrPortFrom(d[0], 53)
@@ -1235,18 +1245,20 @@ func (e *Engine) answer(app config.App, server netip.AddrPort, network string, q
 		if !nt.t.Has(target.Addr()) {
 			continue
 		}
-		if resp = e.exchange(network, q, func(ctx context.Context) (net.Conn, error) {
+		asked = target
+		if resp = e.exchange(ctx, network, q, func(ctx context.Context) (net.Conn, error) {
 			return nt.t.DialContext(ctx, network, target.String())
 		}); resp != nil {
-			via, asked = nt.id, target
+			via = nt.id
 			break
 		}
 	}
 	if app.Device != "" && e.isClient(server.Addr()) {
 		return nil, Record{} // since the check above
 	}
-	if resp == nil && (r.via == "direct" || r.thenDirect) {
-		resp = e.exchange(network, q, func(ctx context.Context) (net.Conn, error) {
+	if resp == nil && (r.via == "direct" || r.thenDirect) && ctx.Err() == nil {
+		asked = server
+		resp = e.exchange(ctx, network, q, func(ctx context.Context) (net.Conn, error) {
 			return e.plat.DialDirect(ctx, network, server)
 		})
 		via = "direct"
@@ -1283,14 +1295,15 @@ func (e *Engine) answer(app config.App, server netip.AddrPort, network string, q
 }
 
 // exchange sends one query and waits for its answer.
-func (e *Engine) exchange(network string, q []byte, dial func(context.Context) (net.Conn, error)) []byte {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+func (e *Engine) exchange(ctx context.Context, network string, q []byte, dial func(context.Context) (net.Conn, error)) []byte {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	c, err := dial(ctx)
 	if err != nil {
 		return nil
 	}
 	defer c.Close()
+	defer context.AfterFunc(ctx, func() { c.Close() })()
 	c.SetDeadline(time.Now().Add(5 * time.Second))
 	if network == "tcp" {
 		if _, err := c.Write(append([]byte{byte(len(q) >> 8), byte(len(q))}, q...)); err != nil {

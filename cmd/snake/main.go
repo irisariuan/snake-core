@@ -769,7 +769,7 @@ func newID(cfg *config.Config, name string) string {
 	}
 	id := base
 	for n := 2; ; n++ {
-		if _, err := findTunnelByID(cfg, id); err != nil {
+		if _, err := findTunnelByID(cfg, id); err != nil && id != "direct" && id != "block" { // those are no tunnels (engine.Record.Via)
 			return id
 		}
 		id = fmt.Sprintf("%s-%d", base, n)
@@ -1152,7 +1152,7 @@ func lookup(args []string) error {
 		typ = pos[1]
 	}
 	var r dnslookup.Result
-	if err := call("POST", "/v1/lookup", map[string]string{"name": pos[0], "type": typ, "via": *via, "server": *server}, &r); err != nil {
+	if err := callFor(30*time.Second, "", "POST", "/v1/lookup", map[string]string{"name": pos[0], "type": typ, "via": *via, "server": *server}, &r); err != nil {
 		return err
 	}
 	return show(r, func() {
@@ -1177,6 +1177,9 @@ func lookup(args []string) error {
 			fmt.Fprintf(w, "%s\t%s\t%d\t%s\n", line(a.Name), line(a.Type), a.TTL, line(a.Data))
 		}
 		w.Flush()
+		if r.Cut {
+			fmt.Println("The answer has more than this.")
+		}
 	})
 }
 
