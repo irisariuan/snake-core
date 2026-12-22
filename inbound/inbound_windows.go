@@ -53,6 +53,16 @@ func set(names []string, rules []Rule) error {
 	return errors.Join(errs...)
 }
 
+// has: netsh ends with an error when no rule matches.
+func has(name string) bool {
+	sys, err := windows.GetSystemDirectory()
+	if err != nil {
+		return false
+	}
+	_, err = run(filepath.Join(sys, "netsh.exe"), "advfirewall firewall show rule name="+quote(name))
+	return err == nil
+}
+
 // run runs netsh with args as written: netsh reads name="a b" itself,
 // which Go's own quoting of whole arguments would not give.
 func run(netsh, args string) ([]byte, error) {

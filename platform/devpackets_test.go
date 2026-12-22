@@ -34,6 +34,11 @@ func packet(proto byte, src, dst string, n int) []byte {
 	return p
 }
 
+func ipSum(p []byte) {
+	p[10], p[11] = 0, 0
+	header.IPv4(p).SetChecksum(^header.IPv4(p).CalculateChecksum())
+}
+
 // valid checks the checksums with gVisor's own code (the capture's).
 func valid(p []byte) bool {
 	ip := header.IPv4(p)
@@ -51,8 +56,7 @@ func valid(p []byte) bool {
 
 func testDevPackets() *devPackets {
 	return newDevPackets([]netip.Prefix{netip.MustParsePrefix("192.168.1.0/24")},
-		[]netip.Addr{netip.MustParseAddr("192.168.1.10")},
-		[]netip.Prefix{netip.MustParsePrefix("192.168.1.10/24"), netip.MustParsePrefix("172.20.0.1/16"), netip.MustParsePrefix("172.20.3.1/24"), netip.MustParsePrefix("fe80::1/64"), Addr4}, 1500)
+		[]netip.Prefix{netip.MustParsePrefix("192.168.1.10/24"), netip.MustParsePrefix("192.168.1.11/24"), netip.MustParsePrefix("172.20.0.1/16"), netip.MustParsePrefix("172.20.3.1/24"), netip.MustParsePrefix("fe80::1/64"), Addr4}, 1500)
 }
 
 func TestDevPacketsTake(t *testing.T) {
@@ -66,6 +70,7 @@ func TestDevPacketsTake(t *testing.T) {
 		{"192.168.1.23", DNS4.String(), true},
 		{"192.168.1.23", Addr4.Addr().String(), false}, // the adapter's own
 		{"192.168.1.10", "93.184.216.34", false},       // this computer
+		{"192.168.1.11", "93.184.216.34", false},       // this computer's other card
 		{"192.168.2.23", "93.184.216.34", false},       // from elsewhere
 		{"93.184.216.34", "192.168.1.10", false},       // an answer to this computer
 		{"192.168.1.23", "192.168.1.10", false},        // to this computer
@@ -104,6 +109,7 @@ func TestDevPacketsChecksums(t *testing.T) {
 		for _, n := range []int{0, 1, 2, 3, 1000, 1001, 9000, 60001} {
 			// Put together by the card: whatever was there.
 			p := packet(proto, "192.168.1.23", "10.9.0.1", n)
+			ipSum(p)
 			at := 26
 			if proto == 6 {
 				at = 36
@@ -112,6 +118,14 @@ func TestDevPacketsChecksums(t *testing.T) {
 			d.take(p)
 			if big := len(p) > 1500; valid(p) != big {
 				t.Errorf("protocol %d, %d bytes: valid %v", proto, n, !big)
+			}
+			// The same with the header's checksum of a shorter packet.
+			for _, old := range []uint16{0, binary.BigEndian.Uint16(p[10:]) + 1} {
+				binary.BigEndian.PutUint16(p[10:], old)
+				binary.BigEndian.PutUint16(p[at:], 0x1234)
+				if d.take(p); !valid(p) {
+					t.Errorf("protocol %d, %d bytes: a packet put together stayed wrong", proto, n)
+				}
 			}
 			// Partial, of any size.
 			p = packet(proto, "192.168.1.23", "10.9.0.1", n)

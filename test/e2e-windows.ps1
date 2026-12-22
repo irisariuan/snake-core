@@ -175,7 +175,7 @@ if ($up) {
   # keeps Windows' forwarding off (the helper reads the devices' packets
   # itself, checked further down) and direct connections go on.
   $REAL = (Get-NetRoute -AddressFamily IPv4 -DestinationPrefix 0.0.0.0/0 | Where-Object InterfaceAlias -notlike 'SnakeTest*' | Sort-Object { $_.RouteMetric + $_.InterfaceMetric } | Select-Object -First 1).InterfaceAlias
-  function fwRule { count (netsh advfirewall firewall show rule name="Snake gateway") '(?m)^LocalIP: *1\.0\.0\.0-' }
+  function fwRule { count (netsh advfirewall firewall show rule name="Snake gateway") '(?m)^LocalIP:.*\b1\.0\.0\.0-' }
   foreach ($i in '', $REAL) {
     @{ on = $false; gateway = @{ on = $true; interface = $i } } | ConvertTo-Json -Compress | Set-Content -Path "$BIN\gw.json" -Encoding ascii
     $r = "$(api PUT /v1/server "@$BIN\gw.json")"; $r
@@ -295,8 +295,7 @@ if ($up) {
   $g = gwRunning
   check "read: gateway mode runs" "$($g.running) $($g.interface)" "True SnakeTestLan"
   check "read: Windows forwards from the adapter only" "$(fwd SnakeTestLan) $(fwd $IF)" "Disabled Enabled"
-  check "read: five WFP filters and the firewall's rule" "$(wfpFilters) $(fwRule)" "5 1"
-  netsh advfirewall firewall show rule name="Snake gateway" verbose
+  check "read: four WFP filters and the firewall's rule" "$(wfpFilters) $(fwRule)" "4 1"
   check "read: the device reaches the internet" (dev connect "to=${GH}:443") "connected"
   check "read: lookup through the helper's DNS" ([bool]((dev lookup "server=198.18.0.2&name=github.com") -match '^\d+\.\d+\.\d+\.\d+$')) $true
   check "read: address policy through the tunnel" ((dev get "to=10.9.0.1:80") -split ':')[0] "tunnel 10.9.0.2"
@@ -310,6 +309,15 @@ if ($up) {
   check "read: this computer's address on its network is reached" (dev connect "to=10.77.0.1:8099") "connected"
   check "read: the adapter's own address is not" (count (dev connect "to=198.18.0.1:8099") 'ERROR') 1
   check "read: another network of this computer's is not" (count (dev get "to=10.78.0.2:80") 'ERROR') 1
+  # Switched off and on, and the firewall's rule deleted.
+  Restart-NetAdapter -Name SnakeTestLan
+  Start-Sleep 2
+  if (-not (Get-NetIPAddress -InterfaceAlias SnakeTestLan -IPAddress 10.77.0.1 -ErrorAction SilentlyContinue)) { "the address went too"; New-NetIPAddress -InterfaceAlias SnakeTestLan -IPAddress 10.77.0.1 -PrefixLength 24 -PolicyStore ActiveStore | Out-Null }
+  netsh advfirewall firewall delete rule name="Snake gateway" | Out-Null
+  foreach ($i in 1..45) { if ((fwRule) -eq 1) { break }; Start-Sleep 1 }
+  check "read: a deleted firewall rule comes back" (fwRule) 1
+  Start-Sleep 6 # a look
+  check "read: after its network card was off and on, the device reaches the internet" (dev connect "to=${GH}:443") "connected"
   check "read: this computer still reaches the internet" (& $T connect "${GH}:443") "connected"
   Stop-Process -Id $SNK.Id -Force
   $SNK.WaitForExit(10000) | Out-Null

@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"sync/atomic"
+	"time"
 	"unsafe"
 
 	"github.com/irisariuan/snake-core/inbound"
@@ -75,6 +76,7 @@ type devReader struct {
 	wsa   windows.WSABuf
 	n     uint32
 	flags uint32
+	waits [2]windows.Handle // stop, ov.HEvent
 	buf   [65535]byte
 }
 
@@ -106,6 +108,7 @@ func newDevReader(addr netip.Addr, take *devPackets, give func([]byte)) (*devRea
 	if r.ov.HEvent, err = windows.CreateEvent(nil, 1, 0, nil); err != nil {
 		return fail("event", err)
 	}
+	r.waits = [2]windows.Handle{r.stop, r.ov.HEvent}
 	go r.run()
 	return r, nil
 }
@@ -157,7 +160,7 @@ func (r *devReader) read() (int, error) {
 	if !errors.Is(err, windows.ERROR_IO_PENDING) {
 		return 0, err
 	}
-	ev, err := windows.WaitForMultipleObjects([]windows.Handle{r.stop, r.ov.HEvent}, false, windows.INFINITE)
+	ev, err := windows.WaitForMultipleObjects(r.waits[:], false, windows.INFINITE)
 	if err != nil || ev == windows.WAIT_OBJECT_0 {
 		// The system must be done with the buffer before it goes.
 		windows.CancelIoEx(r.sock, &r.ov)
@@ -249,7 +252,7 @@ func (w *win) readLocked(fw *forwarding) error {
 		if !in.Read {
 			continue
 		}
-		d := newDevPackets(in.Nets, in.own, all, in.mtu)
+		d := newDevPackets(in.Nets, all, in.mtu)
 		takes[in.LUID] = d
 		nets := make([]string, len(in.Nets))
 		for i, n := range in.Nets {
@@ -257,12 +260,16 @@ func (w *win) readLocked(fw *forwarding) error {
 		}
 		rules = append(rules, inbound.Rule{Name: devFirewall, Program: self, Any: true, RemoteIP: strings.Join(nets, ","), LocalIP: d.ranges()})
 	}
-	if !slices.EqualFunc(rules, w.fwRules, func(a, b inbound.Rule) bool { return a.RemoteIP == b.RemoteIP && a.LocalIP == b.LocalIP }) {
-		w.fwRules = nil
+	same := slices.EqualFunc(rules, w.fwRules, func(a, b inbound.Rule) bool { return a.RemoteIP == b.RemoteIP && a.LocalIP == b.LocalIP })
+	if !same || time.Since(w.fwRulesAt) > 30*time.Second && !inbound.Has(devFirewall) {
+		// Without the rule the devices get nowhere, unless the firewall
+		// is off: that is no reason to stop.
 		if err := inbound.Set([]string{devFirewall}, rules); err != nil {
-			return err
+			log.Printf("gateway: %v", err)
 		}
-		w.fwRules = rules
+		w.fwRules, w.fwRulesAt = rules, time.Now()
+	} else if time.Since(w.fwRulesAt) > 30*time.Second {
+		w.fwRulesAt = time.Now()
 	}
 	for _, in := range fw.Ins {
 		if !in.Read {
@@ -298,9 +305,13 @@ func (w *win) readLocked(fw *forwarding) error {
 // unreadLocked stops the readers. The firewall rule goes with the rest
 // of what is recorded (cleanupForwarding). w.fwMu is held.
 func (w *win) unreadLocked() {
+	w.closeReadersLocked()
+	w.fwRules = nil
+}
+
+func (w *win) closeReadersLocked() {
 	for luid, r := range w.readers {
 		r.close()
 		delete(w.readers, luid)
 	}
-	w.fwRules = nil
 }

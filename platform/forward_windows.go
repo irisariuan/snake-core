@@ -348,6 +348,15 @@ func (w *win) interfaceBack() {
 	defer fwState.Unlock()
 	if w.fw != nil {
 		w.restoreGoneLocked(w.fw)
+		// An interface switched off and on: whether a socket bound
+		// there still gets its packets is not documented. New ones
+		// (where that fails yet, at the next look).
+		if len(w.readers) > 0 {
+			w.closeReadersLocked()
+			if err := w.readLocked(w.fw); err != nil {
+				log.Printf("gateway: %v", err)
+			}
+		}
 		return
 	}
 	if left, err := readState(); err != nil || left == nil {

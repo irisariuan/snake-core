@@ -20,7 +20,7 @@ type PacketSource interface {
 // rest of what an interface receives. IPv4 only.
 type devPackets struct {
 	nets []netip.Prefix // the devices'
-	own  []netip.Addr   // this computer's addresses there
+	own  []netip.Addr   // this computer's addresses, on any network
 	// local are the networks this computer is on: packets for those are
 	// for it, for a neighbour or for everyone there.
 	local []netip.Prefix
@@ -34,10 +34,15 @@ var (
 	lowestNot = netip.MustParseAddr("224.0.0.0") // multicast, reserved, broadcast
 )
 
-func newDevPackets(nets []netip.Prefix, own []netip.Addr, all []netip.Prefix, mtu int) *devPackets {
-	d := &devPackets{nets: nets, own: own, local: []netip.Prefix{thisNet, loopNet, Addr4.Masked()}, mtu: mtu}
+// newDevPackets: all are this computer's addresses, with their networks.
+func newDevPackets(nets, all []netip.Prefix, mtu int) *devPackets {
+	d := &devPackets{nets: nets, own: []netip.Addr{Addr4.Addr()}, local: []netip.Prefix{thisNet, loopNet, Addr4.Masked()}, mtu: mtu}
 	for _, p := range all {
-		if p.Addr().Is4() && p.Bits() > 0 {
+		if !p.Addr().Is4() {
+			continue
+		}
+		d.own = append(d.own, p.Addr())
+		if p.Bits() > 0 {
 			d.local = append(d.local, p.Masked())
 		}
 	}
@@ -79,10 +84,15 @@ func (d *devPackets) take(p []byte) bool {
 
 // fix writes the checksums where the network card or the system left
 // them unfinished: in packets the card put together from several
-// (receive segment coalescing), larger than any on the network, and in
+// (receive segment coalescing: such a packet is larger than any on the
+// network, or its header's checksum is not of its new length), and in
 // those of a virtual machine on this computer, which hold only the sum
 // of the addresses ("partial" checksums). A wrong one otherwise stays
 // wrong, and the capture drops the packet.
+//
+// UDP datagrams put together (Windows 11 24H2, "UDP receive segment
+// coalescing offload") come without a checksum and cannot be told apart
+// again; Windows splits them for sockets that did not ask for them.
 func (d *devPackets) fix(p []byte) {
 	h := int(p[0]&15) * 4
 	if h < 20 || len(p) < h || binary.BigEndian.Uint16(p[6:])&0x3fff != 0 { // a fragment
@@ -105,7 +115,7 @@ func (d *devPackets) fix(p []byte) {
 		return // none
 	}
 	pseudo := sum32(0, p[12:20]) + uint32(p[9]) + uint32(len(p)-h)
-	if len(p) <= d.mtu && sum != fold(pseudo) {
+	if len(p) <= d.mtu && sum != fold(pseudo) && fold(sum32(0, p[:h])) == 0xffff {
 		return
 	}
 	p[10], p[11] = 0, 0

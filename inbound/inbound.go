@@ -27,3 +27,6 @@ type Rule struct {
 // Set makes the firewall hold exactly these rules among names (rules
 // of a name in names that rules lack are removed).
 func Set(names []string, rules []Rule) error { return set(names, rules) }
+
+// Has tells whether the firewall has a rule of that name.
+func Has(name string) bool { return has(name) }

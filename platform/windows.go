@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 	"unsafe"
 
 	"github.com/irisariuan/snake-core/config"
@@ -66,6 +67,8 @@ type win struct {
 	give    func([]byte)
 	readers map[uint64]*devReader // by the interface's LUID
 	fwRules []inbound.Rule        // in the firewall for them
+	// fwRulesAt: when they were last seen there.
+	fwRulesAt time.Time
 }
 
 // adapterGUID keeps the adapter the same one across starts, so Windows
