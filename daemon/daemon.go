@@ -1067,8 +1067,7 @@ func (t snakeyTunnel) counters() (uint64, uint64, time.Time) {
 func (d *Daemon) snakeyWorks() bool { return true }
 
 func (d *Daemon) openSnakey(t config.Tunnel, logf func(string, ...any)) (running, error) {
-	// Both transports are tried, 5 s each, before the dial gives up.
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), snakey.DialLimit)
 	defer cancel()
 	conf := d.snakeyConf(t)
 	o := d.snakeyOptions(logf, false)
@@ -1084,9 +1083,15 @@ func (d *Daemon) openSnakey(t config.Tunnel, logf func(string, ...any)) (running
 // opens: their own sockets stay out of the capture. once: for a pass,
 // good for one session.
 func (d *Daemon) snakeyOptions(logf func(string, ...any), once bool) snakey.Options {
+	var bind func(string, string, syscall.RawConn) error
+	if lc, ok := d.sys.(platform.ListenControl); ok {
+		bind = lc.ListenControl
+	}
 	return snakey.Options{
-		Logf:    logf,
-		Resolve: d.lookup,
+		Logf:       logf,
+		Bind:       bind,
+		Resolve:    d.lookup,
+		ResolveAll: d.lookupAll,
 		Protect: func(a netip.Addr) error {
 			if !a.IsValid() || a.IsLoopback() {
 				return nil
@@ -1150,6 +1155,7 @@ func (d *Daemon) Woke(slept time.Duration) {
 	} else if d.gw != nil {
 		// Maybe on another network that looks the same.
 		d.gw.NetworkChanged()
+		d.srv.Recheck()
 	}
 }
 
@@ -1229,8 +1235,9 @@ func (d *Daemon) waitLocked() map[string]time.Time {
 // Settle is how long a tunnel counts as on its way after it started, or
 // after the device woke up, changed network or got its network back:
 // meanwhile a failed connection through it does not go out directly
-// even where the kill switch is off.
-var Settle = 30 * time.Second
+// even where the kill switch is off. Long enough for one try of every
+// protocol: the last one may be the one that works.
+var Settle = snakey.DialLimit + 5*time.Second
 
 // SetOnline is for systems where the app, not the helper, hears that
 // the device lost its network or got one again (phones): offline, the
@@ -1315,6 +1322,7 @@ func (d *Daemon) WatchNetwork(ctx context.Context, every time.Duration) {
 				// The network that is back may be another with the
 				// same numbers.
 				d.gw.NetworkChanged()
+				d.srv.Recheck()
 			}
 		}
 	}

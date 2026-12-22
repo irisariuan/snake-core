@@ -23,6 +23,10 @@ import (
 	"golang.zx2c4.com/wireguard/tun/netstack"
 )
 
+// DialLimit is enough to try every protocol once, one after another: each
+// gets 5 seconds, Krait 10.
+const DialLimit = 40 * time.Second
+
 // Options adjust how a tunnel is opened.
 type Options struct {
 	// Protect is called with each server address just before the tunnel
@@ -31,11 +35,21 @@ type Options struct {
 	// Resolve looks a server name up outside the capture. If nil, the
 	// system's resolver is used.
 	Resolve func(ctx context.Context, host string) (netip.Addr, error)
+	// ResolveAll, if set, is used in place of Resolve for the hosts Krait
+	// asks (its meeting point, STUN servers): any of their addresses
+	// will do, and on a network with IPv6 alone only some work.
+	ResolveAll func(ctx context.Context, host string) ([]netip.Addr, error)
 	// Control, if set, is called with every socket the tunnel opens,
 	// before it connects: a mark (Linux) or a per-socket protect
 	// (phones) keeps it out of the capture.
 	Control func(network, address string, c syscall.RawConn) error
-	Logf    func(format string, args ...any)
+	// Bind, if set, takes the place of Protect and Control for Krait: it
+	// keeps a socket out of the capture by itself, whatever address it
+	// talks to (platform.ListenControl). Krait asks a meeting point and
+	// STUN servers, at addresses other programs use too; a route for each
+	// (Protect) would let those programs around the policies.
+	Bind func(network, address string, c syscall.RawConn) error
+	Logf func(format string, args ...any)
 	// Once makes the tunnel carry one session only: when that session
 	// ends, or the first dial fails, the tunnel stops instead of dialling
 	// again (Done is closed). For a pass, which is good for one session.
@@ -134,7 +148,7 @@ func Open(ctx context.Context, conf string, o Options) (*Tunnel, error) {
 	rctx, cancel := context.WithCancel(context.Background())
 	t := &Tunnel{o: o, conf: c, dialer: d, targets: targets, cancel: cancel,
 		done: make(chan struct{}), kick: make(chan struct{}, 1), up: make(chan struct{})}
-	t.setup(d)
+	t.setup(d, targets)
 
 	// The first dial happens here, so the tunnel is usable when Open
 	// returns. When it fails (the server's owner has not allowed this
@@ -153,22 +167,43 @@ func Open(ctx context.Context, conf string, o Options) (*Tunnel, error) {
 	return t, nil
 }
 
-// setup gives a dialer the tunnel's hooks.
-func (t *Tunnel) setup(d *tunnel.Dialer) {
+// setup gives a dialer and its targets the tunnel's hooks.
+func (t *Tunnel) setup(d *tunnel.Dialer, targets []transport.Target) {
 	o := t.o
+	for _, target := range targets {
+		if target.Krait != nil {
+			target.Krait.Control = o.Bind
+		}
+	}
 	d.Protect = o.Protect
 	d.Control = o.Control
 	if o.Resolve != nil {
-		d.Lookup = func(ctx context.Context, host string) ([]netip.Addr, error) {
-			a, err := o.Resolve(ctx, host)
-			if err != nil {
-				return nil, err
-			}
-			return []netip.Addr{a}, nil
-		}
+		d.Lookup = t.resolver(targets)
 	}
 	// The library logs through slog; its lines go to the tunnel's log.
 	d.Log = slog.New(logHandler{o.Logf})
+}
+
+// resolver looks the names in targets up outside the capture.
+func (t *Tunnel) resolver(targets []transport.Target) func(context.Context, string) ([]netip.Addr, error) {
+	kraits := map[string]bool{}
+	for _, target := range targets {
+		if target.Krait != nil && t.o.ResolveAll != nil {
+			for _, h := range target.Krait.Hosts() {
+				kraits[h] = true
+			}
+		}
+	}
+	return func(ctx context.Context, host string) ([]netip.Addr, error) {
+		if kraits[host] {
+			return t.o.ResolveAll(ctx, host)
+		}
+		a, err := t.o.Resolve(ctx, host)
+		if err != nil {
+			return nil, err
+		}
+		return []netip.Addr{a}, nil
+	}
 }
 
 // dialing returns what the next dial uses.
@@ -208,7 +243,7 @@ func (t *Tunnel) takeInvite(line string) {
 		}
 		return
 	}
-	t.setup(d)
+	t.setup(d, targets)
 	// What the old dialer learned about server names still holds.
 	for host, addrs := range t.dialer.Known() {
 		d.Prime(host, addrs)
@@ -399,7 +434,8 @@ func (t *Tunnel) Local() netip.Addr {
 }
 
 // localTargets returns the Viper, Mamba and Cobra targets with their host
-// replaced by a, keeping ports (Boa's URL is left alone). nil when a is
+// replaced by a, keeping ports (Boa's URL is left alone, and Krait finds a server on
+// this network by itself). nil when a is
 // not set.
 func localTargets(targets []transport.Target, a netip.Addr) []transport.Target {
 	if !a.IsValid() {
@@ -447,26 +483,33 @@ func where(d *tunnel.Dialer, targets []transport.Target) string {
 	known := d.Known()
 	var parts []string
 	for _, target := range targets {
-		host := targetHost(target)
-		if host == "" {
-			continue
+		what := "server address "
+		if target.Krait != nil {
+			what = "helper address " // not the server's: see targetHosts
 		}
-		var s string
-		if _, err := netip.ParseAddr(host); err == nil {
-			s = "server address " + host
-		} else if addrs := known[host]; len(addrs) > 0 {
-			s = fmt.Sprintf("%s was found at %v", host, addrs[0])
-		} else {
-			s = host + " was not found"
-		}
-		if !slices.Contains(parts, s) {
-			parts = append(parts, s)
+		for _, host := range targetHosts(target) {
+			if host == "" {
+				continue
+			}
+			var s string
+			if _, err := netip.ParseAddr(host); err == nil {
+				s = what + host
+			} else if addrs := known[host]; len(addrs) > 0 {
+				s = fmt.Sprintf("%s was found at %v", host, addrs[0])
+			} else {
+				s = host + " was not found"
+			}
+			if !slices.Contains(parts, s) {
+				parts = append(parts, s)
+			}
 		}
 	}
 	return strings.Join(parts, "; ")
 }
 
-func targetHost(target transport.Target) string {
+// targetHosts are the names a target's dial looks up: the server's, or
+// for Krait those of the meeting point and the STUN servers.
+func targetHosts(target transport.Target) []string {
 	host := ""
 	switch {
 	case target.Fast != nil:
@@ -479,8 +522,10 @@ func targetHost(target transport.Target) string {
 		if u, err := url.Parse(target.WS.URL); err == nil {
 			host = u.Hostname()
 		}
+	case target.Krait != nil:
+		return target.Krait.Hosts()
 	}
-	return host
+	return []string{host}
 }
 
 // prime looks the servers' names up outside the capture and hands the
@@ -491,21 +536,28 @@ func (t *Tunnel) prime(ctx context.Context, d *tunnel.Dialer, targets []transpor
 	if t.o.Resolve == nil {
 		return
 	}
+	resolve := t.resolver(targets)
+	var wg sync.WaitGroup
+	seen := map[string]bool{}
 	for _, target := range targets {
-		host := targetHost(target)
-		if host == "" {
-			continue
-		}
-		if _, err := netip.ParseAddr(host); err == nil {
-			continue
-		}
-		lctx, cancel := context.WithTimeout(ctx, 3*time.Second)
-		a, err := t.o.Resolve(lctx, host)
-		cancel()
-		if err == nil {
-			d.Prime(host, []netip.Addr{a})
+		for _, host := range targetHosts(target) {
+			if host == "" || seen[host] {
+				continue
+			}
+			seen[host] = true
+			if _, err := netip.ParseAddr(host); err == nil {
+				continue
+			}
+			wg.Go(func() {
+				lctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+				defer cancel()
+				if as, err := resolve(lctx, host); err == nil {
+					d.Prime(host, as)
+				}
+			})
 		}
 	}
+	wg.Wait()
 }
 
 // run carries sessions one after another until the tunnel is closed.
@@ -549,7 +601,7 @@ func (t *Tunnel) run(ctx context.Context, a *attached) {
 				}
 				continue
 			}
-			dctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+			dctx, cancel := context.WithTimeout(ctx, DialLimit)
 			s, err := t.dial(dctx)
 			cancel()
 			if err == nil {
@@ -951,6 +1003,14 @@ func (t *Tunnel) WhyNot(dst netip.Addr) string {
 		return "does not carry " + dst.String() + " (the server's routes leave it out)"
 	}
 	return ""
+}
+
+// NeverUp reports whether the tunnel had no session yet: what Has and
+// DNS say then is nothing about the server.
+func (t *Tunnel) NeverUp() bool {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	return len(t.params.Addresses) == 0
 }
 
 // DNS lists the resolvers the server announced. Over quic they arrive

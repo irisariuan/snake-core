@@ -38,6 +38,8 @@ const serverUsage = `snake server: let other devices use this computer as their 
   snake server set key=value ...     change the settings:
       host=NAME                      the name or address devices dial
       mamba=, cobra=                 on, off or a port
+      krait=                         on or off: no port has to be open. Needs
+      krait-meet=https://...         its meeting point (krait-stun= is optional)
       viper=, boa=                   on or off; port=N is the port of both
       routes=                        everything, or networks: 192.168.1.0/24,...
       address=10.98.0.1/24           the tunnel network
@@ -103,6 +105,8 @@ type serverView struct {
 		Error       string `json:"error"`
 		Invite      string `json:"invite"`
 		InviteError string `json:"invite_error"`
+		KraitRoom   string `json:"krait_room"`
+		KraitOnline bool   `json:"krait_online"`
 		Sessions    []struct {
 			Device    string `json:"device"`
 			Transport string `json:"transport"`
@@ -203,6 +207,10 @@ func (v *serverView) write(out io.Writer) {
 	if c.On {
 		fmt.Fprintln(out, "  host:", firstOf(c.Host, "not set (snake server set host=NAME)"))
 		fmt.Fprintln(out, "  protocols:", protocols(c))
+		if c.Krait {
+			fmt.Fprintf(out, "  Krait: %s the meeting point %s\n", map[bool]string{true: "waiting at", false: "not connected to"}[v.Status.KraitOnline], c.KraitMeet)
+			fmt.Fprintln(out, "  Krait room (keep it private):", v.Status.KraitRoom)
+		}
 		fmt.Fprintln(out, "  tunnel network:", firstOf(c.Address, config.DefaultServerAddress))
 		fmt.Fprintln(out, "  devices send:", firstOf(strings.Join(c.Routes, ", "), "everything"))
 	}
@@ -280,6 +288,9 @@ func protocols(c *config.Server) string {
 	var out []string
 	if c.MambaPort != 0 {
 		out = append(out, fmt.Sprintf("Mamba %d/UDP", c.MambaPort))
+	}
+	if c.Krait {
+		out = append(out, "Krait")
 	}
 	if c.CobraPort != 0 {
 		out = append(out, fmt.Sprintf("Cobra %d/TCP", c.CobraPort))
@@ -415,7 +426,7 @@ func setServer(args []string) error {
 		// A new server gets its ports when it is first switched on, but
 		// only while none is set: set them now, or naming one protocol
 		// would switch the others off.
-		if c.Cert == "" && c.Port == 0 && c.MambaPort == 0 && c.CobraPort == 0 && !c.NoViper {
+		if c.Cert == "" && c.Port == 0 && !c.UsesMambaKey() && !c.NoViper {
 			c.Port, c.MambaPort = config.DefaultServerPort, config.DefaultServerMambaPort
 		}
 		for _, a := range args {
@@ -479,6 +490,17 @@ func setOne(c *config.Server, key, val string) error {
 		return port(&c.MambaPort)
 	case "cobra":
 		return port(&c.CobraPort)
+	case "krait":
+		return onOff(&c.Krait, false)
+	case "krait-meet":
+		c.KraitMeet = val
+	case "krait-stun":
+		c.KraitSTUN = nil
+		for _, s := range strings.Split(val, ",") {
+			if s = strings.TrimSpace(s); s != "" {
+				c.KraitSTUN = append(c.KraitSTUN, s)
+			}
+		}
 	case "viper":
 		return onOff(&c.NoViper, true)
 	case "boa":
@@ -677,8 +699,8 @@ func addDevice(args []string) error {
 	}
 	return v.show(func() {
 		fmt.Println("added", d.Name)
-		if d.MambaKey == "" && v.Config.MambaPort+v.Config.CobraPort != 0 {
-			fmt.Println("without its Mamba key it cannot use Mamba or Cobra")
+		if d.MambaKey == "" && v.Config.UsesMambaKey() {
+			fmt.Println("without its Mamba key it cannot use Mamba, Krait or Cobra")
 		}
 		if !v.Config.On {
 			fmt.Println("the snakey server is off: snake server on")

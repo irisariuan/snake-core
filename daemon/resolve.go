@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"slices"
 	"strings"
 
 	"github.com/irisariuan/snake-core/platform"
@@ -53,6 +54,24 @@ func (d *Daemon) lookup(ctx context.Context, host string) (netip.Addr, error) {
 		return netip.Addr{}, err
 	}
 	return pickAddr(addrs, host)
+}
+
+// lookupAll returns every address of a host, IPv4 first.
+func (d *Daemon) lookupAll(ctx context.Context, host string) ([]netip.Addr, error) {
+	addrs, err := d.directResolver().LookupNetIP(ctx, "ip", host)
+	if err != nil {
+		return nil, err
+	}
+	return ipv4First(addrs), nil
+}
+
+func ipv4First(addrs []netip.Addr) []netip.Addr {
+	out := make([]netip.Addr, len(addrs))
+	for i, a := range addrs {
+		out[i] = a.Unmap()
+	}
+	slices.SortStableFunc(out, func(a, b netip.Addr) int { return a.BitLen() - b.BitLen() })
+	return out
 }
 
 func pickAddr(addrs []netip.Addr, host string) (netip.Addr, error) {
