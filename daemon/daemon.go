@@ -117,6 +117,9 @@ type Daemon struct {
 	health map[string]healthOf
 	// checks are those on their way.
 	checks map[string]*healthCheck
+	// picks are the tunnels the policies that go by speed try first
+	// (fastest.go).
+	picks map[int]pick
 
 	// asn are the address lists for asn: rules (asn.go).
 	asn asnLists
@@ -453,6 +456,7 @@ func (d *Daemon) swapConfig(cfg *config.Config) []string {
 	// follows asks the router again.
 	d.applyHomeLocked(cfg)
 	d.kickHome()
+	d.sendHealthLocked() // by the new policies
 	d.mu.Unlock()
 	for _, t := range old {
 		t.Close()
@@ -752,8 +756,9 @@ type TunnelStatus struct {
 	Health *TunnelHealth `json:"health,omitempty"`
 }
 
-// features are Status.Features: "country" is a policy's expected_country.
-var features = []string{"country"}
+// features are Status.Features: "country" is a policy's expected_country,
+// "selection" its choice of the fastest tunnel.
+var features = []string{"country", "selection"}
 
 // Status is the daemon's state.
 type Status struct {

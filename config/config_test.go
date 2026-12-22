@@ -169,6 +169,30 @@ func TestDeletedTunnelLeavesPolicies(t *testing.T) {
 
 // Folders in folders: settings come from the innermost folder out, then
 // the global settings; an outer folder that is off turns all inside off.
+// Alone, a policy goes through another router or a profile is linked to
+// one, so the device knows when it is at a saved router. The policies
+// that say nothing about that router keep their own tunnels.
+func TestPlaceOfAlone(t *testing.T) {
+	own := Policy{}
+	chosen := Policy{AtRouters: map[string]Place{"home": {Action: PlaceRouterDecides}}}
+	via := Policy{Action: ActionVia, Via: "home"}
+	for _, c := range []struct {
+		mode string
+		p    Policy
+		want string
+	}{
+		{ModeIsolated, own, ActionTunnel},
+		{ModeConnected, own, PlaceRouterDecides},
+		{ModeIsolated, chosen, PlaceRouterDecides},
+		{ModeIsolated, via, PlaceRouterDecides},
+		{ModeIsolated, Policy{Action: ActionDirect}, ActionDirect},
+	} {
+		if got := (&Config{Mode: c.mode}).PlaceOf(c.p, "home"); got.Action != c.want {
+			t.Errorf("%s %+v: %q, want %q", c.mode, c.p, got.Action, c.want)
+		}
+	}
+}
+
 func TestNestedFolders(t *testing.T) {
 	c := Default()
 	c.Tunnels = []Tunnel{{ID: "g", Type: TypeWireGuard}, {ID: "o", Type: TypeWireGuard}}
@@ -200,27 +224,18 @@ func TestNestedFolders(t *testing.T) {
 	}
 }
 
-// Alone, a policy goes through another router or a profile is linked to
-// one, so the device knows when it is at a saved router. The policies
-// that say nothing about that router keep their own tunnels.
-func TestPlaceOfAlone(t *testing.T) {
-	own := Policy{}
-	chosen := Policy{AtRouters: map[string]Place{"home": {Action: PlaceRouterDecides}}}
-	via := Policy{Action: ActionVia, Via: "home"}
-	for _, c := range []struct {
-		mode string
-		p    Policy
-		want string
-	}{
-		{ModeIsolated, own, ActionTunnel},
-		{ModeConnected, own, PlaceRouterDecides},
-		{ModeIsolated, chosen, PlaceRouterDecides},
-		{ModeIsolated, via, PlaceRouterDecides},
-		{ModeIsolated, Policy{Action: ActionDirect}, ActionDirect},
-	} {
-		if got := (&Config{Mode: c.mode}).PlaceOf(c.p, "home"); got.Action != c.want {
-			t.Errorf("%s %+v: %q, want %q", c.mode, c.p, got.Action, c.want)
+func TestPolicySelection(t *testing.T) {
+	c := Default()
+	c.Policies = []Policy{{ID: 1, Name: "p", Action: ActionDirect, AllTraffic: true}}
+	for in, want := range map[string]string{"": "", SelectPriority: "", SelectLatency: SelectLatency} {
+		c.Policies[0].Selection = in
+		if err := c.Validate(); err != nil || c.Policies[0].Selection != want {
+			t.Errorf("%q: %q %v", in, c.Policies[0].Selection, err)
 		}
+	}
+	c.Policies[0].Selection = "speed"
+	if c.Validate() == nil {
+		t.Error("speed was taken")
 	}
 }
 
