@@ -41,7 +41,7 @@ func newWGWorld(t *testing.T) *wgWorld {
 	})
 	t.Cleanup(w.srv.Close)
 	w.eng.SetDevices(w.srv.Device)
-	w.conf = config.WireGuard{On: true, Port: freePort(t, "udp")}
+	w.conf = config.WireGuard{On: true, Port: freePort(t)}
 	if changed, err := FillWireGuard(&w.conf); err != nil || !changed {
 		t.Fatal(changed, err)
 	}
