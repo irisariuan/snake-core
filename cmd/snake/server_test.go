@@ -218,7 +218,6 @@ func startFake(t *testing.T) *fakeHelper {
 	return h
 }
 
-// printed runs f and returns what it printed to standard output.
 // screen is what printed has caught so far.
 var screen atomic.Value
 
@@ -233,6 +232,7 @@ func awaitPrinted(t *testing.T, text string) {
 	t.Errorf("not printed: %q", text)
 }
 
+// printed runs f and returns what it printed to standard output.
 func printed(t *testing.T, f func() error) (string, error) {
 	t.Helper()
 	r, w, err := os.Pipe()
