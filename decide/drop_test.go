@@ -23,16 +23,16 @@ func TestDropOptions(t *testing.T) {
 		{[]string{"drop[share=global]:example.com", "www.example.com"}, "drop[share=global]:example.com", 0},
 		{[]string{"drop[onlookup=1;type=reject]:example.com"}, "drop[onlookup=1;type=reject]:example.com", 0},
 		{[]string{"drop[ttl=10m]:example.com", "!www.example.com"}, "", 0},
-		{[]string{"drop[ttl=10m;type=pretend]:example.com"}, "drop[ttl=10m;type=pretend]:example.com", 1},
-		{[]string{"drop[type=pretend]:cidr:192.0.2.1", "example.com"}, "example.com", 1},
+		{[]string{"drop[ttl=10m;type=pretend]:example.com"}, "drop[ttl=10m;type=pretend]:example.com", 0},
+		{[]string{"drop[type=pretend]:cidr:192.0.2.1", "example.com"}, "example.com", 0},
 		{[]string{"drop[share=kids]:example.com"}, "drop[share=kids]:example.com", 1},
 		// Top to bottom, and a rule that says nothing does not get in the
 		// way of the others.
 		{[]string{"drop[ttl=-1;set=0]:example.com", "example.com"}, "example.com", 0},
 		{[]string{"drop[ttl=-1]:example.com", "drop[ttl=-1;set=0]:=www.example.com", "example.com"}, "example.com", 0},
 		{[]string{"drop[ttl=-1;set=0]:=www.example.com", "drop[ttl=-1]:example.com"}, "drop[ttl=-1]:example.com", 0},
-		{[]string{"drop[type=pretend]:asn:1", "example.com"}, "example.com", 2},
-		{[]string{"app:(name:x):drop[type=pretend]:example.org", "example.com"}, "example.com", 1},
+		{[]string{"drop[type=pretend]:asn:1", "example.com"}, "example.com", 1},
+		{[]string{"app:(name:x):drop[type=pretend]:example.org", "example.com"}, "example.com", 0},
 	} {
 		p := config.Policy{ID: 1, Name: "p", Enabled: true, Tunnels: []string{"t"}, Domains: tc.domains}
 		c := &config.Config{Version: 1, Tunnels: []config.Tunnel{{ID: "t", Name: "T", Type: "wireguard", Enabled: true}}, Policies: []config.Policy{p}}
@@ -104,5 +104,43 @@ func TestPrefixes(t *testing.T) {
 	}
 	if NewPrefixes(all[1:4]) != nil {
 		t.Error("nothing usable left, but not nil")
+	}
+}
+
+// type= of the rule, else the policy's setting; leak protection refuses.
+func TestDropMode(t *testing.T) {
+	on := true
+	for _, tc := range []struct {
+		mode, rule string
+		pretend    bool
+	}{
+		{"", "drop:example.com", false},
+		{"pretend", "drop:example.com", true},
+		{"pretend", "drop[type=reject]:example.com", false},
+		{"", "drop[type=pretend]:example.com", true},
+		{"", "drop[ttl=5m;type=pretend]:example.com", true},
+		{"pretend", "drop[ttl=5m]:example.com", true},
+		{"", "drop[type=pretend]:cidr:192.0.2.0/24", true},
+		{"pretend", "drop[type=reject]:cidr:192.0.2.0/24", false},
+		{"", "if:other.example;then:route:example.com;else:drop[type=pretend]:example.com", true},
+	} {
+		p := config.Policy{ID: 1, Name: "p", Enabled: true, Tunnels: []string{"t"}, Domains: []string{tc.rule}, DropMode: tc.mode, Leak: config.Leak{BlockQUIC: &on}}
+		c := &config.Config{Version: 1, Tunnels: []config.Tunnel{{ID: "t", Name: "T", Type: "wireguard", Enabled: true}}, Policies: []config.Policy{p}}
+		if err := c.Validate(); err != nil {
+			t.Errorf("%s: %v", tc.rule, err)
+			continue
+		}
+		f := Flow{Names: []string{"example.com"}, Dst: netip.MustParseAddr("192.0.2.1"), Network: "tcp", Port: 443, Sessions: NewSessions(), Opening: true}
+		if v := New(c, nil).Decide(f); v.Action != config.ActionBlock || v.Pretend != tc.pretend {
+			t.Errorf("%q %s: %+v", tc.mode, tc.rule, v)
+		}
+		f.Network = "udp"
+		if v := New(c, nil).Decide(f); v.Rule != "leak:quic" || v.Pretend {
+			t.Errorf("leak protection: %+v", v)
+		}
+	}
+	c := &config.Config{Version: 1, Policies: []config.Policy{{ID: 1, Name: "p", DropMode: "maybe"}}}
+	if c.Validate() == nil {
+		t.Error("an unknown mode is accepted")
 	}
 }

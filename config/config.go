@@ -103,6 +103,11 @@ type Policy struct {
 	// in their order, SelectLatency the one that answers fastest. A
 	// saved router's tunnel (ActionVia) comes first either way.
 	Selection string `json:"selection,omitempty"`
+	// DropMode is what a program sees of a connection the policy blocks,
+	// by its drop: rules that name no type= or by its action: refused at
+	// once ("", DropReject) or opened and never answered (DropPretend), as
+	// on the router. Leak protection always refuses.
+	DropMode string `json:"drop_mode,omitempty"`
 	// Apps and ExcludeApps are app rules, see ParseApp.
 	Apps        []string `json:"apps,omitempty"`
 	ExcludeApps []string `json:"exclude_apps,omitempty"`
@@ -189,6 +194,10 @@ const (
 const (
 	FallbackTunnels = "tunnels" // the policy's own tunnels (then its kill switch)
 	FallbackBlock   = "block"
+
+	// Policy.DropMode.
+	DropReject  = "reject"
+	DropPretend = "pretend"
 )
 
 // WatchesRouters reports whether the device looks for its saved routers
@@ -1095,6 +1104,9 @@ func (c *Config) Validate() error {
 
 // checkPlaces checks a policy's per-place actions.
 func (c *Config) checkPlaces(where string, p Policy) error {
+	if p.DropMode != "" && p.DropMode != DropReject && p.DropMode != DropPretend {
+		return fmt.Errorf("%s: drop_mode %q: want reject or pretend", where, p.DropMode)
+	}
 	if p.ViaFallback != "" && p.ViaFallback != FallbackTunnels && p.ViaFallback != FallbackBlock {
 		return fmt.Errorf("%s: via_fallback %q: want tunnels or block", where, p.ViaFallback)
 	}

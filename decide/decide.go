@@ -53,6 +53,9 @@ type Verdict struct {
 	// or "app" when the policy takes the whole app.
 	Rule    string `json:"rule,omitempty"`
 	Matched bool   `json:"matched"` // false: no policy matched, the flow goes out directly
+	// Pretend: a blocked TCP connection is opened and never answered
+	// (config.Policy.DropMode) instead of refused.
+	Pretend bool `json:"pretend,omitempty"`
 	// DNSServer is the resolver to ask through the tunnel (the
 	// policy's leak protection), when set.
 	DNSServer string `json:"dns_server,omitempty"`
@@ -113,9 +116,8 @@ type dest struct {
 	// steps are the if:, route: and drop[...]: rules (sessions.go), taken
 	// out of set.
 	steps steps
-	// Rules written for a router: pretends refuse at once like the others
-	// (type=pretend), shares name a device or group (share=).
-	pretends, shares bool
+	// shares: rules written for a router name a device or group (share=).
+	shares bool
 	// asns are the network numbers in the rules, noList those whose
 	// ranges are not known yet: their rules do nothing.
 	asns, noList []int
@@ -133,11 +135,7 @@ func newDest(prefix string, domains []string, asns []int, cidrs []string, asn AS
 	// going anywhere and hide the plain rules for them.
 	d.steps = newSteps(d.set.Steps)
 	d.set.Steps = nil
-	d.shares, d.pretends = d.steps.notes()
-	for _, p := range d.set.Drop {
-		d.pretends = d.pretends || p.Opts.Type == match.TypePretend
-	}
-	d.pretends = d.pretends || slices.Contains(d.set.DropCIDRTypes, match.TypePretend) || slices.Contains(d.set.DropASNTypes, match.TypePretend)
+	d.shares = d.steps.shares()
 	for _, s := range cidrs {
 		if pfx, err := config.ParsePrefix(s); err == nil {
 			d.nets = append(d.nets, netRule{pfx: pfx, rule: "cidr:" + pfx.String()})
@@ -146,13 +144,17 @@ func newDest(prefix string, domains []string, asns []int, cidrs []string, asn AS
 	for _, n := range asns {
 		d.nets = d.asnRule(d.nets, asn, n, "asn:")
 	}
-	for _, s := range d.set.DropCIDRs {
+	for i, s := range d.set.DropCIDRs {
 		if pfx, err := config.ParsePrefix(s); err == nil {
-			d.drops = append(d.drops, netRule{pfx: pfx, rule: "drop:cidr:" + pfx.String()})
+			d.drops = append(d.drops, netRule{pfx: pfx, rule: "drop:cidr:" + pfx.String(), drop: d.set.DropCIDRTypes[i]})
 		}
 	}
-	for _, n := range d.set.DropASNs {
+	for i, n := range d.set.DropASNs {
+		had := len(d.drops)
 		d.drops = d.asnRule(d.drops, asn, n, "drop:asn:")
+		for j := range d.drops[had:] {
+			d.drops[had+j].drop = d.set.DropASNTypes[i]
+		}
 	}
 	d.routes = len(d.set.Include)+len(d.set.Session)+len(cidrs)+len(asns) > 0 || d.steps.route()
 	return d
@@ -211,6 +213,7 @@ type netRule struct {
 	pfx  netip.Prefix
 	list *Prefixes
 	rule string
+	drop string // a drop rule's type= ("": the policy's DropMode)
 }
 
 // Engine is a compiled configuration. It is immutable: build a new one
@@ -279,10 +282,9 @@ func New(c *config.Config, asn ASNPrefixes) *Engine {
 			e.Unsupported = append(e.Unsupported, p.Name+": "+config.UnknownTag(t).Error())
 		}
 		pol.base = len(pol.apps) > 0 || p.AllTraffic || pol.acts() || !limited && len(scoped) == 0
-		pretends, noList := pol.pretends, pol.noList
+		noList := pol.noList
 		e.ASNs = append(e.ASNs, pol.asns...)
 		for _, s := range pol.scopes {
-			pretends = pretends || s.pretends
 			noList = append(noList, s.noList...)
 			e.ASNs = append(e.ASNs, s.asns...)
 		}
@@ -296,9 +298,6 @@ func New(c *config.Config, asn ASNPrefixes) *Engine {
 		}
 		if pol.shares {
 			e.Unsupported = append(e.Unsupported, p.Name+": share= with a device or a group is not applied on this device")
-		}
-		if pretends {
-			e.Unsupported = append(e.Unsupported, p.Name+": drop rules with type=pretend refuse at once on this device")
 		}
 		e.pols = append(e.pols, pol)
 	}
@@ -374,8 +373,9 @@ const (
 // in the router's order: an exclusion in any of them leaves the flow to
 // later policies, then drop rules come before include rules. if:, route:
 // and drop[...]: rules do one or the other (steps); when they say nothing
-// the other rules for the name do.
-func matchDests(policy int, ds []*dest, f Flow) (string, found) {
+// the other rules for the name do. drop is the type= of the drop rule that
+// matched.
+func matchDests(policy int, ds []*dest, f Flow) (rule string, what found, drop string) {
 	var buf [4]match.Result
 	res := buf[:0]
 	for _, d := range ds {
@@ -384,10 +384,10 @@ func matchDests(policy int, ds []*dest, f Flow) (string, found) {
 			r = d.set.MatchAny(f.Names...)
 		}
 		if r.Excluded != "" {
-			return "", foundLeave
+			return "", foundLeave, ""
 		}
 		if _, ok := inNets(d.excl, f.Dst); ok {
-			return "", foundLeave
+			return "", foundLeave, ""
 		}
 		res = append(res, r)
 	}
@@ -395,57 +395,74 @@ func matchDests(policy int, ds []*dest, f Flow) (string, found) {
 	type said struct {
 		rule string
 		what found
+		drop string
 	}
 	var sbuf [4]said
 	say := sbuf[:0]
 	for i, d := range ds {
 		var x said
-		if _, drop := inNets(d.drops, f.Dst); !drop && !(res[i].Matched && res[i].Drop) {
+		if d.dropped(f.Dst) == nil && !(res[i].Matched && res[i].Drop) {
 			list, drops := d.steps.matching(f.Names)
 			if drops || !beforeSteps(res[i]) {
-				x.rule, x.what = d.steps.decide(f.Sessions, policy, f, list)
+				x.rule, x.what, x.drop = d.steps.decide(f.Sessions, policy, f, list)
 			}
 		}
 		say = append(say, x)
 	}
 	for i, d := range ds {
 		if res[i].Matched && res[i].Drop {
-			return d.prefix + res[i].Rule, foundDrop
+			return d.prefix + res[i].Rule, foundDrop, res[i].DropType
 		}
-		if rule, ok := inNets(d.drops, f.Dst); ok {
-			return d.prefix + rule, foundDrop
+		if n := d.dropped(f.Dst); n != nil {
+			return d.prefix + n.rule, foundDrop, n.drop
 		}
 		if say[i].what == foundDrop {
-			return d.prefix + say[i].rule, foundDrop
+			return d.prefix + say[i].rule, foundDrop, say[i].drop
 		}
 	}
 	for i, d := range ds {
 		if say[i].what == foundRoute {
-			return d.prefix + say[i].rule, foundRoute
+			return d.prefix + say[i].rule, foundRoute, ""
 		}
 		// On one device a session: rule is a plain rule: the device
 		// that looked the name up is this one.
 		if res[i].Matched {
-			return d.prefix + res[i].Rule, foundRoute
+			return d.prefix + res[i].Rule, foundRoute, ""
 		}
 		if rule, ok := inNets(d.nets, f.Dst); ok {
-			return d.prefix + rule, foundRoute
+			return d.prefix + rule, foundRoute, ""
 		}
 	}
-	return "", foundNone
+	return "", foundNone, ""
+}
+
+// dropped is the drop: rule for an address, or nil.
+func (d *dest) dropped(a netip.Addr) *netRule {
+	if i := netIndex(d.drops, a); i >= 0 {
+		return &d.drops[i]
+	}
+	return nil
 }
 
 func inNets(nets []netRule, a netip.Addr) (string, bool) {
-	if !a.IsValid() {
-		return "", false
-	}
-	a = a.Unmap()
-	for _, n := range nets {
-		if n.list != nil && n.list.Contains(a) || n.list == nil && n.pfx.Contains(a) {
-			return n.rule, true
-		}
+	if i := netIndex(nets, a); i >= 0 {
+		return nets[i].rule, true
 	}
 	return "", false
+}
+
+func netIndex(nets []netRule, a netip.Addr) int {
+	if !a.IsValid() {
+		return -1
+	}
+	a = a.Unmap()
+	for i := range nets {
+		n := &nets[i]
+		if n.list != nil && n.list.Contains(a) || n.list == nil && n.pfx.Contains(a) {
+			return i
+		}
+	}
+	return -1
 }
 
 // Decide returns where the flow goes. A flow no policy matches goes out
@@ -468,14 +485,18 @@ func (e *Engine) Decide(f Flow) Verdict {
 		pl := e.cfg.PlaceOf(p.p, f.At)
 		tunnelled := pl.Action == config.ActionTunnel || pl.Action == config.ActionVia
 		if rule := p.leak(f, tunnelled, e.dot != config.BlockNever, e.doh != config.BlockNever); rule != "" {
-			return e.verdict(p, f, config.Place{Action: config.ActionBlock}, rule)
+			v := e.verdict(p, f, config.Place{Action: config.ActionBlock}, rule)
+			v.Pretend = false // another way is to be tried at once
+			return v
 		}
-		switch rule, what := matchDests(p.p.ID, dests, f); what {
+		switch rule, what, drop := matchDests(p.p.ID, dests, f); what {
 		case foundLeave:
 			// A later policy can still match it.
 			continue
 		case foundDrop:
-			return e.verdict(p, f, config.Place{Action: config.ActionBlock}, rule)
+			v := e.verdict(p, f, config.Place{Action: config.ActionBlock}, rule)
+			v.Pretend = match.Pretends(drop, v.Pretend)
+			return v
 		case foundRoute:
 			return e.verdict(p, f, pl, rule)
 		}
@@ -588,6 +609,7 @@ func (e *Engine) verdict(p *policy, f Flow, pl config.Place, rule string) Verdic
 		v.KillSwitch = config.On(p.p.KillSwitch)
 	case config.ActionBlock:
 		v.Action = config.ActionBlock
+		v.Pretend = p.p.DropMode == config.DropPretend
 	default: // direct, the router decides
 		v.Action = config.ActionDirect
 	}

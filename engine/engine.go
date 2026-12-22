@@ -142,6 +142,8 @@ type Engine struct {
 	// sniffed is what is remembered of connections that said their own
 	// name (sniff.go).
 	sniffed sniffed
+	// held are blocked connections left open (hold.go).
+	held held
 
 	names *names
 	// sessions is what the policies' if:, route: and drop[...]: rules
@@ -883,6 +885,19 @@ func (e *Engine) tcp(app config.App, chain []string, dst netip.AddrPort, accept 
 	if r.via == "block" {
 		if r.lost != "" {
 			rec.Error = fmt.Sprintf("the router does not offer its policy %q and the kill switch is on", r.lost)
+		}
+		if r.v.Pretend {
+			in, err := accept()
+			if errors.Is(err, capture.ErrAbandoned) {
+				rec.Abandoned = true
+				e.recordAbandoned(rec)
+				return
+			}
+			e.record(rec)
+			if err == nil {
+				e.held.hold(in)
+			}
+			return
 		}
 		if sniffed {
 			e.sniffed.failed(app, dst.Addr(), rec, nil)
