@@ -205,7 +205,7 @@ func (w *win) Forward(ins []ForwardIn) error {
 			return fmt.Errorf("%q cannot be the devices' interface", in.Lan)
 		}
 		if w.isReal(luid) {
-			return fmt.Errorf("Windows cannot forward devices on %s, the network this computer reaches the Internet by: its own direct connections would stop. Put the devices on another network card, or use a Mac or a Linux computer", in.Lan)
+			return errReal(in.Lan)
 		}
 		x := winIn{Lan: in.Lan, Nets: in.Nets, LUID: uint64(luid), index: uint32(ifc.Index)}
 		x.own = []netip.Addr{Addr4.Addr()}

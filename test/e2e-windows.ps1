@@ -159,11 +159,17 @@ if ($up) {
     check "real network ('$i'): Windows does not forward there" (fwd $REAL) "Disabled"
     check "real network ('$i'): this computer reaches the internet" (& $T connect "${GH}:443") "connected"
   }
+  '{"on":false,"gateway":{"on":false}}' | Set-Content -Path "$BIN\gw.json" -Encoding ascii
+  api PUT /v1/server "@$BIN\gw.json" | Out-Null
   # Windows' own doing (control): when this fails, Windows may have
   # changed and the refusal can go.
-  Set-NetIPInterface -InterfaceAlias $REAL -AddressFamily IPv4 -Forwarding Enabled
-  check "real network: with forwarding on, it does not (control)" (count (& $T connect "${GH}:443") 'ERROR') 1
-  Set-NetIPInterface -InterfaceAlias $REAL -AddressFamily IPv4 -Forwarding Disabled
+  try {
+    Set-NetIPInterface -InterfaceAlias $REAL -AddressFamily IPv4 -Forwarding Enabled
+    check "real network: with forwarding on, it does not (control)" (count (& $T connect "${GH}:443") 'ERROR') 1
+  } finally {
+    # As it was: the checks above found it off.
+    Set-NetIPInterface -InterfaceAlias $REAL -AddressFamily IPv4 -Forwarding Disabled
+  }
   check "real network: with forwarding off again, it does" (& $T connect "${GH}:443") "connected"
 
   check "gateway: off, the device gets nowhere" (count (dev connect "to=${GH}:443") 'ERROR') 1
