@@ -75,6 +75,10 @@ type Verdict struct {
 	Country string `json:"expected_country,omitempty"`
 	// Place is "away" or the name of the saved router the device is at.
 	Place string `json:"place,omitempty"`
+	// RouterDecides: Action is ActionDirect because the policy leaves
+	// the connection to the router the device is at, not because it says
+	// to go out directly.
+	RouterDecides bool `json:"router_decides,omitempty"`
 }
 
 // ASNPrefixes returns the ranges an autonomous system announces (nil
@@ -550,6 +554,10 @@ func (e *Engine) decide(f Flow, wide *string) Verdict {
 	return Verdict{Action: config.ActionDirect}
 }
 
+// RuleIPv6 is the rule of a verdict that refuses IPv6 only: the site may be
+// reached over IPv4.
+const RuleIPv6 = "leak:ipv6"
+
 // takes says whether the policy takes the flow, and by which rule. dests
 // and plain are what p.dests gave for its app.
 func (p *policy) takes(dests []*dest, plain bool, f Flow) (string, found) {
@@ -586,7 +594,7 @@ func (p *policy) leak(f Flow, tunnelled bool) string {
 	case config.On(l.BlockDoH) && f.Port == 443 && config.IsDoH(f.Dst, f.Names):
 		return "leak:doh"
 	case l.IPv6 == config.LeakIPv6Block && f.Dst.IsValid() && !f.Dst.Unmap().Is4():
-		return "leak:ipv6"
+		return RuleIPv6
 	}
 	return ""
 }
@@ -616,6 +624,10 @@ func (e *Engine) OtherDNS(at string) string {
 	}
 	return e.cfg.OtherDNS
 }
+
+// SniffSNI reports whether connections with no known name go by the server
+// name they begin with (config.Config.SniffSNI).
+func (e *Engine) SniffSNI() bool { return e.cfg.SniffSNI }
 
 // NoSuchName reports whether a lookup (f.Names[0], of f.App) is answered
 // "no such name" by the device itself, and by whose word: a DoH resolver's
@@ -708,6 +720,7 @@ func (e *Engine) verdict(p *policy, f Flow, pl config.Place, rule string) Verdic
 		v.Action = config.ActionBlock
 	default: // direct, the router decides
 		v.Action = config.ActionDirect
+		v.RouterDecides = pl.Action == config.PlaceRouterDecides
 	}
 	return v
 }

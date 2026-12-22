@@ -733,6 +733,11 @@ type Config struct {
 	// nil: on, as on the router. A policy may choose otherwise
 	// (Leak.DoHCanary).
 	DoHCanary *bool `json:"doh_canary,omitempty"`
+	// SniffSNI has a connection to port 443 whose address was not looked
+	// up here (a program that asks its own encrypted DNS server) go by the
+	// server name it begins with, over TLS and QUIC. Such a connection is
+	// answered before it is known whether the site can be reached.
+	SniffSNI bool `json:"sniff_sni,omitempty"`
 	// OtherDNS is the tunnel (id) that asks the name lookups no policy
 	// takes; "" asks them directly. In connected mode it is used away
 	// from saved routers only. On macOS
