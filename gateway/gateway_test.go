@@ -17,6 +17,13 @@ type fakeFW struct {
 	mac    string
 	calls  []string
 	fail   error
+	noReal error // RefusesReal
+}
+
+func (f *fakeFW) RefusesReal(string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.noReal
 }
 
 // Forward records changes of interface ("" = stopped); a call again
@@ -192,6 +199,23 @@ func TestCannotRun(t *testing.T) {
 	}
 	if _, ok := g2.Device(a("192.168.1.23")); ok {
 		t.Fatal("stopped: no devices")
+	}
+	// Windows: not on the real network, whatever home is recorded, and
+	// not any more when the devices' interface becomes the real one.
+	fw4 := &fakeFW{real: "wlan0", noReal: errors.New("not on the real network")}
+	g4 := New(Options{Forwarder: fw4})
+	defer g4.Close()
+	if err := g4.Apply(config.Gateway{On: true, Interface: "eth0"}); err != nil || !g4.Status().Running {
+		t.Fatalf("another network than the real one: %v", err)
+	}
+	fw4.mu.Lock()
+	fw4.real = "eth0"
+	fw4.mu.Unlock()
+	g4.op.Lock()
+	err := g4.lookLocked()
+	g4.op.Unlock()
+	if err == nil || g4.Status().Running || !strings.Contains(g4.Status().Error, "not on the real network") || fw4.log() != "eth0," {
+		t.Fatalf("on the real network: %v, %+v, %q", err, g4.Status(), fw4.log())
 	}
 	g3 := New(Options{Forwarder: &fakeFW{real: "eth0"}})
 	defer g3.Close()

@@ -148,6 +148,30 @@ if ($up) {
   function gwState { [bool](Get-ItemProperty 'HKLM:\SOFTWARE\Snake\Gateway' -Name State -ErrorAction SilentlyContinue) }
   function gwRunning { foreach ($i in 1..100) { $g = (api GET /v1/status | ConvertFrom-Json).gateway; if ($g.running) { return $g }; Start-Sleep -Milliseconds 100 }; return $g }
 
+  # On the network this computer reaches the Internet by, gateway mode is
+  # refused, by name or not, and direct connections go on.
+  $REAL = (Get-NetRoute -AddressFamily IPv4 -DestinationPrefix 0.0.0.0/0 | Where-Object InterfaceAlias -notlike 'SnakeTest*' | Sort-Object { $_.RouteMetric + $_.InterfaceMetric } | Select-Object -First 1).InterfaceAlias
+  foreach ($i in '', $REAL) {
+    @{ on = $false; gateway = @{ on = $true; interface = $i } } | ConvertTo-Json -Compress | Set-Content -Path "$BIN\gw.json" -Encoding ascii
+    $r = "$(api PUT /v1/server "@$BIN\gw.json")"; $r
+    $g = (api GET /v1/status | ConvertFrom-Json).gateway
+    check "real network ('$i'): gateway mode is refused" "$($g.running) $("$($g.error)" -like "*$REAL, the network this computer reaches the Internet by*")" "False True"
+    check "real network ('$i'): Windows does not forward there" (fwd $REAL) "Disabled"
+    check "real network ('$i'): this computer reaches the internet" (& $T connect "${GH}:443") "connected"
+  }
+  '{"on":false,"gateway":{"on":false}}' | Set-Content -Path "$BIN\gw.json" -Encoding ascii
+  api PUT /v1/server "@$BIN\gw.json" | Out-Null
+  # Windows' own doing (control): when this fails, Windows may have
+  # changed and the refusal can go.
+  try {
+    Set-NetIPInterface -InterfaceAlias $REAL -AddressFamily IPv4 -Forwarding Enabled
+    check "real network: with forwarding on, it does not (control)" (count (& $T connect "${GH}:443") 'ERROR') 1
+  } finally {
+    # As it was: the checks above found it off.
+    Set-NetIPInterface -InterfaceAlias $REAL -AddressFamily IPv4 -Forwarding Disabled
+  }
+  check "real network: with forwarding off again, it does" (& $T connect "${GH}:443") "connected"
+
   check "gateway: off, the device gets nowhere" (count (dev connect "to=${GH}:443") 'ERROR') 1
   '{"on":false,"gateway":{"on":true,"interface":"SnakeTestLan","devices":[{"name":"tv","address":"10.77.0.2"}]}}' | Set-Content -Path "$BIN\gw.json" -Encoding ascii
   $r = api PUT /v1/server "@$BIN\gw.json"
