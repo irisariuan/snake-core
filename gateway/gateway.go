@@ -77,10 +77,13 @@ type Gateway struct {
 	addr    netip.Addr
 	network netip.Prefix
 	err     string
-	closed  bool
-	quit    chan struct{}
-	once    sync.Once
-	v       atomic.Pointer[view]
+	// verified: the home network's router was seen by its hardware
+	// address, and nothing has changed since.
+	verified bool
+	closed   bool
+	quit     chan struct{}
+	once     sync.Once
+	v        atomic.Pointer[view]
 }
 
 // lookEvery: how often the networks are looked at again (addresses and
@@ -126,10 +129,13 @@ func (g *Gateway) Close() {
 }
 
 // NetworkChanged looks at the networks again at once.
-func (g *Gateway) NetworkChanged() {
+func (g *Gateway) NetworkChanged() { g.look(true) }
+
+func (g *Gateway) look(changed bool) {
 	g.op.Lock()
 	defer g.op.Unlock()
 	if !g.closed {
+		g.verified = g.verified && !changed
 		g.lookLocked()
 	}
 }
@@ -142,7 +148,7 @@ func (g *Gateway) watch() {
 		case <-g.quit:
 			return
 		case <-t.C:
-			g.NetworkChanged()
+			g.look(false)
 		}
 	}
 }
@@ -158,6 +164,7 @@ func (g *Gateway) stopLocked(why string) {
 	}
 	g.v.Store(nil)
 	g.lan, g.addr, g.network, g.err = "", netip.Addr{}, netip.Prefix{}, why
+	g.verified = false
 }
 
 // interfaces lists the interfaces and their addresses; tests replace it.
@@ -230,10 +237,24 @@ func (g *Gateway) lookLocked() error {
 			return errors.New(g.err)
 		}
 		here, err := g.hereLocked(network)
+		if g.conf.Home.MAC == "" {
+			g.stopLocked("the home network was recorded without its router's address: switch gateway mode off and on again")
+			return errors.New(g.err)
+		}
+		if err == nil && here.MAC == "" && !(g.verified && g.lan == lan && g.network == network) {
+			// Another network can have the same numbers. While it runs
+			// and nothing changed, a moment without the router's
+			// address is no reason to stop.
+			g.stopLocked("paused: waiting for the router to answer, to tell whether this is the network gateway mode was switched on at")
+			return nil
+		}
 		if err != nil || !SameHome(g.conf.Home, here) {
 			g.stopLocked(fmt.Sprintf("paused: this is not the network gateway mode was switched on at (%s)", g.conf.Home.Network))
 			return nil
 		}
+		g.verified = g.verified || here.MAC != ""
+	} else {
+		g.verified = false
 	}
 	// The view first: forwarded packets find their devices named and
 	// strangers refused from the first one on.
@@ -284,6 +305,10 @@ func (g *Gateway) hereLocked(network netip.Prefix) (*config.GatewayHome, error) 
 	return &config.GatewayHome{Network: network.String(), Router: router.String(), MAC: mac}, nil
 }
 
+// ErrRouterSilent: the real network's router did not tell its hardware
+// address, so the network cannot be told from others.
+var ErrRouterSilent = errors.New("the network's router does not answer: try again")
+
 // Here describes the real network of now, to record as the home
 // network when gateway mode is switched on.
 func (g *Gateway) Here() (*config.GatewayHome, error) {
@@ -305,17 +330,31 @@ func (g *Gateway) Here() (*config.GatewayHome, error) {
 	if !network.IsValid() {
 		return nil, fmt.Errorf("%s has no IPv4 address", lan)
 	}
-	return g.hereLocked(network)
+	here, err := g.hereLocked(network)
+	if err == nil && here.MAC == "" {
+		// Any network of the same numbers would be home.
+		return nil, ErrRouterSilent
+	}
+	return here, err
+}
+
+// OnReal: lan is the interface of the real network.
+func (g *Gateway) OnReal(lan string) bool {
+	if g.o.Forwarder == nil {
+		return false
+	}
+	real, err := g.o.Forwarder.RealInterface()
+	return err == nil && lan == real
 }
 
 // SameHome tells whether here is the home network: the same network
-// and router, and the same router hardware where both are known.
+// and router, and the same router hardware where it is known now.
 func SameHome(home, here *config.GatewayHome) bool {
 	if home == nil || here == nil {
 		return false
 	}
 	return home.Network == here.Network && home.Router == here.Router &&
-		(home.MAC == "" || here.MAC == "" || strings.EqualFold(home.MAC, here.MAC))
+		(here.MAC == "" || strings.EqualFold(home.MAC, here.MAC))
 }
 
 // Device names the gateway device a source address belongs to.

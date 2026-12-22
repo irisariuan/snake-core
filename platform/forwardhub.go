@@ -1,11 +1,14 @@
 package platform
 
 import (
+	"context"
 	"errors"
+	"net"
 	"net/netip"
 	"slices"
 	"strings"
 	"sync"
+	"time"
 )
 
 // ForwardHub shares a Forwarder among several users (gateway mode, a
@@ -91,5 +94,28 @@ func (p *ForwardPart) Forward(lan string, nets []netip.Prefix) error {
 // RealInterface is the Forwarder's.
 func (p *ForwardPart) RealInterface() (string, error) { return p.h.fw.RealInterface() }
 
-// RealRouter is the Forwarder's.
-func (p *ForwardPart) RealRouter() (netip.Addr, string, error) { return p.h.fw.RealRouter() }
+// RealRouter is the Forwarder's. The system learns the router's hardware
+// address only when it sends it something: unknown, it is asked for with
+// a datagram to the discard port, and looked up once more.
+func (p *ForwardPart) RealRouter() (netip.Addr, string, error) {
+	gw, mac, err := p.h.fw.RealRouter()
+	sys, ok := p.h.fw.(interface {
+		DialDirect(ctx context.Context, network string, dst netip.AddrPort) (net.Conn, error)
+	})
+	if err != nil || mac != "" || !ok {
+		return gw, mac, err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	c, err := sys.DialDirect(ctx, "udp", netip.AddrPortFrom(gw, 9))
+	if err != nil {
+		return gw, "", nil
+	}
+	defer c.Close()
+	c.Write([]byte{0})
+	time.Sleep(routerAnswer)
+	return p.h.fw.RealRouter()
+}
+
+// routerAnswer is how long a router on a local network has to answer.
+const routerAnswer = 200 * time.Millisecond

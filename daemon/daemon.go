@@ -1084,11 +1084,13 @@ func (d *Daemon) snakeyOptions(logf func(string, ...any), once bool) snakey.Opti
 // the network it looks again; elsewhere (phones) the state the app last
 // gave with SetOnline stays.
 func (d *Daemon) Woke(slept time.Duration) {
+	changed := false
 	if _, ok := d.sys.(platform.NetworkWatcher); ok {
 		// The Mac may have woken up on another network, or on none: move
 		// the routes first, so the tunnels' new sessions leave the right
 		// way.
-		_, err := d.refreshNetwork()
+		var err error
+		changed, err = d.refreshNetwork()
 		if errors.Is(err, platform.ErrNoNetwork) {
 			d.setOffline(true)
 		} else {
@@ -1109,9 +1111,16 @@ func (d *Daemon) Woke(slept time.Duration) {
 	// to sleep.
 	go d.renewAwake()
 	d.mu.Lock()
-	defer d.mu.Unlock()
 	d.logf("awake after %v asleep: refreshing %d tunnel(s)", slept.Round(time.Second), len(d.tunnels))
 	d.renewLocked()
+	d.mu.Unlock()
+	if changed {
+		// Only this look saw it, WatchNetwork's will not.
+		d.rebindServer()
+	} else if d.gw != nil {
+		// Maybe on another network that looks the same.
+		d.gw.NetworkChanged()
+	}
 }
 
 // renewLocked gives every tunnel a new session (none while offline: they
@@ -1270,6 +1279,11 @@ func (d *Daemon) WatchNetwork(ctx context.Context, every time.Duration) {
 		} else if back {
 			// Tunnels that failed or waited for a network try again.
 			d.queueReopen()
+			if d.gw != nil {
+				// The network that is back may be another with the
+				// same numbers.
+				d.gw.NetworkChanged()
+			}
 		}
 	}
 }
