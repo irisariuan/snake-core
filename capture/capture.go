@@ -194,6 +194,19 @@ func (c *Stack) pump() {
 	}
 }
 
+// Inject gives the stack an IPv4 packet that did not come by the device
+// (platform.PacketSource). It keeps nothing of p.
+func (c *Stack) Inject(p []byte) {
+	select {
+	case <-c.done:
+		return
+	default:
+	}
+	pkb := stack.NewPacketBuffer(stack.PacketBufferOptions{Payload: buffer.MakeWithData(p)})
+	c.ep.InjectInbound(header.IPv4ProtocolNumber, pkb)
+	pkb.DecRef()
+}
+
 // WriteNotify wakes writer when the stack has packets for the device
 // (channel.Notification).
 func (c *Stack) WriteNotify() {

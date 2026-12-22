@@ -1,7 +1,7 @@
 # End-to-end test of the helper on Windows. Needs an elevated shell and
 # a working internet connection. Run: pwsh test/e2e-windows.ps1
 #
-# It routes the whole machine through the helper for under two minutes.
+# It routes the whole machine through the helper for a few minutes.
 # A watchdog stops the helper whatever happens; its routes go away with
 # its network adapter, so a failure cannot leave the machine without
 # network.
@@ -11,6 +11,8 @@ $BIN = Join-Path ([IO.Path]::GetTempPath()) ("snake-e2e-" + [Guid]::NewGuid().To
 New-Item -ItemType Directory -Path $BIN | Out-Null
 
 go build -o "$BIN\snaked.exe" ./cmd/snaked; if ($LASTEXITCODE) { exit 1 }
+# The same, but it takes the test's network for the real one.
+go build -ldflags '-X github.com/irisariuan/snake-core/platform.testReal=SnakeTestLan' -o "$BIN\snakedreal.exe" ./cmd/snaked; if ($LASTEXITCODE) { exit 1 }
 go build -o "$BIN\e2etool.exe" ./internal/e2etool; if ($LASTEXITCODE) { exit 1 }
 go test -c -o "$BIN\ovpnsrv.test.exe" ./ovpnsrv
 Copy-Item "$BIN\e2etool.exe" "$BIN\blockedtool.exe"
@@ -169,29 +171,34 @@ if ($up) {
   Remove-NetRoute -DestinationPrefix 0.0.0.0/0 -InterfaceAlias SnakeTestLan -Confirm:$false
   Remove-NetIPAddress -InterfaceAlias SnakeTestLan -IPAddress 10.77.0.9 -Confirm:$false
 
-  # On the network this computer reaches the Internet by, gateway mode is
-  # refused, by name or not, and direct connections go on.
+  # On the network this computer reaches the Internet by, gateway mode
+  # keeps Windows' forwarding off (the helper reads the devices' packets
+  # itself, checked further down) and direct connections go on.
   $REAL = (Get-NetRoute -AddressFamily IPv4 -DestinationPrefix 0.0.0.0/0 | Where-Object InterfaceAlias -notlike 'SnakeTest*' | Sort-Object { $_.RouteMetric + $_.InterfaceMetric } | Select-Object -First 1).InterfaceAlias
+  function fwRule { count (netsh advfirewall firewall show rule name="Snake gateway") '(?m)^LocalIP: *1\.0\.0\.0-' }
   foreach ($i in '', $REAL) {
     @{ on = $false; gateway = @{ on = $true; interface = $i } } | ConvertTo-Json -Compress | Set-Content -Path "$BIN\gw.json" -Encoding ascii
     $r = "$(api PUT /v1/server "@$BIN\gw.json")"; $r
-    $g = (api GET /v1/status | ConvertFrom-Json).gateway
-    check "real network ('$i'): gateway mode is refused" "$($g.running) $("$($g.error)" -like "*$REAL, the network this computer reaches the Internet by*")" "False True"
-    check "real network ('$i'): Windows does not forward there" (fwd $REAL) "Disabled"
+    $g = gwRunning
+    check "real network ('$i'): gateway mode runs" "$($g.running) $($g.interface) $($g.error)" "True $REAL "
+    check "real network ('$i'): Windows forwards from the adapter only" "$(fwd $REAL) $(fwd $IF)" "Disabled Enabled"
     check "real network ('$i'): this computer reaches the internet" (& $T connect "${GH}:443") "connected"
   }
+  check "real network: a firewall rule for other networks' addresses" (fwRule) 1
+  Set-NetIPInterface -InterfaceAlias $REAL -AddressFamily IPv4 -Forwarding Enabled
+  foreach ($i in 1..100) { if ((fwd $REAL) -eq 'Disabled') { break }; Start-Sleep -Milliseconds 100 }
+  check "real network: forwarding switched on by hand goes off again" (fwd $REAL) "Disabled"
+  check "real network: and this computer reaches the internet" (& $T connect "${GH}:443") "connected"
   '{"on":false,"gateway":{"on":false}}' | Set-Content -Path "$BIN\gw.json" -Encoding ascii
   api PUT /v1/server "@$BIN\gw.json" | Out-Null
-  # Windows' own doing (control): when this fails, Windows may have
-  # changed and the refusal can go.
+  check "real network: off, nothing is left" "$(fwd $REAL) $(fwd $IF) $(fwRule) $(gwState)" "Disabled Disabled 0 False"
   try {
     Set-NetIPInterface -InterfaceAlias $REAL -AddressFamily IPv4 -Forwarding Enabled
-    check "real network: with forwarding on, it does not (control)" (count (& $T connect "${GH}:443") 'ERROR') 1
+    check "real network: with forwarding on, this computer does not reach it (control)" (count (& $T connect "${GH}:443") 'ERROR') 1
   } finally {
     # As it was: the checks above found it off.
     Set-NetIPInterface -InterfaceAlias $REAL -AddressFamily IPv4 -Forwarding Disabled
   }
-  check "real network: with forwarding off again, it does" (& $T connect "${GH}:443") "connected"
 
   check "gateway: off, the device gets nowhere" (count (dev connect "to=${GH}:443") 'ERROR') 1
   '{"on":false,"gateway":{"on":true,"interface":"SnakeTestLan","devices":[{"name":"tv","address":"10.77.0.2"}]}}' | Set-Content -Path "$BIN\gw.json" -Encoding ascii
@@ -271,6 +278,51 @@ if ($up) {
   check "gateway off: filters gone" (wfpFilters) 0
   check "gateway off: record gone" (gwState) $false
   check "gateway off: the device gets nowhere" (count (dev connect "to=${GH}:443") 'ERROR') 1
+
+  # The devices' network as the one this computer reaches the Internet
+  # by: the helper reads the devices' packets, Windows forwards none.
+  Stop-Process -Id $SNK.Id -Force
+  $SNK.WaitForExit(10000) | Out-Null
+  Stop-Job $DOG2
+  $SNK = Start-Process -FilePath "$BIN\snakedreal.exe" -ArgumentList '-config', "$BIN\client.json", '-socket', $PIPE -RedirectStandardOutput "$BIN\snaked3.out" -RedirectStandardError "$BIN\snaked3.log" -PassThru -WindowStyle Hidden
+  $DOG3 = Start-Job -ArgumentList $SNK.Id -ScriptBlock { param($id) Start-Sleep 120; Stop-Process -Id $id -Force -ErrorAction SilentlyContinue }
+  foreach ($i in 1..100) { if (Test-Path $PIPE) { break }; Start-Sleep -Milliseconds 100 }
+  foreach ($i in 1..100) { $S = api GET /v1/status; if ("$S" -match '"version"' -and "$S" -notmatch '"error":"starting"') { break }; Start-Sleep -Milliseconds 100 }
+  $IF = (api GET /v1/status | ConvertFrom-Json).interface
+  check "read: off, the device gets nowhere" (count (dev connect "to=${GH}:443") 'ERROR') 1
+  '{"on":false,"gateway":{"on":true,"interface":"SnakeTestLan","devices":[{"name":"tv","address":"10.77.0.2"}]}}' | Set-Content -Path "$BIN\gw.json" -Encoding ascii
+  api PUT /v1/server "@$BIN\gw.json" | Out-Null
+  $g = gwRunning
+  check "read: gateway mode runs" "$($g.running) $($g.interface)" "True SnakeTestLan"
+  check "read: Windows forwards from the adapter only" "$(fwd SnakeTestLan) $(fwd $IF)" "Disabled Enabled"
+  check "read: five WFP filters and the firewall's rule" "$(wfpFilters) $(fwRule)" "5 1"
+  netsh advfirewall firewall show rule name="Snake gateway" verbose
+  check "read: the device reaches the internet" (dev connect "to=${GH}:443") "connected"
+  check "read: lookup through the helper's DNS" ([bool]((dev lookup "server=198.18.0.2&name=github.com") -match '^\d+\.\d+\.\d+\.\d+$')) $true
+  check "read: address policy through the tunnel" ((dev get "to=10.9.0.1:80") -split ':')[0] "tunnel 10.9.0.2"
+  check "read: records name the device" ((count (api GET /v1/records) '"device":"tv"') -gt 0) $true
+  dev lookup "server=198.18.0.2&name=read-outside.github.com&from=10.99.0.2" | Out-Null
+  dev lookup "server=198.18.0.2&name=read-own.github.com&from=10.77.0.1" | Out-Null
+  dev lookup "server=198.18.0.2&name=read-control.github.com" | Out-Null
+  $names = api GET /v1/records
+  check "read: a lookup from the device's address is seen (control)" ((count $names 'read-control.github.com') -gt 0) $true
+  check "read: none from an address outside its network, none posing as this computer" (count $names 'read-(outside|own).github.com') 0
+  check "read: this computer's address on its network is reached" (dev connect "to=10.77.0.1:8099") "connected"
+  check "read: the adapter's own address is not" (count (dev connect "to=198.18.0.1:8099") 'ERROR') 1
+  check "read: another network of this computer's is not" (count (dev get "to=10.78.0.2:80") 'ERROR') 1
+  check "read: this computer still reaches the internet" (& $T connect "${GH}:443") "connected"
+  Stop-Process -Id $SNK.Id -Force
+  $SNK.WaitForExit(10000) | Out-Null
+  Stop-Job $DOG3
+  Start-Sleep 2
+  check "read, crash: the device gets nowhere" "$(fwd SnakeTestLan) $(count (dev connect "to=${GH}:443") 'ERROR')" "Disabled 1"
+  # The next start without gateway mode undoes the rest.
+  Remove-Item "$BIN\server.json" -ErrorAction SilentlyContinue
+  $SNK = Start-Process -FilePath "$BIN\snaked.exe" -ArgumentList '-config', "$BIN\client.json", '-socket', $PIPE -RedirectStandardOutput "$BIN\snaked4.out" -RedirectStandardError "$BIN\snaked4.log" -PassThru -WindowStyle Hidden
+  $DOG4 = Start-Job -ArgumentList $SNK.Id -ScriptBlock { param($id) Start-Sleep 60; Stop-Process -Id $id -Force -ErrorAction SilentlyContinue }
+  foreach ($i in 1..100) { if (Test-Path $PIPE) { break }; Start-Sleep -Milliseconds 100 }
+  $IF = (api GET /v1/status | ConvertFrom-Json).interface
+  check "read, next start: nothing is left" "$(wfpFilters) $(fwRule) $(gwState) $(fwd $IF)" "0 0 False Disabled"
   # The same forwarding as with gateway mode on, without the filters:
   # Windows forwards to the far network and delivers to the adapter's
   # address by itself, so the checks above were the filters' doing.
@@ -291,13 +343,13 @@ if ($up) {
 Stop-Process -Id $SNK.Id -Force -ErrorAction SilentlyContinue
 $SNK.WaitForExit(10000) | Out-Null
 Stop-Job $DOG; Remove-Job $DOG -Force
-if ($DOG2) { Stop-Job $DOG2; Remove-Job $DOG2 -Force }
+foreach ($d in $DOG2, $DOG3, $DOG4) { if ($d) { Stop-Job $d; Remove-Job $d -Force } }
 Start-Sleep 2
 check "after stop: half routes gone" (routes) 0
 check "after stop: internet reachable" (& $T connect "${GH}:443") "connected"
 check "after stop: Windows' own lookup works" ([bool](Resolve-DnsName github.com -Type A -DnsOnly -ErrorAction SilentlyContinue)) $true
 Stop-Process -Id $SRV.Id -Force -ErrorAction SilentlyContinue
-"--- snaked log"; Get-Content "$BIN\snaked.log", "$BIN\snaked2.log" -ErrorAction SilentlyContinue
+"--- snaked log"; Get-Content "$BIN\snaked.log", "$BIN\snaked2.log", "$BIN\snaked3.log", "$BIN\snaked4.log" -ErrorAction SilentlyContinue
 
 # The helper installs itself as a Windows service, as the app's Helper
 # page does it, and removes itself again.

@@ -28,7 +28,7 @@ func set(names []string, rules []Rule) error {
 		run(netsh, "advfirewall firewall delete rule name="+quote(n))
 	}
 	for _, r := range rules {
-		if len(r.Ports) == 0 {
+		if len(r.Ports) == 0 && !r.Any {
 			continue
 		}
 		ports := make([]string, len(r.Ports))
@@ -39,9 +39,13 @@ func set(names []string, rules []Rule) error {
 		if r.TCP {
 			proto = "TCP"
 		}
+		to := " protocol=" + proto + " localport=" + strings.Join(ports, ",")
+		if r.Any {
+			to = " protocol=any"
+		}
 		out, err := run(netsh, "advfirewall firewall add rule name="+quote(r.Name)+
 			" dir=in action=allow enable=yes profile=any program="+quote(longPath(r.Program))+
-			" protocol="+proto+" localport="+strings.Join(ports, ",")+remote(r.RemoteIP))
+			to+ips(" remoteip=", r.RemoteIP)+ips(" localip=", r.LocalIP))
 		if err != nil {
 			errs = append(errs, fmt.Errorf("firewall rule %q: %v: %s", r.Name, err, strings.TrimSpace(string(out))))
 		}
@@ -75,9 +79,9 @@ func longPath(p string) string {
 // quote puts s in double quotes; names and paths here hold none.
 func quote(s string) string { return `"` + strings.ReplaceAll(s, `"`, "") + `"` }
 
-func remote(ip string) string {
+func ips(what, ip string) string {
 	if ip == "" {
 		return ""
 	}
-	return " remoteip=" + strings.ReplaceAll(ip, " ", "")
+	return what + strings.ReplaceAll(ip, " ", "")
 }
