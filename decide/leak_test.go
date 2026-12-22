@@ -415,6 +415,12 @@ func TestEncryptedDNSOwnChoiceOrder(t *testing.T) {
 	if v := ownRig(t, both(config.BlockAlways), app(1, direct, block)).Decide(quic); v.Rule != "leak:doh" || v.PolicyName != "app" {
 		t.Errorf("record of an own block: %+v", v)
 	}
+	// Past its own allowance the policy's other blocks are on the record.
+	open := allow
+	open.BlockQUIC = yes
+	if v := ownRig(t, both(config.BlockAlways), app(1, tun, open)).Decide(quic); v.Rule != "leak:quic" || v.PolicyName != "app" {
+		t.Errorf("record past an allowance: %+v", v)
+	}
 	// Each mode by itself.
 	e := ownRig(t, func(c *config.Config) { c.BlockDoT, c.BlockDoH = config.BlockAlways, config.BlockNever }, app(1, tun, config.Leak{BlockDoH: yes, OwnDoH: true}))
 	for port, want := range map[uint16]string{853: "dns:dot", 443: "leak:doh"} {

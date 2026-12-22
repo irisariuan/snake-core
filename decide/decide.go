@@ -516,9 +516,6 @@ func (e *Engine) decide(f Flow, wide *string) Verdict {
 		}
 		pl := e.cfg.PlaceOf(p.p, f.At)
 		tunnelled := pl.Action == config.ActionTunnel || pl.Action == config.ActionVia
-		if rule := p.leak(f, tunnelled); rule != "" {
-			return e.verdict(p, f, config.Place{Action: config.ActionBlock}, rule)
-		}
 		own := p.choice(*wide)
 		if own != nil && plain && len(p.apps) > 0 {
 			if *own {
@@ -527,6 +524,9 @@ func (e *Engine) decide(f Flow, wide *string) Verdict {
 				return e.verdict(p, f, config.Place{Action: config.ActionBlock}, "leak:"+strings.TrimPrefix(*wide, "dns:"))
 			}
 			*wide = ""
+		}
+		if rule := p.leak(f, tunnelled); rule != "" {
+			return e.verdict(p, f, config.Place{Action: config.ActionBlock}, rule)
 		}
 		rule, what := p.takes(dests, plain, f)
 		if (what == foundDrop || what == foundRoute) && own != nil && !*own {
