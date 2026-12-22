@@ -1106,7 +1106,9 @@ func (e *Engine) UDP(src, dst netip.AddrPort, in net.Conn) {
 		defer ended()
 	}
 	f := decide.Flow{App: app, Names: chain, Dst: dst.Addr(), Network: "udp", Port: dst.Port()}
-	f.As, in = e.callAs(f, in)
+	var over func()
+	f.As, in, over = e.callAs(f, src, in)
+	defer over()
 	r := e.planWait(f)
 	rec := Record{Time: time.Now(), Network: "udp", App: app, Dst: dst.String(), Verdict: r.v, Via: r.via, Elsewhere: r.elsewhere}
 	if len(chain) > 0 {

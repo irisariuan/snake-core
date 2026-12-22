@@ -33,7 +33,7 @@ func TestIsSTUN(t *testing.T) {
 func callRig(t *testing.T, on bool) *rig {
 	t.Helper()
 	r := newRigWith(t, []config.Policy{
-		{ID: 1, Name: "Video", Enabled: true, Tunnels: []string{"tokyo"}, Domains: []string{"video.example"}, KillSwitch: config.Ptr(true), Leak: config.Leak{WebRTC: &on}},
+		{ID: 1, Name: "Video", Enabled: true, Tunnels: []string{"tokyo"}, Domains: []string{"video.example", "!cidr:203.0.115.0/24"}, KillSwitch: config.Ptr(true), Leak: config.Leak{WebRTC: &on}},
 		{ID: 2, Name: "Net", Enabled: true, Tunnels: []string{"nyc"}, CIDRs: []string{"198.18.7.0/24"}},
 	}, nil)
 	r.lookup(t, "video.example")
@@ -83,9 +83,10 @@ func TestCallsFollowThePolicy(t *testing.T) {
 		"192.168.7.7:50000":  "direct", // at home
 		"198.18.7.7:50000":   "nyc",    // another policy's
 		"203.0.114.99:50000": "tokyo",
+		"203.0.115.5:50000":  "direct", // left out by the policy
 	} {
 		what := stunRequest
-		if want == "direct" && strings.HasPrefix(dst, "203.") {
+		if dst == "203.0.114.5:50001" {
 			what = "a game's own protocol"
 		}
 		if via := r.say(t, dst, what); via != want {
@@ -161,5 +162,103 @@ func TestFirstDatagram(t *testing.T) {
 		if n, err := in.Read(buf); string(buf[:n]) != want || err != nil {
 			t.Errorf("%q %v, want %q", buf[:n], err, want)
 		}
+	}
+}
+
+// A call goes on in a new flow, which need not begin with STUN: it stays
+// with its policy, also when the page is long gone.
+func TestCallGoesOn(t *testing.T) {
+	const peer, sound = "203.0.114.5:50000", "\x80\x6fsound of a call"
+	r := callRig(t, true)
+	r.e.UDPIdle = 200 * time.Millisecond
+	r.get(t, "203.0.113.10:443")
+	c, err := r.tnet.DialUDPAddrPort(netip.AddrPort{}, netip.MustParseAddrPort(peer))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	say := func(what string) string {
+		t.Helper()
+		c.SetDeadline(time.Now().Add(time.Second))
+		io.WriteString(c, what)
+		b := make([]byte, 2048)
+		n, err := c.Read(b)
+		if err != nil {
+			return ""
+		}
+		via, _, _ := strings.Cut(string(b[:n]), ":")
+		return via
+	}
+	// again waits until the flow has ended, long after the page closed.
+	again := func() {
+		t.Helper()
+		for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+			r.e.calls.mu.Lock()
+			open := 0
+			for _, m := range r.e.calls.apps {
+				for _, p := range m {
+					open += p.open
+					p.until = time.Time{}
+				}
+			}
+			r.e.calls.mu.Unlock()
+			if open == 0 {
+				return
+			}
+			if time.Now().After(deadline) {
+				t.Fatal("the flow does not end")
+			}
+		}
+	}
+	for _, what := range []string{stunRequest, sound} {
+		if via := say(what); via != "tokyo" {
+			t.Fatalf("the call: %q", via)
+		}
+	}
+	again()
+	if via := say(sound); via != "tokyo" {
+		t.Errorf("in a new flow: %q", via)
+	}
+	again()
+	r.w.mu.Lock()
+	r.w.down["tokyo"] = true
+	r.w.mu.Unlock()
+	if via := say(sound); via != "" {
+		t.Errorf("without the tunnel: %q", via)
+	}
+	r.w.mu.Lock()
+	r.w.down["tokyo"] = false
+	r.w.mu.Unlock()
+	if via := say(sound); via != "tokyo" {
+		t.Errorf("with the tunnel again: %q", via)
+	}
+	if via := r.say(t, peer, sound); via != "direct" {
+		t.Errorf("another flow to the same address: %q", via)
+	}
+	again()
+	// The policy no longer takes calls.
+	conf := config.Default()
+	conf.Policies = []config.Policy{{ID: 1, Name: "Video", Enabled: true, Tunnels: []string{"tokyo"}, Domains: []string{"video.example"}}}
+	r.e.mu.Lock()
+	r.e.dec = decide.New(conf, nil)
+	r.e.mu.Unlock()
+	if via := say(sound); via != "direct" {
+		t.Errorf("switched off: %q", via)
+	}
+}
+
+func TestCallFlowsAreBounded(t *testing.T) {
+	var c calls
+	k := quicFlow{dst: netip.MustParseAddrPort("203.0.114.5:1")}
+	for i := range callFlowsMax + 5 {
+		k.src = netip.AddrPortFrom(netip.MustParseAddr("10.0.0.1"), uint16(i))
+		c.keepFlow(k, 7)
+	}
+	if len(c.flows) > callFlowsMax || c.flow(k) != 7 {
+		t.Errorf("%d flows, the latest: %d", len(c.flows), c.flow(k))
+	}
+	c.flows[k] = callFlow{7, time.Now().Add(-time.Second)}
+	if c.flow(k) != 0 {
+		t.Error("holds for ever")
 	}
 }

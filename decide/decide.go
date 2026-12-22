@@ -538,7 +538,7 @@ func (e *Engine) decide(f Flow, wide *string) Verdict {
 		if !p.runs(prof) {
 			continue
 		}
-		if f.As != 0 && f.As != p.p.ID {
+		if f.As != 0 && (f.As != p.p.ID || !config.On(p.p.Leak.WebRTC)) {
 			continue
 		}
 		var buf [4]*dest
@@ -572,7 +572,7 @@ func (e *Engine) decide(f Flow, wide *string) Verdict {
 		case foundRoute:
 			return e.verdict(p, f, pl, rule)
 		}
-		if f.As != 0 {
+		if f.As != 0 && what != foundLeave {
 			return e.verdict(p, f, pl, "leak:webrtc")
 		}
 		// A later policy can still match it.
