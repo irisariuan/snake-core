@@ -133,9 +133,12 @@ type Engine struct {
 	// health: see SetHealth. use is when each tunnel was last used, and
 	// lastUse when any was.
 	health  map[string]Health
+	first   map[int]string
 	useMu   sync.Mutex
 	use     map[string]Use
 	lastUse time.Time
+
+	secure secureDNS
 
 	names *names
 	// sessions is what the policies' if:, route: and drop[...]: rules
@@ -306,6 +309,7 @@ func (e *Engine) Set(dec *decide.Engine, tunnels map[string]Tunnel) {
 	e.dec, e.tunnels = dec, tunnels
 	e.notifyLocked()
 	e.mu.Unlock()
+	e.secure.keep(tunnels)
 }
 
 // SetWaiting names the tunnels that are expected to be usable soon,
@@ -373,6 +377,9 @@ func (e *Engine) resolver(dst netip.AddrPort) (netip.AddrPort, bool) {
 type RouterRoute struct {
 	// Name of the router's policy.
 	Name string
+	// TunnelName is the name of the tunnel picked in that policy, ""
+	// when the connections go by the policy's own.
+	TunnelName string
 	// Mark is put on each connection. The zero Mark means the router
 	// does not offer the policy (any more): the kill switch decides.
 	Mark func(dst netip.AddrPort) (tag.Mark, error)
@@ -381,6 +388,15 @@ type RouterRoute struct {
 	// against the router's way (race.go). Its Has is false while it is
 	// not connected.
 	Direct Tunnel
+}
+
+// RouteKey is the key of a route in SetHome: the router policy's name and
+// the tunnel picked in it, "" for none.
+func RouteKey(policy, tunnel string) string {
+	if tunnel == "" {
+		return policy
+	}
+	return policy + "\x00" + tunnel
 }
 
 // SetAwayDirect gives, per policy id, a direct path to race against the
@@ -394,7 +410,7 @@ func (e *Engine) SetAwayDirect(m map[int]Tunnel) {
 
 // SetHome says on which saved router's network the device is (its key,
 // "" for none) and how to reach that router's policies the device's
-// policies use there (by the router policy's name). Each policy does
+// policies use there (by RouteKey). Each policy does
 // what it says for that place.
 func (e *Engine) SetHome(at string, routes map[string]RouterRoute) {
 	e.mu.Lock()
@@ -614,11 +630,12 @@ func (e *Engine) plan(f decide.Flow) route {
 	case config.ActionBlock:
 		r.via = "block"
 	case config.ActionRouter:
-		rr, ok := e.home[v.RouterPolicy]
+		rr, ok := e.home[RouteKey(v.RouterPolicy, v.RouterTunnel)]
 		switch {
 		case ok && rr.Mark != nil:
 			r.router = &rr
 			r.via = "router:" + rr.Name
+			r.v.RouterTunnelName = rr.TunnelName
 			r.direct, r.directName = rr.Direct, raceName(rr.Direct, rr.Name)
 		case v.KillSwitch:
 			r.via = "block"
@@ -673,7 +690,7 @@ func (e *Engine) plan(f decide.Flow) route {
 			e.noteWanted()
 		}
 		r.elsewhere = wrong > 0 && len(r.tuns)+len(r.held) == 0
-		e.downLastLocked(v, r.tuns)
+		e.orderLocked(v, r.tuns)
 		r.thenDirect = !v.KillSwitch && !hold
 		r.hold = hold
 		if v.Via != "" {
@@ -1174,7 +1191,7 @@ func (e *Engine) serveDNS(src, dst netip.AddrPort, in net.Conn) {
 				return
 			}
 			if resp := e.resolve(app, server, "udp", q); resp != nil {
-				in.Write(resp)
+				in.Write(fitDatagram(resp, q))
 			}
 		}()
 	}
@@ -1281,20 +1298,39 @@ func (e *Engine) answer(ctx context.Context, app config.App, server netip.AddrPo
 	var resp []byte
 	via, asked := "", netip.AddrPort{}
 	var silent []string // tunnels that were asked and did not answer
+	// failed is why the policy's encrypted DNS server was not asked,
+	// though it has a tunnel that works.
+	var failed error
+	secure := r.v.Encrypted.Over != ""
 	for _, nt := range r.tuns {
 		if ctx.Err() != nil {
 			break
 		}
 		target, _ := tunnelResolver(nt.t, r.v, server)
 		if !nt.t.Has(target.Addr()) {
+			if secure && failed == nil {
+				failed, via = errNoWay, nt.id
+			}
 			continue
 		}
 		asked = target
-		if resp = e.exchange(ctx, network, q, func(ctx context.Context) (net.Conn, error) {
-			return nt.t.DialContext(ctx, network, target.String())
-		}); resp != nil {
+		if secure {
+			var err error
+			if resp, err = e.secure.client(nt.t, r.v.Encrypted).exchange(ctx, q); err != nil {
+				failed, via = err, nt.id
+				if works(err) {
+					e.noteUse(nt.id, nil)
+					continue
+				}
+			}
+		} else {
+			resp = e.exchange(ctx, network, q, func(ctx context.Context) (net.Conn, error) {
+				return nt.t.DialContext(ctx, network, target.String())
+			})
+		}
+		if resp != nil {
 			e.noteUse(nt.id, nil)
-			via = nt.id
+			via, failed = nt.id, nil
 			break
 		}
 		e.noteUse(nt.id, context.DeadlineExceeded)
@@ -1303,7 +1339,14 @@ func (e *Engine) answer(ctx context.Context, app config.App, server netip.AddrPo
 	if app.Device != "" && e.isClient(server.Addr()) {
 		return nil, Record{} // since the check above
 	}
-	if resp == nil && (r.via == "direct" || r.thenDirect) && ctx.Err() == nil {
+	// Not unencrypted while a tunnel is up: else whoever stops the
+	// encrypted lookups behind its exit gets to read them, and nobody
+	// notices. One that died is found by the checks (SetHealth), which a
+	// failed lookup hastens.
+	if failed != nil && e.allDead(r.tuns) {
+		failed, via = nil, ""
+	}
+	if resp == nil && (r.via == "direct" || r.thenDirect) && failed == nil && ctx.Err() == nil {
 		asked = server
 		resp = e.exchange(ctx, network, q, func(ctx context.Context) (net.Conn, error) {
 			return e.plat.DialDirect(ctx, network, server)
@@ -1329,8 +1372,8 @@ func (e *Engine) answer(ctx context.Context, app config.App, server netip.AddrPo
 	// the tunnel's resolver cannot find (one only the network's own
 	// resolver knows) is asked directly, as it was before its alias was
 	// known. (Some resolvers cannot answer newer types: programs do
-	// without those.)
-	if alias != nil && resp != nil && via != "direct" && r.thenDirect {
+	// without those.) Not where the policy wants its lookups encrypted.
+	if alias != nil && resp != nil && via != "direct" && r.thenDirect && !secure {
 		if unknown, failed := unknownName(resp); unknown || failed && asksAddress(q) {
 			if d := e.exchange(ctx, network, q, func(ctx context.Context) (net.Conn, error) {
 				return e.plat.DialDirect(ctx, network, server)
@@ -1353,6 +1396,9 @@ func (e *Engine) answer(ctx context.Context, app config.App, server netip.AddrPo
 		if via == "" {
 			rec.Via = r.via
 			rec.Error = "no tunnel could ask"
+		}
+		if failed != nil {
+			rec.Error = secureError(failed)
 		}
 		e.recordLookup(rec)
 		return nil, rec
@@ -1394,6 +1440,9 @@ func (e *Engine) answer(ctx context.Context, app config.App, server netip.AddrPo
 // tunnelResolver is the resolver to ask through a tunnel: the policy's,
 // else the tunnel's own, else (named false) the one the program asked.
 func tunnelResolver(t Tunnel, v decide.Verdict, asked netip.AddrPort) (_ netip.AddrPort, named bool) {
+	if v.Encrypted.Over != "" {
+		return v.Encrypted.AddrPort(), true
+	}
 	if a, err := netip.ParseAddr(v.DNSServer); err == nil {
 		return netip.AddrPortFrom(a, 53), true
 	}

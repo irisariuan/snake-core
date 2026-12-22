@@ -37,6 +37,9 @@ var (
 	healthSoon = time.Second
 	// healthEvery is how long a check of a tunnel that is used counts.
 	healthEvery = 30 * time.Second
+	// healthCompare is the same for one that is not used but may be the
+	// faster one.
+	healthCompare = 2 * time.Minute
 	// healthDown is how often a tunnel that is down is tried again:
 	// nothing uses it, so nothing else would find out that it is back.
 	healthDown = time.Minute
@@ -120,10 +123,16 @@ func (h *TunnelHealth) observe(rtt time.Duration, err error) {
 
 // healthNeed is what the policies need to know about a tunnel: whether it
 // answers, and whether it comes out in one of these countries.
-type healthNeed struct{ countries []string }
+type healthNeed struct {
+	countries []string
+	// compare: how fast it is decides whether it is used, so it must be
+	// known while it is not.
+	compare bool
+}
 
 // healthNeeds are the tunnels to check, by id: those of the policies that
-// run and have several, or want a country.
+// run and have several, want a country, or may do their encrypted lookups
+// unencrypted once no tunnel works.
 func healthNeeds(cfg *config.Config, at string) map[string]healthNeed {
 	prof, _ := cfg.ProfileAt(at)
 	out := map[string]healthNeed{}
@@ -136,7 +145,16 @@ func healthNeeds(cfg *config.Config, at string) map[string]healthNeed {
 		// The tunnel to a router comes first whatever a check says, so
 		// only the ones after it count.
 		own := pl.Action == config.ActionTunnel || pl.Action == config.ActionVia && p.ViaFallback != config.FallbackBlock
-		if !own || len(p.Tunnels) < 2 && p.Country == "" {
+		if !own {
+			continue
+		}
+		lookups := p.Leak.Encrypted().Over != "" && !config.On(p.KillSwitch)
+		if lookups && pl.Action == config.ActionVia {
+			if r, ok := cfg.SavedRouter(pl.Via); ok && r.Tunnel != "" {
+				out[r.Tunnel] = out[r.Tunnel]
+			}
+		}
+		if len(p.Tunnels) < 2 && p.Country == "" && !lookups {
 			continue
 		}
 		for _, id := range p.Tunnels {
@@ -144,6 +162,7 @@ func healthNeeds(cfg *config.Config, at string) map[string]healthNeed {
 			if p.Country != "" {
 				n.countries = append(n.countries, p.Country)
 			}
+			n.compare = n.compare || len(p.Tunnels) > 1 && p.Selection == config.SelectLatency
 			out[id] = n
 		}
 	}
@@ -162,7 +181,8 @@ func (h *TunnelHealth) due(n healthNeed, u engine.Use, now time.Time) (probe, co
 	case h.fails > 0:
 		probe = true
 	default:
-		probe = u.Failed.After(h.Checked) || used && since >= healthEvery
+		probe = u.Failed.After(h.Checked) || used && since >= healthEvery ||
+			n.compare && since >= healthCompare && u.Any.After(h.Checked)
 	}
 	// Nothing says the country through a tunnel that does not answer.
 	if len(n.countries) > 0 && (probe || h.Error == "") {
@@ -372,9 +392,9 @@ func (d *Daemon) sendHealthLocked() {
 			delete(d.health, id)
 			continue
 		}
-		m[id] = engine.Health{Of: h.of, Down: h.Down, Country: h.Country}
+		m[id] = engine.Health{Of: h.of, Down: h.Down, Dead: h.fails >= healthFails, Country: h.Country}
 	}
-	d.eng.SetHealth(m)
+	d.eng.SetHealth(m, d.picksLocked(time.Now()))
 }
 
 // recheckLocked has every tunnel looked at again soon: on another network
@@ -382,9 +402,10 @@ func (d *Daemon) sendHealthLocked() {
 // elsewhere. d.mu is held.
 func (d *Daemon) recheckLocked() {
 	for id, h := range d.health {
-		h.fails, h.Down, h.stale, h.asked = 0, false, true, time.Time{}
+		h.fails, h.Down, h.stale, h.asked, h.RTTMs = 0, false, true, time.Time{}, 0
 		d.health[id] = h
 	}
+	d.picks = nil // another may be the fastest from here
 	d.sendHealthLocked()
 }
 
@@ -428,7 +449,9 @@ func probeTunnel(ctx context.Context, tun engine.Tunnel) (time.Duration, error) 
 		cancel()
 		if derr == nil {
 			c.Close()
-			return time.Since(start), nil
+			// Never 0, which means not measured: Windows' clock moves in
+			// steps of up to 15 ms.
+			return max(time.Since(start), 100*time.Microsecond), nil
 		}
 		if err = derr; errors.Is(derr, context.DeadlineExceeded) {
 			err = fmt.Errorf("no answer within %v", probeWait)

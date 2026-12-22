@@ -14,6 +14,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -98,6 +99,10 @@ type Policy struct {
 	// is not used. "": any. A saved router's tunnel (ActionVia) is not
 	// held to it.
 	Country string `json:"expected_country,omitempty"`
+	// Selection is how the policy chooses among its usable tunnels: ""
+	// in their order, SelectLatency the one that answers fastest. A
+	// saved router's tunnel (ActionVia) comes first either way.
+	Selection string `json:"selection,omitempty"`
 	// Apps and ExcludeApps are app rules, see ParseApp.
 	Apps        []string `json:"apps,omitempty"`
 	ExcludeApps []string `json:"exclude_apps,omitempty"`
@@ -169,6 +174,11 @@ type Place struct {
 	Via string `json:"via,omitempty"`
 	// RouterPolicy names the router's policy for PlaceRouterPolicy.
 	RouterPolicy string `json:"router_policy,omitempty"`
+	// RouterTunnel is the tunnel of RouterPolicy these connections use, by
+	// its id at the router, one the router lets devices pick. "": the one
+	// the router's policy uses, as also when the pick is not offered (any
+	// more).
+	RouterTunnel string `json:"router_tunnel,omitempty"`
 }
 
 // Place actions beyond the plain ones.
@@ -250,8 +260,17 @@ type Leak struct {
 	// DNSAnnounced says so explicitly (to undo a folder's or the
 	// global server).
 	DNSServer string `json:"dns_server,omitempty"`
-	BlockDoT  *bool  `json:"block_dot,omitempty"` // refuse DNS over TLS and QUIC (port 853)
-	BlockDoH  *bool  `json:"block_doh,omitempty"` // refuse well-known DNS-over-HTTPS resolvers (port 443)
+	// DNSProtocol is how DNSServer is asked: DNSOverTLS, DNSOverHTTPS,
+	// or DNSPlain ("" is the same). DNSTLSName is the name on the
+	// server's certificate, needed unless the server is a well-known one
+	// (resolverNames), and DNSDoHPath the path of DNS over HTTPS ("":
+	// /dns-query). The three belong to DNSServer: they are set beside it
+	// and inherited with it, never alone.
+	DNSProtocol string `json:"dns_protocol,omitempty"`
+	DNSTLSName  string `json:"dns_tls_name,omitempty"`
+	DNSDoHPath  string `json:"dns_doh_path,omitempty"`
+	BlockDoT    *bool  `json:"block_dot,omitempty"` // refuse DNS over TLS and QUIC (port 853)
+	BlockDoH    *bool  `json:"block_doh,omitempty"` // refuse well-known DNS-over-HTTPS resolvers (port 443)
 	// OwnDoT and OwnDoH: BlockDoT / BlockDoH wins over the device-wide
 	// mode (Config.BlockDoT, BlockDoH) too. Without it BlockAlways and
 	// BlockNever win, as they did before there was a choice: apps set it
@@ -278,6 +297,104 @@ const (
 	DNSAnnounced   = "announced"
 )
 
+// How a DNS server is asked (Leak.DNSProtocol), named as on the router.
+const (
+	DNSPlain     = "udp"
+	DNSOverTLS   = "dot" // port 853
+	DNSOverHTTPS = "doh" // port 443
+)
+
+// resolverNames are the certificate names of well-known DNS servers, as
+// on the router.
+var resolverNames = map[string]string{
+	"9.9.9.9":         "dns.quad9.net",
+	"149.112.112.112": "dns.quad9.net",
+	"9.9.9.11":        "dns11.quad9.net",
+	"1.1.1.1":         "cloudflare-dns.com",
+	"1.0.0.1":         "cloudflare-dns.com",
+	"8.8.8.8":         "dns.google",
+	"8.8.4.4":         "dns.google",
+	"94.140.14.14":    "dns.adguard-dns.com",
+	"94.140.15.15":    "dns.adguard-dns.com",
+	"208.67.222.222":  "dns.opendns.com",
+	"208.67.220.220":  "dns.opendns.com",
+	"194.242.2.2":     "dns.mullvad.net",
+}
+
+// Resolver is an encrypted DNS server. The zero one is none.
+type Resolver struct {
+	Over string // DNSOverTLS or DNSOverHTTPS
+	Addr netip.Addr
+	Name string // on its certificate
+	Path string // DNSOverHTTPS
+}
+
+// AddrPort is where the server is asked.
+func (r Resolver) AddrPort() netip.AddrPort {
+	if r.Over == DNSOverHTTPS {
+		return netip.AddrPortFrom(r.Addr, 443)
+	}
+	return netip.AddrPortFrom(r.Addr, 853)
+}
+
+// Encrypted is the server to ask when it is asked encrypted, else the
+// zero Resolver.
+func (l Leak) Encrypted() Resolver {
+	if l.DNSProtocol != DNSOverTLS && l.DNSProtocol != DNSOverHTTPS {
+		return Resolver{}
+	}
+	a, err := netip.ParseAddr(l.DNSServer)
+	if err != nil {
+		return Resolver{}
+	}
+	r := Resolver{Over: l.DNSProtocol, Addr: a, Name: l.DNSTLSName}
+	if r.Name == "" {
+		r.Name = resolverNames[a.String()]
+	}
+	if r.Over == DNSOverHTTPS {
+		if r.Path = l.DNSDoHPath; r.Path == "" {
+			r.Path = "/dns-query"
+		}
+	}
+	return r
+}
+
+// checkDNS checks the settings of one level (they are inherited
+// together).
+func (l Leak) checkDNS() error {
+	if d := l.DNSServer; d != "" && d != DNSAnnounced {
+		if _, err := netip.ParseAddr(d); err != nil {
+			return fmt.Errorf("DNS server %q is not an address", d)
+		}
+	}
+	switch l.DNSProtocol {
+	case "", DNSPlain:
+		return nil
+	case DNSOverTLS, DNSOverHTTPS:
+	default:
+		return fmt.Errorf("DNS protocol %q: want udp, dot or doh", l.DNSProtocol)
+	}
+	r := l.Encrypted()
+	if !r.Addr.IsValid() {
+		return errors.New("encrypted DNS needs the address of a DNS server")
+	}
+	if r.Name == "" {
+		return fmt.Errorf("encrypted DNS needs the name on the certificate of the DNS server %s", l.DNSServer)
+	}
+	if _, err := netip.ParseAddr(r.Name); err != nil && !hostName.MatchString(r.Name) {
+		return fmt.Errorf("%q is not a name a certificate can have", r.Name)
+	}
+	if r.Over == DNSOverHTTPS && !dohPath.MatchString(r.Path) {
+		return fmt.Errorf("the path %q of DNS over HTTPS: want one such as /dns-query", r.Path)
+	}
+	return nil
+}
+
+var (
+	hostName = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$`)
+	dohPath  = regexp.MustCompile(`^/[A-Za-z0-9._~/?=&%-]*$`)
+)
+
 // On reports a setting that may be unset (unset: off).
 func On(b *bool) bool { return b != nil && *b }
 
@@ -301,11 +418,15 @@ func (l Leak) Over(base Leak) Leak {
 	if l.BlockDoH == nil {
 		l.OwnDoH = base.OwnDoH
 	}
+	dns := l
+	if l.DNSServer == "" {
+		dns = base
+	}
 	return Leak{
 		OwnDoT:    l.OwnDoT,
 		OwnDoH:    l.OwnDoH,
 		DoHCanary: over(l.DoHCanary, base.DoHCanary),
-		DNSServer: over(l.DNSServer, base.DNSServer),
+		DNSServer: dns.DNSServer, DNSProtocol: dns.DNSProtocol, DNSTLSName: dns.DNSTLSName, DNSDoHPath: dns.DNSDoHPath,
 		BlockDoT:  over(l.BlockDoT, base.BlockDoT),
 		BlockDoH:  over(l.BlockDoH, base.BlockDoH),
 		BlockQUIC: over(l.BlockQUIC, base.BlockQUIC),
@@ -414,6 +535,13 @@ func (c *Config) Effective(p Policy) Policy {
 	p.Leak = c.chosen(p.Leak).Over(base.Leak)
 	return p
 }
+
+// SelectLatency is the Policy.Selection of the tunnel that answers
+// fastest, and SelectPriority the router's word for the tunnels' order.
+const (
+	SelectLatency  = "latency"
+	SelectPriority = "priority"
+)
 
 // IsCountry reports whether s is written like a country's code: two
 // capital letters.
@@ -891,10 +1019,8 @@ func (c *Config) Validate() error {
 		}
 	}
 	checkSettings := func(where string, s Settings) error {
-		if d := s.Leak.DNSServer; d != "" && d != DNSAnnounced {
-			if _, err := netip.ParseAddr(d); err != nil {
-				return fmt.Errorf("%s: DNS server %q is not an address", where, d)
-			}
+		if err := s.Leak.checkDNS(); err != nil {
+			return fmt.Errorf("%s: %w", where, err)
 		}
 		if v := s.Leak.IPv6; v != "" && v != LeakIPv6Tunnel && v != LeakIPv6Block {
 			return fmt.Errorf("%s: ipv6 %q: want tunnel, block or nothing", where, v)
@@ -937,6 +1063,13 @@ func (c *Config) Validate() error {
 	pids := map[int]bool{}
 	for i, own := range c.Policies {
 		where := fmt.Sprintf("policy %q", own.Name)
+		switch own.Selection {
+		case "", SelectLatency:
+		case SelectPriority:
+			c.Policies[i].Selection = ""
+		default:
+			return fmt.Errorf("%s: selection %q: want latency, or nothing for the tunnels' order", where, own.Selection)
+		}
 		if own.Country != "" {
 			own.Country = strings.ToUpper(strings.TrimSpace(own.Country))
 			if !IsCountry(own.Country) {

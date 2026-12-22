@@ -2,6 +2,7 @@ package config
 
 import (
 	"encoding/json"
+	"net/netip"
 	"slices"
 	"strings"
 	"testing"
@@ -200,6 +201,21 @@ func TestNestedFolders(t *testing.T) {
 	}
 }
 
+func TestPolicySelection(t *testing.T) {
+	c := Default()
+	c.Policies = []Policy{{ID: 1, Name: "p", Action: ActionDirect, AllTraffic: true}}
+	for in, want := range map[string]string{"": "", SelectPriority: "", SelectLatency: SelectLatency} {
+		c.Policies[0].Selection = in
+		if err := c.Validate(); err != nil || c.Policies[0].Selection != want {
+			t.Errorf("%q: %q %v", in, c.Policies[0].Selection, err)
+		}
+	}
+	c.Policies[0].Selection = "speed"
+	if c.Validate() == nil {
+		t.Error("speed was taken")
+	}
+}
+
 func TestPolicyCountry(t *testing.T) {
 	c := Default()
 	c.Policies = []Policy{{ID: 1, Name: "p", Action: ActionDirect, AllTraffic: true, Country: " jp"}}
@@ -210,6 +226,51 @@ func TestPolicyCountry(t *testing.T) {
 		c.Policies[0].Country = bad
 		if err := c.Validate(); err == nil {
 			t.Errorf("%q was taken", bad)
+		}
+	}
+}
+
+// How the DNS server is asked belongs to the server: a level that names
+// its own server does not take the other's certificate name.
+func TestEncryptedDNS(t *testing.T) {
+	leak := func(server, over, name, path string) Leak {
+		return Leak{DNSServer: server, DNSProtocol: over, DNSTLSName: name, DNSDoHPath: path}
+	}
+	base := leak("192.0.2.53", DNSOverHTTPS, "dns.example", "/q")
+	for _, c := range []struct {
+		own  Leak
+		want Resolver
+	}{
+		{Leak{BlockDoT: Ptr(true)}, Resolver{DNSOverHTTPS, netip.MustParseAddr("192.0.2.53"), "dns.example", "/q"}},
+		{leak("9.9.9.9", "", "", ""), Resolver{}},
+		{leak(DNSAnnounced, "", "", ""), Resolver{}},
+		{leak("9.9.9.9", DNSOverTLS, "", ""), Resolver{DNSOverTLS, netip.MustParseAddr("9.9.9.9"), "dns.quad9.net", ""}},
+		{leak("1.1.1.1", DNSOverHTTPS, "", ""), Resolver{DNSOverHTTPS, netip.MustParseAddr("1.1.1.1"), "cloudflare-dns.com", "/dns-query"}},
+	} {
+		if got := c.own.Over(base).Encrypted(); got != c.want {
+			t.Errorf("%+v: %+v, want %+v", c.own, got, c.want)
+		}
+	}
+	for _, c := range []struct {
+		l  Leak
+		ok bool
+	}{
+		{base, true},
+		{leak("2001:db8::53", DNSOverTLS, "2001:db8::53", ""), true},
+		{leak("192.0.2.53", DNSPlain, "", ""), true},
+		{leak("192.0.2.53", DNSOverTLS, "", ""), false}, // no name
+		{leak("", DNSOverTLS, "dns.example", ""), false},
+		{leak(DNSAnnounced, DNSOverTLS, "dns.example", ""), false},
+		{leak("9.9.9.9", "doq", "", ""), false},
+		{leak("192.0.2.53", DNSOverHTTPS, "https://dns.example", ""), false},
+		{leak("192.0.2.53", DNSOverHTTPS, "dns.example/x@y", ""), false},
+		{leak("192.0.2.53", DNSOverHTTPS, "dns.example", "q"), false},
+		{leak("192.0.2.53", DNSOverHTTPS, "dns.example", "/dns-query{?dns}"), false},
+	} {
+		cfg := Default()
+		cfg.Global.Leak = c.l
+		if err := cfg.Validate(); (err == nil) != c.ok {
+			t.Errorf("%+v: %v", c.l, err)
 		}
 	}
 }

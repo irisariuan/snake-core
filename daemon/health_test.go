@@ -26,6 +26,7 @@ import (
 type exitTunnel struct {
 	loopTunnel
 	web, dns, tls string
+	late          time.Duration // before it answers
 
 	mu     sync.Mutex
 	silent bool
@@ -40,6 +41,7 @@ func (e *exitTunnel) DialContext(ctx context.Context, network, address string) (
 	if silent {
 		return nil, context.DeadlineExceeded
 	}
+	time.Sleep(e.late)
 	_, port, _ := net.SplitHostPort(address)
 	return e.loopTunnel.DialContext(ctx, network, map[string]string{"80": e.web, "53": e.dns, "443": e.tls}[port])
 }
@@ -428,10 +430,11 @@ func TestWaysByHealth(t *testing.T) {
 	set("a", TunnelHealth{Down: true, Country: "JP"})
 	set("b", TunnelHealth{Country: "DE"})
 	all := []string{"a", "b", "c"}
-	for _, c := range []struct{ via, country, want string }{
-		{"", "", "b c a"}, {"a", "", "a b c"}, {"", "JP", "c a"}, {"b", "JP", "b c a"},
+	for _, c := range []struct{ via, country, first, want string }{
+		{"", "", "", "b c a"}, {"a", "", "", "a b c"}, {"", "JP", "", "c a"}, {"b", "JP", "", "b c a"},
+		{"", "", "c", "c b a"}, {"", "", "a", "b c a"}, {"b", "", "c", "b c a"}, {"c", "", "b", "c b a"}, {"", "JP", "b", "c a"},
 	} {
-		if got := strings.Join(d.byHealthLocked(all, c.via, c.country), " "); got != c.want {
+		if got := strings.Join(d.byHealthLocked(all, c.via, c.country, c.first), " "); got != c.want {
 			t.Errorf("%+v: %s", c, got)
 		}
 	}
@@ -440,5 +443,26 @@ func TestWaysByHealth(t *testing.T) {
 func TestCheckOffline(t *testing.T) {
 	if _, err := (&Offline{}).CheckTunnel(context.Background(), "a"); !errors.Is(err, ErrNotUsed) {
 		t.Errorf("offline: %v", err)
+	}
+}
+
+// Without a kill switch, a policy's encrypted lookups go out unencrypted
+// only when its tunnel is known not to work: so it is checked.
+func TestHealthNeedsForEncryptedLookups(t *testing.T) {
+	cfg := healthConfig()
+	leak := config.Leak{DNSServer: "9.9.9.9", DNSProtocol: config.DNSOverTLS}
+	cfg.Policies = []config.Policy{{ID: 1, Name: "p", Enabled: true, Tunnels: []string{"a"}, Leak: leak, AllTraffic: true}}
+	if n := healthNeeds(cfg, ""); len(n) != 1 {
+		t.Errorf("not checked: %v", n)
+	}
+	cfg.Policies[0].KillSwitch = config.Ptr(true)
+	if n := healthNeeds(cfg, ""); len(n) != 0 {
+		t.Errorf("checked for nothing: %v", n)
+	}
+	cfg.Policies[0].KillSwitch = nil
+	cfg.Routers = []config.Router{{Key: "k", Name: "Home", Tunnel: "b"}}
+	cfg.Policies[0].Action, cfg.Policies[0].Via = config.ActionVia, "k"
+	if n := healthNeeds(cfg, ""); len(n) != 2 {
+		t.Errorf("the router's tunnel: %v", n)
 	}
 }
