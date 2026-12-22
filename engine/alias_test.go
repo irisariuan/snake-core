@@ -399,6 +399,41 @@ func TestAliasTunnelNeverConnected(t *testing.T) {
 	}
 }
 
+// if: and route: rules count for the alias as for a name: its lookups go
+// where its connections may go, and what blocks only blocks those.
+func TestAliasConditionalRules(t *testing.T) {
+	want := []string{"direct video.example", "tokyo video.example", "tokyo video.example"}
+	for rule, blocked := range map[string]bool{
+		"if:plain.example;then:route:edge.cdn.example": false,
+		"route:**.cdn.example":                         false,
+		"drop[ttl=-1]:edge.cdn.example":                true,
+	} {
+		t.Run(rule, func(t *testing.T) {
+			// Asked through the tunnel, the name leads elsewhere.
+			for _, there := range [][]string{nil, {"198.51.100.41"}} {
+				r := newRig(t, cdnPolicy(func(p *config.Policy) {
+					p.KillSwitch = config.Ptr(true)
+					p.Domains = []string{rule}
+					if blocked {
+						p.Domains = append(p.Domains, "**.cdn.example")
+					}
+				}))
+				dst := "203.0.113.10:443"
+				if there != nil {
+					r.w.dnsVia = map[string][]string{"tokyo video.example": there}
+					dst = "198.51.100.41:443"
+				}
+				if got := askedFor(t, r, "video.example", 3); !slices.Equal(got, want) {
+					t.Errorf("answer %v: asked %v, want %v", there, got, want)
+				}
+				if got, err := r.get(t, dst); blocked && err == nil {
+					t.Errorf("answer %v: not blocked: %q", there, got)
+				}
+			}
+		})
+	}
+}
+
 func query(t *testing.T, name string, typ dnsmessage.Type) []byte {
 	t.Helper()
 	b := dnsmessage.NewBuilder(nil, dnsmessage.Header{ID: 7, RecursionDesired: true})
