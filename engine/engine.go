@@ -1204,7 +1204,7 @@ func (e *Engine) resolve(app config.App, server netip.AddrPort, network string, 
 	via := ""
 	var silent []string // tunnels that were asked and did not answer
 	for _, nt := range r.tuns {
-		target := tunnelResolver(nt.t, r.v, server)
+		target, _ := tunnelResolver(nt.t, r.v, server)
 		if !nt.t.Has(target.Addr()) {
 			continue
 		}
@@ -1229,7 +1229,8 @@ func (e *Engine) resolve(app config.App, server netip.AddrPort, network string, 
 	if app.Device != "" {
 		known = e.deviceNames(app.Device)
 	}
-	if alias != nil {
+	// Not while a tunnel is on its way: it is not its resolver's fault then.
+	if alias != nil && resp != nil && !r.hold && asksAddress(q) {
 		for _, id := range silent {
 			known.avoidTunnel(alias, id, silentLife)
 		}
@@ -1237,9 +1238,10 @@ func (e *Engine) resolve(app config.App, server netip.AddrPort, network string, 
 	// The name itself has no rule, so where the policy allows it, a name
 	// the tunnel's resolver cannot find (one only the network's own
 	// resolver knows) is asked directly, as it was before its alias was
-	// known.
+	// known. (Some resolvers cannot answer newer types: programs do
+	// without those.)
 	if alias != nil && resp != nil && via != "direct" && r.thenDirect {
-		if unknown, failed := unknownName(resp); unknown || failed {
+		if unknown, failed := unknownName(resp); unknown || failed && asksAddress(q) {
 			if d := e.exchange(network, q, func(ctx context.Context) (net.Conn, error) {
 				return e.plat.DialDirect(ctx, network, server)
 			}); d != nil {
@@ -1268,10 +1270,12 @@ func (e *Engine) resolve(app config.App, server netip.AddrPort, network string, 
 	a, ok := parseAnswer(resp)
 	switch {
 	case alias == nil || via == "direct":
-		// The chain is for lookups no policy takes by name: an answer to
-		// one of another app that a policy took, asked elsewhere, does
-		// not change it.
-		known.learnAlias(a, !r.v.Matched || alias != nil)
+		// The chain is for lookups no policy takes by name. One of
+		// another app that a policy took may have been asked elsewhere,
+		// where the name leads elsewhere.
+		if !r.v.Matched || alias != nil {
+			known.learnAlias(a)
+		}
 	case e.sameWay(app, a.chain, r):
 		known.renewAlias(alias)
 	case ok:
@@ -1292,15 +1296,15 @@ func (e *Engine) resolve(app config.App, server netip.AddrPort, network string, 
 }
 
 // tunnelResolver is the resolver to ask through a tunnel: the policy's,
-// else the tunnel's own, else the one the program asked.
-func tunnelResolver(t Tunnel, v decide.Verdict, asked netip.AddrPort) netip.AddrPort {
+// else the tunnel's own, else (named false) the one the program asked.
+func tunnelResolver(t Tunnel, v decide.Verdict, asked netip.AddrPort) (_ netip.AddrPort, named bool) {
 	if a, err := netip.ParseAddr(v.DNSServer); err == nil {
-		return netip.AddrPortFrom(a, 53)
+		return netip.AddrPortFrom(a, 53), true
 	}
 	if d := t.DNS(); len(d) > 0 {
-		return netip.AddrPortFrom(d[0], 53)
+		return netip.AddrPortFrom(d[0], 53), true
 	}
-	return asked
+	return asked, false
 }
 
 // planLookup plans the lookup of name. What the name is an alias (CNAME)
@@ -1315,7 +1319,8 @@ func tunnelResolver(t Tunnel, v decide.Verdict, asked netip.AddrPort) netip.Addr
 // A tunnel is left out when the only resolver to ask through it is one of
 // the local network, which is not there, and, unless the policy has a
 // kill switch, when it could not look the name up lately. With none left
-// the name goes as if its alias were not known.
+// the name goes as if its alias were not known. (Whether a tunnel that is
+// still starting has a resolver is not known: the lookup waits for it.)
 //
 // alias is the chain when it chose the route.
 func (e *Engine) planLookup(app config.App, server netip.AddrPort, name string) (_ route, alias []string) {
@@ -1340,15 +1345,14 @@ func (e *Engine) planLookup(app config.App, server netip.AddrPort, name string) 
 		if r.v.Action != config.ActionTunnel || !r.v.KillSwitch && other {
 			return false
 		}
-		had := len(r.tuns)
+		avoid := func(id string) bool { return !r.v.KillSwitch && time.Now().Before(known.avoid[id]) }
+		had := len(r.tuns) + len(r.held)
+		r.held = slices.DeleteFunc(r.held, avoid)
 		r.tuns = slices.DeleteFunc(r.tuns, func(nt namedTunnel) bool {
-			to := tunnelResolver(nt.t, r.v, server)
-			if !nt.t.Has(to.Addr()) || to == server && config.LocalNetwork(to.Addr()) {
-				return true
-			}
-			return !r.v.KillSwitch && time.Now().Before(known.avoid[nt.id])
+			to, named := tunnelResolver(nt.t, r.v, server)
+			return !nt.t.Has(to.Addr()) || !named && config.LocalNetwork(to.Addr()) || avoid(nt.id)
 		})
-		return had == 0 || len(r.tuns) > 0
+		return had == 0 || len(r.tuns)+len(r.held) > 0
 	}
 	if a := e.plan(f); !use(&a) {
 		return r, nil

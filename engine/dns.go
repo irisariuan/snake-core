@@ -43,6 +43,16 @@ func question(msg []byte) (string, bool) {
 
 func cleanName(s string) string { return strings.ToLower(strings.TrimSuffix(s, ".")) }
 
+// asksAddress reports whether a query is for addresses (A or AAAA).
+func asksAddress(q []byte) bool {
+	var p dnsmessage.Parser
+	if _, err := p.Start(q); err != nil {
+		return false
+	}
+	qu, err := p.Question()
+	return err == nil && (qu.Type == dnsmessage.TypeA || qu.Type == dnsmessage.TypeAAAA)
+}
+
 // answer is what a DNS response says about its question.
 type answer struct {
 	chain []string // queried name, then CNAME targets in order

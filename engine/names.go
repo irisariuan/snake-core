@@ -101,24 +101,19 @@ func (n *names) add(addr netip.Addr, chain []string, ttl time.Duration) {
 }
 
 // learnAlias keeps the CNAME chain of an answer. An answer with addresses
-// and no CNAME says the name has none (any more). Without replace only a
-// name that has no chain yet is learned.
-func (n *names) learnAlias(a answer, replace bool) {
+// and no CNAME says the name has none (any more).
+func (n *names) learnAlias(a answer) {
 	if len(a.chain) == 0 || len(a.chain) == 1 && len(a.addrs) == 0 {
 		return
 	}
 	name := a.chain[0]
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	old, ok := n.aliases[name]
-	if ok && !replace && !n.now().After(old.exp) {
-		return
-	}
 	if len(a.chain) == 1 {
 		delete(n.aliases, name)
 		return
 	}
-	n.setAliasLocked(name, aliasEntry{a.chain, n.now().Add(aliasLife), old.avoid})
+	n.setAliasLocked(name, aliasEntry{a.chain, n.now().Add(aliasLife), n.aliases[name].avoid})
 }
 
 // renewAlias keeps the chain for its next lookups; a name not known yet

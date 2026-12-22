@@ -214,7 +214,7 @@ func TestAliasUnknownForDevice(t *testing.T) {
 // for a while.
 func TestAliasTunnelWithoutResolver(t *testing.T) {
 	r := newRig(t, cdnPolicy(func(p *config.Policy) { p.Tunnels, p.KillSwitch = []string{"nyc"}, config.Ptr(true) }))
-	r.e.names.learnAlias(answer{chain: []string{"video.example", "edge.cdn.example"}}, true)
+	r.e.names.learnAlias(answer{chain: []string{"video.example", "edge.cdn.example"}})
 	for server, want := range map[string]string{"192.168.1.1:53": "direct", "8.8.8.8:53": "nyc"} {
 		rt, _ := r.e.planLookup(config.App{}, netip.MustParseAddrPort(server), "video.example")
 		got := rt.via
@@ -246,6 +246,91 @@ func TestAliasTunnelWithoutResolver(t *testing.T) {
 	r.e.names.mu.Unlock()
 	if got := askedFor(t, r, "video.example", 1); !slices.Equal(got, []string{"tokyo video.example"}) {
 		t.Errorf("later: asked %v", got)
+	}
+}
+
+// A tunnel that is on its way is not left out afterwards, and one known
+// not to know the name is not waited for.
+func TestAliasWhileTunnelStarts(t *testing.T) {
+	r := newRig(t, cdnPolicy(nil))
+	r.e.HoldTimeout = 200 * time.Millisecond
+	server := netip.MustParseAddrPort("8.8.8.8:53")
+	q := query(t, "video.example", dnsmessage.TypeA)
+	ask := func() []string {
+		r.w.mu.Lock()
+		r.w.asked = nil
+		r.w.mu.Unlock()
+		r.e.resolve(config.App{}, server, "udp", q)
+		return r.w.asked
+	}
+	set := func(down bool) {
+		r.w.mu.Lock()
+		r.w.down["tokyo"] = down
+		r.w.mu.Unlock()
+		w := map[string]time.Time{}
+		if down {
+			w["tokyo"] = time.Time{}
+		}
+		r.e.SetWaiting(w)
+	}
+	ask()
+	set(true)
+	for range 2 {
+		if got := ask(); len(got) != 0 {
+			t.Errorf("while the tunnel reconnects: asked %v", got)
+		}
+	}
+	set(false)
+	if got := ask(); !slices.Equal(got, []string{"tokyo video.example"}) {
+		t.Errorf("back: asked %v", got)
+	}
+
+	r.e.names.avoidTunnel([]string{"video.example", "edge.cdn.example"}, "tokyo", unknownLife)
+	r.e.mu.Lock()
+	delete(r.e.tunnels, "tokyo")
+	r.e.mu.Unlock()
+	set(true)
+	if got := ask(); !slices.Equal(got, []string{"direct video.example"}) {
+		t.Errorf("name unknown to the starting tunnel: asked %v", got)
+	}
+}
+
+// The tunnel's resolver may have the same address as the local one.
+func TestAliasSameResolverAddress(t *testing.T) {
+	r := newRig(t, cdnPolicy(nil))
+	askedFor(t, r, "video.example", 1)
+	if rt, _ := r.e.planLookup(config.App{}, netip.MustParseAddrPort("10.64.0.1:53"), "video.example"); len(rt.tuns) != 1 {
+		t.Errorf("route %+v", rt)
+	}
+}
+
+// What another app's lookup found elsewhere is not this app's alias.
+func TestAliasNotFromPolicyLookup(t *testing.T) {
+	r := newRig(t, []config.Policy{
+		{ID: 1, Name: "a", Enabled: true, Tunnels: []string{"nyc"}, Apps: []string{"/bin/a"}},
+		{ID: 2, Name: "b", Enabled: true, Tunnels: []string{"tokyo"}, Domains: []string{"**.cdn.example"}},
+	})
+	r.w.dns["video.example"] = []string{"198.51.100.30"}
+	r.w.dnsVia = map[string][]string{"nyc video.example": {"edge.cdn.example"}}
+	r.e.resolve(config.App{Path: "/bin/a"}, netip.MustParseAddrPort("8.8.8.8:53"), "udp", query(t, "video.example", dnsmessage.TypeA))
+	want := []string{"direct video.example", "direct video.example"}
+	if got := askedFor(t, r, "video.example", 2); !slices.Equal(got, want) {
+		t.Errorf("asked %v", got)
+	}
+}
+
+// A resolver that cannot answer a newer type still answers addresses.
+func TestAliasOtherTypeFails(t *testing.T) {
+	r := newRig(t, cdnPolicy(nil))
+	askedFor(t, r, "video.example", 1)
+	r.w.dnsVia = map[string][]string{"tokyo video.example": {"SERVFAIL"}}
+	r.e.resolve(config.App{}, netip.MustParseAddrPort("8.8.8.8:53"), "udp", query(t, "video.example", dnsmessage.TypeHTTPS))
+	r.w.dnsVia = nil
+	if slices.Contains(r.w.asked[1:], "direct video.example") {
+		t.Errorf("asked %v", r.w.asked)
+	}
+	if got := askedFor(t, r, "video.example", 1); !slices.Equal(got, []string{"tokyo video.example"}) {
+		t.Errorf("address: asked %v", got)
 	}
 }
 
@@ -322,21 +407,21 @@ func TestAliasStore(t *testing.T) {
 	n.now = func() time.Time { return now }
 	addr := []netip.Addr{netip.MustParseAddr("203.0.113.1")}
 	for i := range 10 {
-		n.learnAlias(answer{chain: []string{fmt.Sprintf("n%d.example", i), "edge.example"}}, true)
+		n.learnAlias(answer{chain: []string{fmt.Sprintf("n%d.example", i), "edge.example"}})
 	}
 	if len(n.aliases) != 3 || n.alias("n9.example").chain == nil {
 		t.Errorf("kept %v", n.aliases)
 	}
 	// No addresses and no CNAME (an error, or no such record): says nothing.
-	n.learnAlias(answer{chain: []string{"n9.example"}}, true)
+	n.learnAlias(answer{chain: []string{"n9.example"}})
 	if n.alias("n9.example").chain == nil {
 		t.Error("forgotten after an empty answer")
 	}
-	n.learnAlias(answer{chain: []string{"n9.example"}, addrs: addr}, true)
+	n.learnAlias(answer{chain: []string{"n9.example"}, addrs: addr})
 	if n.alias("n9.example").chain != nil {
 		t.Error("kept although the name has no alias now")
 	}
-	n.learnAlias(answer{chain: []string{"m.example", "edge.example"}}, true)
+	n.learnAlias(answer{chain: []string{"m.example", "edge.example"}})
 	now = now.Add(aliasLife + time.Second)
 	if n.alias("m.example").chain != nil {
 		t.Error("kept past its life")
