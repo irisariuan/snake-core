@@ -336,7 +336,7 @@ func (j *Joining) prove(v Verdict) error {
 	case errors.Is(err, pair.ErrWrongIcons):
 		return fmt.Errorf("the icons differ from those of the %s: start again there and enter its new ones. If it still shows the same icons, something else answered in its place: pair on a network you trust", j.other)
 	default:
-		return fmt.Errorf("the %s stopped waiting: start again there", j.other)
+		return fmt.Errorf("the connection to the %s ended: connect again, and if it no longer waits, start again there", j.other)
 	}
 }
 
