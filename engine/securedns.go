@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"net"
 	"net/http"
 	"net/netip"
@@ -179,6 +180,8 @@ var (
 	errNotReached = errors.New("not reached")
 	// errRefused: the server answered, but not with an answer.
 	errRefused = errors.New("the encrypted DNS server refused the lookup")
+	// errNoWay: the tunnel is up, but not for the server's address.
+	errNoWay = errors.New("the tunnel does not lead to the encrypted DNS server")
 )
 
 // exchange asks q and returns the answer.
@@ -191,11 +194,7 @@ func (c *secureClient) exchange(ctx context.Context, q []byte) ([]byte, error) {
 	start := time.Now()
 	c.mu.Lock()
 	c.used = start
-	kept := len(c.conns) > 0
 	c.mu.Unlock()
-	if !kept {
-		return c.ask(ctx, q)
-	}
 	dead := time.AfterFunc(c.quiet, func() {
 		if c.heard.Load() < start.UnixNano() {
 			c.closeBefore(start)
@@ -203,21 +202,28 @@ func (c *secureClient) exchange(ctx context.Context, q []byte) ([]byte, error) {
 	})
 	resp, err := c.ask(ctx, q)
 	dead.Stop()
-	if err == nil || ctx.Err() != nil || errors.Is(err, errRefused) || errors.Is(err, errNotReached) {
+	if err == nil || ctx.Err() != nil || works(err) || errors.Is(err, errNotReached) {
 		return resp, err
 	}
-	// The kept connection was dead, or the server closed it just now.
+	// The connection ended under the lookup: it was dead, or the server
+	// closed it just now.
 	return c.ask(ctx, q)
+}
+
+// works reports whether err is of a server that was reached, so that the
+// tunnel is not to blame.
+func works(err error) bool {
+	var cert *tls.CertificateVerificationError
+	return errors.Is(err, errRefused) || errors.As(err, &cert)
 }
 
 // secureError is what the activity says of a lookup that failed.
 func secureError(err error) string {
-	var cert *tls.CertificateVerificationError
 	switch {
-	case errors.As(err, &cert):
+	case errors.Is(err, errRefused), errors.Is(err, errNoWay):
+		return err.Error()
+	case works(err):
 		return "the encrypted DNS server's certificate is not valid for its name"
-	case errors.Is(err, errRefused):
-		return errRefused.Error()
 	}
 	return "the encrypted DNS server did not answer"
 }
@@ -427,7 +433,7 @@ func (d *doh) ask(ctx context.Context, q []byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if resp.StatusCode != http.StatusOK || resp.Header.Get("Content-Type") != "application/dns-message" || len(b) < 12 {
+	if kind, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type")); resp.StatusCode != http.StatusOK || kind != "application/dns-message" || len(b) < 12 {
 		return nil, errRefused
 	}
 	copy(b, q[:2])

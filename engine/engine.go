@@ -1285,23 +1285,30 @@ func (e *Engine) answer(ctx context.Context, app config.App, server netip.AddrPo
 	var resp []byte
 	via, asked := "", netip.AddrPort{}
 	var silent []string // tunnels that were asked and did not answer
-	var failed error    // of the encrypted DNS server, though a tunnel reached it
+	// failed is why the policy's encrypted DNS server was not asked,
+	// though it has a tunnel that works.
+	var failed error
+	secure := r.v.Encrypted.Over != ""
 	for _, nt := range r.tuns {
 		if ctx.Err() != nil {
 			break
 		}
 		target, _ := tunnelResolver(nt.t, r.v, server)
 		if !nt.t.Has(target.Addr()) {
+			if secure && failed == nil {
+				failed, via = errNoWay, nt.id
+			}
 			continue
 		}
 		asked = target
-		if r.v.Encrypted.Over != "" {
+		if secure {
 			var err error
-			if resp, err = e.secure.client(nt.t, r.v.Encrypted).exchange(ctx, q); err != nil && !errors.Is(err, errNotReached) {
-				// Not the tunnel's fault.
-				e.noteUse(nt.id, nil)
+			if resp, err = e.secure.client(nt.t, r.v.Encrypted).exchange(ctx, q); err != nil {
 				failed, via = err, nt.id
-				continue
+				if works(err) {
+					e.noteUse(nt.id, nil)
+					continue
+				}
 			}
 		} else {
 			resp = e.exchange(ctx, network, q, func(ctx context.Context) (net.Conn, error) {
@@ -1319,8 +1326,13 @@ func (e *Engine) answer(ctx context.Context, app config.App, server netip.AddrPo
 	if app.Device != "" && e.isClient(server.Addr()) {
 		return nil, Record{} // since the check above
 	}
-	// Not unencrypted while a tunnel works and only the encrypted server
-	// does not: nobody would notice.
+	// Not unencrypted while a tunnel is up: else whoever stops the
+	// encrypted lookups behind its exit gets to read them, and nobody
+	// notices. One that died is found by the checks (SetHealth), which a
+	// failed lookup hastens.
+	if failed != nil && e.allDead(r.tuns) {
+		failed, via = nil, ""
+	}
 	if resp == nil && (r.via == "direct" || r.thenDirect) && failed == nil && ctx.Err() == nil {
 		asked = server
 		resp = e.exchange(ctx, network, q, func(ctx context.Context) (net.Conn, error) {
@@ -1347,8 +1359,8 @@ func (e *Engine) answer(ctx context.Context, app config.App, server netip.AddrPo
 	// the tunnel's resolver cannot find (one only the network's own
 	// resolver knows) is asked directly, as it was before its alias was
 	// known. (Some resolvers cannot answer newer types: programs do
-	// without those.)
-	if alias != nil && resp != nil && via != "direct" && r.thenDirect {
+	// without those.) Not where the policy wants its lookups encrypted.
+	if alias != nil && resp != nil && via != "direct" && r.thenDirect && !secure {
 		if unknown, failed := unknownName(resp); unknown || failed && asksAddress(q) {
 			if d := e.exchange(ctx, network, q, func(ctx context.Context) (net.Conn, error) {
 				return e.plat.DialDirect(ctx, network, server)

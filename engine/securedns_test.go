@@ -43,6 +43,7 @@ type secureServer struct {
 	dead  atomic.Bool   // connections open now bring nothing any more
 	long  atomic.Int32  // bytes to add to each answer
 	bad   atomic.Bool   // HTTP: an error page
+	mute  atomic.Bool   // nobody answers the dial
 	hold  chan struct{} // first lookup "slow.example" waits for it
 }
 
@@ -155,6 +156,10 @@ func (t *secureTunnel) DialContext(ctx context.Context, network, address string)
 	t.w.askedAt = append(t.w.askedAt, t.id+" "+address)
 	t.w.mu.Unlock()
 	t.s.conns.Add(1)
+	if t.s.mute.Load() {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
 	ln := t.s.hts.Listener
 	if to.Port() == 853 {
 		ln = t.s.dotLn
@@ -295,9 +300,40 @@ func TestEncryptedLookupFails(t *testing.T) {
 	if rec := q(r); rec.Via != "tokyo" || !strings.Contains(rec.Error, "certificate") || len(rec.Answers) != 0 {
 		t.Errorf("wrong name: %+v", rec)
 	}
+	// Somebody behind the exit stops port 853, or the tunnel does not
+	// lead there: the tunnel is up, so nothing goes out readable.
 	r.w.down["tokyo"] = true
+	if rec := q(r); rec.Via != "tokyo" || !strings.Contains(rec.Error, "did not answer") {
+		t.Errorf("not reached: %+v", rec)
+	}
+	if r.e.use["tokyo"].Failed.IsZero() {
+		t.Error("the tunnel's check is not hastened")
+	}
+	tun := r.e.tunnels["tokyo"]
+	r.e.SetHealth(map[string]Health{"tokyo": {Of: tun, Dead: true}}, nil)
 	if rec := q(r); rec.Via != "direct" || rec.Error != "" {
-		t.Errorf("tunnel down, no kill switch: %+v", rec)
+		t.Errorf("nothing answers through the tunnel, no kill switch: %+v", rec)
+	}
+	r, _ = secureRig(t, config.Leak{DNSServer: "2001:db8::53", DNSProtocol: config.DNSOverTLS, DNSTLSName: "dns.example"}, false)
+	if rec := q(r); rec.Via != "tokyo" || rec.Error != errNoWay.Error() {
+		t.Errorf("no way there: %+v", rec)
+	}
+	// Several at once, and nobody answers the dial.
+	for _, over := range []string{config.DNSOverTLS, config.DNSOverHTTPS} {
+		r, s := secureRig(t, config.Leak{DNSServer: "192.0.2.53", DNSProtocol: over, DNSTLSName: "dns.example"}, false)
+		s.mute.Store(true)
+		var wg sync.WaitGroup
+		for range 3 {
+			wg.Go(func() {
+				if rec := q(r); rec.Via != "tokyo" || rec.Error == "" {
+					t.Errorf("no answer to the dial: %+v", rec)
+				}
+			})
+		}
+		wg.Wait()
+		if r.e.use["tokyo"].Failed.IsZero() {
+			t.Error("the tunnel's check is not hastened")
+		}
 	}
 	r, s := secureRig(t, config.Leak{DNSServer: "192.0.2.53", DNSProtocol: config.DNSOverHTTPS, DNSTLSName: "dns.example"}, true)
 	s.bad.Store(true)
