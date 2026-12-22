@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"sync"
 	"time"
@@ -272,11 +273,9 @@ func (d *Daemon) asnClient(ctx context.Context) *http.Client {
 				if err != nil {
 					return nil, err
 				}
-				// A stub on this computer (127.0.0.53) is asked by the
-				// system: a policy's tunnel cannot reach it.
-				server, ok := d.serverResolver()
-				if _, phone := d.sys.(platform.ResolverSource); phone && !ok {
-					return nil, errors.New("this network has no resolver")
+				server, err := d.ownResolver(runtime.GOOS)
+				if err != nil {
+					return nil, err
 				}
 				c, err := d.eng.DialOwn(dctx, server, host, uint16(pn))
 				if err != nil {
@@ -292,6 +291,29 @@ func (d *Daemon) asnClient(ctx context.Context) *http.Client {
 			return nil
 		},
 	}
+}
+
+// ownResolver is the resolver to ask for a lookup of the helper's own; the
+// zero one: let the system look the name up.
+func (d *Daemon) ownResolver(goos string) (netip.AddrPort, error) {
+	if server, ok := d.serverResolver(); ok {
+		return server, nil
+	}
+	// A link-local one, which the apps' lookups go to as well.
+	if rs, ok := d.sys.(platform.ResolverSource); ok {
+		for _, a := range rs.Resolvers() {
+			if a = a.Unmap(); a.IsValid() && !a.IsLoopback() && !a.IsUnspecified() {
+				return netip.AddrPortFrom(a, 53), nil
+			}
+		}
+	}
+	// On phones the system's lookups for this app can go around the
+	// capture. On computers they are captured like any program's, and
+	// only the system reaches a stub on this computer (127.0.0.53).
+	if goos == "android" || goos == "ios" {
+		return netip.AddrPort{}, errors.New("this network has no resolver")
+	}
+	return netip.AddrPort{}, nil
 }
 
 // endingConn is a connection that something else may close; stop ends

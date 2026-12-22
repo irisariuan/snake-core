@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/irisariuan/snake-core/config"
+	"github.com/irisariuan/snake-core/platform"
 )
 
 // The lists of asn: rules are downloaded, used and kept, and what is
@@ -122,5 +123,49 @@ func TestASNAgain(t *testing.T) {
 	}
 	if _, err := l.download(64500, http.DefaultClient); err != nil {
 		t.Errorf("said twice: %v", err)
+	}
+}
+
+type listSys struct {
+	fakeSys
+	list []netip.Addr
+}
+
+func (s listSys) Resolvers() []netip.Addr { return s.list }
+
+// winSys has the adapter's own resolver address, and knows no real one.
+type winSys struct{ fakeSys }
+
+func (winSys) RealResolver(a netip.AddrPort) netip.AddrPort { return a }
+
+func TestOwnResolver(t *testing.T) {
+	ips := func(s ...string) (out []netip.Addr) {
+		for _, a := range s {
+			out = append(out, netip.MustParseAddr(a))
+		}
+		return out
+	}
+	for _, tc := range []struct {
+		goos, want string // "": the system's
+		sys        platform.System
+	}{
+		{"android", "192.0.2.1:53", listSys{list: ips("fe80::1%wlan0", "192.0.2.1")}},
+		{"android", "[fe80::1%wlan0]:53", listSys{list: ips("127.0.0.1", "fe80::1%wlan0")}},
+		{"android", "none", listSys{}},
+		{"ios", "none", listSys{list: ips("127.0.0.1")}},
+		{"darwin", "", listSys{}},
+		{"windows", "", winSys{}},
+	} {
+		d := &Daemon{sys: tc.sys}
+		server, err := d.ownResolver(tc.goos)
+		got := ""
+		if err != nil {
+			got = "none"
+		} else if server.IsValid() {
+			got = server.String()
+		}
+		if got != tc.want {
+			t.Errorf("%s %+v: %q, want %q", tc.goos, tc.sys, got, tc.want)
+		}
 	}
 }
