@@ -363,6 +363,9 @@ func (e *Engine) resolver(dst netip.AddrPort) (netip.AddrPort, bool) {
 type RouterRoute struct {
 	// Name of the router's policy.
 	Name string
+	// TunnelName is the name of the tunnel picked in that policy, ""
+	// when the connections go by the policy's own.
+	TunnelName string
 	// Mark is put on each connection. The zero Mark means the router
 	// does not offer the policy (any more): the kill switch decides.
 	Mark func(dst netip.AddrPort) (tag.Mark, error)
@@ -371,6 +374,15 @@ type RouterRoute struct {
 	// against the router's way (race.go). Its Has is false while it is
 	// not connected.
 	Direct Tunnel
+}
+
+// RouteKey is the key of a route in SetHome: the router policy's name and
+// the tunnel picked in it, "" for none.
+func RouteKey(policy, tunnel string) string {
+	if tunnel == "" {
+		return policy
+	}
+	return policy + "\x00" + tunnel
 }
 
 // SetAwayDirect gives, per policy id, a direct path to race against the
@@ -384,7 +396,7 @@ func (e *Engine) SetAwayDirect(m map[int]Tunnel) {
 
 // SetHome says on which saved router's network the device is (its key,
 // "" for none) and how to reach that router's policies the device's
-// policies use there (by the router policy's name). Each policy does
+// policies use there (by RouteKey). Each policy does
 // what it says for that place.
 func (e *Engine) SetHome(at string, routes map[string]RouterRoute) {
 	e.mu.Lock()
@@ -601,11 +613,12 @@ func (e *Engine) plan(f decide.Flow) route {
 	case config.ActionBlock:
 		r.via = "block"
 	case config.ActionRouter:
-		rr, ok := e.home[v.RouterPolicy]
+		rr, ok := e.home[RouteKey(v.RouterPolicy, v.RouterTunnel)]
 		switch {
 		case ok && rr.Mark != nil:
 			r.router = &rr
 			r.via = "router:" + rr.Name
+			r.v.RouterTunnelName = rr.TunnelName
 			r.direct, r.directName = rr.Direct, raceName(rr.Direct, rr.Name)
 		case v.KillSwitch:
 			r.via = "block"

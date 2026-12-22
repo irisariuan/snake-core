@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"sync"
 	"time"
 
 	"github.com/irisariuan/snake-core/config"
@@ -274,6 +275,8 @@ func (d *Daemon) homeFor(cfg *config.Config, seen *seenRouter, problem string) (
 	for _, p := range h.Info.Policies {
 		offered[p.Name] = p
 	}
+	used := map[string]directSpec{}
+	var again sync.Once // per look: a router that keeps refusing is not asked all the time
 	// The router policies the policies use on this router's network.
 	routes := map[string]engine.RouterRoute{}
 	missing := map[string]bool{}
@@ -282,24 +285,28 @@ func (d *Daemon) homeFor(cfg *config.Config, seen *seenRouter, problem string) (
 		on := cfg.On(p, prof)
 		p = cfg.Effective(p)
 		pl := cfg.PlaceOf(p, saved.Key)
-		want := pl.RouterPolicy
+		want, key := pl.RouterPolicy, engine.RouteKey(pl.RouterPolicy, pl.RouterTunnel)
 		if !on || pl.Action != config.PlaceRouterPolicy {
 			continue
 		}
-		if _, done := routes[want]; done {
+		if _, done := routes[key]; done {
 			continue
 		}
 		rp, ok := offered[want]
 		rr := engine.RouterRoute{Name: want}
+		// A tunnel the router does not let devices pick (any more): the
+		// router's policy chooses, as without a pick.
+		rp, name, picked := rp.Pick(pl.RouterTunnel)
+		rr.TunnelName = name
 		switch {
 		case !ok:
 			if !missing[want] {
 				missing[want] = true
 				st.Missing = append(st.Missing, want)
 			}
-		case marking == "tag":
+		case marking == "tag" && !picked:
 			rr.Mark = func(netip.AddrPort) (tag.Mark, error) { return tag.Mark{DSCP: rp.Tag}, nil }
-		case marking == "register":
+		case marking != "":
 			rr.Mark = func(dst netip.AddrPort) (tag.Mark, error) {
 				// The router learns the device's address from the
 				// request, which goes over IPv4.
@@ -307,11 +314,20 @@ func (d *Daemon) homeFor(cfg *config.Config, seen *seenRouter, problem string) (
 					return tag.Mark{}, errors.New("IPv6 connections cannot be registered with the router")
 				}
 				return tag.Mark{Register: func(_ context.Context, proto string, port int, to netip.AddrPort) error {
-					return cl.Register(rp.ID, proto, port, to.Addr())
+					err := cl.Register(rp.ID, proto, port, to.Addr())
+					if err != nil {
+						// The policy or the picked tunnel may be gone:
+						// look now, not only at the next turn.
+						again.Do(d.kickHome)
+					}
+					return err
 				}}, nil
 			}
 		}
-		routes[want] = rr
+		routes[key] = rr
+		if ok {
+			used[key] = directSpec{router: saved.Key, routerName: saved.Name, policy: rp, tunnel: pl.RouterTunnel, tunnelName: name, client: cl}
+		}
 	}
 	if marking == "" && len(routes) > 0 {
 		st.Error = "the router sees neither tagged packets from this device nor can connections be registered"
@@ -319,7 +335,7 @@ func (d *Daemon) homeFor(cfg *config.Config, seen *seenRouter, problem string) (
 	if len(st.Missing) > 0 {
 		st.Error = fmt.Sprintf("the router does not offer: %v", st.Missing)
 	}
-	return st, routes, &homeRouter{key: saved.Key, name: saved.Name, client: cl, offered: offered}
+	return st, routes, &homeRouter{key: saved.Key, client: cl, used: used}
 }
 
 // setLocalLocked tells the snakey tunnel that ends at the router this

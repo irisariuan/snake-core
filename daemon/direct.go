@@ -45,6 +45,10 @@ type DirectStatus struct {
 	Router       string `json:"router"`        // saved router's key
 	RouterName   string `json:"router_name"`   // and its name
 	RouterPolicy string `json:"router_policy"` // the router's policy
+	// RouterTunnel is the tunnel picked in that policy, by id, and
+	// RouterTunnelName its name while the router uses it for the pick.
+	RouterTunnel     string `json:"router_tunnel,omitempty"`
+	RouterTunnelName string `json:"router_tunnel_name,omitempty"`
 	// Away: asked through the device's tunnel to the router.
 	Away bool `json:"away,omitempty"`
 	// State: "asking" (for a pass), "connecting", "up" or "waiting"
@@ -63,13 +67,15 @@ type DirectStatus struct {
 type directSpec struct {
 	router     string // saved router's key
 	routerName string
-	policy     router.Policy
+	policy     router.Policy // as picked (router.Policy.Pick)
+	tunnel     string        // the pick, "" for none
+	tunnelName string
 	away       bool
 	client     *router.Client
 }
 
 func (s directSpec) key() string {
-	k := s.router + "\x00" + s.policy.Name
+	k := s.router + "\x00" + engine.RouteKey(s.policy.Name, s.tunnel)
 	if s.away {
 		k += "\x00away"
 	}
@@ -225,7 +231,10 @@ func (d *Daemon) Directs() []DirectStatus {
 		if out[i].RouterName != out[j].RouterName {
 			return out[i].RouterName < out[j].RouterName
 		}
-		return out[i].RouterPolicy < out[j].RouterPolicy
+		if out[i].RouterPolicy != out[j].RouterPolicy {
+			return out[i].RouterPolicy < out[j].RouterPolicy
+		}
+		return out[i].RouterTunnel < out[j].RouterTunnel
 	})
 	return out
 }
@@ -288,11 +297,11 @@ func (p *directPath) update(s directSpec) {
 }
 
 // RaceName names the path in the engine's race statistics: one per
-// router, router policy and place.
+// router, router policy, picked tunnel and place.
 func (p *directPath) RaceName() string {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	n := p.spec.router + "/" + p.spec.policy.Name
+	n := p.spec.router + "/" + engine.RouteKey(p.spec.policy.Name, p.spec.tunnel)
 	if p.spec.away {
 		n += "/away"
 	}
@@ -304,7 +313,8 @@ func (p *directPath) stop() { p.cancel() }
 func (p *directPath) status() DirectStatus {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	st := DirectStatus{Router: p.spec.router, RouterName: p.spec.routerName, RouterPolicy: p.spec.policy.Name, Away: p.spec.away,
+	st := DirectStatus{Router: p.spec.router, RouterName: p.spec.routerName, RouterPolicy: p.spec.policy.Name,
+		RouterTunnel: p.spec.tunnel, RouterTunnelName: p.spec.tunnelName, Away: p.spec.away,
 		State: p.state, Error: p.err}
 	if p.state == "up" && p.tun != nil {
 		st.Protocol, st.Since = p.tun.Protocol(), p.since
@@ -533,12 +543,10 @@ func (d *Daemon) lookDirect(ctx context.Context, cfg *config.Config, home *homeR
 	var want []directSpec
 	var away []awayDirect
 	if home != nil {
-		for name, rr := range routes {
-			rp, ok := home.offered[name]
-			if !ok || !rp.Direct || rr.Mark == nil {
-				continue
+		for key, rr := range routes {
+			if s, ok := home.used[key]; ok && s.policy.Direct && rr.Mark != nil {
+				want = append(want, s)
 			}
-			want = append(want, directSpec{router: home.key, routerName: home.name, policy: rp, client: home.client})
 		}
 	} else {
 		away = d.awayDirects(ctx, cfg)
@@ -548,11 +556,11 @@ func (d *Daemon) lookDirect(ctx context.Context, cfg *config.Config, home *homeR
 	}
 	paths := d.setDirects(want)
 	if home != nil {
-		for name, rr := range routes {
-			if rp, ok := home.offered[name]; ok {
-				if p := paths[directSpec{router: home.key, policy: rp}.key()]; p != nil {
+		for key, rr := range routes {
+			if s, ok := home.used[key]; ok {
+				if p := paths[s.key()]; p != nil {
 					rr.Direct = p
-					routes[name] = rr
+					routes[key] = rr
 				}
 			}
 		}
@@ -577,9 +585,9 @@ type awayDirect struct {
 
 // homeRouter is the saved router the device is at.
 type homeRouter struct {
-	key, name string
-	client    *router.Client
-	offered   map[string]router.Policy
+	key    string
+	client *router.Client
+	used   map[string]directSpec // the direct path of each route, by its key
 }
 
 // awayDirects: away from home, each policy that hands its connections
@@ -590,6 +598,7 @@ func (d *Daemon) awayDirects(ctx context.Context, cfg *config.Config) (out []awa
 	type use struct {
 		router string
 		rp     string
+		tunnel string
 		policy int
 	}
 	var uses []use
@@ -606,7 +615,7 @@ func (d *Daemon) awayDirects(ctx context.Context, cfg *config.Config) (out []awa
 		if at.Action != config.PlaceRouterPolicy || at.RouterPolicy == "" {
 			continue
 		}
-		uses = append(uses, use{pl.Via, at.RouterPolicy, p.ID})
+		uses = append(uses, use{pl.Via, at.RouterPolicy, at.RouterTunnel, p.ID})
 	}
 	if len(uses) == 0 {
 		return nil
@@ -650,11 +659,12 @@ func (d *Daemon) awayDirects(ctx context.Context, cfg *config.Config) (out []awa
 	}
 	for _, u := range uses {
 		rp, ok := looked[u.router][u.rp]
+		rp, name, _ := rp.Pick(u.tunnel)
 		if !ok || !rp.Direct {
 			continue
 		}
 		saved, _ := cfg.SavedRouter(u.router)
-		out = append(out, awayDirect{directSpec{router: u.router, routerName: saved.Name, policy: rp, away: true, client: clients[u.router]}, u.policy})
+		out = append(out, awayDirect{directSpec{router: u.router, routerName: saved.Name, policy: rp, tunnel: u.tunnel, tunnelName: name, away: true, client: clients[u.router]}, u.policy})
 	}
 	return out
 }
