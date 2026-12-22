@@ -257,6 +257,8 @@ jobs:
           export CGO_LDFLAGS="-L$P/lib -L$P/opt/openssl@3/lib"
           sudo env "PATH=$PATH" "CGO_CXXFLAGS=$CGO_CXXFLAGS" "CGO_LDFLAGS=$CGO_LDFLAGS" SNAKE_TEST_OPENVPN=/tmp/openvpn \
             go test -tags openvpn3 -count=1 -v -run TestRealServer ./ovpnsrv
+      - name: clients outside the local networks
+        run: sudo env "PATH=$PATH" sh test/e2e-darwin-ovpn-server.sh /tmp/openvpn
 
   windows:
     # The helper for real on Windows: Wintun adapter, routes, sockets
