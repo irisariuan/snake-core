@@ -241,6 +241,12 @@ func New(c *config.Config, asn ASNPrefixes) *Engine {
 		}
 		own := p.Enabled
 		p = c.Effective(p)
+		if e.dot == config.BlockNever && !p.Leak.OwnDoT {
+			p.Leak.BlockDoT = nil
+		}
+		if e.doh == config.BlockNever && !p.Leak.OwnDoH {
+			p.Leak.BlockDoH = nil
+		}
 		pol := policy{p: p, own: own}
 		limited := false
 		tagged := map[string][]config.AppRule{}
@@ -444,9 +450,47 @@ func inNets(nets []netRule, a netip.Addr) (string, bool) {
 // Decide returns where the flow goes. A flow no policy matches goes out
 // directly (Matched false).
 func (e *Engine) Decide(f Flow) Verdict {
-	if rule := e.encryptedDNS(f); rule != "" {
-		return Verdict{Action: config.ActionBlock, Rule: rule, Matched: true, PolicyName: "Encrypted DNS (all apps)"}
+	wide := e.encryptedDNS(f)
+	if wide == "" {
+		return e.decide(f, &wide)
 	}
+	// Nothing is remembered of a connection that does not open.
+	ask := f
+	ask.Opening = false
+	v := e.decide(ask, &wide)
+	switch {
+	case v.Action == config.ActionBlock:
+		return v
+	case wide != "":
+		return Verdict{Action: config.ActionBlock, Rule: wide, Matched: true, PolicyName: allApps}
+	case f.Opening:
+		return e.decide(f, &wide)
+	}
+	return v
+}
+
+// allApps is what the records name as the policy of what the device-wide
+// encrypted DNS settings refuse.
+const allApps = "Encrypted DNS (all apps)"
+
+// allows reports whether the policy itself lets through what the
+// device-wide setting named by rule refuses.
+func (p *policy) allows(rule string) bool {
+	l := &p.p.Leak
+	switch rule {
+	case "dns:dot":
+		return l.OwnDoT && l.BlockDoT != nil && !*l.BlockDoT
+	case "dns:doh":
+		return l.OwnDoH && l.BlockDoH != nil && !*l.BlockDoH
+	}
+	return false
+}
+
+// decide is Decide by the policies alone. wide is the device-wide rule
+// that refuses the flow; it is cleared when a policy allows the flow. A
+// policy that names apps speaks for all their connections, one that names
+// none only for those it takes: it would open every app's otherwise.
+func (e *Engine) decide(f Flow, wide *string) Verdict {
 	prof, _ := e.cfg.ProfileAt(f.At)
 	for i := range e.pols {
 		p := &e.pols[i]
@@ -460,32 +504,44 @@ func (e *Engine) Decide(f Flow) Verdict {
 		}
 		pl := e.cfg.PlaceOf(p.p, f.At)
 		tunnelled := pl.Action == config.ActionTunnel || pl.Action == config.ActionVia
-		if rule := p.leak(f, tunnelled, e.dot != config.BlockNever, e.doh != config.BlockNever); rule != "" {
+		if rule := p.leak(f, tunnelled); rule != "" {
 			return e.verdict(p, f, config.Place{Action: config.ActionBlock}, rule)
 		}
-		switch rule, what := matchDests(p.p.ID, dests, f); what {
-		case foundLeave:
-			// A later policy can still match it.
-			continue
-		case foundDrop:
+		allows := *wide != "" && p.allows(*wide)
+		if allows && plain && len(p.apps) > 0 {
+			*wide = ""
+		}
+		rule, what := p.takes(dests, plain, f)
+		if what == foundDrop {
 			return e.verdict(p, f, config.Place{Action: config.ActionBlock}, rule)
-		case foundRoute:
+		}
+		if what == foundRoute {
+			if allows {
+				*wide = ""
+			}
 			return e.verdict(p, f, pl, rule)
 		}
-		if !plain {
-			continue
-		}
-		// Apps only: the whole app.
-		if len(p.apps) > 0 && !p.routes && !p.p.AllTraffic {
-			return e.verdict(p, f, pl, "app")
-		}
-		// Everything else, but the local network. A name lookup (no
-		// address) is taken too, so names resolve where the traffic goes.
-		if p.p.AllTraffic && !(f.Dst.IsValid() && config.LocalNetwork(f.Dst)) {
-			return e.verdict(p, f, pl, "all")
-		}
+		// A later policy can still match it.
 	}
 	return Verdict{Action: config.ActionDirect}
+}
+
+// takes says whether the policy takes the flow, and by which rule. dests
+// and plain are what p.dests gave for its app.
+func (p *policy) takes(dests []*dest, plain bool, f Flow) (string, found) {
+	if rule, what := matchDests(p.p.ID, dests, f); what != foundNone || !plain {
+		return rule, what
+	}
+	// Apps only: the whole app.
+	if len(p.apps) > 0 && !p.routes && !p.p.AllTraffic {
+		return "app", foundRoute
+	}
+	// Everything else, but the local network. A name lookup (no
+	// address) is taken too, so names resolve where the traffic goes.
+	if p.p.AllTraffic && !(f.Dst.IsValid() && config.LocalNetwork(f.Dst)) {
+		return "all", foundRoute
+	}
+	return "", foundNone
 }
 
 // leak names the leak protection rule of the policy that refuses the
@@ -493,17 +549,17 @@ func (e *Engine) Decide(f Flow) Verdict {
 // app when the policy names none), like the router's covers its devices.
 // An app that only has site rules of its own is one of them: a lookup
 // or connection the policy cannot read would get past those rules.
-func (p *policy) leak(f Flow, tunnelled, dot, doh bool) string {
+func (p *policy) leak(f Flow, tunnelled bool) string {
 	l := p.p.Leak
 	if !tunnelled || f.Network == "" {
 		return ""
 	}
 	switch {
-	case dot && config.On(l.BlockDoT) && f.Port == 853:
+	case config.On(l.BlockDoT) && f.Port == 853:
 		return "leak:dot"
 	case config.On(l.BlockQUIC) && f.Network == "udp" && f.Port == 443:
 		return "leak:quic"
-	case doh && config.On(l.BlockDoH) && f.Port == 443 && config.IsDoH(f.Dst, f.Names):
+	case config.On(l.BlockDoH) && f.Port == 443 && config.IsDoH(f.Dst, f.Names):
 		return "leak:doh"
 	case l.IPv6 == config.LeakIPv6Block && f.Dst.IsValid() && !f.Dst.Unmap().Is4():
 		return "leak:ipv6"
@@ -526,20 +582,66 @@ func (e *Engine) encryptedDNS(f Flow) string {
 	return ""
 }
 
-// NoSuchName reports whether a lookup of name is answered "no such
-// name" by the device itself, and why: a DoH resolver's name while DoH
-// is refused for every app, or a canary name.
 // OtherDNS is the tunnel for lookups no policy takes, or "".
 func (e *Engine) OtherDNS() string { return e.cfg.OtherDNS }
 
-func (e *Engine) NoSuchName(name string) (string, bool) {
-	switch {
-	case e.canary && config.IsCanary(name):
-		return "dns:canary", true
+// NoSuchName reports whether a lookup (f.Names[0], of f.App) is answered
+// "no such name" by the device itself, and by whose word: a DoH resolver's
+// name while DoH is refused for every app, or a canary name. The first
+// policy that speaks for the app or takes the lookup, and chose for
+// itself, decides; else the device-wide settings do.
+func (e *Engine) NoSuchName(f Flow) (Verdict, bool) {
+	v := Verdict{Action: config.ActionBlock, Matched: true, PolicyName: allApps}
+	var on bool
+	switch name := f.Names[0]; {
+	case config.IsCanary(name):
+		v.Rule, on = "dns:canary", e.canary
 	case e.doHNames && config.IsDoHName(name):
-		return "dns:doh", true
+		v.Rule, on = "dns:doh", true
+	default:
+		return Verdict{}, false
 	}
-	return "", false
+	if p, choice := e.chooser(f, v.Rule); p != nil {
+		on = choice
+		v.Policy, v.PolicyName = p.p.ID, p.p.Name
+	}
+	if !on {
+		return Verdict{}, false
+	}
+	return v, true
+}
+
+// chooser is the policy whose own choice about rule counts for the
+// lookup f, and whether it refuses; nil: the device-wide setting counts.
+func (e *Engine) chooser(f Flow, rule string) (*policy, bool) {
+	prof, _ := e.cfg.ProfileAt(f.At)
+	for i := range e.pols {
+		p := &e.pols[i]
+		if !p.runs(prof) {
+			continue
+		}
+		var buf [4]*dest
+		dests, plain := p.dests(f.App, buf[:0])
+		if len(dests) == 0 {
+			continue
+		}
+		var chose, refuses bool
+		if rule == "dns:canary" {
+			chose, refuses = p.p.Leak.DoHCanary != nil, config.On(p.p.Leak.DoHCanary)
+		} else {
+			chose = p.allows(rule)
+		}
+		if chose && plain && len(p.apps) > 0 {
+			return p, refuses
+		}
+		if _, what := p.takes(dests, plain, f); what == foundRoute || what == foundDrop {
+			if chose {
+				return p, refuses
+			}
+			return nil, false
+		}
+	}
+	return nil, false
 }
 
 // verdict says where a matched flow goes, by what the policy does at

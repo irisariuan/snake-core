@@ -1184,14 +1184,14 @@ func (e *Engine) resolve(app config.App, server netip.AddrPort, network string, 
 	name, ok := question(q)
 	if ok {
 		e.mu.RLock()
-		why, no := e.dec.NoSuchName(name)
+		v, no := e.dec.NoSuchName(decide.Flow{App: app, Names: []string{name}, Lookup: true, At: e.at, Sessions: e.sessions})
 		paused := e.pause.Active(time.Now())
 		e.mu.RUnlock()
 		no = no && !paused
 		if no {
 			if resp, err := nxdomain(q); err == nil {
 				e.record(Record{Time: time.Now(), Network: network, App: app, Dst: server.String(), Name: name,
-					Verdict: decide.Verdict{Action: config.ActionBlock, Rule: why, Matched: true, PolicyName: "Encrypted DNS (all apps)"}, Via: "block", Lookup: true})
+					Verdict: v, Via: "block", Lookup: true})
 				return resp
 			}
 		}

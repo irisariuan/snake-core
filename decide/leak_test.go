@@ -105,13 +105,14 @@ func TestEncryptedDNSModes(t *testing.T) {
 			t.Errorf("%s: rule %q (%+v), want %q", tc.name, got, v, tc.wantRule)
 		}
 	}
-	if why, ok := mk("", "").NoSuchName("Use-Application-DNS.net."); !ok || why != "dns:canary" {
-		t.Errorf("canary: %q %v", why, ok)
+	look := func(name string) Flow { return Flow{App: other, Names: []string{name}, Lookup: true} }
+	if v, ok := mk("", "").NoSuchName(look("Use-Application-DNS.net.")); !ok || v.Rule != "dns:canary" {
+		t.Errorf("canary: %+v %v", v, ok)
 	}
-	if _, ok := mk("", "").NoSuchName("dns.google"); ok {
+	if _, ok := mk("", "").NoSuchName(look("dns.google")); ok {
 		t.Error("doh name refused in policy mode")
 	}
-	if _, ok := mk("", config.BlockAlways).NoSuchName("dns.google"); !ok {
+	if _, ok := mk("", config.BlockAlways).NoSuchName(look("dns.google")); !ok {
 		t.Error("doh name resolved with always")
 	}
 	c := config.Default()
@@ -215,5 +216,99 @@ func TestPlaces(t *testing.T) {
 	bad.Policies = []config.Policy{{ID: 1, Name: "x", Enabled: true, Tunnels: []string{"own"}, OtherRouters: config.Place{Action: config.PlaceRouterPolicy}}}
 	if err := bad.Validate(); err == nil {
 		t.Error("router policy without a name accepted")
+	}
+}
+
+// A policy or folder that chose for itself wins over the device-wide
+// modes; a value without that mark does not, as before.
+func TestEncryptedDNSOwnChoice(t *testing.T) {
+	yes, no := config.Ptr(true), config.Ptr(false)
+	mk := func(mode string, edit func(c *config.Config, app, sites *config.Policy)) *Engine {
+		c := config.Default()
+		c.BlockDoT, c.BlockDoH = mode, mode
+		c.Tunnels = []config.Tunnel{{ID: "t", Type: config.TypeWireGuard, Enabled: true}}
+		c.Folders = []config.Folder{{Name: "F"}}
+		c.Policies = []config.Policy{
+			{ID: 1, Name: "browser", Enabled: true, Folder: "F", Tunnels: []string{"t"}, Apps: []string{"name:Browser"}, Domains: []string{"example.com"}},
+			{ID: 2, Name: "sites", Enabled: true, Tunnels: []string{"t"}, Domains: []string{"dns.google", "use-application-dns.net"}},
+		}
+		edit(c, &c.Policies[0], &c.Policies[1])
+		if err := c.Validate(); err != nil {
+			t.Fatal(err)
+		}
+		return New(c, nil)
+	}
+	browser := config.App{Path: "/Applications/Browser.app/Contents/MacOS/Browser"}
+	other := config.App{Path: "/usr/bin/curl"}
+	dot := func(app config.App, names ...string) Flow {
+		return Flow{App: app, Names: names, Dst: netip.MustParseAddr("8.8.8.8"), Network: "tcp", Port: 853}
+	}
+	doh := func(app config.App, names ...string) Flow {
+		f := dot(app, names...)
+		f.Port = 443
+		return f
+	}
+	type edit = func(c *config.Config, app, sites *config.Policy)
+	allow := config.Leak{BlockDoT: no, OwnDoT: true, BlockDoH: no, OwnDoH: true}
+	block := config.Leak{BlockDoT: yes, OwnDoT: true, BlockDoH: yes, OwnDoH: true}
+	for _, tc := range []struct {
+		name string
+		mode string
+		edit edit
+		f    Flow
+		want string // the rule that refuses it
+	}{
+		{"unmarked off does not win", config.BlockAlways, func(_ *config.Config, a, _ *config.Policy) { a.Leak = config.Leak{BlockDoT: no} }, dot(browser), "dns:dot"},
+		{"unmarked on does not win", config.BlockNever, func(_ *config.Config, a, _ *config.Policy) { a.Leak = config.Leak{BlockDoT: yes} }, dot(browser), ""},
+		{"own off wins for the app", config.BlockAlways, func(_ *config.Config, a, _ *config.Policy) { a.Leak = allow }, dot(browser), ""},
+		{"own off wins for doh", config.BlockAlways, func(_ *config.Config, a, _ *config.Policy) { a.Leak = allow }, doh(browser), ""},
+		{"own off leaves other apps", config.BlockAlways, func(_ *config.Config, a, _ *config.Policy) { a.Leak = allow }, dot(other), "dns:dot"},
+		{"own off of dot leaves doh", config.BlockAlways, func(_ *config.Config, a, _ *config.Policy) { a.Leak = config.Leak{BlockDoT: no, OwnDoT: true} }, doh(browser), "dns:doh"},
+		{"own on wins", config.BlockNever, func(_ *config.Config, a, _ *config.Policy) { a.Leak = block }, doh(browser), "leak:doh"},
+		{"own on leaves other apps", config.BlockNever, func(_ *config.Config, a, _ *config.Policy) { a.Leak = block }, doh(other), ""},
+		{"the folder's own off", config.BlockAlways, func(c *config.Config, _, _ *config.Policy) { c.Folders[0].Leak = allow }, dot(browser), ""},
+		{"the policy wins over its folder", config.BlockAlways, func(c *config.Config, a, _ *config.Policy) { c.Folders[0].Leak, a.Leak = allow, block }, dot(browser), "leak:dot"},
+		{"an unmarked policy value hides the folder's mark", config.BlockAlways, func(c *config.Config, a, _ *config.Policy) {
+			c.Folders[0].Leak, a.Leak = allow, config.Leak{BlockDoT: no}
+		}, dot(browser), "dns:dot"},
+		{"a mark in the global settings means nothing", config.BlockAlways, func(c *config.Config, _, _ *config.Policy) { c.Global.Leak = allow }, dot(browser), "dns:dot"},
+		{"no apps: what it takes", config.BlockAlways, func(_ *config.Config, _, s *config.Policy) { s.Leak = allow }, dot(other, "dns.google"), ""},
+		{"no apps: not the rest", config.BlockAlways, func(_ *config.Config, _, s *config.Policy) { s.Leak = allow }, dot(other), "dns:dot"},
+	} {
+		v := mk(tc.mode, tc.edit).Decide(tc.f)
+		got := ""
+		if v.Action == config.ActionBlock {
+			got = v.Rule
+		}
+		if got != tc.want {
+			t.Errorf("%s: %+v, want %q", tc.name, v, tc.want)
+		}
+	}
+	const canary = "use-application-dns.net"
+	off := func(l *config.Leak) { l.DoHCanary = no }
+	for _, tc := range []struct {
+		name string
+		mode string
+		edit edit
+		app  config.App
+		look string
+		want string // the policy that answers "no such name"
+	}{
+		{"the device's canary", "", func(*config.Config, *config.Policy, *config.Policy) {}, browser, canary, allApps},
+		{"off for the app", "", func(_ *config.Config, a, _ *config.Policy) { off(&a.Leak) }, browser, canary, ""},
+		{"off for the app, another app", "", func(_ *config.Config, a, _ *config.Policy) { off(&a.Leak) }, other, canary, allApps},
+		{"off in the folder", "", func(c *config.Config, _, _ *config.Policy) { off(&c.Folders[0].Leak) }, browser, canary, ""},
+		{"off in the global settings means nothing", "", func(c *config.Config, _, _ *config.Policy) { off(&c.Global.Leak) }, browser, canary, allApps},
+		{"on for the app, off for the device", "", func(c *config.Config, a, _ *config.Policy) { c.DoHCanary, a.Leak.DoHCanary = no, yes }, browser, canary, "browser"},
+		{"on for the app, off for the device, another app", "", func(c *config.Config, a, _ *config.Policy) { c.DoHCanary, a.Leak.DoHCanary = no, yes }, other, canary, ""},
+		{"no apps: the name it takes", "", func(_ *config.Config, _, s *config.Policy) { off(&s.Leak) }, other, canary, ""},
+		{"no apps: not the rest", "", func(_ *config.Config, _, s *config.Policy) { off(&s.Leak) }, other, "mask.icloud.com", allApps},
+		{"allowed DoH resolves", config.BlockAlways, func(_ *config.Config, a, _ *config.Policy) { a.Leak = allow }, browser, "chrome.cloudflare-dns.com", ""},
+		{"allowed DoH, another app", config.BlockAlways, func(_ *config.Config, a, _ *config.Policy) { a.Leak = allow }, other, "chrome.cloudflare-dns.com", allApps},
+	} {
+		v, ok := mk(tc.mode, tc.edit).NoSuchName(Flow{App: tc.app, Names: []string{tc.look}, Lookup: true})
+		if ok != (tc.want != "") || v.PolicyName != tc.want {
+			t.Errorf("%s: %+v %v, want %q", tc.name, v, ok, tc.want)
+		}
 	}
 }

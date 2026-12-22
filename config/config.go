@@ -245,9 +245,20 @@ type Leak struct {
 	// DNSAnnounced says so explicitly (to undo a folder's or the
 	// global server).
 	DNSServer string `json:"dns_server,omitempty"`
-	BlockDoT  *bool  `json:"block_dot,omitempty"`  // refuse DNS over TLS and QUIC (port 853)
-	BlockDoH  *bool  `json:"block_doh,omitempty"`  // refuse well-known DNS-over-HTTPS resolvers (port 443)
-	BlockQUIC *bool  `json:"block_quic,omitempty"` // refuse QUIC (UDP 443): browsers fall back to TCP
+	BlockDoT  *bool  `json:"block_dot,omitempty"` // refuse DNS over TLS and QUIC (port 853)
+	BlockDoH  *bool  `json:"block_doh,omitempty"` // refuse well-known DNS-over-HTTPS resolvers (port 443)
+	// OwnDoT and OwnDoH: BlockDoT / BlockDoH wins over the device-wide
+	// mode (Config.BlockDoT, BlockDoH) too. Without it BlockAlways and
+	// BlockNever win, as they did before there was a choice: apps set it
+	// when the person chooses for this policy or folder, not for the
+	// values a new policy starts with. It goes with its value and means
+	// nothing in the global settings.
+	OwnDoT bool `json:"own_dot,omitempty"`
+	OwnDoH bool `json:"own_doh,omitempty"`
+	// DoHCanary is Config.DoHCanary for this policy's lookups. Not used
+	// in the global settings.
+	DoHCanary *bool `json:"doh_canary,omitempty"`
+	BlockQUIC *bool `json:"block_quic,omitempty"` // refuse QUIC (UDP 443): browsers fall back to TCP
 	// IPv6 is LeakIPv6Tunnel (through the tunnel where it can carry it)
 	// or LeakIPv6Block (refuse every IPv6 connection); "" inherits.
 	IPv6 string `json:"ipv6,omitempty"`
@@ -277,7 +288,16 @@ func over[T comparable](own, inherited T) T {
 
 // Over layers l on top of base: l's set fields win.
 func (l Leak) Over(base Leak) Leak {
+	if l.BlockDoT == nil {
+		l.OwnDoT = base.OwnDoT
+	}
+	if l.BlockDoH == nil {
+		l.OwnDoH = base.OwnDoH
+	}
 	return Leak{
+		OwnDoT:    l.OwnDoT,
+		OwnDoH:    l.OwnDoH,
+		DoHCanary: over(l.DoHCanary, base.DoHCanary),
 		DNSServer: over(l.DNSServer, base.DNSServer),
 		BlockDoT:  over(l.BlockDoT, base.BlockDoT),
 		BlockDoH:  over(l.BlockDoH, base.BlockDoH),
@@ -349,6 +369,7 @@ func (c *Config) folderChain(name string) []Folder {
 // those folders.
 func (c *Config) Effective(p Policy) Policy {
 	base := c.Global
+	base.Leak.OwnDoT, base.Leak.OwnDoH, base.Leak.DoHCanary = false, false, nil
 	chain := c.folderChain(p.Folder)
 	for i := len(chain) - 1; i >= 0; i-- {
 		f := chain[i]
@@ -538,14 +559,16 @@ type Config struct {
 	// BlockDoT and BlockDoH are the device-wide switches of encrypted
 	// DNS, as the router's settings: BlockPolicy ("" too: each policy's
 	// leak protection decides), BlockAlways (for every app) or
-	// BlockNever (overrides every policy). Refused, programs fall back
+	// BlockNever (refused for none). A policy that chose for itself
+	// (Leak.OwnDoT, OwnDoH) wins over both. Refused, programs fall back
 	// to plain DNS, which the helper answers itself.
 	BlockDoT string `json:"block_dot,omitempty"`
 	BlockDoH string `json:"block_doh,omitempty"`
 	// DoHCanary answers the canary names (Firefox's
 	// use-application-dns.net, iCloud Private Relay's mask domains) with
 	// "no such name", which makes them turn their own encrypted DNS off.
-	// nil: on, as on the router.
+	// nil: on, as on the router. A policy may choose otherwise
+	// (Leak.DoHCanary).
 	DoHCanary *bool `json:"doh_canary,omitempty"`
 	// OtherDNS is the tunnel (id) that asks the name lookups no policy
 	// takes, away from saved routers; "" asks them directly. On macOS
