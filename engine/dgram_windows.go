@@ -14,3 +14,7 @@ import "golang.org/x/sys/windows"
 //   - WSAENOBUFS (10055): no buffer space, or a queue was full
 //   - WSAEWOULDBLOCK (10035): nonfatal, retry later
 var platformDatagramErrs = []error{windows.WSAEMSGSIZE, windows.WSAENOBUFS, windows.WSAEWOULDBLOCK}
+
+// platformNoRouteErrs are the Winsock codes of isNoRoute, for the same
+// reason.
+var platformNoRouteErrs = []error{windows.WSAENETUNREACH, windows.WSAEHOSTUNREACH, windows.WSAEADDRNOTAVAIL}

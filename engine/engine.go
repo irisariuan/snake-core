@@ -139,6 +139,9 @@ type Engine struct {
 	lastUse time.Time
 
 	secure secureDNS
+	// sniffed is what is remembered of connections that said their own
+	// name (sniff.go).
+	sniffed sniffed
 
 	names *names
 	// sessions is what the policies' if:, route: and drop[...]: rules
@@ -310,6 +313,7 @@ func (e *Engine) Set(dec *decide.Engine, tunnels map[string]Tunnel) {
 	e.notifyLocked()
 	e.mu.Unlock()
 	e.secure.keep(tunnels)
+	e.sniffed.forgetRefusals()
 }
 
 // SetWaiting names the tunnels that are expected to be usable soon,
@@ -431,6 +435,10 @@ func (e *Engine) At() string {
 // HomeWait is how long new connections wait for the answer to "is this
 // network home?" after AwaitHome.
 var HomeWait = 3 * time.Second
+
+// NetworkChanged forgets what was found out about the network the device
+// was on.
+func (e *Engine) NetworkChanged() { e.sniffed.forgetRefusals() }
 
 // AwaitHome says that the network changed and SetHome will follow
 // shortly with what it is. Until then (HomeWait at most) new connections
@@ -596,12 +604,16 @@ type namedTunnel struct {
 const LocalName = "Local Network"
 
 // plan decides a flow and lists the ways to try, in order.
-func (e *Engine) plan(f decide.Flow) route {
+func (e *Engine) plan(f decide.Flow) route { return e.planOr(f, f.Network != "") }
+
+// planOr is plan; opening: the connection is about to be opened, so what
+// is decided is remembered.
+func (e *Engine) planOr(f decide.Flow, opening bool) route {
 	e.mu.RLock()
 	defer e.mu.RUnlock()
 	f.At = e.at
 	paused := e.pause.Active(time.Now())
-	f.Sessions, f.Opening = e.sessions, f.Network != "" && !paused
+	f.Sessions, f.Opening = e.sessions, opening && !paused
 	// A connection to a device on the network this one is connected to
 	// goes there as it is, whatever the policies say. Such connections
 	// do not come here at all on the systems that can tell (the
@@ -619,7 +631,7 @@ func (e *Engine) plan(f decide.Flow) route {
 		if !(e.pause.KeepKill && v.Matched && v.KillSwitch) {
 			return route{v: decide.Verdict{Action: config.ActionDirect, PolicyName: "Paused"}, via: "direct"}
 		}
-		if f.Network != "" {
+		if opening {
 			// This policy is not paused: what it decides is remembered.
 			f.Opening = true
 			v = e.dec.Decide(f)
@@ -867,6 +879,15 @@ func (e *Engine) TCP(src, dst netip.AddrPort, accept func() (net.Conn, error), r
 
 // tcp carries a connection of app to dst, known by the names in chain.
 func (e *Engine) tcp(app config.App, chain []string, dst netip.AddrPort, accept func() (net.Conn, error), reject func()) {
+	sniffed := e.sniffs(chain, dst)
+	if sniffed {
+		var in net.Conn
+		var ok bool
+		if chain, in, ok = e.sniffTCP(app, dst, accept, reject); !ok {
+			return
+		}
+		accept, reject = func() (net.Conn, error) { return in, nil }, func() { in.Close() }
+	}
 	r := e.planWait(decide.Flow{App: app, Names: chain, Dst: dst.Addr(), Network: "tcp", Port: dst.Port()})
 	rec := Record{Time: time.Now(), Network: "tcp", App: app, Dst: dst.String(), Verdict: r.v, Via: r.via, Elsewhere: r.elsewhere}
 	if len(chain) > 0 {
@@ -875,6 +896,9 @@ func (e *Engine) tcp(app config.App, chain []string, dst netip.AddrPort, accept 
 	if r.via == "block" {
 		if r.lost != "" {
 			rec.Error = fmt.Sprintf("the router does not offer its policy %q and the kill switch is on", r.lost)
+		}
+		if sniffed && r.v.Rule == decide.RuleIPv6 {
+			e.sniffed.failed(app, dst.Addr(), rec, nil)
 		}
 		reject()
 		e.record(rec)
@@ -886,6 +910,9 @@ func (e *Engine) tcp(app config.App, chain []string, dst netip.AddrPort, accept 
 	rec.Via, rec.Straight = via, direct
 	if err != nil {
 		rec.Error = err.Error()
+		if sniffed {
+			e.sniffed.failed(app, dst.Addr(), rec, err)
+		}
 		reject()
 		e.record(rec)
 		return
@@ -1050,6 +1077,11 @@ func (e *Engine) UDP(src, dst netip.AddrPort, in net.Conn) {
 		return
 	}
 	chain := e.namesOf(app, dst.Addr())
+	if e.sniffs(chain, dst) {
+		var ended func()
+		chain, in, ended = e.sniffUDP(app, src, dst, in)
+		defer ended()
+	}
 	r := e.planWait(decide.Flow{App: app, Names: chain, Dst: dst.Addr(), Network: "udp", Port: dst.Port()})
 	rec := Record{Time: time.Now(), Network: "udp", App: app, Dst: dst.String(), Verdict: r.v, Via: r.via, Elsewhere: r.elsewhere}
 	if len(chain) > 0 {

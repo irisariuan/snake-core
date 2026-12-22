@@ -761,10 +761,10 @@ type TunnelStatus struct {
 
 // features are Status.Features: "country" is a policy's expected_country,
 // "selection" its choice of the fastest tunnel, "dns_protocol" encrypted
-// lookups (config.Leak.DNSProtocol).
+// lookups (config.Leak.DNSProtocol), "sniff_sni" config.Config.SniffSNI,
 // "own_dns": a policy's own choice about encrypted DNS wins over the
 // device-wide one (config.Leak OwnDoT, OwnDoH, DoHCanary).
-var features = []string{"country", "selection", "dns_protocol", "own_dns"}
+var features = []string{"country", "selection", "dns_protocol", "own_dns", "sniff_sni"}
 
 // Status is the daemon's state.
 type Status struct {
@@ -1207,6 +1207,7 @@ func (d *Daemon) renewLocked() {
 	d.kickHealth()
 	// Another network: it may be home, or no longer home.
 	d.forgetRouterLocked()
+	d.eng.NetworkChanged()
 	d.eng.SetHome("", nil)
 	if d.cfg.WatchesRouters() {
 		d.eng.AwaitHome()
