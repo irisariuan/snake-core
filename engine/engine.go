@@ -884,7 +884,7 @@ func (e *Engine) tcp(app config.App, chain []string, dst netip.AddrPort, accept 
 		if r.lost != "" {
 			rec.Error = fmt.Sprintf("the router does not offer its policy %q and the kill switch is on", r.lost)
 		}
-		if sniffed {
+		if sniffed && r.v.Rule == decide.RuleIPv6 {
 			e.sniffed.failed(app, dst.Addr(), rec, nil)
 		}
 		reject()
