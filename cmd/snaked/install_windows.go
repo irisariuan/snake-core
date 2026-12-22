@@ -262,7 +262,17 @@ func secureDir(dir string) error {
 	if !errors.Is(err, windows.ERROR_ALREADY_EXISTS) {
 		return err
 	}
-	why := foreign(p)
+	open, why := foreign(p)
+	if why == nil && open {
+		// Opened up later, as Explorer does for one who clicks
+		// "Continue": closed again, with what is in it.
+		dacl, _, err := sd.DACL()
+		if err != nil {
+			return err
+		}
+		return windows.SetNamedSecurityInfo(dir, windows.SE_FILE_OBJECT,
+			windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION, nil, nil, dacl, nil)
+	}
 	if why == nil {
 		return nil
 	}
@@ -274,54 +284,63 @@ func secureDir(dir string) error {
 	return windows.CreateDirectory(p, sa) // fails if it is there again
 }
 
-// foreign says why a folder is not one that only the system and
-// administrators could have made and changed; nil when it is.
-func foreign(dir *uint16) error {
+// foreign says why a folder is not one the installer made; nil when it
+// is. open: others than the system and administrators were let in since.
+func foreign(dir *uint16) (open bool, why error) {
 	h, err := windows.CreateFile(dir, windows.READ_CONTROL|windows.FILE_READ_ATTRIBUTES,
 		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, nil, windows.OPEN_EXISTING,
 		windows.FILE_FLAG_BACKUP_SEMANTICS|windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer windows.CloseHandle(h)
 	var info windows.ByHandleFileInformation
 	if err := windows.GetFileInformationByHandle(h, &info); err != nil {
-		return err
+		return false, err
 	}
 	if info.FileAttributes&windows.FILE_ATTRIBUTE_DIRECTORY == 0 || info.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-		return errors.New("it is a file or a link")
+		return false, errors.New("it is a file or a link")
 	}
 	sd, err := windows.GetSecurityInfo(h, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION)
 	if err != nil {
-		return err
+		return false, err
 	}
 	admin := func(sid *windows.SID) bool {
 		return sid.IsWellKnown(windows.WinLocalSystemSid) || sid.IsWellKnown(windows.WinBuiltinAdministratorsSid)
 	}
 	owner, _, err := sd.Owner()
 	if err != nil {
-		return err
+		return false, err
 	}
 	if owner == nil || !admin(owner) {
-		return errors.New("an ordinary user made it")
+		return false, errors.New("an ordinary user made it")
+	}
+	// The installer's takes nothing from %ProgramData%'s permissions. One
+	// that does was made elsewhere or by another program, whoever owns it.
+	control, _, err := sd.Control()
+	if err != nil {
+		return false, err
+	}
+	if control&windows.SE_DACL_PROTECTED == 0 {
+		return false, errors.New("its permissions are not the installer's")
 	}
 	dacl, _, err := sd.DACL()
 	if err != nil {
-		return err
+		return false, err
 	}
 	if dacl == nil {
-		return errors.New("everyone may open it")
+		return false, errors.New("everyone may open it")
 	}
 	for i := range uint32(dacl.AceCount) {
 		var ace *windows.ACCESS_ALLOWED_ACE
 		if err := windows.GetAce(dacl, i, &ace); err != nil {
-			return err
+			return false, err
 		}
 		if ace.Header.AceType != windows.ACCESS_ALLOWED_ACE_TYPE || !admin((*windows.SID)(unsafe.Pointer(&ace.SidStart))) {
-			return errors.New("others than administrators may open it")
+			open = true
 		}
 	}
-	return nil
+	return open, nil
 }
 
 func sameFile(a, b string) bool {

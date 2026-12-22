@@ -292,7 +292,10 @@ check "data folder: it was moved aside" (@(Get-Content "$PD.*.old\client.json") 
 "owner: $((Get-Acl $PD).Owner)"
 check "data folder: the administrators own it" ((Get-Acl $PD).Owner) "BUILTIN\Administrators"
 Set-Content "$PD\kept.txt" 'kept'
+# Explorer's "Continue" lets the person in: closed again, data kept.
+icacls $PD /grant 'Users:(OI)(CI)F' | Out-Null
 check "data folder: ours stays at the next install" ("$(& "$BIN\snaked.exe" install -socket-owner $SID 2>&1)," + (Get-Content "$PD\kept.txt")) "installed and running,kept"
+check "data folder: closed again" (@((Get-Acl $PD).Access + (Get-Acl "$PD\kept.txt").Access | Where-Object { $_.IdentityReference -notmatch 'SYSTEM|Administrators' }).Count) 0
 check "data folder: uninstall" (& "$BIN\snaked.exe" uninstall 2>&1) "removed"
 Remove-Item -Recurse -Force $PD, "$PD.*.old"
 $LINKED = Join-Path $BIN 'linked'
