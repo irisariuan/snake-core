@@ -224,19 +224,14 @@ func otherNets(ins []fwIn, capture string) (fwOthers, error) {
 			return cmp.Or(a.Addr().Compare(b.Addr()), a.Bits()-b.Bits())
 		})
 		in.Nets = slices.Compact(in.Nets)
-		if ownBridge(ifc.Name) {
-			o.VMs = append(o.VMs, in.Nets...)
-			continue
-		}
 		// Only where there are neighbours: not a tunnel's or lo0's.
-		if len(in.Nets) > 0 && ifc.Flags&net.FlagBroadcast != 0 && ifc.Name != capture && validIfName(ifc.Name) &&
+		if len(in.Nets) > 0 && ifc.Flags&net.FlagBroadcast != 0 && ifc.Name != capture && validIfName(ifc.Name) && !ownBridge(ifc.Name) &&
 			!slices.ContainsFunc(ins, func(in fwIn) bool { return in.Lan == ifc.Name }) {
 			o.Ins = append(o.Ins, in)
 		}
 	}
 	slices.SortFunc(o.Self, netip.Addr.Compare)
 	o.Self = slices.Compact(o.Self)
-	slices.SortFunc(o.VMs, func(a, b netip.Prefix) int { return a.Addr().Compare(b.Addr()) })
 	slices.SortFunc(o.Ins, func(a, b fwOther) int { return strings.Compare(a.If, b.If) })
 	return o, nil
 }
