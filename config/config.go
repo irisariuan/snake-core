@@ -363,6 +363,19 @@ func (c *Config) folderChain(name string) []Folder {
 	return chain
 }
 
+// chosen is l without the encrypted DNS values that a device-wide
+// BlockAlways or BlockNever wins over: they count as unset.
+func (c *Config) chosen(l Leak) Leak {
+	wins := func(mode string) bool { return mode == BlockAlways || mode == BlockNever }
+	if wins(c.BlockDoT) && !l.OwnDoT {
+		l.BlockDoT = nil
+	}
+	if wins(c.BlockDoH) && !l.OwnDoH {
+		l.BlockDoH = nil
+	}
+	return l
+}
+
 // Effective is the policy as it routes: its unset settings filled in
 // from its folder, then from the folders that folder is in (innermost
 // first), then from the global settings; and turned off with any of
@@ -370,6 +383,7 @@ func (c *Config) folderChain(name string) []Folder {
 func (c *Config) Effective(p Policy) Policy {
 	base := c.Global
 	base.Leak.OwnDoT, base.Leak.OwnDoH, base.Leak.DoHCanary = false, false, nil
+	base.Leak = c.chosen(base.Leak)
 	chain := c.folderChain(p.Folder)
 	for i := len(chain) - 1; i >= 0; i-- {
 		f := chain[i]
@@ -383,14 +397,14 @@ func (c *Config) Effective(p Policy) Policy {
 		base = Settings{
 			Tunnels:    tunnels,
 			KillSwitch: over(f.KillSwitch, base.KillSwitch),
-			Leak:       f.Leak.Over(base.Leak),
+			Leak:       c.chosen(f.Leak).Over(base.Leak),
 		}
 	}
 	if len(p.Tunnels) == 0 {
 		p.Tunnels = base.Tunnels
 	}
 	p.KillSwitch = Ptr(On(over(p.KillSwitch, base.KillSwitch)))
-	p.Leak = p.Leak.Over(base.Leak)
+	p.Leak = c.chosen(p.Leak).Over(base.Leak)
 	return p
 }
 

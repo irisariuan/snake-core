@@ -241,12 +241,6 @@ func New(c *config.Config, asn ASNPrefixes) *Engine {
 		}
 		own := p.Enabled
 		p = c.Effective(p)
-		if e.dot == config.BlockNever && !p.Leak.OwnDoT {
-			p.Leak.BlockDoT = nil
-		}
-		if e.doh == config.BlockNever && !p.Leak.OwnDoH {
-			p.Leak.BlockDoH = nil
-		}
 		pol := policy{p: p, own: own}
 		limited := false
 		tagged := map[string][]config.AppRule{}

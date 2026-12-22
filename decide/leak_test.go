@@ -268,9 +268,9 @@ func TestEncryptedDNSOwnChoice(t *testing.T) {
 		{"own on leaves other apps", config.BlockNever, func(_ *config.Config, a, _ *config.Policy) { a.Leak = block }, doh(other), ""},
 		{"the folder's own off", config.BlockAlways, func(c *config.Config, _, _ *config.Policy) { c.Folders[0].Leak = allow }, dot(browser), ""},
 		{"the policy wins over its folder", config.BlockAlways, func(c *config.Config, a, _ *config.Policy) { c.Folders[0].Leak, a.Leak = allow, block }, dot(browser), "leak:dot"},
-		{"an unmarked policy value hides the folder's mark", config.BlockAlways, func(c *config.Config, a, _ *config.Policy) {
-			c.Folders[0].Leak, a.Leak = allow, config.Leak{BlockDoT: no}
-		}, dot(browser), "dns:dot"},
+		{"an unmarked policy value leaves it to the folder", config.BlockAlways, func(c *config.Config, a, _ *config.Policy) {
+			c.Folders[0].Leak, a.Leak = allow, config.Leak{BlockDoT: yes}
+		}, dot(browser), ""},
 		{"a mark in the global settings means nothing", config.BlockAlways, func(c *config.Config, _, _ *config.Policy) { c.Global.Leak = allow }, dot(browser), "dns:dot"},
 		{"no apps: what it takes", config.BlockAlways, func(_ *config.Config, _, s *config.Policy) { s.Leak = allow }, dot(other, "dns.google"), ""},
 		{"no apps: not the rest", config.BlockAlways, func(_ *config.Config, _, s *config.Policy) { s.Leak = allow }, dot(other), "dns:dot"},
