@@ -36,12 +36,12 @@ func TestHealthOrder(t *testing.T) {
 	want("country not known yet", jp, "tokyo")
 	want("country not known yet", jpOrDirect, "nyc")
 
-	r.e.SetHealth(map[string]Health{"tokyo": {Of: tokyo, Down: true, Country: "JP"}, "nyc": {Of: nyc, Country: "US"}})
+	r.e.SetHealth(map[string]Health{"tokyo": {Of: tokyo, Down: true, Country: "JP"}, "nyc": {Of: nyc, Country: "US"}}, nil)
 	want("first one down", any, "nyc")
 	want("the only one there is down", jp, "tokyo")
 	want("none there, no kill switch", jpOrDirect, "direct")
 
-	r.e.SetHealth(map[string]Health{"tokyo": {Of: tokyo, Country: "DE"}, "nyc": {Of: nyc, Country: "US"}})
+	r.e.SetHealth(map[string]Health{"tokyo": {Of: tokyo, Country: "DE"}, "nyc": {Of: nyc, Country: "US"}}, nil)
 	want("none there, kill switch", jp, "")
 	want("no country wanted", any, "tokyo")
 
@@ -55,11 +55,18 @@ func TestHealthOrder(t *testing.T) {
 	r.e.SetWaiting(nil)
 
 	// Both down: they are tried all the same.
-	r.e.SetHealth(map[string]Health{"tokyo": {Of: tokyo, Down: true}, "nyc": {Of: nyc, Down: true}})
+	r.e.SetHealth(map[string]Health{"tokyo": {Of: tokyo, Down: true}, "nyc": {Of: nyc, Down: true}}, nil)
 	want("both down", any, "tokyo")
 
+	// The fastest first, unless it is down.
+	r.e.SetHealth(nil, map[int]string{1: "nyc"})
+	want("fastest", any, "nyc")
+	want("another policy's", jp, "tokyo")
+	r.e.SetHealth(map[string]Health{"nyc": {Of: nyc, Down: true}}, map[int]string{1: "nyc"})
+	want("the fastest is down", any, "tokyo")
+
 	// What was found about a tunnel that is no longer open.
-	r.e.SetHealth(map[string]Health{"tokyo": {Of: nyc, Down: true, Country: "DE"}})
+	r.e.SetHealth(map[string]Health{"tokyo": {Of: nyc, Down: true, Country: "DE"}}, nil)
 	want("opened anew", any, "tokyo")
 	want("opened anew", jp, "tokyo")
 }
@@ -68,7 +75,7 @@ func TestHealthOrder(t *testing.T) {
 func TestHealthKeepsTheRoutersTunnel(t *testing.T) {
 	r := newRig(t, []config.Policy{{ID: 1, Name: "p", Enabled: true, Tunnels: []string{"nyc"}, CIDRs: []string{"203.0.113.0/24"}}})
 	tokyo, nyc := r.e.tunnels["tokyo"], r.e.tunnels["nyc"]
-	r.e.SetHealth(map[string]Health{"tokyo": {Of: tokyo, Down: true, Country: "DE"}, "nyc": {Of: nyc}})
+	r.e.SetHealth(map[string]Health{"tokyo": {Of: tokyo, Down: true, Country: "DE"}, "nyc": {Of: nyc}}, nil)
 	v := decide.Verdict{Country: "JP", ViaTunnel: "tokyo"}
 	tuns := []namedTunnel{{"tokyo", tokyo}, {"nyc", nyc}}
 	r.e.mu.Lock()
@@ -76,11 +83,16 @@ func TestHealthKeepsTheRoutersTunnel(t *testing.T) {
 	if why := r.e.wrongCountryLocked(v, "tokyo", tokyo); why != "" {
 		t.Errorf("held to the country: %s", why)
 	}
-	if r.e.downLastLocked(v, tuns); tuns[0].id != "tokyo" {
+	if r.e.orderLocked(v, tuns); tuns[0].id != "tokyo" {
 		t.Errorf("order: %v", tuns)
 	}
+	r.e.first = map[int]string{0: "nyc"}
+	if r.e.orderLocked(v, tuns); tuns[0].id != "tokyo" {
+		t.Errorf("the fastest before the router's: %v", tuns)
+	}
+	r.e.first = nil
 	v.ViaTunnel = ""
-	if r.e.downLastLocked(v, tuns); tuns[0].id != "nyc" {
+	if r.e.orderLocked(v, tuns); tuns[0].id != "nyc" {
 		t.Errorf("order without a router: %v", tuns)
 	}
 }

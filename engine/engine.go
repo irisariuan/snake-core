@@ -133,6 +133,7 @@ type Engine struct {
 	// health: see SetHealth. use is when each tunnel was last used, and
 	// lastUse when any was.
 	health  map[string]Health
+	first   map[int]string
 	useMu   sync.Mutex
 	use     map[string]Use
 	lastUse time.Time
@@ -673,7 +674,7 @@ func (e *Engine) plan(f decide.Flow) route {
 			e.noteWanted()
 		}
 		r.elsewhere = wrong > 0 && len(r.tuns)+len(r.held) == 0
-		e.downLastLocked(v, r.tuns)
+		e.orderLocked(v, r.tuns)
 		r.thenDirect = !v.KillSwitch && !hold
 		r.hold = hold
 		if v.Via != "" {
