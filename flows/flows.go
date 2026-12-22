@@ -191,6 +191,11 @@ func (s *Server) serve(c net.Conn) {
 		return
 	}
 	defer s.leave(c)
+	if u, ok := c.(*net.UnixConn); ok {
+		// The system's own size is a few KB.
+		u.SetReadBuffer(256 << 10)
+		u.SetWriteBuffer(256 << 10)
+	}
 	if say(c, "take") != nil {
 		return
 	}

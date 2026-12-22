@@ -21,6 +21,7 @@ Two modes:
 | `config` | Configuration: tunnels, policies, rule lists, app rules |
 | `decide` | Where a new connection goes: policy precedence as on the router |
 | `capture` | Turns the packets of the virtual interface into connections (userspace network stack) |
+| `flows` | Connections from Apple's network extension in the Mac app, beside the virtual interface |
 | `wg` | WireGuard tunnels inside the core, with no interface of their own |
 | `engine` | The data path: app lookup, name memory from DNS, decide, carry |
 | `procinfo` | The program behind a connection (macOS so far) |
