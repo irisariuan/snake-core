@@ -1200,6 +1200,9 @@ func (e *Engine) resolve(app config.App, server netip.AddrPort, network string, 
 			break
 		}
 	}
+	if app.Device != "" && e.isClient(server.Addr()) {
+		return nil // since the check above
+	}
 	if resp == nil && (r.via == "direct" || r.thenDirect) {
 		resp = e.exchange(network, q, func(ctx context.Context) (net.Conn, error) {
 			return e.plat.DialDirect(ctx, network, server)

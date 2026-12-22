@@ -10,6 +10,12 @@ extern "C" {
 
 typedef struct ovpn_client ovpn_client;
 
+// Makes OpenSSL read no configuration file (see bridge_impl.hpp). Before
+// anything else uses OpenSSL.
+void ovpn_no_openssl_conf(void);
+// Whether a configuration file set OpenSSL's default properties to
+// fips=yes, for the test of the above.
+int ovpn_openssl_conf_read(void);
 // Makes a client. h is passed back to the Go callbacks.
 ovpn_client *ovpn_new(uintptr_t h);
 // Checks a profile and stores it with the credentials. Returns NULL or
