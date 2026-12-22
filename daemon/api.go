@@ -34,6 +34,8 @@ import (
 //	POST /v1/snakey/pair/join/{id}/answer  {"match":true} -> {"conf","pin","mamba_key","listed"} or {"error"}
 //	GET  /v1/records   the newest decided connections
 //	POST /v1/rules/check {"text","mode","cursor"} -> parts, problems, suggestions (package rules)
+//	POST /v1/lists/read  {"text"} -> {"list","left_out","left_out_count","converted"} a rule list from a file's text
+//	POST /v1/lists/text  a rule list -> {"text"} the same as a .rules file
 //	POST /v1/test      {"app":"/path","id":"bundle.id","name":"host","dst":"1.2.3.4"} -> verdict
 //	POST /v1/tunnels/{id}/restart  close one tunnel and open it again -> status
 //	GET  /v1/server    the snakey server for other devices (server.go)
@@ -219,6 +221,31 @@ func handler(d api) http.Handler {
 			})
 		}
 		writeJSON(w, rules.Check(q.Text, o))
+	})
+	// Reads the text of a rule list and writes one as text. Nothing is
+	// saved: the app adds the list through PUT /v1/config. The app also
+	// downloads a list from the web itself, so that the download follows
+	// the policies as the app's other connections do.
+	mux.HandleFunc("POST /v1/lists/read", func(w http.ResponseWriter, r *http.Request) {
+		var q struct{ Text string }
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, configMax)).Decode(&q); err != nil {
+			fail(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		got, err := rules.ReadList(q.Text)
+		if err != nil {
+			fail(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		writeJSON(w, got)
+	})
+	mux.HandleFunc("POST /v1/lists/text", func(w http.ResponseWriter, r *http.Request) {
+		var l config.RuleList
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, configMax)).Decode(&l); err != nil {
+			fail(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		writeJSON(w, map[string]string{"text": rules.ListText(l)})
 	})
 	// Makes this device's snakey key and the tunnel's conf from a
 	// server's invite. Nothing is saved here: the app adds a tunnel
