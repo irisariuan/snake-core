@@ -62,14 +62,107 @@ type policy struct {
 	p config.Policy
 	// own is the policy's own switch, which counts while no profile
 	// runs (a profile has its own set: config.Config.On).
-	own          bool
+	own bool
+	// apps are the apps the policy takes (not those only named for site
+	// rules, route=false).
 	apps, noApps []config.AppRule
-	set          *match.Set
-	nets         []netRule // include cidr/asn
-	drops        []netRule // drop:cidr / drop:asn
-	// routes: the policy has destinations of its own to route. Without
-	// any, a policy with apps takes the whole app.
+	// dest are the policy's plain destinations, for apps (or every app).
+	dest
+	// base: the plain part of the policy covers something. It does not
+	// when all the policy has are site rules for single apps: then other
+	// apps are none of its business.
+	base bool
+	// scopes are the site rules for single apps, by app.
+	scopes []scope
+}
+
+// scope is the site rules one app (or tag) has of its own.
+type scope struct {
+	apps []config.AppRule
+	dest
+}
+
+// dest is a set of destination rules.
+type dest struct {
+	prefix string // of the rules' names in verdicts
+	set    *match.Set
+	nets   []netRule // include cidr/asn
+	drops  []netRule // drop:cidr / drop:asn
+	// routes: there are destinations to route. Without any, a policy
+	// with apps takes the whole app.
 	routes bool
+}
+
+// newDest compiles destination rules.
+func newDest(prefix string, domains []string, asns []int, cidrs []string, asn ASNPrefixes) dest {
+	d := dest{prefix: prefix}
+	d.set, _ = match.Compile(domains)
+	for _, s := range cidrs {
+		if pfx, err := config.ParsePrefix(s); err == nil {
+			d.nets = append(d.nets, netRule{pfx, "cidr:" + pfx.String()})
+		}
+	}
+	for _, n := range asns {
+		d.nets = append(d.nets, asnRules(asn, n, "asn:")...)
+	}
+	for _, s := range d.set.DropCIDRs {
+		if pfx, err := config.ParsePrefix(s); err == nil {
+			d.drops = append(d.drops, netRule{pfx, "drop:cidr:" + pfx.String()})
+		}
+	}
+	for _, n := range d.set.DropASNs {
+		d.drops = append(d.drops, asnRules(asn, n, "drop:asn:")...)
+	}
+	d.routes = len(d.set.Include)+len(d.set.Session)+len(cidrs)+len(asns) > 0
+	return d
+}
+
+// acts: there are destinations to route or to refuse. Comments do
+// nothing, and exclusions only take away from the policy.
+func (d *dest) acts() bool {
+	s := d.set
+	return d.routes || len(s.Drop)+len(s.DropASNs)+len(s.DropCIDRs)+len(s.Routes) > 0
+}
+
+// newScopes groups the site rules for single apps by app. tagged are the
+// policy's apps by tag; unknown lists tags it does not have.
+func newScopes(rules []config.AppSite, tagged map[string][]config.AppRule, asn ASNPrefixes) (out []scope, unknown []string) {
+	type lines struct {
+		apps    []config.AppRule
+		domains []string
+		asns    []int
+		cidrs   []string
+	}
+	by := map[string]*lines{}
+	var order []string
+	for _, r := range rules {
+		k := r.Prefix()
+		l := by[k]
+		if l == nil {
+			l = &lines{}
+			if r.Tag == "" {
+				l.apps = []config.AppRule{r.App}
+			} else if l.apps = tagged[r.Tag]; len(l.apps) == 0 {
+				unknown = append(unknown, r.Tag)
+			}
+			by[k] = l
+			order = append(order, k)
+		}
+		switch {
+		case r.ASN != 0:
+			l.asns = append(l.asns, r.ASN)
+		case r.CIDR != "":
+			l.cidrs = append(l.cidrs, r.CIDR)
+		default:
+			l.domains = append(l.domains, r.Domain)
+		}
+	}
+	for _, k := range order {
+		if l := by[k]; len(l.apps) > 0 {
+			out = append(out, scope{l.apps, newDest(k, l.domains, l.asns, l.cidrs, asn)})
+		}
+	}
+	return out, unknown
 }
 
 type netRule struct {
@@ -110,8 +203,19 @@ func New(c *config.Config, asn ASNPrefixes) *Engine {
 		own := p.Enabled
 		p = c.Effective(p)
 		pol := policy{p: p, own: own}
+		limited := false
+		tagged := map[string][]config.AppRule{}
 		for _, a := range p.Apps {
-			if r, err := config.ParseApp(a); err == nil {
+			r, err := config.ParseApp(a)
+			if err != nil {
+				continue
+			}
+			if r.Tag != "" {
+				tagged[r.Tag] = append(tagged[r.Tag], r)
+			}
+			if r.Limited {
+				limited = true
+			} else {
 				pol.apps = append(pol.apps, r)
 			}
 		}
@@ -121,24 +225,21 @@ func New(c *config.Config, asn ASNPrefixes) *Engine {
 			}
 		}
 		domains, asns, cidrs := c.Rules(p)
-		pol.set, _ = match.Compile(domains)
-		for _, s := range cidrs {
-			if pfx, err := config.ParsePrefix(s); err == nil {
-				pol.nets = append(pol.nets, netRule{pfx, "cidr:" + pfx.String()})
+		domains, scoped, _ := config.SplitAppSites(domains)
+		pol.dest = newDest("", domains, asns, cidrs, asn)
+		var unknown []string
+		pol.scopes, unknown = newScopes(scoped, tagged, asn)
+		for _, t := range unknown {
+			e.Unsupported = append(e.Unsupported, p.Name+": "+config.UnknownTag(t).Error())
+		}
+		if asn == nil {
+			for _, r := range scoped {
+				if r.ASN != 0 {
+					e.Unsupported = append(e.Unsupported, p.Name+": "+r.Raw+": network numbers are not applied on this device yet")
+				}
 			}
 		}
-		for _, n := range asns {
-			pol.nets = append(pol.nets, asnRules(asn, n, "asn:")...)
-		}
-		for _, s := range pol.set.DropCIDRs {
-			if pfx, err := config.ParsePrefix(s); err == nil {
-				pol.drops = append(pol.drops, netRule{pfx, "drop:cidr:" + pfx.String()})
-			}
-		}
-		for _, n := range pol.set.DropASNs {
-			pol.drops = append(pol.drops, asnRules(asn, n, "drop:asn:")...)
-		}
-		pol.routes = len(pol.set.Include)+len(pol.set.Session)+len(cidrs)+len(asns) > 0
+		pol.base = len(pol.apps) > 0 || p.AllTraffic || pol.acts() || !limited && len(scoped) == 0
 		// Conditional and route: rules need per-device session state the
 		// client does not keep yet.
 		for _, r := range pol.set.Routes {
@@ -185,12 +286,74 @@ func anyApp(rules []config.AppRule, a config.App) bool {
 	return false
 }
 
-// applies: the policy handles this app at all.
-func (p *policy) applies(a config.App) bool {
+// dests adds to out the destination rules the policy has for this app:
+// the plain ones, when it takes the app, and the app's own. None: the
+// policy does not handle this app at all. plain says whether the first
+// are the plain ones.
+func (p *policy) dests(a config.App, out []*dest) (_ []*dest, plain bool) {
 	if anyApp(p.noApps, a) {
-		return false
+		return out, false
 	}
-	return len(p.apps) == 0 || anyApp(p.apps, a)
+	if p.base && (len(p.apps) == 0 || anyApp(p.apps, a)) {
+		out, plain = append(out, &p.dest), true
+	}
+	for i := range p.scopes {
+		if s := &p.scopes[i]; anyApp(s.apps, a) {
+			out = append(out, &s.dest)
+		}
+	}
+	// Exclusions for every app hold for an app's own sites too.
+	if !p.base && len(p.apps) == 0 && len(out) > 0 && len(p.set.Exclude) > 0 {
+		out = append(out, &p.dest)
+	}
+	return out, plain
+}
+
+// found is what matchDests says about a flow.
+type found int
+
+const (
+	foundNone  found = iota
+	foundLeave       // an exclusion: the policy leaves the flow alone
+	foundDrop
+	foundRoute
+)
+
+// matchDests finds the rule for the flow in the destination rules of an app,
+// in the router's order: an exclusion in any of them leaves the flow to
+// later policies, then drop rules come before include rules.
+func matchDests(ds []*dest, f Flow) (string, found) {
+	var buf [4]match.Result
+	res := buf[:0]
+	for _, d := range ds {
+		var r match.Result
+		if len(f.Names) > 0 {
+			r = d.set.MatchAny(f.Names...)
+		}
+		if r.Excluded != "" {
+			return "", foundLeave
+		}
+		res = append(res, r)
+	}
+	for i, d := range ds {
+		if res[i].Matched && res[i].Drop {
+			return d.prefix + res[i].Rule, foundDrop
+		}
+		if rule, ok := inNets(d.drops, f.Dst); ok {
+			return d.prefix + rule, foundDrop
+		}
+	}
+	for i, d := range ds {
+		// On one device a session: rule is a plain rule: the device
+		// that looked the name up is this one.
+		if res[i].Matched && !res[i].Route {
+			return d.prefix + res[i].Rule, foundRoute
+		}
+		if rule, ok := inNets(d.nets, f.Dst); ok {
+			return d.prefix + rule, foundRoute
+		}
+	}
+	return "", foundNone
 }
 
 func inNets(nets []netRule, a netip.Addr) (string, bool) {
@@ -218,7 +381,9 @@ func (e *Engine) Decide(f Flow) Verdict {
 		if prof != nil && !prof.Has(p.p.ID) || prof == nil && !p.own {
 			continue
 		}
-		if !p.applies(f.App) {
+		var buf [4]*dest
+		dests, plain := p.dests(f.App, buf[:0])
+		if len(dests) == 0 {
 			continue
 		}
 		pl := e.cfg.PlaceOf(p.p, f.At)
@@ -226,29 +391,17 @@ func (e *Engine) Decide(f Flow) Verdict {
 		if rule := p.leak(f, tunnelled, e.dot != config.BlockNever, e.doh != config.BlockNever); rule != "" {
 			return e.verdict(p, f, config.Place{Action: config.ActionBlock}, rule)
 		}
-		var res match.Result
-		if len(f.Names) > 0 {
-			res = p.set.MatchAny(f.Names...)
-		}
-		// An exclusion vetoes this policy for the destination; a later
-		// policy can still match it.
-		if res.Excluded != "" {
+		switch rule, what := matchDests(dests, f); what {
+		case foundLeave:
+			// A later policy can still match it.
 			continue
-		}
-		// Drop rules come before include rules.
-		if res.Matched && res.Drop {
-			return e.verdict(p, f, config.Place{Action: config.ActionBlock}, res.Rule)
-		}
-		if rule, ok := inNets(p.drops, f.Dst); ok {
+		case foundDrop:
 			return e.verdict(p, f, config.Place{Action: config.ActionBlock}, rule)
-		}
-		if res.Matched && !res.Route {
-			// On one device a session: rule is a plain rule: the device
-			// that looked the name up is this one.
-			return e.verdict(p, f, pl, res.Rule)
-		}
-		if rule, ok := inNets(p.nets, f.Dst); ok {
+		case foundRoute:
 			return e.verdict(p, f, pl, rule)
+		}
+		if !plain {
+			continue
 		}
 		// Apps only: the whole app.
 		if len(p.apps) > 0 && !p.routes && !p.p.AllTraffic {
@@ -266,6 +419,8 @@ func (e *Engine) Decide(f Flow) Verdict {
 // leak names the leak protection rule of the policy that refuses the
 // flow, or "". It covers every connection of the policy's apps (of every
 // app when the policy names none), like the router's covers its devices.
+// An app that only has site rules of its own is one of them: a lookup
+// or connection the policy cannot read would get past those rules.
 func (p *policy) leak(f Flow, tunnelled, dot, doh bool) string {
 	l := p.p.Leak
 	if !tunnelled || f.Network == "" {

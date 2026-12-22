@@ -284,13 +284,10 @@ func (w *win) readLocked(fw *forwarding) error {
 			r.close()
 			delete(w.readers, in.LUID)
 		}
-		i := slices.IndexFunc(in.own, func(a netip.Addr) bool {
-			return slices.ContainsFunc(in.Nets, func(n netip.Prefix) bool { return n.Contains(a) })
-		})
-		if i < 0 {
+		if !in.at.IsValid() {
 			return fmt.Errorf("this computer has no address on the devices' network on %s", in.Lan)
 		}
-		r, err := newDevReader(in.own[i], takes[in.LUID], w.give)
+		r, err := newDevReader(in.at, takes[in.LUID], w.give)
 		if err != nil {
 			return err
 		}

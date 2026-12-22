@@ -31,6 +31,19 @@ import (
 //	children:/Applications/iTerm.app   also every program that app started, and what those started
 //	children:name:code                 (children: goes in front of any of the forms above)
 //
+// Options may come first, separated by ; or , ("app[tag=safari]:/Appl..."
+// in the apps' rule text, where the word app is not part of the rule):
+//
+//	[tag=safari]:/Applications/Safari.app    a name for the app, which site
+//	                                         rules use (see AppSite); apps
+//	                                         with the same tag are a group
+//	[tag=safari;route=false]:/Applications/Safari.app
+//	                                         only named: the policy takes no
+//	                                         more of the app than its site
+//	                                         rules say. route=true, the
+//	                                         default, is a rule as without
+//	                                         options
+//
 // Without children: a rule covers a program by its own file (a helper
 // inside the app's bundle is covered by the bundle's path) and the
 // services the system runs on the app's behalf (App.Owners), but not a
@@ -53,6 +66,10 @@ type AppRule struct {
 	// Children: the rule also covers programs started by a program it
 	// covers, at any depth (App.Parents).
 	Children bool
+	// Tag is the app's name for site rules, in lower case ("" for none).
+	Tag string
+	// Limited (route=false): the rule only names the app.
+	Limited bool
 }
 
 // App rule kinds.
@@ -71,8 +88,23 @@ const (
 	AppDevice = "device"
 )
 
-// ParseApp parses one app rule.
+// ParseApp parses one app rule, with or without options.
 func ParseApp(raw string) (AppRule, error) {
+	s := strings.TrimSpace(raw)
+	opts, rest, ok, err := cutOptions(s)
+	if err != nil {
+		return AppRule{Raw: s}, fmt.Errorf("app rule %q: %w", raw, err)
+	}
+	if !ok {
+		return parseAppRule(raw)
+	}
+	r, err := parseAppRule(rest)
+	r.Raw, r.Tag, r.Limited = s, opts.tag, opts.route == "false"
+	return r, err
+}
+
+// parseAppRule parses an app rule without options.
+func parseAppRule(raw string) (AppRule, error) {
 	s := strings.TrimSpace(raw)
 	r := AppRule{Raw: s}
 	if len(s) >= 9 && strings.EqualFold(s[:9], "children:") {

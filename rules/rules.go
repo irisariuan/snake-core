@@ -11,6 +11,10 @@
 //	example.com                    a site (the router's domain rules)
 //	asn:13335                      a network number
 //	cidr:203.0.113.0/24            an address range (a bare address works too)
+//	app[tag=web;route=false]:/Applications/Safari.app
+//	                               an app with a name, only named here
+//	app[tag=web]:example.com       a site, for the apps with that name only
+//	app:(name:curl):example.com    a site, for the app in brackets only
 //	# a comment
 //
 // Positions are counted in UTF-16 code units, as Swift's NSString,
@@ -124,6 +128,58 @@ type Options struct {
 	// Stat: warn about app paths that are not on this device (desktop
 	// systems, where the paths are this device's files).
 	Stat bool
+	// Apps is the Apps box's text, when Text is the Sites box's: where
+	// the tags of app[tag=...] lines come from. nil: not known, and
+	// unknown tags are not reported.
+	Apps *string
+}
+
+// isAppLine: the line is about an app itself, not a site for one app.
+func isAppLine(t, mode string) bool {
+	lo := strings.ToLower(t)
+	if strings.HasPrefix(lo, "!app:") || strings.HasPrefix(lo, "!app[") {
+		return mode != ModeSites || !config.IsAppSite(t)
+	}
+	switch {
+	case !strings.HasPrefix(lo, "app:") && !strings.HasPrefix(lo, "app["):
+		return false
+	case mode == ModeApps:
+		return true
+	case mode == ModeSites:
+		return !config.IsAppSite(t)
+	}
+	return config.AppText(t)
+}
+
+// tags reads the tags of the app lines in text: for each, whether the
+// policy takes one of its apps whole (no route=false).
+func tags(text, mode string) (map[string]bool, []string) {
+	out := map[string]bool{}
+	var order []string
+	for _, l := range strings.Split(text, "\n") {
+		t := strings.TrimSpace(l)
+		if len(t) < 4 || t[0] == '!' || !isAppLine(t, mode) || t[3] != '[' {
+			continue
+		}
+		if r, err := config.ParseApp(t[3:]); err == nil && r.Tag != "" {
+			if _, ok := out[r.Tag]; !ok {
+				order = append(order, r.Tag)
+			}
+			out[r.Tag] = out[r.Tag] || !r.Limited
+		}
+	}
+	return out, order
+}
+
+// known are the tags site lines can use, or nil when not known.
+func (o Options) known(text string) (map[string]bool, []string) {
+	switch {
+	case o.Mode == ModeSites && o.Apps != nil:
+		return tags(*o.Apps, ModeApps)
+	case o.Mode == ModeSites:
+		return nil, nil
+	}
+	return tags(text, o.Mode)
 }
 
 // Check reads the text.
@@ -133,20 +189,24 @@ func Check(text string, o Options) Result {
 	var sites []string // site lines, for match.Compile (if: rules span lines)
 	var siteLine []int // their line index
 	seen := map[string]int{}
+	known, _ := o.known(text)
+	plain := false      // there are sites to route for every app of the policy
+	whole := []int(nil) // sites for an app the policy takes whole
 	for i, l := range raw {
 		l = strings.TrimSuffix(l, "\r")
 		ln := Line{Line: i + 1, Parts: []Part{}}
 		lead := len(l) - len(strings.TrimLeft(l, " \t"))
 		t := strings.TrimSpace(l)
 		lo := strings.ToLower(t)
-		rule := ruleSpan(l, lead, t)
+		isApp := isAppLine(t, o.Mode)
+		rule := ruleSpan(l, lead, t, isApp)
 		switch {
 		case t == "":
 			ln.Kind = Blank
 		case strings.HasPrefix(t, "#"):
 			ln.Kind = Note
 			ln.Parts = append(ln.Parts, part(l, lead, len(l), Comment))
-		case strings.HasPrefix(lo, "!app:") || strings.HasPrefix(lo, "app:"):
+		case isApp:
 			ln.Kind = App
 			at := lead
 			if t[0] == '!' {
@@ -154,13 +214,32 @@ func Check(text string, o Options) Result {
 				ln.Parts = append(ln.Parts, part(l, at, at+1, Negate))
 				at++
 			}
-			ln.Parts = append(ln.Parts, part(l, at, at+4, Keyword))
-			at += 4
+			rule := "" // as config.ParseApp reads it
+			if l[at+3] == '[' {
+				at += 3
+				rule = strings.TrimSpace(l[at:])
+				n := config.OptionsEnd(rule)
+				if n == 0 {
+					n = len(rule)
+				}
+				ln.Parts = append(ln.Parts, part(l, at-3, at, Keyword))
+				ln.Parts = append(ln.Parts, optionParts(l, at, at+n)...)
+				at += n
+			} else {
+				ln.Parts = append(ln.Parts, part(l, at, at+4, Keyword))
+				at += 4
+				rule = strings.TrimSpace(l[at:])
+			}
 			val := strings.TrimSpace(l[at:])
 			ln.Parts = append(ln.Parts, appParts(l, at+len(l[at:])-len(strings.TrimLeft(l[at:], " \t")), val)...)
-			if val == "" {
+			_, siteErr := config.AppSiteRule(t)
+			if ln.Kind == LeftOut && t[4] == '[' {
+				ln.Error = "an app the policy leaves out takes no options"
+			} else if o.Mode == ModeApps && config.IsAppSite(t) && strings.HasPrefix(lo, "app:") && siteErr == nil {
+				ln.Error = "a site for one app goes in the Sites box"
+			} else if val == "" && (rule == "" || config.OptionsEnd(rule) > 0) {
 				ln.Error = "write an app after " + l[lead:at] + ", such as " + l[lead:at] + "/Applications/Safari.app"
-			} else if r, err := config.ParseApp(val); err != nil {
+			} else if r, err := config.ParseApp(rule); err != nil {
 				ln.Error = trimRule(err.Error())
 			} else if o.Stat && (r.Kind == config.AppPath || r.Kind == config.AppExact || r.Kind == config.AppFolder) && !r.Glob && local(r.Val, runtime.GOOS) {
 				if _, err := os.Stat(r.Val); err != nil {
@@ -169,6 +248,28 @@ func Check(text string, o Options) Result {
 			}
 			if o.Mode == ModeSites && ln.Error == "" {
 				ln.Warning = "app lines go in the Apps box"
+			}
+		case config.IsAppSite(t):
+			ln.Kind = Site
+			s, err := config.ParseAppSite(t)
+			ln.Parts = append(ln.Parts, appSiteParts(l, lead)...)
+			switch {
+			case err != nil:
+				ln.Error = trimRule(err.Error())
+			case s.ASN != 0:
+				ln.Kind = ASN
+			case s.CIDR != "":
+				ln.Kind = Address
+			}
+			if s.ASN != 0 {
+				ln.Warning = "network numbers are not applied on this device yet; use cidr: ranges"
+			}
+			if err == nil && s.Tag != "" && known != nil {
+				if takes, ok := known[s.Tag]; !ok {
+					ln.Error = config.UnknownTag(s.Tag).Error()
+				} else if takes && !strings.HasPrefix(s.Domain, "!") && !isDrop(s.Domain) {
+					whole = append(whole, i)
+				}
 			}
 		case hasFold(lo, "asn:"):
 			ln.Kind = ASN
@@ -199,6 +300,9 @@ func Check(text string, o Options) Result {
 				}
 			}
 		}
+		if (ln.Kind == Site || ln.Kind == ASN || ln.Kind == Address) && !config.IsAppSite(t) && t[0] != '!' && !isDrop(t) {
+			plain = true
+		}
 		if ln.Kind != Blank && ln.Kind != Note {
 			if o.Mode == ModeApps && ln.Kind != App && ln.Kind != LeftOut {
 				ln.Error = "start an app line with app: (or !app: to leave the app out); sites go in the Sites box"
@@ -220,6 +324,13 @@ func Check(text string, o Options) Result {
 			}
 		}
 	}
+	if !plain {
+		for _, i := range whole {
+			if ln := &res.Lines[i]; ln.Warning == "" {
+				ln.Warning = "the Apps box takes this app whole already; write route=false there to route only its sites"
+			}
+		}
+	}
 	for i := range res.Lines {
 		switch {
 		case res.Lines[i].Error != "":
@@ -237,13 +348,19 @@ func Check(text string, o Options) Result {
 	return res
 }
 
+// isDrop: a rule that refuses what it matches (not dropbox.com).
+func isDrop(rule string) bool {
+	lo := strings.ToLower(rule)
+	return strings.HasPrefix(lo, "drop:") || strings.HasPrefix(lo, "drop[")
+}
+
 // ruleSpan is the line's rule without spaces and comment.
-func ruleSpan(l string, lead int, t string) *Part {
+func ruleSpan(l string, lead int, t string, app bool) *Part {
 	if t == "" {
 		return nil
 	}
 	r := t
-	if !strings.HasPrefix(strings.ToLower(t), "app:") && !strings.HasPrefix(strings.ToLower(t), "!app:") {
+	if !app {
 		r = match.StripComment(t)
 	}
 	if r == "" {
@@ -319,6 +436,75 @@ func numberLine(l string, lead, k int) []Part {
 		out = append(out, part(l, lead+k, len(l), Number))
 	}
 	return out
+}
+
+// optionParts colours the options [name=value;...]: in l[from:to].
+func optionParts(l string, from, to int) []Part {
+	var out []Part
+	start, kind := from, Keyword
+	flush := func(i int) {
+		if i > start {
+			out = append(out, part(l, start, i, kind))
+		}
+		start = i
+	}
+	for i := from; i < to; i++ {
+		switch l[i] {
+		case '[', ']', ';', ',', ':':
+			flush(i)
+			kind = Operator
+			start = i
+			flush(i + 1)
+			kind = Keyword
+		case '=':
+			flush(i + 1)
+			kind = Name
+		}
+	}
+	flush(to)
+	return out
+}
+
+// appSiteParts colours a site line for one app.
+func appSiteParts(l string, lead int) []Part {
+	var out []Part
+	if l[lead] == '!' {
+		out = append(out, part(l, lead, lead+1, Negate))
+		lead++
+	}
+	at, err := config.AppSiteRule(l[lead:])
+	at += lead
+	if err != nil {
+		at = len(l)
+	}
+	out = append(out, part(l, lead, lead+3, Keyword))
+	if l[lead+3] == '[' {
+		out = append(out, optionParts(l, lead+3, at)...)
+	} else {
+		open := lead + strings.IndexByte(l[lead:], '(')
+		end := at
+		if err == nil {
+			end = at - 2
+		}
+		out = append(out, part(l, lead+3, open+1, Operator))
+		in := l[open+1 : end]
+		from := open + 1 + len(in) - len(strings.TrimLeft(in, " \t"))
+		out = append(out, appParts(l, from, strings.TrimSpace(in))...)
+		if err == nil {
+			out = append(out, part(l, end, at, Operator))
+		}
+	}
+	if err != nil {
+		return out
+	}
+	for at < len(l) && (l[at] == ' ' || l[at] == '\t') {
+		at++
+	}
+	rule := l[at:]
+	if isAddress(match.StripComment(rule)) {
+		return append(out, numberLine(l, at, 0)...)
+	}
+	return append(out, siteParts(l, at)...)
 }
 
 var appKinds = []string{"folder:", "exact:", "where:", "name:", "id:", "pid:", "path:"}
@@ -535,6 +721,13 @@ func routeParts(l string, from, to int) []Part {
 var startApps = []Item{
 	{Text: "app:", Detail: "an app this policy covers", Kind: "keyword"},
 	{Text: "!app:", Detail: "an app this policy leaves out", Kind: "keyword"},
+	{Text: "app[tag=", Detail: "an app with a name for site lines", Kind: "keyword"},
+}
+
+// startAppSites are the beginnings of a site line for one app.
+var startAppSites = []Item{
+	{Text: "app[tag=", Detail: "only for the apps with this tag", Kind: "keyword"},
+	{Text: "app:(", Detail: "only for one app, such as app:(name:curl):example.com", Kind: "keyword"},
 }
 
 var startSites = []Item{
@@ -568,7 +761,7 @@ func complete(text string, o Options) *Completion {
 	before := text[ls:cur]
 	lead := len(before) - len(strings.TrimLeft(before, " \t"))
 	p := before[lead:]
-	lo := strings.ToLower(p)
+	lo := lowerASCII(p) // as long as p: offsets fit both
 	c := &Completion{End: o.Cursor, Items: []Item{}}
 	from := func(b int) { c.Start = u16(text[:ls+lead+b]) }
 	add := func(items []Item, typed string) {
@@ -596,14 +789,8 @@ func complete(text string, o Options) *Completion {
 		}
 		c.Items = append(c.Items, append(first, more...)...)
 	}
-	switch {
-	case strings.HasPrefix(lo, "#"):
-		return nil
-	case strings.HasPrefix(lo, "app:") || strings.HasPrefix(lo, "!app:"):
-		at := 4
-		if lo[0] == '!' {
-			at = 5
-		}
+	// app completes an app rule that starts at byte at of p.
+	app := func(at int) *Completion {
 		rest := lo[at:]
 		if strings.HasPrefix(rest, "children:") {
 			at += 9
@@ -635,7 +822,82 @@ func complete(text string, o Options) *Completion {
 		}
 		recent(bundles(o.Recent.Apps), typed, "recent", "an app seen lately")
 		return trim(c)
-	case strings.HasPrefix(lo, "asn:") || strings.HasPrefix(lo, "cidr:") || strings.HasPrefix(lo, "ip:"):
+	}
+	// base is where the site rule starts: after the app of a line for
+	// one app.
+	base := 0
+	switch {
+	case strings.HasPrefix(lo, "#"):
+		return nil
+	case strings.HasPrefix(lo, "!app:"):
+		return app(5)
+	case strings.HasPrefix(lo, "app["):
+		end := config.OptionsEnd(p[3:])
+		if end == 0 {
+			// Within the options.
+			if strings.Contains(p, "]") {
+				return nil
+			}
+			at := strings.LastIndexAny(p, "[;,") + 1
+			for at < len(p) && p[at] == ' ' {
+				at++
+			}
+			typed := p[at:]
+			k, v, value := strings.Cut(typed, "=")
+			if !value {
+				from(at)
+				add([]Item{{Text: "tag=", Detail: "a name for the app", Kind: "keyword"}}, typed)
+				if o.Mode != ModeSites {
+					add([]Item{{Text: "route=", Detail: "false: route only the sites listed for it", Kind: "keyword"}}, typed)
+				}
+				return trim(c)
+			}
+			from(at + len(k) + 1)
+			switch strings.ToLower(strings.TrimSpace(k)) {
+			case "route":
+				add([]Item{
+					{Text: "false]:", Detail: "only named: site lines say what is routed", Kind: "keyword"},
+					{Text: "true]:", Detail: "a plain app line (the default)", Kind: "keyword"},
+				}, v)
+			case "tag":
+				_, order := o.known(text)
+				for _, t := range order {
+					if o.Mode == ModeSites || o.Mode == ModeAny {
+						add([]Item{{Text: t + "]:", Detail: "a tag of the policy's apps", Kind: "name"}}, v)
+					} else if !strings.EqualFold(t, strings.TrimSpace(v)) {
+						add([]Item{{Text: t, Detail: "a tag in use: its apps are a group", Kind: "name"}}, v)
+					}
+				}
+				if v != "" && o.Mode != ModeSites && !strings.Contains(lo, "route") {
+					add([]Item{{Text: v + ";route=false]:", Detail: "route only the sites listed for it", Kind: "keyword"},
+						{Text: v + "]:", Detail: "also route the app as a plain app line", Kind: "keyword"}}, v)
+				}
+			}
+			return trim(c)
+		}
+		if isAppLine(p, o.Mode) {
+			return app(3 + end)
+		}
+		base = 3 + end
+	case strings.HasPrefix(lo, "app:"):
+		if o.Mode == ModeApps || !config.IsAppSite(p) {
+			if o.Mode == ModeSites {
+				from(0)
+				add(startAppSites, p)
+				return trim(c)
+			}
+			return app(4)
+		}
+		n, err := config.AppSiteRule(p)
+		if err != nil {
+			if i := strings.IndexByte(p, '('); !strings.HasSuffix(p, ")") {
+				return app(i + 1)
+			}
+			return nil
+		}
+		base = n
+	}
+	if strings.HasPrefix(lo[base:], "asn:") || strings.HasPrefix(lo[base:], "cidr:") || strings.HasPrefix(lo[base:], "ip:") {
 		return nil
 	}
 	if o.Mode == ModeApps {
@@ -644,9 +906,9 @@ func complete(text string, o Options) *Completion {
 		return trim(c)
 	}
 	// A site, maybe after ! or drop:/session:.
-	at := 0
-	if strings.HasPrefix(lo, "!") {
-		at = 1
+	at := base
+	if strings.HasPrefix(lo[at:], "!") {
+		at++
 	}
 	for _, k := range []string{"drop:", "session:"} {
 		if strings.HasPrefix(lo[at:], k) {
@@ -665,14 +927,28 @@ func complete(text string, o Options) *Completion {
 	}
 	typed := p[at:]
 	from(at)
-	if at == 0 {
-		if o.Mode == ModeAny {
+	if at == base {
+		if base == 0 && o.Mode == ModeAny {
 			add(startApps, typed)
 		}
 		add(startSites, typed)
+		if base == 0 {
+			add(startAppSites, typed)
+		}
 	}
 	recent(o.Recent.Names, typed, "recent", "a site seen lately")
 	return trim(c)
+}
+
+// lowerASCII lowers A to Z only, which keeps every byte's place.
+func lowerASCII(s string) string {
+	b := []byte(s)
+	for i, c := range b {
+		if 'A' <= c && c <= 'Z' {
+			b[i] = c + 'a' - 'A'
+		}
+	}
+	return string(b)
 }
 
 func trim(c *Completion) *Completion {
