@@ -190,7 +190,7 @@ func (d *Daemon) startServing() {
 }
 
 func sameRule(a, b inbound.Rule) bool {
-	return a.Name == b.Name && a.Program == b.Program && a.TCP == b.TCP && a.RemoteIP == b.RemoteIP && slices.Equal(a.Ports, b.Ports)
+	return a.Name == b.Name && a.Program == b.Program && a.TCP == b.TCP && a.Any == b.Any && a.RemoteIP == b.RemoteIP && a.LocalIP == b.LocalIP && slices.Equal(a.Ports, b.Ports)
 }
 
 // firewallRules are the inbound rules c and ctl (either may be nil) need. The server's own ports

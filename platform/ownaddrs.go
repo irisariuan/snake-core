@@ -12,17 +12,18 @@ import (
 // interfaces, up or not, that are on the devices' networks (Ethernet
 // and Wi-Fi on one network, an unplugged card with a fixed address).
 // The engine takes packets from any of them for this computer's own.
-func ownAddrs(lan string, nets []netip.Prefix) ([]netip.Addr, error) {
+// at is one of lan's own on the devices' networks (zero: none).
+func ownAddrs(lan string, nets []netip.Prefix) (own []netip.Addr, at netip.Addr, err error) {
 	ifs, err := net.Interfaces()
 	if err != nil {
-		return nil, err
+		return nil, at, err
 	}
 	all := map[string][]netip.Prefix{}
 	for _, ifc := range ifs {
 		addrs, err := ifc.Addrs()
 		if err != nil {
 			if ifc.Name == lan {
-				return nil, err
+				return nil, at, err
 			}
 			continue // gone in between
 		}
@@ -32,5 +33,6 @@ func ownAddrs(lan string, nets []netip.Prefix) ([]netip.Addr, error) {
 			}
 		}
 	}
-	return ownOf(all, lan, nets), nil
+	own, at = ownOf(all, lan, nets)
+	return own, at, nil
 }

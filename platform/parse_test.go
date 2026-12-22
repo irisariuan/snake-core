@@ -218,9 +218,9 @@ func TestOwnOf(t *testing.T) {
 		"wlan0": {p("192.168.1.9/24")}, // on the devices' network too
 		"vpn":   {p("10.8.0.2/24")},
 	}
-	got := ownOf(all, "eth0", []netip.Prefix{p("192.168.1.0/24")})
+	got, at := ownOf(all, "eth0", []netip.Prefix{p("192.168.1.0/24")})
 	want := []netip.Addr{netip.MustParseAddr("10.5.0.1"), netip.MustParseAddr("192.168.1.9"), netip.MustParseAddr("192.168.1.10")}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("got %v, want %v", got, want)
+	if !reflect.DeepEqual(got, want) || at != want[2] {
+		t.Fatalf("got %v at %v, want %v at %v", got, at, want, want[2])
 	}
 }

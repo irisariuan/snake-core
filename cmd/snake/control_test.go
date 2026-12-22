@@ -30,10 +30,14 @@ func startLog(t *testing.T, answers map[string]string) func() []string {
 	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)
 		call := r.Method + " " + r.URL.EscapedPath()
+		line := call
+		if r.URL.RawQuery != "" {
+			line += "?" + r.URL.RawQuery
+		}
 		if f := slow.Load(); f != nil {
 			(*f)(call)
 		}
-		log <- strings.TrimSpace(call + " " + string(b))
+		log <- strings.TrimSpace(line + " " + string(b))
 		a, ok := answers[call]
 		if !ok {
 			w.WriteHeader(http.StatusForbidden)
@@ -143,7 +147,7 @@ func TestOnAnotherComputer(t *testing.T) {
 		t.Errorf("pairing there: %v", err)
 	}
 	calls()
-	for _, c := range []string{"config", "stop", "control", "computers", "import"} {
+	for _, c := range []string{"start", "stop", "control", "computers"} {
 		if _, err := snake(t, c); err == nil || len(calls()) != 0 {
 			t.Errorf("%s ran on another computer: %v", c, err)
 		}
@@ -220,5 +224,111 @@ func TestJoinComputer(t *testing.T) {
 	time.Sleep(50 * time.Millisecond) // the call left behind ends
 	if err == nil || !strings.Contains(err.Error(), "still paired") {
 		t.Errorf("interrupt after yes: %v", err)
+	}
+}
+
+// The settings of another computer: read as they are, shown clean, sent
+// back with the revision they were read at.
+func TestSettingsOfAnotherComputer(t *testing.T) {
+	calls := startLog(t, map[string]string{
+		"GET /v1/computers": `[{"id":"a1","name":"Desk"}]`,
+		"GET /v1/remote/a1/config": `{"version":1,"mode":"isolated","revision":"r-1","rule_lists":[{"name":"\u009bx\u200d\udb40\udc01"}],` +
+			`"tunnels":[{"id":"home","name":"Ho\u009bme","type":"snakey","enabled":true,"conf":"{}"}]}`,
+		"PUT /v1/remote/a1/config":         `{}`,
+		"GET /v1/remote/a1/records":        `[{"via":"home","name":"a\u009bb"}]`,
+		"POST /v1/remote/a1/snakey/import": `{"conf":"{}","pin":"p"}`,
+	})
+	defer func() { *onName, remote, remoteName = "", "", "" }()
+	*onName = "desk"
+	const dirty = "\u009b"
+	last := func() string { c := calls(); return c[len(c)-1] }
+	if _, err := snake(t, "mode", "connected"); err != nil {
+		t.Fatal(err)
+	}
+	if c := last(); !strings.HasPrefix(c, `PUT /v1/remote/a1/config?revision=r-1 `) || !strings.Contains(c, dirty+"x\u200d") || !strings.Contains(c, `"connected"`) {
+		t.Errorf("mode: %q", c)
+	}
+	out, err := snake(t, "config")
+	var back struct {
+		RuleLists []struct{ Name string } `json:"rule_lists"`
+	}
+	if json.Unmarshal([]byte(out), &back); err != nil || strings.Contains(out, dirty) || back.RuleLists[0].Name != dirty+"x\u200d\U000e0001" {
+		t.Errorf("config: %v %q", err, out)
+	}
+	if out, err := snake(t, "activity"); err != nil || strings.Contains(out, dirty) || !strings.Contains(out, "through Ho?me") {
+		t.Errorf("activity: %v %q", err, out)
+	}
+	file := t.TempDir() + "/c.json"
+	os.WriteFile(file, []byte(out), 0o600)
+	if _, err := snake(t, "config", file); err != nil || !strings.HasPrefix(last(), "PUT /v1/remote/a1/config?revision=r-1 ") {
+		t.Errorf("config from a file: %v", err)
+	}
+	if _, err := snake(t, "snakey", "snakey:x"); err != nil {
+		t.Errorf("snakey: %v", err)
+	}
+	if c := calls(); !strings.Contains(strings.Join(c, "\n"), `"name":"Desk"`) {
+		t.Errorf("the key is made there, for %q", c)
+	}
+	if out, err := snake(t, "remove", "home"); err != nil || strings.Contains(out, dirty) || strings.Contains(last(), `"conf"`) {
+		t.Errorf("remove: %v %q", err, out)
+	}
+	// An older Snake there.
+	if _, err := snake(t, "test", "example.com"); err == nil || !strings.Contains(err.Error(), "update Snake there") {
+		t.Errorf("an old one: %v", err)
+	}
+}
+
+func TestNamesShownHere(t *testing.T) {
+	startLog(t, map[string]string{
+		"GET /v1/config": `{"version":1,"mode":"isolated","policies":[{"id":1,"name":"P\u001b]0;x\u0007\nQ\u009b"}],"tunnels":[{"id":"h","name":"H\u001b[2J","type":"snakey","conf":"{}"}]}`,
+		"GET /v1/status": `{"tunnels":[{"id":"h","name":"H\u001b[2J","type":"snakey"}]}`,
+	})
+	for _, c := range []string{"policies", "tunnels", "status"} {
+		if out, err := snake(t, c); err != nil || strings.Contains(out, "\x1b") || !strings.Contains(out, "?") || strings.Contains(out, "\nQ") {
+			t.Errorf("%s: %v %q", c, err, out)
+		}
+	}
+	*asJSON = true
+	defer func() { *asJSON = false }()
+	if out, err := snake(t, "policies"); err != nil || strings.Contains(out, "\u009b") {
+		t.Errorf("as JSON: %v %q", err, out)
+	}
+}
+
+func TestAppNameOfAWindowsComputer(t *testing.T) {
+	defer func() { remote = "" }()
+	remote = "a1"
+	var r record
+	r.App.Path = `C:\Program Files\Mozilla Firefox\firefox.exe`
+	if n := appName(r); n != "firefox.exe" {
+		t.Error(n)
+	}
+}
+
+func TestNewerSettingsOfAnotherComputer(t *testing.T) {
+	defer func() { *onName, remote, remoteName = "", "", "" }()
+	*onName = "desk"
+	// A newer Snake there: what this one does not know is not removed, and
+	// a file goes as it is.
+	settings := func(more string) string {
+		return `{"version":1,"mode":"isolated","revision":"r-2","tunnels":[],"policies":[{"id":1,"name":"P","enabled":true` + more + `}]}`
+	}
+	newer := settings(`,"shield":true`)
+	answers := map[string]string{
+		"GET /v1/computers":        `[{"id":"a1","name":"Desk"}]`,
+		"GET /v1/remote/a1/config": newer,
+		"PUT /v1/remote/a1/config": `{}`,
+	}
+	calls := startLog(t, answers)
+	for _, more := range []string{`,"shield":true`, `,"shield":false`, `,"at2":0`, `,"groups":{"Office":""}`} {
+		answers["GET /v1/remote/a1/config"] = settings(more)
+		if _, err := snake(t, "mode", "connected"); err == nil || !strings.Contains(err.Error(), "update Snake on this computer") {
+			t.Errorf("a newer one with %s: %v", more, err)
+		}
+	}
+	file := t.TempDir() + "/c.json"
+	os.WriteFile(file, []byte(newer), 0o600)
+	if _, err := snake(t, "config", file); err != nil || !strings.Contains(strings.Join(calls(), "\n"), `"shield":true`) {
+		t.Errorf("a newer one's file: %v %q", err, calls())
 	}
 }

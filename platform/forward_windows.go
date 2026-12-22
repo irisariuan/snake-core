@@ -14,6 +14,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/irisariuan/snake-core/inbound"
 	"github.com/tailscale/wf"
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
@@ -29,8 +30,9 @@ import (
 // devices' interface (their packets, into the adapter by the half
 // routes) and for the adapter (the capture's answers, back to them by
 // their network's route). No NAT is involved: the capture answers the
-// devices itself. The devices' interface is never the one this computer
-// reaches the Internet by (isReal).
+// devices itself. On the interface this computer reaches the Internet by
+// (isReal), forwarding is kept off, and the helper reads the devices'
+// packets itself instead (devread_windows.go).
 //
 // So that Windows fails closed, persistent Windows Filtering Platform
 // filters, in a sublayer of our own, stay when the helper dies (WFP
@@ -147,19 +149,23 @@ type winIn struct {
 	// there, for the filters.
 	index uint32
 	own   []netip.Addr
+	at    netip.Addr // the interface's own, to read by
+	// Read: Windows forwards nothing from there, the helper reads the
+	// devices' packets (devread_windows.go). mtu is the interface's.
+	Read bool `json:"read,omitempty"`
+	mtu  int
+}
+
+// reads: the helper reads some interface's devices' packets.
+func (fw *forwarding) reads() bool {
+	return slices.ContainsFunc(fw.Ins, func(in winIn) bool { return in.Read })
 }
 
 func sameIn(a, b winIn) bool {
-	return a.Lan == b.Lan && slices.Equal(a.Nets, b.Nets) && a.LUID == b.LUID && a.index == b.index && slices.Equal(a.own, b.own)
+	return a.Lan == b.Lan && slices.Equal(a.Nets, b.Nets) && a.LUID == b.LUID && a.index == b.index && a.Read == b.Read && a.mtu == b.mtu && a.at == b.at && slices.Equal(a.own, b.own)
 }
 
 // isReal: luid is the interface the helper's own sockets are bound to.
-// Windows cannot forward there: with forwarding on, it sends this
-// computer's own packets by the routes as well, whatever interface or
-// address their socket names, so the helper's went back into the
-// adapter (seen on Windows Server 2025: a packet trace shows them there
-// with their time to live lowered, and not on the network. WeakHostSend
-// off, other routes, or FwpmConnectionPolicyAdd0 do not change it).
 func (w *win) isReal(luid winipcfg.LUID) bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -204,14 +210,12 @@ func (w *win) Forward(ins []ForwardIn) error {
 		if luid == w.luid {
 			return fmt.Errorf("%q cannot be the devices' interface", in.Lan)
 		}
-		if w.isReal(luid) {
-			return errReal(in.Lan)
-		}
-		x := winIn{Lan: in.Lan, Nets: in.Nets, LUID: uint64(luid), index: uint32(ifc.Index)}
-		if own, err := ownAddrs(in.Lan, in.Nets); err == nil {
-			x.own = append(own, Addr4.Addr())
+		x := winIn{Lan: in.Lan, Nets: in.Nets, LUID: uint64(luid), index: uint32(ifc.Index), mtu: ifc.MTU}
+		x.Read = w.isReal(luid) || testReal != "" && in.Lan == testReal
+		if own, at, err := ownAddrs(in.Lan, in.Nets); err == nil {
+			x.own, x.at = append(own, Addr4.Addr()), at
 		} else if old := w.inLocked(in.Lan); old != nil && old.index == x.index {
-			x.own = old.own // unreadable this time: as before
+			x.own, x.at = old.own, old.at // unreadable this time: as before
 		} else {
 			return fmt.Errorf("interface %s: %w", in.Lan, err)
 		}
@@ -234,8 +238,10 @@ func (w *win) Forward(ins []ForwardIn) error {
 			fw.checked = time.Now()
 		}
 		w.restoreGoneLocked(fw)
-		_, _, err := setForwarding(fw, true)
-		return err
+		if _, _, err := setForwarding(fw, true); err != nil {
+			return err
+		}
+		return w.readLocked(fw)
 	}
 	if err := w.unforwardLocked(); err != nil {
 		return err
@@ -275,11 +281,14 @@ func (w *win) Forward(ins []ForwardIn) error {
 		return err
 	}
 	fw.checked = time.Now()
-	if _, _, err := setForwarding(fw, true); err != nil {
-		w.unforwardLocked()
-		return err
+	_, _, err = setForwarding(fw, true)
+	if err == nil {
+		err = w.readLocked(fw)
 	}
-	return nil
+	if err != nil {
+		w.unforwardLocked()
+	}
+	return err
 }
 
 // restoreGoneLocked puts back the forwarding setting of interfaces the
@@ -333,6 +342,15 @@ func (w *win) interfaceBack() {
 	defer fwState.Unlock()
 	if w.fw != nil {
 		w.restoreGoneLocked(w.fw)
+		// An interface switched off and on: whether a socket bound
+		// there still gets its packets is not documented. New ones
+		// (where that fails yet, at the next look).
+		if len(w.readers) > 0 {
+			w.closeReadersLocked()
+			if err := w.readLocked(w.fw); err != nil {
+				log.Printf("gateway: %v", err)
+			}
+		}
 		return
 	}
 	if left, err := readState(); err != nil || left == nil {
@@ -357,10 +375,10 @@ func (w *win) inLocked(lan string) *winIn {
 	return nil
 }
 
-// setForwarding switches forwarding on for fw's interfaces and adapter (on), or
-// puts back the settings fw recorded. Putting back, it returns the
-// interfaces that are missing now and those it could not put back, with
-// their settings.
+// setForwarding switches forwarding on for fw's interfaces and adapter
+// (on; off for the interfaces the helper reads), or puts back the
+// settings fw recorded. Putting back, it returns the interfaces that
+// are missing now and those it could not put back, with their settings.
 func setForwarding(fw *forwarding, on bool) (missing, failed map[uint64]bool, err error) {
 	var errs []error
 	missing, failed = map[uint64]bool{}, map[uint64]bool{}
@@ -368,7 +386,7 @@ func setForwarding(fw *forwarding, on bool) (missing, failed map[uint64]bool, er
 	if on {
 		set = map[uint64]bool{fw.CaptureLUID: true}
 		for _, in := range fw.Ins {
-			set[in.LUID] = true
+			set[in.LUID] = !in.Read
 		}
 	}
 	for luid, want := range set {
@@ -512,7 +530,13 @@ func filterRules(fw *forwarding) []*wf.Rule {
 		}
 		fromLan := &wf.Match{Field: wf.FieldSourceInterfaceIndex, Op: wf.MatchTypeEqual, Value: in.index}
 		rules = append(rules,
-			rule(ruleFor(fwRuleLan, i), "Snake gateway: nothing forwarded from their network", wf.LayerIPForwardV4, fromLan),
+			rule(ruleFor(fwRuleLan, i), "Snake gateway: nothing forwarded from their network", wf.LayerIPForwardV4, fromLan))
+		if in.Read {
+			// Not even into the adapter, should someone switch
+			// forwarding on: the helper reads them already.
+			continue
+		}
+		rules = append(rules,
 			ruleW(ruleFor(fwRuleDevs, i), "Snake gateway: but the devices into the adapter", wf.LayerIPForwardV4, 20, wf.ActionPermit,
 				append(append([]*wf.Match{}, src...), fromLan,
 					&wf.Match{Field: wf.FieldIPForwardInterface, Op: wf.MatchTypeEqual, Value: fw.CaptureLUID})...),
@@ -533,6 +557,7 @@ func filterRules(fw *forwarding) []*wf.Rule {
 // unforwardLocked undoes Forward. w.fwMu and fwState are held. When that fails, it
 // is still recorded, and tried again by the next stop or start.
 func (w *win) unforwardLocked() error {
+	w.unreadLocked()
 	if w.wfp != nil {
 		w.wfp.Close()
 		w.wfp = nil
@@ -568,6 +593,11 @@ func cleanupForwarding(mine *forwarding, force bool) error {
 		left = mine
 	}
 	if left != nil {
+		if left.reads() {
+			if err := inbound.Set([]string{devFirewall}, nil); err != nil {
+				log.Printf("gateway: %v", err)
+			}
+		}
 		missing, failed, err := setForwarding(left, false)
 		if force {
 			missing = nil

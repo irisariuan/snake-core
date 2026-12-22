@@ -93,7 +93,7 @@ func (d *darwin) Forward(ins []ForwardIn) error {
 		if ifc.Flags&net.FlagLoopback != 0 {
 			return fmt.Errorf("%s is the loopback interface", in.Lan)
 		}
-		own, err := ownAddrs(in.Lan, in.Nets)
+		own, _, err := ownAddrs(in.Lan, in.Nets)
 		if err != nil {
 			return fmt.Errorf("interface %s: %w", in.Lan, err)
 		}

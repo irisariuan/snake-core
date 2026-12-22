@@ -13,9 +13,11 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 	"unsafe"
 
 	"github.com/irisariuan/snake-core/config"
+	"github.com/irisariuan/snake-core/inbound"
 	"github.com/irisariuan/snake-core/procinfo"
 	"github.com/irisariuan/snake-core/tag"
 	"github.com/tailscale/wf"
@@ -61,6 +63,12 @@ type win struct {
 	fwBack   sync.WaitGroup
 	fw       *forwarding // gateway mode's changes (forward_windows.go)
 	wfp      *wf.Session // open while gateway mode runs
+	// Reading the devices' packets (devread_windows.go).
+	give    func([]byte)
+	readers map[uint64]*devReader // by the interface's LUID
+	fwRules []inbound.Rule        // in the firewall for them
+	// fwRulesAt: when they were last seen there.
+	fwRulesAt time.Time
 }
 
 // adapterGUID keeps the adapter the same one across starts, so Windows

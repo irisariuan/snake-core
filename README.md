@@ -26,9 +26,9 @@ Two modes:
 | `procinfo` | The program behind a connection (macOS so far) |
 | `platform` | Per operating system: virtual interface, routes, sockets outside the capture (Linux, macOS) |
 | `server` | A snakey server for other devices (computers): their connections go through this device's policies, matched with `device:NAME`. Also a WireGuard server for devices with any WireGuard app, the same way |
-| `gateway` | Gateway mode (Linux, macOS, Windows): devices without the app use this computer as their gateway and DNS, and go through its policies as `device:NAME`. On Windows not for devices on the network the computer itself reaches the Internet by: it is refused there |
+| `gateway` | Gateway mode (Linux, macOS, Windows): devices without the app use this computer as their gateway and DNS, and go through its policies as `device:NAME`. |
 | `daemon`, `cmd/snaked` | The background helper and its local API |
-| `cmd/snake` | The terminal command: status, tunnels, policies, and `snake server` (this computer as a server for other devices; on Linux, where there is no app yet, the only way to set it up), `snake control` (paired devices on the network may manage this computer) and `snake computers` (those this one manages; `snake -on NAME …` runs a command there). `snake help` lists the commands |
+| `cmd/snake` | The terminal command: status, tunnels, policies, and `snake server` (this computer as a server for other devices; on Linux, where there is no app yet, the only way to set it up), `snake control` (paired devices on the network may manage this computer) and `snake computers` (those this one manages; `snake -on NAME …` runs almost any command there). `snake help` lists the commands |
 
 Rule matching, the rule file format and ASN lookup come from
 `github.com/irisariuan/snake/pkg/...`, so the client and the router read
