@@ -56,6 +56,7 @@ func valid(p []byte) bool {
 
 func testDevPackets() *devPackets {
 	return newDevPackets([]netip.Prefix{netip.MustParsePrefix("192.168.1.0/24")},
+		[]netip.Addr{netip.MustParseAddr("192.168.1.10"), netip.MustParseAddr("192.168.1.11"), netip.MustParseAddr("192.168.1.12")},
 		[]netip.Prefix{netip.MustParsePrefix("192.168.1.10/24"), netip.MustParsePrefix("192.168.1.11/24"), netip.MustParsePrefix("172.20.0.1/16"), netip.MustParsePrefix("172.20.3.1/24"), netip.MustParsePrefix("fe80::1/64"), Addr4}, 1500)
 }
 
@@ -71,6 +72,7 @@ func TestDevPacketsTake(t *testing.T) {
 		{"192.168.1.23", Addr4.Addr().String(), false}, // the adapter's own
 		{"192.168.1.10", "93.184.216.34", false},       // this computer
 		{"192.168.1.11", "93.184.216.34", false},       // this computer's other card
+		{"192.168.1.12", "93.184.216.34", false},       // one that is down
 		{"192.168.2.23", "93.184.216.34", false},       // from elsewhere
 		{"93.184.216.34", "192.168.1.10", false},       // an answer to this computer
 		{"192.168.1.23", "192.168.1.10", false},        // to this computer

@@ -200,28 +200,28 @@ func (w *win) SetPackets(give func([]byte)) {
 	w.give = give
 }
 
-// localNets are the networks of this computer's interfaces that are up.
-func localNets() ([]netip.Prefix, error) {
+// localNets are this computer's addresses, and the networks of its
+// interfaces that are up.
+func localNets() (own []netip.Addr, up []netip.Prefix, err error) {
 	ifs, err := net.Interfaces()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	var out []netip.Prefix
 	for _, ifc := range ifs {
-		if ifc.Flags&net.FlagUp == 0 {
-			continue
-		}
 		addrs, err := ifc.Addrs()
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		for _, a := range addrs {
 			if p, err := netip.ParsePrefix(a.String()); err == nil {
-				out = append(out, p)
+				own = append(own, p.Addr())
+				if ifc.Flags&net.FlagUp != 0 {
+					up = append(up, p)
+				}
 			}
 		}
 	}
-	return out, nil
+	return own, up, nil
 }
 
 // readLocked has a reader on each of fw's interfaces Windows does not
@@ -235,7 +235,7 @@ func (w *win) readLocked(fw *forwarding) error {
 	if w.give == nil {
 		return errors.New("nothing takes the devices' packets")
 	}
-	all, err := localNets()
+	own, up, err := localNets()
 	if err != nil {
 		if len(w.readers) > 0 {
 			return nil // unreadable this time: as before
@@ -252,7 +252,7 @@ func (w *win) readLocked(fw *forwarding) error {
 		if !in.Read {
 			continue
 		}
-		d := newDevPackets(in.Nets, all, in.mtu)
+		d := newDevPackets(in.Nets, own, up, in.mtu)
 		takes[in.LUID] = d
 		nets := make([]string, len(in.Nets))
 		for i, n := range in.Nets {

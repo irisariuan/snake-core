@@ -34,15 +34,13 @@ var (
 	lowestNot = netip.MustParseAddr("224.0.0.0") // multicast, reserved, broadcast
 )
 
-// newDevPackets: all are this computer's addresses, with their networks.
-func newDevPackets(nets, all []netip.Prefix, mtu int) *devPackets {
-	d := &devPackets{nets: nets, own: []netip.Addr{Addr4.Addr()}, local: []netip.Prefix{thisNet, loopNet, Addr4.Masked()}, mtu: mtu}
-	for _, p := range all {
-		if !p.Addr().Is4() {
-			continue
-		}
-		d.own = append(d.own, p.Addr())
-		if p.Bits() > 0 {
+// newDevPackets: own are all of this computer's addresses, also those of
+// interfaces that are down (gateway mode takes them all for this
+// computer), up the networks it is on now.
+func newDevPackets(nets []netip.Prefix, own []netip.Addr, up []netip.Prefix, mtu int) *devPackets {
+	d := &devPackets{nets: nets, own: append([]netip.Addr{Addr4.Addr()}, own...), local: []netip.Prefix{thisNet, loopNet, Addr4.Masked()}, mtu: mtu}
+	for _, p := range up {
+		if p.Addr().Is4() && p.Bits() > 0 {
 			d.local = append(d.local, p.Masked())
 		}
 	}
