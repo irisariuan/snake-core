@@ -48,7 +48,7 @@ import (
 //	        interface on which the packet being forwarded is to be sent
 //	        out"), and
 //	  block (higher still) what came in on lan from this computer's own
-//	        addresses there: a device posing as this computer would get
+//	        addresses there (ownAddrs): a device posing as this computer would get
 //	        its policies instead of its own
 //	  block what comes from NET on any interface when the interface it
 //	        would leave by is not the adapter: the helper gone (its
@@ -208,15 +208,8 @@ func (w *win) Forward(ins []ForwardIn) error {
 			return errReal(in.Lan)
 		}
 		x := winIn{Lan: in.Lan, Nets: in.Nets, LUID: uint64(luid), index: uint32(ifc.Index)}
-		x.own = []netip.Addr{Addr4.Addr()}
-		if addrs, err := ifc.Addrs(); err == nil {
-			for _, a := range addrs {
-				if p, err := netip.ParsePrefix(a.String()); err == nil && p.Addr().Is4() {
-					x.own = append(x.own, p.Addr())
-				}
-			}
-			slices.SortFunc(x.own, netip.Addr.Compare)
-			x.own = slices.Compact(x.own)
+		if own, err := ownAddrs(in.Lan, in.Nets); err == nil {
+			x.own = append(own, Addr4.Addr())
 		} else if old := w.inLocked(in.Lan); old != nil && old.index == x.index {
 			x.own = old.own // unreadable this time: as before
 		} else {

@@ -154,13 +154,28 @@ func arpWindowsMAC(out string, gw netip.Addr) string {
 	return ""
 }
 
-// fwIn is one interface's devices (macOS, forward_darwin.go), with this computer's own addresses
-// there: its own packets leave through that interface, the devices'
-// must not.
+// fwIn is one interface's devices (macOS, forward_darwin.go), with this
+// computer's own addresses there (ownAddrs): its own packets leave
+// through that interface, the devices' must not.
 type fwIn struct {
 	Lan  string         `json:"lan"`
 	Nets []netip.Prefix `json:"nets"`
 	Own  []netip.Addr   `json:"own"`
+}
+
+// ownOf picks from all (each interface's addresses) what ownAddrs says.
+func ownOf(all map[string][]netip.Prefix, lan string, nets []netip.Prefix) []netip.Addr {
+	var own []netip.Addr
+	for name, ps := range all {
+		for _, p := range ps {
+			a := p.Addr().Unmap()
+			if a.Is4() && (name == lan || slices.ContainsFunc(nets, func(n netip.Prefix) bool { return n.Contains(a) })) {
+				own = append(own, a)
+			}
+		}
+	}
+	slices.SortFunc(own, netip.Addr.Compare)
+	return slices.Compact(own)
 }
 
 // fwOthers are the interfaces besides the devices' that have neighbours,

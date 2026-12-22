@@ -93,15 +93,10 @@ func (d *darwin) Forward(ins []ForwardIn) error {
 		if ifc.Flags&net.FlagLoopback != 0 {
 			return fmt.Errorf("%s is the loopback interface", in.Lan)
 		}
-		var own []netip.Addr
-		if addrs, err := ifc.Addrs(); err == nil {
-			for _, a := range addrs {
-				if p, err := netip.ParsePrefix(a.String()); err == nil && p.Addr().Is4() {
-					own = append(own, p.Addr())
-				}
-			}
+		own, err := ownAddrs(in.Lan, in.Nets)
+		if err != nil {
+			return fmt.Errorf("interface %s: %w", in.Lan, err)
 		}
-		slices.SortFunc(own, netip.Addr.Compare)
 		// pf ties the devices to lan: this computer on the same network
 		// through another interface (Ethernet and Wi-Fi at once) would
 		// lose that network there.
