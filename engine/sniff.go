@@ -119,8 +119,10 @@ func (s *sniffed) quicName(app config.App, src, dst netip.AddrPort) string {
 	return ""
 }
 
-// failed remembers a connection that was answered and then led nowhere.
-// err: how opening it failed, nil when it was blocked.
+// failed remembers a connection that was answered and then led nowhere,
+// though IPv4 may lead there: not one of a site that is blocked, whose
+// address others can share. err: how opening it failed, nil when its
+// policy refuses IPv6.
 func (s *sniffed) failed(app config.App, dst netip.Addr, rec Record, err error) {
 	if dst.Unmap().Is4() {
 		return
@@ -128,6 +130,11 @@ func (s *sniffed) failed(app config.App, dst netip.Addr, rec Record, err error) 
 	life := turnedAwayLife
 	if rec.Via != "block" {
 		life = noIPv6Life
+	}
+	// The next one may be for another site at this address.
+	rec.Name = ""
+	if rec.Verdict.Rule != decide.RuleIPv6 {
+		rec.Verdict.Rule = ""
 	}
 	now := time.Now()
 	s.mu.Lock()

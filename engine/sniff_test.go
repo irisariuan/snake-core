@@ -200,7 +200,9 @@ func TestQUICNamesAreBounded(t *testing.T) {
 func TestServerNameTurnedAway(t *testing.T) {
 	r := newRigWith(t, []config.Policy{
 		{ID: 1, Name: "Video", Enabled: true, Tunnels: []string{"tokyo"}, Domains: []string{"video.example"}, KillSwitch: config.Ptr(true)},
+		{ID: 2, Name: "Ads", Enabled: true, Action: config.ActionBlock, Domains: []string{"ads.example"}},
 	}, func(c *config.Config) { c.SniffSNI = true })
+	name := "video.example"
 	try := func(dst string) (answered bool) {
 		t.Helper()
 		refused := make(chan bool, 1)
@@ -211,7 +213,7 @@ func TestServerNameTurnedAway(t *testing.T) {
 				answered = true
 				a, b := net.Pipe()
 				go func() {
-					tls.Client(writeOnly{a}, &tls.Config{ServerName: "video.example", InsecureSkipVerify: true}).Handshake()
+					tls.Client(writeOnly{a}, &tls.Config{ServerName: name, InsecureSkipVerify: true}).Handshake()
 				}()
 				go func() {
 					io.Copy(io.Discard, a)
@@ -238,7 +240,7 @@ func TestServerNameTurnedAway(t *testing.T) {
 	if try(v6) {
 		t.Error("answered again")
 	}
-	if rec := last(t, r.e, since, v6); rec.Via != "block" || rec.Name != "video.example" || rec.Verdict.PolicyName != "Video" {
+	if rec := last(t, r.e, since, v6); rec.Via != "block" || rec.Name != "" || rec.Verdict.Rule != "" || rec.Verdict.PolicyName != "Video" {
 		t.Errorf("record: %+v", rec)
 	}
 	if !try("[2001:db8::8]:443") {
@@ -247,6 +249,21 @@ func TestServerNameTurnedAway(t *testing.T) {
 	r.e.NetworkChanged()
 	if !try(v6) {
 		t.Error("not forgotten")
+	}
+	// A blocked site says nothing about the others at its address.
+	const shared = "[2001:db8::9]:443"
+	name = "ads.example"
+	since = newest(r.e)
+	if try(shared); last(t, r.e, since, shared).Verdict.PolicyName != "Ads" {
+		t.Error("not blocked")
+	}
+	name = "fine.example"
+	since = newest(r.e)
+	if !try(shared) {
+		t.Error("a site was refused for another at its address")
+	}
+	if rec := last(t, r.e, since, shared); rec.Via != "direct" || rec.Name != "fine.example" {
+		t.Errorf("record: %+v", rec)
 	}
 }
 

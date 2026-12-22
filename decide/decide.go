@@ -516,6 +516,10 @@ func (e *Engine) Decide(f Flow) Verdict {
 	return Verdict{Action: config.ActionDirect}
 }
 
+// RuleIPv6 is the rule of a verdict that refuses IPv6 only: the site may be
+// reached over IPv4.
+const RuleIPv6 = "leak:ipv6"
+
 // leak names the leak protection rule of the policy that refuses the
 // flow, or "". It covers every connection of the policy's apps (of every
 // app when the policy names none), like the router's covers its devices.
@@ -534,7 +538,7 @@ func (p *policy) leak(f Flow, tunnelled, dot, doh bool) string {
 	case doh && config.On(l.BlockDoH) && f.Port == 443 && config.IsDoH(f.Dst, f.Names):
 		return "leak:doh"
 	case l.IPv6 == config.LeakIPv6Block && f.Dst.IsValid() && !f.Dst.Unmap().Is4():
-		return "leak:ipv6"
+		return RuleIPv6
 	}
 	return ""
 }

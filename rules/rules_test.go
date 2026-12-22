@@ -244,7 +244,7 @@ func TestNotes(t *testing.T) {
 		"app:(name:x):asn:13335":                           "",
 		"drop[type=pretend]:asn:13335":                     "",
 		"drop[type=pretend]:cidr:192.0.2.1":                "",
-		"drop[ttl=10m;type=pretend]:https://example.com/x": "",
+		"drop[ttl=10m;type=pretend]:https://example.com/x": "only the site's name counts",
 		"app:(name:x):drop[type=pretend]:example.com":      "",
 	} {
 		r := Check(line+"\n"+line, Options{Mode: ModeSites, Cursor: -1})
