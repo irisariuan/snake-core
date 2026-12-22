@@ -2,7 +2,6 @@ package platform
 
 import (
 	"encoding/binary"
-	"errors"
 	"net"
 	"net/netip"
 	"sort"
@@ -69,26 +68,4 @@ func ifAddrs(ifi *net.Interface) string {
 	}
 	sort.Strings(out)
 	return strings.Join(out, ",")
-}
-
-// addrOn picks from addrs (as ifAddrs lists them) the IPv4 address on
-// the router's network, else the first IPv4 one.
-func addrOn(addrs string, gw netip.Addr) (netip.Addr, error) {
-	var first netip.Addr
-	for _, x := range strings.Split(addrs, ",") {
-		p, err := netip.ParsePrefix(x)
-		if err != nil || !p.Addr().Is4() {
-			continue
-		}
-		if p.Contains(gw) {
-			return p.Addr(), nil
-		}
-		if !first.IsValid() {
-			first = p.Addr()
-		}
-	}
-	if !first.IsValid() {
-		return first, errors.New("no IPv4 network yet")
-	}
-	return first, nil
 }

@@ -28,10 +28,14 @@ import (
 // refused.
 func TestRealServer(t *testing.T) {
 	bin, err := Find()
-	if err != nil || os.Geteuid() != 0 || runtime.GOOS == "windows" {
+	root := os.Geteuid() == 0
+	if runtime.GOOS == "windows" {
+		root = testProgram != "" // CI's account is an administrator
+	}
+	if err != nil || !root {
 		if testProgram != "" {
 			// CI asked for this test: a skip would pass unseen.
-			t.Fatalf("SNAKE_TEST_OPENVPN is set but the test cannot run (root: %v, %v)", os.Geteuid() == 0, err)
+			t.Fatalf("SNAKE_TEST_OPENVPN is set but the test cannot run (root: %v, %v)", root, err)
 		}
 		t.Skip("needs root and the openvpn program")
 	}
@@ -154,7 +158,7 @@ func TestRealServer(t *testing.T) {
 	}
 	waitFor(t, "status names the client", func() bool {
 		st := s.Status()
-		return len(st.Connected) == 1 && st.Connected[0].Name == "phone"
+		return len(st.Connected) == 1 && st.Connected[0].Name == "phone" && strings.HasPrefix(st.Connected[0].From, "127.0.0.1:")
 	})
 	tun.Close()
 	mu.Lock()
@@ -171,7 +175,7 @@ func TestRealServer(t *testing.T) {
 	if err := s.Apply(c); err != nil {
 		t.Fatal(err)
 	}
-	if now, _ := os.ReadFile(dir + "/priv/openvpn.pid"); string(now) != string(pid) || len(pid) == 0 {
+	if now, _ := os.ReadFile(dir + "/priv/openvpn.pid"); string(now) != string(pid) || len(pid) == 0 && runtime.GOOS != "windows" { // which has none
 		t.Errorf("openvpn restarted for an added client: %q -> %q", pid, now)
 	}
 	ctx, cancel = context.WithTimeout(context.Background(), 30*time.Second)

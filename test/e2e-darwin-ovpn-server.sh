@@ -56,12 +56,13 @@ MAC=$(ifconfig feth7710 | awk '$1=="ether"{print $2}')
 tcpdump -n -i feth7711 -c 1 'udp src port 1194 and dst host 203.0.113.9' > "$BIN/answer" 2> "$BIN/tcpdump.log" &
 DUMP=$!
 sleep 1
-for i in 1 2 3; do python3 test/bpf-udp.py feth7711 "$MAC" 203.0.113.9 192.168.78.1 1194 "$BIN/first"; sleep 1; done
+for i in 1 2 3; do python3 test/bpf-udp.py feth7711 "$MAC" 203.0.113.9 192.168.78.1 40000 1194 "$BIN/first"; sleep 1; done
 kill $DUMP 2>/dev/null
 wait $DUMP 2>/dev/null
 cat "$BIN/answer"
 check "the answer goes back the way the question came" "$(grep -c '192.168.78.1.1194 > 203.0.113.9.40000' "$BIN/answer")" "1"
-check "and not into the capture" "$(api http://snake/v1/records | grep -c '203\.0\.113\.9')" "0"
+check "and not into the capture" "$([ -s "$BIN/answer" ] && api http://snake/v1/records | grep -c '203\.0\.113\.9')" "0"
+check "the relay ends with the server" "$(api -X PUT -d '{"on":false,"openvpn":{"on":false}}' http://snake/v1/server > /dev/null; sleep 1; netstat -an -p udp | grep -c '\.1194 ')" "0"
 ifconfig feth7710 destroy; ifconfig feth7711 destroy
 kill $SNK; wait $SNK 2>/dev/null
 kill $DOG 2>/dev/null

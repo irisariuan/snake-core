@@ -2,7 +2,6 @@ package platform
 
 import (
 	"encoding/binary"
-	"net/netip"
 	"testing"
 )
 
@@ -32,21 +31,6 @@ func TestRouteMatters(t *testing.T) {
 	} {
 		if got := routeMatters(c.m); got != c.want {
 			t.Errorf("%s: %v", c.name, got)
-		}
-	}
-}
-
-func TestAddrOn(t *testing.T) {
-	gw := netip.MustParseAddr("192.168.1.1")
-	for addrs, want := range map[string]string{
-		"10.0.0.5/8,192.168.1.7/24,2001:db8::7/64": "192.168.1.7",
-		"10.0.0.5/8,2001:db8::7/64":                "10.0.0.5",
-		"2001:db8::7/64":                           "",
-		"":                                         "",
-	} {
-		a, err := addrOn(addrs, gw)
-		if want == "" && err == nil || want != "" && a.String() != want {
-			t.Errorf("addrOn(%q) = %v, %v; want %q", addrs, a, err, want)
 		}
 	}
 }

@@ -317,7 +317,8 @@ jobs:
           New-NetFirewallRule -DisplayName snaketest -Direction Inbound -InterfaceAlias snaketest -Action Allow | Out-Null
           "SNAKE_TEST_TAP=snaketest" >> $env:GITHUB_ENV
           "SNAKE_TEST_LOG=1" >> $env:GITHUB_ENV
-      - name: the OpenVPN client against that server
+          "SNAKE_TEST_OPENVPN=$bin\openvpn.exe" >> $env:GITHUB_ENV
+      - name: the OpenVPN client against that server, and against the helper's own
         run: ./scripts/build-windows-helper.ps1 -Test
   ios-core:
     # The core as the iPhone app uses it, built with gomobile (OpenVPN

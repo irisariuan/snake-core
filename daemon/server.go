@@ -80,11 +80,6 @@ func (d *Daemon) newServer() {
 	if d.fwd != nil {
 		oo.Forward = d.fwd.Part("openvpn").Forward
 	}
-	if la, ok := d.sys.(interface {
-		ListenAddr() (netip.Addr, error)
-	}); ok {
-		oo.Local = la.ListenAddr
-	}
 	d.ovpn = ovpnsrv.New(oo)
 	srv, gw, ov, wgs := d.srv, d.gw, d.ovpn, d.wgs
 	d.eng.SetDevices(func(a netip.Addr) (string, bool) {
@@ -442,9 +437,6 @@ func (d *Daemon) rebindServer() {
 		d.logf("%v", err)
 	}
 	if err := d.wgs.Rebind(); err != nil {
-		d.logf("%v", err)
-	}
-	if err := d.ovpn.Rebind(); err != nil {
 		d.logf("%v", err)
 	}
 }

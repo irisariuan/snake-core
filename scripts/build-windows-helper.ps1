@@ -68,6 +68,8 @@ g++ --version | Select-Object -First 1
 
 if ($Test) {
     go test -tags openvpn3 -count=1 -v ./ovpn
+    if ($LASTEXITCODE) { exit $LASTEXITCODE }
+    go test -tags openvpn3 -count=1 -v -run TestRealServer ./ovpnsrv
     if ($LASTEXITCODE -ne 0) { throw 'the OpenVPN test failed' }
     return
 }

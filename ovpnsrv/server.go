@@ -53,13 +53,7 @@ type Options struct {
 	// have it too, so its answers to the clients leave by the real
 	// network and not into the capture. 0: none.
 	Mark uint32
-	// Local is this computer's address on the real network. openvpn
-	// listens only there, which on Windows keeps its answers out of the
-	// capture (an answer from any address follows the capture's
-	// routes); Rebind follows a change. nil: openvpn listens on every
-	// address and answers as Mark or multihome says.
-	Local func() (netip.Addr, error)
-	Logf  func(string, ...any)
+	Logf func(string, ...any)
 }
 
 // Status is the server's state, for the apps.
@@ -86,7 +80,6 @@ type Server struct {
 	// applyMu keeps Apply and Close apart.
 	applyMu sync.Mutex
 	closed  bool
-	local   netip.Addr // where openvpn listens (Options.Local)
 
 	mu      sync.Mutex
 	tried   bool // Forward was called for this run of openvpn
@@ -98,6 +91,7 @@ type Server struct {
 	cancel  context.CancelFunc
 	done    chan struct{}
 	running bool
+	relay   *relay // nil: none runs
 }
 
 // New makes a Server; Apply starts it.
@@ -165,30 +159,6 @@ func (s *Server) Apply(c config.OpenVPN) error {
 			s.o.Logf("openvpn: %v; starting again", err)
 		}
 	}
-	return s.restart(c)
-}
-
-// Rebind follows a network change: where openvpn listens on this
-// computer's address (Options.Local) and that is another now, it starts
-// again.
-func (s *Server) Rebind() error {
-	s.applyMu.Lock()
-	defer s.applyMu.Unlock()
-	s.mu.Lock()
-	c := s.conf
-	s.mu.Unlock()
-	if s.closed || s.o.Local == nil || !c.On {
-		return nil
-	}
-	if a, err := s.o.Local(); err != nil || a == s.local {
-		return err
-	}
-	return s.restart(c)
-}
-
-// restart stops openvpn and starts it for c, if c is on. The caller
-// holds applyMu.
-func (s *Server) restart(c config.OpenVPN) error {
 	s.stop()
 	// An openvpn a helper left running (on Linux it outlives the helper
 	// once it has dropped root, which clears the parent-death signal)
@@ -223,12 +193,6 @@ func (s *Server) restart(c config.OpenVPN) error {
 	// be on their network.
 	if ifname := interfaceIn(p); ifname != "" {
 		return s.fail(fmt.Errorf("openvpn: %s is already on the network %s: choose another", ifname, p))
-	}
-	s.local = netip.Addr{}
-	if s.o.Local != nil {
-		if s.local, err = s.o.Local(); err != nil {
-			return s.fail(fmt.Errorf("openvpn: %w", err))
-		}
 	}
 	confPath, err := s.write(&c)
 	if err != nil {
@@ -398,7 +362,7 @@ func (s *Server) write(c *config.OpenVPN) (string, error) {
 	text := ServerConf(c, ServerConfOptions{
 		Dev: devLines(c), CCD: ccd, Status: filepath.Join(s.o.RunDir, "status"),
 		DNS: s.o.DNS, User: user, Group: group, Mark: s.o.Mark,
-		Local: s.local, Multihome: multihome(),
+		Multihome: runtime.GOOS == "linux",
 	})
 	path := filepath.Join(s.o.Dir, "server.conf")
 	tmp := path + ".tmp"
@@ -406,24 +370,6 @@ func (s *Server) write(c *config.OpenVPN) (string, error) {
 		return "", err
 	}
 	return path, os.Rename(tmp, path)
-}
-
-// multihome is the option by which a UDP server answers from the address
-// the client sent to, not from the one the system would pick: a client
-// takes no answer from another. On macOS it also answers through the
-// interface the packet came by, or the answers to clients outside the
-// local networks would follow the capture's routes. (macOS picks the
-// interface by the source address only while it does not forward, which
-// it does for this server: xnu ip_output.c, in_selectsrcif.) Windows'
-// openvpn does not have it.
-func multihome() string {
-	switch runtime.GOOS {
-	case "linux":
-		return "multihome"
-	case "darwin":
-		return "multihome same-interface"
-	}
-	return ""
 }
 
 // devLines are the interface lines per system.
@@ -463,19 +409,23 @@ type ServerConfOptions struct {
 	DNS              netip.Addr
 	User, Group      string
 	Mark             uint32
-	// Local is the address to listen on (none: all), Multihome the
-	// line for a UDP server that listens on all (multihome).
-	Local     netip.Addr
-	Multihome string
+	// Multihome: a UDP server answers from the address the client sent
+	// to, not from the one the system would pick: a client takes no
+	// answer from another. (openvpn before 2.7 then also answers
+	// through the interface the packet came by.)
+	Multihome bool
+}
+
+func listenPort(c *config.OpenVPN) int {
+	if c.Port == 0 {
+		return config.DefaultOpenVPNPort
+	}
+	return c.Port
 }
 
 // ServerConf is openvpn's configuration for c.
 func ServerConf(c *config.OpenVPN, o ServerConfOptions) string {
 	p, _ := c.OpenVPNNet()
-	port := c.Port
-	if port == 0 {
-		port = config.DefaultOpenVPNPort
-	}
 	proto := "udp"
 	if c.TCP {
 		proto = "tcp-server"
@@ -499,17 +449,14 @@ push "ifconfig-ipv6 %s"
 push "block-ipv6"
 block-ipv6
 push "block-outside-dns"
-`, o.Dev, proto, port, p.Addr(), net.IP(net.CIDRMask(p.Bits(), 32)), esc(o.CCD), blockedV6)
+`, o.Dev, proto, listenPort(c), p.Addr(), net.IP(net.CIDRMask(p.Bits(), 32)), esc(o.CCD), blockedV6)
 	if !c.TCP {
 		// UDP clients are told when the server stops, so they connect
 		// again at once.
 		b.WriteString("explicit-exit-notify 1\n")
-		if o.Multihome != "" {
-			b.WriteString(o.Multihome + "\n")
+		if o.Multihome {
+			b.WriteString("multihome\n")
 		}
-	}
-	if o.Local.IsValid() {
-		fmt.Fprintf(&b, "local %s\n", o.Local)
 	}
 	if o.DNS.IsValid() {
 		fmt.Fprintf(&b, "push \"dhcp-option DNS %s\"\n", o.DNS)
@@ -575,7 +522,32 @@ func (s *Server) once(ctx context.Context, bin, conf string, self netip.Addr) (e
 	if n := interfaceIn(p); n != "" {
 		return fmt.Errorf("openvpn: %s is on the clients' network %s", n, p)
 	}
-	ch := newChild(bin, conf)
+	args := []string{"--config", conf}
+	if relayed() {
+		s.mu.Lock()
+		tcp, port := s.conf.TCP, listenPort(&s.conf)
+		s.mu.Unlock()
+		inner, err := freePort(tcp)
+		if err != nil {
+			return err
+		}
+		r, err := newRelay(tcp, port, inner)
+		if err != nil {
+			return err
+		}
+		s.mu.Lock()
+		s.relay = r
+		s.mu.Unlock()
+		defer func() {
+			s.mu.Lock()
+			s.relay = nil
+			s.mu.Unlock()
+			r.close()
+		}()
+		// These win over the file's port.
+		args = append(args, "--local", inner.Addr().String(), "--port", strconv.Itoa(int(inner.Port())))
+	}
+	ch := newChild(bin, args)
 	defer ch.release()
 	cmd := ch.cmd
 	cmd.Dir = s.o.Dir
@@ -795,11 +767,16 @@ func (s *Server) Status() Status {
 	for _, c := range s.conf.Clients {
 		byCN[c.CN] = c.Name
 	}
-	running := s.running
+	running, r := s.running, s.relay
 	s.mu.Unlock()
 	if running {
 		if b, err := os.ReadFile(filepath.Join(s.o.RunDir, "status")); err == nil {
 			st.Connected = connected(string(b), byCN)
+			for i, c := range st.Connected {
+				if r != nil {
+					st.Connected[i].From = r.client(c.From)
+				}
+			}
 		}
 	}
 	return st
