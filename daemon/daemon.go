@@ -1202,6 +1202,7 @@ func (d *Daemon) renewLocked() {
 	d.kickHealth()
 	// Another network: it may be home, or no longer home.
 	d.forgetRouterLocked()
+	d.eng.NetworkChanged()
 	d.eng.SetHome("", nil)
 	if d.cfg.WatchesRouters() {
 		d.eng.AwaitHome()

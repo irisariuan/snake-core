@@ -73,6 +73,13 @@ func TestConnections(t *testing.T) {
 			quic = d
 		}
 	}
+	udp := func(c net.Conn) (string, net.Conn) {
+		name, begins, c := UDP(c, make([]byte, 65535))
+		if begins != (name != "") {
+			t.Errorf("begins a connection: %v, for %q", begins, name)
+		}
+		return name, c
+	}
 	for _, c := range []struct {
 		what  string
 		read  func(net.Conn) (string, net.Conn)
@@ -82,8 +89,8 @@ func TestConnections(t *testing.T) {
 		{"TLS in pieces", TCP, [][]byte{hello[:7], hello[7:60], hello[60:]}, "www.example.com"},
 		{"not TLS", TCP, [][]byte{[]byte("GET / HTTP/1.1\r\n")}, ""},
 		{"silent", TCP, nil, ""},
-		{"QUIC", func(c net.Conn) (string, net.Conn) { return UDP(c, make([]byte, 65535)) }, [][]byte{quic}, "www.netflix.com"},
-		{"not QUIC", func(c net.Conn) (string, net.Conn) { return UDP(c, make([]byte, 65535)) }, [][]byte{[]byte("hello")}, ""},
+		{"QUIC", udp, [][]byte{quic}, "www.netflix.com"},
+		{"not QUIC", udp, [][]byte{[]byte("hello")}, ""},
 	} {
 		a, b := net.Pipe()
 		go func() {

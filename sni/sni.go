@@ -68,9 +68,10 @@ func (s *stream) CloseWrite() error {
 	return s.Conn.Close()
 }
 
-// UDP is TCP for a flow of datagrams, which may be QUIC. buf is used while
-// it runs and must hold the longest of them.
-func UDP(c net.Conn, buf []byte) (string, net.Conn) {
+// UDP is TCP for a flow of datagrams, which may be QUIC. begins: the flow
+// begins a QUIC connection. buf is used while it runs and must hold the
+// longest datagram.
+func UDP(c net.Conn, buf []byte) (name string, begins bool, _ net.Conn) {
 	defer c.SetReadDeadline(time.Time{})
 	p := &packets{Conn: c}
 	var hello cryptoStream
@@ -88,20 +89,20 @@ func UDP(c net.Conn, buf []byte) (string, net.Conn) {
 		pkts, err := parseDatagram(buf[:n])
 		if err != nil {
 			if len(p.got) == 1 {
-				return "", p // not QUIC
+				return "", false, p
 			}
 			continue // 0-RTT data between the parts
 		}
 		for _, k := range pkts {
 			if hello.add(k.frags) != nil {
-				return "", p
+				return "", true, p
 			}
 		}
 		if h, err := hello.hello(); !errors.Is(err, errNeedMore) {
-			return h.ServerName, p
+			return h.ServerName, true, p
 		}
 	}
-	return hello.partialHello().ServerName, p
+	return hello.partialHello().ServerName, len(p.got) > 0, p
 }
 
 // packets gives the datagrams that were read first, one at a time.

@@ -8,6 +8,7 @@ import (
 	"net/netip"
 	"os"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -134,24 +135,143 @@ func quicInitial(t *testing.T) string {
 	return ""
 }
 
-// Where IPv6 leads nowhere, its connections are refused as before, so a
-// program takes IPv4.
-func TestServerNameWithoutIPv6(t *testing.T) {
+// A QUIC connection outlives its flow here (a tunnel that restarts, a
+// minute of silence): the program goes on with packets that say no name.
+func TestQUICConnectionKeepsItsWay(t *testing.T) {
 	r := sniffRig(t, true)
-	dst := netip.MustParseAddrPort("[2001:db8::7]:443")
-	if !r.e.sniffs(config.App{}, "tcp", nil, dst) {
-		t.Error("not read")
+	r.e.UDPIdle = 200 * time.Millisecond
+	dst := netip.MustParseAddrPort("203.0.113.77:443")
+	short := "\x40" + strings.Repeat("x", 40)
+	say := func(c net.Conn, what string) string {
+		t.Helper()
+		c.SetDeadline(time.Now().Add(5 * time.Second))
+		io.WriteString(c, what)
+		b := make([]byte, 4096)
+		n, err := c.Read(b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		via, _, _ := strings.Cut(string(b[:n]), ":")
+		return via
 	}
-	r.e.noIPv6.Store(time.Now().Add(time.Minute).UnixNano())
-	if r.e.sniffs(config.App{}, "tcp", nil, dst) {
-		t.Error("answered though IPv6 does not work")
+	c, err := r.tnet.DialUDPAddrPort(netip.AddrPort{}, dst)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if !r.e.sniffs(config.App{}, "tcp", nil, netip.MustParseAddrPort("203.0.113.77:443")) {
-		t.Error("IPv4 not read")
+	defer c.Close()
+	if via := say(c, quicInitial(t)); via != "tokyo" {
+		t.Fatalf("begins: %s", via)
 	}
-	r = newRigWith(t, []config.Policy{{ID: 1, Name: "All", Enabled: true, Tunnels: []string{"tokyo"}, AllTraffic: true,
-		Leak: config.Leak{IPv6: config.LeakIPv6Block}}}, func(c *config.Config) { c.SniffSNI = true })
-	if r.e.sniffs(config.App{}, "tcp", nil, dst) {
-		t.Error("answered though the policy blocks IPv6")
+	time.Sleep(time.Second) // its flow ends
+	since := newest(r.e)
+	if via := say(c, short); via != "tokyo" {
+		t.Errorf("goes on: %s", via)
+	}
+	if rec := last(t, r.e, since, dst.String()); rec.Name != "www.netflix.com" {
+		t.Errorf("not a new flow: %+v", rec)
+	}
+	// From another port of its own.
+	c2, err := r.tnet.DialUDPAddrPort(netip.AddrPort{}, dst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c2.Close()
+	if via := say(c2, short); via != "tokyo" {
+		t.Errorf("goes on from another port: %s", via)
+	}
+}
+
+func TestQUICNamesAreBounded(t *testing.T) {
+	var s sniffed
+	dst := netip.MustParseAddrPort("203.0.113.77:443")
+	for i := range 3 * quicNamesMax {
+		s.keepQUIC(config.App{}, netip.AddrPortFrom(netip.AddrFrom4([4]byte{10, 0, byte(i >> 16), byte(i >> 8)}), uint16(i)), dst, "a.example")
+	}
+	if len(s.quic) > quicNamesMax+1 {
+		t.Errorf("%d", len(s.quic))
+	}
+	if s.quicName(config.App{}, netip.MustParseAddrPort("10.9.9.9:1"), dst) == "" {
+		t.Error("the latest one is gone")
+	}
+}
+
+// An IPv6 address that was answered and then closed is refused unanswered
+// the next time, so a program takes IPv4.
+func TestServerNameTurnedAway(t *testing.T) {
+	r := newRigWith(t, []config.Policy{
+		{ID: 1, Name: "Video", Enabled: true, Tunnels: []string{"tokyo"}, Domains: []string{"video.example"}, KillSwitch: config.Ptr(true)},
+	}, func(c *config.Config) { c.SniffSNI = true })
+	try := func(dst string) (answered bool) {
+		t.Helper()
+		refused := make(chan bool, 1)
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			r.e.tcp(config.App{}, nil, netip.MustParseAddrPort(dst), func() (net.Conn, error) {
+				answered = true
+				a, b := net.Pipe()
+				go func() {
+					tls.Client(writeOnly{a}, &tls.Config{ServerName: "video.example", InsecureSkipVerify: true}).Handshake()
+				}()
+				go func() {
+					io.Copy(io.Discard, a)
+					a.Close()
+				}()
+				return b, nil
+			}, func() { refused <- true })
+		}()
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Fatal("hangs")
+		}
+		if !answered && len(refused) == 0 {
+			t.Error("neither answered nor refused")
+		}
+		return answered
+	}
+	const v6 = "[2001:db8::7]:443"
+	if !try(v6) {
+		t.Fatal("the first one was not read")
+	}
+	since := newest(r.e)
+	if try(v6) {
+		t.Error("answered again")
+	}
+	if rec := last(t, r.e, since, v6); rec.Via != "block" || rec.Name != "video.example" || rec.Verdict.PolicyName != "Video" {
+		t.Errorf("record: %+v", rec)
+	}
+	if !try("[2001:db8::8]:443") {
+		t.Error("another address was refused")
+	}
+	r.e.NetworkChanged()
+	if !try(v6) {
+		t.Error("not forgotten")
+	}
+}
+
+func TestNoRouteIPv6(t *testing.T) {
+	var s sniffed
+	a, b := netip.MustParseAddrPort("[2001:db8::7]:443"), netip.MustParseAddrPort("[2001:db8::8]:443")
+	refused := &net.OpError{Op: "dial", Err: os.NewSyscallError("connect", syscall.ECONNREFUSED)}
+	noRoute := &net.OpError{Op: "dial", Err: os.NewSyscallError("connect", syscall.ENETUNREACH)}
+	s.failed(config.App{}, a.Addr(), Record{Via: "direct", Error: refused.Error()}, refused)
+	if _, no := s.refused(config.App{}, a, true); !no {
+		t.Error("the one that failed is not refused")
+	}
+	if _, no := s.refused(config.App{}, b, true); no {
+		t.Error("one closed server and all of IPv6 is refused")
+	}
+	s.failed(config.App{}, a.Addr(), Record{Via: "direct", Name: "a.example", Error: noRoute.Error()}, noRoute)
+	if rec, no := s.refused(config.App{}, b, true); !no || rec.Name != "" || rec.Error == "" || rec.Dst != b.String() {
+		t.Errorf("no IPv6 here: %v %+v", no, rec)
+	}
+	if _, no := s.refused(config.App{}, b, false); no {
+		t.Error("refused though its way is a tunnel")
+	}
+	v4 := netip.MustParseAddrPort("203.0.113.77:443")
+	s.failed(config.App{}, v4.Addr(), Record{Via: "block"}, nil)
+	if _, no := s.refused(config.App{}, v4, false); no {
+		t.Error("IPv4 is remembered")
 	}
 }

@@ -21,7 +21,6 @@ import (
 	"github.com/irisariuan/snake-core/capture"
 	"github.com/irisariuan/snake-core/config"
 	"github.com/irisariuan/snake-core/decide"
-	"github.com/irisariuan/snake-core/sni"
 	"github.com/irisariuan/snake-core/tag"
 )
 
@@ -140,8 +139,9 @@ type Engine struct {
 	lastUse time.Time
 
 	secure secureDNS
-	// noIPv6 is until when IPv6 is taken not to work directly (sniff.go).
-	noIPv6 atomic.Int64
+	// sniffed is what is remembered of connections that said their own
+	// name (sniff.go).
+	sniffed sniffed
 
 	names *names
 	// sessions is what the policies' if:, route: and drop[...]: rules
@@ -313,6 +313,7 @@ func (e *Engine) Set(dec *decide.Engine, tunnels map[string]Tunnel) {
 	e.notifyLocked()
 	e.mu.Unlock()
 	e.secure.keep(tunnels)
+	e.sniffed.forgetRefusals()
 }
 
 // SetWaiting names the tunnels that are expected to be usable soon,
@@ -422,6 +423,10 @@ func (e *Engine) At() string {
 // HomeWait is how long new connections wait for the answer to "is this
 // network home?" after AwaitHome.
 var HomeWait = 3 * time.Second
+
+// NetworkChanged forgets what was found out about the network the device
+// was on.
+func (e *Engine) NetworkChanged() { e.sniffed.forgetRefusals() }
 
 // AwaitHome says that the network changed and SetHome will follow
 // shortly with what it is. Until then (HomeWait at most) new connections
@@ -861,20 +866,13 @@ func (e *Engine) TCP(src, dst netip.AddrPort, accept func() (net.Conn, error), r
 
 // tcp carries a connection of app to dst, known by the names in chain.
 func (e *Engine) tcp(app config.App, chain []string, dst netip.AddrPort, accept func() (net.Conn, error), reject func()) {
-	sniffed := false
-	if e.sniffs(app, "tcp", chain, dst) {
-		in, err := accept()
-		if err != nil {
-			if !errors.Is(err, capture.ErrAbandoned) {
-				e.record(Record{Time: time.Now(), Network: "tcp", App: app, Dst: dst.String(), Verdict: decide.Verdict{Action: config.ActionDirect}, Via: "direct", Error: err.Error()})
-			}
+	sniffed := e.sniffs(chain, dst)
+	if sniffed {
+		var in net.Conn
+		var ok bool
+		if chain, in, ok = e.sniffTCP(app, dst, accept, reject); !ok {
 			return
 		}
-		name, in := sni.TCP(in)
-		if name != "" {
-			chain = e.namedBy(app, name)
-		}
-		sniffed = true
 		accept, reject = func() (net.Conn, error) { return in, nil }, func() { in.Close() }
 	}
 	r := e.planWait(decide.Flow{App: app, Names: chain, Dst: dst.Addr(), Network: "tcp", Port: dst.Port()})
@@ -886,6 +884,9 @@ func (e *Engine) tcp(app config.App, chain []string, dst netip.AddrPort, accept 
 		if r.lost != "" {
 			rec.Error = fmt.Sprintf("the router does not offer its policy %q and the kill switch is on", r.lost)
 		}
+		if sniffed {
+			e.sniffed.failed(app, dst.Addr(), rec, nil)
+		}
 		reject()
 		e.record(rec)
 		return
@@ -896,8 +897,8 @@ func (e *Engine) tcp(app config.App, chain []string, dst netip.AddrPort, accept 
 	rec.Via, rec.Straight = via, direct
 	if err != nil {
 		rec.Error = err.Error()
-		if sniffed && via == "direct" && dst.Addr().Is6() {
-			e.noIPv6.Store(time.Now().Add(noIPv6Life).UnixNano())
+		if sniffed {
+			e.sniffed.failed(app, dst.Addr(), rec, err)
 		}
 		reject()
 		e.record(rec)
@@ -1063,14 +1064,10 @@ func (e *Engine) UDP(src, dst netip.AddrPort, in net.Conn) {
 		return
 	}
 	chain := e.namesOf(app, dst.Addr())
-	if e.sniffs(app, "udp", chain, dst) {
-		var name string
-		buf := udpBufPool.Get().(*[]byte)
-		name, in = sni.UDP(in, *buf)
-		udpBufPool.Put(buf)
-		if name != "" {
-			chain = e.namedBy(app, name)
-		}
+	if e.sniffs(chain, dst) {
+		var ended func()
+		chain, in, ended = e.sniffUDP(app, src, dst, in)
+		defer ended()
 	}
 	r := e.planWait(decide.Flow{App: app, Names: chain, Dst: dst.Addr(), Network: "udp", Port: dst.Port()})
 	rec := Record{Time: time.Now(), Network: "udp", App: app, Dst: dst.String(), Verdict: r.v, Via: r.via, Elsewhere: r.elsewhere}
