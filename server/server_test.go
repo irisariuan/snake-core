@@ -3,12 +3,14 @@ package server
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"net"
 	"net/netip"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -16,6 +18,7 @@ import (
 	"github.com/irisariuan/snake-core/config"
 	"github.com/irisariuan/snake-core/engine"
 	"github.com/irisariuan/snake-core/snakey"
+	"github.com/irisariuan/snakey-protocol/snakey/tunnel"
 )
 
 // plat is the engine's platform in the tests: direct connections are
@@ -384,6 +387,53 @@ func TestDest(t *testing.T) {
 		}
 		if tc.want != "" && (!ok || got.String() != tc.want) {
 			t.Errorf("%s -> %s = %s %v, want %s", tc.src, tc.dst, got, ok, tc.want)
+		}
+	}
+}
+
+// lateSession is a session whose handshake ends only now.
+type lateSession struct {
+	tunnel.Session
+	closed atomic.Bool
+}
+
+func (l *lateSession) Close() error                   { l.closed.Store(true); return nil }
+func (l *lateSession) Peer() string                   { return "late" }
+func (l *lateSession) Transport() string              { return "ws" }
+func (l *lateSession) Underlay() netip.Addr           { return netip.Addr{} }
+func (l *lateSession) Params() tunnel.Params          { return tunnel.Params{} }
+func (l *lateSession) ReadPacket([]byte) (int, error) { select {} }
+
+// A session that comes up while the server stops ends with it, and is
+// not among a later start's.
+func TestSessionDuringStop(t *testing.T) {
+	w := newWorld(t, nil)
+	w.srv.mu.Lock()
+	old := w.srv.ep
+	w.srv.mu.Unlock()
+	off := *w.conf
+	off.On = false
+	if err := w.srv.Apply(&off); err != nil {
+		t.Fatal(err)
+	}
+	for _, again := range []bool{false, true} {
+		if again {
+			if err := w.srv.Apply(w.conf); err != nil {
+				t.Fatal(err)
+			}
+		}
+		ts, ended := &lateSession{}, make(chan error, 1)
+		go func() { ended <- old.Serve(ts) }()
+		select {
+		case err := <-ended:
+			if !errors.Is(err, tunnel.ErrClosed) || !ts.closed.Load() {
+				t.Errorf("started again %v: %v, closed %v", again, err, ts.closed.Load())
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("still served")
+		}
+		if st := w.srv.Status(); len(st.Sessions) != 0 {
+			t.Errorf("started again %v: sessions %v", again, st.Sessions)
 		}
 	}
 }

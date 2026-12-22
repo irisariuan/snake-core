@@ -516,12 +516,20 @@ func (s *Server) start(c *config.Server) (func(), error) {
 		Log:      s.log,
 		Invite:   func(auth.Device) string { return s.told() },
 	}
+	stopped := false // under s.mu
 	ep.Serve = func(ts tunnel.Session) error {
 		from := ""
 		if u := ts.Underlay(); u.IsValid() {
 			from = u.String()
 		}
 		s.mu.Lock()
+		if stopped {
+			// Its handshake ended while the server stopped, which
+			// has closed the sessions it knew of.
+			s.mu.Unlock()
+			ts.Close()
+			return tunnel.ErrClosed
+		}
 		if s.sessions == nil {
 			s.sessions = map[tunnel.Session]Session{}
 		}
@@ -623,6 +631,7 @@ func (s *Server) start(c *config.Server) (func(), error) {
 		// Sessions end when their transport closes; close what is
 		// left (hijacked WebSocket connections outlive the HTTP server).
 		s.mu.Lock()
+		stopped = true
 		var left []tunnel.Session
 		for ts := range s.sessions {
 			left = append(left, ts)
