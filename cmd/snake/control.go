@@ -14,6 +14,8 @@ import (
 	"syscall"
 	"text/tabwriter"
 	"time"
+
+	"github.com/irisariuan/snakey-protocol/snakey/pair"
 )
 
 // Managing computers over the local network: "snake control" lets
@@ -27,7 +29,7 @@ choose who manages this computer.
 
   snake control                      whether it is on, and the devices
   snake control on [port=N] | off    switch it on or off
-  snake control pair [-name N]       let a device in by matching icons
+  snake control pair [-name N]       let a device in: shows icons to enter on it
   snake control remove <name>        let a device in no more
 `
 
@@ -36,7 +38,7 @@ const computersUsage = `snake computers: computers on your network that this one
   snake computers                    list them
   snake computers nearby             those that wait for a device now
   snake computers pair [<address>] [-name N]
-                                     pair by matching icons; -name is what
+                                     pair by entering the icons it shows; -name is what
                                      this computer is called there
   snake computers set <computer> name=N | address=A
   snake computers remove <computer>  forget one
@@ -329,8 +331,9 @@ func findComputer(which string) (computer, error) {
 // joinWait is how long the person at the other computer may take.
 const joinWait = 6 * time.Minute
 
-// joinComputer pairs with a computer that waits: it shows the icons and
-// passes on whether they match.
+// joinComputer pairs with a computer that waits: it asks for the icons
+// that the computer shows, or with one of an older version shows icons and
+// asks whether they match.
 func joinComputer(where, name string, in io.Reader, stop <-chan os.Signal) error {
 	say := io.Writer(os.Stdout)
 	if *asJSON {
@@ -342,7 +345,7 @@ func joinComputer(where, name string, in io.Reader, stop <-chan os.Signal) error
 	defer cancel() // stopped meanwhile: the helper lets the other side go
 	joined := make(chan error, 1)
 	go func() {
-		joined <- callCtx(ctx, "", "POST", "/v1/computers/pair", map[string]string{"where": where, "name": name}, &j)
+		joined <- callCtx(ctx, "", "POST", "/v1/computers/pair", map[string]any{"where": where, "name": name, "enter": true}, &j)
 	}()
 	select {
 	case err := <-joined:
@@ -358,42 +361,59 @@ func joinComputer(where, name string, in io.Reader, stop <-chan os.Signal) error
 		Error string `json:"error"`
 		err   error
 	}
-	answer := func(match bool) (c outcome) {
-		if c.err = callFor(joinWait, "", "POST", path, map[string]bool{"match": match}, &c); c.err == nil && c.Error != "" {
+	answer := func(verdict any) (c outcome) {
+		if c.err = callFor(joinWait, "", "POST", path, verdict, &c); c.err == nil && c.Error != "" {
 			c.err = errors.New(c.Error)
 		}
 		return c
 	}
-	fmt.Fprintln(say, "Compare these icons with the ones the other computer shows, in order:")
-	for i, ic := range j.Icons {
-		fmt.Fprintf(say, "  %d. %s\n", i+1, ic.Name)
+	match := func(yes bool) any { return map[string]bool{"match": yes} }
+	enter := string(j.Enter) == "true"
+	if enter {
+		fmt.Fprintln(say, "Type the names of the 7 icons the other computer shows, in order (they can be cut short).")
+		fmt.Fprint(say, "Icons: ")
+	} else {
+		fmt.Fprintln(say, "The other computer has an older version, so there is nothing to enter.")
+		fmt.Fprintln(say, "Compare these icons with the ones it shows, in order:")
+		sayPairIcons(say, j.Icons)
+		fmt.Fprint(say, "Are they the same? [yes/no] ")
 	}
-	fmt.Fprint(say, "Are they the same? [yes/no] ")
 	asked := time.Now()
 	for {
 		select {
 		case <-stop:
-			answer(false) // the other side need not wait
+			answer(match(false)) // the other side need not wait
 			return errors.New("pairing stopped")
 		case l, ok := <-lines:
 			if !ok {
-				answer(false)
+				answer(match(false))
 				return errors.New("no answer: pairing stopped")
 			}
 			if !l.at.After(asked) {
 				continue
 			}
-			match, ok := yesOrNo(l.text)
-			if !ok {
-				fmt.Fprint(say, "Write yes or no: ")
-				continue
+			var verdict any
+			if enter {
+				icons, err := pair.ParseIcons(l.text)
+				if err != nil {
+					fmt.Fprintf(say, "%v\nIcons: ", err)
+					continue
+				}
+				verdict = map[string]any{"icons": icons}
+			} else {
+				yes, ok := yesOrNo(l.text)
+				if !ok {
+					fmt.Fprint(say, "Write yes or no: ")
+					continue
+				}
+				if !yes {
+					return answer(match(false)).err
+				}
+				fmt.Fprintln(say, "Now confirm on the other computer.")
+				verdict = match(true)
 			}
-			if !match {
-				return answer(false).err
-			}
-			fmt.Fprintln(say, "Now confirm on the other computer.")
 			done := make(chan outcome, 1)
-			go func() { done <- answer(true) }()
+			go func() { done <- answer(verdict) }()
 			select {
 			case c := <-done:
 				if c.err != nil {
@@ -404,7 +424,7 @@ func joinComputer(where, name string, in io.Reader, stop <-chan os.Signal) error
 					fmt.Printf("try: snake -on %q status\n", line(c.Name))
 				})
 			case <-stop:
-				return errors.New("stopped waiting; if it is confirmed there, the computers are still paired (snake computers)")
+				return errors.New("stopped waiting; if it goes through there, the computers are still paired (snake computers)")
 			}
 		}
 	}

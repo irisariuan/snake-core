@@ -5,7 +5,7 @@ go 1.26.12
 require (
 	github.com/Microsoft/go-winio v0.6.4
 	github.com/irisariuan/snake v1.3.23-0.20261212182012-258d66798c32
-	github.com/irisariuan/snakey-protocol v0.5.1-0.20261222191258-95a144ad0f37
+	github.com/irisariuan/snakey-protocol v0.5.1-0.20261222192132-f77267cbbec1
 	github.com/tailscale/wf v0.0.0-20261217075928-a7e78b7e3968
 	golang.org/x/mobile v0.0.0-20261210021432-8278c22f72ca
 	golang.org/x/net v0.65.0
@@ -16,6 +16,7 @@ require (
 )
 
 require (
+	filippo.io/nistec v0.0.4 // indirect
 	github.com/BurntSushi/toml v1.6.0 // indirect
 	github.com/coder/websocket v1.8.16 // indirect
 	github.com/dunglas/httpsfv v1.1.1 // indirect

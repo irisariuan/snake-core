@@ -34,6 +34,7 @@ type fakeHelper struct {
 	refuse  bool   // a PUT saves nothing
 	lose    bool   // adding a client saves it, but the answer is lost
 	pair    map[string]any
+	enter   any // the icons to enter, nil as with an older helper
 	answers []bool
 	rev     int
 	openvpn map[string]any // the OpenVPN server's state
@@ -160,6 +161,9 @@ func startFake(t *testing.T) *fakeHelper {
 	})
 	handle("POST /v1/server/pair", func(w http.ResponseWriter, r *http.Request) {
 		h.pair = map[string]any{"id": "p1", "state": "waiting", "addresses": []string{"192.168.1.5"}, "nearby": true}
+		if h.enter != nil {
+			h.pair["enter"] = h.enter
+		}
 		out(w, h.pair)
 	})
 	handle("GET /v1/server/pair", func(w http.ResponseWriter, r *http.Request) {
@@ -172,7 +176,7 @@ func startFake(t *testing.T) *fakeHelper {
 		var q struct{ Match bool }
 		json.NewDecoder(r.Body).Decode(&q)
 		h.answers = append(h.answers, q.Match)
-		if h.pair["state"] != "icons" {
+		if h.pair["state"] != "icons" && h.pair["older"] == nil {
 			bad(w, "no icons to confirm")
 			return
 		}
@@ -628,6 +632,77 @@ func TestServerPair(t *testing.T) {
 	_, done, _ = pairing(stop)
 	if err := <-done; err == nil || h.pair["state"] != "canceled" {
 		t.Fatalf("interrupt: %v %v", err, h.pair)
+	}
+}
+
+// The icons to enter are shown at once and nobody answers here; only a
+// device of an older version brings questions.
+func TestServerPairEnter(t *testing.T) {
+	h := startFake(t)
+	pairPoll = 5 * time.Millisecond
+	h.set(func() { h.enter = []map[string]any{{"n": 6, "name": "Key"}, {"n": 0, "name": "Fork"}} })
+	older := func() {
+		h.pair["older"] = map[string]any{"from": "192.168.1.9:5", "icons": []map[string]any{{"n": 3, "name": "anchor"}}}
+	}
+	run := func() (io.WriteCloser, chan error, *bytes.Buffer) {
+		mine, theirs := net.Pipe()
+		done := make(chan error, 1)
+		var buf bytes.Buffer
+		go func() {
+			out, err := printed(t, func() error { return pairWith(serverPairing, "", theirs, nil) })
+			buf.WriteString(out)
+			done <- err
+		}()
+		time.Sleep(50 * time.Millisecond)
+		return mine, done, &buf
+	}
+	end := func() { h.pair["state"], h.pair["device"] = "done", "Phone" }
+
+	// Input that ends does not end the wait: there is nothing to answer.
+	in, done, out := run()
+	in.Close()
+	time.Sleep(50 * time.Millisecond)
+	h.set(end)
+	if err := <-done; err != nil || !strings.Contains(out.String(), "1. Key\n  2. Fork") || strings.Contains(out.String(), "same?") {
+		t.Fatalf("%v\n%s", err, out)
+	}
+
+	// No to an older device: the wait goes on and nothing is answered.
+	in, done, out = run()
+	h.set(older)
+	time.Sleep(50 * time.Millisecond)
+	io.WriteString(in, "no\n")
+	time.Sleep(50 * time.Millisecond)
+	h.set(end)
+	if err := <-done; err != nil || len(h.answers) != 0 || !strings.Contains(out.String(), "older version") || strings.Contains(out.String(), "anchor") {
+		t.Fatalf("%v %v\n%s", err, h.answers, out)
+	}
+
+	// Yes, and then they are the same.
+	in, done, out = run()
+	h.set(older)
+	time.Sleep(50 * time.Millisecond)
+	io.WriteString(in, "yes\n")
+	time.Sleep(50 * time.Millisecond)
+	io.WriteString(in, "yes\n")
+	time.Sleep(50 * time.Millisecond)
+	h.set(end)
+	if err := <-done; err != nil || len(h.answers) != 1 || !h.answers[0] || !strings.Contains(out.String(), "1. anchor") {
+		t.Fatalf("%v %v\n%s", err, h.answers, out)
+	}
+
+	// It leaves while the question is open.
+	h.set(func() { h.answers = nil })
+	in, done, out = run()
+	h.set(older)
+	time.Sleep(50 * time.Millisecond)
+	h.set(func() { delete(h.pair, "older"); h.pair["older_refused"] = true })
+	time.Sleep(50 * time.Millisecond)
+	io.WriteString(in, "yes\n")
+	time.Sleep(50 * time.Millisecond)
+	h.set(end)
+	if err := <-done; err != nil || len(h.answers) != 0 || !strings.Contains(out.String(), "has gone") || !strings.Contains(out.String(), "turned away") {
+		t.Fatalf("%v %v\n%s", err, h.answers, out)
 	}
 }
 
