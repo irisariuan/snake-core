@@ -938,12 +938,8 @@ func testFlow(cfg *config.Config, asn decide.ASNPrefixes, at string, s *decide.S
 	v := decide.New(cfg, asn).Decide(f)
 	// "The router decides" goes out as it is (ActionDirect), but it is
 	// the router's rules that say where: not the same answer.
-	if v.Matched && v.Action == config.ActionDirect {
-		for _, p := range cfg.Policies {
-			if p.ID == v.Policy && cfg.PlaceOf(cfg.Effective(p), at).Action == config.PlaceRouterDecides {
-				v.Action = config.ActionRouter
-			}
-		}
+	if v.RouterDecides {
+		v.Action = config.ActionRouter
 	}
 	return v
 }

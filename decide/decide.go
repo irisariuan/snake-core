@@ -83,6 +83,10 @@ type Verdict struct {
 	Country string `json:"expected_country,omitempty"`
 	// Place is "away" or the name of the saved router the device is at.
 	Place string `json:"place,omitempty"`
+	// RouterDecides: Action is ActionDirect because the policy leaves
+	// the connection to the router the device is at, not because it says
+	// to go out directly.
+	RouterDecides bool `json:"router_decides,omitempty"`
 }
 
 // ASNPrefixes returns the ranges an autonomous system announces (nil
@@ -747,6 +751,7 @@ func (e *Engine) verdict(p *policy, f Flow, pl config.Place, rule string) Verdic
 		v.Pretend = p.p.DropMode == config.DropPretend
 	default: // direct, the router decides
 		v.Action = config.ActionDirect
+		v.RouterDecides = pl.Action == config.PlaceRouterDecides
 	}
 	return v
 }
