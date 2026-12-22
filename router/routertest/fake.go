@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"slices"
 	"strconv"
 	"sync"
 
@@ -121,7 +122,7 @@ func StartAt(addr string, info router.Info) (*Fake, error) {
 		for _, fl := range req.Flows {
 			ok := false
 			for _, p := range f.info.Policies {
-				ok = ok || p.ID == fl.Policy
+				ok = ok || p.ID == fl.Policy || slices.ContainsFunc(p.Choices, func(c router.Choice) bool { return c.ID == fl.Policy })
 			}
 			if !ok {
 				http.Error(w, `{"error":"policy is not offered to client apps"}`, 400)
