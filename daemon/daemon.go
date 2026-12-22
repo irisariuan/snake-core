@@ -752,6 +752,9 @@ type TunnelStatus struct {
 	Health *TunnelHealth `json:"health,omitempty"`
 }
 
+// features are Status.Features: "country" is a policy's expected_country.
+var features = []string{"country"}
+
 // Status is the daemon's state.
 type Status struct {
 	Version string `json:"version"`
@@ -763,10 +766,13 @@ type Status struct {
 	Mode  string `json:"mode"`
 	// ConfigRevision names the saved configuration: another one, and
 	// GET /v1/config answers something else than before.
-	ConfigRevision string         `json:"config_revision,omitempty"`
-	Interface      string         `json:"interface"`
-	Tunnels        []TunnelStatus `json:"tunnels"`
-	Home           HomeStatus     `json:"home"`
+	ConfigRevision string `json:"config_revision,omitempty"`
+	// Features are the settings this helper knows that older ones drop
+	// without a word (features below), so the app can say so.
+	Features  []string       `json:"features"`
+	Interface string         `json:"interface"`
+	Tunnels   []TunnelStatus `json:"tunnels"`
+	Home      HomeStatus     `json:"home"`
 	// Directs are this device's own sessions with the far servers of
 	// router policies, on passes from the router (direct.go).
 	Directs []DirectStatus `json:"directs,omitempty"`
@@ -840,7 +846,7 @@ func (d *Daemon) Status() Status {
 	srv, gws := d.serverStatus(), d.gatewayStatus()
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	s := Status{Version: Version, Running: true, Build: Build(), Mode: d.cfg.Mode, Interface: d.sys.Name(), Stats: d.eng.Stats(), Tunnels: []TunnelStatus{}, OpenVPN: ovpn.Available, Snakey: d.snakeyWorks(), Home: d.home, Offline: d.offline, ConfigRevision: d.configRevision()}
+	s := Status{Version: Version, Features: features, Running: true, Build: Build(), Mode: d.cfg.Mode, Interface: d.sys.Name(), Stats: d.eng.Stats(), Tunnels: []TunnelStatus{}, OpenVPN: ovpn.Available, Snakey: d.snakeyWorks(), Home: d.home, Offline: d.offline, ConfigRevision: d.configRevision()}
 	if ds := d.Directs(); len(ds) > 0 {
 		s.Directs = ds
 	}

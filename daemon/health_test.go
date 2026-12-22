@@ -132,7 +132,7 @@ func TestCheckTunnel(t *testing.T) {
 			t.Errorf("not dialled: %s (%v)", w, exit.dialed)
 		}
 	}
-	if _, body := call("GET", "/v1/status", ""); !strings.Contains(body, `"country":"JP"`) {
+	if _, body := call("GET", "/v1/status", ""); !strings.Contains(body, `"country":"JP"`) || !strings.Contains(body, `"features":["country"`) {
 		t.Errorf("status without the health: %s", body)
 	}
 
