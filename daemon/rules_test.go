@@ -40,7 +40,7 @@ func TestRulesCheck(t *testing.T) {
 }
 
 func TestLists(t *testing.T) {
-	off, err := NewOffline(filepath.Join(t.TempDir(), "client.json"))
+	off, err := NewOffline(filepath.Join(t.TempDir(), "client.json"), NewLog(nil))
 	if err != nil {
 		t.Fatal(err)
 	}
