@@ -19,9 +19,8 @@ func TestDialOwn(t *testing.T) {
 		{ID: 3, Name: "plain", Enabled: true, Action: config.ActionDirect, Domains: []string{"plain.example"}},
 		{ID: 4, Name: "rest", Enabled: true, Tunnels: []string{"tokyo"}, KillSwitch: config.Ptr(true), AllTraffic: true},
 	})
-	r.e.SetResolvers([]netip.Addr{netip.MustParseAddr("198.18.0.2")}, func() []netip.Addr { return []netip.Addr{netip.MustParseAddr("192.168.1.1")} })
 	get := func(host string) (string, error) {
-		c, err := r.e.DialOwn(context.Background(), host, 443)
+		c, err := r.e.DialOwn(context.Background(), netip.MustParseAddrPort("192.168.1.1:53"), host, 443)
 		if err != nil {
 			return "", err
 		}

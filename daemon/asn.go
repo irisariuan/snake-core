@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"github.com/irisariuan/snake-core/decide"
+	"github.com/irisariuan/snake-core/platform"
 	"github.com/irisariuan/snake/pkg/asn"
 )
 
@@ -58,6 +60,8 @@ type asnList struct {
 	next    time.Time
 	wait    time.Duration
 	problem string
+	// unreached: the last try did not get an answer from RIPEstat.
+	unreached bool
 }
 
 func asnDir(configPath string) string { return filepath.Join(filepath.Dir(configPath), "asn") }
@@ -125,11 +129,12 @@ func (l *asnLists) due(n int, now time.Time) bool {
 	return true
 }
 
-// again has failed downloads tried at the next look.
+// again has downloads that did not reach RIPEstat tried now: the network
+// is another one. What RIPEstat refused keeps its wait.
 func (l *asnLists) again() {
 	l.mu.Lock()
 	for _, a := range l.all {
-		if a.problem != "" {
+		if a.unreached {
 			a.next, a.wait = time.Time{}, 0
 		}
 	}
@@ -145,8 +150,9 @@ func (l *asnLists) look() {
 	}
 }
 
-// download gets the list of network n through cl.
-func (l *asnLists) download(n int, cl *http.Client) error {
+// download gets the list of network n through cl and reports whether it
+// did. The error is only given when it is another than the last time.
+func (l *asnLists) download(n int, cl *http.Client) (ok bool, problem error) {
 	c := l.cache()
 	c.Client, c.URL = cl, asnURL
 	if l.url != "" {
@@ -169,13 +175,18 @@ func (l *asnLists) download(n int, cl *http.Client) error {
 	now := time.Now().Round(0)
 	if err != nil {
 		a.wait = min(max(2*a.wait, asnRetry), asnLook)
-		a.next, a.problem = now.Add(a.wait), err.Error()
-		return err
+		var ue *url.Error
+		a.next, a.unreached = now.Add(a.wait), errors.As(err, &ue)
+		if a.problem == err.Error() {
+			return false, nil // said already
+		}
+		a.problem = err.Error()
+		return false, err
 	}
 	// The next look: kept in memory too, as the file may not have been
 	// written.
-	a.set, a.next, a.wait, a.problem = set, now.Add(asnEvery), 0, ""
-	return nil
+	a.set, a.next, a.wait, a.problem, a.unreached = set, now.Add(asnEvery), 0, "", false
+	return true, nil
 }
 
 // WatchASN keeps the address lists of the asn: rules up to date until ctx
@@ -230,8 +241,8 @@ func (d *Daemon) refreshASN(ctx context.Context, cl *http.Client) {
 		if !d.asn.due(n, time.Now().Round(0)) {
 			continue
 		}
-		if err := d.asn.download(n, cl); err != nil {
-			if ctx.Err() == nil {
+		if ok, err := d.asn.download(n, cl); !ok {
+			if err != nil && ctx.Err() == nil {
 				d.logf("address list of asn:%d: %v", n, err)
 			}
 			continue
@@ -261,7 +272,13 @@ func (d *Daemon) asnClient(ctx context.Context) *http.Client {
 				if err != nil {
 					return nil, err
 				}
-				c, err := d.eng.DialOwn(dctx, host, uint16(pn))
+				// A stub on this computer (127.0.0.53) is asked by the
+				// system: a policy's tunnel cannot reach it.
+				server, ok := d.serverResolver()
+				if _, phone := d.sys.(platform.ResolverSource); phone && !ok {
+					return nil, errors.New("this network has no resolver")
+				}
+				c, err := d.eng.DialOwn(dctx, server, host, uint16(pn))
 				if err != nil {
 					return nil, err
 				}

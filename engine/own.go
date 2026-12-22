@@ -2,7 +2,6 @@ package engine
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -18,13 +17,17 @@ import (
 // that is not known, as does the lookup of the name: a policy for all
 // traffic takes it through its tunnel, kill switch included. (The
 // helper's sockets do not pass the capture on every system, so a plain
-// dial could leave directly there.)
-func (e *Engine) DialOwn(ctx context.Context, host string, port uint16) (net.Conn, error) {
+// dial could leave directly there.) server is the resolver to ask; the
+// zero one: the lookup is made as another program's, through the system.
+func (e *Engine) DialOwn(ctx context.Context, server netip.AddrPort, host string, port uint16) (net.Conn, error) {
 	ips := []netip.Addr{}
 	if ip, err := netip.ParseAddr(host); err == nil {
 		ips = append(ips, ip)
 	} else {
-		r := net.Resolver{PreferGo: true, Dial: e.dialOwnDNS}
+		r := net.DefaultResolver
+		if server.IsValid() {
+			r = &net.Resolver{PreferGo: true, Dial: func(context.Context, string, string) (net.Conn, error) { return e.ownDNS(server), nil }}
+		}
 		// IPv4 first: more networks and tunnels carry it.
 		v4, err := r.LookupNetIP(ctx, "ip4", host+".")
 		v6, _ := r.LookupNetIP(ctx, "ip6", host+".")
@@ -63,26 +66,9 @@ func (e *Engine) DialOwn(ctx context.Context, host string, port uint16) (net.Con
 	return nil, first
 }
 
-// dialOwnDNS is a connection to a resolver for net.Resolver whose lookups
-// are answered by resolve, as those of the programs are. address is the
-// resolver the system names.
-func (e *Engine) dialOwnDNS(_ context.Context, _, address string) (net.Conn, error) {
-	server, err := netip.ParseAddrPort(address)
-	if err != nil {
-		return nil, err
-	}
-	if len(e.virtual) > 0 { // phones have no list of resolvers to read
-		server = netip.AddrPortFrom(e.virtual[0], 53)
-	}
-	if m, ok := e.plat.(interface {
-		RealResolver(netip.AddrPort) netip.AddrPort
-	}); ok {
-		server = m.RealResolver(server)
-	}
-	server, ok := e.resolver(server)
-	if !ok {
-		return nil, errors.New("this network has no resolver")
-	}
+// ownDNS is a connection to the resolver server for net.Resolver, whose
+// lookups are answered by resolve, as those of the programs are.
+func (e *Engine) ownDNS(server netip.AddrPort) net.Conn {
 	// Not a net.PacketConn, so net.Resolver sends a length before each
 	// message, as over TCP.
 	in, out := net.Pipe()
@@ -100,5 +86,5 @@ func (e *Engine) dialOwnDNS(_ context.Context, _, address string) (net.Conn, err
 			in.Write(append([]byte{byte(len(resp) >> 8), byte(len(resp))}, resp...))
 		}
 	}()
-	return out, nil
+	return out
 }

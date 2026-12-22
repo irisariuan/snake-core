@@ -69,9 +69,16 @@ func TestASNLists(t *testing.T) {
 		u := strings.Join(d.Status().Unsupported, "\n")
 		return strings.Contains(u, "not applied until") && strings.Contains(u, "asn:64500 could not be downloaded: AS64500: HTTP 503")
 	})
+	// A new network does not have what RIPEstat refused asked again.
+	wait("few tries", func() bool { return asked.Load() >= 4 })
+	for range 20 {
+		d.asn.again()
+		time.Sleep(5 * time.Millisecond)
+	}
+	if n := asked.Load(); n > 6 {
+		t.Errorf("asked %d times", n)
+	}
 	ready.Store(1)
-	// Failures wait longer each time; a new network tries at once.
-	d.asn.again()
 	wait("not downloaded", func() bool { return len(d.Status().Unsupported) == 0 })
 	n := asked.Load()
 	if v, _ := d.Test(config.App{}, "", in); v.Rule != "asn:64500" {
@@ -97,5 +104,23 @@ func TestASNLists(t *testing.T) {
 	again := asnLists{dir: asnDir(path)}
 	if again.due(64500, time.Now()) {
 		t.Error("due again after a restart")
+	}
+}
+
+// A download that reached nobody is tried again on another network.
+func TestASNAgain(t *testing.T) {
+	l := asnLists{dir: t.TempDir(), url: "http://127.0.0.1:1/%d"}
+	if ok, err := l.download(64500, http.DefaultClient); ok || err == nil {
+		t.Fatal("downloaded from nowhere")
+	}
+	if l.due(64500, time.Now()) {
+		t.Error("no wait")
+	}
+	l.again()
+	if !l.due(64500, time.Now()) {
+		t.Error("not tried on the new network")
+	}
+	if _, err := l.download(64500, http.DefaultClient); err != nil {
+		t.Errorf("said twice: %v", err)
 	}
 }
