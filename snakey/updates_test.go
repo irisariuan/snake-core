@@ -1,6 +1,7 @@
 package snakey
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"net/netip"
@@ -10,6 +11,8 @@ import (
 	"time"
 
 	"github.com/irisariuan/snake-core/snakey/snakeytest"
+	"github.com/irisariuan/snakey-protocol/snakey/krait"
+	"github.com/irisariuan/snakey-protocol/snakey/transport"
 )
 
 // reinvite is the server's invite with some endpoints changed: edit gets
@@ -159,5 +162,44 @@ func TestApplyInvite(t *testing.T) {
 	}
 	if _, err := c.ApplyInvite("nonsense"); err == nil {
 		t.Fatal("nonsense was taken")
+	}
+}
+
+// A partial invite with neither Krait nor a Mamba key leaves both alone.
+func TestPartialInviteKeepsKrait(t *testing.T) {
+	s := startServer(t)
+	room := strings.Repeat("ab", 32)
+	line := reinvite(t, s.Invite, func(ep map[string]any) { ep["krait_meet"], ep["krait_room"] = "https://meet.example.org", room })
+	with, err := Import(line, "macbook")
+	if err != nil {
+		t.Fatal(err)
+	}
+	only := *with // without the Mamba block Krait has the keys itself
+	only.Mamba, only.Cobra, only.Transports = nil, nil, nil
+	k := *with.Krait
+	k.ServerKey, k.Key, k.Pub = with.Mamba.ServerKey, with.Mamba.Key, with.Mamba.Pub
+	only.Krait = &k
+	raw, _ := json.Marshal(map[string]any{"v": 1, "server_pin": with.ServerPin, "endpoints": map[string]any{"partial": true}})
+	partial := invitePrefix + base64.RawURLEncoding.EncodeToString(raw)
+	for _, c := range []*Conf{with, &only} {
+		before := c.Text()
+		if changed, err := c.ApplyInvite(partial); err != nil || changed || c.Text() != before {
+			t.Errorf("%v %v: %s", changed, err, c.Text())
+		}
+	}
+}
+
+// Krait's hosts are looked up with all their addresses, a server's with one.
+func TestResolver(t *testing.T) {
+	one, two := netip.MustParseAddr("192.0.2.1"), netip.MustParseAddr("2001:db8::1")
+	tun := &Tunnel{o: Options{
+		Resolve:    func(context.Context, string) (netip.Addr, error) { return one, nil },
+		ResolveAll: func(context.Context, string) ([]netip.Addr, error) { return []netip.Addr{one, two}, nil },
+	}}
+	resolve := tun.resolver([]transport.Target{{Krait: &krait.Target{Meet: "https://meet.example.org", STUN: []string{"stun.example.org:3478"}}}})
+	for host, want := range map[string]int{"meet.example.org": 2, "stun.example.org": 2, "vpn.example.org": 1} {
+		if as, err := resolve(t.Context(), host); err != nil || len(as) != want {
+			t.Errorf("%s: %v %v", host, as, err)
+		}
 	}
 }

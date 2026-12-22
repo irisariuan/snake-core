@@ -574,6 +574,36 @@ func TestControllerSetsNoKeys(t *testing.T) {
 	}
 }
 
+// An app that does not know Krait leaves it as it is.
+func TestOldAppKeepsKrait(t *testing.T) {
+	_, call := controlDaemon(t, config.Default())
+	var v struct {
+		Config config.Server `json:"config"`
+	}
+	put := func(body string) {
+		t.Helper()
+		call("PUT", "/v1/server", body)
+		_, b := call("GET", "/v1/server", "")
+		v.Config = config.Server{}
+		if err := json.Unmarshal([]byte(b), &v); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put(`{"on":false,"krait":true,"krait_meet":"https://meet.example.org","krait_stun":["stun.example.org:3478"]}`)
+	put(`{"on":false,"host":"vpn.example.org"}`)
+	if c := v.Config; !c.Krait || c.KraitMeet != "https://meet.example.org" || len(c.KraitSTUN) != 1 || c.Host != "vpn.example.org" {
+		t.Errorf("after an old app's PUT: %+v", c)
+	}
+	// What this version's own programs send for "off" is not left out.
+	off := v.Config
+	off.Krait = false
+	b, _ := json.Marshal(off)
+	put(string(b))
+	if v.Config.Krait {
+		t.Error("Krait could not be switched off")
+	}
+}
+
 // Removed while its request is still on the way: refused.
 func TestControllerRemovedMidRequest(t *testing.T) {
 	cfg := config.Default()

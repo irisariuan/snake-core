@@ -203,7 +203,7 @@ func (d *Daemon) addPaired(dev pair.Device, name, at string) (string, string, fu
 	}
 	c := cloneServer(cur)
 	added := config.ServerDevice{Name: name, Pin: dev.Pin, MambaKey: dev.MambaKey}
-	if c.MambaPort == 0 && c.CobraPort == 0 {
+	if !c.UsesMambaKey() {
 		added.MambaKey = "" // a device always sends one
 	}
 	c.Devices = append(c.Devices, added)
@@ -253,6 +253,7 @@ func (d *Daemon) addPaired(dev pair.Device, name, at string) (string, string, fu
 func cloneServer(c *config.Server) *config.Server {
 	n := *c
 	n.Routes = slices.Clone(c.Routes)
+	n.KraitSTUN = slices.Clone(c.KraitSTUN)
 	n.Devices = slices.Clone(c.Devices)
 	n.Gateway.Devices = slices.Clone(c.Gateway.Devices)
 	n.WireGuard.Clients = slices.Clone(c.WireGuard.Clients)
