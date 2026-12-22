@@ -61,6 +61,11 @@ type Verdict struct {
 	// RouterPolicy is the router's policy that carries the connection
 	// (Action config.ActionRouter).
 	RouterPolicy string `json:"router_policy,omitempty"`
+	// RouterTunnel is the tunnel of RouterPolicy the device's policy
+	// picked, by id. RouterTunnelName is its name when the router used
+	// that tunnel for this connection (filled in by the engine).
+	RouterTunnel     string `json:"router_tunnel,omitempty"`
+	RouterTunnelName string `json:"router_tunnel_name,omitempty"`
 	// Via names the saved router the connection is handed to.
 	Via string `json:"via,omitempty"`
 	// ViaTunnel is this device's tunnel to that router.
@@ -580,7 +585,7 @@ func (e *Engine) verdict(p *policy, f Flow, pl config.Place, rule string) Verdic
 		v.DNSServer, v.Encrypted = p.p.Leak.Server(), p.p.Leak.Encrypted()
 	case config.PlaceRouterPolicy:
 		v.Action = config.ActionRouter
-		v.RouterPolicy = pl.RouterPolicy
+		v.RouterPolicy, v.RouterTunnel = pl.RouterPolicy, pl.RouterTunnel
 		v.KillSwitch = config.On(p.p.KillSwitch)
 	case config.ActionBlock:
 		v.Action = config.ActionBlock

@@ -174,6 +174,11 @@ type Place struct {
 	Via string `json:"via,omitempty"`
 	// RouterPolicy names the router's policy for PlaceRouterPolicy.
 	RouterPolicy string `json:"router_policy,omitempty"`
+	// RouterTunnel is the tunnel of RouterPolicy these connections use, by
+	// its id at the router, one the router lets devices pick. "": the one
+	// the router's policy uses, as also when the pick is not offered (any
+	// more).
+	RouterTunnel string `json:"router_tunnel,omitempty"`
 }
 
 // Place actions beyond the plain ones.

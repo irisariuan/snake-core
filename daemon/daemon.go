@@ -128,6 +128,9 @@ type Daemon struct {
 	sessions *sessionsFile
 
 	homeKick chan struct{}
+	// refusalLook is when a router that refused a connection was last
+	// looked at for it (lookAfterRefusal).
+	refusalLook atomic.Int64
 	// healthKick has WatchHealth look at once (kickHealth).
 	healthKick chan struct{}
 	// seen is the router the last look at the network found (nil: none
