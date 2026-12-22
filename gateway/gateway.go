@@ -32,9 +32,6 @@ type Forwarder interface {
 	// Forward forwards lan's devices on nets into the capture ("":
 	// stops); see platform.Forwarder.
 	Forward(lan string, nets []netip.Prefix) error
-	// RefusesReal is why devices on lan cannot be forwarded when lan is
-	// the real network's interface (Windows), nil when they can.
-	RefusesReal(lan string) error
 	RealInterface() (string, error)
 	RealRouter() (netip.Addr, string, error)
 }
@@ -235,10 +232,6 @@ func (g *Gateway) lookLocked() error {
 	// not use this computer's tunnels.
 	// (Also when that interface was chosen by name.)
 	if rerr == nil && lan == real {
-		if err := fw.RefusesReal(lan); err != nil {
-			g.stopLocked(err.Error())
-			return fmt.Errorf("gateway: %w", err)
-		}
 		if g.conf.Home == nil {
 			g.stopLocked("no home network is recorded: switch gateway mode off and on again")
 			return errors.New(g.err)

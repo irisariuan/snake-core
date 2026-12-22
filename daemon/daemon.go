@@ -158,6 +158,9 @@ func Start(path string, sys platform.System, logf func(string, ...any)) (*Daemon
 		d.mu.Unlock()
 		return nil, err
 	}
+	if ps, ok := sys.(platform.PacketSource); ok {
+		ps.SetPackets(d.cap.Inject)
+	}
 	d.startControl()
 	d.startServer()
 	go func() {
