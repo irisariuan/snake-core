@@ -408,7 +408,7 @@ func handler(d api) http.Handler {
 		if q.Dst != "" {
 			var err error
 			if dst, err = netip.ParseAddr(q.Dst); err != nil {
-				fail(w, http.StatusBadRequest, "dst is not an address")
+				fail(w, http.StatusBadRequest, q.Dst+" is not an IP address")
 				return
 			}
 		}

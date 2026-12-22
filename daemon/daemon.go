@@ -874,7 +874,8 @@ func (d *Daemon) Records() []engine.Record {
 	return recs
 }
 
-// Test says where a connection would go, without making one.
+// Test says where a connection would go, without making one: at the
+// place the device is now.
 func (d *Daemon) Test(app config.App, name string, dst netip.Addr) (decide.Verdict, error) {
 	if name == "" && !dst.IsValid() && !app.Known() {
 		return decide.Verdict{}, fmt.Errorf("give a name, an address or an app")
@@ -882,11 +883,11 @@ func (d *Daemon) Test(app config.App, name string, dst netip.Addr) (decide.Verdi
 	d.mu.Lock()
 	cfg := d.cfg
 	d.mu.Unlock()
-	return testFlow(cfg, d.asn.prefixes, app, name, dst), nil
+	return testFlow(cfg, d.asn.prefixes, d.eng.At(), app, name, dst), nil
 }
 
-func testFlow(cfg *config.Config, asn decide.ASNPrefixes, app config.App, name string, dst netip.Addr) decide.Verdict {
-	f := decide.Flow{App: app, Dst: dst}
+func testFlow(cfg *config.Config, asn decide.ASNPrefixes, at string, app config.App, name string, dst netip.Addr) decide.Verdict {
+	f := decide.Flow{At: at, App: app, Dst: dst}
 	if name != "" {
 		f.Names = []string{name}
 	}
