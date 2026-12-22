@@ -267,7 +267,7 @@ func Check(text string, o Options) Result {
 			if err == nil && s.Tag != "" && known != nil {
 				if takes, ok := known[s.Tag]; !ok {
 					ln.Error = config.UnknownTag(s.Tag).Error()
-				} else if takes && !strings.HasPrefix(s.Domain, "!") && !strings.HasPrefix(strings.ToLower(s.Domain), "drop") {
+				} else if takes && !strings.HasPrefix(s.Domain, "!") && !isDrop(s.Domain) {
 					whole = append(whole, i)
 				}
 			}
@@ -300,7 +300,7 @@ func Check(text string, o Options) Result {
 				}
 			}
 		}
-		if (ln.Kind == Site || ln.Kind == ASN || ln.Kind == Address) && !config.IsAppSite(t) && t[0] != '!' && !hasFold(lo, "drop") {
+		if (ln.Kind == Site || ln.Kind == ASN || ln.Kind == Address) && !config.IsAppSite(t) && t[0] != '!' && !isDrop(t) {
 			plain = true
 		}
 		if ln.Kind != Blank && ln.Kind != Note {
@@ -346,6 +346,12 @@ func Check(text string, o Options) Result {
 		res.Completion = complete(text, o)
 	}
 	return res
+}
+
+// isDrop: a rule that refuses what it matches (not dropbox.com).
+func isDrop(rule string) bool {
+	lo := strings.ToLower(rule)
+	return strings.HasPrefix(lo, "drop:") || strings.HasPrefix(lo, "drop[")
 }
 
 // ruleSpan is the line's rule without spaces and comment.

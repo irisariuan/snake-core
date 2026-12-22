@@ -39,6 +39,13 @@ func TestAppSiteLines(t *testing.T) {
 	if r := Check("app[tag=git]:example.com\nexample.org", Options{Mode: ModeSites, Cursor: -1, Apps: &apps}); r.Warnings != 0 {
 		t.Errorf("%+v", r.Lines)
 	}
+	// dropbox.com is a site, not a drop rule.
+	if r := Check("app[tag=git]:example.com\ndropbox.com", Options{Mode: ModeSites, Cursor: -1, Apps: &apps}); r.Warnings != 0 {
+		t.Errorf("%+v", r.Lines)
+	}
+	if r := Check("app[tag=git]:dropbox.com", Options{Mode: ModeSites, Cursor: -1, Apps: &apps}); r.Warnings != 1 {
+		t.Errorf("%+v", r.Lines)
+	}
 	if r := Check("app[tag=git]:example.com\n!example.org\ndrop:example.net", Options{Mode: ModeSites, Cursor: -1, Apps: &apps}); r.Warnings != 1 {
 		t.Errorf("%+v", r.Lines)
 	}

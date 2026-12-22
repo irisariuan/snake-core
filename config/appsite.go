@@ -200,6 +200,9 @@ func ParseAppSite(line string) (AppSite, error) {
 	if len(set.Steps) > 0 {
 		return s, errors.New("drop with a time cannot be for one app; write drop: alone")
 	}
+	if len(set.DropASNs) > 0 {
+		return s, errors.New("network numbers cannot be dropped for one app yet; use drop:cidr: ranges")
+	}
 	s.Domain = rule
 	return s, nil
 }
