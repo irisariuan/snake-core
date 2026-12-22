@@ -121,6 +121,9 @@ func (d *darwin) Forward(ins []ForwardIn) error {
 		// (pfctl -d drops every reference, pf_ioctl.c DIOCSTOP), our
 		// reference gone, the rules flushed, or a main ruleset that no
 		// longer evaluates them (pfOnLocked refuses that).
+		if fw.Old[sysFwd] == "1" {
+			others = fwOthers{}
+		}
 		moved := !fw.Others.equal(others)
 		fw.Others = others
 		if moved || !pfEnabled() || !refLive(fw.Ref) || !anchorLoaded() || !mainEvaluates() {
@@ -141,6 +144,11 @@ func (d *darwin) Forward(ins []ForwardIn) error {
 			return err
 		}
 		fw.Old[name] = v
+	}
+	if fw.Old[sysFwd] == "1" {
+		// This Mac routed for others before, by its owner's settings:
+		// left to them.
+		fw.Others = fwOthers{}
 	}
 	if err := writeState(fw); err != nil {
 		return err
@@ -189,9 +197,8 @@ func alsoOn(lan string, nets []netip.Prefix) (string, error) {
 }
 
 // otherNets are the IPv4 networks of the interfaces that are neither
-// the devices' nor the capture. A bridge's is left out: macOS makes one
-// for the virtual machines and the shared connections it routes for
-// itself (bridge100).
+// the devices' nor the capture, without those macOS routes for itself
+// (ownBridge).
 func otherNets(ins []fwIn, capture string) (fwOthers, error) {
 	var o fwOthers
 	ifs, err := net.Interfaces()
@@ -206,26 +213,26 @@ func otherNets(ins []fwIn, capture string) (fwOthers, error) {
 		if err != nil {
 			return o, fmt.Errorf("interface %s: %w", ifc.Name, err)
 		}
-		// Only where there are neighbours: not a tunnel's or lo0's.
-		neighbours := ifc.Flags&net.FlagBroadcast != 0 && ifc.Name != capture && !strings.HasPrefix(ifc.Name, "bridge") &&
-			!slices.ContainsFunc(ins, func(in fwIn) bool { return in.Lan == ifc.Name })
+		in := fwOther{If: ifc.Name}
 		for _, a := range addrs {
-			p, err := netip.ParsePrefix(a.String())
-			if err != nil || !p.Addr().Is4() {
-				continue
+			if p, err := netip.ParsePrefix(a.String()); err == nil && p.Addr().Is4() {
+				o.Self = append(o.Self, p.Addr())
+				in.Nets = append(in.Nets, p.Masked())
 			}
-			o.Self = append(o.Self, p.Addr())
-			if neighbours {
-				o.Nets = append(o.Nets, p.Masked())
-			}
+		}
+		slices.SortFunc(in.Nets, func(a, b netip.Prefix) int {
+			return cmp.Or(a.Addr().Compare(b.Addr()), a.Bits()-b.Bits())
+		})
+		in.Nets = slices.Compact(in.Nets)
+		// Only where there are neighbours: not a tunnel's or lo0's.
+		if len(in.Nets) > 0 && ifc.Flags&net.FlagBroadcast != 0 && ifc.Name != capture && validIfName(ifc.Name) && !ownBridge(ifc.Name) &&
+			!slices.ContainsFunc(ins, func(in fwIn) bool { return in.Lan == ifc.Name }) {
+			o.Ins = append(o.Ins, in)
 		}
 	}
 	slices.SortFunc(o.Self, netip.Addr.Compare)
 	o.Self = slices.Compact(o.Self)
-	slices.SortFunc(o.Nets, func(a, b netip.Prefix) int {
-		return cmp.Or(a.Addr().Compare(b.Addr()), a.Bits()-b.Bits())
-	})
-	o.Nets = slices.Compact(o.Nets)
+	slices.SortFunc(o.Ins, func(a, b fwOther) int { return strings.Compare(a.If, b.If) })
 	return o, nil
 }
 

@@ -163,15 +163,22 @@ type fwIn struct {
 	Own  []netip.Addr   `json:"own"`
 }
 
-// fwOthers are the networks this computer is on besides the devices',
-// and all of its addresses.
+// fwOthers are the interfaces besides the devices' that have neighbours,
+// with their networks, and all of this computer's addresses.
 type fwOthers struct {
-	Nets []netip.Prefix `json:"nets,omitempty"`
-	Self []netip.Addr   `json:"self,omitempty"`
+	Ins  []fwOther    `json:"ins,omitempty"`
+	Self []netip.Addr `json:"self,omitempty"`
+}
+
+type fwOther struct {
+	If   string         `json:"if"`
+	Nets []netip.Prefix `json:"nets"`
 }
 
 func (o fwOthers) equal(p fwOthers) bool {
-	return slices.Equal(o.Nets, p.Nets) && slices.Equal(o.Self, p.Self)
+	return slices.Equal(o.Self, p.Self) && slices.EqualFunc(o.Ins, p.Ins, func(a, b fwOther) bool {
+		return a.If == b.If && slices.Equal(a.Nets, b.Nets)
+	})
 }
 
 // pfRules is gateway mode's pf anchor on macOS (forward_darwin.go).
@@ -196,6 +203,11 @@ func (o fwOthers) equal(p fwOthers) bool {
 //   - Computers on its other networks (others) may send to this one
 //     only, as before macOS forwarded: it would pass them on to
 //     wherever a route leads around the capture, such as another VPN.
+//     Only by their networks' addresses: a rule for any source would
+//     cut this computer off on a network it has just joined, until the
+//     rules are loaded again (or for good, with the helper gone). So a
+//     made-up source still passes, one way: no answer comes back to it.
+//     A DHCP server's answer goes to an address not ours yet.
 //   - Packets to the capture's own address may arrive only through the
 //     capture (or from this computer, lo0): with forwarding on, macOS
 //     no longer drops them on other interfaces (ip_input.c, the check
@@ -203,17 +215,20 @@ func (o fwOthers) equal(p fwOthers) bool {
 //     device could inject into this computer's own connections.
 func pfRules(ins []fwIn, others fwOthers, capture string, self netip.Addr) string {
 	var b strings.Builder
-	if len(others.Nets) > 0 {
+	if len(others.Ins) > 0 {
 		here := []string{"224.0.0.0/4", "255.255.255.255"}
-		var ns []string
-		for _, n := range others.Nets {
-			ns = append(ns, n.String())
-			here = append(here, broadcastOf(n).String())
+		for i, o := range others.Ins {
+			var ns []string
+			for _, n := range o.Nets {
+				ns = append(ns, n.String())
+				here = append(here, broadcastOf(n).String())
+			}
+			fmt.Fprintf(&b, "table <snake-gw-other%d> const { %s }\n", i, strings.Join(ns, ", "))
 		}
 		for _, a := range others.Self {
 			here = append(here, a.String())
 		}
-		fmt.Fprintf(&b, "table <snake-gw-others> const { %s }\ntable <snake-gw-self> const { %s }\n", strings.Join(ns, ", "), strings.Join(here, ", "))
+		fmt.Fprintf(&b, "table <snake-gw-self> const { %s }\n", strings.Join(here, ", "))
 	}
 	for i, in := range ins {
 		var d, ns, here []string
@@ -233,8 +248,9 @@ func pfRules(ins []fwIn, others fwOthers, capture string, self netip.Addr) strin
 			fmt.Fprintf(&b, "table <snake-gw-%s%d> const { %s }\n", t.name, i, strings.Join(t.addrs, ", "))
 		}
 	}
-	if len(others.Nets) > 0 {
-		b.WriteString("block drop in quick inet from <snake-gw-others> to ! <snake-gw-self>\n")
+	for i, o := range others.Ins {
+		fmt.Fprintf(&b, "pass in quick on %s inet proto udp from <snake-gw-other%d> port 67 to any port 68 no state\n", o.If, i)
+		fmt.Fprintf(&b, "block drop in quick on %s inet from <snake-gw-other%d> to ! <snake-gw-self>\n", o.If, i)
 	}
 	// Before any pass: the order of ins must not matter. The capture
 	// never sends with a device's source (it answers a device as the
@@ -254,6 +270,14 @@ block drop in quick on ! %s inet to <snake-gw-devs%d>
 block drop in quick on ! %s inet to %s
 `, self, capture, self)
 	return b.String()
+}
+
+// ownBridge: an interface macOS made for virtual machines or a shared
+// connection, numbered from bridge100 on. bridge0 (Thunderbolt) and
+// those the person adds in System Settings are networks like others.
+func ownBridge(name string) bool {
+	n, err := strconv.Atoi(strings.TrimPrefix(name, "bridge"))
+	return strings.HasPrefix(name, "bridge") && err == nil && n >= 100
 }
 
 // broadcastOf is the last address of an IPv4 network.

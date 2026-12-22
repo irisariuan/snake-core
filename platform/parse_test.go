@@ -179,15 +179,24 @@ func TestDarwinGatewayParts(t *testing.T) {
 		t.Errorf("pfRules:\n%s\nwant\n%s", got, want)
 	}
 	got = pfRules(ins, fwOthers{
-		Nets: []netip.Prefix{netip.MustParsePrefix("172.16.4.0/22")},
+		Ins:  []fwOther{{If: "en7", Nets: []netip.Prefix{netip.MustParsePrefix("172.16.4.0/22")}}},
 		Self: []netip.Addr{netip.MustParseAddr("172.16.5.9"), netip.MustParseAddr("192.168.1.10")},
 	}, "utun5", netip.MustParseAddr("198.18.0.1"))
 	tables, rules, _ := strings.Cut(want, "block")
-	want = "table <snake-gw-others> const { 172.16.4.0/22 }\n" +
+	want = "table <snake-gw-other0> const { 172.16.4.0/22 }\n" +
 		"table <snake-gw-self> const { 224.0.0.0/4, 255.255.255.255, 172.16.7.255, 172.16.5.9, 192.168.1.10 }\n" + tables +
-		"block drop in quick inet from <snake-gw-others> to ! <snake-gw-self>\nblock" + rules
+		"pass in quick on en7 inet proto udp from <snake-gw-other0> port 67 to any port 68 no state\n" +
+		"block drop in quick on en7 inet from <snake-gw-other0> to ! <snake-gw-self>\nblock" + rules
 	if got != want {
 		t.Errorf("pfRules with another network:\n%s\nwant\n%s", got, want)
+	}
+}
+
+func TestOwnBridge(t *testing.T) {
+	for name, want := range map[string]bool{"bridge100": true, "bridge101": true, "bridge0": false, "bridge1": false, "en100": false, "bridge": false} {
+		if ownBridge(name) != want {
+			t.Errorf("%s: %v", name, !want)
+		}
 	}
 }
 
