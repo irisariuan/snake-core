@@ -266,8 +266,8 @@ func TestDomainPolicyEndToEnd(t *testing.T) {
 	if len(addrs) != 2 || addrs[0] != "203.0.113.10" {
 		t.Fatalf("addresses: %v", addrs)
 	}
-	// The lookup itself went direct: the asked name matches no rule (as
-	// on the router, where DNS-via-tunnel follows the rule's own names).
+	// The first lookup itself went direct: the asked name matches no rule
+	// and what it is an alias of was not known (TestAliasLookups).
 	since := newest(r.e)
 	got, err := r.get(t, "203.0.113.11:443")
 	if err != nil || got != "tokyo:203.0.113.11:443" {
@@ -289,7 +289,7 @@ func TestDomainPolicyEndToEnd(t *testing.T) {
 		if a == "tokyo edge.cdn.example" {
 			viaTunnel = true
 		}
-		if a == "tokyo video.example" || a == "direct edge.cdn.example" {
+		if a == "direct edge.cdn.example" {
 			t.Errorf("lookup went the wrong way: %s", a)
 		}
 	}

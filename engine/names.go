@@ -10,10 +10,12 @@ import (
 // names remembers which names each address was looked up under, so a
 // connection to an address can be matched against domain rules.
 type names struct {
-	mu  sync.Mutex
-	m   map[netip.Addr]nameEntry
-	max int
-	now func() time.Time
+	mu sync.Mutex
+	m  map[netip.Addr]nameEntry
+	// aliases are the CNAME chains of the names that have one, by name.
+	aliases map[string]aliasEntry
+	max     int
+	now     func() time.Time
 }
 
 type nameEntry struct {
@@ -24,7 +26,19 @@ type nameEntry struct {
 	exp    time.Time
 }
 
+// aliasEntry is a name's CNAME chain: the name itself, then its targets.
+type aliasEntry struct {
+	chain []string
+	exp   time.Time
+}
+
 const othersMax = 7
+
+// aliasLife is how long a name's CNAME chain counts for its next lookups.
+// Far longer than its TTL: once it is forgotten, a lookup leaves outside
+// the tunnel again. Every answer renews or corrects it; the end is for a
+// name that moved while its policy's tunnel could not ask.
+const aliasLife = 24 * time.Hour
 
 // minNameLife: programs keep using an address after its DNS TTL ran out
 // (connection pools, their own caches), so entries live at least this
@@ -32,7 +46,7 @@ const othersMax = 7
 const minNameLife = 10 * time.Minute
 
 func newNames(max int) *names {
-	return &names{m: map[netip.Addr]nameEntry{}, max: max, now: time.Now}
+	return &names{m: map[netip.Addr]nameEntry{}, aliases: map[string]aliasEntry{}, max: max, now: time.Now}
 }
 
 func (n *names) add(addr netip.Addr, chain []string, ttl time.Duration) {
@@ -76,6 +90,40 @@ func (n *names) add(addr netip.Addr, chain []string, ttl time.Duration) {
 		}
 	}
 	n.m[addr] = e
+}
+
+// learnAlias keeps the CNAME chain of an answer. An answer with addresses
+// and no CNAME says the name has none (any more).
+func (n *names) learnAlias(a answer) {
+	if len(a.chain) == 0 || len(a.chain) == 1 && len(a.addrs) == 0 {
+		return
+	}
+	name := a.chain[0]
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if len(a.chain) == 1 {
+		delete(n.aliases, name)
+		return
+	}
+	if _, ok := n.aliases[name]; !ok && len(n.aliases) >= n.max {
+		for old := range n.aliases { // any one
+			delete(n.aliases, old)
+			break
+		}
+	}
+	n.aliases[name] = aliasEntry{a.chain, n.now().Add(aliasLife)}
+}
+
+// alias is the CNAME chain name had when it was last looked up, the name
+// first; nil when it had none or is not known.
+func (n *names) alias(name string) []string {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	e, ok := n.aliases[name]
+	if !ok || n.now().After(e.exp) {
+		return nil
+	}
+	return e.chain
 }
 
 func (n *names) get(addr netip.Addr) []string { return n.entry(addr).names }

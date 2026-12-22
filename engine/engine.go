@@ -190,6 +190,17 @@ func (e *Engine) namesOf(app config.App, addr netip.Addr) []string {
 	return e.names.get(addr)
 }
 
+// aliasOf is the CNAME chain of name as app's lookups found it (see
+// namesOf), nil when none is known.
+func (e *Engine) aliasOf(app config.App, name string) []string {
+	if app.Device != "" {
+		if c := e.deviceNames(app.Device).alias(name); c != nil {
+			return c
+		}
+	}
+	return e.names.alias(name)
+}
+
 // deviceNamesMax: names kept per device of the snakey server.
 const deviceNamesMax = 10000
 
@@ -1150,7 +1161,7 @@ func (e *Engine) resolve(app config.App, server netip.AddrPort, network string, 
 	}
 	var r route
 	if ok {
-		r = e.planWait(decide.Flow{App: app, Names: []string{name}})
+		r = e.planLookup(app, name)
 	} else {
 		r = route{via: "direct"}
 	}
@@ -1227,18 +1238,55 @@ func (e *Engine) resolve(app config.App, server netip.AddrPort, network string, 
 		e.recordLookup(rec)
 		return nil
 	}
-	if a, ok := parseAnswer(resp); ok {
+	a, ok := parseAnswer(resp)
+	known := e.names
+	if app.Device != "" {
+		known = e.deviceNames(app.Device)
+	}
+	known.learnAlias(a)
+	if ok {
 		for _, addr := range a.addrs {
-			if app.Device != "" {
-				e.deviceNames(app.Device).add(addr, a.chain, a.ttl)
-			} else {
-				e.names.add(addr, a.chain, a.ttl)
-			}
+			known.add(addr, a.chain, a.ttl)
 			rec.Answers = append(rec.Answers, addr.String())
 		}
 	}
 	e.recordLookup(rec)
 	return resp
+}
+
+// planLookup plans the lookup of name. What the name is an alias (CNAME)
+// of is only known once it was asked: the first lookup goes by the name
+// alone. After that, a name no policy takes whose alias a policy sends
+// through a tunnel is asked there too, as its connections go there.
+//
+// The alias never takes a lookup out of a tunnel: only a tunnel is taken
+// from it, and where OtherDNS already asks through one, only a policy
+// with a kill switch, which does not fall back to asking directly.
+func (e *Engine) planLookup(app config.App, name string) route {
+	r := e.planWait(decide.Flow{App: app, Names: []string{name}})
+	if r.v.Matched {
+		return r
+	}
+	chain := e.aliasOf(app, name)
+	if chain == nil {
+		return r
+	}
+	f := decide.Flow{App: app, Names: chain}
+	e.mu.RLock()
+	other := e.dec.OtherDNS() != "" && e.at == ""
+	e.mu.RUnlock()
+	// Planned without waiting first: a policy that is not used must not
+	// hold the lookup up.
+	use := func(r route) bool {
+		return r.v.Action == config.ActionTunnel && (r.v.KillSwitch || !other)
+	}
+	if !use(e.plan(f)) {
+		return r
+	}
+	if a := e.planWait(f); use(a) {
+		return a
+	}
+	return r
 }
 
 // exchange sends one query and waits for its answer.
