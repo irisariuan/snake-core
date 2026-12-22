@@ -38,3 +38,36 @@ func TestRulesCheck(t *testing.T) {
 		t.Fatalf("completion: %+v", r.Completion)
 	}
 }
+
+func TestLists(t *testing.T) {
+	off, err := NewOffline(filepath.Join(t.TempDir(), "client.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	api := httptest.NewServer(off.Handler())
+	defer api.Close()
+	call := func(path string, body, answer any) int {
+		b, _ := json.Marshal(body)
+		resp, err := http.Post(api.URL+path, "application/json", bytes.NewReader(b))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		if err := json.NewDecoder(resp.Body).Decode(answer); err != nil {
+			t.Fatal(err)
+		}
+		return resp.StatusCode
+	}
+	var got rules.Imported
+	if code := call("/v1/lists/read", map[string]string{"text": "@name Ads\n||ads.example.com^\n"}, &got); code != 200 || got.List.Name != "Ads" {
+		t.Fatalf("%d %+v", code, got)
+	}
+	var text struct{ Text string }
+	if code := call("/v1/lists/text", got.List, &text); code != 200 || text.Text != "# snake rules v1\n@name Ads\n\nads.example.com\n" {
+		t.Fatalf("%d %q", code, text.Text)
+	}
+	var no struct{ Error string }
+	if code := call("/v1/lists/read", map[string]string{"text": "<html>"}, &no); code != 400 || no.Error == "" {
+		t.Fatalf("%d %+v", code, no)
+	}
+}
