@@ -63,6 +63,26 @@ func freePort(t *testing.T, network string) int {
 	return l.Addr().(*net.TCPAddr).Port
 }
 
+// logf is t.Logf until the test ends. Handlers of connections that a
+// server or tunnel has closed may still log a moment later, and a test
+// that has ended must not be logged to (the race detector sees it).
+func logf(t *testing.T) func(string, ...any) {
+	var mu sync.Mutex
+	over := false
+	t.Cleanup(func() {
+		mu.Lock()
+		defer mu.Unlock()
+		over = true
+	})
+	return func(format string, args ...any) {
+		mu.Lock()
+		defer mu.Unlock()
+		if !over {
+			t.Logf(format, args...)
+		}
+	}
+}
+
 type world struct {
 	t        *testing.T
 	eng      *engine.Engine
@@ -88,7 +108,7 @@ func newWorld(t *testing.T, mutate func(*config.Server)) *world {
 			return nil
 		},
 		Resolver: func() (netip.AddrPort, bool) { return netip.AddrPort{}, false },
-		Logf:     t.Logf,
+		Logf:     logf(t),
 	})
 	w.eng.SetDevices(w.srv.Device)
 	w.conf = &config.Server{On: true, Host: "127.0.0.1", Port: freePort(t, "udp"), MambaPort: freePort(t, "udp")}
@@ -130,7 +150,7 @@ func (w *world) join(name string, transports ...string) *snakey.Tunnel {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	tun, err := snakey.Open(ctx, c.Text(), snakey.Options{Logf: t.Logf})
+	tun, err := snakey.Open(ctx, c.Text(), snakey.Options{Logf: logf(t)})
 	if err != nil {
 		t.Fatal(err)
 	}
