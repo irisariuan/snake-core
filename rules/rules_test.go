@@ -231,10 +231,14 @@ func TestExcludedAddressLines(t *testing.T) {
 // Rules this device does not apply as written say so.
 func TestNotes(t *testing.T) {
 	for line, want := range map[string]string{
-		"drop:example.com":                                 "",
-		"drop[ttl=10m]:example.com":                        "",
-		"drop[type=reject]:example.com":                    "",
-		"drop[ttl=-1;set=toggle]:example.com":              "does not apply the rule",
+		"drop:example.com":                                "",
+		"drop[ttl=10m]:example.com":                       "",
+		"drop[type=reject]:example.com":                   "",
+		"drop[ttl=-1;set=toggle]:example.com":             "",
+		"drop[share=kids]:example.com":                    "applies the rule without it",
+		"if:a.example;then:drop[type=pretend]:b.example":  "refuses the connection at once",
+		"if:a.example;then:route[share=kids]:b.example":   "applies the rule without it",
+		"if:a.example;then:route[share=global]:b.example": "",
 		"asn:13335":                                        "",
 		"drop:asn:AS13335":                                 "",
 		"app:(name:x):asn:13335":                           "",
@@ -253,5 +257,51 @@ func TestNotes(t *testing.T) {
 	}
 	if l := Check("drop[ttl=x]:example.com", Options{Mode: ModeSites, Cursor: -1}).Lines[0]; l.Error == "" {
 		t.Errorf("%+v", l)
+	}
+}
+
+func TestIfRuleSuggestions(t *testing.T) {
+	recent := Recent{Names: []string{"tv.example"}}
+	for text, want := range map[string]string{
+		"i":                                     "if:",
+		"if:":                                   "or:( and:( not: tv.example",
+		"if:or:(a.example, t":                   "tv.example",
+		"if:a.example;":                         "then:",
+		"if:a.example;then:":                    "route: drop:",
+		"if:a.example;then:d":                   "drop:",
+		"if:a.example;then:drop[ttl=5m]:or:":    "(",
+		"if:a.example;then:route:b.example;":    "else: finally:",
+		"if:a.example;then:route:b.example;f":   "finally:",
+		"if:a.example;\nth":                     "then:",
+		"if:a.example\nth":                      "then:",
+		"if:a.example\nthen:":                   "route: drop:",
+		"if:a.example\nthen:route:b.example\ne": "else: tv.example",
+		"if:(a.example,\nt":                     "tv.example",
+		"if:a.example;then:route[":              "",
+		"x.example\nth":                         "",
+	} {
+		r := Check(text, Options{Cursor: len(text), Recent: recent})
+		got := ""
+		if r.Completion != nil {
+			var l []string
+			for _, it := range r.Completion.Items {
+				l = append(l, it.Text)
+			}
+			got = strings.Join(l, " ")
+		}
+		if got != want {
+			t.Errorf("%q: %q, want %q", text, got, want)
+		}
+	}
+}
+
+// The lines of one rule are not compared with each other or others.
+func TestIfRuleLines(t *testing.T) {
+	r := Check("if:a.example\nthen:route:(\nb.example\n)\nelse:drop:(\nb.example\n)", Options{Cursor: -1})
+	if r.Errors+r.Warnings != 0 {
+		t.Errorf("%+v", r.Lines)
+	}
+	if r := Check("route:a.example\nroute:a.example", Options{Cursor: -1}); r.Warnings != 1 {
+		t.Errorf("%+v", r.Lines)
 	}
 }

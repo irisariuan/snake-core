@@ -9,8 +9,8 @@ import (
 	"github.com/irisariuan/snake-core/config"
 )
 
-// drop[...] rules written for a router: the timed ones block, the ones
-// that switch a block are left out and reported.
+// drop[...] rules block, set=0 ends a block, and what the device does not
+// do is reported.
 func TestDropOptions(t *testing.T) {
 	for _, tc := range []struct {
 		domains     []string
@@ -25,9 +25,12 @@ func TestDropOptions(t *testing.T) {
 		{[]string{"drop[ttl=10m]:example.com", "!www.example.com"}, "", 0},
 		{[]string{"drop[ttl=10m;type=pretend]:example.com"}, "drop[ttl=10m;type=pretend]:example.com", 1},
 		{[]string{"drop[type=pretend]:cidr:192.0.2.1", "example.com"}, "example.com", 1},
-		// Left out, it does not get in the way of the other rules.
-		{[]string{"drop[ttl=-1;set=0]:example.com", "example.com"}, "example.com", 1},
-		{[]string{"drop[ttl=-1;set=toggle]:example.com", "drop[type=pretend]:example.org"}, "", 2},
+		{[]string{"drop[share=kids]:example.com"}, "drop[share=kids]:example.com", 1},
+		// Top to bottom, and a rule that says nothing does not get in the
+		// way of the others.
+		{[]string{"drop[ttl=-1;set=0]:example.com", "example.com"}, "example.com", 0},
+		{[]string{"drop[ttl=-1]:example.com", "drop[ttl=-1;set=0]:=www.example.com", "example.com"}, "example.com", 0},
+		{[]string{"drop[ttl=-1;set=0]:=www.example.com", "drop[ttl=-1]:example.com"}, "drop[ttl=-1]:example.com", 0},
 		{[]string{"drop[type=pretend]:asn:1", "example.com"}, "example.com", 2},
 		{[]string{"app:(name:x):drop[type=pretend]:example.org", "example.com"}, "example.com", 1},
 	} {
@@ -45,9 +48,9 @@ func TestDropOptions(t *testing.T) {
 	}
 }
 
-// A left-out drop rule still makes the policy one for every app, for its
+// A drop[...] rule makes the policy one for every app, for its
 // leak protection.
-func TestLeftOutDropKeepsLeakProtection(t *testing.T) {
+func TestDropOptionsKeepLeakProtection(t *testing.T) {
 	on := true
 	p := config.Policy{ID: 1, Name: "p", Enabled: true, Tunnels: []string{"t"}, Apps: []string{"[tag=x;route=false]:name:curl"},
 		Domains: []string{"drop[ttl=-1;set=toggle]:example.org"}, Leak: config.Leak{BlockQUIC: &on}}
