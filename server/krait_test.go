@@ -95,3 +95,34 @@ func TestKraitSettings(t *testing.T) {
 		t.Fatalf("%v: %+v", err, dev.Krait)
 	}
 }
+
+// Without a host the invite to set devices up with offers Krait alone. A
+// device paired nearby knows an address for the other protocols too, and
+// keeps them when it connects.
+func TestKraitWithoutHost(t *testing.T) {
+	url, stun := meeting(t)
+	w := newWorld(t, func(c *config.Server) {
+		c.Host, c.MambaPort = "", freePort(t)
+		c.Krait, c.KraitMeet, c.KraitSTUN = true, url, []string{stun}
+	})
+	st := w.srv.Status()
+	dev, err := snakey.Import(st.Invite, "phone")
+	if err != nil {
+		t.Fatalf("invite: %v", err)
+	}
+	if got := strings.Join(dev.Transports, ","); got != "krait" {
+		t.Errorf("the invite offers %s", got)
+	}
+	if told := w.srv.told(); told != "" {
+		t.Error("connected devices are told an invite that drops the other protocols")
+	}
+	// With Krait alone there is nothing to lose.
+	c := *w.conf
+	c.MambaPort, c.CobraPort, c.NoViper, c.WS = 0, 0, true, false
+	if err := w.srv.Apply(&c); err != nil {
+		t.Fatal(err)
+	}
+	if w.srv.told() == "" {
+		t.Error("a server with Krait alone tells connected devices nothing")
+	}
+}

@@ -410,8 +410,9 @@ func (d *Daemon) serverStatus() *server.Status {
 	}
 	st := d.srv.Status()
 	// The invite holds the knock key and Boa's path: only GET
-	// /v1/server gives it out, not the status every app polls.
-	st.Invite = ""
+	// /v1/server gives it out, not the status every app polls. The same
+	// for Krait's room.
+	st.Invite, st.KraitRoom = "", ""
 	return &st
 }
 

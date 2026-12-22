@@ -23,6 +23,10 @@ import (
 	"golang.zx2c4.com/wireguard/tun/netstack"
 )
 
+// DialLimit is enough to try every protocol once, one after another: each
+// gets 5 seconds, Krait 10.
+const DialLimit = 40 * time.Second
+
 // Options adjust how a tunnel is opened.
 type Options struct {
 	// Protect is called with each server address just before the tunnel
@@ -576,8 +580,7 @@ func (t *Tunnel) run(ctx context.Context, a *attached) {
 				}
 				continue
 			}
-			// Every protocol gets its 5 seconds, Krait 10.
-			dctx, cancel := context.WithTimeout(ctx, 40*time.Second)
+			dctx, cancel := context.WithTimeout(ctx, DialLimit)
 			s, err := t.dial(dctx)
 			cancel()
 			if err == nil {

@@ -94,6 +94,7 @@ type Server struct {
 	sessions map[tunnel.Session]Session
 	offload  [2]bool
 	krait    *krait.Server // nil: off
+	shown    string        // the invite to set devices up with; told() is what connected ones get
 
 	live   atomic.Pointer[built] // nil: not running
 	invite atomic.Value          // string: the invite devices are told
@@ -259,6 +260,13 @@ func (s *Server) apply(c *config.Server) error {
 	} else {
 		s.inviteErr.Store("")
 	}
+	s.shown = inv
+	if c.Host == "" && (c.MambaPort != 0 || c.CobraPort != 0 || !c.NoViper || c.WS) {
+		// Without a host the invite offers Krait alone. Devices paired
+		// nearby know an address for the other protocols, and would let
+		// them go: they are told nothing, as without Krait.
+		inv = ""
+	}
 	if s.stop != nil && s.hash == h {
 		return nil
 	}
@@ -290,6 +298,18 @@ func (s *Server) apply(c *config.Server) error {
 // announceWait is how long a restarting server gives connected devices to
 // take its new invite.
 var announceWait = time.Second
+
+// Recheck looks whether the server is still at Krait's meeting point,
+// and goes back at once if not: after a sleep, or when the network is
+// back. Sessions go on.
+func (s *Server) Recheck() {
+	s.mu.Lock()
+	k := s.krait
+	s.mu.Unlock()
+	if k != nil {
+		k.Recheck()
+	}
+}
 
 // Rebind starts a running server again on new sockets: on systems where
 // a socket is bound to the network's interface (macOS, Windows), after
@@ -694,7 +714,7 @@ func (s *Server) Status() Status {
 		if gw, err := gateway(c); err == nil {
 			st.Address = gw.String()
 		}
-		st.Invite = s.told()
+		st.Invite = s.shown
 		st.InviteError, _ = s.inviteErr.Load().(string)
 		if st.Running && c.MambaPort != 0 {
 			st.GSO, st.GRO = s.offload[0], s.offload[1]
