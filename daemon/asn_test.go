@@ -7,7 +7,6 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -16,6 +15,11 @@ import (
 	"github.com/irisariuan/snake-core/config"
 	"github.com/irisariuan/snake-core/platform"
 )
+
+// resolverSys does not depend on the test computer's own resolver.
+type resolverSys struct{ *watchSys }
+
+func (resolverSys) Resolvers() []netip.Addr { return []netip.Addr{netip.MustParseAddr("192.0.2.1")} }
 
 // The lists of asn: rules are downloaded, used and kept, and what is
 // missing is said until it is there.
@@ -42,7 +46,7 @@ func TestASNLists(t *testing.T) {
 	if err := cfg.Save(path); err != nil {
 		t.Fatal(err)
 	}
-	d, err := Start(path, newWatchSys(), t.Logf)
+	d, err := Start(path, resolverSys{newWatchSys()}, t.Logf)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -166,9 +170,7 @@ func TestOwnResolver(t *testing.T) {
 			t.Errorf("%+v: %q, want %q", tc.sys, got, tc.want)
 		}
 	}
-	if runtime.GOOS != "linux" {
-		if server, err := (&Daemon{sys: winSys{}}).ownResolver(); err == nil {
-			t.Errorf("no real resolver known: %v", server)
-		}
+	if server, err := (&Daemon{sys: winSys{}}).ownResolver(); err == nil {
+		t.Errorf("no real resolver known: %v", server)
 	}
 }

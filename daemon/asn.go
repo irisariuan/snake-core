@@ -10,7 +10,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"sync"
 	"time"
@@ -293,28 +292,22 @@ func (d *Daemon) asnClient(ctx context.Context) *http.Client {
 	}
 }
 
-// ownResolver is the resolver to ask for a lookup of the helper's own; the
-// zero one: let the system look the name up.
+// ownResolver is the resolver to ask for a lookup of the helper's own.
 //
-// Only Linux with a stub on this computer (systemd-resolved's 127.0.0.53)
-// is left to the system: a tunnel cannot reach the stub, and what it asks
-// in turn is captured like any program's lookup. Elsewhere the system's
-// own lookups can leave past the capture (macOS binds them to the real
-// interface; phones do not capture this app), so none is made.
+// The system is never left to look the name up: its lookups, and those of
+// a stub on this computer (systemd-resolved, dnsmasq), can be bound to the
+// real interface and leave past the capture.
 func (d *Daemon) ownResolver() (netip.AddrPort, error) {
 	if server, ok := d.serverResolver(); ok {
 		return server, nil
 	}
-	rs, ok := d.sys.(platform.ResolverSource)
-	if ok {
+	if rs, ok := d.sys.(platform.ResolverSource); ok {
 		// A link-local one, which the apps' lookups go to as well.
 		for _, a := range rs.Resolvers() {
 			if a = a.Unmap(); a.IsValid() && !a.IsLoopback() && !a.IsUnspecified() {
 				return netip.AddrPortFrom(a, 53), nil
 			}
 		}
-	} else if runtime.GOOS == "linux" && platform.OnlyStub("/etc/resolv.conf", "/run/systemd/resolve/resolv.conf") {
-		return netip.AddrPort{}, nil
 	}
 	return netip.AddrPort{}, errors.New("this network has no DNS server that Snake can ask")
 }

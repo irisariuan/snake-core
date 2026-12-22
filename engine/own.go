@@ -17,18 +17,13 @@ import (
 // that is not known, as does the lookup of the name: a policy for all
 // traffic takes it through its tunnel, kill switch included. (The
 // helper's sockets do not pass the capture on every system, so a plain
-// dial could leave directly there.) server is the resolver to ask; the
-// zero one: the system looks the name up, which only follows the policies
-// where the capture has all its lookups.
+// dial could leave directly there.) server is the resolver to ask.
 func (e *Engine) DialOwn(ctx context.Context, server netip.AddrPort, host string, port uint16) (net.Conn, error) {
 	ips := []netip.Addr{}
 	if ip, err := netip.ParseAddr(host); err == nil {
 		ips = append(ips, ip)
 	} else {
-		r := net.DefaultResolver
-		if server.IsValid() {
-			r = &net.Resolver{PreferGo: true, Dial: func(context.Context, string, string) (net.Conn, error) { return e.ownDNS(server), nil }}
-		}
+		r := net.Resolver{PreferGo: true, Dial: func(context.Context, string, string) (net.Conn, error) { return e.ownDNS(server), nil }}
 		// IPv4 first: more networks and tunnels carry it.
 		v4, err := r.LookupNetIP(ctx, "ip4", host+".")
 		v6, _ := r.LookupNetIP(ctx, "ip6", host+".")

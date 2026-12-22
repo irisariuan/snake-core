@@ -2,8 +2,6 @@ package platform
 
 import (
 	"net/netip"
-	"os"
-	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -224,32 +222,5 @@ func TestOwnOf(t *testing.T) {
 	want := []netip.Addr{netip.MustParseAddr("10.5.0.1"), netip.MustParseAddr("192.168.1.9"), netip.MustParseAddr("192.168.1.10")}
 	if !reflect.DeepEqual(got, want) || at != want[2] {
 		t.Fatalf("got %v at %v, want %v at %v", got, at, want, want[2])
-	}
-}
-
-func TestOnlyStub(t *testing.T) {
-	dir := t.TempDir()
-	file := func(name, text string) string {
-		p := filepath.Join(dir, name)
-		if err := os.WriteFile(p, []byte(text), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		return p
-	}
-	stub := file("stub", "search lan\nnameserver 127.0.0.53\n")
-	link := file("link", "nameserver fe80::1%eth0\n")
-	for _, tc := range []struct {
-		paths []string
-		want  bool
-	}{
-		{[]string{stub, filepath.Join(dir, "none")}, true},
-		{[]string{stub, link}, false},
-		{[]string{link}, false},
-		{[]string{file("real", "nameserver 127.0.0.1\nnameserver 192.0.2.1\n")}, false},
-		{[]string{file("empty", "")}, false},
-	} {
-		if got := OnlyStub(tc.paths...); got != tc.want {
-			t.Errorf("%v: %v", tc.paths, got)
-		}
 	}
 }

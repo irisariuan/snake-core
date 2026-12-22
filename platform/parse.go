@@ -37,28 +37,6 @@ func parseResolvConf(text string) []netip.Addr {
 	return out
 }
 
-// OnlyStub reports whether the resolv.conf files name a resolver on this
-// computer (127.0.0.53) and no other. Files that are not there count as
-// empty.
-func OnlyStub(paths ...string) bool {
-	stub := false
-	for _, path := range paths {
-		b, _ := os.ReadFile(path)
-		for _, line := range strings.Split(string(b), "\n") {
-			f := strings.Fields(line)
-			if len(f) < 2 || f[0] != "nameserver" {
-				continue
-			}
-			a, err := netip.ParseAddr(f[1])
-			if err != nil || !a.Unmap().IsLoopback() {
-				return false
-			}
-			stub = true
-		}
-	}
-	return stub
-}
-
 // defaultRoute reads `netstat -nr` output for the first default route
 // with a gateway address: its gateway and interface. Columns:
 // Destination Gateway Flags Netif [Expire].
