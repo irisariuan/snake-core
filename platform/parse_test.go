@@ -3,6 +3,7 @@ package platform
 import (
 	"net/netip"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -155,10 +156,11 @@ func TestDarwinGatewayParts(t *testing.T) {
 	if tok := tokenOf("No ALTQ support in kernel\nALTQ related functions disabled\npf enabled\nToken : 14156594485226577143\n"); tok != "14156594485226577143" {
 		t.Errorf("tokenOf: %q", tok)
 	}
-	got := pfRules([]fwIn{
+	ins := []fwIn{
 		{Lan: "en0", Nets: []netip.Prefix{netip.MustParsePrefix("192.168.1.0/24")}, Own: []netip.Addr{netip.MustParseAddr("192.168.1.10")}},
 		{Lan: "utun7", Nets: []netip.Prefix{netip.MustParsePrefix("10.99.0.0/24")}, Own: []netip.Addr{netip.MustParseAddr("10.99.0.1")}},
-	}, "utun5", netip.MustParseAddr("198.18.0.1"))
+	}
+	got := pfRules(ins, fwOthers{Self: []netip.Addr{netip.MustParseAddr("192.168.1.10")}}, "utun5", netip.MustParseAddr("198.18.0.1"))
 	want := "table <snake-gw-devs0> const { 192.168.1.0/24, !192.168.1.10 }\ntable <snake-gw-nets0> const { 192.168.1.0/24 }\ntable <snake-gw-here0> const { 192.168.1.10, 224.0.0.0/4, 255.255.255.255 }\n" +
 		"table <snake-gw-devs1> const { 10.99.0.0/24, !10.99.0.1 }\ntable <snake-gw-nets1> const { 10.99.0.0/24 }\ntable <snake-gw-here1> const { 10.99.0.1, 224.0.0.0/4, 255.255.255.255 }\n" +
 		"block drop in quick on ! en0 inet from <snake-gw-devs0>\n" +
@@ -175,6 +177,26 @@ func TestDarwinGatewayParts(t *testing.T) {
 		"block drop in quick on ! utun5 inet to 198.18.0.1\n"
 	if got != want {
 		t.Errorf("pfRules:\n%s\nwant\n%s", got, want)
+	}
+	got = pfRules(ins, fwOthers{
+		Ins:  []fwOther{{If: "en7", Nets: []netip.Prefix{netip.MustParsePrefix("172.16.4.0/22")}}},
+		Self: []netip.Addr{netip.MustParseAddr("172.16.5.9"), netip.MustParseAddr("192.168.1.10")},
+	}, "utun5", netip.MustParseAddr("198.18.0.1"))
+	tables, rules, _ := strings.Cut(want, "block")
+	want = "table <snake-gw-other0> const { 172.16.4.0/22 }\n" +
+		"table <snake-gw-self> const { 224.0.0.0/4, 255.255.255.255, 172.16.7.255, 172.16.5.9, 192.168.1.10 }\n" + tables +
+		"pass in quick on en7 inet proto udp from <snake-gw-other0> port 67 to <snake-gw-other0> port 68 no state\n" +
+		"block drop in quick on en7 inet from <snake-gw-other0> to ! <snake-gw-self>\nblock" + rules
+	if got != want {
+		t.Errorf("pfRules with another network:\n%s\nwant\n%s", got, want)
+	}
+}
+
+func TestOwnBridge(t *testing.T) {
+	for name, want := range map[string]bool{"bridge100": true, "bridge101": true, "bridge0": false, "bridge1": false, "en100": false, "bridge": false} {
+		if ownBridge(name) != want {
+			t.Errorf("%s: %v", name, !want)
+		}
 	}
 }
 
