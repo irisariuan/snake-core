@@ -377,8 +377,8 @@ func (d *Daemon) gatewayHome(c, old *config.Server) error {
 	}
 	here, err := d.gw.Here()
 	if err != nil {
-		if g.Interface == "" {
-			return errors.New("gateway: " + err.Error())
+		if g.Interface == "" || errors.Is(err, gateway.ErrRouterSilent) && d.gw.OnReal(g.Interface) {
+			return fmt.Errorf("gateway: %w", err)
 		}
 		// Another interface than the real network's, chosen while
 		// there is no real network: no home to record.

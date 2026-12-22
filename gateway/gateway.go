@@ -312,6 +312,10 @@ func (g *Gateway) hereLocked(network netip.Prefix) (*config.GatewayHome, error) 
 	return &config.GatewayHome{Network: network.String(), Router: router.String(), MAC: mac}, nil
 }
 
+// ErrRouterSilent: the real network's router did not tell its hardware
+// address, so the network cannot be told from others.
+var ErrRouterSilent = errors.New("the network's router does not answer: try again")
+
 // Here describes the real network of now, to record as the home
 // network when gateway mode is switched on.
 func (g *Gateway) Here() (*config.GatewayHome, error) {
@@ -336,9 +340,18 @@ func (g *Gateway) Here() (*config.GatewayHome, error) {
 	here, err := g.hereLocked(network)
 	if err == nil && here.MAC == "" {
 		// Any network of the same numbers would be home.
-		return nil, errors.New("the network's router does not answer: try again")
+		return nil, ErrRouterSilent
 	}
 	return here, err
+}
+
+// OnReal: lan is the interface of the real network.
+func (g *Gateway) OnReal(lan string) bool {
+	if g.o.Forwarder == nil {
+		return false
+	}
+	real, err := g.o.Forwarder.RealInterface()
+	return err == nil && lan == real
 }
 
 // SameHome tells whether here is the home network: the same network
