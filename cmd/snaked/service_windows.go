@@ -24,21 +24,24 @@ const (
 // dataDir is where the configuration (with tunnel keys) and the log
 // live: %ProgramData%\Snake, which install closes to ordinary users.
 func dataDir() string {
-	base, err := windows.KnownFolderPath(windows.FOLDERID_ProgramData, 0)
-	if err != nil {
-		base = os.Getenv("ProgramData")
-	}
-	return filepath.Join(base, "Snake")
+	return filepath.Join(knownFolder(windows.FOLDERID_ProgramData, "ProgramData"), "Snake")
 }
 
 // programDir is where install puts the helper: %ProgramFiles%\Snake,
 // which only administrators can write to.
 func programDir() string {
-	base, err := windows.KnownFolderPath(windows.FOLDERID_ProgramFiles, 0)
+	return filepath.Join(knownFolder(windows.FOLDERID_ProgramFiles, "Program Files"), "Snake")
+}
+
+// knownFolder asks Windows for a folder. The program ends when Windows
+// does not say: the environment's %ProgramData% and %ProgramFiles% can
+// be set by the person who starts an elevated install.
+func knownFolder(id *windows.KNOWNFOLDERID, name string) string {
+	p, err := windows.KnownFolderPath(id, 0)
 	if err != nil {
-		base = os.Getenv("ProgramFiles")
+		log.Fatalf("snaked: Windows does not say where its %s folder is: %v", name, err)
 	}
-	return filepath.Join(base, "Snake")
+	return p
 }
 
 func defaultConfig() string { return filepath.Join(dataDir(), "client.json") }
