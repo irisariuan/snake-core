@@ -200,6 +200,21 @@ func TestNestedFolders(t *testing.T) {
 	}
 }
 
+func TestPolicySelection(t *testing.T) {
+	c := Default()
+	c.Policies = []Policy{{ID: 1, Name: "p", Action: ActionDirect, AllTraffic: true}}
+	for in, want := range map[string]string{"": "", SelectPriority: "", SelectLatency: SelectLatency} {
+		c.Policies[0].Selection = in
+		if err := c.Validate(); err != nil || c.Policies[0].Selection != want {
+			t.Errorf("%q: %q %v", in, c.Policies[0].Selection, err)
+		}
+	}
+	c.Policies[0].Selection = "speed"
+	if c.Validate() == nil {
+		t.Error("speed was taken")
+	}
+}
+
 func TestPolicyCountry(t *testing.T) {
 	c := Default()
 	c.Policies = []Policy{{ID: 1, Name: "p", Action: ActionDirect, AllTraffic: true, Country: " jp"}}

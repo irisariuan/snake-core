@@ -157,10 +157,10 @@ func (d *Daemon) policyWaysLocked(at string, paused bool, ds []DirectStatus) []P
 
 // byHealthLocked orders a policy's tunnels as the engine does
 // (engine/health.go): those nothing answers through last, those known to
-// come out in another country not at all. via is the tunnel to a saved
+// come out in another country not at all; first, the fastest, first. via is the tunnel to a saved
 // router, which keeps its place. d.mu is held.
-func (d *Daemon) byHealthLocked(tunnels []string, via, country string) []string {
-	var up, down []string
+func (d *Daemon) byHealthLocked(tunnels []string, via, country, first string) []string {
+	var front, up, down []string
 	for _, id := range tunnels {
 		h := TunnelHealth{}
 		if t, ok := d.tunnels[id]; ok && id != via {
@@ -170,11 +170,16 @@ func (d *Daemon) byHealthLocked(tunnels []string, via, country string) []string 
 		case country != "" && h.Country != "" && h.Country != country:
 		case h.Down:
 			down = append(down, id)
+		case id == via || id == first:
+			front = append(front, id)
 		default:
 			up = append(up, id)
 		}
 	}
-	return append(up, down...)
+	if len(front) == 2 && front[1] == via {
+		slices.Reverse(front)
+	}
+	return slices.Concat(front, up, down)
 }
 
 func (d *Daemon) policyWayLocked(w *PolicyWay, p config.Policy, at string, ds []DirectStatus) {
@@ -230,7 +235,7 @@ func (d *Daemon) policyWayLocked(w *PolicyWay, p config.Policy, at string, ds []
 		waiting := ""
 		now := time.Now()
 		all := len(tunnels)
-		tunnels = d.byHealthLocked(tunnels, via.Tunnel, p.Country)
+		tunnels = d.byHealthLocked(tunnels, via.Tunnel, p.Country, d.picks[p.ID].id)
 		for _, id := range tunnels {
 			if until, ok := d.waiting[id]; ok && (until.IsZero() || now.Before(until)) && waiting == "" {
 				waiting = id

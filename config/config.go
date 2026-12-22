@@ -98,6 +98,10 @@ type Policy struct {
 	// is not used. "": any. A saved router's tunnel (ActionVia) is not
 	// held to it.
 	Country string `json:"expected_country,omitempty"`
+	// Selection is how the policy chooses among its usable tunnels: ""
+	// in their order, SelectLatency the one that answers fastest. A
+	// saved router's tunnel (ActionVia) comes first either way.
+	Selection string `json:"selection,omitempty"`
 	// Apps and ExcludeApps are app rules, see ParseApp.
 	Apps        []string `json:"apps,omitempty"`
 	ExcludeApps []string `json:"exclude_apps,omitempty"`
@@ -377,6 +381,13 @@ func (c *Config) Effective(p Policy) Policy {
 	p.Leak = p.Leak.Over(base.Leak)
 	return p
 }
+
+// SelectLatency is the Policy.Selection of the tunnel that answers
+// fastest, and SelectPriority the router's word for the tunnels' order.
+const (
+	SelectLatency  = "latency"
+	SelectPriority = "priority"
+)
 
 // IsCountry reports whether s is written like a country's code: two
 // capital letters.
@@ -898,6 +909,13 @@ func (c *Config) Validate() error {
 	pids := map[int]bool{}
 	for i, own := range c.Policies {
 		where := fmt.Sprintf("policy %q", own.Name)
+		switch own.Selection {
+		case "", SelectLatency:
+		case SelectPriority:
+			c.Policies[i].Selection = ""
+		default:
+			return fmt.Errorf("%s: selection %q: want latency, or nothing for the tunnels' order", where, own.Selection)
+		}
 		if own.Country != "" {
 			own.Country = strings.ToUpper(strings.TrimSpace(own.Country))
 			if !IsCountry(own.Country) {
