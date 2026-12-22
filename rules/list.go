@@ -6,6 +6,7 @@ import (
 	"net/netip"
 	"net/url"
 	"regexp/syntax"
+	"runtime"
 	"strconv"
 	"strings"
 	"unicode"
@@ -30,7 +31,36 @@ const (
 	nameMax   = 100
 	wordsMax  = 300
 	sourceMax = 2048
+	asnMax    = 100 // each one is a download, and a new set of rules
+	// refusedMax: with so many patterns refused, the next ones are not
+	// looked at. That takes time too.
+	refusedMax = 200
 )
+
+// PhoneMax is how many rules the lists of an iPhone may have together:
+// its VPN runs in a process that iOS ends when it takes more than a few
+// tens of megabytes.
+const PhoneMax = 20_000
+
+// phoneMax is PhoneMax on an iPhone, and 0 (no limit) elsewhere.
+var phoneMax = func() int {
+	if runtime.GOOS == "ios" {
+		return PhoneMax
+	}
+	return 0
+}()
+
+// CheckSize reports lists that are too much for this device.
+func CheckSize(lists []config.RuleList) error {
+	n := 0
+	for _, l := range lists {
+		n += len(l.Domains) + len(l.CIDRs) + len(l.ASNs)
+	}
+	if phoneMax > 0 && n > phoneMax {
+		return fmt.Errorf("the rule lists have more than %d rules together, too many for a phone", phoneMax)
+	}
+	return nil
+}
 
 // Skipped is a line of a list that is no rule here (1-based).
 type Skipped struct {
@@ -58,7 +88,11 @@ type Imported struct {
 func ReadList(text string) (Imported, error) {
 	r := listReader{got: Imported{LeftOut: []Skipped{}}, seen: map[string]bool{}, budget: listCost}
 	lines := strings.Split(strings.ToValidUTF8(strings.TrimPrefix(text, "\uFEFF"), "\uFFFD"), "\n")
-	for i := 0; i < len(lines); i += r.line(lines, i) {
+	for i := 0; i < len(lines); {
+		i += r.line(lines, i)
+		if phoneMax > 0 && len(r.seen) > phoneMax {
+			return Imported{LeftOut: []Skipped{}}, fmt.Errorf("the list has more than %d rules, too many for a phone", phoneMax)
+		}
 	}
 	l := &r.got.List
 	l.Name, l.Description = clean(l.Name, nameMax), clean(l.Description, wordsMax)
@@ -107,19 +141,29 @@ func (r *listReader) line(lines []string, i int) int {
 	// know: rules for one app, addresses without cidr: and exclusions of
 	// addresses.
 	if config.IsAppSite(t) {
+		if !r.spend(func() int { return cost(t) }) {
+			r.leave(i, t, errPatterns)
+			return 1
+		}
 		switch _, scoped, err := config.SplitAppSites([]string{t}); {
 		case err != nil:
 			r.leave(i, t, err.Error())
 		case scoped[0].Tag != "":
 			r.leave(i, t, "a list cannot use the tag of a policy's app")
-		case !r.spend(cost(t)):
-			r.leave(i, t, errPatterns)
 		default:
 			r.site(t)
 		}
 		return 1
 	}
 	plain := match.StripComment(t)
+	route := match.IsRoute(plain)
+	expr, isRegex := regex(plain)
+	if !route && !isRegex {
+		if why := noRule(plain); why != "" {
+			r.leave(i, t, why)
+			return 1
+		}
+	}
 	if _, ok, err := config.ExcludedAddress(plain); ok && err == nil {
 		r.site(plain)
 		return 1
@@ -134,15 +178,11 @@ func (r *listReader) line(lines []string, i int) int {
 			return 1
 		}
 	}
-	text, n, route := t, 1, match.IsRoute(plain)
-	if expr, ok := regex(plain); ok || route {
+	text, n := t, 1
+	if isRegex || route {
 		// Before the rule is compiled, and before the lines of an if:
 		// rule are put together: that takes time and memory too.
-		c := 0
-		if ok {
-			c = regexCost(expr)
-		}
-		if !r.spend(100 + c) {
+		if !r.spend(func() int { return 100 + regexCost(expr) }) {
 			r.leave(i, t, errPatterns)
 			return 1
 		}
@@ -154,7 +194,7 @@ func (r *listReader) line(lines []string, i int) int {
 			r.leave(i, t, "the rule has no end, or is too long")
 			return 1
 		}
-		if !r.spend(cost(text)) {
+		if !r.spend(func() int { return cost(text) }) {
 			r.leave(i, t, errPatterns)
 			return 1
 		}
@@ -175,6 +215,10 @@ func (r *listReader) line(lines []string, i int) int {
 	f := res.File
 	l.Name, l.Description, l.Source = or(f.Name, l.Name), or(f.Description, l.Description), or(f.Source, l.Source)
 	for _, a := range f.ASNs {
+		if len(l.ASNs) == asnMax {
+			r.leave(i, t, fmt.Sprintf("the list has more than %d networks (asn:)", asnMax))
+			continue
+		}
 		if k := "asn:" + strconv.Itoa(a); !r.seen[k] {
 			r.seen[k] = true
 			l.ASNs = append(l.ASNs, a)
@@ -218,7 +262,7 @@ func (r *listReader) line(lines []string, i int) int {
 			case match.Keyword:
 				c = 10
 			}
-			if !r.spend(c) {
+			if !r.spend(func() int { return c }) {
 				r.leave(i, t, errPatterns)
 				continue
 			}
@@ -267,27 +311,69 @@ func (r *listReader) address(p netip.Prefix) {
 
 // spend takes what a rule with a pattern costs from what is left. A rule
 // that does not fit takes nothing.
-func (r *listReader) spend(c int) bool {
-	if c > ruleCost || c > r.budget {
-		r.patterns++
-		return false
+func (r *listReader) spend(cost func() int) bool {
+	if r.patterns < refusedMax {
+		if c := cost(); c <= ruleCost && c <= r.budget {
+			r.budget -= c
+			return true
+		}
 	}
-	r.budget -= c
-	return true
+	r.patterns++
+	return false
 }
 
-// regex returns the regular expression of a site rule that is one,
-// also after !, drop: or session:.
-func regex(rule string) (string, bool) {
-	s := strings.TrimPrefix(rule, "!")
-	if lo := strings.ToLower(s); strings.HasPrefix(lo, "drop") || strings.HasPrefix(lo, "session") {
-		at := strings.IndexByte(s, ':')
-		if k := strings.Index(s, "]:"); strings.Contains(s[:max(at, 0)], "[") && k > 0 {
-			at = k + 1
-		}
-		s = strings.TrimPrefix(strings.TrimSpace(s[at+1:]), "!")
+// noRule says why a line is no rule, where the router's reader would
+// take it for another one, or for a comment.
+func noRule(plain string) string {
+	if strings.Contains(plain, "%") {
+		// An address of one network card (fe80::1%en0) is often the
+		// router's; without the card it would mean another.
+		return "a rule has no %"
 	}
-	s = strings.TrimSpace(s)
+	if strings.Contains(plain, "/re:") {
+		return "a regular expression stands in a line of its own" // server=/re:…/
+	}
+	if in := inner(plain); in != strings.TrimPrefix(plain, "!") {
+		if _, err := config.ParsePrefix(in); err == nil {
+			return "blocking an address is written drop:cidr:" + in
+		}
+	}
+	if s, ok := strings.CutPrefix(plain, "!"); ok && s != "" && !strings.ContainsAny(s, " \t") {
+		c := s[0] | 0x20
+		if _, _, err := config.ExcludedAddress(plain); err != nil {
+			return err.Error()
+		}
+		if _, ok, _ := config.ExcludedAddress(plain); !ok && (c >= 'a' && c <= 'z' || c >= '0' && c <= '9') {
+			// "! Title: x" is an AdBlock comment, "!asn:5" is meant.
+			if _, err := match.Parse(plain); err != nil {
+				return err.Error()
+			}
+		}
+	}
+	return ""
+}
+
+// inner returns a site rule without !, drop: or session: in front.
+func inner(rule string) string {
+	s := strings.TrimPrefix(rule, "!")
+	for _, word := range []string{"drop", "session"} {
+		if len(s) <= len(word) || !strings.EqualFold(s[:len(word)], word) {
+			continue
+		}
+		rest := s[len(word):]
+		if k := strings.Index(rest, "]:"); rest[0] == '[' && k > 0 {
+			s = rest[k+2:]
+		} else if rest[0] == ':' {
+			s = rest[1:]
+		}
+		break
+	}
+	return strings.TrimSpace(s)
+}
+
+// regex returns the regular expression of a site rule that is one.
+func regex(rule string) (string, bool) {
+	s := strings.TrimPrefix(inner(rule), "!")
 	if len(s) > 2 && s[0] == '/' && s[len(s)-1] == '/' {
 		return s[1 : len(s)-1], true
 	}

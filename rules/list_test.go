@@ -106,21 +106,22 @@ func TestReadListRoutes(t *testing.T) {
 func TestReadListLimits(t *testing.T) {
 	long := strings.Repeat("a", 1<<20)
 	plain := ""
-	for i := range 20000 {
+	for i := range 5000 {
 		plain += fmt.Sprintf("x%d.example\n", i)
 	}
 	for name, text := range map[string]string{
 		"open":     plain + "if:(\n" + strings.Repeat("a.example\n", 100000),
-		"many":     plain + strings.Repeat("if:(\n", 15000),
-		"branches": plain + "if:a.example;\n" + strings.Repeat("then:b.example;\n", 15000),
+		"many":     plain + strings.Repeat("if:(\n", 4500),
+		"branches": plain + "if:a.example;\n" + strings.Repeat("then:b.example;\n", 4500),
 		"regex":    plain + strings.Repeat("/1.{1000}/\n", 5000),
 		"nested":   plain + strings.Repeat("if:(/a.{1000}/ or /b.{1000}/);then:route:c.example\n", 500),
+		"slow":     plain + strings.Repeat("app:(name:curl):/"+strings.Repeat(`\pL`, 1300)+"/\n", 2000),
 		"line":     plain + long,
 		"names":    plain + "@name " + long + "\n@source " + long,
 	} {
 		start := time.Now()
 		r, err := ReadList(text)
-		if err != nil || len(r.List.Domains) < 20000 {
+		if err != nil || len(r.List.Domains) < 5000 {
 			t.Errorf("%s: %d %v", name, len(r.List.Domains), err)
 		}
 		if d := time.Since(start); d > 5*time.Second {
@@ -129,7 +130,7 @@ func TestReadListLimits(t *testing.T) {
 		if b, _ := json.Marshal(r.LeftOut); len(b) > 50000 {
 			t.Errorf("%s: %d bytes about lines left out", name, len(b))
 		}
-		if n := len(r.List.Domains); n > 20100 {
+		if n := len(r.List.Domains); n > 5100 {
 			t.Errorf("%s: %d rules", name, n)
 		}
 	}
@@ -139,11 +140,13 @@ func TestReadListLimits(t *testing.T) {
 		"classes":    "/" + strings.Repeat(`\pL`, 1300) + "/",
 		"drop":       "drop:/(((" + strings.Repeat("a", 100) + "){10}){10}){10}/",
 		"drop share": "drop[type=pretend]:/((a{100}){100})/",
+		"dnsmasq":    "server=/re:((a{100}){9})1/1.1.1.1",
+		"app class":  "app:(name:curl):/" + strings.Repeat(`\pL`, 1300) + "/",
 		"if":         "if:/((a{10}){10}){10}/;then:route:b.example",
 		"app":        "app:(name:curl):/((a{10}){10}){10}/",
 	} {
-		r, err := ReadList("/^good$/\n" + plain + strings.Repeat(line+"\n", 300) + "/^also$/\n*.good.example\n")
-		if err != nil || r.LeftOutCount != 300 || len(r.List.Domains) != 20003 {
+		r, err := ReadList("/^good$/\n" + plain + strings.Repeat(line+"\n", 150) + "/^also$/\n*.good.example\n")
+		if err != nil || r.LeftOutCount != 150 || len(r.List.Domains) != 5003 {
 			t.Errorf("%s: %d left out, %d rules, %v", name, r.LeftOutCount, len(r.List.Domains), err)
 		}
 	}
@@ -183,4 +186,46 @@ func FuzzReadList(f *testing.F) {
 		}
 		readBack(t, text)
 	})
+}
+
+func TestReadListNoRules(t *testing.T) {
+	good := "a.example\nb.example\nc.example\nd.example\ne.example\nf.example\n"
+	for _, line := range []string{"fe80::1%lo0 localhost", "!fe80::1%lo0", "fe80::1%en0", "cidr:fe80::1%en0",
+		"!cidr:10.0.0.0/33", "!asn:5", "!foo", "drop:10.0.0.0/8", "drop[type=pretend]:1.2.3.4"} {
+		r, err := ReadList(good + line + "\n")
+		if err != nil || r.LeftOutCount != 1 || len(r.List.Domains) != 6 || len(r.List.CIDRs) != 0 {
+			t.Errorf("%s: %+v %v", line, r, err)
+		}
+	}
+	// The comments of AdBlock lists are none of these.
+	r, err := ReadList(good + "! Title: x\n!-----\n!\n!g.example\n!10.0.0.1\ndrop:cidr:10.0.0.0/8\n")
+	if err != nil || r.LeftOutCount != 0 || len(r.List.Domains) != 9 {
+		t.Errorf("%+v %v", r, err)
+	}
+	text := good
+	for i := range asnMax + 5 {
+		text += fmt.Sprintf("asn:%d\n", i+1)
+	}
+	if r, err := ReadList(text); err != nil || len(r.List.ASNs) != asnMax || r.LeftOutCount != 5 {
+		t.Errorf("%d networks, %v", len(r.List.ASNs), err)
+	}
+}
+
+func TestPhoneLimit(t *testing.T) {
+	defer func(was int) { phoneMax = was }(phoneMax)
+	text := "a.example\nb.example\nc.example\n"
+	phoneMax = 3
+	r, err := ReadList(text)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckSize([]config.RuleList{r.List}); err != nil {
+		t.Error(err)
+	}
+	if CheckSize([]config.RuleList{r.List, {Domains: []string{"d.example"}}}) == nil {
+		t.Error("two lists over the limit were taken")
+	}
+	if _, err := ReadList(text + "d.example"); err == nil {
+		t.Error("a list over the limit was read")
+	}
 }

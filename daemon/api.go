@@ -134,6 +134,10 @@ func handler(d api) http.Handler {
 			fail(w, http.StatusBadRequest, err.Error())
 			return
 		}
+		if err := rules.CheckSize(cfg.RuleLists); err != nil {
+			fail(w, http.StatusBadRequest, err.Error())
+			return
+		}
 		made := ""
 		switch {
 		case rev == "":
