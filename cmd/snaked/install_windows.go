@@ -56,6 +56,32 @@ func install(args []string) error {
 	}
 	defer m.Disconnect()
 
+	dir := programDir()
+	exe, dll := filepath.Join(dir, "snaked.exe"), filepath.Join(dir, "wintun.dll")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	fresh := !sameFile(self, exe)
+	if fresh {
+		// Copied under other names first, so that an installed helper
+		// keeps running when something is wrong with the new files.
+		// wintun.dll runs inside the helper, as the system: the copy in
+		// this folder, which only administrators can change, is the one
+		// that is checked. This program cannot vouch for itself: whoever
+		// can swap it could take the check out.
+		defer os.Remove(dll + ".new")
+		defer os.Remove(exe + ".new")
+		if err := copyFile(filepath.Join(filepath.Dir(self), "wintun.dll"), dll+".new"); err != nil {
+			return fmt.Errorf("wintun.dll must be next to snaked.exe: %w", err)
+		}
+		if err := signedBy(dll+".new", wintunSigner); err != nil {
+			return fmt.Errorf("wintun.dll is not the one its makers signed: %w", err)
+		}
+		if err := copyFile(self, exe+".new"); err != nil {
+			return err
+		}
+	}
+
 	// Stop a version that is already installed: its files are in use
 	// while it runs.
 	old, _ := m.OpenService(serviceName)
@@ -66,18 +92,11 @@ func install(args []string) error {
 		}
 	}
 
-	dir := programDir()
-	exe := filepath.Join(dir, "snaked.exe")
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return err
-	}
-	if !sameFile(self, exe) {
-		if err := copyFile(self, exe); err != nil {
-			return err
-		}
-		dll := filepath.Join(filepath.Dir(self), "wintun.dll")
-		if err := copyFile(dll, filepath.Join(dir, "wintun.dll")); err != nil {
-			return fmt.Errorf("wintun.dll must be next to snaked.exe: %w", err)
+	if fresh {
+		for _, f := range []string{dll, exe} {
+			if err := os.Rename(f+".new", f); err != nil {
+				return err
+			}
 		}
 	}
 	if err := secureDir(dataDir()); err != nil {
@@ -380,9 +399,16 @@ func sameHash(path, want string) error {
 	return nil
 }
 
+// wintunSigner is who signs wintun.dll (https://www.wintun.net).
+const wintunSigner = "WireGuard LLC"
+
 // signed: Windows trusts path's Authenticode signature
 // (WinVerifyTrust).
-func signed(path string) error {
+func signed(path string) error { return signedBy(path, "") }
+
+// signedBy: as signed, and the certificate that signed it is by's (any
+// when by is "").
+func signedBy(path, by string) error {
 	p, err := windows.UTF16PtrFromString(path)
 	if err != nil {
 		return err
@@ -398,8 +424,65 @@ func signed(path string) error {
 			FilePath: p,
 		}),
 	}
-	err = windows.WinVerifyTrustEx(windows.InvalidHWND, &windows.WINTRUST_ACTION_GENERIC_VERIFY_V2, data)
-	data.StateAction = windows.WTD_STATEACTION_CLOSE
-	windows.WinVerifyTrustEx(windows.InvalidHWND, &windows.WINTRUST_ACTION_GENERIC_VERIFY_V2, data)
-	return err
+	defer func() {
+		data.StateAction = windows.WTD_STATEACTION_CLOSE
+		windows.WinVerifyTrustEx(windows.InvalidHWND, &windows.WINTRUST_ACTION_GENERIC_VERIFY_V2, data)
+	}()
+	if err := windows.WinVerifyTrustEx(windows.InvalidHWND, &windows.WINTRUST_ACTION_GENERIC_VERIFY_V2, data); err != nil {
+		return err
+	}
+	if by == "" {
+		return nil
+	}
+	name, err := signerName(data.StateData)
+	if err != nil {
+		return err
+	}
+	if name != by {
+		return fmt.Errorf("signed by %q, not %q", name, by)
+	}
+	return nil
+}
+
+var (
+	wintrust         = windows.NewLazySystemDLL("wintrust.dll")
+	provDataOfState  = wintrust.NewProc("WTHelperProvDataFromStateData")
+	provSignerOfData = wintrust.NewProc("WTHelperGetProvSignerFromChain")
+	provCertOfSigner = wintrust.NewProc("WTHelperGetProvCertFromChain")
+)
+
+// providerCert is the start of wintrust.h's CRYPT_PROVIDER_CERT.
+type providerCert struct {
+	size uint32
+	cert *windows.CertContext
+}
+
+// signerName is the name in the certificate that made the signature
+// WinVerifyTrust has just checked (state). It is taken from that check,
+// not from the certificates in the file: those may hold any others.
+func signerName(state windows.Handle) (string, error) {
+	for _, p := range []*windows.LazyProc{provDataOfState, provSignerOfData, provCertOfSigner} {
+		if err := p.Find(); err != nil {
+			return "", err
+		}
+	}
+	data, _, _ := provDataOfState.Call(uintptr(state))
+	if data == 0 {
+		return "", errors.New("Windows does not say who signed it")
+	}
+	signer, _, _ := provSignerOfData.Call(data, 0, 0, 0) // the first signer, no countersigner
+	if signer == 0 {
+		return "", errors.New("Windows does not say who signed it")
+	}
+	c, _, _ := provCertOfSigner.Call(signer, 0) // 0: the signer's own certificate
+	if c == 0 {
+		return "", errors.New("Windows does not name the signer's certificate")
+	}
+	cert := (*(**providerCert)(unsafe.Pointer(&c))).cert // wintrust's memory, until the state is closed
+	if cert == nil {
+		return "", errors.New("Windows does not name the signer's certificate")
+	}
+	buf := make([]uint16, 256)
+	n := windows.CertGetNameString(cert, windows.CERT_NAME_SIMPLE_DISPLAY_TYPE, 0, nil, &buf[0], uint32(len(buf)))
+	return windows.UTF16ToString(buf[:n]), nil
 }

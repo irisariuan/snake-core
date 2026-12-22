@@ -262,6 +262,19 @@ $PF = Join-Path $env:ProgramFiles 'Snake'
 $PD = Join-Path $env:ProgramData 'Snake'
 $DOG = Start-Job -ScriptBlock { Start-Sleep 120; sc.exe stop SnakeHelper; sc.exe delete SnakeHelper }
 $PIPE = '\\.\pipe\snake'
+# wintun.dll runs inside the service: one that is not signed, or by
+# someone else, is refused and nothing is installed.
+$BAD = Join-Path $BIN 'bad'
+New-Item -ItemType Directory -Path $BAD | Out-Null
+Copy-Item "$BIN\snaked.exe" $BAD
+Copy-Item $T "$BAD\wintun.dll"
+$out = "$(& "$BAD\snaked.exe" install -socket-owner $SID 2>&1)"; $out
+check "install refuses an unsigned wintun.dll" ($out -match 'not the one its makers signed') $true
+Copy-Item "$PSHOME\System.Management.Automation.dll" "$BAD\wintun.dll"
+$out = "$(& "$BAD\snaked.exe" install -socket-owner $SID 2>&1)"; $out
+check "install refuses a wintun.dll someone else signed" ($out -match 'signed by "Microsoft') $true
+check "a refused install leaves no files" (@(Get-ChildItem $PF -Name -ErrorAction SilentlyContinue) -join ',') ""
+check "a refused install leaves no service" ([bool](Get-Service SnakeHelper -ErrorAction SilentlyContinue)) $false
 check "install" (& "$BIN\snaked.exe" install -socket-owner $SID 2>&1) "installed and running"
 $svc = Get-CimInstance Win32_Service -Filter "Name='SnakeHelper'"
 $svc | Format-List Name, State, StartMode, StartName, PathName | Out-String -Width 300
@@ -288,6 +301,8 @@ check "the app can ask for a restart" (count (api POST /v1/restart) 'restarting'
 Start-Sleep 15
 $P2 = (Get-CimInstance Win32_Service -Filter "Name='SnakeHelper'").ProcessId
 check "installed: restarts when the app asks" ($P2 -and $P2 -ne $P1 -and (Test-Path $PIPE)) $true
+$out = "$(& "$BAD\snaked.exe" install -socket-owner $SID 2>&1)"
+check "a refused reinstall leaves the helper running" ("$($out -match 'signed by')," + (Get-Service SnakeHelper).Status) "True,Running"
 check "reinstall over a running one" (& "$BIN\snaked.exe" install -socket-owner $SID 2>&1) "installed and running"
 check "uninstall" (& "$BIN\snaked.exe" uninstall 2>&1) "removed"
 Stop-Job $DOG; Remove-Job $DOG -Force
