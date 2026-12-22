@@ -13,7 +13,7 @@ import (
 func TestRouteRulesDoNotHideOthers(t *testing.T) {
 	const cond = "if:c.example;then:route:t.example;else:drop:e.example;finally:route:f.example"
 	const plainNote = "p: if:/route: rules are not applied on this device yet"
-	const condNote = plainNote + "; names after if: count as plain rules (not those with not:)"
+	const condNote = plainNote + "; names after if: are still routed"
 	for _, tc := range []struct {
 		domains []string
 		name    string
@@ -52,8 +52,8 @@ func TestRouteRulesDoNotHideOthers(t *testing.T) {
 	}
 }
 
-// The same with a CNAME chain, for a policy's apps, for a lookup (no
-// network yet), and with a later policy.
+// The same with a CNAME chain, for a policy's apps, and for a lookup (no
+// network yet). Rules of one app and of a later policy count too.
 func TestRouteRulesDoNotHideOthersInContext(t *testing.T) {
 	curl := config.App{Path: "/usr/bin/curl"}
 	for _, tc := range []struct {
