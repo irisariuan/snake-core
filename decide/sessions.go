@@ -1,6 +1,7 @@
 package decide
 
 import (
+	"maps"
 	"net/netip"
 	"slices"
 	"strings"
@@ -306,6 +307,58 @@ func (s *Sessions) Load(list []SavedSession) {
 		s.put(k, site{v.Policy, v.Name}, session{rule: v.Rule, by: v.Device, drop: v.Drop, permanent: true, at: v.At, used: v.At})
 	}
 	s.dirty = false
+}
+
+// Prune ends the sessions of rules that are no longer in the
+// configuration: of removed policies, and of rules removed or changed.
+// Those of policies that are switched off, or that the profile in use
+// does not run, stay. Call it after a new configuration is in use.
+func (s *Sessions) Prune(c *config.Config) {
+	s.mu.Lock()
+	rules := map[int]map[string]bool{} // by policy: the texts of its rules
+	for _, m := range s.m {
+		for id := range m {
+			rules[id.policy] = nil
+		}
+	}
+	s.mu.Unlock()
+	if len(rules) == 0 {
+		return
+	}
+	// Not under mu: connections would wait.
+	for _, p := range c.Policies {
+		if _, ok := rules[p.ID]; ok {
+			rules[p.ID] = stepTexts(c, p)
+		}
+	}
+	s.mu.Lock()
+	for k, m := range s.m {
+		for id, x := range m {
+			if texts, ok := rules[id.policy]; ok && !texts[x.rule] {
+				s.del(k, id)
+			}
+		}
+	}
+	s.mu.Unlock()
+	s.changed()
+}
+
+// stepTexts are the texts of a policy's if:, route: and drop[...]:
+// rules, those for single apps included.
+func stepTexts(c *config.Config, p config.Policy) map[string]bool {
+	domains, _, _ := c.Rules(c.Effective(p))
+	domains, scoped, _ := config.SplitAppSites(domains)
+	texts := newDest("", domains, nil, nil, nil).steps.rules
+	by := map[string][]string{}
+	for _, r := range scoped {
+		if r.Domain != "" {
+			by[r.Prefix()] = append(by[r.Prefix()], r.Domain)
+		}
+	}
+	for _, l := range by {
+		maps.Copy(texts, newDest("", l, nil, nil, nil).steps.rules)
+	}
+	return texts
 }
 
 // ---- the rules ----

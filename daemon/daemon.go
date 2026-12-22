@@ -433,6 +433,7 @@ func (d *Daemon) swapConfig(cfg *config.Config) []string {
 	}
 	d.eng.SetWaiting(maps.Clone(d.waiting))
 	d.eng.Set(decide.New(cfg, d.asn.prefixes), map[string]engine.Tunnel{})
+	d.eng.Sessions().Prune(cfg)
 	d.asn.look() // the rules may name other networks
 	// The network did not change with the configuration: at the home
 	// router the device stays at home, with the new policies. (Counting

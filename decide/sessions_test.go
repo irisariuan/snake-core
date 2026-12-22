@@ -3,6 +3,7 @@ package decide
 import (
 	"fmt"
 	"net/netip"
+	"slices"
 	"testing"
 	"time"
 
@@ -333,5 +334,66 @@ func TestUncoveredDevice(t *testing.T) {
 	m.lookup("tv", "x.example")
 	if len(m.s.m) != 2 {
 		t.Error(m.s.m)
+	}
+}
+
+// A session ends with its rule, not with a switch.
+func TestPrune(t *testing.T) {
+	const x, y, z = "drop[ttl=-1;set=toggle]:x.example", "route[ttl=-1]:y.example", "drop[ttl=-1]:z.example"
+	base := func() *config.Config {
+		return &config.Config{Version: 1, Tunnels: []config.Tunnel{{ID: "t", Name: "T", Type: "wireguard", Enabled: true}},
+			Policies: []config.Policy{
+				{ID: 1, Name: "p", Enabled: true, Tunnels: []string{"t"}, Domains: []string{x, y}},
+				{ID: 2, Name: "q", Enabled: true, Tunnels: []string{"t"}, Apps: []string{"[tag=a]:name:a"}, Domains: []string{"app[tag=a]:" + z}},
+			}}
+	}
+	for _, tc := range []struct {
+		name   string
+		change func(*config.Config)
+		want   []string
+	}{
+		{"nothing changed", func(*config.Config) {}, []string{x, y, z}},
+		{"switched off", func(c *config.Config) { c.Policies[0].Enabled, c.Policies[1].Enabled = false, false }, []string{x, y, z}},
+		{"not in the profile", func(c *config.Config) {
+			c.Profiles = []config.Profile{{ID: 1, Name: "empty", Policies: []int{}}}
+			c.DefaultProfile = 1
+		}, []string{x, y, z}},
+		{"moved to a list", func(c *config.Config) {
+			c.RuleLists = []config.RuleList{{Name: "l", Domains: []string{x, y}}}
+			c.Policies[0].Domains, c.Policies[0].Lists = nil, []string{"l"}
+		}, []string{x, y, z}},
+		{"rule removed", func(c *config.Config) { c.Policies[0].Domains = []string{y} }, []string{y, z}},
+		{"rule changed", func(c *config.Config) { c.Policies[0].Domains[0] = "drop[ttl=-1]:x.example" }, []string{y, z}},
+		{"app's rule removed", func(c *config.Config) { c.Policies[1].Domains = []string{"app[tag=a]:other.example"} }, []string{x, y}},
+		{"policy removed", func(c *config.Config) { c.Policies = c.Policies[1:] }, []string{z}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := NewSessions()
+			changes := 0
+			s.OnChange = func() { changes++ }
+			at := time.Unix(1e9, 0)
+			a := netip.MustParseAddr("192.0.2.1")
+			s.Load([]SavedSession{
+				{Policy: 1, Name: "x.example", Addr: a, Rule: x, Drop: true, At: at},
+				{Policy: 1, Name: "y.example", Shared: true, Addr: a, Rule: y, At: at.Add(1)},
+				{Policy: 2, Name: "z.example", Addr: a, Rule: z, Drop: true, At: at.Add(2)},
+			})
+			c := base()
+			tc.change(c)
+			if err := c.Validate(); err != nil {
+				t.Fatal(err)
+			}
+			s.Prune(c)
+			var got []string
+			for _, v := range s.Permanent() {
+				got = append(got, v.Rule)
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("left %q, want %q", got, tc.want)
+			}
+			if (changes > 0) != (len(tc.want) < 3) {
+				t.Error("changes:", changes)
+			}
+		})
 	}
 }
