@@ -167,4 +167,13 @@ func TestTestAtHome(t *testing.T) {
 	if err != nil || v.Action != config.ActionRouter || v.RouterPolicy != "Snakey Tunnel" || v.Place != "Home" {
 		t.Errorf("at home: %+v %v", v, err)
 	}
+	// Without a choice for the router it goes via, the router decides.
+	cfg.Policies[0].AtRouters = nil
+	if v, err = d.Test(config.App{}, "example.com", netip.Addr{}); err != nil || v.Action != config.ActionRouter || v.RouterPolicy != "" {
+		t.Errorf("the router decides: %+v %v", v, err)
+	}
+	cfg.Policies[0].AtRouters = map[string]config.Place{"k": {Action: config.ActionDirect}}
+	if v, err = d.Test(config.App{}, "example.com", netip.Addr{}); err != nil || v.Action != config.ActionDirect {
+		t.Errorf("direct: %+v %v", v, err)
+	}
 }
