@@ -199,3 +199,32 @@ func TestNestedFolders(t *testing.T) {
 		t.Error("folders inside each other were taken")
 	}
 }
+
+func TestPolicySelection(t *testing.T) {
+	c := Default()
+	c.Policies = []Policy{{ID: 1, Name: "p", Action: ActionDirect, AllTraffic: true}}
+	for in, want := range map[string]string{"": "", SelectPriority: "", SelectLatency: SelectLatency} {
+		c.Policies[0].Selection = in
+		if err := c.Validate(); err != nil || c.Policies[0].Selection != want {
+			t.Errorf("%q: %q %v", in, c.Policies[0].Selection, err)
+		}
+	}
+	c.Policies[0].Selection = "speed"
+	if c.Validate() == nil {
+		t.Error("speed was taken")
+	}
+}
+
+func TestPolicyCountry(t *testing.T) {
+	c := Default()
+	c.Policies = []Policy{{ID: 1, Name: "p", Action: ActionDirect, AllTraffic: true, Country: " jp"}}
+	if err := c.Validate(); err != nil || c.Policies[0].Country != "JP" {
+		t.Errorf("%q: %v", c.Policies[0].Country, err)
+	}
+	for _, bad := range []string{"Japan", "J", "J1", "日本", " "} {
+		c.Policies[0].Country = bad
+		if err := c.Validate(); err == nil {
+			t.Errorf("%q was taken", bad)
+		}
+	}
+}

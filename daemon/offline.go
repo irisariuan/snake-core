@@ -63,7 +63,7 @@ func (o *Offline) SetConfig(cfg *config.Config) error {
 // Status lists the tunnels, none running.
 func (o *Offline) Status() Status {
 	cfg := o.Config()
-	s := Status{Version: Version, Mode: cfg.Mode, Tunnels: []TunnelStatus{}, OpenVPN: ovpn.Available,
+	s := Status{Version: Version, Features: features, Mode: cfg.Mode, Tunnels: []TunnelStatus{}, OpenVPN: ovpn.Available,
 		Home: HomeStatus{State: HomeOff, Policies: []router.Policy{}}}
 	for _, t := range cfg.Tunnels {
 		s.Tunnels = append(s.Tunnels, TunnelStatus{ID: t.ID, Name: t.Name, Type: t.Type})

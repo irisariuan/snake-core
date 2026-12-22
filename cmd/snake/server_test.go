@@ -14,6 +14,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -148,7 +149,7 @@ func startFake(t *testing.T) *fakeHelper {
 	handle("POST /v1/server/wireguard/clients", func(w http.ResponseWriter, r *http.Request) {
 		var q struct{ Name, Host string }
 		json.NewDecoder(r.Body).Decode(&q)
-		h.c.WireGuard.Clients = append(h.c.WireGuard.Clients, config.WireGuardClient{Name: q.Name, Address: "10.97.0.2"})
+		h.c.WireGuard.Clients = append(h.c.WireGuard.Clients, config.WireGuardClient{PublicKey: base64.StdEncoding.EncodeToString(make([]byte, 32)), Name: q.Name, Address: "10.97.0.2"})
 		out(w, map[string]string{"name": q.Name, "profile": "WG for " + q.Host})
 	})
 	handle("DELETE /v1/server/wireguard/clients/{name}", func(w http.ResponseWriter, r *http.Request) {
@@ -217,6 +218,20 @@ func startFake(t *testing.T) *fakeHelper {
 	return h
 }
 
+// screen is what printed has caught so far.
+var screen atomic.Value
+
+// awaitPrinted waits until the program printed text, as somebody who types
+// an answer does. It runs beside the test, so it only reports.
+func awaitPrinted(t *testing.T, text string) {
+	for end := time.Now().Add(10 * time.Second); time.Now().Before(end); time.Sleep(time.Millisecond) {
+		if s, _ := screen.Load().(string); strings.Contains(s, text) {
+			return
+		}
+	}
+	t.Errorf("not printed: %q", text)
+}
+
 // printed runs f and returns what it printed to standard output.
 func printed(t *testing.T, f func() error) (string, error) {
 	t.Helper()
@@ -227,7 +242,19 @@ func printed(t *testing.T, f func() error) (string, error) {
 	old := os.Stdout
 	os.Stdout = w
 	got := make(chan string)
-	go func() { b, _ := io.ReadAll(r); got <- string(b) }()
+	screen.Store("")
+	go func() {
+		var all []byte
+		for b := make([]byte, 4096); ; {
+			n, err := r.Read(b)
+			all = append(all, b[:n]...)
+			screen.Store(string(all))
+			if err != nil {
+				break
+			}
+		}
+		got <- string(all)
+	}()
 	err = f()
 	os.Stdout = old
 	w.Close()
@@ -714,5 +741,69 @@ func TestTunnelName(t *testing.T) {
 		if got := tunnelName(name); got != want {
 			t.Errorf("%q: %q, not %q", name, got, want)
 		}
+	}
+}
+
+func TestDeviceCode(t *testing.T) {
+	pin := auth.PinPrefix + strings.Repeat("A", 43)
+	for _, d := range []config.ServerDevice{{Name: "Ann's PC??>", Pin: pin, MambaKey: "k="}, {Pin: pin}} {
+		got, err := parseDevice(codeOf(d))
+		if err != nil || got.Name != d.Name || got.Pin != d.Pin || got.MambaKey != d.MambaKey {
+			t.Errorf("%+v came back as %+v: %v", d, got, err)
+		}
+	}
+}
+
+func TestStaleProfiles(t *testing.T) {
+	ov := func(port int, tcp bool, clients int) *config.Server {
+		return &config.Server{OpenVPN: config.OpenVPN{Port: port, TCP: tcp, Clients: make([]config.OpenVPNClient, clients)}}
+	}
+	wg := func(port, clients int) *config.Server {
+		return &config.Server{WireGuard: config.WireGuard{Port: port, Clients: make([]config.WireGuardClient, clients)}}
+	}
+	for i, c := range []struct {
+		was, is *config.Server
+		want    string
+	}{
+		{ov(0, false, 1), ov(config.DefaultOpenVPNPort, false, 1), ""},
+		{ov(0, false, 1), ov(1195, false, 1), "OpenVPN"},
+		{ov(0, false, 1), ov(0, true, 1), "OpenVPN"},
+		{ov(0, false, 0), ov(1195, true, 0), ""},
+		{wg(0, 1), wg(config.DefaultWireGuardPort, 1), ""},
+		{wg(0, 1), wg(4000, 1), "WireGuard"},
+		{wg(0, 0), wg(4000, 0), ""},
+	} {
+		if got := strings.Join(staleProfiles(c.was, c.is), ","); got != c.want {
+			t.Errorf("%d: %q, want %q", i, got, c.want)
+		}
+	}
+}
+
+// The change is saved though a part cannot start: the profiles are dead
+// all the same, and the person is told.
+func TestStaleProfilesToldDespiteError(t *testing.T) {
+	h := startFake(t)
+	must(t, "set", "mtu=0")
+	must(t, "wireguard", "add", "TV", "-host", "vpn.example.org", "-o", filepath.Join(t.TempDir(), "tv.conf"))
+	told := func(args ...string) string {
+		r, w, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		old := os.Stderr
+		os.Stderr = w
+		snakeServer(t, args...)
+		os.Stderr = old
+		w.Close()
+		b, _ := io.ReadAll(r)
+		return string(b)
+	}
+	h.set(func() { h.problem = "port 443 is taken" })
+	if got := told("set", "wireguard-port=4000"); !strings.Contains(got, "WireGuard profiles") {
+		t.Errorf("saved with an error: %q", got)
+	}
+	h.set(func() { h.problem, h.refuse = "", true })
+	if got := told("set", "wireguard-port=4001"); got != "" {
+		t.Errorf("not saved: %q", got)
 	}
 }

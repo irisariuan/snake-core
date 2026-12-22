@@ -90,6 +90,7 @@ type api interface {
 	Pause(time.Duration)
 	Resume()
 	RestartTunnel(id string) error
+	CheckTunnel(ctx context.Context, id string) (TunnelHealth, error)
 }
 
 // configAt is a source of the API whose configuration has a revision (a
@@ -371,6 +372,19 @@ func handler(d api) http.Handler {
 		case <-time.After(300 * time.Millisecond):
 		}
 		writeJSON(w, d.Status())
+	})
+	// Checks one tunnel now: whether anything answers through it, how
+	// fast, and where its connections come out. Answers its health.
+	mux.HandleFunc("POST /v1/tunnels/{id}/check", func(w http.ResponseWriter, r *http.Request) {
+		h, err := d.CheckTunnel(r.Context(), r.PathValue("id"))
+		switch {
+		case errors.Is(err, errNoTunnel):
+			fail(w, http.StatusNotFound, err.Error())
+		case err != nil:
+			fail(w, http.StatusConflict, err.Error())
+		default:
+			writeJSON(w, h)
+		}
 	})
 	if sv, ok := d.(serverAPI); ok {
 		mux.HandleFunc("GET /v1/server", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, sv.Server()) })

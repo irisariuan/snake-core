@@ -113,6 +113,13 @@ type Daemon struct {
 	// (zero: until further notice); see engine.SetWaiting. While one
 	// waits, its policies never go out directly.
 	waiting map[string]time.Time
+	// health is what the checks of the tunnels found, by id (health.go).
+	health map[string]healthOf
+	// checks are those on their way.
+	checks map[string]*healthCheck
+	// picks are the tunnels the policies that go by speed try first
+	// (fastest.go).
+	picks map[int]pick
 
 	// asn are the address lists for asn: rules (asn.go).
 	asn asnLists
@@ -124,6 +131,8 @@ type Daemon struct {
 	// refusalLook is when a router that refused a connection was last
 	// looked at for it (lookAfterRefusal).
 	refusalLook atomic.Int64
+	// healthKick has WatchHealth look at once (kickHealth).
+	healthKick chan struct{}
 	// seen is the router the last look at the network found (nil: none
 	// answered); seenGen changes when the network does.
 	seen    *seenRouter
@@ -153,7 +162,7 @@ func StartLog(path string, sys platform.System, log *Log) (*Daemon, error) {
 		return nil, err
 	}
 	d := &Daemon{path: path, sys: sys, log: log, logf: logf, eng: engine.New(sys), tunnels: map[string]running{}, errs: map[string]string{},
-		home: HomeStatus{State: HomeOff, Policies: []router.Policy{}}, homeKick: make(chan struct{}, 1), cfgID: rand.Text(),
+		home: HomeStatus{State: HomeOff, Policies: []router.Policy{}}, homeKick: make(chan struct{}, 1), healthKick: make(chan struct{}, 1), cfgID: rand.Text(),
 		asn: asnLists{dir: asnDir(path), kick: make(chan struct{}, 1)}}
 	d.sessions = keepSessions(path, d.eng.Sessions(), logf)
 	if rs, ok := sys.(platform.ResolverSource); ok {
@@ -450,6 +459,7 @@ func (d *Daemon) swapConfig(cfg *config.Config) []string {
 	// follows asks the router again.
 	d.applyHomeLocked(cfg)
 	d.kickHome()
+	d.sendHealthLocked() // by the new policies
 	d.mu.Unlock()
 	for _, t := range old {
 		t.Close()
@@ -530,6 +540,7 @@ func (d *Daemon) publish(cfg *config.Config, id string, tun running, err error) 
 	// Connected mode looks again: a snakey tunnel that ends at the
 	// router of this network learns the router's address there.
 	d.kickHome()
+	d.kickHealth()
 	d.mu.Unlock()
 }
 
@@ -743,7 +754,14 @@ type TunnelStatus struct {
 	LastHandshake *time.Time `json:"last_handshake,omitempty"`
 	Rx            uint64     `json:"rx"`
 	Tx            uint64     `json:"tx"`
+	// Health is what the checks found (health.go); absent before the
+	// first one.
+	Health *TunnelHealth `json:"health,omitempty"`
 }
+
+// features are Status.Features: "country" is a policy's expected_country,
+// "selection" its choice of the fastest tunnel.
+var features = []string{"country", "selection"}
 
 // Status is the daemon's state.
 type Status struct {
@@ -756,10 +774,13 @@ type Status struct {
 	Mode  string `json:"mode"`
 	// ConfigRevision names the saved configuration: another one, and
 	// GET /v1/config answers something else than before.
-	ConfigRevision string         `json:"config_revision,omitempty"`
-	Interface      string         `json:"interface"`
-	Tunnels        []TunnelStatus `json:"tunnels"`
-	Home           HomeStatus     `json:"home"`
+	ConfigRevision string `json:"config_revision,omitempty"`
+	// Features are the settings this helper knows that older ones drop
+	// without a word (features below), so the app can say so.
+	Features  []string       `json:"features"`
+	Interface string         `json:"interface"`
+	Tunnels   []TunnelStatus `json:"tunnels"`
+	Home      HomeStatus     `json:"home"`
 	// Directs are this device's own sessions with the far servers of
 	// router policies, on passes from the router (direct.go).
 	Directs []DirectStatus `json:"directs,omitempty"`
@@ -833,7 +854,7 @@ func (d *Daemon) Status() Status {
 	srv, gws := d.serverStatus(), d.gatewayStatus()
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	s := Status{Version: Version, Running: true, Build: Build(), Mode: d.cfg.Mode, Interface: d.sys.Name(), Stats: d.eng.Stats(), Tunnels: []TunnelStatus{}, OpenVPN: ovpn.Available, Snakey: d.snakeyWorks(), Home: d.home, Offline: d.offline, ConfigRevision: d.configRevision()}
+	s := Status{Version: Version, Features: features, Running: true, Build: Build(), Mode: d.cfg.Mode, Interface: d.sys.Name(), Stats: d.eng.Stats(), Tunnels: []TunnelStatus{}, OpenVPN: ovpn.Available, Snakey: d.snakeyWorks(), Home: d.home, Offline: d.offline, ConfigRevision: d.configRevision()}
 	if ds := d.Directs(); len(ds) > 0 {
 		s.Directs = ds
 	}
@@ -867,6 +888,9 @@ func (d *Daemon) Status() Status {
 			ts.Rx, ts.Tx, seen = tun.counters()
 			if !seen.IsZero() {
 				ts.LastHandshake = &seen
+			}
+			if h := d.healthOfLocked(t.ID, tun); !h.Checked.IsZero() {
+				ts.Health = &h
 			}
 		}
 		s.Tunnels = append(s.Tunnels, ts)
@@ -1176,6 +1200,8 @@ func (d *Daemon) renewLocked() {
 		}
 		d.eng.SetWaiting(maps.Clone(d.waiting))
 	}
+	d.recheckLocked()
+	d.kickHealth()
 	// Another network: it may be home, or no longer home.
 	d.forgetRouterLocked()
 	d.eng.SetHome("", nil)
@@ -1224,6 +1250,7 @@ func (d *Daemon) setOffline(off bool) bool {
 		}
 	}
 	d.eng.SetWaiting(maps.Clone(d.waiting))
+	d.kickHealth()
 	return true
 }
 
