@@ -174,9 +174,9 @@ type fwIn struct {
 //     does not tie a source address to an interface, and a device on
 //     one could pose as another interface's.
 //   - A device may send only as one of its interface's devices, unless
-//     the packet is for this computer itself (its addresses there, a
-//     broadcast, a multicast): with another source, this computer's own
-//     included, it would be forwarded unseen by the rules above, past
+//     the packet is for this computer itself (its addresses there,
+//     255.255.255.255, a multicast): with another source, even this
+//     computer's, it would be forwarded unseen by the rules above, past
 //     the policies where a route leads around the capture (tunnel
 //     endpoints). Linux and Windows drop such packets too.
 //   - Packets to them may arrive only from lan or the capture: macOS

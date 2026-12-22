@@ -70,6 +70,8 @@ func Open(name string) (System, error) {
 	if name == "" {
 		name = "utun"
 	}
+	// Gateway mode's changes that a helper that died left behind.
+	cleanupForwarding()
 	d := &darwin{endpoints: map[netip.Addr]bool{}, dns: map[netip.Addr]bool{}, links: map[netip.Addr]string{}, changes: make(chan struct{}, 1), rtsock: -1}
 	// With no network (a Mac starting up before Wi-Fi joined, or with
 	// none in reach) the interface and its routes are made all the
@@ -84,8 +86,6 @@ func Open(name string) (System, error) {
 		return nil, err
 	}
 	d.realIf, d.realIdx, d.gw4, d.gw6, d.addrs = realIf, idx, gw4, gw6, addrs
-	// Gateway mode's changes that a helper that died left behind.
-	cleanupForwarding()
 	dev, err := tun.CreateTUN(name, MTU)
 	if err != nil {
 		return nil, fmt.Errorf("create utun: %w", err)
@@ -446,9 +446,11 @@ func setSystemResolver() error {
 
 // Cleanup removes what a helper that did not stop cleanly left in the
 // system: its resolver entry, which without the helper's interface
-// would send every lookup nowhere. Call it when the helper starts and
-// when it is removed.
+// would send every lookup nowhere, and gateway mode's forwarding and pf
+// rules, which know this Mac's addresses of that time only. Call it
+// when the helper starts and when it is removed.
 func Cleanup() {
+	cleanupForwarding()
 	scutil("remove " + resolverKey + "\n")
 }
 
