@@ -2,9 +2,7 @@ package platform
 
 import (
 	"errors"
-	"fmt"
 	"net/netip"
-	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -88,21 +86,6 @@ func (p *ForwardPart) Forward(lan string, nets []netip.Prefix) error {
 		return p.h.Set(p.who, nil)
 	}
 	return p.h.Set(p.who, []ForwardIn{{Lan: lan, Nets: nets}})
-}
-
-// RefusesReal is why this system cannot forward devices on lan when lan
-// is the interface this computer reaches the Internet by, nil when it
-// can.
-func (p *ForwardPart) RefusesReal(lan string) error {
-	if runtime.GOOS != "windows" {
-		return nil
-	}
-	return errReal(lan)
-}
-
-// errReal is Windows' refusal (win.isReal).
-func errReal(lan string) error {
-	return fmt.Errorf("Windows cannot forward devices on %s, the network this computer reaches the Internet by: its own direct connections would stop. Put the devices on another network card, or use a Mac or a Linux computer", lan)
 }
 
 // RealInterface is the Forwarder's.
