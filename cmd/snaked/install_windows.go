@@ -228,7 +228,9 @@ func stopService(s *mgr.Service) error {
 }
 
 // replace renames from to to. A stopped service's process may take a
-// moment to end, and its program and DLLs cannot be replaced before.
+// moment to end, and its program and DLLs cannot be replaced before. Nor
+// does Windows move a folder with an open file in it, and a virus scanner
+// opens what is new.
 func replace(from, to string) error {
 	for end := time.Now().Add(10 * time.Second); ; time.Sleep(200 * time.Millisecond) {
 		err := os.Rename(from, to)
@@ -287,12 +289,12 @@ func secureDir(dir string) error {
 			return fmt.Errorf("copy %s; close programs that have a file in it open, or restart the computer, and try again: %w", dir, err)
 		}
 	}
-	if err := moveDir(dir, aside); err != nil {
+	if err := replace(dir, aside); err != nil {
 		os.RemoveAll(fresh)
 		return fmt.Errorf("%s is not safe to use (%v) and cannot be moved; close programs that have a file in it open, or restart the computer, and try again: %w", dir, cmp.Or(why, errOpened), err)
 	}
-	if err := moveDir(fresh, dir); err != nil {
-		if back := moveDir(aside, dir); back != nil {
+	if err := replace(fresh, dir); err != nil {
+		if back := replace(aside, dir); back != nil {
 			return fmt.Errorf("%w; the folder is now %s, its copy %s: %v", err, aside, fresh, back)
 		}
 		os.RemoveAll(fresh)
@@ -304,16 +306,6 @@ func secureDir(dir string) error {
 		fmt.Fprintf(os.Stderr, "snaked: %s holds tunnel keys and is open to others; remove it: %v\n", aside, err)
 	}
 	return nil
-}
-
-// moveDir renames a folder. Windows moves none with an open file in it;
-// a program that is just ending, or a virus scanner, lets go soon.
-func moveDir(from, to string) error {
-	err := os.Rename(from, to)
-	for end := time.Now().Add(5 * time.Second); err != nil && time.Now().Before(end); err = os.Rename(from, to) {
-		time.Sleep(200 * time.Millisecond)
-	}
-	return err
 }
 
 var errOpened = errors.New("others were let in")
