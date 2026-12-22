@@ -73,6 +73,18 @@ ip netns exec tv ip route add default via 192.168.7.1
 api -X PUT -d '{"on":false,"openvpn":{"on":true},"wireguard":{"on":true},"gateway":{"on":true,"interface":"g0"}}' http://snake/v1/server > /dev/null
 check "a gateway device reaches what it may" "$(ip netns exec tv "$T" get 10.0.0.1:8080)" "hello"
 check "but not the OpenVPN client" "$(ip netns exec tv "$T" get "$A:8080" | cut -d' ' -f1)" "ERROR"
+# openvpn starts again when a client is removed: a device that keeps
+# trying does not slip through meanwhile.
+$SNAKE server openvpn add Old -host 10.0.0.2 -o "$BIN/old.ovpn" > /dev/null
+WAS=$(ip netns exec tv "$T" get 10.0.0.1:8080)
+( for i in $(seq 150); do timeout 3 ip netns exec tv "$T" get "$A:8080" & sleep 0.05; done; wait ) > "$BIN/tries" 2>/dev/null &
+TRIES=$!
+sleep 0.5
+$SNAKE server remove Old > /dev/null
+wait $TRIES
+check "nor while openvpn starts again" "$WAS $(grep -c hello "$BIN/tries")" "hello 0"
+for i in $(seq 200); do [ "$($T get "$A:8080" 2>/dev/null)" = hello ] && break; sleep 0.1; done
+check "this computer reaches it again" "$($T get "$A:8080")" "hello"
 kill $OVPN $HELLO $HELLO2 $SNK 2>/dev/null || true
 wait $SNK 2>/dev/null || true
 if [ $fail -ne 0 ]; then cat "$BIN/server.json" "$BIN/snaked.log" "$BIN/openvpn.log"; fi

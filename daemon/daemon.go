@@ -51,6 +51,8 @@ type Daemon struct {
 	// held while it is changed.
 	srvMu   sync.Mutex
 	srvConf *config.Server
+	// clientNets: see isClient.
+	clientNets atomic.Pointer[[]netip.Prefix]
 	// srvID and srvRev name srvConf as it is now (ServerView.Revision).
 	srvID  string
 	srvRev int

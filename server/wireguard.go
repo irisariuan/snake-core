@@ -245,12 +245,6 @@ func (w *WireGuard) Device(a netip.Addr) (string, bool) {
 	return n, ok
 }
 
-// Has: a is in the clients' network while the server runs.
-func (w *WireGuard) Has(a netip.Addr) bool {
-	l := w.live.Load()
-	return l != nil && l.gw.Masked().Contains(a.Unmap())
-}
-
 // Apply brings the server to c, whose key is there (FillWireGuard). A
 // change of the clients is made in place: the others stay connected.
 func (w *WireGuard) Apply(c config.WireGuard) error {

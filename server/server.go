@@ -213,12 +213,6 @@ func (s *Server) Device(a netip.Addr) (string, bool) {
 	return n, ok
 }
 
-// Has: a is in the devices' network while the server runs.
-func (s *Server) Has(a netip.Addr) bool {
-	b := s.live.Load()
-	return b != nil && b.gw.Masked().Contains(a.Unmap())
-}
-
 // Apply brings the server to c: nil or off stops it. A change of the
 // devices, their routes or the host is made in place (connected devices
 // get it in their session, or connect again); any other change restarts
