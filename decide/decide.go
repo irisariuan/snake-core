@@ -539,6 +539,10 @@ func (e *Engine) encryptedDNS(f Flow) string {
 // OtherDNS is the tunnel for lookups no policy takes, or "".
 func (e *Engine) OtherDNS() string { return e.cfg.OtherDNS }
 
+// SniffSNI reports whether connections with no known name go by the server
+// name they begin with (config.Config.SniffSNI).
+func (e *Engine) SniffSNI() bool { return e.cfg.SniffSNI }
+
 func (e *Engine) NoSuchName(name string) (string, bool) {
 	switch {
 	case e.canary && config.IsCanary(name):
