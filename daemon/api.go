@@ -97,6 +97,18 @@ type configAt interface {
 // configMax is the longest configuration taken.
 const configMax = control.MaxBody
 
+// readConfig reads a configuration that is to be saved; false: it was
+// too long, or did not arrive, and that is answered.
+func readConfig(w http.ResponseWriter, r *http.Request) ([]byte, bool) {
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, configMax))
+	if e := (*http.MaxBytesError)(nil); errors.As(err, &e) {
+		fail(w, http.StatusRequestEntityTooLarge, "the settings are too large to save: a rule list has too many rules")
+	} else if err != nil {
+		fail(w, http.StatusBadRequest, err.Error())
+	}
+	return body, err == nil
+}
+
 func handler(d api) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/status", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, d.Status()) })
@@ -124,11 +136,11 @@ func handler(d api) http.Handler {
 			fail(w, http.StatusPreconditionRequired, "say which revision of the settings the change was made from")
 			return
 		}
-		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, configMax))
-		if err != nil {
-			fail(w, http.StatusBadRequest, err.Error())
+		body, ok := readConfig(w, r)
+		if !ok {
 			return
 		}
+		var err error
 		cfg := config.Default()
 		if err := json.Unmarshal(body, cfg); err != nil {
 			fail(w, http.StatusBadRequest, err.Error())

@@ -159,6 +159,10 @@ func TestReadListLimits(t *testing.T) {
 			t.Errorf("%s: %d left out, %d rules, %v", name, r.LeftOutCount, len(r.List.Domains), err)
 		}
 	}
+	// A comment behind a line is not read as part of it.
+	if l := readBack(t, "server=/a.example/1.1.1.1 #/re:((a{100}){9})1/\n0.0.0.0 b.example # re:x\n"); !slices.Equal(l.Domains, []string{"a.example", "=b.example"}) {
+		t.Errorf("%q", l.Domains)
+	}
 	// Long lists of plain rules are read whole.
 	for _, form := range []string{"server=/x%d.example/192.0.2.1", "address=/x%d.example/", "cidr:10.%d.0.0/16", "https://x%d.example/", "||x%d.example^", "||x%d.example^$domain=*.b.example", "0.0.0.0 x%d.example", "x%d.example"} {
 		text, n := "", 5000

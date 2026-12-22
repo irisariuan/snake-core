@@ -200,7 +200,11 @@ func (r *listReader) line(lines []string, i int) int {
 			return 1
 		}
 	}
+	// From here on only what was looked at, without the comment.
 	text, n := t, 1
+	if plain != "" && plain[0] != '@' {
+		text = plain
+	}
 	if isRegex || route {
 		// Before the rule is compiled, and before the lines of an if:
 		// rule are put together: that takes time and memory too.
@@ -272,6 +276,11 @@ func (r *listReader) line(lines []string, i int) int {
 			continue
 		}
 		d = strings.TrimSpace(d)
+		if _, re := regex(d); re && !isRegex && !route {
+			// Its cost was not counted.
+			r.leave(i, t, "a regular expression stands in a line of its own")
+			continue
+		}
 		if !route && !strings.HasPrefix(d, "#") && !lasting(d) {
 			r.leave(i, t, fmt.Sprintf("%q is not a rule", d))
 			continue

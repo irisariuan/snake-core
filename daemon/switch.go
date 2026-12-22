@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -267,9 +266,8 @@ func (s *Switch) Handler() http.Handler {
 				fail(w, http.StatusConflict, errConfigChanged.Error())
 				return
 			}
-			body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, configMax))
-			if err != nil {
-				fail(w, http.StatusBadRequest, err.Error())
+			body, ok := readConfig(w, r)
+			if !ok {
 				return
 			}
 			cfg := config.Default()
