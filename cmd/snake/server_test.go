@@ -148,7 +148,7 @@ func startFake(t *testing.T) *fakeHelper {
 	handle("POST /v1/server/wireguard/clients", func(w http.ResponseWriter, r *http.Request) {
 		var q struct{ Name, Host string }
 		json.NewDecoder(r.Body).Decode(&q)
-		h.c.WireGuard.Clients = append(h.c.WireGuard.Clients, config.WireGuardClient{Name: q.Name, Address: "10.97.0.2"})
+		h.c.WireGuard.Clients = append(h.c.WireGuard.Clients, config.WireGuardClient{PublicKey: base64.StdEncoding.EncodeToString(make([]byte, 32)), Name: q.Name, Address: "10.97.0.2"})
 		out(w, map[string]string{"name": q.Name, "profile": "WG for " + q.Host})
 	})
 	handle("DELETE /v1/server/wireguard/clients/{name}", func(w http.ResponseWriter, r *http.Request) {
@@ -756,6 +756,7 @@ func TestStaleProfiles(t *testing.T) {
 // all the same, and the person is told.
 func TestStaleProfilesToldDespiteError(t *testing.T) {
 	h := startFake(t)
+	must(t, "set", "mtu=0")
 	must(t, "wireguard", "add", "TV", "-host", "vpn.example.org", "-o", filepath.Join(t.TempDir(), "tv.conf"))
 	told := func(args ...string) string {
 		r, w, err := os.Pipe()
