@@ -168,7 +168,7 @@ func (d *Daemon) byHealthLocked(tunnels []string, via, country string) []string 
 		}
 		switch {
 		case country != "" && h.Country != "" && h.Country != country:
-		case h.down():
+		case h.Down:
 			down = append(down, id)
 		default:
 			up = append(up, id)

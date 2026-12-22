@@ -8,6 +8,7 @@
 //	snake policies                   list policies
 //	snake enable|disable <policy>    turn a policy on or off (id or name)
 //	snake tunnels                    list tunnels
+//	snake check <tunnel>             does it answer, how fast, where it comes out
 //	snake import <file> [-name N] [-user U]   add a WireGuard .conf or an OpenVPN .ovpn
 //	snake snakey <invite> [-name N] [-device D] [-bbr]   add a snakey tunnel from an invite
 //	snake remove <tunnel>            remove a tunnel (id or name)
@@ -87,6 +88,8 @@ func usage() {
   snake policies                     list policies
   snake enable|disable <policy>      turn a policy on or off (id or name)
   snake tunnels                      list tunnels
+  snake check <tunnel>               see now whether anything answers through it,
+                                     how fast, and in which country it comes out
   snake import <file> [-name N] [-user U]
                                      add a WireGuard .conf or OpenVPN .ovpn
   snake snakey <invite> [-name N] [-device D] [-bbr]
@@ -149,6 +152,8 @@ func run(cmd string, args []string) error {
 		return enable(args, cmd == "enable")
 	case "tunnels":
 		return tunnels()
+	case "check":
+		return check(args)
 	case "import":
 		return importFile(args)
 	case "snakey":
@@ -379,6 +384,10 @@ type tunnelState struct {
 	LastHandshake *time.Time `json:"last_handshake,omitempty"`
 	Rx            uint64     `json:"rx"`
 	Tx            uint64     `json:"tx"`
+	Health        *struct {
+		Down    bool   `json:"down,omitempty"`
+		Country string `json:"country,omitempty"`
+	} `json:"health,omitempty"`
 }
 
 type statusReply struct {
@@ -473,6 +482,10 @@ func printTunnelStates(ts []tunnelState) {
 			state = "off"
 		case t.LastHandshake == nil:
 			state = "waiting for the server"
+		case t.Health != nil && t.Health.Down:
+			state = "nothing answers through it"
+		case t.Health != nil && t.Health.Country != "":
+			state = "connected, comes out in " + t.Health.Country
 		}
 		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", line(config.Tunnel{Name: t.Name, Type: t.Type}.Label()), line(t.ID), line(state), bytesText(t.Rx), bytesText(t.Tx))
 	}
@@ -745,6 +758,49 @@ func tunnels() error {
 			return
 		}
 		printTunnelStates(s.Tunnels)
+	})
+}
+
+// check has the helper look at one tunnel now.
+func check(args []string) error {
+	if len(args) != 1 {
+		return errors.New("name one tunnel, by id or name")
+	}
+	cfg, err := getConfig()
+	if err != nil {
+		return err
+	}
+	i, err := findTunnel(cfg.Config, args[0])
+	if err != nil {
+		return err
+	}
+	t := cfg.Tunnels[i]
+	var h struct {
+		Checked      time.Time `json:"checked"`
+		OK           bool      `json:"ok"`
+		Down         bool      `json:"down,omitempty"`
+		Error        string    `json:"error,omitempty"`
+		RTTMs        float64   `json:"rtt_ms,omitempty"`
+		ExitIP       string    `json:"exit_ip,omitempty"`
+		Country      string    `json:"country,omitempty"`
+		CountryError string    `json:"country_error,omitempty"`
+	}
+	// Up to three servers are asked in turn, then the country.
+	if err := callFor(40*time.Second, "", "POST", "/v1/tunnels/"+url.PathEscape(t.ID)+"/check", nil, &h); err != nil {
+		return err
+	}
+	return show(h, func() {
+		name := line(t.Label())
+		if h.Error != "" {
+			fmt.Printf("%s: nothing answers through it: %s\n", name, line(h.Error))
+			return
+		}
+		fmt.Printf("%s: answers in %.0f ms\n", name, h.RTTMs)
+		if h.CountryError != "" {
+			fmt.Println("the country is not known:", line(h.CountryError))
+		} else if h.Country != "" {
+			fmt.Printf("comes out in %s as %s\n", line(h.Country), line(h.ExitIP))
+		}
 	})
 }
 

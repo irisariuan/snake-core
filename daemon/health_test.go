@@ -1,0 +1,322 @@
+package daemon
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/netip"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/irisariuan/snake-core/config"
+	"github.com/irisariuan/snake-core/engine"
+	"golang.org/x/net/dns/dnsmessage"
+)
+
+// exitTunnel leads to an internet of one web server, one resolver and
+// something that listens at port 443.
+type exitTunnel struct {
+	loopTunnel
+	web, dns, tls string
+
+	mu     sync.Mutex
+	silent bool
+	dialed []string
+}
+
+func (e *exitTunnel) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
+	e.mu.Lock()
+	silent := e.silent
+	e.dialed = append(e.dialed, network+" "+address)
+	e.mu.Unlock()
+	if silent {
+		return nil, context.DeadlineExceeded
+	}
+	_, port, _ := net.SplitHostPort(address)
+	return e.loopTunnel.DialContext(ctx, network, map[string]string{"80": e.web, "53": e.dns, "443": e.tls}[port])
+}
+
+func (e *exitTunnel) Has(a netip.Addr) bool { return a.Is4() }
+
+func (e *exitTunnel) setSilent(on bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.silent = on
+}
+
+// newExit is a tunnel that comes out where answer says.
+func newExit(t *testing.T, answer func() string) *exitTunnel {
+	t.Helper()
+	web := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Host != "country.example" || r.Header.Get("User-Agent") != "snake" {
+			http.Error(w, "who?", http.StatusBadRequest)
+			return
+		}
+		fmt.Fprint(w, answer())
+	}))
+	t.Cleanup(web.Close)
+	tls, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { tls.Close() })
+	dns, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { dns.Close() })
+	go func() {
+		b := make([]byte, 1500)
+		for {
+			n, from, err := dns.ReadFrom(b)
+			if err != nil {
+				return
+			}
+			var m dnsmessage.Message
+			if m.Unpack(b[:n]) != nil || len(m.Questions) != 1 {
+				continue
+			}
+			q := m.Questions[0]
+			r := dnsmessage.Message{Header: dnsmessage.Header{ID: m.ID, Response: true}, Questions: m.Questions}
+			h := dnsmessage.ResourceHeader{Name: q.Name, Type: q.Type, Class: q.Class, TTL: 60}
+			switch q.Type {
+			case dnsmessage.TypeA:
+				r.Answers = append(r.Answers, dnsmessage.Resource{Header: h, Body: &dnsmessage.AResource{A: [4]byte{192, 0, 2, 80}}})
+			case dnsmessage.TypeAAAA:
+				r.Answers = append(r.Answers, dnsmessage.Resource{Header: h, Body: &dnsmessage.AAAAResource{AAAA: netip.MustParseAddr("2001:db8::80").As16()}})
+			}
+			if out, err := r.Pack(); err == nil {
+				dns.WriteTo(out, from)
+			}
+		}
+	}()
+	old := countryURL
+	countryURL = "http://country.example/json"
+	t.Cleanup(func() { countryURL = old })
+	return &exitTunnel{web: web.Listener.Addr().String(), dns: dns.LocalAddr().String(), tls: tls.Addr().String()}
+}
+
+func healthConfig() *config.Config {
+	cfg := config.Default()
+	cfg.Tunnels = []config.Tunnel{{ID: "a", Type: config.TypeWireGuard, Enabled: true}, {ID: "b", Type: config.TypeWireGuard, Enabled: true}, {ID: "c", Type: config.TypeWireGuard, Enabled: true}}
+	return cfg
+}
+
+func TestCheckTunnel(t *testing.T) {
+	cfg := healthConfig()
+	d, call := controlDaemon(t, cfg)
+	exit := newExit(t, func() string { return `{"ip":"203.0.113.9","city":"X","country":"jp"}` })
+	d.tunnels["a"] = exit
+
+	code, body := call("POST", "/v1/tunnels/a/check", "")
+	var h TunnelHealth
+	if err := json.Unmarshal([]byte(body), &h); err != nil || code != 200 {
+		t.Fatalf("%d %s", code, body)
+	}
+	if !h.OK || h.Down || h.Error != "" || h.ExitIP != "203.0.113.9" || h.Country != "JP" || h.CountryError != "" || h.Checked.IsZero() {
+		t.Fatalf("health: %s", body)
+	}
+	// Everything went through the tunnel, the lookup too, and to
+	// addresses it carries.
+	want := []string{"tcp 1.1.1.1:443", "udp 1.1.1.1:53", "tcp 192.0.2.80:80"}
+	for _, w := range want {
+		if !strings.Contains(strings.Join(exit.dialed, "\n"), w) {
+			t.Errorf("not dialled: %s (%v)", w, exit.dialed)
+		}
+	}
+	if _, body := call("GET", "/v1/status", ""); !strings.Contains(body, `"country":"JP"`) {
+		t.Errorf("status without the health: %s", body)
+	}
+
+	if code, body := call("POST", "/v1/tunnels/b/check", ""); code != http.StatusConflict {
+		t.Errorf("a tunnel that does not run: %d %s", code, body)
+	}
+	if code, body := call("POST", "/v1/tunnels/zz/check", ""); code != http.StatusNotFound {
+		t.Errorf("an unknown tunnel: %d %s", code, body)
+	}
+}
+
+func TestCheckDownAndBack(t *testing.T) {
+	d, _ := controlDaemon(t, healthConfig())
+	exit := newExit(t, func() string { return `{"ip":"203.0.113.9","country":"JP"}` })
+	d.tunnels["a"] = exit
+	check := func() TunnelHealth {
+		t.Helper()
+		h, err := d.CheckTunnel(context.Background(), "a")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return h
+	}
+	check()
+	exit.setSilent(true)
+	for i := 1; i <= healthFails; i++ {
+		h := check()
+		if last := i == healthFails; h.OK == last || h.Down != last || h.Error == "" || h.Country != "JP" {
+			t.Fatalf("miss %d: %+v", i, h)
+		}
+	}
+	d.mu.Lock()
+	d.recheckLocked() // another network
+	down := d.health["a"].Down
+	d.mu.Unlock()
+	if down {
+		t.Error("still down on another network")
+	}
+	exit.setSilent(false)
+	if h := check(); !h.OK || h.Down || h.Error != "" {
+		t.Errorf("back: %+v", h)
+	}
+
+	// A check that was given up, or of a tunnel opened anew meanwhile,
+	// says nothing about the tunnel.
+	exit.setSilent(true)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if h := d.check(ctx, "a", exit, true, true); h.Error != "" {
+		t.Errorf("given up: %+v", h)
+	}
+	d.mu.Lock()
+	d.tunnels["a"] = &exitTunnel{}
+	d.mu.Unlock()
+	d.check(context.Background(), "a", exit, true, true)
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if h := d.healthOfLocked("a", d.tunnels["a"]); !h.Checked.IsZero() {
+		t.Errorf("another tunnel: %+v", h)
+	}
+}
+
+func TestCountryNotSaid(t *testing.T) {
+	answer := ""
+	exit := newExit(t, func() string { return answer })
+	for _, answer = range []string{``, `{}`, `{"ip":"203.0.113.9"}`, `{"ip":"x","country":"JP"}`, `{"ip":"203.0.113.9","country":"Japan"}`, `<html>`} {
+		if ip, cc, err := tunnelCountry(context.Background(), exit); err == nil {
+			t.Errorf("%q: %s %s", answer, ip, cc)
+		}
+	}
+}
+
+func TestHealthNeeds(t *testing.T) {
+	cfg := healthConfig()
+	cfg.Policies = []config.Policy{
+		{ID: 1, Name: "one", Enabled: true, Tunnels: []string{"a"}, AllTraffic: true},
+		{ID: 2, Name: "off", Tunnels: []string{"a", "b"}, AllTraffic: true},
+	}
+	if n := healthNeeds(cfg, ""); len(n) != 0 {
+		t.Errorf("nothing to choose, yet checked: %v", n)
+	}
+	cfg.Policies = append(cfg.Policies, config.Policy{ID: 3, Name: "two", Enabled: true, Tunnels: []string{"a", "b"}, AllTraffic: true})
+	if n := healthNeeds(cfg, ""); len(n) != 2 || n["a"].country || n["b"].country {
+		t.Errorf("two tunnels: %v", n)
+	}
+	cfg.Policies = append(cfg.Policies, config.Policy{ID: 4, Name: "jp", Enabled: true, Tunnels: []string{"c"}, Country: "JP", AllTraffic: true})
+	if n := healthNeeds(cfg, ""); len(n) != 3 || n["a"].country || !n["c"].country {
+		t.Errorf("a country: %v", n)
+	}
+	cfg.Policies[2].Action, cfg.Policies[3].Action = config.ActionBlock, config.ActionDirect
+	if n := healthNeeds(cfg, ""); len(n) != 0 {
+		t.Errorf("no tunnel is used: %v", n)
+	}
+}
+
+func TestHealthDue(t *testing.T) {
+	now := time.Now()
+	ago := func(d time.Duration) time.Time { return now.Add(-d) }
+	for _, c := range []struct {
+		name           string
+		h              TunnelHealth
+		n              healthNeed
+		u              engine.Use
+		probe, country bool
+	}{
+		{name: "first", h: TunnelHealth{}, probe: true},
+		{name: "first, country", n: healthNeed{country: true}, probe: true, country: true},
+		{name: "fresh", h: TunnelHealth{OK: true, Checked: ago(5 * time.Second)}, u: engine.Use{Last: now, Any: now}},
+		{name: "old and used", h: TunnelHealth{OK: true, Checked: ago(time.Minute)}, u: engine.Use{Last: now, Any: now}, probe: true},
+		{name: "old and idle", h: TunnelHealth{OK: true, Checked: ago(time.Hour)}, u: engine.Use{Last: ago(2 * time.Hour), Any: now}},
+		{name: "a connection failed", h: TunnelHealth{OK: true, Checked: ago(5 * time.Second)}, u: engine.Use{Last: now, Failed: now, Any: now}, probe: true},
+		{name: "one miss", h: TunnelHealth{fails: 1, Checked: ago(5 * time.Second)}, probe: true},
+		{name: "down", h: TunnelHealth{fails: 3, Down: true, Checked: ago(5 * time.Second)}, u: engine.Use{Any: now}},
+		{name: "down long", h: TunnelHealth{fails: 3, Down: true, Checked: ago(2 * time.Minute)}, u: engine.Use{Any: now}, probe: true},
+		{name: "down, nothing used", h: TunnelHealth{fails: 3, Down: true, Checked: ago(time.Hour)}, u: engine.Use{Any: ago(2 * time.Hour)}},
+		{name: "another network", h: TunnelHealth{OK: true, stale: true, Checked: ago(time.Second)}, probe: true},
+		{name: "country known", h: TunnelHealth{OK: true, Checked: ago(time.Second), asked: ago(time.Minute)}, n: healthNeed{country: true}, u: engine.Use{Last: now, Any: now}},
+		{name: "country old", h: TunnelHealth{OK: true, Checked: ago(time.Second), asked: ago(time.Hour)}, n: healthNeed{country: true}, u: engine.Use{Last: now, Any: now}, country: true},
+		{name: "country failed", h: TunnelHealth{OK: true, Checked: ago(time.Second), asked: ago(2 * time.Minute), CountryError: "x"}, n: healthNeed{country: true}, country: true},
+	} {
+		if p, cc := c.h.due(c.n, c.u, now); p != c.probe || cc != c.country {
+			t.Errorf("%s: %v %v", c.name, p, cc)
+		}
+	}
+}
+
+// WatchHealth checks what the policies need, and nothing while paused or
+// without a network.
+func TestCheckDue(t *testing.T) {
+	cfg := healthConfig()
+	cfg.Policies = []config.Policy{{ID: 1, Name: "jp", Enabled: true, Tunnels: []string{"a"}, Country: "jp", AllTraffic: true}}
+	d, _ := controlDaemon(t, cfg)
+	if cfg.Policies[0].Country != "JP" {
+		t.Fatalf("country: %q", cfg.Policies[0].Country)
+	}
+	exit, other := newExit(t, func() string { return `{"ip":"203.0.113.9","country":"DE"}` }), &exitTunnel{}
+	d.tunnels["a"], d.tunnels["b"] = exit, other
+	d.waiting = map[string]time.Time{"a": {}}
+	d.checkDue(context.Background())
+	d.offline = true
+	delete(d.waiting, "a")
+	d.checkDue(context.Background())
+	if len(exit.dialed) != 0 {
+		t.Fatalf("checked while connecting or offline: %v", exit.dialed)
+	}
+	d.offline = false
+	d.checkDue(context.Background())
+	if h := d.health["a"]; !h.OK || h.Country != "DE" {
+		t.Fatalf("health: %+v", h)
+	}
+	n := len(exit.dialed)
+	d.checkDue(context.Background())
+	if len(exit.dialed) != n || len(other.dialed) != 0 {
+		t.Errorf("checked again, or a tunnel no policy asks about: %v %v", exit.dialed[n:], other.dialed)
+	}
+	if got := ways(d, "", nil)[1]; got != "Not tunnelled: no tunnel comes out in JP" {
+		t.Errorf("way: %q", got)
+	}
+	cfg.Policies[0].KillSwitch = config.Ptr(true)
+	if got := ways(d, "", nil)[1]; got != "Blocked: no tunnel comes out in JP" {
+		t.Errorf("way with a kill switch: %q", got)
+	}
+}
+
+func TestWaysByHealth(t *testing.T) {
+	d := &Daemon{cfg: healthConfig(), tunnels: map[string]running{"a": &exitTunnel{}, "b": &exitTunnel{}, "c": &exitTunnel{}}}
+	set := func(id string, h TunnelHealth) {
+		if d.health == nil {
+			d.health = map[string]healthOf{}
+		}
+		d.health[id] = healthOf{d.tunnels[id], h}
+	}
+	set("a", TunnelHealth{Down: true, Country: "JP"})
+	set("b", TunnelHealth{Country: "DE"})
+	all := []string{"a", "b", "c"}
+	for _, c := range []struct{ via, country, want string }{
+		{"", "", "b c a"}, {"a", "", "a b c"}, {"", "JP", "c a"}, {"b", "JP", "b c a"},
+	} {
+		if got := strings.Join(d.byHealthLocked(all, c.via, c.country), " "); got != c.want {
+			t.Errorf("%+v: %s", c, got)
+		}
+	}
+}
+
+func TestCheckOffline(t *testing.T) {
+	if _, err := (&Offline{}).CheckTunnel(context.Background(), "a"); !errors.Is(err, ErrNotUsed) {
+		t.Errorf("offline: %v", err)
+	}
+}

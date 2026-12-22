@@ -66,6 +66,9 @@ type TunnelHealth struct {
 	// answer; one or two misses in a row do not make a tunnel bad.
 	OK    bool   `json:"ok"`
 	Error string `json:"error,omitempty"`
+	// Down: so many tries in a row got none that the policies' other
+	// tunnels go first.
+	Down bool `json:"down,omitempty"`
 	// RTTMs is how long an answer takes, smoothed.
 	RTTMs float64 `json:"rtt_ms,omitempty"`
 	// ExitIP and Country are how the internet sees the tunnel's
@@ -92,10 +95,11 @@ func (h *TunnelHealth) observe(rtt time.Duration, err error) {
 	if err != nil {
 		h.fails++
 		h.Error = err.Error()
-		h.OK = h.OK && h.fails < healthFails
+		h.Down = h.fails >= healthFails
+		h.OK = h.OK && !h.Down
 		return
 	}
-	h.fails, h.Error, h.OK = 0, "", true
+	h.fails, h.Error, h.OK, h.Down = 0, "", true, false
 	ms := float64(rtt.Microseconds()) / 1000
 	if h.RTTMs == 0 {
 		h.RTTMs = ms
@@ -103,9 +107,6 @@ func (h *TunnelHealth) observe(rtt time.Duration, err error) {
 		h.RTTMs += 0.3 * (ms - h.RTTMs)
 	}
 }
-
-// down: it counts as down (not: nothing is known yet).
-func (h *TunnelHealth) down() bool { return h.fails >= healthFails }
 
 // healthNeed is what the policies need to know about a tunnel.
 type healthNeed struct{ country bool }
@@ -142,7 +143,7 @@ func (h *TunnelHealth) due(n healthNeed, u engine.Use, now time.Time) (probe, co
 	switch since := now.Sub(h.Checked); {
 	case h.Checked.IsZero(), h.stale:
 		probe = true
-	case h.down():
+	case h.Down:
 		// Nothing uses it, so ask while the others are used.
 		probe = since >= healthDown && u.Any.After(h.Checked)
 	case h.fails > 0:
@@ -259,9 +260,9 @@ func (d *Daemon) check(ctx context.Context, id string, tun running, probe, count
 	}
 	d.health[id] = healthOf{tun, h}
 	switch {
-	case h.down() && !was.down():
+	case h.Down && !was.Down:
 		d.logf("tunnel %s: nothing answers through it: %s", id, h.Error)
-	case was.down() && !h.down():
+	case was.Down && !h.Down:
 		d.logf("tunnel %s: answers again", id)
 	}
 	if h.Country != was.Country {
@@ -279,7 +280,7 @@ func (d *Daemon) sendHealthLocked() {
 			delete(d.health, id)
 			continue
 		}
-		m[id] = engine.Health{Of: h.of, Down: h.down(), Country: h.Country}
+		m[id] = engine.Health{Of: h.of, Down: h.Down, Country: h.Country}
 	}
 	d.eng.SetHealth(m)
 }
@@ -289,7 +290,7 @@ func (d *Daemon) sendHealthLocked() {
 // elsewhere. d.mu is held.
 func (d *Daemon) recheckLocked() {
 	for id, h := range d.health {
-		h.fails, h.stale, h.asked = 0, true, time.Time{}
+		h.fails, h.Down, h.stale, h.asked = 0, false, true, time.Time{}
 		d.health[id] = h
 	}
 	d.sendHealthLocked()
