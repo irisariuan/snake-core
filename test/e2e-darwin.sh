@@ -245,9 +245,9 @@ check "gateway: running" "$(api http://snake/v1/server | grep -c "\"running\":tr
 check "gateway: home network recorded" "$(api http://snake/v1/server | grep -c '"home":{"network":')" "1"
 check "gateway: forwarding on, redirects off" "$(sysctl -n net.inet.ip.forwarding)$(sysctl -n net.inet.ip.redirect)" "10"
 pfctl -a com.apple/000.snake.gateway -s rules 2>/dev/null
-# One interface: four rules name its devices (pfRules: the source block,
-# the out block, the capture pass and the in block).
-check "gateway: pf rules loaded" "$(pfctl -a com.apple/000.snake.gateway -s rules 2>/dev/null | grep -c 'snake-gw-devs')" "4"
+# One interface: five rules name its devices (pfRules: the two source
+# blocks, the out block, the capture pass and the in block).
+check "gateway: pf rules loaded" "$(pfctl -a com.apple/000.snake.gateway -s rules 2>/dev/null | grep -c 'snake-gw-devs')" "5"
 check "gateway: the capture's address is guarded" "$(pfctl -a com.apple/000.snake.gateway -s rules 2>/dev/null | grep -c '198.18.0.1')" "2"
 echo "--- pfctl -s References"; pfctl -s References 2>&1 | head -12
 tok() { sed -n 's/.*"ref":{"token":"\([0-9]*\)".*/\1/p' /var/run/snake-gateway.json; }
@@ -260,30 +260,55 @@ check "gateway: pf lists our reference" "$(pfctl -s References 2>/dev/null | gre
 pfctl -X "$TOK1" >/dev/null 2>&1
 sleep 6
 check "gateway: a new pf reference after ours was released" "$([ -n "$(tok)" ] && [ "$(tok)" != "$TOK1" ] && echo yes)" "yes"
-check "gateway: pf on with the rules after that" "$(pfctl -s info 2>/dev/null | grep -c 'Status: Enabled')$(pfctl -a com.apple/000.snake.gateway -s rules 2>/dev/null | grep -c 'snake-gw-devs')" "14"
+check "gateway: pf on with the rules after that" "$(pfctl -s info 2>/dev/null | grep -c 'Status: Enabled')$(pfctl -a com.apple/000.snake.gateway -s rules 2>/dev/null | grep -c 'snake-gw-devs')" "15"
 check "gateway: tunnel still works for this computer" "$($T get 10.9.0.1:80 | cut -d: -f1)" "tunnel 10.9.0.2"
 check "gateway: lookups still work for this computer" "$([ "$(dscacheutil -q host -a name www.github.com | grep -c 'ip_address')" -gt 0 ] && echo yes)" "yes"
 # Another program switches pf off: the next look puts it back.
 pfctl -d >/dev/null 2>&1
 sleep 7
 check "gateway: pf back on after pfctl -d" "$(pfctl -s info 2>/dev/null | grep -c 'Status: Enabled')" "1"
-check "gateway: rules back after pfctl -d" "$(pfctl -a com.apple/000.snake.gateway -s rules 2>/dev/null | grep -c 'snake-gw-devs')" "4"
+check "gateway: rules back after pfctl -d" "$(pfctl -a com.apple/000.snake.gateway -s rules 2>/dev/null | grep -c 'snake-gw-devs')" "5"
 check "gateway: this computer still reaches the internet" "$($T connect "$GH:443")" "connected"
 api -X PUT -d '{"on":false,"gateway":{"on":false}}' http://snake/v1/server > /dev/null
 check "gateway: off, settings back" "$(sysctl -n net.inet.ip.forwarding)$(sysctl -n net.inet.ip.redirect)" "$FWD0$RED0"
 check "gateway: off, pf rule gone" "$(pfctl -a com.apple/000.snake.gateway -s rules 2>/dev/null | grep -c block)" "0"
+# A device on a pair of joined interfaces (feth): what it sends with a
+# source that is not its network's is dropped, unless it is for this
+# computer.
+ifconfig feth7700 create; ifconfig feth7701 create
+ifconfig feth7700 peer feth7701
+ifconfig feth7700 inet 192.168.77.1/24 up; ifconfig feth7701 up
+sleep 1
+FMAC=$(ifconfig feth7700 | awk '$1=="ether"{print $2}')
+api -X PUT -d '{"on":false,"gateway":{"on":true,"interface":"feth7700"}}' http://snake/v1/server > "$BIN/feth.json"
+check "source: gateway mode on feth" "$(grep -c '"running":true,"interface":"feth7700"' "$BIN/feth.json")" "1"
+stopped() { # source, destination: packets the rule dropped of one sent
+	count() { pfctl -a com.apple/000.snake.gateway -v -s rules 2>/dev/null | grep -A1 'from ! <snake-gw-devs0>' | sed -n 's/.*Packets: \([0-9]*\).*/\1/p'; }
+	WAS=$(count)
+	python3 test/bpf-udp.py feth7701 "$FMAC" "$1" "$2" || echo failed
+	sleep 0.5
+	echo $(($(count) - WAS))
+}
+check "source: a device's own passes" "$(stopped 192.168.77.2 203.0.113.9)" "0"
+check "source: an address from elsewhere is dropped" "$(stopped 203.0.113.50 203.0.113.9)" "1"
+check "source: this computer's address is dropped" "$(stopped 192.168.77.1 203.0.113.9)" "1"
+check "source: from elsewhere to this computer passes" "$(stopped 203.0.113.50 192.168.77.1)" "0"
+check "source: multicast passes" "$(stopped 169.254.3.4 224.0.0.251)" "0"
+pfctl -a com.apple/000.snake.gateway -v -s rules 2>/dev/null
+api -X PUT -d '{"on":false,"gateway":{"on":false}}' http://snake/v1/server > /dev/null
+ifconfig feth7700 destroy; ifconfig feth7701 destroy
 api -X PUT -d "{\"on\":false,\"gateway\":{\"on\":true,\"interface\":\"$REAL\"}}" http://snake/v1/server > /dev/null
 
 # The helper dies with gateway mode on: the rule and settings stay
 # (devices cut off); the next start (the installed helper below)
 # undoes them.
 kill -9 $SNK 2>/dev/null; wait $SNK 2>/dev/null
-check "crash: pf rule stays" "$(pfctl -a com.apple/000.snake.gateway -s rules 2>/dev/null | grep -c 'snake-gw-devs')" "4"
+check "crash: pf rule stays" "$(pfctl -a com.apple/000.snake.gateway -s rules 2>/dev/null | grep -c 'snake-gw-devs')" "5"
 check "crash: state left for the next start" "$(ls /var/run/snake-gateway.json 2>/dev/null | wc -l | tr -d ' ')" "1"
 "$BIN/snaked" -config "$BIN/client.json" -socket "$BIN/snake.sock" > "$BIN/snaked3.log" 2>&1 &
 SNK=$!
 for i in $(seq 100); do api http://snake/v1/status 2>/dev/null | grep -q '"version"' && break; sleep 0.1; done
-check "restart: gateway mode cleaned up and on again" "$(pfctl -a com.apple/000.snake.gateway -s rules 2>/dev/null | grep -c 'snake-gw-devs')" "4"
+check "restart: gateway mode cleaned up and on again" "$(pfctl -a com.apple/000.snake.gateway -s rules 2>/dev/null | grep -c 'snake-gw-devs')" "5"
 kill $SNK 2>/dev/null; wait $SNK 2>/dev/null
 kill $DOG 2>/dev/null
 check "after stop: gateway settings back" "$(sysctl -n net.inet.ip.forwarding)$(sysctl -n net.inet.ip.redirect)" "$FWD0$RED0"

@@ -48,7 +48,11 @@ type Options struct {
 	// stops); nil: this computer cannot (the server does not start).
 	Forward func(ifname string, nets []netip.Prefix) error
 	// DNS is the address clients use for lookups (the capture's).
-	DNS  netip.Addr
+	DNS netip.Addr
+	// Mark is the mark of the helper's own packets (Linux): openvpn's
+	// have it too, so its answers to the clients leave by the real
+	// network and not into the capture. 0: none.
+	Mark uint32
 	Logf func(string, ...any)
 }
 
@@ -356,7 +360,7 @@ func (s *Server) write(c *config.OpenVPN) (string, error) {
 	user, group := dropTo()
 	text := ServerConf(c, ServerConfOptions{
 		Dev: devLines(c), CCD: ccd, Status: filepath.Join(s.o.RunDir, "status"),
-		DNS: s.o.DNS, User: user, Group: group,
+		DNS: s.o.DNS, User: user, Group: group, Mark: s.o.Mark,
 	})
 	path := filepath.Join(s.o.Dir, "server.conf")
 	tmp := path + ".tmp"
@@ -402,6 +406,7 @@ type ServerConfOptions struct {
 	Dev, CCD, Status string
 	DNS              netip.Addr
 	User, Group      string
+	Mark             uint32
 }
 
 // ServerConf is openvpn's configuration for c.
@@ -450,6 +455,9 @@ status %s 5
 status-version 2
 verb 3
 `, esc(o.Status))
+	if o.Mark != 0 {
+		fmt.Fprintf(&b, "mark %d\n", o.Mark)
+	}
 	if o.User != "" {
 		fmt.Fprintf(&b, "user %s\n", o.User)
 	}
