@@ -100,6 +100,8 @@ func run(o options, stop <-chan struct{}, ready func(), woke <-chan struct{}) er
 		ln.Close()
 		return err
 	}
+	closeFlows := serveFlows(sw)
+	defer closeFlows()
 	srv := &http.Server{Handler: sw.Handler(), ReadHeaderTimeout: 10 * time.Second}
 	go srv.Serve(ln)
 	log.Printf("snaked %s: API on %s, routing %s, ready in %v", daemon.Version, o.sock, map[bool]string{true: "on", false: "stopped"}[sw.Running()], time.Since(began).Round(time.Millisecond))

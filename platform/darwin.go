@@ -278,6 +278,10 @@ func (d *darwin) OnLink(a netip.Addr) bool {
 	return d.onLink(a)
 }
 
+// Captures reports whether the system's routes lead connections to a into
+// the utun.
+func (d *darwin) Captures(a netip.Addr) bool { return leaves(a, Addr4.Addr(), Addr6.Addr()) }
+
 // linkRoute keeps a resolver on the local network reachable for the
 // core's own sockets. Its route into the utun hides the network's own
 // route from lookups in the real interface's scope (xnu bsd/net/route.c

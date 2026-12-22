@@ -112,6 +112,7 @@ func uninstall(args []string) error {
 	os.Remove(installOpenVPN)
 	os.Remove(installOpenVPN + ".new")
 	os.Remove(socketPath)
+	os.Remove(flowSocket)
 	// The configuration (with tunnel keys) stays in /etc/snake.
 	fmt.Println("removed")
 	return nil

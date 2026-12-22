@@ -13,3 +13,8 @@ import (
 func Find(network string, src, dst netip.AddrPort) (app config.App, ok bool) {
 	return find(network, src, dst)
 }
+
+// ByPID returns the running program with a process id (macOS). ok is
+// false when it is not known: it has ended, or the platform has no
+// lookup.
+func ByPID(pid int) (app config.App, ok bool) { return byPID(pid) }

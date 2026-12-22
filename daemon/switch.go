@@ -14,6 +14,7 @@ import (
 
 	"github.com/irisariuan/snake-core/config"
 	"github.com/irisariuan/snake-core/control"
+	"github.com/irisariuan/snake-core/flows"
 	"github.com/irisariuan/snake-core/ovpn"
 	"github.com/irisariuan/snake-core/platform"
 	"github.com/irisariuan/snake-core/router"
@@ -50,6 +51,7 @@ type Switch struct {
 	cancel  context.CancelFunc // the running daemon's watchers
 	failed  chan error
 	restart chan struct{}
+	flows   *flows.Server // see UseFlows; nil without one
 }
 
 // NewSwitch starts routing unless it was stopped before.
@@ -104,6 +106,18 @@ func (s *Switch) Woke(asleep time.Duration) {
 	}
 }
 
+// UseFlows gives the connections that f takes (Apple's network extension
+// on the Mac) to the running session, beside those of its virtual
+// interface. Call it once.
+func (s *Switch) UseFlows(f *flows.Server) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.flows = f
+	if s.d != nil {
+		f.Route(s.d.eng)
+	}
+}
+
 // Start starts routing. Starting a running one does nothing.
 func (s *Switch) Start() error {
 	s.mu.Lock()
@@ -141,6 +155,9 @@ func (s *Switch) Start() error {
 		}
 	}()
 	s.d, s.handler, s.cancel = d, d.Handler(), cancel
+	if s.flows != nil {
+		s.flows.Route(d.eng)
+	}
 	os.Remove(s.stopFile())
 	s.logf("routing started through %s in %v (interface and routes %v); tunnels connect in the background",
 		sys.Name(), time.Since(began).Round(time.Millisecond), opened.Round(time.Millisecond))
@@ -171,6 +188,9 @@ func (s *Switch) closeLocked() {
 		return
 	}
 	s.cancel()
+	if s.flows != nil {
+		s.flows.Route(nil)
+	}
 	s.d.Close()
 	s.d, s.handler, s.cancel = nil, nil, nil
 	s.logf("routing stopped")

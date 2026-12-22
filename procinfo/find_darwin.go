@@ -51,11 +51,18 @@ func find(network string, src, dst netip.AddrPort) (config.App, bool) {
 	if pid <= 0 {
 		return config.App{}, false
 	}
-	path := pidPath(pid)
-	if path == "" && pid != o.pid && o.pid > 0 {
-		pid = o.pid
-		path = pidPath(pid)
+	a, ok := byPID(pid)
+	if !ok && pid != o.pid && o.pid > 0 {
+		a, ok = byPID(o.pid)
 	}
+	return a, ok
+}
+
+func byPID(pid int) (config.App, bool) {
+	if pid <= 0 {
+		return config.App{}, false
+	}
+	path := pidPath(pid)
 	if path == "" {
 		return config.App{}, false
 	}

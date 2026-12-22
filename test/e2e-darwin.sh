@@ -102,6 +102,14 @@ if [ -S "$BIN/snake.sock" ]; then
 
 	check "lookup through the helper" "$([ -n "$($T lookup "$RESOLVER" github.com | grep -v ERROR)" ] && echo yes)" "yes"
 	check "direct connection through the helper" "$($T connect "$GH:443")" "connected"
+	# The socket of Apple's network extension, asked as the extension
+	# does: only what the routes lead into the utun is taken.
+	ask() { (printf '{"v":1,"pid":%s,"dst":"%s"}\n' "$1" "$2"; sleep 1) | nc -U /var/run/snake-flows.sock | head -1; }
+	check "extension: a connection is taken" "$(ask $$ "$GH:443")" '{"do":"take"}'
+	check "extension: this computer's own is not" "$(ask $$ 127.0.0.1:443)" '{"do":"pass"}'
+	check "extension: another route is not" "$(route -q -n add -inet 192.0.2.88 127.0.0.1 >/dev/null 2>&1; ask $$ 192.0.2.88:443; route -q -n delete -inet 192.0.2.88 >/dev/null 2>&1)" '{"do":"pass"}'
+	check "extension: the helper's own is not" "$(ask $SNK "$GH:443")" '{"do":"pass"}'
+	check "extension: only root may ask" "$(stat -f '%Lp %u' /var/run/snake-flows.sock)" "600 0"
 	# The router's link-layer entry going away (it expires, or the link
 	# drops and comes back) must not cut the helper off. On the runner
 	# the router is the resolver, whose address is routed into the utun.
