@@ -93,6 +93,11 @@ type Policy struct {
 	// KillSwitch blocks instead of going direct when no tunnel is
 	// usable. nil: as the policy's folder, else the global settings say.
 	KillSwitch *bool `json:"kill_switch,omitempty"`
+	// Country is the country (two letters) the policy's connections
+	// must come out in: one of its tunnels known to come out elsewhere
+	// is not used. "": any. A saved router's tunnel (ActionVia) is not
+	// held to it.
+	Country string `json:"expected_country,omitempty"`
 	// Apps and ExcludeApps are app rules, see ParseApp.
 	Apps        []string `json:"apps,omitempty"`
 	ExcludeApps []string `json:"exclude_apps,omitempty"`
@@ -371,6 +376,12 @@ func (c *Config) Effective(p Policy) Policy {
 	p.KillSwitch = Ptr(On(over(p.KillSwitch, base.KillSwitch)))
 	p.Leak = p.Leak.Over(base.Leak)
 	return p
+}
+
+// IsCountry reports whether s is written like a country's code: two
+// capital letters.
+func IsCountry(s string) bool {
+	return len(s) == 2 && s[0] >= 'A' && s[0] <= 'Z' && s[1] >= 'A' && s[1] <= 'Z'
 }
 
 // RuleList is a named, reusable set of rules, as on the router.
@@ -885,8 +896,15 @@ func (c *Config) Validate() error {
 		}
 	}
 	pids := map[int]bool{}
-	for _, own := range c.Policies {
+	for i, own := range c.Policies {
 		where := fmt.Sprintf("policy %q", own.Name)
+		if own.Country != "" {
+			own.Country = strings.ToUpper(strings.TrimSpace(own.Country))
+			if !IsCountry(own.Country) {
+				return fmt.Errorf("%s: country %q: want its code of two letters, such as JP", where, own.Country)
+			}
+			c.Policies[i].Country = own.Country
+		}
 		if pids[own.ID] {
 			return fmt.Errorf("%s: id %d is used twice", where, own.ID)
 		}

@@ -142,6 +142,7 @@ func (s *Switch) Start() error {
 	go WatchSleep(ctx, 2*time.Second, 10*time.Second, d.Woke)
 	go d.WatchHome(ctx)
 	go d.WatchASN(ctx)
+	go d.WatchHealth(ctx)
 	go d.WatchNetwork(ctx, 3*time.Second)
 	go func() {
 		select {
@@ -201,7 +202,7 @@ func (s *Switch) stoppedStatus() Status {
 	if cfg, err := config.Load(s.path); err == nil {
 		mode = cfg.Mode
 	}
-	return Status{Version: Version, Build: Build(), Mode: mode, Stopped: true, Tunnels: []TunnelStatus{},
+	return Status{Version: Version, Features: features, Build: Build(), Mode: mode, Stopped: true, Tunnels: []TunnelStatus{},
 		OpenVPN: ovpn.Available, Snakey: true, Home: HomeStatus{State: HomeOff, Policies: []router.Policy{}}}
 }
 
