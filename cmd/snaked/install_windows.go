@@ -284,22 +284,19 @@ func secureDir(dir string) error {
 	if why == nil {
 		if err := copyFiles(dir, fresh); err != nil {
 			os.RemoveAll(fresh)
-			return fmt.Errorf("copy %s: %w", dir, err)
+			return fmt.Errorf("copy %s; close programs that have a file in it open, or restart the computer, and try again: %w", dir, err)
 		}
 	}
-	// Windows moves no folder with an open file in it. A program that is
-	// just ending, or a virus scanner, lets go soon.
-	err = os.Rename(dir, aside)
-	for end := time.Now().Add(5 * time.Second); err != nil && time.Now().Before(end); err = os.Rename(dir, aside) {
-		time.Sleep(200 * time.Millisecond)
-	}
-	if err != nil {
+	if err := moveDir(dir, aside); err != nil {
 		os.RemoveAll(fresh)
 		return fmt.Errorf("%s is not safe to use (%v) and cannot be moved; close programs that have a file in it open, or restart the computer, and try again: %w", dir, cmp.Or(why, errOpened), err)
 	}
-	if err := os.Rename(fresh, dir); err != nil {
+	if err := moveDir(fresh, dir); err != nil {
+		if back := moveDir(aside, dir); back != nil {
+			return fmt.Errorf("%w; the folder is now %s, its copy %s: %v", err, aside, fresh, back)
+		}
 		os.RemoveAll(fresh)
-		return errors.Join(err, os.Rename(aside, dir))
+		return err
 	}
 	if why != nil {
 		fmt.Fprintf(os.Stderr, "snaked: %s is not used: %v; it is now %s\n", dir, why, aside)
@@ -307,6 +304,16 @@ func secureDir(dir string) error {
 		fmt.Fprintf(os.Stderr, "snaked: %s holds tunnel keys and is open to others; remove it: %v\n", aside, err)
 	}
 	return nil
+}
+
+// moveDir renames a folder. Windows moves none with an open file in it;
+// a program that is just ending, or a virus scanner, lets go soon.
+func moveDir(from, to string) error {
+	err := os.Rename(from, to)
+	for end := time.Now().Add(5 * time.Second); err != nil && time.Now().Before(end); err = os.Rename(from, to) {
+		time.Sleep(200 * time.Millisecond)
+	}
+	return err
 }
 
 var errOpened = errors.New("others were let in")
