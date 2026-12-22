@@ -123,6 +123,13 @@ type Engine struct {
 	// pause: see Pause.
 	pause Pause
 
+	// health: see SetHealth. use is when each tunnel was last used, and
+	// lastUse when any was.
+	health  map[string]Health
+	useMu   sync.Mutex
+	use     map[string]Use
+	lastUse time.Time
+
 	names *names
 	// devNames are names learned from lookups of the snakey server's
 	// devices, one cache per device. They are kept apart so that a
@@ -612,10 +619,13 @@ func (e *Engine) plan(f decide.Flow) route {
 					}
 				}
 				r.skipped = append(r.skipped, id+" "+why)
+			case e.wrongCountryLocked(v, id, t) != "":
+				r.skipped = append(r.skipped, id+" "+e.wrongCountryLocked(v, id, t))
 			default:
 				r.tuns = append(r.tuns, namedTunnel{id, t})
 			}
 		}
+		e.downLastLocked(v, r.tuns)
 		r.thenDirect = !v.KillSwitch && !hold
 		r.hold = hold
 		if v.Via != "" {
@@ -711,6 +721,7 @@ func (e *Engine) dialUsual(ctx context.Context, r route, network string, dst net
 		dctx, cancel := context.WithTimeout(ctx, e.DialTimeout)
 		c, err := nt.t.DialContext(dctx, network, dst.String())
 		cancel()
+		e.noteUse(nt.id, err)
 		if err == nil {
 			return c, nt.id, nil
 		}
@@ -1211,9 +1222,11 @@ func (e *Engine) resolve(app config.App, server netip.AddrPort, network string, 
 		if resp = e.exchange(network, q, func(ctx context.Context) (net.Conn, error) {
 			return nt.t.DialContext(ctx, network, target.String())
 		}); resp != nil {
+			e.noteUse(nt.id, nil)
 			via = nt.id
 			break
 		}
+		e.noteUse(nt.id, context.DeadlineExceeded)
 	}
 	if app.Device != "" && e.isClient(server.Addr()) {
 		return nil // since the check above

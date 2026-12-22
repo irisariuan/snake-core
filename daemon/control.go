@@ -117,6 +117,7 @@ func controlled(h http.Handler) http.Handler {
 		"POST /v1/pause",
 		"POST /v1/resume",
 		"POST /v1/tunnels/{id}/restart",
+		"POST /v1/tunnels/{id}/check",
 		"GET /v1/server",
 		"PUT /v1/server",
 		"GET /v1/server/pair",

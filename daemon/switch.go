@@ -143,6 +143,7 @@ func (s *Switch) Start() error {
 	go WatchSleep(ctx, 2*time.Second, 10*time.Second, d.Woke)
 	go d.WatchHome(ctx)
 	go d.WatchASN(ctx)
+	go d.WatchHealth(ctx)
 	go d.WatchNetwork(ctx, 3*time.Second)
 	go func() {
 		select {

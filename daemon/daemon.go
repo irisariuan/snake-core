@@ -112,6 +112,8 @@ type Daemon struct {
 	// (zero: until further notice); see engine.SetWaiting. While one
 	// waits, its policies never go out directly.
 	waiting map[string]time.Time
+	// health is what the checks of the tunnels found, by id (health.go).
+	health map[string]healthOf
 
 	// asn are the address lists for asn: rules (asn.go).
 	asn asnLists
@@ -727,6 +729,9 @@ type TunnelStatus struct {
 	LastHandshake *time.Time `json:"last_handshake,omitempty"`
 	Rx            uint64     `json:"rx"`
 	Tx            uint64     `json:"tx"`
+	// Health is what the checks found (health.go); absent before the
+	// first one.
+	Health *TunnelHealth `json:"health,omitempty"`
 }
 
 // Status is the daemon's state.
@@ -851,6 +856,9 @@ func (d *Daemon) Status() Status {
 			ts.Rx, ts.Tx, seen = tun.counters()
 			if !seen.IsZero() {
 				ts.LastHandshake = &seen
+			}
+			if h := d.healthOfLocked(t.ID, tun); !h.Checked.IsZero() {
+				ts.Health = &h
 			}
 		}
 		s.Tunnels = append(s.Tunnels, ts)
@@ -1154,6 +1162,7 @@ func (d *Daemon) renewLocked() {
 		}
 		d.eng.SetWaiting(maps.Clone(d.waiting))
 	}
+	d.recheckLocked()
 	// Another network: it may be home, or no longer home.
 	d.forgetRouterLocked()
 	d.eng.SetHome("", nil)
