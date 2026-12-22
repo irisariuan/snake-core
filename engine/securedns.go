@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"mime"
 	"net"
 	"net/http"
@@ -65,7 +66,7 @@ func (s *secureDNS) keep(tunnels map[string]Tunnel) {
 	for k, c := range s.clients {
 		if !run[k.tun] {
 			delete(s.clients, k)
-			c.closeBefore(time.Now())
+			c.closeUpTo(math.MaxUint64)
 		}
 	}
 }
@@ -110,23 +111,27 @@ type secureClient struct {
 	quiet time.Duration
 	ask   func(ctx context.Context, q []byte) ([]byte, error)
 
-	mu    sync.Mutex
-	conns map[*heardConn]bool
-	used  time.Time
-	heard atomic.Int64 // when the server last sent something
+	mu     sync.Mutex
+	conns  map[*heardConn]bool
+	opened uint64 // connections so far
+	used   time.Time
+	// heard counts what the server sent. What came first is told by
+	// numbers, not by the time: a lookup can begin and the last one end
+	// within one tick of a coarse clock (Windows).
+	heard atomic.Uint64
 }
 
 // heardConn is a connection that notes when it brought something.
 type heardConn struct {
 	net.Conn
 	c      *secureClient
-	opened time.Time
+	number uint64
 }
 
 func (h *heardConn) Read(b []byte) (int, error) {
 	n, err := h.Conn.Read(b)
 	if n > 0 {
-		h.c.heard.Store(time.Now().UnixNano())
+		h.c.heard.Add(1)
 	}
 	return n, err
 }
@@ -147,19 +152,21 @@ func (c *secureClient) dial(ctx context.Context) (net.Conn, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", errNotReached, err)
 	}
-	h := &heardConn{Conn: n, c: c, opened: time.Now()}
+	h := &heardConn{Conn: n, c: c}
 	c.mu.Lock()
+	c.opened++
+	h.number = c.opened
 	c.conns[h] = true
 	c.mu.Unlock()
 	return h, nil
 }
 
-// closeBefore closes the connections opened before t.
-func (c *secureClient) closeBefore(t time.Time) {
+// closeUpTo closes the first n connections.
+func (c *secureClient) closeUpTo(n uint64) {
 	c.mu.Lock()
 	var old []*heardConn
 	for h := range c.conns {
-		if h.opened.Before(t) {
+		if h.number <= n {
 			old = append(old, h)
 		}
 	}
@@ -191,13 +198,14 @@ func (c *secureClient) exchange(ctx context.Context, q []byte) ([]byte, error) {
 	}
 	ctx, cancel := context.WithTimeout(ctx, secureWait)
 	defer cancel()
-	start := time.Now()
 	c.mu.Lock()
-	c.used = start
+	c.used = time.Now()
+	opened := c.opened
 	c.mu.Unlock()
+	heard := c.heard.Load()
 	dead := time.AfterFunc(c.quiet, func() {
-		if c.heard.Load() < start.UnixNano() {
-			c.closeBefore(start)
+		if c.heard.Load() == heard {
+			c.closeUpTo(opened)
 		}
 	})
 	resp, err := c.ask(ctx, q)
