@@ -104,6 +104,9 @@ func CopyPolicies(cfg *config.Config, routerKey string, copies []router.CopyPoli
 		if l.BlockQUIC {
 			p.Leak.BlockQUIC = config.Ptr(true)
 		}
+		if l.WebRTC == "track" {
+			p.Leak.WebRTC = config.Ptr(true)
+		}
 		if l.IPv6 == config.LeakIPv6Block {
 			p.Leak.IPv6 = config.LeakIPv6Block
 		}

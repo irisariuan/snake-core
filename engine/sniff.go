@@ -55,7 +55,8 @@ type sniffed struct {
 	noIPv6 refusal
 }
 
-// quicFlow is a QUIC connection by its two ends. With no src, it is the
+// quicFlow is a QUIC connection (or a flow of a call, webrtc.go) by its two
+// ends. With no src, it is the
 // latest one of a program to dst: a program may change its own port while
 // it is connected.
 type quicFlow struct {

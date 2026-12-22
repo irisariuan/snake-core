@@ -294,6 +294,10 @@ type Leak struct {
 	// in the global settings.
 	DoHCanary *bool `json:"doh_canary,omitempty"`
 	BlockQUIC *bool `json:"block_quic,omitempty"` // refuse QUIC (UDP 443): browsers fall back to TCP
+	// WebRTC has the calls (WebRTC) an app begins while it is connected
+	// to the policy's sites go the policy's way, though no rule names where
+	// they go.
+	WebRTC *bool `json:"webrtc,omitempty"`
 	// IPv6 is LeakIPv6Tunnel (through the tunnel where it can carry it)
 	// or LeakIPv6Block (refuse every IPv6 connection); "" inherits.
 	IPv6 string `json:"ipv6,omitempty"`
@@ -439,6 +443,7 @@ func (l Leak) Over(base Leak) Leak {
 		BlockDoT:  over(l.BlockDoT, base.BlockDoT),
 		BlockDoH:  over(l.BlockDoH, base.BlockDoH),
 		BlockQUIC: over(l.BlockQUIC, base.BlockQUIC),
+		WebRTC:    over(l.WebRTC, base.WebRTC),
 		IPv6:      over(l.IPv6, base.IPv6),
 	}
 }

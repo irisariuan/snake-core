@@ -142,6 +142,8 @@ type Engine struct {
 	// sniffed is what is remembered of connections that said their own
 	// name (sniff.go).
 	sniffed sniffed
+	// calls is which policy carries an app's calls (webrtc.go).
+	calls calls
 	// held are blocked connections left open (hold.go).
 	held held
 
@@ -891,7 +893,11 @@ func (e *Engine) tcp(app config.App, chain []string, dst netip.AddrPort, accept 
 		}
 		accept, reject = func() (net.Conn, error) { return in, nil }, func() { in.Close() }
 	}
-	r := e.planWait(decide.Flow{App: app, Names: chain, Dst: dst.Addr(), Network: "tcp", Port: dst.Port()})
+	f := decide.Flow{App: app, Names: chain, Dst: dst.Addr(), Network: "tcp", Port: dst.Port()}
+	if turnPort(dst.Port()) {
+		f.As = e.callPolicy(f)
+	}
+	r := e.planWait(f)
 	rec := Record{Time: time.Now(), Network: "tcp", App: app, Dst: dst.String(), Verdict: r.v, Via: r.via, Elsewhere: r.elsewhere}
 	if len(chain) > 0 {
 		rec.Name = chain[0]
@@ -954,6 +960,7 @@ func (e *Engine) tcp(app config.App, chain []string, dst netip.AddrPort, accept 
 	}
 	seq := e.record(rec)
 	defer e.sessions.Opened(app.Device, chain, dst.Addr()).Close()
+	defer e.calls.opened(app, r.v)()
 	// The program's side is watched for what it sends, the outside for
 	// a first answer.
 	w := &answerWatch{e: e, seq: seq}
@@ -1098,7 +1105,11 @@ func (e *Engine) UDP(src, dst netip.AddrPort, in net.Conn) {
 		chain, in, ended = e.sniffUDP(app, src, dst, in)
 		defer ended()
 	}
-	r := e.planWait(decide.Flow{App: app, Names: chain, Dst: dst.Addr(), Network: "udp", Port: dst.Port()})
+	f := decide.Flow{App: app, Names: chain, Dst: dst.Addr(), Network: "udp", Port: dst.Port()}
+	var over func()
+	f.As, in, over = e.callAs(f, src, in)
+	defer over()
+	r := e.planWait(f)
 	rec := Record{Time: time.Now(), Network: "udp", App: app, Dst: dst.String(), Verdict: r.v, Via: r.via, Elsewhere: r.elsewhere}
 	if len(chain) > 0 {
 		rec.Name = chain[0]
@@ -1125,6 +1136,7 @@ func (e *Engine) UDP(src, dst netip.AddrPort, in net.Conn) {
 	}
 	e.record(rec)
 	defer e.sessions.Opened(app.Device, chain, dst.Addr()).Close()
+	defer e.calls.opened(app, r.v)()
 	e.relayUDP(in, out)
 }
 
