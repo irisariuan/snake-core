@@ -103,6 +103,9 @@ func install(args []string) error {
 		}
 	}
 	if err := secureDir(dataDir()); err != nil {
+		if old != nil {
+			old.Start()
+		}
 		return err
 	}
 	if err := installOpenVPN(self); err != nil {
@@ -233,23 +236,92 @@ func replace(from, to string) error {
 	}
 }
 
-// secureDir creates a folder only the system and administrators can
-// open: the configuration in it holds tunnel keys, and %ProgramData%
-// lets every user read new folders otherwise.
+// adminsOnly: owned by the administrators, and only they and the system
+// get in, also to what is made inside.
+const adminsOnly = "O:BAD:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)"
+
+// secureDir makes sure of a folder only the system and administrators
+// can open: the configuration in it holds tunnel keys, and installers
+// are run from it. %ProgramData% lets every user make new folders, and
+// a folder's owner can always open it up again (WRITE_DAC comes with
+// owning it), so one that somebody else made is not used, nor what is
+// in it: it is moved aside.
 func secureDir(dir string) error {
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
-	}
-	sd, err := windows.SecurityDescriptorFromString("D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)")
+	sd, err := windows.SecurityDescriptorFromString(adminsOnly)
 	if err != nil {
 		return err
+	}
+	p, err := windows.UTF16PtrFromString(dir)
+	if err != nil {
+		return err
+	}
+	// Made with its permissions, so there is no moment without them.
+	sa := &windows.SecurityAttributes{SecurityDescriptor: sd}
+	sa.Length = uint32(unsafe.Sizeof(*sa))
+	err = windows.CreateDirectory(p, sa)
+	if !errors.Is(err, windows.ERROR_ALREADY_EXISTS) {
+		return err
+	}
+	why := foreign(p)
+	if why == nil {
+		return nil
+	}
+	aside := dir + time.Now().Format(".2006-01-02-150405.old")
+	fmt.Fprintf(os.Stderr, "snaked: %s is not used: %v; it is now %s\n", dir, why, aside)
+	if err := os.Rename(dir, aside); err != nil {
+		return fmt.Errorf("%s is not safe to use (%v) and cannot be moved: %w", dir, why, err)
+	}
+	return windows.CreateDirectory(p, sa) // fails if it is there again
+}
+
+// foreign says why a folder is not one that only the system and
+// administrators could have made and changed; nil when it is.
+func foreign(dir *uint16) error {
+	h, err := windows.CreateFile(dir, windows.READ_CONTROL|windows.FILE_READ_ATTRIBUTES,
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, nil, windows.OPEN_EXISTING,
+		windows.FILE_FLAG_BACKUP_SEMANTICS|windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
+	if err != nil {
+		return err
+	}
+	defer windows.CloseHandle(h)
+	var info windows.ByHandleFileInformation
+	if err := windows.GetFileInformationByHandle(h, &info); err != nil {
+		return err
+	}
+	if info.FileAttributes&windows.FILE_ATTRIBUTE_DIRECTORY == 0 || info.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+		return errors.New("it is a file or a link")
+	}
+	sd, err := windows.GetSecurityInfo(h, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION)
+	if err != nil {
+		return err
+	}
+	admin := func(sid *windows.SID) bool {
+		return sid.IsWellKnown(windows.WinLocalSystemSid) || sid.IsWellKnown(windows.WinBuiltinAdministratorsSid)
+	}
+	owner, _, err := sd.Owner()
+	if err != nil {
+		return err
+	}
+	if owner == nil || !admin(owner) {
+		return errors.New("an ordinary user made it")
 	}
 	dacl, _, err := sd.DACL()
 	if err != nil {
 		return err
 	}
-	return windows.SetNamedSecurityInfo(dir, windows.SE_FILE_OBJECT,
-		windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION, nil, nil, dacl, nil)
+	if dacl == nil {
+		return errors.New("everyone may open it")
+	}
+	for i := range uint32(dacl.AceCount) {
+		var ace *windows.ACCESS_ALLOWED_ACE
+		if err := windows.GetAce(dacl, i, &ace); err != nil {
+			return err
+		}
+		if ace.Header.AceType != windows.ACCESS_ALLOWED_ACE_TYPE || !admin((*windows.SID)(unsafe.Pointer(&ace.SidStart))) {
+			return errors.New("others than administrators may open it")
+		}
+	}
+	return nil
 }
 
 func sameFile(a, b string) bool {
