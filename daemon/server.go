@@ -76,7 +76,7 @@ func (d *Daemon) newServer() {
 		gopt.Forwarder = d.fwd.Part("gateway")
 	}
 	d.gw = gateway.New(gopt)
-	oo := ovpnsrv.Options{Dir: filepath.Join(filepath.Dir(d.path), "openvpn"), RunDir: ovpnRunDir(), DNS: platform.DNS4, Logf: d.logf}
+	oo := ovpnsrv.Options{Dir: filepath.Join(filepath.Dir(d.path), "openvpn"), RunDir: ovpnRunDir(), DNS: platform.DNS4, Mark: d.sys.Mark(), Logf: d.logf}
 	if d.fwd != nil {
 		oo.Forward = d.fwd.Part("openvpn").Forward
 	}
