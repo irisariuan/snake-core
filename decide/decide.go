@@ -88,6 +88,7 @@ type dest struct {
 	set    *match.Set
 	nets   []netRule // include cidr/asn
 	drops  []netRule // drop:cidr / drop:asn
+	excl   []netRule // !address
 	// routes: there are destinations to route. Without any, a policy
 	// with apps takes the whole app.
 	routes bool
@@ -96,6 +97,10 @@ type dest struct {
 // newDest compiles destination rules.
 func newDest(prefix string, domains []string, asns []int, cidrs []string, asn ASNPrefixes) dest {
 	d := dest{prefix: prefix}
+	domains, excl, _ := config.SplitExcluded(domains)
+	for _, pfx := range excl {
+		d.excl = append(d.excl, netRule{pfx, "!" + pfx.String()})
+	}
 	d.set, _ = match.Compile(domains)
 	for _, s := range cidrs {
 		if pfx, err := config.ParsePrefix(s); err == nil {
@@ -303,7 +308,7 @@ func (p *policy) dests(a config.App, out []*dest) (_ []*dest, plain bool) {
 		}
 	}
 	// Exclusions for every app hold for an app's own sites too.
-	if !p.base && len(p.apps) == 0 && len(out) > 0 && len(p.set.Exclude) > 0 {
+	if !p.base && len(p.apps) == 0 && len(out) > 0 && len(p.set.Exclude)+len(p.excl) > 0 {
 		out = append(out, &p.dest)
 	}
 	return out, plain
@@ -331,6 +336,9 @@ func matchDests(ds []*dest, f Flow) (string, found) {
 			r = d.set.MatchAny(f.Names...)
 		}
 		if r.Excluded != "" {
+			return "", foundLeave
+		}
+		if _, ok := inNets(d.excl, f.Dst); ok {
 			return "", foundLeave
 		}
 		res = append(res, r)
