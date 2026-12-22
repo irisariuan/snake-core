@@ -339,29 +339,26 @@ func (g *Gateway) Device(a netip.Addr) (string, bool) {
 	return "", false
 }
 
-// Running tells whether gateway mode runs.
-func (g *Gateway) Running() bool { return g.v.Load() != nil }
-
 // Stranger tells whether a source address may not use this computer
 // while gateway mode runs: neither this computer's own nor on the
 // devices' network (forwarded from elsewhere). Containers and virtual
 // machines that reach the capture through NAT carry this computer's
-// address.
-func (g *Gateway) Stranger(a netip.Addr) bool {
+// address. running: gateway mode runs (else nobody is a stranger).
+func (g *Gateway) Stranger(a netip.Addr) (stranger, running bool) {
 	v := g.v.Load()
 	if v == nil {
-		return false
+		return false, false
 	}
 	a = a.Unmap()
 	if v.own[a] {
-		return false
+		return false, true
 	}
 	for _, p := range v.lan {
 		if p.Contains(a) {
-			return false
+			return false, true
 		}
 	}
-	return true
+	return true, true
 }
 
 // Status is gateway mode's state.

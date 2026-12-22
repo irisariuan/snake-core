@@ -109,10 +109,11 @@ func (d *Daemon) newServer() {
 		local = l.Local
 	}
 	d.eng.SetStrangers(func(a netip.Addr) bool {
-		if gw.Running() {
-			return gw.Stranger(a) && !ov.Has(a)
+		stranger, running := gw.Stranger(a)
+		if !running {
+			stranger = !local(a)
 		}
-		return !local(a) && !ov.Has(a)
+		return stranger && !ov.Has(a)
 	})
 }
 
