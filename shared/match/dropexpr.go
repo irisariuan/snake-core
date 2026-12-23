@@ -107,9 +107,8 @@ func normalizeDropExpr(s string) string {
 // parseDropExpr parses the expression text of the drop: rule raw.
 func parseDropExpr(raw, text string) (Pattern, error) {
 	p := Pattern{Raw: raw, Drop: true, Kind: Expression}
-	// Lines are joined with a space: a comma left out at a line's end is an
-	// error, not one long name.
-	x := &exprParser{s: strings.Join(strings.Fields(text), " ")}
+	// Fields: spaces of other kinds, as in rules from web pages.
+	x := &exprParser{s: strings.Join(strings.Fields(joinLines(text)), " ")}
 	var err error
 	if p.expr, err = x.expr(); err != nil {
 		return p, err

@@ -346,13 +346,26 @@ func Check(text string, o Options) Result {
 	// Rules over several lines: their lines are no rules of their own,
 	// so a repeated one ("else:drop:(") says nothing.
 	inRule, blocks := map[int]bool{}, map[int]bool{}
-	for _, g := range match.Group(sites) {
-		lines := siteLine[g.First : g.First+strings.Count(g.Text, "\n")+1]
-		if len(lines) > 1 {
+	groups := match.Group(sites)
+	linesOf := func(g match.Logical) []int {
+		return siteLine[g.First : g.First+strings.Count(g.Text, "\n")+1]
+	}
+	for _, g := range groups {
+		if lines := linesOf(g); len(lines) > 1 {
 			drop := isDrop(g.Text)
 			for _, i := range lines {
 				inRule[i], blocks[i] = true, drop
 			}
+		}
+	}
+	for i, j := range dupOf {
+		if inRule[i] || inRule[j] {
+			res.Lines[i].Warning = ""
+		}
+	}
+	for _, g := range groups {
+		if lines := linesOf(g); len(lines) > 1 {
+			drop := isDrop(g.Text)
 			// Lines for addresses and apps are kept apart from the sites.
 			for i := lines[0]; drop && i < lines[len(lines)-1]; i++ {
 				if ln := &res.Lines[i]; ln.Kind != Blank && ln.Kind != Note && !inRule[i] {
@@ -369,15 +382,13 @@ func Check(text string, o Options) Result {
 			continue
 		}
 		lines := siteLine[st.Line:]
+		if g := st.Route.Glued; g != "" {
+			res.Lines[lines[0]].Warning = g
+		}
 		for _, b := range st.Route.Branches() {
 			if note := optsNote(b.Opts); note != "" && res.Lines[lines[0]].Warning == "" {
 				res.Lines[lines[0]].Warning = note
 			}
-		}
-	}
-	for i, j := range dupOf {
-		if inRule[i] || inRule[j] {
-			res.Lines[i].Warning = ""
 		}
 	}
 	if !slices.ContainsFunc(plain, func(i int) bool { return !blocks[i] }) {

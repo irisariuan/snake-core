@@ -353,7 +353,7 @@ func TestDropExpression(t *testing.T) {
 		"drop:or(a.example, b.example)":                     {0, "missing after or", ""},
 		"app[tag=x]:drop:or:(\nasn:5":                       {0, "one line", ""},
 		"drop:a.example, b.example":                         {0, "drop:or:(", ""},
-		"x.example\ndrop:or:(\na.example\nb.example\n)":     {1, "expected , or )", ""},
+		"x.example\ndrop:or:(\na.example b.example\n)":      {1, "expected , or )", ""},
 		"or:(a.example, b.example)":                         {0, "route:or:(", ""},
 		"drop:or:(a.example\nasn:1\n)":                      {1, "above or below", ""},
 		"drop:or:(\na.example\napp[tag=s]:b.com\n)":         {2, "above or below", ""},
@@ -481,5 +481,21 @@ func TestOptionTable(t *testing.T) {
 				t.Errorf("%s is refused", opts)
 			}
 		}
+	}
+}
+
+func TestGluedRoute(t *testing.T) {
+	r := Check("x.example\nroute:or:(\na.example\nlocalhost\n)", Options{Mode: ModeSites, Cursor: -1})
+	if r.Errors != 0 || r.Warnings != 1 || !strings.Contains(r.Lines[1].Warning, "top-level") {
+		t.Errorf("%+v", r)
+	}
+	// Its first line stands in an earlier rule too.
+	r = Check("route:or:(\nq.example\nr.example\n)\nroute:or:(\nb.example\nlocalhost\n)", Options{Mode: ModeSites, Cursor: -1})
+	if r.Errors != 0 || r.Warnings != 1 || !strings.Contains(r.Lines[4].Warning, "top-level") {
+		t.Errorf("%+v", r)
+	}
+	r = Check("drop[share=kids]:or:(\na.example\n)\ndrop[share=kids]:or:(\nb.example\n)", Options{Mode: ModeSites, Cursor: -1})
+	if r.Warnings != 2 || !strings.Contains(r.Lines[3].Warning, "share=") {
+		t.Errorf("%+v", r)
 	}
 }
