@@ -60,10 +60,36 @@ func TestMITMCalls(t *testing.T) {
 	if s := status(callAt(t, http.DefaultClient, "GET", far.URL+"/v1/mitm", "")); !s.On || s.CA == nil || *s.CA != first.Info || s.Problem != "" {
 		t.Fatalf("%+v", s)
 	}
-	if second := authority(callAt(t, http.DefaultClient, "POST", far.URL+"/v1/mitm/ca", "")); bytes.Equal(second.DER, first.DER) {
+	if second := authority(call("POST", "/v1/mitm/ca", "")); bytes.Equal(second.DER, first.DER) {
 		t.Fatal("the same one")
 	}
-	status(callAt(t, http.DefaultClient, "DELETE", far.URL+"/v1/mitm/passed", ""))
+	status(call("DELETE", "/v1/mitm/passed", ""))
+	for _, c := range [][2]string{{"POST", "/ca"}, {"DELETE", "/passed"}} {
+		if code, b := callAt(t, http.DefaultClient, c[0], far.URL+"/v1/mitm"+c[1], ""); code != http.StatusForbidden {
+			t.Fatalf("%v: %d %s", c, code, b)
+		}
+	}
+	// Its settings are only changed here; the others may be from there too.
+	save := func(change func(*config.Config)) (int, string) {
+		t.Helper()
+		_, b := callAt(t, http.DefaultClient, "GET", far.URL+"/v1/config", "")
+		var now struct {
+			config.Config
+			Revision string `json:"revision"`
+		}
+		if err := json.Unmarshal([]byte(b), &now); err != nil {
+			t.Fatal(err)
+		}
+		change(&now.Config)
+		sent, _ := json.Marshal(now.Config)
+		return callAt(t, http.DefaultClient, "PUT", far.URL+"/v1/config?revision="+now.Revision, string(sent))
+	}
+	if code, b := save(func(c *config.Config) { c.MITM.Domains = []string{"*"} }); code != http.StatusForbidden || !strings.Contains(b, "on the computer itself") {
+		t.Fatalf("%d %s", code, b)
+	}
+	if code, b := save(func(c *config.Config) { c.SniffSNI = true }); code == http.StatusForbidden {
+		t.Fatalf("%d %s", code, b)
+	}
 
 	// While nothing is routed (phones), from the same files.
 	cfg.Save(d.path)

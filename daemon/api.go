@@ -158,6 +158,10 @@ func handler(d api) http.Handler {
 			return
 		}
 		made := ""
+		if fromController(r) && setsMITM(d.Config(), cfg) {
+			fail(w, http.StatusForbidden, "HTTPS interception can only be changed on the computer itself")
+			return
+		}
 		switch {
 		case rev == "":
 			err = d.SetConfig(cfg)

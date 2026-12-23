@@ -7,10 +7,12 @@ import (
 	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/hex"
 	"io"
 	"math/big"
 	"net"
 	"net/netip"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -322,4 +324,41 @@ func TestResolverOfSite(t *testing.T) {
 	if r.e.askFor(config.App{}, "video.example") != nil {
 		t.Error("the resolver of another network is asked")
 	}
+}
+
+// A hello may arrive without the part that names the site: the name it was
+// looked up by counts, also when a made-up ECH extension is in the rest.
+func TestQUICHelloWithoutItsName(t *testing.T) {
+	r, _ := mitmRig(t, "www.netflix.com")
+	dst := netip.MustParseAddrPort("203.0.113.77:443")
+	for known, want := range map[string]bool{"www.netflix.com": true, "other.example": false} {
+		a, b := net.Pipe()
+		go b.Write(quicDatagram(t, "quic_ech_nameless.txt"))
+		_, no := r.e.refusesQUIC(config.App{}, []string{known}, dst, a)
+		if no != want {
+			t.Errorf("%s: refused %v", known, no)
+		}
+		a.Close()
+		b.Close()
+	}
+}
+
+// quicDatagram reads a file of comments and one datagram in hex.
+func quicDatagram(t *testing.T, file string) []byte {
+	t.Helper()
+	f, err := os.ReadFile("../sni/testdata/" + file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, l := range strings.Split(string(f), "\n") {
+		if l != "" && l[0] != '#' {
+			b, err := hex.DecodeString(l)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return b
+		}
+	}
+	t.Fatal("none")
+	return nil
 }
