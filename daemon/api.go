@@ -89,6 +89,8 @@ type api interface {
 	SetConfig(*config.Config) error
 	CheckHome(context.Context) HomeStatus
 	Copies(context.Context) (Copies, error)
+	CopiesWith(ctx context.Context, icons []int) (Copies, error)
+	Copied(id string) (Copies, error)
 	Records() []engine.Record
 	Test(app config.App, name string, dst netip.Addr) (decide.Verdict, error)
 	Lookup(context.Context, Lookup) (dnslookup.Result, error)
@@ -224,23 +226,60 @@ func handler(d api) http.Handler {
 	})
 	// The policies the router of this network lets the device copy
 	// (GET), and those of them by name turned into policies of this
-	// device (POST {"names": [...]}; none: all). Nothing is saved: the
-	// app adds the policies through PUT /v1/config.
+	// device (POST {"names": [...], "id"}; no names: all). Nothing is
+	// saved: the app adds the policies through PUT /v1/config.
+	//
+	// Newer routers ask for icons first. An app that knows this asks
+	// with ?icons=1 and gets {"enter": 4}, the number of pairing icons to
+	// enter (without it the answer is an error whose words say to update
+	// the app). POST /v1/home/copies/icons {"icons": [...]} then gives
+	// the policies and their id, or "enter" again with a "problem"
+	// when the router refused these icons.
 	mux.HandleFunc("GET /v1/home/copies", func(w http.ResponseWriter, r *http.Request) {
 		c, err := d.Copies(r.Context())
-		if err != nil {
+		var need *router.NeedIcons
+		if err != nil && !(errors.As(err, &need) && r.URL.Query().Get("icons") == "1") {
+			fail(w, http.StatusBadGateway, err.Error())
+			return
+		}
+		writeJSON(w, c)
+	})
+	mux.HandleFunc("POST /v1/home/copies/icons", func(w http.ResponseWriter, r *http.Request) {
+		var q struct{ Icons []int }
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<12)).Decode(&q); err != nil {
+			fail(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		if len(q.Icons) == 0 {
+			fail(w, http.StatusBadRequest, "no icons")
+			return
+		}
+		c, err := d.CopiesWith(r.Context(), q.Icons)
+		var need *router.NeedIcons
+		if errors.As(err, &need) {
+			c.Problem = need.Text
+		} else if err != nil {
 			fail(w, http.StatusBadGateway, err.Error())
 			return
 		}
 		writeJSON(w, c)
 	})
 	mux.HandleFunc("POST /v1/home/copies", func(w http.ResponseWriter, r *http.Request) {
-		var q struct{ Names []string }
+		var q struct {
+			Names []string
+			ID    string
+		}
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&q); err != nil {
 			fail(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		c, err := d.Copies(r.Context())
+		var c Copies
+		var err error
+		if q.ID != "" {
+			c, err = d.Copied(q.ID)
+		} else {
+			c, err = d.Copies(r.Context())
+		}
 		if err != nil {
 			fail(w, http.StatusBadGateway, err.Error())
 			return

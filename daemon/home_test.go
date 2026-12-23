@@ -2,7 +2,9 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"net"
+	"net/http/httptest"
 	"net/netip"
 	"strings"
 	"testing"
@@ -273,6 +275,7 @@ func TestCopies(t *testing.T) {
 	if err != nil || got.Router != "Flat" || len(got.Policies) != 2 {
 		t.Fatalf("copies: %+v %v", got, err)
 	}
+	copiesWithIcons(t, d, f, cfg)
 	pols := CopyPolicies(cfg, got.Key, got.Policies)
 	if len(pols) != 2 || pols[0].ID != 8 || pols[1].ID != 9 || pols[0].Folder != "Flat" {
 		t.Fatalf("policies: %+v", pols)
@@ -294,4 +297,66 @@ func TestCopies(t *testing.T) {
 	if p := CopyPolicies(cfg, got.Key, got.Policies)[1]; p.Enabled || p.Action != config.ActionDirect {
 		t.Errorf("work without a way to the router: %+v", p)
 	}
+}
+
+// copiesWithIcons goes through the helper's API as an app does, at a
+// router that shows four icons.
+func copiesWithIcons(t *testing.T, d *Daemon, f *routertest.Fake, cfg *config.Config) {
+	t.Helper()
+	h := d.Handler()
+	call := func(method, path, body string) (int, Copies, string) {
+		rr := httptest.NewRecorder()
+		h.ServeHTTP(rr, httptest.NewRequest(method, path, strings.NewReader(body)))
+		var c Copies
+		json.Unmarshal(rr.Body.Bytes(), &c)
+		return rr.Code, c, rr.Body.String()
+	}
+	f.SetCopyIcons([]int{42, 62, 10, 52})
+	// An older app is told to update, with the router's words.
+	if code, _, body := call("GET", "/v1/home/copies", ""); code != 502 || !strings.Contains(body, "update the app") {
+		t.Fatalf("older app: %d %s", code, body)
+	}
+	if code, c, body := call("GET", "/v1/home/copies?icons=1", ""); code != 200 || c.Enter != 4 || c.Router != "Flat" || len(c.Policies) != 0 {
+		t.Fatalf("asked for the icons: %d %s", code, body)
+	}
+	if code, c, body := call("POST", "/v1/home/copies/icons", `{"icons":[1,2,3,4]}`); code != 200 || c.Enter != 4 || c.Problem == "" || c.ID != "" || len(c.Policies) != 0 {
+		t.Fatalf("wrong icons: %d %s", code, body)
+	}
+	// The icons go to the saved router only.
+	saved := cfg.Routers
+	cfg.Routers = nil
+	if code, _, body := call("POST", "/v1/home/copies/icons", `{"icons":[42,62,10,52]}`); code != 502 || !strings.Contains(body, "not saved") {
+		t.Fatalf("unsaved router: %d %s", code, body)
+	}
+	cfg.Routers = saved
+	code, c, body := call("POST", "/v1/home/copies/icons", `{"icons":[42,62,10,52]}`)
+	if code != 200 || c.Enter != 0 || c.ID == "" || len(c.Policies) != 2 {
+		t.Fatalf("right icons: %d %s", code, body)
+	}
+	// The router gives them once; the chosen ones come from what it gave.
+	if code, _, _ := call("POST", "/v1/home/copies", `{"names":["Work"]}`); code != 502 {
+		t.Errorf("without the id: %d", code)
+	}
+	if code, _, body := call("POST", "/v1/home/copies", `{"names":["Work"],"id":"`+c.ID+`"}`); code != 200 || !strings.Contains(body, `"Work"`) || strings.Contains(body, "Streaming") {
+		t.Errorf("copy: %d %s", code, body)
+	}
+	if code, _, body := call("POST", "/v1/home/copies", `{"names":["Work"],"id":"other"}`); code != 502 || !strings.Contains(body, "too long ago") {
+		t.Errorf("another id: %d %s", code, body)
+	}
+	// Closed meanwhile: the next icons are other ones.
+	if code, c, body := call("POST", "/v1/home/copies/icons", `{"icons":[42,62,10,52]}`); code != 200 || c.Enter != 4 || !strings.Contains(c.Problem, "copying is closed") {
+		t.Errorf("icons after copying closed: %d %s", code, body)
+	}
+	if code, _, body := call("GET", "/v1/home/copies?icons=1", ""); code != 502 || !strings.Contains(body, "copying is closed") {
+		t.Errorf("asked while closed: %d %s", code, body)
+	}
+	d.copied.forget("other")
+	if _, err := d.Copied(c.ID); err != nil {
+		t.Errorf("forgot newer policies: %v", err)
+	}
+	d.copied.forget(c.ID)
+	if _, err := d.Copied(c.ID); err == nil {
+		t.Error("policies kept after their time")
+	}
+	f.SetCopyIcons(nil)
 }

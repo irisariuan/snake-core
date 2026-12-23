@@ -102,6 +102,8 @@ func (o *Offline) CheckHome(context.Context) HomeStatus { return o.Status().Home
 func (o *Offline) Copies(context.Context) (Copies, error) {
 	return Copies{}, errors.New("routing is stopped")
 }
+func (o *Offline) CopiesWith(ctx context.Context, _ []int) (Copies, error) { return o.Copies(ctx) }
+func (o *Offline) Copied(string) (Copies, error)                           { return o.Copies(nil) }
 
 // Pause and Resume: nothing is routed, so there is nothing to pause.
 func (o *Offline) Pause(time.Duration) {}
