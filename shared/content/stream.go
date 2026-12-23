@@ -3,6 +3,8 @@ package content
 import (
 	"bytes"
 	"errors"
+	"unicode"
+	"unicode/utf8"
 )
 
 // ErrBlocked ends a message a block rule matched.
@@ -38,7 +40,10 @@ func (s *stage) write(p []byte, eof bool) error {
 	s.buf = append(s.buf, p...)
 	s.seen += len(p)
 	over := s.seen >= ScanLimit
-	limit := len(s.buf) - s.rule.hold
+	if s.rule.plain != nil {
+		s.low = lowerASCII(s.low[:0], s.buf)
+	}
+	limit := len(s.buf) - s.held()
 	if eof || over {
 		limit = len(s.buf)
 	}
@@ -47,10 +52,7 @@ func (s *stage) write(p []byte, eof bool) error {
 	}
 	pos := 0
 	var outb []byte
-	final := eof || over
-	if s.rule.plain != nil {
-		s.low = lowerASCII(s.low[:0], s.buf)
-	}
+	final := eof || over || !s.rule.Regex // a match of a plain text cannot become longer
 	for pos < limit {
 		loc := s.find(pos)
 		if loc == nil || pos+loc[0] >= limit {
@@ -105,33 +107,38 @@ type chain struct {
 // newChain builds the stages for rules; sink receives the result.
 func newChain(rules []*Rule, hit func(*Rule), sink func([]byte) error) *chain {
 	// Built from the last stage to the first: each one's output is the
-	// next one's input. eof is passed on by flush.
-	stages := make([]*stage, len(rules))
+	// next one's input.
+	stages := make([]func(p []byte, eof bool) error, len(rules))
+	next := sink
 	for i := len(rules) - 1; i >= 0; i-- {
-		st := &stage{rule: rules[i], hit: hit}
-		if i == len(rules)-1 {
-			st.out = sink
-		} else {
-			next := stages[i+1]
-			st.out = func(p []byte) error { return next.write(p, false) }
+		st := &stage{rule: rules[i], hit: hit, out: next}
+		stages[i] = st.write
+		if a := rules[i].Action; a != Block && a != Replace {
+			// It only counts: nothing waits for it.
+			on := next
+			st.out = func([]byte) error { return nil }
+			stages[i] = func(p []byte, eof bool) error {
+				_ = st.write(p, eof)
+				if len(p) == 0 {
+					return nil
+				}
+				err := on(p)
+				if err != nil {
+					_ = st.write(nil, true) // nothing follows: count what it still holds
+				}
+				return err
+			}
 		}
-		stages[i] = st
+		write := stages[i]
+		next = func(p []byte) error { return write(p, false) }
 	}
 	return &chain{first: func(p []byte, eof bool) error {
-		if len(stages) == 0 {
-			if len(p) == 0 {
-				return nil
-			}
-			return sink(p)
-		}
-		if err := stages[0].write(p, eof); err != nil {
+		if err := next(p); err != nil || !eof {
 			return err
 		}
-		if eof {
-			for _, st := range stages[1:] {
-				if err := st.write(nil, true); err != nil {
-					return err
-				}
+		for _, write := range stages { // what each one held back goes to the next
+			if err := write(nil, true); err != nil {
+				return err
 			}
 		}
 		return nil
@@ -140,6 +147,48 @@ func newChain(rules []*Rule, hit func(*Rule), sink func([]byte) error) *chain {
 
 func (c *chain) write(p []byte) error { return c.first(p, false) }
 func (c *chain) close() error         { return c.first(nil, true) }
+
+// held is how much of the end of buf may be the start of a match.
+func (s *stage) held() int {
+	switch {
+	case s.rule.Regex:
+		return s.rule.hold
+	case s.rule.plain == nil:
+		for i := max(0, len(s.buf)-s.rule.hold); i < len(s.buf); i++ {
+			if startsFold(s.buf[i:], s.rule.Pattern) {
+				return len(s.buf) - i
+			}
+		}
+		return 0
+	}
+	n := min(len(s.rule.plain)-1, len(s.low))
+	for n > 0 && !bytes.HasSuffix(s.low, s.rule.plain[:n]) {
+		n--
+	}
+	return n
+}
+
+// startsFold reports whether b, which may end within a letter, is the start
+// of pattern, without regard to case, but not all of it.
+func startsFold(b []byte, pattern string) bool {
+	for _, want := range pattern {
+		if !utf8.FullRune(b) {
+			return true
+		}
+		r, n := utf8.DecodeRune(b)
+		if r != want {
+			f := unicode.SimpleFold(want)
+			for f != want && f != r {
+				f = unicode.SimpleFold(f)
+			}
+			if f != r {
+				return false
+			}
+		}
+		b = b[n:]
+	}
+	return false
+}
 
 // find returns the next match at or after pos, relative to pos.
 func (s *stage) find(pos int) []int {

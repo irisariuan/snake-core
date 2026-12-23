@@ -1,6 +1,7 @@
 package content
 
 import (
+	"bufio"
 	"bytes"
 	"compress/flate"
 	"compress/gzip"
@@ -11,7 +12,6 @@ import (
 	"net/http"
 	"strings"
 	"sync"
-	"sync/atomic"
 )
 
 // textLike reports whether a Content-Type is text a rule can sensibly
@@ -39,8 +39,8 @@ func textLike(contentType string) bool {
 }
 
 // Decoder decompresses one more encoding (in lower case), besides gzip and
-// deflate; nil: not one it knows. It must not read from r before the first
-// Read (see Lazy): it is also asked with r nil.
+// deflate; nil: not one it knows. It is also asked with r nil, and must not
+// read from r before the first Read (see Lazy).
 type Decoder func(encoding string, r io.Reader) io.ReadCloser
 
 // Lazy opens a decoder at the first Read: decoders read their header when
@@ -56,7 +56,7 @@ func decoder(encoding string, r io.Reader, more Decoder) (rc io.ReadCloser, ok b
 	case "", "identity":
 		return io.NopCloser(r), true
 	case "gzip", "x-gzip":
-		return Lazy(func() (io.ReadCloser, error) { return gzip.NewReader(r) }), true
+		return &gzipReader{src: r}, true
 	case "deflate":
 		// "deflate" is the zlib format by the standard; some servers
 		// send the raw stream. The first byte tells them apart.
@@ -72,13 +72,83 @@ func decoder(encoding string, r io.Reader, more Decoder) (rc io.ReadCloser, ok b
 			return flate.NewReader(br), nil
 		}), true
 	}
-	if more != nil {
-		if rc := more(encoding, r); rc != nil {
-			return rc, true
-		}
+	if more != nil && more(encoding, nil) != nil {
+		return Lazy(func() (io.ReadCloser, error) {
+			pr := &peekReader{r: r}
+			if _, err := pr.peek(); err != nil {
+				return nil, err // io.EOF: an empty body, whatever it is said to be
+			}
+			return more(encoding, pr), nil
+		}), true
 	}
 	return nil, false
 }
+
+// gzipReader reads the members of a gzip body and, as browsers do, ignores
+// what follows them and is none. A body that was cut is not taken for that.
+type gzipReader struct {
+	src io.Reader
+	in  *lastErr // on src
+	br  *bufio.Reader
+	zr  *gzip.Reader
+	end bool // of a member
+	err error
+}
+
+func (g *gzipReader) Read(p []byte) (int, error) {
+	if g.err == nil && g.zr == nil {
+		g.in = &lastErr{r: g.src}
+		g.br = bufio.NewReader(g.in)
+		if g.zr, g.err = gzip.NewReader(g.br); g.err == nil {
+			g.zr.Multistream(false)
+		}
+	}
+	for g.err == nil {
+		if g.end {
+			g.end = false
+			g.next()
+			continue
+		}
+		var n int
+		if n, g.err = g.zr.Read(p); g.err == io.EOF {
+			g.end, g.err = true, nil // looked for only now that p is on its way
+		}
+		if n > 0 {
+			return n, nil
+		}
+	}
+	return 0, g.err
+}
+
+// next begins the next member, or ends the body.
+func (g *gzipReader) next() {
+	if g.zr.Reset(g.br) == nil {
+		g.zr.Multistream(false)
+		return
+	}
+	if g.in.err == nil { // more is to come: read, the connection stays usable
+		_, _ = io.CopyN(io.Discard, g.br, 64<<10)
+	}
+	if g.err = g.in.err; g.err == nil {
+		g.err = io.EOF
+	}
+}
+
+// lastErr remembers how reading r ended.
+type lastErr struct {
+	r   io.Reader
+	err error
+}
+
+func (l *lastErr) Read(p []byte) (int, error) {
+	n, err := l.r.Read(p)
+	if err != nil {
+		l.err = err
+	}
+	return n, err
+}
+
+func (g *gzipReader) Close() error { return nil }
 
 type lazyReader struct {
 	open func() (io.ReadCloser, error)
@@ -135,10 +205,13 @@ var bufs = sync.Pool{New: func() any { b := make([]byte, 16<<10); return &b }}
 
 // Plan is what to do with one body.
 type Plan struct {
-	// Edits: a rule replaces, so the body is rewritten and sent on
-	// decompressed. The caller drops the headers that no longer hold
-	// (Content-Encoding, Content-Length and so on).
-	Edits   bool
+	// Edits: the body is sent on decompressed, and rewritten if Replaces.
+	// The headers have to follow, see Headers.
+	Edits    bool
+	Replaces bool // a rule replaces
+	// through: the body goes through the rules on its way, because one
+	// replaces or blocks. Otherwise they get a copy.
+	through bool
 	rules   []*Rule
 	more    Decoder
 	capture *bytes.Buffer
@@ -158,7 +231,14 @@ func NewPlan(rules []*Rule, h http.Header, capture bool, more Decoder, hit func(
 	}
 	p := &Plan{rules: rules, more: more, hit: hit}
 	for _, r := range rules {
-		p.Edits = p.Edits || r.Action == Replace
+		p.Replaces = p.Replaces || r.Action == Replace
+		p.through = p.through || r.Action == Replace || r.Action == Block
+	}
+	switch strings.ToLower(strings.TrimSpace(h.Get("Content-Encoding"))) {
+	case "", "identity":
+		p.Edits = p.Replaces
+	default: // which of the compressed bytes hold a match is not known
+		p.Edits = p.through
 	}
 	if capture {
 		p.capture = &bytes.Buffer{}
@@ -180,12 +260,61 @@ func (p *Plan) keep(b []byte) {
 	}
 }
 
+// Headers changes the headers of an answer whose body the plan edits: those
+// that no longer hold go.
+func (p *Plan) Headers(h http.Header) {
+	for _, k := range []string{"Content-Encoding", "Content-Length", "Content-MD5", "Digest", "Accept-Ranges"} {
+		h.Del(k)
+	}
+	if p.Replaces {
+		// Nor is the changed answer to be kept once the rule is gone.
+		h.Del("ETag")
+		h.Del("Last-Modified")
+		h.Set("Cache-Control", "no-store")
+	} else if t := h.Get("ETag"); t != "" && !strings.HasPrefix(t, "W/") {
+		h.Set("ETag", "W/"+t) // the same content, but not the same bytes
+	}
+}
+
+// Ask changes the headers of a request so that the picked rules for the
+// body of its answer can apply.
+func Ask(rules []*Rule, req *http.Request) {
+	if req.Method != http.MethodGet {
+		return // in others, conditions guard what is stored at the site
+	}
+	h := req.Header
+	switch h.Get("Sec-Fetch-Dest") {
+	case "audio", "font", "image", "video":
+		return // no text
+	}
+	for _, r := range rules {
+		if r.Action != Replace && r.Action != Block {
+			continue
+		}
+		// A part of a compressed body cannot be read, and several parts come
+		// as one body that is no text. (One part is left: it may be of a
+		// video, and players insist on parts.)
+		if v := h.Get("Range"); strings.Contains(v, ",") {
+			h.Del("Range")
+			h.Del("If-Range")
+		} else if v != "" {
+			h.Set("Accept-Encoding", "identity")
+		}
+		if r.Action == Replace {
+			// Not what the app keeps of an earlier answer.
+			h.Del("If-None-Match")
+			h.Del("If-Modified-Since")
+		}
+	}
+}
+
 // Wrap returns the body to send on in place of body, which came with this
-// Content-Encoding: the decompressed, rewritten stream if the plan edits,
-// otherwise the original bytes, matched on their way through. A Read fails
-// with ErrBlocked once a rule blocks it. done is called once, at its end.
+// Content-Encoding. If a rule replaces or blocks, only what the rules let
+// through is read from it, and a Read fails with ErrBlocked where one blocks
+// it; otherwise the original bytes are, matched on their way. done is called
+// once, at its end.
 func (p *Plan) Wrap(body io.ReadCloser, encoding string, done func()) io.ReadCloser {
-	if p.Edits {
+	if p.through {
 		dec, _ := decoder(encoding, body, p.more)
 		e := &editBody{src: body, dec: dec, done: done}
 		e.chain = newChain(p.rules, p.hit, func(b []byte) error {
@@ -209,11 +338,7 @@ func (p *Plan) Wrap(body io.ReadCloser, encoding string, done func()) io.ReadClo
 		for {
 			n, err := dec.Read(buf)
 			if n > 0 {
-				if werr := ch.write(buf[:n]); werr != nil {
-					t.blocked.Store(true)
-					pr.CloseWithError(werr)
-					return
-				}
+				_ = ch.write(buf[:n]) // no rule blocks
 				if total += n; total >= ScanLimit && err == nil {
 					// Enough matched: the rest is not even decompressed.
 					_ = ch.close()
@@ -272,10 +397,9 @@ func (e *editBody) read(p []byte) (int, error) {
 			}
 		}
 		if err != nil {
-			if err == io.EOF {
-				if cerr := e.chain.close(); cerr != nil {
-					err = cerr
-				}
+			// Also if the body was cut: what is held back came, too.
+			if cerr := e.chain.close(); cerr != nil {
+				err = cerr
 			}
 			e.err = err
 		}
@@ -307,24 +431,15 @@ type tapBody struct {
 	finished chan struct{}
 	done     func()
 	ended    sync.Once
-	blocked  atomic.Bool
 }
 
 func (t *tapBody) Read(p []byte) (int, error) {
 	n, err := t.src.Read(p)
 	if n > 0 {
-		if _, werr := t.pw.Write(p[:n]); werr == ErrBlocked {
-			t.end()
-			return 0, ErrBlocked
-		}
+		_, _ = t.pw.Write(p[:n])
 	}
 	if err != nil {
-		// The matcher may be a chunk behind: its verdict on the last
-		// bytes decides whether they are passed on.
 		t.end()
-		if t.blocked.Load() {
-			return 0, ErrBlocked
-		}
 	}
 	return n, err
 }
