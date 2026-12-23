@@ -15,7 +15,9 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"github.com/irisariuan/snake-core/shared/snakeypair"
 	"github.com/irisariuan/snakey-protocol/snakey/pair"
+	"github.com/irisariuan/snakey-protocol/snakey/pair/pairterm"
 )
 
 // Managing computers over the local network: "snake control" lets
@@ -345,7 +347,7 @@ func joinComputer(where, name string, in io.Reader, stop <-chan os.Signal) error
 	defer cancel() // stopped meanwhile: the helper lets the other side go
 	joined := make(chan error, 1)
 	go func() {
-		joined <- callCtx(ctx, "", "POST", "/v1/computers/pair", map[string]any{"where": where, "name": name, "enter": true}, &j)
+		joined <- callCtx(ctx, "", "POST", "/v1/computers/pair", map[string]any{"where": where, "name": name, "colors": true}, &j)
 	}()
 	select {
 	case err := <-joined:
@@ -371,10 +373,10 @@ func joinComputer(where, name string, in io.Reader, stop <-chan os.Signal) error
 	enter := string(j.Enter) == "true"
 	asked := time.Now()
 	if enter {
-		fmt.Fprintln(say, "Type the names of the 7 icons the other computer shows, in order (they can be cut short).")
+		fmt.Fprintln(say, "Type the 5 icons the other computer shows, in order, each with its color:\nred key, blue router, … (or ? for all icons and their names)")
 		fmt.Fprint(say, "Icons: ")
 	} else {
-		fmt.Fprintln(say, "The other computer has an older version, so there is nothing to enter.")
+		fmt.Fprintln(say, "One side has an older version, or the connection was cut once, so there is nothing to enter.")
 		fmt.Fprintln(say, "Compare these icons with the ones it shows, in order:")
 		sayPairIcons(say, j.Icons)
 		fmt.Fprint(say, "Are they the same? [yes/no] ")
@@ -394,12 +396,21 @@ func joinComputer(where, name string, in io.Reader, stop <-chan os.Signal) error
 			}
 			var verdict any
 			if enter {
+				if strings.TrimSpace(l.text) == "?" {
+					pairterm.All(say)
+					fmt.Fprint(say, "Icons: ")
+					continue
+				}
 				icons, err := pair.ParseIcons(l.text)
 				if err != nil {
 					fmt.Fprintf(say, "%v\nIcons: ", err)
 					continue
 				}
-				verdict = map[string]any{"icons": icons}
+				entered := make([]snakeypair.ColorIcon, len(icons))
+				for i, c := range icons {
+					entered[i] = snakeypair.ColorIcon{N: c.Icon, Color: c.Color}
+				}
+				verdict = map[string]any{"entered": entered}
 			} else {
 				yes, ok := yesOrNo(l.text)
 				if !ok {

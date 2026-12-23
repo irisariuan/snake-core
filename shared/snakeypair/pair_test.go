@@ -12,13 +12,6 @@ import (
 	"github.com/irisariuan/snakey-protocol/snakey/pair"
 )
 
-func icons(st Status) (out []int) {
-	for _, i := range st.Enter {
-		out = append(out, i.N)
-	}
-	return out
-}
-
 func wait(t *testing.T, o WaitOptions, add AddDevice) *Waiting {
 	t.Helper()
 	o.Listen, o.Enter = "127.0.0.1:0", true
@@ -39,7 +32,7 @@ func TestNames(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = j.Answer(Verdict{Icons: icons(w.Status())})
+	_, err = j.Answer(Verdict{Entered: w.Status().Enter})
 	if want := "the server did not add this router: the router could not add the device: the list is full"; err == nil || err.Error() != want {
 		t.Errorf("got %v, want %s", err, want)
 	}
@@ -68,7 +61,7 @@ func TestDeviceGoesAway(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := j.Answer(Verdict{Icons: icons(w.Status())}); err == nil {
+		if _, err := j.Answer(Verdict{Entered: w.Status().Enter}); err == nil {
 			t.Fatal("paired over a closed connection")
 		}
 		w.Wait()
@@ -96,7 +89,7 @@ func TestJoinedConf(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p, err := j.Answer(Verdict{Icons: icons(w.Status())})
+	p, err := j.Answer(Verdict{Entered: w.Status().Enter})
 	if err != nil {
 		t.Fatal(err)
 	}

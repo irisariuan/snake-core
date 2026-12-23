@@ -667,7 +667,9 @@ func TestServerPair(t *testing.T) {
 func TestServerPairEnter(t *testing.T) {
 	h := startFake(t)
 	pairPoll = 5 * time.Millisecond
-	h.set(func() { h.enter = []map[string]any{{"n": 6, "name": "Key"}, {"n": 0, "name": "Fork"}} })
+	h.set(func() {
+		h.enter = []map[string]any{{"n": 6, "color": 0}, {"n": 0, "color": 3}, {"n": 1, "color": 2}, {"n": 6, "color": 1}, {"n": 8, "color": 4}}
+	})
 	older := func() {
 		h.pair["older"] = map[string]any{"from": "192.168.1.9:5", "icons": []map[string]any{{"n": 3, "name": "anchor"}}}
 	}
@@ -690,7 +692,7 @@ func TestServerPairEnter(t *testing.T) {
 	in.Close()
 	time.Sleep(50 * time.Millisecond)
 	h.set(end)
-	if err := <-done; err != nil || !strings.Contains(out.String(), "1. Key\n  2. Fork") || strings.Contains(out.String(), "same?") {
+	if err := <-done; err != nil || !strings.Contains(out.String(), "Red Key · Blue Fork · Green Gaze · Yellow Key · Purple Private Route") || strings.Contains(out.String(), "same?") {
 		t.Fatalf("%v\n%s", err, out)
 	}
 

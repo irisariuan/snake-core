@@ -29,7 +29,7 @@ import (
 //
 //	GET    /v1/control   -> {"on","port","controllers":[{"name","pin","added"}],"status"}
 //	PUT    /v1/control   {"on":true,"port":7446} -> the same; controllers are not changed
-//	POST   /v1/control/pair  {"name":"optional","enter":true} wait for a device by icons -> pairing
+//	POST   /v1/control/pair  {"name":"optional","colors":true} wait for a device by icons -> pairing
 //	GET    /v1/control/pair  the pairing in progress or last
 //	POST   /v1/control/pair/{id}/answer  {"match":true} an older device's icons -> pairing
 //	POST   /v1/control/pair/{id}/cancel  -> pairing

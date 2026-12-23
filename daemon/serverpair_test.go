@@ -205,18 +205,14 @@ func TestServerPairsDeviceByIcons(t *testing.T) {
 
 	// An app that shows icons to enter says so; the device's person enters
 	// them, and nobody answers here.
-	st = status("/v1/server/pair", `{"enter":true}`)
-	if len(st.Enter) != snakeypair.IconCount {
+	st = status("/v1/server/pair", `{"colors":true}`)
+	if len(st.Enter) != snakeypair.EntryCount {
 		t.Fatalf("no icons to enter: %+v", st)
 	}
 	if j, err = snakeypair.Join(ctx, d.pairListen, snakeypair.JoinOptions{Name: "watch", Enter: true}); err != nil {
 		t.Fatal(err)
 	}
-	var enter snakeypair.Verdict
-	for _, i := range st.Enter {
-		enter.Icons = append(enter.Icons, i.N)
-	}
-	if p, err := j.Answer(enter); err != nil || p.Listed != "watch" {
+	if p, err := j.Answer(snakeypair.Verdict{Entered: st.Enter}); err != nil || p.Listed != "watch" {
 		t.Fatalf("entered: %+v, %v", p, err)
 	}
 	waitState(snakeypair.StateDone)

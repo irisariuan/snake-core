@@ -26,8 +26,8 @@ import (
 //
 //	GET    /v1/computers         -> [{"id","name","addr","added"}]
 //	GET    /v1/computers/nearby  computers waiting for a device -> [{"name","addr"}]
-//	POST   /v1/computers/pair    {"where":"address or snake-control:…","name":"this device","enter":true} -> {"id","enter"} or {"id","icons"}, as /v1/snakey/pair/join
-//	POST   /v1/computers/pair/{id}/answer  {"icons":[…]} or {"match":true} -> the computer, or {"error"}
+//	POST   /v1/computers/pair    {"where":"address or snake-control:…","name":"this device","colors":true} -> {"id","enter"} or {"id","icons"}, as /v1/snakey/pair/join
+//	POST   /v1/computers/pair/{id}/answer  {"entered":[…]} or {"match":true} -> the computer, or {"error"}
 //	PUT    /v1/computers/{id}    {"name","addr"} (either) -> the computer
 //	DELETE /v1/computers/{id}    -> the list
 //	*      /v1/remote/{id}/…    the same call as /v1/… on that computer
