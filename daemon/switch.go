@@ -199,11 +199,13 @@ func (s *Switch) closeLocked() {
 // stoppedStatus is the status of a helper that is not routing.
 func (s *Switch) stoppedStatus() Status {
 	mode := config.ModeIsolated
+	var offered map[string][]string
 	if cfg, err := config.Load(s.path); err == nil {
 		mode = cfg.Mode
+		offered = readDirectStore(s.path + passesFile).offeredBy(cfg)
 	}
 	return Status{Version: Version, Features: features, Build: Build(), Mode: mode, Stopped: true, Tunnels: []TunnelStatus{},
-		OpenVPN: ovpn.Available, Snakey: true, Home: HomeStatus{State: HomeOff, Policies: []router.Policy{}}}
+		OpenVPN: ovpn.Available, Snakey: true, Home: HomeStatus{State: HomeOff, Policies: []router.Policy{}}, RouterPolicies: offered}
 }
 
 func (s *Switch) status() any {

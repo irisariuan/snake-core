@@ -791,6 +791,11 @@ type Status struct {
 	Interface string         `json:"interface"`
 	Tunnels   []TunnelStatus `json:"tunnels"`
 	Home      HomeStatus     `json:"home"`
+	// RouterPolicies are the names of the policies each saved router
+	// offers, by its key, as last seen on its network or through the
+	// tunnel to it. An empty list: it offers none. A router that is
+	// absent was not seen yet.
+	RouterPolicies map[string][]string `json:"router_policies,omitempty"`
 	// Directs are this device's own sessions with the far servers of
 	// router policies, on passes from the router (direct.go).
 	Directs []DirectStatus `json:"directs,omitempty"`
@@ -905,6 +910,7 @@ func (d *Daemon) Status() Status {
 		}
 		s.Tunnels = append(s.Tunnels, ts)
 	}
+	s.RouterPolicies = d.offeredBy(d.cfg)
 	s.Server = srv
 	s.Gateway = gws
 	dec := decide.New(d.cfg, d.asn.prefixes)
@@ -1210,9 +1216,10 @@ func (d *Daemon) renewLocked() {
 	d.kickHealth()
 	// Another network: it may be home, or no longer home.
 	d.forgetRouterLocked()
+	d.askAgain()
 	d.eng.NetworkChanged()
 	d.eng.SetHome("", nil)
-	if d.cfg.WatchesRouters() {
+	if d.cfg.RouterMatters() {
 		d.eng.AwaitHome()
 	}
 	d.eng.SetAwayDirect(nil)

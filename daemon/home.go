@@ -145,6 +145,7 @@ func (d *Daemon) CheckHome(ctx context.Context) HomeStatus {
 	d.mu.Unlock()
 	if same {
 		d.lookDirect(ctx, cfg, home, routes)
+		d.askAway(cfg, home)
 	}
 	st.Checked = time.Now()
 	d.mu.Lock()
@@ -280,7 +281,7 @@ func (d *Daemon) homeFor(cfg *config.Config, seen *seenRouter, problem string) (
 	}
 	st.State = HomeAt
 	st.Name, st.Group = saved.Name, saved.Group
-	d.rememberRouter(saved.Key, cl.Addr())
+	d.rememberRouter(saved.Key, cl.Addr(), h.Info.Policies)
 	st.Marking = marking
 
 	offered := map[string]router.Policy{}
