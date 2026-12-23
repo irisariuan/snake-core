@@ -377,6 +377,10 @@ func handler(d api) http.Handler {
 				fail(w, http.StatusConflict, err.Error())
 				return
 			}
+			if errors.Is(err, ErrMistake) {
+				fail(w, http.StatusInternalServerError, err.Error())
+				return
+			}
 		case <-time.After(300 * time.Millisecond):
 		}
 		writeJSON(w, d.Status())

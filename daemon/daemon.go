@@ -511,7 +511,7 @@ func (d *Daemon) openTunnels(cfg *config.Config, ids []string) {
 		go func() {
 			defer wg.Done()
 			began := time.Now()
-			tun, err := d.open(t)
+			tun, err := d.openAfter(nil, t)
 			if err != nil {
 				d.logf("tunnel %s: %v", id, err)
 			} else {
@@ -525,14 +525,19 @@ func (d *Daemon) openTunnels(cfg *config.Config, ids []string) {
 
 // publish puts one opened tunnel to use (or records why it did not
 // open), unless the configuration changed or the helper closed meanwhile.
-func (d *Daemon) publish(cfg *config.Config, id string, tun running, err error) {
+// It returns why the tunnel is not in use, if it failed or the helper
+// closed.
+func (d *Daemon) publish(cfg *config.Config, id string, tun running, err error) error {
 	d.mu.Lock()
 	if d.closed || d.cfg != cfg {
+		if d.closed {
+			err = ErrClosed
+		}
 		d.mu.Unlock()
 		if tun != nil {
 			tun.Close()
 		}
-		return
+		return err
 	}
 	switch {
 	case errors.Is(err, errOffline):
@@ -554,12 +559,13 @@ func (d *Daemon) publish(cfg *config.Config, id string, tun running, err error) 
 		}
 	}
 	d.eng.SetWaiting(maps.Clone(d.waiting))
-	d.eng.Set(decide.New(cfg, d.asn.prefixes), d.liveLocked())
+	d.eng.SetTunnels(d.liveLocked())
 	// Connected mode looks again: a snakey tunnel that ends at the
 	// router of this network learns the router's address there.
 	d.kickHome()
 	d.kickHealth()
 	d.mu.Unlock()
+	return err
 }
 
 // queueReopen runs reopenMissing in the background. Asks that come
@@ -664,43 +670,15 @@ func (d *Daemon) RestartTunnel(id string) error {
 	d.errs[id] = "restarting"
 	d.waitLocked()[id] = time.Time{}
 	d.eng.SetWaiting(maps.Clone(d.waiting))
-	d.eng.Set(decide.New(cfg, d.asn.prefixes), d.liveLocked())
+	d.eng.SetTunnels(d.liveLocked())
 	d.kickHome()
 	d.mu.Unlock()
-	if old != nil {
-		old.Close()
-	}
 	d.logf("tunnel %s: restarting", id)
-	tun, err := d.open(t)
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	if d.closed {
-		if tun != nil {
-			tun.Close()
-		}
-		return ErrClosed
-	}
-	if d.cfg != cfg {
-		// A new configuration came meanwhile (it waits for applying,
-		// so this does not happen; kept as a guard).
-		if tun != nil {
-			tun.Close()
-		}
-		return nil
-	}
+	tun, err := d.openAfter(old, t)
 	if err != nil {
 		d.logf("tunnel %s: %v", id, err)
-		d.errs[id] = err.Error()
-		delete(d.waiting, id)
-	} else {
-		delete(d.errs, id)
-		d.tunnels[id] = tun
-		d.waitLocked()[id] = time.Now().Add(Settle)
 	}
-	d.eng.SetWaiting(maps.Clone(d.waiting))
-	d.eng.Set(decide.New(cfg, d.asn.prefixes), d.liveLocked())
-	d.kickHome()
-	return err
+	return d.publish(cfg, id, tun, err)
 }
 
 func (d *Daemon) liveLocked() map[string]engine.Tunnel {
@@ -1036,6 +1014,14 @@ func (d *Daemon) openWireGuard(t config.Tunnel, logf func(string, ...any)) (runn
 	if err != nil {
 		return nil, err
 	}
+	kept := false
+	defer func() {
+		// Also when Protect panics: a session left behind would fight the
+		// next one over the same key.
+		if !kept {
+			tun.Close()
+		}
+	}()
 	var perr error
 	for _, ep := range tun.Endpoints() {
 		// A server on this machine is reached without leaving it.
@@ -1045,9 +1031,9 @@ func (d *Daemon) openWireGuard(t config.Tunnel, logf func(string, ...any)) (runn
 		perr = errors.Join(perr, d.sys.Protect(ep))
 	}
 	if perr != nil {
-		tun.Close()
 		return nil, perr
 	}
+	kept = true
 	return wgTunnel{tun}, nil
 }
 

@@ -1,8 +1,16 @@
 package daemon
 
 import (
+	"context"
+	"encoding/base64"
+	"errors"
+	"net"
+	"net/netip"
 	"path/filepath"
+	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/irisariuan/snake-core/config"
 )
@@ -28,5 +36,113 @@ func TestChangePanics(t *testing.T) {
 	fails(func() { d.decideLocked(nil) })
 	if !d.mu.TryLock() {
 		t.Error("the status hangs")
+	}
+}
+
+// brokenSys has a mistake where a WireGuard tunnel opens, and counts the
+// connections that go out beside the tunnels.
+type brokenSys struct {
+	*watchSys
+	broken atomic.Bool
+	direct atomic.Int32
+}
+
+func (s *brokenSys) Protect(netip.Addr) error {
+	if s.broken.Load() {
+		panic("a mistake about secret.example")
+	}
+	return nil
+}
+
+func (s *brokenSys) DialDirect(context.Context, string, netip.AddrPort) (net.Conn, error) {
+	s.direct.Add(1)
+	return nil, errors.New("direct")
+}
+
+// badClose is a tunnel with a mistake where it closes.
+type badClose struct{ running }
+
+func (badClose) Close() { panic("a mistake") }
+
+// A tunnel that panics while it opens or restarts fails alone: the process
+// (on phones the VPN) goes on, and its policy's kill switch holds.
+func TestTunnelPanics(t *testing.T) {
+	key := base64.StdEncoding.EncodeToString(append(make([]byte, 31), 1))
+	conf := "[Interface]\nPrivateKey = " + key + "\nAddress = 10.9.0.2/32\n[Peer]\nPublicKey = " + key + "\nEndpoint = 192.0.2.1:9\nAllowedIPs = 0.0.0.0/0\n"
+	path := saveConfig(t, config.Tunnel{ID: "a", Name: "a", Type: config.TypeWireGuard, Conf: conf, Enabled: true})
+	cfg, err := config.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	on := true
+	cfg.Policies[0].KillSwitch, cfg.Policies[0].AllTraffic = &on, true
+	if err := cfg.Save(path); err != nil {
+		t.Fatal(err)
+	}
+	sys := &brokenSys{watchSys: newWatchSys()}
+	sys.broken.Store(true)
+	log := NewLog(t.Logf)
+	d, err := StartLog(path, sys, log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+
+	opened := func(when string, ok bool) {
+		t.Helper()
+		d.applying.Lock() // the open has ended
+		d.applying.Unlock()
+		want := ""
+		if !ok {
+			want = ErrMistake.Error()
+		}
+		if ts := tunnelState(d, "a"); ts.Running != ok || ts.Error != want {
+			t.Fatalf("%s: %+v", when, ts)
+		}
+		d.mu.Lock()
+		_, waits := d.waiting["a"]
+		d.mu.Unlock()
+		if waits != ok {
+			t.Fatalf("%s: waiting = %v", when, waits)
+		}
+		if ok {
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if c, err := d.eng.DialOwn(ctx, netip.AddrPort{}, "198.51.100.7", 443); err == nil {
+			c.Close()
+			t.Fatalf("%s: a connection went out", when)
+		}
+		if n := sys.direct.Load(); n != 0 {
+			t.Fatalf("%s: %d connections tried to go out beside the tunnel", when, n)
+		}
+	}
+	opened("start", false)
+	if err := d.RestartTunnel("a"); err != ErrMistake {
+		t.Fatalf("restart: %v", err)
+	}
+	opened("restart", false)
+
+	sys.broken.Store(false)
+	if err := d.RestartTunnel("a"); err != nil {
+		t.Fatal(err)
+	}
+	opened("the next restart", true)
+
+	d.mu.Lock()
+	old := d.tunnels["a"]
+	d.tunnels["a"] = badClose{old}
+	d.mu.Unlock()
+	defer old.Close()
+	if err := d.RestartTunnel("a"); err != ErrMistake {
+		t.Fatalf("closing the old one: %v", err)
+	}
+	opened("closing the old one", false)
+
+	for _, l := range log.After(0) {
+		if strings.Contains(l.Text, "secret") {
+			t.Errorf("the log says too much: %s", l.Text)
+		}
 	}
 }
