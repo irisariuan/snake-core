@@ -196,6 +196,10 @@ func (r *listReader) line(lines []string, i int) int {
 		r.leave(i, t, "! and drop: cannot be combined; write !name to exempt a name from drop rules")
 		return refused
 	}
+	if !route && !isRegex && blocksOver(t) {
+		r.leave(i, t, "several names need or:, as in drop:or:(a.com, b.com)")
+		return refused
+	}
 	if !route && !isRegex {
 		if why := noRule(plain); why != "" {
 			r.leave(i, t, why)
@@ -336,12 +340,18 @@ func blocksOver(t string) bool {
 		t = strings.TrimSpace(t[at:])
 	}
 	t = match.StripComment(t)
-	return match.Parens(t) > 0 && (match.IsDropExpr(t) || blocksRe.MatchString(t))
+	if match.Parens(t) <= 0 {
+		return false
+	}
+	return match.IsDropExpr(t) || blocksRe.MatchString(t) || dropRe.MatchString(t) && strings.ContainsRune("(,", rune(t[len(t)-1]))
 }
 
 // blocksRe is a line that starts an expression after drop:, also with
 // mistakes in it: drop:or(, drop [ttl=5m]:or:(, drop:drop:or:(.
-var blocksRe = regexp.MustCompile(`(?i)^!*(?:session\s*(?:\[[^\]]*\])?\s*:\s*)?(?:drop\s*(?:\[[^\]]*\])?\s*:\s*)+(?:\w+\s*:?\s*)*\(`)
+var blocksRe = regexp.MustCompile(`(?i)^!*(?:session\s*(?:\[[^\]]*\])?\s*:\s*)?(?:drop\s*(?:\[[^\]]*\])?\s*:\s*)+(?:(?:and|or|not|if|route)\s*:?\s*)*\(`)
+
+// dropRe is a line that starts with drop:. One that ends in ( or , goes on.
+var dropRe = regexp.MustCompile(`(?i)^!*(?:session\s*(?:\[[^\]]*\])?\s*:\s*)?drop\s*(?:\[[^\]]*\])?\s*:`)
 
 // dropMax is how many lines a wrong drop: rule can have, so that one that
 // is not closed does not take the whole list with it.

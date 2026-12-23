@@ -310,6 +310,13 @@ func TestReadListRefusedDrop(t *testing.T) {
 		"drop:or:(\n!y.example\n" + strings.Repeat("x.example\n", 60) + "z.example\n)",
 		"drop:or:(\na.example,\n!y.example,\n\nz.example\n)",
 		"!drop:(\nx.example\n)",
+		"drop:!or:(\nx.example\n)",
+		"drop::or:(\nx.example\n)",
+		"drop:or;(\nx.example\n)",
+		"drop:or[ttl=5m]:(\nx.example\n)",
+		"drop:a.example, or:(\nx.example\n)",
+		"drop:~ads, or:(\nx.example,\ny.example\n)",
+		"drop:~or:(\nx.example\n)",
 		"!drop:or(\nx.example\n)",
 		"!drop [ttl=5m]:or:(\nx.example\n)",
 	} {
@@ -318,7 +325,7 @@ func TestReadListRefusedDrop(t *testing.T) {
 			t.Errorf("%.60q: %+v %v", rule, r, err)
 		}
 	}
-	for _, line := range []string{"! Drop: (old names", "drop:re:^\\(x", "drop:/a\\\\/", "drop:x.example (old", "drop:or:(x\n\n" + strings.Repeat("f.example\n", dropMax) + "! :)"} {
+	for _, line := range []string{"! Drop: (old names", "drop:re:^\\(x", "drop:/a\\\\/", "drop:x.example (old", "drop:ads (old", "drop:or:(x\n\n" + strings.Repeat("f.example\n", dropMax) + "! :)"} {
 		r, err := ReadList(good + line + "\ne.example\n")
 		if err != nil || !slices.Contains(r.List.Domains, "e.example") {
 			t.Errorf("%q: %+v %v", line, r, err)
