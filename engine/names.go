@@ -66,22 +66,23 @@ func (n *names) add(addr netip.Addr, chain []string, ttl time.Duration) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	now := n.now()
-	if len(n.m) >= n.max {
+	addr = addr.Unmap()
+	if _, ok := n.m[addr]; !ok && len(n.m) >= n.max {
 		for a, e := range n.m {
 			if now.After(e.exp) {
 				delete(n.m, a)
 			}
 		}
 		// Still full: drop arbitrary entries; a missing name only means
-		// the connection is matched by address.
+		// the connection is matched by address. Some at once, or the next
+		// address would look at all of them again.
 		for a := range n.m {
-			if len(n.m) < n.max {
+			if len(n.m) < n.max-n.max/32 {
 				break
 			}
 			delete(n.m, a)
 		}
 	}
-	addr = addr.Unmap()
 	e := nameEntry{names: chain, exp: now.Add(ttl)}
 	if old, ok := n.m[addr]; ok && !now.After(old.exp) {
 		if old.exp.After(e.exp) {
