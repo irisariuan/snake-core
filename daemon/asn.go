@@ -92,15 +92,24 @@ func (l *asnLists) prefixes(n int) *decide.Prefixes {
 	return l.getLocked(n).set
 }
 
-func parsePrefixes(list []string) *decide.Prefixes {
+// parsePrefixes is the set of a list, nil for none. The list is on the disk by
+// then, so one that it fails with counts as none, now and at the next start.
+func parsePrefixes(list []string) (set *decide.Prefixes) {
+	defer func() {
+		if recover() != nil {
+			set = nil
+		}
+	}()
 	all := make([]netip.Prefix, 0, len(list))
 	for _, s := range list {
 		if p, err := netip.ParsePrefix(s); err == nil {
 			all = append(all, p)
 		}
 	}
-	return decide.NewPrefixes(all)
+	return newPrefixes(all)
 }
+
+var newPrefixes = decide.NewPrefixes // replaced in tests
 
 // problems says why lists that rules wait for could not be downloaded.
 func (l *asnLists) problems(nums []int) (out []string) {

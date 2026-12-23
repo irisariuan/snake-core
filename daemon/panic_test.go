@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -386,5 +387,28 @@ func TestRunningPanics(t *testing.T) {
 	alone.takeInvite("a", cfg.Tunnels[0].Conf, "new")
 	if !caught || !alone.cfgMu.TryLock() || !alone.mu.TryLock() {
 		t.Errorf("a new invite: caught %v, or a lock was left behind", caught)
+	}
+}
+
+// A list that the core fails with counts as not there; the others come.
+func TestAddressListPanics(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, `{"data":{"prefixes":[{"prefix":"`+map[string]string{"/64500": "198.51.100.0/24", "/64501": "203.0.113.0/24"}[r.URL.Path]+`"}]}}`)
+	}))
+	defer srv.Close()
+	defer func(f func([]netip.Prefix) *decide.Prefixes) { newPrefixes = f }(newPrefixes)
+	was := newPrefixes
+	newPrefixes = func(all []netip.Prefix) *decide.Prefixes {
+		if len(all) > 0 && all[0].String() == "198.51.100.0/24" {
+			panic("a mistake")
+		}
+		return was(all)
+	}
+	l := asnLists{dir: t.TempDir(), url: srv.URL + "/%d"}
+	if ok, err := l.download(64500, srv.Client()); ok || err == nil || l.prefixes(64500) != nil || l.due(64500, time.Now()) {
+		t.Errorf("the bad list: %v %v", ok, err)
+	}
+	if ok, err := l.download(64501, srv.Client()); !ok || l.prefixes(64501).Len() != 1 {
+		t.Errorf("the good one: %v", err)
 	}
 }
