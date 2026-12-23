@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/netip"
 	"os"
@@ -23,6 +24,18 @@ import (
 	"github.com/irisariuan/snake-core/router/routertest"
 	"github.com/irisariuan/snake-core/snakey/snakeytest"
 )
+
+// endDirects stops the direct paths and waits for them: one that still
+// connects would log after its test.
+func endDirects(d *Daemon) {
+	d.direct.mu.Lock()
+	paths := slices.Collect(maps.Values(d.direct.paths))
+	d.direct.mu.Unlock()
+	d.stopDirects()
+	for _, p := range paths {
+		<-p.done
+	}
+}
 
 // At home, a policy handed to a router policy whose tunnel is snakey
 // gets a direct session with the far server: the device asks the router
@@ -69,7 +82,7 @@ func TestDirectAtHome(t *testing.T) {
 	dir := t.TempDir()
 	d := &Daemon{path: filepath.Join(dir, "config.json"), sys: sys, eng: engine.New(sys), cfg: cfg, logf: t.Logf, homeKick: make(chan struct{}, 1)}
 	d.eng.Set(decide.New(cfg, nil), nil)
-	defer d.stopDirects()
+	defer endDirects(d)
 
 	if st := d.CheckHome(context.Background()); st.State != HomeAt {
 		t.Fatalf("home: %+v", st)
@@ -208,7 +221,7 @@ func TestDirectAway(t *testing.T) {
 	d := &Daemon{sys: sys, eng: engine.New(sys), cfg: cfg, logf: t.Logf, homeKick: make(chan struct{}, 1),
 		tunnels: map[string]running{"home": loopTunnel{}}}
 	d.eng.Set(decide.New(cfg, nil), nil)
-	defer d.stopDirects()
+	defer endDirects(d)
 
 	// Never at home yet: the router's address is not known.
 	if st := d.CheckHome(context.Background()); st.State != HomeAway {
@@ -331,7 +344,7 @@ func TestDirectRejoinsInGrace(t *testing.T) {
 			}
 			d := &Daemon{path: filepath.Join(t.TempDir(), "config.json"), sys: sys, eng: engine.New(sys), cfg: cfg, logf: t.Logf, homeKick: make(chan struct{}, 1)}
 			d.eng.Set(decide.New(cfg, nil), nil)
-			defer d.stopDirects()
+			defer endDirects(d)
 			if st := d.CheckHome(context.Background()); st.State != HomeAt {
 				t.Fatalf("home: %+v", st)
 			}

@@ -113,7 +113,8 @@ func (t *Tunnel) Ping(ctx context.Context) time.Duration {
 	for _, c := range t.PassClients() {
 		start := time.Now()
 		conn, err := t.DialContext(ctx, "tcp", netip.AddrPortFrom(c.Gateway, pass.DefaultPort).String())
-		took := time.Since(start)
+		// Never 0, which means no answer: Windows' clock moves in steps.
+		took := max(time.Since(start), 100*time.Microsecond)
 		if err == nil {
 			conn.Close()
 			return took
