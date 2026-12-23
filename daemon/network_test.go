@@ -2,6 +2,8 @@ package daemon
 
 import (
 	"context"
+	"errors"
+	"net/netip"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -154,7 +156,10 @@ func TestStartDoesNotWaitForTunnels(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer d.Close()
+	defer func() {
+		d.Close()
+		d.applying.Lock() // the refused one is no longer tried
+	}()
 	took := time.Since(began)
 	if took > time.Second {
 		t.Fatalf("Start took %v", took)
@@ -448,4 +453,36 @@ func TestReopensCoalesce(t *testing.T) {
 	}
 	d.NetworkChanged()
 	waitFor(t, 3*time.Second, "a later change reopens again", func() bool { return reopens.Load() == 2 })
+}
+
+type protectSys struct {
+	*watchSys
+	protects atomic.Int32
+}
+
+func (s *protectSys) Protect(netip.Addr) error { s.protects.Add(1); return nil }
+
+// Close ends the tries to open a tunnel, and no route is made after it: the
+// system's own Close has just taken them away.
+func TestCloseEndsOpening(t *testing.T) {
+	_, conf := allowedSnakey(t)
+	conf = strings.ReplaceAll(conf, "127.0.0.1", "192.0.2.1") // answers nothing
+	path := saveConfig(t, config.Tunnel{ID: "snk", Name: "S", Type: config.TypeSnakey, Enabled: true, Conf: conf})
+	sys := &protectSys{watchSys: newWatchSys()}
+	d, err := Start(path, sys, t.Logf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, 5*time.Second, "it is being opened", func() bool { return sys.protects.Load() > 0 })
+	began := time.Now()
+	d.Close()
+	n := sys.protects.Load()
+	d.applying.Lock() // no tunnel is being opened any more
+	d.applying.Unlock()
+	if took := time.Since(began); took > 2*time.Second {
+		t.Errorf("the tries went on for %v", took)
+	}
+	if err := d.protect(netip.MustParseAddr("192.0.2.1")); !errors.Is(err, ErrClosed) || sys.protects.Load() != n {
+		t.Errorf("a route after Close: %v", err)
+	}
 }
