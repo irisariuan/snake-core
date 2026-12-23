@@ -478,8 +478,8 @@ func (d *Daemon) swapConfig(cfg *config.Config) []string {
 	d.kickHome()
 	d.sendHealthLocked() // by the new policies
 	d.mu.Unlock()
-	for _, t := range old {
-		t.Close()
+	for id, t := range old {
+		d.closeOld(id, t) // logged: the others still close, and the new ones open
 	}
 	d.eng.Sessions().Prune(cfg) // compiles rules too, also of policies that are off: not under d.mu
 	return ids
@@ -511,7 +511,7 @@ func (d *Daemon) openTunnels(cfg *config.Config, ids []string) {
 		go func() {
 			defer wg.Done()
 			began := time.Now()
-			tun, err := d.open(t)
+			tun, err := d.openAfter(nil, t)
 			if err != nil {
 				d.logf("tunnel %s: %v", id, err)
 			} else {
@@ -525,14 +525,24 @@ func (d *Daemon) openTunnels(cfg *config.Config, ids []string) {
 
 // publish puts one opened tunnel to use (or records why it did not
 // open), unless the configuration changed or the helper closed meanwhile.
-func (d *Daemon) publish(cfg *config.Config, id string, tun running, err error) {
+// It returns why the tunnel is not in use, if it failed or the helper
+// closed.
+func (d *Daemon) publish(cfg *config.Config, id string, tun running, err error) error {
 	d.mu.Lock()
 	if d.closed || d.cfg != cfg {
+		if d.closed {
+			err = ErrClosed
+		}
 		d.mu.Unlock()
 		if tun != nil {
 			tun.Close()
 		}
-		return
+		return err
+	}
+	if t, _ := cfg.Tunnel(id); err != nil && d.offline && t.Enabled {
+		// It could not open for want of a network, or will be tried again
+		// with the others when there is one (reopenMissing).
+		err = errOffline
 	}
 	switch {
 	case errors.Is(err, errOffline):
@@ -554,12 +564,13 @@ func (d *Daemon) publish(cfg *config.Config, id string, tun running, err error) 
 		}
 	}
 	d.eng.SetWaiting(maps.Clone(d.waiting))
-	d.eng.Set(decide.New(cfg, d.asn.prefixes), d.liveLocked())
+	d.eng.SetTunnels(d.liveLocked())
 	// Connected mode looks again: a snakey tunnel that ends at the
 	// router of this network learns the router's address there.
 	d.kickHome()
 	d.kickHealth()
 	d.mu.Unlock()
+	return err
 }
 
 // queueReopen runs reopenMissing in the background. Asks that come
@@ -664,43 +675,15 @@ func (d *Daemon) RestartTunnel(id string) error {
 	d.errs[id] = "restarting"
 	d.waitLocked()[id] = time.Time{}
 	d.eng.SetWaiting(maps.Clone(d.waiting))
-	d.eng.Set(decide.New(cfg, d.asn.prefixes), d.liveLocked())
+	d.eng.SetTunnels(d.liveLocked())
 	d.kickHome()
 	d.mu.Unlock()
-	if old != nil {
-		old.Close()
-	}
 	d.logf("tunnel %s: restarting", id)
-	tun, err := d.open(t)
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	if d.closed {
-		if tun != nil {
-			tun.Close()
-		}
-		return ErrClosed
-	}
-	if d.cfg != cfg {
-		// A new configuration came meanwhile (it waits for applying,
-		// so this does not happen; kept as a guard).
-		if tun != nil {
-			tun.Close()
-		}
-		return nil
-	}
+	tun, err := d.openAfter(old, t)
 	if err != nil {
 		d.logf("tunnel %s: %v", id, err)
-		d.errs[id] = err.Error()
-		delete(d.waiting, id)
-	} else {
-		delete(d.errs, id)
-		d.tunnels[id] = tun
-		d.waitLocked()[id] = time.Now().Add(Settle)
 	}
-	d.eng.SetWaiting(maps.Clone(d.waiting))
-	d.eng.Set(decide.New(cfg, d.asn.prefixes), d.liveLocked())
-	d.kickHome()
-	return err
+	return d.publish(cfg, id, tun, err)
 }
 
 func (d *Daemon) liveLocked() map[string]engine.Tunnel {
@@ -1030,12 +1013,23 @@ func (d *Daemon) openWireGuard(t config.Tunnel, logf func(string, ...any)) (runn
 	defer cancel()
 	o := wg.Options{Mark: d.sys.Mark(), Logf: logf, Resolve: d.lookup}
 	if sp, ok := d.sys.(platform.SocketProtector); ok {
-		o.Bind = wg.ProtectedBind(sp.ProtectSocket)
+		o.Bind = wg.ProtectedBind(func(fd int) (err error) {
+			defer d.caught("tunnel "+t.ID, &err) // wireguard-go's own goroutine
+			return sp.ProtectSocket(fd)
+		})
 	}
 	tun, err := wg.Open(ctx, t.Conf, o)
 	if err != nil {
 		return nil, err
 	}
+	kept := false
+	defer func() {
+		// Also when Protect panics: a session left behind would fight the
+		// next one over the same key.
+		if !kept {
+			tun.Close()
+		}
+	}()
 	var perr error
 	for _, ep := range tun.Endpoints() {
 		// A server on this machine is reached without leaving it.
@@ -1045,9 +1039,9 @@ func (d *Daemon) openWireGuard(t config.Tunnel, logf func(string, ...any)) (runn
 		perr = errors.Join(perr, d.sys.Protect(ep))
 	}
 	if perr != nil {
-		tun.Close()
 		return nil, perr
 	}
+	kept = true
 	return wgTunnel{tun}, nil
 }
 
@@ -1061,24 +1055,7 @@ func (d *Daemon) openOpenVPN(t config.Tunnel, logf func(string, ...any)) (runnin
 	profile := resolveRemotes(ctx, t.Conf, d.lookup)
 	tun, err := ovpn.Open(ctx, profile, ovpn.Options{
 		Username: t.Username, Password: t.Password, Logf: logf,
-		// Called for the tunnel's own socket before it connects: keep
-		// it out of the capture, as for a WireGuard endpoint.
-		Protect: func(fd int, remote netip.Addr) error {
-			if m := d.sys.Mark(); m != 0 {
-				if err := markSocket(fd, m); err != nil {
-					return err
-				}
-			}
-			if sp, ok := d.sys.(platform.SocketProtector); ok {
-				if err := sp.ProtectSocket(fd); err != nil {
-					return err
-				}
-			}
-			if !remote.IsValid() || remote.IsLoopback() {
-				return nil
-			}
-			return d.sys.Protect(remote)
-		},
+		Protect: func(fd int, remote netip.Addr) error { return d.protectOpenVPN(t.ID, fd, remote) },
 	})
 	if err != nil {
 		return nil, err
@@ -1086,10 +1063,31 @@ func (d *Daemon) openOpenVPN(t config.Tunnel, logf func(string, ...any)) (runnin
 	return ovpnTunnel{tun}, nil
 }
 
+// protectOpenVPN is called for an OpenVPN tunnel's own socket before it
+// connects: it keeps it out of the capture, as openWireGuard does an
+// endpoint.
+func (d *Daemon) protectOpenVPN(id string, fd int, remote netip.Addr) (err error) {
+	defer d.caught("tunnel "+id, &err) // the library's own goroutine
+	if m := d.sys.Mark(); m != 0 {
+		if err := markSocket(fd, m); err != nil {
+			return err
+		}
+	}
+	if sp, ok := d.sys.(platform.SocketProtector); ok {
+		if err := sp.ProtectSocket(fd); err != nil {
+			return err
+		}
+	}
+	if !remote.IsValid() || remote.IsLoopback() {
+		return nil
+	}
+	return d.sys.Protect(remote)
+}
+
 // controlSocket keeps one of a tunnel library's own sockets out of the
 // capture: the mark on Linux, a per-socket protect on phones.
-func (d *Daemon) controlSocket(_, _ string, c syscall.RawConn) error {
-	var err error
+func (d *Daemon) controlSocket(_, _ string, c syscall.RawConn) (err error) {
+	defer d.caught("a tunnel's socket", &err) // the library's own goroutine
 	if cerr := c.Control(func(fd uintptr) {
 		if m := d.sys.Mark(); m != 0 {
 			if err = markSocket(int(fd), m); err != nil {
@@ -1141,14 +1139,18 @@ func (d *Daemon) openSnakey(t config.Tunnel, logf func(string, ...any)) (running
 func (d *Daemon) snakeyOptions(logf func(string, ...any), once bool) snakey.Options {
 	var bind func(string, string, syscall.RawConn) error
 	if lc, ok := d.sys.(platform.ListenControl); ok {
-		bind = lc.ListenControl
+		bind = func(network, addr string, c syscall.RawConn) (err error) {
+			defer d.caught("a tunnel's socket", &err) // the library's own goroutine
+			return lc.ListenControl(network, addr, c)
+		}
 	}
 	return snakey.Options{
 		Logf:       logf,
 		Bind:       bind,
 		Resolve:    d.lookup,
 		ResolveAll: d.lookupAll,
-		Protect: func(a netip.Addr) error {
+		Protect: func(a netip.Addr) (err error) {
+			defer d.caught("a tunnel's server", &err) // the library's own goroutine
 			if !a.IsValid() || a.IsLoopback() {
 				return nil
 			}
