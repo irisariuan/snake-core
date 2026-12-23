@@ -960,6 +960,9 @@ func complete(text string, o Options) *Completion {
 		base = n
 	}
 	if o.Mode == ModeApps {
+		if strings.HasPrefix(lo, "asn:") || strings.HasPrefix(lo, "cidr:") || strings.HasPrefix(lo, "ip:") {
+			return nil
+		}
 		from(0)
 		add(startApps, p)
 		return trim(c)

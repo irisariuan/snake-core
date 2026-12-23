@@ -475,6 +475,14 @@ func TestOptionSuggestions(t *testing.T) {
 	}
 }
 
+func TestNoSuggestions(t *testing.T) {
+	for _, mode := range []string{ModeApps, ModeSites, ModeAny} {
+		if c := Check("asn:1", Options{Mode: mode, Cursor: 5}).Completion; c != nil {
+			t.Errorf("%q: %+v", mode, c)
+		}
+	}
+}
+
 func TestGluedRoute(t *testing.T) {
 	r := Check("x.example\nroute:or:(\na.example\nlocalhost\n)", Options{Mode: ModeSites, Cursor: -1})
 	if r.Errors != 0 || r.Warnings != 1 || !strings.Contains(r.Lines[1].Warning, "top-level") {
