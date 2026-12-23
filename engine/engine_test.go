@@ -934,11 +934,14 @@ func TestAllTrafficPrivate(t *testing.T) {
 		"not in AllowedIPs": {false, func(r *rig) {
 			r.e.Set(r.e.dec, map[string]Tunnel{"tokyo": narrow{&fakeTunnel{w: r.w, id: "tokyo"}}})
 		}, "", "tokyo:" + web, "AllowedIPs"},
+		"comes out elsewhere": {false, func(r *rig) {
+			r.e.SetHealth(map[string]Health{"tokyo": {Of: r.e.tunnels["tokyo"], Country: "US"}}, nil)
+		}, "", "direct:" + web, "comes out in US"},
 		"no tunnel":              {false, func(r *rig) { r.e.Set(r.e.dec, nil) }, "direct:" + home, "direct:" + web, ""},
 		"no tunnel, kill switch": {true, func(r *rig) { r.e.Set(r.e.dec, nil) }, "", "", "kill switch"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			r := newRig(t, []config.Policy{{ID: 1, Name: "all", Enabled: true, Tunnels: []string{"tokyo"}, AllTraffic: true, KillSwitch: &tc.kill}})
+			r := newRig(t, []config.Policy{{ID: 1, Name: "all", Enabled: true, Tunnels: []string{"tokyo"}, AllTraffic: true, KillSwitch: &tc.kill, Country: "JP"}})
 			r.e.plat = nearWorld{r.w, netip.MustParsePrefix("192.168.1.0/24")}
 			if tc.set != nil {
 				tc.set(r)

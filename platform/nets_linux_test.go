@@ -19,6 +19,11 @@ func TestRoutedNets(t *testing.T) {
 		t.Skip(err)
 	}
 	defer run("ip", "route", "del", own, "dev", "lo")
+	const hole = "10.234.0.0/17"
+	if _, err := run("ip", "route", "add", "blackhole", hole); err != nil {
+		t.Skip(err)
+	}
+	defer run("ip", "route", "del", "blackhole", hole)
 	list := routedNets()
 	if !slices.Contains(list, netip.MustParsePrefix(own)) {
 		t.Errorf("%s missing in %v", own, list)

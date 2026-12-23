@@ -951,6 +951,11 @@ func (c *Config) Rules(p Policy) (domains []string, asns []int, cidrs []string) 
 	if p.AllTraffic {
 		return nil, nil, nil
 	}
+	return c.SavedRules(p)
+}
+
+// SavedRules are Rules whether they are used now or not.
+func (c *Config) SavedRules(p Policy) (domains []string, asns []int, cidrs []string) {
 	domains = append(domains, p.Domains...)
 	asns = append(asns, p.ASNs...)
 	cidrs = append(cidrs, p.CIDRs...)

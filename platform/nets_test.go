@@ -9,14 +9,15 @@ import (
 
 type netsHost struct {
 	Host
-	list []netip.Prefix
+	list  []netip.Prefix
+	known bool
 }
 
-func (h netsHost) Networks() []netip.Prefix { return h.list }
+func (h netsHost) Networks() ([]netip.Prefix, bool) { return h.list, h.known }
 
 func TestOnNetwork(t *testing.T) {
 	list := []netip.Prefix{netip.MustParsePrefix("192.168.1.0/24"), netip.MustParsePrefix("fd12::/64"), netip.MustParsePrefix("0.0.0.0/1"), netip.MustParsePrefix("::/1")}
-	h := &hosted{host: netsHost{list: list}}
+	h := &hosted{host: netsHost{list: list, known: true}}
 	for a, want := range map[string]bool{
 		"192.168.1.9": true, "::ffff:192.168.1.9": true, "192.168.2.9": false, "10.0.0.1": false,
 		"fd12::9": true, "fd13::9": false, DNS6.String(): true,
@@ -24,6 +25,9 @@ func TestOnNetwork(t *testing.T) {
 		if got := h.OnNetwork(netip.MustParseAddr(a)); got != want {
 			t.Errorf("%s: %v, want %v", a, got, want)
 		}
+	}
+	if (&hosted{host: netsHost{known: true}}).OnNetwork(netip.MustParseAddr("10.0.0.1")) {
+		t.Error("on no network")
 	}
 	// Not known: as before, private addresses are left alone.
 	for _, u := range []*hosted{{host: netsHost{}}, {}} {

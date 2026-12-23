@@ -702,6 +702,7 @@ func (e *Engine) planOr(f decide.Flow, opening bool) route {
 				// Nothing to wait for either.
 				if why := e.wrongCountryLocked(v, id, t); why != "" {
 					r.skipped = append(r.skipped, id+" "+why)
+					r.closed = r.closed || private(&r, f.Dst) && !neverUp(t)
 					wrong++
 					continue
 				}

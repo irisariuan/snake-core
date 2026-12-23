@@ -220,8 +220,8 @@ func (c *Core) Woke() {
 // destinations of LinkProperties' routes but the default ones, such as
 // "192.168.1.0/24"), separated by commas. A policy that routes all traffic
 // leaves these alone, and takes every other private address. Call it
-// before Start and at every change. Until it is called no such policy
-// takes private addresses.
+// before Start and at every change; "" says it is on none. Until it is
+// called no such policy takes private addresses.
 func (c *Core) SetNetworks(networks string) {
 	list := parseNets(networks)
 	c.nets.Store(&list)
@@ -234,13 +234,13 @@ type hostAdapter struct {
 }
 
 // Networks implements platform.NetworkHost.
-func (a hostAdapter) Networks() []netip.Prefix {
+func (a hostAdapter) Networks() ([]netip.Prefix, bool) {
 	if a.nets != nil {
 		if l := a.nets.Load(); l != nil {
-			return *l
+			return *l, true
 		}
 	}
-	return nil
+	return nil, false
 }
 
 func (a hostAdapter) Protect(fd int) error {

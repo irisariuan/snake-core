@@ -358,6 +358,7 @@ func TestPrune(t *testing.T) {
 			c.Profiles = []config.Profile{{ID: 1, Name: "empty", Policies: []int{}}}
 			c.DefaultProfile = 1
 		}, []string{x, y, z}},
+		{"all traffic, rules not used", func(c *config.Config) { c.Policies[0].AllTraffic = true }, []string{x, y, z}},
 		{"moved to a list", func(c *config.Config) {
 			c.RuleLists = []config.RuleList{{Name: "l", Domains: []string{x, y}}}
 			c.Policies[0].Domains, c.Policies[0].Lists = nil, []string{"l"}

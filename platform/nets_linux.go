@@ -30,9 +30,11 @@ func routedNets() []netip.Prefix {
 		if m.Header.Type != unix.RTM_NEWROUTE || len(m.Data) < unix.SizeofRtMsg {
 			continue
 		}
-		// struct rtmsg: family, dst_len, src_len, tos, table, ...
+		// struct rtmsg: family, dst_len, src_len, tos, table, protocol,
+		// scope, type, flags. A route that refuses (blackhole and the
+		// like) leads to no network.
 		bits, table := int(m.Data[1]), uint32(m.Data[4])
-		if bits == 0 {
+		if bits == 0 || m.Data[7] != unix.RTN_UNICAST {
 			continue
 		}
 		attrs, err := syscall.ParseNetlinkRouteAttr(m)

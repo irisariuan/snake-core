@@ -29,9 +29,9 @@ type Host interface {
 
 // NetworkHost is a Host that knows the networks the device is on.
 type NetworkHost interface {
-	// Networks are the networks reached without the default route; none:
-	// not known.
-	Networks() []netip.Prefix
+	// Networks are the networks reached without the default route.
+	// known is false while the host cannot say; none is an answer too.
+	Networks() (list []netip.Prefix, known bool)
 }
 
 // hosted is a System on an interface the host made.
@@ -63,7 +63,7 @@ func (h *hosted) ProtectSocket(fd int) error { return h.host.Protect(fd) }
 // before there was a question.
 func (h *hosted) OnNetwork(a netip.Addr) bool {
 	if n, ok := h.host.(NetworkHost); ok {
-		if list := n.Networks(); len(list) > 0 {
+		if list, known := n.Networks(); known {
 			return inNetworks(a, list) || Addr6.Contains(a)
 		}
 	}
