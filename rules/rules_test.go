@@ -433,6 +433,8 @@ func TestOptionSuggestions(t *testing.T) {
 		"if:a.example;then:route:b.c\ndrop[|":    all,
 		"app[tag=x]:drop[|":                      "type= blockDNS=",
 		"app[tag=x]:route[|":                     "",
+		"app[tag=x]:if:a.b;then:drop[|":          "",
+		"drop[onlookup=|":                        "false true",
 		"app[tag=x]:r|":                          "re:",
 		"app:(name:x):drop[type=pretend|":        "pretend]: pretend;",
 		"drop[|]:asn:13335":                      "type=",

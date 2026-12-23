@@ -36,8 +36,9 @@ var ruleOptions = []option{
 		{Text: "toggle", Detail: "switches it on and off in turn", Kind: "value"},
 	}},
 	{"onlookup", "what the time is counted from", []Item{
-		{Text: "true", Detail: "the last lookup of the name", Kind: "value"},
+		// false first: with true a connection without a lookup passes.
 		{Text: "false", Detail: "the last connection (the default)", Kind: "value"},
+		{Text: "true", Detail: "the last lookup: without one the rule does nothing", Kind: "value"},
 	}},
 	{"share", "who else the rule holds for", []Item{
 		// Devices and groups work on routers only (optsNote).
@@ -113,7 +114,7 @@ func optionItems(word, before, typed, after string, app bool) (items []Item, fro
 	for _, w := range []string{"then:", "else:", "finally:"} {
 		r.branch = r.branch || strings.HasSuffix(before, w)
 	}
-	if !r.branch && before != "" {
+	if before != "" && (app || !r.branch) {
 		return nil, 0
 	}
 	// Options that are closed already: what follows the cursor counts too.
