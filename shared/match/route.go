@@ -227,7 +227,7 @@ func normalizeRoute(s string) string {
 	var out []string
 	for _, l := range strings.Split(s, "\n") {
 		lead := l[:len(l)-len(strings.TrimLeft(l, " \t"))]
-		l = StripComment(l)
+		l = stripPart(l)
 		if l == "" {
 			continue
 		}
@@ -264,7 +264,7 @@ func join(text string, commas bool) string {
 	var b strings.Builder
 	depth, last := 0, byte(0)
 	for _, l := range strings.Split(text, "\n") {
-		if l = StripComment(l); l == "" {
+		if l = stripPart(l); l == "" {
 			continue
 		}
 		switch {
@@ -631,13 +631,13 @@ func Group(lines []string) []Logical {
 		depth, last := 0, ""
 		see := func(entry string) {
 			for _, l := range strings.Split(entry, "\n") {
-				last = StripComment(l)
+				last = stripPart(l)
 				depth += Parens(last)
 			}
 		}
 		see(lines[i])
 		for j+1 < len(lines) {
-			next := strings.TrimSpace(StripComment(lines[j+1]))
+			next := stripPart(lines[j+1])
 			if next == "" {
 				if depth > 0 {
 					j++
@@ -666,11 +666,42 @@ func startsBranch(s string) bool {
 	return strings.HasPrefix(lo, "then:") || strings.HasPrefix(lo, "else:") || strings.HasPrefix(lo, "finally:")
 }
 
+// stripPart is StripComment for a line of a rule with an expression, where a
+// /regex/ can stand anywhere and be followed by a comment.
+func stripPart(line string) string {
+	line = strings.TrimSpace(line)
+	if strings.HasPrefix(line, "#") {
+		return ""
+	}
+	_, end, open := scan(line)
+	if open {
+		return StripComment(line)
+	}
+	return strings.TrimSpace(line[:end])
+}
+
 // Parens counts the parentheses line opens, less those it closes, outside
-// /regexes/.
-func Parens(line string) (depth int) {
-	inRe := false
-	prev := byte(0)
+// /regexes/ and its comment.
+func Parens(line string) int {
+	depth, _, _ := scan(line)
+	return depth
+}
+
+// startsPart reports whether a rule can follow word and a colon; after
+// another word, as in a.example:/path, a / starts no /regex/.
+func startsPart(word string) bool {
+	if strings.HasSuffix(word, "]") { // route[ttl=5m]
+		return true
+	}
+	return slices.ContainsFunc([]string{"not", "if", "route", "drop"}, func(w string) bool { return strings.EqualFold(w, word) })
+}
+
+// scan reads a line of an expression: the parentheses it opens, less those
+// it closes, where its comment starts, and whether a /regex/ has no end.
+// The line's own spaces around it do not count.
+func scan(line string) (depth, end int, inRe bool) {
+	line = strings.TrimSpace(line)
+	prev, word, colon := byte(0), 0, false // where the word began, and whether not: or the like came last
 	for k := 0; k < len(line); k++ {
 		c := line[k]
 		switch {
@@ -681,18 +712,25 @@ func Parens(line string) (depth int) {
 			case '/':
 				inRe = false
 			}
-		case c == '/' && (prev == 0 || strings.ContainsRune("(,: \t", rune(prev))):
+		case c == '/' && (prev == 0 || prev == '(' || prev == ',' || prev == ':' && colon):
 			inRe = true
+		case c == '#' && (k == 0 || line[k-1] == ' '):
+			return depth, k, false
 		case c == '(':
 			depth++
 		case c == ')':
 			depth--
+		case c == ':':
+			colon = startsPart(line[word:k])
 		}
 		if c != ' ' && c != '\t' {
 			prev = c
 		}
+		if strings.IndexByte("(),;: \t", c) >= 0 {
+			word = k + 1
+		}
 	}
-	return depth
+	return depth, len(line), inRe
 }
 
 // Lines groups lines and returns the logical rules' text.

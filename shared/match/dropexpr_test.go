@@ -235,3 +235,28 @@ func TestGluedLines(t *testing.T) {
 		}
 	}
 }
+
+// A comment can follow a /regex/ on a line of an expression, and a # in a
+// /regex/ starts none.
+func TestCommentAfterRegex(t *testing.T) {
+	for in, want := range map[string]string{
+		"drop:or:(\n/^ads\\/x\\(/, # why (\nb.example\n)":     "drop:or:(\n/^ads\\/x\\(/,\nb.example\n)",
+		"route:or:(\n  /^ads/ # why )\n  b.example # so\n)":   "route:or:(\n  /^ads/\n  b.example\n)",
+		"if:/^ads/ # why\nthen:route:b.example":               "if:/^ads/\nthen:route:b.example",
+		"drop:or:(/a #\\(b/, ~c) # why":                       "drop:or:(/a #\\(b/, ~c)",
+		"drop:or:(\n\t# ads :)\nb.example\n\u00a0# ads :(\n)": "drop:or:(\nb.example\n)",
+		"route:a.example:/p # /(":                             "route:a.example:/p",
+		"route[ttl=5m]:/x # y/ # /z":                          "route[ttl=5m]:/x # y/",
+		"route:or:(~a, # /x\n/b/ # c/\n)":                     "route:or:(~a,\n/b/\n)",
+	} {
+		if g := Group(strings.Split(in, "\n")); len(g) != 1 {
+			t.Errorf("%q: %d rules", in, len(g))
+		}
+		if _, errs := Compile([]string{in}); len(errs) != 0 {
+			t.Errorf("%q: %v", in, errs)
+		}
+		if got := Normalize(in); got != want || Normalize(got) != got {
+			t.Errorf("%q: %q, want %q", in, got, want)
+		}
+	}
+}
