@@ -42,6 +42,7 @@ when that pin moves. It must not import the rest of snake-core.
 |---|---|
 | `shared/sni` | The server name at the start of a TLS or QUIC connection |
 | `shared/match`, `shared/rulefile` | Rule matching and the rule file format: the client and the router read rules the same way |
+| `shared/content` | Content rules for intercepted HTTP messages: matching and editing addresses, headers and bodies |
 | `shared/asn` | The address ranges of a network number (`asn:` rules) |
 | `shared/wgconf` | WireGuard configuration files |
 

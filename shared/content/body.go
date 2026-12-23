@@ -1,4 +1,4 @@
-package inspect
+package content
 
 import (
 	"bytes"
@@ -38,20 +38,29 @@ func textLike(contentType string) bool {
 	return false
 }
 
+// Decoder decompresses one more encoding (in lower case), besides gzip and
+// deflate; nil: not one it knows. It must not read from r before the first
+// Read (see Lazy): it is also asked with r nil.
+type Decoder func(encoding string, r io.Reader) io.ReadCloser
+
+// Lazy opens a decoder at the first Read: decoders read their header when
+// created.
+func Lazy(open func() (io.ReadCloser, error)) io.ReadCloser { return &lazyReader{open: open} }
+
 // decoder returns a reader of the decompressed body for a
 // Content-Encoding value; ok is false for an encoding that is not known
-// (or several at once), which is then not matched: requests ask for the
-// known ones only (AcceptEncoding).
-func decoder(encoding string, r io.Reader) (rc io.ReadCloser, ok bool) {
-	switch strings.ToLower(strings.TrimSpace(encoding)) {
+// (or several at once), which is then not matched. more: see NewPlan.
+func decoder(encoding string, r io.Reader, more Decoder) (rc io.ReadCloser, ok bool) {
+	encoding = strings.ToLower(strings.TrimSpace(encoding))
+	switch encoding {
 	case "", "identity":
 		return io.NopCloser(r), true
 	case "gzip", "x-gzip":
-		return &lazyReader{open: func() (io.ReadCloser, error) { return gzip.NewReader(r) }}, true
+		return Lazy(func() (io.ReadCloser, error) { return gzip.NewReader(r) }), true
 	case "deflate":
 		// "deflate" is the zlib format by the standard; some servers
 		// send the raw stream. The first byte tells them apart.
-		return &lazyReader{open: func() (io.ReadCloser, error) {
+		return Lazy(func() (io.ReadCloser, error) {
 			br := &peekReader{r: r}
 			b, err := br.peek()
 			if err != nil {
@@ -61,32 +70,16 @@ func decoder(encoding string, r io.Reader) (rc io.ReadCloser, ok bool) {
 				return zlib.NewReader(br)
 			}
 			return flate.NewReader(br), nil
-		}}, true
+		}), true
+	}
+	if more != nil {
+		if rc := more(encoding, r); rc != nil {
+			return rc, true
+		}
 	}
 	return nil, false
 }
 
-// AcceptEncoding leaves the encodings of an Accept-Encoding header that a
-// body can be matched in. (Others need far more memory to undo, too much
-// for a phone.)
-func AcceptEncoding(values []string) string {
-	var out []string
-	for _, v := range strings.Split(strings.Join(values, ","), ",") {
-		v = strings.TrimSpace(v)
-		name, _, _ := strings.Cut(v, ";")
-		switch strings.ToLower(strings.TrimSpace(name)) {
-		case "gzip", "x-gzip", "deflate", "identity":
-			out = append(out, v)
-		}
-	}
-	if out == nil {
-		return "identity"
-	}
-	return strings.Join(out, ", ")
-}
-
-// lazyReader opens a decoder at the first Read (decoders read their
-// header when created).
 type lazyReader struct {
 	open func() (io.ReadCloser, error)
 	rc   io.ReadCloser
@@ -133,30 +126,37 @@ func (p *peekReader) Read(b []byte) (int, error) {
 	return p.r.Read(b)
 }
 
-// captureLimit is how much of a body the live viewer keeps.
+// captureLimit is how much of a body a Plan keeps for the viewer.
 const captureLimit = 64 << 10
 
 var bufs = sync.Pool{New: func() any { b := make([]byte, 16<<10); return &b }}
 
-// bodyPlan is what to do with one body.
-type bodyPlan struct {
+// Plan is what to do with one body.
+type Plan struct {
+	// Edits: a rule replaces, so the body is rewritten and sent on
+	// decompressed. The caller drops the headers that no longer hold
+	// (Content-Encoding, Content-Length and so on).
+	Edits   bool
 	rules   []*Rule
-	edit    bool // a replace rule: the body is rewritten (sent on decompressed)
+	more    Decoder
 	capture *bytes.Buffer
 	hit     func(*Rule)
 }
 
-// plan decides how a body is handled; nil: it passes untouched.
-func plan(rules []*Rule, h http.Header, capture bool, hit func(*Rule)) *bodyPlan {
+// NewPlan decides how a body with these headers is handled by the picked
+// rules; nil: it passes untouched. capture keeps its start, for the viewer.
+// hit is called once per match, also from another goroutine. more knows
+// further encodings, and may be nil.
+func NewPlan(rules []*Rule, h http.Header, capture bool, more Decoder, hit func(*Rule)) *Plan {
 	if (len(rules) == 0 && !capture) || !textLike(h.Get("Content-Type")) {
 		return nil
 	}
-	if _, ok := decoder(h.Get("Content-Encoding"), nil); !ok {
+	if _, ok := decoder(h.Get("Content-Encoding"), nil, more); !ok {
 		return nil
 	}
-	p := &bodyPlan{rules: rules, hit: hit}
+	p := &Plan{rules: rules, more: more, hit: hit}
 	for _, r := range rules {
-		p.edit = p.edit || r.Action == "replace"
+		p.Edits = p.Edits || r.Action == Replace
 	}
 	if capture {
 		p.capture = &bytes.Buffer{}
@@ -164,20 +164,27 @@ func plan(rules []*Rule, h http.Header, capture bool, hit func(*Rule)) *bodyPlan
 	return p
 }
 
-func (p *bodyPlan) keep(b []byte) {
+// Captured is the start of the body, once it has ended (Wrap's done).
+func (p *Plan) Captured() (_ string, ok bool) {
+	if p.capture == nil {
+		return "", false
+	}
+	return p.capture.String(), true
+}
+
+func (p *Plan) keep(b []byte) {
 	if p.capture != nil && p.capture.Len() < captureLimit {
 		p.capture.Write(b[:min(len(b), captureLimit-p.capture.Len())])
 	}
 }
 
-// wrap returns the body to send on in place of body. With an edit plan
-// that is the decompressed, rewritten stream (the caller drops the
-// Content-Encoding and Content-Length headers); otherwise the original
-// bytes, matched on their way through.
-// done is called once, at its end.
-func (p *bodyPlan) wrap(body io.ReadCloser, encoding string, done func()) io.ReadCloser {
-	if p.edit {
-		dec, _ := decoder(encoding, body)
+// Wrap returns the body to send on in place of body, which came with this
+// Content-Encoding: the decompressed, rewritten stream if the plan edits,
+// otherwise the original bytes, matched on their way through. A Read fails
+// with ErrBlocked once a rule blocks it. done is called once, at its end.
+func (p *Plan) Wrap(body io.ReadCloser, encoding string, done func()) io.ReadCloser {
+	if p.Edits {
+		dec, _ := decoder(encoding, body, p.more)
 		e := &editBody{src: body, dec: dec, done: done}
 		e.chain = newChain(p.rules, p.hit, func(b []byte) error {
 			p.keep(b)
@@ -190,7 +197,7 @@ func (p *bodyPlan) wrap(body io.ReadCloser, encoding string, done func()) io.Rea
 	t := &tapBody{src: body, pw: pw, finished: make(chan struct{}), done: done}
 	go func() {
 		defer close(t.finished)
-		dec, _ := decoder(encoding, pr)
+		dec, _ := decoder(encoding, pr, p.more)
 		defer dec.Close()
 		ch := newChain(p.rules, p.hit, func(b []byte) error { p.keep(b); return nil })
 		bp := bufs.Get().(*[]byte)

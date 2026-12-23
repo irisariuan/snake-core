@@ -5,6 +5,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/irisariuan/snake-core/shared/content"
 )
 
 // Content rule vocabulary, the router's (its policies' "content").
@@ -56,12 +58,7 @@ type ContentRule struct {
 }
 
 // Regexp returns the rule's pattern as a regular expression.
-func (r ContentRule) Regexp() (*regexp.Regexp, error) {
-	if r.Regex {
-		return regexp.Compile(r.Pattern)
-	}
-	return regexp.Compile("(?i)" + regexp.QuoteMeta(r.Pattern))
-}
+func (r ContentRule) Regexp() (*regexp.Regexp, error) { return content.Regexp(r.Pattern, r.Regex) }
 
 // AppRules returns the rules of Apps.
 func (r ContentRule) AppRules() ([]AppRule, error) {
@@ -78,50 +75,12 @@ func (r ContentRule) AppRules() ([]AppRule, error) {
 
 // Covers reports whether the rule can apply to a site: to some request
 // to it, whatever the path. Known before the connection is decrypted.
-func (r ContentRule) Covers(name string) bool { return r.covers(name, nil) }
+func (r ContentRule) Covers(name string) bool { return content.Covers(r.Sites, name) }
 
 // CoversPath reports whether the rule applies to a request to a site
 // with this path (as in the request, without the query).
-func (r ContentRule) CoversPath(name, path string) bool { return r.covers(name, &path) }
-
-func (r ContentRule) covers(name string, path *string) bool {
-	under := func(d string) bool { return d == MITMAll || name == d || strings.HasSuffix(name, "."+d) }
-	in, only := false, true
-	for _, s := range r.Sites {
-		not, host, pat := splitContentSite(s)
-		if not {
-			// An exclusion with a path leaves the rest of the site in.
-			if under(host) && (pat == "" || path != nil && pathUnder(pat, *path)) {
-				return false
-			}
-			continue
-		}
-		only = false
-		if under(host) && (pat == "" || path == nil || pathUnder(pat, *path)) {
-			in = true
-		}
-	}
-	return in || only // only exclusions, or nothing: everything but those
-}
-
-// splitContentSite splits an entry of ContentRule.Sites: "example.com",
-// "example.com/shop", "!example.com/shop/private", "*/api", "*".
-func splitContentSite(s string) (not bool, host, path string) {
-	s, not = strings.CutPrefix(s, "!")
-	if i := strings.IndexByte(s, '/'); i >= 0 {
-		return not, s[:i], s[i:]
-	}
-	return not, s, ""
-}
-
-// pathUnder: a path pattern covers the path itself and everything below
-// it ("/shop" covers "/shop" and "/shop/cart", not "/shopping"); ending
-// in "*" it covers every path that starts with it ("/shop*").
-func pathUnder(pat, path string) bool {
-	if p, ok := strings.CutSuffix(pat, "*"); ok {
-		return strings.HasPrefix(path, p)
-	}
-	return path == pat || strings.HasPrefix(path, pat+"/")
+func (r ContentRule) CoversPath(name, path string) bool {
+	return content.CoversPath(r.Sites, name, path)
 }
 
 // contentSite checks an entry of ContentRule.Sites and writes it as it is
@@ -140,7 +99,7 @@ func contentSite(entry string) (string, error) {
 	if i := strings.IndexAny(s, "?#"); i >= 0 {
 		s = s[:i]
 	}
-	_, host, path := splitContentSite(s)
+	_, host, path := content.SplitSite(s)
 	if host == "" && path != "" {
 		host = MITMAll
 	}

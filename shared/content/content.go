@@ -1,0 +1,269 @@
+// Package content matches and edits the content of HTTP messages of
+// intercepted connections against content rules: the address, the headers
+// and the bodies, in each direction. The client core (package inspect) and
+// the router (snake, internal/inspect) use it; which rules apply to whom,
+// and what is shown of the traffic, is theirs.
+//
+// Bodies are matched as a stream. A stage keeps the end of what it has
+// seen (the hold, below) until more arrives, so a match is found whole
+// however the bytes were split: no match shorter than the hold at a
+// boundary is missed; the hold is four times a plain pattern's length
+// (at least 256 bytes) and 4 KB for a regular expression.
+//
+// So a rule that replaces also keeps the hold back from the receiver: of an
+// answer that is a live stream, the newest bytes arrive with the next ones.
+package content
+
+import (
+	"errors"
+	"net/http"
+	"net/url"
+	"regexp"
+	"sort"
+	"strings"
+)
+
+// The directions, places and actions of rules.
+const (
+	Upload   = "upload"   // what the device sends
+	Download = "download" // what the site answers
+
+	URL     = "url"     // the request's address
+	Headers = "headers" // each header, as "name: value"
+	Body    = "body"    // the body, if it is text
+
+	Block   = "block"   // refuse the message
+	Replace = "replace" // put Rule.Replace in place of every match
+	// Any other action only counts the matches here.
+)
+
+// ScanLimit is how much of a body is matched; the rest passes unchanged.
+const ScanLimit = 1 << 20
+
+const regexHold = 4096
+
+// Rule is a content rule.
+type Rule struct {
+	Name  string
+	Index int // position in its list, from 1
+	// Sites it is for, see CoversPath. Empty: every site.
+	Sites     []string
+	Direction string // Upload or Download
+	Where     string // URL, Headers or Body
+	// Pattern is plain text (matched without regard to case) or, with
+	// Regex, a regular expression (RE2 syntax, as Go's regexp).
+	Pattern string
+	Regex   bool
+	Action  string
+	// Replace is what the action Replace puts in place of a match. With
+	// Regex, $1 or ${name} stand for the pattern's groups.
+	Replace string
+
+	re   *regexp.Regexp
+	hold int
+	// plain is the pattern in lower case when it is plain ASCII text: a
+	// stream is then searched without the regular expression engine.
+	plain []byte
+}
+
+// Regexp returns a rule's pattern as a regular expression.
+func Regexp(pattern string, regex bool) (*regexp.Regexp, error) {
+	if regex {
+		return regexp.Compile(pattern)
+	}
+	return regexp.Compile("(?i)" + regexp.QuoteMeta(pattern))
+}
+
+// Compile returns the rule ready for use: the functions of this package
+// take no other. A pattern that matches the empty text is an error.
+func (r Rule) Compile() (*Rule, error) {
+	re, err := Regexp(r.Pattern, r.Regex)
+	if err != nil {
+		return nil, err
+	}
+	if re.MatchString("") {
+		return nil, errors.New("the pattern matches the empty text")
+	}
+	r.re, r.plain, r.hold = re, nil, regexHold
+	if !r.Regex {
+		r.hold = max(4*len(r.Pattern), 256)
+		if isASCII(r.Pattern) {
+			r.plain = lowerASCII(nil, []byte(r.Pattern))
+		}
+	}
+	return &r, nil
+}
+
+// Label names the rule for the viewer.
+func (r *Rule) Label() string {
+	if r.Name != "" {
+		return r.Name
+	}
+	return r.Pattern
+}
+
+// expand returns what replaces one match.
+func (r *Rule) expand(dst, src []byte, loc []int) []byte {
+	if !r.Regex {
+		return append(dst, r.Replace...)
+	}
+	return r.re.Expand(dst, []byte(r.Replace), src, loc)
+}
+
+// replaced is b with the matches at locs replaced.
+func (r *Rule) replaced(b []byte, locs [][]int) string {
+	var out []byte
+	pos := 0
+	for _, loc := range locs {
+		out = append(out, b[pos:loc[0]]...)
+		out = r.expand(out, b, loc)
+		pos = loc[1]
+	}
+	return string(append(out, b[pos:]...))
+}
+
+func isASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 0x80 {
+			return false
+		}
+	}
+	return true
+}
+
+// All in place of a host name stands for every site.
+const All = "*"
+
+// Covers reports whether a rule for these sites can apply to a site: to
+// some request to it, whatever the path. Known before the connection is
+// decrypted.
+func Covers(sites []string, name string) bool { return covers(sites, name, nil) }
+
+// CoversPath reports whether a rule for these sites applies to a request to
+// a site with this path (as in the request, without the query). An entry is
+// "example.com" with its subdomains, or "*", or "!name" to leave one out,
+// each optionally with a path: "example.com/shop" is that path and
+// everything below it, "example.com/shop*" every path starting so, "*/api"
+// the path on every site, "!example.com/shop/private" leaves that part out.
+func CoversPath(sites []string, name, path string) bool { return covers(sites, name, &path) }
+
+func covers(sites []string, name string, path *string) bool {
+	under := func(d string) bool { return d == All || name == d || strings.HasSuffix(name, "."+d) }
+	in, only := false, true
+	for _, s := range sites {
+		not, host, pat := SplitSite(s)
+		if not {
+			// An exclusion with a path leaves the rest of the site in.
+			if under(host) && (pat == "" || path != nil && pathUnder(pat, *path)) {
+				return false
+			}
+			continue
+		}
+		only = false
+		if under(host) && (pat == "" || path == nil || pathUnder(pat, *path)) {
+			in = true
+		}
+	}
+	return in || only // only exclusions, or nothing: everything but those
+}
+
+// SplitSite splits an entry of Rule.Sites: "example.com",
+// "example.com/shop", "!example.com/shop/private", "*/api", "*".
+func SplitSite(s string) (not bool, host, path string) {
+	s, not = strings.CutPrefix(s, "!")
+	if i := strings.IndexByte(s, '/'); i >= 0 {
+		return not, s[:i], s[i:]
+	}
+	return not, s, ""
+}
+
+// pathUnder: a path pattern covers the path itself and everything below
+// it ("/shop" covers "/shop" and "/shop/cart", not "/shopping"); ending
+// in "*" it covers every path that starts with it ("/shop*").
+func pathUnder(pat, path string) bool {
+	if p, ok := strings.CutSuffix(pat, "*"); ok {
+		return strings.HasPrefix(path, p)
+	}
+	return path == pat || strings.HasPrefix(path, pat+"/")
+}
+
+// Pick returns the rules for a request to a site (its path without the
+// query), direction and place, in order.
+func Pick(rules []*Rule, site, path, direction, where string) []*Rule {
+	var out []*Rule
+	for _, r := range rules {
+		if r.Direction == direction && r.Where == where && CoversPath(r.Sites, site, path) {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// EditURL applies the picked rules to a request's address. It may change
+// the path and query of u. hit is called once per match.
+func EditURL(rules []*Rule, u *url.URL, host string, hit func(*Rule)) (blocked bool) {
+	for _, r := range rules {
+		full := []byte("https://" + host + u.RequestURI())
+		locs := r.re.FindAllSubmatchIndex(full, -1)
+		if len(locs) == 0 {
+			continue
+		}
+		for range locs {
+			hit(r)
+		}
+		switch r.Action {
+		case Block:
+			return true
+		case Replace:
+			// The connection stays with this site: only the path and
+			// query of the result are used.
+			if n, err := url.Parse(r.replaced(full, locs)); err == nil && strings.HasPrefix(n.Path, "/") {
+				u.Path, u.RawPath, u.RawQuery = n.Path, n.RawPath, n.RawQuery
+			}
+		}
+	}
+	return false
+}
+
+// EditHeaders applies the picked rules to h in place and reports a block.
+// hit is called once per match.
+func EditHeaders(rules []*Rule, h http.Header, hit func(*Rule)) (blocked bool) {
+	for _, r := range rules {
+		for k, vs := range h {
+			name := strings.ToLower(k)
+			for i, v := range vs {
+				line := []byte(name + ": " + v)
+				locs := r.re.FindAllSubmatchIndex(line, -1)
+				if len(locs) == 0 {
+					continue
+				}
+				for range locs {
+					hit(r)
+				}
+				switch r.Action {
+				case Block:
+					return true
+				case Replace:
+					// Only the value may change; a result that is no
+					// longer this header's line is not applied.
+					if nv, ok := strings.CutPrefix(r.replaced(line, locs), name+": "); ok && !strings.ContainsAny(nv, "\r\n\x00") {
+						h[k][i] = nv
+					}
+				}
+			}
+		}
+	}
+	return false
+}
+
+// HeaderLines is the headers as the viewer shows them.
+func HeaderLines(h http.Header) []string {
+	var out []string
+	for k, vs := range h {
+		for _, v := range vs {
+			out = append(out, strings.ToLower(k)+": "+v)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
