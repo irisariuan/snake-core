@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -448,4 +449,39 @@ func TestReopensCoalesce(t *testing.T) {
 	}
 	d.NetworkChanged()
 	waitFor(t, 3*time.Second, "a later change reopens again", func() bool { return reopens.Load() == 2 })
+}
+
+// A try for the network before that fails when the next one is there leaves
+// the tunnel on its way: it is opened again as soon as the others are done,
+// and until then its policies' traffic does not go out directly.
+func TestFailedOpenBeforeReopenWaits(t *testing.T) {
+	path := saveConfig(t, config.Tunnel{ID: "snk", Name: "S", Type: config.TypeSnakey, Enabled: true, Conf: "not one"},
+		config.Tunnel{ID: "off", Name: "O", Type: config.TypeSnakey, Conf: "not one"})
+	d, err := Start(path, newWatchSys(), t.Logf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	waits := func(id string) bool {
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		_, ok := d.waiting[id]
+		return ok
+	}
+	d.applying.Lock()
+	d.queueReopen() // waits for applying
+	d.mu.Lock()
+	cfg := d.cfg
+	d.mu.Unlock()
+	d.publish(cfg, "snk", nil, errors.New("no answer"))
+	if ts := tunnelState(d, "snk"); !waits("snk") || ts.Error != "starting" {
+		t.Errorf("before it is opened again: %+v", ts)
+	}
+	// Nothing opens a switched-off one again: it must not wait for ever.
+	d.publish(cfg, "off", nil, errors.New("switched off"))
+	if ts := tunnelState(d, "off"); waits("off") || ts.Error != "switched off" {
+		t.Errorf("switched off: %+v", ts)
+	}
+	d.applying.Unlock()
+	waitFor(t, 3*time.Second, "it failed again", func() bool { return !waits("snk") && tunnelState(d, "snk").Error != "starting" })
 }
