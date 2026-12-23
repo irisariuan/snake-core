@@ -1,6 +1,9 @@
 package daemon
 
 import (
+	"context"
+	"errors"
+	"net"
 	"net/netip"
 	"testing"
 	"time"
@@ -127,6 +130,112 @@ func TestPolicyWays(t *testing.T) {
 	if ps[0].Text != "Paused" || ps[4].Text != "Off" {
 		t.Errorf("paused: %+v", ps)
 	}
+}
+
+// deafTunnel is up, and its server was last heard from at seen.
+type deafTunnel struct {
+	loopTunnel
+	seen time.Time
+}
+
+func (t deafTunnel) counters() (uint64, uint64, time.Time) { return 0, 0, t.seen }
+
+func (deafTunnel) DialContext(context.Context, string, string) (net.Conn, error) {
+	return nil, errors.New("no answer")
+}
+
+func TestPolicyWayProblem(t *testing.T) {
+	cfg := wayConfig(t)
+	for i := range cfg.Tunnels {
+		cfg.Tunnels[i].Enabled = true
+	}
+	sys := fakeSys{}
+	d := &Daemon{cfg: cfg, sys: sys, eng: engine.New(sys), logf: t.Logf, waiting: map[string]time.Time{}}
+	var ds []DirectStatus
+	check := func(what, at string, want map[int]string) {
+		t.Helper()
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		for _, w := range d.policyWaysLocked(at, false, ds) {
+			if w.Problem != want[w.ID] {
+				t.Errorf("%s: policy %d (%s) has the problem %q, want %q", what, w.ID, w.Text, w.Problem, want[w.ID])
+			}
+		}
+	}
+	all := func() map[string]running {
+		return map[string]running{"wg": loopTunnel{}, "spare": loopTunnel{}, "to-home": loopTunnel{}}
+	}
+	// use has the engine send a connection into the tunnel.
+	use := func(id string) {
+		t.Helper()
+		one := *cfg
+		one.Policies = []config.Policy{{ID: 9, Name: "one", Enabled: true, Tunnels: []string{id}, KillSwitch: config.Ptr(true), AllTraffic: true}}
+		d.eng.Set(decide.New(&one, nil), map[string]engine.Tunnel{id: deafTunnel{}})
+		d.eng.TCP(netip.MustParseAddrPort("198.18.0.1:5000"), netip.MustParseAddrPort("192.0.2.1:443"),
+			func() (net.Conn, error) { return nil, errors.New("refused") }, func() {})
+		if d.eng.TunnelUse(id).Last.IsZero() {
+			t.Fatal("the tunnel was not used")
+		}
+	}
+
+	d.tunnels = all()
+	check("all up", "", nil)
+	delete(d.tunnels, "wg")
+	check("one down", "", map[int]string{1: ProblemBackup})
+	d.waiting["wg"] = time.Time{}
+	check("one on its way", "", nil)
+	delete(d.waiting, "wg")
+	cfg.Tunnels[0].Enabled = false
+	check("one switched off", "", nil)
+	cfg.Tunnels[0].Enabled = true
+	delete(d.tunnels, "spare")
+	check("both down", "", map[int]string{1: ProblemDirect, 3: ProblemBlocked})
+	d.waiting["spare"] = time.Time{}
+	check("the last on its way", "", nil)
+	delete(d.waiting, "spare")
+	delete(d.tunnels, "to-home")
+	check("the router's down", "", map[int]string{1: ProblemDirect, 2: ProblemDirect, 3: ProblemBlocked})
+
+	// At home these do not matter, only what the router offers.
+	d.home = HomeStatus{State: HomeAt, Key: "k", Marking: "tag"}
+	check("at home", "k", nil)
+	d.home.Missing = []string{"Snakey Tunnel"}
+	check("the router's policy is gone", "k", map[int]string{2: ProblemDirect})
+	d.home = HomeStatus{}
+
+	// A WireGuard server that is gone shows only once the tunnel is used.
+	d.tunnels = all()
+	d.tunnels["spare"] = deafTunnel{}
+	check("not used yet", "", nil)
+	use("spare")
+	check("used, never an answer", "", map[int]string{1: ProblemBackup, 3: ProblemBlocked})
+	d.waiting["spare"] = time.Now().Add(Settle)
+	check("opened again since", "", nil)
+	delete(d.waiting, "spare")
+	d.tunnels["spare"] = deafTunnel{seen: time.Now().Add(-time.Minute)}
+	check("the session is good", "", nil)
+	d.tunnels["spare"] = deafTunnel{seen: time.Now().Add(-10 * time.Minute)}
+	check("the session is long over", "", map[int]string{1: ProblemBackup, 3: ProblemBlocked})
+	// WireGuard no longer asks: nobody knows whether the server is back.
+	if now := time.Now(); !d.silentLocked("spare", now) || d.silentLocked("spare", now.Add(wgTries+time.Second)) {
+		t.Error("a use counts for as long as WireGuard tries after it, and no longer")
+	}
+	cfg.Tunnels[1].Type = config.TypeOpenVPN
+	check("OpenVPN, connected for long", "", nil)
+
+	// Up, but silent, and no other tunnel: without the kill switch each
+	// connection goes out as it is in the end.
+	cfg.Tunnels[1].Type = config.TypeWireGuard
+	d.tunnels = all()
+	d.tunnels["spare"], d.tunnels["to-home"] = deafTunnel{}, deafTunnel{}
+	cfg.Policies[2].KillSwitch = nil
+	use("to-home")
+	check("silent, no kill switch", "", map[int]string{1: ProblemBackup, 2: ProblemDirect, 3: ProblemDirect})
+	cfg.Policies[1].ViaFallback = config.FallbackBlock
+	check("silent, blocked without the router", "", map[int]string{1: ProblemBackup, 2: ProblemBlocked, 3: ProblemDirect})
+	// The straight way to the router policy's server carries it.
+	ds = []DirectStatus{{Router: "k", RouterPolicy: "Snakey Tunnel", Away: true, State: "up"}}
+	check("silent, the straight way is up", "", map[int]string{1: ProblemBackup, 2: ProblemBackup, 3: ProblemDirect})
 }
 
 func TestPolicyWayMissing(t *testing.T) {
