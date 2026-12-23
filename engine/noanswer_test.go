@@ -31,7 +31,7 @@ func TestNoAnswer(t *testing.T) {
 		w := &answerWatch{e: e, seq: seq}
 		done = make(chan struct{})
 		go func() {
-			relay(&watched{Conn: in, onRead: w.asked}, &watched{Conn: out, onRead: w.answered})
+			relay(&watched{Conn: in, onRead: w.asked}, &watched{Conn: out, onRead: w.answered}, halfClosedIdle)
 			w.stop()
 			close(done)
 		}()

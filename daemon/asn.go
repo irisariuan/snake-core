@@ -228,7 +228,7 @@ func (d *Daemon) asnNumbers() []int {
 	if d.closed || d.offline {
 		return nil
 	}
-	return decide.New(d.cfg, d.asn.prefixes).ASNs
+	return d.eng.Rules().ASNs
 }
 
 // refreshASN downloads the lists that are missing or old and puts each to
