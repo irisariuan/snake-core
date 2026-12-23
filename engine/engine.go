@@ -50,8 +50,8 @@ type Record struct {
 	App     config.App `json:"app"`
 	Dst     string     `json:"dst"`
 	Name    string     `json:"name,omitempty"`
-	// ReverseName is the reverse DNS name of an address without a Name,
-	// when a rule with matchreversedns=1 had it looked up.
+	// ReverseName is the reverse DNS name of an address without a Name, if
+	// a rule with matchreversedns=1 has had it looked up.
 	ReverseName string         `json:"reverse_name,omitempty"`
 	Verdict     decide.Verdict `json:"verdict"`
 	Via         string         `json:"via"`             // "direct", "block" or the tunnel id
@@ -1204,9 +1204,9 @@ func (e *Engine) UDP(src, dst netip.AddrPort, in net.Conn) {
 		chain, in, ended = e.sniffUDP(app, src, dst, in)
 		defer ended()
 	}
-	f := e.withReverse(decide.Flow{App: app, Names: chain, Dst: dst.Addr(), Network: "udp", Port: dst.Port()})
+	f := decide.Flow{App: app, Names: chain, Dst: dst.Addr(), Network: "udp", Port: dst.Port()}
 	var over func()
-	f.As, in, over = e.callAs(f, src, in)
+	f, in, over = e.callAs(f, src, in)
 	defer over()
 	r := e.planWait(f)
 	rec := Record{Time: time.Now(), Network: "udp", App: app, Dst: dst.String(), Verdict: r.v, Via: r.via, Elsewhere: r.elsewhere}

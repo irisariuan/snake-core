@@ -441,6 +441,13 @@ func (t *steps) matching(names []string) (list []match.Step, drops bool) {
 	return list, drops
 }
 
+// takesReverse: the rule with this text has matchreversedns=1.
+func (t *steps) takesReverse(rule string) bool {
+	return slices.ContainsFunc(t.list, func(st match.Step) bool {
+		return st.Route != nil && st.Raw() == rule && st.Route.ReverseDNS()
+	})
+}
+
 // blockDNS: a rule has a drop action with blockdns=1.
 func (t *steps) blockDNS() bool {
 	return slices.ContainsFunc(t.list, func(st match.Step) bool { return st.Route != nil && st.Route.BlocksDNS() })

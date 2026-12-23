@@ -30,6 +30,12 @@ func (e *Engine) withReverse(f decide.Flow) decide.Flow {
 	if len(f.Names) > 0 || !rdns.Public(f.Dst) {
 		return f
 	}
+	e.mu.RLock()
+	none := !e.dec.UsesReverse() && time.Until(e.homeBy) <= 0
+	e.mu.RUnlock()
+	if none {
+		return f
+	}
 	if l, ok := e.plat.(interface{ OnLink(netip.Addr) bool }); ok && l.OnLink(f.Dst) {
 		return f
 	}
@@ -37,6 +43,9 @@ func (e *Engine) withReverse(f decide.Flow) decide.Flow {
 	defer cancel()
 	e.awaitHome(ctx)
 	if len(e.reverseWays(&f)) == 0 {
+		// Nothing to ask for. What is known shows in the record, and an
+		// exclusion counts (decide).
+		f.Reverse = e.ReverseNames(f.Dst)
 		return f
 	}
 	g := f
@@ -58,7 +67,9 @@ func (e *Engine) reverseWays(f *decide.Flow) []decide.Verdict {
 }
 
 // lookupReverse asks for the names of f's address through the first of its
-// policies' tunnels that gets an answer.
+// policies' tunnels that gets an answer. While a policy with encrypted DNS
+// has a tunnel, the question does not go out in the open for another one:
+// whoever keeps the encrypted server from answering would get to read it.
 func (e *Engine) lookupReverse(ctx context.Context, f decide.Flow) ([]string, error) {
 	skip := func(name string) bool {
 		e.mu.RLock()
@@ -71,11 +82,16 @@ func (e *Engine) lookupReverse(ctx context.Context, f decide.Flow) ([]string, er
 		ch := e.setCh
 		e.mu.RUnlock()
 		var failed error
-		held := false
+		held, encrypted := false, false
 		for _, v := range e.reverseWays(&f) {
 			e.mu.RLock()
 			r := e.routeLocked(v, netip.Addr{})
 			e.mu.RUnlock()
+			if v.Encrypted.Over != "" {
+				encrypted = encrypted || len(r.tuns)+len(r.held) > 0
+			} else if encrypted {
+				continue
+			}
 			held = held || len(r.held) > 0
 			for _, nt := range r.tuns {
 				ask := e.askThrough(nt.t, v)

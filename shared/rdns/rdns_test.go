@@ -102,7 +102,7 @@ func TestLookup(t *testing.T) {
 func TestLookupSkipsNames(t *testing.T) {
 	z := &zone{m: map[string][]string{"10.113.0.203.in-addr.arpa. PTR": {"ads.example."}, "ads.example. A": {"203.0.113.10"}}}
 	got, err := Lookup(t.Context(), netip.MustParseAddr("203.0.113.10"), z.ask, func(n string) bool { return n == "ads.example" })
-	if len(got) != 0 || err != nil || len(z.asked) != 1 {
+	if len(got) != 0 || err != errSkipped || len(z.asked) != 1 {
 		t.Errorf("%v %v, asked %v", got, err, z.asked)
 	}
 }
@@ -191,8 +191,12 @@ func TestCacheLimits(t *testing.T) {
 		if n.Load() != maxRunning {
 			t.Errorf("%d lookups at once", n.Load())
 		}
-		time.Sleep(lookupTime)
+		// The others had no turn in time, or one that failed.
+		time.Sleep(3 * lookupTime)
 		synctest.Wait()
+		if len(c.running) > 0 || len(c.turns) > 0 {
+			t.Errorf("%d lookups do not end", len(c.running))
+		}
 		c.keep(addr(1), []string{"a.example"}, nil)
 		for i := range maxAddrs {
 			c.keep(addr(1000+i), nil, nil)
@@ -215,5 +219,43 @@ func TestPublic(t *testing.T) {
 	}
 	if Public(netip.Addr{}) {
 		t.Error("no address is public")
+	}
+}
+
+// More addresses at once than lookups may run: each gets its turn.
+func TestCacheTurns(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var c Cache
+		var found atomic.Int32
+		for i := range 3 * maxRunning {
+			go func() {
+				ctx, cancel := context.WithTimeout(t.Context(), Wait)
+				defer cancel()
+				if c.Names(ctx, netip.AddrFrom4([4]byte{203, 0, 113, byte(i)}), func(context.Context) ([]string, error) {
+					time.Sleep(100 * time.Millisecond)
+					return []string{"a.example"}, nil
+				}) != nil {
+					found.Add(1)
+				}
+			}()
+		}
+		time.Sleep(Wait)
+		synctest.Wait()
+		if found.Load() != 3*maxRunning {
+			t.Errorf("%d found", found.Load())
+		}
+	})
+}
+
+// That a name was not to be looked up is not remembered as no name.
+func TestCacheSkipped(t *testing.T) {
+	var c Cache
+	a := netip.MustParseAddr("203.0.113.1")
+	for _, err := range []error{errSkipped, ErrNoWay} {
+		c.Names(t.Context(), a, func(context.Context) ([]string, error) { return nil, err })
+		if got := c.Names(t.Context(), a, func(context.Context) ([]string, error) { return []string{"a.example"}, nil }); len(got) != 1 {
+			t.Errorf("after %v: %v", err, got)
+		}
+		c = Cache{}
 	}
 }

@@ -60,6 +60,10 @@ func Public(a netip.Addr) bool {
 	return a.IsGlobalUnicast() && !a.IsPrivate() && !shared.Contains(a)
 }
 
+// errSkipped: a name that must not be looked up was all there is. That
+// depends on who asks and when, so it says nothing about the address.
+var errSkipped = errors.New("a name is not to be looked up")
+
 // Lookup returns the names of an address that lead back to it. Names that
 // skip reports are not looked up. Without an error and without names, the
 // address has none.
@@ -70,15 +74,21 @@ func Lookup(ctx context.Context, a netip.Addr, ask Ask, skip func(name string) b
 		return nil, err
 	}
 	var names []string
+	skipped := false
 	for _, r := range m.Answers {
 		p, ok := r.Body.(*dnsmessage.PTRResource)
 		if !ok {
 			continue
 		}
 		n := strings.ToLower(strings.TrimSuffix(p.PTR.String(), "."))
-		if len(names) < maxNames && validName(n) && !slices.Contains(names, n) && !skip(n) {
-			names = append(names, n)
+		if len(names) >= maxNames || !validName(n) || slices.Contains(names, n) {
+			continue
 		}
+		if skip(n) {
+			skipped = true
+			continue
+		}
+		names = append(names, n)
 	}
 	ok := make([]bool, len(names))
 	errs := make([]error, len(names))
@@ -94,7 +104,10 @@ func Lookup(ctx context.Context, a netip.Addr, ask Ask, skip func(name string) b
 		}
 	}
 	if out == nil {
-		return nil, errors.Join(errs...)
+		if err := errors.Join(errs...); err != nil || !skipped {
+			return nil, err
+		}
+		return nil, errSkipped
 	}
 	return out, nil
 }

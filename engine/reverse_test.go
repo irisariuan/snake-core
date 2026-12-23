@@ -1,14 +1,17 @@
 package engine
 
 import (
+	"net"
 	"net/netip"
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/irisariuan/snake-core/config"
+	"github.com/irisariuan/snake-core/decide"
 	"github.com/irisariuan/snake-core/shared/rdns"
 )
 
@@ -55,7 +58,11 @@ func TestReverseDNS(t *testing.T) {
 		t.Errorf("record: %+v", rec)
 	}
 	n := len(r.questions())
+	since = newest(r.e)
 	wantGet(t, r, "203.0.113.30:80", "tokyo")
+	if rec := last(t, r.e, since, "203.0.113.30:80"); rec.ReverseName != "host.site.example" {
+		t.Errorf("second record: %+v", rec)
+	}
 	if q := r.questions(); len(q) != n {
 		t.Errorf("asked again: %v", q)
 	}
@@ -165,6 +172,8 @@ func TestReverseDNSPaused(t *testing.T) {
 	if q := r.questions(); len(q) > 0 {
 		t.Errorf("asked %v", q)
 	}
+	r.e.SetPause(Pause{On: true, KeepKill: true})
+	wantGet(t, r, "203.0.113.30:443", "tokyo") // its kill switch goes on
 }
 
 // A name that blockdns=1 refuses is not looked up here either.
@@ -188,5 +197,105 @@ func TestReverseDNSOnce(t *testing.T) {
 	wg.Wait()
 	if q := r.questions(); len(q) != 2 {
 		t.Errorf("asked %v", q)
+	}
+}
+
+// setSite swaps the rules, with the tunnels as they are.
+func (r *rig) setSite(t *testing.T, pols ...config.Policy) {
+	t.Helper()
+	c := config.Default()
+	c.Tunnels = []config.Tunnel{{ID: "tokyo", Type: config.TypeWireGuard, Enabled: true}, {ID: "nyc", Type: config.TypeWireGuard, Enabled: true}}
+	c.Policies = pols
+	if err := c.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	r.e.Set(decide.New(c, nil), r.e.tunnels)
+}
+
+func TestReverseDNSRulesChange(t *testing.T) {
+	r := reverseRig(t, []config.Policy{sitePolicy(siteRule)}, nil)
+	wantGet(t, r, "203.0.113.30:443", "tokyo")
+	r.setSite(t, sitePolicy(siteRule, "!host.site.example"))
+	wantGet(t, r, "203.0.113.30:443", "direct")
+
+	r = reverseRig(t, []config.Policy{sitePolicy(siteRule, "drop[blockdns=1]:host.site.example")}, nil)
+	wantGet(t, r, "203.0.113.30:443", "direct")
+	r.setSite(t, sitePolicy(siteRule))
+	wantGet(t, r, "203.0.113.30:443", "tokyo")
+}
+
+// An encrypted DNS server that does not answer does not bring the question
+// out in the open through another policy's tunnel.
+func TestReverseDNSEncrypted(t *testing.T) {
+	private := sitePolicy(siteRule)
+	private.Leak = config.Leak{DNSServer: "192.0.2.53", DNSProtocol: config.DNSOverTLS, DNSTLSName: "dns.example"}
+	other := sitePolicy(siteRule)
+	other.ID, other.Name, other.Tunnels, other.Leak = 2, "other", []string{"nyc"}, config.Leak{DNSServer: "192.0.2.54"}
+	r := reverseRig(t, nil, nil)
+	s := newSecureServer(t, r.w)
+	r.e.secure.roots, r.e.secure.quiet = s.roots, 100*time.Millisecond
+	r.e.tunnels["tokyo"] = &secureTunnel{&fakeTunnel{w: r.w, id: "tokyo"}, s}
+	r.setSite(t, private, other)
+	wantGet(t, r, "203.0.113.30:443", "tokyo")
+	if s.conns.Load() == 0 {
+		t.Error("the encrypted server was not asked")
+	}
+
+	r = reverseRig(t, nil, nil)
+	r.w.down["tokyo"] = true
+	r.setSite(t, private, other)
+	wantGet(t, r, "203.0.113.30:443", "direct")
+	r.w.mu.Lock()
+	defer r.w.mu.Unlock()
+	if len(r.w.askedAt) > 0 {
+		t.Errorf("asked in the open: %q", r.w.askedAt)
+	}
+}
+
+// A call that goes on stays where it is when its address's name is found.
+func TestReverseDNSCallGoesOn(t *testing.T) {
+	on := true
+	site := sitePolicy(siteRule)
+	site.ID, site.Tunnels = 2, []string{"nyc"}
+	r := reverseRig(t, []config.Policy{
+		{ID: 1, Name: "Video", Enabled: true, Tunnels: []string{"tokyo"}, Domains: []string{"video.example"}, Leak: config.Leak{WebRTC: &on}},
+		site,
+	}, nil)
+	peer := netip.MustParseAddrPort("203.0.113.30:50000")
+	src := netip.MustParseAddrPort("10.77.0.2:40000")
+	r.e.calls.keepFlow(quicFlow{sniffKey(config.App{}), src, peer}, 1)
+	f := decide.Flow{Dst: peer.Addr(), Network: "udp", Port: peer.Port()}
+	got, _, over := r.e.callAs(f, src, nil)
+	over()
+	if got.As != 1 || len(r.questions()) > 0 {
+		t.Errorf("%+v, asked %q", got, r.questions())
+	}
+	r.e.withReverse(f)
+	if got, _, over = r.e.callAs(f, src, nil); got.As != 1 || got.Reverse != nil {
+		t.Errorf("once the name is known: %+v", got)
+	}
+	over()
+}
+
+// With names read from connections to port 443: one that says none.
+func TestReverseDNSSniffed(t *testing.T) {
+	r := reverseRig(t, []config.Policy{sitePolicy(siteRule)}, func(c *config.Config) { c.SniffSNI = true })
+	wantGet(t, r, "203.0.113.30:443", "tokyo")
+
+	// Without IPv6 here, one whose name may put it into a tunnel is not
+	// refused unseen.
+	a := netip.MustParseAddrPort("[2001:4860::30]:443")
+	r.e.sniffed.failed(config.App{}, netip.MustParseAddr("2001:4860::99"), Record{Via: "direct"}, syscall.ENETUNREACH)
+	answered := false
+	r.e.sniffTCP(config.App{}, a, func() (net.Conn, error) { answered = true; return nil, net.ErrClosed }, func() {})
+	if !answered {
+		t.Error("refused")
+	}
+	r.setSite(t, sitePolicy("route:**.site.example"))
+	r.e.sniffed.failed(config.App{}, netip.MustParseAddr("2001:4860::99"), Record{Via: "direct"}, syscall.ENETUNREACH)
+	answered = false
+	r.e.sniffTCP(config.App{}, a, func() (net.Conn, error) { answered = true; return nil, net.ErrClosed }, func() {})
+	if answered {
+		t.Error("answered without the option")
 	}
 }

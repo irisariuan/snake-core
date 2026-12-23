@@ -343,6 +343,9 @@ func New(c *config.Config, asn ASNPrefixes) *Engine {
 			}
 			e.Unsupported = append(e.Unsupported, p.Name+": "+strings.Join(names, ", ")+": not applied until the address list is downloaded")
 		}
+		if pol.steps.reverse && c.PlaceOf(p, "").Action != config.ActionTunnel {
+			e.Unsupported = append(e.Unsupported, p.Name+": matchreversedns= is not applied: the policy has no tunnel of its own to ask for the name through")
+		}
 		if pol.shares {
 			e.Unsupported = append(e.Unsupported, p.Name+": share= with a device or a group is not applied on this device")
 		}
@@ -459,7 +462,15 @@ func matchDests(policy int, ds []*dest, f Flow) (rule string, what found, drop s
 			if drops || !beforeSteps(res[i]) {
 				x.rule, x.what, x.drop = d.steps.decide(f.Sessions, policy, f, list)
 			}
-			if x.what == foundNone && len(f.Names) == 0 && len(f.Reverse) > 0 && d.steps.reverse && !excludes(ds, f.Reverse) {
+			switch byReverse := len(f.Names) == 0 && len(f.Reverse) > 0 && d.steps.reverse; {
+			case !byReverse:
+			case excludes(ds, f.Reverse):
+				// The address may have been taken by its name before the
+				// name was left out.
+				if x.what == foundRoute && d.steps.takesReverse(x.rule) {
+					x = said{}
+				}
+			case x.what == foundNone:
 				g := f
 				g.Names, g.reverse = f.Reverse, true
 				if list := match.ReverseSteps(d.steps.list, g.Names...); len(list) > 0 {
@@ -845,6 +856,9 @@ func (e *Engine) RefusesLookup(f Flow) (Verdict, bool) {
 	}
 	return Verdict{}, false
 }
+
+// UsesReverse reports whether a rule has matchreversedns=1.
+func (e *Engine) UsesReverse() bool { return e.reverse }
 
 // ReverseWays lists the policies for which the reverse DNS names of the
 // flow's address can matter: those with a matchreversedns=1 rule for its app

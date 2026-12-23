@@ -216,25 +216,31 @@ func (e *Engine) free(f decide.Flow) bool {
 // call where UDP does not get through.
 func turnPort(p uint16) bool { return p == 3478 || p == 5349 }
 
-// callAs decides which policy an UDP flow from src goes by as a call: 0
-// when it is none. It may read the first datagram, which in brings again.
-// ended is to be called when the flow is over.
-func (e *Engine) callAs(f decide.Flow, src netip.AddrPort, in net.Conn) (id int, _ net.Conn, ended func()) {
+// callAs is f with the policy that this UDP flow from src goes by as a call
+// (Flow.As), if it is one, and with the reverse DNS names of its address
+// (withReverse). A call that goes on is known before those names count: they
+// may have been found since it began, and it stays where it is. callAs may
+// read the first datagram, which in brings again. ended is to be called when
+// the flow is over.
+func (e *Engine) callAs(f decide.Flow, src netip.AddrPort, in net.Conn) (_ decide.Flow, _ net.Conn, ended func()) {
 	k := quicFlow{sniffKey(f.App), src, netip.AddrPortFrom(f.Dst, f.Port)}
-	if id = e.calls.flow(k); id == 0 || !e.carriesCall(f, id) {
+	id := e.calls.flow(k)
+	if id == 0 || !e.carriesCall(f, id) {
+		f = e.withReverse(f)
 		if id = e.callPolicy(f); id == 0 {
-			return 0, in, func() {}
+			return f, in, func() {}
 		}
 		buf := udpBufPool.Get().(*[]byte)
 		defer udpBufPool.Put(buf)
 		var first []byte
 		if first, in = firstDatagram(in, *buf); !isSTUN(first) {
-			return 0, in, func() {}
+			return f, in, func() {}
 		}
 	}
+	f.As = id
 	keep := func() { e.calls.keepFlow(k, id) }
 	keep()
-	return id, in, keep
+	return f, in, keep
 }
 
 // isSTUN reports whether a datagram is a STUN message (RFC 8489, 5).

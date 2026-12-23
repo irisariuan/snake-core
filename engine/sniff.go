@@ -207,8 +207,11 @@ func (e *Engine) sniffs(chain []string, dst netip.AddrPort) bool {
 // was refused instead, or is gone.
 func (e *Engine) sniffTCP(app config.App, dst netip.AddrPort, accept func() (net.Conn, error), reject func()) (chain []string, in net.Conn, ok bool) {
 	if !dst.Addr().Unmap().Is4() {
-		r := e.planOr(decide.Flow{App: app, Dst: dst.Addr(), Network: "tcp", Port: dst.Port()}, false)
-		rec, no := e.sniffed.refused(app, dst, r.via == "direct")
+		f := decide.Flow{App: app, Dst: dst.Addr(), Network: "tcp", Port: dst.Port(), Reverse: e.ReverseNames(dst.Addr())}
+		r := e.planOr(f, false)
+		// Its reverse DNS name may put it into a tunnel yet.
+		direct := r.via == "direct" && (len(f.Reverse) > 0 || len(e.reverseWays(&f)) == 0)
+		rec, no := e.sniffed.refused(app, dst, direct)
 		if r.via == "block" && !r.v.Pretend { // one that pretends is to be answered
 			rec, no = Record{Time: time.Now(), Network: "tcp", App: app, Dst: dst.String(), Verdict: r.v, Via: r.via}, true
 		}

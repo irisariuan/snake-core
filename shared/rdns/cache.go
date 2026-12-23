@@ -15,10 +15,11 @@ const (
 	foundLife  = time.Hour
 	failedLife = time.Minute
 	// maxAddrs bounds the addresses remembered, maxRunning the lookups at
-	// the same time: a program that talks to many addresses (file sharing)
-	// would start hundreds.
+	// the same time, as a program that talks to many addresses (file
+	// sharing) would start hundreds. maxWaiting more wait for their turn.
 	maxAddrs   = 8192
 	maxRunning = 32
+	maxWaiting = 1024
 )
 
 // Cache remembers the names of addresses. The zero value is ready.
@@ -26,6 +27,7 @@ type Cache struct {
 	mu      sync.Mutex
 	m       map[netip.Addr]entry
 	running map[netip.Addr]chan struct{} // closed at the end
+	turns   chan struct{}                // one for each lookup that runs
 }
 
 type entry struct {
@@ -42,7 +44,7 @@ func (c *Cache) Known(a netip.Addr) []string {
 
 // Names returns the names of an address. What is not known, or is old, is
 // looked up; ctx bounds only the wait for it. When that takes too long or
-// fails, or too many lookups run, it is the names found before, if any: a
+// fails, or too many lookups wait, it is the names found before, if any: a
 // connection that is opened again does not leave its tunnel because a
 // resolver is slow.
 func (c *Cache) Names(ctx context.Context, a netip.Addr, lookup func(context.Context) ([]string, error)) []string {
@@ -54,21 +56,29 @@ func (c *Cache) Names(ctx context.Context, a netip.Addr, lookup func(context.Con
 	}
 	done := c.running[a]
 	if done == nil {
-		if len(c.running) >= maxRunning {
+		if len(c.running) >= maxRunning+maxWaiting {
 			defer c.mu.Unlock()
 			return c.m[a].names
 		}
 		if c.running == nil {
 			c.running = map[netip.Addr]chan struct{}{}
+			c.turns = make(chan struct{}, maxRunning)
 		}
 		done = make(chan struct{})
 		c.running[a] = done
 		go func() {
+			defer close(done)
+			select {
+			case c.turns <- struct{}{}:
+				defer func() { <-c.turns }()
+			case <-time.After(lookupTime):
+				c.keep(a, nil, ErrNoWay)
+				return
+			}
 			ctx, cancel := context.WithTimeout(context.Background(), lookupTime)
 			defer cancel()
 			names, err := lookup(ctx)
 			c.keep(a, names, err)
-			close(done)
 		}()
 	}
 	c.mu.Unlock()
@@ -84,7 +94,7 @@ func (c *Cache) keep(a netip.Addr, names []string, err error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	delete(c.running, a)
-	if errors.Is(err, ErrNoWay) {
+	if errors.Is(err, ErrNoWay) || errors.Is(err, errSkipped) {
 		return
 	}
 	now := time.Now()

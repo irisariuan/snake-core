@@ -2,6 +2,7 @@ package decide
 
 import (
 	"net/netip"
+	"strings"
 	"testing"
 	"time"
 
@@ -82,6 +83,9 @@ func TestReverseWays(t *testing.T) {
 		t.Fatal(err)
 	}
 	e := New(c, nil)
+	if len(e.Unsupported) != 2 || !strings.HasPrefix(e.Unsupported[0], "via home: matchreversedns=") || !strings.HasPrefix(e.Unsupported[1], "direct: matchreversedns=") {
+		t.Errorf("not applied: %q", e.Unsupported)
+	}
 	for _, tc := range []struct {
 		what, dst, at string
 		names         []string
