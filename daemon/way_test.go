@@ -129,6 +129,29 @@ func TestPolicyWays(t *testing.T) {
 	}
 }
 
+func TestPolicyWayMissing(t *testing.T) {
+	cfg := wayConfig(t)
+	cfg.Policies = []config.Policy{
+		{ID: 1, Name: "gone", Enabled: true, AllTraffic: true, Missing: []config.Missing{{Kind: config.MissingTunnel, Name: "Work"}}},
+		{ID: 2, Name: "router", Enabled: true, AllTraffic: true, Tunnels: []string{"spare"}, Missing: []config.Missing{{Kind: config.MissingRouter, Name: "Cabin"}}},
+		{ID: 3, Name: "one left", Enabled: true, AllTraffic: true, Tunnels: []string{"wg"}, Missing: []config.Missing{{Kind: config.MissingTunnel, Name: "Work"}}},
+	}
+	cfg.Mode, cfg.Routers = config.ModeIsolated, nil
+	if err := cfg.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	d := &Daemon{cfg: cfg, tunnels: map[string]running{"wg": loopTunnel{}}, waiting: map[string]time.Time{}}
+	for id, want := range map[int]string{
+		1: "Blocked: tunnel “Work” is not on this device",
+		2: "Blocked: no tunnel is up",
+		3: "Connected to tunnel “Home WG”",
+	} {
+		if got := ways(d, "", nil)[id]; got != want {
+			t.Errorf("policy %d: %q, want %q", id, got, want)
+		}
+	}
+}
+
 func TestRecordWay(t *testing.T) {
 	cfg := wayConfig(t)
 	for _, c := range []struct {

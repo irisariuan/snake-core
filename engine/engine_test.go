@@ -406,6 +406,33 @@ func TestFailoverAndKillSwitch(t *testing.T) {
 	}
 }
 
+// A policy from another device whose tunnel is not on this one refuses its
+// connections, though it has no kill switch and another level has a tunnel.
+func TestMissingTunnelNeverGoesDirect(t *testing.T) {
+	r := newRig(t, []config.Policy{
+		{ID: 1, Name: "gone", Enabled: true, CIDRs: []string{"203.0.113.0/24"},
+			Missing: []config.Missing{{Kind: config.MissingTunnel, ID: "work", Name: "Work"}}},
+		{ID: 2, Name: "one left", Enabled: true, Tunnels: []string{"tokyo"}, CIDRs: []string{"198.51.100.0/24"},
+			Missing: []config.Missing{{Kind: config.MissingTunnel, ID: "work", Name: "Work"}}},
+	})
+	since := newest(r.e)
+	if got, err := r.get(t, "203.0.113.1:443"); err == nil {
+		t.Fatalf("no tunnel here: %q", got)
+	}
+	if rec := last(t, r.e, since, "203.0.113.1:443"); rec.Via != "block" {
+		t.Fatalf("record: %+v", rec)
+	}
+	if got, _ := r.get(t, "198.51.100.1:443"); got != "tokyo:198.51.100.1:443" {
+		t.Fatalf("the tunnel that is here: %q", got)
+	}
+	r.w.mu.Lock()
+	r.w.down["tokyo"] = true
+	r.w.mu.Unlock()
+	if got, err := r.get(t, "198.51.100.1:443"); err == nil {
+		t.Fatalf("the tunnel that is here is down: %q", got)
+	}
+}
+
 // appWorld names the app by destination, standing in for the platform's
 // socket-owner lookup.
 type appWorld struct {

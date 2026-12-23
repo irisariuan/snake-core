@@ -281,6 +281,8 @@ func (d *Daemon) policyWayLocked(w *PolicyWay, p config.Policy, at string, ds []
 			w.State, w.Text = WayBlock, "Blocked: no tunnel comes out in "+p.Country
 		case all > 0 && len(tunnels) == 0:
 			w.State, w.Text = WayDirect, "Not tunnelled: no tunnel comes out in "+p.Country
+		case all == 0 && len(p.Missing) > 0:
+			w.State, w.Text = WayBlock, "Blocked: "+missingText(p.Missing[0])
 		case all == 0 && kill:
 			w.State, w.Text = WayBlock, "Blocked: no tunnel is chosen"
 		case all == 0:
@@ -291,6 +293,14 @@ func (d *Daemon) policyWayLocked(w *PolicyWay, p config.Policy, at string, ds []
 			w.State, w.Text = WayDirect, "Not tunnelled: no tunnel is up"
 		}
 	}
+}
+
+// missingText says what of a policy this device lacks.
+func missingText(m config.Missing) string {
+	if m.Kind == config.MissingRouter {
+		return "router " + quoted(m.Name) + " is not saved on this device"
+	}
+	return "tunnel " + quoted(m.Name) + " is not on this device"
 }
 
 // recordWay is the phrase for the way a connection went ("" for a name
