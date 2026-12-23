@@ -36,6 +36,7 @@ type AppleHost struct {
 	ifIndex   int
 	gateway   netip.Addr
 	resolvers []netip.Addr
+	nets      nets
 }
 
 // SetNetwork tells the core about the real network: the interface its
@@ -83,6 +84,9 @@ func (h *AppleHost) Protect(fd int) error {
 }
 
 func (h *AppleHost) App(string, netip.AddrPort, netip.AddrPort) config.App { return config.App{} }
+
+// Networks implements NetworkHost.
+func (h *AppleHost) Networks() ([]netip.Prefix, bool) { return h.nets.get(interfaceNets), true }
 
 func (h *AppleHost) Gateway() netip.Addr {
 	h.mu.Lock()

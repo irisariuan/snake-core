@@ -54,9 +54,10 @@ type darwin struct {
 	resolverSet bool
 	// Routes that follow the real network, kept apart from added so a
 	// network change can move them (see Refresh).
-	scopes    []string              // families with a scoped default route of ours
-	endpoints map[netip.Addr]bool   // protected tunnel endpoints
-	dns       map[netip.Addr]bool   // resolvers routed into the utun
+	scopes    []string            // families with a scoped default route of ours
+	endpoints map[netip.Addr]bool // protected tunnel endpoints
+	dns       map[netip.Addr]bool // resolvers routed into the utun
+	nets      nets
 	links     map[netip.Addr]string // resolvers on the local network: the interface of their link route
 
 	fwMu sync.Mutex
@@ -277,6 +278,11 @@ func (d *darwin) OnLink(a netip.Addr) bool {
 	defer d.mu.Unlock()
 	return d.onLink(a)
 }
+
+// OnNetwork implements Neighbours. The networks' own routes win over the
+// utun's, so this is for what comes here all the same: a resolver, and the
+// packets of devices this computer serves.
+func (d *darwin) OnNetwork(a netip.Addr) bool { return d.nets.contains(a, interfaceNets) }
 
 // Captures reports whether the system's routes lead connections to a into
 // the utun.

@@ -30,6 +30,7 @@ const (
 type linux struct {
 	dev  tun.Device
 	name string
+	nets nets
 
 	fwMu sync.Mutex
 	fw   *forwarding // gateway mode (forward_linux.go), nil when off

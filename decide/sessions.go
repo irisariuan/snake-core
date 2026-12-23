@@ -313,7 +313,8 @@ func (s *Sessions) Load(list []SavedSession) {
 // Prune ends the sessions of rules that are no longer in the
 // configuration: of removed policies, and of rules removed or changed.
 // Those of policies that are switched off, or that the profile in use
-// does not run, stay. Call it after a new configuration is in use.
+// does not run, stay, and so do those of rules that are not used while
+// their policy takes all traffic. Call it after a new configuration is in use.
 func (s *Sessions) Prune(c *config.Config) {
 	s.mu.Lock()
 	rules := map[int]map[string]bool{} // by policy: the texts of its rules
@@ -347,7 +348,7 @@ func (s *Sessions) Prune(c *config.Config) {
 // stepTexts are the texts of a policy's if:, route: and drop[...]:
 // rules. Site rules for single apps cannot be of these kinds.
 func stepTexts(c *config.Config, p config.Policy) map[string]bool {
-	domains, _, _ := c.Rules(c.Effective(p))
+	domains, _, _ := c.SavedRules(c.Effective(p))
 	domains, _, _ = config.SplitAppSites(domains)
 	return newDest("", domains, nil, nil, nil).steps.rules
 }

@@ -90,7 +90,7 @@ func TestAppSites(t *testing.T) {
 		}, []check{
 			{"taken", name(slack, "a.example"), "all"},
 			{"named", name(safari, "a.example"), ""},
-			{"named, its site", name(safari, "youtube.com"), "app[tag=web]:youtube.com"},
+			{"named, its site", name(safari, "youtube.com"), ""}, // site rules are not used
 		}},
 		{"comments and exclusions bring in no other app", config.Policy{
 			Apps:    []string{limited},

@@ -64,7 +64,7 @@ func TestConditionalLookup(t *testing.T) {
 func TestBlockedLookupStaysInside(t *testing.T) {
 	on := true
 	for _, p := range []config.Policy{
-		{AllTraffic: true, Domains: []string{"if:video.example;then:drop:ads.example;else:drop:ads.example"}},
+		{Domains: []string{"**.example", "if:video.example;then:drop:ads.example;else:drop:ads.example"}},
 		{Domains: []string{"ads.example", "drop[ttl=-1;set=toggle]:ads.example"}},
 	} {
 		p.ID, p.Name, p.Enabled, p.Tunnels, p.KillSwitch = 1, "p", true, []string{"tokyo"}, &on

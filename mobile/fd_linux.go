@@ -13,7 +13,7 @@ import "github.com/irisariuan/snake-core/platform"
 // platform.Addr6 and name platform.DNS4 and platform.DNS6 as resolvers
 // (see TunSetup).
 func (c *Core) Start(tunFd int32) error {
-	sys, err := platform.OpenFD(int(tunFd), hostAdapter{c.host})
+	sys, err := platform.OpenFD(int(tunFd), hostAdapter{c.host, &c.nets})
 	if err != nil {
 		return err
 	}
