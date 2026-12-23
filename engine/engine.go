@@ -636,7 +636,7 @@ func (e *Engine) planOr(f decide.Flow, opening bool) route {
 	defer e.mu.RUnlock()
 	f.At = e.at
 	paused := e.pause.Active(time.Now())
-	f.Sessions, f.Opening = e.sessions, opening && !paused
+	f.Sessions, f.Opening, f.KillOnly = e.sessions, opening, paused
 	// A connection to a device on the network this one is connected to
 	// goes there as it is, whatever the policies say. Such connections
 	// do not come here at all on the systems that can tell (the
@@ -649,16 +649,12 @@ func (e *Engine) planOr(f decide.Flow, opening bool) route {
 			return route{v: decide.Verdict{Action: config.ActionDirect, PolicyName: LocalName}, via: "direct"}
 		}
 	}
-	v := e.dec.Decide(f)
-	if paused {
-		if !(e.pause.KeepKill && v.Matched && v.KillSwitch) {
-			return route{v: decide.Verdict{Action: config.ActionDirect, PolicyName: "Paused"}, via: "direct"}
-		}
-		if opening {
-			// This policy is not paused: what it decides is remembered.
-			f.Opening = true
-			v = e.dec.Decide(f)
-		}
+	var v decide.Verdict
+	if !paused || e.pause.KeepKill {
+		v = e.dec.Decide(f)
+	}
+	if paused && !v.Matched {
+		return route{v: decide.Verdict{Action: config.ActionDirect, PolicyName: "Paused"}, via: "direct"}
 	}
 	r := route{v: v}
 	switch v.Action {

@@ -43,6 +43,9 @@ type Flow struct {
 	As int
 	// Lookup: the name is being looked up (there is no Dst yet).
 	Lookup bool
+	// KillOnly: only policies that never let their traffic out directly
+	// (policy.keeps) count, the others are paused.
+	KillOnly bool
 	// pastDrops leaves the drop: rules for names out: where would the flow
 	// go without them?
 	pastDrops bool
@@ -355,6 +358,12 @@ func (p *policy) runs(prof *config.Profile) bool {
 	return p.own
 }
 
+// keeps: the policy's traffic never goes out directly at the place, by its
+// kill switch or because it blocks when the way to its router is down.
+func (p *policy) keeps(pl config.Place) bool {
+	return config.On(p.p.KillSwitch) || pl.Action == config.ActionVia && p.p.ViaFallback == config.FallbackBlock
+}
+
 func anyApp(rules []config.AppRule, a config.App) bool {
 	for _, r := range rules {
 		if r.Match(a) {
@@ -509,6 +518,9 @@ func netIndex(nets []netRule, a netip.Addr) int {
 // directly (Matched false).
 func (e *Engine) Decide(f Flow) Verdict {
 	rule := e.encryptedDNS(f)
+	if f.KillOnly {
+		rule = "" // for every app, not a policy's: paused
+	}
 	wide := rule
 	if rule == "" {
 		return e.decide(f, &wide)
@@ -580,6 +592,9 @@ func (e *Engine) decide(f Flow, wide *string) Verdict {
 			continue
 		}
 		pl := e.cfg.PlaceOf(p.p, f.At)
+		if f.KillOnly && !p.keeps(pl) {
+			continue
+		}
 		tunnelled := pl.Action == config.ActionTunnel || pl.Action == config.ActionVia
 		own := p.choice(*wide)
 		if own != nil && plain && len(p.apps) > 0 {
