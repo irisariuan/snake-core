@@ -195,14 +195,16 @@ func (c *calls) policies(app config.App) (ids []int) {
 // callPolicy is the policy that carries the flow f of an app if it is one
 // of a call, or 0: of those the app connected through, the latest that takes
 // the call now. One that was switched off or paused since, or leaves the
-// address out, does not send it past the others.
+// address out, or sends its traffic out directly by now, does not send it past
+// the others.
 func (e *Engine) callPolicy(f decide.Flow) int {
 	ids := e.calls.policies(f.App)
 	if len(ids) == 0 || !e.free(f) {
 		return 0
 	}
 	for _, id := range ids {
-		if f.As = id; e.planOr(f, false).v.Matched {
+		f.As = id
+		if v := e.planOr(f, false).v; v.Matched && v.Action != config.ActionDirect {
 			return id
 		}
 	}
@@ -227,7 +229,8 @@ func (e *Engine) goesOn(f decide.Flow, c callFlow) (decide.Flow, bool) {
 		return began, true
 	}
 	began.As = c.policy
-	return began, e.planOr(began, false).v.Matched
+	v := e.planOr(began, false).v
+	return began, v.Matched && v.Action != config.ActionDirect
 }
 
 // free reports whether f could be a call's: no policy takes it by itself,

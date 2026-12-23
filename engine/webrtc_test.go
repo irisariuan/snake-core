@@ -327,6 +327,11 @@ func TestCallsPastAPolicySwitchedOff(t *testing.T) {
 	}
 	again()
 	r.get(t, "203.0.113.10:443")
+	pols[1].Tunnels, pols[1].Action = nil, config.ActionDirect
+	use()
+	if via := r.say(t, "203.0.114.9:50000", stunRequest); via != "tokyo" {
+		t.Errorf("the latest goes out directly by now: %q", via)
+	}
 	pols[1].Enabled = false
 	use()
 	if via := say("\x80\x6fsound of a call"); via != "tokyo" {
