@@ -3,6 +3,8 @@ package content
 import (
 	"bytes"
 	"errors"
+	"unicode"
+	"unicode/utf8"
 )
 
 // ErrBlocked ends a message a block rule matched.
@@ -38,7 +40,10 @@ func (s *stage) write(p []byte, eof bool) error {
 	s.buf = append(s.buf, p...)
 	s.seen += len(p)
 	over := s.seen >= ScanLimit
-	limit := len(s.buf) - s.rule.hold
+	if s.rule.plain != nil {
+		s.low = lowerASCII(s.low[:0], s.buf)
+	}
+	limit := len(s.buf) - s.held()
 	if eof || over {
 		limit = len(s.buf)
 	}
@@ -47,10 +52,7 @@ func (s *stage) write(p []byte, eof bool) error {
 	}
 	pos := 0
 	var outb []byte
-	final := eof || over
-	if s.rule.plain != nil {
-		s.low = lowerASCII(s.low[:0], s.buf)
-	}
+	final := eof || over || !s.rule.Regex // a match of a plain text cannot become longer
 	for pos < limit {
 		loc := s.find(pos)
 		if loc == nil || pos+loc[0] >= limit {
@@ -140,6 +142,48 @@ func newChain(rules []*Rule, hit func(*Rule), sink func([]byte) error) *chain {
 
 func (c *chain) write(p []byte) error { return c.first(p, false) }
 func (c *chain) close() error         { return c.first(nil, true) }
+
+// held is how much of the end of buf may be the start of a match.
+func (s *stage) held() int {
+	switch {
+	case s.rule.Regex:
+		return s.rule.hold
+	case s.rule.plain == nil:
+		for i := max(0, len(s.buf)-s.rule.hold); i < len(s.buf); i++ {
+			if startsFold(s.buf[i:], s.rule.Pattern) {
+				return len(s.buf) - i
+			}
+		}
+		return 0
+	}
+	n := min(len(s.rule.plain)-1, len(s.low))
+	for n > 0 && !bytes.HasSuffix(s.low, s.rule.plain[:n]) {
+		n--
+	}
+	return n
+}
+
+// startsFold reports whether b, which may end within a letter, is the start
+// of pattern, without regard to case, but not all of it.
+func startsFold(b []byte, pattern string) bool {
+	for _, want := range pattern {
+		if !utf8.FullRune(b) {
+			return true
+		}
+		r, n := utf8.DecodeRune(b)
+		if r != want {
+			f := unicode.SimpleFold(want)
+			for f != want && f != r {
+				f = unicode.SimpleFold(f)
+			}
+			if f != r {
+				return false
+			}
+		}
+		b = b[n:]
+	}
+	return false
+}
 
 // find returns the next match at or after pos, relative to pos.
 func (s *stage) find(pos int) []int {

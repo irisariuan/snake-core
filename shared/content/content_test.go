@@ -2,6 +2,7 @@ package content
 
 import (
 	"bytes"
+	"compress/gzip"
 	"io"
 	"math/rand"
 	"net/http"
@@ -219,6 +220,116 @@ func TestMoreDecoders(t *testing.T) {
 	}
 }
 
+// A block rule keeps what it matches from the receiver, wherever in the body
+// it is and however the body arrives.
+func TestBlockedBodies(t *testing.T) {
+	filler := strings.Repeat("nothing to see here. ", 5000)
+	mixed := []Rule{rule(Download, Body, "to see", "record", "", false), rule(Download, Body, "classified", Block, "", false)}
+	for name, text := range map[string]string{
+		"short":           "this is classified material",
+		"at the end":      filler + "this is classified",
+		"near the end":    filler + "classified" + strings.Repeat("x", 100),
+		"below the limit": strings.Repeat("x", ScanLimit-10) + "Classified" + filler,
+	} {
+		for _, rules := range [][]Rule{{rule(Download, Body, "classified", Block, "", false)}, {rule(Download, Body, "(?i)class[a-z]+", Block, "", true)}, mixed} {
+			for _, enc := range []string{"", "gzip"} {
+				for _, size := range []int{1, 4000, 1 << 21} {
+					if size == 1 && len(text) > 1000 {
+						continue
+					}
+					raw := []byte(text)
+					h := http.Header{"Content-Type": {"text/plain"}}
+					if enc != "" {
+						var b bytes.Buffer
+						w := gzip.NewWriter(&b)
+						w.Write(raw)
+						w.Close()
+						raw = b.Bytes()
+						h.Set("Content-Encoding", enc)
+					}
+					hits := map[string]int{}
+					p := NewPlan(compile(t, rules), h, false, nil, func(r *Rule) { hits[r.Action]++ })
+					body := p.Wrap(io.NopCloser(inParts{bytes.NewReader(raw), size}), enc, func() {})
+					b, err := io.ReadAll(body)
+					body.Close()
+					if err != ErrBlocked || strings.Contains(strings.ToLower(string(b)), "class") || hits[Block] != 1 {
+						t.Errorf("%s, %q, %q, %d at a time: %v, %d bytes, hits %v", name, rules[len(rules)-1].Pattern, enc, size, err, len(b), hits)
+					}
+				}
+			}
+		}
+	}
+}
+
+// inParts returns at most n bytes per Read.
+type inParts struct {
+	r io.Reader
+	n int
+}
+
+func (r inParts) Read(p []byte) (int, error) { return r.r.Read(p[:min(len(p), r.n)]) }
+
+// A live stream is not kept waiting where nothing can match, and a body that
+// only a block rule reads keeps its bytes and its headers.
+func TestBlockRuleOnStream(t *testing.T) {
+	h := http.Header{"Content-Type": {"text/event-stream"}}
+	p := NewPlan(compile(t, []Rule{rule(Download, Body, "Classified", Block, "", false)}), h, false, nil, func(*Rule) {})
+	if p.Edits || p.Replaces {
+		t.Fatalf("%+v", p)
+	}
+	pr, pw := io.Pipe()
+	body := p.Wrap(pr, "", func() {})
+	defer body.Close()
+	buf := make([]byte, 100)
+	for _, c := range []struct{ in, out string }{
+		{"data: one\n\n", "data: one\n\n"}, {"in class", "in "}, {"ic\n", "classic\n"}} {
+		go pw.Write([]byte(c.in))
+		if n, err := body.Read(buf); string(buf[:n]) != c.out || err != nil {
+			t.Fatalf("%q: got %q, %v", c.in, buf[:n], err)
+		}
+	}
+	go func() {
+		pw.Write([]byte("CLASSI"))
+		pw.Write([]byte("fied"))
+	}()
+	if n, err := body.Read(buf); n != 0 || err != ErrBlocked {
+		t.Fatalf("got %q, %v", buf[:n], err)
+	}
+	h.Set("Content-Encoding", "gzip")
+	if p := NewPlan(p.rules, h, false, nil, func(*Rule) {}); !p.Edits || p.Replaces {
+		t.Errorf("compressed: %+v", p)
+	}
+	p = NewPlan(p.rules, h, false, nil, func(*Rule) {})
+	h.Set("ETag", `"a"`)
+	h.Set("Content-Length", "7")
+	p.Headers(h)
+	p.Headers(h)
+	if h.Get("ETag") != `W/"a"` || len(h) != 2 {
+		t.Error(h)
+	}
+}
+
+// Patterns that overlap themselves are found as in the whole text.
+func TestSelfOverlap(t *testing.T) {
+	rng := rand.New(rand.NewSource(1))
+	for range 3000 {
+		b := make([]byte, rng.Intn(40))
+		for i := range b {
+			b[i] = "aAbB"[rng.Intn(4)]
+		}
+		text := string(b)
+		if rng.Intn(2) == 0 { // letters of several bytes, also in the other case
+			text = strings.NewReplacer("A", "É", "b", "é", "B", []string{"K", "\u212a", "ſ", "\xc3"}[rng.Intn(4)]).Replace(text)
+		}
+		pat := []string{"aa", "aba", "abab", "aabaa", "b", "éa", "aé", "ésk", "ékK"}[rng.Intn(9)]
+		re, _ := Regexp(pat, false)
+		got, _, err := runChain(t, []Rule{rule("download", "body", pat, "replace", "-", false)}, text, 1+rng.Intn(6))
+		if want := re.ReplaceAllString(text, "-"); got != want || err != nil {
+			t.Fatalf("%q in %q: %q, want %q (%v)", pat, text, got, want, err)
+		}
+	}
+}
+
 // A body that is not what its Content-Encoding says must not end the program.
 func TestWrongEncoding(t *testing.T) {
 	for _, enc := range []string{"gzip", "deflate"} {
@@ -230,11 +341,95 @@ func TestWrongEncoding(t *testing.T) {
 				body := p.Wrap(io.NopCloser(strings.NewReader(text)), enc, func() { ended++ })
 				b, err := io.ReadAll(body)
 				body.Close()
-				if ended != 1 || action == "record" && (string(b) != text || err != nil) {
+				if ended != 1 || (action == "record" || text == "") && (string(b) != text || err != nil) {
 					t.Errorf("%s %q %s: %q, %v, ended %d times", enc, text, action, b, err, ended)
 				}
 			}
 		}
+	}
+}
+
+// What follows a gzip body is ignored, its further members are not, and an
+// error of the body comes after all that arrived.
+func TestUntidyBodies(t *testing.T) {
+	zip := func(s string) string {
+		var b bytes.Buffer
+		w := gzip.NewWriter(&b)
+		w.Write([]byte(s))
+		w.Close()
+		return b.String()
+	}
+	h := http.Header{"Content-Type": {"text/plain"}, "Content-Encoding": {"gzip"}}
+	read := func(raw string, end error, rules ...Rule) (string, error) {
+		p := NewPlan(compile(t, rules), h, false, nil, func(*Rule) {})
+		body := p.Wrap(io.NopCloser(io.MultiReader(strings.NewReader(raw), endsWith{end})), h.Get("Content-Encoding"), func() {})
+		defer body.Close()
+		b, err := io.ReadAll(body)
+		return string(b), err
+	}
+	block := rule(Download, Body, "bad[0-9]", Block, "", true)
+	for raw, want := range map[string]string{
+		zip("one") + "\x00\x00\x00":             "one",
+		zip("one") + strings.Repeat("junk", 99): "one",
+		zip("one ") + zip("two"):                "one two",
+	} {
+		if got, err := read(raw, io.EOF, block); got != want || err != nil {
+			t.Errorf("%q, %v, want %q", got, err, want)
+		}
+	}
+	if got, err := read(zip("one ba")+zip("d7"), io.EOF, block); err != ErrBlocked {
+		t.Errorf("across members: %q, %v", got, err)
+	}
+	for _, n := range []int{0, 1, 5, 10, 15} { // cut in the next member
+		for _, junk := range []string{zip("two")[:n], strings.Repeat("x", 5000+n)} {
+			if got, err := read(zip("one ")+junk, io.ErrUnexpectedEOF, block); got != "one " || err != io.ErrUnexpectedEOF {
+				t.Errorf("cut after %d: %q, %v", n, got, err)
+			}
+		}
+	}
+	// Each message a member of its own: none waits for the next one.
+	pr, pw := io.Pipe()
+	defer pw.Close()
+	stream := NewPlan(compile(t, []Rule{rule(Download, Body, "bad", Block, "", false)}), h, false, nil, func(*Rule) {}).Wrap(pr, "gzip", func() {})
+	defer stream.Close()
+	for _, msg := range []string{"one", "two"} {
+		go pw.Write([]byte(zip(msg)))
+		b := make([]byte, 10)
+		if n, err := stream.Read(b); string(b[:n]) != msg || err != nil {
+			t.Fatalf("%q, %v, want %q", b[:n], err, msg)
+		}
+	}
+	h.Del("Content-Encoding")
+	if got, err := read("cut her", io.ErrUnexpectedEOF, block); got != "cut her" || err != io.ErrUnexpectedEOF {
+		t.Errorf("cut: %q, %v", got, err)
+	}
+	if got, err := read("cut bad7", io.ErrUnexpectedEOF, block); got != "" || err != ErrBlocked {
+		t.Errorf("cut, with a match: %q, %v", got, err)
+	}
+}
+
+type endsWith struct{ err error }
+
+func (e endsWith) Read([]byte) (int, error) { return 0, e.err }
+
+func TestAskAndHeaders(t *testing.T) {
+	ask := func(action string) http.Header {
+		h := http.Header{"Range": {"bytes=5-"}, "If-None-Match": {"x"}, "Accept-Encoding": {"gzip"}}
+		Ask(compile(t, []Rule{rule(Download, Body, "x", action, "", false)}), h)
+		return h
+	}
+	h := http.Header{"Range": {"bytes=0-5,7-9"}, "If-Range": {"x"}}
+	if Ask(compile(t, []Rule{rule(Download, Body, "x", Block, "", false)}), h); len(h) != 0 {
+		t.Error("several parts", h)
+	}
+	if h := ask("record"); len(h) != 3 || h.Get("Accept-Encoding") != "gzip" {
+		t.Error("record", h)
+	}
+	if h := ask(Replace); len(h) != 1 {
+		t.Error("replace", h)
+	}
+	if h := ask(Block); len(h) != 3 || h.Get("Accept-Encoding") != "identity" {
+		t.Error("block", h)
 	}
 }
 

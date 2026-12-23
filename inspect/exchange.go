@@ -111,16 +111,6 @@ func shorten(s string, most int) string {
 	return strings.Clone(s[:most]) + "…"
 }
 
-// edits reports whether a rule may change the answer's body.
-func (x *Exchange) edits(host string) bool {
-	for _, r := range x.set.pick(host, x.path, config.ContentDownload, config.ContentBody) {
-		if r.Action == config.ContentReplace {
-			return true
-		}
-	}
-	return false
-}
-
 // AcceptEncoding leaves the encodings of an Accept-Encoding header that a
 // body can be matched in: those package content knows by itself. (Others
 // need far more memory to undo, too much for a phone.)
@@ -167,12 +157,8 @@ func (x *Exchange) Request(req *http.Request, host string) (blocked bool) {
 	if v := req.Header.Values("Accept-Encoding"); len(v) > 0 && !blocked {
 		req.Header.Set("Accept-Encoding", AcceptEncoding(v))
 	}
-	if !blocked && x.edits(host) {
-		// The answer is to come whole, to be changed, not from what the
-		// app keeps of an earlier one.
-		for _, k := range []string{"If-None-Match", "If-Modified-Since", "If-Range", "Range"} {
-			req.Header.Del(k)
-		}
+	if !blocked {
+		content.Ask(x.set.pick(host, x.path, config.ContentDownload, config.ContentBody), req.Header)
 	}
 	if !blocked && req.Body != nil && req.Body != http.NoBody {
 		rules := x.set.pick(host, x.path, config.ContentUpload, config.ContentBody)
@@ -227,15 +213,7 @@ func (x *Exchange) Response(resp *http.Response, host string) (blocked bool) {
 	if p := content.NewPlan(rules, resp.Header, x.content, nil, x.hit); p != nil {
 		enc := resp.Header.Get("Content-Encoding")
 		if p.Edits {
-			resp.Header.Del("Content-Encoding")
-			resp.Header.Del("Content-Length")
-			resp.Header.Del("Content-MD5")
-			resp.Header.Del("Digest")
-			resp.Header.Del("Accept-Ranges")
-			// Nor is the changed one to be kept once the rule is gone.
-			resp.Header.Del("ETag")
-			resp.Header.Del("Last-Modified")
-			resp.Header.Set("Cache-Control", "no-store")
+			p.Headers(resp.Header)
 			resp.ContentLength = -1
 			resp.Uncompressed = false
 		}
