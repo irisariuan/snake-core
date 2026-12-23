@@ -517,7 +517,7 @@ func followLeak(l follow.Leak) config.Leak {
 
 // edit is the change of the router's policy that makes a followed policy
 // from now to want, both as they are here.
-func (f *followed) edit(now, want config.Policy) (follow.Edit, error) {
+func (f *followed) edit(cfg *config.Config, now, want config.Policy) (follow.Edit, error) {
 	i := slices.IndexFunc(f.Policies.Policies, func(p follow.Policy) bool { return now.From != nil && p.ID == now.From.ID })
 	if i < 0 {
 		return follow.Edit{}, errors.New("the router does not have this policy any more")
@@ -534,7 +534,15 @@ func (f *followed) edit(now, want config.Policy) (follow.Edit, error) {
 	change(want.Country != now.Country, func() { n.Country = want.Country })
 	change(want.DropMode != now.DropMode, func() { n.DropMode = cmp.Or(want.DropMode, config.DropReject) })
 	change(want.Selection != now.Selection, func() { n.Selection = cmp.Or(want.Selection, config.SelectPriority) })
-	change(config.On(want.KillSwitch) != config.On(now.KillSwitch), func() { n.KillSwitch = config.On(want.KillSwitch) })
+	if config.On(want.KillSwitch) != config.On(now.KillSwitch) {
+		// Here it is on whatever the router says: switched off, it would go
+		// off for the router's other devices only.
+		saved, _ := cfg.SavedRouter(now.From.Router)
+		if f.killForced(cfg, saved, e.Base) {
+			return e, errors.New("the kill switch is always on here while one of the policy's tunnels is not on this device: change it on the router's page")
+		}
+		n.KillSwitch = config.On(want.KillSwitch)
+	}
 	change(!slices.Equal(want.Domains, now.Domains), func() { n.Domains = want.Domains })
 	change(!slices.Equal(want.CIDRs, now.CIDRs), func() { n.CIDRs = want.CIDRs })
 	change(!slices.Equal(want.ASNs, now.ASNs), func() { n.ASNs = want.ASNs })
@@ -571,6 +579,15 @@ func (f *followed) edit(now, want config.Policy) (follow.Edit, error) {
 		return e, errors.New("only the name, rules and protection of a router's policy can be changed from here")
 	}
 	return e, nil
+}
+
+// killForced tells whether a policy's kill switch is on here because a tunnel
+// of it is not on this device, whatever it is on the router.
+func (f *followed) killForced(cfg *config.Config, saved config.Router, rp follow.Policy) bool {
+	return len(rp.Tunnels) == 0 || slices.ContainsFunc(rp.Tunnels, func(t follow.Tunnel) bool {
+		id := f.tunnel(cfg, saved, t)
+		return id == followVia || id == followBlock
+	})
 }
 
 // notes say what of a policy is not here as it is on the router.

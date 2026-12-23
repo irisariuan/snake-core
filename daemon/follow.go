@@ -797,11 +797,11 @@ func (d *Daemon) EditFollowed(ctx context.Context, base, want config.Policy) err
 	if f == nil {
 		return errNotFollowed
 	}
-	if e, err := f.edit(now, base); err != nil || !e.Base.Same(e.New) {
+	if e, err := f.edit(cfg, now, base); err != nil || !e.Base.Same(e.New) {
 		return errEdited
 	}
 	base.From = now.From
-	e, err := f.edit(base, want)
+	e, err := f.edit(cfg, base, want)
 	if err != nil || e.Base.Same(e.New) {
 		return err
 	}
@@ -858,6 +858,9 @@ type FollowTunnel struct {
 type FollowNote struct {
 	ID    int      `json:"id"` // here
 	Notes []string `json:"notes"`
+	// KillForced: its kill switch is on here because a tunnel of it is not
+	// on this device, so it cannot be changed from here.
+	KillForced bool `json:"kill_forced,omitempty"`
 }
 
 // FollowInfo is the answer of GET /v1/follow.
@@ -909,12 +912,16 @@ func (s *followStore) info(cfg *config.Config, asks map[string]*followAsk) Follo
 			saved, _ := cfg.SavedRouter(v.Router)
 			x.Others = f.Policies.Others
 			for _, rp := range f.Policies.Policies {
-				if n := f.notes(cfg, saved, rp); len(n) > 0 {
-					x.Policies = append(x.Policies, FollowNote{f.IDs[rp.ID], n})
+				if n, kill := f.notes(cfg, saved, rp), f.killForced(cfg, saved, rp); len(n) > 0 || kill {
+					x.Policies = append(x.Policies, FollowNote{f.IDs[rp.ID], n, kill})
 				}
 				for _, t := range rp.Tunnels {
 					if !slices.ContainsFunc(x.Tunnels, func(o FollowTunnel) bool { return o.ID == t.ID }) {
-						x.Tunnels = append(x.Tunnels, FollowTunnel{t.ID, cmp.Or(t.Name, t.ID), f.Tunnels[t.ID], f.tunnel(cfg, saved, t)})
+						choice := f.Tunnels[t.ID]
+						if _, ok := cfg.Tunnel(choice); !ok && choice != followVia && choice != followBlock {
+							choice = "" // that tunnel was deleted
+						}
+						x.Tunnels = append(x.Tunnels, FollowTunnel{t.ID, cmp.Or(t.Name, t.ID), choice, f.tunnel(cfg, saved, t)})
 					}
 				}
 			}

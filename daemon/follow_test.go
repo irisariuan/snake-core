@@ -362,7 +362,7 @@ func TestFollowEdit(t *testing.T) {
 		now := policyNamed(t, c, name)
 		want := now
 		change(&want)
-		return f.edit(now, want)
+		return f.edit(c, now, want)
 	}
 	if e, err := edit("Both", func(p *config.Policy) { p.Enabled, p.Folder = true, "x" }); err != nil || !e.Base.Same(e.New) {
 		t.Errorf("nothing of the router's: %+v %v", e, err)
@@ -381,6 +381,21 @@ func TestFollowEdit(t *testing.T) {
 	}
 	if e, err := edit("Both", func(p *config.Policy) { p.Lists = []string{"Films (Flat)"} }); err != nil || !slices.Equal(e.New.Lists, []string{"Films"}) {
 		t.Errorf("%+v %v", e.New, err)
+	}
+	// On here whatever the router says: it does not go off there.
+	saved, _ := c.SavedRouter(testRouter)
+	for i, p := range f.Policies.Policies {
+		here := policyNamed(t, c, p.Name)
+		_, err := edit(p.Name, func(w *config.Policy) { w.KillSwitch = config.Ptr(!config.On(here.KillSwitch)) })
+		if forced := f.killForced(c, saved, p); forced != (err != nil) || forced && !config.On(here.KillSwitch) {
+			t.Errorf("kill switch of %d %s: forced %v, %v", i, p.Name, forced, err)
+		}
+	}
+	// A tunnel deleted since is no choice any more.
+	f.Tunnels = map[string]string{f.Policies.Policies[0].Tunnels[0].ID: "gone"}
+	in := (&followStore{Routers: m}).info(c, nil)
+	if got := in.Follows[0].Tunnels; got[0].Choice != "" {
+		t.Errorf("%+v", got)
 	}
 	for what, change := range map[string]func(*config.Policy){
 		"a list of the device": func(p *config.Policy) { p.Lists = []string{"Films"} },
