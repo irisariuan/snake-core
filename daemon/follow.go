@@ -294,7 +294,7 @@ func (d *Daemon) changeFollowed(change func(*config.Config, map[string]*followed
 		if err := change(cfg, next); err != nil {
 			return nil, err
 		}
-		out, fitted := fit(cfg, next, true)
+		out, fitted := fit(cfg, next, false)
 		func() {
 			defer caught(d.logf, "checking the router's policies", &err)
 			err = followable(out, now)
@@ -783,16 +783,16 @@ var errEdited = errors.New("the policy was changed on the router meanwhile: look
 // what the router then has. base is the followed policy as the person saw it,
 // want as it is to be: only the difference is changed.
 func (d *Daemon) EditFollowed(ctx context.Context, base, want config.Policy) error {
+	s, err := d.followStore() // before the configuration: what is older then is refused
+	if err != nil {
+		return err
+	}
 	cfg := d.Config()
 	i := slices.IndexFunc(cfg.Policies, func(p config.Policy) bool { return p.ID == want.ID })
 	if i < 0 || cfg.Policies[i].From == nil || base.ID != want.ID {
 		return errNotFollowed
 	}
 	now := cfg.Policies[i]
-	s, err := d.followStore()
-	if err != nil {
-		return err
-	}
 	f := s.Routers[now.From.Router]
 	if f == nil {
 		return errNotFollowed
