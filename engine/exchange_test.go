@@ -2,7 +2,9 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"net"
+	"net/netip"
 	"strings"
 	"testing"
 	"time"
@@ -103,5 +105,121 @@ func TestExchangeStopsAskingAfterAChange(t *testing.T) {
 				t.Errorf("asked %d times", n)
 			}
 		})
+	}
+}
+
+// A lookup that waited for the look at the network is asked again like any
+// other: what it waited for is no change after it chose its way.
+func TestWaitedLookupAsksAgain(t *testing.T) {
+	r := newRig(t, nil)
+	r.e.AwaitHome()
+	time.AfterFunc(50*time.Millisecond, func() { r.e.SetHome("", nil) })
+	way, _ := r.e.planLookup(context.Background(), config.App{}, netip.MustParseAddrPort("192.168.1.1:53"), "plain.example")
+	if !way.still() {
+		t.Error("it counts as changed")
+	}
+	r.e.SetPause(Pause{On: true})
+	if way.still() {
+		t.Error("a pause does not count")
+	}
+}
+
+type turningTunnel struct {
+	*fakeTunnel
+	turn func()
+}
+
+func (t turningTunnel) DialContext(context.Context, string, string) (net.Conn, error) {
+	t.turn()
+	return nil, errors.New("no answer")
+}
+
+// A lookup whose tunnel does not answer goes out directly only where the
+// rules of then still allow it.
+func TestLookupDirectlyByTheRulesOfThen(t *testing.T) {
+	on := func(id int, tun string, kill bool, sites ...string) config.Policy {
+		return config.Policy{ID: id, Name: tun, Enabled: true, Tunnels: []string{tun}, Domains: sites, KillSwitch: config.Ptr(kill)}
+	}
+	all := func(c *config.Config) { c.OtherDNS = "tokyo" }
+	for name, tc := range map[string]struct {
+		before, after []config.Policy
+		set           func(*config.Config)
+		then          func(*Engine)
+		direct        bool
+	}{
+		"nothing changes":    {before: []config.Policy{on(1, "tokyo", false, "video.example")}, direct: true},
+		"kill switch":        {before: []config.Policy{on(1, "tokyo", false, "video.example")}, after: []config.Policy{on(1, "tokyo", true, "video.example")}},
+		"no policy any more": {before: []config.Policy{on(1, "tokyo", false, "video.example")}, after: []config.Policy{on(1, "tokyo", true, "other.example")}, direct: true},
+		"now blocked": {before: []config.Policy{on(1, "tokyo", false, "video.example")},
+			after: []config.Policy{{ID: 1, Name: "b", Enabled: true, Action: config.ActionBlock, Domains: []string{"video.example"}}}, direct: true},
+		"other lookups, kill switch": {after: []config.Policy{on(1, "tokyo", true, "video.example")}, set: all},
+		"other lookups, on its way": {set: all, then: func(e *Engine) {
+			e.SetWaiting(map[string]time.Time{"tokyo": {}})
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newRig(t, nil)
+			r.e.HoldTimeout = 100 * time.Millisecond
+			tun := map[string]Tunnel{}
+			use := func(pols []config.Policy) {
+				c := config.Default()
+				c.Policies = pols
+				if tc.set != nil {
+					tc.set(c)
+				}
+				r.e.Set(decide.New(c, nil), tun)
+			}
+			turned := false
+			tun["tokyo"] = turningTunnel{&fakeTunnel{w: r.w, id: "tokyo"}, func() {
+				if turned {
+					return
+				}
+				turned = true
+				if tc.after != nil {
+					use(tc.after)
+				}
+				if tc.then != nil {
+					tc.then(r.e)
+				}
+			}}
+			use(tc.before)
+			got := r.e.resolve(config.App{}, netip.MustParseAddrPort("192.0.2.53:53"), "udp", rawQuery(1, "video.example"))
+			if (got != nil) != tc.direct || !turned {
+				t.Errorf("answer %q, the tunnel was asked: %v", got, turned)
+			}
+		})
+	}
+}
+
+// While a lookup waits for the tunnel of its alias, a policy takes the name
+// itself: that one is followed, also where the alias's policy is still there.
+func TestLookupTakenWhileItsAliasWaits(t *testing.T) {
+	for _, stays := range []bool{true, false} {
+		r := newRig(t, nil)
+		r.e.HoldTimeout = 3 * time.Second
+		tokyo := &fakeTunnel{w: r.w, id: "tokyo", dns: []netip.Addr{netip.MustParseAddr("10.0.0.53")}}
+		alias := config.Policy{ID: 1, Name: "v", Enabled: true, Tunnels: []string{"tokyo"}, Domains: []string{"**.cdn.example"}}
+		name := config.Policy{ID: 2, Name: "n", Enabled: true, Tunnels: []string{"tokyo"}, Domains: []string{"video.example"}, KillSwitch: config.Ptr(true)}
+		use := func(tuns map[string]Tunnel, pols ...config.Policy) {
+			c := config.Default()
+			c.Policies = pols
+			r.e.Set(decide.New(c, nil), tuns)
+		}
+		r.e.names.learnAlias(answer{chain: []string{"video.example", "edge.cdn.example"}})
+		use(nil, alias)
+		r.e.SetWaiting(map[string]time.Time{"tokyo": {}})
+		time.AfterFunc(50*time.Millisecond, func() {
+			tuns := map[string]Tunnel{"tokyo": tokyo}
+			if stays {
+				use(tuns, alias, name)
+			} else {
+				use(tuns, name)
+			}
+			r.e.SetWaiting(nil)
+		})
+		way, _ := r.e.planLookup(context.Background(), config.App{}, netip.MustParseAddrPort("192.168.1.1:53"), "video.example")
+		if way.v.Policy != 2 || way.via == "direct" {
+			t.Errorf("stays %v: it goes %q, policy %d", stays, way.via, way.v.Policy)
+		}
 	}
 }

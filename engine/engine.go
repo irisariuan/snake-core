@@ -664,6 +664,8 @@ type route struct {
 	// directName in the race statistics.
 	direct     Tunnel
 	directName string
+	// still (lookups only): see unchanged, from just before this was chosen.
+	still func() bool
 }
 
 type namedTunnel struct {
@@ -867,7 +869,12 @@ func (e *Engine) planWaitIf(ctx context.Context, f decide.Flow, use func(*route)
 	deadline := time.Now().Add(e.HoldTimeout)
 	for {
 		ch := e.awaitHome(ctx)
+		var still func() bool
+		if f.Lookup {
+			still = e.unchanged()
+		}
 		r := e.plan(f)
+		r.still = still
 		if !use(&r) {
 			return r, false
 		}
@@ -1572,13 +1579,17 @@ func (e *Engine) resolve(app config.App, server netip.AddrPort, network string, 
 // answer is resolve, with the record it left. It asks nobody any more
 // once ctx has ended.
 func (e *Engine) answer(ctx context.Context, app config.App, server netip.AddrPort, network string, q []byte) ([]byte, Record) {
+	e.dns.Add(1)
+	return e.answerIn(ctx, time.Now(), app, server, network, q, 2)
+}
+
+// answerIn is answer, which begins anew up to tries times when what it goes
+// by changes before the lookup goes out directly.
+func (e *Engine) answerIn(ctx context.Context, start time.Time, app config.App, server netip.AddrPort, network string, q []byte, tries int) ([]byte, Record) {
 	// For each lookup, as the conversation may be older than the client.
 	if app.Device != "" && e.isClient(server.Addr()) {
 		return nil, Record{}
 	}
-	start := time.Now()
-	still := e.unchanged()
-	e.dns.Add(1)
 	name, ok := question(q)
 	if ok {
 		e.mu.RLock()
@@ -1608,8 +1619,9 @@ func (e *Engine) answer(ctx context.Context, app config.App, server netip.AddrPo
 	if ok {
 		r, alias = e.planLookup(ctx, app, server, name)
 	} else {
-		r = route{via: "direct"}
+		r = route{via: "direct", still: e.unchanged()}
 	}
+	still := r.still
 	// A blocked name still resolves, as on the router: the connection
 	// is what gets refused. (One whose other traffic goes through a tunnel
 	// is not blocked here: decide sends its lookup there.)
@@ -1717,7 +1729,16 @@ func (e *Engine) answer(ctx context.Context, app config.App, server netip.AddrPo
 	if failed != nil && e.allDead(r.tuns) {
 		failed, via = nil, ""
 	}
-	if resp == nil && (r.via == "direct" || r.thenDirect) && failed == nil && ctx.Err() == nil {
+	direct := resp == nil && (r.via == "direct" || r.thenDirect) && failed == nil && ctx.Err() == nil
+	if direct && len(r.tuns) > 0 && !still() {
+		// The tunnel took its time, and a kill switch may be on by now, or
+		// the tunnel on its way: from the start, by the rules of now.
+		if tries > 0 {
+			return e.answerIn(ctx, start, app, server, network, q, tries-1)
+		}
+		direct = false
+	}
+	if direct {
 		asked = server
 		resp = e.exchange(ctx, still, network, q, func(ctx context.Context) (net.Conn, error) {
 			return e.plat.DialDirect(ctx, network, server)
@@ -1744,7 +1765,7 @@ func (e *Engine) answer(ctx context.Context, app config.App, server netip.AddrPo
 	// resolver knows) is asked directly, as it was before its alias was
 	// known. (Some resolvers cannot answer newer types: programs do
 	// without those.) Not where the policy wants its lookups encrypted.
-	if alias != nil && resp != nil && via != "direct" && r.thenDirect && !secure {
+	if alias != nil && resp != nil && via != "direct" && r.thenDirect && !secure && still() {
 		if unknown, failed := unknownName(resp); unknown || failed && asksAddress(q) {
 			if d := e.exchange(ctx, still, network, q, func(ctx context.Context) (net.Conn, error) {
 				return e.plat.DialDirect(ctx, network, server)
@@ -1767,6 +1788,11 @@ func (e *Engine) answer(ctx context.Context, app config.App, server netip.AddrPo
 		if via == "" {
 			rec.Via = r.via
 			rec.Error = "no tunnel could ask"
+			if r.via == "direct" && len(r.tuns) > 0 {
+				// Asked through the tunnel of the other lookups, and not
+				// allowed out directly any more.
+				rec.Via, rec.Error = r.tuns[0].id, "no answer"
+			}
 		}
 		if failed != nil {
 			rec.Error = secureError(failed)
@@ -1879,7 +1905,12 @@ func (e *Engine) planLookup(ctx context.Context, app config.App, server netip.Ad
 		})
 		return had == 0 || len(r.tuns)+len(r.held) > 0
 	}
-	if a, ok := e.planWaitIf(ctx, f, use); ok {
+	a, ok := e.planWaitIf(ctx, f, use)
+	if !r.still() {
+		// That may have waited, and the rules may take the name by now.
+		r, _ = e.planWaitIf(ctx, decide.Flow{App: app, Names: []string{name}, Lookup: true}, func(*route) bool { return true })
+	}
+	if ok && !r.v.Matched {
 		return a, chain
 	}
 	return r, nil
