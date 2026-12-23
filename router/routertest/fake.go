@@ -42,6 +42,8 @@ type Fake struct {
 	// copyClosed makes /api/client/policies refuse, as a router does
 	// while its owner has not opened copying.
 	copyClosed bool
+	// copyIcons, when set, have to be entered (SetCopyIcons).
+	copyIcons []int
 	// HideDSCP makes the router answer -1 for the DSCP value it saw, as
 	// a network that strips the value (or an old kernel) would.
 	hide bool
@@ -96,15 +98,45 @@ func StartAt(addr string, info router.Info) (*Fake, error) {
 		nonce := r.URL.Query().Get("nonce")
 		f.mu.Lock()
 		body, _ := json.Marshal(f.copies)
-		closed := f.copyClosed
+		closed, icons := f.copyClosed, len(f.copyIcons)
 		f.mu.Unlock()
 		if closed {
 			http.Error(w, `{"error":"copying is closed on the router: press \"Let a device copy\""}`, 403)
 			return
 		}
+		if icons > 0 {
+			http.Error(w, fmt.Sprintf(`{"error":"enter the icons, or update the app","icons":%d}`, icons), 403)
+			return
+		}
 		json.NewEncoder(w).Encode(map[string]any{
 			"policies": string(body), "key": f.PublicKey(),
 			"sig": base64.StdEncoding.EncodeToString(ed25519.Sign(f.Key, []byte("snake-client-policies-v1\n"+nonce+"\n"+string(body)))),
+		})
+	})
+	mux.HandleFunc("POST /api/client/policies", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Nonce string
+			Icons []int
+		}
+		if r.Header.Get("X-Snake-Client") == "" || json.NewDecoder(r.Body).Decode(&req) != nil {
+			http.Error(w, `{"error":"bad request"}`, 400)
+			return
+		}
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		switch {
+		case f.copyClosed || len(f.copyIcons) == 0:
+			http.Error(w, `{"error":"copying is closed on the router: press \"Let a device copy\""}`, 403)
+			return
+		case !slices.Equal(req.Icons, f.copyIcons):
+			http.Error(w, fmt.Sprintf(`{"error":"those are not the icons","icons":%d}`, len(f.copyIcons)), 403)
+			return
+		}
+		f.copyClosed, f.copyIcons = true, nil // for one device
+		body, _ := json.Marshal(f.copies)
+		json.NewEncoder(w).Encode(map[string]any{
+			"policies": string(body), "key": f.PublicKey(),
+			"sig": base64.StdEncoding.EncodeToString(ed25519.Sign(f.Key, []byte("snake-client-policies-v1\n"+req.Nonce+"\n"+string(body)))),
 		})
 	})
 	mux.HandleFunc("POST "+follow.Path, f.serveFollow)
@@ -294,6 +326,13 @@ func (f *Fake) Passes() (alive, cancelled []string, beats int) {
 		alive = append(alive, id)
 	}
 	return alive, append([]string(nil), f.cancelled...), f.beats
+}
+
+// SetCopyIcons opens copying with icons to enter, good for one device.
+func (f *Fake) SetCopyIcons(icons []int) {
+	f.mu.Lock()
+	f.copyClosed, f.copyIcons = false, icons
+	f.mu.Unlock()
 }
 
 // CloseCopying makes the router refuse to give its policies (true), as

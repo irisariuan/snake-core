@@ -117,6 +117,7 @@ func controlled(h http.Handler) http.Handler {
 		"POST /v1/home/check",
 		"GET /v1/home/copies",
 		"POST /v1/home/copies",
+		"POST /v1/home/copies/icons",
 		"GET /v1/follow",
 		"POST /v1/follow",
 		"POST /v1/follow/stop",

@@ -4,7 +4,8 @@
 //
 //	GET  /api/client/hello?nonce=<hex>   who the router is, which policies it offers
 //	POST /api/client/flows               "this connection of mine belongs to policy N"
-//	GET  /api/client/policies?nonce=<hex> the policies' rules, to copy (newer routers)
+//	GET  /api/client/policies?nonce=<hex> the policies' rules, to copy (newest routers: which icons to enter)
+//	POST /api/client/policies             the same, with the icons the router's page shows
 //
 // policies answers only for a few minutes after the router's owner opens
 // copying in the router's web UI ("Let a device copy"); otherwise the
@@ -262,15 +263,43 @@ type CopyPolicy struct {
 	} `json:"leak"`
 }
 
+// maxIcons is more icons than any router asks a person for.
+const maxIcons = 16
+
 const policiesPrefix = "snake-client-policies-v1\n"
 
+// NeedIcons is the error of Policies when the router's owner has opened
+// copying and the icons its web page shows are to be entered on this
+// device.
+type NeedIcons struct {
+	Count int // how many
+	Text  string
+}
+
+func (e *NeedIcons) Error() string { return "the router refused (403): " + e.Text }
+
 // Policies asks the router for its policies to copy and returns them
-// with the key that signed them; the caller checks the key.
-func (c *Client) Policies(ctx context.Context) ([]CopyPolicy, string, error) {
+// with the key that signed them; the caller checks the key. icons are
+// those the router's web page shows, as the person entered them; without
+// any, a router answers with NeedIcons (older ones answer at once while
+// copying is open). NeedIcons after icons were sent: they are wrong, and
+// may be entered again.
+func (c *Client) Policies(ctx context.Context, icons []int) ([]CopyPolicy, string, error) {
 	nonce := c.nonce()
-	req, err := http.NewRequestWithContext(ctx, "GET", "http://"+c.addr.String()+"/api/client/policies?nonce="+nonce, nil)
+	method, url, send := "GET", "http://"+c.addr.String()+"/api/client/policies", io.Reader(nil)
+	if len(icons) > 0 {
+		b, _ := json.Marshal(map[string]any{"nonce": nonce, "icons": icons})
+		method, send = "POST", bytes.NewReader(b)
+	} else {
+		url += "?nonce=" + nonce
+	}
+	req, err := http.NewRequestWithContext(ctx, method, url, send)
 	if err != nil {
 		return nil, "", err
+	}
+	if send != nil {
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Snake-Client", "1")
 	}
 	resp, err := c.once.Do(req)
 	if err != nil {
@@ -289,8 +318,12 @@ func (c *Client) Policies(ctx context.Context) ([]CopyPolicy, string, error) {
 		// copying, and say so: pass their words on to the person.
 		var e struct {
 			Error string `json:"error"`
+			Icons int    `json:"icons"`
 		}
 		if json.Unmarshal(body, &e) == nil && e.Error != "" {
+			if e.Icons > 0 && e.Icons <= maxIcons {
+				return nil, "", &NeedIcons{Count: e.Icons, Text: e.Error}
+			}
 			return nil, "", fmt.Errorf("the router refused (%d): %s", resp.StatusCode, e.Error)
 		}
 		return nil, "", fmt.Errorf("the router answered %d", resp.StatusCode)

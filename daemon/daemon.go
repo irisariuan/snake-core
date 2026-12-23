@@ -36,13 +36,14 @@ import (
 
 // Daemon is a running core.
 type Daemon struct {
-	path string
-	sys  platform.System
-	eng  *engine.Engine
-	mitm *mitm.Proxy // mitm.go
-	cap  *capture.Stack
-	srv  *server.Server   // the snakey server for other devices (server.go)
-	gw   *gateway.Gateway // gateway mode (server.go)
+	copied copied // copy.go
+	path   string
+	sys    platform.System
+	eng    *engine.Engine
+	mitm   *mitm.Proxy // mitm.go
+	cap    *capture.Stack
+	srv    *server.Server   // the snakey server for other devices (server.go)
+	gw     *gateway.Gateway // gateway mode (server.go)
 	// fwd shares the system's forwarding (nil: none) among gateway
 	// mode and the VPN servers' tunnel interfaces.
 	fwd *platform.ForwardHub
