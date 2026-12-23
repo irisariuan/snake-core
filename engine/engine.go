@@ -1184,12 +1184,21 @@ func (c *watched) CloseWrite() error {
 type closeWriter interface{ CloseWrite() error }
 
 var (
-	tcpBufPool = sync.Pool{New: func() any { b := make([]byte, 128<<10); return &b }}
+	tcpBufPool = sync.Pool{New: func() any { b := make([]byte, tcpBuffer(runtime.GOOS)); return &b }}
 	// smallBufPool is for connections that wait: most are idle most of the
 	// time, and an iPhone gives the whole core about 50 MB.
 	smallBufPool = sync.Pool{New: func() any { b := make([]byte, 4<<10); return &b }}
 	udpBufPool   = sync.Pool{New: func() any { b := make([]byte, udpMax); return &b }}
 )
+
+// tcpBuffer is the size of the buffers for much data. An iPhone's are small:
+// a program that stops reading (a paused video) keeps one waiting.
+func tcpBuffer(goos string) int {
+	if goos == "ios" {
+		return 32 << 10
+	}
+	return 128 << 10
+}
 
 // halfClosedIdle is how long a connection of which one direction ended may
 // stay without data in the other one.
@@ -1249,12 +1258,12 @@ func (p *progress) quiet() time.Duration {
 	return time.Since(p.base) - time.Duration(p.last.Load())
 }
 
-// largeFor is how long a connection keeps its large buffer with no data.
+// largeFor is how long a connection keeps its large buffer without much data.
 const largeFor = 2 * time.Second
 
 // copyStream copies src to dst until one of them ends or fails. It waits
 // with a small buffer. When that is filled it takes a large one, and gives it
-// back once nothing came for a while.
+// back once little or nothing came for a while.
 func copyStream(dst io.Writer, src net.Conn, p *progress) {
 	small := smallBufPool.Get().(*[]byte)
 	defer smallBufPool.Put(small)
@@ -1264,15 +1273,11 @@ func copyStream(dst io.Writer, src net.Conn, p *progress) {
 			tcpBufPool.Put(large)
 		}
 	}()
-	var set time.Time // when the deadline was set
+	var much time.Time // when it last brought more than fits the small one
 	for {
 		b := *small
 		if large != nil {
 			b = *large
-			if now := time.Now(); now.Sub(set) > largeFor/2 {
-				src.SetReadDeadline(now.Add(largeFor))
-				set = now
-			}
 		}
 		n, err := src.Read(b)
 		if n > 0 {
@@ -1290,12 +1295,19 @@ func copyStream(dst io.Writer, src net.Conn, p *progress) {
 				return
 			}
 			tcpBufPool.Put(large)
-			large, set = nil, time.Time{}
+			large, much = nil, time.Time{}
 			src.SetReadDeadline(time.Time{})
 			continue
 		}
-		if large == nil && n == len(b) {
+		if n < len(*small) {
+			continue // the deadline stays: a little now and then needs no large one
+		}
+		if large == nil {
 			large = tcpBufPool.Get().(*[]byte)
+		}
+		if now := time.Now(); now.Sub(much) > largeFor/2 {
+			src.SetReadDeadline(now.Add(largeFor))
+			much = now
 		}
 	}
 }

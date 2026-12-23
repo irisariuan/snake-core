@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"io"
 	"net"
+	"os"
 	"runtime"
 	"testing"
 	"time"
@@ -202,4 +203,40 @@ func (p datagramPipe) Read(b []byte) (int, error) {
 	all := make([]byte, udpMax)
 	n, err := p.Conn.Read(all)
 	return copy(b, all[:n]), err
+}
+
+// A little data now and then does not keep the large buffer.
+func TestLittleDataNeedsNoLargeBuffer(t *testing.T) {
+	src := &slowSource{}
+	var p progress
+	p.base = time.Now()
+	copyStream(io.Discard, src, &p)
+	if src.last != 4<<10 {
+		t.Errorf("read with %d bytes after much data", src.last)
+	}
+}
+
+// slowSource brings 100 KB, and then a byte each 100 ms for longer than
+// largeFor.
+type slowSource struct {
+	net.Conn
+	reads, last int
+	deadline    time.Time
+}
+
+func (s *slowSource) SetReadDeadline(t time.Time) error { s.deadline = t; return nil }
+
+func (s *slowSource) Read(b []byte) (int, error) {
+	s.reads, s.last = s.reads+1, len(b)
+	if s.reads <= 3 {
+		return len(b), nil
+	}
+	if s.reads > 28 {
+		return 0, io.EOF
+	}
+	time.Sleep(100 * time.Millisecond)
+	if !s.deadline.IsZero() && time.Now().After(s.deadline) {
+		return 0, os.ErrDeadlineExceeded
+	}
+	return 1, nil
 }
