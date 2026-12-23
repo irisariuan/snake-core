@@ -31,7 +31,7 @@ func TestAskAndAnswer(t *testing.T) {
 	}
 	pols := Policies{Policies: []Policy{{ID: 3, Name: "Streaming", Enabled: true, Tunnels: []Tunnel{{"wgx1", "Tokyo"}}, Domains: []string{"secret.example"}}}}
 	turn, _ := NewTurn()
-	want := Answer{Rev: pols.Rev(), Policies: &pols, Turn: turn.Public()}
+	want := Answer{Rev: pols.Rev(rt), Policies: &pols, Turn: turn.Public()}
 	rep, err := want.Reply(r, rt)
 	if err != nil {
 		t.Fatal(err)
@@ -55,6 +55,36 @@ func TestAskAndAnswer(t *testing.T) {
 	bad, _ := want.Reply(r2, rt)
 	if _, err := open(bad); err == nil {
 		t.Error("took the answer to another request")
+	}
+	for _, state := range []string{Waiting, Refused, "new"} {
+		lie := rep
+		lie.State = state
+		if _, err := open(lie); err == nil {
+			t.Errorf("took an answer relabelled %s", state)
+		}
+		if _, err := open(Reply{State: state}); err == nil {
+			t.Errorf("took %s without a signature", state)
+		}
+	}
+	if a, err := open(Say(Refused, r, rt)); a != nil || err != nil {
+		t.Errorf("refused: %v %v", a, err)
+	}
+	if _, err := open(Say("new", r, rt)); err == nil {
+		t.Error("took a state it does not know")
+	}
+	for _, box := range []string{"", "x", b64.EncodeToString(make([]byte, 32))} {
+		if _, err := open(Reply{State: OK, Box: box, Data: rep.Data}.signed(r, rt)); err == nil {
+			t.Errorf("took the box %q", box)
+		}
+		q := r
+		q.Box = box
+		if _, err := want.Reply(q, rt); err == nil {
+			t.Errorf("answered the box %q", box)
+		}
+	}
+	big := Answer{Policies: &Policies{Policies: []Policy{{Name: strings.Repeat("x", MaxBody)}}}}
+	if _, err := big.Reply(r, rt); err == nil {
+		t.Error("an answer nobody can read")
 	}
 	rep.Data = b64.EncodeToString([]byte("something else, long enough"))
 	if _, err := open(rep); err == nil {
@@ -101,6 +131,17 @@ func TestEdit(t *testing.T) {
 	if err != nil || !reflect.DeepEqual(got, e) {
 		t.Fatalf("%+v %v", got, err)
 	}
+	e.New.ID = 2
+	if r, _, _ := Ask(dev, router, "phone", "", turn.Public(), &e); r.Verify(router) != nil {
+		t.Fatal("not a good request")
+	} else if _, err := turn.Open(r, router); err == nil {
+		t.Error("a change of one policy into another")
+	}
+	e.New.ID = 1
+	e.New.Name = strings.Repeat("x", MaxBody)
+	if _, _, err := Ask(dev, router, "phone", "", turn.Public(), &e); err == nil {
+		t.Error("an edit the router does not read")
+	}
 	next, _ := NewTurn()
 	if _, err := next.Open(r, router); err == nil {
 		t.Error("an edit counts for the next turn too")
@@ -117,8 +158,29 @@ func TestEdit(t *testing.T) {
 	}
 }
 
+// What the router keeps and shows is short and clean, also when the device
+// that signed it is not ours.
+func TestVerifyLimits(t *testing.T) {
+	dev, _ := keys(t)
+	_, router := keys(t)
+	for what, change := range map[string]func(*Request){
+		"long name":  func(r *Request) { r.Name = strings.Repeat("x", NameMax+1) },
+		"dirty name": func(r *Request) { r.Name = "a\u202eb" },
+		"rev":        func(r *Request) { r.Rev = strings.Repeat("x", 65) },
+		"box":        func(r *Request) { r.Box += "AAAA" },
+		"turn":       func(r *Request) { r.Turn = strings.Repeat("A", 48) },
+	} {
+		r, _, _ := Ask(dev, router, "phone", "", "", nil)
+		change(&r)
+		r.Sig = b64.EncodeToString(ed25519.Sign(dev, r.message(router)))
+		if r.Verify(router) == nil {
+			t.Errorf("%s passes", what)
+		}
+	}
+}
+
 func TestSmallThings(t *testing.T) {
-	if len(Code("x")) != 9 || Code("x") == Code("y") {
+	if len(Code("x")) != 24 || Code("x") == Code("y") {
 		t.Error("code")
 	}
 	if n := CleanName(strings.Repeat("é", 100)); len([]rune(n)) != NameMax {
@@ -131,8 +193,24 @@ func TestSmallThings(t *testing.T) {
 	if !a.Same(b) {
 		t.Error("being on makes a difference")
 	}
-	b.Leak.BlockQUIC = true
-	if a.Same(b) {
-		t.Error("leak protection makes none")
+	for what, change := range map[string]func(*Policy){
+		"id":        func(p *Policy) { p.ID++ },
+		"name":      func(p *Policy) { p.Name = "x" },
+		"selection": func(p *Policy) { p.Selection = "x" },
+		"kill":      func(p *Policy) { p.KillSwitch = true },
+		"drop":      func(p *Policy) { p.DropMode = "x" },
+		"country":   func(p *Policy) { p.Country = "x" },
+		"domains":   func(p *Policy) { p.Domains = nil },
+		"asns":      func(p *Policy) { p.ASNs = []int{1} },
+		"cidrs":     func(p *Policy) { p.CIDRs = []string{"x"} },
+		"lists":     func(p *Policy) { p.Lists = []string{"x"} },
+		"leak":      func(p *Policy) { p.Leak.BlockQUIC = true },
+		"whole":     func(p *Policy) { p.Whole = true },
+		"cname":     func(p *Policy) { p.IgnoreCNAME = true },
+	} {
+		c := a
+		if change(&c); a.Same(c) {
+			t.Errorf("%s makes no difference", what)
+		}
 	}
 }

@@ -27,6 +27,7 @@ import (
 	"crypto/ecdh"
 	"crypto/ed25519"
 	"crypto/hkdf"
+	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
@@ -120,16 +121,19 @@ type Policies struct {
 }
 
 // Rev names the policies as they are: the same text for the same content.
-func (p Policies) Rev() string {
+// Devices send it in the clear, so it is made with a secret of the
+// router's: nobody can check a guess about the policies against it.
+func (p Policies) Rev(key ed25519.PrivateKey) string {
 	b, _ := json.Marshal(p)
-	sum := sha256.Sum256(b)
-	return hex.EncodeToString(sum[:16])
+	m := hmac.New(sha256.New, message(revWord, string(key.Seed())))
+	m.Write(b)
+	return hex.EncodeToString(m.Sum(nil)[:16])
 }
 
 // Edit changes one policy of the router. Base is the policy as the device
 // had it: the router refuses the change when it is no longer so. New has
-// the changed values; its Tunnels, Offered, Whole, Content and Enabled are
-// not looked at.
+// the changed values; its Tunnels, Offered, Whole, Content, IgnoreCNAME and
+// Enabled are not looked at.
 type Edit struct {
 	Base Policy `json:"base"`
 	New  Policy `json:"new"`
@@ -159,11 +163,11 @@ type Request struct {
 	Sig    string `json:"sig"`
 }
 
-// Reply is the router's answer to a Request.
+// Reply is the router's answer to a Request, signed whatever it says.
 type Reply struct {
 	State string `json:"state"`
-	// The Answer, sealed to the request's Box with the router's Box, and
-	// signed.
+	// The Answer, sealed to the request's Box with the router's Box (OK
+	// only).
 	Box  string `json:"box,omitempty"`
 	Data string `json:"data,omitempty"`
 	Sig  string `json:"sig,omitempty"`
@@ -176,6 +180,7 @@ const (
 	replyWord   = "snake-follow-reply-v1"
 	answerWord  = "snake-follow-answer-v1"
 	editWord    = "snake-follow-edit-v1"
+	revWord     = "snake-follow-rev-v1"
 )
 
 // message joins parts so that no two lists give the same bytes.
@@ -192,18 +197,19 @@ func (r Request) message(router string) []byte {
 	return message(requestWord, router, r.Device, r.Name, r.Nonce, r.Box, r.Rev, r.Turn, r.Edit)
 }
 
-func replyMessage(r Request, box, data string) []byte {
-	return message(replyWord, r.Device, r.Nonce, r.Box, r.Turn, box, data)
+func replyMessage(r Request, a Reply) []byte {
+	return message(replyWord, r.Device, r.Nonce, r.Box, r.Turn, a.State, a.Box, a.Data)
 }
 
 var b64 = base64.StdEncoding
 
 // Code is a short form of a device's key, shown on the device and on the
-// router's page so that the owner allows the right one.
+// router's page so that the owner allows the right one. It is long enough
+// (80 bits) that nobody finds another key with the same code.
 func Code(device string) string {
 	sum := sha256.Sum256([]byte(device))
-	h := strings.ToUpper(hex.EncodeToString(sum[:4]))
-	return h[:4] + " " + h[4:]
+	h := strings.ToUpper(hex.EncodeToString(sum[:10]))
+	return h[:4] + " " + h[4:8] + " " + h[8:12] + " " + h[12:16] + " " + h[16:]
 }
 
 // NameMax is the longest name of a device, in letters.
@@ -234,7 +240,8 @@ func publicKey(s string) (ed25519.PublicKey, error) {
 
 // Ask makes a request to the router with the public key router (base64).
 // rev is what the device has. edit (nil: none) is sealed to turn, from the
-// answer before. The returned function opens the router's reply.
+// answer before. The returned function checks the router's reply and opens
+// it: the Answer is nil when the state is not OK.
 func Ask(device ed25519.PrivateKey, router, name, rev, turn string, edit *Edit) (Request, func(Reply) (*Answer, error), error) {
 	box, err := ecdh.X25519().GenerateKey(rand.Reader)
 	if err != nil {
@@ -256,6 +263,9 @@ func Ask(device ed25519.PrivateKey, router, name, rev, turn string, edit *Edit) 
 		if r.Edit, err = seal(box, turn, message(editWord, router, r.Nonce), b); err != nil {
 			return Request{}, nil, err
 		}
+		if len(r.Edit) > MaxBody-4096 {
+			return Request{}, nil, errors.New("the policy has too many rules to be changed from this device")
+		}
 	}
 	r.Sig = b64.EncodeToString(ed25519.Sign(device, r.message(router)))
 	open := func(a Reply) (*Answer, error) {
@@ -264,8 +274,15 @@ func Ask(device ed25519.PrivateKey, router, name, rev, turn string, edit *Edit) 
 			return nil, errors.New("the router's key is not usable")
 		}
 		sig, err := b64.DecodeString(a.Sig)
-		if err != nil || !ed25519.Verify(key, replyMessage(r, a.Box, a.Data), sig) {
+		if err != nil || !ed25519.Verify(key, replyMessage(r, a), sig) {
 			return nil, errors.New("the router's answer is not signed with its key")
+		}
+		switch a.State {
+		case OK:
+		case Waiting, Refused:
+			return nil, nil
+		default:
+			return nil, errors.New("this device's snake is too old for the router's answer")
 		}
 		b, err := unseal(box, a.Box, message(answerWord, router, r.Nonce), a.Data)
 		if err != nil {
@@ -280,9 +297,18 @@ func Ask(device ed25519.PrivateKey, router, name, rev, turn string, edit *Edit) 
 	return r, open, nil
 }
 
+// keyLen is the length of a key in base64.
+const keyLen = 44
+
 // Verify checks that a request was made for the router with this public key
-// (base64), by the device it names.
+// (base64), by the device it names, and that its parts, but for Edit, are
+// short and fit to keep and show. A request that was recorded passes again:
+// it tells whoever sends it nothing, as the answer is sealed to the device,
+// but it must not use up the device's Turn.
 func (r Request) Verify(router string) error {
+	if r.Name != CleanName(r.Name) || len(r.Rev) > 64 || len(r.Box) != keyLen || len(r.Turn) > keyLen || len(r.Nonce) > 88 || len(r.Sig) > 88 {
+		return errors.New("the request is not made as it should be")
+	}
 	key, err := publicKey(r.Device)
 	if err != nil {
 		return errors.New("the device's key is not usable")
@@ -297,7 +323,8 @@ func (r Request) Verify(router string) error {
 	return nil
 }
 
-// Turn is the router's side of Answer.Turn. It is good for one Edit.
+// Turn is the router's side of Answer.Turn. It is good for one Edit: the
+// router drops it before it makes the change that Open gives.
 type Turn struct{ key *ecdh.PrivateKey }
 
 // NewTurn makes a key for one edit.
@@ -324,8 +351,24 @@ func (t Turn) Open(r Request, router string) (Edit, error) {
 		return Edit{}, err
 	}
 	var e Edit
-	err = json.Unmarshal(b, &e)
-	return e, err
+	if err := json.Unmarshal(b, &e); err != nil {
+		return Edit{}, err
+	}
+	if e.New.ID != e.Base.ID {
+		return Edit{}, errors.New("a change is of one policy")
+	}
+	return e, nil
+}
+
+// Say is the reply to a verified request without an Answer: Waiting or
+// Refused.
+func Say(state string, r Request, key ed25519.PrivateKey) Reply {
+	return Reply{State: state}.signed(r, key)
+}
+
+func (a Reply) signed(r Request, key ed25519.PrivateKey) Reply {
+	a.Sig = b64.EncodeToString(ed25519.Sign(key, replyMessage(r, a)))
+	return a
 }
 
 // Reply seals an answer to a verified request.
@@ -343,8 +386,10 @@ func (a Answer) Reply(r Request, key ed25519.PrivateKey) (Reply, error) {
 	if err != nil {
 		return Reply{}, err
 	}
-	pub := b64.EncodeToString(box.PublicKey().Bytes())
-	return Reply{State: OK, Box: pub, Data: data, Sig: b64.EncodeToString(ed25519.Sign(key, replyMessage(r, pub, data)))}, nil
+	if len(data) > MaxBody-4096 {
+		return Reply{}, errors.New("the policies have too many rules to be sent")
+	}
+	return Reply{State: OK, Box: b64.EncodeToString(box.PublicKey().Bytes()), Data: data}.signed(r, key), nil
 }
 
 // aead is the cipher for one message between two X25519 keys. The info
@@ -398,10 +443,10 @@ func unseal(own *ecdh.PrivateKey, peer string, info []byte, data string) ([]byte
 }
 
 // Same reports whether two versions of a policy have the same settings, so
-// that a change made from one can be made to the other. Whether it is on,
-// its tunnels and what stays on the router do not count.
+// that a change made from one can be made to the other. Whether it is on or
+// offered, its tunnels and its content rules do not count.
 func (p Policy) Same(q Policy) bool {
 	return p.ID == q.ID && p.Name == q.Name && p.Selection == q.Selection && p.KillSwitch == q.KillSwitch &&
-		p.DropMode == q.DropMode && p.Country == q.Country && p.Leak == q.Leak && p.Whole == q.Whole &&
+		p.DropMode == q.DropMode && p.Country == q.Country && p.Leak == q.Leak && p.Whole == q.Whole && p.IgnoreCNAME == q.IgnoreCNAME &&
 		slices.Equal(p.Domains, q.Domains) && slices.Equal(p.ASNs, q.ASNs) && slices.Equal(p.CIDRs, q.CIDRs) && slices.Equal(p.Lists, q.Lists)
 }
