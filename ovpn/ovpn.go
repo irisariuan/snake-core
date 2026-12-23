@@ -169,8 +169,18 @@ func (t *Tunnel) lastFatal(otherwise string) string {
 
 // Close disconnects and frees the tunnel.
 func (t *Tunnel) Close() {
-	C.ovpn_stop(t.c)
-	<-t.done
+	// The library ignores a stop until its connection is set up
+	// (OpenVPNClient::stop), so it is asked again until it has ended.
+	again := time.NewTicker(50 * time.Millisecond)
+	defer again.Stop()
+	for ended := false; !ended; {
+		C.ovpn_stop(t.c)
+		select {
+		case <-t.done:
+			ended = true
+		case <-again.C:
+		}
+	}
 	t.release()
 }
 

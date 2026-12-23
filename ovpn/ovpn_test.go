@@ -209,6 +209,26 @@ data-ciphers AES-256-GCM
 		t.Fatal("broken profile accepted")
 	}
 
+	// Given up in its first moment, before the library listens to a stop.
+	for i := range 20 {
+		ctx, cancel := context.WithCancel(context.Background())
+		time.AfterFunc(time.Duration(i)*100*time.Microsecond, cancel)
+		ended := make(chan error, 1)
+		go func() {
+			_, err := Open(ctx, profile, Options{Username: "alice", Password: "secret"})
+			ended <- err
+		}()
+		select {
+		case err := <-ended:
+			if err == nil {
+				t.Fatal("open was given up, and connected")
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatal("open hangs after it was given up")
+		}
+		cancel()
+	}
+
 	protected := 0
 	ctx, cancel = context.WithTimeout(context.Background(), 30*time.Second)
 	tun, err := Open(ctx, profile, Options{Username: "alice", Password: "secret", Logf: logf,
