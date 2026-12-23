@@ -253,10 +253,11 @@ func turnPort(p uint16) bool { return p == 3478 || p == 5349 }
 func (e *Engine) callAs(f decide.Flow, src netip.AddrPort, in net.Conn) (_ decide.Flow, _ net.Conn, ended func()) {
 	k := quicFlow{sniffKey(f.App), src, netip.AddrPortFrom(f.Dst, f.Port)}
 	c, on := e.calls.flow(k)
+	call := on // also when its policy takes no calls any more
 	if on {
-		var call decide.Flow
-		if call, on = e.goesOn(f, c); on {
-			f = call
+		var goes decide.Flow
+		if goes, on = e.goesOn(f, c); on {
+			f = goes
 		}
 	}
 	if !on {
@@ -265,11 +266,13 @@ func (e *Engine) callAs(f decide.Flow, src netip.AddrPort, in net.Conn) (_ decid
 		if id == 0 {
 			return f, in, func() {}
 		}
-		buf := udpBufPool.Get().(*[]byte)
-		defer udpBufPool.Put(buf)
-		var first []byte
-		if first, in = firstDatagram(in, *buf); !isSTUN(first) {
-			return f, in, func() {}
+		if !call { // one that goes on may bring sound first
+			buf := udpBufPool.Get().(*[]byte)
+			defer udpBufPool.Put(buf)
+			var first []byte
+			if first, in = firstDatagram(in, *buf); !isSTUN(first) {
+				return f, in, func() {}
+			}
 		}
 		f.As = id
 		c = callFlow{policy: id, names: f.Names}
