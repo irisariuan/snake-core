@@ -146,7 +146,9 @@ func Parse(text string, convert bool) Result {
 				if conv, ok := convertLine(line); ok {
 					r.Converted++
 					for _, d := range conv {
-						if _, err := match.Parse(d); err == nil {
+						if p, err := match.Parse(d); err == nil && p.Mistake() != "" {
+							r.Errors = append(r.Errors, issue(p.Mistake()))
+						} else if err == nil {
 							r.File.Domains = append(r.File.Domains, d)
 						} else {
 							r.Errors = append(r.Errors, issue(err.Error()))
@@ -155,7 +157,12 @@ func Parse(text string, convert bool) Result {
 					continue
 				}
 			}
-			if _, err := match.Parse(line); err != nil {
+			p, err := match.Parse(line)
+			if err == nil && p.Mistake() != "" {
+				r.Errors = append(r.Errors, issue(p.Mistake()))
+				continue
+			}
+			if err != nil {
 				if convert && strings.HasPrefix(line, "!") && !match.IsDropExpr(line) {
 					r.Converted++ // AdBlock comment ("! Title: ...")
 					continue

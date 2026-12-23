@@ -123,3 +123,14 @@ func TestOpensDrop(t *testing.T) {
 		}
 	}
 }
+
+// Several names in one wildcard match nothing: the line is an error.
+func TestSeveralWildcards(t *testing.T) {
+	r := Parse("drop:*.a.example, *.b.example\n*.a.example *.b.example\nsession:*.a.example;\n*.c.example\ndrop:*.d-?.example # why", true)
+	if len(r.Errors) != 3 || !strings.Contains(r.Errors[0].Message, "need or:") || !strings.Contains(r.Errors[1].Message, "is not a rule") || len(r.File.Domains) != 2 {
+		t.Errorf("%+v", r)
+	}
+	if _, errs := match.Compile([]string{"drop:*.a.example, *.b.example"}); len(errs) != 0 {
+		t.Errorf("a saved rule no longer loads: %v", errs)
+	}
+}
