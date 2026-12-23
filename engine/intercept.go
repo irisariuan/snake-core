@@ -2,6 +2,8 @@ package engine
 
 import (
 	"context"
+	"errors"
+	"io"
 	"net"
 	"net/netip"
 	"time"
@@ -49,7 +51,7 @@ func (e *Engine) intercept(app config.App, known []string, dst netip.AddrPort, i
 		return in, out, false
 	}
 	up, done, err := e.mitm.Intercept(mitm.Request{App: app, Name: h.ServerName, ALPN: h.ALPN, Client: in, Up: out, Redial: redial,
-		Ask: e.askFor(app), Began: func() { e.change(seq, func(r *Record) { r.Intercepted = true }) }})
+		Ask: e.askFor(app, h.ServerName), Began: func() { e.change(seq, func(r *Record) { r.Intercepted = true }) }})
 	if err != nil {
 		in.Close()
 		e.change(seq, func(r *Record) { r.Error = err.Error() })
@@ -65,24 +67,39 @@ func (e *Engine) refusesQUIC(app config.App, known []string, dst netip.AddrPort,
 	buf := udpBufPool.Get().(*[]byte)
 	h, begins, in := sni.UDPHello(in, *buf)
 	udpBufPool.Put(buf)
-	if !begins || h.ServerName == "" || e.hidesName(h, known, dst) {
+	if !begins || e.hidesName(h, known, dst) {
 		return in, false
 	}
-	return in, e.mitm.DropsQUIC(context.Background(), app, h.ServerName, e.askFor(app))
+	if h.ServerName == "" && len(known) > 0 {
+		h.ServerName = known[0] // the part that says it did not arrive
+	}
+	return in, e.mitm.DropsQUIC(context.Background(), app, h.ServerName, e.askFor(app, h.ServerName))
 }
 
-// noteAsked remembers the resolver a program of this device asks.
-func (e *Engine) noteAsked(app config.App, server netip.AddrPort) {
-	if app.Device == "" && e.asked.Load() != server {
-		e.asked.Store(server)
+// discard throws away what a refused flow still sends, until it is silent.
+// Ended at once, its next datagram would begin a new flow, and one that
+// says no name (a hello takes several datagrams) would get through.
+func (e *Engine) discard(in net.Conn) {
+	b := make([]byte, 64) // the rest of each datagram is thrown away too
+	for {
+		in.SetReadDeadline(time.Now().Add(e.UDPIdle))
+		if _, err := in.Read(b); err != nil && !errors.Is(err, io.ErrShortBuffer) {
+			return
+		}
 	}
 }
 
 // askFor asks what the proxy wants to know of a site as app would: the
-// lookup goes the way the policies say, at the resolver the programs use.
+// lookup goes the way the policies say, to a resolver that knows of the
+// site already: the one its name was looked up at, else the system's.
 // nil: none is known.
-func (e *Engine) askFor(app config.App) mitm.Ask {
-	server, _ := e.asked.Load().(netip.AddrPort)
+func (e *Engine) askFor(app config.App, name string) mitm.Ask {
+	server, ok := e.names.resolverOf(name)
+	if !ok && e.real != nil {
+		if all := e.real(); len(all) > 0 {
+			server = netip.AddrPortFrom(all[0].Unmap(), 53)
+		}
+	}
 	if !server.IsValid() {
 		return nil
 	}

@@ -14,8 +14,10 @@ type names struct {
 	m  map[netip.Addr]nameEntry
 	// aliases are the CNAME chains of the names that have one, by name.
 	aliases map[string]aliasEntry
-	max     int
-	now     func() time.Time
+	// resolvers are where a program here looked each name up last.
+	resolvers map[string]netip.AddrPort
+	max       int
+	now       func() time.Time
 }
 
 type nameEntry struct {
@@ -215,4 +217,34 @@ func (n *names) asked(addr netip.Addr, name string) bool {
 		}
 	}
 	return false
+}
+
+// askedAt keeps that a program looked name up at a resolver.
+func (n *names) askedAt(name string, resolver netip.AddrPort) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.resolvers == nil {
+		n.resolvers = map[string]netip.AddrPort{}
+	}
+	if _, ok := n.resolvers[name]; !ok && len(n.resolvers) >= n.max {
+		for old := range n.resolvers { // any one
+			delete(n.resolvers, old)
+			break
+		}
+	}
+	n.resolvers[name] = resolver
+}
+
+// resolverOf returns the resolver that name was looked up at last.
+func (n *names) resolverOf(name string) (netip.AddrPort, bool) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	r, ok := n.resolvers[name]
+	return r, ok
+}
+
+func (n *names) forgetResolvers() {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.resolvers = nil
 }

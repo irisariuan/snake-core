@@ -86,6 +86,9 @@ type Record struct {
 	// Elsewhere: no tunnel was taken because all that are up come out in
 	// other countries than the policy's (for Way).
 	Elsewhere bool `json:"-"`
+	// NoQUIC: a QUIC connection was refused so that the program takes TCP,
+	// which Snake can intercept (for Way).
+	NoQUIC bool `json:"-"`
 	// Way is the phrase for the way it went, filled in by the daemon
 	// for the app (daemon/way.go); "" for a lookup.
 	Way string `json:"way,omitempty"`
@@ -152,8 +155,6 @@ type Engine struct {
 	held held
 	// mitm intercepts HTTPS (intercept.go); nil: never.
 	mitm *mitm.Proxy
-	// asked is the resolver a program here asked last (netip.AddrPort).
-	asked atomic.Value
 
 	names *names
 	// sessions is what the policies' if:, route: and drop[...]: rules
@@ -452,7 +453,7 @@ var HomeWait = 3 * time.Second
 // was on.
 func (e *Engine) NetworkChanged() {
 	e.sniffed.forgetRefusals()
-	e.asked.Store(netip.AddrPort{})
+	e.names.forgetResolvers()
 }
 
 // AwaitHome says that the network changed and SetHome will follow
@@ -986,7 +987,8 @@ func (e *Engine) tcp(app config.App, chain []string, dst netip.AddrPort, accept 
 	if e.intercepts(app, dst) {
 		var done bool
 		if in, out, done = e.intercept(app, known, dst, in, out, seq, func(ctx context.Context) (net.Conn, error) {
-			c, _, _, err := e.dial(ctx, r, "tcp", dst)
+			c, via, straight, err := e.dial(ctx, r, "tcp", dst)
+			e.change(seq, func(r *Record) { r.Via, r.Straight = via, straight })
 			if err != nil {
 				return nil, err
 			}
@@ -1152,6 +1154,9 @@ func (e *Engine) UDP(src, dst netip.AddrPort, in net.Conn) {
 	if e.intercepts(app, dst) {
 		var no bool
 		if in, no = e.refusesQUIC(app, known, dst, in); no {
+			rec.Via, rec.NoQUIC = "block", true
+			e.record(rec)
+			e.discard(in)
 			return
 		}
 	}
@@ -1287,7 +1292,6 @@ func (e *Engine) serveDNS(src, dst netip.AddrPort, in net.Conn) {
 			if !ok {
 				return
 			}
-			e.noteAsked(app, server)
 			if resp := e.resolve(app, server, "udp", q); resp != nil {
 				in.Write(fitDatagram(resp, q))
 			}
@@ -1300,7 +1304,6 @@ func (e *Engine) serveDNS(src, dst netip.AddrPort, in net.Conn) {
 // cannot get past the device's own answers by asking over TCP.
 func (e *Engine) serveDNSTCP(app config.App, server netip.AddrPort, in net.Conn) {
 	defer in.Close()
-	e.noteAsked(app, server)
 	for {
 		in.SetReadDeadline(time.Now().Add(e.UDPIdle))
 		var n [2]byte
@@ -1522,6 +1525,9 @@ func (e *Engine) answer(ctx context.Context, app config.App, server netip.AddrPo
 		a.chain = append(slices.Clone(a.chain), alias[1:]...)
 	}
 	if ok {
+		if app.Device == "" && len(a.addrs) > 0 {
+			known.askedAt(name, server)
+		}
 		for _, addr := range a.addrs {
 			known.add(addr, a.chain, a.ttl)
 			rec.Answers = append(rec.Answers, addr.String())

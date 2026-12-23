@@ -301,6 +301,8 @@ func recordWay(cfg *config.Config, r engine.Record) string {
 	}
 	v := r.Verdict
 	switch {
+	case r.NoQUIC:
+		return "Blocked: QUIC, so that the app takes TCP, which can be intercepted"
 	case r.Via == "block":
 		return "Blocked"
 	case r.Via == "direct":

@@ -28,10 +28,15 @@ const secure = "203.0.113.10:443" // video.example
 // how they were reached. Every site is intercepted, unless listed.
 func mitmRig(t *testing.T, sites ...string) (*rig, *mitm.Proxy) {
 	t.Helper()
+	return mitmRigWith(t, true, sites...)
+}
+
+func mitmRigWith(t *testing.T, kill bool, sites ...string) (*rig, *mitm.Proxy) {
+	t.Helper()
 	if sites == nil {
 		sites = []string{"*"}
 	}
-	r := newRig(t, []config.Policy{{ID: 1, Name: "Video", Enabled: true, KillSwitch: config.Ptr(true), Tunnels: []string{"tokyo"}, Domains: []string{"video.example", "netflix.com"}}})
+	r := newRig(t, []config.Policy{{ID: 1, Name: "Video", Enabled: true, KillSwitch: config.Ptr(kill), Tunnels: []string{"tokyo"}, Domains: []string{"video.example", "netflix.com"}}})
 	key, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	tmpl := &x509.Certificate{SerialNumber: big.NewInt(1), NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour),
 		DNSNames: []string{"video.example", "plain.example", "carrier.example"}, IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign | x509.KeyUsageDigitalSignature}
@@ -159,8 +164,26 @@ func TestQUICToInterceptedSites(t *testing.T) {
 		return string(b[:n])
 	}
 	initial := quicInitial(t)
+	since := newest(r.e)
 	if got := say(initial); got != "" || m.Status().QUICDropped == 0 {
 		t.Fatalf("%.20q", got)
+	}
+	if rec := last(t, r.e, since, "203.0.113.77:443"); rec.Via != "block" || !rec.NoQUIC || rec.Error != "" {
+		t.Fatalf("record: %+v", rec)
+	}
+	// What follows from the same port does not get through on its own.
+	c, err := r.tnet.DialUDPAddrPort(netip.AddrPort{}, netip.MustParseAddrPort("203.0.113.77:443"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	b := make([]byte, 4096)
+	for _, what := range []string{initial, initial[:600], "hello"} {
+		io.WriteString(c, what)
+		c.SetDeadline(time.Now().Add(500 * time.Millisecond))
+		if n, err := c.Read(b); err == nil {
+			t.Fatalf("%.20q", b[:n])
+		}
 	}
 	if got := say("hello"); got != "direct:hello" {
 		t.Fatalf("not QUIC: %q", got)
@@ -205,6 +228,7 @@ func TestInterceptedSiteGone(t *testing.T) {
 	if ours, via := r.browse(t, secure, "video.example"); ours || via != "tokyo" {
 		t.Fatalf("intercepted %v, by %q", ours, via)
 	}
+	m.Forget()
 	c, err := r.tnet.DialTCPAddrPort(netip.MustParseAddrPort(secure))
 	if err != nil {
 		t.Fatal(err)
@@ -222,5 +246,80 @@ func TestInterceptedSiteGone(t *testing.T) {
 	}
 	if rec := last(t, r.e, since, secure); rec.Error == "" || rec.Intercepted {
 		t.Fatalf("record: %+v", rec)
+	}
+}
+
+// A connection opened again may go another way than the first: its record
+// says so.
+func TestInterceptedRecordAfterRedial(t *testing.T) {
+	r, m := mitmRigWith(t, false, "*")
+	m.Roots = x509.NewCertPool()
+	r.lookup(t, "video.example")
+	since := newest(r.e)
+	c, err := r.tnet.DialTCPAddrPort(netip.MustParseAddrPort(secure))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	if rec := last(t, r.e, since, secure); rec.Via != "tokyo" {
+		t.Fatalf("record: %+v", rec)
+	}
+	r.w.mu.Lock()
+	r.w.down["tokyo"] = true
+	r.w.mu.Unlock()
+	c.SetDeadline(time.Now().Add(5 * time.Second))
+	s := tls.Client(c, &tls.Config{ServerName: "video.example", InsecureSkipVerify: true})
+	io.WriteString(s, "hello")
+	if b, err := io.ReadAll(s); err != nil || string(b) != "direct" {
+		t.Fatalf("%q %v", b, err)
+	}
+	if rec := last(t, r.e, since, secure); rec.Via != "direct" {
+		t.Fatalf("record: %+v", rec)
+	}
+}
+
+// A connection that is blocked because the program refused the certificate
+// says so.
+func TestBlockedRefusalIsRecorded(t *testing.T) {
+	r, m := mitmRig(t)
+	m.Configure(config.MITM{On: true, Domains: []string{"*"}, BlockRefused: true})
+	r.lookup(t, "video.example")
+	for _, want := range []string{"did not accept", "are blocked"} {
+		since := newest(r.e)
+		c, err := r.tnet.DialTCPAddrPort(netip.MustParseAddrPort(secure))
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.SetDeadline(time.Now().Add(5 * time.Second))
+		if tls.Client(c, &tls.Config{ServerName: "video.example", RootCAs: x509.NewCertPool()}).Handshake() == nil {
+			t.Fatal("accepted")
+		}
+		c.Close()
+		for end := time.Now().Add(5 * time.Second); !strings.Contains(last(t, r.e, since, secure).Error, want); time.Sleep(5 * time.Millisecond) {
+			if time.Now().After(end) {
+				t.Fatalf("want %q: %+v", want, last(t, r.e, since, secure))
+			}
+		}
+	}
+}
+
+// Only a resolver that knows of a site is asked about it.
+func TestResolverOfSite(t *testing.T) {
+	r, _ := mitmRig(t)
+	r.lookup(t, "video.example")
+	if r.e.askFor(config.App{}, "video.example") == nil {
+		t.Error("its own resolver is not asked")
+	}
+	if r.e.askFor(config.App{}, "other.example") != nil {
+		t.Error("the resolver of another site is asked")
+	}
+	r.e.real = func() []netip.Addr { return []netip.Addr{netip.MustParseAddr("192.0.2.53")} }
+	if r.e.askFor(config.App{}, "other.example") == nil {
+		t.Error("the system's resolver is not asked")
+	}
+	r.e.real = nil
+	r.e.NetworkChanged()
+	if r.e.askFor(config.App{}, "video.example") != nil {
+		t.Error("the resolver of another network is asked")
 	}
 }

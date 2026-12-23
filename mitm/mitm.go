@@ -13,8 +13,10 @@
 //   - the app has not refused Snake's certificate for this name lately.
 //
 // In every other case the connection is left untouched and the app does
-// its own TLS with the site. Snake never accepts a certificate of a site
-// that the app would not have accepted itself.
+// its own TLS with the site. The site's certificate is checked against the
+// system's roots only: what else an app asks of one (browsers want proof
+// that it was logged publicly, and have their own lists of revoked ones) is
+// not checked for the connections Snake takes over.
 package mitm
 
 import (
@@ -38,6 +40,11 @@ import (
 const (
 	handshakeTimeout = 10 * time.Second
 	passFor          = 24 * time.Hour
+	// A site that Snake cannot vouch for, or that does not answer its
+	// hello, is not tried again for each connection; one that could not be
+	// reached is sooner.
+	badSiteFor = 5 * time.Minute
+	noSiteFor  = 30 * time.Second
 	// An app that ends the handshake without a word, or completes it and
 	// hangs up without sending anything, this many times in a row is taken
 	// to refuse the certificate (those that pin one check after the
@@ -72,6 +79,9 @@ type Proxy struct {
 	pass  map[key]pass
 	// strikes count silent refusals in a row.
 	strikes map[key]int
+	// talking counts the intercepted connections open now on which the app
+	// has sent something: it accepts the certificate.
+	talking map[key]int
 	lastErr string
 	lastAt  time.Time
 
@@ -293,8 +303,14 @@ type Request struct {
 // errClientCert: the site asks who the app is, which only the app can say.
 var errClientCert = errors.New("the site asks for a client certificate")
 
+// errBlocked: see config.MITM.BlockRefused.
+var errBlocked = errors.New("the app does not accept Snake's certificate, and its connections to this site are blocked")
+
+// errNotAccepted ends the connection on which the app refused.
+var errNotAccepted = errors.New("the app did not accept Snake's certificate")
+
 // Intercept tries to take the connection over. done: it did, or refused
-// it, and both connections are closed. Otherwise the caller joins the app
+// it (err says why), and both connections are closed. Otherwise the caller joins the app
 // with up, which is Up or a new one (nil with an error when none could be
 // opened); nothing was sent on either and nothing read from the app.
 func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
@@ -310,7 +326,7 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 		m.refused.Add(1)
 		r.Up.Close()
 		r.Client.Close()
-		return nil, true, nil
+		return nil, true, errBlocked
 	}
 	most := int64(m.MaxConns)
 	if most <= 0 {
@@ -349,12 +365,12 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 		site.Close()
 		r.Client.Close()
 		if said(err) {
-			m.letPass(k, pass{app: r.App, reason: "the app does not accept Snake's certificate"})
+			m.letPass(k, pass{app: r.App, reason: "the app does not accept Snake's certificate"}, passFor)
 		} else {
 			m.strike(k, r.App)
 		}
 		m.fail("%s: the app did not accept the certificate: %v", r.Name, err)
-		return nil, true, nil
+		return nil, true, errNotAccepted
 	}
 	m.intercepted.Add(1)
 	if hidden {
@@ -364,10 +380,9 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 		r.Began()
 	}
 	start := m.clock()
-	if relay(app, site) > 0 {
-		m.mu.Lock()
-		delete(m.strikes, k)
-		m.mu.Unlock()
+	sent := relay(app, site, func() { m.talk(k, 1) })
+	if sent > 0 {
+		m.talk(k, -1)
 	} else if m.clock().Sub(start) < silentWithin {
 		m.strike(k, r.App)
 	}
@@ -426,9 +441,14 @@ func (m *Proxy) connect(r Request, k key, echOnly bool) (site *tls.Conn, up net.
 		}
 	}
 	if errors.Is(err, errClientCert) {
-		m.letPass(k, pass{app: r.App, reason: errClientCert.Error(), site: true})
+		m.letPass(k, pass{app: r.App, reason: errClientCert.Error(), site: true}, passFor)
 	} else {
 		m.siteErr.Add(1)
+		p, long := pass{app: r.App, reason: "Snake could not verify the site", site: true}, badSiteFor
+		if op := (*net.OpError)(nil); errors.As(err, &op) && op.Op != "remote error" && !op.Timeout() || errors.Is(err, io.EOF) {
+			p.reason, long = "Snake could not reach the site", noSiteFor
+		}
+		m.letPass(k, p, long)
 	}
 	m.fail("%s: %v", r.Name, err)
 	up, err = redial(r)
@@ -442,9 +462,27 @@ func said(err error) bool {
 	return errors.As(err, &op) && op.Op == "remote error" && !strings.Contains(err.Error(), "user canceled")
 }
 
-// strike counts a silent refusal.
+// talk counts a connection on which the app sends (1) until it ends (-1).
+func (m *Proxy) talk(k key, n int) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.talking == nil {
+		m.talking = map[key]int{}
+	}
+	if m.talking[k] += n; m.talking[k] <= 0 {
+		delete(m.talking, k)
+	}
+	delete(m.strikes, k)
+}
+
+// strike counts a silent refusal. While another connection of the app to
+// the site is in use, it is none: programs open some they never need.
 func (m *Proxy) strike(k key, app config.App) {
 	m.mu.Lock()
+	if m.talking[k] > 0 {
+		m.mu.Unlock()
+		return
+	}
 	if m.strikes == nil || len(m.strikes) >= passMax {
 		m.strikes = map[key]int{}
 	}
@@ -452,13 +490,13 @@ func (m *Proxy) strike(k key, app config.App) {
 	n := m.strikes[k]
 	m.mu.Unlock()
 	if n >= silentStrikes {
-		m.letPass(k, pass{app: app, reason: "the app hung up several times: it seems not to accept Snake's certificate"})
+		m.letPass(k, pass{app: app, reason: "the app hung up several times: it seems not to accept Snake's certificate"}, passFor)
 	}
 }
 
-func (m *Proxy) letPass(k key, p pass) {
+func (m *Proxy) letPass(k key, p pass, long time.Duration) {
 	now := m.clock()
-	p.until = now.Add(passFor)
+	p.until = now.Add(long)
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if len(m.pass) >= passMax {
@@ -500,8 +538,8 @@ var bufs = sync.Pool{New: func() any { b := make([]byte, 16<<10); return &b }} /
 
 // relay copies both ways until both directions ended, or one has and
 // nothing arrives any more, and closes both. It returns how much the app
-// sent.
-func relay(app, site *tls.Conn) int64 {
+// sent; talks is called when it sends for the first time.
+func relay(app, site *tls.Conn, talks func()) int64 {
 	defer site.Close()
 	defer app.Close()
 	var last atomic.Int64 // since base, when something last arrived
@@ -520,6 +558,9 @@ func relay(app, site *tls.Conn) int64 {
 			n, err := src.Read(*bp)
 			if n > 0 {
 				last.Store(int64(time.Since(base)))
+				if fromApp && e.n == 0 {
+					talks()
+				}
 				e.n += int64(n)
 				if _, werr := dst.Write((*bp)[:n]); werr != nil {
 					break

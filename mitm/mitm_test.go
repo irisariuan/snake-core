@@ -331,15 +331,19 @@ func TestStaleECH(t *testing.T) {
 
 // Snake does not vouch for a site it cannot verify itself.
 func TestBadSiteCertificate(t *testing.T) {
-	r := newRig(t, newSite(t, nil), config.MITM{})
+	r := newRig(t, newSite(t, nil), config.MITM{BlockRefused: true})
 	r.Roots = x509.NewCertPool()
 	if _, _, err := r.get(r.trusted()); err == nil {
 		t.Fatal("hidden from the app")
 	}
 	r.want(t, r.s.roots, false)
-	if s := r.Status(); s.Intercepted != 0 || s.SiteErr != 2 {
+	// Not tried again for each connection, but soon.
+	if s := r.Status(); s.Intercepted != 0 || s.SiteErr != 1 || len(s.List) != 1 || s.List[0].Blocked || time.Until(s.List[0].Until) > badSiteFor {
 		t.Fatalf("%+v", s)
 	}
+	r.Roots = r.s.roots
+	r.now = func() time.Time { return time.Now().Add(badSiteFor + time.Second) }
+	r.want(t, r.trusted(), true)
 }
 
 func TestSiteAsksForClientCertificate(t *testing.T) {
@@ -420,6 +424,45 @@ func TestAppHangsUp(t *testing.T) {
 	if r.Wants(browser, secretName) {
 		t.Fatal("still intercepted")
 	}
+}
+
+// Programs open spare connections and never use them.
+func TestSpareConnections(t *testing.T) {
+	r := newRig(t, newSite(t, nil), config.MITM{BlockRefused: true})
+	open := func() *tls.Conn {
+		c, err := tls.Dial("tcp", r.ln.Addr().String(), &tls.Config{ServerName: secretName, RootCAs: r.trusted()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	spare := func() {
+		c := open()
+		r.wait(t, "carried", func(s Status) bool { return s.Active > 0 })
+		c.Close()
+	}
+	spare()
+	spare()
+	used := open()
+	defer used.Close()
+	b := make([]byte, 5)
+	used.Write([]byte("hello"))
+	if _, err := io.ReadFull(used, b); err != nil {
+		t.Fatal(err)
+	}
+	for range silentStrikes + 1 {
+		spare()
+	}
+	r.wait(t, "over", func(s Status) bool { return s.Active == 1 })
+	if !r.Wants(browser, secretName) || len(r.Status().List) != 0 {
+		t.Fatalf("taken to refuse: %+v", r.Status().List)
+	}
+	used.Close()
+	r.wait(t, "over", func(s Status) bool { return s.Active == 0 })
+	for range silentStrikes {
+		spare()
+	}
+	r.wait(t, "listed", func(s Status) bool { return len(s.List) == 1 })
 }
 
 func TestTooMany(t *testing.T) {
