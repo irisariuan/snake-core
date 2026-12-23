@@ -300,6 +300,34 @@ func TestCallsInAPauseThatKeepsKillSwitches(t *testing.T) {
 	}
 }
 
+// The app connected through two policies, and the latest one was switched
+// off since: its calls go by the other one, not past both.
+func TestCallsPastAPolicySwitchedOff(t *testing.T) {
+	r := callRig(t, true, 0)
+	pols := []config.Policy{
+		{ID: 1, Name: "Video", Enabled: true, Tunnels: []string{"tokyo"}, Domains: []string{"video.example"}, KillSwitch: config.Ptr(true), Leak: config.Leak{WebRTC: config.Ptr(true)}},
+		{ID: 2, Name: "Net", Enabled: true, Tunnels: []string{"nyc"}, CIDRs: []string{"198.18.7.0/24"}, Leak: config.Leak{WebRTC: config.Ptr(true)}},
+	}
+	use := func() {
+		conf := config.Default()
+		conf.Policies = pols
+		r.e.mu.Lock()
+		r.e.dec = decide.New(conf, nil)
+		r.e.mu.Unlock()
+	}
+	use()
+	r.get(t, "203.0.113.10:443")
+	r.get(t, "198.18.7.7:443")
+	if via := r.say(t, "203.0.114.6:50000", stunRequest); via != "nyc" {
+		t.Errorf("the latest: %q", via)
+	}
+	pols[1].Enabled = false
+	use()
+	if via := r.say(t, "203.0.114.7:50000", stunRequest); via != "tokyo" {
+		t.Errorf("without the latest: %q", via)
+	}
+}
+
 // A rule added for the name a call began with decides, also when its address
 // has lost that name: the call does not go out directly.
 func TestCallGoesOnUnderNewRule(t *testing.T) {

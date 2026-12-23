@@ -193,19 +193,13 @@ func (c *calls) policies(app config.App) (ids []int) {
 }
 
 // callPolicy is the policy that carries the flow f of an app if it is one
-// of a call, or 0: the one it connected through last. In a pause that some
-// policies are left out of, only those count.
+// of a call, or 0: of those the app connected through, the latest that takes
+// the call now. One that was switched off or paused since, or leaves the
+// address out, does not send it past the others.
 func (e *Engine) callPolicy(f decide.Flow) int {
 	ids := e.calls.policies(f.App)
-	if len(ids) == 0 {
+	if len(ids) == 0 || !e.free(f) {
 		return 0
-	}
-	free, kept := e.freeIn(f)
-	if !free {
-		return 0
-	}
-	if !kept {
-		return ids[0]
 	}
 	for _, id := range ids {
 		if f.As = id; e.planOr(f, false).v.Matched {
@@ -239,18 +233,11 @@ func (e *Engine) goesOn(f decide.Flow, c callFlow) (decide.Flow, bool) {
 // free reports whether f could be a call's: no policy takes it by itself,
 // and it leaves the local network.
 func (e *Engine) free(f decide.Flow) bool {
-	ok, _ := e.freeIn(f)
-	return ok
-}
-
-// freeIn is free, and whether this is a pause that some policies are left
-// out of (Pause.KeepKill).
-func (e *Engine) freeIn(f decide.Flow) (free, kept bool) {
 	if config.LocalNetwork(f.Dst) {
-		return false, false
+		return false
 	}
 	r := e.planOr(f, false)
-	return r.via == "direct" && !r.v.Matched && (r.v.PolicyName == "" || r.kept), r.kept
+	return r.via == "direct" && !r.v.Matched && (r.v.PolicyName == "" || r.kept)
 }
 
 // turnPort: the ports of TURN over TCP and TLS (RFC 8656), which carries a
