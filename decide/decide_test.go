@@ -286,3 +286,35 @@ func TestProfileSwitches(t *testing.T) {
 		t.Fatalf("second validate dropped: %v", got)
 	}
 }
+
+// A router's policy for all traffic blocks by its rules; the networks the
+// device is on stay out of the rest.
+func TestAllTrafficRules(t *testing.T) {
+	c := config.Default()
+	c.Tunnels = []config.Tunnel{{ID: "a", Type: config.TypeWireGuard}}
+	c.Policies = []config.Policy{{ID: 1, Name: "Rest", Enabled: true, Tunnels: []string{"a"}, AllTraffic: true, AllTrafficRules: true, Domains: []string{"drop:ads.example"}}}
+	if err := c.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	e := New(c, nil)
+	for _, x := range []struct {
+		dst, name, want string
+		near            bool
+	}{
+		{"192.0.2.1", "ads.example", config.ActionBlock, false},
+		{"192.0.2.1", "", config.ActionTunnel, false},
+		{"2001:db8::1", "", config.ActionTunnel, false},
+		{"192.168.1.5", "", config.ActionTunnel, false},
+		{"192.168.1.5", "", config.ActionDirect, true},
+		{"224.0.0.251", "", config.ActionDirect, false},
+		{"fe80::1", "", config.ActionDirect, false},
+	} {
+		f := Flow{Network: "tcp", Dst: netip.MustParseAddr(x.dst), Port: 443, Near: x.near}
+		if x.name != "" {
+			f.Names = []string{x.name}
+		}
+		if v := e.Decide(f); v.Action != x.want {
+			t.Errorf("%s %s: %s, want %s", x.dst, x.name, v.Action, x.want)
+		}
+	}
+}

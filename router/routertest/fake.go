@@ -18,6 +18,7 @@ import (
 	"sync"
 
 	"github.com/irisariuan/snake-core/router"
+	"github.com/irisariuan/snake-core/shared/follow"
 )
 
 // Flow is a registered connection.
@@ -53,6 +54,7 @@ type Fake struct {
 	cancelled []string
 	passN     int
 	beats     int
+	follow    following // follow.go
 
 	l   net.Listener
 	srv *http.Server
@@ -105,6 +107,7 @@ func StartAt(addr string, info router.Info) (*Fake, error) {
 			"sig": base64.StdEncoding.EncodeToString(ed25519.Sign(f.Key, []byte("snake-client-policies-v1\n"+nonce+"\n"+string(body)))),
 		})
 	})
+	mux.HandleFunc("POST "+follow.Path, f.serveFollow)
 	mux.HandleFunc("POST /api/client/flows", func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("X-Snake-Client") == "" {
 			http.Error(w, `{"error":"X-Snake-Client header missing"}`, 403)

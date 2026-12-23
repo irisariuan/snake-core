@@ -1009,6 +1009,7 @@ func (d *Daemon) askAgain() {
 	d.direct.asks = nil
 	d.direct.askGen++
 	d.direct.mu.Unlock()
+	d.followsAgain()
 }
 
 // awayDirects: away from home, each policy that hands its connections
