@@ -387,3 +387,10 @@ func TestDropExpression(t *testing.T) {
 		}
 	}
 }
+
+func TestGluedRoute(t *testing.T) {
+	r := Check("x.example\nroute:or:(\na.example\nlocalhost\n)", Options{Mode: ModeSites, Cursor: -1})
+	if r.Errors != 0 || r.Warnings != 1 || !strings.Contains(r.Lines[1].Warning, "top-level") {
+		t.Errorf("%+v", r)
+	}
+}

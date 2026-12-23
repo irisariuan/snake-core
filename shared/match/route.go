@@ -140,6 +140,9 @@ type Route struct {
 	Then    *Action `json:"then"`
 	Else    *Action `json:"else,omitempty"`
 	Finally *Action `json:"finally,omitempty"`
+	// Glued is the mistake of a rule that can only be read as older versions
+	// did, with the names of two lines as one: "" for others.
+	Glued string `json:"-"`
 }
 
 // Branches lists the rule's actions.
@@ -250,7 +253,14 @@ func normalizeRoute(s string) string {
 // joinLines makes one line of a rule's lines. Between the parts of a list
 // ( ... ) a line's end stands for a comma that was left out: without one the
 // names of two lines would become one name.
-func joinLines(text string) string {
+func joinLines(text string) string { return join(text, true) }
+
+// glueLines is joinLines without the commas, as in older versions. A saved
+// rule that is only right this way must still load: one wrong rule and a
+// router does not start.
+func glueLines(text string) string { return join(text, false) }
+
+func join(text string, commas bool) string {
 	var b strings.Builder
 	depth, last := 0, byte(0)
 	for _, l := range strings.Split(text, "\n") {
@@ -264,7 +274,7 @@ func joinLines(text string) string {
 			if last != ';' {
 				b.WriteByte(';')
 			}
-		case depth > 0 && !strings.ContainsRune("(,;:", rune(last)) && !strings.ContainsRune("),;:", rune(l[0])):
+		case commas && depth > 0 && !strings.ContainsRune("(,;:", rune(last)) && !strings.ContainsRune("),;:", rune(l[0])):
 			b.WriteByte(',')
 		}
 		b.WriteString(l)
@@ -285,6 +295,14 @@ func ConvertLegacy(text string) (string, bool) { return convertLegacy(text) }
 
 func convertLegacy(text string) (string, bool) {
 	joined := joinLines(text)
+	conv, ok := convertJoined(text, joined)
+	if old := glueLines(text); !ok && old != joined {
+		return convertJoined(text, old)
+	}
+	return conv, ok
+}
+
+func convertJoined(text, joined string) (string, bool) {
 	opts, _, rest, ok := splitCmd(joined, "route")
 	if !ok {
 		return "", false
@@ -316,6 +334,20 @@ func convertLegacy(text string) (string, bool) {
 func ParseRoute(text string) (*Route, error) {
 	norm := normalizeRoute(text)
 	s := joinLines(norm)
+	r, err := parseRoute(norm, s)
+	if err != nil {
+		if old := glueLines(norm); old != s {
+			if r, e := parseRoute(norm, old); e == nil {
+				r.Glued = err.Error()
+				return r, nil
+			}
+		}
+	}
+	return r, err
+}
+
+// parseRoute parses the rule norm, whose lines are joined in s.
+func parseRoute(norm, s string) (*Route, error) {
 	r := &Route{Raw: norm}
 	if len(s) >= 3 && strings.EqualFold(s[:3], IfPrefix) {
 		p := &exprParser{s: s[3:]}

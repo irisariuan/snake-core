@@ -369,6 +369,9 @@ func Check(text string, o Options) Result {
 			continue
 		}
 		lines := siteLine[st.Line:]
+		if g := st.Route.Glued; g != "" {
+			res.Lines[lines[0]].Warning = g
+		}
 		for _, b := range st.Route.Branches() {
 			if note := optsNote(b.Opts); note != "" && res.Lines[lines[0]].Warning == "" {
 				res.Lines[lines[0]].Warning = note

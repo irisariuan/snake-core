@@ -203,3 +203,35 @@ func TestLineEndsList(t *testing.T) {
 		}
 	}
 }
+
+// Older versions read the names of two lines as one. A saved rule that is
+// right only that way still loads, and says what is wrong.
+func TestGluedLines(t *testing.T) {
+	for _, in := range []string{
+		"route:or:(\na.example\nasn:5\n)",
+		"route:or:(\na.example\nlocalhost\n)",
+		"route:or:(\na.\nexample\n)",
+		"if:or:(\na.example\n-b.example\n)\nthen:route:c.example",
+		"route:or:(\na.example\nlocalhost\n);if:c.example",
+	} {
+		s, errs := Compile([]string{in})
+		if len(errs) != 0 || len(s.Routes) != 1 {
+			t.Errorf("%q: %v", in, errs)
+			continue
+		}
+		if r := s.Routes[0]; r.Glued == "" && !IsLegacyRoute(in) {
+			t.Errorf("%q: no word about the mistake", in)
+		}
+	}
+	if r, err := ParseRoute("route:or:(\na.example\nb.example\n)"); err != nil || r.Glued != "" {
+		t.Errorf("%+v %v", r, err)
+	}
+	if _, err := ParseRoute("route:or:(\na.example b.example\n)"); err == nil {
+		t.Error("two names on one line")
+	}
+	for in, ok := range map[string]bool{"drop:and:(~ads,\u00a0not:ok.example)": true, "drop:or:(a.example,\u00a0!b.example)": false} {
+		if _, err := Parse(in); (err == nil) != ok {
+			t.Errorf("%q: %v", in, err)
+		}
+	}
+}
