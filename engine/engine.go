@@ -1099,15 +1099,15 @@ func (e *Engine) tcp(app config.App, chain []string, dst netip.AddrPort, accept 
 		reject()
 		e.record(rec)
 	}
+	if r.v.SendTo != "" && (r.via != "block" || r.lost != "") { // needs no router
+		e.send(app, chain, dst, rec, accept, reject)
+		return
+	}
 	if r.via == "block" {
 		blocked()
 		return
 	}
-	if r.v.SendTo != "" {
-		e.send(app, chain, dst, rec, accept, reject)
-		return
-	}
-	if dst.Addr().Unmap() == sendAddr && e.askedNames(app, sendAddr, chain[0]) == nil {
+	if dst.Addr().Unmap() == sendAddr && r.v.Redirect == "" && (len(chain) == 0 || e.askedNames(app, sendAddr, chain[0]) == nil) {
 		reject() // the rule is gone
 		return
 	}

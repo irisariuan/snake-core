@@ -1,8 +1,10 @@
 package engine
 
 import (
+	"bufio"
 	"context"
 	"crypto/tls"
+	"io"
 	"net"
 	"net/http"
 	"net/netip"
@@ -211,5 +213,68 @@ func TestSendURL(t *testing.T) {
 		if got := sendURL("http", "b.example", in); got != want {
 			t.Errorf("%q: %q, want %q", in, got, want)
 		}
+	}
+}
+
+// flow asks for the page as a browser does that Apple's network extension
+// hands on, and returns the answer.
+func (r *rig) flow(t *testing.T, name, dst, host string) string {
+	t.Helper()
+	near, far := net.Pipe()
+	defer near.Close()
+	near.SetDeadline(time.Now().Add(5 * time.Second))
+	go r.e.Flow(config.App{}, name, netip.MustParseAddrPort(dst), func() (net.Conn, error) { return far, nil }, func() { far.Close() })
+	io.WriteString(near, "GET /x HTTP/1.1\r\nHost: "+host+"\r\n\r\n")
+	resp, err := http.ReadResponse(bufio.NewReader(near), nil)
+	if err != nil {
+		return ""
+	}
+	return resp.Header.Get("Location")
+}
+
+func TestSendBrowserFlow(t *testing.T) {
+	r := redirectRig(t, kill, sendsOn, "far.example")
+	r.w.dns["far.example"] = []string{"198.19.0.1"}
+	r.lookup(t, "far.example")
+	staysIn(t, r)
+	for _, name := range []string{"", "198.19.0.1", "old.example"} {
+		for _, dst := range []string{"198.19.0.1:80", "198.19.0.1:443", "198.19.0.1:22"} {
+			want := ""
+			if strings.HasSuffix(dst, ":80") {
+				want = "http://new.example/x"
+			}
+			if to := r.flow(t, name, dst, "old.example"); to != want {
+				t.Errorf("%q %s: %q, want %q", name, dst, to, want)
+			}
+		}
+		if to := r.flow(t, name, "198.19.0.1:80", "third.example"); to != "" {
+			t.Errorf("%q: third.example: %q", name, to)
+		}
+	}
+}
+
+// What the same rule covers is sent on also by a name not looked up.
+func TestSendBrowserSameRule(t *testing.T) {
+	r := redirectRig(t, kill, sendsOn, "redirect[mode=browser]:203.0.113.7;to:new.example")
+	r.e.names.add(netip.MustParseAddr("203.0.113.7"), []string{"site.example"}, time.Hour)
+	r.e.names.add(netip.MustParseAddr("198.51.100.1"), []string{"www.old.example"}, time.Hour)
+	staysIn(t, r)
+	for url, addr := range map[string]string{"http://203.0.113.7/x": "203.0.113.7", "http://never.example/x": "203.0.113.7", "http://old.example/x": "198.51.100.1"} {
+		if to, err := r.visit(t, url, addr); err != nil || to != "http://new.example/x" {
+			t.Errorf("%s: %q %v", url, to, err)
+		}
+	}
+	if to, err := r.visit(t, "http://never.example/x", "198.51.100.1"); err == nil {
+		t.Errorf("never.example: %q", to)
+	}
+}
+
+// A browser may still hold the address when the rule connects instead.
+func TestSendBrowserThenConnect(t *testing.T) {
+	r := redirectRig(t, nil, "redirect:old.example;to:new.example")
+	since := newest(r.e)
+	r.visit(t, "http://old.example/", "198.19.0.1") // the far side here speaks no HTTP
+	if rec := last(t, r.e, since, "198.19.0.1:80"); rec.Via != "tokyo" || rec.Verdict.Redirect != "new.example" {
+		t.Errorf("record %+v", rec)
 	}
 }

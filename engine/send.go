@@ -14,6 +14,7 @@ import (
 	"golang.org/x/net/dns/dnsmessage"
 
 	"github.com/irisariuan/snake-core/config"
+	"github.com/irisariuan/snake-core/decide"
 	"github.com/irisariuan/snake-core/shared/sni"
 )
 
@@ -152,10 +153,14 @@ func (e *Engine) send(app config.App, chain []string, dst netip.AddrPort, rec Re
 			e.tcp(app, other, dst, func() (net.Conn, error) { return in, nil }, func() { in.Close() })
 			return
 		}
-		in.Close()
-		rec.Error = errOther.Error()
-		e.record(rec)
-		return
+		// Unless the same rule takes that one too: nothing goes out.
+		v := e.plan(decide.Flow{App: app, Names: e.namedBy(app, name), Dst: dst.Addr(), Network: "tcp", Port: dst.Port()}).v
+		if v.SendTo != rec.Verdict.SendTo || v.Policy != rec.Verdict.Policy {
+			in.Close()
+			rec.Error = errOther.Error()
+			e.record(rec)
+			return
+		}
 	}
 	defer func() { in.Close() }()
 	scheme := "http"
