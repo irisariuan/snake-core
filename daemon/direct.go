@@ -393,7 +393,7 @@ type directPath struct {
 	// hops was lowered. anew: the network changed since, so the next
 	// session needs a new pass, for the last server again (moved).
 	fell, anew bool
-	moves      int // how often the network changed (moved)
+	moves      int       // how often the network changed (moved)
 	tried      time.Time // when a pass was asked for last
 	slow       time.Time // until then new connections go the other way
 	done       chan struct{}
