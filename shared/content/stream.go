@@ -193,7 +193,21 @@ func startsFold(b []byte, pattern string) bool {
 // find returns the next match at or after pos, relative to pos.
 func (s *stage) find(pos int) []int {
 	if s.rule.plain == nil {
-		return s.rule.re.FindSubmatchIndex(s.buf[pos:])
+		if loc := s.rule.re.FindSubmatchIndex(s.buf[pos:]); loc == nil || loc[0] < loc[1] {
+			return loc
+		}
+		// An empty match is nothing to act on: the first one that is not.
+		for n := 2; ; n *= 2 {
+			all := s.rule.re.FindAllSubmatchIndex(s.buf[pos:], n)
+			for _, loc := range all[min(len(all), n/2):] {
+				if loc[0] < loc[1] {
+					return loc
+				}
+			}
+			if len(all) < n {
+				return nil
+			}
+		}
 	}
 	i := bytes.Index(s.low[pos:], s.rule.plain)
 	if i < 0 {

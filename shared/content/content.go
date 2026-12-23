@@ -21,6 +21,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -102,6 +103,11 @@ func (r *Rule) Label() string {
 		return r.Name
 	}
 	return r.Pattern
+}
+
+// all returns the matches in b, without empty ones: nothing is not a match.
+func (r *Rule) all(b []byte) [][]int {
+	return slices.DeleteFunc(r.re.FindAllSubmatchIndex(b, -1), func(loc []int) bool { return loc[0] == loc[1] })
 }
 
 // expand returns what replaces one match.
@@ -206,7 +212,7 @@ func Pick(rules []*Rule, site, path, direction, where string) []*Rule {
 func EditURL(rules []*Rule, u *url.URL, host string, hit func(*Rule)) (blocked bool) {
 	for _, r := range rules {
 		full := []byte("https://" + host + u.RequestURI())
-		locs := r.re.FindAllSubmatchIndex(full, -1)
+		locs := r.all(full)
 		if len(locs) == 0 {
 			continue
 		}
@@ -235,7 +241,7 @@ func EditHeaders(rules []*Rule, h http.Header, hit func(*Rule)) (blocked bool) {
 			name := strings.ToLower(k)
 			for i, v := range vs {
 				line := []byte(name + ": " + v)
-				locs := r.re.FindAllSubmatchIndex(line, -1)
+				locs := r.all(line)
 				if len(locs) == 0 {
 					continue
 				}
