@@ -105,7 +105,15 @@ type Imported struct {
 // list that is returned can be saved (config.CheckList).
 func ReadList(text string) (Imported, error) {
 	r := listReader{got: Imported{LeftOut: []Skipped{}}, seen: map[string]bool{}, budget: listCost}
-	lines := strings.Split(strings.ToValidUTF8(strings.TrimPrefix(text, "\uFEFF"), "\uFFFD"), "\n")
+	// Spaces of other kinds: rules are read without them, and match.Patterns
+	// knows only these.
+	text = strings.Map(func(c rune) rune {
+		if c != '\n' && c != '\t' && unicode.IsSpace(c) {
+			return ' '
+		}
+		return c
+	}, strings.ToValidUTF8(strings.TrimPrefix(text, "\uFEFF"), "\uFFFD"))
+	lines := strings.Split(text, "\n")
 	for i := 0; i < len(lines); {
 		i += r.line(lines, i)
 		if phoneMax > 0 && len(r.seen) > phoneMax {
@@ -167,7 +175,8 @@ func (r *listReader) line(lines []string, i int) int {
 	// know: rules for one app, addresses without cidr: and exclusions of
 	// addresses.
 	if config.IsAppSite(t) {
-		if !r.spend(func() int { return cost(t) }) {
+		at, _ := config.AppSiteRule(t)
+		if !r.spendMore(func() int { return cost(t) }, func() int { return parts(t[max(at, 0):]) }) {
 			r.leave(i, t, errPatterns)
 			return refused
 		}
@@ -255,7 +264,7 @@ func (r *listReader) line(lines []string, i int) int {
 			r.leave(i, t, "the rule has no end, or is too long")
 			return 1
 		}
-		if !r.spend(func() int { return cost(text) }) {
+		if !r.spendMore(func() int { return cost(text) }, func() int { return parts(text) }) {
 			r.leave(i, t, errPatterns)
 			return refused
 		}
@@ -443,10 +452,18 @@ func (r *listReader) address(p netip.Prefix) {
 // spend takes what a rule with a pattern costs from what is left. A rule
 // that does not fit takes nothing.
 func (r *listReader) spend(cost func() int) bool {
+	return r.spendMore(cost, func() int { return 0 })
+}
+
+// spendMore is spend for a rule that also has parts which count for the
+// list, but not towards the most that one rule can cost.
+func (r *listReader) spendMore(cost, parts func() int) bool {
 	if r.patterns < refusedMax {
 		if c := cost(); c <= ruleCost && c <= r.budget {
-			r.budget -= c
-			return true
+			if c += parts(); c <= r.budget {
+				r.budget -= c
+				return true
+			}
 		}
 	}
 	r.patterns++
@@ -600,6 +617,10 @@ func cost(rule string) int {
 	}
 	return c
 }
+
+// parts is what the patterns in a rule's expression cost, but for the first:
+// cost has counted that.
+func parts(rule string) int { return 100 * max(0, match.Patterns(rule)-1) }
 
 func or(a, b string) string {
 	if a != "" {
