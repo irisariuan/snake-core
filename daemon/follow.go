@@ -117,6 +117,9 @@ type follows struct {
 	// next is what is followed once the configuration that is being saved
 	// is (nil: the same as now). Daemon.cfgMu guards it.
 	next map[string]*followed
+	// current: that configuration was made from the one as it is (see
+	// fit). Daemon.cfgMu guards it.
+	current bool
 	// asks is what goes on with each router, by key.
 	asks    map[string]*followAsk
 	looking bool // lookFollows is at it
@@ -182,12 +185,22 @@ func (d *Daemon) askLocked(key string) *followAsk {
 	return a
 }
 
+// stop ends what goes on with a router that is no longer followed, or that
+// the person does not want to follow after all. follows.mu is held.
+func (a *followAsk) stop() {
+	a.wanted, a.state, a.err, a.rev, a.turn = false, "", "", "", ""
+	if a.cancel != nil {
+		a.cancel()
+	}
+}
+
 // ending: Close began, and the files are another's (Offline) from then on.
 // Asked with d.cfgMu held, which Close waits for.
 func (d *Daemon) ending() bool { return d.life.ctx().Err() != nil }
 
-// changeStore changes what does not touch the configuration.
-func (d *Daemon) changeStore(change func(*followStore)) error {
+// changeStore changes what does not touch the configuration. change says
+// whether it is worth writing.
+func (d *Daemon) changeStore(change func(*followStore) bool) error {
 	d.cfgMu.Lock()
 	defer d.cfgMu.Unlock()
 	s, err := d.followStore()
@@ -199,9 +212,10 @@ func (d *Daemon) changeStore(change func(*followStore)) error {
 	}
 	n := *s
 	n.Routers = cloneFollowed(s.Routers)
-	change(&n)
-	if err := n.write(d.path); err != nil {
-		return err
+	if change(&n) {
+		if err := n.write(d.path); err != nil {
+			return err
+		}
 	}
 	d.follow.mu.Lock()
 	d.follow.store = &n
@@ -213,8 +227,8 @@ func (d *Daemon) changeStore(change func(*followStore)) error {
 // returns what was saved (cfg itself if that is as it was) and the store
 // that goes with it. d.cfgMu is held.
 func (d *Daemon) saveFollowed(cfg *config.Config) (*config.Config, *followStore, error) {
-	next := d.follow.next
-	d.follow.next = nil
+	next, current := d.follow.next, d.follow.current
+	d.follow.next, d.follow.current = nil, false
 	s, err := d.followStore()
 	if err != nil {
 		return nil, nil, err
@@ -225,7 +239,7 @@ func (d *Daemon) saveFollowed(cfg *config.Config) (*config.Config, *followStore,
 	if next == nil {
 		next = s.Routers
 	}
-	out, next := fit(cfg, next)
+	out, next := fit(cfg, next, current)
 	if sameConfig(out, cfg) {
 		out = cfg
 	}
@@ -238,11 +252,16 @@ func (d *Daemon) saveFollowed(cfg *config.Config) (*config.Config, *followStore,
 	return out, s, err
 }
 
-// savedLocked has the store that saveFollowed returned take effect. What
-// could not be used may fit the new settings. d.cfgMu is held.
+// savedLocked has the store that goes with the saved configuration take
+// effect. What could not be used may fit the new settings. d.cfgMu is held.
 func (d *Daemon) savedLocked(s *followStore) {
 	d.follow.mu.Lock()
 	defer d.follow.mu.Unlock()
+	for key := range d.follow.store.Routers {
+		if s.Routers[key] == nil {
+			d.askLocked(key).stop()
+		}
+	}
 	d.follow.store = s
 	for key, f := range s.Routers {
 		if f.Problem != "" {
@@ -275,8 +294,12 @@ func (d *Daemon) changeFollowed(change func(*config.Config, map[string]*followed
 		if err := change(cfg, next); err != nil {
 			return nil, err
 		}
-		out, fitted := fit(cfg, next)
-		if err := followable(out, now); err != nil {
+		out, fitted := fit(cfg, next, true)
+		func() {
+			defer caught(d.logf, "checking the router's policies", &err)
+			err = followable(out, now)
+		}()
+		if err != nil {
 			return nil, err
 		}
 		if !sameConfig(out, now) {
@@ -286,9 +309,7 @@ func (d *Daemon) changeFollowed(change func(*config.Config, map[string]*followed
 		if s, err = s.saved(d.path, fitted, func() error { return nil }); err != nil {
 			return nil, err
 		}
-		d.follow.mu.Lock()
-		d.follow.store = s
-		d.follow.mu.Unlock()
+		d.savedLocked(s)
 		return nil, nil
 	})
 	return err
@@ -379,10 +400,12 @@ func (d *Daemon) askRouter(ctx context.Context, key string, edit *follow.Edit) (
 	if len(s.Key) != ed25519.SeedSize {
 		_, k, err := ed25519.GenerateKey(nil)
 		if err == nil {
-			err = d.changeStore(func(s *followStore) {
-				if len(s.Key) != ed25519.SeedSize { // one key for all routers
-					s.Key = k.Seed()
+			err = d.changeStore(func(s *followStore) bool {
+				if len(s.Key) == ed25519.SeedSize {
+					return false // another router's request was first
 				}
+				s.Key = k.Seed()
+				return true
 			})
 		}
 		if err != nil {
@@ -436,12 +459,20 @@ func (d *Daemon) askRouter(ctx context.Context, key string, edit *follow.Edit) (
 	a.turn = ""
 	if ans != nil {
 		a.turn = ans.Turn
+	}
+	d.follow.mu.Unlock()
+	if err = d.heard(key, rep.State, ans); err != nil && !errors.As(err, new(errUnusable)) {
+		return rep.State, err
+	}
+	if ans != nil {
+		// Policies that cannot be used are not sent again and again.
+		d.follow.mu.Lock()
 		if d.follow.gen == gen {
 			a.rev = ans.Rev
 		}
+		d.follow.mu.Unlock()
 	}
-	d.follow.mu.Unlock()
-	if err := d.heard(key, rep.State, ans); err != nil {
+	if err != nil {
 		return rep.State, err
 	}
 	if ans != nil && ans.Problem != "" {
@@ -468,13 +499,17 @@ func (d *Daemon) heard(key, state string, ans *follow.Answer) error {
 			d.follow.mu.Unlock()
 			return nil
 		}
-		return d.changeStore(func(s *followStore) {
-			if f := s.Routers[key]; f != nil {
-				f.State, f.Checked = state, now
-				if ans != nil && ans.Rev == f.Rev {
-					f.Problem = ""
-				}
+		return d.changeStore(func(s *followStore) bool {
+			f := s.Routers[key]
+			if f == nil {
+				return false
 			}
+			was := *f
+			f.State, f.Checked = state, now
+			if ans != nil && ans.Rev == f.Rev {
+				f.Problem = ""
+			}
+			return f.State != was.State || f.Problem != was.Problem
 		})
 	}
 	err = d.changeFollowed(func(cfg *config.Config, m map[string]*followed) error {
@@ -508,11 +543,16 @@ func (d *Daemon) heard(key, state string, ans *follow.Answer) error {
 	if err != nil && !errors.Is(err, errNotFollowed) {
 		// The policies it has stay in use.
 		d.logf("policies of the router: %v", err)
-		d.changeStore(func(s *followStore) {
-			if f := s.Routers[key]; f != nil {
+		kept := d.changeStore(func(s *followStore) bool {
+			f := s.Routers[key]
+			if f != nil {
 				f.State, f.Checked, f.Problem = state, now, err.Error()
 			}
+			return f != nil
 		})
+		if kept == nil {
+			err = errUnusable{err}
+		}
 	}
 	return err
 }
@@ -617,7 +657,7 @@ func (d *Daemon) followsAgain() {
 func (d *Daemon) Follow(ctx context.Context, key, name string) error {
 	s, err := d.followStore()
 	if err == nil && name != "" && s.Name != name {
-		err = d.changeStore(func(s *followStore) { s.Name = name })
+		err = d.changeStore(func(s *followStore) bool { s.Name = name; return true })
 	}
 	if err != nil {
 		return err
@@ -690,10 +730,7 @@ func (d *Daemon) awaitOwner(key string) {
 func (d *Daemon) StopFollowing(key string, remove bool) error {
 	d.follow.mu.Lock()
 	if a := d.follow.asks[key]; a != nil {
-		a.wanted, a.state, a.err, a.rev, a.turn = false, "", "", "", ""
-		if a.cancel != nil {
-			a.cancel()
-		}
+		a.stop()
 	}
 	d.follow.mu.Unlock()
 	return d.changeFollowed(stopFollowing(key, remove))
@@ -706,7 +743,7 @@ func stopFollowing(key string, remove bool) func(*config.Config, map[string]*fol
 			return nil
 		}
 		if remove {
-			f.remove(cfg, key, readMarks(cfg))
+			f.remove(cfg, key, f.find(cfg, key))
 		}
 		delete(m, key)
 		return nil
@@ -739,12 +776,16 @@ func setFollowTunnels(key string, tunnels map[string]string) func(*config.Config
 
 var errNotFollowed = errors.New("this device does not follow that router")
 
-// EditFollowed has the router change one of its policies to want, a policy
-// of this device as it is to be, and takes over what the router then has.
-func (d *Daemon) EditFollowed(ctx context.Context, want config.Policy) error {
+// errEdited is a change made from a policy that is not as it was.
+var errEdited = errors.New("the policy was changed on the router meanwhile: look at it again and redo the change")
+
+// EditFollowed has the router change one of its policies, and takes over
+// what the router then has. base is the followed policy as the person saw it,
+// want as it is to be: only the difference is changed.
+func (d *Daemon) EditFollowed(ctx context.Context, base, want config.Policy) error {
 	cfg := d.Config()
 	i := slices.IndexFunc(cfg.Policies, func(p config.Policy) bool { return p.ID == want.ID })
-	if i < 0 || cfg.Policies[i].From == nil {
+	if i < 0 || cfg.Policies[i].From == nil || base.ID != want.ID {
 		return errNotFollowed
 	}
 	now := cfg.Policies[i]
@@ -756,7 +797,11 @@ func (d *Daemon) EditFollowed(ctx context.Context, want config.Policy) error {
 	if f == nil {
 		return errNotFollowed
 	}
-	e, err := f.edit(now, want)
+	if e, err := f.edit(now, base); err != nil || !e.Base.Same(e.New) {
+		return errEdited
+	}
+	base.From = now.From
+	e, err := f.edit(base, want)
 	if err != nil || e.Base.Same(e.New) {
 		return err
 	}
@@ -914,12 +959,18 @@ func (o *Offline) Following() (FollowInfo, error) {
 	return s.info(cfg, nil), nil
 }
 
+// errUnusable is why the policies that a router sent cannot be used, which
+// followed.Problem says too.
+type errUnusable struct{ error }
+
 var errStopped = errors.New("routing is stopped")
 
 // Follow and EditFollowed ask a router, as nothing does while nothing is
 // routed.
-func (o *Offline) Follow(context.Context, string, string) error      { return errStopped }
-func (o *Offline) EditFollowed(context.Context, config.Policy) error { return errStopped }
+func (o *Offline) Follow(context.Context, string, string) error { return errStopped }
+func (o *Offline) EditFollowed(context.Context, config.Policy, config.Policy) error {
+	return errStopped
+}
 
 // StopFollowing is Daemon's.
 func (o *Offline) StopFollowing(key string, remove bool) error {
@@ -951,7 +1002,7 @@ func (o *Offline) changeFollowed(change func(*config.Config, map[string]*followe
 
 // saveLocked checks and saves cfg with what is followed. o.mu is held.
 func (o *Offline) saveLocked(cfg *config.Config, s *followStore, next map[string]*followed) error {
-	cfg, next = fit(cfg, next)
+	cfg, next = fit(cfg, next, false)
 	_, err := s.saved(o.path, next, func() error {
 		if err := check(cfg, o.asn.prefixes, o.log.Logf); err != nil {
 			return err
@@ -967,7 +1018,7 @@ func (o *Offline) saveLocked(cfg *config.Config, s *followStore, next map[string
 //	POST /v1/follow          {"router":"key","name":"optional"} asks the router
 //	POST /v1/follow/stop     {"router","remove"} the policies stay as the person's own, or go
 //	POST /v1/follow/tunnels  {"router","tunnels":{"the router's id":"FollowTunnel.Choice"}}
-//	POST /v1/follow/edit     {"policy": a followed policy as it is to be} changes it on the router
+//	POST /v1/follow/edit     {"base": a followed policy as it was read, "policy": as it is to be} changes it on the router
 //
 // Each POST answers with the status.
 func followRoutes(mux *http.ServeMux, d api) {
@@ -984,6 +1035,7 @@ func followRoutes(mux *http.ServeMux, d api) {
 		Name    string            `json:"name"`
 		Remove  bool              `json:"remove"`
 		Tunnels map[string]string `json:"tunnels"`
+		Base    config.Policy     `json:"base"`
 		Policy  config.Policy     `json:"policy"`
 	}
 	post := func(path string, do func(context.Context, question) error) {
@@ -1007,5 +1059,5 @@ func followRoutes(mux *http.ServeMux, d api) {
 	post("", func(ctx context.Context, q question) error { return d.Follow(ctx, q.Router, q.Name) })
 	post("/stop", func(_ context.Context, q question) error { return d.StopFollowing(q.Router, q.Remove) })
 	post("/tunnels", func(_ context.Context, q question) error { return d.SetFollowTunnels(q.Router, q.Tunnels) })
-	post("/edit", func(ctx context.Context, q question) error { return d.EditFollowed(ctx, q.Policy) })
+	post("/edit", func(ctx context.Context, q question) error { return d.EditFollowed(ctx, q.Base, q.Policy) })
 }

@@ -317,6 +317,7 @@ func (d *Daemon) SetConfigAt(cfg *config.Config, revision string) (string, error
 		if revision != now {
 			return nil, errConfigChanged
 		}
+		d.follow.current = true
 		return cfg, nil
 	})
 }

@@ -49,14 +49,14 @@ func followConfig() *config.Config {
 func fitted(t *testing.T, c *config.Config, m map[string]*followed) (*config.Config, map[string]*followed) {
 	t.Helper()
 	before, _ := json.Marshal(c)
-	out, next := fit(c, m)
+	out, next := fit(c, m, false)
 	if after, _ := json.Marshal(c); string(after) != string(before) {
 		t.Fatal("fit changed the configuration it was given")
 	}
 	if err := out.Validate(); err != nil {
 		t.Fatal(err)
 	}
-	again, _ := fit(out, next)
+	again, _ := fit(out, next, true)
 	if err := again.Validate(); err != nil || !sameConfig(again, out) {
 		x, _ := json.MarshalIndent(out, "", " ")
 		y, _ := json.MarshalIndent(again, "", " ")
@@ -289,6 +289,58 @@ func TestFollowedUnmarked(t *testing.T) {
 	if l, _ := got.List("Films (Flat)"); l.From != nil || l.Domains[0] != "own.example" || len(got.RuleLists) != 3 || got.RuleLists[2].Domains[0] != "films2.example" {
 		t.Errorf("lists %+v", got.RuleLists)
 	}
+	// A policy without rules has another name, and one that the router has
+	// no more does not come back with an old copy.
+	x = unmark(c)
+	for i := range x.Policies {
+		if p := &x.Policies[i]; p.Name == "Rest" {
+			p.Name, p.Domains, p.AllTrafficRules = "Everything", nil, false
+		}
+	}
+	bare := routerPolicies()
+	bare.Policies = bare.Policies[3:]
+	bare.Policies[0].Domains, bare.Lists = nil, nil
+	m2 := cloneFollowed(m)
+	m2[testRouter].Policies = bare
+	c2, m2 := fitted(t, c, m2)
+	got, _ = fitted(t, x, m2)
+	if !slices.Equal(names(c2), []string{"Mine", "Rest"}) || policyNamed(t, got, "Rest").From == nil || slices.Contains(names(got), "Everything") {
+		t.Errorf("%v, %v", names(c2), names(got))
+	}
+	if got, _ = fitted(t, c, m2); !slices.Equal(names(got), names(c2)) {
+		t.Errorf("an old copy with marks: %v", names(got))
+	}
+	// The profile has another name and none of the policies: there is a new
+	// one, and following goes on.
+	x = unmark(c)
+	x.Profiles[0].Name, x.Profiles[0].Policies = "Mine now", []int{1}
+	if got, left := fitted(t, x, m); left[testRouter] == nil || len(got.Profiles) != 2 || got.Profiles[1].From == nil || len(got.Profiles[1].Policies) != 3 {
+		t.Errorf("%+v", got.Profiles)
+	}
+	// Without the profile and the policies it is over when the app knew
+	// the configuration as it is.
+	if got, left := fit(followConfig(), m, true); len(left) != 0 || len(got.Policies) != 1 {
+		t.Errorf("deleted at once: %v", names(got))
+	}
+	// Two routers with the same names, and a copy from before both.
+	const second = "c2Vjb25kLXJvdXRlci1rZXktc2Vjb25kLXJvdXRlci0="
+	both := followConfig()
+	both.Routers = append(both.Routers, config.Router{Key: second, Name: "Flat"})
+	c2, m2 = fitted(t, both, map[string]*followed{testRouter: {Policies: routerPolicies()}})
+	m2[second] = &followed{Policies: routerPolicies()}
+	c2, m2 = fitted(t, c2, m2)
+	for _, x := range []*config.Config{both, unmark(c2)} {
+		got, left := fitted(t, x, m2)
+		from := map[string]int{}
+		for _, p := range got.Policies {
+			if p.From != nil {
+				from[p.From.Router]++
+			}
+		}
+		if from[second] != 4 || from[testRouter] != 4 || len(got.Policies) != 9 || len(got.Profiles) != 2 || len(got.RuleLists) != 3 || left[second].Profile == left[testRouter].Profile {
+			t.Errorf("two routers: %v %+v %+v", names(got), got.Profiles, got.RuleLists)
+		}
+	}
 	// No policy for this device: stopping works all the same.
 	c, m = fitted(t, c, map[string]*followed{testRouter: {}})
 	if err := stopFollowing(testRouter, true)(c, m); err != nil || len(m) != 0 || len(c.Profiles) != 1 {
@@ -513,29 +565,38 @@ func TestFollowRouter(t *testing.T) {
 	await("good ones again", func() bool { return view().Problem == "" && len(policyNamed(t, d.Config(), "Anime").Domains) == 1 })
 
 	// A change from here.
-	want := policyNamed(t, d.Config(), "Anime")
+	base := policyNamed(t, d.Config(), "Anime")
+	want := base
 	want.Domains = []string{"other.example"}
-	call(h, "POST", "/v1/follow/edit", map[string]any{"policy": want}, 200)
+	call(h, "POST", "/v1/follow/edit", map[string]any{"base": base, "policy": want}, 200)
 	if got, _ := f.Followed(); got.Policies[0].Domains[0] != "other.example" {
 		t.Fatalf("at the router: %+v", got.Policies[0])
 	}
 	if got := policyNamed(t, d.Config(), "Anime").Domains[0]; got != "other.example" {
 		t.Fatalf("here: %v", got)
 	}
-	// Not one that the app made from older policies.
+	// Not one that the app made from older policies, whether this device
+	// has the newer ones or not.
+	want.Domains, want.Name = base.Domains, "Cartoons"
+	if got := call(h, "POST", "/v1/follow/edit", map[string]any{"base": base, "policy": want}, 400); !strings.Contains(got, "meanwhile") {
+		t.Fatal(got)
+	}
+	base = policyNamed(t, d.Config(), "Anime")
+	want = base
 	p = routerPolicies()
 	p.Policies[0].Domains = []string{"third.example"}
 	f.SetFollow(follow.OK, p)
 	want.Domains = []string{"fourth.example"}
-	if got := call(h, "POST", "/v1/follow/edit", map[string]any{"policy": want}, 400); !strings.Contains(got, "somebody else") {
+	if got := call(h, "POST", "/v1/follow/edit", map[string]any{"base": base, "policy": want}, 400); !strings.Contains(got, "somebody else") {
 		t.Fatal(got)
 	}
 	// Nor without the owner's leave.
 	p.MayEdit = false
 	f.SetFollow(follow.OK, p)
-	want = policyNamed(t, d.Config(), "Anime")
+	base = policyNamed(t, d.Config(), "Anime")
+	want = base
 	want.Domains = []string{"fourth.example"}
-	call(h, "POST", "/v1/follow/edit", map[string]any{"policy": want}, 400)
+	call(h, "POST", "/v1/follow/edit", map[string]any{"base": base, "policy": want}, 400)
 
 	// An app that saves a followed policy otherwise is told to read again.
 	c, _ := copyConfig(d.Config())
@@ -568,6 +629,25 @@ func TestFollowRouter(t *testing.T) {
 	if _, n := f.Followed(); n != asked || len(d.Config().Policies) != 5 || view().MayEdit {
 		t.Fatalf("after the no: %d requests, %v", n-asked, names(d.Config()))
 	}
+
+	// Asked again, and the profile deleted before the owner decided.
+	f.SetFollow(follow.Waiting, follow.Policies{})
+	call(h, "POST", "/v1/follow", ask, 200)
+	c, _ = copyConfig(d.Config())
+	profiles := c.Profiles
+	c.Profiles = nil
+	if _, err := d.SetConfigAt(c, d.Status().ConfigRevision); err != nil || len(profiles) != 1 {
+		t.Fatal(err)
+	}
+	f.SetFollow(follow.OK, routerPolicies())
+	time.Sleep(30 * time.Millisecond)
+	if n := names(d.Config()); len(n) != 1 || view().State != "" {
+		t.Fatalf("deleted, but %v, %+v", n, view())
+	}
+	call(h, "POST", "/v1/follow", ask, 200)
+	f.SetFollow(follow.Refused, follow.Policies{})
+	due()
+	await("the owner's no", func() bool { return view().State == FollowRefused })
 
 	// The same from the file alone, where the policies stay when following
 	// ends.

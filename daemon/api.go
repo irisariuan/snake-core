@@ -99,7 +99,7 @@ type api interface {
 	Follow(ctx context.Context, router, name string) error
 	StopFollowing(router string, remove bool) error
 	SetFollowTunnels(router string, tunnels map[string]string) error
-	EditFollowed(ctx context.Context, p config.Policy) error
+	EditFollowed(ctx context.Context, base, want config.Policy) error
 }
 
 // serverRevision is the revision that a PUT of the server's settings was made
