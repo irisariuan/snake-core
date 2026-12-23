@@ -524,3 +524,24 @@ func TestSeveralWildcards(t *testing.T) {
 		t.Errorf("%+v %v", l, err)
 	}
 }
+
+// Addresses and apps are taken out of the site rules: inside a rule over
+// several lines they would silently become rules of their own.
+func TestAddressInsideRule(t *testing.T) {
+	for _, text := range []string{
+		"route:or:(\na.example\n%s\n)",
+		"if:a.example;\n%s\nthen:route:b.example",
+		"drop:or:(\na.example\n%s\n)",
+	} {
+		for _, line := range []string{"asn:5", "cidr:192.0.2.0/24", "192.0.2.1"} {
+			i := strings.Count(text[:strings.Index(text, "%s")], "\n")
+			r := Check(strings.Replace(text, "%s", line, 1), Options{Mode: ModeSites, Cursor: -1})
+			if !strings.Contains(r.Lines[i].Error, "above or below") {
+				t.Errorf("%q in %q: %+v", line, text, r)
+			}
+		}
+		if r := Check(strings.Replace(text, "%s", "# why", 1), Options{Mode: ModeSites, Cursor: -1}); r.Errors != 0 {
+			t.Errorf("a comment in %q: %+v", text, r)
+		}
+	}
+}
