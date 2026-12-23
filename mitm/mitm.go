@@ -37,6 +37,7 @@ import (
 
 	"github.com/irisariuan/snake-core/config"
 	"github.com/irisariuan/snake-core/inspect"
+	"github.com/irisariuan/snake-core/shared/mitm"
 )
 
 const (
@@ -54,8 +55,6 @@ const (
 	silentStrikes = 3
 	silentWithin  = 5 * time.Second
 	passMax       = 4096
-	// halfOpen is how long nothing may arrive once one side has ended.
-	halfOpen = 2 * time.Minute
 )
 
 // DefaultMaxConns is how many connections are intercepted at once, unless
@@ -76,7 +75,7 @@ type Proxy struct {
 	rules atomic.Pointer[inspect.Set]
 	ca    atomic.Pointer[CA]
 
-	ech    echCache
+	ech    mitm.ECHCache
 	active atomic.Int64
 
 	setMu sync.Mutex // Configure and NewCA, one at a time
@@ -284,20 +283,20 @@ func (m *Proxy) DropsQUIC(ctx context.Context, app config.App, name string, ask 
 // echOf returns the site's ECHConfigList (nil: it has none).
 func (m *Proxy) echOf(ctx context.Context, ask Ask, name string) []byte {
 	now := m.clock()
-	if e, ok := m.ech.get(name, now); ok {
-		return e.cfg
+	if cfg, ok := m.ech.Get(name, now); ok {
+		return cfg
 	}
 	if ask == nil {
 		return nil
 	}
-	ctx, cancel := context.WithTimeout(ctx, echLookupTimeout)
+	ctx, cancel := context.WithTimeout(ctx, mitm.LookupTimeout)
 	defer cancel()
-	cfg, ttl, err := lookupECH(ctx, ask, name)
+	cfg, ttl, err := mitm.LookupECH(ctx, ask, name)
 	if err != nil {
 		m.fail("%s: looking up whether its name can be hidden: %v", name, err)
 		ttl = 30 * time.Second // not for every connection
 	}
-	m.ech.put(name, cfg, ttl, now)
+	m.ech.Put(name, cfg, ttl, now)
 	return cfg
 }
 
@@ -319,6 +318,9 @@ type Request struct {
 
 // errClientCert: the site asks who the app is, which only the app can say.
 var errClientCert = errors.New("the site asks for a client certificate")
+
+// blockedText is what the app gets for a message a content rule blocked.
+const blockedText = "Blocked by a content rule of Snake on this device.\n"
 
 // errBlocked: see config.MITM.BlockRefused.
 var errBlocked = errors.New("the app does not accept Snake's certificate, and its connections to this site are blocked")
@@ -411,13 +413,15 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 	}
 	if (proto == "h2" || proto == "http/1.1") && (set != nil || m.Hub.Watching()) {
 		rules := func() *inspect.Set { return m.rules.Load().For(r.App, r.Name) }
-		sent = relayHTTP(app, site, proto, r.Name, r.App, rules, &m.Hub, talks, func(stop func()) { m.begun(o, true, stop) })
+		sent = (&mitm.HTTP{App: app, Site: site, Proto: proto, Host: r.Name, Blocked: blockedText, Talks: talks,
+			Exchange: func() mitm.Exchange { return inspect.Begin(rules(), &m.Hub, r.App, r.Name, proto) },
+			Began:    func(stop func()) { m.begun(o, true, stop) }}).Relay()
 	} else {
 		if proto == "h2" || proto == "http/1.1" {
 			// Closed, both see a connection that was cut.
 			m.begun(o, false, func() { app.NetConn().Close(); site.NetConn().Close() })
 		}
-		sent = relay(app, site, talks)
+		sent = mitm.Relay(app, site, talks)
 	}
 	if sent > 0 {
 		m.talk(k, -1)
@@ -453,7 +457,7 @@ func (m *Proxy) connect(r Request, k key, echOnly bool) (site *tls.Conn, up net.
 			conf.MinVersion = tls.VersionTLS13 // ECH needs it
 			conf.EncryptedClientHelloConfigList = ech
 		}
-		site = tls.Client(&noticing{Conn: raw}, conf)
+		site = tls.Client(mitm.Watch(raw), conf)
 		if err = site.HandshakeContext(ctx); err == nil {
 			return site, nil, nil
 		}
@@ -465,9 +469,9 @@ func (m *Proxy) connect(r Request, k key, echOnly bool) (site *tls.Conn, up net.
 			// with new keys, or because it no longer does ECH.
 			if ech = nil; len(rej.RetryConfigList) > 0 {
 				ech = rej.RetryConfigList
-				m.ech.put(r.Name, ech, echMinTTL, m.clock())
+				m.ech.Put(r.Name, ech, mitm.MinTTL, m.clock())
 			} else {
-				m.ech.put(r.Name, nil, echRejectedTTL, m.clock())
+				m.ech.Put(r.Name, nil, mitm.RejectedTTL, m.clock())
 			}
 			again = ech != nil || !echOnly
 		}
@@ -605,131 +609,6 @@ func (m *Proxy) letPass(k key, p pass, long time.Duration) {
 	}
 	m.pass[k] = p
 	delete(m.strikes, k)
-}
-
-// noticing notices a connection that ends below TLS, without the goodbye
-// that says all of it has arrived. (crypto/tls takes that for an end.)
-type noticing struct {
-	net.Conn
-	ended atomic.Bool
-
-	mu   sync.Mutex
-	over bool
-	f    func()
-}
-
-func (c *noticing) Read(b []byte) (int, error) {
-	n, err := c.Conn.Read(b)
-	if err != nil {
-		c.ended.Store(true)
-		c.end()
-	}
-	return n, err
-}
-
-func (c *noticing) Close() error {
-	defer c.end()
-	return c.Conn.Close()
-}
-
-func (c *noticing) end() {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.over = true; c.f != nil {
-		go c.f()
-		c.f = nil
-	}
-}
-
-// then has f called once the connection has ended, on either side.
-func (c *noticing) then(f func()) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.over {
-		go f()
-		return
-	}
-	c.f = f
-}
-
-var bufs = sync.Pool{New: func() any { b := make([]byte, 16<<10); return &b }} // a TLS record
-
-// relay copies both ways until both directions ended, or one has and
-// nothing arrives any more, and closes both. It returns how much the app
-// sent; talks is called when it sends for the first time.
-func relay(app, site *tls.Conn, talks func()) int64 {
-	defer site.Close()
-	defer app.Close()
-	var last atomic.Int64 // since base, when something last arrived
-	base := time.Now()
-	type end struct {
-		fromApp bool
-		n       int64
-		clean   bool
-	}
-	ends := make(chan end, 2)
-	pipe := func(dst, src *tls.Conn, fromApp bool) {
-		bp := bufs.Get().(*[]byte)
-		defer bufs.Put(bp)
-		e := end{fromApp: fromApp}
-		for {
-			n, err := src.Read(*bp)
-			if n > 0 {
-				last.Store(int64(time.Since(base)))
-				if fromApp && e.n == 0 {
-					talks()
-				}
-				e.n += int64(n)
-				if _, werr := dst.Write((*bp)[:n]); werr != nil {
-					break
-				}
-			}
-			if err != nil {
-				e.clean = err == io.EOF
-				if c, ok := src.NetConn().(*noticing); ok && c.ended.Load() {
-					e.clean = false
-				}
-				break
-			}
-		}
-		if e.clean {
-			dst.CloseWrite()
-		}
-		ends <- e
-	}
-	go pipe(site, app, true)
-	go pipe(app, site, false)
-	e := <-ends
-	var sent int64
-	add := func(e end) {
-		if e.fromApp {
-			sent = e.n
-		}
-	}
-	add(e)
-	if e.clean {
-		t := time.NewTicker(halfOpen / 4)
-		defer t.Stop()
-		began := time.Since(base)
-		for {
-			select {
-			case e = <-ends:
-				add(e)
-				return sent
-			case <-t.C:
-			}
-			if quiet := time.Since(base) - max(began, time.Duration(last.Load())); quiet > halfOpen {
-				break
-			}
-		}
-	}
-	if !e.clean && !e.fromApp {
-		app.NetConn().Close() // cut off, as the site's side was: the app is to notice
-	}
-	app.Close()
-	site.Close()
-	add(<-ends)
-	return sent
 }
 
 // Status returns a snapshot.

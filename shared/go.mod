@@ -4,3 +4,7 @@
 module github.com/irisariuan/snake-core/shared
 
 go 1.26.12
+
+require golang.org/x/net v0.62.0
+
+require golang.org/x/text v0.43.0 // indirect

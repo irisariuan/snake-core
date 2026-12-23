@@ -1,0 +1,146 @@
+package mitm
+
+import (
+	"crypto/tls"
+	"io"
+	"net"
+	"sync"
+	"sync/atomic"
+	"time"
+)
+
+// halfOpen is how long nothing may arrive once one side has ended.
+const halfOpen = 2 * time.Minute
+
+// Watched notices a connection that ends below TLS, without the goodbye
+// that says all of it has arrived. (crypto/tls takes that for an end.)
+type Watched struct {
+	net.Conn
+	cut atomic.Bool
+
+	mu   sync.Mutex
+	over bool
+	f    func()
+}
+
+// Watch returns c watched. Run the TLS to the site on one: without it, Relay
+// and HTTP take an answer that was cut off for a whole one, and HTTP does not
+// tell the app when the site ends an idle connection.
+func Watch(c net.Conn) *Watched { return &Watched{Conn: c} }
+
+// Cut reports whether reading ended below TLS.
+func (c *Watched) Cut() bool { return c.cut.Load() }
+
+func (c *Watched) Read(b []byte) (int, error) {
+	n, err := c.Conn.Read(b)
+	if err != nil {
+		c.cut.Store(true)
+		c.end()
+	}
+	return n, err
+}
+
+func (c *Watched) Close() error {
+	defer c.end()
+	return c.Conn.Close()
+}
+
+func (c *Watched) end() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.over = true; c.f != nil {
+		go c.f()
+		c.f = nil
+	}
+}
+
+// Then has f called once the connection has ended, on either side.
+func (c *Watched) Then(f func()) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.over {
+		go f()
+		return
+	}
+	c.f = f
+}
+
+var bufs = sync.Pool{New: func() any { b := make([]byte, 16<<10); return &b }} // a TLS record
+
+// Relay copies both ways until both directions ended, or one has and
+// nothing arrives for halfOpen, and closes both. It returns how much the app
+// sent; talks is called when it sends for the first time, and may be nil.
+func Relay(app, site *tls.Conn, talks func()) int64 {
+	defer site.Close()
+	defer app.Close()
+	var last atomic.Int64 // since base, when something last arrived
+	base := time.Now()
+	type end struct {
+		fromApp bool
+		n       int64
+		clean   bool
+	}
+	ends := make(chan end, 2)
+	pipe := func(dst, src *tls.Conn, fromApp bool) {
+		bp := bufs.Get().(*[]byte)
+		defer bufs.Put(bp)
+		e := end{fromApp: fromApp}
+		for {
+			n, err := src.Read(*bp)
+			if n > 0 {
+				last.Store(int64(time.Since(base)))
+				if fromApp && e.n == 0 && talks != nil {
+					talks()
+				}
+				e.n += int64(n)
+				if _, werr := dst.Write((*bp)[:n]); werr != nil {
+					break
+				}
+			}
+			if err != nil {
+				e.clean = err == io.EOF
+				if c, ok := src.NetConn().(*Watched); ok && c.Cut() {
+					e.clean = false
+				}
+				break
+			}
+		}
+		if e.clean {
+			dst.CloseWrite()
+		}
+		ends <- e
+	}
+	go pipe(site, app, true)
+	go pipe(app, site, false)
+	e := <-ends
+	var sent int64
+	add := func(e end) {
+		if e.fromApp {
+			sent = e.n
+		}
+	}
+	add(e)
+	if e.clean {
+		t := time.NewTicker(halfOpen / 4)
+		defer t.Stop()
+		began := time.Since(base)
+		for {
+			select {
+			case e = <-ends:
+				add(e)
+				return sent
+			case <-t.C:
+			}
+			if quiet := time.Since(base) - max(began, time.Duration(last.Load())); quiet > halfOpen {
+				break
+			}
+		}
+	}
+	if !e.clean && !e.fromApp {
+		app.NetConn().Close() // cut off, as the site's side was: the app is to notice
+	}
+	app.Close()
+	site.Close()
+	add(<-ends)
+	return sent
+}

@@ -25,6 +25,7 @@ import (
 	"golang.org/x/net/dns/dnsmessage"
 
 	"github.com/irisariuan/snake-core/config"
+	"github.com/irisariuan/snake-core/shared/mitm"
 	"github.com/irisariuan/snake-core/shared/sni"
 )
 
@@ -282,7 +283,7 @@ func (r *rig) want(t *testing.T, roots *x509.CertPool, ours bool) {
 func TestHiddenName(t *testing.T) {
 	k := echKey(t, 1, publicName)
 	r := newRig(t, newSite(t, nil, k), config.MITM{ECHOnly: true})
-	r.ech.put(secretName, configList(k), time.Hour, time.Now())
+	r.ech.Put(secretName, configList(k), time.Hour, time.Now())
 	r.want(t, r.trusted(), true)
 	if st := r.s.states(); len(st) != 1 || !st[0].ECHAccepted || st[0].NegotiatedProtocol != "h2" {
 		t.Fatalf("the site saw %+v", st)
@@ -294,7 +295,7 @@ func TestHiddenName(t *testing.T) {
 
 func TestNoECH(t *testing.T) {
 	r := newRig(t, newSite(t, nil), config.MITM{ECHOnly: true})
-	r.ech.put(secretName, nil, time.Hour, time.Now())
+	r.ech.Put(secretName, nil, time.Hour, time.Now())
 	r.want(t, r.s.roots, false)
 	if s := r.Status(); s.NoECH != 1 || s.Intercepted != 0 {
 		t.Fatalf("%+v", s)
@@ -309,7 +310,7 @@ func TestNoECH(t *testing.T) {
 func TestStaleECH(t *testing.T) {
 	old, now := echKey(t, 1, publicName), echKey(t, 2, publicName)
 	r := newRig(t, newSite(t, nil, now), config.MITM{ECHOnly: true})
-	r.ech.put(secretName, configList(old), time.Hour, time.Now())
+	r.ech.Put(secretName, configList(old), time.Hour, time.Now())
 	r.want(t, r.trusted(), true)
 	if s := r.Status(); s.Hidden != 1 {
 		t.Fatalf("new keys: %+v", s)
@@ -317,13 +318,13 @@ func TestStaleECH(t *testing.T) {
 	// Switched off at the site.
 	for _, only := range []bool{true, false} {
 		r = newRig(t, newSite(t, nil), config.MITM{ECHOnly: only})
-		r.ech.put(secretName, configList(old), time.Hour, time.Now())
+		r.ech.Put(secretName, configList(old), time.Hour, time.Now())
 		roots := r.trusted()
 		if only {
 			roots = r.s.roots
 		}
 		r.want(t, roots, !only)
-		if e, ok := r.ech.get(secretName, time.Now()); !ok || e.cfg != nil {
+		if cfg, ok := r.ech.Get(secretName, time.Now()); !ok || cfg != nil {
 			t.Fatal("not remembered")
 		}
 	}
@@ -485,13 +486,13 @@ func TestCutOff(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer raw.Close()
-		n := &noticing{Conn: raw}
+		n := mitm.Watch(raw)
 		c := tls.Client(n, &tls.Config{ServerName: secretName, RootCAs: r.trusted()})
 		c.SetDeadline(time.Now().Add(5 * time.Second))
 		c.Write([]byte(say))
 		b, _ := io.ReadAll(c)
-		if string(b) != "HTTP" || n.ended.Load() != (say == "cut") {
-			t.Fatalf("%s: %q, cut off: %v", say, b, n.ended.Load())
+		if string(b) != "HTTP" || n.Cut() != (say == "cut") {
+			t.Fatalf("%s: %q, cut off: %v", say, b, n.Cut())
 		}
 	}
 }
@@ -536,7 +537,7 @@ func TestAuthority(t *testing.T) {
 	}
 	// Without a clock nothing is made nor used.
 	then := func() time.Time { return time.Date(2018, 5, 5, 0, 0, 0, 0, time.UTC) }
-	m.CA().now = then
+	m.CA().Now = then
 	if m.On() || m.Status().Problem == "" {
 		t.Fatal("on without a clock")
 	}
@@ -554,53 +555,19 @@ func TestAuthority(t *testing.T) {
 	}
 }
 
-func TestLookupECH(t *testing.T) {
+func TestECHIsCached(t *testing.T) {
 	want := []byte{0, 4, 1, 2, 3, 4}
-	var asked []string
+	asked := 0
 	ask := func(ctx context.Context, network string, q []byte) []byte {
-		var p dnsmessage.Parser
-		p.Start(q)
-		qu, _ := p.Question()
-		asked = append(asked, network+" "+qu.Name.String()+" "+qu.Type.String())
-		var recs []dnsmessage.HTTPSResource
-		switch qu.Name.String() {
-		case "alias.example.":
-			recs = append(recs, dnsmessage.HTTPSResource{SVCBResource: dnsmessage.SVCBResource{Priority: 0, Target: dnsmessage.MustNewName("cdn.example.")}})
-		case "cdn.example.":
-			other := dnsmessage.SVCBResource{Priority: 1, Target: dnsmessage.MustNewName(".")}
-			other.SetParam(dnsmessage.SVCParamPort, []byte{0x20, 0xfb}) // port 8443: not ours
-			other.SetParam(dnsmessage.SVCParamECH, []byte{9, 9})
-			r := dnsmessage.SVCBResource{Priority: 2, Target: dnsmessage.MustNewName(".")}
-			r.SetParam(dnsmessage.SVCParamALPN, []byte{2, 'h', '2'})
-			r.SetParam(dnsmessage.SVCParamECH, want)
-			recs = append(recs, dnsmessage.HTTPSResource{SVCBResource: other}, dnsmessage.HTTPSResource{SVCBResource: r})
-		case "plain.example.":
-			r := dnsmessage.SVCBResource{Priority: 1, Target: dnsmessage.MustNewName(".")}
-			r.SetParam(dnsmessage.SVCParamALPN, []byte{2, 'h', '2'})
-			recs = append(recs, dnsmessage.HTTPSResource{SVCBResource: r})
-		}
-		return dnsAnswer(t, q, recs...)
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	cfg, ttl, err := lookupECH(ctx, ask, "alias.example")
-	if err != nil || !bytes.Equal(cfg, want) || ttl != 5*time.Minute {
-		t.Fatalf("alias: %v %v %v", cfg, ttl, err)
-	}
-	if len(asked) != 2 || asked[0] != "udp alias.example. TypeHTTPS" || asked[1] != "udp cdn.example. TypeHTTPS" {
-		t.Fatalf("asked %v", asked)
-	}
-	for _, name := range []string{"plain.example", "none.example"} {
-		if cfg, _, err := lookupECH(ctx, ask, name); err != nil || cfg != nil {
-			t.Fatalf("%s: %v %v", name, cfg, err)
-		}
+		asked++
+		r := dnsmessage.SVCBResource{Priority: 1, Target: dnsmessage.MustNewName(".")}
+		r.SetParam(dnsmessage.SVCParamECH, want)
+		return dnsAnswer(t, q, dnsmessage.HTTPSResource{SVCBResource: r})
 	}
 	m := &Proxy{}
-	if got := m.echOf(ctx, ask, "cdn.example"); !bytes.Equal(got, want) {
-		t.Fatalf("ECH: %v", got)
-	}
-	n := len(asked)
-	if got := m.echOf(ctx, ask, "cdn.example"); !bytes.Equal(got, want) || len(asked) != n {
-		t.Fatal("the answer was not cached")
+	for range 2 {
+		if got := m.echOf(context.Background(), ask, "cdn.example"); !bytes.Equal(got, want) || asked != 1 {
+			t.Fatalf("ECH: %v, asked %d times", got, asked)
+		}
 	}
 }
