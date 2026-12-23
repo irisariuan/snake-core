@@ -421,6 +421,11 @@ func TestReadListCommentStars(t *testing.T) {
 	if err != nil || len(got.List.Domains) != 5 || got.LeftOutCount != 5 {
 		t.Errorf("%v %+v", err, got)
 	}
+	for _, l := range []string{"**/", "*:before,", "||**^", "! **"} {
+		if got, err := ReadList("a.example\nb.example\n" + l); err != nil || len(got.List.Domains) != 2 {
+			t.Errorf("%q: %v %+v", l, err, got)
+		}
+	}
 	if got, err := ReadList("*\n!a.example"); err != nil || len(got.List.Domains) != 2 {
 		t.Errorf("%v %+v", err, got)
 	}

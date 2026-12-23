@@ -81,6 +81,10 @@ func Parse(text string, convert bool) Result {
 		if line == "" {
 			continue
 		}
+		if star.Is(line) && convert {
+			r.Errors = append(r.Errors, Issue{Line: n, Text: raw, Message: match.ErrStars})
+			continue
+		}
 		if match.IsRoute(line) {
 			if conv, ok := match.ConvertLegacy(raw); ok {
 				// The old route:EXPR;if:COND form: converted on import,
@@ -103,10 +107,6 @@ func Parse(text string, convert bool) Result {
 			continue
 		}
 		issue := func(msg string) Issue { return Issue{Line: n, Text: raw, Message: msg} }
-		if star.Is(line) && convert {
-			r.Errors = append(r.Errors, issue(match.ErrCommentEnd))
-			continue
-		}
 		switch {
 		case strings.HasPrefix(line, "#"):
 			if line != Header {
@@ -147,6 +147,8 @@ func Parse(text string, convert bool) Result {
 		case convert && match.OpensDrop(line) && !match.IsDropExpr(line):
 			// Not a comment or a ~word: the names below it are its own.
 			r.Errors = append(r.Errors, issue("several names need or:, as in drop:or:(a.com, b.com)"))
+		case convert && (strings.HasPrefix(line, "! ") || strings.HasPrefix(line, "!**")) && strings.Trim(line[1:], "* \t") == "":
+			r.Converted++ // a line of an AdBlock comment ("! ***"), not one that exempts every name
 		case convert && strings.HasPrefix(line, "!") && !strings.HasPrefix(strings.TrimSpace(line[1:]), "/") &&
 			strings.ContainsAny(strings.TrimSpace(line[1:]), " \t"):
 			r.Converted++ // AdBlock comment ("! Title: ...")
@@ -155,7 +157,9 @@ func Parse(text string, convert bool) Result {
 				if conv, ok := convertLine(line); ok {
 					r.Converted++
 					for _, d := range conv {
-						if p, err := match.Parse(d); err == nil && p.Mistake() != "" {
+						if strings.Trim(d, "*?.") == "" {
+							r.Errors = append(r.Errors, issue(match.ErrStars))
+						} else if p, err := match.Parse(d); err == nil && p.Mistake() != "" {
 							r.Errors = append(r.Errors, issue(p.Mistake()))
 						} else if err == nil {
 							r.File.Domains = append(r.File.Domains, d)

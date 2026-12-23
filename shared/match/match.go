@@ -81,8 +81,7 @@ type Pattern struct {
 	Base string `json:"base,omitempty"`
 	re   *regexp.Regexp
 	expr *Expr // of an Expression
-	// commentEnd: written as */ (see Mistake).
-	commentEnd bool
+	cut  bool  // see cutToStars
 }
 
 var labelRe = regexp.MustCompile(`^([a-z0-9_]([a-z0-9_\-]{0,61}[a-z0-9_])?)$`)
@@ -185,27 +184,46 @@ func Normalize(s string) string {
 	return neg + prefix + s
 }
 
-// commentEnd is a "*" that is the end of a comment (*/, **/), as in the head
-// of a script or style sheet that was read as a list.
-var commentEnd = regexp.MustCompile(`(?i)^!?\s*(?:(?:drop|session)(?:\[[^\]]*\])?:\s*)?\*+/`)
+// beforeName is what can stand before the name in a rule.
+var beforeName = regexp.MustCompile(`(?i)^!?\s*(?:(?:drop|session)(?:\[[^\]]*\])?:\s*)?`)
 
-// CommentStar finds the lines that are only the "*" at the left edge of a
-// comment, between /* and */: read as a rule it would be every name. It is
-// called with each line in turn; the zero value is ready.
+// onlyStars reports whether s has no letter or digit of a name, so that it is
+// a rule for all names, or all of so many parts.
+func onlyStars(s string) bool { return s != "" && strings.Trim(s, "*?.") == "" }
+
+// cutToStars reports whether of a rule only wildcards are left because the
+// rest was cut off as a path or port: the end of a comment (*/), a line of a
+// style sheet (*:before), an address pattern (*://*.example.com/*).
+func (p Pattern) cutToStars(raw string) bool {
+	if p.Kind != Glob || !onlyStars(p.Value) {
+		return false
+	}
+	s := StripComment(raw)
+	return !onlyStars(s[len(beforeName.FindString(s)):])
+}
+
+// CommentStar finds the lines of nothing but "*" at the left edge of a
+// comment, between /* and */: they are no rules. It is called with each line
+// in turn; the zero value is ready.
 type CommentStar struct{ open bool }
 
-// Is reports whether this line is such a "*".
+// Is reports whether this line is such a one. /*.js is a rule of an AdBlock
+// list and opens no comment.
 func (c *CommentStar) Is(line string) bool {
 	line = strings.TrimSpace(line)
-	edge := line == "*" || strings.HasPrefix(line, "* ")
-	c.open = strings.HasPrefix(line, "/*") && !strings.Contains(line, "*/") || c.open && edge
-	return c.open && line == "*"
+	if rest, ok := strings.CutPrefix(line, "/*"); ok && (rest == "" || strings.ContainsRune("*! \t", rune(rest[0]))) {
+		c.open = true
+	}
+	if strings.Contains(line, "*/") {
+		c.open = false
+	}
+	return c.open && line != "" && strings.Trim(line, "*") == ""
 }
 
 // Parse parses one rule.
 func Parse(raw string) (Pattern, error) {
 	p, err := parse(raw)
-	p.commentEnd = err == nil && strings.Contains(raw, "*/") && commentEnd.MatchString(StripComment(raw))
+	p.cut = err == nil && p.cutToStars(raw)
 	return p, err
 }
 
@@ -303,11 +321,12 @@ func parse(raw string) (Pattern, error) {
 
 // Mistake says what is wrong with a rule that parses ("": nothing is): a
 // wildcard with something no name has, as in "*.a.com, *.b.com", which matches
-// no name, or the end of a comment, which matches all. Parse takes such rules
+// no name, or one with only wildcards left (cutToStars), which can match all.
+// Parse takes such rules
 // because saved ones must still load.
 func (p Pattern) Mistake() string {
-	if p.commentEnd {
-		return ErrCommentEnd
+	if p.cut {
+		return ErrStars
 	}
 	if p.Kind != Glob || !strings.ContainsAny(p.Value, ",;() \t") {
 		return ""
@@ -318,8 +337,8 @@ func (p Pattern) Mistake() string {
 	return fmt.Sprintf("%q is not a rule", p.Raw)
 }
 
-// ErrCommentEnd is said of the parts of a comment that read as a "*".
-const ErrCommentEnd = "this is part of a comment, not a rule (a rule for every name is written *)"
+// ErrStars is said of what is no rule and would be read as "*" or "**".
+const ErrStars = "this is no rule: only wildcards are left of it (write ** for every name)"
 
 const errSeveral = "several names need or:, as in drop:or:(a.com, b.com)"
 

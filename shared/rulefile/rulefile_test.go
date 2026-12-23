@@ -150,18 +150,22 @@ func TestGluedNames(t *testing.T) {
 	}
 }
 
-// The end of a comment (*/) and the "*" at its left edge are no rule for every
-// name. A "*" on its own is, and saved rules still load.
-func TestCommentStars(t *testing.T) {
-	r := Parse("/*\n * Title\n *\n */\na.example\n**/\n!*/\ndrop:*/\ndrop[ttl=5m]:*/ x", true)
-	if len(r.File.Domains) != 1 || r.File.Domains[0] != "a.example" {
-		t.Errorf("%q", r.File.Domains)
+// What is no rule is not read as one for every name because its end is cut
+// off. "*" and "**" by themselves are rules, and saved rules still load.
+func TestStarsLeftOver(t *testing.T) {
+	for _, l := range []string{"*/", "**/", "!*/", "drop:**/", "drop[ttl=5m]:*/ x", "*:before,", "**::after {", "*://*.example.com/*", "https://**", "||**^$script", "address=/**/",
+		"/*\n * Title\n *\n */", "/**\n Title\n **\n */", "/*!\n\t*\n*/", "! **", "!***", "! *"} {
+		if r := Parse(l+"\na.example", true); len(r.File.Domains) != 1 || r.File.Domains[0] != "a.example" {
+			t.Errorf("%q: %q", l, r.File.Domains)
+		}
 	}
-	if r := Parse("*/", false); len(r.Errors) != 1 || r.Errors[0].Message != match.ErrCommentEnd {
+	if r := Parse("**/", false); len(r.Errors) != 1 || r.Errors[0].Message != match.ErrStars {
 		t.Errorf("typed: %+v", r)
 	}
-	if r := Parse("/*.js\na.example\n*\ndrop:*\nsession:**\n*.b.example", true); len(r.File.Domains) != 5 {
-		t.Errorf("rules on purpose: %+v", r)
+	for _, l := range []string{"*", "**", "!*", "drop:*", "drop[ttl=5m]:** # all", "session:**", "*.*", "*.b.example/x", "/ads.*/", "/*.js\n*", "/* a */\n**"} {
+		if r := Parse(l, true); len(r.File.Domains) != 1 {
+			t.Errorf("%q: %+v", l, r)
+		}
 	}
 	if _, errs := match.Compile([]string{"*/"}); len(errs) != 0 {
 		t.Errorf("a saved rule no longer loads: %v", errs)

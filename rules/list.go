@@ -161,7 +161,7 @@ func (r *listReader) line(lines []string, i int) int {
 		return 1
 	}
 	if r.star.Is(t) {
-		r.leave(i, t, match.ErrCommentEnd)
+		r.leave(i, t, match.ErrStars)
 		return 1
 	}
 	// refused is how many lines go with a rule that is left out: of an if:
