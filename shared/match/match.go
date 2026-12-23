@@ -325,7 +325,15 @@ func parseDrop(s string) (Pattern, error) {
 	default:
 		q, err := Parse(inner)
 		if err != nil {
-			if strings.ContainsAny(inner, "(),") && inner[0] != '/' && !strings.HasPrefix(inner, "re:") {
+			if inner[0] == '/' || strings.HasPrefix(inner, "re:") {
+				return p, err
+			}
+			for _, w := range []string{"and", "or", "not"} {
+				if strings.HasPrefix(strings.ReplaceAll(inner, " ", ""), w+"(") {
+					return p, fmt.Errorf("a : is missing after %s, as in drop:or:(a.com, b.com)", w)
+				}
+			}
+			if strings.Contains(inner, ",") {
 				return p, fmt.Errorf("several names need or:, as in drop:or:(a.com, b.com)")
 			}
 			return p, err
@@ -567,22 +575,27 @@ func (st Step) Match(name string) bool {
 	return st.Drop.Match(name)
 }
 
-// MatchIn is Match for one of the names of an answer (the name asked for
-// and those it is an alias of): what a drop[...]: rule excepts with not:
-// it excepts for the whole answer.
-func (st Step) MatchIn(name string, names []string) bool {
+// MatchIn is Match for one of the names of the answer a: what a
+// drop[...]: rule excepts with not: it excepts for the whole answer.
+func (st Step) MatchIn(name string, a *Answer) bool {
 	if st.Route != nil {
 		return st.Route.MatchName(name)
 	}
-	return st.Drop.matchIn(name, names)
+	return st.Drop.MatchIn(name, a)
 }
 
 // StepsFor lists the steps any of the names matches, top to bottom.
-func (s *Set) StepsFor(names ...string) []Step {
+func (s *Set) StepsFor(names ...string) []Step { return s.StepsOf(names, names...) }
+
+// StepsOf is StepsFor for some of the names of an answer. all has every
+// one of them (Result.Names): what a drop[...]: rule excepts with not: goes
+// by them.
+func (s *Set) StepsOf(all []string, names ...string) []Step {
 	var out []Step
+	a := NewAnswer(all)
 	for _, st := range s.Steps {
 		for _, n := range names {
-			if n != "" && st.MatchIn(n, names) {
+			if n != "" && st.MatchIn(n, a) {
 				out = append(out, st)
 				break
 			}
@@ -594,12 +607,13 @@ func (s *Set) StepsFor(names ...string) []Step {
 // firstStep returns the first step a name matches (drop[...] rules only
 // with dropOnly) and that name.
 func (s *Set) firstStep(names []string, dropOnly bool) (Step, string, bool) {
+	a := NewAnswer(names)
 	for _, st := range s.Steps {
 		if dropOnly && st.Drop == nil {
 			continue
 		}
 		for _, n := range names {
-			if st.MatchIn(n, names) {
+			if st.MatchIn(n, a) {
 				return st, n, true
 			}
 		}
@@ -630,6 +644,8 @@ type Result struct {
 	// like a plain rule, and its addresses count for those conditions.
 	Cond     []CondHit `json:"cond,omitempty"`
 	Excluded string    `json:"excluded,omitempty"` // the exclusion that vetoed it
+	// Names are all names that were tested, with Route (see StepsOf).
+	Names []string `json:"-"`
 }
 
 // MatchAny tests every name (query name first, then the CNAME chain).
@@ -645,15 +661,16 @@ func (s *Set) MatchAny(names ...string) Result {
 			return Result{Excluded: s.Exclude[i].Raw, Name: n}
 		}
 	}
+	a := NewAnswer(names)
 	for _, n := range names {
-		if i := s.drp.firstIn(n, names); i >= 0 {
+		if i := s.drp.firstIn(n, a); i >= 0 {
 			return Result{Matched: true, Drop: true, Name: n, Rule: s.plainDrop[i].Raw, DropType: s.plainDrop[i].Opts.Type}
 		}
 	}
 	// drop[...] rules: they and every other route/drop rule matching
 	// apply, top to bottom.
 	if st, n, ok := s.firstStep(names, true); ok {
-		return Result{Matched: true, Route: true, Name: n, Rule: st.Raw()}
+		return Result{Matched: true, Route: true, Name: n, Rule: st.Raw(), Names: names}
 	}
 	for _, n := range names {
 		if i := s.ses.first(n); i >= 0 {
@@ -684,7 +701,7 @@ func (s *Set) MatchAny(names ...string) Result {
 	}
 	if st, n, ok := s.firstStep(names, false); ok {
 		// The device's conditions pick the branches (see Route.Pick).
-		return Result{Matched: true, Route: true, Name: n, Rule: st.Raw()}
+		return Result{Matched: true, Route: true, Name: n, Rule: st.Raw(), Names: names}
 	}
 	for _, n := range names {
 		if i := s.inc.first(n); i >= 0 {
@@ -700,8 +717,15 @@ func (s *Set) MatchAny(names ...string) Result {
 type index struct {
 	whole map[string]int // name == value: Suffix, Exact
 	sub   map[string]int // name ends in "."+value: Suffix, Subdomains
-	slow  []int          // pattern indexes that need Match
+	slow  []scanned      // what needs Match, in order
 	pats  []Pattern
+}
+
+// scanned is a pattern, or a part of its or:, that Match has to be asked
+// about; at is the pattern's index.
+type scanned struct {
+	at int
+	Pattern
 }
 
 func newIndex(pats []Pattern) index {
@@ -711,42 +735,19 @@ func newIndex(pats []Pattern) index {
 			m[k] = i
 		}
 	}
-	// An or: of plain names is found by them. add reports whether some
-	// part of the pattern still needs Match.
-	var addExpr func(i int, e *Expr) (slow bool)
-	addExpr = func(i int, e *Expr) (slow bool) {
-		switch {
-		case e.Op == "atom" && (e.Atom.Kind == Suffix || e.Atom.Kind == Exact || e.Atom.Kind == Subdomains):
-			if e.Atom.Kind != Subdomains {
-				keep(x.whole, e.Atom.Value, i)
+	for i, pat := range pats {
+		for _, p := range pat.Alternatives() {
+			switch p.Kind {
+			case Suffix:
+				keep(x.whole, p.Value, i)
+				keep(x.sub, p.Value, i)
+			case Exact:
+				keep(x.whole, p.Value, i)
+			case Subdomains:
+				keep(x.sub, p.Value, i)
+			default:
+				x.slow = append(x.slow, scanned{i, p})
 			}
-			if e.Atom.Kind != Exact {
-				keep(x.sub, e.Atom.Value, i)
-			}
-			return false
-		case e.Op == "or":
-			for _, k := range e.Kids {
-				slow = addExpr(i, k) || slow
-			}
-			return slow
-		}
-		return true
-	}
-	for i, p := range pats {
-		switch p.Kind {
-		case Expression:
-			if addExpr(i, p.expr) {
-				x.slow = append(x.slow, i)
-			}
-		case Suffix:
-			keep(x.whole, p.Value, i)
-			keep(x.sub, p.Value, i)
-		case Exact:
-			keep(x.whole, p.Value, i)
-		case Subdomains:
-			keep(x.sub, p.Value, i)
-		default:
-			x.slow = append(x.slow, i)
 		}
 	}
 	return x
@@ -756,7 +757,7 @@ func newIndex(pats []Pattern) index {
 func (x *index) first(name string) int { return x.firstIn(name, nil) }
 
 // firstIn is first for one of the names of an answer (see Step.MatchIn).
-func (x *index) firstIn(name string, names []string) int {
+func (x *index) firstIn(name string, a *Answer) int {
 	best := -1
 	better := func(i int) {
 		if best < 0 || i < best {
@@ -776,12 +777,13 @@ func (x *index) firstIn(name string, names []string) int {
 			better(i)
 		}
 	}
-	for _, i := range x.slow {
-		if best >= 0 && i > best {
+	for i := range x.slow {
+		p := &x.slow[i]
+		if best >= 0 && p.at > best {
 			break
 		}
-		if x.pats[i].matchIn(name, names) {
-			better(i)
+		if p.MatchIn(name, a) {
+			better(p.at)
 			break
 		}
 	}

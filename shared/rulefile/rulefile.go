@@ -153,7 +153,7 @@ func Parse(text string, convert bool) Result {
 				}
 			}
 			if _, err := match.Parse(line); err != nil {
-				if convert && strings.HasPrefix(line, "!") {
+				if convert && strings.HasPrefix(line, "!") && !match.IsDropExpr(line) {
 					r.Converted++ // AdBlock comment ("! Title: ...")
 					continue
 				}

@@ -350,7 +350,8 @@ func TestDropExpression(t *testing.T) {
 		line      int
 		err, warn string
 	}{
-		"drop:or(a.example, b.example)":                     {0, "drop:or:(", ""},
+		"drop:or(a.example, b.example)":                     {0, "missing after or", ""},
+		"app[tag=x]:drop:or:(\nasn:5":                       {0, "one line", ""},
 		"drop:a.example, b.example":                         {0, "drop:or:(", ""},
 		"x.example\ndrop:or:(\na.example\nb.example\n)":     {1, "expected , or )", ""},
 		"or:(a.example, b.example)":                         {0, "route:or:(", ""},
@@ -360,6 +361,12 @@ func TestDropExpression(t *testing.T) {
 	} {
 		r := check(text)
 		if l := r.Lines[want.line]; !strings.Contains(l.Error, want.err) || !strings.Contains(l.Warning, want.warn) || (l.Error == "") != (want.err == "") || r.Errors+r.Warnings != 1 {
+			t.Errorf("%q: %+v", text, r)
+		}
+	}
+	apps := "app[tag=s]:name:foo"
+	for _, text := range []string{"app[tag=s]:a.com\ndrop:or:(q.com, b.com)", "app[tag=s]:a.com\ndrop:or:(\nq.com,\nb.com)"} {
+		if r := Check(text, Options{Mode: ModeSites, Apps: &apps, Cursor: -1}); r.Warnings != 1 {
 			t.Errorf("%q: %+v", text, r)
 		}
 	}

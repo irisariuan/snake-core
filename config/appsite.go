@@ -172,6 +172,9 @@ func ParseAppSite(line string) (AppSite, error) {
 	if match.IsRoute(rule) {
 		return s, errors.New("if: and route: rules cannot be for one app")
 	}
+	if len(match.Group([]string{rule, "x"})) == 1 {
+		return s, errors.New("a rule for one app stands on one line: its brackets are not closed")
+	}
 	lo := strings.ToLower(rule)
 	switch {
 	case strings.HasPrefix(lo, "asn:"):

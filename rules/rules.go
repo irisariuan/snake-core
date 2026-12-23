@@ -193,7 +193,7 @@ func Check(text string, o Options) Result {
 	seen := map[string]int{}
 	dupOf := map[int]int{} // line index -> the line it repeats
 	known, _ := o.known(text)
-	plain := false      // there are sites to route for every app of the policy
+	var plain []int     // lines that can route for every app of the policy
 	whole := []int(nil) // sites for an app the policy takes whole
 	for i, l := range raw {
 		l = strings.TrimSuffix(l, "\r")
@@ -315,7 +315,7 @@ func Check(text string, o Options) Result {
 			}
 		}
 		if (ln.Kind == Site || ln.Kind == ASN || ln.Kind == Address) && !config.IsAppSite(t) && t[0] != '!' && !isDrop(t) {
-			plain = true
+			plain = append(plain, i)
 		}
 		if ln.Kind != Blank && ln.Kind != Note {
 			if o.Mode == ModeApps && ln.Kind != App && ln.Kind != LeftOut {
@@ -345,12 +345,13 @@ func Check(text string, o Options) Result {
 	}
 	// Rules over several lines: their lines are no rules of their own,
 	// so a repeated one ("else:drop:(") says nothing.
-	inRule := map[int]bool{}
+	inRule, blocks := map[int]bool{}, map[int]bool{}
 	for _, g := range match.Group(sites) {
 		lines := siteLine[g.First : g.First+strings.Count(g.Text, "\n")+1]
 		if len(lines) > 1 {
+			drop := isDrop(g.Text)
 			for _, i := range lines {
-				inRule[i] = true
+				inRule[i], blocks[i] = true, drop
 			}
 			// These lines are kept apart from the sites (asns, cidrs).
 			for i := lines[0]; i < lines[len(lines)-1]; i++ {
@@ -379,7 +380,7 @@ func Check(text string, o Options) Result {
 			res.Lines[i].Warning = ""
 		}
 	}
-	if !plain {
+	if !slices.ContainsFunc(plain, func(i int) bool { return !blocks[i] }) {
 		for _, i := range whole {
 			if ln := &res.Lines[i]; ln.Warning == "" {
 				ln.Warning = "the Apps box takes this app whole already; write route=false there to route only its sites"

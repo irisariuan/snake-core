@@ -1,6 +1,7 @@
 package rules
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"net/netip"
@@ -8,6 +9,7 @@ import (
 	"regexp"
 	"regexp/syntax"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -180,6 +182,14 @@ func (r *listReader) line(lines []string, i int) int {
 		r.leave(i, t, "only one of !, drop: and session: can stand in front of a rule")
 		return 1
 	}
+	drop := match.IsDropExpr(plain)
+	if drop && plain[0] == '!' {
+		// To the router's reader it is a comment of an AdBlock list.
+		_, err := match.Parse(plain)
+		r.leave(i, t, err.Error())
+		n, _ := dropLines(lines[i:])
+		return n
+	}
 	if !route && !isRegex {
 		if why := noRule(plain); why != "" {
 			r.leave(i, t, why)
@@ -205,24 +215,42 @@ func (r *listReader) line(lines []string, i int) int {
 	if plain != "" && plain[0] != '@' {
 		text = plain
 	}
+	// refused is how many lines go with a rule that is left out: of an if:
+	// rule only the first, as the others may be rules. The names in a
+	// drop: rule would then be routed, so all of it goes.
+	refused, ends := 1, true
+	if drop {
+		refused, ends = dropLines(lines[i:])
+	}
 	if isRegex || route {
 		// Before the rule is compiled, and before the lines of an if:
 		// rule are put together: that takes time and memory too.
 		if !r.spend(func() int { return 100 + regexCost(expr) }) {
 			r.leave(i, t, errPatterns)
-			return 1
+			return refused
 		}
 	}
 	if route {
-		text = match.Group(lines[i:min(len(lines), i+groupMax+1)])[0].Text
+		if !drop {
+			text = match.Group(lines[i:min(len(lines), i+groupMax+1)])[0].Text
+		} else if ends && refused <= groupMax {
+			text = strings.Join(lines[i:i+refused], "\n")
+		}
 		n = strings.Count(text, "\n") + 1
-		if n > groupMax || len(text) > lineMax {
+		switch {
+		case !ends:
+			r.leave(i, t, "the rule has no end")
+			return refused
+		case drop && (refused > groupMax || len(text) > lineMax):
+			r.leave(i, t, fmt.Sprintf("a drop: rule in a list has at most %d lines and %d characters: write several rules", groupMax, lineMax))
+			return refused
+		case n > groupMax || len(text) > lineMax:
 			r.leave(i, t, "the rule has no end, or is too long")
 			return 1
 		}
 		if !r.spend(func() int { return cost(text) }) {
 			r.leave(i, t, errPatterns)
-			return 1
+			return refused
 		}
 	}
 	res := rulefile.Parse(text, true)
@@ -233,9 +261,8 @@ func (r *listReader) line(lines []string, i int) int {
 		}
 	}
 	for _, e := range append(res.Errors, res.Warnings...) {
-		// Only the first line of a rule of many: the others may be rules.
 		r.leave(i, t, e.Message)
-		return 1
+		return refused
 	}
 	r.got.Converted += res.Converted
 	f := res.File
@@ -302,6 +329,30 @@ func (r *listReader) line(lines []string, i int) int {
 	}
 	return n
 }
+
+// dropLines counts the lines of the drop: rule with an expression that
+// lines starts with, and whether its parentheses are closed. When they are
+// not, it goes on to an empty line or the next line that can only start a
+// rule.
+func dropLines(lines []string) (n int, ends bool) {
+	depth, empty := 0, 0
+	for i, l := range lines {
+		l = strings.ToLower(match.StripComment(l))
+		if i > 0 && slices.ContainsFunc(ruleStarts, func(w string) bool { return strings.HasPrefix(l, w) }) {
+			return cmp.Or(empty, i), false
+		}
+		if l == "" && empty == 0 {
+			empty = i
+		}
+		if depth += match.Parens(l); depth <= 0 {
+			return i + 1, true
+		}
+	}
+	return cmp.Or(empty, len(lines)), false
+}
+
+// ruleStarts are beginnings of a line that no expression has inside.
+var ruleStarts = []string{"drop:", "drop[", "!", "session:", "session[", "route:", "route[", "if:", "app:", "app[", "@"}
 
 // lasting reports whether a rule is the same the next time it is read,
 // and no part of another format that only looks like a pattern

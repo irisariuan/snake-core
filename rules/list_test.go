@@ -269,12 +269,19 @@ func TestReadListBlockDNS(t *testing.T) {
 }
 
 func TestReadListDropExpression(t *testing.T) {
-	r, err := ReadList("a.example\ndrop:or:(\nads.example,\n~track # words\n)\ndrop:and:(~ads, not:ok.example) # but one\nb.example\ndrop:or:(\nx.example\ny.example\n")
+	long := strings.Repeat("ads.example,\n", 60)
+	r, err := ReadList("a.example\ndrop:or:(\nads.example,\n\n~track # words\n)\ndrop:and:(~ads, not:ok.example) # but one\nb.example\n" +
+		// Left out, with all their names: those are not to be routed.
+		"drop:or:(\nx.example,\ncom,\ny.example\n)\n" +
+		"drop:or:(\n" + long + "x.example\n)\nc.example\n" +
+		"!drop:or:(x.example,\ny.example)\n" +
+		"drop:or:(\nx.example\ny.example\n\nd.example\n" +
+		"drop:or:(x.example,\ny.example\nroute:e.example")
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"a.example", "drop:or:(\nads.example,\n~track\n)", "drop:and:(~ads, not:ok.example)", "b.example", "x.example", "y.example"}
-	if !reflect.DeepEqual(r.List.Domains, want) || r.LeftOutCount != 1 || r.LeftOut[0].Line != 8 {
+	want := []string{"a.example", "drop:or:(\nads.example,\n~track\n)", "drop:and:(~ads, not:ok.example)", "b.example", "c.example", "d.example", "route:e.example"}
+	if !reflect.DeepEqual(r.List.Domains, want) || r.LeftOutCount != 5 || r.Converted != 0 {
 		t.Errorf("%+v", r)
 	}
 	again, err := ReadList(ListText(r.List))

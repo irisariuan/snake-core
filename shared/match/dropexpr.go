@@ -41,6 +41,10 @@ func IsDropExpr(s string) bool {
 	return ok && (startsExpr(rest) || strings.HasPrefix(rest, "("))
 }
 
+func addressErr(text string) error {
+	return fmt.Errorf("%q: an expression is about names; write a rule for addresses on a line of its own", text)
+}
+
 // normalizeDropExpr keeps the rule's text as written, as normalizeRoute
 // does, but for comments and the options.
 func normalizeDropExpr(s string) string {
@@ -85,63 +89,98 @@ func parseDropExpr(raw, text string) (Pattern, error) {
 		return p, fmt.Errorf("unexpected %q at the end", x.s[x.i:])
 	}
 	for _, a := range p.expr.All() {
-		if net.ParseIP(a.Atom.Value) != nil {
-			return p, fmt.Errorf("%q: an expression is about names; write a rule for addresses on a line of its own", a.Atom.Raw)
+		if (a.Atom.Kind == Suffix || a.Atom.Kind == Exact) && net.ParseIP(a.Atom.Value) != nil {
+			return p, addressErr(a.Atom.Raw)
 		}
 	}
 	p.Value = strings.TrimSpace(x.s)
 	return p, nil
 }
 
-// matchIn is Match for one of names, the names of an answer.
-func (p Pattern) matchIn(name string, names []string) bool {
-	if p.Kind != Expression || len(names) < 2 {
+// Answer is the names of one answer: the name asked for and those it is
+// an alias of. It is for one goroutine.
+type Answer struct {
+	names []string
+	nots  map[*Expr]bool // results that all names share
+}
+
+// NewAnswer is the answer with these names.
+func NewAnswer(names []string) *Answer { return &Answer{names: names} }
+
+// MatchIn is Match for one of the names of the answer a (nil: it has no
+// other).
+func (p Pattern) MatchIn(name string, a *Answer) bool {
+	if p.Kind != Expression || a == nil || len(a.names) < 2 {
 		return p.Match(name)
 	}
-	return p.expr.matchIn(name, names, false)
+	return p.expr.matchIn(name, a, false)
 }
 
 // matchIn evaluates the expression for name; under a not: an atom holds
-// when any of names matches it.
-func (x *Expr) matchIn(name string, names []string, neg bool) bool {
-	in := func(k *Expr) bool { return k.matchIn(name, names, neg) }
+// when any name of the answer matches it.
+func (x *Expr) matchIn(name string, a *Answer, neg bool) bool {
+	in := func(k *Expr) bool { return k.matchIn(name, a, neg) }
 	switch x.Op {
 	case "atom":
 		if neg {
-			return slices.ContainsFunc(names, x.Atom.Match)
+			return slices.ContainsFunc(a.names, x.Atom.Match)
 		}
 		return x.Atom.Match(name)
 	case "not":
-		return !x.Kids[0].matchIn(name, names, !neg)
+		k := x.Kids[0]
+		if neg || k.nots {
+			return !k.matchIn(name, a, !neg)
+		}
+		// The same for every name: found out once.
+		v, ok := a.nots[k]
+		if !ok {
+			if a.nots == nil {
+				a.nots = map[*Expr]bool{}
+			}
+			v = k.matchIn(name, a, true)
+			a.nots[k] = v
+		}
+		return !v
 	case "and":
 		return !slices.ContainsFunc(x.Kids, func(k *Expr) bool { return !in(k) })
 	}
 	return slices.ContainsFunc(x.Kids, in)
 }
 
+// Alternatives splits a rule with an or: into its parts. The rule matches
+// a name when one of them does.
+func (p Pattern) Alternatives() []Pattern {
+	if p.Kind != Expression {
+		return []Pattern{p}
+	}
+	var out []Pattern
+	var walk func(x *Expr)
+	walk = func(x *Expr) {
+		switch x.Op {
+		case "atom":
+			out = append(out, *x.Atom)
+		case "or":
+			for _, k := range x.Kids {
+				walk(k)
+			}
+		default:
+			out = append(out, Pattern{Kind: Expression, expr: x})
+		}
+	}
+	walk(p.expr)
+	return out
+}
+
 // dropSuffixes lists the plain names whose block is part of the rule, and
 // whether they are the whole rule: those dnsmasq can add to a set.
 func (p Pattern) dropSuffixes() (names []string, all bool) {
-	switch p.Kind {
-	case Suffix:
-		return []string{p.Value}, true
-	case Expression:
-		return p.expr.suffixes()
-	}
-	return nil, false
-}
-
-func (x *Expr) suffixes() (names []string, all bool) {
-	switch x.Op {
-	case "atom":
-		return x.Atom.dropSuffixes()
-	case "or":
-		all = true
-		for _, k := range x.Kids {
-			n, a := k.suffixes()
-			names, all = append(names, n...), all && a
+	all = true
+	for _, q := range p.Alternatives() {
+		if q.Kind == Suffix {
+			names = append(names, q.Value)
+		} else {
+			all = false
 		}
-		return names, all
 	}
-	return nil, false
+	return names, all
 }

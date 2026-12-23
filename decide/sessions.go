@@ -373,25 +373,34 @@ type steps struct {
 	// Lists of drop[...]: rules can be long: those of plain names are
 	// found by the name and its parents, the rest is gone through.
 	whole, sub map[string][]int
-	slow       []int
+	slow       []slowStep
+}
+
+// slowStep is an if: or route: rule (pat nil), or what of a drop[...]:
+// rule is no plain name.
+type slowStep struct {
+	at  int
+	pat *match.Pattern
 }
 
 func newSteps(list []match.Step) steps {
 	t := steps{list: list, rules: map[string]bool{}, whole: map[string][]int{}, sub: map[string][]int{}}
 	for i, st := range list {
 		t.rules[st.Raw()] = true
-		kind := match.Regex
-		if st.Drop != nil {
-			kind = st.Drop.Kind
+		if st.Drop == nil {
+			t.slow = append(t.slow, slowStep{at: i})
+			continue
 		}
-		if kind == match.Suffix || kind == match.Exact {
-			t.whole[st.Drop.Value] = append(t.whole[st.Drop.Value], i)
-		}
-		if kind == match.Suffix || kind == match.Subdomains {
-			t.sub[st.Drop.Value] = append(t.sub[st.Drop.Value], i)
-		}
-		if kind != match.Suffix && kind != match.Exact && kind != match.Subdomains {
-			t.slow = append(t.slow, i)
+		for _, p := range st.Drop.Alternatives() {
+			if p.Kind == match.Suffix || p.Kind == match.Exact {
+				t.whole[p.Value] = append(t.whole[p.Value], i)
+			}
+			if p.Kind == match.Suffix || p.Kind == match.Subdomains {
+				t.sub[p.Value] = append(t.sub[p.Value], i)
+			}
+			if p.Kind != match.Suffix && p.Kind != match.Exact && p.Kind != match.Subdomains {
+				t.slow = append(t.slow, slowStep{i, &p})
+			}
 		}
 	}
 	return t
@@ -404,6 +413,7 @@ func (t *steps) matching(names []string) (list []match.Step, drops bool) {
 		return nil, false
 	}
 	var at []int
+	a := match.NewAnswer(names)
 	for _, n := range names {
 		at = append(at, t.whole[n]...)
 		for rest := n; ; {
@@ -414,9 +424,9 @@ func (t *steps) matching(names []string) (list []match.Step, drops bool) {
 			rest = parent
 			at = append(at, t.sub[rest]...)
 		}
-		for _, i := range t.slow {
-			if t.list[i].MatchIn(n, names) {
-				at = append(at, i)
+		for _, s := range t.slow {
+			if s.pat == nil && t.list[s.at].Match(n) || s.pat != nil && s.pat.MatchIn(n, a) {
+				at = append(at, s.at)
 			}
 		}
 	}

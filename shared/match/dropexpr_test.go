@@ -77,7 +77,11 @@ func TestDropExprText(t *testing.T) {
 		"drop:or:(a.example, 192.0.2.0/24)":        "about names",
 		"drop:or:(a.example, drop:b.example)":      "only domain rules",
 		"drop:or:()":                               "expected a domain rule",
-		"drop:or(a.example, b.example)":            "need or:",
+		"drop:or(a.example, b.example)":            "missing after or",
+		"drop:not (a.example)":                     "missing after not",
+		"drop:example.com (ads)":                   "invalid domain",
+		"drop:or:(2001:db8::1, a.example)":         "about names",
+		"drop:or:(a.example, ::1/128)":             "about names",
 		"drop:a.example, b.example":                "need or:",
 		"!drop:or:(a.example, b.example)":          "cannot be combined",
 		"or:(a.example, b.example)":                "go after drop: or route:",
@@ -116,6 +120,23 @@ func TestDropExprSets(t *testing.T) {
 	}
 }
 
+// The router gives StepsOf the name that matched, the name asked for and
+// all names of the answer.
+func TestStepsOf(t *testing.T) {
+	s := MustCompile([]string{"route:cdn.example", "drop[ttl=10m]:and:(~ads, not:ok.example)"})
+	names := []string{"www.example", "ok.example", "ads.cdn.example"}
+	r := s.MatchAny(names...)
+	if got := s.StepsOf(r.Names, r.Name, names[0]); len(got) != 1 || got[0].Route == nil || len(s.StepsFor("ads.cdn.example")) != 2 {
+		t.Errorf("%+v: %+v", r, got)
+	}
+}
+
+func TestDropExprKeyword(t *testing.T) {
+	if _, err := Parse("drop:or:(~1.2.3.4, a.example)"); err != nil {
+		t.Error(err)
+	}
+}
+
 func TestGroupDropExpr(t *testing.T) {
 	got := Lines([]string{"drop:or:(a.example,", "b.example)", "then:c.example", "drop:re:^(x", "drop:(d.example)", "; e"})
 	want := []string{"drop:or:(a.example,\nb.example)", "then:c.example", "drop:re:^(x", "drop:(d.example)", "; e"}
@@ -129,8 +150,25 @@ func BenchmarkDropOr(b *testing.B) {
 	for i := range 5000 {
 		names = append(names, "ads"+strings.Repeat("x", i%7)+string(rune('a'+i%26))+".example")
 	}
-	s := MustCompile([]string{"drop:or:(" + strings.Join(names, ", ") + ")"})
-	for b.Loop() {
-		s.MatchAny("www.some.site.example.org")
+	list := strings.Join(names, ", ")
+	var chain []string
+	for i := range 16 {
+		chain = append(chain, "ads"+string(rune('a'+i))+".some.cdn.example")
 	}
+	for name, rule := range map[string]string{
+		"plain": "drop:or:(" + list + ")", "mixed": "drop:or:(~zzz, " + list + ")", "not": "drop:and:(~ads, not:or:(~cdn, " + list + "))",
+	} {
+		s := MustCompile([]string{rule})
+		b.Run(name, func(b *testing.B) {
+			for b.Loop() {
+				s.MatchAny(chain...)
+			}
+		})
+	}
+	b.Run("lines", func(b *testing.B) {
+		lines := append(append([]string{"drop:or:("}, strings.Split(list, " ")...), ")")
+		for b.Loop() {
+			Compile(lines)
+		}
+	})
 }
