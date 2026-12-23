@@ -664,6 +664,8 @@ type route struct {
 	// directName in the race statistics.
 	direct     Tunnel
 	directName string
+	// still (lookups only): see unchanged, from just before this was chosen.
+	still func() bool
 }
 
 type namedTunnel struct {
@@ -867,7 +869,12 @@ func (e *Engine) planWaitIf(ctx context.Context, f decide.Flow, use func(*route)
 	deadline := time.Now().Add(e.HoldTimeout)
 	for {
 		ch := e.awaitHome(ctx)
+		var still func() bool
+		if f.Lookup {
+			still = e.unchanged()
+		}
 		r := e.plan(f)
+		r.still = still
 		if !use(&r) {
 			return r, false
 		}
@@ -1577,7 +1584,6 @@ func (e *Engine) answer(ctx context.Context, app config.App, server netip.AddrPo
 		return nil, Record{}
 	}
 	start := time.Now()
-	still := e.unchanged()
 	e.dns.Add(1)
 	name, ok := question(q)
 	if ok {
@@ -1608,8 +1614,9 @@ func (e *Engine) answer(ctx context.Context, app config.App, server netip.AddrPo
 	if ok {
 		r, alias = e.planLookup(ctx, app, server, name)
 	} else {
-		r = route{via: "direct"}
+		r = route{via: "direct", still: e.unchanged()}
 	}
+	still := r.still
 	// A blocked name still resolves, as on the router: the connection
 	// is what gets refused. (One whose other traffic goes through a tunnel
 	// is not blocked here: decide sends its lookup there.)
@@ -1717,7 +1724,19 @@ func (e *Engine) answer(ctx context.Context, app config.App, server netip.AddrPo
 	if failed != nil && e.allDead(r.tuns) {
 		failed, via = nil, ""
 	}
-	if resp == nil && (r.via == "direct" || r.thenDirect) && failed == nil && ctx.Err() == nil {
+	direct := r.via == "direct"
+	if resp == nil && !direct && r.thenDirect {
+		direct = true
+		if !still() { // the tunnel took its time: a kill switch may be on by now
+			names := alias
+			if names == nil {
+				names = []string{name}
+			}
+			now := e.plan(decide.Flow{App: app, Names: names, Lookup: true})
+			direct = now.via == "direct" || now.thenDirect
+		}
+	}
+	if resp == nil && direct && failed == nil && ctx.Err() == nil {
 		asked = server
 		resp = e.exchange(ctx, still, network, q, func(ctx context.Context) (net.Conn, error) {
 			return e.plat.DialDirect(ctx, network, server)

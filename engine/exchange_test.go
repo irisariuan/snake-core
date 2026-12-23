@@ -2,7 +2,9 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"net"
+	"net/netip"
 	"strings"
 	"testing"
 	"time"
@@ -103,5 +105,53 @@ func TestExchangeStopsAskingAfterAChange(t *testing.T) {
 				t.Errorf("asked %d times", n)
 			}
 		})
+	}
+}
+
+// A lookup that waited for the look at the network is asked again like any
+// other: what it waited for is no change after it chose its way.
+func TestWaitedLookupAsksAgain(t *testing.T) {
+	r := newRig(t, nil)
+	r.e.AwaitHome()
+	time.AfterFunc(50*time.Millisecond, func() { r.e.SetHome("", nil) })
+	way, _ := r.e.planLookup(context.Background(), config.App{}, netip.MustParseAddrPort("192.168.1.1:53"), "plain.example")
+	if !way.still() {
+		t.Error("it counts as changed")
+	}
+	r.e.SetPause(Pause{On: true})
+	if way.still() {
+		t.Error("a pause does not count")
+	}
+}
+
+type turningTunnel struct {
+	*fakeTunnel
+	turn func()
+}
+
+func (t turningTunnel) DialContext(context.Context, string, string) (net.Conn, error) {
+	t.turn()
+	return nil, errors.New("no answer")
+}
+
+// A lookup whose tunnel does not answer goes out directly only where the
+// policy still allows it by then.
+func TestLookupDirectlyOnlyWithoutKillSwitch(t *testing.T) {
+	for _, kill := range []bool{false, true} {
+		pol := func(kill bool) []config.Policy {
+			return []config.Policy{{ID: 1, Name: "Video", Enabled: true, Tunnels: []string{"tokyo"}, Domains: []string{"video.example"}, KillSwitch: config.Ptr(kill)}}
+		}
+		r := newRig(t, pol(false))
+		tun := map[string]Tunnel{}
+		set := func(kill bool) {
+			c := config.Default()
+			c.Policies = pol(kill)
+			r.e.Set(decide.New(c, nil), tun)
+		}
+		tun["tokyo"] = turningTunnel{&fakeTunnel{w: r.w, id: "tokyo"}, func() { set(kill) }}
+		set(false)
+		if got := r.e.resolve(config.App{}, netip.MustParseAddrPort("192.0.2.53:53"), "udp", rawQuery(1, "video.example")); (got == nil) != kill {
+			t.Errorf("kill switch %v: answer %q", kill, got)
+		}
 	}
 }
