@@ -146,7 +146,7 @@ func (e *Engine) askThrough(t Tunnel, v decide.Verdict, still func() bool) rdns.
 	}
 	if v.Encrypted.Over != "" {
 		return func(ctx context.Context, q []byte) []byte {
-			resp, err := e.secure.client(t, v.Encrypted).exchange(ctx, q)
+			resp, err := e.secure.client(t, v.Encrypted).Exchange(ctx, q)
 			if err != nil {
 				return nil
 			}

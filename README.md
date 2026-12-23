@@ -49,6 +49,7 @@ Each folder is one feature: a program takes those it needs.
 | `shared/wgconf` | WireGuard configuration files |
 | `shared/dnslookup` | One DNS question to a chosen server, with every record of the answer |
 | `shared/dnslists` | The well-known encrypted DNS resolvers, and the names that turn encrypted DNS off |
+| `shared/securedns` | The client for DNS over TLS and over HTTPS, with kept connections |
 | `shared/snakeyconf` | A snakey tunnel as a device keeps it: its settings, server invites, and what a dial needs |
 | `shared/snakeypair` | Pairing by icons, both sides: join a server that waits, or wait for a device |
 | `shared/follow` | How a device takes over a router's policies: the messages, and how they are signed and encrypted |

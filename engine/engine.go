@@ -25,6 +25,7 @@ import (
 	"github.com/irisariuan/snake-core/decide"
 	"github.com/irisariuan/snake-core/mitm"
 	"github.com/irisariuan/snake-core/shared/rdns"
+	"github.com/irisariuan/snake-core/shared/securedns"
 	"github.com/irisariuan/snake-core/tag"
 )
 
@@ -1537,7 +1538,7 @@ func (e *Engine) serveDNS(src, dst netip.AddrPort, in net.Conn) {
 				return
 			}
 			if resp := e.resolve(app, server, "udp", q); resp != nil {
-				in.Write(fitDatagram(resp, q))
+				in.Write(securedns.FitDatagram(resp, q))
 			}
 		}()
 	}
@@ -1699,9 +1700,9 @@ func (e *Engine) answerIn(ctx context.Context, start time.Time, app config.App, 
 		asked = target
 		if secure {
 			var err error
-			if resp, err = e.secure.client(nt.t, r.v.Encrypted).exchange(ctx, q); err != nil {
+			if resp, err = e.secure.client(nt.t, r.v.Encrypted).Exchange(ctx, q); err != nil {
 				failed, via = err, nt.id
-				if works(err) {
+				if securedns.Works(err) {
 					e.noteUse(nt.id, nil)
 					continue
 				}
