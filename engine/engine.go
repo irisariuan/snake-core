@@ -327,8 +327,19 @@ func (e *Engine) who(network string, src, dst netip.AddrPort) (config.App, bool)
 // Set swaps in a compiled configuration and the running tunnels.
 // Connections already open keep their route.
 func (e *Engine) Set(dec *decide.Engine, tunnels map[string]Tunnel) {
+	e.set(func() { e.dec, e.tunnels = dec, tunnels })
+}
+
+// SetTunnels is Set for the running tunnels alone: the configuration stays
+// as it was compiled.
+func (e *Engine) SetTunnels(tunnels map[string]Tunnel) {
+	e.set(func() { e.tunnels = tunnels })
+}
+
+func (e *Engine) set(change func()) {
 	e.mu.Lock()
-	e.dec, e.tunnels = dec, tunnels
+	change()
+	tunnels := e.tunnels
 	e.notifyLocked()
 	e.mu.Unlock()
 	e.secure.keep(tunnels)
