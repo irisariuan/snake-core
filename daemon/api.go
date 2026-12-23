@@ -8,10 +8,12 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"runtime"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/irisariuan/snake-core/config"
 	"github.com/irisariuan/snake-core/control"
@@ -92,6 +94,25 @@ type api interface {
 	Resume()
 	RestartTunnel(id string) error
 	CheckTunnel(ctx context.Context, id string) (TunnelHealth, error)
+}
+
+// serverRevision is the revision that a PUT of the server's settings was made
+// from ("": it does not say): If-Match, or ?revision= from apps that cannot
+// set a header (mobile.Core.Call). One that cannot be read is an error, or
+// the change would be made without the check it asked for.
+func serverRevision(r *http.Request) (string, error) {
+	if rev := strings.Trim(r.Header.Get("If-Match"), `"`); rev != "" {
+		return rev, nil
+	}
+	q, err := url.ParseQuery(r.URL.RawQuery)
+	if err == nil && !q.Has("revision") {
+		return "", nil
+	}
+	rev := strings.Trim(q.Get("revision"), `"`)
+	if err != nil || rev == "" || strings.ContainsFunc(rev, unicode.IsControl) {
+		return "", errors.New("the revision in the address cannot be read")
+	}
+	return rev, nil
 }
 
 // configAt is a source of the API whose configuration has a revision (a
@@ -420,9 +441,10 @@ func handler(d api) http.Handler {
 			if fromController(r) {
 				c.DropSecrets()
 			}
-			rev := strings.Trim(r.Header.Get("If-Match"), `"`)
-			if rev == "" { // apps that cannot set a header (mobile.Core.Call)
-				rev = r.URL.Query().Get("revision")
+			rev, err := serverRevision(r)
+			if err != nil {
+				fail(w, http.StatusBadRequest, err.Error())
+				return
 			}
 			if err := sv.SetServer(&c, SentParts{OpenVPN: there(has.OpenVPN), WireGuard: there(has.WireGuard), Krait: there(has.Krait)}, rev); err != nil {
 				code := http.StatusBadRequest

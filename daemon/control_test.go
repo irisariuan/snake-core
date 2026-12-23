@@ -401,6 +401,11 @@ func TestManageAnotherComputer(t *testing.T) {
 	if code, b := call("PUT", on+"/server"+first, `{"on":false,"mtu":1320}`); code != http.StatusConflict || far.Server().Config.MTU != 1310 {
 		t.Errorf("set server there from an old revision: %d %s", code, b)
 	}
+	for _, bad := range []string{"?revision=", "?revision=x;y", "?revision=%zz", "?revision=a%0ab", "?revision=%22"} {
+		if code, b := call("PUT", on+"/server"+bad, `{"on":false,"mtu":1330}`); code != http.StatusBadRequest {
+			t.Errorf("%s: %d %s", bad, code, b)
+		}
+	}
 	// Its settings, from the revision they were read at, long ones too.
 	var cf struct {
 		config.Config
@@ -595,6 +600,11 @@ func TestControllerSetsNoKeys(t *testing.T) {
 	}
 	// The apps here still may (moving a server's keys).
 	k := strings.Repeat("A", 43)
+	for _, bad := range []string{"?revision=", "?revision=x;y", "?revision=%zz"} {
+		if code, b := call("PUT", "/v1/server"+bad, `{"on":false}`); code != http.StatusBadRequest {
+			t.Errorf("%s: %d %s", bad, code, b)
+		}
+	}
 	call("PUT", "/v1/server", `{"on":false,"knock_key":"`+k+`"}`)
 	if b, _ := os.ReadFile(config.ServerPath(d.path)); !strings.Contains(string(b), k) {
 		t.Errorf("the app's key was not saved: %s", b)
