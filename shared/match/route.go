@@ -621,7 +621,7 @@ func (p *exprParser) atom() (*Expr, error) {
 			return nil, addressErr(text)
 		}
 	}
-	for _, bad := range []string{"re:", "drop:", "drop[", "session:", "session[", "route:", "route[", "if:", "then:", "else:", "finally:", "!"} {
+	for _, bad := range []string{"re:", "drop:", "drop[", "session:", "session[", "route:", "route[", "if:", "then:", "else:", "finally:", "redirect:", "!"} {
 		if strings.HasPrefix(lo, bad) {
 			return nil, fmt.Errorf("%q: only domain rules (and not:, and:, or:) go in an expression; write regexes as /.../", text)
 		}

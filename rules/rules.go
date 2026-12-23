@@ -737,6 +737,9 @@ func siteParts(l string, lead int) []Part {
 		body = append(body, part(l, at, at+1, Negate))
 		at++
 	}
+	if match.IsRedirect(l[at:end]) {
+		return append(append(body, redirectParts(l, at, end)...), out...)
+	}
 	if match.IsRoute(l[at:end]) || match.IsDropExpr(l[at:end]) || strings.ContainsAny(l[at:end], "();") && strings.Contains(lowerASCII(l[at:end]), ":") {
 		body = append(body, routeParts(l, at, end)...)
 		return append(body, out...)
@@ -765,6 +768,41 @@ func siteParts(l string, lead int) []Part {
 	}
 	body = append(body, textParts(l, at, end, Domain)...)
 	return append(body, out...)
+}
+
+// redirectParts colours a redirect: rule.
+func redirectParts(l string, from, to int) []Part {
+	at := from + strings.IndexByte(l[from:to], ':') + 1
+	if at == from { // options, which it does not take
+		return []Part{part(l, from, to, Keyword)}
+	}
+	out := []Part{part(l, from, at, Keyword)}
+	side := func(i, j int) {
+		i += len(l[i:j]) - len(strings.TrimLeft(l[i:j], " \t"))
+		s := strings.TrimSpace(l[i:j])
+		for _, k := range []string{"cidr:", "ip:"} {
+			if strings.HasPrefix(lowerASCII(s), k) {
+				out = append(out, part(l, i, i+len(k), Keyword), part(l, i+len(k), i+len(s), Number))
+				return
+			}
+		}
+		if isAddress(strings.Trim(s, "[]")) {
+			out = append(out, part(l, i, i+len(s), Number))
+		} else {
+			out = append(out, textParts(l, i, i+len(s), Domain)...)
+		}
+	}
+	semi, ok := match.RedirectTo(l[from:to])
+	if !ok {
+		side(at, to)
+		return out
+	}
+	semi += from
+	target := semi + strings.IndexByte(l[semi:to], ':') + 1
+	side(at, semi)
+	out = append(out, part(l, semi, semi+1, Operator), part(l, semi+1, target, Keyword))
+	side(target, to)
+	return out
 }
 
 // routeParts colours if:/route: rules: keywords, punctuation, names.

@@ -38,6 +38,10 @@ type Flow struct {
 	// At is the key of the saved router whose network the device is on,
 	// "" away: each policy's action for that place applies.
 	At string
+	// Lead is the address a redirect: rule leads the flow to, once it is
+	// known: what refuses addresses (leak protection, drop: rules) goes by
+	// it then, not by Dst.
+	Lead netip.Addr
 	// Sessions is what if:, route: and drop[...]: rules remember; nil:
 	// nothing is open and nothing was decided before.
 	Sessions *Sessions
@@ -65,6 +69,14 @@ type Flow struct {
 	leftOut bool
 }
 
+// to is the address the flow is really going to.
+func (f Flow) to() netip.Addr {
+	if f.Lead.IsValid() {
+		return f.Lead
+	}
+	return f.Dst
+}
+
 // Verdict is where a flow goes.
 type Verdict struct {
 	Action     string   `json:"action"` // config.ActionTunnel | ActionDirect | ActionBlock
@@ -85,6 +97,9 @@ type Verdict struct {
 	Pretend bool `json:"pretend,omitempty"`
 	// WebRTC: the calls of the same app go this way too.
 	WebRTC bool `json:"-"`
+	// Redirect is the name or address to connect to instead (redirect:
+	// rules); the lookup of its name goes the way of the policy's others.
+	Redirect string `json:"redirect,omitempty"`
 	// DNSServer is the resolver to ask through the tunnel (the
 	// policy's leak protection), when set.
 	DNSServer string `json:"dns_server,omitempty"`
@@ -200,7 +215,7 @@ func newDest(prefix string, domains []string, asns []int, cidrs []string, asn AS
 			d.drops[had+j].drop = d.set.DropASNTypes[i]
 		}
 	}
-	d.routes = len(d.set.Include)+len(d.set.Session)+len(cidrs)+len(asns) > 0 || d.steps.route()
+	d.routes = len(d.set.Include)+len(d.set.Session)+len(d.set.Redirects)+len(cidrs)+len(asns) > 0 || d.steps.route()
 	return d
 }
 
@@ -435,9 +450,10 @@ const (
 // in the router's order: an exclusion in any of them leaves the flow to
 // later policies, then drop rules come before include rules. if:, route:
 // and drop[...]: rules do one or the other (steps); when they say nothing
-// the other rules for the name do. drop is the type= of the drop rule that
-// matched.
-func matchDests(policy int, ds []*dest, f Flow) (rule string, what found, drop string) {
+// the other rules for the name do. A redirect: rule comes before all that
+// route. arg is the type= of the drop rule that matched, or where the
+// redirect: rule leads.
+func matchDests(policy int, ds []*dest, f Flow) (rule string, what found, arg string) {
 	var buf [4]match.Result
 	res := buf[:0]
 	for _, d := range ds {
@@ -466,7 +482,7 @@ func matchDests(policy int, ds []*dest, f Flow) (rule string, what found, drop s
 	say := sbuf[:0]
 	for i, d := range ds {
 		var x said
-		if !f.NoSteps && d.dropped(f.Dst) == nil && !(res[i].Matched && res[i].Drop) {
+		if !f.NoSteps && d.dropped(f.to()) == nil && !(res[i].Matched && res[i].Drop) {
 			list, drops := d.steps.matching(f.Names)
 			if drops || !beforeSteps(res[i]) {
 				x.rule, x.what, x.drop = d.steps.decide(f.Sessions, policy, f, list)
@@ -485,11 +501,20 @@ func matchDests(policy int, ds []*dest, f Flow) (rule string, what found, drop s
 		if res[i].Matched && res[i].Drop {
 			return d.prefix + res[i].Rule, foundDrop, res[i].DropType
 		}
-		if n := d.dropped(f.Dst); n != nil {
+		if n := d.dropped(f.to()); n != nil {
 			return d.prefix + n.rule, foundDrop, n.drop
 		}
 		if say[i].what == foundDrop {
 			return d.prefix + say[i].rule, foundDrop, say[i].drop
+		}
+	}
+	name := ""
+	if len(f.Names) > 0 {
+		name = f.Names[0]
+	}
+	for _, d := range ds {
+		if p, ok := d.set.Redirect(name, f.Dst); ok {
+			return d.prefix + p.Raw, foundRoute, p.To
 		}
 	}
 	for i, d := range ds {
@@ -652,7 +677,7 @@ func (e *Engine) decide(f Flow, wide *string) Verdict {
 		if rule := p.leak(f, tunnelled); rule != "" {
 			return e.refuse(p, f, rule)
 		}
-		rule, what, drop := p.takes(dests, plain, f)
+		rule, what, arg := p.takes(dests, plain, f)
 		if (what == foundDrop || what == foundRoute) && own != nil && !*own {
 			*wide = ""
 		}
@@ -660,7 +685,7 @@ func (e *Engine) decide(f Flow, wide *string) Verdict {
 			if blocked == nil {
 				v := e.verdict(p, f, config.Place{Action: config.ActionBlock}, rule)
 				if what == foundDrop {
-					v.Pretend = match.Pretends(drop, v.Pretend)
+					v.Pretend = match.Pretends(arg, v.Pretend)
 				}
 				blocked = &v
 			}
@@ -669,12 +694,12 @@ func (e *Engine) decide(f Flow, wide *string) Verdict {
 			}
 			past := f
 			past.pastDrops = true
-			rule, what, _ = p.takes(dests, plain, past)
+			rule, what, arg = p.takes(dests, plain, past)
 		}
 		switch what {
 		case foundDrop:
 			v := e.verdict(p, f, config.Place{Action: config.ActionBlock}, rule)
-			v.Pretend = match.Pretends(drop, v.Pretend)
+			v.Pretend = match.Pretends(arg, v.Pretend)
 			return v
 		case foundRoute:
 			if rule == RuleAll && pl.Action == config.PlaceRouterPolicy && config.Private(f.Dst) {
@@ -687,6 +712,9 @@ func (e *Engine) decide(f Flow, wide *string) Verdict {
 				return *blocked
 			}
 			v.Blocked = blocked != nil
+			if v.Action != config.ActionBlock && !v.Blocked {
+				v.Redirect = arg
+			}
 			return v
 		}
 		if f.As != 0 && what != foundLeave {
@@ -715,11 +743,11 @@ func (e *Engine) refuse(p *policy, f Flow, rule string) Verdict {
 	return v
 }
 
-// takes says whether the policy takes the flow, and by which rule; drop as
+// takes says whether the policy takes the flow, and by which rule; arg as
 // in matchDests. dests and plain are what p.dests gave for its app.
-func (p *policy) takes(dests []*dest, plain bool, f Flow) (rule string, what found, drop string) {
-	if rule, what, drop = matchDests(p.p.ID, dests, f); what != foundNone || !plain {
-		return rule, what, drop
+func (p *policy) takes(dests []*dest, plain bool, f Flow) (rule string, what found, arg string) {
+	if rule, what, arg = matchDests(p.p.ID, dests, f); what != foundNone || !plain {
+		return rule, what, arg
 	}
 	// Apps only: the whole app.
 	if len(p.apps) > 0 && !p.routes && !p.p.AllTraffic {
@@ -748,9 +776,9 @@ func (p *policy) leak(f Flow, tunnelled bool) string {
 		return "leak:dot"
 	case config.On(l.BlockQUIC) && f.Network == "udp" && f.Port == 443:
 		return "leak:quic"
-	case config.On(l.BlockDoH) && f.Port == 443 && config.IsDoH(f.Dst, f.Names):
+	case config.On(l.BlockDoH) && f.Port == 443 && config.IsDoH(f.to(), f.Names):
 		return "leak:doh"
-	case l.IPv6 == config.LeakIPv6Block && f.Dst.IsValid() && !f.Dst.Unmap().Is4():
+	case l.IPv6 == config.LeakIPv6Block && f.Dst.IsValid() && !f.to().Unmap().Is4():
 		return RuleIPv6
 	}
 	return ""
@@ -765,7 +793,7 @@ func (e *Engine) encryptedDNS(f Flow) string {
 	switch {
 	case e.dot == config.BlockAlways && f.Port == 853:
 		return "dns:dot"
-	case e.doh == config.BlockAlways && f.Port == 443 && config.IsDoH(f.Dst, f.Names):
+	case e.doh == config.BlockAlways && f.Port == 443 && config.IsDoH(f.to(), f.Names):
 		return "dns:doh"
 	}
 	return ""

@@ -118,6 +118,7 @@ type Stats struct {
 
 // Engine implements capture.Handler.
 type Engine struct {
+	led  ledCache
 	plat Platform
 
 	mu      sync.RWMutex
@@ -724,6 +725,14 @@ func (e *Engine) planOr(f decide.Flow, opening bool) route {
 	if paused && !v.Matched {
 		return route{v: decide.Verdict{Action: config.ActionDirect, PolicyName: "Paused"}, via: "direct", kept: e.pause.KeepKill}
 	}
+	if f.Lead.IsValid() && v.Action != config.ActionBlock {
+		// As above: a device on this network is reached as it is.
+		if l, ok := e.plat.(interface{ OnLink(netip.Addr) bool }); ok && l.OnLink(f.Lead) {
+			v.Action = config.ActionDirect
+			return route{v: v, via: "direct"}
+		}
+		return e.routeLocked(v, f.Lead)
+	}
 	return e.routeLocked(v, f.Dst)
 }
 
@@ -1061,7 +1070,14 @@ func (e *Engine) tcp(app config.App, chain []string, dst netip.AddrPort, accept 
 	}
 	// Open the outside connection first: if it fails the program gets
 	// an immediate refusal instead of a connection that goes nowhere.
-	out, via, direct, err := e.dial(context.Background(), r, "tcp", dst)
+	to := dst // where it really goes
+	out, via, direct, err := net.Conn(nil), "", false, error(nil)
+	if r.v.Redirect != "" {
+		out, via, direct, err = e.dialLed(context.Background(), f, &r, "tcp", &to)
+		rec.Verdict = r.v
+	} else {
+		out, via, direct, err = e.dial(context.Background(), r, "tcp", dst)
+	}
 	rec.Via, rec.Straight = via, direct
 	if err != nil {
 		rec.Error = err.Error()
@@ -1074,7 +1090,7 @@ func (e *Engine) tcp(app config.App, chain []string, dst netip.AddrPort, accept 
 	}
 	// Asked again: a server may have been switched on while this dialled,
 	// and its client answered.
-	if app.Device != "" && e.isClient(dst.Addr()) {
+	if app.Device != "" && e.isClient(to.Addr()) {
 		out.Close()
 		reject()
 		return
@@ -1103,7 +1119,7 @@ func (e *Engine) tcp(app config.App, chain []string, dst netip.AddrPort, accept 
 	if e.intercepts(app, dst) {
 		var done bool
 		if in, out, done = e.intercept(app, known, dst, in, out, seq, func(ctx context.Context) (net.Conn, error) {
-			c, via, straight, err := e.dial(ctx, r, "tcp", dst)
+			c, via, straight, err := e.dial(ctx, r, "tcp", to)
 			e.change(seq, func(r *Record) { r.Via, r.Straight = via, straight })
 			if err != nil {
 				return nil, err
@@ -1380,7 +1396,14 @@ func (e *Engine) UDP(src, dst netip.AddrPort, in net.Conn) {
 			return
 		}
 	}
-	out, via, direct, err := e.dial(context.Background(), r, "udp", dst)
+	to := dst // where it really goes
+	out, via, direct, err := net.Conn(nil), "", false, error(nil)
+	if r.v.Redirect != "" {
+		out, via, direct, err = e.dialLed(context.Background(), f, &r, "udp", &to)
+		rec.Verdict = r.v
+	} else {
+		out, via, direct, err = e.dial(context.Background(), r, "udp", dst)
+	}
 	rec.Via, rec.Straight = via, direct
 	if err != nil {
 		rec.Error = err.Error()
@@ -1391,10 +1414,10 @@ func (e *Engine) UDP(src, dst netip.AddrPort, in net.Conn) {
 	if app.Device != "" {
 		// Asked for each datagram: nothing shows that the far side of a
 		// flow has become another server's client.
-		if e.isClient(dst.Addr()) {
+		if e.isClient(to.Addr()) {
 			return
 		}
-		in = &deviceFlow{in, e, dst.Addr()}
+		in = &deviceFlow{in, e, to.Addr()}
 	}
 	e.record(rec)
 	defer e.sessions.Opened(app.Device, chain, dst.Addr()).Close()
@@ -1580,12 +1603,13 @@ func (e *Engine) resolve(app config.App, server netip.AddrPort, network string, 
 // once ctx has ended.
 func (e *Engine) answer(ctx context.Context, app config.App, server netip.AddrPort, network string, q []byte) ([]byte, Record) {
 	e.dns.Add(1)
-	return e.answerIn(ctx, time.Now(), app, server, network, q, 2)
+	return e.answerIn(ctx, time.Now(), app, server, network, q, nil, 2)
 }
 
 // answerIn is answer, which begins anew up to tries times when what it goes
-// by changes before the lookup goes out directly.
-func (e *Engine) answerIn(ctx context.Context, start time.Time, app config.App, server netip.AddrPort, network string, q []byte, tries int) ([]byte, Record) {
+// by changes before the lookup goes out directly. led: q asks for where a
+// redirect: rule leads that flow, and goes the way of the rule's policy.
+func (e *Engine) answerIn(ctx context.Context, start time.Time, app config.App, server netip.AddrPort, network string, q []byte, led *decide.Flow, tries int) ([]byte, Record) {
 	// For each lookup, as the conversation may be older than the client.
 	if app.Device != "" && e.isClient(server.Addr()) {
 		return nil, Record{}
@@ -1616,9 +1640,19 @@ func (e *Engine) answerIn(ctx context.Context, start time.Time, app config.App, 
 	}
 	var r route
 	var alias []string // the known CNAME chain that chose r, if one did
-	if ok {
+	switch {
+	case led != nil:
+		if r, ok = e.planLed(ctx, *led, name); !ok {
+			return nil, Record{}
+		}
+	case ok:
 		r, alias = e.planLookup(ctx, app, server, name)
-	} else {
+		if r.v.Redirect != "" {
+			if resp, rec, done := e.answerLed(ctx, start, app, server, network, q, name, r); done {
+				return resp, rec
+			}
+		}
+	default:
 		r = route{via: "direct", still: e.unchanged()}
 	}
 	still := r.still
@@ -1690,7 +1724,7 @@ func (e *Engine) answerIn(ctx context.Context, start time.Time, app config.App, 
 		}
 		secure := v.Encrypted.Over != ""
 		target, _ := tunnelResolver(nt.t, v, server)
-		if !nt.t.Has(target.Addr()) {
+		if !target.IsValid() || !nt.t.Has(target.Addr()) {
 			if secure && failed == nil {
 				failed, via = errNoWay, nt.id
 			}
@@ -1729,12 +1763,12 @@ func (e *Engine) answerIn(ctx context.Context, start time.Time, app config.App, 
 	if failed != nil && e.allDead(r.tuns) {
 		failed, via = nil, ""
 	}
-	direct := resp == nil && (r.via == "direct" || r.thenDirect) && failed == nil && ctx.Err() == nil
+	direct := resp == nil && (r.via == "direct" || r.thenDirect) && failed == nil && ctx.Err() == nil && server.IsValid()
 	if direct && len(r.tuns) > 0 && !still() {
 		// The tunnel took its time, and a kill switch may be on by now, or
 		// the tunnel on its way: from the start, by the rules of now.
 		if tries > 0 {
-			return e.answerIn(ctx, start, app, server, network, q, tries-1)
+			return e.answerIn(ctx, start, app, server, network, q, led, tries-1)
 		}
 		direct = false
 	}
@@ -1783,6 +1817,9 @@ func (e *Engine) answerIn(ctx context.Context, start time.Time, app config.App, 
 	}
 	rec := Record{Time: start, Network: network, App: app, Dst: server.String(), Name: name,
 		Verdict: r.v, Via: via, Lookup: true, Resolver: asked}
+	if !server.IsValid() {
+		rec.Dst = ""
+	}
 	if resp == nil {
 		rec.Error = "no answer"
 		if via == "" {
@@ -1801,6 +1838,14 @@ func (e *Engine) answerIn(ctx context.Context, start time.Time, app config.App, 
 		return nil, rec
 	}
 	a, ok := parseAnswer(resp)
+	if led != nil {
+		// The program did not ask for this name: nothing is learned.
+		for _, addr := range a.addrs {
+			rec.Answers = append(rec.Answers, addr.String())
+		}
+		e.recordLookup(rec)
+		return resp, rec
+	}
 	switch {
 	case alias == nil || via == "direct":
 		// The chain is for lookups no policy takes by name. One of
@@ -1819,22 +1864,27 @@ func (e *Engine) answerIn(ctx context.Context, start time.Time, app config.App, 
 		a.chain = append(slices.Clone(a.chain), alias[1:]...)
 	}
 	if ok {
-		if app.Device == "" && len(a.addrs) > 0 {
-			known.askedAt(name, server)
-		}
-		for _, addr := range a.addrs {
-			known.add(addr, a.chain, a.ttl)
-			rec.Answers = append(rec.Answers, addr.String())
-		}
-		e.mu.RLock()
-		dec, at, pause := e.dec, e.at, e.pause
-		e.mu.RUnlock()
-		if paused := pause.Active(time.Now()); !paused || pause.KeepKill {
-			dec.Looked(e.sessions, app.Device, at, a.chain, a.addrs, paused)
-		}
+		e.learn(app, known, server, a, &rec)
 	}
 	e.recordLookup(rec)
 	return resp, rec
+}
+
+// learn keeps what the answer to a lookup of app says.
+func (e *Engine) learn(app config.App, known *names, server netip.AddrPort, a answer, rec *Record) {
+	if app.Device == "" && len(a.addrs) > 0 {
+		known.askedAt(a.chain[0], server)
+	}
+	for _, addr := range a.addrs {
+		known.add(addr, a.chain, a.ttl)
+		rec.Answers = append(rec.Answers, addr.String())
+	}
+	e.mu.RLock()
+	dec, at, pause := e.dec, e.at, e.pause
+	e.mu.RUnlock()
+	if paused := pause.Active(time.Now()); !paused || pause.KeepKill {
+		dec.Looked(e.sessions, app.Device, at, a.chain, a.addrs, paused)
+	}
 }
 
 // tunnelResolver is the resolver to ask through a tunnel: the policy's,

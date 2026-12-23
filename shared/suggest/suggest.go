@@ -59,6 +59,7 @@ var Start = []Item{
 	{Text: "drop:", Detail: "block what the rule matches", Kind: "keyword"},
 	{Text: "drop[", Detail: "block with options, such as type=pretend", Kind: "keyword"},
 	{Text: "drop[blockDNS=true]:", Detail: "block a site and the lookups of its name", Kind: "keyword"},
+	{Text: "redirect:", Detail: "connect to another site or address instead", Kind: "keyword"},
 	{Text: "if:", Detail: "a rule that depends on which sites are open", Kind: "keyword"},
 	{Text: "route:", Detail: "route what and:( ), or:( ) and not: describe", Kind: "keyword"},
 	{Text: "route[", Detail: "route with options, such as ttl=10m", Kind: "keyword"},
@@ -140,6 +141,31 @@ func openRule(lines []string) (rule string, within bool) {
 
 const maxItems = 50
 
+var toItem = Item{Text: "to:", Detail: "the site or address to connect to instead", Kind: "keyword"}
+
+// redirectItems suggests how the redirect: rule at base of p goes on.
+func (r Rule) redirectItems(c *Completion, p string, base int, from func(int)) *Completion {
+	if strings.Contains(p, " #") {
+		return nil // a comment
+	}
+	if _, to, ok := match.CutRedirect(p[base:]); ok {
+		from(len(p) - len(to))
+		c.Recent(r.Names, to, "recent", "a site seen lately")
+		return c.Trim()
+	}
+	at := base + strings.IndexByte(p[base:], ':') + 1
+	if i := strings.LastIndexByte(p, ';'); i >= at {
+		i += 1 + len(p[i+1:]) - len(strings.TrimLeft(p[i+1:], " \t"))
+		from(i)
+		c.Add([]Item{toItem}, p[i:])
+		return c.Trim()
+	}
+	at += len(p[at:]) - len(strings.TrimLeft(p[at:], " \t=.~"))
+	from(at)
+	c.Recent(r.Names, p[at:], "recent", "a site seen lately")
+	return c.Trim()
+}
+
 // Complete suggests how the rule goes on at cursor, an offset into text in
 // UTF-16 code units. The line is not one about apps.
 func (r Rule) Complete(text string, cursor int) *Completion {
@@ -169,6 +195,9 @@ func (r Rule) Complete(text string, cursor int) *Completion {
 		from(at + n)
 		c.Add(items, p[at+n:])
 		return c.Trim()
+	}
+	if match.IsRedirect(p[base:]) {
+		return r.redirectItems(c, p, base, from)
 	}
 	// An if: or route: rule or a drop: rule with an expression, which may have begun on a line above.
 	above, within := openRule(strings.Split(text[:cur], "\n"))

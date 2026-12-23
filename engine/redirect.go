@@ -1,0 +1,277 @@
+package engine
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net"
+	"net/netip"
+	"slices"
+	"sync"
+	"time"
+
+	"golang.org/x/net/dns/dnsmessage"
+
+	"github.com/irisariuan/snake-core/config"
+	"github.com/irisariuan/snake-core/decide"
+	"github.com/irisariuan/snake-core/shared/match"
+)
+
+// Redirect: rules (decide.Verdict.Redirect): the lookup of the name in front
+// is answered with the addresses of where the rule leads, so it also works
+// for a name that does not exist, and a connection by that name, or to an
+// address the rule is about, is opened to there. Both ask for the new name as
+// the rule's policy asks for its names: through its tunnel, or not at all
+// where its kill switch says so.
+
+const (
+	// ledLife bounds how long an answer that leads elsewhere counts, here
+	// and in the program: the rule may be taken back.
+	ledLife = time.Minute
+	// ledTries is how many addresses a connection tries.
+	ledTries = 4
+	ledMax   = 256
+)
+
+var errLed = errors.New("the rules changed while the connection was being redirected")
+
+// ledCache keeps where redirect: rules lead. An entry counts only as long as
+// neither the rules nor the tunnels changed.
+type ledCache struct {
+	mu sync.Mutex
+	m  map[ledKey]ledEntry
+}
+
+type ledKey struct {
+	policy int
+	device string
+	to     string
+	typ    dnsmessage.Type
+}
+
+type ledEntry struct {
+	addrs []netip.Addr
+	exp   time.Time
+	still func() bool
+}
+
+func (c *ledCache) get(k ledKey) (ledEntry, bool) {
+	c.mu.Lock()
+	e, ok := c.m[k]
+	c.mu.Unlock()
+	return e, ok && time.Now().Before(e.exp) && e.still()
+}
+
+func (c *ledCache) put(k ledKey, e ledEntry) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.m == nil || len(c.m) >= ledMax {
+		c.m = map[ledKey]ledEntry{}
+	}
+	c.m[k] = e
+}
+
+// planLed plans the lookup of to, where a redirect: rule leads f. ok is
+// false when none does any more, or its policy blocks.
+func (e *Engine) planLed(ctx context.Context, f decide.Flow, to string) (route, bool) {
+	r, ok := e.planWaitIf(ctx, f, func(r *route) bool {
+		still := e.unchanged()
+		v := e.planOr(f, false).v
+		if v.Redirect != to {
+			return false
+		}
+		v.Redirect = "" // of the lookup itself
+		e.mu.RLock()
+		*r = e.routeLocked(v, netip.Addr{})
+		e.mu.RUnlock()
+		r.still = still
+		return true
+	})
+	return r, ok && r.via != "block"
+}
+
+// ledAddrs are the addresses of one family of where a redirect: rule leads f:
+// v is the verdict that says so. rec is the record of a lookup, if one was
+// needed; no error and no address: there are none.
+func (e *Engine) ledAddrs(ctx context.Context, f decide.Flow, v decide.Verdict, server netip.AddrPort, typ dnsmessage.Type) (_ []netip.Addr, ttl time.Duration, rec Record, _ error) {
+	if a, err := netip.ParseAddr(v.Redirect); err == nil {
+		if a.Is4() != (typ == dnsmessage.TypeA) || !e.leadsTo(f.App, a) {
+			return nil, ledLife, rec, nil
+		}
+		return []netip.Addr{a}, ledLife, rec, nil
+	}
+	k := ledKey{v.Policy, f.App.Device, v.Redirect, typ}
+	if c, ok := e.led.get(k); ok {
+		return c.addrs, max(time.Until(c.exp), time.Second), rec, nil
+	}
+	name, err := dnsmessage.NewName(v.Redirect + ".")
+	if err != nil {
+		return nil, 0, rec, err
+	}
+	q := dnsmessage.Message{Header: dnsmessage.Header{ID: uint16(time.Now().UnixNano()), RecursionDesired: true},
+		Questions: []dnsmessage.Question{{Name: name, Type: typ, Class: dnsmessage.ClassINET}}}
+	msg, err := q.Pack()
+	if err != nil {
+		return nil, 0, rec, err
+	}
+	still := e.unchanged()
+	resp, rec := e.answerIn(ctx, time.Now(), f.App, server, "udp", msg, &f, 2)
+	if resp == nil {
+		if rec.Error == "" {
+			return nil, 0, rec, errLed
+		}
+		return nil, 0, rec, errors.New(rec.Error)
+	}
+	if h, err := new(dnsmessage.Parser).Start(resp); err != nil || h.RCode != dnsmessage.RCodeSuccess && h.RCode != dnsmessage.RCodeNameError {
+		return nil, 0, rec, errors.New("the resolver could not answer")
+	}
+	a, _ := parseAnswer(resp)
+	addrs := slices.DeleteFunc(a.addrs, func(a netip.Addr) bool { return !e.leadsTo(f.App, a) })
+	ttl = ledLife
+	if len(a.addrs) > 0 {
+		ttl = min(max(a.ttl, 5*time.Second), ledLife)
+	}
+	e.led.put(k, ledEntry{addrs, time.Now().Add(ttl), still})
+	return addrs, ttl, rec, nil
+}
+
+// leadsTo reports whether app may be led to a: not to this device itself,
+// an address only the capture has, or another VPN client.
+func (e *Engine) leadsTo(app config.App, a netip.Addr) bool {
+	return match.CanLeadTo(a) && !slices.Contains(e.virtual, a.Unmap()) && !(app.Device != "" && e.isClient(a))
+}
+
+// answerLed answers a lookup of name, which r's redirect: rule leads
+// elsewhere. done is false for a question that is not about where to connect.
+func (e *Engine) answerLed(ctx context.Context, start time.Time, app config.App, server netip.AddrPort, network string, q []byte, name string, r route) (resp []byte, rec Record, done bool) {
+	var p dnsmessage.Parser
+	h, err := p.Start(q)
+	if err != nil {
+		return nil, rec, false
+	}
+	qu, err := p.Question()
+	if err != nil {
+		return nil, rec, false
+	}
+	rec = Record{Time: start, Network: network, App: app, Dst: server.String(), Name: name, Verdict: r.v, Via: r.via, Lookup: true}
+	m := dnsmessage.Message{Header: dnsmessage.Header{ID: h.ID, Response: true, OpCode: h.OpCode, RecursionDesired: h.RecursionDesired,
+		RecursionAvailable: true}, Questions: []dnsmessage.Question{qu}}
+	switch qu.Type {
+	case dnsmessage.TypeA, dnsmessage.TypeAAAA:
+		f := decide.Flow{App: app, Names: []string{name}, Lookup: true}
+		addrs, ttl, asked, err := e.ledAddrs(ctx, f, r.v, server, qu.Type)
+		if asked.Lookup {
+			rec.Via, rec.Resolver = asked.Via, asked.Resolver
+		} else if len(r.tuns) > 0 && rec.Via == "" {
+			rec.Via = r.tuns[0].id
+		}
+		if err != nil {
+			rec.Error = err.Error()
+			e.recordLookup(rec)
+			return nil, rec, true
+		}
+		rh := dnsmessage.ResourceHeader{Name: qu.Name, Type: qu.Type, Class: qu.Class, TTL: uint32(ttl / time.Second)}
+		for _, a := range addrs {
+			var body dnsmessage.ResourceBody = &dnsmessage.AAAAResource{AAAA: a.As16()}
+			if qu.Type == dnsmessage.TypeA {
+				body = &dnsmessage.AResource{A: a.As4()}
+			}
+			m.Answers = append(m.Answers, dnsmessage.Resource{Header: rh, Body: body})
+		}
+		if len(addrs) > 0 {
+			known := e.names
+			if app.Device != "" {
+				known = e.deviceNames(app.Device)
+			}
+			e.learn(app, known, server, answer{chain: []string{name}, addrs: addrs, ttl: ttl}, &rec)
+		}
+	case typeSVCB, typeHTTPS:
+		// They would lead to the servers of the old name, with its keys
+		// for a hidden name (ECH): there are none.
+	default:
+		return nil, rec, false
+	}
+	if resp, err = m.Pack(); err != nil {
+		return nil, rec, false
+	}
+	e.recordLookup(rec)
+	return resp, rec, true
+}
+
+const (
+	typeSVCB  dnsmessage.Type = 64
+	typeHTTPS dnsmessage.Type = 65
+)
+
+// dialLed opens the connection of f to where the redirect: rule that r names
+// leads. r and dst become the route and the address it took.
+func (e *Engine) dialLed(ctx context.Context, f decide.Flow, r *route, network string, dst *netip.AddrPort) (net.Conn, string, bool, error) {
+	was := r.v
+	server := e.resolverFor(f)
+	types := []dnsmessage.Type{dnsmessage.TypeA, dnsmessage.TypeAAAA}
+	if !dst.Addr().Unmap().Is4() {
+		slices.Reverse(types)
+	}
+	tries := 0
+	var failed error
+	for _, typ := range types {
+		addrs, _, _, err := e.ledAddrs(ctx, f, was, server, typ)
+		if err != nil {
+			failed = cmpErr(failed, fmt.Errorf("%s could not be looked up: %w", was.Redirect, err))
+			continue
+		}
+		// The one the program was given for the name, if it was.
+		if i := slices.Index(addrs, dst.Addr().Unmap()); i > 0 {
+			addrs = slices.Concat(addrs[i:], addrs[:i])
+		}
+		for _, a := range addrs {
+			if tries++; tries > ledTries {
+				return nil, "block", false, failed
+			}
+			g := f
+			g.Lead = a
+			next := e.planWait(g)
+			*r = next
+			switch {
+			case next.via == "block":
+				failed = cmpErr(failed, fmt.Errorf("%s is refused (%s)", a, next.v.Rule))
+				continue
+			case next.v.Policy != was.Policy || next.v.Redirect != was.Redirect:
+				return nil, "block", false, errLed
+			}
+			to := netip.AddrPortFrom(a, dst.Port())
+			c, via, direct, err := e.dial(ctx, next, network, to)
+			if err == nil {
+				*dst = to
+				return c, via, direct, nil
+			}
+			failed = cmpErr(failed, err)
+		}
+	}
+	if failed == nil {
+		failed = fmt.Errorf("%s has no address", was.Redirect)
+	}
+	return nil, "block", false, failed
+}
+
+// cmpErr is the first error.
+func cmpErr(a, b error) error {
+	if a != nil {
+		return a
+	}
+	return b
+}
+
+// resolverFor is the resolver to ask for f where no tunnel has its own: the
+// one its name was looked up at, else the system's. Not valid: none is known.
+func (e *Engine) resolverFor(f decide.Flow) netip.AddrPort {
+	if f.App.Device == "" && len(f.Names) > 0 {
+		if s, ok := e.names.resolverOf(f.Names[0]); ok {
+			return s
+		}
+	}
+	for _, a := range e.ownResolvers() {
+		return netip.AddrPortFrom(a.Unmap(), 53)
+	}
+	return netip.AddrPort{}
+}
