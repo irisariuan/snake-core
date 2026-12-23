@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"runtime"
+	"strconv"
 
 	"github.com/irisariuan/snake-core/config"
 	"github.com/irisariuan/snake-core/mitm"
@@ -23,6 +24,14 @@ import (
 //	POST   /v1/mitm/ca      makes a new one -> the same
 //	DELETE /v1/mitm/passed  asks the apps that refused the certificate
 //	                        again -> mitm.Status
+//
+// and for the apps here only, as it shows what is in the connections:
+//
+//	GET    /v1/mitm/live?after=SEQ  -> inspect.Live. Asking has what goes
+//	                        through looked at, for a few seconds
+//	GET    /v1/mitm/live/{id}  one event with its content -> inspect.Event
+//	PUT    /v1/mitm/live    {"content":true} keeps headers and bodies too -> inspect.Live
+//	DELETE /v1/mitm/live    forgets the events -> inspect.Live
 //
 // The authority is made when interception is first switched on. Its key
 // stays in a file of this device and is in no answer.
@@ -114,6 +123,40 @@ func mitmRoutes(mux *http.ServeMux, d mitmAPI) {
 		m := d.mitmProxy()
 		m.Forget()
 		status(w, m)
+	})
+	mux.HandleFunc("GET /v1/mitm/live", func(w http.ResponseWriter, r *http.Request) {
+		var after uint64
+		if s := r.URL.Query().Get("after"); s != "" {
+			var err error
+			if after, err = strconv.ParseUint(s, 10, 64); err != nil {
+				fail(w, http.StatusBadRequest, "after must be an event's number")
+				return
+			}
+		}
+		writeJSON(w, d.mitmProxy().Hub.After(after))
+	})
+	mux.HandleFunc("GET /v1/mitm/live/{id}", func(w http.ResponseWriter, r *http.Request) {
+		id, _ := strconv.ParseUint(r.PathValue("id"), 10, 64)
+		ev, ok := d.mitmProxy().Hub.Event(id)
+		if !ok {
+			fail(w, http.StatusNotFound, "this is no longer kept")
+			return
+		}
+		writeJSON(w, ev)
+	})
+	mux.HandleFunc("PUT /v1/mitm/live", func(w http.ResponseWriter, r *http.Request) {
+		var q struct{ Content bool }
+		if !readJSON(w, r, &q) {
+			return
+		}
+		h := &d.mitmProxy().Hub
+		h.SetContent(q.Content)
+		writeJSON(w, h.After(0))
+	})
+	mux.HandleFunc("DELETE /v1/mitm/live", func(w http.ResponseWriter, r *http.Request) {
+		h := &d.mitmProxy().Hub
+		h.Clear()
+		writeJSON(w, h.After(0))
 	})
 }
 
