@@ -422,6 +422,36 @@ func (t *Tunnel) dial(ctx context.Context) (_ tunnel.Session, err error) {
 	return s, err
 }
 
+// redial dials for at most DialLimit. A kick (another network, another
+// address on it, the machine woke up) ends the dial early, as it was made
+// for what was before: kicked says that it is to be made again.
+func (t *Tunnel) redial(ctx context.Context) (s tunnel.Session, kicked bool, err error) {
+	select {
+	case <-t.kick: // this dial is what it asked for
+	default:
+	}
+	ctx, cancel := context.WithTimeout(ctx, DialLimit)
+	defer cancel()
+	dialled := make(chan struct{})
+	got := make(chan bool)
+	go func() {
+		select {
+		case <-t.kick:
+			cancel()
+			<-dialled
+			got <- true
+		case <-dialled:
+			got <- false
+		}
+	}()
+	s, err = t.dial(ctx)
+	close(dialled)
+	if kicked = <-got; kicked && err == nil {
+		s.Close()
+	}
+	return s, kicked, err
+}
+
 // SetLocal gives the server's address on the network the device is on
 // now (the router's LAN address, when this tunnel ends at the router the
 // device is at), or the zero Addr when there is none. Dials try it first,
@@ -578,10 +608,15 @@ func (t *Tunnel) prime(ctx context.Context, d *tunnel.Dialer, targets []transpor
 	wg.Wait()
 }
 
+// shortSession is how soon a session ends that is no sign of a working
+// connection.
+const shortSession = 10 * time.Second
+
 // run carries sessions one after another until the tunnel is closed.
 func (t *Tunnel) run(ctx context.Context, a *attached) {
 	defer close(t.done)
 	backoff := time.Second
+	pause := time.Duration(0) // after a session that ended soon
 	for {
 		// a is nil when the first dial failed: straight to dialling.
 		if a != nil {
@@ -595,8 +630,20 @@ func (t *Tunnel) run(ctx context.Context, a *attached) {
 			if t.o.Once {
 				break
 			}
-			if time.Since(start) > time.Minute {
-				backoff = time.Second
+			lasted := time.Since(start)
+			if lasted > time.Minute {
+				backoff, pause = time.Second, 0
+			} else if lasted < shortSession {
+				// The first is followed at once. When it happens again and
+				// again, two devices with the same key end each other's
+				// sessions, or the server ends each one.
+				select {
+				case <-ctx.Done():
+				case <-t.kick:
+					pause = 0
+				case <-time.After(pause):
+				}
+				pause = min(max(pause*2, time.Second), 30*time.Second)
 			}
 		} else {
 			if t.o.Once {
@@ -619,9 +666,11 @@ func (t *Tunnel) run(ctx context.Context, a *attached) {
 				}
 				continue
 			}
-			dctx, cancel := context.WithTimeout(ctx, DialLimit)
-			s, err := t.dial(dctx)
-			cancel()
+			s, kicked, err := t.redial(ctx)
+			if kicked {
+				backoff = time.Second
+				continue
+			}
 			if err == nil {
 				if a, err = t.attach(ctx, s); err == nil {
 					break

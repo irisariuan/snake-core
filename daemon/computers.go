@@ -242,6 +242,17 @@ func passOn(w http.ResponseWriter, r *http.Request, c control.Computer, dial dia
 			req.Header.Set(h, v)
 		}
 	}
+	if call == "server" && r.Method == http.MethodPut {
+		// An older helper there knows a revision only as the header.
+		rev, err := serverRevision(r)
+		if err != nil {
+			fail(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		if rev != "" {
+			req.Header.Set("If-Match", `"`+rev+`"`)
+		}
+	}
 	var greeted atomic.Bool // it has the pinned key
 	tr := &http.Transport{
 		DisableKeepAlives: true,
