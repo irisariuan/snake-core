@@ -38,7 +38,7 @@ var ruleOptions = []option{
 	{"onlookup", "what the time is counted from", []Item{
 		// false first: with true a connection without a lookup passes.
 		{Text: "false", Detail: "the last connection (the default)", Kind: "value"},
-		{Text: "true", Detail: "the last lookup: without one the rule does nothing", Kind: "value"},
+		{Text: "true", Detail: "the last lookup; without one, no effect", Kind: "value"},
 	}},
 	{"share", "who else the rule holds for", []Item{
 		// Devices and groups work on routers only (optsNote).
