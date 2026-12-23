@@ -166,6 +166,13 @@ func (d *Daemon) CheckHome(ctx context.Context) HomeStatus {
 		}
 	}
 	d.mu.Unlock()
+	if same {
+		at := ""
+		if home != nil {
+			at = home.key
+		}
+		d.lookFollows(cfg, at)
+	}
 	return st
 }
 
