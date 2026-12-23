@@ -330,6 +330,8 @@ func cutChildren(s string) (depth int, rest string, ok bool, err error) {
 		return 0, rest, true, errors.New("write children once, as in children[depth=3]:")
 	case s[end-2] == ']' && OptionsEnd(rest) > 0:
 		return 0, rest, true, errors.New("the options of app come before children, as in app[tag=dev]:children[depth=3]:")
+	case misspeltDepth.MatchString(rest) || misspeltDepth.MatchString("children"+rest):
+		return 0, rest, true, errors.New("write the depth as in children[depth=3]:")
 	}
 	if s[len(open)-1] == ':' {
 		return 0, rest, true, nil

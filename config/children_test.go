@@ -80,6 +80,8 @@ func TestChildrenDepthProblems(t *testing.T) {
 		"children[depth=2":             "write the depth as in",
 		"children[depth=2]x":           "write the depth as in",
 		"children [depth=2]:x":         "write the depth as in",
+		"children:[depth=2]:name:x":    "write the depth as in",
+		"children:children(depth=2):x": "write the depth as in",
 		"children(depth=2):x":          "write the depth as in",
 		"children[depth=2]:children:x": "children once",
 		"children:children[depth=2]:x": "children once",
