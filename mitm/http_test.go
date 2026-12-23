@@ -8,6 +8,7 @@ import (
 	"crypto/x509"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -19,6 +20,7 @@ import (
 
 	"github.com/irisariuan/snake-core/config"
 	"github.com/irisariuan/snake-core/inspect"
+	"github.com/irisariuan/snake-core/shared/mitm"
 )
 
 // relayFixture is a site, the relay in front of it and a device's client.
@@ -61,11 +63,12 @@ func relayFixture(t *testing.T, proto string, rules []config.ContentRule, hub *i
 				if err != nil {
 					return
 				}
-				up := tls.Client(&noticing{Conn: raw}, &tls.Config{InsecureSkipVerify: true, NextProtos: []string{proto}})
+				up := tls.Client(mitm.Watch(raw), &tls.Config{InsecureSkipVerify: true, NextProtos: []string{proto}})
 				if up.Handshake() != nil {
 					return
 				}
-				relayHTTP(dev, up, proto, "site.test", browser, func() *inspect.Set { return set }, hub, func() {}, func(func()) {})
+				(&mitm.HTTP{App: dev, Site: up, Proto: proto, Host: "site.test", Blocked: blockedText,
+					Exchange: func() mitm.Exchange { return inspect.Begin(set, hub, browser, "site.test", proto) }}).Relay()
 			}()
 		}
 	}()
@@ -279,8 +282,8 @@ func TestSiteEndsIdleConnection(t *testing.T) {
 		dial := tr.DialContext
 		tr.DialContext = func(ctx context.Context, n, a string) (net.Conn, error) {
 			c, err := dial(ctx, n, a)
-			w := &noticing{Conn: c}
-			w.then(func() { close(ended) })
+			w := mitm.Watch(c)
+			w.Then(func() { close(ended) })
 			return w, err
 		}
 		res, err := c.Get("https://site.test/")
@@ -362,7 +365,7 @@ func rulesRig(t *testing.T, protos []string, c config.MITM, h http.HandlerFunc) 
 	srv := httptest.NewUnstartedServer(h)
 	srv.TLS = &tls.Config{NextProtos: protos}
 	srv.EnableHTTP2 = protos[0] == "h2"
-	srv.Config.ErrorLog = quiet
+	srv.Config.ErrorLog = log.New(io.Discard, "", 0)
 	srv.StartTLS()
 	t.Cleanup(srv.Close)
 	roots := x509.NewCertPool()

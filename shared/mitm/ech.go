@@ -13,17 +13,23 @@ import (
 	"golang.org/x/net/dns/dnsmessage"
 )
 
-// Ask sends a DNS query ("udp" or "tcp") the way the intercepted app's own
-// lookup of the site goes, and returns the answer; nil: there was none.
+// Ask sends a DNS query ("udp" or "tcp") the way the intercepted
+// connection's own lookup of the site goes, and returns the answer; nil:
+// there was none.
 type Ask func(ctx context.Context, network string, q []byte) []byte
 
 const (
-	echLookupTimeout = 2 * time.Second
-	echMinTTL        = time.Minute
-	echMaxTTL        = time.Hour
-	echNegativeTTL   = 5 * time.Minute
-	echRejectedTTL   = time.Hour
-	echCacheMax      = 2048
+	// LookupTimeout is how long LookupECH may take.
+	LookupTimeout = 2 * time.Second
+	// MinTTL is how long a configuration is kept at least: also what a
+	// site sent in place of an old one.
+	MinTTL = time.Minute
+	// RejectedTTL is how long a site that turned ECH down is taken to
+	// have none.
+	RejectedTTL    = time.Hour
+	echMaxTTL      = time.Hour
+	echNegativeTTL = 5 * time.Minute
+	echCacheMax    = 2048
 )
 
 type echEntry struct {
@@ -31,22 +37,26 @@ type echEntry struct {
 	exp time.Time
 }
 
-type echCache struct {
+// ECHCache keeps the sites' configurations. The zero value is ready.
+type ECHCache struct {
 	mu sync.Mutex
 	m  map[string]echEntry
 }
 
-func (c *echCache) get(name string, now time.Time) (echEntry, bool) {
+// Get returns a site's ECHConfigList, nil if it publishes none. known: it
+// was looked up not long ago.
+func (c *ECHCache) Get(name string, now time.Time) (cfg []byte, known bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	e, ok := c.m[name]
 	if !ok || !now.Before(e.exp) {
-		return echEntry{}, false
+		return nil, false
 	}
-	return e, true
+	return e.cfg, true
 }
 
-func (c *echCache) put(name string, cfg []byte, ttl time.Duration, now time.Time) {
+// Put keeps what is known of a site for ttl.
+func (c *ECHCache) Put(name string, cfg []byte, ttl time.Duration, now time.Time) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.m == nil {
@@ -65,10 +75,9 @@ func (c *echCache) put(name string, cfg []byte, ttl time.Duration, now time.Time
 	c.m[name] = echEntry{cfg: cfg, exp: now.Add(ttl)}
 }
 
-// lookupECH asks for name's HTTPS record (RFC 9460) and
-// returns the ECHConfigList of its "ech" parameter (nil if there is none)
+// LookupECH asks for name's HTTPS record (RFC 9460) and returns the ECHConfigList of its "ech" parameter (nil if there is none)
 // with the record's TTL. Alias records (priority 0) are followed once.
-func lookupECH(ctx context.Context, ask Ask, name string) ([]byte, time.Duration, error) {
+func LookupECH(ctx context.Context, ask Ask, name string) ([]byte, time.Duration, error) {
 	target := name
 	for hop := 0; hop < 2; hop++ {
 		msg, err := queryHTTPS(ctx, ask, target)
@@ -192,8 +201,8 @@ func echFromAnswer(msg []byte) (cfg []byte, ttl time.Duration, alias string, err
 		}
 	}
 	if cfg != nil {
-		if ttl < echMinTTL {
-			ttl = echMinTTL
+		if ttl < MinTTL {
+			ttl = MinTTL
 		} else if ttl > echMaxTTL {
 			ttl = echMaxTTL
 		}

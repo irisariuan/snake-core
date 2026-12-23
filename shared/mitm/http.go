@@ -16,11 +16,10 @@ import (
 
 	"golang.org/x/net/http2"
 
-	"github.com/irisariuan/snake-core/config"
-	"github.com/irisariuan/snake-core/inspect"
+	"github.com/irisariuan/snake-core/shared/content"
 )
 
-// httpRelay relays an intercepted connection as HTTP instead of as bytes,
+// HTTP relays an intercepted connection as HTTP instead of as bytes,
 // so that content rules can match and edit the messages and the live
 // viewer can show them. The app and the site speak the same protocol
 // (the site's choice): HTTP/2 or HTTP/1.1.
@@ -30,45 +29,63 @@ import (
 // they arrive, trailers are kept, and an Upgrade (WebSocket over
 // HTTP/1.1) is relayed as bytes after the handshake. The proxy does not
 // offer WebSocket over HTTP/2, so browsers open it over HTTP/1.1.
-type httpRelay struct {
-	rules func() *inspect.Set // those of now, for each request
-	raw   *noticing           // the connection to the site
-	hub   *inspect.Hub
-	app   config.App
-	host  string
-	proto string
-	up    http.RoundTripper
-	reqs  atomic.Int64
-	talks func() // called for the first request
+type HTTP struct {
+	App, Site *tls.Conn // Site's TLS runs on a Watched
+	Proto     string    // "h2" or "http/1.1"
+	Host      string
+	// Exchange begins one request and its answer.
+	Exchange func() Exchange
+	Blocked  string // the text the app gets for a blocked message
+	Talks    func() // called for the first request; may be nil
+	// Began gets what ends the connection once the requests under way are
+	// answered; may be nil.
+	Began func(stop func())
+
+	raw  *Watched
+	up   http.RoundTripper
+	reqs atomic.Int64
 }
 
-func (h *httpRelay) RoundTrip(req *http.Request) (*http.Response, error) {
-	if h.reqs.Add(1) == 1 {
-		h.talks()
+// Exchange applies the rules to one request and its answer.
+type Exchange interface {
+	// Request and Response may change what they get and wrap its body.
+	// blocked: it is not to be passed on.
+	Request(req *http.Request, host string) (blocked bool)
+	Response(resp *http.Response, host string) (blocked bool)
+	// Finish ends the exchange. It may be called again.
+	Finish(err error)
+}
+
+// relayed is HTTP as a RoundTripper.
+type relayed struct{ *HTTP }
+
+func (h relayed) RoundTrip(req *http.Request) (*http.Response, error) {
+	if h.reqs.Add(1) == 1 && h.Talks != nil {
+		h.Talks()
 	}
-	x := inspect.Begin(h.rules(), h.hub, h.app, h.host, h.proto)
-	if x.Request(req, h.host) {
+	x := h.Exchange()
+	if x.Request(req, h.Host) {
 		x.Finish(nil)
 		if req.Body != nil {
 			_ = req.Body.Close()
 		}
-		return blockedResponse(req), nil
+		return h.blocked(req), nil
 	}
 	resp, err := h.up.RoundTrip(req)
 	if err != nil {
-		if errors.Is(err, inspect.ErrBlocked) {
+		if errors.Is(err, content.ErrBlocked) {
 			x.Finish(nil)
-			return blockedResponse(req), nil
+			return h.blocked(req), nil
 		}
 		x.Finish(err)
 		return nil, err
 	}
-	if h.proto == "http/1.1" && req.Method != http.MethodHead && resp.ContentLength < 0 && len(resp.TransferEncoding) == 0 && resp.StatusCode != http.StatusSwitchingProtocols {
+	if h.Proto == "http/1.1" && req.Method != http.MethodHead && resp.ContentLength < 0 && len(resp.TransferEncoding) == 0 && resp.StatusCode != http.StatusSwitchingProtocols {
 		resp.Body = &untilEnd{resp.Body, h.raw}
 	}
-	if x.Response(resp, h.host) {
+	if x.Response(resp, h.Host) {
 		_ = resp.Body.Close()
-		return blockedResponse(req), nil
+		return h.blocked(req), nil
 	}
 	return resp, nil
 }
@@ -77,33 +94,39 @@ func (h *httpRelay) RoundTrip(req *http.Request) (*http.Response, error) {
 // that ended below TLS, the answer was cut off, and the app is to see that.
 type untilEnd struct {
 	io.ReadCloser
-	raw *noticing
+	raw *Watched
 }
 
 func (b *untilEnd) Read(p []byte) (int, error) {
 	n, err := b.ReadCloser.Read(p)
-	if err == io.EOF && b.raw.ended.Load() {
+	if err == io.EOF && b.raw.Cut() {
 		err = io.ErrUnexpectedEOF
 	}
 	return n, err
 }
 
-// blockedResponse is what the app gets for a blocked message.
-func blockedResponse(req *http.Request) *http.Response {
-	const body = "Blocked by a content rule of Snake on this device.\n"
+// blocked is what the app gets for a blocked message.
+func (h *HTTP) blocked(req *http.Request) *http.Response {
 	return &http.Response{StatusCode: http.StatusForbidden, Status: "403 Forbidden", Proto: req.Proto,
-		ProtoMajor: req.ProtoMajor, ProtoMinor: req.ProtoMinor, Request: req, ContentLength: int64(len(body)),
+		ProtoMajor: req.ProtoMajor, ProtoMinor: req.ProtoMinor, Request: req, ContentLength: int64(len(h.Blocked)),
 		Header: http.Header{"Content-Type": {"text/plain; charset=utf-8"}, "Cache-Control": {"no-store"}},
-		Body:   io.NopCloser(strings.NewReader(body))}
+		Body:   io.NopCloser(strings.NewReader(h.Blocked))}
 }
 
-// relayHTTP serves the app's connection until it ends, closes both, and
-// returns how many requests the app sent; talks is called at the first.
-// began gets what ends it once the requests under way are answered.
-func relayHTTP(app, site *tls.Conn, proto, host string, who config.App, rules func() *inspect.Set, hub *inspect.Hub, talks func(), began func(stop func())) int64 {
+// Relay serves the app's connection until it ends, closes both, and returns
+// how many requests the app sent.
+func (h *HTTP) Relay() int64 {
+	app, site, host := h.App, h.Site, h.Host
 	defer app.Close()
 	defer site.Close()
-	h := &httpRelay{rules: rules, raw: site.NetConn().(*noticing), hub: hub, app: who, host: host, proto: proto, talks: talks}
+	var ok bool
+	if h.raw, ok = site.NetConn().(*Watched); !ok {
+		h.raw = Watch(site) // never read: such a connection is never cut off
+	}
+	began := h.Began
+	if began == nil {
+		began = func(func()) {}
+	}
 	rp := &httputil.ReverseProxy{
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			pr.Out.URL.Scheme = "https"
@@ -118,7 +141,7 @@ func relayHTTP(app, site *tls.Conn, proto, host string, who config.App, rules fu
 			}
 			pr.Out.URL.RawQuery = pr.In.URL.RawQuery
 		},
-		Transport:     h,
+		Transport:     relayed{h},
 		FlushInterval: -1, // pass on what arrives at once (streams, events)
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
 			// The site's side failed: the app's request fails too.
@@ -148,7 +171,7 @@ func relayHTTP(app, site *tls.Conn, proto, host string, who config.App, rules fu
 		srv.Close()
 		return h.reqs.Load()
 	}
-	if proto == "h2" {
+	if h.Proto == "h2" {
 		cc, err := (&http2.Transport{DisableCompression: true}).NewClientConn(site)
 		if err != nil {
 			return 0
@@ -168,7 +191,7 @@ func relayHTTP(app, site *tls.Conn, proto, host string, who config.App, rules fu
 			}()
 			rp.ServeHTTP(w, r)
 		})
-		raw.then(stop)
+		raw.Then(stop)
 		began(stop)
 		return serve()
 	}
@@ -194,7 +217,7 @@ func relayHTTP(app, site *tls.Conn, proto, host string, who config.App, rules fu
 		rp.ServeHTTP(w, r)
 	})
 	stop := func() { srv.SetKeepAlivesEnabled(false) }
-	raw.then(stop)
+	raw.Then(stop)
 	began(stop)
 	return serve()
 }
