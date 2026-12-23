@@ -7,7 +7,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/irisariuan/snake/pkg/match"
+	"github.com/irisariuan/snake-core/shared/match"
 )
 
 // AppRule matches the program that opened a connection.

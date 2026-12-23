@@ -41,10 +41,11 @@ when that pin moves. It must not import the rest of snake-core.
 | Package | What it does |
 |---|---|
 | `shared/sni` | The server name at the start of a TLS or QUIC connection |
+| `shared/match`, `shared/rulefile` | Rule matching and the rule file format: the client and the router read rules the same way |
+| `shared/asn` | The address ranges of a network number (`asn:` rules) |
+| `shared/wgconf` | WireGuard configuration files |
 
-Rule matching, the rule file format and ASN lookup come from
-`github.com/irisariuan/snake/pkg/...`, so the client and the router read
-rules the same way. For `asn:` rules the helper downloads the network's
+For `asn:` rules the helper downloads the network's
 address ranges from RIPEstat (`daemon/asn.go`), once a day, over a
 connection that follows the policies like any other.
 

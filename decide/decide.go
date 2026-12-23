@@ -14,7 +14,7 @@ import (
 	"strings"
 
 	"github.com/irisariuan/snake-core/config"
-	"github.com/irisariuan/snake/pkg/match"
+	"github.com/irisariuan/snake-core/shared/match"
 )
 
 // Flow is a new connection.

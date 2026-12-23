@@ -18,7 +18,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/irisariuan/snake/pkg/match"
+	"github.com/irisariuan/snake-core/shared/match"
 )
 
 // Modes.
