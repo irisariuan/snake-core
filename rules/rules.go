@@ -94,7 +94,7 @@ type Line struct {
 type Item struct {
 	Text   string `json:"text"`             // what replaces Start..End
 	Detail string `json:"detail,omitempty"` // a few words on what it means
-	Kind   string `json:"kind"`             // keyword | recent | path | name
+	Kind   string `json:"kind"`             // keyword | value | recent | path | name
 }
 
 // Completion is what can go at the cursor: Items replace the text from
@@ -859,10 +859,13 @@ var startSites = []Item{
 	{Text: "re:", Detail: "a regular expression", Kind: "keyword"},
 	{Text: "!", Detail: "leave out what the rule matches", Kind: "keyword"},
 	{Text: "drop:", Detail: "block what the rule matches", Kind: "keyword"},
-	{Text: "drop[blockdns=1]:", Detail: "block a site and the lookups of its name", Kind: "keyword"},
+	{Text: "drop[", Detail: "block with options, such as type=pretend", Kind: "keyword"},
+	{Text: "drop[blockDNS=true]:", Detail: "block a site and the lookups of its name", Kind: "keyword"},
 	{Text: "if:", Detail: "a rule that depends on which sites are open", Kind: "keyword"},
 	{Text: "route:", Detail: "route what and:( ), or:( ) and not: describe", Kind: "keyword"},
+	{Text: "route[", Detail: "route with options, such as ttl=10m", Kind: "keyword"},
 	{Text: "session:", Detail: "route only for the device that looked the name up", Kind: "keyword"},
+	{Text: "session[", Detail: "a session with options, such as ttl=10m", Kind: "keyword"},
 }
 
 var kindItems = []Item{
@@ -884,7 +887,9 @@ var (
 	actionItems = []Item{
 		{Text: "route:", Detail: "route these sites", Kind: "keyword"},
 		{Text: "drop:", Detail: "block these sites", Kind: "keyword"},
-		{Text: "drop[blockdns=1]:", Detail: "block these sites and the lookups of their names", Kind: "keyword"},
+		{Text: "route[", Detail: "route with options, such as ttl=10m", Kind: "keyword"},
+		{Text: "drop[", Detail: "block with options, such as type=pretend", Kind: "keyword"},
+		{Text: "drop[blockDNS=true]:", Detail: "block these sites and the lookups of their names", Kind: "keyword"},
 	}
 	exprItems = []Item{
 		{Text: "or:(", Detail: "any of the sites, with commas between them", Kind: "keyword"},
@@ -1098,6 +1103,17 @@ func complete(text string, o Options) *Completion {
 		add(startApps, p)
 		return trim(c)
 	}
+	if at, w, ok := optionStart(p, base); ok {
+		before := p[base : at-1-len(w)]
+		if above, within := openRule(strings.Split(text[:cur], "\n")); base == 0 && (within || strings.HasSuffix(strings.TrimSpace(above), ":")) {
+			before = above + before
+		}
+		after, _, _ := strings.Cut(text[cur:], "\n")
+		items, n := optionItems(w, before, p[at:], after, base > 0)
+		from(at + n)
+		add(items, p[at+n:])
+		return trim(c)
+	}
 	// An if: or route: rule or a drop: rule with an expression, which may have begun on a line above.
 	above, within := openRule(strings.Split(text[:cur], "\n"))
 	word := strings.LastIndexAny(p, "(,;: \t") + 1
@@ -1152,6 +1168,10 @@ func complete(text string, o Options) *Completion {
 			add(startApps, typed)
 		}
 		add(startSites, typed)
+		if base > 0 {
+			// Refused in a rule for one app.
+			c.Items = slices.DeleteFunc(c.Items, func(it Item) bool { return match.IsRoute(it.Text + "x") })
+		}
 		if base == 0 {
 			add(startAppSites, typed)
 		}
