@@ -565,6 +565,11 @@ func (d *Daemon) publish(cfg *config.Config, id string, tun running, err error) 
 	case errors.Is(err, errOffline):
 		d.errs[id] = err.Error()
 		d.waitLocked()[id] = time.Time{}
+	case err != nil && d.reopenQueued.Load():
+		// The network just came back or changed, and this try may have been
+		// for the one before: reopenMissing is next, once applying is free.
+		d.errs[id] = "starting"
+		d.waitLocked()[id] = time.Time{}
 	case err != nil:
 		// Failed: the policies' kill switch settings decide now.
 		d.errs[id] = err.Error()
