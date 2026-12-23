@@ -194,8 +194,12 @@ func (l *asnLists) download(n int, cl *http.Client) (ok bool, problem error) {
 func (d *Daemon) WatchASN(ctx context.Context) {
 	cl := d.asnClient(ctx)
 	for {
-		d.refreshASN(ctx, cl)
-		t := time.NewTimer(d.asn.wait(d.asnNumbers()))
+		err := d.refreshASN(ctx, cl)
+		wait := d.asn.wait(d.asnNumbers())
+		if err != nil { // a mistake may come again at once
+			wait = max(wait, asnRetry)
+		}
+		t := time.NewTimer(wait)
 		select {
 		case <-ctx.Done():
 			t.Stop()
@@ -233,10 +237,11 @@ func (d *Daemon) asnNumbers() []int {
 
 // refreshASN downloads the lists that are missing or old and puts each to
 // use.
-func (d *Daemon) refreshASN(ctx context.Context, cl *http.Client) {
+func (d *Daemon) refreshASN(ctx context.Context, cl *http.Client) (err error) {
+	defer caught(d.logf, "getting the address lists", &err)
 	for _, n := range d.asnNumbers() {
 		if ctx.Err() != nil {
-			return
+			return nil
 		}
 		if !d.asn.due(n, time.Now().Round(0)) {
 			continue
@@ -251,6 +256,7 @@ func (d *Daemon) refreshASN(ctx context.Context, cl *http.Client) {
 			d.logf("address list of asn:%d: %d ranges", n, d.asn.prefixes(n).Len())
 		}
 	}
+	return nil
 }
 
 // useASN puts the lists there are now to use. With a mistake the rules

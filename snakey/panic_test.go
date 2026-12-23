@@ -36,9 +36,23 @@ func TestRunningTunnelPanics(t *testing.T) {
 	defer tun.Close()
 	tun.Reconnect()
 	waitFor(t, "a mistake", func() bool { return caught.Load() == 1 })
+	// Meanwhile the stack holds nothing for a session that is not there.
+	if done := tun.stackSession(); done != nil && tun.Problem() != "" {
+		select {
+		case <-done:
+		default:
+			t.Error("the stack still has the session that failed")
+		}
+	}
 	waitFor(t, "the next session", func() bool { return tun.Problem() == "" })
 	echoTCP(t, tun, 4096)
 	if n := connected.Load(); n != 3 {
 		t.Errorf("%d sessions", n)
 	}
+}
+
+func (t *Tunnel) stackSession() <-chan struct{} {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	return t.stack.sessionDone()
 }

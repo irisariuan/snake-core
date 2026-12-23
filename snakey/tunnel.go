@@ -269,6 +269,8 @@ func (t *Tunnel) withInvite(line string) (text string, err error) {
 // follow keeps the tunnel's view of a session current while the server
 // changes it (routes, DNS, its invite), until the session ends.
 func (t *Tunnel) follow(ctx context.Context, s tunnel.Session, w tunnel.Watchable) {
+	var err error
+	defer mistake.Caught(t.o.Logf, "what the server changed", &err)
 	for {
 		ch := w.Changed()
 		select {
@@ -277,20 +279,26 @@ func (t *Tunnel) follow(ctx context.Context, s tunnel.Session, w tunnel.Watchabl
 		case <-ch:
 		}
 		p := s.Params()
-		t.mu.Lock()
-		old := t.params.Invite
-		if t.live == s {
-			// The addresses stay: a session whose addresses change
-			// ends (tunnel.ErrParamsChanged), and the next one gets
-			// a new stack.
-			t.params.Routes, t.params.DNS, t.params.Invite = p.Routes, p.DNS, p.Invite
-			t.o.Logf("the server changed the session: routes %v, dns %v", p.Routes, p.DNS)
-		}
-		t.mu.Unlock()
-		if p.Invite != old {
+		if old := t.setParams(s, p); p.Invite != old {
 			t.takeInvite(p.Invite)
 		}
 	}
+}
+
+// setParams takes what the server changed in session s and returns the
+// invite before it.
+func (t *Tunnel) setParams(s tunnel.Session, p tunnel.Params) (invite string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	invite = t.params.Invite
+	if t.live == s {
+		// The addresses stay: a session whose addresses change
+		// ends (tunnel.ErrParamsChanged), and the next one gets
+		// a new stack.
+		t.params.Routes, t.params.DNS, t.params.Invite = p.Routes, p.DNS, p.Invite
+		t.o.Logf("the server changed the session: routes %v, dns %v", p.Routes, p.DNS)
+	}
+	return invite
 }
 
 func (t *Tunnel) setProblem(err error) {
@@ -653,7 +661,13 @@ func (t *Tunnel) attach(ctx context.Context, s tunnel.Session) (_ *attached, err
 	defer func() {
 		if err == mistake.Err {
 			t.mu.Lock()
+			if t.session != nil {
+				t.session() // the stack drops what it wants sent again
+			}
 			t.markDown()
+			if t.stack != nil {
+				t.stack.setSession(nil)
+			}
 			t.mu.Unlock()
 			s.Close()
 		}
