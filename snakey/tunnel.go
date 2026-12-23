@@ -590,10 +590,15 @@ func (t *Tunnel) prime(ctx context.Context, d *tunnel.Dialer, targets []transpor
 	wg.Wait()
 }
 
+// shortSession is how soon a session ends that is no sign of a working
+// connection.
+const shortSession = 10 * time.Second
+
 // run carries sessions one after another until the tunnel is closed.
 func (t *Tunnel) run(ctx context.Context, a *attached) {
 	defer close(t.done)
 	backoff := time.Second
+	pause := time.Duration(0) // after a session that ended soon
 	for {
 		// a is nil when the first dial failed: straight to dialling.
 		if a != nil {
@@ -607,8 +612,20 @@ func (t *Tunnel) run(ctx context.Context, a *attached) {
 			if t.o.Once {
 				break
 			}
-			if time.Since(start) > time.Minute {
-				backoff = time.Second
+			lasted := time.Since(start)
+			if lasted > time.Minute {
+				backoff, pause = time.Second, 0
+			} else if lasted < shortSession {
+				// The first is followed at once. When it happens again and
+				// again, two devices with the same key end each other's
+				// sessions, or the server ends each one.
+				select {
+				case <-ctx.Done():
+				case <-t.kick:
+					pause = 0
+				case <-time.After(pause):
+				}
+				pause = min(max(pause*2, time.Second), 30*time.Second)
 			}
 		} else {
 			if t.o.Once {
