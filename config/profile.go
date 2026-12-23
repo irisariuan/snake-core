@@ -22,6 +22,9 @@ type Profile struct {
 	// Policies are the ids of the policies that are on in this profile.
 	// They keep the policy list's order (first match wins).
 	Policies []int `json:"policies"`
+	// UID is the profile's identity on all of the person's devices, as
+	// Policy.UID.
+	UID string `json:"uid,omitempty"`
 }
 
 // Has reports whether the profile uses the policy.
@@ -114,7 +117,7 @@ func (c *Config) ProfileAt(at string) (*Profile, string) {
 // any more: a removed policy, a forgotten router, a missing default or
 // pick. Saved routers must be known before it runs.
 func (c *Config) validateProfiles() error {
-	ids := map[int]bool{}
+	ids, uids := map[int]bool{}, map[string]bool{}
 	names := map[string]bool{}
 	linked := map[string]string{}
 	policies := map[int]bool{}
@@ -133,6 +136,10 @@ func (c *Config) validateProfiles() error {
 			return fmt.Errorf("profile id %d is used twice", p.ID)
 		}
 		ids[p.ID] = true
+		if uids[p.UID] {
+			p.UID = ""
+		}
+		uids[p.UID] = true
 		if p.Name == "" {
 			return fmt.Errorf("profile %d has no name", p.ID)
 		}

@@ -134,6 +134,73 @@ type Policy struct {
 	// next to each other, so the list order (which decides) reads as
 	// folder by folder.
 	Folder string `json:"folder,omitempty"`
+	// UID is the policy's identity on all of the person's devices, for
+	// apps that keep them the same (ID is a number of this device, used
+	// again after a delete). "": it has none yet.
+	UID string `json:"uid,omitempty"`
+	// Missing is what the policy uses on another device and this one does
+	// not have.
+	Missing []Missing `json:"missing,omitempty"`
+}
+
+// Missing names a tunnel or saved router that a policy (or the folder or
+// global settings) brought from another device needs, and this device
+// lacks. While there is one, a policy never goes out directly for want of
+// a tunnel: it counts as having the kill switch on (Effective), or its
+// traffic would leave unprotected here without a word. A policy that hands
+// its traffic to a missing router (ActionVia, at any place) keeps saying
+// so, and does what ViaFallback says. The app that
+// brought the policy takes an entry away once the device has the thing,
+// and an editor when the person chooses something else.
+type Missing struct {
+	Kind string `json:"kind"` // MissingTunnel, MissingRouter or MissingChoice
+	// ID is the tunnel's id on the device it came from, or the router's key.
+	ID   string `json:"id,omitempty"`
+	Name string `json:"name,omitempty"`
+	Type string `json:"type,omitempty"` // of a tunnel: TypeWireGuard, ...
+}
+
+// Missing.Kind values.
+const (
+	MissingTunnel = "tunnel"
+	MissingRouter = "router"
+	// MissingChoice: the policy names no way that this device can use, for
+	// example one that only a router's policy carries, on a device that is
+	// not in connected mode. It has no id and name.
+	MissingChoice = "choice"
+)
+
+// lacksTunnel reports whether a tunnel is among what is missing.
+func lacksTunnel(list []Missing) bool {
+	return slices.ContainsFunc(list, func(m Missing) bool { return m.Kind == MissingTunnel })
+}
+
+// MissingRouterName is the name of the router with this key that the policy
+// lacks here; ok is false when it lacks no such router.
+func (p *Policy) MissingRouterName(key string) (name string, ok bool) {
+	for _, m := range p.Missing {
+		if m.Kind == MissingRouter && m.ID == key {
+			return m.Name, true
+		}
+	}
+	return "", false
+}
+
+// checkMissing checks the list of a policy, or of a folder or the global
+// settings, which name only tunnels.
+func checkMissing(where string, list []Missing, policy bool) error {
+	for _, m := range list {
+		if m.Kind != MissingTunnel && (m.Kind != MissingRouter && m.Kind != MissingChoice || !policy) {
+			return fmt.Errorf("%s: missing %q: want tunnel, or router or choice in a policy", where, m.Kind)
+		}
+		if m.Kind == MissingChoice {
+			continue
+		}
+		if m.ID == "" || m.Name == "" {
+			return fmt.Errorf("%s: what is missing needs an id and a name", where)
+		}
+	}
+	return nil
 }
 
 // privateNets are private addresses (RFC 1918, RFC 4193): on the network
@@ -501,6 +568,10 @@ type Settings struct {
 	Tunnels    []string `json:"tunnels,omitempty"`
 	KillSwitch *bool    `json:"kill_switch,omitempty"`
 	Leak       Leak     `json:"leak,omitzero"`
+	// Missing are the tunnels of these settings that this device lacks. They
+	// go with Tunnels: a level that names a tunnel, here or not, takes
+	// neither from the level above.
+	Missing []Missing `json:"missing,omitempty"`
 }
 
 // Folder groups policies in the app's list. Its settings fill in what
@@ -570,20 +641,22 @@ func (c *Config) Effective(p Policy) Policy {
 		if f.Off {
 			p.Enabled = false
 		}
-		tunnels := f.Tunnels
-		if len(tunnels) == 0 {
-			tunnels = base.Tunnels
+		tunnels, missing := f.Tunnels, f.Missing
+		if len(tunnels) == 0 && !lacksTunnel(missing) {
+			tunnels, missing = base.Tunnels, base.Missing
 		}
 		base = Settings{
 			Tunnels:    tunnels,
+			Missing:    missing,
 			KillSwitch: over(f.KillSwitch, base.KillSwitch),
 			Leak:       c.chosen(f.Leak).Over(base.Leak),
 		}
 	}
-	if len(p.Tunnels) == 0 {
+	if len(p.Tunnels) == 0 && !lacksTunnel(p.Missing) {
 		p.Tunnels = base.Tunnels
+		p.Missing = slices.Concat(p.Missing, base.Missing)
 	}
-	p.KillSwitch = Ptr(On(over(p.KillSwitch, base.KillSwitch)))
+	p.KillSwitch = Ptr(On(over(p.KillSwitch, base.KillSwitch)) || len(p.Missing) > 0)
 	p.Leak = c.chosen(p.Leak).Over(base.Leak)
 	return p
 }
@@ -1107,6 +1180,9 @@ func (c *Config) Validate() error {
 	if err := checkSettings("global settings", c.Global); err != nil {
 		return err
 	}
+	if err := checkMissing("global settings", c.Global.Missing, false); err != nil {
+		return err
+	}
 	folders := map[string]bool{}
 	for _, f := range c.Folders {
 		if strings.TrimSpace(f.Name) == "" {
@@ -1117,6 +1193,9 @@ func (c *Config) Validate() error {
 		}
 		folders[f.Name] = true
 		if err := checkSettings(fmt.Sprintf("folder %q", f.Name), f.Settings); err != nil {
+			return err
+		}
+		if err := checkMissing(fmt.Sprintf("folder %q", f.Name), f.Missing, false); err != nil {
 			return err
 		}
 	}
@@ -1132,7 +1211,7 @@ func (c *Config) Validate() error {
 			return fmt.Errorf("folder %q is inside itself (through %q)", f.Name, chain[len(chain)-1].Name)
 		}
 	}
-	pids := map[int]bool{}
+	pids, uids := map[int]bool{}, map[string]bool{}
 	for i, own := range c.Policies {
 		where := fmt.Sprintf("policy %q", own.Name)
 		switch own.Selection {
@@ -1153,6 +1232,11 @@ func (c *Config) Validate() error {
 			return fmt.Errorf("%s: id %d is used twice", where, own.ID)
 		}
 		pids[own.ID] = true
+		// A copy made by an app that does not know uids is a new policy.
+		if uids[own.UID] {
+			c.Policies[i].UID = ""
+		}
+		uids[own.UID] = true
 		if own.Folder != "" && !folders[own.Folder] {
 			// A folder named only by its policies: an empty one.
 			c.Folders = append(c.Folders, Folder{Name: own.Folder})
@@ -1161,13 +1245,16 @@ func (c *Config) Validate() error {
 		if err := checkSettings(where, Settings{Tunnels: own.Tunnels, Leak: own.Leak}); err != nil {
 			return err
 		}
+		if err := checkMissing(where, own.Missing, true); err != nil {
+			return err
+		}
 		if err := c.checkPlaces(where, own); err != nil {
 			return err
 		}
 		p := c.Effective(own)
 		switch p.Action {
 		case "", ActionTunnel:
-			if len(p.Tunnels) == 0 && (c.Mode != ModeConnected || !c.usesRouter(&p)) {
+			if len(p.Tunnels) == 0 && len(p.Missing) == 0 && (c.Mode != ModeConnected || !c.usesRouter(&p)) {
 				if gone := lostTunnel[own.ID]; len(gone) > 0 {
 					return fmt.Errorf("the tunnel %q was deleted, but the policy %q still uses it: choose another tunnel for the policy", gone[0], own.Name)
 				}
@@ -1216,7 +1303,8 @@ func (c *Config) checkPlaces(where string, p Policy) error {
 		switch pl.Action {
 		case "", ActionTunnel, ActionDirect, ActionBlock:
 		case ActionVia:
-			if _, ok := c.SavedRouter(pl.Via); !ok {
+			_, saved := c.SavedRouter(pl.Via)
+			if _, lacks := p.MissingRouterName(pl.Via); !saved && !lacks {
 				return fmt.Errorf("%s %s: hands connections to a router that is not saved", where, at)
 			}
 		case PlaceRouterPolicy:
