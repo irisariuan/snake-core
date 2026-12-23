@@ -14,7 +14,7 @@ import (
 // API, for the apps here and for those that manage this computer:
 //
 //	GET    /v1/mitm         -> mitm.Status
-//	GET    /v1/mitm/ca      -> {"info","der","profile"}; 404: there is none
+//	GET    /v1/mitm/ca      -> {"info","der","profile","probe","probe_name"}; 404: there is none
 //	POST   /v1/mitm/ca      makes a new one -> the same
 //	DELETE /v1/mitm/passed  asks the apps that refused the certificate
 //	                        again -> mitm.Status
@@ -29,7 +29,15 @@ type MITMCA struct {
 	// configuration profile for Apple's systems.
 	DER     []byte `json:"der"`
 	Profile string `json:"profile"`
+	// Probe is a certificate for ProbeName by the authority, as a site's
+	// would be, without its key: asked whether it is good, the system says
+	// whether it trusts the authority.
+	Probe     []byte `json:"probe"`
+	ProbeName string `json:"probe_name"`
 }
+
+// mitmProbe is a name that no site has (RFC 6761, 6.4).
+const mitmProbe = "snake-check.invalid"
 
 type mitmAPI interface {
 	mitmProxy() *mitm.Proxy
@@ -73,7 +81,12 @@ func (o *Offline) mitmProxy() *mitm.Proxy {
 func mitmRoutes(mux *http.ServeMux, d mitmAPI) {
 	status := func(w http.ResponseWriter, m *mitm.Proxy) { writeJSON(w, m.Status()) }
 	authority := func(w http.ResponseWriter, ca *mitm.CA) {
-		writeJSON(w, MITMCA{Info: ca.Info(), DER: ca.DER, Profile: string(ca.MobileConfig())})
+		leaf, err := ca.Leaf(mitmProbe)
+		if err != nil {
+			fail(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		writeJSON(w, MITMCA{Info: ca.Info(), DER: ca.DER, Profile: string(ca.MobileConfig()), Probe: leaf.Certificate[0], ProbeName: mitmProbe})
 	}
 	mux.HandleFunc("GET /v1/mitm", func(w http.ResponseWriter, r *http.Request) { status(w, d.mitmProxy()) })
 	mux.HandleFunc("GET /v1/mitm/ca", func(w http.ResponseWriter, r *http.Request) {
