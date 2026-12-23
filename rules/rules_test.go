@@ -271,17 +271,17 @@ func TestIfRuleSuggestions(t *testing.T) {
 		"if:":                                   "or:( and:( not: tv.example",
 		"if:or:(a.example, t":                   "tv.example",
 		"if:a.example;":                         "then:",
-		"if:a.example;then:":                    "route: drop: drop[blockdns=1]:",
-		"if:a.example;then:d":                   "drop: drop[blockdns=1]:",
+		"if:a.example;then:":                    "route: drop: route[ drop[ drop[blockDNS=true]:",
+		"if:a.example;then:d":                   "drop: drop[ drop[blockDNS=true]:",
 		"if:a.example;then:drop[ttl=5m]:or:":    "(",
 		"if:a.example;then:route:b.example;":    "else: finally:",
 		"if:a.example;then:route:b.example;f":   "finally:",
 		"if:a.example;\nth":                     "then:",
 		"if:a.example\nth":                      "then:",
-		"if:a.example\nthen:":                   "route: drop: drop[blockdns=1]:",
+		"if:a.example\nthen:":                   "route: drop: route[ drop[ drop[blockDNS=true]:",
 		"if:a.example\nthen:route:b.example\ne": "else: tv.example",
 		"if:(a.example,\nt":                     "tv.example",
-		"if:a.example;then:route[":              "",
+		"if:a.example;then:route[":              "ttl= onlookup= share=",
 		"x.example\nth":                         "",
 	} {
 		r := Check(text, Options{Cursor: len(text), Recent: recent})
@@ -312,8 +312,8 @@ func TestIfRuleLines(t *testing.T) {
 
 func TestDropOptionSuggestions(t *testing.T) {
 	for text, want := range map[string]string{
-		"dr":                    "drop: drop[blockdns=1]:",
-		"drop[":                 "drop[blockdns=1]:",
+		"dr":                    "drop: drop[ drop[blockDNS=true]:",
+		"drop[":                 "type= blockDNS= ttl= onlookup= share=",
 		"drop[blockdns=1]:t":    "tv.example",
 		"drop[type=reject]:=tv": "tv.example",
 		"drop:t":                "tv.example",
@@ -384,6 +384,102 @@ func TestDropExpression(t *testing.T) {
 		c := Check(text, Options{Mode: ModeSites, Cursor: len(text), Recent: Recent{Names: []string{"a.example"}}}).Completion
 		if got := strings.Join(texts(c), " "); got != want {
 			t.Errorf("%q: %q, want %q", text, got, want)
+		}
+	}
+}
+
+// The options in brackets: names, values and the end, and only what the
+// rule takes. | is the cursor.
+func TestOptionSuggestions(t *testing.T) {
+	const all = "type= blockDNS= ttl= onlookup= share="
+	for text, want := range map[string]string{
+		"rou|":                                   "route: route[",
+		"ses|":                                   "session: session[",
+		"route[|":                                "ttl= onlookup= share=",
+		"Session[ |":                             "ttl= onlookup= share=",
+		"DROP[BL|":                               "blockDNS=",
+		"drop[type=|":                            "reject pretend",
+		"drop[type=p|":                           "pretend",
+		"drop[type=pretend|":                     "pretend]: pretend;",
+		"drop[type=pretend;|":                    "blockDNS= ttl= onlookup= share=",
+		"drop[type=pretend, blockdns=|":          "true false",
+		"drop[blockDNS=true|":                    "true]: true;",
+		"drop[blockDNS=true;|":                   "type=",
+		"drop[blockDNS=true;type=reject|":        "reject]:",
+		"drop[ttl=|":                             "10m 1h 24h -1",
+		"drop[ttl=10|":                           "10m 10]: 10;",
+		"drop[ttl=1|":                            "10m 1h",
+		"drop[ttl=5m;|":                          "type= onlookup= share=",
+		"drop[ttl=-1;|":                          "type= set= share=",
+		"route[ttl=-1;set=|":                     "on off toggle",
+		"route[onlookup=true;ttl=|":              "10m 1h 24h",
+		"route[blockdns=|":                       "",
+		"route[type=|":                           "",
+		"session[ttl=|":                          "10m 1h 24h",
+		"session[share=|":                        "global",
+		"drop[nonsense=|":                        "",
+		"drop[ttl=x;|":                           "",
+		"!drop[|":                                "",
+		"x.drop[|":                               "",
+		"drop:re:^[|":                            "",
+		"x.example # drop[|":                     "",
+		"x.example\ndrop[|\ny.example":           all,
+		"if:a.example;then:drop[ttl=-1;|":        "type= set= share=",
+		"if:a.example\nthen:drop[|":              all,
+		"if:a.example;then:\ndrop[|":             all,
+		"if:a.example;then:session[|":            "",
+		"if:(a.example,\ndrop[|":                 "",
+		"if:drop[|":                              "",
+		"if:a.example;then:route:b.c\ndrop[|":    all,
+		"app[tag=x]:drop[|":                      "type= blockDNS=",
+		"app[tag=x]:route[|":                     "",
+		"app[tag=x]:r|":                          "re:",
+		"app:(name:x):drop[type=pretend|":        "pretend]: pretend;",
+		"drop[|]:asn:13335":                      "type=",
+		"drop[|]:CIDR:192.0.2.0/24":              "type=",
+		"drop[|]:example.com":                    all,
+		"drop[|;ttl=5m]:example.com":             "type= onlookup= share=",
+		"drop[type=|]:example.com":               "reject pretend",
+		"drop[type=reject|]:example.com":         "reject;",
+		"drop[type=re|ject]:example.com":         "",
+		"drop[ttl=🐍;|":                           "",
+		"# 🐍\ndrop[type=|":                       "reject pretend",
+		"drop[type=pretend]:|":                   "or:( and:( not:",
+		"route[ttl=10m]:|":                       "or:( and:( not:",
+		"if:a.example;then:route[ttl=10m]:a.b;|": "else: finally:",
+	} {
+		at := strings.IndexByte(text, '|')
+		before := text[:at]
+		c := Check(before+text[at+1:], Options{Mode: ModeSites, Cursor: u16(before)}).Completion
+		got := ""
+		if c != nil {
+			got = strings.Join(texts(c), " ")
+		}
+		if got != want {
+			t.Errorf("%q: %q, want %q", text, got, want)
+		}
+		if c != nil && len(c.Items) > 0 && (c.Start > c.End || c.End != u16(before)) {
+			t.Errorf("%q: %+v", text, c)
+		}
+	}
+	// On a phone apps and sites are in one box.
+	if c := Check("app[tag=x]:/x\ndrop[ty", Options{Cursor: 21}).Completion; strings.Join(texts(c), "") != "type=" || c.Start != 19 {
+		t.Errorf("%+v", c)
+	}
+}
+
+// Every option and value the table offers is one the parser knows.
+func TestOptionTable(t *testing.T) {
+	r := optionRule{word: "drop", target: "example.com"}
+	for _, o := range ruleOptions {
+		for _, v := range o.values {
+			opts := o.name + "=" + v.Text
+			if o.name == "set" {
+				opts += ";ttl=-1"
+			}
+			if !r.takes(opts) {
+				t.Errorf("%s is refused", opts)
+			}
 		}
 	}
 }
