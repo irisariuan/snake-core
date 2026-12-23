@@ -499,9 +499,11 @@ func (t *steps) decide(s *Sessions, policy int, f Flow, list []match.Step) (rule
 	if f.Opening {
 		why = whenOpened
 	}
-	s.mu.Lock()
-	rule, what, drop = t.locked(s, policy, f, t.actions(s, f, list), list, why)
-	s.mu.Unlock()
+	func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		rule, what, drop = t.locked(s, policy, f, t.actions(s, f, list), list, why)
+	}()
 	if f.Opening {
 		s.changed()
 	}

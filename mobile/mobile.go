@@ -15,10 +15,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/http/httptest"
 	"net/netip"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -116,10 +118,37 @@ func (c *Core) Call(method, path string, body []byte) *Response {
 		h = c.d.Handler()
 	}
 	c.mu.Unlock()
-	req := httptest.NewRequest(method, path, bytes.NewReader(body))
+	return c.serve(h, method, path, body)
+}
+
+// serve answers one request. A handler that panics fails that request
+// only, as in net/http's server on computers: this process holds the VPN.
+func (c *Core) serve(h http.Handler, method, path string, body []byte) (resp *Response) {
+	defer func() {
+		if recover() != nil {
+			// Where, not what: what was typed or visited stays out of the log.
+			c.log.Logf("a request failed, a mistake in Snake: %s", panicked())
+			resp = &Response{Status: http.StatusInternalServerError, Body: []byte(`{"error":"something went wrong in Snake: see its log"}`)}
+		}
+	}()
 	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, req)
+	h.ServeHTTP(rec, httptest.NewRequest(method, path, bytes.NewReader(body)))
 	return &Response{Status: rec.Code, Body: rec.Body.Bytes()}
+}
+
+// panicked names the functions that a deferred function's panic came
+// through, the innermost first.
+func panicked() string {
+	pc := make([]uintptr, 32)
+	frames := runtime.CallersFrames(pc[:runtime.Callers(3, pc)])
+	var out []string
+	for more := true; more && len(out) < 6; {
+		var f runtime.Frame
+		if f, more = frames.Next(); f.Function != "" && !strings.HasPrefix(f.Function, "runtime.") {
+			out = append(out, fmt.Sprintf("%s:%d", filepath.Base(f.Function), f.Line))
+		}
+	}
+	return strings.Join(out, ", ")
 }
 
 // Running reports whether the core is routing.

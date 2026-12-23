@@ -205,15 +205,17 @@ func (d *Daemon) SetControl(on bool, port int) error {
 	if port == pair.Port {
 		return fmt.Errorf("port %d is where devices pair: choose another", port)
 	}
-	d.ctlMu.Lock()
-	err := d.changeControl(func(c *control.Config) error {
-		if port == control.DefaultPort {
-			port = 0
-		}
-		c.On, c.Port = on, port
-		return nil
-	})
-	d.ctlMu.Unlock()
+	err := func() error {
+		d.ctlMu.Lock()
+		defer d.ctlMu.Unlock()
+		return d.changeControl(func(c *control.Config) error {
+			if port == control.DefaultPort {
+				port = 0
+			}
+			c.On, c.Port = on, port
+			return nil
+		})
+	}()
 	if !on && err == nil {
 		d.stopPairing(pair.Control) // waits for addController, which takes ctlMu
 	}

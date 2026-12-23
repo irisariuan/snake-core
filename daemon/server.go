@@ -255,13 +255,22 @@ func (d *Daemon) SetServer(c *config.Server, sent SentParts, revision string) er
 	if c == nil {
 		return errors.New("no server configuration")
 	}
+	off, err := d.replaceServer(c, sent, revision)
+	if off {
+		d.stopPairing(pair.Tunnel) // waits for addPaired, which takes srvMu
+	}
+	return err
+}
+
+// replaceServer is SetServer up to where the server is off.
+func (d *Daemon) replaceServer(c *config.Server, sent SentParts, revision string) (off bool, err error) {
 	d.srvMu.Lock()
+	defer d.srvMu.Unlock()
 	d.mu.Lock()
 	old, now := d.srvConf, d.serverRevision()
 	d.mu.Unlock()
 	if revision != "" && revision != now {
-		d.srvMu.Unlock()
-		return errServerChanged
+		return false, errServerChanged
 	}
 	if old == nil {
 		old = &config.Server{}
@@ -280,15 +289,10 @@ func (d *Daemon) SetServer(c *config.Server, sent SentParts, revision string) er
 	c.WireGuard.LastAddress = old.WireGuard.LastAddress
 	c.OpenVPN.Clients = slices.Clone(old.OpenVPN.Clients)
 	c.OpenVPN.Revoked = slices.Clone(old.OpenVPN.Revoked)
-	err := d.setServerLocked(c)
+	err = d.setServerLocked(c)
 	// No device can be added to a server that is off, also when another
 	// part had trouble after that was saved.
-	off := !c.On && (err == nil || d.saved(c))
-	d.srvMu.Unlock()
-	if off {
-		d.stopPairing(pair.Tunnel) // waits for addPaired, which takes srvMu
-	}
-	return err
+	return !c.On && (err == nil || d.saved(c)), err
 }
 
 // setServerLocked is SetServer with d.srvMu held.
