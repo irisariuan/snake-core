@@ -376,7 +376,7 @@ func (r *listReader) dropLines(lines []string, i int) (n int, ends bool) {
 func closing(lines []string) []int {
 	depth := make([]int, len(lines)+1) // before each line
 	for i, l := range lines {
-		depth[i+1] = depth[i] + match.Parens(match.StripComment(l))
+		depth[i+1] = depth[i] + match.Parens(l)
 	}
 	out := make([]int, len(lines))
 	var ends []int // lines below, nearest last, each less deep than those before it
