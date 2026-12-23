@@ -37,6 +37,7 @@ Two modes:
 ([snake](https://github.com/irisariuan/snake)) uses too, so that one fix
 serves both. The router pins a commit of it; a change there reaches routers
 when that pin moves. It must not import the rest of snake-core.
+Each folder is one feature: a program takes those it needs.
 
 | Package | What it does |
 |---|---|
@@ -46,6 +47,8 @@ when that pin moves. It must not import the rest of snake-core.
 | `shared/mitm` | Parts of HTTPS interception: certificate authority, ECH lookup, relay as bytes or HTTP |
 | `shared/asn` | The address ranges of a network number (`asn:` rules) |
 | `shared/wgconf` | WireGuard configuration files |
+| `shared/snakeyconf` | A snakey tunnel as a device keeps it: its settings, server invites, and what a dial needs |
+| `shared/snakeypair` | Pairing by icons, both sides: join a server that waits, or wait for a device |
 | `shared/follow` | How a device takes over a router's policies: the messages, and how they are signed and encrypted |
 
 For `asn:` rules the helper downloads the network's

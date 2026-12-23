@@ -22,6 +22,7 @@ import (
 	"github.com/irisariuan/snake-core/engine"
 	"github.com/irisariuan/snake-core/router"
 	"github.com/irisariuan/snake-core/rules"
+	"github.com/irisariuan/snake-core/shared/snakeypair"
 	"github.com/irisariuan/snake-core/snakey"
 )
 
@@ -70,10 +71,10 @@ func (d *Daemon) Handler() http.Handler {
 type serverAPI interface {
 	Server() ServerView
 	SetServer(c *config.Server, sent SentParts, revision string) error
-	PairWait(name string, enter bool) (snakey.PairStatus, error)
-	PairStatus(id string) (snakey.PairStatus, error)
-	PairAnswer(id string, match bool) (snakey.PairStatus, error)
-	PairCancel(id string) (snakey.PairStatus, error)
+	PairWait(name string, enter bool) (snakeypair.Status, error)
+	PairStatus(id string) (snakeypair.Status, error)
+	PairAnswer(id string, match bool) (snakeypair.Status, error)
+	PairCancel(id string) (snakeypair.Status, error)
 	OpenVPNAddClient(name, host string) (string, error)
 	OpenVPNRemoveClient(name string) error
 	WireGuardAddClient(name, host string) (string, error)
@@ -336,20 +337,20 @@ func handler(d api) http.Handler {
 	// in progress lives in pairings, not in this handler: phones build a
 	// handler per call (mobile.Core.Call), so join and answer meet there.
 	mux.HandleFunc("GET /v1/snakey/pair/nearby", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, snakey.FindNearby(r.Context(), 2*time.Second))
+		writeJSON(w, snakeypair.FindNearby(r.Context(), 2*time.Second))
 	})
 	mux.HandleFunc("POST /v1/snakey/pair/join", func(w http.ResponseWriter, r *http.Request) {
 		var dial func(context.Context, string) (net.Conn, error)
 		if pd, ok := d.(pairDialer); ok {
 			dial = pd.pairDial
 		}
-		joinPairing(w, r, &pairings, func(ctx context.Context, where string, o snakey.JoinOptions) (*snakey.Joining, error) {
+		joinPairing(w, r, &pairings, func(ctx context.Context, where string, o snakeypair.JoinOptions) (*snakeypair.Joining, error) {
 			o.Dial = dial
-			return snakey.Join(ctx, where, o)
+			return snakeypair.Join(ctx, where, o)
 		})
 	})
 	mux.HandleFunc("POST /v1/snakey/pair/join/{id}/answer", func(w http.ResponseWriter, r *http.Request) {
-		var q snakey.Verdict
+		var q snakeypair.Verdict
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<12)).Decode(&q); err != nil {
 			fail(w, http.StatusBadRequest, err.Error())
 			return
@@ -568,7 +569,7 @@ func handler(d api) http.Handler {
 
 // joinPairing joins a side that waits for a device and keeps the pairing
 // in store until it is answered.
-func joinPairing(w http.ResponseWriter, r *http.Request, store *joinStore, join func(ctx context.Context, where string, o snakey.JoinOptions) (*snakey.Joining, error)) {
+func joinPairing(w http.ResponseWriter, r *http.Request, store *joinStore, join func(ctx context.Context, where string, o snakeypair.JoinOptions) (*snakeypair.Joining, error)) {
 	var q struct {
 		Where, Name string
 		Enter       bool
@@ -580,7 +581,7 @@ func joinPairing(w http.ResponseWriter, r *http.Request, store *joinStore, join 
 	// use up the other side's one chance with nobody left to answer.
 	ctx, cancel := context.WithTimeout(r.Context(), pairJoinWait)
 	defer cancel()
-	j, err := join(ctx, q.Where, snakey.JoinOptions{Name: q.Name, Enter: q.Enter})
+	j, err := join(ctx, q.Where, snakeypair.JoinOptions{Name: q.Name, Enter: q.Enter})
 	if err != nil {
 		fail(w, http.StatusBadRequest, err.Error())
 		return
@@ -603,8 +604,8 @@ func joinPairing(w http.ResponseWriter, r *http.Request, store *joinStore, join 
 }
 
 // pairRoutes adds the calls of a wait for a device under path.
-func pairRoutes(mux *http.ServeMux, path string, wait func(name string, enter bool) (snakey.PairStatus, error), status func(string) (snakey.PairStatus, error), answer func(string, bool) (snakey.PairStatus, error), cancel func(string) (snakey.PairStatus, error)) {
-	out := func(w http.ResponseWriter, st snakey.PairStatus, err error) {
+func pairRoutes(mux *http.ServeMux, path string, wait func(name string, enter bool) (snakeypair.Status, error), status func(string) (snakeypair.Status, error), answer func(string, bool) (snakeypair.Status, error), cancel func(string) (snakeypair.Status, error)) {
+	out := func(w http.ResponseWriter, st snakeypair.Status, err error) {
 		switch {
 		case errors.Is(err, errNoPairing):
 			fail(w, http.StatusNotFound, err.Error())

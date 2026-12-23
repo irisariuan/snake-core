@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/irisariuan/snake-core/shared/snakeyconf"
 	"github.com/irisariuan/snake-core/snakey/snakeytest"
 	"github.com/irisariuan/snakey-protocol/snakey/auth"
 	"github.com/irisariuan/snakey-protocol/snakey/pass"
@@ -234,8 +235,8 @@ func TestImportRefusesBadInvites(t *testing.T) {
 	for name, line := range map[string]string{
 		"not an invite": "hello",
 		"cut short":     s.Invite[:len(s.Invite)-9],
-		"empty":         invitePrefix + base64.RawURLEncoding.EncodeToString([]byte(`{"v":1}`)),
-		"newer version": invitePrefix + base64.RawURLEncoding.EncodeToString([]byte(`{"v":2}`)),
+		"empty":         snakeyconf.InvitePrefix + base64.RawURLEncoding.EncodeToString([]byte(`{"v":1}`)),
+		"newer version": snakeyconf.InvitePrefix + base64.RawURLEncoding.EncodeToString([]byte(`{"v":2}`)),
 	} {
 		if _, err := Import(line, "macbook"); err == nil {
 			t.Errorf("%s: accepted", name)
@@ -287,7 +288,7 @@ func TestProtocolChoice(t *testing.T) {
 		t.Fatalf("cobra: %+v", c.Cobra)
 	}
 	for name, want := range map[string]string{"viper": "Viper", "boa": "Boa", "mamba": "Mamba", "quic": "Viper", "ws": "Boa", "cobra": "Cobra"} {
-		if got := ProtocolName(name); got != want {
+		if got := snakeyconf.ProtocolName(name); got != want {
 			t.Errorf("ProtocolName(%s) = %s, want %s", name, got, want)
 		}
 	}

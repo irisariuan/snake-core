@@ -1,6 +1,7 @@
-package snakey
+package snakeypair
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -26,25 +27,25 @@ import (
 // is added and gets the invite. A device of an older version shows icons
 // to compare instead, which the person here has to choose.
 
-// PairWait is how long a server waits for a device.
-const PairWait = 10 * time.Minute
+// MaxWait is how long a server waits for a device.
+const MaxWait = 10 * time.Minute
 
 // Pairing states (Waiting).
 const (
-	PairWaiting  = "waiting"  // no device yet
-	PairIcons    = "icons"    // icons to compare shown, waiting for the person here
-	PairOther    = "other"    // compared here, waiting for the device
-	PairDone     = "done"     // paired
-	PairFailed   = "failed"   // stopped; Error says why
-	PairCanceled = "canceled" // stopped by the person
+	StateWaiting  = "waiting"  // no device yet
+	StateIcons    = "icons"    // icons to compare shown, waiting for the person here
+	StateOther    = "other"    // compared here, waiting for the device
+	StateDone     = "done"     // paired
+	StateFailed   = "failed"   // stopped; Error says why
+	StateCanceled = "canceled" // stopped by the person
 )
 
-// PairStatus is what the apps show while the server waits.
-type PairStatus struct {
+// Status is what the apps show while the server waits.
+type Status struct {
 	ID    string `json:"id"`
 	State string `json:"state"`
 	// Enter is the icons to enter on the device (WaitOptions.Enter).
-	Enter []PairIcon `json:"enter,omitempty"`
+	Enter []Icon `json:"enter,omitempty"`
 	// Older is a connected device of an older version, while waiting:
 	// the person may compare its icons and Answer.
 	Older *OlderDevice `json:"older,omitempty"`
@@ -52,14 +53,15 @@ type PairStatus struct {
 	// take any more: a new one can.
 	OlderRefused bool `json:"older_refused,omitempty"`
 	// Icons are the icons to compare (without Enter).
-	Icons []PairIcon `json:"icons,omitempty"`
+	Icons []Icon `json:"icons,omitempty"`
 	// From is where the device connected from.
 	From string `json:"from,omitempty"`
-	// Device is the name the device was added under (done).
+	// Device is the name the device was added under (done, or failed
+	// when it stayed without its invite: AddDevice).
 	Device string `json:"device,omitempty"`
 	Error  string `json:"error,omitempty"`
 	// Addresses are where devices reach this computer, QR the text of
-	// the QR code to show (PairPrefix and the addresses).
+	// the QR code to show (Prefix and the addresses).
 	Addresses []string `json:"addresses,omitempty"`
 	QR        string   `json:"qr,omitempty"`
 	// Nearby says whether devices on the network can list the server.
@@ -70,14 +72,15 @@ type PairStatus struct {
 
 // OlderDevice is a device that cannot take the icons to enter.
 type OlderDevice struct {
-	From  string     `json:"from"`
-	Icons []PairIcon `json:"icons"`
+	From  string `json:"from"`
+	Icons []Icon `json:"icons"`
 }
 
-func pairIcons(ns pair.Icons) []PairIcon {
-	out := make([]PairIcon, 0, len(ns))
+// IconsOf gives icon numbers their names.
+func IconsOf(ns pair.Icons) []Icon {
+	out := make([]Icon, 0, len(ns))
 	for _, n := range ns {
-		out = append(out, PairIcon{N: n, Name: pair.IconName(n)})
+		out = append(out, Icon{N: n, Name: pair.IconName(n)})
 	}
 	return out
 }
@@ -85,20 +88,23 @@ func pairIcons(ns pair.Icons) []PairIcon {
 // AddDevice adds a paired device to the server; at is the address the
 // device reached this computer at. It returns the name the device was
 // added under, the invite to hand it, and undo, which removes it again
-// (the device went away before it got the invite).
+// (the device went away before it got the invite); nil keeps the device,
+// and the state then names it.
 type AddDevice func(d pair.Device, at string) (name, invite string, undo func(), err error)
 
-// pairFinish is how long handing over the invite may take.
-const pairFinish = 30 * time.Second
+// finishWait is how long handing over the invite may take.
+const finishWait = 30 * time.Second
 
 // Waiting is the server waiting for one device.
 type Waiting struct {
 	mu     sync.Mutex
-	st     PairStatus // while an older device waits, see Status
-	adding bool       // the device is being added: Cancel waits for the outcome
+	st     Status // while an older device waits, see Status
+	adding bool   // the device is being added: Cancel waits for the outcome
 	ann    *pair.Announcer
 	wait   *pair.Waiter
 	add    AddDevice
+	self   string
+	addr   net.Addr
 	ctx    context.Context
 	cancel context.CancelFunc
 	done   chan struct{}
@@ -119,7 +125,10 @@ type WaitOptions struct {
 	Control func(network, address string, c syscall.RawConn) error
 	// Allow says which addresses devices may connect from (nil: any).
 	Allow func(netip.Addr) bool
-	// Enter says that the person sees PairStatus.Enter and can enter the
+	// Self is what this side is called in messages to the device
+	// ("" : server).
+	Self string
+	// Enter says that the person sees Status.Enter and can enter the
 	// icons on the device. Without it (an app from before that) every
 	// device compares icons.
 	Enter bool
@@ -146,11 +155,11 @@ func WaitForDevice(o WaitOptions, add AddDevice) (*Waiting, error) {
 	for _, a := range o.Addrs {
 		shown = append(shown, net.JoinHostPort(a, port))
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), PairWait)
+	ctx, cancel := context.WithTimeout(context.Background(), MaxWait)
 	id := make([]byte, 8)
 	rand.Read(id)
-	w := &Waiting{add: add, ctx: ctx, cancel: cancel, done: make(chan struct{})}
-	w.st = PairStatus{ID: hex.EncodeToString(id), State: PairWaiting, Addresses: shown, Until: time.Now().Add(PairWait).UnixMilli()}
+	w := &Waiting{addr: ln.Addr(), add: add, self: cmp.Or(o.Self, "server"), ctx: ctx, cancel: cancel, done: make(chan struct{})}
+	w.st = Status{ID: hex.EncodeToString(id), State: StateWaiting, Addresses: shown, Until: time.Now().Add(MaxWait).UnixMilli()}
 	if len(shown) > 0 {
 		w.st.QR = prefixOf(o.Kind) + strings.Join(shown, ",")
 	}
@@ -162,7 +171,7 @@ func WaitForDevice(o WaitOptions, add AddDevice) (*Waiting, error) {
 	var code *pair.Code
 	if o.Enter {
 		code = pair.NewCode()
-		w.st.Enter = pairIcons(code.Icons())
+		w.st.Enter = IconsOf(code.Icons())
 	}
 	w.wait = o.Kind.Wait(ctx, ln, pair.WaitOptions{Code: code, Allow: o.Allow})
 	go w.run()
@@ -170,23 +179,23 @@ func WaitForDevice(o WaitOptions, add AddDevice) (*Waiting, error) {
 }
 
 // Status is the current state.
-func (w *Waiting) Status() PairStatus {
+func (w *Waiting) Status() Status {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	st := w.st
-	if st.State == PairWaiting {
+	if st.State == StateWaiting {
 		st.OlderRefused = w.wait.TurnedAway()
 		if o := w.wait.Older(); o != nil && len(st.Enter) > 0 {
-			st.Older = &OlderDevice{From: o.From.String(), Icons: pairIcons(o.Icons)}
+			st.Older = &OlderDevice{From: o.From.String(), Icons: IconsOf(o.Icons)}
 		} else if o != nil {
-			st.State, st.From, st.Icons = PairIcons, o.From.String(), pairIcons(o.Icons)
+			st.State, st.From, st.Icons = StateIcons, o.From.String(), IconsOf(o.Icons)
 		}
 	}
 	st.Addresses = append([]string(nil), w.st.Addresses...)
 	return st
 }
 
-func (w *Waiting) set(f func(s *PairStatus)) {
+func (w *Waiting) set(f func(s *Status)) {
 	w.mu.Lock()
 	f(&w.st)
 	w.mu.Unlock()
@@ -194,9 +203,9 @@ func (w *Waiting) set(f func(s *PairStatus)) {
 
 // fail ends the wait with state and msg, unless it has already ended.
 func (w *Waiting) fail(state, msg string) {
-	w.set(func(s *PairStatus) {
+	w.set(func(s *Status) {
 		switch s.State {
-		case PairDone, PairFailed, PairCanceled:
+		case StateDone, StateFailed, StateCanceled:
 			return
 		}
 		s.State, s.Error = state, msg
@@ -206,7 +215,7 @@ func (w *Waiting) fail(state, msg string) {
 // Answer passes the person's verdict on the icons of an older device.
 func (w *Waiting) Answer(match bool) error {
 	w.mu.Lock()
-	if w.st.State != PairWaiting {
+	if w.st.State != StateWaiting {
 		w.mu.Unlock()
 		return errors.New("no icons to confirm")
 	}
@@ -216,27 +225,30 @@ func (w *Waiting) Answer(match bool) error {
 	if err := w.wait.Compare(match); err != nil {
 		return err
 	}
-	w.set(func(s *PairStatus) {
-		if match && o != nil && s.State == PairWaiting {
-			s.State, s.From, s.Icons = PairOther, o.From.String(), pairIcons(o.Icons)
+	w.set(func(s *Status) {
+		if match && o != nil && s.State == StateWaiting {
+			s.State, s.From, s.Icons = StateOther, o.From.String(), IconsOf(o.Icons)
 		}
 	})
 	return nil
 }
 
+// Addr is where it waits.
+func (w *Waiting) Addr() net.Addr { return w.addr }
+
 // Cancel stops waiting. A device already being added is added (and the
 // state says so).
-func (w *Waiting) Cancel() { w.stop(PairCanceled, "") }
+func (w *Waiting) Cancel() { w.stop(StateCanceled, "") }
 
 // Stop ends the wait as failed, for why.
-func (w *Waiting) Stop(why string) { w.stop(PairFailed, why) }
+func (w *Waiting) Stop(why string) { w.stop(StateFailed, why) }
 
 func (w *Waiting) stop(state, msg string) {
 	w.mu.Lock()
 	adding := w.adding
 	if !adding {
 		switch w.st.State {
-		case PairDone, PairFailed, PairCanceled:
+		case StateDone, StateFailed, StateCanceled:
 		default:
 			w.st.State, w.st.Error = state, msg
 		}
@@ -250,7 +262,7 @@ func (w *Waiting) stop(state, msg string) {
 // Active reports whether the server still waits or pairs.
 func (w *Waiting) Active() bool {
 	switch w.Status().State {
-	case PairWaiting, PairIcons, PairOther:
+	case StateWaiting, StateIcons, StateOther:
 		return true
 	}
 	return false
@@ -269,20 +281,20 @@ func (w *Waiting) run() {
 	}
 	switch {
 	case errors.Is(r.Err, context.DeadlineExceeded):
-		if w.Status().State == PairOther {
-			w.fail(PairFailed, "the device did not confirm in time")
+		if w.Status().State == StateOther {
+			w.fail(StateFailed, "the device did not confirm in time")
 			return
 		}
-		w.fail(PairFailed, "no device was paired within 10 minutes")
+		w.fail(StateFailed, "no device was paired within 10 minutes")
 		return
 	case errors.Is(r.Err, context.Canceled):
-		w.fail(PairCanceled, "")
+		w.fail(StateCanceled, "")
 		return
 	case errors.Is(r.Err, pair.ErrWrongIcons):
-		w.fail(PairFailed, "a device sent wrong icons, by mistake or as a guess: start again for new ones")
+		w.fail(StateFailed, "a device sent wrong icons, by mistake or as a guess: start again for new ones")
 		return
 	case r.Err != nil:
-		w.fail(PairFailed, r.Err.Error())
+		w.fail(StateFailed, r.Err.Error())
 		return
 	}
 	w.pair(r.Session, r.Device)
@@ -291,10 +303,10 @@ func (w *Waiting) run() {
 // pair adds the device and hands it the invite.
 func (w *Waiting) pair(s *pair.Session, d pair.Device) {
 	defer s.Close()
-	s.SetDeadline(time.Now().Add(pairFinish))
+	s.SetDeadline(time.Now().Add(finishWait))
 	if !auth.ValidPin(d.Pin) {
 		s.Send(pair.Message{Type: pair.NoMatch, Error: "bad pin"})
-		w.fail(PairFailed, "the device sent a bad pin")
+		w.fail(StateFailed, "the device sent a bad pin")
 		return
 	}
 	if d.MambaKey != "" {
@@ -305,7 +317,7 @@ func (w *Waiting) pair(s *pair.Session, d pair.Device) {
 	// From here a cancel no longer stops it: the outcome is reported.
 	w.mu.Lock()
 	switch w.st.State {
-	case PairFailed, PairCanceled:
+	case StateFailed, StateCanceled:
 		w.mu.Unlock()
 		return
 	}
@@ -314,17 +326,21 @@ func (w *Waiting) pair(s *pair.Session, d pair.Device) {
 	at, _, _ := net.SplitHostPort(s.LocalAddr().String())
 	name, invite, undo, err := w.add(d, at)
 	if err != nil {
-		s.Send(pair.Message{Type: pair.NoMatch, Error: "the server could not add the device: " + err.Error()})
-		w.finish(PairFailed, "", "could not add the device: "+err.Error())
+		s.Send(pair.Message{Type: pair.NoMatch, Error: "the " + w.self + " could not add the device: " + err.Error()})
+		w.finish(StateFailed, "", "could not add the device: "+err.Error())
 		return
 	}
-	s.SetDeadline(time.Now().Add(pairFinish)) // adding may have taken a while
+	s.SetDeadline(time.Now().Add(finishWait)) // adding may have taken a while
 	if err := s.Send(pair.Message{Type: pair.Match, Name: name, Invite: invite}); err != nil {
+		if undo == nil {
+			w.finish(StateFailed, name, name+" was added, but went away before it got the invite: give it the invite by hand, or remove it and pair again")
+			return
+		}
 		undo()
-		w.finish(PairFailed, "", "the device went away before it got the invite: nothing was added")
+		w.finish(StateFailed, "", "the device went away before it got the invite: nothing was added")
 		return
 	}
-	w.finish(PairDone, name, "")
+	w.finish(StateDone, name, "")
 }
 
 func (w *Waiting) finish(state, device, msg string) {

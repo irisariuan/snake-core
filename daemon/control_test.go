@@ -23,7 +23,7 @@ import (
 	"github.com/irisariuan/snake-core/config"
 	"github.com/irisariuan/snake-core/control"
 	"github.com/irisariuan/snake-core/engine"
-	"github.com/irisariuan/snake-core/snakey"
+	"github.com/irisariuan/snake-core/shared/snakeypair"
 	"github.com/irisariuan/snakey-protocol/snakey/auth"
 	"github.com/irisariuan/snakey-protocol/snakey/pair"
 )
@@ -107,9 +107,9 @@ func TestControlByPairedDevice(t *testing.T) {
 
 	// Pair: the device's side is the protocol's own.
 	code, b = call("POST", "/v1/control/pair", "{}")
-	var st snakey.PairStatus
+	var st snakeypair.Status
 	json.Unmarshal([]byte(b), &st)
-	if code != http.StatusOK || !strings.HasPrefix(st.QR, snakey.ControlPrefix) && len(st.Addresses) > 0 {
+	if code != http.StatusOK || !strings.HasPrefix(st.QR, snakeypair.ControlPrefix) && len(st.Addresses) > 0 {
 		t.Fatalf("pair: %d %s", code, b)
 	}
 	// It is no business of the calls a controller may make.
@@ -134,7 +134,7 @@ func TestControlByPairedDevice(t *testing.T) {
 		t.Fatal(err)
 	}
 	id, _ := tls.X509KeyPair(cert, key)
-	for end := time.Now().Add(10 * time.Second); st.State != snakey.PairIcons; time.Sleep(10 * time.Millisecond) {
+	for end := time.Now().Add(10 * time.Second); st.State != snakeypair.StateIcons; time.Sleep(10 * time.Millisecond) {
 		_, b := call("GET", "/v1/control/pair", "")
 		json.Unmarshal([]byte(b), &st)
 		if time.Now().After(end) {
@@ -360,16 +360,16 @@ func TestManageAnotherComputer(t *testing.T) {
 	if code, b := call("POST", "/v1/computers/pair", `{"where":"snakey-pair:127.0.0.1","name":"Tablet"}`); code != http.StatusBadRequest || !strings.Contains(b, "not for managing") {
 		t.Errorf("a server's code: %d %s", code, b)
 	}
-	var st snakey.PairStatus
+	var st snakeypair.Status
 	_, b := farCall("POST", "/v1/control/pair", `{"enter":true}`)
 	json.Unmarshal([]byte(b), &st)
 	code, b := call("POST", "/v1/computers/pair", `{"where":"snake-control:`+far.pairListen+`","name":"Tablet","enter":true}`)
-	var j snakey.Joining
+	var j snakeypair.Joining
 	json.Unmarshal([]byte(b), &j)
 	if code != http.StatusOK || !j.Enter || len(st.Enter) != 7 {
 		t.Fatalf("join: %d %s", code, b)
 	}
-	var enter snakey.Verdict
+	var enter snakeypair.Verdict
 	for _, i := range st.Enter {
 		enter.Icons = append(enter.Icons, i.N)
 	}
@@ -570,7 +570,7 @@ func TestJoinSilentComputer(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 	defer cancel()
 	began := time.Now()
-	if _, err := snakey.JoinControl(ctx, ln.Addr().String(), snakey.JoinOptions{Name: "me"}); err == nil || time.Since(began) > 5*time.Second {
+	if _, err := snakeypair.JoinControl(ctx, ln.Addr().String(), snakeypair.JoinOptions{Name: "me"}); err == nil || time.Since(began) > 5*time.Second {
 		t.Errorf("%v after %v", err, time.Since(began))
 	}
 }

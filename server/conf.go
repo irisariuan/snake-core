@@ -4,7 +4,6 @@ import (
 	"crypto/rand"
 	"crypto/tls"
 	"encoding/base64"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"github.com/irisariuan/snake-core/platform"
@@ -21,6 +20,7 @@ import (
 	"github.com/irisariuan/snakey-protocol/snakey/tunnel"
 
 	"github.com/irisariuan/snake-core/config"
+	"github.com/irisariuan/snake-core/shared/snakeyconf"
 )
 
 // Fill completes a server that is switched on: it makes the keys it
@@ -331,7 +331,7 @@ func Invite(c *config.Server, host string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	inv := invite{Version: 1, ServerPin: pin}
+	inv := snakeyconf.Invite{Version: 1, ServerPin: pin}
 	inv.Endpoints.Order = []string{}
 	if host == "" && (c.MambaPort != 0 || c.CobraPort != 0 || !c.NoViper || c.WS) {
 		inv.Endpoints.Partial = true
@@ -367,30 +367,5 @@ func Invite(c *config.Server, host string) (string, error) {
 		inv.Endpoints.PinOuter = true
 		inv.Endpoints.Order = append(inv.Endpoints.Order, "ws")
 	}
-	raw, _ := json.Marshal(inv)
-	return invitePrefix + base64.RawURLEncoding.EncodeToString(raw), nil
-}
-
-// invitePrefix and invite are the invite format of the snakey program
-// and the router (snakey-protocol cmd/snakey/setup.go, snake
-// internal/snakey/conf.go); package snakey of this module reads it.
-const invitePrefix = "snakey-invite:"
-
-type invite struct {
-	Version   int    `json:"v"`
-	ServerPin string `json:"server_pin"`
-	KnockKey  string `json:"knock_key,omitempty"`
-	MambaKey  string `json:"mamba_key,omitempty"`
-	Endpoints struct {
-		QUICAddr  string   `json:"quic_addr,omitempty"`
-		MambaAddr string   `json:"mamba_addr,omitempty"`
-		CobraAddr string   `json:"cobra_addr,omitempty"`
-		KraitMeet string   `json:"krait_meet,omitempty"`
-		KraitRoom string   `json:"krait_room,omitempty"`
-		KraitSTUN []string `json:"krait_stun,omitempty"`
-		WSURL     string   `json:"ws_url,omitempty"`
-		PinOuter  bool     `json:"pin_outer,omitempty"`
-		Partial   bool     `json:"partial,omitempty"`
-		Order     []string `json:"order"`
-	} `json:"endpoints"`
+	return inv.String(), nil
 }

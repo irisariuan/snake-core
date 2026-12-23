@@ -12,7 +12,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/irisariuan/snake-core/snakey"
+	"github.com/irisariuan/snake-core/shared/snakeypair"
 )
 
 // pairJoinWait bounds one join call (all of the server's addresses
@@ -23,7 +23,7 @@ const pairJoinWait = 25 * time.Second
 // as the server waits: icons to compare, and icons to enter.
 var (
 	pairForget      = 5 * time.Minute
-	pairForgetEnter = snakey.PairWait
+	pairForgetEnter = snakeypair.MaxWait
 )
 
 // pairAddrWait caps one address when a name has more to try.
@@ -35,12 +35,12 @@ var pairings joinStore
 
 type joinStore struct {
 	mu sync.Mutex
-	j  *snakey.Joining
+	j  *snakeypair.Joining
 }
 
 // put keeps j, cancels the pairing it replaces, and drops j (closing its
 // connection) if nobody answers in time.
-func (s *joinStore) put(j *snakey.Joining) {
+func (s *joinStore) put(j *snakeypair.Joining) {
 	s.mu.Lock()
 	old := s.j
 	s.j = j
@@ -60,7 +60,7 @@ func (s *joinStore) put(j *snakey.Joining) {
 }
 
 // take hands out the pairing with this id once, or nil.
-func (s *joinStore) take(id string) *snakey.Joining {
+func (s *joinStore) take(id string) *snakeypair.Joining {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.j == nil || s.j.ID != id {
