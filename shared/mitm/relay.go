@@ -24,8 +24,8 @@ type Watched struct {
 }
 
 // Watch returns c watched. Run the TLS to the site on one: without it, Relay
-// and HTTP take an answer that was cut off for a whole one, and do not tell
-// the app when the site ends an idle connection.
+// and HTTP take an answer that was cut off for a whole one, and HTTP does not
+// tell the app when the site ends an idle connection.
 func Watch(c net.Conn) *Watched { return &Watched{Conn: c} }
 
 // Cut reports whether reading ended below TLS.
@@ -69,8 +69,7 @@ var bufs = sync.Pool{New: func() any { b := make([]byte, 16<<10); return &b }} /
 
 // Relay copies both ways until both directions ended, or one has and
 // nothing arrives for halfOpen, and closes both. It returns how much the app
-// sent; talks is called when it sends for the first time, and
-// may be nil.
+// sent; talks is called when it sends for the first time, and may be nil.
 func Relay(app, site *tls.Conn, talks func()) int64 {
 	defer site.Close()
 	defer app.Close()
