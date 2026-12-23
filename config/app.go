@@ -30,6 +30,9 @@ import (
 //	device:~ipad                 (Server.Devices, by name), in the format of name:
 //	children:/Applications/iTerm.app   also every program that app started, and what those started
 //	children:name:code                 (children: goes in front of any of the forms above)
+//	children[depth=2]:name:code        only down to that many steps: 1 is what the app starts
+//	                                   itself, 2 also what those start; without depth= no limit.
+//	                                   Every program in between counts as a step, a shell too
 //
 // Options may come first, separated by ; or , ("app[tag=safari]:/Appl..."
 // in the apps' rule text, where the word app is not part of the rule):
@@ -64,8 +67,11 @@ type AppRule struct {
 	// Where is the compiled pattern of a where: rule.
 	Where *regexp.Regexp
 	// Children: the rule also covers programs started by a program it
-	// covers, at any depth (App.Parents).
+	// covers (App.Parents).
 	Children bool
+	// Depth is how many steps down Children goes: 1 for the programs the
+	// app starts itself; 0 for no limit.
+	Depth int
 	// Tag is the app's name for site rules, in lower case ("" for none).
 	Tag string
 	// Limited (route=false): the rule only names the app.
@@ -107,9 +113,12 @@ func ParseApp(raw string) (AppRule, error) {
 func parseAppRule(raw string) (AppRule, error) {
 	s := strings.TrimSpace(raw)
 	r := AppRule{Raw: s}
-	if len(s) >= 9 && strings.EqualFold(s[:9], "children:") {
-		r.Children = true
-		s = strings.TrimSpace(s[9:])
+	depth, rest, ok, err := cutChildren(s)
+	if err != nil {
+		return r, fmt.Errorf("app rule %q: %w", raw, err)
+	}
+	if ok {
+		r.Children, r.Depth, s = true, depth, rest
 	}
 	lo := strings.ToLower(s)
 	switch {
@@ -287,6 +296,11 @@ type App struct {
 	// this one: its parent first, then that one's parent, and so on,
 	// where the platform can tell.
 	Parents []string `json:"parents,omitempty"`
+	// ParentSteps says for each of Parents how many steps above this
+	// program it is (1: it started this one). Parents leaves out programs
+	// whose path is unknown, and they count as steps too. nil: none is
+	// left out.
+	ParentSteps []int `json:"-"`
 	// ParentPIDs are the process ids of the programs that started this
 	// one, parent first (all of them, also where a path is unknown).
 	ParentPIDs []int `json:"parent_pids,omitempty"`
@@ -316,15 +330,19 @@ func (a App) Name() string {
 // Match reports whether the rule covers the app: by itself, through
 // an app it works for (Owners: a service the system runs for the app is
 // part of the app, with or without children:), or, for a children:
-// rule, through one of the programs that started it. Owners and
-// parents are known by their path only, so an id: rule covers neither.
+// rule, through one of the programs that started it, at most Depth steps
+// up. Owners and parents are known by their path only, so an id: rule
+// covers neither.
 func (r AppRule) Match(a App) bool {
 	if r.matchOne(a) {
 		return true
 	}
 	// A service the system started itself has no parents. Something
-	// a service started is a child again: children: decides.
-	if len(a.Parents) == 0 || r.Children {
+	// a service started is a child again: children: decides. The service
+	// is at the top of the chain, so all of the chain counts. (macOS keeps
+	// no parent for a program whose parent has ended: it looks like such a
+	// service, and what it starts like a program the app started.)
+	if r.Children && r.reaches(a.steps()) || !r.Children && len(a.Parents) == 0 {
 		for _, p := range a.Owners {
 			if r.matchOne(App{Path: p, Fold: a.Fold}) {
 				return true
@@ -332,21 +350,45 @@ func (r AppRule) Match(a App) bool {
 		}
 	}
 	if r.Children && r.Kind == AppPID {
-		for _, p := range a.ParentPIDs {
+		for i, p := range a.ParentPIDs {
 			if p == r.PID {
-				return true
+				return r.reaches(i + 1)
 			}
 		}
 		return false
 	}
 	if r.Children {
-		for _, p := range a.Parents {
+		for i, p := range a.Parents {
+			if !r.reaches(a.step(i)) {
+				break
+			}
 			if r.matchOne(App{Path: p, Fold: a.Fold}) {
 				return true
 			}
 		}
 	}
 	return false
+}
+
+// reaches reports whether a children: rule covers programs that many
+// steps below the app.
+func (r AppRule) reaches(steps int) bool { return r.Depth == 0 || steps <= r.Depth }
+
+// step is how many steps above the app Parents[i] is.
+func (a App) step(i int) int {
+	if i < len(a.ParentSteps) {
+		return a.ParentSteps[i]
+	}
+	return i + 1
+}
+
+// steps is how many programs are known above the app.
+func (a App) steps() int {
+	n := len(a.ParentPIDs)
+	if k := len(a.Parents); k > 0 {
+		n = max(n, a.step(k-1))
+	}
+	return n
 }
 
 func (r AppRule) matchOne(a App) bool {

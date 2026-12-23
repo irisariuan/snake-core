@@ -3,6 +3,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -241,7 +242,12 @@ func AppText(line string) bool {
 	if isPath(v) {
 		return true
 	}
-	for _, k := range []string{"children:", "folder:", "exact:", "where:", "name:", "id:", "pid:", "path:", "device:"} {
+	// Without its end, children[ may still become children[depth=1]:. With
+	// another one it is a site's wildcard (children[0-9].example.com).
+	if ChildrenEnd(v) > 0 || strings.HasPrefix(v, "children[") && !strings.Contains(v, "]") {
+		return true
+	}
+	for _, k := range []string{"folder:", "exact:", "where:", "name:", "id:", "pid:", "path:", "device:"} {
 		if strings.HasPrefix(v, k) {
 			return true
 		}
@@ -284,6 +290,74 @@ func OptionsEnd(s string) int {
 		return i + 2
 	}
 	return 0
+}
+
+// ChildrenEnd returns the length of the children: or children[...]: an app
+// rule (without its own options) starts with, or 0 when it has none. The
+// options need not be right.
+func ChildrenEnd(s string) int {
+	const word = "children"
+	if len(s) <= len(word) || !strings.EqualFold(s[:len(word)], word) {
+		return 0
+	}
+	if s[len(word)] == ':' {
+		return len(word) + 1
+	}
+	if n := OptionsEnd(s[len(word):]); n > 0 {
+		return len(word) + n
+	}
+	return 0
+}
+
+// misspeltDepth: a depth that does not end with ]:, or not in brackets
+// right after children. It would pass for a program's name.
+var misspeltDepth = regexp.MustCompile(`(?i)^children\s*[\[(]\s*depth\s*=`)
+
+// cutChildren reads the children: an app rule starts with, and its depth
+// (0: no limit). ok is false when it has none.
+func cutChildren(s string) (depth int, rest string, ok bool, err error) {
+	const open = "children["
+	end := ChildrenEnd(s)
+	if end == 0 {
+		if misspeltDepth.MatchString(s) {
+			return 0, "", true, errors.New("write the depth as in children[depth=3]:")
+		}
+		return 0, s, false, nil
+	}
+	rest = strings.TrimSpace(s[end:])
+	switch n := ChildrenEnd(rest); {
+	case n > 0 && (s[end-2] == ']' || rest[n-2] == ']'):
+		return 0, rest, true, errors.New("write children once, as in children[depth=3]:")
+	case s[end-2] == ']' && OptionsEnd(rest) > 0:
+		return 0, rest, true, errors.New("the options of app come before children, as in app[tag=dev]:children[depth=3]:")
+	case misspeltDepth.MatchString(rest) || misspeltDepth.MatchString("children"+rest):
+		return 0, rest, true, errors.New("write the depth as in children[depth=3]:")
+	}
+	if s[len(open)-1] == ':' {
+		return 0, rest, true, nil
+	}
+	for _, f := range strings.FieldsFunc(s[len(open):end-2], func(r rune) bool { return r == ';' || r == ',' }) {
+		if f = strings.TrimSpace(f); f == "" {
+			continue
+		}
+		k, v, _ := strings.Cut(f, "=")
+		if !strings.EqualFold(strings.TrimSpace(k), "depth") {
+			return 0, rest, true, fmt.Errorf("children: has no option %q; there is depth=", f)
+		}
+		if depth != 0 {
+			return 0, rest, true, errors.New("depth= is written twice")
+		}
+		// ParseUint: no sign.
+		n, err := strconv.ParseUint(strings.TrimSpace(v), 10, 31)
+		if err != nil || n == 0 {
+			return 0, rest, true, errors.New("depth is a whole number from 1; for no limit write children: alone")
+		}
+		depth = int(n)
+	}
+	if depth == 0 {
+		return 0, rest, true, errors.New("write depth= and a number between [ and ], such as children[depth=3]:")
+	}
+	return depth, rest, true, nil
 }
 
 // cutOptions reads the options an app rule starts with. ok is false when

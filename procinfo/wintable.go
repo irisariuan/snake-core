@@ -138,7 +138,7 @@ func walkParents(pid uint32, procs map[uint32]winProc) []uint32 {
 	var out []uint32
 	seen := map[uint32]bool{pid: true}
 	cur, ok := procs[pid]
-	for ok && len(out) < 32 {
+	for ok && len(out) < maxParents {
 		p, found := procs[cur.parent]
 		if !found || cur.parent == 0 || seen[cur.parent] {
 			break

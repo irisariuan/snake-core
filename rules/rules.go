@@ -613,9 +613,19 @@ var appKinds = []string{"folder:", "exact:", "where:", "name:", "id:", "pid:", "
 func appParts(l string, at int, val string) []Part {
 	var out []Part
 	end := at + len(val)
-	if len(val) >= 9 && strings.EqualFold(val[:9], "children:") {
-		out = append(out, part(l, at, at+9, Keyword))
-		at += 9
+	n := config.ChildrenEnd(val)
+	if n == 0 && childrenOpen(val) {
+		n = len(val)
+	}
+	if n > 0 {
+		word := len("children")
+		if val[word] == '[' {
+			out = append(out, part(l, at, at+word, Keyword))
+			out = append(out, optionParts(l, at+word, at+n)...)
+		} else {
+			out = append(out, part(l, at, at+n, Keyword))
+		}
+		at += n
 		for at < end && (l[at] == ' ' || l[at] == '\t') {
 			at++
 		}
@@ -653,6 +663,11 @@ func appParts(l string, at int, val string) []Part {
 		out = append(out, globParts(l, at, end, Path)...)
 	}
 	return out
+}
+
+// childrenOpen: children[ whose options have not ended.
+func childrenOpen(s string) bool {
+	return strings.HasPrefix(lowerASCII(s), "children[") && !strings.Contains(s, "]")
 }
 
 // looksLikePath: a full path (Unix, Windows drive or share) or ~/.
@@ -877,14 +892,26 @@ var startAppSites = []Item{
 	{Text: "app:(", Detail: "only for one app, such as app:(name:curl):example.com", Kind: "keyword"},
 }
 
-var kindItems = []Item{
+var kindItems = append(slices.Clone(appKindItems),
+	Item{Text: "children:", Detail: "also the programs it starts", Kind: "keyword"},
+	Item{Text: "children[depth=", Detail: "the programs it starts, down to a number of steps", Kind: "keyword"},
+)
+
+// appKindItems can also follow children:.
+var appKindItems = []Item{
 	{Text: "folder:", Detail: "every program inside a folder", Kind: "keyword"},
 	{Text: "exact:", Detail: "that file only", Kind: "keyword"},
 	{Text: "where:", Detail: "a pattern over the whole path", Kind: "keyword"},
 	{Text: "name:", Detail: "the program's file name, in any folder", Kind: "keyword"},
 	{Text: "id:", Detail: "the app's bundle or package id", Kind: "keyword"},
 	{Text: "pid:", Detail: "one running process, by its id", Kind: "keyword"},
-	{Text: "children:", Detail: "also the programs it starts", Kind: "keyword"},
+}
+
+// depthItems are the values of children[depth=.
+var depthItems = []Item{
+	{Text: "1]:", Detail: "only the programs the app starts itself", Kind: "value"},
+	{Text: "2]:", Detail: "also the programs that those start", Kind: "value"},
+	{Text: "3]:", Detail: "one step further", Kind: "value"},
 }
 
 func complete(text string, o Options) *Completion {
@@ -900,10 +927,27 @@ func complete(text string, o Options) *Completion {
 	add, recent := c.Add, c.Recent
 	// app completes an app rule that starts at byte at of p.
 	app := func(at int) *Completion {
-		rest := lo[at:]
-		if strings.HasPrefix(rest, "children:") {
-			at += 9
-			rest = rest[9:]
+		rest, kinds := lo[at:], kindItems
+		if childrenOpen(rest) {
+			at += len("children[")
+			typed := p[at:]
+			k, v, value := strings.Cut(typed, "=")
+			if !value {
+				from(at)
+				add([]Item{{Text: "depth=", Detail: "how many steps down", Kind: "keyword"}}, typed)
+			} else if strings.EqualFold(strings.TrimSpace(k), "depth") {
+				from(at + len(k) + 1)
+				add(depthItems, v)
+				if _, err := config.ParseApp("children[depth=" + v + "]:x"); err == nil && len(c.Items) == 0 {
+					add([]Item{{Text: v + "]:", Detail: "programs up to this many steps down", Kind: "value"}}, v)
+				}
+			}
+			return trim(c)
+		}
+		if n := config.ChildrenEnd(p[at:]); n > 0 {
+			at += n
+			rest = rest[n:]
+			kinds = appKindItems
 		}
 		for _, k := range appKinds {
 			if strings.HasPrefix(rest, k) {
@@ -925,7 +969,7 @@ func complete(text string, o Options) *Completion {
 		}
 		typed := p[at:]
 		from(at)
-		add(kindItems, typed)
+		add(kinds, typed)
 		if !strings.HasPrefix(typed, "/") {
 			recent(names(o.Recent.Apps), typed, "recent", "a program seen lately")
 		}

@@ -95,7 +95,7 @@ func Process(pid uint32) (config.App, bool) {
 	parents := snapshot(pid)
 	procs := map[uint32]winProc{}
 	paths := map[uint32]string{}
-	for cur, n := pid, 0; n < 33; n++ {
+	for cur, n := pid, 0; n <= maxParents; n++ {
 		if _, done := procs[cur]; done {
 			break
 		}
@@ -112,6 +112,7 @@ func Process(pid uint32) (config.App, bool) {
 		app.ParentPIDs = append(app.ParentPIDs, int(p))
 		if paths[p] != "" {
 			app.Parents = append(app.Parents, paths[p])
+			app.ParentSteps = append(app.ParentSteps, len(app.ParentPIDs))
 		}
 	}
 	return app, true
