@@ -255,6 +255,20 @@ func TestBlockedBodies(t *testing.T) {
 					if err != ErrBlocked || strings.Contains(strings.ToLower(string(b)), "class") || hits[Block] != 1 {
 						t.Errorf("%s, %q, %q, %d at a time: %v, %d bytes, hits %v", name, rules[len(rules)-1].Pattern, enc, size, err, len(b), hits)
 					}
+
+// A body that is not what its Content-Encoding says must not end the program.
+func TestWrongEncoding(t *testing.T) {
+	for _, enc := range []string{"gzip", "deflate"} {
+		for _, text := range []string{"", "x", "plain text, not compressed"} {
+			for _, action := range []string{"record", Replace, Block} {
+				h := http.Header{"Content-Type": {"text/plain"}, "Content-Encoding": {enc}}
+				p := NewPlan(compile(t, []Rule{rule(Download, Body, "zzz", action, "", false)}), h, true, nil, func(*Rule) {})
+				ended := 0
+				body := p.Wrap(io.NopCloser(strings.NewReader(text)), enc, func() { ended++ })
+				b, err := io.ReadAll(body)
+				body.Close()
+				if ended != 1 || action == "record" && (string(b) != text || err != nil) {
+					t.Errorf("%s %q %s: %q, %v, ended %d times", enc, text, action, b, err, ended)
 				}
 			}
 		}
@@ -324,3 +338,4 @@ func TestSelfOverlap(t *testing.T) {
 		}
 	}
 }
+

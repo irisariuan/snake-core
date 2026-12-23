@@ -87,7 +87,9 @@ type lazyReader struct {
 
 func (l *lazyReader) Read(p []byte) (int, error) {
 	if l.rc == nil && l.err == nil {
-		l.rc, l.err = l.open()
+		if l.rc, l.err = l.open(); l.err != nil {
+			l.rc = nil // may be a nil *gzip.Reader, which cannot be closed
+		}
 	}
 	if l.err != nil {
 		return 0, l.err
