@@ -4,10 +4,8 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"net/netip"
-	"strconv"
 	"strings"
 	"time"
 
@@ -15,6 +13,7 @@ import (
 
 	"github.com/irisariuan/snake-core/config"
 	"github.com/irisariuan/snake-core/decide"
+	"github.com/irisariuan/snake-core/shared/sendon"
 	"github.com/irisariuan/snake-core/shared/sni"
 )
 
@@ -25,19 +24,11 @@ import (
 // which site it is for. Only web pages can be answered; whatever else goes to
 // the site is refused, and nothing of it leaves the device.
 
-// sendAddr stands for all these sites. It is of a range that no network uses
-// (RFC 2544), like the capture's own addresses, and not dialled unless a
-// resolver gave it for the name.
-var sendAddr = netip.AddrFrom4([4]byte{198, 19, 0, 1})
+// sendAddr stands for all these sites, like the capture's own addresses, and is
+// not dialled unless a resolver gave it for the name.
+var sendAddr = sendon.Addr
 
-const (
-	// sendWait is how long a browser may take to ask for a page: it opens
-	// connections before it needs them.
-	sendWait = 30 * time.Second
-	// sendDrain is how long the rest of a request is read after the answer.
-	sendDrain = 2 * time.Second
-	sendMax   = 1 << 20
-)
+const sendWait = sendon.Wait
 
 // answerSend answers a lookup of name, whose verdict r sends the browser on.
 // done is false for a question that is not about where to connect.
@@ -181,30 +172,7 @@ func (e *Engine) send(app config.App, chain []string, dst netip.AddrPort, rec Re
 	}
 	rec.Sent = true
 	e.record(rec)
-	in.SetDeadline(time.Now().Add(sendDrain))
-	fmt.Fprintf(in, "HTTP/1.1 307 Temporary Redirect\r\nLocation: %s\r\nCache-Control: no-store\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-		sendURL(scheme, rec.Verdict.SendTo, req.Target))
-	// Closed with something unread, the answer could be lost.
-	if c, ok := in.(interface{ CloseWrite() error }); ok {
-		c.CloseWrite()
-	}
-	io.Copy(io.Discard, io.LimitReader(in, sendMax))
-}
-
-// sendURL is the address of a page (its path and query) at the site to.
-func sendURL(scheme, to, target string) string {
-	if a, err := netip.ParseAddr(to); err == nil && a.Is6() {
-		to = "[" + to + "]"
-	}
-	var b strings.Builder
-	for i := range len(target) { // what a header line cannot hold, or not surely
-		if c := target[i]; c <= ' ' || c >= 0x7f {
-			b.WriteString("%" + strings.ToUpper(strconv.FormatUint(uint64(c)|0x100, 16)[1:]))
-		} else {
-			b.WriteByte(c)
-		}
-	}
-	return scheme + "://" + to + b.String()
+	sendon.Answer(in, scheme, rec.Verdict.SendTo, req.Target)
 }
 
 var (

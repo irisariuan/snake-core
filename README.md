@@ -42,6 +42,7 @@ Each folder is one feature: a program takes those it needs.
 | Package | What it does |
 |---|---|
 | `shared/sni` | The server name at the start of a TLS or QUIC connection |
+| `shared/sendon` | The answer that sends a browser on to another site (`redirect[mode=browser]:` rules) |
 | `shared/match`, `shared/rulefile` | Rule matching and the rule file format: the client and the router read rules the same way |
 | `shared/content` | Content rules for intercepted HTTP messages: matching and editing addresses, headers and bodies |
 | `shared/inspect` | Content rules on the HTTP messages of intercepted connections, and the live viewer of them |
