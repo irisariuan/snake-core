@@ -356,15 +356,20 @@ func stepTexts(c *config.Config, p config.Policy) map[string]bool {
 	return newDest("", domains, nil, nil, nil).steps.rules
 }
 
-// Check compiles all that New and Prune do of c, also policies that are
-// off, and keeps nothing. A rule that makes them panic does so here, before
-// c is saved or used.
+// Check compiles all that New and Prune do of c and keeps nothing. A rule
+// that makes them panic does so here, before c is saved or used.
 func Check(c *config.Config, asn ASNPrefixes) {
 	New(c, asn)
 	for _, p := range c.Policies {
-		stepTexts(c, p)
+		// What New leaves out and Prune does not: policies that are off,
+		// and the saved rules of those that take all traffic.
+		if !c.MayRun(p) || c.Effective(p).AllTraffic {
+			checkSteps(c, p)
+		}
 	}
 }
+
+var checkSteps = stepTexts // replaced in tests
 
 // ---- the rules ----
 
