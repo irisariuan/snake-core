@@ -145,6 +145,21 @@ func (s Rule) optionItems(word, before, typed, after string) (items []Item, from
 	from += len(typed[from:]) - len(strings.TrimLeft(typed[from:], " \t"))
 	prior, cur := typed[:from], typed[from:]
 
+	// values are the values of o beside the text beside; with writes the
+	// options with one. A share= value that stands there is left out.
+	values := func(o option, beside string, with func(v string) string) []Item {
+		items := r.values(o, with)
+		if o.name != "share" {
+			return items
+		}
+		there := map[string]bool{}
+		for _, f := range strings.FieldsFunc(beside, func(c rune) bool { return c == ';' || c == ',' }) {
+			if k, v, _ := strings.Cut(f, "="); strings.EqualFold(strings.TrimSpace(k), o.name) {
+				there[strings.ToLower(strings.TrimSpace(v))] = true
+			}
+		}
+		return slices.DeleteFunc(items, func(v Item) bool { return there[strings.ToLower(v.Text)] })
+	}
 	// names are the options that can stand beside the text beside.
 	names := func(beside string) (out []Item) {
 		used := map[string]bool{}
@@ -157,7 +172,7 @@ func (s Rule) optionItems(word, before, typed, after string) (items []Item, from
 			if used[strings.ToLower(o.name)] && (o.name != "share" || len(r.share) == 0) {
 				continue
 			}
-			if len(r.values(o, func(v string) string { return beside + ";" + o.name + "=" + v })) > 0 {
+			if len(values(o, beside, func(v string) string { return beside + ";" + o.name + "=" + v })) > 0 {
 				out = append(out, Item{Text: o.name + "=", Detail: o.detail, Kind: "keyword"})
 			}
 		}
@@ -171,16 +186,10 @@ func (s Rule) optionItems(word, before, typed, after string) (items []Item, from
 	from += len(key) + 1
 	from += len(val) - len(strings.TrimLeft(val, " \t"))
 	val = strings.TrimSpace(val)
-	shared := map[string]bool{} // the share= values that stand there already
-	for _, f := range strings.FieldsFunc(prior+later, func(c rune) bool { return c == ';' || c == ',' }) {
-		if k, v, _ := strings.Cut(f, "="); strings.EqualFold(strings.TrimSpace(k), "share") {
-			shared[strings.ToLower(strings.TrimSpace(v))] = true
-		}
-	}
 	with := func(v string) string { return prior + key + "=" + v + later }
 	for _, o := range ruleOptions {
 		if strings.EqualFold(o.name, strings.TrimSpace(key)) {
-			items = slices.DeleteFunc(r.values(o, with), func(v Item) bool { return o.name == "share" && shared[strings.ToLower(v.Text)] })
+			items = values(o, prior+later, with)
 		}
 	}
 	if val != "" && r.takes(with(val)) {

@@ -32,6 +32,7 @@ func TestComplete(t *testing.T) {
 		{"session[ttl=10m;share=|", []string{"session[ttl=10m;share=global", "session[ttl=10m;share=kids"}},
 		{"session[share=k|", []string{"session[share=kids", "session[share=k]:", "session[share=k;"}},
 		{"session[share=kids;s|", []string{"session[share=kids;share="}},
+		{"session[ttl=1h;onlookup=true;share=global;share=kids;|", nil},
 		{"session[share=kids;share=|", []string{"session[share=kids;share=global"}},
 		{"if:example.com;then:dr|", []string{"if:example.com;then:drop:", "if:example.com;then:drop[", "if:example.com;then:drop[blockDNS=true]:"}},
 		{"asn:1|", nil},
