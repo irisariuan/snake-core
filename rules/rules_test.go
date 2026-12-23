@@ -281,7 +281,7 @@ func TestIfRuleSuggestions(t *testing.T) {
 		"if:a.example\nthen:":                   "route: drop: route[ drop[ drop[blockDNS=true]:",
 		"if:a.example\nthen:route:b.example\ne": "else: tv.example",
 		"if:(a.example,\nt":                     "tv.example",
-		"if:a.example;then:route[":              "ttl= onlookup= share=",
+		"if:a.example;then:route[":              "ttl= onlookup= matchReverseDNS= share=",
 		"x.example\nth":                         "",
 	} {
 		r := Check(text, Options{Cursor: len(text), Recent: recent})
@@ -395,7 +395,7 @@ func TestOptionSuggestions(t *testing.T) {
 	for text, want := range map[string]string{
 		"rou|":                                   "route: route[",
 		"ses|":                                   "session: session[",
-		"route[|":                                "ttl= onlookup= share=",
+		"route[|":                                "ttl= onlookup= matchReverseDNS= share=",
 		"Session[ |":                             "ttl= onlookup= share=",
 		"DROP[BL|":                               "blockDNS=",
 		"drop[type=|":                            "reject pretend",
@@ -413,6 +413,11 @@ func TestOptionSuggestions(t *testing.T) {
 		"drop[ttl=-1;|":                          "type= set= share=",
 		"route[ttl=-1;set=|":                     "on off toggle",
 		"route[onlookup=true;ttl=|":              "10m 1h 24h",
+		"route[matchreversedns=|":                "true false",
+		"route[matchReverseDNS=true;|":           "ttl= share=",
+		"if:a.example;then:route[match|":         "matchReverseDNS=",
+		"session[match|":                         "",
+		"drop[matchReverseDNS=|":                 "",
 		"route[blockdns=|":                       "",
 		"route[type=|":                           "",
 		"session[ttl=|":                          "10m 1h 24h",
@@ -472,8 +477,11 @@ func TestOptionSuggestions(t *testing.T) {
 
 // Every option and value the table offers is one the parser knows.
 func TestOptionTable(t *testing.T) {
-	r := optionRule{word: "drop", target: "example.com"}
 	for _, o := range ruleOptions {
+		r := optionRule{word: "drop", target: "example.com"}
+		if o.name == "matchReverseDNS" {
+			r.word = "route"
+		}
 		for _, v := range o.values {
 			opts := o.name + "=" + v.Text
 			if o.name == "set" {

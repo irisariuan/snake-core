@@ -126,6 +126,12 @@ func (w *world) answer(via string, q []byte) []byte {
 		if isSpecial && cur == name {
 			vals = special
 		}
+		if qu.Type == dnsmessage.TypePTR {
+			for _, v := range vals {
+				b.PTRResource(dnsmessage.ResourceHeader{Name: qu.Name, Class: dnsmessage.ClassINET, TTL: 30}, dnsmessage.PTRResource{PTR: dnsmessage.MustNewName(v + ".")})
+			}
+			break
+		}
 		if len(vals) == 1 && !strings.ContainsAny(vals[0][:1], "0123456789") {
 			b.CNAMEResource(dnsmessage.ResourceHeader{Name: dnsmessage.MustNewName(cur + "."), Class: dnsmessage.ClassINET, TTL: 30},
 				dnsmessage.CNAMEResource{CNAME: dnsmessage.MustNewName(vals[0] + ".")})

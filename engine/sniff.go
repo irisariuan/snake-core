@@ -170,6 +170,14 @@ func (s *sniffed) refused(app config.App, dst netip.AddrPort, direct bool) (Reco
 	return r.rec, true
 }
 
+// lacksIPv6 reports whether connections that would go out directly are
+// refused, for want of IPv6 here.
+func (s *sniffed) lacksIPv6() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return time.Now().Before(s.noIPv6.until)
+}
+
 // forgetRefusals: the policies, tunnels or network changed.
 func (s *sniffed) forgetRefusals() {
 	s.mu.Lock()
@@ -207,7 +215,11 @@ func (e *Engine) sniffs(chain []string, dst netip.AddrPort) bool {
 // was refused instead, or is gone.
 func (e *Engine) sniffTCP(app config.App, dst netip.AddrPort, accept func() (net.Conn, error), reject func()) (chain []string, in net.Conn, ok bool) {
 	if !dst.Addr().Unmap().Is4() {
-		r := e.planOr(decide.Flow{App: app, Dst: dst.Addr(), Network: "tcp", Port: dst.Port()}, false)
+		f := decide.Flow{App: app, Dst: dst.Addr(), Network: "tcp", Port: dst.Port(), Reverse: e.ReverseNames(dst.Addr())}
+		if e.sniffed.lacksIPv6() {
+			f = e.withReverse(f) // its name may put it into a tunnel
+		}
+		r := e.planOr(f, false)
 		rec, no := e.sniffed.refused(app, dst, r.via == "direct")
 		if r.via == "block" && !r.v.Pretend { // one that pretends is to be answered
 			rec, no = Record{Time: time.Now(), Network: "tcp", App: app, Dst: dst.String(), Verdict: r.v, Via: r.via}, true

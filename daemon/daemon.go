@@ -941,13 +941,15 @@ func (d *Daemon) Test(app config.App, name string, dst netip.Addr) (decide.Verdi
 	d.mu.Lock()
 	cfg := d.cfg
 	d.mu.Unlock()
-	return testFlow(cfg, d.asn.prefixes, d.eng.At(), d.eng.Sessions(), app, name, dst, d.eng.Near(dst)), nil
+	return testFlow(cfg, d.asn.prefixes, d.eng.At(), d.eng.Sessions(), app, name, dst, d.eng.Near(dst), d.eng.ReverseNames(dst)), nil
 }
 
-func testFlow(cfg *config.Config, asn decide.ASNPrefixes, at string, s *decide.Sessions, app config.App, name string, dst netip.Addr, near bool) decide.Verdict {
+func testFlow(cfg *config.Config, asn decide.ASNPrefixes, at string, s *decide.Sessions, app config.App, name string, dst netip.Addr, near bool, reverse []string) decide.Verdict {
 	f := decide.Flow{At: at, App: app, Dst: dst, Sessions: s, Near: near}
 	if name != "" {
 		f.Names = []string{name}
+	} else {
+		f.Reverse = reverse
 	}
 	v := decide.New(cfg, asn).Decide(f)
 	// "The router decides" goes out as it is (ActionDirect), but it is

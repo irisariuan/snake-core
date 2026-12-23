@@ -22,6 +22,7 @@ import (
 	"github.com/irisariuan/snake-core/config"
 	"github.com/irisariuan/snake-core/decide"
 	"github.com/irisariuan/snake-core/mitm"
+	"github.com/irisariuan/snake-core/shared/rdns"
 	"github.com/irisariuan/snake-core/tag"
 )
 
@@ -44,14 +45,17 @@ type Tunnel interface {
 
 // Record is one decided connection, for the UI.
 type Record struct {
-	Time    time.Time      `json:"time"`
-	Network string         `json:"network"`
-	App     config.App     `json:"app"`
-	Dst     string         `json:"dst"`
-	Name    string         `json:"name,omitempty"`
-	Verdict decide.Verdict `json:"verdict"`
-	Via     string         `json:"via"`             // "direct", "block" or the tunnel id
-	Error   string         `json:"error,omitempty"` // why it could not be carried
+	Time    time.Time  `json:"time"`
+	Network string     `json:"network"`
+	App     config.App `json:"app"`
+	Dst     string     `json:"dst"`
+	Name    string     `json:"name,omitempty"`
+	// ReverseName is the reverse DNS name of an address without a Name, if
+	// a rule with matchreversedns=1 has had it looked up.
+	ReverseName string         `json:"reverse_name,omitempty"`
+	Verdict     decide.Verdict `json:"verdict"`
+	Via         string         `json:"via"`             // "direct", "block" or the tunnel id
+	Error       string         `json:"error,omitempty"` // why it could not be carried
 	// Lookup: a name lookup (DNS) the device answered, not a connection.
 	// Dst is the server the program asked; Via is where the question
 	// went; Answers are the addresses in the reply.
@@ -157,6 +161,8 @@ type Engine struct {
 	mitm *mitm.Proxy
 
 	names *names
+	// reverse are the reverse DNS names of addresses (reverse.go).
+	reverse rdns.Cache
 	// sessions is what the policies' if:, route: and drop[...]: rules
 	// remember between connections.
 	sessions *decide.Sessions
@@ -674,6 +680,12 @@ func (e *Engine) planOr(f decide.Flow, opening bool) route {
 	if paused && !v.Matched {
 		return route{v: decide.Verdict{Action: config.ActionDirect, PolicyName: "Paused"}, via: "direct"}
 	}
+	return e.routeLocked(v, f.Dst)
+}
+
+// routeLocked lists the ways of a verdict for a flow to dst (not valid: a
+// lookup). e.mu is held.
+func (e *Engine) routeLocked(v decide.Verdict, dst netip.Addr) route {
 	r := route{v: v}
 	switch v.Action {
 	case config.ActionBlock:
@@ -702,7 +714,7 @@ func (e *Engine) planOr(f decide.Flow, opening bool) route {
 				// Nothing to wait for either.
 				if why := e.wrongCountryLocked(v, id, t); why != "" {
 					r.skipped = append(r.skipped, id+" "+why)
-					r.closed = r.closed || private(&r, f.Dst) && !neverUp(t)
+					r.closed = r.closed || private(&r, dst) && !neverUp(t)
 					wrong++
 					continue
 				}
@@ -718,20 +730,20 @@ func (e *Engine) planOr(f decide.Flow, opening bool) route {
 			switch {
 			case !ok:
 				r.skipped = append(r.skipped, id+" is not connected")
-			case private(&r, f.Dst) && !carries(t, f.Dst):
+			case private(&r, dst) && !carries(t, dst):
 				r.closed = true
-				r.skipped = append(r.skipped, id+" does not lead to "+f.Dst.String()+" (its AllowedIPs leave it out)")
-			case f.Dst.IsValid() && !t.Has(f.Dst):
-				r.closed = r.closed || private(&r, f.Dst) && !neverUp(t)
+				r.skipped = append(r.skipped, id+" does not lead to "+dst.String()+" (its AllowedIPs leave it out)")
+			case dst.IsValid() && !t.Has(dst):
+				r.closed = r.closed || private(&r, dst) && !neverUp(t)
 				fam := "IPv6"
-				if f.Dst.Unmap().Is4() {
+				if dst.Unmap().Is4() {
 					fam = "IPv4"
 				}
 				why := "has no " + fam + " address"
 				// A tunnel that knows better says so (snakey: the
 				// server's routes do not cover the destination).
 				if w, ok := t.(interface{ WhyNot(netip.Addr) string }); ok {
-					if said := w.WhyNot(f.Dst); said != "" {
+					if said := w.WhyNot(dst); said != "" {
 						why = said
 					}
 				}
@@ -748,13 +760,13 @@ func (e *Engine) planOr(f decide.Flow, opening bool) route {
 		// A private address behind a tunnel that is up is another
 		// device on the network here, or nothing: what was meant for
 		// home does not go there because home did not answer.
-		r.closed = r.closed || private(&r, f.Dst) && len(r.tuns) > 0
+		r.closed = r.closed || private(&r, dst) && len(r.tuns) > 0
 		r.thenDirect = !v.KillSwitch && !hold && !r.closed
 		r.hold = hold
 		if v.Via != "" {
 			// The way past the router ends at the server its policy uses:
 			// the router's own networks are not there.
-			if t := e.awayDirect[v.Policy]; t != nil && !private(&r, f.Dst) {
+			if t := e.awayDirect[v.Policy]; t != nil && !private(&r, dst) {
 				r.direct, r.directName = t, raceName(t, "via:"+v.Via)
 			}
 		}
@@ -787,25 +799,32 @@ func (e *Engine) planWait(f decide.Flow) route {
 	return r
 }
 
+// awaitHome waits while it is being found out whether this network is home,
+// no longer than ctx. It returns setCh as it was before what holds then.
+func (e *Engine) awaitHome(ctx context.Context) <-chan struct{} {
+	for {
+		e.mu.RLock()
+		ch := e.setCh
+		home := time.Until(e.homeBy)
+		e.mu.RUnlock()
+		if home <= 0 || ctx.Err() != nil {
+			return ch
+		}
+		select {
+		case <-ch:
+		case <-time.After(home):
+		case <-ctx.Done():
+		}
+	}
+}
+
 // planWaitIf is planWait, no longer than ctx, for a route that use, which
 // may take tunnels away from it, has to accept: ok is false, at once, when
 // it does not.
 func (e *Engine) planWaitIf(ctx context.Context, f decide.Flow, use func(*route) bool) (_ route, ok bool) {
 	deadline := time.Now().Add(e.HoldTimeout)
 	for {
-		e.mu.RLock()
-		ch := e.setCh
-		home := time.Until(e.homeBy)
-		e.mu.RUnlock()
-		if home > 0 && ctx.Err() == nil {
-			// Whether this network is home is being found out.
-			select {
-			case <-ch:
-			case <-time.After(home):
-			case <-ctx.Done():
-			}
-			continue
-		}
+		ch := e.awaitHome(ctx)
 		r := e.plan(f)
 		if !use(&r) {
 			return r, false
@@ -955,7 +974,7 @@ func (e *Engine) tcp(app config.App, chain []string, dst netip.AddrPort, accept 
 		}
 		accept, reject = func() (net.Conn, error) { return in, nil }, func() { in.Close() }
 	}
-	f := decide.Flow{App: app, Names: chain, Dst: dst.Addr(), Network: "tcp", Port: dst.Port()}
+	f := e.withReverse(decide.Flow{App: app, Names: chain, Dst: dst.Addr(), Network: "tcp", Port: dst.Port()})
 	if turnPort(dst.Port()) {
 		f.As = e.callPolicy(f)
 	}
@@ -963,6 +982,8 @@ func (e *Engine) tcp(app config.App, chain []string, dst netip.AddrPort, accept 
 	rec := Record{Time: time.Now(), Network: "tcp", App: app, Dst: dst.String(), Verdict: r.v, Via: r.via, Elsewhere: r.elsewhere}
 	if len(chain) > 0 {
 		rec.Name = chain[0]
+	} else if len(f.Reverse) > 0 {
+		rec.ReverseName = f.Reverse[0]
 	}
 	if r.via == "block" {
 		if r.lost != "" {
@@ -1185,12 +1206,14 @@ func (e *Engine) UDP(src, dst netip.AddrPort, in net.Conn) {
 	}
 	f := decide.Flow{App: app, Names: chain, Dst: dst.Addr(), Network: "udp", Port: dst.Port()}
 	var over func()
-	f.As, in, over = e.callAs(f, src, in)
+	f, in, over = e.callAs(f, src, in)
 	defer over()
 	r := e.planWait(f)
 	rec := Record{Time: time.Now(), Network: "udp", App: app, Dst: dst.String(), Verdict: r.v, Via: r.via, Elsewhere: r.elsewhere}
 	if len(chain) > 0 {
 		rec.Name = chain[0]
+	} else if len(f.Reverse) > 0 {
+		rec.ReverseName = f.Reverse[0]
 	}
 	if r.via == "block" {
 		e.record(rec)
