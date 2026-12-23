@@ -582,8 +582,9 @@ func (d *Daemon) openTunnels(cfg *config.Config, ids []string) {
 // closed.
 func (d *Daemon) publish(cfg *config.Config, id string, tun running, err error) error {
 	d.mu.Lock()
-	if d.closed || d.cfg != cfg {
-		if d.closed {
+	closing := d.closed || d.life.ctx().Err() != nil
+	if closing || d.cfg != cfg {
+		if closing {
 			err = ErrClosed
 		}
 		d.mu.Unlock()
