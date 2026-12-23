@@ -202,11 +202,11 @@ func (e *Engine) callPolicy(f decide.Flow) int {
 // now counts, but where it goes otherwise is as when the call began. A plain
 // rule that takes it by that was added since, and decides (As is 0): the
 // address may have lost the name the rule is for, and by what it is called
-// now the call could go out directly. false: f is judged as a new flow, as it
-// is blocked or c's policy takes no calls any more.
+// now the call could go out directly. false: c's policy takes no calls any
+// more, and f is judged as a new flow.
 func (e *Engine) goesOn(f decide.Flow, c callFlow) (decide.Flow, bool) {
 	if e.planOr(f, false).v.Action == config.ActionBlock {
-		return f, false
+		return f, true
 	}
 	began := f
 	began.Names, began.NoSteps = c.names, true
@@ -245,9 +245,7 @@ func (e *Engine) callAs(f decide.Flow, src netip.AddrPort, in net.Conn) (_ decid
 	if on {
 		var call decide.Flow
 		if call, on = e.goesOn(f, c); on {
-			if f = call; f.As == 0 {
-				return f, in, func() {}
-			}
+			f = call
 		}
 	}
 	if !on {

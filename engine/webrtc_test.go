@@ -275,12 +275,13 @@ func TestCallGoesOnUnderNewRule(t *testing.T) {
 		"other, name known": {"", "ads.example", []string{"ads.example"}, "nyc"},
 		"other, new name":   {"", "ads.example", []string{"new.example"}, "nyc"},
 		"drop":              {"", "drop:ads.example", nil, ""},
+		"drop, name known":  {"", "drop:ads.example", []string{"ads.example"}, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			pols := func(own, other string) []config.Policy {
 				ps := []config.Policy{
 					{ID: 1, Name: "Video", Enabled: true, Tunnels: []string{"tokyo"}, Domains: []string{"video.example"}, KillSwitch: &on, Leak: config.Leak{WebRTC: &on}},
-					{ID: 2, Name: "Net", Enabled: true, Tunnels: []string{"nyc"}, Domains: []string{"plain.example"}},
+					{ID: 2, Name: "Net", Enabled: true, Tunnels: []string{"nyc"}, Domains: []string{"plain.example"}, Leak: config.Leak{WebRTC: &on}}, // so that again waits for its flows
 				}
 				if own != "" {
 					ps[0].Domains = append(ps[0].Domains, own)
@@ -315,8 +316,25 @@ func TestCallGoesOnUnderNewRule(t *testing.T) {
 			r.e.mu.Lock()
 			r.e.dec = decide.New(conf, nil)
 			r.e.mu.Unlock()
-			if via := say(sound); via != c.want {
-				t.Errorf("%q, want %q", via, c.want)
+			// The call stays known while the rule has it, for its next flow.
+			for range 2 {
+				r.e.calls.mu.Lock()
+				for k, f := range r.e.calls.flows {
+					f.until = time.Now().Add(time.Minute)
+					r.e.calls.flows[k] = f
+				}
+				r.e.calls.mu.Unlock()
+				if via := say(sound); via != c.want {
+					t.Errorf("%q, want %q", via, c.want)
+				}
+				again()
+				r.e.calls.mu.Lock()
+				for _, f := range r.e.calls.flows {
+					if time.Until(f.until) < callFlowLife/2 {
+						t.Error("the call is not kept")
+					}
+				}
+				r.e.calls.mu.Unlock()
 			}
 		})
 	}
