@@ -119,24 +119,30 @@ func TestCallsFollowThePolicy(t *testing.T) {
 
 func TestCallsOfAnApp(t *testing.T) {
 	var c calls
+	policy := func(app config.App) int { // the latest
+		if ids := c.policies(app); len(ids) > 0 {
+			return ids[0]
+		}
+		return 0
+	}
 	v := func(id int) decide.Verdict {
 		return decide.Verdict{Policy: id, Action: config.ActionTunnel, WebRTC: true}
 	}
 	browser, other := config.App{Path: "/usr/bin/browser"}, config.App{Path: "/usr/bin/other"}
 	one := c.opened(browser, v(1))
 	two := c.opened(browser, v(2))
-	if c.policy(browser) != 2 || c.policy(other) != 0 || c.policy(config.App{Device: "phone"}) != 0 {
+	if policy(browser) != 2 || policy(other) != 0 || policy(config.App{Device: "phone"}) != 0 {
 		t.Error("not by app, the latest first")
 	}
 	two()
 	one()
 	k := callApp(browser)
 	c.apps[k][2].until = time.Now().Add(-time.Second)
-	if c.policy(browser) != 1 {
+	if policy(browser) != 1 {
 		t.Error("the one that ended last does not hold")
 	}
 	c.apps[k][1].until = time.Now().Add(-time.Second)
-	if c.policy(browser) != 0 {
+	if policy(browser) != 0 {
 		t.Error("holds for ever")
 	}
 	for i := range callAppsMax + 5 {
@@ -146,7 +152,7 @@ func TestCallsOfAnApp(t *testing.T) {
 		t.Error("the past is kept")
 	}
 	c.opened(browser, decide.Verdict{Policy: 3, Action: config.ActionDirect, WebRTC: true})()
-	if c.policy(browser) != 0 {
+	if policy(browser) != 0 {
 		t.Error("a connection that is not tunnelled counts")
 	}
 }
@@ -300,6 +306,83 @@ func TestCallsWaitForHome(t *testing.T) {
 	looking()
 	if via := say(sound); via != "tokyo" {
 		t.Errorf("a call that goes on: %q", via)
+	}
+}
+
+// In a pause that leaves the policies with a kill switch alone, their calls
+// stay with them, new ones and those that go on, also when the app connected
+// through a paused policy since.
+func TestCallsInAPauseThatKeepsKillSwitches(t *testing.T) {
+	const peer, sound = "203.0.114.5:50000", "\x80\x6fsound of a call"
+	r := callRig(t, true, 200*time.Millisecond)
+	conf := config.Default()
+	conf.Policies = []config.Policy{
+		{ID: 1, Name: "Video", Enabled: true, Tunnels: []string{"tokyo"}, Domains: []string{"video.example"}, KillSwitch: config.Ptr(true), Leak: config.Leak{WebRTC: config.Ptr(true)}},
+		{ID: 2, Name: "Net", Enabled: true, Tunnels: []string{"nyc"}, CIDRs: []string{"198.18.7.0/24"}, Leak: config.Leak{WebRTC: config.Ptr(true)}},
+	}
+	r.e.mu.Lock()
+	r.e.dec = decide.New(conf, nil)
+	r.e.mu.Unlock()
+	r.get(t, "203.0.113.10:443")
+	say, again := r.call(t, peer)
+	if via := say(stunRequest); via != "tokyo" {
+		t.Fatalf("the call: %q", via)
+	}
+	r.get(t, "198.18.7.7:443")
+	r.e.SetPause(Pause{On: true, KeepKill: true})
+	if via := r.say(t, "203.0.114.6:50000", stunRequest); via != "tokyo" {
+		t.Errorf("a new call in the pause: %q", via)
+	}
+	again()
+	if via := say(sound); via != "tokyo" {
+		t.Errorf("the call goes on in the pause: %q", via)
+	}
+	r.e.SetPause(Pause{On: true})
+	again()
+	if via := say(sound); via != "direct" {
+		t.Errorf("everything paused: %q", via)
+	}
+}
+
+// The app connected through two policies, and the latest one was switched
+// off since: its calls go by the other one, not past both.
+func TestCallsPastAPolicySwitchedOff(t *testing.T) {
+	r := callRig(t, true, 200*time.Millisecond)
+	pols := []config.Policy{
+		{ID: 1, Name: "Video", Enabled: true, Tunnels: []string{"tokyo"}, Domains: []string{"video.example"}, KillSwitch: config.Ptr(true), Leak: config.Leak{WebRTC: config.Ptr(true)}},
+		{ID: 2, Name: "Net", Enabled: true, Tunnels: []string{"nyc"}, CIDRs: []string{"198.18.7.0/24"}, Leak: config.Leak{WebRTC: config.Ptr(true)}},
+	}
+	use := func() {
+		conf := config.Default()
+		conf.Policies = pols
+		r.e.mu.Lock()
+		r.e.dec = decide.New(conf, nil)
+		r.e.mu.Unlock()
+	}
+	use()
+	r.get(t, "203.0.113.10:443")
+	r.get(t, "198.18.7.7:443")
+	if via := r.say(t, "203.0.114.6:50000", stunRequest); via != "nyc" {
+		t.Errorf("the latest: %q", via)
+	}
+	say, again := r.call(t, "203.0.114.8:50000")
+	if via := say(stunRequest); via != "nyc" {
+		t.Errorf("the call: %q", via)
+	}
+	again()
+	r.get(t, "203.0.113.10:443")
+	pols[1].Tunnels, pols[1].Action = nil, config.ActionDirect
+	use()
+	if via := r.say(t, "203.0.114.9:50000", stunRequest); via != "tokyo" {
+		t.Errorf("the latest goes out directly by now: %q", via)
+	}
+	pols[1].Enabled = false
+	use()
+	if via := say("\x80\x6fsound of a call"); via != "tokyo" {
+		t.Errorf("a call that goes on, without its policy: %q", via)
+	}
+	if via := r.say(t, "203.0.114.7:50000", stunRequest); via != "tokyo" {
+		t.Errorf("without the latest: %q", via)
 	}
 }
 

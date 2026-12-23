@@ -330,6 +330,13 @@ func (e *Engine) Set(dec *decide.Engine, tunnels map[string]Tunnel) {
 	e.set(func() { e.dec, e.tunnels = dec, tunnels })
 }
 
+// Rules is the compiled configuration in use.
+func (e *Engine) Rules() *decide.Engine {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return e.dec
+}
+
 // SetTunnels is Set for the running tunnels alone: the configuration stays
 // as it was compiled.
 func (e *Engine) SetTunnels(tunnels map[string]Tunnel) {
@@ -629,6 +636,9 @@ type route struct {
 	// closed: a private address, and a tunnel of the policy is up. The
 	// connection goes through it or not at all.
 	closed bool
+	// kept: routing is paused, but not for the policies with a kill switch,
+	// and none of those takes the flow by its own rules.
+	kept bool
 	// direct is a second way raced against the first (race.go), named
 	// directName in the race statistics.
 	direct     Tunnel
@@ -689,7 +699,7 @@ func (e *Engine) planOr(f decide.Flow, opening bool) route {
 		v = e.dec.Decide(f)
 	}
 	if paused && !v.Matched {
-		return route{v: decide.Verdict{Action: config.ActionDirect, PolicyName: "Paused"}, via: "direct"}
+		return route{v: decide.Verdict{Action: config.ActionDirect, PolicyName: "Paused"}, via: "direct", kept: e.pause.KeepKill}
 	}
 	return e.routeLocked(v, f.Dst)
 }
@@ -1075,7 +1085,7 @@ func (e *Engine) tcp(app config.App, chain []string, dst netip.AddrPort, accept 
 			return
 		}
 	}
-	relay(in, out)
+	relay(in, out, halfClosedIdle)
 }
 
 // answerWatch marks a connection's record NoAnswer when the program
@@ -1162,14 +1172,18 @@ var (
 	udpBufPool = sync.Pool{New: func() any { b := make([]byte, 65535); return &b }}
 )
 
+// halfClosedIdle is how long a connection of which one direction ended may
+// stay without data in the other one.
+const halfClosedIdle = 2 * time.Minute
+
 // relay copies both ways until both directions end, passing half-closes
-// on.
-func relay(a, b net.Conn) {
+// on. Once one ended, it waits for the other no longer than idle without
+// data.
+func relay(a, b net.Conn, idle time.Duration) {
 	done := make(chan struct{}, 2)
-	cp := func(dst, src net.Conn) {
-		bp := tcpBufPool.Get().(*[]byte)
-		io.CopyBuffer(dst, src, *bp)
-		tcpBufPool.Put(bp)
+	var toA, toB progress
+	cp := func(dst, src net.Conn, p *progress) {
+		copyStream(dst, src, p)
 		if cw, ok := dst.(closeWriter); ok {
 			cw.CloseWrite()
 		} else {
@@ -1177,17 +1191,64 @@ func relay(a, b net.Conn) {
 		}
 		done <- struct{}{}
 	}
-	go cp(a, b)
-	go cp(b, a)
+	base := time.Now()
+	toA.base, toB.base = base, base
+	go cp(a, b, &toA)
+	go cp(b, a, &toB)
 	<-done
-	// One direction ended. Give the other a bounded time to finish, so
-	// a silent peer cannot hold the pair open for ever.
-	select {
-	case <-done:
-	case <-time.After(2 * time.Minute):
+	// One direction ended. The other may go on as long as it brings
+	// something (a program can end its side and then receive a long
+	// download), but a silent peer cannot hold the pair open for ever.
+	half := time.Now()
+	for left := idle; left > 0; left = idle - min(time.Since(half), toA.quiet(), toB.quiet()) {
+		t := time.NewTimer(left)
+		select {
+		case <-done:
+			t.Stop()
+			left = 0
+		case <-t.C:
+			continue
+		}
+		break
 	}
 	a.Close()
 	b.Close()
+}
+
+// progress is what one direction of a connection does.
+type progress struct {
+	base    time.Time    // before it began
+	last    atomic.Int64 // the time since base of its last data
+	writing atomic.Bool  // it has data that the other side has not taken yet
+}
+
+// quiet is how long the direction has had no data.
+func (p *progress) quiet() time.Duration {
+	if p.writing.Load() {
+		return 0
+	}
+	return time.Since(p.base) - time.Duration(p.last.Load())
+}
+
+// copyStream copies src to dst until one of them ends or fails.
+func copyStream(dst io.Writer, src io.Reader, p *progress) {
+	bp := tcpBufPool.Get().(*[]byte)
+	defer tcpBufPool.Put(bp)
+	for {
+		n, err := src.Read(*bp)
+		if n > 0 {
+			p.writing.Store(true)
+			_, werr := dst.Write((*bp)[:n])
+			p.last.Store(int64(time.Since(p.base)))
+			p.writing.Store(false)
+			if werr != nil {
+				return
+			}
+		}
+		if err != nil {
+			return
+		}
+	}
 }
 
 // UDP implements capture.Handler.

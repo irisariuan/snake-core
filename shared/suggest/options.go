@@ -1,9 +1,9 @@
-package rules
+package suggest
 
 import (
+	"slices"
 	"strings"
 
-	"github.com/irisariuan/snake-core/config"
 	"github.com/irisariuan/snake-core/shared/match"
 )
 
@@ -45,17 +45,18 @@ var ruleOptions = []option{
 		{Text: "false", Detail: "only names that were looked up (the default)", Kind: "value"},
 	}},
 	{"share", "who else the rule holds for", []Item{
-		// Devices and groups work on routers only (optsNote).
+		// Devices and groups work on routers only: Rule.Share.
 		{Text: "global", Detail: "every device of the policy", Kind: "value"},
 	}},
 }
 
 // optionRule is a rule whose options are being typed.
 type optionRule struct {
-	word   string // drop, route or session
-	branch bool   // an action of an if: rule
-	app    bool   // a rule for one app
-	target string // what the rule is about, as far as it matters
+	word   string                 // drop, route or session
+	branch bool                   // an action of an if: rule
+	target string                 // what the rule is about, as far as it matters
+	app    func(rule string) bool // Rule.App
+	share  []Item                 // Rule.Share
 }
 
 // takes reports whether the rule can be saved with these options.
@@ -65,9 +66,8 @@ func (r optionRule) takes(opts string) bool {
 	case r.branch:
 		_, err := match.ParseRoute("if:example.com;then:" + rule)
 		return err == nil
-	case r.app:
-		_, err := config.ParseAppSite("app[tag=x]:" + rule)
-		return err == nil
+	case r.app != nil:
+		return r.app(rule)
 	}
 	_, errs := match.Compile([]string{rule})
 	return len(errs) == 0
@@ -79,7 +79,11 @@ func (r optionRule) takes(opts string) bool {
 func (r optionRule) values(o option, with func(v string) string) []Item {
 	var out []Item
 	useful := false
-	for _, v := range o.values {
+	vals := o.values
+	if o.name == "share" {
+		vals = slices.Concat(vals, r.share)
+	}
+	for _, v := range vals {
 		if r.takes(with(v.Text)) {
 			out = append(out, v)
 			useful = useful || v.Text != "false"
@@ -112,13 +116,13 @@ func optionStart(p string, base int) (at int, word string, ok bool) {
 // the bracket and the cursor: a name, a value, or their end. before is
 // the rule in front of the word, with the lines above that belong to it,
 // after the rest of the line. from is where in typed the items go.
-func optionItems(word, before, typed, after string, app bool) (items []Item, from int) {
+func (s Rule) optionItems(word, before, typed, after string) (items []Item, from int) {
 	before = strings.ToLower(strings.TrimSpace(before))
-	r := optionRule{word: word, app: app, target: "example.com"}
+	r := optionRule{word: word, app: s.App, share: s.Share, target: "example.com"}
 	for _, w := range []string{"then:", "else:", "finally:"} {
 		r.branch = r.branch || strings.HasSuffix(before, w)
 	}
-	if before != "" && (app || !r.branch) {
+	if before != "" && (s.App != nil || !r.branch) {
 		return nil, 0
 	}
 	// Options that are closed already: what follows the cursor counts too.
@@ -141,6 +145,21 @@ func optionItems(word, before, typed, after string, app bool) (items []Item, fro
 	from += len(typed[from:]) - len(strings.TrimLeft(typed[from:], " \t"))
 	prior, cur := typed[:from], typed[from:]
 
+	// values are the values of o beside the text beside; with writes the
+	// options with one. A share= value that stands there is left out.
+	values := func(o option, beside string, with func(v string) string) []Item {
+		items := r.values(o, with)
+		if o.name != "share" {
+			return items
+		}
+		there := map[string]bool{}
+		for _, f := range strings.FieldsFunc(beside, func(c rune) bool { return c == ';' || c == ',' }) {
+			if k, v, _ := strings.Cut(f, "="); strings.EqualFold(strings.TrimSpace(k), o.name) {
+				there[strings.ToLower(strings.TrimSpace(v))] = true
+			}
+		}
+		return slices.DeleteFunc(items, func(v Item) bool { return there[strings.ToLower(v.Text)] })
+	}
 	// names are the options that can stand beside the text beside.
 	names := func(beside string) (out []Item) {
 		used := map[string]bool{}
@@ -149,10 +168,11 @@ func optionItems(word, before, typed, after string, app bool) (items []Item, fro
 			used[strings.ToLower(strings.TrimSpace(k))] = true
 		}
 		for _, o := range ruleOptions {
-			if used[strings.ToLower(o.name)] {
+			// share= can stand there again: another group.
+			if used[strings.ToLower(o.name)] && (o.name != "share" || len(r.share) == 0) {
 				continue
 			}
-			if len(r.values(o, func(v string) string { return beside + ";" + o.name + "=" + v })) > 0 {
+			if len(values(o, beside, func(v string) string { return beside + ";" + o.name + "=" + v })) > 0 {
 				out = append(out, Item{Text: o.name + "=", Detail: o.detail, Kind: "keyword"})
 			}
 		}
@@ -169,7 +189,7 @@ func optionItems(word, before, typed, after string, app bool) (items []Item, fro
 	with := func(v string) string { return prior + key + "=" + v + later }
 	for _, o := range ruleOptions {
 		if strings.EqualFold(o.name, strings.TrimSpace(key)) {
-			items = r.values(o, with)
+			items = values(o, prior+later, with)
 		}
 	}
 	if val != "" && r.takes(with(val)) {
