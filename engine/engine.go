@@ -1074,7 +1074,7 @@ func (e *Engine) tcp(app config.App, chain []string, dst netip.AddrPort, accept 
 			return
 		}
 	}
-	relay(in, out)
+	relay(in, out, halfClosedIdle)
 }
 
 // answerWatch marks a connection's record NoAnswer when the program
@@ -1163,19 +1163,16 @@ var (
 
 // halfClosedIdle is how long a connection of which one direction ended may
 // stay without data in the other one.
-var halfClosedIdle = 2 * time.Minute
+const halfClosedIdle = 2 * time.Minute
 
 // relay copies both ways until both directions end, passing half-closes
-// on.
-func relay(a, b net.Conn) {
-	// last holds the time since base (on the monotonic clock) of the last
-	// data.
-	base := time.Now()
-	var last atomic.Int64
-	active := func() { last.Store(int64(time.Since(base))) }
+// on. Once one ended, it waits for the other no longer than idle without
+// data.
+func relay(a, b net.Conn, idle time.Duration) {
 	done := make(chan struct{}, 2)
-	cp := func(dst, src net.Conn) {
-		copyStream(dst, src, active)
+	var toA, toB progress
+	cp := func(dst, src net.Conn, p *progress) {
+		copyStream(dst, src, p)
 		if cw, ok := dst.(closeWriter); ok {
 			cw.CloseWrite()
 		} else {
@@ -1183,38 +1180,57 @@ func relay(a, b net.Conn) {
 		}
 		done <- struct{}{}
 	}
-	go cp(a, b)
-	go cp(b, a)
+	base := time.Now()
+	toA.base, toB.base = base, base
+	go cp(a, b, &toA)
+	go cp(b, a, &toB)
 	<-done
 	// One direction ended. The other may go on as long as it brings
 	// something (a program can end its side and then receive a long
 	// download), but a silent peer cannot hold the pair open for ever.
-	active()
-	for left := halfClosedIdle; left > 0; left = halfClosedIdle - (time.Since(base) - time.Duration(last.Load())) {
+	half := time.Now()
+	for left := idle; left > 0; left = idle - min(time.Since(half), toA.quiet(), toB.quiet()) {
 		t := time.NewTimer(left)
 		select {
 		case <-done:
 			t.Stop()
-			a.Close()
-			b.Close()
-			return
+			left = 0
 		case <-t.C:
+			continue
 		}
+		break
 	}
 	a.Close()
 	b.Close()
 }
 
-// copyStream copies src to dst until one of them ends or fails, and calls
-// active when something arrived.
-func copyStream(dst io.Writer, src io.Reader, active func()) {
+// progress is what one direction of a connection does.
+type progress struct {
+	base    time.Time    // before it began
+	last    atomic.Int64 // the time since base of its last data
+	writing atomic.Bool  // it has data that the other side has not taken yet
+}
+
+// quiet is how long the direction has had no data.
+func (p *progress) quiet() time.Duration {
+	if p.writing.Load() {
+		return 0
+	}
+	return time.Since(p.base) - time.Duration(p.last.Load())
+}
+
+// copyStream copies src to dst until one of them ends or fails.
+func copyStream(dst io.Writer, src io.Reader, p *progress) {
 	bp := tcpBufPool.Get().(*[]byte)
 	defer tcpBufPool.Put(bp)
 	for {
 		n, err := src.Read(*bp)
 		if n > 0 {
-			active()
-			if _, werr := dst.Write((*bp)[:n]); werr != nil {
+			p.writing.Store(true)
+			_, werr := dst.Write((*bp)[:n])
+			p.last.Store(int64(time.Since(p.base)))
+			p.writing.Store(false)
+			if werr != nil {
 				return
 			}
 		}

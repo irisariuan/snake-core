@@ -25,21 +25,14 @@ func tcpPair(t *testing.T) (a, b net.Conn) {
 	return a, b
 }
 
-func setHalfClosedIdle(t *testing.T, d time.Duration) {
-	old := halfClosedIdle
-	halfClosedIdle = d
-	t.Cleanup(func() { halfClosedIdle = old })
-}
-
 // A program that ended its side still receives for as long as data comes,
 // however long that takes.
 func TestRelayGoesOnAfterHalfClose(t *testing.T) {
-	const idle = 500 * time.Millisecond
-	setHalfClosedIdle(t, idle)
+	const idle = time.Second
 	prog, in := tcpPair(t)
 	out, site := tcpPair(t)
 	over := make(chan struct{})
-	go func() { relay(in, out); close(over) }()
+	go func() { relay(in, out, idle); close(over) }()
 
 	prog.(*net.TCPConn).CloseWrite()
 	if _, err := io.ReadAll(site); err != nil {
@@ -70,11 +63,10 @@ func TestRelayGoesOnAfterHalfClose(t *testing.T) {
 // A side that says nothing after the other one ended does not hold the
 // connection for ever.
 func TestRelayEndsSilentHalf(t *testing.T) {
-	setHalfClosedIdle(t, 50*time.Millisecond)
 	prog, in := tcpPair(t)
 	out, site := tcpPair(t)
 	over := make(chan struct{})
-	go func() { relay(in, out); close(over) }()
+	go func() { relay(in, out, 50*time.Millisecond); close(over) }()
 	prog.(*net.TCPConn).CloseWrite()
 	select {
 	case <-over:
@@ -83,5 +75,22 @@ func TestRelayEndsSilentHalf(t *testing.T) {
 	}
 	if _, err := io.ReadAll(site); err != nil {
 		t.Logf("site: %v", err)
+	}
+}
+
+// A download that the program does not read for a while is not silent.
+func TestRelayWaitsForSlowReader(t *testing.T) {
+	const idle, size = 200 * time.Millisecond, 64 << 20
+	prog, in := tcpPair(t)
+	out, site := tcpPair(t)
+	go relay(in, out, idle)
+	prog.(*net.TCPConn).CloseWrite()
+	go func() {
+		site.Write(make([]byte, size))
+		site.Close()
+	}()
+	time.Sleep(4 * idle)
+	if n, err := io.Copy(io.Discard, prog); n != size || err != nil {
+		t.Errorf("%d bytes of %d came: %v", n, size, err)
 	}
 }
