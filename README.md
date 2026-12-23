@@ -44,6 +44,7 @@ Each folder is one feature: a program takes those it needs.
 | `shared/sni` | The server name at the start of a TLS or QUIC connection |
 | `shared/match`, `shared/rulefile` | Rule matching and the rule file format: the client and the router read rules the same way |
 | `shared/content` | Content rules for intercepted HTTP messages: matching and editing addresses, headers and bodies |
+| `shared/inspect` | Content rules on the HTTP messages of intercepted connections, and the live viewer of them |
 | `shared/mitm` | Parts of HTTPS interception: certificate authority, ECH lookup, relay as bytes or HTTP |
 | `shared/asn` | The address ranges of a network number (`asn:` rules) |
 | `shared/wgconf` | WireGuard configuration files |

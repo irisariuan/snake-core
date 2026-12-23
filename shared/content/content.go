@@ -37,7 +37,8 @@ const (
 
 	Block   = "block"   // refuse the message
 	Replace = "replace" // put Rule.Replace in place of every match
-	// Any other action only counts the matches here.
+	Route   = "route"   // the caller routes the site's address
+	// Route and any other action only count the matches here.
 )
 
 // ScanLimit is how much of a body is matched; the rest passes unchanged.

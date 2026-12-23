@@ -1,0 +1,331 @@
+// Package inspect applies content rules to the HTTP messages of intercepted
+// connections (it is the Exchange of package shared/mitm) and keeps the
+// traffic for a live viewer, in memory only. Whose connection it is, which
+// rules are for it and how a viewer is served are the caller's.
+package inspect
+
+import (
+	"net/http"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/irisariuan/snake-core/shared/content"
+)
+
+// ErrBlocked ends a message a rule blocked.
+var ErrBlocked = content.ErrBlocked
+
+// Match is one rule's matches in one message.
+type Match struct {
+	Policy    string `json:"policy,omitempty"` // Options.Policy
+	Rule      string `json:"rule"`
+	Index     int    `json:"index"`
+	Direction string `json:"direction"`
+	Where     string `json:"where"`
+	Action    string `json:"action"`
+	Count     int    `json:"count"`
+}
+
+// Event is one request and its answer, for the live viewer.
+type Event struct {
+	ID uint64 `json:"id"`
+	// Seq is larger the later the event changed (Hub.After).
+	Seq  uint64    `json:"seq"`
+	Time time.Time `json:"time"`
+	// Whose connection it was: a program on this computer, or a device by
+	// its address.
+	App     any     `json:"app,omitempty"`
+	Client  string  `json:"client,omitempty"`
+	Host    string  `json:"host"`
+	Proto   string  `json:"proto"`
+	Method  string  `json:"method"`
+	Path    string  `json:"path"`
+	Status  int     `json:"status,omitempty"`
+	Sent    int64   `json:"sent"`     // body bytes sent
+	Recv    int64   `json:"received"` // body bytes the site answered
+	Millis  int64   `json:"ms"`
+	Done    bool    `json:"done"`
+	Blocked string  `json:"blocked,omitempty"` // "upload" or "download"
+	Edited  bool    `json:"edited,omitempty"`
+	Matches []Match `json:"matches,omitempty"`
+	Error   string  `json:"error,omitempty"`
+	// HasContent: the fields below were kept. A list leaves them out.
+	HasContent  bool     `json:"has_content,omitempty"`
+	ReqHeaders  []string `json:"req_headers,omitempty"`
+	RespHeaders []string `json:"resp_headers,omitempty"`
+	ReqBody     string   `json:"req_body,omitempty"`
+	RespBody    string   `json:"resp_body,omitempty"`
+}
+
+// Options say what an Exchange is of and what is done with it.
+type Options struct {
+	Hub         *Hub // nil: nothing is kept or counted
+	App         any  // Event.App
+	Client      string
+	Host, Proto string
+
+	// Rules are the content rules for the connection; Policy names whose
+	// they are.
+	Rules  []*content.Rule
+	Policy string
+	// Route is called when a rule with the action content.Route matches.
+	Route func()
+
+	// Decoder undoes more encodings than package content knows by itself.
+	// AllEncodings leaves Accept-Encoding as it is; otherwise a site is
+	// asked only for encodings that need no Decoder.
+	Decoder      content.Decoder
+	AllEncodings bool
+}
+
+// Exchange inspects one request and its answer.
+type Exchange struct {
+	o       Options
+	content bool
+	path    string // the request's path, as it was asked for
+
+	mu sync.Mutex
+	ev Event
+}
+
+// Begin starts an exchange.
+func Begin(o Options) *Exchange {
+	x := &Exchange{o: o, content: o.Hub.Content()}
+	x.ev = Event{Time: time.Now(), App: o.App, Client: o.Client, Host: o.Host, Proto: o.Proto, HasContent: x.content}
+	if o.Hub != nil {
+		x.ev.ID = o.Hub.next()
+	}
+	return x
+}
+
+func (x *Exchange) pick(host, direction, where string) []*content.Rule {
+	return content.Pick(x.o.Rules, host, x.path, direction, where)
+}
+
+func (x *Exchange) hit(r *content.Rule) {
+	if x.o.Hub != nil {
+		x.o.Hub.count(r.Action)
+	}
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	for i := range x.ev.Matches {
+		if m := &x.ev.Matches[i]; m.Index == r.Index && m.Direction == r.Direction {
+			m.Count++
+			return
+		}
+	}
+	x.ev.Matches = append(x.ev.Matches, Match{Policy: x.o.Policy, Rule: r.Label(), Index: r.Index, Direction: r.Direction,
+		Where: r.Where, Action: r.Action, Count: 1})
+	switch r.Action {
+	case content.Route:
+		if x.o.Route != nil {
+			x.o.Route()
+		}
+	case content.Replace:
+		x.ev.Edited = true
+	case content.Block:
+		x.ev.Blocked = r.Direction
+	}
+}
+
+func (x *Exchange) publish() {
+	if x.o.Hub == nil {
+		return
+	}
+	x.mu.Lock()
+	ev := x.ev
+	ev.Matches = append([]Match(nil), ev.Matches...)
+	x.mu.Unlock()
+	if len(ev.Matches) == 0 && !x.o.Hub.KeepAll && !x.o.Hub.Watching() {
+		return // nobody asked for it
+	}
+	x.o.Hub.publish(ev)
+}
+
+// pathMax is how much of an address the viewer keeps: one can be as long as
+// all the headers may be.
+const pathMax = 4 << 10
+
+func shorten(s string, most int) string {
+	if len(s) <= most {
+		return s
+	}
+	return strings.Clone(s[:most]) + "…"
+}
+
+// AcceptEncoding leaves the encodings of an Accept-Encoding header that a
+// body can be matched in: those package content knows by itself. (Others
+// need far more memory to undo, too much for a phone.)
+func AcceptEncoding(values []string) string {
+	var out []string
+	for _, v := range strings.Split(strings.Join(values, ","), ",") {
+		v = strings.TrimSpace(v)
+		name, _, _ := strings.Cut(v, ";")
+		switch strings.ToLower(strings.TrimSpace(name)) {
+		case "gzip", "x-gzip", "deflate", "identity":
+			out = append(out, v)
+		}
+	}
+	if out == nil {
+		return "identity"
+	}
+	return strings.Join(out, ", ")
+}
+
+// Request applies the upload rules to the request's address and headers.
+// It may change req.URL's path and query and req.Header. blocked: answer
+// it with Blocked and do not contact the site.
+func (x *Exchange) Request(req *http.Request, host string) (blocked bool) {
+	x.mu.Lock()
+	x.ev.Method = shorten(req.Method, 32)
+	x.ev.Path = shorten(req.URL.RequestURI(), pathMax)
+	// Rules with a path go by the path that was asked for, also after
+	// a rule rewrote the address.
+	x.path = req.URL.Path
+	if x.path == "" {
+		x.path = "/"
+	}
+	x.mu.Unlock()
+	blocked = content.EditURL(x.pick(host, content.Upload, content.URL), req.URL, host, x.hit) ||
+		content.EditHeaders(x.pick(host, content.Upload, content.Headers), req.Header, x.hit)
+	x.mu.Lock()
+	if blocked {
+		x.ev.Blocked = content.Upload
+	}
+	if x.content {
+		x.ev.ReqHeaders = content.HeaderLines(req.Header)
+	}
+	x.mu.Unlock()
+	if v := req.Header.Values("Accept-Encoding"); len(v) > 0 && !blocked && !x.o.AllEncodings {
+		req.Header.Set("Accept-Encoding", AcceptEncoding(v))
+	}
+	if !blocked {
+		content.Ask(x.pick(host, content.Download, content.Body), req)
+	}
+	if !blocked && req.Body != nil && req.Body != http.NoBody {
+		rules := x.pick(host, content.Upload, content.Body)
+		if p := content.NewPlan(rules, req.Header, x.content, x.o.Decoder, x.hit); p != nil {
+			enc := req.Header.Get("Content-Encoding")
+			if p.Edits {
+				req.Header.Del("Content-Encoding")
+				req.Header.Del("Content-Length")
+				req.Header.Del("Content-MD5")
+				req.Header.Del("Digest")
+				req.ContentLength = -1
+			}
+			req.Body = p.Wrap(&countBody{rc: req.Body, n: &x.ev.Sent, mu: &x.mu}, enc, func() {
+				if b, ok := p.Captured(); ok {
+					x.mu.Lock()
+					x.ev.ReqBody = b
+					x.mu.Unlock()
+				}
+			})
+		} else {
+			req.Body = &countBody{rc: req.Body, n: &x.ev.Sent, mu: &x.mu}
+		}
+	}
+	x.publish()
+	return blocked
+}
+
+// Response applies the download rules to the answer's headers and wraps
+// its body. blocked: do not pass the answer on.
+func (x *Exchange) Response(resp *http.Response, host string) (blocked bool) {
+	blocked = content.EditHeaders(x.pick(host, content.Download, content.Headers), resp.Header, x.hit)
+	x.mu.Lock()
+	x.ev.Status = resp.StatusCode
+	if blocked {
+		x.ev.Blocked = content.Download
+	}
+	if x.content {
+		x.ev.RespHeaders = content.HeaderLines(resp.Header)
+	}
+	x.mu.Unlock()
+	if blocked {
+		x.Finish(nil)
+		return true
+	}
+	// A switch of protocols (WebSocket) is relayed as bytes afterwards.
+	if resp.StatusCode == http.StatusSwitchingProtocols || resp.Body == nil || resp.Body == http.NoBody {
+		x.Finish(nil)
+		return false
+	}
+	body := &countBody{rc: resp.Body, n: &x.ev.Recv, mu: &x.mu}
+	rules := x.pick(host, content.Download, content.Body)
+	if p := content.NewPlan(rules, resp.Header, x.content, x.o.Decoder, x.hit); p != nil {
+		enc := resp.Header.Get("Content-Encoding")
+		if p.Edits {
+			p.Headers(resp.Header)
+			resp.ContentLength = -1
+			resp.Uncompressed = false
+		}
+		resp.Body = p.Wrap(body, enc, func() {
+			if b, ok := p.Captured(); ok {
+				x.mu.Lock()
+				x.ev.RespBody = b
+				x.mu.Unlock()
+			}
+			x.Finish(nil)
+		})
+		return false
+	}
+	body.end = func(err error) { x.Finish(nil) }
+	resp.Body = body
+	return false
+}
+
+// Finish ends the exchange (once).
+func (x *Exchange) Finish(err error) {
+	x.mu.Lock()
+	if x.ev.Done {
+		x.mu.Unlock()
+		return
+	}
+	x.ev.Done = true
+	x.ev.Millis = time.Since(x.ev.Time).Milliseconds()
+	if err != nil {
+		x.ev.Error = err.Error()
+	}
+	x.mu.Unlock()
+	x.publish()
+}
+
+// countBody counts a body's bytes and reports its end.
+type countBody struct {
+	rc interface {
+		Read([]byte) (int, error)
+		Close() error
+	}
+	n     *int64
+	mu    *sync.Mutex
+	end   func(error)
+	ended sync.Once
+}
+
+func (c *countBody) Read(p []byte) (int, error) {
+	n, err := c.rc.Read(p)
+	if n > 0 {
+		c.mu.Lock()
+		*c.n += int64(n)
+		c.mu.Unlock()
+	}
+	if err != nil {
+		c.finish(err)
+	}
+	return n, err
+}
+
+func (c *countBody) finish(err error) {
+	c.ended.Do(func() {
+		if c.end != nil {
+			c.end(err)
+		}
+	})
+}
+
+func (c *countBody) Close() error {
+	err := c.rc.Close()
+	c.finish(nil)
+	return err
+}

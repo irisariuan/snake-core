@@ -1,7 +1,7 @@
 // Package inspect applies the content rules (config.MITM.Rules) to the HTTP
 // messages of intercepted connections (package mitm) and keeps the traffic
-// for the live viewer. The matching is that of package shared/content, which
-// the router uses too.
+// for the live viewer. The matching, the editing and the viewer are those of
+// packages shared/content and shared/inspect, which the router uses too.
 package inspect
 
 import (
@@ -64,11 +64,4 @@ func coversApp(apps []config.AppRule, app config.App) bool {
 		}
 	}
 	return len(apps) == 0
-}
-
-func (s *Set) pick(site, path, direction, where string) []*content.Rule {
-	if s == nil {
-		return nil
-	}
-	return content.Pick(s.Rules, site, path, direction, where)
 }

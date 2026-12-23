@@ -277,7 +277,7 @@ func TestViewer(t *testing.T) {
 	for end := time.Now().Add(5 * time.Second); ; time.Sleep(5 * time.Millisecond) {
 		if l := hub.After(0); len(l.Events) == 1 && l.Events[0].Done {
 			ev, _ := hub.Event(l.Events[0].ID)
-			if ev.Host != "site.test" || ev.Path != "/api?x=1" || ev.Status != 200 || ev.RespBody != `{"ok":true}` || ev.App.Path != browser.Path || len(ev.ReqHeaders) == 0 {
+			if ev.Host != "site.test" || ev.Path != "/api?x=1" || ev.Status != 200 || ev.RespBody != `{"ok":true}` || ev.App.(config.App).Path != browser.Path || len(ev.ReqHeaders) == 0 {
 				t.Errorf("event %+v", ev)
 			}
 			return
