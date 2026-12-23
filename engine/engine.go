@@ -629,6 +629,9 @@ type route struct {
 	// closed: a private address, and a tunnel of the policy is up. The
 	// connection goes through it or not at all.
 	closed bool
+	// kept: routing is paused, but not for the policies with a kill switch,
+	// and none of those takes the flow by its own rules.
+	kept bool
 	// direct is a second way raced against the first (race.go), named
 	// directName in the race statistics.
 	direct     Tunnel
@@ -689,7 +692,7 @@ func (e *Engine) planOr(f decide.Flow, opening bool) route {
 		v = e.dec.Decide(f)
 	}
 	if paused && !v.Matched {
-		return route{v: decide.Verdict{Action: config.ActionDirect, PolicyName: "Paused"}, via: "direct"}
+		return route{v: decide.Verdict{Action: config.ActionDirect, PolicyName: "Paused"}, via: "direct", kept: e.pause.KeepKill}
 	}
 	return e.routeLocked(v, f.Dst)
 }

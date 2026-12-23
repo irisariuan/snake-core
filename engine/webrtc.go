@@ -1,10 +1,12 @@
 package engine
 
 import (
+	"cmp"
 	"encoding/binary"
 	"net"
 	"net/netip"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -174,28 +176,43 @@ func (c *calls) trim(now time.Time) {
 	}
 }
 
-// policy is the policy app connected through last, or 0.
-func (c *calls) policy(app config.App) int {
+// policies are the policies app connects through, or did lately: that of
+// the latest connection first.
+func (c *calls) policies(app config.App) (ids []int) {
 	now := time.Now()
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	id, seq := 0, uint64(0)
-	for i, p := range c.apps[callApp(app)] {
-		if p.active(now) && p.seq > seq {
-			id, seq = i, p.seq
+	m := c.apps[callApp(app)]
+	for i, p := range m {
+		if p.active(now) {
+			ids = append(ids, i)
 		}
 	}
-	return id
+	slices.SortFunc(ids, func(a, b int) int { return cmp.Compare(m[b].seq, m[a].seq) })
+	return ids
 }
 
 // callPolicy is the policy that carries the flow f of an app if it is one
-// of a call, or 0.
+// of a call, or 0: the one it connected through last. In a pause that some
+// policies are left out of, only those count.
 func (e *Engine) callPolicy(f decide.Flow) int {
-	id := e.calls.policy(f.App)
-	if id == 0 || !e.free(f) {
+	ids := e.calls.policies(f.App)
+	if len(ids) == 0 {
 		return 0
 	}
-	return id
+	free, kept := e.freeIn(f)
+	if !free {
+		return 0
+	}
+	if !kept {
+		return ids[0]
+	}
+	for _, id := range ids {
+		if f.As = id; e.planOr(f, false).v.Matched {
+			return id
+		}
+	}
+	return 0
 }
 
 // goesOn is f as the call c that goes on. What blocks f by all that is known
@@ -222,11 +239,18 @@ func (e *Engine) goesOn(f decide.Flow, c callFlow) (decide.Flow, bool) {
 // free reports whether f could be a call's: no policy takes it by itself,
 // and it leaves the local network.
 func (e *Engine) free(f decide.Flow) bool {
+	ok, _ := e.freeIn(f)
+	return ok
+}
+
+// freeIn is free, and whether this is a pause that some policies are left
+// out of (Pause.KeepKill).
+func (e *Engine) freeIn(f decide.Flow) (free, kept bool) {
 	if config.LocalNetwork(f.Dst) {
-		return false
+		return false, false
 	}
 	r := e.planOr(f, false)
-	return r.via == "direct" && !r.v.Matched && r.v.PolicyName == ""
+	return r.via == "direct" && !r.v.Matched && (r.v.PolicyName == "" || r.kept), r.kept
 }
 
 // turnPort: the ports of TURN over TCP and TLS (RFC 8656), which carries a
