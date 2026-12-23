@@ -159,16 +159,25 @@ func (l *asnLists) download(n int, cl *http.Client) (ok bool, problem error) {
 		c.URL = l.url
 	}
 	// Which networks the rules name is nobody else's business.
-	err := os.MkdirAll(l.dir, 0o700)
-	var set *decide.Prefixes
-	if err == nil {
-		var list []string
-		if list, err = c.Prefixes(n, true); err == nil {
-			if set = parsePrefixes(list); set == nil {
-				err = errors.New("no usable range in it")
+	set, err := func() (set *decide.Prefixes, err error) {
+		// A mistake is this list's alone, and it waits like after others.
+		defer func() {
+			if recover() != nil {
+				err = fmt.Errorf("%w (%s)", ErrMistake, Panicked())
 			}
+		}()
+		if err := os.MkdirAll(l.dir, 0o700); err != nil {
+			return nil, err
 		}
-	}
+		list, err := c.Prefixes(n, true)
+		if err != nil {
+			return nil, err
+		}
+		if set = parsePrefixes(list); set == nil {
+			return nil, errors.New("no usable range in it")
+		}
+		return set, nil
+	}()
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	a := l.getLocked(n)
@@ -194,12 +203,8 @@ func (l *asnLists) download(n int, cl *http.Client) (ok bool, problem error) {
 func (d *Daemon) WatchASN(ctx context.Context) {
 	cl := d.asnClient(ctx)
 	for {
-		err := d.refreshASN(ctx, cl)
-		wait := d.asn.wait(d.asnNumbers())
-		if err != nil { // a mistake may come again at once
-			wait = max(wait, asnRetry)
-		}
-		t := time.NewTimer(wait)
+		d.refreshASN(ctx, cl)
+		t := time.NewTimer(d.asn.wait(d.asnNumbers()))
 		select {
 		case <-ctx.Done():
 			t.Stop()
@@ -237,11 +242,10 @@ func (d *Daemon) asnNumbers() []int {
 
 // refreshASN downloads the lists that are missing or old and puts each to
 // use.
-func (d *Daemon) refreshASN(ctx context.Context, cl *http.Client) (err error) {
-	defer caught(d.logf, "getting the address lists", &err)
+func (d *Daemon) refreshASN(ctx context.Context, cl *http.Client) {
 	for _, n := range d.asnNumbers() {
 		if ctx.Err() != nil {
-			return nil
+			return
 		}
 		if !d.asn.due(n, time.Now().Round(0)) {
 			continue
@@ -256,7 +260,6 @@ func (d *Daemon) refreshASN(ctx context.Context, cl *http.Client) (err error) {
 			d.logf("address list of asn:%d: %d ranges", n, d.asn.prefixes(n).Len())
 		}
 	}
-	return nil
 }
 
 // useASN puts the lists there are now to use. With a mistake the rules
