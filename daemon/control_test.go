@@ -393,6 +393,19 @@ func TestManageAnotherComputer(t *testing.T) {
 	if code, b := call("PUT", on+"/server", `{"on":false,"mtu":1300}`); code != http.StatusOK || far.Server().Config.MTU != 1300 {
 		t.Errorf("set server there: %d %s", code, b)
 	}
+	// From the revision it was read at, for apps that cannot set If-Match.
+	first := "?revision=" + far.Server().Revision
+	if code, b := call("PUT", on+"/server"+first, `{"on":false,"mtu":1310}`); code != http.StatusOK || far.Server().Config.MTU != 1310 {
+		t.Errorf("set server there from its revision: %d %s", code, b)
+	}
+	if code, b := call("PUT", on+"/server"+first, `{"on":false,"mtu":1320}`); code != http.StatusConflict || far.Server().Config.MTU != 1310 {
+		t.Errorf("set server there from an old revision: %d %s", code, b)
+	}
+	for _, bad := range []string{"?revision=", "?revision=x;y", "?revision=%zz", "?revision=a%0ab", "?revision=%22"} {
+		if code, b := call("PUT", on+"/server"+bad, `{"on":false,"mtu":1330}`); code != http.StatusBadRequest {
+			t.Errorf("%s: %d %s", bad, code, b)
+		}
+	}
 	// Its settings, from the revision they were read at, long ones too.
 	var cf struct {
 		config.Config
@@ -506,6 +519,24 @@ func TestOddAnswersOfComputer(t *testing.T) {
 	if rec := get(); rec.Code != http.StatusBadGateway {
 		t.Errorf("status 000: %d %s", rec.Code, rec.Body)
 	}
+	// An older helper knows a server's revision only as a header.
+	match := make(chan string, 1)
+	serve(func(conn net.Conn) {
+		tc := tls.Server(conn, auth.ServerTLS(id, allow, control.ALPN))
+		req, err := http.ReadRequest(bufio.NewReader(tc))
+		if err != nil {
+			match <- err.Error()
+			return
+		}
+		match <- req.Header.Get("If-Match")
+		io.WriteString(tc, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}")
+	})
+	passOn(httptest.NewRecorder(), httptest.NewRequest("PUT", "/v1/remote/x/server?revision=abc", strings.NewReader("{}")), c, func(ctx context.Context, addr string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, "tcp", addr)
+	})
+	if got := <-match; got != `"abc"` {
+		t.Errorf("If-Match %q", got)
+	}
 	hold := make(chan struct{})
 	defer close(hold)
 	serve(func(conn net.Conn) {
@@ -569,6 +600,11 @@ func TestControllerSetsNoKeys(t *testing.T) {
 	}
 	// The apps here still may (moving a server's keys).
 	k := strings.Repeat("A", 43)
+	for _, bad := range []string{"?revision=", "?revision=x;y", "?revision=%zz"} {
+		if code, b := call("PUT", "/v1/server"+bad, `{"on":false}`); code != http.StatusBadRequest {
+			t.Errorf("%s: %d %s", bad, code, b)
+		}
+	}
 	call("PUT", "/v1/server", `{"on":false,"knock_key":"`+k+`"}`)
 	if b, _ := os.ReadFile(config.ServerPath(d.path)); !strings.Contains(string(b), k) {
 		t.Errorf("the app's key was not saved: %s", b)
