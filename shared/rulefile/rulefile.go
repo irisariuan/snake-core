@@ -90,9 +90,13 @@ func Parse(text string, convert bool) Result {
 				}
 				r.Converted++
 			}
-			if _, err := match.ParseRoute(line); err != nil {
+			rt, err := match.ParseRoute(line)
+			if err != nil {
 				r.Errors = append(r.Errors, Issue{Line: n, Text: raw, Message: err.Error()})
 				continue
+			}
+			if rt.Glued != "" { // no error: a saved policy with it can still be edited
+				r.Warnings = append(r.Warnings, Issue{Line: n, Text: raw, Message: rt.Glued})
 			}
 			r.File.Domains = append(r.File.Domains, match.Normalize(line))
 			continue
