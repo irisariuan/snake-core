@@ -211,13 +211,13 @@ type CommentStar struct{ open bool }
 // list and opens no comment.
 func (c *CommentStar) Is(line string) bool {
 	line = strings.TrimSpace(line)
-	if rest, ok := strings.CutPrefix(line, "/*"); ok && (rest == "" || strings.ContainsRune("*! \t", rune(rest[0]))) {
+	if rest, ok := strings.CutPrefix(line, "/*"); ok && (rest == "" || strings.ContainsRune("*!=- \t", rune(rest[0]))) {
 		c.open = true
 	}
 	if strings.Contains(line, "*/") {
 		c.open = false
 	}
-	return c.open && line != "" && strings.Trim(line, "*") == ""
+	return c.open && onlyStars(StripComment(line))
 }
 
 // Parse parses one rule.

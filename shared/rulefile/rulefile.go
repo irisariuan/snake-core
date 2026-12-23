@@ -147,7 +147,7 @@ func Parse(text string, convert bool) Result {
 		case convert && match.OpensDrop(line) && !match.IsDropExpr(line):
 			// Not a comment or a ~word: the names below it are its own.
 			r.Errors = append(r.Errors, issue("several names need or:, as in drop:or:(a.com, b.com)"))
-		case convert && (strings.HasPrefix(line, "! ") || strings.HasPrefix(line, "!**")) && strings.Trim(line[1:], "* \t") == "":
+		case convert && (strings.HasPrefix(line, "! ") || strings.HasPrefix(line, "!***")) && strings.Trim(line[1:], "* \t") == "":
 			r.Converted++ // a line of an AdBlock comment ("! ***"), not one that exempts every name
 		case convert && strings.HasPrefix(line, "!") && !strings.HasPrefix(strings.TrimSpace(line[1:]), "/") &&
 			strings.ContainsAny(strings.TrimSpace(line[1:]), " \t"):
