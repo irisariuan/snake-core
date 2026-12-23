@@ -247,13 +247,22 @@ func (d *Daemon) refreshASN(ctx context.Context, cl *http.Client) {
 			}
 			continue
 		}
-		d.mu.Lock()
-		if !d.closed {
-			d.eng.Set(decide.New(d.cfg, d.asn.prefixes), d.liveLocked())
+		if d.useASN() == nil {
+			d.logf("address list of asn:%d: %d ranges", n, d.asn.prefixes(n).Len())
 		}
-		d.mu.Unlock()
-		d.logf("address list of asn:%d: %d ranges", n, d.asn.prefixes(n).Len())
 	}
+}
+
+// useASN puts the lists there are now to use. With a mistake the rules
+// before go on.
+func (d *Daemon) useASN() (err error) {
+	defer caught(d.logf, "using an address list", &err)
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if !d.closed {
+		d.eng.Set(compile(d.cfg, d.asn.prefixes), d.liveLocked())
+	}
+	return nil
 }
 
 // asnClient downloads over connections that go where the policies send

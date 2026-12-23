@@ -538,6 +538,7 @@ func (p *directPath) run(ctx context.Context) {
 // once asks for a pass, connects with it and keeps it alive until the
 // session ends. up says whether the session came up.
 func (p *directPath) once(ctx context.Context) (up bool, err error) {
+	defer caught(p.d.logf, "a direct session", &err)
 	p.mu.Lock()
 	s := p.spec
 	p.mu.Unlock()

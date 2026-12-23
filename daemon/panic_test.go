@@ -347,3 +347,40 @@ func TestRulesThatPanic(t *testing.T) {
 		}
 	}
 }
+
+// What a running phone does by itself catches its mistakes too, and leaves
+// no lock behind.
+func TestRunningPanics(t *testing.T) {
+	tunnel := config.Tunnel{ID: "a", Name: "a", Type: config.TypeWireGuard, Conf: wgConf()}
+	path := saveConfig(t, tunnel)
+	d, err := Start(path, newWatchSys(), t.Logf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	d.applying.Lock() // the start has ended
+	d.applying.Unlock()
+	defer func(f func(*config.Config, decide.ASNPrefixes) *decide.Engine) { compile = f }(compile)
+	was := d.eng.Rules()
+	compile = func(*config.Config, decide.ASNPrefixes) *decide.Engine { panic("a mistake") }
+	if err := d.useASN(); err != ErrMistake || d.eng.Rules() != was {
+		t.Errorf("a new address list: %v", err)
+	}
+	d.Config() // hangs with the lock left behind
+
+	cfg, err := config.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	caught := false
+	alone := &Daemon{path: path, cfg: cfg, logf: func(f string, a ...any) {
+		if strings.Contains(f, "took the server's new invite") {
+			panic("a mistake")
+		}
+		caught = caught || strings.Contains(f, "a mistake in Snake")
+	}}
+	alone.takeInvite("a", cfg.Tunnels[0].Conf, "new")
+	if !caught || !alone.cfgMu.TryLock() || !alone.mu.TryLock() {
+		t.Errorf("a new invite: caught %v, or a lock was left behind", caught)
+	}
+}
