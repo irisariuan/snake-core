@@ -126,7 +126,12 @@ func (e *Engine) ledAddrs(ctx context.Context, f decide.Flow, v decide.Verdict, 
 	var resp []byte
 	whole := false
 	for _, network := range []string{"udp", "tcp"} {
+		cut, was := resp, rec
 		resp, rec = e.answerIn(ctx, time.Now(), f.App, server, network, msg, &f, 2)
+		if a, _ := parseAnswer(cut); resp == nil && len(a.addrs) > 0 {
+			resp, rec = cut, was // better than none
+			break
+		}
 		if resp == nil {
 			if rec.Error == "" {
 				return nil, 0, rec, errLed
@@ -160,19 +165,24 @@ func (e *Engine) leadsTo(app config.App, a netip.Addr) bool {
 }
 
 // namesFor are the names of addr in n for a flow that says none: those of the
-// last lookup, but the name a redirect: rule led there where no policy takes
-// the other. A redirect always makes two names share their addresses, and
-// what the rule's policy carries must not go out directly because the other
-// was looked up since.
+// last lookup, but the name a redirect: rule leads there where no rule is
+// about the other. A redirect always makes two names share their addresses,
+// and what the rule's policy carries must not go out another way because the
+// other was looked up since.
 func (e *Engine) namesFor(app config.App, n *names, addr netip.Addr) []string {
 	en := n.entry(addr)
 	if len(en.led) == 0 || len(en.names) == 0 || en.led[0] == en.names[0] {
 		return en.names
 	}
-	taken := func(chain []string) bool {
-		return e.planOr(decide.Flow{App: app, Names: chain, Dst: addr}, false).v.Matched
+	plan := func(chain []string) decide.Verdict {
+		return e.planOr(decide.Flow{App: app, Names: chain, Dst: addr}, false).v
 	}
-	if !taken(en.names) && taken(en.led) {
+	if plan(en.led).Redirect == "" {
+		return en.names // the rule is gone
+	}
+	// What takes the address whatever its name says nothing about the name.
+	v, bare := plan(en.names), plan(nil)
+	if !v.Matched || v.Policy == bare.Policy && v.Rule == bare.Rule {
 		return en.led
 	}
 	return en.names
@@ -245,8 +255,8 @@ const (
 // where it leads when that route is via "block".
 func (e *Engine) dialLed(ctx context.Context, f decide.Flow, r *route, network string, dst *netip.AddrPort) (net.Conn, string, bool, error) {
 	was := r.v
-	// One deadline for all of it: the wait for a tunnel must not begin
-	// anew with each lookup and address.
+	// One deadline for the lookups and the waits for a tunnel, which must not
+	// begin anew each time. dial has its own.
 	ctx, cancel := context.WithTimeout(ctx, e.HoldTimeout+e.DialTimeout)
 	defer cancel()
 	server := e.resolverFor(f)
@@ -270,7 +280,7 @@ func (e *Engine) dialLed(ctx context.Context, f decide.Flow, r *route, network s
 			addrs = slices.Concat(addrs[i:], addrs[:i])
 		}
 		for _, a := range addrs {
-			if tries++; tries > ledTries {
+			if tries++; tries > ledTries || tries > 1 && ctx.Err() != nil {
 				return nil, "block", false, failed
 			}
 			g := f
@@ -285,7 +295,7 @@ func (e *Engine) dialLed(ctx context.Context, f decide.Flow, r *route, network s
 				return nil, "block", false, errLed
 			}
 			to := netip.AddrPortFrom(a, dst.Port())
-			c, via, direct, err := e.dial(ctx, next, network, to)
+			c, via, direct, err := e.dial(context.WithoutCancel(ctx), next, network, to)
 			if err == nil {
 				*dst = to
 				return c, via, direct, nil

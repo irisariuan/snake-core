@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"context"
 	"net"
 	"net/netip"
 	"slices"
@@ -308,5 +309,90 @@ func TestRedirectOneDeadline(t *testing.T) {
 	}
 	if d := time.Since(began); d > 1200*time.Millisecond { // 400 for the plan, 400 for one lookup
 		t.Errorf("refused after %v", d)
+	}
+}
+
+// The same where the network extension hands the connection over, with no
+// name or the address as one, and where another policy takes the address
+// whatever its name.
+func TestRedirectSharedAddressElsewhere(t *testing.T) {
+	const addr = "192.0.2.80:80"
+	r := redirectRig(t, kill, "redirect:old.example;to:new.example")
+	r.lookup(t, "old.example")
+	r.lookup(t, "new.example")
+	for _, name := range []string{"", "192.0.2.80", "old.example"} {
+		since := newest(r.e)
+		r.e.Flow(config.App{}, name, netip.MustParseAddrPort(addr), func() (net.Conn, error) {
+			a, b := net.Pipe()
+			b.Close()
+			return a, nil
+		}, func() {})
+		if rec := last(t, r.e, since, addr); rec.Via != "tokyo" {
+			t.Errorf("named %q: %+v", name, rec)
+		}
+	}
+	for _, other := range []config.Policy{
+		{ID: 2, Name: "rest", Enabled: true, Tunnels: []string{"nyc"}, AllTraffic: true},
+		{ID: 2, Name: "range", Enabled: true, Action: config.ActionDirect, CIDRs: []string{"192.0.2.0/24"}},
+		{ID: 2, Name: "site", Enabled: true, Tunnels: []string{"nyc"}, Domains: []string{"new.example"}},
+	} {
+		want := "tokyo:" + addr
+		if other.Name == "site" { // a rule of its own
+			want = "nyc:" + addr
+		}
+		r := newRig(t, []config.Policy{{ID: 1, Name: "moved", Enabled: true, Tunnels: []string{"tokyo"}, KillSwitch: config.Ptr(true),
+			Domains: []string{"redirect:old.example;to:new.example"}}, other})
+		r.w.dns["new.example"] = []string{"192.0.2.80"}
+		r.lookup(t, "old.example")
+		r.lookup(t, "new.example")
+		if got, err := r.get(t, addr); err != nil || got != want {
+			t.Errorf("%s: %q %v, want %q", other.Name, got, err, want)
+		}
+	}
+}
+
+// Once no rule leads the old name there, it says nothing about the address.
+func TestRedirectGoneNotKept(t *testing.T) {
+	r := redirectRig(t, kill, "redirect:old.example;to:new.example")
+	r.lookup(t, "old.example")
+	c := config.Default()
+	c.Policies = []config.Policy{{ID: 1, Name: "moved", Enabled: true, Action: config.ActionBlock, Domains: []string{"old.example"}}}
+	if err := c.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	r.e.Set(decide.New(c, nil), nil)
+	r.lookup(t, "new.example")
+	if got, err := r.get(t, "192.0.2.80:80"); err != nil || got != "direct:192.0.2.80:80" {
+		t.Errorf("%q %v", got, err)
+	}
+}
+
+// silentTunnel never opens a connection.
+type silentTunnel struct{ fakeTunnel }
+
+func (t *silentTunnel) DialContext(ctx context.Context, _, _ string) (net.Conn, error) {
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+// strictWorld opens nothing for a caller that gave up.
+type strictWorld struct{ *world }
+
+func (w strictWorld) DialDirect(ctx context.Context, network string, dst netip.AddrPort) (net.Conn, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return w.world.DialDirect(ctx, network, dst)
+}
+
+// Without a kill switch it goes out directly after all tunnels were tried,
+// like any other connection.
+func TestRedirectFallsBack(t *testing.T) {
+	r := redirectRig(t, func(p *config.Policy) { p.Tunnels = []string{"tokyo", "nyc"} }, "redirect:203.0.113.7;to:192.0.2.80")
+	r.e.HoldTimeout, r.e.DialTimeout = 100*time.Millisecond, 100*time.Millisecond
+	r.e.plat = strictWorld{r.w}
+	r.e.Set(r.e.dec, map[string]Tunnel{"tokyo": &silentTunnel{fakeTunnel{w: r.w, id: "tokyo"}}, "nyc": &silentTunnel{fakeTunnel{w: r.w, id: "nyc"}}})
+	if got, err := r.get(t, "203.0.113.7:80"); err != nil || got != "direct:192.0.2.80:80" {
+		t.Errorf("%q %v", got, err)
 	}
 }

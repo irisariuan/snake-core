@@ -33,7 +33,7 @@ func (e *Engine) Flow(app config.App, name string, dst netip.AddrPort, accept fu
 	var chain []string
 	name = cleanName(name)
 	if _, err := netip.ParseAddr(name); err == nil || name == "" {
-		chain = e.names.get(dst.Addr())
+		chain = e.namesFor(app, e.names, dst.Addr())
 	} else {
 		chain = e.names.getNamed(dst.Addr(), name)
 	}
