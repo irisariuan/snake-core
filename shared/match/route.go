@@ -708,7 +708,7 @@ func stripPart(line string) string {
 	if strings.HasPrefix(line, "#") {
 		return ""
 	}
-	_, end, open := scan(line)
+	_, _, end, open := scan(line)
 	if open {
 		return StripComment(line)
 	}
@@ -718,8 +718,17 @@ func stripPart(line string) string {
 // Parens counts the parentheses line opens, less those it closes, outside
 // /regexes/ and its comment.
 func Parens(line string) int {
-	depth, _, _ := scan(line)
+	depth, _, _, _ := scan(line)
 	return depth
+}
+
+// Patterns counts the names with * or ? and the /regexes/ in a rule with an
+// expression: each is tried and kept like a rule of its own. It reads the
+// lines joined, both ways ParseRoute may.
+func Patterns(rule string) int {
+	_, n, _, _ := scan(joinLines(rule))
+	_, old, _, _ := scan(glueLines(rule))
+	return max(n, old)
 }
 
 // startsPart reports whether a rule can follow word and a colon; after
@@ -732,10 +741,11 @@ func startsPart(word string) bool {
 }
 
 // scan reads a line of an expression: the parentheses it opens, less those
-// it closes, where its comment starts, and whether a /regex/ has no end.
+// it closes, its patterns (see Patterns), where its comment starts, and whether a /regex/ has no end.
 // The line's own spaces around it do not count.
-func scan(line string) (depth, end int, inRe bool) {
+func scan(line string) (depth, patterns, end int, inRe bool) {
 	line = strings.TrimSpace(line)
+	glob := false                          // whether the word has a * or ?
 	prev, word, colon := byte(0), 0, false // where the word began, and whether not: or the like came last
 	for k := 0; k < len(line); k++ {
 		c := line[k]
@@ -749,8 +759,12 @@ func scan(line string) (depth, end int, inRe bool) {
 			}
 		case c == '/' && (prev == 0 || prev == '(' || prev == ',' || prev == ':' && colon):
 			inRe = true
+			patterns++
+		case (c == '*' || c == '?') && !glob:
+			glob = true
+			patterns++
 		case c == '#' && (k == 0 || line[k-1] == ' '):
-			return depth, k, false
+			return depth, patterns, k, false
 		case c == '(':
 			depth++
 		case c == ')':
@@ -762,10 +776,10 @@ func scan(line string) (depth, end int, inRe bool) {
 			prev = c
 		}
 		if strings.IndexByte("(),;: \t", c) >= 0 {
-			word = k + 1
+			word, glob = k+1, false
 		}
 	}
-	return depth, len(line), inRe
+	return depth, patterns, len(line), inRe
 }
 
 // Lines groups lines and returns the logical rules' text.

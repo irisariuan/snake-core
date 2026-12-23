@@ -260,3 +260,16 @@ func TestCommentAfterRegex(t *testing.T) {
 		}
 	}
 }
+
+func TestPatterns(t *testing.T) {
+	for rule, want := range map[string]int{
+		"drop:or:(*.a.example, b?.c*.example,\n**.d.example, # /\n/x.*(a*)\\/*/, e.example)": 4,
+		"route:/a*,b*/": 1,
+		"if:~a;then:drop[ttl=5m]:not:*.a.example": 1,
+		"drop:or:(a.example:/x, *.b.example)":     1,
+	} {
+		if n := Patterns(rule); n != want {
+			t.Errorf("%q: %d", rule, n)
+		}
+	}
+}

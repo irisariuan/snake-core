@@ -368,3 +368,49 @@ func TestReadListIndentedComment(t *testing.T) {
 		}
 	}
 }
+
+func TestListPatterns(t *testing.T) {
+	big := strings.Repeat("*.a.example, ", 200)
+	for _, rule := range []string{
+		"drop:or:(q%d.example, " + big + "b.example)\n",
+		"drop:or:(q%d.example, ~a, # /\n" + big + "b.example)\n",
+		"drop:or:(q%d.example, a.example:/x, " + big + "b.example:/x)\n",
+		"app:(x):drop:or:(q%d.example, " + big + "b.example)\n",
+		"app:(/x1):drop:or:(q%d.example, " + big + "b.example)\n",
+		"app:(name:a1 # b):drop:or:(q%d.example, " + big + "b.example)\n",
+		"drop:or:(q%d.example, " + strings.Repeat("\r/a/,", 600) + "b.example)\n",
+		"route:or:(q%d.example, " + strings.Repeat("\u00a0/a/,", 600) + "b.example)\n",
+		"app:(x):drop:or:(q%d.example, " + strings.Repeat("\v/a/,", 600) + "b.example)\n",
+		"route:or:(q%d.example, " + strings.Repeat("\rre:a,", 600) + "b.example)\n",
+		"drop:or:(q%d.example, /x\n/, " + big + "b.example)\n",
+		"route:or:(q%d.example, a.example\n/, " + big + "b.example)\n",
+		"drop:or:(q%d.example, " + strings.Repeat("/a/, ", 700) + "b.example)\n",
+	} {
+		var b strings.Builder
+		for i := range 45 {
+			fmt.Fprintf(&b, rule, i)
+		}
+		if r, err := ReadList(b.String()); err == nil || r.LeftOutCount < 30 {
+			t.Errorf("%.40q: %d left out, %v", rule, r.LeftOutCount, err)
+		}
+	}
+	// A rule with one pattern costs what it did.
+	for _, rule := range []string{"route:*.a%d.example\n", "app:(x):*.a%d.example\n"} {
+		var b strings.Builder
+		for i := range 800 {
+			fmt.Fprintf(&b, rule, i)
+		}
+		if r, err := ReadList(b.String()); err != nil || r.LeftOutCount != 0 {
+			t.Errorf("%q: %d left out, %v", rule, r.LeftOutCount, err)
+		}
+	}
+	// In rules of 40 they count like rules of their own.
+	rule := "drop:or:(" + strings.TrimSuffix(strings.Repeat("*.a.example, ", 40), ", ") + ")\n"
+	r, err := ReadList(strings.Repeat(rule, 40))
+	if err != nil || r.LeftOutCount != 0 {
+		t.Errorf("1600: %d left out, %v", r.LeftOutCount, err)
+	}
+	if r, err = ReadList("drop:or:(" + strings.TrimSuffix(strings.Repeat("*.a.example, ", 200), ", ") + ")"); err != nil || r.LeftOutCount != 0 {
+		t.Errorf("a long rule: %+v %v", r, err)
+	}
+}
