@@ -24,6 +24,7 @@ import (
 	"github.com/irisariuan/snake-core/engine"
 	"github.com/irisariuan/snake-core/gateway"
 	"github.com/irisariuan/snake-core/inbound"
+	"github.com/irisariuan/snake-core/mitm"
 	"github.com/irisariuan/snake-core/ovpn"
 	"github.com/irisariuan/snake-core/ovpnsrv"
 	"github.com/irisariuan/snake-core/platform"
@@ -38,6 +39,7 @@ type Daemon struct {
 	path string
 	sys  platform.System
 	eng  *engine.Engine
+	mitm *mitm.Proxy // mitm.go
 	cap  *capture.Stack
 	srv  *server.Server   // the snakey server for other devices (server.go)
 	gw   *gateway.Gateway // gateway mode (server.go)
@@ -164,6 +166,8 @@ func StartLog(path string, sys platform.System, log *Log) (*Daemon, error) {
 	d := &Daemon{path: path, sys: sys, log: log, logf: logf, eng: engine.New(sys), tunnels: map[string]running{}, errs: map[string]string{},
 		home: HomeStatus{State: HomeOff, Policies: []router.Policy{}}, homeKick: make(chan struct{}, 1), healthKick: make(chan struct{}, 1), cfgID: rand.Text(),
 		asn: asnLists{dir: asnDir(path), kick: make(chan struct{}, 1)}}
+	d.mitm = newMITM(path)
+	d.eng.SetMITM(d.mitm)
 	d.sessions = keepSessions(path, d.eng.Sessions(), logf)
 	if rs, ok := sys.(platform.ResolverSource); ok {
 		d.eng.SetResolvers([]netip.Addr{platform.DNS4, platform.DNS6}, rs.Resolvers)
@@ -435,6 +439,7 @@ func (d *Daemon) swapConfig(cfg *config.Config) []string {
 	// The device's own tunnels run in connected mode too: they carry
 	// the traffic whenever the device is not at home.
 	ids := used(cfg)
+	d.setMITM(cfg)
 	d.mu.Lock()
 	old := d.tunnels
 	d.tunnels = map[string]running{}
@@ -764,8 +769,9 @@ type TunnelStatus struct {
 // lookups (config.Leak.DNSProtocol), "sniff_sni" config.Config.SniffSNI,
 // "drop_mode" config.Policy.DropMode, "webrtc" config.Leak.WebRTC,
 // "own_dns": a policy's own choice about encrypted DNS wins over the
-// device-wide one (config.Leak OwnDoT, OwnDoH, DoHCanary).
-var features = []string{"country", "selection", "dns_protocol", "own_dns", "sniff_sni", "drop_mode", "webrtc"}
+// device-wide one (config.Leak OwnDoT, OwnDoH, DoHCanary), "mitm"
+// config.Config.MITM and the calls under /v1/mitm.
+var features = []string{"country", "selection", "dns_protocol", "own_dns", "sniff_sni", "drop_mode", "webrtc", "mitm"}
 
 // Status is the daemon's state.
 type Status struct {

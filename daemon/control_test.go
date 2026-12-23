@@ -38,7 +38,7 @@ func controlDaemon(t *testing.T, cfg *config.Config) (*Daemon, func(method, path
 		t.Fatal(err)
 	}
 	sys := listenSys{}
-	d := &Daemon{path: path, sys: sys, eng: engine.New(sys), cfg: cfg, logf: t.Logf, tunnels: map[string]running{}, errs: map[string]string{}, homeKick: make(chan struct{}, 1)}
+	d := &Daemon{path: path, sys: sys, eng: engine.New(sys), mitm: newMITM(path), cfg: cfg, logf: t.Logf, tunnels: map[string]running{}, errs: map[string]string{}, homeKick: make(chan struct{}, 1)}
 	d.pairListen = freeTCP(t)
 	d.newServer()
 	d.newControl()
@@ -727,7 +727,7 @@ func TestConfigRevision(t *testing.T) {
 	cfg.Policies = []config.Policy{{ID: 1, Name: "A", Action: config.ActionDirect, Domains: []string{"a.example"}}}
 	path := filepath.Join(t.TempDir(), "config.json")
 	sys := listenSys{}
-	d := &Daemon{path: path, sys: sys, eng: engine.New(sys), cfg: cfg, logf: t.Logf, tunnels: map[string]running{}, errs: map[string]string{}, homeKick: make(chan struct{}, 1), cfgID: "x"}
+	d := &Daemon{path: path, sys: sys, eng: engine.New(sys), mitm: newMITM(path), cfg: cfg, logf: t.Logf, tunnels: map[string]running{}, errs: map[string]string{}, homeKick: make(chan struct{}, 1), cfgID: "x"}
 	seen := map[string]bool{}
 	next := func(what string) {
 		t.Helper()

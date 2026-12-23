@@ -39,6 +39,7 @@ import (
 //	POST /v1/lists/text  a rule list -> {"text"} the same as a .rules file
 //	POST /v1/test      {"app":"/path","id":"bundle.id","name":"host","dst":"1.2.3.4"} -> verdict
 //	POST /v1/lookup    {"name":"host or address","type":"A","via":"","server":""} ask DNS; via "": where the policies send it, "direct" or a tunnel's id -> dnslookup.Result
+//	     /v1/mitm…  HTTPS interception (mitm.go)
 //	GET  /v1/logs?after=SEQ  what the helper reported lately -> [{"seq","time","text"}]
 //	POST /v1/tunnels/{id}/restart  close one tunnel and open it again -> status
 //	GET  /v1/server    the snakey server for other devices (server.go)
@@ -496,6 +497,9 @@ func handler(d api) http.Handler {
 		writeJSON(w, res)
 	})
 	mux.HandleFunc("GET /v1/logs", d.Logs().serve)
+	if m, ok := d.(mitmAPI); ok {
+		mitmRoutes(mux, m)
+	}
 	return mux
 }
 

@@ -34,9 +34,14 @@ type world struct {
 	// dnsVia are answers that differ by the way asked: "via name" -> as
 	// dns, or "NXDOMAIN", "SERVFAIL".
 	dnsVia map[string][]string
+	// secure, if set, is the far side of connections to port 443.
+	secure func(via string) net.Conn
 }
 
 func (w *world) serve(via, network string, dst netip.AddrPort) net.Conn {
+	if w.secure != nil && network == "tcp" && dst.Port() == 443 {
+		return w.secure(via)
+	}
 	a, b := net.Pipe()
 	go func() {
 		defer b.Close()

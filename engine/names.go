@@ -202,3 +202,17 @@ func (n *names) getNamed(addr netip.Addr, name string) []string {
 	}
 	return append([]string{name}, e.names...)
 }
+
+// asked reports whether name was looked up and led to addr.
+func (n *names) asked(addr netip.Addr, name string) bool {
+	e := n.entry(addr)
+	if len(e.names) > 0 && e.names[0] == name {
+		return true
+	}
+	for _, o := range e.others {
+		if o[0] == name {
+			return true
+		}
+	}
+	return false
+}
