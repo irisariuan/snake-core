@@ -103,21 +103,59 @@ type directs struct {
 	paths  map[string]*directPath
 	store  *directStore
 	closed bool // the daemon stopped: no new paths
+	// asked is when each saved router last answered through the tunnel
+	// to it; asking: askAway is at it.
+	asked  map[string]time.Time
+	asking bool
 }
 
 // directStore is kept in a file beside the configuration: this device's
-// keys for passes and the address of each saved router's API, for
-// asking it away from home.
+// keys for passes, the address of each saved router's API, for asking it
+// away from home, and the names of the policies it offered when last
+// seen, for the app to show there.
 type directStore struct {
-	Identity *snakey.Identity  `json:"identity,omitempty"`
-	Routers  map[string]string `json:"routers,omitempty"` // key -> address:port
+	Identity *snakey.Identity    `json:"identity,omitempty"`
+	Routers  map[string]string   `json:"routers,omitempty"` // key -> address:port
+	Offered  map[string][]string `json:"offered,omitempty"` // key -> policy names
 }
+
+// passesFile is added to the configuration's path for the directStore.
+const passesFile = ".passes"
 
 func (d *Daemon) directFile() string {
 	if d.path == "" {
 		return ""
 	}
-	return d.path + ".passes"
+	return d.path + passesFile
+}
+
+// readDirectStore reads the store's file; what cannot be read is empty.
+func readDirectStore(file string) *directStore {
+	s := &directStore{}
+	if b, err := os.ReadFile(file); err == nil {
+		json.Unmarshal(b, s)
+	}
+	return s
+}
+
+// offeredBy returns what the saved routers of cfg offered when last seen.
+func (s *directStore) offeredBy(cfg *config.Config) map[string][]string {
+	var out map[string][]string
+	for _, r := range cfg.Routers {
+		if names, ok := s.Offered[r.Key]; ok {
+			if out == nil {
+				out = map[string][]string{}
+			}
+			out[r.Key] = append([]string{}, names...)
+		}
+	}
+	return out
+}
+
+func (d *Daemon) offeredBy(cfg *config.Config) map[string][]string {
+	d.direct.mu.Lock()
+	defer d.direct.mu.Unlock()
+	return d.directStoreLocked().offeredBy(cfg)
 }
 
 // directStoreLocked loads the store once; d.direct.mu is held.
@@ -127,12 +165,13 @@ func (d *Daemon) directStoreLocked() *directStore {
 	}
 	s := &directStore{}
 	if f := d.directFile(); f != "" {
-		if b, err := os.ReadFile(f); err == nil {
-			json.Unmarshal(b, s)
-		}
+		s = readDirectStore(f)
 	}
 	if s.Routers == nil {
 		s.Routers = map[string]string{}
+	}
+	if s.Offered == nil {
+		s.Offered = map[string][]string{}
 	}
 	d.direct.store = s
 	return s
@@ -175,15 +214,21 @@ func (d *Daemon) passIdentity() (*snakey.Identity, error) {
 	return id, nil
 }
 
-// rememberRouter keeps the API address of a saved router seen at home.
-func (d *Daemon) rememberRouter(key string, addr netip.AddrPort) {
+// rememberRouter keeps the API address of a saved router that answered,
+// and the names of the policies it offers.
+func (d *Daemon) rememberRouter(key string, addr netip.AddrPort, policies []router.Policy) {
+	names := make([]string, 0, len(policies))
+	for _, p := range policies {
+		names = append(names, p.Name)
+	}
 	d.direct.mu.Lock()
 	defer d.direct.mu.Unlock()
 	s := d.directStoreLocked()
-	if s.Routers[key] == addr.String() {
+	had, ok := s.Offered[key]
+	if s.Routers[key] == addr.String() && ok && slices.Equal(had, names) {
 		return
 	}
-	s.Routers[key] = addr.String()
+	s.Routers[key], s.Offered[key] = addr.String(), names
 	d.saveDirectStoreLocked()
 }
 
@@ -658,6 +703,80 @@ type homeRouter struct {
 	used   map[string]directSpec // the direct path of each route, by its key
 }
 
+// askThroughTunnel asks a saved router who it is through the device's
+// tunnel that ends at it, at the address it had at home, and remembers
+// what it offers. Only an answer signed with its saved key counts.
+func (d *Daemon) askThroughTunnel(ctx context.Context, saved config.Router) (*router.Client, router.Hello, bool) {
+	addr, ok := d.routerAddr(saved.Key)
+	if !ok || saved.Tunnel == "" {
+		return nil, router.Hello{}, false
+	}
+	d.mu.Lock()
+	tun := d.tunnels[saved.Tunnel]
+	d.mu.Unlock()
+	if tun == nil {
+		return nil, router.Hello{}, false
+	}
+	cl := router.New(addr, func(ctx context.Context, network string, dst netip.AddrPort) (net.Conn, error) {
+		return tun.DialContext(ctx, network, dst.String())
+	})
+	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	h, err := cl.Hello(ctx, 0)
+	if err != nil || h.Key != saved.Key {
+		return nil, router.Hello{}, false
+	}
+	d.rememberRouter(saved.Key, addr, h.Info.Policies)
+	d.direct.mu.Lock()
+	if d.direct.asked == nil {
+		d.direct.asked = map[string]time.Time{}
+	}
+	d.direct.asked[saved.Key] = time.Now()
+	d.direct.mu.Unlock()
+	return cl, h, true
+}
+
+// askEvery is how often a router that is not on this network is asked
+// for its policies through the tunnel to it.
+const askEvery = 10 * time.Minute
+
+// askAway asks the saved routers the device is not at for their policies,
+// in the background, so the app can offer them everywhere. A router that
+// has not answered is asked again at the next look at the network.
+func (d *Daemon) askAway(cfg *config.Config, home *homeRouter) {
+	d.direct.mu.Lock()
+	defer d.direct.mu.Unlock()
+	if d.direct.asking || d.direct.closed {
+		return
+	}
+	var ask []config.Router
+	for _, r := range cfg.Routers {
+		if r.Tunnel != "" && (home == nil || home.key != r.Key) && time.Since(d.direct.asked[r.Key]) >= askEvery {
+			ask = append(ask, r)
+		}
+	}
+	if len(ask) == 0 {
+		return
+	}
+	d.direct.asking = true
+	go func() {
+		for _, r := range ask {
+			d.askThroughTunnel(context.Background(), r)
+		}
+		d.direct.mu.Lock()
+		d.direct.asking = false
+		d.direct.mu.Unlock()
+	}()
+}
+
+// askAgain makes the next askAway ask every router: the person wants to
+// know now.
+func (d *Daemon) askAgain() {
+	d.direct.mu.Lock()
+	d.direct.asked = nil
+	d.direct.mu.Unlock()
+}
+
 // awayDirects: away from home, each policy that hands its connections
 // to a saved router (via) whose place at that router is one of its
 // policies, when that policy is direct, gets a direct path; the router
@@ -697,26 +816,11 @@ func (d *Daemon) awayDirects(ctx context.Context, cfg *config.Config) (out []awa
 		}
 		looked[u.router] = nil
 		saved, ok := cfg.SavedRouter(u.router)
-		if !ok || saved.Tunnel == "" {
-			continue
-		}
-		addr, ok := d.routerAddr(u.router)
 		if !ok {
 			continue
 		}
-		d.mu.Lock()
-		tun := d.tunnels[saved.Tunnel]
-		d.mu.Unlock()
-		if tun == nil {
-			continue
-		}
-		cl := router.New(addr, func(ctx context.Context, network string, dst netip.AddrPort) (net.Conn, error) {
-			return tun.DialContext(ctx, network, dst.String())
-		})
-		hctx, cancel := context.WithTimeout(ctx, 8*time.Second)
-		h, err := cl.Hello(hctx, 0)
-		cancel()
-		if err != nil || h.Key != saved.Key {
+		cl, h, ok := d.askThroughTunnel(ctx, saved)
+		if !ok {
 			continue
 		}
 		pols := map[string]router.Policy{}

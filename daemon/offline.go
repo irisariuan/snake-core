@@ -68,6 +68,7 @@ func (o *Offline) Status() Status {
 	for _, t := range cfg.Tunnels {
 		s.Tunnels = append(s.Tunnels, TunnelStatus{ID: t.ID, Name: t.Name, Type: t.Type})
 	}
+	s.RouterPolicies = readDirectStore(o.path + passesFile).offeredBy(cfg)
 	s.Unsupported = decide.New(cfg, o.asn.prefixes).Unsupported
 	return s
 }

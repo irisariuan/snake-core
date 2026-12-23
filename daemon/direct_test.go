@@ -217,7 +217,7 @@ func TestDirectAway(t *testing.T) {
 	if ds := d.Directs(); len(ds) != 0 {
 		t.Fatalf("direct without the router's address: %+v", ds)
 	}
-	d.rememberRouter(f.PublicKey(), f.Addr())
+	d.rememberRouter(f.PublicKey(), f.Addr(), nil)
 	d.CheckHome(context.Background())
 	var ds []DirectStatus
 	for end := time.Now().Add(20 * time.Second); time.Now().Before(end); time.Sleep(50 * time.Millisecond) {

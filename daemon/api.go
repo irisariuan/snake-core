@@ -179,6 +179,9 @@ func handler(d api) http.Handler {
 		}{d.Status(), made})
 	})
 	mux.HandleFunc("POST /v1/home/check", func(w http.ResponseWriter, r *http.Request) {
+		if a, ok := d.(interface{ askAgain() }); ok {
+			a.askAgain()
+		}
 		d.CheckHome(r.Context())
 		writeJSON(w, d.Status())
 	})
