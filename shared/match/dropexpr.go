@@ -39,7 +39,8 @@ func IsDropExpr(s string) bool {
 	_, _, rest, ok := splitCmd(strings.TrimSpace(s), "drop")
 	rest = strings.TrimSpace(rest)
 	// "! Drop: (old names" is a comment of an AdBlock list.
-	return ok && (startsExpr(rest) || !neg && strings.HasPrefix(rest, "("))
+	comment := neg && strings.TrimLeft(s, " \t") != s
+	return ok && (startsExpr(rest) || !comment && strings.HasPrefix(rest, "("))
 }
 
 func addressErr(text string) error {

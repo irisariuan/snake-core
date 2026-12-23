@@ -307,16 +307,40 @@ func TestReadListRefusedDrop(t *testing.T) {
 		"drop [ttl=5m]:or:(\nx.example\n)",
 		"!drop:or:(\nx.example\n)",
 		"drop:or:(\nx.example\ny.example",
+		"drop:or:(\n!y.example\n" + strings.Repeat("x.example\n", 60) + "z.example\n)",
+		"drop:or:(\na.example,\n!y.example,\n\nz.example\n)",
+		"!drop:(\nx.example\n)",
+		"!drop:or(\nx.example\n)",
+		"!drop [ttl=5m]:or:(\nx.example\n)",
 	} {
 		r, err := ReadList(good + rule + "\n\ne.example\n")
 		if err != nil || strings.Join(r.List.Domains, " ") != "a.example b.example c.example d.example e.example" || r.LeftOutCount != 1 {
 			t.Errorf("%.60q: %+v %v", rule, r, err)
 		}
 	}
-	for _, line := range []string{"! Drop: (old names", "drop:re:^\\(x", "drop:/a\\\\/"} {
+	for _, line := range []string{"! Drop: (old names", "drop:re:^\\(x", "drop:/a\\\\/", "drop:x.example (old", "drop:or:(x\n\n" + strings.Repeat("f.example\n", dropMax) + "! :)"} {
 		r, err := ReadList(good + line + "\ne.example\n")
 		if err != nil || !slices.Contains(r.List.Domains, "e.example") {
 			t.Errorf("%q: %+v %v", line, r, err)
 		}
+	}
+}
+
+// Many rules without an end do not make each other slow.
+func TestReadListManyOpen(t *testing.T) {
+	for _, rule := range []string{"drop :or:(\n\n", "drop [ttl=5m]:or:(\n\n", "session :drop:or:(\n\n", "drop:or:(a.example,\n", "drop:or(\n@x\n"} {
+		start := time.Now()
+		ReadList(strings.Repeat(rule, 100_000))
+		if d := time.Since(start); d > 10*time.Second {
+			t.Errorf("%q: %v", rule, d)
+		}
+	}
+}
+
+func TestClosing(t *testing.T) {
+	lines := []string{"a", "(", "(", ")", "x) # )", ")", "((", ")", "(", ")"}
+	want := []int{0, 4, 3, 3, 4, 5, -1, 7, 9, 9}
+	if got := closing(lines); !slices.Equal(got, want) {
+		t.Errorf("%v, want %v", got, want)
 	}
 }
