@@ -10,8 +10,8 @@ import (
 	"time"
 
 	"github.com/irisariuan/snake-core/config"
-	"github.com/irisariuan/snake-core/dnslookup"
 	"github.com/irisariuan/snake-core/engine"
+	"github.com/irisariuan/snake-core/shared/dnslookup"
 )
 
 // The ways a lookup can go, besides a tunnel's id.
