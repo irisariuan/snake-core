@@ -1,10 +1,12 @@
 package engine
 
 import (
+	"cmp"
 	"encoding/binary"
 	"net"
 	"net/netip"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -174,28 +176,39 @@ func (c *calls) trim(now time.Time) {
 	}
 }
 
-// policy is the policy app connected through last, or 0.
-func (c *calls) policy(app config.App) int {
+// policies are the policies app connects through, or did lately: that of
+// the latest connection first.
+func (c *calls) policies(app config.App) (ids []int) {
 	now := time.Now()
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	id, seq := 0, uint64(0)
-	for i, p := range c.apps[callApp(app)] {
-		if p.active(now) && p.seq > seq {
-			id, seq = i, p.seq
+	m := c.apps[callApp(app)]
+	for i, p := range m {
+		if p.active(now) {
+			ids = append(ids, i)
 		}
 	}
-	return id
+	slices.SortFunc(ids, func(a, b int) int { return cmp.Compare(m[b].seq, m[a].seq) })
+	return ids
 }
 
 // callPolicy is the policy that carries the flow f of an app if it is one
-// of a call, or 0.
+// of a call, or 0: of those the app connected through, the latest that takes
+// the call now. One that was switched off or paused since, or leaves the
+// address out, or sends its traffic out directly by now, does not send it past
+// the others.
 func (e *Engine) callPolicy(f decide.Flow) int {
-	id := e.calls.policy(f.App)
-	if id == 0 || !e.free(f) {
+	ids := e.calls.policies(f.App)
+	if len(ids) == 0 || !e.free(f) {
 		return 0
 	}
-	return id
+	for _, id := range ids {
+		f.As = id
+		if v := e.planOr(f, false).v; v.Matched && v.Action != config.ActionDirect {
+			return id
+		}
+	}
+	return 0
 }
 
 // goesOn is f as the call c that goes on. What blocks f by all that is known
@@ -216,7 +229,8 @@ func (e *Engine) goesOn(f decide.Flow, c callFlow) (decide.Flow, bool) {
 		return began, true
 	}
 	began.As = c.policy
-	return began, e.planOr(began, false).v.Matched
+	v := e.planOr(began, false).v
+	return began, v.Matched && v.Action != config.ActionDirect
 }
 
 // free reports whether f could be a call's: no policy takes it by itself,
@@ -226,7 +240,7 @@ func (e *Engine) free(f decide.Flow) bool {
 		return false
 	}
 	r := e.planOr(f, false)
-	return r.via == "direct" && !r.v.Matched && r.v.PolicyName == ""
+	return r.via == "direct" && !r.v.Matched && (r.v.PolicyName == "" || r.kept)
 }
 
 // turnPort: the ports of TURN over TCP and TLS (RFC 8656), which carries a
@@ -242,10 +256,11 @@ func turnPort(p uint16) bool { return p == 3478 || p == 5349 }
 func (e *Engine) callAs(f decide.Flow, src netip.AddrPort, in net.Conn) (_ decide.Flow, _ net.Conn, ended func()) {
 	k := quicFlow{sniffKey(f.App), src, netip.AddrPortFrom(f.Dst, f.Port)}
 	c, on := e.calls.flow(k)
+	call := on // also when its policy takes no calls any more
 	if on {
-		var call decide.Flow
-		if call, on = e.goesOn(f, c); on {
-			f = call
+		var goes decide.Flow
+		if goes, on = e.goesOn(f, c); on {
+			f = goes
 		}
 	}
 	if !on {
@@ -254,11 +269,13 @@ func (e *Engine) callAs(f decide.Flow, src netip.AddrPort, in net.Conn) (_ decid
 		if id == 0 {
 			return f, in, func() {}
 		}
-		buf := udpBufPool.Get().(*[]byte)
-		defer udpBufPool.Put(buf)
-		var first []byte
-		if first, in = firstDatagram(in, *buf); !isSTUN(first) {
-			return f, in, func() {}
+		if !call { // one that goes on may bring sound first
+			buf := udpBufPool.Get().(*[]byte)
+			defer udpBufPool.Put(buf)
+			var first []byte
+			if first, in = firstDatagram(in, *buf); !isSTUN(first) {
+				return f, in, func() {}
+			}
 		}
 		f.As = id
 		c = callFlow{policy: id, names: f.Names}
