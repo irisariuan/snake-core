@@ -330,6 +330,13 @@ func (e *Engine) Set(dec *decide.Engine, tunnels map[string]Tunnel) {
 	e.set(func() { e.dec, e.tunnels = dec, tunnels })
 }
 
+// Rules is the compiled configuration in use.
+func (e *Engine) Rules() *decide.Engine {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return e.dec
+}
+
 // SetTunnels is Set for the running tunnels alone: the configuration stays
 // as it was compiled.
 func (e *Engine) SetTunnels(tunnels map[string]Tunnel) {
