@@ -393,7 +393,7 @@ type directPath struct {
 	// hops was lowered. anew: the network changed since, so the next
 	// session needs a new pass, for the last server again (moved).
 	fell, anew bool
-	moves      int       // how often the network changed (moved)
+	moves      int       // how often the network changed or was lost
 	tried      time.Time // when a pass was asked for last
 	slow       time.Time // until then new connections go the other way
 	done       chan struct{}
@@ -483,6 +483,27 @@ func (p *directPath) statuses() (out []DirectStatus) {
 	return out
 }
 
+// directOf is the path that connections of this place on a saved router
+// use, nil for none.
+func (d *Daemon) directOf(router string, pl config.Place, away bool) *directPath {
+	d.direct.mu.Lock()
+	defer d.direct.mu.Unlock()
+	for _, p := range d.direct.paths {
+		if p.usedBy(router, pl, away) {
+			return p
+		}
+	}
+	return nil
+}
+
+func (p *directPath) usedBy(router string, pl config.Place, away bool) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return slices.ContainsFunc(p.users, func(u directSpec) bool {
+		return u.router == router && u.policy.Name == pl.RouterPolicy && u.tunnel == pl.RouterTunnel && u.away == away
+	})
+}
+
 // name is the router policy passes are asked for, for the log.
 func (p *directPath) name() string {
 	p.mu.Lock()
@@ -521,6 +542,26 @@ func (p *directPath) isAnew() bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.anew
+}
+
+func (p *directPath) moveCount() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.moves
+}
+
+// adopt puts a session in use (none if t is nil), unless the network
+// changed since moves was read: then it says false.
+func (p *directPath) adopt(t *snakey.Tunnel, moves int) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.idle || p.moves != moves {
+		return false
+	}
+	if t != nil {
+		p.tun, p.state, p.err, p.since = t, "up", "", time.Now()
+	}
+	return true
 }
 
 func (p *directPath) isIdle() bool {
@@ -626,16 +667,13 @@ func (p *directPath) once(ctx context.Context) (up bool, err error) {
 	defer caught(p.d.logf, "a direct session", &err)
 	p.mu.Lock()
 	s, hops := p.spec, p.hops
+	p.tried, p.anew = time.Now(), false
 	p.mu.Unlock()
 	id, err := s.identity(p.d)
 	if err != nil {
 		return false, err
 	}
 	p.set("asking", nil)
-	p.mu.Lock()
-	p.tried, p.anew = time.Now(), false
-	moves := p.moves
-	p.mu.Unlock()
 	pass, err := s.ask(ctx, id, hops)
 	if err != nil {
 		p.mu.Lock()
@@ -693,36 +731,45 @@ func (p *directPath) once(ctx context.Context) (up bool, err error) {
 		}
 		return tun, nil
 	}
-	tun, err := open()
+	// connect opens a session and puts it in use. moved: the network
+	// changed or was lost meanwhile, so the try says nothing about the
+	// server, and a session it made belongs to the network before.
+	connect := func() (t *snakey.Tunnel, moved bool, err error) {
+		moves := p.moveCount()
+		t, err = open()
+		if moved = !p.adopt(t, moves); moved {
+			if t != nil {
+				t.Close()
+			}
+			return nil, true, err
+		}
+		if err == nil {
+			p.d.logf("direct to %q: up (%s), pass %s", s.policy.Name, t.Protocol(), short(pass.ID))
+		}
+		return t, false, err
+	}
+	tun, moved, err := connect()
 	p.mu.Lock()
 	// One that cannot be reached from here: next the server before it, if
 	// that would still skip one. Else, and once that session ended, the
 	// last one again.
 	switch {
+	case moved:
+		p.hops, p.fell = maxHops, false
 	case err == nil:
 		p.hops, p.fell = maxHops, p.fell && hops < maxHops
-	case p.idle || p.moves != moves: // for want of a network, or on the one before
-		p.hops, p.fell = maxHops, false
 	case skips > 0 && (s.own == nil || skips > 1):
 		p.hops, p.fell = skips-1, true
 	default:
 		p.hops, p.fell = maxHops, false
 	}
 	p.mu.Unlock()
+	if moved {
+		return true, nil // no failure: a new pass, soon
+	}
 	if err != nil {
 		return false, err
 	}
-	if p.isAnew() { // it is with a server in the middle, and there is a new network to try
-		tun.Close()
-		return true, nil
-	}
-	use := func(t *snakey.Tunnel) {
-		p.mu.Lock()
-		p.tun, p.state, p.err, p.since = t, "up", "", time.Now()
-		p.mu.Unlock()
-		p.d.logf("direct to %q: up (%s), pass %s", s.policy.Name, t.Protocol(), short(pass.ID))
-	}
-	use(tun)
 	defer func() {
 		if t := p.drop(""); t != nil {
 			t.Close()
@@ -739,7 +786,7 @@ func (p *directPath) once(ctx context.Context) (up bool, err error) {
 		}
 		for end := time.Now().Add(grace); time.Now().Before(end) && ctx.Err() == nil && !p.isAnew(); {
 			if !p.isIdle() {
-				if t, err := open(); err == nil {
+				if t, _, _ := connect(); t != nil {
 					return t
 				}
 			}
@@ -770,7 +817,6 @@ func (p *directPath) once(ctx context.Context) (up bool, err error) {
 			if tun = rejoin(); tun == nil {
 				return true, errors.New("the direct session ended")
 			}
-			use(tun)
 		case <-tick.C:
 			if p.isIdle() {
 				continue

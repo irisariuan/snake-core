@@ -314,6 +314,9 @@ func (t snakeyTunnel) counters() (uint64, uint64, time.Time) {
 // setOffline stops asking for passes while the device has no network.
 func (p *directPath) setOffline(off bool) {
 	p.mu.Lock()
+	if off && !p.idle {
+		p.moves++
+	}
 	p.idle = off
 	p.mu.Unlock()
 	p.retry()

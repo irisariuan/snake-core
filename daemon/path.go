@@ -378,7 +378,18 @@ func (d *Daemon) routerPath(ctx context.Context, saved config.Router, pl config.
 		r.Notes = append(r.Notes, s)
 		return []PathHop{r}
 	}
+	// past is with a session straight to what comes after the router. The
+	// engine races the two ways (engine/race.go).
+	past := func(name string, own ownSession) []PathHop {
+		r.State = HopSkipped
+		r.Notes = append(r.Notes, "New connections take the faster way: past it, or through it.")
+		return []PathHop{r, straightHop(cmp.Or(name, pl.RouterPolicy), own)}
+	}
+	dp := d.directOf(saved.Key, pl, away)
 	if cl == nil {
+		if own := dp.session(ctx); own.at >= 0 {
+			return past("", own)
+		}
 		return note("It does not answer, so the way after it is not known.")
 	}
 	var rp router.Policy
@@ -390,11 +401,11 @@ func (d *Daemon) routerPath(ctx context.Context, saved config.Router, pl config.
 		}
 	}
 	if !found {
+		if own := dp.session(ctx); own.at >= 0 {
+			return past("", own)
+		}
 		return note("It does not offer the policy “" + pl.RouterPolicy + "”.")
 	}
-	d.direct.mu.Lock()
-	dp := d.direct.paths[directSpec{router: saved.Key, policy: rp, away: away}.pathKey()]
-	d.direct.mu.Unlock()
 	own := ownSession{at: -1}
 	done := make(chan struct{})
 	go func() {
@@ -409,11 +420,9 @@ func (d *Daemon) routerPath(ctx context.Context, saved config.Router, pl config.
 	}
 	<-done
 	if own.at >= 0 {
-		// The engine races them (engine/race.go).
-		r.State = HopSkipped
-		r.Notes = append(r.Notes, "New connections take the faster way: past it, or through it.")
+		hops := past(path.Name, own)
 		if len(path.Servers) == 0 {
-			return []PathHop{r, straightHop(cmp.Or(path.Name, pl.RouterPolicy), own)}
+			return hops
 		}
 	}
 	if err != nil {

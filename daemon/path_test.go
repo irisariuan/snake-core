@@ -351,6 +351,28 @@ func TestRouterPath(t *testing.T) {
 	}
 }
 
+// A network change or a loss of the network while a session is being made:
+// it is not used, and the try says nothing about the server.
+func TestDirectMovedWhileConnecting(t *testing.T) {
+	for name, change := range map[string]func(p *directPath){
+		"another network": func(p *directPath) { p.moved() },
+		"a short loss":    func(p *directPath) { p.setOffline(true); p.setOffline(false) },
+		"offline":         func(p *directPath) { p.setOffline(true) },
+	} {
+		p := &directPath{kick: make(chan struct{}, 1)}
+		moves := p.moveCount()
+		change(p)
+		if p.adopt(&snakey.Tunnel{}, moves) || p.current() != nil {
+			t.Error(name, "a session of the network before is used")
+		}
+	}
+	p := &directPath{kick: make(chan struct{}, 1)}
+	p.setOffline(false)
+	if !p.adopt(&snakey.Tunnel{}, p.moveCount()) || p.current() == nil {
+		t.Error("a session is not used")
+	}
+}
+
 func TestPassAddress(t *testing.T) {
 	passLoopback = false
 	defer func() { passLoopback = true }()

@@ -228,6 +228,12 @@ func TestDirectAway(t *testing.T) {
 	if len(ds) != 1 || ds[0].State != "up" || !ds[0].Away || ds[0].RouterName != "Flat" {
 		t.Fatalf("away: %+v", ds)
 	}
+	// The router stops answering: the path still shows the session past it.
+	place := config.Place{Action: config.PlaceRouterPolicy, RouterPolicy: "Tokyo apps"}
+	hops := d.routerPath(t.Context(), cfg.Routers[0], place, true, nil, router.Info{})
+	if len(hops) != 2 || hops[0].State != HopSkipped || hops[1].State != HopStraight || hops[1].Name != "Tokyo apps" {
+		t.Errorf("path of a silent router: %+v", hops)
+	}
 }
 
 // A pass answer must be signed by the expected router; a far server that
