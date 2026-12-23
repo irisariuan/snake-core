@@ -13,8 +13,8 @@ import (
 	"unicode"
 
 	"github.com/irisariuan/snake-core/config"
-	"github.com/irisariuan/snake/pkg/match"
-	"github.com/irisariuan/snake/pkg/rulefile"
+	"github.com/irisariuan/snake-core/shared/match"
+	"github.com/irisariuan/snake-core/shared/rulefile"
 )
 
 // LeftOutMax is how many of the lines left out ReadList tells about.

@@ -18,7 +18,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/irisariuan/snake/pkg/wgconf"
+	"github.com/irisariuan/snake-core/shared/wgconf"
 	"golang.zx2c4.com/wireguard/conn"
 	"golang.zx2c4.com/wireguard/device"
 	"golang.zx2c4.com/wireguard/tun/netstack"

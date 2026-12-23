@@ -16,7 +16,7 @@ import (
 
 	"github.com/irisariuan/snake-core/decide"
 	"github.com/irisariuan/snake-core/platform"
-	"github.com/irisariuan/snake/pkg/asn"
+	"github.com/irisariuan/snake-core/shared/asn"
 )
 
 // The address lists behind asn: rules. RIPEstat, a public service of

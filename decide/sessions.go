@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/irisariuan/snake-core/config"
-	"github.com/irisariuan/snake/pkg/match"
+	"github.com/irisariuan/snake-core/shared/match"
 )
 
 // if:, route: and drop[...]: rules, the ones a router keeps sessions for:
