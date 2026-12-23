@@ -350,6 +350,13 @@ func (e *Engine) Set(dec *decide.Engine, tunnels map[string]Tunnel) {
 	e.set(func() { e.dec, e.tunnels = dec, tunnels })
 }
 
+// Rules is the compiled configuration in use.
+func (e *Engine) Rules() *decide.Engine {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return e.dec
+}
+
 // SetTunnels is Set for the running tunnels alone: the configuration stays
 // as it was compiled.
 func (e *Engine) SetTunnels(tunnels map[string]Tunnel) {
@@ -1320,6 +1327,12 @@ func (e *Engine) UDP(src, dst netip.AddrPort, in net.Conn) {
 		rec.ReverseName = f.Reverse[0]
 	}
 	if r.via == "block" {
+		if rec.Name == "" && rec.ReverseName == "" {
+			// A call that goes on (goesOn) is judged without it.
+			if known := e.ReverseNames(dst.Addr()); len(known) > 0 {
+				rec.ReverseName = known[0]
+			}
+		}
 		e.record(rec)
 		return
 	}

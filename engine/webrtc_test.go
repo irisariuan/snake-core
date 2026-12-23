@@ -170,18 +170,17 @@ func TestFirstDatagram(t *testing.T) {
 	}
 }
 
-// A call goes on in a new flow, which need not begin with STUN: it stays
-// with its policy, also when the page is long gone.
-func TestCallGoesOn(t *testing.T) {
-	const peer, sound = "203.0.114.5:50000", "\x80\x6fsound of a call"
-	r := callRig(t, true, 200*time.Millisecond)
-	r.get(t, "203.0.113.10:443")
+// call is a flow to peer from one port. say sends a datagram and returns the
+// way it went; again waits until the engine has ended the flow, and makes it
+// long after the page closed.
+func (r *rig) call(t *testing.T, peer string) (say func(what string) string, again func()) {
+	t.Helper()
 	c, err := r.tnet.DialUDPAddrPort(netip.AddrPort{}, netip.MustParseAddrPort(peer))
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer c.Close()
-	say := func(what string) string {
+	t.Cleanup(func() { c.Close() })
+	say = func(what string) string {
 		t.Helper()
 		c.SetDeadline(time.Now().Add(time.Second))
 		io.WriteString(c, what)
@@ -193,8 +192,7 @@ func TestCallGoesOn(t *testing.T) {
 		via, _, _ := strings.Cut(string(b[:n]), ":")
 		return via
 	}
-	// again waits until the flow has ended, long after the page closed.
-	again := func() {
+	again = func() {
 		t.Helper()
 		for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
 			r.e.calls.mu.Lock()
@@ -214,6 +212,16 @@ func TestCallGoesOn(t *testing.T) {
 			}
 		}
 	}
+	return say, again
+}
+
+// A call goes on in a new flow, which need not begin with STUN: it stays
+// with its policy, also when the page is long gone.
+func TestCallGoesOn(t *testing.T) {
+	const peer, sound = "203.0.114.5:50000", "\x80\x6fsound of a call"
+	r := callRig(t, true, 200*time.Millisecond)
+	r.get(t, "203.0.113.10:443")
+	say, again := r.call(t, peer)
 	for _, what := range []string{stunRequest, sound} {
 		if via := say(what); via != "tokyo" {
 			t.Fatalf("the call: %q", via)
@@ -251,18 +259,165 @@ func TestCallGoesOn(t *testing.T) {
 	}
 }
 
+// A rule added for the name a call began with decides, also when its address
+// has lost that name: the call does not go out directly.
+func TestCallGoesOnUnderNewRule(t *testing.T) {
+	const addr, sound = "198.51.100.66", "\x80\x6fsound of a call" // of ads.example
+	on := true
+	for name, c := range map[string]struct {
+		own, other string // the rule added, to the call's policy or another one
+		now        []string
+		want       string
+	}{
+		"none":              {"", "", nil, "tokyo"},
+		"own":               {"ads.example", "", nil, "tokyo"},
+		"other":             {"", "ads.example", nil, "nyc"},
+		"other, name known": {"", "ads.example", []string{"ads.example"}, "nyc"},
+		"other, new name":   {"", "ads.example", []string{"new.example"}, "nyc"},
+		"drop":              {"", "drop:ads.example", nil, ""},
+		"drop, name known":  {"", "drop:ads.example", []string{"ads.example"}, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			pols := func(own, other string) []config.Policy {
+				ps := []config.Policy{
+					{ID: 1, Name: "Video", Enabled: true, Tunnels: []string{"tokyo"}, Domains: []string{"video.example"}, KillSwitch: &on, Leak: config.Leak{WebRTC: &on}},
+					{ID: 2, Name: "Net", Enabled: true, Tunnels: []string{"nyc"}, Domains: []string{"plain.example"}, Leak: config.Leak{WebRTC: &on}}, // so that again waits for its flows
+				}
+				if own != "" {
+					ps[0].Domains = append(ps[0].Domains, own)
+				}
+				if other != "" {
+					ps[1].Domains = append(ps[1].Domains, other)
+				}
+				return ps
+			}
+			r := newRigWith(t, pols("", ""), nil)
+			r.e.UDPIdle = 200 * time.Millisecond
+			r.lookup(t, "video.example")
+			r.lookup(t, "ads.example")
+			r.get(t, "203.0.113.10:443")
+			say, again := r.call(t, addr+":50000")
+			if via := say(stunRequest); via != "tokyo" {
+				t.Fatalf("the call: %q", via)
+			}
+			a := netip.MustParseAddr(addr)
+			if len(r.e.names.get(a)) == 0 {
+				t.Fatal("the call began without a name")
+			}
+			again()
+			r.e.names.mu.Lock()
+			delete(r.e.names.m, a)
+			r.e.names.mu.Unlock()
+			if c.now != nil {
+				r.e.names.add(a, c.now, time.Hour)
+			}
+			conf := config.Default()
+			conf.Policies = pols(c.own, c.other)
+			r.e.mu.Lock()
+			r.e.dec = decide.New(conf, nil)
+			r.e.mu.Unlock()
+			// The call stays known while the rule has it, for its next flow.
+			for range 2 {
+				r.e.calls.mu.Lock()
+				for k, f := range r.e.calls.flows {
+					f.until = time.Now().Add(time.Minute)
+					r.e.calls.flows[k] = f
+				}
+				r.e.calls.mu.Unlock()
+				if via := say(sound); via != c.want {
+					t.Errorf("%q, want %q", via, c.want)
+				}
+				again()
+				r.e.calls.mu.Lock()
+				for _, f := range r.e.calls.flows {
+					if time.Until(f.until) < callFlowLife/2 {
+						t.Error("the call is not kept")
+					}
+				}
+				r.e.calls.mu.Unlock()
+			}
+		})
+	}
+}
+
 func TestCallFlowsAreBounded(t *testing.T) {
 	var c calls
 	k := quicFlow{dst: netip.MustParseAddrPort("203.0.114.5:1")}
 	for i := range callFlowsMax + 5 {
 		k.src = netip.AddrPortFrom(netip.MustParseAddr("10.0.0.1"), uint16(i))
-		c.keepFlow(k, 7)
+		c.keepFlow(k, 7, nil)
 	}
-	if len(c.flows) > callFlowsMax || c.flow(k) != 7 {
-		t.Errorf("%d flows, the latest: %d", len(c.flows), c.flow(k))
+	if f, ok := c.flow(k); len(c.flows) > callFlowsMax || !ok || f.policy != 7 {
+		t.Errorf("%d flows, the latest: %+v", len(c.flows), f)
 	}
-	c.flows[k] = callFlow{7, time.Now().Add(-time.Second)}
-	if c.flow(k) != 0 {
+	c.flows[k] = callFlow{policy: 7, until: time.Now().Add(-time.Second)}
+	if _, ok := c.flow(k); ok {
 		t.Error("holds for ever")
+	}
+}
+
+// A call that goes on stays where it is when a rule has taken its address
+// since: the app connected to the same server by a name. A rule that blocks
+// the name still counts.
+func TestCallGoesOnPastLaterNames(t *testing.T) {
+	const addr, sound = "198.51.100.66", "\x80\x6fsound of a call" // of ads.example
+	on := true
+	for name, c := range map[string]struct {
+		own, other string // rules of the call's policy and of another one
+		forget     bool   // the name, so that only the session is left
+		site, want string
+	}{
+		"route":                {"video.example", "route:ads.example", false, "nyc", "tokyo"},
+		"route, session only":  {"video.example", "route:ads.example", true, "nyc", "tokyo"},
+		"plain":                {"video.example", "ads.example", false, "nyc", "tokyo"},
+		"left out by its name": {"!ads.example", "video.example", false, "direct", "tokyo"},
+		"drop":                 {"video.example", "drop:ads.example", false, "", ""},
+		"drop with a session":  {"video.example", "drop[ttl=600]:ads.example", false, "", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newRigWith(t, []config.Policy{
+				{ID: 1, Name: "Video", Enabled: true, Tunnels: []string{"tokyo"}, Domains: []string{"video.example", c.own}, Leak: config.Leak{WebRTC: &on}},
+				{ID: 2, Name: "Net", Enabled: true, Tunnels: []string{"nyc"}, Domains: []string{c.other}},
+			}, nil)
+			r.e.UDPIdle = 200 * time.Millisecond
+			r.lookup(t, "video.example")
+			r.get(t, "203.0.113.10:443")
+			say, again := r.call(t, addr+":50000")
+			if via := say(stunRequest); via != "tokyo" {
+				t.Fatalf("the call: %q", via)
+			}
+			r.lookup(t, "ads.example")
+			got, _ := r.get(t, addr+":443")
+			if via, _, _ := strings.Cut(got, ":"); via != c.site {
+				t.Fatalf("the site: %q, want %q", via, c.site)
+			}
+			if c.forget {
+				r.e.names.mu.Lock()
+				delete(r.e.names.m, netip.MustParseAddr(addr))
+				r.e.names.mu.Unlock()
+			}
+			for range 2 {
+				again()
+				if via := say(sound); via != c.want {
+					t.Errorf("in a new flow: %q, want %q", via, c.want)
+				}
+			}
+			if c.want == "" {
+				return
+			}
+			// A rule for its address that was added since does count.
+			conf := config.Default()
+			conf.Policies = []config.Policy{
+				{ID: 1, Name: "Video", Enabled: true, Tunnels: []string{"tokyo"}, Domains: []string{"video.example"}, Leak: config.Leak{WebRTC: &on}},
+				{ID: 2, Name: "Net", Enabled: true, Tunnels: []string{"nyc"}, CIDRs: []string{addr + "/32"}},
+			}
+			again()
+			r.e.mu.Lock()
+			r.e.dec = decide.New(conf, nil)
+			r.e.mu.Unlock()
+			if via := say(sound); via != "nyc" {
+				t.Errorf("with a rule for the address: %q", via)
+			}
+		})
 	}
 }
