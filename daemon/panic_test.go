@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/irisariuan/snake-core/config"
+	"github.com/irisariuan/snake-core/platform"
 )
 
 // A change that panics (a mistake in how a rule is read) leaves no lock
@@ -207,6 +208,10 @@ func (hookSys) DialDirect(context.Context, string, netip.AddrPort) (net.Conn, er
 	panic("a mistake")
 }
 func (hookSys) ListenControl(string, string, syscall.RawConn) error { panic("a mistake") }
+
+func (hookSys) ListenFollowsNetwork() bool { return false }
+
+var _ platform.ListenControl = hookSys{}
 
 type rawConn struct{ syscall.RawConn }
 
