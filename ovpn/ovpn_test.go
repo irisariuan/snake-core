@@ -365,7 +365,10 @@ data-ciphers AES-256-GCM
 		if err != nil {
 			t.Fatalf("open again: %v", err)
 		}
-		tun.Close()
+		var both sync.WaitGroup
+		both.Go(tun.Close)
+		both.Go(tun.Close) // closed twice, freed once
+		both.Wait()
 		endThreads()
 	}
 }
