@@ -1580,17 +1580,16 @@ func (e *Engine) resolve(app config.App, server netip.AddrPort, network string, 
 // once ctx has ended.
 func (e *Engine) answer(ctx context.Context, app config.App, server netip.AddrPort, network string, q []byte) ([]byte, Record) {
 	e.dns.Add(1)
-	return e.answerIn(ctx, app, server, network, q, 2)
+	return e.answerIn(ctx, time.Now(), app, server, network, q, 2)
 }
 
 // answerIn is answer, which begins anew up to tries times when what it goes
 // by changes before the lookup goes out directly.
-func (e *Engine) answerIn(ctx context.Context, app config.App, server netip.AddrPort, network string, q []byte, tries int) ([]byte, Record) {
+func (e *Engine) answerIn(ctx context.Context, start time.Time, app config.App, server netip.AddrPort, network string, q []byte, tries int) ([]byte, Record) {
 	// For each lookup, as the conversation may be older than the client.
 	if app.Device != "" && e.isClient(server.Addr()) {
 		return nil, Record{}
 	}
-	start := time.Now()
 	name, ok := question(q)
 	if ok {
 		e.mu.RLock()
@@ -1735,7 +1734,7 @@ func (e *Engine) answerIn(ctx context.Context, app config.App, server netip.Addr
 		// The tunnel took its time, and a kill switch may be on by now, or
 		// the tunnel on its way: from the start, by the rules of now.
 		if tries > 0 {
-			return e.answerIn(ctx, app, server, network, q, tries-1)
+			return e.answerIn(ctx, start, app, server, network, q, tries-1)
 		}
 		direct = false
 	}
@@ -1789,6 +1788,11 @@ func (e *Engine) answerIn(ctx context.Context, app config.App, server netip.Addr
 		if via == "" {
 			rec.Via = r.via
 			rec.Error = "no tunnel could ask"
+			if r.via == "direct" {
+				// Asked through the tunnel of the other lookups, and not
+				// allowed out directly any more.
+				rec.Via = "block"
+			}
 		}
 		if failed != nil {
 			rec.Error = secureError(failed)
@@ -1903,6 +1907,10 @@ func (e *Engine) planLookup(ctx context.Context, app config.App, server netip.Ad
 	}
 	if a, ok := e.planWaitIf(ctx, f, use); ok {
 		return a, chain
+	}
+	if !r.still() {
+		// That may have waited, and the rules may take the name by now.
+		r, _ = e.planWaitIf(ctx, decide.Flow{App: app, Names: []string{name}, Lookup: true}, func(*route) bool { return true })
 	}
 	return r, nil
 }
