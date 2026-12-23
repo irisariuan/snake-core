@@ -274,3 +274,108 @@ func TestRelays(t *testing.T) {
 		}
 	}
 }
+
+// ends are two TLS connections with a relay's place in between.
+func ends(t *testing.T, proto string) (app, appSide, siteSide, site *tls.Conn) {
+	t.Helper()
+	ca := newTestCA(t)
+	leaf, err := ca.Leaf("site.test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	link := func() (*tls.Conn, *tls.Conn) {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer ln.Close()
+		a, err := net.Dial("tcp", ln.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, err := ln.Accept()
+		if err != nil {
+			t.Fatal(err)
+		}
+		c := tls.Client(Watch(a), &tls.Config{RootCAs: pool(ca.Cert), ServerName: "site.test", NextProtos: []string{proto}})
+		s := tls.Server(b, &tls.Config{Certificates: []tls.Certificate{*leaf}, NextProtos: []string{proto}})
+		go c.Handshake()
+		if err := s.Handshake(); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.Handshake(); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { a.Close(); b.Close() })
+		return c, s
+	}
+	app, appSide = link()
+	siteSide, site = link()
+	return
+}
+
+// Relays tell an app that hung up from a site that ended a connection.
+func TestWhoLeft(t *testing.T) {
+	for _, way := range []string{"h2 as HTTP", "http/1.1 as HTTP", "bytes"} {
+		for _, first := range []string{"app", "app, cut", "site", "site, cut", "app while the site talks"} {
+			if way == "http/1.1 as HTTP" && strings.HasPrefix(first, "site") {
+				continue // it is not read before the first request
+			}
+			proto, asHTTP := strings.CutSuffix(way, " as HTTP")
+			if !asHTTP {
+				proto = "h2"
+			}
+			app, appSide, siteSide, site := ends(t, proto)
+			type result struct {
+				sent int64
+				left bool
+			}
+			done := make(chan result, 1)
+			go func() {
+				var r result
+				if asHTTP {
+					r.sent, r.left = (&HTTP{App: appSide, Site: siteSide, Proto: proto, Host: "site.test",
+						Exchange: func() Exchange { return blockPath("") }}).Relay()
+				} else {
+					r.sent, r.left = Relay(appSide, siteSide, nil)
+				}
+				done <- r
+			}()
+			switch first {
+			case "app":
+				go func() { io.Copy(io.Discard, site); site.Close() }()
+				app.Close()
+			case "app, cut":
+				go func() { io.Copy(io.Discard, site); site.Close() }()
+				app.NetConn().Close()
+			case "app while the site talks":
+				go func() {
+					for { // HTTP/2 SETTINGS, without any
+						if _, err := site.Write([]byte{0, 0, 0, 4, 0, 0, 0, 0, 0}); err != nil {
+							return
+						}
+					}
+				}()
+				app.NetConn().Close()
+			default: // the app waits, and leaves once its connection has ended
+				if asHTTP {
+					app.Write([]byte("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n\x00\x00\x00\x04\x00\x00\x00\x00\x00"))
+				}
+				go func() { io.Copy(io.Discard, app); app.Close() }()
+				if first == "site" {
+					site.Close()
+				} else {
+					site.NetConn().Close()
+				}
+			}
+			select {
+			case r := <-done:
+				if want := strings.HasPrefix(first, "app"); r.left != want || r.sent != 0 {
+					t.Errorf("%s, %s first: left %v, sent %d", way, first, r.left, r.sent)
+				}
+			case <-time.After(10 * time.Second):
+				t.Fatalf("%s, %s first: the relay does not end", way, first)
+			}
+		}
+	}
+}

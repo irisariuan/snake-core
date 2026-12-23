@@ -70,7 +70,8 @@ var bufs = sync.Pool{New: func() any { b := make([]byte, 16<<10); return &b }} /
 // Relay copies both ways until both directions ended, or one has and
 // nothing arrives for halfOpen, and closes both. It returns how much the app
 // sent; talks is called when it sends for the first time, and may be nil.
-func Relay(app, site *tls.Conn, talks func()) int64 {
+// left: the app ended the connection, not the site.
+func Relay(app, site *tls.Conn, talks func()) (sent int64, left bool) {
 	defer site.Close()
 	defer app.Close()
 	var last atomic.Int64 // since base, when something last arrived
@@ -81,6 +82,14 @@ func Relay(app, site *tls.Conn, talks func()) int64 {
 		clean   bool
 	}
 	ends := make(chan end, 2)
+	var first atomic.Int32 // who ended it: 1 the app, 2 the site
+	ended := func(byApp bool) {
+		who := int32(2)
+		if byApp {
+			who = 1
+		}
+		first.CompareAndSwap(0, who)
+	}
 	pipe := func(dst, src *tls.Conn, fromApp bool) {
 		bp := bufs.Get().(*[]byte)
 		defer bufs.Put(bp)
@@ -94,10 +103,12 @@ func Relay(app, site *tls.Conn, talks func()) int64 {
 				}
 				e.n += int64(n)
 				if _, werr := dst.Write((*bp)[:n]); werr != nil {
+					ended(!fromApp)
 					break
 				}
 			}
 			if err != nil {
+				ended(fromApp) // before the other side hears of it
 				e.clean = err == io.EOF
 				if c, ok := src.NetConn().(*Watched); ok && c.Cut() {
 					e.clean = false
@@ -113,7 +124,7 @@ func Relay(app, site *tls.Conn, talks func()) int64 {
 	go pipe(site, app, true)
 	go pipe(app, site, false)
 	e := <-ends
-	var sent int64
+	left = first.Load() == 1
 	add := func(e end) {
 		if e.fromApp {
 			sent = e.n
@@ -128,7 +139,7 @@ func Relay(app, site *tls.Conn, talks func()) int64 {
 			select {
 			case e = <-ends:
 				add(e)
-				return sent
+				return sent, left
 			case <-t.C:
 			}
 			if quiet := time.Since(base) - max(began, time.Duration(last.Load())); quiet > halfOpen {
@@ -142,5 +153,5 @@ func Relay(app, site *tls.Conn, talks func()) int64 {
 	app.Close()
 	site.Close()
 	add(<-ends)
-	return sent
+	return sent, left
 }

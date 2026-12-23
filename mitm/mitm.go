@@ -402,6 +402,7 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 	// With content rules for this app and site, or the viewer open, the
 	// connection is relayed as HTTP; otherwise as bytes.
 	var sent int64
+	var left bool // the app ended it: the site may also end one nobody used
 	talks := func() { m.talk(k, 1) }
 	set := m.rules.Load().For(r.App, r.Name)
 	o := &open{app: r.App, name: r.Name}
@@ -413,19 +414,25 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 	}
 	if (proto == "h2" || proto == "http/1.1") && (set != nil || m.Hub.Watching()) {
 		rules := func() *inspect.Set { return m.rules.Load().For(r.App, r.Name) }
-		sent = (&mitm.HTTP{App: app, Site: site, Proto: proto, Host: r.Name, Blocked: blockedText, Talks: talks,
+		sent, left = (&mitm.HTTP{App: app, Site: site, Proto: proto, Host: r.Name, Blocked: blockedText, Talks: talks,
 			Exchange: func() mitm.Exchange { return inspect.Begin(rules(), &m.Hub, r.App, r.Name, proto) },
 			Began:    func(stop func()) { m.begun(o, true, stop) }}).Relay()
 	} else {
+		var stopped atomic.Bool // by new settings
 		if proto == "h2" || proto == "http/1.1" {
 			// Closed, both see a connection that was cut.
-			m.begun(o, false, func() { app.NetConn().Close(); site.NetConn().Close() })
+			m.begun(o, false, func() {
+				stopped.Store(true)
+				app.NetConn().Close()
+				site.NetConn().Close()
+			})
 		}
-		sent = mitm.Relay(app, site, talks)
+		sent, left = mitm.Relay(app, site, talks)
+		left = left && !stopped.Load()
 	}
 	if sent > 0 {
 		m.talk(k, -1)
-	} else if m.clock().Sub(start) < silentWithin {
+	} else if left && m.clock().Sub(start) < silentWithin {
 		m.strike(k, r.App)
 	}
 	return nil, true, nil

@@ -466,6 +466,72 @@ func TestSpareConnections(t *testing.T) {
 	r.wait(t, "listed", func(s Status) bool { return len(s.List) == 1 })
 }
 
+// A site that ends connections nobody used is not an app that refuses the
+// certificate.
+func TestSiteEndsUnusedConnections(t *testing.T) {
+	var cfg *tls.Config
+	s := newSite(t, func(c *tls.Config) { cfg = c })
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() { tls.Server(c, cfg).Handshake(); c.Close() }()
+		}
+	}()
+	r := newRig(t, &site{ln: ln, roots: s.roots}, config.MITM{})
+	for range silentStrikes + 1 {
+		c, err := tls.Dial("tcp", r.ln.Addr().String(), &tls.Config{ServerName: secretName, RootCAs: r.trusted()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		io.Copy(io.Discard, c) // until the site has ended it
+		c.Close()
+	}
+	r.wait(t, "over", func(s Status) bool { return s.Active == 0 })
+	if got := r.Status(); len(got.List) != 0 || !r.Wants(browser, secretName) {
+		t.Fatalf("taken to refuse: %+v", got.List)
+	}
+}
+
+// Nor is an app whose unused connections Snake itself ends, for new rules to
+// apply to them.
+func TestNewRulesEndUnusedConnections(t *testing.T) {
+	r := newRig(t, newSite(t, nil), config.MITM{})
+	for range silentStrikes {
+		c, err := tls.Dial("tcp", r.ln.Addr().String(), &tls.Config{ServerName: secretName, RootCAs: r.trusted(), NextProtos: []string{"h2"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.Close()
+	}
+	r.wait(t, "relayed", func(Status) bool {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		n := 0
+		for o := range r.open {
+			if o.stop != nil {
+				n++
+			}
+		}
+		return n == silentStrikes
+	})
+	if err := r.Configure(config.MITM{On: true, Domains: []string{"example"}, Rules: []config.ContentRule{
+		{Direction: "download", Where: "body", Pattern: "x", Action: "record"}}}); err != nil {
+		t.Fatal(err)
+	}
+	r.wait(t, "over", func(s Status) bool { return s.Active == 0 })
+	if got := r.Status(); len(got.List) != 0 || !r.Wants(browser, secretName) {
+		t.Fatalf("taken to refuse: %+v", got.List)
+	}
+}
+
 func TestTooMany(t *testing.T) {
 	r := newRig(t, newSite(t, nil), config.MITM{})
 	r.MaxConns = 1

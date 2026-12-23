@@ -114,8 +114,9 @@ func (h *HTTP) blocked(req *http.Request) *http.Response {
 }
 
 // Relay serves the app's connection until it ends, closes both, and returns
-// how many requests the app sent.
-func (h *HTTP) Relay() int64 {
+// how many requests the app sent. left: the app ended it, not the site nor
+// Began's stop.
+func (h *HTTP) Relay() (sent int64, left bool) {
 	app, site, host := h.App, h.Site, h.Host
 	defer app.Close()
 	defer site.Close()
@@ -156,8 +157,9 @@ func (h *HTTP) Relay() int64 {
 	// Once the site has ended its side, the app is told not to send more
 	// here: it would fail.
 	raw := h.raw
-	serve := func() int64 {
-		ln := &oneConnListener{conn: app, done: make(chan struct{})}
+	var stopped atomic.Bool
+	serve := func() (int64, bool) {
+		ln := &oneConnListener{conn: app, done: make(chan struct{}), closed: make(chan struct{})}
 		srv.ConnState = func(c net.Conn, st http.ConnState) {
 			if st == http.StateClosed || st == http.StateHijacked {
 				ln.finish()
@@ -167,18 +169,35 @@ func (h *HTTP) Relay() int64 {
 		if ln.taken() {
 			<-ln.done
 		}
+		left := !stopped.Load()
 		handlers.Wait()
 		srv.Close()
-		return h.reqs.Load()
+		return h.reqs.Load(), left
 	}
 	if h.Proto == "h2" {
 		cc, err := (&http2.Transport{DisableCompression: true}).NewClientConn(site)
 		if err != nil {
-			return 0
+			return 0, false
 		}
 		h.up = cc
 		var once sync.Once
-		stop := func() { once.Do(func() { go srv.Shutdown(context.Background()) }) }
+		stop := func() {
+			once.Do(func() {
+				stopped.Store(true)
+				// Shutdown tells the connections it knows, and the app's may
+				// only be on its way in: so again until all is over.
+				go func() {
+					for wait := 100 * time.Millisecond; ; wait *= 2 {
+						ctx, cancel := context.WithTimeout(context.Background(), wait)
+						err := srv.Shutdown(ctx)
+						cancel()
+						if err == nil {
+							return
+						}
+					}
+				}()
+			})
+		}
 		// The site may also say that it takes no more requests (GOAWAY) and
 		// end the connection later: the app hears that too.
 		srv.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -216,7 +235,10 @@ func (h *HTTP) Relay() int64 {
 		defer handlers.Done()
 		rp.ServeHTTP(w, r)
 	})
-	stop := func() { srv.SetKeepAlivesEnabled(false) }
+	stop := func() {
+		stopped.Store(true)
+		srv.SetKeepAlivesEnabled(false)
+	}
 	raw.Then(stop)
 	began(stop)
 	return serve()
@@ -230,8 +252,11 @@ type oneConnListener struct {
 	conn net.Conn
 	mu   sync.Mutex
 	gave bool
-	done chan struct{}
+	done chan struct{} // the connection has ended
 	fin  sync.Once
+
+	closed chan struct{} // the server is to end
+	shut   sync.Once
 }
 
 func (l *oneConnListener) Accept() (net.Conn, error) {
@@ -242,7 +267,10 @@ func (l *oneConnListener) Accept() (net.Conn, error) {
 		return l.conn, nil
 	}
 	l.mu.Unlock()
-	<-l.done
+	select {
+	case <-l.done:
+	case <-l.closed:
+	}
 	return nil, net.ErrClosed
 }
 
@@ -254,5 +282,5 @@ func (l *oneConnListener) taken() bool {
 }
 
 func (l *oneConnListener) finish()        { l.fin.Do(func() { close(l.done) }) }
-func (l *oneConnListener) Close() error   { return nil }
+func (l *oneConnListener) Close() error   { l.shut.Do(func() { close(l.closed) }); return nil }
 func (l *oneConnListener) Addr() net.Addr { return l.conn.LocalAddr() }
