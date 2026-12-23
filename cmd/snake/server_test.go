@@ -809,3 +809,18 @@ func TestStaleProfilesToldDespiteError(t *testing.T) {
 		t.Errorf("not saved: %q", got)
 	}
 }
+
+// Icons this command does not know are refused, never drawn.
+func TestToEnter(t *testing.T) {
+	good := `{"n":1,"color":0},{"n":2,"color":1},{"n":63,"color":4},{"n":0,"color":2}`
+	for last, want := range map[string]bool{
+		`{"n":5,"color":3}`: true, `{"n":64,"color":3}`: false, `{"n":-1,"color":3}`: false, `{"n":5,"color":5}`: false, `{"n":5,"color":-1}`: false,
+	} {
+		if _, ok := toEnter([]byte("[" + good + "," + last + "]")); ok != want {
+			t.Errorf("%s: %v", last, ok)
+		}
+	}
+	if _, ok := toEnter(nil); ok {
+		t.Error("nothing is not icons")
+	}
+}

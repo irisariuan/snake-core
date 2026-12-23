@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -112,5 +113,16 @@ func TestSilentServer(t *testing.T) {
 	}
 	if _, err := Targets("  "); !errors.Is(err, ErrNoTarget) {
 		t.Errorf("no target: %v", err)
+	}
+}
+
+// An address that never answers the dial is told as such, not as a server
+// that is slow to answer.
+func TestUnreachable(t *testing.T) {
+	_, err := Join(t.Context(), "192.0.2.1:7445", JoinOptions{Name: "phone", Enter: true, Dial: func(context.Context, string) (net.Conn, error) {
+		return nil, os.ErrDeadlineExceeded
+	}})
+	if err == nil || !strings.Contains(err.Error(), "cannot reach the server") {
+		t.Fatal(err)
 	}
 }

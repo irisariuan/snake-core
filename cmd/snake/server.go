@@ -1072,6 +1072,22 @@ func pairDevice(args []string) error {
 	return pairWith(serverPairing, strings.TrimSpace(*name), os.Stdin, stop)
 }
 
+// toEnter reads the icons to enter on the device from the helper's answer.
+// An older helper gives none.
+func toEnter(raw json.RawMessage) (icons pair.Entered, ok bool) {
+	var enter []snakeypair.ColorIcon
+	if json.Unmarshal(raw, &enter) != nil || len(enter) != pair.EntryCount {
+		return icons, false
+	}
+	for i, c := range enter {
+		if c.N < 0 || c.N >= len(pair.IconNames) || c.Color < 0 || c.Color >= len(pair.ColorNames) {
+			return icons, false
+		}
+		icons[i] = pair.ColorIcon{Icon: c.N, Color: c.Color}
+	}
+	return icons, true
+}
+
 // pairing is what a wait for a device is for.
 type pairing struct{ path, intro, done string }
 
@@ -1113,15 +1129,11 @@ func pairWith(p pairing, name string, in io.Reader, stop <-chan os.Signal) error
 			fmt.Fprintln(say, "  "+a)
 		}
 	}
-	var enter []snakeypair.ColorIcon
-	json.Unmarshal(st.Enter, &enter) // absent: an older helper
-	if len(enter) == pair.EntryCount {
+	if icons, ok := toEnter(st.Enter); ok {
 		fmt.Fprintln(say, "Enter these icons on the device, with their colors, in this order:")
-		var icons pair.Entered
-		for i, c := range enter {
-			icons[i] = pair.ColorIcon{Icon: c.N, Color: c.Color}
-		}
 		pairterm.Entered(say, icons)
+	} else if len(st.Enter) > 0 && string(st.Enter) != "null" {
+		return errors.New("this command cannot show the icons of the helper: update both to the same version")
 	}
 	tick := time.NewTicker(pairPoll)
 	defer tick.Stop()

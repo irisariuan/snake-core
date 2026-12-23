@@ -132,7 +132,7 @@ func pairTargets(kind *pair.Kind, s string) ([]string, error) {
 // Joining is one pairing in progress.
 type Joining struct {
 	ID string `json:"id"`
-	// Enter says that the server shows icons to enter here (EnterIcons).
+	// Enter says that the server shows icons to enter here (Verdict.Entered).
 	Enter bool `json:"enter,omitempty"`
 	// Icons are the icons to compare otherwise (Answer).
 	Icons []Icon `json:"icons"`
@@ -201,9 +201,11 @@ func join(ctx context.Context, kind *pair.Kind, where string, o JoinOptions) (*J
 	self := cmp.Or(o.Self, "device")
 
 	var host string
+	var unreached error // the last try did not even connect
 	// Called a second time for a server of an older version: at the address
 	// that answered.
 	connect := func() (net.Conn, error) {
+		unreached = nil
 		lastErr := errors.New("no address")
 		for _, t := range targets {
 			dctx, cancel := context.WithTimeout(ctx, 10*time.Second)
@@ -217,11 +219,15 @@ func join(ctx context.Context, kind *pair.Kind, where string, o JoinOptions) (*J
 			}
 			lastErr = err
 		}
-		return nil, fmt.Errorf("cannot reach the %s (does it wait for a device?): %w", other, lastErr)
+		unreached = fmt.Errorf("cannot reach the %s (does it wait for a device?): %w", other, lastErr)
+		return nil, unreached
 	}
 	// The key agreement counts towards ctx too: an address that accepts
 	// but says nothing must not hold the call.
 	s, err := kind.Connect(ctx, connect, o.Enter)
+	if err != nil && unreached != nil {
+		return nil, unreached
+	}
 	if errors.Is(err, os.ErrDeadlineExceeded) || ctx.Err() != nil && err != nil {
 		return nil, fmt.Errorf("the %s did not answer in time", other)
 	}
