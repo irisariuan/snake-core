@@ -267,6 +267,9 @@ func Check(text string, o Options) Result {
 			}
 			if err == nil {
 				note = dropNote(s.Domain)
+				if p, err := match.Parse(s.Domain); note == "" && err == nil && p.Opts.BlockDNS {
+					note = "blockdns=1 for one app: a lookup is refused only when this device can tell that the app asked, which many systems do not say"
+				}
 			}
 			if err == nil && s.Tag != "" && known != nil {
 				if takes, ok := known[s.Tag]; !ok {
@@ -825,6 +828,7 @@ var startSites = []Item{
 	{Text: "re:", Detail: "a regular expression", Kind: "keyword"},
 	{Text: "!", Detail: "leave out what the rule matches", Kind: "keyword"},
 	{Text: "drop:", Detail: "block what the rule matches", Kind: "keyword"},
+	{Text: "drop[blockdns=1]:", Detail: "block a site and the lookups of its name", Kind: "keyword"},
 	{Text: "if:", Detail: "a rule that depends on which sites are open", Kind: "keyword"},
 	{Text: "route:", Detail: "route what and:( ), or:( ) and not: describe", Kind: "keyword"},
 	{Text: "session:", Detail: "route only for the device that looked the name up", Kind: "keyword"},
@@ -849,6 +853,7 @@ var (
 	actionItems = []Item{
 		{Text: "route:", Detail: "route these sites", Kind: "keyword"},
 		{Text: "drop:", Detail: "block these sites", Kind: "keyword"},
+		{Text: "drop[blockdns=1]:", Detail: "block these sites and the lookups of their names", Kind: "keyword"},
 	}
 	exprItems = []Item{
 		{Text: "or:(", Detail: "any of the sites, with commas between them", Kind: "keyword"},
@@ -1084,9 +1089,15 @@ func complete(text string, o Options) *Completion {
 	if strings.HasPrefix(lo[at:], "!") {
 		at++
 	}
-	for _, k := range []string{"drop:", "session:"} {
-		if strings.HasPrefix(lo[at:], k) {
-			at += len(k)
+	for _, k := range []string{"drop", "session"} {
+		rest, ok := strings.CutPrefix(lo[at:], k)
+		if ok && strings.HasPrefix(rest, "[") {
+			if i := strings.IndexByte(rest, ']'); i >= 0 {
+				rest = rest[i+1:]
+			}
+		}
+		if ok && strings.HasPrefix(rest, ":") {
+			at = len(lo) - len(rest) + 1
 		}
 	}
 	for strings.HasPrefix(lo[at:], "=") || strings.HasPrefix(lo[at:], ".") || strings.HasPrefix(lo[at:], "~") || strings.HasPrefix(lo[at:], "**.") || strings.HasPrefix(lo[at:], "*.") {

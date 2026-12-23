@@ -1342,10 +1342,18 @@ func (e *Engine) answer(ctx context.Context, app config.App, server netip.AddrPo
 	name, ok := question(q)
 	if ok {
 		e.mu.RLock()
-		v, no := e.dec.NoSuchName(decide.Flow{App: app, Names: []string{name}, Lookup: true, At: e.at, Sessions: e.sessions})
+		f := decide.Flow{App: app, Names: []string{name}, Lookup: true, At: e.at, Sessions: e.sessions}
 		paused := e.pause.Active(time.Now())
+		var v decide.Verdict
+		no := false
+		if !paused {
+			v, no = e.dec.NoSuchName(f)
+		}
+		if !no && (!paused || e.pause.KeepKill) {
+			f.KillOnly = paused
+			v, no = e.dec.RefusesLookup(f)
+		}
 		e.mu.RUnlock()
-		no = no && !paused
 		if no {
 			if resp, err := nxdomain(q); err == nil {
 				rec := Record{Time: time.Now(), Network: network, App: app, Dst: server.String(), Name: name,
