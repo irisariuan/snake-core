@@ -8,7 +8,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/irisariuan/snake-core/config"
 	"github.com/irisariuan/snake-core/decide"
@@ -166,5 +168,34 @@ func TestSwitchStartsWithAMistake(t *testing.T) {
 			t.Errorf("%s: start with other settings: %v", what, err)
 		}
 		sw.Close()
+	}
+}
+
+// A mistake of the moment does not leave routing off.
+func TestSwitchStartsAgain(t *testing.T) {
+	path := saveConfig(t)
+	defer func(f func(*config.Config, decide.ASNPrefixes), w time.Duration) { compileAll, switchRetry = f, w }(compileAll, switchRetry)
+	switchRetry = 20 * time.Millisecond
+	var tries atomic.Int32
+	all := compileAll
+	compileAll = func(c *config.Config, a decide.ASNPrefixes) {
+		if tries.Add(1) < 3 {
+			panic("a mistake")
+		}
+		all(c, a)
+	}
+	var opened atomic.Int32
+	sw, err := NewSwitch(path, func() (platform.System, error) { opened.Add(1); return newWatchSys(), nil }, t.Logf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sw.Close()
+	for end := time.Now().Add(5 * time.Second); !sw.Running(); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal("routing stays off")
+		}
+	}
+	if n := opened.Load(); n != 2 {
+		t.Errorf("the interface was opened %d times", n)
 	}
 }

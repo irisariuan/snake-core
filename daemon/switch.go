@@ -75,7 +75,40 @@ func NewSwitch(path string, open func() (platform.System, error), logf func(stri
 	// Ending would have the system start the helper again, over and over,
 	// and nobody could change the settings that it fails with (a rule).
 	logf("routing is stopped: it could not start with these settings")
+	if err := setInbound(ServingRules, nil); err != nil {
+		logf("%v", err)
+	}
+	go func() {
+		for wait := switchRetry; ; wait = min(2*wait, 5*time.Minute) {
+			time.Sleep(wait)
+			if !s.startAgain() {
+				return
+			}
+		}
+	}()
 	return s, nil
+}
+
+// switchRetry is the first wait before a start that failed is tried again.
+var switchRetry = 5 * time.Second
+
+// startAgain tries a start that failed once more: it may have been a mistake
+// of that moment. false: no other try is needed.
+func (s *Switch) startAgain() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.problem == "" {
+		return false // started or stopped since, or the helper ends
+	}
+	// First without the interface, which would come and go.
+	if _, err := load(s.path, (&asnLists{dir: asnDir(s.path)}).prefixes, func(string, ...any) {}); err != nil {
+		return true
+	}
+	err := s.startLocked()
+	if err != nil {
+		s.problem = "routing could not start: " + err.Error()
+	}
+	return err != nil
 }
 
 func (s *Switch) stopFile() string { return filepath.Join(filepath.Dir(s.path), "stopped") }
@@ -125,9 +158,13 @@ func (s *Switch) UseFlows(f *flows.Server) {
 }
 
 // Start starts routing. Starting a running one does nothing.
-func (s *Switch) Start() (err error) {
+func (s *Switch) Start() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.startLocked()
+}
+
+func (s *Switch) startLocked() (err error) {
 	if s.d != nil {
 		return nil
 	}
@@ -201,6 +238,7 @@ func (s *Switch) Stop() error {
 func (s *Switch) Close() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.problem = ""
 	s.closeLocked()
 }
 
