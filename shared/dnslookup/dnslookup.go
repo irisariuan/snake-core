@@ -1,5 +1,6 @@
 // Package dnslookup sends one DNS query to a chosen resolver and returns
-// every record of the answer, for the apps' "Look up a name".
+// every record of the answer, for "Look up a name" in the apps and the DNS
+// lookup of the router's Diagnostics tab.
 package dnslookup
 
 import (

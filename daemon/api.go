@@ -18,7 +18,7 @@ import (
 	"github.com/irisariuan/snake-core/config"
 	"github.com/irisariuan/snake-core/control"
 	"github.com/irisariuan/snake-core/decide"
-	"github.com/irisariuan/snake-core/dnslookup"
+	"github.com/irisariuan/snake-core/shared/dnslookup"
 	"github.com/irisariuan/snake-core/engine"
 	"github.com/irisariuan/snake-core/router"
 	"github.com/irisariuan/snake-core/rules"

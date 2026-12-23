@@ -10,7 +10,7 @@ import (
 	"time"
 
 	"github.com/irisariuan/snake-core/config"
-	"github.com/irisariuan/snake-core/dnslookup"
+	"github.com/irisariuan/snake-core/shared/dnslookup"
 	"github.com/irisariuan/snake-core/engine"
 )
 
