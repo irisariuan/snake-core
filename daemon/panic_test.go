@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -194,24 +195,45 @@ func TestTunnelPanics(t *testing.T) {
 	}
 }
 
+// hookSys has a mistake in each thing that the tunnel libraries' hooks
+// ask of it. They are plain panics on purpose: on Windows a nil pointer is
+// an exception that the system delivers on the goroutine's own stack, and Go
+// ends the process when little of that is left (runtime.sigtrampgo).
+type hookSys struct{ *watchSys }
+
+func (hookSys) Mark() uint32             { panic("a mistake") }
+func (hookSys) Protect(netip.Addr) error { panic("a mistake") }
+func (hookSys) DialDirect(context.Context, string, netip.AddrPort) (net.Conn, error) {
+	panic("a mistake")
+}
+func (hookSys) ListenControl(string, string, syscall.RawConn) error { panic("a mistake") }
+
+type rawConn struct{ syscall.RawConn }
+
+func (rawConn) Control(f func(fd uintptr)) error { f(0); return nil }
+
 // The hooks that the tunnel libraries call from their own goroutines answer
 // with an error.
 func TestHooksPanic(t *testing.T) {
-	sys := &brokenSys{watchSys: newWatchSys()}
-	sys.broken.Store(true)
-	d := &Daemon{sys: sys, logf: t.Logf}
-	if err := d.snakeyOptions(t.Logf, false).Protect(netip.MustParseAddr("192.0.2.1")); err != ErrMistake {
-		t.Errorf("a server's address: %v", err)
+	log := NewLog(t.Logf)
+	d := &Daemon{sys: hookSys{newWatchSys()}, logf: log.Logf}
+	addr := netip.MustParseAddr("192.0.2.1")
+	o := d.snakeyOptions(t.Logf, false)
+	for what, err := range map[string]error{
+		"a server's address":    o.Protect(addr),
+		"a socket":              o.Control("tcp", "", rawConn{}),
+		"a socket that listens": o.Bind("udp", "", rawConn{}),
+		"a socket for OpenVPN":  d.protectOpenVPN("a", 0, addr),
+	} {
+		if err != ErrMistake {
+			t.Errorf("%s: %v", what, err)
+		}
 	}
-	if err := d.controlSocket("tcp", "", nil); err != ErrMistake {
-		t.Errorf("a socket: %v", err)
-	}
-	if err := d.protectOpenVPN("a", 0, netip.MustParseAddr("192.0.2.1")); err != ErrMistake {
-		t.Errorf("an OpenVPN socket: %v", err)
-	}
-	d.sys = nil
 	if _, err := d.lookup(context.Background(), "vpn.example"); err == nil {
 		t.Error("a name was found")
+	}
+	if l := log.After(0); len(l) < 5 || !strings.HasPrefix(l[4].Text, "looking up a server: a mistake in Snake") {
+		t.Errorf("the lookup did not get to the mistake: %+v", l)
 	}
 }
 
