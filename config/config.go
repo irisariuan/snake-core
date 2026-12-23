@@ -208,16 +208,30 @@ const (
 )
 
 // WatchesRouters reports whether the device looks for its saved routers
-// on every network: in connected mode, or when a policy hands
-// connections to a router (which it must recognise to stop tunnelling
-// to it once on its network).
+// on every network: in connected mode, and alone (isolated mode) as soon
+// as a router is saved. A policy can say something about that router only
+// after its policies were seen, so it does not wait for one that does.
 func (c *Config) WatchesRouters() bool {
+	return len(c.Routers) > 0 || c.RouterMatters()
+}
+
+// RouterMatters reports whether being on a saved router's network can
+// change where connections go: in connected mode, when a policy hands
+// connections to a router (which it must recognise to stop tunnelling to
+// it once on its network) or says what it does at one, or when a profile
+// is linked to one.
+func (c *Config) RouterMatters() bool {
 	if c.Mode == ModeConnected {
 		return true
 	}
 	for _, p := range c.Policies {
-		if p.Action == ActionVia {
+		if p.Action == ActionVia || p.OtherRouters.Action != "" {
 			return true
+		}
+		for _, pl := range p.AtRouters {
+			if pl.Action != "" {
+				return true
+			}
 		}
 	}
 	// A profile linked to a router switches on that router's network.
@@ -250,9 +264,8 @@ func (c *Config) PlaceOf(p Policy, at string) Place {
 		pl = Place{Action: p.Action, Via: p.Via}
 	}
 	if pl.Action == "" && c.Mode == ModeIsolated {
-		// Alone: the device looks for routers only for the policies that
-		// go via one and the profiles linked to one. A policy that says
-		// nothing about this router keeps its own tunnels.
+		// Alone: a policy that says nothing about this router keeps its
+		// own tunnels.
 		return Place{Action: ActionTunnel}
 	}
 	if pl.Action == "" || (pl.Action == ActionVia && pl.Via == at) {
