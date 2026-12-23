@@ -52,18 +52,36 @@ func lanAddr(t *testing.T) netip.Addr {
 // number for both.
 func freePort(t *testing.T) int {
 	t.Helper()
-	for range 50 {
-		c, err := net.ListenPacket("udp4", "127.0.0.1:0")
-		if err != nil {
-			t.Fatal(err)
-		}
-		port := c.LocalAddr().(*net.UDPAddr).Port
-		l, err := net.Listen("tcp4", ":"+strconv.Itoa(port))
-		c.Close()
-		if err == nil {
+	for i := range 100 {
+		// Windows hands out ports of one kind in a row and reserves whole
+		// ranges for the other, so UDP and TCP choose in turn.
+		var port int
+		if i%2 == 0 {
+			l, err := net.Listen("tcp4", ":0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			port = l.Addr().(*net.TCPAddr).Port
+			c, err := net.ListenPacket("udp4", ":"+strconv.Itoa(port))
 			l.Close()
-			return port
+			if err != nil {
+				continue
+			}
+			c.Close()
+		} else {
+			c, err := net.ListenPacket("udp4", ":0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			port = c.LocalAddr().(*net.UDPAddr).Port
+			l, err := net.Listen("tcp4", ":"+strconv.Itoa(port))
+			c.Close()
+			if err != nil {
+				continue
+			}
+			l.Close()
 		}
+		return port
 	}
 	t.Fatal("no port free for both UDP and TCP")
 	return 0
