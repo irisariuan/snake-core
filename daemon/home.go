@@ -52,6 +52,8 @@ type HomeStatus struct {
 	// the router does not offer.
 	Missing []string  `json:"missing,omitempty"`
 	Error   string    `json:"error,omitempty"`
+	// Checked is when the network was looked at last. It is zero before
+	// the first look on a network: State is then not known yet.
 	Checked time.Time `json:"checked"`
 }
 
@@ -177,9 +179,11 @@ func (d *Daemon) CheckHome(ctx context.Context) HomeStatus {
 }
 
 // forgetRouterLocked drops what was seen of the network's router: the
-// device moved to another network. d.mu is held.
+// device moved to another network. The status keeps the old state until
+// the look that follows, marked as not checked. d.mu is held.
 func (d *Daemon) forgetRouterLocked() {
 	d.seen = nil
+	d.home.Checked = time.Time{}
 	d.seenGen++
 }
 
