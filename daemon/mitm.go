@@ -1,6 +1,8 @@
 package daemon
 
 import (
+	"bytes"
+	"encoding/json"
 	"net/http"
 	"path/filepath"
 	"runtime"
@@ -16,6 +18,9 @@ import (
 //
 //	GET    /v1/mitm         -> mitm.Status
 //	GET    /v1/mitm/ca      -> {"info","der","profile","probe","probe_name"}; 404: there is none
+//
+// and for the apps here only, as is changing its settings (setsMITM):
+//
 //	POST   /v1/mitm/ca      makes a new one -> the same
 //	DELETE /v1/mitm/passed  asks the apps that refused the certificate
 //	                        again -> mitm.Status
@@ -153,4 +158,12 @@ func mitmRoutes(mux *http.ServeMux, d mitmAPI) {
 		h.Clear()
 		writeJSON(w, h.After(0))
 	})
+}
+
+// setsMITM reports whether settings change those of HTTPS interception: it
+// is only set on the computer itself.
+func setsMITM(was, now *config.Config) bool {
+	a, _ := json.Marshal(was.MITM)
+	b, _ := json.Marshal(now.MITM)
+	return !bytes.Equal(a, b)
 }

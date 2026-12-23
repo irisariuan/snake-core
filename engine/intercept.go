@@ -67,11 +67,11 @@ func (e *Engine) refusesQUIC(app config.App, known []string, dst netip.AddrPort,
 	buf := udpBufPool.Get().(*[]byte)
 	h, begins, in := sni.UDPHello(in, *buf)
 	udpBufPool.Put(buf)
-	if !begins || e.hidesName(h, known, dst) {
-		return in, false
-	}
 	if h.ServerName == "" && len(known) > 0 {
 		h.ServerName = known[0] // the part that says it did not arrive
+	}
+	if !begins || e.hidesName(h, known, dst) {
+		return in, false
 	}
 	return in, e.mitm.DropsQUIC(context.Background(), app, h.ServerName, e.askFor(app, h.ServerName))
 }
