@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"net"
 	"net/netip"
 	"slices"
 	"strings"
@@ -163,8 +164,8 @@ func TestRedirectIntoRefused(t *testing.T) {
 		if got, err := r.get(t, dst); err == nil {
 			t.Errorf("%s: %q", dst, got)
 		}
-		if rec := last(t, r.e, since, dst); rec.Via != "block" || rec.Error == "" {
-			t.Errorf("%s: %+v", dst, rec)
+		if rec := last(t, r.e, since, dst); rec.Via != "block" || (rec.Error == "") != (dst != "203.0.113.3:80") {
+			t.Errorf("%s: %+v", dst, rec) // an error only where nothing refuses it
 		}
 	}
 	// A device on this network is reached as it is, elsewhere by the tunnel.
@@ -200,5 +201,112 @@ func TestRedirectPauseAndChange(t *testing.T) {
 	r.e.Set(decide.New(c, nil), nil)
 	if got, err := r.get(t, "203.0.113.7:80"); err != nil || got != "direct:192.0.2.1:80" {
 		t.Errorf("changed: %q %v", got, err)
+	}
+}
+
+// A drop: rule that leaves connections unanswered does so where the redirect
+// leads, too.
+func TestRedirectIntoPretend(t *testing.T) {
+	r := redirectRig(t, nil, "redirect:203.0.113.1;to:192.0.2.9", "drop[type=pretend]:cidr:192.0.2.0/28")
+	since := newest(r.e)
+	c, err := r.tnet.DialTCPAddrPort(netip.MustParseAddrPort("203.0.113.1:80"))
+	if err != nil {
+		t.Fatalf("refused: %v", err)
+	}
+	c.Close()
+	if rec := last(t, r.e, since, "203.0.113.1:80"); rec.Via != "block" || rec.Error != "" {
+		t.Errorf("record %+v", rec)
+	}
+}
+
+// A device is not led to what the server does not let it connect to.
+func TestRedirectDeviceToOwn(t *testing.T) {
+	r := redirectRig(t, func(p *config.Policy) { p.Action, p.Tunnels = config.ActionDirect, nil }, "redirect:old.example;to:new.example", "redirect:203.0.113.7;to:new.example")
+	r.e.SetResolvers(nil, func() []netip.Addr { return []netip.Addr{netip.MustParseAddr("8.8.8.8")} })
+	phone, own := netip.MustParseAddr("10.98.0.2"), netip.MustParseAddr("192.0.2.80")
+	r.e.SetDevices(func(a netip.Addr) (string, bool) { return "phone", a == phone })
+	connect := func() (refused bool) {
+		r.e.TCP(netip.AddrPortFrom(phone, 40000), netip.MustParseAddrPort("203.0.113.7:80"), func() (net.Conn, error) {
+			a, b := net.Pipe()
+			b.Close()
+			return a, nil
+		}, func() { refused = true })
+		return refused
+	}
+	if connect() {
+		t.Fatal("refused, though the address is another computer's")
+	}
+	// It becomes this computer's own while the connection is opened.
+	r.w.onDial = func() { r.e.SetOwn(func(a netip.Addr) bool { return a == own }) }
+	if !connect() {
+		t.Error("connected to this computer")
+	}
+	r.w.onDial = nil
+	r.e.led = ledCache{}
+	if !connect() {
+		t.Error("connected to this computer")
+	}
+	if a, _, _, _ := r.e.ledAddrs(t.Context(), decide.Flow{App: config.App{Path: "/usr/bin/curl"}, Names: []string{"old.example"}, Lookup: true},
+		decide.Verdict{Policy: 1, Redirect: "new.example"}, netip.MustParseAddrPort("8.8.8.8:53"), dnsmessage.TypeA); len(a) != 1 {
+		t.Errorf("a program of this computer: %v", a)
+	}
+}
+
+// The new name is looked up as well: its address still belongs to the old
+// one, whose policy has a kill switch.
+func TestRedirectSharedAddress(t *testing.T) {
+	r := redirectRig(t, kill, "redirect:old.example;to:new.example")
+	r.lookup(t, "old.example")
+	r.lookup(t, "new.example")
+	since := newest(r.e)
+	if got, err := r.get(t, "192.0.2.80:80"); err != nil || got != "tokyo:192.0.2.80:80" {
+		t.Errorf("%q %v", got, err)
+	}
+	if rec := last(t, r.e, since, "192.0.2.80:80"); rec.Name != "old.example" {
+		t.Errorf("record %+v", rec)
+	}
+	// Not once the rule is gone.
+	r.e.Set(decide.New(config.Default(), nil), nil)
+	if got, err := r.get(t, "192.0.2.80:80"); err != nil || got != "direct:192.0.2.80:80" {
+		t.Errorf("without the rule: %q %v", got, err)
+	}
+}
+
+func TestRedirectLongAnswer(t *testing.T) {
+	r := redirectRig(t, nil, "redirect:old.example;to:new.example")
+	r.w.cut = true
+	if resp := r.e.resolve(config.App{}, netip.MustParseAddrPort("8.8.8.8:53"), "udp", query(t, "old.example", dnsmessage.TypeA)); resp == nil {
+		t.Fatal("no answer")
+	} else if a, _ := parseAnswer(resp); len(a.addrs) != 1 {
+		t.Errorf("answer %+v", a)
+	}
+}
+
+// What one app may not look up says nothing about the others.
+func TestRedirectPerApp(t *testing.T) {
+	r := redirectRig(t, nil, "redirect:old.example;to:new.example", "app:(name:curl):drop[blockDNS=true]:new.example")
+	for _, order := range [][]string{{"curl", "wget"}, {"wget", "curl"}} {
+		r.e.led = ledCache{}
+		for _, app := range order {
+			resp := r.e.resolve(config.App{Path: "/usr/bin/" + app}, netip.MustParseAddrPort("8.8.8.8:53"), "udp", query(t, "old.example", dnsmessage.TypeA))
+			if a, _ := parseAnswer(resp); (len(a.addrs) == 1) != (app == "wget") {
+				t.Errorf("%v: %s: %+v", order, app, a)
+			}
+		}
+	}
+}
+
+// The waits for a tunnel that does not come do not add up.
+func TestRedirectOneDeadline(t *testing.T) {
+	r := redirectRig(t, kill, "redirect:203.0.113.7;to:new.example")
+	r.e.HoldTimeout, r.e.DialTimeout = 400*time.Millisecond, 200*time.Millisecond
+	r.e.Set(r.e.dec, nil)
+	r.e.SetWaiting(map[string]time.Time{"tokyo": time.Now().Add(time.Minute)})
+	began := time.Now()
+	if got, err := r.get(t, "203.0.113.7:80"); err == nil {
+		t.Errorf("connected: %q", got)
+	}
+	if d := time.Since(began); d > 1200*time.Millisecond { // 400 for the plan, 400 for one lookup
+		t.Errorf("refused after %v", d)
 	}
 }

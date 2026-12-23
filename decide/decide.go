@@ -512,9 +512,15 @@ func matchDests(policy int, ds []*dest, f Flow) (rule string, what found, arg st
 	if len(f.Names) > 0 {
 		name = f.Names[0]
 	}
-	for _, d := range ds {
-		if p, ok := d.set.Redirect(name, f.Dst); ok {
-			return d.prefix + p.Raw, foundRoute, p.To
+	// The app's own before those of all the policy's apps.
+	for _, own := range []bool{true, false} {
+		for _, d := range ds {
+			if (d.prefix != "") != own {
+				continue
+			}
+			if p, ok := d.set.Redirect(name, f.Dst); ok {
+				return d.prefix + p.Raw, foundRoute, p.To
+			}
 		}
 	}
 	for i, d := range ds {

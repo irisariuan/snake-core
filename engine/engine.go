@@ -188,6 +188,8 @@ type Engine struct {
 	strangers atomic.Pointer[func(netip.Addr) bool]
 	// clients: see SetClients.
 	clients atomic.Pointer[func(netip.Addr) bool]
+	// own: see SetOwn.
+	own atomic.Pointer[func(netip.Addr) bool]
 
 	direct, tunnel, blocked, failed, dns, extension atomic.Uint64
 
@@ -251,11 +253,11 @@ func (e *Engine) Sessions() *decide.Sessions { return e.sessions }
 // a device sees its own (devices') lookups first, then this computer's.
 func (e *Engine) namesOf(app config.App, addr netip.Addr) []string {
 	if app.Device != "" {
-		if c := e.deviceNames(app.Device).get(addr); c != nil {
+		if c := e.namesFor(app, e.deviceNames(app.Device), addr); c != nil {
 			return c
 		}
 	}
-	return e.names.get(addr)
+	return e.namesFor(app, e.names, addr)
 }
 
 // aliasOf is the CNAME chain of name as app's lookups found it (see
@@ -323,6 +325,23 @@ func (e *Engine) SetClients(f func(netip.Addr) bool) {
 // isClient tells the addresses of the VPN servers' clients (SetClients).
 func (e *Engine) isClient(a netip.Addr) bool {
 	f := e.clients.Load()
+	return f != nil && (*f)(a.Unmap())
+}
+
+// SetOwn gives the engine a test for this computer's own addresses. The
+// server lets no device connect to one, and a redirect: rule leads none
+// there. This computer's own programs may be. nil: there are no devices.
+func (e *Engine) SetOwn(f func(netip.Addr) bool) {
+	if f == nil {
+		e.own.Store(nil)
+		return
+	}
+	e.own.Store(&f)
+}
+
+// isOwn tells this computer's own addresses (SetOwn).
+func (e *Engine) isOwn(a netip.Addr) bool {
+	f := e.own.Load()
 	return f != nil && (*f)(a.Unmap())
 }
 
@@ -1044,7 +1063,8 @@ func (e *Engine) tcp(app config.App, chain []string, dst netip.AddrPort, accept 
 	} else if len(f.Reverse) > 0 {
 		rec.ReverseName = f.Reverse[0]
 	}
-	if r.via == "block" {
+	// blocked refuses the connection, by rec and r.
+	blocked := func() {
 		if r.lost != "" {
 			rec.Error = fmt.Sprintf("the router does not offer its policy %q and the kill switch is on", r.lost)
 		}
@@ -1066,6 +1086,9 @@ func (e *Engine) tcp(app config.App, chain []string, dst netip.AddrPort, accept 
 		}
 		reject()
 		e.record(rec)
+	}
+	if r.via == "block" {
+		blocked()
 		return
 	}
 	// Open the outside connection first: if it fails the program gets
@@ -1079,6 +1102,10 @@ func (e *Engine) tcp(app config.App, chain []string, dst netip.AddrPort, accept 
 		out, via, direct, err = e.dial(context.Background(), r, "tcp", dst)
 	}
 	rec.Via, rec.Straight = via, direct
+	if err != nil && r.via == "block" {
+		blocked() // where the redirect: rule leads
+		return
+	}
 	if err != nil {
 		rec.Error = err.Error()
 		if sniffed {
@@ -1090,7 +1117,7 @@ func (e *Engine) tcp(app config.App, chain []string, dst netip.AddrPort, accept 
 	}
 	// Asked again: a server may have been switched on while this dialled,
 	// and its client answered.
-	if app.Device != "" && e.isClient(to.Addr()) {
+	if app.Device != "" && (e.isClient(to.Addr()) || to != dst && e.isOwn(to.Addr())) {
 		out.Close()
 		reject()
 		return
@@ -1406,7 +1433,9 @@ func (e *Engine) UDP(src, dst netip.AddrPort, in net.Conn) {
 	}
 	rec.Via, rec.Straight = via, direct
 	if err != nil {
-		rec.Error = err.Error()
+		if r.via != "block" { // else the rules refuse where the redirect: rule leads
+			rec.Error = err.Error()
+		}
 		e.record(rec)
 		return
 	}
@@ -1414,7 +1443,7 @@ func (e *Engine) UDP(src, dst netip.AddrPort, in net.Conn) {
 	if app.Device != "" {
 		// Asked for each datagram: nothing shows that the far side of a
 		// flow has become another server's client.
-		if e.isClient(to.Addr()) {
+		if e.isClient(to.Addr()) || to != dst && e.isOwn(to.Addr()) {
 			return
 		}
 		in = &deviceFlow{in, e, to.Addr()}
@@ -1824,7 +1853,7 @@ func (e *Engine) answerIn(ctx context.Context, start time.Time, app config.App, 
 		rec.Error = "no answer"
 		if via == "" {
 			rec.Via = r.via
-			rec.Error = "no tunnel could ask"
+			rec.Error = errNobody
 			if r.via == "direct" && len(r.tuns) > 0 {
 				// Asked through the tunnel of the other lookups, and not
 				// allowed out directly any more.
@@ -1870,13 +1899,16 @@ func (e *Engine) answerIn(ctx context.Context, start time.Time, app config.App, 
 	return resp, rec
 }
 
+// errNobody: no way to a resolver that the policy allows.
+const errNobody = "no tunnel could ask"
+
 // learn keeps what the answer to a lookup of app says.
 func (e *Engine) learn(app config.App, known *names, server netip.AddrPort, a answer, rec *Record) {
 	if app.Device == "" && len(a.addrs) > 0 {
 		known.askedAt(a.chain[0], server)
 	}
 	for _, addr := range a.addrs {
-		known.add(addr, a.chain, a.ttl)
+		known.keep(addr, a.chain, a.ttl, a.led)
 		rec.Answers = append(rec.Answers, addr.String())
 	}
 	e.mu.RLock()

@@ -100,6 +100,7 @@ func (d *Daemon) newServer() {
 	// servers' networks are on no interface; refused all the same, so
 	// such a connection does not leave for some other network.
 	d.eng.SetClients(d.isClient)
+	d.eng.SetOwn(srv.Own)
 	// The OpenVPN server's clients are forwarded too: not strangers.
 	// Without gateway mode another computer's packets are here only
 	// where the system forwards by its own settings: not this computer's

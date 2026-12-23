@@ -166,6 +166,8 @@ func Parse(text string, convert bool) Result {
 					for _, d := range conv {
 						if strings.Trim(d, "*?.") == "" {
 							r.Errors = append(r.Errors, issue(match.ErrStars))
+						} else if match.IsRedirect(d) {
+							r.Errors = append(r.Errors, issue(ErrRedirect))
 						} else if p, err := match.Parse(d); err == nil && p.Mistake() != "" {
 							r.Errors = append(r.Errors, issue(p.Mistake()))
 						} else if err == nil {

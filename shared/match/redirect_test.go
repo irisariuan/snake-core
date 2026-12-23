@@ -11,16 +11,17 @@ func TestParseRedirect(t *testing.T) {
 		raw, value, to string
 		kind           Kind
 	}{
-		"redirect:a.example;to:b.example":                   {"redirect:a.example;to:b.example", "a.example", "b.example", Suffix},
-		" Redirect: A.Example. ; To: B.Example.  # moved":   {"redirect:a.example;to:b.example", "a.example", "b.example", Suffix},
-		"redirect:=a.example;to:192.0.2.1":                  {"redirect:=a.example;to:192.0.2.1", "a.example", "192.0.2.1", Exact},
-		"redirect:https://a.example/x;to:[2001:DB8::1]":     {"redirect:a.example;to:2001:db8::1", "a.example", "2001:db8::1", Suffix},
-		"redirect:*.a.example;to:b.example":                 {"redirect:*.a.example;to:b.example", "*.a.example", "b.example", Glob},
-		"redirect:/^x;to:y #\\.example$/;to:b.example # c":  {"redirect:/^x;to:y #\\.example$/;to:b.example", "^x;to:y #\\.example$", "b.example", Regex},
-		"redirect:192.0.2.7;to:b.example":                   {"redirect:192.0.2.7;to:b.example", "192.0.2.7/32", "b.example", CIDR},
-		"redirect:cidr:192.0.2.7/24;to:::ffff:198.51.100.1": {"redirect:192.0.2.0/24;to:198.51.100.1", "192.0.2.0/24", "198.51.100.1", CIDR},
-		"redirect:2001:db8::7;to:2001:db8::8":               {"redirect:2001:db8::7;to:2001:db8::8", "2001:db8::7/128", "2001:db8::8", CIDR},
-		"redirect:a.example;to:www.a.example":               {"redirect:a.example;to:www.a.example", "a.example", "www.a.example", Suffix},
+		"redirect:a.example;to:b.example":                    {"redirect:a.example;to:b.example", "a.example", "b.example", Suffix},
+		" Redirect: A.Example. ; To: B.Example.  # moved":    {"redirect:a.example;to:b.example", "a.example", "b.example", Suffix},
+		"redirect:=a.example;to:192.0.2.1":                   {"redirect:=a.example;to:192.0.2.1", "a.example", "192.0.2.1", Exact},
+		"redirect:https://a.example/x;to:[2001:DB8::1]":      {"redirect:a.example;to:2001:db8::1", "a.example", "2001:db8::1", Suffix},
+		"redirect:*.a.example;to:b.example":                  {"redirect:*.a.example;to:b.example", "*.a.example", "b.example", Glob},
+		"redirect:/^x;to:y #\\.example$/;to:b.example # c":   {"redirect:/^x;to:y #\\.example$/;to:b.example", "^x;to:y #\\.example$", "b.example", Regex},
+		"redirect:/^a$/;to:b.example # was /x/;to:c.example": {"redirect:/^a$/;to:b.example", "^a$", "b.example", Regex},
+		"redirect:192.0.2.7;to:b.example":                    {"redirect:192.0.2.7;to:b.example", "192.0.2.7/32", "b.example", CIDR},
+		"redirect:cidr:192.0.2.7/24;to:::ffff:198.51.100.1":  {"redirect:192.0.2.0/24;to:198.51.100.1", "192.0.2.0/24", "198.51.100.1", CIDR},
+		"redirect:2001:db8::7;to:2001:db8::8":                {"redirect:2001:db8::7;to:2001:db8::8", "2001:db8::7/128", "2001:db8::8", CIDR},
+		"redirect:a.example;to:www.a.example":                {"redirect:a.example;to:www.a.example", "a.example", "www.a.example", Suffix},
 	} {
 		p, err := Parse(in)
 		if err != nil {
@@ -49,6 +50,9 @@ func TestParseRedirect(t *testing.T) {
 		"redirect:a.example;to:b":                   "one name",
 		"redirect:a.example;to:192.0.2.400":         "one name",
 		"redirect:192.0.2.400;to:b.example":         "not an address",
+		"redirect:192.0.2.0/33;to:b.example":        "not an address",
+		"redirect:192.0.2.0/255.255.255.0;to:b.ex":  "not an address",
+		"redirect:cidr:2001:db8::/200;to:b.example": "not an address",
 		"redirect:a.example;to:127.0.0.1":           "cannot lead",
 		"redirect:a.example;to:0.0.0.0":             "cannot lead",
 		"redirect:a.example;to:::ffff:127.0.0.1":    "cannot lead",

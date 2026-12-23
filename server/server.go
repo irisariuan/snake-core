@@ -44,6 +44,7 @@ import (
 
 	"github.com/irisariuan/snake-core/capture"
 	"github.com/irisariuan/snake-core/config"
+	"github.com/irisariuan/snake-core/platform"
 )
 
 // Options are what the server needs from the device around it.
@@ -386,6 +387,14 @@ func (s *locals) isLocal(a netip.Addr) bool {
 		return true
 	}
 	return cur.addrs[a]
+}
+
+// Own tells whether a is one of this computer's addresses or of the helper's
+// own virtual networks: a device must not be led there either (reach). It
+// fails closed as isLocal does.
+func (s *Server) Own(a netip.Addr) bool {
+	a = a.Unmap()
+	return platform.Addr4.Masked().Contains(a) || platform.Addr6.Masked().Contains(a) || s.isLocal(a)
 }
 
 // interfaceAddrs lists this computer's addresses; tests replace it.

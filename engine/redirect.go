@@ -2,6 +2,8 @@ package engine
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"net"
@@ -44,7 +46,7 @@ type ledCache struct {
 
 type ledKey struct {
 	policy int
-	device string
+	app    string // what refuses a lookup can be for one app
 	to     string
 	typ    dnsmessage.Type
 }
@@ -100,7 +102,7 @@ func (e *Engine) ledAddrs(ctx context.Context, f decide.Flow, v decide.Verdict, 
 		}
 		return []netip.Addr{a}, ledLife, rec, nil
 	}
-	k := ledKey{v.Policy, f.App.Device, v.Redirect, typ}
+	k := ledKey{v.Policy, sniffKey(f.App), v.Redirect, typ}
 	if c, ok := e.led.get(k); ok {
 		return c.addrs, max(time.Until(c.exp), time.Second), rec, nil
 	}
@@ -108,22 +110,36 @@ func (e *Engine) ledAddrs(ctx context.Context, f decide.Flow, v decide.Verdict, 
 	if err != nil {
 		return nil, 0, rec, err
 	}
-	q := dnsmessage.Message{Header: dnsmessage.Header{ID: uint16(time.Now().UnixNano()), RecursionDesired: true},
-		Questions: []dnsmessage.Question{{Name: name, Type: typ, Class: dnsmessage.ClassINET}}}
+	var id [2]byte
+	rand.Read(id[:])
+	// EDNS0 for answers over 512 bytes.
+	var opt dnsmessage.ResourceHeader
+	_ = opt.SetEDNS0(1232, dnsmessage.RCodeSuccess, false)
+	q := dnsmessage.Message{Header: dnsmessage.Header{ID: binary.BigEndian.Uint16(id[:]), RecursionDesired: true},
+		Questions:   []dnsmessage.Question{{Name: name, Type: typ, Class: dnsmessage.ClassINET}},
+		Additionals: []dnsmessage.Resource{{Header: opt, Body: &dnsmessage.OPTResource{}}}}
 	msg, err := q.Pack()
 	if err != nil {
 		return nil, 0, rec, err
 	}
 	still := e.unchanged()
-	resp, rec := e.answerIn(ctx, time.Now(), f.App, server, "udp", msg, &f, 2)
-	if resp == nil {
-		if rec.Error == "" {
-			return nil, 0, rec, errLed
+	var resp []byte
+	whole := false
+	for _, network := range []string{"udp", "tcp"} {
+		resp, rec = e.answerIn(ctx, time.Now(), f.App, server, network, msg, &f, 2)
+		if resp == nil {
+			if rec.Error == "" {
+				return nil, 0, rec, errLed
+			}
+			return nil, 0, rec, errors.New(rec.Error)
 		}
-		return nil, 0, rec, errors.New(rec.Error)
-	}
-	if h, err := new(dnsmessage.Parser).Start(resp); err != nil || h.RCode != dnsmessage.RCodeSuccess && h.RCode != dnsmessage.RCodeNameError {
-		return nil, 0, rec, errors.New("the resolver could not answer")
+		h, err := new(dnsmessage.Parser).Start(resp)
+		if err != nil || h.RCode != dnsmessage.RCodeSuccess && h.RCode != dnsmessage.RCodeNameError {
+			return nil, 0, rec, errors.New("the resolver could not answer")
+		}
+		if whole = !h.Truncated; whole {
+			break
+		}
 	}
 	a, _ := parseAnswer(resp)
 	addrs := slices.DeleteFunc(a.addrs, func(a netip.Addr) bool { return !e.leadsTo(f.App, a) })
@@ -131,14 +147,35 @@ func (e *Engine) ledAddrs(ctx context.Context, f decide.Flow, v decide.Verdict, 
 	if len(a.addrs) > 0 {
 		ttl = min(max(a.ttl, 5*time.Second), ledLife)
 	}
-	e.led.put(k, ledEntry{addrs, time.Now().Add(ttl), still})
+	if whole {
+		e.led.put(k, ledEntry{addrs, time.Now().Add(ttl), still})
+	}
 	return addrs, ttl, rec, nil
 }
 
 // leadsTo reports whether app may be led to a: not to this device itself,
 // an address only the capture has, or another VPN client.
 func (e *Engine) leadsTo(app config.App, a netip.Addr) bool {
-	return match.CanLeadTo(a) && !slices.Contains(e.virtual, a.Unmap()) && !(app.Device != "" && e.isClient(a))
+	return match.CanLeadTo(a) && !slices.Contains(e.virtual, a.Unmap()) && !(app.Device != "" && (e.isClient(a) || e.isOwn(a)))
+}
+
+// namesFor are the names of addr in n for a flow that says none: those of the
+// last lookup, but the name a redirect: rule led there where no policy takes
+// the other. A redirect always makes two names share their addresses, and
+// what the rule's policy carries must not go out directly because the other
+// was looked up since.
+func (e *Engine) namesFor(app config.App, n *names, addr netip.Addr) []string {
+	en := n.entry(addr)
+	if len(en.led) == 0 || len(en.names) == 0 || en.led[0] == en.names[0] {
+		return en.names
+	}
+	taken := func(chain []string) bool {
+		return e.planOr(decide.Flow{App: app, Names: chain, Dst: addr}, false).v.Matched
+	}
+	if !taken(en.names) && taken(en.led) {
+		return en.led
+	}
+	return en.names
 }
 
 // answerLed answers a lookup of name, which r's redirect: rule leads
@@ -183,7 +220,7 @@ func (e *Engine) answerLed(ctx context.Context, start time.Time, app config.App,
 			if app.Device != "" {
 				known = e.deviceNames(app.Device)
 			}
-			e.learn(app, known, server, answer{chain: []string{name}, addrs: addrs, ttl: ttl}, &rec)
+			e.learn(app, known, server, answer{chain: []string{name}, addrs: addrs, ttl: ttl, led: true}, &rec)
 		}
 	case typeSVCB, typeHTTPS:
 		// They would lead to the servers of the old name, with its keys
@@ -204,9 +241,14 @@ const (
 )
 
 // dialLed opens the connection of f to where the redirect: rule that r names
-// leads. r and dst become the route and the address it took.
+// leads. r and dst become the route and the address it took; the rules refuse
+// where it leads when that route is via "block".
 func (e *Engine) dialLed(ctx context.Context, f decide.Flow, r *route, network string, dst *netip.AddrPort) (net.Conn, string, bool, error) {
 	was := r.v
+	// One deadline for all of it: the wait for a tunnel must not begin
+	// anew with each lookup and address.
+	ctx, cancel := context.WithTimeout(ctx, e.HoldTimeout+e.DialTimeout)
+	defer cancel()
 	server := e.resolverFor(f)
 	types := []dnsmessage.Type{dnsmessage.TypeA, dnsmessage.TypeAAAA}
 	if !dst.Addr().Unmap().Is4() {
@@ -215,9 +257,12 @@ func (e *Engine) dialLed(ctx context.Context, f decide.Flow, r *route, network s
 	tries := 0
 	var failed error
 	for _, typ := range types {
-		addrs, _, _, err := e.ledAddrs(ctx, f, was, server, typ)
+		addrs, _, asked, err := e.ledAddrs(ctx, f, was, server, typ)
 		if err != nil {
 			failed = cmpErr(failed, fmt.Errorf("%s could not be looked up: %w", was.Redirect, err))
+			if asked.Error == errNobody {
+				break // nor for the other family
+			}
 			continue
 		}
 		// The one the program was given for the name, if it was.
@@ -230,7 +275,7 @@ func (e *Engine) dialLed(ctx context.Context, f decide.Flow, r *route, network s
 			}
 			g := f
 			g.Lead = a
-			next := e.planWait(g)
+			next, _ := e.planWaitIf(ctx, g, func(*route) bool { return true })
 			*r = next
 			switch {
 			case next.via == "block":

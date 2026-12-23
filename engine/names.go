@@ -26,6 +26,9 @@ type nameEntry struct {
 	// the same address, newest first (at most othersMax).
 	others [][]string
 	exp    time.Time
+	// led are the names of the last lookup that a redirect: rule answered
+	// with the address. The name it belongs to has it as well.
+	led []string
 }
 
 // aliasEntry is a name's CNAME chain: the name itself, then its targets.
@@ -60,6 +63,11 @@ func newNames(max int) *names {
 }
 
 func (n *names) add(addr netip.Addr, chain []string, ttl time.Duration) {
+	n.keep(addr, chain, ttl, false)
+}
+
+// keep is add; led: a redirect: rule led the name to the address.
+func (n *names) keep(addr netip.Addr, chain []string, ttl time.Duration, led bool) {
 	if ttl < minNameLife {
 		ttl = minNameLife
 	}
@@ -88,6 +96,9 @@ func (n *names) add(addr netip.Addr, chain []string, ttl time.Duration) {
 		if old.exp.After(e.exp) {
 			e.exp = old.exp
 		}
+		if len(old.led) > 0 && old.led[0] != chain[0] {
+			e.led = old.led
+		}
 		if old.names[0] == chain[0] {
 			e.others = old.others
 		} else {
@@ -99,6 +110,9 @@ func (n *names) add(addr netip.Addr, chain []string, ttl time.Duration) {
 				}
 			}
 		}
+	}
+	if led {
+		e.led = chain
 	}
 	n.m[addr] = e
 }

@@ -31,9 +31,39 @@ const RedirectPrefix = "redirect:"
 
 var (
 	redirectRe = regexp.MustCompile(`(?i)^redirect\s*[:\[]`)
-	// The last one: a regular expression in front may have it too.
-	toRe = regexp.MustCompile(`(?i)^(.*);\s*to\s*:(.*)$`)
+	toRe       = regexp.MustCompile(`(?i);\s*to\s*:`)
 )
+
+// cutTo is where the ;to: of a redirect: rule starts and ends (-1: it has
+// none). A regular expression in front and a comment behind may have ;to:
+// too: it is the first one behind a whole /regex/, else the last one that is
+// not in the comment behind another.
+func cutTo(s string) (start, end int) {
+	all := toRe.FindAllStringIndex(s, -1)
+	head := strings.IndexByte(s, ':') + 1
+	for _, loc := range all {
+		if loc[0] < head {
+			continue
+		}
+		from := strings.TrimSpace(s[head:loc[0]])
+		if strings.HasPrefix(from, "/") {
+			if len(from) > 2 && strings.HasSuffix(from, "/") {
+				if _, err := regexp.Compile(from[1 : len(from)-1]); err == nil {
+					return loc[0], loc[1]
+				}
+			}
+			continue
+		}
+		rest, _, _ := strings.Cut(s[loc[1]:], " #")
+		if !toRe.MatchString(rest) {
+			return loc[0], loc[1]
+		}
+	}
+	if n := len(all); n > 0 && all[n-1][0] >= head {
+		return all[n-1][0], all[n-1][1]
+	}
+	return -1, -1
+}
 
 // IsRedirect reports whether a rule is a redirect: rule, also a wrong one.
 func IsRedirect(s string) bool {
@@ -44,19 +74,18 @@ func IsRedirect(s string) bool {
 // ok is false when the ;to: part is missing.
 func CutRedirect(s string) (from, to string, ok bool) {
 	_, rest, _ := strings.Cut(s, ":")
-	if m := toRe.FindStringSubmatch(rest); m != nil {
-		return strings.TrimSpace(m[1]), strings.TrimSpace(m[2]), true
+	if i, j := cutTo(s); i >= 0 {
+		return strings.TrimSpace(s[len(s)-len(rest) : i]), strings.TrimSpace(s[j:]), true
 	}
 	return strings.TrimSpace(rest), "", false
 }
 
 // RedirectTo is where the ;to: part of a redirect: rule starts.
 func RedirectTo(s string) (at int, ok bool) {
-	loc := toRe.FindStringSubmatchIndex(s)
-	if loc == nil || loc[3] < strings.IndexByte(s, ':') {
+	if at, _ = cutTo(s); at < 0 {
 		return 0, false
 	}
-	return loc[3], true
+	return at, true
 }
 
 // stripRedirect is StripComment for a redirect: rule, whose /regex/ may have
@@ -64,10 +93,10 @@ func RedirectTo(s string) (at int, ok bool) {
 func stripRedirect(s string) string {
 	s = strings.TrimSpace(s)
 	at := 0
-	if loc := toRe.FindStringSubmatchIndex(s); loc != nil {
-		from := strings.TrimSpace(s[strings.IndexByte(s, ':')+1 : loc[3]])
+	if i, j := cutTo(s); i >= 0 {
+		from := strings.TrimSpace(s[strings.IndexByte(s, ':')+1 : i])
 		if strings.HasPrefix(from, "/") || strings.HasPrefix(from, "re:") {
-			at = loc[4]
+			at = j
 		}
 	}
 	if i := strings.Index(s[at:], " #"); i >= 0 {
@@ -88,7 +117,7 @@ func normalizeRedirect(s string) string {
 	from, to, ok := CutRedirect(s)
 	if p, err := parseNet(from); err == nil {
 		from = netText(p)
-	} else if from != "" {
+	} else if from != "" && !wrongNet(from) {
 		from = Normalize(from)
 	}
 	if !ok {
@@ -128,6 +157,9 @@ func parseRedirect(s string) (Pattern, error) {
 		}
 		p.Kind, p.Value, p.To = CIDR, n.String(), to
 		return p, nil
+	}
+	if wrongNet(from) {
+		return p, fmt.Errorf("%q is not an address or address range", from)
 	}
 	if IsRoute(from) || IsRedirect(from) || startsExpr(from) || strings.HasPrefix(from, "(") {
 		return p, errors.New("redirect: takes one site or address; write a line for each")
@@ -195,6 +227,23 @@ func parseNet(s string) (netip.Prefix, error) {
 		p = netip.PrefixFrom(a.Unmap(), p.Bits()-96)
 	}
 	return p.Masked(), nil
+}
+
+// wrongNet: what looks like a range and is none (192.0.2.0/33). As a name it
+// would lose what is behind the slash.
+func wrongNet(s string) bool {
+	if k, v, ok := strings.Cut(s, ":"); ok && (strings.EqualFold(k, "cidr") || strings.EqualFold(k, "ip")) {
+		s = strings.TrimSpace(v)
+	}
+	a, _, ok := strings.Cut(s, "/")
+	if !ok {
+		return false
+	}
+	if _, err := parseAddr(strings.TrimSpace(a)); err != nil {
+		return false
+	}
+	_, err := parseNet(s)
+	return err != nil
 }
 
 func netText(p netip.Prefix) string {

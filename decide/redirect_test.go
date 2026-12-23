@@ -13,7 +13,7 @@ func TestRedirectVerdict(t *testing.T) {
 	c.Policies = []config.Policy{
 		{ID: 1, Name: "blocks", Enabled: true, Action: config.ActionBlock, Domains: []string{"redirect:blocked.example;to:x.example"}},
 		{ID: 2, Name: "app", Enabled: true, Tunnels: []string{"t"}, Apps: []string{"name:curl"}, Domains: []string{
-			"a.example", "session:s.example", "redirect:a.example;to:b.example", "redirect:s.example;to:192.0.2.1", "!no.a.example"}},
+			"a.example", "session:s.example", "app:(name:curl):redirect:own.example;to:mine.example", "redirect:own.example;to:all.example", "redirect:a.example;to:b.example", "redirect:s.example;to:192.0.2.1", "!no.a.example"}},
 	}
 	if err := c.Validate(); err != nil {
 		t.Fatal(err)
@@ -29,6 +29,7 @@ func TestRedirectVerdict(t *testing.T) {
 	}{
 		{curl, []string{"a.example"}, config.ActionTunnel, "b.example"},
 		{curl, []string{"s.example"}, config.ActionTunnel, "192.0.2.1"},
+		{curl, []string{"own.example"}, config.ActionTunnel, "mine.example"}, // the app's own first
 		{curl, []string{"no.a.example"}, config.ActionDirect, ""},
 		{curl, []string{"c.example", "a.example"}, config.ActionTunnel, ""}, // by an alias: routed, not led
 		{curl, []string{"other.example"}, config.ActionDirect, ""},          // only the sites, not the whole app
