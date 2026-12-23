@@ -70,7 +70,8 @@ var bufs = sync.Pool{New: func() any { b := make([]byte, 16<<10); return &b }} /
 // Relay copies both ways until both directions ended, or one has and
 // nothing arrives for halfOpen, and closes both. It returns how much the app
 // sent; talks is called when it sends for the first time, and may be nil.
-func Relay(app, site *tls.Conn, talks func()) int64 {
+// left: the app ended the connection, not the site.
+func Relay(app, site *tls.Conn, talks func()) (sent int64, left bool) {
 	defer site.Close()
 	defer app.Close()
 	var last atomic.Int64 // since base, when something last arrived
@@ -79,6 +80,7 @@ func Relay(app, site *tls.Conn, talks func()) int64 {
 		fromApp bool
 		n       int64
 		clean   bool
+		gone    bool // dst was gone, not src
 	}
 	ends := make(chan end, 2)
 	pipe := func(dst, src *tls.Conn, fromApp bool) {
@@ -94,6 +96,7 @@ func Relay(app, site *tls.Conn, talks func()) int64 {
 				}
 				e.n += int64(n)
 				if _, werr := dst.Write((*bp)[:n]); werr != nil {
+					e.gone = true
 					break
 				}
 			}
@@ -113,7 +116,7 @@ func Relay(app, site *tls.Conn, talks func()) int64 {
 	go pipe(site, app, true)
 	go pipe(app, site, false)
 	e := <-ends
-	var sent int64
+	left = e.fromApp != e.gone
 	add := func(e end) {
 		if e.fromApp {
 			sent = e.n
@@ -128,7 +131,7 @@ func Relay(app, site *tls.Conn, talks func()) int64 {
 			select {
 			case e = <-ends:
 				add(e)
-				return sent
+				return sent, left
 			case <-t.C:
 			}
 			if quiet := time.Since(base) - max(began, time.Duration(last.Load())); quiet > halfOpen {
@@ -142,5 +145,5 @@ func Relay(app, site *tls.Conn, talks func()) int64 {
 	app.Close()
 	site.Close()
 	add(<-ends)
-	return sent
+	return sent, left
 }
