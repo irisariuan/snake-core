@@ -55,6 +55,9 @@ type Flow struct {
 	// pastDrops leaves the drop: rules for names out: where would the flow
 	// go without them?
 	pastDrops bool
+	// NoSteps leaves the if:, route: and drop[...]: rules out, and with
+	// them the sessions: only the plain rules count.
+	NoSteps bool
 	// reverse: Names are those of Reverse.
 	reverse bool
 	// leftOut: an exclusion has one of the reverse names, so what a rule
@@ -463,7 +466,7 @@ func matchDests(policy int, ds []*dest, f Flow) (rule string, what found, drop s
 	say := sbuf[:0]
 	for i, d := range ds {
 		var x said
-		if d.dropped(f.Dst) == nil && !(res[i].Matched && res[i].Drop) {
+		if !f.NoSteps && d.dropped(f.Dst) == nil && !(res[i].Matched && res[i].Drop) {
 			list, drops := d.steps.matching(f.Names)
 			if drops || !beforeSteps(res[i]) {
 				x.rule, x.what, x.drop = d.steps.decide(f.Sessions, policy, f, list)

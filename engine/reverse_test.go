@@ -264,7 +264,7 @@ func TestReverseDNSCallGoesOn(t *testing.T) {
 	}, nil)
 	peer := netip.MustParseAddrPort("203.0.113.30:50000")
 	src := netip.MustParseAddrPort("10.77.0.2:40000")
-	r.e.calls.keepFlow(quicFlow{sniffKey(config.App{}), src, peer}, 1)
+	r.e.calls.keepFlow(quicFlow{sniffKey(config.App{}), src, peer}, 1, nil)
 	f := decide.Flow{Dst: peer.Addr(), Network: "udp", Port: peer.Port()}
 	got, _, over := r.e.callAs(f, src, nil)
 	over()
@@ -316,4 +316,33 @@ func TestReverseDNSSniffed(t *testing.T) {
 	r.setSite(t, sitePolicy(siteRule))
 	delete(r.e.tunnels, "tokyo")
 	refuses("no tunnel")
+}
+
+// The record of a call that goes on and is blocked shows its address's name.
+func TestReverseDNSBlockedCall(t *testing.T) {
+	const peer = "203.0.113.30:50000"
+	on := true
+	video := config.Policy{ID: 1, Name: "Video", Enabled: true, Tunnels: []string{"tokyo"}, Domains: []string{"video.example"}, Leak: config.Leak{WebRTC: &on}}
+	site := sitePolicy(siteRule)
+	site.ID, site.Tunnels, site.Leak.DNSServer = 2, []string{"nyc"}, "192.0.2.54"
+	r := reverseRig(t, []config.Policy{video}, nil)
+	r.e.UDPIdle = 200 * time.Millisecond
+	r.lookup(t, "video.example")
+	r.get(t, "203.0.113.10:443")
+	say, again := r.call(t, peer)
+	if via := say(stunRequest); via != "tokyo" {
+		t.Fatalf("the call: %q", via)
+	}
+	again()
+	r.setSite(t, video, site)
+	wantGet(t, r, "203.0.113.30:443", "nyc") // finds the name
+	site.Domains = append(site.Domains, "drop:cidr:203.0.113.30/32")
+	r.setSite(t, video, site)
+	since := newest(r.e)
+	if via := say("\x80\x6fsound of a call"); via != "" {
+		t.Fatalf("went %s", via)
+	}
+	if rec := last(t, r.e, since, peer); rec.Via != "block" || rec.ReverseName != "host.site.example" {
+		t.Errorf("record: %+v", rec)
+	}
 }

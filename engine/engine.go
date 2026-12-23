@@ -1227,6 +1227,12 @@ func (e *Engine) UDP(src, dst netip.AddrPort, in net.Conn) {
 		rec.ReverseName = f.Reverse[0]
 	}
 	if r.via == "block" {
+		if rec.Name == "" && rec.ReverseName == "" {
+			// A call that goes on (goesOn) is judged without it.
+			if known := e.ReverseNames(dst.Addr()); len(known) > 0 {
+				rec.ReverseName = known[0]
+			}
+		}
 		e.record(rec)
 		return
 	}
