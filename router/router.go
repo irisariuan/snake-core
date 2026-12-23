@@ -282,8 +282,9 @@ func (e *NeedIcons) Error() string { return "the router refused (403): " + e.Tex
 // with the key that signed them; the caller checks the key. icons are
 // those the router's web page shows, as the person entered them; without
 // any, a router answers with NeedIcons (older ones answer at once while
-// copying is open). NeedIcons after icons were sent: they are wrong, and
-// may be entered again.
+// copying is open). NeedIcons after icons were sent: the router refused
+// these, and its words say whether to enter them again or to open copying
+// again for new ones.
 func (c *Client) Policies(ctx context.Context, icons []int) ([]CopyPolicy, string, error) {
 	nonce := c.nonce()
 	method, url, send := "GET", "http://"+c.addr.String()+"/api/client/policies", io.Reader(nil)
@@ -321,6 +322,9 @@ func (c *Client) Policies(ctx context.Context, icons []int) ([]CopyPolicy, strin
 			Icons int    `json:"icons"`
 		}
 		if json.Unmarshal(body, &e) == nil && e.Error != "" {
+			if e.Icons == 0 && resp.StatusCode == 403 {
+				e.Icons = len(icons)
+			}
 			if e.Icons > 0 && e.Icons <= maxIcons {
 				return nil, "", &NeedIcons{Count: e.Icons, Text: e.Error}
 			}

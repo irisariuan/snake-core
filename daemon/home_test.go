@@ -343,6 +343,13 @@ func copiesWithIcons(t *testing.T, d *Daemon, f *routertest.Fake, cfg *config.Co
 	if code, _, body := call("POST", "/v1/home/copies", `{"names":["Work"],"id":"other"}`); code != 502 || !strings.Contains(body, "too long ago") {
 		t.Errorf("another id: %d %s", code, body)
 	}
+	// Closed meanwhile: the next icons are other ones.
+	if code, c, body := call("POST", "/v1/home/copies/icons", `{"icons":[42,62,10,52]}`); code != 200 || c.Enter != 4 || !strings.Contains(c.Problem, "copying is closed") {
+		t.Errorf("icons after copying closed: %d %s", code, body)
+	}
+	if code, _, body := call("GET", "/v1/home/copies?icons=1", ""); code != 502 || !strings.Contains(body, "copying is closed") {
+		t.Errorf("asked while closed: %d %s", code, body)
+	}
 	d.copied.forget("other")
 	if _, err := d.Copied(c.ID); err != nil {
 		t.Errorf("forgot newer policies: %v", err)

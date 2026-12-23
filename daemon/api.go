@@ -233,7 +233,8 @@ func handler(d api) http.Handler {
 	// with ?icons=1 and gets {"enter": 4}, the number of pairing icons to
 	// enter (without it the answer is an error whose words say to update
 	// the app). POST /v1/home/copies/icons {"icons": [...]} then gives
-	// the policies and their id, or "enter" again with a "problem".
+	// the policies and their id, or "enter" again with a "problem"
+	// when the router refused these icons.
 	mux.HandleFunc("GET /v1/home/copies", func(w http.ResponseWriter, r *http.Request) {
 		c, err := d.Copies(r.Context())
 		var need *router.NeedIcons
