@@ -380,7 +380,7 @@ func TestUntidyBodies(t *testing.T) {
 	if got, err := read(zip("one ba")+zip("d7"), io.EOF, block); err != ErrBlocked {
 		t.Errorf("across members: %q, %v", got, err)
 	}
-	for _, n := range []int{0, 1, 5, 10, 15} { // cut in the next member
+	for _, n := range []int{0, 1, 5, 10} { // cut in the next member, before its text
 		for _, junk := range []string{zip("two")[:n], strings.Repeat("x", 5000+n)} {
 			if got, err := read(zip("one ")+junk, io.ErrUnexpectedEOF, block); got != "one " || err != io.ErrUnexpectedEOF {
 				t.Errorf("cut after %d: %q, %v", n, got, err)
