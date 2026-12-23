@@ -54,7 +54,8 @@ func TestPairAnswerReachesJoinAcrossHandlers(t *testing.T) {
 		json.Unmarshal(rec.Body.Bytes(), &out)
 		return rec.Code, out
 	}
-	code, j := call("POST", "/v1/snakey/pair/join", map[string]string{"where": ln.Addr().String(), "name": "phone"})
+	// An app from before the coloured icons sends "enter": it compares.
+	code, j := call("POST", "/v1/snakey/pair/join", map[string]any{"where": ln.Addr().String(), "name": "phone", "enter": true})
 	if code != http.StatusOK || len(j["icons"].([]any)) != pair.IconCount {
 		t.Fatal(code, j)
 	}

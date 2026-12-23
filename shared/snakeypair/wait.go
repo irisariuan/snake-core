@@ -45,13 +45,17 @@ type Status struct {
 	ID    string `json:"id"`
 	State string `json:"state"`
 	// Enter is the icons to enter on the device (WaitOptions.Enter).
-	Enter []Icon `json:"enter,omitempty"`
+	Enter []ColorIcon `json:"enter,omitempty"`
 	// Older is a connected device of an older version, while waiting:
 	// the person may compare its icons and Answer.
 	Older *OlderDevice `json:"older,omitempty"`
 	// OlderRefused says that an older device came that this wait cannot
 	// take any more: a new one can.
 	OlderRefused bool `json:"older_refused,omitempty"`
+	// OlderAgain says that an older device came that asks for 7 icons,
+	// which nobody shows any more: once the person stops there and
+	// connects again, it can compare icons.
+	OlderAgain bool `json:"older_again,omitempty"`
 	// Icons are the icons to compare (without Enter).
 	Icons []Icon `json:"icons,omitempty"`
 	// From is where the device connected from.
@@ -81,6 +85,14 @@ func IconsOf(ns pair.Icons) []Icon {
 	out := make([]Icon, 0, len(ns))
 	for _, n := range ns {
 		out = append(out, Icon{N: n, Name: pair.IconName(n)})
+	}
+	return out
+}
+
+func enterIcons(cs pair.Entered) []ColorIcon {
+	out := make([]ColorIcon, 0, len(cs))
+	for _, c := range cs {
+		out = append(out, ColorIcon{N: c.Icon, Color: c.Color, Name: c.String()})
 	}
 	return out
 }
@@ -171,7 +183,7 @@ func WaitForDevice(o WaitOptions, add AddDevice) (*Waiting, error) {
 	var code *pair.Code
 	if o.Enter {
 		code = pair.NewCode()
-		w.st.Enter = IconsOf(code.Icons())
+		w.st.Enter = enterIcons(code.Icons())
 	}
 	w.wait = o.Kind.Wait(ctx, ln, pair.WaitOptions{Code: code, Allow: o.Allow})
 	go w.run()
@@ -184,7 +196,7 @@ func (w *Waiting) Status() Status {
 	defer w.mu.Unlock()
 	st := w.st
 	if st.State == StateWaiting {
-		st.OlderRefused = w.wait.TurnedAway()
+		st.OlderRefused, st.OlderAgain = w.wait.TurnedAway(), w.wait.Again()
 		if o := w.wait.Older(); o != nil && len(st.Enter) > 0 {
 			st.Older = &OlderDevice{From: o.From.String(), Icons: IconsOf(o.Icons)}
 		} else if o != nil {

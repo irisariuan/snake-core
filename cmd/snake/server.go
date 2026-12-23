@@ -25,6 +25,9 @@ import (
 	"github.com/irisariuan/snakey-protocol/snakey/mamba"
 
 	"github.com/irisariuan/snake-core/config"
+	"github.com/irisariuan/snake-core/shared/snakeypair"
+	"github.com/irisariuan/snakey-protocol/snakey/pair"
+	"github.com/irisariuan/snakey-protocol/snakey/pair/pairterm"
 )
 
 // The server for other devices, as the apps' Server pages show it: the
@@ -1042,6 +1045,7 @@ type pairReply struct {
 		Icons []pairIcon `json:"icons"`
 	} `json:"older,omitempty"`
 	OlderRefused bool       `json:"older_refused,omitempty"`
+	OlderAgain   bool       `json:"older_again,omitempty"`
 	Icons        []pairIcon `json:"icons,omitempty"`
 	From         string     `json:"from,omitempty"`
 	Device       string     `json:"device,omitempty"`
@@ -1068,6 +1072,22 @@ func pairDevice(args []string) error {
 	return pairWith(serverPairing, strings.TrimSpace(*name), os.Stdin, stop)
 }
 
+// toEnter reads the icons to enter on the device from the helper's answer.
+// An older helper gives none.
+func toEnter(raw json.RawMessage) (icons pair.Entered, ok bool) {
+	var enter []snakeypair.ColorIcon
+	if json.Unmarshal(raw, &enter) != nil || len(enter) != pair.EntryCount {
+		return icons, false
+	}
+	for i, c := range enter {
+		if c.N < 0 || c.N >= len(pair.IconNames) || c.Color < 0 || c.Color >= len(pair.ColorNames) {
+			return icons, false
+		}
+		icons[i] = pair.ColorIcon{Icon: c.N, Color: c.Color}
+	}
+	return icons, true
+}
+
 // pairing is what a wait for a device is for.
 type pairing struct{ path, intro, done string }
 
@@ -1085,7 +1105,7 @@ func pairWith(p pairing, name string, in io.Reader, stop <-chan os.Signal) error
 		say = os.Stderr
 	}
 	var st pairReply
-	if err := call("POST", p.path, map[string]any{"name": name, "enter": true}, &st); err != nil {
+	if err := call("POST", p.path, map[string]any{"name": name, "colors": true}, &st); err != nil {
 		return err
 	}
 	id := st.ID
@@ -1109,11 +1129,11 @@ func pairWith(p pairing, name string, in io.Reader, stop <-chan os.Signal) error
 			fmt.Fprintln(say, "  "+a)
 		}
 	}
-	var enter []pairIcon
-	json.Unmarshal(st.Enter, &enter) // absent: an older helper
-	if len(enter) > 0 {
-		fmt.Fprintln(say, "Enter these icons on the device, in this order:")
-		sayPairIcons(say, enter)
+	if icons, ok := toEnter(st.Enter); ok {
+		fmt.Fprintln(say, "Enter these icons on the device, with their colors, in this order:")
+		pairterm.Entered(say, icons)
+	} else if len(st.Enter) > 0 && string(st.Enter) != "null" {
+		return errors.New("this command cannot show the icons of the helper: update both to the same version")
 	}
 	tick := time.NewTicker(pairPoll)
 	defer tick.Stop()
@@ -1134,7 +1154,7 @@ func pairWith(p pairing, name string, in io.Reader, stop <-chan os.Signal) error
 		ask(same, "Are they the same? [yes/no] ")
 		askedAt = time.Now()
 	}
-	ended, stopping, refused, bad := false, false, false, 0
+	ended, stopping, refused, again, bad := false, false, false, false, 0
 	// cancel asks the helper to stop. A device that is being added just
 	// then stays added, so the outcome is still waited for.
 	cancel := func() error {
@@ -1144,13 +1164,17 @@ func pairWith(p pairing, name string, in io.Reader, stop <-chan os.Signal) error
 	for {
 		switch st.State {
 		case "waiting":
+			if st.OlderAgain && !again {
+				fmt.Fprintln(say, "\nA device with an older version connected, which asks for 7 icons. Update it, or stop there and connect again: then you can compare icons with it.")
+			}
+			again = st.OlderAgain
 			if st.OlderRefused && !refused {
 				refused = true
 				fmt.Fprintln(say, "\nA device with an older version was turned away: to compare icons with it, stop and start again.")
 			}
 			switch {
 			case st.Older != nil && question == none:
-				fmt.Fprintf(say, "\nA device with an older version connected from %s. It cannot take the icons above.\n", st.Older.From)
+				fmt.Fprintf(say, "\nA device connected from %s that cannot take the icons above, most likely an older version.\n", st.Older.From)
 				ask(wanted, "Compare other icons with it instead? Say no if it is not yours. [yes/no] ")
 			case st.Older == nil && (question == wanted || question == same):
 				question = settled // one older device per wait

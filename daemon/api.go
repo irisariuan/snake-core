@@ -34,8 +34,8 @@ import (
 //	POST /v1/home/check  look at the network again now (connected mode) -> status
 //	POST /v1/snakey/import  {"invite":"snakey-invite:...","name":"this device"} -> {"conf","pin"}
 //	GET  /v1/snakey/pair/nearby  servers waiting for a device on the LAN -> [{"name","addr"}]
-//	POST /v1/snakey/pair/join  {"where":"address or snakey-pair:…","name":"this device","enter":true} -> {"id","enter":true}, or with an older server {"id","icons":[{"n","name"}]} to compare
-//	POST /v1/snakey/pair/join/{id}/answer  {"icons":[7 numbers]} the server shows, {"match":true} after comparing, or {} to stop -> {"conf","pin","mamba_key","listed"} or {"error"}
+//	POST /v1/snakey/pair/join  {"where":"address or snakey-pair:…","name":"this device","colors":true} -> {"id","enter":true}, or with an older server {"id","icons":[{"n","name"}]} to compare
+//	POST /v1/snakey/pair/join/{id}/answer  {"entered":[5 of {"n","color"}]} the server shows, {"match":true} after comparing, or {} to stop -> {"conf","pin","mamba_key","listed"} or {"error"}
 //	GET  /v1/records   the newest decided connections
 //	POST /v1/rules/check {"text","mode","cursor"} -> parts, problems, suggestions (package rules)
 //	POST /v1/lists/read  {"text"} -> {"list","left_out","left_out_count","converted"} a rule list from a file's text
@@ -48,8 +48,8 @@ import (
 //	POST /v1/tunnels/{id}/restart  close one tunnel and open it again -> status
 //	GET  /v1/server    the snakey server for other devices (server.go)
 //	PUT  /v1/server    save and apply its configuration -> the same
-//	POST /v1/server/pair  {"name":"optional","enter":true} wait for a device to pair by icons; "enter": the app shows those to enter on the device -> pairing (serverpair.go)
-//	GET  /v1/server/pair  the pairing in progress or last -> {"id","state","enter":[icons],"older":{"from","icons"},"addresses","qr",…}
+//	POST /v1/server/pair  {"name":"optional","colors":true} wait for a device to pair by icons; "colors": the app shows the coloured ones to enter on the device (one from before the colours sends "enter", and compares) -> pairing (serverpair.go)
+//	GET  /v1/server/pair  the pairing in progress or last -> {"id","state","enter":[{"n","color","name"}],"older":{"from","icons"},"addresses","qr",…}
 //	POST /v1/server/pair/{id}/answer  {"match":true} the icons of the older device -> pairing
 //	POST /v1/server/pair/{id}/cancel  -> pairing
 //	POST   /v1/server/openvpn/clients  {"name","host"} -> {"name","profile"} (openvpn.go)
@@ -611,7 +611,7 @@ func handler(d api) http.Handler {
 func joinPairing(w http.ResponseWriter, r *http.Request, store *joinStore, join func(ctx context.Context, where string, o snakeypair.JoinOptions) (*snakeypair.Joining, error)) {
 	var q struct {
 		Where, Name string
-		Enter       bool
+		Colors      bool
 	}
 	if !readJSON(w, r, &q) {
 		return
@@ -620,7 +620,7 @@ func joinPairing(w http.ResponseWriter, r *http.Request, store *joinStore, join 
 	// use up the other side's one chance with nobody left to answer.
 	ctx, cancel := context.WithTimeout(r.Context(), pairJoinWait)
 	defer cancel()
-	j, err := join(ctx, q.Where, snakeypair.JoinOptions{Name: q.Name, Enter: q.Enter})
+	j, err := join(ctx, q.Where, snakeypair.JoinOptions{Name: q.Name, Enter: q.Colors})
 	if err != nil {
 		fail(w, http.StatusBadRequest, err.Error())
 		return
@@ -656,13 +656,13 @@ func pairRoutes(mux *http.ServeMux, path string, wait func(name string, enter bo
 	}
 	mux.HandleFunc("POST "+path, func(w http.ResponseWriter, r *http.Request) {
 		var q struct {
-			Name  string
-			Enter bool
+			Name   string
+			Colors bool
 		}
 		if r.ContentLength != 0 && !readJSON(w, r, &q) {
 			return
 		}
-		st, err := wait(q.Name, q.Enter)
+		st, err := wait(q.Name, q.Colors)
 		out(w, st, err)
 	})
 	mux.HandleFunc("GET "+path, func(w http.ResponseWriter, r *http.Request) {

@@ -129,7 +129,7 @@ func TestEnterIconsThenConnect(t *testing.T) {
 	}
 	defer w.Cancel()
 	st := w.Status()
-	if st.State != snakeypair.StateWaiting || len(st.Enter) != snakeypair.IconCount || st.Enter[0].Name != pair.IconName(st.Enter[0].N) {
+	if st.State != snakeypair.StateWaiting || len(st.Enter) != snakeypair.EntryCount || st.Enter[0].Name != pair.ColorName(st.Enter[0].Color)+" "+pair.IconName(st.Enter[0].N) {
 		t.Fatalf("%+v", st)
 	}
 	j, err := snakeypair.Join(context.Background(), st.QR, snakeypair.JoinOptions{Name: "macbook", Enter: true})
@@ -139,7 +139,7 @@ func TestEnterIconsThenConnect(t *testing.T) {
 	if !j.Enter || len(j.Icons) != 0 {
 		t.Fatalf("not asked for the icons: %+v", j)
 	}
-	p, err := j.Answer(entered(st.Enter))
+	p, err := j.Answer(snakeypair.Verdict{Entered: st.Enter})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -152,14 +152,6 @@ func TestEnterIconsThenConnect(t *testing.T) {
 	}
 	p.Conf.Transports = []string{"mamba"}
 	open(t, p.Conf)
-}
-
-func entered(icons []snakeypair.Icon) snakeypair.Verdict {
-	var v snakeypair.Verdict
-	for _, i := range icons {
-		v.Icons = append(v.Icons, i.N)
-	}
-	return v
 }
 
 func TestWrongIconsEntered(t *testing.T) {
@@ -186,14 +178,14 @@ func TestWrongIconsEntered(t *testing.T) {
 	if _, err := join().Answer(snakeypair.Verdict{}); err == nil {
 		t.Fatal("nothing entered went through")
 	}
-	if _, err := join().Answer(snakeypair.Verdict{Icons: []int{1, 2}}); err == nil {
+	if _, err := join().Answer(snakeypair.Verdict{Entered: []snakeypair.ColorIcon{{N: 1}, {N: 2}}}); err == nil {
 		t.Fatal("two icons went through")
 	}
 	if got := w.Status().State; got != snakeypair.StateWaiting {
 		t.Fatal(got)
 	}
-	v := entered(st.Enter)
-	v.Icons[6] = (v.Icons[6] + 1) % 64
+	v := snakeypair.Verdict{Entered: slices.Clone(st.Enter)}
+	v.Entered[4].Color = (v.Entered[4].Color + 1) % 5
 	if _, err := join().Answer(v); err == nil || !strings.Contains(err.Error(), "differ") {
 		t.Fatal(err)
 	}
@@ -225,7 +217,7 @@ func TestOlderDeviceWaits(t *testing.T) {
 			t.Fatalf("%+v", st)
 		}
 	}
-	if st.State != snakeypair.StateWaiting || !slices.Equal(st.Older.Icons, j.Icons) || len(st.Enter) != snakeypair.IconCount {
+	if st.State != snakeypair.StateWaiting || !slices.Equal(st.Older.Icons, j.Icons) || len(st.Enter) != snakeypair.EntryCount {
 		t.Fatalf("%+v", st)
 	}
 	if err := w.Answer(true); err != nil {

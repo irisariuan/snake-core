@@ -246,12 +246,12 @@ func TestJoinComputerByEntering(t *testing.T) {
 	screen.Store("")
 	go func() {
 		awaitPrinted(t, "Icons: ")
-		io.WriteString(mine, "key fork\nkey fork gaze bell pin priv eye\n")
+		io.WriteString(mine, "red key blue fork\n?\nred key blue fork green gaze yel bell purple priv\n")
 		mine.Close()
 	}()
 	out, err := printed(t, func() error { return joinComputer("192.168.1.4", "Laptop", theirs, nil) })
 	c := calls()
-	if err != nil || !strings.Contains(c[len(c)-1], `{"icons":[6,0,1,47,43,8,60]}`) || !strings.Contains(out, "that was 2") || !strings.Contains(out, "paired: Desk") {
+	if err != nil || !strings.Contains(c[len(c)-1], `{"entered":[{"n":6,"color":0},{"n":0,"color":3},{"n":1,"color":2},{"n":47,"color":1},{"n":8,"color":4}]}`) || !strings.Contains(out, "that was 2") || !strings.Contains(out, "Dish, Tower") || !strings.Contains(out, "paired: Desk") {
 		t.Fatalf("%v %q\n%s", err, c, out)
 	}
 }

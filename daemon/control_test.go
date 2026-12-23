@@ -361,19 +361,15 @@ func TestManageAnotherComputer(t *testing.T) {
 		t.Errorf("a server's code: %d %s", code, b)
 	}
 	var st snakeypair.Status
-	_, b := farCall("POST", "/v1/control/pair", `{"enter":true}`)
+	_, b := farCall("POST", "/v1/control/pair", `{"colors":true}`)
 	json.Unmarshal([]byte(b), &st)
-	code, b := call("POST", "/v1/computers/pair", `{"where":"snake-control:`+far.pairListen+`","name":"Tablet","enter":true}`)
+	code, b := call("POST", "/v1/computers/pair", `{"where":"snake-control:`+far.pairListen+`","name":"Tablet","colors":true}`)
 	var j snakeypair.Joining
 	json.Unmarshal([]byte(b), &j)
-	if code != http.StatusOK || !j.Enter || len(st.Enter) != 7 {
+	if code != http.StatusOK || !j.Enter || len(st.Enter) != snakeypair.EntryCount {
 		t.Fatalf("join: %d %s", code, b)
 	}
-	var enter snakeypair.Verdict
-	for _, i := range st.Enter {
-		enter.Icons = append(enter.Icons, i.N)
-	}
-	v, _ := json.Marshal(enter)
+	v, _ := json.Marshal(snakeypair.Verdict{Entered: st.Enter})
 	code, b = call("POST", "/v1/computers/pair/"+j.ID+"/answer", string(v))
 	var c control.Computer
 	json.Unmarshal([]byte(b), &c)

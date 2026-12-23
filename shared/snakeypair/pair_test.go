@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -11,13 +12,6 @@ import (
 	"github.com/irisariuan/snake-core/shared/snakeyconf"
 	"github.com/irisariuan/snakey-protocol/snakey/pair"
 )
-
-func icons(st Status) (out []int) {
-	for _, i := range st.Enter {
-		out = append(out, i.N)
-	}
-	return out
-}
 
 func wait(t *testing.T, o WaitOptions, add AddDevice) *Waiting {
 	t.Helper()
@@ -39,7 +33,7 @@ func TestNames(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = j.Answer(Verdict{Icons: icons(w.Status())})
+	_, err = j.Answer(Verdict{Entered: w.Status().Enter})
 	if want := "the server did not add this router: the router could not add the device: the list is full"; err == nil || err.Error() != want {
 		t.Errorf("got %v, want %s", err, want)
 	}
@@ -68,7 +62,7 @@ func TestDeviceGoesAway(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := j.Answer(Verdict{Icons: icons(w.Status())}); err == nil {
+		if _, err := j.Answer(Verdict{Entered: w.Status().Enter}); err == nil {
 			t.Fatal("paired over a closed connection")
 		}
 		w.Wait()
@@ -96,7 +90,7 @@ func TestJoinedConf(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p, err := j.Answer(Verdict{Icons: icons(w.Status())})
+	p, err := j.Answer(Verdict{Entered: w.Status().Enter})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -119,5 +113,16 @@ func TestSilentServer(t *testing.T) {
 	}
 	if _, err := Targets("  "); !errors.Is(err, ErrNoTarget) {
 		t.Errorf("no target: %v", err)
+	}
+}
+
+// An address that never answers the dial is told as such, not as a server
+// that is slow to answer.
+func TestUnreachable(t *testing.T) {
+	_, err := Join(t.Context(), "192.0.2.1:7445", JoinOptions{Name: "phone", Enter: true, Dial: func(context.Context, string) (net.Conn, error) {
+		return nil, os.ErrDeadlineExceeded
+	}})
+	if err == nil || !strings.Contains(err.Error(), "cannot reach the server") {
+		t.Fatal(err)
 	}
 }
