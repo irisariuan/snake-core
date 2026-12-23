@@ -403,3 +403,18 @@ func TestGluedRoute(t *testing.T) {
 		t.Errorf("%+v", r)
 	}
 }
+
+func TestSeveralWildcards(t *testing.T) {
+	r := Check("*.ok.example\ndrop:*.a.example, *.b.example\napp[tag=x]:*.a.example, *.b.example\n~a", Options{Mode: ModeSites, Cursor: -1})
+	if r.Errors != 0 || r.Warnings != 2 || !strings.Contains(r.Lines[1].Warning, "need or:") || r.Lines[2].Warning == "" {
+		t.Errorf("%+v", r)
+	}
+	r = Check("drop:or:(\n*.a.example, *.b.example,\n*.c.example\n)\nroute:or:(*.a.example, b.example)\ndrop[share=kids]:*.a.example, *.b.example", Options{Mode: ModeSites, Cursor: -1})
+	if r.Errors != 0 || r.Warnings != 1 || !strings.Contains(r.Lines[5].Warning, "need or:") {
+		t.Errorf("%+v", r)
+	}
+	l, err := ReadList("a.example\nb.example\ndrop:*.a.example, *.b.example\n*.c.example\napp:(x):drop:*.a.example, *.b.example")
+	if err != nil || len(l.List.Domains) != 3 || l.LeftOutCount != 2 {
+		t.Errorf("%+v %v", l, err)
+	}
+}
