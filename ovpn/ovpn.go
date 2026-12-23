@@ -445,7 +445,8 @@ func snakeOvpnEvent(h C.uintptr_t, isErr, fatal C.int, name, info *C.char) {
 			close(t.up)
 		}
 		t.fatal = ""
-	case n == "DISCONNECTED" || n == "RECONNECTING":
+	case n == "DISCONNECTED" || n == "RECONNECTING" || n == "PAUSE":
+		// PAUSE: a CONNECTED may have come after Pause marked it down.
 		t.down()
 	}
 	if isErr != 0 {

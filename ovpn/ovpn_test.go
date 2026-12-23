@@ -21,6 +21,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -182,8 +183,13 @@ data-ciphers AES-256-GCM
 
 	var lines []string
 	live := os.Getenv("SNAKE_TEST_LOG") != ""
+	var onConnected atomic.Pointer[func()] // called before the tunnel sees the event
 	logf := func(f string, a ...any) {
-		lines = append(lines, fmt.Sprintf(f, a...))
+		line := fmt.Sprintf(f, a...)
+		lines = append(lines, line)
+		if do := onConnected.Load(); do != nil && strings.HasPrefix(line, "event CONNECTED") {
+			(*do)()
+		}
 		if live { // as it happens: a crash would take the collected lines along
 			fmt.Fprintf(os.Stderr, "client: "+f+"\n", a...)
 		}
@@ -351,6 +357,33 @@ data-ciphers AES-256-GCM
 		t.Fatalf("after Resume the server said %q", hello[:n])
 	}
 	t.Logf("connected %v after Resume", time.Since(began).Round(time.Millisecond))
+
+	// Paused in the moment a new session comes up: the library says
+	// CONNECTED once more before it handles the pause.
+	ctx, cancel = context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	paused := make(chan struct{})
+	pause := sync.OnceFunc(func() {
+		tun.Pause()
+		close(paused)
+	})
+	onConnected.Store(&pause)
+	tun.Reconnect()
+	select {
+	case <-paused:
+	case <-ctx.Done():
+		t.Fatal("no new session to pause")
+	}
+	time.Sleep(500 * time.Millisecond)
+	if !tun.Stats().Connected.IsZero() {
+		t.Error("marked connected while paused")
+	}
+	tun.Resume()
+	c4, err := tun.DialContext(ctx, "tcp", "10.77.0.1:8080")
+	if err != nil {
+		t.Fatalf("dial after the second Resume: %v", err)
+	}
+	c4.Close()
 	closeTun()
 
 	// A thread that ran a tunnel ends after the tunnel was freed (one with
