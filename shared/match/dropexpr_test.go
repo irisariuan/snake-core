@@ -68,7 +68,7 @@ func TestDropExprText(t *testing.T) {
 	}
 	for in, want := range map[string]string{
 		"drop:or:(a.example":                       "expected , or )",
-		"drop:or:(\na.example\nb.example\n)":       "expected , or )",
+		"drop:or:(\na.example b.example\n)":        "expected , or )",
 		"drop:or:a.example":                        "or: needs (",
 		"drop:or:(a.example, b.example);":          "at the end",
 		"drop:or:(a.example, com)":                 "top-level",
@@ -171,4 +171,35 @@ func BenchmarkDropOr(b *testing.B) {
 			Compile(lines)
 		}
 	})
+}
+
+// Between the parts of a list a line's end stands for a comma left out: the
+// names of two lines never become one.
+func TestLineEndsList(t *testing.T) {
+	for _, in := range []string{
+		"route:or:(\na.example\nb.example\n)",
+		"route:or:(a.example # one\n\n  b.example\n)",
+		"route:or:\n(\na.example\n, b.example)",
+		"if:or:(\na.example\nb.example\n)\nthen:route:or:(\na.example\nb.example\n)\nelse:drop:c.example",
+		"drop:or:(\na.example\nb.example\n)",
+	} {
+		s, errs := Compile([]string{in})
+		if len(errs) != 0 {
+			t.Errorf("%q: %v", in, errs)
+			continue
+		}
+		for _, name := range []string{"a.example", "b.example"} {
+			if len(s.StepsOf([]string{name}, name)) == 0 && !s.MatchAny(name).Drop {
+				t.Errorf("%q: nothing for %s", in, name)
+			}
+		}
+	}
+	for in, want := range map[string]string{
+		"or:(\na.example\nor:(\nb.example\n)\nnot:\nc.example\n/x(/\n~d)": "or:(a.example,or:(b.example),not:c.example,/x(/,~d)",
+		"if:a.example\nthen:route:b.example;\nelse:route:c.example":       "if:a.example;then:route:b.example;else:route:c.example",
+	} {
+		if got := joinLines(in); got != want {
+			t.Errorf("%q: %q, not %q", in, got, want)
+		}
+	}
 }

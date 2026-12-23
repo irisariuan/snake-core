@@ -247,15 +247,28 @@ func normalizeRoute(s string) string {
 	return text
 }
 
+// joinLines makes one line of a rule's lines. Between the parts of a list
+// ( ... ) a line's end stands for a comma that was left out: without one the
+// names of two lines would become one name.
 func joinLines(text string) string {
 	var b strings.Builder
+	depth, last := 0, byte(0)
 	for _, l := range strings.Split(text, "\n") {
-		l = strings.TrimSpace(StripComment(l))
-		// A line starting a branch needs no ";" before it.
-		if startsBranch(l) && b.Len() > 0 && !strings.HasSuffix(b.String(), ";") {
-			b.WriteString(";")
+		if l = StripComment(l); l == "" {
+			continue
+		}
+		switch {
+		case b.Len() == 0:
+		case startsBranch(l):
+			// A line starting a branch needs no ";" before it.
+			if last != ';' {
+				b.WriteByte(';')
+			}
+		case depth > 0 && !strings.ContainsRune("(,;:", rune(last)) && !strings.ContainsRune("),;:", rune(l[0])):
+			b.WriteByte(',')
 		}
 		b.WriteString(l)
+		depth, last = depth+Parens(l), l[len(l)-1]
 	}
 	return b.String()
 }
