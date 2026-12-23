@@ -371,6 +371,13 @@ func TestDirectMovedWhileConnecting(t *testing.T) {
 	if !p.adopt(&snakey.Tunnel{}, p.moveCount()) || p.current() == nil {
 		t.Error("a session is not used")
 	}
+	// It moved while a pass for a server in the middle was asked for: the
+	// last one can be tried again.
+	p = &directPath{kick: make(chan struct{}, 1), fell: true}
+	p.moved()
+	if p.adopt(&snakey.Tunnel{}, p.moveCount()) {
+		t.Error("the old pass is used on a new network")
+	}
 }
 
 func TestPassAddress(t *testing.T) {

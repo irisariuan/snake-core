@@ -551,11 +551,11 @@ func (p *directPath) moveCount() int {
 }
 
 // adopt puts a session in use (none if t is nil), unless the network
-// changed since moves was read: then it says false.
+// changed since moves was read, or a new pass is due: then it says false.
 func (p *directPath) adopt(t *snakey.Tunnel, moves int) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.idle || p.moves != moves {
+	if p.idle || p.anew || p.moves != moves {
 		return false
 	}
 	if t != nil {
