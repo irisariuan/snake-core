@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/irisariuan/snake-core/shared/snakeyconf"
 	"github.com/irisariuan/snakey-protocol/snakey/auth"
 	"github.com/irisariuan/snakey-protocol/snakey/mamba"
 	"github.com/irisariuan/snakey-protocol/snakey/pass"
@@ -158,11 +159,11 @@ func FromPass(token string, id *Identity) (*Conf, error) {
 	}
 	offered := c.Offered()
 	for _, n := range t.Order {
-		if n = canonical(n); slices.Contains(offered, n) && !slices.Contains(c.Transports, n) {
+		if n = snakeyconf.TransportName(n); slices.Contains(offered, n) && !slices.Contains(c.Transports, n) {
 			c.Transports = append(c.Transports, n)
 		}
 	}
-	if _, _, err := c.build(); err != nil {
+	if _, _, err := c.Dialer(); err != nil {
 		return nil, err
 	}
 	return c, nil

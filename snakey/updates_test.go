@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"github.com/irisariuan/snake-core/shared/snakeyconf"
 	"net/netip"
 	"slices"
 	"strings"
@@ -19,7 +20,7 @@ import (
 // the endpoints object.
 func reinvite(t *testing.T, line string, edit func(ep map[string]any)) string {
 	t.Helper()
-	raw, err := base64.RawURLEncoding.DecodeString(strings.TrimPrefix(line, invitePrefix))
+	raw, err := base64.RawURLEncoding.DecodeString(strings.TrimPrefix(line, snakeyconf.InvitePrefix))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -29,7 +30,7 @@ func reinvite(t *testing.T, line string, edit func(ep map[string]any)) string {
 	}
 	edit(inv["endpoints"].(map[string]any))
 	raw, _ = json.Marshal(inv)
-	return invitePrefix + base64.RawURLEncoding.EncodeToString(raw)
+	return snakeyconf.InvitePrefix + base64.RawURLEncoding.EncodeToString(raw)
 }
 
 func waitFor(t *testing.T, what string, ok func() bool) {
@@ -180,7 +181,7 @@ func TestPartialInviteKeepsKrait(t *testing.T) {
 	k.ServerKey, k.Key, k.Pub = with.Mamba.ServerKey, with.Mamba.Key, with.Mamba.Pub
 	only.Krait = &k
 	raw, _ := json.Marshal(map[string]any{"v": 1, "server_pin": with.ServerPin, "endpoints": map[string]any{"partial": true}})
-	partial := invitePrefix + base64.RawURLEncoding.EncodeToString(raw)
+	partial := snakeyconf.InvitePrefix + base64.RawURLEncoding.EncodeToString(raw)
 	for _, c := range []*Conf{with, &only} {
 		before := c.Text()
 		if changed, err := c.ApplyInvite(partial); err != nil || changed || c.Text() != before {

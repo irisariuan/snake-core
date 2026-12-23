@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/irisariuan/snake-core/shared/snakeypair"
 	"github.com/irisariuan/snakey-protocol/snakey/pair"
 )
 
@@ -52,7 +53,7 @@ func waitingServer(t *testing.T, s *server, say bool) (addr string, icons chan [
 func TestPairThenConnect(t *testing.T) {
 	s := startServer(t)
 	addr, icons := waitingServer(t, s, true)
-	j, err := Join(context.Background(), PairPrefix+addr, JoinOptions{Name: "macbook"})
+	j, err := snakeypair.Join(context.Background(), snakeypair.Prefix+addr, snakeypair.JoinOptions{Name: "macbook"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -62,7 +63,7 @@ func TestPairThenConnect(t *testing.T) {
 			t.Fatalf("icon %d: device %+v, server %d", i, ic, server[i])
 		}
 	}
-	p, err := j.Answer(Verdict{Match: true})
+	p, err := j.Answer(snakeypair.Verdict{Match: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -74,7 +75,7 @@ func TestPairThenConnect(t *testing.T) {
 	if st := tun.Stats(); st.Transport != "mamba" {
 		t.Fatalf("connected over %q", st.Transport)
 	}
-	if _, err := j.Answer(Verdict{Match: true}); err == nil {
+	if _, err := j.Answer(snakeypair.Verdict{Match: true}); err == nil {
 		t.Fatal("a second answer went through")
 	}
 }
@@ -82,32 +83,32 @@ func TestPairThenConnect(t *testing.T) {
 func TestPairRefused(t *testing.T) {
 	s := startServer(t)
 	addr, icons := waitingServer(t, s, false)
-	j, err := Join(context.Background(), addr, JoinOptions{Name: "macbook"})
+	j, err := snakeypair.Join(context.Background(), addr, snakeypair.JoinOptions{Name: "macbook"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	<-icons
-	if _, err := j.Answer(Verdict{Match: true}); err == nil {
+	if _, err := j.Answer(snakeypair.Verdict{Match: true}); err == nil {
 		t.Fatal("got a configuration after the server said no")
 	}
 	// A no here sends nothing secret and ends it.
 	addr, icons = waitingServer(t, s, true)
-	j, err = Join(context.Background(), addr, JoinOptions{Name: "macbook"})
+	j, err = snakeypair.Join(context.Background(), addr, snakeypair.JoinOptions{Name: "macbook"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	<-icons
-	if _, err := j.Answer(Verdict{}); err == nil {
+	if _, err := j.Answer(snakeypair.Verdict{}); err == nil {
 		t.Fatal("a no gave a configuration")
 	}
 }
 
 func TestPairTargetsCore(t *testing.T) {
-	got, err := PairTargets("snakey-pair:192.168.50.1:7445,home.example.net:7445")
+	got, err := snakeypair.Targets("snakey-pair:192.168.50.1:7445,home.example.net:7445")
 	if err != nil || len(got) != 2 {
 		t.Fatal(got, err)
 	}
-	if got, _ := PairTargets("10.0.0.1"); got[0] != "10.0.0.1:7445" {
+	if got, _ := snakeypair.Targets("10.0.0.1"); got[0] != "10.0.0.1:7445" {
 		t.Fatal(got)
 	}
 }
@@ -117,7 +118,7 @@ func TestPairTargetsCore(t *testing.T) {
 func TestEnterIconsThenConnect(t *testing.T) {
 	s := startServer(t)
 	undone := false
-	w, err := WaitForDevice(WaitOptions{Listen: "127.0.0.1:0", Addrs: []string{"127.0.0.1"}, Enter: true},
+	w, err := snakeypair.WaitForDevice(snakeypair.WaitOptions{Listen: "127.0.0.1:0", Addrs: []string{"127.0.0.1"}, Enter: true},
 		func(d pair.Device, at string) (string, string, func(), error) {
 			s.Allow(d.Pin)
 			s.AllowMamba(d.Pin, d.MambaKey)
@@ -128,10 +129,10 @@ func TestEnterIconsThenConnect(t *testing.T) {
 	}
 	defer w.Cancel()
 	st := w.Status()
-	if st.State != PairWaiting || len(st.Enter) != PairCount || st.Enter[0].Name != pair.IconName(st.Enter[0].N) {
+	if st.State != snakeypair.StateWaiting || len(st.Enter) != snakeypair.IconCount || st.Enter[0].Name != pair.IconName(st.Enter[0].N) {
 		t.Fatalf("%+v", st)
 	}
-	j, err := Join(context.Background(), st.QR, JoinOptions{Name: "macbook", Enter: true})
+	j, err := snakeypair.Join(context.Background(), st.QR, snakeypair.JoinOptions{Name: "macbook", Enter: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -146,15 +147,15 @@ func TestEnterIconsThenConnect(t *testing.T) {
 		t.Fatalf("%+v", p)
 	}
 	w.Wait()
-	if st := w.Status(); st.State != PairDone || st.Device != "listed-macbook" || undone {
+	if st := w.Status(); st.State != snakeypair.StateDone || st.Device != "listed-macbook" || undone {
 		t.Fatalf("%+v", st)
 	}
 	p.Conf.Transports = []string{"mamba"}
 	open(t, p.Conf)
 }
 
-func entered(icons []PairIcon) Verdict {
-	var v Verdict
+func entered(icons []snakeypair.Icon) snakeypair.Verdict {
+	var v snakeypair.Verdict
 	for _, i := range icons {
 		v.Icons = append(v.Icons, i.N)
 	}
@@ -163,7 +164,7 @@ func entered(icons []PairIcon) Verdict {
 
 func TestWrongIconsEntered(t *testing.T) {
 	added := false
-	w, err := WaitForDevice(WaitOptions{Listen: "127.0.0.1:0", Addrs: []string{"127.0.0.1"}, Enter: true},
+	w, err := snakeypair.WaitForDevice(snakeypair.WaitOptions{Listen: "127.0.0.1:0", Addrs: []string{"127.0.0.1"}, Enter: true},
 		func(pair.Device, string) (string, string, func(), error) {
 			added = true
 			return "", "", func() {}, nil
@@ -173,22 +174,22 @@ func TestWrongIconsEntered(t *testing.T) {
 	}
 	defer w.Cancel()
 	st := w.Status()
-	join := func() *Joining {
+	join := func() *snakeypair.Joining {
 		t.Helper()
-		j, err := Join(context.Background(), st.QR, JoinOptions{Name: "a", Enter: true})
+		j, err := snakeypair.Join(context.Background(), st.QR, snakeypair.JoinOptions{Name: "a", Enter: true})
 		if err != nil {
 			t.Fatal(err)
 		}
 		return j
 	}
 	// Stopping, or too few icons, is no guess.
-	if _, err := join().Answer(Verdict{}); err == nil {
+	if _, err := join().Answer(snakeypair.Verdict{}); err == nil {
 		t.Fatal("nothing entered went through")
 	}
-	if _, err := join().Answer(Verdict{Icons: []int{1, 2}}); err == nil {
+	if _, err := join().Answer(snakeypair.Verdict{Icons: []int{1, 2}}); err == nil {
 		t.Fatal("two icons went through")
 	}
-	if got := w.Status().State; got != PairWaiting {
+	if got := w.Status().State; got != snakeypair.StateWaiting {
 		t.Fatal(got)
 	}
 	v := entered(st.Enter)
@@ -197,7 +198,7 @@ func TestWrongIconsEntered(t *testing.T) {
 		t.Fatal(err)
 	}
 	w.Wait()
-	if st := w.Status(); st.State != PairFailed || !strings.Contains(st.Error, "wrong icons") || added {
+	if st := w.Status(); st.State != snakeypair.StateFailed || !strings.Contains(st.Error, "wrong icons") || added {
 		t.Fatalf("%+v, added %v", st, added)
 	}
 }
@@ -205,7 +206,7 @@ func TestWrongIconsEntered(t *testing.T) {
 // A device of an older version waits to be compared, and the person here
 // has to choose it: until then the icons can still be entered.
 func TestOlderDeviceWaits(t *testing.T) {
-	w, err := WaitForDevice(WaitOptions{Listen: "127.0.0.1:0", Addrs: []string{"127.0.0.1"}, Enter: true},
+	w, err := snakeypair.WaitForDevice(snakeypair.WaitOptions{Listen: "127.0.0.1:0", Addrs: []string{"127.0.0.1"}, Enter: true},
 		func(d pair.Device, at string) (string, string, func(), error) { return d.Name, "", func() {}, nil })
 	if err != nil {
 		t.Fatal(err)
@@ -214,28 +215,28 @@ func TestOlderDeviceWaits(t *testing.T) {
 	if err := w.Answer(true); err == nil {
 		t.Fatal("an answer without a device")
 	}
-	j, err := Join(context.Background(), w.Status().QR, JoinOptions{Name: "old"})
+	j, err := snakeypair.Join(context.Background(), w.Status().QR, snakeypair.JoinOptions{Name: "old"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	var st PairStatus
+	var st snakeypair.Status
 	for end := time.Now().Add(10 * time.Second); st.Older == nil; time.Sleep(10 * time.Millisecond) {
 		if st = w.Status(); time.Now().After(end) {
 			t.Fatalf("%+v", st)
 		}
 	}
-	if st.State != PairWaiting || !slices.Equal(st.Older.Icons, j.Icons) || len(st.Enter) != PairCount {
+	if st.State != snakeypair.StateWaiting || !slices.Equal(st.Older.Icons, j.Icons) || len(st.Enter) != snakeypair.IconCount {
 		t.Fatalf("%+v", st)
 	}
 	if err := w.Answer(true); err != nil {
 		t.Fatal(err)
 	}
-	if st := w.Status(); st.State != PairOther || st.Older != nil || !slices.Equal(st.Icons, j.Icons) {
+	if st := w.Status(); st.State != snakeypair.StateOther || st.Older != nil || !slices.Equal(st.Icons, j.Icons) {
 		t.Fatalf("%+v", st)
 	}
-	j.Answer(Verdict{Match: true}) // the test's invite is empty
+	j.Answer(snakeypair.Verdict{Match: true}) // the test's invite is empty
 	w.Wait()
-	if st := w.Status(); st.State != PairDone || st.Device != "old" {
+	if st := w.Status(); st.State != snakeypair.StateDone || st.Device != "old" {
 		t.Fatalf("%+v", st)
 	}
 }

@@ -142,7 +142,7 @@ func Open(ctx context.Context, conf string, o Options) (*Tunnel, error) {
 	if o.Logf == nil {
 		o.Logf = func(string, ...any) {}
 	}
-	d, targets, err := c.build()
+	d, targets, err := c.Dialer()
 	if err != nil {
 		return nil, err
 	}
@@ -253,7 +253,7 @@ func (t *Tunnel) withInvite(line string) (text string, err error) {
 	if err != nil || !changed {
 		return "", err
 	}
-	d, targets, err := next.build()
+	d, targets, err := next.Dialer()
 	if err != nil {
 		return "", err
 	}

@@ -15,7 +15,7 @@ import (
 	"time"
 
 	"github.com/irisariuan/snake-core/control"
-	"github.com/irisariuan/snake-core/snakey"
+	"github.com/irisariuan/snake-core/shared/snakeypair"
 )
 
 // The computers this device may manage (package control has the other
@@ -133,16 +133,16 @@ func computerRoutes(mux *http.ServeMux, path string, dial dialFunc) {
 	}
 	mux.HandleFunc("GET /v1/computers", func(w http.ResponseWriter, r *http.Request) { list(w) })
 	mux.HandleFunc("GET /v1/computers/nearby", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, snakey.FindComputers(r.Context(), 2*time.Second))
+		writeJSON(w, snakeypair.FindComputers(r.Context(), 2*time.Second))
 	})
 	mux.HandleFunc("POST /v1/computers/pair", func(w http.ResponseWriter, r *http.Request) {
-		joinPairing(w, r, &computerPairings, func(ctx context.Context, where string, o snakey.JoinOptions) (*snakey.Joining, error) {
+		joinPairing(w, r, &computerPairings, func(ctx context.Context, where string, o snakeypair.JoinOptions) (*snakeypair.Joining, error) {
 			o.Dial = dial
-			return snakey.JoinControl(ctx, where, o)
+			return snakeypair.JoinControl(ctx, where, o)
 		})
 	})
 	mux.HandleFunc("POST /v1/computers/pair/{id}/answer", func(w http.ResponseWriter, r *http.Request) {
-		var q snakey.Verdict
+		var q snakeypair.Verdict
 		if !readJSON(w, r, &q) {
 			return
 		}
@@ -192,7 +192,7 @@ func computerRoutes(mux *http.ServeMux, path string, dial dialFunc) {
 	})
 }
 
-func pairedComputer(path string, j *snakey.Joining, v snakey.Verdict) (control.Computer, error) {
+func pairedComputer(path string, j *snakeypair.Joining, v snakeypair.Verdict) (control.Computer, error) {
 	p, err := j.AnswerControl(v)
 	if err != nil {
 		return control.Computer{}, err

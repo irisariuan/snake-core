@@ -16,7 +16,7 @@ import (
 	"github.com/irisariuan/snake-core/config"
 	"github.com/irisariuan/snake-core/control"
 	"github.com/irisariuan/snake-core/platform"
-	"github.com/irisariuan/snake-core/snakey"
+	"github.com/irisariuan/snake-core/shared/snakeypair"
 	"github.com/irisariuan/snakey-protocol/snakey/auth"
 	"github.com/irisariuan/snakey-protocol/snakey/pair"
 )
@@ -70,10 +70,10 @@ type PolicySwitch struct {
 type controlAPI interface {
 	Control() ControlView
 	SetControl(on bool, port int) error
-	ControlPairWait(name string, enter bool) (snakey.PairStatus, error)
-	ControlPairStatus(id string) (snakey.PairStatus, error)
-	ControlPairAnswer(id string, match bool) (snakey.PairStatus, error)
-	ControlPairCancel(id string) (snakey.PairStatus, error)
+	ControlPairWait(name string, enter bool) (snakeypair.Status, error)
+	ControlPairStatus(id string) (snakeypair.Status, error)
+	ControlPairAnswer(id string, match bool) (snakeypair.Status, error)
+	ControlPairCancel(id string) (snakeypair.Status, error)
 	RemoveController(name string) error
 	Policies() []PolicySwitch
 	SetPolicy(id int, on bool) error
@@ -286,10 +286,10 @@ func (d *Daemon) changeControl(change func(*control.Config) error) error {
 
 // ControlPairWait starts waiting for a device that may manage this
 // computer; name, if set, is the name to list it under.
-func (d *Daemon) ControlPairWait(name string, enter bool) (snakey.PairStatus, error) {
+func (d *Daemon) ControlPairWait(name string, enter bool) (snakeypair.Status, error) {
 	name = strings.TrimSpace(name)
 	if name != "" && !goodName(name) {
-		return snakey.PairStatus{}, errBadName
+		return snakeypair.Status{}, errBadName
 	}
 	on := func() error {
 		d.mu.Lock()
@@ -306,15 +306,15 @@ func (d *Daemon) ControlPairWait(name string, enter bool) (snakey.PairStatus, er
 
 // ControlPairStatus, ControlPairAnswer and ControlPairCancel are
 // PairStatus and so on for ControlPairWait's pairing.
-func (d *Daemon) ControlPairStatus(id string) (snakey.PairStatus, error) {
+func (d *Daemon) ControlPairStatus(id string) (snakeypair.Status, error) {
 	return pairStatus(d.waitOf(pair.Control, id))
 }
 
-func (d *Daemon) ControlPairAnswer(id string, match bool) (snakey.PairStatus, error) {
+func (d *Daemon) ControlPairAnswer(id string, match bool) (snakeypair.Status, error) {
 	return pairAnswer(d.waitOf(pair.Control, id), match)
 }
 
-func (d *Daemon) ControlPairCancel(id string) (snakey.PairStatus, error) {
+func (d *Daemon) ControlPairCancel(id string) (snakeypair.Status, error) {
 	return pairCancel(d.waitOf(pair.Control, id))
 }
 
