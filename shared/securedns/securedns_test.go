@@ -197,8 +197,9 @@ func TestFailures(t *testing.T) {
 			t.Fatal(err)
 		}
 		c.Close()
-		if _, err := c.Exchange(t.Context(), q); err == nil {
-			t.Error("asked after Close")
+		dials := s.dials.Load()
+		if _, err := c.Exchange(t.Context(), q); !errors.Is(err, ErrNotReached) || s.dials.Load() != dials {
+			t.Errorf("after Close: %v, %d more connections", err, s.dials.Load()-dials)
 		}
 		if c.mu.Lock(); len(c.conns) != 0 {
 			t.Error("a connection is left after Close")
@@ -261,5 +262,55 @@ func TestFitDatagram(t *testing.T) {
 	}
 	if resp[2]&0x02 != 0 {
 		t.Error("the answer itself was changed")
+	}
+}
+
+// Close does not wait for a connection that is being made.
+func TestCloseWhileDialing(t *testing.T) {
+	s := newServer(t)
+	for _, path := range []string{"", "/ok"} {
+		c := s.client(t, path, Options{})
+		dialing := make(chan struct{})
+		c.o.Dial = func(ctx context.Context, _, _ string) (net.Conn, error) {
+			close(dialing)
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}
+		done := make(chan error, 1)
+		go func() {
+			_, err := c.Exchange(t.Context(), query(t, "a.example.", 0))
+			done <- err
+		}()
+		<-dialing
+		c.Close()
+		select {
+		case err := <-done:
+			if !errors.Is(err, ErrNotReached) {
+				t.Errorf("%q: %v", path, err)
+			}
+		case <-time.After(Wait / 2):
+			t.Errorf("%q: the lookup goes on", path)
+		}
+	}
+}
+
+// A lookup that takes longer than Idle does not leave its connection open.
+func TestIdleDuringLookup(t *testing.T) {
+	s := newServer(t)
+	c := s.client(t, "", Options{Idle: 20 * time.Millisecond})
+	time.AfterFunc(100*time.Millisecond, func() { close(s.hold) })
+	if _, err := c.Exchange(t.Context(), query(t, "slow.example.", 0)); err != nil {
+		t.Fatal(err)
+	}
+	for end := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		c.mu.Lock()
+		n := len(c.conns)
+		c.mu.Unlock()
+		if n == 0 {
+			return
+		}
+		if time.Now().After(end) {
+			t.Fatal("the unused connection stays")
+		}
 	}
 }

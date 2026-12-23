@@ -69,12 +69,14 @@ type Client struct {
 	o   Options
 	tls *tls.Config
 	ask func(ctx context.Context, q []byte) ([]byte, error)
+	// closing ends with Close.
+	closing context.Context
+	end     context.CancelFunc
 
 	mu     sync.Mutex
 	conns  map[*heardConn]bool
 	opened uint64 // connections so far
 	used   time.Time
-	ended  bool // Close was called
 	// heard counts what the server sent. What came first is told by
 	// numbers, not by the time: a lookup can begin and the last one end
 	// within one tick of a coarse clock (Windows).
@@ -86,6 +88,7 @@ func New(o Options) *Client {
 	o.Idle, o.Quiet, o.Conns = cmp.Or(o.Idle, idleTime), cmp.Or(o.Quiet, quietTime), cmp.Or(o.Conns, httpConns)
 	c := &Client{o: o, conns: map[*heardConn]bool{}, used: time.Now(),
 		tls: &tls.Config{ServerName: o.Server.Name, RootCAs: o.Roots, MinVersion: tls.VersionTLS12}}
+	c.closing, c.end = context.WithCancel(context.Background())
 	if o.Server.HTTPS {
 		c.ask = newDoH(c).ask
 	} else {
@@ -121,13 +124,17 @@ func (h *heardConn) Close() error {
 func (c *Client) dial(ctx context.Context) (net.Conn, error) {
 	ctx, cancel := context.WithTimeout(ctx, Wait)
 	defer cancel()
+	defer context.AfterFunc(c.closing, cancel)()
+	if c.closing.Err() != nil {
+		return nil, notReached{net.ErrClosed}
+	}
 	n, err := c.o.Dial(ctx, "tcp", c.o.Server.Addr.String())
 	if err != nil {
 		return nil, notReached{err}
 	}
 	h := &heardConn{Conn: n, c: c}
 	c.mu.Lock()
-	if c.ended {
+	if c.closing.Err() != nil {
 		c.mu.Unlock()
 		n.Close()
 		return nil, notReached{net.ErrClosed}
@@ -157,8 +164,8 @@ func (c *Client) closeUpTo(n uint64) {
 // Close ends the connections; lookups on their way fail, and later ones
 // too.
 func (c *Client) Close() {
-	c.mu.Lock()
-	c.ended = true
+	c.mu.Lock() // no connection is added from here on
+	c.end()
 	c.mu.Unlock()
 	c.closeUpTo(math.MaxUint64)
 }
@@ -312,6 +319,9 @@ func (c *dotConn) close() {
 func (c *dotConn) closeIdle() {
 	c.mu.Lock()
 	busy := len(c.wait) > 0
+	if busy {
+		c.idle.Reset(c.keep)
+	}
 	c.mu.Unlock()
 	if !busy {
 		c.close()
@@ -425,8 +435,8 @@ func (d *doh) ask(ctx context.Context, q []byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("%w (%s)", ErrRefused, resp.Status)
+	if resp.StatusCode != http.StatusOK { // not in the server's own words
+		return nil, fmt.Errorf("%w (%d %s)", ErrRefused, resp.StatusCode, http.StatusText(resp.StatusCode))
 	}
 	if kind, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type")); kind != "application/dns-message" || len(b) < 12 {
 		return nil, ErrRefused

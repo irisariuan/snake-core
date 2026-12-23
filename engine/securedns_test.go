@@ -246,10 +246,21 @@ func TestEncryptedLookups(t *testing.T) {
 			}
 			r.w.mu.Unlock()
 
-			r.e.Set(decide.New(config.Default(), nil), nil)
 			c := &r.e.secure
+			var old *securedns.Client
+			c.mu.Lock()
+			for _, old = range c.clients {
+			}
+			c.mu.Unlock()
+			r.e.Set(decide.New(config.Default(), nil), nil)
 			if len(c.clients) != 0 {
 				t.Error("kept past its tunnel")
+			}
+			before = s.conns.Load()
+			q, _ := (&dnsmessage.Message{Questions: []dnsmessage.Question{{Name: dnsmessage.MustNewName("plain.example."),
+				Type: dnsmessage.TypeA, Class: dnsmessage.ClassINET}}}).Pack()
+			if _, err := old.Exchange(t.Context(), q); !errors.Is(err, securedns.ErrNotReached) || s.conns.Load() != before {
+				t.Errorf("not closed with its tunnel: %v", err)
 			}
 		})
 	}
