@@ -15,6 +15,7 @@ go build -ldflags '-X github.com/irisariuan/snake-core/platform.testReal=SnakeTe
 go test -c -o "$BIN\ovpnsrv.test.exe" ./ovpnsrv
 Copy-Item "$BIN\e2etool.exe" "$BIN\blockedtool.exe"
 Copy-Item "$BIN\e2etool.exe" "$BIN\parenttool.exe"
+Copy-Item "$BIN\e2etool.exe" "$BIN\depthtool.exe"
 
 $keys = & $T keys
 $SPRIV, $SPUB = $keys[0].Split(' ')
@@ -41,6 +42,7 @@ $conf = "[Interface]\nPrivateKey = $CPRIV\nAddress = 10.9.0.2/32\n[Peer]\nPublic
  "policies":[
   {"id":1,"name":"blocked app","enabled":true,"action":"block","apps":["name:blockedtool"]},
   {"id":4,"name":"blocked with children","enabled":true,"action":"block","apps":["children:name:parenttool.exe"]},
+  {"id":14,"name":"blocked one step down","enabled":true,"action":"block","apps":["children[depth=1]:name:depthtool.exe"]},
   {"id":2,"name":"by address","enabled":true,"tunnels":["home"],"cidrs":["10.9.0.0/24"]},
   {"id":3,"name":"blocked name","enabled":true,"action":"block","domains":["example.org"]}],
  "rule_lists":[]}
@@ -76,6 +78,8 @@ if ($up) {
   # the same program is free.
   check "child of a named program is refused" (count (& "$BIN\parenttool.exe" spawn $T connect "${GH}:443") 'ERROR') 1
   check "grandchild is refused too" (count (& "$BIN\parenttool.exe" spawn cmd.exe /c "$T connect ${GH}:443") 'ERROR') 1
+  check "depth=1: child is refused" (count (& "$BIN\depthtool.exe" spawn $T connect "${GH}:443") 'ERROR') 1
+  check "depth=1: grandchild is not" (& "$BIN\depthtool.exe" spawn cmd.exe /c "$T connect ${GH}:443") "connected"
   check "the same program alone is not" (& $T connect "${GH}:443") "connected"
   Clear-DnsClientCache
   $EX = (Resolve-DnsName example.org -Type A -DnsOnly -ErrorAction SilentlyContinue | Where-Object Type -eq 'A' | Select-Object -First 1).IPAddress

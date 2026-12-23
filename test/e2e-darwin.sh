@@ -13,6 +13,7 @@ go build -o "$BIN/e2etool" ./internal/e2etool || exit 1
 go build -o "$BIN/snake" ./cmd/snake || exit 1
 cp "$BIN/e2etool" "$BIN/blockedtool"
 cp "$BIN/e2etool" "$BIN/parenttool"
+cp "$BIN/e2etool" "$BIN/depthtool"
 cp "$BIN/e2etool" "$BIN/Regex-Tool-7"
 T="$BIN/e2etool"
 
@@ -50,6 +51,7 @@ cat > "$BIN/client.json" <<EOF
  "policies":[
   {"id":1,"name":"blocked app","enabled":true,"action":"block","apps":["name:blockedtool"]},
   {"id":4,"name":"blocked with children","enabled":true,"action":"block","apps":["children:name:parenttool"]},
+  {"id":14,"name":"blocked one step down","enabled":true,"action":"block","apps":["children[depth=1]:name:depthtool"]},
   {"id":5,"name":"blocked Safari","enabled":true,"action":"block","apps":["/Applications/Safari.app"]},
   {"id":6,"name":"blocked by a name pattern","enabled":true,"action":"block","apps":["name:/^regex-tool-\\\\d$/"]},
   {"id":7,"name":"blocked by process id","enabled":true,"action":"block","apps":["children:pid:$WAITER"]},
@@ -145,6 +147,8 @@ if [ -S "$BIN/snake.sock" ]; then
 	# the same program is free.
 	check "child of a named program is refused" "$("$BIN/parenttool" spawn "$T" connect "$GH:443" | grep -c ERROR)" "1"
 	check "grandchild is refused too" "$("$BIN/parenttool" spawn /bin/sh -c "'$T' connect $GH:443; true" | grep -c ERROR)" "1"
+	check "depth=1: child is refused" "$("$BIN/depthtool" spawn "$T" connect "$GH:443" | grep -c ERROR)" "1"
+	check "depth=1: grandchild is not" "$("$BIN/depthtool" spawn /bin/sh -c "'$T' connect $GH:443; true")" "connected"
 	check "the same program alone is not" "$($T connect "$GH:443")" "connected"
 	# Name rules in the format of snake's lists, and process ids.
 	check "name rule as a regular expression" "$("$BIN/Regex-Tool-7" connect "$GH:443" | grep -c ERROR)" "1"

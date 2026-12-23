@@ -20,6 +20,8 @@ func TestParts(t *testing.T) {
 	cases := map[string]string{
 		"app:/Applications/Safari.app":               "keyword(app:) path(/Applications/Safari.app)",
 		"!app:children:name:Google Chrome*":          "negate(!) keyword(app:) keyword(children:) keyword(name:) name(Google Chrome) wildcard(*)",
+		"app:children[depth=3]:/a":                   "keyword(app:) keyword(children) operator([) keyword(depth=) name(3) operator(]) operator(:) path(/a)",
+		"app:children[dep":                           "keyword(app:) keyword(children) operator([) keyword(dep)",
 		"app:where:/Users/*/Downloads/**":            "keyword(app:) keyword(where:) path(/Users/) wildcard(*) path(/Downloads/) wildcard(**)",
 		"app:where:re:^/opt/(a|b)/":                  "keyword(app:) keyword(where:) keyword(re:) regex(^/opt/(a|b)/)",
 		"app:pid:4321":                               "keyword(app:) keyword(pid:) number(4321)",
@@ -168,6 +170,25 @@ func TestComplete(t *testing.T) {
 	c = at("app:", ModeApps)
 	if !has(texts(c), "/Applications/Zen.app") || !has(texts(c), "children:") {
 		t.Errorf("after app: %+v", texts(c))
+	}
+	for in, want := range map[string]string{
+		"app:children[":                    "depth=",
+		"!app:children[de":                 "depth=",
+		"app[tag=x]:children[depth=":       "1]: 2]: 3]:",
+		"app:children[depth=1":             "1]:",
+		"app:children[depth=12":            "12]:",
+		"app:children[depth=0":             "",
+		"app:children[depth=2]:fo":         "folder:",
+		"app:(children[depth=2":            "2]:",
+		"app:children[depth=2]:children[d": "",
+	} {
+		got := ""
+		if c := at(in, ModeAny); c != nil {
+			got = strings.Join(texts(c), " ")
+		}
+		if got != want {
+			t.Errorf("%s: %q, want %q", in, got, want)
+		}
 	}
 	c = at("app:folder:/App", ModeApps)
 	if !has(texts(c), "/Applications") {

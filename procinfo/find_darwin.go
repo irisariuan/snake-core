@@ -25,8 +25,6 @@ const (
 	// proc_pidinfo: NO_CHECK_SAME_USER for this flavor).
 	procPidShortBSDInfo = 13
 	shortBSDInfoSize    = 64
-	// maxParents bounds the walk up the process tree.
-	maxParents = 16
 )
 
 func find(network string, src, dst netip.AddrPort) (config.App, bool) {
@@ -67,17 +65,16 @@ func byPID(pid int) (config.App, bool) {
 		return config.App{}, false
 	}
 	path = tidy(path)
-	up, upPIDs := parents(pid)
-	return config.App{PID: pid, Path: path, Parents: up, ParentPIDs: upPIDs, Owners: ownersOf.lookup(pid, append([]string{path}, up...))}, true
+	up, steps, upPIDs := parents(pid)
+	return config.App{PID: pid, Path: path, Parents: up, ParentSteps: steps, ParentPIDs: upPIDs, Owners: ownersOf.lookup(pid, append([]string{path}, up...))}, true
 }
 
 // parents lists the executable paths of the programs above pid in the
 // process tree, nearest first, up to but not including launchd (pid 1).
 // A program started by launchd itself (an app opened from the Dock, an
-// XPC service of an app) has none.
-func parents(pid int) ([]string, []int) {
-	var out []string
-	var pids []int
+// XPC service of an app) has none. steps and pids are App.ParentSteps and
+// App.ParentPIDs.
+func parents(pid int) (out []string, steps, pids []int) {
 	seen := map[int]bool{pid: true}
 	for i := 0; i < maxParents; i++ {
 		pp := parentOf(pid)
@@ -88,10 +85,11 @@ func parents(pid int) ([]string, []int) {
 		pids = append(pids, pp)
 		if p := pidPath(pp); p != "" {
 			out = append(out, tidy(p))
+			steps = append(steps, len(pids))
 		}
 		pid = pp
 	}
-	return out, pids
+	return out, steps, pids
 }
 
 // parentOf returns the parent's process id, 0 when it is not known.
