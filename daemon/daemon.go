@@ -145,6 +145,11 @@ type Daemon struct {
 	// reopenQueued: a reopenMissing waits for applying; another ask
 	// meanwhile is covered by it (see queueReopen).
 	reopenQueued atomic.Bool
+
+	// life ends when Close begins, and with it the tries to open a tunnel.
+	life lifetime
+	// protMu: no Protect runs once sys closes (see protect).
+	protMu sync.RWMutex
 }
 
 // Start loads the configuration at path and starts routing through sys.
@@ -211,6 +216,9 @@ func (d *Daemon) Done() <-chan struct{} { return d.cap.Done() }
 
 // Close stops everything and removes the routes.
 func (d *Daemon) Close() {
+	d.life.end()
+	d.protMu.Lock() // those that run have ended, and none begins
+	d.protMu.Unlock()
 	d.stopDirects()
 	d.stopPairing(nil)
 	if d.ctl != nil {
@@ -238,6 +246,34 @@ func (d *Daemon) Close() {
 	defer d.mu.Unlock()
 	d.closed = true
 	d.closeTunnels()
+}
+
+// lifetime is a context that end ends.
+type lifetime struct {
+	once   sync.Once
+	c      context.Context
+	cancel context.CancelFunc
+}
+
+func (l *lifetime) ctx() context.Context {
+	l.once.Do(func() { l.c, l.cancel = context.WithCancel(context.Background()) })
+	return l.c
+}
+
+func (l *lifetime) end() {
+	l.ctx()
+	l.cancel()
+}
+
+// protect is sys.Protect until Close begins: a route that it adds to a
+// closed system would stay for good.
+func (d *Daemon) protect(a netip.Addr) error {
+	d.protMu.RLock()
+	defer d.protMu.RUnlock()
+	if d.life.ctx().Err() != nil {
+		return ErrClosed
+	}
+	return d.sys.Protect(a)
 }
 
 func (d *Daemon) closeTunnels() {
@@ -546,8 +582,9 @@ func (d *Daemon) openTunnels(cfg *config.Config, ids []string) {
 // closed.
 func (d *Daemon) publish(cfg *config.Config, id string, tun running, err error) error {
 	d.mu.Lock()
-	if d.closed || d.cfg != cfg {
-		if d.closed {
+	closing := d.closed || d.life.ctx().Err() != nil
+	if closing || d.cfg != cfg {
+		if closing {
 			err = ErrClosed
 		}
 		d.mu.Unlock()
@@ -1035,7 +1072,7 @@ func (t ovpnTunnel) counters() (uint64, uint64, time.Time) {
 }
 
 func (d *Daemon) openWireGuard(t config.Tunnel, logf func(string, ...any)) (running, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(d.life.ctx(), 10*time.Second)
 	defer cancel()
 	o := wg.Options{Mark: d.sys.Mark(), Logf: logf, Resolve: d.lookup}
 	if sp, ok := d.sys.(platform.SocketProtector); ok {
@@ -1062,7 +1099,7 @@ func (d *Daemon) openWireGuard(t config.Tunnel, logf func(string, ...any)) (runn
 		if ep.IsLoopback() {
 			continue
 		}
-		perr = errors.Join(perr, d.sys.Protect(ep))
+		perr = errors.Join(perr, d.protect(ep))
 	}
 	if perr != nil {
 		return nil, perr
@@ -1075,7 +1112,7 @@ func (d *Daemon) openOpenVPN(t config.Tunnel, logf func(string, ...any)) (runnin
 	if !ovpn.Available {
 		return nil, errors.New("this build of the helper has no OpenVPN support")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(d.life.ctx(), 30*time.Second)
 	defer cancel()
 	// Server names are looked up here, outside the capture (resolve.go).
 	profile := resolveRemotes(ctx, t.Conf, d.lookup)
@@ -1107,7 +1144,7 @@ func (d *Daemon) protectOpenVPN(id string, fd int, remote netip.Addr) (err error
 	if !remote.IsValid() || remote.IsLoopback() {
 		return nil
 	}
-	return d.sys.Protect(remote)
+	return d.protect(remote)
 }
 
 // controlSocket keeps one of a tunnel library's own sockets out of the
@@ -1147,7 +1184,7 @@ func (t snakeyTunnel) counters() (uint64, uint64, time.Time) {
 func (d *Daemon) snakeyWorks() bool { return true }
 
 func (d *Daemon) openSnakey(t config.Tunnel, logf func(string, ...any)) (running, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), snakey.DialLimit)
+	ctx, cancel := context.WithTimeout(d.life.ctx(), snakey.DialLimit)
 	defer cancel()
 	conf := d.snakeyConf(t)
 	o := d.snakeyOptions(logf, false)
@@ -1186,7 +1223,7 @@ func (d *Daemon) snakeyOptions(logf func(string, ...any), once bool) snakey.Opti
 			if a.Unmap() == d.sys.Gateway().Unmap() {
 				return nil
 			}
-			return d.sys.Protect(a)
+			return d.protect(a)
 		},
 		Control: d.controlSocket,
 		Once:    once,
