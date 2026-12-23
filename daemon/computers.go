@@ -242,6 +242,10 @@ func passOn(w http.ResponseWriter, r *http.Request, c control.Computer, dial dia
 			req.Header.Set(h, v)
 		}
 	}
+	if rev := r.URL.Query().Get("revision"); rev != "" && call == "server" && req.Header.Get("If-Match") == "" {
+		// An older helper knows only the header there.
+		req.Header.Set("If-Match", `"`+rev+`"`)
+	}
 	var greeted atomic.Bool // it has the pinned key
 	tr := &http.Transport{
 		DisableKeepAlives: true,

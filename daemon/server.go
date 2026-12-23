@@ -27,8 +27,8 @@ import (
 //	GET /v1/server   -> {"config": server without private keys, "status": ...}
 //	PUT /v1/server   server configuration -> the same; keys left out are kept
 //
-// The view has a "revision". A PUT with it in an If-Match header is
-// refused with 409 when the configuration changed since (another app, a
+// The view has a "revision". A PUT with it in an If-Match header, or as
+// ?revision=, is refused with 409 when the configuration changed since (another app, a
 // device paired or removed): read again and redo the change.
 //
 // It runs while routing runs: stopped, the helper serves no one.

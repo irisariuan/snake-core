@@ -421,6 +421,9 @@ func handler(d api) http.Handler {
 				c.DropSecrets()
 			}
 			rev := strings.Trim(r.Header.Get("If-Match"), `"`)
+			if rev == "" { // apps that cannot set a header (mobile.Core.Call)
+				rev = r.URL.Query().Get("revision")
+			}
 			if err := sv.SetServer(&c, SentParts{OpenVPN: there(has.OpenVPN), WireGuard: there(has.WireGuard), Krait: there(has.Krait)}, rev); err != nil {
 				code := http.StatusBadRequest
 				if errors.Is(err, errServerChanged) {
