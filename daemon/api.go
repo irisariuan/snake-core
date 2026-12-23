@@ -54,6 +54,7 @@ import (
 //	DELETE /v1/server/openvpn/clients/{name}  -> the server view
 //	POST   /v1/server/wireguard/clients  {"name","host"} -> {"name","profile"} (wireguard.go)
 //	DELETE /v1/server/wireguard/clients/{name}  -> the server view
+//	     /v1/follow…  routers whose policies this device follows (follow.go)
 //	     /v1/computers…, /v1/remote/…  computers this device manages (computers.go)
 //	     /v1/control…, /v1/policies  devices that manage this computer (control.go)
 //
@@ -94,6 +95,11 @@ type api interface {
 	Resume()
 	RestartTunnel(id string) error
 	CheckTunnel(ctx context.Context, id string) (TunnelHealth, error)
+	Following() (FollowInfo, error)
+	Follow(ctx context.Context, router, name string) error
+	StopFollowing(router string, remove bool) error
+	SetFollowTunnels(router string, tunnels map[string]string) error
+	EditFollowed(ctx context.Context, p config.Policy) error
 }
 
 // serverRevision is the revision that a PUT of the server's settings was made
@@ -139,6 +145,7 @@ func readConfig(w http.ResponseWriter, r *http.Request) ([]byte, bool) {
 
 func handler(d api) http.Handler {
 	mux := http.NewServeMux()
+	followRoutes(mux, d)
 	mux.HandleFunc("GET /v1/status", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, d.Status()) })
 	// The configuration, with its "revision" where others may change it
 	// too. A PUT with ?revision= is refused with 409 when that is no

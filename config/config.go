@@ -141,6 +141,18 @@ type Policy struct {
 	// Missing is what the policy uses on another device and this one does
 	// not have.
 	Missing []Missing `json:"missing,omitempty"`
+	// From is set on a policy that a profile takes from a router it follows.
+	From *Origin `json:"from,omitempty"`
+}
+
+// Origin says that a policy, a profile or a rule list is kept as a saved
+// router has it (daemon/follow.go): what an app changes in it, but for a
+// policy's switches, order and folder, is undone when it is saved. The
+// helper sets it; what an app sends is not looked at.
+type Origin struct {
+	Router string `json:"router"`         // the router's key
+	ID     int    `json:"id,omitempty"`   // a policy's at the router
+	Name   string `json:"name,omitempty"` // a rule list's at the router
 }
 
 // Missing names a tunnel or saved router that a policy (or the folder or
@@ -682,6 +694,7 @@ type RuleList struct {
 	Domains     []string `json:"domains,omitempty"`
 	ASNs        []int    `json:"asns,omitempty"`
 	CIDRs       []string `json:"cidrs,omitempty"`
+	From        *Origin  `json:"from,omitempty"`
 }
 
 // Router is a saved router of connected mode. The device works with a

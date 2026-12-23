@@ -25,6 +25,8 @@ type Profile struct {
 	// UID is the profile's identity on all of the person's devices, as
 	// Policy.UID.
 	UID string `json:"uid,omitempty"`
+	// From is set on the profile that follows a router's policies.
+	From *Origin `json:"from,omitempty"`
 }
 
 // Has reports whether the profile uses the policy.

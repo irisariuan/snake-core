@@ -56,12 +56,13 @@ func (o *Offline) Config() *config.Config {
 
 // SetConfig validates and saves a configuration.
 func (o *Offline) SetConfig(cfg *config.Config) error {
-	if err := check(cfg, o.asn.prefixes, o.log.Logf); err != nil {
-		return err
-	}
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	return cfg.Save(o.path)
+	s, err := readFollowStore(o.path)
+	if err != nil {
+		return err
+	}
+	return o.saveLocked(cfg, s, s.Routers)
 }
 
 // Status lists the tunnels, none running.
@@ -73,6 +74,9 @@ func (o *Offline) Status() Status {
 		s.Tunnels = append(s.Tunnels, TunnelStatus{ID: t.ID, Name: t.Name, Type: t.Type})
 	}
 	s.RouterPolicies = readDirectStore(o.path + passesFile).offeredBy(cfg)
+	if f, err := readFollowStore(o.path); err == nil {
+		s.Follows = f.views(cfg, nil)
+	}
 	s.Unsupported = o.unsupported(cfg)
 	return s
 }

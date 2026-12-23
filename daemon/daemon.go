@@ -140,6 +140,7 @@ type Daemon struct {
 	seen    *seenRouter
 	seenGen int
 	direct  directs // direct paths to router policies' far servers (direct.go)
+	follow  follows // routers whose policies this device follows (follow.go)
 
 	resolverTurn atomic.Uint32 // which of the host's resolvers is asked next
 	// reopenQueued: a reopenMissing waits for applying; another ask
@@ -443,10 +444,9 @@ func (d *Daemon) saveConfig(cfg *config.Config) (string, error) {
 		}
 	}
 	d.mu.Unlock()
-	if err := check(cfg, d.asn.prefixes, d.logf); err != nil {
-		return "", err
-	}
-	if err := cfg.Save(d.path); err != nil {
+	sent := cfg
+	cfg, err := d.saveFollowed(cfg)
+	if err != nil {
 		return "", err
 	}
 	d.mu.Lock()
@@ -458,7 +458,12 @@ func (d *Daemon) saveConfig(cfg *config.Config) (string, error) {
 	}
 	d.next = cfg
 	d.cfgRev++
-	return d.configRevision(), nil
+	rev := d.configRevision()
+	if cfg != sent {
+		// Not as the app sent it: it has to read it again.
+		d.cfgRev++
+	}
+	return rev, nil
 }
 
 // applyNext restarts the tunnels the configuration uses and swaps the
@@ -829,8 +834,9 @@ type TunnelStatus struct {
 // config.Config.MITM and the calls under /v1/mitm, "all_private": a policy
 // that takes all traffic takes private addresses too and uses none of its
 // rules (config.Policy.AllTraffic), "missing" config.Missing and the uid of
-// policies and profiles.
-var features = []string{"country", "selection", "dns_protocol", "own_dns", "sniff_sni", "drop_mode", "webrtc", "mitm", "all_private", "missing"}
+// policies and profiles, "follow_router" the calls under /v1/follow and
+// Status.Follows.
+var features = []string{"country", "selection", "dns_protocol", "own_dns", "sniff_sni", "drop_mode", "webrtc", "mitm", "all_private", "missing", "follow_router"}
 
 // Status is the daemon's state.
 type Status struct {
@@ -855,6 +861,9 @@ type Status struct {
 	// tunnel to it. An empty list: it offers none. A router that is
 	// absent was not seen yet.
 	RouterPolicies map[string][]string `json:"router_policies,omitempty"`
+	// Follows are the routers whose policies this device takes over as a
+	// profile, or asked to (follow.go). GET /v1/follow has the details.
+	Follows []FollowView `json:"follows,omitempty"`
 	// Directs are this device's own sessions with the far servers of
 	// router policies, on passes from the router (direct.go).
 	Directs []DirectStatus `json:"directs,omitempty"`
@@ -925,10 +934,10 @@ type ProfileStatus struct {
 func (d *Daemon) Status() Status {
 	// The server's state first, without d.mu: its lock can be held
 	// while it starts listening.
-	srv, gws := d.serverStatus(), d.gatewayStatus()
+	srv, gws, follows := d.serverStatus(), d.gatewayStatus(), d.followViews()
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	s := Status{Version: Version, Features: features, Running: true, Build: Build(), Mode: d.cfg.Mode, Interface: d.sys.Name(), Stats: d.eng.Stats(), Tunnels: []TunnelStatus{}, OpenVPN: ovpn.Available, Snakey: d.snakeyWorks(), Home: d.home, Offline: d.offline, ConfigRevision: d.configRevision()}
+	s := Status{Version: Version, Features: features, Running: true, Build: Build(), Mode: d.cfg.Mode, Interface: d.sys.Name(), Stats: d.eng.Stats(), Tunnels: []TunnelStatus{}, OpenVPN: ovpn.Available, Snakey: d.snakeyWorks(), Home: d.home, Offline: d.offline, ConfigRevision: d.configRevision(), Follows: follows}
 	if ds := d.Directs(); len(ds) > 0 {
 		s.Directs = ds
 	}
