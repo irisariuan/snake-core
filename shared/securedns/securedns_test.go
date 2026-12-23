@@ -314,3 +314,31 @@ func TestIdleDuringLookup(t *testing.T) {
 		}
 	}
 }
+
+// What the server sends does not become the error's text.
+func TestUnreadableAnswer(t *testing.T) {
+	s := newServer(t)
+	ln, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{Certificates: s.TLS.Certificates})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer c.Close()
+				c.Read(make([]byte, 4096))
+				io.WriteString(c, "HTTP/1.1 "+strings.Repeat("x", 5000)+"\r\n\r\n")
+			}()
+		}
+	}()
+	c := s.client(t, "/ok", Options{})
+	c.o.Server.Addr = netip.MustParseAddrPort(ln.Addr().String())
+	if _, err := c.Exchange(t.Context(), query(t, "a.example.", 0)); err == nil || strings.Contains(err.Error(), "xxx") {
+		t.Errorf("%.100v", err)
+	}
+}

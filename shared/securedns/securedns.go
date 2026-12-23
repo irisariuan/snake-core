@@ -428,6 +428,10 @@ func (d *doh) ask(ctx context.Context, q []byte) ([]byte, error) {
 	req.Header.Set("User-Agent", "") // says nothing about this program
 	resp, err := d.hc.Do(req)
 	if err != nil {
+		// net/http quotes an answer it cannot read, however long.
+		if !Works(err) && len(err.Error()) > 500 {
+			return nil, errors.New("the HTTPS exchange failed")
+		}
 		return nil, err
 	}
 	defer resp.Body.Close()
@@ -436,7 +440,7 @@ func (d *doh) ask(ctx context.Context, q []byte) ([]byte, error) {
 		return nil, err
 	}
 	if resp.StatusCode != http.StatusOK { // not in the server's own words
-		return nil, fmt.Errorf("%w (%d %s)", ErrRefused, resp.StatusCode, http.StatusText(resp.StatusCode))
+		return nil, fmt.Errorf("%w (HTTP %d)", ErrRefused, resp.StatusCode)
 	}
 	if kind, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type")); kind != "application/dns-message" || len(b) < 12 {
 		return nil, ErrRefused
