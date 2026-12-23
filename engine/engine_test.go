@@ -815,6 +815,10 @@ func TestPause(t *testing.T) {
 		{ID: 1, Name: "video", Enabled: true, Tunnels: []string{"tokyo"}, Domains: []string{"**.cdn.example"}},
 		{ID: 2, Name: "safe", Enabled: true, Tunnels: []string{"tokyo"}, Domains: []string{"**.safe.example"}, KillSwitch: config.Ptr(true)},
 	}
+	pols = append([]config.Policy{
+		{ID: 3, Name: "ads", Enabled: true, Domains: []string{"ads.safe.example"}, Action: config.ActionBlock},
+	}, pols...)
+	pols[2].Domains = append(pols[2].Domains, "drop:bad.safe.example")
 	r := newRigWith(t, pols, func(c *config.Config) { c.OtherDNS = "nyc" })
 	via := func(name string) string {
 		rt := r.e.plan(decide.Flow{Names: []string{name}})
@@ -846,6 +850,20 @@ func TestPause(t *testing.T) {
 	}
 	if got := via("a.cdn.example"); got != "direct" {
 		t.Errorf("paused keeping kill switch, other policy: via %q", got)
+	}
+	// What the kill switch policy blocks stays blocked; a paused policy that
+	// blocks lets go, and the kill switch policy behind it takes over.
+	if got := via("bad.safe.example"); got != "block" {
+		t.Errorf("paused keeping kill switch, its drop: rule: via %q, want block", got)
+	}
+	if got := via("ads.safe.example"); got != "tokyo" {
+		t.Errorf("paused keeping kill switch, paused block before it: via %q, want tokyo", got)
+	}
+	r.e.SetPause(Pause{On: true})
+	for _, name := range []string{"bad.safe.example", "ads.safe.example"} {
+		if got := via(name); got != "direct" {
+			t.Errorf("paused, %s: via %q, want direct", name, got)
+		}
 	}
 	r.e.SetPause(Pause{On: true, Until: time.Now().Add(-time.Second)})
 	if _, on := r.e.Paused(); on {
