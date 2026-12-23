@@ -50,7 +50,7 @@ func TestExchangeAsksAgain(t *testing.T) {
 		}
 	}()
 	began := time.Now()
-	got := New(nil).exchange(context.Background(), "udp", q, func(context.Context) (net.Conn, error) { return a, nil })
+	got := New(nil).exchange(context.Background(), func() bool { return true }, "udp", q, func(context.Context) (net.Conn, error) { return a, nil })
 	if len(got) != len(q)+1 || got[len(got)-1] != 'x' {
 		t.Fatalf("answer %q", got)
 	}
@@ -66,26 +66,42 @@ func TestExchangeAsksAgain(t *testing.T) {
 	}
 }
 
-// A question is not asked again by its way once the rules changed: a kill
-// switch may be on by now.
+// A question is not asked again by its way once something changed that it was
+// chosen by: a kill switch may be on by now.
 func TestExchangeStopsAskingAfterAChange(t *testing.T) {
-	a, b := net.Pipe()
-	defer b.Close()
-	e := New(nil)
-	asked := make(chan struct{}, 9)
-	go func() {
-		for {
-			if _, err := b.Read(make([]byte, 512)); err != nil {
-				return
+	for name, change := range map[string]func(*Engine){
+		"rules":        func(e *Engine) { e.Set(decide.New(config.Default(), nil), nil) },
+		"pause":        func(e *Engine) { e.SetPause(Pause{}) },
+		"end of pause": func(*Engine) { time.Sleep(200 * time.Millisecond) },
+		"network":      func(e *Engine) { e.AwaitHome() },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			a, b := net.Pipe()
+			defer b.Close()
+			e := New(nil)
+			p := Pause{On: true}
+			if name == "end of pause" {
+				p.Until = time.Now().Add(100 * time.Millisecond)
 			}
-			asked <- struct{}{}
-			e.Set(decide.New(config.Default(), nil), nil)
-		}
-	}()
-	ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
-	defer cancel()
-	e.exchange(ctx, "udp", rawQuery(1, "a.example"), func(context.Context) (net.Conn, error) { return a, nil })
-	if n := len(asked); n != 1 {
-		t.Errorf("asked %d times", n)
+			e.SetPause(p)
+			still := e.unchanged()
+			asked := make(chan struct{}, 9)
+			go func() {
+				for {
+					if _, err := b.Read(make([]byte, 512)); err != nil {
+						return
+					}
+					asked <- struct{}{}
+					change(e)
+				}
+			}()
+			ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
+			defer cancel()
+			e.exchange(ctx, still, "udp", rawQuery(1, "a.example"), func(context.Context) (net.Conn, error) { return a, nil })
+			if n := len(asked); n != 1 {
+				t.Errorf("asked %d times", n)
+			}
+		})
 	}
 }

@@ -12,6 +12,7 @@ import (
 	"io"
 	"net"
 	"net/netip"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -201,7 +202,25 @@ type Engine struct {
 	HoldTimeout time.Duration
 	// UDPIdle ends a UDP conversation with no datagrams.
 	UDPIdle time.Duration
+	// udpBuffer is the length of the buffer each direction of a UDP
+	// conversation waits with. A longer datagram is lost, and the
+	// conversation gets one that holds them all.
+	udpBuffer int
 }
+
+// udpBuffer: nothing is lost, but on an iPhone, which gives the whole core
+// about 50 MB, a conversation takes no more than it is likely to need: Apple's
+// systems send no datagram over 9216 bytes unless told to
+// (net.inet.udp.maxdgram).
+func udpBuffer(goos string) int {
+	if goos == "ios" {
+		return 9216 + 1
+	}
+	return udpMax
+}
+
+// udpMax is longer than any datagram.
+const udpMax = 65535
 
 const recordsKept = 500
 
@@ -219,6 +238,7 @@ func New(p Platform) *Engine {
 		DialTimeout: 10 * time.Second,
 		HoldTimeout: 10 * time.Second,
 		UDPIdle:     60 * time.Second,
+		udpBuffer:   udpBuffer(runtime.GOOS),
 		setCh:       make(chan struct{}),
 	}
 }
@@ -637,6 +657,9 @@ type route struct {
 	// closed: a private address, and a tunnel of the policy is up. The
 	// connection goes through it or not at all.
 	closed bool
+	// kept: routing is paused, but not for the policies with a kill switch,
+	// and none of those takes the flow by its own rules.
+	kept bool
 	// direct is a second way raced against the first (race.go), named
 	// directName in the race statistics.
 	direct     Tunnel
@@ -697,7 +720,7 @@ func (e *Engine) planOr(f decide.Flow, opening bool) route {
 		v = e.dec.Decide(f)
 	}
 	if paused && !v.Matched {
-		return route{v: decide.Verdict{Action: config.ActionDirect, PolicyName: "Paused"}, via: "direct"}
+		return route{v: decide.Verdict{Action: config.ActionDirect, PolicyName: "Paused"}, via: "direct", kept: e.pause.KeepKill}
 	}
 	return e.routeLocked(v, f.Dst)
 }
@@ -1165,9 +1188,21 @@ func (c *watched) CloseWrite() error {
 type closeWriter interface{ CloseWrite() error }
 
 var (
-	tcpBufPool = sync.Pool{New: func() any { b := make([]byte, 128<<10); return &b }}
-	udpBufPool = sync.Pool{New: func() any { b := make([]byte, 65535); return &b }}
+	tcpBufPool = sync.Pool{New: func() any { b := make([]byte, tcpBuffer(runtime.GOOS)); return &b }}
+	// smallBufPool is for connections that wait: most are idle most of the
+	// time, and an iPhone gives the whole core about 50 MB.
+	smallBufPool = sync.Pool{New: func() any { b := make([]byte, 4<<10); return &b }}
+	udpBufPool   = sync.Pool{New: func() any { b := make([]byte, udpMax); return &b }}
 )
+
+// tcpBuffer is the size of the buffers for much data. An iPhone's are small:
+// a program that stops reading (a paused video) keeps one waiting.
+func tcpBuffer(goos string) int {
+	if goos == "ios" {
+		return 32 << 10
+	}
+	return 128 << 10
+}
 
 // halfClosedIdle is how long a connection of which one direction ended may
 // stay without data in the other one.
@@ -1227,15 +1262,31 @@ func (p *progress) quiet() time.Duration {
 	return time.Since(p.base) - time.Duration(p.last.Load())
 }
 
-// copyStream copies src to dst until one of them ends or fails.
-func copyStream(dst io.Writer, src io.Reader, p *progress) {
-	bp := tcpBufPool.Get().(*[]byte)
-	defer tcpBufPool.Put(bp)
+// largeFor is how long a connection keeps its large buffer without much data.
+const largeFor = 2 * time.Second
+
+// copyStream copies src to dst until one of them ends or fails. It waits
+// with a small buffer. When that is filled it takes a large one, and gives it
+// back once little or nothing came for a while.
+func copyStream(dst io.Writer, src net.Conn, p *progress) {
+	small := smallBufPool.Get().(*[]byte)
+	defer smallBufPool.Put(small)
+	var large *[]byte
+	defer func() {
+		if large != nil {
+			tcpBufPool.Put(large)
+		}
+	}()
+	var much time.Time // when it last brought more than fits the small one
 	for {
-		n, err := src.Read(*bp)
+		b := *small
+		if large != nil {
+			b = *large
+		}
+		n, err := src.Read(b)
 		if n > 0 {
 			p.writing.Store(true)
-			_, werr := dst.Write((*bp)[:n])
+			_, werr := dst.Write(b[:n])
 			p.last.Store(int64(time.Since(p.base)))
 			p.writing.Store(false)
 			if werr != nil {
@@ -1243,7 +1294,24 @@ func copyStream(dst io.Writer, src io.Reader, p *progress) {
 			}
 		}
 		if err != nil {
-			return
+			var late net.Error
+			if large == nil || !errors.As(err, &late) || !late.Timeout() {
+				return
+			}
+			tcpBufPool.Put(large)
+			large, much = nil, time.Time{}
+			src.SetReadDeadline(time.Time{})
+			continue
+		}
+		if n < len(*small) {
+			continue // the deadline stays: a little now and then needs no large one
+		}
+		if large == nil {
+			large = tcpBufPool.Get().(*[]byte)
+		}
+		if now := time.Now(); now.Sub(much) > largeFor/2 {
+			src.SetReadDeadline(now.Add(largeFor))
+			much = now
 		}
 	}
 }
@@ -1362,9 +1430,22 @@ func (e *Engine) relayUDP(in, out net.Conn) {
 	var lastActive atomic.Int64
 	done := make(chan struct{}, 2)
 	cp := func(dst, src net.Conn) {
-		bp := udpBufPool.Get().(*[]byte)
-		buf := *bp
-		defer udpBufPool.Put(bp)
+		var bp *[]byte // from the pool
+		large := func() []byte {
+			bp = udpBufPool.Get().(*[]byte)
+			return *bp
+		}
+		defer func() {
+			if bp != nil {
+				udpBufPool.Put(bp)
+			}
+		}()
+		var buf []byte
+		if e.udpBuffer < udpMax {
+			buf = make([]byte, e.udpBuffer)
+		} else {
+			buf = large()
+		}
 		for {
 			src.SetReadDeadline(time.Now().Add(e.UDPIdle))
 			n, err := src.Read(buf)
@@ -1378,6 +1459,10 @@ func (e *Engine) relayUDP(in, out net.Conn) {
 				break
 			}
 			lastActive.Store(int64(time.Since(base)))
+			if n == len(buf) && bp == nil {
+				buf = large() // it was cut
+				continue
+			}
 			if _, err := dst.Write(buf[:n]); err != nil {
 				if isDatagramWriteErr(err) {
 					continue
@@ -1421,12 +1506,19 @@ func (e *Engine) serveDNS(src, dst netip.AddrPort, in net.Conn) {
 	if !ok {
 		return
 	}
-	buf := make([]byte, 65535)
+	// Programs ask each question from a port of its own, and each stays
+	// here until UDPIdle: no more memory than a question needs.
+	bp := smallBufPool.Get().(*[]byte)
+	defer smallBufPool.Put(bp)
+	buf := *bp
 	for {
 		in.SetReadDeadline(time.Now().Add(e.UDPIdle))
 		n, err := in.Read(buf)
 		if err != nil {
 			return
+		}
+		if n == len(buf) {
+			continue // cut, and no question
 		}
 		q := append([]byte(nil), buf[:n]...)
 		go func() {
@@ -1484,6 +1576,7 @@ func (e *Engine) answer(ctx context.Context, app config.App, server netip.AddrPo
 		return nil, Record{}
 	}
 	start := time.Now()
+	still := e.unchanged()
 	e.dns.Add(1)
 	name, ok := question(q)
 	if ok {
@@ -1601,7 +1694,7 @@ func (e *Engine) answer(ctx context.Context, app config.App, server netip.AddrPo
 				}
 			}
 		} else {
-			resp = e.exchange(ctx, network, q, func(ctx context.Context) (net.Conn, error) {
+			resp = e.exchange(ctx, still, network, q, func(ctx context.Context) (net.Conn, error) {
 				return nt.t.DialContext(ctx, network, target.String())
 			})
 		}
@@ -1625,7 +1718,7 @@ func (e *Engine) answer(ctx context.Context, app config.App, server netip.AddrPo
 	}
 	if resp == nil && (r.via == "direct" || r.thenDirect) && failed == nil && ctx.Err() == nil {
 		asked = server
-		resp = e.exchange(ctx, network, q, func(ctx context.Context) (net.Conn, error) {
+		resp = e.exchange(ctx, still, network, q, func(ctx context.Context) (net.Conn, error) {
 			return e.plat.DialDirect(ctx, network, server)
 		})
 		via = "direct"
@@ -1652,7 +1745,7 @@ func (e *Engine) answer(ctx context.Context, app config.App, server netip.AddrPo
 	// without those.) Not where the policy wants its lookups encrypted.
 	if alias != nil && resp != nil && via != "direct" && r.thenDirect && !secure {
 		if unknown, failed := unknownName(resp); unknown || failed && asksAddress(q) {
-			if d := e.exchange(ctx, network, q, func(ctx context.Context) (net.Conn, error) {
+			if d := e.exchange(ctx, still, network, q, func(ctx context.Context) (net.Conn, error) {
 				return e.plat.DialDirect(ctx, network, server)
 			}); d != nil {
 				if no, bad := unknownName(d); !no && !bad {
@@ -1801,8 +1894,28 @@ func (e *Engine) sameWay(app config.App, chain []string, r route) bool {
 	return v.Action == config.ActionTunnel && v.Policy == r.v.Policy
 }
 
-// exchange sends one query and waits for its answer.
-func (e *Engine) exchange(ctx context.Context, network string, q []byte, dial func(context.Context) (net.Conn, error)) []byte {
+// unchanged returns a function that reports whether everything that a way is
+// chosen by (rules, tunnels, pause, network) is still as it is now.
+func (e *Engine) unchanged() func() bool {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	ch, pause, homeBy, paused := e.setCh, e.pause, e.homeBy, e.pause.Active(time.Now())
+	return func() bool {
+		select {
+		case <-ch:
+			return false
+		default:
+		}
+		e.mu.RLock()
+		defer e.mu.RUnlock()
+		return e.pause == pause && e.homeBy.Equal(homeBy) && pause.Active(time.Now()) == paused
+	}
+}
+
+// exchange sends one query and waits for its answer. still (see unchanged)
+// is from before the way was chosen: the query goes again only while it holds,
+// as it may have another way since (a kill switch).
+func (e *Engine) exchange(ctx context.Context, still func() bool, network string, q []byte, dial func(context.Context) (net.Conn, error)) []byte {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	c, err := dial(ctx)
@@ -1829,16 +1942,10 @@ func (e *Engine) exchange(ctx context.Context, network string, q []byte, dial fu
 	bp := udpBufPool.Get().(*[]byte)
 	defer udpBufPool.Put(bp)
 	buf := *bp
-	e.mu.RLock()
-	changed := e.setCh
-	e.mu.RUnlock()
 	began := time.Now()
 	for _, until := range []time.Duration{time.Second, 3 * time.Second, 5 * time.Second} {
-		// Again after a while: the question or its answer may be lost. Not
-		// when other rules or tunnels came since: it may have another way.
-		select {
-		case <-changed:
-		default:
+		// Again after a while: the question or its answer may be lost.
+		if until == time.Second || still() {
 			if _, err := c.Write(q); err != nil {
 				return nil
 			}
