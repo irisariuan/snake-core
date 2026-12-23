@@ -77,7 +77,7 @@ func TestHealthKeepsTheRoutersTunnel(t *testing.T) {
 	tokyo, nyc := r.e.tunnels["tokyo"], r.e.tunnels["nyc"]
 	r.e.SetHealth(map[string]Health{"tokyo": {Of: tokyo, Down: true, Country: "DE"}, "nyc": {Of: nyc}}, nil)
 	v := decide.Verdict{Country: "JP", ViaTunnel: "tokyo"}
-	tuns := []namedTunnel{{"tokyo", tokyo}, {"nyc", nyc}}
+	tuns := []namedTunnel{{id: "tokyo", t: tokyo}, {id: "nyc", t: nyc}}
 	r.e.mu.Lock()
 	defer r.e.mu.Unlock()
 	if why := r.e.wrongCountryLocked(v, "tokyo", tokyo); why != "" {

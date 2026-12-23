@@ -43,6 +43,9 @@ type Flow struct {
 	As int
 	// Lookup: the name is being looked up (there is no Dst yet).
 	Lookup bool
+	// pastDrops leaves the drop: rules for names out: where would the flow
+	// go without them?
+	pastDrops bool
 }
 
 // Verdict is where a flow goes.
@@ -56,6 +59,9 @@ type Verdict struct {
 	// or "app" when the policy takes the whole app.
 	Rule    string `json:"rule,omitempty"`
 	Matched bool   `json:"matched"` // false: no policy matched, the flow goes out directly
+	// Blocked: a lookup, and the connections to its name are refused. The
+	// rest says where the lookup goes.
+	Blocked bool `json:"-"`
 	// Pretend: a blocked TCP connection is opened and never answered
 	// (config.Policy.DropMode) instead of refused.
 	Pretend bool `json:"pretend,omitempty"`
@@ -119,11 +125,12 @@ type scope struct {
 
 // dest is a set of destination rules.
 type dest struct {
-	prefix string // of the rules' names in verdicts
-	set    *match.Set
-	nets   []netRule // include cidr/asn
-	drops  []netRule // drop:cidr / drop:asn
-	excl   []netRule // !address
+	prefix string     // of the rules' names in verdicts
+	set    *match.Set // without the plain drop: rules
+	drop   *match.Set // those; nil: there are none
+	nets   []netRule  // include cidr/asn
+	drops  []netRule  // drop:cidr / drop:asn
+	excl   []netRule  // !address
 	// routes: there are destinations to route. Without any, a policy
 	// with apps takes the whole app.
 	routes bool
@@ -149,6 +156,11 @@ func newDest(prefix string, domains []string, asns []int, cidrs []string, asn AS
 	// going anywhere and hide the plain rules for them.
 	d.steps = newSteps(d.set.Steps)
 	d.set.Steps = nil
+	// Apart, so that a lookup can go past them (Flow.pastDrops).
+	if len(d.set.Drop) > 0 {
+		d.drop = &match.Set{Drop: d.set.Drop}
+		d.set.Drop = nil
+	}
 	d.shares = d.steps.shares()
 	for _, s := range cidrs {
 		if pfx, err := config.ParsePrefix(s); err == nil {
@@ -178,7 +190,7 @@ func newDest(prefix string, domains []string, asns []int, cidrs []string, asn AS
 // nothing, and exclusions only take away from the policy.
 func (d *dest) acts() bool {
 	s := d.set
-	return d.routes || len(d.steps.list)+len(s.Drop)+len(s.DropASNs)+len(s.DropCIDRs) > 0
+	return d.routes || d.drop != nil || len(d.steps.list)+len(s.DropASNs)+len(s.DropCIDRs) > 0
 }
 
 // newScopes groups the site rules for single apps by app. tagged are the
@@ -397,7 +409,7 @@ func matchDests(policy int, ds []*dest, f Flow) (rule string, what found, drop s
 	for _, d := range ds {
 		var r match.Result
 		if len(f.Names) > 0 {
-			r = d.set.MatchAny(f.Names...)
+			r = d.match(f)
 		}
 		if r.Excluded != "" {
 			return "", foundLeave, ""
@@ -450,6 +462,18 @@ func matchDests(policy int, ds []*dest, f Flow) (rule string, what found, drop s
 		}
 	}
 	return "", foundNone, ""
+}
+
+// match finds the rule for the flow's names: exclusions first, then plain
+// drop: rules, then the others.
+func (d *dest) match(f Flow) match.Result {
+	r := d.set.MatchAny(f.Names...)
+	if r.Excluded == "" && d.drop != nil && !f.pastDrops {
+		if x := d.drop.MatchAny(f.Names...); x.Matched {
+			return x
+		}
+	}
+	return r
 }
 
 // dropped is the drop: rule for an address, or nil.
@@ -537,6 +561,11 @@ func (p *policy) choice(rule string) *bool {
 // none only for those it takes: it would open every app's otherwise.
 func (e *Engine) decide(f Flow, wide *string) Verdict {
 	prof, _ := e.cfg.ProfileAt(f.At)
+	// blocked is what refuses the connections to a name being looked up.
+	// Its lookup goes on to the rules after that one: a tunnel that takes
+	// the other traffic takes it too, or the blocked name alone would be
+	// asked past it. Only a tunnel: else it stays the blocking policy's.
+	var blocked *Verdict
 	for i := range e.pols {
 		p := &e.pols[i]
 		if !p.runs(prof) {
@@ -568,18 +597,41 @@ func (e *Engine) decide(f Flow, wide *string) Verdict {
 		if (what == foundDrop || what == foundRoute) && own != nil && !*own {
 			*wide = ""
 		}
+		if f.Lookup && (what == foundDrop || what == foundRoute && pl.Action == config.ActionBlock) {
+			if blocked == nil {
+				v := e.verdict(p, f, config.Place{Action: config.ActionBlock}, rule)
+				if what == foundDrop {
+					v.Pretend = match.Pretends(drop, v.Pretend)
+				}
+				blocked = &v
+			}
+			if pl.Action == config.ActionBlock {
+				continue
+			}
+			past := f
+			past.pastDrops = true
+			rule, what, _ = p.takes(dests, plain, past)
+		}
 		switch what {
 		case foundDrop:
 			v := e.verdict(p, f, config.Place{Action: config.ActionBlock}, rule)
 			v.Pretend = match.Pretends(drop, v.Pretend)
 			return v
 		case foundRoute:
-			return e.verdict(p, f, pl, rule)
+			v := e.verdict(p, f, pl, rule)
+			if blocked != nil && v.Action != config.ActionTunnel {
+				return *blocked
+			}
+			v.Blocked = blocked != nil
+			return v
 		}
 		if f.As != 0 && what != foundLeave {
 			return e.verdict(p, f, pl, "leak:webrtc")
 		}
 		// A later policy can still match it.
+	}
+	if blocked != nil {
+		return *blocked
 	}
 	return Verdict{Action: config.ActionDirect}
 }

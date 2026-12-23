@@ -618,6 +618,8 @@ type route struct {
 type namedTunnel struct {
 	id string
 	t  Tunnel
+	// other: it asks as OtherDNS, not for the policy: its own resolver.
+	other bool
 }
 
 // LocalName is what the records name as the policy of a connection to
@@ -716,7 +718,7 @@ func (e *Engine) planOr(f decide.Flow, opening bool) route {
 				}
 				r.skipped = append(r.skipped, id+" "+why)
 			default:
-				r.tuns = append(r.tuns, namedTunnel{id, t})
+				r.tuns = append(r.tuns, namedTunnel{id: id, t: t})
 			}
 		}
 		if wrong > 0 {
@@ -1365,7 +1367,8 @@ func (e *Engine) answer(ctx context.Context, app config.App, server netip.AddrPo
 		r = route{via: "direct"}
 	}
 	// A blocked name still resolves, as on the router: the connection
-	// is what gets refused.
+	// is what gets refused. (One whose other traffic goes through a tunnel
+	// is not blocked here: decide sends its lookup there.)
 	// At home the router resolves, by its own rules.
 	// The policy stays on the record either way, so the list says which
 	// policy the lookup belongs to.
@@ -1389,13 +1392,29 @@ func (e *Engine) answer(ctx context.Context, app config.App, server netip.AddrPo
 			case up:
 				// Directly only when the tunnel failed to answer, not
 				// while it is on its way.
-				r.tuns, r.thenDirect, r.hold = []namedTunnel{{id, t}}, !waiting, waiting
+				r.tuns, r.thenDirect, r.hold = []namedTunnel{{id: id, t: t}}, !waiting, waiting
 				if waiting {
 					r.via = ""
 				}
 			case waiting:
 				r.via, r.held, r.hold = "", []string{id}, true
 			}
+		}
+	}
+	// The lookup of a blocked name that its policy's tunnel cannot look up:
+	// through the chosen tunnel before directly. Not when the tunnel is
+	// there and the policy wants its lookups encrypted.
+	if ok && r.v.Blocked && !r.v.KillSwitch && (len(r.tuns) == 0 || r.v.Encrypted.Over == "") {
+		e.mu.RLock()
+		id := e.dec.OtherDNS(e.at)
+		t, up := e.tunnels[id]
+		waiting := e.waitingLocked(id, time.Now())
+		e.mu.RUnlock()
+		if up && !slices.ContainsFunc(r.tuns, func(nt namedTunnel) bool { return nt.id == id }) {
+			r.tuns = append(r.tuns, namedTunnel{id: id, t: t, other: true})
+		}
+		if id != "" && waiting {
+			r.thenDirect, r.hold = false, true
 		}
 	}
 	var resp []byte
@@ -1409,7 +1428,12 @@ func (e *Engine) answer(ctx context.Context, app config.App, server netip.AddrPo
 		if ctx.Err() != nil {
 			break
 		}
-		target, _ := tunnelResolver(nt.t, r.v, server)
+		v := r.v
+		if nt.other {
+			v = decide.Verdict{}
+		}
+		secure := v.Encrypted.Over != ""
+		target, _ := tunnelResolver(nt.t, v, server)
 		if !nt.t.Has(target.Addr()) {
 			if secure && failed == nil {
 				failed, via = errNoWay, nt.id
