@@ -247,7 +247,7 @@ func TestNotes(t *testing.T) {
 		"drop[ttl=10m;type=pretend]:https://example.com/x": "only the site's name counts",
 		"app:(name:x):drop[type=pretend]:example.com":      "",
 		"drop[blockDNS=true]:example.com":                  "",
-		"app:(name:x):drop[blockdns=1]:example.com":        "only lookups the app sends itself",
+		"app:(name:x):drop[blockdns=1]:example.com":        "only when this device can tell",
 	} {
 		r := Check(line+"\n"+line, Options{Mode: ModeSites, Cursor: -1})
 		if l := r.Lines[0]; l.Error != "" || (want == "") != (l.Warning == "") || !strings.Contains(l.Warning, want) {

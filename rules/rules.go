@@ -268,7 +268,7 @@ func Check(text string, o Options) Result {
 			if err == nil {
 				note = dropNote(s.Domain)
 				if p, err := match.Parse(s.Domain); note == "" && err == nil && p.Opts.BlockDNS {
-					note = "blockdns=1 for one app: only lookups the app sends itself are refused, not those the system makes for it"
+					note = "blockdns=1 for one app: a lookup is refused only when this device can tell that the app asked, which many systems do not say"
 				}
 			}
 			if err == nil && s.Tag != "" && known != nil {
