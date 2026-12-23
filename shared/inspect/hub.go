@@ -56,7 +56,8 @@ type Hub struct {
 var start = time.Now()
 
 // now is a clock that nobody sets, in ns. It begins at a day, so that 0 is
-// long ago.
+// long ago. It may stand still while the computer sleeps, which makes the
+// times of this package ones that it is awake.
 func now() int64 { return int64(24*time.Hour + time.Since(start)) }
 
 func since(t int64) time.Duration { return time.Duration(now() - t) }
@@ -220,7 +221,8 @@ func (h *Hub) publish(ev Event, again bool, gen uint64) {
 	}
 }
 
-// Remote keeps an event that another machine intercepted.
+// Remote keeps an event that another machine intercepted. That one has to be
+// told too when contents are switched off (its own SetContent).
 func (h *Hub) Remote(ev Event) {
 	ev.ID |= remoteIDs
 	_, gen := h.content()
@@ -237,6 +239,7 @@ type Viewer struct {
 // Subscribe opens a viewer. It counts as watching until its Close.
 func (h *Hub) Subscribe() *Viewer {
 	v := &Viewer{h: h, wake: make(chan struct{}, 1)}
+	v.wake <- struct{}{} // for what is kept already
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.subs == nil {
@@ -247,7 +250,8 @@ func (h *Hub) Subscribe() *Viewer {
 	return v
 }
 
-// Wake has a value when there may be something new for Events.
+// Wake has a value when there may be something new for Events, and at first.
+// Close does not close it.
 func (v *Viewer) Wake() <-chan struct{} { return v.wake }
 
 // Events returns the kept events that are new or changed since the last

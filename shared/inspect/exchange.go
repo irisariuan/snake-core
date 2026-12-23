@@ -140,7 +140,7 @@ func (x *Exchange) publish() {
 	}
 	x.mu.Lock()
 	ev, again := x.ev, x.told
-	if len(ev.Matches) == 0 && !h.KeepAll && !h.Watching() {
+	if !again && len(ev.Matches) == 0 && !h.KeepAll && !h.Watching() {
 		x.mu.Unlock()
 		return // nobody asked for it
 	}

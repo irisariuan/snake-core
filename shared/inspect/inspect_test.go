@@ -210,6 +210,7 @@ func TestHub(t *testing.T) {
 	if len(l.Events) != 2 || l.Events[0].Path != "/x" || l.Events[0].Done || !l.Events[0].HasContent || l.Events[0].ReqHeaders != nil || !l.Content {
 		t.Fatalf("%+v", l)
 	}
+	h.asked.Store(0) // the viewer left, and comes back
 	x.Finish(nil)
 	if n := h.After(l.Seq); len(n.Events) != 1 || !n.Events[0].Done || n.Events[0].ID != l.Events[0].ID {
 		t.Errorf("what changed: %+v", n)
@@ -303,6 +304,7 @@ func TestSubscribe(t *testing.T) {
 	}
 	ask("/before")
 	v := h.Subscribe()
+	<-v.Wake()
 	if l := v.Events(); len(l) != 1 || l[0].Path != "/before" || !h.Watching() || h.Viewers() != 1 {
 		t.Fatalf("%+v, %d viewers", l, h.Viewers())
 	}
@@ -365,7 +367,7 @@ func TestRemote(t *testing.T) {
 	if n := len(l); n != hubKeep || l[n-1].ID != 1|remoteIDs || l[n-2].Host != "new.example" || !l[n-3].Done || l[0].ID != 3|remoteIDs {
 		t.Errorf("%d events, %+v ... %+v", n, l[0], l[max(0, n-3):])
 	}
-	if a, b := (&Hub{}).next(), h.next(); a < 1<<40 || b < a || b >= remoteIDs {
+	if a, b := h.next(), h.next(); a < 1<<40 || b <= a || b >= remoteIDs {
 		t.Errorf("IDs %d, %d", a, b)
 	}
 }
