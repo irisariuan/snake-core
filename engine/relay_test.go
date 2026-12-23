@@ -101,7 +101,7 @@ func TestRelayWaitsForSlowReader(t *testing.T) {
 // core takes more than about 50 MB.
 func TestIdleConnectionsHoldLittleMemory(t *testing.T) {
 	const conns = 100
-	held := func(serve func(in, out net.Conn), dial func() (net.Conn, net.Conn)) int64 {
+	held := func(answer int, wait time.Duration, serve func(in, out net.Conn), dial func() (net.Conn, net.Conn)) int64 {
 		heap := func() int64 {
 			runtime.GC() // twice: a pool lets go of its buffers in the second
 			runtime.GC()
@@ -114,7 +114,7 @@ func TestIdleConnectionsHoldLittleMemory(t *testing.T) {
 			prog, in := dial()
 			out, site := dial()
 			go serve(in, out)
-			b := make([]byte, 100)
+			b := make([]byte, answer)
 			for range 3 { // a question and its answer
 				prog.Write(b[:10])
 				if _, err := io.ReadFull(site, b[:10]); err != nil {
@@ -126,14 +126,17 @@ func TestIdleConnectionsHoldLittleMemory(t *testing.T) {
 				}
 			}
 		}
+		time.Sleep(wait)
 		return (heap() - before) / conns
 	}
-	if n := held(func(in, out net.Conn) { relay(in, out, time.Minute) }, func() (net.Conn, net.Conn) { return tcpPair(t) }); n > 32<<10 {
-		t.Errorf("an idle TCP connection holds %d bytes", n)
+	for answer, wait := range map[int]time.Duration{100: 0, 100_000: largeFor + time.Second/2} {
+		if n := held(answer, wait, func(in, out net.Conn) { relay(in, out, time.Minute) }, func() (net.Conn, net.Conn) { return tcpPair(t) }); n > 32<<10 {
+			t.Errorf("an idle TCP connection holds %d bytes after an answer of %d", n, answer)
+		}
 	}
 	e := New(nil)
 	e.udpBuffer = udpBuffer("ios")
-	if n := held(e.relayUDP, func() (net.Conn, net.Conn) {
+	if n := held(100, 0, e.relayUDP, func() (net.Conn, net.Conn) {
 		a, b := net.Pipe()
 		t.Cleanup(func() { a.Close(); b.Close() })
 		return a, b

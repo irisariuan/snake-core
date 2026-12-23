@@ -1249,10 +1249,13 @@ func (p *progress) quiet() time.Duration {
 	return time.Since(p.base) - time.Duration(p.last.Load())
 }
 
+// largeFor is how long a connection keeps its large buffer with no data.
+const largeFor = 2 * time.Second
+
 // copyStream copies src to dst until one of them ends or fails. It waits
-// with a small buffer, and takes a large one only while so much comes that
-// it is filled well.
-func copyStream(dst io.Writer, src io.Reader, p *progress) {
+// with a small buffer. When that is filled it takes a large one, and gives it
+// back once nothing came for a while.
+func copyStream(dst io.Writer, src net.Conn, p *progress) {
 	small := smallBufPool.Get().(*[]byte)
 	defer smallBufPool.Put(small)
 	var large *[]byte
@@ -1261,10 +1264,15 @@ func copyStream(dst io.Writer, src io.Reader, p *progress) {
 			tcpBufPool.Put(large)
 		}
 	}()
+	var set time.Time // when the deadline was set
 	for {
 		b := *small
 		if large != nil {
 			b = *large
+			if now := time.Now(); now.Sub(set) > largeFor/2 {
+				src.SetReadDeadline(now.Add(largeFor))
+				set = now
+			}
 		}
 		n, err := src.Read(b)
 		if n > 0 {
@@ -1277,14 +1285,17 @@ func copyStream(dst io.Writer, src io.Reader, p *progress) {
 			}
 		}
 		if err != nil {
-			return
-		}
-		switch {
-		case large == nil && n == len(b):
-			large = tcpBufPool.Get().(*[]byte)
-		case large != nil && n < len(b)/8:
+			var late net.Error
+			if large == nil || !errors.As(err, &late) || !late.Timeout() {
+				return
+			}
 			tcpBufPool.Put(large)
-			large = nil
+			large, set = nil, time.Time{}
+			src.SetReadDeadline(time.Time{})
+			continue
+		}
+		if large == nil && n == len(b) {
+			large = tcpBufPool.Get().(*[]byte)
 		}
 	}
 }
