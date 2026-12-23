@@ -87,6 +87,7 @@ func (e *Engine) lookupReverse(ctx context.Context, f decide.Flow) (rdns.Found, 
 		e.mu.RLock()
 		ch := e.setCh
 		e.mu.RUnlock()
+		still := e.unchanged()
 		var failed error
 		held, encrypted := false, false
 		for _, v := range e.reverseWays(&f) {
@@ -100,7 +101,7 @@ func (e *Engine) lookupReverse(ctx context.Context, f decide.Flow) (rdns.Found, 
 			}
 			held = held || len(r.held) > 0
 			for _, nt := range r.tuns {
-				ask := e.askThrough(nt.t, v)
+				ask := e.askThrough(nt.t, v, still)
 				if ask == nil {
 					continue
 				}
@@ -127,8 +128,8 @@ func (e *Engine) lookupReverse(ctx context.Context, f decide.Flow) (rdns.Found, 
 
 // askThrough sends DNS questions through a tunnel to the resolver that a
 // policy's lookups go to (v is its verdict), encrypted if it says so. nil:
-// the tunnel leads to no resolver that is known.
-func (e *Engine) askThrough(t Tunnel, v decide.Verdict) rdns.Ask {
+// the tunnel leads to no resolver that is known. still: see exchange.
+func (e *Engine) askThrough(t Tunnel, v decide.Verdict, still func() bool) rdns.Ask {
 	to, named := tunnelResolver(t, v, netip.AddrPort{})
 	if !named {
 		// The device's own, as for its lookups, but one in the network it
@@ -153,7 +154,7 @@ func (e *Engine) askThrough(t Tunnel, v decide.Verdict) rdns.Ask {
 		}
 	}
 	return func(ctx context.Context, q []byte) []byte {
-		return e.exchange(ctx, "udp", q, func(ctx context.Context) (net.Conn, error) {
+		return e.exchange(ctx, still, "udp", q, func(ctx context.Context) (net.Conn, error) {
 			return t.DialContext(ctx, "udp", to.String())
 		})
 	}

@@ -5,6 +5,7 @@
 package engine
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -1576,6 +1577,7 @@ func (e *Engine) answer(ctx context.Context, app config.App, server netip.AddrPo
 		return nil, Record{}
 	}
 	start := time.Now()
+	still := e.unchanged()
 	e.dns.Add(1)
 	name, ok := question(q)
 	if ok {
@@ -1693,7 +1695,7 @@ func (e *Engine) answer(ctx context.Context, app config.App, server netip.AddrPo
 				}
 			}
 		} else {
-			resp = e.exchange(ctx, network, q, func(ctx context.Context) (net.Conn, error) {
+			resp = e.exchange(ctx, still, network, q, func(ctx context.Context) (net.Conn, error) {
 				return nt.t.DialContext(ctx, network, target.String())
 			})
 		}
@@ -1717,7 +1719,7 @@ func (e *Engine) answer(ctx context.Context, app config.App, server netip.AddrPo
 	}
 	if resp == nil && (r.via == "direct" || r.thenDirect) && failed == nil && ctx.Err() == nil {
 		asked = server
-		resp = e.exchange(ctx, network, q, func(ctx context.Context) (net.Conn, error) {
+		resp = e.exchange(ctx, still, network, q, func(ctx context.Context) (net.Conn, error) {
 			return e.plat.DialDirect(ctx, network, server)
 		})
 		via = "direct"
@@ -1744,7 +1746,7 @@ func (e *Engine) answer(ctx context.Context, app config.App, server netip.AddrPo
 	// without those.) Not where the policy wants its lookups encrypted.
 	if alias != nil && resp != nil && via != "direct" && r.thenDirect && !secure {
 		if unknown, failed := unknownName(resp); unknown || failed && asksAddress(q) {
-			if d := e.exchange(ctx, network, q, func(ctx context.Context) (net.Conn, error) {
+			if d := e.exchange(ctx, still, network, q, func(ctx context.Context) (net.Conn, error) {
 				return e.plat.DialDirect(ctx, network, server)
 			}); d != nil {
 				if no, bad := unknownName(d); !no && !bad {
@@ -1893,8 +1895,28 @@ func (e *Engine) sameWay(app config.App, chain []string, r route) bool {
 	return v.Action == config.ActionTunnel && v.Policy == r.v.Policy
 }
 
-// exchange sends one query and waits for its answer.
-func (e *Engine) exchange(ctx context.Context, network string, q []byte, dial func(context.Context) (net.Conn, error)) []byte {
+// unchanged returns a function that reports whether everything that a way is
+// chosen by (rules, tunnels, pause, network) is still as it is now.
+func (e *Engine) unchanged() func() bool {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	ch, pause, homeBy, paused := e.setCh, e.pause, e.homeBy, e.pause.Active(time.Now())
+	return func() bool {
+		select {
+		case <-ch:
+			return false
+		default:
+		}
+		e.mu.RLock()
+		defer e.mu.RUnlock()
+		return e.pause == pause && e.homeBy.Equal(homeBy) && pause.Active(time.Now()) == paused
+	}
+}
+
+// exchange sends one query and waits for its answer. still (see unchanged)
+// is from before the way was chosen: the query goes again only while it holds,
+// as it may have another way since (a kill switch).
+func (e *Engine) exchange(ctx context.Context, still func() bool, network string, q []byte, dial func(context.Context) (net.Conn, error)) []byte {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	c, err := dial(ctx)
@@ -1918,20 +1940,65 @@ func (e *Engine) exchange(ctx context.Context, network string, q []byte, dial fu
 		}
 		return buf
 	}
-	if _, err := c.Write(q); err != nil {
-		return nil
-	}
 	bp := udpBufPool.Get().(*[]byte)
 	defer udpBufPool.Put(bp)
 	buf := *bp
-	for {
-		n, err := c.Read(buf)
-		if err != nil {
-			return nil
+	began := time.Now()
+	for _, until := range []time.Duration{time.Second, 3 * time.Second, 5 * time.Second} {
+		// Again after a while: the question or its answer may be lost.
+		if until == time.Second || still() {
+			if _, err := c.Write(q); err != nil {
+				return nil
+			}
 		}
-		// The answer carries the query's id.
-		if n >= 2 && len(q) >= 2 && buf[0] == q[0] && buf[1] == q[1] {
-			return append([]byte(nil), buf[:n]...)
+		c.SetReadDeadline(began.Add(until))
+		for {
+			n, err := c.Read(buf)
+			var late net.Error
+			if errors.As(err, &late) && late.Timeout() {
+				break
+			}
+			if err != nil {
+				return nil
+			}
+			if answers(q, buf[:n]) {
+				return append([]byte(nil), buf[:n]...)
+			}
 		}
 	}
+	return nil
+}
+
+// answers reports whether a is an answer to the query q: it has its id and
+// its question. Some answers come without one.
+func answers(q, a []byte) bool {
+	const head = 12
+	if len(q) < head || len(a) < head || a[0] != q[0] || a[1] != q[1] || a[2]&0x80 == 0 {
+		return false
+	}
+	if q[4]|q[5] == 0 || a[4]|a[5] == 0 {
+		return true
+	}
+	end := head
+	for end < len(q) && q[end] != 0 && q[end] < 64 {
+		end += 1 + int(q[end])
+	}
+	end++ // the root; type and class follow
+	return end+4 <= len(q) && end+4 <= len(a) && sameLetters(q[head:end], a[head:end]) && bytes.Equal(q[end:end+4], a[end:end+4])
+}
+
+// sameLetters compares two names of the same length in any case of a to z.
+func sameLetters(a, b []byte) bool {
+	low := func(c byte) byte {
+		if 'A' <= c && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		return c
+	}
+	for i := range a {
+		if low(a[i]) != low(b[i]) {
+			return false
+		}
+	}
+	return true
 }
