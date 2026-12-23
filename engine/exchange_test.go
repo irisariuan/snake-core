@@ -6,6 +6,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/irisariuan/snake-core/config"
+	"github.com/irisariuan/snake-core/decide"
 )
 
 // rawQuery is a DNS query for name (A).
@@ -38,7 +41,7 @@ func TestExchangeAsksAgain(t *testing.T) {
 			if n == 1 {
 				continue // lost
 			}
-			b.Write(q)                                 // its own question
+			b.Write(q)                                    // its own question
 			b.Write(reply(rawQuery(1, "b.example"), 1))   // the id of this one by chance
 			b.Write(reply(rawQuery(2, "a.example"), 2))   // another id
 			b.Write(reply(rawQuery(1, "A.example"), 'x')) // some resolvers change the case
@@ -54,8 +57,35 @@ func TestExchangeAsksAgain(t *testing.T) {
 	if n, d := <-asked, time.Since(began); n != 2 || d > 2*time.Second {
 		t.Errorf("asked %d times, %v", n, d)
 	}
+	if answers(rawQuery(1, "\xe4.example"), reply(rawQuery(1, "\xf6.example"), 0)) {
+		t.Error("another name")
+	}
 	refused := []byte{7, 1, 0x81, 1, 0, 0, 0, 0, 0, 0, 0, 0} // FORMERR without the question
 	if !answers(q, refused) || answers(q, refused[:11]) || answers(q[:14], reply(q, 0)) {
 		t.Error("short messages")
+	}
+}
+
+// A question is not asked again by its way once the rules changed: a kill
+// switch may be on by now.
+func TestExchangeStopsAskingAfterAChange(t *testing.T) {
+	a, b := net.Pipe()
+	defer b.Close()
+	e := New(nil)
+	asked := make(chan struct{}, 9)
+	go func() {
+		for {
+			if _, err := b.Read(make([]byte, 512)); err != nil {
+				return
+			}
+			asked <- struct{}{}
+			e.Set(decide.New(config.Default(), nil), nil)
+		}
+	}()
+	ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
+	defer cancel()
+	e.exchange(ctx, "udp", rawQuery(1, "a.example"), func(context.Context) (net.Conn, error) { return a, nil })
+	if n := len(asked); n != 1 {
+		t.Errorf("asked %d times", n)
 	}
 }

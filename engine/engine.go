@@ -1829,11 +1829,19 @@ func (e *Engine) exchange(ctx context.Context, network string, q []byte, dial fu
 	bp := udpBufPool.Get().(*[]byte)
 	defer udpBufPool.Put(bp)
 	buf := *bp
+	e.mu.RLock()
+	changed := e.setCh
+	e.mu.RUnlock()
 	began := time.Now()
 	for _, until := range []time.Duration{time.Second, 3 * time.Second, 5 * time.Second} {
-		// Again after a while: the question or its answer may be lost.
-		if _, err := c.Write(q); err != nil {
-			return nil
+		// Again after a while: the question or its answer may be lost. Not
+		// when other rules or tunnels came since: it may have another way.
+		select {
+		case <-changed:
+		default:
+			if _, err := c.Write(q); err != nil {
+				return nil
+			}
 		}
 		c.SetReadDeadline(began.Add(until))
 		for {
@@ -1854,19 +1862,35 @@ func (e *Engine) exchange(ctx context.Context, network string, q []byte, dial fu
 }
 
 // answers reports whether a is an answer to the query q: it has its id and
-// its question. An error may come without the question.
+// its question. Some answers come without one.
 func answers(q, a []byte) bool {
 	const head = 12
 	if len(q) < head || len(a) < head || a[0] != q[0] || a[1] != q[1] || a[2]&0x80 == 0 {
 		return false
 	}
-	if a[4] == 0 && a[5] == 0 && a[3]&0xf != 0 {
+	if q[4]|q[5] == 0 || a[4]|a[5] == 0 {
 		return true
 	}
 	end := head
 	for end < len(q) && q[end] != 0 && q[end] < 64 {
 		end += 1 + int(q[end])
 	}
-	end += 5 // the root, type and class
-	return end <= len(q) && end <= len(a) && bytes.EqualFold(a[head:end], q[head:end])
+	end++ // the root; type and class follow
+	return end+4 <= len(q) && end+4 <= len(a) && sameLetters(q[head:end], a[head:end]) && bytes.Equal(q[end:end+4], a[end:end+4])
+}
+
+// sameLetters compares two names of the same length in any case of a to z.
+func sameLetters(a, b []byte) bool {
+	low := func(c byte) byte {
+		if 'A' <= c && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		return c
+	}
+	for i := range a {
+		if low(a[i]) != low(b[i]) {
+			return false
+		}
+	}
+	return true
 }
