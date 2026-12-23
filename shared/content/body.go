@@ -1,6 +1,7 @@
 package content
 
 import (
+	"bufio"
 	"bytes"
 	"compress/flate"
 	"compress/gzip"
@@ -38,8 +39,8 @@ func textLike(contentType string) bool {
 }
 
 // Decoder decompresses one more encoding (in lower case), besides gzip and
-// deflate; nil: not one it knows. It must not read from r before the first
-// Read (see Lazy): it is also asked with r nil.
+// deflate; nil: not one it knows. It is also asked with r nil, and must not
+// read from r before the first Read (see Lazy).
 type Decoder func(encoding string, r io.Reader) io.ReadCloser
 
 // Lazy opens a decoder at the first Read: decoders read their header when
@@ -55,7 +56,7 @@ func decoder(encoding string, r io.Reader, more Decoder) (rc io.ReadCloser, ok b
 	case "", "identity":
 		return io.NopCloser(r), true
 	case "gzip", "x-gzip":
-		return Lazy(func() (io.ReadCloser, error) { return gzip.NewReader(r) }), true
+		return &gzipReader{src: r}, true
 	case "deflate":
 		// "deflate" is the zlib format by the standard; some servers
 		// send the raw stream. The first byte tells them apart.
@@ -71,13 +72,56 @@ func decoder(encoding string, r io.Reader, more Decoder) (rc io.ReadCloser, ok b
 			return flate.NewReader(br), nil
 		}), true
 	}
-	if more != nil {
-		if rc := more(encoding, r); rc != nil {
-			return rc, true
-		}
+	if more != nil && more(encoding, nil) != nil {
+		return Lazy(func() (io.ReadCloser, error) {
+			pr := &peekReader{r: r}
+			if _, err := pr.peek(); err != nil {
+				return nil, err // io.EOF: an empty body, whatever it is said to be
+			}
+			return more(encoding, pr), nil
+		}), true
 	}
 	return nil, false
 }
+
+// gzipReader reads the members of a gzip body and, as browsers do, ignores
+// what follows them and is none.
+type gzipReader struct {
+	src io.Reader
+	br  *bufio.Reader
+	zr  *gzip.Reader
+	err error
+}
+
+func (g *gzipReader) Read(p []byte) (int, error) {
+	if g.err == nil && g.zr == nil {
+		g.br = bufio.NewReader(g.src)
+		if g.zr, g.err = gzip.NewReader(g.br); g.err == nil {
+			g.zr.Multistream(false)
+		}
+	}
+	for g.err == nil {
+		n, err := g.zr.Read(p)
+		if err == io.EOF {
+			if g.err = g.zr.Reset(g.br); g.err == nil {
+				g.zr.Multistream(false)
+			} else {
+				if g.err != io.EOF { // so that the connection stays usable
+					_, _ = io.CopyN(io.Discard, g.br, 64<<10)
+				}
+				g.err = io.EOF
+			}
+		} else {
+			g.err = err
+		}
+		if n > 0 {
+			return n, nil
+		}
+	}
+	return 0, g.err
+}
+
+func (g *gzipReader) Close() error { return nil }
 
 type lazyReader struct {
 	open func() (io.ReadCloser, error)
@@ -135,8 +179,7 @@ var bufs = sync.Pool{New: func() any { b := make([]byte, 16<<10); return &b }}
 // Plan is what to do with one body.
 type Plan struct {
 	// Edits: the body is sent on decompressed, and rewritten if Replaces.
-	// The caller drops the headers that no longer hold (Content-Encoding,
-	// Content-Length and so on).
+	// The headers have to follow, see Headers.
 	Edits    bool
 	Replaces bool // a rule replaces
 	// through: the body goes through the rules on its way, because one
@@ -190,11 +233,38 @@ func (p *Plan) keep(b []byte) {
 	}
 }
 
-// WeakETag marks the ETag of an answer that is sent on decompressed but
-// otherwise unchanged: it stands for the same content, not the same bytes.
-func WeakETag(h http.Header) {
-	if t := h.Get("ETag"); t != "" && !strings.HasPrefix(t, "W/") {
-		h.Set("ETag", "W/"+t)
+// Headers changes the headers of an answer whose body the plan edits: those
+// that no longer hold go.
+func (p *Plan) Headers(h http.Header) {
+	for _, k := range []string{"Content-Encoding", "Content-Length", "Content-MD5", "Digest", "Accept-Ranges"} {
+		h.Del(k)
+	}
+	if p.Replaces {
+		// Nor is the changed answer to be kept once the rule is gone.
+		h.Del("ETag")
+		h.Del("Last-Modified")
+		h.Set("Cache-Control", "no-store")
+	} else if t := h.Get("ETag"); t != "" && !strings.HasPrefix(t, "W/") {
+		h.Set("ETag", "W/"+t) // the same content, but not the same bytes
+	}
+}
+
+// Ask changes the headers of a request so that the picked rules for the
+// body of its answer can apply.
+func Ask(rules []*Rule, h http.Header) {
+	for _, r := range rules {
+		switch r.Action {
+		case Replace:
+			// The answer is to come whole, to be changed, not from what the
+			// app keeps of an earlier one.
+			for _, k := range []string{"If-None-Match", "If-Modified-Since", "If-Range", "Range"} {
+				h.Del(k)
+			}
+		case Block:
+			if h.Get("Range") != "" { // a part of a compressed body cannot be read
+				h.Set("Accept-Encoding", "identity")
+			}
+		}
 	}
 }
 
@@ -287,10 +357,9 @@ func (e *editBody) read(p []byte) (int, error) {
 			}
 		}
 		if err != nil {
-			if err == io.EOF {
-				if cerr := e.chain.close(); cerr != nil {
-					err = cerr
-				}
+			// Also if the body was cut: what is held back came, too.
+			if cerr := e.chain.close(); cerr != nil {
+				err = cerr
 			}
 			e.err = err
 		}
