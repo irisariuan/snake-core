@@ -352,8 +352,9 @@ func Check(text string, o Options) Result {
 	}
 	for _, g := range groups {
 		if lines := linesOf(g); len(lines) > 1 {
+			drop := isDrop(g.Text)
 			for _, i := range lines {
-				inRule[i], blocks[i] = true, isDrop(g.Text)
+				inRule[i], blocks[i] = true, drop
 			}
 		}
 	}
