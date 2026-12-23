@@ -593,7 +593,8 @@ func (d *Daemon) publish(cfg *config.Config, id string, tun running, err error) 
 		}
 		return err
 	}
-	if t, _ := cfg.Tunnel(id); err != nil && d.offline && t.Enabled {
+	t, _ := cfg.Tunnel(id)
+	if err != nil && d.offline && t.Enabled {
 		// It could not open for want of a network, or will be tried again
 		// with the others when there is one (reopenMissing).
 		err = errOffline
@@ -601,6 +602,11 @@ func (d *Daemon) publish(cfg *config.Config, id string, tun running, err error) 
 	switch {
 	case errors.Is(err, errOffline):
 		d.errs[id] = err.Error()
+		d.waitLocked()[id] = time.Time{}
+	case err != nil && t.Enabled && d.reopenQueued.Load():
+		// The network just came back or changed, and this try may have been
+		// for the one before: reopenMissing is next, once applying is free.
+		d.errs[id] = "starting"
 		d.waitLocked()[id] = time.Time{}
 	case err != nil:
 		// Failed: the policies' kill switch settings decide now.
@@ -1340,6 +1346,11 @@ func (d *Daemon) setOffline(off bool) bool {
 	}
 	d.eng.SetWaiting(maps.Clone(d.waiting))
 	d.kickHealth()
+	if !off {
+		// With d.mu held, so that an open that fails from here on counts
+		// as waiting (publish), not as failed.
+		d.queueReopen()
+	}
 	return true
 }
 
@@ -1369,7 +1380,6 @@ func (d *Daemon) SetOnline(online bool) {
 	d.mu.Lock()
 	d.renewLocked()
 	d.mu.Unlock()
-	d.queueReopen()
 }
 
 func (d *Daemon) refreshNetwork() (bool, error) {
@@ -1456,9 +1466,10 @@ func (d *Daemon) NetworkChanged() {
 	d.mu.Lock()
 	d.logf("network changed: refreshing %d tunnel(s)", len(d.tunnels))
 	d.renewLocked()
+	// Tunnels that failed on the old network try again at once on the
+	// new one (nothing happens while offline). With d.mu held, see
+	// setOffline.
+	d.queueReopen()
 	d.mu.Unlock()
 	d.rebindServer()
-	// Tunnels that failed on the old network try again at once on the
-	// new one (nothing happens while offline).
-	d.queueReopen()
 }
