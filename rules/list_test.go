@@ -332,7 +332,7 @@ func TestReadListRefusedDrop(t *testing.T) {
 			t.Errorf("%.60q: %+v %v", rule, r, err)
 		}
 	}
-	for _, line := range []string{"! Drop: (old names", "drop:re:^\\(x", "drop:/a\\\\/", "drop:x.example (old", "drop:ads (old", "drop:or:(x\n\n" + strings.Repeat("f.example\n", dropMax) + "! :)"} {
+	for _, line := range []string{"! Drop: (old names", "drop:re:^\\(x", "drop:re:(ads|trk", "drop:re:(?:a|\\()x", "drop:/a\\\\/", "drop:x.example (old", "drop:ads (old", "drop:or:(x\n\n" + strings.Repeat("f.example\n", dropMax) + "! :)"} {
 		r, err := ReadList(good + line + "\ne.example\n")
 		if err != nil || !slices.Contains(r.List.Domains, "e.example") {
 			t.Errorf("%q: %+v %v", line, r, err)

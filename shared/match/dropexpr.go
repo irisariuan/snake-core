@@ -54,7 +54,7 @@ func StartsDrop(line string) bool { return startsDropRe.MatchString(line) }
 // leaves out those lines too: their names would be routed.
 func OpensDrop(line string) bool {
 	line = StripComment(line)
-	return Parens(line) > 0 && (IsDropExpr(line) || StartsDrop(line) || opensDropRe.MatchString(line))
+	return Parens(line) > 0 && (IsDropExpr(line) || StartsDrop(line) || opensDropRe.MatchString(line) && !dropRegexRe.MatchString(line))
 }
 
 const (
@@ -67,6 +67,8 @@ var (
 	// The parenthesis stands where a name cannot have one, or the line goes
 	// on after it or a comma. "drop:a.example (old" does neither.
 	opensDropRe = regexp.MustCompile(dropStart + dropWord + `:(?:.*[:;!,]\s*\(|.*[(,]$)`)
+	// Parens counts those of a re: rule too.
+	dropRegexRe = regexp.MustCompile(dropStart + dropWord + `:\s*re:`)
 )
 
 func addressErr(text string) error {

@@ -117,7 +117,7 @@ func TestOpensDrop(t *testing.T) {
 			t.Errorf("%q: %+v", l, r)
 		}
 	}
-	for _, l := range []string{"! Drop: (old names", "drop:a.example (old", "dropbox.example (files", "drop:/(?=x)a/", "drop:re:a(b|c)"} {
+	for _, l := range []string{"! Drop: (old names", "drop:a.example (old", "dropbox.example (files", "drop:/(?=x)a/", "drop:re:a(b|c)", "drop:re:(ads|trk", "drop:re:(?:^|\\.)(ads", "drop:re:(?:a|\\()x"} {
 		if match.OpensDrop(l) {
 			t.Errorf("%q", l)
 		}
