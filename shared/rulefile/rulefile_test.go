@@ -134,3 +134,18 @@ func TestSeveralWildcards(t *testing.T) {
 		t.Errorf("a saved rule no longer loads: %v", errs)
 	}
 }
+
+// One wrong name in a rule over several lines has the rule read as older
+// versions did, with its names as one that matches nothing: say so.
+func TestGluedNames(t *testing.T) {
+	r := Parse("b.net\nroute:or:(\na.com\nlocalhost\nb.com\n)\n", false)
+	if len(r.Errors) != 0 || len(r.File.Domains) != 2 {
+		t.Fatalf("%+v", r)
+	}
+	if len(r.Warnings) != 1 || r.Warnings[0].Line != 2 || r.Warnings[0].Message == "" {
+		t.Errorf("warnings: %+v", r.Warnings)
+	}
+	if r := Parse("route:or:(\na.com\nb.com\n)\n", false); len(r.Warnings) != 0 {
+		t.Errorf("warnings of a right rule: %+v", r.Warnings)
+	}
+}
