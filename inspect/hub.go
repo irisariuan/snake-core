@@ -196,6 +196,13 @@ func (h *Hub) Event(id uint64) (Event, bool) {
 	return Event{}, false
 }
 
+// Stop forgets the events and the viewer.
+func (h *Hub) Stop() {
+	h.SetContent(false)
+	h.asked.Store(0)
+	h.Clear()
+}
+
 // Clear drops the kept events.
 func (h *Hub) Clear() {
 	h.mu.Lock()

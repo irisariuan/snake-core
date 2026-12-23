@@ -150,13 +150,34 @@ func (x *Exchange) headers(h http.Header, host, direction string) (blocked bool)
 	return false
 }
 
+// pathMax is how much of an address the viewer keeps: one can be as long as
+// all the headers may be.
+const pathMax = 4 << 10
+
+func shorten(s string, most int) string {
+	if len(s) <= most {
+		return s
+	}
+	return strings.Clone(s[:most]) + "…"
+}
+
+// edits reports whether a rule may change the answer's body.
+func (x *Exchange) edits(host string) bool {
+	for _, r := range x.set.pick(host, x.path, config.ContentDownload, config.ContentBody) {
+		if r.Action == config.ContentReplace {
+			return true
+		}
+	}
+	return false
+}
+
 // Request applies the upload rules to the request's address and headers.
 // It may change req.URL's path and query and req.Header. blocked: answer
 // the app with Blocked and do not contact the site.
 func (x *Exchange) Request(req *http.Request, host string) (blocked bool) {
 	x.mu.Lock()
-	x.ev.Method = req.Method
-	x.ev.Path = req.URL.RequestURI()
+	x.ev.Method = shorten(req.Method, 32)
+	x.ev.Path = shorten(req.URL.RequestURI(), pathMax)
 	// Rules with a path go by the path the app asked for, also after
 	// a rule rewrote the address.
 	x.path = req.URL.Path
@@ -208,6 +229,13 @@ func (x *Exchange) Request(req *http.Request, host string) (blocked bool) {
 	x.mu.Unlock()
 	if v := req.Header.Values("Accept-Encoding"); len(v) > 0 && !blocked {
 		req.Header.Set("Accept-Encoding", AcceptEncoding(v))
+	}
+	if !blocked && x.edits(host) {
+		// The answer is to come whole, to be changed, not from what the
+		// app keeps of an earlier one.
+		for _, k := range []string{"If-None-Match", "If-Modified-Since", "If-Range", "Range"} {
+			req.Header.Del(k)
+		}
 	}
 	if !blocked && req.Body != nil && req.Body != http.NoBody {
 		rules := x.set.pick(host, x.path, config.ContentUpload, config.ContentBody)
@@ -267,6 +295,10 @@ func (x *Exchange) Response(resp *http.Response, host string) (blocked bool) {
 			resp.Header.Del("Content-MD5")
 			resp.Header.Del("Digest")
 			resp.Header.Del("Accept-Ranges")
+			// Nor is the changed one to be kept once the rule is gone.
+			resp.Header.Del("ETag")
+			resp.Header.Del("Last-Modified")
+			resp.Header.Set("Cache-Control", "no-store")
 			resp.ContentLength = -1
 			resp.Uncompressed = false
 		}

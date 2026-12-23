@@ -31,7 +31,8 @@ import (
 // HTTP/1.1) is relayed as bytes after the handshake. The proxy does not
 // offer WebSocket over HTTP/2, so browsers open it over HTTP/1.1.
 type httpRelay struct {
-	set   *inspect.Set
+	rules func() *inspect.Set // those of now, for each request
+	raw   *noticing           // the connection to the site
 	hub   *inspect.Hub
 	app   config.App
 	host  string
@@ -45,7 +46,7 @@ func (h *httpRelay) RoundTrip(req *http.Request) (*http.Response, error) {
 	if h.reqs.Add(1) == 1 {
 		h.talks()
 	}
-	x := inspect.Begin(h.set, h.hub, h.app, h.host, h.proto)
+	x := inspect.Begin(h.rules(), h.hub, h.app, h.host, h.proto)
 	if x.Request(req, h.host) {
 		x.Finish(nil)
 		if req.Body != nil {
@@ -62,11 +63,29 @@ func (h *httpRelay) RoundTrip(req *http.Request) (*http.Response, error) {
 		x.Finish(err)
 		return nil, err
 	}
+	if h.proto == "http/1.1" && resp.ContentLength < 0 && len(resp.TransferEncoding) == 0 && resp.StatusCode != http.StatusSwitchingProtocols {
+		resp.Body = &untilEnd{resp.Body, h.raw}
+	}
 	if x.Response(resp, h.host) {
 		_ = resp.Body.Close()
 		return blockedResponse(req), nil
 	}
 	return resp, nil
+}
+
+// untilEnd is the body of an answer that ends when its connection does. If
+// that ended below TLS, the answer was cut off, and the app is to see that.
+type untilEnd struct {
+	io.ReadCloser
+	raw *noticing
+}
+
+func (b *untilEnd) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	if err == io.EOF && b.raw.ended.Load() {
+		err = io.ErrUnexpectedEOF
+	}
+	return n, err
 }
 
 // blockedResponse is what the app gets for a blocked message.
@@ -80,10 +99,11 @@ func blockedResponse(req *http.Request) *http.Response {
 
 // relayHTTP serves the app's connection until it ends, closes both, and
 // returns how many requests the app sent; talks is called at the first.
-func relayHTTP(app, site *tls.Conn, proto, host string, who config.App, set *inspect.Set, hub *inspect.Hub, talks func()) int64 {
+// began gets what ends it once the requests under way are answered.
+func relayHTTP(app, site *tls.Conn, proto, host string, who config.App, rules func() *inspect.Set, hub *inspect.Hub, talks func(), began func(stop func())) int64 {
 	defer app.Close()
 	defer site.Close()
-	h := &httpRelay{set: set, hub: hub, app: who, host: host, proto: proto, talks: talks}
+	h := &httpRelay{rules: rules, raw: site.NetConn().(*noticing), hub: hub, app: who, host: host, proto: proto, talks: talks}
 	rp := &httputil.ReverseProxy{
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			pr.Out.URL.Scheme = "https"
@@ -112,7 +132,7 @@ func relayHTTP(app, site *tls.Conn, proto, host string, who config.App, set *ins
 	var handlers sync.WaitGroup
 	// Once the site has ended its side, the app is told not to send more
 	// here: it would fail.
-	raw := site.NetConn().(*noticing)
+	raw := h.raw
 	serve := func() int64 {
 		ln := &oneConnListener{conn: app, done: make(chan struct{})}
 		srv.ConnState = func(c net.Conn, st http.ConnState) {
@@ -149,6 +169,7 @@ func relayHTTP(app, site *tls.Conn, proto, host string, who config.App, set *ins
 			rp.ServeHTTP(w, r)
 		})
 		raw.then(stop)
+		began(stop)
 		return serve()
 	}
 	// HTTP/1.1: one connection each way.
@@ -172,7 +193,9 @@ func relayHTTP(app, site *tls.Conn, proto, host string, who config.App, set *ins
 		defer handlers.Done()
 		rp.ServeHTTP(w, r)
 	})
-	raw.then(func() { srv.SetKeepAlivesEnabled(false) })
+	stop := func() { srv.SetKeepAlivesEnabled(false) }
+	raw.then(stop)
+	began(stop)
 	return serve()
 }
 

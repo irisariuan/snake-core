@@ -9,6 +9,9 @@
 // chunks is found. A match longer than the hold that also crosses a chunk
 // boundary is missed; the hold is four times a plain pattern's length
 // (at least 256 bytes) and 4 KB for a regular expression.
+//
+// So a rule that replaces also keeps the hold back from the app: of an
+// answer that is a live stream, the newest bytes arrive with the next ones.
 package inspect
 
 import (

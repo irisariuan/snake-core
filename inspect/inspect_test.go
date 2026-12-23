@@ -242,6 +242,22 @@ func TestRequestRules(t *testing.T) {
 	}
 }
 
+// What is changed is asked for whole, and not kept by the app.
+func TestEditedAnswerIsNotCached(t *testing.T) {
+	x := exchange([]config.ContentRule{rule("download", "body", "a", "replace", "b", false)}, nil)
+	req, _ := http.NewRequest("GET", "https://www.example.com/"+strings.Repeat("x", 9000), nil)
+	req.Header.Set("If-None-Match", `"1"`)
+	x.Request(req, "www.example.com")
+	if req.Header.Get("If-None-Match") != "" || len(x.ev.Path) > pathMax+4 || len(req.URL.Path) != 9001 {
+		t.Errorf("%v, %d", req.Header, len(x.ev.Path))
+	}
+	res := &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"text/plain"}, "Etag": {`"1"`}, "Cache-Control": {"max-age=9"}}, Body: io.NopCloser(strings.NewReader("a"))}
+	x.Response(res, "www.example.com")
+	if res.Header.Get("ETag") != "" || res.Header.Get("Cache-Control") != "no-store" {
+		t.Errorf("%v", res.Header)
+	}
+}
+
 func TestSetFor(t *testing.T) {
 	r := rule("upload", "url", "/", "block", "", false)
 	site, app := r, r

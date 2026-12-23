@@ -65,7 +65,7 @@ func relayFixture(t *testing.T, proto string, rules []config.ContentRule, hub *i
 				if up.Handshake() != nil {
 					return
 				}
-				relayHTTP(dev, up, proto, "site.test", browser, set, hub, func() {})
+				relayHTTP(dev, up, proto, "site.test", browser, func() *inspect.Set { return set }, hub, func() {}, func(func()) {})
 			}()
 		}
 	}()
@@ -352,5 +352,100 @@ func TestHTTPRelayUpgrade(t *testing.T) {
 		if _, err := io.ReadFull(rwc, buf); err != nil || string(buf) != strings.ToUpper(msg) {
 			t.Fatalf("echo of %q: %q, %v", msg, buf, err)
 		}
+	}
+}
+
+// rulesRig is a rig in front of a site over HTTP.
+func rulesRig(t *testing.T, protos []string, c config.MITM, h http.HandlerFunc) (*rig, *http.Client) {
+	t.Helper()
+	srv := httptest.NewUnstartedServer(h)
+	srv.TLS = &tls.Config{NextProtos: protos}
+	srv.EnableHTTP2 = protos[0] == "h2"
+	srv.Config.ErrorLog = quiet
+	srv.StartTLS()
+	t.Cleanup(srv.Close)
+	roots := x509.NewCertPool()
+	roots.AddCert(srv.Certificate())
+	c.Domains = []string{"*"}
+	r := newRig(t, &site{ln: srv.Listener, roots: roots}, c)
+	tr := &http.Transport{ForceAttemptHTTP2: true, TLSClientConfig: &tls.Config{RootCAs: r.trusted()},
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) { return net.Dial("tcp", r.ln.Addr().String()) }}
+	t.Cleanup(tr.CloseIdleConnections)
+	return r, &http.Client{Transport: tr, Timeout: 5 * time.Second}
+}
+
+func body(t *testing.T, c *http.Client) (string, error) {
+	t.Helper()
+	res, err := c.Get("https://example.com/")
+	if err != nil {
+		return "", err
+	}
+	defer res.Body.Close()
+	b, err := io.ReadAll(res.Body)
+	return string(b), err
+}
+
+// An answer that ends with its connection is not whole when that was cut.
+func TestCutOffAnswer(t *testing.T) {
+	for _, action := range []string{"record", "replace"} {
+		for _, cut := range []bool{false, true} {
+			_, c := rulesRig(t, []string{"http/1.1"}, config.MITM{Rules: []config.ContentRule{
+				{Direction: "download", Where: "body", Pattern: "half", Action: action, Replace: "part"}}},
+				func(w http.ResponseWriter, r *http.Request) {
+					conn, _, _ := w.(http.Hijacker).Hijack()
+					io.WriteString(conn, "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\nthe first half")
+					if cut {
+						conn.(*tls.Conn).NetConn().Close()
+					} else {
+						conn.Close()
+					}
+				})
+			if b, err := body(t, c); (err != nil) != cut || !cut && b != map[string]string{"record": "the first half", "replace": "the first part"}[action] {
+				t.Errorf("%s, cut %v: %q %v", action, cut, b, err)
+			}
+		}
+	}
+}
+
+// New rules count for connections that are open already.
+func TestRulesChange(t *testing.T) {
+	for _, proto := range []string{"h2", "http/1.1"} {
+		r, c := rulesRig(t, []string{proto}, config.MITM{}, func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/plain")
+			w.Header().Set("ETag", `"1"`)
+			io.WriteString(w, "100 EUR")
+		})
+		want := func(what, want string, opened uint64) {
+			t.Helper()
+			b, err := body(t, c)
+			if err != nil || b != want || r.Status().Intercepted != opened {
+				t.Fatalf("%s, %s: %q %v, %d connections", proto, what, b, err, r.Status().Intercepted)
+			}
+		}
+		set := func(on bool, to string) {
+			t.Helper()
+			m := config.MITM{On: on, Domains: []string{"*"}}
+			if to != "" {
+				m.Rules = []config.ContentRule{{Direction: "download", Where: "body", Pattern: "EUR", Action: "replace", Replace: to}}
+			}
+			if err := r.Configure(m); err != nil {
+				t.Fatal(err)
+			}
+		}
+		over := func(what string) {
+			t.Helper()
+			r.wait(t, proto+", "+what, func(s Status) bool { return s.Active == 0 })
+		}
+		want("no rule", "100 EUR", 1)
+		want("no rule", "100 EUR", 1)
+		set(true, "USD")
+		over("one relayed as bytes is ended")
+		want("a rule", "100 USD", 2)
+		set(true, "GBP")
+		want("another rule", "100 GBP", 2)
+		set(true, "")
+		want("the rule is gone", "100 EUR", 2)
+		set(false, "")
+		over("switched off")
 	}
 }

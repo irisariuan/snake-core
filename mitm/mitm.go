@@ -26,6 +26,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"os"
 	"slices"
@@ -84,6 +85,7 @@ type Proxy struct {
 	pass  map[key]pass
 	// strikes count silent refusals in a row.
 	strikes map[key]int
+	open    map[*open]bool
 	// talking counts the intercepted connections open now on which the app
 	// has sent something: it accepts the certificate.
 	talking map[key]int
@@ -176,8 +178,14 @@ func (m *Proxy) Configure(c config.MITM) error {
 	}
 	m.rules.Store(inspect.Compile(c.Rules))
 	m.cfg.Store(&c)
+	m.mu.Lock()
+	open := slices.Collect(maps.Keys(m.open))
+	m.mu.Unlock()
+	for _, o := range open {
+		m.recheck(o)
+	}
 	if !c.On {
-		m.Hub.Clear()
+		m.Hub.Stop()
 	}
 	if !c.On {
 		return nil
@@ -394,13 +402,21 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 	var sent int64
 	talks := func() { m.talk(k, 1) }
 	set := m.rules.Load().For(r.App, r.Name)
+	o := &open{app: r.App, name: r.Name}
+	m.track(o, true)
+	defer m.track(o, false)
 	proto := site.ConnectionState().NegotiatedProtocol
 	if proto == "" && slices.Contains(r.ALPN, "http/1.1") {
 		proto = "http/1.1" // the site does not say
 	}
 	if (proto == "h2" || proto == "http/1.1") && (set != nil || m.Hub.Watching()) {
-		sent = relayHTTP(app, site, proto, r.Name, r.App, set, &m.Hub, talks)
+		rules := func() *inspect.Set { return m.rules.Load().For(r.App, r.Name) }
+		sent = relayHTTP(app, site, proto, r.Name, r.App, rules, &m.Hub, talks, func(stop func()) { m.begun(o, true, stop) })
 	} else {
+		if proto == "h2" || proto == "http/1.1" {
+			// Closed, both see a connection that was cut.
+			m.begun(o, false, func() { app.NetConn().Close(); site.NetConn().Close() })
+		}
 		sent = relay(app, site, talks)
 	}
 	if sent > 0 {
@@ -513,6 +529,56 @@ func (m *Proxy) strike(k key, app config.App) {
 	m.mu.Unlock()
 	if n >= silentStrikes {
 		m.letPass(k, pass{app: app, reason: "the app hung up several times: it seems not to accept Snake's certificate"}, passFor)
+	}
+}
+
+// open is an intercepted connection. A change of the settings ends those
+// that it makes wrong: they can live for hours.
+type open struct {
+	app  config.App
+	name string
+	http bool   // relayed as HTTP: the rules of now apply to each request
+	stop func() // nil: it is not to be ended
+}
+
+func (m *Proxy) track(o *open, on bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !on {
+		delete(m.open, o)
+		return
+	}
+	if m.open == nil {
+		m.open = map[*open]bool{}
+	}
+	m.open[o] = true
+}
+
+// begun says how the connection is relayed and what ends it.
+func (m *Proxy) begun(o *open, http bool, stop func()) {
+	m.mu.Lock()
+	o.http, o.stop = http, stop
+	m.mu.Unlock()
+	m.recheck(o) // the settings may have changed since it was decided
+}
+
+// recheck ends a connection that is no longer to be intercepted, once its
+// requests are answered, and at once one that rules are for now though it
+// is relayed as bytes.
+func (m *Proxy) recheck(o *open) {
+	c := m.cfg.Load()
+	wanted := c != nil && c.On && c.Covers(o.name)
+	ruled := wanted && m.rules.Load().For(o.app, o.name) != nil
+	m.mu.Lock()
+	stop := o.stop
+	if o.http && wanted || !o.http && !ruled {
+		stop = nil
+	} else {
+		o.stop = nil
+	}
+	m.mu.Unlock()
+	if stop != nil {
+		stop()
 	}
 }
 
