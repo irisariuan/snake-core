@@ -910,7 +910,9 @@ func (e *Engine) planWaitIf(ctx context.Context, f decide.Flow, use func(*route)
 			return r, false
 		}
 		if r.v.SendTo != "" {
-			return r, true // answered here: no tunnel to wait for
+			// Answered here: no tunnel to wait for. (Only a lookup of another
+			// kind, such as TXT, needs one, and fails until it is up.)
+			return r, true
 		}
 		left := time.Until(deadline)
 		if len(r.tuns) > 0 || len(r.held) == 0 || left <= 0 || ctx.Err() != nil {
@@ -1042,15 +1044,15 @@ func (e *Engine) TCP(src, dst netip.AddrPort, accept func() (net.Conn, error), r
 		reject()
 		return
 	}
+	if dst.Addr().Unmap() == sendAddr {
+		e.tcpUnnamed(app, dst, accept, reject)
+		return
+	}
 	e.tcp(app, e.namesOf(app, dst.Addr()), dst, accept, reject)
 }
 
 // tcp carries a connection of app to dst, known by the names in chain.
 func (e *Engine) tcp(app config.App, chain []string, dst netip.AddrPort, accept func() (net.Conn, error), reject func()) {
-	if len(chain) == 0 && dst.Addr().Unmap() == sendAddr {
-		e.tcpUnnamed(app, dst, accept, reject)
-		return
-	}
 	known := chain // not only by what the connection says
 	sniffed := e.sniffs(chain, dst)
 	if sniffed {
@@ -1105,7 +1107,7 @@ func (e *Engine) tcp(app config.App, chain []string, dst netip.AddrPort, accept 
 		e.send(app, chain, dst, rec, accept, reject)
 		return
 	}
-	if dst.Addr().Unmap() == sendAddr {
+	if dst.Addr().Unmap() == sendAddr && e.askedNames(app, sendAddr, chain[0]) == nil {
 		reject() // the rule is gone
 		return
 	}

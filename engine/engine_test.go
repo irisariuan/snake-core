@@ -24,13 +24,14 @@ import (
 // through a tunnel answer with the way they were reached, and a resolver
 // answers from a table.
 type world struct {
-	mu      sync.Mutex
-	apps    map[uint16]config.App // by source port
-	dns     map[string][]string   // name -> CNAME target or addresses
-	asked   []string              // "via name"
-	askedAt []string              // "via resolver-address", per query
-	down    map[string]bool       // tunnels that fail to connect
-	onDial  func()                // called in each direct dial
+	mu       sync.Mutex
+	apps     map[uint16]config.App // by source port
+	dns      map[string][]string   // name -> CNAME target or addresses
+	asked    []string              // "via name"
+	askedAt  []string              // "via resolver-address", per query
+	down     map[string]bool       // tunnels that fail to connect
+	onDial   func()                // called in each direct dial
+	onTunnel func()                // called in each dial through a tunnel
 	// dnsVia are answers that differ by the way asked: "via name" -> as
 	// dns, or "NXDOMAIN", "SERVFAIL".
 	dnsVia map[string][]string
@@ -181,6 +182,9 @@ func (t *fakeTunnel) DialContext(_ context.Context, network, address string) (ne
 	t.w.mu.Lock()
 	down := t.w.down[t.id]
 	t.w.mu.Unlock()
+	if t.w.onTunnel != nil {
+		t.w.onTunnel()
+	}
 	if down {
 		return nil, errors.New("handshake did not complete")
 	}

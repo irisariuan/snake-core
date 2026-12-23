@@ -1,13 +1,11 @@
 package engine
 
 import (
-	"bufio"
 	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
 	"net"
-	"net/http"
 	"net/netip"
 	"strconv"
 	"strings"
@@ -27,7 +25,8 @@ import (
 // the site is refused, and nothing of it leaves the device.
 
 // sendAddr stands for all these sites. It is of a range that no network uses
-// (RFC 2544), like the capture's own addresses, and never dialled.
+// (RFC 2544), like the capture's own addresses, and not dialled unless a
+// resolver gave it for the name.
 var sendAddr = netip.AddrFrom4([4]byte{198, 19, 0, 1})
 
 const (
@@ -71,20 +70,9 @@ func (e *Engine) answerSend(rec Record, q []byte) (resp []byte, _ Record, done b
 	return resp, rec, true
 }
 
-// siteOf reads from the start of a connection to a web server which site it is
-// for ("": it does not say), and returns it with nothing missing.
-func siteOf(port uint16, in net.Conn) (string, net.Conn) {
-	switch port {
-	case 80:
-		return sni.HTTP(in)
-	case 443:
-		return sni.TCP(in)
-	}
-	return "", in
-}
-
 // tcpUnnamed takes a connection to sendAddr, which only itself can say the
-// site of. What no rule sends on (any more) ends here.
+// site of. What no rule sends on (any more) ends here, unless a resolver gave
+// this address: another Snake, a router's say, answers so for its own rules.
 func (e *Engine) tcpUnnamed(app config.App, dst netip.AddrPort, accept func() (net.Conn, error), reject func()) {
 	if dst.Port() != 80 && dst.Port() != 443 {
 		reject()
@@ -94,13 +82,40 @@ func (e *Engine) tcpUnnamed(app config.App, dst netip.AddrPort, accept func() (n
 	if err != nil {
 		return
 	}
-	name, in := siteOf(dst.Port(), in)
+	var name string
+	if dst.Port() == 80 {
+		var r sni.Request
+		r, _, in = sni.HTTP(in, sendWait)
+		name = r.Host
+	} else {
+		name, in = sni.TCP(in)
+	}
 	if name == "" {
 		in.Close()
 		return
 	}
-	e.tcp(app, e.namedBy(app, name), dst, func() (net.Conn, error) { return in, nil }, func() { in.Close() })
+	chain := e.askedNames(app, sendAddr, name)
+	if chain == nil {
+		chain = e.namedBy(app, name)
+	}
+	e.tcp(app, chain, dst, func() (net.Conn, error) { return in, nil }, func() { in.Close() })
 }
+
+// askedNames are the names of a lookup of name that led to addr, nil when
+// there was none.
+func (e *Engine) askedNames(app config.App, addr netip.Addr, name string) []string {
+	if app.Device != "" {
+		if n := e.deviceNames(app.Device); n.asked(addr, name) {
+			return n.getNamed(addr, name)
+		}
+	}
+	if e.names.asked(addr, name) {
+		return e.names.getNamed(addr, name)
+	}
+	return nil
+}
+
+var errOther = errors.New("the connection names another site than the one looked up at this address")
 
 // send answers a connection by the names in chain, whose verdict in rec sends
 // the browser on.
@@ -115,13 +130,34 @@ func (e *Engine) send(app config.App, chain []string, dst netip.AddrPort, rec Re
 	if err != nil {
 		return // the program gave up
 	}
-	name, in := siteOf(dst.Port(), in)
-	if name != "" && (len(chain) == 0 || name != chain[0]) {
-		// Of the sites at this address it means another one.
-		e.tcp(app, e.namedBy(app, name), dst, func() (net.Conn, error) { return in, nil }, func() { in.Close() })
+	var name string
+	var req sni.Request
+	var ok bool
+	if dst.Port() == 80 {
+		req, ok, in = sni.HTTP(in, sendWait)
+		name = req.Host
+		if !ok {
+			in.Close() // opened in advance and not needed, or no web page
+			return
+		}
+	} else {
+		name, in = sni.TCP(in)
+	}
+	if name != "" && len(chain) > 0 && name != chain[0] && !strings.HasPrefix(chain[0], name+".") {
+		// Of the sites at this address it means another one. But what a
+		// connection says counts only for a name looked up here: it may be
+		// that of the company that carries the site (ECH), and the policy
+		// of the one looked up must not lose the connection by it.
+		if other := e.askedNames(app, dst.Addr(), name); other != nil {
+			e.tcp(app, other, dst, func() (net.Conn, error) { return in, nil }, func() { in.Close() })
+			return
+		}
+		in.Close()
+		rec.Error = errOther.Error()
+		e.record(rec)
 		return
 	}
-	defer in.Close()
+	defer func() { in.Close() }()
 	scheme := "http"
 	if dst.Port() == 443 {
 		scheme = "https"
@@ -134,37 +170,30 @@ func (e *Engine) send(app config.App, chain []string, dst netip.AddrPort, rec Re
 			e.record(rec)
 			return
 		}
-		in = c
-	}
-	in.SetDeadline(time.Now().Add(sendWait))
-	req, err := http.ReadRequest(bufio.NewReader(io.LimitReader(in, sendMax)))
-	if err != nil {
-		return // opened in advance and not needed, or no web page
+		if req, ok, in = sni.HTTP(c, sendWait); !ok {
+			return
+		}
 	}
 	rec.Sent = true
 	e.record(rec)
+	in.SetDeadline(time.Now().Add(sendDrain))
 	fmt.Fprintf(in, "HTTP/1.1 307 Temporary Redirect\r\nLocation: %s\r\nCache-Control: no-store\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-		sendURL(scheme, rec.Verdict.SendTo, req))
+		sendURL(scheme, rec.Verdict.SendTo, req.Target))
 	// Closed with something unread, the answer could be lost.
 	if c, ok := in.(interface{ CloseWrite() error }); ok {
 		c.CloseWrite()
 	}
-	in.SetDeadline(time.Now().Add(sendDrain))
 	io.Copy(io.Discard, io.LimitReader(in, sendMax))
 }
 
-// sendURL is the address of the page of req at the site to.
-func sendURL(scheme, to string, req *http.Request) string {
+// sendURL is the address of a page (its path and query) at the site to.
+func sendURL(scheme, to, target string) string {
 	if a, err := netip.ParseAddr(to); err == nil && a.Is6() {
 		to = "[" + to + "]"
 	}
-	uri := req.URL.RequestURI()
-	if !strings.HasPrefix(uri, "/") { // OPTIONS *
-		uri = "/"
-	}
 	var b strings.Builder
-	for i := range len(uri) { // what a header line cannot hold, or not surely
-		if c := uri[i]; c <= ' ' || c >= 0x7f {
+	for i := range len(target) { // what a header line cannot hold, or not surely
+		if c := target[i]; c <= ' ' || c >= 0x7f {
 			b.WriteString("%" + strings.ToUpper(strconv.FormatUint(uint64(c)|0x100, 16)[1:]))
 		} else {
 			b.WriteByte(c)
@@ -173,12 +202,18 @@ func sendURL(scheme, to string, req *http.Request) string {
 	return scheme + "://" + to + b.String()
 }
 
-var errNoCert = errors.New("this device has not been given Snake's certificate: only http:// pages can be sent on")
+var (
+	errNoCert = errors.New("this device has not been given Snake's certificate: only http:// pages can be sent on")
+	errPaused = errors.New("HTTPS interception is paused: without it only http:// pages can be sent on")
+)
 
 // sendTLS answers a connection as the site name does.
 func (e *Engine) sendTLS(app config.App, name string, in net.Conn) (net.Conn, error) {
 	if app.Device != "" || e.mitm == nil {
 		return nil, errNoCert
+	}
+	if _, paused := e.Paused(); paused {
+		return nil, errPaused
 	}
 	cert, err := e.mitm.Certificate(name)
 	if err != nil {
