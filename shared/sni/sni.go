@@ -35,13 +35,13 @@ func TCPHello(c net.Conn) (_ Hello, whole bool, _ net.Conn) {
 	for {
 		n, err := c.Read(buf)
 		got = append(got, buf[:n]...)
-		h, perr := parseHello(got)
+		h, perr := ParseHello(got)
 		var t net.Error
 		if errors.As(err, &t) && t.Timeout() {
 			err = nil
-			perr = errNotTLS // enough waited
+			perr = ErrNotTLS // enough waited
 		}
-		if err != nil || !errors.Is(perr, errNeedMore) {
+		if err != nil || !errors.Is(perr, ErrNeedMore) {
 			return h, perr == nil, &stream{Conn: c, got: got, err: err}
 		}
 	}
@@ -87,7 +87,7 @@ func UDP(c net.Conn, buf []byte) (name string, begins bool, _ net.Conn) {
 func UDPHello(c net.Conn, buf []byte) (_ Hello, begins bool, _ net.Conn) {
 	defer c.SetReadDeadline(time.Time{})
 	p := &packets{Conn: c}
-	var hello cryptoStream
+	var hello CryptoStream
 	for wait := maxWait; len(p.got) < maxPackets; wait = quicGap {
 		c.SetReadDeadline(time.Now().Add(wait))
 		n, err := c.Read(buf)
@@ -99,7 +99,7 @@ func UDPHello(c net.Conn, buf []byte) (_ Hello, begins bool, _ net.Conn) {
 			break
 		}
 		p.got = append(p.got, append([]byte(nil), buf[:n]...))
-		pkts, err := parseDatagram(buf[:n])
+		pkts, err := ParseDatagram(buf[:n])
 		if err != nil {
 			if len(p.got) == 1 {
 				return Hello{}, false, p
@@ -107,15 +107,15 @@ func UDPHello(c net.Conn, buf []byte) (_ Hello, begins bool, _ net.Conn) {
 			continue // 0-RTT data between the parts
 		}
 		for _, k := range pkts {
-			if hello.add(k.frags) != nil {
+			if hello.Add(k) != nil {
 				return Hello{}, true, p
 			}
 		}
-		if h, err := hello.hello(); !errors.Is(err, errNeedMore) {
+		if h, err := hello.Hello(); !errors.Is(err, ErrNeedMore) {
 			return h, true, p
 		}
 	}
-	return hello.partialHello(), len(p.got) > 0, p
+	return hello.PartialHello(), len(p.got) > 0, p
 }
 
 // packets gives the datagrams that were read first, one at a time.

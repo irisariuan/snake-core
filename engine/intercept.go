@@ -10,7 +10,7 @@ import (
 
 	"github.com/irisariuan/snake-core/config"
 	"github.com/irisariuan/snake-core/mitm"
-	"github.com/irisariuan/snake-core/sni"
+	"github.com/irisariuan/snake-core/shared/sni"
 )
 
 // HTTPS interception (config.MITM, package mitm): after a connection was

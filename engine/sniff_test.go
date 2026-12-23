@@ -118,7 +118,7 @@ func TestSitesByServerNameQUIC(t *testing.T) {
 // www.netflix.com (package sni has where it is from).
 func quicInitial(t *testing.T) string {
 	t.Helper()
-	f, err := os.ReadFile("../sni/testdata/quic_initials.txt")
+	f, err := os.ReadFile("../shared/sni/testdata/quic_initials.txt")
 	if err != nil {
 		t.Fatal(err)
 	}

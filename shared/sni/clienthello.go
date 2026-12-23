@@ -1,6 +1,6 @@
 // Package sni reads the server name a program names at the start of a TLS
-// or QUIC connection. The parsers are those of the router (snake
-// internal/sniproxy).
+// or QUIC connection. The client core and the router (snake,
+// internal/sniproxy) use it.
 package sni
 
 import (
@@ -8,21 +8,26 @@ import (
 	"strings"
 )
 
-// maxHello bounds how much of a connection's first bytes are buffered while
+// MaxHello bounds how much of a connection's first bytes are buffered while
 // looking for the ClientHello. A ClientHello with post-quantum key shares is
 // about 2 KB; one record holds at most 16 KB, and a ClientHello may span a
 // few records.
-const maxHello = 64 << 10
+const MaxHello = 64 << 10
 
 var (
-	errNeedMore = errors.New("need more data")
-	errNotTLS   = errors.New("not a TLS ClientHello")
+	// ErrNeedMore: the ClientHello is not complete yet.
+	ErrNeedMore = errors.New("need more data")
+	// ErrNotTLS: these bytes do not begin a TLS handshake.
+	ErrNotTLS = errors.New("not a TLS ClientHello")
 )
 
 // Hello is what snake needs from a ClientHello.
 type Hello struct {
 	ServerName string // SNI host name, lowercase, no trailing dot ("" if absent)
-	ECH        bool   // encrypted_client_hello present: ServerName is the outer (public) name
+	// ECH: encrypted_client_hello is present. ServerName is the outer
+	// (public) name, unless the extension is made up: browsers send one
+	// with every name they have no ECH configuration for.
+	ECH bool
 	// ALPN are the application protocols offered (e.g. h2, http/1.1).
 	ALPN []string
 }
@@ -34,10 +39,10 @@ const (
 	extECH        = 0xfe0d
 )
 
-// parseHello parses the TLS records at the start of a connection. It
-// returns errNeedMore while the ClientHello is incomplete and errNotTLS when
+// ParseHello parses the TLS records at the start of a connection. It
+// returns ErrNeedMore while the ClientHello is incomplete and ErrNotTLS when
 // the bytes are not a TLS handshake.
-func parseHello(b []byte) (Hello, error) {
+func ParseHello(b []byte) (Hello, error) {
 	msg, err := helloMessage(b)
 	if err != nil {
 		return Hello{}, err
@@ -51,31 +56,31 @@ func helloMessage(b []byte) ([]byte, error) {
 	var hs []byte
 	for first := true; ; first = false {
 		if len(b) < 5 {
-			return nil, errNeedMore
+			return nil, ErrNeedMore
 		}
 		// Content type handshake, record version 3.x.
 		if b[0] != 0x16 || b[1] != 3 {
-			return nil, errNotTLS
+			return nil, ErrNotTLS
 		}
 		n := int(b[3])<<8 | int(b[4])
 		if n == 0 || n > 1<<14+256 {
-			return nil, errNotTLS
+			return nil, ErrNotTLS
 		}
 		if len(b) < 5+n {
-			if first && 5+n > maxHello {
-				return nil, errNotTLS
+			if first && 5+n > MaxHello {
+				return nil, ErrNotTLS
 			}
-			return nil, errNeedMore
+			return nil, ErrNeedMore
 		}
 		hs = append(hs, b[5:5+n]...)
 		b = b[5+n:]
 		if hs[0] != 1 { // ClientHello
-			return nil, errNotTLS
+			return nil, ErrNotTLS
 		}
 		if len(hs) >= 4 {
 			l := int(hs[1])<<16 | int(hs[2])<<8 | int(hs[3])
-			if 4+l > maxHello {
-				return nil, errNotTLS
+			if 4+l > MaxHello {
+				return nil, ErrNotTLS
 			}
 			if len(hs) >= 4+l {
 				return hs[4 : 4+l], nil
@@ -137,7 +142,7 @@ func walkHello(m []byte, partial bool) (Hello, error) {
 	r.bytes(r.u16()) // cipher suites
 	r.bytes(r.u8())  // compression methods
 	if r.bad {
-		return h, errNotTLS
+		return h, ErrNotTLS
 	}
 	if len(r.b) == 0 {
 		return h, nil // no extensions
@@ -148,7 +153,7 @@ func walkHello(m []byte, partial bool) (Hello, error) {
 	}
 	ext := &reader{b: r.bytes(n)}
 	if r.bad {
-		return h, errNotTLS
+		return h, ErrNotTLS
 	}
 	for len(ext.b) > 0 && !ext.bad {
 		typ := ext.u16()
@@ -183,7 +188,7 @@ func walkHello(m []byte, partial bool) (Hello, error) {
 		h.ServerName = ""
 	}
 	if ext.bad && !partial {
-		return h, errNotTLS
+		return h, ErrNotTLS
 	}
 	return h, nil
 }

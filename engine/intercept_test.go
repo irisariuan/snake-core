@@ -21,7 +21,7 @@ import (
 
 	"github.com/irisariuan/snake-core/config"
 	"github.com/irisariuan/snake-core/mitm"
-	"github.com/irisariuan/snake-core/sni"
+	"github.com/irisariuan/snake-core/shared/sni"
 )
 
 const secure = "203.0.113.10:443" // video.example
@@ -346,7 +346,7 @@ func TestQUICHelloWithoutItsName(t *testing.T) {
 // quicDatagram reads a file of comments and one datagram in hex.
 func quicDatagram(t *testing.T, file string) []byte {
 	t.Helper()
-	f, err := os.ReadFile("../sni/testdata/" + file)
+	f, err := os.ReadFile("../shared/sni/testdata/" + file)
 	if err != nil {
 		t.Fatal(err)
 	}
