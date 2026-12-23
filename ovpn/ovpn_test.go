@@ -250,8 +250,7 @@ data-ciphers AES-256-GCM
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
-	closeTun := sync.OnceFunc(tun.Close)
-	defer closeTun()
+	defer tun.Close() // a second time, after the one below
 	if protected == 0 {
 		t.Error("the tunnel's socket was not offered for protection")
 	}
@@ -384,7 +383,7 @@ data-ciphers AES-256-GCM
 		t.Fatalf("dial after the second Resume: %v", err)
 	}
 	c4.Close()
-	closeTun()
+	tun.Close()
 
 	// A thread that ran a tunnel ends after the tunnel was freed (one with
 	// a goroutine that is locked to it, such as package ovpnsrv's): what

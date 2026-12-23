@@ -90,6 +90,7 @@ type Tunnel struct {
 	done   chan struct{} // the library's run loop returned
 	ready  chan struct{} // closed at the first CONNECTED
 	once   sync.Once
+	closed sync.Once
 	runErr error
 
 	mu        sync.RWMutex
@@ -167,8 +168,11 @@ func (t *Tunnel) lastFatal(otherwise string) string {
 	return otherwise
 }
 
-// Close disconnects and frees the tunnel.
-func (t *Tunnel) Close() {
+// Close disconnects and frees the tunnel. A second call only waits for
+// the first.
+func (t *Tunnel) Close() { t.closed.Do(t.close) }
+
+func (t *Tunnel) close() {
 	// The library ignores a stop until its connection is set up
 	// (OpenVPNClient::stop), so it is asked again until it has ended.
 	again := time.NewTicker(50 * time.Millisecond)
