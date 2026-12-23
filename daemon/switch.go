@@ -280,8 +280,8 @@ func (s *Switch) Handler() http.Handler {
 				fail(w, http.StatusBadRequest, err.Error())
 				return
 			}
-			if err := cfg.Validate(); err != nil {
-				fail(w, http.StatusBadRequest, err.Error())
+			if err := check(cfg, nil, s.logf); err != nil {
+				fail(w, refusedCode(err), err.Error())
 				return
 			}
 			if err := cfg.Save(s.path); err != nil {

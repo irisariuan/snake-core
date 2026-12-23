@@ -171,7 +171,7 @@ func handler(d api) http.Handler {
 			made, err = ca.SetConfigAt(cfg, rev)
 		}
 		if err != nil {
-			code := http.StatusBadRequest
+			code := refusedCode(err)
 			if errors.Is(err, errConfigChanged) {
 				code = http.StatusConflict
 			}

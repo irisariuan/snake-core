@@ -1,11 +1,16 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"net/netip"
+	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -15,6 +20,7 @@ import (
 	"time"
 
 	"github.com/irisariuan/snake-core/config"
+	"github.com/irisariuan/snake-core/decide"
 	"github.com/irisariuan/snake-core/platform"
 )
 
@@ -280,5 +286,64 @@ func TestSwitchedOffWhileOffline(t *testing.T) {
 	d.mu.Unlock()
 	if ts := tunnelState(d, "a"); waits || ts.Error != "switched off" {
 		t.Fatalf("waits %v, %+v", waits, ts)
+	}
+}
+
+// Rules that panic when they are compiled are never saved, and stored ones
+// (an older version took them) fail the start without ending the process.
+func TestRulesThatPanic(t *testing.T) {
+	path := saveConfig(t)
+	log := NewLog(t.Logf)
+	d, err := StartLog(path, newWatchSys(), log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	off, err := NewOffline(path, log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	was, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func(a func(*config.Config, decide.ASNPrefixes), b func(*config.Config, decide.ASNPrefixes) *decide.Engine) {
+		compileAll, compile = a, b
+	}(compileAll, compile)
+	compileAll = func(*config.Config, decide.ASNPrefixes) { panic("a mistake about secret.example") }
+	compile = func(*config.Config, decide.ASNPrefixes) *decide.Engine { panic("a mistake about secret.example") }
+
+	stopped := &Switch{path: path, log: log, logf: log.Logf}
+	for name, h := range map[string]http.Handler{"running": d.Handler(), "a phone's, stopped": off.Handler(), "a computer's, stopped": stopped.Handler()} {
+		cfg := config.Default()
+		cfg.Policies = []config.Policy{{ID: 7, Name: "new", Action: config.ActionDirect, Domains: []string{"secret.example"}}}
+		body, _ := json.Marshal(cfg)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest("PUT", "/v1/config", bytes.NewReader(body)))
+		if w.Code != http.StatusInternalServerError || !strings.Contains(w.Body.String(), ErrMistake.Error()) {
+			t.Errorf("%s: %d %s", name, w.Code, w.Body)
+		}
+		if now, _ := os.ReadFile(path); !bytes.Equal(now, was) {
+			t.Errorf("%s: the rules were stored", name)
+		}
+	}
+	if n := len(d.Config().Policies); n != 0 {
+		t.Errorf("%d policies are in use", n)
+	}
+
+	if _, err := StartLog(path, newWatchSys(), log); err != ErrMistake {
+		t.Errorf("start: %v", err)
+	}
+	off, err = NewOffline(path, log)
+	if err != nil {
+		t.Fatalf("the app cannot open to change them: %v", err)
+	}
+	if u := off.Status().Unsupported; len(u) != 1 || u[0] != ErrMistake.Error() {
+		t.Errorf("status: %q", u)
+	}
+	for _, l := range log.After(0) {
+		if strings.Contains(l.Text, "secret") {
+			t.Errorf("the log says too much: %s", l.Text)
+		}
 	}
 }

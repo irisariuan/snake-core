@@ -159,7 +159,7 @@ func Start(path string, sys platform.System, logf func(string, ...any)) (*Daemon
 // daemon.
 func StartLog(path string, sys platform.System, log *Log) (*Daemon, error) {
 	logf := log.Logf
-	cfg, err := config.Load(path)
+	cfg, err := load(path, (&asnLists{dir: asnDir(path)}).prefixes, logf)
 	if err != nil {
 		return nil, err
 	}
@@ -390,7 +390,7 @@ func (d *Daemon) saveConfig(cfg *config.Config) (string, error) {
 		}
 	}
 	d.mu.Unlock()
-	if err := cfg.Validate(); err != nil {
+	if err := check(cfg, d.asn.prefixes, d.logf); err != nil {
 		return "", err
 	}
 	if err := cfg.Save(d.path); err != nil {
@@ -1014,7 +1014,7 @@ func (d *Daemon) openWireGuard(t config.Tunnel, logf func(string, ...any)) (runn
 	o := wg.Options{Mark: d.sys.Mark(), Logf: logf, Resolve: d.lookup}
 	if sp, ok := d.sys.(platform.SocketProtector); ok {
 		o.Bind = wg.ProtectedBind(func(fd int) (err error) {
-			defer d.caught("tunnel "+t.ID, &err) // wireguard-go's own goroutine
+			defer caught(d.logf, "tunnel "+t.ID, &err) // wireguard-go's own goroutine
 			return sp.ProtectSocket(fd)
 		})
 	}
@@ -1067,7 +1067,7 @@ func (d *Daemon) openOpenVPN(t config.Tunnel, logf func(string, ...any)) (runnin
 // connects: it keeps it out of the capture, as openWireGuard does an
 // endpoint.
 func (d *Daemon) protectOpenVPN(id string, fd int, remote netip.Addr) (err error) {
-	defer d.caught("tunnel "+id, &err) // the library's own goroutine
+	defer caught(d.logf, "tunnel "+id, &err) // the library's own goroutine
 	if m := d.sys.Mark(); m != 0 {
 		if err := markSocket(fd, m); err != nil {
 			return err
@@ -1087,7 +1087,7 @@ func (d *Daemon) protectOpenVPN(id string, fd int, remote netip.Addr) (err error
 // controlSocket keeps one of a tunnel library's own sockets out of the
 // capture: the mark on Linux, a per-socket protect on phones.
 func (d *Daemon) controlSocket(_, _ string, c syscall.RawConn) (err error) {
-	defer d.caught("a tunnel's socket", &err) // the library's own goroutine
+	defer caught(d.logf, "a tunnel's socket", &err) // the library's own goroutine
 	if cerr := c.Control(func(fd uintptr) {
 		if m := d.sys.Mark(); m != 0 {
 			if err = markSocket(int(fd), m); err != nil {
@@ -1140,7 +1140,7 @@ func (d *Daemon) snakeyOptions(logf func(string, ...any), once bool) snakey.Opti
 	var bind func(string, string, syscall.RawConn) error
 	if lc, ok := d.sys.(platform.ListenControl); ok {
 		bind = func(network, addr string, c syscall.RawConn) (err error) {
-			defer d.caught("a tunnel's socket", &err) // the library's own goroutine
+			defer caught(d.logf, "a tunnel's socket", &err) // the library's own goroutine
 			return lc.ListenControl(network, addr, c)
 		}
 	}
@@ -1150,7 +1150,7 @@ func (d *Daemon) snakeyOptions(logf func(string, ...any), once bool) snakey.Opti
 		Resolve:    d.lookup,
 		ResolveAll: d.lookupAll,
 		Protect: func(a netip.Addr) (err error) {
-			defer d.caught("a tunnel's server", &err) // the library's own goroutine
+			defer caught(d.logf, "a tunnel's server", &err) // the library's own goroutine
 			if !a.IsValid() || a.IsLoopback() {
 				return nil
 			}
