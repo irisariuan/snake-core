@@ -2,14 +2,16 @@ package inspect
 
 import (
 	"net/http"
-	"net/url"
-	"sort"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/irisariuan/snake-core/config"
+	"github.com/irisariuan/snake-core/shared/content"
 )
+
+// ErrBlocked ends a message a rule blocked.
+var ErrBlocked = content.ErrBlocked
 
 // Match is one rule's matches in one message.
 type Match struct {
@@ -67,7 +69,7 @@ func Begin(set *Set, hub *Hub, app config.App, host, proto string) *Exchange {
 	return x
 }
 
-func (x *Exchange) hit(r *Rule) {
+func (x *Exchange) hit(r *content.Rule) {
 	x.hub.count(r.Action)
 	x.mu.Lock()
 	defer x.mu.Unlock()
@@ -98,58 +100,6 @@ func (x *Exchange) publish() {
 	x.hub.publish(ev)
 }
 
-// headerLines renders headers as "name: value" lines, names in lower
-// case and sorted.
-func headerLines(h http.Header) []string {
-	var out []string
-	for k, vs := range h {
-		for _, v := range vs {
-			out = append(out, strings.ToLower(k)+": "+v)
-		}
-	}
-	sort.Strings(out)
-	return out
-}
-
-// headers applies header rules to h in place and reports a block.
-func (x *Exchange) headers(h http.Header, host, direction string) (blocked bool) {
-	rules := x.set.pick(host, x.path, direction, config.ContentHeaders)
-	for _, r := range rules {
-		for k, vs := range h {
-			name := strings.ToLower(k)
-			for i, v := range vs {
-				line := []byte(name + ": " + v)
-				locs := r.re.FindAllSubmatchIndex(line, -1)
-				if len(locs) == 0 {
-					continue
-				}
-				for range locs {
-					x.hit(r)
-				}
-				switch r.Action {
-				case config.ContentBlock:
-					return true
-				case config.ContentReplace:
-					var out []byte
-					pos := 0
-					for _, loc := range locs {
-						out = append(out, line[pos:loc[0]]...)
-						out = r.expand(out, line, loc)
-						pos = loc[1]
-					}
-					out = append(out, line[pos:]...)
-					// Only the value may change; a result that is no
-					// longer this header's line is not applied.
-					if nv, ok := strings.CutPrefix(string(out), name+": "); ok && !strings.ContainsAny(nv, "\r\n\x00") {
-						h[k][i] = nv
-					}
-				}
-			}
-		}
-	}
-	return false
-}
-
 // pathMax is how much of an address the viewer keeps: one can be as long as
 // all the headers may be.
 const pathMax = 4 << 10
@@ -171,6 +121,25 @@ func (x *Exchange) edits(host string) bool {
 	return false
 }
 
+// AcceptEncoding leaves the encodings of an Accept-Encoding header that a
+// body can be matched in: those package content knows by itself. (Others
+// need far more memory to undo, too much for a phone.)
+func AcceptEncoding(values []string) string {
+	var out []string
+	for _, v := range strings.Split(strings.Join(values, ","), ",") {
+		v = strings.TrimSpace(v)
+		name, _, _ := strings.Cut(v, ";")
+		switch strings.ToLower(strings.TrimSpace(name)) {
+		case "gzip", "x-gzip", "deflate", "identity":
+			out = append(out, v)
+		}
+	}
+	if out == nil {
+		return "identity"
+	}
+	return strings.Join(out, ", ")
+}
+
 // Request applies the upload rules to the request's address and headers.
 // It may change req.URL's path and query and req.Header. blocked: answer
 // the app with Blocked and do not contact the site.
@@ -185,46 +154,14 @@ func (x *Exchange) Request(req *http.Request, host string) (blocked bool) {
 		x.path = "/"
 	}
 	x.mu.Unlock()
-	for _, r := range x.set.pick(host, x.path, config.ContentUpload, config.ContentURL) {
-		full := []byte("https://" + host + req.URL.RequestURI())
-		locs := r.re.FindAllSubmatchIndex(full, -1)
-		if len(locs) == 0 {
-			continue
-		}
-		for range locs {
-			x.hit(r)
-		}
-		switch r.Action {
-		case config.ContentBlock:
-			blocked = true
-		case config.ContentReplace:
-			var out []byte
-			pos := 0
-			for _, loc := range locs {
-				out = append(out, full[pos:loc[0]]...)
-				out = r.expand(out, full, loc)
-				pos = loc[1]
-			}
-			out = append(out, full[pos:]...)
-			// The connection stays with this site: only the path and
-			// query of the result are used.
-			if u, err := url.Parse(string(out)); err == nil && u.Path != "" && strings.HasPrefix(u.Path, "/") {
-				req.URL.Path, req.URL.RawPath, req.URL.RawQuery = u.Path, u.RawPath, u.RawQuery
-			}
-		}
-		if blocked {
-			break
-		}
-	}
-	if !blocked {
-		blocked = x.headers(req.Header, host, config.ContentUpload)
-	}
+	blocked = content.EditURL(x.set.pick(host, x.path, config.ContentUpload, config.ContentURL), req.URL, host, x.hit) ||
+		content.EditHeaders(x.set.pick(host, x.path, config.ContentUpload, config.ContentHeaders), req.Header, x.hit)
 	x.mu.Lock()
 	if blocked {
 		x.ev.Blocked = config.ContentUpload
 	}
 	if x.content {
-		x.ev.ReqHeaders = headerLines(req.Header)
+		x.ev.ReqHeaders = content.HeaderLines(req.Header)
 	}
 	x.mu.Unlock()
 	if v := req.Header.Values("Accept-Encoding"); len(v) > 0 && !blocked {
@@ -239,19 +176,19 @@ func (x *Exchange) Request(req *http.Request, host string) (blocked bool) {
 	}
 	if !blocked && req.Body != nil && req.Body != http.NoBody {
 		rules := x.set.pick(host, x.path, config.ContentUpload, config.ContentBody)
-		if p := plan(rules, req.Header, x.content, x.hit); p != nil {
+		if p := content.NewPlan(rules, req.Header, x.content, nil, x.hit); p != nil {
 			enc := req.Header.Get("Content-Encoding")
-			if p.edit {
+			if p.Edits {
 				req.Header.Del("Content-Encoding")
 				req.Header.Del("Content-Length")
 				req.Header.Del("Content-MD5")
 				req.Header.Del("Digest")
 				req.ContentLength = -1
 			}
-			req.Body = p.wrap(&countBody{rc: req.Body, n: &x.ev.Sent, mu: &x.mu}, enc, func() {
-				if p.capture != nil {
+			req.Body = p.Wrap(&countBody{rc: req.Body, n: &x.ev.Sent, mu: &x.mu}, enc, func() {
+				if b, ok := p.Captured(); ok {
 					x.mu.Lock()
-					x.ev.ReqBody = p.capture.String()
+					x.ev.ReqBody = b
 					x.mu.Unlock()
 				}
 			})
@@ -266,14 +203,14 @@ func (x *Exchange) Request(req *http.Request, host string) (blocked bool) {
 // Response applies the download rules to the answer's headers and wraps
 // its body. blocked: do not pass the answer on.
 func (x *Exchange) Response(resp *http.Response, host string) (blocked bool) {
-	blocked = x.headers(resp.Header, host, config.ContentDownload)
+	blocked = content.EditHeaders(x.set.pick(host, x.path, config.ContentDownload, config.ContentHeaders), resp.Header, x.hit)
 	x.mu.Lock()
 	x.ev.Status = resp.StatusCode
 	if blocked {
 		x.ev.Blocked = config.ContentDownload
 	}
 	if x.content {
-		x.ev.RespHeaders = headerLines(resp.Header)
+		x.ev.RespHeaders = content.HeaderLines(resp.Header)
 	}
 	x.mu.Unlock()
 	if blocked {
@@ -287,9 +224,9 @@ func (x *Exchange) Response(resp *http.Response, host string) (blocked bool) {
 	}
 	body := &countBody{rc: resp.Body, n: &x.ev.Recv, mu: &x.mu}
 	rules := x.set.pick(host, x.path, config.ContentDownload, config.ContentBody)
-	if p := plan(rules, resp.Header, x.content, x.hit); p != nil {
+	if p := content.NewPlan(rules, resp.Header, x.content, nil, x.hit); p != nil {
 		enc := resp.Header.Get("Content-Encoding")
-		if p.edit {
+		if p.Edits {
 			resp.Header.Del("Content-Encoding")
 			resp.Header.Del("Content-Length")
 			resp.Header.Del("Content-MD5")
@@ -302,12 +239,12 @@ func (x *Exchange) Response(resp *http.Response, host string) (blocked bool) {
 			resp.ContentLength = -1
 			resp.Uncompressed = false
 		}
-		resp.Body = p.wrap(body, enc, func() {
-			x.mu.Lock()
-			if p.capture != nil {
-				x.ev.RespBody = p.capture.String()
+		resp.Body = p.Wrap(body, enc, func() {
+			if b, ok := p.Captured(); ok {
+				x.mu.Lock()
+				x.ev.RespBody = b
+				x.mu.Unlock()
 			}
-			x.mu.Unlock()
 			x.Finish(nil)
 		})
 		return false

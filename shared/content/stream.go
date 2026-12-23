@@ -1,4 +1,4 @@
-package inspect
+package content
 
 import (
 	"bytes"
@@ -69,11 +69,11 @@ func (s *stage) write(p []byte, eof bool) error {
 		}
 		s.hit(s.rule)
 		switch s.rule.Action {
-		case "block":
+		case Block:
 			s.block = true
 			s.buf = nil
 			return ErrBlocked
-		case "replace":
+		case Replace:
 			outb = append(outb, s.buf[pos:loc[0]]...)
 			outb = s.rule.expand(outb, s.buf, loc)
 		default:
