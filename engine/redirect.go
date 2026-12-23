@@ -127,9 +127,10 @@ func (e *Engine) ledAddrs(ctx context.Context, f decide.Flow, v decide.Verdict, 
 	whole := false
 	for _, network := range []string{"udp", "tcp"} {
 		cut, was := resp, rec
+		some, _ := parseAnswer(cut)
 		resp, rec = e.answerIn(ctx, time.Now(), f.App, server, network, msg, &f, 2)
-		if a, _ := parseAnswer(cut); resp == nil && len(a.addrs) > 0 {
-			resp, rec = cut, was // better than none
+		if len(some.addrs) > 0 && !answered(resp) {
+			resp, rec, whole = cut, was, true // better than none
 			break
 		}
 		if resp == nil {
@@ -138,10 +139,10 @@ func (e *Engine) ledAddrs(ctx context.Context, f decide.Flow, v decide.Verdict, 
 			}
 			return nil, 0, rec, errors.New(rec.Error)
 		}
-		h, err := new(dnsmessage.Parser).Start(resp)
-		if err != nil || h.RCode != dnsmessage.RCodeSuccess && h.RCode != dnsmessage.RCodeNameError {
+		if !answered(resp) {
 			return nil, 0, rec, errors.New("the resolver could not answer")
 		}
+		h, _ := new(dnsmessage.Parser).Start(resp)
 		if whole = !h.Truncated; whole {
 			break
 		}
@@ -156,6 +157,12 @@ func (e *Engine) ledAddrs(ctx context.Context, f decide.Flow, v decide.Verdict, 
 		e.led.put(k, ledEntry{addrs, time.Now().Add(ttl), still})
 	}
 	return addrs, ttl, rec, nil
+}
+
+// answered: resp says which addresses there are, or that there are none.
+func answered(resp []byte) bool {
+	h, err := new(dnsmessage.Parser).Start(resp)
+	return err == nil && (h.RCode == dnsmessage.RCodeSuccess || h.RCode == dnsmessage.RCodeNameError)
 }
 
 // leadsTo reports whether app may be led to a: not to this device itself,
@@ -177,8 +184,8 @@ func (e *Engine) namesFor(app config.App, n *names, addr netip.Addr) []string {
 	plan := func(chain []string) decide.Verdict {
 		return e.planOr(decide.Flow{App: app, Names: chain, Dst: addr}, false).v
 	}
-	if plan(en.led).Redirect == "" {
-		return en.names // the rule is gone
+	if plan(en.led).Redirect != en.ledTo {
+		return en.names // the rule is gone, or leads elsewhere now
 	}
 	// What takes the address whatever its name says nothing about the name.
 	v, bare := plan(en.names), plan(nil)
@@ -230,7 +237,7 @@ func (e *Engine) answerLed(ctx context.Context, start time.Time, app config.App,
 			if app.Device != "" {
 				known = e.deviceNames(app.Device)
 			}
-			e.learn(app, known, server, answer{chain: []string{name}, addrs: addrs, ttl: ttl, led: true}, &rec)
+			e.learn(app, known, server, answer{chain: []string{name}, addrs: addrs, ttl: ttl, ledTo: r.v.Redirect}, &rec)
 		}
 	case typeSVCB, typeHTTPS:
 		// They would lead to the servers of the old name, with its keys
@@ -264,10 +271,23 @@ func (e *Engine) dialLed(ctx context.Context, f decide.Flow, r *route, network s
 	if !dst.Addr().Unmap().Is4() {
 		slices.Reverse(types)
 	}
+	// The program was given this address for the name by the same rule: it is
+	// the one it means, whatever the new name's lookup says by now.
+	var given netip.Addr
+	if a := dst.Addr().Unmap(); len(f.Names) > 0 && e.leadsTo(f.App, a) &&
+		(e.names.wasLed(a, f.Names[0], was.Redirect) || f.App.Device != "" && e.deviceNames(f.App.Device).wasLed(a, f.Names[0], was.Redirect)) {
+		given = a
+	}
 	tries := 0
 	var failed error
 	for _, typ := range types {
-		addrs, _, asked, err := e.ledAddrs(ctx, f, was, server, typ)
+		if given.IsValid() && given.Is4() != (typ == dnsmessage.TypeA) {
+			continue
+		}
+		addrs, asked, err := []netip.Addr{given}, Record{}, error(nil)
+		if !given.IsValid() {
+			addrs, _, asked, err = e.ledAddrs(ctx, f, was, server, typ)
+		}
 		if err != nil {
 			failed = cmpErr(failed, fmt.Errorf("%s could not be looked up: %w", was.Redirect, err))
 			if asked.Error == errNobody {

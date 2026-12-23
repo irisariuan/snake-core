@@ -58,7 +58,7 @@ type answer struct {
 	chain []string // queried name, then CNAME targets in order
 	addrs []netip.Addr
 	ttl   time.Duration // smallest address TTL
-	led   bool          // the answer to a name that a redirect: rule leads there
+	ledTo string        // where the redirect: rule leads that the answer is by
 }
 
 // chainMax bounds the names kept of one answer's CNAME chain, as the

@@ -1908,7 +1908,7 @@ func (e *Engine) learn(app config.App, known *names, server netip.AddrPort, a an
 		known.askedAt(a.chain[0], server)
 	}
 	for _, addr := range a.addrs {
-		known.keep(addr, a.chain, a.ttl, a.led)
+		known.keep(addr, a.chain, a.ttl, a.ledTo)
 		rec.Answers = append(rec.Answers, addr.String())
 	}
 	e.mu.RLock()

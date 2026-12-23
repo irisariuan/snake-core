@@ -396,3 +396,37 @@ func TestRedirectFallsBack(t *testing.T) {
 		t.Errorf("%q %v", got, err)
 	}
 }
+
+// The rule leads elsewhere now, or the new name moved: an address known from
+// before still means what the program was told.
+func TestRedirectTargetMoved(t *testing.T) {
+	r := redirectRig(t, kill, "redirect:old.example;to:new.example")
+	set := func(name, to string) {
+		r.w.mu.Lock()
+		defer r.w.mu.Unlock()
+		r.w.dns[name] = []string{to}
+	}
+	set("third.example", "192.0.2.80")
+	set("other.example", "192.0.2.99")
+	r.lookup(t, "old.example")
+	r.lookup(t, "third.example")
+	set("alias.example", "192.0.2.81")
+	r.e.led = ledCache{}
+	if got, err := r.get(t, "192.0.2.80:80"); err != nil || got != "tokyo:192.0.2.80:80" {
+		t.Errorf("new.example moved: %q %v", got, err)
+	}
+	c := config.Default()
+	c.Tunnels = []config.Tunnel{{ID: "tokyo", Type: config.TypeWireGuard, Enabled: true}}
+	c.Policies = []config.Policy{{ID: 1, Name: "moved", Enabled: true, Tunnels: []string{"tokyo"}, Domains: []string{"redirect:old.example;to:other.example"}}}
+	if err := c.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	r.e.Set(decide.New(c, nil), map[string]Tunnel{"tokyo": &fakeTunnel{w: r.w, id: "tokyo"}})
+	if got, err := r.get(t, "192.0.2.80:80"); err != nil || got != "direct:192.0.2.80:80" {
+		t.Errorf("rule changed: %q %v", got, err)
+	}
+	r.lookup(t, "old.example")
+	if got, err := r.get(t, "192.0.2.99:80"); err != nil || got != "tokyo:192.0.2.99:80" {
+		t.Errorf("rule changed: %q %v", got, err)
+	}
+}

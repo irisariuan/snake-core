@@ -27,8 +27,9 @@ type nameEntry struct {
 	others [][]string
 	exp    time.Time
 	// led are the names of the last lookup that a redirect: rule answered
-	// with the address. The name it belongs to has it as well.
-	led []string
+	// with the address, ledTo where that rule leads.
+	led   []string
+	ledTo string
 }
 
 // aliasEntry is a name's CNAME chain: the name itself, then its targets.
@@ -63,11 +64,11 @@ func newNames(max int) *names {
 }
 
 func (n *names) add(addr netip.Addr, chain []string, ttl time.Duration) {
-	n.keep(addr, chain, ttl, false)
+	n.keep(addr, chain, ttl, "")
 }
 
-// keep is add; led: a redirect: rule led the name to the address.
-func (n *names) keep(addr netip.Addr, chain []string, ttl time.Duration, led bool) {
+// keep is add; ledTo: a redirect: rule that leads there answered the lookup.
+func (n *names) keep(addr netip.Addr, chain []string, ttl time.Duration, ledTo string) {
 	if ttl < minNameLife {
 		ttl = minNameLife
 	}
@@ -97,7 +98,7 @@ func (n *names) keep(addr netip.Addr, chain []string, ttl time.Duration, led boo
 			e.exp = old.exp
 		}
 		if len(old.led) > 0 && old.led[0] != chain[0] {
-			e.led = old.led
+			e.led, e.ledTo = old.led, old.ledTo
 		}
 		if old.names[0] == chain[0] {
 			e.others = old.others
@@ -111,8 +112,8 @@ func (n *names) keep(addr netip.Addr, chain []string, ttl time.Duration, led boo
 			}
 		}
 	}
-	if led {
-		e.led = chain
+	if ledTo != "" {
+		e.led, e.ledTo = chain, ledTo
 	}
 	n.m[addr] = e
 }
@@ -180,6 +181,13 @@ func (n *names) alias(name string) aliasEntry {
 		return aliasEntry{}
 	}
 	return e
+}
+
+// wasLed reports whether a redirect: rule that leads to there answered the
+// last lookup of name with addr.
+func (n *names) wasLed(addr netip.Addr, name, there string) bool {
+	e := n.entry(addr)
+	return len(e.led) > 0 && e.led[0] == name && e.ledTo == there
 }
 
 func (n *names) get(addr netip.Addr) []string { return n.entry(addr).names }
