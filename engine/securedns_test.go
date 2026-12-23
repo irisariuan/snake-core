@@ -28,6 +28,7 @@ import (
 
 	"github.com/irisariuan/snake-core/config"
 	"github.com/irisariuan/snake-core/decide"
+	"github.com/irisariuan/snake-core/shared/securedns"
 )
 
 // secureServer is an encrypted DNS server for "dns.example".
@@ -337,7 +338,7 @@ func TestEncryptedLookupFails(t *testing.T) {
 	}
 	r, s := secureRig(t, config.Leak{DNSServer: "192.0.2.53", DNSProtocol: config.DNSOverHTTPS, DNSTLSName: "dns.example"}, true)
 	s.bad.Store(true)
-	if rec := q(r); rec.Via != "tokyo" || rec.Error != errRefused.Error() {
+	if rec := q(r); rec.Via != "tokyo" || rec.Error != securedns.ErrRefused.Error() {
 		t.Errorf("an error page: %+v", rec)
 	}
 	r.w.down["tokyo"] = true
@@ -376,12 +377,12 @@ func TestEncryptedLongAnswer(t *testing.T) {
 	}
 	resp := append(opt(0), make([]byte, 1000)...)
 	resp[2] |= 0x80
-	if b := fitDatagram(resp, opt(1232)); len(b) != len(resp) {
+	if b := securedns.FitDatagram(resp, opt(1232)); len(b) != len(resp) {
 		t.Error("cut though it fits")
 	}
 	for _, size := range []uint16{0, 600} {
 		var p dnsmessage.Parser
-		if h, err := p.Start(fitDatagram(resp, opt(size))); err != nil || !h.Truncated || !h.Response || h.ID != 3 {
+		if h, err := p.Start(securedns.FitDatagram(resp, opt(size))); err != nil || !h.Truncated || !h.Response || h.ID != 3 {
 			t.Errorf("%d: %+v %v", size, h, err)
 		}
 	}
