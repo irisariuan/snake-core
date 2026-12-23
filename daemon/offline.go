@@ -29,7 +29,11 @@ type Offline struct {
 
 // NewOffline checks that the configuration at path can be read. log is
 // what it shows as the log.
-func NewOffline(path string, log *Log) (*Offline, error) {
+//
+// Rules that do not compile are no reason to refuse it: the person needs
+// it to change them.
+func NewOffline(path string, log *Log) (_ *Offline, err error) {
+	defer caught(log.Logf, "reading the settings", &err)
 	if _, err := config.Load(path); err != nil {
 		return nil, err
 	}
@@ -52,7 +56,7 @@ func (o *Offline) Config() *config.Config {
 
 // SetConfig validates and saves a configuration.
 func (o *Offline) SetConfig(cfg *config.Config) error {
-	if err := cfg.Validate(); err != nil {
+	if err := check(cfg, o.asn.prefixes, o.log.Logf); err != nil {
 		return err
 	}
 	o.mu.Lock()
@@ -69,8 +73,22 @@ func (o *Offline) Status() Status {
 		s.Tunnels = append(s.Tunnels, TunnelStatus{ID: t.ID, Name: t.Name, Type: t.Type})
 	}
 	s.RouterPolicies = readDirectStore(o.path + passesFile).offeredBy(cfg)
-	s.Unsupported = decide.New(cfg, o.asn.prefixes).Unsupported
+	s.Unsupported = o.unsupported(cfg)
 	return s
+}
+
+// unsupported is what the rules say this device does not apply. Rules that
+// do not compile do not take the status with them: the app needs it to
+// show and change them.
+func (o *Offline) unsupported(cfg *config.Config) (out []string) {
+	var err error
+	defer func() {
+		if err != nil {
+			out = []string{err.Error()}
+		}
+	}()
+	defer caught(o.log.Logf, "reading the rules", &err)
+	return compile(cfg, o.asn.prefixes).Unsupported
 }
 
 // CheckHome cannot look at the network while nothing is routed.

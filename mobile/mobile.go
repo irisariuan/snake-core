@@ -145,7 +145,9 @@ func (c *Core) Running() bool {
 // start routes through sys until Stop. The core owns sys's device.
 // started (may be nil) runs once routing began, still under the lock
 // that Stop takes, so a Stop cannot come between the start and it.
-func (c *Core) start(sys platform.System, started func()) error {
+//
+// A panic fails the start, as any error does: the app's process goes on.
+func (c *Core) start(sys platform.System, started func()) (err error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.d != nil {
@@ -154,6 +156,22 @@ func (c *Core) start(sys platform.System, started func()) error {
 		sys.Device().Close()
 		return errors.New("already routing")
 	}
+	defer func() {
+		if recover() == nil {
+			return
+		}
+		c.log.Logf("the start failed, a mistake in Snake: %s", daemon.Panicked())
+		if d, stop := c.d, c.stop; d != nil {
+			c.d, c.stop = nil, nil
+			c.dropFlow()
+			stop()
+			d.Close()
+		} else {
+			sys.Close()
+			sys.Device().Close()
+		}
+		err = daemon.ErrMistake
+	}()
 	d, err := daemon.StartLog(c.path, sys, c.log)
 	if err != nil {
 		sys.Close()

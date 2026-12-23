@@ -28,7 +28,7 @@ func (d *Daemon) directResolver() *net.Resolver {
 	return &net.Resolver{
 		PreferGo: true,
 		Dial: func(ctx context.Context, network, address string) (c net.Conn, err error) {
-			defer d.caught("looking up a server", &err) // the resolver's own goroutine
+			defer caught(d.logf, "looking up a server", &err) // the resolver's own goroutine
 			ap, err := netip.ParseAddrPort(address)
 			if err != nil {
 				return nil, err
