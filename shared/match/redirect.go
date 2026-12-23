@@ -25,6 +25,11 @@ import (
 // redirect comes before session:, if:, route: and include rules. Only the
 // name the program asked for counts, not what it is an alias of. Where a
 // redirect leads is not looked at again, so a;to:b with b;to:a swaps the two.
+//
+//	redirect[mode=browser]:old.example.com;to:new.example.com
+//
+// sends the browser there instead: it is told that the page is at the new
+// name and shows that. mode=connect is the default, as above.
 
 // RedirectPrefix marks a rule that leads connections elsewhere.
 const RedirectPrefix = "redirect:"
@@ -105,14 +110,55 @@ func stripRedirect(s string) string {
 	return s
 }
 
+// redirectOptions is the [...] of a redirect: rule, browser what it says:
+// mode=browser.
+func redirectOptions(s string) (browser bool, err error) {
+	s = strings.TrimSpace(s[len("redirect"):])
+	if strings.HasPrefix(s, ":") {
+		return false, nil
+	}
+	opts, rest, ok := strings.Cut(s[1:], "]")
+	if !ok || !strings.HasPrefix(strings.TrimSpace(rest), ":") {
+		return false, errors.New("write the option as in " + browserExample)
+	}
+	seen := false
+	for _, o := range strings.FieldsFunc(opts, func(c rune) bool { return c == ';' || c == ',' }) {
+		k, v, _ := strings.Cut(o, "=")
+		v = strings.ToLower(strings.TrimSpace(v))
+		switch {
+		case !strings.EqualFold(strings.TrimSpace(k), "mode"):
+			return false, fmt.Errorf("redirect: takes the option mode= only, not %q", strings.TrimSpace(o))
+		case v != "connect" && v != "browser":
+			return false, fmt.Errorf("mode must be connect or browser, not %q", v)
+		case seen:
+			return false, errors.New("mode= stands there twice")
+		}
+		seen, browser = true, v == "browser"
+	}
+	if !seen {
+		return false, errors.New("write the option as in " + browserExample)
+	}
+	return browser, nil
+}
+
+const (
+	browserPrefix  = "redirect[mode=browser]:"
+	browserExample = browserPrefix + "old.example.com;to:new.example.com"
+)
+
 func normalizeRedirect(s string) string {
 	s = stripRedirect(s)
 	neg := ""
 	if strings.HasPrefix(s, "!") {
 		neg, s = "!", strings.TrimSpace(s[1:])
 	}
-	if !strings.HasPrefix(strings.TrimSpace(s[len("redirect"):]), ":") {
-		return neg + s // options: parseRedirect says there are none
+	browser, err := redirectOptions(s)
+	if err != nil {
+		return neg + s // parseRedirect says what is wrong
+	}
+	prefix := RedirectPrefix
+	if browser {
+		prefix = browserPrefix
 	}
 	from, to, ok := CutRedirect(s)
 	if p, err := parseNet(from); err == nil {
@@ -121,22 +167,24 @@ func normalizeRedirect(s string) string {
 		from = Normalize(from)
 	}
 	if !ok {
-		return neg + RedirectPrefix + from
+		return neg + prefix + from
 	}
 	if a, err := parseAddr(to); err == nil {
 		to = a.String()
 	} else {
 		to = strings.TrimSuffix(strings.ToLower(to), ".")
 	}
-	return neg + RedirectPrefix + from + ";to:" + to
+	return neg + prefix + from + ";to:" + to
 }
 
 func parseRedirect(s string) (Pattern, error) {
 	p := Pattern{Raw: s}
 	const example = "redirect:old.example.com;to:new.example.com"
-	if !strings.HasPrefix(s, RedirectPrefix) {
-		return p, errors.New("redirect: takes no options, as in " + example)
+	browser, err := redirectOptions(s)
+	if err != nil {
+		return p, err
 	}
+	p.Browser = browser
 	from, to, ok := CutRedirect(s)
 	switch {
 	case !ok || to == "":
@@ -180,7 +228,7 @@ func parseRedirect(s string) (Pattern, error) {
 	if q.Kind == Exact && q.Value == to {
 		return p, errors.New("the redirect leads to where it starts")
 	}
-	q.Raw, q.To = s, to
+	q.Raw, q.To, q.Browser = s, to, browser
 	return q, nil
 }
 
@@ -284,7 +332,8 @@ func (s *Set) HasRedirects() bool { return s != nil && len(s.Redirects) > 0 }
 
 // Redirect returns the first redirect: rule for a connection to addr by name
 // (either may be missing). One for the name comes before one for the address.
-// Exclusions and drop: rules are the caller's to ask first.
+// Exclusions and drop: rules are the caller's to ask first. One that sends the
+// browser on is not for where it sends it: the browser would never arrive.
 func (s *Set) Redirect(name string, addr netip.Addr) (Pattern, bool) {
 	if !s.HasRedirects() {
 		return Pattern{}, false
@@ -292,11 +341,18 @@ func (s *Set) Redirect(name string, addr netip.Addr) (Pattern, bool) {
 	s.once.Do(s.build)
 	if name != "" {
 		if i := s.red.names.first(name); i >= 0 {
-			return s.Redirects[s.red.at[i]], true
+			for _, at := range s.red.at[i:] {
+				if p := s.Redirects[at]; p.Match(name) && !(p.Browser && p.To == name) {
+					return p, true
+				}
+			}
 		}
 	}
 	if addr = addr.Unmap(); addr.IsValid() {
-		if i := slices.IndexFunc(s.red.nets, func(n redirectNet) bool { return n.Contains(addr) }); i >= 0 {
+		if i := slices.IndexFunc(s.red.nets, func(n redirectNet) bool {
+			p := &s.Redirects[n.at]
+			return n.Contains(addr) && !(p.Browser && (p.To == addr.String() || p.To == name))
+		}); i >= 0 {
 			return s.Redirects[s.red.nets[i].at], true
 		}
 	}

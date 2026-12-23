@@ -100,6 +100,9 @@ type Verdict struct {
 	// Redirect is the name or address to connect to instead (redirect:
 	// rules); the lookup of its name goes the way of the policy's others.
 	Redirect string `json:"redirect,omitempty"`
+	// SendTo is where the browser is sent instead (redirect[mode=browser]:
+	// rules): this device answers, and nothing goes out.
+	SendTo string `json:"send_to,omitempty"`
 	// DNSServer is the resolver to ask through the tunnel (the
 	// policy's leak protection), when set.
 	DNSServer string `json:"dns_server,omitempty"`
@@ -519,6 +522,9 @@ func matchDests(policy int, ds []*dest, f Flow) (rule string, what found, arg st
 				continue
 			}
 			if p, ok := d.set.Redirect(name, f.Dst); ok {
+				if p.Browser {
+					return d.prefix + p.Raw, foundRoute, sendArg + p.To
+				}
 				return d.prefix + p.Raw, foundRoute, p.To
 			}
 		}
@@ -538,6 +544,9 @@ func matchDests(policy int, ds []*dest, f Flow) (rule string, what found, arg st
 	}
 	return "", foundNone, ""
 }
+
+// sendArg stands before where a redirect: rule sends the browser, in arg.
+const sendArg = "browser:"
 
 // excludes: an exclusion has one of the names.
 func excludes(ds []*dest, names []string) bool {
@@ -719,7 +728,11 @@ func (e *Engine) decide(f Flow, wide *string) Verdict {
 			}
 			v.Blocked = blocked != nil
 			if v.Action != config.ActionBlock && !v.Blocked {
-				v.Redirect = arg
+				if to, ok := strings.CutPrefix(arg, sendArg); ok {
+					v.SendTo = to
+				} else {
+					v.Redirect = arg
+				}
 			}
 			return v
 		}

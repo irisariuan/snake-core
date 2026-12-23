@@ -272,6 +272,7 @@ func TestRecordWay(t *testing.T) {
 		want string
 	}{
 		{engine.Record{Via: "wg", Verdict: decide.Verdict{Action: config.ActionTunnel, Matched: true, Policy: 1}}, "Connected to tunnel “Home WG”"},
+		{engine.Record{Via: "block", Sent: true, Verdict: decide.Verdict{Action: config.ActionTunnel, Matched: true, Policy: 1, SendTo: "b.example"}}, "The browser was sent to b.example"},
 		{engine.Record{Via: "block", NoQUIC: true, Verdict: decide.Verdict{Action: config.ActionTunnel, Matched: true, Policy: 1}}, "Blocked: QUIC, so that the app takes TCP, which can be intercepted"},
 		{engine.Record{Via: "direct", Elsewhere: true, Verdict: decide.Verdict{Action: config.ActionTunnel, Matched: true, Policy: 1, Country: "JP"}}, "Not tunnelled: no tunnel comes out in JP"},
 		{engine.Record{Via: "router:Snakey Tunnel", Verdict: decide.Verdict{Action: config.ActionRouter, Matched: true, Place: "Home"}}, "Connected through router “Home” to “Snakey Tunnel”"},

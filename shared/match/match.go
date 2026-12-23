@@ -82,10 +82,12 @@ type Pattern struct {
 	// used for pre-resolving.
 	Base string `json:"base,omitempty"`
 	// To is where a redirect: rule leads: a name or an address.
-	To   string `json:"to,omitempty"`
-	re   *regexp.Regexp
-	expr *Expr // of an Expression
-	cut  bool  // see cutToStars
+	To string `json:"to,omitempty"`
+	// Browser: the browser is sent to To, instead of the connection.
+	Browser bool `json:"browser,omitempty"`
+	re      *regexp.Regexp
+	expr    *Expr // of an Expression
+	cut     bool  // see cutToStars
 }
 
 var labelRe = regexp.MustCompile(`^([a-z0-9_]([a-z0-9_\-]{0,61}[a-z0-9_])?)$`)

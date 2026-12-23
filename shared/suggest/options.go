@@ -44,6 +44,10 @@ var ruleOptions = []option{
 		{Text: "true", Detail: "when an app uses an address it never looked up", Kind: "value"},
 		{Text: "false", Detail: "only names that were looked up (the default)", Kind: "value"},
 	}},
+	{"mode", "what redirect: does", []Item{
+		{Text: "connect", Detail: "connect to the other server, unseen by the app (the default)", Kind: "value"},
+		{Text: "browser", Detail: "tell the browser to go there", Kind: "value"},
+	}},
 	{"share", "who else the rule holds for", []Item{
 		// Devices and groups work on routers only: Rule.Share.
 		{Text: "global", Detail: "every device of the policy", Kind: "value"},
@@ -52,7 +56,7 @@ var ruleOptions = []option{
 
 // optionRule is a rule whose options are being typed.
 type optionRule struct {
-	word   string                 // drop, route or session
+	word   string                 // drop, route, session or redirect
 	branch bool                   // an action of an if: rule
 	target string                 // what the rule is about, as far as it matters
 	app    func(rule string) bool // Rule.App
@@ -103,7 +107,7 @@ func optionStart(p string, base int) (at int, word string, ok bool) {
 	if i < base || strings.Contains(p[i:], "]") || strings.Contains(p[:i], " #") {
 		return 0, "", false
 	}
-	for _, w := range []string{"drop", "route", "session"} {
+	for _, w := range []string{"drop", "route", "session", "redirect"} {
 		n := i - len(w)
 		if n >= base && strings.EqualFold(p[n:i], w) && (n == base || strings.IndexByte(":; \t", p[n-1]) >= 0) {
 			return i + 1, w, true
@@ -122,6 +126,9 @@ func (s Rule) optionItems(word, before, typed, after string) (items []Item, from
 	for _, w := range []string{"then:", "else:", "finally:"} {
 		r.branch = r.branch || strings.HasSuffix(before, w)
 	}
+	if word == "redirect" {
+		r.target = "example.com;to:www.example.com"
+	}
 	if before != "" && (s.App != nil || !r.branch) {
 		return nil, 0
 	}
@@ -133,6 +140,7 @@ func (s Rule) optionItems(word, before, typed, after string) (items []Item, from
 		}
 		tail = strings.ToLower(strings.TrimSpace(strings.TrimPrefix(tail, ":")))
 		switch {
+		case word == "redirect":
 		case strings.HasPrefix(tail, "asn:"):
 			r.target = "asn:1"
 		case strings.HasPrefix(tail, "cidr:"), strings.HasPrefix(tail, "ip:"):
