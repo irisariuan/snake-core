@@ -92,19 +92,20 @@ func (d *Daemon) Path(ctx context.Context, policy int) (Path, error) {
 		if offline {
 			break
 		}
-		if st, ok := tun.(snakeyTunnel); ok && st.fast != nil && st.fast.current() != nil {
-			// Away, through the tunnel to the router, which has gone
-			// past it.
-			t, _ := cfg.Tunnel(way.Tunnel)
-			out.Hops = d.tunnelPath(ctx, t, tun)
-			break
-		}
 		p = cfg.Effective(p)
 		key, away := at, false
 		if pl := cfg.PlaceOf(p, at); pl.Action == config.ActionVia {
 			key, away = pl.Via, true
 		}
 		pl := cfg.PlaceOf(p, key)
+		straight, _, _ := raced(ds, key, pl.RouterPolicy, pl.RouterTunnel, away)
+		if st, ok := tun.(snakeyTunnel); ok && !straight && st.fast != nil && st.fast.current() != nil {
+			// Away, through the tunnel to the router, which has gone
+			// past it.
+			t, _ := cfg.Tunnel(way.Tunnel)
+			out.Hops = d.tunnelPath(ctx, t, tun)
+			break
+		}
 		saved, _ := cfg.SavedRouter(key)
 		if pl.Action != config.PlaceRouterPolicy {
 			out.Hops = []PathHop{{Kind: "router", Name: shownName(saved.Name, "router"), State: HopPassed,
@@ -264,6 +265,9 @@ func (d *Daemon) tunnelPath(ctx context.Context, t config.Tunnel, tun running) [
 	<-done
 	if st.fast == nil {
 		own.at = -1
+	}
+	if len(servers) == 0 && own.at >= 0 {
+		return []PathHop{{Kind: "server", Name: name, State: HopSkipped, MS: rtt, Protocol: st.Protocol()}, straightHop("", own)}
 	}
 	if len(servers) == 0 {
 		return []PathHop{{Kind: "server", Name: name, State: HopPassed, MS: rtt, Protocol: st.Protocol(),

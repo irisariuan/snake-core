@@ -325,6 +325,7 @@ func (p *directPath) setOffline(off bool) {
 func (p *directPath) moved() {
 	p.mu.Lock()
 	p.anew, p.hops = p.fell, maxHops
+	p.moves++
 	t := p.tun
 	p.mu.Unlock()
 	if t != nil {

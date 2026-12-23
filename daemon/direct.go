@@ -393,6 +393,7 @@ type directPath struct {
 	// hops was lowered. anew: the network changed since, so the next
 	// session needs a new pass, for the last server again (moved).
 	fell, anew bool
+	moves      int // how often the network changed (moved)
 	tried      time.Time // when a pass was asked for last
 	slow       time.Time // until then new connections go the other way
 	done       chan struct{}
@@ -633,6 +634,7 @@ func (p *directPath) once(ctx context.Context) (up bool, err error) {
 	p.set("asking", nil)
 	p.mu.Lock()
 	p.tried, p.anew = time.Now(), false
+	moves := p.moves
 	p.mu.Unlock()
 	pass, err := s.ask(ctx, id, hops)
 	if err != nil {
@@ -698,8 +700,8 @@ func (p *directPath) once(ctx context.Context) (up bool, err error) {
 	// last one again.
 	switch {
 	case err == nil:
-		p.hops = maxHops
-	case p.idle || p.anew: // for want of a network, or on the one before
+		p.hops, p.fell = maxHops, p.fell && hops < maxHops
+	case p.idle || p.moves != moves: // for want of a network, or on the one before
 		p.hops, p.fell = maxHops, false
 	case skips > 0 && (s.own == nil || skips > 1):
 		p.hops, p.fell = skips-1, true
@@ -709,6 +711,10 @@ func (p *directPath) once(ctx context.Context) (up bool, err error) {
 	p.mu.Unlock()
 	if err != nil {
 		return false, err
+	}
+	if p.isAnew() { // it is with a server in the middle, and there is a new network to try
+		tun.Close()
+		return true, nil
 	}
 	use := func(t *snakey.Tunnel) {
 		p.mu.Lock()
