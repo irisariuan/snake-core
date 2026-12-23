@@ -149,3 +149,21 @@ func TestGluedNames(t *testing.T) {
 		t.Errorf("warnings of a right rule: %+v", r.Warnings)
 	}
 }
+
+// The end of a comment (*/) and the "*" at its left edge are no rule for every
+// name. A "*" on its own is, and saved rules still load.
+func TestCommentStars(t *testing.T) {
+	r := Parse("/*\n * Title\n *\n */\na.example\n**/\n!*/\ndrop:*/\ndrop[ttl=5m]:*/ x", true)
+	if len(r.File.Domains) != 1 || r.File.Domains[0] != "a.example" {
+		t.Errorf("%q", r.File.Domains)
+	}
+	if r := Parse("*/", false); len(r.Errors) != 1 || r.Errors[0].Message != match.ErrCommentEnd {
+		t.Errorf("typed: %+v", r)
+	}
+	if r := Parse("/*.js\na.example\n*\ndrop:*\nsession:**\n*.b.example", true); len(r.File.Domains) != 5 {
+		t.Errorf("rules on purpose: %+v", r)
+	}
+	if _, errs := match.Compile([]string{"*/"}); len(errs) != 0 {
+		t.Errorf("a saved rule no longer loads: %v", errs)
+	}
+}

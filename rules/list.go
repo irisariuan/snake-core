@@ -143,6 +143,7 @@ type listReader struct {
 	// patterns counts the rules left out for what they cost.
 	patterns int
 	closes   []int // see closing
+	star     match.CommentStar
 }
 
 func (r *listReader) leave(i int, text, why string) {
@@ -157,6 +158,10 @@ func (r *listReader) leave(i int, text, why string) {
 func (r *listReader) line(lines []string, i int) int {
 	t := strings.TrimSpace(lines[i])
 	if t == "" {
+		return 1
+	}
+	if r.star.Is(t) {
+		r.leave(i, t, match.ErrCommentEnd)
 		return 1
 	}
 	// refused is how many lines go with a rule that is left out: of an if:

@@ -414,3 +414,14 @@ func TestListPatterns(t *testing.T) {
 		t.Errorf("a long rule: %+v %v", r, err)
 	}
 }
+
+// A script or style sheet in place of a list brings no rule for every name.
+func TestReadListCommentStars(t *testing.T) {
+	got, err := ReadList("/**\n * a.example\n *\n */\nb.example\nc.example\nd.example\ne.example\nf.example\n**/\n")
+	if err != nil || len(got.List.Domains) != 5 || got.LeftOutCount != 5 {
+		t.Errorf("%v %+v", err, got)
+	}
+	if got, err := ReadList("*\n!a.example"); err != nil || len(got.List.Domains) != 2 {
+		t.Errorf("%v %+v", err, got)
+	}
+}

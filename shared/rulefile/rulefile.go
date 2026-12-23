@@ -72,6 +72,7 @@ func Parse(text string, convert bool) Result {
 	r.File.ASNs = []int{}
 	r.File.CIDRs = []string{}
 	seenASN := map[int]bool{}
+	var star match.CommentStar
 	text = strings.TrimPrefix(text, "\uFEFF")
 	// Multi-line route: rules are one entry (their lines joined with "\n").
 	for _, lg := range match.Group(strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n")) {
@@ -102,6 +103,10 @@ func Parse(text string, convert bool) Result {
 			continue
 		}
 		issue := func(msg string) Issue { return Issue{Line: n, Text: raw, Message: msg} }
+		if star.Is(line) && convert {
+			r.Errors = append(r.Errors, issue(match.ErrCommentEnd))
+			continue
+		}
 		switch {
 		case strings.HasPrefix(line, "#"):
 			if line != Header {

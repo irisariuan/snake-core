@@ -81,6 +81,8 @@ type Pattern struct {
 	Base string `json:"base,omitempty"`
 	re   *regexp.Regexp
 	expr *Expr // of an Expression
+	// commentEnd: written as */ (see Mistake).
+	commentEnd bool
 }
 
 var labelRe = regexp.MustCompile(`^([a-z0-9_]([a-z0-9_\-]{0,61}[a-z0-9_])?)$`)
@@ -183,8 +185,31 @@ func Normalize(s string) string {
 	return neg + prefix + s
 }
 
+// commentEnd is a "*" that is the end of a comment (*/, **/), as in the head
+// of a script or style sheet that was read as a list.
+var commentEnd = regexp.MustCompile(`(?i)^!?\s*(?:(?:drop|session)(?:\[[^\]]*\])?:\s*)?\*+/`)
+
+// CommentStar finds the lines that are only the "*" at the left edge of a
+// comment, between /* and */: read as a rule it would be every name. It is
+// called with each line in turn; the zero value is ready.
+type CommentStar struct{ open bool }
+
+// Is reports whether this line is such a "*".
+func (c *CommentStar) Is(line string) bool {
+	line = strings.TrimSpace(line)
+	edge := line == "*" || strings.HasPrefix(line, "* ")
+	c.open = strings.HasPrefix(line, "/*") && !strings.Contains(line, "*/") || c.open && edge
+	return c.open && line == "*"
+}
+
 // Parse parses one rule.
 func Parse(raw string) (Pattern, error) {
+	p, err := parse(raw)
+	p.commentEnd = err == nil && strings.Contains(raw, "*/") && commentEnd.MatchString(StripComment(raw))
+	return p, err
+}
+
+func parse(raw string) (Pattern, error) {
 	s := Normalize(raw)
 	p := Pattern{Raw: s}
 	if s == "" {
@@ -276,10 +301,14 @@ func Parse(raw string) (Pattern, error) {
 	return p, nil
 }
 
-// Mistake says what is wrong with a rule that parses but matches no name:
-// a wildcard with something no name has, as in "*.a.com, *.b.com" ("": nothing
-// is). Parse takes such rules because saved ones must still load.
+// Mistake says what is wrong with a rule that parses ("": nothing is): a
+// wildcard with something no name has, as in "*.a.com, *.b.com", which matches
+// no name, or the end of a comment, which matches all. Parse takes such rules
+// because saved ones must still load.
 func (p Pattern) Mistake() string {
+	if p.commentEnd {
+		return ErrCommentEnd
+	}
 	if p.Kind != Glob || !strings.ContainsAny(p.Value, ",;() \t") {
 		return ""
 	}
@@ -288,6 +317,9 @@ func (p Pattern) Mistake() string {
 	}
 	return fmt.Sprintf("%q is not a rule", p.Raw)
 }
+
+// ErrCommentEnd is said of the parts of a comment that read as a "*".
+const ErrCommentEnd = "this is part of a comment, not a rule (a rule for every name is written *)"
 
 const errSeveral = "several names need or:, as in drop:or:(a.com, b.com)"
 
