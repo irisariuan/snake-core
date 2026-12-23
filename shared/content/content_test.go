@@ -273,7 +273,8 @@ func (r inParts) Read(p []byte) (int, error) { return r.r.Read(p[:min(len(p), r.
 // only a block rule reads keeps its bytes and its headers.
 func TestBlockRuleOnStream(t *testing.T) {
 	h := http.Header{"Content-Type": {"text/event-stream"}}
-	p := NewPlan(compile(t, []Rule{rule(Download, Body, "Classified", Block, "", false)}), h, false, nil, func(*Rule) {})
+	p := NewPlan(compile(t, []Rule{rule(Download, Body, "o[a-z]e", "record", "", true), rule(Download, Body, "Classified", Block, "", false),
+		rule(Download, Body, "c[a-z]*i", "record", "", true)}), h, false, nil, func(*Rule) {})
 	if p.Edits || p.Replaces {
 		t.Fatalf("%+v", p)
 	}
@@ -412,23 +413,27 @@ type endsWith struct{ err error }
 
 func (e endsWith) Read([]byte) (int, error) { return 0, e.err }
 
-func TestAskAndHeaders(t *testing.T) {
-	ask := func(action string) http.Header {
-		h := http.Header{"Range": {"bytes=5-"}, "If-None-Match": {"x"}, "Accept-Encoding": {"gzip"}}
-		Ask(compile(t, []Rule{rule(Download, Body, "x", action, "", false)}), h)
-		return h
+func TestAsk(t *testing.T) {
+	ask := func(action, method string, more ...string) string {
+		req, _ := http.NewRequest(method, "https://a.example/", nil)
+		req.Header = http.Header{"If-None-Match": {"x"}, "Accept-Encoding": {"gzip"}}
+		for i := 0; i < len(more); i += 2 {
+			req.Header.Set(more[i], more[i+1])
+		}
+		Ask(compile(t, []Rule{rule(Download, Body, "x", action, "", false)}), req)
+		return strings.Join(HeaderLines(req.Header), "; ")
 	}
-	h := http.Header{"Range": {"bytes=0-5,7-9"}, "If-Range": {"x"}}
-	if Ask(compile(t, []Rule{rule(Download, Body, "x", Block, "", false)}), h); len(h) != 0 {
-		t.Error("several parts", h)
-	}
-	if h := ask("record"); len(h) != 3 || h.Get("Accept-Encoding") != "gzip" {
-		t.Error("record", h)
-	}
-	if h := ask(Replace); len(h) != 1 {
-		t.Error("replace", h)
-	}
-	if h := ask(Block); len(h) != 3 || h.Get("Accept-Encoding") != "identity" {
-		t.Error("block", h)
+	for _, c := range [][2]string{
+		{ask("record", "GET", "Range", "bytes=5-"), "accept-encoding: gzip; if-none-match: x; range: bytes=5-"},
+		{ask(Block, "GET"), "accept-encoding: gzip; if-none-match: x"},
+		{ask(Block, "GET", "Range", "bytes=5-"), "accept-encoding: identity; if-none-match: x; range: bytes=5-"},
+		{ask(Block, "GET", "Range", "bytes=0-5,7-9", "If-Range", "y"), "accept-encoding: gzip; if-none-match: x"},
+		{ask(Replace, "GET", "Range", "bytes=5-"), "accept-encoding: identity; range: bytes=5-"},
+		{ask(Replace, "PUT"), "accept-encoding: gzip; if-none-match: x"},
+		{ask(Replace, "GET", "Sec-Fetch-Dest", "image"), "accept-encoding: gzip; if-none-match: x; sec-fetch-dest: image"},
+	} {
+		if c[0] != c[1] {
+			t.Errorf("%s, want %s", c[0], c[1])
+		}
 	}
 }

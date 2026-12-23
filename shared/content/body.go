@@ -278,22 +278,32 @@ func (p *Plan) Headers(h http.Header) {
 
 // Ask changes the headers of a request so that the picked rules for the
 // body of its answer can apply.
-func Ask(rules []*Rule, h http.Header) {
+func Ask(rules []*Rule, req *http.Request) {
+	if req.Method != http.MethodGet {
+		return // in others, conditions guard what is stored at the site
+	}
+	h := req.Header
+	switch h.Get("Sec-Fetch-Dest") {
+	case "audio", "font", "image", "video":
+		return // no text
+	}
 	for _, r := range rules {
-		switch r.Action {
-		case Replace:
-			// The answer is to come whole, to be changed, not from what the
-			// app keeps of an earlier one.
-			for _, k := range []string{"If-None-Match", "If-Modified-Since", "If-Range", "Range"} {
-				h.Del(k)
-			}
-		case Block:
-			if v := h.Get("Range"); strings.Contains(v, ",") { // several parts come as one body that is no text
-				h.Del("Range")
-				h.Del("If-Range")
-			} else if v != "" { // a part of a compressed body cannot be read
-				h.Set("Accept-Encoding", "identity")
-			}
+		if r.Action != Replace && r.Action != Block {
+			continue
+		}
+		// A part of a compressed body cannot be read, and several parts come
+		// as one body that is no text. (One part is left: it may be of a
+		// video, and players insist on parts.)
+		if v := h.Get("Range"); strings.Contains(v, ",") {
+			h.Del("Range")
+			h.Del("If-Range")
+		} else if v != "" {
+			h.Set("Accept-Encoding", "identity")
+		}
+		if r.Action == Replace {
+			// Not what the app keeps of an earlier answer.
+			h.Del("If-None-Match")
+			h.Del("If-Modified-Since")
 		}
 	}
 }
