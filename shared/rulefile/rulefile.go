@@ -64,6 +64,9 @@ var (
 	dnsmasqRe = regexp.MustCompile(`^(server|ipset|nftset|address|local)=/(.+)/`)
 )
 
+// ErrRedirect is said of a redirect: rule in an imported list.
+const ErrRedirect = "a list from elsewhere cannot redirect sites: write the rule in the policy itself"
+
 // Parse reads rule-file text. With convert, foreign list formats are
 // translated; otherwise they are reported as errors.
 func Parse(text string, convert bool) Result {
@@ -144,6 +147,10 @@ func Parse(text string, convert bool) Result {
 				continue
 			}
 			r.File.CIDRs = append(r.File.CIDRs, v)
+		case convert && match.IsRedirect(line):
+			// Whoever keeps the list could send any site's visitors to a
+			// server of their own.
+			r.Errors = append(r.Errors, issue(ErrRedirect))
 		case convert && match.OpensDrop(line) && !match.IsDropExpr(line):
 			// Not a comment or a ~word: the names below it are its own.
 			r.Errors = append(r.Errors, issue("several names need or:, as in drop:or:(a.com, b.com)"))
@@ -159,6 +166,8 @@ func Parse(text string, convert bool) Result {
 					for _, d := range conv {
 						if strings.Trim(d, "*?.") == "" {
 							r.Errors = append(r.Errors, issue(match.ErrStars))
+						} else if match.IsRedirect(d) {
+							r.Errors = append(r.Errors, issue(ErrRedirect))
 						} else if p, err := match.Parse(d); err == nil && p.Mistake() != "" {
 							r.Errors = append(r.Errors, issue(p.Mistake()))
 						} else if err == nil {

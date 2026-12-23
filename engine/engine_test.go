@@ -36,6 +36,7 @@ type world struct {
 	dnsVia map[string][]string
 	// secure, if set, is the far side of connections to port 443.
 	secure func(via string) net.Conn
+	cut    bool // answers over UDP do not fit
 }
 
 func (w *world) serve(via, network string, dst netip.AddrPort) net.Conn {
@@ -56,6 +57,12 @@ func (w *world) serve(via, network string, dst netip.AddrPort) net.Conn {
 				w.askedAt = append(w.askedAt, via+" "+dst.Addr().String())
 				w.mu.Unlock()
 				if resp := w.answer(via, buf[:n]); resp != nil {
+					if w.cut { // only the header and the question, marked as cut off
+						var m dnsmessage.Message
+						m.Unpack(resp)
+						m.Truncated, m.Answers = true, nil
+						resp, _ = m.Pack()
+					}
 					b.Write(resp)
 				}
 			}

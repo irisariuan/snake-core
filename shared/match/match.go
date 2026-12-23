@@ -24,6 +24,8 @@
 //	                     session:); the addresses are not added to the
 //	                     policy's sets. Beats include rules; drop: and !
 //	                     beat it. Options: session[ttl=10m;onlookup=1]:
+//	redirect:X;to:Y      connect to Y (a name or an address) instead of X (a
+//	                     domain rule, an address or a range), see redirect.go
 //	if:C;then:route:E    conditional rules (then:/else:/finally:), see route.go
 //
 // Names are compared lowercase without the trailing dot. With CNAME following
@@ -79,6 +81,8 @@ type Pattern struct {
 	// can be derived). It steers DNS resolution through the tunnel and is
 	// used for pre-resolving.
 	Base string `json:"base,omitempty"`
+	// To is where a redirect: rule leads: a name or an address.
+	To   string `json:"to,omitempty"`
 	re   *regexp.Regexp
 	expr *Expr // of an Expression
 	cut  bool  // see cutToStars
@@ -121,6 +125,9 @@ func Normalize(s string) string {
 	}
 	if IsDropExpr(s) {
 		return normalizeDropExpr(s)
+	}
+	if IsRedirect(s) {
+		return normalizeRedirect(s)
 	}
 	s = StripComment(s)
 	if s == "" {
@@ -239,6 +246,12 @@ func parse(raw string) (Pattern, error) {
 	if strings.HasPrefix(s, "!") {
 		p.Negate = true
 		s = s[1:]
+	}
+	if IsRedirect(s) {
+		if p.Negate {
+			return p, fmt.Errorf("! and redirect: cannot be combined; write !name to exempt a name")
+		}
+		return parseRedirect(s)
 	}
 	if strings.HasPrefix(s, DropPrefix) || strings.HasPrefix(s, "drop[") {
 		if p.Negate {
@@ -412,7 +425,7 @@ func parseDrop(s string) (Pattern, error) {
 			}
 			return p, err
 		}
-		if q.Negate || q.Drop || q.Session {
+		if q.Negate || q.Drop || q.Session || q.To != "" {
 			return p, fmt.Errorf("drop: must be followed by a domain rule, asn: or cidr:")
 		}
 		q.Raw, q.Drop = s, true
@@ -436,7 +449,7 @@ func parseSession(s string) (Pattern, error) {
 	if err != nil {
 		return p, err
 	}
-	if q.Negate || q.Drop || q.Session || q.Kind == ASN || q.Kind == CIDR {
+	if q.Negate || q.Drop || q.Session || q.To != "" || q.Kind == ASN || q.Kind == CIDR {
 		return p, fmt.Errorf("session: must be followed by a domain rule (a session starts with a DNS lookup)")
 	}
 	if o.Permanent() {
@@ -560,6 +573,8 @@ type Set struct {
 	Drop               []Pattern // drop: domain rules
 	Session            []Pattern // session: domain rules
 	Routes             []*Route  // if:...;then:... and route: rules
+	Redirects          []Pattern // redirect:...;to:... rules
+	red                redirects
 	// Steps are the rules that start route or drop sessions (if:/route:
 	// rules and drop[...]: rules), in the order written: a lookup
 	// matching several applies them all, top to bottom.
@@ -606,6 +621,8 @@ func Compile(rules []string) (*Set, []LineError) {
 		switch {
 		case p.Negate:
 			s.Exclude = append(s.Exclude, p)
+		case p.To != "":
+			s.Redirects = append(s.Redirects, p)
 		case p.Kind == ASN:
 			n, _ := strconv.Atoi(p.Value)
 			s.DropASNs = append(s.DropASNs, n)
@@ -878,11 +895,14 @@ func (s *Set) build() {
 		}
 	}
 	s.dns = newIndex(dns)
+	s.red = newRedirects(s.Redirects)
 	s.inc, s.exc, s.drp, s.ses = newIndex(s.Include), newIndex(s.Exclude), newIndex(s.plainDrop), newIndex(s.Session)
 }
 
-// Empty reports whether the set has no include rules (session: rules count).
-func (s *Set) Empty() bool { return s == nil || len(s.Include)+len(s.Session)+len(s.Routes) == 0 }
+// Empty reports whether the set has no include rules (session: and redirect: rules count).
+func (s *Set) Empty() bool {
+	return s == nil || len(s.Include)+len(s.Session)+len(s.Routes)+len(s.Redirects) == 0
+}
 
 // HasSessions reports whether the set has session: or route: rules.
 func (s *Set) HasSessions() bool { return s != nil && len(s.Session)+len(s.Routes) > 0 }

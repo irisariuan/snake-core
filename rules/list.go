@@ -176,6 +176,10 @@ func (r *listReader) line(lines []string, i int) int {
 		return refused
 	}
 	l := &r.got.List
+	if at, err := config.AppSiteRule(t); match.IsRedirect(t) || config.IsAppSite(t) && err == nil && match.IsRedirect(t[at:]) {
+		r.leave(i, t, rulefile.ErrRedirect)
+		return refused
+	}
 	// What only policies on devices have, the router's reader does not
 	// know: rules for one app, addresses without cidr: and exclusions of
 	// addresses.
