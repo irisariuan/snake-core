@@ -50,8 +50,8 @@ type HomeStatus struct {
 	Marking string `json:"marking,omitempty"`
 	// Missing are names of router policies the configuration uses that
 	// the router does not offer.
-	Missing []string  `json:"missing,omitempty"`
-	Error   string    `json:"error,omitempty"`
+	Missing []string `json:"missing,omitempty"`
+	Error   string   `json:"error,omitempty"`
 	// Checked is when the network was looked at last. It is zero before
 	// the first look on a network: State is then not known yet.
 	Checked time.Time `json:"checked"`
@@ -194,12 +194,17 @@ func (d *Daemon) forgetRouterLocked() {
 // paths. d.mu is held.
 func (d *Daemon) applyHomeLocked(cfg *config.Config) {
 	st, routes, _ := d.homeFor(cfg, d.seen, "")
+	// Until now no router mattered, so none was looked for.
+	looked := d.seen != nil || d.home.State != HomeOff || !cfg.WatchesRouters()
 	if st.State == HomeAt && !d.seen.asked {
 		// A router saved just now: how its policies are reached was
 		// not asked yet. The look that follows does.
 		st, routes = HomeStatus{State: HomeAway, Policies: []router.Policy{}}, nil
+		looked = false
 	}
-	st.Checked = d.home.Checked
+	if looked {
+		st.Checked = d.home.Checked
+	}
 	at := ""
 	if st.State == HomeAt {
 		at = st.Key
