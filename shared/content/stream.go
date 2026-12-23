@@ -107,33 +107,34 @@ type chain struct {
 // newChain builds the stages for rules; sink receives the result.
 func newChain(rules []*Rule, hit func(*Rule), sink func([]byte) error) *chain {
 	// Built from the last stage to the first: each one's output is the
-	// next one's input. eof is passed on by flush.
-	stages := make([]*stage, len(rules))
+	// next one's input.
+	stages := make([]func(p []byte, eof bool) error, len(rules))
+	next := sink
 	for i := len(rules) - 1; i >= 0; i-- {
-		st := &stage{rule: rules[i], hit: hit}
-		if i == len(rules)-1 {
-			st.out = sink
-		} else {
-			next := stages[i+1]
-			st.out = func(p []byte) error { return next.write(p, false) }
+		st := &stage{rule: rules[i], hit: hit, out: next}
+		stages[i] = st.write
+		if a := rules[i].Action; a != Block && a != Replace {
+			// It only counts: nothing waits for it.
+			on := next
+			st.out = func([]byte) error { return nil }
+			stages[i] = func(p []byte, eof bool) error {
+				_ = st.write(p, eof)
+				if len(p) == 0 {
+					return nil
+				}
+				return on(p)
+			}
 		}
-		stages[i] = st
+		write := stages[i]
+		next = func(p []byte) error { return write(p, false) }
 	}
 	return &chain{first: func(p []byte, eof bool) error {
-		if len(stages) == 0 {
-			if len(p) == 0 {
-				return nil
-			}
-			return sink(p)
-		}
-		if err := stages[0].write(p, eof); err != nil {
+		if err := next(p); err != nil || !eof {
 			return err
 		}
-		if eof {
-			for _, st := range stages[1:] {
-				if err := st.write(nil, true); err != nil {
-					return err
-				}
+		for _, write := range stages { // what each one held back goes to the next
+			if err := write(nil, true); err != nil {
+				return err
 			}
 		}
 		return nil
