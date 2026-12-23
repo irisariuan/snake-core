@@ -3,8 +3,10 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
@@ -107,7 +109,7 @@ func TestFollowedPolicies(t *testing.T) {
 	if news.Action != config.ActionBlock || news.OtherRouters.Action != config.ActionBlock || rest.Action != config.ActionBlock {
 		t.Errorf("news %+v\nrest %+v", news, rest)
 	}
-	if !slices.Contains(rest.Domains, "**") || !slices.Contains(rest.CIDRs, "::/0") || rest.AllTraffic {
+	if !rest.AllTraffic || !rest.AllTrafficRules || len(rest.Domains) != 1 {
 		t.Errorf("rest %+v", rest)
 	}
 	// The router's list has another name here, the person's stays.
@@ -200,22 +202,102 @@ func TestFollowedPolicies(t *testing.T) {
 		t.Errorf("new %+v", p)
 	}
 
-	// A copy from before there was a profile does not end following.
-	if got, left := fitted(t, followConfig(), m); len(left) != 1 || len(got.Policies) != 5 || len(got.Profiles) != 1 {
-		t.Errorf("an old copy: %v, %d", names(got), len(left))
+	// A copy from before there was a profile does not end following, nor
+	// lose what the person added to it.
+	stale := followConfig()
+	stale.Policies = append(stale.Policies, config.Policy{ID: news.ID, Name: "Own", Action: config.ActionDirect, Domains: []string{"own.example"}})
+	stale.Profiles = []config.Profile{{ID: m[testRouter].Profile, Name: "Work", Policies: []int{1}}}
+	for _, c := range []*config.Config{followConfig(), stale} {
+		got, left := fitted(t, c, m)
+		prof, _ := got.Profile(left[testRouter].Profile)
+		if len(left) != 1 || len(got.Policies) != len(c.Policies)+4 || len(got.Profiles) != len(c.Profiles)+1 || prof.Name != "Flat" {
+			t.Errorf("an old copy: %v, %+v, %d", names(got), got.Profiles, len(left))
+		}
+		for _, p := range got.Policies[:len(c.Policies)] {
+			if p.From != nil {
+				t.Errorf("the person's %q was taken", p.Name)
+			}
+		}
 	}
 	// Deleting the profile does, and its policies go.
-	gone := *c
+	gone, _ := copyConfig(c)
 	gone.Profiles = nil
-	if got, left := fitted(t, &gone, m); len(left) != 0 || !slices.Equal(names(got), []string{"Mine"}) {
+	for i := range gone.Policies {
+		gone.Policies[i].From = nil
+	}
+	if got, left := fitted(t, gone, m); len(left) != 0 || !slices.Equal(names(got), []string{"Mine"}) {
 		t.Errorf("without its profile: %v, %d", names(got), len(left))
 	}
-	// Without the router they stay, and what went through it is refused.
-	lone := *c
+	// Without the router they stay, and what went through it is refused,
+	// whatever the app made of them.
+	lone, _ := copyConfig(c)
 	lone.Routers = nil
-	got, left := fitted(t, &lone, m)
+	for i := range lone.Policies {
+		if p := &lone.Policies[i]; p.Name == "News" {
+			p.Action, p.Via, p.AtRouters, p.OtherRouters, p.KillSwitch = config.ActionDirect, "", nil, config.Place{}, nil
+		}
+	}
+	got, left := fitted(t, lone, m)
 	if p := policyNamed(t, got, "News"); len(left) != 0 || p.From != nil || p.Action != config.ActionBlock || p.OtherRouters.Action != config.ActionBlock || len(p.AtRouters) != 0 {
 		t.Errorf("without the router: %+v, %d", p, len(left))
+	}
+}
+
+// An app that drops the marks renames, or sends names or lists from before
+// the router changed them.
+func TestFollowedUnmarked(t *testing.T) {
+	c, m := fitted(t, followConfig(), map[string]*followed{testRouter: {Policies: routerPolicies()}})
+	prof, _ := c.Profile(m[testRouter].Profile)
+	prof.Policies = prof.Policies[1:] // Anime is off
+	c, m = fitted(t, c, m)
+	unmark := func(c *config.Config) *config.Config {
+		c, err := copyConfig(c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i := range c.Policies {
+			c.Policies[i].From = nil
+		}
+		for i := range c.Profiles {
+			c.Profiles[i].From = nil
+		}
+		for i := range c.RuleLists {
+			c.RuleLists[i].From = nil
+		}
+		return c
+	}
+	old := unmark(c)
+	x := unmark(c)
+	x.Policies[1].Name, x.Profiles[0].Name = "Cartoons", "My flat"
+	got, left := fitted(t, x, m)
+	if !slices.Equal(names(got), names(c)) || len(got.Profiles) != 1 || got.Profiles[0].Name != "My flat" || left[testRouter] == nil {
+		t.Errorf("renamed: %v %+v", names(got), got.Profiles)
+	}
+	next := routerPolicies()
+	next.Policies[0].Name = "Anime 2"
+	next.Lists[0].Domains = []string{"films2.example"}
+	m[testRouter].Policies = next
+	c, m = fitted(t, c, m)
+	got, _ = fitted(t, old, m)
+	if !sameConfig(got, c) {
+		t.Errorf("an old copy: %v, %+v, %+v", names(got), got.Profiles, got.RuleLists)
+	}
+	// A list of the person with the name of the router's stays.
+	x = unmark(c)
+	x.RuleLists[1].Domains = []string{"own.example"}
+	got, _ = fitted(t, x, m)
+	if l, _ := got.List("Films (Flat)"); l.From != nil || l.Domains[0] != "own.example" || len(got.RuleLists) != 3 || got.RuleLists[2].Domains[0] != "films2.example" {
+		t.Errorf("lists %+v", got.RuleLists)
+	}
+	// No policy for this device: stopping works all the same.
+	c, m = fitted(t, c, map[string]*followed{testRouter: {}})
+	if err := stopFollowing(testRouter, true)(c, m); err != nil || len(m) != 0 || len(c.Profiles) != 1 {
+		t.Errorf("%v %d %+v", err, len(m), c.Profiles)
+	}
+	c = followConfig()
+	c, m = fitted(t, c, map[string]*followed{testRouter: {}})
+	if err := stopFollowing(testRouter, true)(c, m); err != nil || len(m) != 0 || len(c.Profiles) != 0 {
+		t.Errorf("%v %d %+v", err, len(m), c.Profiles)
 	}
 }
 
@@ -252,11 +334,61 @@ func TestFollowEdit(t *testing.T) {
 		"a list of the device": func(p *config.Policy) { p.Lists = []string{"Films"} },
 		"tunnels":              func(p *config.Policy) { p.Tunnels = []string{"home"} },
 		"apps":                 func(p *config.Policy) { p.Apps = []string{"app:/x"} },
-		"all traffic":          func(p *config.Policy) { p.AllTraffic = true },
+		"all traffic":          func(p *config.Policy) { p.AllTraffic = !p.AllTraffic },
 		"where it goes":        func(p *config.Policy) { p.Action = config.ActionDirect },
 	} {
 		if _, err := edit("Both", change); err == nil {
 			t.Errorf("%s: no error", what)
+		}
+	}
+}
+
+// Stopping does not wait for a router that does not answer, and a router
+// that does not is asked less and less.
+func TestFollowSilentRouter(t *testing.T) {
+	l, err := net.Listen("tcp", "127.0.0.1:0") // takes connections, says nothing
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	cfg := followConfig()
+	cfg.Routers[0].Tunnel = "home"
+	if err := cfg.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	d := &Daemon{path: filepath.Join(t.TempDir(), "client.json"), sys: fakeSys{}, eng: engine.New(fakeSys{}), cfg: cfg, logf: t.Logf, homeKick: make(chan struct{}, 1), tunnels: map[string]running{"home": loopTunnel{}}, errs: map[string]string{}}
+	defer d.life.end()
+	d.rememberRouter(testRouter, netip.MustParseAddrPort(l.Addr().String()), nil)
+	done := make(chan error, 1)
+	go func() { done <- d.Follow(context.Background(), testRouter, "") }()
+	for end := time.Now().Add(5 * time.Second); ; time.Sleep(time.Millisecond) {
+		d.follow.mu.Lock()
+		on := d.askLocked(testRouter).cancel != nil
+		d.follow.mu.Unlock()
+		if on {
+			break
+		}
+		if time.Now().After(end) {
+			t.Fatal("not asked")
+		}
+	}
+	start := time.Now()
+	if err := d.StopFollowing(testRouter, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil || time.Since(start) > 5*time.Second {
+		t.Fatalf("stopped after %s: %v", time.Since(start), err)
+	}
+	if v := d.Status().Follows; len(v) != 0 {
+		t.Fatalf("%+v", v)
+	}
+	// followClient finds no way: that fails at once.
+	cfg.Routers[0].Tunnel = ""
+	for _, want := range []time.Duration{askRetry, 2 * askRetry, 4 * askRetry} {
+		d.follow.store = &followStore{Key: d.follow.store.Key, Routers: map[string]*followed{testRouter: {}}}
+		d.lookFollow(testRouter, false)
+		if got := d.askLocked(testRouter).wait; got != want {
+			t.Fatalf("wait %s, want %s", got, want)
 		}
 	}
 }
@@ -306,6 +438,7 @@ func TestFollowRouter(t *testing.T) {
 	await := func(what string, ok func() bool) {
 		t.Helper()
 		for end := time.Now().Add(10 * time.Second); !ok(); time.Sleep(2 * time.Millisecond) {
+			d.CheckHome(context.Background())
 			if time.Now().After(end) {
 				t.Fatalf("%s: %+v", what, view())
 			}
@@ -412,6 +545,13 @@ func TestFollowRouter(t *testing.T) {
 		t.Fatalf("%q %v", made, err)
 	}
 
+	// What comes after the person stopped it, or from a core that has
+	// ended, changes nothing.
+	q := routerPolicies()
+	if err := d.heard("another", follow.OK, &follow.Answer{Rev: "x", Policies: &q}); err == nil {
+		t.Fatal("followed a router that nobody asked for")
+	}
+
 	// The tunnels of the router.
 	call(h, "POST", "/v1/follow/tunnels", map[string]any{"router": key, "tunnels": map[string]string{"wgc2": "nope"}}, 400)
 	call(h, "POST", "/v1/follow/tunnels", map[string]any{"router": key, "tunnels": map[string]string{"wgc2": "a"}}, 200)
@@ -449,6 +589,16 @@ func TestFollowRouter(t *testing.T) {
 		t.Fatalf("offline, stopped: %v", names(c))
 	}
 	// With "remove" they go.
+	other := &Daemon{path: path, sys: sys, eng: engine.New(sys), cfg: off.Config(), logf: t.Logf, homeKick: make(chan struct{}, 1), errs: map[string]string{}}
+	other.askLocked(key).wanted = true
+	other.life.end()
+	before, _ := os.ReadFile(path + followFile)
+	if err := other.heard(key, follow.OK, &follow.Answer{Rev: "x", Policies: &q}); err == nil {
+		t.Fatal("a core that has ended took policies over")
+	}
+	if after, _ := os.ReadFile(path + followFile); string(after) != string(before) {
+		t.Fatal("a core that has ended wrote its file")
+	}
 	call(h, "POST", "/v1/follow/stop", map[string]any{"router": key, "remove": true}, 200)
 	if c := d.Config(); len(c.Policies) != 1 || len(c.Profiles) != 0 || len(c.RuleLists) != 1 || view().State != "" {
 		t.Fatalf("removed: %v, %+v", names(c), view())

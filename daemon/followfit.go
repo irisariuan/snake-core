@@ -2,6 +2,8 @@ package daemon
 
 import (
 	"cmp"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"maps"
@@ -37,16 +39,23 @@ const (
 	followBlock = "/block" // refused
 )
 
-// followed is what the device keeps of a router it follows.
+// followed is what the device keeps of a router it follows. It is not
+// changed once others can see it: a change is made in a clone.
 type followed struct {
-	Profile int `json:"profile"` // the profile's id; 0: not made yet
-	// IDs are the ids here of the router's policies, by theirs, Names their
-	// names here and On whether they were on at the router.
-	IDs   map[int]int    `json:"ids,omitempty"`
-	Names map[int]string `json:"names,omitempty"`
-	On    map[int]bool   `json:"on,omitempty"`
-	// Lists are the names here of the router's rule lists, by theirs.
-	Lists map[string]string `json:"lists,omitempty"`
+	Profile     int    `json:"profile"` // the profile's id; 0: not made yet
+	ProfileName string `json:"profile_name,omitempty"`
+	// IDs are the ids here of the router's policies, by theirs, and On
+	// whether they were on at the router.
+	IDs map[int]int  `json:"ids,omitempty"`
+	On  map[int]bool `json:"on,omitempty"`
+	// Known are the names and rules (nameMark, rulesMark) that each had
+	// lately, the last ones last: an app that does not know Policy.From
+	// drops it.
+	Known map[int][]string `json:"known,omitempty"`
+	// Lists are the names here of the router's rule lists, by theirs, and
+	// KnownLists the rules they had, as Known.
+	Lists      map[string]string   `json:"lists,omitempty"`
+	KnownLists map[string][]string `json:"known_lists,omitempty"`
 	// Tunnels are what the person chose for the router's tunnels, by their
 	// ids: a tunnel of the device, followVia or followBlock.
 	Tunnels map[string]string `json:"tunnels,omitempty"`
@@ -65,8 +74,8 @@ type followed struct {
 // only ever replaced.
 func (f *followed) clone() *followed {
 	c := *f
-	c.IDs, c.Names, c.On = maps.Clone(f.IDs), maps.Clone(f.Names), maps.Clone(f.On)
-	c.Lists, c.Tunnels = maps.Clone(f.Lists), maps.Clone(f.Tunnels)
+	c.IDs, c.On, c.Known = maps.Clone(f.IDs), maps.Clone(f.On), maps.Clone(f.Known)
+	c.Lists, c.KnownLists, c.Tunnels = maps.Clone(f.Lists), maps.Clone(f.KnownLists), maps.Clone(f.Tunnels)
 	return &c
 }
 
@@ -78,19 +87,118 @@ func cloneFollowed(m map[string]*followed) map[string]*followed {
 	return out
 }
 
+// marks are the From marks of a configuration, by id or name.
+type marks struct {
+	policies, profiles map[int]config.Origin
+	lists              map[string]config.Origin
+}
+
+func readMarks(cfg *config.Config) marks {
+	m := marks{map[int]config.Origin{}, map[int]config.Origin{}, map[string]config.Origin{}}
+	for _, p := range cfg.Policies {
+		if p.From != nil {
+			m.policies[p.ID] = *p.From
+		}
+	}
+	for _, p := range cfg.Profiles {
+		if p.From != nil {
+			m.profiles[p.ID] = *p.From
+		}
+	}
+	for _, l := range cfg.RuleLists {
+		if l.From != nil {
+			m.lists[l.Name] = *l.From
+		}
+	}
+	return m
+}
+
+func nameMark(name string) string { return "name " + strings.TrimSpace(name) }
+
+// rulesMark stands for rules ("": there are none).
+func rulesMark(domains []string, asns []int, cidrs, lists []string) string {
+	if len(domains)+len(asns)+len(cidrs)+len(lists) == 0 {
+		return ""
+	}
+	h := sha256.New()
+	fmt.Fprintf(h, "%q %d %q %q", domains, asns, cidrs, lists)
+	return "rules " + hex.EncodeToString(h.Sum(nil)[:16])
+}
+
+// remember adds marks to the last ones known.
+func remember(known []string, marks ...string) []string {
+	known = slices.Clone(known)
+	for _, m := range marks {
+		if m != "" {
+			known = append(slices.DeleteFunc(known, func(k string) bool { return k == m }), m)
+		}
+	}
+	return known[max(0, len(known)-8):]
+}
+
+// find returns where in cfg the policies are that this router's became, by
+// the router's ids. One that has the number only is the person's: an app
+// gave it to a new policy.
+func (f *followed) find(cfg *config.Config, key string, m marks) map[int]int {
+	at := map[int]int{}
+	for i, p := range cfg.Policies {
+		at[p.ID] = i
+	}
+	out := map[int]int{}
+	for rid, id := range f.IDs {
+		i, ok := at[id]
+		if !ok {
+			continue
+		}
+		p, from := cfg.Policies[i], m.policies[id]
+		_, placed := p.AtRouters[key]
+		if from.Router == key && from.ID == rid || slices.Contains(f.Known[rid], nameMark(p.Name)) ||
+			placed && slices.Contains(f.Known[rid], rulesMark(p.Domains, p.ASNs, p.CIDRs, p.Lists)) {
+			out[rid] = i
+		}
+	}
+	return out
+}
+
+// profile is the router's profile in cfg; nil when it is not there. here is
+// what find returned.
+func (f *followed) profile(cfg *config.Config, key string, m marks, here map[int]int) *config.Profile {
+	p, ok := cfg.Profile(f.Profile)
+	if !ok {
+		return nil
+	}
+	if m.profiles[p.ID].Router == key || strings.TrimSpace(p.Name) == f.ProfileName {
+		return p
+	}
+	for _, i := range here {
+		if p.Has(cfg.Policies[i].ID) {
+			return p
+		}
+	}
+	return nil // an app gave its number to a new one
+}
+
+// isList reports whether l, by the name that f.Lists has, is the router's
+// list theirs.
+func (f *followed) isList(l config.RuleList, theirs, key string, m marks) bool {
+	from := m.lists[l.Name]
+	return from.Router == key && from.Name == theirs || slices.Contains(f.KnownLists[theirs], listMark(l))
+}
+
+func listMark(l config.RuleList) string {
+	return cmp.Or(rulesMark(l.Domains, l.ASNs, l.CIDRs, nil), "empty")
+}
+
 // fit returns cfg with the policies of the followed routers as they are to
 // be, and what is followed after that: no longer a router whose profile the
 // person deleted (its policies go too), nor one that is not saved any more
 // (they stay, as the person's own). cfg and states are not changed.
 func fit(cfg *config.Config, states map[string]*followed) (*config.Config, map[string]*followed) {
+	m := readMarks(cfg)
 	out := *cfg
 	out.Policies, out.Profiles, out.RuleLists = slices.Clone(cfg.Policies), slices.Clone(cfg.Profiles), slices.Clone(cfg.RuleLists)
-	marked := map[int]bool{} // policies an app knows to be a router's
 	for i := range out.Policies {
-		if out.Policies[i].From != nil {
-			marked[out.Policies[i].ID] = true
-			out.Policies[i].From = nil
-		}
+		out.Policies[i].From = nil
 	}
 	for i := range out.RuleLists {
 		out.RuleLists[i].From = nil
@@ -110,9 +218,9 @@ func fit(cfg *config.Config, states map[string]*followed) (*config.Config, map[s
 		for _, p := range out.Policies {
 			off[p.ID] = !p.Enabled
 		}
-		for _, f := range states {
-			for _, id := range f.IDs {
-				delete(off, id)
+		for key, f := range states {
+			for _, i := range f.find(&out, key, m) {
+				delete(off, out.Policies[i].ID)
 			}
 		}
 		for i := range out.Profiles {
@@ -123,125 +231,143 @@ func fit(cfg *config.Config, states map[string]*followed) (*config.Config, map[s
 	for _, key := range slices.Sorted(maps.Keys(states)) {
 		f := states[key]
 		saved, ok := out.SavedRouter(key)
-		_, there := out.Profile(f.Profile)
-		if f.Profile != 0 && !there && !slices.ContainsFunc(out.Policies, func(p config.Policy) bool { return f.has(p.ID) }) {
-			// Neither the profile nor a policy: an app saved a copy from
-			// before there were any.
-			f.Profile, f.IDs, there = 0, nil, true
+		here := f.find(&out, key, m)
+		if f.Profile != 0 && f.profile(&out, key, m, here) == nil {
+			if len(here) > 0 || len(f.IDs) == 0 {
+				f.remove(&out, key, m)
+				delete(states, key)
+				continue
+			}
+			// Nor any of its policies: an app saved a copy from before
+			// there were any.
+			f.Profile, f.IDs = 0, nil
 		}
-		switch {
-		case !ok:
-			f.leave(&out, key)
+		if !ok {
+			f.leave(&out, key, m)
 			delete(states, key)
-		case f.Profile != 0 && !there:
-			f.Policies = follow.Policies{}
-			f.put(&out, saved, marked)
-			delete(states, key)
-		default:
-			f.put(&out, saved, marked)
+			continue
 		}
+		f.put(&out, saved, m)
 	}
 	return &out, states
 }
 
-// has reports whether the policy with this id here is one of the router's.
-func (f *followed) has(id int) bool {
-	for _, x := range f.IDs {
-		if x == id {
-			return true
-		}
+// remove takes the router's policies, lists and profile out of cfg.
+func (f *followed) remove(cfg *config.Config, key string, m marks) {
+	if p := f.profile(cfg, key, m, f.find(cfg, key, m)); p != nil {
+		id := p.ID
+		cfg.Profiles = slices.DeleteFunc(cfg.Profiles, func(p config.Profile) bool { return p.ID == id })
 	}
-	return false
+	f.Policies = follow.Policies{}
+	f.putPolicies(cfg, config.Router{Key: key}, m)
+	f.dropLists(cfg, key, m)
 }
 
 // leave makes the policies the person's own when the router is not saved any
 // more: what went through it is refused, never sent out directly.
-func (f *followed) leave(cfg *config.Config, key string) {
+func (f *followed) leave(cfg *config.Config, key string, m marks) {
+	f.put(cfg, config.Router{Key: key}, m) // without a tunnel to it
 	for i := range cfg.Policies {
-		p := &cfg.Policies[i]
-		if !f.has(p.ID) {
-			continue
+		if p := &cfg.Policies[i]; p.From != nil && p.From.Router == key {
+			p.From, p.AtRouters = nil, nil // which is new, see policy
 		}
-		p.AtRouters = maps.Clone(p.AtRouters)
-		delete(p.AtRouters, key)
-		if p.Action == config.ActionVia && p.Via == key {
-			p.Action, p.Via, p.ViaFallback = config.ActionBlock, "", ""
+	}
+	for i := range cfg.Profiles {
+		if p := &cfg.Profiles[i]; p.From != nil && p.From.Router == key {
+			p.From = nil
 		}
-		if p.OtherRouters.Action == config.ActionVia && p.OtherRouters.Via == key {
-			p.OtherRouters = config.Place{Action: config.ActionBlock}
+	}
+	for i := range cfg.RuleLists {
+		if l := &cfg.RuleLists[i]; l.From != nil && l.From.Router == key {
+			l.From = nil
 		}
 	}
 }
 
 // put puts the router's policies, lists and profile in cfg.
-func (f *followed) put(cfg *config.Config, saved config.Router, marked map[int]bool) {
-	name := saved.Name
-	if strings.TrimSpace(name) == "" {
-		name = "Router"
+func (f *followed) put(cfg *config.Config, saved config.Router, m marks) {
+	prof := f.profile(cfg, saved.Key, m, f.find(cfg, saved.Key, m))
+	f.putLists(cfg, saved, m)
+	old, members := f.putPolicies(cfg, saved, m)
+	f.dropLists(cfg, saved.Key, m)
+	if prof == nil {
+		id := 1
+		for _, p := range cfg.Profiles {
+			id = max(id, p.ID+1)
+		}
+		cfg.Profiles = append(cfg.Profiles, config.Profile{ID: id, Name: freeLabel(routerName(saved), func(n string) bool {
+			return slices.ContainsFunc(cfg.Profiles, func(x config.Profile) bool { return strings.EqualFold(strings.TrimSpace(x.Name), n) })
+		})})
+		prof = &cfg.Profiles[len(cfg.Profiles)-1]
 	}
-	f.putLists(cfg, saved.Key, name)
+	f.Profile, f.ProfileName = prof.ID, strings.TrimSpace(prof.Name)
+	prof.From = &config.Origin{Router: saved.Key}
+	// The others stay where they are, so that nothing has changed when
+	// nothing did.
+	prof.Policies = slices.DeleteFunc(prof.Policies, func(id int) bool { return old[id] && !slices.Contains(members, id) })
+	for _, id := range members {
+		if !slices.Contains(prof.Policies, id) {
+			prof.Policies = append(prof.Policies, id)
+		}
+	}
+}
 
-	at, next := map[int]int{}, 1
-	for i, p := range cfg.Policies {
-		at[p.ID] = i
+func routerName(r config.Router) string { return cmp.Or(strings.TrimSpace(r.Name), "Router") }
+
+// putPolicies puts the router's policies in cfg. old are the ids of those
+// that were there, members of those that are on in the profile.
+func (f *followed) putPolicies(cfg *config.Config, saved config.Router, m marks) (old map[int]bool, members []int) {
+	here := f.find(cfg, saved.Key, m)
+	prof := f.profile(cfg, saved.Key, m, here)
+	next := 1
+	for _, p := range cfg.Policies {
 		next = max(next, p.ID+1)
 	}
 	for _, id := range f.IDs {
 		next = max(next, id+1)
 	}
-	// Where the followed policies are now, in the list's order. One that has
-	// another name and no mark is the person's: an app that does not know of
-	// following deleted ours and gave its number to a new one.
-	var slots []int
-	folder := ""
-	for rid, id := range f.IDs {
-		if i, ok := at[id]; ok && (marked[id] || cfg.Policies[i].Name == f.Names[rid]) {
-			slots = append(slots, i)
-		} else {
-			delete(f.IDs, rid)
-		}
+	old = map[int]bool{}
+	var slots []int // where they are now, in the list's order
+	for _, i := range here {
+		old[cfg.Policies[i].ID] = true
+		slots = append(slots, i)
 	}
 	slices.Sort(slots)
+	folder := ""
 	if len(slots) > 0 {
 		folder = cfg.Policies[slots[0]].Folder
 	} else {
-		folder = freeLabel(name, func(n string) bool {
+		folder = freeLabel(routerName(saved), func(n string) bool {
 			return slices.ContainsFunc(cfg.Folders, func(x config.Folder) bool { return x.Name == n }) ||
 				slices.ContainsFunc(cfg.Policies, func(x config.Policy) bool { return x.Folder == n })
 		})
 	}
 
-	prof, _ := cfg.Profile(f.Profile)
-	member := func(id int) bool { return prof != nil && prof.Has(id) }
 	var made []config.Policy
-	var members []int
-	ids, names, on := map[int]int{}, map[int]string{}, map[int]bool{}
+	ids, on, known := map[int]int{}, map[int]bool{}, map[int][]string{}
 	for _, rp := range f.Policies.Policies {
 		p := f.policy(cfg, saved, rp)
-		id, had := f.IDs[rp.ID]
+		i, had := here[rp.ID]
 		if had {
 			// The switches and the place in the list are the person's.
-			now := cfg.Policies[at[id]]
-			p.ID, p.Enabled, p.Folder = id, now.Enabled, now.Folder
+			now := cfg.Policies[i]
+			p.ID, p.Enabled, p.Folder = now.ID, now.Enabled, now.Folder
 		} else {
 			p.ID, p.Folder = next, folder
 			next++
 		}
 		runs := rp.Enabled
 		if had && f.On[rp.ID] == rp.Enabled {
-			runs = member(id)
+			runs = prof != nil && prof.Has(p.ID)
 		}
 		if runs {
 			members = append(members, p.ID)
 		}
 		made = append(made, p)
-		ids[rp.ID], names[rp.ID], on[rp.ID] = p.ID, p.Name, rp.Enabled
+		ids[rp.ID], on[rp.ID] = p.ID, rp.Enabled
+		known[rp.ID] = remember(f.Known[rp.ID], nameMark(p.Name), rulesMark(p.Domains, p.ASNs, p.CIDRs, p.Lists))
 	}
-	old := map[int]bool{}
-	for _, id := range f.IDs {
-		old[id] = true
-	}
-	f.IDs, f.Names, f.On = ids, names, on
+	f.IDs, f.On, f.Known = ids, on, known
 
 	// They take the places they have, in the router's order; new ones come
 	// behind the last of them.
@@ -262,23 +388,7 @@ func (f *followed) put(cfg *config.Config, saved config.Router, marked map[int]b
 		}
 	}
 	cfg.Policies = append(list, made[n:]...)
-	f.dropLists(cfg)
-
-	if f.Profile != 0 && prof == nil {
-		return // the person deleted it
-	}
-	if prof == nil {
-		id := 1
-		for _, p := range cfg.Profiles {
-			id = max(id, p.ID+1)
-		}
-		cfg.Profiles = append(cfg.Profiles, config.Profile{ID: id, Name: freeLabel(name, func(n string) bool {
-			return slices.ContainsFunc(cfg.Profiles, func(x config.Profile) bool { return strings.EqualFold(strings.TrimSpace(x.Name), n) })
-		})})
-		prof, f.Profile = &cfg.Profiles[len(cfg.Profiles)-1], id
-	}
-	prof.From = &config.Origin{Router: saved.Key}
-	prof.Policies = append(slices.DeleteFunc(prof.Policies, func(id int) bool { return old[id] }), members...)
+	return old, members
 }
 
 // freeLabel is name, with a number when it is taken.
@@ -292,24 +402,26 @@ func freeLabel(name string, taken func(string) bool) string {
 }
 
 // putLists puts the router's rule lists in cfg.
-func (f *followed) putLists(cfg *config.Config, key, router string) {
+func (f *followed) putLists(cfg *config.Config, saved config.Router, m marks) {
 	index := func(name string) int {
 		return slices.IndexFunc(cfg.RuleLists, func(l config.RuleList) bool { return l.Name == name })
 	}
 	if f.Lists == nil {
-		f.Lists = map[string]string{}
+		f.Lists, f.KnownLists = map[string]string{}, map[string][]string{}
 	}
 	for _, l := range f.Policies.Lists {
 		here, ok := f.Lists[l.Name]
-		if !ok {
+		i := index(here)
+		if !ok || i >= 0 && !f.isList(cfg.RuleLists[i], l.Name, saved.Key, m) {
 			here = l.Name
 			if index(here) >= 0 {
-				here = freeLabel(l.Name+" ("+router+")", func(n string) bool { return index(n) >= 0 })
+				here = freeLabel(l.Name+" ("+routerName(saved)+")", func(n string) bool { return index(n) >= 0 })
 			}
-			f.Lists[l.Name] = here
+			f.Lists[l.Name], i = here, -1
 		}
-		made := config.RuleList{Name: here, Description: l.Description, Domains: l.Domains, ASNs: l.ASNs, CIDRs: l.CIDRs, From: &config.Origin{Router: key, Name: l.Name}}
-		if i := index(here); i >= 0 {
+		made := config.RuleList{Name: here, Description: l.Description, Domains: l.Domains, ASNs: l.ASNs, CIDRs: l.CIDRs, From: &config.Origin{Router: saved.Key, Name: l.Name}}
+		f.KnownLists[l.Name] = remember(f.KnownLists[l.Name], listMark(made))
+		if i >= 0 {
 			cfg.RuleLists[i] = made
 		} else {
 			cfg.RuleLists = append(cfg.RuleLists, made)
@@ -319,15 +431,17 @@ func (f *followed) putLists(cfg *config.Config, key, router string) {
 
 // dropLists takes the lists away that the router's policies do not use any
 // more, but for one that a policy of the person uses.
-func (f *followed) dropLists(cfg *config.Config) {
-	for theirs, here := range f.Lists {
+func (f *followed) dropLists(cfg *config.Config, key string, m marks) {
+	for _, theirs := range slices.Collect(maps.Keys(f.Lists)) {
 		if slices.ContainsFunc(f.Policies.Lists, func(l follow.List) bool { return l.Name == theirs }) {
 			continue
 		}
-		delete(f.Lists, theirs)
+		here := f.Lists[theirs]
 		if !slices.ContainsFunc(cfg.Policies, func(p config.Policy) bool { return slices.Contains(p.Lists, here) }) {
-			cfg.RuleLists = slices.DeleteFunc(cfg.RuleLists, func(l config.RuleList) bool { return l.Name == here })
+			cfg.RuleLists = slices.DeleteFunc(cfg.RuleLists, func(l config.RuleList) bool { return l.Name == here && f.isList(l, theirs, key, m) })
 		}
+		delete(f.Lists, theirs)
+		delete(f.KnownLists, theirs)
 	}
 }
 
@@ -365,14 +479,8 @@ func (f *followed) policy(cfg *config.Config, saved config.Router, rp follow.Pol
 	for _, n := range rp.Lists {
 		p.Lists = append(p.Lists, cmp.Or(f.Lists[n], n))
 	}
-	if rp.Whole {
-		if !hasRules(rp) {
-			p.AllTraffic = true
-		} else {
-			p.Domains = slices.Concat(p.Domains, wholeDomains)
-			p.CIDRs = slices.Concat(p.CIDRs, wholeCIDRs)
-		}
-	}
+	// Such a policy's rules only block.
+	p.AllTraffic, p.AllTrafficRules = rp.Whole, rp.Whole && len(rp.Domains)+len(rp.ASNs)+len(rp.CIDRs)+len(rp.Lists) > 0
 	kill, via := rp.KillSwitch, false
 	for _, t := range rp.Tunnels {
 		switch id := f.tunnel(cfg, saved, t); id {
@@ -404,18 +512,6 @@ func (f *followed) policy(cfg *config.Config, saved config.Router, rp follow.Pol
 	}
 	p.KillSwitch = config.Ptr(kill)
 	return p
-}
-
-// A policy that takes all traffic of its devices can have drop: rules on the
-// router. Here that is rules for everything beside them: names for the
-// lookups, address ranges for the connections.
-var (
-	wholeDomains = []string{"**"}
-	wholeCIDRs   = []string{"0.0.0.0/0", "::/0"}
-)
-
-func hasRules(rp follow.Policy) bool {
-	return len(rp.Domains)+len(rp.ASNs)+len(rp.CIDRs)+len(rp.Lists) > 0
 }
 
 // followLeak sets every field, so that no folder or global setting of the
@@ -453,12 +549,8 @@ func (f *followed) edit(now, want config.Policy) (follow.Edit, error) {
 	change(want.DropMode != now.DropMode, func() { n.DropMode = cmp.Or(want.DropMode, config.DropReject) })
 	change(want.Selection != now.Selection, func() { n.Selection = cmp.Or(want.Selection, config.SelectPriority) })
 	change(config.On(want.KillSwitch) != config.On(now.KillSwitch), func() { n.KillSwitch = config.On(want.KillSwitch) })
-	domains, cidrs := want.Domains, want.CIDRs
-	if e.Base.Whole && hasRules(e.Base) {
-		domains, cidrs = without(domains, wholeDomains), without(cidrs, wholeCIDRs)
-	}
-	change(!slices.Equal(want.Domains, now.Domains), func() { n.Domains = domains })
-	change(!slices.Equal(want.CIDRs, now.CIDRs), func() { n.CIDRs = cidrs })
+	change(!slices.Equal(want.Domains, now.Domains), func() { n.Domains = want.Domains })
+	change(!slices.Equal(want.CIDRs, now.CIDRs), func() { n.CIDRs = want.CIDRs })
 	change(!slices.Equal(want.ASNs, now.ASNs), func() { n.ASNs = want.ASNs })
 	if !slices.Equal(want.Lists, now.Lists) {
 		n.Lists = nil
@@ -493,20 +585,6 @@ func (f *followed) edit(now, want config.Policy) (follow.Edit, error) {
 		return e, errors.New("only the name, rules and protection of a router's policy can be changed from here")
 	}
 	return e, nil
-}
-
-// without is list without the last of each of these, which this device added.
-func without(list, these []string) []string {
-	list = slices.Clone(list)
-	for _, s := range slices.Backward(these) {
-		for i := len(list) - 1; i >= 0; i-- {
-			if list[i] == s {
-				list = slices.Delete(list, i, i+1)
-				break
-			}
-		}
-	}
-	return list
 }
 
 // notes say what of a policy is not here as it is on the router.

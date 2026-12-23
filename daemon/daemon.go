@@ -220,6 +220,8 @@ func (d *Daemon) Close() {
 	d.life.end()
 	d.protMu.Lock() // those that run have ended, and none begins
 	d.protMu.Unlock()
+	d.cfgMu.Lock() // the same for what writes the files
+	d.cfgMu.Unlock()
 	d.stopDirects()
 	d.stopPairing(nil)
 	if d.ctl != nil {
@@ -445,7 +447,7 @@ func (d *Daemon) saveConfig(cfg *config.Config) (string, error) {
 	}
 	d.mu.Unlock()
 	sent := cfg
-	cfg, err := d.saveFollowed(cfg)
+	cfg, follows, err := d.saveFollowed(cfg)
 	if err != nil {
 		return "", err
 	}
@@ -457,6 +459,7 @@ func (d *Daemon) saveConfig(cfg *config.Config) (string, error) {
 		}
 	}
 	d.next = cfg
+	d.savedLocked(follows)
 	d.cfgRev++
 	rev := d.configRevision()
 	if cfg != sent {
@@ -934,10 +937,10 @@ type ProfileStatus struct {
 func (d *Daemon) Status() Status {
 	// The server's state first, without d.mu: its lock can be held
 	// while it starts listening.
-	srv, gws, follows := d.serverStatus(), d.gatewayStatus(), d.followViews()
+	srv, gws := d.serverStatus(), d.gatewayStatus()
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	s := Status{Version: Version, Features: features, Running: true, Build: Build(), Mode: d.cfg.Mode, Interface: d.sys.Name(), Stats: d.eng.Stats(), Tunnels: []TunnelStatus{}, OpenVPN: ovpn.Available, Snakey: d.snakeyWorks(), Home: d.home, Offline: d.offline, ConfigRevision: d.configRevision(), Follows: follows}
+	s := Status{Version: Version, Features: features, Running: true, Build: Build(), Mode: d.cfg.Mode, Interface: d.sys.Name(), Stats: d.eng.Stats(), Tunnels: []TunnelStatus{}, OpenVPN: ovpn.Available, Snakey: d.snakeyWorks(), Home: d.home, Offline: d.offline, ConfigRevision: d.configRevision(), Follows: d.followViews(d.latestLocked())}
 	if ds := d.Directs(); len(ds) > 0 {
 		s.Directs = ds
 	}

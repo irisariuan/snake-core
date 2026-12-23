@@ -129,6 +129,10 @@ type Policy struct {
 	// first in the list it works as an ordinary VPN client, last it is
 	// the fallback for what no other policy took.
 	AllTraffic bool `json:"all_traffic,omitempty"`
+	// AllTrafficRules: with AllTraffic, the rules are used all the same:
+	// they block and leave out, as those of a router's policy for all
+	// traffic of its devices (see From).
+	AllTrafficRules bool `json:"all_traffic_rules,omitempty"`
 	// Folder is the policy's folder in the app's list, for organising
 	// only: it changes no routing. The apps keep a folder's policies
 	// next to each other, so the list order (which decides) reads as
@@ -1032,9 +1036,10 @@ func (c *Config) List(name string) (RuleList, bool) {
 }
 
 // Rules returns a policy's own rules merged with its lists': the ones it
-// goes by. None while it takes all traffic: they are saved, not used.
+// goes by. None while it takes all traffic (but for AllTrafficRules): they
+// are saved, not used.
 func (c *Config) Rules(p Policy) (domains []string, asns []int, cidrs []string) {
-	if p.AllTraffic {
+	if p.AllTraffic && !p.AllTrafficRules {
 		return nil, nil, nil
 	}
 	return c.SavedRules(p)
