@@ -193,7 +193,7 @@ func Check(text string, o Options) Result {
 	seen := map[string]int{}
 	dupOf := map[int]int{} // line index -> the line it repeats
 	known, _ := o.known(text)
-	plain := false      // there are sites to route for every app of the policy
+	var plain []int     // lines that can route for every app of the policy
 	whole := []int(nil) // sites for an app the policy takes whole
 	for i, l := range raw {
 		l = strings.TrimSuffix(l, "\r")
@@ -315,7 +315,7 @@ func Check(text string, o Options) Result {
 			}
 		}
 		if (ln.Kind == Site || ln.Kind == ASN || ln.Kind == Address) && !config.IsAppSite(t) && t[0] != '!' && !isDrop(t) {
-			plain = true
+			plain = append(plain, i)
 		}
 		if ln.Kind != Blank && ln.Kind != Note {
 			if o.Mode == ModeApps && ln.Kind != App && ln.Kind != LeftOut {
@@ -345,17 +345,30 @@ func Check(text string, o Options) Result {
 	}
 	// Rules over several lines: their lines are no rules of their own,
 	// so a repeated one ("else:drop:(") says nothing.
-	inRule := map[int]bool{}
+	inRule, blocks := map[int]bool{}, map[int]bool{}
+	for _, g := range match.Group(sites) {
+		lines := siteLine[g.First : g.First+strings.Count(g.Text, "\n")+1]
+		if len(lines) > 1 {
+			drop := isDrop(g.Text)
+			for _, i := range lines {
+				inRule[i], blocks[i] = true, drop
+			}
+			// Lines for addresses and apps are kept apart from the sites.
+			for i := lines[0]; drop && i < lines[len(lines)-1]; i++ {
+				if ln := &res.Lines[i]; ln.Kind != Blank && ln.Kind != Note && !inRule[i] {
+					ln.Error = "this line cannot stand inside another rule: write it above or below"
+				}
+			}
+			if note := dropNote(g.Text); note != "" && res.Lines[lines[0]].Warning == "" {
+				res.Lines[lines[0]].Warning = note
+			}
+		}
+	}
 	for _, st := range set.Steps {
 		if st.Route == nil {
 			continue
 		}
-		lines := siteLine[st.Line:min(st.Line+strings.Count(st.Raw(), "\n")+1, len(siteLine))]
-		if len(lines) > 1 {
-			for _, i := range lines {
-				inRule[i] = true
-			}
-		}
+		lines := siteLine[st.Line:]
 		for _, b := range st.Route.Branches() {
 			if note := optsNote(b.Opts); note != "" && res.Lines[lines[0]].Warning == "" {
 				res.Lines[lines[0]].Warning = note
@@ -367,7 +380,7 @@ func Check(text string, o Options) Result {
 			res.Lines[i].Warning = ""
 		}
 	}
-	if !plain {
+	if !slices.ContainsFunc(plain, func(i int) bool { return !blocks[i] }) {
 		for _, i := range whole {
 			if ln := &res.Lines[i]; ln.Warning == "" {
 				ln.Warning = "the Apps box takes this app whole already; write route=false there to route only its sites"
@@ -726,7 +739,7 @@ func siteParts(l string, lead int) []Part {
 		body = append(body, part(l, at, at+1, Negate))
 		at++
 	}
-	if match.IsRoute(l[at:end]) || strings.ContainsAny(l[at:end], "();") && strings.Contains(strings.ToLower(l[at:end]), ":") {
+	if match.IsRoute(l[at:end]) || match.IsDropExpr(l[at:end]) || strings.ContainsAny(l[at:end], "();") && strings.Contains(strings.ToLower(l[at:end]), ":") {
 		body = append(body, routeParts(l, at, end)...)
 		return append(body, out...)
 	}
@@ -863,7 +876,7 @@ var (
 )
 
 // ruleItems are the words that can follow at the end of before, the part
-// of an if: or route: rule in front of the word being typed. names says
+// of an if:, route: or drop: rule in front of the word being typed. names says
 // that a site can follow.
 func ruleItems(before string) (items []Item, names bool) {
 	b := strings.NewReplacer(" ", "", "\t", "").Replace(strings.ToLower(before))
@@ -892,18 +905,21 @@ func ruleItems(before string) (items []Item, names bool) {
 	return []Item{elseItem, lastItem}, false
 }
 
-// openRule returns the if: or route: rule that the line before the last
+// spans reports whether a rule can go on over lines.
+func spans(rule string) bool { return match.IsRoute(rule) || match.IsDropExpr(rule) }
+
+// openRule returns the if:, route: or drop: rule that the line before the last
 // one of lines belongs to, and whether the last line is surely part of it.
 func openRule(lines []string) (rule string, within bool) {
 	n := len(lines) - 1
-	if n == 0 || !slices.ContainsFunc(lines[:n], match.IsRoute) {
+	if n == 0 || !slices.ContainsFunc(lines[:n], spans) {
 		return "", false
 	}
 	// Any text on the last line: Group ends a rule at a blank one.
 	g := match.Group(append(slices.Clone(lines[:n]), "x"))
 	last := g[len(g)-1]
 	if last.First < n {
-		return strings.TrimSuffix(last.Text, "x"), match.IsRoute(last.Text)
+		return strings.TrimSuffix(last.Text, "x"), spans(last.Text)
 	}
 	if prev := g[len(g)-2]; match.IsRoute(prev.Text) {
 		return prev.Text + "\n", false
@@ -1064,10 +1080,10 @@ func complete(text string, o Options) *Completion {
 		add(startApps, p)
 		return trim(c)
 	}
-	// An if: or route: rule, which may have begun on a line above.
+	// An if: or route: rule or a drop: rule with an expression, which may have begun on a line above.
 	above, within := openRule(strings.Split(text[:cur], "\n"))
 	word := strings.LastIndexAny(p, "(,;: \t") + 1
-	if within || base == 0 && (match.IsRoute(p) || lo == "if:" || lo == "route:") || above != "" && word > 0 && strings.Contains(lo, ":") && slices.ContainsFunc([]string{"then:", "else:", "finally:"}, func(w string) bool { return strings.HasPrefix(lo, w) }) {
+	if within || match.IsDropExpr(p[base:]) || base == 0 && (match.IsRoute(p) || lo == "if:" || lo == "route:") || above != "" && word > 0 && strings.Contains(lo, ":") && slices.ContainsFunc([]string{"then:", "else:", "finally:"}, func(w string) bool { return strings.HasPrefix(lo, w) }) {
 		if strings.LastIndexByte(p, '[') > strings.LastIndexByte(p, ']') || strings.Contains(p, " #") {
 			return nil // within options, or a comment
 		}
@@ -1085,7 +1101,7 @@ func complete(text string, o Options) *Completion {
 		add(items, p)
 	}
 	// A site, maybe after ! or drop:/session:.
-	at := base
+	at, drop := base, false
 	if strings.HasPrefix(lo[at:], "!") {
 		at++
 	}
@@ -1098,6 +1114,7 @@ func complete(text string, o Options) *Completion {
 		}
 		if ok && strings.HasPrefix(rest, ":") {
 			at = len(lo) - len(rest) + 1
+			drop = k == "drop"
 		}
 	}
 	for strings.HasPrefix(lo[at:], "=") || strings.HasPrefix(lo[at:], ".") || strings.HasPrefix(lo[at:], "~") || strings.HasPrefix(lo[at:], "**.") || strings.HasPrefix(lo[at:], "*.") {
@@ -1120,6 +1137,9 @@ func complete(text string, o Options) *Completion {
 		if base == 0 {
 			add(startAppSites, typed)
 		}
+	}
+	if drop && strings.HasSuffix(lo[:at], ":") {
+		add(exprItems, typed)
 	}
 	recent(o.Recent.Names, typed, "recent", "a site seen lately")
 	return trim(c)

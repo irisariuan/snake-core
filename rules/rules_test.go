@@ -31,6 +31,8 @@ func TestParts(t *testing.T) {
 		"/^a\\d+\\.example$/":               "regex(/^a\\d+\\.example$/)",
 		"drop:asn:1234":                     "keyword(drop:) keyword(asn:) number(1234)",
 		"session[ttl=10m]:example.com":      "keyword(session[ttl=10m]:) domain(example.com)",
+		"drop:or:(a.example, ~ads)":         "keyword(drop:) keyword(or:) operator(() domain(a.example) operator(,) domain( ~ads) operator())",
+		"drop:not:a.example":                "keyword(drop:) keyword(not:) domain(a.example)",
 		"asn:13335":                         "keyword(asn:) number(13335)",
 		"cidr:203.0.113.0/24 # office":      "keyword(cidr:) number(203.0.113.0/24) comment( # office)",
 		"203.0.113.7":                       "number(203.0.113.7)",
@@ -328,6 +330,60 @@ func TestDropOptionSuggestions(t *testing.T) {
 	for _, bad := range []string{"drop[blockdns=1]:asn:13335", "drop[blockdns=1]:cidr:192.0.2.0/24", "drop[blockdns=1;ttl=5m]:example.com", "session[blockdns=1]:example.com", "drop[blockdns=x]:example.com"} {
 		if l := Check(bad, Options{Mode: ModeSites, Cursor: -1}).Lines[0]; l.Error == "" {
 			t.Errorf("%s: no error", bad)
+		}
+	}
+}
+
+// A drop: rule with an expression, on one line and over several.
+func TestDropExpression(t *testing.T) {
+	check := func(text string) Result { return Check(text, Options{Mode: ModeSites, Cursor: -1}) }
+	for _, text := range []string{
+		"drop:or:(a.example, b.example)",
+		"drop:or:(\na.example,\nb.example # why\n)\ndrop:and:(\na.example,\nb.example\n)",
+		"app[tag=x]:drop:or:(a.example, b.example)",
+	} {
+		if r := check(text); r.Errors+r.Warnings != 0 {
+			t.Errorf("%q: %+v", text, r.Lines)
+		}
+	}
+	for text, want := range map[string]struct {
+		line      int
+		err, warn string
+	}{
+		"drop:or(a.example, b.example)":                     {0, "missing after or", ""},
+		"app[tag=x]:drop:or:(\nasn:5":                       {0, "one line", ""},
+		"drop:a.example, b.example":                         {0, "drop:or:(", ""},
+		"x.example\ndrop:or:(\na.example\nb.example\n)":     {1, "expected , or )", ""},
+		"or:(a.example, b.example)":                         {0, "route:or:(", ""},
+		"drop:or:(a.example\nasn:1\n)":                      {1, "above or below", ""},
+		"drop:or:(\na.example\napp[tag=s]:b.com\n)":         {2, "above or below", ""},
+		"drop[share=kids]:or:(\na.example,\nb.example\n)":   {0, "", "share="},
+		"drop:or:(a.example, cidr:192.0.2.0/24, b.example)": {0, "about names", ""},
+	} {
+		r := check(text)
+		if l := r.Lines[want.line]; !strings.Contains(l.Error, want.err) || !strings.Contains(l.Warning, want.warn) || (l.Error == "") != (want.err == "") || r.Errors+r.Warnings != 1 {
+			t.Errorf("%q: %+v", text, r)
+		}
+	}
+	apps := "app[tag=s]:name:foo"
+	for _, text := range []string{"app[tag=s]:a.com\ndrop:or:(q.com, b.com)", "app[tag=s]:a.com\ndrop:or:(\nq.com,\nb.com)"} {
+		if r := Check(text, Options{Mode: ModeSites, Apps: &apps, Cursor: -1}); r.Warnings != 1 {
+			t.Errorf("%q: %+v", text, r)
+		}
+	}
+	for text, want := range map[string]string{
+		"drop:":                        "or:( and:( not: a.example",
+		"drop[blockdns=1]:o":           "or:(",
+		"drop:or:":                     "(",
+		"drop:or:(":                    "or:( and:( not: a.example",
+		"drop:or:(x.example,\n":        "or:( and:( not: a.example",
+		"app[tag=x]:drop:or:(x.y, a.e": "a.example",
+		"drop:or:(x.example)":          "",
+		"session:o":                    "",
+	} {
+		c := Check(text, Options{Mode: ModeSites, Cursor: len(text), Recent: Recent{Names: []string{"a.example"}}}).Completion
+		if got := strings.Join(texts(c), " "); got != want {
+			t.Errorf("%q: %q, want %q", text, got, want)
 		}
 	}
 }

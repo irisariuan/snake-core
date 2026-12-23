@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"regexp/syntax"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -133,6 +134,7 @@ type listReader struct {
 	budget int             // see listCost
 	// patterns counts the rules left out for what they cost.
 	patterns int
+	closes   []int // see closing
 }
 
 func (r *listReader) leave(i int, text, why string) {
@@ -149,9 +151,16 @@ func (r *listReader) line(lines []string, i int) int {
 	if t == "" {
 		return 1
 	}
+	// refused is how many lines go with a rule that is left out: of an if:
+	// rule only the first, as the others may be rules. The names in a
+	// drop: rule would then be routed, so all of it goes.
+	refused, ends := 1, true
+	if blocksOver(t) {
+		refused, ends = r.dropLines(lines, i)
+	}
 	if len(t) > lineMax {
 		r.leave(i, t, "the line is too long")
-		return 1
+		return refused
 	}
 	l := &r.got.List
 	// What only policies on devices have, the router's reader does not
@@ -160,30 +169,41 @@ func (r *listReader) line(lines []string, i int) int {
 	if config.IsAppSite(t) {
 		if !r.spend(func() int { return cost(t) }) {
 			r.leave(i, t, errPatterns)
-			return 1
+			return refused
 		}
 		switch _, scoped, err := config.SplitAppSites([]string{t}); {
 		case err != nil:
 			r.leave(i, t, err.Error())
+			return refused
 		case scoped[0].Tag != "":
 			r.leave(i, t, "a list cannot use the tag of a policy's app")
 		default:
 			r.site(t)
 		}
-		return 1
+		return refused
 	}
 	plain := match.StripComment(t)
-	route := match.IsRoute(plain)
+	route := match.IsRoute(plain) || match.IsDropExpr(plain) // of parts, maybe over lines
 	expr, isRegex := regex(plain)
 	if _, twice := bare(plain); twice && (isRegex || !strings.HasPrefix(plain, "!")) {
 		// Before its regular expression is compiled.
 		r.leave(i, t, "only one of !, drop: and session: can stand in front of a rule")
-		return 1
+		return refused
+	}
+	drop := match.IsDropExpr(plain)
+	if strings.HasPrefix(plain, "!") && (drop || blocksOver(t)) {
+		// To the router's reader it is a comment of an AdBlock list.
+		r.leave(i, t, "! and drop: cannot be combined; write !name to exempt a name from drop rules")
+		return refused
+	}
+	if !route && !isRegex && blocksOver(t) {
+		r.leave(i, t, "several names need or:, as in drop:or:(a.com, b.com)")
+		return refused
 	}
 	if !route && !isRegex {
 		if why := noRule(plain); why != "" {
 			r.leave(i, t, why)
-			return 1
+			return refused
 		}
 	}
 	if _, ok, err := config.ExcludedAddress(plain); ok && err == nil {
@@ -210,19 +230,30 @@ func (r *listReader) line(lines []string, i int) int {
 		// rule are put together: that takes time and memory too.
 		if !r.spend(func() int { return 100 + regexCost(expr) }) {
 			r.leave(i, t, errPatterns)
-			return 1
+			return refused
 		}
 	}
 	if route {
-		text = match.Group(lines[i:min(len(lines), i+groupMax+1)])[0].Text
+		if !drop {
+			text = match.Group(lines[i:min(len(lines), i+groupMax+1)])[0].Text
+		} else if ends && refused <= groupMax {
+			text = strings.Join(lines[i:i+refused], "\n")
+		}
 		n = strings.Count(text, "\n") + 1
-		if n > groupMax || len(text) > lineMax {
+		switch {
+		case !ends:
+			r.leave(i, t, "the rule has no end")
+			return refused
+		case drop && (refused > groupMax || len(text) > lineMax):
+			r.leave(i, t, fmt.Sprintf("a drop: rule in a list has at most %d lines and %d characters: write several rules", groupMax, lineMax))
+			return refused
+		case n > groupMax || len(text) > lineMax:
 			r.leave(i, t, "the rule has no end, or is too long")
 			return 1
 		}
 		if !r.spend(func() int { return cost(text) }) {
 			r.leave(i, t, errPatterns)
-			return 1
+			return refused
 		}
 	}
 	res := rulefile.Parse(text, true)
@@ -233,9 +264,8 @@ func (r *listReader) line(lines []string, i int) int {
 		}
 	}
 	for _, e := range append(res.Errors, res.Warnings...) {
-		// Only the first line of a rule of many: the others may be rules.
 		r.leave(i, t, e.Message)
-		return 1
+		return refused
 	}
 	r.got.Converted += res.Converted
 	f := res.File
@@ -266,7 +296,7 @@ func (r *listReader) line(lines []string, i int) int {
 		if route {
 			// A rule that ends in ";" would take the next one in.
 			d = strings.TrimRight(d, "; \t\r\n")
-			if _, err := match.ParseRoute(d); err != nil || len(match.Group([]string{d, "example.com"})) != 2 {
+			if _, errs := match.Compile([]string{d}); len(errs) > 0 || len(match.Group([]string{d, "example.com"})) != 2 {
 				r.leave(i, t, "the rule has no end")
 				continue
 			}
@@ -302,6 +332,72 @@ func (r *listReader) line(lines []string, i int) int {
 	}
 	return n
 }
+
+// blocksOver reports whether a line starts a drop: rule, also a wrong one,
+// that goes on over the next lines.
+func blocksOver(t string) bool {
+	if at, err := config.AppSiteRule(t); err == nil {
+		t = strings.TrimSpace(t[at:])
+	}
+	return match.OpensDrop(t)
+}
+
+// dropMax is how many lines a wrong drop: rule can have, so that one that
+// is not closed does not take the whole list with it.
+const dropMax = 1000
+
+// dropLines counts the lines of the drop: rule that starts at lines[i],
+// and whether its parentheses are closed. When they are not, it goes on to
+// an empty line or the next line that can only start a rule.
+func (r *listReader) dropLines(lines []string, i int) (n int, ends bool) {
+	if r.closes == nil {
+		r.closes = closing(lines)
+	}
+	if n := r.closes[i] - i + 1; n > 0 && n <= dropMax {
+		return n, true
+	}
+	n = 1
+	for i+n < len(lines) {
+		l := strings.ToLower(match.StripComment(lines[i+n]))
+		if l == "" || match.StartsDrop(l) || slices.ContainsFunc(ruleStarts, func(w string) bool { return strings.HasPrefix(l, w) }) {
+			break
+		}
+		n++
+	}
+	return n, false
+}
+
+// closing is, for each line, the line on which the parentheses it opens
+// are closed (-1: none). All are found in one pass, from the end.
+func closing(lines []string) []int {
+	depth := make([]int, len(lines)+1) // before each line
+	for i, l := range lines {
+		depth[i+1] = depth[i] + match.Parens(match.StripComment(l))
+	}
+	out := make([]int, len(lines))
+	var ends []int // lines below, nearest last, each less deep than those before it
+	for i := len(lines) - 1; i >= 0; i-- {
+		for len(ends) > 0 && depth[ends[len(ends)-1]+1] >= depth[i+1] {
+			ends = ends[:len(ends)-1]
+		}
+		ends = append(ends, i)
+		out[i] = -1
+		// The nearest line after which it is as deep as before line i.
+		k, _ := slices.BinarySearchFunc(ends, depth[i], func(j, d int) int {
+			if depth[j+1] <= d {
+				return -1
+			}
+			return 1
+		})
+		if k > 0 {
+			out[i] = ends[k-1]
+		}
+	}
+	return out
+}
+
+// ruleStarts are beginnings of a line that no expression has inside.
+var ruleStarts = []string{"drop:", "drop[", "!", "session:", "session[", "route:", "route[", "if:", "app:", "app[", "@"}
 
 // lasting reports whether a rule is the same the next time it is read,
 // and no part of another format that only looks like a pattern

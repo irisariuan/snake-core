@@ -2,6 +2,7 @@ package match
 
 import (
 	"fmt"
+	"net"
 	"slices"
 	"strings"
 )
@@ -51,6 +52,7 @@ type Expr struct {
 	Atom *Pattern `json:"atom,omitempty"`
 	ID   int      `json:"id,omitempty"` // atom number within its expression (1-based)
 	Kids []*Expr  `json:"kids,omitempty"`
+	nots bool     // a not: is part of it
 }
 
 // MatchName evaluates the expression against one name.
@@ -451,7 +453,7 @@ func (p *exprParser) expr() (*Expr, error) {
 		if err != nil {
 			return nil, err
 		}
-		return &Expr{Op: "not", Kids: []*Expr{k}}, nil
+		return &Expr{Op: "not", Kids: []*Expr{k}, nots: true}, nil
 	case p.eat("and:"):
 		return p.list("and")
 	case p.eat("or:"):
@@ -465,6 +467,7 @@ func (p *exprParser) expr() (*Expr, error) {
 				return nil, err
 			}
 			x.Kids = append(x.Kids, k)
+			x.nots = x.nots || k.nots
 			if p.eat(",") {
 				continue
 			}
@@ -492,6 +495,7 @@ func (p *exprParser) list(op string) (*Expr, error) {
 			return nil, err
 		}
 		x.Kids = append(x.Kids, k)
+		x.nots = x.nots || k.nots
 		if p.eat(",") {
 			continue
 		}
@@ -532,13 +536,22 @@ func (p *exprParser) atom() (*Expr, error) {
 		return nil, fmt.Errorf("expected a domain rule")
 	}
 	lo := strings.ToLower(text)
-	for _, bad := range []string{"re:", "drop:", "drop[", "session:", "session[", "route:", "route[", "if:", "then:", "else:", "finally:", "asn:", "cidr:", "ip:", "!"} {
+	for _, addr := range []string{"asn:", "cidr:", "ip:"} {
+		if strings.HasPrefix(lo, addr) {
+			return nil, addressErr(text)
+		}
+	}
+	for _, bad := range []string{"re:", "drop:", "drop[", "session:", "session[", "route:", "route[", "if:", "then:", "else:", "finally:", "!"} {
 		if strings.HasPrefix(lo, bad) {
 			return nil, fmt.Errorf("%q: only domain rules (and not:, and:, or:) go in an expression; write regexes as /.../", text)
 		}
 	}
 	pat, err := Parse(text)
 	if err != nil {
+		addr, _, _ := strings.Cut(text, "/")
+		if net.ParseIP(addr) != nil {
+			return nil, addressErr(text)
+		}
 		return nil, fmt.Errorf("%q: %v", text, err)
 	}
 	return &Expr{Op: "atom", Atom: &pat}, nil
@@ -550,32 +563,48 @@ type Logical struct {
 	Text  string // its lines, joined with newlines
 }
 
-// Group joins the lines of multi-line if:/route: rules: a rule continues
-// after a line ending in ";", before a line starting with ";", then:, else:
-// or finally:, and while its
-// parentheses (outside /regexes/) are open. Other lines stay as they are.
+// isExprRule reports whether a rule (or its first line) can span lines.
+func isExprRule(s string) bool { return IsRoute(s) || IsDropExpr(s) }
+
+// Group joins the lines of multi-line rules. An if: or route: rule
+// continues after a line ending in ";", before a line starting with ";",
+// then:, else: or finally:, and while its parentheses (outside /regexes/)
+// are open; a drop: rule with an expression only while they are open.
+// Other lines stay as they are.
 func Group(lines []string) []Logical {
 	var out []Logical
 	for i := 0; i < len(lines); i++ {
-		if !IsRoute(StripComment(lines[i])) {
+		first := StripComment(lines[i])
+		if !isExprRule(first) {
 			out = append(out, Logical{First: i, Text: lines[i]})
 			continue
 		}
+		route := IsRoute(first)
 		parts := []string{lines[i]}
 		j := i
+		// Each line is looked at once: a rule can have thousands.
+		depth, last := 0, ""
+		see := func(entry string) {
+			for _, l := range strings.Split(entry, "\n") {
+				last = StripComment(l)
+				depth += Parens(last)
+			}
+		}
+		see(lines[i])
 		for j+1 < len(lines) {
-			cur := strings.Join(parts, "\n")
 			next := strings.TrimSpace(StripComment(lines[j+1]))
 			if next == "" {
-				if open(cur) {
+				if depth > 0 {
 					j++
+					see(lines[j])
 					parts = append(parts, lines[j])
 					continue
 				}
 				break
 			}
-			if open(cur) || strings.HasSuffix(strings.TrimSpace(StripComment(lastLine(cur))), ";") || strings.HasPrefix(next, ";") || startsBranch(next) {
+			if depth > 0 || route && (strings.HasSuffix(last, ";") || strings.HasPrefix(next, ";") || startsBranch(next)) {
 				j++
+				see(lines[j])
 				parts = append(parts, lines[j])
 				continue
 			}
@@ -592,40 +621,33 @@ func startsBranch(s string) bool {
 	return strings.HasPrefix(lo, "then:") || strings.HasPrefix(lo, "else:") || strings.HasPrefix(lo, "finally:")
 }
 
-func lastLine(s string) string {
-	if k := strings.LastIndexByte(s, '\n'); k >= 0 {
-		return s[k+1:]
-	}
-	return s
-}
-
-// open reports whether text has unclosed parentheses outside /regexes/.
-func open(text string) bool {
-	depth := 0
-	for _, l := range strings.Split(text, "\n") {
-		l = StripComment(l)
-		inRe := false
-		prev := byte(0)
-		for k := 0; k < len(l); k++ {
-			c := l[k]
-			switch {
-			case inRe:
-				if c == '/' && prev != '\\' {
-					inRe = false
-				}
-			case c == '/' && (prev == 0 || strings.ContainsRune("(,: \t", rune(prev))):
-				inRe = true
-			case c == '(':
-				depth++
-			case c == ')':
-				depth--
+// Parens counts the parentheses line opens, less those it closes, outside
+// /regexes/.
+func Parens(line string) (depth int) {
+	inRe := false
+	prev := byte(0)
+	for k := 0; k < len(line); k++ {
+		c := line[k]
+		switch {
+		case inRe:
+			switch c {
+			case '\\':
+				k++ // as the parser: the next character is part of it
+			case '/':
+				inRe = false
 			}
-			if c != ' ' && c != '\t' {
-				prev = c
-			}
+		case c == '/' && (prev == 0 || strings.ContainsRune("(,: \t", rune(prev))):
+			inRe = true
+		case c == '(':
+			depth++
+		case c == ')':
+			depth--
+		}
+		if c != ' ' && c != '\t' {
+			prev = c
 		}
 	}
-	return depth > 0
+	return depth
 }
 
 // Lines groups lines and returns the logical rules' text.

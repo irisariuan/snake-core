@@ -267,3 +267,94 @@ func TestReadListBlockDNS(t *testing.T) {
 		t.Errorf("%+v", r)
 	}
 }
+
+func TestReadListDropExpression(t *testing.T) {
+	long := strings.Repeat("ads.example,\n", 60)
+	r, err := ReadList("a.example\ndrop:or:(\nads.example,\n\n~track # words\n)\ndrop:and:(~ads, not:ok.example) # but one\nb.example\n" +
+		// Left out, with all their names: those are not to be routed.
+		"drop:or:(\nx.example,\ncom,\ny.example\n)\n" +
+		"drop:or:(\n" + long + "x.example\n)\nc.example\n" +
+		"!drop:or:(x.example,\ny.example)\n" +
+		"drop:or:(\nx.example\ny.example\n\nd.example\n" +
+		"drop:or:(x.example,\ny.example\nroute:e.example")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"a.example", "drop:or:(\nads.example,\n~track\n)", "drop:and:(~ads, not:ok.example)", "b.example", "c.example", "d.example", "route:e.example"}
+	if !reflect.DeepEqual(r.List.Domains, want) || r.LeftOutCount != 5 || r.Converted != 0 {
+		t.Errorf("%+v", r)
+	}
+	again, err := ReadList(ListText(r.List))
+	if err != nil || !reflect.DeepEqual(again.List.Domains, want) {
+		t.Errorf("again: %+v %v", again, err)
+	}
+}
+
+// However a drop: rule over several lines is wrong, its names are not
+// taken for sites to route.
+func TestReadListRefusedDrop(t *testing.T) {
+	const good = "a.example\nb.example\nc.example\nd.example\n"
+	for _, rule := range []string{
+		"drop:or:(ads.example, " + strings.Repeat("y", lineMax) + "\nx.example\n)",
+		"app:(name:x):drop:or:(\nx.example\n)",
+		"drop:drop:or:(\nx.example\n)",
+		"session:drop:or:(\nx.example\n)",
+		"drop:and:(\n~ads,\n!ok.example\nx.example\n)",
+		"drop:or:(\n~ads,\ndrop:y.example,\nx.example\n)",
+		"drop:or:(\n~ads,\n@name z\nx.example\n)",
+		"drop:or(\nx.example\n)",
+		"drop:or :(\nx.example\n)",
+		"drop [ttl=5m]:or:(\nx.example\n)",
+		"!drop:or:(\nx.example\n)",
+		"drop:or:(\nx.example\ny.example",
+		"drop:or:(\n!y.example\n" + strings.Repeat("x.example\n", 60) + "z.example\n)",
+		"drop:or:(\na.example,\n!y.example,\n\nz.example\n)",
+		"!drop:(\nx.example\n)",
+		"drop:!or:(\nx.example\n)",
+		"drop::or:(\nx.example\n)",
+		"drop:or;(\nx.example\n)",
+		"drop:or[ttl=5m]:(\nx.example\n)",
+		"drop:a.example, or:(\nx.example\n)",
+		"drop:~ads, or:(\nx.example,\ny.example\n)",
+		"drop:~or:(\nx.example\n)",
+		"!drop:or(\nx.example\n)",
+		"drop:any:(a.example\nx.example\n)",
+		"drop:orr:(a.example\nx.example\n)",
+		"drop:!or:(a.example\nx.example\n)",
+		"drop:a.com, or:(a.example\nx.example\n)",
+		"drop:!(a.example\nx.example\n)",
+		"drop or:(\nx.example,\ny.example\n)",
+		"drop;or:(\nx.example,\ny.example\n)",
+		"!drop [ttl=5m]:or:(\nx.example\n)",
+	} {
+		r, err := ReadList(good + rule + "\n\ne.example\n")
+		if err != nil || strings.Join(r.List.Domains, " ") != "a.example b.example c.example d.example e.example" || r.LeftOutCount != 1 {
+			t.Errorf("%.60q: %+v %v", rule, r, err)
+		}
+	}
+	for _, line := range []string{"! Drop: (old names", "drop:re:^\\(x", "drop:re:(ads|trk", "drop:re:(?:a|\\()x", "drop:/a\\\\/", "drop:x.example (old", "drop:ads (old", "drop:or:(x\n\n" + strings.Repeat("f.example\n", dropMax) + "! :)"} {
+		r, err := ReadList(good + line + "\ne.example\n")
+		if err != nil || !slices.Contains(r.List.Domains, "e.example") {
+			t.Errorf("%q: %+v %v", line, r, err)
+		}
+	}
+}
+
+// Many rules without an end do not make each other slow.
+func TestReadListManyOpen(t *testing.T) {
+	for _, rule := range []string{"drop :or:(\n\n", "drop [ttl=5m]:or:(\n\n", "session :drop:or:(\n\n", "drop:or:(a.example,\n", "drop:or(\n@x\n"} {
+		start := time.Now()
+		ReadList(strings.Repeat(rule, 100_000))
+		if d := time.Since(start); d > 10*time.Second {
+			t.Errorf("%q: %v", rule, d)
+		}
+	}
+}
+
+func TestClosing(t *testing.T) {
+	lines := []string{"a", "(", "(", ")", "x) # )", ")", "((", ")", "(", ")"}
+	want := []int{0, 4, 3, 3, 4, 5, -1, 7, 9, 9}
+	if got := closing(lines); !slices.Equal(got, want) {
+		t.Errorf("%v, want %v", got, want)
+	}
+}
