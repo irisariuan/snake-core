@@ -636,7 +636,7 @@ func (e *Engine) Looked(s *Sessions, device, at string, names []string, addrs []
 				continue
 			}
 		}
-		r := p.set.MatchAny(names...)
+		r := p.match(Flow{Names: names})
 		list, drops := p.steps.matching(names)
 		if len(list) == 0 || r.Excluded != "" || r.Drop || !drops && beforeSteps(r) {
 			continue

@@ -1,8 +1,10 @@
 package engine
 
 import (
+	"maps"
 	"net/netip"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/irisariuan/snake-core/config"
@@ -71,5 +73,68 @@ func TestBlockedLookupWay(t *testing.T) {
 				t.Errorf("tunnel down: asked %v", r.w.asked)
 			}
 		})
+	}
+}
+
+// Without the kill switch, a blocked name whose tunnel cannot look it up is
+// asked through the tunnel chosen for other lookups before directly.
+func TestBlockedLookupOtherTunnel(t *testing.T) {
+	policy := func(set func(*config.Policy)) []config.Policy {
+		p := config.Policy{ID: 1, Name: "tunnel", Enabled: true, Tunnels: []string{"tokyo"}, KillSwitch: config.Ptr(false), AllTraffic: true, Domains: []string{"drop:ads.example"}}
+		if set != nil {
+			set(&p)
+		}
+		return []config.Policy{p}
+	}
+	gone := func(ids ...string) func(*rig) {
+		return func(r *rig) {
+			left := maps.Clone(r.e.tunnels)
+			for _, id := range ids {
+				delete(left, id)
+			}
+			r.e.Set(r.e.dec, left)
+		}
+	}
+	down := func(ids ...string) func(*rig) {
+		return func(r *rig) {
+			for _, id := range ids {
+				r.w.down[id] = true
+			}
+		}
+	}
+	for name, tc := range map[string]struct {
+		pols  []config.Policy
+		other string
+		how   func(*rig)
+		want  string
+	}{
+		"tunnel works":                 {policy(nil), "nyc", gone(), "tokyo ads.example"},
+		"not connected":                {policy(nil), "nyc", gone("tokyo"), "nyc ads.example"},
+		"does not answer":              {policy(nil), "nyc", down("tokyo"), "nyc ads.example"},
+		"neither answers":              {policy(nil), "nyc", down("tokyo", "nyc"), "direct ads.example"},
+		"neither connected":            {policy(nil), "nyc", gone("tokyo", "nyc"), "direct ads.example"},
+		"none chosen":                  {policy(nil), "", down("tokyo"), "direct ads.example"},
+		"kill switch":                  {policy(func(p *config.Policy) { p.KillSwitch = config.Ptr(true) }), "nyc", gone("tokyo"), ""},
+		"other lookups in same tunnel": {policy(nil), "tokyo", down("tokyo"), "direct ads.example"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newRigWith(t, tc.pols, func(c *config.Config) { c.OtherDNS = tc.other })
+			tc.how(r)
+			r.e.resolve(config.App{}, netip.MustParseAddrPort("8.8.8.8:53"), "udp", query(t, "ads.example", dnsmessage.TypeA))
+			r.w.mu.Lock()
+			defer r.w.mu.Unlock()
+			if got := strings.Join(r.w.asked, ", "); got != tc.want {
+				t.Errorf("asked %q, want %q", got, tc.want)
+			}
+		})
+	}
+	// It asks the chosen tunnel's resolver, not the policy's server.
+	r := newRigWith(t, policy(func(p *config.Policy) { p.Leak.DNSServer = "9.9.9.9" }), func(c *config.Config) { c.OtherDNS = "nyc" })
+	down("tokyo")(r)
+	r.e.resolve(config.App{}, netip.MustParseAddrPort("8.8.8.8:53"), "udp", query(t, "ads.example", dnsmessage.TypeA))
+	r.w.mu.Lock()
+	defer r.w.mu.Unlock()
+	if want := []string{"nyc 8.8.8.8"}; !slices.Equal(r.w.askedAt, want) {
+		t.Errorf("asked at %v, want %v", r.w.askedAt, want)
 	}
 }

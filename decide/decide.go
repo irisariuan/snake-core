@@ -59,6 +59,9 @@ type Verdict struct {
 	// or "app" when the policy takes the whole app.
 	Rule    string `json:"rule,omitempty"`
 	Matched bool   `json:"matched"` // false: no policy matched, the flow goes out directly
+	// Blocked: a lookup, and the connections to its name are refused. The
+	// rest says where the lookup goes.
+	Blocked bool `json:"-"`
 	// Pretend: a blocked TCP connection is opened and never answered
 	// (config.Policy.DropMode) instead of refused.
 	Pretend bool `json:"pretend,omitempty"`
@@ -122,9 +125,9 @@ type scope struct {
 
 // dest is a set of destination rules.
 type dest struct {
-	prefix string // of the rules' names in verdicts
-	set    *match.Set
-	past   *match.Set // set without its drop: rules (Flow.pastDrops); nil: it has none
+	prefix string     // of the rules' names in verdicts
+	set    *match.Set // without the plain drop: rules
+	drop   *match.Set // those; nil: there are none
 	nets   []netRule  // include cidr/asn
 	drops  []netRule  // drop:cidr / drop:asn
 	excl   []netRule  // !address
@@ -153,8 +156,10 @@ func newDest(prefix string, domains []string, asns []int, cidrs []string, asn AS
 	// going anywhere and hide the plain rules for them.
 	d.steps = newSteps(d.set.Steps)
 	d.set.Steps = nil
+	// Apart, so that a lookup can go past them (Flow.pastDrops).
 	if len(d.set.Drop) > 0 {
-		d.past = &match.Set{Include: d.set.Include, Exclude: d.set.Exclude, Session: d.set.Session, Routes: d.set.Routes}
+		d.drop = &match.Set{Drop: d.set.Drop}
+		d.set.Drop = nil
 	}
 	d.shares = d.steps.shares()
 	for _, s := range cidrs {
@@ -185,7 +190,7 @@ func newDest(prefix string, domains []string, asns []int, cidrs []string, asn AS
 // nothing, and exclusions only take away from the policy.
 func (d *dest) acts() bool {
 	s := d.set
-	return d.routes || len(d.steps.list)+len(s.Drop)+len(s.DropASNs)+len(s.DropCIDRs) > 0
+	return d.routes || d.drop != nil || len(d.steps.list)+len(s.DropASNs)+len(s.DropCIDRs) > 0
 }
 
 // newScopes groups the site rules for single apps by app. tagged are the
@@ -403,12 +408,8 @@ func matchDests(policy int, ds []*dest, f Flow) (rule string, what found, drop s
 	res := buf[:0]
 	for _, d := range ds {
 		var r match.Result
-		set := d.set
-		if f.pastDrops && d.past != nil {
-			set = d.past
-		}
 		if len(f.Names) > 0 {
-			r = set.MatchAny(f.Names...)
+			r = d.match(f)
 		}
 		if r.Excluded != "" {
 			return "", foundLeave, ""
@@ -461,6 +462,18 @@ func matchDests(policy int, ds []*dest, f Flow) (rule string, what found, drop s
 		}
 	}
 	return "", foundNone, ""
+}
+
+// match finds the rule for the flow's names: exclusions first, then plain
+// drop: rules, then the others.
+func (d *dest) match(f Flow) match.Result {
+	r := d.set.MatchAny(f.Names...)
+	if r.Excluded == "" && d.drop != nil && !f.pastDrops {
+		if x := d.drop.MatchAny(f.Names...); x.Matched {
+			return x
+		}
+	}
+	return r
 }
 
 // dropped is the drop: rule for an address, or nil.
@@ -609,6 +622,7 @@ func (e *Engine) decide(f Flow, wide *string) Verdict {
 			if blocked != nil && v.Action != config.ActionTunnel {
 				return *blocked
 			}
+			v.Blocked = blocked != nil
 			return v
 		}
 		if f.As != 0 && what != foundLeave {
