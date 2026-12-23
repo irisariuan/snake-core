@@ -30,12 +30,17 @@ func TestIsSTUN(t *testing.T) {
 	}
 }
 
-func callRig(t *testing.T, on bool) *rig {
+// callRig is a rig with calls on or off for the policy "Video". Flows end
+// after idle, if not 0.
+func callRig(t *testing.T, on bool, idle time.Duration) *rig {
 	t.Helper()
 	r := newRigWith(t, []config.Policy{
 		{ID: 1, Name: "Video", Enabled: true, Tunnels: []string{"tokyo"}, Domains: []string{"video.example", "!cidr:203.0.115.0/24"}, KillSwitch: config.Ptr(true), Leak: config.Leak{WebRTC: &on}},
 		{ID: 2, Name: "Net", Enabled: true, Tunnels: []string{"nyc"}, CIDRs: []string{"198.18.7.0/24"}},
 	}, nil)
+	if idle != 0 {
+		r.e.UDPIdle = idle // before the first flow reads it
+	}
 	r.lookup(t, "video.example")
 	return r
 }
@@ -64,7 +69,7 @@ func (r *rig) say(t *testing.T, dst, what string) string {
 
 func TestCallsFollowThePolicy(t *testing.T) {
 	const peer = "203.0.114.5:50000"
-	r := callRig(t, true)
+	r := callRig(t, true, 0)
 	if via := r.say(t, peer, stunRequest); via != "direct" {
 		t.Errorf("before any connection: %s", via)
 	}
@@ -105,7 +110,7 @@ func TestCallsFollowThePolicy(t *testing.T) {
 		t.Errorf("without the tunnel: %s", via)
 	}
 
-	r = callRig(t, false)
+	r = callRig(t, false, 0)
 	r.get(t, "203.0.113.10:443")
 	if via := r.say(t, peer, stunRequest); via != "direct" {
 		t.Errorf("switched off: %s", via)
@@ -169,8 +174,7 @@ func TestFirstDatagram(t *testing.T) {
 // with its policy, also when the page is long gone.
 func TestCallGoesOn(t *testing.T) {
 	const peer, sound = "203.0.114.5:50000", "\x80\x6fsound of a call"
-	r := callRig(t, true)
-	r.e.UDPIdle = 200 * time.Millisecond
+	r := callRig(t, true, 200*time.Millisecond)
 	r.get(t, "203.0.113.10:443")
 	c, err := r.tnet.DialUDPAddrPort(netip.AddrPort{}, netip.MustParseAddrPort(peer))
 	if err != nil {
