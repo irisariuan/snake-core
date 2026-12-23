@@ -319,6 +319,7 @@ func (w *Waiting) pair(s *pair.Session, d pair.Device) {
 	switch w.st.State {
 	case StateFailed, StateCanceled:
 		w.mu.Unlock()
+		s.Send(pair.Message{Type: pair.NoMatch})
 		return
 	}
 	w.adding = true

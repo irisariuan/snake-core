@@ -92,3 +92,18 @@ func TestInviteErrors(t *testing.T) {
 		t.Errorf("no key: %v", err)
 	}
 }
+
+// Written by hand: Cobra names the server's key and leaves its own to the
+// Mamba part, whose public half is not written down.
+func TestCobraWithMambaKey(t *testing.T) {
+	c, err := Import(testInvite(t, nil), "router", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub := c.Mamba.Pub
+	c.Cobra.ServerKey, c.Mamba.Pub = c.Mamba.ServerKey, ""
+	got, err := Parse(c.Text())
+	if err != nil || got.MambaPub() != pub {
+		t.Fatalf("%v: %+v", err, got)
+	}
+}

@@ -125,17 +125,26 @@ type Cobra struct {
 	Lanes int `json:"lanes,omitempty"`
 }
 
-// MambaPub is this device's Mamba public key (Mamba, Krait and
-// Cobra share it): what the server's owner adds beside the pin. Empty without one.
+// MambaPub is this device's Mamba public key (Mamba, Krait and Cobra share
+// it): what the server's owner adds beside the pin. Empty without one.
 func (c *Conf) MambaPub() string {
-	if c.Mamba != nil && c.Mamba.Pub != "" {
-		return c.Mamba.Pub
+	var key, pub string
+	switch {
+	case c.Mamba != nil:
+		key, pub = c.Mamba.Key, c.Mamba.Pub
+	case c.Cobra != nil:
+		key, pub = c.Cobra.Key, c.Cobra.Pub
+	case c.Krait != nil:
+		key, pub = c.Krait.Key, c.Krait.Pub
 	}
-	if c.Cobra != nil && c.Cobra.Pub != "" {
-		return c.Cobra.Pub
+	if pub != "" || key == "" {
+		return pub
 	}
-	if c.Krait != nil {
-		return c.Krait.Pub
+	// Left out of a configuration written by hand.
+	if k, err := mamba.ParseKey(key); err == nil {
+		if p, err := mamba.PublicKey(k); err == nil {
+			return p.String()
+		}
 	}
 	return ""
 }
@@ -445,10 +454,10 @@ func (c *Conf) Dialer() (*tunnel.Dialer, []transport.Target, error) {
 }
 
 // sharedKeys are the keys of a protocol that uses the Mamba keys: its own
-// copy (sk, k and pub), or the Mamba block's when it has none.
+// copy (sk, k and pub), or the Mamba block's when it has no key.
 func (c *Conf) sharedKeys(name, sk, k, pubText string) (server, key mamba.Key, err error) {
-	if sk == "" && k == "" && c.Mamba != nil {
-		sk, k, pubText = c.Mamba.ServerKey, c.Mamba.Key, ""
+	if k == "" && c.Mamba != nil {
+		sk, k, pubText = cmp.Or(sk, c.Mamba.ServerKey), c.Mamba.Key, ""
 	}
 	if server, err = mamba.ParseKey(sk); err != nil {
 		return server, key, fmt.Errorf("%s server_key: %w", name, err)
@@ -496,7 +505,7 @@ func (c *Conf) ApplyInvite(line string) (bool, error) {
 		return false, err
 	}
 	if !auth.ValidPin(inv.ServerPin) {
-		return false, errors.New("the invite has no valid server pin")
+		return false, errors.New("no valid server pin")
 	}
 	next := *c
 	ep := inv.Endpoints
