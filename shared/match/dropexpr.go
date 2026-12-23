@@ -53,7 +53,7 @@ func StartsDrop(line string) bool { return startsDropRe.MatchString(line) }
 // a wrong one, that goes on over the next lines. Who leaves such a rule out
 // leaves out those lines too: their names would be routed.
 func OpensDrop(line string) bool {
-	line = StripComment(line)
+	line = stripPart(line)
 	return Parens(line) > 0 && (IsDropExpr(line) || StartsDrop(line) || opensDropRe.MatchString(line) && !dropRegexRe.MatchString(line))
 }
 
@@ -82,7 +82,7 @@ func normalizeDropExpr(s string) string {
 	neg := ""
 	for _, l := range strings.Split(s, "\n") {
 		lead := l[:len(l)-len(strings.TrimLeft(l, " \t"))]
-		if l = StripComment(l); l == "" {
+		if l = stripPart(l); l == "" {
 			continue
 		}
 		if len(out) > 0 {

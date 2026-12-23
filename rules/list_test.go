@@ -358,3 +358,13 @@ func TestClosing(t *testing.T) {
 		t.Errorf("%v, want %v", got, want)
 	}
 }
+
+// A refused or misread drop: rule would leave its names behind.
+func TestReadListIndentedComment(t *testing.T) {
+	for _, c := range []string{"\t# ads :)", "\u00a0# ads :)", "\t# ads :(", "/^x/ # why :)\n,", "~x, # /("} {
+		r, err := ReadList("k1.example\nk2.example\ndrop:or:(\n" + c + "\nads.example\n)\nz.example")
+		if err != nil || r.LeftOutCount != 0 || len(r.List.Domains) != 4 || slices.Contains(r.List.Domains, "ads.example") {
+			t.Errorf("%q: %+v %v", c, r, err)
+		}
+	}
+}
