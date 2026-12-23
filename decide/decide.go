@@ -56,7 +56,7 @@ type Flow struct {
 	// go without them?
 	pastDrops bool
 	// NoSteps leaves the if:, route: and drop[...]: rules out, and with
-	// them the sessions: only what the configuration alone says counts.
+	// them the sessions: only the plain rules count.
 	NoSteps bool
 	// reverse: Names are those of Reverse.
 	reverse bool

@@ -259,6 +259,69 @@ func TestCallGoesOn(t *testing.T) {
 	}
 }
 
+// A rule added for the name a call began with decides, also when its address
+// has lost that name: the call does not go out directly.
+func TestCallGoesOnUnderNewRule(t *testing.T) {
+	const addr, sound = "198.51.100.66", "\x80\x6fsound of a call" // of ads.example
+	on := true
+	for name, c := range map[string]struct {
+		own, other string // the rule added, to the call's policy or another one
+		now        []string
+		want       string
+	}{
+		"none":              {"", "", nil, "tokyo"},
+		"own":               {"ads.example", "", nil, "tokyo"},
+		"other":             {"", "ads.example", nil, "nyc"},
+		"other, name known": {"", "ads.example", []string{"ads.example"}, "nyc"},
+		"other, new name":   {"", "ads.example", []string{"new.example"}, "nyc"},
+		"drop":              {"", "drop:ads.example", nil, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			pols := func(own, other string) []config.Policy {
+				ps := []config.Policy{
+					{ID: 1, Name: "Video", Enabled: true, Tunnels: []string{"tokyo"}, Domains: []string{"video.example"}, KillSwitch: &on, Leak: config.Leak{WebRTC: &on}},
+					{ID: 2, Name: "Net", Enabled: true, Tunnels: []string{"nyc"}, Domains: []string{"plain.example"}},
+				}
+				if own != "" {
+					ps[0].Domains = append(ps[0].Domains, own)
+				}
+				if other != "" {
+					ps[1].Domains = append(ps[1].Domains, other)
+				}
+				return ps
+			}
+			r := newRigWith(t, pols("", ""), nil)
+			r.e.UDPIdle = 200 * time.Millisecond
+			r.lookup(t, "video.example")
+			r.lookup(t, "ads.example")
+			r.get(t, "203.0.113.10:443")
+			say, again := r.call(t, addr+":50000")
+			if via := say(stunRequest); via != "tokyo" {
+				t.Fatalf("the call: %q", via)
+			}
+			a := netip.MustParseAddr(addr)
+			if len(r.e.names.get(a)) == 0 {
+				t.Fatal("the call began without a name")
+			}
+			again()
+			r.e.names.mu.Lock()
+			delete(r.e.names.m, a)
+			r.e.names.mu.Unlock()
+			if c.now != nil {
+				r.e.names.add(a, c.now, time.Hour)
+			}
+			conf := config.Default()
+			conf.Policies = pols(c.own, c.other)
+			r.e.mu.Lock()
+			r.e.dec = decide.New(conf, nil)
+			r.e.mu.Unlock()
+			if via := say(sound); via != c.want {
+				t.Errorf("%q, want %q", via, c.want)
+			}
+		})
+	}
+}
+
 func TestCallFlowsAreBounded(t *testing.T) {
 	var c calls
 	k := quicFlow{dst: netip.MustParseAddrPort("203.0.114.5:1")}

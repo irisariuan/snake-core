@@ -27,8 +27,8 @@ import (
 // of its flows is remembered: it would leave the policy midway. So it would
 // if the names and sessions its address got since counted, from the app's
 // other connections to the same server: it is judged by the names it began
-// with, and only what blocks it now ends it. What a policy of its own covers
-// stays there.
+// with, and of what is known since only what blocks the address counts. What
+// a policy of its own covers stays there.
 
 // callWindow is how long after an app's last connection to a policy's
 // sites its calls still go that policy's way: the router's session_timeout.
@@ -198,19 +198,24 @@ func (e *Engine) callPolicy(f decide.Flow) int {
 	return id
 }
 
-// goesOn is f as the call c that goes on, if c's policy still takes it. What
-// blocks f by all that is known now counts, but where it goes otherwise is
-// as when the call began.
+// goesOn is f as the call c that goes on. What blocks f by all that is known
+// now counts, but where it goes otherwise is as when the call began. A plain
+// rule that takes it by that was added since, and decides (As is 0): the
+// address may have lost the name the rule is for, and by what it is called
+// now the call could go out directly. false: f is judged as a new flow, as it
+// is blocked or c's policy takes no calls any more.
 func (e *Engine) goesOn(f decide.Flow, c callFlow) (decide.Flow, bool) {
 	if e.planOr(f, false).v.Action == config.ActionBlock {
 		return f, false
 	}
 	began := f
 	began.Names, began.NoSteps = c.names, true
-	if !e.free(began) {
-		return f, false
+	free := e.free(began)
+	began.NoSteps = false
+	if !free {
+		return began, true
 	}
-	began.NoSteps, began.As = false, c.policy
+	began.As = c.policy
 	return began, e.planOr(began, false).v.Matched
 }
 
@@ -240,7 +245,9 @@ func (e *Engine) callAs(f decide.Flow, src netip.AddrPort, in net.Conn) (_ decid
 	if on {
 		var call decide.Flow
 		if call, on = e.goesOn(f, c); on {
-			f = call
+			if f = call; f.As == 0 {
+				return f, in, func() {}
+			}
 		}
 	}
 	if !on {
