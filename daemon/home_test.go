@@ -221,8 +221,16 @@ func TestHome(t *testing.T) {
 	d.mu.Lock()
 	d.forgetRouterLocked()
 	d.mu.Unlock()
+	// The status says so until the next look: apps go by it to find the
+	// profile that runs.
+	if got := d.Status().Home; !got.Checked.IsZero() {
+		t.Fatalf("still counts as looked at after a network change: %+v", got)
+	}
 	if st = d.CheckHome(context.Background()); st.State != HomeAway {
 		t.Fatalf("after a network change: %+v", st)
+	}
+	if got := d.Status().Home; got.Checked.IsZero() {
+		t.Fatalf("not looked at: %+v", got)
 	}
 	// No router at all.
 	d.sys = fakeSys{}
