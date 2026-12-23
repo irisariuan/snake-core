@@ -264,6 +264,7 @@ func TestViewer(t *testing.T) {
 	r.want(t, r.trusted(), true) // not HTTP at all: relayed as bytes
 	hub := &inspect.Hub{}
 	hub.SetContent(true)
+	hub.After(0) // a viewer is open
 	c := relayFixture(t, "h2", nil, hub, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		io.WriteString(w, `{"ok":true}`)
@@ -277,7 +278,7 @@ func TestViewer(t *testing.T) {
 	for end := time.Now().Add(5 * time.Second); ; time.Sleep(5 * time.Millisecond) {
 		if l := hub.After(0); len(l.Events) == 1 && l.Events[0].Done {
 			ev, _ := hub.Event(l.Events[0].ID)
-			if ev.Host != "site.test" || ev.Path != "/api?x=1" || ev.Status != 200 || ev.RespBody != `{"ok":true}` || ev.App.Path != browser.Path || len(ev.ReqHeaders) == 0 {
+			if ev.Host != "site.test" || ev.Path != "/api?x=1" || ev.Status != 200 || ev.RespBody != `{"ok":true}` || ev.App.(config.App).Path != browser.Path || len(ev.ReqHeaders) == 0 {
 				t.Errorf("event %+v", ev)
 			}
 			return
