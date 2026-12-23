@@ -164,7 +164,8 @@ func TestHTTPRelayRules(t *testing.T) {
 			if res.StatusCode != http.StatusForbidden {
 				t.Errorf("blocked address: %d", res.StatusCode)
 			}
-			res, err = c.Get("https://site.test/secret")
+			// (A GET that is cut on a used connection is sent again.)
+			res, err = c.Post("https://site.test/secret", "text/plain", strings.NewReader("x"))
 			if err == nil {
 				body, err = io.ReadAll(res.Body)
 				_ = res.Body.Close()

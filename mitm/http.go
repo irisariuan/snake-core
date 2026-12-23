@@ -63,7 +63,7 @@ func (h *httpRelay) RoundTrip(req *http.Request) (*http.Response, error) {
 		x.Finish(err)
 		return nil, err
 	}
-	if h.proto == "http/1.1" && resp.ContentLength < 0 && len(resp.TransferEncoding) == 0 && resp.StatusCode != http.StatusSwitchingProtocols {
+	if h.proto == "http/1.1" && req.Method != http.MethodHead && resp.ContentLength < 0 && len(resp.TransferEncoding) == 0 && resp.StatusCode != http.StatusSwitchingProtocols {
 		resp.Body = &untilEnd{resp.Body, h.raw}
 	}
 	if x.Response(resp, h.host) {
