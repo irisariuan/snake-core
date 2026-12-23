@@ -79,7 +79,7 @@ func TestPickedTunnel(t *testing.T) {
 	}
 	d := &Daemon{path: filepath.Join(t.TempDir(), "config.json"), sys: sys, eng: engine.New(sys), cfg: cfg, logf: t.Logf, homeKick: make(chan struct{}, 1)}
 	d.eng.Set(decide.New(cfg, nil), nil)
-	defer d.stopDirects()
+	defer endDirects(d)
 
 	refused := false
 	port := uint16(50000)
@@ -240,7 +240,7 @@ func TestPicksShareOneSession(t *testing.T) {
 	}
 	d := &Daemon{path: filepath.Join(t.TempDir(), "config.json"), sys: sys, eng: engine.New(sys), cfg: cfg, logf: t.Logf, homeKick: make(chan struct{}, 1)}
 	d.eng.Set(decide.New(cfg, nil), nil)
-	defer d.stopDirects()
+	defer endDirects(d)
 	up := func(why string, n int) {
 		t.Helper()
 		var ds []DirectStatus
@@ -319,7 +319,7 @@ func TestDirectPolicyMoves(t *testing.T) {
 	}
 	d := &Daemon{path: filepath.Join(t.TempDir(), "config.json"), sys: sys, eng: engine.New(sys), cfg: cfg, logf: t.Logf, homeKick: make(chan struct{}, 1)}
 	d.eng.Set(decide.New(cfg, nil), nil)
-	defer d.stopDirects()
+	defer endDirects(d)
 	d.CheckHome(context.Background())
 	select {
 	case <-d.homeKick:

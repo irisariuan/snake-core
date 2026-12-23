@@ -49,6 +49,7 @@ type Fake struct {
 	// Passes: Issue makes the token for a pass request (nil: passes are
 	// refused); alive are the passes heartbeats keep.
 	Issue     func(router.PassRequest, string) (string, error)
+	path      func(policy int) router.Path // nil: an older router
 	alive     map[string]bool
 	cancelled []string
 	passN     int
@@ -170,6 +171,25 @@ func StartAt(addr string, info router.Info) (*Fake, error) {
 			"sig":  base64.StdEncoding.EncodeToString(ed25519.Sign(f.Key, []byte("snake-client-pass-v1\n"+req.Nonce+"\n"+string(body)))),
 		})
 	})
+	mux.HandleFunc("POST /api/client/path", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Policy int    `json:"policy"`
+			Nonce  string `json:"nonce"`
+		}
+		f.mu.Lock()
+		path := f.path
+		f.mu.Unlock()
+		if path == nil || r.Header.Get("X-Snake-Client") == "" || json.NewDecoder(r.Body).Decode(&req) != nil {
+			http.Error(w, `{"error":"not found"}`, 404)
+			return
+		}
+		body, _ := json.Marshal(path(req.Policy))
+		json.NewEncoder(w).Encode(map[string]string{
+			"path": string(body),
+			"key":  f.PublicKey(),
+			"sig":  base64.StdEncoding.EncodeToString(ed25519.Sign(f.Key, []byte("snake-client-path-v1\n"+req.Nonce+"\n"+string(body)))),
+		})
+	})
 	mux.HandleFunc("POST /api/client/heartbeat", func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			IDs []string `json:"ids"`
@@ -248,6 +268,13 @@ func SeesDSCP() bool { return seesDSCP }
 func (f *Fake) SetIssue(issue func(router.PassRequest, string) (string, error)) {
 	f.mu.Lock()
 	f.Issue = issue
+	f.mu.Unlock()
+}
+
+// SetPath sets what the router says of the way behind a policy.
+func (f *Fake) SetPath(path func(policy int) router.Path) {
+	f.mu.Lock()
+	f.path = path
 	f.mu.Unlock()
 }
 

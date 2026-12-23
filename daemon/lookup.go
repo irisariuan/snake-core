@@ -129,6 +129,14 @@ func (d *Daemon) tunnelNow(id string) (engine.Tunnel, error) {
 	return nil, errors.New("there is no such tunnel")
 }
 
+// Path: nothing is asked while nothing is routed.
+func (o *Offline) Path(context.Context, int) (Path, error) {
+	return Path{Text: "Routing is stopped.", Hops: []PathHop{}}, nil
+}
+
+// TunnelPath is like Path.
+func (o *Offline) TunnelPath(ctx context.Context, _ string) (Path, error) { return o.Path(ctx, 0) }
+
 // Lookup: nothing is asked while nothing is routed.
 func (o *Offline) Lookup(context.Context, Lookup) (dnslookup.Result, error) {
 	return dnslookup.Result{}, errors.New("routing is stopped")

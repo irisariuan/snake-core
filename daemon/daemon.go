@@ -839,8 +839,9 @@ type TunnelStatus struct {
 // that takes all traffic takes private addresses too and uses none of its
 // rules (config.Policy.AllTraffic), "missing" config.Missing and the uid of
 // policies and profiles, "follow_router" the calls under /v1/follow and
-// Status.Follows, "problems" PolicyWay.Problem.
-var features = []string{"country", "selection", "dns_protocol", "own_dns", "sniff_sni", "drop_mode", "webrtc", "mitm", "all_private", "missing", "follow_router", "problems"}
+// Status.Follows, "path" GET /v1/path and config.Tunnel.FastHop, "problems"
+// PolicyWay.Problem.
+var features = []string{"country", "selection", "dns_protocol", "own_dns", "sniff_sni", "drop_mode", "webrtc", "mitm", "all_private", "missing", "follow_router", "path", "problems"}
 
 // Status is the daemon's state.
 type Status struct {
@@ -1179,15 +1180,11 @@ func (d *Daemon) controlSocket(_, _ string, c syscall.RawConn) (err error) {
 	return err
 }
 
-type snakeyTunnel struct{ *snakey.Tunnel }
-
-func (t snakeyTunnel) refresh() { t.Reconnect() }
-
-func (t snakeyTunnel) setOffline(off bool) { t.SetOffline(off) }
-
-func (t snakeyTunnel) counters() (uint64, uint64, time.Time) {
-	st := t.Stats()
-	return st.Rx, st.Tx, st.Connected
+// snakeyTunnel is a snakey tunnel and its fast hop session, if that is on
+// (fasthop.go).
+type snakeyTunnel struct {
+	*snakey.Tunnel
+	fast *directPath
 }
 
 // snakeyWorks: the snakey library's own sockets can be kept out of the
@@ -1206,7 +1203,14 @@ func (d *Daemon) openSnakey(t config.Tunnel, logf func(string, ...any)) (running
 	if err != nil {
 		return nil, err
 	}
-	return snakeyTunnel{tun}, nil
+	if !t.FastHop {
+		return snakeyTunnel{Tunnel: tun}, nil
+	}
+	fast, err := d.openFast(t, tun)
+	if err != nil {
+		logf("fast hop: %v", err)
+	}
+	return snakeyTunnel{Tunnel: tun, fast: fast}, nil
 }
 
 // snakeyOptions are the options of the snakey sessions this device
