@@ -568,7 +568,7 @@ const shortSession = 10 * time.Second
 func (t *Tunnel) run(ctx context.Context, a *attached) {
 	defer close(t.done)
 	backoff := time.Second
-	short := 0 // sessions that ended soon, since one that lasted
+	pause := time.Duration(0) // after a session that ended soon
 	for {
 		// a is nil when the first dial failed: straight to dialling.
 		if a != nil {
@@ -584,20 +584,18 @@ func (t *Tunnel) run(ctx context.Context, a *attached) {
 			}
 			lasted := time.Since(start)
 			if lasted > time.Minute {
-				backoff, short = time.Second, 0
+				backoff, pause = time.Second, 0
 			} else if lasted < shortSession {
-				short++
-			}
-			if short > 1 && lasted < shortSession {
-				// Again and again: two devices with the same key end each
-				// other's sessions, or the server ends each one.
+				// The first is followed at once. When it happens again and
+				// again, two devices with the same key end each other's
+				// sessions, or the server ends each one.
 				select {
 				case <-ctx.Done():
 				case <-t.kick:
-					backoff = time.Second
-				case <-time.After(backoff):
-					backoff = min(backoff*2, 30*time.Second)
+					pause = 0
+				case <-time.After(pause):
 				}
+				pause = min(max(pause*2, time.Second), 30*time.Second)
 			}
 		} else {
 			if t.o.Once {
