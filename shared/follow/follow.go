@@ -18,6 +18,12 @@
 // that, and because the router forgets the key once it was used, a change
 // somebody recorded cannot be sent again.
 //
+// Other recorded requests are told by two values (Memory). Session is random
+// and the router makes a new one when it starts and when its owner allows a
+// device; Seq grows with every request in it. A request that does not fit is
+// answered with Again, which has the values to use, and the device asks
+// once more.
+//
 // Tunnel settings, tunnel keys and the devices of a policy are never sent.
 package follow
 
@@ -38,7 +44,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 	"unicode"
 	"unicode/utf8"
 )
@@ -46,14 +51,20 @@ import (
 // Path is where the router answers.
 const Path = "/api/client/follow"
 
-// MaxBody is the longest message either side reads.
-const MaxBody = 8 << 20
+// MaxBody is the longest answer a device reads, and MaxRequest the longest
+// request the router reads: reading an Edit takes many times its size in
+// memory, of which a router has little.
+const (
+	MaxBody    = 8 << 20
+	MaxRequest = 2 << 20
+)
 
 // States of a Reply.
 const (
 	OK      = "ok"
 	Waiting = "waiting" // the router's owner has not decided about the device
 	Refused = "refused" // the owner said no, or took the device off the list
+	Again   = "again"   // ask once more, with Reply.Memory
 )
 
 // Leak is the part of a policy's leak protection a device can do.
@@ -158,14 +169,16 @@ type Request struct {
 	Device string `json:"device"` // its public key, base64
 	Name   string `json:"name"`   // for the router's owner
 	Nonce  string `json:"nonce"`  // random, base64
-	// Seq grows with every request of the device, so the router takes none
-	// twice.
-	Seq  int64  `json:"seq"`
-	Box  string `json:"box"` // X25519 key for the answer, base64
-	Rev  string `json:"rev,omitempty"`
-	Turn string `json:"turn,omitempty"` // Answer.Turn that Edit is for
-	Edit string `json:"edit,omitempty"` // an Edit, sealed to Turn, base64
-	Sig  string `json:"sig"`
+	// Seq grows with every request of the device in a session, so the
+	// router takes none twice.
+	Seq int64 `json:"seq"`
+	// Session is the router's, from its last Again.
+	Session string `json:"session,omitempty"`
+	Box     string `json:"box"` // X25519 key for the answer, base64
+	Rev     string `json:"rev,omitempty"`
+	Turn    string `json:"turn,omitempty"` // Answer.Turn that Edit is for
+	Edit    string `json:"edit,omitempty"` // an Edit, sealed to Turn, base64
+	Sig     string `json:"sig"`
 }
 
 // Reply is the router's answer to a Request, signed whatever it says.
@@ -175,8 +188,21 @@ type Reply struct {
 	// only).
 	Box  string `json:"box,omitempty"`
 	Data string `json:"data,omitempty"`
-	Sig  string `json:"sig,omitempty"`
+	// Memory is what the next request is made with (Again only).
+	Memory Memory `json:"memory,omitzero"`
+	Sig    string `json:"sig,omitempty"`
 }
+
+// Memory is what a device keeps between its requests to one router. It
+// saves Request.Memory before it sends a request, and sends one at a time.
+// A device that lost it is told by Again.
+type Memory struct {
+	Session string `json:"session,omitempty"`
+	Seq     int64  `json:"seq,omitempty"`
+}
+
+// Memory is what the device keeps once it made the request.
+func (r Request) Memory() Memory { return Memory{r.Session, r.Seq} }
 
 // The words before what is signed or derived keep each use of a key apart
 // from every other.
@@ -199,11 +225,11 @@ func message(parts ...string) []byte {
 }
 
 func (r Request) message(router string) []byte {
-	return message(requestWord, router, r.Device, r.Name, r.Nonce, strconv.FormatInt(r.Seq, 10), r.Box, r.Rev, r.Turn, r.Edit)
+	return message(requestWord, router, r.Device, r.Name, r.Nonce, strconv.FormatInt(r.Seq, 10), r.Session, r.Box, r.Rev, r.Turn, r.Edit)
 }
 
 func replyMessage(r Request, a Reply) []byte {
-	return message(replyWord, r.Device, r.Nonce, r.Box, r.Turn, a.State, a.Box, a.Data)
+	return message(replyWord, r.Device, r.Nonce, r.Box, r.Turn, a.State, a.Box, a.Data, a.Memory.Session, strconv.FormatInt(a.Memory.Seq, 10))
 }
 
 var b64 = base64.StdEncoding
@@ -243,11 +269,12 @@ func publicKey(s string) (ed25519.PublicKey, error) {
 	return b, nil
 }
 
-// Ask makes a request to the router with the public key router (base64).
-// last is the Seq of the device's request before; rev is what it has. edit (nil: none) is sealed to turn, from the
+// Ask makes a request to the router with the public key router (base64). m
+// is the Memory of the device's request before, or of the router's Again;
+// rev is what the device has. edit (nil: none) is sealed to turn, from the
 // answer before. The returned function checks the router's reply and opens
 // it: the Answer is nil when the state is not OK.
-func Ask(device ed25519.PrivateKey, router, name string, last int64, rev, turn string, edit *Edit) (Request, func(Reply) (*Answer, error), error) {
+func Ask(device ed25519.PrivateKey, router, name string, m Memory, rev, turn string, edit *Edit) (Request, func(Reply) (*Answer, error), error) {
 	box, err := ecdh.X25519().GenerateKey(rand.Reader)
 	if err != nil {
 		return Request{}, nil, err
@@ -255,20 +282,22 @@ func Ask(device ed25519.PrivateKey, router, name string, last int64, rev, turn s
 	nonce := make([]byte, 24)
 	rand.Read(nonce)
 	r := Request{Device: b64.EncodeToString(device.Public().(ed25519.PublicKey)), Name: CleanName(name),
-		Nonce: b64.EncodeToString(nonce), Seq: max(time.Now().UnixMilli(), last+1), Box: b64.EncodeToString(box.PublicKey().Bytes()), Rev: rev}
+		Nonce: b64.EncodeToString(nonce), Seq: m.Seq + 1, Session: m.Session, Box: b64.EncodeToString(box.PublicKey().Bytes()), Rev: rev}
 	if edit != nil {
 		if turn == "" {
 			return Request{}, nil, errors.New("this device may not change the router's policies")
 		}
-		b, err := json.Marshal(edit)
+		e := *edit
+		e.Base.Tunnels, e.New.Tunnels = nil, nil // not looked at
+		b, err := json.Marshal(e)
 		if err != nil {
 			return Request{}, nil, err
 		}
 		r.Turn = turn
-		if r.Edit, err = seal(box, turn, message(editWord, router, r.Nonce), b); err != nil {
+		if r.Edit, err = seal(box, turn, message(editWord, router, r.Device, r.Nonce), b); err != nil {
 			return Request{}, nil, err
 		}
-		if len(r.Edit) > MaxBody-4096 {
+		if len(r.Edit) > MaxRequest-4096 {
 			return Request{}, nil, errors.New("the policy has too many rules to be changed from this device")
 		}
 	}
@@ -284,12 +313,12 @@ func Ask(device ed25519.PrivateKey, router, name string, last int64, rev, turn s
 		}
 		switch a.State {
 		case OK:
-		case Waiting, Refused:
+		case Waiting, Refused, Again:
 			return nil, nil
 		default:
 			return nil, errors.New("this device's snake is too old for the router's answer")
 		}
-		b, err := unseal(box, a.Box, message(answerWord, router, r.Nonce), a.Data)
+		b, err := unseal(box, a.Box, message(answerWord, router, r.Device, r.Nonce), a.Data)
 		if err != nil {
 			return nil, err
 		}
@@ -305,12 +334,17 @@ func Ask(device ed25519.PrivateKey, router, name string, last int64, rev, turn s
 // keyLen is the length of a key in base64.
 const keyLen = 44
 
+// maxSeq is far from where counting on would overflow.
+const maxSeq = 1 << 62
+
 // Verify checks that a request was made for the router with this public key
 // (base64), by the device it names, and that its parts, but for Edit, are
 // short and fit to keep and show. A request that was recorded passes again:
-// the router also checks its Seq.
+// the router also checks that Session is the one it made when it started or
+// last allowed a device, and Seq larger than the device's last one, also of
+// a device that waits. If not, it answers with SayAgain and does nothing.
 func (r Request) Verify(router string) error {
-	if r.Name != CleanName(r.Name) || len(r.Rev) > 64 || len(r.Box) != keyLen || len(r.Turn) > keyLen || len(r.Nonce) > 88 || len(r.Sig) > 88 || r.Seq <= 0 {
+	if r.Name != CleanName(r.Name) || len(r.Rev) > 64 || len(r.Box) != keyLen || len(r.Turn) > keyLen || len(r.Nonce) > 88 || len(r.Sig) > 88 || len(r.Session) > keyLen || r.Seq <= 0 || r.Seq > maxSeq {
 		return errors.New("the request is not made as it should be")
 	}
 	key, err := publicKey(r.Device)
@@ -327,8 +361,9 @@ func (r Request) Verify(router string) error {
 	return nil
 }
 
-// Turn is the router's side of Answer.Turn. It is good for one Edit: the
-// router drops it before it makes the change that Open gives.
+// Turn is the router's side of Answer.Turn. It is good for one Edit of one
+// device: the router keeps it for the device it sent it to, and drops it
+// before it makes the change that Open gives.
 type Turn struct{ key *ecdh.PrivateKey }
 
 // NewTurn makes a key for one edit.
@@ -350,7 +385,7 @@ func (t Turn) Open(r Request, router string) (Edit, error) {
 	if t.key == nil || r.Turn != t.Public() {
 		return Edit{}, errors.New("the change was made for another turn")
 	}
-	b, err := unseal(t.key, r.Box, message(editWord, router, r.Nonce), r.Edit)
+	b, err := unseal(t.key, r.Box, message(editWord, router, r.Device, r.Nonce), r.Edit)
 	if err != nil {
 		return Edit{}, err
 	}
@@ -370,6 +405,12 @@ func Say(state string, r Request, key ed25519.PrivateKey) Reply {
 	return Reply{State: state}.signed(r, key)
 }
 
+// SayAgain is the reply to a verified request whose Session or Seq does not
+// fit: m has the router's session and the last Seq it took from the device.
+func SayAgain(m Memory, r Request, key ed25519.PrivateKey) Reply {
+	return Reply{State: Again, Memory: m}.signed(r, key)
+}
+
 func (a Reply) signed(r Request, key ed25519.PrivateKey) Reply {
 	a.Sig = b64.EncodeToString(ed25519.Sign(key, replyMessage(r, a)))
 	return a
@@ -386,7 +427,7 @@ func (a Answer) Reply(r Request, key ed25519.PrivateKey) (Reply, error) {
 		return Reply{}, err
 	}
 	router := b64.EncodeToString(key.Public().(ed25519.PublicKey))
-	data, err := seal(box, r.Box, message(answerWord, router, r.Nonce), b)
+	data, err := seal(box, r.Box, message(answerWord, router, r.Device, r.Nonce), b)
 	if err != nil {
 		return Reply{}, err
 	}

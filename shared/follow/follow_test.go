@@ -19,7 +19,7 @@ func keys(t *testing.T) (priv ed25519.PrivateKey, pub string) {
 func TestAskAndAnswer(t *testing.T) {
 	dev, _ := keys(t)
 	rt, router := keys(t)
-	r, open, err := Ask(dev, router, " My\x00 Phone\n", 0, "old", "", nil)
+	r, open, err := Ask(dev, router, " My\x00 Phone\n", Memory{}, "old", "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -51,7 +51,7 @@ func TestAskAndAnswer(t *testing.T) {
 			t.Error("took an answer signed by another router")
 		}
 	}
-	r2, _, _ := Ask(dev, router, "x", 0, "", "", nil)
+	r2, _, _ := Ask(dev, router, "x", Memory{}, "", "", nil)
 	bad, _ := want.Reply(r2, rt)
 	if _, err := open(bad); err == nil {
 		t.Error("took the answer to another request")
@@ -68,6 +68,18 @@ func TestAskAndAnswer(t *testing.T) {
 	}
 	if a, err := open(Say(Refused, r, rt)); a != nil || err != nil {
 		t.Errorf("refused: %v %v", a, err)
+	}
+	m := Memory{Session: "s", Seq: 7}
+	again := SayAgain(m, r, rt)
+	if a, err := open(again); a != nil || err != nil {
+		t.Errorf("again: %v %v", a, err)
+	}
+	if r, _, _ := Ask(dev, router, "x", again.Memory, "", "", nil); r.Memory() != (Memory{"s", 8}) || r.Verify(router) != nil {
+		t.Errorf("after again: %+v", r)
+	}
+	again.Memory.Seq++
+	if _, err := open(again); err == nil {
+		t.Error("took a changed memory")
 	}
 	if _, err := open(Say("new", r, rt)); err == nil {
 		t.Error("took a state it does not know")
@@ -96,20 +108,21 @@ func TestVerifyRefuses(t *testing.T) {
 	dev, _ := keys(t)
 	_, router := keys(t)
 	_, elsewhere := keys(t)
-	good, _, _ := Ask(dev, router, "phone", 0, "", "", nil)
+	good, _, _ := Ask(dev, router, "phone", Memory{}, "", "", nil)
 	if good.Verify(elsewhere) == nil {
 		t.Error("a request for one router counts at another")
 	}
 	for what, change := range map[string]func(*Request){
-		"name":   func(r *Request) { r.Name = "tv" },
-		"device": func(r *Request) { _, r.Device = keys(t) },
-		"box":    func(r *Request) { r.Box = r.Device },
-		"rev":    func(r *Request) { r.Rev = "1" },
-		"edit":   func(r *Request) { r.Edit = "AAAA" },
-		"turn":   func(r *Request) { r.Turn = "AAAA" },
-		"seq":    func(r *Request) { r.Seq++ },
-		"nonce":  func(r *Request) { r.Nonce = "AAAA" },
-		"sig":    func(r *Request) { r.Sig = "" },
+		"name":    func(r *Request) { r.Name = "tv" },
+		"device":  func(r *Request) { _, r.Device = keys(t) },
+		"box":     func(r *Request) { r.Box = r.Device },
+		"rev":     func(r *Request) { r.Rev = "1" },
+		"edit":    func(r *Request) { r.Edit = "AAAA" },
+		"turn":    func(r *Request) { r.Turn = "AAAA" },
+		"seq":     func(r *Request) { r.Seq++ },
+		"nonce":   func(r *Request) { r.Nonce = "AAAA" },
+		"session": func(r *Request) { r.Session = "AAAA" },
+		"sig":     func(r *Request) { r.Sig = "" },
 	} {
 		r := good
 		change(&r)
@@ -124,7 +137,7 @@ func TestEdit(t *testing.T) {
 	_, router := keys(t)
 	turn, _ := NewTurn()
 	e := Edit{Base: Policy{ID: 1, Name: "A"}, New: Policy{ID: 1, Name: "A", Domains: []string{"b.example"}}}
-	r, _, err := Ask(dev, router, "phone", 0, "", turn.Public(), &e)
+	r, _, err := Ask(dev, router, "phone", Memory{}, "", turn.Public(), &e)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -132,15 +145,26 @@ func TestEdit(t *testing.T) {
 	if err != nil || !reflect.DeepEqual(got, e) {
 		t.Fatalf("%+v %v", got, err)
 	}
+	// Sent on by another device, under its own name.
+	thief, name := keys(t)
+	stolen := r
+	stolen.Device = name
+	stolen.Sig = b64.EncodeToString(ed25519.Sign(thief, stolen.message(router)))
+	if err := stolen.Verify(router); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := turn.Open(stolen, router); err == nil {
+		t.Error("one device's change counts as another's")
+	}
 	e.New.ID = 2
-	if r, _, _ := Ask(dev, router, "phone", 0, "", turn.Public(), &e); r.Verify(router) != nil {
+	if r, _, _ := Ask(dev, router, "phone", Memory{}, "", turn.Public(), &e); r.Verify(router) != nil {
 		t.Fatal("not a good request")
 	} else if _, err := turn.Open(r, router); err == nil {
 		t.Error("a change of one policy into another")
 	}
 	e.New.ID = 1
-	e.New.Name = strings.Repeat("x", MaxBody)
-	if _, _, err := Ask(dev, router, "phone", 0, "", turn.Public(), &e); err == nil {
+	e.New.Name = strings.Repeat("x", MaxRequest)
+	if _, _, err := Ask(dev, router, "phone", Memory{}, "", turn.Public(), &e); err == nil {
 		t.Error("an edit the router does not read")
 	}
 	next, _ := NewTurn()
@@ -150,11 +174,11 @@ func TestEdit(t *testing.T) {
 	if _, err := (Turn{}).Open(Request{}, router); err == nil {
 		t.Error("no turn, but an edit")
 	}
-	if _, _, err := Ask(dev, router, "phone", 0, "", "", &e); err == nil {
+	if _, _, err := Ask(dev, router, "phone", Memory{}, "", "", &e); err == nil {
 		t.Error("an edit without a turn")
 	}
 	// A key that gives a known secret.
-	if _, _, err := Ask(dev, router, "phone", 0, "", b64.EncodeToString(make([]byte, 32)), &e); err == nil {
+	if _, _, err := Ask(dev, router, "phone", Memory{}, "", b64.EncodeToString(make([]byte, 32)), &e); err == nil {
 		t.Error("took the zero key")
 	}
 }
@@ -170,8 +194,10 @@ func TestVerifyLimits(t *testing.T) {
 		"rev":        func(r *Request) { r.Rev = strings.Repeat("x", 65) },
 		"box":        func(r *Request) { r.Box += "AAAA" },
 		"turn":       func(r *Request) { r.Turn = strings.Repeat("A", 48) },
+		"session":    func(r *Request) { r.Session = strings.Repeat("A", 48) },
+		"seq":        func(r *Request) { r.Seq = maxSeq + 1 },
 	} {
-		r, _, _ := Ask(dev, router, "phone", 0, "", "", nil)
+		r, _, _ := Ask(dev, router, "phone", Memory{}, "", "", nil)
 		change(&r)
 		r.Sig = b64.EncodeToString(ed25519.Sign(dev, r.message(router)))
 		if r.Verify(router) == nil {
@@ -181,12 +207,6 @@ func TestVerifyLimits(t *testing.T) {
 }
 
 func TestSmallThings(t *testing.T) {
-	dev, _ := keys(t)
-	_, router := keys(t)
-	far := int64(1) << 50 // the clock was wrong before
-	if r, _, _ := Ask(dev, router, "phone", far, "", "", nil); r.Seq != far+1 {
-		t.Errorf("seq %d after %d", r.Seq, far)
-	}
 	if len(Code("x")) != 24 || Code("x") == Code("y") {
 		t.Error("code")
 	}
