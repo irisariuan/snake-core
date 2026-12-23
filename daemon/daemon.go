@@ -362,13 +362,14 @@ func (d *Daemon) latestLocked() *config.Config {
 // may start from latestLocked: no other change comes in between. nil:
 // nothing to change. It returns the revision this made ("": none).
 func (d *Daemon) changeConfig(make func() (*config.Config, error)) (string, error) {
-	d.cfgMu.Lock()
-	cfg, err := make()
-	rev := ""
-	if err == nil && cfg != nil {
-		rev, err = d.saveConfig(cfg)
-	}
-	d.cfgMu.Unlock()
+	cfg, rev, err := func() (cfg *config.Config, rev string, err error) {
+		d.cfgMu.Lock()
+		defer d.cfgMu.Unlock() // also when a rule makes Validate panic (mobile.Core.Call goes on)
+		if cfg, err = make(); err == nil && cfg != nil {
+			rev, err = d.saveConfig(cfg)
+		}
+		return cfg, rev, err
+	}()
 	if err != nil || cfg == nil {
 		return "", err
 	}
@@ -432,6 +433,17 @@ func (d *Daemon) applyNext() {
 	d.openTunnels(cfg, d.swapConfig(cfg))
 }
 
+// decideLocked compiles cfg, with rules someone typed. d.mu is held, and
+// given back if that panics: phones go on after it (mobile.Core.Call).
+func (d *Daemon) decideLocked(cfg *config.Config) (dec *decide.Engine) {
+	defer func() {
+		if dec == nil {
+			d.mu.Unlock()
+		}
+	}()
+	return decide.New(cfg, d.asn.prefixes)
+}
+
 // swapConfig makes cfg the configuration with none of its tunnels up
 // yet, closes the old tunnels and returns the ids of those to open.
 // d.applying is held.
@@ -441,6 +453,7 @@ func (d *Daemon) swapConfig(cfg *config.Config) []string {
 	ids := used(cfg)
 	d.setMITM(cfg)
 	d.mu.Lock()
+	dec := d.decideLocked(cfg) // first: when it panics the old one goes on
 	old := d.tunnels
 	d.tunnels = map[string]running{}
 	d.errs = map[string]string{}
@@ -454,8 +467,7 @@ func (d *Daemon) swapConfig(cfg *config.Config) []string {
 		d.next = nil
 	}
 	d.eng.SetWaiting(maps.Clone(d.waiting))
-	d.eng.Set(decide.New(cfg, d.asn.prefixes), map[string]engine.Tunnel{})
-	d.eng.Sessions().Prune(cfg)
+	d.eng.Set(dec, map[string]engine.Tunnel{})
 	d.asn.look() // the rules may name other networks
 	// The network did not change with the configuration: at the home
 	// router the device stays at home, with the new policies. (Counting
@@ -469,6 +481,7 @@ func (d *Daemon) swapConfig(cfg *config.Config) []string {
 	for _, t := range old {
 		t.Close()
 	}
+	d.eng.Sessions().Prune(cfg) // compiles rules too, also of policies that are off: not under d.mu
 	return ids
 }
 
