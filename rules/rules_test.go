@@ -475,25 +475,6 @@ func TestOptionSuggestions(t *testing.T) {
 	}
 }
 
-// Every option and value the table offers is one the parser knows.
-func TestOptionTable(t *testing.T) {
-	for _, o := range ruleOptions {
-		r := optionRule{word: "drop", target: "example.com"}
-		if o.name == "matchReverseDNS" {
-			r.word = "route"
-		}
-		for _, v := range o.values {
-			opts := o.name + "=" + v.Text
-			if o.name == "set" {
-				opts += ";ttl=-1"
-			}
-			if !r.takes(opts) {
-				t.Errorf("%s is refused", opts)
-			}
-		}
-	}
-}
-
 func TestGluedRoute(t *testing.T) {
 	r := Check("x.example\nroute:or:(\na.example\nlocalhost\n)", Options{Mode: ModeSites, Cursor: -1})
 	if r.Errors != 0 || r.Warnings != 1 || !strings.Contains(r.Lines[1].Warning, "top-level") {

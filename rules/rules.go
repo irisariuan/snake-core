@@ -30,11 +30,11 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"unicode/utf16"
 	"unicode/utf8"
 
 	"github.com/irisariuan/snake-core/config"
 	"github.com/irisariuan/snake-core/shared/match"
+	"github.com/irisariuan/snake-core/shared/suggest"
 )
 
 // Part kinds, for colours.
@@ -91,19 +91,10 @@ type Line struct {
 }
 
 // Item is one suggestion.
-type Item struct {
-	Text   string `json:"text"`             // what replaces Start..End
-	Detail string `json:"detail,omitempty"` // a few words on what it means
-	Kind   string `json:"kind"`             // keyword | value | recent | path | name
-}
+type Item = suggest.Item
 
-// Completion is what can go at the cursor: Items replace the text from
-// Start to End (offsets into the whole text).
-type Completion struct {
-	Start int    `json:"start"`
-	End   int    `json:"end"`
-	Items []Item `json:"items"`
-}
+// Completion is what can go at the cursor.
+type Completion = suggest.Completion
 
 // Result is the answer for a whole text.
 type Result struct {
@@ -366,7 +357,7 @@ func Check(text string, o Options) Result {
 		}
 	}
 	for _, g := range groups {
-		if strings.ContainsAny(g.Text, "*?") && !spans(g.Text) {
+		if strings.ContainsAny(g.Text, "*?") && !suggest.Spans(g.Text) {
 			if p, err := match.Parse(g.Text); err == nil && p.Mistake() != "" {
 				res.Lines[siteLine[g.First]].Warning = p.Mistake()
 			}
@@ -527,17 +518,7 @@ func part(l string, from, to int, kind string) Part {
 	return Part{Start: s, Len: u16(l[from:to]), Kind: kind}
 }
 
-func u16(s string) int {
-	n := 0
-	for _, r := range s {
-		if r >= 0x10000 {
-			n += 2
-		} else {
-			n++
-		}
-	}
-	return n
-}
+func u16(s string) int { return suggest.Units(s) }
 
 // numberLine: keyword (k bytes), number, comment.
 func numberLine(l string, lead, k int) []Part {
@@ -849,24 +830,6 @@ var startAppSites = []Item{
 	{Text: "app:(", Detail: "only for one app, such as app:(name:curl):example.com", Kind: "keyword"},
 }
 
-var startSites = []Item{
-	{Text: "asn:", Detail: "a network by its number, such as asn:13335", Kind: "keyword"},
-	{Text: "cidr:", Detail: "an address range, such as cidr:203.0.113.0/24", Kind: "keyword"},
-	{Text: "**.", Detail: "every site under a name", Kind: "keyword"},
-	{Text: "=", Detail: "exactly this name, not its subdomains", Kind: "keyword"},
-	{Text: "~", Detail: "every name that contains a word", Kind: "keyword"},
-	{Text: "re:", Detail: "a regular expression", Kind: "keyword"},
-	{Text: "!", Detail: "leave out what the rule matches", Kind: "keyword"},
-	{Text: "drop:", Detail: "block what the rule matches", Kind: "keyword"},
-	{Text: "drop[", Detail: "block with options, such as type=pretend", Kind: "keyword"},
-	{Text: "drop[blockDNS=true]:", Detail: "block a site and the lookups of its name", Kind: "keyword"},
-	{Text: "if:", Detail: "a rule that depends on which sites are open", Kind: "keyword"},
-	{Text: "route:", Detail: "route what and:( ), or:( ) and not: describe", Kind: "keyword"},
-	{Text: "route[", Detail: "route with options, such as ttl=10m", Kind: "keyword"},
-	{Text: "session:", Detail: "route only for the device that looked the name up", Kind: "keyword"},
-	{Text: "session[", Detail: "a session with options, such as ttl=10m", Kind: "keyword"},
-}
-
 var kindItems = []Item{
 	{Text: "folder:", Detail: "every program inside a folder", Kind: "keyword"},
 	{Text: "exact:", Detail: "that file only", Kind: "keyword"},
@@ -877,83 +840,9 @@ var kindItems = []Item{
 	{Text: "children:", Detail: "also the programs it starts", Kind: "keyword"},
 }
 
-// How an if: or route: rule goes on.
-var (
-	thenItem = Item{Text: "then:", Detail: "while one of the if: sites is open", Kind: "keyword"}
-	elseItem = Item{Text: "else:", Detail: "while none is", Kind: "keyword"}
-	lastItem = Item{Text: "finally:", Detail: "either way", Kind: "keyword"}
-
-	actionItems = []Item{
-		{Text: "route:", Detail: "route these sites", Kind: "keyword"},
-		{Text: "drop:", Detail: "block these sites", Kind: "keyword"},
-		{Text: "route[", Detail: "route with options, such as ttl=10m", Kind: "keyword"},
-		{Text: "drop[", Detail: "block with options, such as type=pretend", Kind: "keyword"},
-		{Text: "drop[blockDNS=true]:", Detail: "block these sites and the lookups of their names", Kind: "keyword"},
-	}
-	exprItems = []Item{
-		{Text: "or:(", Detail: "any of the sites, with commas between them", Kind: "keyword"},
-		{Text: "and:(", Detail: "all of them hold", Kind: "keyword"},
-		{Text: "not:", Detail: "the site is not it", Kind: "keyword"},
-	}
-)
-
-// ruleItems are the words that can follow at the end of before, the part
-// of an if:, route: or drop: rule in front of the word being typed. names says
-// that a site can follow.
-func ruleItems(before string) (items []Item, names bool) {
-	b := strings.NewReplacer(" ", "", "\t", "").Replace(lowerASCII(before))
-	next := strings.HasSuffix(b, ";") || strings.HasSuffix(b, "\n") // a part can start here
-	has := func(w string) bool { return strings.Contains(b, ";"+w) || strings.Contains(b, "\n"+w) }
-	b = strings.TrimSpace(b)
-	for _, w := range []string{"then:", "else:", "finally:"} {
-		if strings.HasSuffix(b, w) {
-			return actionItems, false
-		}
-	}
-	switch {
-	case strings.HasSuffix(b, "and:") || strings.HasSuffix(b, "or:"):
-		return []Item{{Text: "(", Detail: "the sites, with commas between them", Kind: "keyword"}}, false
-	case strings.HasSuffix(b, ":") || strings.HasSuffix(b, "(") || strings.HasSuffix(b, ","):
-		return exprItems, true
-	case !next || !strings.HasPrefix(b, "if:"):
-		return nil, false
-	case !has("then:"):
-		return []Item{thenItem}, false
-	case has("finally:"):
-		return nil, false
-	case has("else:"):
-		return []Item{lastItem}, false
-	}
-	return []Item{elseItem, lastItem}, false
-}
-
-// spans reports whether a rule can go on over lines.
-func spans(rule string) bool { return match.IsRoute(rule) || match.IsDropExpr(rule) }
-
-// openRule returns the if:, route: or drop: rule that the line before the last
-// one of lines belongs to, and whether the last line is surely part of it.
-func openRule(lines []string) (rule string, within bool) {
-	n := len(lines) - 1
-	if n == 0 || !slices.ContainsFunc(lines[:n], spans) {
-		return "", false
-	}
-	// Any text on the last line: Group ends a rule at a blank one.
-	g := match.Group(append(slices.Clone(lines[:n]), "x"))
-	last := g[len(g)-1]
-	if last.First < n {
-		return strings.TrimSuffix(last.Text, "x"), spans(last.Text)
-	}
-	if prev := g[len(g)-2]; match.IsRoute(prev.Text) {
-		return prev.Text + "\n", false
-	}
-	return "", false
-}
-
-const maxItems = 50
-
 func complete(text string, o Options) *Completion {
 	// The cursor's byte offset, its line and the line's text before it.
-	cur := byteAt(text, o.Cursor)
+	cur := suggest.ByteAt(text, o.Cursor)
 	ls := strings.LastIndexByte(text[:cur], '\n') + 1
 	before := text[ls:cur]
 	lead := len(before) - len(strings.TrimLeft(before, " \t"))
@@ -961,31 +850,7 @@ func complete(text string, o Options) *Completion {
 	lo := lowerASCII(p) // as long as p: offsets fit both
 	c := &Completion{End: o.Cursor, Items: []Item{}}
 	from := func(b int) { c.Start = u16(text[:ls+lead+b]) }
-	add := func(items []Item, typed string) {
-		for _, it := range items {
-			if strings.HasPrefix(strings.ToLower(it.Text), strings.ToLower(typed)) && !strings.EqualFold(it.Text, typed) {
-				c.Items = append(c.Items, it)
-			}
-		}
-	}
-	recent := func(list []string, typed, kind, detail string) {
-		typed = strings.ToLower(typed)
-		var first, more []Item
-		for _, s := range list {
-			ls := strings.ToLower(s)
-			if ls == typed {
-				continue
-			}
-			it := Item{Text: s, Detail: detail, Kind: kind}
-			switch {
-			case strings.HasPrefix(ls, typed):
-				first = append(first, it)
-			case typed != "" && strings.Contains(ls, typed):
-				more = append(more, it)
-			}
-		}
-		c.Items = append(c.Items, append(first, more...)...)
-	}
+	add, recent := c.Add, c.Recent
 	// app completes an app rule that starts at byte at of p.
 	app := func(at int) *Completion {
 		rest := lo[at:]
@@ -1094,135 +959,31 @@ func complete(text string, o Options) *Completion {
 		}
 		base = n
 	}
-	if strings.HasPrefix(lo[base:], "asn:") || strings.HasPrefix(lo[base:], "cidr:") || strings.HasPrefix(lo[base:], "ip:") {
-		return nil
-	}
 	if o.Mode == ModeApps {
 		from(0)
 		add(startApps, p)
 		return trim(c)
 	}
-	if at, w, ok := optionStart(p, base); ok {
-		before := p[base : at-1-len(w)]
-		if above, within := openRule(strings.Split(text[:cur], "\n")); base == 0 && (within || strings.HasSuffix(strings.TrimSpace(above), ":")) {
-			before = above + before
+	r := suggest.Rule{Base: base, Names: o.Recent.Names}
+	if base > 0 {
+		r.App = func(rule string) bool {
+			_, err := config.ParseAppSite("app[tag=x]:" + rule)
+			return err == nil
 		}
-		after, _, _ := strings.Cut(text[cur:], "\n")
-		items, n := optionItems(w, before, p[at:], after, base > 0)
-		from(at + n)
-		add(items, p[at+n:])
-		return trim(c)
+		// Refused in a rule for one app.
+		r.Start = slices.DeleteFunc(slices.Clone(suggest.Start), func(it Item) bool { return match.IsRoute(it.Text + "x") })
+	} else {
+		if o.Mode == ModeAny {
+			r.Start = startApps
+		}
+		r.Start = slices.Concat(r.Start, suggest.Start, startAppSites)
 	}
-	// An if: or route: rule or a drop: rule with an expression, which may have begun on a line above.
-	above, within := openRule(strings.Split(text[:cur], "\n"))
-	word := strings.LastIndexAny(p, "(,;: \t") + 1
-	if within || match.IsDropExpr(p[base:]) || base == 0 && (match.IsRoute(p) || lo == "if:" || lo == "route:") || above != "" && word > 0 && strings.Contains(lo, ":") && slices.ContainsFunc([]string{"then:", "else:", "finally:"}, func(w string) bool { return strings.HasPrefix(lo, w) }) {
-		if strings.LastIndexByte(p, '[') > strings.LastIndexByte(p, ']') || strings.Contains(p, " #") {
-			return nil // within options, or a comment
-		}
-		typed := p[word:]
-		from(word)
-		items, names := ruleItems(above + p[:word])
-		add(items, typed)
-		if names {
-			recent(o.Recent.Names, typed, "recent", "a site seen lately")
-		}
-		return trim(c)
-	}
-	if above != "" && word == 0 {
-		items, _ := ruleItems(above)
-		add(items, p)
-	}
-	// A site, maybe after ! or drop:/session:.
-	at, drop := base, false
-	if strings.HasPrefix(lo[at:], "!") {
-		at++
-	}
-	for _, k := range []string{"drop", "session"} {
-		rest, ok := strings.CutPrefix(lo[at:], k)
-		if ok && strings.HasPrefix(rest, "[") {
-			if i := strings.IndexByte(rest, ']'); i >= 0 {
-				rest = rest[i+1:]
-			}
-		}
-		if ok && strings.HasPrefix(rest, ":") {
-			at = len(lo) - len(rest) + 1
-			drop = k == "drop"
-		}
-	}
-	for strings.HasPrefix(lo[at:], "=") || strings.HasPrefix(lo[at:], ".") || strings.HasPrefix(lo[at:], "~") || strings.HasPrefix(lo[at:], "**.") || strings.HasPrefix(lo[at:], "*.") {
-		switch {
-		case strings.HasPrefix(lo[at:], "**."):
-			at += 3
-		case strings.HasPrefix(lo[at:], "*."):
-			at += 2
-		default:
-			at++
-		}
-	}
-	typed := p[at:]
-	from(at)
-	if at == base {
-		if base == 0 && o.Mode == ModeAny {
-			add(startApps, typed)
-		}
-		add(startSites, typed)
-		if base > 0 {
-			// Refused in a rule for one app.
-			c.Items = slices.DeleteFunc(c.Items, func(it Item) bool { return match.IsRoute(it.Text + "x") })
-		}
-		if base == 0 {
-			add(startAppSites, typed)
-		}
-	}
-	if drop && strings.HasSuffix(lo[:at], ":") {
-		add(exprItems, typed)
-	}
-	recent(o.Recent.Names, typed, "recent", "a site seen lately")
-	return trim(c)
+	return r.Complete(text, o.Cursor)
 }
 
-// lowerASCII lowers A to Z only, which keeps every byte's place.
-func lowerASCII(s string) string {
-	b := []byte(s)
-	for i, c := range b {
-		if 'A' <= c && c <= 'Z' {
-			b[i] = c + 'a' - 'A'
-		}
-	}
-	return string(b)
-}
+func lowerASCII(s string) string { return suggest.Lower(s) }
 
-func trim(c *Completion) *Completion {
-	seen := map[string]bool{}
-	out := c.Items[:0]
-	for _, it := range c.Items {
-		if !seen[it.Text] {
-			seen[it.Text] = true
-			out = append(out, it)
-		}
-	}
-	if len(out) > maxItems {
-		out = out[:maxItems]
-	}
-	c.Items = out
-	return c
-}
-
-// byteAt turns a UTF-16 offset into a byte offset of s.
-func byteAt(s string, off int) int {
-	if off <= 0 {
-		return 0
-	}
-	n := 0
-	for i, r := range s {
-		if n >= off {
-			return i
-		}
-		n += len(utf16.Encode([]rune{r}))
-	}
-	return len(s)
-}
+func trim(c *Completion) *Completion { return c.Trim() }
 
 // names are the programs' file names.
 func names(paths []string) []string {
