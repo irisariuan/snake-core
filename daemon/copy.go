@@ -33,9 +33,16 @@ const copiedFor = 15 * time.Minute
 
 // copied is the last policies got with icons, in memory only.
 type copied struct {
-	mu    sync.Mutex
-	last  Copies
-	until time.Time
+	mu   sync.Mutex
+	last Copies
+}
+
+func (c *copied) forget(id string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.last.ID == id {
+		c.last = Copies{}
+	}
 }
 
 var errCopiedGone = errors.New("the router's policies were read too long ago: copy them again")
@@ -44,7 +51,7 @@ var errCopiedGone = errors.New("the router's policies were read too long ago: co
 func (d *Daemon) Copied(id string) (Copies, error) {
 	d.copied.mu.Lock()
 	defer d.copied.mu.Unlock()
-	if id == "" || id != d.copied.last.ID || time.Now().After(d.copied.until) {
+	if id == "" || id != d.copied.last.ID {
 		return Copies{}, errCopiedGone
 	}
 	return d.copied.last, nil
@@ -115,8 +122,9 @@ func (d *Daemon) CopiesWith(ctx context.Context, icons []int) (Copies, error) {
 		if len(icons) > 0 {
 			got.ID = rand.Text()
 			d.copied.mu.Lock()
-			d.copied.last, d.copied.until = got, time.Now().Add(copiedFor)
+			d.copied.last = got
 			d.copied.mu.Unlock()
+			time.AfterFunc(copiedFor, func() { d.copied.forget(got.ID) })
 		}
 		return got, nil
 	}

@@ -343,6 +343,13 @@ func copiesWithIcons(t *testing.T, d *Daemon, f *routertest.Fake, cfg *config.Co
 	if code, _, body := call("POST", "/v1/home/copies", `{"names":["Work"],"id":"other"}`); code != 502 || !strings.Contains(body, "too long ago") {
 		t.Errorf("another id: %d %s", code, body)
 	}
-	f.CloseCopying(false)
+	d.copied.forget("other")
+	if _, err := d.Copied(c.ID); err != nil {
+		t.Errorf("forgot newer policies: %v", err)
+	}
+	d.copied.forget(c.ID)
+	if _, err := d.Copied(c.ID); err == nil {
+		t.Error("policies kept after their time")
+	}
 	f.SetCopyIcons(nil)
 }
