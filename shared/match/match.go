@@ -202,16 +202,19 @@ func (p Pattern) cutToStars(raw string) bool {
 	return !onlyStars(s[len(beforeName.FindString(s)):])
 }
 
+// commentStart is how a comment begins; /*.js and /*-ad. are rules of AdBlock
+// lists.
+var commentStart = regexp.MustCompile(`^/\*(?:[*!\s]|==|--|$)`)
+
 // CommentStar finds the lines of nothing but "*" at the left edge of a
 // comment, between /* and */: they are no rules. It is called with each line
 // in turn; the zero value is ready.
 type CommentStar struct{ open bool }
 
-// Is reports whether this line is such a one. /*.js is a rule of an AdBlock
-// list and opens no comment.
+// Is reports whether this line is such a one.
 func (c *CommentStar) Is(line string) bool {
 	line = strings.TrimSpace(line)
-	if rest, ok := strings.CutPrefix(line, "/*"); ok && (rest == "" || strings.ContainsRune("*!=- \t", rune(rest[0]))) {
+	if commentStart.MatchString(line) {
 		c.open = true
 	}
 	if strings.Contains(line, "*/") {

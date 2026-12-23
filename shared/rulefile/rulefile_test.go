@@ -162,7 +162,7 @@ func TestStarsLeftOver(t *testing.T) {
 	if r := Parse("**/", false); len(r.Errors) != 1 || r.Errors[0].Message != match.ErrStars {
 		t.Errorf("typed: %+v", r)
 	}
-	for _, l := range []string{"*", "**", "!*", "!**", "drop:*", "drop[ttl=5m]:** # all", "session:**", "*.*", "*.b.example/x", "/ads.*/", "/*.js\n*", "/* a */\n**"} {
+	for _, l := range []string{"*", "**", "!*", "!**", "drop:*", "drop[ttl=5m]:** # all", "session:**", "*.*", "*.b.example/x", "/ads.*/", "/*.js\n*", "/*-ad.\n*", "/* a */\n**"} {
 		if r := Parse(l, true); len(r.File.Domains) != 1 {
 			t.Errorf("%q: %+v", l, r)
 		}
