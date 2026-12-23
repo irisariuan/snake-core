@@ -440,6 +440,7 @@ func TestRulesChange(t *testing.T) {
 		want("no rule", "100 EUR", 1)
 		set(true, "USD")
 		over("one relayed as bytes is ended")
+		c.CloseIdleConnections() // it may not have seen that yet
 		want("a rule", "100 USD", 2)
 		set(true, "GBP")
 		want("another rule", "100 GBP", 2)
