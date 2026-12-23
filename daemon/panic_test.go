@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/netip"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -88,6 +89,21 @@ func TestTunnelPanics(t *testing.T) {
 	}
 	defer d.Close()
 
+	// left fails when a WireGuard session still runs. One that is ending
+	// (an earlier test's too) gets time for it.
+	left := func(when string) {
+		t.Helper()
+		b := make([]byte, 1<<22)
+		for end := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+			if !strings.Contains(string(b[:runtime.Stack(b, true)]), "wireguard/device.(*") {
+				return
+			}
+			if time.Now().After(end) {
+				t.Fatalf("%s: a WireGuard session was left behind", when)
+			}
+		}
+	}
+
 	opened := func(when string, ok bool) {
 		t.Helper()
 		d.applying.Lock() // the open has ended
@@ -119,6 +135,7 @@ func TestTunnelPanics(t *testing.T) {
 		}
 	}
 	opened("start", false)
+	left("start")
 	if err := d.RestartTunnel("a"); err != ErrMistake {
 		t.Fatalf("restart: %v", err)
 	}
@@ -140,9 +157,54 @@ func TestTunnelPanics(t *testing.T) {
 	}
 	opened("closing the old one", false)
 
+	// A new configuration whose old tunnel does not close still opens.
+	if err := d.RestartTunnel("a"); err != nil {
+		t.Fatal(err)
+	}
+	d.mu.Lock()
+	old2 := d.tunnels["a"]
+	d.tunnels["a"] = badClose{old2}
+	d.mu.Unlock()
+	defer old2.Close()
+	if err := d.SetConfig(d.Config()); err != nil {
+		t.Fatal(err)
+	}
+	opened("a new configuration", true)
+
+	// Offline, a tunnel that does not open waits for a network.
+	d.setOffline(true)
+	sys.broken.Store(true)
+	if err := d.RestartTunnel("a"); err != errOffline {
+		t.Fatalf("offline: %v", err)
+	}
+	d.mu.Lock()
+	until, waits := d.waiting["a"]
+	d.mu.Unlock()
+	if ts := tunnelState(d, "a"); !waits || !until.IsZero() || ts.Error != errOffline.Error() {
+		t.Fatalf("offline: waits %v until %v, %+v", waits, until, ts)
+	}
+
 	for _, l := range log.After(0) {
 		if strings.Contains(l.Text, "secret") {
 			t.Errorf("the log says too much: %s", l.Text)
 		}
+	}
+}
+
+// The hooks that the tunnel libraries call from their own goroutines answer
+// with an error.
+func TestHooksPanic(t *testing.T) {
+	sys := &brokenSys{watchSys: newWatchSys()}
+	sys.broken.Store(true)
+	d := &Daemon{sys: sys, logf: t.Logf}
+	if err := d.snakeyOptions(t.Logf, false).Protect(netip.MustParseAddr("192.0.2.1")); err != ErrMistake {
+		t.Errorf("a server's address: %v", err)
+	}
+	if err := d.controlSocket("tcp", "", nil); err != ErrMistake {
+		t.Errorf("a socket: %v", err)
+	}
+	d.sys = nil
+	if _, err := d.lookup(context.Background(), "vpn.example"); err == nil {
+		t.Error("a name was found")
 	}
 }

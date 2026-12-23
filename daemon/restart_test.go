@@ -55,6 +55,10 @@ func TestRestartTunnelAPI(t *testing.T) {
 	if c := post("/v1/tunnels/home/restart"); c != http.StatusConflict {
 		t.Fatalf("switched off: %d", c)
 	}
+	r.err = ErrMistake
+	if c := post("/v1/tunnels/home/restart"); c != http.StatusInternalServerError {
+		t.Fatalf("a mistake in Snake: %d", c)
+	}
 	// A tunnel that fails to come back still answers the status (its
 	// error shows there).
 	r.err = errors.New("handshake timed out")

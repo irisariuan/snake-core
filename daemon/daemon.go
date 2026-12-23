@@ -478,8 +478,8 @@ func (d *Daemon) swapConfig(cfg *config.Config) []string {
 	d.kickHome()
 	d.sendHealthLocked() // by the new policies
 	d.mu.Unlock()
-	for _, t := range old {
-		t.Close()
+	for id, t := range old {
+		d.closeOld(id, t) // logged: the others still close, and the new ones open
 	}
 	d.eng.Sessions().Prune(cfg) // compiles rules too, also of policies that are off: not under d.mu
 	return ids
@@ -538,6 +538,11 @@ func (d *Daemon) publish(cfg *config.Config, id string, tun running, err error) 
 			tun.Close()
 		}
 		return err
+	}
+	if err != nil && d.offline {
+		// It could not open for want of a network, or will be tried again
+		// with the others when there is one (reopenMissing).
+		err = errOffline
 	}
 	switch {
 	case errors.Is(err, errOffline):
@@ -1049,7 +1054,8 @@ func (d *Daemon) openOpenVPN(t config.Tunnel, logf func(string, ...any)) (runnin
 		Username: t.Username, Password: t.Password, Logf: logf,
 		// Called for the tunnel's own socket before it connects: keep
 		// it out of the capture, as for a WireGuard endpoint.
-		Protect: func(fd int, remote netip.Addr) error {
+		Protect: func(fd int, remote netip.Addr) (err error) {
+			defer d.caught("tunnel "+t.ID, &err) // the library's own goroutine
 			if m := d.sys.Mark(); m != 0 {
 				if err := markSocket(fd, m); err != nil {
 					return err
@@ -1074,8 +1080,8 @@ func (d *Daemon) openOpenVPN(t config.Tunnel, logf func(string, ...any)) (runnin
 
 // controlSocket keeps one of a tunnel library's own sockets out of the
 // capture: the mark on Linux, a per-socket protect on phones.
-func (d *Daemon) controlSocket(_, _ string, c syscall.RawConn) error {
-	var err error
+func (d *Daemon) controlSocket(_, _ string, c syscall.RawConn) (err error) {
+	defer d.caught("a tunnel's socket", &err) // the library's own goroutine
 	if cerr := c.Control(func(fd uintptr) {
 		if m := d.sys.Mark(); m != 0 {
 			if err = markSocket(int(fd), m); err != nil {
@@ -1134,7 +1140,8 @@ func (d *Daemon) snakeyOptions(logf func(string, ...any), once bool) snakey.Opti
 		Bind:       bind,
 		Resolve:    d.lookup,
 		ResolveAll: d.lookupAll,
-		Protect: func(a netip.Addr) error {
+		Protect: func(a netip.Addr) (err error) {
+			defer d.caught("a tunnel's server", &err) // the library's own goroutine
 			if !a.IsValid() || a.IsLoopback() {
 				return nil
 			}

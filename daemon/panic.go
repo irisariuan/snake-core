@@ -33,18 +33,34 @@ func Panicked() string {
 	return strings.Join(out, ", ")
 }
 
+// caught makes a panic of the function that defers it that function's error,
+// ErrMistake. what begins the line in the log.
+func (d *Daemon) caught(what string, err *error) {
+	if recover() != nil {
+		d.logf("%s: a mistake in Snake: %s", what, Panicked())
+		*err = ErrMistake
+	}
+}
+
 // openAfter closes old (nil: none), the tunnel's earlier session, and
 // opens it. A panic is this tunnel's error, as when its server refuses it:
 // the policies' kill switch settings decide what happens to its traffic.
+//
+// What the tunnel libraries call from goroutines of their own (names,
+// sockets) catches a panic itself: directResolver, protect, controlSocket.
 func (d *Daemon) openAfter(old running, t config.Tunnel) (tun running, err error) {
-	defer func() {
-		if recover() != nil {
-			d.logf("tunnel %s: a mistake in Snake: %s", t.ID, Panicked())
-			tun, err = nil, ErrMistake
-		}
-	}()
+	defer d.caught("tunnel "+t.ID, &err)
 	if old != nil {
-		old.Close()
+		if err := d.closeOld(t.ID, old); err != nil {
+			return nil, err
+		}
 	}
 	return d.open(t)
+}
+
+// closeOld closes a tunnel's earlier session.
+func (d *Daemon) closeOld(id string, old running) (err error) {
+	defer d.caught("tunnel "+id, &err)
+	old.Close()
+	return nil
 }
