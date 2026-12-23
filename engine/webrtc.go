@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"context"
 	"encoding/binary"
 	"net"
 	"net/netip"
@@ -240,6 +241,8 @@ func turnPort(p uint16) bool { return p == 3478 || p == 5349 }
 // Names it began with (goesOn). callAs may read the first datagram, which in
 // brings again. ended is to be called when the flow is over.
 func (e *Engine) callAs(f decide.Flow, src netip.AddrPort, in net.Conn) (_ decide.Flow, _ net.Conn, ended func()) {
+	// Which policies run, and so take calls, can depend on it.
+	e.awaitHome(context.Background())
 	k := quicFlow{sniffKey(f.App), src, netip.AddrPortFrom(f.Dst, f.Port)}
 	c, on := e.calls.flow(k)
 	if on {

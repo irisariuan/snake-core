@@ -259,6 +259,50 @@ func TestCallGoesOn(t *testing.T) {
 	}
 }
 
+// Calls begun or going on while it is being found out whether the network is
+// home wait for that, as every connection does: their policy may run only
+// there.
+func TestCallsWaitForHome(t *testing.T) {
+	const peer, sound = "203.0.114.5:50000", "\x80\x6fsound of a call"
+	r := newRigWith(t, []config.Policy{
+		{ID: 1, Name: "Video", Enabled: true, Tunnels: []string{"tokyo"}, Domains: []string{"video.example"}, Leak: config.Leak{WebRTC: config.Ptr(true)},
+			AtRouters: map[string]config.Place{"home": {Action: config.ActionTunnel}}},
+	}, func(c *config.Config) {
+		c.Mode = config.ModeConnected
+		c.Routers = []config.Router{{Key: "home", Name: "Home"}}
+		c.Profiles = []config.Profile{{ID: 1, Name: "Home", Routers: []string{"home"}, Policies: []int{1}}, {ID: 2, Name: "Away", Policies: []int{}}}
+		c.DefaultProfile = 2
+	})
+	r.e.UDPIdle = 200 * time.Millisecond
+	// looking is what the helper does when the network changed; the answer
+	// comes a moment later.
+	looking := func() {
+		r.e.SetHome("", nil)
+		r.e.AwaitHome()
+		time.AfterFunc(150*time.Millisecond, func() { r.e.SetHome("home", nil) })
+	}
+	r.e.SetHome("home", nil)
+	r.lookup(t, "video.example")
+	r.get(t, "203.0.113.10:443")
+	say, again := r.call(t, peer)
+	if via := say(stunRequest); via != "tokyo" {
+		t.Fatalf("the call: %q", via)
+	}
+	looking()
+	if via := r.say(t, "203.0.114.6:50000", stunRequest); via != "tokyo" {
+		t.Errorf("a new call: %q", via)
+	}
+	looking()
+	if got, _ := r.get(t, "203.0.114.5:3478"); !strings.HasPrefix(got, "tokyo:") {
+		t.Errorf("TURN over TCP: %q", got)
+	}
+	again()
+	looking()
+	if via := say(sound); via != "tokyo" {
+		t.Errorf("a call that goes on: %q", via)
+	}
+}
+
 // A rule added for the name a call began with decides, also when its address
 // has lost that name: the call does not go out directly.
 func TestCallGoesOnUnderNewRule(t *testing.T) {

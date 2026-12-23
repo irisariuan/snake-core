@@ -987,6 +987,7 @@ func (e *Engine) tcp(app config.App, chain []string, dst netip.AddrPort, accept 
 	}
 	f := e.withReverse(decide.Flow{App: app, Names: chain, Dst: dst.Addr(), Network: "tcp", Port: dst.Port()})
 	if turnPort(dst.Port()) {
+		e.awaitHome(context.Background()) // as in callAs
 		f.As = e.callPolicy(f)
 	}
 	r := e.planWait(f)
