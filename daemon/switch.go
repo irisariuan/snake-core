@@ -78,8 +78,9 @@ func NewSwitch(path string, open func() (platform.System, error), logf func(stri
 	if err := setInbound(ServingRules, nil); err != nil {
 		logf("%v", err)
 	}
+	wait := switchRetry
 	go func() {
-		for wait := switchRetry; ; wait = min(2*wait, 5*time.Minute) {
+		for ; ; wait = min(2*wait, 5*time.Minute) {
 			time.Sleep(wait)
 			if !s.startAgain() {
 				return
