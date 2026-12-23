@@ -17,9 +17,6 @@ const (
 	watchFor = 15 * time.Second
 	// contentFor is how long "show content" stays on without a viewer.
 	contentFor = 10 * time.Minute
-	// waiting is how many events a viewer that is told of them (Subscribe)
-	// may be behind.
-	waiting = 256
 	// remoteIDs keeps the events of another machine apart.
 	remoteIDs = 1 << 52
 )
@@ -33,8 +30,8 @@ type Counters struct {
 }
 
 // Hub keeps the newest events for the live viewer, in memory only. The
-// zero value is ready. A viewer asks what is new (After), or is told of each
-// event as it happens (Subscribe).
+// zero value is ready. A viewer asks what is new every second or two (After),
+// or is told when there is something new (Subscribe).
 type Hub struct {
 	// KeepAll also keeps requests that no rule matched while no viewer is
 	// open. It is set before the first use.
@@ -42,22 +39,31 @@ type Hub struct {
 
 	id                                  atomic.Uint64
 	recorded, blocked, replaced, routed atomic.Uint64
-	asked                               atomic.Int64 // when a viewer last asked (Unix ns)
-	seen                                atomic.Int64 // the same, or left, or chose what is kept
+	asked                               atomic.Int64 // when After was last called (now)
+	seen                                atomic.Int64 // the same, or a viewer left or chose what is kept
 	viewers                             atomic.Int32 // len(subs)
 
 	mu   sync.Mutex
 	seq  uint64
-	subs map[chan Event]struct{}
-	ring []Event // by ID, those of each machine
+	subs map[*Viewer]struct{}
+	ring []Event // in the order they first came
 	size int     // of the content in ring
 	keep bool    // headers and bodies too
+	gen  uint64  // how often keep was switched off
 	off  *time.Timer
 }
 
-// next is a new event's ID. IDs begin at the clock's milliseconds, so that
-// after a restart they are still larger than those another machine or a
-// viewer was sent before.
+var start = time.Now()
+
+// now is a clock that nobody sets, in ns. It begins at a day, so that 0 is
+// long ago.
+func now() int64 { return int64(24*time.Hour + time.Since(start)) }
+
+func since(t int64) time.Duration { return time.Duration(now() - t) }
+
+// next is a new event's ID. IDs begin at the clock's milliseconds, so that a
+// program that starts again does not use those a viewer still shows (unless
+// the clock was set back).
 func (h *Hub) next() uint64 {
 	h.id.CompareAndSwap(0, uint64(max(time.Now().UnixMilli(), 1)))
 	return h.id.Add(1)
@@ -84,7 +90,7 @@ func (h *Hub) Counters() Counters {
 // Watching reports whether a viewer is open: only then is traffic no rule
 // is for looked at.
 func (h *Hub) Watching() bool {
-	return h != nil && (h.viewers.Load() > 0 || time.Since(time.Unix(0, h.asked.Load())) < watchFor)
+	return h != nil && (h.viewers.Load() > 0 || since(h.asked.Load()) < watchFor)
 }
 
 // Viewers is how many viewers Subscribe serves.
@@ -92,12 +98,18 @@ func (h *Hub) Viewers() int { return int(h.viewers.Load()) }
 
 // Content reports whether headers and bodies are kept.
 func (h *Hub) Content() bool {
+	on, _ := h.content()
+	return on
+}
+
+// content is Content, and what publish takes with an event that began now.
+func (h *Hub) content() (on bool, gen uint64) {
 	if h == nil {
-		return false
+		return false, 0
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	return h.keep
+	return h.keep, h.gen
 }
 
 // SetContent has headers and bodies kept or not. Off also drops what was
@@ -105,11 +117,7 @@ func (h *Hub) Content() bool {
 func (h *Hub) SetContent(on bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	now := time.Now().UnixNano()
-	h.seen.Store(now)
-	if on {
-		h.asked.Store(now)
-	}
+	h.seen.Store(now())
 	h.setContent(on)
 }
 
@@ -124,6 +132,7 @@ func (h *Hub) setContent(on bool) {
 		h.off = time.AfterFunc(contentFor, h.expire)
 		return
 	}
+	h.gen++
 	for i := range h.ring {
 		h.scrub(&h.ring[i])
 	}
@@ -138,7 +147,7 @@ func (h *Hub) expire() {
 	}
 	left := contentFor
 	if len(h.subs) == 0 {
-		left -= time.Since(time.Unix(0, h.seen.Load()))
+		left -= since(h.seen.Load())
 	}
 	if left <= 0 {
 		h.setContent(false)
@@ -167,51 +176,32 @@ func (h *Hub) scrub(e *Event) {
 
 func (e *Event) light() { e.ReqHeaders, e.RespHeaders, e.ReqBody, e.RespBody = nil, nil, "", "" }
 
-// place is where in the ring an event belongs, and whether an earlier state
-// of it is there. h.mu is held.
-func (h *Hub) place(id uint64) (at int, had bool) {
-	at = len(h.ring)
-	for i := len(h.ring) - 1; i >= 0; i-- {
-		switch other := h.ring[i].ID; {
-		case other == id:
-			return i, true
-		case other&remoteIDs != id&remoteIDs:
-		case other < id:
-			return at, false
-		default:
-			at = i
-		}
-	}
-	return at, false
-}
-
 // publish keeps an event, in place of its earlier state, and tells the
-// viewers.
-func (h *Hub) publish(ev Event) {
+// viewers. again: it was published before, so when it is gone it was old, or
+// cleared. gen is of the time the event began: its content was dropped if
+// contents were switched off since.
+func (h *Hub) publish(ev Event, again bool, gen uint64) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	h.seq++
-	ev.Seq = h.seq
-	if !h.keep { // switched off since the exchange began
+	i := len(h.ring) - 1
+	for i >= 0 && h.ring[i].ID != ev.ID {
+		i--
+	}
+	if i < 0 && again {
+		return
+	}
+	if !h.keep || gen != h.gen {
 		ev.light()
 		ev.HasContent = false
 	}
-	for ch := range h.subs {
-		select {
-		case ch <- ev:
-		default: // a slow viewer misses events rather than slowing traffic
-		}
-	}
-	i, had := h.place(ev.ID)
-	switch {
-	case had:
-		h.size += ev.size() - h.ring[i].size()
+	h.seq++
+	ev.Seq = h.seq
+	h.size += ev.size()
+	if i >= 0 {
+		h.size -= h.ring[i].size()
 		h.ring[i] = ev
-	case i == 0 && len(h.ring) >= hubKeep:
-		return // older than all that is kept
-	default:
-		h.size += ev.size()
-		h.ring = slices.Insert(h.ring, i, ev)
+	} else {
+		h.ring = append(h.ring, ev)
 	}
 	if n := len(h.ring) - hubKeep; n > 0 {
 		for i := range h.ring[:n] {
@@ -222,35 +212,72 @@ func (h *Hub) publish(ev Event) {
 	for i := 0; h.size > contentMax && i < len(h.ring); i++ {
 		h.scrub(&h.ring[i])
 	}
+	for v := range h.subs {
+		select {
+		case v.wake <- struct{}{}:
+		default: // it knows already
+		}
+	}
 }
 
 // Remote keeps an event that another machine intercepted.
 func (h *Hub) Remote(ev Event) {
 	ev.ID |= remoteIDs
-	h.publish(ev)
+	_, gen := h.content()
+	h.publish(ev, false, gen)
 }
 
-// Subscribe returns the kept events and a channel of new ones, with their
-// content. cancel must be called.
-func (h *Hub) Subscribe() (past []Event, ch <-chan Event, cancel func()) {
-	c := make(chan Event, waiting)
+// Viewer is told when there are new events.
+type Viewer struct {
+	h    *Hub
+	wake chan struct{}
+	seq  uint64 // of the newest event it was given
+}
+
+// Subscribe opens a viewer. It counts as watching until its Close.
+func (h *Hub) Subscribe() *Viewer {
+	v := &Viewer{h: h, wake: make(chan struct{}, 1)}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.subs == nil {
-		h.subs = map[chan Event]struct{}{}
+		h.subs = map[*Viewer]struct{}{}
 	}
-	h.subs[c] = struct{}{}
+	h.subs[v] = struct{}{}
 	h.viewers.Store(int32(len(h.subs)))
-	return slices.Clone(h.ring), c, func() {
-		h.mu.Lock()
-		defer h.mu.Unlock()
-		if _, on := h.subs[c]; !on {
-			return
+	return v
+}
+
+// Wake has a value when there may be something new for Events.
+func (v *Viewer) Wake() <-chan struct{} { return v.wake }
+
+// Events returns the kept events that are new or changed since the last
+// call, with their content; the first call returns all. A viewer that is
+// slow misses states in between, and does not slow the traffic. One
+// goroutine at a time may call it.
+func (v *Viewer) Events() []Event {
+	v.h.mu.Lock()
+	defer v.h.mu.Unlock()
+	var out []Event
+	for _, e := range v.h.ring {
+		if e.Seq > v.seq {
+			out = append(out, e)
 		}
-		delete(h.subs, c)
-		h.viewers.Store(int32(len(h.subs)))
-		h.seen.Store(time.Now().UnixNano())
 	}
+	v.seq = v.h.seq
+	return out
+}
+
+// Close ends the viewer. It may be called again.
+func (v *Viewer) Close() {
+	h := v.h
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if _, on := h.subs[v]; !on {
+		return
+	}
+	delete(h.subs, v)
+	h.viewers.Store(int32(len(h.subs)))
+	h.seen.Store(now())
 }
 
 // Live is what a viewer is shown.
@@ -265,9 +292,9 @@ type Live struct {
 
 // After is a viewer asking what is new since seq (0: everything kept).
 func (h *Hub) After(seq uint64) Live {
-	now := time.Now().UnixNano()
-	h.asked.Store(now)
-	h.seen.Store(now)
+	t := now()
+	h.asked.Store(t)
+	h.seen.Store(t)
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if seq > h.seq {
@@ -295,7 +322,8 @@ func (h *Hub) Event(id uint64) (Event, bool) {
 	return Event{}, false
 }
 
-// Stop forgets the events and the viewer.
+// Stop forgets the events and that a viewer asked. Viewers of Subscribe stay
+// until their Close.
 func (h *Hub) Stop() {
 	h.SetContent(false)
 	h.asked.Store(0)

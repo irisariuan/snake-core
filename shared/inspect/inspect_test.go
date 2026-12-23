@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/irisariuan/snake-core/shared/content"
@@ -233,7 +234,7 @@ func TestHub(t *testing.T) {
 	// Bounded, by number and by size.
 	h.SetContent(true)
 	for i := range hubKeep + 50 {
-		h.publish(Event{ID: h.id.Add(1), HasContent: true, RespBody: strings.Repeat("x", 64<<10), Status: i})
+		h.publish(Event{ID: h.next(), HasContent: true, RespBody: strings.Repeat("x", 64<<10), Status: i}, false, h.gen)
 	}
 	sum := 0
 	for i := range h.ring {
@@ -243,8 +244,8 @@ func TestHub(t *testing.T) {
 		t.Errorf("%d events, %d of %d bytes", len(h.ring), h.size, sum)
 	}
 	// Nobody looks any more.
-	h.asked.Store(1)
-	h.seen.Store(1)
+	h.asked.Store(0)
+	h.seen.Store(0)
 	h.expire()
 	if h.Content() || h.size != 0 || h.Watching() {
 		t.Error("content is still kept")
@@ -301,59 +302,112 @@ func TestSubscribe(t *testing.T) {
 		return x
 	}
 	ask("/before")
-	past, ch, cancel := h.Subscribe()
-	if len(past) != 1 || past[0].Path != "/before" || !h.Watching() || h.Viewers() != 1 {
-		t.Fatalf("%+v, %d viewers", past, h.Viewers())
+	v := h.Subscribe()
+	if l := v.Events(); len(l) != 1 || l[0].Path != "/before" || !h.Watching() || h.Viewers() != 1 {
+		t.Fatalf("%+v, %d viewers", l, h.Viewers())
 	}
 	h.SetContent(true)
-	h.asked.Store(0)
 	x := ask("/now")
-	if ev := <-ch; ev.Path != "/now" || ev.Client != "192.168.1.9" || len(ev.ReqHeaders) != 1 || ev.Done {
-		t.Errorf("%+v", ev)
+	<-v.Wake()
+	if l := v.Events(); len(l) != 1 || l[0].Path != "/now" || l[0].Client != "192.168.1.9" || len(l[0].ReqHeaders) != 1 || l[0].Done {
+		t.Errorf("%+v", l)
 	}
-	h.seen.Store(1)
+	h.seen.Store(0)
 	if h.expire(); !h.Content() {
 		t.Error("content dropped with a viewer open")
 	}
+	// What the viewer did not fetch yet is dropped too, and what an
+	// exchange still holds does not come back with the next switch-on.
+	ask("/waiting")
 	h.SetContent(false)
+	h.SetContent(true)
 	x.Finish(nil)
-	if ev := <-ch; !ev.Done || ev.HasContent || ev.ReqHeaders != nil {
-		t.Errorf("after content off: %+v", ev)
+	l := v.Events()
+	if len(l) != 2 || !l[0].Done || l[0].Path != "/now" {
+		t.Errorf("%+v", l)
 	}
-	for range waiting + 10 { // nobody reads: traffic goes on
-		ask("/more")
+	for _, e := range l {
+		if e.HasContent || e.ReqHeaders != nil {
+			t.Errorf("after content off: %+v", e)
+		}
 	}
-	cancel()
-	cancel()
+	for range 2 * hubKeep { // nobody fetches: traffic goes on
+		x = ask("/more")
+	}
+	if l := v.Events(); len(l) != hubKeep {
+		t.Errorf("%d events", len(l))
+	}
+	h.Clear()
+	x.Finish(nil)
+	if l := v.Events(); len(l) != 0 {
+		t.Errorf("a cleared event came back: %+v", l)
+	}
+	v.Close()
+	v.Close()
 	if h.Watching() || h.Viewers() != 0 {
 		t.Error("watching after the viewer left")
 	}
 }
 
-// Another machine's events do not push out this one's, and a late one does
-// not come back.
+// Events of another machine stand among this one's as they came.
 func TestRemote(t *testing.T) {
-	h := &Hub{}
-	h.id.Store(9)
-	for i := range uint64(2 * hubKeep) {
+	h := &Hub{KeepAll: true}
+	mine := Begin(Options{Hub: h, Host: "old.example"})
+	mine.publish()
+	for i := range uint64(hubKeep) {
 		h.Remote(Event{ID: i + 1})
 	}
-	for range 3 {
-		h.publish(Event{ID: h.id.Add(1)})
-	}
-	h.Remote(Event{ID: 2 * hubKeep, Done: true})
-	h.publish(Event{ID: 11, Done: true})
+	mine.Finish(nil) // pushed out by now
+	h.Remote(Event{ID: hubKeep, Done: true})
+	Begin(Options{Hub: h, Host: "new.example"}).publish()
+	h.Remote(Event{ID: 1}) // the other machine began again, with its clock set back
 	l := h.After(0).Events
-	if n := len(l); n != hubKeep || l[n-1].ID != 12 || !l[n-2].Done || l[n-3].ID != 10 || l[n-4].ID != 2*hubKeep|remoteIDs || !l[n-4].Done {
-		t.Errorf("%d events, the last ones %+v", n, l[max(0, n-4):])
+	if n := len(l); n != hubKeep || l[n-1].ID != 1|remoteIDs || l[n-2].Host != "new.example" || !l[n-3].Done || l[0].ID != 3|remoteIDs {
+		t.Errorf("%d events, %+v ... %+v", n, l[0], l[max(0, n-3):])
 	}
-	if a, b := (&Hub{}).next(), h.next(); a < 1<<40 || a >= remoteIDs || b != 13 {
+	if a, b := (&Hub{}).next(), h.next(); a < 1<<40 || b < a || b >= remoteIDs {
 		t.Errorf("IDs %d, %d", a, b)
 	}
-	h.Remote(Event{ID: 1})
-	if l := h.After(0).Events; l[0].ID == 1|remoteIDs {
-		t.Error("an old event came back")
+}
+
+// Everything at once.
+func TestHubRaces(t *testing.T) {
+	h := &Hub{}
+	var wg sync.WaitGroup
+	for n := range 4 {
+		wg.Go(func() {
+			for i := range 300 {
+				x := Begin(Options{Hub: h})
+				x.ev.RespBody = strings.Repeat("x", 30<<10)
+				x.publish()
+				h.Remote(Event{ID: uint64(n*1000 + i), HasContent: true, ReqBody: "y"})
+				x.Finish(nil)
+			}
+		})
 	}
+	for range 2 {
+		wg.Go(func() {
+			for i := range 100 {
+				h.SetContent(i%3 != 0)
+				v := h.Subscribe()
+				v.Events()
+				h.expire()
+				if v.Close(); i%20 == 0 {
+					h.Clear()
+				}
+				h.After(uint64(i))
+			}
+		})
+	}
+	wg.Wait()
+	sum := 0
+	for i := range h.ring {
+		sum += h.ring[i].size()
+	}
+	if h.size != sum || sum > contentMax || len(h.ring) > hubKeep || h.keep != (h.off != nil) {
+		t.Errorf("size %d, really %d, %d events", h.size, sum, len(h.ring))
+	}
+	h.SetContent(false)
 }
 
 func TestOptions(t *testing.T) {

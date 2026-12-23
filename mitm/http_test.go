@@ -264,6 +264,7 @@ func TestViewer(t *testing.T) {
 	r.want(t, r.trusted(), true) // not HTTP at all: relayed as bytes
 	hub := &inspect.Hub{}
 	hub.SetContent(true)
+	hub.After(0) // a viewer is open
 	c := relayFixture(t, "h2", nil, hub, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		io.WriteString(w, `{"ok":true}`)

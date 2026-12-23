@@ -1,7 +1,9 @@
 package inspect
 
 import (
+	"encoding/json"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/irisariuan/snake-core/config"
@@ -52,5 +54,9 @@ func TestBegin(t *testing.T) {
 	l := h.After(0).Events
 	if len(l) != 2 || l[0].App.(config.App).ID != "app" || l[0].Host != "a.example" || l[0].Proto != "h2" || len(l[0].Matches) != 0 || len(l[1].Matches) != 1 {
 		t.Errorf("%+v", l)
+	}
+	b, _ := json.Marshal(l[0])
+	if !strings.HasPrefix(string(b), `{"id":`) || !strings.Contains(string(b), `"app":{"id":"app"}`) || strings.Contains(string(b), "client") {
+		t.Errorf("what the apps get: %s", b)
 	}
 }

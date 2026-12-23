@@ -69,7 +69,8 @@ type Options struct {
 	// they are.
 	Rules  []*content.Rule
 	Policy string
-	// Route is called when a rule with the action content.Route matches.
+	// Route is called when a rule with the action content.Route matches,
+	// once for each such rule. It must not use the Exchange.
 	Route func()
 
 	// Decoder undoes more encodings than package content knows by itself.
@@ -83,15 +84,18 @@ type Options struct {
 type Exchange struct {
 	o       Options
 	content bool
+	gen     uint64 // Hub.publish
 	path    string // the request's path, as it was asked for
 
-	mu sync.Mutex
-	ev Event
+	mu   sync.Mutex
+	ev   Event
+	told bool // the hub has it
 }
 
 // Begin starts an exchange.
 func Begin(o Options) *Exchange {
-	x := &Exchange{o: o, content: o.Hub.Content()}
+	x := &Exchange{o: o}
+	x.content, x.gen = o.Hub.content()
 	x.ev = Event{Time: time.Now(), App: o.App, Client: o.Client, Host: o.Host, Proto: o.Proto, HasContent: x.content}
 	if o.Hub != nil {
 		x.ev.ID = o.Hub.next()
@@ -130,17 +134,20 @@ func (x *Exchange) hit(r *content.Rule) {
 }
 
 func (x *Exchange) publish() {
-	if x.o.Hub == nil {
+	h := x.o.Hub
+	if h == nil {
 		return
 	}
 	x.mu.Lock()
-	ev := x.ev
-	ev.Matches = append([]Match(nil), ev.Matches...)
-	x.mu.Unlock()
-	if len(ev.Matches) == 0 && !x.o.Hub.KeepAll && !x.o.Hub.Watching() {
+	ev, again := x.ev, x.told
+	if len(ev.Matches) == 0 && !h.KeepAll && !h.Watching() {
+		x.mu.Unlock()
 		return // nobody asked for it
 	}
-	x.o.Hub.publish(ev)
+	x.told = true
+	ev.Matches = append([]Match(nil), ev.Matches...)
+	x.mu.Unlock()
+	h.publish(ev, again, x.gen)
 }
 
 // pathMax is how much of an address the viewer keeps: one can be as long as
