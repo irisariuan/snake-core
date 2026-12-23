@@ -2,8 +2,12 @@ package daemon
 
 import (
 	"context"
+	"errors"
+	"net"
+	"net/netip"
 	"path/filepath"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -82,7 +86,7 @@ func TestRouterPoliciesAwayFromHome(t *testing.T) {
 		t.Helper()
 		for end := time.Now().Add(10 * time.Second); time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
 			d.direct.mu.Lock()
-			busy := d.direct.asking
+			busy := d.direct.stopAsk != nil
 			d.direct.mu.Unlock()
 			if !busy {
 				return
@@ -123,5 +127,122 @@ func TestRouterPoliciesAwayFromHome(t *testing.T) {
 	c.Routers = nil
 	if got := d.offeredBy(&c); len(got) != 0 {
 		t.Fatalf("forgotten: %v", got)
+	}
+	// Nor kept.
+	d.mu.Lock()
+	d.cfg = &c
+	d.mu.Unlock()
+	d.CheckHome(context.Background())
+	if s := readDirectStore(path + passesFile); len(s.Routers) != 0 || len(s.Offered) != 0 {
+		t.Fatalf("a forgotten router is still in the file: %+v", s)
+	}
+	// Once stopped, the file is left alone.
+	d.stopDirects()
+	d.rememberRouter(key, f.Addr(), info("Late").Policies)
+	if s := readDirectStore(path + passesFile); len(s.Offered) != 0 {
+		t.Fatalf("saved after the stop: %+v", s)
+	}
+}
+
+// deadTunnel is a tunnel through which nothing is reached; hang makes a
+// dial wait for its context.
+type deadTunnel struct {
+	loopTunnel
+	dials *atomic.Int32
+	hang  bool
+}
+
+func (t deadTunnel) DialContext(ctx context.Context, _, _ string) (net.Conn, error) {
+	t.dials.Add(1)
+	if t.hang {
+		<-ctx.Done()
+	}
+	return nil, errors.New("no way")
+}
+
+// A router that does not answer through the tunnel is asked less and
+// less often, and not at all offline or while paused; stopping ends the
+// question under way.
+func TestAskAwayBacksOff(t *testing.T) {
+	const key = "O2onvM62pC1io6jQKm8Nc2UyFXcd4kOmOsBIoYtZ2ik="
+	cfg := config.Default()
+	cfg.Tunnels = []config.Tunnel{{ID: "flat", Type: config.TypeWireGuard}}
+	cfg.Routers = []config.Router{{Key: key, Name: "Flat", Tunnel: "flat"}}
+	if err := cfg.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	var dials atomic.Int32
+	sys := fakeSys{}
+	d := &Daemon{sys: sys, eng: engine.New(sys), cfg: cfg, logf: t.Logf, homeKick: make(chan struct{}, 1),
+		tunnels: map[string]running{"flat": deadTunnel{dials: &dials}}}
+	d.rememberRouter(key, netip.MustParseAddrPort("192.168.50.1:8444"), nil)
+	idle := func() bool {
+		d.direct.mu.Lock()
+		defer d.direct.mu.Unlock()
+		return d.direct.stopAsk == nil
+	}
+	settle := func() {
+		t.Helper()
+		for end := time.Now().Add(10 * time.Second); !idle(); time.Sleep(time.Millisecond) {
+			if time.Now().After(end) {
+				t.Fatal("still asking")
+			}
+		}
+	}
+	looks := func(what string, want int32) {
+		t.Helper()
+		dials.Store(0)
+		for range 5 {
+			d.CheckHome(context.Background())
+			settle()
+		}
+		if n := dials.Load(); n != want {
+			t.Fatalf("%s: asked %d times, want %d", what, n, want)
+		}
+	}
+	wait := func() time.Duration {
+		d.direct.mu.Lock()
+		defer d.direct.mu.Unlock()
+		return d.direct.asks[key].wait
+	}
+	due := func() {
+		d.direct.mu.Lock()
+		defer d.direct.mu.Unlock()
+		a := d.direct.asks[key]
+		a.next = time.Now()
+		d.direct.asks[key] = a
+	}
+	looks("first", 1)
+	for _, want := range []time.Duration{askRetry, 2 * askRetry, 4 * askRetry, 8 * askRetry, 16 * askRetry, askEvery, askEvery} {
+		if got := wait(); got != want {
+			t.Fatalf("waits %v, want %v", got, want)
+		}
+		due()
+		looks("due", 1)
+	}
+	due()
+	d.offline = true
+	looks("offline", 0)
+	d.offline = false
+	d.eng.SetPause(engine.Pause{On: true})
+	looks("paused", 0)
+	d.eng.SetPause(engine.Pause{})
+	d.askAgain()
+	looks("starting over", 1)
+	if got := wait(); got != askRetry {
+		t.Fatalf("starting over waits %v", got)
+	}
+
+	d.tunnels["flat"] = deadTunnel{dials: &dials, hang: true}
+	d.askAgain()
+	dials.Store(0)
+	d.CheckHome(context.Background())
+	for end := time.Now().Add(5 * time.Second); dials.Load() == 0 && time.Now().Before(end); time.Sleep(time.Millisecond) {
+	}
+	start := time.Now()
+	d.stopDirects()
+	settle()
+	if took := time.Since(start); took > 3*time.Second {
+		t.Fatalf("the question outlived the stop by %v", took)
 	}
 }

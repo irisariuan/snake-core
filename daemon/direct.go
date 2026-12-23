@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"net/netip"
 	"os"
@@ -103,10 +104,20 @@ type directs struct {
 	paths  map[string]*directPath
 	store  *directStore
 	closed bool // the daemon stopped: no new paths
-	// asked is when each saved router last answered through the tunnel
-	// to it; asking: askAway is at it.
-	asked  map[string]time.Time
-	asking bool
+	// asks says when each saved router is due to be asked through the
+	// tunnel to it (askAway); askGen changes when all are due again, so
+	// a failure from before that does not count. stopAsk (nil: askAway
+	// is not at it) ends the asking under way.
+	asks    map[string]askTurn
+	askGen  int
+	stopAsk context.CancelFunc
+}
+
+// askTurn is when a saved router is asked next, and how long the wait
+// after its last failure was (0: it answered).
+type askTurn struct {
+	next time.Time
+	wait time.Duration
 }
 
 // directStore is kept in a file beside the configuration: this device's
@@ -179,7 +190,8 @@ func (d *Daemon) directStoreLocked() *directStore {
 
 func (d *Daemon) saveDirectStoreLocked() {
 	f := d.directFile()
-	if f == "" {
+	// Once stopped, the file may be another daemon's already.
+	if f == "" || d.direct.closed {
 		return
 	}
 	b, _ := json.MarshalIndent(d.direct.store, "", "  ")
@@ -230,6 +242,22 @@ func (d *Daemon) rememberRouter(key string, addr netip.AddrPort, policies []rout
 	}
 	s.Routers[key], s.Offered[key] = addr.String(), names
 	d.saveDirectStoreLocked()
+}
+
+// forgetRoutersLocked drops what is kept of routers that are not saved
+// any more. d.direct.mu is held.
+func (d *Daemon) forgetRoutersLocked(cfg *config.Config) {
+	s := d.directStoreLocked()
+	n := len(s.Routers) + len(s.Offered)
+	gone := func(key string) bool {
+		_, ok := cfg.SavedRouter(key)
+		return !ok
+	}
+	maps.DeleteFunc(s.Routers, func(key, _ string) bool { return gone(key) })
+	maps.DeleteFunc(s.Offered, func(key string, _ []string) bool { return gone(key) })
+	if len(s.Routers)+len(s.Offered) != n {
+		d.saveDirectStoreLocked()
+	}
 }
 
 func (d *Daemon) routerAddr(key string) (netip.AddrPort, bool) {
@@ -325,6 +353,9 @@ func (d *Daemon) Directs() []DirectStatus {
 func (d *Daemon) stopDirects() {
 	d.direct.mu.Lock()
 	d.direct.closed = true
+	if d.direct.stopAsk != nil {
+		d.direct.stopAsk()
+	}
 	d.direct.mu.Unlock()
 	d.setDirects(nil)
 }
@@ -722,58 +753,91 @@ func (d *Daemon) askThroughTunnel(ctx context.Context, saved config.Router) (*ro
 	})
 	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
+	d.direct.mu.Lock()
+	gen := d.direct.askGen
+	d.direct.mu.Unlock()
 	h, err := cl.Hello(ctx, 0)
-	if err != nil || h.Key != saved.Key {
+	ok = err == nil && h.Key == saved.Key
+	d.asked(saved.Key, gen, ok)
+	if !ok {
 		return nil, router.Hello{}, false
 	}
 	d.rememberRouter(saved.Key, addr, h.Info.Policies)
-	d.direct.mu.Lock()
-	if d.direct.asked == nil {
-		d.direct.asked = map[string]time.Time{}
-	}
-	d.direct.asked[saved.Key] = time.Now()
-	d.direct.mu.Unlock()
 	return cl, h, true
 }
 
-// askEvery is how often a router that is not on this network is asked
-// for its policies through the tunnel to it.
-const askEvery = 10 * time.Minute
-
-// askAway asks the saved routers the device is not at for their policies,
-// in the background, so the app can offer them everywhere. A router that
-// has not answered is asked again at the next look at the network.
-func (d *Daemon) askAway(cfg *config.Config, home *homeRouter) {
+// asked sets when a router is asked next: in askEvery when it answered,
+// else after a wait that doubles from askRetry up to askEvery.
+func (d *Daemon) asked(key string, gen int, answered bool) {
 	d.direct.mu.Lock()
 	defer d.direct.mu.Unlock()
-	if d.direct.asking || d.direct.closed {
+	if gen != d.direct.askGen {
+		return
+	}
+	if d.direct.asks == nil {
+		d.direct.asks = map[string]askTurn{}
+	}
+	wait, next := time.Duration(0), askEvery
+	if !answered {
+		wait = min(max(2*d.direct.asks[key].wait, askRetry), askEvery)
+		next = wait
+	}
+	d.direct.asks[key] = askTurn{time.Now().Add(next), wait}
+}
+
+// askEvery is how often a router that is not on this network is asked
+// for its policies through the tunnel to it, and askRetry the first wait
+// after it did not answer.
+const (
+	askEvery = 10 * time.Minute
+	askRetry = 30 * time.Second
+)
+
+// askAway asks the saved routers the device is not at for their policies,
+// in the background, so the app can offer them everywhere. Offline and
+// while paused it asks nothing.
+func (d *Daemon) askAway(cfg *config.Config, home *homeRouter) {
+	_, paused := d.eng.Paused()
+	d.mu.Lock()
+	idle := paused || d.offline || d.closed
+	d.mu.Unlock()
+	d.direct.mu.Lock()
+	defer d.direct.mu.Unlock()
+	d.forgetRoutersLocked(cfg)
+	if idle || d.direct.stopAsk != nil || d.direct.closed {
 		return
 	}
 	var ask []config.Router
 	for _, r := range cfg.Routers {
-		if r.Tunnel != "" && (home == nil || home.key != r.Key) && time.Since(d.direct.asked[r.Key]) >= askEvery {
+		if r.Tunnel != "" && (home == nil || home.key != r.Key) && !time.Now().Before(d.direct.asks[r.Key].next) {
 			ask = append(ask, r)
 		}
 	}
 	if len(ask) == 0 {
 		return
 	}
-	d.direct.asking = true
+	ctx, cancel := context.WithCancel(context.Background())
+	d.direct.stopAsk = cancel
 	go func() {
+		defer cancel()
 		for _, r := range ask {
-			d.askThroughTunnel(context.Background(), r)
+			if ctx.Err() != nil {
+				break
+			}
+			d.askThroughTunnel(ctx, r)
 		}
 		d.direct.mu.Lock()
-		d.direct.asking = false
+		d.direct.stopAsk = nil
 		d.direct.mu.Unlock()
 	}()
 }
 
-// askAgain makes the next askAway ask every router: the person wants to
-// know now.
+// askAgain makes every router due: the network changed, or the person
+// wants to know now.
 func (d *Daemon) askAgain() {
 	d.direct.mu.Lock()
-	d.direct.asked = nil
+	d.direct.asks = nil
+	d.direct.askGen++
 	d.direct.mu.Unlock()
 }
 
