@@ -192,27 +192,34 @@ func TestLookupDirectlyByTheRulesOfThen(t *testing.T) {
 }
 
 // While a lookup waits for the tunnel of its alias, a policy takes the name
-// itself: it does not go out directly for the alias's sake.
+// itself: that one is followed, also where the alias's policy is still there.
 func TestLookupTakenWhileItsAliasWaits(t *testing.T) {
-	r := newRig(t, nil)
-	r.e.HoldTimeout = 3 * time.Second
-	tokyo := &fakeTunnel{w: r.w, id: "tokyo"}
-	use := func(sites ...string) {
-		c := config.Default()
-		c.Policies = []config.Policy{{ID: 1, Name: "v", Enabled: true, Tunnels: []string{"tokyo"}, Domains: sites, KillSwitch: config.Ptr(true)}}
-		r.e.Set(decide.New(c, nil), map[string]Tunnel{"tokyo": tokyo})
-	}
-	r.e.names.learnAlias(answer{chain: []string{"video.example", "edge.cdn.example"}})
-	c := config.Default()
-	c.Policies = []config.Policy{{ID: 1, Name: "v", Enabled: true, Tunnels: []string{"tokyo"}, Domains: []string{"**.cdn.example"}}}
-	r.e.Set(decide.New(c, nil), nil)
-	r.e.SetWaiting(map[string]time.Time{"tokyo": {}})
-	time.AfterFunc(50*time.Millisecond, func() {
-		use("video.example")
-		r.e.SetWaiting(nil)
-	})
-	way, _ := r.e.planLookup(context.Background(), config.App{}, netip.MustParseAddrPort("192.168.1.1:53"), "video.example")
-	if !way.v.Matched || way.via == "direct" {
-		t.Errorf("it goes %q, matched %v", way.via, way.v.Matched)
+	for _, stays := range []bool{true, false} {
+		r := newRig(t, nil)
+		r.e.HoldTimeout = 3 * time.Second
+		tokyo := &fakeTunnel{w: r.w, id: "tokyo", dns: []netip.Addr{netip.MustParseAddr("10.0.0.53")}}
+		alias := config.Policy{ID: 1, Name: "v", Enabled: true, Tunnels: []string{"tokyo"}, Domains: []string{"**.cdn.example"}}
+		name := config.Policy{ID: 2, Name: "n", Enabled: true, Tunnels: []string{"tokyo"}, Domains: []string{"video.example"}, KillSwitch: config.Ptr(true)}
+		use := func(tuns map[string]Tunnel, pols ...config.Policy) {
+			c := config.Default()
+			c.Policies = pols
+			r.e.Set(decide.New(c, nil), tuns)
+		}
+		r.e.names.learnAlias(answer{chain: []string{"video.example", "edge.cdn.example"}})
+		use(nil, alias)
+		r.e.SetWaiting(map[string]time.Time{"tokyo": {}})
+		time.AfterFunc(50*time.Millisecond, func() {
+			tuns := map[string]Tunnel{"tokyo": tokyo}
+			if stays {
+				use(tuns, alias, name)
+			} else {
+				use(tuns, name)
+			}
+			r.e.SetWaiting(nil)
+		})
+		way, _ := r.e.planLookup(context.Background(), config.App{}, netip.MustParseAddrPort("192.168.1.1:53"), "video.example")
+		if way.v.Policy != 2 || way.via == "direct" {
+			t.Errorf("stays %v: it goes %q, policy %d", stays, way.via, way.v.Policy)
+		}
 	}
 }

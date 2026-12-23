@@ -1788,10 +1788,10 @@ func (e *Engine) answerIn(ctx context.Context, start time.Time, app config.App, 
 		if via == "" {
 			rec.Via = r.via
 			rec.Error = "no tunnel could ask"
-			if r.via == "direct" {
+			if r.via == "direct" && len(r.tuns) > 0 {
 				// Asked through the tunnel of the other lookups, and not
 				// allowed out directly any more.
-				rec.Via = "block"
+				rec.Via, rec.Error = r.tuns[0].id, "no answer"
 			}
 		}
 		if failed != nil {
@@ -1905,12 +1905,13 @@ func (e *Engine) planLookup(ctx context.Context, app config.App, server netip.Ad
 		})
 		return had == 0 || len(r.tuns)+len(r.held) > 0
 	}
-	if a, ok := e.planWaitIf(ctx, f, use); ok {
-		return a, chain
-	}
+	a, ok := e.planWaitIf(ctx, f, use)
 	if !r.still() {
 		// That may have waited, and the rules may take the name by now.
 		r, _ = e.planWaitIf(ctx, decide.Flow{App: app, Names: []string{name}, Lookup: true}, func(*route) bool { return true })
+	}
+	if ok && !r.v.Matched {
+		return a, chain
 	}
 	return r, nil
 }
