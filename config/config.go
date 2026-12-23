@@ -121,10 +121,13 @@ type Policy struct {
 	// Leak is leak protection, modelled on the router's policy options.
 	Leak Leak `json:"leak,omitzero"`
 	// AllTraffic makes the policy take every destination of its apps
-	// (of every app when it names none), except the local network
-	// (LocalNetwork). Policies are tried in order: first in the list it
-	// works as an ordinary VPN client, last it is the fallback for what
-	// no other policy took.
+	// (of every app when it names none), private addresses too: a home
+	// network at the other end of the tunnel. Only the networks the
+	// device is on now stay out, and addresses that never leave a network
+	// (LinkOnly). The policy's own site rules and lists are not used
+	// meanwhile (Rules); they stay saved. Policies are tried in order:
+	// first in the list it works as an ordinary VPN client, last it is
+	// the fallback for what no other policy took.
 	AllTraffic bool `json:"all_traffic,omitempty"`
 	// Folder is the policy's folder in the app's list, for organising
 	// only: it changes no routing. The apps keep a folder's policies
@@ -133,20 +136,34 @@ type Policy struct {
 	Folder string `json:"folder,omitempty"`
 }
 
-// localNets are the destinations an all-traffic policy leaves alone:
-// private (RFC 1918, RFC 4193), link-local, loopback and multicast
-// addresses, so printers, file shares and the router stay reachable.
-var localNets = []netip.Prefix{
+// privateNets are private addresses (RFC 1918, RFC 4193): on the network
+// the device is on, or on one behind a tunnel.
+var privateNets = []netip.Prefix{
 	netip.MustParsePrefix("10.0.0.0/8"), netip.MustParsePrefix("172.16.0.0/12"), netip.MustParsePrefix("192.168.0.0/16"),
-	netip.MustParsePrefix("169.254.0.0/16"), netip.MustParsePrefix("127.0.0.0/8"), netip.MustParsePrefix("224.0.0.0/4"),
-	netip.MustParsePrefix("255.255.255.255/32"),
-	netip.MustParsePrefix("fc00::/7"), netip.MustParsePrefix("fe80::/10"), netip.MustParsePrefix("::1/128"), netip.MustParsePrefix("ff00::/8"),
+	netip.MustParsePrefix("fc00::/7"),
 }
 
-// LocalNetwork reports whether a is on a local network.
-func LocalNetwork(a netip.Addr) bool {
-	a = a.Unmap()
-	for _, p := range localNets {
+// linkNets are link-local, loopback, broadcast and multicast addresses.
+var linkNets = []netip.Prefix{
+	netip.MustParsePrefix("169.254.0.0/16"), netip.MustParsePrefix("127.0.0.0/8"), netip.MustParsePrefix("224.0.0.0/4"),
+	netip.MustParsePrefix("255.255.255.255/32"),
+	netip.MustParsePrefix("fe80::/10"), netip.MustParsePrefix("::1/128"), netip.MustParsePrefix("ff00::/8"),
+}
+
+// LocalNetwork reports whether a is not an address of the internet: a
+// private one, or one of LinkOnly.
+func LocalNetwork(a netip.Addr) bool { return Private(a) || LinkOnly(a) }
+
+// Private reports whether a is a private address.
+func Private(a netip.Addr) bool { return within(privateNets, a) }
+
+// LinkOnly reports whether a only means something on the network (or the
+// device) itself: no tunnel can carry it anywhere.
+func LinkOnly(a netip.Addr) bool { return within(linkNets, a) }
+
+func within(nets []netip.Prefix, a netip.Addr) bool {
+	a = a.Unmap().WithZone("")
+	for _, p := range nets {
 		if p.Contains(a) {
 			return true
 		}
@@ -928,8 +945,12 @@ func (c *Config) List(name string) (RuleList, bool) {
 	return RuleList{}, false
 }
 
-// Rules returns a policy's own rules merged with its lists'.
+// Rules returns a policy's own rules merged with its lists': the ones it
+// goes by. None while it takes all traffic: they are saved, not used.
 func (c *Config) Rules(p Policy) (domains []string, asns []int, cidrs []string) {
+	if p.AllTraffic {
+		return nil, nil, nil
+	}
 	domains = append(domains, p.Domains...)
 	asns = append(asns, p.ASNs...)
 	cidrs = append(cidrs, p.CIDRs...)

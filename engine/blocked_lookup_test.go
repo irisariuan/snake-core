@@ -30,14 +30,13 @@ func TestBlockedLookupWay(t *testing.T) {
 		other string
 		want  string
 	}{
-		"drop in the tunnel's policy":         {[]config.Policy{tunnel(1, true, "drop:ads.example")}, config.App{}, "", "tokyo"},
-		"pretend":                             {[]config.Policy{tunnel(1, true, "drop[type=pretend]:ads.example")}, config.App{}, "", "tokyo"},
-		"drop inside a routed site":           {[]config.Policy{tunnel(1, false, "**.example", "drop:ads.example")}, config.App{}, "", "tokyo"},
+		"drop in the tunnel's policy":         {[]config.Policy{tunnel(1, false, "**.example", "drop:ads.example")}, config.App{}, "", "tokyo"},
+		"pretend":                             {[]config.Policy{tunnel(1, false, "**.example", "drop[type=pretend]:ads.example")}, config.App{}, "", "tokyo"},
 		"drop outside the routed sites":       {[]config.Policy{tunnel(1, false, "video.example", "drop:ads.example")}, config.App{}, "", "direct"},
 		"blocking policy, then the tunnel":    {[]config.Policy{block("ads.example"), tunnel(2, true)}, config.App{}, "", "tokyo"},
 		"blocking policy with a drop":         {[]config.Policy{block("drop:ads.example"), tunnel(2, true)}, config.App{}, "", "tokyo"},
 		"blocked app, then the tunnel":        {[]config.Policy{blockApp, tunnel(2, true)}, curl, "", "tokyo"},
-		"excluded from the tunnel":            {[]config.Policy{block("ads.example"), tunnel(2, true, "!ads.example")}, config.App{}, "", "direct"},
+		"excluded from the tunnel":            {[]config.Policy{block("ads.example"), tunnel(2, false, "**.example", "!ads.example")}, config.App{}, "", "direct"},
 		"only blocked":                        {[]config.Policy{block("ads.example")}, config.App{}, "", "direct"},
 		"only blocked, other lookups":         {[]config.Policy{block("ads.example")}, config.App{}, "nyc", "nyc"},
 		"blocked, then direct, other lookups": {[]config.Policy{block("ads.example"), direct}, config.App{}, "nyc", "nyc"},
@@ -80,7 +79,7 @@ func TestBlockedLookupWay(t *testing.T) {
 // asked through the tunnel chosen for other lookups before directly.
 func TestBlockedLookupOtherTunnel(t *testing.T) {
 	policy := func(set func(*config.Policy)) []config.Policy {
-		p := config.Policy{ID: 1, Name: "tunnel", Enabled: true, Tunnels: []string{"tokyo"}, KillSwitch: config.Ptr(false), AllTraffic: true, Domains: []string{"drop:ads.example"}}
+		p := config.Policy{ID: 1, Name: "tunnel", Enabled: true, Tunnels: []string{"tokyo"}, KillSwitch: config.Ptr(false), Domains: []string{"**.example", "drop:ads.example"}}
 		if set != nil {
 			set(&p)
 		}

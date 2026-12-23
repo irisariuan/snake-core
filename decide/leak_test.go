@@ -128,8 +128,9 @@ func TestAllTraffic(t *testing.T) {
 	c.Policies = []config.Policy{
 		{ID: 1, Name: "sites", Enabled: true, Tunnels: []string{"t"}, Domains: []string{"example.org"}},
 		{ID: 2, Name: "browser all", Enabled: true, Tunnels: []string{"t"}, Apps: []string{"name:Browser"}, AllTraffic: true},
-		{ID: 3, Name: "fallback", Enabled: true, Tunnels: []string{"u"}, AllTraffic: true, Domains: []string{"!direct.example"}},
+		{ID: 3, Name: "fallback", Enabled: true, Tunnels: []string{"u"}, AllTraffic: true, Domains: []string{"!direct.example", "drop:ads.example"}, CIDRs: []string{"192.0.2.0/24"}, Lists: []string{"l"}},
 	}
+	c.RuleLists = []config.RuleList{{Name: "l", Domains: []string{"drop:listed.example"}}}
 	if err := c.Validate(); err != nil {
 		t.Fatal(err)
 	}
@@ -147,8 +148,17 @@ func TestAllTraffic(t *testing.T) {
 		{"browser takes all", Flow{App: browser, Dst: pub}, 2, "all"},
 		{"fallback for others", Flow{App: other, Dst: pub}, 3, "all"},
 		{"lookup taken", Flow{App: other, Names: []string{"x.example"}}, 3, "all"},
-		{"local network left alone", Flow{App: other, Dst: netip.MustParseAddr("192.168.1.20")}, 0, ""},
-		{"exclusion vetoes", Flow{App: other, Names: []string{"direct.example"}, Dst: pub}, 0, ""},
+		{"the network here left alone", Flow{App: other, Dst: netip.MustParseAddr("192.168.1.20"), Near: true}, 0, ""},
+		{"a private network elsewhere", Flow{App: other, Dst: netip.MustParseAddr("192.168.1.20")}, 3, "all"},
+		{"a private IPv6 network elsewhere", Flow{App: other, Dst: netip.MustParseAddr("fd12::1")}, 3, "all"},
+		{"an address of the internet on the network here", Flow{App: other, Dst: pub, Near: true}, 3, "all"},
+		{"link-local", Flow{App: other, Dst: netip.MustParseAddr("169.254.1.1")}, 0, ""},
+		{"link-local, IPv6", Flow{App: other, Dst: netip.MustParseAddr("fe80::1%en0")}, 0, ""},
+		{"multicast", Flow{App: other, Dst: netip.MustParseAddr("224.0.0.251")}, 0, ""},
+		{"broadcast", Flow{App: other, Dst: netip.MustParseAddr("255.255.255.255")}, 0, ""},
+		{"exclusion not used", Flow{App: other, Names: []string{"direct.example"}, Dst: pub}, 3, "all"},
+		{"drop not used", Flow{App: other, Names: []string{"ads.example"}, Dst: pub}, 3, "all"},
+		{"list not used", Flow{App: other, Names: []string{"listed.example"}, Dst: pub}, 3, "all"},
 	} {
 		v := e.Decide(tc.f)
 		if v.Policy != tc.policy || v.Rule != tc.rule {
@@ -470,5 +480,33 @@ func TestEncryptedDNSRemembers(t *testing.T) {
 	e.between = func() { open.Close() }
 	if v := e.Decide(f); v.Rule != "dns:dot" {
 		t.Errorf("no longer allowed: %+v", v)
+	}
+}
+
+// At a saved router whose policy carries all traffic, the router's own
+// networks are reached through it directly, not by a later policy.
+func TestAllTrafficAtRouter(t *testing.T) {
+	c := config.Default()
+	c.Mode = config.ModeConnected
+	c.Tunnels = []config.Tunnel{{ID: "t", Type: config.TypeWireGuard, Enabled: true}}
+	c.Routers = []config.Router{{Key: "H", Name: "Home"}}
+	c.Policies = []config.Policy{
+		{ID: 1, Name: "all", Enabled: true, Tunnels: []string{"t"}, AllTraffic: true, KillSwitch: config.Ptr(true),
+			AtRouters: map[string]config.Place{"H": {Action: config.PlaceRouterPolicy, RouterPolicy: "Tokyo"}}},
+		{ID: 2, Name: "later", Enabled: true, Action: config.ActionBlock, AllTraffic: true},
+	}
+	if err := c.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	e := New(c, nil)
+	other, pub := netip.MustParseAddr("192.168.2.9"), netip.MustParseAddr("192.0.2.1")
+	for _, tc := range []struct {
+		at   string
+		dst  netip.Addr
+		want string
+	}{{"H", other, config.ActionDirect}, {"H", pub, config.ActionRouter}, {"", other, config.ActionTunnel}} {
+		if v := e.Decide(Flow{At: tc.at, Dst: tc.dst, Network: "tcp", Port: 80}); v.Action != tc.want || v.Policy != 1 {
+			t.Errorf("at %q, %s: %+v, want %s", tc.at, tc.dst, v, tc.want)
+		}
 	}
 }

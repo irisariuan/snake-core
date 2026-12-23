@@ -770,8 +770,10 @@ type TunnelStatus struct {
 // "drop_mode" config.Policy.DropMode, "webrtc" config.Leak.WebRTC,
 // "own_dns": a policy's own choice about encrypted DNS wins over the
 // device-wide one (config.Leak OwnDoT, OwnDoH, DoHCanary), "mitm"
-// config.Config.MITM and the calls under /v1/mitm.
-var features = []string{"country", "selection", "dns_protocol", "own_dns", "sniff_sni", "drop_mode", "webrtc", "mitm"}
+// config.Config.MITM and the calls under /v1/mitm, "all_private": a policy
+// that takes all traffic takes private addresses too and uses none of its
+// rules (config.Policy.AllTraffic).
+var features = []string{"country", "selection", "dns_protocol", "own_dns", "sniff_sni", "drop_mode", "webrtc", "mitm", "all_private"}
 
 // Status is the daemon's state.
 type Status struct {
@@ -939,11 +941,11 @@ func (d *Daemon) Test(app config.App, name string, dst netip.Addr) (decide.Verdi
 	d.mu.Lock()
 	cfg := d.cfg
 	d.mu.Unlock()
-	return testFlow(cfg, d.asn.prefixes, d.eng.At(), d.eng.Sessions(), app, name, dst), nil
+	return testFlow(cfg, d.asn.prefixes, d.eng.At(), d.eng.Sessions(), app, name, dst, d.eng.Near(dst)), nil
 }
 
-func testFlow(cfg *config.Config, asn decide.ASNPrefixes, at string, s *decide.Sessions, app config.App, name string, dst netip.Addr) decide.Verdict {
-	f := decide.Flow{At: at, App: app, Dst: dst, Sessions: s}
+func testFlow(cfg *config.Config, asn decide.ASNPrefixes, at string, s *decide.Sessions, app config.App, name string, dst netip.Addr, near bool) decide.Verdict {
+	f := decide.Flow{At: at, App: app, Dst: dst, Sessions: s, Near: near}
 	if name != "" {
 		f.Names = []string{name}
 	}

@@ -27,6 +27,13 @@ type Host interface {
 	Resolvers() []netip.Addr
 }
 
+// NetworkHost is a Host that knows the networks the device is on.
+type NetworkHost interface {
+	// Networks are the networks reached without the default route; none:
+	// not known.
+	Networks() []netip.Prefix
+}
+
 // hosted is a System on an interface the host made.
 type hosted struct {
 	dev  tun.Device
@@ -50,6 +57,18 @@ func (h *hosted) Protect(netip.Addr) error { return nil } // sockets are protect
 func (h *hosted) Close() error             { return nil } // the routes go with the interface
 
 func (h *hosted) ProtectSocket(fd int) error { return h.host.Protect(fd) }
+
+// OnNetwork implements Neighbours. A host that does not know its networks
+// has every private address count as near: they go out as they are, as
+// before there was a question.
+func (h *hosted) OnNetwork(a netip.Addr) bool {
+	if n, ok := h.host.(NetworkHost); ok {
+		if list := n.Networks(); len(list) > 0 {
+			return inNetworks(a, list) || Addr6.Contains(a)
+		}
+	}
+	return config.LocalNetwork(a)
+}
 
 func (h *hosted) App(network string, src, dst netip.AddrPort) config.App {
 	return h.host.App(network, src, dst)

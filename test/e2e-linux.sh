@@ -114,6 +114,22 @@ check "snakey: connects and carries the policy" "$SK" "snakey 10.99.0.2"
 # server's other ports are the test web, DNS and WireGuard servers).
 check "snakey's own packets stay outside the capture" "$(api http://snake/v1/records | grep -o '"dst":"10.0.0.1:[0-9]*"' | grep -vc ':8080"\|:53"\|:51820"' || true)" "0"
 check "wireguard still works next to it" "$($T get 10.9.0.1:80 | cut -d: -f1)" "tunnel 10.9.0.2"
+# All traffic: the private network at the other end of the tunnel (10.9.0.1)
+# too, the one this computer is on (10.0.0.1) directly. The policy's own
+# rules are not used.
+api http://snake/v1/config > "$BIN/before.json"
+python3 - "$BIN/before.json" > "$BIN/all.json" <<'EOF'
+import json, sys
+c = json.load(open(sys.argv[1]))
+c = c.get("config", c)
+c["policies"] = [{"id": 9, "name": "all", "enabled": True, "tunnels": ["home"], "all_traffic": True, "kill_switch": True,
+                  "domains": ["!tunnel.test", "drop:cidr:10.9.0.0/24"]}]
+print(json.dumps(c))
+EOF
+check "all traffic: saved" "$(api -o /dev/null -w '%{http_code}' -X PUT --data-binary @"$BIN/all.json" http://snake/v1/config)" "200"
+check "all traffic: the network here, directly" "$($T get 10.0.0.1:8080)" "direct 10.0.0.2"
+check "all traffic: the network behind the tunnel" "$($T get 10.9.0.1:80 | cut -d: -f1)" "tunnel 10.9.0.2"
+check "all traffic: put back" "$(api -o /dev/null -w '%{http_code}' -X PUT --data-binary @"$BIN/before.json" http://snake/v1/config)" "200"
 # Gateway mode: a device without the app (namespace tv) has this
 # namespace as its gateway and the helper's DNS address as its DNS.
 ip netns add tv

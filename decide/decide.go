@@ -29,6 +29,9 @@ type Flow struct {
 	// name lookup. Leak protection looks at them.
 	Network string
 	Port    uint16
+	// Near: Dst is on a network the device is on now (asked for private
+	// addresses only). A policy that takes all traffic leaves it alone.
+	Near bool
 	// At is the key of the saved router whose network the device is on,
 	// "" away: each policy's action for that place applies.
 	At string
@@ -59,7 +62,8 @@ type Verdict struct {
 	Tunnels    []string `json:"tunnels,omitempty"` // priority order, for ActionTunnel
 	KillSwitch bool     `json:"kill_switch,omitempty"`
 	// Rule is the rule that matched: a domain rule, "cidr:..", "asn:..",
-	// or "app" when the policy takes the whole app.
+	// or "app" when the policy takes the whole app and RuleAll when it
+	// takes all traffic.
 	Rule    string `json:"rule,omitempty"`
 	Matched bool   `json:"matched"` // false: no policy matched, the flow goes out directly
 	// Blocked: a lookup, and the connections to its name are refused. The
@@ -637,6 +641,11 @@ func (e *Engine) decide(f Flow, wide *string) Verdict {
 			v.Pretend = match.Pretends(drop, v.Pretend)
 			return v
 		case foundRoute:
+			if rule == RuleAll && pl.Action == config.PlaceRouterPolicy && config.Private(f.Dst) {
+				// The router's policies leave private addresses alone
+				// too: it knows its networks and sends these there.
+				pl = config.Place{Action: config.PlaceRouterDecides}
+			}
 			v := e.verdict(p, f, pl, rule)
 			if blocked != nil && v.Action != config.ActionTunnel {
 				return *blocked
@@ -654,6 +663,9 @@ func (e *Engine) decide(f Flow, wide *string) Verdict {
 	}
 	return Verdict{Action: config.ActionDirect}
 }
+
+// RuleAll is the rule of a verdict of a policy that takes all traffic.
+const RuleAll = "all"
 
 // RuleIPv6 is the rule of a verdict that refuses IPv6 only: the site may be
 // reached over IPv4.
@@ -677,10 +689,10 @@ func (p *policy) takes(dests []*dest, plain bool, f Flow) (rule string, what fou
 	if len(p.apps) > 0 && !p.routes && !p.p.AllTraffic {
 		return "app", foundRoute, ""
 	}
-	// Everything else, but the local network. A name lookup (no
+	// Everything, but the networks the device is on. A name lookup (no
 	// address) is taken too, so names resolve where the traffic goes.
-	if p.p.AllTraffic && !(f.Dst.IsValid() && config.LocalNetwork(f.Dst)) {
-		return "all", foundRoute, ""
+	if p.p.AllTraffic && !(f.Dst.IsValid() && (config.LinkOnly(f.Dst) || f.Near && config.Private(f.Dst))) {
+		return RuleAll, foundRoute, ""
 	}
 	return "", foundNone, ""
 }

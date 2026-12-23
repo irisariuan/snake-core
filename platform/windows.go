@@ -44,6 +44,7 @@ import (
 //     the capture and are passed on to the real network's resolvers
 //     (RealResolver).
 type win struct {
+	nets nets
 	dev  tun.Device
 	name string
 	luid winipcfg.LUID
@@ -508,6 +509,10 @@ func (w *win) ListenControl(network, _ string, c syscall.RawConn) error {
 
 // ListenFollowsNetwork: the binding names the interface of the moment.
 func (w *win) ListenFollowsNetwork() bool { return true }
+
+// OnNetwork implements Neighbours. The networks' own routes win over the
+// adapter's, so this is for the packets of devices this computer serves.
+func (w *win) OnNetwork(a netip.Addr) bool { return w.nets.contains(a, interfaceNets) }
 
 func (w *win) App(network string, src, dst netip.AddrPort) config.App {
 	a, _ := procinfo.Find(network, src, dst)

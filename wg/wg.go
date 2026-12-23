@@ -236,6 +236,20 @@ func (t *Tunnel) Has(dst netip.Addr) bool {
 	return false
 }
 
+// Carries reports whether a peer takes packets for dst (AllowedIPs): the
+// others are dropped without a word.
+func (t *Tunnel) Carries(dst netip.Addr) bool {
+	dst = dst.Unmap()
+	for _, p := range t.conf.Peers {
+		for _, a := range p.AllowedIPs {
+			if a.Contains(dst) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // Endpoints lists the peers' outside addresses, as resolved when the
 // tunnel started.
 func (t *Tunnel) Endpoints() []netip.Addr { return t.endpoints }

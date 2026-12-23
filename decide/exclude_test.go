@@ -41,9 +41,9 @@ func TestExcludedAddresses(t *testing.T) {
 			{flow("192.0.2.2"), "app"},
 			{flow("192.0.2.1"), ""},
 		}},
-		{"out of all traffic", config.Policy{AllTraffic: true, Domains: []string{"!192.0.2.1"}}, []check{
+		{"not used with all traffic", config.Policy{AllTraffic: true, Domains: []string{"!192.0.2.1"}}, []check{
 			{flow("192.0.2.2"), "all"},
-			{flow("192.0.2.1"), ""},
+			{flow("192.0.2.1"), "all"},
 		}},
 		{"for one app", config.Policy{Apps: []string{"[tag=a;route=false]:name:curl"},
 			Domains: []string{"app[tag=a]:192.0.2.0/24", "app[tag=a]:!192.0.2.1", "!192.0.2.9"}}, []check{

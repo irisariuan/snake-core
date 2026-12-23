@@ -21,6 +21,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/irisariuan/snake-core/config"
@@ -62,6 +63,7 @@ type Core struct {
 	host Host
 	off  *daemon.Offline
 	log  *daemon.Log
+	nets atomic.Pointer[[]netip.Prefix] // SetNetworks
 
 	mu   sync.Mutex
 	d    *daemon.Daemon
@@ -214,8 +216,32 @@ func (c *Core) Woke() {
 	}
 }
 
+// SetNetworks tells the core which networks the device is on (Android: the
+// destinations of LinkProperties' routes but the default ones, such as
+// "192.168.1.0/24"), separated by commas. A policy that routes all traffic
+// leaves these alone, and takes every other private address. Call it
+// before Start and at every change. Until it is called no such policy
+// takes private addresses.
+func (c *Core) SetNetworks(networks string) {
+	list := parseNets(networks)
+	c.nets.Store(&list)
+}
+
 // hostAdapter turns the app's Host into the platform's.
-type hostAdapter struct{ h Host }
+type hostAdapter struct {
+	h    Host
+	nets *atomic.Pointer[[]netip.Prefix]
+}
+
+// Networks implements platform.NetworkHost.
+func (a hostAdapter) Networks() []netip.Prefix {
+	if a.nets != nil {
+		if l := a.nets.Load(); l != nil {
+			return *l
+		}
+	}
+	return nil
+}
 
 func (a hostAdapter) Protect(fd int) error {
 	if !a.h.Protect(int32(fd)) {
@@ -257,6 +283,18 @@ func parseAddrs(s string) []netip.Addr {
 	for _, f := range strings.FieldsFunc(s, func(r rune) bool { return r == ',' || r == ' ' }) {
 		if a, err := netip.ParseAddr(f); err == nil {
 			out = append(out, a)
+		}
+	}
+	return out
+}
+
+// parseNets reads networks ("192.168.1.0/24") separated by commas or
+// spaces, skipping what is none.
+func parseNets(s string) []netip.Prefix {
+	var out []netip.Prefix
+	for _, f := range strings.FieldsFunc(s, func(r rune) bool { return r == ',' || r == ' ' }) {
+		if p, err := netip.ParsePrefix(f); err == nil {
+			out = append(out, p.Masked())
 		}
 	}
 	return out

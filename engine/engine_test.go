@@ -903,6 +903,64 @@ type linkWorld struct {
 
 func (w linkWorld) OnLink(a netip.Addr) bool { return w.net.Contains(a) }
 
+// nearWorld is a platform that brings the network's own addresses here too
+// (Linux, Android).
+type nearWorld struct {
+	*world
+	net netip.Prefix
+}
+
+func (w nearWorld) OnNetwork(a netip.Addr) bool { return w.net.Contains(a) }
+
+// narrow is a WireGuard tunnel whose AllowedIPs leave out private addresses.
+type narrow struct{ *fakeTunnel }
+
+func (narrow) Carries(a netip.Addr) bool { return !a.IsPrivate() }
+
+// A policy that takes all traffic takes the private networks at the other
+// end of its tunnel, and leaves alone the one the device is on.
+func TestAllTrafficPrivate(t *testing.T) {
+	const here, home, web = "192.168.1.9:80", "192.168.50.9:80", "192.0.2.2:443"
+	for name, tc := range map[string]struct {
+		kill   bool
+		set    func(*rig)
+		home   string // "": refused
+		web    string
+		reason string
+	}{
+		"carried":      {false, nil, "tokyo:" + home, "tokyo:" + web, ""},
+		"kill switch":  {true, nil, "tokyo:" + home, "tokyo:" + web, ""},
+		"not answered": {false, func(r *rig) { r.w.down["tokyo"] = true }, "", "direct:" + web, "handshake did not complete"},
+		"not in AllowedIPs": {false, func(r *rig) {
+			r.e.Set(r.e.dec, map[string]Tunnel{"tokyo": narrow{&fakeTunnel{w: r.w, id: "tokyo"}}})
+		}, "", "tokyo:" + web, "AllowedIPs"},
+		"no tunnel":              {false, func(r *rig) { r.e.Set(r.e.dec, nil) }, "direct:" + home, "direct:" + web, ""},
+		"no tunnel, kill switch": {true, func(r *rig) { r.e.Set(r.e.dec, nil) }, "", "", "kill switch"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newRig(t, []config.Policy{{ID: 1, Name: "all", Enabled: true, Tunnels: []string{"tokyo"}, AllTraffic: true, KillSwitch: &tc.kill}})
+			r.e.plat = nearWorld{r.w, netip.MustParsePrefix("192.168.1.0/24")}
+			if tc.set != nil {
+				tc.set(r)
+			}
+			since := newest(r.e)
+			for dst, want := range map[string]string{here: "direct:" + here, home: tc.home, web: tc.web} {
+				if got, err := r.get(t, dst); got != want || (err == nil) != (want != "") {
+					t.Errorf("%s: %q %v, want %q", dst, got, err, want)
+				}
+			}
+			if tc.reason != "" {
+				if rec := last(t, r.e, since, home); !strings.Contains(rec.Error, tc.reason) || rec.Via != "block" {
+					t.Errorf("record %+v, want %q", rec, tc.reason)
+				}
+			}
+			if f := r.e.use["tokyo"].Failed; name != "not answered" && !f.IsZero() {
+				t.Error("the tunnel counts as failing")
+			}
+		})
+	}
+}
+
 // The router is the network's resolver, so its address comes through
 // the capture: an app with a policy must still reach the router's own
 // pages directly, as it reaches every other device at home.

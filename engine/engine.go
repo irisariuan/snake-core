@@ -609,6 +609,9 @@ type route struct {
 	// hold: one of the policy's tunnels is expected soon, so the
 	// connection never goes out directly.
 	hold bool
+	// closed: a private address, and a tunnel of the policy is up. The
+	// connection goes through it or not at all.
+	closed bool
 	// direct is a second way raced against the first (race.go), named
 	// directName in the race statistics.
 	direct     Tunnel
@@ -626,12 +629,27 @@ type namedTunnel struct {
 // a device on the network this one is connected to.
 const LocalName = "Local Network"
 
+// Near reports whether a is a private address on a network the device is
+// on now.
+func (e *Engine) Near(a netip.Addr) bool {
+	if !config.Private(a) {
+		return false
+	}
+	n, ok := e.plat.(interface{ OnNetwork(netip.Addr) bool })
+	return ok && n.OnNetwork(a)
+}
+
+// private reports whether r carries a private address that only
+// "all traffic" took: nothing says which network it is on.
+func private(r *route, dst netip.Addr) bool { return r.v.Rule == decide.RuleAll && config.Private(dst) }
+
 // plan decides a flow and lists the ways to try, in order.
 func (e *Engine) plan(f decide.Flow) route { return e.planOr(f, f.Network != "") }
 
 // planOr is plan; opening: the connection is about to be opened, so what
 // is decided is remembered.
 func (e *Engine) planOr(f decide.Flow, opening bool) route {
+	f.Near = e.Near(f.Dst)
 	e.mu.RLock()
 	defer e.mu.RUnlock()
 	f.At = e.at
@@ -699,7 +717,11 @@ func (e *Engine) planOr(f decide.Flow, opening bool) route {
 			switch {
 			case !ok:
 				r.skipped = append(r.skipped, id+" is not connected")
+			case private(&r, f.Dst) && !carries(t, f.Dst):
+				r.closed = true
+				r.skipped = append(r.skipped, id+" does not lead to "+f.Dst.String()+" (its AllowedIPs leave it out)")
 			case f.Dst.IsValid() && !t.Has(f.Dst):
+				r.closed = r.closed || private(&r, f.Dst) && !neverUp(t)
 				fam := "IPv6"
 				if f.Dst.Unmap().Is4() {
 					fam = "IPv4"
@@ -722,10 +744,16 @@ func (e *Engine) planOr(f decide.Flow, opening bool) route {
 		}
 		r.elsewhere = wrong > 0 && len(r.tuns)+len(r.held) == 0
 		e.orderLocked(v, r.tuns)
-		r.thenDirect = !v.KillSwitch && !hold
+		// A private address behind a tunnel that is up is another
+		// device on the network here, or nothing: what was meant for
+		// home does not go there because home did not answer.
+		r.closed = r.closed || private(&r, f.Dst) && len(r.tuns) > 0
+		r.thenDirect = !v.KillSwitch && !hold && !r.closed
 		r.hold = hold
 		if v.Via != "" {
-			if t := e.awayDirect[v.Policy]; t != nil {
+			// The way past the router ends at the server its policy uses:
+			// the router's own networks are not there.
+			if t := e.awayDirect[v.Policy]; t != nil && !private(&r, f.Dst) {
 				r.direct, r.directName = t, raceName(t, "via:"+v.Via)
 			}
 		}
@@ -734,6 +762,16 @@ func (e *Engine) planOr(f decide.Flow, opening bool) route {
 	}
 	return r
 }
+
+// carries reports whether t sends packets for a anywhere. A WireGuard
+// tunnel drops what its AllowedIPs leave out without a word.
+func carries(t Tunnel, a netip.Addr) bool {
+	c, ok := t.(interface{ Carries(netip.Addr) bool })
+	return !ok || c.Carries(a)
+}
+
+// errClosed: see route.closed.
+var errClosed = errors.New("this private address is not on the network the device is on, and no tunnel of the policy leads to it")
 
 var errKill = errors.New("no tunnel is usable and the kill switch is on")
 
@@ -830,7 +868,12 @@ func (e *Engine) dialUsual(ctx context.Context, r route, network string, dst net
 		dctx, cancel := context.WithTimeout(ctx, e.DialTimeout)
 		c, err := nt.t.DialContext(dctx, network, dst.String())
 		cancel()
-		e.noteUse(nt.id, err)
+		if err != nil && r.closed {
+			// A device that is not there says nothing about the tunnel.
+			e.noteUse(nt.id, nil)
+		} else {
+			e.noteUse(nt.id, err)
+		}
 		if err == nil {
 			return c, nt.id, nil
 		}
@@ -848,6 +891,9 @@ func (e *Engine) dialUsual(ctx context.Context, r route, network string, dst net
 			return nil, "block", errHeld
 		}
 		return nil, "block", fmt.Errorf("%w (%s)", errHeld, strings.Join(tried, "; "))
+	}
+	if len(r.tuns) == 0 && r.closed && !r.v.KillSwitch {
+		return nil, "block", fmt.Errorf("%w (%s)", errClosed, strings.Join(tried, "; "))
 	}
 	if len(r.tuns) == 0 {
 		// Nothing was tried: say why, so an IPv6 address refused for
