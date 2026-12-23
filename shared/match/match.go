@@ -32,6 +32,7 @@
 package match
 
 import (
+	"errors"
 	"fmt"
 	"net"
 	"regexp"
@@ -275,6 +276,21 @@ func Parse(raw string) (Pattern, error) {
 	return p, nil
 }
 
+// Mistake says what is wrong with a rule that parses but matches no name:
+// a wildcard with something no name has, as in "*.a.com, *.b.com" ("": nothing
+// is). Parse takes such rules because saved ones must still load.
+func (p Pattern) Mistake() string {
+	if p.Kind != Glob || !strings.ContainsAny(p.Value, ",;() \t") {
+		return ""
+	}
+	if p.Drop && strings.Contains(p.Value, ",") {
+		return errSeveral
+	}
+	return fmt.Sprintf("%q is not a rule", p.Raw)
+}
+
+const errSeveral = "several names need or:, as in drop:or:(a.com, b.com)"
+
 // parseDrop parses "drop:<rule>", "drop:asn:N" or "drop:cidr:X".
 // "drop[options]:<domain rule>" is a drop session: the answered addresses
 // are blocked for the asking device (and share= devices) only.
@@ -338,7 +354,7 @@ func parseDrop(s string) (Pattern, error) {
 				}
 			}
 			if strings.Contains(inner, ",") {
-				return p, fmt.Errorf("several names need or:, as in drop:or:(a.com, b.com)")
+				return p, errors.New(errSeveral)
 			}
 			return p, err
 		}

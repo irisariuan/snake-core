@@ -267,7 +267,9 @@ func Check(text string, o Options) Result {
 			}
 			if err == nil {
 				note = dropNote(s.Domain)
-				if p, err := match.Parse(s.Domain); note == "" && err == nil && p.Opts.BlockDNS {
+				if p, err := match.Parse(s.Domain); err == nil && p.Mistake() != "" {
+					note = p.Mistake()
+				} else if note == "" && err == nil && p.Opts.BlockDNS {
 					note = "blockdns=1 for one app: a lookup is refused only when this device can tell that the app asked, which many systems do not say"
 				}
 			}
@@ -364,6 +366,11 @@ func Check(text string, o Options) Result {
 		}
 	}
 	for _, g := range groups {
+		if strings.ContainsAny(g.Text, "*?") && !spans(g.Text) {
+			if p, err := match.Parse(g.Text); err == nil && p.Mistake() != "" {
+				res.Lines[siteLine[g.First]].Warning = p.Mistake()
+			}
+		}
 		if lines := linesOf(g); len(lines) > 1 {
 			drop := isDrop(g.Text)
 			// Lines for addresses and apps are kept apart from the sites.

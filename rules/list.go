@@ -178,6 +178,10 @@ func (r *listReader) line(lines []string, i int) int {
 		case scoped[0].Tag != "":
 			r.leave(i, t, "a list cannot use the tag of a policy's app")
 		default:
+			if p, err := match.Parse(scoped[0].Domain); err == nil && p.Mistake() != "" {
+				r.leave(i, t, p.Mistake())
+				return refused
+			}
 			r.site(t)
 		}
 		return refused
