@@ -47,7 +47,7 @@ func (d *Daemon) caught(what string, err *error) {
 // the policies' kill switch settings decide what happens to its traffic.
 //
 // What the tunnel libraries call from goroutines of their own (names,
-// sockets) catches a panic itself: directResolver, protect, controlSocket.
+// sockets) catches a panic itself: directResolver, protectOpenVPN, snakeyOptions and so on.
 func (d *Daemon) openAfter(old running, t config.Tunnel) (tun running, err error) {
 	defer d.caught("tunnel "+t.ID, &err)
 	if old != nil {

@@ -539,7 +539,7 @@ func (d *Daemon) publish(cfg *config.Config, id string, tun running, err error) 
 		}
 		return err
 	}
-	if err != nil && d.offline {
+	if t, _ := cfg.Tunnel(id); err != nil && d.offline && t.Enabled {
 		// It could not open for want of a network, or will be tried again
 		// with the others when there is one (reopenMissing).
 		err = errOffline
@@ -1013,7 +1013,10 @@ func (d *Daemon) openWireGuard(t config.Tunnel, logf func(string, ...any)) (runn
 	defer cancel()
 	o := wg.Options{Mark: d.sys.Mark(), Logf: logf, Resolve: d.lookup}
 	if sp, ok := d.sys.(platform.SocketProtector); ok {
-		o.Bind = wg.ProtectedBind(sp.ProtectSocket)
+		o.Bind = wg.ProtectedBind(func(fd int) (err error) {
+			defer d.caught("tunnel "+t.ID, &err) // wireguard-go's own goroutine
+			return sp.ProtectSocket(fd)
+		})
 	}
 	tun, err := wg.Open(ctx, t.Conf, o)
 	if err != nil {
@@ -1052,30 +1055,33 @@ func (d *Daemon) openOpenVPN(t config.Tunnel, logf func(string, ...any)) (runnin
 	profile := resolveRemotes(ctx, t.Conf, d.lookup)
 	tun, err := ovpn.Open(ctx, profile, ovpn.Options{
 		Username: t.Username, Password: t.Password, Logf: logf,
-		// Called for the tunnel's own socket before it connects: keep
-		// it out of the capture, as for a WireGuard endpoint.
-		Protect: func(fd int, remote netip.Addr) (err error) {
-			defer d.caught("tunnel "+t.ID, &err) // the library's own goroutine
-			if m := d.sys.Mark(); m != 0 {
-				if err := markSocket(fd, m); err != nil {
-					return err
-				}
-			}
-			if sp, ok := d.sys.(platform.SocketProtector); ok {
-				if err := sp.ProtectSocket(fd); err != nil {
-					return err
-				}
-			}
-			if !remote.IsValid() || remote.IsLoopback() {
-				return nil
-			}
-			return d.sys.Protect(remote)
-		},
+		Protect: func(fd int, remote netip.Addr) error { return d.protectOpenVPN(t.ID, fd, remote) },
 	})
 	if err != nil {
 		return nil, err
 	}
 	return ovpnTunnel{tun}, nil
+}
+
+// protectOpenVPN is called for an OpenVPN tunnel's own socket before it
+// connects: it keeps it out of the capture, as openWireGuard does an
+// endpoint.
+func (d *Daemon) protectOpenVPN(id string, fd int, remote netip.Addr) (err error) {
+	defer d.caught("tunnel "+id, &err) // the library's own goroutine
+	if m := d.sys.Mark(); m != 0 {
+		if err := markSocket(fd, m); err != nil {
+			return err
+		}
+	}
+	if sp, ok := d.sys.(platform.SocketProtector); ok {
+		if err := sp.ProtectSocket(fd); err != nil {
+			return err
+		}
+	}
+	if !remote.IsValid() || remote.IsLoopback() {
+		return nil
+	}
+	return d.sys.Protect(remote)
 }
 
 // controlSocket keeps one of a tunnel library's own sockets out of the
@@ -1133,7 +1139,10 @@ func (d *Daemon) openSnakey(t config.Tunnel, logf func(string, ...any)) (running
 func (d *Daemon) snakeyOptions(logf func(string, ...any), once bool) snakey.Options {
 	var bind func(string, string, syscall.RawConn) error
 	if lc, ok := d.sys.(platform.ListenControl); ok {
-		bind = lc.ListenControl
+		bind = func(network, addr string, c syscall.RawConn) (err error) {
+			defer d.caught("a tunnel's socket", &err) // the library's own goroutine
+			return lc.ListenControl(network, addr, c)
+		}
 	}
 	return snakey.Options{
 		Logf:       logf,

@@ -65,12 +65,15 @@ type badClose struct{ running }
 
 func (badClose) Close() { panic("a mistake") }
 
+func wgConf() string {
+	key := base64.StdEncoding.EncodeToString(append(make([]byte, 31), 1))
+	return "[Interface]\nPrivateKey = " + key + "\nAddress = 10.9.0.2/32\n[Peer]\nPublicKey = " + key + "\nEndpoint = 192.0.2.1:9\nAllowedIPs = 0.0.0.0/0\n"
+}
+
 // A tunnel that panics while it opens or restarts fails alone: the process
 // (on phones the VPN) goes on, and its policy's kill switch holds.
 func TestTunnelPanics(t *testing.T) {
-	key := base64.StdEncoding.EncodeToString(append(make([]byte, 31), 1))
-	conf := "[Interface]\nPrivateKey = " + key + "\nAddress = 10.9.0.2/32\n[Peer]\nPublicKey = " + key + "\nEndpoint = 192.0.2.1:9\nAllowedIPs = 0.0.0.0/0\n"
-	path := saveConfig(t, config.Tunnel{ID: "a", Name: "a", Type: config.TypeWireGuard, Conf: conf, Enabled: true})
+	path := saveConfig(t, config.Tunnel{ID: "a", Name: "a", Type: config.TypeWireGuard, Conf: wgConf(), Enabled: true})
 	cfg, err := config.Load(path)
 	if err != nil {
 		t.Fatal(err)
@@ -203,8 +206,52 @@ func TestHooksPanic(t *testing.T) {
 	if err := d.controlSocket("tcp", "", nil); err != ErrMistake {
 		t.Errorf("a socket: %v", err)
 	}
+	if err := d.protectOpenVPN("a", 0, netip.MustParseAddr("192.0.2.1")); err != ErrMistake {
+		t.Errorf("an OpenVPN socket: %v", err)
+	}
 	d.sys = nil
 	if _, err := d.lookup(context.Background(), "vpn.example"); err == nil {
 		t.Error("a name was found")
+	}
+}
+
+// brokenSocketSys is a phone with a mistake in how sockets are kept out of
+// the tunnel, which wireguard-go asks for on a goroutine of its own.
+type brokenSocketSys struct{ *watchSys }
+
+func (brokenSocketSys) ProtectSocket(int) error { panic("a mistake") }
+
+func TestWireGuardSocketPanics(t *testing.T) {
+	d := &Daemon{sys: brokenSocketSys{newWatchSys()}, logf: t.Logf}
+	for range 20 {
+		if tun, err := d.openAfter(nil, config.Tunnel{ID: "a", Type: config.TypeWireGuard, Conf: wgConf()}); err == nil {
+			tun.Close()
+			t.Fatal("it opened with a socket that is not kept out of the tunnel")
+		}
+	}
+}
+
+// A tunnel that is switched off does not wait for a network: it would for
+// ever, and hold its policy's traffic.
+func TestSwitchedOffWhileOffline(t *testing.T) {
+	path := saveConfig(t, config.Tunnel{ID: "a", Name: "a", Type: config.TypeWireGuard, Conf: wgConf()})
+	d, err := Start(path, newWatchSys(), t.Logf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	d.applying.Lock() // the start has ended
+	d.applying.Unlock()
+	d.setOffline(true)
+	if err := d.SetConfig(d.Config()); err != nil {
+		t.Fatal(err)
+	}
+	d.setOffline(false)
+	d.reopenMissing()
+	d.mu.Lock()
+	_, waits := d.waiting["a"]
+	d.mu.Unlock()
+	if ts := tunnelState(d, "a"); waits || ts.Error != "switched off" {
+		t.Fatalf("waits %v, %+v", waits, ts)
 	}
 }
