@@ -311,25 +311,35 @@ func (d *Daemon) withInvitesLocked(cfg *config.Config) *config.Config {
 // already, so nothing restarts. from is the conf the tunnel was opened
 // with; a configuration that changed it since wins.
 func (d *Daemon) takeInvite(id, from, to string) {
+	var err error
+	defer caught(d.logf, "tunnel "+id+": its server's new invite", &err) // a goroutine of the tunnel's
 	d.cfgMu.Lock()
 	defer d.cfgMu.Unlock()
+	cfg := d.withInvite(id, from, to)
+	if cfg == nil {
+		return
+	}
+	d.logf("tunnel %s: took the server's new invite (address, port, protocol or key changed)", id)
+	if err := cfg.Save(d.path); err != nil {
+		d.logf("tunnel %s: could not save the server's new invite: %v", id, err)
+	}
+}
+
+// withInvite notes the new invite and returns the configuration with it (nil:
+// the tunnel is no longer the one it is for). d.cfgMu is held.
+func (d *Daemon) withInvite(id, from, to string) *config.Config {
 	d.mu.Lock()
+	defer d.mu.Unlock()
 	t, ok := d.cfg.Tunnel(id)
 	if !ok || t.Conf != from || d.closed {
-		d.mu.Unlock()
-		return
+		return nil
 	}
 	if d.invites == nil {
 		d.invites = map[string]takenInvite{}
 	}
 	d.invites[id] = takenInvite{from: from, to: to}
 	d.cfgRev++
-	cfg := d.latestLocked()
-	d.mu.Unlock()
-	d.logf("tunnel %s: took the server's new invite (address, port, protocol or key changed)", id)
-	if err := cfg.Save(d.path); err != nil {
-		d.logf("tunnel %s: could not save the server's new invite: %v", id, err)
-	}
+	return d.latestLocked()
 }
 
 // snakeyConf is the conf a snakey tunnel opens with: the configuration's,

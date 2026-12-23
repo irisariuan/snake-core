@@ -17,6 +17,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/irisariuan/snake-core/mistake"
 	"github.com/irisariuan/snakey-protocol/snakey/transport"
 	"github.com/irisariuan/snakey-protocol/snakey/tunnel"
 	"golang.zx2c4.com/wireguard/tun"
@@ -228,20 +229,33 @@ func (t *Tunnel) takeInvite(line string) {
 	if line == "" {
 		return
 	}
+	text, err := t.withInvite(line)
+	if err != nil {
+		t.o.Logf("the server's new invite was not taken: %v", err)
+	}
+	if text == "" {
+		return
+	}
+	t.o.Logf("took the server's new invite; the next connection uses it")
+	if t.o.OnInvite != nil {
+		go t.o.OnInvite(text)
+	}
+}
+
+// withInvite changes the configuration to the invite and returns its text
+// ("": it has nothing new).
+func (t *Tunnel) withInvite(line string) (text string, err error) {
+	defer mistake.Caught(t.o.Logf, "the server's new invite", &err)
 	t.dmu.Lock()
+	defer t.dmu.Unlock()
 	next := *t.conf
 	changed, err := next.ApplyInvite(line)
-	var d *tunnel.Dialer
-	var targets []transport.Target
-	if err == nil && changed {
-		d, targets, err = next.build()
-	}
 	if err != nil || !changed {
-		t.dmu.Unlock()
-		if err != nil {
-			t.o.Logf("the server's new invite was not taken: %v", err)
-		}
-		return
+		return "", err
+	}
+	d, targets, err := next.build()
+	if err != nil {
+		return "", err
 	}
 	t.setup(d, targets)
 	// What the old dialer learned about server names still holds.
@@ -249,17 +263,14 @@ func (t *Tunnel) takeInvite(line string) {
 		d.Prime(host, addrs)
 	}
 	t.conf, t.dialer, t.targets = &next, d, targets
-	text := next.Text()
-	t.dmu.Unlock()
-	t.o.Logf("took the server's new invite; the next connection uses it")
-	if t.o.OnInvite != nil {
-		go t.o.OnInvite(text)
-	}
+	return next.Text(), nil
 }
 
 // follow keeps the tunnel's view of a session current while the server
 // changes it (routes, DNS, its invite), until the session ends.
 func (t *Tunnel) follow(ctx context.Context, s tunnel.Session, w tunnel.Watchable) {
+	var err error
+	defer mistake.Caught(t.o.Logf, "what the server changed", &err)
 	for {
 		ch := w.Changed()
 		select {
@@ -268,20 +279,26 @@ func (t *Tunnel) follow(ctx context.Context, s tunnel.Session, w tunnel.Watchabl
 		case <-ch:
 		}
 		p := s.Params()
-		t.mu.Lock()
-		old := t.params.Invite
-		if t.live == s {
-			// The addresses stay: a session whose addresses change
-			// ends (tunnel.ErrParamsChanged), and the next one gets
-			// a new stack.
-			t.params.Routes, t.params.DNS, t.params.Invite = p.Routes, p.DNS, p.Invite
-			t.o.Logf("the server changed the session: routes %v, dns %v", p.Routes, p.DNS)
-		}
-		t.mu.Unlock()
-		if p.Invite != old {
+		if old := t.setParams(s, p); p.Invite != old {
 			t.takeInvite(p.Invite)
 		}
 	}
+}
+
+// setParams takes what the server changed in session s and returns the
+// invite before it.
+func (t *Tunnel) setParams(s tunnel.Session, p tunnel.Params) (invite string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	invite = t.params.Invite
+	if t.live == s {
+		// The addresses stay: a session whose addresses change
+		// ends (tunnel.ErrParamsChanged), and the next one gets
+		// a new stack.
+		t.params.Routes, t.params.DNS, t.params.Invite = p.Routes, p.DNS, p.Invite
+		t.o.Logf("the server changed the session: routes %v, dns %v", p.Routes, p.DNS)
+	}
+	return invite
 }
 
 func (t *Tunnel) setProblem(err error) {
@@ -372,7 +389,8 @@ func (t *Tunnel) isOffline() bool {
 // this network (SetLocal) before the usual address is tried.
 const LocalAttempt = 2 * time.Second
 
-func (t *Tunnel) dial(ctx context.Context) (tunnel.Session, error) {
+func (t *Tunnel) dial(ctx context.Context) (_ tunnel.Session, err error) {
+	defer mistake.Caught(t.o.Logf, "dialling", &err)
 	t.mu.RLock()
 	local := t.local
 	t.mu.RUnlock()
@@ -688,7 +706,22 @@ type attached struct {
 
 // attach joins a new session to the network stack and marks the tunnel
 // connected.
-func (t *Tunnel) attach(ctx context.Context, s tunnel.Session) (*attached, error) {
+func (t *Tunnel) attach(ctx context.Context, s tunnel.Session) (_ *attached, err error) {
+	defer func() {
+		if err == mistake.Err {
+			t.mu.Lock()
+			if t.session != nil {
+				t.session() // the stack drops what it wants sent again
+			}
+			t.markDown()
+			if t.stack != nil {
+				t.stack.setSession(nil)
+			}
+			t.mu.Unlock()
+			s.Close()
+		}
+	}()
+	defer mistake.Caught(t.o.Logf, "a new session", &err)
 	p := s.Params()
 	if len(p.Addresses) == 0 {
 		s.Close()

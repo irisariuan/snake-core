@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -349,5 +350,65 @@ func TestRulesThatPanic(t *testing.T) {
 		if strings.Contains(l.Text, "secret") {
 			t.Errorf("the log says too much: %s", l.Text)
 		}
+	}
+}
+
+// What a running phone does by itself catches its mistakes too, and leaves
+// no lock behind.
+func TestRunningPanics(t *testing.T) {
+	tunnel := config.Tunnel{ID: "a", Name: "a", Type: config.TypeWireGuard, Conf: wgConf()}
+	path := saveConfig(t, tunnel)
+	d, err := Start(path, newWatchSys(), t.Logf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	d.applying.Lock() // the start has ended
+	d.applying.Unlock()
+	defer func(f func(*config.Config, decide.ASNPrefixes) *decide.Engine) { compile = f }(compile)
+	was := d.eng.Rules()
+	compile = func(*config.Config, decide.ASNPrefixes) *decide.Engine { panic("a mistake") }
+	if err := d.useASN(); err != ErrMistake || d.eng.Rules() != was {
+		t.Errorf("a new address list: %v", err)
+	}
+	d.Config() // hangs with the lock left behind
+
+	cfg, err := config.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	caught := false
+	alone := &Daemon{path: path, cfg: cfg, logf: func(f string, a ...any) {
+		if strings.Contains(f, "took the server's new invite") {
+			panic("a mistake")
+		}
+		caught = caught || strings.Contains(f, "a mistake in Snake")
+	}}
+	alone.takeInvite("a", cfg.Tunnels[0].Conf, "new")
+	if !caught || !alone.cfgMu.TryLock() || !alone.mu.TryLock() {
+		t.Errorf("a new invite: caught %v, or a lock was left behind", caught)
+	}
+}
+
+// A list that the core fails with counts as not there; the others come.
+func TestAddressListPanics(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, `{"data":{"prefixes":[{"prefix":"`+map[string]string{"/64500": "198.51.100.0/24", "/64501": "203.0.113.0/24"}[r.URL.Path]+`"}]}}`)
+	}))
+	defer srv.Close()
+	defer func(f func([]netip.Prefix) *decide.Prefixes) { newPrefixes = f }(newPrefixes)
+	was := newPrefixes
+	newPrefixes = func(all []netip.Prefix) *decide.Prefixes {
+		if len(all) > 0 && all[0].String() == "198.51.100.0/24" {
+			panic("a mistake")
+		}
+		return was(all)
+	}
+	l := asnLists{dir: t.TempDir(), url: srv.URL + "/%d"}
+	if ok, err := l.download(64500, srv.Client()); ok || err == nil || l.prefixes(64500) != nil || l.due(64500, time.Now()) {
+		t.Errorf("the bad list: %v %v", ok, err)
+	}
+	if ok, err := l.download(64501, srv.Client()); !ok || l.prefixes(64501).Len() != 1 {
+		t.Errorf("the good one: %v", err)
 	}
 }

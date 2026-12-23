@@ -92,15 +92,24 @@ func (l *asnLists) prefixes(n int) *decide.Prefixes {
 	return l.getLocked(n).set
 }
 
-func parsePrefixes(list []string) *decide.Prefixes {
+// parsePrefixes is the set of a list, nil for none. The list is on the disk by
+// then, so one that it fails with counts as none, now and at the next start.
+func parsePrefixes(list []string) (set *decide.Prefixes) {
+	defer func() {
+		if recover() != nil {
+			set = nil
+		}
+	}()
 	all := make([]netip.Prefix, 0, len(list))
 	for _, s := range list {
 		if p, err := netip.ParsePrefix(s); err == nil {
 			all = append(all, p)
 		}
 	}
-	return decide.NewPrefixes(all)
+	return newPrefixes(all)
 }
+
+var newPrefixes = decide.NewPrefixes // replaced in tests
 
 // problems says why lists that rules wait for could not be downloaded.
 func (l *asnLists) problems(nums []int) (out []string) {
@@ -159,16 +168,25 @@ func (l *asnLists) download(n int, cl *http.Client) (ok bool, problem error) {
 		c.URL = l.url
 	}
 	// Which networks the rules name is nobody else's business.
-	err := os.MkdirAll(l.dir, 0o700)
-	var set *decide.Prefixes
-	if err == nil {
-		var list []string
-		if list, err = c.Prefixes(n, true); err == nil {
-			if set = parsePrefixes(list); set == nil {
-				err = errors.New("no usable range in it")
+	set, err := func() (set *decide.Prefixes, err error) {
+		// A mistake is this list's alone, and it waits like after others.
+		defer func() {
+			if recover() != nil {
+				err = fmt.Errorf("%w (%s)", ErrMistake, Panicked())
 			}
+		}()
+		if err := os.MkdirAll(l.dir, 0o700); err != nil {
+			return nil, err
 		}
-	}
+		list, err := c.Prefixes(n, true)
+		if err != nil {
+			return nil, err
+		}
+		if set = parsePrefixes(list); set == nil {
+			return nil, errors.New("no usable range in it")
+		}
+		return set, nil
+	}()
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	a := l.getLocked(n)
@@ -247,13 +265,22 @@ func (d *Daemon) refreshASN(ctx context.Context, cl *http.Client) {
 			}
 			continue
 		}
-		d.mu.Lock()
-		if !d.closed {
-			d.eng.Set(decide.New(d.cfg, d.asn.prefixes), d.liveLocked())
+		if d.useASN() == nil {
+			d.logf("address list of asn:%d: %d ranges", n, d.asn.prefixes(n).Len())
 		}
-		d.mu.Unlock()
-		d.logf("address list of asn:%d: %d ranges", n, d.asn.prefixes(n).Len())
 	}
+}
+
+// useASN puts the lists there are now to use. With a mistake the rules
+// before go on.
+func (d *Daemon) useASN() (err error) {
+	defer caught(d.logf, "using an address list", &err)
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if !d.closed {
+		d.eng.Set(compile(d.cfg, d.asn.prefixes), d.liveLocked())
+	}
+	return nil
 }
 
 // asnClient downloads over connections that go where the policies send
