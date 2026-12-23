@@ -16,6 +16,7 @@
 #include <vector>
 
 #include <openssl/crypto.h>
+#include <openssl/err.h>
 #include <openssl/evp.h>
 #include <openssl/ssl.h>
 
@@ -311,6 +312,31 @@ bool CallTun::tun_send(BufferAllocated &buf)
 
 } // namespace
 
+// The library makes an OpenSSL context (OSSL_LIB_CTX) for its clients and
+// frees it with the last one. But OpenSSL keeps state per thread for a
+// context (its random generator) and frees it when the thread ends, by way
+// of the context: a thread that ran a client which another thread then freed
+// would use freed memory at its end (OPENSSL_thread_stop_ex(3)). Go decides
+// which threads run what and which one ends. So the first client makes a
+// context that stays, and the library uses it for all of them.
+static void keep_openssl_context()
+{
+#if OPENSSL_VERSION_NUMBER >= 0x30000000L
+    static std::once_flag once;
+    std::call_once(once, []
+                   {
+        auto *keep = new OpenSSLContext::Config(); // never freed
+        try
+        {
+            keep->load_private_key(""); // makes the context, then finds no key
+        }
+        catch (const std::exception &)
+        {
+        }
+        ERR_clear_error(); });
+#endif
+}
+
 struct ovpn_client
 {
     explicit ovpn_client(uintptr_t h) : client(h) {}
@@ -339,7 +365,11 @@ int ovpn_openssl_conf_read(void)
     return EVP_default_properties_is_fips_enabled(nullptr);
 }
 
-ovpn_client *ovpn_new(uintptr_t h) { return new ovpn_client(h); }
+ovpn_client *ovpn_new(uintptr_t h)
+{
+    keep_openssl_context();
+    return new ovpn_client(h);
+}
 
 char *ovpn_prepare(ovpn_client *c, const char *profile, const char *user, const char *pass)
 {

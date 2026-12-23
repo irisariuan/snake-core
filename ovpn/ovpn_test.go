@@ -20,6 +20,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -223,7 +224,8 @@ data-ciphers AES-256-GCM
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
-	defer tun.Close()
+	closeTun := sync.OnceFunc(tun.Close)
+	defer closeTun()
 	if protected == 0 {
 		t.Error("the tunnel's socket was not offered for protection")
 	}
@@ -329,6 +331,41 @@ data-ciphers AES-256-GCM
 		t.Fatalf("after Resume the server said %q", hello[:n])
 	}
 	t.Logf("connected %v after Resume", time.Since(began).Round(time.Millisecond))
+	closeTun()
+
+	// A thread that ran a tunnel ends after the tunnel was freed (one with
+	// a goroutine that is locked to it, such as package ovpnsrv's): what
+	// OpenSSL kept for that thread must not lead to freed memory.
+	runtime.LockOSThread() // so that another thread frees than ran it
+	defer runtime.UnlockOSThread()
+	for range 5 {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		tun, err := Open(ctx, profile, Options{Username: "alice", Password: "secret"})
+		cancel()
+		if err != nil {
+			t.Fatalf("open again: %v", err)
+		}
+		tun.Close()
+		endThreads()
+	}
+}
+
+// endThreads ends the threads that are idle now.
+func endThreads() {
+	var all, locked sync.WaitGroup
+	end := make(chan struct{})
+	for range 30 {
+		locked.Add(1)
+		all.Go(func() {
+			runtime.LockOSThread() // never unlocked: the thread ends too
+			locked.Done()
+			<-end
+		})
+	}
+	locked.Wait()
+	close(end)
+	all.Wait()
+	time.Sleep(50 * time.Millisecond) // they end just after
 }
 
 func freeUDPPort(t *testing.T) int {
