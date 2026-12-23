@@ -136,6 +136,7 @@ func TestPolicyWayMissing(t *testing.T) {
 		{ID: 2, Name: "router", Enabled: true, AllTraffic: true, Tunnels: []string{"spare"}, Missing: []config.Missing{{Kind: config.MissingRouter, ID: "cabin", Name: "Cabin"}}},
 		{ID: 4, Name: "via", Enabled: true, AllTraffic: true, Action: config.ActionVia, Via: "cabin", Missing: []config.Missing{{Kind: config.MissingRouter, ID: "cabin", Name: "Cabin"}}},
 		{ID: 3, Name: "one left", Enabled: true, AllTraffic: true, Tunnels: []string{"wg"}, Missing: []config.Missing{{Kind: config.MissingTunnel, ID: "work", Name: "Work"}}},
+		{ID: 5, Name: "choice", Enabled: true, AllTraffic: true, Missing: []config.Missing{{Kind: config.MissingChoice}}},
 	}
 	cfg.Mode, cfg.Routers = config.ModeIsolated, nil
 	if err := cfg.Validate(); err != nil {
@@ -147,6 +148,7 @@ func TestPolicyWayMissing(t *testing.T) {
 		2: "Blocked: no tunnel is up",
 		3: "Connected to tunnel “Home WG”",
 		4: "Blocked: router “Cabin” is not saved on this device",
+		5: "Blocked: no tunnel is chosen",
 	} {
 		if got := ways(d, "", nil)[id]; got != want {
 			t.Errorf("policy %d: %q, want %q", id, got, want)

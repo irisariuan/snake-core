@@ -655,7 +655,9 @@ func policies() error {
 			// What it lacks here refuses its traffic, as a kill switch does.
 			as := cfg.Effective(p)
 			for _, m := range as.Missing {
-				tuns = append(tuns, m.Name+" (not on this device)")
+				if m.Kind != config.MissingChoice {
+					tuns = append(tuns, m.Name+" (not on this device)")
+				}
 			}
 			fmt.Fprintf(w, "%d\t%s\t%s\t%s\t%s\t%s\t%d\n", p.ID, line(p.Name), yesNo(p.Enabled), action,
 				line(firstOf(strings.Join(tuns, ", "), "-")), yesNo(config.On(as.KillSwitch)), rules)
