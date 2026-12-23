@@ -911,8 +911,10 @@ func (d *Daemon) Status() Status {
 	s.RouterPolicies = d.offeredBy(d.cfg)
 	s.Server = srv
 	s.Gateway = gws
-	dec := decide.New(d.cfg, d.asn.prefixes)
-	s.Unsupported = append(dec.Unsupported, d.asn.problems(dec.ASNs)...)
+	// Not compiled again: apps ask for the status every second or two, and
+	// policies can have thousands of rules.
+	dec := d.eng.Rules()
+	s.Unsupported = slices.Concat(dec.Unsupported, d.asn.problems(dec.ASNs))
 	s.Policies = d.policyWaysLocked(at, s.Paused != nil, s.Directs)
 	return s
 }
