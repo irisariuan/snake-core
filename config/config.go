@@ -153,7 +153,7 @@ type Policy struct {
 // brought the policy takes an entry away once the device has the thing,
 // and an editor when the person chooses something else.
 type Missing struct {
-	Kind string `json:"kind"` // MissingTunnel or MissingRouter
+	Kind string `json:"kind"` // MissingTunnel, MissingRouter or MissingChoice
 	// ID is the tunnel's id on the device it came from, or the router's key.
 	ID   string `json:"id,omitempty"`
 	Name string `json:"name,omitempty"`
@@ -164,6 +164,10 @@ type Missing struct {
 const (
 	MissingTunnel = "tunnel"
 	MissingRouter = "router"
+	// MissingChoice: the policy names no way that this device can use, for
+	// example one that only a router's policy carries, on a device that is
+	// not in connected mode. It has no id and name.
+	MissingChoice = "choice"
 )
 
 // lacksTunnel reports whether a tunnel is among what is missing.
@@ -183,11 +187,14 @@ func (p *Policy) MissingRouterName(key string) (name string, ok bool) {
 }
 
 // checkMissing checks the list of a policy, or of a folder or the global
-// settings, which name no routers.
-func checkMissing(where string, list []Missing, routers bool) error {
+// settings, which name only tunnels.
+func checkMissing(where string, list []Missing, policy bool) error {
 	for _, m := range list {
-		if m.Kind != MissingTunnel && (m.Kind != MissingRouter || !routers) {
-			return fmt.Errorf("%s: missing %q: want tunnel, or router in a policy", where, m.Kind)
+		if m.Kind != MissingTunnel && (m.Kind != MissingRouter && m.Kind != MissingChoice || !policy) {
+			return fmt.Errorf("%s: missing %q: want tunnel, or router or choice in a policy", where, m.Kind)
+		}
+		if m.Kind == MissingChoice {
+			continue
 		}
 		if m.ID == "" || m.Name == "" {
 			return fmt.Errorf("%s: what is missing needs an id and a name", where)
