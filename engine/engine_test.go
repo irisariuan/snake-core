@@ -783,6 +783,26 @@ func TestOtherDNS(t *testing.T) {
 	}
 }
 
+// At a saved router the router asks for the names no policy takes only in
+// connected mode: alone, the policies keep their own tunnels there, and
+// these lookups with them.
+func TestOtherDNSAtRouter(t *testing.T) {
+	for mode, want := range map[string]string{config.ModeIsolated: "nyc", config.ModeConnected: "direct"} {
+		t.Run(mode, func(t *testing.T) {
+			pols := []config.Policy{{ID: 1, Name: "video", Enabled: true, Tunnels: []string{"tokyo"}, Domains: []string{"**.cdn.example"}}}
+			r := newRigWith(t, pols, func(c *config.Config) { c.Mode, c.OtherDNS = mode, "nyc" })
+			r.e.SetHome("home", nil)
+			if rc, _ := tcpLookup(t, r, "8.8.8.8:53", "plain.example"); rc != dnsmessage.RCodeSuccess {
+				t.Fatalf("rcode %v", rc)
+			}
+			recs := r.e.Records()
+			if last := recs[len(recs)-1]; !last.Lookup || last.Via != want {
+				t.Errorf("lookup went %q, want %q", last.Via, want)
+			}
+		})
+	}
+}
+
 // A pause sends everything directly, lookups too; KeepKill leaves kill
 // switch policies alone; a pause with an end ends by itself.
 func TestPause(t *testing.T) {

@@ -1331,17 +1331,18 @@ func (e *Engine) answer(ctx context.Context, app config.App, server netip.AddrPo
 	if blocked || r.router != nil {
 		r = route{v: r.v, via: "direct"}
 	}
-	// A lookup no policy took goes through the chosen tunnel, away from
-	// saved routers (at one, the router resolves by its own rules).
+	// A lookup no policy took goes through the chosen tunnel. In
+	// connected mode only away from saved routers (at one, the router
+	// resolves by its own rules).
 	// A blocked app's lookups count as taken by no policy here.
 	if ok && (!r.v.Matched || blocked) && r.via == "direct" {
 		e.mu.RLock()
-		id, at := e.dec.OtherDNS(), e.at
+		id := e.dec.OtherDNS(e.at)
 		t, up := e.tunnels[id]
 		paused := e.pause.Active(time.Now())
 		waiting := e.waitingLocked(id, time.Now())
 		e.mu.RUnlock()
-		if id != "" && at == "" && !paused {
+		if id != "" && !paused {
 			switch {
 			case up:
 				// Directly only when the tunnel failed to answer, not
@@ -1548,9 +1549,9 @@ func (e *Engine) planLookup(ctx context.Context, app config.App, server netip.Ad
 	}
 	f := decide.Flow{App: app, Names: chain, Lookup: true}
 	e.mu.RLock()
-	id := e.dec.OtherDNS()
+	id := e.dec.OtherDNS(e.at)
 	_, up := e.tunnels[id]
-	other := id != "" && e.at == "" && (up || e.waitingLocked(id, time.Now()))
+	other := id != "" && (up || e.waitingLocked(id, time.Now()))
 	e.mu.RUnlock()
 	use := func(r *route) bool {
 		if r.v.Action != config.ActionTunnel || !r.v.KillSwitch && other {

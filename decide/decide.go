@@ -652,8 +652,16 @@ func (e *Engine) encryptedDNS(f Flow) string {
 	return ""
 }
 
-// OtherDNS is the tunnel for lookups no policy takes, or "".
-func (e *Engine) OtherDNS() string { return e.cfg.OtherDNS }
+// OtherDNS is the tunnel for lookups no policy takes at a place (see
+// config.PlaceOf), or "" to ask them directly. In connected mode a saved
+// router resolves them by its own rules; alone, the device's own tunnels
+// carry its policies there too, and so these lookups.
+func (e *Engine) OtherDNS(at string) string {
+	if at != "" && e.cfg.Mode != config.ModeIsolated {
+		return ""
+	}
+	return e.cfg.OtherDNS
+}
 
 // SniffSNI reports whether connections with no known name go by the server
 // name they begin with (config.Config.SniffSNI).

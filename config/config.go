@@ -76,7 +76,8 @@ type Policy struct {
 	ViaFallback string `json:"via_fallback,omitempty"`
 	// AtRouters is what the policy does on a saved router's network, by
 	// the router's key; OtherRouters at saved routers not listed there
-	// (default: the router decides).
+	// (default: the router decides in connected mode, the policy's own
+	// tunnels in isolated mode).
 	AtRouters    map[string]Place `json:"at_routers,omitempty"`
 	OtherRouters Place            `json:"other_routers,omitzero"`
 	// Tunnels are the device's own tunnels, in priority order.
@@ -160,7 +161,8 @@ func LocalNetwork(a netip.Addr) bool {
 //     block),
 //   - at a saved router: AtRouters[key], else OtherRouters, which can
 //     also hand the connections to that router's policy (PlaceRouterPolicy)
-//     or leave them to the router (PlaceRouterDecides, the default).
+//     or leave them to the router (PlaceRouterDecides, the default in
+//     connected mode; alone, a policy keeps its own tunnels).
 //
 // "via" sends the policy's connections to a saved router, which routes
 // them by its own current policies: on that router's network they go
@@ -246,6 +248,12 @@ func (c *Config) PlaceOf(p Policy, at string) Place {
 		// tunnel policies leave it to the router (as connected mode
 		// always did).
 		pl = Place{Action: p.Action, Via: p.Via}
+	}
+	if pl.Action == "" && c.Mode == ModeIsolated {
+		// Alone: the device looks for routers only for the policies that
+		// go via one and the profiles linked to one. A policy that says
+		// nothing about this router keeps its own tunnels.
+		return Place{Action: ActionTunnel}
 	}
 	if pl.Action == "" || (pl.Action == ActionVia && pl.Via == at) {
 		// Handing it to the router whose network this is: the
@@ -745,7 +753,8 @@ type Config struct {
 	// answered before it is known whether the site can be reached.
 	SniffSNI bool `json:"sniff_sni,omitempty"`
 	// OtherDNS is the tunnel (id) that asks the name lookups no policy
-	// takes, away from saved routers; "" asks them directly. On macOS
+	// takes; "" asks them directly. In connected mode it is used away
+	// from saved routers only. On macOS
 	// apps look names up through a system service, so a policy with
 	// app rules only never sees its apps' lookups: this keeps them off
 	// the local network. When the tunnel cannot ask, lookups go direct.
