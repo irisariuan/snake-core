@@ -11,6 +11,7 @@ import (
 	"io"
 	"net"
 	"net/netip"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -200,7 +201,25 @@ type Engine struct {
 	HoldTimeout time.Duration
 	// UDPIdle ends a UDP conversation with no datagrams.
 	UDPIdle time.Duration
+	// udpBuffer is the length of the buffer each direction of a UDP
+	// conversation waits with. A longer datagram is lost, and the
+	// conversation gets one that holds them all.
+	udpBuffer int
 }
+
+// udpBuffer: nothing is lost, but on an iPhone, which gives the whole core
+// about 50 MB, a conversation takes no more than it is likely to need: Apple's
+// systems send no datagram over 9216 bytes unless told to
+// (net.inet.udp.maxdgram).
+func udpBuffer(goos string) int {
+	if goos == "ios" {
+		return 9216 + 1
+	}
+	return udpMax
+}
+
+// udpMax is longer than any datagram.
+const udpMax = 65535
 
 const recordsKept = 500
 
@@ -218,6 +237,7 @@ func New(p Platform) *Engine {
 		DialTimeout: 10 * time.Second,
 		HoldTimeout: 10 * time.Second,
 		UDPIdle:     60 * time.Second,
+		udpBuffer:   udpBuffer(runtime.GOOS),
 		setCh:       make(chan struct{}),
 	}
 }
@@ -1167,9 +1187,21 @@ func (c *watched) CloseWrite() error {
 type closeWriter interface{ CloseWrite() error }
 
 var (
-	tcpBufPool = sync.Pool{New: func() any { b := make([]byte, 128<<10); return &b }}
-	udpBufPool = sync.Pool{New: func() any { b := make([]byte, 65535); return &b }}
+	tcpBufPool = sync.Pool{New: func() any { b := make([]byte, tcpBuffer(runtime.GOOS)); return &b }}
+	// smallBufPool is for connections that wait: most are idle most of the
+	// time, and an iPhone gives the whole core about 50 MB.
+	smallBufPool = sync.Pool{New: func() any { b := make([]byte, 4<<10); return &b }}
+	udpBufPool   = sync.Pool{New: func() any { b := make([]byte, udpMax); return &b }}
 )
+
+// tcpBuffer is the size of the buffers for much data. An iPhone's are small:
+// a program that stops reading (a paused video) keeps one waiting.
+func tcpBuffer(goos string) int {
+	if goos == "ios" {
+		return 32 << 10
+	}
+	return 128 << 10
+}
 
 // halfClosedIdle is how long a connection of which one direction ended may
 // stay without data in the other one.
@@ -1229,15 +1261,31 @@ func (p *progress) quiet() time.Duration {
 	return time.Since(p.base) - time.Duration(p.last.Load())
 }
 
-// copyStream copies src to dst until one of them ends or fails.
-func copyStream(dst io.Writer, src io.Reader, p *progress) {
-	bp := tcpBufPool.Get().(*[]byte)
-	defer tcpBufPool.Put(bp)
+// largeFor is how long a connection keeps its large buffer without much data.
+const largeFor = 2 * time.Second
+
+// copyStream copies src to dst until one of them ends or fails. It waits
+// with a small buffer. When that is filled it takes a large one, and gives it
+// back once little or nothing came for a while.
+func copyStream(dst io.Writer, src net.Conn, p *progress) {
+	small := smallBufPool.Get().(*[]byte)
+	defer smallBufPool.Put(small)
+	var large *[]byte
+	defer func() {
+		if large != nil {
+			tcpBufPool.Put(large)
+		}
+	}()
+	var much time.Time // when it last brought more than fits the small one
 	for {
-		n, err := src.Read(*bp)
+		b := *small
+		if large != nil {
+			b = *large
+		}
+		n, err := src.Read(b)
 		if n > 0 {
 			p.writing.Store(true)
-			_, werr := dst.Write((*bp)[:n])
+			_, werr := dst.Write(b[:n])
 			p.last.Store(int64(time.Since(p.base)))
 			p.writing.Store(false)
 			if werr != nil {
@@ -1245,7 +1293,24 @@ func copyStream(dst io.Writer, src io.Reader, p *progress) {
 			}
 		}
 		if err != nil {
-			return
+			var late net.Error
+			if large == nil || !errors.As(err, &late) || !late.Timeout() {
+				return
+			}
+			tcpBufPool.Put(large)
+			large, much = nil, time.Time{}
+			src.SetReadDeadline(time.Time{})
+			continue
+		}
+		if n < len(*small) {
+			continue // the deadline stays: a little now and then needs no large one
+		}
+		if large == nil {
+			large = tcpBufPool.Get().(*[]byte)
+		}
+		if now := time.Now(); now.Sub(much) > largeFor/2 {
+			src.SetReadDeadline(now.Add(largeFor))
+			much = now
 		}
 	}
 }
@@ -1364,9 +1429,22 @@ func (e *Engine) relayUDP(in, out net.Conn) {
 	var lastActive atomic.Int64
 	done := make(chan struct{}, 2)
 	cp := func(dst, src net.Conn) {
-		bp := udpBufPool.Get().(*[]byte)
-		buf := *bp
-		defer udpBufPool.Put(bp)
+		var bp *[]byte // from the pool
+		large := func() []byte {
+			bp = udpBufPool.Get().(*[]byte)
+			return *bp
+		}
+		defer func() {
+			if bp != nil {
+				udpBufPool.Put(bp)
+			}
+		}()
+		var buf []byte
+		if e.udpBuffer < udpMax {
+			buf = make([]byte, e.udpBuffer)
+		} else {
+			buf = large()
+		}
 		for {
 			src.SetReadDeadline(time.Now().Add(e.UDPIdle))
 			n, err := src.Read(buf)
@@ -1380,6 +1458,10 @@ func (e *Engine) relayUDP(in, out net.Conn) {
 				break
 			}
 			lastActive.Store(int64(time.Since(base)))
+			if n == len(buf) && bp == nil {
+				buf = large() // it was cut
+				continue
+			}
 			if _, err := dst.Write(buf[:n]); err != nil {
 				if isDatagramWriteErr(err) {
 					continue
@@ -1423,12 +1505,19 @@ func (e *Engine) serveDNS(src, dst netip.AddrPort, in net.Conn) {
 	if !ok {
 		return
 	}
-	buf := make([]byte, 65535)
+	// Programs ask each question from a port of its own, and each stays
+	// here until UDPIdle: no more memory than a question needs.
+	bp := smallBufPool.Get().(*[]byte)
+	defer smallBufPool.Put(bp)
+	buf := *bp
 	for {
 		in.SetReadDeadline(time.Now().Add(e.UDPIdle))
 		n, err := in.Read(buf)
 		if err != nil {
 			return
+		}
+		if n == len(buf) {
+			continue // cut, and no question
 		}
 		q := append([]byte(nil), buf[:n]...)
 		go func() {
@@ -1831,7 +1920,9 @@ func (e *Engine) exchange(ctx context.Context, network string, q []byte, dial fu
 	if _, err := c.Write(q); err != nil {
 		return nil
 	}
-	buf := make([]byte, 65535)
+	bp := udpBufPool.Get().(*[]byte)
+	defer udpBufPool.Put(bp)
+	buf := *bp
 	for {
 		n, err := c.Read(buf)
 		if err != nil {
