@@ -38,7 +38,10 @@ func (s *stage) write(p []byte, eof bool) error {
 	s.buf = append(s.buf, p...)
 	s.seen += len(p)
 	over := s.seen >= ScanLimit
-	limit := len(s.buf) - s.rule.hold
+	if s.rule.plain != nil {
+		s.low = lowerASCII(s.low[:0], s.buf)
+	}
+	limit := len(s.buf) - s.held()
 	if eof || over {
 		limit = len(s.buf)
 	}
@@ -47,10 +50,7 @@ func (s *stage) write(p []byte, eof bool) error {
 	}
 	pos := 0
 	var outb []byte
-	final := eof || over
-	if s.rule.plain != nil {
-		s.low = lowerASCII(s.low[:0], s.buf)
-	}
+	final := eof || over || s.rule.plain != nil // a match cannot become longer
 	for pos < limit {
 		loc := s.find(pos)
 		if loc == nil || pos+loc[0] >= limit {
@@ -140,6 +140,18 @@ func newChain(rules []*Rule, hit func(*Rule), sink func([]byte) error) *chain {
 
 func (c *chain) write(p []byte) error { return c.first(p, false) }
 func (c *chain) close() error         { return c.first(nil, true) }
+
+// held is how much of the end of buf may be the start of a match.
+func (s *stage) held() int {
+	if s.rule.plain == nil {
+		return s.rule.hold
+	}
+	n := min(len(s.rule.plain)-1, len(s.low))
+	for n > 0 && !bytes.HasSuffix(s.low, s.rule.plain[:n]) {
+		n--
+	}
+	return n
+}
 
 // find returns the next match at or after pos, relative to pos.
 func (s *stage) find(pos int) []int {

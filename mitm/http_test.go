@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -202,6 +203,62 @@ func TestHTTPRelayRules(t *testing.T) {
 }
 
 // The viewer alone has a connection relayed as HTTP, and sees the exchange.
+// A rule that only blocks keeps what it matches from the app, in short
+// answers and at the end of long ones, and leaves others as they are.
+func TestBlockedAnswers(t *testing.T) {
+	filler := strings.Repeat("nothing to see here. ", 5000)
+	site := http.NewServeMux()
+	for path, text := range map[string]string{"/short": "this is classified material", "/long": filler + "classified!", "/fine": filler} {
+		site.HandleFunc(path, func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/plain")
+			w.Header().Set("ETag", `"1"`)
+			b := []byte(text)
+			if r.URL.RawQuery == "gzip" {
+				w.Header().Set("Content-Encoding", "gzip")
+				b = gz(text)
+			}
+			w.Header().Set("Content-Length", strconv.Itoa(len(b)))
+			w.Write(b)
+		})
+	}
+	rules := []config.ContentRule{{Direction: "download", Where: "body", Pattern: "classified", Action: "block"}}
+	for _, proto := range []string{"h2", "http/1.1"} {
+		hub := &inspect.Hub{}
+		hub.After(0)
+		c := relayFixture(t, proto, rules, hub, site)
+		ask := func(path string) (*http.Response, string, error) {
+			res, err := c.Post("https://site.test"+path, "", nil) // a GET is sent again when it is cut
+			if err != nil {
+				return nil, "", err
+			}
+			defer res.Body.Close()
+			b, err := io.ReadAll(res.Body)
+			return res, string(b), err
+		}
+		for _, q := range []string{"", "?gzip"} {
+			for _, path := range []string{"/short", "/long"} {
+				if _, b, err := ask(path + q); err == nil || strings.Contains(b, "class") {
+					t.Errorf("%s %s: %d bytes arrived, %v", proto, path+q, len(b), err)
+				}
+			}
+			res, b, err := ask("/fine" + q)
+			if err != nil || b != filler {
+				t.Fatalf("%s %s: %d bytes, %v", proto, q, len(b), err)
+			}
+			length, tag := int64(len(filler)), `"1"`
+			if q != "" {
+				length, tag = -1, `W/"1"` // sent on decompressed
+			}
+			if res.ContentLength != length || res.Header.Get("ETag") != tag || res.Header.Get("Content-Encoding") != "" {
+				t.Errorf("%s %s: length %d, headers %v", proto, q, res.ContentLength, res.Header)
+			}
+		}
+		if st := hub.Counters(); st.Blocked != 4 {
+			t.Errorf("%s: %+v", proto, st)
+		}
+	}
+}
+
 func TestViewer(t *testing.T) {
 	r := newRig(t, newSite(t, nil), config.MITM{})
 	r.want(t, r.trusted(), true) // not HTTP at all: relayed as bytes

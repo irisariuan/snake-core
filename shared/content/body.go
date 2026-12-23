@@ -11,7 +11,6 @@ import (
 	"net/http"
 	"strings"
 	"sync"
-	"sync/atomic"
 )
 
 // textLike reports whether a Content-Type is text a rule can sensibly
@@ -133,10 +132,14 @@ var bufs = sync.Pool{New: func() any { b := make([]byte, 16<<10); return &b }}
 
 // Plan is what to do with one body.
 type Plan struct {
-	// Edits: a rule replaces, so the body is rewritten and sent on
-	// decompressed. The caller drops the headers that no longer hold
-	// (Content-Encoding, Content-Length and so on).
-	Edits   bool
+	// Edits: the body is sent on decompressed, and rewritten if Replaces.
+	// The caller drops the headers that no longer hold (Content-Encoding,
+	// Content-Length and so on).
+	Edits    bool
+	Replaces bool // a rule replaces
+	// through: the body goes through the rules on its way, because one
+	// replaces or blocks. Otherwise they get a copy.
+	through bool
 	rules   []*Rule
 	more    Decoder
 	capture *bytes.Buffer
@@ -156,7 +159,14 @@ func NewPlan(rules []*Rule, h http.Header, capture bool, more Decoder, hit func(
 	}
 	p := &Plan{rules: rules, more: more, hit: hit}
 	for _, r := range rules {
-		p.Edits = p.Edits || r.Action == Replace
+		p.Replaces = p.Replaces || r.Action == Replace
+		p.through = p.through || r.Action == Replace || r.Action == Block
+	}
+	switch strings.ToLower(strings.TrimSpace(h.Get("Content-Encoding"))) {
+	case "", "identity":
+		p.Edits = p.Replaces
+	default: // which of the compressed bytes hold a match is not known
+		p.Edits = p.through
 	}
 	if capture {
 		p.capture = &bytes.Buffer{}
@@ -178,12 +188,21 @@ func (p *Plan) keep(b []byte) {
 	}
 }
 
+// WeakETag marks the ETag of an answer that is sent on decompressed but
+// otherwise unchanged: it stands for the same content, not the same bytes.
+func WeakETag(h http.Header) {
+	if t := h.Get("ETag"); t != "" && !strings.HasPrefix(t, "W/") {
+		h.Set("ETag", "W/"+t)
+	}
+}
+
 // Wrap returns the body to send on in place of body, which came with this
-// Content-Encoding: the decompressed, rewritten stream if the plan edits,
-// otherwise the original bytes, matched on their way through. A Read fails
-// with ErrBlocked once a rule blocks it. done is called once, at its end.
+// Content-Encoding. If a rule replaces or blocks, only what the rules let
+// through is read from it, and a Read fails with ErrBlocked where one blocks
+// it; otherwise the original bytes are, matched on their way. done is called
+// once, at its end.
 func (p *Plan) Wrap(body io.ReadCloser, encoding string, done func()) io.ReadCloser {
-	if p.Edits {
+	if p.through {
 		dec, _ := decoder(encoding, body, p.more)
 		e := &editBody{src: body, dec: dec, done: done}
 		e.chain = newChain(p.rules, p.hit, func(b []byte) error {
@@ -207,11 +226,7 @@ func (p *Plan) Wrap(body io.ReadCloser, encoding string, done func()) io.ReadClo
 		for {
 			n, err := dec.Read(buf)
 			if n > 0 {
-				if werr := ch.write(buf[:n]); werr != nil {
-					t.blocked.Store(true)
-					pr.CloseWithError(werr)
-					return
-				}
+				_ = ch.write(buf[:n]) // no rule blocks
 				if total += n; total >= ScanLimit && err == nil {
 					// Enough matched: the rest is not even decompressed.
 					_ = ch.close()
@@ -305,24 +320,15 @@ type tapBody struct {
 	finished chan struct{}
 	done     func()
 	ended    sync.Once
-	blocked  atomic.Bool
 }
 
 func (t *tapBody) Read(p []byte) (int, error) {
 	n, err := t.src.Read(p)
 	if n > 0 {
-		if _, werr := t.pw.Write(p[:n]); werr == ErrBlocked {
-			t.end()
-			return 0, ErrBlocked
-		}
+		_, _ = t.pw.Write(p[:n])
 	}
 	if err != nil {
-		// The matcher may be a chunk behind: its verdict on the last
-		// bytes decides whether they are passed on.
 		t.end()
-		if t.blocked.Load() {
-			return 0, ErrBlocked
-		}
 	}
 	return n, err
 }

@@ -5,13 +5,15 @@
 // and what is shown of the traffic, is theirs.
 //
 // Bodies are matched as a stream. A stage keeps the end of what it has
-// seen (the hold, below) until more arrives, so a match is found whole
-// however the bytes were split: no match shorter than the hold at a
-// boundary is missed; the hold is four times a plain pattern's length
-// (at least 256 bytes) and 4 KB for a regular expression.
+// seen (the hold) until more arrives, so a match is found whole however the
+// bytes were split. For a pattern of plain ASCII text that is what may be
+// the start of a match; for other plain text four times its length (at least
+// 256 bytes) and for a regular expression 4 KB: a longer match at a boundary
+// can be missed.
 //
-// So a rule that replaces also keeps the hold back from the receiver: of an
-// answer that is a live stream, the newest bytes arrive with the next ones.
+// Rules that replace or block also keep the hold back from the receiver: of
+// an answer that is a live stream, the newest bytes arrive with the next
+// ones. What a block rule matched is never passed on, what came before it is.
 package content
 
 import (

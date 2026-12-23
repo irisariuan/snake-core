@@ -2,6 +2,7 @@ package content
 
 import (
 	"bytes"
+	"compress/gzip"
 	"io"
 	"math/rand"
 	"net/http"
@@ -216,5 +217,110 @@ func TestMoreDecoders(t *testing.T) {
 	body.Close()
 	if got, ok := p.Captured(); string(b) != "bye" || err != nil || got != "bye" || !ok || ended != 1 {
 		t.Errorf("%q %v, kept %q, ended %d times", b, err, got, ended)
+	}
+}
+
+// A block rule keeps what it matches from the receiver, wherever in the body
+// it is and however the body arrives.
+func TestBlockedBodies(t *testing.T) {
+	filler := strings.Repeat("nothing to see here. ", 5000)
+	mixed := []Rule{rule(Download, Body, "to see", "record", "", false), rule(Download, Body, "classified", Block, "", false)}
+	for name, text := range map[string]string{
+		"short":           "this is classified material",
+		"at the end":      filler + "this is classified",
+		"near the end":    filler + "classified" + strings.Repeat("x", 100),
+		"below the limit": strings.Repeat("x", ScanLimit-10) + "Classified" + filler,
+	} {
+		for _, rules := range [][]Rule{{rule(Download, Body, "classified", Block, "", false)}, {rule(Download, Body, "(?i)class[a-z]+", Block, "", true)}, mixed} {
+			for _, enc := range []string{"", "gzip"} {
+				for _, size := range []int{1, 4000, 1 << 21} {
+					if size == 1 && len(text) > 1000 {
+						continue
+					}
+					raw := []byte(text)
+					h := http.Header{"Content-Type": {"text/plain"}}
+					if enc != "" {
+						var b bytes.Buffer
+						w := gzip.NewWriter(&b)
+						w.Write(raw)
+						w.Close()
+						raw = b.Bytes()
+						h.Set("Content-Encoding", enc)
+					}
+					hits := map[string]int{}
+					p := NewPlan(compile(t, rules), h, false, nil, func(r *Rule) { hits[r.Action]++ })
+					body := p.Wrap(io.NopCloser(inParts{bytes.NewReader(raw), size}), enc, func() {})
+					b, err := io.ReadAll(body)
+					body.Close()
+					if err != ErrBlocked || strings.Contains(strings.ToLower(string(b)), "class") || hits[Block] != 1 {
+						t.Errorf("%s, %q, %q, %d at a time: %v, %d bytes, hits %v", name, rules[len(rules)-1].Pattern, enc, size, err, len(b), hits)
+					}
+				}
+			}
+		}
+	}
+}
+
+// inParts returns at most n bytes per Read.
+type inParts struct {
+	r io.Reader
+	n int
+}
+
+func (r inParts) Read(p []byte) (int, error) { return r.r.Read(p[:min(len(p), r.n)]) }
+
+// A live stream is not kept waiting where nothing can match, and a body that
+// only a block rule reads keeps its bytes and its headers.
+func TestBlockRuleOnStream(t *testing.T) {
+	h := http.Header{"Content-Type": {"text/event-stream"}}
+	p := NewPlan(compile(t, []Rule{rule(Download, Body, "Classified", Block, "", false)}), h, false, nil, func(*Rule) {})
+	if p.Edits || p.Replaces {
+		t.Fatalf("%+v", p)
+	}
+	pr, pw := io.Pipe()
+	body := p.Wrap(pr, "", func() {})
+	defer body.Close()
+	buf := make([]byte, 100)
+	for _, c := range []struct{ in, out string }{
+		{"data: one\n\n", "data: one\n\n"}, {"in class", "in "}, {"ic\n", "classic\n"}} {
+		go pw.Write([]byte(c.in))
+		if n, err := body.Read(buf); string(buf[:n]) != c.out || err != nil {
+			t.Fatalf("%q: got %q, %v", c.in, buf[:n], err)
+		}
+	}
+	go func() {
+		pw.Write([]byte("CLASSI"))
+		pw.Write([]byte("fied"))
+	}()
+	if n, err := body.Read(buf); n != 0 || err != ErrBlocked {
+		t.Fatalf("got %q, %v", buf[:n], err)
+	}
+	h.Set("Content-Encoding", "gzip")
+	if p := NewPlan(p.rules, h, false, nil, func(*Rule) {}); !p.Edits || p.Replaces {
+		t.Errorf("compressed: %+v", p)
+	}
+	h = http.Header{"Etag": {`"a"`}}
+	WeakETag(h)
+	WeakETag(h)
+	if h.Get("ETag") != `W/"a"` {
+		t.Error(h)
+	}
+}
+
+// Patterns that overlap themselves are found as in the whole text.
+func TestSelfOverlap(t *testing.T) {
+	rng := rand.New(rand.NewSource(1))
+	for range 3000 {
+		b := make([]byte, rng.Intn(40))
+		for i := range b {
+			b[i] = "aAbB"[rng.Intn(4)]
+		}
+		text := string(b)
+		pat := []string{"aa", "aba", "abab", "aabaa", "b"}[rng.Intn(5)]
+		re, _ := Regexp(pat, false)
+		got, _, err := runChain(t, []Rule{rule("download", "body", pat, "replace", "-", false)}, text, 1+rng.Intn(6))
+		if want := re.ReplaceAllString(text, "-"); got != want || err != nil {
+			t.Fatalf("%q in %q: %q, want %q (%v)", pat, text, got, want, err)
+		}
 	}
 }

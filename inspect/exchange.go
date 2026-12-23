@@ -232,10 +232,14 @@ func (x *Exchange) Response(resp *http.Response, host string) (blocked bool) {
 			resp.Header.Del("Content-MD5")
 			resp.Header.Del("Digest")
 			resp.Header.Del("Accept-Ranges")
-			// Nor is the changed one to be kept once the rule is gone.
-			resp.Header.Del("ETag")
-			resp.Header.Del("Last-Modified")
-			resp.Header.Set("Cache-Control", "no-store")
+			if p.Replaces {
+				// Nor is the changed one to be kept once the rule is gone.
+				resp.Header.Del("ETag")
+				resp.Header.Del("Last-Modified")
+				resp.Header.Set("Cache-Control", "no-store")
+			} else {
+				content.WeakETag(resp.Header)
+			}
 			resp.ContentLength = -1
 			resp.Uncompressed = false
 		}
