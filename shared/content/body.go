@@ -85,40 +85,67 @@ func decoder(encoding string, r io.Reader, more Decoder) (rc io.ReadCloser, ok b
 }
 
 // gzipReader reads the members of a gzip body and, as browsers do, ignores
-// what follows them and is none.
+// what follows them and is none. A body that was cut is not taken for that.
 type gzipReader struct {
 	src io.Reader
+	in  *lastErr // on src
 	br  *bufio.Reader
 	zr  *gzip.Reader
+	end bool // of a member
 	err error
 }
 
 func (g *gzipReader) Read(p []byte) (int, error) {
 	if g.err == nil && g.zr == nil {
-		g.br = bufio.NewReader(g.src)
+		g.in = &lastErr{r: g.src}
+		g.br = bufio.NewReader(g.in)
 		if g.zr, g.err = gzip.NewReader(g.br); g.err == nil {
 			g.zr.Multistream(false)
 		}
 	}
 	for g.err == nil {
-		n, err := g.zr.Read(p)
-		if err == io.EOF {
-			if g.err = g.zr.Reset(g.br); g.err == nil {
-				g.zr.Multistream(false)
-			} else {
-				if g.err != io.EOF { // so that the connection stays usable
-					_, _ = io.CopyN(io.Discard, g.br, 64<<10)
-				}
-				g.err = io.EOF
-			}
-		} else {
-			g.err = err
+		if g.end {
+			g.end = false
+			g.next()
+			continue
+		}
+		var n int
+		if n, g.err = g.zr.Read(p); g.err == io.EOF {
+			g.end, g.err = true, nil // looked for only now that p is on its way
 		}
 		if n > 0 {
 			return n, nil
 		}
 	}
 	return 0, g.err
+}
+
+// next begins the next member, or ends the body.
+func (g *gzipReader) next() {
+	if g.zr.Reset(g.br) == nil {
+		g.zr.Multistream(false)
+		return
+	}
+	if g.in.err == nil { // more is to come: read, the connection stays usable
+		_, _ = io.CopyN(io.Discard, g.br, 64<<10)
+	}
+	if g.err = g.in.err; g.err == nil {
+		g.err = io.EOF
+	}
+}
+
+// lastErr remembers how reading r ended.
+type lastErr struct {
+	r   io.Reader
+	err error
+}
+
+func (l *lastErr) Read(p []byte) (int, error) {
+	n, err := l.r.Read(p)
+	if err != nil {
+		l.err = err
+	}
+	return n, err
 }
 
 func (g *gzipReader) Close() error { return nil }
@@ -261,7 +288,10 @@ func Ask(rules []*Rule, h http.Header) {
 				h.Del(k)
 			}
 		case Block:
-			if h.Get("Range") != "" { // a part of a compressed body cannot be read
+			if v := h.Get("Range"); strings.Contains(v, ",") { // several parts come as one body that is no text
+				h.Del("Range")
+				h.Del("If-Range")
+			} else if v != "" { // a part of a compressed body cannot be read
 				h.Set("Accept-Encoding", "identity")
 			}
 		}

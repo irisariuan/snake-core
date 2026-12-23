@@ -380,6 +380,25 @@ func TestUntidyBodies(t *testing.T) {
 	if got, err := read(zip("one ba")+zip("d7"), io.EOF, block); err != ErrBlocked {
 		t.Errorf("across members: %q, %v", got, err)
 	}
+	for _, n := range []int{0, 1, 5, 10, 15} { // cut in the next member
+		for _, junk := range []string{zip("two")[:n], strings.Repeat("x", 5000+n)} {
+			if got, err := read(zip("one ")+junk, io.ErrUnexpectedEOF, block); got != "one " || err != io.ErrUnexpectedEOF {
+				t.Errorf("cut after %d: %q, %v", n, got, err)
+			}
+		}
+	}
+	// Each message a member of its own: none waits for the next one.
+	pr, pw := io.Pipe()
+	defer pw.Close()
+	stream := NewPlan(compile(t, []Rule{rule(Download, Body, "bad", Block, "", false)}), h, false, nil, func(*Rule) {}).Wrap(pr, "gzip", func() {})
+	defer stream.Close()
+	for _, msg := range []string{"one", "two"} {
+		go pw.Write([]byte(zip(msg)))
+		b := make([]byte, 10)
+		if n, err := stream.Read(b); string(b[:n]) != msg || err != nil {
+			t.Fatalf("%q, %v, want %q", b[:n], err, msg)
+		}
+	}
 	h.Del("Content-Encoding")
 	if got, err := read("cut her", io.ErrUnexpectedEOF, block); got != "cut her" || err != io.ErrUnexpectedEOF {
 		t.Errorf("cut: %q, %v", got, err)
@@ -398,6 +417,10 @@ func TestAskAndHeaders(t *testing.T) {
 		h := http.Header{"Range": {"bytes=5-"}, "If-None-Match": {"x"}, "Accept-Encoding": {"gzip"}}
 		Ask(compile(t, []Rule{rule(Download, Body, "x", action, "", false)}), h)
 		return h
+	}
+	h := http.Header{"Range": {"bytes=0-5,7-9"}, "If-Range": {"x"}}
+	if Ask(compile(t, []Rule{rule(Download, Body, "x", Block, "", false)}), h); len(h) != 0 {
+		t.Error("several parts", h)
 	}
 	if h := ask("record"); len(h) != 3 || h.Get("Accept-Encoding") != "gzip" {
 		t.Error("record", h)

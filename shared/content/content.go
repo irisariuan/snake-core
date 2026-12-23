@@ -12,7 +12,8 @@
 //
 // Rules that replace or block also keep the hold back from the receiver: of
 // an answer that is a live stream, the newest bytes arrive with the next
-// ones. What a block rule matched is never passed on, what came before it is.
+// ones. What a block rule matched is never passed on; what came before it may
+// have been.
 package content
 
 import (
