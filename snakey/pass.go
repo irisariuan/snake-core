@@ -1,8 +1,12 @@
 package snakey
 
 import (
+	"context"
 	"errors"
+	"net/http"
+	"net/netip"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/irisariuan/snakey-protocol/snakey/auth"
@@ -64,6 +68,61 @@ func PassGrace(token string) time.Duration {
 		return 0
 	}
 	return time.Duration(t.Grace) * time.Second
+}
+
+// PassSkips is how many servers the session of a pass skips, and PassCarries
+// what connections may use it: a server on the way may keep some networks to
+// itself, which only the ordinary way reaches.
+func PassSkips(token string) int {
+	t, err := pass.ParseToken(token)
+	if err != nil {
+		return 0
+	}
+	return len(t.Through)
+}
+
+func PassCarries(token string) func(netip.Addr) bool {
+	t, err := pass.ParseToken(token)
+	if err != nil {
+		return func(netip.Addr) bool { return false }
+	}
+	return t.Carries
+}
+
+// PassClients returns clients for the pass service of the tunnel's own
+// server, at each address it likely has; none while not connected. They ask
+// through the tunnel only.
+func (t *Tunnel) PassClients() (out []*pass.Client) {
+	t.mu.RLock()
+	p, live := t.params, t.live
+	t.mu.RUnlock()
+	if live == nil {
+		return nil
+	}
+	p.DNS = live.Params().DNS // they can arrive late
+	hc := &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{DialContext: t.DialContext, DisableKeepAlives: true}}
+	for _, a := range pass.Gateways(p) {
+		out = append(out, &pass.Client{Gateway: a, HTTP: hc})
+	}
+	return out
+}
+
+// Ping is how long the tunnel's own server takes to answer (0: it does
+// not, or not in time).
+func (t *Tunnel) Ping(ctx context.Context) time.Duration {
+	for _, c := range t.PassClients() {
+		start := time.Now()
+		conn, err := t.DialContext(ctx, "tcp", netip.AddrPortFrom(c.Gateway, pass.DefaultPort).String())
+		took := time.Since(start)
+		if err == nil {
+			conn.Close()
+			return took
+		}
+		if strings.Contains(err.Error(), "refused") { // an answer, too
+			return took
+		}
+	}
+	return 0
 }
 
 // FromPass makes a tunnel configuration from a pass token and the

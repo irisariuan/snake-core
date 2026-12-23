@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net/http"
 	"net/http/httptest"
 	"net/netip"
 	"slices"
@@ -80,6 +81,7 @@ type Server struct {
 	closers []func()
 	token   pass.Token // the server's part of a pass token
 	router  *tunnel.Router
+	net     *netstack.Net
 	// Grace is the grace time, in seconds, the tokens of Pass name.
 	Grace int
 }
@@ -151,7 +153,7 @@ func StartAt(host string) (*Server, error) {
 		}
 	}()
 
-	srv := &Server{allow: allow, mambas: map[mamba.Key]auth.Device{}, routes: []netip.Prefix{Route}}
+	srv := &Server{allow: allow, mambas: map[mamba.Key]auth.Device{}, routes: []netip.Prefix{Route}, net: nst}
 	ep := &tunnel.Endpoint{
 		Identity: id,
 		Allow:    allow,
@@ -313,6 +315,22 @@ func (s *Server) Pass(id, pin, mambaPub string) (string, error) {
 	t := s.token
 	t.ID, t.Issuer, t.UseBy, t.Grace = id, "router", time.Now().Add(5*time.Minute).Unix(), s.Grace
 	return t.String(), nil
+}
+
+// Token is the server's part of a pass token.
+func (s *Server) Token() pass.Token { return s.token }
+
+// Serve answers HTTP at a port of the server's tunnel address, such as
+// pass.DefaultPort.
+func (s *Server) Serve(port uint16, h http.Handler) error {
+	ln, err := s.net.ListenTCPAddrPort(netip.AddrPortFrom(Gateway, port))
+	if err != nil {
+		return err
+	}
+	srv := &http.Server{Handler: h}
+	go srv.Serve(ln)
+	s.closers = append([]func(){func() { srv.Close() }}, s.closers...)
+	return nil
 }
 
 // Kick closes the sessions of the device, as an outage would end them.

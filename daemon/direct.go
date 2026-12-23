@@ -78,6 +78,9 @@ type directSpec struct {
 	tunnelName string
 	away       bool
 	client     *router.Client
+	// own, instead of a router: a snakey tunnel of the device whose server
+	// passes traffic on to others (fasthop.go). policy.Name is its name.
+	own *ownPass
 }
 
 // key tells what the path is for: one router policy or pick at one place.
@@ -111,6 +114,8 @@ type directs struct {
 	asks    map[string]askTurn
 	askGen  int
 	stopAsk context.CancelFunc
+	// fast are the keys of the tunnels' fast hop sessions (fasthop.go).
+	fast map[string]*snakey.Identity
 }
 
 // askTurn is when a saved router is asked next, and how long the wait
@@ -376,6 +381,14 @@ type directPath struct {
 	err   string
 	since time.Time
 	kick  chan struct{}
+	// hops is how many servers further on the next pass may be for;
+	// carries and skips are the pass's in use (snakey.PassCarries,
+	// PassSkips), and rx and tx what its earlier sessions counted.
+	hops    int
+	carries func(netip.Addr) bool
+	skips   int
+	rx, tx  uint64
+	idle    bool // no network: asks nothing (setOffline)
 }
 
 // Retry waits after a failed try: doubled from RetryMin up to RetryMax.
@@ -391,7 +404,7 @@ var (
 
 func (d *Daemon) startDirect(us []directSpec) *directPath {
 	ctx, cancel := context.WithCancel(context.Background())
-	p := &directPath{d: d, cancel: cancel, spec: us[0], users: us, state: "asking", kick: make(chan struct{}, 1)}
+	p := &directPath{d: d, cancel: cancel, spec: us[0], users: us, state: "asking", hops: maxHops, kick: make(chan struct{}, 1)}
 	go p.run(ctx)
 	return p
 }
@@ -408,6 +421,13 @@ func (p *directPath) update(us []directSpec) {
 		}
 	}
 	p.spec, p.users = next, us
+	p.mu.Unlock()
+	p.retry()
+}
+
+// retry has a path that waits after a failure try again now.
+func (p *directPath) retry() {
+	p.mu.Lock()
 	waiting := p.state == "waiting"
 	p.mu.Unlock()
 	if waiting {
@@ -469,6 +489,28 @@ func (p *directPath) set(state string, err error) {
 	p.mu.Unlock()
 }
 
+// drop takes the session out of use and returns it. state, if not "", is
+// the new one.
+func (p *directPath) drop(state string) *snakey.Tunnel {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	t := p.tun
+	if p.tun = nil; state != "" {
+		p.state = state
+	}
+	if t != nil {
+		st := t.Stats()
+		p.rx, p.tx = p.rx+st.Rx, p.tx+st.Tx
+	}
+	return t
+}
+
+func (p *directPath) isIdle() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.idle
+}
+
 func (p *directPath) current() *snakey.Tunnel {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -489,8 +531,13 @@ func (p *directPath) DialContext(ctx context.Context, network, address string) (
 
 // Has implements engine.Tunnel.
 func (p *directPath) Has(dst netip.Addr) bool {
-	t := p.current()
-	return t != nil && t.Has(dst)
+	p.mu.Lock()
+	t, carries := p.tun, p.carries
+	if p.state != "up" {
+		t = nil
+	}
+	p.mu.Unlock()
+	return t != nil && t.Has(dst) && carries(dst)
 }
 
 // DNS implements engine.Tunnel.
@@ -504,6 +551,17 @@ func (p *directPath) DNS() []netip.Addr {
 func (p *directPath) run(ctx context.Context) {
 	wait := directRetryMin
 	for ctx.Err() == nil {
+		if p.isIdle() {
+			p.set("waiting", errOffline)
+			// Again after setOffline looked: it may have ended meanwhile.
+			for p.isIdle() && ctx.Err() == nil {
+				select {
+				case <-ctx.Done():
+				case <-p.kick:
+				}
+			}
+			continue
+		}
 		up, err := p.once(ctx)
 		if ctx.Err() != nil {
 			break
@@ -540,19 +598,23 @@ func (p *directPath) run(ctx context.Context) {
 func (p *directPath) once(ctx context.Context) (up bool, err error) {
 	defer caught(p.d.logf, "a direct session", &err)
 	p.mu.Lock()
-	s := p.spec
+	s, hops := p.spec, p.hops
 	p.mu.Unlock()
-	id, err := p.d.passIdentity()
+	id, err := s.identity(p.d)
 	if err != nil {
 		return false, err
 	}
 	p.set("asking", nil)
-	pass, err := s.client.Pass(ctx, router.PassRequest{Policy: s.policy.ID, Name: id.Name, Pin: id.Pin, MambaKey: id.MambaPub}, s.router)
+	pass, err := s.ask(ctx, id, hops)
 	if err != nil {
-		return false, fmt.Errorf("asking the router for a pass: %w", err)
+		p.mu.Lock()
+		p.hops = maxHops
+		p.mu.Unlock()
+		return false, err
 	}
+	skips := snakey.PassSkips(pass.Token)
 	p.mu.Lock()
-	p.via = pass.Tunnel
+	p.via, p.skips, p.carries = pass.Tunnel, skips, snakey.PassCarries(pass.Token)
 	p.mu.Unlock()
 	if pass.Tunnel != "" && pass.Tunnel != s.policy.Active {
 		// The router moved the policy for this pass: another path may
@@ -563,7 +625,7 @@ func (p *directPath) once(ctx context.Context) (up bool, err error) {
 	defer func() {
 		cctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		s.client.CancelPass(cctx, pass.ID)
+		s.giveBack(cctx, pass.ID)
 	}()
 	conf, err := snakey.FromPass(pass.Token, id)
 	if err != nil {
@@ -575,9 +637,17 @@ func (p *directPath) once(ctx context.Context) (up bool, err error) {
 	open := func() (*snakey.Tunnel, error) {
 		octx, cancel := context.WithTimeout(ctx, 20*time.Second)
 		defer cancel()
-		tun, err := snakey.Open(octx, conf.Text(), p.d.snakeyOptions(func(f string, a ...any) {
+		o := p.d.snakeyOptions(func(f string, a ...any) {
 			p.d.logf("direct to %q: "+f, append([]any{s.policy.Name}, a...)...)
-		}, true))
+		}, true)
+		protect := o.Protect
+		o.Protect = func(a netip.Addr) error {
+			if err := p.d.passAddress(a); err != nil {
+				return err
+			}
+			return protect(a)
+		}
+		tun, err := snakey.Open(octx, conf.Text(), o)
 		if err != nil {
 			return nil, err
 		}
@@ -592,6 +662,14 @@ func (p *directPath) once(ctx context.Context) (up bool, err error) {
 		return tun, nil
 	}
 	tun, err := open()
+	p.mu.Lock()
+	// One that cannot be reached from here: next the server before it, if
+	// that would still skip one. Else, and once that session ended, the
+	// last one again.
+	if p.hops = maxHops; err != nil && skips > 0 && (s.own == nil || skips > 1) {
+		p.hops = skips - 1
+	}
+	p.mu.Unlock()
 	if err != nil {
 		return false, err
 	}
@@ -603,11 +681,7 @@ func (p *directPath) once(ctx context.Context) (up bool, err error) {
 	}
 	use(tun)
 	defer func() {
-		p.mu.Lock()
-		t := p.tun
-		p.tun = nil
-		p.mu.Unlock()
-		if t != nil {
+		if t := p.drop(""); t != nil {
 			t.Close()
 		}
 	}()
@@ -617,11 +691,7 @@ func (p *directPath) once(ctx context.Context) (up bool, err error) {
 	// until the session is back.
 	grace := snakey.PassGrace(pass.Token) - directGraceMargin
 	rejoin := func() *snakey.Tunnel {
-		p.mu.Lock()
-		old := p.tun
-		p.tun, p.state = nil, "connecting"
-		p.mu.Unlock()
-		if old != nil {
+		if old := p.drop("connecting"); old != nil {
 			old.Close()
 		}
 		for end := time.Now().Add(grace); time.Now().Before(end) && ctx.Err() == nil; {
@@ -658,15 +728,20 @@ func (p *directPath) once(ctx context.Context) (up bool, err error) {
 			use(tun)
 		case <-tick.C:
 			hctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-			alive, err := s.client.Heartbeat(hctx, []string{pass.ID})
+			alive, err := s.renew(hctx, pass.ID)
 			cancel()
 			switch {
-			case err == nil && !slices.Contains(alive, pass.ID):
+			case err == nil && !alive && s.own != nil:
+				return true, errors.New("the tunnel's server ended the pass")
+			case err == nil && !alive:
 				return true, errors.New("the router ended the pass")
 			case err == nil:
 				heard = time.Now()
 			case time.Since(heard) > timeout:
 				// The router has cancelled the pass by now.
+				if s.own != nil {
+					return true, fmt.Errorf("the pass could not be renewed for %v: %w", timeout, err)
+				}
 				return true, fmt.Errorf("no heartbeat reached the router for %v: %w", timeout, err)
 			}
 		}

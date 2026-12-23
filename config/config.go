@@ -53,6 +53,11 @@ type Tunnel struct {
 	Conf     string `json:"conf"` // wg-quick style .conf, .ovpn text or snakey JSON
 	Username string `json:"username,omitempty"`
 	Password string `json:"password,omitempty"`
+	// FastHop, for a snakey tunnel whose server passes its traffic on to
+	// other servers: this device asks for a pass and connects to the last
+	// of them itself where it is let. That server then sees the device's
+	// own address, which is why it is a choice.
+	FastHop bool `json:"fast_hop,omitempty"`
 }
 
 // Policy says where matching connections go. Like on the router:

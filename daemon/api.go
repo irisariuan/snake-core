@@ -41,6 +41,7 @@ import (
 //	POST /v1/lists/text  a rule list -> {"text"} the same as a .rules file
 //	POST /v1/test      {"app":"/path","id":"bundle.id","name":"host","dst":"1.2.3.4"} -> verdict
 //	POST /v1/lookup    {"name":"host or address","type":"A","via":"","server":""} ask DNS; via "": where the policies send it, "direct" or a tunnel's id -> dnslookup.Result
+//	GET  /v1/path?policy=ID or ?tunnel=ID  the routers and servers on the way, asked now -> Path (path.go)
 //	     /v1/mitm…  HTTPS interception (mitm.go)
 //	GET  /v1/logs?after=SEQ  what the helper reported lately -> [{"seq","time","text"}]
 //	POST /v1/tunnels/{id}/restart  close one tunnel and open it again -> status
@@ -89,6 +90,8 @@ type api interface {
 	Records() []engine.Record
 	Test(app config.App, name string, dst netip.Addr) (decide.Verdict, error)
 	Lookup(context.Context, Lookup) (dnslookup.Result, error)
+	Path(ctx context.Context, policy int) (Path, error)
+	TunnelPath(ctx context.Context, id string) (Path, error)
 	Logs() *Log
 	Pause(time.Duration)
 	Resume()
@@ -531,6 +534,23 @@ func handler(d api) http.Handler {
 			return
 		}
 		writeJSON(w, res)
+	})
+	mux.HandleFunc("GET /v1/path", func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		var p Path
+		var err error
+		if q.Has("tunnel") {
+			p, err = d.TunnelPath(r.Context(), q.Get("tunnel"))
+		} else if id, bad := strconv.Atoi(q.Get("policy")); bad != nil {
+			err = errNoPolicy
+		} else {
+			p, err = d.Path(r.Context(), id)
+		}
+		if err != nil {
+			fail(w, http.StatusNotFound, err.Error())
+			return
+		}
+		writeJSON(w, p)
 	})
 	mux.HandleFunc("GET /v1/logs", d.Logs().serve)
 	if m, ok := d.(mitmAPI); ok {

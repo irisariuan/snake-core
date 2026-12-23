@@ -30,6 +30,8 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/irisariuan/snakey-protocol/snakey/pass"
+
 	"github.com/irisariuan/snake-core/tag"
 )
 
@@ -94,7 +96,11 @@ type PassRequest struct {
 	Name     string `json:"name"`
 	Pin      string `json:"pin"`
 	MambaKey string `json:"mamba_key,omitempty"`
-	Nonce    string `json:"nonce"` // set by Client.Pass
+	// Hops lets the pass be for a server up to that many further on than
+	// the policy's own, when there are any (pass.Request.Hops). Older
+	// routers do not look at it.
+	Hops  int    `json:"hops,omitempty"`
+	Nonce string `json:"nonce"` // set by Client.Pass
 }
 
 // Pass is the router's answer: a token for one session with the
@@ -105,7 +111,35 @@ type Pass struct {
 	Tunnel           string `json:"tunnel"`
 	HeartbeatSeconds int    `json:"heartbeat_seconds"`
 	TimeoutSeconds   int    `json:"timeout_seconds"`
+	// End says why the pass is not for a server further on.
+	End pass.Why `json:"end,omitempty"`
 }
+
+// Path is what lies behind the router for a policy (Client.Path).
+type Path struct {
+	// Tunnel is the active tunnel's id, Name its name for people and Kind
+	// "snakey", "wireguard" or "openvpn". Empty without a usable tunnel.
+	Tunnel string `json:"tunnel,omitempty"`
+	Name   string `json:"name,omitempty"`
+	Kind   string `json:"kind,omitempty"`
+	// Why is why a device cannot go past the router; "" if it may try.
+	Why PathWhy `json:"why,omitempty"`
+	// Servers are the tunnel's server and those after it.
+	Servers []pass.PathHop `json:"servers,omitempty"`
+	// End is why Servers is empty although the tunnel is a snakey one.
+	End pass.Why `json:"end,omitempty"`
+}
+
+// PathWhy is why a device cannot go past the router.
+type PathWhy string
+
+const (
+	PathNoTunnel PathWhy = "none"    // no tunnel of the policy works
+	PathDevices  PathWhy = "devices" // the policy is limited to some devices
+	PathOther    PathWhy = "other"   // the tunnel is no snakey tunnel
+	PathDown     PathWhy = "down"    // the tunnel is not connected
+	PathClash    PathWhy = "clash"   // the server's address is also the router's own
+)
 
 // Info is what the router says about itself.
 type Info struct {
@@ -113,6 +147,7 @@ type Info struct {
 	Policies    []Policy `json:"policies"`
 	Flows       bool     `json:"flows"` // connections can be registered
 	FlowSeconds int      `json:"flow_seconds"`
+	Path        bool     `json:"path,omitempty"` // it answers Client.Path
 }
 
 // Hello is a verified answer of the router.
@@ -336,6 +371,36 @@ func (c *Client) Pass(ctx context.Context, r PassRequest, key string) (Pass, err
 	}
 	if p.Token == "" || p.ID == "" {
 		return Pass{}, errors.New("the router's answer has no pass")
+	}
+	return p, nil
+}
+
+const pathPrefix = "snake-client-path-v1\n"
+
+// Path asks which servers a policy's traffic passes after the router. Only
+// routers that say so in Info.Path answer it, with a signature by key (as
+// for Pass).
+func (c *Client) Path(ctx context.Context, policy int, key string) (Path, error) {
+	nonce := c.nonce()
+	var signed struct {
+		Path string `json:"path"`
+		Key  string `json:"key"`
+		Sig  string `json:"sig"`
+	}
+	if err := c.call(ctx, 10*time.Second, "/api/client/path", map[string]any{"policy": policy, "nonce": nonce}, &signed); err != nil {
+		return Path{}, err
+	}
+	pub, err := base64.StdEncoding.DecodeString(key)
+	if err != nil || len(pub) != ed25519.PublicKeySize || signed.Key != key {
+		return Path{}, errors.New("the answer is not from the expected router")
+	}
+	sig, err := base64.StdEncoding.DecodeString(signed.Sig)
+	if err != nil || !ed25519.Verify(pub, []byte(pathPrefix+nonce+"\n"+signed.Path), sig) {
+		return Path{}, errors.New("the answer is not signed with the router's key")
+	}
+	var p Path
+	if err := json.Unmarshal([]byte(signed.Path), &p); err != nil {
+		return Path{}, err
 	}
 	return p, nil
 }
