@@ -1161,14 +1161,21 @@ var (
 	udpBufPool = sync.Pool{New: func() any { b := make([]byte, 65535); return &b }}
 )
 
+// halfClosedIdle is how long a connection of which one direction ended may
+// stay without data in the other one.
+var halfClosedIdle = 2 * time.Minute
+
 // relay copies both ways until both directions end, passing half-closes
 // on.
 func relay(a, b net.Conn) {
+	// last holds the time since base (on the monotonic clock) of the last
+	// data.
+	base := time.Now()
+	var last atomic.Int64
+	active := func() { last.Store(int64(time.Since(base))) }
 	done := make(chan struct{}, 2)
 	cp := func(dst, src net.Conn) {
-		bp := tcpBufPool.Get().(*[]byte)
-		io.CopyBuffer(dst, src, *bp)
-		tcpBufPool.Put(bp)
+		copyStream(dst, src, active)
 		if cw, ok := dst.(closeWriter); ok {
 			cw.CloseWrite()
 		} else {
@@ -1179,14 +1186,42 @@ func relay(a, b net.Conn) {
 	go cp(a, b)
 	go cp(b, a)
 	<-done
-	// One direction ended. Give the other a bounded time to finish, so
-	// a silent peer cannot hold the pair open for ever.
-	select {
-	case <-done:
-	case <-time.After(2 * time.Minute):
+	// One direction ended. The other may go on as long as it brings
+	// something (a program can end its side and then receive a long
+	// download), but a silent peer cannot hold the pair open for ever.
+	active()
+	for left := halfClosedIdle; left > 0; left = halfClosedIdle - (time.Since(base) - time.Duration(last.Load())) {
+		t := time.NewTimer(left)
+		select {
+		case <-done:
+			t.Stop()
+			a.Close()
+			b.Close()
+			return
+		case <-t.C:
+		}
 	}
 	a.Close()
 	b.Close()
+}
+
+// copyStream copies src to dst until one of them ends or fails, and calls
+// active when something arrived.
+func copyStream(dst io.Writer, src io.Reader, active func()) {
+	bp := tcpBufPool.Get().(*[]byte)
+	defer tcpBufPool.Put(bp)
+	for {
+		n, err := src.Read(*bp)
+		if n > 0 {
+			active()
+			if _, werr := dst.Write((*bp)[:n]); werr != nil {
+				return
+			}
+		}
+		if err != nil {
+			return
+		}
+	}
 }
 
 // UDP implements capture.Handler.
