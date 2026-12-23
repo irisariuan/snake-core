@@ -397,3 +397,24 @@ func TestPrune(t *testing.T) {
 		})
 	}
 }
+
+// Flow.NoSteps: neither the rules with sessions nor the sessions count, the
+// plain rules do.
+func TestNoSteps(t *testing.T) {
+	m := newSim(t, "route:a.example", "drop[ttl=600]:b.example", "c.example")
+	for name, plain := range map[string]bool{"a.example": false, "b.example": false, "c.example": true} {
+		m.open("", name)
+		f := m.flow("", name)
+		if !m.e.Decide(f).Matched {
+			t.Errorf("%s: no rule", name)
+		}
+		f.NoSteps = true
+		if v := m.e.Decide(f); v.Matched != plain {
+			t.Errorf("%s: %+v", name, v)
+		}
+		f.Names = nil
+		if v := m.e.Decide(f); v.Matched {
+			t.Errorf("%s, by its address: %+v", name, v)
+		}
+	}
+}

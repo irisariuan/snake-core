@@ -264,7 +264,7 @@ func TestReverseDNSCallGoesOn(t *testing.T) {
 	}, nil)
 	peer := netip.MustParseAddrPort("203.0.113.30:50000")
 	src := netip.MustParseAddrPort("10.77.0.2:40000")
-	r.e.calls.keepFlow(quicFlow{sniffKey(config.App{}), src, peer}, 1)
+	r.e.calls.keepFlow(quicFlow{sniffKey(config.App{}), src, peer}, 1, nil)
 	f := decide.Flow{Dst: peer.Addr(), Network: "udp", Port: peer.Port()}
 	got, _, over := r.e.callAs(f, src, nil)
 	over()

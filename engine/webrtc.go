@@ -24,8 +24,11 @@ import (
 // address with one before it is used), so the first datagram tells it from
 // others. A call whose flow ended (its tunnel restarted, or it was silent)
 // goes on in a new one that may begin with sound or picture, so the policy
-// of its flows is remembered: it would leave the policy midway. What a
-// policy of its own covers stays there.
+// of its flows is remembered: it would leave the policy midway. So it would
+// if the names and sessions its address got since counted, from the app's
+// other connections to the same server: it is judged by the names it began
+// with, and only what blocks it now ends it. What a policy of its own covers
+// stays there.
 
 // callWindow is how long after an app's last connection to a policy's
 // sites its calls still go that policy's way: the router's session_timeout.
@@ -53,11 +56,13 @@ type calls struct {
 
 type callFlow struct {
 	policy int
+	names  []string // decide.Flow.Names when the call began
 	until  time.Time
 }
 
-// keepFlow remembers the policy of a call's flow.
-func (c *calls) keepFlow(k quicFlow, policy int) {
+// keepFlow remembers the policy of a call's flow, and the names its address
+// had when the call began.
+func (c *calls) keepFlow(k quicFlow, policy int, names []string) {
 	now := time.Now()
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -77,17 +82,17 @@ func (c *calls) keepFlow(k quicFlow, policy int) {
 	if c.flows == nil {
 		c.flows = map[quicFlow]callFlow{}
 	}
-	c.flows[k] = callFlow{policy, now.Add(callFlowLife)}
+	c.flows[k] = callFlow{policy, names, now.Add(callFlowLife)}
 }
 
-// flow is the policy of the call that k is a flow of, or 0.
-func (c *calls) flow(k quicFlow) int {
+// flow is what is remembered of the call that k is a flow of, if it is one.
+func (c *calls) flow(k quicFlow) (callFlow, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if f, ok := c.flows[k]; ok && time.Now().Before(f.until) {
-		return f.policy
+		return f, true
 	}
-	return 0
+	return callFlow{}, false
 }
 
 type callPolicy struct {
@@ -193,13 +198,20 @@ func (e *Engine) callPolicy(f decide.Flow) int {
 	return id
 }
 
-// carriesCall reports whether policy id still takes f as a call's.
-func (e *Engine) carriesCall(f decide.Flow, id int) bool {
-	if !e.free(f) {
-		return false
+// goesOn is f as the call c that goes on, if c's policy still takes it. What
+// blocks f by all that is known now counts, but where it goes otherwise is
+// as when the call began.
+func (e *Engine) goesOn(f decide.Flow, c callFlow) (decide.Flow, bool) {
+	if e.planOr(f, false).v.Action == config.ActionBlock {
+		return f, false
 	}
-	f.As = id
-	return e.planOr(f, false).v.Matched
+	began := f
+	began.Names, began.NoSteps = c.names, true
+	if !e.free(began) {
+		return f, false
+	}
+	began.NoSteps, began.As = false, c.policy
+	return began, e.planOr(began, false).v.Matched
 }
 
 // free reports whether f could be a call's: no policy takes it by itself,
@@ -219,15 +231,22 @@ func turnPort(p uint16) bool { return p == 3478 || p == 5349 }
 // callAs is f with the policy that this UDP flow from src goes by as a call
 // (Flow.As), if it is one, and with the reverse DNS names of its address
 // (withReverse). A call that goes on is known before those names count: they
-// may have been found since it began, and it stays where it is. callAs may
-// read the first datagram, which in brings again. ended is to be called when
-// the flow is over.
+// may have been found since it began, and it stays where it is, with the
+// Names it began with (goesOn). callAs may read the first datagram, which in
+// brings again. ended is to be called when the flow is over.
 func (e *Engine) callAs(f decide.Flow, src netip.AddrPort, in net.Conn) (_ decide.Flow, _ net.Conn, ended func()) {
 	k := quicFlow{sniffKey(f.App), src, netip.AddrPortFrom(f.Dst, f.Port)}
-	id := e.calls.flow(k)
-	if id == 0 || !e.carriesCall(f, id) {
+	c, on := e.calls.flow(k)
+	if on {
+		var call decide.Flow
+		if call, on = e.goesOn(f, c); on {
+			f = call
+		}
+	}
+	if !on {
 		f = e.withReverse(f)
-		if id = e.callPolicy(f); id == 0 {
+		id := e.callPolicy(f)
+		if id == 0 {
 			return f, in, func() {}
 		}
 		buf := udpBufPool.Get().(*[]byte)
@@ -236,9 +255,10 @@ func (e *Engine) callAs(f decide.Flow, src netip.AddrPort, in net.Conn) (_ decid
 		if first, in = firstDatagram(in, *buf); !isSTUN(first) {
 			return f, in, func() {}
 		}
+		f.As = id
+		c = callFlow{policy: id, names: f.Names}
 	}
-	f.As = id
-	keep := func() { e.calls.keepFlow(k, id) }
+	keep := func() { e.calls.keepFlow(k, c.policy, c.names) }
 	keep()
 	return f, in, keep
 }
