@@ -351,6 +351,7 @@ func quicDatagram(t *testing.T, file string) []byte {
 		t.Fatal(err)
 	}
 	for _, l := range strings.Split(string(f), "\n") {
+		l = strings.TrimSpace(l) // Windows checks it out with \r\n
 		if l != "" && l[0] != '#' {
 			b, err := hex.DecodeString(l)
 			if err != nil {
