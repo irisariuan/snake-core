@@ -169,11 +169,24 @@ func (r *Route) MatchName(name string) bool {
 // Pick returns the action for a name when the condition is (not) met:
 // then: (or else:) first, then finally:. Nil: nothing to do.
 func (r *Route) Pick(cond bool, names ...string) *Action {
+	return r.pick(cond, names, func(*Action) bool { return true })
+}
+
+// PickReverse is Pick for the reverse DNS names of an address: only actions
+// with matchreversedns=1 go by them.
+func (r *Route) PickReverse(cond bool, names ...string) *Action {
+	return r.pick(cond, names, func(a *Action) bool { return a.Opts.ReverseDNS })
+}
+
+func (r *Route) pick(cond bool, names []string, may func(*Action) bool) *Action {
 	branch := r.Then
 	if !cond {
 		branch = r.Else
 	}
 	for _, a := range []*Action{branch, r.Finally} {
+		if a == nil || !may(a) {
+			continue
+		}
 		for _, n := range names {
 			if n != "" && a.Match(n) {
 				return a
@@ -202,6 +215,25 @@ func (r *Route) BlocksDNS(names ...string) bool {
 		}
 	}
 	return false
+}
+
+// ReverseDNS reports whether a branch has matchreversedns=1.
+func (r *Route) ReverseDNS() bool {
+	return slices.ContainsFunc(r.Branches(), func(a *Action) bool { return a.Opts.ReverseDNS })
+}
+
+// ReverseSteps lists the steps with an action that takes one of the reverse
+// DNS names of an address, top to bottom.
+func ReverseSteps(steps []Step, names ...string) []Step {
+	var out []Step
+	for _, st := range steps {
+		if st.Route != nil && slices.ContainsFunc(st.Route.Branches(), func(a *Action) bool {
+			return a.Opts.ReverseDNS && slices.ContainsFunc(names, a.Match)
+		}) {
+			out = append(out, st)
+		}
+	}
+	return out
 }
 
 // CondHit says an address belongs to atom Atom of the if: part of Rule.
@@ -445,6 +477,9 @@ func (p *exprParser) action(part string) (*Action, error) {
 		}
 		if o.BlockDNS && kind != ActDrop {
 			return nil, fmt.Errorf("%s: %s[...]: blockdns= is for drop actions", part, kind)
+		}
+		if o.ReverseDNS && kind != ActRoute {
+			return nil, fmt.Errorf("%s: %s[...]: matchreversedns= is for route actions", part, kind)
 		}
 		p.i = len(p.s) - len(after)
 		x, err := p.expr()

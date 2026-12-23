@@ -36,6 +36,7 @@ import (
 	"net"
 	"regexp"
 	"regexp/syntax"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -283,6 +284,9 @@ func parseDrop(s string) (Pattern, error) {
 		if err != nil {
 			return Pattern{Raw: s, Drop: true}, fmt.Errorf("drop[...]: %v", err)
 		}
+		if o.ReverseDNS {
+			return Pattern{Raw: s, Drop: true}, fmt.Errorf("drop[...]: matchreversedns= is for route: rules and route actions")
+		}
 		lo := strings.ToLower(rest)
 		if !o.Plain() && (strings.HasPrefix(lo, "asn:") || strings.HasPrefix(lo, "cidr:") || strings.HasPrefix(lo, "ip:")) {
 			return Pattern{Raw: s, Drop: true}, fmt.Errorf("drop[...] session options need a domain rule (a drop session starts with a DNS lookup); drop:asn:/cidr: block for every device and take type= only")
@@ -373,6 +377,9 @@ func parseSession(s string) (Pattern, error) {
 	}
 	if o.BlockDNS {
 		return p, fmt.Errorf("session[...]: blockdns= is for drop rules and drop actions")
+	}
+	if o.ReverseDNS {
+		return p, fmt.Errorf("session[...]: matchreversedns= is for route: rules and route actions")
 	}
 	q.Raw, q.Session, q.Opts = s, true, o
 	return q, nil
@@ -839,6 +846,17 @@ func (s *Set) CondHits(names ...string) []CondHit {
 		}
 	}
 	return hits
+}
+
+// ReverseDNS reports whether a rule of the set has matchreversedns=1.
+func (s *Set) ReverseDNS() bool {
+	return s != nil && slices.ContainsFunc(s.Routes, (*Route).ReverseDNS)
+}
+
+// Excludes reports whether an exclusion has one of the names.
+func (s *Set) Excludes(names ...string) bool {
+	s.once.Do(s.build)
+	return slices.ContainsFunc(names, func(n string) bool { return s.exc.first(n) >= 0 })
 }
 
 // Route returns the route: rule with this text.

@@ -855,6 +855,7 @@ var startSites = []Item{
 	{Text: "drop[blockdns=1]:", Detail: "block a site and the lookups of its name", Kind: "keyword"},
 	{Text: "if:", Detail: "a rule that depends on which sites are open", Kind: "keyword"},
 	{Text: "route:", Detail: "route what and:( ), or:( ) and not: describe", Kind: "keyword"},
+	{Text: "route[matchreversedns=1]:", Detail: "route a site, also when an app connects to its address without looking the name up", Kind: "keyword"},
 	{Text: "session:", Detail: "route only for the device that looked the name up", Kind: "keyword"},
 }
 
@@ -876,6 +877,7 @@ var (
 
 	actionItems = []Item{
 		{Text: "route:", Detail: "route these sites", Kind: "keyword"},
+		{Text: "route[matchreversedns=1]:", Detail: "route these sites, also when an app connects to their addresses without looking the names up", Kind: "keyword"},
 		{Text: "drop:", Detail: "block these sites", Kind: "keyword"},
 		{Text: "drop[blockdns=1]:", Detail: "block these sites and the lookups of their names", Kind: "keyword"},
 	}

@@ -24,7 +24,10 @@ type Flow struct {
 	// the queried name first, then its CNAME chain. Empty when the
 	// address was not learned from DNS.
 	Names []string
-	Dst   netip.Addr
+	// Reverse are the reverse DNS names of Dst (package rdns), when there
+	// are no Names. Only actions with matchreversedns=1 go by them.
+	Reverse []string
+	Dst     netip.Addr
 	// Network ("tcp" or "udp") and Port of the connection; empty for a
 	// name lookup. Leak protection looks at them.
 	Network string
@@ -52,6 +55,8 @@ type Flow struct {
 	// pastDrops leaves the drop: rules for names out: where would the flow
 	// go without them?
 	pastDrops bool
+	// reverse: Names are those of Reverse.
+	reverse bool
 }
 
 // Verdict is where a flow goes.
@@ -263,6 +268,8 @@ type Engine struct {
 	doHNames, canary bool
 	// dnsDrops: a rule has blockdns=1 (see RefusesLookup).
 	dnsDrops bool
+	// reverse: a rule has matchreversedns=1 (see ReverseWays).
+	reverse bool
 	// between runs between the two looks of Decide, for tests.
 	between func()
 	// Unsupported lists rules the client cannot honour yet, as
@@ -321,6 +328,7 @@ func New(c *config.Config, asn ASNPrefixes) *Engine {
 		pol.base = len(pol.apps) > 0 || p.AllTraffic || pol.acts() || !limited && len(scoped) == 0
 		noList := pol.noList
 		e.dnsDrops = e.dnsDrops || pol.drop.BlocksDNS() || pol.steps.blockDNS()
+		e.reverse = e.reverse || pol.steps.reverse
 		e.ASNs = append(e.ASNs, pol.asns...)
 		for _, s := range pol.scopes {
 			noList = append(noList, s.noList...)
@@ -451,6 +459,13 @@ func matchDests(policy int, ds []*dest, f Flow) (rule string, what found, drop s
 			if drops || !beforeSteps(res[i]) {
 				x.rule, x.what, x.drop = d.steps.decide(f.Sessions, policy, f, list)
 			}
+			if x.what == foundNone && len(f.Names) == 0 && len(f.Reverse) > 0 && d.steps.reverse && !excludes(ds, f.Reverse) {
+				g := f
+				g.Names, g.reverse = f.Reverse, true
+				if list := match.ReverseSteps(d.steps.list, g.Names...); len(list) > 0 {
+					x.rule, x.what, x.drop = d.steps.decide(f.Sessions, policy, g, list)
+				}
+			}
 		}
 		say = append(say, x)
 	}
@@ -479,6 +494,11 @@ func matchDests(policy int, ds []*dest, f Flow) (rule string, what found, drop s
 		}
 	}
 	return "", foundNone, ""
+}
+
+// excludes: an exclusion has one of the names.
+func excludes(ds []*dest, names []string) bool {
+	return slices.ContainsFunc(ds, func(d *dest) bool { return d.set.Excludes(names...) })
 }
 
 // match finds the rule for the flow's names: exclusions first, then plain
@@ -604,6 +624,10 @@ func (e *Engine) decide(f Flow, wide *string) Verdict {
 			continue
 		}
 		tunnelled := pl.Action == config.ActionTunnel || pl.Action == config.ActionVia
+		f := f
+		if pl.Action != config.ActionTunnel {
+			f.Reverse = nil // see ReverseWays
+		}
 		own := p.choice(*wide)
 		if own != nil && plain && len(p.apps) > 0 {
 			if *own {
@@ -820,6 +844,47 @@ func (e *Engine) RefusesLookup(f Flow) (Verdict, bool) {
 		}
 	}
 	return Verdict{}, false
+}
+
+// ReverseWays lists the policies for which the reverse DNS names of the
+// flow's address can matter: those with a matchreversedns=1 rule for its app
+// that come before the policy that takes the flow without them. Each is given
+// by the verdict for what it routes, which says how to ask: only through its
+// own tunnels, as the question tells which address is connected to. A policy
+// that has none where the device is goes without such names.
+func (e *Engine) ReverseWays(f Flow) []Verdict {
+	if !e.reverse || len(f.Names) > 0 || !f.Dst.IsValid() || e.encryptedDNS(f) != "" && !f.KillOnly {
+		return nil
+	}
+	f.Opening, f.Reverse = false, nil
+	var ways []Verdict
+	prof, _ := e.cfg.ProfileAt(f.At)
+	for i := range e.pols {
+		p := &e.pols[i]
+		if !p.runs(prof) {
+			continue
+		}
+		var buf [4]*dest
+		dests, plain := p.dests(f.App, buf[:0])
+		if len(dests) == 0 {
+			continue
+		}
+		pl := e.cfg.PlaceOf(p.p, f.At)
+		if f.KillOnly && !p.keeps(pl) {
+			continue
+		}
+		if p.leak(f, pl.Action == config.ActionTunnel || pl.Action == config.ActionVia) != "" {
+			break
+		}
+		_, what, _ := p.takes(dests, plain, f)
+		if what == foundDrop || what == foundRoute {
+			break
+		}
+		if what == foundNone && pl.Action == config.ActionTunnel && slices.ContainsFunc(dests, func(d *dest) bool { return d.steps.reverse }) {
+			ways = append(ways, e.verdict(p, f, pl, ""))
+		}
+	}
+	return ways
 }
 
 // chooser is the policy whose own choice about rule counts for the

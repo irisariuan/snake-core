@@ -375,6 +375,7 @@ type steps struct {
 	// found by the name and its parents, the rest is gone through.
 	whole, sub map[string][]int
 	slow       []slowStep
+	reverse    bool // a rule has matchreversedns=1
 }
 
 // slowStep is an if: or route: rule (pat nil), or what of a drop[...]:
@@ -389,6 +390,7 @@ func newSteps(list []match.Step) steps {
 	for i, st := range list {
 		t.rules[st.Raw()] = true
 		if st.Drop == nil {
+			t.reverse = t.reverse || st.Route.ReverseDNS()
 			t.slow = append(t.slow, slowStep{at: i})
 			continue
 		}
@@ -522,7 +524,11 @@ func (t *steps) actions(s *Sessions, f Flow, list []match.Step) (acts []action) 
 		a := action{rule: st.Raw()}
 		if st.Route != nil {
 			cond := st.Route.If == nil || s.holds(st.Route.If, f.App.Device)
-			b := st.Route.Pick(cond, f.Names...)
+			pick := st.Route.Pick
+			if f.reverse {
+				pick = st.Route.PickReverse
+			}
+			b := pick(cond, f.Names...)
 			if b == nil {
 				continue
 			}

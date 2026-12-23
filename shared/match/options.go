@@ -39,6 +39,12 @@ import (
 // connections are blocked. It does not go with the session options (ttl,
 // onlookup, share, set): a drop session starts with the answer to a lookup.
 //
+// matchreversedns=1 (route: rules and route actions only) also matches a
+// connection to an address no name is known for by the address's reverse DNS
+// name (package rdns). Only the action's own names count for it, not those
+// after if:. It does not go with onlookup=1, set=0 and set=toggle, which act
+// on a device's own lookup.
+//
 // Options are separated by ";" or ",".
 
 // Opts are a session's options.
@@ -55,6 +61,9 @@ type Opts struct {
 	Type string `json:"type,omitempty"`
 	// BlockDNS (drop only): the name is not looked up either.
 	BlockDNS bool `json:"blockdns,omitempty"`
+	// ReverseDNS (route only): an address without a known name is matched
+	// by its reverse DNS name.
+	ReverseDNS bool `json:"matchreversedns,omitempty"`
 }
 
 // type= values: what a device sees of a blocked connection.
@@ -105,7 +114,7 @@ func (o Opts) SetMode() string {
 const ShareGlobal = "global"
 
 // IsZero reports whether no option is set.
-func (o Opts) IsZero() bool { return o.Plain() && o.Type == "" && !o.BlockDNS }
+func (o Opts) IsZero() bool { return o.Plain() && o.Type == "" && !o.BlockDNS && !o.ReverseDNS }
 
 // Plain reports whether no session option is set (type= and blockdns= aside): a drop:
 // rule with such options is not a drop session, it blocks for every
@@ -135,6 +144,9 @@ func (o Opts) String() string {
 	}
 	if o.BlockDNS {
 		parts = append(parts, "blockdns=1")
+	}
+	if o.ReverseDNS {
+		parts = append(parts, "matchreversedns=1")
 	}
 	return strings.Join(parts, ";")
 }
@@ -237,8 +249,17 @@ func parseOpts(text string) (Opts, error) {
 			default:
 				return o, fmt.Errorf("blockdns must be 0 or 1, not %q", v)
 			}
+		case "matchreversedns":
+			switch strings.ToLower(v) {
+			case "1", "true", "yes", "on":
+				o.ReverseDNS = true
+			case "0", "false", "no", "off":
+				o.ReverseDNS = false
+			default:
+				return o, fmt.Errorf("matchreversedns must be 0 or 1, not %q", v)
+			}
 		default:
-			return o, fmt.Errorf("unknown option %q (ttl, onlookup, share, set, type, blockdns)", k)
+			return o, fmt.Errorf("unknown option %q (ttl, onlookup, share, set, type, blockdns, matchreversedns)", k)
 		}
 	}
 	if o.Set != "" && !o.Permanent() {
@@ -249,6 +270,9 @@ func parseOpts(text string) (Opts, error) {
 	}
 	if o.BlockDNS && !o.Plain() {
 		return o, fmt.Errorf("blockdns=1 does not go with ttl, onlookup, share or set: those start with the answer to a lookup")
+	}
+	if o.ReverseDNS && (o.OnLookup || o.Set != "" && o.Set != SetOn) {
+		return o, fmt.Errorf("matchreversedns=1 does not go with onlookup=1, set=0 or set=toggle: those act when a device looks a name up")
 	}
 	return o, nil
 }
