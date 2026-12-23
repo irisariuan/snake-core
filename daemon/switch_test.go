@@ -1,16 +1,23 @@
 package daemon
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/irisariuan/snake-core/config"
+	"github.com/irisariuan/snake-core/control"
+	"github.com/irisariuan/snake-core/decide"
 	"github.com/irisariuan/snake-core/platform"
 )
 
@@ -112,5 +119,149 @@ func TestSwitchRestart(t *testing.T) {
 	case <-sw.Restarts():
 	default:
 		t.Fatal("restart not reported")
+	}
+}
+
+// closedSys counts how often it is closed.
+type closedSys struct {
+	*watchSys
+	closed *int
+}
+
+func (s closedSys) Close() error { *s.closed++; return s.watchSys.Close() }
+
+// Settings that the helper fails with leave it stopped, with its API, so that
+// an app can change them; it does not end and start again over and over.
+func TestSwitchStartsWithAMistake(t *testing.T) {
+	path := saveConfig(t)
+	defer func(f func(*config.Config, decide.ASNPrefixes), g func(*config.Config, decide.ASNPrefixes) *decide.Engine) {
+		compileAll, compile = f, g
+	}(compileAll, compile)
+	all, one := compileAll, compile
+	for _, what := range []string{"reading the settings", "using them"} {
+		if what == "using them" {
+			compileAll = all
+			compile = func(*config.Config, decide.ASNPrefixes) *decide.Engine { panic("a mistake") }
+		} else {
+			compileAll = func(*config.Config, decide.ASNPrefixes) { panic("a mistake") }
+		}
+		opened, closed := 0, 0
+		sw, err := NewSwitch(path, func() (platform.System, error) {
+			opened++
+			return closedSys{newWatchSys(), &closed}, nil
+		}, t.Logf)
+		if err != nil || sw.Running() || opened != 1 || closed != 1 {
+			t.Fatalf("%s: err %v, running %v, opened %d, closed %d", what, err, sw.Running(), opened, closed)
+		}
+		get := func() (st Status) {
+			w := httptest.NewRecorder()
+			sw.Handler().ServeHTTP(w, httptest.NewRequest("GET", "/v1/status", nil))
+			if err := json.Unmarshal(w.Body.Bytes(), &st); err != nil {
+				t.Fatal(err)
+			}
+			return st
+		}
+		if st := get(); !st.Stopped || len(st.Unsupported) != 1 || !strings.Contains(st.Unsupported[0], ErrMistake.Error()) {
+			t.Errorf("%s: status %+v", what, st)
+		}
+		if _, err := os.Stat(filepath.Join(filepath.Dir(path), "stopped")); err == nil {
+			t.Error("the helper stays stopped after an update that corrects it")
+		}
+		compileAll, compile = all, one
+		if err := sw.Start(); err != nil || !sw.Running() || len(get().Unsupported) != 0 {
+			t.Errorf("%s: start with other settings: %v", what, err)
+		}
+		sw.Close()
+	}
+}
+
+// A mistake of the moment does not leave routing off.
+func TestSwitchStartsAgain(t *testing.T) {
+	path := saveConfig(t)
+	defer func(f func(*config.Config, decide.ASNPrefixes), w time.Duration) { compileAll, switchRetry = f, w }(compileAll, switchRetry)
+	switchRetry = 20 * time.Millisecond
+	var tries atomic.Int32
+	all := compileAll
+	compileAll = func(c *config.Config, a decide.ASNPrefixes) {
+		if tries.Add(1) < 3 {
+			panic("a mistake")
+		}
+		all(c, a)
+	}
+	var opened atomic.Int32
+	sw, err := NewSwitch(path, func() (platform.System, error) { opened.Add(1); return newWatchSys(), nil }, t.Logf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sw.Close()
+	for end := time.Now().Add(5 * time.Second); !sw.Running(); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal("routing stays off")
+		}
+	}
+	if n := opened.Load(); n != 2 {
+		t.Errorf("the interface was opened %d times", n)
+	}
+}
+
+// Neither does an ordinary error of a start by hand meanwhile, and other
+// settings are tried at once.
+func TestSwitchStartsAgainAfterAnotherError(t *testing.T) {
+	path := saveConfig(t)
+	defer func(f func(*config.Config, decide.ASNPrefixes), w time.Duration) { compileAll, switchRetry = f, w }(compileAll, switchRetry)
+	switchRetry = time.Hour
+	all := compileAll
+	compileAll = func(*config.Config, decide.ASNPrefixes) { panic("a mistake") }
+	busy := false
+	sw, err := NewSwitch(path, func() (platform.System, error) {
+		if busy {
+			return nil, errors.New("interface busy")
+		}
+		return newWatchSys(), nil
+	}, t.Logf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sw.Close()
+	compileAll, busy = all, true
+	if err := sw.Start(); err == nil {
+		t.Fatal("started")
+	}
+	busy = false
+	body, _ := json.Marshal(config.Default())
+	w := httptest.NewRecorder()
+	sw.Handler().ServeHTTP(w, httptest.NewRequest("PUT", "/v1/config", bytes.NewReader(body)))
+	if w.Code != 200 || !strings.Contains(w.Body.String(), "interface busy") {
+		t.Errorf("%d %s", w.Code, w.Body)
+	}
+	for end := time.Now().Add(5 * time.Second); !sw.Running(); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal("routing stays off")
+		}
+	}
+}
+
+// A start that panics late leaves no listener behind, which nobody could
+// close any more.
+func TestStartThatPanicsLateClosesItsListeners(t *testing.T) {
+	path := saveConfig(t)
+	addr := freeTCP(t)
+	c := control.Config{On: true, Port: int(netip.MustParseAddrPort(addr).Port())}
+	if err := c.Fill("test"); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Save(control.Path(path)); err != nil {
+		t.Fatal(err)
+	}
+	defer func(f func(string) (*config.Server, error)) { loadServer = f }(loadServer)
+	loadServer = func(string) (*config.Server, error) { panic("a mistake") }
+	sw, err := NewSwitch(path, func() (platform.System, error) { return newWatchSys(), nil }, t.Logf)
+	if err != nil || sw.Running() {
+		t.Fatal(err, sw.Running())
+	}
+	defer sw.Close()
+	if c, err := net.Dial("tcp", addr); err == nil {
+		c.Close()
+		t.Error("the port for other computers is still open")
 	}
 }

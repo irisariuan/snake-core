@@ -190,8 +190,15 @@ func StartLog(path string, sys platform.System, log *Log) (*Daemon, error) {
 	if ps, ok := sys.(platform.PacketSource); ok {
 		ps.SetPackets(d.cap.Inject)
 	}
+	started := false
+	defer func() {
+		if !started { // a panic, which the caller may recover from
+			d.Close()
+		}
+	}()
 	d.startControl()
 	d.startServer()
+	started = true
 	go func() {
 		defer d.applying.Unlock()
 		d.openTunnels(cfg, ids)
