@@ -36,7 +36,9 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strconv"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 )
@@ -156,11 +158,14 @@ type Request struct {
 	Device string `json:"device"` // its public key, base64
 	Name   string `json:"name"`   // for the router's owner
 	Nonce  string `json:"nonce"`  // random, base64
-	Box    string `json:"box"`    // X25519 key for the answer, base64
-	Rev    string `json:"rev,omitempty"`
-	Turn   string `json:"turn,omitempty"` // Answer.Turn that Edit is for
-	Edit   string `json:"edit,omitempty"` // an Edit, sealed to Turn, base64
-	Sig    string `json:"sig"`
+	// Seq grows with every request of the device, so the router takes none
+	// twice.
+	Seq  int64  `json:"seq"`
+	Box  string `json:"box"` // X25519 key for the answer, base64
+	Rev  string `json:"rev,omitempty"`
+	Turn string `json:"turn,omitempty"` // Answer.Turn that Edit is for
+	Edit string `json:"edit,omitempty"` // an Edit, sealed to Turn, base64
+	Sig  string `json:"sig"`
 }
 
 // Reply is the router's answer to a Request, signed whatever it says.
@@ -194,7 +199,7 @@ func message(parts ...string) []byte {
 }
 
 func (r Request) message(router string) []byte {
-	return message(requestWord, router, r.Device, r.Name, r.Nonce, r.Box, r.Rev, r.Turn, r.Edit)
+	return message(requestWord, router, r.Device, r.Name, r.Nonce, strconv.FormatInt(r.Seq, 10), r.Box, r.Rev, r.Turn, r.Edit)
 }
 
 func replyMessage(r Request, a Reply) []byte {
@@ -239,10 +244,10 @@ func publicKey(s string) (ed25519.PublicKey, error) {
 }
 
 // Ask makes a request to the router with the public key router (base64).
-// rev is what the device has. edit (nil: none) is sealed to turn, from the
+// last is the Seq of the device's request before; rev is what it has. edit (nil: none) is sealed to turn, from the
 // answer before. The returned function checks the router's reply and opens
 // it: the Answer is nil when the state is not OK.
-func Ask(device ed25519.PrivateKey, router, name, rev, turn string, edit *Edit) (Request, func(Reply) (*Answer, error), error) {
+func Ask(device ed25519.PrivateKey, router, name string, last int64, rev, turn string, edit *Edit) (Request, func(Reply) (*Answer, error), error) {
 	box, err := ecdh.X25519().GenerateKey(rand.Reader)
 	if err != nil {
 		return Request{}, nil, err
@@ -250,7 +255,7 @@ func Ask(device ed25519.PrivateKey, router, name, rev, turn string, edit *Edit) 
 	nonce := make([]byte, 24)
 	rand.Read(nonce)
 	r := Request{Device: b64.EncodeToString(device.Public().(ed25519.PublicKey)), Name: CleanName(name),
-		Nonce: b64.EncodeToString(nonce), Box: b64.EncodeToString(box.PublicKey().Bytes()), Rev: rev}
+		Nonce: b64.EncodeToString(nonce), Seq: max(time.Now().UnixMilli(), last+1), Box: b64.EncodeToString(box.PublicKey().Bytes()), Rev: rev}
 	if edit != nil {
 		if turn == "" {
 			return Request{}, nil, errors.New("this device may not change the router's policies")
@@ -303,10 +308,9 @@ const keyLen = 44
 // Verify checks that a request was made for the router with this public key
 // (base64), by the device it names, and that its parts, but for Edit, are
 // short and fit to keep and show. A request that was recorded passes again:
-// it tells whoever sends it nothing, as the answer is sealed to the device,
-// but it must not use up the device's Turn.
+// the router also checks its Seq.
 func (r Request) Verify(router string) error {
-	if r.Name != CleanName(r.Name) || len(r.Rev) > 64 || len(r.Box) != keyLen || len(r.Turn) > keyLen || len(r.Nonce) > 88 || len(r.Sig) > 88 {
+	if r.Name != CleanName(r.Name) || len(r.Rev) > 64 || len(r.Box) != keyLen || len(r.Turn) > keyLen || len(r.Nonce) > 88 || len(r.Sig) > 88 || r.Seq <= 0 {
 		return errors.New("the request is not made as it should be")
 	}
 	key, err := publicKey(r.Device)
