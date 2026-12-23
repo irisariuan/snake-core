@@ -50,8 +50,8 @@ func TestMissing(t *testing.T) {
 
 	c = base()
 	c.Policies[1].UID = "a"
-	if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "used twice") {
-		t.Errorf("one uid on two policies: %v", err)
+	if err := c.Validate(); err != nil || c.Policies[0].UID != "a" || c.Policies[1].UID != "" {
+		t.Errorf("one uid on two policies: %v, %+v", err, c.Policies)
 	}
 	c = base()
 	c.Policies[0].Missing = []Missing{{Kind: "app"}}
@@ -60,8 +60,8 @@ func TestMissing(t *testing.T) {
 	}
 	c = base()
 	c.Profiles = []Profile{{ID: 1, Name: "A", UID: "x"}, {ID: 2, Name: "B", UID: "x"}}
-	if err := c.Validate(); err == nil {
-		t.Error("one uid on two profiles")
+	if err := c.Validate(); err != nil || c.Profiles[0].UID != "x" || c.Profiles[1].UID != "" {
+		t.Errorf("one uid on two profiles: %v, %+v", err, c.Profiles)
 	}
 	// A router that is not saved here, and no tunnel at all: refused traffic,
 	// not a configuration that cannot be saved.

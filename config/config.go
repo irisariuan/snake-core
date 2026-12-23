@@ -1232,8 +1232,9 @@ func (c *Config) Validate() error {
 			return fmt.Errorf("%s: id %d is used twice", where, own.ID)
 		}
 		pids[own.ID] = true
-		if own.UID != "" && uids[own.UID] {
-			return fmt.Errorf("%s: uid %q is used twice", where, own.UID)
+		// A copy made by an app that does not know uids is a new policy.
+		if uids[own.UID] {
+			c.Policies[i].UID = ""
 		}
 		uids[own.UID] = true
 		if own.Folder != "" && !folders[own.Folder] {

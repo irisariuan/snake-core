@@ -136,8 +136,8 @@ func (c *Config) validateProfiles() error {
 			return fmt.Errorf("profile id %d is used twice", p.ID)
 		}
 		ids[p.ID] = true
-		if p.UID != "" && uids[p.UID] {
-			return fmt.Errorf("profile %q: uid %q is used twice", p.Name, p.UID)
+		if uids[p.UID] {
+			p.UID = ""
 		}
 		uids[p.UID] = true
 		if p.Name == "" {
