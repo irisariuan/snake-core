@@ -15,7 +15,8 @@ import (
 
 // Ask sends a DNS query ("udp" or "tcp") the way the intercepted
 // connection's own lookup of the site goes, and returns the answer; nil:
-// there was none.
+// there was none. It is asked over TCP only when the answer over UDP was
+// cut short: where UDP may fail and TCP work, it has to try both by itself.
 type Ask func(ctx context.Context, network string, q []byte) []byte
 
 const (

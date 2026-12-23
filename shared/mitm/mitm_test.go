@@ -243,7 +243,7 @@ func TestRelays(t *testing.T) {
 					(&HTTP{App: app, Site: up, Proto: proto, Host: "site.test", Blocked: "no", Talks: func() { talks++ },
 						Exchange: func() Exchange { return blockPath("/blocked") }}).Relay()
 				} else {
-					Relay(app, up, func() { talks++ })
+					Relay(app, up, nil)
 				}
 			})
 			get := func(path string) (int, string, error) {

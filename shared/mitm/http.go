@@ -30,7 +30,7 @@ import (
 // HTTP/1.1) is relayed as bytes after the handshake. The proxy does not
 // offer WebSocket over HTTP/2, so browsers open it over HTTP/1.1.
 type HTTP struct {
-	App, Site *tls.Conn // Site's TLS runs on a Watched
+	App, Site *tls.Conn // Site's TLS is to run on a Watched, see Watch
 	Proto     string    // "h2" or "http/1.1"
 	Host      string
 	// Exchange begins one request and its answer.
