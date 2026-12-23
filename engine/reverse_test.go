@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"context"
 	"net"
 	"net/netip"
 	"slices"
@@ -256,7 +257,7 @@ func TestReverseDNSEncrypted(t *testing.T) {
 func TestReverseDNSCallGoesOn(t *testing.T) {
 	on := true
 	site := sitePolicy(siteRule)
-	site.ID, site.Tunnels = 2, []string{"nyc"}
+	site.ID, site.Tunnels, site.Leak.DNSServer = 2, []string{"nyc"}, "192.0.2.54"
 	r := reverseRig(t, []config.Policy{
 		{ID: 1, Name: "Video", Enabled: true, Tunnels: []string{"tokyo"}, Domains: []string{"video.example"}, Leak: config.Leak{WebRTC: &on}},
 		site,
@@ -270,7 +271,9 @@ func TestReverseDNSCallGoesOn(t *testing.T) {
 	if got.As != 1 || len(r.questions()) > 0 {
 		t.Errorf("%+v, asked %q", got, r.questions())
 	}
-	r.e.withReverse(f)
+	if f := r.e.withReverse(f); len(f.Reverse) == 0 {
+		t.Error("no name found")
+	}
 	if got, _, over = r.e.callAs(f, src, nil); got.As != 1 || got.Reverse != nil {
 		t.Errorf("once the name is known: %+v", got)
 	}
@@ -285,17 +288,32 @@ func TestReverseDNSSniffed(t *testing.T) {
 	// Without IPv6 here, one whose name may put it into a tunnel is not
 	// refused unseen.
 	a := netip.MustParseAddrPort("[2001:4860::30]:443")
+	r.e.reverse.Names(t.Context(), a.Addr(), func(string) bool { return false }, func(context.Context) (rdns.Found, error) {
+		return rdns.Found{Names: []string{"host.site.example"}}, nil
+	})
+	r.e.tunnels["tokyo"].(*fakeTunnel).v6 = true
 	r.e.sniffed.failed(config.App{}, netip.MustParseAddr("2001:4860::99"), Record{Via: "direct"}, syscall.ENETUNREACH)
 	answered := false
 	r.e.sniffTCP(config.App{}, a, func() (net.Conn, error) { answered = true; return nil, net.ErrClosed }, func() {})
 	if !answered {
 		t.Error("refused")
 	}
-	r.setSite(t, sitePolicy("route:**.site.example"))
-	r.e.sniffed.failed(config.App{}, netip.MustParseAddr("2001:4860::99"), Record{Via: "direct"}, syscall.ENETUNREACH)
-	answered = false
-	r.e.sniffTCP(config.App{}, a, func() (net.Conn, error) { answered = true; return nil, net.ErrClosed }, func() {})
-	if answered {
-		t.Error("answered without the option")
+	// Its lookup found nothing, there is nobody to ask, or no rule has the
+	// option: refused, so that the program takes IPv4.
+	refuses := func(what string) {
+		t.Helper()
+		r.e.sniffed.failed(config.App{}, netip.MustParseAddr("2001:4860::99"), Record{Via: "direct"}, syscall.ENETUNREACH)
+		answered = false
+		r.e.sniffTCP(config.App{}, a, func() (net.Conn, error) { answered = true; return nil, net.ErrClosed }, func() {})
+		if answered {
+			t.Error("answered:", what)
+		}
 	}
+	a = netip.MustParseAddrPort("[2001:4860::31]:443")
+	refuses("no name")
+	r.setSite(t, sitePolicy("route:**.site.example"))
+	refuses("no option")
+	r.setSite(t, sitePolicy(siteRule))
+	delete(r.e.tunnels, "tokyo")
+	refuses("no tunnel")
 }

@@ -92,7 +92,7 @@ func TestLookup(t *testing.T) {
 			}
 			z := &zone{m: tc.zone}
 			got, err := Lookup(t.Context(), netip.MustParseAddr(tc.addr), z.ask, never)
-			if !slices.Equal(got, tc.want) || (err != nil) != tc.err {
+			if !slices.Equal(got.Names, tc.want) || (err != nil) != tc.err {
 				t.Errorf("%v %v, want %v (asked %v)", got, err, tc.want, z.asked)
 			}
 		})
@@ -102,7 +102,7 @@ func TestLookup(t *testing.T) {
 func TestLookupSkipsNames(t *testing.T) {
 	z := &zone{m: map[string][]string{"10.113.0.203.in-addr.arpa. PTR": {"ads.example."}, "ads.example. A": {"203.0.113.10"}}}
 	got, err := Lookup(t.Context(), netip.MustParseAddr("203.0.113.10"), z.ask, func(n string) bool { return n == "ads.example" })
-	if len(got) != 0 || err != errSkipped || len(z.asked) != 1 {
+	if len(got.Names) != 0 || err != nil || !slices.Equal(got.Skipped, []string{"ads.example"}) || len(z.asked) != 1 {
 		t.Errorf("%v %v, asked %v", got, err, z.asked)
 	}
 }
@@ -111,7 +111,7 @@ func TestLookupAsksAgain(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		z := &zone{m: map[string][]string{"10.113.0.203.in-addr.arpa. PTR": {"LOST", "a.example."}, "a.example. A": {"203.0.113.10"}}}
 		got, err := Lookup(t.Context(), netip.MustParseAddr("203.0.113.10"), z.ask, never)
-		if !slices.Equal(got, []string{"a.example"}) || err != nil {
+		if !slices.Equal(got.Names, []string{"a.example"}) || err != nil {
 			t.Errorf("%v %v", got, err)
 		}
 	})
@@ -123,15 +123,15 @@ func TestCache(t *testing.T) {
 		a := netip.MustParseAddr("203.0.113.10")
 		var n atomic.Int32
 		names, fail := []string{"a.example"}, error(nil)
-		look := func(ctx context.Context) ([]string, error) {
+		look := func(ctx context.Context) (Found, error) {
 			n.Add(1)
 			time.Sleep(3 * time.Second)
-			return names, fail
+			return Found{Names: names}, fail
 		}
 		get := func() []string {
 			ctx, cancel := context.WithTimeout(t.Context(), Wait)
 			defer cancel()
-			return c.Names(ctx, a, look)
+			return c.Names(ctx, a, never, look)
 		}
 		// Two at once ask once; the wait ends before the answer is there.
 		var wg sync.WaitGroup
@@ -181,10 +181,10 @@ func TestCacheLimits(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		cancel()
 		for i := range 100 {
-			c.Names(ctx, addr(i), func(ctx context.Context) ([]string, error) {
+			c.Names(ctx, addr(i), never, func(ctx context.Context) (Found, error) {
 				n.Add(1)
 				<-ctx.Done()
-				return nil, ctx.Err()
+				return Found{}, ctx.Err()
 			})
 		}
 		synctest.Wait()
@@ -197,9 +197,9 @@ func TestCacheLimits(t *testing.T) {
 		if len(c.running) > 0 || len(c.turns) > 0 {
 			t.Errorf("%d lookups do not end", len(c.running))
 		}
-		c.keep(addr(1), []string{"a.example"}, nil)
+		c.keep(addr(1), Found{Names: []string{"a.example"}}, nil)
 		for i := range maxAddrs {
-			c.keep(addr(1000+i), nil, nil)
+			c.keep(addr(1000+i), Found{}, nil)
 		}
 		if len(c.m) > maxAddrs || c.Known(addr(1)) == nil {
 			t.Errorf("%d addresses, %v", len(c.m), c.Known(addr(1)))
@@ -231,9 +231,9 @@ func TestCacheTurns(t *testing.T) {
 			go func() {
 				ctx, cancel := context.WithTimeout(t.Context(), Wait)
 				defer cancel()
-				if c.Names(ctx, netip.AddrFrom4([4]byte{203, 0, 113, byte(i)}), func(context.Context) ([]string, error) {
+				if c.Names(ctx, netip.AddrFrom4([4]byte{203, 0, 113, byte(i)}), never, func(context.Context) (Found, error) {
 					time.Sleep(100 * time.Millisecond)
-					return []string{"a.example"}, nil
+					return Found{Names: []string{"a.example"}}, nil
 				}) != nil {
 					found.Add(1)
 				}
@@ -247,15 +247,24 @@ func TestCacheTurns(t *testing.T) {
 	})
 }
 
-// That a name was not to be looked up is not remembered as no name.
+// A name one may not look up is looked up for the next who may, and until
+// then nobody is asked again.
 func TestCacheSkipped(t *testing.T) {
 	var c Cache
 	a := netip.MustParseAddr("203.0.113.1")
-	for _, err := range []error{errSkipped, ErrNoWay} {
-		c.Names(t.Context(), a, func(context.Context) ([]string, error) { return nil, err })
-		if got := c.Names(t.Context(), a, func(context.Context) ([]string, error) { return []string{"a.example"}, nil }); len(got) != 1 {
-			t.Errorf("after %v: %v", err, got)
+	z := &zone{m: map[string][]string{"1.113.0.203.in-addr.arpa. PTR": {"ads.example.", "b.example."}, "ads.example. A": {"203.0.113.1"}, "b.example. A": {"203.0.113.1"}}}
+	get := func(skip func(string) bool) []string {
+		return c.Names(t.Context(), a, skip, func(ctx context.Context) (Found, error) { return Lookup(ctx, a, z.ask, skip) })
+	}
+	noAds := func(n string) bool { return n == "ads.example" }
+	for range 3 {
+		if got := get(noAds); !slices.Equal(got, []string{"b.example"}) || len(z.asked) != 2 {
+			t.Fatalf("%v, asked %v", got, z.asked)
 		}
-		c = Cache{}
+	}
+	for range 2 {
+		if got := get(never); !slices.Equal(got, []string{"ads.example", "b.example"}) || len(z.asked) != 5 {
+			t.Fatalf("%v, asked %v", got, z.asked)
+		}
 	}
 }

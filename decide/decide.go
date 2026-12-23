@@ -57,6 +57,9 @@ type Flow struct {
 	pastDrops bool
 	// reverse: Names are those of Reverse.
 	reverse bool
+	// leftOut are the names of Reverse when an exclusion has one: what a
+	// rule decided by them before no longer counts.
+	leftOut []string
 }
 
 // Verdict is where a flow goes.
@@ -447,6 +450,9 @@ func matchDests(policy int, ds []*dest, f Flow) (rule string, what found, drop s
 		}
 		res = append(res, r)
 	}
+	if len(f.Names) == 0 && len(f.Reverse) > 0 && excludes(ds, f.Reverse) {
+		f.Reverse, f.leftOut = nil, f.Reverse
+	}
 	// What the steps of each say.
 	type said struct {
 		rule string
@@ -462,15 +468,7 @@ func matchDests(policy int, ds []*dest, f Flow) (rule string, what found, drop s
 			if drops || !beforeSteps(res[i]) {
 				x.rule, x.what, x.drop = d.steps.decide(f.Sessions, policy, f, list)
 			}
-			switch byReverse := len(f.Names) == 0 && len(f.Reverse) > 0 && d.steps.reverse; {
-			case !byReverse:
-			case excludes(ds, f.Reverse):
-				// The address may have been taken by its name before the
-				// name was left out.
-				if x.what == foundRoute && d.steps.takesReverse(x.rule) {
-					x = said{}
-				}
-			case x.what == foundNone:
+			if x.what == foundNone && len(f.Names) == 0 && len(f.Reverse) > 0 && d.steps.reverse {
 				g := f
 				g.Names, g.reverse = f.Reverse, true
 				if list := match.ReverseSteps(d.steps.list, g.Names...); len(list) > 0 {

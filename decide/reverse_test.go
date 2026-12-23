@@ -65,6 +65,29 @@ func TestReverseNames(t *testing.T) {
 	}
 }
 
+// An exclusion ends what the reverse name decided, not what a lookup did.
+func TestReverseExcludedLater(t *testing.T) {
+	const rule = "route[matchreversedns=1]:**.x.example"
+	m := newSim(t, rule)
+	raw := func(reverse ...string) string {
+		return m.e.Decide(Flow{Reverse: reverse, Dst: m.addr("www.x.example"), Network: "tcp", Port: 443, Sessions: m.s, Opening: true}).Action
+	}
+	if got := raw("host.x.example"); got != tun {
+		t.Error("before:", got)
+	}
+	m.rules(rule, "!host.x.example")
+	if got := raw("host.x.example"); got != direct {
+		t.Error("left out:", got)
+	}
+	m.try("looked up", "", "www.x.example", tun)
+	if got := raw(); got != tun {
+		t.Error("looked up, no name now:", got)
+	}
+	if got := raw("host.x.example"); got != tun {
+		t.Error("looked up, with the reverse name:", got)
+	}
+}
+
 func TestReverseWays(t *testing.T) {
 	const rule = "route[matchreversedns=1]:x.example"
 	c := config.Default()

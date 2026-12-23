@@ -49,7 +49,7 @@ func (e *Engine) withReverse(f decide.Flow) decide.Flow {
 		return f
 	}
 	g := f
-	f.Reverse = e.reverse.Names(ctx, f.Dst, func(ctx context.Context) ([]string, error) { return e.lookupReverse(ctx, g) })
+	f.Reverse = e.reverse.Names(ctx, f.Dst, e.refusesName(g), func(ctx context.Context) (rdns.Found, error) { return e.lookupReverse(ctx, g) })
 	return f
 }
 
@@ -66,17 +66,23 @@ func (e *Engine) reverseWays(f *decide.Flow) []decide.Verdict {
 	return e.dec.ReverseWays(*f)
 }
 
-// lookupReverse asks for the names of f's address through the first of its
-// policies' tunnels that gets an answer. While a policy with encrypted DNS
-// has a tunnel, the question does not go out in the open for another one:
-// whoever keeps the encrypted server from answering would get to read it.
-func (e *Engine) lookupReverse(ctx context.Context, f decide.Flow) ([]string, error) {
-	skip := func(name string) bool {
+// refusesName says which names are not to be looked up for f (blockdns=1).
+func (e *Engine) refusesName(f decide.Flow) func(name string) bool {
+	return func(name string) bool {
 		e.mu.RLock()
 		defer e.mu.RUnlock()
 		_, no := e.dec.RefusesLookup(decide.Flow{App: f.App, Names: []string{name}, At: e.at, Sessions: e.sessions, KillOnly: f.KillOnly})
 		return no
 	}
+}
+
+// lookupReverse asks for the names of f's address through the first of its
+// policies' tunnels that gets an answer, in the order of the policies. After
+// one with encrypted DNS that has a tunnel, the question does not go out in
+// the open for another: whoever keeps the encrypted server from answering
+// would get to read it.
+func (e *Engine) lookupReverse(ctx context.Context, f decide.Flow) (rdns.Found, error) {
+	skip := e.refusesName(f)
 	for {
 		e.mu.RLock()
 		ch := e.setCh
@@ -98,23 +104,23 @@ func (e *Engine) lookupReverse(ctx context.Context, f decide.Flow) ([]string, er
 				if ask == nil {
 					continue
 				}
-				names, err := rdns.Lookup(ctx, f.Dst, ask, skip)
+				found, err := rdns.Lookup(ctx, f.Dst, ask, skip)
 				if err == nil {
-					return names, nil
+					return found, nil
 				}
 				failed = err
 			}
 		}
 		switch {
 		case failed != nil:
-			return nil, failed
+			return rdns.Found{}, failed
 		case !held:
-			return nil, rdns.ErrNoWay
+			return rdns.Found{}, rdns.ErrNoWay
 		}
 		select { // a tunnel is on its way
 		case <-ch:
 		case <-ctx.Done():
-			return nil, rdns.ErrNoWay
+			return rdns.Found{}, rdns.ErrNoWay
 		}
 	}
 }

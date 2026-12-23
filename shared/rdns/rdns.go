@@ -60,32 +60,35 @@ func Public(a netip.Addr) bool {
 	return a.IsGlobalUnicast() && !a.IsPrivate() && !shared.Contains(a)
 }
 
-// errSkipped: a name that must not be looked up was all there is. That
-// depends on who asks and when, so it says nothing about the address.
-var errSkipped = errors.New("a name is not to be looked up")
+// Found is what a lookup says of an address.
+type Found struct {
+	// Names are those that lead back to it.
+	Names []string
+	// Skipped are names that must not be looked up. That depends on who
+	// asks and when, so another may have to look again.
+	Skipped []string
+}
 
 // Lookup returns the names of an address that lead back to it. Names that
-// skip reports are not looked up. Without an error and without names, the
-// address has none.
-func Lookup(ctx context.Context, a netip.Addr, ask Ask, skip func(name string) bool) ([]string, error) {
+// skip reports are not looked up.
+func Lookup(ctx context.Context, a netip.Addr, ask Ask, skip func(name string) bool) (found Found, _ error) {
 	a = a.Unmap()
 	m, err := exchange(ctx, ask, arpa(a), dnsmessage.TypePTR)
 	if err != nil {
-		return nil, err
+		return found, err
 	}
 	var names []string
-	skipped := false
 	for _, r := range m.Answers {
 		p, ok := r.Body.(*dnsmessage.PTRResource)
 		if !ok {
 			continue
 		}
 		n := strings.ToLower(strings.TrimSuffix(p.PTR.String(), "."))
-		if len(names) >= maxNames || !validName(n) || slices.Contains(names, n) {
+		if len(names)+len(found.Skipped) >= maxNames || !validName(n) || slices.Contains(names, n) || slices.Contains(found.Skipped, n) {
 			continue
 		}
 		if skip(n) {
-			skipped = true
+			found.Skipped = append(found.Skipped, n)
 			continue
 		}
 		names = append(names, n)
@@ -97,19 +100,17 @@ func Lookup(ctx context.Context, a netip.Addr, ask Ask, skip func(name string) b
 		wg.Go(func() { ok[i], errs[i] = leadsTo(ctx, ask, n, a) })
 	}
 	wg.Wait()
-	var out []string
 	for i, n := range names {
 		if ok[i] {
-			out = append(out, n)
+			found.Names = append(found.Names, n)
 		}
 	}
-	if out == nil {
-		if err := errors.Join(errs...); err != nil || !skipped {
-			return nil, err
+	if found.Names == nil {
+		if err := errors.Join(errs...); err != nil {
+			return Found{}, err
 		}
-		return nil, errSkipped
 	}
-	return out, nil
+	return found, nil
 }
 
 // leadsTo reports whether name has the address a.

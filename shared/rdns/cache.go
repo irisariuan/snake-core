@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/netip"
+	"slices"
 	"sync"
 	"time"
 )
@@ -31,7 +32,7 @@ type Cache struct {
 }
 
 type entry struct {
-	names []string
+	Found
 	until time.Time
 }
 
@@ -39,26 +40,34 @@ type entry struct {
 func (c *Cache) Known(a netip.Addr) []string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.m[a.Unmap()].names
+	return c.m[a.Unmap()].Names
 }
 
 // Names returns the names of an address. What is not known, or is old, is
 // looked up; ctx bounds only the wait for it. When that takes too long or
 // fails, or too many lookups wait, it is the names found before, if any: a
 // connection that is opened again does not leave its tunnel because a
-// resolver is slow.
-func (c *Cache) Names(ctx context.Context, a netip.Addr, lookup func(context.Context) ([]string, error)) []string {
+// resolver is slow. skip is as for Lookup: names left out before that it does
+// not report are looked up now.
+func (c *Cache) Names(ctx context.Context, a netip.Addr, skip func(name string) bool, lookup func(context.Context) (Found, error)) []string {
 	a = a.Unmap()
 	c.mu.Lock()
-	if e, ok := c.m[a]; ok && time.Now().Before(e.until) {
+	e, ok := c.m[a]
+	c.mu.Unlock()
+	// skip is called without the lock: it may wait for others.
+	if ok && time.Now().Before(e.until) && !slices.ContainsFunc(e.Skipped, func(n string) bool { return !skip(n) }) {
+		return e.Names
+	}
+	c.mu.Lock()
+	if now := c.m[a]; !now.until.Equal(e.until) { // found meanwhile
 		c.mu.Unlock()
-		return e.names
+		return now.Names
 	}
 	done := c.running[a]
 	if done == nil {
 		if len(c.running) >= maxRunning+maxWaiting {
 			defer c.mu.Unlock()
-			return c.m[a].names
+			return c.m[a].Names
 		}
 		if c.running == nil {
 			c.running = map[netip.Addr]chan struct{}{}
@@ -72,13 +81,13 @@ func (c *Cache) Names(ctx context.Context, a netip.Addr, lookup func(context.Con
 			case c.turns <- struct{}{}:
 				defer func() { <-c.turns }()
 			case <-time.After(lookupTime):
-				c.keep(a, nil, ErrNoWay)
+				c.keep(a, Found{}, ErrNoWay)
 				return
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), lookupTime)
 			defer cancel()
-			names, err := lookup(ctx)
-			c.keep(a, names, err)
+			found, err := lookup(ctx)
+			c.keep(a, found, err)
 		}()
 	}
 	c.mu.Unlock()
@@ -90,17 +99,17 @@ func (c *Cache) Names(ctx context.Context, a netip.Addr, lookup func(context.Con
 }
 
 // keep ends the lookup of an address.
-func (c *Cache) keep(a netip.Addr, names []string, err error) {
+func (c *Cache) keep(a netip.Addr, found Found, err error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	delete(c.running, a)
-	if errors.Is(err, ErrNoWay) || errors.Is(err, errSkipped) {
+	if errors.Is(err, ErrNoWay) {
 		return
 	}
 	now := time.Now()
-	e := entry{names, now.Add(foundLife)}
+	e := entry{found, now.Add(foundLife)}
 	if err != nil {
-		e = entry{c.m[a].names, now.Add(failedLife)}
+		e = entry{Found{Names: c.m[a].Names}, now.Add(failedLife)}
 	}
 	if _, had := c.m[a]; !had && len(c.m) >= maxAddrs {
 		c.trim(now)
@@ -116,7 +125,7 @@ func (c *Cache) keep(a netip.Addr, names []string, err error) {
 func (c *Cache) trim(now time.Time) {
 	for _, may := range []func(entry) bool{
 		func(e entry) bool { return now.After(e.until) },
-		func(e entry) bool { return len(e.names) == 0 },
+		func(e entry) bool { return len(e.Names) == 0 },
 		func(entry) bool { return true },
 	} {
 		for a, e := range c.m {

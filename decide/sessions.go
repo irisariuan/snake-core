@@ -441,13 +441,6 @@ func (t *steps) matching(names []string) (list []match.Step, drops bool) {
 	return list, drops
 }
 
-// takesReverse: the rule with this text has matchreversedns=1.
-func (t *steps) takesReverse(rule string) bool {
-	return slices.ContainsFunc(t.list, func(st match.Step) bool {
-		return st.Route != nil && st.Raw() == rule && st.Route.ReverseDNS()
-	})
-}
-
 // blockDNS: a rule has a drop action with blockdns=1.
 func (t *steps) blockDNS() bool {
 	return slices.ContainsFunc(t.list, func(st match.Step) bool { return st.Route != nil && st.Route.BlocksDNS() })
@@ -576,6 +569,9 @@ func (t *steps) locked(s *Sessions, policy int, f Flow, acts []action, list []ma
 			// one shared by another device: that may ask any resolver
 			// it likes, so its answers do not say what an address is.
 			for id, x := range s.m[k] {
+				if slices.Contains(f.leftOut, id.name) {
+					continue
+				}
 				if id.policy == policy && t.rules[x.rule] && (x.by == "" || x.by == device) && s.alive(k, x, now) && (cur[i] == nil || x.at.After(cur[i].at)) {
 					ids[i], cur[i], had[i] = id, &x, true
 				}
