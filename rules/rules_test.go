@@ -356,6 +356,7 @@ func TestDropExpression(t *testing.T) {
 		"x.example\ndrop:or:(\na.example\nb.example\n)":     {1, "expected , or )", ""},
 		"or:(a.example, b.example)":                         {0, "route:or:(", ""},
 		"drop:or:(a.example\nasn:1\n)":                      {1, "above or below", ""},
+		"drop:or:(\na.example\napp[tag=s]:b.com\n)":         {2, "above or below", ""},
 		"drop[share=kids]:or:(\na.example,\nb.example\n)":   {0, "", "share="},
 		"drop:or:(a.example, cidr:192.0.2.0/24, b.example)": {0, "about names", ""},
 	} {

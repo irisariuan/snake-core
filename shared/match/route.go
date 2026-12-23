@@ -630,7 +630,10 @@ func Parens(line string) (depth int) {
 		c := line[k]
 		switch {
 		case inRe:
-			if c == '/' && prev != '\\' {
+			switch c {
+			case '\\':
+				k++ // as the parser: the next character is part of it
+			case '/':
 				inRe = false
 			}
 		case c == '/' && (prev == 0 || strings.ContainsRune("(,: \t", rune(prev))):

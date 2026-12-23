@@ -289,3 +289,34 @@ func TestReadListDropExpression(t *testing.T) {
 		t.Errorf("again: %+v %v", again, err)
 	}
 }
+
+// However a drop: rule over several lines is wrong, its names are not
+// taken for sites to route.
+func TestReadListRefusedDrop(t *testing.T) {
+	const good = "a.example\nb.example\nc.example\nd.example\n"
+	for _, rule := range []string{
+		"drop:or:(ads.example, " + strings.Repeat("y", lineMax) + "\nx.example\n)",
+		"app:(name:x):drop:or:(\nx.example\n)",
+		"drop:drop:or:(\nx.example\n)",
+		"session:drop:or:(\nx.example\n)",
+		"drop:and:(\n~ads,\n!ok.example\nx.example\n)",
+		"drop:or:(\n~ads,\ndrop:y.example,\nx.example\n)",
+		"drop:or:(\n~ads,\n@name z\nx.example\n)",
+		"drop:or(\nx.example\n)",
+		"drop:or :(\nx.example\n)",
+		"drop [ttl=5m]:or:(\nx.example\n)",
+		"!drop:or:(\nx.example\n)",
+		"drop:or:(\nx.example\ny.example",
+	} {
+		r, err := ReadList(good + rule + "\n\ne.example\n")
+		if err != nil || strings.Join(r.List.Domains, " ") != "a.example b.example c.example d.example e.example" || r.LeftOutCount != 1 {
+			t.Errorf("%.60q: %+v %v", rule, r, err)
+		}
+	}
+	for _, line := range []string{"! Drop: (old names", "drop:re:^\\(x", "drop:/a\\\\/"} {
+		r, err := ReadList(good + line + "\ne.example\n")
+		if err != nil || !slices.Contains(r.List.Domains, "e.example") {
+			t.Errorf("%q: %+v %v", line, r, err)
+		}
+	}
+}

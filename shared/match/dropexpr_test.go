@@ -138,8 +138,8 @@ func TestDropExprKeyword(t *testing.T) {
 }
 
 func TestGroupDropExpr(t *testing.T) {
-	got := Lines([]string{"drop:or:(a.example,", "b.example)", "then:c.example", "drop:re:^(x", "drop:(d.example)", "; e"})
-	want := []string{"drop:or:(a.example,\nb.example)", "then:c.example", "drop:re:^(x", "drop:(d.example)", "; e"}
+	got := Lines([]string{"drop:or:(a.example,", "b.example)", "then:c.example", "drop:re:^(x", `drop:or:(/a\\/, x.example)`, "y.example", "! Drop: (old", "drop:(d.example)", "; e"})
+	want := []string{"drop:or:(a.example,\nb.example)", "then:c.example", "drop:re:^(x", `drop:or:(/a\\/, x.example)`, "y.example", "! Drop: (old", "drop:(d.example)", "; e"}
 	if !slices.Equal(got, want) {
 		t.Errorf("%q", got)
 	}

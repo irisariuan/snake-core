@@ -35,10 +35,11 @@ func startsExpr(s string) bool {
 // IsDropExpr reports whether a rule (or its first line) is a drop: rule
 // with an expression, also with a wrong ! in front.
 func IsDropExpr(s string) bool {
-	s = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(s), "!"))
-	_, _, rest, ok := splitCmd(s, "drop")
+	s, neg := strings.CutPrefix(strings.TrimSpace(s), "!")
+	_, _, rest, ok := splitCmd(strings.TrimSpace(s), "drop")
 	rest = strings.TrimSpace(rest)
-	return ok && (startsExpr(rest) || strings.HasPrefix(rest, "("))
+	// "! Drop: (old names" is a comment of an AdBlock list.
+	return ok && (startsExpr(rest) || !neg && strings.HasPrefix(rest, "("))
 }
 
 func addressErr(text string) error {

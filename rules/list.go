@@ -151,9 +151,16 @@ func (r *listReader) line(lines []string, i int) int {
 	if t == "" {
 		return 1
 	}
+	// refused is how many lines go with a rule that is left out: of an if:
+	// rule only the first, as the others may be rules. The names in a
+	// drop: rule would then be routed, so all of it goes.
+	refused, ends := 1, true
+	if blocksOver(t) {
+		refused, ends = dropLines(lines[i:])
+	}
 	if len(t) > lineMax {
 		r.leave(i, t, "the line is too long")
-		return 1
+		return refused
 	}
 	l := &r.got.List
 	// What only policies on devices have, the router's reader does not
@@ -162,17 +169,18 @@ func (r *listReader) line(lines []string, i int) int {
 	if config.IsAppSite(t) {
 		if !r.spend(func() int { return cost(t) }) {
 			r.leave(i, t, errPatterns)
-			return 1
+			return refused
 		}
 		switch _, scoped, err := config.SplitAppSites([]string{t}); {
 		case err != nil:
 			r.leave(i, t, err.Error())
+			return refused
 		case scoped[0].Tag != "":
 			r.leave(i, t, "a list cannot use the tag of a policy's app")
 		default:
 			r.site(t)
 		}
-		return 1
+		return refused
 	}
 	plain := match.StripComment(t)
 	route := match.IsRoute(plain) || match.IsDropExpr(plain) // of parts, maybe over lines
@@ -180,15 +188,14 @@ func (r *listReader) line(lines []string, i int) int {
 	if _, twice := bare(plain); twice && (isRegex || !strings.HasPrefix(plain, "!")) {
 		// Before its regular expression is compiled.
 		r.leave(i, t, "only one of !, drop: and session: can stand in front of a rule")
-		return 1
+		return refused
 	}
 	drop := match.IsDropExpr(plain)
 	if drop && plain[0] == '!' {
 		// To the router's reader it is a comment of an AdBlock list.
 		_, err := match.Parse(plain)
 		r.leave(i, t, err.Error())
-		n, _ := dropLines(lines[i:])
-		return n
+		return refused
 	}
 	if !route && !isRegex {
 		if why := noRule(plain); why != "" {
@@ -214,13 +221,6 @@ func (r *listReader) line(lines []string, i int) int {
 	text, n := t, 1
 	if plain != "" && plain[0] != '@' {
 		text = plain
-	}
-	// refused is how many lines go with a rule that is left out: of an if:
-	// rule only the first, as the others may be rules. The names in a
-	// drop: rule would then be routed, so all of it goes.
-	refused, ends := 1, true
-	if drop {
-		refused, ends = dropLines(lines[i:])
 	}
 	if isRegex || route {
 		// Before the rule is compiled, and before the lines of an if:
@@ -330,25 +330,44 @@ func (r *listReader) line(lines []string, i int) int {
 	return n
 }
 
-// dropLines counts the lines of the drop: rule with an expression that
-// lines starts with, and whether its parentheses are closed. When they are
-// not, it goes on to an empty line or the next line that can only start a
-// rule.
+// blocksOver reports whether a line starts a drop: rule, also a wrong one,
+// that goes on over the next lines.
+func blocksOver(t string) bool {
+	if at, err := config.AppSiteRule(t); err == nil {
+		t = strings.TrimSpace(t[at:])
+	}
+	if t = match.StripComment(t); match.Parens(t) <= 0 || !blocksRe.MatchString(t) && !match.IsDropExpr(t) {
+		return false
+	}
+	_, isRegex := regex(t)
+	return !isRegex
+}
+
+var blocksRe = regexp.MustCompile(`(?i)^(?:session\s*(?:\[[^\]]*\])?\s*:\s*)?drop\s*(?:\[[^\]]*\])?\s*:`)
+
+// dropLines counts the lines of the drop: rule that lines starts with, and
+// whether its parentheses are closed. When they are not, it goes on to an
+// empty line or the next line that can only start a rule.
 func dropLines(lines []string) (n int, ends bool) {
-	depth, empty := 0, 0
+	depth, stop, start := 0, 0, 0
 	for i, l := range lines {
 		l = strings.ToLower(match.StripComment(l))
 		if i > 0 && slices.ContainsFunc(ruleStarts, func(w string) bool { return strings.HasPrefix(l, w) }) {
-			return cmp.Or(empty, i), false
+			stop, start = cmp.Or(stop, i), cmp.Or(start, i)
 		}
-		if l == "" && empty == 0 {
-			empty = i
+		if l == "" {
+			stop = cmp.Or(stop, i)
+		}
+		// Such a line can be a mistake inside the rule: look a little
+		// further for its end.
+		if start > 0 && (l == "" || i-start > groupMax) {
+			break
 		}
 		if depth += match.Parens(l); depth <= 0 {
 			return i + 1, true
 		}
 	}
-	return cmp.Or(empty, len(lines)), false
+	return cmp.Or(stop, len(lines)), false
 }
 
 // ruleStarts are beginnings of a line that no expression has inside.

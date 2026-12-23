@@ -353,10 +353,10 @@ func Check(text string, o Options) Result {
 			for _, i := range lines {
 				inRule[i], blocks[i] = true, drop
 			}
-			// These lines are kept apart from the sites (asns, cidrs).
-			for i := lines[0]; i < lines[len(lines)-1]; i++ {
-				if ln := &res.Lines[i]; (ln.Kind == ASN || ln.Kind == Address) && !inRule[i] {
-					ln.Error = "a rule for addresses cannot stand inside another rule: write it above or below"
+			// Lines for addresses and apps are kept apart from the sites.
+			for i := lines[0]; drop && i < lines[len(lines)-1]; i++ {
+				if ln := &res.Lines[i]; ln.Kind != Blank && ln.Kind != Note && !inRule[i] {
+					ln.Error = "this line cannot stand inside another rule: write it above or below"
 				}
 			}
 			if note := dropNote(g.Text); note != "" && res.Lines[lines[0]].Warning == "" {
