@@ -25,7 +25,7 @@ import (
 	"golang.org/x/net/dns/dnsmessage"
 
 	"github.com/irisariuan/snake-core/config"
-	"github.com/irisariuan/snake-core/sni"
+	"github.com/irisariuan/snake-core/shared/sni"
 )
 
 // echKey makes an ECH key pair and its ECHConfig (draft-ietf-tls-esni /

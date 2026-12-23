@@ -33,6 +33,15 @@ Two modes:
 | `daemon`, `cmd/snaked` | The background helper and its local API |
 | `cmd/snake` | The terminal command: status, tunnels, policies, and `snake server` (this computer as a server for other devices; on Linux, where there is no app yet, the only way to set it up), `snake control` (paired devices on the network may manage this computer) and `snake computers` (those this one manages; `snake -on NAME …` runs almost any command there). `snake help` lists the commands |
 
+`shared/` is a Go module of its own: the packages the router
+([snake](https://github.com/irisariuan/snake)) uses too, so that one fix
+serves both. The router pins a commit of it; a change there reaches routers
+when that pin moves. It must not import the rest of snake-core.
+
+| Package | What it does |
+|---|---|
+| `shared/sni` | The server name at the start of a TLS or QUIC connection |
+
 Rule matching, the rule file format and ASN lookup come from
 `github.com/irisariuan/snake/pkg/...`, so the client and the router read
 rules the same way. For `asn:` rules the helper downloads the network's
@@ -41,7 +50,7 @@ connection that follows the policies like any other.
 
 ## Development
 
-Go 1.26 or newer. `go test ./...`
+Go 1.26 or newer. `go test ./... && go -C shared test ./...`
 
 `sudo sh test/e2e-linux.sh` runs the helper for real on Linux in private
 network namespaces: a real virtual interface, a WireGuard server, DNS, and

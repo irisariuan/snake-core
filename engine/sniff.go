@@ -11,7 +11,7 @@ import (
 	"github.com/irisariuan/snake-core/capture"
 	"github.com/irisariuan/snake-core/config"
 	"github.com/irisariuan/snake-core/decide"
-	"github.com/irisariuan/snake-core/sni"
+	"github.com/irisariuan/snake-core/shared/sni"
 )
 
 // Sites by server name (config.Config.SniffSNI): a program that asks an

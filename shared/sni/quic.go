@@ -12,7 +12,7 @@ package sni
 //
 // A ClientHello with post-quantum key shares no longer fits one packet, and
 // browsers split (and shuffle) its CRYPTO frames across two or more Initial
-// packets. cryptoStream reassembles them.
+// packets. CryptoStream reassembles them.
 
 import (
 	"crypto/aes"
@@ -24,7 +24,9 @@ import (
 	"sort"
 )
 
-var errNotQUIC = errors.New("not a QUIC Initial packet")
+// ErrNotQUIC: the datagram does not begin with an Initial packet that can
+// be read.
+var ErrNotQUIC = errors.New("not a QUIC Initial packet")
 
 // quicVersion holds what differs between the QUIC versions whose Initial
 // packets can be read.
@@ -138,19 +140,19 @@ type cryptoFrag struct {
 	data []byte
 }
 
-// initialPacket is a decrypted client Initial packet.
-type initialPacket struct {
+// Packet is a decrypted client Initial packet.
+type Packet struct {
 	version uint32
 	dcid    []byte
 	frags   []cryptoFrag
 }
 
-// parseDatagram decrypts the client Initial packets in a UDP datagram
+// ParseDatagram decrypts the client Initial packets in a UDP datagram
 // (several QUIC packets may be coalesced into one). Other long header
-// packets (0-RTT) are skipped. It returns errNotQUIC when the datagram does
+// packets (0-RTT) are skipped. It returns ErrNotQUIC when the datagram does
 // not start with a client Initial packet of a known version.
-func parseDatagram(b []byte) ([]initialPacket, error) {
-	var out []initialPacket
+func ParseDatagram(b []byte) ([]Packet, error) {
+	var out []Packet
 	for len(b) > 0 {
 		pkt, rest, ok, err := parseLongHeader(b)
 		if err != nil {
@@ -162,55 +164,55 @@ func parseDatagram(b []byte) ([]initialPacket, error) {
 		if ok {
 			out = append(out, pkt)
 		} else if len(out) == 0 {
-			return nil, errNotQUIC // must start with an Initial
+			return nil, ErrNotQUIC // must start with an Initial
 		}
 		b = rest
 	}
 	if len(out) == 0 {
-		return nil, errNotQUIC
+		return nil, ErrNotQUIC
 	}
 	return out, nil
 }
 
 // parseLongHeader decrypts one Initial packet at the start of b. ok is
 // false (with no error) for another long header packet, which is skipped.
-func parseLongHeader(b []byte) (pkt initialPacket, rest []byte, ok bool, err error) {
+func parseLongHeader(b []byte) (pkt Packet, rest []byte, ok bool, err error) {
 	if len(b) < 7 || b[0]&0x80 == 0 {
-		return pkt, nil, false, errNotQUIC
+		return pkt, nil, false, ErrNotQUIC
 	}
 	ver := binary.BigEndian.Uint32(b[1:5])
 	v := lookupVersion(ver)
 	if v == nil {
-		return pkt, nil, false, errNotQUIC
+		return pkt, nil, false, ErrNotQUIC
 	}
 	typ := b[0] >> 4 & 3
 	pos := 5
 	dcil := int(b[pos])
 	pos++
 	if dcil > 20 || len(b) < pos+dcil+1 {
-		return pkt, nil, false, errNotQUIC
+		return pkt, nil, false, ErrNotQUIC
 	}
 	dcid := b[pos : pos+dcil]
 	pos += dcil
 	scil := int(b[pos])
 	pos++
 	if scil > 20 || len(b) < pos+scil {
-		return pkt, nil, false, errNotQUIC
+		return pkt, nil, false, ErrNotQUIC
 	}
 	pos += scil
 	if typ == v.retryType {
-		return pkt, nil, false, errNotQUIC // servers send Retry, clients do not
+		return pkt, nil, false, ErrNotQUIC // servers send Retry, clients do not
 	}
 	if typ == v.initialType {
 		tl, n := varint(b[pos:])
 		if n == 0 || uint64(len(b)-pos-n) < tl {
-			return pkt, nil, false, errNotQUIC
+			return pkt, nil, false, ErrNotQUIC
 		}
 		pos += n + int(tl)
 	}
 	length, n := varint(b[pos:])
 	if n == 0 || uint64(len(b)-pos-n) < length {
-		return pkt, nil, false, errNotQUIC
+		return pkt, nil, false, ErrNotQUIC
 	}
 	pos += n
 	end := pos + int(length)
@@ -221,7 +223,7 @@ func parseLongHeader(b []byte) (pkt initialPacket, rest []byte, ok bool, err err
 	// the packet number masks its length bits and the packet number.
 	pnOff := pos
 	if pnOff+4+16 > end {
-		return pkt, nil, false, errNotQUIC
+		return pkt, nil, false, ErrNotQUIC
 	}
 	keys, err := clientInitialKeys(v, dcid)
 	if err != nil {
@@ -246,13 +248,13 @@ func parseLongHeader(b []byte) (pkt initialPacket, rest []byte, ok bool, err err
 	}
 	plain, err := keys.aead.Open(nil, nonce, b[pnOff+pnLen:end], hdr)
 	if err != nil {
-		return pkt, nil, false, errNotQUIC
+		return pkt, nil, false, ErrNotQUIC
 	}
 	frags, err := cryptoFrames(plain)
 	if err != nil {
 		return pkt, nil, false, err
 	}
-	return initialPacket{version: ver, dcid: append([]byte(nil), dcid...), frags: frags}, b[end:], true, nil
+	return Packet{version: ver, dcid: append([]byte(nil), dcid...), frags: frags}, b[end:], true, nil
 }
 
 // cryptoFrames extracts the CRYPTO frames of a decrypted Initial payload.
@@ -280,7 +282,7 @@ func cryptoFrames(p []byte) ([]cryptoFrag, error) {
 			ranges := next(&ok)
 			next(&ok) // first range
 			if ranges > 256 {
-				return out, errNotQUIC
+				return out, ErrNotQUIC
 			}
 			for i := uint64(0); i < ranges && ok == 0; i++ {
 				next(&ok)
@@ -295,42 +297,44 @@ func cryptoFrames(p []byte) ([]cryptoFrag, error) {
 			off := next(&ok)
 			n := next(&ok)
 			if ok != 0 || n > uint64(len(p)) {
-				return out, errNotQUIC
+				return out, ErrNotQUIC
 			}
 			out = append(out, cryptoFrag{off: off, data: append([]byte(nil), p[:n]...)})
 			p = p[n:]
 		case 0x1c: // CONNECTION_CLOSE: nothing more to read
 			return out, nil
 		default:
-			return out, errNotQUIC
+			return out, ErrNotQUIC
 		}
 		if ok != 0 {
-			return out, errNotQUIC
+			return out, ErrNotQUIC
 		}
 	}
 	return out, nil
 }
 
-// cryptoStream reassembles the CRYPTO frames of a connection's Initial
+// CryptoStream reassembles the CRYPTO frames of a connection's Initial
 // packets, which may arrive split, shuffled, repeated or out of order.
-type cryptoStream struct {
+type CryptoStream struct {
 	frags []cryptoFrag
 	size  int // bytes held
 }
 
-// add stores frames; it fails when they reach past what a ClientHello may
-// use.
-func (s *cryptoStream) add(frags []cryptoFrag) error {
+// Add stores a packet's frames; it fails when they reach past what a
+// ClientHello may use.
+func (s *CryptoStream) Add(p Packet) error { return s.add(p.frags) }
+
+func (s *CryptoStream) add(frags []cryptoFrag) error {
 	for _, f := range frags {
-		if f.off > maxHello || f.off+uint64(len(f.data)) > maxHello {
-			return errNotTLS
+		if f.off > MaxHello || f.off+uint64(len(f.data)) > MaxHello {
+			return ErrNotTLS
 		}
 		if len(f.data) == 0 {
 			continue
 		}
 		s.size += len(f.data)
-		if s.size > 2*maxHello {
-			return errNotTLS
+		if s.size > 2*MaxHello {
+			return ErrNotTLS
 		}
 		s.frags = append(s.frags, f)
 	}
@@ -338,7 +342,7 @@ func (s *cryptoStream) add(frags []cryptoFrag) error {
 }
 
 // prefix returns the contiguous bytes from offset 0.
-func (s *cryptoStream) prefix() []byte {
+func (s *CryptoStream) prefix() []byte {
 	sort.SliceStable(s.frags, func(a, b int) bool { return s.frags[a].off < s.frags[b].off })
 	var out []byte
 	for _, f := range s.frags {
@@ -352,30 +356,30 @@ func (s *cryptoStream) prefix() []byte {
 	return out
 }
 
-// hello parses the ClientHello once it is complete: errNeedMore while
-// bytes are missing, errNotTLS if the stream is not a ClientHello.
-func (s *cryptoStream) hello() (Hello, error) {
+// Hello parses the ClientHello once it is complete: ErrNeedMore while
+// bytes are missing, ErrNotTLS if the stream is not a ClientHello.
+func (s *CryptoStream) Hello() (Hello, error) {
 	b := s.prefix()
 	if len(b) < 4 {
-		return Hello{}, errNeedMore
+		return Hello{}, ErrNeedMore
 	}
 	if b[0] != 1 {
-		return Hello{}, errNotTLS
+		return Hello{}, ErrNotTLS
 	}
 	l := int(b[1])<<16 | int(b[2])<<8 | int(b[3])
-	if 4+l > maxHello {
-		return Hello{}, errNotTLS
+	if 4+l > MaxHello {
+		return Hello{}, ErrNotTLS
 	}
 	if len(b) < 4+l {
-		return Hello{}, errNeedMore
+		return Hello{}, ErrNeedMore
 	}
 	return parseHelloBody(b[4 : 4+l])
 }
 
-// partialHello reads what it can from an incomplete ClientHello: the
+// PartialHello reads what it can from an incomplete ClientHello: the
 // server name if its extension arrived (whether ECH is used may then be
 // unknown).
-func (s *cryptoStream) partialHello() Hello {
+func (s *CryptoStream) PartialHello() Hello {
 	b := s.prefix()
 	if len(b) < 4 || b[0] != 1 {
 		return Hello{}
