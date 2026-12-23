@@ -393,4 +393,13 @@ func TestGluedRoute(t *testing.T) {
 	if r.Errors != 0 || r.Warnings != 1 || !strings.Contains(r.Lines[1].Warning, "top-level") {
 		t.Errorf("%+v", r)
 	}
+	// Its first line stands in an earlier rule too.
+	r = Check("route:or:(\nq.example\nr.example\n)\nroute:or:(\nb.example\nlocalhost\n)", Options{Mode: ModeSites, Cursor: -1})
+	if r.Errors != 0 || r.Warnings != 1 || !strings.Contains(r.Lines[4].Warning, "top-level") {
+		t.Errorf("%+v", r)
+	}
+	r = Check("drop[share=kids]:or:(\na.example\n)\ndrop[share=kids]:or:(\nb.example\n)", Options{Mode: ModeSites, Cursor: -1})
+	if r.Warnings != 2 || !strings.Contains(r.Lines[3].Warning, "share=") {
+		t.Errorf("%+v", r)
+	}
 }
