@@ -92,7 +92,9 @@ func fromController(r *http.Request) bool { return r.Context().Value(controllerK
 // controlled answers controllers. They may do what the apps here do, the
 // tunnels' keys and the activity included (the person's choice), but
 // not say who else may manage this computer, manage others through it,
-// or start and stop the helper: that would shut them out.
+// or start and stop the helper: that would shut them out. Nor may they
+// change HTTPS interception (setsMITM), which gives away what is inside
+// the connections.
 func controlled(h http.Handler) http.Handler {
 	mux := http.NewServeMux()
 	marked := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -106,6 +108,8 @@ func controlled(h http.Handler) http.Handler {
 		"POST /v1/test",
 		"POST /v1/lookup",
 		"GET /v1/logs",
+		"GET /v1/mitm",
+		"GET /v1/mitm/ca",
 		"POST /v1/rules/check",
 		"POST /v1/lists/read",
 		"POST /v1/lists/text",

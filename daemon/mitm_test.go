@@ -1,0 +1,128 @@
+package daemon
+
+import (
+	"bytes"
+	"crypto/x509"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/irisariuan/snake-core/config"
+	"github.com/irisariuan/snake-core/mitm"
+)
+
+func TestMITMCalls(t *testing.T) {
+	d, call := controlDaemon(t, config.Default())
+	far := httptest.NewServer(controlled(d.Handler())) // from a device that manages this computer
+	defer far.Close()
+	status := func(code int, b string) (s mitm.Status) {
+		t.Helper()
+		if err := json.Unmarshal([]byte(b), &s); err != nil || code != http.StatusOK {
+			t.Fatalf("%d %s", code, b)
+		}
+		return s
+	}
+	if s := status(call("GET", "/v1/mitm", "")); s.On || s.CA != nil {
+		t.Fatalf("%+v", s)
+	}
+	if code, b := call("GET", "/v1/mitm/ca", ""); code != http.StatusNotFound {
+		t.Fatalf("%d %s", code, b)
+	}
+	cfg := config.Default()
+	cfg.MITM = config.MITM{On: true, Domains: []string{"example.com"}}
+	d.setMITM(cfg)
+	authority := func(code int, b string) MITMCA {
+		t.Helper()
+		var ca MITMCA
+		if err := json.Unmarshal([]byte(b), &ca); err != nil || code != http.StatusOK || strings.Contains(b, "PRIVATE") {
+			t.Fatalf("%d %s", code, b)
+		}
+		if c, err := x509.ParseCertificate(ca.DER); err != nil || !c.IsCA || c.Subject.CommonName != ca.Info.Subject || !strings.Contains(ca.Profile, "com.apple.security.root") {
+			t.Fatalf("%v %+v", err, ca)
+		} else {
+			roots := x509.NewCertPool()
+			roots.AddCert(c)
+			p, err := x509.ParseCertificate(ca.Probe)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := p.Verify(x509.VerifyOptions{Roots: roots, DNSName: ca.ProbeName}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return ca
+	}
+	first := authority(call("GET", "/v1/mitm/ca", ""))
+	if s := status(callAt(t, http.DefaultClient, "GET", far.URL+"/v1/mitm", "")); !s.On || s.CA == nil || *s.CA != first.Info || s.Problem != "" {
+		t.Fatalf("%+v", s)
+	}
+	if second := authority(call("POST", "/v1/mitm/ca", "")); bytes.Equal(second.DER, first.DER) {
+		t.Fatal("the same one")
+	}
+	status(call("DELETE", "/v1/mitm/passed", ""))
+	for _, c := range [][2]string{{"POST", "/ca"}, {"DELETE", "/passed"}} {
+		if code, b := callAt(t, http.DefaultClient, c[0], far.URL+"/v1/mitm"+c[1], ""); code != http.StatusForbidden {
+			t.Fatalf("%v: %d %s", c, code, b)
+		}
+	}
+	// Its settings are only changed here; the others may be from there too.
+	save := func(change func(*config.Config)) (int, string) {
+		t.Helper()
+		_, b := callAt(t, http.DefaultClient, "GET", far.URL+"/v1/config", "")
+		var now struct {
+			config.Config
+			Revision string `json:"revision"`
+		}
+		if err := json.Unmarshal([]byte(b), &now); err != nil {
+			t.Fatal(err)
+		}
+		change(&now.Config)
+		sent, _ := json.Marshal(now.Config)
+		return callAt(t, http.DefaultClient, "PUT", far.URL+"/v1/config?revision="+now.Revision, string(sent))
+	}
+	if code, b := save(func(c *config.Config) { c.MITM.Domains = []string{"*"} }); code != http.StatusForbidden || !strings.Contains(b, "on the computer itself") {
+		t.Fatalf("%d %s", code, b)
+	}
+	if code, b := save(func(c *config.Config) { c.SniffSNI = true }); code == http.StatusForbidden {
+		t.Fatalf("%d %s", code, b)
+	}
+
+	// While nothing is routed (phones), from the same files.
+	cfg.Save(d.path)
+	o, err := NewOffline(d.path, NewLog(t.Logf))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m := o.mitmProxy(); m.CA() == nil || !bytes.Equal(m.CA().DER, d.mitm.CA().DER) || !m.Status().On {
+		t.Fatalf("%+v", m.Status())
+	}
+	os.Remove(filepath.Join(filepath.Dir(d.path), "mitm-ca.pem"))
+	if m := o.mitmProxy(); m.CA() == nil {
+		t.Fatal("not made when switched on while nothing is routed")
+	}
+}
+
+// The setting reaches the running helper.
+func TestMITMIsApplied(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	d, err := Start(path, newWatchSys(), t.Logf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	if d.mitm.On() {
+		t.Fatal("on by itself")
+	}
+	cfg := config.Default()
+	cfg.MITM = config.MITM{On: true, Domains: []string{"*"}}
+	if err := d.SetConfig(cfg); err != nil || !d.mitm.On() {
+		t.Fatalf("%v %+v", err, d.mitm.Status())
+	}
+	if err := d.SetConfig(config.Default()); err != nil || d.mitm.On() {
+		t.Fatalf("%v %+v", err, d.mitm.Status())
+	}
+}

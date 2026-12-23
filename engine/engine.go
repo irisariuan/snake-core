@@ -21,6 +21,7 @@ import (
 	"github.com/irisariuan/snake-core/capture"
 	"github.com/irisariuan/snake-core/config"
 	"github.com/irisariuan/snake-core/decide"
+	"github.com/irisariuan/snake-core/mitm"
 	"github.com/irisariuan/snake-core/tag"
 )
 
@@ -69,6 +70,9 @@ type Record struct {
 	// router that pretends to accept what it blocks. It is taken back
 	// when an answer does arrive.
 	NoAnswer bool `json:"no_answer,omitempty"`
+	// Intercepted: Snake opened the connection up on the way
+	// (config.Config.MITM).
+	Intercepted bool `json:"intercepted,omitempty"`
 	// seq names the record in the list, to change it later.
 	seq uint64
 	// TookMS is how long the device took to answer the program, in
@@ -82,6 +86,9 @@ type Record struct {
 	// Elsewhere: no tunnel was taken because all that are up come out in
 	// other countries than the policy's (for Way).
 	Elsewhere bool `json:"-"`
+	// NoQUIC: a QUIC connection was refused so that the program takes TCP,
+	// which Snake can intercept (for Way).
+	NoQUIC bool `json:"-"`
 	// Way is the phrase for the way it went, filled in by the daemon
 	// for the app (daemon/way.go); "" for a lookup.
 	Way string `json:"way,omitempty"`
@@ -146,6 +153,8 @@ type Engine struct {
 	calls calls
 	// held are blocked connections left open (hold.go).
 	held held
+	// mitm intercepts HTTPS (intercept.go); nil: never.
+	mitm *mitm.Proxy
 
 	names *names
 	// sessions is what the policies' if:, route: and drop[...]: rules
@@ -442,7 +451,10 @@ var HomeWait = 3 * time.Second
 
 // NetworkChanged forgets what was found out about the network the device
 // was on.
-func (e *Engine) NetworkChanged() { e.sniffed.forgetRefusals() }
+func (e *Engine) NetworkChanged() {
+	e.sniffed.forgetRefusals()
+	e.names.forgetResolvers()
+}
 
 // AwaitHome says that the network changed and SetHome will follow
 // shortly with what it is. Until then (HomeWait at most) new connections
@@ -538,14 +550,18 @@ func (e *Engine) record(r Record) uint64 {
 // answer to what the program sent before its record says so.
 var NoAnswerAfter = 10 * time.Second
 
-// setNoAnswer changes the NoAnswer mark of a kept record, if it is
-// still in the list.
+// setNoAnswer changes the NoAnswer mark of a kept record.
 func (e *Engine) setNoAnswer(seq uint64, v bool) {
+	e.change(seq, func(r *Record) { r.NoAnswer = v })
+}
+
+// change changes a kept record, if it is still in the list.
+func (e *Engine) change(seq uint64, f func(*Record)) {
 	e.rmu.Lock()
 	defer e.rmu.Unlock()
 	for i := range e.recs {
 		if e.recs[i].seq == seq {
-			e.recs[i].NoAnswer = v
+			f(&e.recs[i])
 			return
 		}
 	}
@@ -884,6 +900,7 @@ func (e *Engine) TCP(src, dst netip.AddrPort, accept func() (net.Conn, error), r
 
 // tcp carries a connection of app to dst, known by the names in chain.
 func (e *Engine) tcp(app config.App, chain []string, dst netip.AddrPort, accept func() (net.Conn, error), reject func()) {
+	known := chain // not only by what the connection says
 	sniffed := e.sniffs(chain, dst)
 	if sniffed {
 		var in net.Conn
@@ -965,7 +982,22 @@ func (e *Engine) tcp(app config.App, chain []string, dst netip.AddrPort, accept 
 	// a first answer.
 	w := &answerWatch{e: e, seq: seq}
 	defer w.stop()
-	relay(&watched{Conn: in, onRead: w.asked}, &watched{Conn: out, onRead: w.answered})
+	watch := func(out net.Conn) net.Conn { return &watched{Conn: out, onRead: w.answered} }
+	in, out = &watched{Conn: in, onRead: w.asked}, watch(out)
+	if e.intercepts(app, dst) {
+		var done bool
+		if in, out, done = e.intercept(app, known, dst, in, out, seq, func(ctx context.Context) (net.Conn, error) {
+			c, via, straight, err := e.dial(ctx, r, "tcp", dst)
+			e.change(seq, func(r *Record) { r.Via, r.Straight = via, straight })
+			if err != nil {
+				return nil, err
+			}
+			return watch(c), nil
+		}); done {
+			return
+		}
+	}
+	relay(in, out)
 }
 
 // answerWatch marks a connection's record NoAnswer when the program
@@ -1100,6 +1132,7 @@ func (e *Engine) UDP(src, dst netip.AddrPort, in net.Conn) {
 		return
 	}
 	chain := e.namesOf(app, dst.Addr())
+	known := chain
 	if e.sniffs(chain, dst) {
 		var ended func()
 		chain, in, ended = e.sniffUDP(app, src, dst, in)
@@ -1117,6 +1150,15 @@ func (e *Engine) UDP(src, dst netip.AddrPort, in net.Conn) {
 	if r.via == "block" {
 		e.record(rec)
 		return
+	}
+	if e.intercepts(app, dst) {
+		var no bool
+		if in, no = e.refusesQUIC(app, known, dst, in); no {
+			rec.Via, rec.NoQUIC = "block", true
+			e.record(rec)
+			e.discard(in)
+			return
+		}
 	}
 	out, via, direct, err := e.dial(context.Background(), r, "udp", dst)
 	rec.Via, rec.Straight = via, direct
@@ -1483,6 +1525,9 @@ func (e *Engine) answer(ctx context.Context, app config.App, server netip.AddrPo
 		a.chain = append(slices.Clone(a.chain), alias[1:]...)
 	}
 	if ok {
+		if app.Device == "" && len(a.addrs) > 0 {
+			known.askedAt(name, server)
+		}
 		for _, addr := range a.addrs {
 			known.add(addr, a.chain, a.ttl)
 			rec.Answers = append(rec.Answers, addr.String())
