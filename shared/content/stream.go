@@ -122,7 +122,11 @@ func newChain(rules []*Rule, hit func(*Rule), sink func([]byte) error) *chain {
 				if len(p) == 0 {
 					return nil
 				}
-				return on(p)
+				err := on(p)
+				if err != nil {
+					_ = st.write(nil, true) // nothing follows: count what it still holds
+				}
+				return err
 			}
 		}
 		write := stages[i]

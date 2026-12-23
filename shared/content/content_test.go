@@ -437,3 +437,14 @@ func TestAsk(t *testing.T) {
 		}
 	}
 }
+
+// What comes before a blocked text still counts for the other rules.
+func TestCountsBeforeBlock(t *testing.T) {
+	for _, chunk := range []int{1, 7, 100} {
+		_, hits, err := runChain(t, []Rule{rule("download", "body", `id-\d+`, "route", "", true), rule("download", "body", "forbidden", Block, "", false)},
+			"id-1 id-2 and forbidden text", chunk)
+		if err != ErrBlocked || hits[1] != 2 || hits[2] != 1 {
+			t.Errorf("%d at a time: %v, hits %v", chunk, err, hits)
+		}
+	}
+}
