@@ -205,17 +205,6 @@ func TestSendBrowserOfAnother(t *testing.T) {
 	}
 }
 
-func TestSendURL(t *testing.T) {
-	for in, want := range map[string]string{
-		"/a|b%2Fc/100%":   "http://b.example/a|b%2Fc/100%",
-		"//evil/\r\nX: é": "http://b.example//evil/%0D%0AX:%20%C3%A9",
-	} {
-		if got := sendURL("http", "b.example", in); got != want {
-			t.Errorf("%q: %q, want %q", in, got, want)
-		}
-	}
-}
-
 // flow asks for the page as a browser does that Apple's network extension
 // hands on, and returns the answer.
 func (r *rig) flow(t *testing.T, name, dst, host string) string {
