@@ -404,6 +404,36 @@ func (t *Tunnel) dial(ctx context.Context) (tunnel.Session, error) {
 	return s, err
 }
 
+// redial dials for at most DialLimit. A kick (another network, another
+// address on it, the machine woke up) ends the dial early, as it was made
+// for what was before: kicked says that it is to be made again.
+func (t *Tunnel) redial(ctx context.Context) (s tunnel.Session, kicked bool, err error) {
+	select {
+	case <-t.kick: // this dial is what it asked for
+	default:
+	}
+	ctx, cancel := context.WithTimeout(ctx, DialLimit)
+	defer cancel()
+	dialled := make(chan struct{})
+	got := make(chan bool)
+	go func() {
+		select {
+		case <-t.kick:
+			cancel()
+			<-dialled
+			got <- true
+		case <-dialled:
+			got <- false
+		}
+	}()
+	s, err = t.dial(ctx)
+	close(dialled)
+	if kicked = <-got; kicked && err == nil {
+		s.Close()
+	}
+	return s, kicked, err
+}
+
 // SetLocal gives the server's address on the network the device is on
 // now (the router's LAN address, when this tunnel ends at the router the
 // device is at), or the zero Addr when there is none. Dials try it first,
@@ -601,9 +631,11 @@ func (t *Tunnel) run(ctx context.Context, a *attached) {
 				}
 				continue
 			}
-			dctx, cancel := context.WithTimeout(ctx, DialLimit)
-			s, err := t.dial(dctx)
-			cancel()
+			s, kicked, err := t.redial(ctx)
+			if kicked {
+				backoff = time.Second
+				continue
+			}
 			if err == nil {
 				if a, err = t.attach(ctx, s); err == nil {
 					break
