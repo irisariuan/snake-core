@@ -318,6 +318,13 @@ func TestReadListRefusedDrop(t *testing.T) {
 		"drop:~ads, or:(\nx.example,\ny.example\n)",
 		"drop:~or:(\nx.example\n)",
 		"!drop:or(\nx.example\n)",
+		"drop:any:(a.example\nx.example\n)",
+		"drop:orr:(a.example\nx.example\n)",
+		"drop:!or:(a.example\nx.example\n)",
+		"drop:a.com, or:(a.example\nx.example\n)",
+		"drop:!(a.example\nx.example\n)",
+		"drop or:(\nx.example,\ny.example\n)",
+		"drop;or:(\nx.example,\ny.example\n)",
 		"!drop [ttl=5m]:or:(\nx.example\n)",
 	} {
 		r, err := ReadList(good + rule + "\n\ne.example\n")

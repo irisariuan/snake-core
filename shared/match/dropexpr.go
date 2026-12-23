@@ -3,6 +3,7 @@ package match
 import (
 	"fmt"
 	"net"
+	"regexp"
 	"slices"
 	"strings"
 )
@@ -42,6 +43,31 @@ func IsDropExpr(s string) bool {
 	comment := neg && strings.TrimLeft(s, " \t") != s
 	return ok && (startsExpr(rest) || !comment && strings.HasPrefix(rest, "("))
 }
+
+// StartsDrop reports whether a line starts a drop: rule of several names,
+// also with mistakes before its first parenthesis: drop:or(, drop or:(,
+// drop [ttl=5m]:or:(, drop:drop:or:(.
+func StartsDrop(line string) bool { return startsDropRe.MatchString(line) }
+
+// OpensDrop reports whether a line starts a drop: rule of several names, also
+// a wrong one, that goes on over the next lines. Who leaves such a rule out
+// leaves out those lines too: their names would be routed.
+func OpensDrop(line string) bool {
+	line = StripComment(line)
+	return Parens(line) > 0 && (IsDropExpr(line) || StartsDrop(line) || opensDropRe.MatchString(line))
+}
+
+const (
+	dropStart = `(?i)^!*(?:app\s*(?:\[[^\]]*\]|\([^)]*\))?\s*:\s*)?(?:session\s*(?:\[[^\]]*\])?\s*:\s*)?`
+	dropWord  = `drop\s*(?:\[[^\]]*\])?\s*`
+)
+
+var (
+	startsDropRe = regexp.MustCompile(dropStart + `(?:(?:` + dropWord + `:\s*)+(?:(?:and|or|not|if|route)\s*:?\s*)*|` + dropWord + `[;\s]\s*(?:and|or|not)\s*:?\s*)\(`)
+	// The parenthesis stands where a name cannot have one, or the line goes
+	// on after it or a comma. "drop:a.example (old" does neither.
+	opensDropRe = regexp.MustCompile(dropStart + dropWord + `:(?:.*[:;!,]\s*\(|.*[(,]$)`)
+)
 
 func addressErr(text string) error {
 	return fmt.Errorf("%q: an expression is about names; write a rule for addresses on a line of its own", text)

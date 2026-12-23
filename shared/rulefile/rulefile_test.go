@@ -1,6 +1,7 @@
 package rulefile
 
 import (
+	"github.com/irisariuan/snake-core/shared/match"
 	"strings"
 	"testing"
 )
@@ -106,5 +107,19 @@ func TestDropRulesInFiles(t *testing.T) {
 	}
 	if r := Parse("drop:asn:nope\n", false); len(r.Errors) != 1 || r.Errors[0].Line != 1 {
 		t.Fatalf("bad drop asn: %+v", r.Errors)
+	}
+}
+
+// A wrong drop: rule over several lines is an error, never a comment or a word.
+func TestOpensDrop(t *testing.T) {
+	for _, l := range []string{"!drop:or(", "!drop:!or:(", "drop:~or:(", "session:drop:or:(", "app[tag=x]:drop:or:(", "!drop [ttl=5m]:or(", "drop or:("} {
+		if r := Parse(l+"\nb.example,\nc.example\n)", true); len(r.Errors) == 0 || r.Errors[0].Line != 1 || !match.OpensDrop(strings.SplitN(r.Errors[0].Text, "\n", 2)[0]) {
+			t.Errorf("%q: %+v", l, r)
+		}
+	}
+	for _, l := range []string{"! Drop: (old names", "drop:a.example (old", "dropbox.example (files", "drop:/(?=x)a/", "drop:re:a(b|c)"} {
+		if match.OpensDrop(l) {
+			t.Errorf("%q", l)
+		}
 	}
 }

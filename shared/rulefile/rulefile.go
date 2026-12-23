@@ -135,6 +135,9 @@ func Parse(text string, convert bool) Result {
 				continue
 			}
 			r.File.CIDRs = append(r.File.CIDRs, v)
+		case convert && match.OpensDrop(line) && !match.IsDropExpr(line):
+			// Not a comment or a ~word: the names below it are its own.
+			r.Errors = append(r.Errors, issue("several names need or:, as in drop:or:(a.com, b.com)"))
 		case convert && strings.HasPrefix(line, "!") && !strings.HasPrefix(strings.TrimSpace(line[1:]), "/") &&
 			strings.ContainsAny(strings.TrimSpace(line[1:]), " \t"):
 			r.Converted++ // AdBlock comment ("! Title: ...")

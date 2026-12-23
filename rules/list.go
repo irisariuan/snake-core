@@ -339,19 +339,8 @@ func blocksOver(t string) bool {
 	if at, err := config.AppSiteRule(t); err == nil {
 		t = strings.TrimSpace(t[at:])
 	}
-	t = match.StripComment(t)
-	if match.Parens(t) <= 0 {
-		return false
-	}
-	return match.IsDropExpr(t) || blocksRe.MatchString(t) || dropRe.MatchString(t) && strings.ContainsRune("(,", rune(t[len(t)-1]))
+	return match.OpensDrop(t)
 }
-
-// blocksRe is a line that starts an expression after drop:, also with
-// mistakes in it: drop:or(, drop [ttl=5m]:or:(, drop:drop:or:(.
-var blocksRe = regexp.MustCompile(`(?i)^!*(?:session\s*(?:\[[^\]]*\])?\s*:\s*)?(?:drop\s*(?:\[[^\]]*\])?\s*:\s*)+(?:(?:and|or|not|if|route)\s*:?\s*)*\(`)
-
-// dropRe is a line that starts with drop:. One that ends in ( or , goes on.
-var dropRe = regexp.MustCompile(`(?i)^!*(?:session\s*(?:\[[^\]]*\])?\s*:\s*)?drop\s*(?:\[[^\]]*\])?\s*:`)
 
 // dropMax is how many lines a wrong drop: rule can have, so that one that
 // is not closed does not take the whole list with it.
@@ -370,7 +359,7 @@ func (r *listReader) dropLines(lines []string, i int) (n int, ends bool) {
 	n = 1
 	for i+n < len(lines) {
 		l := strings.ToLower(match.StripComment(lines[i+n]))
-		if l == "" || blocksRe.MatchString(l) || slices.ContainsFunc(ruleStarts, func(w string) bool { return strings.HasPrefix(l, w) }) {
+		if l == "" || match.StartsDrop(l) || slices.ContainsFunc(ruleStarts, func(w string) bool { return strings.HasPrefix(l, w) }) {
 			break
 		}
 		n++
