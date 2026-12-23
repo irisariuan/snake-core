@@ -532,7 +532,12 @@ func (p *exprParser) atom() (*Expr, error) {
 		return nil, fmt.Errorf("expected a domain rule")
 	}
 	lo := strings.ToLower(text)
-	for _, bad := range []string{"re:", "drop:", "drop[", "session:", "session[", "route:", "route[", "if:", "then:", "else:", "finally:", "asn:", "cidr:", "ip:", "!"} {
+	for _, addr := range []string{"asn:", "cidr:", "ip:"} {
+		if strings.HasPrefix(lo, addr) {
+			return nil, fmt.Errorf("%q: an expression is about names; write a rule for addresses on a line of its own", text)
+		}
+	}
+	for _, bad := range []string{"re:", "drop:", "drop[", "session:", "session[", "route:", "route[", "if:", "then:", "else:", "finally:", "!"} {
 		if strings.HasPrefix(lo, bad) {
 			return nil, fmt.Errorf("%q: only domain rules (and not:, and:, or:) go in an expression; write regexes as /.../", text)
 		}
@@ -550,17 +555,23 @@ type Logical struct {
 	Text  string // its lines, joined with newlines
 }
 
-// Group joins the lines of multi-line if:/route: rules: a rule continues
-// after a line ending in ";", before a line starting with ";", then:, else:
-// or finally:, and while its
-// parentheses (outside /regexes/) are open. Other lines stay as they are.
+// isExprRule reports whether a rule (or its first line) can span lines.
+func isExprRule(s string) bool { return IsRoute(s) || IsDropExpr(s) }
+
+// Group joins the lines of multi-line rules. An if: or route: rule
+// continues after a line ending in ";", before a line starting with ";",
+// then:, else: or finally:, and while its parentheses (outside /regexes/)
+// are open; a drop: rule with an expression only while they are open.
+// Other lines stay as they are.
 func Group(lines []string) []Logical {
 	var out []Logical
 	for i := 0; i < len(lines); i++ {
-		if !IsRoute(StripComment(lines[i])) {
+		first := StripComment(lines[i])
+		if !isExprRule(first) {
 			out = append(out, Logical{First: i, Text: lines[i]})
 			continue
 		}
+		route := IsRoute(first)
 		parts := []string{lines[i]}
 		j := i
 		for j+1 < len(lines) {
@@ -574,7 +585,7 @@ func Group(lines []string) []Logical {
 				}
 				break
 			}
-			if open(cur) || strings.HasSuffix(strings.TrimSpace(StripComment(lastLine(cur))), ";") || strings.HasPrefix(next, ";") || startsBranch(next) {
+			if open(cur) || route && (strings.HasSuffix(strings.TrimSpace(StripComment(lastLine(cur))), ";") || strings.HasPrefix(next, ";") || startsBranch(next)) {
 				j++
 				parts = append(parts, lines[j])
 				continue

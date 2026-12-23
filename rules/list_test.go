@@ -267,3 +267,18 @@ func TestReadListBlockDNS(t *testing.T) {
 		t.Errorf("%+v", r)
 	}
 }
+
+func TestReadListDropExpression(t *testing.T) {
+	r, err := ReadList("a.example\ndrop:or:(\nads.example,\n~track # words\n)\ndrop:and:(~ads, not:ok.example) # but one\nb.example\ndrop:or:(\nx.example\ny.example\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"a.example", "drop:or:(\nads.example,\n~track\n)", "drop:and:(~ads, not:ok.example)", "b.example", "x.example", "y.example"}
+	if !reflect.DeepEqual(r.List.Domains, want) || r.LeftOutCount != 1 || r.LeftOut[0].Line != 8 {
+		t.Errorf("%+v", r)
+	}
+	again, err := ReadList(ListText(r.List))
+	if err != nil || !reflect.DeepEqual(again.List.Domains, want) {
+		t.Errorf("again: %+v %v", again, err)
+	}
+}

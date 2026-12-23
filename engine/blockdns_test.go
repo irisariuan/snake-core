@@ -31,6 +31,8 @@ func TestBlockDNS(t *testing.T) {
 		"after a tunnel for all":        {[]config.Policy{all, policy(1, drop)}, config.App{}, Pause{}, "tokyo"},
 		"after a plain drop":            {[]config.Policy{policy(1, "drop:ads.example"), policy(2, drop)}, config.App{}, Pause{}, ""},
 		"both rules":                    {[]config.Policy{policy(1, "drop:ads.example", drop)}, config.App{}, Pause{}, ""},
+		"an expression":                 {[]config.Policy{policy(1, "drop[blockdns=1]:or:(x.example, ads.example)")}, config.App{}, Pause{}, ""},
+		"an expression, excepted":       {[]config.Policy{policy(1, "drop[blockdns=1]:and:(~example, not:ads.example)")}, config.App{}, Pause{}, "direct"},
 		"left out":                      {[]config.Policy{policy(1, drop, "!ads.example")}, config.App{}, Pause{}, "direct"},
 		"another name":                  {[]config.Policy{policy(1, "drop[blockdns=1]:x.example")}, config.App{}, Pause{}, "direct"},
 		"switched off":                  {[]config.Policy{policy(1, "drop[blockdns=0]:ads.example")}, config.App{}, Pause{}, "direct"},

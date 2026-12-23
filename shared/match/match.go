@@ -15,6 +15,8 @@
 //	drop:ads.example.com drop: block connections to what the rule matches (any
 //	                     domain rule after drop:); beats include rules, but !
 //	                     still exempts a name
+//	drop:or:(X, Y)       drop: with an expression of and:(...), or:(...) and
+//	                     not:, see dropexpr.go
 //	drop:asn:1234        drop: block an autonomous system's prefixes
 //	drop:cidr:1.2.3.0/24 drop: block an address range or single IP (drop:ip: too)
 //	session:example.com  session: route what the rule matches only for the
@@ -51,6 +53,7 @@ const (
 	Regex      Kind = "regex"      // /re/ or re:re
 	ASN        Kind = "asn"        // drop:asn:1234 (addresses, not names)
 	CIDR       Kind = "cidr"       // drop:cidr:1.2.3.0/24
+	Expression Kind = "expression" // drop:or:(a.example, b.example)
 )
 
 // DropPrefix marks a rule whose matches are blocked instead of routed.
@@ -75,6 +78,7 @@ type Pattern struct {
 	// used for pre-resolving.
 	Base string `json:"base,omitempty"`
 	re   *regexp.Regexp
+	expr *Expr // of an Expression
 }
 
 var labelRe = regexp.MustCompile(`^([a-z0-9_]([a-z0-9_\-]{0,61}[a-z0-9_])?)$`)
@@ -111,6 +115,9 @@ func StripComment(s string) string {
 func Normalize(s string) string {
 	if IsRoute(s) {
 		return normalizeRoute(s)
+	}
+	if IsDropExpr(s) {
+		return normalizeDropExpr(s)
 	}
 	s = StripComment(s)
 	if s == "" {
@@ -154,8 +161,8 @@ func Normalize(s string) string {
 		}
 		return neg + cmdPrefix("session", o) + Normalize(strings.TrimSpace(rest))
 	}
-	if strings.HasPrefix(s, "/") || strings.HasPrefix(s, "re:") {
-		return neg + s
+	if strings.HasPrefix(s, "/") || strings.HasPrefix(s, "re:") || startsExpr(s) {
+		return neg + s // an expression here is an error: Parse says so
 	}
 	s = strings.ToLower(s)
 	if strings.HasPrefix(s, "~") {
@@ -199,6 +206,9 @@ func Parse(raw string) (Pattern, error) {
 	}
 	if IsRoute(s) {
 		return p, fmt.Errorf("if: and route: rules are compiled with the rule list (if:...;then:...)")
+	}
+	if startsExpr(s) {
+		return p, fmt.Errorf("and:, or: and not: go after drop: or route:, e.g. route:or:(a.com, b.com)")
 	}
 	switch {
 	case strings.HasPrefix(s, "re:") || strings.HasPrefix(s, "/"):
@@ -290,6 +300,8 @@ func parseDrop(s string) (Pattern, error) {
 	inner := s[len(DropPrefix):]
 	p := Pattern{Raw: s, Drop: true}
 	switch {
+	case IsDropExpr(s):
+		return parseDropExpr(s, inner)
 	case strings.HasPrefix(inner, "asn:"):
 		v := strings.TrimPrefix(strings.TrimSpace(inner[4:]), "as")
 		n, err := strconv.ParseUint(v, 10, 32)
@@ -313,6 +325,9 @@ func parseDrop(s string) (Pattern, error) {
 	default:
 		q, err := Parse(inner)
 		if err != nil {
+			if strings.ContainsAny(inner, "(),") && inner[0] != '/' && !strings.HasPrefix(inner, "re:") {
+				return p, fmt.Errorf("several names need or:, as in drop:or:(a.com, b.com)")
+			}
 			return p, err
 		}
 		if q.Negate || q.Drop || q.Session {
@@ -425,7 +440,8 @@ func regexBase(expr string) string {
 	return s
 }
 
-// Match reports whether name matches the pattern (ignoring Negate).
+// Match reports whether name matches the pattern (ignoring Negate). Where
+// the other names of an answer are known too, see matchIn.
 func (p Pattern) Match(name string) bool {
 	switch p.Kind {
 	case Suffix:
@@ -438,6 +454,8 @@ func (p Pattern) Match(name string) bool {
 		return strings.Contains(name, p.Value)
 	case Glob, Regex:
 		return p.re != nil && p.re.MatchString(name)
+	case Expression:
+		return p.expr.MatchName(name)
 	}
 	return false // ASN, CIDR: addresses, not names
 }
@@ -476,13 +494,13 @@ type LineError struct {
 }
 
 // Compile parses rules, skipping blanks/comments and reporting bad lines.
-// A route: rule may span several entries (see Group).
+// An if:, route: or drop: rule may span several entries (see Group).
 func Compile(rules []string) (*Set, []LineError) {
 	s := &Set{}
 	var errs []LineError
 	for _, lg := range Group(rules) {
 		i, r := lg.First, lg.Text
-		if StripComment(r) == "" && !IsRoute(r) {
+		if StripComment(r) == "" && !isExprRule(r) {
 			continue
 		}
 		if IsRoute(r) {
@@ -549,12 +567,22 @@ func (st Step) Match(name string) bool {
 	return st.Drop.Match(name)
 }
 
+// MatchIn is Match for one of the names of an answer (the name asked for
+// and those it is an alias of): what a drop[...]: rule excepts with not:
+// it excepts for the whole answer.
+func (st Step) MatchIn(name string, names []string) bool {
+	if st.Route != nil {
+		return st.Route.MatchName(name)
+	}
+	return st.Drop.matchIn(name, names)
+}
+
 // StepsFor lists the steps any of the names matches, top to bottom.
 func (s *Set) StepsFor(names ...string) []Step {
 	var out []Step
 	for _, st := range s.Steps {
 		for _, n := range names {
-			if n != "" && st.Match(n) {
+			if n != "" && st.MatchIn(n, names) {
 				out = append(out, st)
 				break
 			}
@@ -571,7 +599,7 @@ func (s *Set) firstStep(names []string, dropOnly bool) (Step, string, bool) {
 			continue
 		}
 		for _, n := range names {
-			if st.Match(n) {
+			if st.MatchIn(n, names) {
 				return st, n, true
 			}
 		}
@@ -618,7 +646,7 @@ func (s *Set) MatchAny(names ...string) Result {
 		}
 	}
 	for _, n := range names {
-		if i := s.drp.first(n); i >= 0 {
+		if i := s.drp.firstIn(n, names); i >= 0 {
 			return Result{Matched: true, Drop: true, Name: n, Rule: s.plainDrop[i].Raw, DropType: s.plainDrop[i].Opts.Type}
 		}
 	}
@@ -683,8 +711,33 @@ func newIndex(pats []Pattern) index {
 			m[k] = i
 		}
 	}
+	// An or: of plain names is found by them. add reports whether some
+	// part of the pattern still needs Match.
+	var addExpr func(i int, e *Expr) (slow bool)
+	addExpr = func(i int, e *Expr) (slow bool) {
+		switch {
+		case e.Op == "atom" && (e.Atom.Kind == Suffix || e.Atom.Kind == Exact || e.Atom.Kind == Subdomains):
+			if e.Atom.Kind != Subdomains {
+				keep(x.whole, e.Atom.Value, i)
+			}
+			if e.Atom.Kind != Exact {
+				keep(x.sub, e.Atom.Value, i)
+			}
+			return false
+		case e.Op == "or":
+			for _, k := range e.Kids {
+				slow = addExpr(i, k) || slow
+			}
+			return slow
+		}
+		return true
+	}
 	for i, p := range pats {
 		switch p.Kind {
+		case Expression:
+			if addExpr(i, p.expr) {
+				x.slow = append(x.slow, i)
+			}
 		case Suffix:
 			keep(x.whole, p.Value, i)
 			keep(x.sub, p.Value, i)
@@ -700,7 +753,10 @@ func newIndex(pats []Pattern) index {
 }
 
 // first returns the index of the earliest pattern matching name, or -1.
-func (x *index) first(name string) int {
+func (x *index) first(name string) int { return x.firstIn(name, nil) }
+
+// firstIn is first for one of the names of an answer (see Step.MatchIn).
+func (x *index) firstIn(name string, names []string) int {
 	best := -1
 	better := func(i int) {
 		if best < 0 || i < best {
@@ -724,7 +780,7 @@ func (x *index) first(name string) int {
 		if best >= 0 && i > best {
 			break
 		}
-		if x.pats[i].Match(name) {
+		if x.pats[i].matchIn(name, names) {
 			better(i)
 			break
 		}
@@ -859,8 +915,9 @@ func (s *Set) DropSuffixes(degraded, pretend, def bool) []string {
 	}
 	var out []string
 	for _, p := range s.Drop {
-		if p.Kind == Suffix && p.Opts.Plain() && Pretends(p.Opts.Type, def) == pretend { // drop sessions are per device
-			out = append(out, p.Value)
+		if p.Opts.Plain() && Pretends(p.Opts.Type, def) == pretend { // drop sessions are per device
+			names, _ := p.dropSuffixes()
+			out = append(out, names...)
 		}
 	}
 	return out
@@ -990,7 +1047,7 @@ func (s *Set) NeedsInspector() bool {
 		}
 	}
 	for _, p := range s.Drop {
-		if p.Kind != Suffix || !p.Opts.Plain() {
+		if _, all := p.dropSuffixes(); !all || !p.Opts.Plain() {
 			return true
 		}
 	}

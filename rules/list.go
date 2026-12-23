@@ -173,7 +173,7 @@ func (r *listReader) line(lines []string, i int) int {
 		return 1
 	}
 	plain := match.StripComment(t)
-	route := match.IsRoute(plain)
+	route := match.IsRoute(plain) || match.IsDropExpr(plain) // of parts, maybe over lines
 	expr, isRegex := regex(plain)
 	if _, twice := bare(plain); twice && (isRegex || !strings.HasPrefix(plain, "!")) {
 		// Before its regular expression is compiled.
@@ -266,7 +266,7 @@ func (r *listReader) line(lines []string, i int) int {
 		if route {
 			// A rule that ends in ";" would take the next one in.
 			d = strings.TrimRight(d, "; \t\r\n")
-			if _, err := match.ParseRoute(d); err != nil || len(match.Group([]string{d, "example.com"})) != 2 {
+			if _, errs := match.Compile([]string{d}); len(errs) > 0 || len(match.Group([]string{d, "example.com"})) != 2 {
 				r.leave(i, t, "the rule has no end")
 				continue
 			}

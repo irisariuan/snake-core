@@ -415,7 +415,7 @@ func (t *steps) matching(names []string) (list []match.Step, drops bool) {
 			at = append(at, t.sub[rest]...)
 		}
 		for _, i := range t.slow {
-			if t.list[i].Match(n) {
+			if t.list[i].MatchIn(n, names) {
 				at = append(at, i)
 			}
 		}
