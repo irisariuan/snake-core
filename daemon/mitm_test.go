@@ -43,6 +43,16 @@ func TestMITMCalls(t *testing.T) {
 		}
 		if c, err := x509.ParseCertificate(ca.DER); err != nil || !c.IsCA || c.Subject.CommonName != ca.Info.Subject || !strings.Contains(ca.Profile, "com.apple.security.root") {
 			t.Fatalf("%v %+v", err, ca)
+		} else {
+			roots := x509.NewCertPool()
+			roots.AddCert(c)
+			p, err := x509.ParseCertificate(ca.Probe)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := p.Verify(x509.VerifyOptions{Roots: roots, DNSName: ca.ProbeName}); err != nil {
+				t.Fatal(err)
+			}
 		}
 		return ca
 	}
