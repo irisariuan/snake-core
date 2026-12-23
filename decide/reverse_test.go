@@ -88,6 +88,35 @@ func TestReverseExcludedLater(t *testing.T) {
 	}
 }
 
+// Two names, one left out: what the lookup of the other decided stays, also
+// a block. What the reverse name decided for good ends, also after a restart.
+func TestReverseExcludedOther(t *testing.T) {
+	names := []string{"a.x.example", "www.x.example"}
+	for rule, want := range map[string]string{
+		"route[matchreversedns=1;ttl=1h]:**.x.example":                   tun,
+		"drop[ttl=1h]:www.x.example\nroute[matchreversedns=1]:y.example": block,
+	} {
+		m := newSim(t, append(strings.Split(rule, "\n"), "!a.x.example")...)
+		m.try("looked up", "", "www.x.example", want)
+		v := m.e.Decide(Flow{Reverse: names, Dst: m.addr("www.x.example"), Network: "tcp", Port: 443, Sessions: m.s, Opening: true})
+		if v.Action != want {
+			t.Errorf("%s: %s", rule, v.Action)
+		}
+	}
+	const rule = "route[matchreversedns=1;ttl=-1]:**.x.example"
+	m := newSim(t, rule)
+	if got := m.reversed(names...); got != tun {
+		t.Error("for good:", got)
+	}
+	saved := m.s.Permanent()
+	m.s = NewSessions()
+	m.s.Load(saved)
+	m.rules(rule, "!a.x.example")
+	if got := m.reversed(names...); got != direct || len(saved) != 1 {
+		t.Error("left out later:", got, saved)
+	}
+}
+
 func TestReverseWays(t *testing.T) {
 	const rule = "route[matchreversedns=1]:x.example"
 	c := config.Default()

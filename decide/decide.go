@@ -57,9 +57,9 @@ type Flow struct {
 	pastDrops bool
 	// reverse: Names are those of Reverse.
 	reverse bool
-	// leftOut are the names of Reverse when an exclusion has one: what a
-	// rule decided by them before no longer counts.
-	leftOut []string
+	// leftOut: an exclusion has one of the reverse names, so what a rule
+	// decided by them before no longer counts.
+	leftOut bool
 }
 
 // Verdict is where a flow goes.
@@ -451,7 +451,7 @@ func matchDests(policy int, ds []*dest, f Flow) (rule string, what found, drop s
 		res = append(res, r)
 	}
 	if len(f.Names) == 0 && len(f.Reverse) > 0 && excludes(ds, f.Reverse) {
-		f.Reverse, f.leftOut = nil, f.Reverse
+		f.Reverse, f.leftOut = nil, true
 	}
 	// What the steps of each say.
 	type said struct {

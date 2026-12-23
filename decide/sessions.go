@@ -86,6 +86,7 @@ type session struct {
 	dropType  string // its type=
 	permanent bool   // ttl=-1
 	onLookup  bool
+	reverse   bool // by the address's reverse DNS name (Flow.Reverse)
 	ttl       time.Duration
 	at        time.Time // decided
 	used      time.Time // the ttl counts from here
@@ -182,7 +183,7 @@ func (s *Sessions) put(k devAddr, id site, x session) {
 		s.del(k, id)
 		s.count[x.by]++
 	}
-	if x.permanent && (!had || !old.permanent || old.drop != x.drop || old.dropType != x.dropType || old.rule != x.rule) || had && old.permanent && !x.permanent {
+	if x.permanent && (!had || !old.permanent || old.drop != x.drop || old.dropType != x.dropType || old.rule != x.rule || old.reverse != x.reverse) || had && old.permanent && !x.permanent {
 		s.dirty = true
 	}
 	if s.m[k] == nil {
@@ -272,7 +273,9 @@ type SavedSession struct {
 	Rule   string     `json:"rule"`
 	Drop   bool       `json:"drop,omitempty"`
 	Type   string     `json:"type,omitempty"` // of a drop, type=
-	At     time.Time  `json:"at"`
+	// Reverse: decided by the address's reverse DNS name.
+	Reverse bool      `json:"reverse,omitempty"`
+	At      time.Time `json:"at"`
 }
 
 // Permanent lists the sessions that never expire.
@@ -285,7 +288,7 @@ func (s *Sessions) Permanent() []SavedSession {
 			if !x.permanent {
 				continue
 			}
-			v := SavedSession{Policy: id.policy, Device: x.by, Shared: k.device == everyone, Name: id.name, Addr: k.addr, Rule: x.rule, Drop: x.drop, Type: x.dropType, At: x.at}
+			v := SavedSession{Policy: id.policy, Device: x.by, Shared: k.device == everyone, Name: id.name, Addr: k.addr, Rule: x.rule, Drop: x.drop, Type: x.dropType, Reverse: x.reverse, At: x.at}
 			out = append(out, v)
 		}
 	}
@@ -305,7 +308,7 @@ func (s *Sessions) Load(list []SavedSession) {
 		if v.Shared {
 			k.device = everyone
 		}
-		s.put(k, site{v.Policy, v.Name}, session{rule: v.Rule, by: v.Device, drop: v.Drop, dropType: v.Type, permanent: true, at: v.At, used: v.At})
+		s.put(k, site{v.Policy, v.Name}, session{rule: v.Rule, by: v.Device, drop: v.Drop, dropType: v.Type, permanent: true, reverse: v.Reverse, at: v.At, used: v.At})
 	}
 	s.dirty = false
 }
@@ -512,16 +515,17 @@ func (t *steps) decide(s *Sessions, policy int, f Flow, list []match.Step) (rule
 
 // action is a rule's action for a flow.
 type action struct {
-	rule string
-	drop bool
-	opts match.Opts
+	rule    string
+	drop    bool
+	opts    match.Opts
+	reverse bool // by a reverse DNS name
 }
 
 // actions are what the rules ask for with the connections open now.
 // s.mu is held.
 func (t *steps) actions(s *Sessions, f Flow, list []match.Step) (acts []action) {
 	for _, st := range list {
-		a := action{rule: st.Raw()}
+		a := action{rule: st.Raw(), reverse: f.reverse}
 		if st.Route != nil {
 			cond := st.Route.If == nil || s.holds(st.Route.If, f.App.Device)
 			pick := st.Route.Pick
@@ -569,7 +573,7 @@ func (t *steps) locked(s *Sessions, policy int, f Flow, acts []action, list []ma
 			// one shared by another device: that may ask any resolver
 			// it likes, so its answers do not say what an address is.
 			for id, x := range s.m[k] {
-				if slices.Contains(f.leftOut, id.name) {
+				if f.leftOut && x.reverse {
 					continue
 				}
 				if id.policy == policy && t.rules[x.rule] && (x.by == "" || x.by == device) && s.alive(k, x, now) && (cur[i] == nil || x.at.After(cur[i].at)) {
@@ -650,14 +654,14 @@ func (a action) apply(x *session, by string, now time.Time) *session {
 		return x
 	case same && x.permanent:
 		// A timed rule does not shorten a permanent session.
-		x.rule, x.dropType, x.at = a.rule, a.opts.Type, now
+		x.rule, x.dropType, x.reverse, x.at = a.rule, a.opts.Type, a.reverse, now
 		return x
 	}
 	ttl := a.opts.TTL
 	if ttl == 0 {
 		ttl = sessionTTL
 	}
-	return &session{rule: a.rule, by: by, drop: a.drop, dropType: a.opts.Type, permanent: a.opts.Permanent(), onLookup: a.opts.OnLookup, ttl: ttl, at: now, used: now}
+	return &session{rule: a.rule, by: by, drop: a.drop, dropType: a.opts.Type, permanent: a.opts.Permanent(), onLookup: a.opts.OnLookup, reverse: a.reverse, ttl: ttl, at: now, used: now}
 }
 
 // Looked applies the rules for a name a device looked up: names is the
