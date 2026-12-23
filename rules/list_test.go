@@ -255,3 +255,15 @@ func TestPhoneLimit(t *testing.T) {
 		t.Error("a list over the limit was read")
 	}
 }
+
+// A list keeps blockdns=1, spelled as the router saves it or not.
+func TestReadListBlockDNS(t *testing.T) {
+	r, err := ReadList("drop[blockdns=1]:ads.example.com\ndrop[blockDNS=true]:x.example.com\ndrop[blockdns=1]:asn:5\nif:a.example;then:drop[blockdns=1]:b.example")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"drop[blockdns=1]:ads.example.com", "drop[blockdns=1]:x.example.com", "if:a.example;then:drop[blockdns=1]:b.example"}
+	if !reflect.DeepEqual(r.List.Domains, want) || r.LeftOutCount != 1 || r.LeftOut[0].Line != 3 {
+		t.Errorf("%+v", r)
+	}
+}

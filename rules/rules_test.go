@@ -246,6 +246,8 @@ func TestNotes(t *testing.T) {
 		"drop[type=pretend]:cidr:192.0.2.1":                "",
 		"drop[ttl=10m;type=pretend]:https://example.com/x": "only the site's name counts",
 		"app:(name:x):drop[type=pretend]:example.com":      "",
+		"drop[blockDNS=true]:example.com":                  "",
+		"app:(name:x):drop[blockdns=1]:example.com":        "only lookups the app sends itself",
 	} {
 		r := Check(line+"\n"+line, Options{Mode: ModeSites, Cursor: -1})
 		if l := r.Lines[0]; l.Error != "" || (want == "") != (l.Warning == "") || !strings.Contains(l.Warning, want) {
@@ -267,14 +269,14 @@ func TestIfRuleSuggestions(t *testing.T) {
 		"if:":                                   "or:( and:( not: tv.example",
 		"if:or:(a.example, t":                   "tv.example",
 		"if:a.example;":                         "then:",
-		"if:a.example;then:":                    "route: drop:",
-		"if:a.example;then:d":                   "drop:",
+		"if:a.example;then:":                    "route: drop: drop[blockdns=1]:",
+		"if:a.example;then:d":                   "drop: drop[blockdns=1]:",
 		"if:a.example;then:drop[ttl=5m]:or:":    "(",
 		"if:a.example;then:route:b.example;":    "else: finally:",
 		"if:a.example;then:route:b.example;f":   "finally:",
 		"if:a.example;\nth":                     "then:",
 		"if:a.example\nth":                      "then:",
-		"if:a.example\nthen:":                   "route: drop:",
+		"if:a.example\nthen:":                   "route: drop: drop[blockdns=1]:",
 		"if:a.example\nthen:route:b.example\ne": "else: tv.example",
 		"if:(a.example,\nt":                     "tv.example",
 		"if:a.example;then:route[":              "",
@@ -303,5 +305,29 @@ func TestIfRuleLines(t *testing.T) {
 	}
 	if r := Check("route:a.example\nroute:a.example", Options{Cursor: -1}); r.Warnings != 1 {
 		t.Errorf("%+v", r.Lines)
+	}
+}
+
+func TestDropOptionSuggestions(t *testing.T) {
+	for text, want := range map[string]string{
+		"dr":                    "drop: drop[blockdns=1]:",
+		"drop[":                 "drop[blockdns=1]:",
+		"drop[blockdns=1]:t":    "tv.example",
+		"drop[type=reject]:=tv": "tv.example",
+		"drop:t":                "tv.example",
+	} {
+		r := Check(text, Options{Mode: ModeSites, Cursor: len(text), Recent: Recent{Names: []string{"tv.example"}}})
+		var got []string
+		for _, it := range r.Completion.Items {
+			got = append(got, it.Text)
+		}
+		if strings.Join(got, " ") != want {
+			t.Errorf("%q: %q, want %q", text, got, want)
+		}
+	}
+	for _, bad := range []string{"drop[blockdns=1]:asn:13335", "drop[blockdns=1]:cidr:192.0.2.0/24", "drop[blockdns=1;ttl=5m]:example.com", "session[blockdns=1]:example.com", "drop[blockdns=x]:example.com"} {
+		if l := Check(bad, Options{Mode: ModeSites, Cursor: -1}).Lines[0]; l.Error == "" {
+			t.Errorf("%s: no error", bad)
+		}
 	}
 }

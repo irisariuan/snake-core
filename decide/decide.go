@@ -257,6 +257,8 @@ type Engine struct {
 	// NoNames are names answered "no such name" (DoH names when DoH is
 	// refused for every app, canary names).
 	doHNames, canary bool
+	// dnsDrops: a rule has blockdns=1 (see RefusesLookup).
+	dnsDrops bool
 	// between runs between the two looks of Decide, for tests.
 	between func()
 	// Unsupported lists rules the client cannot honour yet, as
@@ -314,9 +316,11 @@ func New(c *config.Config, asn ASNPrefixes) *Engine {
 		}
 		pol.base = len(pol.apps) > 0 || p.AllTraffic || pol.acts() || !limited && len(scoped) == 0
 		noList := pol.noList
+		e.dnsDrops = e.dnsDrops || pol.drop.BlocksDNS() || pol.steps.blockDNS()
 		e.ASNs = append(e.ASNs, pol.asns...)
 		for _, s := range pol.scopes {
 			noList = append(noList, s.noList...)
+			e.dnsDrops = e.dnsDrops || s.drop.BlocksDNS()
 			e.ASNs = append(e.ASNs, s.asns...)
 		}
 		if len(noList) > 0 {
@@ -758,6 +762,52 @@ func (e *Engine) NoSuchName(f Flow) (Verdict, bool) {
 		return Verdict{}, false
 	}
 	return v, true
+}
+
+// RefusesLookup reports whether a drop: rule with blockdns=1 answers the
+// lookup of f.Names[0] with "no such name", and whose. It does when a
+// connection to the name would be blocked now, by that rule or by one of an
+// earlier policy; not when an earlier policy takes the name. Only the name
+// asked for counts, not what it is an alias of.
+func (e *Engine) RefusesLookup(f Flow) (Verdict, bool) {
+	if !e.dnsDrops {
+		return Verdict{}, false
+	}
+	// What a connection to the name would do, without remembering it.
+	f.Names, f.Lookup, f.Opening = f.Names[:1], false, false
+	prof, _ := e.cfg.ProfileAt(f.At)
+	for i := range e.pols {
+		p := &e.pols[i]
+		if !p.runs(prof) {
+			continue
+		}
+		pl := e.cfg.PlaceOf(p.p, f.At)
+		if f.KillOnly && !p.keeps(pl) {
+			continue
+		}
+		var buf [4]*dest
+		dests, plain := p.dests(f.App, buf[:0])
+		if len(dests) == 0 {
+			continue
+		}
+		switch _, what, _ := p.takes(dests, plain, f); what {
+		case foundRoute:
+			if pl.Action != config.ActionBlock {
+				return Verdict{}, false
+			}
+		case foundDrop:
+			for _, d := range dests {
+				rule, ok := d.drop.BlocksLookup(f.Names[0], nil)
+				if !ok {
+					rule, ok = d.steps.refusesLookup(f)
+				}
+				if ok {
+					return e.verdict(p, f, config.Place{Action: config.ActionBlock}, d.prefix+rule), true
+				}
+			}
+		}
+	}
+	return Verdict{}, false
 }
 
 // chooser is the policy whose own choice about rule counts for the

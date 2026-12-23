@@ -428,6 +428,35 @@ func (t *steps) matching(names []string) (list []match.Step, drops bool) {
 	return list, drops
 }
 
+// blockDNS: a rule has a drop action with blockdns=1.
+func (t *steps) blockDNS() bool {
+	return slices.ContainsFunc(t.list, func(st match.Step) bool { return st.Route != nil && st.Route.BlocksDNS() })
+}
+
+// refusesLookup is the rule with blockdns=1 that has the last word on the
+// flow's name with the connections open now, if one does.
+func (t *steps) refusesLookup(f Flow) (rule string, ok bool) {
+	list, _ := t.matching(f.Names)
+	if len(list) == 0 {
+		return "", false
+	}
+	s := f.Sessions
+	if s == nil {
+		s = NewSessions()
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, a := range t.actions(s, f, list) {
+		switch {
+		case !a.drop:
+			rule, ok = "", false
+		case a.opts.BlockDNS:
+			rule, ok = a.rule, true
+		}
+	}
+	return rule, ok
+}
+
 // decide says what the rules in list, those matching the flow's names,
 // do with it, and which rule that was. They apply top to bottom, so the
 // last one wins. For a flow without names, a session its address has from
