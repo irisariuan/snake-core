@@ -829,8 +829,8 @@ type TunnelStatus struct {
 // config.Config.MITM and the calls under /v1/mitm, "all_private": a policy
 // that takes all traffic takes private addresses too and uses none of its
 // rules (config.Policy.AllTraffic), "missing" config.Missing and the uid of
-// policies and profiles.
-var features = []string{"country", "selection", "dns_protocol", "own_dns", "sniff_sni", "drop_mode", "webrtc", "mitm", "all_private", "missing"}
+// policies and profiles, "problems" PolicyWay.Problem.
+var features = []string{"country", "selection", "dns_protocol", "own_dns", "sniff_sni", "drop_mode", "webrtc", "mitm", "all_private", "missing", "problems"}
 
 // Status is the daemon's state.
 type Status struct {

@@ -51,7 +51,19 @@ type PolicyWay struct {
 	RouterTunnel string `json:"router_tunnel,omitempty"`
 	// Text is the phrase to show.
 	Text string `json:"text"`
+	// Problem says that something the policy relies on does not work,
+	// and what that does to its traffic ("": nothing is wrong, or it is
+	// not known yet). What was set up that way (a policy that blocks, no
+	// tunnel chosen, a tunnel that is switched off) is no problem.
+	Problem string `json:"problem,omitempty"`
 }
+
+// Way problems (PolicyWay.Problem), for the apps' notifications.
+const (
+	ProblemDirect  = "direct"  // its traffic goes out as it is
+	ProblemBlocked = "blocked" // its traffic does not get through
+	ProblemBackup  = "backup"  // one of its tunnels is down, another carries the traffic
+)
 
 func quoted(s string) string { return "“" + s + "”" }
 
@@ -113,6 +125,74 @@ func (d *Daemon) tunnelUpLocked(id string) bool {
 		return false
 	}
 	return true
+}
+
+// wgSession is how long a WireGuard session lasts: no packet goes through
+// one older than this (REJECT_AFTER_TIME, WireGuard's paper, 6.1), so a
+// tunnel that is used makes a new one before.
+const wgSession = 180 * time.Second
+
+// silentLocked: the tunnel was asked to carry a connection since it had
+// time to connect, and its server has not answered since. Nothing else
+// tells of a WireGuard server that is gone, and only policies with a
+// choice of tunnels have theirs checked (health.go). d.mu is held.
+func (d *Daemon) silentLocked(id string) bool {
+	t, ok := d.tunnels[id]
+	if !ok {
+		return false
+	}
+	until, waits := d.waiting[id]
+	used := d.eng.TunnelUse(id).Last
+	if used.IsZero() || waits && (until.IsZero() || !used.After(until)) {
+		return false
+	}
+	_, _, seen := t.counters()
+	if seen.IsZero() {
+		return true
+	}
+	// The others say since when they are connected.
+	conf, _ := d.cfg.Tunnel(id)
+	return conf.Type == config.TypeWireGuard && used.Sub(seen) > wgSession
+}
+
+// tunnelProblemLocked is the Problem of a policy that may use tunnels
+// (via: the one to a saved router), whose way now is w. d.mu is held.
+func (d *Daemon) tunnelProblemLocked(w *PolicyWay, tunnels []string, via string) string {
+	works, fails, waits := false, false, false
+	now := time.Now()
+	for _, id := range tunnels {
+		if t, ok := d.cfg.Tunnel(id); !ok || !t.Enabled {
+			continue
+		}
+		// The checks do not count for a tunnel to a saved router: it may
+		// lead to that router's network alone.
+		down := false
+		if t, ok := d.tunnels[id]; ok && id != via {
+			down = d.healthOfLocked(id, t).Down
+		}
+		until, wait := d.waiting[id]
+		switch {
+		case d.tunnelUpLocked(id) && !down && !d.silentLocked(id):
+			works = true
+		case wait && (until.IsZero() || now.Before(until)):
+			waits = true
+		default:
+			fails = true
+		}
+	}
+	switch {
+	case !fails || w.State == WayConnecting:
+		return ""
+	case w.State == WayDirect:
+		return ProblemDirect
+	case w.State == WayBlock:
+		return ProblemBlocked
+	case works:
+		return ProblemBackup
+	case waits:
+		return ""
+	}
+	return ProblemBlocked // it is up, but nothing answers through it
 }
 
 // raced is how the direct path to the router's policy fares: whether it
@@ -214,9 +294,9 @@ func (d *Daemon) policyWayLocked(w *PolicyWay, p config.Policy, at string, ds []
 				why = "router " + quoted(here.Name) + " cannot be handed connections"
 			}
 			if kill {
-				w.State, w.Text = WayBlock, "Blocked: "+why
+				w.State, w.Text, w.Problem = WayBlock, "Blocked: "+why, ProblemBlocked
 			} else {
-				w.State, w.Text = WayDirect, "Not tunnelled: "+why
+				w.State, w.Text, w.Problem = WayDirect, "Not tunnelled: "+why, ProblemDirect
 			}
 			return
 		}
@@ -254,6 +334,11 @@ func (d *Daemon) policyWayLocked(w *PolicyWay, p config.Policy, at string, ds []
 		now := time.Now()
 		all := len(tunnels)
 		tunnels = d.byHealthLocked(tunnels, via.Tunnel, p.Country, d.picks[p.ID].id)
+		defer func() {
+			if w.Problem == "" {
+				w.Problem = d.tunnelProblemLocked(w, tunnels, via.Tunnel)
+			}
+		}()
 		for _, id := range tunnels {
 			if until, ok := d.waiting[id]; ok && (until.IsZero() || now.Before(until)) && waiting == "" {
 				waiting = id
@@ -278,9 +363,9 @@ func (d *Daemon) policyWayLocked(w *PolicyWay, p config.Policy, at string, ds []
 		case waiting != "":
 			w.State, w.Tunnel, w.Text = WayConnecting, waiting, "Connecting to tunnel "+quoted(tunnelName(cfg, waiting))
 		case all > 0 && len(tunnels) == 0 && kill:
-			w.State, w.Text = WayBlock, "Blocked: no tunnel comes out in "+p.Country
+			w.State, w.Text, w.Problem = WayBlock, "Blocked: no tunnel comes out in "+p.Country, ProblemBlocked
 		case all > 0 && len(tunnels) == 0:
-			w.State, w.Text = WayDirect, "Not tunnelled: no tunnel comes out in "+p.Country
+			w.State, w.Text, w.Problem = WayDirect, "Not tunnelled: no tunnel comes out in "+p.Country, ProblemDirect
 		case all == 0 && missingText(cfg, p.Missing) != "":
 			w.State, w.Text = WayBlock, "Blocked: "+missingText(cfg, p.Missing)
 		case all == 0 && kill:
