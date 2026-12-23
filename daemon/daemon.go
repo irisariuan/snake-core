@@ -441,7 +441,7 @@ func (d *Daemon) decideLocked(cfg *config.Config) (dec *decide.Engine) {
 			d.mu.Unlock()
 		}
 	}()
-	return decide.New(cfg, d.asn.prefixes)
+	return compile(cfg, d.asn.prefixes)
 }
 
 // swapConfig makes cfg the configuration with none of its tunnels up
