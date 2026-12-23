@@ -339,8 +339,10 @@ func (r AppRule) Match(a App) bool {
 	}
 	// A service the system started itself has no parents. Something
 	// a service started is a child again: children: decides. The service
-	// is at the top of the chain, so all of the chain counts.
-	if len(a.Parents) == 0 || r.Children && r.reaches(a.steps()) {
+	// is at the top of the chain, so all of the chain counts. (macOS keeps
+	// no parent for a program whose parent has ended: it looks like such a
+	// service, and what it starts like a program the app started.)
+	if r.Children && r.reaches(a.steps()) || !r.Children && len(a.Parents) == 0 {
 		for _, p := range a.Owners {
 			if r.matchOne(App{Path: p, Fold: a.Fold}) {
 				return true

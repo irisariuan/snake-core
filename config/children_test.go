@@ -38,6 +38,8 @@ func TestChildrenDepth(t *testing.T) {
 	gap := App{Path: "/usr/bin/curl", Parents: []string{main}, ParentSteps: []int{2}, ParentPIDs: []int{7, 8}}
 	// What a service of the app started, two steps down.
 	owned := App{Path: "/usr/bin/curl", Parents: []string{"/bin/sh", "/System/svc"}, Owners: []string{main}}
+	// The same when no path above it can be read.
+	unknown := App{Path: "/usr/bin/curl", ParentPIDs: []int{7, 8}, Owners: []string{main}}
 	// Counting starts at the nearest program of the app.
 	nested := App{Path: "/usr/bin/curl", Parents: []string{app + "/Contents/Helpers/h", "/bin/sh", main}}
 	service := App{Path: "/System/svc", Owners: []string{main}}
@@ -49,6 +51,7 @@ func TestChildrenDepth(t *testing.T) {
 	}{
 		{"gap", gap, "1", false}, {"gap", gap, "2", true},
 		{"owned", owned, "1", false}, {"owned", owned, "2", true},
+		{"unknown", unknown, "1", false}, {"unknown", unknown, "2", true},
 		{"nested", nested, "1", true}, {"service", service, "1", true},
 	} {
 		r, err := ParseApp("children[depth=" + c.depth + "]:" + app)
@@ -63,21 +66,26 @@ func TestChildrenDepth(t *testing.T) {
 
 func TestChildrenDepthProblems(t *testing.T) {
 	for in, want := range map[string]string{
-		"children[depth=0]:x":         "whole number from 1",
-		"children[depth=-1]:x":        "whole number from 1",
-		"children[depth=+1]:x":        "whole number from 1",
-		"children[depth=1.5]:x":       "whole number from 1",
-		"children[depth=all]:x":       "whole number from 1",
-		"children[depth=]:x":          "whole number from 1",
-		"children[depth]:x":           "whole number from 1",
-		"children[depth=9999999999]:": "whole number from 1",
-		"children[]:x":                "between [ and ]",
-		"children[steps=2]:x":         "no option",
-		"children[depth=1;depth=2]:x": "twice",
-		"children[depth=2":            "end the option with ]:",
-		"children[depth=2]x":          "end the option with ]:",
-		"children[depth=2]:":          "empty app rule",
-		"children[depth=2]:device:tv": "starts no programs",
+		"children[depth=0]:x":          "whole number from 1",
+		"children[depth=-1]:x":         "whole number from 1",
+		"children[depth=+1]:x":         "whole number from 1",
+		"children[depth=1.5]:x":        "whole number from 1",
+		"children[depth=all]:x":        "whole number from 1",
+		"children[depth=]:x":           "whole number from 1",
+		"children[depth]:x":            "whole number from 1",
+		"children[depth=9999999999]:":  "whole number from 1",
+		"children[]:x":                 "between [ and ]",
+		"children[steps=2]:x":          "no option",
+		"children[depth=1;depth=2]:x":  "twice",
+		"children[depth=2":             "write the depth as in",
+		"children[depth=2]x":           "write the depth as in",
+		"children [depth=2]:x":         "write the depth as in",
+		"children(depth=2):x":          "write the depth as in",
+		"children[depth=2]:children:x": "children once",
+		"children:children[depth=2]:x": "children once",
+		"children[depth=2]:[tag=a]:x":  "come before children",
+		"children[depth=2]:":           "empty app rule",
+		"children[depth=2]:device:tv":  "starts no programs",
 	} {
 		if _, err := ParseApp(in); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%s: %v, want %q", in, err, want)

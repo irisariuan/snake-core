@@ -12,7 +12,7 @@ func FuzzCheck(f *testing.F) {
 	for _, s := range []string{
 		"session[ȺȺȺ]:a.example", "drop[ȺȺȺ]:", "drop[Ⱥ", "SESSION[İ]:x", "route[ȺȺȺ]:a.example",
 		"if:a.example;then:drop[ȺȺ]:b.example;else:route[ttl=5m]:/x/", "app[tag=ȺȺ]:drop[Ⱥ]:x", "app:(name:Ⱥ):re:Ⱥ(",
-		"drop:or:(\nȺ.example,\n!cİdr:Ⱥ\n)", "app:where:RE:Ⱥ", "!app[tag=Ⱥ]:children:nameK:Ⱥ", "asn:Ⱥ\ncidr:Ⱥ\nip:1.2.3.4/33",
+		"drop:or:(\nȺ.example,\n!cİdr:Ⱥ\n)", "app:where:RE:Ⱥ", "app:children[Depth=2]:Ⱥ", "app:(children[depth=Ⱥ]:x):a.b", "app[tag=a]:Children[dİ", "!app[tag=Ⱥ]:children:nameK:Ⱥ", "asn:Ⱥ\ncidr:Ⱥ\nip:1.2.3.4/33",
 		"\xff[\xff]:\xff", "drop[blockdns=", "redirect:Ⱥ;to:Ⱥ", "redirect[Ⱥ", "!redirect :;To :", "app[tag=x]:redirect:cidr:;to:[Ⱥ]", "redirect;to:x", "app:folder:/Ⱥ/**[Ⱥ",
 	} {
 		f.Add(s, len(s))

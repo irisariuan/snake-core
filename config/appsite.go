@@ -3,6 +3,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -308,21 +309,28 @@ func ChildrenEnd(s string) int {
 	return 0
 }
 
+// misspeltDepth: a depth that does not end with ]:, or not in brackets
+// right after children. It would pass for a program's name.
+var misspeltDepth = regexp.MustCompile(`(?i)^children\s*[\[(]\s*depth\s*=`)
+
 // cutChildren reads the children: an app rule starts with, and its depth
 // (0: no limit). ok is false when it has none.
 func cutChildren(s string) (depth int, rest string, ok bool, err error) {
 	const open = "children["
 	end := ChildrenEnd(s)
 	if end == 0 {
-		if len(s) >= len(open) && strings.EqualFold(s[:len(open)], open) {
-			in := strings.ToLower(strings.TrimLeft(s[len(open):], " \t"))
-			if v, found := strings.CutPrefix(in, "depth"); found && strings.HasPrefix(strings.TrimLeft(v, " \t"), "=") {
-				return 0, "", true, errors.New("end the option with ]: as in children[depth=3]:")
-			}
+		if misspeltDepth.MatchString(s) {
+			return 0, "", true, errors.New("write the depth as in children[depth=3]:")
 		}
 		return 0, s, false, nil
 	}
 	rest = strings.TrimSpace(s[end:])
+	switch n := ChildrenEnd(rest); {
+	case n > 0 && (s[end-2] == ']' || rest[n-2] == ']'):
+		return 0, rest, true, errors.New("write children once, as in children[depth=3]:")
+	case s[end-2] == ']' && OptionsEnd(rest) > 0:
+		return 0, rest, true, errors.New("the options of app come before children, as in app[tag=dev]:children[depth=3]:")
+	}
 	if s[len(open)-1] == ':' {
 		return 0, rest, true, nil
 	}
