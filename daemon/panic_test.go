@@ -41,8 +41,12 @@ func TestChangePanics(t *testing.T) {
 	if !d.cfgMu.TryLock() {
 		t.Error("no configuration can be saved any more")
 	}
+	// A plain panic: on Windows a nil pointer ends the whole test, see
+	// hookSys.
+	defer func(f func(*config.Config, decide.ASNPrefixes) *decide.Engine) { compile = f }(compile)
+	compile = func(*config.Config, decide.ASNPrefixes) *decide.Engine { panic("a mistake") }
 	d.mu.Lock()
-	fails(func() { d.decideLocked(nil) })
+	fails(func() { d.decideLocked(d.cfg) })
 	if !d.mu.TryLock() {
 		t.Error("the status hangs")
 	}
