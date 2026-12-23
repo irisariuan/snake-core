@@ -53,8 +53,8 @@ func (e *Engine) intercept(app config.App, known []string, dst netip.AddrPort, i
 	up, done, err := e.mitm.Intercept(mitm.Request{App: app, Name: h.ServerName, ALPN: h.ALPN, Client: in, Up: out, Redial: redial,
 		Ask: e.askFor(app, h.ServerName), Began: func() { e.change(seq, func(r *Record) { r.Intercepted = true }) }})
 	if err != nil {
+		e.change(seq, func(r *Record) { r.Error = err.Error() }) // before the program sees the end
 		in.Close()
-		e.change(seq, func(r *Record) { r.Error = err.Error() })
 		return nil, nil, true
 	}
 	return in, up, done
