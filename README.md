@@ -46,6 +46,7 @@ when that pin moves. It must not import the rest of snake-core.
 | `shared/mitm` | Parts of HTTPS interception: certificate authority, ECH lookup, relay as bytes or HTTP |
 | `shared/asn` | The address ranges of a network number (`asn:` rules) |
 | `shared/wgconf` | WireGuard configuration files |
+| `shared/follow` | How a device takes over a router's policies: the messages, and how they are signed and encrypted |
 
 For `asn:` rules the helper downloads the network's
 address ranges from RIPEstat (`daemon/asn.go`), once a day, over a
