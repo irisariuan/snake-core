@@ -306,9 +306,30 @@ func (t snakeyTunnel) counters() (uint64, uint64, time.Time) {
 	st := t.Stats()
 	if t.fast != nil {
 		rx, tx := t.fast.counted()
-		return st.Rx + rx, st.Tx + tx, st.Connected
+		st.Rx, st.Tx = st.Rx+rx, st.Tx+tx
+		if s := t.straight(); s != nil && st.Connected.IsZero() {
+			st.Connected = s.Stats().Connected
+		}
 	}
 	return st.Rx, st.Tx, st.Connected
+}
+
+// Problem is the tunnel's, but none while the fast hop session carries its
+// connections without the first server.
+func (t snakeyTunnel) Problem() string {
+	p := t.Tunnel.Problem()
+	if p != "" && p != snakey.OfflineProblem && t.straight() != nil {
+		return ""
+	}
+	return p
+}
+
+// straight is the fast hop session, if new connections take it.
+func (t snakeyTunnel) straight() *snakey.Tunnel {
+	if t.fast == nil || t.fast.isSlow() {
+		return nil
+	}
+	return t.fast.current()
 }
 
 // setOffline stops asking for passes while the device has no network.

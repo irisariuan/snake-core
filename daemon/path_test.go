@@ -195,6 +195,15 @@ func TestFastHop(t *testing.T) {
 	if rx, _, _ := tun.counters(); rx == 0 {
 		t.Error("nothing counted")
 	}
+	// The first server is gone, but the straight session carries on.
+	alone := snakeyTunnel{Tunnel: new(snakey.Tunnel), fast: tun.fast}
+	if _, _, seen := alone.counters(); seen.IsZero() || alone.Problem() != "" {
+		t.Errorf("the straight session does not count: %v %q", seen, alone.Problem())
+	}
+	alone.fast = nil
+	if _, _, seen := alone.counters(); !seen.IsZero() || alone.Problem() == "" {
+		t.Errorf("connected without a session: %v", seen)
+	}
 	p = path()
 	if a, b := p.Hops[0], p.Hops[1]; a.State != HopSkipped || a.Notes != nil || b.State != HopStraight || b.MS <= 0 || b.Protocol == "" {
 		t.Errorf("%+v", p.Hops)

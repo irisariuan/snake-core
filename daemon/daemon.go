@@ -839,8 +839,9 @@ type TunnelStatus struct {
 // that takes all traffic takes private addresses too and uses none of its
 // rules (config.Policy.AllTraffic), "missing" config.Missing and the uid of
 // policies and profiles, "follow_router" the calls under /v1/follow and
-// Status.Follows, "path" GET /v1/path and config.Tunnel.FastHop.
-var features = []string{"country", "selection", "dns_protocol", "own_dns", "sniff_sni", "drop_mode", "webrtc", "mitm", "all_private", "missing", "follow_router", "path"}
+// Status.Follows, "path" GET /v1/path and config.Tunnel.FastHop, "problems"
+// PolicyWay.Problem.
+var features = []string{"country", "selection", "dns_protocol", "own_dns", "sniff_sni", "drop_mode", "webrtc", "mitm", "all_private", "missing", "follow_router", "path", "problems"}
 
 // Status is the daemon's state.
 type Status struct {
