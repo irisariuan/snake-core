@@ -96,6 +96,8 @@ type Record struct {
 	// NoQUIC: a QUIC connection was refused so that the program takes TCP,
 	// which Snake can intercept (for Way).
 	NoQUIC bool `json:"-"`
+	// Sent: the browser was told to go to Verdict.SendTo (for Way).
+	Sent bool `json:"-"`
 	// Way is the phrase for the way it went, filled in by the daemon
 	// for the app (daemon/way.go); "" for a lookup.
 	Way string `json:"way,omitempty"`
@@ -907,6 +909,9 @@ func (e *Engine) planWaitIf(ctx context.Context, f decide.Flow, use func(*route)
 		if !use(&r) {
 			return r, false
 		}
+		if r.v.SendTo != "" {
+			return r, true // answered here: no tunnel to wait for
+		}
 		left := time.Until(deadline)
 		if len(r.tuns) > 0 || len(r.held) == 0 || left <= 0 || ctx.Err() != nil {
 			return r, true
@@ -1042,6 +1047,10 @@ func (e *Engine) TCP(src, dst netip.AddrPort, accept func() (net.Conn, error), r
 
 // tcp carries a connection of app to dst, known by the names in chain.
 func (e *Engine) tcp(app config.App, chain []string, dst netip.AddrPort, accept func() (net.Conn, error), reject func()) {
+	if len(chain) == 0 && dst.Addr().Unmap() == sendAddr {
+		e.tcpUnnamed(app, dst, accept, reject)
+		return
+	}
 	known := chain // not only by what the connection says
 	sniffed := e.sniffs(chain, dst)
 	if sniffed {
@@ -1090,6 +1099,14 @@ func (e *Engine) tcp(app config.App, chain []string, dst netip.AddrPort, accept 
 	}
 	if r.via == "block" {
 		blocked()
+		return
+	}
+	if r.v.SendTo != "" {
+		e.send(app, chain, dst, rec, accept, reject)
+		return
+	}
+	if dst.Addr().Unmap() == sendAddr {
+		reject() // the rule is gone
 		return
 	}
 	// Open the outside connection first: if it fails the program gets
@@ -1405,6 +1422,15 @@ func (e *Engine) UDP(src, dst netip.AddrPort, in net.Conn) {
 	} else if len(f.Reverse) > 0 {
 		rec.ReverseName = f.Reverse[0]
 	}
+	if r.v.SendTo != "" || r.via != "block" && dst.Addr().Unmap() == sendAddr {
+		// Without an answer to QUIC the browser takes TCP.
+		rec.Via = "block"
+		e.record(rec)
+		if dst.Port() == 443 {
+			e.discard(in)
+		}
+		return
+	}
 	if r.via == "block" {
 		if rec.Name == "" && rec.ReverseName == "" {
 			// A call that goes on (goesOn) is judged without it.
@@ -1677,6 +1703,11 @@ func (e *Engine) answerIn(ctx context.Context, start time.Time, app config.App, 
 		}
 	case ok:
 		r, alias = e.planLookup(ctx, app, server, name)
+		if r.v.SendTo != "" {
+			if resp, rec, done := e.answerSend(Record{Time: start, Network: network, App: app, Dst: server.String(), Name: name, Verdict: r.v, Lookup: true}, q); done {
+				return resp, rec
+			}
+		}
 		if r.v.Redirect != "" {
 			if resp, rec, done := e.answerLed(ctx, start, app, server, network, q, name, r); done {
 				return resp, rec

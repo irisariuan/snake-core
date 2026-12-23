@@ -773,10 +773,13 @@ func siteParts(l string, lead int) []Part {
 // redirectParts colours a redirect: rule.
 func redirectParts(l string, from, to int) []Part {
 	at := from + strings.IndexByte(l[from:to], ':') + 1
-	if at == from { // options, which it does not take
-		return []Part{part(l, from, to, Keyword)}
+	if at == from { // options that have not ended
+		return optionsOf(l, from, to)
 	}
 	out := []Part{part(l, from, at, Keyword)}
+	if strings.IndexByte(l[from:at], '[') >= 0 {
+		out = optionsOf(l, from, at)
+	}
 	side := func(i, j int) {
 		i += len(l[i:j]) - len(strings.TrimLeft(l[i:j], " \t"))
 		s := strings.TrimSpace(l[i:j])
@@ -803,6 +806,12 @@ func redirectParts(l string, from, to int) []Part {
 	out = append(out, part(l, semi, semi+1, Operator), part(l, semi+1, target, Keyword))
 	side(target, to)
 	return out
+}
+
+// optionsOf colours redirect[mode=...]: in l[from:to].
+func optionsOf(l string, from, to int) []Part {
+	at := from + strings.IndexByte(l[from:to], '[')
+	return append([]Part{part(l, from, at, Keyword)}, optionParts(l, at, to)...)
 }
 
 // routeParts colours if:/route: rules: keywords, punctuation, names.

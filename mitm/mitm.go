@@ -237,6 +237,29 @@ func (m *Proxy) On() bool {
 	return c != nil && c.On && len(c.Domains) > 0 && ca != nil && ca.Usable() == nil
 }
 
+var (
+	errOff = errors.New("HTTPS interception is off: without it only http:// pages can be sent on")
+	errNot = errors.New("this site is not among those of HTTPS interception: without it only http:// pages can be sent on")
+)
+
+// Certificate is one for a site that Snake answers itself. The site has to be
+// among those to intercept: that list is set on the device alone, so nobody
+// who may change its rules gets to answer for a site with the certificate the
+// device trusts.
+func (m *Proxy) Certificate(name string) (*tls.Certificate, error) {
+	c, ca := m.cfg.Load(), m.ca.Load()
+	switch {
+	case c == nil || !c.On || ca == nil:
+		return nil, errOff
+	case !c.Covers(name):
+		return nil, errNot
+	}
+	if err := ca.Usable(); err != nil {
+		return nil, err
+	}
+	return ca.Leaf(name)
+}
+
 // Wants reports whether a connection of app to a site is to be given to
 // Intercept.
 func (m *Proxy) Wants(app config.App, name string) bool {

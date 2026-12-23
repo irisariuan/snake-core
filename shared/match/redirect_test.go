@@ -18,6 +18,9 @@ func TestParseRedirect(t *testing.T) {
 		"redirect:*.a.example;to:b.example":                  {"redirect:*.a.example;to:b.example", "*.a.example", "b.example", Glob},
 		"redirect:/^x;to:y #\\.example$/;to:b.example # c":   {"redirect:/^x;to:y #\\.example$/;to:b.example", "^x;to:y #\\.example$", "b.example", Regex},
 		"redirect:/^a$/;to:b.example # was /x/;to:c.example": {"redirect:/^a$/;to:b.example", "^a$", "b.example", Regex},
+		"Redirect[Mode=Browser] : a.example;to:b.example":    {"redirect[mode=browser]:a.example;to:b.example", "a.example", "b.example", Suffix},
+		"redirect[mode=connect]:a.example;to:b.example":      {"redirect:a.example;to:b.example", "a.example", "b.example", Suffix},
+		"redirect[mode=browser]:192.0.2.0/24;to:b.example":   {"redirect[mode=browser]:192.0.2.0/24;to:b.example", "192.0.2.0/24", "b.example", CIDR},
 		"redirect:192.0.2.7;to:b.example":                    {"redirect:192.0.2.7;to:b.example", "192.0.2.7/32", "b.example", CIDR},
 		"redirect:cidr:192.0.2.7/24;to:::ffff:198.51.100.1":  {"redirect:192.0.2.0/24;to:198.51.100.1", "192.0.2.0/24", "198.51.100.1", CIDR},
 		"redirect:2001:db8::7;to:2001:db8::8":                {"redirect:2001:db8::7;to:2001:db8::8", "2001:db8::7/128", "2001:db8::8", CIDR},
@@ -28,7 +31,7 @@ func TestParseRedirect(t *testing.T) {
 			t.Errorf("%q: %v", in, err)
 			continue
 		}
-		if p.Raw != want.raw || p.Value != want.value || p.To != want.to || p.Kind != want.kind {
+		if p.Browser != strings.HasPrefix(want.raw, "redirect[") || p.Raw != want.raw || p.Value != want.value || p.To != want.to || p.Kind != want.kind {
 			t.Errorf("%q: %+v", in, p)
 		}
 		if again := Normalize(p.Raw); again != p.Raw {
@@ -36,34 +39,38 @@ func TestParseRedirect(t *testing.T) {
 		}
 	}
 	for in, want := range map[string]string{
-		"redirect:a.example":                        "where it leads",
-		"redirect:a.example;to:":                    "where it leads",
-		"redirect:;to:b.example":                    "after redirect:",
-		"redirect[ttl=5m]:a.example;to:b.example":   "no options",
-		"!redirect:a.example;to:b.example":          "cannot be combined",
-		"redirect:!a.example;to:b.example":          "followed by",
-		"redirect:drop:a.example;to:b.example":      "followed by",
-		"redirect:or:(a.example,c.example);to:b.ex": "a line for each",
-		"redirect:a.example;to:b.example:8080":      "without a port",
-		"redirect:a.example;to:https://b.example":   "without a port",
-		"redirect:a.example;to:*.b.example":         "one name",
-		"redirect:a.example;to:b":                   "one name",
-		"redirect:a.example;to:192.0.2.400":         "one name",
-		"redirect:192.0.2.400;to:b.example":         "not an address",
-		"redirect:192.0.2.0/33;to:b.example":        "not an address",
-		"redirect:192.0.2.0/255.255.255.0;to:b.ex":  "not an address",
-		"redirect:cidr:2001:db8::/200;to:b.example": "not an address",
-		"redirect:a.example;to:127.0.0.1":           "cannot lead",
-		"redirect:a.example;to:0.0.0.0":             "cannot lead",
-		"redirect:a.example;to:::ffff:127.0.0.1":    "cannot lead",
-		"redirect:a.example;to:224.0.0.1":           "cannot lead",
-		"redirect:a.example;to:fe80::1%eth0":        "cannot lead",
-		"redirect:=a.example;to:a.example":          "where it starts",
-		"redirect:192.0.2.1;to:192.0.2.1":           "where it starts",
-		"redirect:asn:1;to:b.example":               "",
-		"drop:redirect:a.example;to:b.example":      "",
-		"session:redirect:a.example;to:b.example":   "",
-		"route:redirect:a.example":                  "",
+		"redirect:a.example":                             "where it leads",
+		"redirect:a.example;to:":                         "where it leads",
+		"redirect:;to:b.example":                         "after redirect:",
+		"redirect[ttl=5m]:a.example;to:b.example":        "the option mode=",
+		"redirect[mode=x]:a.example;to:b.example":        "connect or browser",
+		"redirect[]:a.example;to:b.example":              "as in redirect[mode=browser]",
+		"redirect[mode=browser;mode=connect]:a.b;to:b.c": "twice",
+		"redirect[mode=browser:a.example;to:b.example":   "as in redirect[mode=browser]",
+		"!redirect:a.example;to:b.example":               "cannot be combined",
+		"redirect:!a.example;to:b.example":               "followed by",
+		"redirect:drop:a.example;to:b.example":           "followed by",
+		"redirect:or:(a.example,c.example);to:b.ex":      "a line for each",
+		"redirect:a.example;to:b.example:8080":           "without a port",
+		"redirect:a.example;to:https://b.example":        "without a port",
+		"redirect:a.example;to:*.b.example":              "one name",
+		"redirect:a.example;to:b":                        "one name",
+		"redirect:a.example;to:192.0.2.400":              "one name",
+		"redirect:192.0.2.400;to:b.example":              "not an address",
+		"redirect:192.0.2.0/33;to:b.example":             "not an address",
+		"redirect:192.0.2.0/255.255.255.0;to:b.ex":       "not an address",
+		"redirect:cidr:2001:db8::/200;to:b.example":      "not an address",
+		"redirect:a.example;to:127.0.0.1":                "cannot lead",
+		"redirect:a.example;to:0.0.0.0":                  "cannot lead",
+		"redirect:a.example;to:::ffff:127.0.0.1":         "cannot lead",
+		"redirect:a.example;to:224.0.0.1":                "cannot lead",
+		"redirect:a.example;to:fe80::1%eth0":             "cannot lead",
+		"redirect:=a.example;to:a.example":               "where it starts",
+		"redirect:192.0.2.1;to:192.0.2.1":                "where it starts",
+		"redirect:asn:1;to:b.example":                    "",
+		"drop:redirect:a.example;to:b.example":           "",
+		"session:redirect:a.example;to:b.example":        "",
+		"route:redirect:a.example":                       "",
 	} {
 		_, errs := Compile([]string{in})
 		if len(errs) != 1 || !strings.Contains(errs[0].Error, want) {
@@ -112,5 +119,24 @@ func TestRedirect(t *testing.T) {
 	}
 	if (&Set{}).HasRedirects() || (*Set)(nil).HasRedirects() || !s.HasRedirects() {
 		t.Error("HasRedirects")
+	}
+}
+
+// Where it sends the browser is not sent on again, or it would never arrive.
+func TestRedirectBrowserArrives(t *testing.T) {
+	s, errs := Compile([]string{"redirect[mode=browser]:a.example;to:www.a.example", "redirect[mode=browser]:192.0.2.0/24;to:192.0.2.1", "redirect:~www;to:late.example"})
+	if len(errs) > 0 {
+		t.Fatal(errs)
+	}
+	for _, c := range []struct{ name, addr, want string }{
+		{"a.example", "192.0.2.9", "www.a.example"},
+		{"x.a.example", "198.51.100.1", "www.a.example"},
+		{"www.a.example", "198.51.100.1", "late.example"},
+		{"", "192.0.2.9", "192.0.2.1"},
+		{"", "192.0.2.1", ""},
+	} {
+		if p, _ := s.Redirect(c.name, netip.MustParseAddr(c.addr)); p.To != c.want {
+			t.Errorf("%s %s: %q, want %q", c.name, c.addr, p.To, c.want)
+		}
 	}
 }
