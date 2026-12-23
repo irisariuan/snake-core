@@ -139,6 +139,8 @@ func (d *Daemon) applyOpenVPN(c *config.Server) error {
 	return d.ovpn.Apply(c.OpenVPN)
 }
 
+var loadServer = config.LoadServer // replaced in tests
+
 // startServer loads the server's file and starts the server if it is on.
 // A problem is logged and in Status; routing goes on.
 func (d *Daemon) startServer() {
@@ -146,7 +148,7 @@ func (d *Daemon) startServer() {
 	defer d.srvMu.Unlock()
 	go d.startServing() // once this is done; routing need not wait for it
 	path := config.ServerPath(d.path)
-	c, err := config.LoadServer(path)
+	c, err := loadServer(path)
 	if err != nil {
 		d.logf("snakey server: %v", err)
 		d.mu.Lock()

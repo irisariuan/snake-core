@@ -1,10 +1,13 @@
 package daemon
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,6 +16,7 @@ import (
 	"time"
 
 	"github.com/irisariuan/snake-core/config"
+	"github.com/irisariuan/snake-core/control"
 	"github.com/irisariuan/snake-core/decide"
 	"github.com/irisariuan/snake-core/platform"
 )
@@ -197,5 +201,67 @@ func TestSwitchStartsAgain(t *testing.T) {
 	}
 	if n := opened.Load(); n != 2 {
 		t.Errorf("the interface was opened %d times", n)
+	}
+}
+
+// Neither does an ordinary error of a start by hand meanwhile, and other
+// settings are tried at once.
+func TestSwitchStartsAgainAfterAnotherError(t *testing.T) {
+	path := saveConfig(t)
+	defer func(f func(*config.Config, decide.ASNPrefixes), w time.Duration) { compileAll, switchRetry = f, w }(compileAll, switchRetry)
+	switchRetry = time.Hour
+	all := compileAll
+	compileAll = func(*config.Config, decide.ASNPrefixes) { panic("a mistake") }
+	busy := false
+	sw, err := NewSwitch(path, func() (platform.System, error) {
+		if busy {
+			return nil, errors.New("interface busy")
+		}
+		return newWatchSys(), nil
+	}, t.Logf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sw.Close()
+	compileAll, busy = all, true
+	if err := sw.Start(); err == nil {
+		t.Fatal("started")
+	}
+	busy = false
+	body, _ := json.Marshal(config.Default())
+	w := httptest.NewRecorder()
+	sw.Handler().ServeHTTP(w, httptest.NewRequest("PUT", "/v1/config", bytes.NewReader(body)))
+	if w.Code != 200 || !strings.Contains(w.Body.String(), "interface busy") {
+		t.Errorf("%d %s", w.Code, w.Body)
+	}
+	for end := time.Now().Add(5 * time.Second); !sw.Running(); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal("routing stays off")
+		}
+	}
+}
+
+// A start that panics late leaves no listener behind, which nobody could
+// close any more.
+func TestStartThatPanicsLateClosesItsListeners(t *testing.T) {
+	path := saveConfig(t)
+	addr := freeTCP(t)
+	c := control.Config{On: true, Port: int(netip.MustParseAddrPort(addr).Port())}
+	if err := c.Fill("test"); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Save(control.Path(path)); err != nil {
+		t.Fatal(err)
+	}
+	defer func(f func(string) (*config.Server, error)) { loadServer = f }(loadServer)
+	loadServer = func(string) (*config.Server, error) { panic("a mistake") }
+	sw, err := NewSwitch(path, func() (platform.System, error) { return newWatchSys(), nil }, t.Logf)
+	if err != nil || sw.Running() {
+		t.Fatal(err, sw.Running())
+	}
+	defer sw.Close()
+	if c, err := net.Dial("tcp", addr); err == nil {
+		c.Close()
+		t.Error("the port for other computers is still open")
 	}
 }

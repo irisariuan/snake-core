@@ -105,11 +105,7 @@ func (s *Switch) startAgain() bool {
 	if _, err := load(s.path, (&asnLists{dir: asnDir(s.path)}).prefixes, func(string, ...any) {}); err != nil {
 		return true
 	}
-	err := s.startLocked()
-	if err != nil {
-		s.problem = "routing could not start: " + err.Error()
-	}
-	return err != nil
+	return s.startLocked() != nil
 }
 
 func (s *Switch) stopFile() string { return filepath.Join(filepath.Dir(s.path), "stopped") }
@@ -169,9 +165,11 @@ func (s *Switch) startLocked() (err error) {
 	if s.d != nil {
 		return nil
 	}
-	s.problem = ""
 	defer func() {
-		if errors.Is(err, ErrMistake) {
+		switch {
+		case err == nil:
+			s.problem = ""
+		case s.problem != "" || errors.Is(err, ErrMistake): // startAgain goes on after any error
 			s.problem = "routing could not start: " + err.Error()
 		}
 	}()
@@ -354,7 +352,8 @@ func (s *Switch) Handler() http.Handler {
 				fail(w, http.StatusInternalServerError, err.Error())
 				return
 			}
-			writeJSON(w, s.stoppedStatus())
+			writeJSON(w, s.status())
+			go s.startAgain() // if it failed with the settings before
 		default:
 			fail(w, http.StatusServiceUnavailable, "routing is stopped; start it first (POST /v1/start)")
 		}
