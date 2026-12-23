@@ -239,6 +239,8 @@ func TestFastHop(t *testing.T) {
 	eventually(t, "straight again", func() bool { return tun.fast.Has(snakeytest.Gateway) })
 }
 
+func init() { passLoopback = true } // the servers of the tests
+
 func TestServerHops(t *testing.T) {
 	path := func(passes ...bool) (out []pass.PathHop) {
 		for i, p := range passes {
@@ -270,8 +272,11 @@ func TestServerHops(t *testing.T) {
 		want    string
 	}{
 		{path(true, true, true), ownSession{at: 2, on: true}, false, true, "a skipped\nb skipped\nc straight"},
-		{path(true, true, true), ownSession{at: 1, on: true}, false, true,
+		{path(true, true, true), ownSession{at: 1, on: true, fell: true}, false, true,
 			"a skipped\nb straight\nc passed | It cannot be reached straight from here, so the servers before it pass traffic on."},
+		{path(true, true, true), ownSession{at: 1, on: true}, false, true,
+			"a skipped\nb straight\nc passed | This device tries to connect straight to it when it next asks for a pass."},
+		{path(true), ownSession{at: 2, on: true}, false, true, "a skipped\nserver straight"},
 		{path(true, true, false), ownSession{at: 1, on: true}, false, true,
 			"a skipped\nb straight\nc passed | This device cannot connect straight to it: passes are off here for “b”."},
 		{path(true, true), none, false, false, "a passed can | Fast hop can skip it. It is off for this tunnel.\nb passed"},
@@ -347,10 +352,12 @@ func TestRouterPath(t *testing.T) {
 }
 
 func TestPassAddress(t *testing.T) {
+	passLoopback = false
+	defer func() { passLoopback = true }()
 	cfg := config.Default()
 	cfg.Policies = []config.Policy{{ID: 1, Name: "p", Leak: config.Leak{DNSServer: "9.9.9.9"}}}
 	d := &Daemon{cfg: cfg}
-	for a, ok := range map[string]bool{"203.0.113.7": true, "127.0.0.1": true, "192.168.1.4": true, "1.1.1.1": false, "9.9.9.9": false, "::ffff:9.9.9.9": false, "0.0.0.0": false, "224.0.0.1": false} {
+	for a, ok := range map[string]bool{"203.0.113.7": true, "127.0.0.1": false, "198.18.0.2": false, "198.18.0.1": false, "fd53:6e61:6b65::2": false, "192.168.1.4": true, "1.1.1.1": false, "9.9.9.9": false, "::ffff:9.9.9.9": false, "0.0.0.0": false, "224.0.0.1": false} {
 		if err := d.passAddress(netip.MustParseAddr(a)); (err == nil) != ok {
 			t.Errorf("%s: %v", a, err)
 		}

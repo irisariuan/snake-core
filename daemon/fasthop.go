@@ -12,6 +12,7 @@ import (
 	"github.com/irisariuan/snakey-protocol/snakey/pass"
 
 	"github.com/irisariuan/snake-core/config"
+	"github.com/irisariuan/snake-core/platform"
 	"github.com/irisariuan/snake-core/router"
 	"github.com/irisariuan/snake-core/snakey"
 )
@@ -39,7 +40,16 @@ type ownPass struct {
 	// both ways would let the two sessions end each other.
 	id     *snakey.Identity
 	client *pass.Client // the one that answered; used by one goroutine
+	// passthrough is the tunnel's own setting (snakey.Conf).
+	passthrough bool
 }
+
+// lastingNo is a refusal that stays until someone changes a server.
+type lastingNo string
+
+func (n lastingNo) Error() string { return string(n) }
+
+const oldServer = lastingNo("the tunnel's server is an older version, which knows no fast hop")
 
 // fastIdentity returns the keys for a tunnel's fast hop. They stay the same
 // when the tunnel opens again, so its new pass takes the old one's place.
@@ -83,11 +93,11 @@ func (s directSpec) ask(ctx context.Context, id *snakey.Identity, hops int) (rou
 		var no *pass.Refusal
 		switch {
 		case errors.As(err, &no) && no.End != "":
-			return router.Pass{}, errors.New(noPass(no.End))
+			return router.Pass{}, noPass(no.End)
 		case errors.As(err, &no) && no.Status == 404:
-			return router.Pass{}, errors.New("the tunnel's server is an older version, which knows no fast hop")
+			return router.Pass{}, oldServer
 		case errors.As(err, &no) && no.Status == 403:
-			return router.Pass{}, errors.New("passes are off for this device at the tunnel's server")
+			return router.Pass{}, lastingNo("passes are off for this device at the tunnel's server")
 		case errors.As(err, &no):
 			return router.Pass{}, fmt.Errorf("asking the tunnel's server for a pass: %w", err)
 		case err != nil:
@@ -95,11 +105,11 @@ func (s directSpec) ask(ctx context.Context, id *snakey.Identity, hops int) (rou
 		case is.Token == "":
 			// It did not look at Hops, and made a pass for itself.
 			c.Cancel(ctx, is.ID)
-			return router.Pass{}, errors.New("the tunnel's server is an older version, which knows no fast hop")
+			return router.Pass{}, oldServer
 		}
 		s.own.client = c
 		lease := min(max(is.LeaseSeconds, 30), 600) // from a server further on
-		return router.Pass{Token: is.Token, ID: is.ID, HeartbeatSeconds: lease / 5, TimeoutSeconds: lease, End: is.End}, nil
+		return router.Pass{Token: is.Token, ID: is.ID, HeartbeatSeconds: max(lease/3, 20), TimeoutSeconds: lease, End: is.End}, nil
 	}
 	return router.Pass{}, fmt.Errorf("asking the tunnel's server for a pass: %w", err)
 }
@@ -123,23 +133,36 @@ func (s directSpec) giveBack(ctx context.Context, id string) {
 }
 
 // noPass says why no server further on gives a pass.
-func noPass(w pass.Why) string {
+func noPass(w pass.Why) error {
 	switch w {
 	case pass.WhyLast:
-		return "the tunnel's server passes nothing on to another server"
+		return lastingNo("the tunnel's server passes nothing on to another server")
 	case pass.WhyRefused:
-		return "passes are off for the tunnel's server at the next one"
+		return lastingNo("passes are off for the tunnel's server at the next one")
+	case pass.WhyMixed:
+		return lastingNo("the tunnel's server sends traffic different ways by its own rules")
+	case pass.WhyOther:
+		return lastingNo("the tunnel's server passes traffic on through a tunnel of another kind")
+	case pass.WhyDown:
+		return errors.New("the tunnel's server has no connection to the next server")
+	case pass.WhyUnknown:
+		return errors.New("the server after the tunnel's server does not answer")
+	case pass.WhyFull:
+		return errors.New("there is no room for another pass at the servers further on")
 	}
-	return whyText(w)
+	return errors.New("the tunnel's server gives no pass for a server further on")
 }
+
+// passLoopback lets tests run the servers on this computer.
+var passLoopback = false
 
 // passAddress refuses an address in a pass that this device needs inside its
 // tunnels: a server's address goes past them for every program (on systems
 // with a route for it), and the one in a pass comes from a server further on.
 func (d *Daemon) passAddress(a netip.Addr) error {
 	a = a.Unmap()
-	if a.IsLoopback() {
-		return nil // never routed
+	if a.IsLoopback() && passLoopback {
+		return nil
 	}
 	d.mu.Lock()
 	cfg, tuns := d.cfg, make([]running, 0, len(d.tunnels))
@@ -147,7 +170,11 @@ func (d *Daemon) passAddress(a netip.Addr) error {
 		tuns = append(tuns, t)
 	}
 	d.mu.Unlock()
-	bad := !a.IsGlobalUnicast() || a == tunnelDNS || a == tunnelResolver
+	bad := !a.IsGlobalUnicast() || a == tunnelDNS || a == tunnelResolver || config.IsCapture(a)
+	if r, ok := d.sys.(platform.ResolverSource); ok {
+		// Lookups sent to them are caught on this device.
+		bad = bad || slices.Contains(r.Resolvers(), a)
+	}
 	for _, t := range tuns {
 		bad = bad || slices.Contains(t.DNS(), a)
 	}
@@ -167,22 +194,33 @@ func (d *Daemon) openFast(t config.Tunnel, tun *snakey.Tunnel) (*directPath, err
 	if err != nil {
 		return nil, err
 	}
+	passthrough := false
+	if c, err := snakey.Parse(t.Conf); err == nil {
+		passthrough = c.Passthrough
+	}
 	name := t.Name
 	if name == "" {
 		name = t.ID
 	}
-	return d.startDirect([]directSpec{{policy: router.Policy{Name: name}, own: &ownPass{tun: tun, id: id}}}), nil
+	return d.startDirect([]directSpec{{policy: router.Policy{Name: name}, own: &ownPass{tun: tun, id: id, passthrough: passthrough}}}), nil
 }
 
 // fastHead is how long a connection over the direct session has before the
 // tunnel itself is tried as well.
-var fastHead = time.Second
+// fastRest is how long new connections leave the session alone after it lost
+// that race without an answer: it may be dead, and nobody noticed yet.
+// fastClose is how long a tunnel that closes waits for it.
+var (
+	fastHead  = time.Second
+	fastRest  = 30 * time.Second
+	fastClose = time.Second
+)
 
 // DialContext implements engine.Tunnel: over the fast hop session while
 // there is one.
 func (t snakeyTunnel) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
 	ap, err := netip.ParseAddrPort(address)
-	if t.fast == nil || err != nil || !t.fast.Has(ap.Addr()) {
+	if t.fast == nil || err != nil || !t.fast.Has(ap.Addr()) || t.fast.isSlow() {
 		return t.Tunnel.DialContext(ctx, network, address)
 	}
 	if len(network) < 3 || network[:3] != "tcp" {
@@ -192,15 +230,16 @@ func (t snakeyTunnel) DialContext(ctx context.Context, network, address string) 
 		return t.Tunnel.DialContext(ctx, network, address)
 	}
 	type result struct {
-		c   net.Conn
-		err error
+		c     net.Conn
+		err   error
+		chain bool
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	out := make(chan result)
-	dial := func(f func(context.Context, string, string) (net.Conn, error)) {
+	dial := func(f func(context.Context, string, string) (net.Conn, error), chain bool) {
 		c, err := f(ctx, network, address)
 		select {
-		case out <- result{c, err}:
+		case out <- result{c, err, chain}:
 		case <-ctx.Done():
 			if err == nil {
 				c.Close()
@@ -208,19 +247,22 @@ func (t snakeyTunnel) DialContext(ctx context.Context, network, address string) 
 		}
 	}
 	defer cancel() // the other way gives up, or closes what it got
-	go dial(t.fast.DialContext)
+	go dial(t.fast.DialContext, false)
 	head := time.NewTimer(fastHead)
 	defer head.Stop()
-	wait, chain := head.C, false
+	wait, chain, failed := head.C, false, false
 	for {
 		start := false
 		select {
 		case r := <-out:
-			if r.err == nil || chain && wait == nil {
+			if r.err == nil && r.chain && !failed {
+				t.fast.lag()
+			}
+			if r.err == nil || failed {
 				return r.c, r.err
 			}
 			// The first of two failed: wait for the other.
-			start, wait = !chain, nil
+			start, wait, failed = !chain, nil, true
 		case <-wait:
 			start = true
 		case <-ctx.Done():
@@ -228,7 +270,7 @@ func (t snakeyTunnel) DialContext(ctx context.Context, network, address string) 
 		}
 		if start {
 			chain = true
-			go dial(t.Tunnel.DialContext)
+			go dial(t.Tunnel.DialContext, true)
 		}
 	}
 }
@@ -236,6 +278,12 @@ func (t snakeyTunnel) DialContext(ctx context.Context, network, address string) 
 func (t snakeyTunnel) Close() {
 	if t.fast != nil {
 		t.fast.stop()
+		// It gives its pass back through the tunnel. Not long: the caller
+		// can hold a lock that it waits for.
+		select {
+		case <-t.fast.done:
+		case <-time.After(fastClose):
+		}
 	}
 	t.Tunnel.Close()
 }
@@ -243,12 +291,7 @@ func (t snakeyTunnel) Close() {
 func (t snakeyTunnel) refresh() {
 	t.Reconnect()
 	if t.fast != nil {
-		if s := t.fast.current(); s != nil {
-			// It connects again with the same pass. Not here: the caller
-			// holds locks that the session may wait for.
-			go s.Close()
-		}
-		t.fast.retry()
+		t.fast.moved()
 	}
 }
 
@@ -274,6 +317,45 @@ func (p *directPath) setOffline(off bool) {
 	p.idle = off
 	p.mu.Unlock()
 	p.retry()
+}
+
+// moved is for another network: the session connects again with the same
+// pass, or with one for the last server, when that could not be reached
+// before.
+func (p *directPath) moved() {
+	p.mu.Lock()
+	p.anew, p.hops = p.fell, maxHops
+	t := p.tun
+	p.mu.Unlock()
+	if t != nil {
+		// Not here: the caller holds locks that the session may wait for.
+		go t.Close()
+	}
+	p.retry()
+}
+
+// lag and isSlow: see fastRest.
+func (p *directPath) lag() {
+	p.mu.Lock()
+	p.slow = time.Now().Add(fastRest)
+	p.mu.Unlock()
+}
+
+func (p *directPath) isSlow() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return time.Now().Before(p.slow)
+}
+
+// look is for someone who looks at the path: what waits after a failure
+// tries again, if that was not just now.
+func (p *directPath) look() {
+	p.mu.Lock()
+	due := time.Since(p.tried) > 10*time.Second
+	p.mu.Unlock()
+	if due {
+		p.retry()
+	}
 }
 
 func (p *directPath) counted() (rx, tx uint64) {

@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"math"
@@ -91,6 +92,13 @@ func (d *Daemon) Path(ctx context.Context, policy int) (Path, error) {
 		if offline {
 			break
 		}
+		if st, ok := tun.(snakeyTunnel); ok && st.fast != nil && st.fast.current() != nil {
+			// Away, through the tunnel to the router, which has gone
+			// past it.
+			t, _ := cfg.Tunnel(way.Tunnel)
+			out.Hops = d.tunnelPath(ctx, t, tun)
+			break
+		}
 		p = cfg.Effective(p)
 		key, away := at, false
 		if pl := cfg.PlaceOf(p, at); pl.Action == config.ActionVia {
@@ -157,17 +165,23 @@ func policyByID(cfg *config.Config, id int) (config.Policy, bool) {
 
 // shownName makes a name that a server gave itself fit to show.
 func shownName(s, or string) string {
+	if s = cleanText(s, 64); strings.TrimSpace(s) == "" {
+		return or
+	}
+	return s
+}
+
+// cleanText is the first n letters of a server's words, without control
+// characters.
+func cleanText(s string, n int) string {
 	s = strings.Map(func(r rune) rune {
 		if !unicode.IsPrint(r) {
 			return -1
 		}
 		return r
 	}, s)
-	if r := []rune(s); len(r) > 64 {
-		s = string(r[:64])
-	}
-	if strings.TrimSpace(s) == "" {
-		return or
+	if r := []rune(s); len(r) > n {
+		s = string(r[:n])
 	}
 	return s
 }
@@ -200,6 +214,7 @@ type ownSession struct {
 	protocol string
 	trouble  string // why it is not up, if it is tried
 	on       bool   // it is wanted
+	fell     bool   // a server further on could not be reached
 }
 
 // session reads what a direct path does and measures it.
@@ -207,8 +222,9 @@ func (p *directPath) session(ctx context.Context) ownSession {
 	if p == nil {
 		return ownSession{at: -1}
 	}
+	p.look()
 	p.mu.Lock()
-	s := ownSession{at: -1, on: true, trouble: p.err}
+	s := ownSession{at: -1, on: true, trouble: p.err, fell: p.fell}
 	tun, up := p.tun, p.state == "up"
 	if up && tun != nil {
 		s.at, s.trouble = p.skips, ""
@@ -316,7 +332,11 @@ func serverHops(servers []pass.PathHop, own ownSession, reach int, behind, fast 
 			}
 		}
 		if own.at >= 0 && i == reach && own.at < reach {
-			h.Notes = append(h.Notes, "It cannot be reached straight from here, so the servers before it pass traffic on.")
+			if own.fell {
+				h.Notes = append(h.Notes, "It cannot be reached straight from here, so the servers before it pass traffic on.")
+			} else {
+				h.Notes = append(h.Notes, "This device tries to connect straight to it when it next asks for a pass.")
+			}
 		}
 		if i == last {
 			if why := whyText(s.End); why != "" {
@@ -325,10 +345,19 @@ func serverHops(servers []pass.PathHop, own ownSession, reach int, behind, fast 
 		}
 		hops = append(hops, h)
 	}
+	if own.at > last {
+		// The end of the chain does not answer now, but this device is
+		// connected straight to it.
+		hops = append(hops, straightHop("", own))
+	}
 	if own.at < 0 && own.on && (reach > 0 || behind && reach == 0) {
 		hops[reach].Notes = append(hops[reach].Notes, notStraight(own.trouble))
 	}
 	return hops
+}
+
+func straightHop(name string, own ownSession) PathHop {
+	return PathHop{Kind: "server", Name: shownName(name, "server"), State: HopStraight, MS: own.ms, Protocol: own.protocol}
 }
 
 func notStraight(trouble string) string {
@@ -362,66 +391,67 @@ func (d *Daemon) routerPath(ctx context.Context, saved config.Router, pl config.
 	d.direct.mu.Lock()
 	dp := d.direct.paths[directSpec{router: saved.Key, policy: rp, away: away}.pathKey()]
 	d.direct.mu.Unlock()
-	if !info.Path {
-		own := dp.session(ctx)
-		if own.at >= 0 {
-			r.State = HopSkipped
-			return []PathHop{r, {Kind: "server", Name: shownName(pl.RouterPolicy, "server"), State: HopStraight, MS: own.ms, Protocol: own.protocol}}
-		}
-		return note("This router does not say what comes after it. It may be an older version.")
-	}
-	var own ownSession
+	own := ownSession{at: -1}
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
 		defer caught(d.logf, "measuring a path", new(error))
 		own = dp.session(ctx)
 	}()
-	path, err := cl.Path(ctx, rp.ID, saved.Key)
+	var path router.Path
+	var err error
+	if info.Path {
+		path, err = cl.Path(ctx, rp.ID, saved.Key)
+	}
 	<-done
-	if dp == nil {
-		own.at = -1
+	if own.at >= 0 {
+		// The engine races them (engine/race.go).
+		r.State = HopSkipped
+		r.Notes = append(r.Notes, "New connections take the faster way: past it, or through it.")
+		if len(path.Servers) == 0 {
+			return []PathHop{r, straightHop(cmp.Or(path.Name, pl.RouterPolicy), own)}
+		}
 	}
 	if err != nil {
-		return note("It did not say what comes after it: " + err.Error())
+		return note("It did not say what comes after it: " + cleanText(err.Error(), 200))
 	}
-	switch path.Why {
-	case router.PathNoTunnel:
-		return note("No tunnel of its policy works right now.")
-	case router.PathDevices:
-		return note("It cannot be skipped: its policy is limited to some devices.")
-	case router.PathOther:
-		r.Notes = []string{"It cannot be skipped: what comes next is no snakey server."}
-		return []PathHop{r, {Kind: shownName(path.Kind, "server"), Name: shownName(path.Name, path.Tunnel), State: HopPassed,
-			Notes: []string{"This kind of tunnel does not say what comes after its server."}}}
-	case router.PathDown:
-		return note("It cannot be skipped: its tunnel is not connected.")
+	if !info.Path {
+		return note("This router does not say what comes after it. It may be an older version.")
+	}
+	if own.at < 0 {
+		switch path.Why {
+		case router.PathNoTunnel:
+			return note("No tunnel of its policy works right now.")
+		case router.PathDevices:
+			return note("It cannot be skipped: its policy is limited to some devices.")
+		case router.PathOther:
+			r.Notes = []string{"It cannot be skipped: what comes next is no snakey server."}
+			return []PathHop{r, {Kind: shownName(path.Kind, "server"), Name: shownName(path.Name, path.Tunnel), State: HopPassed,
+				Notes: []string{"This kind of tunnel does not say what comes after its server."}}}
+		case router.PathDown:
+			return note("It cannot be skipped: its tunnel is not connected.")
+		}
 	}
 	clash := path.Why == router.PathClash
-	if clash {
-		r.Notes = append(r.Notes, "It cannot be skipped: its own network has the same address as the next server.")
-	}
 	if len(path.Servers) == 0 {
-		if !clash && own.at < 0 && own.on {
+		next := PathHop{Kind: "server", Name: shownName(path.Name, "server"), State: HopPassed}
+		if clash { // the router could not ask it
+			r.Notes = append(r.Notes, "It cannot be skipped: its own network has the same address as the next server.")
+			return []PathHop{r, next}
+		}
+		next.Notes = []string{"This server does not say what comes after it. It may be an older version."}
+		if own.on {
 			r.CanSkip = true
-			r.Notes = append(r.Notes, "This device cannot connect past it yet: "+own.trouble)
+			next.Notes = append(next.Notes, notStraight(own.trouble))
 		}
-		state, note := HopPassed, "This server does not say what comes after it. It may be an older version."
-		if own.at >= 0 {
-			r.State, state = HopSkipped, HopStraight
-		}
-		return []PathHop{r, {Kind: "server", Name: shownName(path.Name, "server"), State: state, MS: own.ms, Protocol: own.protocol, Notes: []string{note}}}
+		return []PathHop{r, next}
 	}
 	reach := pass.Reach(path.Servers)
 	if clash || !path.Servers[0].Passes { // the router needs it to get this device a pass
 		reach = -1
 	}
 	servers := serverHops(path.Servers, own, reach, true, true)
-	if own.at >= 0 {
-		r.State = HopSkipped
-	} else if reach >= 0 {
-		r.CanSkip = true
-	}
+	r.CanSkip = own.at < 0 && reach >= 0
 	if servers[0].Name == "" {
 		servers[0].Name = path.Name
 	}

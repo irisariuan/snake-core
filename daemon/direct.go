@@ -389,6 +389,13 @@ type directPath struct {
 	skips   int
 	rx, tx  uint64
 	idle    bool // no network: asks nothing (setOffline)
+	// fell: a server further on gave a pass but could not be reached, so
+	// hops was lowered. anew: the network changed since, so the next
+	// session needs a new pass, for the last server again (moved).
+	fell, anew bool
+	tried      time.Time // when a pass was asked for last
+	slow       time.Time // until then new connections go the other way
+	done       chan struct{}
 }
 
 // Retry waits after a failed try: doubled from RetryMin up to RetryMax.
@@ -400,11 +407,15 @@ var (
 	// pass's grace time less directGraceMargin, every directRejoinEvery.
 	directGraceMargin = 5 * time.Second
 	directRejoinEvery = time.Second
+	directGraceMax    = 5 * time.Minute // the pass's server says how long
+	// directAskAgain is the wait after an answer that will not change by
+	// itself. Someone who looks at the path has it asked at once.
+	directAskAgain = 20 * time.Minute
 )
 
 func (d *Daemon) startDirect(us []directSpec) *directPath {
 	ctx, cancel := context.WithCancel(context.Background())
-	p := &directPath{d: d, cancel: cancel, spec: us[0], users: us, state: "asking", hops: maxHops, kick: make(chan struct{}, 1)}
+	p := &directPath{d: d, cancel: cancel, spec: us[0], users: us, state: "asking", hops: maxHops, kick: make(chan struct{}, 1), done: make(chan struct{})}
 	go p.run(ctx)
 	return p
 }
@@ -505,6 +516,12 @@ func (p *directPath) drop(state string) *snakey.Tunnel {
 	return t
 }
 
+func (p *directPath) isAnew() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.anew
+}
+
 func (p *directPath) isIdle() bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -549,7 +566,8 @@ func (p *directPath) DNS() []netip.Addr {
 }
 
 func (p *directPath) run(ctx context.Context) {
-	wait := directRetryMin
+	defer close(p.done)
+	wait, said := directRetryMin, ""
 	for ctx.Err() == nil {
 		if p.isIdle() {
 			p.set("waiting", errOffline)
@@ -566,16 +584,24 @@ func (p *directPath) run(ctx context.Context) {
 		if ctx.Err() != nil {
 			break
 		}
-		p.set("waiting", err)
+		_, lasting := err.(lastingNo)
 		if err != nil {
-			p.d.logf("direct to %q: %v", p.name(), err)
+			// Partly the words of a server.
+			err = errors.New(cleanText(err.Error(), 200))
+			if text := err.Error(); text != said {
+				said = text
+				p.d.logf("direct to %q: %v", p.name(), err)
+			}
 		}
+		p.set("waiting", err)
 		// A session that was up ending is no failure (the server went
 		// away, or the network changed): ask again at once. Failures
 		// wait longer each time.
 		sleep := wait
 		if up {
-			sleep, wait = directAgain, directRetryMin
+			sleep, wait, said = directAgain, directRetryMin, ""
+		} else if lasting {
+			sleep, wait = directAskAgain, directRetryMin
 		} else {
 			wait = min(wait*2, directRetryMax)
 		}
@@ -605,10 +631,13 @@ func (p *directPath) once(ctx context.Context) (up bool, err error) {
 		return false, err
 	}
 	p.set("asking", nil)
+	p.mu.Lock()
+	p.tried, p.anew = time.Now(), false
+	p.mu.Unlock()
 	pass, err := s.ask(ctx, id, hops)
 	if err != nil {
 		p.mu.Lock()
-		p.hops = maxHops
+		p.hops, p.fell = maxHops, false
 		p.mu.Unlock()
 		return false, err
 	}
@@ -631,6 +660,7 @@ func (p *directPath) once(ctx context.Context) (up bool, err error) {
 	if err != nil {
 		return false, err
 	}
+	conf.Passthrough = s.own != nil && s.own.passthrough
 	p.set("connecting", nil)
 	// open makes one session with the pass. Open makes the first try
 	// before it returns; with Once a failed try is the end.
@@ -666,8 +696,15 @@ func (p *directPath) once(ctx context.Context) (up bool, err error) {
 	// One that cannot be reached from here: next the server before it, if
 	// that would still skip one. Else, and once that session ended, the
 	// last one again.
-	if p.hops = maxHops; err != nil && skips > 0 && (s.own == nil || skips > 1) {
-		p.hops = skips - 1
+	switch {
+	case err == nil:
+		p.hops = maxHops
+	case p.idle || p.anew: // for want of a network, or on the one before
+		p.hops, p.fell = maxHops, false
+	case skips > 0 && (s.own == nil || skips > 1):
+		p.hops, p.fell = skips-1, true
+	default:
+		p.hops, p.fell = maxHops, false
 	}
 	p.mu.Unlock()
 	if err != nil {
@@ -689,14 +726,16 @@ func (p *directPath) once(ctx context.Context) (up bool, err error) {
 	// change, a short outage): connect again with it meanwhile, a little
 	// short of the server's time. Connections go through the router
 	// until the session is back.
-	grace := snakey.PassGrace(pass.Token) - directGraceMargin
+	grace := min(snakey.PassGrace(pass.Token), directGraceMax) - directGraceMargin
 	rejoin := func() *snakey.Tunnel {
 		if old := p.drop("connecting"); old != nil {
 			old.Close()
 		}
-		for end := time.Now().Add(grace); time.Now().Before(end) && ctx.Err() == nil; {
-			if t, err := open(); err == nil {
-				return t
+		for end := time.Now().Add(grace); time.Now().Before(end) && ctx.Err() == nil && !p.isAnew(); {
+			if !p.isIdle() {
+				if t, err := open(); err == nil {
+					return t
+				}
 			}
 			select {
 			case <-ctx.Done():
@@ -727,6 +766,9 @@ func (p *directPath) once(ctx context.Context) (up bool, err error) {
 			}
 			use(tun)
 		case <-tick.C:
+			if p.isIdle() {
+				continue
+			}
 			hctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 			alive, err := s.renew(hctx, pass.ID)
 			cancel()

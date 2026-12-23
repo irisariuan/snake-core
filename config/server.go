@@ -536,6 +536,12 @@ func (o *OpenVPN) OpenVPNServerAddr() netip.Addr {
 // server's): no clients' network may hold them.
 var captureNets = netip.MustParsePrefix("198.18.0.0/15")
 
+// captureNets6 is the same for IPv6 (platform.DNS6).
+var captureNets6 = netip.MustParsePrefix("fd53:6e61:6b65::/48")
+
+// IsCapture reports whether a is one of the helper's own addresses.
+func IsCapture(a netip.Addr) bool { return captureNets.Contains(a) || captureNets6.Contains(a) }
+
 // validate checks o; tunnel is the snakey server's devices' network,
 // which the clients' network may not overlap (connections are named by
 // their source address), nor hold gateway mode's devices' addresses.
