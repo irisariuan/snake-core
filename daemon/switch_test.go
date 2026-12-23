@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/irisariuan/snake-core/config"
+	"github.com/irisariuan/snake-core/decide"
 	"github.com/irisariuan/snake-core/platform"
 )
 
@@ -112,5 +113,58 @@ func TestSwitchRestart(t *testing.T) {
 	case <-sw.Restarts():
 	default:
 		t.Fatal("restart not reported")
+	}
+}
+
+// closedSys counts how often it is closed.
+type closedSys struct {
+	*watchSys
+	closed *int
+}
+
+func (s closedSys) Close() error { *s.closed++; return s.watchSys.Close() }
+
+// Settings that the helper fails with leave it stopped, with its API, so that
+// an app can change them; it does not end and start again over and over.
+func TestSwitchStartsWithAMistake(t *testing.T) {
+	path := saveConfig(t)
+	defer func(f func(*config.Config, decide.ASNPrefixes), g func(*config.Config, decide.ASNPrefixes) *decide.Engine) {
+		compileAll, compile = f, g
+	}(compileAll, compile)
+	all, one := compileAll, compile
+	for _, what := range []string{"reading the settings", "using them"} {
+		if what == "using them" {
+			compileAll = all
+			compile = func(*config.Config, decide.ASNPrefixes) *decide.Engine { panic("a mistake") }
+		} else {
+			compileAll = func(*config.Config, decide.ASNPrefixes) { panic("a mistake") }
+		}
+		opened, closed := 0, 0
+		sw, err := NewSwitch(path, func() (platform.System, error) {
+			opened++
+			return closedSys{newWatchSys(), &closed}, nil
+		}, t.Logf)
+		if err != nil || sw.Running() || opened != 1 || closed != 1 {
+			t.Fatalf("%s: err %v, running %v, opened %d, closed %d", what, err, sw.Running(), opened, closed)
+		}
+		get := func() (st Status) {
+			w := httptest.NewRecorder()
+			sw.Handler().ServeHTTP(w, httptest.NewRequest("GET", "/v1/status", nil))
+			if err := json.Unmarshal(w.Body.Bytes(), &st); err != nil {
+				t.Fatal(err)
+			}
+			return st
+		}
+		if st := get(); !st.Stopped || len(st.Unsupported) != 1 || !strings.Contains(st.Unsupported[0], ErrMistake.Error()) {
+			t.Errorf("%s: status %+v", what, st)
+		}
+		if _, err := os.Stat(filepath.Join(filepath.Dir(path), "stopped")); err == nil {
+			t.Error("the helper stays stopped after an update that corrects it")
+		}
+		compileAll, compile = all, one
+		if err := sw.Start(); err != nil || !sw.Running() || len(get().Unsupported) != 0 {
+			t.Errorf("%s: start with other settings: %v", what, err)
+		}
+		sw.Close()
 	}
 }

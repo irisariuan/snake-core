@@ -52,6 +52,7 @@ type Switch struct {
 	failed  chan error
 	restart chan struct{}
 	flows   *flows.Server // see UseFlows; nil without one
+	problem string        // why the helper is stopped without having been asked to
 }
 
 // NewSwitch starts routing unless it was stopped before.
@@ -68,7 +69,13 @@ func NewSwitch(path string, open func() (platform.System, error), logf func(stri
 		}
 		return s, nil
 	}
-	return s, s.Start()
+	if err := s.Start(); !errors.Is(err, ErrMistake) {
+		return s, err
+	}
+	// Ending would have the system start the helper again, over and over,
+	// and nobody could change the settings that it fails with (a rule).
+	logf("routing is stopped: it could not start with these settings")
+	return s, nil
 }
 
 func (s *Switch) stopFile() string { return filepath.Join(filepath.Dir(s.path), "stopped") }
@@ -118,19 +125,25 @@ func (s *Switch) UseFlows(f *flows.Server) {
 }
 
 // Start starts routing. Starting a running one does nothing.
-func (s *Switch) Start() error {
+func (s *Switch) Start() (err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.d != nil {
 		return nil
 	}
+	s.problem = ""
+	defer func() {
+		if errors.Is(err, ErrMistake) {
+			s.problem = "routing could not start: " + err.Error()
+		}
+	}()
 	began := time.Now()
 	sys, err := s.open()
 	if err != nil {
 		return err
 	}
 	opened := time.Since(began)
-	d, err := StartLog(s.path, sys, s.log)
+	d, err := s.startOn(sys)
 	if err != nil {
 		sys.Close()
 		if dev := sys.Device(); dev != nil {
@@ -164,6 +177,13 @@ func (s *Switch) Start() error {
 	return nil
 }
 
+// startOn is StartLog with a panic as its error, so that the interface and
+// the routes do not stay.
+func (s *Switch) startOn(sys platform.System) (_ *Daemon, err error) {
+	defer caught(s.logf, "starting", &err)
+	return StartLog(s.path, sys, s.log)
+}
+
 // Stop stops routing and remembers that, until Start.
 func (s *Switch) Stop() error {
 	s.mu.Lock()
@@ -172,6 +192,7 @@ func (s *Switch) Stop() error {
 	if err := os.WriteFile(s.stopFile(), []byte("routing stopped by the app\n"), 0o600); err != nil {
 		s.logf("remembering the stop: %v", err)
 	}
+	s.problem = ""
 	s.closeLocked()
 	return nil
 }
@@ -215,7 +236,13 @@ func (s *Switch) status() any {
 	if d != nil {
 		return d.Status()
 	}
-	return s.stoppedStatus()
+	st := s.stoppedStatus()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.problem != "" {
+		st.Unsupported = []string{s.problem}
+	}
+	return st
 }
 
 // Handler serves the API: the daemon's while routing, a small one while not.
@@ -258,7 +285,7 @@ func (s *Switch) Handler() http.Handler {
 			computerRoutes(mux, control.ComputersPath(s.path), nil)
 			mux.ServeHTTP(w, r)
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/status":
-			writeJSON(w, s.stoppedStatus())
+			writeJSON(w, s.status())
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/config":
 			cfg, err := config.Load(s.path)
 			if err != nil {
