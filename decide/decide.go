@@ -43,6 +43,9 @@ type Flow struct {
 	As int
 	// Lookup: the name is being looked up (there is no Dst yet).
 	Lookup bool
+	// pastDrops leaves the drop: rules for names out: where would the flow
+	// go without them?
+	pastDrops bool
 }
 
 // Verdict is where a flow goes.
@@ -121,9 +124,10 @@ type scope struct {
 type dest struct {
 	prefix string // of the rules' names in verdicts
 	set    *match.Set
-	nets   []netRule // include cidr/asn
-	drops  []netRule // drop:cidr / drop:asn
-	excl   []netRule // !address
+	past   *match.Set // set without its drop: rules (Flow.pastDrops); nil: it has none
+	nets   []netRule  // include cidr/asn
+	drops  []netRule  // drop:cidr / drop:asn
+	excl   []netRule  // !address
 	// routes: there are destinations to route. Without any, a policy
 	// with apps takes the whole app.
 	routes bool
@@ -149,6 +153,9 @@ func newDest(prefix string, domains []string, asns []int, cidrs []string, asn AS
 	// going anywhere and hide the plain rules for them.
 	d.steps = newSteps(d.set.Steps)
 	d.set.Steps = nil
+	if len(d.set.Drop) > 0 {
+		d.past = &match.Set{Include: d.set.Include, Exclude: d.set.Exclude, Session: d.set.Session, Routes: d.set.Routes}
+	}
 	d.shares = d.steps.shares()
 	for _, s := range cidrs {
 		if pfx, err := config.ParsePrefix(s); err == nil {
@@ -396,8 +403,12 @@ func matchDests(policy int, ds []*dest, f Flow) (rule string, what found, drop s
 	res := buf[:0]
 	for _, d := range ds {
 		var r match.Result
+		set := d.set
+		if f.pastDrops && d.past != nil {
+			set = d.past
+		}
 		if len(f.Names) > 0 {
-			r = d.set.MatchAny(f.Names...)
+			r = set.MatchAny(f.Names...)
 		}
 		if r.Excluded != "" {
 			return "", foundLeave, ""
@@ -537,6 +548,11 @@ func (p *policy) choice(rule string) *bool {
 // none only for those it takes: it would open every app's otherwise.
 func (e *Engine) decide(f Flow, wide *string) Verdict {
 	prof, _ := e.cfg.ProfileAt(f.At)
+	// blocked is what refuses the connections to a name being looked up.
+	// Its lookup goes on to the rules after that one: a tunnel that takes
+	// the other traffic takes it too, or the blocked name alone would be
+	// asked past it. Only a tunnel: else it stays the blocking policy's.
+	var blocked *Verdict
 	for i := range e.pols {
 		p := &e.pols[i]
 		if !p.runs(prof) {
@@ -568,18 +584,40 @@ func (e *Engine) decide(f Flow, wide *string) Verdict {
 		if (what == foundDrop || what == foundRoute) && own != nil && !*own {
 			*wide = ""
 		}
+		if f.Lookup && (what == foundDrop || what == foundRoute && pl.Action == config.ActionBlock) {
+			if blocked == nil {
+				v := e.verdict(p, f, config.Place{Action: config.ActionBlock}, rule)
+				if what == foundDrop {
+					v.Pretend = match.Pretends(drop, v.Pretend)
+				}
+				blocked = &v
+			}
+			if pl.Action == config.ActionBlock {
+				continue
+			}
+			past := f
+			past.pastDrops = true
+			rule, what, _ = p.takes(dests, plain, past)
+		}
 		switch what {
 		case foundDrop:
 			v := e.verdict(p, f, config.Place{Action: config.ActionBlock}, rule)
 			v.Pretend = match.Pretends(drop, v.Pretend)
 			return v
 		case foundRoute:
-			return e.verdict(p, f, pl, rule)
+			v := e.verdict(p, f, pl, rule)
+			if blocked != nil && v.Action != config.ActionTunnel {
+				return *blocked
+			}
+			return v
 		}
 		if f.As != 0 && what != foundLeave {
 			return e.verdict(p, f, pl, "leak:webrtc")
 		}
 		// A later policy can still match it.
+	}
+	if blocked != nil {
+		return *blocked
 	}
 	return Verdict{Action: config.ActionDirect}
 }

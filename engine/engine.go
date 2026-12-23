@@ -1323,7 +1323,8 @@ func (e *Engine) answer(ctx context.Context, app config.App, server netip.AddrPo
 		r = route{via: "direct"}
 	}
 	// A blocked name still resolves, as on the router: the connection
-	// is what gets refused.
+	// is what gets refused. (One whose other traffic goes through a tunnel
+	// is not blocked here: decide sends its lookup there.)
 	// At home the router resolves, by its own rules.
 	// The policy stays on the record either way, so the list says which
 	// policy the lookup belongs to.
