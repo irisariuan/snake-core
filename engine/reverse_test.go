@@ -324,7 +324,7 @@ func TestReverseDNSBlockedCall(t *testing.T) {
 	on := true
 	video := config.Policy{ID: 1, Name: "Video", Enabled: true, Tunnels: []string{"tokyo"}, Domains: []string{"video.example"}, Leak: config.Leak{WebRTC: &on}}
 	site := sitePolicy(siteRule)
-	site.ID, site.Tunnels = 2, []string{"nyc"}
+	site.ID, site.Tunnels, site.Leak.DNSServer = 2, []string{"nyc"}, "192.0.2.54"
 	r := reverseRig(t, []config.Policy{video}, nil)
 	r.e.UDPIdle = 200 * time.Millisecond
 	r.lookup(t, "video.example")
