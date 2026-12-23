@@ -556,7 +556,8 @@ func (d *Daemon) publish(cfg *config.Config, id string, tun running, err error) 
 		}
 		return err
 	}
-	if t, _ := cfg.Tunnel(id); err != nil && d.offline && t.Enabled {
+	t, _ := cfg.Tunnel(id)
+	if err != nil && d.offline && t.Enabled {
 		// It could not open for want of a network, or will be tried again
 		// with the others when there is one (reopenMissing).
 		err = errOffline
@@ -565,7 +566,7 @@ func (d *Daemon) publish(cfg *config.Config, id string, tun running, err error) 
 	case errors.Is(err, errOffline):
 		d.errs[id] = err.Error()
 		d.waitLocked()[id] = time.Time{}
-	case err != nil && d.reopenQueued.Load():
+	case err != nil && t.Enabled && d.reopenQueued.Load():
 		// The network just came back or changed, and this try may have been
 		// for the one before: reopenMissing is next, once applying is free.
 		d.errs[id] = "starting"
