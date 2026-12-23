@@ -237,3 +237,16 @@ func TestWrongEncoding(t *testing.T) {
 		}
 	}
 }
+
+// An expression can match the empty text only next to something, which
+// Compile does not see. Such matches count for nothing.
+func TestEmptyMatches(t *testing.T) {
+	for pattern, want := range map[string]string{`\b\d*`: "ab3 cd é- x", `\b\d*$`: "ab3 cd é12 x", `(?i)\bx*`: "ab3 cd é12 -"} {
+		for _, chunk := range []int{1, 5, 100} {
+			got, hits, err := runChain(t, []Rule{rule("download", "body", pattern, "replace", "-", true)}, "ab3 cd é12 x", chunk)
+			if chunk == 100 && got != want || err != nil || hits[1] > 1 {
+				t.Errorf("%s, %d at a time: %q, want %q, %d hits, %v", pattern, chunk, got, want, hits[1], err)
+			}
+		}
+	}
+}
