@@ -418,11 +418,17 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 			Exchange: func() mitm.Exchange { return inspect.Begin(rules(), &m.Hub, r.App, r.Name, proto) },
 			Began:    func(stop func()) { m.begun(o, true, stop) }}).Relay()
 	} else {
+		var stopped atomic.Bool // by new settings
 		if proto == "h2" || proto == "http/1.1" {
 			// Closed, both see a connection that was cut.
-			m.begun(o, false, func() { app.NetConn().Close(); site.NetConn().Close() })
+			m.begun(o, false, func() {
+				stopped.Store(true)
+				app.NetConn().Close()
+				site.NetConn().Close()
+			})
 		}
 		sent, left = mitm.Relay(app, site, talks)
+		left = left && !stopped.Load()
 	}
 	if sent > 0 {
 		m.talk(k, -1)

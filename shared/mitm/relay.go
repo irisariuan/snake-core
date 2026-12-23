@@ -80,9 +80,16 @@ func Relay(app, site *tls.Conn, talks func()) (sent int64, left bool) {
 		fromApp bool
 		n       int64
 		clean   bool
-		gone    bool // dst was gone, not src
 	}
 	ends := make(chan end, 2)
+	var first atomic.Int32 // who ended it: 1 the app, 2 the site
+	ended := func(byApp bool) {
+		who := int32(2)
+		if byApp {
+			who = 1
+		}
+		first.CompareAndSwap(0, who)
+	}
 	pipe := func(dst, src *tls.Conn, fromApp bool) {
 		bp := bufs.Get().(*[]byte)
 		defer bufs.Put(bp)
@@ -96,11 +103,12 @@ func Relay(app, site *tls.Conn, talks func()) (sent int64, left bool) {
 				}
 				e.n += int64(n)
 				if _, werr := dst.Write((*bp)[:n]); werr != nil {
-					e.gone = true
+					ended(!fromApp)
 					break
 				}
 			}
 			if err != nil {
+				ended(fromApp) // before the other side hears of it
 				e.clean = err == io.EOF
 				if c, ok := src.NetConn().(*Watched); ok && c.Cut() {
 					e.clean = false
@@ -116,7 +124,7 @@ func Relay(app, site *tls.Conn, talks func()) (sent int64, left bool) {
 	go pipe(site, app, true)
 	go pipe(app, site, false)
 	e := <-ends
-	left = e.fromApp != e.gone
+	left = first.Load() == 1
 	add := func(e end) {
 		if e.fromApp {
 			sent = e.n

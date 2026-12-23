@@ -500,6 +500,38 @@ func TestSiteEndsUnusedConnections(t *testing.T) {
 	}
 }
 
+// Nor is an app whose unused connections Snake itself ends, for new rules to
+// apply to them.
+func TestNewRulesEndUnusedConnections(t *testing.T) {
+	r := newRig(t, newSite(t, nil), config.MITM{})
+	for range silentStrikes {
+		c, err := tls.Dial("tcp", r.ln.Addr().String(), &tls.Config{ServerName: secretName, RootCAs: r.trusted(), NextProtos: []string{"h2"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.Close()
+	}
+	r.wait(t, "relayed", func(Status) bool {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		n := 0
+		for o := range r.open {
+			if o.stop != nil {
+				n++
+			}
+		}
+		return n == silentStrikes
+	})
+	if err := r.Configure(config.MITM{On: true, Domains: []string{"example"}, Rules: []config.ContentRule{
+		{Direction: "download", Where: "body", Pattern: "x", Action: "record"}}}); err != nil {
+		t.Fatal(err)
+	}
+	r.wait(t, "over", func(s Status) bool { return s.Active == 0 })
+	if got := r.Status(); len(got.List) != 0 || !r.Wants(browser, secretName) {
+		t.Fatalf("taken to refuse: %+v", got.List)
+	}
+}
+
 func TestTooMany(t *testing.T) {
 	r := newRig(t, newSite(t, nil), config.MITM{})
 	r.MaxConns = 1
