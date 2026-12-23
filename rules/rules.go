@@ -138,7 +138,7 @@ type Options struct {
 
 // isAppLine: the line is about an app itself, not a site for one app.
 func isAppLine(t, mode string) bool {
-	lo := strings.ToLower(t)
+	lo := lowerASCII(t)
 	if strings.HasPrefix(lo, "!app:") || strings.HasPrefix(lo, "!app[") {
 		return mode != ModeSites || !config.IsAppSite(t)
 	}
@@ -200,7 +200,7 @@ func Check(text string, o Options) Result {
 		ln := Line{Line: i + 1, Parts: []Part{}}
 		lead := len(l) - len(strings.TrimLeft(l, " \t"))
 		t := strings.TrimSpace(l)
-		lo := strings.ToLower(t)
+		lo := lowerASCII(t)
 		isApp := isAppLine(t, o.Mode)
 		rule := ruleSpan(l, lead, t, isApp)
 		note := "" // the device does not do all the rule says
@@ -445,7 +445,7 @@ func optsNote(o match.Opts) string {
 
 // isDrop: a rule that refuses what it matches (not dropbox.com).
 func isDrop(rule string) bool {
-	lo := strings.ToLower(rule)
+	lo := lowerASCII(rule)
 	return strings.HasPrefix(lo, "drop:") || strings.HasPrefix(lo, "drop[")
 }
 
@@ -479,7 +479,7 @@ func hasFold(lo, p string) bool { return strings.HasPrefix(lo, p) }
 
 func isRegex(t string) bool {
 	t = strings.TrimPrefix(t, "!")
-	return strings.HasPrefix(t, "/") || strings.HasPrefix(strings.ToLower(t), "re:")
+	return strings.HasPrefix(t, "/") || strings.HasPrefix(lowerASCII(t), "re:")
 }
 
 func isAddress(s string) bool {
@@ -506,7 +506,7 @@ func excludedParts(l string, at int) []Part {
 	}
 	k := 0
 	for _, w := range []string{"cidr:", "ip:"} {
-		if hasFold(strings.ToLower(l[at:]), w) {
+		if hasFold(lowerASCII(l[at:]), w) {
 			k = len(w)
 		}
 	}
@@ -640,7 +640,7 @@ func appParts(l string, at int, val string) []Part {
 			at++
 		}
 	}
-	v := strings.ToLower(l[at:end])
+	v := lowerASCII(l[at:end])
 	kind := ""
 	for _, k := range appKinds {
 		if strings.HasPrefix(v, k) {
@@ -658,7 +658,7 @@ func appParts(l string, at int, val string) []Part {
 	case kind == "pid:":
 		out = append(out, part(l, at, end, Number))
 	case kind == "where:":
-		lo := strings.ToLower(rest)
+		lo := lowerASCII(rest)
 		switch {
 		case strings.HasPrefix(lo, "re:"):
 			out = append(out, part(l, at, at+3, Keyword), part(l, at+3, end, Regex))
@@ -730,7 +730,7 @@ func textParts(l string, from, to int, kind string) []Part {
 	}
 	t := l[from:to]
 	switch {
-	case strings.HasPrefix(t, "/") || strings.HasPrefix(strings.ToLower(t), "re:"):
+	case strings.HasPrefix(t, "/") || strings.HasPrefix(lowerASCII(t), "re:"):
 		if t[0] == '/' {
 			return []Part{part(l, from, to, Regex)}
 		}
@@ -757,12 +757,12 @@ func siteParts(l string, lead int) []Part {
 		body = append(body, part(l, at, at+1, Negate))
 		at++
 	}
-	if match.IsRoute(l[at:end]) || match.IsDropExpr(l[at:end]) || strings.ContainsAny(l[at:end], "();") && strings.Contains(strings.ToLower(l[at:end]), ":") {
+	if match.IsRoute(l[at:end]) || match.IsDropExpr(l[at:end]) || strings.ContainsAny(l[at:end], "();") && strings.Contains(lowerASCII(l[at:end]), ":") {
 		body = append(body, routeParts(l, at, end)...)
 		return append(body, out...)
 	}
 	for _, p := range []string{"session", "drop"} {
-		lo := strings.ToLower(l[at:end])
+		lo := lowerASCII(l[at:end])
 		if strings.HasPrefix(lo, p) {
 			k := len(p)
 			if k < len(lo) && lo[k] == '[' {
@@ -776,7 +776,7 @@ func siteParts(l string, lead int) []Part {
 			}
 		}
 	}
-	lo := strings.ToLower(l[at:end])
+	lo := lowerASCII(l[at:end])
 	for _, p := range []string{"asn:", "cidr:", "ip:"} {
 		if strings.HasPrefix(lo, p) {
 			body = append(body, part(l, at, at+len(p), Keyword), part(l, at+len(p), end, Number))
@@ -807,7 +807,7 @@ func routeParts(l string, from, to int) []Part {
 		}
 		matched := false
 		if i == from || strings.ContainsRune(" (;,:", rune(l[i-1])) {
-			lo := strings.ToLower(l[i:to])
+			lo := lowerASCII(l[i:to])
 			for _, w := range routeWords {
 				k := strings.TrimSuffix(w, ":")
 				if strings.HasPrefix(lo, k) {
@@ -897,7 +897,7 @@ var (
 // of an if:, route: or drop: rule in front of the word being typed. names says
 // that a site can follow.
 func ruleItems(before string) (items []Item, names bool) {
-	b := strings.NewReplacer(" ", "", "\t", "").Replace(strings.ToLower(before))
+	b := strings.NewReplacer(" ", "", "\t", "").Replace(lowerASCII(before))
 	next := strings.HasSuffix(b, ";") || strings.HasSuffix(b, "\n") // a part can start here
 	has := func(w string) bool { return strings.Contains(b, ";"+w) || strings.Contains(b, "\n"+w) }
 	b = strings.TrimSpace(b)
