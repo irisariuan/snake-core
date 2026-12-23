@@ -132,18 +132,25 @@ func (d *Daemon) tunnelUpLocked(id string) bool {
 // tunnel that is used makes a new one before.
 const wgSession = 180 * time.Second
 
-// silentLocked: the tunnel was asked to carry a connection since it had
-// time to connect, and its server has not answered since. Nothing else
+// wgTries is how long WireGuard goes on asking a silent server for a
+// session after a use (REKEY_ATTEMPT_TIME, same section). After that it
+// sends nothing until the next use, so whether the server is back is not
+// known. The apps tell a problem only when it lasts longer than this: one
+// connection during a short outage is not told.
+const wgTries = 90 * time.Second
+
+// silentLocked: the tunnel was asked just now to carry a connection, had
+// time to connect before, and its server has not answered. Nothing else
 // tells of a WireGuard server that is gone, and only policies with a
 // choice of tunnels have theirs checked (health.go). d.mu is held.
-func (d *Daemon) silentLocked(id string) bool {
+func (d *Daemon) silentLocked(id string, now time.Time) bool {
 	t, ok := d.tunnels[id]
 	if !ok {
 		return false
 	}
 	until, waits := d.waiting[id]
 	used := d.eng.TunnelUse(id).Last
-	if used.IsZero() || waits && (until.IsZero() || !used.After(until)) {
+	if used.IsZero() || now.Sub(used) > wgTries || waits && (until.IsZero() || !used.After(until)) {
 		return false
 	}
 	_, _, seen := t.counters()
@@ -156,9 +163,11 @@ func (d *Daemon) silentLocked(id string) bool {
 }
 
 // tunnelProblemLocked is the Problem of a policy that may use tunnels
-// (via: the one to a saved router), whose way now is w. d.mu is held.
-func (d *Daemon) tunnelProblemLocked(w *PolicyWay, tunnels []string, via string) string {
-	works, fails, waits := false, false, false
+// (via: the one to a saved router), whose way now is w. kill: its traffic
+// never goes out as it is. straight: a direct path carries it, whatever
+// the tunnel does. d.mu is held.
+func (d *Daemon) tunnelProblemLocked(w *PolicyWay, tunnels []string, via string, kill, straight bool, silent func(string) bool) string {
+	works, fails, waits := straight, false, false
 	now := time.Now()
 	for _, id := range tunnels {
 		if t, ok := d.cfg.Tunnel(id); !ok || !t.Enabled {
@@ -172,7 +181,7 @@ func (d *Daemon) tunnelProblemLocked(w *PolicyWay, tunnels []string, via string)
 		}
 		until, wait := d.waiting[id]
 		switch {
-		case d.tunnelUpLocked(id) && !down && !d.silentLocked(id):
+		case d.tunnelUpLocked(id) && !down && !silent(id):
 			works = true
 		case wait && (until.IsZero() || now.Before(until)):
 			waits = true
@@ -192,7 +201,13 @@ func (d *Daemon) tunnelProblemLocked(w *PolicyWay, tunnels []string, via string)
 	case waits:
 		return ""
 	}
-	return ProblemBlocked // it is up, but nothing answers through it
+	// It is up, but nothing answers through it: each connection tries it
+	// and then goes out as it is, unless the kill switch is on
+	// (engine.dialUsual).
+	if kill {
+		return ProblemBlocked
+	}
+	return ProblemDirect
 }
 
 // raced is how the direct path to the router's policy fares: whether it
@@ -231,6 +246,16 @@ func (d *Daemon) policyWaysLocked(at string, paused bool, ds []DirectStatus) []P
 	cfg := d.cfg
 	prof, _ := cfg.ProfileAt(at)
 	out := make([]PolicyWay, 0, len(cfg.Policies))
+	// Each tunnel is asked once, however many policies use it.
+	now, known := time.Now(), map[string]bool{}
+	silent := func(id string) bool {
+		s, ok := known[id]
+		if !ok {
+			s = d.silentLocked(id, now)
+			known[id] = s
+		}
+		return s
+	}
 	for _, p := range cfg.Policies {
 		w := PolicyWay{ID: p.ID}
 		on := cfg.MayRun(p) && (prof != nil && prof.Has(p.ID) || prof == nil && p.Enabled)
@@ -240,7 +265,7 @@ func (d *Daemon) policyWaysLocked(at string, paused bool, ds []DirectStatus) []P
 		case paused:
 			w.State, w.Text = WayPaused, "Paused"
 		default:
-			d.policyWayLocked(&w, cfg.Effective(p), at, ds)
+			d.policyWayLocked(&w, cfg.Effective(p), at, ds, silent)
 		}
 		out = append(out, w)
 	}
@@ -274,7 +299,7 @@ func (d *Daemon) byHealthLocked(tunnels []string, via, country, first string) []
 	return slices.Concat(front, up, down)
 }
 
-func (d *Daemon) policyWayLocked(w *PolicyWay, p config.Policy, at string, ds []DirectStatus) {
+func (d *Daemon) policyWayLocked(w *PolicyWay, p config.Policy, at string, ds []DirectStatus, silent func(string) bool) {
 	cfg := d.cfg
 	kill := config.On(p.KillSwitch)
 	pl := cfg.PlaceOf(p, at)
@@ -334,9 +359,10 @@ func (d *Daemon) policyWayLocked(w *PolicyWay, p config.Policy, at string, ds []
 		now := time.Now()
 		all := len(tunnels)
 		tunnels = d.byHealthLocked(tunnels, via.Tunnel, p.Country, d.picks[p.ID].id)
+		straight := false
 		defer func() {
 			if w.Problem == "" {
-				w.Problem = d.tunnelProblemLocked(w, tunnels, via.Tunnel)
+				w.Problem = d.tunnelProblemLocked(w, tunnels, via.Tunnel, kill, straight, silent)
 			}
 		}()
 		for _, id := range tunnels {
@@ -350,6 +376,7 @@ func (d *Daemon) policyWayLocked(w *PolicyWay, p config.Policy, at string, ds []
 			if via.Key != "" && id == via.Tunnel {
 				w.Router, w.RouterPolicy = via.Name, viaPolicy
 				if up, n, all := raced(ds, via.Key, viaPolicy, viaTunnel, true); viaPolicy != "" && up {
+					straight = true
 					racedWay(w, via.Name, viaPolicy, n, all)
 					return
 				}
