@@ -55,6 +55,22 @@ func TestMITMCalls(t *testing.T) {
 	}
 	status(callAt(t, http.DefaultClient, "DELETE", far.URL+"/v1/mitm/passed", ""))
 
+	// What is in the connections is shown on the computer itself only.
+	if code, b := call("PUT", "/v1/mitm/live", `{"content":true}`); code != http.StatusOK || !strings.Contains(b, `"content":true`) || !d.mitm.Hub.Watching() {
+		t.Fatalf("%d %s", code, b)
+	}
+	for _, c := range [][2]string{{"GET", ""}, {"PUT", ""}, {"DELETE", ""}, {"GET", "/1"}} {
+		if code, b := callAt(t, http.DefaultClient, c[0], far.URL+"/v1/mitm/live"+c[1], "{}"); code != http.StatusForbidden {
+			t.Fatalf("%v: %d %s", c, code, b)
+		}
+	}
+	if code, b := call("GET", "/v1/mitm/live/99", ""); code != http.StatusNotFound {
+		t.Fatalf("%d %s", code, b)
+	}
+	if code, b := call("DELETE", "/v1/mitm/live", ""); code != http.StatusOK || !strings.Contains(b, `"events":[]`) {
+		t.Fatalf("%d %s", code, b)
+	}
+
 	// While nothing is routed (phones), from the same files.
 	cfg.Save(d.path)
 	o, err := NewOffline(d.path, NewLog(t.Logf))

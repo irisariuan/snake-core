@@ -1,0 +1,356 @@
+package mitm
+
+import (
+	"bytes"
+	"compress/gzip"
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/irisariuan/snake-core/config"
+	"github.com/irisariuan/snake-core/inspect"
+)
+
+// relayFixture is a site, the relay in front of it and a device's client.
+func relayFixture(t *testing.T, proto string, rules []config.ContentRule, hub *inspect.Hub, site http.Handler) *http.Client {
+	t.Helper()
+	srv := httptest.NewUnstartedServer(site)
+	srv.EnableHTTP2 = true
+	srv.Config.ConnContext = func(ctx context.Context, c net.Conn) context.Context { return context.WithValue(ctx, connKey{}, c) }
+	srv.StartTLS()
+	t.Cleanup(srv.Close)
+	ca, err := CreateCA(filepath.Join(t.TempDir(), "ca.pem"), time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	set := inspect.Compile(rules)
+	if hub == nil {
+		hub = &inspect.Hub{}
+	}
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				leaf, err := ca.Leaf("site.test")
+				if err != nil {
+					return
+				}
+				dev := tls.Server(c, &tls.Config{Certificates: []tls.Certificate{*leaf}, NextProtos: []string{proto}})
+				if dev.Handshake() != nil {
+					return
+				}
+				raw, err := net.Dial("tcp", srv.Listener.Addr().String())
+				if err != nil {
+					return
+				}
+				up := tls.Client(&noticing{Conn: raw}, &tls.Config{InsecureSkipVerify: true, NextProtos: []string{proto}})
+				if up.Handshake() != nil {
+					return
+				}
+				relayHTTP(dev, up, proto, "site.test", browser, set, hub, func() {})
+			}()
+		}
+	}()
+	pool := x509.NewCertPool()
+	pool.AddCert(ca.Cert)
+	tr := &http.Transport{
+		TLSClientConfig:    &tls.Config{RootCAs: pool, ServerName: "site.test"},
+		ForceAttemptHTTP2:  proto == "h2",
+		DisableCompression: true,
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, "tcp", ln.Addr().String())
+		},
+	}
+	if proto != "h2" {
+		tr.TLSNextProto = map[string]func(string, *tls.Conn) http.RoundTripper{}
+	}
+	t.Cleanup(tr.CloseIdleConnections)
+	return &http.Client{Transport: tr, Timeout: 10 * time.Second}
+}
+
+func gz(s string) []byte {
+	var b bytes.Buffer
+	w := gzip.NewWriter(&b)
+	_, _ = w.Write([]byte(s))
+	_ = w.Close()
+	return b.Bytes()
+}
+
+func TestHTTPRelayRules(t *testing.T) {
+	page := strings.Repeat("<p>The price is 100 EUR today.</p>\n", 2000)
+	site := http.NewServeMux()
+	site.HandleFunc("/page", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Set("Content-Encoding", "gzip")
+		w.Header().Set("X-Proto", r.Proto)
+		_, _ = w.Write(gz(page))
+	})
+	site.HandleFunc("/echo", func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		w.Header().Set("Content-Type", "text/plain")
+		_, _ = fmt.Fprintf(w, "ua=%s q=%s body=%s", r.Header.Get("User-Agent"), r.URL.RawQuery, b)
+	})
+	site.HandleFunc("/secret", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/plain")
+		_, _ = io.WriteString(w, "this is classified material")
+	})
+	site.HandleFunc("/image", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "image/png")
+		_, _ = io.WriteString(w, "100 EUR classified")
+	})
+	rules := []config.ContentRule{
+		{Direction: "download", Where: "body", Pattern: `(\d+) EUR`, Regex: true, Action: "replace", Replace: "$1 USD"},
+		{Direction: "download", Where: "body", Pattern: "classified", Action: "block"},
+		{Direction: "upload", Where: "body", Pattern: "hunter2", Action: "replace", Replace: "*******"},
+		{Direction: "upload", Where: "headers", Pattern: `^user-agent: .*`, Regex: true, Action: "replace", Replace: "user-agent: redacted"},
+		{Direction: "upload", Where: "url", Pattern: "/forbidden", Action: "block"},
+		{Direction: "upload", Where: "url", Pattern: `track=[^&]*`, Regex: true, Action: "replace", Replace: "track=0"},
+	}
+	for proto, want := range map[string]string{"h2": "HTTP/2.0", "http/1.1": "HTTP/1.1"} {
+		t.Run(proto, func(t *testing.T) {
+			hub := &inspect.Hub{}
+			hub.After(0)
+			c := relayFixture(t, proto, rules, hub, site)
+			// A compressed page: rewritten, sent on decompressed.
+			res, err := c.Get("https://site.test/page")
+			if err != nil {
+				t.Fatal(err)
+			}
+			body, err := io.ReadAll(res.Body)
+			_ = res.Body.Close()
+			if err != nil || string(body) != strings.ReplaceAll(page, "100 EUR", "100 USD") {
+				t.Fatalf("page: err %v, %d bytes, rewritten %v", err, len(body), strings.Contains(string(body), "100 USD"))
+			}
+			if res.Header.Get("Content-Encoding") != "" || res.Header.Get("X-Proto") != want || res.Proto != want {
+				t.Errorf("encoding %q, site saw %q, device saw %q", res.Header.Get("Content-Encoding"), res.Header.Get("X-Proto"), res.Proto)
+			}
+			// Upload: body, header and address rewritten.
+			req, _ := http.NewRequest("POST", "https://site.test/echo?a=1&track=xyz", strings.NewReader("user=bob&password=hunter2&again=HUNTER2"))
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			req.Header.Set("User-Agent", "Browser/9")
+			res, err = c.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			body, _ = io.ReadAll(res.Body)
+			_ = res.Body.Close()
+			if got := string(body); got != "ua=redacted q=a=1&track=0 body=user=bob&password=*******&again=*******" {
+				t.Errorf("echo: %q", got)
+			}
+			// Blocks: by address (the site is not asked), and in the body.
+			res, err = c.Get("https://site.test/forbidden/x")
+			if err != nil {
+				t.Fatal(err)
+			}
+			_ = res.Body.Close()
+			if res.StatusCode != http.StatusForbidden {
+				t.Errorf("blocked address: %d", res.StatusCode)
+			}
+			res, err = c.Get("https://site.test/secret")
+			if err == nil {
+				body, err = io.ReadAll(res.Body)
+				_ = res.Body.Close()
+				if err == nil && res.StatusCode == 200 {
+					t.Errorf("blocked body arrived: %q", body)
+				}
+				if strings.Contains(string(body), "classified") {
+					t.Errorf("the match was passed on: %q", body)
+				}
+			}
+			// Not text: untouched.
+			res, err = c.Get("https://site.test/image")
+			if err != nil {
+				t.Fatal(err)
+			}
+			body, _ = io.ReadAll(res.Body)
+			_ = res.Body.Close()
+			if string(body) != "100 EUR classified" {
+				t.Errorf("image: %q", body)
+			}
+			st := hub.Counters()
+			if st.Replaced < 2000+4 || st.Blocked != 2 {
+				t.Errorf("counters %+v", st)
+			}
+			past := hub.After(0).Events
+			if len(past) != 5 || past[0].Path != "/page" || past[0].Status != 200 || !past[0].Done || !past[0].Edited || past[2].Blocked != "upload" {
+				t.Errorf("events: %+v", past)
+			}
+		})
+	}
+}
+
+// The viewer alone has a connection relayed as HTTP, and sees the exchange.
+func TestViewer(t *testing.T) {
+	r := newRig(t, newSite(t, nil), config.MITM{})
+	r.want(t, r.trusted(), true) // not HTTP at all: relayed as bytes
+	hub := &inspect.Hub{}
+	hub.SetContent(true)
+	c := relayFixture(t, "h2", nil, hub, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, `{"ok":true}`)
+	}))
+	res, err := c.Get("https://site.test/api?x=1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	io.Copy(io.Discard, res.Body)
+	res.Body.Close()
+	for end := time.Now().Add(5 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+		if l := hub.After(0); len(l.Events) == 1 && l.Events[0].Done {
+			ev, _ := hub.Event(l.Events[0].ID)
+			if ev.Host != "site.test" || ev.Path != "/api?x=1" || ev.Status != 200 || ev.RespBody != `{"ok":true}` || ev.App.Path != browser.Path || len(ev.ReqHeaders) == 0 {
+				t.Errorf("event %+v", ev)
+			}
+			return
+		}
+		if time.Now().After(end) {
+			t.Fatal("the viewer saw nothing")
+		}
+	}
+}
+
+// Rules reach the connections they are for through Intercept.
+func TestRulesOfInterceptedConnection(t *testing.T) {
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/plain")
+		io.WriteString(w, "the price is 100 EUR")
+	}))
+	srv.EnableHTTP2 = true
+	srv.StartTLS()
+	defer srv.Close()
+	roots := x509.NewCertPool()
+	roots.AddCert(srv.Certificate())
+	r := newRig(t, &site{ln: srv.Listener, roots: roots}, config.MITM{Domains: []string{"*"}, Rules: []config.ContentRule{
+		{Direction: "download", Where: "body", Pattern: "EUR", Action: "replace", Replace: "USD", Apps: []string{browser.Path}}}})
+	get := func() string {
+		tr := &http.Transport{ForceAttemptHTTP2: true, TLSClientConfig: &tls.Config{RootCAs: r.trusted()},
+			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) { return net.Dial("tcp", r.ln.Addr().String()) }}
+		defer tr.CloseIdleConnections()
+		res, err := (&http.Client{Transport: tr, Timeout: 5 * time.Second}).Get("https://example.com/")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		b, _ := io.ReadAll(res.Body)
+		return res.Proto + " " + string(b)
+	}
+	if got := get(); got != "HTTP/2.0 the price is 100 USD" {
+		t.Errorf("%q", got)
+	}
+	r.app = config.App{Path: "/bin/curl"}
+	if got := get(); got != "HTTP/2.0 the price is 100 EUR" {
+		t.Errorf("another app: %q", got)
+	}
+}
+
+// When the site ends an idle connection, the app's ends too: a request sent
+// on it would fail.
+func TestSiteEndsIdleConnection(t *testing.T) {
+	for _, proto := range []string{"h2", "http/1.1"} {
+		var mu sync.Mutex
+		var conns []net.Conn
+		c := relayFixture(t, proto, nil, nil, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			mu.Lock()
+			conns = append(conns, r.Context().Value(connKey{}).(net.Conn))
+			mu.Unlock()
+			io.WriteString(w, "ok")
+		}))
+		ended := make(chan struct{})
+		tr := c.Transport.(*http.Transport)
+		dial := tr.DialContext
+		tr.DialContext = func(ctx context.Context, n, a string) (net.Conn, error) {
+			c, err := dial(ctx, n, a)
+			w := &noticing{Conn: c}
+			w.then(func() { close(ended) })
+			return w, err
+		}
+		res, err := c.Get("https://site.test/")
+		if err != nil {
+			t.Fatal(err)
+		}
+		io.Copy(io.Discard, res.Body)
+		res.Body.Close()
+		mu.Lock()
+		conns[0].Close()
+		mu.Unlock()
+		select {
+		case <-ended:
+		case <-time.After(5 * time.Second):
+			t.Fatalf("%s: the app's connection stays", proto)
+		}
+	}
+}
+
+type connKey struct{}
+
+// An Upgrade (WebSocket over HTTP/1.1) is relayed as bytes after the
+// handshake, both ways, until either side ends.
+func TestHTTPRelayUpgrade(t *testing.T) {
+	site := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.EqualFold(r.Header.Get("Upgrade"), "echo") {
+			http.Error(w, "no upgrade", 400)
+			return
+		}
+		c, rw, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		_, _ = rw.WriteString("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: echo\r\n\r\n")
+		_ = rw.Flush()
+		buf := make([]byte, 64)
+		for {
+			n, err := rw.Read(buf)
+			if n > 0 {
+				_, _ = c.Write(bytes.ToUpper(buf[:n]))
+			}
+			if err != nil {
+				return
+			}
+		}
+	})
+	rules := []config.ContentRule{{Direction: "download", Where: "body", Pattern: "ping", Action: "block"}}
+	c := relayFixture(t, "http/1.1", rules, nil, site)
+	req, _ := http.NewRequest("GET", "https://site.test/ws", nil)
+	req.Header.Set("Connection", "Upgrade")
+	req.Header.Set("Upgrade", "echo")
+	res, err := c.Transport.RoundTrip(req) // a client with a timeout hides the stream
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.StatusCode != http.StatusSwitchingProtocols {
+		t.Fatalf("status %d", res.StatusCode)
+	}
+	rwc, ok := res.Body.(io.ReadWriteCloser)
+	if !ok {
+		t.Fatal("no stream after the upgrade")
+	}
+	defer rwc.Close()
+	for _, msg := range []string{"ping", "second message"} {
+		if _, err := rwc.Write([]byte(msg)); err != nil {
+			t.Fatal(err)
+		}
+		buf := make([]byte, len(msg))
+		if _, err := io.ReadFull(rwc, buf); err != nil || string(buf) != strings.ToUpper(msg) {
+			t.Fatalf("echo of %q: %q, %v", msg, buf, err)
+		}
+	}
+}

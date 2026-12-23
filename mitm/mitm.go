@@ -35,6 +35,7 @@ import (
 	"time"
 
 	"github.com/irisariuan/snake-core/config"
+	"github.com/irisariuan/snake-core/inspect"
 )
 
 const (
@@ -67,8 +68,12 @@ type Proxy struct {
 	MaxConns int            // 0: DefaultMaxConns
 	Roots    *x509.CertPool // verify the sites (nil: the system's)
 
-	cfg atomic.Pointer[config.MITM]
-	ca  atomic.Pointer[CA]
+	// Hub keeps what is relayed for the live viewer.
+	Hub inspect.Hub
+
+	cfg   atomic.Pointer[config.MITM]
+	rules atomic.Pointer[inspect.Set]
+	ca    atomic.Pointer[CA]
 
 	ech    echCache
 	active atomic.Int64
@@ -169,7 +174,11 @@ func (m *Proxy) Configure(c config.MITM) error {
 		m.caErr = err
 		m.mu.Unlock()
 	}
+	m.rules.Store(inspect.Compile(c.Rules))
 	m.cfg.Store(&c)
+	if !c.On {
+		m.Hub.Clear()
+	}
 	if !c.On {
 		return nil
 	}
@@ -380,7 +389,20 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 		r.Began()
 	}
 	start := m.clock()
-	sent := relay(app, site, func() { m.talk(k, 1) })
+	// With content rules for this app and site, or the viewer open, the
+	// connection is relayed as HTTP; otherwise as bytes.
+	var sent int64
+	talks := func() { m.talk(k, 1) }
+	set := m.rules.Load().For(r.App, r.Name)
+	proto := site.ConnectionState().NegotiatedProtocol
+	if proto == "" && slices.Contains(r.ALPN, "http/1.1") {
+		proto = "http/1.1" // the site does not say
+	}
+	if (proto == "h2" || proto == "http/1.1") && (set != nil || m.Hub.Watching()) {
+		sent = relayHTTP(app, site, proto, r.Name, r.App, set, &m.Hub, talks)
+	} else {
+		sent = relay(app, site, talks)
+	}
 	if sent > 0 {
 		m.talk(k, -1)
 	} else if m.clock().Sub(start) < silentWithin {
@@ -524,14 +546,44 @@ func (m *Proxy) letPass(k key, p pass, long time.Duration) {
 type noticing struct {
 	net.Conn
 	ended atomic.Bool
+
+	mu   sync.Mutex
+	over bool
+	f    func()
 }
 
 func (c *noticing) Read(b []byte) (int, error) {
 	n, err := c.Conn.Read(b)
 	if err != nil {
 		c.ended.Store(true)
+		c.end()
 	}
 	return n, err
+}
+
+func (c *noticing) Close() error {
+	defer c.end()
+	return c.Conn.Close()
+}
+
+func (c *noticing) end() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.over = true; c.f != nil {
+		go c.f()
+		c.f = nil
+	}
+}
+
+// then has f called once the connection has ended, on either side.
+func (c *noticing) then(f func()) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.over {
+		go f()
+		return
+	}
+	c.f = f
 }
 
 var bufs = sync.Pool{New: func() any { b := make([]byte, 16<<10); return &b }} // a TLS record

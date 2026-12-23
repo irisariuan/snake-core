@@ -24,6 +24,9 @@ type MITM struct {
 	// it did not accept the certificate, instead of letting them through
 	// untouched.
 	BlockRefused bool `json:"block_refused,omitempty"`
+	// Rules look at and change what the intercepted sites are sent and
+	// answer.
+	Rules []ContentRule `json:"rules,omitempty"`
 }
 
 // MITMAll is the entry of MITM.Domains that covers every site.
@@ -50,7 +53,7 @@ func (m *MITM) validate() error {
 		}
 	}
 	m.Domains = out
-	return nil
+	return m.validateRules()
 }
 
 func mitmDomain(s string) (string, error) {

@@ -25,6 +25,7 @@ Two modes:
 | `wg` | WireGuard tunnels inside the core, with no interface of their own |
 | `engine` | The data path: app lookup, name memory from DNS, decide, carry |
 | `mitm` | HTTPS interception for listed sites (off by default): the device's own certificate authority, and connections to the sites with their names hidden (ECH) where they can be |
+| `inspect` | rules for what is in intercepted messages (record, block, replace), and the live viewer's events, kept in memory only |
 | `procinfo` | The program behind a connection (macOS so far) |
 | `platform` | Per operating system: virtual interface, routes, sockets outside the capture (Linux, macOS) |
 | `server` | A snakey server for other devices (computers): their connections go through this device's policies, matched with `device:NAME`. Also a WireGuard server for devices with any WireGuard app, the same way |

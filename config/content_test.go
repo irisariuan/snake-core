@@ -1,0 +1,58 @@
+package config
+
+import (
+	"slices"
+	"testing"
+)
+
+func TestContentRules(t *testing.T) {
+	c := Default()
+	rule := ContentRule{Direction: ContentDownload, Where: ContentBody, Pattern: "x"}
+	in := rule
+	in.Sites = []string{" https://Example.com/Shop/?a=1 ", "!example.com/Shop/private", "/api", "", "*"}
+	c.MITM.Rules = []ContentRule{in}
+	if err := c.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	got := c.MITM.Rules[0]
+	if want := []string{"example.com/Shop", "!example.com/Shop/private", "*/api", "*"}; !slices.Equal(got.Sites, want) || got.Action != ContentRecord {
+		t.Fatalf("%q %q", got.Sites, got.Action)
+	}
+	if in.Sites[0] != " https://Example.com/Shop/?a=1 " {
+		t.Error("the caller's rule was changed")
+	}
+	got.Sites = got.Sites[:3]
+	for _, c := range []struct {
+		site, path string
+		want       bool
+	}{
+		{"www.example.com", "/Shop", true}, {"example.com", "/Shop/cart", true}, {"example.com", "/Shopping", false}, {"example.com", "/shop", false},
+		{"example.com", "/Shop/private/x", false}, {"other.test", "/api/v1", true}, {"other.test", "/", false},
+	} {
+		if got.CoversPath(c.site, c.path) != c.want {
+			t.Errorf("%s%s: want %v", c.site, c.path, c.want)
+		}
+	}
+	if only := (ContentRule{Sites: []string{"!example.com"}}); only.Covers("www.example.com") || !only.Covers("other.test") {
+		t.Error("only exclusions")
+	}
+	for name, change := range map[string]func(*ContentRule){
+		"direction":      func(r *ContentRule) { r.Direction = "" },
+		"where":          func(r *ContentRule) { r.Where = "cookie" },
+		"answer's url":   func(r *ContentRule) { r.Where = ContentURL },
+		"action":         func(r *ContentRule) { r.Action = "route" },
+		"no pattern":     func(r *ContentRule) { r.Pattern = "" },
+		"bad regex":      func(r *ContentRule) { r.Pattern, r.Regex = "(", true },
+		"empty match":    func(r *ContentRule) { r.Pattern, r.Regex = "a*", true },
+		"every site out": func(r *ContentRule) { r.Sites = []string{"!*"} },
+		"bad site":       func(r *ContentRule) { r.Sites = []string{"a b"} },
+		"bad app":        func(r *ContentRule) { r.Apps = []string{"name:/(/"} },
+	} {
+		r := rule
+		change(&r)
+		c.MITM.Rules = []ContentRule{r}
+		if c.Validate() == nil {
+			t.Errorf("%s: taken", name)
+		}
+	}
+}
