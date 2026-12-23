@@ -350,7 +350,8 @@ func (s *Set) Redirect(name string, addr netip.Addr) (Pattern, bool) {
 	}
 	if addr = addr.Unmap(); addr.IsValid() {
 		if i := slices.IndexFunc(s.red.nets, func(n redirectNet) bool {
-			return n.Contains(addr) && !(s.Redirects[n.at].Browser && s.Redirects[n.at].To == addr.String())
+			p := &s.Redirects[n.at]
+			return n.Contains(addr) && !(p.Browser && (p.To == addr.String() || p.To == name))
 		}); i >= 0 {
 			return s.Redirects[s.red.nets[i].at], true
 		}

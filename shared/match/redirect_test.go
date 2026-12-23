@@ -124,7 +124,7 @@ func TestRedirect(t *testing.T) {
 
 // Where it sends the browser is not sent on again, or it would never arrive.
 func TestRedirectBrowserArrives(t *testing.T) {
-	s, errs := Compile([]string{"redirect[mode=browser]:a.example;to:www.a.example", "redirect[mode=browser]:192.0.2.0/24;to:192.0.2.1", "redirect:~www;to:late.example"})
+	s, errs := Compile([]string{"redirect[mode=browser]:a.example;to:www.a.example", "redirect[mode=browser]:192.0.2.0/24;to:192.0.2.1", "redirect[mode=browser]:203.0.113.7;to:here.example", "redirect:~www;to:late.example"})
 	if len(errs) > 0 {
 		t.Fatal(errs)
 	}
@@ -134,6 +134,8 @@ func TestRedirectBrowserArrives(t *testing.T) {
 		{"www.a.example", "198.51.100.1", "late.example"},
 		{"", "192.0.2.9", "192.0.2.1"},
 		{"", "192.0.2.1", ""},
+		{"", "203.0.113.7", "here.example"},
+		{"here.example", "203.0.113.7", ""},
 	} {
 		if p, _ := s.Redirect(c.name, netip.MustParseAddr(c.addr)); p.To != c.want {
 			t.Errorf("%s %s: %q, want %q", c.name, c.addr, p.To, c.want)

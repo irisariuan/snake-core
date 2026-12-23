@@ -154,7 +154,7 @@ func (e *Engine) send(app config.App, chain []string, dst netip.AddrPort, rec Re
 			return
 		}
 		// Unless the same rule takes that one too: nothing goes out.
-		v := e.plan(decide.Flow{App: app, Names: e.namedBy(app, name), Dst: dst.Addr(), Network: "tcp", Port: dst.Port()}).v
+		v := e.planOr(decide.Flow{App: app, Names: e.namedBy(app, name), Dst: dst.Addr(), Network: "tcp", Port: dst.Port()}, false).v
 		if v.SendTo != rec.Verdict.SendTo || v.Policy != rec.Verdict.Policy {
 			in.Close()
 			rec.Error = errOther.Error()
