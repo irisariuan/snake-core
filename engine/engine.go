@@ -1579,12 +1579,18 @@ func (e *Engine) resolve(app config.App, server netip.AddrPort, network string, 
 // answer is resolve, with the record it left. It asks nobody any more
 // once ctx has ended.
 func (e *Engine) answer(ctx context.Context, app config.App, server netip.AddrPort, network string, q []byte) ([]byte, Record) {
+	e.dns.Add(1)
+	return e.answerIn(ctx, app, server, network, q, 2)
+}
+
+// answerIn is answer, which begins anew up to tries times when what it goes
+// by changes before the lookup goes out directly.
+func (e *Engine) answerIn(ctx context.Context, app config.App, server netip.AddrPort, network string, q []byte, tries int) ([]byte, Record) {
 	// For each lookup, as the conversation may be older than the client.
 	if app.Device != "" && e.isClient(server.Addr()) {
 		return nil, Record{}
 	}
 	start := time.Now()
-	e.dns.Add(1)
 	name, ok := question(q)
 	if ok {
 		e.mu.RLock()
@@ -1724,19 +1730,16 @@ func (e *Engine) answer(ctx context.Context, app config.App, server netip.AddrPo
 	if failed != nil && e.allDead(r.tuns) {
 		failed, via = nil, ""
 	}
-	direct := r.via == "direct"
-	if resp == nil && !direct && r.thenDirect {
-		direct = true
-		if !still() { // the tunnel took its time: a kill switch may be on by now
-			names := alias
-			if names == nil {
-				names = []string{name}
-			}
-			now := e.plan(decide.Flow{App: app, Names: names, Lookup: true})
-			direct = now.via == "direct" || now.thenDirect
+	direct := resp == nil && (r.via == "direct" || r.thenDirect) && failed == nil && ctx.Err() == nil
+	if direct && len(r.tuns) > 0 && !still() {
+		// The tunnel took its time, and a kill switch may be on by now, or
+		// the tunnel on its way: from the start, by the rules of now.
+		if tries > 0 {
+			return e.answerIn(ctx, app, server, network, q, tries-1)
 		}
+		direct = false
 	}
-	if resp == nil && direct && failed == nil && ctx.Err() == nil {
+	if direct {
 		asked = server
 		resp = e.exchange(ctx, still, network, q, func(ctx context.Context) (net.Conn, error) {
 			return e.plat.DialDirect(ctx, network, server)
@@ -1763,7 +1766,7 @@ func (e *Engine) answer(ctx context.Context, app config.App, server netip.AddrPo
 	// resolver knows) is asked directly, as it was before its alias was
 	// known. (Some resolvers cannot answer newer types: programs do
 	// without those.) Not where the policy wants its lookups encrypted.
-	if alias != nil && resp != nil && via != "direct" && r.thenDirect && !secure {
+	if alias != nil && resp != nil && via != "direct" && r.thenDirect && !secure && still() {
 		if unknown, failed := unknownName(resp); unknown || failed && asksAddress(q) {
 			if d := e.exchange(ctx, still, network, q, func(ctx context.Context) (net.Conn, error) {
 				return e.plat.DialDirect(ctx, network, server)

@@ -135,23 +135,58 @@ func (t turningTunnel) DialContext(context.Context, string, string) (net.Conn, e
 }
 
 // A lookup whose tunnel does not answer goes out directly only where the
-// policy still allows it by then.
-func TestLookupDirectlyOnlyWithoutKillSwitch(t *testing.T) {
-	for _, kill := range []bool{false, true} {
-		pol := func(kill bool) []config.Policy {
-			return []config.Policy{{ID: 1, Name: "Video", Enabled: true, Tunnels: []string{"tokyo"}, Domains: []string{"video.example"}, KillSwitch: config.Ptr(kill)}}
-		}
-		r := newRig(t, pol(false))
-		tun := map[string]Tunnel{}
-		set := func(kill bool) {
-			c := config.Default()
-			c.Policies = pol(kill)
-			r.e.Set(decide.New(c, nil), tun)
-		}
-		tun["tokyo"] = turningTunnel{&fakeTunnel{w: r.w, id: "tokyo"}, func() { set(kill) }}
-		set(false)
-		if got := r.e.resolve(config.App{}, netip.MustParseAddrPort("192.0.2.53:53"), "udp", rawQuery(1, "video.example")); (got == nil) != kill {
-			t.Errorf("kill switch %v: answer %q", kill, got)
-		}
+// rules of then still allow it.
+func TestLookupDirectlyByTheRulesOfThen(t *testing.T) {
+	on := func(id int, tun string, kill bool, sites ...string) config.Policy {
+		return config.Policy{ID: id, Name: tun, Enabled: true, Tunnels: []string{tun}, Domains: sites, KillSwitch: config.Ptr(kill)}
+	}
+	all := func(c *config.Config) { c.OtherDNS = "tokyo" }
+	for name, tc := range map[string]struct {
+		before, after []config.Policy
+		set           func(*config.Config)
+		then          func(*Engine)
+		direct        bool
+	}{
+		"nothing changes":    {before: []config.Policy{on(1, "tokyo", false, "video.example")}, direct: true},
+		"kill switch":        {before: []config.Policy{on(1, "tokyo", false, "video.example")}, after: []config.Policy{on(1, "tokyo", true, "video.example")}},
+		"no policy any more": {before: []config.Policy{on(1, "tokyo", false, "video.example")}, after: []config.Policy{on(1, "tokyo", true, "other.example")}, direct: true},
+		"now blocked": {before: []config.Policy{on(1, "tokyo", false, "video.example")},
+			after: []config.Policy{{ID: 1, Name: "b", Enabled: true, Action: config.ActionBlock, Domains: []string{"video.example"}}}, direct: true},
+		"other lookups, kill switch": {after: []config.Policy{on(1, "tokyo", true, "video.example")}, set: all},
+		"other lookups, on its way": {set: all, then: func(e *Engine) {
+			e.SetWaiting(map[string]time.Time{"tokyo": {}})
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newRig(t, nil)
+			r.e.HoldTimeout = 100 * time.Millisecond
+			tun := map[string]Tunnel{}
+			use := func(pols []config.Policy) {
+				c := config.Default()
+				c.Policies = pols
+				if tc.set != nil {
+					tc.set(c)
+				}
+				r.e.Set(decide.New(c, nil), tun)
+			}
+			turned := false
+			tun["tokyo"] = turningTunnel{&fakeTunnel{w: r.w, id: "tokyo"}, func() {
+				if turned {
+					return
+				}
+				turned = true
+				if tc.after != nil {
+					use(tc.after)
+				}
+				if tc.then != nil {
+					tc.then(r.e)
+				}
+			}}
+			use(tc.before)
+			got := r.e.resolve(config.App{}, netip.MustParseAddrPort("192.0.2.53:53"), "udp", rawQuery(1, "video.example"))
+			if (got != nil) != tc.direct || !turned {
+				t.Errorf("answer %q, the tunnel was asked: %v", got, turned)
+			}
+		})
 	}
 }
