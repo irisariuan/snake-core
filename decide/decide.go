@@ -947,6 +947,9 @@ func (e *Engine) verdict(p *policy, f Flow, pl config.Place, rule string) Verdic
 	case config.ActionVia:
 		v.Action = config.ActionTunnel
 		v.Via = e.routerName[pl.Via]
+		if name, lacks := p.p.MissingRouterName(pl.Via); lacks && e.routerTunnel[pl.Via] == "" {
+			v.Via = name
+		}
 		if t := e.routerTunnel[pl.Via]; t != "" {
 			v.Tunnels = []string{t}
 			v.ViaTunnel = t

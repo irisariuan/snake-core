@@ -147,7 +147,9 @@ type Policy struct {
 // global settings) brought from another device needs, and this device
 // lacks. While there is one, a policy never goes out directly for want of
 // a tunnel: it counts as having the kill switch on (Effective), or its
-// traffic would leave unprotected here without a word. The app that
+// traffic would leave unprotected here without a word. A policy that hands
+// its traffic to a missing router (ActionVia, at any place) keeps saying
+// so, and does what ViaFallback says. The app that
 // brought the policy takes an entry away once the device has the thing,
 // and an editor when the person chooses something else.
 type Missing struct {
@@ -169,10 +171,26 @@ func lacksTunnel(list []Missing) bool {
 	return slices.ContainsFunc(list, func(m Missing) bool { return m.Kind == MissingTunnel })
 }
 
-func checkMissing(where string, list []Missing) error {
+// MissingRouterName is the name of the router with this key that the policy
+// lacks here; ok is false when it lacks no such router.
+func (p *Policy) MissingRouterName(key string) (name string, ok bool) {
+	for _, m := range p.Missing {
+		if m.Kind == MissingRouter && m.ID == key {
+			return m.Name, true
+		}
+	}
+	return "", false
+}
+
+// checkMissing checks the list of a policy, or of a folder or the global
+// settings, which name no routers.
+func checkMissing(where string, list []Missing, routers bool) error {
 	for _, m := range list {
-		if m.Kind != MissingTunnel && m.Kind != MissingRouter {
-			return fmt.Errorf("%s: missing %q: want tunnel or router", where, m.Kind)
+		if m.Kind != MissingTunnel && (m.Kind != MissingRouter || !routers) {
+			return fmt.Errorf("%s: missing %q: want tunnel, or router in a policy", where, m.Kind)
+		}
+		if m.ID == "" || m.Name == "" {
+			return fmt.Errorf("%s: what is missing needs an id and a name", where)
 		}
 	}
 	return nil
@@ -1139,9 +1157,6 @@ func (c *Config) Validate() error {
 		}
 	}
 	checkSettings := func(where string, s Settings) error {
-		if err := checkMissing(where, s.Missing); err != nil {
-			return err
-		}
 		if err := s.Leak.checkDNS(); err != nil {
 			return fmt.Errorf("%s: %w", where, err)
 		}
@@ -1158,6 +1173,9 @@ func (c *Config) Validate() error {
 	if err := checkSettings("global settings", c.Global); err != nil {
 		return err
 	}
+	if err := checkMissing("global settings", c.Global.Missing, false); err != nil {
+		return err
+	}
 	folders := map[string]bool{}
 	for _, f := range c.Folders {
 		if strings.TrimSpace(f.Name) == "" {
@@ -1168,6 +1186,9 @@ func (c *Config) Validate() error {
 		}
 		folders[f.Name] = true
 		if err := checkSettings(fmt.Sprintf("folder %q", f.Name), f.Settings); err != nil {
+			return err
+		}
+		if err := checkMissing(fmt.Sprintf("folder %q", f.Name), f.Missing, false); err != nil {
 			return err
 		}
 	}
@@ -1213,7 +1234,10 @@ func (c *Config) Validate() error {
 			c.Folders = append(c.Folders, Folder{Name: own.Folder})
 			folders[own.Folder] = true
 		}
-		if err := checkSettings(where, Settings{Tunnels: own.Tunnels, Leak: own.Leak, Missing: own.Missing}); err != nil {
+		if err := checkSettings(where, Settings{Tunnels: own.Tunnels, Leak: own.Leak}); err != nil {
+			return err
+		}
+		if err := checkMissing(where, own.Missing, true); err != nil {
 			return err
 		}
 		if err := c.checkPlaces(where, own); err != nil {
@@ -1271,7 +1295,8 @@ func (c *Config) checkPlaces(where string, p Policy) error {
 		switch pl.Action {
 		case "", ActionTunnel, ActionDirect, ActionBlock:
 		case ActionVia:
-			if _, ok := c.SavedRouter(pl.Via); !ok {
+			_, saved := c.SavedRouter(pl.Via)
+			if _, lacks := p.MissingRouterName(pl.Via); !saved && !lacks {
 				return fmt.Errorf("%s %s: hands connections to a router that is not saved", where, at)
 			}
 		case PlaceRouterPolicy:

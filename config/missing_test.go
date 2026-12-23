@@ -18,7 +18,7 @@ func TestMissing(t *testing.T) {
 			{ID: 2, Name: "folder's missing", Folder: "Abroad", UID: "b"},
 			{ID: 3, Name: "own tunnel", Folder: "Abroad", Tunnels: []string{"wg"}},
 			{ID: 4, Name: "inherits", Folder: "Plain"},
-			{ID: 5, Name: "router", Missing: []Missing{{Kind: MissingRouter, Name: "Cabin"}}, KillSwitch: Ptr(false)},
+			{ID: 5, Name: "router", Missing: []Missing{{Kind: MissingRouter, ID: "cabin", Name: "Cabin"}}, KillSwitch: Ptr(false)},
 		}
 		return c
 	}
@@ -66,9 +66,19 @@ func TestMissing(t *testing.T) {
 	// A router that is not saved here, and no tunnel at all: refused traffic,
 	// not a configuration that cannot be saved.
 	c = base()
-	c.Global.Tunnels, c.Policies = nil, []Policy{{ID: 1, Name: "router", Missing: []Missing{{Kind: MissingRouter, Name: "Cabin"}}}}
+	c.Global.Tunnels, c.Policies = nil, []Policy{{ID: 1, Name: "router", Action: ActionVia, Via: "cabin", OtherRouters: Place{Action: ActionVia, Via: "cabin"},
+		Missing: []Missing{{Kind: MissingRouter, ID: "cabin", Name: "Cabin"}}}}
 	if err := c.Validate(); err != nil || !On(c.Effective(c.Policies[0]).KillSwitch) {
 		t.Errorf("a missing router: %v", err)
+	}
+	c.Policies[0].Via = "other"
+	if err := c.Validate(); err == nil {
+		t.Error("a router that is neither saved nor missing was taken")
+	}
+	c = base()
+	c.Folders[1].Missing = []Missing{{Kind: MissingRouter, ID: "cabin", Name: "Cabin"}}
+	if err := c.Validate(); err == nil {
+		t.Error("a folder names no router")
 	}
 	// Nothing is taken for granted without the word that a tunnel is missing.
 	c = base()
