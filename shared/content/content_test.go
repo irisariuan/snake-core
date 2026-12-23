@@ -444,4 +444,12 @@ func TestEmptyMatches(t *testing.T) {
 			}
 		}
 	}
+	rules := compile(t, []Rule{rule(Upload, URL, `\b\d*`, Block, "", true)})
+	u, _ := url.Parse("https://h.com/abc/x")
+	if EditURL(rules, u, "h.com", func(*Rule) {}) || EditHeaders(rules, http.Header{"X-A": {"foo bar"}}, func(*Rule) {}) {
+		t.Error("nothing was blocked")
+	}
+	if u.Path = "/abc/12"; !EditURL(rules, u, "h.com", func(*Rule) {}) {
+		t.Error("a number was not blocked")
+	}
 }
