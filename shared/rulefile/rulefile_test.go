@@ -149,3 +149,25 @@ func TestGluedNames(t *testing.T) {
 		t.Errorf("warnings of a right rule: %+v", r.Warnings)
 	}
 }
+
+// What is no rule is not read as one for every name because its end is cut
+// off. "*" and "**" by themselves are rules, and saved rules still load.
+func TestStarsLeftOver(t *testing.T) {
+	for _, l := range []string{"*/", "**/", "!*/", "drop:**/", "drop[ttl=5m]:*/ x", "*:before,", "**::after {", "*://*.example.com/*", "https://**", "||**^$script", "address=/**/",
+		"/*\n * Title\n *\n */", "/**\n Title\n **\n */", "/*!\n\t*\n*/", "/*====\n *\n * # Part\n */", "! **", "!***", "! *"} {
+		if r := Parse(l+"\na.example", true); len(r.File.Domains) != 1 || r.File.Domains[0] != "a.example" {
+			t.Errorf("%q: %q", l, r.File.Domains)
+		}
+	}
+	if r := Parse("**/", false); len(r.Errors) != 1 || r.Errors[0].Message != match.ErrStars {
+		t.Errorf("typed: %+v", r)
+	}
+	for _, l := range []string{"*", "**", "!*", "!**", "drop:*", "drop[ttl=5m]:** # all", "session:**", "*.*", "*.b.example/x", "/ads.*/", "/*.js\n*", "/*-ad.\n*", "/* a */\n**"} {
+		if r := Parse(l, true); len(r.File.Domains) != 1 {
+			t.Errorf("%q: %+v", l, r)
+		}
+	}
+	if _, errs := match.Compile([]string{"*/"}); len(errs) != 0 {
+		t.Errorf("a saved rule no longer loads: %v", errs)
+	}
+}
