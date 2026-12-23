@@ -5,6 +5,7 @@
 package engine
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -1825,18 +1826,47 @@ func (e *Engine) exchange(ctx context.Context, network string, q []byte, dial fu
 		}
 		return buf
 	}
-	if _, err := c.Write(q); err != nil {
-		return nil
-	}
-	buf := make([]byte, 65535)
-	for {
-		n, err := c.Read(buf)
-		if err != nil {
+	bp := udpBufPool.Get().(*[]byte)
+	defer udpBufPool.Put(bp)
+	buf := *bp
+	began := time.Now()
+	for _, until := range []time.Duration{time.Second, 3 * time.Second, 5 * time.Second} {
+		// Again after a while: the question or its answer may be lost.
+		if _, err := c.Write(q); err != nil {
 			return nil
 		}
-		// The answer carries the query's id.
-		if n >= 2 && len(q) >= 2 && buf[0] == q[0] && buf[1] == q[1] {
-			return append([]byte(nil), buf[:n]...)
+		c.SetReadDeadline(began.Add(until))
+		for {
+			n, err := c.Read(buf)
+			var late net.Error
+			if errors.As(err, &late) && late.Timeout() {
+				break
+			}
+			if err != nil {
+				return nil
+			}
+			if answers(q, buf[:n]) {
+				return append([]byte(nil), buf[:n]...)
+			}
 		}
 	}
+	return nil
+}
+
+// answers reports whether a is an answer to the query q: it has its id and
+// its question. An error may come without the question.
+func answers(q, a []byte) bool {
+	const head = 12
+	if len(q) < head || len(a) < head || a[0] != q[0] || a[1] != q[1] || a[2]&0x80 == 0 {
+		return false
+	}
+	if a[4] == 0 && a[5] == 0 && a[3]&0xf != 0 {
+		return true
+	}
+	end := head
+	for end < len(q) && q[end] != 0 && q[end] < 64 {
+		end += 1 + int(q[end])
+	}
+	end += 5 // the root, type and class
+	return end <= len(q) && end <= len(a) && bytes.EqualFold(a[head:end], q[head:end])
 }
