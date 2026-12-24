@@ -8,6 +8,7 @@ import (
 	"compress/zlib"
 	"errors"
 	"io"
+	"math"
 	"mime"
 	"net"
 	"net/http"
@@ -17,9 +18,9 @@ import (
 	"sync/atomic"
 )
 
-// textLike reports whether a Content-Type is text a rule can sensibly
+// TextLike reports whether a Content-Type is text a rule can sensibly
 // match: text, JSON, XML, scripts and forms. Media and archives are not.
-func textLike(contentType string) bool {
+func TextLike(contentType string) bool {
 	mt, _, err := mime.ParseMediaType(contentType)
 	if err != nil {
 		mt = strings.ToLower(strings.TrimSpace(strings.SplitN(contentType, ";", 2)[0]))
@@ -206,6 +207,12 @@ const captureLimit = 64 << 10
 
 // Most is about how much of a blocked body is worth reading for the plan.
 func (p *Plan) Most() int64 {
+	if p.kept != nil {
+		if p.kept.most < 0 {
+			return math.MaxInt64
+		}
+		return p.kept.most + 1
+	}
 	if p.room != nil {
 		return int64(p.room.most) + 1
 	}
@@ -240,7 +247,7 @@ func (r *Room) give(n int) { r.left.Add(int64(n)) }
 // nil: these headers are not of one, or it is too large.
 func NewPicture(h http.Header, room *Room, more Decoder) *Plan {
 	mt, _, _ := strings.Cut(h.Get("Content-Type"), ";")
-	if room.most == 0 || h.Get("Content-Range") != "" || !strings.HasPrefix(strings.ToLower(strings.TrimSpace(mt)), "image/") || textLike(mt) {
+	if room.most == 0 || h.Get("Content-Range") != "" || !strings.HasPrefix(strings.ToLower(strings.TrimSpace(mt)), "image/") || TextLike(mt) {
 		return nil
 	}
 	size, err := strconv.ParseInt(h.Get("Content-Length"), 10, 64)
@@ -271,6 +278,8 @@ type Plan struct {
 	rules   []*Rule
 	more    Decoder
 	capture *bytes.Buffer
+	// kept takes the place of capture (KeepIn).
+	kept *Kept
 	// tried is what came, as a rule may block it: then it is what the viewer
 	// shows, as capture is without the part that matched.
 	tried *Plan
@@ -286,7 +295,7 @@ type Plan struct {
 // hit is called once per match, also from another goroutine. more knows
 // further encodings, and may be nil.
 func NewPlan(rules []*Rule, h http.Header, capture bool, more Decoder, hit func(*Rule)) *Plan {
-	if (len(rules) == 0 && !capture) || !textLike(h.Get("Content-Type")) {
+	if (len(rules) == 0 && !capture) || !TextLike(h.Get("Content-Type")) {
 		return nil
 	}
 	if _, ok := decoder(h.Get("Content-Encoding"), nil, more); !ok {
@@ -315,9 +324,40 @@ func NewPlan(rules []*Rule, h http.Header, capture bool, more Decoder, hit func(
 	return p
 }
 
+// NewCopy returns the plan for a body of any kind, which passes untouched
+// while a copy is kept (KeepIn); nil: its encoding is not known.
+func NewCopy(h http.Header, more Decoder) *Plan {
+	if _, ok := decoder(h.Get("Content-Encoding"), nil, more); !ok {
+		return nil
+	}
+	return &Plan{more: more, hit: func(*Rule) {}, capture: &bytes.Buffer{}, Length: -1}
+}
+
+// KeepIn has a plan that captures keep up to most bytes (below 0: all) in a
+// store instead of its start in memory. It is called before Wrap.
+func (p *Plan) KeepIn(s *Store, most int64) {
+	for _, q := range []*Plan{p, p.tried} {
+		if q != nil && q.capture != nil {
+			q.kept, q.capture = s.New(most), nil
+		}
+	}
+}
+
+// Kept is what KeepIn's store has of the body, once it has ended (Wrap's
+// done); nil without one. The caller removes it.
+func (p *Plan) Kept() *Kept {
+	if p.tried != nil && p.tried.kept != nil && p.tried.kept != p.kept {
+		p.tried.kept.Remove()
+	}
+	if p.kept != nil {
+		p.kept.Done()
+	}
+	return p.kept
+}
+
 // Captured is the start of the body, once it has ended (Wrap's done).
 func (p *Plan) Captured() (_ string, ok bool) {
-	if p.capture == nil {
+	if p.capture == nil || p.room != nil {
 		return "", false
 	}
 	return p.capture.String(), true
@@ -332,6 +372,9 @@ func (p *Plan) Whole() bool { return p.whole }
 // Picture is what NewPicture's plan kept (Wrap's done), nil if it was too
 // large or did not come to its end. It is asked once: the picture is the caller's then.
 func (p *Plan) Picture() []byte {
+	if p.room == nil {
+		return nil
+	}
 	var b []byte
 	if p.whole {
 		b = p.capture.Bytes()
@@ -349,6 +392,10 @@ func (p *Plan) drop() {
 }
 
 func (p *Plan) keep(b []byte) {
+	if p.kept != nil {
+		_, _ = p.kept.Write(b)
+		return
+	}
 	if p.room != nil {
 		if p.cut {
 			return
@@ -447,7 +494,7 @@ func (p *Plan) Wrap(body io.ReadCloser, encoding string, done func()) io.ReadClo
 			n, err := dec.Read(buf)
 			if n > 0 {
 				_ = ch.write(buf[:n]) // no rule blocks
-				if total += n; err == nil && (p.room == nil && total >= ScanLimit || p.room != nil && p.cut) {
+				if total += n; err == nil && p.enough(total) {
 					// Enough matched: the rest is not even decompressed.
 					_ = ch.close()
 					_, _ = io.Copy(io.Discard, pr)
@@ -468,6 +515,17 @@ func (p *Plan) Wrap(body io.ReadCloser, encoding string, done func()) io.ReadClo
 		}
 	}()
 	return t
+}
+
+// enough: neither the rules nor the viewer need more than total bytes.
+func (p *Plan) enough(total int) bool {
+	switch {
+	case p.room != nil:
+		return p.cut
+	case p.kept != nil:
+		return (len(p.rules) == 0 || total >= ScanLimit) && p.kept.full()
+	}
+	return total >= ScanLimit
 }
 
 // editBody reads the decompressed body through the rules' stages.
@@ -537,11 +595,15 @@ func (e *editBody) fail(err error) {
 			e.in.eof = true
 			bp := bufs.Get().(*[]byte)
 			defer bufs.Put(bp)
-			for !t.cut && end == nil {
+			for !t.cut && !(t.kept != nil && t.kept.full()) && end == nil {
 				var n int
 				n, end = e.dec.Read(*bp)
 				t.keep((*bp)[:n])
 			}
+		}
+		if t.kept != nil {
+			e.plan.kept.Remove()
+			e.plan.kept = t.kept
 		}
 		e.plan.capture, e.plan.cut = t.capture, t.cut || end != io.EOF
 	}

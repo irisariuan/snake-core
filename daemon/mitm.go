@@ -2,8 +2,13 @@ package daemon
 
 import (
 	"bytes"
+	"cmp"
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
+	"io"
 	"net/http"
+	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -11,6 +16,7 @@ import (
 
 	"github.com/irisariuan/snake-core/config"
 	"github.com/irisariuan/snake-core/mitm"
+	"github.com/irisariuan/snake-core/shared/content"
 	"github.com/irisariuan/snake-core/shared/inspect"
 	"github.com/irisariuan/snake-core/shared/parsed"
 )
@@ -35,6 +41,8 @@ import (
 //	GET    /v1/mitm/live/{id}  one event with its content -> inspect.Event;
 //	                        with ?parsed=1 also "parsed", what to draw of
 //	                        it (parsed.Exchange)
+//	GET    /v1/mitm/live/{id}/body?of=request&from=N  a piece of its whole
+//	                        body, or of=answer -> LiveBody
 //	PUT    /v1/mitm/live    {"content":true} keeps headers and bodies too -> inspect.Live
 //	DELETE /v1/mitm/live    forgets the events -> inspect.Live
 //
@@ -76,15 +84,78 @@ const (
 	phonePicture = 512 << 10
 )
 
+// How much of a large body the live viewer shows; the rest is read in pieces
+// of this size.
+const (
+	bodyStart      = 1 << 20
+	phoneBodyStart = 256 << 10
+)
+
+func onPhone() bool { return runtime.GOOS == "ios" || runtime.GOOS == "android" }
+
 func newMITM(path string) *mitm.Proxy {
 	m := &mitm.Proxy{Path: filepath.Join(filepath.Dir(path), "mitm-ca.pem")}
-	if runtime.GOOS == "ios" || runtime.GOOS == "android" {
+	files := &content.Store{Free: freeSpace, Dir: func() (string, error) {
+		in, name := bodiesIn(path)
+		return os.MkdirTemp(in, name) // 0700
+	}}
+	if onPhone() {
 		m.MaxConns = phoneMITMConns
 		m.Hub.Pictures(phonePicture)
+		m.Hub.Files(files, phoneBodyStart)
 	} else {
 		m.Hub.Pictures(picture)
+		m.Hub.Files(files, bodyStart)
 	}
 	return m
+}
+
+// bodiesIn is where the folder with the live viewer's large bodies is made,
+// and its name for os.MkdirTemp. On Apple's systems it is where the user's
+// backups do not reach; on others the folder of the settings is as private.
+func bodiesIn(path string) (dir, name string) {
+	if runtime.GOOS == "darwin" || runtime.GOOS == "ios" {
+		h := sha256.Sum256([]byte(filepath.Dir(path)))
+		return os.TempDir(), fmt.Sprintf("snake-live-%x-*", h[:6])
+	}
+	return filepath.Dir(path), "live-*"
+}
+
+// clearBodies deletes the bodies that a helper left behind when it crashed.
+func clearBodies(path string) {
+	dir, name := bodiesIn(path)
+	old, _ := filepath.Glob(filepath.Join(dir, name))
+	for _, d := range old {
+		_ = os.RemoveAll(d)
+	}
+}
+
+// LiveBody is a piece of a kept body, Next what to ask with for the one after
+// it (0: this is the last).
+type LiveBody struct {
+	Data []byte `json:"data"`
+	Size int64  `json:"size"` // of all that is kept
+	Cut  bool   `json:"cut,omitempty"`
+	Next int64  `json:"next,omitempty"`
+}
+
+func liveBody(h *inspect.Hub, id uint64, sent bool, from int64) (LiveBody, error) {
+	b, ok := h.Body(id, sent)
+	if !ok || from < 0 || from > b.Size {
+		return LiveBody{}, content.ErrGone
+	}
+	most := int64(bodyStart)
+	if onPhone() {
+		most = phoneBodyStart
+	}
+	out := LiveBody{Data: make([]byte, min(most, b.Size-from)), Size: b.Size, Cut: b.Cut}
+	if n, err := b.ReadAt(out.Data, from); n < len(out.Data) {
+		return LiveBody{}, cmp.Or(err, io.ErrUnexpectedEOF)
+	}
+	if end := from + int64(len(out.Data)); end < b.Size {
+		out.Next = end
+	}
+	return out, nil
 }
 
 // setMITM has the running helper intercept as cfg says.
@@ -178,6 +249,16 @@ func mitmRoutes(mux *http.ServeMux, d mitmAPI) {
 			Parsed parsed.Exchange `json:"parsed"`
 		}{ev, parsed.Of(ev)})
 	})
+	mux.HandleFunc("GET /v1/mitm/live/{id}/body", func(w http.ResponseWriter, r *http.Request) {
+		id, _ := strconv.ParseUint(r.PathValue("id"), 10, 64)
+		from, _ := strconv.ParseInt(r.URL.Query().Get("from"), 10, 64)
+		b, err := liveBody(&d.mitmProxy().Hub, id, r.URL.Query().Get("of") == "request", from)
+		if err != nil {
+			fail(w, http.StatusNotFound, err.Error())
+			return
+		}
+		writeJSON(w, b)
+	})
 	mux.HandleFunc("PUT /v1/mitm/live", func(w http.ResponseWriter, r *http.Request) {
 		var q struct{ Content bool }
 		if !readJSON(w, r, &q) {
@@ -225,11 +306,12 @@ func policyBefore(was *config.Config, p config.Policy) config.Policy {
 // keepMITM puts back what settings sent as body lack because the app does not
 // know it: the newer form of the list of the sites (config.MITM.SiteRules),
 // and the policies' own lists. One that empties a list sends it empty, or for
-// the first no settings of interception at all; far: a computer that manages
+// the first no settings of interception at all (one that sets KeepBodies back
+// sends 0); far: a computer that manages
 // this one never does.
 func keepMITM(body []byte, was, now *config.Config, far bool) {
 	lists := slices.ContainsFunc(was.Policies, func(p config.Policy) bool { return len(p.MITM) > 0 })
-	if len(was.MITM.SiteRules) == 0 && !lists {
+	if len(was.MITM.SiteRules) == 0 && !lists && was.MITM.KeepBodies == 0 {
 		return
 	}
 	var sent struct {
@@ -241,6 +323,9 @@ func keepMITM(body []byte, was, now *config.Config, far bool) {
 	}
 	if _, there := sent.MITM["site_rules"]; !there && len(now.MITM.Domains) == 0 && (sent.MITM != nil || far) {
 		now.MITM.SiteRules = was.MITM.SiteRules
+	}
+	if _, there := sent.MITM["keep_bodies"]; !there && (sent.MITM != nil || far) {
+		now.MITM.KeepBodies = was.MITM.KeepBodies
 	}
 	if len(sent.Policies) != len(now.Policies) {
 		return

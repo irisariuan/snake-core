@@ -229,6 +229,7 @@ func (m *Proxy) Configure(c config.MITM, policies map[int][]string) error {
 		now.policies[id] = list{l, inspect.Compile(nil, l.Actions)}
 	}
 	m.cfg.Store(now)
+	m.Hub.KeepUpTo(c.KeepBodies)
 	m.mu.Lock()
 	open := slices.Collect(maps.Keys(m.open))
 	m.mu.Unlock()

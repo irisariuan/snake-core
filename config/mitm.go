@@ -36,7 +36,13 @@ type MITM struct {
 	// Rules look at and change what the intercepted sites are sent and
 	// answer.
 	Rules []ContentRule `json:"rules,omitempty"`
+	// KeepBodies is how much of one body live traffic keeps, in bytes: 0 is
+	// the start of texts and small pictures, KeepAll everything.
+	KeepBodies int64 `json:"keep_bodies,omitempty"`
 }
+
+// KeepAll is MITM.KeepBodies without a limit.
+const KeepAll = -1
 
 // MITMAll is the entry of MITM.Domains that covers every site.
 const MITMAll = "*"
@@ -46,6 +52,9 @@ func (m *MITM) Sites() *sitelist.List { return sitelist.Compile(m.Domains, m.Sit
 
 // validate checks the settings and writes the names as they are compared.
 func (m *MITM) validate() error {
+	if m.KeepBodies < KeepAll {
+		return fmt.Errorf("HTTPS interception: %d is no size of a body", m.KeepBodies)
+	}
 	if len(m.Domains) > sitelist.Max {
 		return fmt.Errorf("HTTPS interception: more than %d sites", sitelist.Max)
 	}

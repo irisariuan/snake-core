@@ -173,6 +173,7 @@ func StartLog(path string, sys platform.System, log *Log) (*Daemon, error) {
 	d := &Daemon{path: path, sys: sys, log: log, logf: logf, eng: engine.New(sys), tunnels: map[string]running{}, errs: map[string]string{},
 		home: HomeStatus{State: HomeOff, Policies: []router.Policy{}}, homeKick: make(chan struct{}, 1), healthKick: make(chan struct{}, 1), cfgID: rand.Text(),
 		asn: asnLists{dir: asnDir(path), kick: make(chan struct{}, 1)}}
+	clearBodies(path)
 	d.mitm = newMITM(path)
 	d.eng.SetMITM(d.mitm)
 	d.sessions = keepSessions(path, d.eng.Sessions(), logf)
@@ -243,6 +244,8 @@ func (d *Daemon) Close() {
 	d.stopServing()
 	d.sys.Close()
 	d.cap.Close()
+	d.mitm.Hub.Stop()
+	clearBodies(d.path)
 	if d.sessions != nil {
 		d.sessions.close()
 	}
@@ -843,8 +846,9 @@ type TunnelStatus struct {
 // Status.Follows, "follow_own" /v1/follow/own and /back, "path" GET /v1/path and config.Tunnel.FastHop, "problems"
 // PolicyWay.Problem, "mitm_rules" config.MITM.SiteRules and the mode
 // "intercept" of POST /v1/rules/check, "mitm_activity" engine.Record.Conn and
-// quiet=1 of /v1/mitm/live, "policy_mitm" config.Policy.MITM.
-var features = []string{"country", "selection", "dns_protocol", "own_dns", "sniff_sni", "drop_mode", "webrtc", "mitm", "all_private", "missing", "follow_router", "follow_own", "path", "problems", "mitm_rules", "mitm_activity", "policy_mitm"}
+// quiet=1 of /v1/mitm/live, "policy_mitm" config.Policy.MITM,
+// "keep_bodies" config.MITM.KeepBodies and /v1/mitm/live/{id}/body.
+var features = []string{"country", "selection", "dns_protocol", "own_dns", "sniff_sni", "drop_mode", "webrtc", "mitm", "all_private", "missing", "follow_router", "follow_own", "path", "problems", "mitm_rules", "mitm_activity", "policy_mitm", "keep_bodies"}
 
 // Status is the daemon's state.
 type Status struct {
