@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/irisariuan/snake-core/config"
+	"github.com/irisariuan/snake-core/shared/choose"
 )
 
 // The fastest tunnel: a policy may leave the order of its tunnels to how
@@ -33,40 +34,33 @@ type pick struct {
 func (d *Daemon) pickLocked(policy int, tunnels []string, short bool, now time.Time) pick {
 	cur := d.picks[policy]
 	curAt := slices.Index(tunnels, cur.id)
-	best, all := -1, true
-	rtt := make([]float64, len(tunnels))
+	all := true
+	ts := make([]choose.Tunnel, len(tunnels))
 	for i, id := range tunnels {
 		h := d.healthOfLocked(id, d.tunnels[id])
+		ts[i].Usable = true
 		if h.Checked.IsZero() || h.stale {
 			all = false
 			continue
 		}
 		if h.fails == 0 {
-			rtt[i] = h.RTTMs // 0: it leads to no server a check asks
-		}
-		if rtt[i] > 0 && (best < 0 || rtt[i] < rtt[best]) {
-			best = i
+			ts[i].RTT = h.RTTMs // 0: it leads to no server a check asks
 		}
 	}
+	next, costs := choose.Next(ts, curAt, cur.since, choose.Rules{By: choose.Latency, Margin: switchMargin, Stay: switchHold}, now)
 	switch {
-	case curAt < 0 && !all:
+	case next == curAt:
+		return cur
+	case curAt < 0 && (!all || choose.Best(costs) < 0):
 		// The first choice waits for every tunnel's first check: it is
 		// not left again soon.
-		return pick{}
-	case curAt < 0 && best < 0:
 		return pick{}
 	case curAt < 0 && short:
 		// Whichever is left: a faster one may come back any moment, and
 		// need not wait out switchHold.
-		return pick{id: tunnels[best]}
-	case curAt < 0:
-		return pick{tunnels[best], now}
-	case best < 0 || best == curAt || rtt[curAt] == 0:
-		return cur // nothing to compare
-	case rtt[best] <= rtt[curAt]*(1-switchMargin/100.0) && now.Sub(cur.since) >= switchHold:
-		return pick{tunnels[best], now}
+		return pick{id: tunnels[next]}
 	}
-	return cur
+	return pick{tunnels[next], now}
 }
 
 // picksLocked chooses for every policy that leaves it to Snake, and

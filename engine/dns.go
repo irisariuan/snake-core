@@ -2,10 +2,11 @@ package engine
 
 import (
 	"net/netip"
-	"strings"
 	"time"
 
 	"golang.org/x/net/dns/dnsmessage"
+
+	"github.com/irisariuan/snake-core/shared/dnsanswer"
 )
 
 // nxdomain makes the "no such name" answer to a query.
@@ -41,7 +42,7 @@ func question(msg []byte) (string, bool) {
 	return cleanName(q.Name.String()), true
 }
 
-func cleanName(s string) string { return strings.ToLower(strings.TrimSuffix(s, ".")) }
+func cleanName(s string) string { return dnsanswer.Clean(s) }
 
 // asksAddress reports whether a query is for addresses (A or AAAA).
 func asksAddress(q []byte) bool {
@@ -92,59 +93,12 @@ func unknownName(msg []byte) (unknown, failed bool) {
 
 // parseAnswer reads the addresses and the CNAME chain of a response.
 func parseAnswer(msg []byte) (answer, bool) {
-	var p dnsmessage.Parser
-	h, err := p.Start(msg)
-	if err != nil || !h.Response {
+	r, ok := dnsanswer.Parse(msg, chainMax)
+	if !ok {
 		return answer{}, false
 	}
-	q, err := p.Question()
-	if err != nil {
-		return answer{}, false
+	for i, a := range r.Addrs {
+		r.Addrs[i] = a.Unmap()
 	}
-	if err := p.SkipAllQuestions(); err != nil {
-		return answer{}, false
-	}
-	a := answer{chain: []string{cleanName(q.Name.String())}}
-	seen := map[string]bool{a.chain[0]: true}
-	first := true
-	for {
-		rh, err := p.AnswerHeader()
-		if err != nil {
-			break
-		}
-		ttl := time.Duration(rh.TTL) * time.Second
-		switch rh.Type {
-		case dnsmessage.TypeCNAME:
-			r, err := p.CNAMEResource()
-			if err != nil {
-				return a, len(a.addrs) > 0
-			}
-			if n := cleanName(r.CNAME.String()); !seen[n] && len(a.chain) < chainMax {
-				seen[n] = true
-				a.chain = append(a.chain, n)
-			}
-			continue
-		case dnsmessage.TypeA:
-			r, err := p.AResource()
-			if err != nil {
-				return a, len(a.addrs) > 0
-			}
-			a.addrs = append(a.addrs, netip.AddrFrom4(r.A))
-		case dnsmessage.TypeAAAA:
-			r, err := p.AAAAResource()
-			if err != nil {
-				return a, len(a.addrs) > 0
-			}
-			a.addrs = append(a.addrs, netip.AddrFrom16(r.AAAA).Unmap())
-		default:
-			if err := p.SkipAnswer(); err != nil {
-				return a, len(a.addrs) > 0
-			}
-			continue
-		}
-		if first || ttl < a.ttl {
-			a.ttl, first = ttl, false
-		}
-	}
-	return a, len(a.addrs) > 0
+	return answer{chain: r.Names, addrs: r.Addrs, ttl: r.TTL}, len(r.Addrs) > 0
 }
