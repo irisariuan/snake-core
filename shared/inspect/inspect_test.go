@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/iotest"
 
 	"github.com/irisariuan/snake-core/shared/content"
 )
@@ -450,6 +451,8 @@ func TestPictures(t *testing.T) {
 	answer := func(size int, known bool, enc string) uint64 {
 		t.Helper()
 		x := exchange([]content.Rule{rule("download", "body", "x", "block", "", false)}, h)
+		get, _ := http.NewRequest("GET", "https://www.example.com/", nil)
+		x.Request(get, "www.example.com")
 		pic := bytes.Repeat([]byte("x"), size)
 		raw := encode(t, enc, string(pic))
 		resp := &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"image/png"}}, Body: io.NopCloser(bytes.NewReader(raw))}
@@ -515,6 +518,44 @@ func TestPictures(t *testing.T) {
 	for range 2 * roomFor {
 		if kept(answer(most, false, "")) != most {
 			t.Fatal("no room")
+		}
+	}
+	// Those sent count while the site has not answered yet.
+	var waiting []*Exchange
+	for range 3 * roomFor {
+		x := exchange(nil, h)
+		req, _ := http.NewRequest("POST", "https://www.example.com/", bytes.NewReader(make([]byte, most)))
+		req.Header.Set("Content-Type", "image/png")
+		x.Request(req, "www.example.com")
+		_, _ = io.ReadAll(req.Body)
+		waiting = append(waiting, x)
+	}
+	if last := waiting[len(waiting)-1]; h.kept != roomFor*most || last.ev.ReqImage != nil {
+		t.Errorf("%d bytes counted", h.kept)
+	} else if last.Finish(nil); kept(last.ev.ID) != 0 {
+		t.Error("an answer")
+	} else if e, _ := h.Event(last.ev.ID); len(e.ReqImage) != most || !e.Done {
+		t.Error("lost with the answer")
+	}
+	// One that is cut off shows nothing; one closed at its known end does.
+	for _, c := range []struct {
+		length string
+		err    error
+		want   int
+	}{{"", io.ErrUnexpectedEOF, 0}, {"9", nil, 9}, {"10", nil, 0}} {
+		x := exchange(nil, h)
+		resp := &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"image/png"}, "Content-Length": {c.length}},
+			Body: io.NopCloser(io.MultiReader(bytes.NewReader(make([]byte, 9)), iotest.ErrReader(c.err)))}
+		req, _ := http.NewRequest("GET", "https://www.example.com/", nil)
+		x.Request(req, "www.example.com")
+		x.Response(resp, "www.example.com")
+		_, _ = io.ReadFull(resp.Body, make([]byte, 9))
+		if c.err != nil {
+			_, _ = io.ReadAll(resp.Body)
+		}
+		_ = resp.Body.Close()
+		if n := kept(x.ev.ID); n != c.want {
+			t.Errorf("%+v: %d", c, n)
 		}
 	}
 	h.SetContent(false)

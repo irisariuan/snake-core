@@ -206,25 +206,25 @@ const captureLimit = 64 << 10
 // Room bounds the pictures that are being kept while they come: many come at
 // once. The zero value keeps none.
 type Room struct {
-	most int   // bytes of one
-	left int64 // for all, atomic
+	most int // bytes of one
+	left atomic.Int64
 }
 
 // Open has pictures of up to most bytes kept, and in bytes of them at once.
 func (r *Room) Open(most, in int) {
 	r.most = most
-	atomic.StoreInt64(&r.left, int64(in))
+	r.left.Store(int64(in))
 }
 
 func (r *Room) take(n int) bool {
-	if atomic.AddInt64(&r.left, -int64(n)) >= 0 {
+	if r.left.Add(-int64(n)) >= 0 {
 		return true
 	}
 	r.give(n)
 	return false
 }
 
-func (r *Room) give(n int) { atomic.AddInt64(&r.left, int64(n)) }
+func (r *Room) give(n int) { r.left.Add(int64(n)) }
 
 // NewPicture returns the plan for a picture, which passes untouched while a
 // copy is kept for the viewer: all of it or nothing, as a part shows nothing.
@@ -234,13 +234,16 @@ func NewPicture(h http.Header, room *Room, more Decoder) *Plan {
 	if room.most == 0 || !strings.HasPrefix(strings.ToLower(strings.TrimSpace(mt)), "image/") || textLike(mt) {
 		return nil
 	}
-	if n, err := strconv.ParseInt(h.Get("Content-Length"), 10, 64); err == nil && n > int64(room.most) {
+	size, err := strconv.ParseInt(h.Get("Content-Length"), 10, 64)
+	if err != nil {
+		size = -1
+	} else if size > int64(room.most) {
 		return nil
 	}
 	if _, ok := decoder(h.Get("Content-Encoding"), nil, more); !ok {
 		return nil
 	}
-	return &Plan{more: more, hit: func(*Rule) {}, capture: &bytes.Buffer{}, room: room}
+	return &Plan{more: more, hit: func(*Rule) {}, capture: &bytes.Buffer{}, room: room, size: size}
 }
 
 var bufs = sync.Pool{New: func() any { b := make([]byte, 16<<10); return &b }}
@@ -259,6 +262,8 @@ type Plan struct {
 	capture *bytes.Buffer
 	cut     bool  // capture is not all of it
 	room    *Room // a picture's: capture took this much of it
+	size    int64 // what the picture's headers say, or -1
+	whole   bool  // the picture came to its end
 	hit     func(*Rule)
 }
 
@@ -302,9 +307,12 @@ func (p *Plan) Captured() (_ string, ok bool) {
 func (p *Plan) Cut() bool { return p.cut }
 
 // Picture is what NewPicture's plan kept (Wrap's done), nil if it was too
-// large. It is asked once: the picture is the caller's then.
+// large or did not come to its end. It is asked once: the picture is the caller's then.
 func (p *Plan) Picture() []byte {
-	b := p.capture.Bytes()
+	var b []byte
+	if p.whole {
+		b = p.capture.Bytes()
+	}
 	if cap(b) > len(b)+len(b)/8 {
 		b = bytes.Clone(b)
 	}
@@ -401,7 +409,7 @@ func (p *Plan) Wrap(body io.ReadCloser, encoding string, done func()) io.ReadClo
 		return e
 	}
 	pr, pw := io.Pipe()
-	t := &tapBody{src: body, pw: pw, finished: make(chan struct{}), done: done}
+	t := &tapBody{plan: p, src: body, pw: pw, finished: make(chan struct{}), done: done}
 	go func() {
 		defer close(t.finished)
 		dec, _ := decoder(encoding, pr, p.more)
@@ -502,7 +510,10 @@ func (e *editBody) Close() error {
 
 // tapBody passes the original bytes and feeds a copy to the matcher.
 type tapBody struct {
+	plan     *Plan
 	src      io.ReadCloser
+	seen     atomic.Int64 // bytes of src
+	eof      atomic.Bool
 	pw       *io.PipeWriter
 	finished chan struct{}
 	done     func()
@@ -512,9 +523,11 @@ type tapBody struct {
 func (t *tapBody) Read(p []byte) (int, error) {
 	n, err := t.src.Read(p)
 	if n > 0 {
+		t.seen.Add(int64(n))
 		_, _ = t.pw.Write(p[:n])
 	}
 	if err != nil {
+		t.eof.Store(err == io.EOF)
 		t.end()
 	}
 	return n, err
@@ -524,6 +537,8 @@ func (t *tapBody) end() {
 	t.ended.Do(func() {
 		t.pw.Close()
 		<-t.finished
+		// Who knows the length may close without asking for the end.
+		t.plan.whole = t.eof.Load() || t.seen.Load() == t.plan.size
 		t.done()
 	})
 }

@@ -59,7 +59,8 @@ type Event struct {
 	// Cut: the body above is only the start.
 	ReqCut  bool `json:"req_cut,omitempty"`
 	RespCut bool `json:"resp_cut,omitempty"`
-	// A body that is a picture (Hub.Pictures).
+	// A body that is a picture (Hub.Pictures). Only the hub's events have
+	// it, so that it counts there from the start.
 	ReqImage  []byte `json:"-"`
 	RespImage []byte `json:"-"`
 }
@@ -236,10 +237,7 @@ func (x *Exchange) Request(req *http.Request, host string) (blocked bool) {
 			})
 		} else if p := x.picture(req.Header); p != nil {
 			req.Body = p.Wrap(&countBody{rc: req.Body, n: &x.ev.Sent, mu: &x.mu}, req.Header.Get("Content-Encoding"), func() {
-				b := p.Picture()
-				x.mu.Lock()
-				x.ev.ReqImage = b
-				x.mu.Unlock()
+				x.o.Hub.picture(x.ev.ID, x.gen, p.Picture(), true)
 			})
 		} else {
 			req.Body = &countBody{rc: req.Body, n: &x.ev.Sent, mu: &x.mu}
@@ -292,10 +290,7 @@ func (x *Exchange) Response(resp *http.Response, host string) (blocked bool) {
 	}
 	if p := x.picture(resp.Header); p != nil {
 		resp.Body = p.Wrap(body, resp.Header.Get("Content-Encoding"), func() {
-			b := p.Picture()
-			x.mu.Lock()
-			x.ev.RespImage = b
-			x.mu.Unlock()
+			x.o.Hub.picture(x.ev.ID, x.gen, p.Picture(), false)
 			x.Finish(nil)
 		})
 		return false

@@ -214,6 +214,9 @@ func (h *Hub) publish(ev Event, again bool, gen uint64) {
 	if i < 0 && again {
 		return
 	}
+	if i >= 0 {
+		ev.ReqImage, ev.RespImage = h.ring[i].ReqImage, h.ring[i].RespImage
+	}
 	if !h.keep || gen != h.gen {
 		ev.light()
 		ev.HasContent = false
@@ -238,17 +241,46 @@ func (h *Hub) publish(ev Event, again bool, gen uint64) {
 	for i := 0; h.size > contentMax && i < len(h.ring); i++ {
 		h.scrub(&h.ring[i])
 	}
-	for i := 0; h.kept > roomFor*h.pictures && i < len(h.ring); i++ {
-		e := &h.ring[i]
-		h.kept -= e.imageSize()
-		e.ReqImage, e.RespImage = nil, nil
-	}
+	h.wake()
+}
+
+// wake tells the viewers. h.mu is held.
+func (h *Hub) wake() {
 	for v := range h.subs {
 		select {
 		case v.wake <- struct{}{}:
 		default: // it knows already
 		}
 	}
+}
+
+// picture adds a body that is a picture to an event it has, unless contents
+// were switched off since (gen) or the event is gone. The oldest pictures
+// make room for it.
+func (h *Hub) picture(id, gen uint64, b []byte, sent bool) {
+	if len(b) == 0 {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	i := slices.IndexFunc(h.ring, func(e Event) bool { return e.ID == id })
+	if i < 0 || !h.keep || gen != h.gen || !h.ring[i].HasContent {
+		return
+	}
+	h.seq++
+	h.ring[i].Seq = h.seq
+	if sent {
+		h.ring[i].ReqImage = b
+	} else {
+		h.ring[i].RespImage = b
+	}
+	h.kept += len(b)
+	for i := 0; h.kept > roomFor*h.pictures && i < len(h.ring); i++ {
+		e := &h.ring[i]
+		h.kept -= e.imageSize()
+		e.ReqImage, e.RespImage = nil, nil
+	}
+	h.wake()
 }
 
 // Remote keeps an event that another machine intercepted. That one has to be
