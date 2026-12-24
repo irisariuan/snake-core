@@ -96,8 +96,9 @@ type Proxy struct {
 	// ("": the text for a device).
 	Blocked string
 	// Trusted is told, in a goroutine of its own, of each intercepted
-	// connection on which an app sent something: it accepts the authority.
-	Trusted func(app config.App)
+	// connection on which an app sent something: it accepts ca, which may
+	// have been replaced since.
+	Trusted func(app config.App, ca *CA)
 	// LeadAll: Request.To counts for every site that is opened, not only for
 	// those on the policy's own list. Only for a program whose rules and lists
 	// come from the same person at the same place.
@@ -476,7 +477,7 @@ func (m *Proxy) blocks(k key) bool {
 // its connections there are to be blocked for that (config.MITM.BlockRefused):
 // whoever leaves one alone before Intercept has it asks this first. An app
 // here is what Intercept was told: a program of a device and the device
-// itself are two.
+// itself are two. It says nothing about sites that Wants does not take (now).
 func (m *Proxy) Blocks(app config.App, name string) bool { return m.blocks(keyOf(app, name)) }
 
 // NoECH reports whether the site is known to have no ECH configuration. It
@@ -921,7 +922,7 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 		if m.ca.Load() == ca { // of an older one it says nothing about this one
 			m.accepts(k)
 			if m.Trusted != nil {
-				go m.Trusted(r.App)
+				go m.Trusted(r.App, ca)
 			}
 		}
 	}

@@ -152,10 +152,10 @@ func TestOfTheConnection(t *testing.T) {
 	var log []string
 	trusted := 0
 	r.Log = func(s string) { mu.Lock(); log = append(log, s); mu.Unlock() }
-	r.Trusted = func(a config.App) {
+	r.Trusted = func(a config.App, ca *CA) {
 		mu.Lock()
 		defer mu.Unlock()
-		if a.Device == "192.168.1.5" {
+		if a.Device == "192.168.1.5" && ca == r.CA() {
 			trusted++
 		}
 	}
