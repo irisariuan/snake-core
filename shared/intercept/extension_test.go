@@ -81,9 +81,7 @@ func TestExtensionLines(t *testing.T) {
 			"extension[onfail=block]:example.com/other;run:Other",
 		}
 		r, c := rulesRig(t, []string{proto}, config.MITM{SiteRules: lines}, site)
-		limits := extension.Phone
-		limits.Message = 5 * time.Second // with -race it takes long
-		h := extension.NewHost(extension.NewLocal(limits), limits, nil)
+		h := extension.NewHost(extension.NewLocal(extension.Phone), extension.Phone, nil)
 		t.Cleanup(h.Close)
 		var all []extension.Source
 		for n, code := range code {
