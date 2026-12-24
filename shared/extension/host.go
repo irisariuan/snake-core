@@ -1,0 +1,542 @@
+package extension
+
+import (
+	"encoding/json"
+	"net/url"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+	"unicode"
+	"unicode/utf8"
+)
+
+const (
+	// After failures failures in a row an extension pauses for pause.
+	failures = 3
+	pause    = time.Minute
+	// logLines and logWidth are what is kept of an extension's log, in
+	// memory only.
+	logLines = 200
+	logWidth = 2000
+	// wordLimit is the longest word function connection can answer with.
+	wordLimit = 64
+)
+
+// Source is an extension as the settings have it.
+type Source struct {
+	Name string
+	Code string
+	// Allowed: the user of this device has said yes to this very code.
+	Allowed bool
+}
+
+// Line is a line of an extension's log.
+type Line struct {
+	Time    time.Time `json:"time"`
+	Text    string    `json:"text"`
+	Problem bool      `json:"problem,omitempty"` // why it gave no answer
+}
+
+// State is how an extension does.
+type State struct {
+	// Paused is until when it is not asked, zero if it is.
+	Paused time.Time `json:"paused,omitzero"`
+	// Problem is why its last answer is missing, "" if it is not.
+	Problem string `json:"problem,omitempty"`
+}
+
+// Host knows the extensions of the settings and asks them. Its methods can
+// be called by several goroutines at once, but not under a lock that others
+// need: an answer can take as long as the limits say.
+//
+// Every method that asks gives back an error if there is no answer (an
+// *Error, see Kind). The caller then takes the more protected way.
+type Host struct {
+	engine Engine
+	limits Limits
+	// paused is told when an extension begins to pause, once until it
+	// answers again.
+	paused func(name string, problem error)
+	now    func() time.Time
+
+	mu   sync.Mutex
+	last uint64 // the last known.id
+	have map[string]*known
+}
+
+type known struct {
+	Source
+	id  uint64 // for the engine; 0 while it is not allowed
+	log []Line
+	// [0] is for messages, [1] for connections, as they run apart.
+	of [2]health
+}
+
+type health struct {
+	failed  int
+	death   uint64 // the last end of an engine that was counted
+	told    bool
+	until   time.Time
+	problem string
+}
+
+// NewHost makes a Host. paused can be nil; it must not call the Host.
+func NewHost(engine Engine, limits Limits, paused func(name string, problem error)) *Host {
+	return &Host{engine: engine, limits: limits, paused: paused, now: time.Now, have: map[string]*known{}}
+}
+
+// Set takes the extensions of the settings. One whose code is as before
+// goes on with its log and its notes. One that is gone, or not allowed any
+// more, answers nothing from now on, also not a question that is on its way.
+func (h *Host) Set(all []Source) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	next := map[string]*known{}
+	for _, s := range all {
+		if next[s.Name] != nil {
+			continue // the settings allow a name once
+		}
+		k := h.have[s.Name]
+		if k == nil || k.Code != s.Code {
+			k = &known{}
+		}
+		k.Source = s
+		if s.Allowed && k.id == 0 {
+			h.last++
+			k.id = h.last
+			h.engine.open(k.id, s.Code)
+		}
+		if !s.Allowed && k.id != 0 {
+			h.engine.forget(k.id)
+			k.id = 0
+		}
+		next[s.Name] = k
+	}
+	for name, old := range h.have {
+		if next[name] != old && old.id != 0 {
+			h.engine.forget(old.id)
+		}
+	}
+	h.have = next
+}
+
+// Close ends the engine.
+func (h *Host) Close() { h.engine.Close() }
+
+// Log is what an extension wrote, and why answers of it are missing.
+func (h *Host) Log(name string) []Line {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if k := h.have[name]; k != nil {
+		return append([]Line{}, k.log...)
+	}
+	return []Line{}
+}
+
+// ClearLog empties the log.
+func (h *Host) ClearLog(name string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if k := h.have[name]; k != nil {
+		k.log = nil
+	}
+}
+
+// State says how an extension does.
+func (h *Host) State(name string) State {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	var s State
+	k := h.have[name]
+	if k == nil {
+		return s
+	}
+	for _, one := range k.of {
+		if one.until.After(h.now()) && one.until.After(s.Paused) {
+			s.Paused = one.until
+		}
+		if one.problem != "" {
+			s.Problem = one.problem
+		}
+	}
+	return s
+}
+
+// Connection asks function connection of an extension about a connection.
+func (h *Host) Connection(name string, c Connection) (Verdict, error) {
+	var v Verdict
+	err := h.ask(name, connectionQuestion(c), func(r reply) (e *Error) {
+		v, e = readVerdict(r)
+		return e
+	})
+	return v, err
+}
+
+// Request asks function request of an extension about a request before it
+// goes to the site. The names of m's headers are in lower case. Texts that
+// are not UTF-8 reach the script with U+FFFD in place of what is wrong, so
+// the caller compares with Clean(m) to see what the script changed.
+func (h *Host) Request(name string, m Message) (Change, error) { return h.message(name, OnRequest, m) }
+
+// Answer asks function answer about the answer of a site, before it goes to
+// the app. m has the address and the method of its request.
+func (h *Host) Answer(name string, m Message) (Change, error) { return h.message(name, OnAnswer, m) }
+
+func (h *Host) message(name, function string, m Message) (Change, error) {
+	m = h.fit(m)
+	var c Change
+	err := h.ask(name, messageQuestion(function, m), func(r reply) (e *Error) {
+		c, e = readChange(function, m, r)
+		return e
+	})
+	return c, err
+}
+
+// Trial is what came of a look at code that is not in use.
+type Trial struct {
+	Info       Info
+	Connection Verdict
+	Message    Change
+	Log        []string
+	// Err is why there is no answer; Info is set if the code itself runs.
+	Err *Error
+}
+
+// Check runs the code once, without its functions, for the editor.
+func (h *Host) Check(code string) Trial {
+	r := h.engine.ask(job{Code: code, Once: true})
+	t := Trial{Info: Info{Functions: []string{}}, Log: r.Log}
+	if r.Err != nil {
+		t.Err = clean(r.Err)
+		return t
+	}
+	var info Info
+	if json.Unmarshal(r.Head, &info) != nil {
+		t.Err = crashed()
+		return t
+	}
+	for _, f := range info.Functions {
+		if f == OnConnection || f == OnRequest || f == OnAnswer {
+			t.Info.Functions = append(t.Info.Functions, f)
+		}
+	}
+	return t
+}
+
+func (h *Host) try(code string, q question) reply {
+	if err := tooLarge(q); err != nil {
+		return reply{Err: err}
+	}
+	return h.engine.ask(job{Code: code, Once: true, question: q})
+}
+
+// TryConnection asks code that is not in use about a connection.
+func (h *Host) TryConnection(code string, c Connection) Trial {
+	r := h.try(code, connectionQuestion(c))
+	t := Trial{Log: r.Log}
+	if r.Err != nil {
+		t.Err = clean(r.Err)
+	} else {
+		t.Connection, t.Err = readVerdict(r)
+	}
+	return t
+}
+
+// TryMessage asks function request or answer of code that is not in use.
+func (h *Host) TryMessage(code, function string, m Message) Trial {
+	m = h.fit(m)
+	r := h.try(code, messageQuestion(function, m))
+	t := Trial{Log: r.Log}
+	if r.Err != nil {
+		t.Err = clean(r.Err)
+	} else {
+		t.Message, t.Err = readChange(function, m, r)
+	}
+	return t
+}
+
+// ask asks an extension of the settings and keeps count of its failures.
+func (h *Host) ask(name string, q question, read func(reply) *Error) error {
+	h.mu.Lock()
+	k := h.have[name]
+	if err := h.asks(k, q.Function); err != nil {
+		h.mu.Unlock()
+		return err
+	}
+	id := k.id
+	h.mu.Unlock()
+	if err := tooLarge(q); err != nil {
+		return err
+	}
+
+	r := h.engine.ask(job{ID: id, question: q})
+	err := r.Err
+	if err != nil {
+		err = clean(err)
+	} else {
+		err = read(r)
+	}
+
+	h.mu.Lock()
+	if h.have[name] != k || k.id != id {
+		h.mu.Unlock()
+		return missing().Err // taken away meanwhile
+	}
+	tell := h.count(k, &k.of[kindOf(q.Function)], r, err)
+	h.mu.Unlock()
+	if tell && h.paused != nil {
+		h.paused(name, err)
+	}
+	if err != nil {
+		return err
+	}
+	return nil
+}
+
+// tooLarge: the headers are more than a script is given. Half of headLimit
+// leaves room for what it adds.
+func tooLarge(q question) *Error {
+	if len(q.Head) > headLimit/2 {
+		return &Error{Kind: Large, Message: "the message has too many headers for an extension"}
+	}
+	return nil
+}
+
+// asks says why k is not asked, or nil.
+func (h *Host) asks(k *known, function string) *Error {
+	switch {
+	case k == nil:
+		return missing().Err
+	case k.id == 0:
+		return &Error{Kind: NotAllowed, Message: "it is not allowed on this device yet"}
+	case k.of[kindOf(function)].until.After(h.now()):
+		return &Error{Kind: Paused, Message: "it is paused, as it failed several times"}
+	}
+	return nil
+}
+
+// count notes what came of a question, and reports whether that is the
+// beginning of a pause to tell.
+func (h *Host) count(k *known, one *health, r reply, err *Error) (tell bool) {
+	now := h.now()
+	for _, l := range r.Log {
+		k.write(Line{Time: now, Text: l})
+	}
+	if err == nil {
+		*one = health{}
+		return false
+	}
+	one.problem = err.Error()
+	switch {
+	case err.Kind == Busy:
+		// Many questions at once are not its fault, and one that takes too
+		// long is counted by itself.
+		return false
+	case r.innocent:
+		return false
+	case r.death != 0 && r.death == one.death:
+		// The same end as for another question: all extensions share a
+		// process, and the end can be the fault of another one.
+		return false
+	}
+	one.death = r.death
+	k.write(Line{Time: now, Text: err.Error(), Problem: true})
+	if one.failed++; one.failed < failures {
+		return false
+	}
+	one.until = now.Add(pause)
+	tell, one.told = !one.told, true
+	return tell
+}
+
+func (k *known) write(l Line) {
+	if len(k.log) >= logLines {
+		k.log = append(k.log[:0], k.log[len(k.log)-logLines+1:]...)
+	}
+	k.log = append(k.log, l)
+}
+
+// What follows reads answers. They can come from a process that a script
+// has taken over, so each is checked in full.
+
+var kinds = map[Kind]bool{Code: true, Answer: true, Time: true, Memory: true, Busy: true, Large: true, Stopped: true}
+
+func clean(e *Error) *Error {
+	out := *e
+	if !kinds[out.Kind] {
+		out.Kind = Stopped
+	}
+	out.Message = short(strings.ToValidUTF8(out.Message, "\uFFFD"))
+	if out.Line < 0 || out.Column < 0 {
+		out.Line, out.Column = 0, 0
+	}
+	return &out
+}
+
+func encode(v any) []byte {
+	b, _ := json.Marshal(v)
+	return b
+}
+
+func connectionQuestion(c Connection) question {
+	if c.Names == nil {
+		c.Names = []string{}
+	}
+	return question{Function: OnConnection, Head: encode(c)}
+}
+
+func readVerdict(r reply) (Verdict, *Error) {
+	var v Verdict
+	if len(r.Head) > headLimit || json.Unmarshal(r.Head, &v) != nil {
+		return Verdict{}, crashed()
+	}
+	switch {
+	case v.Block:
+		return Verdict{Block: true}, nil
+	case v.Yes:
+		return Verdict{Yes: true}, nil
+	case len(v.Word) > wordLimit || strings.ContainsFunc(v.Word, unicode.IsControl):
+		return Verdict{}, &Error{Kind: Answer, Message: "the word it answered with is too long or has signs that no rule can have"}
+	}
+	return Verdict{Word: v.Word}, nil
+}
+
+// Clean is a message as a script gets it.
+func Clean(m Message) Message {
+	u := func(s string) string { return strings.ToValidUTF8(s, "\uFFFD") }
+	m.URL, m.Method = u(m.URL), u(m.Method)
+	headers := make(map[string][]string, len(m.Headers))
+	for name, values := range m.Headers {
+		if len(values) == 0 {
+			continue
+		}
+		var all []string
+		for _, v := range values {
+			all = append(all, u(v))
+		}
+		headers[strings.ToLower(u(name))] = all
+	}
+	m.Headers = headers
+	return m
+}
+
+// fit makes m what a script gets, without a body that it does not get.
+func (h *Host) fit(m Message) Message {
+	m = Clean(m)
+	if m.Body != nil && (len(*m.Body) > h.limits.Body || !utf8.ValidString(*m.Body)) {
+		m.Body = nil
+	}
+	return m
+}
+
+func messageQuestion(function string, m Message) question {
+	return question{Function: function, Head: encode(m), Body: m.Body}
+}
+
+func readChange(function string, m Message, r reply) (Change, *Error) {
+	bad := func(why string) (Change, *Error) { return Change{}, &Error{Kind: Answer, Message: why} }
+	var g given
+	if len(r.Head) > headLimit || json.Unmarshal(r.Head, &g) != nil {
+		return Change{}, crashed()
+	}
+	if g.Block {
+		return Change{Block: true}, nil
+	}
+	c := Change{Reply: g.Reply, Message: g.Message}
+	switch {
+	case g.Reply && function != OnRequest, !g.Same && r.Body == nil, !g.Same && !g.Reply && m.Body == nil:
+		return Change{}, crashed() // prelude.js and script.go never say this
+	case !g.Same:
+		c.Message.Body = r.Body
+	}
+	headers, err := readHeaders(m.Headers, g.Message.Headers, g.Reply)
+	if err != nil {
+		return Change{}, err
+	}
+	c.Message.Headers = headers
+	if g.Reply || function == OnAnswer {
+		if c.Message.Status < 200 || c.Message.Status > 599 {
+			return bad("status must be a number from 200 to 599")
+		}
+		// These are of the request, which has long gone.
+		c.Message.URL, c.Message.Method = m.URL, m.Method
+		return c, nil
+	}
+	c.Message.Status = 0
+	// CONNECT asks for a tunnel, which no page and no app does here.
+	if c.Message.Method != m.Method && (!token(c.Message.Method) || strings.EqualFold(c.Message.Method, "CONNECT")) {
+		return bad("the method is not allowed")
+	}
+	if c.Message.URL != m.URL {
+		before, err := url.Parse(m.URL)
+		after, err2 := url.Parse(c.Message.URL)
+		if err != nil || err2 != nil || strings.ContainsFunc(c.Message.URL, func(r rune) bool { return r <= ' ' || r == 0x7f }) {
+			return bad("the address cannot be read")
+		}
+		// The site is in the rule and not in the code: an extension never
+		// makes Snake open another one.
+		if after.Scheme != before.Scheme || after.Host != before.Host || after.User != nil || after.Opaque != "" {
+			return bad("an extension can change the path of an address, not its site")
+		}
+		c.Message.URL = after.String()
+	}
+	return c, nil
+}
+
+// fixed are the headers that say which site a message is for, and where it
+// ends. They are Snake's: with others a site could read one message as two.
+var fixed = map[string]bool{
+	"host": true, "content-length": true, "transfer-encoding": true, "connection": true, "keep-alive": true,
+	"proxy-connection": true, "te": true, "trailer": true, "upgrade": true, "expect": true,
+}
+
+// readHeaders checks the headers that a script gives back, and gives them
+// names in lower case. before are those it got.
+func readHeaders(before, after map[string][]string, reply bool) (map[string][]string, *Error) {
+	bad := func(why, name string) (map[string][]string, *Error) {
+		return nil, &Error{Kind: Answer, Message: why + ": " + short(name)}
+	}
+	out := make(map[string][]string, len(after))
+	for given, values := range after {
+		name := strings.ToLower(given)
+		if !token(given) {
+			return bad("the name of a header is not allowed", given)
+		}
+		if _, twice := out[name]; twice {
+			return bad("a header is there twice, in small and in capital letters", given)
+		}
+		for _, v := range values {
+			if strings.ContainsFunc(v, func(r rune) bool { return r < ' ' && r != '\t' || r == 0x7f }) {
+				return bad("a header has a line break or another sign that is not allowed", given)
+			}
+		}
+		if fixed[name] {
+			if reply {
+				continue // Snake writes its own
+			}
+			if !slices.Equal(values, before[name]) {
+				return bad("an extension cannot change this header", given)
+			}
+		}
+		if len(values) > 0 {
+			out[name] = values
+		}
+	}
+	if !reply {
+		for name := range fixed {
+			if v := before[name]; len(v) > 0 {
+				out[name] = v // taken out, or left out of a new object
+			}
+		}
+	}
+	return out, nil
+}
+
+// token says whether s can be a method or the name of a header (RFC 9110,
+// section 5.6.2).
+func token(s string) bool {
+	return s != "" && len(s) <= 256 && !strings.ContainsFunc(s, func(r rune) bool {
+		return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("!#$%&'*+-.^_`|~", r))
+	})
+}
