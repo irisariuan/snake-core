@@ -202,7 +202,7 @@ func extensionRig(t *testing.T, proto, code string, allowed bool, site http.Hand
 	t.Helper()
 	r, c := rulesRig(t, []string{proto}, config.MITM{SiteRules: lines}, site)
 	limits := extension.Phone
-	limits.Message = 5 * time.Second // with -race it takes long
+	limits.Start, limits.Message = 5*time.Second, 5*time.Second // with -race it takes long
 	h := extension.NewHost(extension.NewLocal(limits), limits, nil)
 	t.Cleanup(h.Close)
 	h.Set([]extension.Source{{Name: "Guard", Code: code, Allowed: allowed}})
