@@ -230,7 +230,7 @@ func TestExtensionFailedCall(t *testing.T) {
 		{ID: 1, Name: "asks", Enabled: true, Action: config.ActionDirect, Domains: []string{"extension:x"}},
 		{ID: 2, Name: "Video", Enabled: true, Tunnels: []string{"tokyo"}, KillSwitch: &on, Domains: []string{"meet.example"}, Leak: config.Leak{WebRTC: &on}},
 	})
-	if f := (decide.Flow{Dst: netip.MustParseAddr("203.0.113.9"), Network: "udp", Port: 5000}); !r.e.free(f) {
+	if f := (decide.Flow{Dst: netip.MustParseAddr("203.0.113.9"), Network: "udp", Port: 5000}); !freeFor(r, f) {
 		t.Error("the call goes directly by the policy that asked in vain")
 	}
 }
@@ -377,3 +377,5 @@ func TestExtensionAskedLittle(t *testing.T) {
 		t.Errorf("asked %d times about equal connections", n)
 	}
 }
+
+func freeFor(r *rig, f decide.Flow) bool { _, free := r.e.free(f); return free }

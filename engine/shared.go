@@ -38,21 +38,24 @@ func (e *Engine) namesFor(app config.App, n *names, network string, dst netip.Ad
 	}
 	r := plan(last)
 	first := guardOf(r)
+	unsure := len(r.v.Perhaps) > 0
 	// The name alone refuses it, so whether it is that site has to be read.
 	shared = r.v.Rule == "leak:doh"
 	if first == refused || first == guarded {
-		return last, false
+		return last, false // what the others may be is less
 	}
 	best, names := first, last
 	for _, o := range en.others {
 		r := plan(o.names)
 		g := guardOf(r)
-		shared = shared || g > first || r.v.Rule == "leak:doh"
+		// Where an extension failed, one may be kept more than another.
+		maybe := len(r.v.Perhaps) > 0
+		shared = shared || g > first || r.v.Rule == "leak:doh" || maybe || unsure
 		if r.v.Redirect != "" && r.v.Redirect != o.ledTo {
 			continue // the rule leads its connections elsewhere, not those of the others
 		}
-		if g > best {
-			names, best = o.names, g
+		if g > best || g == best && maybe && !unsure {
+			names, best, unsure = o.names, g, maybe
 		}
 		if best == guarded {
 			break
@@ -76,7 +79,7 @@ func guardOf(r route) guard {
 	switch {
 	case r.v.Rule == "leak:doh":
 		return tunnelled // goes by the name: no reason to refuse the others
-	case strings.HasPrefix(r.v.Rule, "leak:"):
+	case strings.HasPrefix(r.v.Rule, "leak:") && r.v.Rule != "leak:webrtc":
 		return guarded // it would go another way, but never like this
 	case r.v.Action == config.ActionBlock:
 		return refused

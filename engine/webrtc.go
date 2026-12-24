@@ -60,12 +60,12 @@ type calls struct {
 type callFlow struct {
 	policy int
 	names  []string // decide.Flow.Names when the call began
+	unsure bool     // an extension failed when it began
 	until  time.Time
 }
 
-// keepFlow remembers the policy of a call's flow, and the names its address
-// had when the call began.
-func (c *calls) keepFlow(k quicFlow, policy int, names []string) {
+// keepFlow remembers the call that a flow is of.
+func (c *calls) keepFlow(k quicFlow, call callFlow) {
 	now := time.Now()
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -85,7 +85,8 @@ func (c *calls) keepFlow(k quicFlow, policy int, names []string) {
 	if c.flows == nil {
 		c.flows = map[quicFlow]callFlow{}
 	}
-	c.flows[k] = callFlow{policy, names, now.Add(callFlowLife)}
+	call.until = now.Add(callFlowLife)
+	c.flows[k] = call
 }
 
 // flow is what is remembered of the call that k is a flow of, if it is one.
@@ -193,23 +194,31 @@ func (c *calls) policies(app config.App) (ids []int) {
 	return ids
 }
 
-// callPolicy is the policy that carries the flow f of an app if it is one
-// of a call, or 0: of those the app connected through, the latest that takes
+// callPolicy is f with the policy that carries it (Flow.As) if it is one of a
+// call, else f: of those the app connected through, the latest that takes
 // the call now. One that was switched off or paused since, or leaves the
 // address out, or sends its traffic out directly by now, does not send it past
 // the others.
-func (e *Engine) callPolicy(f decide.Flow) int {
+func (e *Engine) callPolicy(f decide.Flow) decide.Flow {
 	ids := e.calls.policies(f.App)
-	if len(ids) == 0 || !e.free(f) {
-		return 0
+	if len(ids) == 0 {
+		return f
+	}
+	by, free := e.free(f)
+	if !free {
+		return f
+	}
+	call := f
+	if len(by.Perhaps) > 0 {
+		call.Unsure = &by
 	}
 	for _, id := range ids {
-		f.As = id
-		if v := e.planOr(f, false).v; v.Matched && v.Action != config.ActionDirect {
-			return id
+		call.As = id
+		if v := e.planOr(call, false).v; v.Matched && v.Action != config.ActionDirect {
+			return call
 		}
 	}
-	return 0
+	return f
 }
 
 // goesOn is f as the call c that goes on. What blocks f by all that is known
@@ -224,10 +233,19 @@ func (e *Engine) goesOn(f decide.Flow, c callFlow) (decide.Flow, bool) {
 	}
 	began := f
 	began.Names, began.NoSteps = c.names, true
-	free := e.free(began)
+	_, free := e.free(began)
 	began.NoSteps = false
 	if !free {
 		return began, true
+	}
+	if c.unsure { // it may be in the tunnel of the extension's policy
+		v := e.planOr(began, false).v
+		if v.Matched && strings.HasPrefix(v.Rule, "extension") {
+			return began, true // it answers again
+		}
+		if len(v.Perhaps) > 0 {
+			began.Unsure = &v
+		}
 	}
 	began.As = c.policy
 	v := e.planOr(began, false).v
@@ -235,13 +253,13 @@ func (e *Engine) goesOn(f decide.Flow, c callFlow) (decide.Flow, bool) {
 }
 
 // free reports whether f could be a call's: no policy takes it by itself,
-// and it leaves the local network.
-func (e *Engine) free(f decide.Flow) bool {
+// and it leaves the local network. The verdict says so.
+func (e *Engine) free(f decide.Flow) (decide.Verdict, bool) {
 	if config.LocalNetwork(f.Dst) {
-		return false
+		return decide.Verdict{}, false
 	}
 	r := e.planOr(f, false)
-	return r.via == "direct" && !r.v.Matched && (r.v.PolicyName == "" || r.kept)
+	return r.v, r.via == "direct" && !r.v.Matched && (r.v.PolicyName == "" || r.kept)
 }
 
 // turnPort: the ports of TURN over TCP and TLS (RFC 8656), which carries a
@@ -268,8 +286,8 @@ func (e *Engine) callAs(f decide.Flow, src netip.AddrPort, in net.Conn) (_ decid
 	}
 	if !on {
 		f = e.withReverse(f)
-		id := e.callPolicy(f)
-		if id == 0 {
+		as := e.callPolicy(f)
+		if as.As == 0 {
 			return f, in, func() {}
 		}
 		if !call { // one that goes on may bring sound first
@@ -280,10 +298,10 @@ func (e *Engine) callAs(f decide.Flow, src netip.AddrPort, in net.Conn) (_ decid
 				return f, in, func() {}
 			}
 		}
-		f.As = id
-		c = callFlow{policy: id, names: f.Names}
+		f = as
+		c = callFlow{policy: f.As, names: f.Names, unsure: f.Unsure != nil}
 	}
-	keep := func() { e.calls.keepFlow(k, c.policy, c.names) }
+	keep := func() { e.calls.keepFlow(k, c) }
 	keep()
 	return f, in, keep
 }

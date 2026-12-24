@@ -53,6 +53,9 @@ type Flow struct {
 	// As, when not 0, is the policy that takes the flow though none of its
 	// rules does (config.Leak.WebRTC), if it runs.
 	As int
+	// Unsure is what Decide said of a flow before As was set, when an
+	// extension failed: it could have taken the flow. Used with As.
+	Unsure *Verdict
 	// Lookup: the name is being looked up (there is no Dst yet).
 	Lookup bool
 	// KillOnly: only policies that never let their traffic out directly
@@ -429,6 +432,9 @@ func (p *policy) choice(rule string) *bool {
 func (e *Engine) decide(f Flow, wide *string) Verdict {
 	var y asked
 	v := e.walk(f, wide, &y)
+	if f.As != 0 && f.Unsure != nil {
+		y = asked{f.Unsure.Unanswered, f.Unsure.Perhaps}
+	}
 	v.Unanswered, v.Perhaps = y.rule, y.ways
 	return v
 }
@@ -451,11 +457,11 @@ func (v Verdict) Likely(lookup bool) Verdict {
 		return nil
 	}
 	refused := v.Action == config.ActionBlock && !lookup
-	if refused || v.KillSwitch || v.Action == config.ActionRouter {
+	if refused || v.KillSwitch {
 		return v
 	}
 	w := pick(true)
-	if w == nil && v.Action != config.ActionTunnel {
+	if w == nil && v.Action != config.ActionTunnel && (v.Action != config.ActionRouter || lookup) {
 		w = pick(false)
 	}
 	if w == nil {
