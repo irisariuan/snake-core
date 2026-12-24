@@ -10,7 +10,8 @@
 //   - the site offers ECH, or its name may be sent in clear (not ECHOnly),
 //   - Snake's own handshake with the site succeeded, with a certificate
 //     valid for the name by the system's roots,
-//   - the app has not refused Snake's certificate for this name lately.
+//   - the app has not refused Snake's certificate for this name lately, nor
+//     said that it does not know the authority.
 //
 // In every other case the connection is left untouched and the app does
 // its own TLS with the site. The site's certificate is checked against the
@@ -88,8 +89,11 @@ type Proxy struct {
 	// talking counts the intercepted connections open now on which the app
 	// has sent something: it accepts the certificate.
 	talking map[key]int
-	lastErr string
-	lastAt  time.Time
+	// accepted are the apps (key.name is everySite) that sent something on
+	// an intercepted connection: they know the authority.
+	accepted map[key]bool
+	lastErr  string
+	lastAt   time.Time
 
 	intercepted, hidden, noECH, siteErr, busy, passed, refused, quicDropped atomic.Uint64
 
@@ -106,10 +110,20 @@ type pass struct {
 	// site: it is the site that needs it untouched, not the app that
 	// refused, so it is never blocked (config.MITM.BlockRefused).
 	site bool
+	// unknown: the app does not know the authority. With
+	// config.MITM.BlockRefused it is offered the certificate again on each
+	// connection: refusing it blocks as well, and the site opens as soon as
+	// the app has been told to trust it.
+	unknown bool
 }
 
+// everySite is the name in a key that stands for all of an app's sites.
+const everySite = "*"
+
+func (k key) every() key { return key{k.app, everySite} }
+
 // Passed is an app's connections to a site that are left alone (or, with
-// config.MITM.BlockRefused, refused).
+// config.MITM.BlockRefused, refused). The name "*" is every site.
 type Passed struct {
 	App     config.App `json:"app"`
 	Name    string     `json:"name"`
@@ -216,7 +230,7 @@ func (m *Proxy) NewCA() (*CA, error) {
 func (m *Proxy) Forget() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.pass, m.strikes = nil, nil
+	m.pass, m.strikes, m.accepted = nil, nil, nil
 }
 
 // fail keeps what went wrong last, for Status. It names a site, so it does
@@ -282,12 +296,16 @@ func (m *Proxy) Wants(app config.App, name string) bool {
 func (m *Proxy) passes(k key) (pass, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	p, ok := m.pass[k]
-	if ok && !m.clock().Before(p.until) {
-		delete(m.pass, k)
-		ok = false
+	for _, k := range [...]key{k, k.every()} {
+		p, ok := m.pass[k]
+		if ok && m.clock().Before(p.until) {
+			return p, true
+		}
+		if ok {
+			delete(m.pass, k)
+		}
 	}
-	return p, ok
+	return pass{}, false
 }
 
 // DropsQUIC reports whether a QUIC connection of app to a site is to be
@@ -361,10 +379,11 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 		return r.Up, false, nil
 	}
 	k := keyOf(r.App, r.Name)
-	if p, ok := m.passes(k); ok {
-		if p.site || !c.BlockRefused {
-			return r.Up, false, nil
-		}
+	p, passed := m.passes(k)
+	if passed && (p.site || !c.BlockRefused) {
+		return r.Up, false, nil
+	}
+	if passed && !p.unknown {
 		m.refused.Add(1)
 		r.Up.Close()
 		r.Client.Close()
@@ -406,12 +425,18 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 	if err != nil {
 		site.Close()
 		r.Client.Close()
-		if said(err) {
+		m.fail("%s: the app did not accept the certificate: %v", r.Name, err)
+		if mitm.UnknownCA(err) {
+			m.unknown(k, r.App)
+			if passed {
+				m.refused.Add(1)
+				return nil, true, errBlocked
+			}
+		} else if said(err) {
 			m.letPass(k, pass{app: r.App, reason: "the app does not accept Snake's certificate"}, passFor)
 		} else {
 			m.strike(k, r.App)
 		}
-		m.fail("%s: the app did not accept the certificate: %v", r.Name, err)
 		return nil, true, errNotAccepted
 	}
 	m.intercepted.Add(1)
@@ -545,6 +570,33 @@ func (m *Proxy) talk(k key, n int) {
 		delete(m.talking, k)
 	}
 	delete(m.strikes, k)
+	if n < 0 {
+		return
+	}
+	if m.accepted == nil || len(m.accepted) >= passMax {
+		m.accepted = map[key]bool{}
+	}
+	m.accepted[k.every()] = true
+	for _, k := range [...]key{k, k.every()} {
+		if m.pass[k].unknown {
+			delete(m.pass, k)
+		}
+	}
+}
+
+// unknown notes that an app does not know the authority. That is so for all
+// its sites, and leaving them all alone now spares the person an error for
+// each: a browser lets nobody past it on a site with HSTS. An app that did
+// accept the certificate elsewhere has more than one list of authorities,
+// so only this site is left alone.
+func (m *Proxy) unknown(k key, app config.App) {
+	m.mu.Lock()
+	accepted := m.accepted[k.every()]
+	m.mu.Unlock()
+	if !accepted {
+		k = k.every()
+	}
+	m.letPass(k, pass{app: app, reason: "the app does not know Snake's certificate", unknown: true}, passFor)
 }
 
 // strike counts a silent refusal. While another connection of the app to
