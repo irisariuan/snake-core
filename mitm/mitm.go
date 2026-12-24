@@ -316,13 +316,23 @@ func (m *Proxy) passes(k key, block bool) (pass, bool) {
 	return pass{}, false
 }
 
+// blocks reports whether the app refused the certificate for the site and
+// its connections there are to be blocked for that.
+func (m *Proxy) blocks(k key) bool {
+	if c := m.cfg.Load(); c == nil || !c.BlockRefused {
+		return false
+	}
+	p, ok := m.passes(k, true)
+	return ok && !p.site
+}
+
 // DropsQUIC reports whether a QUIC connection of app to a site is to be
 // refused, so that the app takes TCP.
 func (m *Proxy) DropsQUIC(ctx context.Context, app config.App, name string, ask Ask) bool {
 	if !m.Wants(app, name) {
 		return false
 	}
-	if c := m.cfg.Load(); c.ECHOnly && m.echOf(ctx, ask, name) == nil {
+	if c := m.cfg.Load(); c.ECHOnly && !m.blocks(keyOf(app, name)) && m.echOf(ctx, ask, name) == nil {
 		return false // it will not be intercepted
 	}
 	m.quicDropped.Add(1)
@@ -397,8 +407,9 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 		r.Client.Close()
 		return nil, true, errBlocked
 	}
-	// From here on, passed means that the certificate is offered again, and
-	// that the connection is never left alone.
+	// From here on the certificate is offered, also again. An app that
+	// refused it, on another connection meanwhile perhaps, is not left alone
+	// where that cannot be done.
 	shut := func(c net.Conn) (net.Conn, bool, error) {
 		m.refused.Add(1)
 		if c != nil {
@@ -414,7 +425,7 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 	defer m.active.Add(-1)
 	if m.active.Add(1) > most {
 		m.busy.Add(1)
-		if passed {
+		if m.blocks(k) {
 			return shut(r.Up)
 		}
 		return r.Up, false, nil
@@ -423,9 +434,9 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 	// The site first: the app is only answered once it is known that the
 	// site can be vouched for. Until then nothing was sent to the app, and
 	// leaving the connection alone is still possible.
-	site, up, err := m.connect(r, k, c.ECHOnly, passed)
+	site, up, err := m.connect(r, k, c.ECHOnly)
 	if site == nil {
-		if passed {
+		if m.blocks(k) {
 			return shut(up)
 		}
 		return up, false, err
@@ -434,7 +445,7 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 	if err != nil {
 		site.Close()
 		m.fail("%s: making a certificate: %v", r.Name, err)
-		if passed {
+		if m.blocks(k) {
 			return shut(nil)
 		}
 		up, err = redial(r)
@@ -477,7 +488,12 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 	// connection is relayed as HTTP; otherwise as bytes.
 	var sent int64
 	var left bool // the app ended it: the site may also end one nobody used
-	talks := func() { m.talk(k, 1) }
+	talks := func() {
+		m.talk(k, 1)
+		if m.ca.Load() == ca { // of an older one it says nothing about this one
+			m.accepts(k)
+		}
+	}
 	set := m.rules.Load().For(r.App, r.Name)
 	o := &open{app: r.App, name: r.Name}
 	m.track(o, true)
@@ -519,9 +535,8 @@ func redial(r Request) (net.Conn, error) {
 }
 
 // connect opens Snake's TLS connection to the site on r.Up. Without one it
-// gives back a connection to join the app with; with blocked it gives none, and
-// what is noted about the app stays.
-func (m *Proxy) connect(r Request, k key, echOnly, blocked bool) (site *tls.Conn, up net.Conn, err error) {
+// gives back a connection to join the app with.
+func (m *Proxy) connect(r Request, k key, echOnly bool) (site *tls.Conn, up net.Conn, err error) {
 	ctx, cancel := context.WithTimeout(context.Background(), handshakeTimeout)
 	defer cancel()
 	ech := m.echOf(ctx, r.Ask, r.Name)
@@ -564,11 +579,6 @@ func (m *Proxy) connect(r Request, k key, echOnly, blocked bool) (site *tls.Conn
 			return nil, nil, err
 		}
 	}
-	if blocked {
-		m.siteErr.Add(1)
-		m.fail("%s: %v", r.Name, err)
-		return nil, nil, err
-	}
 	if errors.Is(err, errClientCert) {
 		m.letPass(k, pass{app: r.App, reason: errClientCert.Error(), site: true}, passFor)
 	} else {
@@ -602,9 +612,12 @@ func (m *Proxy) talk(k key, n int) {
 		delete(m.talking, k)
 	}
 	delete(m.strikes, k)
-	if n < 0 {
-		return
-	}
+}
+
+// accepts notes that an app accepted the certificate for a site.
+func (m *Proxy) accepts(k key) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	if m.accepted == nil || len(m.accepted) >= passMax {
 		m.accepted = map[key]bool{}
 	}
@@ -704,8 +717,12 @@ func (m *Proxy) recheck(o *open) {
 func (m *Proxy) letPass(k key, p pass, long time.Duration) {
 	now := m.clock()
 	p.until = now.Add(long)
+	c := m.cfg.Load()
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if old, ok := m.pass[k]; ok && p.site && !old.site && now.Before(old.until) && c != nil && c.BlockRefused {
+		return // the site's trouble does not open it to an app that is blocked
+	}
 	if len(m.pass) >= passMax {
 		for k, p := range m.pass {
 			if !now.Before(p.until) {
@@ -746,6 +763,9 @@ func (m *Proxy) Status() Status {
 	}
 	now := m.clock()
 	for k, p := range m.pass {
+		if k.name == everySite && c != nil && c.BlockRefused {
+			continue // it does not count
+		}
 		if now.Before(p.until) {
 			s.List = append(s.List, Passed{App: p.app, Name: k.name, Until: p.until, Reason: p.reason, Blocked: s.On && c.BlockRefused && !p.site})
 		}

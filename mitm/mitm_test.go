@@ -494,12 +494,33 @@ func TestAppDoesNotKnowAuthorityBlocked(t *testing.T) {
 		t.Fatal(err)
 	}
 	shut("the site has no ECH")
+	if !r.DropsQUIC(context.Background(), browser, secretName, nil) {
+		t.Fatal("QUIC is a way around without ECH")
+	}
 	only.ECHOnly = false
 	if err := r.Configure(only); err != nil {
 		t.Fatal(err)
 	}
 	r.want(t, r.trusted(), true)
 	r.wait(t, "forgotten", func(s Status) bool { return len(s.List) == 0 })
+
+	// Refused on one connection while another waits for the site, which
+	// then cannot be vouched for.
+	r = newRig(t, newSite(t, nil), c)
+	r.Roots = x509.NewCertPool()
+	k := keyOf(browser, secretName)
+	up, _ := net.Dial("tcp", r.s.ln.Addr().String())
+	here, there := net.Pipe()
+	defer there.Close()
+	_, done, _ := r.Intercept(Request{App: browser, Name: secretName, Client: here, Up: up, Redial: func(context.Context) (net.Conn, error) {
+		return net.Dial("tcp", r.s.ln.Addr().String())
+	}, Ask: func(context.Context, string, []byte) []byte {
+		r.letPass(k, pass{app: browser, unknown: true}, passFor)
+		return nil
+	}})
+	if !done || !r.blocks(k) {
+		t.Fatalf("done %v, %+v", done, r.Status().List)
+	}
 
 	// Every site was left alone, and now it is to be blocked.
 	r = newRig(t, newSite(t, nil), config.MITM{})
@@ -509,7 +530,7 @@ func TestAppDoesNotKnowAuthorityBlocked(t *testing.T) {
 	if err := r.Configure(only); err != nil {
 		t.Fatal(err)
 	}
-	if !r.Wants(browser, secretName) {
+	if !r.Wants(browser, secretName) || len(r.Status().List) != 0 {
 		t.Fatal("still left alone")
 	}
 	if _, _, err := r.get(r.s.roots); err == nil {
