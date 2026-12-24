@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -22,28 +21,26 @@ import (
 //
 //	fake:example.com;body:Hello
 //	fake[status=404]:example.com/api/user
-//	fake[method=POST;delay=2s;header=X-Test: 1]:example.com/api;body:{"ok":true}
-//	fake[header="Set-Cookie: a=1; Path=/"]:example.com;text:id=7;body:{"id":7}
+//	fake[method=POST;delay=2s;header="X-Test: 1"]:example.com/api;body:'{"ok":true}'
+//	fake[header="Set-Cookie: a=1; Path=/"]:example.com;text:id=7;body:"one\ntwo"
 //
 // The options are status= (200), type= (the Content-Type, else guessed from
 // the body), header= and method= (both may stand there several times), delay=,
-// vars=true ({path} and others stand for parts of the request), as= (how the
-// body is written: text, escaped with \n and others, or base64), and part=,
-// regex= and app= as elsewhere. A value with ; or a bracket in it stands
-// between "". With ;text: it is for the requests that have the text. The body
-// goes on to the end of the line. Of several lines for a request the first
-// counts, and a drop: line before any.
+// vars=true ({path} and others stand for parts of the request), as=base64 (for
+// a body that is no text), and part=, regex= and app= as elsewhere. Values are
+// written as everywhere, see Unquote. With ;text: it is for the requests that
+// have the text. Of several lines for a request the first counts, and a drop:
+// line before any.
 
 const (
 	fake     = "fake"
 	maxDelay = content.MaxDelay
 
-	asText    = "text"
-	asEscaped = "escaped"
-	asBase64  = "base64"
+	asText   = "text"
+	asBase64 = "base64"
 )
 
-const fakeExample = `fake[status=404]:example.com/api;body:{"ok":false}`
+const fakeExample = `fake[status=404]:example.com/api;body:"not here"`
 
 var (
 	errPartFake  = errors.New("behind the site goes ;text: and then ;body:, as in " + fakeExample)
@@ -51,74 +48,20 @@ var (
 	errStatus    = errors.New("status must be a number from 200 to 599")
 	errDelay     = errors.New("delay must be a time such as 500ms or 2s, one minute at most")
 	errMethod    = errors.New("method must be one such as GET or POST")
-	errHeader    = errors.New(`write a header as in header=X-Test: 1, or header="Set-Cookie: a=1; Path=/" with ; in it`)
-	errQuote     = errors.New(`a value that begins with " ends with it`)
+	errHeader    = errors.New(`write a header as in header="X-Test: 1"`)
 	errTypeTwice = errors.New("the Content-Type stands there twice")
-	errAs        = errors.New("as must be text, escaped or base64")
+	errAs        = errors.New("as must be text or base64")
 	errBase64    = errors.New("the body is not base64")
 	errNoBody    = errors.New("an answer with this status has no body")
-	errFakeSpace = errors.New("there is an unusual space at the end: leave it out")
-	errFakeText  = errors.New("the text to look for goes on one line, without spaces around it and without ;body: in it")
+	errFakeLine  = errors.New("a regular expression goes on one line: \\n stands for a new line")
 	errFakeSite  = errors.New("write one site, with a path if you like, as in example.com/api")
 )
 
 const (
 	wholeFake  = "apps that do not accept the certificate still get the site's own answer"
-	noLocation = "a redirect needs to say where to: add header=Location: https://example.org/"
+	noLocation = "a redirect needs to say where to: add header=\"Location: https://example.org/\""
 	noJSON     = "the body is not valid JSON"
 )
-
-var (
-	fakePart = regexp.MustCompile(`(?i);\s*(status|type|header|method|delay|vars|as)\s*=`)
-	bodyRe   = regexp.MustCompile(`(?i);\s*body\s*:`)
-	quoteIn  = strings.NewReplacer(`\`, `\\`, `"`, `\"`)
-	quoteEx  = strings.NewReplacer(`\\`, `\`, `\"`, `"`)
-	bodyIn   = strings.NewReplacer(`\`, `\\`, "\n", `\n`, "\t", `\t`, "\r", `\r`)
-	bodyEx   = strings.NewReplacer(`\\`, `\`, `\n`, "\n", `\t`, "\t", `\r`, "\r", `\s`, " ")
-)
-
-// unquote is a value without the "" around it.
-func unquote(v string) (string, error) {
-	if !strings.HasPrefix(v, `"`) {
-		return v, nil
-	}
-	if closing(v) != len(v)-1 {
-		return "", errQuote
-	}
-	return quoteEx.Replace(v[1 : len(v)-1]), nil
-}
-
-// closing is where the quoted text ends that s begins with (-1: nowhere).
-func closing(s string) int {
-	for i := 1; i < len(s); i++ {
-		switch s[i] {
-		case '\\':
-			i++
-		case '"':
-			return i
-		}
-	}
-	return -1
-}
-
-// cutFake finds ;text: and ;body: in the rest of a fake: line, at from.
-func (p *Parts) cutFake(line string, from, to int) {
-	body := func(at, end int) {
-		p.HasTo, p.To = true, Span{at, end}
-		p.With = trim(line, end, to)
-	}
-	if loc := bodyRe.FindStringIndex(line[from:to]); loc != nil && loc[0] == 0 {
-		body(from, from+loc[1])
-		return
-	}
-	p.HasText = true
-	p.Key = Span{from, from + strings.IndexByte(line[from:to], ':') + 1}
-	p.Text = trim(line, p.Key.To, to)
-	if loc := bodyRe.FindStringIndex(line[p.Key.To:to]); loc != nil {
-		p.Text = trim(line, p.Key.To, p.Key.To+loc[0])
-		body(p.Key.To+loc[0], p.Key.To+loc[1])
-	}
-}
 
 // fakeOptions are those that only fake: has.
 type fakeOptions struct {
@@ -173,7 +116,7 @@ func (o *fakeOptions) set(name, v string) (ok bool, err error) {
 	case "vars":
 		o.Vars, err = truth(name, v)
 	case "as":
-		if o.as = strings.ToLower(v); o.as != asText && o.as != asEscaped && o.as != asBase64 {
+		if o.as = strings.ToLower(v); o.as != asText && o.as != asBase64 {
 			return true, errAs
 		}
 	default:
@@ -192,14 +135,11 @@ func truth(name, v string) (bool, error) {
 	return false, fmt.Errorf("%s must be true or false, not %q", name, v)
 }
 
-// answer is the answer with the body as it is written in the line.
+// answer is the answer with the body of the line.
 func (o fakeOptions) answer(body string, always bool) (a *content.Answer, warning string, err error) {
 	a = &o.Answer
 	a.Status, a.Always = cmp.Or(a.Status, http.StatusOK), always
-	switch o.as {
-	case asEscaped:
-		body = bodyEx.Replace(body)
-	case asBase64:
+	if o.as == asBase64 {
 		b, err := base64.StdEncoding.DecodeString(body)
 		if err != nil {
 			return nil, "", errBase64
@@ -219,7 +159,7 @@ func (o fakeOptions) answer(body string, always bool) (a *content.Answer, warnin
 	}
 	mt, _, _ := strings.Cut(strings.ToLower(t), ";")
 	switch {
-	case strings.TrimSpace(mt) == "application/json" && !a.Vars && !json.Valid(a.Body):
+	case !a.Vars && !json.Valid(a.Body) && (strings.TrimSpace(mt) == "application/json" || t == "" && strings.HasPrefix(body, `{"`)):
 		warning = noJSON
 	case a.Status > 300 && a.Status < 309 && content.HasBody(a.Status) && a.Header.Get("Location") == "":
 		warning = noLocation
@@ -258,7 +198,9 @@ type Fake struct {
 }
 
 // noteOf is a comment on one line, without its #.
-func noteOf(s string) string { return strings.TrimLeft(strings.Join(strings.Fields(s), " "), " #") }
+func noteOf(s string) string {
+	return strings.TrimSpace(strings.TrimPrefix(strings.Join(strings.Fields(s), " "), "#"))
+}
 
 // ReadFake cuts a fake: line in its parts. ok is false for any other line and
 // one that cannot be read.
@@ -274,17 +216,15 @@ func ReadFake(line string) (f Fake, ok bool) {
 	if err != nil {
 		return f, false
 	}
-	f = Fake{Site: strings.TrimSpace(t.Where.in(line)), Methods: o.fake.Methods, Text: t.Text.in(line), Part: o.part, Regex: o.regex, Apps: o.apps,
-		Status: cmp.Or(o.fake.Status, http.StatusOK), Vars: o.fake.Vars, DelayMS: (o.fake.Delay + time.Millisecond - 1).Milliseconds(), Body: t.With.in(line),
-		Comment: noteOf(t.Comment.in(line))}
-	switch o.fake.as {
-	case asEscaped:
-		f.Body = bodyEx.Replace(f.Body)
-	case asBase64:
-		f.Binary = true
+	text, body, err := t.values(o.regex)
+	if err != nil {
+		return f, false
 	}
+	f = Fake{Site: strings.TrimSpace(t.Where.in(line)), Methods: o.fake.Methods, Text: text, Part: o.part, Regex: o.regex, Apps: o.apps,
+		Status: cmp.Or(o.fake.Status, http.StatusOK), Vars: o.fake.Vars, DelayMS: (o.fake.Delay + time.Millisecond - 1).Milliseconds(), Body: body,
+		Binary: o.fake.as == asBase64, Comment: noteOf(t.Comment.in(line))}
 	for _, p := range t.Params { // in their order
-		v, _ := unquote(p.Value.in(line))
+		v, _ := Unquote(p.Value.in(line), false)
 		switch p.Name {
 		case "type":
 			f.Type = v
@@ -296,17 +236,23 @@ func ReadFake(line string) (f Fake, ok bool) {
 	return f, true
 }
 
-// Line writes the line. An error says what is wrong with a part. A comment
-// goes on a line of its own in front when the text or the body, which go on
-// to the end of the line, would take it in.
+// quoteBody is Quote with the marks that leave JSON and HTML readable. always:
+// also where none are needed.
+func quoteBody(v string, always bool) string {
+	switch q := Quote(v); {
+	case quoteMark(q[0]) && strings.Contains(v, `"`) && !strings.Contains(v, "'"):
+		return "'" + strings.ReplaceAll(escape.Replace(v), `\"`, `"`) + "'"
+	case always && !quoteMark(q[0]):
+		return `"` + q + `"`
+	default:
+		return q
+	}
+}
+
+// Line writes the line. An error says what is wrong with a part.
 func (f Fake) Line() (string, error) {
 	var o []string
-	add := func(k, v string) {
-		if strings.ContainsAny(v, `;[]"`) || strings.TrimSpace(v) != v {
-			v = `"` + quoteIn.Replace(v) + `"`
-		}
-		o = append(o, k+"="+v)
-	}
+	add := func(k, v string) { o = append(o, k+"="+Quote(v)) }
 	if f.Status != 0 && f.Status != http.StatusOK {
 		add("status", strconv.Itoa(f.Status))
 	}
@@ -339,37 +285,38 @@ func (f Fake) Line() (string, error) {
 	if f.Vars {
 		add("vars", "true")
 	}
-	body := f.Body
-	switch {
-	case f.Binary:
+	if f.Binary {
 		add("as", asBase64)
-	case strings.ContainsAny(body, "\n\r") || strings.TrimSpace(body) != body:
-		add("as", asEscaped)
-		// The spaces around it would be taken for those of the line.
-		in := strings.TrimSpace(body)
-		at := strings.Index(body, in)
-		spaces := func(s string) string { return strings.ReplaceAll(bodyIn.Replace(s), " ", `\s`) }
-		body = spaces(body[:at]) + bodyIn.Replace(in) + spaces(body[at+len(in):])
 	}
 	line := fake
 	if len(o) > 0 {
 		line += "[" + strings.Join(o, ";") + "]"
 	}
-	site := strings.TrimSpace(f.Site)
+	site, note := strings.TrimSpace(f.Site), noteOf(f.Comment)
 	line += ":" + site
-	if f.Text != "" {
-		line += ";text:" + f.Text
+	text := f.Text
+	if text != "" {
+		q := Quote(text)
+		if f.Regex {
+			q = quotePattern(text)
+			text, _ = Unquote(q, true) // " has a backslash now
+		}
+		if note != "" && f.Body == "" && !quoteMark(q[0]) {
+			q = `"` + q + `"` // a comment goes only behind those
+		}
+		line += ";text:" + q
 	}
-	if body != "" {
-		line += ";body:" + body
+	if f.Body != "" {
+		line += ";body:" + quoteBody(f.Body, note != "")
 	}
 	if strings.ContainsAny(line, "\r\n") {
-		return "", errFakeText
+		if strings.ContainsAny(site, "\r\n") {
+			return "", errFakeSite
+		}
+		return "", errFakeLine
 	}
 	t, _, err := cut(line)
 	switch {
-	case strings.TrimSpace(line) != line: // reading it would leave that out
-		return "", errFakeSpace
 	case err != nil:
 		return "", err
 	case t.Where.in(line) != site || t.Comment.To > 0:
@@ -379,15 +326,11 @@ func (f Fake) Line() (string, error) {
 		return "", err
 	}
 	// Nothing of one part may have become another one.
-	if g, ok := ReadFake(line); !ok || g.Text != f.Text || g.Body != f.Body || len(g.Headers) != len(f.Headers) {
-		return "", errFakeText
+	if g, ok := ReadFake(line); !ok || g.Text != text || g.Body != f.Body || len(g.Headers) != len(f.Headers) {
+		return "", errFakeSite
 	}
-	switch note := noteOf(f.Comment); {
-	case note == "":
-	case f.Text == "" && body == "":
+	if note != "" {
 		line += " # " + note
-	default:
-		line = "# " + note + "\n" + line
 	}
 	return line, nil
 }

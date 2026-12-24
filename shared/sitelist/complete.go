@@ -36,7 +36,7 @@ var (
 	fakeItems = []suggest.Item{
 		word("status=", "the status, such as 404"),
 		word("type=", "what the body is, such as application/json"),
-		word("header=", "a header of the answer"),
+		word("header=", `a header of the answer, as in "X-Test: 1"`),
 		word("method=", "only for this kind of request"),
 		word("delay=", "how long to wait first, such as 2s"),
 		word("vars=", "{path} and others stand for the request's own"),
@@ -64,7 +64,6 @@ var (
 		"delay": {{Text: "500ms", Kind: "value"}, {Text: "2s", Kind: "value"}, {Text: "10s", Kind: "value"}},
 		"vars":  {{Text: "true", Kind: "value"}},
 		"as": {
-			{Text: asEscaped, Detail: `with \n for a new line`, Kind: "value"},
 			{Text: asBase64, Detail: "for pictures and other files", Kind: "value"},
 		},
 	}
@@ -106,19 +105,21 @@ func Complete(text string, cursor int, names []string, apps bool) *suggest.Compl
 	case p.HasTo && p.Verb == fake:
 		return nil
 	case p.HasText:
-		if i := strings.LastIndexByte(line, ';'); p.Verb == fake && i >= p.Key.To {
-			c.Add(bodyItems, from(i+1))
+		switch {
+		case p.HasTo || len(p.Other) != 1 || p.Other[0].From < p.Key.From:
+			return nil
+		case p.Verb == replace:
+			c.Add(toItems, from(p.Other[0].From+1))
 			return c.Trim()
-		}
-		if i := strings.LastIndexByte(line, ';'); p.Verb == replace && !p.HasTo && i >= p.Key.To {
-			c.Add(toItems, from(i+1))
+		case p.Verb == fake:
+			c.Add(bodyItems, from(p.Other[0].From+1))
 			return c.Trim()
 		}
 		return nil
 	case p.Open && (p.Not || strings.Count(line, "[") != strings.Count(line, "]")+1):
 		return nil // nothing to do behind !, or an app's own options
 	case p.Open:
-		if n := len(p.Params); n > 0 && p.Params[n-1].Set && !strings.HasSuffix(strings.TrimRight(line, " \t"), ";") {
+		if n := len(p.Params); n > 0 && p.Params[n-1].Set && p.Params[n-1].Key.From >= p.Last {
 			o := p.Params[n-1]
 			values := optValues[o.Name]
 			if p.Verb == fake && values == nil {
@@ -127,7 +128,7 @@ func Complete(text string, cursor int, names []string, apps bool) *suggest.Compl
 			c.Add(values, from(o.Key.To))
 			return c.Trim()
 		}
-		typed := from(max(p.Head.To, strings.LastIndexByte(line, ';')+1))
+		typed := from(p.Last)
 		items := optItems
 		if p.Verb == fake {
 			items = fakeItems

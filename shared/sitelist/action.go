@@ -29,10 +29,10 @@ import (
 // for those that have it in the address, the headers or the body, both ways;
 // replace: and remove: are for the body of what the site sends. The options
 // say otherwise: in= (upload, download), part= (url, headers, body),
-// regex=true and app=. The text goes on to the end of the line, a # in it
-// included. Texts are matched without regard to case, or with regex=true as
-// regular expressions; the replacement then has $1 for a group, and \n, \t
-// and \s for a new line, a tab and a space.
+// regex=true and app=. A value with a space or a colon in it goes in "", see
+// Unquote. Texts are matched without regard to case, or with regex=true as
+// regular expressions; the replacement then has $1 for a group, and also \s
+// for a space.
 
 // Action is what a line does with the traffic.
 type Action struct {
@@ -83,8 +83,6 @@ var (
 )
 
 const (
-	hashText  = "the text goes on to the end of the line, with the # in it"
-	partText  = "all of this is the text: options go in brackets behind the command, and a second command on its own line"
 	noPort    = "the port makes no difference: it can be left out"
 	onlyPath  = "a site is opened or left out as a whole: a path counts only with something to do, as in drop:example.com/shop"
 	oneApp    = "the site is opened for every app: app= only says for which app something is done"
@@ -93,7 +91,6 @@ const (
 
 var (
 	verbRe = regexp.MustCompile(`(?i)^(drop|record|replace|remove|fake)\s*[:\[]`)
-	partRe = regexp.MustCompile(`(?i);\s*(in|part|regex|app|text|to|drop|record|replace|remove|fake)\s*([:=;]|$)`)
 	portRe = regexp.MustCompile(`^[^:]*:(\d+|\*)$`)
 	toRe   = regexp.MustCompile(`(?i);\s*to\s*:`)
 )
@@ -120,13 +117,16 @@ type Parts struct {
 	// Head is drop: in front, or drop[ and Tail ]: around the options.
 	Head, Tail Span
 	Params     []Param
-	// Open: the brackets are not closed.
+	// Open: the brackets are not closed. Last is then where the option begins
+	// that the line ends in.
 	Open bool
+	Last int
 	// Where is the site. Global: it is *, with a path or without.
 	Where  Span
 	Global bool
 	// Key is ;text: and Text what is behind it, To ;to: and With what is
-	// behind that. For fake: To is ;body:, which can stand there alone.
+	// behind that: values as they are written, for Unquote. For fake: To is
+	// ;body:, which can stand there alone.
 	Key, Text, To, With Span
 	HasText, HasTo      bool
 	// Other are parts between semicolons that mean nothing.
@@ -193,27 +193,20 @@ func Cut(line string) (p Parts, ok bool, err error) {
 		end = stop(line, from+1, all.To)
 		key := trim(line, from+1, end)
 		i := strings.IndexByte(key.in(line), ':')
-		if i >= 0 && p.Verb == fake && len(p.Other) == 0 {
-			if k := strings.TrimSpace(key.in(line)[:i]); strings.EqualFold(k, "text") || strings.EqualFold(k, "body") {
-				p.cutFake(line, from, all.To)
-				return p, ok, nil
-			}
+		name := ""
+		if i >= 0 {
+			name = strings.ToLower(strings.TrimSpace(key.in(line)[:i]))
+			i += key.From + 1
+			end = valueEnd(line, i, all.To)
 		}
-		if i < 0 || !strings.EqualFold(strings.TrimSpace(key.in(line)[:i]), "text") {
+		switch {
+		case name == "text" && !p.HasText && !p.HasTo:
+			p.HasText, p.Key, p.Text = true, Span{from, i}, trim(line, i, end)
+		case !p.HasTo && (name == "to" && p.HasText && p.Verb == replace || name == "body" && p.Verb == fake):
+			p.HasTo, p.To, p.With = true, Span{from, i}, trim(line, i, end)
+		default:
 			p.Other = append(p.Other, Span{from, trim(line, from, end).To})
-			continue
 		}
-		p.HasText, p.Key = true, Span{from, key.From + i + 1}
-		p.Text = trim(line, p.Key.To, all.To)
-		if p.Verb == replace {
-			if loc := toRe.FindStringIndex(line[p.Key.To:all.To]); loc != nil {
-				p.HasTo = true
-				p.To = Span{p.Key.To + loc[0], p.Key.To + loc[1]}
-				p.With = trim(line, p.To.To, all.To)
-				p.Text = trim(line, p.Key.To, p.To.From)
-			}
-		}
-		return p, ok, nil
 	}
 	if end < all.To {
 		p.Comment = Span{end, all.To}
@@ -242,13 +235,11 @@ func (p *Parts) brackets(line string, to int) int {
 	}
 	for i := from; i < to; i++ {
 		switch line[i] {
-		case '"': // a value of fake:
-			if p.Verb == fake && strings.HasSuffix(strings.TrimRight(line[from:i], " \t"), "=") && strings.Count(line[from:i], "=") == 1 {
-				n := closing(line[i:to])
-				if n < 0 {
-					n = to - i
-				}
-				i += n
+		case '\\':
+			i++
+		case '=':
+			if depth == 0 && strings.Count(line[from:i], "=") == 0 {
+				i = skipQuoted(line, i+1, to) - 1
 			}
 		case '[': // of an app's own options
 			depth++
@@ -270,6 +261,7 @@ func (p *Parts) brackets(line string, to int) int {
 			return p.Tail.To
 		}
 	}
+	p.Last = min(from, to)
 	add(to)
 	p.Open = true
 	return to
@@ -314,10 +306,8 @@ func (t cutLine) options() (o options, err error) {
 			}
 			return o, fmt.Errorf("unknown option %q (in, part, regex, app)", p.Name)
 		}
-		if t.Verb == fake {
-			if v, err = unquote(v); err != nil {
-				return o, err
-			}
+		if v, err = Unquote(v, false); err != nil {
+			return o, err
 		}
 		if v == "" {
 			return o, fmt.Errorf("%s= needs a value", p.Name)
@@ -399,6 +389,26 @@ func splitPath(s string) (site, path string) {
 	return exact + s, ""
 }
 
+// values are the text to look for and the one to put there.
+func (t cutLine) values(regex bool) (text, with string, err error) {
+	last := t.Text
+	if t.HasTo {
+		last = t.With
+	}
+	if last.To > last.From && t.Comment.To > 0 && !quoteMark(t.line[last.From]) {
+		return "", "", errHash
+	}
+	if text, err = Unquote(t.Text.in(t.line), regex); err != nil {
+		return "", "", err
+	}
+	more := ""
+	if regex && t.Verb == replace {
+		more = "s"
+	}
+	with, err = unquote(t.With.in(t.line), false, more)
+	return text, with, err
+}
+
 func (t cutLine) read() (Line, error) {
 	where := strings.TrimSpace(t.Where.in(t.line)) // also other spaces
 	// What is wrong with the site says more than what is behind it.
@@ -428,14 +438,20 @@ func (t cutLine) read() (Line, error) {
 		return Line{}, errNoVerb
 	case t.Not:
 		return Line{}, errNotDo
+	case len(t.Other) > 0 && t.Verb == fake && (!t.HasTo || t.Other[0].From < t.To.From):
+		return Line{}, errPartFake
+	case len(t.Other) > 0 && (t.Verb == fake || t.HasText && t.Other[0].From > t.Key.From && (t.Verb != replace || t.HasTo)):
+		return Line{}, errRest
 	case len(t.Other) > 0 && t.Verb == replace:
 		return Line{}, errPartTo
-	case len(t.Other) > 0 && t.Verb == fake:
-		return Line{}, errPartFake
 	case len(t.Other) > 0:
 		return Line{}, errPart
 	}
-	r := content.Rule{Host: func(string) bool { return true }, Action: t.Verb, Regex: o.regex, Pattern: t.Text.in(t.line)}
+	text, with, err := t.values(o.regex)
+	if err != nil {
+		return Line{}, err
+	}
+	r := content.Rule{Host: func(string) bool { return true }, Action: t.Verb, Regex: o.regex, Pattern: text}
 	if !t.Global {
 		r.Host = l.Pattern.Match
 	}
@@ -450,7 +466,7 @@ func (t cutLine) read() (Line, error) {
 	case replace, remove:
 		r.Action, whole = content.Replace, false
 	}
-	in, part, with := o.in, o.part, t.With.in(t.line)
+	in, part := o.in, o.part
 	switch {
 	case !whole && r.Pattern == "":
 		return Line{}, errNoText
@@ -471,9 +487,7 @@ func (t cutLine) read() (Line, error) {
 		r.Pattern, r.Regex, in, part = "^https://", true, content.Upload, content.URL
 	}
 	if r.Action == content.Replace {
-		if r.Replace = with; o.regex {
-			r.Replace = unescape.Replace(with)
-		}
+		r.Replace = with
 		if part == "" {
 			part = content.Body
 		}
@@ -511,19 +525,13 @@ func (t cutLine) read() (Line, error) {
 		switch {
 		case faked != "":
 			l.Warning = faked
-		case t.HasText && (partRe.MatchString(t.Text.in(t.line)) || fakePart.MatchString(t.Text.in(t.line))):
-			l.Warning = partText
 		case l.Warning != "":
 		case len(o.apps) > 0 && !t.Global:
 			l.Warning = oneApp
 		case whole && r.Path == "" && !t.Global && len(r.Fake.Methods) == 0:
 			l.Warning = wholeFake
 		}
-	case t.HasText && partRe.MatchString(t.line[t.Key.To:]) && !(t.HasTo && !partRe.MatchString(t.Text.in(t.line)) && !partRe.MatchString(with)):
-		l.Warning = strings.TrimPrefix(l.Warning+"; "+partText, "; ")
 	case l.Warning != "":
-	case t.HasText && strings.Contains(t.line[t.Key.To:], " #"):
-		l.Warning = hashText
 	case len(o.apps) > 0 && !t.Global:
 		l.Warning = oneApp
 	case whole && t.Verb == drop && r.Path == "" && !t.Global:
@@ -531,5 +539,3 @@ func (t cutLine) read() (Line, error) {
 	}
 	return l, nil
 }
-
-var unescape = strings.NewReplacer(`\\`, `\`, `\n`, "\n", `\t`, "\t", `\s`, " ")

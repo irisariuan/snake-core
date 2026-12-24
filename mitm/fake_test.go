@@ -49,14 +49,14 @@ func TestFakeSome(t *testing.T) {
 		hub.After(0)
 		c := relayFixture(t, proto, nil, hub, site,
 			"drop:site.test/both",
-			`fake[status=418;header=X-A: 1;header="Set-Cookie: a=1; Path=/"]:site.test/api;body:{"ok":true}`,
+			`fake[status=418;header="X-A: 1";header="Set-Cookie: a=1; Path=/"]:site.test/api;body:'{"ok":true}'`,
 			"fake[method=POST]:site.test/form;text:id=7;body:seven",
 			"fake[status=204]:site.test/none",
 			"fake[delay=80ms]:site.test/slow;body:slow",
-			"fake[vars=true;type=text/html]:site.test/vars;body:<a href='{url}'>{method} {host} {path} {query}</a>",
+			`fake[vars=true;type=text/html]:site.test/vars;body:"<a href='{url}'>{method} {host} {path} {query}</a>"`,
 			"fake:site.test/both;body:never",
 			"replace:*;text:EUR;to:USD",
-			"fake:site.test/euro;body:1 EUR")
+			`fake:site.test/euro;body:"1 EUR"`)
 		get := func(method, path, text, want string) *http.Response {
 			t.Helper()
 			resp, got := ask(t, c, method, "https://site.test"+path, text)
@@ -97,7 +97,7 @@ func TestFakeSome(t *testing.T) {
 // A request whose body goes on until it is answered is not waited for.
 func TestFakeOpenBody(t *testing.T) {
 	c := relayFixture(t, "h2", nil, nil, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, "site") }),
-		"fake:site.test/q;text:zzz;body:x", "fake:site.test/a;body:made up")
+		"fake:site.test/q;text:zzz;body:x", "fake:site.test/a;body:\"made up\"")
 	for path, want := range map[string]string{"/q": "site", "/a": "made up"} {
 		pr, pw := io.Pipe()
 		go func() { _, _ = io.WriteString(pw, "{}\n") }()
@@ -122,7 +122,7 @@ func TestFakeUnsized(t *testing.T) {
 		c := relayFixture(t, proto, nil, nil, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			b, _ := io.ReadAll(r.Body)
 			_, _ = w.Write(b)
-		}), "fake[part=body]:site.test;text:id=7;body:made up")
+		}), "fake[part=body]:site.test;text:id=7;body:\"made up\"")
 		long := strings.Repeat("a=1&", 200<<10)
 		for text, want := range map[string]string{"a=1&id=7": "made up", "a=1&id=8": "a=1&id=8", long: long} {
 			resp, err := c.Post("https://site.test/", "text/plain", io.MultiReader(strings.NewReader(text)))
@@ -166,7 +166,7 @@ func TestFakeSiteBack(t *testing.T) {
 	now := time.Now()
 	var add atomic.Int64
 	r.now = func() time.Time { return now.Add(time.Duration(add.Load())) }
-	if err := r.Configure(config.MITM{On: true, SiteRules: []string{"fake:example.com/api;body:made up"}}, nil); err != nil {
+	if err := r.Configure(config.MITM{On: true, SiteRules: []string{"fake:example.com/api;body:\"made up\""}}, nil); err != nil {
 		t.Fatal(err)
 	}
 	r.letPass(keyOf(r.app, "example.com"), pass{app: r.app, site: true, brief: true}, fakeSiteFor)
@@ -265,7 +265,7 @@ func through(t *testing.T, r *rig, addr string, h2 bool) *http.Client {
 // and the connection ends: the next one tries the site again.
 func TestFakeWithoutSite(t *testing.T) {
 	s := newSite(t, nil)
-	r := newRig(t, s, config.MITM{SiteRules: []string{"fake:gone.example/api;body:made up", "fake:all.example;body:all"}})
+	r := newRig(t, s, config.MITM{SiteRules: []string{"fake:gone.example/api;body:\"made up\"", "fake:all.example;body:all"}})
 	for _, h2 := range []bool{true, false} {
 		c := alone(t, r, h2)
 		for range 2 {
@@ -302,7 +302,7 @@ func TestFakeWithoutSite(t *testing.T) {
 // lines say, also on the connections after.
 func TestFakeBadSite(t *testing.T) {
 	s := newSite(t, nil) // its certificate is for another name
-	r := newRig(t, s, config.MITM{SiteRules: []string{"fake:wrong.example/api;body:made up"}})
+	r := newRig(t, s, config.MITM{SiteRules: []string{"fake:wrong.example/api;body:\"made up\""}})
 	c := through(t, r, r.ln.Addr().String(), true)
 	for range 3 {
 		if _, b := ask(t, c, "GET", "https://wrong.example/api", ""); b != "made up" {

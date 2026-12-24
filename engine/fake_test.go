@@ -64,7 +64,7 @@ func staysIn(t *testing.T, r *rig) {
 
 // A site that does not exist.
 func TestFakeGone(t *testing.T) {
-	r, m := fakeRig(t, "fake:gone.example/api;body:made up", "fake:failed.example;body:all", "other.example", "fake:nodata.example/x")
+	r, m := fakeRig(t, "fake:gone.example/api;body:\"made up\"", "fake:failed.example;body:all", "other.example", "fake:nodata.example/x")
 	for _, n := range []string{"gone.example", "failed.example"} {
 		if a := r.lookup(t, n); len(a) != 1 || a[0] != "198.19.0.1" {
 			t.Fatalf("%s: %v", n, a)
@@ -137,7 +137,7 @@ func TestFakeGone(t *testing.T) {
 
 // Nothing is opened to a site of which every request is answered.
 func TestFakeWhole(t *testing.T) {
-	r, m := fakeRig(t, "fake[status=404]:video.example;body:none here")
+	r, m := fakeRig(t, "fake[status=404]:video.example;body:\"none here\"")
 	r.lookup(t, "video.example")
 	staysIn(t, r)
 	addr, _, _ := net.SplitHostPort(secure)
@@ -170,7 +170,7 @@ func TestFakeWhole(t *testing.T) {
 
 // The site is there for what no line answers, and not needed for the rest.
 func TestFakeSiteDown(t *testing.T) {
-	r, _ := fakeRig(t, "fake:video.example/api;body:made up")
+	r, _ := fakeRig(t, "fake:video.example/api;body:\"made up\"")
 	r.lookup(t, "video.example")
 	addr, _, _ := net.SplitHostPort(secure)
 	since := newest(r.e)
@@ -201,7 +201,7 @@ func TestFakeSiteDown(t *testing.T) {
 
 // Another Snake on the way, a router's say, may use the same address.
 func TestFakeOfAnother(t *testing.T) {
-	r, _ := fakeRig(t, "fake:gone.example;body:made up")
+	r, _ := fakeRig(t, "fake:gone.example;body:\"made up\"")
 	r.w.dns["plain.example"] = []string{"198.19.0.1"}
 	if a := r.lookup(t, "plain.example"); len(a) != 1 || a[0] != "198.19.0.1" {
 		t.Fatalf("addresses: %v", a)
@@ -254,7 +254,7 @@ func TestFakeWholeWhileTunnelStarts(t *testing.T) {
 // A pause also counts for a connection that says only later which site it is
 // for.
 func TestFakePausedBeforeHello(t *testing.T) {
-	r, _ := fakeRig(t, "fake:gone.example;body:made up", "fake:video.example/api;body:made up")
+	r, _ := fakeRig(t, "fake:gone.example;body:\"made up\"", "fake:video.example/api;body:\"made up\"")
 	r.lookup(t, "gone.example")
 	r.lookup(t, "video.example")
 	addr, _, _ := net.SplitHostPort(secure)
