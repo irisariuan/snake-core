@@ -177,13 +177,21 @@ func quotePattern(v string) string {
 	if got, err := Unquote(v, true); err == nil && got == v && v[0] != '#' {
 		return v
 	}
-	if both := strings.Contains(v, `"`) && strings.Contains(v, "'"); both || strings.HasSuffix(v, `\`) {
-		v = withoutQ(v) // a backslash would be a part of the text there
-	}
-	mark := byte('"')
+	marks := `"'`
 	if strings.Contains(v, `"`) && !strings.Contains(v, "'") {
-		mark = '\''
+		marks = `'"`
 	}
+	for i := range marks {
+		q := inMarks(v, marks[i])
+		if got, err := Unquote(q, true); err == nil && got == v {
+			return q
+		}
+	}
+	// A backslash stands behind \Q, in front of a mark or at the end.
+	return inMarks(withoutQ(v), marks[0])
+}
+
+func inMarks(v string, mark byte) string {
 	b := []byte{mark}
 	for i := 0; i < len(v); i++ {
 		if v[i] == '\\' && i+1 < len(v) {

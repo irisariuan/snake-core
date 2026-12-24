@@ -122,7 +122,7 @@ func TestUpgradeQuotedPattern(t *testing.T) {
 }
 
 func TestUpgradeKeepsPatterns(t *testing.T) {
-	for _, v := range []string{strings.Repeat(`"id":\d+,`, 113), `\pL \Qa`, `C:\\Quelle\\\pL+`, `a "b\"c`, `'a' \d`} {
+	for _, v := range []string{strings.Repeat(`"id":\d+,`, 113), `\pL \Qa`, `xa+\Q\E?"'`, `x{\Q2\E}"'`, `\Q{"note":"it's",` + strings.Repeat(`"k":[1.5],`, 90) + `}\E`, `C:\\Quelle\\\pL+`, `a "b\"c`, `'a' \d`} {
 		l, err := Read(Upgrade("drop[regex=true]:a.test;text:" + v))
 		if err != nil || l.Action.Rules[0].Pattern != v {
 			t.Errorf("%.40s: %+v %v", v, l, err)
