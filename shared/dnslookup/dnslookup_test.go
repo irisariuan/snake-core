@@ -11,18 +11,33 @@ import (
 	"golang.org/x/net/dns/dnsmessage"
 )
 
+// listenBoth listens on one port for UDP and TCP. A port that is free for
+// UDP can be taken for TCP: then it tries another.
+func listenBoth(t *testing.T) (net.PacketConn, net.Listener) {
+	t.Helper()
+	var last error
+	for range 20 {
+		pc, err := net.ListenPacket("udp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Kept until the test ends, so that no port is tried twice.
+		t.Cleanup(func() { pc.Close() })
+		ln, err := net.Listen("tcp", pc.LocalAddr().String())
+		if err == nil {
+			t.Cleanup(func() { ln.Close() })
+			return pc, ln
+		}
+		last = err
+	}
+	t.Fatal(last)
+	return nil, nil
+}
+
 // serve answers one query per datagram with handler's message.
 func serve(t *testing.T, handler func(q dnsmessage.Message) dnsmessage.Message) (string, func() int) {
 	t.Helper()
-	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	ln, err := net.Listen("tcp", pc.LocalAddr().String())
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { pc.Close(); ln.Close() })
+	pc, ln := listenBoth(t)
 	var tcp atomic.Int32
 	go func() {
 		b := make([]byte, 4096)
