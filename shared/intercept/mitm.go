@@ -339,6 +339,7 @@ func (m *Proxy) Configure(c config.MITM, policies map[int][]string) error {
 		now.anywhere = now.anywhere || l.Any()
 	}
 	m.cfg.Store(now)
+	m.Hub.KeepUpTo(c.KeepBodies)
 	m.mu.Lock()
 	// What a site could not do says nothing once a rule leads elsewhere.
 	maps.DeleteFunc(m.pass, func(_ key, p pass) bool { return p.site })
