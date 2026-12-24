@@ -190,6 +190,7 @@ func TestOfTheConnection(t *testing.T) {
 	}
 	r.refuseCA(t, "example.com")
 	r.wait(t, "refused", func(s Status) bool { return s.Denied == 1 && s.LastError != "" })
+	r.wait(t, "trusted", func(Status) bool { mu.Lock(); defer mu.Unlock(); return trusted == 3 })
 	mu.Lock()
 	defer mu.Unlock()
 	if trusted != 3 || len(log) != 1 {

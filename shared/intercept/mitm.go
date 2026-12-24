@@ -82,17 +82,19 @@ type Proxy struct {
 
 	// Load and Create read and make the authority of a program that keeps it
 	// in its own way (nil: LoadCA and CreateCA with Path). Load says
-	// os.ErrNotExist when there is none.
+	// os.ErrNotExist when there is none, and only then one is made. Neither
+	// may call the Proxy.
 	Load   func() (*CA, error)
 	Create func(now time.Time) (*CA, error)
 	// Blocked is what an app gets for a message a content rule blocked
 	// ("": the text for a device).
 	Blocked string
-	// Trusted is told each time an app sent something on an intercepted
-	// connection: it accepts the authority.
+	// Trusted is told, in a goroutine of its own, of each intercepted
+	// connection on which an app sent something: it accepts the authority.
 	Trusted func(app config.App)
 	// Log is given what goes wrong. It names sites, so it is only for a log
-	// that may (nil: only Status has the last one).
+	// that may (nil: only Status has the last one). Several connections may
+	// call it at once.
 	Log func(text string)
 
 	// Hub keeps what is relayed for the live viewer.
@@ -114,7 +116,7 @@ type Proxy struct {
 	active atomic.Int64
 	limit  atomic.Int64 // Limit
 
-	setMu sync.Mutex // Configure and NewCA, one at a time
+	setMu sync.Mutex // Configure, NewCA and SetCA, one at a time
 	mu    sync.Mutex
 	caErr error
 	pass  map[key]pass
@@ -231,7 +233,8 @@ type Status struct {
 	// TCP, which can be intercepted.
 	QUICDropped uint64 `json:"quic_dropped"`
 	// ECHRetried counts handshakes repeated with the configuration the site
-	// sent, and Denied those in which an app refused the certificate.
+	// sent, and Denied those that an app did not finish, without those that
+	// Refused counts.
 	ECHRetried  uint64   `json:"-"`
 	Denied      uint64   `json:"-"`
 	List        []Passed `json:"list"`
@@ -454,7 +457,9 @@ func (m *Proxy) blocks(k key) bool {
 
 // Blocks reports whether the app refused the certificate for the site and
 // its connections there are to be blocked for that (config.MITM.BlockRefused):
-// whoever leaves one alone before Intercept has it asks this first.
+// whoever leaves one alone before Intercept has it asks this first. An app
+// here is what Intercept was told: a program of a device and the device
+// itself are two.
 func (m *Proxy) Blocks(app config.App, name string) bool { return m.blocks(keyOf(app, name)) }
 
 // NoECH reports whether the site is known to have no ECH configuration. It
@@ -734,10 +739,10 @@ type Request struct {
 	// Began is told when the app accepted the certificate.
 	Began func()
 	// Rules are content rules besides those of the settings, which come
-	// after them (nil: none).
+	// after them (nil: none). They apply whatever apps they name.
 	Rules *inspect.Set
 	// Exchange adds to what is said of each request on the connection, or
-	// done with it (nil: nothing).
+	// done with it (nil: nothing). Several requests may call it at once.
 	Exchange func(*inspect.Options)
 }
 
@@ -849,10 +854,12 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 	if err != nil {
 		site.Close()
 		r.Client.Close()
-		m.denied.Add(1)
 		m.fail("%s: %s did not accept the certificate: %v", r.Name, who(r.App), err)
 		if m.ca.Load() != ca {
 			return nil, true, errNotAccepted // of the one there is now it says nothing
+		}
+		if !passed {
+			m.denied.Add(1)
 		}
 		if mitm.UnknownCA(err) {
 			m.unknown(k, r.App, c.BlockRefused)
@@ -883,7 +890,7 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 		if m.ca.Load() == ca { // of an older one it says nothing about this one
 			m.accepts(k)
 			if m.Trusted != nil {
-				m.Trusted(r.App)
+				go m.Trusted(r.App)
 			}
 		}
 	}
