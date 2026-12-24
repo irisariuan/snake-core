@@ -19,6 +19,8 @@ type bridge struct {
 	done chan struct{}
 	once sync.Once
 	pool sync.Pool
+	// stack is closed with the bridge.
+	stack interface{ Close() error }
 }
 
 // bridgeQueue is how many packets from the stack may wait for the
@@ -68,8 +70,11 @@ func (b *bridge) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// Close ends Read and Write; the capture stack closes dev.
-func (b *bridge) Close() error {
-	b.once.Do(func() { close(b.done) })
-	return nil
+// Close ends Read and Write, and the capture stack, which closes dev.
+func (b *bridge) Close() (err error) {
+	b.once.Do(func() {
+		close(b.done)
+		err = b.stack.Close()
+	})
+	return err
 }
