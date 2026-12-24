@@ -65,15 +65,19 @@ var errNotResealed = errors.New("Snake could not send the hidden connection on")
 
 // opens reports whether an app's hidden connections are to be opened.
 func (m *Proxy) opens(app config.App) bool {
-	c := m.cfg.Load()
+	c, ca := m.cfg.Load(), m.ca.Load()
 	// An app that is not known (iOS never tells) could be any.
-	if c == nil || !c.On || !c.OpenECH || !app.Known() {
+	if c == nil || !c.On || !c.OpenECH || !c.anywhere || !app.Known() || ca == nil || ca.Usable() != nil {
 		return false
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.accepted[keyOf(app, everySite)]
 }
+
+// OpensHidden reports whether the app's connections are to be read whatever
+// policy takes them: that was found without the names that the app hides.
+func (m *Proxy) OpensHidden(app config.App) bool { return m.opens(app) }
 
 // OwnKeyFor reports whether apps may have been given a key of Snake's for the
 // name: a connection that says it, with the ECH extension, is for Hidden,
@@ -437,6 +441,9 @@ func (m *Proxy) inner(r Request, f carrier, h *mitm.Hidden, name string, alpn []
 	// The site may have ended its ECH: then its name can only be said where
 	// the app says it already.
 	hidden := f.err == nil && f.Front != nil
+	if r.PolicyOf != nil {
+		r.Policy = r.PolicyOf(name)
+	}
 	if (hidden || f.err == nil && name == r.Name) && m.Wants(r.App, r.Policy, name) {
 		in := r
 		in.Name, in.ALPN, in.Ask, in.keys = name, alpn, nil, f.key.TLS()

@@ -136,6 +136,8 @@ type settings struct {
 	rules *inspect.Set
 	// policies are the lists of single policies, by id.
 	policies map[int]list
+	// anywhere: some site is opened for some policy, or for all.
+	anywhere bool
 }
 
 // list is a policy's own list: it counts for the connections the policy
@@ -252,10 +254,12 @@ func (m *Proxy) Configure(c config.MITM, policies map[int][]string) error {
 		m.mu.Unlock()
 	}
 	now := &settings{MITM: c, sites: c.Sites(), policies: map[int]list{}}
+	now.anywhere = now.sites.Any()
 	now.rules = inspect.Compile(c.Rules, now.sites.Actions)
 	for id, lines := range policies {
 		l := sitelist.Compile(nil, lines)
 		now.policies[id] = list{l, inspect.Compile(nil, l.Actions)}
+		now.anywhere = now.anywhere || l.Any()
 	}
 	m.cfg.Store(now)
 	m.mu.Lock()
@@ -660,9 +664,12 @@ type Request struct {
 	Began func()
 
 	// Dst is the address of the site. Seen: Snake saw the app look Name up
-	// there. Only Hidden reads them.
-	Dst  string
-	Seen bool
+	// there. PolicyOf is the policy that takes connections to a site there by
+	// its name, which was not known when Policy was found; nil: Policy. Only
+	// Hidden reads them.
+	Dst      string
+	Seen     bool
+	PolicyOf func(name string) int
 
 	// offer is a key of Snake's that an app is to try again with if it did
 	// hide a name.

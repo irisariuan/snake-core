@@ -539,6 +539,7 @@ func TestOpensHiddenNames(t *testing.T) {
 		t.Fatal(err)
 	}
 	app, dst := config.App{Path: "/browser"}, netip.MustParseAddrPort("203.0.113.9:443")
+	took := 1 // the policy that the way was chosen by
 	visit := func(name string, list []byte) (ours bool, retry []byte) {
 		t.Helper()
 		far, near := net.Pipe()
@@ -546,7 +547,7 @@ func TestOpensHiddenNames(t *testing.T) {
 		since := newest(r.e)
 		seq := r.e.record(Record{Dst: dst.String()})
 		go func() {
-			in, out, done := r.e.intercept(app, 1, nil, dst, near, r.w.secure("tokyo"), seq, func(context.Context) (net.Conn, error) { return r.w.secure("tokyo"), nil })
+			in, out, done := r.e.intercept(app, took, nil, dst, near, r.w.secure("tokyo"), seq, func(context.Context) (net.Conn, error) { return r.w.secure("tokyo"), nil })
 			if !done {
 				relay(in, out, time.Second)
 			}
@@ -593,5 +594,41 @@ func TestOpensHiddenNames(t *testing.T) {
 	}
 	if !quic() {
 		t.Fatal("QUIC goes through")
+	}
+
+	// The way was chosen for the carrier, which no policy takes. What counts
+	// are the lines of the policy that takes the site.
+	took = 2
+	for name, c := range map[string]struct {
+		video, rest []string
+		ours        bool
+	}{
+		"its policy leaves it out":  {[]string{"!video.example"}, []string{"*"}, false},
+		"its policy opens nothing":  {nil, []string{"*"}, false},
+		"only its policy opens any": {[]string{"video.example"}, nil, true},
+	} {
+		conf := config.Default()
+		conf.Tunnels = []config.Tunnel{{ID: "tokyo", Name: "Tokyo", Enabled: true}}
+		conf.Policies = []config.Policy{
+			{ID: 1, Name: "Video", Enabled: true, Tunnels: []string{"tokyo"}, Domains: []string{"video.example"}, MITM: c.video},
+			{ID: 2, Name: "Rest", Enabled: true, MITM: c.rest},
+		}
+		r.e.Set(decide.New(conf, nil), nil)
+		if err := m.Configure(config.MITM{On: true, OpenECH: true}, conf.Intercepts()); err != nil {
+			t.Fatal(err)
+		}
+		if !r.e.intercepts(app, took, dst) {
+			t.Fatalf("%s: not read", name)
+		}
+		if ours, _ := visit("video.example", own); ours != c.ours {
+			t.Errorf("%s: intercepted %v", name, ours)
+		}
+	}
+	// Nothing is opened anywhere: apps are left alone.
+	if err := m.Configure(config.MITM{On: true, OpenECH: true}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if quic() || m.OpensHidden(app) {
+		t.Error("touched for nothing")
 	}
 }

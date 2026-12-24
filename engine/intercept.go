@@ -34,11 +34,17 @@ func (e *Engine) opener(v decide.Verdict) int {
 	return e.dec.Rest(e.at)
 }
 
+// openerOf is opener for a site whose name was found out after the way of its
+// connection was chosen.
+func (e *Engine) openerOf(app config.App, dst netip.AddrPort, name string) int {
+	return e.opener(e.planOr(decide.Flow{App: app, Names: []string{name}, Dst: dst.Addr(), Network: "tcp", Port: dst.Port()}, false).v)
+}
+
 // intercepts reports whether a connection is to be read for interception:
 // one of this device's own programs, not of a device it serves, which has
 // not been given the certificate. A pause pauses this too.
 func (e *Engine) intercepts(app config.App, policy int, dst netip.AddrPort) bool {
-	return dst.Port() == 443 && e.mitm != nil && (e.mitm.On(policy) || e.mitm.Owes()) && e.reads(app)
+	return dst.Port() == 443 && e.mitm != nil && (e.mitm.On(policy) || e.mitm.Owes() || e.mitm.OpensHidden(app)) && e.reads(app)
 }
 
 // reads is the part of intercepts that no site has to be known for.
@@ -69,7 +75,8 @@ func (e *Engine) intercept(app config.App, policy int, known []string, dst netip
 		return in, out, false
 	}
 	r := mitm.Request{App: app, Policy: policy, Conn: seq, Dst: dst.String(), Name: h.ServerName, ALPN: h.ALPN, ECH: h.ECH, Client: in, Up: out, Redial: redial,
-		Began: func() { e.change(seq, func(r *Record) { r.Intercepted, r.Conn = true, seq }) }}
+		PolicyOf: func(name string) int { return e.openerOf(app, dst, name) },
+		Began:    func() { e.change(seq, func(r *Record) { r.Intercepted, r.Conn = true, seq }) }}
 	var up net.Conn
 	var err error
 	switch {
