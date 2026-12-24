@@ -49,9 +49,14 @@ are in the [glossary of snake-app](https://github.com/irisariuan/snake-app/blob/
 | **Condition** | The expression behind `if:`. | `if:a.example` |
 | **Branch** | `then:`, `else:` or `finally:`, with an action. | `then:drop:b.example` |
 | **Action** | The `route:` or `drop:` in a branch, with its options and sites. | `route:b.example` |
-| **Session** | What Snake remembers for one device and one address, for a time. | made by `session:`, `route:`, `if:`, `drop[ttl=…]:` |
+| **Session** | What Snake remembers for one device and one address, for a time. | made by `route:`, `if:`, `drop[ttl=…]:` and, on a router, `session:` |
 | **Tag** | A name you give to an app, for use in site rules. | `app[tag=web]` |
-| **Comment** | Text for people, behind `#`. Behind a rule it needs a space before the `#`. | `# no ads` |
+| **Comment** | Text for people, behind `#`. See below for where it can stand. | `# no ads` |
+
+A comment can always stand on a line of its own. Behind a site or an address it
+needs a space before the `#`. Behind an app's path or a regular expression it
+would become part of it, so give it its own line. In a MITM rule with a text,
+it can only follow a value in quotation marks.
 
 ## Sites, addresses and apps
 
@@ -133,6 +138,12 @@ the site:
 
 `if:`, `route:`, `drop:asn:` and `drop` with a time cannot be for one app.
 
+| Option | Goes with | Values | What it says |
+|---|---|---|---|
+| `tag=` | `app` | one name | the tag; several apps can have the same |
+| `route=` | `app` | `true`, `false` | `false`: this line only gives the tag. It needs `tag=` |
+| `depth=` | `children` | a number from 1 | how many steps down; every program in between is one |
+
 ## Policy rules
 
 `COMMAND[option;option]:TARGET`. Options are separated by `;` or `,`.
@@ -166,17 +177,18 @@ that fits wins, whatever the order of the lines:
 ```
  !          leave it out, the next policy is asked
   │ no
- drop:      block it
+ drop:   drop[ttl=…]:   a drop: branch of an if:     block it
   │ no
- redirect:  connect somewhere else
+ redirect:                                connect somewhere else
   │ no
- session:   if:   route:   drop[ttl=…]:   what depends on the device
+ session:   route:   a route: branch of an if:    send it, for this device
   │ no
  a plain site, address or network          send it where the policy says
 ```
 
 If several `if:`, `route:` and `drop[ttl=…]:` rules fit one lookup, they are
-applied from top to bottom and the last one counts.
+applied from top to bottom and the last one counts. A plain `drop:` comes
+before all of them.
 
 ### Expressions
 
@@ -234,6 +246,9 @@ finally:route:help.example
 
 `ttl=`, `set=`, `onlookup=` and `share=` make a `drop:` rule one that blocks
 only for the device that looked the name up. `type=` and `blockDNS=` do not.
+
+In the apps, `session:` is the same as the site alone, and its options do
+nothing: there is only one device.
 
 ### Lines of a rule list
 
@@ -298,6 +313,10 @@ A command that names a site also opens it. `drop:` and `record:` without
 | 🔜 `vars=` | `fake` | `true`, `false` | `{path}`, `{host}` and others become the request's own |
 | 🔜 `as=` | `fake` | `text`, `base64` | how the body is written |
 
+`part=` and `regex=` say how to look for a text, so `drop`, `record` and 🔜
+`fake` need a `;text:` with them. So does `in=` with `drop` and `record`.
+`part=url` is only for what the device sends.
+
 Without `in=` and `part=`:
 
 | Command | Direction | Place |
@@ -330,8 +349,9 @@ Without `in=` and `part=`:
 
 ### Values and quotation marks
 
-These are the values of MITM rules. A value with a space, `:`, `;` or a
-quotation mark needs `""` or `''` around it, in options and in parts.
+These are the values of MITM rules. A value with a space, `:`, `;` or `"`,
+or with `'` at its start, needs `""` or `''` around it, in options and in
+parts. A backslash in front of each such character works too.
 
 <!-- check: mitm -->
 
@@ -362,7 +382,8 @@ belong to the expression.
 
 | | Mac, Windows | Android | iPhone | Linux | Router |
 |---|---|---|---|---|---|
-| Sites, `drop:`, `session:`, `route:`, `if:` | yes | yes | yes | yes | yes |
+| Sites, `drop:`, `route:`, `if:` | yes | yes | yes | yes | yes |
+| `session:` | as a plain site | as a plain site | as a plain site | as a plain site | yes |
 | `redirect:`, `drop:` with an expression, `blockDNS=`, `matchReverseDNS=` | yes | yes | yes | yes | experiment |
 | Addresses and networks | yes | yes | yes | yes | yes |
 | `!ip:`, `!cidr:` | yes | yes | yes | yes | no |

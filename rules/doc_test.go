@@ -96,7 +96,7 @@ func TestDocExamples(t *testing.T) {
 	}
 }
 
-// TestDocIsWhole: every command and option that the editors suggest is in
+// TestDocIsWhole: the commands and options that the editors suggest are in
 // RULES.md. A new one is described there too.
 func TestDocIsWhole(t *testing.T) {
 	doc := readDoc(t)
@@ -106,7 +106,8 @@ func TestDocIsWhole(t *testing.T) {
 	}
 	sites, _, _ := strings.Cut(policy, "\n### Addresses and networks\n") // both have them
 	for _, c := range []struct{ mode, part, starts string }{
-		{ModeSites, policy, " drop[ route[ session[ redirect["},
+		{ModeSites, policy, " drop[ route[ session[ redirect[ drop[ttl=-1;"},
+		{ModeAny, policy, "app[ app:children["},
 		{ModeIntercept, sites + mitm, " drop[ record[ replace[ remove[ append[ header[ slow[ fake["},
 	} {
 		for _, start := range strings.Split(c.starts, " ") {
@@ -118,7 +119,7 @@ func TestDocIsWhole(t *testing.T) {
 				if it.Kind != "keyword" || strings.Contains(it.Text, "[") || it.Text == "**." {
 					continue
 				}
-				if !strings.Contains(c.part, "`"+strings.TrimSuffix(it.Text, ":")) {
+				if !strings.Contains(c.part, "`"+it.Text) && !strings.Contains(c.part, "`"+strings.TrimSuffix(it.Text, ":")+"[") {
 					t.Errorf("RULES.md does not describe %q (%s)", it.Text, it.Detail)
 				}
 			}
