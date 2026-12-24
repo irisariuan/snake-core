@@ -194,7 +194,7 @@ func (x *Exchange) askAnswer(resp *http.Response, host string) (blocked bool) {
 	head := x.method == http.MethodHead
 	b := &heldBody{x: x, body: &resp.Body, h: resp.Header, length: resp.ContentLength}
 	defer b.pass()
-	if head || !content.HasBody(resp.StatusCode) || resp.Body == nil || resp.Body == http.NoBody {
+	if head || !content.HasBody(resp.StatusCode) || resp.Body == nil || resp.Body == http.NoBody || resp.ContentLength == 0 {
 		m.Body = new(string)
 	}
 	m = extension.Clean(m)
