@@ -250,3 +250,34 @@ func TestFakeWholeWhileTunnelStarts(t *testing.T) {
 		t.Errorf("after %v", d)
 	}
 }
+
+// A pause also counts for a connection that says only later which site it is
+// for.
+func TestFakePausedBeforeHello(t *testing.T) {
+	r, _ := fakeRig(t, "fake:gone.example;body:made up", "fake:video.example/api;body:made up")
+	r.lookup(t, "gone.example")
+	r.lookup(t, "video.example")
+	addr, _, _ := net.SplitHostPort(secure)
+	for _, c := range [][2]string{{"gone.example", "198.19.0.1"}, {"video.example", addr}} {
+		in, err := r.tnet.DialContextTCPAddrPort(context.Background(), netip.MustParseAddrPort(net.JoinHostPort(c[1], "443")))
+		if err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(50 * time.Millisecond)
+		r.e.SetPause(Pause{On: true})
+		_ = in.SetDeadline(time.Now().Add(2 * time.Second))
+		cl := &http.Client{Transport: &http.Transport{
+			TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
+			DialContext:     func(context.Context, string, string) (net.Conn, error) { return in, nil },
+		}}
+		if resp, err := cl.Get("https://" + c[0] + "/api"); err == nil {
+			b, _ := io.ReadAll(resp.Body)
+			resp.Body.Close()
+			if string(b) == "made up" {
+				t.Errorf("%s was answered while paused", c[0])
+			}
+		}
+		in.Close()
+		r.e.SetPause(Pause{})
+	}
+}

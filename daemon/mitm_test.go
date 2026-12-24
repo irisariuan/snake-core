@@ -16,6 +16,7 @@ import (
 	"github.com/irisariuan/snake-core/config"
 	"github.com/irisariuan/snake-core/mitm"
 	"github.com/irisariuan/snake-core/shared/inspect"
+	"github.com/irisariuan/snake-core/shared/sitelist"
 )
 
 func TestMITMCalls(t *testing.T) {
@@ -321,6 +322,12 @@ func TestFakeLine(t *testing.T) {
 		if code, b := call("POST", "/v1/mitm/fake", in); code != http.StatusOK || !strings.Contains(b, want) {
 			t.Errorf("%s: %d %s, want %s", in, code, b, want)
 		}
+	}
+	long := strings.Repeat("\u0001<", 30<<10) // six letters each in JSON
+	q, _ := json.Marshal(map[string]any{"fake": sitelist.Fake{Site: "a.test", Body: long, Comment: "why"}})
+	var said FakeLine
+	if _, b := call("POST", "/v1/mitm/fake", string(q)); json.Unmarshal([]byte(b), &said) != nil || said.Line != "# why\nfake:a.test;body:"+long {
+		t.Errorf("a long body: %.200s", b)
 	}
 	if !slices.Contains(d.Status().Features, "fake") {
 		t.Error("the apps are not told")

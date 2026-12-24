@@ -133,7 +133,7 @@ func TestEditBroken(t *testing.T) {
 		got.Store(&s)
 	})
 	for _, proto := range []string{"h2", "http/1.1"} {
-		c := relayFixture(t, proto, nil, nil, site, "remove[in=upload]:site.test;field:password", "slow[delay=300ms;method=POST]:site.test/wait")
+		c := relayFixture(t, proto, nil, nil, site, "remove[in=upload]:site.test/login;field:password", "slow[delay=300ms;method=POST]:site.test/wait")
 		var zipped bytes.Buffer
 		z := gzip.NewWriter(&zipped)
 		_, _ = io.WriteString(z, `{"password":"hunter2","x":1}`)

@@ -44,7 +44,8 @@ import (
 // 2 MB would come in.
 //
 // A request whose app gives up during the delay is not sent, but over HTTP/1.1
-// one with more than 64 KB of body still is.
+// one with more than 64 KB of body still is, or one of no known length that a
+// ;field: line is for.
 
 const (
 	appendTo = "append"

@@ -178,6 +178,7 @@ func (e *Engine) fake(app config.App, policy int, known []string, dst netip.Addr
 		return nil, true
 	}
 	h, whole, in := sni.TCPHello(in)
+	ended := e.mitm.Ended() // before fakes looks whether it is paused
 	some, all := e.fakes(app, policy, h.ServerName)
 	if !whole || e.hidesName(h, known, dst) || !some || needed && !all {
 		return in, false
@@ -187,7 +188,7 @@ func (e *Engine) fake(app config.App, policy int, known []string, dst netip.Addr
 		rec.Name = h.ServerName
 	}
 	began := false
-	_, done, err = e.mitm.Intercept(mitm.Request{App: app, Policy: policy, Name: h.ServerName, ALPN: h.ALPN, Client: in,
+	_, done, err = e.mitm.Intercept(mitm.Request{App: app, Policy: policy, Name: h.ServerName, ALPN: h.ALPN, Client: in, Ended: ended,
 		Began: func() uint64 {
 			began, rec.Intercepted = true, true
 			seq := e.record(rec)

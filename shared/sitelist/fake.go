@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/irisariuan/snake-core/shared/content"
 )
@@ -231,7 +232,12 @@ type Fake struct {
 	Binary  bool   `json:"binary,omitempty"`
 	Vars    bool   `json:"vars,omitempty"`
 	DelayMS int64  `json:"delay_ms,omitempty"`
+	// Comment is what stands behind # at the end.
+	Comment string `json:"comment,omitempty"`
 }
+
+// noteOf is a comment on one line, without its #.
+func noteOf(s string) string { return strings.TrimLeft(strings.Join(strings.Fields(s), " "), " #") }
 
 // ReadFake cuts a fake: line in its parts. ok is false for any other line and
 // one that cannot be read.
@@ -247,8 +253,9 @@ func ReadFake(line string) (f Fake, ok bool) {
 	if err != nil {
 		return f, false
 	}
-	f = Fake{Site: t.Where.in(line), Methods: o.methods, Text: t.Text.in(line), Part: o.part, Regex: o.regex, Apps: o.apps,
-		Status: cmp.Or(o.fake.Status, http.StatusOK), Vars: o.fake.Vars, DelayMS: o.fake.Delay.Milliseconds(), Body: t.With.in(line)}
+	f = Fake{Site: strings.TrimSpace(t.Where.in(line)), Methods: o.methods, Text: t.Text.in(line), Part: o.part, Regex: o.regex, Apps: o.apps,
+		Status: cmp.Or(o.fake.Status, http.StatusOK), Vars: o.fake.Vars, DelayMS: (o.fake.Delay + time.Millisecond - 1).Milliseconds(), Body: t.With.in(line),
+		Comment: noteOf(t.Comment.in(line))}
 	switch o.as {
 	case asEscaped:
 		f.Body = bodyEx.Replace(f.Body)
@@ -268,7 +275,9 @@ func ReadFake(line string) (f Fake, ok bool) {
 	return f, true
 }
 
-// Line writes the line. An error says what is wrong with a part.
+// Line writes the line. An error says what is wrong with a part. A comment
+// goes on a line of its own in front when the text or the body, which go on
+// to the end of the line, would take it in.
 func (f Fake) Line() (string, error) {
 	var o []string
 	add := func(k, v string) {
@@ -283,8 +292,8 @@ func (f Fake) Line() (string, error) {
 	if len(f.Methods) > 0 {
 		add("method", strings.Join(f.Methods, ","))
 	}
-	if f.Type != "" {
-		add("type", f.Type)
+	if v := strings.TrimSpace(f.Type); v != "" {
+		add("type", v)
 	}
 	for _, h := range f.Headers {
 		if err := content.CheckHeader(h.Name, h.Value); err != nil {
@@ -351,6 +360,13 @@ func (f Fake) Line() (string, error) {
 	// Nothing of one part may have become another one.
 	if g, ok := ReadFake(line); !ok || g.Text != f.Text || g.Body != f.Body || len(g.Headers) != len(f.Headers) {
 		return "", errFakeText
+	}
+	switch note := noteOf(f.Comment); {
+	case note == "":
+	case f.Text == "" && body == "":
+		line += " # " + note
+	default:
+		line = "# " + note + "\n" + line
 	}
 	return line, nil
 }

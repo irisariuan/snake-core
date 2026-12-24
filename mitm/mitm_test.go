@@ -230,7 +230,7 @@ func (r *rig) carry(c net.Conn) {
 	}
 	if r.Wants(r.app, 0, h.ServerName) {
 		var done bool
-		if up, done, err = r.Intercept(Request{App: r.app, Name: h.ServerName, ALPN: h.ALPN, Client: in, Up: up, Redial: dial}); done || err != nil {
+		if up, done, err = r.Intercept(Request{App: r.app, Ended: r.Ended(), Name: h.ServerName, ALPN: h.ALPN, Client: in, Up: up, Redial: dial}); done || err != nil {
 			return
 		}
 	}
