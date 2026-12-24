@@ -1,4 +1,4 @@
-package mitm
+package intercept
 
 import (
 	"bytes"
@@ -19,8 +19,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/irisariuan/snake-core/config"
-	"github.com/irisariuan/snake-core/inspect"
+	"github.com/irisariuan/snake-core/shared/config"
+	"github.com/irisariuan/snake-core/shared/intercept/inspect"
 	"github.com/irisariuan/snake-core/shared/mitm"
 	"github.com/irisariuan/snake-core/shared/sitelist"
 )
@@ -70,7 +70,7 @@ func relayFixture(t *testing.T, proto string, rules []config.ContentRule, hub *i
 					return
 				}
 				(&mitm.HTTP{App: dev, Site: up, Proto: proto, Host: "site.test", Blocked: blockedText,
-					Exchange: func() mitm.Exchange { return inspect.Begin(set, hub, browser, 7, "site.test", proto) }}).Relay()
+					Exchange: func() mitm.Exchange { return inspect.Begin(set, hub, browser, 7, "site.test", proto, nil) }}).Relay()
 			}()
 		}
 	}()

@@ -1,10 +1,13 @@
-// Package mitm intercepts HTTPS on this device (config.MITM): for the
+// Package intercept intercepts HTTPS (config.MITM), for the client core on
+// its device and for the router (snake) for the devices behind it: for the
 // listed sites it answers an app's TLS connection with a certificate of
-// the device's own authority and opens its own TLS connection to the site,
+// an authority of its own and opens its own TLS connection to the site,
 // with Encrypted Client Hello (ECH) where the site offers it, so that the
 // site's name does not appear in clear on the way there (unless
-// config.MITM.ECHAsSent). It is the
-// router's package internal/mitm (snake), for one device.
+// config.MITM.ECHAsSent).
+//
+// The comments call what connects "the app". On the router that is a whole
+// device, or a program on it that can be told by its ClientHello.
 //
 // It only takes a connection when all of this holds:
 //   - interception is on and the server name is one of the listed sites,
@@ -19,7 +22,7 @@
 // system's roots only: what else an app asks of one (browsers want proof
 // that it was logged publicly, and have their own lists of revoked ones) is
 // not checked for the connections Snake takes over.
-package mitm
+package intercept
 
 import (
 	"context"
@@ -37,8 +40,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/irisariuan/snake-core/config"
-	"github.com/irisariuan/snake-core/inspect"
+	"github.com/irisariuan/snake-core/shared/config"
+	"github.com/irisariuan/snake-core/shared/intercept/inspect"
 	"github.com/irisariuan/snake-core/shared/mitm"
 	"github.com/irisariuan/snake-core/shared/sitelist"
 )
@@ -68,15 +71,29 @@ const (
 )
 
 // DefaultMaxConns is how many connections are intercepted at once, unless
-// the Proxy says otherwise; further ones pass through untouched.
+// the Proxy is told otherwise; further ones pass through untouched.
 const DefaultMaxConns = 256
 
 // Proxy intercepts the connections it is given. Its exported fields are
 // set before it is used.
 type Proxy struct {
-	Path     string         // the file of the certificate authority
-	MaxConns int            // 0: DefaultMaxConns
-	Roots    *x509.CertPool // verify the sites (nil: the system's)
+	Path  string         // the file of the certificate authority
+	Roots *x509.CertPool // verify the sites (nil: the system's)
+
+	// Load and Create read and make the authority of a program that keeps it
+	// in its own way (nil: LoadCA and CreateCA with Path). Load says
+	// os.ErrNotExist when there is none.
+	Load   func() (*CA, error)
+	Create func(now time.Time) (*CA, error)
+	// Blocked is what an app gets for a message a content rule blocked
+	// ("": the text for a device).
+	Blocked string
+	// Trusted is told each time an app sent something on an intercepted
+	// connection: it accepts the authority.
+	Trusted func(app config.App)
+	// Log is given what goes wrong. It names sites, so it is only for a log
+	// that may (nil: only Status has the last one).
+	Log func(text string)
 
 	// Hub keeps what is relayed for the live viewer.
 	Hub inspect.Hub
@@ -95,6 +112,7 @@ type Proxy struct {
 	// configuration may be in use.
 	owed   atomic.Int64
 	active atomic.Int64
+	limit  atomic.Int64 // Limit
 
 	setMu sync.Mutex // Configure and NewCA, one at a time
 	mu    sync.Mutex
@@ -118,7 +136,7 @@ type Proxy struct {
 	lastErr string
 	lastAt  time.Time
 
-	intercepted, hidden, noECH, siteErr, busy, passed, refused, quicDropped atomic.Uint64
+	intercepted, hidden, noECH, siteErr, busy, passed, refused, quicDropped, echRetried, denied atomic.Uint64
 
 	now func() time.Time
 }
@@ -211,7 +229,11 @@ type Status struct {
 	Refused uint64 `json:"refused"`
 	// QUICDropped counts QUIC connections refused so that the app takes
 	// TCP, which can be intercepted.
-	QUICDropped uint64   `json:"quic_dropped"`
+	QUICDropped uint64 `json:"quic_dropped"`
+	// ECHRetried counts handshakes repeated with the configuration the site
+	// sent, and Denied those in which an app refused the certificate.
+	ECHRetried  uint64   `json:"-"`
+	Denied      uint64   `json:"-"`
 	List        []Passed `json:"list"`
 	LastError   string   `json:"last_error,omitempty"`
 	LastErrorAt string   `json:"last_error_at,omitempty"`
@@ -224,6 +246,24 @@ func (m *Proxy) clock() time.Time {
 	return time.Now()
 }
 
+// Limit sets how many connections are intercepted at once (0:
+// DefaultMaxConns). It may change at any time.
+func (m *Proxy) Limit(n int) { m.limit.Store(int64(n)) }
+
+func (m *Proxy) load() (*CA, error) {
+	if m.Load != nil {
+		return m.Load()
+	}
+	return LoadCA(m.Path)
+}
+
+func (m *Proxy) create() (*CA, error) {
+	if m.Create != nil {
+		return m.Create(m.clock())
+	}
+	return CreateCA(m.Path, m.clock())
+}
+
 // Configure sets what to intercept. Turning it on makes the authority the
 // first time. An error is in Status too; nothing is intercepted then.
 // policies are the lists of single policies (config.Config.Intercepts).
@@ -233,9 +273,9 @@ func (m *Proxy) Configure(c config.MITM, policies map[int][]string) error {
 	var err error
 	if m.ca.Load() == nil {
 		var ca *CA
-		if ca, err = LoadCA(m.Path); errors.Is(err, os.ErrNotExist) {
+		if ca, err = m.load(); errors.Is(err, os.ErrNotExist) {
 			if err = nil; c.On {
-				ca, err = CreateCA(m.Path, m.clock())
+				ca, err = m.create()
 			}
 		}
 		if ca != nil {
@@ -275,7 +315,7 @@ func (m *Proxy) CA() *CA { return m.ca.Load() }
 func (m *Proxy) NewCA() (*CA, error) {
 	m.setMu.Lock()
 	defer m.setMu.Unlock()
-	ca, err := CreateCA(m.Path, m.clock())
+	ca, err := m.create()
 	if err != nil {
 		return nil, err
 	}
@@ -287,6 +327,20 @@ func (m *Proxy) NewCA() (*CA, error) {
 	return ca, nil
 }
 
+// SetCA uses an authority that is kept elsewhere: the router's helper gets
+// the router's. With another one than before the apps are asked again.
+func (m *Proxy) SetCA(ca *CA) {
+	m.setMu.Lock()
+	defer m.setMu.Unlock()
+	old := m.ca.Swap(ca)
+	m.mu.Lock()
+	m.caErr = nil
+	m.mu.Unlock()
+	if old != nil && ca != nil && !old.Cert.Equal(ca.Cert) {
+		m.Forget()
+	}
+}
+
 // Forget has the apps that refused the certificate asked again.
 func (m *Proxy) Forget() {
 	m.mu.Lock()
@@ -294,12 +348,23 @@ func (m *Proxy) Forget() {
 	m.pass, m.strikes, m.accepted = nil, nil, nil
 }
 
-// fail keeps what went wrong last, for Status. It names a site, so it does
-// not go to the log.
+// fail keeps what went wrong last, for Status.
 func (m *Proxy) fail(f string, a ...any) {
+	text := fmt.Sprintf(f, a...)
 	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.lastErr, m.lastAt = fmt.Sprintf(f, a...), m.clock()
+	m.lastErr, m.lastAt = text, m.clock()
+	m.mu.Unlock()
+	if m.Log != nil {
+		m.Log(text)
+	}
+}
+
+// who names an app in such a text.
+func who(app config.App) string {
+	if app.Device != "" {
+		return app.Device
+	}
+	return "the app"
 }
 
 func keyOf(app config.App, name string) key {
@@ -386,6 +451,22 @@ func (m *Proxy) blocks(k key) bool {
 	p, ok := m.passes(k, true)
 	return ok && !p.site
 }
+
+// Blocks reports whether the app refused the certificate for the site and
+// its connections there are to be blocked for that (config.MITM.BlockRefused):
+// whoever leaves one alone before Intercept has it asks this first.
+func (m *Proxy) Blocks(app config.App, name string) bool { return m.blocks(keyOf(app, name)) }
+
+// NoECH reports whether the site is known to have no ECH configuration. It
+// never asks.
+func (m *Proxy) NoECH(name string) bool {
+	cfg, ok := m.ech.Get(name, m.clock())
+	return ok && cfg == nil
+}
+
+// NoteQUICDrop counts a QUIC connection that was refused without DropsQUIC,
+// which may have to ask.
+func (m *Proxy) NoteQUICDrop() { m.quicDropped.Add(1) }
 
 // DropsQUIC reports whether a QUIC connection of app to a site is to be
 // refused, so that the app takes TCP.
@@ -628,10 +709,10 @@ func (m *Proxy) Exposes(app config.App, name string, ech bool) bool {
 var ErrExposes = errors.New("Snake closed the connection so that the site's name is not shown; the app can hide it again within a few minutes")
 
 func (m *Proxy) most() int64 {
-	if m.MaxConns <= 0 {
-		return DefaultMaxConns
+	if n := m.limit.Load(); n > 0 {
+		return n
 	}
-	return int64(m.MaxConns)
+	return DefaultMaxConns
 }
 
 // Request is one connection that Wants took.
@@ -652,13 +733,29 @@ type Request struct {
 	Ask    Ask
 	// Began is told when the app accepted the certificate.
 	Began func()
+	// Rules are content rules besides those of the settings, which come
+	// after them (nil: none).
+	Rules *inspect.Set
+	// Exchange adds to what is said of each request on the connection, or
+	// done with it (nil: nothing).
+	Exchange func(*inspect.Options)
 }
 
 // errClientCert: the site asks who the app is, which only the app can say.
-var errClientCert = errors.New("the site asks for a client certificate")
+var errClientCert = errors.New(ReasonClientCert)
 
 // blockedText is what the app gets for a message a content rule blocked.
 const blockedText = "Blocked by a content rule of Snake on this device.\n"
+
+// Why connections are left alone or refused (Passed.Reason).
+const (
+	ReasonRefused     = "the app does not accept Snake's certificate"
+	ReasonUnknown     = "the app does not know Snake's certificate"
+	ReasonSilent      = "the app hung up several times: it seems not to accept Snake's certificate"
+	ReasonClientCert  = "the site asks for a client certificate"
+	ReasonNotVerified = "Snake could not verify the site"
+	ReasonNotReached  = "Snake could not reach the site"
+)
 
 // errBlocked: see config.MITM.BlockRefused.
 var errBlocked = errors.New("the app does not accept Snake's certificate, and its connections to this site are blocked")
@@ -689,6 +786,7 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 	}
 	p, passed := m.passes(k, c.BlockRefused)
 	if passed && (p.site || !c.BlockRefused) {
+		m.passed.Add(1)
 		return alone(r.Up, nil)
 	}
 	if passed && !p.unknown {
@@ -751,14 +849,15 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 	if err != nil {
 		site.Close()
 		r.Client.Close()
-		m.fail("%s: the app did not accept the certificate: %v", r.Name, err)
+		m.denied.Add(1)
+		m.fail("%s: %s did not accept the certificate: %v", r.Name, who(r.App), err)
 		if m.ca.Load() != ca {
 			return nil, true, errNotAccepted // of the one there is now it says nothing
 		}
 		if mitm.UnknownCA(err) {
 			m.unknown(k, r.App, c.BlockRefused)
 		} else if said(err) {
-			m.letPass(k, pass{app: r.App, reason: "the app does not accept Snake's certificate"}, passFor)
+			m.letPass(k, pass{app: r.App, reason: ReasonRefused}, passFor)
 		} else if !m.blocks(k) { // it stays what it is: the app only went away
 			m.strike(k, r.App)
 		}
@@ -783,9 +882,13 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 		m.talk(k, 1)
 		if m.ca.Load() == ca { // of an older one it says nothing about this one
 			m.accepts(k)
+			if m.Trusted != nil {
+				m.Trusted(r.App)
+			}
 		}
 	}
-	set := m.cfg.Load().rulesFor(r.Policy, r.App, r.Name)
+	rules := func() *inspect.Set { return r.Rules.With(m.cfg.Load().rulesFor(r.Policy, r.App, r.Name)) }
+	set := rules()
 	o := &open{app: r.App, policy: r.Policy, name: r.Name}
 	m.track(o, true)
 	defer m.track(o, false)
@@ -794,9 +897,12 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 		proto = "http/1.1" // the site does not say
 	}
 	if (proto == "h2" || proto == "http/1.1") && (set != nil || m.Hub.Watching()) {
-		rules := func() *inspect.Set { return m.cfg.Load().rulesFor(r.Policy, r.App, r.Name) }
-		sent, left = (&mitm.HTTP{App: app, Site: site, Proto: proto, Host: r.Name, Blocked: blockedText, Talks: talks,
-			Exchange: func() mitm.Exchange { return inspect.Begin(rules(), &m.Hub, r.App, r.Conn, r.Name, proto) },
+		blocked := m.Blocked
+		if blocked == "" {
+			blocked = blockedText
+		}
+		sent, left = (&mitm.HTTP{App: app, Site: site, Proto: proto, Host: r.Name, Blocked: blocked, Talks: talks,
+			Exchange: func() mitm.Exchange { return inspect.Begin(rules(), &m.Hub, r.App, r.Conn, r.Name, proto, r.Exchange) },
 			Began:    func(stop func()) { m.begun(o, true, stop) }}).Relay()
 	} else {
 		var stopped atomic.Bool // by new settings
@@ -867,7 +973,9 @@ func (m *Proxy) connect(r Request, k key, echOnly, hide bool) (site *tls.Conn, u
 				m.ech.Put(r.Name, nil, mitm.RejectedTTL, m.clock())
 				m.told.Put(r.Name, nil, mitm.RejectedTTL, m.clock())
 			}
-			again = ech != nil || !echOnly
+			if again = ech != nil || !echOnly; ech != nil {
+				m.echRetried.Add(1)
+			}
 		}
 		if !again {
 			break
@@ -877,12 +985,12 @@ func (m *Proxy) connect(r Request, k key, echOnly, hide bool) (site *tls.Conn, u
 		}
 	}
 	if errors.Is(err, errClientCert) {
-		m.letPass(k, pass{app: r.App, reason: errClientCert.Error(), site: true}, passFor)
+		m.letPass(k, pass{app: r.App, reason: ReasonClientCert, site: true}, passFor)
 	} else {
 		m.siteErr.Add(1)
-		p, long := pass{app: r.App, reason: "Snake could not verify the site", site: true}, badSiteFor
+		p, long := pass{app: r.App, reason: ReasonNotVerified, site: true}, badSiteFor
 		if op := (*net.OpError)(nil); errors.As(err, &op) && op.Op != "remote error" && !op.Timeout() || errors.Is(err, io.EOF) {
-			p.reason, long = "Snake could not reach the site", noSiteFor
+			p.reason, long = ReasonNotReached, noSiteFor
 		}
 		m.letPass(k, p, long)
 	}
@@ -930,16 +1038,16 @@ func (m *Proxy) accepts(k key) {
 // its sites, and leaving them all alone now spares the person an error for
 // each: a browser lets nobody past it on a site with HSTS. An app that did
 // accept the certificate elsewhere has more than one list of authorities,
-// so only this site is left alone. So it is when the app is not known (iOS
-// never tells): that would be every app.
+// so only this site is left alone. So it is when the program is not known (iOS
+// never tells, nor does the router's network): that would be all of them.
 func (m *Proxy) unknown(k key, app config.App, block bool) {
 	m.mu.Lock()
 	accepted := m.accepted[k.every()]
 	m.mu.Unlock()
-	if !accepted && !block && app.Known() {
+	if !accepted && !block && (app.ID != "" || app.Path != "") {
 		k = k.every()
 	}
-	m.letPass(k, pass{app: app, reason: "the app does not know Snake's certificate", unknown: true}, passFor)
+	m.letPass(k, pass{app: app, reason: ReasonUnknown, unknown: true}, passFor)
 }
 
 // strike counts a silent refusal. While another connection of the app to
@@ -957,7 +1065,7 @@ func (m *Proxy) strike(k key, app config.App) {
 	n := m.strikes[k]
 	m.mu.Unlock()
 	if n >= silentStrikes {
-		m.letPass(k, pass{app: app, reason: "the app hung up several times: it seems not to accept Snake's certificate"}, passFor)
+		m.letPass(k, pass{app: app, reason: ReasonSilent}, passFor)
 	}
 }
 
@@ -1045,7 +1153,7 @@ func (m *Proxy) letPass(k key, p pass, long time.Duration) {
 func (m *Proxy) Status() Status {
 	s := Status{Active: m.active.Load(), Intercepted: m.intercepted.Load(), Hidden: m.hidden.Load(), NoECH: m.noECH.Load(),
 		SiteErr: m.siteErr.Load(), Busy: m.busy.Load(), Passed: m.passed.Load(), Refused: m.refused.Load(),
-		QUICDropped: m.quicDropped.Load(), List: []Passed{}}
+		QUICDropped: m.quicDropped.Load(), ECHRetried: m.echRetried.Load(), Denied: m.denied.Load(), List: []Passed{}}
 	c, ca := m.cfg.Load(), m.ca.Load()
 	s.On = c != nil && c.On
 	m.mu.Lock()
@@ -1072,7 +1180,7 @@ func (m *Proxy) Status() Status {
 		if n := strings.Compare(a.Name, b.Name); n != 0 {
 			return n
 		}
-		return strings.Compare(a.App.ID+a.App.Path, b.App.ID+b.App.Path)
+		return strings.Compare(a.App.Device+a.App.ID+a.App.Path, b.App.Device+b.App.ID+b.App.Path)
 	})
 	if m.lastErr != "" {
 		s.LastError, s.LastErrorAt = m.lastErr, m.lastAt.Format(time.RFC3339)

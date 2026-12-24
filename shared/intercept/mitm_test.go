@@ -1,4 +1,4 @@
-package mitm
+package intercept
 
 import (
 	"bytes"
@@ -25,7 +25,7 @@ import (
 
 	"golang.org/x/net/dns/dnsmessage"
 
-	"github.com/irisariuan/snake-core/config"
+	"github.com/irisariuan/snake-core/shared/config"
 	"github.com/irisariuan/snake-core/shared/mitm"
 	"github.com/irisariuan/snake-core/shared/sni"
 )
@@ -193,6 +193,7 @@ type rig struct {
 	app config.App
 	// sendsECH: the app's hellos count as having the ECH extension.
 	sendsECH bool
+	more     func(*Request)
 }
 
 func newRig(t *testing.T, s *site, c config.MITM) *rig {
@@ -232,7 +233,11 @@ func (r *rig) carry(c net.Conn) {
 	}
 	if r.Wants(r.app, 0, h.ServerName) {
 		var done bool
-		if up, done, err = r.Intercept(Request{App: r.app, Name: h.ServerName, ALPN: h.ALPN, ECH: r.sendsECH, Client: in, Up: up, Redial: dial}); done || err != nil {
+		q := Request{App: r.app, Name: h.ServerName, ALPN: h.ALPN, ECH: r.sendsECH, Client: in, Up: up, Redial: dial}
+		if r.more != nil {
+			r.more(&q)
+		}
+		if up, done, err = r.Intercept(q); done || err != nil {
 			return
 		}
 	}
@@ -504,11 +509,11 @@ func TestAppDoesNotKnowAuthorityBlocked(t *testing.T) {
 		r.wait(t, what, func(s Status) bool { return s.Refused == n && listed(s) })
 	}
 	// Where the certificate cannot be offered.
-	r.MaxConns = 1
+	r.Limit(1)
 	r.active.Add(1)
 	shut("busy")
 	r.active.Add(-1)
-	r.MaxConns = 0
+	r.Limit(0)
 	roots := r.Roots
 	r.Roots = x509.NewCertPool()
 	shut("the site cannot be vouched for")
@@ -704,7 +709,7 @@ func TestNewRulesEndUnusedConnections(t *testing.T) {
 
 func TestTooMany(t *testing.T) {
 	r := newRig(t, newSite(t, nil), config.MITM{})
-	r.MaxConns = 1
+	r.Limit(1)
 	r.active.Store(1)
 	r.want(t, r.s.roots, false)
 	if s := r.Status(); s.Busy != 1 || s.Active != 1 {
@@ -946,7 +951,7 @@ func TestStrippedNeverShown(t *testing.T) {
 	answer := httpsRecord(t, configList(k))
 	for name, broken := range map[string]func(*rig){
 		"certificate": func(r *rig) { r.Roots = x509.NewCertPool() },
-		"busy":        func(r *rig) { r.MaxConns = 1; r.active.Add(1) },
+		"busy":        func(r *rig) { r.Limit(1); r.active.Add(1) },
 		"let through": func(r *rig) { r.letPass(keyOf(r.app, secretName), pass{app: r.app, site: true}, time.Hour) },
 	} {
 		t.Run(name, func(t *testing.T) {

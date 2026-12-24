@@ -13,12 +13,12 @@ import (
 	"strings"
 
 	"github.com/irisariuan/snake-core/config"
-	"github.com/irisariuan/snake-core/mitm"
 	"github.com/irisariuan/snake-core/shared/inspect"
+	mitm "github.com/irisariuan/snake-core/shared/intercept"
 	"github.com/irisariuan/snake-core/shared/parsed"
 )
 
-// HTTPS interception (config.MITM, package mitm).
+// HTTPS interception (config.MITM, package shared/intercept).
 //
 // API, for the apps here and for those that manage this computer:
 //
@@ -84,7 +84,7 @@ const (
 func newMITM(path string) *mitm.Proxy {
 	m := &mitm.Proxy{Path: filepath.Join(filepath.Dir(path), "mitm-ca.pem")}
 	if runtime.GOOS == "ios" || runtime.GOOS == "android" {
-		m.MaxConns = phoneMITMConns
+		m.Limit(phoneMITMConns)
 		m.Hub.Pictures(phonePicture)
 	} else {
 		m.Hub.Pictures(picture)
