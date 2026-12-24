@@ -130,8 +130,9 @@ func TestMITMCalls(t *testing.T) {
 	if code, b := call("PUT", "/v1/mitm/live", `{"content":true}`); code != http.StatusOK || !strings.Contains(b, `"content":true`) || !d.mitm.Hub.Watching() {
 		t.Fatalf("%d %s", code, b)
 	}
-	for _, c := range [][2]string{{"GET", ""}, {"PUT", ""}, {"DELETE", ""}, {"GET", "/1"}, {"GET", "/1/messages/1"}} {
-		if code, b := callAt(t, http.DefaultClient, c[0], far.URL+"/v1/mitm/live"+c[1], "{}"); code != http.StatusForbidden {
+	for _, c := range [][2]string{{"GET", "/live"}, {"PUT", "/live"}, {"DELETE", "/live"}, {"GET", "/live/1"}, {"GET", "/live/1/messages/1"}, {"PUT", "/hold"}, {"POST", "/live/1/go"},
+		{"GET", "/live/1/request"}, {"POST", "/send"}, {"GET", "/live/1/curl"}, {"GET", "/har"}} {
+		if code, b := callAt(t, http.DefaultClient, c[0], far.URL+"/v1/mitm"+c[1], "{}"); code != http.StatusForbidden {
 			t.Fatalf("%v: %d %s", c, code, b)
 		}
 	}

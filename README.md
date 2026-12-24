@@ -56,10 +56,11 @@ Each folder is one feature: a program takes those it needs.
 | `shared/ruleset` | What the rules of one policy do with a connection (route it, refuse it, leave it), with the memory of `if:`, `route:` and `drop[...]:` rules |
 | `shared/sitelist` | The list of the sites whose HTTPS is intercepted: the rule format for names, what is done with their traffic (`drop:example.com/ads`, see action.go), values in quotation marks (see quote.go), and how the list is saved for older versions |
 | `shared/content` | Content rules for intercepted HTTP messages: matching and editing addresses, headers and bodies |
+| `shared/export` | Intercepted requests written down for other tools: a curl command, a HAR file |
 | `shared/config` | Settings both read: which program a connection belongs to, HTTPS interception and its content rules |
 | `shared/intercept` | HTTPS interception for listed sites (off by default): the certificate authority, connections to the sites with their names hidden (ECH) where they can be, what apps refuse. A program says in the fields of `Proxy` and `Request` what it does its own way |
 | `shared/intercept/inspect` | Rules for what is in intercepted messages (record, block, replace), and the live viewer's events, kept in memory only |
-| `shared/inspect` | Content rules on the HTTP messages of intercepted connections, and the live viewer of them |
+| `shared/inspect` | Content rules on the HTTP messages of intercepted connections, and the live viewer of them; holds requests for a person to edit, and sends them again |
 | `shared/mitm` | Parts of HTTPS interception: certificate authority, ECH lookup, relay as bytes or HTTP |
 | `shared/extension` | Extensions: the user's JavaScript that a rule calls, with limits on time and memory, here or in a process without rights. Its engine is `third_party/libquickjs`, a changed copy (see `update.py` there); a program that uses it needs the same `replace` line as `shared/go.mod` |
 | `shared/asn` | The address ranges of a network number (`asn:` rules) |
@@ -68,6 +69,7 @@ Each folder is one feature: a program takes those it needs.
 | `shared/dnslists` | The well-known encrypted DNS resolvers, and the names that turn encrypted DNS off |
 | `shared/securedns` | The client for DNS over TLS and over HTTPS, with kept connections |
 | `shared/snakeyconf` | A snakey tunnel as a device keeps it: its settings, server invites, and what a dial needs |
+| `shared/control` | Being managed by other devices on the local network: who may, each known by its key (TLS 1.3, both sides pinned), and the list of computers this one manages. The program answers the requests and says what is allowed |
 | `shared/snakeypair` | Pairing by icons, both sides: join a server that waits, or wait for a device |
 | `shared/snakeyserve` | The snakey server: protocols, keys, invites, devices, passes. The program says where the devices' packets go: into the capture stack here, to a kernel interface on the router |
 | `shared/follow` | How a device takes over a router's policies: the messages, and how they are signed and encrypted |

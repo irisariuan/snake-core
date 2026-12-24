@@ -16,11 +16,11 @@ import (
 	"unicode"
 
 	"github.com/irisariuan/snake-core/config"
-	"github.com/irisariuan/snake-core/control"
 	"github.com/irisariuan/snake-core/decide"
 	"github.com/irisariuan/snake-core/engine"
 	"github.com/irisariuan/snake-core/router"
 	"github.com/irisariuan/snake-core/rules"
+	"github.com/irisariuan/snake-core/shared/control"
 	"github.com/irisariuan/snake-core/shared/dnslookup"
 	"github.com/irisariuan/snake-core/shared/snakeypair"
 	"github.com/irisariuan/snake-core/snakey"
@@ -623,6 +623,7 @@ func handler(d api) http.Handler {
 	mux.HandleFunc("GET /v1/logs", d.Logs().serve)
 	if m, ok := d.(mitmAPI); ok {
 		mitmRoutes(mux, m)
+		againRoutes(mux, m)
 	}
 	return mux
 }

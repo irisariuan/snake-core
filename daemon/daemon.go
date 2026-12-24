@@ -19,7 +19,6 @@ import (
 
 	"github.com/irisariuan/snake-core/capture"
 	"github.com/irisariuan/snake-core/config"
-	"github.com/irisariuan/snake-core/control"
 	"github.com/irisariuan/snake-core/decide"
 	"github.com/irisariuan/snake-core/engine"
 	"github.com/irisariuan/snake-core/gateway"
@@ -29,6 +28,7 @@ import (
 	"github.com/irisariuan/snake-core/platform"
 	"github.com/irisariuan/snake-core/router"
 	"github.com/irisariuan/snake-core/server"
+	"github.com/irisariuan/snake-core/shared/control"
 	mitm "github.com/irisariuan/snake-core/shared/intercept"
 	"github.com/irisariuan/snake-core/snakey"
 	"github.com/irisariuan/snake-core/wg"
@@ -864,9 +864,10 @@ type TunnelStatus struct {
 // "open_ech" config.MITM.OpenECH, "fake" the fake: lines and
 // POST /v1/mitm/fake, "mitm_edit" the lines of sitelist/edit.go,
 // "mitm_messages" part=message and GET /v1/mitm/live/{id}/messages/{n},
+// "mitm_again" the calls of again.go,
 // "extensions" config.Config.Extensions and the calls under
 // /v1/extensions.
-var features = []string{"country", "selection", "dns_protocol", "own_dns", "sniff_sni", "drop_mode", "webrtc", "mitm", "all_private", "missing", "follow_router", "follow_own", "path", "problems", "mitm_rules", "mitm_activity", "policy_mitm", "mitm_move", "mitm_ech", "open_ech", "fake", "mitm_edit", "keep_bodies", "mitm_messages", "extensions"}
+var features = []string{"country", "selection", "dns_protocol", "own_dns", "sniff_sni", "drop_mode", "webrtc", "mitm", "all_private", "missing", "follow_router", "follow_own", "path", "problems", "mitm_rules", "mitm_activity", "policy_mitm", "mitm_move", "mitm_ech", "open_ech", "fake", "mitm_edit", "keep_bodies", "mitm_messages", "mitm_again", "extensions"}
 
 // Status is the daemon's state.
 type Status struct {

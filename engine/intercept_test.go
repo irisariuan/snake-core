@@ -11,6 +11,7 @@ import (
 	"crypto/x509"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"math/big"
 	"net"
@@ -76,6 +77,11 @@ func mitmRigWith(t *testing.T, kill bool, sites ...string) (*rig, *mitm.Proxy) {
 			s := tls.Server(far, conf)
 			b := make([]byte, 16)
 			if _, err := s.Read(b); err == nil {
+				if strings.HasPrefix(string(b), "GET ") {
+					fmt.Fprintf(s, "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: %d\r\n\r\n%s", len(via), via)
+					io.Copy(io.Discard, s)
+					return
+				}
 				io.WriteString(s, via)
 			}
 			s.Close()

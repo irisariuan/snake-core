@@ -46,6 +46,10 @@ type Hub struct {
 	// KeepAll also keeps requests that no rule matched while no viewer is
 	// open. It is set before the first use.
 	KeepAll bool
+	// Away is how long requests are held after the viewer was last there
+	// (0: watchFor). On a phone the person has to leave the viewer to use the
+	// app whose requests are held. It is set before the first use.
+	Away time.Duration
 
 	room     content.Room
 	pictures int            // Pictures
@@ -68,6 +72,13 @@ type Hub struct {
 	keep bool    // headers and bodies too
 	gen  uint64  // how often keep was switched off
 	off  *time.Timer
+
+	hold   *holding    // nil: no request waits
+	paused atomic.Bool // hold is set
+	held   map[uint64]*heldRequest
+	bodies int // bytes of the bodies in held
+
+	origins []origin // the oldest first
 }
 
 // Pictures also keeps bodies that are pictures of up to most bytes, while
@@ -133,7 +144,14 @@ func (h *Hub) Counters() Counters {
 // Watching reports whether a viewer is open: only then is traffic no rule
 // is for looked at.
 func (h *Hub) Watching() bool {
-	return h != nil && (h.viewers.Load() > 0 || since(h.asked.Load()) < watchFor)
+	if h == nil {
+		return false
+	}
+	long := watchFor
+	if h.paused.Load() {
+		long = max(long, h.Away)
+	}
+	return h.viewers.Load() > 0 || since(h.asked.Load()) < long
 }
 
 // Viewers is how many viewers Subscribe serves.
@@ -180,6 +198,7 @@ func (h *Hub) setContent(on bool) {
 		return
 	}
 	h.gen++
+	h.endHold()
 	for i := range h.ring {
 		h.scrub(&h.ring[i])
 	}
@@ -303,8 +322,9 @@ func (h *Hub) publish(ev Event, again bool, gen, newsGen uint64) {
 		h.ring = append(h.ring, ev)
 	}
 	if len(h.ring) > hubKeep {
-		// The oldest that is over: a WebSocket is still in use, but not more
-		// than half of the list is for those.
+		// The oldest that is over: the person has to find one that waits, and
+		// a WebSocket is still in use, but not more than half of the list is
+		// for those.
 		open := 0
 		for i := range h.ring {
 			if h.ring[i].open() {
@@ -313,10 +333,11 @@ func (h *Hub) publish(ev Event, again bool, gen, newsGen uint64) {
 		}
 		i := 0
 		if open <= hubKeep/2 {
-			i = slices.IndexFunc(h.ring, func(e Event) bool { return !e.open() })
+			i = slices.IndexFunc(h.ring, func(e Event) bool { return !e.open() && e.Held != HeldWaiting })
 		} else {
 			i = slices.IndexFunc(h.ring, func(e Event) bool { return e.open() })
 		}
+		i = max(i, 0)
 		h.scrub(&h.ring[i])
 		h.ring = slices.Delete(h.ring, i, i+1)
 	}
@@ -425,6 +446,20 @@ func (h *Hub) whole(id, gen uint64, w *Whole, sent bool) {
 	h.wake()
 }
 
+// written takes the body of an event's request out of the store: the person
+// wrote another one.
+func (h *Hub) written(id uint64) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for i := range h.ring {
+		if e := &h.ring[i]; e.ID == id && e.ReqWhole != nil {
+			h.size -= e.ReqWhole.memory
+			e.ReqWhole.kept.Remove()
+			e.ReqWhole = nil
+		}
+	}
+}
+
 // Remote keeps an event that another machine intercepted. That one has to be
 // told too when contents are switched off (its own SetContent).
 func (h *Hub) Remote(ev Event) {
@@ -498,6 +533,8 @@ type Live struct {
 	Events  []Event `json:"events"`
 	Seq     uint64  `json:"seq"`
 	Content bool    `json:"content"`
+	// Hold are the sites whose requests wait (Hub.Hold).
+	Hold []string `json:"hold,omitempty"`
 	Counters
 }
 
@@ -539,7 +576,7 @@ func (h *Hub) since(seq uint64) Live {
 	if seq > h.seq {
 		seq = 0 // of a helper before this one
 	}
-	l := Live{Events: []Event{}, Seq: h.seq, Content: h.keep, Counters: h.Counters()}
+	l := Live{Events: []Event{}, Seq: h.seq, Content: h.keep, Hold: h.holding(), Counters: h.Counters()}
 	for _, e := range h.ring {
 		if e.Seq > seq {
 			e.light()
@@ -552,13 +589,18 @@ func (h *Hub) since(seq uint64) Live {
 // Event returns one event with its content.
 func (h *Hub) Event(id uint64) (Event, bool) {
 	e, ok := h.event(id)
-	if e.ReqWhole != nil {
-		e.ReqBody, e.ReqImage, e.ReqCut = h.beginning(e.ReqWhole, e.ReqHeaders)
-	}
+	h.readRequest(&e)
 	if e.RespWhole != nil {
 		e.RespBody, e.RespImage, e.RespCut = h.beginning(e.RespWhole, e.RespHeaders)
 	}
 	return e, ok
+}
+
+// readRequest is the part of Event for the request.
+func (h *Hub) readRequest(e *Event) {
+	if e.ReqWhole != nil {
+		e.ReqBody, e.ReqImage, e.ReqCut = h.beginning(e.ReqWhole, e.ReqHeaders)
+	}
 }
 
 func (h *Hub) event(id uint64) (Event, bool) {
@@ -570,6 +612,20 @@ func (h *Hub) event(id uint64) (Event, bool) {
 		}
 	}
 	return Event{}, false
+}
+
+// Has returns the numbers of the events it has, in their order: of these, or
+// of all without any.
+func (h *Hub) Has(ids []uint64) []uint64 {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	var out []uint64
+	for _, e := range h.ring {
+		if len(ids) == 0 || slices.Contains(ids, e.ID) {
+			out = append(out, e.ID)
+		}
+	}
+	return out
 }
 
 // beginning is what Event gives of a body in the store: the start of a text, a
@@ -651,6 +707,11 @@ func (h *Hub) Stop() {
 func (h *Hub) Clear() {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	h.ring, h.size, h.kept = nil, 0, 0
+	h.ring, h.size, h.kept, h.origins = nil, 0, 0, nil
+	if on := h.hold; on != nil {
+		// What waits is no longer shown, so it goes on.
+		h.hold = &holding{lines: on.lines, sites: on.sites, over: make(chan struct{})}
+		close(on.over)
+	}
 	h.clear()
 }

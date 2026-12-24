@@ -79,7 +79,8 @@ func (e *Engine) hidesName(app config.App, h sni.Hello, known []string, dst neti
 }
 
 // intercept offers a connection to the proxy. done: it is over. Otherwise
-// what it returns is to be joined. f and r are how it was opened.
+// what it returns is to be joined. f and r are how it was opened, known the
+// names from before it said one itself.
 func (e *Engine) intercept(f decide.Flow, r route, known []string, dst netip.AddrPort, in, out net.Conn, seq uint64, redial func(context.Context) (net.Conn, error)) (_, _ net.Conn, done bool) {
 	app, policy := f.App, e.opener(r.v)
 	h, whole, in := sni.TCPHello(in)
@@ -90,6 +91,10 @@ func (e *Engine) intercept(f decide.Flow, r route, known []string, dst netip.Add
 	}
 	q := mitm.Request{App: app, Policy: policy, Dst: dst.String(), Name: h.ServerName, ALPN: h.ALPN, ECH: h.ECH, Client: in, Up: out, Ended: ended, Redial: redial,
 		PolicyOf: func(name string) int { return e.openerOf(app, dst, name) },
+		Later: func(ctx context.Context) (net.Conn, error) {
+			c, _, err := e.dialAs(ctx, app, f.Names, false, dst)
+			return c, err
+		},
 		Began: func() uint64 {
 			e.change(seq, func(r *Record) { r.Intercepted, r.Conn = true, seq })
 			return seq
