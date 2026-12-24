@@ -33,7 +33,7 @@ type Site struct {
 // ErrNoECH: see Site.ECHOnly.
 var ErrNoECH = errors.New("the name of this site cannot be hidden, and Snake is set not to send it in clear")
 
-var errClientCert = errors.New("the site asks for a client certificate, which only the app has")
+var errClientCert = errors.New("the site asks for a client certificate")
 
 // Open opens the connection. Its TLS runs on a Watched.
 func (s Site) Open(ctx context.Context) (*tls.Conn, error) {

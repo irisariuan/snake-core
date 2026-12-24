@@ -69,7 +69,7 @@ type heldRequest struct {
 
 var (
 	errNotHeld  = errors.New("this request is no longer waiting")
-	errNotOn    = errors.New("switch Live Traffic on first: a paused request has to be shown")
+	errNotOn    = errors.New("switch Live Traffic on first")
 	errHeldSite = errors.New("a paused request can only go to the site it was made for")
 	errHeldBody = errors.New("the body of this request goes as it is and cannot be changed")
 )
