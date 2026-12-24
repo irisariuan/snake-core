@@ -6,6 +6,7 @@ import (
 	"compress/flate"
 	"compress/gzip"
 	"compress/zlib"
+	"errors"
 	"io"
 	"mime"
 	"net"
@@ -203,6 +204,14 @@ func (p *peekReader) Read(b []byte) (int, error) {
 // captureLimit is how much of a body a Plan keeps for the viewer.
 const captureLimit = 64 << 10
 
+// Most is about how much of a blocked body is worth reading for the plan.
+func (p *Plan) Most() int64 {
+	if p.room != nil {
+		return int64(p.room.most) + 1
+	}
+	return captureLimit + 1
+}
+
 // Room bounds the pictures that are being kept while they come: many come at
 // once. The zero value keeps none.
 type Room struct {
@@ -257,14 +266,19 @@ type Plan struct {
 	// through: the body goes through the rules on its way, because one
 	// replaces or blocks. Otherwise they get a copy.
 	through bool
+	// Length is the message's, or -1. The caller sets it.
+	Length  int64
 	rules   []*Rule
 	more    Decoder
 	capture *bytes.Buffer
-	cut     bool  // capture is not all of it
-	room    *Room // a picture's: capture took this much of it
-	size    int64 // what the picture's headers say, or -1
-	whole   bool  // the picture came to its end
-	hit     func(*Rule)
+	// tried is what came, as a rule may block it: then it is what the viewer
+	// shows, as capture is without the part that matched.
+	tried *Plan
+	cut   bool  // capture is not all of it
+	room  *Room // a picture's: capture took this much of it
+	size  int64 // what the picture's headers say, or -1
+	whole bool  // it came to its end (tapBody)
+	hit   func(*Rule)
 }
 
 // NewPlan decides how a body with these headers is handled by the picked
@@ -278,7 +292,7 @@ func NewPlan(rules []*Rule, h http.Header, capture bool, more Decoder, hit func(
 	if _, ok := decoder(h.Get("Content-Encoding"), nil, more); !ok {
 		return nil
 	}
-	p := &Plan{rules: rules, more: more, hit: hit}
+	p := &Plan{rules: rules, more: more, hit: hit, Length: -1}
 	for _, r := range rules {
 		p.Replaces = p.Replaces || r.Action == Replace
 		p.through = p.through || r.Action == Replace || r.Action == Block
@@ -291,6 +305,12 @@ func NewPlan(rules []*Rule, h http.Header, capture bool, more Decoder, hit func(
 	}
 	if capture {
 		p.capture = &bytes.Buffer{}
+		for _, r := range rules {
+			if r.Action == Block {
+				p.tried = &Plan{capture: &bytes.Buffer{}}
+				break
+			}
+		}
 	}
 	return p
 }
@@ -305,6 +325,9 @@ func (p *Plan) Captured() (_ string, ok bool) {
 
 // Cut reports whether Captured is less than the whole body.
 func (p *Plan) Cut() bool { return p.cut }
+
+// Whole reports whether a body that no rule changes came to its end.
+func (p *Plan) Whole() bool { return p.whole }
 
 // Picture is what NewPicture's plan kept (Wrap's done), nil if it was too
 // large or did not come to its end. It is asked once: the picture is the caller's then.
@@ -399,8 +422,9 @@ func Ask(rules []*Rule, req *http.Request) {
 // once, at its end.
 func (p *Plan) Wrap(body io.ReadCloser, encoding string, done func()) io.ReadCloser {
 	if p.through {
-		dec, _ := decoder(encoding, body, p.more)
-		e := &editBody{src: body, dec: dec, done: done}
+		in := &counter{r: body}
+		dec, _ := decoder(encoding, in, p.more)
+		e := &editBody{plan: p, src: body, in: in, dec: dec, done: done}
 		e.chain = newChain(p.rules, p.hit, func(b []byte) error {
 			p.keep(b)
 			e.out.Write(b)
@@ -448,6 +472,8 @@ func (p *Plan) Wrap(body io.ReadCloser, encoding string, done func()) io.ReadClo
 
 // editBody reads the decompressed body through the rules' stages.
 type editBody struct {
+	plan  *Plan
+	in    *counter   // reads src
 	mu    sync.Mutex // dec, chain and out: Close may come during a Read
 	src   io.ReadCloser
 	dec   io.ReadCloser
@@ -478,8 +504,11 @@ func (e *editBody) read(p []byte) (int, error) {
 	for e.out.Len() == 0 && e.err == nil {
 		n, err := e.dec.Read(buf)
 		if n > 0 {
+			if e.plan.tried != nil {
+				e.plan.tried.keep(buf[:n])
+			}
 			if werr := e.chain.write(buf[:n]); werr != nil {
-				e.err = werr
+				e.fail(werr)
 				break
 			}
 		}
@@ -488,13 +517,51 @@ func (e *editBody) read(p []byte) (int, error) {
 			if cerr := e.chain.close(); cerr != nil {
 				err = cerr
 			}
-			e.err = err
+			e.fail(err)
 		}
 	}
 	if e.out.Len() > 0 {
 		return e.out.Read(p)
 	}
 	return 0, e.err
+}
+
+// fail ends the body with err. (e.mu is held.)
+func (e *editBody) fail(err error) {
+	e.err = err
+	if t := e.plan.tried; t != nil && errors.Is(err, ErrBlocked) {
+		// If all of it came, what is left to decompress shows too. Otherwise
+		// nobody waits for the rest.
+		var end error
+		if e.in.n == e.plan.Length || e.in.eof {
+			e.in.eof = true
+			bp := bufs.Get().(*[]byte)
+			defer bufs.Put(bp)
+			for !t.cut && end == nil {
+				var n int
+				n, end = e.dec.Read(*bp)
+				t.keep((*bp)[:n])
+			}
+		}
+		e.plan.capture, e.plan.cut = t.capture, t.cut || end != io.EOF
+	}
+}
+
+// counter counts what is read.
+type counter struct {
+	r   io.Reader
+	n   int64
+	eof bool
+}
+
+func (c *counter) Read(p []byte) (int, error) {
+	if c.eof { // of HTTP/2 the end can come long after the last byte
+		return 0, io.EOF
+	}
+	n, err := c.r.Read(p)
+	c.n += int64(n)
+	c.eof = c.eof || err == io.EOF
+	return n, err
 }
 
 func (e *editBody) end() { e.ended.Do(e.done) }
@@ -545,7 +612,7 @@ func (t *tapBody) end() {
 		t.pw.Close()
 		<-t.finished
 		// Who knows the length may close without asking for the end.
-		t.plan.whole = t.eof.Load() || t.seen.Load() == t.plan.size
+		t.plan.whole = t.eof.Load() || t.plan.room != nil && t.seen.Load() == t.plan.size
 		t.done()
 	})
 }
