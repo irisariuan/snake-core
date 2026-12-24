@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"cmp"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -13,6 +14,8 @@ import (
 	"time"
 
 	"github.com/irisariuan/snake-core/config"
+	"github.com/irisariuan/snake-core/engine"
+	"github.com/irisariuan/snake-core/shared/inspect"
 )
 
 func callAPI(t *testing.T, h http.Handler, method, path string, body any, want int, to any) string {
@@ -95,6 +98,12 @@ func TestExtensionAllowed(t *testing.T) {
 	if all[0].Allowed || all[0].Before == nil || *all[0].Before != workOnly || all[0].Code != always {
 		t.Errorf("%+v", all)
 	}
+	var seen CodeView
+	callAPI(t, h, "GET", name+"/lines", nil, 200, &seen)
+	if seen.Code != always || len(seen.Lines) < 2 || seen.Lines[0].Kind != "-" {
+		t.Errorf("%+v", seen)
+	}
+	callAPI(t, h, "GET", "/v1/extensions/other/lines", nil, 404, nil)
 	// An older app that does not know extensions leaves them.
 	var older map[string]any
 	b, _ := json.Marshal(extensionConfig(""))
@@ -151,13 +160,82 @@ func TestExtensionTry(t *testing.T) {
 	if a.Change == nil || a.Change.Body == nil || *a.Change.Body != "hello!" || len(a.Log) != 1 {
 		t.Errorf("%+v", a)
 	}
+	if len(a.Lines) != 4 || a.Lines[2].Kind != "-" || a.Lines[3].Text != "hello!" {
+		t.Errorf("%+v", a.Lines)
+	}
+	if a := try("try", map[string]any{"code": `function request(r) { log(String(r.body)) }`, "function": "request",
+		"message": map[string]any{"url": "https://a.example/", "method": "POST", "headers": map[string]any{}}, "body": strings.Repeat("x", 1<<20+1)}); a.Body != "long" || len(a.Lines) != 1 || len(a.Log) != 1 || a.Log[0] != "null" {
+		t.Errorf("%s %d %v", a.Body, len(a.Lines), a.Log)
+	}
 	callAPI(t, h, "POST", "/v1/extensions/try", map[string]string{"code": workOnly}, 400, nil)
+	// With a connection of the activity.
+	at := time.Date(2026, 5, 1, 7, 30, 0, 0, time.Local)
+	record := engine.Record{Time: at, Network: "udp", Name: "work.example", Dst: "192.0.2.1:8443", App: config.App{ID: "com.example.app"}}
+	seen := `function connection(c) { return [c.names[0], c.address, c.port, c.protocol, c.app, c.hour, c.lookup].join(" ") }`
+	if a := try("try", map[string]any{"code": seen, "record": record}); a.Verdict == nil || a.Verdict.Word != "work.example 192.0.2.1 8443 udp com.example.app 7 false" || len(a.Lines) == 0 {
+		t.Errorf("%+v", a)
+	}
+	// Real use does not take a reverse name for a site's either.
+	record.Name, record.ReverseName = "", "host.example"
+	if a := try("try", map[string]any{"code": seen, "record": record}); a.Verdict == nil || a.Verdict.Word != " 192.0.2.1 8443 udp com.example.app 7 false" {
+		t.Errorf("%+v", a)
+	}
+	record.Name = "work.example"
+	record.Lookup, record.Dst = true, "8.8.8.8:53"
+	if a := try("try", map[string]any{"code": seen, "record": record}); a.Verdict == nil || a.Verdict.Word != "work.example  443 tcp com.example.app 7 true" {
+		t.Errorf("%+v", a)
+	}
+	callAPI(t, h, "POST", "/v1/extensions/try", map[string]any{"code": workOnly, "function": "request", "live": 7}, 400, nil)
 	// More than the engine takes at all.
 	long := strings.Repeat(" ", 5<<20)
 	for call, q := range map[string]any{"check": map[string]any{"code": long}, "try": map[string]any{"code": long, "connection": map[string]any{}}} {
 		if a := try(call, q); a.Error == nil || a.Error.Message != "the code is too long" {
 			t.Errorf("%s: %+v", call, a.Error)
 		}
+	}
+}
+
+// Code can be tried with a request whose contents are kept.
+func TestExtensionTryLive(t *testing.T) {
+	d, _ := startedWith(t, extensionConfig(workOnly))
+	h := d.Handler()
+	callAPI(t, h, "PUT", "/v1/mitm/live", map[string]bool{"content": true}, 200, nil)
+	x := inspect.Begin(inspect.Options{Hub: &d.mitm.Hub, Host: "site.test"})
+	req, _ := http.NewRequest("GET", "https://site.test/a?b=1", nil)
+	x.Request(req, "site.test")
+	resp := &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(`{"items":[1,2]}`)), ContentLength: 15}
+	x.Response(resp, "site.test")
+	io.Copy(io.Discard, resp.Body)
+	resp.Body.Close()
+	id := d.mitm.Hub.After(0).Events[0].ID
+	code := `function answer(a) { const o = JSON.parse(a.body); o.items.pop(); a.body = JSON.stringify(o); return a }
+function request(r) { return reply({ status: 404, body: r.method + " " + r.url }) }`
+	var a Trial
+	callAPI(t, h, "POST", "/v1/extensions/try", map[string]any{"code": code, "function": "answer", "live": id}, 200, &a)
+	var kinds string
+	for _, l := range a.Lines {
+		kinds += cmp.Or(l.Kind, ".")
+	}
+	if a.Change == nil || a.Change.Body == nil || *a.Change.Body != `{"items":[1]}` || kinds != ".....--+.." || a.Body != "" || a.Edited {
+		t.Errorf("%s %+v", kinds, a)
+	}
+	// Only the start of a long one is kept, here up to within a character.
+	x = inspect.Begin(inspect.Options{Hub: &d.mitm.Hub, Host: "site.test"})
+	x.Request(req, "site.test")
+	resp = &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"text/plain"}}, Body: io.NopCloser(strings.NewReader(strings.Repeat("漢", 200<<10))), ContentLength: 600 << 10}
+	x.Response(resp, "site.test")
+	io.Copy(io.Discard, resp.Body)
+	resp.Body.Close()
+	events := d.mitm.Hub.After(0).Events
+	a = Trial{}
+	callAPI(t, h, "POST", "/v1/extensions/try", map[string]any{"code": `function answer(a) { log(a.body[0]) }`, "function": "answer", "live": events[len(events)-1].ID}, 200, &a)
+	if a.Body != inspect.BodyCut || len(a.Log) != 1 || a.Log[0] != "漢" {
+		t.Errorf("%s %v %+v", a.Body, a.Log, a.Error)
+	}
+	a = Trial{}
+	callAPI(t, h, "POST", "/v1/extensions/try", map[string]any{"code": code, "function": "request", "live": id}, 200, &a)
+	if a.Change == nil || !a.Change.Reply || a.Lines[0].Text != "404" || a.Lines[len(a.Lines)-1].Text != "GET https://site.test/a?b=1" {
+		t.Errorf("%+v", a)
 	}
 }
 
@@ -180,7 +258,7 @@ func TestExtensionController(t *testing.T) {
 	if callAPI(t, o.Handler(), "GET", "/v1/status", nil, 200, &s); len(s.Extensions) != 1 {
 		t.Errorf("the status here: %+v", s)
 	}
-	for _, c := range [][2]string{{"GET", ""}, {"POST", "/My-Work/allow"}, {"DELETE", "/My-Work/allow"}, {"GET", "/My-Work/log"},
+	for _, c := range [][2]string{{"GET", ""}, {"POST", "/My-Work/allow"}, {"DELETE", "/My-Work/allow"}, {"GET", "/My-Work/log"}, {"GET", "/My-Work/lines"},
 		{"DELETE", "/My-Work/log"}, {"POST", "/check"}, {"POST", "/try"}} {
 		callAPI(t, h, c[0], "/v1/extensions"+c[1], map[string]string{"code": workOnly}, 403, nil)
 	}
@@ -211,12 +289,14 @@ func TestExtensionSettings(t *testing.T) {
 		many = append(many, config.Extension{Name: "a"})
 	}
 	for name, all := range map[string][]config.Extension{
-		"no name":   {{Code: "x"}},
-		"two":       {{Name: "a"}, {Name: "A"}},
-		"too long":  {{Name: "a", Code: strings.Repeat("x", config.MaxCode+1)}},
-		"too many":  many,
-		"not text":  {{Name: "a", Code: "\xff"}},
-		"a bad one": {{Name: "a:b"}},
+		"no name":     {{Code: "x"}},
+		"two":         {{Name: "a"}, {Name: "A"}},
+		"too long":    {{Name: "a", Code: strings.Repeat("x", config.MaxCode+1)}},
+		"too many":    many,
+		"lines":       {{Name: "a", Code: strings.Repeat("\n", 20000)}},
+		"other lines": {{Name: "a", Code: strings.Repeat("\r", 20000)}},
+		"not text":    {{Name: "a", Code: "\xff"}},
+		"a bad one":   {{Name: "a:b"}},
 	} {
 		c := config.Default()
 		c.Extensions = all
