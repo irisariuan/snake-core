@@ -244,6 +244,9 @@ func TestHiddenNewKeys(t *testing.T) {
 		}
 		wg.Wait()
 		h.wantHidden(t, theirs, false, nil)
+		// Only those: the next one is Snake's again.
+		issuer, _, err = h.visit(t, configList(now), nil)
+		h.wantHidden(t, issuer, ours, err)
 	}
 }
 

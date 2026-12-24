@@ -110,8 +110,8 @@ type Proxy struct {
 	accepted map[key]bool
 	// fronts are the outer names that apps said, see Hidden.
 	fronts map[string]*front
-	// letOne: until when hellos with a real key are left alone.
-	letOne map[key]time.Time
+	// let are the hellos with a real key that are left alone.
+	let map[key]letting
 	// offered counts the keys of Snake's that apps did not use.
 	offered map[key]offers
 	// bare are the sites whose answers were given out without their

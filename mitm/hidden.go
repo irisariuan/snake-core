@@ -29,9 +29,9 @@ import (
 const (
 	frontFor     = time.Hour
 	probeTimeout = 3 * time.Second
-	// letOneFor is how soon an app tries again with the keys that a site
+	// letFor is how soon an app tries again with the keys that a site
 	// answered an old one with.
-	letOneFor = 5 * time.Second
+	letFor = 5 * time.Second
 )
 
 // front is what is known of a name that an app said in a hello with the ECH
@@ -197,8 +197,10 @@ func (m *Proxy) Hidden(r Request) (client, up net.Conn, done bool, err error) {
 			delete(m.strikes, outer)
 			m.mu.Unlock()
 			if f.Front == nil { // the site has begun to use ECH since
+				own := f.key
 				m.renew(r.Name, f)
 				f = m.frontOf(r, r.Name)
+				f.key = own // that the hello was made with
 			}
 			return m.inner(r, f, h, in.ServerName, in.ALPN)
 		}
@@ -248,8 +250,6 @@ func (m *Proxy) Hidden(r Request) (client, up net.Conn, done bool, err error) {
 		return client, r.Up, false, nil
 	case f.Front == nil:
 		return plain()
-	case m.isLet(outer):
-		return client, r.Up, false, nil
 	case !f.Has(h.ID):
 		// Made up too, or a key that the site no longer has.
 		if r.Seen || m.Wants(r.App, r.Policy, r.Name) {
@@ -258,36 +258,49 @@ func (m *Proxy) Hidden(r Request) (client, up net.Conn, done bool, err error) {
 		// Such a key the site answers with its new ones, and turned down again
 		// after that the app would give the site up.
 		return &goesOn{Conn: client, most: 2*h.Size + 600, app: m.letNext(outer)}, r.Up, false, nil
+	case m.isLet(outer):
+		return client, r.Up, false, nil
 	}
 	r.Up.Close()
 	defer client.Close()
 	return client, nil, true, m.offerKey(r, outer, f)
 }
 
-// letNext leaves the app's next hidden connections there alone: it may have
-// begun several. The function takes that back.
+// letting is how many hellos of an app with a real key are left alone.
+type letting struct {
+	n     int
+	until time.Time
+}
+
+// letNext leaves one of the app's next hidden connections there alone: its
+// second try. The function takes that back.
 func (m *Proxy) letNext(k key) func() {
 	now := m.clock()
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.letOne == nil || len(m.letOne) >= passMax {
-		m.letOne = map[key]time.Time{}
+	if m.let == nil || len(m.let) >= passMax {
+		m.let = map[key]letting{}
 	}
-	until := now.Add(letOneFor)
-	m.letOne[k] = until
-	return func() {
-		m.mu.Lock()
-		defer m.mu.Unlock()
-		if m.letOne[k].Equal(until) {
-			delete(m.letOne, k)
-		}
+	l := m.let[k]
+	if !now.Before(l.until) {
+		l.n = 0
 	}
+	m.let[k] = letting{l.n + 1, now.Add(letFor)}
+	return func() { m.isLet(k) }
 }
 
+// isLet uses one up.
 func (m *Proxy) isLet(k key) bool {
+	now := m.clock()
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.clock().Before(m.letOne[k])
+	l := m.let[k]
+	if l.n--; l.n <= 0 {
+		delete(m.let, k)
+	} else {
+		m.let[k] = l
+	}
+	return l.n >= 0 && now.Before(l.until)
 }
 
 // goesOn notices an app that goes on after the site's answer: its key was
