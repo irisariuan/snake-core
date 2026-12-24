@@ -148,7 +148,7 @@ type Process struct {
 	// starting is closed when the start that goes on now is over.
 	starting chan struct{}
 	failed   time.Time // when one could not start, or never answered
-	death    uint64    // what end that was
+	death    uint64    // what end that was, 0 if it could not start
 }
 
 // NewProcess makes an engine whose process start starts. The limits are the
@@ -194,7 +194,7 @@ func (p *Process) process(over <-chan time.Time) (l *live, bad reply) {
 		switch {
 		case p.closed, p.live == nil && !p.failed.IsZero() && time.Since(p.failed) < again:
 			defer p.mu.Unlock()
-			return nil, reply{Err: crashed(), death: p.death}
+			return nil, reply{Err: crashed(), death: p.death, innocent: p.death == 0}
 		case p.live != nil:
 			defer p.mu.Unlock()
 			return p.live, reply{}
@@ -221,7 +221,7 @@ func (p *Process) begin(done chan struct{}) {
 	p.starting = nil
 	close(done)
 	if err != nil {
-		p.failed, p.death = time.Now(), deaths.Add(1)
+		p.failed, p.death = time.Now(), 0
 		return
 	}
 	if p.closed {

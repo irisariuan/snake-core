@@ -2,6 +2,7 @@ package extension
 
 import (
 	"encoding/json"
+	"os"
 	"runtime"
 	"strconv"
 	"strings"
@@ -396,25 +397,32 @@ function request(r) { fill(); return r }`, roomy)
 }
 
 func TestClosedGivesMemoryBack(t *testing.T) {
-	var before, after runtime.MemStats
+	// The engine's memory is not Go's: only the system can tell.
+	size := func() int {
+		runtime.GC()
+		b, err := os.ReadFile("/proc/self/statm")
+		if err != nil {
+			t.Skip("only Linux tells the memory of a program")
+		}
+		n, _ := strconv.Atoi(strings.Fields(string(b))[1])
+		return n * os.Getpagesize()
+	}
 	run := func(n int) {
 		for range n {
-			s, _, err := load(`const a = "x".repeat(1e6); function connection() { return true }`, roomy)
+			s, _, err := load(`const a = new Uint8Array(1e6).fill(1); function connection() { return true }`, roomy)
 			if err != nil {
 				t.Fatal(err)
 			}
 			askConn(s, Connection{})
 			s.close()
+			load("throw new Error('no')", roomy)
 		}
 	}
-	run(5)
-	runtime.GC()
-	runtime.ReadMemStats(&before)
-	run(50)
-	runtime.GC()
-	runtime.ReadMemStats(&after)
-	if grown := int64(after.HeapAlloc) - int64(before.HeapAlloc); grown > 2<<20 {
-		t.Errorf("grew by %d bytes", grown)
+	run(20)
+	before := size()
+	run(100)
+	if grown := size() - before; grown > 20<<20 {
+		t.Errorf("grew by %d MB", grown>>20)
 	}
 }
 

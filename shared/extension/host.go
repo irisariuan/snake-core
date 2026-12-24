@@ -224,9 +224,16 @@ func (h *Host) Check(code string) Trial {
 	return t
 }
 
+func (h *Host) try(code string, q question) reply {
+	if err := tooLarge(q); err != nil {
+		return reply{Err: err}
+	}
+	return h.engine.ask(job{Code: code, Once: true, question: q})
+}
+
 // TryConnection asks code that is not in use about a connection.
 func (h *Host) TryConnection(code string, c Connection) Trial {
-	r := h.engine.ask(job{Code: code, Once: true, question: connectionQuestion(c)})
+	r := h.try(code, connectionQuestion(c))
 	t := Trial{Log: r.Log}
 	if r.Err != nil {
 		t.Err = clean(r.Err)
@@ -239,7 +246,7 @@ func (h *Host) TryConnection(code string, c Connection) Trial {
 // TryMessage asks function request or answer of code that is not in use.
 func (h *Host) TryMessage(code, function string, m Message) Trial {
 	m = h.fit(m)
-	r := h.engine.ask(job{Code: code, Once: true, question: messageQuestion(function, m)})
+	r := h.try(code, messageQuestion(function, m))
 	t := Trial{Log: r.Log}
 	if r.Err != nil {
 		t.Err = clean(r.Err)
@@ -259,8 +266,8 @@ func (h *Host) ask(name string, q question, read func(reply) *Error) error {
 	}
 	id := k.id
 	h.mu.Unlock()
-	if len(q.Head) > headLimit/2 { // room for what the script adds
-		return &Error{Kind: Large, Message: "the message has too many headers for an extension"}
+	if err := tooLarge(q); err != nil {
+		return err
 	}
 
 	r := h.engine.ask(job{ID: id, question: q})
@@ -283,6 +290,15 @@ func (h *Host) ask(name string, q question, read func(reply) *Error) error {
 	}
 	if err != nil {
 		return err
+	}
+	return nil
+}
+
+// tooLarge: the headers are more than a script is given. Half of headLimit
+// leaves room for what it adds.
+func tooLarge(q question) *Error {
+	if len(q.Head) > headLimit/2 {
+		return &Error{Kind: Large, Message: "the message has too many headers for an extension"}
 	}
 	return nil
 }
@@ -317,6 +333,8 @@ func (h *Host) count(k *known, one *health, r reply, err *Error) (tell bool) {
 		// Many questions at once are not its fault, and one that takes too
 		// long is counted by itself.
 		return false
+	case r.innocent:
+		return false
 	case r.death != 0 && r.death == one.death:
 		// The same end as for another question: all extensions share a
 		// process, and the end can be the fault of another one.
@@ -342,7 +360,7 @@ func (k *known) write(l Line) {
 // What follows reads answers. They can come from a process that a script
 // has taken over, so each is checked in full.
 
-var kinds = map[Kind]bool{Code: true, Answer: true, Time: true, Memory: true, Busy: true, Stopped: true}
+var kinds = map[Kind]bool{Code: true, Answer: true, Time: true, Memory: true, Busy: true, Large: true, Stopped: true}
 
 func clean(e *Error) *Error {
 	out := *e

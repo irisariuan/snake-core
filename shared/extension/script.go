@@ -47,6 +47,8 @@ type reply struct {
 	// death, with a Stopped, is which end of an engine it was. All questions
 	// that waited then have the same; 0 if the engine did not start.
 	death uint64
+	// innocent, with a Stopped: no script ran at all.
+	innocent bool
 }
 
 // given is what prelude.js says about a message.
@@ -136,6 +138,7 @@ func (s *script) info() Info {
 
 func (s *script) close() {
 	if s.vm != nil {
+		s.run.Free() // or it would hold everything the script has
 		s.vm.Close()
 		s.vm = nil
 	}

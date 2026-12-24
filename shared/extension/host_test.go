@@ -323,6 +323,7 @@ func TestBadProcess(t *testing.T) {
 	h := NewHost(none, roomy, nil)
 	h.Set([]Source{{"a", "", true}, {"a", "", true}})
 	for range 5 {
+		none.failed = time.Time{} // it tries again
 		if _, err := h.Connection("a", Connection{}); KindOf(err) != Stopped {
 			t.Errorf("%v", err)
 		}
@@ -417,6 +418,9 @@ func TestLargeHeaders(t *testing.T) {
 			if k := ask(600000); k != Large {
 				t.Errorf("%q", k)
 			}
+		}
+		if r := h.TryMessage("function answer(a) {}", OnAnswer, Message{Status: 200, Headers: map[string][]string{"x": {strings.Repeat("<", 600000)}}}); r.Err == nil || r.Err.Kind != Large {
+			t.Errorf("%+v", r.Err)
 		}
 		if k := ask(20000); k != "" {
 			t.Errorf("%q", k)
