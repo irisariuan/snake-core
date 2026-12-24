@@ -14,6 +14,7 @@ import (
 	"github.com/irisariuan/snake-core/engine"
 	"github.com/irisariuan/snake-core/ovpn"
 	"github.com/irisariuan/snake-core/router"
+	"github.com/irisariuan/snake-core/shared/extension/keep"
 )
 
 // Offline serves the local API from the configuration file alone, while
@@ -26,7 +27,7 @@ type Offline struct {
 	asn  asnLists // what a running helper downloaded (asn.go)
 	log  *Log
 	// ext guards which extensions may run (extensions.go).
-	ext *allowedLock
+	ext *keep.File
 }
 
 // NewOffline checks that the configuration at path can be read. log is
@@ -39,12 +40,18 @@ func NewOffline(path string, log *Log) (_ *Offline, err error) {
 	if _, err := config.Load(path); err != nil {
 		return nil, err
 	}
-	return &Offline{path: path, asn: asnLists{dir: asnDir(path)}, log: log, ext: &allowedLock{}}, nil
+	return &Offline{path: path, asn: asnLists{dir: asnDir(path)}, log: log, ext: &keep.File{}}, nil
 }
 
 // HandOver tells that d routes now and is asked in place of o, or nobody does
 // any more (nil).
-func (o *Offline) HandOver(d *Daemon) { o.ext.handOver(d) }
+func (o *Offline) HandOver(d *Daemon) {
+	if d == nil {
+		o.ext.HandOver(false, nil)
+		return
+	}
+	o.ext.HandOver(true, d.ext)
+}
 
 // Handler serves the same API as a running Daemon's.
 func (o *Offline) Handler() http.Handler { return handler(o) }
@@ -83,9 +90,7 @@ func (o *Offline) Status() Status {
 	if f, err := readFollowStore(o.path); err == nil {
 		s.Follows = f.views(cfg, nil)
 	}
-	x := readExtensions(o.path, o.log.Logf)
-	x.all = cfg.Extensions
-	s.Extensions = x.status()
+	s.Extensions = readExtensions(o.path, cfg, o.log.Logf).Status()
 	s.Unsupported = o.unsupported(cfg)
 	return s
 }
@@ -129,8 +134,8 @@ func (o *Offline) Test(app config.App, name string, dst netip.Addr) (v decide.Ve
 	if name == "" && !dst.IsValid() && !app.Known() {
 		return decide.Verdict{}, fmt.Errorf("give a name, an address or an app")
 	}
-	o.withExtensions(func(x *extensions) {
-		v = testFlow(o.Config(), o.asn.prefixes, "", nil, app, name, dst, false, nil, x.ask())
+	o.withExtensions(func(x *keep.Keeper) {
+		v = testFlow(o.Config(), o.asn.prefixes, "", nil, app, name, dst, false, nil, x.Look())
 	})
 	return v, nil
 }

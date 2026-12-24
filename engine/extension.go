@@ -2,65 +2,25 @@ package engine
 
 import (
 	"slices"
-	"strconv"
-	"strings"
-	"sync"
-	"time"
 
 	"github.com/irisariuan/snake-core/config"
 	"github.com/irisariuan/snake-core/decide"
 	"github.com/irisariuan/snake-core/shared/extension"
-	"github.com/irisariuan/snake-core/shared/match"
+	"github.com/irisariuan/snake-core/shared/extension/ask"
 	"github.com/irisariuan/snake-core/shared/ruleset"
-)
-
-const (
-	// saidFor is how long the answer of an extension about a connection
-	// counts. A connection is planned several times on its way in (its names,
-	// a redirect, a call), and all of those have to go by one answer.
-	saidFor = 2 * time.Second
-	saidMax = 1024
-	// asksMax is how many extensions are asked about one connection. The rest
-	// count as failed.
-	asksMax = 16
-	// asksFor is how long extensions are asked about one connection, about
-	// all the sites at its address too. The rest count as failed.
-	asksFor = 250 * time.Millisecond
 )
 
 // AskExtension asks an extension about a connection (extension.Host.Connection).
 // It takes no longer than the extension's limits.
-type AskExtension func(name string, c extension.Connection) (extension.Verdict, error)
-
-// said keeps the answers of extensions for a moment.
-type said struct {
-	mu   sync.Mutex
-	ask  AskExtension
-	kept map[string]*keptSays
-}
-
-type keptSays struct {
-	says  ruleset.Says
-	until time.Time
-	done  chan struct{} // not nil: being asked, closed when says is there
-}
+type AskExtension = ask.Extension
 
 // SetExtensions says who asks the extensions of the policies' rules; nil: they
 // all count as failed.
-func (e *Engine) SetExtensions(ask AskExtension) {
-	e.said.mu.Lock()
-	e.said.ask = ask
-	e.said.mu.Unlock()
-	e.ForgetExtensions()
-}
+func (e *Engine) SetExtensions(ask AskExtension) { e.said.Set(ask) }
 
 // ForgetExtensions has the extensions asked anew: the code of one changed, or
 // whether it may run here.
-func (e *Engine) ForgetExtensions() {
-	e.said.mu.Lock()
-	e.said.kept = nil // also what is being asked: nobody else gets its answer
-	e.said.mu.Unlock()
-}
+func (e *Engine) ForgetExtensions() { e.said.Forget() }
 
 // answers asks the extensions that look needs to know about for f, one after
 // the other. look decides f, or a part of it, and remembers nothing. It is
@@ -72,7 +32,7 @@ func (e *Engine) answers(f decide.Flow, look func(f decide.Flow)) *ruleset.Said 
 	if !uses {
 		return nil
 	}
-	return askAll(f, place, look, e.said.about)
+	return askAll(f, place, look, e.said.Says)
 }
 
 // Answers asks the extensions that dec needs to know about to decide f, which
@@ -82,17 +42,7 @@ func Answers(dec *decide.Engine, f decide.Flow, ask AskExtension) *ruleset.Said 
 		return nil
 	}
 	return askAll(f, dec.Place(f.At), func(f decide.Flow) { f.Opening = false; dec.Decide(f) },
-		func(name string, c extension.Connection) ruleset.Says {
-			c.At(time.Now())
-			return saysOf(ask(name, c))
-		})
-}
-
-func saysOf(v extension.Verdict, err error) ruleset.Says {
-	if err != nil {
-		return ruleset.Says{Failed: true}
-	}
-	return ruleset.Says{Yes: v.Yes, Block: v.Block, Word: v.Word}
+		ask.Says)
 }
 
 // ConnectionOf is f as an extension gets to know it now.
@@ -106,17 +56,11 @@ func (e *Engine) ConnectionOf(f decide.Flow) extension.Connection {
 func ConnectionOf(f decide.Flow) extension.Connection { return connectionOf(f, "") }
 
 func askAll(f decide.Flow, place string, look func(f decide.Flow), about func(string, extension.Connection) ruleset.Says) *ruleset.Said {
-	f.Extensions = &ruleset.Said{}
-	began := time.Now()
-	for i := range asksMax {
+	return ask.All(func(said *ruleset.Said) {
+		f := f
+		f.Extensions = said
 		look(f)
-		name := f.Extensions.Needs()
-		if name == "" || i > 0 && time.Since(began) > asksFor {
-			break
-		}
-		f.Extensions.Set(name, about(name, connectionOf(f, place)))
-	}
-	return f.Extensions
+	}, func() extension.Connection { return connectionOf(f, place) }, about)
 }
 
 // connectionOf is f as an extension gets to know it. A lookup is asked about
@@ -146,42 +90,4 @@ func appNames(a config.App) []string {
 		}
 	}
 	return out
-}
-
-// about is what the extension says about c, now or a moment ago.
-func (s *said) about(name string, c extension.Connection) ruleset.Says {
-	key := strings.Join([]string{match.ExtensionKey(name), c.Address, strconv.Itoa(c.Port), c.Protocol, c.Device, c.Network,
-		strconv.FormatBool(c.Lookup), strings.Join(c.Names, "\n"), strings.Join(c.Apps, "\n")}, "\x00")
-	now := time.Now()
-	s.mu.Lock()
-	if s.ask == nil {
-		s.mu.Unlock()
-		return ruleset.Says{Failed: true}
-	}
-	k := s.kept[key]
-	if k != nil && (k.done != nil || now.Before(k.until)) {
-		done := k.done
-		s.mu.Unlock()
-		if done != nil {
-			<-done // no longer than the one who asks
-		}
-		return k.says
-	}
-	if s.kept == nil || len(s.kept) >= saidMax {
-		s.kept = map[string]*keptSays{}
-	}
-	done := make(chan struct{})
-	k = &keptSays{done: done, says: ruleset.Says{Failed: true}}
-	s.kept[key] = k
-	ask := s.ask
-	s.mu.Unlock()
-	defer func() { // whatever happens in ask
-		s.mu.Lock()
-		k.done, k.until = nil, time.Now().Add(saidFor)
-		s.mu.Unlock()
-		close(done)
-	}()
-	c.At(now)
-	k.says = saysOf(ask(name, c))
-	return k.says
 }

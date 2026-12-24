@@ -23,6 +23,7 @@ import (
 	"github.com/irisariuan/snake-core/shared/control"
 	"github.com/irisariuan/snake-core/shared/dnslookup"
 	"github.com/irisariuan/snake-core/shared/extension"
+	"github.com/irisariuan/snake-core/shared/extension/keep"
 	mitm "github.com/irisariuan/snake-core/shared/intercept"
 	"github.com/irisariuan/snake-core/shared/snakeypair"
 	"github.com/irisariuan/snake-core/snakey"
@@ -98,7 +99,7 @@ type api interface {
 	TunnelPath(ctx context.Context, id string) (Path, error)
 	Logs() *Log
 	// withExtensions calls f with the extensions, which are not kept.
-	withExtensions(f func(*extensions))
+	withExtensions(f func(*keep.Keeper))
 	// connectionOf is f as an extension gets to know it.
 	connectionOf(f decide.Flow) extension.Connection
 	mitmProxy() *mitm.Proxy

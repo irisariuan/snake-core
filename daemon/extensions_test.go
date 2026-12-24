@@ -15,6 +15,8 @@ import (
 
 	"github.com/irisariuan/snake-core/config"
 	"github.com/irisariuan/snake-core/engine"
+	"github.com/irisariuan/snake-core/shared/extension"
+	"github.com/irisariuan/snake-core/shared/extension/keep"
 	"github.com/irisariuan/snake-core/shared/inspect"
 )
 
@@ -77,7 +79,7 @@ func TestExtensionAllowed(t *testing.T) {
 	callAPI(t, h, "POST", name+"/allow", map[string]string{"code": always}, 409, nil)
 	callAPI(t, h, "POST", name+"/allow", map[string]string{}, 400, nil)
 	callAPI(t, h, "POST", "/v1/extensions/other/allow", map[string]string{"code": workOnly}, 404, nil)
-	var all []ExtensionView
+	var all []keep.View
 	callAPI(t, h, "POST", name+"/allow", map[string]string{"code": workOnly}, 200, &all)
 	if len(all) != 1 || !all[0].Allowed || all[0].Before != nil {
 		t.Errorf("%+v", all)
@@ -85,7 +87,7 @@ func TestExtensionAllowed(t *testing.T) {
 	if !blocked("work.example") {
 		t.Error("it does not run")
 	}
-	if st, err := os.Stat(filepath.Join(filepath.Dir(path), allowedFile)); err != nil || st.Mode().Perm()&0o077 != 0 && os.PathSeparator == '/' {
+	if st, err := os.Stat(filepath.Join(filepath.Dir(path), keep.AllowedFile)); err != nil || st.Mode().Perm()&0o077 != 0 && os.PathSeparator == '/' {
 		t.Error(st, err)
 	}
 
@@ -98,7 +100,7 @@ func TestExtensionAllowed(t *testing.T) {
 	if all[0].Allowed || all[0].Before == nil || *all[0].Before != workOnly || all[0].Code != always {
 		t.Errorf("%+v", all)
 	}
-	var seen CodeView
+	var seen keep.CodeView
 	callAPI(t, h, "GET", name+"/lines", nil, 200, &seen)
 	if seen.Code != always || len(seen.Lines) < 2 || seen.Lines[0].Kind != "-" {
 		t.Errorf("%+v", seen)
@@ -136,9 +138,9 @@ func TestExtensionTry(t *testing.T) {
 		t.Fatal(err)
 	}
 	h := o.Handler()
-	try := func(call string, q any) (a Trial) {
+	try := func(call string, q any) (a keep.Trial) {
 		for range 20 {
-			a = Trial{}
+			a = keep.Trial{}
 			callAPI(t, h, "POST", "/v1/extensions/"+call, q, 200, &a)
 			if a.Error == nil || a.Error.Line > 0 {
 				break
@@ -210,7 +212,7 @@ func TestExtensionTryLive(t *testing.T) {
 	id := d.mitm.Hub.After(0).Events[0].ID
 	code := `function answer(a) { const o = JSON.parse(a.body); o.items.pop(); a.body = JSON.stringify(o); return a }
 function request(r) { return reply({ status: 404, body: r.method + " " + r.url }) }`
-	var a Trial
+	var a keep.Trial
 	callAPI(t, h, "POST", "/v1/extensions/try", map[string]any{"code": code, "function": "answer", "live": id}, 200, &a)
 	var kinds string
 	for _, l := range a.Lines {
@@ -227,12 +229,12 @@ function request(r) { return reply({ status: 404, body: r.method + " " + r.url }
 	io.Copy(io.Discard, resp.Body)
 	resp.Body.Close()
 	events := d.mitm.Hub.After(0).Events
-	a = Trial{}
+	a = keep.Trial{}
 	callAPI(t, h, "POST", "/v1/extensions/try", map[string]any{"code": `function answer(a) { log(a.body[0]) }`, "function": "answer", "live": events[len(events)-1].ID}, 200, &a)
 	if a.Body != inspect.BodyCut || len(a.Log) != 1 || a.Log[0] != "漢" {
 		t.Errorf("%s %v %+v", a.Body, a.Log, a.Error)
 	}
-	a = Trial{}
+	a = keep.Trial{}
 	callAPI(t, h, "POST", "/v1/extensions/try", map[string]any{"code": code, "function": "request", "live": id}, 200, &a)
 	if a.Change == nil || !a.Change.Reply || a.Lines[0].Text != "404" || a.Lines[len(a.Lines)-1].Text != "GET https://site.test/a?b=1" {
 		t.Errorf("%+v", a)
@@ -267,18 +269,18 @@ func TestExtensionController(t *testing.T) {
 // With a file that cannot be read nothing runs, until the person decides anew.
 func TestExtensionFileDamaged(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.json")
-	os.WriteFile(filepath.Join(filepath.Dir(path), allowedFile), []byte("[{"), 0o600)
+	os.WriteFile(filepath.Join(filepath.Dir(path), keep.AllowedFile), []byte("[{"), 0o600)
 	x := newExtensions(path, t.Logf)
-	defer x.close()
-	x.set(extensionConfig(workOnly))
-	if s := x.status(); s[0].Allowed {
+	defer x.Close()
+	x.Set(extensionConfig(workOnly).Extensions)
+	if s := x.Status(); s[0].Allowed {
 		t.Errorf("%+v", s)
 	}
 	code := workOnly
-	if err := x.allow("my-work", &code); err != nil {
+	if err := x.Allow("my-work", &code); err != nil {
 		t.Fatal(err)
 	}
-	if s := x.status(); !s[0].Allowed {
+	if s := x.Status(); !s[0].Allowed {
 		t.Errorf("%+v", s)
 	}
 }
@@ -291,7 +293,7 @@ func TestExtensionSettings(t *testing.T) {
 	for name, all := range map[string][]config.Extension{
 		"no name":     {{Code: "x"}},
 		"two":         {{Name: "a"}, {Name: "A"}},
-		"too long":    {{Name: "a", Code: strings.Repeat("x", config.MaxCode+1)}},
+		"too long":    {{Name: "a", Code: strings.Repeat("x", extension.CodeLimit+1)}},
 		"too many":    many,
 		"lines":       {{Name: "a", Code: strings.Repeat("\n", 20000)}},
 		"other lines": {{Name: "a", Code: strings.Repeat("\r", 20000)}},
@@ -318,7 +320,7 @@ func TestExtensionRunning(t *testing.T) {
 	}
 	defer d.Close()
 	code := workOnly
-	if err := d.ext.allow("My-Work", &code); err != nil {
+	if err := d.ext.Allow("My-Work", &code); err != nil {
 		t.Fatal(err)
 	}
 	if s := d.Status().Extensions; len(s) != 1 || !s[0].Allowed {
@@ -350,7 +352,7 @@ func TestExtensionSavedNotApplied(t *testing.T) {
 	}
 	defer d.Close()
 	first, second := workOnly, always
-	if err := d.ext.allow("My-Work", &first); err != nil {
+	if err := d.ext.Allow("My-Work", &first); err != nil {
 		t.Fatal(err)
 	}
 	both := extensionConfig(always)
@@ -358,22 +360,22 @@ func TestExtensionSavedNotApplied(t *testing.T) {
 	if _, err := d.saveConfig(both); err != nil { // alone: nothing applies it
 		t.Fatal(err)
 	}
-	if v := d.ext.views(); len(v) != 2 || v[0].Allowed || v[0].Code != always {
+	if v := d.ext.Views(); len(v) != 2 || v[0].Allowed || v[0].Code != always {
 		t.Errorf("%+v", v)
 	}
 	for _, name := range []string{"My-Work", "other"} {
-		if err := d.ext.allow(name, &second); err != nil {
+		if err := d.ext.Allow(name, &second); err != nil {
 			t.Error(err)
 		}
 	}
 	if _, err := d.saveConfig(extensionConfig(always)); err != nil {
 		t.Fatal(err)
 	}
-	if err := d.ext.allow("My-Work", &second); err != nil {
+	if err := d.ext.Allow("My-Work", &second); err != nil {
 		t.Fatal(err)
 	}
-	if n := len(d.ext.allowed); n != 1 {
-		t.Errorf("%d are still allowed", n)
+	if b, err := os.ReadFile(filepath.Join(filepath.Dir(path), keep.AllowedFile)); err != nil || strings.Contains(string(b), "other") {
+		t.Errorf("still allowed: %s %v", b, err)
 	}
 }
 
@@ -384,7 +386,7 @@ func TestExtensionStopped(t *testing.T) {
 		t.Fatal(err)
 	}
 	h := (&Switch{path: path, logf: t.Logf, log: NewLog(t.Logf)}).Handler()
-	var all []ExtensionView
+	var all []keep.View
 	callAPI(t, h, "GET", "/v1/extensions", nil, 200, &all)
 	if len(all) != 1 || all[0].Allowed {
 		t.Errorf("%+v", all)
@@ -422,7 +424,7 @@ func TestExtensionTestOnly(t *testing.T) {
 	q := map[string]string{"name": "work.example"}
 	before := callAPI(t, h, "POST", "/v1/test", q, 200, nil)
 	code := d.Config().Extensions[0].Code
-	if err := d.ext.allow("My-Work", &code); err != nil {
+	if err := d.ext.Allow("My-Work", &code); err != nil {
 		t.Fatal(err)
 	}
 	if after := callAPI(t, h, "POST", "/v1/test", q, 200, nil); after != before {
@@ -431,7 +433,7 @@ func TestExtensionTestOnly(t *testing.T) {
 	for range 5 {
 		callAPI(t, d.Handler(), "POST", "/v1/test", q, 200, nil)
 	}
-	if s := d.ext.status(); s[0].Paused != nil {
+	if s := d.ext.Status(); s[0].Paused != nil {
 		t.Error("tests paused it")
 	}
 }
@@ -441,7 +443,7 @@ func TestExtensionTestOnly(t *testing.T) {
 func TestExtensionGoneNotApplied(t *testing.T) {
 	d, _ := startedWith(t, extensionConfig(workOnly))
 	code := workOnly
-	if err := d.ext.allow("My-Work", &code); err != nil {
+	if err := d.ext.Allow("My-Work", &code); err != nil {
 		t.Fatal(err)
 	}
 	blocked := func() bool {
@@ -464,25 +466,8 @@ func TestExtensionGoneNotApplied(t *testing.T) {
 	if v, _ := d.Test(config.App{}, "work.example", netip.Addr{}); v.Action != config.ActionBlock {
 		t.Errorf("%+v", v)
 	}
-	if len(d.ext.views()) != 0 {
+	if len(d.ext.Views()) != 0 {
 		t.Error("the app still sees it")
-	}
-}
-
-// One that may not run any more ends, also if that cannot be written down.
-func TestExtensionRevokeUnsaved(t *testing.T) {
-	x := newExtensions(filepath.Join(t.TempDir(), "gone", "config.json"), t.Logf)
-	defer x.close()
-	x.set(extensionConfig(workOnly))
-	x.allowed = map[string]allowedCode{"my-work": {"My-Work", workOnly}}
-	if !x.status()[0].Allowed {
-		t.Fatal("not allowed")
-	}
-	if err := x.allow("My-Work", nil); err == nil {
-		t.Error("no word of the file")
-	}
-	if x.status()[0].Allowed {
-		t.Error("it still runs")
 	}
 }
 
@@ -501,17 +486,17 @@ func TestExtensionHandOver(t *testing.T) {
 	}()
 	b, _ := json.Marshal(map[string]string{"code": workOnly})
 	end.Write(b[:5]) // it is being read
-	s.ext.handOver(d)
+	s.ext.HandOver(true, d.ext)
 	end.Write(b[5:])
 	end.Close()
-	if code := <-done; code != 503 || d.ext.status()[0].Allowed {
-		t.Errorf("%d %+v", code, d.ext.status())
+	if code := <-done; code != 503 || d.ext.Status()[0].Allowed {
+		t.Errorf("%d %+v", code, d.ext.Status())
 	}
 	// What was changed just before counts.
-	s.ext.handOver(nil)
+	s.ext.HandOver(false, nil)
 	callAPI(t, h, "POST", "/v1/extensions/My-Work/allow", map[string]string{"code": workOnly}, 200, nil)
-	s.ext.handOver(d)
-	if !d.ext.status()[0].Allowed {
+	s.ext.HandOver(true, d.ext)
+	if !d.ext.Status()[0].Allowed {
 		t.Error("it was lost")
 	}
 }

@@ -23,6 +23,7 @@ import (
 	"github.com/irisariuan/snake-core/capture"
 	"github.com/irisariuan/snake-core/config"
 	"github.com/irisariuan/snake-core/decide"
+	"github.com/irisariuan/snake-core/shared/extension/ask"
 	mitm "github.com/irisariuan/snake-core/shared/intercept"
 	"github.com/irisariuan/snake-core/shared/rdns"
 	"github.com/irisariuan/snake-core/shared/securedns"
@@ -170,7 +171,7 @@ type Engine struct {
 	mitm *mitm.Proxy
 
 	// said is what extensions said lately (extension.go).
-	said said
+	said ask.Kept
 
 	names *names
 	// reverse are the reverse DNS names of addresses (reverse.go).

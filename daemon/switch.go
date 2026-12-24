@@ -17,6 +17,7 @@ import (
 	"github.com/irisariuan/snake-core/platform"
 	"github.com/irisariuan/snake-core/router"
 	"github.com/irisariuan/snake-core/shared/control"
+	"github.com/irisariuan/snake-core/shared/extension/keep"
 )
 
 // Switch turns routing on and off while the helper itself keeps running,
@@ -45,7 +46,7 @@ type Switch struct {
 	log  *Log
 	// ext guards which extensions may run while there is no daemon. It is
 	// held after mu, never before.
-	ext  allowedLock
+	ext  keep.File
 	logf func(string, ...any) // log.Logf
 
 	mu      sync.Mutex
@@ -208,7 +209,7 @@ func (s *Switch) startLocked() (err error) {
 		}
 	}()
 	s.d, s.handler, s.cancel = d, d.Handler(), cancel
-	s.ext.handOver(d)
+	s.ext.HandOver(true, d.ext)
 	if s.flows != nil {
 		s.flows.Route(d.eng)
 	}
@@ -256,7 +257,7 @@ func (s *Switch) closeLocked() {
 	}
 	s.d.Close()
 	s.d, s.handler, s.cancel = nil, nil, nil
-	s.ext.handOver(nil)
+	s.ext.HandOver(false, nil)
 	s.logf("routing stopped")
 }
 
@@ -268,9 +269,7 @@ func (s *Switch) stoppedStatus() Status {
 	if cfg, err := config.Load(s.path); err == nil {
 		mode = cfg.Mode
 		offered = readDirectStore(s.path + passesFile).offeredBy(cfg)
-		x := readExtensions(s.path, s.logf)
-		x.all = cfg.Extensions
-		ext = x.status()
+		ext = readExtensions(s.path, cfg, s.logf).Status()
 	}
 	return Status{Version: Version, Features: features, Build: Build(), Mode: mode, Stopped: true, Tunnels: []TunnelStatus{},
 		OpenVPN: ovpn.Available, Snakey: true, Home: HomeStatus{State: HomeOff, Policies: []router.Policy{}}, RouterPolicies: offered, Extensions: ext}

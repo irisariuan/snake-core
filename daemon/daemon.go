@@ -29,6 +29,7 @@ import (
 	"github.com/irisariuan/snake-core/router"
 	"github.com/irisariuan/snake-core/server"
 	"github.com/irisariuan/snake-core/shared/control"
+	"github.com/irisariuan/snake-core/shared/extension/keep"
 	mitm "github.com/irisariuan/snake-core/shared/intercept"
 	"github.com/irisariuan/snake-core/shared/snakeypair"
 	"github.com/irisariuan/snake-core/snakey"
@@ -124,7 +125,7 @@ type Daemon struct {
 	// asn are the address lists for asn: rules (asn.go).
 	asn asnLists
 
-	ext *extensions // extensions.go
+	ext *keep.Keeper // extensions.go
 
 	// sessions keeps what rules with ttl=-1 decided (sessions.go).
 	sessions *sessionsFile
@@ -176,9 +177,9 @@ func StartLog(path string, sys platform.System, log *Log) (*Daemon, error) {
 	d.mitm = newMITM(path)
 	d.eng.SetMITM(d.mitm)
 	d.ext = newExtensions(path, logf)
-	d.ext.changed = d.eng.ForgetExtensions
-	d.eng.SetExtensions(d.ext.host.Connection)
-	d.mitm.Extensions = d.ext.host
+	d.ext.Changed = d.eng.ForgetExtensions
+	d.eng.SetExtensions(d.ext.Host.Connection)
+	d.mitm.Extensions = d.ext.Host
 	d.sessions = keepSessions(path, d.eng.Sessions(), logf)
 	if rs, ok := sys.(platform.ResolverSource); ok {
 		d.eng.SetResolvers([]netip.Addr{platform.DNS4, platform.DNS6}, rs.Resolvers)
@@ -247,7 +248,7 @@ func (d *Daemon) Close() {
 	d.stopServing()
 	d.sys.Close()
 	d.cap.Close()
-	d.ext.close()
+	d.ext.Close()
 	d.mitm.Hub.Stop()
 	d.mitm.Hub.Flush(2 * time.Second)
 	clearBodies(d.path)
@@ -461,7 +462,7 @@ func (d *Daemon) saveConfig(cfg *config.Config) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	defer d.ext.follow(d.Config) // before an apply that may wait; after the unlock
+	defer d.ext.Follow(d.codes) // before an apply that may wait; after the unlock
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	for id, inv := range d.invites {
@@ -525,7 +526,7 @@ func (d *Daemon) swapConfig(cfg *config.Config) []string {
 	ids := used(cfg)
 	d.setMITM(cfg)
 	if d.ext != nil && d.Config() == nil { // the start
-		d.ext.set(cfg)
+		d.ext.Set(cfg.Extensions)
 	}
 	d.mu.Lock()
 	dec := d.decideLocked(cfg) // first: when it panics the old one goes on
@@ -553,7 +554,7 @@ func (d *Daemon) swapConfig(cfg *config.Config) []string {
 	d.kickHome()
 	d.sendHealthLocked() // by the new policies
 	d.mu.Unlock()
-	d.ext.apply(cfg, d.Config)
+	d.ext.Apply(cfg.Extensions, d.codes)
 	for id, t := range old {
 		d.closeOld(id, t) // logged: the others still close, and the new ones open
 	}
@@ -1010,7 +1011,7 @@ func (d *Daemon) Status() Status {
 		s.Tunnels = append(s.Tunnels, ts)
 	}
 	s.RouterPolicies = d.offeredBy(d.cfg)
-	s.Extensions = d.ext.status()
+	s.Extensions = d.ext.Status()
 	s.Server = srv
 	s.Gateway = gws
 	// Not compiled again: apps ask for the status every second or two, and
@@ -1035,7 +1036,7 @@ func (d *Daemon) Records() []engine.Record {
 // Test says where a connection would go, without making one: at the
 // place the device is now.
 func (d *Daemon) Test(app config.App, name string, dst netip.Addr) (decide.Verdict, error) {
-	return d.testAsking(app, name, dst, d.ext.ask())
+	return d.testAsking(app, name, dst, d.ext.Look())
 }
 
 // testAsking is Test, which asks ask about extensions; nil: all of them count
