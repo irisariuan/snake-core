@@ -160,6 +160,7 @@ func TestHiddenByTheApp(t *testing.T) {
 		"only X25519":           {conf: unlisted, app: func(c *tls.Config) { c.CurvePreferences = []tls.CurveID{tls.X25519} }},
 		"listed, HelloRetry":    {ours: true, site: retry},
 		"listed, only hidden":   {conf: config.MITM{ECHOnly: true}, ours: true},
+		"listed, no upgrade":    {conf: config.MITM{ECHAsSent: true}, ours: true},
 		"unlisted, big hello":   {conf: unlisted, app: func(c *tls.Config) { c.NextProtos = append(c.NextProtos, string(bytes.Repeat([]byte("p"), 200))) }},
 		"unlisted, client auth": {conf: unlisted, site: func(c *tls.Config) { c.ClientAuth = tls.RequestClientCert }},
 	} {

@@ -25,6 +25,7 @@ import (
 	"golang.org/x/net/dns/dnsmessage"
 
 	"github.com/irisariuan/snake-core/config"
+	"github.com/irisariuan/snake-core/decide"
 	"github.com/irisariuan/snake-core/mitm"
 	"github.com/irisariuan/snake-core/shared/sni"
 )
@@ -397,6 +398,15 @@ func TestPolicyOpensItsOwn(t *testing.T) {
 	try(false, false)
 	set([]string{"*"}, map[int][]string{1: {"!video.example"}})
 	try(false, true)
+	// A policy that takes nothing has the list for what no policy takes.
+	c := config.Default()
+	c.Policies = []config.Policy{{ID: 2, Name: "Rest", Enabled: true, MITM: []string{"*"}}}
+	r.e.Set(decide.New(c, nil), nil)
+	set(nil, c.Intercepts())
+	r.lookup(t, "plain.example")
+	if ours, via := r.browse(t, "198.51.100.20:443", "plain.example"); !ours || via != "direct" {
+		t.Fatalf("what none takes: intercepted %v, by %q", ours, via)
+	}
 }
 
 // The keys that hide a site's name are left out of the answers to programs
@@ -489,6 +499,18 @@ func TestOpensECH(t *testing.T) {
 	set(config.MITM{On: true, Domains: sites, OpenECH: true}, nil)
 	if !hides(app, "video.example") {
 		t.Fatal("the next answer is not whole")
+	}
+
+	// The lines of the policy for what no policy takes.
+	c := config.Default()
+	c.Policies = []config.Policy{{ID: 2, Name: "Rest", Enabled: true, MITM: []string{"plain.example"}}}
+	r.e.Set(decide.New(c, nil), nil)
+	set(config.MITM{On: true, OpenECH: true}, map[int][]string{2: {"plain.example"}})
+	if hides(app, "plain.example") {
+		t.Fatal("a site that no policy takes is still hidden")
+	}
+	if !hides(app, "video.example") {
+		t.Fatal("a site that no line names lost its ECH")
 	}
 }
 
