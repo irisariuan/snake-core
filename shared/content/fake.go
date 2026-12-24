@@ -41,8 +41,6 @@ type Answer struct {
 	Vars bool
 	// Delay is waited before the answer.
 	Delay time.Duration
-	// Methods it is for, in upper case; none: all.
-	Methods []string
 	// Always: it is for every request with this path and method, whatever
 	// is in it. The Pattern does not count.
 	Always bool
@@ -94,7 +92,7 @@ func Fakes(rules []*Rule, name string) (some, all bool) {
 	for _, r := range rules {
 		if r.Action == Fake && r.Covers(name) {
 			some = true
-			all = all || r.Fake.Always && len(r.Fake.Methods) == 0 && r.Path == ""
+			all = all || r.Fake.Always && len(r.Methods) == 0 && r.Path == ""
 		}
 	}
 	return some, all
@@ -108,7 +106,7 @@ func FakeFor(rules []*Rule, req *http.Request, host, path string) (*Rule, error)
 	var body []byte
 	read := false
 	for _, r := range rules {
-		if r.Action != Fake || !r.CoversPath(host, path) || len(r.Fake.Methods) > 0 && !slices.Contains(r.Fake.Methods, req.Method) {
+		if r.Action != Fake || !r.covers(Request{Host: host, Path: path, Method: req.Method}) {
 			continue
 		}
 		if r.Fake.Always {
@@ -175,17 +173,7 @@ func (f failed) Read([]byte) (int, error) { return 0, f.err }
 
 // Wait waits for the answer's Delay, no longer than ctx.
 func (a *Answer) Wait(ctx context.Context) error {
-	if a.Delay <= 0 {
-		return ctx.Err()
-	}
-	t := time.NewTimer(a.Delay)
-	defer t.Stop()
-	select {
-	case <-t.C:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	}
+	return wait(ctx, nil, a.Delay)
 }
 
 // Response is the answer to a request, which asked for target.

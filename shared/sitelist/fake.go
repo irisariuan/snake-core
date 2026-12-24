@@ -8,12 +8,8 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
-	"time"
-
-	"golang.org/x/net/http/httpguts"
 
 	"github.com/irisariuan/snake-core/shared/content"
 )
@@ -122,7 +118,6 @@ func (p *Parts) cutFake(line string, from, to int) {
 // fakeOptions are those that only fake: has.
 type fakeOptions struct {
 	content.Answer
-	as string
 }
 
 // set reads an option; ok is false for one that is not among them.
@@ -135,20 +130,7 @@ func (o *fakeOptions) set(name, v string) (ok bool, err error) {
 		}
 		o.Status = n
 	case "delay":
-		d, err := time.ParseDuration(strings.ToLower(v))
-		if err != nil || d < 0 || d > maxDelay {
-			return true, errDelay
-		}
-		o.Delay = d
-	case "method":
-		for _, m := range strings.Split(v, ",") {
-			if m = strings.ToUpper(strings.TrimSpace(m)); !httpguts.ValidHeaderFieldName(m) {
-				return true, errMethod
-			}
-			if !slices.Contains(o.Methods, m) {
-				o.Methods = append(o.Methods, m)
-			}
-		}
+		o.Delay, err = readDelay(v)
 	case "type", "header":
 		k := "Content-Type"
 		if name == "header" {
@@ -171,10 +153,6 @@ func (o *fakeOptions) set(name, v string) (ok bool, err error) {
 		o.Header[k] = append(o.Header[k], v)
 	case "vars":
 		o.Vars, err = truth(name, v)
-	case "as":
-		if o.as = strings.ToLower(v); o.as != asText && o.as != asEscaped && o.as != asBase64 {
-			return true, errAs
-		}
 	default:
 		return false, nil
 	}
@@ -192,10 +170,10 @@ func truth(name, v string) (bool, error) {
 }
 
 // answer is the answer with the body as it is written in the line.
-func (o fakeOptions) answer(body string, always bool) (a *content.Answer, warning string, err error) {
+func (o fakeOptions) answer(body, as string, always bool) (a *content.Answer, warning string, err error) {
 	a = &o.Answer
 	a.Status, a.Always = cmp.Or(a.Status, http.StatusOK), always
-	switch o.as {
+	switch as {
 	case asEscaped:
 		body = bodyEx.Replace(body)
 	case asBase64:
@@ -214,7 +192,7 @@ func (o fakeOptions) answer(body string, always bool) (a *content.Answer, warnin
 	}
 	t := a.Header.Get("Content-Type")
 	if t == "" && len(body) > 0 {
-		a.Header.Set("Content-Type", content.GuessType(a.Body, o.as == asBase64))
+		a.Header.Set("Content-Type", content.GuessType(a.Body, as == asBase64))
 	}
 	mt, _, _ := strings.Cut(strings.ToLower(t), ";")
 	switch {
@@ -268,9 +246,9 @@ func ReadFake(line string) (f Fake, ok bool) {
 	if err != nil {
 		return f, false
 	}
-	f = Fake{Site: t.Where.in(line), Methods: o.fake.Methods, Text: t.Text.in(line), Part: o.part, Regex: o.regex, Apps: o.apps,
+	f = Fake{Site: t.Where.in(line), Methods: o.methods, Text: t.Text.in(line), Part: o.part, Regex: o.regex, Apps: o.apps,
 		Status: cmp.Or(o.fake.Status, http.StatusOK), Vars: o.fake.Vars, DelayMS: o.fake.Delay.Milliseconds(), Body: t.With.in(line)}
-	switch o.fake.as {
+	switch o.as {
 	case asEscaped:
 		f.Body = bodyEx.Replace(f.Body)
 	case asBase64:

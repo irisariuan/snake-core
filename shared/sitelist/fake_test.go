@@ -41,7 +41,7 @@ func TestFake(t *testing.T) {
 		}
 	}
 	l, _ := Read("fake[method=get, post;method=PUT;delay=1.5s;header=Set-Cookie: a=1;header=set-cookie: b=[2]]:a.test")
-	if f := l.Action.Rules[0].Fake; f.Delay != 1500*time.Millisecond || !reflect.DeepEqual(f.Methods, []string{"GET", "POST", "PUT"}) || !reflect.DeepEqual(f.Header["Set-Cookie"], []string{"a=1", "b=[2]"}) {
+	if f := l.Action.Rules[0].Fake; f.Delay != 1500*time.Millisecond || !reflect.DeepEqual(l.Action.Rules[0].Methods, []string{"GET", "POST", "PUT"}) || !reflect.DeepEqual(f.Header["Set-Cookie"], []string{"a=1", "b=[2]"}) {
 		t.Errorf("%+v", f)
 	}
 	for line, want := range map[string]error{
@@ -57,7 +57,7 @@ func TestFake(t *testing.T) {
 		}
 	}
 	for _, line := range []string{"fake[header=Content-Length: 1]:a.test", "fake[header=A b: 1]:a.test", "fake[header=A: \x01]:a.test", "fake[vars=1]:a.test", "fake[status=200;status=404]:a.test",
-		"fake[to=x]:a.test", "drop[status=404]:a.test", "fake[type=a/b;type=a/c]:a.test"} {
+		"fake[to=x]:a.test", "drop[type=a/b]:a.test", "fake[type=a/b;type=a/c]:a.test"} {
 		if l, err := Read(line); err == nil {
 			t.Errorf("%q was taken: %+v", line, l)
 		}

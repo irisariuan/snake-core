@@ -92,7 +92,8 @@ func (h *Hub) count(action string) {
 	switch action {
 	case "block":
 		h.blocked.Add(1)
-	case "replace":
+	case "slow":
+	case "replace", "append", "header":
 		h.replaced.Add(1)
 	case "route":
 		h.routed.Add(1)

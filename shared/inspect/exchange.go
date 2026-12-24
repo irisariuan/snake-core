@@ -5,6 +5,7 @@
 package inspect
 
 import (
+	"context"
 	"errors"
 	"io"
 	"net/http"
@@ -98,6 +99,9 @@ type Exchange struct {
 	gen     uint64 // Hub.publish
 	path    string // the request's path, as it was asked for
 	target  url.URL
+	ctx     context.Context // the request's
+	method  string
+	status  int  // the answer's (0: there is none)
 	faked   bool // the answer is a rule's own
 
 	mu   sync.Mutex
@@ -107,7 +111,7 @@ type Exchange struct {
 
 // Begin starts an exchange.
 func Begin(o Options) *Exchange {
-	x := &Exchange{o: o}
+	x := &Exchange{o: o, ctx: context.Background()}
 	x.content, x.gen = o.Hub.content()
 	x.ev = Event{Time: time.Now(), App: o.App, Client: o.Client, Host: o.Host, Proto: o.Proto, HasContent: x.content}
 	if o.Hub != nil {
@@ -120,7 +124,26 @@ func (x *Exchange) pick(host, direction, where string) []*content.Rule {
 	if x.faked && direction == content.Download {
 		return nil // it is what the person wrote already
 	}
-	return content.Pick(x.o.Rules, host, x.path, direction, where)
+	return x.pickAt(host, direction, where, x.status)
+}
+
+func (x *Exchange) pickAt(host, direction, where string, status int) []*content.Rule {
+	return content.Pick(x.o.Rules, content.Request{Host: host, Path: x.path, Method: x.method, Status: status}, direction, where)
+}
+
+// hold waits as a slow: rule says, before a message is passed on, and returns
+// it for the body; nil: there is none.
+func (x *Exchange) hold(host, direction string) *content.Pace {
+	r := content.Slows(x.pick(host, direction, content.Whole))
+	if r == nil {
+		return nil
+	}
+	x.hit(r)
+	if r.Slow.Delay > 0 {
+		x.publish() // it shows while it waits
+		_ = r.Slow.Wait(x.ctx)
+	}
+	return r.Slow
 }
 
 func (x *Exchange) hit(r *content.Rule) {
@@ -142,7 +165,7 @@ func (x *Exchange) hit(r *content.Rule) {
 		if x.o.Route != nil {
 			x.o.Route()
 		}
-	case content.Replace:
+	case content.Replace, content.Append, content.Header:
 		x.ev.Edited = true
 	case content.Block:
 		x.ev.Blocked = r.Direction
@@ -216,7 +239,7 @@ func (x *Exchange) Request(req *http.Request, host string) (blocked bool) {
 		x.path = "/"
 	}
 	x.mu.Unlock()
-	x.target = *req.URL
+	x.target, x.ctx, x.method = *req.URL, req.Context(), req.Method
 	blocked = content.EditURL(x.pick(host, content.Upload, content.URL), req.URL, host, x.hit) ||
 		content.EditHeaders(x.pick(host, content.Upload, content.Headers), req.Header, x.hit)
 	x.mu.Lock()
@@ -227,11 +250,14 @@ func (x *Exchange) Request(req *http.Request, host string) (blocked bool) {
 		x.ev.ReqHeaders = content.HeaderLines(req.Header)
 	}
 	x.mu.Unlock()
+	if _, ok := req.Header["User-Agent"]; !ok {
+		req.Header["User-Agent"] = []string{""} // or net/http puts its own there
+	}
 	if v := req.Header.Values("Accept-Encoding"); len(v) > 0 && !blocked && !x.o.AllEncodings {
 		req.Header.Set("Accept-Encoding", AcceptEncoding(v))
 	}
 	if !blocked {
-		content.Ask(x.pick(host, content.Download, content.Body), req)
+		content.Ask(x.pickAt(host, content.Download, content.Body, content.AnyStatus), req)
 	}
 	if !blocked && req.Body != nil && req.Body != http.NoBody {
 		rules := x.pick(host, content.Upload, content.Body)
@@ -260,6 +286,11 @@ func (x *Exchange) Request(req *http.Request, host string) (blocked bool) {
 		}
 	}
 	x.publish()
+	if !blocked {
+		if p := x.hold(host, content.Upload); p != nil {
+			req.Body = p.Body(x.ctx, req.Body)
+		}
+	}
 	return blocked
 }
 
@@ -295,7 +326,9 @@ func (x *Exchange) Fake(req *http.Request, host string) (*http.Response, error) 
 // Response applies the download rules to the answer's headers and wraps
 // its body. blocked: do not pass the answer on.
 func (x *Exchange) Response(resp *http.Response, host string) (blocked bool) {
-	blocked = content.EditHeaders(x.pick(host, content.Download, content.Headers), resp.Header, x.hit)
+	x.status = resp.StatusCode
+	blocked = content.Blocks(x.pick(host, content.Download, content.Whole), x.hit) ||
+		content.EditHeaders(x.pick(host, content.Download, content.Headers), resp.Header, x.hit)
 	x.mu.Lock()
 	x.ev.Status = resp.StatusCode
 	if blocked {
@@ -308,6 +341,9 @@ func (x *Exchange) Response(resp *http.Response, host string) (blocked bool) {
 	if blocked {
 		x.Finish(nil)
 		return true
+	}
+	if p := x.hold(host, content.Download); p != nil && resp.StatusCode != http.StatusSwitchingProtocols {
+		defer func() { resp.Body = p.Body(x.ctx, resp.Body) }()
 	}
 	// A switch of protocols (WebSocket) is relayed as bytes afterwards.
 	if resp.StatusCode == http.StatusSwitchingProtocols || resp.Body == nil || resp.Body == http.NoBody {
