@@ -25,9 +25,10 @@ import (
 // other lines open, and opens none itself.
 //
 // Without a text, drop: and record: are for every request. With one they are
-// for those that have it in the address, the headers or the body, both ways;
-// replace: and remove: are for the body of what the site sends. The options
-// say otherwise: in= (upload, download), part= (url, headers, body),
+// for those that have it in the address, the headers, the body or a message of
+// a WebSocket, both ways; replace: and remove: are for the body of what the
+// site sends. The options say otherwise: in= (upload, download), part= (url,
+// headers, body, message),
 // regex=true and app=. The text goes on to the end of the line, a # in it
 // included. Texts are matched without regard to case, or with regex=true as
 // regular expressions; the replacement then has $1 for a group, and \n, \t
@@ -298,8 +299,8 @@ func (t cutLine) options() (o options, err error) {
 				return o, fmt.Errorf("in must be upload or download, not %q", v)
 			}
 		case "part":
-			if o.part = strings.ToLower(v); o.part != content.URL && o.part != content.Headers && o.part != content.Body {
-				return o, fmt.Errorf("part must be url, headers or body, not %q", v)
+			if o.part = strings.ToLower(v); o.part != content.URL && o.part != content.Headers && o.part != content.Body && o.part != content.InMessage {
+				return o, fmt.Errorf("part must be url, headers, body or message, not %q", v)
 			}
 		case "regex":
 			switch strings.ToLower(v) {
@@ -450,7 +451,7 @@ func (t cutLine) read() (Line, error) {
 	a := &Action{Global: t.Global, Apps: o.apps}
 	l.Action = a
 	for _, d := range []string{content.Upload, content.Download} {
-		for _, w := range []string{content.URL, content.Headers, content.Body} {
+		for _, w := range []string{content.URL, content.Headers, content.Body, content.InMessage} {
 			if in != "" && in != d || part != "" && part != w || w == content.URL && d == content.Download {
 				continue
 			}

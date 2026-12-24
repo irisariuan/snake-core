@@ -175,7 +175,7 @@ func (h *Hub) expire() {
 }
 
 func (e *Event) size() int {
-	n := len(e.ReqBody) + len(e.RespBody)
+	n := len(e.ReqBody) + len(e.RespBody) + e.texts
 	for _, l := range e.ReqHeaders {
 		n += len(l)
 	}
@@ -198,20 +198,27 @@ func (h *Hub) scrub(e *Event) {
 func (e *Event) light() {
 	e.ReqHeaders, e.RespHeaders, e.ReqBody, e.RespBody = nil, nil, "", ""
 	e.ReqImage, e.RespImage = nil, nil
+	e.Messages, e.texts = nil, 0
 }
 
 // publish keeps an event, in place of its earlier state, and tells the
 // viewers. again: it was published before, so when it is gone it was old, or
 // cleared. gen is of the time the event began: its content was dropped if
-// contents were switched off since.
-func (h *Hub) publish(ev Event, again bool, gen uint64) {
+// contents were switched off since. newsGen is the same for ev.Messages, which
+// are those that are new. An event that got one comes back: a WebSocket stays
+// open for longer than the list is.
+func (h *Hub) publish(ev Event, again bool, gen, newsGen uint64) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	i := len(h.ring) - 1
 	for i >= 0 && h.ring[i].ID != ev.ID {
 		i--
 	}
-	if i < 0 && again {
+	news := ev.Messages
+	if !h.keep || newsGen != h.gen {
+		news = nil
+	}
+	if i < 0 && again && len(news) == 0 {
 		return
 	}
 	if i >= 0 {
@@ -222,7 +229,13 @@ func (h *Hub) publish(ev Event, again bool, gen uint64) {
 		ev.HasContent = false
 	}
 	h.seq++
-	ev.Seq = h.seq
+	ev.Seq, ev.Messages, ev.texts = h.seq, nil, 0
+	if i >= 0 {
+		ev.Messages, ev.texts = h.ring[i].Messages, h.ring[i].texts
+	}
+	for _, m := range news {
+		h.add(&ev, m)
+	}
 	h.size += ev.size()
 	h.kept += ev.imageSize()
 	if i >= 0 {
@@ -232,11 +245,12 @@ func (h *Hub) publish(ev Event, again bool, gen uint64) {
 	} else {
 		h.ring = append(h.ring, ev)
 	}
-	if n := len(h.ring) - hubKeep; n > 0 {
-		for i := range h.ring[:n] {
-			h.scrub(&h.ring[i])
-		}
-		h.ring = slices.Delete(h.ring, 0, n)
+	if len(h.ring) > hubKeep {
+		// The oldest that is over: a WebSocket is still in use.
+		i := slices.IndexFunc(h.ring[:hubKeep], func(e Event) bool { return !e.WebSocket || e.Done })
+		i = max(i, 0)
+		h.scrub(&h.ring[i])
+		h.ring = slices.Delete(h.ring, i, i+1)
 	}
 	for i := 0; h.size > contentMax && i < len(h.ring); i++ {
 		h.scrub(&h.ring[i])
@@ -288,7 +302,7 @@ func (h *Hub) picture(id, gen uint64, b []byte, sent bool) {
 func (h *Hub) Remote(ev Event) {
 	ev.ID |= remoteIDs
 	_, gen := h.content()
-	h.publish(ev, false, gen)
+	h.publish(ev, false, gen, gen)
 }
 
 // Viewer is told when there are new events.
@@ -317,7 +331,8 @@ func (h *Hub) Subscribe() *Viewer {
 func (v *Viewer) Wake() <-chan struct{} { return v.wake }
 
 // Events returns the kept events that are new or changed since the last
-// call, with their content; the first call returns all. A viewer that is
+// call, with their content, of the messages only the new ones; the first call
+// returns all. A viewer that is
 // slow misses states in between, and does not slow the traffic. One
 // goroutine at a time may call it.
 func (v *Viewer) Events() []Event {
@@ -326,6 +341,7 @@ func (v *Viewer) Events() []Event {
 	var out []Event
 	for _, e := range v.h.ring {
 		if e.Seq > v.seq {
+			e.since(v.seq)
 			out = append(out, e)
 		}
 	}

@@ -1,0 +1,208 @@
+package mitm
+
+import (
+	"context"
+	"crypto/tls"
+	"net"
+	"net/http"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/coder/websocket"
+
+	"github.com/irisariuan/snake-core/config"
+	"github.com/irisariuan/snake-core/shared/inspect"
+)
+
+// echo is a site that sends back what it gets, and compresses if it may.
+func echo(w http.ResponseWriter, r *http.Request) {
+	c, err := websocket.Accept(w, r, &websocket.AcceptOptions{CompressionMode: websocket.CompressionContextTakeover, CompressionThreshold: 1})
+	if err != nil {
+		return
+	}
+	defer c.CloseNow()
+	c.SetReadLimit(-1)
+	for {
+		kind, b, err := c.Read(r.Context())
+		if err != nil || c.Write(r.Context(), kind, b) != nil {
+			return
+		}
+	}
+}
+
+type talk struct {
+	*testing.T
+	c *websocket.Conn
+}
+
+func dialEcho(t *testing.T, r *rig, path string) talk {
+	t.Helper()
+	// As a browser does, it says which protocol it speaks.
+	client := &http.Client{Transport: &http.Transport{DialTLSContext: func(context.Context, string, string) (net.Conn, error) {
+		return tls.Dial("tcp", r.ln.Addr().String(), &tls.Config{ServerName: "example.com", RootCAs: r.trusted(), NextProtos: []string{"http/1.1"}})
+	}}}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	c, _, err := websocket.Dial(ctx, "https://example.com"+path, &websocket.DialOptions{HTTPClient: client,
+		CompressionMode: websocket.CompressionContextTakeover, CompressionThreshold: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.SetReadLimit(-1)
+	t.Cleanup(func() { c.CloseNow() })
+	return talk{t, c}
+}
+
+func (k talk) say(kind websocket.MessageType, text string) {
+	k.Helper()
+	if err := k.c.Write(context.Background(), kind, []byte(text)); err != nil {
+		k.Fatal(err)
+	}
+}
+
+func (k talk) hear(want string) {
+	k.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if _, b, err := k.c.Read(ctx); err != nil || string(b) != want {
+		k.Fatalf("%v %.100q, want %.100q", err, b, want)
+	}
+}
+
+// until waits for what the viewer is to show.
+func until(t *testing.T, h *inspect.Hub, ok func(inspect.Event) bool) inspect.Event {
+	t.Helper()
+	var ev inspect.Event
+	for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
+		if l := h.After(0).Events; len(l) > 0 {
+			if ev, _ = h.Event(l[len(l)-1].ID); ok(ev) {
+				return ev
+			}
+		}
+	}
+	t.Fatalf("the viewer has %+v", ev)
+	return ev
+}
+
+func texts(ev inspect.Event) []string {
+	var out []string
+	for _, m := range ev.Messages {
+		s := "<"
+		if m.Sent {
+			s = ">"
+		}
+		if s += m.Text; m.Blocked {
+			s += " (blocked)"
+		}
+		if m.Edited {
+			s += " (edited)"
+		}
+		out = append(out, s)
+	}
+	return out
+}
+
+func TestWebSocketMessages(t *testing.T) {
+	text := websocket.MessageText
+	rules := func(lines ...string) config.MITM {
+		return config.MITM{On: true, SiteRules: append([]string{"example.com"}, lines...)}
+	}
+	r, _ := rulesRig(t, []string{"http/1.1"}, rules(
+		"drop[in=upload;part=message]:example.com;text:secret",
+		"replace[part=message]:example.com;text:moon;to:sun",
+		"remove[in=upload;part=message]:example.com/chat;text:please",
+		"record[part=message]:example.com;text:hello",
+		"replace:example.com;text:hello;to:a body has this", // not for messages
+	), echo)
+	h := &r.Hub
+	k := dialEcho(t, r, "/chat")
+	k.say(text, "hello moon")
+	k.hear("hello sun")
+	k.say(text, "a secret")
+	k.say(text, "go on please")
+	k.hear("go on ")
+	k.say(websocket.MessageBinary, "text as binary: moon")
+	k.hear("text as binary: sun")
+	k.say(websocket.MessageBinary, "\x00moon")
+	k.hear("\x00moon")
+
+	// Nothing was kept: contents are off. The counts are there.
+	ev := until(t, h, func(e inspect.Event) bool { return e.MsgsRecv == 4 })
+	if len(ev.Messages) != 0 || !ev.WebSocket || ev.Done || ev.Status != 101 || ev.MsgsSent != 5 || ev.MsgsBlocked != 1 || ev.Blocked != "" || !ev.Edited {
+		t.Fatalf("%+v", ev)
+	}
+	count := map[string]int{}
+	for _, m := range ev.Matches {
+		count[m.Direction+" "+m.Action] += m.Count
+	}
+	if count["upload block"] != 1 || count["download replace"] != 2 || count["upload replace"] != 1 || count["upload record"] != 1 || count["download record"] != 1 {
+		t.Errorf("%v", count)
+	}
+
+	// Switched on while it is open: from here on they are kept.
+	h.SetContent(true)
+	k.say(text, "secret 2")
+	k.say(text, "the moon")
+	k.hear("the sun")
+	k.say(websocket.MessageBinary, "\x01\x02")
+	k.hear("\x01\x02")
+	ev = until(t, h, func(e inspect.Event) bool { return len(e.Messages) == 5 })
+	if got := texts(ev); !slices.Equal(got, []string{">secret 2 (blocked)", ">the moon", "<the sun (edited)", ">", "<"}) {
+		t.Errorf("%q", got)
+	}
+	if m := ev.Messages[4]; m.Kind != "binary" || string(m.Data) != "\x01\x02" || m.Size != 2 || m.N != 14 {
+		t.Errorf("%+v", m)
+	}
+	// Cleared, it comes back with the next one.
+	h.Clear()
+	k.say(text, "again")
+	k.hear("again")
+	ev = until(t, h, func(e inspect.Event) bool { return len(e.Messages) == 2 })
+	if ev.Path != "/chat" {
+		t.Errorf("%+v", ev)
+	}
+	// Switched off, it is gone.
+	h.SetContent(false)
+	if ev, _ = h.Event(ev.ID); len(ev.Messages) != 0 {
+		t.Errorf("%+v", ev)
+	}
+
+	// New rules are for the next message.
+	long := strings.Repeat("0123456789", 60_000)
+	if err := r.Configure(rules("replace[part=message]:example.com;text:again;to:once more"), nil); err != nil {
+		t.Fatal(err)
+	}
+	h.SetContent(true)
+	k.say(text, "secret again")
+	k.hear("secret once more")
+	k.say(text, "again"+long)
+	k.hear("once more" + long)
+	ev = until(t, h, func(e inspect.Event) bool { return len(e.Messages) == 4 })
+	if m := ev.Messages[3]; !m.Cut || len(m.Text) != 64<<10 || m.Size != int64(len(long)+5) || !m.Edited {
+		t.Errorf("%d of %d %v", len(m.Text), m.Size, m.Cut)
+	}
+	_ = k.c.Close(4001, "bye")
+	ev = until(t, h, func(e inspect.Event) bool { return e.Done })
+	if m := ev.Messages[4]; m.Kind != "close" || m.Code != 4001 || m.Text != "bye" || !m.Sent {
+		t.Errorf("%+v", m)
+	}
+}
+
+// One that is open ends when its site is not to be intercepted any more: it
+// would go on for hours.
+func TestWebSocketEndsWithInterception(t *testing.T) {
+	r, _ := rulesRig(t, []string{"http/1.1"}, config.MITM{On: true, SiteRules: []string{"example.com", "record:example.com"}}, echo)
+	k := dialEcho(t, r, "/")
+	k.say(websocket.MessageText, "x")
+	k.hear("x")
+	if err := r.Configure(config.MITM{On: true, SiteRules: []string{"other.test"}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if _, _, err := k.c.Read(ctx); err == nil || ctx.Err() != nil {
+		t.Errorf("still open: %v", err)
+	}
+}

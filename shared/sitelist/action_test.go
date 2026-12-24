@@ -17,7 +17,7 @@ func dirs(a *Action) string {
 }
 
 func TestActions(t *testing.T) {
-	const every = "u/url u/headers u/body d/headers d/body"
+	const every = "u/url u/headers u/body u/message d/headers d/body d/message"
 	for line, want := range map[string]struct{ verb, dirs, text, with, path string }{
 		"drop:example.com":                                                      {"block", "u/url", "^https://", "", ""},
 		"drop:example.com/ads/ # ads;text:x":                                    {"block", "u/url", "^https://", "", "/ads"},
@@ -29,6 +29,8 @@ func TestActions(t *testing.T) {
 		"replace[part=url]:example.com/shop*;text:old;to:new":                   {"replace", "u/url", "old", "new", "/shop*"},
 		"drop [ In = upload ; part=headers;]: example.com ;text:x-id: 1":        {"block", "u/headers", "x-id: 1", "", ""},
 		"replace[in=upload]:example.com;text:old;to:new":                        {"replace", "u/body", "old", "new", ""},
+		"replace[part=message]:example.com;text:old;to:new":                     {"replace", "d/message", "old", "new", ""},
+		"drop[part=Message]:example.com/ws;text:x":                              {"block", "u/message d/message", "x", "", "/ws"},
 		`replace[regex=true]:example.com;text:a(\d);to:$1\n\\n\sx`:              {"replace", "d/body", `a(\d)`, "$1\n\\n x", ""},
 		`drop:/^(www\.)?example\.com$/`:                                         {"block", "u/url", "^https://", "", ""},
 		"drop:~example/ads":                                                     {"block", "u/url", "^https://", "", "/ads"},

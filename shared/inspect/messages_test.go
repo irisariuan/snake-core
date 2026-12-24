@@ -1,0 +1,134 @@
+package inspect
+
+import (
+	"bytes"
+	"encoding/json"
+	"io"
+	"net/http"
+	"strings"
+	"testing"
+
+	"github.com/irisariuan/snake-core/shared/content"
+)
+
+type fakeSite struct {
+	io.Reader
+	bytes.Buffer
+}
+
+func (f *fakeSite) Read(b []byte) (int, error) { return f.Reader.Read(b) }
+func (f *fakeSite) Close() error               { return nil }
+
+// open is an exchange that became a WebSocket on which the site says these
+// things.
+func open(h *Hub, rules []*content.Rule, says ...string) (*Exchange, io.ReadWriteCloser) {
+	var in []byte
+	for _, s := range says {
+		in = append(append(in, 0x81, 126, byte(len(s)>>8), byte(len(s))), s...)
+	}
+	x := Begin(Options{Hub: h, Host: "a.test", Proto: "http/1.1", Rules: rules})
+	req, _ := http.NewRequest("GET", "https://a.test/ws", nil)
+	req.Header = http.Header{"Upgrade": {"websocket"}, "Sec-Websocket-Extensions": {"permessage-deflate"}}
+	x.Request(req, "a.test")
+	if len(req.Header) != 1 {
+		panic("the site is offered an extension")
+	}
+	r := &http.Response{StatusCode: 101, Header: http.Header{"Upgrade": {"websocket"}}, Body: &fakeSite{Reader: bytes.NewReader(in)}}
+	x.Response(r, "a.test")
+	return x, r.Body.(io.ReadWriteCloser)
+}
+
+func TestMessagesKept(t *testing.T) {
+	h := &Hub{KeepAll: true}
+	h.SetContent(true)
+	x, c := open(h, nil, "one", "two")
+	v := h.Subscribe()
+	defer v.Close()
+	if evs := v.Events(); len(evs) != 1 || !evs[0].WebSocket || len(evs[0].Messages) != 0 {
+		t.Fatalf("%+v", evs)
+	}
+	buf := make([]byte, 7) // one message
+	io.ReadFull(c, buf)
+	if evs := v.Events(); len(evs) != 1 || len(evs[0].Messages) != 1 || evs[0].Messages[0].Text != "one" {
+		t.Fatalf("%+v", evs)
+	}
+	io.ReadFull(c, buf)
+	// A viewer gets each once; what another machine sends is added here.
+	evs := v.Events()
+	if len(evs) != 1 || len(evs[0].Messages) != 1 || evs[0].Messages[0].Text != "two" {
+		t.Fatalf("%+v", evs)
+	}
+	far := &Hub{KeepAll: true}
+	far.SetContent(true)
+	for _, text := range []string{"one", "two", "two"} {
+		e := evs[0]
+		e.Messages = []Message{{N: uint64(len(text) + strings.Index("onetwo", text)), Text: text}}
+		far.Remote(e)
+	}
+	if e, _ := far.Event(evs[0].ID | remoteIDs); len(e.Messages) != 2 || far.size != e.size() {
+		t.Errorf("%+v, %d", e, far.size)
+	}
+	if b, _ := json.Marshal(h.After(0)); strings.Contains(string(b), "two") || !strings.Contains(string(b), `"msgs_received":2`) {
+		t.Errorf("a list has the messages: %s", b)
+	}
+	// It stays while requests come and go, and goes once it is over.
+	for range 2 * hubKeep {
+		h.publish(Event{ID: h.next(), Done: true}, false, h.gen, h.gen)
+	}
+	if e, ok := h.Event(x.ev.ID); !ok || len(e.Messages) != 2 || len(h.ring) != hubKeep {
+		t.Fatalf("%v %+v", ok, e)
+	}
+	c.Close()
+	for range 2 {
+		h.publish(Event{ID: h.next(), Done: true}, false, h.gen, h.gen)
+	}
+	if _, ok := h.Event(x.ev.ID); ok || h.size != 0 {
+		t.Error("still there", h.size)
+	}
+}
+
+func TestMessagesBounded(t *testing.T) {
+	h := &Hub{KeepAll: true}
+	h.SetContent(true)
+	x, c := open(h, nil, append(make([]string, messagesKeep), "last")...)
+	io.Copy(io.Discard, c)
+	e, _ := h.Event(x.ev.ID)
+	if n := len(e.Messages); n != messagesKeep || e.Messages[n-1].Text != "last" || e.Messages[0].N != 2 {
+		t.Errorf("%d kept", n)
+	}
+	var big []string
+	for range 40 {
+		big = append(big, strings.Repeat("é", 32<<10-1))
+	}
+	x, c = open(h, nil, big...)
+	io.Copy(io.Discard, c)
+	if e, _ = h.Event(x.ev.ID); len(e.Messages) != messagesMax/(64<<10+63) || h.size > contentMax {
+		t.Errorf("%d large ones kept, %d in all", len(e.Messages), h.size)
+	}
+	if h.SetContent(false); h.size != 0 {
+		t.Errorf("%d left", h.size)
+	}
+}
+
+func TestMessageStart(t *testing.T) {
+	m := Message{Text: "\n {\n\t\"a\":  1 }\n" + strings.Repeat("é", 500), Data: []byte{1}}.Start()
+	if !strings.HasPrefix(m.Text, `{ "a": 1 } é`) || !strings.HasSuffix(m.Text, "é…") || len([]rune(m.Text)) != startMax+1 || m.Data != nil {
+		t.Errorf("%d %q", len([]rune(m.Text)), m.Text)
+	}
+	// A text is not cut within a letter.
+	s := &side{}
+	if got := s.message(true, []byte("a"+strings.Repeat("é", textMax)), false); !got.Cut || len(got.Text) != textMax-1 {
+		t.Errorf("%d", len(got.Text))
+	}
+}
+
+func TestIsText(t *testing.T) {
+	for s, want := range map[string]bool{"": false, "{\"a\":\t1}\r\n": true, "é": true, "\xff": false, "a\x00": false, "\x1b[0m": false} {
+		if content.IsText([]byte(s), false) != want {
+			t.Errorf("%q", s)
+		}
+	}
+	if !content.IsText([]byte("aé")[:2], true) || content.IsText([]byte("aé")[:2], false) {
+		t.Error("cut within a letter")
+	}
+}

@@ -4,6 +4,7 @@ go 1.26.12
 
 require (
 	github.com/Microsoft/go-winio v0.6.4
+	github.com/coder/websocket v1.8.17
 	github.com/irisariuan/snake-core/shared v0.0.0
 	github.com/irisariuan/snakey-protocol v0.8.0
 	github.com/tailscale/wf v0.0.0-20261217075928-a7e78b7e3968
@@ -18,7 +19,6 @@ require (
 require (
 	filippo.io/nistec v0.0.4 // indirect
 	github.com/BurntSushi/toml v1.6.0 // indirect
-	github.com/coder/websocket v1.8.17 // indirect
 	github.com/dunglas/httpsfv v1.1.2 // indirect
 	github.com/flynn/noise v1.1.0 // indirect
 	github.com/google/btree v1.1.2 // indirect

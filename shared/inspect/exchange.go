@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/irisariuan/snake-core/shared/content"
+	"github.com/irisariuan/snake-core/shared/websock"
 )
 
 // ErrBlocked ends a message a rule blocked.
@@ -53,6 +54,16 @@ type Event struct {
 	Edited  bool    `json:"edited,omitempty"`
 	Matches []Match `json:"matches,omitempty"`
 	Error   string  `json:"error,omitempty"`
+	// WebSocket: the connection was given to one. Sent and Recv are then the
+	// bytes of its messages, and it is done when the connection ends.
+	WebSocket   bool   `json:"websocket,omitempty"`
+	MsgsSent    uint64 `json:"msgs_sent,omitempty"`
+	MsgsRecv    uint64 `json:"msgs_received,omitempty"`
+	MsgsBlocked uint64 `json:"msgs_blocked,omitempty"`
+	// Messages are the newest ones, also of an event without HasContent:
+	// contents may have been switched on later. A list leaves them out.
+	Messages []Message `json:"messages,omitempty"`
+	texts    int       // size of Messages
 	// HasContent: the fields below were kept. A list leaves them out.
 	HasContent  bool     `json:"has_content,omitempty"`
 	ReqHeaders  []string `json:"req_headers,omitempty"`
@@ -80,6 +91,9 @@ type Options struct {
 	// they are.
 	Rules  []*content.Rule
 	Policy string
+	// Now, if set, gives the Rules of now, for the messages of a WebSocket:
+	// it can be open for hours.
+	Now func() []*content.Rule
 	// Route is called when a rule with the action content.Route matches,
 	// once for each such rule. It must not use the Exchange.
 	Route func()
@@ -101,6 +115,7 @@ type Exchange struct {
 	mu   sync.Mutex
 	ev   Event
 	told bool // the hub has it
+	msgs uint64
 }
 
 // Begin starts an exchange.
@@ -119,6 +134,16 @@ func (x *Exchange) pick(host, direction, where string) []*content.Rule {
 }
 
 func (x *Exchange) hit(r *content.Rule) {
+	x.count(r)
+	if r.Action == content.Block {
+		x.mu.Lock()
+		x.ev.Blocked = r.Direction
+		x.mu.Unlock()
+	}
+}
+
+// count is hit without saying that the request was blocked.
+func (x *Exchange) count(r *content.Rule) {
 	if x.o.Hub != nil {
 		x.o.Hub.count(r.Action)
 	}
@@ -139,21 +164,20 @@ func (x *Exchange) hit(r *content.Rule) {
 		}
 	case content.Replace:
 		x.ev.Edited = true
-	case content.Block:
-		x.ev.Blocked = r.Direction
 	}
 }
 
 func (x *Exchange) publish() {
 	x.mu.Lock()
 	defer x.mu.Unlock()
-	x.publishLocked()
+	x.publishLocked(x.gen)
 }
 
 // publishLocked is publish with x.mu held, also while the hub takes the event:
 // the ends of the upload and of the answer may come at once, and the hub has
-// to get them in their order.
-func (x *Exchange) publishLocked() {
+// to get them in their order. news are messages that came when Hub.content
+// said newsGen.
+func (x *Exchange) publishLocked(newsGen uint64, news ...Message) {
 	h := x.o.Hub
 	if h == nil {
 		return
@@ -164,7 +188,8 @@ func (x *Exchange) publishLocked() {
 	}
 	x.told = true
 	ev.Matches = append([]Match(nil), ev.Matches...)
-	h.publish(ev, again, x.gen)
+	ev.Messages = news
+	h.publish(ev, again, x.gen, newsGen)
 }
 
 // pathMax is how much of an address the viewer keeps: one can be as long as
@@ -224,6 +249,7 @@ func (x *Exchange) Request(req *http.Request, host string) (blocked bool) {
 	if v := req.Header.Values("Accept-Encoding"); len(v) > 0 && !blocked && !x.o.AllEncodings {
 		req.Header.Set("Accept-Encoding", AcceptEncoding(v))
 	}
+	websock.Offer(req.Header)
 	if !blocked {
 		content.Ask(x.pick(host, content.Download, content.Body), req)
 	}
@@ -280,7 +306,11 @@ func (x *Exchange) Response(resp *http.Response, host string) (blocked bool) {
 		}
 		return true
 	}
-	// A switch of protocols (WebSocket) is relayed as bytes afterwards.
+	if site, ok := resp.Body.(io.ReadWriteCloser); ok && websock.Is(resp) {
+		resp.Body = x.messages(site, host)
+		return false
+	}
+	// Any other switch of protocols is relayed as bytes afterwards.
 	if resp.StatusCode == http.StatusSwitchingProtocols || resp.Body == nil || resp.Body == http.NoBody {
 		x.Finish(nil)
 		return false
@@ -397,7 +427,7 @@ func (x *Exchange) Finish(err error) {
 	if err != nil {
 		x.ev.Error = err.Error()
 	}
-	x.publishLocked()
+	x.publishLocked(x.gen)
 	x.mu.Unlock()
 }
 

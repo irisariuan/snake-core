@@ -851,7 +851,7 @@ func TestPolicyLists(t *testing.T) {
 		policy int
 		name   string
 		want   int
-	}{{0, "a.test", 1}, {1, "a.test", 6}, {1, "b.test", 6}, {2, "b.test", 0}} {
+	}{{0, "a.test", 1}, {1, "a.test", 8}, {1, "b.test", 8}, {2, "b.test", 0}} {
 		s, n := c.rulesFor(w.policy, browser, w.name), 0
 		seen := map[int]bool{}
 		if s != nil {
@@ -859,7 +859,7 @@ func TestPolicyLists(t *testing.T) {
 				n, seen[r.Index] = n+1, true
 			}
 		}
-		if n != w.want || w.want == 6 && len(seen) != 2 {
+		if n != w.want || w.want == 8 && len(seen) != 2 {
 			t.Errorf("%+v: %d rules, %v", w, n, seen)
 		}
 	}

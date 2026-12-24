@@ -27,7 +27,7 @@ import (
 // The messages are forwarded by net/http's reverse proxy: hop-by-hop
 // headers are handled per connection, bodies are streamed and flushed as
 // they arrive, trailers are kept, and an Upgrade (WebSocket over
-// HTTP/1.1) is relayed as bytes after the handshake. The proxy does not
+// HTTP/1.1) is relayed as what the Exchange makes of the answer's body. The proxy does not
 // offer WebSocket over HTTP/2, so browsers open it over HTTP/1.1.
 type HTTP struct {
 	App, Site *tls.Conn // Site's TLS is to run on a Watched, see Watch
@@ -38,12 +38,15 @@ type HTTP struct {
 	Blocked  string // the text the app gets for a blocked message
 	Talks    func() // called for the first request; may be nil
 	// Began gets what ends the connection once the requests under way are
-	// answered; may be nil.
+	// answered, and a WebSocket at once; may be nil.
 	Began func(stop func())
 
 	raw  *Watched
 	up   http.RoundTripper
 	reqs atomic.Int64
+	// The connection was given to another protocol (WebSocket), and it is to
+	// end: whichever comes second ends it.
+	switched, leave atomic.Bool
 }
 
 // Exchange applies the rules to one request and its answer.
@@ -92,7 +95,20 @@ func (h relayed) RoundTrip(req *http.Request) (*http.Response, error) {
 		_ = resp.Body.Close()
 		return h.blocked(req), nil
 	}
+	if resp.StatusCode == http.StatusSwitchingProtocols {
+		if h.switched.Store(true); h.leave.Load() {
+			_ = resp.Body.Close()
+		}
+	}
 	return resp, nil
+}
+
+// hangUp ends the connection if it was switched to another protocol: there
+// is no answer after which that would be over.
+func (h *HTTP) hangUp() {
+	if h.leave.Store(true); h.switched.Load() {
+		go h.Site.Close() // may wait for the site
+	}
 }
 
 // taker is the body of a blocked message whose start the viewer is to show.
@@ -275,7 +291,10 @@ func (h *HTTP) Relay() (sent int64, left bool) {
 		srv.SetKeepAlivesEnabled(false)
 	}
 	raw.Then(stop)
-	began(stop)
+	began(func() {
+		stop()
+		h.hangUp()
+	})
 	return serve()
 }
 

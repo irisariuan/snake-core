@@ -71,7 +71,9 @@ func relayFixture(t *testing.T, proto string, rules []config.ContentRule, hub *i
 					return
 				}
 				(&mitm.HTTP{App: dev, Site: up, Proto: proto, Host: "site.test", Blocked: blockedText,
-					Exchange: func() mitm.Exchange { return inspect.Begin(set, hub, browser, 7, "site.test", proto) }}).Relay()
+					Exchange: func() mitm.Exchange {
+						return inspect.Begin(func() *inspect.Set { return set }, hub, browser, 7, "site.test", proto)
+					}}).Relay()
 			}()
 		}
 	}()

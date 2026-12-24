@@ -27,7 +27,7 @@ var (
 	toItems   = []suggest.Item{word("to:", "the text to put there instead")}
 	optItems  = []suggest.Item{
 		word("in=", "which way: upload or download"),
-		word("part=", "where to look: url, headers or body"),
+		word("part=", "where to look: url, headers, body or message"),
 		word("regex=", "the text is a regular expression"),
 		word("app=", "only for this app"),
 	}
@@ -40,6 +40,7 @@ var (
 			{Text: content.URL, Detail: "the address of the request", Kind: "value"},
 			{Text: content.Headers, Detail: "the headers, as name: value", Kind: "value"},
 			{Text: content.Body, Detail: "the contents, if they are text", Kind: "value"},
+			{Text: content.InMessage, Detail: "the messages of a WebSocket, if they are text", Kind: "value"},
 		},
 		"regex": {{Text: "true", Kind: "value"}},
 	}

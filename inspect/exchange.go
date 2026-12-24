@@ -17,13 +17,16 @@ type (
 // ErrBlocked ends a message a rule blocked.
 var ErrBlocked = content.ErrBlocked
 
-// Begin starts an exchange of an app with a site on the connection conn. set may be nil (viewer
-// only). Sites are asked only for encodings that take little memory to undo:
+// Begin starts an exchange of an app with a site on the connection conn. rules gives those of now,
+// and may give nil (viewer only). Sites are asked only for encodings that take little memory to undo:
 // others need too much for a phone.
-func Begin(set *Set, hub *Hub, app config.App, conn uint64, host, proto string) *Exchange {
-	o := inspect.Options{Hub: hub, App: app, Conn: conn, Host: host, Proto: proto}
-	if set != nil {
-		o.Rules = set.Rules
+func Begin(rules func() *Set, hub *Hub, app config.App, conn uint64, host, proto string) *Exchange {
+	now := func() []*content.Rule {
+		if set := rules(); set != nil {
+			return set.Rules
+		}
+		return nil
 	}
+	o := inspect.Options{Hub: hub, App: app, Conn: conn, Host: host, Proto: proto, Rules: now(), Now: now}
 	return inspect.Begin(o)
 }
