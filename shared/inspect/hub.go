@@ -85,7 +85,8 @@ func (h *Hub) Files(s *content.Store, start int) { h.store, h.start = s, start }
 // KeepUpTo is how much of one body is kept while contents are: up to most
 // bytes, all of it (below 0), or the start of a text and small pictures (0).
 // A large body is there a moment after its exchange has ended.
-// It holds for the requests that begin from now on, and needs Files.
+// It holds for the requests that begin from now on, and needs Files; texts of
+// WebSockets are kept in memory, up to heldMax, from the next one on.
 func (h *Hub) KeepUpTo(most int64) { h.most.Store(most) }
 
 // Most is what KeepUpTo set.

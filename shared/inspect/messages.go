@@ -17,7 +17,7 @@ const (
 	// messagesKeep and messagesMax bound the messages that are kept of one
 	// connection, and their bytes. The oldest go first.
 	messagesKeep = 500
-	messagesMax  = contentMax / 8
+	messagesMax  = contentMax / 4 // some of the longest (heldMax)
 	// textMax is how much is kept of one message, and up to heldMax if whole
 	// bodies are kept (Hub.KeepUpTo). binaryMax is for one that is no text:
 	// that is only shown as numbers.
