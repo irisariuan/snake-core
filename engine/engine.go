@@ -255,13 +255,13 @@ func (e *Engine) Sessions() *decide.Sessions { return e.sessions }
 // namesOf is the names an address was looked up by, as app sees them:
 // a device sees its own (devices') lookups first, then this computer's.
 // shared: see namesFor.
-func (e *Engine) namesOf(app config.App, addr netip.Addr) (_ []string, shared bool) {
+func (e *Engine) namesOf(app config.App, network string, dst netip.AddrPort) (_ []string, shared bool) {
 	if app.Device != "" {
-		if c, shared := e.namesFor(app, e.deviceNames(app.Device), addr); c != nil {
+		if c, shared := e.namesFor(app, e.deviceNames(app.Device), network, dst); c != nil {
 			return c, shared
 		}
 	}
-	return e.namesFor(app, e.names, addr)
+	return e.namesFor(app, e.names, network, dst)
 }
 
 // aliasOf is the CNAME chain of name as app's lookups found it (see
@@ -1049,7 +1049,7 @@ func (e *Engine) TCP(src, dst netip.AddrPort, accept func() (net.Conn, error), r
 		e.tcpUnnamed(app, dst, accept, reject)
 		return
 	}
-	chain, shared := e.namesOf(app, dst.Addr())
+	chain, shared := e.namesOf(app, "tcp", dst)
 	e.tcp(app, chain, shared, dst, accept, reject)
 }
 
@@ -1412,7 +1412,7 @@ func (e *Engine) UDP(src, dst netip.AddrPort, in net.Conn) {
 	if !ok {
 		return
 	}
-	chain, shared := e.namesOf(app, dst.Addr())
+	chain, shared := e.namesOf(app, "udp", dst)
 	known := chain
 	if e.sniffs(chain, shared, dst) {
 		var ended func()

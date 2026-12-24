@@ -38,7 +38,7 @@ func (e *Engine) Flow(app config.App, name string, dst netip.AddrPort, accept fu
 	shared := false
 	name = cleanName(name)
 	if _, err := netip.ParseAddr(name); err == nil || name == "" {
-		chain, shared = e.namesFor(app, e.names, dst.Addr())
+		chain, shared = e.namesFor(app, e.names, "tcp", dst)
 	} else {
 		chain = e.names.getNamed(dst.Addr(), name)
 	}

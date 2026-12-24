@@ -5,8 +5,10 @@ import (
 	"io"
 	"net"
 	"net/netip"
+	"os"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -144,7 +146,7 @@ func TestSharedAddressIPv6Exception(t *testing.T) {
 	r.e.names.add(to.Addr(), []string{"other.example"}, time.Hour)
 	for _, c := range []struct{ name, via string }{{"other.example", "direct"}, {"third.example", "block"}} {
 		since := newest(r.e)
-		chain, shared := r.e.namesOf(config.App{}, to.Addr())
+		chain, shared := r.e.namesOf(config.App{}, "tcp", to)
 		if !shared {
 			t.Fatal("not shared")
 		}
@@ -206,7 +208,7 @@ func TestSharedAddressFlow(t *testing.T) {
 }
 
 func TestSharedAddressNames(t *testing.T) {
-	addr := netip.MustParseAddr(sharedAddr)
+	addr := netip.MustParseAddrPort(sharedAddr + ":80")
 	pols := []config.Policy{
 		{ID: 2, Name: "Weak", Enabled: true, Tunnels: []string{"nyc"}, Domains: []string{"weak.example"}},
 		{ID: 3, Name: "Direct", Enabled: true, Action: config.ActionDirect, Domains: []string{"direct.example"}},
@@ -236,7 +238,7 @@ func TestSharedAddressNames(t *testing.T) {
 		for _, n := range strings.Fields(c.looked) {
 			r.lookup(t, n)
 		}
-		if got, shared := r.e.namesOf(config.App{}, addr); len(got) == 0 || got[0] != c.want || shared != c.shared {
+		if got, shared := r.e.namesOf(config.App{}, "tcp", addr); len(got) == 0 || got[0] != c.want || shared != c.shared {
 			t.Errorf("%s: %v %v", c.looked, got, shared)
 		}
 	}
@@ -245,12 +247,12 @@ func TestSharedAddressNames(t *testing.T) {
 	r.lookup(t, "weak.example")
 	// A pause ends it, and so do the rules.
 	r.e.SetPause(Pause{On: true})
-	if got, shared := r.e.namesOf(config.App{}, addr); shared {
+	if got, shared := r.e.namesOf(config.App{}, "tcp", addr); shared {
 		t.Errorf("paused: %v", got)
 	}
 	r.e.SetPause(Pause{})
 	r.e.Set(decide.New(config.Default(), nil), nil)
-	if got, shared := r.e.namesOf(config.App{}, addr); shared || got[0] != "weak.example" {
+	if got, shared := r.e.namesOf(config.App{}, "tcp", addr); shared || got[0] != "weak.example" {
 		t.Errorf("no rules: %v %v", got, shared)
 	}
 }
@@ -275,6 +277,84 @@ func TestSharedAddressAwaitsHome(t *testing.T) {
 	}
 }
 
+// A tunnel that is on its way keeps connections in only until it fails.
+func TestSharedAddressWhileConnecting(t *testing.T) {
+	const web, plain = sharedAddr + ":443", sharedAddr + ":80"
+	weak := config.Policy{ID: 2, Name: "Weak", Enabled: true, Tunnels: []string{"nyc"}, Domains: []string{"weak.example"}}
+	for _, looked := range [][]string{{"site.example", "weak.example"}, {"site.example", "weak.example", "other.example"}} {
+		r := sharedRig(t, weak)
+		for _, n := range looked {
+			r.lookup(t, n)
+		}
+		r.e.SetTunnels(map[string]Tunnel{"tokyo": &fakeTunnel{w: r.w, id: "tokyo"}})
+		r.e.SetWaiting(map[string]time.Time{"nyc": {}})
+		if got, err := r.hello(t, web, "site.example"); got != "tokyo:"+web {
+			t.Errorf("%v: %q %v", looked, got, err)
+		}
+		if got, err := r.get(t, plain); got != "tokyo:"+plain {
+			t.Errorf("%v: port 80: %q %v", looked, got, err)
+		}
+	}
+}
+
+// Leak protection refuses a site's IPv6 and QUIC, also with no kill switch.
+func TestSharedAddressLeakProtection(t *testing.T) {
+	r := newRig(t, []config.Policy{
+		{ID: 1, Name: "Except", Enabled: true, Action: config.ActionDirect, Domains: []string{"other.example"}},
+		{ID: 2, Name: "All", Enabled: true, Tunnels: []string{"tokyo"}, AllTraffic: true, Leak: config.Leak{IPv6: config.LeakIPv6Block, BlockQUIC: config.Ptr(true)}},
+	})
+	for _, c := range []struct{ network, dst, want string }{
+		{"tcp", "[2001:db8::50]:80", "third.example"},
+		{"tcp", "[2001:db8::50]:443", "third.example"},
+		{"udp", sharedAddr + ":443", "third.example"},
+	} {
+		dst := netip.MustParseAddrPort(c.dst)
+		for _, n := range []string{"third.example", "other.example"} {
+			r.e.names.add(dst.Addr(), []string{n}, time.Hour)
+		}
+		r.e.SetTunnels(nil) // it goes out directly, but for what is refused
+		if got, shared := r.e.namesOf(config.App{}, c.network, dst); got[0] != c.want || !shared {
+			t.Errorf("%s %s: %v %v", c.network, c.dst, got, shared)
+		}
+	}
+}
+
+// A site that a rule leads elsewhere since it was looked up.
+func TestSharedAddressRedirectedSince(t *testing.T) {
+	const web, plain = sharedAddr + ":443", sharedAddr + ":80"
+	r := sharedRig(t)
+	r.w.dns["new.example"] = []string{"192.0.2.80"}
+	r.lookup(t, "site.example")
+	r.lookup(t, "other.example")
+	c := config.Default()
+	c.Tunnels = []config.Tunnel{{ID: "tokyo", Type: config.TypeWireGuard, Enabled: true}}
+	c.Policies = []config.Policy{{ID: 1, Name: "Site", Enabled: true, Tunnels: []string{"tokyo"}, Domains: []string{"redirect:site.example;to:new.example"}, KillSwitch: config.Ptr(true)}}
+	if err := c.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	r.e.Set(decide.New(c, nil), map[string]Tunnel{"tokyo": &fakeTunnel{w: r.w, id: "tokyo"}})
+	if got, err := r.hello(t, web, "site.example"); got != "tokyo:192.0.2.80:443" {
+		t.Errorf("the site: %q %v", got, err)
+	}
+	if got, err := r.get(t, plain); got != "direct:"+plain {
+		t.Errorf("no name: %q %v", got, err)
+	}
+}
+
+// No IPv6 on this network says nothing about sites that share an address and
+// have tunnels.
+func TestSharedAddressNoIPv6Here(t *testing.T) {
+	r := sharedRig(t, config.Policy{ID: 2, Name: "Weak", Enabled: true, Tunnels: []string{"nyc"}, Domains: []string{"weak.example"}})
+	noRoute := &net.OpError{Op: "dial", Err: os.NewSyscallError("connect", syscall.ENETUNREACH)}
+	r.e.sniffed.failed(config.App{}, netip.MustParseAddr("2001:db8::1"), Record{Via: "direct", Error: noRoute.Error()}, noRoute)
+	answered := false
+	r.e.sniffTCP(config.App{}, []string{"site.example"}, netip.MustParseAddrPort("[2001:db8::50]:443"),
+		func() (net.Conn, error) { answered = true; return nil, net.ErrClosed }, func() {})
+	if !answered {
+		t.Error("refused")
+	}
+}
+
 func BenchmarkSharedAddress(b *testing.B) {
 	c := config.Default()
 	c.Tunnels = []config.Tunnel{{ID: "tokyo", Type: config.TypeWireGuard, Enabled: true}}
@@ -285,11 +365,11 @@ func BenchmarkSharedAddress(b *testing.B) {
 	c.Policies = []config.Policy{{ID: 1, Name: "Site", Enabled: true, Tunnels: []string{"tokyo"}, Domains: slices.Compact(domains)}}
 	e := New(&world{})
 	e.Set(decide.New(c, nil), nil)
-	addr := netip.MustParseAddr(sharedAddr)
+	addr := netip.MustParseAddrPort(sharedAddr + ":80")
 	for i := range othersMax + 1 {
-		e.names.add(addr, []string{"n" + strings.Repeat("y", i) + ".example"}, time.Hour)
+		e.names.add(addr.Addr(), []string{"n" + strings.Repeat("y", i) + ".example"}, time.Hour)
 	}
 	for b.Loop() {
-		e.namesOf(config.App{}, addr)
+		e.namesOf(config.App{}, "tcp", addr)
 	}
 }
