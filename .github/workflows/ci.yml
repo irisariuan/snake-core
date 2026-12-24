@@ -49,7 +49,7 @@ jobs:
             [ -s "$RUNNER_TEMP/files" ] || run=$all
             while IFS= read -r -d '' f; do
               case "$f" in
-                README.md) apps= ;;
+                README.md|RULES.md) apps= ;;
                 # Go builds a file with one of these endings for that system
                 # only; Android counts as Linux too, and iOS as darwin.
                 *_windows.go|*_windows_test.go) apps=windows ;;

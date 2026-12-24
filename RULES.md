@@ -1,0 +1,420 @@
+# Rules of Snake: the words and the commands
+
+What each part of a rule is called, and every command, option and pattern
+there is. The names of the product itself (Snake Client, Snake Server, Snakey)
+are in the [glossary of snake-app](https://github.com/irisariuan/snake-app/blob/main/GLOSSARY.md).
+
+1. [The parts of a rule](#the-parts-of-a-rule)
+2. [Sites, addresses and apps](#sites-addresses-and-apps)
+3. [Policy rules](#policy-rules)
+4. [MITM rules](#mitm-rules)
+5. [Where each rule works](#where-each-rule-works)
+6. [Easy to mix up](#easy-to-mix-up)
+
+🔜 marks what is being built and is not in Snake yet. It can still change.
+
+## The parts of a rule
+
+```
+ A policy rule
+
+   drop[type=pretend]:ads.example.com   # no ads
+   ──┬─ ─────┬──────  ───────┬───────   ────┬───
+  command  option          site          comment
+
+
+ A MITM rule
+
+   replace[in=download]:example.com/news;text:old;to:"new text"
+   ───┬─── ─────┬─────  ─────┬───── ──┬─ ───┬──── ──────┬──────
+   command   option        site     path   part        part
+                                         text: old   to: new text
+                                         name  value name  value
+```
+
+| Name | What it is | Example |
+|---|---|---|
+| **Rule** | One instruction. Usually one line; a rule with open parentheses or an `if:` can take several. | `drop:ads.example.com` |
+| **Policy rule** | A rule in a policy's rules. It decides where a connection goes. | `asn:13335` |
+| **MITM rule** | A rule in a policy's MITM tab. It decides which sites HTTPS interception opens, and what happens to what is inside. | `record:example.com` |
+| **Rule list** | Policy rules under one name that several policies can use. | a `.rules` file |
+| **Command** | The word in front that says what to do, with its colon. A rule without one means "take this site" (policy) or "open this site" (MITM). | `drop:` |
+| **Option** | A setting of the command, in brackets: a name, `=` and a value. | `[ttl=10m]` |
+| **Target** | What the rule is about: a site, an address, a network or an app. | `example.com` |
+| **Path** | What stands behind the site's name, from the `/` on. In MITM rules only. | `/news` |
+| **Part** | What follows the target: `;`, a name, `:` and a value. | `;to:new` |
+| **Value** | What stands behind the `=` of an option or the `:` of a part. | `10m` |
+| **Exclusion** | A rule with `!` in front. It leaves its target out. | `!bank.example` |
+| **Expression** | Several sites joined with `or:( )`, `and:( )` and `not:`. | `or:(a.example, b.example)` |
+| **Condition** | The expression behind `if:`. | `if:a.example` |
+| **Branch** | `then:`, `else:` or `finally:`, with an action. | `then:drop:b.example` |
+| **Action** | The `route:` or `drop:` in a branch, with its options and sites. | `route:b.example` |
+| **Session** | What Snake remembers for one device and one address, for a time. | made by `route:`, `if:`, `drop[ttl=…]:` and, on a router, `session:` |
+| **Tag** | A name you give to an app, for use in site rules. | `app[tag=web]` |
+| **Comment** | Text for people, behind `#`. See below for where it can stand. | `# no ads` |
+
+A comment can always stand on a line of its own. Behind a site or an address it
+needs a space before the `#`. Behind an app rule or a regular expression, give
+it its own line: there it could become part of the rule. In a MITM rule with a
+text, it can only follow a value in quotation marks.
+
+## Sites, addresses and apps
+
+### Sites
+
+A site is a name or a pattern for names. This is the same everywhere: alone,
+behind a command, in an expression and in MITM rules.
+
+<!-- check: policy -->
+
+| Write | Called | It means |
+|---|---|---|
+| `example.com` | plain name | the name and everything below it |
+| `=example.com` | exact name | only this name |
+| `.example.com` | subdomains | only what is below it |
+| `*.example.com` | wildcard | `*` is any text up to the next dot |
+| `**.example.com` | wildcard | `**` is any text, dots too |
+| `cdn-?.example.com` | wildcard | `?` is one character, not a dot |
+| `~ads` | keyword | every name that contains "ads" |
+| `/^cdn\d+\./` | regular expression | every name that it matches |
+| `re:^cdn\d+\.` | regular expression | the same, but not inside an expression |
+| `!example.com` | exclusion | leave it out; works with every form above |
+
+Capital letters make no difference. A single word such as `com` is refused
+because it would take everything that ends in it.
+
+### Addresses and networks
+
+For policy rules only.
+
+<!-- check: policy -->
+
+| Write | Called | It means |
+|---|---|---|
+| `cidr:203.0.113.0/24` | address range | every address in the range |
+| `ip:203.0.113.9` | address | this one address |
+| `asn:13335`, `asn:AS13335` | network | every address of the network with this number |
+| `!cidr:203.0.113.0/24`, `!ip:203.0.113.9` | exclusion | leave the address or range out (apps only) |
+
+In the apps the word can be left out: `203.0.113.9`. Behind `drop:` it is
+needed: write `drop:ip:203.0.113.9`. There is no exclusion for a network.
+
+### Apps
+
+An app rule says whose traffic the policy takes. For the Snake Apps only: a
+router does not know which app a connection is from.
+
+<!-- check: policy -->
+
+| Write | It means |
+|---|---|
+| `app:/Applications/Safari.app` | what is at this path, and inside it |
+| `app:name:curl`, `app:curl` | a program with this file name, in any folder |
+| `app:id:com.android.chrome` | the app with this package id (Android only) |
+| `app:folder:/Users/me/Tools` | every program inside the folder |
+| `app:exact:/usr/bin/curl` | only this file |
+| `app:where:/Users/*/Downloads/**` | a pattern for the whole path; also `~text` and `re:…` |
+| `app:pid:4321` | the program with this process number, while it runs |
+| `app:device:phone` | a device connected to this computer's Snake Server |
+| `app:children:name:code` | the app and every program it starts |
+| `app:children[depth=2]:name:code` | the same, only two steps down |
+| `!app:name:curl` | leave this app out |
+
+`name:` and `device:` take `=`, `*`, `?`, `~` and `/…/` as sites do, but `*`
+and `?` also stand for dots, and a plain word is the whole name.
+
+**Rules for one app only.** Give the app a tag, then use the tag in front of
+the site:
+
+<!-- check: policy -->
+
+| Write | It means |
+|---|---|
+| `app[tag=web]:/Applications/Safari.app` | the policy takes the whole app, and the app has the tag `web` |
+| `app[tag=web;route=false]:/Applications/Safari.app` | only gives the tag: the policy takes nothing but its site rules |
+| `app[tag=web]:example.com` | this site, for the apps with the tag |
+| `app:(name:curl):example.com` | this site, for the app in parentheses |
+| `app[tag=web]:drop:example.com` | commands go behind the app |
+
+`if:`, `route:`, `drop:asn:` and `drop` with a time cannot be for one app.
+
+| Option | Goes with | Values | What it says |
+|---|---|---|---|
+| `tag=` | `app` | one name | the tag; several apps can have the same |
+| `route=` | `app` | `true`, `false` | `false`: this line only gives the tag. It needs `tag=` |
+| `depth=` | `children` | a number from 1 | how many steps down; every program in between is one |
+
+## Policy rules
+
+`COMMAND[option;option]:TARGET`. Options are separated by `;` or `,`.
+
+### Commands
+
+<!-- check: policy -->
+
+| Command | What it does | Example |
+|---|---|---|
+| (none) | sends the site where the policy says | `example.com` |
+| `!` | leaves the site out of this policy | `!bank.example` |
+| `drop:` | blocks connections to it | `drop:ads.example.com` |
+| `session:` | on a router, sends it only for the device that looked it up | `session:cdn.example` |
+| `route:` | as `session:`, and takes an expression | `route:and:(~cdn, not:bank.example)` |
+| `if:` | does something depending on which sites are open | `if:a.example;then:drop:b.example` |
+| `redirect:` | connects to another site or address instead | `redirect:old.example;to:new.example` |
+
+- `drop:` takes everything: a site, an expression, `asn:`, `cidr:` and `ip:`.
+- `redirect:` takes a site or an address, with one name or one address behind
+  `to:`. The app does not notice, and a secure site needs a certificate for the
+  old name. `redirect[mode=connect]:` is the same rule. `mode=browser` is
+  gone: a rule that still has it blocks its site. To send a browser to another
+  site, answer with a `fake:` rule.
+
+### Which rule wins
+
+Policies are asked from top to bottom. Within a policy, the first kind of rule
+that fits wins, whatever the order of the lines:
+
+```
+ !          leave it out, the next policy is asked
+  │ no
+ drop:   drop[ttl=…]:   a drop: branch of an if:     block it
+  │ no
+ redirect:                                connect somewhere else
+  │ no
+ session:   route:   a route: branch of an if:    send it, for this device
+  │ no
+ a plain site, address or network          send it where the policy says
+```
+
+If several `if:`, `route:` and `drop[ttl=…]:` rules fit one lookup, they are
+applied from top to bottom and the last one counts. A plain `drop:` comes
+before all of them.
+
+### Expressions
+
+They go behind `drop:`, `route:`, `if:` and in branches. Only sites go in them.
+
+<!-- check: policy -->
+
+| Write | It means |
+|---|---|
+| `drop:or:(a.example, b.example)` | any of them |
+| `drop:and:(~ads, not:ok.example)` | all of these hold |
+| `drop:not:ok.example` | everything but this |
+| `route:(~cdn, not:ok.example)` | the same as `and:( )` |
+
+### If, then, else
+
+<!-- check: policy -->
+
+```
+if:or:(video.example, music.example);
+then:route[ttl=10m]:**.cdn.example;
+else:drop:**.cdn.example;
+finally:route:help.example
+```
+
+| Word | It means |
+|---|---|
+| `if:` | the condition: the device has a connection to one of these sites |
+| `then:` | what to do while it holds |
+| `else:` | what to do while it does not (can be left out) |
+| `finally:` | what to do either way, for sites the branch before it does not have (can be left out) |
+
+### Options
+
+| Option | Goes with | Values | What it says |
+|---|---|---|---|
+| `type=` | `drop` | `reject`, `pretend` | what the app sees: refused at once, or a connection that never answers. Without it the policy decides. |
+| `blockDNS=` | `drop` | `true`, `false` | also answer the lookup with "no such name" |
+| `matchReverseDNS=` | `route` | `true`, `false` | also match an address nobody looked up, by its reverse DNS name |
+| `ttl=` | `session`, `route`, `drop` | `90s`, `10m`, `1h`, `-1` | how long the session lasts: 10 seconds to 7 days, or `-1` for no end (not for `session`) |
+| `set=` | `route`, `drop` with `ttl=-1` | `on`, `off`, `toggle` | what a lookup does to the session |
+| `onlookup=` | `session`, `route`, `drop` | `true`, `false` | count the time from the lookup, not from the last connection |
+| `share=` | `session`, `route`, `drop` | `global`, a device or a group | who else gets the session. A device or a group: on a router only |
+| `mode=` | `redirect` | `connect` | see `redirect:` above |
+
+<!-- check: policy -->
+
+| Example | It means |
+|---|---|
+| `drop[type=pretend]:ads.example.com` | blocked, but the app thinks it is connected |
+| `drop[blockDNS=true]:ads.example.com` | blocked, and the name is not looked up |
+| `route[matchReverseDNS=true]:**.example.com` | also addresses without a lookup |
+| `session[ttl=10m;onlookup=true]:cdn.example` | for ten minutes after the lookup |
+| `drop[ttl=-1;set=toggle]:switch.example` | each lookup switches the block on or off |
+
+`ttl=`, `set=`, `onlookup=` and `share=` make a `drop:` rule one that blocks
+only for the device that looked the name up. `type=` and `blockDNS=` do not.
+
+In the apps, `session:` is the same as the site alone, and its options do
+nothing: there is only one device.
+
+### Lines of a rule list
+
+`@name`, `@description` and `@source` at the start of a line describe a list.
+`redirect:` is refused in a list that comes from elsewhere.
+
+## MITM rules
+
+`COMMAND[option;option]:SITE/path;part:VALUE`. Options are separated by `;`
+only. They work while HTTPS interception is on.
+
+### Commands
+
+<!-- check: mitm -->
+
+| Example | What it does |
+|---|---|
+| `example.com` | opens the site, so that its traffic can be seen |
+| `!bank.example` | never opens it, whatever other rules say |
+| `drop:example.com/ads` | blocks every request to this path and below |
+| `drop:example.com;text:secret` | blocks what contains the text |
+| `record:example.com;text:token` | marks what contains the text in the live traffic |
+| `replace:example.com;text:old;to:new` | puts another text in its place |
+| `remove:example.com;text:old` | takes the text out |
+| `fake[status=404]:example.com/api;body:"not here"` | Snake answers, the site gets nothing |
+| `replace:*;text:old;to:new` | `*` behind a command: every site that other rules open |
+
+A command that names a site also opens it. `drop:`, `record:` and `fake:`
+without `;text:` are for every request. A `drop:` rule comes before a `fake:`
+one, and of several `fake:` rules the first that fits counts.
+
+More commands:
+
+<!-- check: mitm -->
+
+| Example | What it does |
+|---|---|
+| `append:example.com;body:"<p>hi</p>"` | adds a text at the end |
+| `header:example.com;set:"User-Agent: Test"` | sets a header; `add:` adds one more |
+| `header:example.com;delete:Cookie` | takes a header out |
+| `slow[delay=2s;speed=50KB]:example.com/video` | waits, and limits the speed |
+| `replace:example.com;field:user.name;to:Bob` | changes one field of JSON |
+| `remove:example.com;field:ads` | takes a field out |
+| `append:example.com;field:user.tags;value:new` | adds to a list, or adds a field |
+
+`extension:`, for your own scripts, is planned and has no final form yet.
+
+### Options
+
+| Option | Goes with | Values | What it says |
+|---|---|---|---|
+| `in=` | all but `fake` | `upload`, `download` | what the device sends, or what the site answers |
+| `part=` | `drop`, `record`, `replace`, `remove`, `fake`, `append` | `url`, `headers`, `body`, `message` | where to look. `message` is for WebSockets, not for `fake`; `append` takes only `body` and `message` |
+| `regex=` | `drop`, `record`, `replace`, `remove`, `fake` | `true`, `false` | the text is a regular expression. `$1` in `to:` is its first group |
+| `app=` | all | an app rule without `app:` | only for this app |
+| `method=` | `fake`, all others | `GET`, `POST`, … | only requests of this kind |
+| `status=` | all but `fake` | `404`, `4xx`, `400-499` | only when the site answers this |
+| `delay=` | `fake`, `slow` | `500ms`, `2s` | how long to wait, one minute at most |
+| `speed=` | `slow` | `50KB`, `2Mbit` | how much a second |
+| `status=` | `fake` | `200` to `599` | the status that Snake answers |
+| `type=` | `fake` | `text/html` | the kind of the body |
+| `header=` | `fake` | `"X-Test: 1"` | a header of the answer |
+| `vars=` | `fake` | `true`, `false` | `{path}`, `{host}` and others become the request's own |
+| `as=` | `fake` | `text`, `base64` | how the body is written |
+
+`part=` and `regex=` say how to look for a text, so `drop`, `record` and
+`fake` need a `;text:` with them. So does `in=` with `drop` and `record`.
+`part=url` is only for what the device sends.
+
+Without `in=` and `part=`:
+
+| Command | Direction | Place |
+|---|---|---|
+| `drop`, `record` with a text | both | everywhere |
+| `replace`, `remove` | download | the body |
+| `append` | download | the body |
+| `header` | upload | the headers |
+| `slow` | both | the body; it waits before the request |
+
+<!-- check: mitm -->
+
+| Example | It means |
+|---|---|
+| `drop[in=upload;part=headers]:example.com;text:secret` | only headers that the device sends |
+| `record[regex=true]:example.com;text:id=\d+` | the text is a regular expression |
+| `drop[app=curl]:example.com;text:secret` | only for the program curl |
+
+### Parts
+
+| Part | Goes with | Its value |
+|---|---|---|
+| `text:` | `drop`, `record`, `replace`, `remove`, `fake` | the text to look for |
+| `to:` | `replace` | what to put in its place |
+| `field:` | `replace`, `remove`, `append` | a place in JSON: `user.name`, `items[0].price`, `items.*.price` |
+| `value:` | `append` with `field:` | what to add there |
+| `body:` | `fake`, `append` | the whole answer, or the text to add |
+| `set:`, `add:` | `header` | the header with its value |
+| `delete:` | `header` | only the header's name |
+
+### Values and quotation marks
+
+These are the values of MITM rules. A value with a space, `:`, `;` or `"`,
+or with `'` at its start, needs `""` or `''` around it, in options and in
+parts. A backslash in front of each such character works too.
+
+<!-- check: mitm -->
+
+| Write | The value is |
+|---|---|
+| `drop:example.com;text:secret` | secret |
+| `drop:example.com;text:"token: abc"` | token: abc |
+| `drop:example.com;text:token\:\ abc` | token: abc |
+| `drop:example.com;text:"say \"hi\""` | say "hi" |
+| `drop:example.com;text:'say "hi"'` | say "hi" |
+| `drop[app="name:curl"]:example.com` | name:curl |
+
+These are refused, because they could be read in two ways:
+
+<!-- check: mitm refused -->
+
+| Write | What is wrong |
+|---|---|
+| `drop:example.com;text:token: abc` | the colon and the space need quotation marks |
+| `drop:example.com;text:"token` | the last quotation mark is missing |
+| `drop:example.com;text:"a" b` | something stands behind the value |
+
+A backslash takes away the meaning of the character behind it. `\n`, `\r` and
+`\t` are a new line, a return and a tab. In a regular expression backslashes
+belong to the expression.
+
+## Where each rule works
+
+| | Mac, Windows | Android | iPhone | Linux | Router |
+|---|---|---|---|---|---|
+| Sites, `drop:`, `route:`, `if:` | yes | yes | yes | yes | yes |
+| `session:` | as a plain site | as a plain site | as a plain site | as a plain site | yes |
+| `redirect:`, `drop:` with an expression, `blockDNS=`, `matchReverseDNS=` | yes | yes | yes | yes | experiment |
+| Addresses and networks | yes | yes | yes | yes | yes |
+| `!ip:`, `!cidr:` | yes | yes | yes | yes | no |
+| `share=` with a device or a group | no | no | no | no | yes |
+| `app:` with `id:` | no | yes | no | no | no |
+| `app:` with a path, `folder:`, `exact:`, `where:` | yes | yes | no | no | no |
+| `app:` with `name:`, `pid:`, `children:` | yes | no | no | no | no |
+| `app:` with `device:` | Snake Server | no | no | Snake Server | no |
+| MITM rules | yes | yes | yes | yes | experiment |
+| `fake:` | yes | yes | yes | yes | no |
+| `app=` in MITM rules | yes | yes | no | no | no |
+
+"Experiment" is the router's experiment channel. "Snake Server" means that it
+is for the devices connected to this one. An older Snake does not load settings
+that have a rule it does not know.
+
+## Easy to mix up
+
+| Word | Here | There |
+|---|---|---|
+| `drop:` | policy: no connection to the site at all | MITM: single requests, or what contains a text. An app that does not accept Snake's certificate still gets through. |
+| `*` | in a name: any text up to the next dot | alone: every site that other MITM rules open (behind a command), or every site at all (without one, MITM only) |
+| `to:` | `redirect`: the site or address to connect to | `replace`: the text to put there |
+| `part=` and part | the option `part=`: where in the traffic to look | a part of the rule, such as `;text:` |
+| `route` | the command `route:` | the option `app[route=false]`: this line only gives the tag |
+| `app` | `app[…]:` in front of a policy rule | `[app=…]` as an option of a MITM rule |
+| `type=` | `drop`: how it blocks | `fake`: the kind of the body |
+| `status=` | most commands: what the site answered | `fake`: what Snake answers |
+| header | the option `header=`, the command `header:` | `part=headers`, a place to look |
+| Taking away | `remove:` a text or field, `delete:` a header | `drop:` blocks, and changes nothing |
+| Separators | policy options: `;` or `,` | MITM options: `;` only |
+| Regular expressions | a site: `/…/`, capital letters make no difference | a MITM text: `regex=true`, capital letters count |
+| Quotation marks | MITM values need them for spaces and colons | policy rules have none |

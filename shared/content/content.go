@@ -1,8 +1,7 @@
 // Package content matches and edits the content of HTTP messages of
 // intercepted connections against content rules: the address, the headers
-// and the bodies, in each direction. The client core (package inspect) and
-// the router (snake, internal/inspect) use it; which rules apply to whom,
-// and what is shown of the traffic, is theirs.
+// and the bodies, in each direction. Which rules apply to whom, and what is
+// shown of the traffic, is up to those who use it.
 //
 // Bodies are matched as a stream. A stage keeps the end of what it has
 // seen (the hold) until more arrives, so a match is found whole however the

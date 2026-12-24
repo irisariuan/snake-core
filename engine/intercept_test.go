@@ -10,6 +10,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/hex"
+	"errors"
 	"io"
 	"math/big"
 	"net"
@@ -25,7 +26,7 @@ import (
 
 	"github.com/irisariuan/snake-core/config"
 	"github.com/irisariuan/snake-core/decide"
-	"github.com/irisariuan/snake-core/mitm"
+	mitm "github.com/irisariuan/snake-core/shared/intercept"
 	"github.com/irisariuan/snake-core/shared/sni"
 )
 
@@ -70,6 +71,8 @@ func mitmRigWith(t *testing.T, kill bool, sites ...string) (*rig, *mitm.Proxy) {
 			panic(err)
 		}
 		go func() {
+			conf := conf.Clone()
+			conf.EncryptedClientHelloKeys = r.w.keys
 			s := tls.Server(far, conf)
 			b := make([]byte, 16)
 			if _, err := s.Read(b); err == nil {
@@ -410,12 +413,7 @@ func TestPolicyOpensItsOwn(t *testing.T) {
 // here whose connections to it are intercepted, and nowhere else.
 func TestOpensECH(t *testing.T) {
 	r, m := mitmRig(t)
-	key, err := ecdh.X25519().GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	keys := append([]byte{0, 64, 0xfe, 0x0d, 0, 60, 1, 0, 0x20, 0, 32}, key.PublicKey().Bytes()...)
-	keys = append(keys, "\x00\x04\x00\x01\x00\x01\x20\x0dfront.example\x00\x00"...)
+	_, keys := echKeys(t, "front.example")
 	r.w.ech = map[string][]byte{"video.example": keys, "plain.example": keys}
 	hides := func(app config.App, name string) bool {
 		t.Helper()
@@ -513,5 +511,166 @@ func TestOpensECH(t *testing.T) {
 	}
 	if !hides(app, "video.example") {
 		t.Fatal("a site that no line names lost its ECH")
+	}
+}
+
+// echKeys are a site's key and its ECHConfigList.
+func echKeys(t *testing.T, public string) (tls.EncryptedClientHelloKey, []byte) {
+	t.Helper()
+	key, err := ecdh.X25519().GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := append([]byte{1, 0, 0x20, 0, 32}, key.PublicKey().Bytes()...)
+	c = append(c, 0, 4, 0, 1, 0, 1, 32, byte(len(public)))
+	c = append(append(c, public...), 0, 0)
+	c = append([]byte{0xfe, 0x0d, 0, byte(len(c))}, c...)
+	return tls.EncryptedClientHelloKey{Config: c, PrivateKey: key.Bytes(), SendAsRetry: true}, append([]byte{0, byte(len(c))}, c...)
+}
+
+// A program that hides the site's name by itself, with keys that nobody saw
+// it look up: the listed site is intercepted, over the connection's own way,
+// and QUIC refused. Any other site stays the program's.
+func TestOpensHiddenNames(t *testing.T) {
+	r, m := mitmRig(t, "video.example")
+	key, list := echKeys(t, "carrier.example")
+	r.w.keys = []tls.EncryptedClientHelloKey{key}
+	if err := m.Configure(config.MITM{On: true, Domains: []string{"video.example"}, OpenECH: true}, nil); err != nil {
+		t.Fatal(err)
+	}
+	app, dst := config.App{Path: "/browser"}, netip.MustParseAddrPort("203.0.113.9:443")
+	took := 1 // the policy that the way was chosen by
+	visit := func(name string, list []byte) (ours bool, retry []byte) {
+		t.Helper()
+		far, near := net.Pipe()
+		defer far.Close()
+		since := newest(r.e)
+		seq := r.e.record(Record{Dst: dst.String()})
+		go func() {
+			in, out, done := r.e.intercept(decide.Flow{App: app}, route{v: decide.Verdict{Policy: took}}, nil, dst, near, r.w.secure("tokyo"), seq, func(context.Context) (net.Conn, error) { return r.w.secure("tokyo"), nil })
+			if !done {
+				relay(in, out, time.Second)
+			}
+		}()
+		far.SetDeadline(time.Now().Add(5 * time.Second))
+		c := tls.Client(far, &tls.Config{ServerName: name, InsecureSkipVerify: true, EncryptedClientHelloConfigList: list,
+			EncryptedClientHelloRejectionVerify: func(tls.ConnectionState) error { return nil }})
+		err := c.Handshake()
+		var rej *tls.ECHRejectionError
+		if errors.As(err, &rej) {
+			return false, rej.RetryConfigList
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		io.WriteString(c, "hello")
+		b, _ := io.ReadAll(c)
+		if string(b) != "tokyo" {
+			t.Fatalf("%q", b)
+		}
+		ours = strings.HasPrefix(c.ConnectionState().PeerCertificates[0].Issuer.CommonName, "Snake CA")
+		if rec := last(t, r.e, since, dst.String()); rec.Intercepted != ours {
+			t.Fatalf("%+v", rec)
+		}
+		return ours, nil
+	}
+	quic := func() bool { return r.e.opensHidden(app) && m.HiddenQUIC(app, 1, "carrier.example") }
+	// Not known as one that accepts the certificate, it is left alone.
+	if ours, retry := visit("video.example", list); ours || retry != nil || quic() {
+		t.Fatal("not left alone")
+	}
+	if ours, _ := visit("video.example", nil); !ours {
+		t.Fatal("not intercepted with its name in clear")
+	}
+	_, own := visit("video.example", list)
+	if own == nil || bytes.Equal(own, list) {
+		t.Fatal("no key of Snake's")
+	}
+	if ours, _ := visit("video.example", own); !ours {
+		t.Fatal("a listed site is not intercepted")
+	}
+	if ours, _ := visit("plain.example", own); ours {
+		t.Fatal("a site is intercepted that is not listed")
+	}
+	if !quic() {
+		t.Fatal("QUIC goes through")
+	}
+
+	// A line that answers for the carrier itself does not answer a connection
+	// that may be for a name behind it. Asked in clear, it does.
+	if err := m.Configure(config.MITM{On: true, Domains: []string{"video.example"}, SiteRules: []string{"fake:carrier.example;body:x"}, OpenECH: true}, nil); err != nil {
+		t.Fatal(err)
+	}
+	r.e.names.add(dst.Addr(), []string{"carrier.example"}, time.Hour)
+	for name, list := range map[string][]byte{"video.example": own, "carrier.example": nil} {
+		far, near := net.Pipe()
+		c := tls.Client(far, &tls.Config{ServerName: name, InsecureSkipVerify: true, EncryptedClientHelloConfigList: list})
+		go c.Handshake()
+		answers := make(chan bool, 1)
+		go func() {
+			_, done := r.e.fake(app, took, nil, dst, Record{Dst: dst.String()}, true, func() (net.Conn, error) { return near, nil })
+			answers <- done
+		}()
+		if list == nil {
+			c.Handshake()
+			c.Close()
+		}
+		if <-answers != (list == nil) {
+			t.Errorf("%s: wrongly answered or not", name)
+		}
+		far.Close()
+	}
+
+	// The way was chosen for the carrier, which no policy takes. What counts
+	// are the lines of the policy that takes the site.
+	took = 2
+	set := func(video, rest config.Policy) {
+		t.Helper()
+		conf := config.Default()
+		conf.Tunnels = []config.Tunnel{{ID: "tokyo", Name: "Tokyo", Enabled: true}}
+		video.ID, video.Name, video.Tunnels = 1, "Video", []string{"tokyo"}
+		rest.ID, rest.Name, rest.Enabled = 2, "Rest", true
+		conf.Policies = []config.Policy{video, rest}
+		r.e.Set(decide.New(conf, nil), nil)
+		if err := m.Configure(config.MITM{On: true, OpenECH: true}, conf.Intercepts()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	site, alias := []string{"video.example"}, []string{"cdn.example"}
+	for name, c := range map[string]struct {
+		video, rest config.Policy
+		ours        bool
+	}{
+		"its policy leaves it out":   {config.Policy{Domains: site, MITM: []string{"!video.example"}}, config.Policy{MITM: []string{"*"}}, false},
+		"left out, taken by alias":   {config.Policy{Domains: alias, MITM: []string{"!video.example"}}, config.Policy{MITM: []string{"*"}}, false},
+		"its policy opens nothing":   {config.Policy{Domains: site}, config.Policy{MITM: []string{"*"}}, false},
+		"only its policy opens any":  {config.Policy{Domains: site, MITM: site}, config.Policy{}, true},
+		"only it does, by its alias": {config.Policy{Domains: alias, MITM: site}, config.Policy{}, true},
+	} {
+		c.video.Enabled = true
+		set(c.video, c.rest)
+		r.e.names.renewAlias([]string{"video.example", "cdn.example"})
+		if !r.e.intercepts(app, took, dst) {
+			t.Fatalf("%s: not read", name)
+		}
+		if ours, _ := visit("video.example", own); ours != c.ours {
+			t.Errorf("%s: intercepted %v", name, ours)
+		}
+	}
+	// Lists that count for none of the app's connections change nothing.
+	for name, video := range map[string]config.Policy{
+		"off":         {Domains: site, MITM: site},
+		"another app": {Enabled: true, Apps: []string{"/other"}, MITM: site},
+	} {
+		if set(video, config.Policy{}); quic() || r.e.intercepts(app, took, dst) {
+			t.Errorf("%s: touched for nothing", name)
+		}
+	}
+	// Nothing is opened anywhere: apps are left alone.
+	if err := m.Configure(config.MITM{On: true, OpenECH: true}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if quic() || m.OpensHidden(app) {
+		t.Error("touched for nothing")
 	}
 }

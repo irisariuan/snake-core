@@ -1,4 +1,4 @@
-package mitm
+package intercept
 
 import (
 	"bytes"
@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/irisariuan/snake-core/inspect"
+	"github.com/irisariuan/snake-core/shared/intercept/inspect"
 )
 
 // The lines of shared/sitelist/edit.go on real connections.

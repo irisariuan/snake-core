@@ -1,4 +1,4 @@
-package mitm
+package intercept
 
 import (
 	"context"
@@ -13,7 +13,7 @@ import (
 
 	"github.com/coder/websocket"
 
-	"github.com/irisariuan/snake-core/config"
+	"github.com/irisariuan/snake-core/shared/config"
 	"github.com/irisariuan/snake-core/shared/inspect"
 )
 

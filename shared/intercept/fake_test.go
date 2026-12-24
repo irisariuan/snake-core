@@ -1,4 +1,4 @@
-package mitm
+package intercept
 
 import (
 	"bytes"
@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/irisariuan/snake-core/config"
-	"github.com/irisariuan/snake-core/inspect"
+	"github.com/irisariuan/snake-core/shared/config"
+	"github.com/irisariuan/snake-core/shared/intercept/inspect"
 	"github.com/irisariuan/snake-core/shared/sni"
 )
 
@@ -62,6 +62,12 @@ func TestFakeSome(t *testing.T) {
 			resp, got := ask(t, c, method, "https://site.test"+path, text)
 			if got != want {
 				t.Errorf("%s %s %s: %q, want %q", proto, method, path, got, want)
+			}
+			if text != "" {
+				// On a busy machine net/http closes a connection whose upload it
+				// saw end late, also the one to the site. The next request would
+				// fail, or be sent and counted twice.
+				c.CloseIdleConnections()
 			}
 			return resp
 		}
