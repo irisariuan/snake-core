@@ -13,12 +13,13 @@ func checkIntercepted(text string, o Options) Result {
 	raw := strings.Split(text, "\n")
 	res := Result{Lines: make([]Line, len(raw))}
 	seen := map[string]int{}
+	var limits sitelist.Limits
 	for i, l := range raw {
 		l = strings.TrimSuffix(l, "\r")
 		lead := len(l) - len(strings.TrimLeft(l, " \t"))
 		t := strings.TrimSpace(l)
 		ln := Line{Line: i + 1, Kind: Site, Parts: []Part{}}
-		read, err := sitelist.Read(t)
+		read, err := limits.Read(t)
 		same := read.Pattern.Raw
 		if read.Action != nil {
 			same = t
@@ -68,19 +69,29 @@ func interceptParts(l string, lead int) []Part {
 	if p.Not {
 		out = append(out, part(l, lead, lead+1, Negate))
 	}
-	if p.HasOpts {
-		out = append(out, optionsOf(l, p.Head.From, p.Head.To)...)
-	} else if p.Head.To > p.Head.From {
+	if p.Head.To > p.Head.From {
 		out = append(out, part(l, p.Head.From, p.Head.To, Keyword))
 	}
-	if p.Where.To > p.Where.From {
+	switch {
+	case p.Global:
+		out = append(out, part(l, p.Where.From, p.Where.To, Keyword))
+	case p.Where.To > p.Where.From:
 		out = append(out, siteParts(l[:p.Where.To], p.Where.From)...)
+	}
+	for _, o := range p.Params {
+		out = append(out, part(l, o.Key.From, o.Key.To, Keyword))
+		if o.Value.To > o.Value.From {
+			out = append(out, part(l, o.Value.From, o.Value.To, Name))
+		}
 	}
 	if p.Verb != "" {
 		out = append(out, part(l, p.Word.From, p.Word.To, Keyword))
 	}
 	if p.HasTo {
 		out = append(out, part(l, p.To.From, p.To.To, Keyword))
+	}
+	if p.Comment.To > 0 {
+		out = append(out, part(l, p.Comment.From, p.Comment.To, Comment))
 	}
 	return out
 }

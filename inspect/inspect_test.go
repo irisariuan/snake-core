@@ -39,7 +39,7 @@ func TestSetFor(t *testing.T) {
 		t.Error("a rule that is off")
 	}
 	// Lines of the list of sites come behind the rules.
-	set = Compile([]config.ContentRule{off}, sitelist.Compile(nil, []string{"# x", "site[app=/Applications/Browser.app]:b.example;block", "site:other.example;block"}).Actions)
+	set = Compile([]config.ContentRule{off}, sitelist.Compile(nil, []string{"# x", "site:b.example;app:/Applications/Browser.app;block", "site:other.example;block"}).Actions)
 	if s := set.For(browser, "www.b.example"); s == nil || len(s.Rules) != 1 || s.Rules[0].Index != 3 {
 		t.Errorf("%+v", s)
 	}

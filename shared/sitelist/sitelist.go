@@ -129,6 +129,9 @@ func readSite(line string) (Line, error) {
 		}
 	}
 	l := Line{Pattern: p}
+	if _, path := splitPath(rest); path != "" && path != "/" {
+		l.Warning = onlyPath
+	}
 	if p.Kind == match.Glob && !strings.Contains(p.Value, ".") && !strings.Contains(p.Value, "**") {
 		l.Warning = oneWord
 	}
@@ -180,6 +183,30 @@ func wide(p match.Pattern) (n int) {
 	return n
 }
 
+// Limits reads the lines of one list and refuses those that are too many.
+type Limits struct{ patterns, actions int }
+
+// Read is the package's Read for the next line of the list.
+func (n *Limits) Read(line string) (Line, error) {
+	if p, ok, _ := Cut(line); ok && p.Verb != "" {
+		if n.actions++; n.actions > maxActions {
+			return Line{}, fmt.Errorf("more than %d rules that block, record or replace", maxActions)
+		}
+	}
+	l, err := Read(line)
+	if err != nil || l.Blank || l.Action != nil {
+		return l, err
+	}
+	switch l.Pattern.Kind {
+	case match.Suffix, match.Exact, match.Subdomains:
+	default:
+		if n.patterns++; n.patterns > maxPatterns {
+			return Line{}, fmt.Errorf("more than %d rules with a pattern", maxPatterns)
+		}
+	}
+	return l, nil
+}
+
 // Fold returns the two fields of a list as they are saved: a list that the
 // older field can hold goes there. The order means nothing; comments and
 // repeated lines are kept only in the newer field. lines is the whole list.
@@ -187,11 +214,12 @@ func Fold(lines []string) (domains, rules []string, err error) {
 	if len(lines) > Max {
 		return nil, nil, fmt.Errorf("more than %d sites", Max)
 	}
-	old, patterns, actions := true, 0, 0
+	old := true
+	var n Limits
 	seen := map[string]bool{}
 	for _, line := range lines {
 		line = strings.TrimSpace(line)
-		l, err := Read(line)
+		l, err := n.Read(line)
 		if err != nil {
 			return nil, nil, fmt.Errorf("%q: %w", line, err)
 		}
@@ -203,20 +231,8 @@ func Fold(lines []string) (domains, rules []string, err error) {
 			continue
 		}
 		if l.Action != nil {
-			if actions++; actions > maxActions {
-				return nil, nil, fmt.Errorf("more than %d rules that block, record or replace", maxActions)
-			}
 			old = false
-			if l.Action.Global {
-				continue
-			}
-		}
-		switch l.Pattern.Kind {
-		case match.Suffix, match.Exact, match.Subdomains:
-		default:
-			if patterns++; patterns > maxPatterns {
-				return nil, nil, fmt.Errorf("more than %d rules with a pattern", maxPatterns)
-			}
+			continue
 		}
 		text := l.Pattern.Raw
 		if text == "**" {

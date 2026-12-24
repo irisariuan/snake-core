@@ -521,8 +521,8 @@ func TestRelaySiteActions(t *testing.T) {
 		_, _ = fmt.Fprintf(w, "%s: the old text, secret=%v", r.URL.Path, r.URL.Path == "/hidden")
 	})
 	for _, proto := range []string{"h2", "http/1.1"} {
-		c := relayFixture(t, proto, nil, nil, site, "site:site.test/ads;block", "site[global=true]:;replace:the old;to:a new", "~site;block:secret=true",
-			"site:other.test;block", "site[in=upload;part=headers]:site.test;block:x-bad: ")
+		c := relayFixture(t, proto, nil, nil, site, "site:site.test/ads;block", "site:mode:global;replace:the old;to:a new", "~site;block:secret=true",
+			"site:other.test;block", "site:site.test;in:upload;part:headers;block:x-bad: ")
 		get := func(path, header string) string {
 			t.Helper()
 			req, _ := http.NewRequest("GET", "https://site.test"+path, nil)

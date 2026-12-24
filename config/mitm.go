@@ -85,6 +85,9 @@ func mitmDomain(s string) (string, error) {
 	if d == "" && !not {
 		return "", nil
 	}
+	if strings.Contains(d, ";") {
+		return "", fmt.Errorf("HTTPS interception: %q is not the name of a site", s) // a line of SiteRules
+	}
 	d = strings.TrimPrefix(strings.TrimPrefix(d, "https://"), "http://")
 	d, _, _ = strings.Cut(d, "/")
 	d = strings.TrimSuffix(strings.TrimPrefix(d, "*."), ".")

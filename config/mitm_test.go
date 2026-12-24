@@ -50,15 +50,19 @@ func TestMITMSiteRules(t *testing.T) {
 			t.Errorf("%s: want %v", name, want)
 		}
 	}
-	c.MITM.SiteRules = []string{"drop:a.test"}
+	c.MITM = MITM{Domains: []string{"a.test/ads;block"}}
+	if c.Validate() == nil {
+		t.Error("a line with an action was cut to its site")
+	}
+	c.MITM = MITM{SiteRules: []string{"drop:a.test"}}
 	if c.Validate() == nil {
 		t.Error("drop: was taken")
 	}
-	c.MITM.SiteRules = []string{"site[app=name:curl]:a.test;block"}
+	c.MITM.SiteRules = []string{"site:a.test;app:name:curl;block"}
 	if err := c.Validate(); err != nil || len(c.MITM.SiteRules) != 1 || len(c.MITM.Sites().Actions) != 1 {
 		t.Errorf("%+v %v", c.MITM, err)
 	}
-	c.MITM.SiteRules = []string{"site[app=pid:x]:a.test;block"}
+	c.MITM.SiteRules = []string{"site:a.test;app:pid:x;block"}
 	if c.Validate() == nil {
 		t.Error("an app that is none was taken")
 	}

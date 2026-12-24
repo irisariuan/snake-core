@@ -15,15 +15,14 @@ func word(text, detail string) suggest.Item {
 // Start are the beginnings of a line that an editor of the list suggests.
 var Start = append([]suggest.Item{
 	word("site:", "open a site, and say what to do with its traffic"),
-	word("site[", "with options, such as in=upload"),
-	word("site[global=true]:", "for every site that other lines open"),
+	word("site:mode:global;", "for every site that other lines open"),
 }, slices.DeleteFunc(slices.Clone(suggest.Start), func(it suggest.Item) bool {
 	return !slices.Contains([]string{"**.", "=", "~", "re:", "!"}, it.Text)
 })...)
 
 var (
 	verbItems = []suggest.Item{
-		word("block", "refuse every request to it"),
+		word("block", "refuse every request that Snake can open"),
 		word("block:", "refuse what contains a text"),
 		word("record", "mark every request in the live traffic"),
 		word("record:", "mark what contains a text in the live traffic"),
@@ -31,11 +30,11 @@ var (
 	}
 	toItems  = []suggest.Item{word("to:", "the text to put there instead")}
 	optItems = []suggest.Item{
-		word("in=", "which way: upload or download"),
-		word("part=", "where to look: url, headers or body"),
-		word("regex=", "the text is a regular expression"),
-		word("global=", "for every site that other lines open"),
-		word("app=", "only for this app"),
+		word("in:", "which way: upload or download"),
+		word("part:", "where to look: url, headers or body"),
+		word("regex:", "the text is a regular expression"),
+		word("path:", "only below this path"),
+		word("app:", "only for this app"),
 	}
 	optValues = map[string][]suggest.Item{
 		"in": {
@@ -47,8 +46,7 @@ var (
 			{Text: content.Headers, Detail: "the headers, as name: value", Kind: "value"},
 			{Text: content.Body, Detail: "the contents, if they are text", Kind: "value"},
 		},
-		"regex":  {{Text: "true", Kind: "value"}},
-		"global": {{Text: "true", Kind: "value"}},
+		"regex": {{Text: "true", Kind: "value"}},
 	}
 )
 
@@ -65,33 +63,41 @@ func Complete(text string, cursor int, names []string, apps bool) *suggest.Compl
 		c.Start = suggest.Units(text[:start+at])
 		return line[at:]
 	}
-	p, _, _ := Cut(line)
+	if strings.HasPrefix(strings.TrimSpace(line), "#") {
+		return nil
+	}
+	p, ok, _ := Cut(line)
+	lead := len(line) - len(strings.TrimLeft(line, " \t"))
 	switch {
-	case p.HasOpts && p.Head.To == p.Opts.To: // the brackets are open
-		at := max(p.Opts.From, strings.LastIndexByte(line, ';')+1)
-		if k, _, ok := strings.Cut(line[at:], "="); ok {
-			c.Add(optValues[strings.ToLower(strings.TrimSpace(k))], from(at+len(k)+1))
-			return c.Trim()
-		}
-		typed := from(at)
-		for _, it := range optItems {
-			if (it.Text != "app=" || apps) && (it.Text == "app=" || !strings.Contains(strings.ToLower(line[:at]), it.Text)) {
-				c.Add([]suggest.Item{it}, typed)
-			}
-		}
-		return c.Trim()
-	case p.Verb == content.Replace && p.Colon && !p.HasTo:
-		if i := strings.LastIndexByte(line, ';'); i >= p.Word.To {
+	case p.Comment.To > 0:
+		return nil
+	case p.Verb != "" && p.Colon:
+		if i := strings.LastIndexByte(line, ';'); p.Verb == content.Replace && !p.HasTo && i >= p.Word.To {
 			c.Add(toItems, from(i+1))
 			return c.Trim()
 		}
 		return nil
-	case p.Verb != "" && p.Colon:
+	case ok && p.Not && strings.Contains(line, ";"):
 		return nil
-	}
-	// Behind a site.
-	if i := strings.LastIndexByte(line, ';'); i >= p.Head.To && !p.Not && !strings.HasPrefix(strings.TrimSpace(line), "#") {
-		c.Add(verbItems, from(i+1))
+	case p.Verb != "" && (len(p.Params) == 0 || p.Params[len(p.Params)-1].Key.From < p.Word.From):
+		c.Add(verbItems, from(p.Word.From+1))
+		return c.Trim()
+	case p.Verb != "":
+		return nil
+	case len(p.Params) > 0:
+		o := p.Params[len(p.Params)-1]
+		if o.Colon {
+			c.Add(optValues[o.Name], from(o.Key.To))
+			return c.Trim()
+		}
+		typed := from(o.Key.From + 1)
+		for _, it := range optItems {
+			name := strings.TrimSuffix(it.Text, ":")
+			if name == "app" && apps || name != "app" && !slices.ContainsFunc(p.Params, func(o Param) bool { return o.Name == name }) {
+				c.Add([]suggest.Item{it}, typed)
+			}
+		}
+		c.Add(verbItems, typed)
 		return c.Trim()
 	}
 	r := suggest.Rule{Names: names, Start: Start}
@@ -99,10 +105,10 @@ func Complete(text string, cursor int, names []string, apps bool) *suggest.Compl
 		r.Start = slices.DeleteFunc(slices.Clone(Start), func(it suggest.Item) bool {
 			return it.Text == "!" || strings.HasPrefix(it.Text, "site")
 		})
-		if p.global(line) {
-			return nil
+		if !p.Not {
+			r.Start = append(r.Start, word("mode:global;", "for every site that other lines open"))
 		}
-		r.Base = p.Head.To - (len(line) - len(strings.TrimLeft(line, " \t")))
+		r.Base = p.Head.To - lead
 	}
 	return r.Complete(text, cursor)
 }
