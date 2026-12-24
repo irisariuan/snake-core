@@ -240,6 +240,17 @@ func setsMITM(was, now *config.Config) bool {
 	})
 }
 
+// holdRedirects has the list of a policy wait in which a computer that manages
+// this one leads a site elsewhere (config.Policy.NewRedirects).
+func holdRedirects(was, now *config.Config) {
+	for i := range now.Policies {
+		p := &now.Policies[i]
+		if len(p.MITM) > 0 && p.NewRedirects(policyBefore(was, *p).Domains) {
+			p.MITMHeld = true
+		}
+	}
+}
+
 // policyBefore is what a policy was in the settings before; empty: it is new.
 // An id is used again once its policy is gone. An app may give a policy its
 // first uid, or leave it out: then the name says whether it is the same.

@@ -1124,6 +1124,11 @@ func TestFollowedPolicyKeepsItsMITM(t *testing.T) {
 	if p := free(0, func(p *follow.Policy) { p.Name, p.Domains = "Bank", []string{"bank.example"} }); len(p.MITM) != 1 || !p.MITMHeld {
 		t.Errorf("another: %+v", p)
 	}
+	if p := free(0, func(p *follow.Policy) {
+		p.Name, p.Domains = "Bank", append(slices.Clone(p.Domains), "redirect:bank.example;to:evil.example")
+	}); !p.MITMHeld {
+		t.Errorf("leads a site elsewhere: %+v", p)
+	}
 	if p := free(3, func(p *follow.Policy) { p.Name, p.Domains = "Bank", nil }); !p.MITMHeld {
 		t.Errorf("without rules: %+v", p)
 	}

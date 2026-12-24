@@ -1171,7 +1171,7 @@ func (e *Engine) tcp(app config.App, chain []string, shared bool, dst netip.Addr
 	in, out = &watched{Conn: in, onRead: w.asked}, watch(out)
 	if e.intercepts(app, e.opener(r.v), dst) {
 		var done bool
-		if in, out, done = e.intercept(app, e.opener(r.v), known, dst, in, out, seq, func(ctx context.Context) (net.Conn, error) {
+		if in, out, done = e.intercept(f, r, known, dst, in, out, seq, func(ctx context.Context) (net.Conn, error) {
 			c, via, straight, err := e.dial(ctx, r, "tcp", to)
 			e.change(seq, func(r *Record) { r.Via, r.Straight = via, straight })
 			if err != nil {

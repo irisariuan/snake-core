@@ -56,20 +56,41 @@ func (e *Engine) hidesName(h sni.Hello, known []string, dst netip.AddrPort) bool
 }
 
 // intercept offers a connection to the proxy. done: it is over. Otherwise
-// what it returns is to be joined.
-func (e *Engine) intercept(app config.App, policy int, known []string, dst netip.AddrPort, in, out net.Conn, seq uint64, redial func(context.Context) (net.Conn, error)) (_, _ net.Conn, done bool) {
+// what it returns is to be joined. f and r are how it was opened.
+func (e *Engine) intercept(f decide.Flow, r route, known []string, dst netip.AddrPort, in, out net.Conn, seq uint64, redial func(context.Context) (net.Conn, error)) (_, _ net.Conn, done bool) {
+	app, policy := f.App, e.opener(r.v)
 	h, whole, in := sni.TCPHello(in)
 	if !whole || e.hidesName(h, known, dst) || !e.mitm.Wants(app, policy, h.ServerName) {
 		return in, out, false
 	}
-	up, done, err := e.mitm.Intercept(mitm.Request{App: app, Policy: policy, Name: h.ServerName, ALPN: h.ALPN, Client: in, Up: out, Redial: redial,
-		Ask: e.askFor(app, h.ServerName), Began: func() { e.change(seq, func(r *Record) { r.Intercepted = true }) }})
+	req := mitm.Request{App: app, Policy: policy, Name: h.ServerName, ALPN: h.ALPN, Client: in, Up: out, Redial: redial,
+		Ask: e.askFor(app, h.ServerName), Began: func() { e.change(seq, func(r *Record) { r.Intercepted = true }) }}
+	if r.v.Redirect != "" {
+		req.To, req.AskTo = e.ledSite(f, r.v, h.ServerName)
+	}
+	up, done, err := e.mitm.Intercept(req)
 	if err != nil {
 		e.change(seq, func(r *Record) { r.Error = err.Error() }) // before the program sees the end
 		in.Close()
 		return nil, nil, true
 	}
 	return in, up, done
+}
+
+// ledSite is where the redirect: rule that v names leads the site that a
+// connection says it is for, and how to ask about it: as the rule's policy
+// asks. "": the rule is not about that site, but about another one at the
+// address, which would be taken for it.
+func (e *Engine) ledSite(f decide.Flow, v decide.Verdict, name string) (string, mitm.Ask) {
+	f.Names = []string{name}
+	if now := e.planOr(f, false).v; now.Policy != v.Policy || now.Redirect != v.Redirect {
+		return "", nil
+	}
+	server := e.resolverFor(f)
+	return v.Redirect, func(ctx context.Context, network string, q []byte) []byte {
+		resp, _ := e.answerIn(ctx, time.Now(), f.App, server, network, q, &f, 2)
+		return resp
+	}
 }
 
 // refusesQUIC reports whether a flow is QUIC to a site that is intercepted:

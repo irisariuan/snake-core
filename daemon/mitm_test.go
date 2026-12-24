@@ -232,6 +232,20 @@ func TestPolicyMITM(t *testing.T) {
 	if code := put(true, func(c *config.Config) { c.Policies[0].MITMHeld = true }); code != http.StatusForbidden {
 		t.Errorf("let go from afar: %d", code)
 	}
+	// Where a rule leads a site is another matter: the list waits.
+	lead := func(line string) func(*config.Config) {
+		return func(c *config.Config) { c.Policies[0].Domains = append(c.Policies[0].Domains, line) }
+	}
+	if code := put(false, lead("redirect:a.test;to:b.test")); code != http.StatusOK || d.Config().Policies[0].MITMHeld {
+		t.Errorf("led here: %d %+v", code, d.Config())
+	}
+	if code := put(true, lead("c.test")); code != http.StatusOK || d.Config().Policies[0].MITMHeld {
+		t.Errorf("no redirect: %d %+v", code, d.Config())
+	}
+	if code := put(true, lead("Redirect:a2.test;to:evil.test")); code != http.StatusOK || !d.Config().Policies[0].MITMHeld || len(d.Config().Policies[0].MITM) != 1 {
+		t.Errorf("led from afar: %d %+v", code, d.Config())
+	}
+	put(false, func(c *config.Config) { c.Policies[0].Domains, c.Policies[0].MITMHeld = nil, false })
 	// Nor does a list start to count because its policy looks like another.
 	for _, edit := range []func(*config.Config){
 		func(c *config.Config) { c.Policies[1].UID = "" },

@@ -191,6 +191,7 @@ type rig struct {
 	s   *site
 	ln  net.Listener
 	app config.App
+	to  string // where a redirect: rule of policy 1 leads
 }
 
 func newRig(t *testing.T, s *site, c config.MITM) *rig {
@@ -228,9 +229,13 @@ func (r *rig) carry(c net.Conn) {
 	if err != nil || !whole {
 		return
 	}
-	if r.Wants(r.app, 0, h.ServerName) {
+	policy := 0
+	if r.to != "" {
+		policy = 1
+	}
+	if r.Wants(r.app, policy, h.ServerName) {
 		var done bool
-		if up, done, err = r.Intercept(Request{App: r.app, Name: h.ServerName, ALPN: h.ALPN, Client: in, Up: up, Redial: dial}); done || err != nil {
+		if up, done, err = r.Intercept(Request{App: r.app, Policy: policy, To: r.to, Name: h.ServerName, ALPN: h.ALPN, Client: in, Up: up, Redial: dial}); done || err != nil {
 			return
 		}
 	}
