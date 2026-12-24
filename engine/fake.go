@@ -46,23 +46,26 @@ func (e *Engine) fakes(app config.App, policy int, name string) (some, all bool)
 // standFor is resp, the answer to the lookup q that rec tells of, or one that
 // leads to the proxy, when nobody knows the name and it answers for it.
 func (e *Engine) standFor(app config.App, q, resp []byte, rec Record) []byte {
-	life := failedLife
-	if resp != nil {
-		unknown, failed := unknownName(resp)
-		if !unknown && !failed {
-			return resp
-		}
-		if unknown {
-			life = ledLife
-		}
+	unknown, failed := unknownName(resp)
+	if !unknown && !failed {
+		return resp
+	}
+	life := ledLife
+	if failed {
+		life = failedLife
+	}
+	var p dnsmessage.Parser
+	if h, err := p.Start(resp); err != nil || h.RCode != dnsmessage.RCodeNameError {
+		// The name may well exist, or has addresses of another kind: only
+		// where the site is not needed at all.
+		unknown = false
 	}
 	if rec.Name == "" || rec.Via == "block" || rec.Verdict.Blocked || rec.Verdict.Action == config.ActionBlock {
 		return resp
 	}
-	if some, _ := e.fakes(app, e.opener(rec.Verdict), rec.Name); !some {
+	if some, all := e.fakes(app, e.opener(rec.Verdict), rec.Name); !some || !unknown && !all {
 		return resp
 	}
-	var p dnsmessage.Parser
 	h, err := p.Start(q)
 	if err != nil {
 		return resp

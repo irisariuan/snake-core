@@ -98,6 +98,7 @@ type Exchange struct {
 	gen     uint64 // Hub.publish
 	path    string // the request's path, as it was asked for
 	target  url.URL
+	sized   bool // the request said how long its body is
 	faked   bool // the answer is a rule's own
 
 	mu   sync.Mutex
@@ -217,6 +218,7 @@ func (x *Exchange) Request(req *http.Request, host string) (blocked bool) {
 	}
 	x.mu.Unlock()
 	x.target = *req.URL
+	x.sized = req.ContentLength >= 0
 	blocked = content.EditURL(x.pick(host, content.Upload, content.URL), req.URL, host, x.hit) ||
 		content.EditHeaders(x.pick(host, content.Upload, content.Headers), req.Header, x.hit)
 	x.mu.Lock()
@@ -268,7 +270,7 @@ func (x *Exchange) Request(req *http.Request, host string) (blocked bool) {
 // ErrBlocked: a rule blocks the request's body. The answer goes through
 // Response as one of the site does.
 func (x *Exchange) Fake(req *http.Request, host string) (*http.Response, error) {
-	r, err := content.FakeFor(x.o.Rules, req, host, x.path)
+	r, err := content.FakeFor(x.o.Rules, req, host, x.path, x.sized)
 	if r == nil || err != nil {
 		return nil, err
 	}
@@ -278,7 +280,7 @@ func (x *Exchange) Fake(req *http.Request, host string) (*http.Response, error) 
 	x.ev.Faked = true
 	x.mu.Unlock()
 	x.publish()
-	if req.Body != nil {
+	if req.Body != nil && x.sized { // else it may go on until it is answered
 		// The rest is read as the site would, above all for the viewer.
 		_, err := io.Copy(io.Discard, io.LimitReader(req.Body, content.ScanLimit))
 		_ = req.Body.Close()

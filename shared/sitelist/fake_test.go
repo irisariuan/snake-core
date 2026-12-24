@@ -90,7 +90,7 @@ func TestFakeForm(t *testing.T) {
 	for _, f := range []Fake{
 		{}, {Site: "a.test;body:x"}, {Site: "a.test # x"}, {Site: "a.test\nb.test"}, {Site: "a.test", Text: "a;body:b"}, {Site: "a.test", Text: " a"}, {Site: "a.test", Text: "a\nb"},
 		{Site: "a.test", Headers: []Header{{"A: b", "c"}}}, {Site: "a.test", Headers: []Header{{"A", "b\r\nC: d"}}}, {Site: "a.test", Status: 204, Body: "x"}, {Site: "a.test", Type: "a\nb"},
-		{Site: "a.test", Body: "a\x00b\n", Binary: true}, {Site: "x]:a.test"}, {Site: "a.test", Apps: []string{""}},
+		{Site: "a.test", Body: "a\x00b\n", Binary: true}, {Site: "a.test", Body: "a\u00a0"}, {Site: "x]:a.test"}, {Site: "a.test", Apps: []string{""}},
 	} {
 		if line, err := f.Line(); err == nil {
 			t.Errorf("%+v was written: %q", f, line)

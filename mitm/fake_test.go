@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -82,11 +83,97 @@ func TestFakeSome(t *testing.T) {
 			t.Errorf("%s: after %v", proto, d)
 		}
 		get("GET", "/vars/%3Cb%3E'?q='<script>", "", "<a href='https://site.test/vars/%3Cb%3E%27?q=%27%3Cscript%3E'>GET site.test /vars/%3Cb%3E%27 q=%27%3Cscript%3E</a>")
+		get("GET", "/vars?a&apos;", "", "<a href='https://site.test/vars?a&amp;apos;'>GET site.test /vars a&amp;apos;</a>")
 		get("GET", "/both", "", blockedText)
 		get("GET", "/euro", "", "1 EUR") // the answer is as written
 		get("GET", "/apis", "", "site GET /apis ")
-		if n := hub.Counters().Faked; n != 7 {
+		if n := hub.Counters().Faked; n != 8 {
 			t.Errorf("%s: %d counted", proto, n)
+		}
+	}
+}
+
+// A request whose body goes on until it is answered is not waited for.
+func TestFakeOpenBody(t *testing.T) {
+	c := relayFixture(t, "h2", nil, nil, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, "site") }),
+		"fake:site.test/q;text:zzz;body:x", "fake:site.test/a;body:made up")
+	for path, want := range map[string]string{"/q": "site", "/a": "made up"} {
+		pr, pw := io.Pipe()
+		go func() { _, _ = io.WriteString(pw, "{}\n") }()
+		req, _ := http.NewRequest("POST", "https://site.test"+path, pr)
+		req.Header.Set("Content-Type", "application/x-ndjson")
+		resp, err := c.Do(req)
+		if err != nil {
+			t.Errorf("%s: %v", path, err)
+			continue
+		}
+		if b, _ := io.ReadAll(resp.Body); string(b) != want {
+			t.Errorf("%s: %q", path, b)
+		}
+		_ = resp.Body.Close()
+		_ = pw.Close()
+	}
+}
+
+// One failed handshake does not keep the site away for long.
+func TestFakeSiteBack(t *testing.T) {
+	r, c := rulesRig(t, []string{"h2", "http/1.1"}, config.MITM{}, func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, "site") })
+	now := time.Now()
+	var add atomic.Int64
+	r.now = func() time.Time { return now.Add(time.Duration(add.Load())) }
+	if err := r.Configure(config.MITM{On: true, SiteRules: []string{"fake:example.com/api;body:made up"}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	r.letPass(keyOf(r.app, "example.com"), pass{app: r.app, site: true, brief: true}, fakeSiteFor)
+	if resp, _ := ask(t, c, "GET", "https://example.com/", ""); resp.StatusCode != 502 {
+		t.Errorf("%d", resp.StatusCode)
+	}
+	if _, b := ask(t, c, "GET", "https://example.com/api", ""); b != "made up" {
+		t.Errorf("%q", b)
+	}
+	add.Store(int64(fakeSiteFor))
+	c.CloseIdleConnections()
+	if _, b := ask(t, c, "GET", "https://example.com/", ""); b != "site" {
+		t.Errorf("%q", b)
+	}
+	// Noted before there was a line, it is tried at once.
+	r.letPass(keyOf(r.app, "example.com"), pass{app: r.app, site: true}, badSiteFor)
+	c.CloseIdleConnections()
+	if _, b := ask(t, c, "GET", "https://example.com/", ""); b != "site" {
+		t.Errorf("%q", b)
+	}
+}
+
+// A site that wants a certificate of the app is left to the app, unless it is
+// not needed at all.
+func TestFakeClientCert(t *testing.T) {
+	s := newSite(t, func(c *tls.Config) { c.ClientAuth = tls.RequestClientCert })
+	r := newRig(t, s, config.MITM{SiteRules: []string{"fake:secret.example/api"}})
+	for range 2 {
+		r.want(t, s.roots, false)
+	}
+	if err := r.Configure(config.MITM{On: true, SiteRules: []string{"fake:secret.example;body:all"}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, b := ask(t, through(t, r, r.ln.Addr().String(), true), "GET", "https://secret.example/", ""); b != "all" {
+		t.Errorf("%q", b)
+	}
+}
+
+// Connections without a site end with the lines, and when Snake is paused.
+func TestFakesEnd(t *testing.T) {
+	r := newRig(t, newSite(t, nil), config.MITM{SiteRules: []string{"fake:all.example;body:all"}})
+	for _, h2 := range []bool{true, false} {
+		c := alone(t, r, h2)
+		for _, end := range []func(){r.EndFakes, func() { _ = r.Configure(config.MITM{On: true, SiteRules: []string{"all.example"}}, nil) }} {
+			if _, b := ask(t, c, "GET", "https://all.example/", ""); b != "all" {
+				t.Errorf("%q", b)
+			}
+			r.wait(t, "open", func(s Status) bool { return s.Active == 1 })
+			end()
+			r.wait(t, "ended", func(s Status) bool { return s.Active == 0 })
+			c.CloseIdleConnections()
+			_ = r.Configure(config.MITM{On: true, SiteRules: []string{"fake:all.example;body:all"}}, nil)
 		}
 	}
 }

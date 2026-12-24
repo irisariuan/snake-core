@@ -64,7 +64,7 @@ func staysIn(t *testing.T, r *rig) {
 
 // A site that does not exist.
 func TestFakeGone(t *testing.T) {
-	r, m := fakeRig(t, "fake:gone.example/api;body:made up", "fake:failed.example;body:all", "other.example")
+	r, m := fakeRig(t, "fake:gone.example/api;body:made up", "fake:failed.example;body:all", "other.example", "fake:nodata.example/x")
 	for _, n := range []string{"gone.example", "failed.example"} {
 		if a := r.lookup(t, n); len(a) != 1 || a[0] != "198.19.0.1" {
 			t.Fatalf("%s: %v", n, a)
@@ -75,6 +75,16 @@ func TestFakeGone(t *testing.T) {
 		var msg dnsmessage.Message
 		if err := msg.Unpack(b); err != nil || msg.RCode != dnsmessage.RCodeSuccess || len(msg.Answers) != 0 {
 			t.Errorf("%v: %+v %v", typ, msg, err)
+		}
+	}
+	// A name that exists is left alone where the site is needed too.
+	if a, err := r.tnet.LookupContextHost(context.Background(), "nodata.example"); err == nil {
+		t.Errorf("nodata.example: %v", a)
+	}
+	// Snake's own questions get the true answer.
+	if b, _ := r.e.AskOwn(context.Background(), netip.MustParseAddrPort("8.8.8.8:53"), "udp", query(t, "gone.example", dnsmessage.TypeA)); b != nil {
+		if unknown, _ := unknownName(b); !unknown {
+			t.Error("Snake's own lookup got the made-up answer")
 		}
 	}
 	staysIn(t, r)
@@ -217,5 +227,26 @@ func TestOldBrowserRule(t *testing.T) {
 	}
 	if rec := last(t, r.e, since, "198.51.100.1:80"); rec.Via != "block" {
 		t.Errorf("record %+v", rec)
+	}
+}
+
+// A tunnel that is still starting is not waited for where the site is not
+// needed.
+func TestFakeWholeWhileTunnelStarts(t *testing.T) {
+	r, _ := fakeRig(t, "fake:video.example;body:all")
+	r.e.HoldTimeout = 30 * time.Second
+	r.e.SetTunnels(nil)
+	r.e.SetWaiting(map[string]time.Time{"tokyo": {}})
+	staysIn(t, r)
+	start := time.Now()
+	addr, _, _ := net.SplitHostPort(secure)
+	r.e.names.add(netip.MustParseAddr(addr), []string{"video.example"}, time.Hour)
+	for _, a := range append(r.lookup(t, "video.example"), addr) {
+		if _, b, err := r.page(t, "https://video.example/", a); err != nil || b != "all" {
+			t.Errorf("%s: %q %v", a, b, err)
+		}
+	}
+	if d := time.Since(start); d > 5*time.Second {
+		t.Errorf("after %v", d)
 	}
 }
