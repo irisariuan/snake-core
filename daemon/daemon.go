@@ -173,6 +173,7 @@ func StartLog(path string, sys platform.System, log *Log) (*Daemon, error) {
 	d := &Daemon{path: path, sys: sys, log: log, logf: logf, eng: engine.New(sys), tunnels: map[string]running{}, errs: map[string]string{},
 		home: HomeStatus{State: HomeOff, Policies: []router.Policy{}}, homeKick: make(chan struct{}, 1), healthKick: make(chan struct{}, 1), cfgID: rand.Text(),
 		asn: asnLists{dir: asnDir(path), kick: make(chan struct{}, 1)}}
+	clearBodies(path)
 	d.mitm = newMITM(path)
 	d.eng.SetMITM(d.mitm)
 	d.sessions = keepSessions(path, d.eng.Sessions(), logf)
@@ -243,6 +244,9 @@ func (d *Daemon) Close() {
 	d.stopServing()
 	d.sys.Close()
 	d.cap.Close()
+	d.mitm.Hub.Stop()
+	d.mitm.Hub.Flush(2 * time.Second)
+	clearBodies(d.path)
 	if d.sessions != nil {
 		d.sessions.close()
 	}
@@ -844,10 +848,11 @@ type TunnelStatus struct {
 // PolicyWay.Problem, "mitm_rules" config.MITM.SiteRules and the mode
 // "intercept" of POST /v1/rules/check, "mitm_activity" engine.Record.Conn and
 // quiet=1 of /v1/mitm/live, "policy_mitm" config.Policy.MITM,
+// "keep_bodies" config.MITM.KeepBodies and /v1/mitm/live/{id}/body,
 // "mitm_move" POST /v1/mitm/move, "mitm_ech" config.MITM.ECHAsSent,
 // "open_ech" config.MITM.OpenECH, "fake" the fake: lines and
 // POST /v1/mitm/fake, "mitm_edit" the lines of sitelist/edit.go.
-var features = []string{"country", "selection", "dns_protocol", "own_dns", "sniff_sni", "drop_mode", "webrtc", "mitm", "all_private", "missing", "follow_router", "follow_own", "path", "problems", "mitm_rules", "mitm_activity", "policy_mitm", "mitm_move", "mitm_ech", "open_ech", "fake", "mitm_edit"}
+var features = []string{"country", "selection", "dns_protocol", "own_dns", "sniff_sni", "drop_mode", "webrtc", "mitm", "all_private", "missing", "follow_router", "follow_own", "path", "problems", "mitm_rules", "mitm_activity", "policy_mitm", "mitm_move", "mitm_ech", "open_ech", "fake", "mitm_edit", "keep_bodies"}
 
 // Status is the daemon's state.
 type Status struct {

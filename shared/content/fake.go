@@ -147,7 +147,7 @@ func (r *Rule) matches(b []byte) bool { return len(b) > 0 && len(r.all(b)) > 0 }
 // peekBody returns the start of a request's body, decompressed, if it is text.
 // The request keeps all of it.
 func peekBody(req *http.Request, sized bool) ([]byte, error) {
-	if req.Body == nil || req.Body == http.NoBody || !textLike(req.Header.Get("Content-Type")) {
+	if req.Body == nil || req.Body == http.NoBody || !TextLike(req.Header.Get("Content-Type")) {
 		return nil, nil
 	}
 	var b []byte

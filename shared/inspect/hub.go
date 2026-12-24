@@ -1,10 +1,14 @@
 package inspect
 
 import (
+	"bytes"
+	"io"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/irisariuan/snake-core/shared/content"
 )
@@ -44,7 +48,10 @@ type Hub struct {
 	KeepAll bool
 
 	room     content.Room
-	pictures int // Pictures
+	pictures int            // Pictures
+	store    *content.Store // Files
+	start    int            // Files
+	most     atomic.Int64   // KeepUpTo
 
 	id                                         atomic.Uint64
 	recorded, blocked, replaced, routed, faked atomic.Uint64
@@ -71,12 +78,25 @@ func (h *Hub) Pictures(most int) {
 	h.room.Open(most, roomFor*most)
 }
 
-var start = time.Now()
+// Files has the hub keep large bodies in a store, of which Event gives up to
+// start bytes. It is called before the first use.
+func (h *Hub) Files(s *content.Store, start int) { h.store, h.start = s, start }
+
+// KeepUpTo is how much of one body is kept while contents are: up to most
+// bytes, all of it (below 0), or the start of a text and small pictures (0).
+// A large body is there a moment after its exchange has ended.
+// It holds for the requests that begin from now on, and needs Files.
+func (h *Hub) KeepUpTo(most int64) { h.most.Store(most) }
+
+// Most is what KeepUpTo set.
+func (h *Hub) Most() int64 { return h.most.Load() }
+
+var began = time.Now()
 
 // now is a clock that nobody sets, in ns. It begins at a day, so that 0 is
 // long ago. It may stand still while the computer sleeps, which makes the
 // times of this package ones that it is awake.
-func now() int64 { return int64(24*time.Hour + time.Since(start)) }
+func now() int64 { return int64(24*time.Hour + time.Since(began)) }
 
 func since(t int64) time.Duration { return time.Duration(now() - t) }
 
@@ -120,18 +140,22 @@ func (h *Hub) Viewers() int { return int(h.viewers.Load()) }
 
 // Content reports whether headers and bodies are kept.
 func (h *Hub) Content() bool {
-	on, _ := h.content()
+	on, _, _ := h.content()
 	return on
 }
 
-// content is Content, and what publish takes with an event that began now.
-func (h *Hub) content() (on bool, gen uint64) {
+// content is Content, and what publish and the store take with an event that
+// began now.
+func (h *Hub) content() (on bool, gen, turn uint64) {
 	if h == nil {
-		return false, 0
+		return false, 0, 0
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	return h.keep, h.gen
+	if h.keep && h.store != nil {
+		turn = h.store.Turn()
+	}
+	return h.keep, h.gen, turn
 }
 
 // SetContent has headers and bodies kept or not. Off also drops what was
@@ -157,6 +181,22 @@ func (h *Hub) setContent(on bool) {
 	h.gen++
 	for i := range h.ring {
 		h.scrub(&h.ring[i])
+	}
+	h.clear()
+}
+
+// clear drops the files, also of bodies that are still coming. h.mu is held.
+func (h *Hub) clear() {
+	if h.store != nil {
+		h.store.Clear()
+	}
+}
+
+// Flush waits up to most until the store has written and deleted what it was
+// told to by now.
+func (h *Hub) Flush(most time.Duration) {
+	if h.store != nil {
+		h.store.Wait(most)
 	}
 }
 
@@ -186,6 +226,11 @@ func (e *Event) size() int {
 	for _, l := range e.RespHeaders {
 		n += len(l)
 	}
+	for _, w := range []*Whole{e.ReqWhole, e.RespWhole} {
+		if w != nil {
+			n += w.memory
+		}
+	}
 	return n
 }
 
@@ -195,6 +240,11 @@ func (e *Event) imageSize() int { return len(e.ReqImage) + len(e.RespImage) }
 func (h *Hub) scrub(e *Event) {
 	h.size -= e.size()
 	h.kept -= e.imageSize()
+	for _, w := range []*Whole{e.ReqWhole, e.RespWhole} {
+		if w != nil {
+			w.kept.Remove()
+		}
+	}
 	e.light()
 	e.HasContent = false
 }
@@ -202,6 +252,7 @@ func (h *Hub) scrub(e *Event) {
 func (e *Event) light() {
 	e.ReqHeaders, e.RespHeaders, e.ReqBody, e.RespBody = nil, nil, "", ""
 	e.ReqImage, e.RespImage = nil, nil
+	e.ReqWhole, e.RespWhole = nil, nil
 }
 
 // publish keeps an event, in place of its earlier state, and tells the
@@ -220,6 +271,7 @@ func (h *Hub) publish(ev Event, again bool, gen uint64) {
 	}
 	if i >= 0 {
 		ev.ReqImage, ev.RespImage = h.ring[i].ReqImage, h.ring[i].RespImage
+		ev.ReqWhole, ev.RespWhole = h.ring[i].ReqWhole, h.ring[i].RespWhole
 	}
 	if !h.keep || gen != h.gen {
 		ev.light()
@@ -242,10 +294,15 @@ func (h *Hub) publish(ev Event, again bool, gen uint64) {
 		}
 		h.ring = slices.Delete(h.ring, 0, n)
 	}
+	h.shrink()
+	h.wake()
+}
+
+// shrink drops the oldest contents while they are too many. h.mu is held.
+func (h *Hub) shrink() {
 	for i := 0; h.size > contentMax && i < len(h.ring); i++ {
 		h.scrub(&h.ring[i])
 	}
-	h.wake()
 }
 
 // wake tells the viewers. h.mu is held.
@@ -287,11 +344,35 @@ func (h *Hub) picture(id, gen uint64, b []byte, sent bool) {
 	h.wake()
 }
 
+// whole adds a body in the store to an event, as picture does. It is deleted
+// if the event is gone.
+func (h *Hub) whole(id, gen uint64, w *Whole, sent bool) {
+	w.memory = w.kept.Memory()
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	i := slices.IndexFunc(h.ring, func(e Event) bool { return e.ID == id })
+	if i < 0 || !h.keep || gen != h.gen || !h.ring[i].HasContent {
+		w.kept.Remove()
+		return
+	}
+	h.seq++
+	h.ring[i].Seq = h.seq
+	if sent {
+		h.ring[i].ReqWhole = w
+	} else {
+		h.ring[i].RespWhole = w
+	}
+	h.size += w.memory
+	h.shrink()
+	h.wake()
+}
+
 // Remote keeps an event that another machine intercepted. That one has to be
 // told too when contents are switched off (its own SetContent).
 func (h *Hub) Remote(ev Event) {
 	ev.ID |= remoteIDs
-	_, gen := h.content()
+	ev.ReqWhole, ev.RespWhole = nil, nil // Body cannot read them here
+	_, gen, _ := h.content()
 	h.publish(ev, false, gen)
 }
 
@@ -410,6 +491,17 @@ func (h *Hub) since(seq uint64) Live {
 
 // Event returns one event with its content.
 func (h *Hub) Event(id uint64) (Event, bool) {
+	e, ok := h.event(id)
+	if e.ReqWhole != nil {
+		e.ReqBody, e.ReqImage, e.ReqCut = h.beginning(e.ReqWhole, e.ReqHeaders)
+	}
+	if e.RespWhole != nil {
+		e.RespBody, e.RespImage, e.RespCut = h.beginning(e.RespWhole, e.RespHeaders)
+	}
+	return e, ok
+}
+
+func (h *Hub) event(id uint64) (Event, bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	for _, e := range h.ring {
@@ -418,6 +510,73 @@ func (h *Hub) Event(id uint64) (Event, bool) {
 		}
 	}
 	return Event{}, false
+}
+
+// beginning is what Event gives of a body in the store: the start of a text, a
+// picture that is whole and not too large, and of others nothing.
+func (h *Hub) beginning(w *Whole, headers []string) (text string, picture []byte, cut bool) {
+	mt := contentType(headers)
+	isPicture := !content.TextLike(mt) && strings.HasPrefix(strings.ToLower(mt), "image/")
+	most := int64(h.start)
+	if isPicture {
+		most = int64(h.pictures)
+	}
+	if isPicture && (w.Cut || w.Size > most) || !isPicture && !content.TextLike(mt) {
+		return "", nil, false
+	}
+	b := make([]byte, min(w.Size, most))
+	if n, err := w.kept.ReadAt(b, 0); n < len(b) || err != nil && err != io.EOF {
+		return "", nil, false // it was deleted meanwhile
+	}
+	if isPicture {
+		return "", b, false
+	}
+	if cut = w.Cut || w.Size > most; cut { // not in the middle of a letter
+		for i := 1; i <= utf8.UTFMax && i <= len(b); i++ {
+			if utf8.RuneStart(b[len(b)-i]) {
+				if !utf8.FullRune(b[len(b)-i:]) {
+					b = b[:len(b)-i]
+				}
+				break
+			}
+		}
+	}
+	return string(b), nil, cut
+}
+
+func contentType(headers []string) string {
+	for _, l := range headers {
+		if name, v, _ := strings.Cut(l, ":"); strings.EqualFold(name, "content-type") {
+			return strings.TrimSpace(v)
+		}
+	}
+	return ""
+}
+
+// Body is what is kept of a body, all of it and without its encoding.
+type Body struct {
+	io.ReaderAt
+	Size int64
+	Cut  bool // it was longer
+}
+
+// Body returns the body of a request (sent), or of its answer. false: nothing
+// of it is kept.
+func (h *Hub) Body(id uint64, sent bool) (Body, bool) {
+	e, _ := h.event(id)
+	w, text, picture, cut := e.RespWhole, e.RespBody, e.RespImage, e.RespCut
+	if sent {
+		w, text, picture, cut = e.ReqWhole, e.ReqBody, e.ReqImage, e.ReqCut
+	}
+	switch {
+	case w != nil:
+		return Body{w.kept, w.Size, w.Cut}, true
+	case len(picture) > 0:
+		return Body{bytes.NewReader(picture), int64(len(picture)), false}, true
+	case text != "":
+		return Body{strings.NewReader(text), int64(len(text)), cut}, true
+	}
+	return Body{}, false
 }
 
 // Stop forgets the events and that a viewer asked. Viewers of Subscribe stay
@@ -433,4 +592,5 @@ func (h *Hub) Clear() {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.ring, h.size, h.kept = nil, 0, 0
+	h.clear()
 }
