@@ -314,3 +314,44 @@ func TestExtensionFailedNear(t *testing.T) {
 		}
 	}
 }
+
+// Nor does another site's tunnel win at a shared address over the kill switch
+// of the policy that asked.
+func TestExtensionFailedSharedTunnel(t *testing.T) {
+	for _, order := range [][]string{{"secret.example", "other.example"}, {"other.example", "secret.example"}} {
+		p := killing(asking("tokyo"))
+		p.Domains = []string{"!other.example", "extension:x"}
+		r := newRig(t, []config.Policy{p,
+			{ID: 2, Name: "other", Enabled: true, Tunnels: []string{"nyc"}, Domains: []string{"other.example"}}})
+		r.e.SetExtensions(fails)
+		for _, n := range order {
+			r.w.dns[n] = []string{"192.0.2.80"}
+			r.lookup(t, n)
+		}
+		wantGet(t, r, "192.0.2.80:8443", "tokyo")
+		breaks(r, "nyc")
+		wantGet(t, r, "192.0.2.80:8443", "tokyo")
+		if got, _ := r.hello(t, "192.0.2.80:443", "cloudflare-ech.com"); got != "tokyo:192.0.2.80:443" {
+			t.Errorf("%q", got)
+		}
+	}
+}
+
+// The calls of a page follow it into the tunnel that it really took.
+func TestExtensionFailedPageCall(t *testing.T) {
+	on := true
+	p := asking("tokyo")
+	p.Leak = config.Leak{WebRTC: &on}
+	r := newRig(t, []config.Policy{p})
+	r.e.SetExtensions(func(_ string, c extension.Connection) (extension.Verdict, error) {
+		if slices.Contains(c.Names, "video.example") {
+			return extension.Verdict{}, errors.New("broken")
+		}
+		return extension.Verdict{}, nil
+	})
+	r.lookup(t, "video.example")
+	wantGet(t, r, "203.0.113.10:443", "tokyo")
+	if via := r.say(t, "203.0.114.5:50000", stunRequest); via != "tokyo" {
+		t.Errorf("the call: %q", via)
+	}
+}
