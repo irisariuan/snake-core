@@ -14,8 +14,9 @@ import (
 	"testing"
 
 	"github.com/irisariuan/snake-core/config"
-	"github.com/irisariuan/snake-core/mitm"
 	"github.com/irisariuan/snake-core/shared/inspect"
+	mitm "github.com/irisariuan/snake-core/shared/intercept"
+	"github.com/irisariuan/snake-core/shared/sitelist"
 )
 
 func TestMITMCalls(t *testing.T) {
@@ -243,6 +244,35 @@ func TestPolicyMITM(t *testing.T) {
 	if code := put(true, func(c *config.Config) { c.Policies[0].MITMHeld = true }); code != http.StatusForbidden {
 		t.Errorf("let go from afar: %d", code)
 	}
+	// Where a rule leads a site is another matter: the list waits.
+	lead := func(line string) func(*config.Config) {
+		return func(c *config.Config) { c.Policies[0].Domains = append(c.Policies[0].Domains, line) }
+	}
+	if code := put(false, lead("redirect:a.test;to:b.test")); code != http.StatusOK || d.Config().Policies[0].MITMHeld {
+		t.Errorf("led here: %d %+v", code, d.Config())
+	}
+	if code := put(true, lead("c.test")); code != http.StatusOK || d.Config().Policies[0].MITMHeld {
+		t.Errorf("no redirect: %d %+v", code, d.Config())
+	}
+	if code := put(true, lead("Redirect:a2.test;to:evil.test")); code != http.StatusOK || !d.Config().Policies[0].MITMHeld || len(d.Config().Policies[0].MITM) != 1 {
+		t.Errorf("led from afar: %d %+v", code, d.Config())
+	}
+	clean := func(c *config.Config) {
+		c.Policies[0].Domains, c.Policies[0].Lists, c.RuleLists, c.Policies[0].MITMHeld = nil, nil, nil, false
+	}
+	put(false, clean)
+	list := func(lines ...string) func(*config.Config) {
+		return func(c *config.Config) {
+			c.RuleLists, c.Policies[0].Lists = []config.RuleList{{Name: "L", Domains: lines}}, []string{"L"}
+		}
+	}
+	if code := put(true, list("c.test")); code != http.StatusOK || d.Config().Policies[0].MITMHeld {
+		t.Errorf("a list without one: %d %+v", code, d.Config())
+	}
+	if code := put(true, list("c.test", "redirect:a.test;to:evil.test")); code != http.StatusOK || !d.Config().Policies[0].MITMHeld {
+		t.Errorf("led in a list: %d %+v", code, d.Config())
+	}
+	put(false, clean)
 	// Nor does a list start to count because its policy looks like another.
 	for _, edit := range []func(*config.Config){
 		func(c *config.Config) { c.Policies[1].UID = "" },
@@ -281,17 +311,22 @@ func TestPolicyMITM(t *testing.T) {
 	}
 }
 
-// An older app that manages this computer does not know the choice, and is
-// not told that it changed it.
-func TestOlderAppKeepsECHAsSent(t *testing.T) {
-	was, now := config.Default(), config.Default()
-	was.MITM.ECHAsSent = true
-	if keepMITM([]byte(`{"mode":"isolated"}`), was, now, true); setsMITM(was, now) {
-		t.Error("lost")
-	}
-	now.MITM.ECHAsSent = false
-	if keepMITM([]byte(`{"mitm":{"ech_as_sent":false}}`), was, now, true); !setsMITM(was, now) {
-		t.Error("a change passed as none")
+// An older app that manages this computer does not know the choices about
+// ECH, and is not told that it changed them.
+func TestOlderAppKeepsECH(t *testing.T) {
+	for key, choice := range map[string]func(*config.Config) *bool{
+		"ech_as_sent": func(c *config.Config) *bool { return &c.MITM.ECHAsSent },
+		"open_ech":    func(c *config.Config) *bool { return &c.MITM.OpenECH },
+	} {
+		was, now := config.Default(), config.Default()
+		*choice(was) = true
+		if keepMITM([]byte(`{"mode":"isolated"}`), was, now, true); setsMITM(was, now) {
+			t.Error(key, "lost")
+		}
+		*choice(now) = false
+		if keepMITM([]byte(`{"mitm":{"`+key+`":false}}`), was, now, true); !setsMITM(was, now) {
+			t.Error(key, "changed, passed as not")
+		}
 	}
 }
 
@@ -316,5 +351,38 @@ func TestMoveMITM(t *testing.T) {
 	}
 	if code, b := call("POST", "/v1/mitm/move", `{"name":"Rest"}`); code != http.StatusOK || !strings.Contains(b, `"policies":[]`) || len(d.Config().Policies) != 2 {
 		t.Errorf("again: %d %s", code, b)
+	}
+}
+
+// The apps' form of a fake: line.
+func TestFakeLine(t *testing.T) {
+	cfg := config.Default()
+	d, call := controlDaemon(t, cfg)
+	for in, want := range map[string]string{
+		`{"line":"fake[status=404]:a.test/x;body:no"}`:             `{"fake":{"site":"a.test/x","status":404,"body":"no"}}`,
+		`{"line":"drop:a.test"}`:                                   `{}`,
+		`{"line":"fake[status=9]:a.test"}`:                         `{}`,
+		`{"fake":{"site":"a.test/x","status":404,"body":"a\nb"}}`:  `{"line":"fake[status=404]:a.test/x;body:\"a\\nb\""}`,
+		`{"fake":{"site":"a.test","status":200,"apps":["pid:x"]}}`: `"error":`,
+		`{"fake":{"site":"","status":200}}`:                        `"error":`,
+		`{"fake":{"site":"a.test/x","status":302}}`:                `"warning":`,
+	} {
+		if code, b := call("POST", "/v1/mitm/fake", in); code != http.StatusOK || !strings.Contains(b, want) {
+			t.Errorf("%s: %d %s, want %s", in, code, b, want)
+		}
+	}
+	long := strings.Repeat("\u0001<", 30<<10) // six letters each in JSON
+	q, _ := json.Marshal(map[string]any{"fake": sitelist.Fake{Site: "a.test", Body: long, Comment: "why"}})
+	var said FakeLine
+	if _, b := call("POST", "/v1/mitm/fake", string(q)); json.Unmarshal([]byte(b), &said) != nil || said.Line != "fake:a.test;body:\""+long+"\" # why" {
+		t.Errorf("a long body: %.200s", b)
+	}
+	if !slices.Contains(d.Status().Features, "fake") {
+		t.Error("the apps are not told")
+	}
+	far := httptest.NewServer(controlled(d.Handler()))
+	defer far.Close()
+	if code, _ := callAt(t, http.DefaultClient, "POST", far.URL+"/v1/mitm/fake", `{"line":"fake:a.test"}`); code != http.StatusForbidden && code != http.StatusNotFound {
+		t.Errorf("from afar: %d", code)
 	}
 }

@@ -389,6 +389,12 @@ func fit(cfg *config.Config, states map[string]*followed, current bool) (*config
 		}
 		f.put(&out, saved, x, &next)
 	}
+	out.HoldRedirects(cfg, func(p config.Policy) config.Policy {
+		if i := slices.IndexFunc(cfg.Policies, func(w config.Policy) bool { return w.ID == p.ID }); i >= 0 {
+			return cfg.Policies[i]
+		}
+		return config.Policy{}
+	})
 	return &out, states
 }
 

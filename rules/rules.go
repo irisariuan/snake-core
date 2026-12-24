@@ -306,6 +306,13 @@ func Check(text string, o Options) Result {
 			sites = append(sites, t)
 			siteLine = append(siteLine, i)
 			note = dropNote(t)
+			at := 0
+			if config.IsAppSite(t) {
+				at, _ = config.AppSiteRule(t)
+			}
+			if match.BrowserRedirect(t[at:]) {
+				note = match.BrowserGone
+			}
 			if !isRegex(t) && (strings.Contains(t, "://") || strings.Contains(match.StripComment(t), "/") && !match.IsRoute(t)) {
 				if p, err := match.Parse(t); err == nil && !p.Negate && p.Kind == match.Suffix {
 					ln.Warning = "only the site's name counts: " + p.Value

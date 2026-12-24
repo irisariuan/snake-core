@@ -1,5 +1,5 @@
 // Package inspect applies the content rules (config.MITM.Rules) to the HTTP
-// messages of intercepted connections (package mitm) and keeps the traffic
+// messages of intercepted connections (package intercept) and keeps the traffic
 // for the live viewer. The matching, the editing and the viewer are those of
 // packages shared/content and shared/inspect, which the router uses too.
 package inspect
@@ -7,7 +7,7 @@ package inspect
 import (
 	"slices"
 
-	"github.com/irisariuan/snake-core/config"
+	"github.com/irisariuan/snake-core/shared/config"
 	"github.com/irisariuan/snake-core/shared/content"
 	"github.com/irisariuan/snake-core/shared/sitelist"
 )
@@ -70,6 +70,15 @@ func (s *Set) For(app config.App, site string) *Set {
 		return nil
 	}
 	return out
+}
+
+// Fakes reports whether some requests to a site, of those the set is For, and
+// whether all are answered without it.
+func (s *Set) Fakes(site string) (some, all bool) {
+	if s == nil {
+		return false, false
+	}
+	return content.Fakes(s.Rules, site)
 }
 
 // otherSet keeps the rules of two sets apart by their Index.

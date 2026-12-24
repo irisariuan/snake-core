@@ -1,0 +1,234 @@
+package intercept
+
+import (
+	"bufio"
+	"crypto/tls"
+	"errors"
+	"io"
+	"net/http"
+	"os"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/irisariuan/snake-core/shared/config"
+)
+
+// Where one person says it all, a site need not be on the policy's own list.
+func TestLedFromTheListForAll(t *testing.T) {
+	r, c := rulesRig(t, []string{"h2"}, config.MITM{Domains: []string{"old.test"}}, func(w http.ResponseWriter, req *http.Request) {
+		io.WriteString(w, req.Host)
+	})
+	r.to = "example.com"
+	if res, err := c.Get("https://old.test/"); err == nil {
+		res.Body.Close()
+		t.Fatal("led without the policy's own list")
+	}
+	r.Forget()
+	r.LeadAll = true
+	res, err := c.Get("https://old.test/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	if b, _ := io.ReadAll(res.Body); string(b) != "example.com" {
+		t.Fatalf("%q", b)
+	}
+}
+
+// A redirect: rule leads old.test to a site that is only example.com.
+func TestLedSite(t *testing.T) {
+	for _, protos := range [][]string{{"h2", "http/1.1"}, {"http/1.1"}} {
+		var got http.Request
+		r, c := rulesRig(t, protos, config.MITM{}, func(w http.ResponseWriter, req *http.Request) {
+			got = *req
+			h := w.Header()
+			h.Set("Location", "https://example.com/in?next=https://example.com/")
+			h.Add("Set-Cookie", "a=1; Domain=.example.com; Path=/; Secure")
+			h.Add("Set-Cookie", "b=2; Path=/")
+			h.Set("Strict-Transport-Security", "max-age=99")
+			h.Set("Alt-Svc", `h3=":443"`)
+			w.WriteHeader(http.StatusFound)
+			io.WriteString(w, "hello from "+req.Host)
+		})
+		c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+		set := func(line string) {
+			t.Helper()
+			if err := r.Configure(config.MITM{On: true}, map[int][]string{1: {line}}); err != nil {
+				t.Fatal(err)
+			}
+			c.CloseIdleConnections()
+		}
+		ask := func(name string) (*http.Response, string, error) {
+			req, _ := http.NewRequest("POST", "https://"+name+"/x?y=1", strings.NewReader("z"))
+			req.Header.Set("Origin", "https://"+name)
+			req.Header.Set("Referer", "https://"+name+"/form")
+			res, err := c.Do(req)
+			if err != nil {
+				return nil, "", err
+			}
+			defer res.Body.Close()
+			b, err := io.ReadAll(res.Body)
+			return res, string(b), err
+		}
+		set("old.test")
+		r.to = "example.com"
+		for range 2 { // the second time it is known
+			res, body, err := ask("old.test")
+			if err != nil || body != "hello from example.com" {
+				t.Fatalf("%v: %q %v %+v", protos, body, err, r.Status())
+			}
+			if got.TLS.ServerName != "example.com" || got.Header.Get("Origin") != "https://example.com" || got.Header.Get("Referer") != "https://example.com/form" || got.URL.RequestURI() != "/x?y=1" {
+				t.Errorf("%v: asked %q %v", protos, got.TLS.ServerName, got.Header)
+			}
+			if l := res.Header.Get("Location"); l != "https://old.test/in?next=https://example.com/" {
+				t.Errorf("%v: location %q", protos, l)
+			}
+			if s := res.Header["Set-Cookie"]; !slices.Equal(s, []string{"a=1; Path=/; Secure", "b=2; Path=/"}) {
+				t.Errorf("%v: cookies %q", protos, s)
+			}
+			if res.Header.Get("Strict-Transport-Security")+res.Header.Get("Alt-Svc") != "" {
+				t.Errorf("%v: %v", protos, res.Header)
+			}
+			c.CloseIdleConnections()
+		}
+		// A site that can prove the old name is asked for that.
+		set("example.com")
+		r.to = "other.test"
+		if res, body, err := ask("example.com"); err != nil || body != "hello from example.com" || !strings.HasPrefix(res.Header.Get("Location"), "https://example.com/in") {
+			t.Errorf("%v: %q %v", protos, body, err)
+		}
+		// Where it is neither, the app gets what the site shows: no trust in it.
+		set("old.test")
+		n := r.Status().Intercepted
+		if _, _, err := ask("old.test"); err == nil || r.Status().Intercepted != n || r.Status().SiteErr == 0 {
+			t.Errorf("%v: a site that is neither: %v %+v", protos, err, r.Status())
+		}
+		// New settings: tried again. The address counts as well.
+		set("old.test")
+		r.to = "127.0.0.1"
+		if _, body, err := ask("old.test"); err != nil || body != "hello from 127.0.0.1" {
+			t.Errorf("%v: by address: %q %v", protos, body, err)
+		}
+		// The list for all connections says nothing about it.
+		r.Configure(config.MITM{On: true, Domains: []string{"*"}}, nil)
+		c.CloseIdleConnections()
+		r.to = "example.com"
+		if _, _, err := ask("old.test"); err == nil {
+			t.Errorf("%v: led without the policy's own list", protos)
+		}
+		// Nor is a site opened whose name has to stay hidden and cannot.
+		r.Configure(config.MITM{On: true, ECHOnly: true}, map[int][]string{1: {"*"}})
+		c.CloseIdleConnections()
+		if _, _, err := ask("old.test"); err == nil || r.Status().NoECH == 0 {
+			t.Errorf("%v: no ECH: %v", protos, err)
+		}
+	}
+}
+
+// A server may say nothing at all to a name it does not know.
+func TestLedSilentSite(t *testing.T) {
+	was := firstTimeout
+	firstTimeout = 100 * time.Millisecond
+	defer func() { firstTimeout = was }()
+	s := newSite(t, func(c *tls.Config) {
+		c.GetConfigForClient = func(h *tls.ClientHelloInfo) (*tls.Config, error) {
+			if h.ServerName != secretName {
+				<-h.Context().Done()
+				return nil, h.Context().Err()
+			}
+			time.Sleep(2 * firstTimeout) // slow, not silent
+			return nil, nil
+		}
+	})
+	r := newRig(t, s, config.MITM{})
+	r.Configure(config.MITM{On: true}, map[int][]string{1: {"old.test"}})
+	r.to = secretName
+	for i := range 3 { // the second time it is known
+		c, err := tls.Dial("tcp", r.ln.Addr().String(), &tls.Config{ServerName: "old.test", RootCAs: r.trusted()})
+		if err != nil {
+			t.Fatalf("%d: %v %+v", i, err, r.Status())
+		}
+		c.Close()
+	}
+}
+
+// Nothing goes on to where a rule leads once the policy's list is not in use,
+// not even in a WebSocket.
+func TestLedEnds(t *testing.T) {
+	r, _ := rulesRig(t, []string{"http/1.1"}, config.MITM{}, func(w http.ResponseWriter, _ *http.Request) {
+		c, b, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		io.WriteString(c, "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n")
+		io.Copy(c, b)
+	})
+	set := func(lists map[int][]string) {
+		if err := r.Configure(config.MITM{On: true, Domains: []string{"*"}}, lists); err != nil {
+			t.Fatal(err)
+		}
+	}
+	set(map[int][]string{1: {"old.test"}})
+	r.to = "example.com"
+	c, err := tls.Dial("tcp", r.ln.Addr().String(), &tls.Config{ServerName: "old.test", RootCAs: r.trusted(), NextProtos: []string{"http/1.1"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	c.SetDeadline(time.Now().Add(5 * time.Second))
+	io.WriteString(c, "GET / HTTP/1.1\r\nHost: old.test\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n")
+	b := bufio.NewReader(c)
+	if res, err := http.ReadResponse(b, nil); err != nil || res.StatusCode != http.StatusSwitchingProtocols {
+		t.Fatalf("%v %v", res, err)
+	}
+	echo := func() error {
+		io.WriteString(c, "ping")
+		_, err := io.ReadFull(b, make([]byte, 4))
+		return err
+	}
+	set(map[int][]string{1: {"old.test", "new.test"}})
+	if err := echo(); err != nil {
+		t.Fatalf("still agreed to: %v", err)
+	}
+	set(nil)
+	if err := echo(); err == nil || errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Errorf("goes on: %v", err)
+	}
+}
+
+// One whose app does not say what it speaks is relayed as bytes, and ends too.
+func TestLedBytesEnd(t *testing.T) {
+	r, _ := rulesRig(t, []string{"http/1.1"}, config.MITM{}, func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, "ok") })
+	r.to = "example.com"
+	set := func(lists map[int][]string) {
+		if err := r.Configure(config.MITM{On: true, Domains: []string{"*"}}, lists); err != nil {
+			t.Fatal(err)
+		}
+	}
+	set(map[int][]string{1: {"old.test", "record:old.test"}})
+	c, err := tls.Dial("tcp", r.ln.Addr().String(), &tls.Config{ServerName: "old.test", RootCAs: r.trusted()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	c.SetDeadline(time.Now().Add(5 * time.Second))
+	b := bufio.NewReader(c)
+	ask := func() error {
+		io.WriteString(c, "GET / HTTP/1.1\r\nHost: example.com\r\n\r\n")
+		res, err := http.ReadResponse(b, nil)
+		if err == nil {
+			_, err = io.Copy(io.Discard, res.Body)
+		}
+		return err
+	}
+	if err := ask(); err != nil {
+		t.Fatal(err)
+	}
+	set(nil)
+	if err := ask(); err == nil || errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Errorf("goes on: %v", err)
+	}
+}
