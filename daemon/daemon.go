@@ -544,7 +544,7 @@ func (d *Daemon) swapConfig(cfg *config.Config) []string {
 	for id, t := range old {
 		d.closeOld(id, t) // logged: the others still close, and the new ones open
 	}
-	d.eng.Sessions().Prune(cfg) // compiles rules too, also of policies that are off: not under d.mu
+	decide.Prune(d.eng.Sessions(), cfg) // compiles rules too, also of policies that are off: not under d.mu
 	return ids
 }
 

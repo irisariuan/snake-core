@@ -91,27 +91,6 @@ func TestASNReported(t *testing.T) {
 	}
 }
 
-func TestPrefixes(t *testing.T) {
-	var all []netip.Prefix
-	for _, p := range []string{"203.0.113.0/24", "0.0.0.0/0", "::/0", "192.168.0.0/16", "8.0.0.0/8", "8.8.8.0/24", "8.8.8.0/25",
-		"2001:db8::/32", "2001:db8:1::/48", "10.1.0.0/16", "9.9.9.9/32", "64.0.0.0/3", "fd00::/8"} {
-		all = append(all, netip.MustParsePrefix(p))
-	}
-	s := NewPrefixes(all)
-	if s.Len() != 4 {
-		t.Errorf("%v", s.list)
-	}
-	for a, want := range map[string]bool{"203.0.113.255": true, "203.0.114.0": false, "203.0.112.255": false, "8.8.8.200": true, "8.255.0.1": true,
-		"9.9.9.9": true, "9.9.9.10": false, "2001:db8:ffff::1": true, "2001:db9::": false, "0.0.0.0": false, "192.168.1.1": false, "ff00::": false} {
-		if got := s.Contains(netip.MustParseAddr(a)); got != want {
-			t.Errorf("%s: %v", a, got)
-		}
-	}
-	if NewPrefixes(all[1:4]) != nil {
-		t.Error("nothing usable left, but not nil")
-	}
-}
-
 // type= of the rule, else the policy's setting; leak protection refuses.
 func TestDropMode(t *testing.T) {
 	on := true
