@@ -43,8 +43,12 @@ func TestSharedByName(t *testing.T) {
 	if l := s.List(); len(l) != 1 || l[0].Addr != cdn || !l[0].Ends.IsZero() {
 		t.Fatalf("%+v", l)
 	}
-	// Its time counts from the end of that connection.
+	// Its time counts from when that connection was last seen.
+	s.SetOpen([]Open{{Device: "bob", Addr: cdn}})
+	last := now
+	now = now.Add(20 * time.Second)
 	s.SetOpen(nil)
+	now = last
 	now = now.Add(59 * time.Second)
 	if s.Sweep() != nil || what("ann", cdn) != Route {
 		t.Error("ended early")
@@ -76,6 +80,7 @@ func TestSharedByName(t *testing.T) {
 		t.Error("an attempt of a device it is shared with did not count")
 	}
 	now = now.Add(2 * time.Minute)
+	s.Sweep()
 	s.Used(1, "ann", ads) // too late
 	if what("tv", ads) != None {
 		t.Error("an attempt brought back what had ended")
@@ -171,5 +176,44 @@ func TestEnd(t *testing.T) {
 	s.End(func(x SavedSession) bool { return x.Name == "a.example" })
 	if l = s.List(); len(l) != 1 || l[0].Name != "b.example" || changed != 2 || !slices.Equal(s.Sweep(), []int{1}) {
 		t.Errorf("%+v, %d changes", l, changed)
+	}
+}
+
+func TestByAddress(t *testing.T) {
+	addr := netip.MustParseAddr("192.0.2.1")
+	d := Compile("", []string{"route[ttl=-1;set=toggle]:switch.example", "drop[ttl=5m]:other.example"}, nil, nil, nil)
+	for _, by := range []bool{false, true} {
+		s := NewSessions()
+		s.ByAddress = by
+		look := func(name string) (out []string) {
+			d.Looked(s, 1, "tv", []string{name}, []netip.Addr{addr})
+			for _, x := range s.List() {
+				out = append(out, x.Name)
+			}
+			return out
+		}
+		look("a.switch.example")
+		got := look("other.example")
+		want := []string{"a.switch.example", "other.example"}
+		if by {
+			want = want[1:]
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("%v: %q, want %q", by, got, want)
+		}
+		look("a.switch.example")
+		got = look("b.switch.example") // switches the address off again
+		if by && len(got) != 0 {
+			t.Errorf("%q", got)
+		}
+		list := s.List()
+		s2 := NewSessions()
+		s2.ByAddress = by
+		s2.Load(s.Permanent())
+		for _, x := range s2.List() {
+			if !slices.ContainsFunc(list, func(y Session) bool { return x.Name == y.Name }) {
+				t.Errorf("%v: loaded %+v", by, x)
+			}
+		}
 	}
 }
