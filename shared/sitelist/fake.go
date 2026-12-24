@@ -283,10 +283,12 @@ func (f Fake) Line() (string, error) {
 		q := Quote(text)
 		if f.Regex {
 			q = quotePattern(text)
-			text, _ = Unquote(q, true) // " has a backslash now
 		}
 		if note != "" && f.Body == "" && !quoteMark(q[0]) {
 			q = `"` + q + `"` // a comment goes only behind those
+		}
+		if f.Regex {
+			text, _ = Unquote(q, true) // the backslash before a " may be gone or new
 		}
 		line += ";text:" + q
 	}

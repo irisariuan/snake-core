@@ -218,6 +218,7 @@ func TestComplete(t *testing.T) {
 		"fake[":                          "status= type= header= method= delay= vars= as= part= regex= app=",
 		"fake[status=40":                 "400 401 403 404",
 		`fake[header="A: b";status=404;`: "type= header= method= delay= vars= as= part= regex= app=",
+		`drop[app="a]b";p`:               "part=",
 	} {
 		c := Complete("x.test\n"+line, len("x.test\n"+line), []string{"seen.test", "nas"}, true)
 		got := "-"
