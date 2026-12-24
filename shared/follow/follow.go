@@ -206,7 +206,7 @@ func (p Policies) Whole() Policies {
 	}
 	for _, s := range p.Scripted {
 		x, ok := byID[s.ID]
-		if s.Policy != nil {
+		if s.Policy != nil && s.Policy.ID == s.ID {
 			x, ok = *s.Policy, true
 		}
 		if !ok || len(s.At) != len(s.Rules) {

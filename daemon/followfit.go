@@ -191,6 +191,7 @@ type found struct {
 	off      map[int]bool    // ids here of policies that another folder has off
 	lists    map[string]bool // the router's names, of those that are at their names in followed.Lists
 	scripts  map[string]bool // the same of followed.Extensions
+	kept     map[string]bool // match.ExtensionKey of the names here of the other routers' extensions
 	gone     map[int]bool    // ids here of policies that the router has no more, from an old copy
 }
 
@@ -256,6 +257,17 @@ func findAll(cfg *config.Config, states map[string]*followed) map[string]found {
 	all := map[string]found{}
 	for key, f := range states {
 		all[key] = f.find(cfg, key)
+	}
+	for k, x := range all {
+		x.kept = map[string]bool{}
+		for o, f := range states {
+			for n, h := range f.Extensions {
+				if o != k && len(f.KnownExtensions[n]) > 0 {
+					x.kept[match.ExtensionKey(h)] = true
+				}
+			}
+		}
+		all[k] = x
 	}
 	findFolders(cfg, all, states)
 	return all
@@ -845,16 +857,15 @@ func freeExtension(cfg *config.Config, used map[string]bool, name string) string
 }
 
 // extensionsUsed are the extensions (match.ExtensionKey) that the policies
-// name, but for those with these ids, in rules or in lines about what they
-// intercept.
+// name, in rules (but not those of the policies with these ids) or in lines
+// about what they intercept, which are always the person's.
 func extensionsUsed(cfg *config.Config, but map[int]bool) map[string]bool {
 	used := map[string]bool{}
 	for _, p := range cfg.Policies {
-		if but[p.ID] {
-			continue
-		}
-		for _, n := range match.Extensions(p.Domains) {
-			used[match.ExtensionKey(n)] = true
+		if !but[p.ID] {
+			for _, n := range match.Extensions(p.Domains) {
+				used[match.ExtensionKey(n)] = true
+			}
 		}
 		for _, line := range p.MITM {
 			if !strings.Contains(strings.ToLower(line), "extension") {
@@ -916,9 +927,14 @@ func (f *followed) putExtensions(cfg *config.Config, saved config.Router, x foun
 			cfg.Extensions = append(cfg.Extensions, made)
 		}
 	}
+	maps.Copy(used, x.kept)
 	for _, name := range missing {
 		key := match.ExtensionKey(name)
-		names[key] = freeExtension(cfg, used, name)
+		names[key] = was[key]
+		if h := match.ExtensionKey(was[key]); h == "" || used[h] || extensionAt(cfg, h) >= 0 {
+			names[key] = freeExtension(cfg, used, name)
+		}
+		used[match.ExtensionKey(names[key])] = true
 		delete(f.KnownExtensions, key)
 	}
 	for key, here := range was { // for dropExtensions

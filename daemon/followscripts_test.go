@@ -72,6 +72,17 @@ func TestFollowedExtensions(t *testing.T) {
 	if got, _ = fitted(t, got, left); len(got.Extensions) != 0 {
 		t.Errorf("%+v", got.Extensions)
 	}
+	// Two that the router lacks keep names of their own.
+	x, two := followConfig(), theirs()
+	x.Extensions = []config.Extension{{Name: "gone", Code: mine}}
+	two.Policies[0].Domains = []string{"extension:gone", "extension:gone-2"}
+	got, left = fitted(t, x, map[string]*followed{testRouter: {Policies: two}})
+	p := policyNamed(t, got, "Anime")
+	add := p
+	add.Domains = append([]string{"b.example"}, p.Domains...)
+	if e, err := left[testRouter].edit(got, p, add); err != nil || !slices.Equal(e.New.Domains, []string{"b.example", "extension:gone", "extension:gone-2"}) {
+		t.Errorf("%q %q %v", p.Domains, e.New.Domains, err)
+	}
 	next := cloneFollowed(m)
 	next[testRouter].Policies.Extensions = []follow.Extension{{Name: "Guard", Code: code + "\n"}}
 	if got, _ = fitted(t, c, next); len(got.Extensions) != 3 || got.Extensions[2].Code != code+"\n" {
