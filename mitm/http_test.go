@@ -53,6 +53,7 @@ func relayFixture(t *testing.T, proto string, rules []config.ContentRule, hub *i
 			if err != nil {
 				return
 			}
+			t.Cleanup(func() { c.Close() }) // else srv.Close may wait for ever
 			go func() {
 				leaf, err := ca.Leaf("site.test")
 				if err != nil {
@@ -270,7 +271,7 @@ func TestBlockedKept(t *testing.T) {
 	var asked atomic.Int64
 	site := http.NewServeMux()
 	site.HandleFunc("/ads", func(w http.ResponseWriter, r *http.Request) { asked.Add(1) })
-	site.HandleFunc("/fine", func(w http.ResponseWriter, r *http.Request) {})
+	site.HandleFunc("/fine", func(w http.ResponseWriter, r *http.Request) { io.Copy(io.Discard, r.Body) })
 	site.HandleFunc("/answer", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		if r.URL.RawQuery == "head" {
@@ -285,6 +286,13 @@ func TestBlockedKept(t *testing.T) {
 		}
 		w.Header().Set("Content-Length", strconv.Itoa(len(secret)))
 		io.WriteString(w, secret)
+		if r.URL.RawQuery == "late" { // the end of the stream
+			w.(http.Flusher).Flush()
+			select {
+			case <-r.Context().Done():
+			case <-time.After(3 * time.Second):
+			}
+		}
 	})
 	rules := []config.ContentRule{
 		{Direction: "upload", Where: "url", Pattern: "/ads", Action: "block"},
@@ -304,16 +312,22 @@ func TestBlockedKept(t *testing.T) {
 				req, _ := http.NewRequest("POST", "https://site.test"+path, body)
 				req.ContentLength = length
 				req.Header.Set("Content-Type", "application/json")
-				if res, err := c.Do(req); err == nil {
-					status = res.StatusCode
-					io.Copy(io.Discard, res.Body)
-					res.Body.Close()
-				}
-				for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
-					if l := hub.After(seq); len(l.Events) == 1 && l.Events[0].Done {
-						ev, _ := hub.Event(l.Events[0].ID)
-						return ev, status
+				for end := time.Now().Add(5 * time.Second); time.Now().Before(end); {
+					if res, err := c.Do(req); err == nil {
+						status = res.StatusCode
+						io.Copy(io.Discard, res.Body)
+						res.Body.Close()
 					}
+					for late := time.Now().Add(time.Second); time.Now().Before(late); time.Sleep(5 * time.Millisecond) {
+						if l := hub.After(seq); len(l.Events) == 1 && l.Events[0].Done {
+							ev, _ := hub.Event(l.Events[0].ID)
+							return ev, status
+						}
+					}
+					if body != nil {
+						break
+					}
+					// It took a connection that a blocked answer had ended.
 				}
 				t.Fatal("not seen: " + path)
 				return inspect.Event{}, 0
@@ -333,6 +347,10 @@ func TestBlockedKept(t *testing.T) {
 			}
 			if ev, _ = ask("/answer", nil, 0); ev.Blocked != "download" || ev.RespBody != secret || ev.RespCut {
 				t.Errorf("answer by body: %+v", ev)
+			}
+			began := time.Now()
+			if ev, _ = ask("/answer?late", nil, 0); ev.RespBody != secret || ev.RespCut || time.Since(began) > 2*time.Second {
+				t.Errorf("late end: %v %+v", time.Since(began), ev)
 			}
 			// An upload that stops midway does not hold the app for long,
 			// also when nothing is kept of it.
