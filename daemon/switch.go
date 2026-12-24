@@ -12,11 +12,11 @@ import (
 	"time"
 
 	"github.com/irisariuan/snake-core/config"
-	"github.com/irisariuan/snake-core/control"
 	"github.com/irisariuan/snake-core/flows"
 	"github.com/irisariuan/snake-core/ovpn"
 	"github.com/irisariuan/snake-core/platform"
 	"github.com/irisariuan/snake-core/router"
+	"github.com/irisariuan/snake-core/shared/control"
 )
 
 // Switch turns routing on and off while the helper itself keeps running,
