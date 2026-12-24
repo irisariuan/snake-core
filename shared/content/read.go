@@ -3,6 +3,7 @@ package content
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"mime"
 	"net/http"
@@ -28,6 +29,13 @@ type Space interface {
 	Give(n int)
 }
 
+var (
+	// ErrSpace: there was no Space for a body in time.
+	ErrSpace = errors.New("too many messages are looked at at once")
+	// ErrLate: a request's body did not come in time.
+	ErrLate = errors.New("the body of the request did not come in time")
+)
+
 // Texts reads whole bodies as text.
 type Texts struct {
 	Most  int // the longest one, in bytes, as it is sent and unpacked
@@ -41,7 +49,9 @@ type Texts struct {
 // now on, and has all of it. length is its length as it is sent (-1: not
 // known).
 //
-// err: it may be a text, but there was no Space for it in time. held is what
+// err: it may be a text, but there was no Space for it (ErrSpace), or it was
+// late although its length is known (ErrLate): then the app waits, or others
+// of its uploads leave no room for this one on their connection. held is what
 // it has of Space, also without ok: the caller gives that back when the
 // beginning of rest (or what is sent in its place) has been read.
 //
@@ -63,8 +73,8 @@ func (t Texts) Read(ctx context.Context, body io.ReadCloser, h http.Header, leng
 	take := func(n int) error {
 		in, cancel := context.WithTimeout(ctx, textWait)
 		defer cancel()
-		if err := t.Space.Take(in, n); err != nil {
-			return err
+		if t.Space.Take(in, n) != nil {
+			return ErrSpace
 		}
 		held = n
 		return nil
@@ -94,6 +104,9 @@ func (t Texts) Read(ctx context.Context, body io.ReadCloser, h http.Header, leng
 	}
 	if err != io.EOF || len(b) > t.Most {
 		keep(len(b))
+		if upload && err == nil && len(b) <= t.Most {
+			return "", false, a, held, ErrLate
+		}
 		return "", false, a, held, nil
 	}
 	rest = io.NopCloser(bytes.NewReader(b))

@@ -338,7 +338,7 @@ request to another site. Extensions come before all other MITM rules, which
 then apply to what they made of it. `body` is null, and cannot be changed, when
 it is no text, is longer than 1 MB (256 KB on phones and routers), or does not
 come to its end within 5 seconds; also when an app sends it without saying how
-long it is. They see the request that opens a WebSocket, but not the answer to
+long it is. A request whose body does not arrive in time counts as no answer. They see the request that opens a WebSocket, but not the answer to
 it nor the messages. An extension without one of the two functions lets those
 messages pass, unless `in=` or `status=` asks for just them.
 

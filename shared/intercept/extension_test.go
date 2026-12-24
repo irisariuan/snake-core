@@ -201,7 +201,9 @@ func TestExtensionLines(t *testing.T) {
 func extensionRig(t *testing.T, proto, code string, allowed bool, site http.HandlerFunc, lines ...string) (*rig, *http.Client, *extension.Host) {
 	t.Helper()
 	r, c := rulesRig(t, []string{proto}, config.MITM{SiteRules: lines}, site)
-	h := extension.NewHost(extension.NewLocal(extension.Phone), extension.Phone, nil)
+	limits := extension.Phone
+	limits.Message = 5 * time.Second // with -race it takes long
+	h := extension.NewHost(extension.NewLocal(limits), limits, nil)
 	t.Cleanup(h.Close)
 	h.Set([]extension.Source{{Name: "Guard", Code: code, Allowed: allowed}})
 	r.Extensions = h
@@ -227,17 +229,19 @@ func statusOf(t *testing.T, c *http.Client, req *http.Request) (int, string) {
 	return res.StatusCode, string(b)
 }
 
-const guard = `function answer(a) { if (a.body !== null && a.body.includes("bad") || a.url.endsWith("/ads")) return "block"; }`
+const guard = `function request(r) { if (r.body !== null && r.body.includes("bad")) return "block"; } function answer(a) { if (a.body !== null && a.body.includes("bad") || a.url.endsWith("/ads")) return "block"; }`
 
 // Many messages at once do not get past an extension, and a site cannot make
 // it pause.
 func TestExtensionGuards(t *testing.T) {
 	for _, proto := range []string{"h2", "http/1.1"} {
+		var reached atomic.Int64 // uploads
 		_, c, h := extensionRig(t, proto, guard, true, func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "text/plain")
 			switch r.URL.Path {
 			case "/up":
 				_, _ = io.ReadAll(r.Body)
+				reached.Add(1)
 			case "/999":
 				w.WriteHeader(999)
 			case "/header":
@@ -270,9 +274,18 @@ func TestExtensionGuards(t *testing.T) {
 				}
 			})
 		}
+		for range 48 { // more than the app's connection has room for
+			all.Go(func() {
+				req, _ := http.NewRequest("POST", "https://example.com/up", strings.NewReader(strings.Repeat("x", 250<<10)+"bad"))
+				req.Header.Set("Content-Type", "text/plain")
+				if s, b := statusOf(t, c, req); s != 403 || strings.Contains(b, "bad") {
+					past.Add(1)
+				}
+			})
+		}
 		all.Wait()
-		if past.Load() > 0 {
-			t.Errorf("%s: %d got past", proto, past.Load())
+		if past.Load()+reached.Load() > 0 {
+			t.Errorf("%s: %d got past, %d uploads", proto, past.Load(), reached.Load())
 		}
 		if _, room := h.Bodies(); room.Take(t.Context(), extension.Phone.Bodies) != nil {
 			t.Errorf("%s: room is left taken", proto)

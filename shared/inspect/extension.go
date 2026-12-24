@@ -92,7 +92,7 @@ func (x *Exchange) ask(r *content.Rule, m *extension.Message, b *heldBody) (c ex
 		}
 		switch {
 		case err != nil:
-			err = &extension.Error{Kind: extension.Busy, Message: "too many messages are looked at at once"}
+			err = &extension.Error{Kind: extension.Busy, Message: err.Error()}
 		case r.Direction == content.Upload:
 			c, err = x.o.Extensions.Request(r.Run.Name, *m)
 		default:

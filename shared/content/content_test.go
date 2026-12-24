@@ -480,7 +480,7 @@ func TestReadTextStalls(t *testing.T) {
 	start := time.Now()
 	texts := Texts{Most: 1000, Space: noLimit{}}
 	_, ok, rest, held, err := texts.Read(t.Context(), pr, http.Header{"Content-Type": {"text/plain"}}, 6, true)
-	if d := time.Since(start); ok || held != 0 || err != nil || d < textWait || d > 2*textWait {
+	if d := time.Since(start); ok || held != 0 || err != ErrLate || d < textWait || d > 2*textWait {
 		t.Errorf("%v %d %v after %v", ok, held, err, d)
 	}
 	go func() { _, _ = io.WriteString(pw, "def"); _ = pw.Close() }()
