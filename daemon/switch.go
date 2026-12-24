@@ -43,11 +43,10 @@ type Switch struct {
 	path string // configuration file
 	open func() (platform.System, error)
 	log  *Log
-	// extMu is held while extensions are looked at without a daemon. routes:
-	// there is one. Under it, and after mu where both are held.
-	extMu  sync.Mutex
-	routes bool
-	logf   func(string, ...any) // log.Logf
+	// ext guards which extensions may run while there is no daemon. It is
+	// held after mu, never before.
+	ext  allowedLock
+	logf func(string, ...any) // log.Logf
 
 	mu      sync.Mutex
 	d       *Daemon
@@ -209,12 +208,7 @@ func (s *Switch) startLocked() (err error) {
 		}
 	}()
 	s.d, s.handler, s.cancel = d, d.Handler(), cancel
-	// What was allowed or not since the file was read counts, and from now on
-	// d is asked.
-	s.extMu.Lock()
-	d.ext.reread()
-	s.routes = true
-	s.extMu.Unlock()
+	s.ext.handOver(d)
 	if s.flows != nil {
 		s.flows.Route(d.eng)
 	}
@@ -262,9 +256,7 @@ func (s *Switch) closeLocked() {
 	}
 	s.d.Close()
 	s.d, s.handler, s.cancel = nil, nil, nil
-	s.extMu.Lock()
-	s.routes = false
-	s.extMu.Unlock()
+	s.ext.handOver(nil)
 	s.logf("routing stopped")
 }
 
@@ -345,13 +337,7 @@ func (s *Switch) Handler() http.Handler {
 				fail(w, http.StatusInternalServerError, err.Error())
 				return
 			}
-			s.extMu.Lock() // o is new for each call: one at a time changes the file
-			if s.routes {  // since
-				s.extMu.Unlock()
-				s.Handler().ServeHTTP(w, r)
-				return
-			}
-			defer s.extMu.Unlock()
+			o.ext = &s.ext // o is new for each call
 			o.Handler().ServeHTTP(w, r)
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/status":
 			writeJSON(w, s.status())

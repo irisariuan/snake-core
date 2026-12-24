@@ -31,10 +31,12 @@ func (e *Engine) namesFor(app config.App, n *names, network string, dst netip.Ad
 	began := time.Now()
 	plan := func(chain []string) route {
 		f := decide.Flow{App: app, Names: chain, Dst: addr, Network: network, Port: dst.Port()}
-		if time.Since(began) > asksFor {
-			return e.planNow(f, false) // as if the extensions failed
+		if time.Since(began) <= asksFor { // else as if the extensions failed
+			f.Extensions = e.answers(f, func(f decide.Flow) { e.planNow(f, false) })
 		}
-		return e.planOr(f, false)
+		e.mu.RLock()
+		defer e.mu.RUnlock()
+		return e.weighLocked(e.planLocked(f, false), f)
 	}
 	r := plan(last)
 	first := guardOf(r)
@@ -54,8 +56,8 @@ func (e *Engine) namesFor(app config.App, n *names, network string, dst netip.Ad
 		if r.v.Redirect != "" && r.v.Redirect != o.ledTo {
 			continue // the rule leads its connections elsewhere, not those of the others
 		}
-		if g > best || g == best && maybe && !unsure {
-			names, best, unsure = o.names, g, maybe
+		if g > best {
+			names, best = o.names, g
 		}
 		if best == guarded {
 			break
@@ -83,6 +85,8 @@ func guardOf(r route) guard {
 		return guarded // it would go another way, but never like this
 	case r.v.Action == config.ActionBlock:
 		return refused
+	case r.open() && len(r.tuns) == 0 && len(r.perhaps) > 0:
+		return tunnelled
 	case r.via == "direct" || r.thenDirect && len(r.tuns) == 0:
 		return unguarded
 	case r.thenDirect || r.hold && !r.v.KillSwitch: // or while it is on its way

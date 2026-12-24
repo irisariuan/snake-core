@@ -1323,7 +1323,7 @@ func (e *Engine) tcp(app config.App, chain []string, shared bool, dst netip.Addr
 	}
 	seq := e.record(rec)
 	defer e.sessions.Opened(app.Device, chain, dst.Addr()).Close()
-	defer e.calls.opened(app, r.v)()
+	defer e.calls.opened(app, rec.Verdict)()
 	// The program's side is watched for what it sends, the outside for
 	// a first answer.
 	w := &answerWatch{e: e, seq: seq}
@@ -1649,7 +1649,7 @@ func (e *Engine) UDP(src, dst netip.AddrPort, in net.Conn) {
 	}
 	e.record(rec)
 	defer e.sessions.Opened(app.Device, chain, dst.Addr()).Close()
-	defer e.calls.opened(app, r.v)()
+	defer e.calls.opened(app, rec.Verdict)()
 	e.relayUDP(in, out)
 }
 

@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"bufio"
-	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -71,6 +70,24 @@ type allowedCode struct {
 	Code string `json:"code"`
 }
 
+// allowedLock is held to change the file while nothing is routed. Once a
+// Daemon has it, only that one may.
+type allowedLock struct {
+	sync.Mutex
+	taken bool
+}
+
+// handOver gives the file to d, which reads again what was changed while it
+// started; nil: it is over.
+func (l *allowedLock) handOver(d *Daemon) {
+	l.Lock()
+	defer l.Unlock()
+	l.taken = d != nil
+	if d != nil && d.ext != nil {
+		d.ext.reread()
+	}
+}
+
 type extensions struct {
 	path string
 	host *extension.Host
@@ -79,7 +96,7 @@ type extensions struct {
 	changed func()
 
 	// file, if not nil, is held to change the file, which others change too.
-	file *sync.Mutex
+	file *allowedLock
 
 	order   sync.Mutex // so that the newest settings come last (follow)
 	mu      sync.Mutex
@@ -230,7 +247,7 @@ func (x *extensions) apply(cfg *config.Config, newest func() *config.Config) {
 	x.mu.Lock()
 	x.applied = cfg.Extensions
 	x.mu.Unlock()
-	x.set(cmp.Or(newest(), cfg)) // there is none yet at the start
+	x.set(newest())
 }
 
 // reread reads which may run again, as others may have changed that.
@@ -239,6 +256,9 @@ func (x *extensions) reread() {
 	x.bad = x.load()
 	x.give()
 	x.mu.Unlock()
+	if x.changed != nil {
+		x.changed()
+	}
 }
 
 // set has the extensions of cfg run, those that may.
@@ -290,6 +310,7 @@ func (x *extensions) mayAsk(name string) bool {
 
 var (
 	errNoExtension    = errors.New("there is no such extension")
+	errTaken          = errors.New("routing is starting: try it again")
 	errOtherExtension = errors.New("the code of the extension changed meanwhile: look at it again")
 )
 
@@ -300,16 +321,16 @@ func (x *extensions) allow(name string, code *string) error {
 		if x.file != nil {
 			x.file.Lock()
 			defer x.file.Unlock()
+			if x.file.taken {
+				return errTaken
+			}
 		}
 		x.mu.Lock()
 		defer x.mu.Unlock()
 		if x.file != nil {
 			x.bad = x.load()
 		}
-		if x.bad != nil {
-			// Nothing in it can be used, and the person decides anew.
-			x.logf("extensions: starting a new list of those that may run")
-		}
+		// If the file could not be read, the person decides anew.
 		key := match.ExtensionKey(name)
 		next := map[string]allowedCode{}
 		found := false
@@ -344,6 +365,13 @@ func (x *extensions) allow(name string, code *string) error {
 			x.give()
 		}
 		if err := x.save(next); err != nil {
+			if code == nil && os.Remove(x.path) == nil {
+				// Else it would run again after a restart. The person has to
+				// allow the others again.
+				x.allowed = map[string]allowedCode{}
+				x.give()
+				return nil
+			}
 			return fmt.Errorf("could not save which extensions may run: %w", err)
 		}
 		x.allowed, x.bad = next, nil
@@ -413,7 +441,7 @@ func (d *Daemon) withExtensions(f func(*extensions)) { f(d.ext) }
 func (o *Offline) withExtensions(f func(*extensions)) {
 	x := newExtensions(o.path, func(string, ...any) {}) // the app asks often
 	defer x.close()
-	x.file = &o.extMu
+	x.file = o.ext
 	x.set(o.Config())
 	f(x)
 }
@@ -494,6 +522,8 @@ func extensionRoutes(mux *http.ServeMux, d api) {
 			fail(w, http.StatusNotFound, err.Error())
 		case errors.Is(err, errOtherExtension):
 			fail(w, http.StatusConflict, err.Error())
+		case errors.Is(err, errTaken):
+			fail(w, http.StatusServiceUnavailable, err.Error())
 		case err != nil:
 			fail(w, http.StatusInternalServerError, err.Error())
 		default:

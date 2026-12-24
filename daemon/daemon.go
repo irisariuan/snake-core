@@ -526,7 +526,9 @@ func (d *Daemon) swapConfig(cfg *config.Config) []string {
 	// the traffic whenever the device is not at home.
 	ids := used(cfg)
 	d.setMITM(cfg)
-	d.ext.apply(cfg, d.Config)
+	if d.ext != nil && d.Config() == nil { // the start
+		d.ext.set(cfg)
+	}
 	d.mu.Lock()
 	dec := d.decideLocked(cfg) // first: when it panics the old one goes on
 	old := d.tunnels
@@ -553,6 +555,7 @@ func (d *Daemon) swapConfig(cfg *config.Config) []string {
 	d.kickHome()
 	d.sendHealthLocked() // by the new policies
 	d.mu.Unlock()
+	d.ext.apply(cfg, d.Config)
 	for id, t := range old {
 		d.closeOld(id, t) // logged: the others still close, and the new ones open
 	}
@@ -1057,7 +1060,10 @@ func testFlow(cfg *config.Config, asn decide.ASNPrefixes, at string, s *decide.S
 	}
 	dec := decide.New(cfg, asn)
 	f.Extensions = engine.Answers(dec, f, ask)
-	v := dec.Decide(f).Likely(false)
+	v := dec.Decide(f)
+	if !near { // engine: weighLocked
+		v = v.Likely(false)
+	}
 	// "The router decides" goes out as it is (ActionDirect), but it is
 	// the router's rules that say where: not the same answer.
 	if v.RouterDecides {

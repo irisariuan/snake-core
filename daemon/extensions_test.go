@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -402,5 +403,35 @@ func TestExtensionRevokeUnsaved(t *testing.T) {
 	}
 	if x.status()[0].Allowed {
 		t.Error("it still runs")
+	}
+}
+
+// A request that takes its time does not hold up the start, and what it asks
+// for afterwards is not lost.
+func TestExtensionHandOver(t *testing.T) {
+	d, dir := startedWith(t, extensionConfig(workOnly))
+	s := &Switch{path: filepath.Join(dir, "config.json"), logf: t.Logf, log: NewLog(t.Logf)}
+	h := s.Handler()
+	body, end := io.Pipe()
+	done := make(chan int)
+	go func() {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest("POST", "/v1/extensions/My-Work/allow", body))
+		done <- w.Code
+	}()
+	b, _ := json.Marshal(map[string]string{"code": workOnly})
+	end.Write(b[:5]) // it is being read
+	s.ext.handOver(d)
+	end.Write(b[5:])
+	end.Close()
+	if code := <-done; code != 503 || d.ext.status()[0].Allowed {
+		t.Errorf("%d %+v", code, d.ext.status())
+	}
+	// What was changed just before counts.
+	s.ext.handOver(nil)
+	callAPI(t, h, "POST", "/v1/extensions/My-Work/allow", map[string]string{"code": workOnly}, 200, nil)
+	s.ext.handOver(d)
+	if !d.ext.status()[0].Allowed {
+		t.Error("it was lost")
 	}
 }

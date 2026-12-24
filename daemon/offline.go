@@ -25,8 +25,8 @@ type Offline struct {
 	mu   sync.Mutex
 	asn  asnLists // what a running helper downloaded (asn.go)
 	log  *Log
-	// extMu is held to change which extensions may run (extensions.go).
-	extMu sync.Mutex
+	// ext guards which extensions may run (extensions.go).
+	ext *allowedLock
 }
 
 // NewOffline checks that the configuration at path can be read. log is
@@ -39,8 +39,12 @@ func NewOffline(path string, log *Log) (_ *Offline, err error) {
 	if _, err := config.Load(path); err != nil {
 		return nil, err
 	}
-	return &Offline{path: path, asn: asnLists{dir: asnDir(path)}, log: log}, nil
+	return &Offline{path: path, asn: asnLists{dir: asnDir(path)}, log: log, ext: &allowedLock{}}, nil
 }
+
+// HandOver tells that d routes now and is asked in place of o, or nobody does
+// any more (nil).
+func (o *Offline) HandOver(d *Daemon) { o.ext.handOver(d) }
 
 // Handler serves the same API as a running Daemon's.
 func (o *Offline) Handler() http.Handler { return handler(o) }
