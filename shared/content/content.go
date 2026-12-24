@@ -71,6 +71,17 @@ type Rule struct {
 	Replace string
 	// Fake is what the action Fake answers.
 	Fake *Answer
+	// Methods and Statuses it is for; none: all.
+	Methods  []string // in upper case
+	Statuses []Range
+	// Field, if set, is what Replace and Append change in place of a text, in
+	// bodies that are JSON. Replace is then the value, as JSON. Append puts it
+	// at the end of an array, or adds the field if there is none.
+	Field *Field
+	// Remove: the action Replace takes the Field out.
+	Remove bool
+	Header *HeaderEdit // of the action Header
+	Slow   *Pace       // of the action Slow
 
 	re   *regexp.Regexp
 	hold int
@@ -90,6 +101,9 @@ func Regexp(pattern string, regex bool) (*regexp.Regexp, error) {
 // Compile returns the rule ready for use: the functions of this package
 // take no other. A pattern that matches the empty text is an error.
 func (r Rule) Compile() (*Rule, error) {
+	if r.Pattern == "" && (r.Where == Whole || r.Field != nil || r.Action == Append || r.Action == Header) {
+		return &r, nil // it looks for no text
+	}
 	re, err := Regexp(r.Pattern, r.Regex)
 	if err != nil {
 		return nil, err
@@ -223,12 +237,12 @@ func pathUnder(pat, path string) bool {
 	return path == pat || strings.HasPrefix(path, pat+"/")
 }
 
-// Pick returns the rules for a request to a site (its path without the
-// query), direction and place, in order. Those of FakeFor are not among them.
-func Pick(rules []*Rule, site, path, direction, where string) []*Rule {
+// Pick returns the rules for a request, direction and place, in order. Those
+// of FakeFor are not among them.
+func Pick(rules []*Rule, q Request, direction, where string) []*Rule {
 	var out []*Rule
 	for _, r := range rules {
-		if r.Direction == direction && r.Where == where && r.Action != Fake && r.CoversPath(site, path) {
+		if r.Direction == direction && r.Where == where && r.Action != Fake && r.covers(q) {
 			out = append(out, r)
 		}
 	}
@@ -265,6 +279,12 @@ func EditURL(rules []*Rule, u *url.URL, host string, hit func(*Rule)) (blocked b
 // hit is called once per match.
 func EditHeaders(rules []*Rule, h http.Header, hit func(*Rule)) (blocked bool) {
 	for _, r := range rules {
+		if r.Action == Header {
+			if r.Header.apply(h) {
+				hit(r)
+			}
+			continue
+		}
 		for k, vs := range h {
 			name := strings.ToLower(k)
 			for i, v := range vs {

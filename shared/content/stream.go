@@ -102,18 +102,27 @@ func (s *stage) write(p []byte, eof bool) error {
 // chain runs a stream through the stages of several rules, in order.
 type chain struct {
 	first func(p []byte, eof bool) error
+	cut   bool // it ends before its end: nothing is put there
+	frees []func()
 }
 
 // newChain builds the stages for rules; sink receives the result.
 func newChain(rules []*Rule, hit func(*Rule), sink func([]byte) error) *chain {
 	// Built from the last stage to the first: each one's output is the
 	// next one's input.
+	c := &chain{}
 	stages := make([]func(p []byte, eof bool) error, len(rules))
 	next := sink
 	for i := len(rules) - 1; i >= 0; i-- {
 		st := &stage{rule: rules[i], hit: hit, out: next}
 		stages[i] = st.write
-		if a := rules[i].Action; a != Block && a != Replace {
+		if r := rules[i]; r.Field != nil {
+			d := &documents{r: r, hit: hit, cut: &c.cut, out: next, last: len(c.frees) == 0}
+			stages[i] = d.write
+			c.frees = append(c.frees, d.free)
+		} else if r.Action == Append {
+			stages[i] = behind(r, hit, &c.cut, next)
+		} else if r.Action != Block && r.Action != Replace {
 			// It only counts: nothing waits for it.
 			on := next
 			st.out = func([]byte) error { return nil }
@@ -132,7 +141,7 @@ func newChain(rules []*Rule, hit func(*Rule), sink func([]byte) error) *chain {
 		write := stages[i]
 		next = func(p []byte) error { return write(p, false) }
 	}
-	return &chain{first: func(p []byte, eof bool) error {
+	c.first = func(p []byte, eof bool) error {
 		if err := next(p); err != nil || !eof {
 			return err
 		}
@@ -142,11 +151,26 @@ func newChain(rules []*Rule, hit func(*Rule), sink func([]byte) error) *chain {
 			}
 		}
 		return nil
-	}}
+	}
+	return c
 }
 
 func (c *chain) write(p []byte) error { return c.first(p, false) }
 func (c *chain) close() error         { return c.first(nil, true) }
+
+// end closes a stream that did not come whole.
+func (c *chain) end() error {
+	c.cut = true
+	return c.close()
+}
+
+// free gives back what the stages keep, when nothing more comes.
+func (c *chain) free() {
+	for _, f := range c.frees {
+		f()
+	}
+	c.frees = nil
+}
 
 // held is how much of the end of buf may be the start of a match.
 func (s *stage) held() int {

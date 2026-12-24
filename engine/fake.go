@@ -183,6 +183,9 @@ func (e *Engine) fake(app config.App, policy int, known []string, dst netip.Addr
 	if !whole || e.hidesName(app, h, known, dst) || !some || needed && !all {
 		return in, false
 	}
+	if h.ECH && e.mitm.OwnKeyFor(h.ServerName) {
+		return in, false // maybe a hidden name, which intercept finds out with the site
+	}
 	rec.Via, rec.Straight, rec.Faked, rec.Error = "block", false, true, ""
 	if rec.Name == "" || h.ServerName != rec.Name && !strings.HasPrefix(rec.Name, h.ServerName+".") {
 		rec.Name = h.ServerName

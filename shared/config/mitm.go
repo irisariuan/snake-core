@@ -44,7 +44,14 @@ type MITM struct {
 	// connection. Where it cannot intercept one after all, it closes the
 	// connection, and the app is given the keys again. Not covered: for up to
 	// three minutes after interception is paused or turned off, an app may
-	// still show the name. An experiment, off by default.
+	// still show the name.
+	//
+	// An app that looks names up itself, encrypted, has the keys. Snake turns
+	// them down and offers its own: once that is used, it can read which site
+	// it is. It hides the name of a site that is not listed again, and leaves
+	// that connection the app's. This is done for apps that have accepted the
+	// certificate at some site since Snake began, not where the app of a
+	// connection is unknown (iOS). An experiment, off by default.
 	OpenECH bool `json:"open_ech,omitempty"`
 	// BlockRefused refuses the connections of an app to a site for which
 	// it did not accept the certificate, instead of letting them through

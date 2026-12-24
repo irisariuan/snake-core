@@ -7,12 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
-
-	"golang.org/x/net/http/httpguts"
 
 	"github.com/irisariuan/snake-core/shared/content"
 )
@@ -79,20 +76,7 @@ func (o *fakeOptions) set(name, v string) (ok bool, err error) {
 		}
 		o.Status = n
 	case "delay":
-		d, err := time.ParseDuration(strings.ToLower(v))
-		if err != nil || d < 0 || d > maxDelay {
-			return true, errDelay
-		}
-		o.Delay = d
-	case "method":
-		for _, m := range strings.Split(v, ",") {
-			if m = strings.ToUpper(strings.TrimSpace(m)); !httpguts.ValidHeaderFieldName(m) {
-				return true, errMethod
-			}
-			if !slices.Contains(o.Methods, m) {
-				o.Methods = append(o.Methods, m)
-			}
-		}
+		o.Delay, err = readDelay(v)
 	case "type", "header":
 		k := "Content-Type"
 		if name == "header" {
@@ -220,7 +204,7 @@ func ReadFake(line string) (f Fake, ok bool) {
 	if err != nil {
 		return f, false
 	}
-	f = Fake{Site: strings.TrimSpace(t.Where.in(line)), Methods: o.fake.Methods, Text: text, Part: o.part, Regex: o.regex, Apps: o.apps,
+	f = Fake{Site: strings.TrimSpace(t.Where.in(line)), Methods: o.methods, Text: text, Part: o.part, Regex: o.regex, Apps: o.apps,
 		Status: cmp.Or(o.fake.Status, http.StatusOK), Vars: o.fake.Vars, DelayMS: (o.fake.Delay + time.Millisecond - 1).Milliseconds(), Body: body,
 		Binary: o.fake.as == asBase64, Comment: noteOf(t.Comment.in(line))}
 	for _, p := range t.Params { // in their order

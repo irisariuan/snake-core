@@ -12,6 +12,7 @@ import (
 	"mime"
 	"net"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -296,6 +297,7 @@ type Plan struct {
 // hit is called once per match, also from another goroutine. more knows
 // further encodings, and may be nil.
 func NewPlan(rules []*Rule, h http.Header, capture bool, more Decoder, hit func(*Rule)) *Plan {
+	rules = fitting(rules, h)
 	if (len(rules) == 0 && !capture) || !TextLike(h.Get("Content-Type")) {
 		return nil
 	}
@@ -304,8 +306,8 @@ func NewPlan(rules []*Rule, h http.Header, capture bool, more Decoder, hit func(
 	}
 	p := &Plan{rules: rules, more: more, hit: hit, Length: -1}
 	for _, r := range rules {
-		p.Replaces = p.Replaces || r.Action == Replace
-		p.through = p.through || r.Action == Replace || r.Action == Block
+		p.Replaces = p.Replaces || r.edits()
+		p.through = p.through || r.edits() || r.Action == Block
 	}
 	switch strings.ToLower(strings.TrimSpace(h.Get("Content-Encoding"))) {
 	case "", "identity":
@@ -352,6 +354,15 @@ func (p *Plan) Kept() *Kept {
 		p.tried.kept.Remove()
 	}
 	return p.kept
+}
+
+// fitting is the rules without those that cannot be for a body with these
+// headers: a part of a body is no document and may not have the end.
+func fitting(rules []*Rule, h http.Header) []*Rule {
+	if h.Get("Content-Range") == "" {
+		return rules
+	}
+	return slices.DeleteFunc(slices.Clone(rules), func(r *Rule) bool { return r.Field != nil || r.Action == Append })
 }
 
 // Captured is the start of the body, once it has ended (Wrap's done).
@@ -443,7 +454,7 @@ func Ask(rules []*Rule, req *http.Request) {
 		return // no text
 	}
 	for _, r := range rules {
-		if r.Action != Replace && r.Action != Block {
+		if !r.edits() && r.Action != Block {
 			continue
 		}
 		// A part of a compressed body cannot be read, and several parts come
@@ -455,7 +466,7 @@ func Ask(rules []*Rule, req *http.Request) {
 		} else if v != "" {
 			h.Set("Accept-Encoding", "identity")
 		}
-		if r.Action == Replace {
+		if r.edits() {
 			// Not what the app keeps of an earlier answer.
 			h.Del("If-None-Match")
 			h.Del("If-Modified-Since")
@@ -577,7 +588,11 @@ func (e *editBody) read(p []byte) (int, error) {
 		if err != nil {
 			e.plan.whole = err == io.EOF
 			// Also if the body was cut: what is held back came, too.
-			if cerr := e.chain.close(); cerr != nil {
+			end := e.chain.close
+			if err != io.EOF {
+				end = e.chain.end
+			}
+			if cerr := end(); cerr != nil {
 				err = cerr
 			}
 			e.fail(err)
@@ -587,6 +602,15 @@ func (e *editBody) read(p []byte) (int, error) {
 		return e.out.Read(p)
 	}
 	return 0, e.err
+}
+
+func (e *editBody) end() {
+	e.ended.Do(func() {
+		e.mu.Lock()
+		e.chain.free()
+		e.mu.Unlock()
+		e.done()
+	})
 }
 
 // fail ends the body with err. (e.mu is held.)
@@ -631,12 +655,11 @@ func (c *counter) Read(p []byte) (int, error) {
 	return n, err
 }
 
-func (e *editBody) end() { e.ended.Do(e.done) }
-
 func (e *editBody) Close() error {
 	err := e.src.Close() // ends a Read that waits
 	e.mu.Lock()
 	e.dec.Close()
+	e.out = bytes.Buffer{}
 	if e.err == nil {
 		// Who knows the length may close without asking for the end.
 		e.plan.whole = !e.plan.Edits && e.given.Load() == e.plan.Length
