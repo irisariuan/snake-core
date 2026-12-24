@@ -133,7 +133,7 @@ func FakeFor(rules []*Rule, req *http.Request, host, path string, sized bool) (*
 			hit = r.matches(body)
 		}
 		if hit {
-			if a, ok := req.Body.(*ahead); ok {
+			if a, ok := req.Body.(*ahead); ok && !sized {
 				_ = a.Close() // nobody reads on
 			}
 			return r, nil

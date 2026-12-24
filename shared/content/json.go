@@ -26,7 +26,7 @@ const (
 )
 
 var (
-	errField     = errors.New(`write a field as in user.name, items[0].price or items.*.price, and '"a.b"' for a name with a dot`)
+	ErrField     = errors.New(`write a field as in user.name, items[0].price or items.*.price, and '"a.b"' for a name with a dot`)
 	errFieldLong = errors.New("the field is too long")
 )
 
@@ -43,7 +43,7 @@ func ParseField(s string) (Field, error) {
 		s = strings.TrimPrefix(s[1:], ".")
 	}
 	if s == "" {
-		return nil, errField
+		return nil, ErrField
 	}
 	for first := true; s != ""; first = false {
 		bracket := s[0] == '['
@@ -51,7 +51,7 @@ func ParseField(s string) (Field, error) {
 		case bracket:
 			s = s[1:]
 		case !first && s[0] != '.':
-			return nil, errField
+			return nil, ErrField
 		case !first:
 			s = s[1:]
 		}
@@ -59,7 +59,7 @@ func ParseField(s string) (Field, error) {
 		if strings.HasPrefix(s, `"`) {
 			n := stringEnd([]byte(s), 0)
 			if n < 0 || json.Unmarshal([]byte(s[:n]), &st.name) != nil {
-				return nil, errField
+				return nil, ErrField
 			}
 			s = s[n:]
 		} else {
@@ -68,7 +68,7 @@ func ParseField(s string) (Field, error) {
 				n = len(s)
 			}
 			if n == 0 {
-				return nil, errField
+				return nil, ErrField
 			}
 			st.name, s = s[:n], s[n:]
 			st.any = st.name == "*"
@@ -77,12 +77,12 @@ func ParseField(s string) (Field, error) {
 				st.index = i
 			}
 			if bracket && !st.any && st.index < 0 {
-				return nil, errField
+				return nil, ErrField
 			}
 		}
 		if bracket {
 			if !strings.HasPrefix(s, "]") {
-				return nil, errField
+				return nil, ErrField
 			}
 			s = s[1:]
 		}

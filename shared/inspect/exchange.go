@@ -296,10 +296,10 @@ func (x *Exchange) Request(req *http.Request, host string) (blocked bool) {
 	x.publish()
 	if !blocked {
 		if p := x.hold(host, content.Upload, func(p *content.Pace) {
-			// A long body is not begun early: a rule for a field would hold
-			// its part of the shared room all the while. The round trip fails
-			// when the app has gone.
-			if length > content.EarlyBody || length < 0 && fields {
+			// Not begun early are a long body, and one with a rule for a
+			// field: it would hold its part of the shared room all the while.
+			// The round trip fails when the app has gone.
+			if length > content.EarlyBody || fields {
 				_ = p.Wait(x.ctx)
 			} else {
 				req.Body, _ = p.Early(x.ctx, req.Body)

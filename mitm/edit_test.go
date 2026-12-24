@@ -171,3 +171,29 @@ func TestEditBroken(t *testing.T) {
 		}
 	}
 }
+
+// A line that blocks a body does so too when the request waited and another
+// line answers it.
+func TestEditFakeSlowBody(t *testing.T) {
+	for _, proto := range []string{"h2", "http/1.1"} {
+		c := relayFixture(t, proto, nil, nil, http.NotFoundHandler(), "slow[delay=50ms]:site.test", "drop[in=upload]:site.test;text:secret", "fake:site.test;body:hi")
+		r, w := io.Pipe()
+		go func() {
+			_, _ = io.WriteString(w, "begins")
+			time.Sleep(200 * time.Millisecond)
+			_, _ = io.WriteString(w, "secret")
+			_ = w.Close()
+		}()
+		req, _ := http.NewRequest("POST", "https://site.test/", r)
+		req.ContentLength = 12
+		req.Header.Set("Content-Type", "text/plain")
+		resp, err := c.Do(req)
+		if err != nil {
+			continue
+		}
+		if b, _ := io.ReadAll(resp.Body); string(b) == "hi" {
+			t.Errorf("%s: it was answered", proto)
+		}
+		_ = resp.Body.Close()
+	}
+}

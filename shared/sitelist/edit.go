@@ -46,8 +46,7 @@ import (
 // 2 MB would come in.
 //
 // A request whose app gives up during the delay is not sent, but over HTTP/1.1
-// one with more than 64 KB of body still is, or one of no known length that a
-// ;field: line is for.
+// one with more than 64 KB of body still is, or one that a ;field: line is for.
 
 const (
 	appendTo = "append"
@@ -126,11 +125,15 @@ var (
 	errNoPace     = errors.New("say how slow, as in slow[delay=2s]:example.com or slow[speed=50KB]:example.com")
 )
 
-const answerHeader = "sites send this header, apps do not: write header[in=download]"
+const (
+	answerHeader = "sites send this header, apps do not: write header[in=download]"
+	noJSONValue  = "the value is not valid JSON, so it is put there as a text"
+)
 
 var (
-	statusRe = regexp.MustCompile(`^([1-5])xx$|^([1-5]\d\d)(?:\s*-\s*([1-5]\d\d))?$`)
-	speedRe  = regexp.MustCompile(`^(\d{1,9}(?:\.\d{1,3})?)\s*(b|kb|mb|gb|kbit|mbit|gbit|kbps|mbps|gbps)(?:/s)?$`)
+	pathEscape = regexp.MustCompile(`\\[.*$\[\]]`)
+	statusRe   = regexp.MustCompile(`^([1-5])xx$|^([1-5]\d\d)(?:\s*-\s*([1-5]\d\d))?$`)
+	speedRe    = regexp.MustCompile(`^(\d{1,9}(?:\.\d{1,3})?)\s*(b|kb|mb|gb|kbit|mbit|gbit|kbps|mbps|gbps)(?:/s)?$`)
 )
 
 // readMethods adds the methods in v to those there are.
@@ -264,6 +267,8 @@ func (t cutLine) edit(r content.Rule, o options, text, with string) (rules []con
 			return nil, "", errNoField
 		case err != nil:
 			return nil, "", err
+		case pathEscape.MatchString(t.Text.in(t.line)):
+			return nil, "", content.ErrField // a name with such a character is quoted
 		case t.Verb == remove && len(f) == 0:
 			return nil, "", errAllGone
 		case t.Verb == replace && t.With.From == t.With.To:
@@ -274,6 +279,9 @@ func (t cutLine) edit(r content.Rule, o options, text, with string) (rules []con
 		r.Field, r.Action, r.Remove, r.Name = &f, content.Replace, t.Verb == remove, text
 		if !r.Remove {
 			r.Replace = content.JSONValue(with, quoteMark(t.With.in(t.line)[0]))
+			if v := strings.TrimSpace(with); v != "" && (v[0] == '{' || v[0] == '[') && r.Replace[0] == '"' {
+				warning = noJSONValue
+			}
 		}
 		if t.Verb == appendTo {
 			r.Action = content.Append
