@@ -491,7 +491,7 @@ func TestRulesChange(t *testing.T) {
 			if to != "" {
 				m.Rules = []config.ContentRule{{Direction: "download", Where: "body", Pattern: "EUR", Action: "replace", Replace: to}}
 			}
-			if err := r.Configure(m); err != nil {
+			if err := r.Configure(m, nil); err != nil {
 				t.Fatal(err)
 			}
 		}

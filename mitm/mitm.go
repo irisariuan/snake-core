@@ -73,9 +73,8 @@ type Proxy struct {
 	// Hub keeps what is relayed for the live viewer.
 	Hub inspect.Hub
 
-	cfg   atomic.Pointer[settings]
-	rules atomic.Pointer[inspect.Set]
-	ca    atomic.Pointer[CA]
+	cfg atomic.Pointer[settings]
+	ca  atomic.Pointer[CA]
 
 	ech    mitm.ECHCache
 	active atomic.Int64
@@ -105,6 +104,31 @@ type Proxy struct {
 type settings struct {
 	config.MITM
 	sites *sitelist.List
+	rules *inspect.Set
+	// policies are the lists of single policies, by id.
+	policies map[int]list
+}
+
+// list is a policy's own list: it counts for the connections the policy
+// takes, beside the list for all.
+type list struct {
+	sites *sitelist.List
+	rules *inspect.Set
+}
+
+// any reports whether some site is opened for a policy's connections.
+func (s *settings) any(policy int) bool { return s.sites.Any() || s.policies[policy].sites.Any() }
+
+// covers reports whether a site is opened for a policy's connections (0: no
+// policy took them): one of the lists has it and neither leaves it out.
+func (s *settings) covers(policy int, name string) bool {
+	own := s.policies[policy].sites
+	return (s.sites.Covers(name) || own.Covers(name)) && !s.sites.Excludes(name) && !own.Excludes(name)
+}
+
+// rulesFor is what is done with an app's connections to a site; nil: nothing.
+func (s *settings) rulesFor(policy int, app config.App, name string) *inspect.Set {
+	return s.rules.For(app, name).With(s.policies[policy].rules.For(app, name))
 }
 
 // key is one app's connections to one site.
@@ -179,7 +203,8 @@ func (m *Proxy) clock() time.Time {
 
 // Configure sets what to intercept. Turning it on makes the authority the
 // first time. An error is in Status too; nothing is intercepted then.
-func (m *Proxy) Configure(c config.MITM) error {
+// policies are the lists of single policies (config.Config.Intercepts).
+func (m *Proxy) Configure(c config.MITM, policies map[int][]string) error {
 	m.setMu.Lock()
 	defer m.setMu.Unlock()
 	var err error
@@ -197,9 +222,13 @@ func (m *Proxy) Configure(c config.MITM) error {
 		m.caErr = err
 		m.mu.Unlock()
 	}
-	sites := c.Sites()
-	m.rules.Store(inspect.Compile(c.Rules, sites.Actions))
-	m.cfg.Store(&settings{c, sites})
+	now := &settings{MITM: c, sites: c.Sites(), policies: map[int]list{}}
+	now.rules = inspect.Compile(c.Rules, now.sites.Actions)
+	for id, lines := range policies {
+		l := sitelist.Compile(nil, lines)
+		now.policies[id] = list{l, inspect.Compile(nil, l.Actions)}
+	}
+	m.cfg.Store(now)
 	m.mu.Lock()
 	open := slices.Collect(maps.Keys(m.open))
 	m.mu.Unlock()
@@ -254,10 +283,11 @@ func keyOf(app config.App, name string) key {
 	return key{app.Device + "\x00" + app.ID + "\x00" + app.Path, name}
 }
 
-// On reports whether any connection may be intercepted now.
-func (m *Proxy) On() bool {
+// On reports whether any connection of a policy (0: that no policy took) may
+// be intercepted now.
+func (m *Proxy) On(policy int) bool {
 	c, ca := m.cfg.Load(), m.ca.Load()
-	return c != nil && c.On && c.sites.Any() && ca != nil && ca.Usable() == nil
+	return c != nil && c.On && c.any(policy) && ca != nil && ca.Usable() == nil
 }
 
 var (
@@ -268,7 +298,8 @@ var (
 // Certificate is one for a site that Snake answers itself. The site has to be
 // among those to intercept: that list is set on the device alone, so nobody
 // who may change its rules gets to answer for a site with the certificate the
-// device trusts.
+// device trusts. A policy's own list does not count: whoever may change the
+// policy says which connections it takes.
 func (m *Proxy) Certificate(name string) (*tls.Certificate, error) {
 	c, ca := m.cfg.Load(), m.ca.Load()
 	switch {
@@ -283,14 +314,14 @@ func (m *Proxy) Certificate(name string) (*tls.Certificate, error) {
 	return ca.Leaf(name)
 }
 
-// Wants reports whether a connection of app to a site is to be given to
-// Intercept.
-func (m *Proxy) Wants(app config.App, name string) bool {
-	if name == "" || !m.On() {
+// Wants reports whether a connection of app to a site, which the policy took
+// (0: none), is to be given to Intercept.
+func (m *Proxy) Wants(app config.App, policy int, name string) bool {
+	if name == "" || !m.On(policy) {
 		return false
 	}
 	c := m.cfg.Load()
-	if !c.sites.Covers(name) {
+	if !c.covers(policy, name) {
 		return false
 	}
 	p, ok := m.passes(keyOf(app, name), c.BlockRefused)
@@ -335,8 +366,8 @@ func (m *Proxy) blocks(k key) bool {
 
 // DropsQUIC reports whether a QUIC connection of app to a site is to be
 // refused, so that the app takes TCP.
-func (m *Proxy) DropsQUIC(ctx context.Context, app config.App, name string, ask Ask) bool {
-	if !m.Wants(app, name) {
+func (m *Proxy) DropsQUIC(ctx context.Context, app config.App, policy int, name string, ask Ask) bool {
+	if !m.Wants(app, policy, name) {
 		return false
 	}
 	if c := m.cfg.Load(); c.ECHOnly && !m.blocks(keyOf(app, name)) && m.echOf(ctx, ask, name) == nil {
@@ -368,9 +399,11 @@ func (m *Proxy) echOf(ctx context.Context, ask Ask, name string) []byte {
 
 // Request is one connection that Wants took.
 type Request struct {
-	App  config.App
-	Name string   // the server name in its ClientHello
-	ALPN []string // the protocols in it
+	App config.App
+	// Policy took the connection (0: none).
+	Policy int
+	Name   string   // the server name in its ClientHello
+	ALPN   []string // the protocols in it
 	// Client is the app's connection, from the ClientHello on.
 	Client net.Conn
 	// Up is a connection to the site, with nothing sent on it yet, and
@@ -504,8 +537,8 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 			m.accepts(k)
 		}
 	}
-	set := m.rules.Load().For(r.App, r.Name)
-	o := &open{app: r.App, name: r.Name}
+	set := m.cfg.Load().rulesFor(r.Policy, r.App, r.Name)
+	o := &open{app: r.App, policy: r.Policy, name: r.Name}
 	m.track(o, true)
 	defer m.track(o, false)
 	proto := site.ConnectionState().NegotiatedProtocol
@@ -513,7 +546,7 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 		proto = "http/1.1" // the site does not say
 	}
 	if (proto == "h2" || proto == "http/1.1") && (set != nil || m.Hub.Watching()) {
-		rules := func() *inspect.Set { return m.rules.Load().For(r.App, r.Name) }
+		rules := func() *inspect.Set { return m.cfg.Load().rulesFor(r.Policy, r.App, r.Name) }
 		sent, left = (&mitm.HTTP{App: app, Site: site, Proto: proto, Host: r.Name, Blocked: blockedText, Talks: talks,
 			Exchange: func() mitm.Exchange { return inspect.Begin(rules(), &m.Hub, r.App, r.Name, proto) },
 			Began:    func(stop func()) { m.begun(o, true, stop) }}).Relay()
@@ -677,10 +710,11 @@ func (m *Proxy) strike(k key, app config.App) {
 // open is an intercepted connection. A change of the settings ends those
 // that it makes wrong: they can live for hours.
 type open struct {
-	app  config.App
-	name string
-	http bool   // relayed as HTTP: the rules of now apply to each request
-	stop func() // nil: it is not to be ended
+	app    config.App
+	policy int
+	name   string
+	http   bool   // relayed as HTTP: the rules of now apply to each request
+	stop   func() // nil: it is not to be ended
 }
 
 func (m *Proxy) track(o *open, on bool) {
@@ -709,8 +743,8 @@ func (m *Proxy) begun(o *open, http bool, stop func()) {
 // is relayed as bytes.
 func (m *Proxy) recheck(o *open) {
 	c := m.cfg.Load()
-	wanted := c != nil && c.On && c.sites.Covers(o.name)
-	ruled := wanted && m.rules.Load().For(o.app, o.name) != nil
+	wanted := c != nil && c.On && c.covers(o.policy, o.name)
+	ruled := wanted && c.rulesFor(o.policy, o.app, o.name) != nil
 	m.mu.Lock()
 	stop := o.stop
 	if o.http && wanted || !o.http && !ruled {

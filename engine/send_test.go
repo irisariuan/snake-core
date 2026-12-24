@@ -171,7 +171,7 @@ func TestSendBrowserSecure(t *testing.T) {
 	if rec := last(t, r.e, since, "198.19.0.1:443"); rec.App.Device != "phone" || rec.Error != errNoCert.Error() {
 		t.Errorf("a device: %+v", rec)
 	}
-	m.Configure(config.MITM{Domains: []string{"old.example"}})
+	m.Configure(config.MITM{Domains: []string{"old.example"}}, nil)
 	since = newest(r.e)
 	r.visit(t, "https://old.example/x", "198.19.0.1")
 	if rec := last(t, r.e, since, "198.19.0.1:443"); !strings.Contains(rec.Error, "is off") {

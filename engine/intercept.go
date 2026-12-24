@@ -25,8 +25,8 @@ func (e *Engine) SetMITM(m *mitm.Proxy) { e.mitm = m }
 // intercepts reports whether a connection is to be read for interception:
 // one of this device's own programs, not of a device it serves, which has
 // not been given the certificate. A pause pauses this too.
-func (e *Engine) intercepts(app config.App, dst netip.AddrPort) bool {
-	if e.mitm == nil || dst.Port() != 443 || app.Device != "" || !e.mitm.On() {
+func (e *Engine) intercepts(app config.App, policy int, dst netip.AddrPort) bool {
+	if e.mitm == nil || dst.Port() != 443 || app.Device != "" || !e.mitm.On(policy) {
 		return false
 	}
 	e.mu.RLock()
@@ -45,12 +45,12 @@ func (e *Engine) hidesName(h sni.Hello, known []string, dst netip.AddrPort) bool
 
 // intercept offers a connection to the proxy. done: it is over. Otherwise
 // what it returns is to be joined.
-func (e *Engine) intercept(app config.App, known []string, dst netip.AddrPort, in, out net.Conn, seq uint64, redial func(context.Context) (net.Conn, error)) (_, _ net.Conn, done bool) {
+func (e *Engine) intercept(app config.App, policy int, known []string, dst netip.AddrPort, in, out net.Conn, seq uint64, redial func(context.Context) (net.Conn, error)) (_, _ net.Conn, done bool) {
 	h, whole, in := sni.TCPHello(in)
-	if !whole || e.hidesName(h, known, dst) || !e.mitm.Wants(app, h.ServerName) {
+	if !whole || e.hidesName(h, known, dst) || !e.mitm.Wants(app, policy, h.ServerName) {
 		return in, out, false
 	}
-	up, done, err := e.mitm.Intercept(mitm.Request{App: app, Name: h.ServerName, ALPN: h.ALPN, Client: in, Up: out, Redial: redial,
+	up, done, err := e.mitm.Intercept(mitm.Request{App: app, Policy: policy, Name: h.ServerName, ALPN: h.ALPN, Client: in, Up: out, Redial: redial,
 		Ask: e.askFor(app, h.ServerName), Began: func() { e.change(seq, func(r *Record) { r.Intercepted = true }) }})
 	if err != nil {
 		e.change(seq, func(r *Record) { r.Error = err.Error() }) // before the program sees the end
@@ -63,7 +63,7 @@ func (e *Engine) intercept(app config.App, known []string, dst netip.AddrPort, i
 // refusesQUIC reports whether a flow is QUIC to a site that is intercepted:
 // left without an answer, the program takes TCP. It returns the flow with
 // nothing of it missing.
-func (e *Engine) refusesQUIC(app config.App, known []string, dst netip.AddrPort, in net.Conn) (net.Conn, bool) {
+func (e *Engine) refusesQUIC(app config.App, policy int, known []string, dst netip.AddrPort, in net.Conn) (net.Conn, bool) {
 	buf := udpBufPool.Get().(*[]byte)
 	h, begins, in := sni.UDPHello(in, *buf)
 	udpBufPool.Put(buf)
@@ -73,7 +73,7 @@ func (e *Engine) refusesQUIC(app config.App, known []string, dst netip.AddrPort,
 	if !begins || e.hidesName(h, known, dst) {
 		return in, false
 	}
-	return in, e.mitm.DropsQUIC(context.Background(), app, h.ServerName, e.askFor(app, h.ServerName))
+	return in, e.mitm.DropsQUIC(context.Background(), app, policy, h.ServerName, e.askFor(app, h.ServerName))
 }
 
 // discard throws away what a refused flow still sends, until it is silent.
