@@ -177,9 +177,11 @@ func findAll(cfg *config.Config, states map[string]*followed) map[string]found {
 }
 
 // findFolders finds the routers' folders in cfg, each of them for one router:
-// the marked one, else (an app does not know the mark) the one of the name it
-// had, else (from before there was such a folder, or renamed by that app) the
-// one its policies are in, when all of them are and nothing else is.
+// the marked one, else (an app does not know the mark, or it is from before
+// there was such a folder) the one its policies are in, when all of them are
+// and nothing else is, else the one of the name it had. One of that name
+// without any of the policies may be the person's: it is taken only when that
+// makes no difference to them.
 func findFolders(cfg *config.Config, all map[string]found, states map[string]*followed) {
 	keys, taken := slices.Sorted(maps.Keys(all)), map[string]bool{}
 	for _, x := range cfg.Folders {
@@ -192,8 +194,12 @@ func findFolders(cfg *config.Config, all map[string]found, states map[string]*fo
 		}
 	}
 	for _, how := range []func(key string, x config.Folder) bool{
-		func(key string, x config.Folder) bool { return x.Name == states[key].Folder },
 		func(key string, x config.Folder) bool { return all[key].holds(cfg, x.Name) },
+		func(key string, x config.Folder) bool {
+			theirs := all[key].ids()
+			return x.Name == states[key].Folder && (!x.Off && reflect.ValueOf(x.Settings).IsZero() ||
+				slices.ContainsFunc(cfg.Policies, func(p config.Policy) bool { return p.Folder == x.Name && theirs[p.ID] }))
+		},
 	} {
 		for _, key := range keys {
 			at := all[key]
@@ -439,7 +445,7 @@ func (f *followed) putPolicies(cfg *config.Config, saved config.Router, x found,
 			p.ID, p.Folder = next.policy, f.Folder
 			next.policy++
 		}
-		runs := rp.Enabled
+		runs := rp.Enabled && !x.off[id]
 		if had && prof != nil && f.On[rp.ID] == rp.Enabled {
 			runs = prof.Has(id)
 		}

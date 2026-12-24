@@ -383,6 +383,27 @@ func TestFollowedFolderFound(t *testing.T) {
 		}
 	}
 
+	// Also when the router switched it on meanwhile.
+	was := m[testRouter].clone()
+	was.On[c.Policies[slices.IndexFunc(c.Policies, func(p config.Policy) bool { return p.Name == before[0] })].From.ID] = false
+	if got, _ := fitted(t, old, map[string]*followed{testRouter: was}); !slices.Equal(runs(got), before[1:]) {
+		t.Errorf("switched on at the router: on %v, want %v", runs(got), before[1:])
+	}
+	// Renamed by an app that does not know the mark, with a new folder of the
+	// old name; and moved out of the folder, which is the person's now.
+	for _, to := range []string{"Home", ""} {
+		old, _ := copyConfig(c)
+		for i := range old.Policies {
+			if old.Policies[i].From != nil {
+				old.Policies[i].Folder = to
+			}
+		}
+		old.Folders = []config.Folder{{Name: "Home"}, {Name: "Flat", Off: true}}
+		if got, _ := fitted(t, old, m); !slices.Equal(runs(got), before) {
+			t.Errorf("moved to %q: on %v, want %v", to, runs(got), before)
+		}
+	}
+
 	// The name of a folder that is gone is free for the person.
 	m[testRouter].Policies = follow.Policies{}
 	c, m = fitted(t, c, m)
