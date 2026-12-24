@@ -159,9 +159,8 @@ type Hidden struct {
 	ID byte // of the key it was made with
 	// Early: data came with it, which only the site itself can answer.
 	Early bool
-	// Rest is the connection behind the hello, which is Size bytes long.
+	// Rest is the connection behind the hello.
 	Rest net.Conn
-	Size int
 	msg  []byte
 	h    *hello
 }
@@ -172,7 +171,7 @@ type Hidden struct {
 func ReadHidden(c net.Conn) (h *Hidden, _ net.Conn) {
 	var raw bytes.Buffer
 	msg, err := (&records{r: io.TeeReader(c, &raw)}).message()
-	rest, size := c, raw.Len()
+	rest := c
 	c = &again{Conn: c, r: io.MultiReader(&raw, c)}
 	if err != nil || msg[0] != msgClientHello {
 		return nil, c
@@ -185,7 +184,7 @@ func ReadHidden(c net.Conn) (h *Hidden, _ net.Conn) {
 	if e == nil {
 		return nil, c
 	}
-	return &Hidden{ID: e.id, Early: p.has(extEarlyData), Rest: rest, Size: size, msg: msg, h: p}, c
+	return &Hidden{ID: e.id, Early: p.has(extEarlyData), Rest: rest, msg: msg, h: p}, c
 }
 
 // Open tells what is inside a hello made with the key.

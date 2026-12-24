@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -420,5 +421,46 @@ func TestHiddenNewerKey(t *testing.T) {
 	for range 2 {
 		issuer, _, err = h.visit(t, configList(now), nil)
 		h.wantHidden(t, issuer, true, err)
+	}
+}
+
+func TestSecondTries(t *testing.T) {
+	now := time.Now()
+	m := &Proxy{now: func() time.Time { return now }}
+	k := keyOf(browser, publicName)
+	old := m.letNext(k)
+	now = now.Add(time.Minute)
+	if m.isLet(k) {
+		t.Fatal("after its time")
+	}
+	m.letNext(k)
+	old() // of one that is over
+	back := m.letNext(k)
+	back()
+	if !m.isLet(k) || m.isLet(k) || len(m.let) != 0 {
+		t.Fatal("not one for each")
+	}
+}
+
+// What an app sends after its hello, cut anywhere: turned down, or going on.
+func TestGoesOn(t *testing.T) {
+	record := func(typ byte, n int) []byte { return append([]byte{typ, 3, 3, byte(n >> 8), byte(n)}, make([]byte, n)...) }
+	down := slices.Concat(record(22, 1700), record(20, 1), record(22, 1800), record(23, 53), record(23, 19))
+	for name, c := range map[string]struct {
+		sent []byte
+		want bool
+	}{
+		"turned down": {down, false},
+		"goes on":     {slices.Concat(record(22, 1700), record(20, 1), record(23, 69), record(23, 120)), true},
+	} {
+		for size := 1; size < 9; size++ {
+			a, b := net.Pipe()
+			go func() { a.Write(c.sent); a.Close() }()
+			on := false
+			g := &goesOn{Conn: b, app: func() { on = true }}
+			if n, err := io.CopyBuffer(struct{ io.Writer }{io.Discard}, struct{ io.Reader }{g}, make([]byte, size)); err != nil || int(n) != len(c.sent) || on != c.want {
+				t.Fatalf("%s, %d at a time: %v, %d %v", name, size, on, n, err)
+			}
+		}
 	}
 }

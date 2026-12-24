@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"errors"
 	"net"
+	"slices"
 	"sync"
 	"time"
 
@@ -32,6 +33,8 @@ const (
 	// letFor is how soon an app tries again with the keys that a site
 	// answered an old one with.
 	letFor = 5 * time.Second
+	// letMost bounds the second tries that are waited for at a time.
+	letMost = 64
 )
 
 // front is what is known of a name that an app said in a hello with the ECH
@@ -257,7 +260,7 @@ func (m *Proxy) Hidden(r Request) (client, up net.Conn, done bool, err error) {
 		}
 		// Such a key the site answers with its new ones, and turned down again
 		// after that the app would give the site up.
-		return &goesOn{Conn: client, most: 2*h.Size + 600, app: m.letNext(outer)}, r.Up, false, nil
+		return &goesOn{Conn: client, app: m.letNext(outer)}, r.Up, false, nil
 	case m.isLet(outer):
 		return client, r.Up, false, nil
 	}
@@ -266,62 +269,98 @@ func (m *Proxy) Hidden(r Request) (client, up net.Conn, done bool, err error) {
 	return client, nil, true, m.offerKey(r, outer, f)
 }
 
-// letting is how many hellos of an app with a real key are left alone.
-type letting struct {
-	n     int
-	until time.Time
-}
+// second is the second try of an app that is to come: it is let through until
+// then.
+type second struct{ until time.Time }
 
-// letNext leaves one of the app's next hidden connections there alone: its
-// second try. The function takes that back.
+// letNext leaves one of the app's next hidden connections there alone. The
+// function takes that back.
 func (m *Proxy) letNext(k key) func() {
 	now := m.clock()
+	one := &second{now.Add(letFor)}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.let == nil || len(m.let) >= passMax {
-		m.let = map[key]letting{}
+		m.let = map[key][]*second{}
 	}
-	l := m.let[k]
-	if !now.Before(l.until) {
-		l.n = 0
+	l := slices.DeleteFunc(m.let[k], func(s *second) bool { return !now.Before(s.until) })
+	if len(l) < letMost {
+		l = append(l, one)
 	}
-	m.let[k] = letting{l.n + 1, now.Add(letFor)}
-	return func() { m.isLet(k) }
+	m.let[k] = l
+	return func() {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		if at := slices.Index(m.let[k], one); at >= 0 {
+			m.setLet(k, slices.Delete(m.let[k], at, at+1))
+		}
+	}
 }
 
-// isLet uses one up.
-func (m *Proxy) isLet(k key) bool {
-	now := m.clock()
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	l := m.let[k]
-	if l.n--; l.n <= 0 {
+func (m *Proxy) setLet(k key, l []*second) {
+	if len(l) == 0 {
 		delete(m.let, k)
 	} else {
 		m.let[k] = l
 	}
-	return l.n >= 0 && now.Before(l.until)
+}
+
+// isLet uses one up. Of an app's hellos for one outer name nobody can tell
+// which is the second try, so another one may take its place.
+func (m *Proxy) isLet(k key) bool {
+	now := m.clock()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	l := slices.DeleteFunc(m.let[k], func(s *second) bool { return !now.Before(s.until) })
+	if len(l) == 0 {
+		delete(m.let, k)
+		return false
+	}
+	m.setLet(k, slices.Delete(l, 0, 1))
+	return true
 }
 
 // goesOn notices an app that goes on after the site's answer: its key was
 // made up. One that is turned down ends the connection with an alert.
 type goesOn struct {
 	net.Conn
-	n int
-	// most is more than the hello, a second one (HelloRetryRequest) and what
-	// an app sends to end the connection: the rest of the handshake and an
-	// alert.
-	most int
 	app  func()
+	head []byte // of the TLS record that is read
+	left int    // of its contents
 }
 
 func (g *goesOn) Read(b []byte) (int, error) {
 	n, err := g.Conn.Read(b)
-	if g.n += n; g.app != nil && g.n > g.most {
-		g.app()
-		g.app = nil
+	for p := b[:n]; len(p) > 0 && g.app != nil; {
+		if g.left > 0 {
+			k := min(g.left, len(p))
+			g.left, p = g.left-k, p[k:]
+			continue
+		}
+		k := min(5-len(g.head), len(p))
+		g.head, p = append(g.head, p[:k]...), p[k:]
+		if len(g.head) < 5 {
+			break
+		}
+		size := int(g.head[3])<<8 | int(g.head[4])
+		if g.head[0] == 23 && !endsHandshake(size) {
+			g.app()
+			g.app = nil
+		}
+		g.head, g.left = g.head[:0], size
 	}
 	return n, err
+}
+
+// endsHandshake reports whether an encrypted record is as long as what an app
+// sends before it is turned down for good: Finished with either hash, no
+// certificate, and an alert, each with its type and 16 bytes of the AEAD.
+func endsHandshake(size int) bool {
+	switch size - 17 {
+	case 4 + 32, 4 + 48, 4 + 4, 2:
+		return true
+	}
+	return false
 }
 
 func (g *goesOn) CloseWrite() error {
