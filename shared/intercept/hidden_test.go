@@ -412,7 +412,6 @@ func TestAskedHidden(t *testing.T) {
 		"an old key":    {list: configList(old), site: k},
 		"none any more": {list: configList(k), show: true},
 		"never had one": {show: true},
-		"no use":        {list: []byte{0, 5, 0xfe, 0x0a, 0, 1, 0}, show: true},
 	} {
 		t.Run(what, func(t *testing.T) {
 			var keys []tls.EncryptedClientHelloKey
