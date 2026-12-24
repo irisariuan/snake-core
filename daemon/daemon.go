@@ -843,8 +843,9 @@ type TunnelStatus struct {
 // Status.Follows, "follow_own" /v1/follow/own and /back, "path" GET /v1/path and config.Tunnel.FastHop, "problems"
 // PolicyWay.Problem, "mitm_rules" config.MITM.SiteRules and the mode
 // "intercept" of POST /v1/rules/check, "mitm_activity" engine.Record.Conn and
-// quiet=1 of /v1/mitm/live, "policy_mitm" config.Policy.MITM.
-var features = []string{"country", "selection", "dns_protocol", "own_dns", "sniff_sni", "drop_mode", "webrtc", "mitm", "all_private", "missing", "follow_router", "follow_own", "path", "problems", "mitm_rules", "mitm_activity", "policy_mitm"}
+// quiet=1 of /v1/mitm/live, "policy_mitm" config.Policy.MITM,
+// "open_ech" config.MITM.OpenECH.
+var features = []string{"country", "selection", "dns_protocol", "own_dns", "sniff_sni", "drop_mode", "webrtc", "mitm", "all_private", "missing", "follow_router", "follow_own", "path", "problems", "mitm_rules", "mitm_activity", "policy_mitm", "open_ech"}
 
 // Status is the daemon's state.
 type Status struct {
