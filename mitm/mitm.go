@@ -2,7 +2,8 @@
 // listed sites it answers an app's TLS connection with a certificate of
 // the device's own authority and opens its own TLS connection to the site,
 // with Encrypted Client Hello (ECH) where the site offers it, so that the
-// site's name does not appear in clear on the way there. It is the
+// site's name does not appear in clear on the way there (unless
+// config.MITM.ECHAsSent). It is the
 // router's package internal/mitm (snake), for one device.
 //
 // It only takes a connection when all of this holds:
@@ -746,7 +747,9 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 	if r.To == r.Name || !c.policies[r.Policy].sites.Covers(r.Name) {
 		r.To = ""
 	}
-	site, as, up, err := m.connect(r, k, c.ECHOnly)
+	// A name that the app says only because its keys were taken out was to be
+	// hidden, whatever the settings are for the others.
+	site, as, up, err := m.connect(r, k, c.ECHOnly, !c.ECHAsSent || c.ECHOnly || m.Bare(r.App, r.Name))
 	if site == nil {
 		if m.blocks(k) {
 			return shut(up)
@@ -863,8 +866,9 @@ func redial(r Request) (net.Conn, error) {
 
 // connect opens Snake's TLS connection to the site on r.Up. as is r.To when
 // the site is that, "" when it is r.Name. Without one connect gives back a
-// connection to join the app with.
-func (m *Proxy) connect(r Request, k key, echOnly bool) (site *tls.Conn, as string, up net.Conn, err error) {
+// connection to join the app with. hide: the site's name, where the site can
+// do that (echOnly: else there is no connection).
+func (m *Proxy) connect(r Request, k key, echOnly, hide bool) (site *tls.Conn, as string, up net.Conn, err error) {
 	ctx, cancel := context.WithTimeout(context.Background(), handshakeTimeout)
 	defer cancel()
 	names := []string{r.Name}
@@ -885,7 +889,10 @@ func (m *Proxy) connect(r Request, k key, echOnly bool) (site *tls.Conn, as stri
 		} else {
 			as = ""
 		}
-		ech := m.echOf(ctx, ask, name)
+		var ech []byte
+		if hide {
+			ech = m.echOf(ctx, ask, name)
+		}
 		if ech == nil && echOnly {
 			continue
 		}

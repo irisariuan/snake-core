@@ -121,7 +121,7 @@ func TestKraitWithoutHost(t *testing.T) {
 	if got := strings.Join(phone.Offered(), ","); got != "krait" || len(phone.Transports) != 0 {
 		t.Errorf("the invite offers %s, order %v", got, phone.Transports)
 	}
-	if changed, err := paired.ApplyInvite(w.srv.told()); err != nil || changed {
+	if changed, err := paired.ApplyInvite(w.srv.Status().Invite); err != nil || changed {
 		t.Errorf("a device paired nearby was changed (%v): %s, had %s", err, strings.Join(paired.Transports, ","), all)
 	}
 
@@ -135,7 +135,7 @@ func TestKraitWithoutHost(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, d := range []*snakey.Conf{paired, phone} {
-		if changed, err := d.ApplyInvite(w.srv.told()); err != nil || !changed || d.Krait.Meet != other {
+		if changed, err := d.ApplyInvite(w.srv.Status().Invite); err != nil || !changed || d.Krait.Meet != other {
 			t.Errorf("%s did not follow the server (%v)", d.Name, err)
 		}
 	}
