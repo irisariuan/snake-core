@@ -180,6 +180,10 @@ func (r *listReader) line(lines []string, i int) int {
 		r.leave(i, t, rulefile.ErrRedirect)
 		return refused
 	}
+	if match.IsExtension(t) {
+		r.leave(i, t, rulefile.ErrExtension)
+		return refused
+	}
 	// What only policies on devices have, the router's reader does not
 	// know: rules for one app, addresses without cidr: and exclusions of
 	// addresses.

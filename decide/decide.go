@@ -8,6 +8,7 @@
 package decide
 
 import (
+	"cmp"
 	"net/netip"
 	"slices"
 	"strconv"
@@ -52,6 +53,9 @@ type Flow struct {
 	// As, when not 0, is the policy that takes the flow though none of its
 	// rules does (config.Leak.WebRTC), if it runs.
 	As int
+	// Unsure is what Decide said of a flow before As was set, when an
+	// extension failed: it could have taken the flow. Used with As.
+	Unsure *Verdict
 	// Lookup: the name is being looked up (there is no Dst yet).
 	Lookup bool
 	// KillOnly: only policies that never let their traffic out directly
@@ -63,13 +67,16 @@ type Flow struct {
 	// NoSteps leaves the if:, route: and drop[...]: rules out, and with
 	// them the sessions: only the plain rules count.
 	NoSteps bool
+	// Extensions is what extensions said about the flow (see Asks). nil, or
+	// one that is not in it: it failed.
+	Extensions *ruleset.Said
 }
 
 // rules is the flow as the rules of a policy look at it.
 func (f Flow) rules() ruleset.Flow {
 	return ruleset.Flow{
 		Device: f.App.Device, Names: f.Names, Reverse: f.Reverse, Dst: f.Dst, Lead: f.Lead, Sessions: f.Sessions,
-		Opening: f.Opening, Lookup: f.Lookup, PastDrops: f.pastDrops, NoSteps: f.NoSteps,
+		Opening: f.Opening, Lookup: f.Lookup, PastDrops: f.pastDrops, NoSteps: f.NoSteps, Extensions: f.Extensions,
 	}
 }
 
@@ -93,6 +100,13 @@ type Verdict struct {
 	// takes all traffic.
 	Rule    string `json:"rule,omitempty"`
 	Matched bool   `json:"matched"` // false: no policy matched, the flow goes out directly
+	// Unanswered is the first extension: rule whose extension failed and could
+	// have changed the way ("": none). The flow goes as if it had said no, or
+	// the more protected way (Perhaps).
+	Unanswered string `json:"unanswered,omitempty"`
+	// Perhaps are the ways into a tunnel or to the router that the extensions
+	// that failed could have chosen, in the order of the policies.
+	Perhaps []Verdict `json:"-"`
 	// Blocked: a lookup, and the connections to its name are refused. The
 	// rest says where the lookup goes.
 	Blocked bool `json:"-"`
@@ -213,6 +227,8 @@ type Engine struct {
 	dnsDrops bool
 	// reverse: a rule has matchreversedns=1 (see ReverseWays).
 	reverse bool
+	// extensions: a policy has an extension: rule.
+	extensions bool
 	// rests are the policies that take nothing and have lines for HTTPS
 	// interception (see Rest).
 	rests []policy
@@ -278,6 +294,7 @@ func New(c *config.Config, asn ASNPrefixes) *Engine {
 		noList := slices.Clone(pol.rules.Missing())
 		e.dnsDrops = e.dnsDrops || pol.rules.BlocksDNS()
 		e.reverse = e.reverse || pol.rules.ReverseDNS()
+		e.extensions = e.extensions || len(pol.rules.Extensions()) > 0
 		e.ASNs = append(e.ASNs, pol.rules.ASNs()...)
 		for _, s := range pol.scopes {
 			noList = append(noList, s.rules.Missing()...)
@@ -408,7 +425,54 @@ func (p *policy) choice(rule string) *bool {
 // that refuses the flow; it is cleared when a policy allows the flow. A
 // policy that names apps speaks for all their connections, one that names
 // none only for those it takes: it would open every app's otherwise.
+//
+// Where an extension failed it goes on as if that had said no, in everything:
+// what a no gives is never made more open. What a yes would have given is
+// added to the verdict (Perhaps).
 func (e *Engine) decide(f Flow, wide *string) Verdict {
+	var y asked
+	v := e.walk(f, wide, &y)
+	if f.As != 0 && f.Unsure != nil {
+		y = asked{f.Unsure.Unanswered, f.Unsure.Perhaps}
+	}
+	v.Unanswered, v.Perhaps = y.rule, y.ways
+	return v
+}
+
+// asked is what the extensions that failed could have changed.
+type asked struct {
+	rule string
+	ways []Verdict
+}
+
+// Likely is where a flow goes when all tunnels work: v, or a way of Perhaps
+// that is more protected (engine: weighLocked).
+func (v Verdict) Likely(lookup bool) Verdict {
+	pick := func(only bool) *Verdict {
+		for i := range v.Perhaps {
+			if w := &v.Perhaps[i]; (w.KillSwitch || !only) && !(lookup && w.Action == config.ActionRouter) {
+				return w
+			}
+		}
+		return nil
+	}
+	refused := v.Action == config.ActionBlock && !lookup
+	if refused || v.KillSwitch {
+		return v
+	}
+	w := pick(true)
+	if w == nil && v.Action != config.ActionTunnel && (v.Action != config.ActionRouter || lookup) {
+		w = pick(false)
+	}
+	if w == nil {
+		return v
+	}
+	return *w
+}
+
+// walk goes through the policies. y is told what extensions that failed could
+// have changed.
+func (e *Engine) walk(f Flow, wide *string, y *asked) Verdict {
 	prof, _ := e.cfg.ProfileAt(f.At)
 	// blocked is what refuses the connections to a name being looked up.
 	// Its lookup goes on to the rules after that one: a tunnel that takes
@@ -492,6 +556,15 @@ func (e *Engine) decide(f Flow, wide *string) Verdict {
 		if f.As != 0 && r.What != ruleset.Leave {
 			return e.verdict(p, f, pl, "leak:webrtc")
 		}
+		if r.Unsure != "" && f.As == 0 {
+			y.rule = cmp.Or(y.rule, r.Unsure)
+			v := e.verdict(p, f, pl, r.Unsure)
+			allows := *wide == "" || own != nil && !*own
+			if allows && (v.Action == config.ActionTunnel || v.Action == config.ActionRouter && blocked == nil) {
+				v.Unanswered, v.Blocked = r.Unsure, blocked != nil
+				y.ways = append(y.ways, v)
+			}
+		}
 		// A later policy can still match it.
 	}
 	if blocked != nil {
@@ -499,6 +572,27 @@ func (e *Engine) decide(f Flow, wide *string) Verdict {
 	}
 	return Verdict{Action: config.ActionDirect}
 }
+
+// Asks is the extension that has to be asked before f can be decided, "" if
+// none is left: call it, put the answer into f.Extensions (not nil) and call
+// Asks again until it is "". Asking is not done here, as a script takes time
+// and Decide is called with locks held. Decide never asks: an extension without
+// an answer counts as failed. Nothing is remembered.
+func (e *Engine) Asks(f Flow) string {
+	if !e.extensions {
+		return ""
+	}
+	f.Opening = false
+	f.Extensions.Needs()
+	e.Decide(f)
+	return f.Extensions.Needs()
+}
+
+// UsesExtensions reports whether a policy has an extension: rule.
+func (e *Engine) UsesExtensions() bool { return e.extensions }
+
+// Place is the name of the saved router whose key is at, "" for none.
+func (e *Engine) Place(at string) string { return e.routerName[at] }
 
 // RuleAll is the rule of a verdict of a policy that takes all traffic.
 const RuleAll = "all"
@@ -518,7 +612,8 @@ func (e *Engine) refuse(p *policy, f Flow, rule string) Verdict {
 // takes says whether the policy takes the flow, and by which rule, as
 // ruleset.Match. dests and plain are what p.dests gave for its app.
 func (p *policy) takes(dests []*ruleset.Rules, plain bool, f Flow) ruleset.Answer {
-	if r := ruleset.Match(p.p.ID, dests, f.rules()); r.What != ruleset.None || !plain {
+	r := ruleset.Match(p.p.ID, dests, f.rules())
+	if r.What != ruleset.None || !plain {
 		return r
 	}
 	// Apps only: the whole app.
@@ -530,7 +625,7 @@ func (p *policy) takes(dests []*ruleset.Rules, plain bool, f Flow) ruleset.Answe
 	if p.p.AllTraffic && !(f.Dst.IsValid() && (config.LinkOnly(f.Dst) || f.Near && config.Private(f.Dst))) {
 		return ruleset.Answer{What: ruleset.Route, Rule: RuleAll}
 	}
-	return ruleset.Answer{}
+	return r
 }
 
 // leak names the leak protection rule of the policy that refuses the
@@ -724,9 +819,10 @@ func (e *Engine) ReverseWays(f Flow) []Verdict {
 		if p.leak(f, pl.Action == config.ActionTunnel || pl.Action == config.ActionVia) != "" {
 			break
 		}
-		what := p.takes(dests, plain, f).What
+		r := p.takes(dests, plain, f)
+		what := r.What
 		if what == ruleset.Drop || what == ruleset.Route {
-			break
+			break // for the last: it may take the flow
 		}
 		if what == ruleset.None && pl.Action == config.ActionTunnel && slices.ContainsFunc(dests, (*ruleset.Rules).ReverseDNS) {
 			ways = append(ways, e.verdict(p, f, pl, ""))

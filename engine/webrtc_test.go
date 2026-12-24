@@ -472,7 +472,7 @@ func TestCallFlowsAreBounded(t *testing.T) {
 	k := quicFlow{dst: netip.MustParseAddrPort("203.0.114.5:1")}
 	for i := range callFlowsMax + 5 {
 		k.src = netip.AddrPortFrom(netip.MustParseAddr("10.0.0.1"), uint16(i))
-		c.keepFlow(k, 7, nil)
+		c.keepFlow(k, callFlow{policy: 7})
 	}
 	if f, ok := c.flow(k); len(c.flows) > callFlowsMax || !ok || f.policy != 7 {
 		t.Errorf("%d flows, the latest: %+v", len(c.flows), f)

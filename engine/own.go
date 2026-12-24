@@ -37,7 +37,8 @@ func (e *Engine) DialOwn(ctx context.Context, server netip.AddrPort, host string
 			return nil, err
 		}
 		dst := netip.AddrPortFrom(ip.Unmap(), port)
-		r := e.planWait(decide.Flow{Names: []string{host}, Dst: dst.Addr(), Network: "tcp", Port: port})
+		f := decide.Flow{Names: []string{host}, Dst: dst.Addr(), Network: "tcp", Port: port}
+		r := e.planWait(f)
 		rec := Record{Time: time.Now(), Network: "tcp", Dst: dst.String(), Name: host, Verdict: r.v, Via: r.via, Elsewhere: r.elsewhere}
 		if r.via == "block" || dst.Addr() == standIn {
 			rec.Via = "block"
@@ -48,7 +49,7 @@ func (e *Engine) DialOwn(ctx context.Context, server netip.AddrPort, host string
 			continue
 		}
 		c, via, straight, err := e.dial(ctx, r, "tcp", dst)
-		rec.Via, rec.Straight = via, straight
+		rec.Via, rec.Straight, rec.Verdict = via, straight, r.taken(via)
 		if err != nil {
 			rec.Error = err.Error()
 		}
