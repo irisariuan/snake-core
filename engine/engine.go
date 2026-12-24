@@ -798,8 +798,17 @@ func (e *Engine) planLocked(f decide.Flow, opening bool) route {
 // kill switch, or through any before it goes out directly. That is all that is
 // added to what a no gives, so a failure lets nothing out that a no does not.
 // e.mu is held.
+//
+// What goes to the network that the device is on stays there, as kill switches
+// leave it alone too: an extension that is not allowed yet would cut off the
+// printer.
 func (e *Engine) weighLocked(r route, f decide.Flow) route {
-	if len(r.v.Perhaps) == 0 || r.router != nil || r.via == "block" && !f.Lookup || r.via != "block" && guardOf(r) == guarded {
+	if len(r.v.Perhaps) == 0 || f.Dst.IsValid() && e.Near(f.Dst) {
+		return r
+	}
+	switch {
+	case f.Lookup && (r.via == "block" || r.router != nil): // goes on, or directly (answerIn)
+	case r.via == "block", r.router != nil && r.v.KillSwitch, r.router == nil && guardOf(r) == guarded:
 		return r
 	}
 	dst := f.Dst
@@ -814,11 +823,11 @@ func (e *Engine) weighLocked(r route, f decide.Flow) route {
 		if v.KillSwitch {
 			return w
 		}
-		if guardOf(w) == unguarded {
-			continue // it has no tunnel now
+		if guardOf(w) == unguarded || r.router != nil && !f.Lookup {
+			continue // it has no tunnel now, or r does not go out directly
 		}
 		w.thenDirect = false
-		if id := e.dec.OtherDNS(e.at); f.Lookup && e.tunnels[id] != nil {
+		if id := e.dec.OtherDNS(e.at); f.Lookup && e.tunnels[id] != nil && (!r.v.Matched || r.via == "block") {
 			w.held = nil // no wait: that one can ask
 		}
 		r.perhaps = append(r.perhaps, w)
@@ -835,7 +844,7 @@ func (r *route) waits() bool {
 		return false
 	}
 	held := len(r.held) > 0
-	if r.open() {
+	if r.open() || r.router != nil { // that one's perhaps are of a lookup
 		for _, w := range r.perhaps {
 			if w.router != nil || len(w.tuns) > 0 {
 				return false
@@ -1108,14 +1117,21 @@ func (e *Engine) dialUsual(ctx context.Context, r route, network string, dst net
 // dialLast opens a connection that goes out directly, if none of r.perhaps
 // carries it.
 func (e *Engine) dialLast(ctx context.Context, r route, network string, dst netip.AddrPort) (net.Conn, string, error) {
+	var held error
 	for _, w := range r.perhaps {
 		c, via, err := e.dialUsual(ctx, w, network, dst)
 		if err == nil {
 			return c, via, nil
 		}
-		if w.hold || ctx.Err() != nil {
+		if ctx.Err() != nil {
 			return nil, "block", err
 		}
+		if w.hold {
+			held = err
+		}
+	}
+	if held != nil {
+		return nil, "block", held
 	}
 	c, err := e.dialDirect(ctx, network, dst)
 	return c, "direct", err
@@ -1181,7 +1197,7 @@ func (e *Engine) tcp(app config.App, chain []string, shared bool, dst netip.Addr
 	f := e.withReverse(decide.Flow{App: app, Names: chain, Dst: dst.Addr(), Network: "tcp", Port: dst.Port()})
 	if turnPort(dst.Port()) {
 		e.awaitHome(context.Background()) // as in callAs
-		f.As = e.callPolicy(f)
+		f = e.callPolicy(f)
 	}
 	var name string
 	if len(chain) > 0 {
@@ -2039,8 +2055,9 @@ func (e *Engine) answerIn(ctx context.Context, start time.Time, app config.App, 
 	// the tunnel's resolver cannot find (one only the network's own
 	// resolver knows) is asked directly, as it was before its alias was
 	// known. (Some resolvers cannot answer newer types: programs do
-	// without those.) Not where the policy wants its lookups encrypted.
-	if alias != nil && resp != nil && via != "direct" && r.thenDirect && !secure && still() {
+	// without those.) Not where the policy wants its lookups encrypted, nor
+	// where an extension that failed may have wanted it in a tunnel.
+	if alias != nil && !slices.ContainsFunc(r.perhaps, func(w route) bool { return len(w.tuns) > 0 }) && resp != nil && via != "direct" && r.thenDirect && !secure && still() {
 		if unknown, failed := unknownName(resp); unknown || failed && asksAddress(q) {
 			if d := e.exchange(ctx, still, network, q, func(ctx context.Context) (net.Conn, error) {
 				return e.plat.DialDirect(ctx, network, server)
@@ -2057,7 +2074,7 @@ func (e *Engine) answerIn(ctx context.Context, start time.Time, app config.App, 
 		}
 	}
 	rec := Record{Time: start, Network: network, App: app, Dst: server.String(), Name: name,
-		Verdict: r.taken(via), Via: via, Lookup: true, Resolver: asked}
+		Verdict: r.v, Via: via, Lookup: true, Resolver: asked}
 	if !server.IsValid() {
 		rec.Dst = ""
 	}
