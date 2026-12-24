@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"crypto/tls"
 	"io"
 	"net"
 	"net/netip"
@@ -95,6 +96,96 @@ func TestSharedAddressQUIC(t *testing.T) {
 	}
 }
 
+// A flow that names no site is not taken for the program's latest one that
+// did, when it goes on.
+func TestSharedAddressQUICGoesOn(t *testing.T) {
+	r := newRig(t, []config.Policy{{ID: 1, Name: "Site", Enabled: true, Tunnels: []string{"tokyo"}, Domains: []string{"site.example"}, KillSwitch: config.Ptr(true)}})
+	r.e.UDPIdle = 200 * time.Millisecond
+	r.w.dns["site.example"], r.w.dns["www.netflix.com"] = []string{sharedAddr}, []string{sharedAddr}
+	r.lookup(t, "site.example")
+	r.lookup(t, "www.netflix.com")
+	open := func() net.Conn {
+		c, err := r.tnet.DialUDPAddrPort(netip.AddrPort{}, netip.MustParseAddrPort(sharedAddr+":443"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { c.Close() })
+		return c
+	}
+	say := func(c net.Conn, what, want string) {
+		t.Helper()
+		c.SetDeadline(time.Now().Add(5 * time.Second))
+		io.WriteString(c, what)
+		b := make([]byte, 4096)
+		n, err := c.Read(b)
+		if via, _, _ := strings.Cut(string(b[:n]), ":"); err != nil || via != want {
+			t.Errorf("%q %v, want %s", via, err, want)
+		}
+	}
+	nameless := "\x40" + strings.Repeat("x", 40)
+	hidden, named := open(), open()
+	say(hidden, nameless, "tokyo")
+	say(named, quicInitial(t), "direct")
+	time.Sleep(time.Second) // both flows end
+	say(hidden, nameless, "tokyo")
+	say(named, nameless, "direct")
+}
+
+// A site with an exception from a policy that refuses IPv6 is not refused
+// for sharing its address.
+func TestSharedAddressIPv6Exception(t *testing.T) {
+	const dst = "[2001:db8::50]:443"
+	r := newRig(t, []config.Policy{
+		{ID: 1, Name: "Except", Enabled: true, Action: config.ActionDirect, Domains: []string{"other.example"}},
+		{ID: 2, Name: "All", Enabled: true, Tunnels: []string{"tokyo"}, AllTraffic: true, KillSwitch: config.Ptr(true), Leak: config.Leak{IPv6: config.LeakIPv6Block}},
+	})
+	to := netip.MustParseAddrPort(dst)
+	r.e.names.add(to.Addr(), []string{"third.example"}, time.Hour)
+	r.e.names.add(to.Addr(), []string{"other.example"}, time.Hour)
+	for _, c := range []struct{ name, via string }{{"other.example", "direct"}, {"third.example", "block"}} {
+		since := newest(r.e)
+		chain, shared := r.e.namesOf(config.App{}, to.Addr())
+		if !shared {
+			t.Fatal("not shared")
+		}
+		r.e.tcp(config.App{}, chain, shared, to, func() (net.Conn, error) {
+			a, b := net.Pipe()
+			go tls.Client(writeOnly{a}, &tls.Config{ServerName: c.name, InsecureSkipVerify: true}).Handshake()
+			go func() {
+				io.Copy(io.Discard, a)
+				a.Close()
+			}()
+			return b, nil
+		}, func() {})
+		if rec := last(t, r.e, since, dst); rec.Via != c.via || rec.Name != c.name {
+			t.Errorf("%s: %+v", c.name, rec)
+		}
+	}
+}
+
+// Two sites that redirect: rules lead to one address.
+func TestSharedAddressRedirects(t *testing.T) {
+	const web, plain = "192.0.2.80:443", "192.0.2.80:80"
+	r := newRig(t, []config.Policy{
+		{ID: 1, Name: "moved", Enabled: true, Tunnels: []string{"tokyo"}, KillSwitch: config.Ptr(true), Domains: []string{"redirect:old.example;to:new.example"}},
+		{ID: 2, Name: "direct", Enabled: true, Action: config.ActionDirect, Domains: []string{"redirect:old2.example;to:new.example", "new.example"}},
+	})
+	r.w.dns["new.example"] = []string{"192.0.2.80"}
+	r.lookup(t, "old.example")
+	for _, other := range []string{"old2.example", "new.example"} {
+		r.lookup(t, other)
+		if got, err := r.get(t, plain); got != "tokyo:"+plain {
+			t.Errorf("%s: %q %v", other, got, err)
+		}
+		if got, err := r.hello(t, web, "old.example"); got != "tokyo:"+web {
+			t.Errorf("%s: old.example: %q %v", other, got, err)
+		}
+		if got, err := r.hello(t, web, other); got != "direct:"+web {
+			t.Errorf("%s itself: %q %v", other, got, err)
+		}
+	}
+}
+
 // Through the network extension: a name it gives is the one that counts.
 func TestSharedAddressFlow(t *testing.T) {
 	const dst = sharedAddr + ":80"
@@ -132,8 +223,10 @@ func TestSharedAddressNames(t *testing.T) {
 		{"weak.example other.example", "weak.example", true},
 		// A kill switch goes before a tunnel without one.
 		{"site.example weak.example other.example", "site.example", true},
-		// Both have a tunnel: the last one, as ever.
-		{"site.example weak.example", "weak.example", false},
+		{"site.example weak.example", "site.example", true},
+		// Both have the same: the last one, as ever.
+		{"weak.example site.example", "site.example", false},
+		{"site.example www.netflix.com", "www.netflix.com", false},
 		// A blocked site does not take the others with it.
 		{"bad.example other.example", "other.example", false},
 		{"site.example bad.example", "bad.example", false},
@@ -147,15 +240,9 @@ func TestSharedAddressNames(t *testing.T) {
 			t.Errorf("%s: %v %v", c.looked, got, shared)
 		}
 	}
-	// Without its tunnel and with no kill switch, weak.example goes out
-	// directly too: the one that never does counts.
 	r := sharedRig(t, pols...)
 	r.lookup(t, "site.example")
 	r.lookup(t, "weak.example")
-	r.e.SetTunnels(map[string]Tunnel{"tokyo": &fakeTunnel{w: r.w, id: "tokyo"}})
-	if got, shared := r.e.namesOf(config.App{}, addr); got[0] != "site.example" || !shared {
-		t.Errorf("no tunnel: %v %v", got, shared)
-	}
 	// A pause ends it, and so do the rules.
 	r.e.SetPause(Pause{On: true})
 	if got, shared := r.e.namesOf(config.App{}, addr); shared {

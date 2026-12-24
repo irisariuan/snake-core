@@ -109,12 +109,16 @@ func (s *sniffed) keepQUIC(app config.App, src, dst netip.AddrPort, name string)
 }
 
 // quicName is the name of a connection that goes on in a new flow, or "".
-func (s *sniffed) quicName(app config.App, src, dst netip.AddrPort) string {
+// exact: only of one from src.
+func (s *sniffed) quicName(app config.App, src, dst netip.AddrPort, exact bool) string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, k := range []quicFlow{{sniffKey(app), src, dst}, {app: sniffKey(app), dst: dst}} {
 		if n, ok := s.quic[k]; ok && time.Now().Before(n.until) {
 			return n.name
+		}
+		if exact {
+			break
 		}
 	}
 	return ""
@@ -227,7 +231,9 @@ func (e *Engine) sniffTCP(app config.App, shared []string, dst netip.AddrPort, a
 		}
 		r := e.planOr(f, false)
 		rec, no := e.sniffed.refused(app, dst, r.via == "direct")
-		if r.via == "block" && !r.v.Pretend { // one that pretends is to be answered
+		// One that pretends is to be answered, and what refuses the address
+		// says nothing about the sites known to share it.
+		if r.via == "block" && !r.v.Pretend && shared == nil {
 			rec, no = Record{Time: time.Now(), Network: "tcp", App: app, Dst: dst.String(), Verdict: r.v, Via: r.via}, true
 		}
 		if no {
@@ -261,7 +267,8 @@ func (e *Engine) sniffUDP(app config.App, shared []string, src, dst netip.AddrPo
 	if !begins {
 		// Not QUIC, or a QUIC connection that began in an earlier flow: by
 		// its address alone it could leave its tunnel midway.
-		name = e.sniffed.quicName(app, src, dst)
+		// The program's latest one may be for another site that shares it.
+		name = e.sniffed.quicName(app, src, dst, shared != nil)
 	}
 	if name == "" {
 		return shared, in, func() {}

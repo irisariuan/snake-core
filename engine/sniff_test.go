@@ -190,7 +190,7 @@ func TestQUICNamesAreBounded(t *testing.T) {
 	if len(s.quic) > quicNamesMax+1 {
 		t.Errorf("%d", len(s.quic))
 	}
-	if s.quicName(config.App{}, netip.MustParseAddrPort("10.9.9.9:1"), dst) == "" {
+	if s.quicName(config.App{}, netip.MustParseAddrPort("10.9.9.9:1"), dst, false) == "" {
 		t.Error("the latest one is gone")
 	}
 }

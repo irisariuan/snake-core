@@ -176,19 +176,21 @@ func (e *Engine) leadsTo(app config.App, a netip.Addr) bool {
 // and what the rule's policy carries must not go out another way because the
 // other was looked up since.
 func (e *Engine) ledNames(app config.App, en nameEntry, addr netip.Addr) []string {
-	if len(en.led) == 0 || len(en.names) == 0 || en.led[0] == en.names[0] {
-		return en.names
-	}
 	plan := func(chain []string) decide.Verdict {
 		return e.planOr(decide.Flow{App: app, Names: chain, Dst: addr}, false).v
 	}
-	if plan(en.led).Redirect != en.ledTo {
-		return en.names // the rule is gone, or leads elsewhere now
+	if len(en.names) == 0 || en.ledTo != "" {
+		return en.names
 	}
-	// What takes the address whatever its name says nothing about the name.
-	v, bare := plan(en.names), plan(nil)
-	if !v.Matched || v.Policy == bare.Policy && v.Rule == bare.Rule {
-		return en.led
+	for _, o := range en.others {
+		if o.ledTo == "" || plan(o.names).Redirect != o.ledTo {
+			continue // the rule is gone, or leads elsewhere now
+		}
+		// What takes the address whatever its name says nothing about the name.
+		if v, bare := plan(en.names), plan(nil); !v.Matched || v.Policy == bare.Policy && v.Rule == bare.Rule {
+			return o.names
+		}
+		break
 	}
 	return en.names
 }

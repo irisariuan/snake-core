@@ -10,8 +10,8 @@ import (
 
 // Sites that share an address (those one company carries, as a rule). The
 // address alone does not say which of them a connection is for, and the one
-// looked up last need not be it. Where that one's connections go out directly
-// and another's do not, the connection is taken for the other's, unless it
+// looked up last need not be it. Where a policy keeps another one's connections
+// from going out directly more than that one's (guard), the connection is taken for the other's, unless it
 // says itself that it is not (sniffs): the wrong way round, a site would leave
 // its tunnel, past the kill switch, each time another one is looked up.
 
@@ -27,27 +27,27 @@ func (e *Engine) namesFor(app config.App, n *names, addr netip.Addr) (_ []string
 	plan := func(chain []string) route {
 		return e.planOr(decide.Flow{App: app, Names: chain, Dst: addr}, false)
 	}
-	if guardOf(plan(last)) != unguarded {
+	first := guardOf(plan(last))
+	if first == refused || first == guarded {
 		return last, false
 	}
 	if l, ok := e.plat.(interface{ OnLink(netip.Addr) bool }); ok && l.OnLink(addr) {
 		return last, false // goes there as it is
 	}
-	best := unguarded
-	names := last
+	best, names := first, last
 	for _, o := range en.others {
-		r := plan(o)
-		if r.v.Redirect != "" {
-			continue // the rule leads its connections elsewhere, or ledNames had them
+		r := plan(o.names)
+		if r.v.Redirect != "" && r.v.Redirect != o.ledTo {
+			continue // the rule leads its connections elsewhere
 		}
 		if g := guardOf(r); g > best {
-			names, best = o, g
+			names, best = o.names, g
 		}
 		if best == guarded {
 			break
 		}
 	}
-	return names, best != unguarded
+	return names, best != first
 }
 
 // guard is how much a policy keeps connections from going out directly.
