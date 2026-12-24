@@ -25,13 +25,13 @@ func TestIntercepted(t *testing.T) {
 	for _, it := range r.Completion.Items {
 		got = append(got, it.Text)
 	}
-	if want := "drop: record: replace: remove: fake: **. = ~ re: ! seen.test"; strings.Join(got, " ") != want {
+	if want := "drop: record: replace: remove: append: header: slow: fake: **. = ~ re: ! seen.test"; strings.Join(got, " ") != want {
 		t.Errorf("%q", got)
 	}
 }
 
 func TestInterceptedActions(t *testing.T) {
-	text := "drop[in=upload]:a.test/x;text:\"secret; #1\" # why\ndrop[app=]:a.test\ndrop[app=pid:x]:a.test\ndrop:a.test\nrecord:a.test\ndrop:a.test\n!b.test # no\nreplace:a.test;text:x;to:y"
+	text := "drop[in=upload]:a.test/x;text:\"secret; #1\" # why\ndrop[app=]:a.test\ndrop[app=pid:x]:a.test\ndrop:a.test\nrecord:a.test\ndrop:a.test\n!b.test # no\nreplace:a.test;text:x;to:y\nheader[status=404]:a.test;set:\"A: b\"\nappend:a.test;field:a;value:b\nslow[speed=1MB]:a.test"
 	r := Check(text, Options{Mode: ModeIntercept, Cursor: -1})
 	for i, l := range r.Lines {
 		if (l.Error != "") != (i == 1 || i == 2) || (l.Warning != "") != (i == 3 || i == 5) {

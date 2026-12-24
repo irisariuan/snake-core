@@ -63,6 +63,12 @@ func TestFakeSome(t *testing.T) {
 			if got != want {
 				t.Errorf("%s %s %s: %q, want %q", proto, method, path, got, want)
 			}
+			if text != "" {
+				// On a busy machine net/http closes a connection whose upload it
+				// saw end late, also the one to the site. The next request would
+				// fail, or be sent and counted twice.
+				c.CloseIdleConnections()
+			}
 			return resp
 		}
 		if r := get("GET", "/api/x", "", `{"ok":true}`); r.StatusCode != 418 || r.Header.Get("X-A") != "1" || r.Header.Get("Set-Cookie") != "a=1; Path=/" ||

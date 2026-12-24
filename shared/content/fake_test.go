@@ -9,20 +9,20 @@ import (
 	"time"
 )
 
-// slowBody goes on until it is closed.
-type slowBody struct {
+// openBody goes on until it is closed.
+type openBody struct {
 	first  io.Reader
 	closed chan struct{}
 }
 
-func (b *slowBody) Read(p []byte) (int, error) {
+func (b *openBody) Read(p []byte) (int, error) {
 	if n, err := b.first.Read(p); err == nil {
 		return n, nil
 	}
 	return copy(p, "more"), nil
 }
 
-func (b *slowBody) Close() error {
+func (b *openBody) Close() error {
 	close(b.closed)
 	return nil
 }
@@ -38,7 +38,7 @@ func TestFakeForLetsGo(t *testing.T) {
 		t.Fatal(err)
 	}
 	for text, want := range map[string]*Rule{"id=7": r, "id=8": any} {
-		b := &slowBody{strings.NewReader(text), make(chan struct{})}
+		b := &openBody{strings.NewReader(text), make(chan struct{})}
 		req := &http.Request{Method: "POST", URL: &url.URL{Path: "/"}, Header: http.Header{"Content-Type": {"text/plain"}}, Body: b}
 		if hit, err := FakeFor([]*Rule{r, any}, req, "a.test", "/", false); hit != want || err != nil {
 			t.Fatal(text, hit, err)
