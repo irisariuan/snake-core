@@ -135,8 +135,10 @@ func Probe(ctx context.Context, conn net.Conn, name string, roots *x509.CertPool
 // ECHConfigList from its DNS record, hides it behind another name. The server
 // proves with its certificate that it took that. false without an error: this
 // cannot tell, and Probe can, which says the name. That is so when list is
-// empty or of no use to Snake, when the site no longer does ECH, or when name is itself one that
-// others are hidden behind. dial is called at most twice.
+// empty or of no use to Snake, when the server at this address does no ECH
+// (any more), or when name is itself one that others are hidden behind. One
+// that is both, by a record that hides it behind another, is taken for a
+// site's own. dial is called at most twice.
 func OwnName(ctx context.Context, dial func(context.Context) (net.Conn, error), name string, list []byte, roots *x509.CertPool) (own bool, err error) {
 	for first := true; ; first = false {
 		all, err := parseList(list)
@@ -153,8 +155,16 @@ func OwnName(ctx context.Context, dial func(context.Context) (net.Conn, error), 
 		err = tls.Client(conn, &tls.Config{ServerName: name, RootCAs: roots, MinVersion: tls.VersionTLS13, EncryptedClientHelloConfigList: list}).HandshakeContext(ctx)
 		conn.Close()
 		var rej *tls.ECHRejectionError
-		if err == nil || !first || !errors.As(err, &rej) {
-			return err == nil, err
+		if err == nil {
+			return true, nil
+		}
+		if !first || !errors.As(err, &rej) {
+			if op := (*net.OpError)(nil); ctx.Err() != nil || errors.Is(err, io.EOF) || errors.As(err, &op) && op.Op != "remote error" {
+				return false, err
+			}
+			// Another server than the one that the record is for. It gets no
+			// connection that hides the name either.
+			return false, nil
 		}
 		list = rej.RetryConfigList // new ones, or it no longer has any
 	}
