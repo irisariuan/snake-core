@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"net/netip"
 	"os"
 	"strings"
 	"testing"
@@ -124,5 +125,52 @@ func TestUnreachable(t *testing.T) {
 	}})
 	if err == nil || !strings.Contains(err.Error(), "cannot reach the server") {
 		t.Fatal(err)
+	}
+}
+
+// A search ends in time when its sending is held up, and those held up do
+// not pile up.
+func TestSearchHeldUp(t *testing.T) {
+	oldBrowse, oldWait := browse, sendWait
+	hold := make(chan struct{})
+	started := make(chan struct{}, 2*cap(searches))
+	browse = func(*pair.Kind, context.Context, time.Duration) ([]pair.Found, error) {
+		started <- struct{}{}
+		<-hold
+		return nil, nil
+	}
+	sendWait = 10 * time.Millisecond
+	defer func() { browse, sendWait = oldBrowse, oldWait }()
+	for range cap(searches) + 2 {
+		began := time.Now()
+		if got := FindNearby(t.Context(), time.Millisecond); got == nil || len(got) != 0 {
+			t.Fatalf("got %v, want an empty list", got)
+		}
+		if took := time.Since(began); took > 5*time.Second {
+			t.Fatalf("took %v", took)
+		}
+	}
+	if n := len(started); n != cap(searches) {
+		t.Errorf("%d searches under way, want %d", n, cap(searches))
+	}
+	close(hold)
+	for end := time.Now().Add(5 * time.Second); len(searches) > 0; time.Sleep(time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal("the searches held up did not end")
+		}
+	}
+
+	browse = func(k *pair.Kind, _ context.Context, _ time.Duration) ([]pair.Found, error) {
+		name := "a server"
+		if k == pair.Control {
+			name = "a computer"
+		}
+		return []pair.Found{{Name: name, Addr: netip.MustParseAddrPort("192.0.2.4:7445")}}, nil
+	}
+	if got := FindNearby(t.Context(), time.Millisecond); len(got) != 1 || got[0] != (Nearby{"a server", "192.0.2.4:7445"}) {
+		t.Errorf("servers: %v", got)
+	}
+	if got := FindComputers(t.Context(), time.Millisecond); len(got) != 1 || got[0].Name != "a computer" {
+		t.Errorf("computers: %v", got)
 	}
 }
