@@ -2,7 +2,8 @@
 // listed sites it answers an app's TLS connection with a certificate of
 // the device's own authority and opens its own TLS connection to the site,
 // with Encrypted Client Hello (ECH) where the site offers it, so that the
-// site's name does not appear in clear on the way there. It is the
+// site's name does not appear in clear on the way there (unless
+// config.MITM.ECHAsSent). It is the
 // router's package internal/mitm (snake), for one device.
 //
 // It only takes a connection when all of this holds:
@@ -474,7 +475,7 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 	// The site first: the app is only answered once it is known that the
 	// site can be vouched for. Until then nothing was sent to the app, and
 	// leaving the connection alone is still possible.
-	site, up, err := m.connect(r, k, c.ECHOnly)
+	site, up, err := m.connect(r, k, c.ECHOnly, !c.ECHAsSent || c.ECHOnly)
 	if site == nil {
 		if m.blocks(k) {
 			return shut(up)
@@ -578,11 +579,15 @@ func redial(r Request) (net.Conn, error) {
 }
 
 // connect opens Snake's TLS connection to the site on r.Up. Without one it
-// gives back a connection to join the app with.
-func (m *Proxy) connect(r Request, k key, echOnly bool) (site *tls.Conn, up net.Conn, err error) {
+// gives back a connection to join the app with. hide: the site's name, where
+// the site can do that (echOnly: else there is no connection).
+func (m *Proxy) connect(r Request, k key, echOnly, hide bool) (site *tls.Conn, up net.Conn, err error) {
 	ctx, cancel := context.WithTimeout(context.Background(), handshakeTimeout)
 	defer cancel()
-	ech := m.echOf(ctx, r.Ask, r.Name)
+	var ech []byte
+	if hide {
+		ech = m.echOf(ctx, r.Ask, r.Name)
+	}
 	if ech == nil && echOnly {
 		m.noECH.Add(1)
 		return nil, r.Up, nil
