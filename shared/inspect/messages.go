@@ -278,7 +278,7 @@ func (x *Exchange) pickNow(host, direction, where string) []*content.Rule {
 // with them.
 func (x *Exchange) keeps() (keep bool, gen uint64) {
 	h := x.o.Hub
-	if keep, gen = h.content(); !keep || h.KeepAll || h.Watching() {
+	if keep, gen, _ = h.content(); !keep || h.KeepAll || h.Watching() {
 		return keep, gen
 	}
 	x.mu.Lock()
