@@ -238,7 +238,8 @@ func (r *rig) carry(c net.Conn) {
 	}
 	if r.Wants(r.app, policy, h.ServerName) {
 		var done bool
-		q := Request{App: r.app, Policy: policy, Ended: r.Ended(), To: r.to, Name: h.ServerName, ALPN: h.ALPN, ECH: r.sendsECH, Client: in, Up: up, Redial: dial, Later: dial}
+		q := Request{App: r.app, Policy: policy, Ended: r.Ended(), To: r.to, Name: h.ServerName, ALPN: h.ALPN, ECH: r.sendsECH, Client: in, Up: up, Redial: dial,
+			Later: func(ctx context.Context) (net.Conn, Ask, error) { c, err := dial(ctx); return c, nil, err }}
 		if r.more != nil {
 			r.more(&q)
 		}
@@ -821,6 +822,50 @@ func TestECHIsCached(t *testing.T) {
 		if got := m.echOf(context.Background(), ask, "cdn.example"); !bytes.Equal(got, want) || asked != 1 {
 			t.Fatalf("ECH: %v, asked %d times", got, asked)
 		}
+	}
+}
+
+// While a site cannot be looked up its last keys hide the name, unless the
+// site or a later answer said that it has none.
+func TestECHKeptWhileLookupsFail(t *testing.T) {
+	k := echKey(t, 1, publicName)
+	r := newRig(t, newSite(t, nil, k), config.MITM{})
+	now := time.Now()
+	r.now = func() time.Time { return now }
+	answer := httpsRecord(t, configList(k))
+	r.more = func(q *Request) {
+		q.Ask = func(_ context.Context, _ string, b []byte) []byte {
+			if answer == nil {
+				return nil
+			}
+			return append(b[:2:2], answer[2:]...)
+		}
+	}
+	r.want(t, r.trusted(), true)
+	answer = nil
+	for range 3 {
+		now = now.Add(2 * time.Hour)
+		r.want(t, r.trusted(), true)
+	}
+	now = now.Add(2 * time.Hour)
+	if r.echOf(t.Context(), nil, secretName) == nil {
+		t.Fatal("not where nobody can be asked")
+	}
+	for _, s := range r.s.states() {
+		if !s.ECHAccepted {
+			t.Fatal("the name went out in clear")
+		}
+	}
+	now = now.Add(18 * time.Hour) // a day after its time was over, however often it was used since
+	if r.echOf(t.Context(), nil, secretName) != nil {
+		t.Fatal("kept forever")
+	}
+	r.ech.Put(secretName, configList(k), time.Minute, now)
+	r.ech.Put(secretName, nil, time.Minute, now)
+	now = now.Add(time.Hour)
+	r.want(t, r.trusted(), true)
+	if st := r.s.states(); st[len(st)-1].ECHAccepted {
+		t.Fatal("keys that the site no longer has")
 	}
 }
 

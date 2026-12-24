@@ -571,6 +571,13 @@ func (m *Proxy) DropsQUIC(ctx context.Context, app config.App, policy int, name 
 	return true
 }
 
+// ECHOf is the ECHConfigList that hides a site's name on Snake's connection to
+// it, nil if there is none. The site is looked up with ask if it was not
+// lately.
+func (m *Proxy) ECHOf(ctx context.Context, ask Ask, name string) []byte {
+	return m.echOf(ctx, ask, name)
+}
+
 // echOf returns the site's ECHConfigList (nil: it has none).
 func (m *Proxy) echOf(ctx context.Context, ask Ask, name string) []byte {
 	if _, err := netip.ParseAddr(name); err == nil {
@@ -581,7 +588,7 @@ func (m *Proxy) echOf(ctx context.Context, ask Ask, name string) []byte {
 		return cfg
 	}
 	if ask == nil {
-		return nil
+		return m.ech.Again(name, 0, now)
 	}
 	ctx, cancel := context.WithTimeout(ctx, mitm.LookupTimeout)
 	defer cancel()
@@ -589,6 +596,9 @@ func (m *Proxy) echOf(ctx context.Context, ask Ask, name string) []byte {
 	if err != nil {
 		m.fail("%s: looking up whether its name can be hidden: %v", name, err)
 		ttl = 30 * time.Second // not for every connection
+		if cfg = m.ech.Again(name, ttl, now); cfg != nil {
+			return cfg // rather an old one than the name in clear
+		}
 	}
 	if cfg == nil && (err != nil || m.anyBare(name)) {
 		// Some app would hide the name with this one. The site says so if
@@ -828,8 +838,9 @@ type Request struct {
 	Redial func(ctx context.Context) (net.Conn, error)
 	// Later opens one for a request that was held: long after, so the
 	// policies decide anew. Without it (nil) a held request is refused when
-	// its connection has ended meanwhile.
-	Later func(ctx context.Context) (net.Conn, error)
+	// its connection has ended meanwhile. It also gives what to ask about the
+	// site then, on the way of the new connection (nil: as Ask and AskTo).
+	Later func(ctx context.Context) (net.Conn, Ask, error)
 	Ask   Ask
 	// To is where a redirect: rule of Policy leads the connection, a name or
 	// an address, and AskTo asks about it; "": nowhere else. A site that
@@ -1136,21 +1147,7 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 				}
 				m.begun(o, true, stop)
 			},
-			Reopen: func(ctx context.Context) (*tls.Conn, error) {
-				if r.Later == nil {
-					return nil, errNoLater
-				}
-				ctx, cancel := context.WithTimeout(ctx, handshakeTimeout)
-				defer cancel()
-				if r.keys != nil {
-					return m.hiddenSite(r.Name, []string{proto}, r.list, r.Later).Open(ctx)
-				}
-				name, ask := r.Name, r.Ask
-				if as != "" {
-					name, ask = as, r.AskTo
-				}
-				return m.site(r.App, name, []string{proto}, ask, r.Later, hide).Open(ctx) // Bare may be over by now
-			}}).Relay()
+			Reopen: func(ctx context.Context) (*tls.Conn, error) { return m.reopen(ctx, r, proto, as, hide) }}).Relay()
 	} else {
 		if proto == "h2" || proto == "http/1.1" || as != "" {
 			m.begun(o, false, cut)

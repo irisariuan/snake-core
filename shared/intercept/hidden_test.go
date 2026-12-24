@@ -398,6 +398,60 @@ func TestHiddenMadeUp(t *testing.T) {
 	}
 }
 
+// A site that hides its own name behind another: whether an extension is made
+// up is found out without showing the name, also with an old key.
+func TestAskedHidden(t *testing.T) {
+	grease := configList(echKey(t, 9, secretName))
+	k, old := echKey(t, 1, publicName), echKey(t, 2, publicName)
+	for what, c := range map[string]struct {
+		list []byte
+		site tls.EncryptedClientHelloKey
+		show bool
+	}{
+		"its key":       {list: configList(k), site: k},
+		"an old key":    {list: configList(old), site: k},
+		"none any more": {list: configList(k), show: true},
+		"never had one": {show: true},
+	} {
+		t.Run(what, func(t *testing.T) {
+			var keys []tls.EncryptedClientHelloKey
+			if c.site.Config != nil {
+				keys = append(keys, c.site)
+			}
+			h := newHides(t, newSite(t, nil, keys...), config.MITM{})
+			h.seen = true
+			h.ech.Put(secretName, c.list, time.Hour, time.Now())
+			// Intercepted, it has the extension turned down by Snake.
+			_, err := tls.DialWithDialer(&net.Dialer{Timeout: 5 * time.Second}, "tcp", h.addr, &tls.Config{ServerName: secretName, RootCAs: h.trusted(), EncryptedClientHelloConfigList: grease})
+			var rej *tls.ECHRejectionError
+			if !errors.As(err, &rej) {
+				t.Fatal(err)
+			}
+			h.mu.Lock()
+			defer h.mu.Unlock()
+			if shown := bytes.Contains(h.sent.Bytes(), []byte(secretName)); shown != c.show {
+				t.Errorf("the name went out in clear: %v", shown)
+			}
+		})
+	}
+}
+
+// A name that others are hidden behind stays that, whatever its record says.
+func TestAskedAgainOuterName(t *testing.T) {
+	other := echKey(t, 2, secretName)
+	h := newHides(t, newSite(t, nil, echKey(t, 1, publicName), other), config.MITM{})
+	r := Request{Redial: func(context.Context) (net.Conn, error) { return net.Dial("tcp", h.s.ln.Addr().String()) }}
+	f := h.frontOf(r, publicName)
+	for range 2 {
+		if f.err != nil || f.Front == nil {
+			t.Fatalf("%+v", f)
+		}
+		h.ech.Put(publicName, configList(other), time.Hour, time.Now())
+		h.renew(publicName, f)
+		f = h.frontOf(r, publicName)
+	}
+}
+
 // An app has a site's new key before Snake does.
 func TestHiddenNewerKey(t *testing.T) {
 	old, now := echKey(t, 1, publicName), echKey(t, 2, publicName)

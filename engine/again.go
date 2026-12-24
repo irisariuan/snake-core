@@ -139,7 +139,8 @@ func (e *Engine) dialAs(ctx context.Context, app config.App, chain []string, sha
 	go func() {
 		defer say(false)
 		defer far.Close()
-		e.carry(app, chain, shared, &led, dst, func() (net.Conn, error) { say(true); return far, nil }, func() { say(false) })
+		// A refusal is said at the end, when the record tells why.
+		e.carry(app, chain, shared, &led, dst, func() (net.Conn, error) { say(true); return far, nil }, func() {})
 	}()
 	select {
 	case <-ctx.Done():
