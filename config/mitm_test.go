@@ -1,6 +1,9 @@
 package config
 
 import (
+	"errors"
+	"os"
+	"path/filepath"
 	"slices"
 	"testing"
 )
@@ -58,7 +61,7 @@ func TestMITMSiteRules(t *testing.T) {
 	if c.Validate() == nil {
 		t.Error("redirect: was taken")
 	}
-	c.MITM.SiteRules = []string{"drop[app=name:curl]:a.test"}
+	c.MITM.SiteRules = []string{`drop[app="name:curl"]:a.test`}
 	if err := c.Validate(); err != nil || len(c.MITM.SiteRules) != 1 || len(c.MITM.Sites().Actions) != 1 {
 		t.Errorf("%+v %v", c.MITM, err)
 	}
@@ -87,5 +90,36 @@ func TestPolicyMITM(t *testing.T) {
 		if c.Validate() == nil {
 			t.Errorf("%q was taken", bad)
 		}
+	}
+}
+
+func TestLoadQuotesSavedValues(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "c.json")
+	b := `{"mitm":{"site_rules":["drop:a.test;text:a b"]},"policies":[{"id":1,"name":"p","action":"direct","mitm":["replace:b.test;text:x: 1;to:y"]}]}`
+	if err := os.WriteFile(path, []byte(b), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c, err := Load(path)
+	if err != nil || !slices.Equal(c.MITM.SiteRules, []string{`drop:a.test;text:"a b"`}) || !slices.Equal(c.Policies[0].MITM, []string{`replace:b.test;text:"x: 1";to:y`}) {
+		t.Fatalf("%+v %v", c, err)
+	}
+	// Once: the file then says that its lines are new.
+	c.MITM.SiteRules[0] = `drop:a.test;text:"ads" # why`
+	if err := errors.Join(c.Validate(), c.Save(path)); err != nil {
+		t.Fatal(err)
+	}
+	if c, err = Load(path); err != nil || c.MITM.SiteRules[0] != `drop:a.test;text:"ads" # why` {
+		t.Fatalf("%+v %v", c, err)
+	}
+	if err := c.OldSiteLines(); err != nil {
+		t.Error(err)
+	}
+	if c.QuotedSites = false; c.OldSiteLines() == nil {
+		t.Error("a line that can be read in two ways was taken")
+	}
+	// What someone writes now is refused instead.
+	c.MITM.SiteRules = []string{"drop:a.test;text:a b"}
+	if err := c.Validate(); err == nil {
+		t.Error("a value without quotation marks was taken")
 	}
 }

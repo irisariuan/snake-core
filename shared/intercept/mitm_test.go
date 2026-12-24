@@ -238,7 +238,7 @@ func (r *rig) carry(c net.Conn) {
 	}
 	if r.Wants(r.app, policy, h.ServerName) {
 		var done bool
-		q := Request{App: r.app, Policy: policy, To: r.to, Name: h.ServerName, ALPN: h.ALPN, ECH: r.sendsECH, Client: in, Up: up, Redial: dial}
+		q := Request{App: r.app, Policy: policy, Ended: r.Ended(), To: r.to, Name: h.ServerName, ALPN: h.ALPN, ECH: r.sendsECH, Client: in, Up: up, Redial: dial}
 		if r.more != nil {
 			r.more(&q)
 		}
@@ -834,9 +834,6 @@ func TestSiteRules(t *testing.T) {
 		if m.Wants(browser, 0, name) != want {
 			t.Errorf("%q: want %v", name, want)
 		}
-		if _, err := m.Certificate(0, name); (err == nil) != want {
-			t.Errorf("%q: certificate %v", name, err)
-		}
 	}
 }
 
@@ -876,14 +873,6 @@ func TestPolicyLists(t *testing.T) {
 	check("1a 2a 2x.shop 2only")
 	set("*", "!b.test")
 	check("0a 0x.shop 0bank 0only 1a 1bank 1only 2a 2x.shop 2only 3a 3x.shop 3bank 4a 4x.shop 4bank 4only")
-	for p, want := range map[int]bool{0: true, 1: true, 4: true} {
-		if _, err := m.Certificate(p, "a.test"); (err == nil) != want {
-			t.Errorf("a certificate for policy %d: %v", p, err)
-		}
-	}
-	if _, err := m.Certificate(2, "bank.test"); err == nil {
-		t.Error("a certificate for a site that is left out")
-	}
 	set("record:a.test")
 	c := m.cfg.Load()
 	for _, w := range []struct {

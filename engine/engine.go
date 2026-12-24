@@ -99,8 +99,8 @@ type Record struct {
 	// NoQUIC: a QUIC connection was refused so that the program takes TCP,
 	// which Snake can intercept (for Way).
 	NoQUIC bool `json:"-"`
-	// Sent: the browser was told to go to Verdict.SendTo (for Way).
-	Sent bool `json:"-"`
+	// Faked: Snake answered it itself, by a fake: line (for Way).
+	Faked bool `json:"-"`
 	// Way is the phrase for the way it went, filled in by the daemon
 	// for the app (daemon/way.go); "" for a lookup.
 	Way string `json:"way,omitempty"`
@@ -562,6 +562,9 @@ func (e *Engine) SetPause(p Pause) {
 	e.pause = p
 	e.mu.Unlock()
 	e.held.closeAll()
+	if e.mitm != nil && p.Active(time.Now()) {
+		e.mitm.EndFakes()
+	}
 }
 
 // Paused returns the pause, if it still holds.
@@ -915,11 +918,6 @@ func (e *Engine) planWaitIf(ctx context.Context, f decide.Flow, use func(*route)
 		if !use(&r) {
 			return r, false
 		}
-		if r.v.SendTo != "" {
-			// Answered here: no tunnel to wait for. (Only a lookup of another
-			// kind, such as TXT, needs one, and fails until it is up.)
-			return r, true
-		}
 		left := time.Until(deadline)
 		if len(r.tuns) > 0 || len(r.held) == 0 || left <= 0 || ctx.Err() != nil {
 			return r, true
@@ -1050,7 +1048,7 @@ func (e *Engine) TCP(src, dst netip.AddrPort, accept func() (net.Conn, error), r
 		reject()
 		return
 	}
-	if dst.Addr().Unmap() == sendAddr {
+	if dst.Addr().Unmap() == standIn {
 		e.tcpUnnamed(app, dst, accept, reject)
 		return
 	}
@@ -1079,10 +1077,23 @@ func (e *Engine) tcp(app config.App, chain []string, shared bool, dst netip.Addr
 		e.awaitHome(context.Background()) // as in callAs
 		f.As = e.callPolicy(f)
 	}
-	r := e.planWait(f)
-	rec := Record{Time: time.Now(), Network: "tcp", App: app, Dst: dst.String(), Verdict: r.v, Via: r.via, Elsewhere: r.elsewhere}
+	var name string
 	if len(chain) > 0 {
-		rec.Name = chain[0]
+		name = chain[0]
+	}
+	stands := false
+	some, all := false, false // what the proxy answers itself
+	r, waited := e.planWaitIf(context.Background(), f, func(r *route) bool {
+		some, all = false, false
+		if dst.Port() == 443 {
+			some, all = e.fakes(app, e.opener(r.v), name)
+		}
+		stands = r.v.Redirect == "" && e.stands(app, chain, dst)
+		return !all && !(stands && some) // no tunnel to wait for
+	})
+	rec := Record{Time: time.Now(), Network: "tcp", App: app, Dst: dst.String(), Verdict: r.v, Via: r.via, Elsewhere: r.elsewhere}
+	if name != "" {
+		rec.Name = name
 	} else if len(f.Reverse) > 0 {
 		rec.ReverseName = f.Reverse[0]
 	}
@@ -1110,17 +1121,33 @@ func (e *Engine) tcp(app config.App, chain []string, shared bool, dst netip.Addr
 		reject()
 		e.record(rec)
 	}
-	if r.v.SendTo != "" && (r.via != "block" || r.lost != "") { // needs no router
-		e.send(app, chain, dst, rec, accept, reject)
-		return
-	}
-	if r.via == "block" {
+	if r.via == "block" && (r.lost == "" || !all && !(stands && some)) { // an answer of Snake needs no router
 		blocked()
 		return
 	}
-	if dst.Addr().Unmap() == sendAddr && r.v.Redirect == "" && (len(chain) == 0 || e.askedNames(app, sendAddr, chain[0]) == nil) {
-		reject() // the rule is gone
+	opener := e.opener(r.v)
+	if stands && !some {
+		reject() // the line is gone
 		return
+	}
+	if stands || all {
+		in, done := e.fake(app, opener, known, dst, rec, !stands, accept)
+		if done {
+			return
+		}
+		if stands {
+			in.Close()
+			return
+		}
+		accept, reject = func() (net.Conn, error) { return in, nil }, func() { in.Close() }
+		if !waited {
+			r = e.planWait(f)
+			opener, rec.Verdict, rec.Via, rec.Elsewhere = e.opener(r.v), r.v, r.via, r.elsewhere
+			if r.via == "block" {
+				blocked()
+				return
+			}
+		}
 	}
 	// Open the outside connection first: if it fails the program gets
 	// an immediate refusal instead of a connection that goes nowhere.
@@ -1141,6 +1168,13 @@ func (e *Engine) tcp(app config.App, chain []string, shared bool, dst netip.Addr
 		rec.Error = err.Error()
 		if sniffed {
 			e.sniffed.failed(app, dst.Addr(), rec, err)
+		}
+		if some && !all { // what is asked may be answered without the site
+			in, done := e.fake(app, opener, known, dst, rec, false, accept)
+			if done {
+				return
+			}
+			reject = func() { in.Close() }
 		}
 		reject()
 		e.record(rec)
@@ -1174,7 +1208,7 @@ func (e *Engine) tcp(app config.App, chain []string, shared bool, dst netip.Addr
 	defer w.stop()
 	watch := func(out net.Conn) net.Conn { return &watched{Conn: out, onRead: w.answered} }
 	in, out = &watched{Conn: in, onRead: w.asked}, watch(out)
-	if e.intercepts(app, e.opener(r.v), dst) {
+	if e.intercepts(app, opener, dst) {
 		var done bool
 		if in, out, done = e.intercept(f, r, known, dst, in, out, seq, func(ctx context.Context) (net.Conn, error) {
 			c, via, straight, err := e.dial(ctx, r, "tcp", to)
@@ -1438,7 +1472,7 @@ func (e *Engine) UDP(src, dst netip.AddrPort, in net.Conn) {
 	} else if len(f.Reverse) > 0 {
 		rec.ReverseName = f.Reverse[0]
 	}
-	if r.v.SendTo != "" || r.via != "block" && dst.Addr().Unmap() == sendAddr {
+	if r.via != "block" && dst.Addr().Unmap() == standIn {
 		// Without an answer to QUIC the browser takes TCP.
 		rec.Via = "block"
 		e.record(rec)
@@ -1667,8 +1701,12 @@ func (e *Engine) serveDNSTCP(app config.App, server netip.AddrPort, in net.Conn)
 // or "tcp"); the query goes on the same way, so a long answer that does
 // not fit a datagram still arrives whole over TCP.
 func (e *Engine) resolve(app config.App, server netip.AddrPort, network string, q []byte) []byte {
-	resp, rec := e.answer(context.Background(), app, server, network, q)
-	return e.openable(app, rec, resp)
+	ctx := context.Background()
+	if typ, ok := standType(q); ok {
+		ctx = context.WithValue(ctx, standing{}, typ)
+	}
+	resp, rec := e.answer(ctx, app, server, network, q)
+	return e.openable(app, rec, e.standFor(app, q, resp, rec))
 }
 
 // answer is resolve, with the record it left. It asks nobody any more
@@ -1719,11 +1757,6 @@ func (e *Engine) answerIn(ctx context.Context, start time.Time, app config.App, 
 		}
 	case ok:
 		r, alias = e.planLookup(ctx, app, server, name)
-		if r.v.SendTo != "" {
-			if resp, rec, done := e.answerSend(Record{Time: start, Network: network, App: app, Dst: server.String(), Name: name, Verdict: r.v, Lookup: true}, q); done {
-				return resp, rec
-			}
-		}
 		if r.v.Redirect != "" {
 			if resp, rec, done := e.answerLed(ctx, start, app, server, network, q, name, r); done {
 				return resp, rec
@@ -2007,7 +2040,16 @@ func neverUp(t Tunnel) bool {
 //
 // alias is the chain when it chose the route.
 func (e *Engine) planLookup(ctx context.Context, app config.App, server netip.AddrPort, name string) (_ route, alias []string) {
-	r, _ := e.planWaitIf(ctx, decide.Flow{App: app, Names: []string{name}, Lookup: true}, func(*route) bool { return true })
+	r, _ := e.planWaitIf(ctx, decide.Flow{App: app, Names: []string{name}, Lookup: true}, func(r *route) bool {
+		if len(r.tuns) > 0 || len(r.held) == 0 {
+			return true
+		}
+		if ctx.Value(standing{}) == nil {
+			return true
+		}
+		_, all := e.fakes(app, e.opener(r.v), name)
+		return !all // standFor answers meanwhile
+	})
 	if r.v.Matched {
 		return r, nil
 	}
