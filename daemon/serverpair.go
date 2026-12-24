@@ -47,17 +47,17 @@ func (d *Daemon) PairWait(name string, enter bool) (snakeypair.Status, error) {
 		}
 		return nil
 	}
-	o := d.waitOptions(c, localOnly(c))
-	o.Enter = enter
+	o := d.waitOptions(c)
+	o.Enter, o.Allow = enter, localOnly(c)
 	return d.waits.Start(o, on, func(dev pair.Device, at string) (string, string, func(), error) {
 		return d.addPaired(dev, name, at)
 	})
 }
 
-// waitOptions say how to wait for a device; c says which networks are this
-// computer's own.
-func (d *Daemon) waitOptions(c *config.Server, allow func(netip.Addr) bool) snakeypair.WaitOptions {
-	o := snakeypair.WaitOptions{Name: computerName(), Listen: d.pairListen, Addrs: pairAddrs(c), Control: d.listenControl(), Allow: allow}
+// waitOptions say where to wait for a device and what to show; c says which
+// networks are this computer's own.
+func (d *Daemon) waitOptions(c *config.Server) snakeypair.WaitOptions {
+	o := snakeypair.WaitOptions{Name: computerName(), Listen: d.pairListen, Addrs: pairAddrs(c), Control: d.listenControl()}
 	if d.pairListen != "" {
 		o.Name = "" // tests: no mDNS
 	}

@@ -90,7 +90,7 @@ func (d *Daemon) newControl() {
 		Path:    control.Path(d.path),
 		Name:    computerName,
 		Waits:   &d.waits,
-		Pair:    func() snakeypair.WaitOptions { return d.waitOptions(d.pairServer(), d.controlAllowed) },
+		Pair:    func() snakeypair.WaitOptions { return d.waitOptions(d.pairServer()) },
 		Changed: func() { // the firewall's rules follow
 			d.srvMu.Lock()
 			defer d.srvMu.Unlock()

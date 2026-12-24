@@ -1,13 +1,16 @@
 package control
 
 import (
+	"errors"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/irisariuan/snake-core/shared/snakeypair"
 	"github.com/irisariuan/snakey-protocol/snakey/auth"
@@ -22,8 +25,12 @@ func TestManager(t *testing.T) {
 	defer waits.Close(ErrNoController)
 	changed := 0
 	o := ManagerOptions{
-		Path: path, This: "this router", Restart: "restart Snake", Name: func() string { return "Router" }, Waits: &waits,
-		Pair:    func() snakeypair.WaitOptions { return snakeypair.WaitOptions{Listen: "127.0.0.1:0"} },
+		// Who may connect counts for pairing too.
+		Options: Options{Allow: func(netip.Addr) bool { return false }},
+		Path:    path, This: "this router", Restart: "restart Snake", Name: func() string { return "Router" }, Waits: &waits,
+		Pair: func() snakeypair.WaitOptions {
+			return snakeypair.WaitOptions{Listen: "127.0.0.1:0", Addrs: []string{"127.0.0.1"}}
+		},
 		Changed: func() { changed++ },
 	}
 	m := NewManager(o)
@@ -56,6 +63,17 @@ func TestManager(t *testing.T) {
 	}
 	call(mux, "GET", "/v1/control/pair", "", http.StatusNotFound, "no pairing")
 	call(mux, "POST", "/v1/control/pair", `{"colors":true}`, http.StatusOK, `"waiting"`)
+	if st, _ := m.PairStatus(""); len(st.Addresses) != 1 {
+		t.Fatalf("addresses %v", st.Addresses)
+	} else if c, err := net.Dial("tcp", st.Addresses[0]); err != nil {
+		t.Fatal(err)
+	} else {
+		c.SetReadDeadline(time.Now().Add(10 * time.Second))
+		if _, err := c.Read(make([]byte, 1)); err == nil || errors.Is(err, os.ErrDeadlineExceeded) {
+			t.Errorf("who may not connect can pair: %v", err)
+		}
+		c.Close()
+	}
 	if _, err := waits.Status(pair.Tunnel, ""); err != snakeypair.ErrNoPairing {
 		t.Errorf("the snakey server sees the pairing: %v", err)
 	}

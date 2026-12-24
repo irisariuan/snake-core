@@ -23,12 +23,13 @@ type ManagerOptions struct {
 	Path string
 	// Name is what devices list this computer as.
 	Name func() string
-	// Waits is the program's one wait for a device; Pair says how to wait
-	// (Kind and Enter are the Manager's).
+	// Waits is the program's one wait for a device; Pair says where to
+	// wait and what to show. Who may connect, and Control, are as for the
+	// Server (Options).
 	Waits *snakeypair.Waits
 	Pair  func() snakeypair.WaitOptions
 	// Changed is called after the settings changed (nil: nothing), one
-	// change at a time.
+	// change at a time: it must not change them itself.
 	Changed func()
 	// This is what the person calls it in messages ("": this computer),
 	// Restart what to do once the file is mended ("": restart the helper).
@@ -204,7 +205,7 @@ func (m *Manager) PairWait(name string, enter bool) (snakeypair.Status, error) {
 		return nil
 	}
 	o := m.o.Pair()
-	o.Kind, o.Enter = pair.Control, enter
+	o.Kind, o.Enter, o.Allow, o.Control = pair.Control, enter, m.o.Allow, m.o.Control
 	return m.o.Waits.Start(o, on, func(dev pair.Device, _ string) (string, string, func(), error) {
 		return m.Add(dev, name)
 	})
