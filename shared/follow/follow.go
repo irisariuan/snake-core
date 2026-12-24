@@ -46,6 +46,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/irisariuan/snake-core/shared/match"
 )
 
 // Path is where the router answers.
@@ -131,6 +133,121 @@ type Policies struct {
 	Others int `json:"others,omitempty"`
 	// MayEdit: the owner lets this device change the policies.
 	MayEdit bool `json:"may_edit,omitempty"`
+
+	// Extensions are those that the policies' rules name.
+	Extensions []Extension `json:"extensions,omitempty"`
+	// Scripted and Order are on the way only: see Sent.
+	Scripted []Scripted `json:"scripted,omitempty"`
+	Order    []int      `json:"order,omitempty"`
+}
+
+// Scripted is what a policy has besides what Policies says of it.
+type Scripted struct {
+	ID int `json:"id"`
+	// Rules are its extension: rules and At their places in its Domains,
+	// going up.
+	Rules []string `json:"rules"`
+	At    []int    `json:"at"`
+	// Policy is the policy without them when it is not in Policies.
+	Policy *Policy `json:"policy,omitempty"`
+}
+
+// Extension is a script of the router's. Each device asks its own person
+// before it runs one.
+type Extension struct {
+	Name string `json:"name"`
+	Code string `json:"code"`
+}
+
+// Sent is p as it goes to a device. One that is older than extensions reads
+// Policies only, and would take an extension: rule for one whose extension
+// fails, which can take all connections. So these rules are in Scripted, with
+// the policies that take nothing without them, and Order has the ids of all.
+// Whole puts them together again.
+func (p Policies) Sent() Policies {
+	if !slices.ContainsFunc(p.Policies, Policy.scripted) {
+		p.Extensions = nil
+		return p
+	}
+	all := p.Policies
+	p.Policies, p.Scripted, p.Order = []Policy{}, nil, nil
+	for _, x := range all {
+		p.Order = append(p.Order, x.ID)
+		if x.scripted() {
+			s := Scripted{ID: x.ID}
+			for i, r := range x.Domains {
+				if match.IsExtension(r) {
+					s.Rules, s.At = append(s.Rules, r), append(s.At, i)
+				}
+			}
+			x = x.WithoutExtensions()
+			if !x.takes() {
+				s.Policy = &x
+			}
+			p.Scripted = append(p.Scripted, s)
+			if s.Policy != nil {
+				continue
+			}
+		}
+		p.Policies = append(p.Policies, x)
+	}
+	return p
+}
+
+// Whole is what was Sent.
+func (p Policies) Whole() Policies {
+	if len(p.Order) == 0 {
+		p.Scripted = nil
+		return p
+	}
+	byID := map[int]Policy{}
+	for _, x := range p.Policies {
+		byID[x.ID] = x
+	}
+	for _, s := range p.Scripted {
+		x, ok := byID[s.ID]
+		if s.Policy != nil && s.Policy.ID == s.ID {
+			x, ok = *s.Policy, true
+		}
+		if !ok || len(s.At) != len(s.Rules) {
+			continue
+		}
+		rest := x.Domains
+		x.Domains = make([]string, 0, len(rest)+len(s.Rules))
+		for i, r := range s.Rules {
+			n := min(max(s.At[i]-len(x.Domains), 0), len(rest))
+			x.Domains = append(append(x.Domains, rest[:n]...), r)
+			rest = rest[n:]
+		}
+		x.Domains = append(x.Domains, rest...)
+		byID[s.ID] = x
+	}
+	p.Policies = []Policy{}
+	for _, id := range p.Order {
+		if x, ok := byID[id]; ok {
+			delete(byID, id)
+			p.Policies = append(p.Policies, x)
+		}
+	}
+	p.Scripted, p.Order = nil, nil
+	return p
+}
+
+func (p Policy) scripted() bool { return slices.ContainsFunc(p.Domains, match.IsExtension) }
+
+// WithoutExtensions is the policy as a device sees it that does not know of
+// extensions.
+func (p Policy) WithoutExtensions() Policy {
+	if p.scripted() {
+		p.Domains = slices.DeleteFunc(slices.Clone(p.Domains), match.IsExtension)
+	}
+	return p
+}
+
+// takes: a rule of the policy is not just an exclusion.
+func (p Policy) takes() bool {
+	return len(p.ASNs)+len(p.CIDRs)+len(p.Lists) > 0 ||
+		slices.ContainsFunc(p.Domains, func(r string) bool { return !strings.HasPrefix(strings.TrimSpace(r), "!") })
 }
 
 // Rev names the policies as they are: the same text for the same content.

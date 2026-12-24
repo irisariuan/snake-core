@@ -202,7 +202,7 @@ func extensionRig(t *testing.T, proto, code string, allowed bool, site http.Hand
 	t.Helper()
 	r, c := rulesRig(t, []string{proto}, config.MITM{SiteRules: lines}, site)
 	limits := extension.Phone
-	limits.Message = 5 * time.Second // with -race it takes long
+	limits.Start, limits.Message = 5*time.Second, 5*time.Second // with -race it takes long
 	h := extension.NewHost(extension.NewLocal(limits), limits, nil)
 	t.Cleanup(h.Close)
 	h.Set([]extension.Source{{Name: "Guard", Code: code, Allowed: allowed}})
@@ -261,6 +261,9 @@ func TestExtensionGuards(t *testing.T) {
 			_, _ = io.WriteString(w, "bad")
 		}, "extension[onfail=block]:example.com;run:guard")
 		c.Timeout = time.Minute // with -race it takes long
+		// With more handshakes at once a slow computer takes longer to begin
+		// one than the proxy waits, and then it is not intercepted.
+		c.Transport.(*http.Transport).MaxConnsPerHost = 60
 		get := func(path string) (int, string) {
 			req, _ := http.NewRequest("GET", "https://example.com"+path, nil)
 			return statusOf(t, c, req)

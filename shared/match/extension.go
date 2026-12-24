@@ -73,6 +73,37 @@ func Extensions(rules []string) []string {
 	return out
 }
 
+// RenameExtension is the rule with the name that to gives for its extension;
+// any other line stays as it is, also a wrong one.
+func RenameExtension(rule string, to func(name string) string) string {
+	if !IsExtension(rule) {
+		return rule
+	}
+	p, err := Parse(rule)
+	if err != nil || p.Kind != Script {
+		return rule
+	}
+	name := to(p.Value)
+	if name == p.Value {
+		return rule
+	}
+	// The name is behind the first colon that is not in the options.
+	at := 0
+	if open, end := strings.Index(rule, "["), strings.Index(rule, "]"); open >= 0 && open < strings.Index(rule, ":") && end > open {
+		at = end
+	}
+	colon := strings.Index(rule[at:], ":")
+	if colon < 0 {
+		return rule
+	}
+	at += colon + 1
+	i := strings.Index(rule[at:], p.Value)
+	if i < 0 {
+		return rule
+	}
+	return rule[:at+i] + name + rule[at+i+len(p.Value):]
+}
+
 // cutExtension cuts an extension: rule, without its comment, in its parts.
 func cutExtension(s string) (opts, name, rest string, err error) {
 	s = strings.TrimSpace(strings.TrimSpace(s)[len("extension"):])
