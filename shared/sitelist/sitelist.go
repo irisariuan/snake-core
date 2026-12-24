@@ -41,10 +41,14 @@ var (
 	errAction  = errors.New("this list only says which sites are opened: rules that block, redirect or depend on other sites go in a policy")
 	errAddress = errors.New("sites are opened by their names: write a name here, not an address or a network number")
 	errApp     = errors.New("this list counts for every app: write only the site")
+	errNever   = errors.New("this matches no site: a name has only letters, digits, dots and hyphens")
 )
 
 // Wide is the warning for a rule that takes very many sites.
 const Wide = "this opens very many sites, also those of banks and mail: leave some out with ! in front, such as !bank.example"
+
+// oneWord is the warning for a wildcard without a dot, such as *bank*.
+const oneWord = "this matches only names without a dot: write ~ and a word for every name that contains it"
 
 // Line is a line as it was read.
 type Line struct {
@@ -92,7 +96,23 @@ func Read(line string) (Line, error) {
 	if m := p.Mistake(); m != "" {
 		return Line{}, errors.New(m) // it could open every site
 	}
+	switch bad := false; p.Kind {
+	case match.Keyword, match.Glob:
+		bad = notName.MatchString(strings.NewReplacer("*", "", "?", "").Replace(p.Value)) || p.Kind == match.Keyword && strings.ContainsAny(p.Value, "*?")
+		fallthrough
+	case match.Regex:
+		if bad || strings.ContainsAny(p.Value, " \t") {
+			return Line{}, errNever // above all, nothing would be left out
+		}
+	default:
+		if address(p.Value) {
+			return Line{}, errAddress
+		}
+	}
 	l := Line{Pattern: p}
+	if p.Kind == match.Glob && !strings.Contains(p.Value, ".") && !strings.Contains(p.Value, "**") {
+		l.Warning = oneWord
+	}
 	switch n := wide(p); {
 	case !not && n > 0:
 		l.Warning = Wide
@@ -104,6 +124,7 @@ func Read(line string) (Line, error) {
 
 var (
 	command = regexp.MustCompile(`(?i)^(drop|session|route|redirect|if|then|else|finally|and|or|not)\s*(\[[^\]]*\]?)?\s*:`)
+	notName = regexp.MustCompile(`[^a-z0-9._-]`)
 	word    = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?$`)
 	plain   = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$`)
 )

@@ -170,10 +170,11 @@ func setsMITM(was, now *config.Config) bool {
 
 // keepSiteRules puts back the list of the sites that settings sent as body
 // lack, because the app does not know its newer form (config.MITM.SiteRules).
-// One that empties the list sends it empty.
-func keepSiteRules(body []byte, was, now *config.Config) {
+// One that empties the list sends it empty, or no settings of interception at
+// all; far: a computer that manages this one never does.
+func keepSiteRules(body []byte, was, now *config.Config, far bool) {
 	var sent struct{ MITM map[string]json.RawMessage }
-	if len(was.MITM.SiteRules) == 0 || len(now.MITM.Domains) > 0 || json.Unmarshal(body, &sent) != nil || sent.MITM == nil {
+	if len(was.MITM.SiteRules) == 0 || len(now.MITM.Domains) > 0 || json.Unmarshal(body, &sent) != nil || sent.MITM == nil && !far {
 		return
 	}
 	if _, there := sent.MITM["site_rules"]; !there {

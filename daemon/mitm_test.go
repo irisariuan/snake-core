@@ -94,8 +94,14 @@ func TestMITMCalls(t *testing.T) {
 	// An older app there does not send back the list it does not know.
 	ruled := *d.Config()
 	ruled.MITM.On, ruled.MITM.Domains, ruled.MITM.SiteRules = true, nil, []string{"=example.com"}
-	if err := d.SetConfig(&ruled); err != nil {
-		t.Fatal(err)
+	for _, on := range []bool{false, true} {
+		ruled.MITM.On = on
+		if err := d.SetConfig(&ruled); err != nil {
+			t.Fatal(err)
+		}
+		if code, b := save(func(c *config.Config) { c.MITM.SiteRules = nil }); code != http.StatusOK || len(d.Config().MITM.SiteRules) != 1 {
+			t.Fatalf("%d %s %+v", code, b, d.Config().MITM)
+		}
 	}
 	if code, b := save(func(c *config.Config) { c.SniffSNI, c.MITM.SiteRules = false, nil }); code != http.StatusOK || !slices.Equal(d.Config().MITM.SiteRules, ruled.MITM.SiteRules) {
 		t.Fatalf("%d %s %+v", code, b, d.Config().MITM)

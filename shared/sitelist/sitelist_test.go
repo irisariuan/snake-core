@@ -98,6 +98,8 @@ func TestRead(t *testing.T) {
 		"if:a.test;then:route:b.test": errAction, "route:a.test": errAction, "then:route:a.test": errAction, "drop:or:(a.test, b.test)": errAction, "not:a.test": errAction,
 		"asn:13335": errAddress, "cidr:203.0.113.0/24": errAddress, "203.0.113.9": errAddress, "!203.0.113.0/24": errAddress, "2001:db8::1": errAddress, "ip:1.2.3.4": errAddress,
 		"app:/Applications/Safari.app": errApp, "!app:name:curl": errApp, "app[tag=web]:example.com": errApp,
+		"1.2.3.4:443": errAddress, "https://1.2.3.4/": errAddress,
+		"!~bank,paypal": errNever, "!~*bank*": errNever, "!re:bank # mine": errNever, "!re: bank": errNever, "!**.bänk.test": errNever, "!||*.bank.test^": errNever,
 		"!*": errAll, "!**": errAll, "!re:.": errAll,
 		"!com": nil, "!**.com": nil, "!~net": nil, "!nas": nil,
 	} {
@@ -116,6 +118,14 @@ func TestRead(t *testing.T) {
 		"example.com": false, "~nflx": false, "**.example.com": false, "nas": false, `re:(google|gstatic)`: false, "dropbox.com": false, "application.test": false, "!~bank": false,
 	} {
 		if l, err := Read(line); err != nil || (l.Warning == Wide) != wide {
+			t.Errorf("%s: %+v %v", line, l, err)
+		}
+	}
+}
+
+func TestOneWord(t *testing.T) {
+	for line, want := range map[string]string{"!*bank*": oneWord, "*bank*": oneWord, "*.bank": "", "**bank**": "", "a*.test": ""} {
+		if l, err := Read(line); err != nil || l.Warning != want {
 			t.Errorf("%s: %+v %v", line, l, err)
 		}
 	}
