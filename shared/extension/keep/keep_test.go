@@ -43,6 +43,53 @@ func TestRevokeUnsaved(t *testing.T) {
 	}
 }
 
+// A copy of the file, as a backup makes it on a new device, allows nothing.
+func TestAllowedStaysOnDevice(t *testing.T) {
+	defer func(v bool) { marked = v }(marked)
+	for _, marked = range []bool{true, false} {
+		dir, other := t.TempDir(), t.TempDir()
+		allowed := func(dir string) bool { return Read(dir, one(yes), t.Logf).Status()[0].Allowed }
+		allow := func(dir string) error {
+			x, code := New(dir, true, t.Logf), yes
+			defer x.Close()
+			x.Set(one(yes))
+			return x.Allow("My-Work", &code)
+		}
+		if err := allow(dir); err != nil {
+			t.Fatal(err)
+		}
+		b, err := os.ReadFile(filepath.Join(dir, AllowedFile))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(other, AllowedFile), b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if on := number(stat(t, dir)) != 0; !allowed(dir) || allowed(other) != (!marked || !on) {
+			t.Errorf("marked %v: here %v, copied %v", marked, allowed(dir), allowed(other))
+		}
+		if err := allow(other); err != nil || !allowed(other) {
+			t.Errorf("allowed there: %v %v", err, allowed(other))
+		}
+		// From before there were marks.
+		if err := os.WriteFile(filepath.Join(other, AllowedFile), []byte(`[{"name":"My-Work","code":"`+yes+`"}]`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if allowed(other) != (!marked || number(stat(t, other)) == 0) {
+			t.Errorf("marked %v: the old form %v", marked, allowed(other))
+		}
+	}
+}
+
+func stat(t *testing.T, dir string) os.FileInfo {
+	t.Helper()
+	st, err := os.Stat(filepath.Join(dir, AllowedFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return st
+}
+
 // The calls work under any prefix, and wrap stands before each of them.
 func TestRoutes(t *testing.T) {
 	x := New(t.TempDir(), true, t.Logf)

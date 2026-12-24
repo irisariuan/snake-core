@@ -37,6 +37,12 @@ func TestFollowedExtensions(t *testing.T) {
 	if n := m[testRouter].notes(c, saved, theirs().Policies[1]); !slices.ContainsFunc(n, func(s string) bool { return strings.Contains(s, "Guard-2") }) {
 		t.Errorf("notes %q", n)
 	}
+	device := func(s string) bool { return strings.Contains(s, "name of the device") }
+	named, _ := copyConfig(c)
+	named.Extensions[2].Code = "function connection(c) { return c.device === 'tv' }"
+	if n, m := m[testRouter].notes(c, saved, theirs().Policies[1]), m[testRouter].notes(named, saved, theirs().Policies[1]); slices.ContainsFunc(n, device) || !slices.ContainsFunc(m, device) {
+		t.Errorf("notes %q, %q", n, m)
+	}
 
 	// What an app changes in it, or takes away, comes back; new code comes.
 	x, _ := copyConfig(c)
