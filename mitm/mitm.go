@@ -605,9 +605,17 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 	if proto == "" && (slices.Contains(r.ALPN, "http/1.1") || fakes && len(r.ALPN) == 0) {
 		proto = "http/1.1" // the site does not say
 	}
-	if (proto == "h2" || proto == "http/1.1") && (site == nil || set != nil || m.Hub.Watching()) {
+	var client mitm.AppConn = app
+	look := site == nil || set != nil || m.Hub.Watching()
+	if proto == "" && len(r.ALPN) == 0 && look {
+		var is bool
+		if client, is = mitm.Sniff(app); is {
+			proto = "http/1.1"
+		}
+	}
+	if (proto == "h2" || proto == "http/1.1") && look {
 		rules := func() *inspect.Set { return m.cfg.Load().rulesFor(r.Policy, r.App, r.Name) }
-		sent, left = (&mitm.HTTP{App: app, Site: site, Proto: proto, Host: r.Name, Blocked: blockedText, NoSite: noSiteText, Talks: talks,
+		sent, left = (&mitm.HTTP{App: client, Site: site, Proto: proto, Host: r.Name, Blocked: blockedText, NoSite: noSiteText, Talks: talks,
 			Exchange: func() mitm.Exchange { return inspect.Begin(rules, &m.Hub, r.App, r.Conn, r.Name, proto) },
 			Began:    func(stop func()) { m.begun(o, true, stop) }}).Relay()
 	} else {
@@ -620,7 +628,7 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 				site.NetConn().Close()
 			})
 		}
-		sent, left = mitm.Relay(app, site, talks)
+		sent, left = mitm.Relay(client, site, talks)
 		left = left && !stopped.Load()
 	}
 	if sent > 0 {

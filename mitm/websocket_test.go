@@ -38,11 +38,13 @@ type talk struct {
 	c *websocket.Conn
 }
 
-func dialEcho(t *testing.T, r *rig, path string) talk {
+// As a browser does, it says which protocol it speaks.
+func dialEcho(t *testing.T, r *rig, path string) talk { return dialWith(t, r, path, "http/1.1") }
+
+func dialWith(t *testing.T, r *rig, path string, alpn ...string) talk {
 	t.Helper()
-	// As a browser does, it says which protocol it speaks.
 	client := &http.Client{Transport: &http.Transport{DialTLSContext: func(context.Context, string, string) (net.Conn, error) {
-		return tls.Dial("tcp", r.ln.Addr().String(), &tls.Config{ServerName: "example.com", RootCAs: r.trusted(), NextProtos: []string{"http/1.1"}})
+		return tls.Dial("tcp", r.ln.Addr().String(), &tls.Config{ServerName: "example.com", RootCAs: r.trusted(), NextProtos: alpn})
 	}}}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -189,6 +191,15 @@ func TestWebSocketMessages(t *testing.T) {
 	if m := ev.Messages[4]; m.Kind != "close" || m.Code != 4001 || m.Text != "bye" || !m.Sent {
 		t.Errorf("%+v", m)
 	}
+}
+
+// Many programs do not say that they speak HTTP.
+func TestWebSocketWithoutALPN(t *testing.T) {
+	r, _ := rulesRig(t, []string{"http/1.1"}, config.MITM{On: true, SiteRules: []string{"example.com",
+		"replace[part=message]:example.com;text:moon;to:sun"}}, echo)
+	k := dialWith(t, r, "/")
+	k.say(websocket.MessageText, "the moon")
+	k.hear("the sun")
 }
 
 // Without contents and rules the messages are counted all the same.

@@ -71,7 +71,7 @@ var bufs = sync.Pool{New: func() any { b := make([]byte, 16<<10); return &b }} /
 // nothing arrives for halfOpen, and closes both. It returns how much the app
 // sent; talks is called when it sends for the first time, and may be nil.
 // left: the app ended the connection, not the site.
-func Relay(app, site *tls.Conn, talks func()) (sent int64, left bool) {
+func Relay(app AppConn, site *tls.Conn, talks func()) (sent int64, left bool) {
 	defer site.Close()
 	defer app.Close()
 	var last atomic.Int64 // since base, when something last arrived
@@ -90,7 +90,7 @@ func Relay(app, site *tls.Conn, talks func()) (sent int64, left bool) {
 		}
 		first.CompareAndSwap(0, who)
 	}
-	pipe := func(dst, src *tls.Conn, fromApp bool) {
+	pipe := func(dst, src AppConn, fromApp bool) {
 		bp := bufs.Get().(*[]byte)
 		defer bufs.Put(bp)
 		e := end{fromApp: fromApp}
