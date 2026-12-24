@@ -184,6 +184,48 @@ func TestStrangersDoNotLockOut(t *testing.T) {
 	}
 }
 
+// Strangers that connect again as soon as they are closed push out each
+// other, not a controller that is slow; and there are never too many.
+func TestStrangersPushOutEachOther(t *testing.T) {
+	l := newLimited(nil, nil)
+	open := map[*limitedConn]bool{}
+	add := func(ip netip.Addr) *limitedConn {
+		c := &limitedConn{l: l, ip: ip}
+		old, ok := l.add(c)
+		if !ok {
+			return nil
+		}
+		open[c] = true
+		if old != nil {
+			l.remove(old)
+			delete(open, old)
+		}
+		if len(open) > maxConns {
+			t.Fatal("too many")
+		}
+		return c
+	}
+	from := func(i int) netip.Addr { return netip.AddrFrom4([4]byte{192, 168, 1, byte(i)}) }
+	for i := range maxPending {
+		add(from(i % 4))
+	}
+	phone := add(from(100))
+	for i := range 10 * maxPending {
+		add(from(i % 4))
+	}
+	if !open[phone] {
+		t.Fatal("the controller was pushed out")
+	}
+	for i := range 2 * maxConns {
+		if c := add(from(101 + i/4)); c != nil {
+			l.known(c)
+		}
+	}
+	if l.conns != maxConns || add(from(200)) != nil {
+		t.Fatalf("%d controllers", l.conns)
+	}
+}
+
 func TestSaveReplaces(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "control.json")
 	for _, port := range []int{7001, 7002} {

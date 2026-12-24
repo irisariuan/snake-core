@@ -24,10 +24,10 @@ import (
 // (net/http closes connections that agreed on a name it does not know).
 const ALPN = "http/1.1"
 
-// Connections at once: of controllers, from one address, and of those that
-// did not show yet who they are. A stranger may hold all of the last kind
-// until their handshakes fail, so a new one takes the place of the oldest:
-// a controller's handshake is done long before its turn comes.
+// Connections at once: in all, from one address, and of those that did not
+// show yet who they are. A stranger may hold all of the last kind until their
+// handshakes fail, so a new one takes the place of the oldest of the address
+// that has the most of them: not a controller's, which has one or two.
 const (
 	maxConns   = 64
 	maxPerAddr = 8
@@ -331,8 +331,17 @@ func (l *limited) add(c *limitedConn) (oldest *limitedConn, ok bool) {
 	if l.conns >= maxConns || l.perIP[c.ip] >= maxPerAddr {
 		return nil, false
 	}
-	if len(l.pending) >= maxPending {
+	if n := len(l.pending); n > 0 && (n >= maxPending || l.conns+n >= maxConns) {
+		of := map[netip.Addr]int{}
+		for _, x := range l.pending {
+			of[x.ip]++
+		}
 		oldest = l.pending[0]
+		for _, x := range l.pending {
+			if of[x.ip] > of[oldest.ip] {
+				oldest = x
+			}
+		}
 	}
 	l.pending = append(l.pending, c)
 	l.perIP[c.ip]++
