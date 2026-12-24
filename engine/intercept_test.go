@@ -1,7 +1,9 @@
 package engine
 
 import (
+	"bytes"
 	"context"
+	"crypto/ecdh"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -19,6 +21,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"golang.org/x/net/dns/dnsmessage"
 
 	"github.com/irisariuan/snake-core/config"
 	"github.com/irisariuan/snake-core/mitm"
@@ -221,7 +225,7 @@ func TestHiddenNamesAreLeftAlone(t *testing.T) {
 		{"carrier.example", []string{"carrier.example"}, true, false}, // the system says so
 		{"edge.cdn.example", nil, true, true},                         // an alias is no name a program connects to
 	} {
-		if got := r.e.hidesName(sni.Hello{ServerName: c.name, ECH: c.ech}, c.known, dst); got != c.want {
+		if got := r.e.hidesName(config.App{}, sni.Hello{ServerName: c.name, ECH: c.ech}, c.known, dst); got != c.want {
 			t.Errorf("%+v: %v", c, got)
 		}
 	}
@@ -396,4 +400,102 @@ func TestPolicyOpensItsOwn(t *testing.T) {
 	try(false, false)
 	set([]string{"*"}, map[int][]string{1: {"!video.example"}})
 	try(false, true)
+}
+
+// The keys that hide a site's name are left out of the answers to programs
+// here whose connections to it are intercepted, and nowhere else.
+func TestOpensECH(t *testing.T) {
+	r, m := mitmRig(t)
+	key, err := ecdh.X25519().GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys := append([]byte{0, 64, 0xfe, 0x0d, 0, 60, 1, 0, 0x20, 0, 32}, key.PublicKey().Bytes()...)
+	keys = append(keys, "\x00\x04\x00\x01\x00\x01\x20\x0dfront.example\x00\x00"...)
+	r.w.ech = map[string][]byte{"video.example": keys, "plain.example": keys}
+	hides := func(app config.App, name string) bool {
+		t.Helper()
+		b := dnsmessage.NewBuilder(nil, dnsmessage.Header{ID: 9, RecursionDesired: true})
+		b.StartQuestions()
+		b.Question(dnsmessage.Question{Name: dnsmessage.MustNewName(name + "."), Type: dnsmessage.TypeHTTPS, Class: dnsmessage.ClassINET})
+		q, _ := b.Finish()
+		resp := r.e.resolve(app, netip.MustParseAddrPort("8.8.8.8:53"), "udp", q)
+		if resp == nil {
+			t.Fatal("no answer")
+		}
+		return bytes.Contains(resp, keys)
+	}
+	app, sites := config.App{ID: "browser"}, []string{"example", "!plain.example"}
+	set := func(c config.MITM, policies map[int][]string) {
+		t.Helper()
+		if err := m.Configure(c, policies); err != nil {
+			t.Fatal(err)
+		}
+	}
+	set(config.MITM{On: true, Domains: sites}, nil)
+	if !hides(app, "video.example") {
+		t.Fatal("changed without the setting")
+	}
+	set(config.MITM{On: true, Domains: sites, OpenECH: true}, nil)
+	if hides(app, "video.example") {
+		t.Fatal("still hidden from Snake")
+	}
+	if !hides(app, "plain.example") {
+		t.Fatal("a site that is not opened lost its ECH")
+	}
+	if !hides(config.App{Device: "phone"}, "video.example") {
+		t.Fatal("changed for a device that this computer serves")
+	}
+	r.e.SetPause(Pause{On: true, Until: time.Now().Add(time.Hour)})
+	if !hides(app, "video.example") {
+		t.Fatal("changed during a pause")
+	}
+	r.e.SetPause(Pause{})
+	set(config.MITM{Domains: sites, OpenECH: true}, nil)
+	if !hides(app, "video.example") {
+		t.Fatal("changed while off")
+	}
+	// The list of the policy that takes the site.
+	set(config.MITM{On: true, OpenECH: true}, map[int][]string{1: {"video.example"}})
+	if hides(app, "video.example") || !hides(app, "plain.example") {
+		t.Fatal("not by the policy's own list")
+	}
+
+	// A program that got such an answer, and whose connection a policy without
+	// the site takes: it is closed, over QUIC too, and the next answer is whole.
+	set(config.MITM{On: true, OpenECH: true}, map[int][]string{7: {"video.example"}})
+	video := netip.MustParseAddrPort("203.0.113.1:443")
+	if !r.e.intercepts(app, 1, video) {
+		t.Fatal("not read")
+	}
+	for _, ech := range []bool{false, true} { // whether it can hide names at all
+		far, near := net.Pipe()
+		up, site := net.Pipe()
+		go func() {
+			conf := &tls.Config{ServerName: "video.example"}
+			if ech { // the outer hello says the name, as one with a made-up extension
+				conf.MinVersion = tls.VersionTLS13
+				conf.EncryptedClientHelloConfigList = bytes.Replace(keys, []byte("front"), []byte("video"), 1)
+			}
+			tls.Client(far, conf).Handshake()
+		}()
+		// The address came from the lookup of another name: the record's target.
+		_, out, done := r.e.intercept(app, 1, []string{"svc.example"}, video, near, up, 0, nil)
+		if done != ech || !ech && out != up {
+			t.Fatalf("with ECH %v: closed %v", ech, done)
+		}
+		far.Close()
+		site.Close()
+	}
+	a, b := net.Pipe()
+	defer a.Close()
+	defer b.Close()
+	go b.Write(quicDatagram(t, "quic_ech_nameless.txt"))
+	if _, no := r.e.refusesQUIC(app, 1, []string{"video.example"}, video, a); !no {
+		t.Fatal("goes through over QUIC")
+	}
+	set(config.MITM{On: true, Domains: sites, OpenECH: true}, nil)
+	if !hides(app, "video.example") {
+		t.Fatal("the next answer is not whole")
+	}
 }

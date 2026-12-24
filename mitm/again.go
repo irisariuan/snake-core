@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"time"
 
 	"github.com/irisariuan/snake-core/config"
 	"github.com/irisariuan/snake-core/shared/inspect"
@@ -15,8 +16,12 @@ import (
 // a person sends a request to. ask and dial go the way of the app.
 func (m *Proxy) site(name string, alpn []string, ask Ask, dial func(context.Context) (net.Conn, error)) mitm.Site {
 	c := m.cfg.Load()
-	return mitm.Site{Name: name, ALPN: alpn, Roots: m.Roots, Dial: dial, ECH: &m.ech, ECHOnly: c == nil || c.ECHOnly,
-		Lookup: func(ctx context.Context) []byte { return m.echOf(ctx, ask, name) }}
+	return mitm.Site{Name: name, ALPN: alpn, Roots: m.Roots, Dial: dial, ECHOnly: c == nil || c.ECHOnly,
+		Lookup: func(ctx context.Context) []byte { return m.echOf(ctx, ask, name) },
+		Told: func(cfg []byte, ttl time.Duration) {
+			m.ech.Put(name, cfg, ttl, m.clock())
+			m.told.Put(name, cfg, ttl, m.clock())
+		}}
 }
 
 // errOffNow: nothing of a request is kept while interception is off.
@@ -61,7 +66,7 @@ func (m *Proxy) Send(d inspect.Draft, way Way) (id uint64, err error) {
 		addr := net.ParseIP(name) != nil // TLS names none, so there is nothing to hide
 		if s.ECHOnly = s.ECHOnly && !addr; addr || port != 443 {
 			// What is known of a site is of its port 443.
-			s.ECH, s.Lookup = &mitm.ECHCache{}, func(context.Context) []byte { return nil }
+			s.Lookup = func(context.Context) []byte { return nil }
 		}
 		c, err := s.Open(ctx)
 		if err != nil {

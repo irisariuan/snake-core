@@ -22,10 +22,10 @@ type Site struct {
 	Roots *x509.CertPool // nil: the system's
 	// Dial opens a connection, with nothing sent on it yet.
 	Dial func(ctx context.Context) (net.Conn, error)
-	// ECH is the cache of the program, and Lookup asks for the site's
-	// configuration when that does not have it: nil, it has none.
-	ECH    *ECHCache
+	// Lookup is the site's ECH configuration: nil, it has none. Told gets
+	// what the site itself says instead (nil: none), for so long.
 	Lookup func(ctx context.Context) []byte
+	Told   func(cfg []byte, ttl time.Duration)
 	// ECHOnly: a site whose name cannot be hidden is not contacted.
 	ECHOnly bool
 }
@@ -65,9 +65,9 @@ func (s Site) Open(ctx context.Context) (*tls.Conn, error) {
 		// new keys, or because it no longer does ECH.
 		if ech = nil; len(rej.RetryConfigList) > 0 {
 			ech = rej.RetryConfigList
-			s.ECH.Put(s.Name, ech, MinTTL, time.Now())
+			s.Told(ech, MinTTL)
 		} else {
-			s.ECH.Put(s.Name, nil, RejectedTTL, time.Now())
+			s.Told(nil, RejectedTTL)
 		}
 	}
 }
