@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strings"
 	"strconv"
 
 	"github.com/irisariuan/snake-core/config"
@@ -98,7 +99,7 @@ func newMITM(path string) *mitm.Proxy {
 	m := &mitm.Proxy{Path: filepath.Join(filepath.Dir(path), "mitm-ca.pem")}
 	files := &content.Store{Free: freeSpace, Dir: func() (string, error) {
 		in, name := bodiesIn(path)
-		return os.MkdirTemp(in, name) // 0700
+		return os.MkdirTemp(in, name+"*") // 0700
 	}}
 	m.Hub.Files(files, bodyStart)
 	if onPhone() {
@@ -111,22 +112,24 @@ func newMITM(path string) *mitm.Proxy {
 }
 
 // bodiesIn is where the folder with the live viewer's large bodies is made,
-// and its name for os.MkdirTemp. On Apple's systems it is where the user's
+// and how its name begins. On Apple's systems it is where the user's
 // backups do not reach; on others the folder of the settings is as private.
 func bodiesIn(path string) (dir, name string) {
 	if runtime.GOOS == "darwin" || runtime.GOOS == "ios" {
 		h := sha256.Sum256([]byte(filepath.Dir(path)))
-		return os.TempDir(), fmt.Sprintf("snake-live-%x-*", h[:6])
+		return os.TempDir(), fmt.Sprintf("snake-live-%x-", h[:6])
 	}
-	return filepath.Dir(path), "live-*"
+	return filepath.Dir(path), ".snake-live-"
 }
 
 // clearBodies deletes the bodies that a helper left behind when it crashed.
 func clearBodies(path string) {
-	dir, name := bodiesIn(path)
-	old, _ := filepath.Glob(filepath.Join(dir, name))
-	for _, d := range old {
-		_ = os.RemoveAll(d)
+	in, name := bodiesIn(path)
+	all, _ := os.ReadDir(in)
+	for _, d := range all {
+		if d.IsDir() && strings.HasPrefix(d.Name(), name) {
+			_ = os.RemoveAll(filepath.Join(in, d.Name()))
+		}
 	}
 }
 
@@ -301,10 +304,9 @@ func policyBefore(was *config.Config, p config.Policy) config.Policy {
 
 // keepMITM puts back what settings sent as body lack because the app does not
 // know it: the newer form of the list of the sites (config.MITM.SiteRules),
-// and the policies' own lists. One that empties a list sends it empty, or for
-// the first no settings of interception at all (one that sets KeepBodies back
-// sends 0); far: a computer that manages
-// this one never does.
+// KeepBodies, and the policies' own lists. One that empties a list sends it
+// empty, or for the first no settings of interception at all; far: a computer
+// that manages this one never does. One that sets KeepBodies back sends 0.
 func keepMITM(body []byte, was, now *config.Config, far bool) {
 	lists := slices.ContainsFunc(was.Policies, func(p config.Policy) bool { return len(p.MITM) > 0 })
 	if len(was.MITM.SiteRules) == 0 && !lists && was.MITM.KeepBodies == 0 {
@@ -320,7 +322,7 @@ func keepMITM(body []byte, was, now *config.Config, far bool) {
 	if _, there := sent.MITM["site_rules"]; !there && len(now.MITM.Domains) == 0 && (sent.MITM != nil || far) {
 		now.MITM.SiteRules = was.MITM.SiteRules
 	}
-	if _, there := sent.MITM["keep_bodies"]; !there && (sent.MITM != nil || far) {
+	if _, there := sent.MITM["keep_bodies"]; !there {
 		now.MITM.KeepBodies = was.MITM.KeepBodies
 	}
 	if len(sent.Policies) != len(now.Policies) {

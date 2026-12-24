@@ -72,7 +72,7 @@ func TestSwitchStopped(t *testing.T) {
 		}
 	}
 	cfg.MITM.SiteRules = nil
-	for body, want := range map[string]int64{`{"mitm":{"on":true}}`: 9, `{"mitm":{"keep_bodies":0}}`: 0, `{"mitm":{"keep_bodies":-1}}`: config.KeepAll} {
+	for body, want := range map[string]int64{`{"mitm":{"on":true}}`: 9, `{}`: 9, `{"mitm":{"keep_bodies":0}}`: 0, `{"mitm":{"keep_bodies":-1}}`: config.KeepAll} {
 		cfg.MITM.KeepBodies = 9
 		if err := cfg.Save(path); err != nil {
 			t.Fatal(err)

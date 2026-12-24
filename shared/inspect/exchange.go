@@ -110,6 +110,7 @@ type Exchange struct {
 	content bool
 	most    int64  // Hub.KeepUpTo, 0: only the start
 	gen     uint64 // Hub.publish
+	turn    uint64 // Store.Turn
 	path    string // the request's path, as it was asked for
 
 	mu   sync.Mutex
@@ -120,7 +121,7 @@ type Exchange struct {
 // Begin starts an exchange.
 func Begin(o Options) *Exchange {
 	x := &Exchange{o: o}
-	x.content, x.gen = o.Hub.content()
+	x.content, x.gen, x.turn = o.Hub.content()
 	if x.content && o.Hub.store != nil {
 		x.most = o.Hub.most.Load()
 	}
@@ -259,7 +260,7 @@ func (x *Exchange) Request(req *http.Request, host string) (blocked bool) {
 				req.Header.Del("Digest")
 				req.ContentLength = -1
 			}
-			req.Body = p.Wrap(&countBody{rc: req.Body, n: &x.ev.Sent, mu: &x.mu}, enc, func() { x.keep(p, true, false) })
+			req.Body = p.Wrap(&countBody{rc: req.Body, n: &x.ev.Sent, mu: &x.mu}, enc, func() { x.keep(p, true) })
 		} else {
 			req.Body = &countBody{rc: req.Body, n: &x.ev.Sent, mu: &x.mu}
 		}
@@ -303,7 +304,7 @@ func (x *Exchange) Response(resp *http.Response, host string) (blocked bool) {
 			resp.Uncompressed = false
 		}
 		resp.Body = p.Wrap(body, enc, func() {
-			x.keep(p, false, false)
+			x.keep(p, false)
 			x.Finish(nil)
 		})
 		return false
@@ -326,7 +327,7 @@ func (x *Exchange) keepBlocked(body *io.ReadCloser, h http.Header, sent bool) bo
 		n = new(int64) // none of it reaches the site
 	}
 	*body = &Taken{most: p.Most(), ReadCloser: p.Wrap(&countBody{rc: *body, n: n, mu: &x.mu}, h.Get("Content-Encoding"), func() {
-		x.keep(p, sent, true)
+		x.keep(p, sent)
 		if !sent {
 			x.Finish(nil)
 		}
@@ -359,24 +360,24 @@ func (x *Exchange) plan(rules []*content.Rule, h http.Header) *content.Plan {
 			p = content.NewCopy(h, x.o.Decoder)
 		}
 		if p != nil {
-			p.KeepIn(x.o.Hub.store, x.most)
+			p.KeepIn(x.o.Hub.store, x.most, x.turn)
 		}
 	}
 	return p
 }
 
-// keep takes what a plan kept, at the end of the body. blocked: its message
-// was, and the body may not have come to its end.
-func (x *Exchange) keep(p *content.Plan, sent, blocked bool) {
-	cut := p.Cut() || blocked && !p.Whole()
+// keep takes what a plan kept, at the end of the body.
+func (x *Exchange) keep(p *content.Plan, sent bool) {
+	cut := p.Cut() || !p.Whole()
 	if k := p.Kept(); k != nil {
-		n, more := k.Size()
-		if n == 0 {
-			k.Remove()
-			return
-		}
 		x.tell()
-		x.o.Hub.whole(x.ev.ID, x.gen, &Whole{Size: n, Cut: cut || more, kept: k}, sent)
+		k.Done(func(n int64, more bool) {
+			if n == 0 {
+				k.Remove()
+				return
+			}
+			x.o.Hub.whole(x.ev.ID, x.gen, &Whole{Size: n, Cut: cut || more, kept: k}, sent)
+		})
 		return
 	}
 	if b := p.Picture(); len(b) > 0 {

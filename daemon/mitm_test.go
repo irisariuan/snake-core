@@ -158,7 +158,8 @@ func TestMITMCalls(t *testing.T) {
 	resp.Body.Close()
 	in, name := bodiesIn(d.path)
 	files := func() []string {
-		all, _ := filepath.Glob(filepath.Join(in, name, "*"))
+		d.mitm.Hub.Flush(5 * time.Second)
+		all, _ := filepath.Glob(filepath.Join(in, name+"*", "*"))
 		return all
 	}
 	if all := files(); len(all) != 1 {
@@ -195,12 +196,17 @@ func TestMITMCalls(t *testing.T) {
 	if call("DELETE", "/v1/mitm/live", ""); len(files()) != 0 {
 		t.Fatal("cleared, and the file is there")
 	}
-	os.MkdirAll(filepath.Join(in, strings.Replace(name, "*", "9", 1)), 0o700)
+	os.MkdirAll(filepath.Join(in, name+"9"), 0o700)
+	mine := filepath.Join(filepath.Dir(d.path), "live-notes")
+	os.MkdirAll(mine, 0o700)
 	if clearBodies(d.path); len(files()) != 0 {
 		t.Fatal("left by a crash")
 	}
-	if left, _ := filepath.Glob(filepath.Join(in, name)); len(left) != 0 {
+	if left, _ := filepath.Glob(filepath.Join(in, name+"*")); len(left) != 0 {
 		t.Fatal(left)
+	}
+	if _, err := os.Stat(mine); err != nil {
+		t.Fatal(err)
 	}
 	d.mitm.Hub.KeepUpTo(0)
 	if code, b := call("GET", "/v1/mitm/live/99", ""); code != http.StatusNotFound {

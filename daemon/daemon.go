@@ -245,6 +245,7 @@ func (d *Daemon) Close() {
 	d.sys.Close()
 	d.cap.Close()
 	d.mitm.Hub.Stop()
+	d.mitm.Hub.Flush(2 * time.Second)
 	clearBodies(d.path)
 	if d.sessions != nil {
 		d.sessions.close()

@@ -286,7 +286,8 @@ type Plan struct {
 	cut   bool  // capture is not all of it
 	room  *Room // a picture's: capture took this much of it
 	size  int64 // what the picture's headers say, or -1
-	whole bool  // it came to its end (tapBody)
+	whole bool  // see Whole
+	read  bool  // it was decompressed to its end
 	hit   func(*Rule)
 }
 
@@ -335,22 +336,20 @@ func NewCopy(h http.Header, more Decoder) *Plan {
 
 // KeepIn has a plan that captures keep up to most bytes (below 0: all) in a
 // store instead of its start in memory. It is called before Wrap.
-func (p *Plan) KeepIn(s *Store, most int64) {
+// turn is s.Turn of the time the bodies may be kept from.
+func (p *Plan) KeepIn(s *Store, most int64, turn uint64) {
 	for _, q := range []*Plan{p, p.tried} {
 		if q != nil && q.capture != nil {
-			q.kept, q.capture = s.New(most), nil
+			q.kept, q.capture = s.New(most, turn), nil
 		}
 	}
 }
 
 // Kept is what KeepIn's store has of the body, once it has ended (Wrap's
-// done); nil without one. The caller removes it.
+// done); nil without one. The caller calls its Done and removes it.
 func (p *Plan) Kept() *Kept {
 	if p.tried != nil && p.tried.kept != nil && p.tried.kept != p.kept {
 		p.tried.kept.Remove()
-	}
-	if p.kept != nil {
-		p.kept.Done()
 	}
 	return p.kept
 }
@@ -366,7 +365,9 @@ func (p *Plan) Captured() (_ string, ok bool) {
 // Cut reports whether Captured is less than the whole body.
 func (p *Plan) Cut() bool { return p.cut }
 
-// Whole reports whether a body that no rule changes came to its end.
+// Whole reports whether the body came to its end, or to where a rule blocked
+// it (Wrap's done). One that was broken off, or cannot be decompressed, did
+// not, and what is kept is not all of it.
 func (p *Plan) Whole() bool { return p.whole }
 
 // Picture is what NewPicture's plan kept (Wrap's done), nil if it was too
@@ -503,6 +504,7 @@ func (p *Plan) Wrap(body io.ReadCloser, encoding string, done func()) io.ReadClo
 			}
 			if err != nil {
 				if err == io.EOF {
+					p.read = true
 					_ = ch.close()
 				} else if p.room != nil && !p.cut {
 					p.cut = true
@@ -571,6 +573,7 @@ func (e *editBody) read(p []byte) (int, error) {
 			}
 		}
 		if err != nil {
+			e.plan.whole = err == io.EOF
 			// Also if the body was cut: what is held back came, too.
 			if cerr := e.chain.close(); cerr != nil {
 				err = cerr
@@ -605,7 +608,7 @@ func (e *editBody) fail(err error) {
 			e.plan.kept.Remove()
 			e.plan.kept = t.kept
 		}
-		e.plan.capture, e.plan.cut = t.capture, t.cut || end != io.EOF
+		e.plan.capture, e.plan.cut, e.plan.whole = t.capture, t.cut || end != io.EOF, true
 	}
 }
 
@@ -674,7 +677,11 @@ func (t *tapBody) end() {
 		t.pw.Close()
 		<-t.finished
 		// Who knows the length may close without asking for the end.
-		t.plan.whole = t.eof.Load() || t.plan.room != nil && t.seen.Load() == t.plan.size
+		size := t.plan.Length
+		if t.plan.room != nil {
+			size = t.plan.size
+		}
+		t.plan.whole = t.plan.read && (t.eof.Load() || t.seen.Load() == size)
 		t.done()
 	})
 }

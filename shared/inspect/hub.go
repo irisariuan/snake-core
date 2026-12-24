@@ -83,6 +83,7 @@ func (h *Hub) Files(s *content.Store, start int) { h.store, h.start = s, start }
 
 // KeepUpTo is how much of one body is kept while contents are: up to most
 // bytes, all of it (below 0), or the start of a text and small pictures (0).
+// A large body is there a moment after its exchange has ended.
 // It holds for the requests that begin from now on, and needs Files.
 func (h *Hub) KeepUpTo(most int64) { h.most.Store(most) }
 
@@ -135,18 +136,22 @@ func (h *Hub) Viewers() int { return int(h.viewers.Load()) }
 
 // Content reports whether headers and bodies are kept.
 func (h *Hub) Content() bool {
-	on, _ := h.content()
+	on, _, _ := h.content()
 	return on
 }
 
-// content is Content, and what publish takes with an event that began now.
-func (h *Hub) content() (on bool, gen uint64) {
+// content is Content, and what publish and the store take with an event that
+// began now.
+func (h *Hub) content() (on bool, gen, turn uint64) {
 	if h == nil {
-		return false, 0
+		return false, 0, 0
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	return h.keep, h.gen
+	if h.keep && h.store != nil {
+		turn = h.store.Turn()
+	}
+	return h.keep, h.gen, turn
 }
 
 // SetContent has headers and bodies kept or not. Off also drops what was
@@ -176,10 +181,18 @@ func (h *Hub) setContent(on bool) {
 	h.clear()
 }
 
-// clear deletes the files, also of bodies that are still coming. h.mu is held.
+// clear drops the files, also of bodies that are still coming. h.mu is held.
 func (h *Hub) clear() {
 	if h.store != nil {
 		h.store.Clear()
+	}
+}
+
+// Flush waits up to most until the store has written and deleted what it was
+// told to.
+func (h *Hub) Flush(most time.Duration) {
+	if h.store != nil {
+		h.store.Wait(most)
 	}
 }
 
@@ -354,7 +367,8 @@ func (h *Hub) whole(id, gen uint64, w *Whole, sent bool) {
 // told too when contents are switched off (its own SetContent).
 func (h *Hub) Remote(ev Event) {
 	ev.ID |= remoteIDs
-	_, gen := h.content()
+	ev.ReqWhole, ev.RespWhole = nil, nil // Body cannot read them here
+	_, gen, _ := h.content()
 	h.publish(ev, false, gen)
 }
 
