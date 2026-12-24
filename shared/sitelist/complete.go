@@ -14,28 +14,21 @@ func word(text, detail string) suggest.Item {
 
 // Start are the beginnings of a line that an editor of the list suggests.
 var Start = append([]suggest.Item{
-	word("site:", "open a site, and say what to do with its traffic"),
-	word("site[", "with options, such as in=upload"),
-	word("site:mode:global;", "for every site that other lines open"),
+	word("drop:", "block every request to a site, or what contains a text"),
+	word("record:", "mark a site's requests in the live traffic"),
+	word("replace:", "put another text in place of one"),
+	word("remove:", "take a text out"),
 }, slices.DeleteFunc(slices.Clone(suggest.Start), func(it suggest.Item) bool {
 	return !slices.Contains([]string{"**.", "=", "~", "re:", "!"}, it.Text)
 })...)
 
 var (
-	verbItems = []suggest.Item{
-		word("block", "refuse every request that Snake can open"),
-		word("block:", "refuse what contains a text"),
-		word("record", "mark every request in the live traffic"),
-		word("record:", "mark what contains a text in the live traffic"),
-		word("replace:", "put another text in place of one"),
-		word("remove:", "take a text out"),
-	}
-	toItems  = []suggest.Item{word("to:", "the text to put there instead")}
-	optItems = []suggest.Item{
+	textItems = []suggest.Item{word("text:", "only what contains this text")}
+	toItems   = []suggest.Item{word("to:", "the text to put there instead")}
+	optItems  = []suggest.Item{
 		word("in=", "which way: upload or download"),
 		word("part=", "where to look: url, headers or body"),
 		word("regex=", "the text is a regular expression"),
-		word("path=", "only below this path"),
 		word("app=", "only for this app"),
 	}
 	optValues = map[string][]suggest.Item{
@@ -68,17 +61,13 @@ func Complete(text string, cursor int, names []string, apps bool) *suggest.Compl
 	if strings.HasPrefix(strings.TrimSpace(line), "#") {
 		return nil
 	}
-	p, ok, _ := Cut(line)
+	p, _, _ := Cut(line)
 	lead := len(line) - len(strings.TrimLeft(line, " \t"))
-	verbs := slices.DeleteFunc(slices.Clone(verbItems), func(it suggest.Item) bool {
-		// Without a text there is nothing to look for in a part of a request.
-		return !strings.HasSuffix(it.Text, ":") && slices.ContainsFunc(p.Params, func(o Param) bool { return o.Name == "in" || o.Name == "part" || o.Name == "regex" })
-	})
 	switch {
 	case p.Comment.To > 0:
 		return nil
-	case p.Verb != "" && p.Colon:
-		if i := strings.LastIndexByte(line, ';'); p.Verb == content.Replace && !p.HasTo && i >= p.Word.To {
+	case p.HasText:
+		if i := strings.LastIndexByte(line, ';'); p.Verb == replace && !p.HasTo && i >= p.Key.To {
 			c.Add(toItems, from(i+1))
 			return c.Trim()
 		}
@@ -99,24 +88,19 @@ func Complete(text string, cursor int, names []string, apps bool) *suggest.Compl
 			}
 		}
 		return c.Trim()
-	case ok && p.Not && strings.Contains(line, ";"):
-		return nil
-	case p.Verb != "" && len(p.Other) == 0:
-		c.Add(verbs, from(p.Word.From+1))
+	case len(p.Other) == 1 && p.Verb != "" && !p.Not:
+		c.Add(textItems, from(p.Other[0].From+1))
 		return c.Trim()
-	case len(p.Other) == 1 && p.Verb == "":
-		c.Add(verbs, from(p.Other[0].From+1))
-		return c.Trim()
-	case p.Verb != "" || len(p.Other) > 0:
+	case len(p.Other) > 0:
 		return nil
 	}
 	r := suggest.Rule{Names: names, Start: Start}
 	if p.Head.To > 0 { // only a site can follow
 		r.Start = slices.DeleteFunc(slices.Clone(Start), func(it suggest.Item) bool {
-			return it.Text == "!" || strings.HasPrefix(it.Text, "site")
+			return it.Text == "!" || strings.HasSuffix(it.Text, ":") && it.Text != "re:"
 		})
 		if !p.Not {
-			r.Start = append(r.Start, word("mode:global;", "for every site that other lines open"))
+			r.Start = append(r.Start, word(All, "every site that other lines open"))
 		}
 		r.Base = max(p.Head.To, p.Tail.To) - lead
 	}

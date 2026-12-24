@@ -9,9 +9,8 @@
 // refused: rules that redirect or remember, and addresses, as a site is
 // opened by its name.
 //
-// site: may stand in front, and behind the site what is done with its
-// traffic: site:example.com/ads;block, site:example.com;replace:a;to:b. See
-// Action.
+// A command in front says what is done with the site's traffic:
+// drop:example.com/ads, replace:example.com;text:a;to:b. See Action.
 //
 // The settings keep the list in two fields. "domains" is the older one,
 // which older versions know: names, "*" and "!name". Only a list that needs
@@ -42,7 +41,7 @@ const maxPatterns = 1000
 // What is wrong with a line.
 var (
 	errAll     = errors.New("this leaves out every site")
-	errAction  = errors.New("write what to do behind the site, such as site:example.com;block: rules that redirect or depend on other sites go in a policy")
+	errAction  = errors.New("rules that redirect, remember or depend on other sites go in a policy: here go sites, and drop:, record:, replace: and remove:")
 	errAddress = errors.New("sites are opened by their names: write a name here, not an address or a network number")
 	errApp     = errors.New("this list counts for every app: write only the site")
 	errNever   = errors.New("this matches no site: a name has only letters, digits, dots and hyphens")
@@ -102,11 +101,20 @@ func readSite(line string) (Line, error) {
 	case match.IsRoute(rest) || match.IsDropExpr(rest) || match.IsRedirect(rest) || command.MatchString(rest):
 		return Line{}, errAction
 	}
+	site, path := splitPath(rest)
+	colon := !written.MatchString(rest) && strings.Contains(site, ":")
+	if colon && !portRe.MatchString(site) {
+		return Line{}, errColon // the parser would leave it out
+	}
 	p, err := match.Parse(s)
 	if lo := strings.TrimSuffix(strings.ToLower(rest), "."); err != nil && oneLabel.MatchString(lo) {
-		// A name of one word, such as nas, with what is below it: it could
-		// always be listed. The text itself has to be one: Normalize also
-		// leaves a word of a mistake such as domain:example.com.
+		// A name of one word, such as nas, with what is below it: it can be
+		// left out; elsewhere it is rather a line that is not finished. The
+		// text itself has to be one: Normalize also leaves a word of a
+		// mistake such as domain:example.com.
+		if !not {
+			return Line{}, errWord
+		}
 		p, err = name(lo, not), nil
 	}
 	if err != nil {
@@ -129,11 +137,7 @@ func readSite(line string) (Line, error) {
 		}
 	}
 	l := Line{Pattern: p}
-	site, path := splitPath(rest)
-	if p.Kind != match.Regex && strings.Contains(site, ":") {
-		if !portRe.MatchString(site) {
-			return Line{}, errColon // the parser would leave it out
-		}
+	if colon {
 		l.Warning = noPort
 	}
 	if path != "" && path != "/" {
@@ -152,6 +156,8 @@ func readSite(line string) (Line, error) {
 }
 
 var (
+	// written: a pattern that says itself where a name begins and ends.
+	written  = regexp.MustCompile(`^(re:|/|\|\|)`)
 	command  = regexp.MustCompile(`(?i)^(drop|session|route|redirect|if|then|else|finally|and|or|not)\s*(\[[^\]]*\]?)?\s*:`)
 	notName  = regexp.MustCompile(`[^a-z0-9._-]`)
 	oneLabel = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?$`)
@@ -195,7 +201,7 @@ type Limits struct{ patterns, actions int }
 
 // Read is the package's Read for the next line of the list.
 func (n *Limits) Read(line string) (Line, error) {
-	if p, ok, _ := Cut(line); ok && p.Verb != "" {
+	if p, _, _ := Cut(line); p.Verb != "" {
 		if n.actions++; n.actions > maxActions {
 			return Line{}, fmt.Errorf("more than %d rules that do something with the traffic", maxActions)
 		}

@@ -10,25 +10,25 @@ import (
 	"github.com/irisariuan/snake-core/shared/content"
 )
 
-// Lines that do something with the traffic of a site:
+// Commands: lines that do something with the traffic of a site. They have the
+// shape of the other rules, a command with its options, a site, named parts:
 //
-//	site:example.com/ads;block
-//	site:example.com;block:text
-//	site:example.com;record:text
-//	site:example.com;replace:old;to:new
-//	site:example.com;remove:text
-//	site[in=upload;part=headers]:example.com;block:text
-//	site:mode:global;replace:old;to:new
+//	drop:example.com/ads
+//	drop[in=upload;part=headers]:example.com;text:secret
+//	record:example.com
+//	record:example.com;text:token
+//	replace:example.com;text:old;to:new
+//	remove:example.com;text:old
+//	replace:*;text:old;to:new
 //
-// Such a line opens its site too. mode:global in place of a site is for every
-// site that other lines open, and opens none itself. site: can be left out
-// where there are no options. Something stands behind every colon.
+// Such a line opens its site too. "*" behind a command is every site that
+// other lines open, and opens none itself.
 //
-// block and record without a text are for every request, with one for the
-// address, the headers and the body, both ways. replace and remove are for
-// the body of what the site sends. The options say otherwise: in= (upload,
-// download), part= (url, headers, body), regex=true, path= (as behind the
-// site's name) and app=. The text goes on to the end of the line, a # in it
+// Without a text, drop: and record: are for every request. With one they are
+// for those that have it in the address, the headers or the body, both ways;
+// replace: and remove: are for the body of what the site sends. The options
+// say otherwise: in= (upload, download), part= (url, headers, body),
+// regex=true and app=. The text goes on to the end of the line, a # in it
 // included. Texts are matched without regard to case, or with regex=true as
 // regular expressions; the replacement then has $1 for a group, and \n, \t
 // and \s for a new line, a tab and a space.
@@ -51,48 +51,48 @@ const (
 	maxReplace = 64 << 10
 )
 
-// Record is the action that only counts and shows the matches.
-const Record = "record"
+// The commands. Record only counts and shows the matches; remove is replace
+// with nothing to put there.
+const (
+	drop    = "drop"
+	Record  = "record"
+	replace = "replace"
+	remove  = "remove"
+)
 
-// remove is replace with nothing to put there.
-const remove = "remove"
-
-const actionExample = "site:example.com;block:text"
+const textExample = "drop:example.com;text:secret"
 
 var (
-	errBrackets = errors.New("write options as in site[in=upload;part=body]:example.com;block:text")
-	errNoAction = errors.New("options need something to do, as in site[in=upload]:example.com;block:text")
-	errGlobal   = errors.New("say what to do on every opened site, as in site:mode:global;block:text")
+	errBrackets = errors.New("write options as in drop[in=upload;part=body]:example.com;text:secret")
 	errNotDo    = errors.New("a site behind ! is never opened, so nothing can be done with its traffic")
-	errNotFirst = errors.New("write ! in front of the line, as in !site:example.com")
-	errMode     = errors.New("mode: takes only global, in place of the site: site:mode:global;block:text")
-	errNoSite   = errors.New("write a site, as in " + actionExample)
-	errNoText   = errors.New("write the text to look for, as in " + actionExample)
-	errTo       = errors.New("say what to put in its place, as in site:example.com;replace:old;to:new, or write remove:old")
-	errPart     = errors.New("behind a site and a semicolon goes block, record, replace or remove, as in " + actionExample)
-	errColon    = errors.New("what to do stands behind a semicolon, as in " + actionExample)
-	errAfter    = errors.New("nothing can follow block or record without a text: write a second action on its own line")
+	errNotFirst = errors.New("write ! in front of the line, as in !example.com")
+	errNoSite   = errors.New("write a site, as in drop:example.com, or * for every site that is opened")
+	errNoText   = errors.New("write the text to look for, as in " + textExample)
+	errTo       = errors.New("say what to put in its place, as in replace:example.com;text:old;to:new, or use remove:")
+	errPart     = errors.New("behind the site goes ;text: with the text to look for, as in " + textExample)
+	errPartTo   = errors.New("behind the site goes ;text: and then ;to:, as in replace:example.com;text:old;to:new")
+	errNoVerb   = errors.New("say in front what to do, as in " + textExample)
+	errColon    = errors.New("a site stands alone, or behind drop:, record:, replace: or remove:, as in drop:example.com")
+	errWord     = errors.New("this is not a whole site name: write one such as block.example, or =block for a device with that name")
 	errPath     = errors.New("a path starts with /, has no spaces, and * only at its end")
-	errTwoPaths = errors.New("the path stands there twice")
-	errQuery    = errors.New("a path ends before ? and #: to look for what is behind them, write site[part=url]:example.com;block:text")
+	errQuery    = errors.New("a path ends before ? and #: to look for what is behind them, write drop[part=url]:example.com;text:id=1")
 	errEmpty    = errors.New("the regular expression matches the empty text")
 	errURLDown  = errors.New("part=url goes with in=upload: an answer has no address")
-	errWholeOpt = errors.New("in=, part= and regex= need a text to look for, as in site[in=upload]:example.com;block:text")
+	errWholeOpt = errors.New("in=, part= and regex= need a text to look for, as in drop[in=upload]:example.com;text:secret")
 )
 
 const (
 	hashText  = "the text goes on to the end of the line, with the # in it"
-	partText  = "all of this is the text: options go in brackets behind site, and a second action on its own line"
+	partText  = "all of this is the text: options go in brackets behind the command, and a second command on its own line"
 	noPort    = "the port makes no difference: it can be left out"
-	onlyPath  = "a site is opened or left out as a whole: a path counts only in front of ;block, ;record, ;replace or ;remove"
+	onlyPath  = "a site is opened or left out as a whole: a path counts only with something to do, as in drop:example.com/shop"
 	oneApp    = "the site is opened for every app: app= only says for which app something is done"
 	wholeSite = "apps that do not accept the certificate still reach the site: drop: in a policy blocks it for all"
 )
 
 var (
-	siteRe = regexp.MustCompile(`(?i)^site\s*[:\[]`)
-	modeRe = regexp.MustCompile(`(?i)^mode\s*:`)
-	partRe = regexp.MustCompile(`(?i);\s*(in|part|regex|path|app|block|record|replace|remove)\s*([:=;]|$)`)
+	verbRe = regexp.MustCompile(`(?i)^(drop|record|replace|remove)\s*[:\[]`)
+	partRe = regexp.MustCompile(`(?i);\s*(in|part|regex|app|text|to|drop|record|replace|remove)\s*([:=;]|$)`)
 	portRe = regexp.MustCompile(`^[^:]*:(\d+|\*)$`)
 	toRe   = regexp.MustCompile(`(?i);\s*to\s*:`)
 )
@@ -114,24 +114,22 @@ type Param struct {
 // Parts is where the parts of a line are, for an editor.
 type Parts struct {
 	Not bool
-	// Head is site: in front, or site[ and Tail ]: around the options.
+	// Verb is the command in lower case; "": there is none.
+	Verb string
+	// Head is drop: in front, or drop[ and Tail ]: around the options.
 	Head, Tail Span
 	Params     []Param
 	// Open: the brackets are not closed.
 	Open bool
-	// Where is the site, or mode:global.
+	// Where is the site. Global: it is *, with a path or without.
 	Where  Span
 	Global bool
-	// Word is ;block, ;record:, ;replace: or ;remove: with its semicolon and
-	// colon, Verb the word in lower case; "": there is none.
-	Word  Span
-	Verb  string
-	Colon bool
+	// Key is ;text: and Text what is behind it, To ;to: and With what is
+	// behind that.
+	Key, Text, To, With Span
+	HasText, HasTo      bool
 	// Other are parts between semicolons that mean nothing.
 	Other []Span
-	// Text is what to look for, To ;to: and With what is behind it.
-	Text, To, With Span
-	HasTo          bool
 	// Comment is what is behind " #".
 	Comment Span
 }
@@ -158,8 +156,8 @@ func stop(line string, from, to int) int {
 	return to
 }
 
-// Cut finds the parts of a line that has site: in front or something behind
-// its site. ok is false for any other line. An error is about brackets.
+// Cut finds the parts of a line that has a command in front or something
+// behind its site. ok is false for any other line. An error is about brackets.
 func Cut(line string) (p Parts, ok bool, err error) {
 	all := trim(line, 0, len(line))
 	at := all.From
@@ -170,9 +168,10 @@ func Cut(line string) (p Parts, ok bool, err error) {
 		p.Not = true
 		at = trim(line, at+1, all.To).From
 	}
-	if siteRe.MatchString(line[at:all.To]) {
+	if verbRe.MatchString(line[at:all.To]) {
 		ok = true
 		p.Head = Span{at, at + strings.IndexAny(line[at:], ":[") + 1}
+		p.Verb = strings.ToLower(trim(line, at, p.Head.To-1).in(line))
 		if at = p.Head.To; line[at-1] == '[' {
 			if at = p.brackets(line, all.To); p.Open {
 				return p, true, errBrackets
@@ -183,37 +182,28 @@ func Cut(line string) (p Parts, ok bool, err error) {
 	}
 	end := stop(line, at, all.To)
 	p.Where = trim(line, at, end)
-	if loc := modeRe.FindStringIndex(p.Where.in(line)); loc != nil {
-		ok = true
-		p.Global = strings.EqualFold(trim(line, p.Where.From+loc[1], p.Where.To).in(line), "global")
+	if p.Verb != "" {
+		site, _ := splitPath(strings.TrimSpace(p.Where.in(line)))
+		p.Global = site == All || site == "**"
 	}
 	for end < all.To && line[end] == ';' {
 		ok = true
 		from := end
 		end = stop(line, from+1, all.To)
 		key := trim(line, from+1, end)
-		word, colon := Span{from, key.To}, false
-		if i := strings.IndexByte(key.in(line), ':'); i >= 0 {
-			colon, word.To = true, key.From+i+1
-			key = trim(line, key.From, key.From+i)
-		}
-		switch verb := strings.ToLower(key.in(line)); {
-		case p.Verb == "" && (verb == content.Block || verb == Record || verb == content.Replace || verb == remove):
-			p.Verb, p.Word, p.Colon = verb, word, colon
-		default:
+		i := strings.IndexByte(key.in(line), ':')
+		if i < 0 || !strings.EqualFold(strings.TrimSpace(key.in(line)[:i]), "text") {
 			p.Other = append(p.Other, Span{from, trim(line, from, end).To})
 			continue
 		}
-		if !p.Colon {
-			continue
-		}
-		p.Text = trim(line, p.Word.To, all.To)
-		if p.Verb == content.Replace {
-			if loc := toRe.FindStringIndex(line[p.Word.To:all.To]); loc != nil {
+		p.HasText, p.Key = true, Span{from, key.From + i + 1}
+		p.Text = trim(line, p.Key.To, all.To)
+		if p.Verb == replace {
+			if loc := toRe.FindStringIndex(line[p.Key.To:all.To]); loc != nil {
 				p.HasTo = true
-				p.To = Span{p.Word.To + loc[0], p.Word.To + loc[1]}
+				p.To = Span{p.Key.To + loc[0], p.Key.To + loc[1]}
 				p.With = trim(line, p.To.To, all.To)
-				p.Text = trim(line, p.Word.To, p.To.From)
+				p.Text = trim(line, p.Key.To, p.To.From)
 			}
 		}
 		return p, ok, nil
@@ -281,9 +271,9 @@ func cut(line string) (cutLine, bool, error) {
 }
 
 type options struct {
-	in, part, path string
-	regex          bool
-	apps           []string
+	in, part string
+	regex    bool
+	apps     []string
 }
 
 func (t cutLine) options() (o options, err error) {
@@ -291,9 +281,9 @@ func (t cutLine) options() (o options, err error) {
 	for _, p := range t.Params {
 		v := p.Value.in(t.line)
 		switch p.Name {
-		case "in", "part", "regex", "path", "app":
+		case "in", "part", "regex", "app":
 		default:
-			return o, fmt.Errorf("unknown option %q (in, part, regex, path, app)", p.Name)
+			return o, fmt.Errorf("unknown option %q (in, part, regex, app)", p.Name)
 		}
 		if v == "" {
 			return o, fmt.Errorf("%s= needs a value", p.Name)
@@ -318,10 +308,6 @@ func (t cutLine) options() (o options, err error) {
 			case "false":
 			default:
 				return o, fmt.Errorf("regex must be true or false, not %q", v)
-			}
-		case "path":
-			if o.path, err = cleanPath(v); err != nil {
-				return o, err
 			}
 		case "app":
 			o.apps = append(o.apps, v)
@@ -375,86 +361,58 @@ func splitPath(s string) (site, path string) {
 }
 
 func (t cutLine) read() (Line, error) {
-	where := strings.TrimSpace(t.Where.in(t.line))
-	isMode := modeRe.MatchString(where)
-	if isMode && !t.Global {
-		return Line{}, errMode
+	where := strings.TrimSpace(t.Where.in(t.line)) // also other spaces
+	// What is wrong with the site says more than what is behind it.
+	site, path := splitPath(where)
+	if site == "" || site[0] == '/' && !strings.HasSuffix(site, "/") {
+		return Line{}, errNoSite
 	}
-	if t.Verb == "" && len(t.Params)+len(t.Other) == 0 && !isMode && t.Tail.To == 0 {
-		if where == "" {
-			return Line{}, errNoSite
-		}
-		if where[0] == '!' {
-			return Line{}, errNotFirst
-		}
-		if t.Not {
-			where = "!" + where
-		}
-		l, err := readSite(where)
-		if err == nil && l.Blank {
-			err = errNoSite
-		}
-		return l, err
-	}
-	site, path := "", ""
-	var s Line
-	if !isMode {
-		// What is wrong with the site says more than what is behind it.
-		site, path = splitPath(where)
-		if site == "" || site[0] == '/' && !strings.HasSuffix(site, "/") {
-			return Line{}, errNoSite
-		}
+	var l Line
+	if !t.Global {
 		var err error
-		if s, err = readSite(site); err != nil {
+		if l, err = readSite(site); err != nil {
 			return Line{}, err
 		}
-		if s.Blank {
+		if l.Blank {
 			return Line{}, errNoSite
 		}
 	}
 	o, err := t.options()
+	whole := !t.HasText
 	switch {
 	case err != nil:
 		return Line{}, err
-	case t.Verb == "" && len(t.Other) > 0:
-		return Line{}, errPart
-	case len(t.Other) > 0 && t.Other[0].From < t.Word.From:
-		return Line{}, errPart
-	case len(t.Other) > 0:
-		return Line{}, errAfter
-	case t.Verb == "" && isMode:
-		return Line{}, errGlobal
 	case t.Verb == "":
-		return Line{}, errNoAction
-	case t.Not || strings.HasPrefix(where, "!"):
+		return Line{}, errNoVerb
+	case t.Not || where[0] == '!':
 		return Line{}, errNotDo
+	case len(t.Other) > 0 && t.Verb == replace:
+		return Line{}, errPartTo
+	case len(t.Other) > 0:
+		return Line{}, errPart
 	}
-	a := &Action{Global: t.Global, Apps: o.apps}
-	l := Line{Action: a}
-	r := content.Rule{Host: func(string) bool { return true }, Path: o.path, Action: t.Verb, Regex: o.regex}
+	r := content.Rule{Host: func(string) bool { return true }, Action: t.Verb, Regex: o.regex, Pattern: t.Text.in(t.line)}
 	if !t.Global {
-		if path != "" {
-			if r.Path != "" {
-				return Line{}, errTwoPaths
-			}
-			if r.Path, err = cleanPath(path); err != nil {
-				return Line{}, err
-			}
-		}
-		l.Pattern, l.Warning = s.Pattern, s.Warning
-		r.Host = s.Pattern.Match
+		r.Host = l.Pattern.Match
 	}
-	r.Pattern = t.Text.in(t.line)
-	if t.Verb == remove {
-		r.Action = content.Replace
+	if path != "" {
+		if r.Path, err = cleanPath(path); err != nil {
+			return Line{}, err
+		}
+	}
+	switch t.Verb {
+	case drop:
+		r.Action = content.Block
+	case replace, remove:
+		r.Action, whole = content.Replace, false
 	}
 	in, part, with := o.in, o.part, t.With.in(t.line)
 	switch {
-	case t.Verb == content.Replace && r.Pattern != "" && with == "", t.Verb == content.Replace && !t.Colon:
-		return Line{}, errTo
-	case (t.Colon || t.Verb == remove) && r.Pattern == "":
+	case !whole && r.Pattern == "":
 		return Line{}, errNoText
-	case !t.Colon && (in != "" || part != "" || o.regex):
+	case t.Verb == replace && with == "":
+		return Line{}, errTo
+	case whole && (in != "" || part != "" || o.regex):
 		return Line{}, errWholeOpt
 	case part == content.URL && in == content.Download:
 		return Line{}, errURLDown
@@ -463,9 +421,9 @@ func (t cutLine) read() (Line, error) {
 	case len(with) > maxReplace:
 		return Line{}, errors.New("the replacement is longer than 64 KB")
 	}
-	if !t.Colon {
+	if whole {
 		// Every request: its address always begins like this.
-		r.Name = strings.TrimSpace(where + " " + o.path)
+		r.Name = where
 		r.Pattern, r.Regex, in, part = "^https://", true, content.Upload, content.URL
 	}
 	if r.Action == content.Replace {
@@ -485,6 +443,8 @@ func (t cutLine) read() (Line, error) {
 	} else if err != nil {
 		return Line{}, fmt.Errorf("the regular expression: %w", err)
 	}
+	a := &Action{Global: t.Global, Apps: o.apps}
+	l.Action = a
 	for _, d := range []string{content.Upload, content.Download} {
 		for _, w := range []string{content.URL, content.Headers, content.Body} {
 			if in != "" && in != d || part != "" && part != w || w == content.URL && d == content.Download {
@@ -496,14 +456,14 @@ func (t cutLine) read() (Line, error) {
 		}
 	}
 	switch {
-	case t.Colon && partRe.MatchString(t.line[t.Word.To:]), t.Verb == remove && toRe.MatchString(t.line[t.Word.To:]):
+	case t.HasText && partRe.MatchString(t.line[t.Key.To:]) && !(t.HasTo && !partRe.MatchString(t.Text.in(t.line)) && !partRe.MatchString(with)):
 		l.Warning = strings.TrimPrefix(l.Warning+"; "+partText, "; ")
 	case l.Warning != "":
-	case t.Colon && strings.Contains(t.line[t.Word.To:], " #"):
+	case t.HasText && strings.Contains(t.line[t.Key.To:], " #"):
 		l.Warning = hashText
 	case len(o.apps) > 0 && !t.Global:
 		l.Warning = oneApp
-	case t.Verb == content.Block && !t.Colon && r.Path == "" && !t.Global:
+	case whole && t.Verb == drop && r.Path == "" && !t.Global:
 		l.Warning = wholeSite
 	}
 	return l, nil
