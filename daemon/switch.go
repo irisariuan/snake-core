@@ -344,6 +344,9 @@ func (s *Switch) Handler() http.Handler {
 				fail(w, http.StatusBadRequest, err.Error())
 				return
 			}
+			if was, err := config.Load(s.path); err == nil {
+				keepSiteRules(body, was, cfg, false)
+			}
 			if err := check(cfg, nil, s.logf); err != nil {
 				fail(w, refusedCode(err), err.Error())
 				return

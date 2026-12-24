@@ -2,7 +2,10 @@ package config
 
 import (
 	"fmt"
+	"slices"
 	"strings"
+
+	"github.com/irisariuan/snake-core/shared/sitelist"
 )
 
 // MITM is HTTPS interception: Snake answers this device's connections to
@@ -18,6 +21,12 @@ type MITM struct {
 	// every site, and "!name" is never intercepted, whatever else is
 	// listed. The order means nothing.
 	Domains []string `json:"domains,omitempty"`
+	// SiteRules are the sites when the list needs more than Domains can
+	// say: lines of the rule format, as package shared/sitelist reads them.
+	// A line can also say what is done with the site's traffic, which comes
+	// after Rules.
+	// Validation moves the whole list to the one of the two that it fits.
+	SiteRules []string `json:"site_rules,omitempty"`
 	// ECHOnly intercepts only sites whose name can be hidden.
 	ECHOnly bool `json:"ech_only,omitempty"`
 	// BlockRefused refuses the connections of an app to a site for which
@@ -32,13 +41,13 @@ type MITM struct {
 // MITMAll is the entry of MITM.Domains that covers every site.
 const MITMAll = "*"
 
-// maxMITMDomains bounds the list: it is gone through for every connection.
-const maxMITMDomains = 10000
+// Sites is the list of the sites, ready for use.
+func (m *MITM) Sites() *sitelist.List { return sitelist.Compile(m.Domains, m.SiteRules) }
 
 // validate checks the settings and writes the names as they are compared.
 func (m *MITM) validate() error {
-	if len(m.Domains) > maxMITMDomains {
-		return fmt.Errorf("HTTPS interception: more than %d sites", maxMITMDomains)
+	if len(m.Domains) > sitelist.Max {
+		return fmt.Errorf("HTTPS interception: more than %d sites", sitelist.Max)
 	}
 	seen := map[string]bool{}
 	var out []string
@@ -53,6 +62,17 @@ func (m *MITM) validate() error {
 		}
 	}
 	m.Domains = out
+	if len(m.SiteRules) > 0 {
+		var err error
+		if m.Domains, m.SiteRules, err = sitelist.Fold(slices.Concat(m.Domains, m.SiteRules)); err != nil {
+			return fmt.Errorf("HTTPS interception: %w", err)
+		}
+		for _, a := range m.Sites().Actions {
+			if _, err := (ContentRule{Apps: a.Apps}).AppRules(); err != nil {
+				return fmt.Errorf("HTTPS interception: %w", err)
+			}
+		}
+	}
 	return m.validateRules()
 }
 
@@ -65,6 +85,9 @@ func mitmDomain(s string) (string, error) {
 	if d == "" && !not {
 		return "", nil
 	}
+	if strings.Contains(d, ";") {
+		return "", fmt.Errorf("HTTPS interception: %q is not the name of a site", s) // a line of SiteRules
+	}
 	d = strings.TrimPrefix(strings.TrimPrefix(d, "https://"), "http://")
 	d, _, _ = strings.Cut(d, "/")
 	d = strings.TrimSuffix(strings.TrimPrefix(d, "*."), ".")
@@ -75,20 +98,4 @@ func mitmDomain(s string) (string, error) {
 		return "!" + d, nil
 	}
 	return d, nil
-}
-
-// Covers reports whether the list covers a site (a lower case name).
-func (m *MITM) Covers(name string) bool {
-	in := false
-	for _, d := range m.Domains {
-		d, not := strings.CutPrefix(d, "!")
-		if d != MITMAll && d != name && !(strings.HasSuffix(name, d) && name[len(name)-len(d)-1] == '.') {
-			continue
-		}
-		if not {
-			return false
-		}
-		in = true
-	}
-	return in
 }

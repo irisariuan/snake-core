@@ -60,6 +60,21 @@ func TestSwitchStopped(t *testing.T) {
 	if w := do("PUT", "/v1/config", string(body)); w.Code != 200 {
 		t.Fatalf("save while stopped: %d %s", w.Code, w.Body)
 	}
+	// Sites that the app does not know stay (keepSiteRules).
+	for body, want := range map[string]int{`{"mitm":{"site_rules":["=a.test"]}}`: 1, `{"mitm":{"domains":[]}}`: 1, `{"mitm":{"site_rules":[]}}`: 0} {
+		cfg.MITM.SiteRules = []string{"=a.test"}
+		if err := cfg.Save(path); err != nil {
+			t.Fatal(err)
+		}
+		w := do("PUT", "/v1/config", body)
+		if saved, err := config.Load(path); err != nil || w.Code != 200 || len(saved.MITM.SiteRules) != want {
+			t.Fatalf("%s: %d %v %v", body, w.Code, saved, err)
+		}
+	}
+	cfg.MITM.SiteRules = nil
+	if err := cfg.Save(path); err != nil {
+		t.Fatal(err)
+	}
 	// No change made from another one's revision goes in unseen.
 	off, err := NewOffline(path, NewLog(nil))
 	if err != nil {
