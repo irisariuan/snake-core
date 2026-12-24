@@ -66,8 +66,7 @@ func (h relayed) RoundTrip(req *http.Request) (*http.Response, error) {
 	x := h.Exchange()
 	if x.Request(req, h.Host) {
 		if req.Body != nil {
-			take(req)
-			_ = req.Body.Close()
+			drop(req)
 		}
 		x.Finish(nil)
 		return h.blocked(req), nil
@@ -106,19 +105,19 @@ const takeFor = 2 * time.Second
 // readUntil is the key of a request's http.ResponseController.
 type readUntil struct{}
 
-// take reads the start of a blocked upload. The server's body cannot be closed
-// while it is read, so only a deadline ends that.
-func take(req *http.Request) {
-	t, ok := req.Body.(taker)
-	if !ok {
-		return
-	}
+// drop ends a blocked upload, of which the viewer may get the start. The
+// server's body cannot be closed while it is read, and closing it also waits
+// for some of the rest: only a deadline ends that when the app stalls.
+func drop(req *http.Request) {
 	c, ok := req.Context().Value(readUntil{}).(*http.ResponseController)
-	if !ok || c.SetReadDeadline(time.Now().Add(takeFor)) != nil {
-		return
+	ok = ok && c.SetReadDeadline(time.Now().Add(takeFor)) == nil
+	if t, is := req.Body.(taker); is && ok {
+		t.Take()
 	}
-	t.Take()
-	_ = c.SetReadDeadline(time.Time{})
+	_ = req.Body.Close()
+	if ok {
+		_ = c.SetReadDeadline(time.Time{})
+	}
 }
 
 // forward hands a request to the reverse proxy.

@@ -266,6 +266,8 @@ type Plan struct {
 	// through: the body goes through the rules on its way, because one
 	// replaces or blocks. Otherwise they get a copy.
 	through bool
+	// Length is the message's, or -1. The caller sets it.
+	Length  int64
 	rules   []*Rule
 	more    Decoder
 	capture *bytes.Buffer
@@ -290,7 +292,7 @@ func NewPlan(rules []*Rule, h http.Header, capture bool, more Decoder, hit func(
 	if _, ok := decoder(h.Get("Content-Encoding"), nil, more); !ok {
 		return nil
 	}
-	p := &Plan{rules: rules, more: more, hit: hit}
+	p := &Plan{rules: rules, more: more, hit: hit, Length: -1}
 	for _, r := range rules {
 		p.Replaces = p.Replaces || r.Action == Replace
 		p.through = p.through || r.Action == Replace || r.Action == Block
@@ -420,8 +422,9 @@ func Ask(rules []*Rule, req *http.Request) {
 // once, at its end.
 func (p *Plan) Wrap(body io.ReadCloser, encoding string, done func()) io.ReadCloser {
 	if p.through {
-		dec, _ := decoder(encoding, body, p.more)
-		e := &editBody{plan: p, src: body, dec: dec, done: done}
+		in := &counter{r: body}
+		dec, _ := decoder(encoding, in, p.more)
+		e := &editBody{plan: p, src: body, in: in, dec: dec, done: done}
 		e.chain = newChain(p.rules, p.hit, func(b []byte) error {
 			p.keep(b)
 			e.out.Write(b)
@@ -470,6 +473,7 @@ func (p *Plan) Wrap(body io.ReadCloser, encoding string, done func()) io.ReadClo
 // editBody reads the decompressed body through the rules' stages.
 type editBody struct {
 	plan  *Plan
+	in    *counter   // reads src
 	mu    sync.Mutex // dec, chain and out: Close may come during a Read
 	src   io.ReadCloser
 	dec   io.ReadCloser
@@ -526,8 +530,34 @@ func (e *editBody) read(p []byte) (int, error) {
 func (e *editBody) fail(err error) {
 	e.err = err
 	if t := e.plan.tried; t != nil && errors.Is(err, ErrBlocked) {
-		e.plan.capture, e.plan.cut = t.capture, t.cut
+		// If all of it came, what is left to decompress shows too. Otherwise
+		// nobody waits for the rest.
+		var end error
+		if e.in.n == e.plan.Length || e.in.eof {
+			bp := bufs.Get().(*[]byte)
+			defer bufs.Put(bp)
+			for !t.cut && end == nil {
+				var n int
+				n, end = e.dec.Read(*bp)
+				t.keep((*bp)[:n])
+			}
+		}
+		e.plan.capture, e.plan.cut = t.capture, t.cut || end != io.EOF
 	}
+}
+
+// counter counts what is read.
+type counter struct {
+	r   io.Reader
+	n   int64
+	eof bool
+}
+
+func (c *counter) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	c.n += int64(n)
+	c.eof = c.eof || err == io.EOF
+	return n, err
 }
 
 func (e *editBody) end() { e.ended.Do(e.done) }

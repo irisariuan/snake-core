@@ -274,6 +274,13 @@ func TestBlockedKept(t *testing.T) {
 		if r.URL.RawQuery == "head" {
 			w.Header().Set("X-Ad", "1")
 		}
+		if r.URL.RawQuery == "gzip" {
+			b := gz(secret + long[:40000])
+			w.Header().Set("Content-Encoding", "gzip")
+			w.Header().Set("Content-Length", strconv.Itoa(len(b)))
+			w.Write(b)
+			return
+		}
 		w.Header().Set("Content-Length", strconv.Itoa(len(secret)))
 		io.WriteString(w, secret)
 	})
@@ -289,10 +296,11 @@ func TestBlockedKept(t *testing.T) {
 			hub.SetContent(true)
 			hub.After(0)
 			c := relayFixture(t, proto, rules, hub, site)
-			ask := func(path string, body io.Reader) (inspect.Event, int) {
+			ask := func(path string, body io.Reader, length int64) (inspect.Event, int) {
 				t.Helper()
 				seq, status := hub.After(0).Seq, 0
 				req, _ := http.NewRequest("POST", "https://site.test"+path, body)
+				req.ContentLength = length
 				req.Header.Set("Content-Type", "application/json")
 				if res, err := c.Do(req); err == nil {
 					status = res.StatusCode
@@ -308,33 +316,43 @@ func TestBlockedKept(t *testing.T) {
 				t.Fatal("not seen: " + path)
 				return inspect.Event{}, 0
 			}
-			ev, status := ask("/ads", strings.NewReader(secret))
+			ev, status := ask("/ads", strings.NewReader(secret), int64(len(secret)))
 			if status != 403 || ev.Blocked != "upload" || ev.ReqBody != secret || ev.ReqCut || ev.Sent != 0 || len(ev.ReqHeaders) == 0 {
 				t.Errorf("by address: %d %+v", status, ev)
 			}
-			if ev, _ = ask("/ads", strings.NewReader(long)); len(ev.ReqBody) != 64<<10 || !ev.ReqCut {
+			if ev, _ = ask("/ads", strings.NewReader(long), int64(len(long))); len(ev.ReqBody) != 64<<10 || !ev.ReqCut {
 				t.Errorf("long: %d %v", len(ev.ReqBody), ev.ReqCut)
 			}
-			if ev, _ = ask("/fine", strings.NewReader(secret)); ev.Blocked != "upload" || ev.ReqBody != secret || ev.ReqCut {
+			if ev, _ = ask("/fine", strings.NewReader(secret), int64(len(secret))); ev.Blocked != "upload" || ev.ReqBody != secret || ev.ReqCut {
 				t.Errorf("by body: %+v", ev)
 			}
-			if ev, status = ask("/answer?head", nil); status != 403 || ev.RespBody != secret || ev.RespCut || len(ev.RespHeaders) == 0 {
+			if ev, status = ask("/answer?head", nil, 0); status != 403 || ev.RespBody != secret || ev.RespCut || len(ev.RespHeaders) == 0 {
 				t.Errorf("answer by header: %d %+v", status, ev)
 			}
-			if ev, _ = ask("/answer", nil); ev.Blocked != "download" || ev.RespBody != secret || ev.RespCut {
+			if ev, _ = ask("/answer", nil, 0); ev.Blocked != "download" || ev.RespBody != secret || ev.RespCut {
 				t.Errorf("answer by body: %+v", ev)
 			}
-			// An upload that stops midway does not hold the app for long.
-			r, w := io.Pipe()
-			defer w.Close()
-			go io.WriteString(w, secret)
-			began := time.Now()
-			go func() { time.Sleep(4 * time.Second); w.Close() }() // net/http's own server waits for its end (HTTP/1.1)
-			ev, _ = ask("/ads", r)
-			if ev.ReqBody != secret || !ev.ReqCut || time.Since(began) > 6*time.Second {
-				t.Errorf("stalled: %v %+v", time.Since(began), ev)
+			// An upload that stops midway does not hold the app for long,
+			// also when nothing is kept of it.
+			for _, keep := range []bool{true, false} {
+				hub.SetContent(keep)
+				for _, length := range []int64{-1, 1000} {
+					r, w := io.Pipe()
+					go io.WriteString(w, secret)
+					began := time.Now()
+					ev, status := ask("/ads", r, length)
+					w.Close()
+					if status != 403 || keep && (ev.ReqBody != secret || !ev.ReqCut) || time.Since(began) > 4*time.Second {
+						t.Errorf("stalled: %v %d %+v", time.Since(began), status, ev)
+					}
+				}
 			}
-			if _, status = ask("/answer?head", nil); status != 403 {
+			hub.SetContent(true)
+			// All of a compressed body shows, also behind the match.
+			if ev, _ = ask("/answer?gzip", nil, 0); ev.RespBody != secret+long[:40000] || ev.RespCut {
+				t.Errorf("gzip: %d %v", len(ev.RespBody), ev.RespCut)
+			}
+			if _, status = ask("/answer?head", nil, 0); status != 403 {
 				t.Errorf("afterwards: %d", status)
 			}
 		})

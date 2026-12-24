@@ -231,10 +231,10 @@ func (x *Exchange) Request(req *http.Request, host string) (blocked bool) {
 		x.keepBlocked(&req.Body, req.Header, true)
 	}
 	if !blocked && req.Body != nil && req.Body != http.NoBody {
-		size := req.ContentLength
 		rules := x.pick(host, content.Upload, content.Body)
 		if p := content.NewPlan(rules, req.Header, x.content, x.o.Decoder, x.hit); p != nil {
 			enc := req.Header.Get("Content-Encoding")
+			p.Length = req.ContentLength
 			if p.Edits {
 				req.Header.Del("Content-Encoding")
 				req.Header.Del("Content-Length")
@@ -245,9 +245,7 @@ func (x *Exchange) Request(req *http.Request, host string) (blocked bool) {
 			req.Body = p.Wrap(&countBody{rc: req.Body, n: &x.ev.Sent, mu: &x.mu}, enc, func() {
 				if b, ok := p.Captured(); ok {
 					x.mu.Lock()
-					// What came after the part that a rule blocked was not read.
-					stopped := x.ev.Blocked == content.Upload && x.ev.Sent != size
-					x.ev.ReqBody, x.ev.ReqCut = b, p.Cut() || stopped
+					x.ev.ReqBody, x.ev.ReqCut = b, p.Cut()
 					x.mu.Unlock()
 				}
 			})
@@ -288,9 +286,10 @@ func (x *Exchange) Response(resp *http.Response, host string) (blocked bool) {
 		return false
 	}
 	body := &countBody{rc: resp.Body, n: &x.ev.Recv, mu: &x.mu}
-	rules, size := x.pick(host, content.Download, content.Body), resp.ContentLength
+	rules := x.pick(host, content.Download, content.Body)
 	if p := content.NewPlan(rules, resp.Header, x.content, x.o.Decoder, x.hit); p != nil {
 		enc := resp.Header.Get("Content-Encoding")
+		p.Length = resp.ContentLength
 		if p.Edits {
 			p.Headers(resp.Header)
 			resp.ContentLength = -1
@@ -299,8 +298,7 @@ func (x *Exchange) Response(resp *http.Response, host string) (blocked bool) {
 		resp.Body = p.Wrap(body, enc, func() {
 			if b, ok := p.Captured(); ok {
 				x.mu.Lock()
-				stopped := x.ev.Blocked == content.Download && x.ev.Recv != size
-				x.ev.RespBody, x.ev.RespCut = b, p.Cut() || stopped
+				x.ev.RespBody, x.ev.RespCut = b, p.Cut()
 				x.mu.Unlock()
 			}
 			x.Finish(nil)
