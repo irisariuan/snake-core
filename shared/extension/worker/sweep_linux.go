@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -28,7 +29,7 @@ import (
 const sweeper = nobody + 1
 
 // sweepTime is how long it may take.
-const sweepTime = 2 * time.Second
+const sweepTime = 5 * time.Second
 
 var alive struct {
 	sync.Mutex
@@ -93,7 +94,11 @@ func (w *watched) over() {
 	alive.Lock()
 	defer alive.Unlock()
 	if alive.n--; alive.n == 0 {
-		runSweep(w.path) // again before the next, which says why not
+		for range 3 { // the next start does it again, and says why not
+			if runSweep(w.path) == nil {
+				break
+			}
+		}
 	}
 	if alive.stops--; alive.stops == 0 {
 		close(alive.ending)
@@ -109,10 +114,30 @@ func runSweep(path string) error {
 	if raceDetector { // it waits a second at the end otherwise
 		cmd.Env = append(cmd.Env, "GORACE=atexit_sleep_ms=0")
 	}
-	if err := cmd.Run(); err != nil {
+	if err := startFirst(cmd); err != nil {
+		return err
+	}
+	if err := cmd.Wait(); err != nil {
 		return err
 	}
 	return freeShared()
+}
+
+// startFirst starts cmd with the highest priority, which it has from the
+// thread that starts it: else what it is to end could leave it no time.
+func startFirst(cmd *exec.Cmd) error {
+	runtime.LockOSThread()
+	if was, err := unix.Getpriority(unix.PRIO_PROCESS, 0); err == nil && unix.Setpriority(unix.PRIO_PROCESS, 0, -20) == nil {
+		defer func() {
+			// The system call gives 20 less the priority.
+			if unix.Setpriority(unix.PRIO_PROCESS, 0, 20-was) == nil {
+				runtime.UnlockOSThread() // else the thread ends with this goroutine
+			}
+		}()
+	} else {
+		defer runtime.UnlockOSThread()
+	}
+	return cmd.Start()
 }
 
 // sweep ends every process of the workers' user. Only that user can say "all
