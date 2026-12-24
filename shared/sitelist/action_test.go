@@ -92,6 +92,21 @@ func TestActions(t *testing.T) {
 	}
 }
 
+func TestExpressionsForNoName(t *testing.T) {
+	for _, re := range []string{`^a\.test(:\d+)?$`, `^a\.test(\/.*)?$`, `^(https?://)?a\.test$`, `^a\.test$|^a\.test:443$`, `a\.test($|/|:)`, `[^\]/]+\.test`, `[\w\]:]+\.test`, `a\.test/{0}`, `a\.test:?`, `a\.test/*$`, `(?i:a)\.test`, `(?P<n>a)\.test`, `[/-9a]\.test`} {
+		for _, line := range []string{"!re:" + re, "re:" + re, "!/" + re + "/"} {
+			if l, err := Read(line); err != nil || !l.Pattern.Match("a.test") {
+				t.Errorf("%s: %+v %v", line, l, err)
+			}
+		}
+	}
+	for _, re := range []string{`^https://a\.test`, `a:443`, `\Qa/b\E`, `a[/]b`, `a\x2fb`, `(a/)+`, `a/|b:`, `(?i)a/{2}`} {
+		if _, err := Read("!re:" + re); err != errNever {
+			t.Errorf("%s: %v", re, err)
+		}
+	}
+}
+
 func TestActionsOfAList(t *testing.T) {
 	d, r, err := Fold([]string{"a.test", "!b.a.test"})
 	if err != nil || len(r) > 0 || strings.Join(d, " ") != "a.test !b.a.test" {

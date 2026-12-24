@@ -23,6 +23,8 @@ import (
 	"fmt"
 	"net/netip"
 	"regexp"
+	"regexp/syntax"
+	"slices"
 	"strings"
 
 	"github.com/irisariuan/snake-core/shared/match"
@@ -135,7 +137,7 @@ func readSite(line string) (Line, error) {
 		bad = notName.MatchString(strings.NewReplacer("*", "", "?", "").Replace(p.Value)) || p.Kind == match.Keyword && strings.ContainsAny(p.Value, "*?")
 		fallthrough
 	case match.Regex:
-		if bad || strings.ContainsAny(p.Value, " \t") || p.Kind == match.Regex && strings.ContainsAny(groups.ReplaceAllString(p.Value, ""), "/:") {
+		if bad || strings.ContainsAny(p.Value, " \t") || p.Kind == match.Regex && neverMatches(p.Value) {
 			return Line{}, errNever // above all, nothing would be left out
 		}
 	default:
@@ -164,15 +166,46 @@ func readSite(line string) (Line, error) {
 
 var (
 	// written: a pattern that says itself where a name begins and ends.
-	written = regexp.MustCompile(`^(re:|/|\|\|)`)
-	// groups are the parts of a regular expression where / and : are not
-	// a character that a name would have to have.
-	groups   = regexp.MustCompile(`\[\^?\]?(\[:\^?\w+:\]|[^\]])*\]|\(\?[a-zA-Z-]*:`)
+	written  = regexp.MustCompile(`^(re:|/|\|\|)`)
 	command  = regexp.MustCompile(`(?i)^(drop|session|route|redirect|if|then|else|finally|and|or|not)\s*(\[[^\]]*\]?)?\s*:`)
 	notName  = regexp.MustCompile(`[^a-z0-9._-]`)
 	oneLabel = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?$`)
 	plain    = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$`)
 )
+
+// neverMatches: the regular expression has a character that no name has, such
+// as the / of a path, where nothing can stand in for it.
+func neverMatches(expr string) bool {
+	re, err := syntax.Parse(expr, syntax.Perl)
+	return err == nil && never(re)
+}
+
+func never(re *syntax.Regexp) bool {
+	switch re.Op {
+	case syntax.OpNoMatch:
+		return true
+	case syntax.OpLiteral:
+		return strings.ContainsAny(string(re.Rune), "/:")
+	case syntax.OpCharClass:
+		for i := 0; i < len(re.Rune); i += 2 {
+			for c := re.Rune[i]; c <= re.Rune[i+1]; c++ {
+				if c != '/' && c != ':' {
+					return false
+				}
+			}
+		}
+		return true
+	case syntax.OpConcat:
+		return slices.ContainsFunc(re.Sub, never)
+	case syntax.OpAlternate:
+		return !slices.ContainsFunc(re.Sub, func(r *syntax.Regexp) bool { return !never(r) })
+	case syntax.OpCapture, syntax.OpPlus:
+		return never(re.Sub[0])
+	case syntax.OpRepeat:
+		return re.Min > 0 && never(re.Sub[0])
+	}
+	return false
+}
 
 func address(s string) bool {
 	if _, err := netip.ParsePrefix(s); err == nil {
