@@ -107,10 +107,11 @@ type Proxy struct {
 	// come from the same person at the same place.
 	LeadAll bool
 	// ManyPrograms: an App stands for a whole device. With
-	// config.MITM.BlockRefused a site that fails is then left alone on that
-	// connection only: one program can make it fail for itself (by asking for
-	// a protocol that the site does not speak), and must not open it unread
-	// to the others.
+	// config.MITM.BlockRefused a site that fails, or asks for a client
+	// certificate, is then left alone only for connections that offer the
+	// same protocols (ALPN), and QUIC to it stays refused: one program can
+	// make a site fail for itself, by asking for a protocol that it does not
+	// speak, and must not open it unread to the others.
 	ManyPrograms bool
 	// Log is given what goes wrong. It names sites, so it is only for a log
 	// that may (nil: only Status has the last one). Several connections may
@@ -228,6 +229,8 @@ type pass struct {
 	cert bool
 	// brief: noted for fakeSiteFor, while fake: lines answer without the site.
 	brief bool
+	// alpn: what the connection offered on which the site failed.
+	alpn []string
 }
 
 // everySite is the name in a key that stands for all of an app's sites. It
@@ -470,6 +473,9 @@ func (m *Proxy) letsThrough(c *settings, app config.App, policy int, name string
 		if some, all := c.rulesFor(policy, app, name).Fakes(name); some && (all || !p.cert) {
 			return false // they need no site
 		}
+	}
+	if m.ManyPrograms && c.BlockRefused {
+		return false // whose connection it is shows in Intercept
 	}
 	return ok && (p.site || !c.BlockRefused)
 }
@@ -899,6 +905,9 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 		return nil, true, ErrExposes
 	}
 	p, passed := m.passes(k, c.BlockRefused)
+	if passed && p.site && m.ManyPrograms && c.BlockRefused && !slices.Equal(p.alpn, r.ALPN) {
+		passed = false // another program's
+	}
 	bad := false // tried a moment ago
 	if passed && p.site && fakes && (always || !p.cert) {
 		bad, passed = p.brief, false
@@ -1162,20 +1171,18 @@ func (m *Proxy) connect(r Request, k key, echOnly, hide, fakes bool) (site *tls.
 		return nil, "", raw, nil
 	}
 	if errors.Is(err, errClientCert) {
-		m.letPass(k, pass{app: r.App, reason: ReasonClientCert, site: true, cert: true}, passFor)
+		m.letPass(k, pass{app: r.App, reason: ReasonClientCert, site: true, cert: true, alpn: r.ALPN}, passFor)
 		fakes = false // the site is left to the app, as without fake: lines
 	} else {
 		m.siteErr.Add(1)
-		p, long := pass{app: r.App, reason: ReasonNotVerified, site: true}, badSiteFor
+		p, long := pass{app: r.App, reason: ReasonNotVerified, site: true, alpn: r.ALPN}, badSiteFor
 		if op := (*net.OpError)(nil); errors.As(err, &op) && op.Op != "remote error" && !op.Timeout() || errors.Is(err, io.EOF) {
 			p.reason, long = ReasonNotReached, noSiteFor
 		}
 		if fakes {
 			p.brief, long = true, fakeSiteFor
 		}
-		if c := m.cfg.Load(); !m.ManyPrograms || c == nil || !c.BlockRefused {
-			m.letPass(k, p, long)
-		}
+		m.letPass(k, p, long)
 	}
 	m.fail("%s: %v", r.Name, err)
 	if fakes {
