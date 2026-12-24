@@ -166,6 +166,9 @@ type Policy struct {
 	MITMHeld bool `json:"mitm_held,omitempty"`
 	// From is set on a policy that a profile takes from a router it follows.
 	From *Origin `json:"from,omitempty"`
+	// Platform are the policy's settings that only a kind of router knows,
+	// see Network.Platform.
+	Platform json.RawMessage `json:"platform,omitempty"`
 }
 
 // Missing names a tunnel or saved router that a policy (or the folder or
@@ -821,6 +824,8 @@ type Config struct {
 	// policies that are switched off from every profile, which keeps
 	// what runs the same, and sets it.
 	ProfileSwitches bool `json:"profile_switches,omitempty"`
+	// Network is set in the settings of a router only.
+	Network *Network `json:"network,omitempty"`
 }
 
 // Device-wide encrypted DNS modes.
@@ -983,6 +988,13 @@ func (c *Config) SavedRules(p Policy) (domains []string, asns []int, cidrs []str
 // Validate reports the first problem that makes the configuration
 // unusable.
 func (c *Config) Validate() error {
+	if err := c.refuseNetwork(); err != nil {
+		return err
+	}
+	return c.validate()
+}
+
+func (c *Config) validate() error {
 	if err := CheckExtensions(c.Extensions); err != nil {
 		return err
 	}
@@ -1041,7 +1053,8 @@ func (c *Config) Validate() error {
 	names := map[string]bool{}
 	for _, t := range c.Tunnels {
 		key := t.Type + "\x00" + nameKey(t.Name)
-		if names[key] && nameKey(t.Name) != "" {
+		// A router tells its tunnels apart by their ids.
+		if names[key] && nameKey(t.Name) != "" && c.Network == nil {
 			return fmt.Errorf("two tunnels are called %s: give one another name", Tunnel{Name: strings.TrimSpace(t.Name), Type: t.Type}.Label())
 		}
 		names[key] = true
@@ -1054,6 +1067,14 @@ func (c *Config) Validate() error {
 		ids[t.ID] = true
 		if t.Type != TypeWireGuard && t.Type != TypeOpenVPN && t.Type != TypeSnakey {
 			return fmt.Errorf("tunnel %s: type %q: want wireguard, openvpn or snakey", t.ID, t.Type)
+		}
+	}
+	if c.Network != nil {
+		for _, t := range c.Network.Tunnels {
+			if t == "" || ids[t] {
+				return fmt.Errorf("tunnel id %q is not usable", t)
+			}
+			ids[t] = true
 		}
 	}
 	// A removed tunnel leaves the settings and policies that used it,
@@ -1080,8 +1101,12 @@ func (c *Config) Validate() error {
 	}
 	lostTunnel := map[int][]string{}
 	for i := range c.Policies {
-		var lost []string
-		c.Policies[i].Tunnels, lost = keep(c.Policies[i].Tunnels)
+		kept, lost := keep(c.Policies[i].Tunnels)
+		if len(lost) > 0 && c.Network != nil {
+			// A router's program takes a removed tunnel out itself.
+			return fmt.Errorf("policy %q: unknown tunnel %q", c.Policies[i].Name, lost[0])
+		}
+		c.Policies[i].Tunnels = kept
 		lostTunnel[c.Policies[i].ID] = lost
 	}
 	// A removed tunnel leaves the routers that ended at it: removing the
@@ -1160,6 +1185,9 @@ func (c *Config) Validate() error {
 		case SelectPriority:
 			c.Policies[i].Selection = ""
 		default:
+			if c.Network != nil && (own.Selection == SelectSpeed || own.Selection == SelectBalanced) {
+				break
+			}
 			return fmt.Errorf("%s: selection %q: want latency, or nothing for the tunnels' order", where, own.Selection)
 		}
 		if own.Country != "" {
@@ -1233,6 +1261,9 @@ func (c *Config) Validate() error {
 		if err := checkRules(p.Domains, p.CIDRs, tags); err != nil {
 			return fmt.Errorf("%s: %w", where, err)
 		}
+	}
+	if err := c.checkDevices(); err != nil {
+		return err
 	}
 	c.QuotedSites = len(c.siteLines()) > 0
 	return c.validateProfiles()

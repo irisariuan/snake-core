@@ -106,7 +106,9 @@ func (m *MITM) Validate() error {
 	return m.validateRules()
 }
 
-var hostName = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$`)
+// hostName is the name of a host. Some have a _, which browsers and
+// certificates take too.
+var hostName = regexp.MustCompile(`^[A-Za-z0-9_]([A-Za-z0-9._-]*[A-Za-z0-9_])?$`)
 
 func mitmDomain(s string) (string, error) {
 	d, not := strings.CutPrefix(strings.TrimSpace(s), "!")
