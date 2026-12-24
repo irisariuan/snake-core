@@ -31,6 +31,8 @@ type Match struct {
 	Where     string `json:"where"`
 	Action    string `json:"action"`
 	Count     int    `json:"count"`
+	// Problem is why an extension gave no answer, the last time.
+	Problem string `json:"problem,omitempty"`
 }
 
 // Event is one request and its answer, for the live viewer.
@@ -127,6 +129,10 @@ type Options struct {
 	// once for each such rule. It must not use the Exchange.
 	Route func()
 
+	// Extensions asks those that Rules with the action content.Extension
+	// name; nil: none gives an answer.
+	Extensions Extensions
+
 	// Decoder undoes more encodings than package content knows by itself.
 	// AllEncodings leaves Accept-Encoding as it is; otherwise a site is
 	// asked only for encodings that need no Decoder.
@@ -147,10 +153,11 @@ type Exchange struct {
 	target  url.URL
 	ctx     context.Context // the request's
 	method  string
-	status  int  // the answer's (0: there is none)
-	sized   bool // the request said how long its body is
-	socket  bool // the request asks for a WebSocket
-	faked   bool // the answer is a rule's own
+	status  int             // the answer's (0: there is none)
+	sized   bool            // the request said how long its body is
+	socket  bool            // the request asks for a WebSocket
+	faked   bool            // the answer is a rule's own
+	reply   *content.Answer // an extension's
 
 	mu        sync.Mutex
 	ev        Event
@@ -305,9 +312,11 @@ func (x *Exchange) Request(req *http.Request, host string) (blocked bool) {
 	}
 	x.mu.Unlock()
 	x.target, x.ctx, x.method = *req.URL, req.Context(), req.Method
+	blocked = x.askRequest(req, host)
+	x.length = req.ContentLength
 	length, fields := req.ContentLength, false // as the app said
 	x.sized = length >= 0
-	blocked = content.EditURL(x.pick(host, content.Upload, content.URL), req.URL, host, x.hit) ||
+	blocked = blocked || content.EditURL(x.pick(host, content.Upload, content.URL), req.URL, host, x.hit) ||
 		content.EditHeaders(x.pick(host, content.Upload, content.Headers), req.Header, x.hit)
 	x.mu.Lock()
 	if blocked {
@@ -325,7 +334,7 @@ func (x *Exchange) Request(req *http.Request, host string) (blocked bool) {
 	}
 	x.socket = websock.Offer(req.Header)
 	if !blocked {
-		content.Ask(x.pickAt(host, content.Download, content.Body, content.AnyStatus), req)
+		content.Ask(slices.Concat(x.pickAt(host, content.Download, content.Body, content.AnyStatus), x.asks(host, content.Download, content.AnyStatus)), req)
 	}
 	if blocked && req.Body != nil && req.Body != http.NoBody {
 		x.keepBlocked(&req.Body, req.Header, true)
@@ -371,11 +380,15 @@ func (x *Exchange) Request(req *http.Request, host string) (blocked bool) {
 // ErrBlocked: a rule blocks the request's body. The answer goes through
 // Response as one of the site does.
 func (x *Exchange) Fake(req *http.Request, host string) (*http.Response, error) {
-	r, err := content.FakeFor(x.o.Rules, req, host, x.path, x.sized)
-	if r == nil || err != nil {
-		return nil, err
+	a := x.reply
+	if a == nil {
+		r, err := content.FakeFor(x.o.Rules, req, host, x.path, x.sized)
+		if r == nil || err != nil {
+			return nil, err
+		}
+		x.hit(r)
+		a = r.Fake
 	}
-	x.hit(r)
 	x.faked = true
 	x.mu.Lock()
 	x.ev.Faked = true
@@ -389,17 +402,17 @@ func (x *Exchange) Fake(req *http.Request, host string) (*http.Response, error) 
 			return nil, err
 		}
 	}
-	if err := r.Fake.Wait(req.Context()); err != nil {
+	if err := a.Wait(req.Context()); err != nil {
 		return nil, err
 	}
-	return r.Fake.Response(req, host, &x.target), nil
+	return a.Response(req, host, &x.target), nil
 }
 
 // Response applies the download rules to the answer's headers and wraps
 // its body. blocked: do not pass the answer on.
 func (x *Exchange) Response(resp *http.Response, host string) (blocked bool) {
 	x.status = resp.StatusCode
-	blocked = content.Blocks(x.pick(host, content.Download, content.Whole), x.hit) ||
+	blocked = x.askAnswer(resp, host) || content.Blocks(x.pick(host, content.Download, content.Whole), x.hit) ||
 		content.EditHeaders(x.pick(host, content.Download, content.Headers), resp.Header, x.hit)
 	x.mu.Lock()
 	x.ev.Status = resp.StatusCode

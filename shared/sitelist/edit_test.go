@@ -123,6 +123,43 @@ func FuzzRead(f *testing.F) {
 	}
 	f.Fuzz(func(t *testing.T, line string) {
 		_, _ = Read(line)
-		Complete(line, len(line), nil, true)
+		Complete(line, len(line), nil, true, nil)
 	})
+}
+
+func TestExtensionLine(t *testing.T) {
+	l, err := Read(`extension[onfail=block;method=GET]:example.com/api;run:Clean_1`)
+	if err != nil || len(l.Action.Rules) != 2 {
+		t.Fatal(l, err)
+	}
+	for i, d := range []string{content.Upload, content.Download} {
+		r := l.Action.Rules[i]
+		if r.Direction != d || r.Action != content.Extension || r.Where != content.Whole || r.Path != "/api" || *r.Run != (content.Run{Name: "Clean_1", Block: true}) {
+			t.Errorf("%+v", r)
+		}
+	}
+	for line, d := range map[string]string{"extension[in=upload]:*;run:a": content.Upload, "extension[status=4xx]:a.example;run:a": content.Download} {
+		l, err := Read(line)
+		if err != nil || len(l.Action.Rules) != 1 || l.Action.Rules[0].Direction != d || !l.Action.Rules[0].Run.Only {
+			t.Errorf("%s: %+v %v", line, l, err)
+		}
+	}
+	for line, why := range map[string]string{
+		"extension:Clean":                                 ";run:",
+		"extension:example.com":                           ";run:",
+		"extension:example.com;run:":                      "name",
+		"extension:example.com;run:a b":                   "",
+		`extension:example.com;run:"a b"`:                 "only letters",
+		"extension:example.com;run:a;run:b":               "nothing goes behind",
+		"extension:example.com;text:a":                    ";run:",
+		"extension[onfail=pass]:a.example;run:a":          "onfail must be block",
+		"extension[part=body]:a.example;run:a":            "unknown option",
+		"drop[onfail=block]:a.example":                    "unknown option",
+		"extension[in=upload;status=404]:a.example;run:a": "status=",
+		"!extension:a.example;run:a":                      "!",
+	} {
+		if _, err := Read(line); err == nil || !strings.Contains(err.Error(), why) {
+			t.Errorf("%s: %v", line, err)
+		}
+	}
 }

@@ -60,6 +60,8 @@ func (a *ahead) peek(most int, wait time.Duration) ([]byte, error) {
 			a.left, a.err = append(a.left, p.b...), p.err
 		case <-t.C:
 			return a.left, nil
+		case <-a.done:
+			return a.left, io.ErrClosedPipe
 		}
 	}
 	return a.left, a.err

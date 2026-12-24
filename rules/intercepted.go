@@ -44,6 +44,9 @@ func checkIntercepted(text string, o Options) Result {
 			} else {
 				seen[same] = i
 				ln.Warning = read.Warning
+				if a := read.Action; a != nil && a.Rules[0].Run != nil && !o.knows(a.Rules[0].Run.Name) {
+					ln.Warning = noExtension(a.Rules[0].Run.Name)
+				}
 			}
 			if ln.Warning != "" {
 				res.Warnings++
@@ -55,7 +58,7 @@ func checkIntercepted(text string, o Options) Result {
 		res.Lines[i] = ln
 	}
 	if o.Cursor >= 0 {
-		res.Completion = sitelist.Complete(text, o.Cursor, o.Recent.Names, true)
+		res.Completion = sitelist.Complete(text, o.Cursor, o.Recent.Names, true, o.Extensions)
 	}
 	return res
 }
@@ -87,6 +90,9 @@ func interceptParts(l string, lead int) []Part {
 	}
 	if p.HasText {
 		out = append(out, part(l, p.Key.From, p.Key.To, Keyword))
+	}
+	if p.By == "run" && p.Text.To > p.Text.From {
+		out = append(out, part(l, p.Text.From, p.Text.To, Name))
 	}
 	if p.HasTo {
 		out = append(out, part(l, p.To.From, p.To.To, Keyword))

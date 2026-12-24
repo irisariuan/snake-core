@@ -13,6 +13,8 @@ type (
 	Exchange = inspect.Exchange
 	Live     = inspect.Live
 	Options  = inspect.Options
+	// Extensions asks the extensions of the settings.
+	Extensions = inspect.Extensions
 )
 
 // ErrBlocked ends a message a rule blocked.

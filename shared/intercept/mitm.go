@@ -120,6 +120,10 @@ type Proxy struct {
 	// call it at once.
 	Log func(text string)
 
+	// Extensions asks the extensions that extension: lines name (nil: they
+	// all count as failed).
+	Extensions inspect.Extensions
+
 	// Hub keeps what is relayed for the live viewer.
 	Hub inspect.Hub
 
@@ -1113,12 +1117,13 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 		if blocked == "" {
 			blocked = blockedText
 		}
-		more := r.Exchange
-		if quiet := quietOf(r); quiet != nil {
-			more = func(o *inspect.Options) {
-				if o.Way = *quiet; r.Exchange != nil {
-					r.Exchange(o)
-				}
+		quiet := quietOf(r)
+		more := func(o *inspect.Options) {
+			if o.Extensions = m.Extensions; quiet != nil {
+				o.Way = *quiet
+			}
+			if r.Exchange != nil {
+				r.Exchange(o)
 			}
 		}
 		sent, left = (&mitm.HTTP{App: client, Site: site, Proto: proto, Host: r.Name, As: as, Blocked: blocked, NoSite: noSiteText, Talks: talks,

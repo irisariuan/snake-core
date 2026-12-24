@@ -428,11 +428,13 @@ func (p *Plan) keep(b []byte) {
 
 // Headers changes the headers of an answer whose body the plan edits: those
 // that no longer hold go.
-func (p *Plan) Headers(h http.Header) {
+func (p *Plan) Headers(h http.Header) { edited(h, p.Replaces) }
+
+func edited(h http.Header, replaces bool) {
 	for _, k := range []string{"Content-Encoding", "Content-Length", "Content-MD5", "Digest", "Accept-Ranges"} {
 		h.Del(k)
 	}
-	if p.Replaces {
+	if replaces {
 		// Nor is the changed answer to be kept once the rule is gone.
 		h.Del("ETag")
 		h.Del("Last-Modified")
@@ -454,7 +456,7 @@ func Ask(rules []*Rule, req *http.Request) {
 		return // no text
 	}
 	for _, r := range rules {
-		if !r.edits() && r.Action != Block {
+		if !r.edits() && r.Action != Block && r.Action != Extension {
 			continue
 		}
 		// A part of a compressed body cannot be read, and several parts come
@@ -466,7 +468,7 @@ func Ask(rules []*Rule, req *http.Request) {
 		} else if v != "" {
 			h.Set("Accept-Encoding", "identity")
 		}
-		if r.edits() {
+		if r.edits() || r.Action == Extension {
 			// Not what the app keeps of an earlier answer.
 			h.Del("If-None-Match")
 			h.Del("If-Modified-Since")

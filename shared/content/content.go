@@ -82,6 +82,7 @@ type Rule struct {
 	Remove bool
 	Header *HeaderEdit // of the action Header
 	Slow   *Pace       // of the action Slow
+	Run    *Run        // of the action Extension
 
 	re   *regexp.Regexp
 	hold int
@@ -101,7 +102,7 @@ func Regexp(pattern string, regex bool) (*regexp.Regexp, error) {
 // Compile returns the rule ready for use: the functions of this package
 // take no other. A pattern that matches the empty text is an error.
 func (r Rule) Compile() (*Rule, error) {
-	if r.Pattern == "" && (r.Where == Whole || r.Field != nil || r.Action == Append || r.Action == Header) {
+	if r.Pattern == "" && (r.Where == Whole || r.Field != nil || r.Action == Append || r.Action == Header || r.Action == Extension) {
 		return &r, nil // it looks for no text
 	}
 	re, err := Regexp(r.Pattern, r.Regex)

@@ -161,6 +161,7 @@ the site:
 | `route:` | as `session:`, and takes an expression | `route:and:(~cdn, not:bank.example)` |
 | `if:` | does something depending on which sites are open | `if:a.example;then:drop:b.example` |
 | `redirect:` | connects to another site or address instead | `redirect:old.example;to:new.example` |
+| `extension:` | asks a script of your own (see [Extensions](#extensions)) | `extension:work-hours` |
 
 - `drop:` takes everything: a site, an expression, `asn:`, `cidr:` and `ip:`.
 - `redirect:` takes a site or an address, with one name or one address behind
@@ -168,6 +169,10 @@ the site:
   old name. `redirect[mode=connect]:` is the same rule. `mode=browser` is
   gone: a rule that still has it blocks its site. To send a browser to another
   site, answer with a `fake:` rule.
+
+- `extension:NAME` takes the connection when the extension says yes, and
+  `extension:NAME;is:WORD` when it answers with this word. It never chooses the
+  way itself. Its answer `"block"` blocks.
 
 ### Which rule wins
 
@@ -179,11 +184,14 @@ that fits wins, whatever the order of the lines:
   │ no
  drop:   drop[ttl=…]:   a drop: branch of an if:     block it
   │ no
+ extension:, when it answers "block"       block it
+  │ no
  redirect:                                connect somewhere else
   │ no
  session:   route:   a route: branch of an if:    send it, for this device
   │ no
  a plain site, address or network          send it where the policy says
+ or extension:, when it says yes
 ```
 
 If several `if:`, `route:` and `drop[ttl=…]:` rules fit one lookup, they are
@@ -233,6 +241,7 @@ finally:route:help.example
 | `onlookup=` | `session`, `route`, `drop` | `true`, `false` | count the time from the lookup, not from the last connection |
 | `share=` | `session`, `route`, `drop` | `global`, a device or a group | who else gets the session. A device or a group: on a router only |
 | `mode=` | `redirect` | `connect` | see `redirect:` above |
+| `onfail=` | `extension` | `block` | an extension that gives no answer blocks |
 
 <!-- check: policy -->
 
@@ -295,12 +304,54 @@ More commands:
 | `remove:example.com;field:ads` | takes a field out |
 | `append:example.com;field:user.tags;value:new` | adds to a list, or adds a field |
 
-`extension:`, for your own scripts, is planned and has no final form yet.
+### Extensions
+
+An extension is a small JavaScript file that you write in Snake. A policy rule
+asks its function `connection`, a MITM rule its functions `request` and
+`answer`. It has no files and no network, and little time and memory.
+
+<!-- check: mitm -->
+
+| Example | What it does |
+|---|---|
+| `extension:example.com;run:clean-up` | the extension `clean-up` looks at each request and answer |
+| `extension[in=download]:example.com/api;run:clean-up` | only at answers from this path |
+| `extension[onfail=block]:example.com;run:guard` | what the extension gives no answer for is blocked |
+
+```js
+function connection(c) {           // c: names, address, port, app, hour, weekday, ...
+  return c.weekday > 0 && c.weekday < 6 && c.hour >= 9 && c.hour < 17;
+}
+function request(r) {              // r: url, method, headers, body
+  delete r.headers["x-tracking"];  // names are in lower case
+  if (r.url.includes("/ads")) return "block";
+  if (r.url.endsWith("/me")) return reply({ status: 200, body: "{}" });
+}
+function answer(a) {               // a: url, method, status, headers, body
+  if (a.body !== null) a.body = a.body.replace("old", "new");
+}
+```
+
+A function returns nothing (what it changed counts), `"block"`, or for a
+request `reply(...)`, which answers in the site's place. It cannot lead a
+request to another site. Extensions come before all other MITM rules, which
+then apply to what they made of it. `body` is null, and cannot be changed, when
+it is no text, is longer than 1 MB (256 KB on phones and routers), or does not
+come to its end within 5 seconds. They see the request that opens a WebSocket,
+but not its messages. An extension without one of the two functions lets those
+messages pass, unless `in=` or `status=` asks for just them.
+
+An extension runs only after you have allowed its code on this device, and
+again after each change. One that fails, takes too long or is not allowed
+changes nothing; with `onfail=block` the request or answer is blocked. In a
+policy the connection then takes the more protected of the two ways it could
+have gone: a tunnel rather than none.
 
 ### Options
 
 | Option | Goes with | Values | What it says |
 |---|---|---|---|
+| `onfail=` | `extension` | `block` | an extension that gives no answer blocks |
 | `in=` | all but `fake` | `upload`, `download` | what the device sends, or what the site answers |
 | `part=` | `drop`, `record`, `replace`, `remove`, `fake`, `append` | `url`, `headers`, `body`, `message` | where to look. `message` is for WebSockets, not for `fake`; `append` takes only `body` and `message` |
 | `regex=` | `drop`, `record`, `replace`, `remove`, `fake` | `true`, `false` | the text is a regular expression. `$1` in `to:` is its first group |
@@ -346,6 +397,7 @@ Without `in=` and `part=`:
 | `field:` | `replace`, `remove`, `append` | a place in JSON: `user.name`, `items[0].price`, `items.*.price` |
 | `value:` | `append` with `field:` | what to add there |
 | `body:` | `fake`, `append` | the whole answer, or the text to add |
+| `run:` | `extension` | the name of an extension |
 | `set:`, `add:` | `header` | the header with its value |
 | `delete:` | `header` | only the header's name |
 
@@ -395,6 +447,7 @@ belong to the expression.
 | `app:` with `name:`, `pid:`, `children:` | yes | no | no | no | no |
 | `app:` with `device:` | Snake Server | no | no | Snake Server | no |
 | MITM rules | yes | yes | yes | yes | experiment |
+| `extension:` | yes | yes | yes | yes | no |
 | `app=` in MITM rules | yes | yes | no | no | no |
 
 "Experiment" is the router's experiment channel. "Snake Server" means that it

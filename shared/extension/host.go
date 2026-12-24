@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -62,6 +63,8 @@ type Host struct {
 	paused func(name string, problem error)
 	now    func() time.Time
 
+	bodies atomic.Int64 // see Room
+
 	mu   sync.Mutex
 	last uint64 // the last known.id
 	have map[string]*known
@@ -71,6 +74,8 @@ type known struct {
 	Source
 	id  uint64 // for the engine; 0 while it is not allowed
 	log []Line
+	// lacks are the functions that its code does not have (NoFunction).
+	lacks [2]bool // request, answer
 	// [0] is for messages, [1] for connections, as they run apart.
 	of [2]health
 }
@@ -194,6 +199,37 @@ func (h *Host) Request(name string, m Message) (Change, error) { return h.messag
 // the app. m has the address and the method of its request.
 func (h *Host) Answer(name string, m Message) (Change, error) { return h.message(name, OnAnswer, m) }
 
+// Wants reports whether an extension is to be asked about such messages: false
+// if its code is known to have no such function, while it has the other.
+func (h *Host) Wants(name, function string) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	k := h.have[match.ExtensionKey(name)]
+	return k == nil || !k.lacks[lackOf(function)]
+}
+
+func lackOf(function string) int {
+	if function == OnAnswer {
+		return 1
+	}
+	return 0
+}
+
+// Room says how long a body may be that an extension is given. With ok there
+// is room to read one of size bytes (-1: not known) until free is called.
+func (h *Host) Room(size int64) (most int, free func(), ok bool) {
+	most = h.limits.Body
+	n := int64(most)
+	if size >= 0 {
+		n = min(n, size)
+	}
+	if h.bodies.Add(n) > int64(h.limits.Bodies) {
+		h.bodies.Add(-n)
+		return most, nil, false
+	}
+	return most, sync.OnceFunc(func() { h.bodies.Add(-n) }), true
+}
+
 func (h *Host) message(name, function string, m Message) (Change, error) {
 	m = h.fit(m)
 	var c Change
@@ -286,7 +322,11 @@ func (h *Host) ask(name string, q question, counts bool, read func(reply) *Error
 		return err
 	}
 	id := k.id
+	lacks := q.Function != OnConnection && k.lacks[lackOf(q.Function)]
 	h.mu.Unlock()
+	if lacks {
+		return noFunction(q.Function)
+	}
 	if err := tooLarge(q); err != nil {
 		return err
 	}
@@ -304,7 +344,7 @@ func (h *Host) ask(name string, q question, counts bool, read func(reply) *Error
 		h.mu.Unlock()
 		return missing().Err // taken away meanwhile
 	}
-	tell := counts && h.count(k, &k.of[kindOf(q.Function)], r, err)
+	tell := counts && h.count(k, q.Function, &k.of[kindOf(q.Function)], r, err)
 	h.mu.Unlock()
 	if tell && h.paused != nil {
 		h.paused(name, err)
@@ -339,13 +379,17 @@ func (h *Host) asks(k *known, function string) *Error {
 
 // count notes what came of a question, and reports whether that is the
 // beginning of a pause to tell.
-func (h *Host) count(k *known, one *health, r reply, err *Error) (tell bool) {
+func (h *Host) count(k *known, function string, one *health, r reply, err *Error) (tell bool) {
 	now := h.now()
 	for _, l := range r.Log {
 		k.write(Line{Time: now, Text: l})
 	}
 	if err == nil {
 		*one = health{}
+		return false
+	}
+	if err.Kind == NoFunction {
+		k.lacks[lackOf(function)] = true
 		return false
 	}
 	one.problem = err.Error()
@@ -381,7 +425,7 @@ func (k *known) write(l Line) {
 // What follows reads answers. They can come from a process that a script
 // has taken over, so each is checked in full.
 
-var kinds = map[Kind]bool{Code: true, Answer: true, Time: true, Memory: true, Busy: true, Large: true, Stopped: true}
+var kinds = map[Kind]bool{Code: true, Answer: true, Time: true, Memory: true, Busy: true, Large: true, Stopped: true, NoFunction: true}
 
 func clean(e *Error) *Error {
 	out := *e
@@ -508,11 +552,11 @@ func readChange(function string, m Message, r reply) (Change, *Error) {
 	return c, nil
 }
 
-// fixed are the headers that say which site a message is for, and where it
-// ends. They are Snake's: with others a site could read one message as two.
+// fixed are the headers that say which site a message is for, where it ends
+// and how its body is packed, which a script always gets unpacked. They are Snake's: with others a site could read one message as two.
 var fixed = map[string]bool{
 	"host": true, "content-length": true, "transfer-encoding": true, "connection": true, "keep-alive": true,
-	"proxy-connection": true, "te": true, "trailer": true, "upgrade": true, "expect": true,
+	"proxy-connection": true, "te": true, "trailer": true, "upgrade": true, "expect": true, "content-encoding": true,
 }
 
 // readHeaders checks the headers that a script gives back, and gives them

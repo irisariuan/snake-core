@@ -21,6 +21,7 @@ var Start = append([]suggest.Item{
 	word("append:", "add a text at the end of what a site sends"),
 	word("header:", "set, add or delete a header"),
 	word("slow:", "delay a site or slow it down"),
+	word("extension:", "ask an extension, a script of your own"),
 	word("fake:", "answer a site's requests yourself"),
 }, slices.DeleteFunc(slices.Clone(suggest.Start), func(it suggest.Item) bool {
 	return !slices.Contains([]string{"**.", "=", "~", "re:", "!"}, it.Text)
@@ -35,7 +36,8 @@ var (
 		appendTo: {word("body:", "the text to add"), word("field:", "a list in JSON, or a new field")},
 		header: {word("set:", "a header in place of the one there is"), word("add:", "one more header"),
 			word("delete:", "the name of a header to take out")},
-		slow: nil,
+		extension: {word("run:", "the name of an extension")},
+		slow:      nil,
 	}
 	valueItems = []suggest.Item{word("value:", "what to put there")}
 	fieldTo    = []suggest.Item{word("to:", "what to put in the field instead")}
@@ -47,6 +49,7 @@ var (
 		word("method=", "only for this kind of request"),
 		word("status=", "only for answers such as 404 or 4xx"),
 		word("delay=", "how long to wait first, such as 2s"),
+		word("onfail=", "what happens when the extension gives no answer"),
 		word("speed=", "how much a second: 50KB or 2Mbit"),
 		word("app=", "only for this app"),
 	}
@@ -98,8 +101,9 @@ var (
 			{Text: content.Upload, Detail: "what the device sends", Kind: "value"},
 			{Text: content.Download, Detail: "what the site answers", Kind: "value"},
 		},
-		"part":  partItems,
-		"regex": {{Text: "true", Kind: "value"}},
+		"part":   partItems,
+		"onfail": {{Text: "block", Detail: "do not let it through", Kind: "value"}},
+		"regex":  {{Text: "true", Kind: "value"}},
 		"status": {
 			{Text: "4xx", Detail: "what was wrong with the request", Kind: "value"}, {Text: "5xx", Detail: "what went wrong at the site", Kind: "value"},
 			{Text: "404", Detail: "Not Found", Kind: "value"}, {Text: "200", Detail: "OK", Kind: "value"},
@@ -110,8 +114,8 @@ var (
 
 // Complete suggests how a line goes on at cursor, an offset into text in
 // UTF-16 code units. names are the sites seen lately. apps says whether the
-// caller has rules for apps.
-func Complete(text string, cursor int, names []string, apps bool) *suggest.Completion {
+// caller has rules for apps, and extensions are the names of the person's.
+func Complete(text string, cursor int, names []string, apps bool, extensions []string) *suggest.Completion {
 	cur := suggest.ByteAt(text, cursor)
 	start := strings.LastIndexByte(text[:cur], '\n') + 1
 	line := text[start:cur]
@@ -131,6 +135,12 @@ func Complete(text string, cursor int, names []string, apps bool) *suggest.Compl
 		return nil
 	case p.HasTo && p.Verb == fake:
 		return nil
+	case p.HasText && p.Verb == extension:
+		typed := from(p.Key.To)
+		if len(p.Other) == 0 {
+			c.Recent(extensions, typed, "extension", "an extension of yours")
+		}
+		return c.Trim()
 	case p.HasText:
 		second := map[string][]suggest.Item{replace + textKey: toItems, replace + fieldKey: fieldTo, appendTo + fieldKey: valueItems, fake + textKey: bodyItems}[p.Verb+p.By]
 		if second == nil || p.HasTo || len(p.Other) != 1 || p.Other[0].From < p.Key.From {
