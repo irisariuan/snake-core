@@ -1,10 +1,13 @@
 package mitm
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"io"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -111,6 +114,60 @@ func TestEditLines(t *testing.T) {
 		cancel()
 		if n := hub.Counters(); n.Blocked != 2 || n.Replaced < 10 || n.Recorded != 0 {
 			t.Errorf("%s: %+v", proto, n)
+		}
+	}
+}
+
+// A request that breaks off does not take along what a rule takes out, and
+// one whose app has gone while it waits is not sent.
+func TestEditBroken(t *testing.T) {
+	var got atomic.Pointer[string]
+	var reached atomic.Int32
+	site := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		s := string(b)
+		if r.URL.Path == "/wait" {
+			reached.Add(1)
+			return
+		}
+		got.Store(&s)
+	})
+	for _, proto := range []string{"h2", "http/1.1"} {
+		c := relayFixture(t, proto, nil, nil, site, "remove[in=upload]:site.test;field:password", "slow[delay=300ms;method=POST]:site.test/wait")
+		var zipped bytes.Buffer
+		z := gzip.NewWriter(&zipped)
+		_, _ = io.WriteString(z, `{"password":"hunter2","x":1}`)
+		_ = z.Close()
+		for _, body := range [][]byte{zipped.Bytes()[:zipped.Len()-4], zipped.Bytes()} {
+			req, _ := http.NewRequest("POST", "https://site.test/login", bytes.NewReader(body))
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Content-Encoding", "gzip")
+			if resp, err := c.Do(req); err == nil {
+				_ = resp.Body.Close()
+			}
+			time.Sleep(20 * time.Millisecond)
+			if s := got.Load(); s != nil && strings.Contains(*s, "hunter2") {
+				t.Errorf("%s: the site got %q", proto, *s)
+			}
+		}
+		if s := got.Load(); s == nil || *s != `{"x":1}` {
+			t.Errorf("%s: %v", proto, s)
+		}
+		got.Store(nil)
+		for i := range 6 {
+			ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+			req, _ := http.NewRequestWithContext(ctx, "post", "https://site.test/wait", strings.NewReader("order=1"))
+			if i%2 == 1 {
+				req.ContentLength = -1 // in chunks
+			}
+			if resp, err := c.Do(req); err == nil {
+				_ = resp.Body.Close()
+			}
+			cancel()
+		}
+		time.Sleep(500 * time.Millisecond)
+		if n := reached.Load(); n != 0 {
+			t.Errorf("%s: the site got %d requests that were given up", proto, n)
 		}
 	}
 }

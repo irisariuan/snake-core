@@ -127,6 +127,7 @@ func (s *side) Mode(byte) websock.Mode {
 	s.rules = s.x.pickNow(s.host, s.dir, content.InMessage)
 	s.keep, s.gen = s.x.keeps()
 	s.buf, s.cut, s.size, s.ended, s.long = nil, false, 0, false, nil
+	s.held.Set(0)
 	switch {
 	case content.Changes(s.rules):
 		s.mode = websock.Hold
@@ -299,11 +300,12 @@ func (h *Hub) add(e *Event, m Message) {
 	}
 }
 
-// trim leaves the newest messages, at most so many and of that size. They are
+// trim leaves the newest messages, at most so many and of that size, but the
+// last one always. They are
 // copied: the old ones would stay in memory with their list.
 func (e *Event) trim(keep, most int) {
 	drop := 0
-	for drop < len(e.Messages) && (len(e.Messages)-drop > keep || e.texts > most) {
+	for drop < len(e.Messages)-1 && (len(e.Messages)-drop > keep || e.texts > most) {
 		e.texts -= e.Messages[drop].size()
 		drop++
 	}

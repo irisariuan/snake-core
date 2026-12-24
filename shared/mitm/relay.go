@@ -1,9 +1,10 @@
 package mitm
 
 import (
-	"crypto/tls"
+	"errors"
 	"io"
 	"net"
+	"os"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -33,7 +34,7 @@ func (c *Watched) Cut() bool { return c.cut.Load() }
 
 func (c *Watched) Read(b []byte) (int, error) {
 	n, err := c.Conn.Read(b)
-	if err != nil {
+	if err != nil && !errors.Is(err, os.ErrDeadlineExceeded) { // only interrupted, see Sniff
 		c.cut.Store(true)
 		c.end()
 	}
@@ -71,7 +72,7 @@ var bufs = sync.Pool{New: func() any { b := make([]byte, 16<<10); return &b }} /
 // nothing arrives for halfOpen, and closes both. It returns how much the app
 // sent; talks is called when it sends for the first time, and may be nil.
 // left: the app ended the connection, not the site.
-func Relay(app AppConn, site *tls.Conn, talks func()) (sent int64, left bool) {
+func Relay(app, site AppConn, talks func()) (sent int64, left bool) {
 	defer site.Close()
 	defer app.Close()
 	var last atomic.Int64 // since base, when something last arrived

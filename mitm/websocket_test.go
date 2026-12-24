@@ -202,6 +202,30 @@ func TestWebSocketWithoutALPN(t *testing.T) {
 	k.hear("the sun")
 }
 
+// An app may connect ahead of time and only speak much later, and a rule may
+// come in between.
+func TestWebSocketWithoutALPNLater(t *testing.T) {
+	r, _ := rulesRig(t, []string{"http/1.1"}, config.MITM{On: true, SiteRules: []string{"example.com"}}, echo)
+	c, err := tls.Dial("tcp", r.ln.Addr().String(), &tls.Config{ServerName: "example.com", RootCAs: r.trusted()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	time.Sleep(50 * time.Millisecond)
+	r.Configure(config.MITM{On: true, Domains: []string{"*"}, SiteRules: []string{"example.com", "fake:example.com;body:from Snake"}}, nil)
+	time.Sleep(50 * time.Millisecond)
+	_ = c.SetDeadline(time.Now().Add(5 * time.Second))
+	_, _ = io.WriteString(c, "GET / HTTP/1.1\r\nHost: example.com\r\nConnection: close\r\n\r\n")
+	if b, err := io.ReadAll(c); err != nil || !strings.HasSuffix(string(b), "from Snake") {
+		t.Fatalf("%q %v", b, err)
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if n := len(r.strikes); n != 0 {
+		t.Errorf("%d strikes", n)
+	}
+}
+
 // Without contents and rules the messages are counted all the same.
 func TestWebSocketCounts(t *testing.T) {
 	r, _ := rulesRig(t, []string{"http/1.1"}, config.MITM{On: true, SiteRules: []string{"example.com"}}, echo)

@@ -465,16 +465,16 @@ func (t cutLine) read() (Line, error) {
 			return Line{}, err
 		}
 	}
-	socket := only101(o.statuses)
+	// A message is no part of the answer: status= says what it comes after.
+	socket := len(o.statuses) == 0 || slices.ContainsFunc(o.statuses, func(s content.Range) bool { return s.From <= 101 && 101 <= s.To })
 	if o.part == content.InMessage {
 		switch {
 		case t.Verb == fake:
 			return Line{}, errFakeMessage
-		case len(o.statuses) > 0 && !socket:
+		case !socket:
 			return Line{}, errMessageStatus
 		}
-	}
-	if len(o.statuses) > 0 && !socket && (o.in == content.Upload || o.part == content.URL) {
+	} else if len(o.statuses) > 0 && (o.in == content.Upload || o.part == content.URL) {
 		return Line{}, errStatusUp
 	}
 	if edits(t.Verb) || t.By == fieldKey {
@@ -494,6 +494,8 @@ func (t cutLine) read() (Line, error) {
 		switch {
 		case warning != "":
 			l.Warning = warning
+		case l.Warning == "" && t.Verb != header && (nextRe.MatchString(t.With.in(t.line)) || t.By != fieldKey && nextRe.MatchString(t.Text.in(t.line))):
+			l.Warning = partText
 		case l.Warning == "" && t.HasText && strings.Contains(t.line[t.Key.To:], " #"):
 			l.Warning = hashText
 		case l.Warning == "" && len(o.apps) > 0 && !t.Global:
@@ -508,6 +510,7 @@ func (t cutLine) read() (Line, error) {
 		r.Action, whole = content.Replace, false
 	}
 	in, part, with := o.in, o.part, t.With.in(t.line)
+	answers := false // only in because of status=
 	switch {
 	case !whole && r.Pattern == "":
 		return Line{}, errNoText
@@ -530,8 +533,8 @@ func (t cutLine) read() (Line, error) {
 			r.Pattern, r.Regex, in, part = "", false, content.Download, content.Whole
 			r.Where = part
 		}
-	} else if len(o.statuses) > 0 && !socket {
-		in = content.Download
+	} else if len(o.statuses) > 0 && part != content.InMessage {
+		answers, in = in == "", content.Download
 	}
 	if r.Action == content.Replace {
 		if r.Replace = with; o.regex {
@@ -561,10 +564,10 @@ func (t cutLine) read() (Line, error) {
 	l.Action = a
 	for _, d := range []string{content.Upload, content.Download} {
 		for _, w := range []string{content.URL, content.Headers, content.Body, content.InMessage, content.Whole} {
-			if w == content.Whole && part != w || w == content.InMessage && (t.Verb == fake || len(o.statuses) > 0 && !socket) {
+			if w == content.Whole && part != w || w == content.InMessage && (t.Verb == fake || !socket) {
 				continue
 			}
-			if in != "" && in != d || part != "" && part != w || w == content.URL && d == content.Download {
+			if in != "" && in != d && !(answers && w == content.InMessage) || part != "" && part != w || w == content.URL && d == content.Download {
 				continue
 			}
 			c := *c

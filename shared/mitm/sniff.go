@@ -3,12 +3,14 @@ package mitm
 import (
 	"bytes"
 	"crypto/tls"
+	"errors"
 	"net"
-	"regexp"
+	"os"
+	"sync"
 	"time"
 )
 
-// AppConn is the app's end of an intercepted connection: a *tls.Conn, or what
+// AppConn is one end of an intercepted connection: a *tls.Conn, or what
 // Sniff made of one.
 type AppConn interface {
 	net.Conn
@@ -17,46 +19,107 @@ type AppConn interface {
 }
 
 const (
-	// sniffFor is how long an app that said nothing may take to say what it
-	// speaks. One that waits for the site to speak first waits that long.
-	sniffFor = time.Second
-	sniffMax = 64 << 10 // of its first line
+	// firstLine is how long the first line of a request may take from its
+	// first letter: until it is there, the site gets nothing of it.
+	firstLine = 10 * time.Second
+	sniffMax  = 64 << 10 // of the first line
 )
 
-var asksHTTP = regexp.MustCompile(`^[!-~]+ [^ \r\n]+ HTTP/1\.[01]\r?\n`)
+// The requests an app is known by. CONNECT is not one of them: what follows
+// its answer is not HTTP. An app that begins with an empty line, which some
+// servers put up with, is not recognised either.
+var methods = [...]string{"GET ", "HEAD ", "POST ", "PUT ", "PATCH ", "DELETE ", "OPTIONS "}
 
 // Sniff finds out whether an app that did not say what it speaks (no ALPN,
-// as many programs do for a WebSocket) speaks HTTP/1.1. What it read of the
-// app's first line comes again from the connection it returns.
-func Sniff(app *tls.Conn) (c AppConn, isHTTP bool) {
-	defer app.SetReadDeadline(time.Time{})
-	if app.SetReadDeadline(time.Now().Add(sniffFor)) != nil {
-		return app, false
+// as many programs do for a WebSocket) speaks HTTP/1.1. It waits as long as
+// neither side says anything; when the site speaks first or ends the
+// connection, it is something else. What it read comes again from the
+// connections it returns. site may be nil. talks is called when the app has
+// said something, and may be nil; said reports that too.
+func Sniff(app, site *tls.Conn, talks func()) (a, s AppConn, isHTTP, said bool) {
+	var mu sync.Mutex
+	var siteFirst bool
+	past := time.Unix(1, 0)
+	heard := make(chan []byte, 1)
+	if site != nil {
+		go func() {
+			b := make([]byte, 4<<10)
+			n, err := site.Read(b)
+			if n > 0 || !errors.Is(err, os.ErrDeadlineExceeded) {
+				mu.Lock()
+				siteFirst = true
+				app.SetReadDeadline(past)
+				mu.Unlock()
+			}
+			heard <- b[:n]
+		}()
 	}
+
 	var b []byte
 	piece := make([]byte, 4<<10)
 	for len(b) < sniffMax {
 		n, err := app.Read(piece)
+		if n > 0 && !said {
+			said = true
+			if talks != nil {
+				talks()
+			}
+			mu.Lock()
+			if !siteFirst {
+				app.SetReadDeadline(time.Now().Add(firstLine))
+			}
+			mu.Unlock()
+		}
+		end := bytes.IndexByte(piece[:n], '\n')
+		if end >= 0 {
+			end += len(b)
+		}
 		b = append(b, piece[:n]...)
-		if bytes.IndexByte(b, '\n') >= 0 {
-			isHTTP = asksHTTP.Match(b)
+		if end >= 0 {
+			isHTTP = request(b[:end])
 			break
 		}
-		// After a read that took too long the next one goes on as if nothing
-		// was; any other error comes again.
+		// After a read that was interrupted the next one goes on as if
+		// nothing was; any other error comes again.
 		if err != nil || !begins(b) {
 			break
 		}
 	}
-	if len(b) == 0 {
-		return app, false
+
+	a = app
+	if len(b) > 0 {
+		a = &sniffed{app, b}
 	}
-	return &sniffed{app, b}, isHTTP
+	if site != nil {
+		site.SetReadDeadline(past)
+		first := <-heard
+		site.SetReadDeadline(time.Time{})
+		s = site
+		if len(first) > 0 {
+			s = &sniffed{site, first}
+		}
+		if siteFirst {
+			isHTTP = false
+		}
+	}
+	app.SetReadDeadline(time.Time{})
+	return a, s, isHTTP, said
 }
 
-// begins reports whether b can be the start of a request: nothing binary.
+// begins reports whether b can be the start of a request.
 func begins(b []byte) bool {
-	return !bytes.ContainsFunc(b, func(r rune) bool { return r < ' ' && r != '\r' })
+	for _, m := range methods {
+		if n := min(len(b), len(m)); string(b[:n]) == m[:n] {
+			return true
+		}
+	}
+	return false
+}
+
+// request reports whether line is the first one of a request of HTTP/1.
+func request(line []byte) bool {
+	f := bytes.Split(bytes.TrimSuffix(line, []byte("\r")), []byte(" "))
+	return len(f) == 3 && begins(line) && len(f[1]) > 0 && (string(f[2]) == "HTTP/1.1" || string(f[2]) == "HTTP/1.0")
 }
 
 // sniffed gives first again.

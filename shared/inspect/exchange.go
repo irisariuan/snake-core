@@ -153,7 +153,7 @@ func (x *Exchange) pickAt(host, direction, where string, status int) []*content.
 
 // hold waits as a slow: rule says, before a message is passed on, and returns
 // it for the body; nil: there is none.
-func (x *Exchange) hold(host, direction string) *content.Pace {
+func (x *Exchange) hold(host, direction string, wait func(*content.Pace)) *content.Pace {
 	r := content.Slows(x.pick(host, direction, content.Whole))
 	if r == nil {
 		return nil
@@ -161,7 +161,7 @@ func (x *Exchange) hold(host, direction string) *content.Pace {
 	x.hit(r)
 	if r.Slow.Delay > 0 {
 		x.publish() // it shows while it waits
-		_ = r.Slow.Wait(x.ctx)
+		wait(r.Slow)
 	}
 	return r.Slow
 }
@@ -324,7 +324,9 @@ func (x *Exchange) Request(req *http.Request, host string) (blocked bool) {
 	}
 	x.publish()
 	if !blocked {
-		if p := x.hold(host, content.Upload); p != nil {
+		if p := x.hold(host, content.Upload, func(p *content.Pace) {
+			req.Body, _ = p.Early(x.ctx, req.Body) // the round trip fails when the app has gone
+		}); p != nil {
 			req.Body = p.Body(x.ctx, req.Body)
 		}
 	}
@@ -382,7 +384,7 @@ func (x *Exchange) Response(resp *http.Response, host string) (blocked bool) {
 		return true
 	}
 	// A WebSocket waits with its answer; there is no speed for its messages.
-	pace := x.hold(host, content.Download)
+	pace := x.hold(host, content.Download, func(p *content.Pace) { _ = p.Wait(x.ctx) })
 	if site, ok := resp.Body.(io.ReadWriteCloser); ok && x.socket && websock.Is(resp) {
 		resp.Body = x.messages(site, host)
 		return false

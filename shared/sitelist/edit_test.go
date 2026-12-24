@@ -41,7 +41,7 @@ func said(a *Action) string {
 
 func TestEdits(t *testing.T) {
 	for line, want := range map[string]struct{ said, warning string }{
-		"append:a.test;body:<b>x; y</b>;to:z":                                 {"d/body append <b>x; y</b>;to:z", ""},
+		"append:a.test;body:<b>x; y</b>;to:z":                                 {"d/body append <b>x; y</b>;to:z", partText},
 		`Append [ as=escaped ; in=upload ]: a.test/x ;Body: \n&a=1`:           {"u/body append \n&a=1", ""},
 		"append:a.test;field:user.tags;value:new":                             {`d/body append field:2 "new"`, ""},
 		`append:a.test;field:$;value:{"a": 1}`:                                {`d/body append field:0 {"a": 1}`, ""},
@@ -63,7 +63,10 @@ func TestEdits(t *testing.T) {
 		"drop[method=POST]:a.test":                                            {"u/url block POST", ""},
 		"drop[status=4xx;status=500-503]:a.test":                              {"d/whole block 400-499 500-503", ""},
 		"record[status=404]:a.test;text:x":                                    {"d/headers record 404-404|d/body record 404-404", ""},
-		"record[status=101]:a.test;text:x":                                    {"u/url record 101-101|u/headers record 101-101|u/body record 101-101|u/message record 101-101|d/headers record 101-101|d/body record 101-101|d/message record 101-101", ""},
+		"record[status=101]:a.test;text:x":                                    {"u/message record 101-101|d/headers record 101-101|d/body record 101-101|d/message record 101-101", ""},
+		`remove:a.test;field:"a;b"`:                                           {"d/body replace field:1 remove", ""},
+		"append:a.test;field:a;value:b;field:c;value:d":                       {`d/body append field:1 "b;field:c;value:d"`, partText},
+		"replace:a.test;field:a;to:b;in=upload":                               {`d/body replace field:1 "b;in=upload"`, partText},
 		"replace[status=200, 201;method=GET;part=headers]:a.test;text:a;to:b": {"d/headers replace b GET 200-200 201-201", ""},
 		"fake[method=GET;status=404]:a.test":                                  {"u/url fake GET", ""},
 		"append[part=message;in=upload]:a.test;body:x":                        {"u/message append x", ""},
@@ -87,6 +90,7 @@ func TestEdits(t *testing.T) {
 		"slow:a.test": errNoPace, "slow[delay=2s]:a.test;text:x": errPartSlow, "slow[delay=2m]:a.test": errDelay, "slow[speed=50]:a.test": errSpeed, "slow[speed=1B]:a.test": errSpeed, "slow[speed=2GB]:a.test": errSpeed,
 		"replace:a.test;field:a": errFieldTo, "replace:a.test;field:;to:x": errNoField, "remove:a.test;field:$": errAllGone, "remove[part=headers]:a.test;field:a": errEditPart, "append[part=url]:a.test;body:x": errEditPart, "fake[part=message]:a.test;text:x;body:y": errFakeMessage,
 		"drop[part=message;status=404]:a.test;text:x": errMessageStatus, "append[part=message;status=200]:a.test;body:x": errMessageStatus, "remove[regex=true]:a.test;field:a": errFieldOpt,
+		"remove:a.test;field:password;field:token": errFieldEnds, `remove:a.test;field:"a;b`: errFieldEnds,
 		"drop:a.test;field:a": errPart, "drop[status=99]:a.test": errStatusIs, "drop[status=5]:a.test": errStatusIs, "drop[status=404-400]:a.test": errStatusIs,
 		"drop[status=404;in=upload]:a.test;text:x": errStatusUp, "drop[status=404;part=url]:a.test;text:x": errStatusUp, "append[in=upload;status=200]:a.test;body:x": errStatusUp,
 		"drop[method=G T]:a.test": errMethod, "!append:a.test;body:x": errNotDo, "header:!a.test;delete:X": errNotDo, "slow[delay=1s]:": errNoSite,

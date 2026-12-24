@@ -43,6 +43,26 @@ func (e *Engine) fakes(app config.App, policy int, name string) (some, all bool)
 	return e.mitm.Fakes(app, policy, name)
 }
 
+// standing marks the context of a lookup whose answer goes through standFor.
+type standing struct{}
+
+// standType is the type a lookup asks for, if standFor answers such.
+func standType(q []byte) (dnsmessage.Type, bool) {
+	var p dnsmessage.Parser
+	if _, err := p.Start(q); err != nil {
+		return 0, false
+	}
+	qu, err := p.Question()
+	if err != nil {
+		return 0, false
+	}
+	switch qu.Type {
+	case dnsmessage.TypeA, dnsmessage.TypeAAAA, typeSVCB, typeHTTPS:
+		return qu.Type, true
+	}
+	return 0, false
+}
+
 // standFor is resp, the answer to the lookup q that rec tells of, or one that
 // leads to the proxy, when nobody knows the name and it answers for it.
 func (e *Engine) standFor(app config.App, q, resp []byte, rec Record) []byte {
@@ -168,7 +188,12 @@ func (e *Engine) fake(app config.App, policy int, known []string, dst netip.Addr
 	}
 	began := false
 	_, done, err = e.mitm.Intercept(mitm.Request{App: app, Policy: policy, Name: h.ServerName, ALPN: h.ALPN, Client: in,
-		Began: func() { began, rec.Intercepted = true, true; e.record(rec) }})
+		Began: func() uint64 {
+			began, rec.Intercepted = true, true
+			seq := e.record(rec)
+			e.change(seq, func(r *Record) { r.Conn = seq }) // its requests are shown with it
+			return seq
+		}})
 	if !done {
 		return in, false
 	}

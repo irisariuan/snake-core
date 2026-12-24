@@ -117,9 +117,9 @@ func newChain(rules []*Rule, hit func(*Rule), sink func([]byte) error) *chain {
 		st := &stage{rule: rules[i], hit: hit, out: next}
 		stages[i] = st.write
 		if r := rules[i]; r.Field != nil {
-			var free func()
-			stages[i], free = fielded(r, hit, &c.cut, next)
-			c.frees = append(c.frees, free)
+			d := &documents{r: r, hit: hit, cut: &c.cut, out: next, last: len(c.frees) == 0}
+			stages[i] = d.write
+			c.frees = append(c.frees, d.free)
 		} else if r.Action == Append {
 			stages[i] = behind(r, hit, &c.cut, next)
 		} else if r.Action != Block && r.Action != Replace {

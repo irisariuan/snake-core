@@ -62,8 +62,11 @@ func (e *Engine) intercept(app config.App, policy int, known []string, dst netip
 	if !whole || e.hidesName(h, known, dst) || !e.mitm.Wants(app, policy, h.ServerName) {
 		return in, out, false
 	}
-	up, done, err := e.mitm.Intercept(mitm.Request{App: app, Policy: policy, Conn: seq, Name: h.ServerName, ALPN: h.ALPN, Client: in, Up: out, Redial: redial,
-		Ask: e.askFor(app, h.ServerName), Began: func() { e.change(seq, func(r *Record) { r.Intercepted, r.Conn = true, seq }) }})
+	up, done, err := e.mitm.Intercept(mitm.Request{App: app, Policy: policy, Name: h.ServerName, ALPN: h.ALPN, Client: in, Up: out, Redial: redial,
+		Ask: e.askFor(app, h.ServerName), Began: func() uint64 {
+			e.change(seq, func(r *Record) { r.Intercepted, r.Conn = true, seq })
+			return seq
+		}})
 	if err != nil {
 		e.change(seq, func(r *Record) { r.Error = err.Error() }) // before the program sees the end
 		in.Close()

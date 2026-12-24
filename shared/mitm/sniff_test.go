@@ -17,38 +17,91 @@ func TestSniff(t *testing.T) {
 		{[]string{"GET /chat HTTP/1.1\r\nHost: a\r\n\r\n"}, true},
 		{[]string{"G", "ET /", "chat HTTP/1.", "0\n"}, true},
 		{[]string{"GET /" + strings.Repeat("x", 10_000) + " HTTP/1.1\r\n"}, true},
+		{[]string{"CONNECT a.test:443 HTTP/1.1\r\nHost: a.test:443\r\n\r\n"}, false},
+		{[]string{"GET key\r\n"}, false},
 		{[]string{"NICK snake\r\n"}, false},
 		{[]string{"\x00\x01GET / HTTP/1.1\r\n"}, false},
 		{[]string{"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"}, false},
-		{[]string{strings.Repeat("x", sniffMax+1)}, false},
-		{nil, false},
+		{[]string{"GET /" + strings.Repeat("x", sniffMax+1)}, false},
+		{nil, false}, // it only ends
 	} {
 		app, proxy := tlsPair(t)
+		site, far := tlsPair(t)
 		go func() {
 			for _, s := range c.says {
 				io.WriteString(app, s)
 			}
+			if c.says == nil {
+				app.CloseWrite()
+			}
 		}()
 		all := strings.Join(c.says, "")
-		start := time.Now()
-		conn, is := Sniff(proxy)
-		if is != c.http {
-			t.Errorf("%.40q: %v", all, is)
+		start, talks := time.Now(), 0
+		a, s, is, said := Sniff(proxy, site, func() { talks++ })
+		if is != c.http || said != (c.says != nil) || said != (talks == 1) {
+			t.Errorf("%.40q: %v, said %v, %d talks", all, is, said, talks)
 		}
-		if took := time.Since(start); len(c.says) > 0 && took > sniffFor/2 || took > 2*sniffFor {
+		if took := time.Since(start); took > firstLine/2 {
 			t.Errorf("%.40q took %v", all, took)
 		}
-		// Nothing is lost, also of what comes later.
-		go func() {
-			io.WriteString(app, "later")
-			app.CloseWrite()
-		}()
-		if b, err := io.ReadAll(conn); err != nil || string(b) != all+"later" {
+		// Nothing is lost, also of what comes later, and the site's side
+		// does not count as cut off.
+		later := ""
+		if c.says != nil {
+			later = "later"
+			go func() {
+				io.WriteString(app, later)
+				app.CloseWrite()
+			}()
+		}
+		if b, err := io.ReadAll(a); err != nil || string(b) != all+later {
 			t.Errorf("%.40q: %.40q %v", all, b, err)
+		}
+		go func() {
+			io.WriteString(far, "hello")
+			far.CloseWrite()
+		}()
+		if s.NetConn().(*Watched).Cut() {
+			t.Errorf("%.40q: the site's connection counts as cut off", all)
+		}
+		if b, err := io.ReadAll(s); err != nil || string(b) != "hello" {
+			t.Errorf("%.40q: the site's %q %v", all, b, err)
 		}
 	}
 }
 
+// A site that speaks first or ends the connection is not kept waiting for the
+// app, also when that has begun with what could be a request.
+func TestSniffSiteFirst(t *testing.T) {
+	for _, begun := range []string{"", "GET"} {
+		for _, greeting := range []string{"", "220 hello\r\n"} {
+			app, proxy := tlsPair(t)
+			site, far := tlsPair(t)
+			io.WriteString(app, begun)
+			time.AfterFunc(50*time.Millisecond, func() {
+				io.WriteString(far, greeting)
+				far.CloseWrite()
+			})
+			start := time.Now()
+			a, s, is, said := Sniff(proxy, site, nil)
+			if took := time.Since(start); is || said != (begun != "") || took > firstLine/2 {
+				t.Errorf("%q %q: %v, said %v, took %v", begun, greeting, is, said, took)
+			}
+			if b, err := io.ReadAll(s); err != nil || string(b) != greeting {
+				t.Errorf("%q %q: the site's %q %v", begun, greeting, b, err)
+			}
+			go func() {
+				io.WriteString(app, " x")
+				app.CloseWrite()
+			}()
+			if b, err := io.ReadAll(a); err != nil || string(b) != begun+" x" {
+				t.Errorf("%q %q: the app's %q %v", begun, greeting, b, err)
+			}
+		}
+	}
+}
+
+// tlsPair returns two ends; the client's runs on a Watched.
 func tlsPair(t *testing.T) (client, server *tls.Conn) {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -64,7 +117,7 @@ func tlsPair(t *testing.T) (client, server *tls.Conn) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	client = tls.Client(raw, &tls.Config{InsecureSkipVerify: true})
+	client = tls.Client(Watch(raw), &tls.Config{InsecureSkipVerify: true})
 	leaf, err := newTestCA(t).Leaf("site.test")
 	if err != nil {
 		t.Fatal(err)

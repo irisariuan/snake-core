@@ -318,19 +318,12 @@ func NewPlan(rules []*Rule, h http.Header, capture bool, more Decoder, hit func(
 }
 
 // fitting is the rules without those that cannot be for a body with these
-// headers: a part of a body has not its end, and a stream of documents, which
-// may go on for ever, is not one.
+// headers: a part of a body is no document and may not have the end.
 func fitting(rules []*Rule, h http.Header) []*Rule {
-	mt, _, _ := strings.Cut(strings.ToLower(h.Get("Content-Type")), ";")
-	mt = strings.TrimSpace(mt)
-	stream := mt == "application/x-ndjson" || mt == "text/event-stream"
-	part := h.Get("Content-Range") != ""
-	if !stream && !part {
+	if h.Get("Content-Range") == "" {
 		return rules
 	}
-	return slices.DeleteFunc(slices.Clone(rules), func(r *Rule) bool {
-		return r.Field != nil || part && r.Action == Append
-	})
+	return slices.DeleteFunc(slices.Clone(rules), func(r *Rule) bool { return r.Field != nil || r.Action == Append })
 }
 
 // Captured is the start of the body, once it has ended (Wrap's done).
@@ -586,13 +579,20 @@ func (c *counter) Read(p []byte) (int, error) {
 	return n, err
 }
 
-func (e *editBody) end() { e.ended.Do(e.done) }
+func (e *editBody) end() {
+	e.ended.Do(func() {
+		e.mu.Lock()
+		e.chain.free()
+		e.mu.Unlock()
+		e.done()
+	})
+}
 
 func (e *editBody) Close() error {
 	err := e.src.Close() // ends a Read that waits
 	e.mu.Lock()
 	e.dec.Close()
-	e.chain.free()
+	e.out = bytes.Buffer{}
 	if e.err == nil {
 		e.err = net.ErrClosed
 	}
