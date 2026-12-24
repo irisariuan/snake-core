@@ -317,17 +317,17 @@ var (
 	errNot = errors.New("this site is not among those of HTTPS interception: without it only http:// pages can be sent on")
 )
 
-// Certificate is one for a site that Snake answers itself. The site has to be
-// among those to intercept: that list is set on the device alone, so nobody
-// who may change its rules gets to answer for a site with the certificate the
-// device trusts. A policy's own list does not count: whoever may change the
-// policy says which connections it takes.
-func (m *Proxy) Certificate(name string) (*tls.Certificate, error) {
+// Certificate is one for a site that Snake answers itself, as a rule of the
+// policy says. The site has to be among those to intercept for that policy:
+// the lists are set on the device alone, so somebody who may only change the
+// rules cannot answer for another site with the certificate the device trusts.
+// (With every site on the list they can for any, as they always could.)
+func (m *Proxy) Certificate(policy int, name string) (*tls.Certificate, error) {
 	c, ca := m.cfg.Load(), m.ca.Load()
 	switch {
 	case c == nil || !c.On || ca == nil:
 		return nil, errOff
-	case !c.sites.Covers(name):
+	case !c.covers(policy, name):
 		return nil, errNot
 	}
 	if err := ca.Usable(); err != nil {
