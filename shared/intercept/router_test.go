@@ -170,6 +170,47 @@ func TestSiteFailsForOneProgram(t *testing.T) {
 	}
 }
 
+// Neither do programs that take turns make the site be tried each time, nor
+// does one that takes the name to an address of its own open the site.
+func TestSiteFailsByWay(t *testing.T) {
+	r := newRig(t, newSite(t, nil), config.MITM{BlockRefused: true})
+	r.ManyPrograms = true
+	dial := func(s *site, alpn ...string) error {
+		r.more = func(q *Request) {
+			q.Up.Close()
+			q.Redial = func(context.Context) (net.Conn, error) { return net.Dial("tcp", s.ln.Addr().String()) }
+			q.Up, _ = q.Redial(context.Background())
+		}
+		defer func() { r.more = nil }()
+		c, err := tls.Dial("tcp", r.ln.Addr().String(), &tls.Config{ServerName: secretName, RootCAs: s.roots, NextProtos: alpn})
+		if err == nil {
+			c.Close()
+		}
+		return err
+	}
+	other := newSite(t, nil) // its certificate is not one that Snake trusts
+	for range 3 {
+		for _, alpn := range [][]string{{"h2", "http/1.1"}, {"http/1.1"}} {
+			if err := dial(other, alpn...); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if s := r.Status(); s.SiteErr != 2 || s.Passed != 4 || len(s.List) != 1 || s.List[0].Blocked {
+		t.Fatalf("%+v", s)
+	}
+	r.want(t, r.trusted(), true)
+	r.refuseCA(t, secretName)
+	r.wait(t, "listed once, as blocked", func(s Status) bool { return len(s.List) == 1 && s.List[0].Blocked })
+	if err := dial(other, "http/1.1"); err == nil {
+		t.Fatal("the site's trouble opens it to an app that is blocked")
+	}
+	r.Forget()
+	if s := r.Status(); len(s.List) != 0 {
+		t.Fatalf("%+v", s)
+	}
+}
+
 func TestStaleECHIsCounted(t *testing.T) {
 	now := echKey(t, 2, publicName)
 	r := newRig(t, newSite(t, nil, now), config.MITM{})
