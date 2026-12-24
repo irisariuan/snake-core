@@ -251,7 +251,7 @@ func AppText(line string) bool {
 	if ChildrenEnd(v) > 0 || strings.HasPrefix(v, "children[") && !strings.Contains(v, "]") {
 		return true
 	}
-	for _, k := range []string{"folder:", "exact:", "where:", "name:", "id:", "pid:", "path:", "device:"} {
+	for _, k := range []string{"folder:", "exact:", "where:", "name:", "id:", "pid:", "path:", "device:", "group:"} {
 		if strings.HasPrefix(v, k) {
 			return true
 		}

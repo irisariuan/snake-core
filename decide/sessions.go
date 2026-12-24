@@ -87,7 +87,7 @@ func (e *Engine) Looked(s *Sessions, device, at string, names []string, addrs []
 		if !p.runs(prof) || !p.rules.Remembers() || killOnly && !p.keeps(e.cfg.PlaceOf(p.p, at)) {
 			continue
 		}
-		if device == "" && len(p.apps) > 0 && !slices.ContainsFunc(p.apps, func(r config.AppRule) bool { return r.Kind != config.AppDevice }) {
+		if device == "" && len(p.apps) > 0 && !slices.ContainsFunc(p.apps, func(r config.AppRule) bool { return r.Kind != config.AppDevice && r.Kind != config.AppGroup }) {
 			continue // only for devices
 		}
 		if device != "" {
