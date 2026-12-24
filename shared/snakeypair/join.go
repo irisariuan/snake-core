@@ -85,9 +85,45 @@ func FindComputers(ctx context.Context, wait time.Duration) []Nearby {
 	return findNearby(ctx, pair.Control, wait)
 }
 
+// browse is (*pair.Kind).Browse; tests put a stand-in here.
+var browse = (*pair.Kind).Browse
+
+// sendWait is how long sending the question may take, on top of the wait
+// for answers.
+var sendWait = time.Second
+
+// searches holds a place for each search under way, also for one whose
+// sending is still held up after findNearby gave up on it.
+var searches = make(chan struct{}, 8)
+
+// findNearby ends in time also when the system holds up the sending (a
+// firewall that asks the person first): Browse limits only the wait for
+// answers. The search it gave up on ends by itself once the system lets go.
 func findNearby(ctx context.Context, kind *pair.Kind, wait time.Duration) []Nearby {
-	found, _ := kind.Browse(ctx, wait)
 	out := []Nearby{}
+	select {
+	case searches <- struct{}{}:
+	default:
+		// No faster than a search, for an app that asks again at once.
+		select {
+		case <-time.After(wait):
+		case <-ctx.Done():
+		}
+		return out
+	}
+	search, answers := browse, make(chan []pair.Found, 1)
+	go func() {
+		defer func() { <-searches }()
+		found, _ := search(kind, ctx, wait)
+		answers <- found
+	}()
+	late := time.NewTimer(wait + sendWait)
+	defer late.Stop()
+	var found []pair.Found
+	select {
+	case found = <-answers:
+	case <-late.C:
+	}
 	for _, f := range found {
 		out = append(out, Nearby{Name: f.Name, Addr: f.Addr.String()})
 	}

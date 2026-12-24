@@ -64,6 +64,7 @@ var (
 		word("app=", "only for this app"),
 	}
 	fakeValues = map[string][]suggest.Item{
+		"in": nil, // a fake response is for what is asked
 		"status": {
 			{Text: "200", Detail: "OK", Kind: "value"}, {Text: "204", Detail: "No Content", Kind: "value"},
 			{Text: "302", Detail: "Found", Kind: "value"}, {Text: "400", Detail: "Bad Request", Kind: "value"},
@@ -137,7 +138,7 @@ func Complete(text string, cursor int, names []string, apps bool) *suggest.Compl
 		}
 		c.Add(second, from(p.Other[0].From+1))
 		return c.Trim()
-	case p.Open && (p.Not || strings.Count(line, "[") != strings.Count(line, "]")+1):
+	case p.Open && (p.Not || p.Nested):
 		return nil // nothing to do behind !, or an app's own options
 	case p.Open:
 		if n := len(p.Params); n > 0 && p.Params[n-1].Set && p.Params[n-1].Key.From >= p.Last {

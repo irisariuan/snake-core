@@ -191,6 +191,7 @@ type rig struct {
 	s   *site
 	ln  net.Listener
 	app config.App
+	to  string // where a redirect: rule of policy 1 leads
 	// sendsECH: the app's hellos count as having the ECH extension.
 	sendsECH bool
 }
@@ -230,9 +231,13 @@ func (r *rig) carry(c net.Conn) {
 	if err != nil || !whole {
 		return
 	}
-	if r.Wants(r.app, 0, h.ServerName) {
+	policy := 0
+	if r.to != "" {
+		policy = 1
+	}
+	if r.Wants(r.app, policy, h.ServerName) {
 		var done bool
-		if up, done, err = r.Intercept(Request{App: r.app, Ended: r.Ended(), Name: h.ServerName, ALPN: h.ALPN, ECH: r.sendsECH, Client: in, Up: up, Redial: dial}); done || err != nil {
+		if up, done, err = r.Intercept(Request{App: r.app, Policy: policy, Ended: r.Ended(), To: r.to, Name: h.ServerName, ALPN: h.ALPN, ECH: r.sendsECH, Client: in, Up: up, Redial: dial}); done || err != nil {
 			return
 		}
 	}
@@ -307,6 +312,28 @@ func TestNoECH(t *testing.T) {
 	r.want(t, r.trusted(), true)
 	if s := r.Status(); s.Intercepted != 1 || s.Hidden != 0 {
 		t.Fatalf("%+v", s)
+	}
+}
+
+// The site could hide its name, and the settings say to leave that.
+func TestLeftReadable(t *testing.T) {
+	k := echKey(t, 1, publicName)
+	for _, only := range []bool{false, true} {
+		r := newRig(t, newSite(t, nil, k), config.MITM{ECHAsSent: true, ECHOnly: only})
+		r.ech.Put(secretName, configList(k), time.Hour, time.Now())
+		r.want(t, r.trusted(), true)
+		if st := r.s.states(); len(st) != 1 || st[0].ECHAccepted != only {
+			t.Fatalf("only %v: the site saw %+v", only, st)
+		}
+	}
+	// The app would have hidden the name, had its keys not been taken out.
+	r := newRig(t, newSite(t, nil, k), config.MITM{ECHAsSent: true, OpenECH: true})
+	if answer := httpsRecord(t, configList(k)); bytes.Equal(r.StripECH(r.app, 0, secretName, answer), answer) {
+		t.Fatal("not taken out")
+	}
+	r.want(t, r.trusted(), true)
+	if st := r.s.states(); len(st) != 1 || !st[0].ECHAccepted {
+		t.Fatalf("a hidden name was shown: %+v", st)
 	}
 }
 

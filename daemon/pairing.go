@@ -71,6 +71,13 @@ func (s *joinStore) take(id string) *snakeypair.Joining {
 	return j
 }
 
+// What reaches the local network by itself; tests put stand-ins here.
+var (
+	findNearby    = snakeypair.FindNearby
+	findComputers = snakeypair.FindComputers
+	plainDial     = new(net.Dialer).DialContext
+)
+
 // pairDialer is an api that must open the pairing connection outside its
 // own capture: a running daemon routes everything, on phones the app's
 // own sockets included, so its connection to the server would come back
@@ -101,8 +108,7 @@ func (d *Daemon) pairDial(ctx context.Context, addr string) (net.Conn, error) {
 		ips, _ = d.directResolver().LookupNetIP(ctx, "ip", host)
 	}
 	if len(ips) == 0 {
-		var plain net.Dialer
-		return plain.DialContext(ctx, "tcp", addr)
+		return plainDial(ctx, "tcp", addr)
 	}
 	return dialEach(ctx, ips, uint16(pn), d.sys.DialDirect)
 }

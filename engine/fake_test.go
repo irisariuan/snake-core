@@ -33,6 +33,16 @@ func fakeRig(t *testing.T, lines ...string) (*rig, *mitm.Proxy) {
 	return r, m
 }
 
+// drained takes what still comes before it closes. Else the program's network
+// says no to that later, maybe while the test's end takes it down.
+type drained struct{ net.Conn }
+
+func (c drained) Close() error {
+	c.SetReadDeadline(time.Now().Add(time.Second))
+	_, _ = io.Copy(io.Discard, c.Conn)
+	return c.Conn.Close()
+}
+
 // page asks for a page as a browser does that found the site at addr.
 func (r *rig) page(t *testing.T, url, addr string) (status int, text string, err error) {
 	t.Helper()
@@ -43,7 +53,11 @@ func (r *rig) page(t *testing.T, url, addr string) (status int, text string, err
 			TLSClientConfig:   &tls.Config{InsecureSkipVerify: true},
 			DialContext: func(ctx context.Context, _, hostport string) (net.Conn, error) {
 				_, port, _ := net.SplitHostPort(hostport)
-				return r.tnet.DialContextTCPAddrPort(ctx, netip.MustParseAddrPort(net.JoinHostPort(addr, port)))
+				c, err := r.tnet.DialContextTCPAddrPort(ctx, netip.MustParseAddrPort(net.JoinHostPort(addr, port)))
+				if err != nil {
+					return nil, err
+				}
+				return drained{c}, nil
 			},
 		},
 	}

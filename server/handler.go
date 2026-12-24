@@ -31,16 +31,16 @@ func (h handler) UDP(src, dst netip.AddrPort, conn net.Conn) {
 
 // dest says where a device's connection from src to dst may go (reach).
 func (s *Server) dest(src, dst netip.AddrPort) (netip.AddrPort, bool) {
-	b := s.live.Load()
-	if b == nil {
+	gw, ok := s.Gateway()
+	if !ok {
 		return dst, false
 	}
-	if _, ok := b.byAddr[src.Addr().Unmap()]; !ok {
+	if _, ok := s.Device(src.Addr()); !ok {
 		// The router lets a session send only from its own address;
 		// anything else is not a device's.
 		return dst, false
 	}
-	return reach(b.gw, s.o.Resolver, s.isLocal, dst)
+	return reach(gw, s.o.Resolver, s.isLocal, dst)
 }
 
 // reach says where a device's connection to dst may go: the same place,
