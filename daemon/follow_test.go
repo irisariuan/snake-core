@@ -1097,7 +1097,7 @@ func TestFollowRouter(t *testing.T) {
 func TestFollowedPolicyKeepsItsMITM(t *testing.T) {
 	c, m := fitted(t, followConfig(), map[string]*followed{testRouter: {Policies: routerPolicies()}})
 	for i := range c.Policies {
-		if c.Policies[i].Name == "Anime" {
+		if n := c.Policies[i].Name; n == "Anime" || n == "Rest" {
 			c.Policies[i].MITM, c.Policies[i].MITMHeld = []string{"!anime.example"}, true
 		}
 	}
@@ -1107,22 +1107,25 @@ func TestFollowedPolicyKeepsItsMITM(t *testing.T) {
 	}
 	// Renamed it is the same one; with other rules too, the id is all there
 	// is, which the router uses again.
-	free := func(edit func(*follow.Policy)) config.Policy {
+	free := func(i int, edit func(*follow.Policy)) config.Policy {
 		c, m := *c, cloneFollowed(m)
 		c.Policies = slices.Clone(c.Policies)
 		for i := range c.Policies {
 			c.Policies[i].MITMHeld = false
 		}
 		m[testRouter].Policies = routerPolicies()
-		edit(&m[testRouter].Policies.Policies[0])
+		edit(&m[testRouter].Policies.Policies[i])
 		out, _ := fitted(t, &c, m)
 		return policyNamed(t, out, "Bank")
 	}
-	if p := free(func(p *follow.Policy) { p.Name = "Bank" }); len(p.MITM) != 1 || p.MITMHeld {
+	if p := free(0, func(p *follow.Policy) { p.Name = "Bank" }); len(p.MITM) != 1 || p.MITMHeld {
 		t.Errorf("renamed: %+v", p)
 	}
-	if p := free(func(p *follow.Policy) { p.Name, p.Domains = "Bank", []string{"bank.example"} }); len(p.MITM) != 1 || !p.MITMHeld {
+	if p := free(0, func(p *follow.Policy) { p.Name, p.Domains = "Bank", []string{"bank.example"} }); len(p.MITM) != 1 || !p.MITMHeld {
 		t.Errorf("another: %+v", p)
+	}
+	if p := free(3, func(p *follow.Policy) { p.Name, p.Domains = "Bank", nil }); !p.MITMHeld {
+		t.Errorf("without rules: %+v", p)
 	}
 	if err := makeOwn(c, m, policyNamed(t, c, "Anime").ID, false); err != nil {
 		t.Fatal(err)
