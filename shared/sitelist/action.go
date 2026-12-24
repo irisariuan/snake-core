@@ -64,6 +64,7 @@ var (
 	errNoText   = errors.New("write the text to look for, as in " + actionExample)
 	errTo       = errors.New("say what to put in its place, as in site:example.com;replace:old;to:new")
 	errPart     = errors.New("behind a site and a semicolon goes an option, or block, record or replace, as in " + actionExample)
+	errColon    = errors.New("options and actions stand behind a semicolon, as in " + actionExample)
 	errAfter    = errors.New("nothing can follow block or record without a text: options go in front of it, and a second action on its own line")
 	errPath     = errors.New("a path starts with /, has no spaces, and * only at its end")
 	errTwoPaths = errors.New("the path stands there twice")
@@ -75,6 +76,8 @@ var (
 
 const (
 	hashText  = "the text goes on to the end of the line, with the # in it"
+	partText  = "all of this is the text: options go in front of the action, and a second action on its own line"
+	noPort    = "the port makes no difference: it can be left out"
 	onlyPath  = "a site is opened or left out as a whole: a path counts only in front of ;block, ;record or ;replace"
 	oneApp    = "the site is opened for every app: app: only says for which app something is done"
 	wholeSite = "apps that do not accept the certificate still reach the site: drop: in a policy blocks it for all"
@@ -83,6 +86,8 @@ const (
 var (
 	siteRe = regexp.MustCompile(`(?i)^site\s*[:\[]`)
 	modeRe = regexp.MustCompile(`(?i)^mode\s*:`)
+	partRe = regexp.MustCompile(`(?i);\s*(in|part|regex|path|app|mode|block|record|replace)\s*(:|;|$)`)
+	portRe = regexp.MustCompile(`^[^:]*:\d+$`)
 	toRe   = regexp.MustCompile(`(?i);\s*to\s*:`)
 )
 
@@ -166,18 +171,6 @@ func Cut(line string) (p Parts, ok bool, err error) {
 		return p, false, nil // a rule of a policy
 	}
 	end := stop(line, at, all.To)
-	if w := trim(line, at, all.To); strings.HasPrefix(w.in(line), "/") {
-		// A regular expression for the site may have both in it.
-		for i := end; ; i = stop(line, i+1, all.To) {
-			if wholeRegex(trim(line, at, i).in(line)) {
-				end = i
-				break
-			}
-			if i >= all.To {
-				break
-			}
-		}
-	}
 	p.Where = trim(line, at, end)
 	if loc := modeRe.FindStringIndex(p.Where.in(line)); loc != nil {
 		ok = true
@@ -218,14 +211,6 @@ func Cut(line string) (p Parts, ok bool, err error) {
 		p.Comment = Span{end, all.To}
 	}
 	return p, ok, nil
-}
-
-func wholeRegex(s string) bool {
-	if len(s) < 3 || s[0] != '/' || s[len(s)-1] != '/' {
-		return false
-	}
-	_, err := regexp.Compile(s[1 : len(s)-1])
-	return err == nil
 }
 
 type cutLine struct {
@@ -298,10 +283,14 @@ func cleanPath(path string) (string, error) {
 	if strings.ContainsAny(path, "?#") {
 		return "", errQuery
 	}
+	star := strings.Count(path, "*")
+	path, err := url.PathUnescape(path) // the path of a request is compared so
+	if err == nil && strings.Count(path, "*") != star {
+		return "", errPath // only a * written as such stands for anything
+	}
 	for len(path) > 1 && strings.HasSuffix(path, "/") {
 		path = path[:len(path)-1]
 	}
-	path, err := url.PathUnescape(path) // the path of a request is compared so
 	if err != nil || path == "" || path[0] != '/' || len(path) > 512 || strings.ContainsAny(path, " \t\r\n\x00") || strings.Contains(path[:len(path)-1], "*") {
 		return "", errPath
 	}
@@ -345,12 +334,26 @@ func (t cutLine) read() (Line, error) {
 		if t.Not {
 			where = "!" + where
 		}
-		return readSite(where)
+		l, err := readSite(where)
+		if err == nil && l.Blank {
+			err = errNoSite
+		}
+		return l, err
 	}
+	site, path := "", ""
+	var s Line
 	if !isMode {
 		// What is wrong with the site says more than what is behind it.
-		if _, err := readSite(where); err != nil && where != "" && where[0] != '/' {
+		site, path = splitPath(where)
+		if site == "" || site[0] == '/' && !strings.HasSuffix(site, "/") {
+			return Line{}, errNoSite
+		}
+		var err error
+		if s, err = readSite(site); err != nil {
 			return Line{}, err
+		}
+		if s.Blank {
+			return Line{}, errNoSite
 		}
 	}
 	o, err := t.options()
@@ -366,10 +369,6 @@ func (t cutLine) read() (Line, error) {
 	l := Line{Action: a}
 	r := content.Rule{Host: func(string) bool { return true }, Path: o.path, Action: t.Verb, Regex: o.regex}
 	if !t.Global {
-		site, path := splitPath(where)
-		if site == "" || site[0] == '/' && !strings.HasSuffix(site, "/") {
-			return Line{}, errNoSite
-		}
 		if path != "" {
 			if r.Path != "" {
 				return Line{}, errTwoPaths
@@ -378,16 +377,11 @@ func (t cutLine) read() (Line, error) {
 				return Line{}, err
 			}
 		}
-		s, err := readSite(site)
-		if err != nil {
-			return Line{}, err
-		}
 		l.Pattern, l.Warning = s.Pattern, s.Warning
 		r.Host = s.Pattern.Match
 	}
 	r.Pattern = t.Text.in(t.line)
 	in, part, with := o.in, o.part, t.With.in(t.line)
-	hash := strings.Contains(r.Pattern+" "+with, " #")
 	switch {
 	case t.Verb == content.Replace && r.Pattern != "" && !t.HasTo, t.Verb == content.Replace && !t.Colon:
 		return Line{}, errTo
@@ -436,7 +430,9 @@ func (t cutLine) read() (Line, error) {
 	}
 	switch {
 	case l.Warning != "":
-	case hash:
+	case t.Colon && partRe.MatchString(t.line[t.Word.To:]):
+		l.Warning = partText
+	case t.Colon && strings.Contains(t.line[t.Word.To:], " #"):
 		l.Warning = hashText
 	case len(o.apps) > 0 && !t.Global:
 		l.Warning = oneApp

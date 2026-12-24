@@ -129,7 +129,14 @@ func readSite(line string) (Line, error) {
 		}
 	}
 	l := Line{Pattern: p}
-	if _, path := splitPath(rest); path != "" && path != "/" {
+	site, path := splitPath(rest)
+	if p.Kind != match.Regex && strings.Contains(site, ":") {
+		if !portRe.MatchString(site) {
+			return Line{}, errColon // the parser would leave it out
+		}
+		l.Warning = noPort
+	}
+	if path != "" && path != "/" {
 		l.Warning = onlyPath
 	}
 	if p.Kind == match.Glob && !strings.Contains(p.Value, ".") && !strings.Contains(p.Value, "**") {
@@ -282,7 +289,7 @@ func Compile(domains, rules []string) *List {
 	for i, line := range rules {
 		l, err := Read(line)
 		switch {
-		case err != nil && strings.HasPrefix(strings.TrimSpace(line), "!"):
+		case err != nil && excludes(line):
 			return &List{set: &match.Set{}}
 		case err != nil || l.Blank:
 			continue
@@ -299,6 +306,12 @@ func Compile(domains, rules []string) *List {
 	}
 	out.set = s
 	return out
+}
+
+// excludes: a line, maybe a wrong one, that says what to leave out.
+func excludes(line string) bool {
+	p, _, _ := Cut(line)
+	return p.Not || strings.HasPrefix(strings.TrimSpace(line), "!") || strings.HasPrefix(p.Where.in(line), "!")
 }
 
 // Any reports whether the list has any site: something that is not left out.

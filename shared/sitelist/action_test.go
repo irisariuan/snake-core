@@ -31,7 +31,8 @@ func TestActions(t *testing.T) {
 		"site:example.com;in:upload;replace:old;to:new":                              {"replace", "u/body", "old", "new", ""},
 		`site:example.com;regex:true;replace:a(\d);to:$1\n\\n\sx`:                    {"replace", "d/body", `a(\d)`, "$1\n\\n x", ""},
 		`/^(www\.)?example\.com$/;path:/x;block`:                                     {"block", "u/url", "^https://", "", "/x"},
-		`/^(example|a;block)\.com$/;block:/x;block:/`:                                {"block", every, "/x;block:/", "", ""},
+		"~example/ads;block":                                                         {"block", "u/url", "^https://", "", "/ads"},
+		"**.com/a%2Fb/;block":                                                        {"block", "u/url", "^https://", "", "/a/b"},
 		"site:~example;app:id:com.example.app;app:children[depth=1]:name:curl;block": {"block", "u/url", "^https://", "", ""},
 	} {
 		l, err := Read(line)
@@ -54,6 +55,8 @@ func TestActions(t *testing.T) {
 		"a.test/a;path:/b;block": errTwoPaths, "https://a.test/?id=1;block": errQuery, "a.test/#/x;block": errQuery, "a.test?x;block": errQuery,
 		"site:a.test;blok:x": errPart, "site:a.test;drop": errPart, "a.test/ads;blok": errPart, "a.test/ads;block all": errPart, "a.test/ads;block#x": errPart, "a.test/ads; to:x": errPart, "a.test;": errPart,
 		"!a.test/x;blok": errPart, "a.test/a;blok:x;block:y": errPart, "a.test;record;block": errAfter, "a.test;block;in:upload": errAfter,
+		"a.test:block": errColon, "site:a.test:block": errColon, "a.test:in:upload;block:x": errColon, "!a.test:block": errColon,
+		"/ads;block:/x/": errNoSite, "site:\u00a0;block": errNoSite, "site:#x": errNoSite, "a.test/%2A;block": errPath, "a.test/x%2a;block": errPath,
 		"site:1.2.3.4;block": errAddress, "site:drop:a.test": errAction, "site:drop:a.test;block": errAction, "!site:*": errAll, "drop[a=b;c=d]:a.test;block": errAction,
 	} {
 		if _, err := Read(line); err != want {
@@ -72,7 +75,9 @@ func TestActions(t *testing.T) {
 			t.Errorf("%s: %+v %v", line, l, err)
 		}
 	}
-	for line, want := range map[string]string{"site:a.test/x": onlyPath, "a.test/x": onlyPath, "!a.test/x": onlyPath, "https://a.test/": "", "site:*;block:x #y": Wide, "a.test;block": wholeSite, "a.test/x;block": "", "a.test;app:name:x;block": oneApp, "site:*": Wide, "site:*;block:x": Wide, "site:a.test;block:x #y": hashText, "site:a.test": "", "!site:a.test": ""} {
+	for line, want := range map[string]string{"a.test;block:x;in:upload": partText, "a.test;record:x;block:y": partText, "a.test;block: # x": hashText, "a.test;replace:x;to:#y": "",
+		"a.test:8443;block:x": noPort, "a.test:443": noPort, "nas/x;record": "", "*/x;block": Wide,
+		"site:a.test/x": onlyPath, "a.test/x": onlyPath, "!a.test/x": onlyPath, "https://a.test/": "", "site:*;block:x #y": Wide, "a.test;block": wholeSite, "a.test/x;block": "", "a.test;app:name:x;block": oneApp, "site:*": Wide, "site:*;block:x": Wide, "site:a.test;block:x #y": hashText, "site:a.test": "", "!site:a.test": ""} {
 		if l, err := Read(line); err != nil || l.Warning != want {
 			t.Errorf("%s: %+v %v", line, l, err)
 		}
@@ -104,6 +109,9 @@ func TestActionsOfAList(t *testing.T) {
 		if got := content.EditURL(content.Pick(rules, "a.test", path, content.Upload, content.URL), u, "a.test", func(*content.Rule) {}); got != want {
 			t.Errorf("%s: blocked %v", path, got)
 		}
+	}
+	if l := Compile(nil, []string{"*", "site:!b.test"}); l.Any() {
+		t.Error("an exclusion was lost")
 	}
 	if d, r, err := Fold([]string{"a.test/ads;blok"}); err == nil {
 		t.Errorf("%q %q", d, r)
