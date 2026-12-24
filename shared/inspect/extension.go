@@ -249,6 +249,7 @@ type heldBody struct {
 
 	done bool
 	err  error
+	held int
 	free func() // gives the room back
 }
 
@@ -261,33 +262,37 @@ func (b *heldBody) read() (*string, error) {
 	b.done = true
 	most, room := b.x.o.Extensions.Bodies()
 	text, ok, rest, held, err := content.Texts{Most: most, Space: room, More: b.x.o.Decoder}.Read(b.x.ctx, *b.body, b.h, b.length, b.sent)
-	if *b.body, b.err = rest, err; !ok {
+	if *b.body, b.err = rest, err; held > 0 {
+		b.held, b.free = held, sync.OnceFunc(func() { room.Give(held) })
+		context.AfterFunc(b.x.ctx, b.free)
+	}
+	if !ok {
 		return nil, err
 	}
-	b.free = sync.OnceFunc(func() { room.Give(held) })
-	context.AfterFunc(b.x.ctx, b.free)
 	return &text, nil
 }
 
-// pass has the room given back when what the body is now has been passed on.
+// pass has the room given back when what is held of the body, or of the one in
+// its place, has been passed on.
 func (b *heldBody) pass() {
 	switch {
 	case b.free == nil:
 	case *b.body == nil || *b.body == http.NoBody:
 		b.free()
 	default:
-		*b.body = &freeing{*b.body, b.free}
+		*b.body = &freeing{*b.body, b.held, b.free}
 	}
 }
 
 type freeing struct {
 	io.ReadCloser
+	left int
 	free func()
 }
 
 func (f *freeing) Read(p []byte) (int, error) {
 	n, err := f.ReadCloser.Read(p)
-	if err != nil {
+	if f.left -= n; err != nil || f.left <= 0 {
 		f.free()
 	}
 	return n, err

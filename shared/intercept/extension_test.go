@@ -246,6 +246,8 @@ func TestExtensionGuards(t *testing.T) {
 				w.Header().Set("Content-Encoding", "gzip")
 				_, _ = w.Write(gz(strings.Repeat("x", 250<<10) + "bad"))
 				return
+			case "/some":
+				_, _ = io.WriteString(w, strings.Repeat("x", 30<<10))
 			case "/slow":
 				_ = http.NewResponseController(w).Flush()
 				time.Sleep(20 * time.Millisecond)
@@ -254,15 +256,16 @@ func TestExtensionGuards(t *testing.T) {
 			_ = http.NewResponseController(w).Flush() // its length is not known
 			_, _ = io.WriteString(w, "bad")
 		}, "extension[onfail=block]:example.com;run:guard")
+		c.Timeout = time.Minute // with -race it takes long
 		get := func(path string) (int, string) {
 			req, _ := http.NewRequest("GET", "https://example.com"+path, nil)
 			return statusOf(t, c, req)
 		}
 		var past atomic.Int64
 		var all sync.WaitGroup
-		for i := range 60 {
+		for i := range 200 {
 			all.Go(func() {
-				if s, _ := get([]string{"/", "/slow", "/zip"}[i%3]); s != 403 {
+				if s, _ := get([]string{"/", "/slow", "/zip", "/some"}[i%4]); s != 403 {
 					past.Add(1)
 				}
 			})

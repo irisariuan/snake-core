@@ -14,10 +14,10 @@ import (
 
 const (
 	// textWait is how long a body whose text is to be read as a whole may
-	// take: it can also go on for ever.
+	// take: it can also go on for ever. As long again it waits for Space.
 	textWait = 5 * time.Second
-	// textStart is what is read of it before there has to be room for all it
-	// can be: most bodies are no longer.
+	// textStart is what is read of it without Space: most bodies are no
+	// longer.
 	textStart = 16 << 10
 )
 
@@ -41,8 +41,9 @@ type Texts struct {
 // now on, and has all of it. length is its length as it is sent (-1: not
 // known).
 //
-// err: it may be a text, but there was no Space for it in time. With ok, the
-// caller gives held bytes back when it needs neither text nor rest any more.
+// err: it may be a text, but there was no Space for it in time. held is what
+// it has of Space, also without ok: the caller gives that back when the
+// beginning of rest (or what is sent in its place) has been read.
 //
 // upload: the body is of a request. One of no known length is not read, as it
 // may wait for the answer.
@@ -52,64 +53,71 @@ func (t Texts) Read(ctx context.Context, body io.ReadCloser, h http.Header, leng
 		length > int64(t.Most) || upload && length < 0 {
 		return "", false, body, 0, nil
 	}
-	enc := h.Get("Content-Encoding")
+	enc := strings.ToLower(strings.TrimSpace(h.Get("Content-Encoding")))
 	if _, known := decoder(enc, nil, t.More); !known {
 		return "", false, body, 0, nil
 	}
-	end := time.Now().Add(textWait)
-	in, cancel := context.WithDeadline(ctx, end)
-	defer cancel()
-	// need has the body hold n bytes of the space.
-	need := func(n int) error {
-		if n > held {
-			if err := t.Space.Take(in, n-held); err != nil {
-				return err
-			}
-		} else if n < held {
-			t.Space.Give(held - n)
+	plain := enc == "" || enc == "identity"
+	// It is taken once and all at once: who waits for more while holding some
+	// can wait for others that do the same.
+	take := func(n int) error {
+		in, cancel := context.WithTimeout(ctx, textWait)
+		defer cancel()
+		if err := t.Space.Take(in, n); err != nil {
+			return err
 		}
 		held = n
 		return nil
 	}
-	no := func(rest io.ReadCloser, err error) (string, bool, io.ReadCloser, int, error) {
-		_ = need(0)
-		return "", false, rest, 0, err
-	}
-	start := min(textStart, t.Most+1)
-	if err := need(start); err != nil {
-		return no(body, err)
+	// keep has it hold no more than n.
+	keep := func(n int) {
+		if n < held {
+			t.Space.Give(held - n)
+			held = n
+		}
 	}
 	a := readAhead(ctx, body)
-	b, err := a.peek(start, time.Until(end))
-	if err == nil && len(b) >= start {
-		if err := need(t.Most + 1); err != nil {
-			return no(a, err)
+	end := time.Now().Add(textWait)
+	b, err := a.peek(min(textStart, t.Most+1), textWait)
+	if err == nil && time.Now().Before(end) {
+		n := t.Most + 1
+		if plain && length >= 0 {
+			n = int(length) + 1
 		}
-		b, err = a.peek(t.Most+1, time.Until(end))
+		if n > len(b) {
+			left := time.Until(end)
+			if err := take(n); err != nil {
+				return "", false, a, 0, err
+			}
+			b, err = a.peek(n, left)
+		}
 	}
 	if err != io.EOF || len(b) > t.Most {
-		return no(a, nil)
+		keep(len(b))
+		return "", false, a, held, nil
 	}
 	rest = io.NopCloser(bytes.NewReader(b))
-	if enc == "" {
+	if plain {
+		keep(len(b))
 		if !utf8.Valid(b) {
-			return no(rest, nil)
+			return "", false, rest, held, nil
 		}
-		text = string(b)
-	} else {
-		if err := need(t.Most + 1); err != nil {
-			return no(rest, err)
-		}
-		dec, _ := decoder(enc, bytes.NewReader(b), t.More)
-		defer dec.Close()
-		out, err := io.ReadAll(io.LimitReader(dec, int64(t.Most)+1))
-		if err != nil || len(out) > t.Most || !utf8.Valid(out) {
-			return no(rest, nil)
-		}
-		text = string(out)
+		return string(b), true, rest, held, nil
 	}
-	_ = need(min(max(len(b), len(text)), held))
-	return text, true, rest, held, nil
+	if held == 0 {
+		if err := take(t.Most + 1); err != nil {
+			return "", false, rest, 0, err
+		}
+	}
+	dec, _ := decoder(enc, bytes.NewReader(b), t.More)
+	defer dec.Close()
+	out, err := io.ReadAll(io.LimitReader(dec, int64(t.Most)+1))
+	if err != nil || len(out) > t.Most || !utf8.Valid(out) {
+		keep(len(b))
+		return "", false, rest, held, nil
+	}
+	keep(max(len(b), len(out)))
+	return string(out), true, rest, held, nil
 }
 
 // SetText puts a text in the place of a body: it changes the headers that no
