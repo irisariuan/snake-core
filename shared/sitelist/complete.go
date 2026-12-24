@@ -94,14 +94,19 @@ func Complete(text string, cursor int, names []string, apps bool) *suggest.Compl
 	case len(p.Other) > 0:
 		return nil
 	}
+	site := strings.TrimSpace(line[max(lead, p.Head.To, p.Tail.To):])
+	if p.Verb != "" && (p.Not || strings.HasPrefix(site, "!")) {
+		return nil
+	}
+	if site == "" || !strings.ContainsAny(site[:1], "=!") { // a name of one word needs one of them
+		names = slices.DeleteFunc(slices.Clone(names), func(n string) bool { return !strings.Contains(n, ".") })
+	}
 	r := suggest.Rule{Names: names, Start: Start}
 	if p.Head.To > 0 { // only a site can follow
 		r.Start = slices.DeleteFunc(slices.Clone(Start), func(it suggest.Item) bool {
 			return it.Text == "!" || strings.HasSuffix(it.Text, ":") && it.Text != "re:"
 		})
-		if !p.Not {
-			r.Start = append(r.Start, word(All, "every site that other lines open"))
-		}
+		r.Start = append(r.Start, word(All, "every site that other lines open"))
 		r.Base = max(p.Head.To, p.Tail.To) - lead
 	}
 	return r.Complete(text, cursor)

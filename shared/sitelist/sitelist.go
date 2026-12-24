@@ -44,6 +44,7 @@ var (
 	errAction  = errors.New("rules that redirect, remember or depend on other sites go in a policy: here go sites, and drop:, record:, replace: and remove:")
 	errAddress = errors.New("sites are opened by their names: write a name here, not an address or a network number")
 	errApp     = errors.New("this list counts for every app: write only the site")
+	errNoName  = errors.New("write a name behind the *, as in *.example.com")
 	errNever   = errors.New("this matches no site: a name has only letters, digits, dots and hyphens")
 )
 
@@ -102,6 +103,12 @@ func readSite(line string) (Line, error) {
 		return Line{}, errAction
 	}
 	site, path := splitPath(rest)
+	if strings.HasPrefix(site, "!") {
+		return Line{}, errNotFirst
+	}
+	if strings.Contains(site, "*.") && strings.Trim(site, "*.") == "" {
+		return Line{}, errNoName // the parser reads **. as every site
+	}
 	colon := !written.MatchString(rest) && strings.Contains(site, ":")
 	if colon && !portRe.MatchString(site) {
 		return Line{}, errColon // the parser would leave it out
@@ -128,7 +135,7 @@ func readSite(line string) (Line, error) {
 		bad = notName.MatchString(strings.NewReplacer("*", "", "?", "").Replace(p.Value)) || p.Kind == match.Keyword && strings.ContainsAny(p.Value, "*?")
 		fallthrough
 	case match.Regex:
-		if bad || strings.ContainsAny(p.Value, " \t") {
+		if bad || strings.ContainsAny(p.Value, " \t") || p.Kind == match.Regex && strings.ContainsAny(groups.ReplaceAllString(p.Value, ""), "/:") {
 			return Line{}, errNever // above all, nothing would be left out
 		}
 	default:
@@ -157,7 +164,10 @@ func readSite(line string) (Line, error) {
 
 var (
 	// written: a pattern that says itself where a name begins and ends.
-	written  = regexp.MustCompile(`^(re:|/|\|\|)`)
+	written = regexp.MustCompile(`^(re:|/|\|\|)`)
+	// groups are the parts of a regular expression where / and : are not
+	// a character that a name would have to have.
+	groups   = regexp.MustCompile(`\[\^?\]?(\[:\^?\w+:\]|[^\]])*\]|\(\?[a-zA-Z-]*:`)
 	command  = regexp.MustCompile(`(?i)^(drop|session|route|redirect|if|then|else|finally|and|or|not)\s*(\[[^\]]*\]?)?\s*:`)
 	notName  = regexp.MustCompile(`[^a-z0-9._-]`)
 	oneLabel = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?$`)
@@ -318,7 +328,8 @@ func Compile(domains, rules []string) *List {
 func excludes(line string) bool {
 	line = strings.TrimSpace(line)
 	p, _, _ := Cut(line)
-	return p.Not || strings.HasPrefix(strings.TrimSpace(line), "!") || strings.HasPrefix(strings.TrimSpace(p.Where.in(line)), "!")
+	site, _ := splitPath(strings.TrimPrefix(strings.TrimSpace(p.Where.in(line)), "="))
+	return p.Not || strings.HasPrefix(line, "!") || strings.HasPrefix(site, "!")
 }
 
 // Any reports whether the list has any site: something that is not left out.

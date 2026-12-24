@@ -51,7 +51,8 @@ func TestActions(t *testing.T) {
 		"drop": errWord, "block": errWord, "nas": errWord, "drop:block": errWord, "drop[in=upload]": errBrackets,
 		"drop[in=upload:a.test;text:x": errBrackets, "drop[in=upload]a.test;text:x": errBrackets,
 		"a.test;text:x": errNoVerb, "a.test;drop": errNoVerb, "a.test/ads;drop": errNoVerb, "a.test;": errNoVerb, "!a.test/x;blok": errNoVerb,
-		"!drop:a.test": errNotDo, "drop:!a.test": errNotDo, "! record:a.test;text:x": errNotDo, "!drop:*": errNotDo, "drop:\u00a0!b.test;text:x": errNotDo,
+		"drop:https://!b.test": errNotDo, "record:https://! a.test/x;text:y": errNotDo, "https://!b.test": errNotFirst, "!https://!b.test": errNotFirst, "drop:**.": errNoName, "**.": errNoName, "drop:https://**./x": errNoName, "!*.": errNoName,
+		"!re:^bank\\.test$/": errNever, "!re:bank:443": errNever, `drop:re:^a\.test$/ads`: errNever, "!drop:a.test": errNotDo, "drop:!a.test": errNotDo, "! record:a.test;text:x": errNotDo, "!drop:*": errNotDo, "drop:\u00a0!b.test;text:x": errNotDo,
 		"replace:a.test": errNoText, "remove:a.test": errNoText, "drop:a.test;text:": errNoText, "replace:a.test;text:;to:y": errNoText, "replace:*": errNoText,
 		"replace:a.test;text:x": errTo, "replace:a.test;text:x;to:": errTo, "replace:a.test;to:y;text:x": errPartTo, "replace:a.test;to:y": errPartTo,
 		"drop:a.test;": errPart, "drop:a.test;text": errPart, "drop:a.test;secret": errPart, "drop:a.test;in:upload;text:x": errPart, "drop:a.test;drop": errPart, "remove:a.test;to:x;text:y": errPart, "drop:a.test;text#x": errPart,
@@ -82,7 +83,7 @@ func TestActions(t *testing.T) {
 	for line, want := range map[string]string{"drop:a.test;text:x;in:upload": partText, "record:a.test;text:x;drop:y": partText, "drop:a.test;text: # x": hashText,
 		"remove:a.test;text:x;to:y": partText, "replace:a.test;text:x;to:y": "", "replace:a.test;text:x;to:#y": "", "replace:a.test;text:x;to:y;to:z": partText, "replace:a.test;text:x;regex=true;to:y": partText,
 		"drop:a.test:8443;text:x": noPort, "=https://a.test": "", "!=https://a.test/x": onlyPath, "=http://a.test:443": noPort, "a.test:*": noPort, "drop:a.test:443;text:x;in=upload": noPort + "; " + partText, "a.test:443": noPort,
-		"=nas": "", "record:=nas/x": "", "drop:*/x": "", "drop:*": "", "drop:\u00a0*": "", "drop:https://*/x": "", "drop:**;text:x": "", "drop:*;text:x #y": hashText, "drop:**.com": Wide,
+		"=nas": "", "record:=nas/x": "", "drop:*/x": "", "drop:*": "", "drop:* /ads": "", "record:*\t/;text:x": "", "replace:**\u00a0/;text:a;to:b": "", "drop:https:// */x": "", `re:^(?:[^/:]+\.)?a\.test$`: "", `re:^[[:alpha:]]+\.a\.test$`: "", "drop:\u00a0*": "", "drop:https://*/x": "", "drop:**;text:x": "", "drop:*;text:x #y": hashText, "drop:**.com": Wide,
 		"a.test/x": onlyPath, "!a.test/x": onlyPath, "https://a.test/": "", "drop:a.test": wholeSite, "record:a.test": "", "drop:a.test/x": "", "drop[app=name:x]:a.test": oneApp, "drop[app=name:x]:*": "", "*": Wide,
 		"drop:a.test;text:x #y": hashText} {
 		if l, err := Read(line); err != nil || l.Warning != want {
@@ -106,6 +107,16 @@ func TestActionsOfAList(t *testing.T) {
 	}
 	if l := Compile(nil, lines[1:3]); l.Any() || l.Covers("a.test") {
 		t.Error("* behind a command opened a site")
+	}
+	for _, line := range []string{"drop:* /ads", "record:*\t/;text:x", "drop:https:// *", "drop:**\u00a0/x", "record[in=upload]:* /x;text:y", "drop:*"} {
+		if l := Compile(nil, []string{line}); l.Any() || len(l.Actions) != 1 {
+			t.Errorf("%q opened a site", line)
+		}
+	}
+	for _, line := range []string{"drop:https://!b.test;blok", "https://!b.test;x", "https://!b..test", "https://!re:(", "drop:=!b.test", "drop:https://!b.test"} {
+		if Compile(nil, []string{"*", line}).Any() {
+			t.Errorf("%q: the exclusion was lost", line)
+		}
 	}
 	var rules []*content.Rule
 	for _, a := range l.Actions {
@@ -137,8 +148,11 @@ func TestComplete(t *testing.T) {
 		"":                        "drop: record: replace: remove: **. = ~ re: ! seen.test",
 		"drop:":                   "**. = ~ re: * seen.test",
 		"drop[in=upload]:":        "**. = ~ re: * seen.test",
-		"!drop:":                  "**. = ~ re: seen.test",
+		"!drop:":                  "-",
 		"re":                      "record: replace: remove: re:",
+		"drop:!":                  "-",
+		"=na":                     "nas",
+		"na":                      "",
 		"dr":                      "drop:",
 		"se":                      "seen.test",
 		"drop:se":                 "seen.test",
@@ -164,7 +178,7 @@ func TestComplete(t *testing.T) {
 		"drop[app=c[depth=1;":     "-",
 		"drop[in=upload]:a.test;": "text:",
 	} {
-		c := Complete("x.test\n"+line, len("x.test\n"+line), []string{"seen.test"}, true)
+		c := Complete("x.test\n"+line, len("x.test\n"+line), []string{"seen.test", "nas"}, true)
 		got := "-"
 		if c != nil {
 			got = ""

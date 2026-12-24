@@ -183,7 +183,7 @@ func Cut(line string) (p Parts, ok bool, err error) {
 	end := stop(line, at, all.To)
 	p.Where = trim(line, at, end)
 	if p.Verb != "" {
-		site, _ := splitPath(strings.TrimSpace(p.Where.in(line)))
+		site, _ := splitPath(p.Where.in(line))
 		p.Global = site == All || site == "**"
 	}
 	for end < all.To && line[end] == ';' {
@@ -340,6 +340,7 @@ func cleanPath(path string) (string, error) {
 
 // splitPath cuts the path off a site. A regular expression has none.
 func splitPath(s string) (site, path string) {
+	s = strings.TrimSpace(s) // also spaces that only look like one
 	if strings.HasPrefix(s, "re:") || strings.HasPrefix(s, "/") || strings.HasPrefix(s, "||") {
 		return s, ""
 	}
@@ -350,12 +351,12 @@ func splitPath(s string) (site, path string) {
 	lo := strings.ToLower(s)
 	for _, p := range []string{"https://", "http://"} {
 		if strings.HasPrefix(lo, p) {
-			s = s[len(p):]
+			s = strings.TrimSpace(s[len(p):])
 			break
 		}
 	}
 	if i := strings.IndexAny(s, "/?#"); i >= 0 {
-		return exact + s[:i], s[i:]
+		return exact + strings.TrimSpace(s[:i]), s[i:]
 	}
 	return exact + s, ""
 }
@@ -367,13 +368,16 @@ func (t cutLine) read() (Line, error) {
 	if site == "" || site[0] == '/' && !strings.HasSuffix(site, "/") {
 		return Line{}, errNoSite
 	}
+	if t.Verb != "" && site[0] == '!' {
+		return Line{}, errNotDo
+	}
 	var l Line
 	if !t.Global {
 		var err error
 		if l, err = readSite(site); err != nil {
 			return Line{}, err
 		}
-		if l.Blank {
+		if l.Blank || l.Pattern.Raw == "**" { // that would be Global
 			return Line{}, errNoSite
 		}
 	}
@@ -384,7 +388,7 @@ func (t cutLine) read() (Line, error) {
 		return Line{}, err
 	case t.Verb == "":
 		return Line{}, errNoVerb
-	case t.Not || where[0] == '!':
+	case t.Not:
 		return Line{}, errNotDo
 	case len(t.Other) > 0 && t.Verb == replace:
 		return Line{}, errPartTo
