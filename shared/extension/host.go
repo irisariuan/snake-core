@@ -168,8 +168,16 @@ func (h *Host) State(name string) State {
 
 // Connection asks function connection of an extension about a connection.
 func (h *Host) Connection(name string, c Connection) (Verdict, error) {
+	return h.connection(name, c, true)
+}
+
+// Look is Connection for one that is not there, to say what would become of
+// it: it leaves nothing in the log and does not count as a failure.
+func (h *Host) Look(name string, c Connection) (Verdict, error) { return h.connection(name, c, false) }
+
+func (h *Host) connection(name string, c Connection, counts bool) (Verdict, error) {
 	var v Verdict
-	err := h.ask(name, connectionQuestion(c), func(r reply) (e *Error) {
+	err := h.ask(name, connectionQuestion(c), counts, func(r reply) (e *Error) {
 		v, e = readVerdict(r)
 		return e
 	})
@@ -189,7 +197,7 @@ func (h *Host) Answer(name string, m Message) (Change, error) { return h.message
 func (h *Host) message(name, function string, m Message) (Change, error) {
 	m = h.fit(m)
 	var c Change
-	err := h.ask(name, messageQuestion(function, m), func(r reply) (e *Error) {
+	err := h.ask(name, messageQuestion(function, m), true, func(r reply) (e *Error) {
 		c, e = readChange(function, m, r)
 		return e
 	})
@@ -268,8 +276,9 @@ func (h *Host) TryMessage(code, function string, m Message) Trial {
 	return t
 }
 
-// ask asks an extension of the settings and keeps count of its failures.
-func (h *Host) ask(name string, q question, read func(reply) *Error) error {
+// ask asks an extension of the settings and keeps count of its failures, if it
+// counts.
+func (h *Host) ask(name string, q question, counts bool, read func(reply) *Error) error {
 	h.mu.Lock()
 	k := h.have[match.ExtensionKey(name)]
 	if err := h.asks(k, q.Function); err != nil {
@@ -295,7 +304,7 @@ func (h *Host) ask(name string, q question, read func(reply) *Error) error {
 		h.mu.Unlock()
 		return missing().Err // taken away meanwhile
 	}
-	tell := h.count(k, &k.of[kindOf(q.Function)], r, err)
+	tell := counts && h.count(k, &k.of[kindOf(q.Function)], r, err)
 	h.mu.Unlock()
 	if tell && h.paused != nil {
 		h.paused(name, err)

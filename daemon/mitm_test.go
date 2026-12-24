@@ -5,13 +5,16 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/irisariuan/snake-core/config"
 	"github.com/irisariuan/snake-core/shared/inspect"
@@ -127,7 +130,7 @@ func TestMITMCalls(t *testing.T) {
 	if code, b := call("PUT", "/v1/mitm/live", `{"content":true}`); code != http.StatusOK || !strings.Contains(b, `"content":true`) || !d.mitm.Hub.Watching() {
 		t.Fatalf("%d %s", code, b)
 	}
-	for _, c := range [][2]string{{"GET", ""}, {"PUT", ""}, {"DELETE", ""}, {"GET", "/1"}} {
+	for _, c := range [][2]string{{"GET", ""}, {"PUT", ""}, {"DELETE", ""}, {"GET", "/1"}, {"GET", "/1/messages/1"}} {
 		if code, b := callAt(t, http.DefaultClient, c[0], far.URL+"/v1/mitm/live"+c[1], "{}"); code != http.StatusForbidden {
 			t.Fatalf("%v: %d %s", c, code, b)
 		}
@@ -144,6 +147,88 @@ func TestMITMCalls(t *testing.T) {
 		!strings.Contains(b, `"parsed":{"query":[{"name":"b","value":"1"}],"resp_headers":[{"name":"X-A","value":"1"}]}`) {
 		t.Fatalf("%d %s", code, b)
 	}
+	// Of the messages of a WebSocket it gives the start, and each one whole.
+	long := `{"a":"` + strings.Repeat("x", 300) + `"}`
+	ws := inspect.Event{ID: 5, Host: "site.test", WebSocket: true, Messages: []inspect.Message{{N: 3, Kind: "text", Text: long, Sent: true}, {N: 4, Kind: "binary", Data: []byte{1, 2}, Size: 2}}}
+	d.mitm.Hub.Remote(ws)
+	live := d.mitm.Hub.After(0).Events
+	id = fmt.Sprint(live[len(live)-1].ID)
+	if code, b := call("GET", "/v1/mitm/live/"+id+"?parsed=1", ""); code != http.StatusOK || !strings.Contains(b, `{"n":3,`) || strings.Contains(b, long[6:290]) || strings.Contains(b, `"data"`) {
+		t.Fatalf("%d %s", code, b)
+	}
+	if code, b := call("GET", "/v1/mitm/live/"+id+"/messages/3", ""); code != http.StatusOK || !strings.Contains(b, long[6:290]) || !strings.Contains(b, `"format":"JSON"`) || !strings.Contains(b, `"sent":true`) {
+		t.Fatalf("%d %s", code, b)
+	}
+	if code, b := call("GET", "/v1/mitm/live/"+id+"/messages/4", ""); code != http.StatusOK || !strings.Contains(b, `00000000  01 02`) {
+		t.Fatalf("%d %s", code, b)
+	}
+	if code, b := call("GET", "/v1/mitm/live/"+id+"/messages/5", ""); code != http.StatusNotFound {
+		t.Fatalf("%d %s", code, b)
+	}
+	// A large body goes to a file that only this user can read, and is gone
+	// with the contents.
+	d.mitm.Hub.KeepUpTo(config.KeepAll)
+	x = inspect.Begin(inspect.Options{Hub: &d.mitm.Hub, Host: "site.test"})
+	req, _ = http.NewRequest("GET", "https://site.test/video", nil)
+	x.Request(req, "site.test")
+	video := bytes.Repeat([]byte("\x00snake"), 300_000)
+	resp := &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"video/mp4"}}, Body: io.NopCloser(bytes.NewReader(video)), ContentLength: int64(len(video))}
+	x.Response(resp, "site.test")
+	io.Copy(io.Discard, resp.Body)
+	resp.Body.Close()
+	in, name := bodiesIn(d.path)
+	files := func() []string {
+		d.mitm.Hub.Flush(5 * time.Second)
+		all, _ := filepath.Glob(filepath.Join(in, name+"*", "*"))
+		return all
+	}
+	if all := files(); len(all) != 1 {
+		t.Fatalf("%v", all)
+	} else if i, err := os.Stat(all[0]); err != nil || runtime.GOOS != "windows" && i.Mode().Perm() != 0o600 || i.Size() != int64(len(video)) {
+		t.Fatalf("%v %v", i, err)
+	}
+	last := d.mitm.Hub.After(0).Events
+	path := fmt.Sprintf("/v1/mitm/live/%d", last[len(last)-1].ID)
+	if code, b := call("GET", path+"?parsed=1", ""); code != http.StatusOK || !strings.Contains(b, fmt.Sprintf(`"resp_whole":{"size":%d}`, len(video))) || !strings.Contains(b, `"resp_body":{"kind":"left_out"}`) {
+		t.Fatalf("%d %.300s", code, b)
+	}
+	var got []byte
+	for from := int64(0); ; {
+		code, b := call("GET", fmt.Sprintf("%s/body?of=answer&from=%d", path, from), "")
+		var p LiveBody
+		if err := json.Unmarshal([]byte(b), &p); code != http.StatusOK || err != nil || p.Size != int64(len(video)) {
+			t.Fatalf("%d %.300s", code, b)
+		}
+		got = append(got, p.Data...)
+		if from = p.Next; from == 0 {
+			break
+		}
+	}
+	if !bytes.Equal(got, video) {
+		t.Fatalf("%d bytes", len(got))
+	}
+	if code, _ := call("GET", path+"/body?of=request", ""); code != http.StatusNotFound {
+		t.Fatal(code)
+	}
+	if code, _ := callAt(t, http.DefaultClient, "GET", far.URL+path+"/body?of=answer", ""); code != http.StatusForbidden {
+		t.Fatal(code)
+	}
+	if call("DELETE", "/v1/mitm/live", ""); len(files()) != 0 {
+		t.Fatal("cleared, and the file is there")
+	}
+	os.MkdirAll(filepath.Join(in, name+"9"), 0o700)
+	mine := filepath.Join(filepath.Dir(d.path), "live-notes")
+	os.MkdirAll(mine, 0o700)
+	if clearBodies(d.path); len(files()) != 0 {
+		t.Fatal("left by a crash")
+	}
+	if left, _ := filepath.Glob(filepath.Join(in, name+"*")); len(left) != 0 {
+		t.Fatal(left)
+	}
+	if _, err := os.Stat(mine); err != nil {
+		t.Fatal(err)
+	}
+	d.mitm.Hub.KeepUpTo(0)
 	if code, b := call("GET", "/v1/mitm/live/99", ""); code != http.StatusNotFound {
 		t.Fatalf("%d %s", code, b)
 	}

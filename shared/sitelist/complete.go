@@ -42,7 +42,7 @@ var (
 	toItems    = []suggest.Item{word("to:", "the text to put there instead")}
 	optItems   = []suggest.Item{
 		word("in=", "which way: upload or download"),
-		word("part=", "where to look: url, headers or body"),
+		word("part=", "where to look: url, headers, body or message"),
 		word("regex=", "the text is a regular expression"),
 		word("method=", "only for this kind of request"),
 		word("status=", "only for answers such as 404 or 4xx"),
@@ -82,20 +82,23 @@ var (
 		},
 		"delay": {{Text: "500ms", Kind: "value"}, {Text: "2s", Kind: "value"}, {Text: "10s", Kind: "value"}},
 		"vars":  {{Text: "true", Kind: "value"}},
+		"part":  partItems[:3],
 		"as": {
 			{Text: asBase64, Detail: "for pictures and other files", Kind: "value"},
 		},
+	}
+	partItems = []suggest.Item{
+		{Text: content.URL, Detail: "the address of the request", Kind: "value"},
+		{Text: content.Headers, Detail: "the headers, as name: value", Kind: "value"},
+		{Text: content.Body, Detail: "the contents, if they are text", Kind: "value"},
+		{Text: content.InMessage, Detail: "the messages of a WebSocket, if they are text", Kind: "value"},
 	}
 	optValues = map[string][]suggest.Item{
 		"in": {
 			{Text: content.Upload, Detail: "what the device sends", Kind: "value"},
 			{Text: content.Download, Detail: "what the site answers", Kind: "value"},
 		},
-		"part": {
-			{Text: content.URL, Detail: "the address of the request", Kind: "value"},
-			{Text: content.Headers, Detail: "the headers, as name: value", Kind: "value"},
-			{Text: content.Body, Detail: "the contents, if they are text", Kind: "value"},
-		},
+		"part":  partItems,
 		"regex": {{Text: "true", Kind: "value"}},
 		"status": {
 			{Text: "4xx", Detail: "what was wrong with the request", Kind: "value"}, {Text: "5xx", Detail: "what went wrong at the site", Kind: "value"},
@@ -143,6 +146,9 @@ func Complete(text string, cursor int, names []string, apps bool) *suggest.Compl
 			values, more := optValues[o.Name], fakeValues[o.Name]
 			if values == nil || p.Verb == fake && more != nil {
 				values = more
+			}
+			if p.Verb == appendTo && o.Name == "part" {
+				values = partItems[2:]
 			}
 			if !slices.Contains(optionsOf(p.Verb), o.Name) {
 				values = nil

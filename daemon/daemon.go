@@ -4,7 +4,6 @@
 package daemon
 
 import (
-	"cmp"
 	"context"
 	"crypto/rand"
 	"errors"
@@ -176,6 +175,7 @@ func StartLog(path string, sys platform.System, log *Log) (*Daemon, error) {
 	d := &Daemon{path: path, sys: sys, log: log, logf: logf, eng: engine.New(sys), tunnels: map[string]running{}, errs: map[string]string{},
 		home: HomeStatus{State: HomeOff, Policies: []router.Policy{}}, homeKick: make(chan struct{}, 1), healthKick: make(chan struct{}, 1), cfgID: rand.Text(),
 		asn: asnLists{dir: asnDir(path), kick: make(chan struct{}, 1)}}
+	clearBodies(path)
 	d.mitm = newMITM(path)
 	d.eng.SetMITM(d.mitm)
 	d.ext = newExtensions(path, logf)
@@ -250,6 +250,9 @@ func (d *Daemon) Close() {
 	d.sys.Close()
 	d.cap.Close()
 	d.ext.close()
+	d.mitm.Hub.Stop()
+	d.mitm.Hub.Flush(2 * time.Second)
+	clearBodies(d.path)
 	if d.sessions != nil {
 		d.sessions.close()
 	}
@@ -523,7 +526,7 @@ func (d *Daemon) swapConfig(cfg *config.Config) []string {
 	// the traffic whenever the device is not at home.
 	ids := used(cfg)
 	d.setMITM(cfg)
-	d.ext.follow(func() *config.Config { return cmp.Or(d.Config(), cfg) }) // none yet at the start
+	d.ext.apply(cfg, d.Config)
 	d.mu.Lock()
 	dec := d.decideLocked(cfg) // first: when it panics the old one goes on
 	old := d.tunnels
@@ -853,12 +856,14 @@ type TunnelStatus struct {
 // PolicyWay.Problem, "mitm_rules" config.MITM.SiteRules and the mode
 // "intercept" of POST /v1/rules/check, "mitm_activity" engine.Record.Conn and
 // quiet=1 of /v1/mitm/live, "policy_mitm" config.Policy.MITM,
+// "keep_bodies" config.MITM.KeepBodies and /v1/mitm/live/{id}/body,
 // "mitm_move" POST /v1/mitm/move, "mitm_ech" config.MITM.ECHAsSent,
 // "open_ech" config.MITM.OpenECH, "fake" the fake: lines and
 // POST /v1/mitm/fake, "mitm_edit" the lines of sitelist/edit.go,
+// "mitm_messages" part=message and GET /v1/mitm/live/{id}/messages/{n},
 // "extensions" config.Config.Extensions and the calls under
 // /v1/extensions.
-var features = []string{"country", "selection", "dns_protocol", "own_dns", "sniff_sni", "drop_mode", "webrtc", "mitm", "all_private", "missing", "follow_router", "follow_own", "path", "problems", "mitm_rules", "mitm_activity", "policy_mitm", "mitm_move", "mitm_ech", "open_ech", "fake", "mitm_edit", "extensions"}
+var features = []string{"country", "selection", "dns_protocol", "own_dns", "sniff_sni", "drop_mode", "webrtc", "mitm", "all_private", "missing", "follow_router", "follow_own", "path", "problems", "mitm_rules", "mitm_activity", "policy_mitm", "mitm_move", "mitm_ech", "open_ech", "fake", "mitm_edit", "keep_bodies", "mitm_messages", "extensions"}
 
 // Status is the daemon's state.
 type Status struct {
@@ -1028,13 +1033,19 @@ func (d *Daemon) Records() []engine.Record {
 // Test says where a connection would go, without making one: at the
 // place the device is now.
 func (d *Daemon) Test(app config.App, name string, dst netip.Addr) (decide.Verdict, error) {
+	return d.testAsking(app, name, dst, d.ext.ask())
+}
+
+// testAsking is Test, which asks ask about extensions; nil: all of them count
+// as failed.
+func (d *Daemon) testAsking(app config.App, name string, dst netip.Addr, ask engine.AskExtension) (decide.Verdict, error) {
 	if name == "" && !dst.IsValid() && !app.Known() {
 		return decide.Verdict{}, fmt.Errorf("give a name, an address or an app")
 	}
 	d.mu.Lock()
 	cfg := d.cfg
 	d.mu.Unlock()
-	return testFlow(cfg, d.asn.prefixes, d.eng.At(), d.eng.Sessions(), app, name, dst, d.eng.Near(dst), d.eng.ReverseNames(dst), d.ext.ask()), nil
+	return testFlow(cfg, d.asn.prefixes, d.eng.At(), d.eng.Sessions(), app, name, dst, d.eng.Near(dst), d.eng.ReverseNames(dst), ask), nil
 }
 
 func testFlow(cfg *config.Config, asn decide.ASNPrefixes, at string, s *decide.Sessions, app config.App, name string, dst netip.Addr, near bool, reverse []string, ask engine.AskExtension) decide.Verdict {

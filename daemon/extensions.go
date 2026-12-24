@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"bufio"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -81,7 +83,8 @@ type extensions struct {
 
 	order   sync.Mutex // so that the newest settings come last (follow)
 	mu      sync.Mutex
-	all     []config.Extension
+	all     []config.Extension     // as saved, for the apps
+	applied []config.Extension     // those of the policies that are in force
 	allowed map[string]allowedCode // by match.ExtensionKey
 	bad     error                  // the file cannot be read: nothing runs
 }
@@ -109,10 +112,9 @@ func newExtensions(path string, logf func(string, ...any)) *extensions {
 	} else {
 		on = worker.New(self, false, workerLog(logf))
 	}
-	x.host = extension.NewHost(on, limits, func(name string, problem error) {
-		// Not what the problem says: that can be the script's own words.
-		logf("the extension %q failed several times in a row (%s) and rests for a minute", name, extension.KindOf(problem))
-	})
+	// That one rests is in the status and not in the log, which a computer that
+	// manages this one can read.
+	x.host = extension.NewHost(on, limits, nil)
 	return x
 }
 
@@ -133,8 +135,27 @@ type writerFunc func([]byte)
 
 func (f writerFunc) Write(b []byte) (int, error) { f(b); return len(b), nil }
 
+// lastAllowed is what was read last: while nothing is routed the status, which
+// apps ask for often, reads it each time. Nobody changes the map; the file is
+// always replaced by a new one.
+var lastAllowed struct {
+	sync.Mutex
+	path string
+	info os.FileInfo
+	of   map[string]allowedCode
+}
+
 func (x *extensions) load() error {
 	x.allowed = map[string]allowedCode{}
+	st, err := os.Stat(x.path)
+	if err == nil {
+		lastAllowed.Lock()
+		defer lastAllowed.Unlock()
+		if l := &lastAllowed; l.of != nil && l.path == x.path && os.SameFile(l.info, st) && l.info.Size() == st.Size() && l.info.ModTime().Equal(st.ModTime()) {
+			x.allowed = l.of
+			return nil
+		}
+	}
 	b, err := os.ReadFile(x.path)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
@@ -148,6 +169,9 @@ func (x *extensions) load() error {
 	}
 	for _, a := range all {
 		x.allowed[match.ExtensionKey(a.Name)] = a
+	}
+	if st != nil {
+		lastAllowed.path, lastAllowed.info, lastAllowed.of = x.path, st, x.allowed
 	}
 	return nil
 }
@@ -194,6 +218,29 @@ func (x *extensions) follow(newest func() *config.Config) {
 	x.set(newest())
 }
 
+// apply is follow when the policies of cfg come into force. Until then those
+// before go on with the extensions they had, also with one that is gone from
+// the settings.
+func (x *extensions) apply(cfg *config.Config, newest func() *config.Config) {
+	if x == nil {
+		return
+	}
+	x.order.Lock()
+	defer x.order.Unlock()
+	x.mu.Lock()
+	x.applied = cfg.Extensions
+	x.mu.Unlock()
+	x.set(cmp.Or(newest(), cfg)) // there is none yet at the start
+}
+
+// reread reads which may run again, as others may have changed that.
+func (x *extensions) reread() {
+	x.mu.Lock()
+	x.bad = x.load()
+	x.give()
+	x.mu.Unlock()
+}
+
 // set has the extensions of cfg run, those that may.
 func (x *extensions) set(cfg *config.Config) {
 	x.mu.Lock()
@@ -208,7 +255,7 @@ func (x *extensions) set(cfg *config.Config) {
 // give tells the host. x.mu is held.
 func (x *extensions) give() {
 	list := make([]extension.Source, 0, len(x.all))
-	for _, e := range x.all {
+	for _, e := range slices.Concat(x.all, x.applied) { // the first of a name counts
 		list = append(list, extension.Source{Name: e.Name, Code: e.Code, Allowed: x.mayRun(e)})
 	}
 	x.host.Set(list)
@@ -220,12 +267,25 @@ func (x *extensions) close() {
 	}
 }
 
-// ask is who answers for them.
+// ask is who says how they would answer.
 func (x *extensions) ask() engine.AskExtension {
 	if x == nil {
 		return nil
 	}
-	return x.host.Connection
+	return func(name string, c extension.Connection) (extension.Verdict, error) {
+		if x.mayAsk(name) {
+			x.warm()
+		}
+		return x.host.Look(name, c)
+	}
+}
+
+func (x *extensions) mayAsk(name string) bool {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	return slices.ContainsFunc(x.all, func(e config.Extension) bool {
+		return match.ExtensionKey(e.Name) == match.ExtensionKey(name) && x.mayRun(e)
+	})
 }
 
 var (
@@ -256,7 +316,7 @@ func (x *extensions) allow(name string, code *string) error {
 		for _, e := range x.all {
 			k := match.ExtensionKey(e.Name)
 			if a, ok := x.allowed[k]; ok {
-				next[k] = a // of one that is gone nothing stays
+				next[k] = a // of one that is gone nothing stays (below)
 			}
 			if k != key {
 				continue
@@ -273,6 +333,16 @@ func (x *extensions) allow(name string, code *string) error {
 		if !found {
 			return errNoExtension
 		}
+		for _, e := range x.applied {
+			k := match.ExtensionKey(e.Name)
+			if a, ok := x.allowed[k]; ok && k != key && !slices.ContainsFunc(x.all, func(o config.Extension) bool { return match.ExtensionKey(o.Name) == k }) {
+				next[k] = a // it still runs for the policies in force
+			}
+		}
+		if code == nil { // it ends also if that cannot be written down
+			x.allowed = next
+			x.give()
+		}
 		if err := x.save(next); err != nil {
 			return fmt.Errorf("could not save which extensions may run: %w", err)
 		}
@@ -280,7 +350,7 @@ func (x *extensions) allow(name string, code *string) error {
 		x.give()
 		return nil
 	}()
-	if err == nil && x.changed != nil {
+	if x.changed != nil {
 		x.changed()
 	}
 	return err
@@ -346,6 +416,19 @@ func (o *Offline) withExtensions(f func(*extensions)) {
 	x.file = &o.extMu
 	x.set(o.Config())
 	f(x)
+}
+
+// warm waits until the process of the extensions is there: it is new for each
+// call here, and a slow machine takes longer to start it than a question may.
+func (x *extensions) warm() {
+	if x.file == nil {
+		return // the process of a Daemon
+	}
+	for range 5 {
+		if t := x.host.Check(""); t.Err == nil || t.Err.Kind != extension.Busy {
+			return
+		}
+	}
 }
 
 // keepExtensions puts back the extensions that settings sent as body lack
@@ -442,6 +525,7 @@ func extensionRoutes(mux *http.ServeMux, d api) {
 	route("POST /v1/extensions/check", func(w http.ResponseWriter, r *http.Request, x *extensions) {
 		var q struct{ Code string }
 		if read(w, r, &q) {
+			x.warm()
 			t := x.host.Check(q.Code)
 			writeJSON(w, trialOf(t, func(o *Trial) { o.Info = &t.Info }))
 		}
@@ -457,6 +541,7 @@ func extensionRoutes(mux *http.ServeMux, d api) {
 		if !read(w, r, &q) {
 			return
 		}
+		x.warm()
 		switch {
 		case q.Connection != nil:
 			q.Connection.At(time.Now())

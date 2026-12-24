@@ -28,13 +28,13 @@ import (
 // other lines open, and opens none itself.
 //
 // Without a text, drop: and record: are for every request. With one they are
-// for those that have it in the address, the headers or the body, both ways;
-// replace: and remove: are for the body of what the site sends. The options
-// say otherwise: in= (upload, download), part= (url, headers, body),
-// regex=true and app=. A value with a space or a colon in it goes in "", see
-// Unquote. Texts are matched without regard to case, or with regex=true as
-// regular expressions; the replacement then has $1 for a group, \$ for a $,
-// and also \s for a space.
+// for those that have it in the address, the headers, the body or a message of
+// a WebSocket, both ways; replace: and remove: are for the body of what the
+// site sends. The options say otherwise: in= (upload, download), part= (url,
+// headers, body, message), regex=true and app=. A value with a space or a colon
+// in it goes in "", see Unquote. Texts are matched without regard to case, or
+// with regex=true as regular expressions; the replacement then has $1 for a
+// group, \$ for a $, and also \s for a space.
 
 // Action is what a line does with the traffic.
 type Action struct {
@@ -66,23 +66,25 @@ const (
 const textExample = "drop:example.com;text:secret"
 
 var (
-	errBrackets = errors.New("write options as in drop[in=upload;part=body]:example.com;text:secret")
-	errNotDo    = errors.New("a site behind ! is never opened, so nothing can be done with its traffic")
-	errNotFirst = errors.New("write ! in front of the line, as in !example.com")
-	errNoSite   = errors.New("write a site, as in drop:example.com, or * for every site that is opened")
-	errNoText   = errors.New("write the text to look for, as in " + textExample)
-	errTo       = errors.New("say what to put in its place, as in replace:example.com;text:old;to:new, or use remove:")
-	errPart     = errors.New("behind the site goes ;text: with the text to look for, as in " + textExample)
-	errPartTo   = errors.New("behind the site goes ;text: and then ;to:, as in replace:example.com;text:old;to:new")
-	errNoVerb   = errors.New("say in front what to do, as in " + textExample)
-	errColon    = errors.New("a site stands alone, or behind drop:, record:, replace:, remove:, append:, header:, slow: or fake:, as in drop:example.com")
-	errWord     = errors.New("this is not a whole site name: write one such as block.example, or =block for a device with that name")
-	errPath     = errors.New("a path starts with /, has no spaces, and * only at its end")
-	errQuery    = errors.New("a path ends before ? and #: to look for what is behind them, write drop[part=url]:example.com;text:id=1")
-	errEmpty    = errors.New("the regular expression matches the empty text")
-	errURLDown  = errors.New("part=url goes with in=upload: an answer has no address")
-	errTooLong  = errors.New("the replacement is longer than 64 KB")
-	errWholeOpt = errors.New("in=, part= and regex= need a text to look for, as in drop[in=upload]:example.com;text:secret")
+	errBrackets      = errors.New("write options as in drop[in=upload;part=body]:example.com;text:secret")
+	errNotDo         = errors.New("a site behind ! is never opened, so nothing can be done with its traffic")
+	errNotFirst      = errors.New("write ! in front of the line, as in !example.com")
+	errNoSite        = errors.New("write a site, as in drop:example.com, or * for every site that is opened")
+	errNoText        = errors.New("write the text to look for, as in " + textExample)
+	errTo            = errors.New("say what to put in its place, as in replace:example.com;text:old;to:new, or use remove:")
+	errPart          = errors.New("behind the site goes ;text: with the text to look for, as in " + textExample)
+	errPartTo        = errors.New("behind the site goes ;text: and then ;to:, as in replace:example.com;text:old;to:new")
+	errNoVerb        = errors.New("say in front what to do, as in " + textExample)
+	errColon         = errors.New("a site stands alone, or behind drop:, record:, replace:, remove:, append:, header:, slow: or fake:, as in drop:example.com")
+	errWord          = errors.New("this is not a whole site name: write one such as block.example, or =block for a device with that name")
+	errPath          = errors.New("a path starts with /, has no spaces, and * only at its end")
+	errQuery         = errors.New("a path ends before ? and #: to look for what is behind them, write drop[part=url]:example.com;text:id=1")
+	errEmpty         = errors.New("the regular expression matches the empty text")
+	errURLDown       = errors.New("part=url goes with in=upload: an answer has no address")
+	errTooLong       = errors.New("the replacement is longer than 64 KB")
+	errFakeMessage   = errors.New("fake: answers a request, not a message of a WebSocket: part must be url, headers or body")
+	errMessageStatus = errors.New("part=message is for WebSockets, whose status is always 101: leave status= out")
+	errWholeOpt      = errors.New("in=, part= and regex= need a text to look for, as in drop[in=upload]:example.com;text:secret")
 )
 
 const (
@@ -348,8 +350,8 @@ func (t cutLine) options() (o options, err error) {
 				return o, fmt.Errorf("in must be upload or download, not %q", v)
 			}
 		case "part":
-			if o.part = strings.ToLower(v); o.part != content.URL && o.part != content.Headers && o.part != content.Body {
-				return o, fmt.Errorf("part must be url, headers or body, not %q", v)
+			if o.part = strings.ToLower(v); o.part != content.URL && o.part != content.Headers && o.part != content.Body && o.part != content.InMessage {
+				return o, fmt.Errorf("part must be url, headers, body or message, not %q", v)
 			}
 		case "regex":
 			switch strings.ToLower(v) {
@@ -501,7 +503,16 @@ func (t cutLine) read() (Line, error) {
 			return Line{}, err
 		}
 	}
-	if len(o.statuses) > 0 && (o.in == content.Upload || o.part == content.URL) {
+	// A message is no part of the answer: status= says what it comes after.
+	socket := len(o.statuses) == 0 || slices.ContainsFunc(o.statuses, func(s content.Range) bool { return s.From <= 101 && 101 <= s.To })
+	if o.part == content.InMessage {
+		switch {
+		case t.Verb == fake:
+			return Line{}, errFakeMessage
+		case !socket:
+			return Line{}, errMessageStatus
+		}
+	} else if len(o.statuses) > 0 && (o.in == content.Upload || o.part == content.URL) {
 		return Line{}, errStatusUp
 	}
 	if edits(t.Verb) || t.By == fieldKey {
@@ -533,6 +544,7 @@ func (t cutLine) read() (Line, error) {
 		r.Action, whole = content.Replace, false
 	}
 	in, part := o.in, o.part
+	answers := false // only in because of status=
 	switch {
 	case !whole && r.Pattern == "":
 		return Line{}, errNoText
@@ -555,8 +567,8 @@ func (t cutLine) read() (Line, error) {
 			r.Pattern, r.Regex, in, part = "", false, content.Download, content.Whole
 			r.Where = part
 		}
-	} else if len(o.statuses) > 0 {
-		in = content.Download
+	} else if len(o.statuses) > 0 && part != content.InMessage {
+		answers, in = in == "", content.Download
 	}
 	if r.Action == content.Replace {
 		r.Replace = with
@@ -583,11 +595,11 @@ func (t cutLine) read() (Line, error) {
 	a := &Action{Global: t.Global, Apps: o.apps}
 	l.Action = a
 	for _, d := range []string{content.Upload, content.Download} {
-		for _, w := range []string{content.URL, content.Headers, content.Body, content.Whole} {
-			if w == content.Whole && part != w {
+		for _, w := range []string{content.URL, content.Headers, content.Body, content.InMessage, content.Whole} {
+			if w == content.Whole && part != w || w == content.InMessage && (t.Verb == fake || !socket) {
 				continue
 			}
-			if in != "" && in != d || part != "" && part != w || w == content.URL && d == content.Download {
+			if in != "" && in != d && !(answers && w == content.InMessage) || part != "" && part != w || w == content.URL && d == content.Download {
 				continue
 			}
 			c := *c

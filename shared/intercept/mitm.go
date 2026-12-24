@@ -26,6 +26,7 @@ package intercept
 
 import (
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
@@ -106,6 +107,14 @@ type Proxy struct {
 	// those on the policy's own list. Only for a program whose rules and lists
 	// come from the same person at the same place.
 	LeadAll bool
+	// ManyPrograms: an App stands for a whole device. With
+	// config.MITM.BlockRefused a site that fails, or asks for a client
+	// certificate, is then left alone only for connections to the same
+	// address that offer the same protocols (ALPN), and QUIC to it stays
+	// refused: one program can make a site fail for itself, with a protocol
+	// that it does not speak or an address that is not the site's, and must
+	// not open it unread to the others.
+	ManyPrograms bool
 	// Log is given what goes wrong. It names sites, so it is only for a log
 	// that may (nil: only Status has the last one). Several connections may
 	// call it at once.
@@ -199,8 +208,9 @@ func (s *settings) rulesFor(policy int, app config.App, name string) *inspect.Se
 	return s.rules.For(app, name).With(s.policies[policy].rules.For(app, name))
 }
 
-// key is one app's connections to one site.
-type key struct{ app, name string }
+// key is one app's connections to one site. way is only set for what is noted
+// about the site itself with ManyPrograms: see siteKey.
+type key struct{ app, name, way string }
 
 // led is a site, and where a rule leads its connections.
 type led struct{ name, to string }
@@ -228,7 +238,7 @@ type pass struct {
 // only lets through: with config.MITM.BlockRefused it does not count.
 const everySite = "*"
 
-func (k key) every() key { return key{k.app, everySite} }
+func (k key) every() key { return key{app: k.app, name: everySite} }
 
 // Passed is an app's connections to a site that are left alone (or, with
 // config.MITM.BlockRefused, refused). The name "*" is every site.
@@ -329,6 +339,7 @@ func (m *Proxy) Configure(c config.MITM, policies map[int][]string) error {
 		now.anywhere = now.anywhere || l.Any()
 	}
 	m.cfg.Store(now)
+	m.Hub.KeepUpTo(c.KeepBodies)
 	m.mu.Lock()
 	// What a site could not do says nothing once a rule leads elsewhere.
 	maps.DeleteFunc(m.pass, func(_ key, p pass) bool { return p.site })
@@ -407,7 +418,7 @@ func who(app config.App) string {
 }
 
 func keyOf(app config.App, name string) key {
-	return key{app.Device + "\x00" + app.ID + "\x00" + app.Path, name}
+	return key{app: app.Device + "\x00" + app.ID + "\x00" + app.Path, name: name}
 }
 
 // On reports whether any connection of a policy (0: that no policy took) may
@@ -465,7 +476,27 @@ func (m *Proxy) letsThrough(c *settings, app config.App, policy int, name string
 			return false // they need no site
 		}
 	}
+	if m.ManyPrograms && c.BlockRefused {
+		return false // whose connection it is shows in Intercept
+	}
 	return ok && (p.site || !c.BlockRefused)
+}
+
+// siteKey is where it is noted that the site of the connection r cannot be
+// intercepted: k, or with ManyPrograms and config.MITM.BlockRefused only the
+// connections like this one.
+func (m *Proxy) siteKey(c *settings, k key, r Request) key {
+	if !m.ManyPrograms || !c.BlockRefused {
+		return k
+	}
+	to := ""
+	if r.Up != nil && r.Up.RemoteAddr() != nil {
+		to = r.Up.RemoteAddr().String()
+	}
+	// The names of protocols are any bytes, and as many as the app likes.
+	sum := sha256.Sum256(fmt.Appendf(nil, "%q %q", to, r.ALPN))
+	k.way = string(sum[:16])
+	return k
 }
 
 // passes returns what is noted about the app and the site, or with block
@@ -597,7 +628,7 @@ func (m *Proxy) StripECH(app config.App, policy int, name string, answer []byte)
 		// The program looks this name up next, and says the first one to
 		// the site, which may not be among those to intercept.
 		m.mu.Lock()
-		m.keepWholeLocked(key{anyApp, to}, passFor)
+		m.keepWholeLocked(key{app: anyApp, name: to}, passFor)
 		m.mu.Unlock()
 		return answer
 	}
@@ -652,7 +683,7 @@ func (m *Proxy) giveBare(k key) bool {
 	now := m.clock()
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if now.Before(m.whole[k].until) || now.Before(m.whole[key{anyApp, k.name}].until) {
+	if now.Before(m.whole[k].until) || now.Before(m.whole[key{app: anyApp, name: k.name}].until) {
 		return false
 	}
 	// With no room to note who relies on Snake, no answer is changed.
@@ -762,7 +793,7 @@ func (m *Proxy) Exposes(app config.App, name string, ech bool) bool {
 		return true
 	}
 	for app := range b.apps { // one of them asked for it
-		m.keepWholeLocked(key{app, name}, long)
+		m.keepWholeLocked(key{app: app, name: name}, long)
 	}
 	return true
 }
@@ -809,6 +840,8 @@ type Request struct {
 	Rules *inspect.Set
 	// Exchange adds to what is said of each request on the connection, or
 	// done with it (nil: nothing). Several requests may call it at once.
+	// It must leave Options.Rules alone, which are read again for each message
+	// of a WebSocket: Rules above is for more of them.
 	Exchange func(*inspect.Options)
 	// Began is told when the app accepted the certificate, and gives the
 	// connection's number (inspect.Event.Conn).
@@ -894,6 +927,16 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 	}
 	p, passed := m.passes(k, c.BlockRefused)
 	bad := false // tried a moment ago
+	if at := m.siteKey(c, k, r); at != k {
+		if passed && p.site {
+			passed = false // from before the settings changed
+		}
+		if s, failed := m.passes(at, true); failed && !passed {
+			p, passed = s, true
+		} else if failed && p.unknown && fakes && (always || !s.cert) {
+			bad = s.brief // it can be offered the certificate without the site
+		}
+	}
 	if passed && p.site && fakes && (always || !p.cert) {
 		bad, passed = p.brief, false
 	}
@@ -946,7 +989,7 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 	default:
 		// A name that the app says only because its keys were taken out was to
 		// be hidden, whatever the settings are for the others.
-		site, as, up, err = m.connect(r, k, c.ECHOnly, !c.ECHAsSent || c.ECHOnly || m.Bare(r.App, r.Name), fakes)
+		site, as, up, err = m.connect(r, m.siteKey(c, k, r), c.ECHOnly, !c.ECHAsSent || c.ECHOnly || m.Bare(r.App, r.Name), fakes)
 	}
 	if site == nil && err != errNoSite {
 		if m.blocks(k) {
@@ -1027,20 +1070,43 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 		}
 	}
 	rules := func() *inspect.Set { return r.Rules.With(m.cfg.Load().rulesFor(r.Policy, r.App, r.Name)) }
-	set := rules()
 	o := &open{app: r.App, policy: r.Policy, name: r.Name, alone: site == nil, fakes: r.Ended, led: as != ""}
 	m.track(o, true)
 	defer m.track(o, false)
 	if proto == "" && (slices.Contains(r.ALPN, "http/1.1") || fakes && len(r.ALPN) == 0) {
 		proto = "http/1.1" // the site does not say
 	}
-	if (proto == "h2" || proto == "http/1.1") && (site == nil || set != nil || as != "" || m.Hub.Watching()) {
+	var stopped atomic.Bool // by new settings
+	cut := func() {         // both see a connection that was cut
+		stopped.Store(true)
+		app.NetConn().Close()
+		if site != nil {
+			site.NetConn().Close()
+		}
+	}
+	var client, server mitm.AppConn = app, site
+	said := false
+	if proto == "" && len(r.ALPN) == 0 && site != nil {
+		// Nobody said. It may wait here for long, so the settings that count
+		// are those there are afterwards.
+		m.begun(o, true, cut)
+		var is bool
+		if client, server, is, said = mitm.Sniff(app, site, talks); is {
+			proto = "http/1.1"
+		}
+		if said {
+			talks = nil
+		}
+		m.begun(o, true, nil)
+	}
+	look := site == nil || as != "" || rules() != nil || m.Hub.Watching()
+	if (proto == "h2" || proto == "http/1.1") && look {
 		blocked := m.Blocked
 		if blocked == "" {
 			blocked = blockedText
 		}
-		sent, left = (&mitm.HTTP{App: app, Site: site, Proto: proto, Host: r.Name, As: as, Blocked: blocked, NoSite: noSiteText, Talks: talks,
-			Exchange: func() mitm.Exchange { return inspect.Begin(rules(), &m.Hub, r.App, conn, r.Name, proto, r.Exchange) },
+		sent, left = (&mitm.HTTP{App: client, Site: site, Proto: proto, Host: r.Name, As: as, Blocked: blocked, NoSite: noSiteText, Talks: talks,
+			Exchange: func() mitm.Exchange { return inspect.Begin(rules, &m.Hub, r.App, conn, r.Name, proto, r.Exchange) },
 			Began: func(stop func()) {
 				if as != "" {
 					// At once: a WebSocket would go on to a site that the
@@ -1055,17 +1121,14 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 				m.begun(o, true, stop)
 			}}).Relay()
 	} else {
-		var stopped atomic.Bool // by new settings
 		if proto == "h2" || proto == "http/1.1" || as != "" {
-			// Closed, both see a connection that was cut.
-			m.begun(o, false, func() {
-				stopped.Store(true)
-				app.NetConn().Close()
-				site.NetConn().Close()
-			})
+			m.begun(o, false, cut)
 		}
-		sent, left = mitm.Relay(app, site, talks)
-		left = left && !stopped.Load()
+		sent, left = mitm.Relay(client, server, talks)
+	}
+	left = left && !stopped.Load()
+	if said {
+		sent = max(sent, 1) // also when no request came of it
 	}
 	if sent > 0 {
 		m.talk(k, -1)
@@ -1458,9 +1521,25 @@ func (m *Proxy) Status() Status {
 		s.Problem = m.caErr.Error()
 	}
 	now := m.clock()
+	sites := map[key]int{}
 	for k, p := range m.pass {
 		if k.name == everySite && c != nil && c.BlockRefused {
 			continue // it does not count
+		}
+		if k.way != "" {
+			k.way = ""
+			if old, ok := m.pass[k]; ok && now.Before(old.until) {
+				continue // what the app itself did says more
+			}
+			if i, ok := sites[k]; ok { // one line for each site
+				if now.Before(p.until) && p.until.After(s.List[i].Until) {
+					s.List[i].Until, s.List[i].Reason = p.until, p.reason
+				}
+				continue
+			}
+			if now.Before(p.until) {
+				sites[k] = len(s.List)
+			}
 		}
 		if now.Before(p.until) {
 			s.List = append(s.List, Passed{App: p.app, Name: k.name, Until: p.until, Reason: p.reason, Blocked: s.On && c.BlockRefused && !p.site})

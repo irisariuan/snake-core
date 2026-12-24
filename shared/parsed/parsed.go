@@ -24,7 +24,8 @@ const (
 	Text  = "text"  // Blocks
 	Form  = "form"  // Fields
 	Image = "image" // Data
-	// LeftOut: there was a body, of which nothing was kept.
+	// LeftOut: there was a body, of which nothing was kept, or that cannot
+	// be shown (Event.ReqWhole, RespWhole).
 	LeftOut = "left_out"
 )
 
@@ -91,7 +92,7 @@ func Of(e inspect.Event) Exchange {
 	x.ReqBody = body(e.ReqHeaders, e.ReqBody, e.ReqImage, e.ReqCut)
 	x.RespBody = body(e.RespHeaders, e.RespBody, e.RespImage, e.RespCut)
 	if e.HasContent && e.Done {
-		if x.ReqBody == nil && e.Sent > 0 {
+		if x.ReqBody == nil && (e.Sent > 0 || e.ReqWhole != nil) {
 			x.ReqBody = &Body{Kind: LeftOut}
 		}
 		if x.RespBody == nil && e.Recv > 0 {
@@ -99,6 +100,15 @@ func Of(e inspect.Event) Exchange {
 		}
 	}
 	return x
+}
+
+// Message parses one message of a WebSocket (nil: it is empty).
+func Message(m inspect.Message) *Body {
+	if len(m.Data) > 0 {
+		dump := hex.Dump(m.Data[:min(len(m.Data), hexMax)])
+		return &Body{Kind: Text, Blocks: blocks([]Run{{Text: dump}}), Raw: rawBlocks(dump), Cut: m.Cut}
+	}
+	return body(nil, m.Text, nil, m.Cut)
 }
 
 func headers(lines []string) []Header {

@@ -318,3 +318,89 @@ func TestExtensionStopped(t *testing.T) {
 		t.Errorf("%+v", s)
 	}
 }
+
+func startedWith(t *testing.T, cfg *config.Config) (d *Daemon, dir string) {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "config.json")
+	if err := cfg.Save(path); err != nil {
+		t.Fatal(err)
+	}
+	d, err := Start(path, newWatchSys(), t.Logf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { d.Close() })
+	return d, filepath.Dir(path)
+}
+
+// A computer that manages this one does not learn by a test whether an
+// extension runs, and tests do not pause one.
+func TestExtensionTestOnly(t *testing.T) {
+	d, _ := startedWith(t, extensionConfig(`function connection(c) { throw new Error("no") }`))
+	h := controlled(d.Handler())
+	q := map[string]string{"name": "work.example"}
+	before := callAPI(t, h, "POST", "/v1/test", q, 200, nil)
+	code := d.Config().Extensions[0].Code
+	if err := d.ext.allow("My-Work", &code); err != nil {
+		t.Fatal(err)
+	}
+	if after := callAPI(t, h, "POST", "/v1/test", q, 200, nil); after != before {
+		t.Errorf("%s, then %s", before, after)
+	}
+	for range 5 {
+		callAPI(t, d.Handler(), "POST", "/v1/test", q, 200, nil)
+	}
+	if s := d.ext.status(); s[0].Paused != nil {
+		t.Error("tests paused it")
+	}
+}
+
+// Until new settings are in force, the policies before them keep the
+// extension that the new ones do not have.
+func TestExtensionGoneNotApplied(t *testing.T) {
+	d, _ := startedWith(t, extensionConfig(workOnly))
+	code := workOnly
+	if err := d.ext.allow("My-Work", &code); err != nil {
+		t.Fatal(err)
+	}
+	blocked := func() bool {
+		for range 40 {
+			if v, _ := d.Test(config.App{}, "work.example", netip.Addr{}); v.Action == config.ActionBlock {
+				return true
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+		return false
+	}
+	if !blocked() {
+		t.Fatal("it does not run")
+	}
+	next := extensionConfig("")
+	next.Extensions, next.Policies[0].Domains = nil, []string{"work.example"}
+	if _, err := d.saveConfig(next); err != nil {
+		t.Fatal(err)
+	}
+	if v, _ := d.Test(config.App{}, "work.example", netip.Addr{}); v.Action != config.ActionBlock {
+		t.Errorf("%+v", v)
+	}
+	if len(d.ext.views()) != 0 {
+		t.Error("the app still sees it")
+	}
+}
+
+// One that may not run any more ends, also if that cannot be written down.
+func TestExtensionRevokeUnsaved(t *testing.T) {
+	x := newExtensions(filepath.Join(t.TempDir(), "gone", "config.json"), t.Logf)
+	defer x.close()
+	x.set(extensionConfig(workOnly))
+	x.allowed = map[string]allowedCode{"my-work": {"My-Work", workOnly}}
+	if !x.status()[0].Allowed {
+		t.Fatal("not allowed")
+	}
+	if err := x.allow("My-Work", nil); err == nil {
+		t.Error("no word of the file")
+	}
+	if x.status()[0].Allowed {
+		t.Error("it still runs")
+	}
+}

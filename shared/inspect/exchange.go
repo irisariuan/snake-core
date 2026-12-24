@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/irisariuan/snake-core/shared/content"
+	"github.com/irisariuan/snake-core/shared/websock"
 )
 
 // ErrBlocked ends a message a rule blocked.
@@ -58,6 +59,16 @@ type Event struct {
 	Faked   bool    `json:"faked,omitempty"` // a rule answered, not the site
 	Matches []Match `json:"matches,omitempty"`
 	Error   string  `json:"error,omitempty"`
+	// WebSocket: the connection was given to one. Sent and Recv are then the
+	// bytes of its messages, and it is done when the connection ends.
+	WebSocket   bool   `json:"websocket,omitempty"`
+	MsgsSent    uint64 `json:"msgs_sent,omitempty"`
+	MsgsRecv    uint64 `json:"msgs_received,omitempty"`
+	MsgsBlocked uint64 `json:"msgs_blocked,omitempty"`
+	// Messages are the newest ones, also of an event without HasContent:
+	// contents may have been switched on later. A list leaves them out.
+	Messages []Message `json:"messages,omitempty"`
+	texts    int       // size of Messages
 	// HasContent: the fields below were kept. A list leaves them out.
 	HasContent  bool     `json:"has_content,omitempty"`
 	ReqHeaders  []string `json:"req_headers,omitempty"`
@@ -71,6 +82,19 @@ type Event struct {
 	// it, so that it counts there from the start.
 	ReqImage  []byte `json:"-"`
 	RespImage []byte `json:"-"`
+	// The whole body, of any kind, if more than the start is kept
+	// (Hub.KeepUpTo). Hub.Body reads it.
+	ReqWhole  *Whole `json:"req_whole,omitempty"`
+	RespWhole *Whole `json:"resp_whole,omitempty"`
+}
+
+// Whole tells of a body that Hub.Body reads.
+type Whole struct {
+	Size int64 `json:"size"`
+	Cut  bool  `json:"cut,omitempty"` // it was longer
+
+	kept   *content.Kept
+	memory int // of kept
 }
 
 // Options say what an Exchange is of and what is done with it.
@@ -85,6 +109,9 @@ type Options struct {
 	// they are.
 	Rules  []*content.Rule
 	Policy string
+	// Now, if set, gives the Rules of now, for the messages of a WebSocket:
+	// it can be open for hours.
+	Now func() []*content.Rule
 	// Route is called when a rule with the action content.Route matches,
 	// once for each such rule. It must not use the Exchange.
 	Route func()
@@ -100,24 +127,31 @@ type Options struct {
 type Exchange struct {
 	o       Options
 	content bool
+	most    int64  // Hub.KeepUpTo, 0: only the start
 	gen     uint64 // Hub.publish
+	turn    uint64 // Store.Turn
 	path    string // the request's path, as it was asked for
 	target  url.URL
 	ctx     context.Context // the request's
 	method  string
 	status  int  // the answer's (0: there is none)
 	sized   bool // the request said how long its body is
+	socket  bool // the request asks for a WebSocket
 	faked   bool // the answer is a rule's own
 
 	mu   sync.Mutex
 	ev   Event
 	told bool // the hub has it
+	msgs uint64
 }
 
 // Begin starts an exchange.
 func Begin(o Options) *Exchange {
 	x := &Exchange{o: o, ctx: context.Background()}
-	x.content, x.gen = o.Hub.content()
+	x.content, x.gen, x.turn = o.Hub.content()
+	if x.content && o.Hub.store != nil {
+		x.most = o.Hub.most.Load()
+	}
 	x.ev = Event{Time: time.Now(), App: o.App, Client: o.Client, Conn: o.Conn, Host: o.Host, Proto: o.Proto, HasContent: x.content}
 	if o.Hub != nil {
 		x.ev.ID = o.Hub.next()
@@ -152,13 +186,24 @@ func (x *Exchange) hold(host, direction string, wait func(*content.Pace)) *conte
 }
 
 func (x *Exchange) hit(r *content.Rule) {
+	x.count(r)
+	if r.Action == content.Block {
+		x.mu.Lock()
+		x.ev.Blocked = r.Direction
+		x.mu.Unlock()
+	}
+}
+
+// count is hit without saying that the request was blocked.
+func (x *Exchange) count(r *content.Rule) {
 	if x.o.Hub != nil {
 		x.o.Hub.count(r.Action)
 	}
 	x.mu.Lock()
 	defer x.mu.Unlock()
+	// The rules may be others than when a WebSocket was opened.
 	for i := range x.ev.Matches {
-		if m := &x.ev.Matches[i]; m.Index == r.Index && m.Direction == r.Direction {
+		if m := &x.ev.Matches[i]; m.Index == r.Index && m.Direction == r.Direction && m.Rule == r.Label() && m.Action == r.Action {
 			m.Count++
 			return
 		}
@@ -172,21 +217,20 @@ func (x *Exchange) hit(r *content.Rule) {
 		}
 	case content.Replace, content.Append, content.Header:
 		x.ev.Edited = true
-	case content.Block:
-		x.ev.Blocked = r.Direction
 	}
 }
 
 func (x *Exchange) publish() {
 	x.mu.Lock()
 	defer x.mu.Unlock()
-	x.publishLocked()
+	x.publishLocked(x.gen)
 }
 
 // publishLocked is publish with x.mu held, also while the hub takes the event:
 // the ends of the upload and of the answer may come at once, and the hub has
-// to get them in their order.
-func (x *Exchange) publishLocked() {
+// to get them in their order. news are messages that came when Hub.content
+// said newsGen.
+func (x *Exchange) publishLocked(newsGen uint64, news ...Message) {
 	h := x.o.Hub
 	if h == nil {
 		return
@@ -197,7 +241,8 @@ func (x *Exchange) publishLocked() {
 	}
 	x.told = true
 	ev.Matches = append([]Match(nil), ev.Matches...)
-	h.publish(ev, again, x.gen)
+	ev.Messages = news
+	h.publish(ev, again, x.gen, newsGen)
 }
 
 // pathMax is how much of an address the viewer keeps: one can be as long as
@@ -263,6 +308,7 @@ func (x *Exchange) Request(req *http.Request, host string) (blocked bool) {
 	if v := req.Header.Values("Accept-Encoding"); len(v) > 0 && !blocked && !x.o.AllEncodings {
 		req.Header.Set("Accept-Encoding", AcceptEncoding(v))
 	}
+	x.socket = websock.Offer(req.Header)
 	if !blocked {
 		content.Ask(x.pickAt(host, content.Download, content.Body, content.AnyStatus), req)
 	}
@@ -272,7 +318,7 @@ func (x *Exchange) Request(req *http.Request, host string) (blocked bool) {
 	if !blocked && req.Body != nil && req.Body != http.NoBody {
 		rules := x.pick(host, content.Upload, content.Body)
 		fields = slices.ContainsFunc(rules, func(r *content.Rule) bool { return r.Field != nil })
-		if p := content.NewPlan(rules, req.Header, x.content, x.o.Decoder, x.hit); p != nil {
+		if p := x.plan(rules, req.Header); p != nil {
 			enc := req.Header.Get("Content-Encoding")
 			p.Length = req.ContentLength
 			if p.Edits {
@@ -282,17 +328,7 @@ func (x *Exchange) Request(req *http.Request, host string) (blocked bool) {
 				req.Header.Del("Digest")
 				req.ContentLength = -1
 			}
-			req.Body = p.Wrap(&countBody{rc: req.Body, n: &x.ev.Sent, mu: &x.mu}, enc, func() {
-				if b, ok := p.Captured(); ok {
-					x.mu.Lock()
-					x.ev.ReqBody, x.ev.ReqCut = b, p.Cut()
-					x.mu.Unlock()
-				}
-			})
-		} else if p := x.picture(req.Header); p != nil {
-			req.Body = p.Wrap(&countBody{rc: req.Body, n: &x.ev.Sent, mu: &x.mu}, req.Header.Get("Content-Encoding"), func() {
-				x.keepPicture(p.Picture(), true)
-			})
+			req.Body = p.Wrap(&countBody{rc: req.Body, n: &x.ev.Sent, mu: &x.mu}, enc, func() { x.keep(p, true) })
 		} else {
 			req.Body = &countBody{rc: req.Body, n: &x.ev.Sent, mu: &x.mu}
 		}
@@ -360,22 +396,29 @@ func (x *Exchange) Response(resp *http.Response, host string) (blocked bool) {
 	}
 	x.mu.Unlock()
 	if blocked {
-		if resp.Body == nil || resp.Body == http.NoBody || !x.keepBlocked(&resp.Body, resp.Header, false) {
+		// After a switch of protocols the body is the connection itself.
+		if resp.StatusCode == http.StatusSwitchingProtocols || resp.Body == nil || resp.Body == http.NoBody || !x.keepBlocked(&resp.Body, resp.Header, false) {
 			x.Finish(nil)
 		}
 		return true
 	}
-	if p := x.hold(host, content.Download, func(p *content.Pace) { _ = p.Wait(x.ctx) }); p != nil && resp.StatusCode != http.StatusSwitchingProtocols {
+	// A WebSocket waits with its answer; there is no speed for its messages.
+	pace := x.hold(host, content.Download, func(p *content.Pace) { _ = p.Wait(x.ctx) })
+	if site, ok := resp.Body.(io.ReadWriteCloser); ok && x.socket && websock.Is(resp) {
+		resp.Body = x.messages(site, host)
+		return false
+	}
+	if p := pace; p != nil && resp.StatusCode != http.StatusSwitchingProtocols {
 		defer func() { resp.Body = p.Body(x.ctx, resp.Body) }()
 	}
-	// A switch of protocols (WebSocket) is relayed as bytes afterwards.
+	// Any other switch of protocols is relayed as bytes afterwards.
 	if resp.StatusCode == http.StatusSwitchingProtocols || resp.Body == nil || resp.Body == http.NoBody {
 		x.Finish(nil)
 		return false
 	}
 	body := &countBody{rc: resp.Body, n: &x.ev.Recv, mu: &x.mu}
 	rules := x.pick(host, content.Download, content.Body)
-	if p := content.NewPlan(rules, resp.Header, x.content, x.o.Decoder, x.hit); p != nil {
+	if p := x.plan(rules, resp.Header); p != nil {
 		enc := resp.Header.Get("Content-Encoding")
 		p.Length = resp.ContentLength
 		if p.Edits {
@@ -384,18 +427,7 @@ func (x *Exchange) Response(resp *http.Response, host string) (blocked bool) {
 			resp.Uncompressed = false
 		}
 		resp.Body = p.Wrap(body, enc, func() {
-			if b, ok := p.Captured(); ok {
-				x.mu.Lock()
-				x.ev.RespBody, x.ev.RespCut = b, p.Cut()
-				x.mu.Unlock()
-			}
-			x.Finish(nil)
-		})
-		return false
-	}
-	if p := x.picture(resp.Header); p != nil {
-		resp.Body = p.Wrap(body, resp.Header.Get("Content-Encoding"), func() {
-			x.keepPicture(p.Picture(), false)
+			x.keep(p, false)
 			x.Finish(nil)
 		})
 		return false
@@ -409,30 +441,16 @@ func (x *Exchange) Response(resp *http.Response, host string) (blocked bool) {
 // Taken) keeps its start for the viewer. false: there is nothing to keep. An
 // answer's body also ends the exchange.
 func (x *Exchange) keepBlocked(body *io.ReadCloser, h http.Header, sent bool) bool {
-	p := content.NewPlan(nil, h, x.content, x.o.Decoder, func(*content.Rule) {})
-	picture := p == nil
-	if picture {
-		if p = x.picture(h); p == nil {
-			return false
-		}
+	p := x.plan(nil, h)
+	if p == nil {
+		return false
 	}
 	n := &x.ev.Recv
 	if sent {
 		n = new(int64) // none of it reaches the site
 	}
 	*body = &Taken{most: p.Most(), ReadCloser: p.Wrap(&countBody{rc: *body, n: n, mu: &x.mu}, h.Get("Content-Encoding"), func() {
-		if picture {
-			x.keepPicture(p.Picture(), sent)
-		} else if b, ok := p.Captured(); ok {
-			x.mu.Lock()
-			cut := p.Cut() || !p.Whole()
-			if sent {
-				x.ev.ReqBody, x.ev.ReqCut = b, cut
-			} else {
-				x.ev.RespBody, x.ev.RespCut = b, cut
-			}
-			x.mu.Unlock()
-		}
+		x.keep(p, sent)
 		if !sent {
 			x.Finish(nil)
 		}
@@ -450,27 +468,65 @@ type Taken struct {
 // closes the body.
 func (t *Taken) Take() { _, _ = io.CopyN(io.Discard, t.ReadCloser, t.most) }
 
-// picture is the plan that keeps a body that is a picture (nil: none is).
-func (x *Exchange) picture(h http.Header) *content.Plan {
-	if !x.content {
-		return nil
+// plan is what is done with a body: the rules, and what is kept for the
+// viewer. nil: it passes as it is.
+func (x *Exchange) plan(rules []*content.Rule, h http.Header) *content.Plan {
+	p := content.NewPlan(rules, h, x.content, x.o.Decoder, x.hit)
+	switch {
+	case !x.content:
+	case x.most == 0:
+		if p == nil {
+			p = content.NewPicture(h, &x.o.Hub.room, x.o.Decoder)
+		}
+	default:
+		if p == nil {
+			p = content.NewCopy(h, x.o.Decoder)
+		}
+		if p != nil {
+			p.KeepIn(x.o.Hub.store, x.most, x.turn)
+		}
 	}
-	return content.NewPicture(h, &x.o.Hub.room, x.o.Decoder)
+	return p
 }
 
-// keepPicture hands a picture to the hub, which may not have the exchange yet:
-// nobody watched when it began. One sent while nobody watches is not kept.
-func (x *Exchange) keepPicture(b []byte, sent bool) {
-	if len(b) == 0 {
+// keep takes what a plan kept, at the end of the body.
+func (x *Exchange) keep(p *content.Plan, sent bool) {
+	cut := p.Cut() || !p.Whole()
+	if k := p.Kept(); k != nil {
+		x.tell()
+		k.Done(func(n int64, more bool) {
+			if n == 0 {
+				k.Remove()
+				return
+			}
+			x.o.Hub.whole(x.ev.ID, x.gen, &Whole{Size: n, Cut: cut || more, kept: k}, sent)
+		})
 		return
 	}
+	if b := p.Picture(); len(b) > 0 {
+		x.tell()
+		x.o.Hub.picture(x.ev.ID, x.gen, b, sent)
+	}
+	if b, ok := p.Captured(); ok {
+		x.mu.Lock()
+		if sent {
+			x.ev.ReqBody, x.ev.ReqCut = b, cut
+		} else {
+			x.ev.RespBody, x.ev.RespCut = b, cut
+		}
+		x.mu.Unlock()
+	}
+}
+
+// tell gives the hub the exchange if it does not have it yet: nobody watched
+// when it began. (A body sent while nobody watches is not kept.)
+func (x *Exchange) tell() {
 	x.mu.Lock()
 	first := !x.told && !x.ev.Done // not one that ended unseen
 	x.mu.Unlock()
 	if first {
 		x.publish()
 	}
-	x.o.Hub.picture(x.ev.ID, x.gen, b, sent)
 }
 
 // Finish ends the exchange (once).
@@ -485,7 +541,7 @@ func (x *Exchange) Finish(err error) {
 	if err != nil {
 		x.ev.Error = err.Error()
 	}
-	x.publishLocked()
+	x.publishLocked(x.gen)
 	x.mu.Unlock()
 }
 

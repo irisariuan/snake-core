@@ -34,6 +34,8 @@ import (
 // append: is for what the site sends, as replace: is. slow: waits before the
 // request goes on, and passes both bodies on at the speed.
 //
+// part=message has append: and ;field: change the messages of a WebSocket.
+//
 // ;field: in place of ;text: is for JSON, see content.Field. What stands
 // behind ;to: and ;value: is JSON if it can be read as such, else a text:
 // 5 is a number, Bob is a text, and so is "5": in quotation marks only an
@@ -98,7 +100,7 @@ func optionsOf(verb string) []string {
 	case fake:
 		return []string{"status", "type", "header", "method", "delay", "vars", "as", "part", "regex", "app"}
 	case appendTo:
-		return slices.Concat([]string{"in"}, conditions, []string{"app"})
+		return slices.Concat([]string{"in", "part"}, conditions, []string{"app"})
 	case header:
 		return slices.Concat([]string{"in"}, conditions, []string{"app"})
 	case slow:
@@ -115,7 +117,8 @@ var (
 	errNoField    = errors.New("write the field, as in replace:example.com;field:user.name;to:Bob")
 	errNoValue    = errors.New("say what to add, as in append:example.com;field:user.tags;value:new")
 	errFieldTo    = errors.New("say what to put in the field, as in replace:example.com;field:user.name;to:Bob, or use remove:")
-	errFieldOpt   = errors.New("part= and regex= do not go with a field")
+	errFieldOpt   = errors.New("regex= does not go with a field")
+	errEditPart   = errors.New("part must be body or message here")
 	errAllGone    = errors.New("$ is the whole document: name a field of it")
 	errSetHeader  = errors.New("write the header with its value, as in header:example.com;set:\"User-Agent: Test\"")
 	errDelHeader  = errors.New("write only the name of the header, as in header:example.com;delete:Cookie")
@@ -213,13 +216,18 @@ func readDelay(v string) (time.Duration, error) {
 func (t cutLine) edit(r content.Rule, o options, text, with string) (rules []content.Rule, warning string, err error) {
 	in := o.in
 	switch {
-	case o.part != "" || o.regex:
-		return nil, "", errFieldOpt // no other line gets here with them
+	case o.regex:
+		return nil, "", errFieldOpt // no other line gets here with it
+	case o.part != "" && o.part != content.Body && o.part != content.InMessage:
+		return nil, "", errEditPart
 	case len(with) > maxReplace || len(text) > maxReplace:
 		return nil, "", errTooLong
 	}
-	r.Where, r.Name = content.Body, strings.TrimSpace(t.Where.in(t.line)) // for the live traffic
-	either := content.Download                                            // without in=
+	if r.Where = content.Body; o.part != "" {
+		r.Where = o.part
+	}
+	r.Name = strings.TrimSpace(t.Where.in(t.line)) // for the live traffic
+	either := content.Download                     // without in=
 	switch {
 	case t.Verb == slow:
 		if o.fake.Delay == 0 && o.speed == 0 {

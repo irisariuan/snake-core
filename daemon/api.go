@@ -576,7 +576,15 @@ func handler(d api) http.Handler {
 				return
 			}
 		}
-		v, err := d.Test(config.App{Path: q.App, ID: q.ID}, q.Name, dst)
+		app := config.App{Path: q.App, ID: q.ID}
+		v, err := decide.Verdict{}, error(nil)
+		if t, ok := d.(*Daemon); ok && fromController(r) {
+			// Whether an extension is allowed here is not for it to know, nor
+			// does code of the person here run for what it types.
+			v, err = t.testAsking(app, q.Name, dst, nil)
+		} else {
+			v, err = d.Test(app, q.Name, dst)
+		}
 		if err != nil {
 			fail(w, http.StatusBadRequest, err.Error())
 			return
