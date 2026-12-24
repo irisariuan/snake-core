@@ -42,7 +42,7 @@ func TestServerPairsDeviceByIcons(t *testing.T) {
 	d.pairListen = freeTCP(t)
 	d.newServer()
 	t.Cleanup(d.srv.Close)
-	t.Cleanup(func() { d.stopPairing(nil) })
+	t.Cleanup(func() { d.waits.Close(ErrClosed) })
 	api := httptest.NewServer(d.Handler())
 	defer api.Close()
 
@@ -218,7 +218,7 @@ func TestServerPairsDeviceByIcons(t *testing.T) {
 	waitState(snakeypair.StateDone)
 
 	// Remote names are cleaned: control and bidi characters are not kept.
-	if goodName("two\u2028lines") || goodName("evil\u202eexe") || goodName("a\x00b") || !goodName("Ann's iPhone") {
+	if snakeypair.GoodName("two\u2028lines") || snakeypair.GoodName("evil\u202eexe") || snakeypair.GoodName("a\x00b") || !snakeypair.GoodName("Ann's iPhone") {
 		t.Error("goodName lets a bad name through or refuses a good one")
 	}
 

@@ -164,8 +164,8 @@ func computerRoutes(mux *http.ServeMux, path string, dial dialFunc) {
 		if !readJSON(w, r, &q) {
 			return
 		}
-		if n := strings.TrimSpace(q.Name); n != "" && !goodName(n) {
-			bad(w, errBadName)
+		if n := strings.TrimSpace(q.Name); n != "" && !snakeypair.GoodName(n) {
+			bad(w, snakeypair.ErrBadName)
 			return
 		}
 		c, err := control.ChangeComputer(path, r.PathValue("id"), q.Name, q.Addr)
@@ -201,7 +201,7 @@ func pairedComputer(path string, j *snakeypair.Joining, v snakeypair.Verdict) (c
 	if err != nil {
 		return control.Computer{}, err
 	}
-	if !goodName(strings.TrimSpace(t.Name)) {
+	if !snakeypair.GoodName(strings.TrimSpace(t.Name)) {
 		t.Name = "" // its address then
 	}
 	return control.AddComputer(path, control.NewComputer(t, p.Host, p.Cert, p.Key))

@@ -30,6 +30,7 @@ import (
 	"github.com/irisariuan/snake-core/server"
 	"github.com/irisariuan/snake-core/shared/control"
 	mitm "github.com/irisariuan/snake-core/shared/intercept"
+	"github.com/irisariuan/snake-core/shared/snakeypair"
 	"github.com/irisariuan/snake-core/snakey"
 	"github.com/irisariuan/snake-core/wg"
 )
@@ -60,15 +61,11 @@ type Daemon struct {
 	// srvID and srvRev name srvConf as it is now (ServerView.Revision).
 	srvID  string
 	srvRev int
-	// ctl lets controllers in (control.go). ctlConf is its settings,
-	// ctlLoadErr why they could not be read; ctlMu is held while they
-	// change, and taken before srvMu.
-	ctlMu      sync.Mutex
-	ctl        *control.Server
-	ctlConf    *control.Config
-	ctlLoadErr string
-	// waits is the server waiting for a device to pair (serverpair.go).
-	waits waitStore
+	// ctl lets controllers in (control.go). Its settings change before
+	// srvMu is taken.
+	ctl *control.Manager
+	// waits is the server waiting for a device to pair.
+	waits snakeypair.Waits
 	// pairListen is where to wait for devices (tests; "": pair.Port
 	// on every address, announced over mDNS).
 	pairListen string
@@ -204,7 +201,7 @@ func StartLog(path string, sys platform.System, log *Log) (*Daemon, error) {
 			d.Close()
 		}
 	}()
-	d.startControl()
+	d.ctl.Start()
 	d.startServer()
 	started = true
 	go func() {
@@ -225,7 +222,7 @@ func (d *Daemon) Close() {
 	d.cfgMu.Lock() // the same for what writes the files
 	d.cfgMu.Unlock()
 	d.stopDirects()
-	d.stopPairing(nil)
+	d.waits.Close(ErrClosed)
 	if d.ctl != nil {
 		d.ctl.Close()
 	}

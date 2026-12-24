@@ -7,10 +7,7 @@ import (
 	"net/netip"
 	"slices"
 	"strings"
-	"sync"
 	"syscall"
-	"unicode"
-	"unicode/utf8"
 
 	"github.com/irisariuan/snake-core/config"
 	"github.com/irisariuan/snake-core/platform"
@@ -25,25 +22,13 @@ import (
 // device of an older version they show icons to compare and pass the
 // person's answer.
 
-var (
-	errNoPairing = errors.New("no pairing in progress: start again")
-	errBadName   = errors.New("a device name is one line of up to 40 letters, without control characters")
-)
-
-type waitStore struct {
-	mu     sync.Mutex
-	w      *snakeypair.Waiting
-	kind   *pair.Kind // what w pairs for
-	closed bool       // the helper closes: no new wait
-}
-
 // PairWait starts waiting for a device; name, if set, is the name to
 // add it under (otherwise its own); enter says that the app shows the
 // icons to enter on the device. A wait already running is stopped.
 func (d *Daemon) PairWait(name string, enter bool) (snakeypair.Status, error) {
 	name = strings.TrimSpace(name)
-	if name != "" && !goodName(name) {
-		return snakeypair.Status{}, errBadName
+	if name != "" && !snakeypair.GoodName(name) {
+		return snakeypair.Status{}, snakeypair.ErrBadName
 	}
 	d.mu.Lock()
 	c := d.srvConf
@@ -62,125 +47,45 @@ func (d *Daemon) PairWait(name string, enter bool) (snakeypair.Status, error) {
 		}
 		return nil
 	}
-	return d.startWait(pair.Tunnel, enter, c, localOnly(c), on, func(dev pair.Device, at string) (string, string, func(), error) {
+	o := d.waitOptions(c, localOnly(c))
+	o.Enter = enter
+	return d.waits.Start(o, on, func(dev pair.Device, at string) (string, string, func(), error) {
 		return d.addPaired(dev, name, at)
 	})
 }
 
-// startWait waits for a device to pair for kind; c says which networks
-// are this computer's own. on is asked again once it waits: what the
-// pairing is for may have been switched off meanwhile, which saves that
-// before it ends the wait (stopPairing needs d.waits.mu).
-func (d *Daemon) startWait(kind *pair.Kind, enter bool, c *config.Server, allow func(netip.Addr) bool, on func() error, add snakeypair.AddDevice) (snakeypair.Status, error) {
-	if err := on(); err != nil {
-		return snakeypair.Status{}, err
-	}
-	var control func(string, string, syscall.RawConn) error
-	if lc, ok := d.sys.(platform.ListenControl); ok {
-		control = lc.ListenControl
-	}
-	d.waits.mu.Lock()
-	defer d.waits.mu.Unlock()
-	if old := d.waits.w; old != nil {
-		old.Cancel()
-		old.Wait()
-	}
-	if d.waits.closed {
-		return snakeypair.Status{}, ErrClosed
-	}
-	o := snakeypair.WaitOptions{Name: computerName(), Listen: d.pairListen, Addrs: pairAddrs(c), Control: control, Allow: allow, Enter: enter, Kind: kind}
+// waitOptions say how to wait for a device; c says which networks are this
+// computer's own.
+func (d *Daemon) waitOptions(c *config.Server, allow func(netip.Addr) bool) snakeypair.WaitOptions {
+	o := snakeypair.WaitOptions{Name: computerName(), Listen: d.pairListen, Addrs: pairAddrs(c), Control: d.listenControl(), Allow: allow}
 	if d.pairListen != "" {
 		o.Name = "" // tests: no mDNS
 	}
-	w, err := snakeypair.WaitForDevice(o, add)
-	if err != nil {
-		return snakeypair.Status{}, err
+	return o
+}
+
+// listenControl keeps a listening socket outside the capture (nil: nothing
+// to do).
+func (d *Daemon) listenControl() func(network, address string, c syscall.RawConn) error {
+	if lc, ok := d.sys.(platform.ListenControl); ok {
+		return lc.ListenControl
 	}
-	d.waits.w, d.waits.kind = w, kind
-	if err := on(); err != nil {
-		w.Cancel()
-		w.Wait()
-		return snakeypair.Status{}, err
-	}
-	return w.Status(), nil
+	return nil
 }
 
 // PairStatus is the pairing in progress (or the last one).
 func (d *Daemon) PairStatus(id string) (snakeypair.Status, error) {
-	return pairStatus(d.waitOf(pair.Tunnel, id))
+	return d.waits.Status(pair.Tunnel, id)
 }
 
 // PairAnswer passes the person's verdict on an older device's icons.
 func (d *Daemon) PairAnswer(id string, match bool) (snakeypair.Status, error) {
-	return pairAnswer(d.waitOf(pair.Tunnel, id), match)
+	return d.waits.Answer(pair.Tunnel, id, match)
 }
 
 // PairCancel stops waiting.
 func (d *Daemon) PairCancel(id string) (snakeypair.Status, error) {
-	return pairCancel(d.waitOf(pair.Tunnel, id))
-}
-
-func pairStatus(w *snakeypair.Waiting) (snakeypair.Status, error) {
-	if w == nil {
-		return snakeypair.Status{}, errNoPairing
-	}
-	return w.Status(), nil
-}
-
-func pairAnswer(w *snakeypair.Waiting, match bool) (snakeypair.Status, error) {
-	if w == nil {
-		return snakeypair.Status{}, errNoPairing
-	}
-	err := w.Answer(match)
-	return w.Status(), err
-}
-
-func pairCancel(w *snakeypair.Waiting) (snakeypair.Status, error) {
-	if w == nil {
-		return snakeypair.Status{}, errNoPairing
-	}
-	w.Cancel()
-	return w.Status(), nil
-}
-
-// waitOf is the pairing of that kind (and id, unless ""), nil if there
-// is none: a controller of this computer never sees or answers the
-// pairing of another one.
-func (d *Daemon) waitOf(kind *pair.Kind, id string) *snakeypair.Waiting {
-	d.waits.mu.Lock()
-	defer d.waits.mu.Unlock()
-	if d.waits.w == nil || d.waits.kind != kind || (id != "" && d.waits.w.Status().ID != id) {
-		return nil
-	}
-	return d.waits.w
-}
-
-// stopPairing ends a wait of that kind (what it is for is off); nil: any,
-// for good (the helper closes).
-func (d *Daemon) stopPairing(kind *pair.Kind) {
-	d.waits.mu.Lock()
-	w := d.waits.w
-	if kind == nil {
-		d.waits.closed = true
-	} else if d.waits.kind != kind {
-		w = nil
-	}
-	d.waits.mu.Unlock()
-	if w != nil {
-		w.Cancel()
-		w.Wait()
-	}
-}
-
-// pairingNetworkChanged ends a wait whose socket is bound to the old
-// network's interface (macOS, Windows).
-func (d *Daemon) pairingNetworkChanged() {
-	d.waits.mu.Lock()
-	w := d.waits.w
-	d.waits.mu.Unlock()
-	if w != nil {
-		w.Stop("the network changed: start again")
-	}
+	return d.waits.Cancel(pair.Tunnel, id)
 }
 
 // addPaired adds a paired device to the server and returns the name it
@@ -266,21 +171,6 @@ func cloneServer(c *config.Server) *config.Server {
 	return &n
 }
 
-// goodName: a device name is one line of up to 40 characters, valid
-// UTF-8, without control or formatting characters (bidi overrides
-// among them), and not "." or "..", which a request's path cannot name.
-func goodName(n string) bool {
-	if !utf8.ValidString(n) || utf8.RuneCountInString(n) > 40 || n == "." || n == ".." {
-		return false
-	}
-	for _, r := range n {
-		if unicode.IsControl(r) || unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp) {
-			return false
-		}
-	}
-	return true
-}
-
 // nameTaken: device names are unique, ignoring case, across the server's
 // devices, gateway mode's and the OpenVPN and WireGuard servers' clients.
 func nameTaken(c *config.Server, name string) bool {
@@ -311,7 +201,7 @@ func nameTaken(c *config.Server, name string) bool {
 // that is free; "device" if it sent none that fits.
 func freeName(c *config.Server, name string) string {
 	name = strings.TrimSpace(name)
-	if name == "" || !goodName(name) {
+	if name == "" || !snakeypair.GoodName(name) {
 		name = "device"
 	}
 	if !nameTaken(c, name) {
