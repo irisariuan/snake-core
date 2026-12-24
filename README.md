@@ -57,7 +57,7 @@ Each folder is one feature: a program takes those it needs.
 | `shared/sitelist` | The list of the sites whose HTTPS is intercepted: the rule format for names, what is done with their traffic (`drop:example.com/ads`, see action.go), values in quotation marks (see quote.go), and how the list is saved for older versions |
 | `shared/content` | Content rules for intercepted HTTP messages: matching and editing addresses, headers and bodies |
 | `shared/export` | Intercepted requests written down for other tools: a curl command, a HAR file |
-| `shared/config` | Settings both read: which program a connection belongs to, HTTPS interception and its content rules |
+| `shared/config` | Settings both read: which program a connection belongs to, how a DNS server is asked, HTTPS interception and its content rules |
 | `shared/intercept` | HTTPS interception for listed sites (off by default): the certificate authority, connections to the sites with their names hidden (ECH) where they can be, what apps refuse. A program says in the fields of `Proxy` and `Request` what it does its own way |
 | `shared/intercept/inspect` | Rules for what is in intercepted messages (record, block, replace), and the live viewer's events, kept in memory only |
 | `shared/inspect` | Content rules on the HTTP messages of intercepted connections, and the live viewer of them; holds requests for a person to edit, and sends them again |
