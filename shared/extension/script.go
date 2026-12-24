@@ -60,11 +60,18 @@ type given struct {
 	Message Message `json:"message"`
 }
 
+func tooLong(code string) *Error {
+	if len(code) > CodeLimit {
+		return &Error{Kind: Code, Message: "the code is too long"}
+	}
+	return nil
+}
+
 // load runs the code once. The log tells what it wrote meanwhile, also if
 // it failed.
 func load(code string, limits Limits) (s *script, log []string, err *Error) {
-	if len(code) > CodeLimit {
-		return nil, nil, &Error{Kind: Code, Message: "the code is too long"}
+	if err := tooLong(code); err != nil {
+		return nil, nil, err
 	}
 	if !utf8.ValidString(code) {
 		return nil, nil, &Error{Kind: Code, Message: "the code is not text"}

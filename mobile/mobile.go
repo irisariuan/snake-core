@@ -164,6 +164,7 @@ func (c *Core) start(sys platform.System, started func()) (err error) {
 		if d, stop := c.d, c.stop; d != nil {
 			c.d, c.stop = nil, nil
 			c.dropFlow()
+			c.off.HandOver(nil)
 			stop()
 			d.Close()
 		} else {
@@ -184,6 +185,7 @@ func (c *Core) start(sys platform.System, started func()) (err error) {
 	go d.WatchASN(ctx)
 	go d.WatchHealth(ctx)
 	c.d, c.stop = d, cancel
+	c.off.HandOver(d)
 	if started != nil {
 		started()
 	}
@@ -201,6 +203,7 @@ func (c *Core) Stop() {
 		// With c.d, under the same lock: a start right after this Stop
 		// sets its own device, which must not be wiped by this one.
 		c.dropFlow()
+		c.off.HandOver(nil)
 	}
 	c.mu.Unlock()
 	if d == nil {
