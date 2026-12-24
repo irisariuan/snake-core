@@ -2,4 +2,4 @@
 
 package worker
 
-func old() int { return 1 }
+func old(string) int { return 1 }

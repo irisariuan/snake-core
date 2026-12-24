@@ -27,8 +27,8 @@ func TestMain(m *testing.M) {
 		if len(os.Args) > 2 && strings.HasPrefix(os.Args[2], probe) {
 			os.Exit(escape(strings.TrimPrefix(os.Args[2], probe)))
 		}
-		if len(os.Args) > 2 && os.Args[2] == oldKernel {
-			os.Exit(old())
+		if len(os.Args) > 2 && strings.HasPrefix(os.Args[2], oldKernel) {
+			os.Exit(old(strings.TrimPrefix(os.Args[2], oldKernel)))
 		}
 		os.Exit(Main(os.Args[2:]))
 	}
@@ -139,7 +139,7 @@ func TestNoRights(t *testing.T) {
 	defer leak(t)()
 	for i, way := range ways() {
 		var log locked
-		w, err := startAs(way, self, []string{Arg, probe + port + "|" + f.Name()}, &log, func() {})
+		w, err := startAs(way, self, []string{Arg, probe + port + "|" + f.Name()}, &log, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

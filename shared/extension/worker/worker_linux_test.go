@@ -2,7 +2,6 @@ package worker
 
 import (
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -11,6 +10,7 @@ import (
 	"syscall"
 	"testing"
 	"time"
+	"unsafe"
 
 	"golang.org/x/sys/unix"
 )
@@ -30,6 +30,10 @@ func tryMore(try func(string, func() error)) {
 	})
 	try("shares memory", func() error {
 		_, err := unix.Mmap(-1, 0, 4096, unix.PROT_READ|unix.PROT_WRITE, unix.MAP_SHARED|unix.MAP_ANON)
+		return err
+	})
+	try("takes memory as a stack", func() error {
+		_, err := unix.Mmap(-1, 0, 4096, unix.PROT_READ|unix.PROT_WRITE, unix.MAP_PRIVATE|unix.MAP_ANON|unix.MAP_GROWSDOWN)
 		return err
 	})
 	try("takes too much memory", func() error {
@@ -54,8 +58,10 @@ func TestOpenFiles(t *testing.T) {
 }
 
 // old is a worker on a kernel without filters, that a script has taken over:
-// it says how much memory it can share and starts a process that stays.
-func old() int {
+// it says how much memory it can share and starts a process that stays, and
+// sends the signal does to all it can.
+func old(does string) int {
+	signal, _ := strconv.Atoi(does)
 	canFilter = func() bool { return false }
 	if err := drop(true); err != nil {
 		fmt.Print("could not drop: ", err)
@@ -70,12 +76,21 @@ func old() int {
 			return 1
 		}
 	}
+	if _, _, err := syscall.RawSyscall(unix.SYS_SHMGET, 0, 4096, 0o1600); err != 0 {
+		fmt.Println("no segment: ", err)
+		return 1
+	}
+	soon := unix.NsecToTimespec(int64(100 * time.Millisecond))
 	pid, _, err := syscall.RawSyscall6(unix.SYS_CLONE, uintptr(unix.SIGCHLD), 0, 0, 0, 0, 0)
 	if err != 0 {
 		fmt.Println("no process: ", err)
 		return 1
 	}
 	if pid == 0 {
+		syscall.RawSyscall6(unix.SYS_PSELECT6, 0, 0, 0, 0, uintptr(unsafe.Pointer(&soon)), 0) // the number gets out first
+		for signal != 0 {
+			syscall.RawSyscall(unix.SYS_KILL, ^uintptr(0), uintptr(signal), 0)
+		}
 		for {
 			syscall.RawSyscall6(unix.SYS_PSELECT6, 0, 0, 0, 0, 0, 0)
 		}
@@ -98,41 +113,43 @@ func TestOldKernel(t *testing.T) {
 	real := canFilter
 	canFilter = func() bool { return false }
 	defer func() { canFilter = real }()
-	var log locked
-	over := watch(self)
-	plain := ways()[len(ways())-1]
-	w, err := startAs(plain, self, []string{Arg, oldKernel}, &log, over)
-	if err != nil {
-		t.Fatal(err)
-	}
-	b := make([]byte, 200)
-	n, _ := w.Out.Read(b)
-	pid, err := strconv.Atoi(strings.TrimSpace(string(b[:n])))
-	if err != nil {
-		rest, _ := io.ReadAll(w.Out)
-		t.Fatalf("%q %s", b[:n], rest)
-	}
-	if err := syscall.Kill(pid, 0); err != nil {
-		t.Fatal("its process is not there: ", err)
-	}
-	w.Kill()
-	ended := func() bool {
-		stat, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
-		return err != nil || strings.Contains(string(stat), ") Z ") // nobody may ask for it here
-	}
-	for deadline := time.Now().Add(5 * time.Second); !ended(); time.Sleep(10 * time.Millisecond) {
-		if time.Now().After(deadline) {
-			syscall.Kill(pid, syscall.SIGKILL)
-			t.Fatal("its process is still there")
+	for _, signal := range []syscall.Signal{0, syscall.SIGSTOP, syscall.SIGKILL} {
+		for range 3 { // it is a race
+			var log locked
+			count, err := watch(self)
+			if err != nil {
+				t.Fatal(signal, err)
+			}
+			w, err := startAs(ways()[len(ways())-1], self, []string{Arg, oldKernel + strconv.Itoa(int(signal))}, &log, count)
+			if err != nil {
+				t.Fatal(err)
+			}
+			b := make([]byte, 200)
+			n, _ := w.Out.Read(b)
+			pid, err := strconv.Atoi(strings.TrimSpace(string(b[:n])))
+			if err != nil {
+				t.Fatalf("%q %s", b[:n], log.String())
+			}
+			if err := syscall.Kill(pid, 0); err != nil {
+				t.Fatal("its process is not there: ", err)
+			}
+			time.Sleep(150 * time.Millisecond)
+			w.Kill()
+			count, err = watch(self) // the next one waits for the end of it
+			if err != nil {
+				t.Fatal(signal, err)
+			}
+			if stat, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat"); err == nil && !strings.Contains(string(stat), ") Z ") { // nobody may ask for it here
+				syscall.Kill(pid, syscall.SIGKILL)
+				t.Errorf("signal %d: its process is still there", signal)
+			}
+			if b, err := os.ReadFile("/proc/sysvipc/shm"); err != nil || strings.Contains(string(b), " "+strconv.Itoa(nobody)+" ") {
+				t.Errorf("its segment is still there: %s %v", b, err)
+			}
+			count.over()
 		}
 	}
-	for { // the sweep is over
-		alive.Lock()
-		n := alive.n
-		alive.Unlock()
-		if n == 0 {
-			return
-		}
-		time.Sleep(10 * time.Millisecond)
+	if alive.n != 0 || alive.stops != 0 || alive.ending != nil {
+		t.Errorf("%d, %d", alive.n, alive.stops)
 	}
 }
