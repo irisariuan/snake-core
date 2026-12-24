@@ -56,12 +56,15 @@ func (e *Engine) intercept(app config.App, policy int, known []string, dst netip
 	if !whole {
 		return in, out, false
 	}
-	r := mitm.Request{App: app, Policy: policy, Conn: seq, Name: h.ServerName, ALPN: h.ALPN, ECH: h.ECH, Client: in, Up: out, Redial: redial,
+	r := mitm.Request{App: app, Policy: policy, Conn: seq, Dst: dst.String(), Name: h.ServerName, ALPN: h.ALPN, ECH: h.ECH, Client: in, Up: out, Redial: redial,
 		Began: func() { e.change(seq, func(r *Record) { r.Intercepted, r.Conn = true, seq }) }}
 	var up net.Conn
 	var err error
 	switch {
-	case e.hidesName(app, h, known, dst) || h.ECH && e.mitm.OwnKeyFor(h.ServerName):
+	case e.hidesName(app, h, known, dst):
+		in, up, done, err = e.mitm.Hidden(r)
+	case h.ECH && e.mitm.OwnKeyFor(h.ServerName):
+		r.Seen, r.Ask = true, e.askFor(app, h.ServerName)
 		in, up, done, err = e.mitm.Hidden(r)
 	case e.mitm.Wants(app, policy, h.ServerName):
 		r.Ask = e.askFor(app, h.ServerName)

@@ -57,23 +57,25 @@ type OwnKey struct {
 	key *ecdh.PrivateKey
 }
 
-// NewOwnKey makes one. Its id is none that the site uses.
-func NewOwnKey(f *Front) (*OwnKey, error) {
-	var id [1]byte
-	for {
-		if _, err := rand.Read(id[:]); err != nil {
-			return nil, err
-		}
-		if !f.Has(id[0]) {
-			break
+// NewOwnKey makes one for a name. Its id is none that the site uses (f, nil:
+// it is not known to use any).
+func NewOwnKey(name string, f *Front) (*OwnKey, error) {
+	var from [1]byte
+	if _, err := rand.Read(from[:]); err != nil {
+		return nil, err
+	}
+	id := from[0]
+	for f != nil && f.Has(id) {
+		if id++; id == from[0] {
+			return nil, errKeys // it uses all
 		}
 	}
 	key, err := ecdh.X25519().GenerateKey(rand.Reader)
 	if err != nil {
 		return nil, err
 	}
-	cfg, err := newConfig(id[0], key.PublicKey().Bytes(), f.Name)
-	return &OwnKey{cfg, id[0], key}, err
+	cfg, err := newConfig(id, key.PublicKey().Bytes(), name)
+	return &OwnKey{cfg, id, key}, err
 }
 
 // ID is the key's id.
@@ -192,7 +194,11 @@ func (o *OwnKey) Open(h *Hidden) (sni.Hello, error) {
 	if err != nil {
 		return sni.Hello{}, err
 	}
-	return sni.ParseHello(record(message(msgClientHello, in.body(in.sid)), 1))
+	msg, err := in.message()
+	if err != nil {
+		return sni.Hello{}, err
+	}
+	return sni.ParseHello(record(msg, 1))
 }
 
 // again is a connection whose start was read already.
@@ -213,6 +219,10 @@ func (a *again) CloseWrite() error {
 // ErrRejected: the site no longer has the key that a hello was hidden with.
 // Nothing was sent to the app.
 var ErrRejected = errors.New("the site turned its ECH key down")
+
+// ErrRejectedLate is the same when the app has had a part of the site's
+// answer already: it has to begin again.
+var ErrRejectedLate = errors.New("the site turned its ECH key down on the second hello")
 
 // Reseal hides the name in an app's hello, made with Snake's own key, again
 // with a real key of the site, and sends it on. The TLS connection inside
@@ -235,7 +245,10 @@ func Reseal(app, site net.Conn, own *OwnKey, h *Hidden, f *Front) error {
 	if _, err := site.Write(record(message(msgClientHello, body), 1)); err != nil {
 		return err
 	}
-	first := message(msgClientHello, in.body(in.sid))
+	first, err := in.message()
+	if err != nil {
+		return err
+	}
 	fromSite := &records{r: site, keep: true}
 	sh, err := fromSite.message()
 	if err != nil {
@@ -249,6 +262,9 @@ func Reseal(app, site net.Conn, own *OwnKey, h *Hidden, f *Front) error {
 		return err
 	}
 	// HelloRetryRequest: the app says hello once more, with other key shares.
+	if ok, err := acceptedRetry(sh, first); err != nil || !ok {
+		return errors.Join(err, ErrRejected)
+	}
 	if _, err := app.Write(fromSite.raw); err != nil {
 		return err
 	}
@@ -279,9 +295,12 @@ func Reseal(app, site net.Conn, own *OwnKey, h *Hidden, f *Front) error {
 	if err != nil {
 		return err
 	}
-	// Too late to begin again: the app sees the end of the connection.
-	if ok, err := accepted(sh2, first, sh, message(msgClientHello, in2.body(in2.sid))); err != nil || !ok {
-		return errors.Join(err, errors.New("the site turned its ECH key down on the second hello"))
+	second, err := in2.message()
+	if err != nil {
+		return err
+	}
+	if ok, err := accepted(sh2, first, sh, second); err != nil || !ok {
+		return errors.Join(err, ErrRejectedLate)
 	}
 	_, err = app.Write(fromSite.raw)
 	return err
@@ -301,13 +320,16 @@ type records struct {
 // only in raw.
 func (r *records) message() ([]byte, error) {
 	var m []byte
-	for {
+	for between := 0; ; {
 		var hd [5]byte
 		if _, err := io.ReadFull(r.r, hd[:]); err != nil {
 			return nil, err
 		}
 		n := int(binary.BigEndian.Uint16(hd[3:]))
-		if n > 16384+256 || hd[1] != 3 {
+		if n == 0 || n > 16384+256 || hd[1] != 3 {
+			return nil, errBad
+		}
+		if hd[0] == recordCCS && n != 1 {
 			return nil, errBad
 		}
 		b := make([]byte, n)
@@ -319,6 +341,8 @@ func (r *records) message() ([]byte, error) {
 		}
 		if hd[0] != recordHandshake {
 			switch {
+			case r.other == nil && between == 2: // one belongs there
+				return nil, errBad
 			case len(m) > 0 || hd[0] == recordAlert || hd[0] != recordCCS && r.other == nil:
 				return nil, errBad
 			case r.other != nil:
@@ -326,6 +350,7 @@ func (r *records) message() ([]byte, error) {
 					return nil, err
 				}
 			}
+			between++
 			continue
 		}
 		if m = append(m, b...); len(m) > maxMessage {
@@ -383,7 +408,18 @@ func parseList(list []byte) (out []echConfig, err error) {
 			}
 			c.suites = append(c.suites, [2]uint16{a, b})
 		}
-		out = append(out, c)
+		skip := false
+		for !ex.Empty() {
+			var t uint16
+			var d cryptobyte.String
+			if !ex.ReadUint16(&t) || !ex.ReadUint16LengthPrefixed(&d) {
+				return nil, errBad
+			}
+			skip = skip || t&0x8000 != 0 // one that has to be understood
+		}
+		if !skip {
+			out = append(out, c)
+		}
 	}
 	return out, nil
 }
@@ -448,12 +484,17 @@ func parseHello(body []byte) (*hello, error) {
 	if !s.ReadUint16LengthPrefixed(&ex) {
 		return nil, errBad
 	}
+	seen := map[uint16]bool{}
 	for !ex.Empty() {
 		var e ext
 		var d cryptobyte.String
 		if !ex.ReadUint16(&e.typ) || !ex.ReadUint16LengthPrefixed(&d) {
 			return nil, errBad
 		}
+		if seen[e.typ] {
+			return nil, errBad
+		}
+		seen[e.typ] = true
 		e.data = d
 		h.exts = append(h.exts, e)
 	}
@@ -463,7 +504,13 @@ func parseHello(body []byte) (*hello, error) {
 	return &h, nil
 }
 
-func (h *hello) body(sid []byte) []byte {
+// message is the whole ClientHello.
+func (h *hello) message() ([]byte, error) {
+	b, err := h.body(h.sid)
+	return message(msgClientHello, b), err
+}
+
+func (h *hello) body(sid []byte) ([]byte, error) {
 	var b cryptobyte.Builder
 	b.AddBytes(h.head)
 	b.AddUint8LengthPrefixed(func(b *cryptobyte.Builder) { b.AddBytes(sid) })
@@ -474,7 +521,7 @@ func (h *hello) body(sid []byte) []byte {
 			b.AddUint16LengthPrefixed(func(b *cryptobyte.Builder) { b.AddBytes(e.data) })
 		}
 	})
-	return b.BytesOrPanic()
+	return b.Bytes()
 }
 
 func (h *hello) ext(t uint16) []byte {
@@ -643,14 +690,17 @@ func sniData(name string) []byte {
 // it carried. Nothing of the inner one shows.
 func (s *sealer) seal(outer, inner *hello, second bool) ([]byte, error) {
 	// EncodedClientHelloInner: no session id, padded.
-	pt := inner.body(nil)
+	pt, err := inner.body(nil)
+	if err != nil {
+		return nil, err
+	}
 	pad := 0
 	if n := len(inner.name()); n < int(s.c.maxName) {
 		pad = int(s.c.maxName) - n
 	}
 	pt = append(pt, make([]byte, pad)...)
 	pt = append(pt, make([]byte, 31-(len(pt)-1)%32)...)
-	mk := func(payload []byte) []byte {
+	mk := func(payload []byte) ([]byte, error) {
 		var b cryptobyte.Builder
 		b.AddUint8(0)
 		b.AddUint16(s.c.suites[0][0])
@@ -662,15 +712,18 @@ func (s *sealer) seal(outer, inner *hello, second bool) ([]byte, error) {
 			}
 		})
 		b.AddUint16LengthPrefixed(func(b *cryptobyte.Builder) { b.AddBytes(payload) })
-		return b.BytesOrPanic()
+		return b.Bytes()
 	}
 	out := *outer
-	build := func(payload []byte) []byte {
+	build := func(payload []byte) ([]byte, error) {
 		out.exts = nil
 		for _, e := range outer.exts {
 			switch e.typ {
 			case extECH:
-				e.data = mk(payload)
+				var err error
+				if e.data, err = mk(payload); err != nil {
+					return nil, err
+				}
 			case extSNI:
 				e.data = sniData(s.c.publicName)
 			}
@@ -678,12 +731,15 @@ func (s *sealer) seal(outer, inner *hello, second bool) ([]byte, error) {
 		}
 		return out.body(outer.sid)
 	}
-	aad := build(make([]byte, len(pt)+16))
+	aad, err := build(make([]byte, len(pt)+16)) // all AEADs here add 16 bytes
+	if err != nil {
+		return nil, err
+	}
 	ct, err := s.s.Seal(aad, pt)
 	if err != nil {
 		return nil, err
 	}
-	return build(ct), nil
+	return build(ct)
 }
 
 func message(typ byte, body []byte) []byte {
@@ -715,44 +771,81 @@ func isRetry(sh []byte) bool {
 // whole messages; after a HelloRetryRequest, hrr is that and second the inner
 // hello that followed.
 func accepted(sh, first, hrr, second []byte) (bool, error) {
-	s := cryptobyte.String(sh)
-	var random []byte
-	var sid cryptobyte.String
-	var suite uint16
-	if len(sh) == 0 || sh[0] != msgServerHello || !s.Skip(6) || !s.ReadBytes(&random, 32) || !s.ReadUint8LengthPrefixed(&sid) || !s.ReadUint16(&suite) {
-		return false, errBad
-	}
-	newHash := func() hash.Hash { return sha256.New() }
-	if suite == tls.TLS_AES_256_GCM_SHA384 {
-		newHash = func() hash.Hash { return sha512.New384() }
+	newHash, _, err := readServerHello(sh)
+	if err != nil {
+		return false, err
 	}
 	t := newHash()
 	if hrr == nil {
 		t.Write(first)
 	} else {
-		a := newHash()
-		a.Write(first)
-		t.Write(message(msgHash, a.Sum(nil)))
+		t.Write(message(msgHash, sum(newHash, first)))
 		t.Write(hrr)
 		t.Write(second)
 	}
-	conf := bytes.Clone(sh)
-	clear(conf[30:38]) // the last 8 bytes of the random
-	t.Write(conf)
-	last := first
-	if hrr != nil {
-		last = second
-	}
-	prk, err := hkdf.Extract(newHash, last[6:38], nil)
+	// The last 8 bytes of the random are the answer.
+	return confirms(newHash, t, sh, 30, first, "ech accept confirmation")
+}
+
+// acceptedRetry is accepted for a HelloRetryRequest (RFC 9849, 7.2.1).
+func acceptedRetry(hrr, first []byte) (bool, error) {
+	newHash, exts, err := readServerHello(hrr)
 	if err != nil {
 		return false, err
 	}
-	const label = "tls13 ech accept confirmation"
-	info := []byte{0, 8, byte(len(label))}
-	info = append(append(info, label...), byte(t.Size()))
+	for at := len(hrr) - len(exts); !exts.Empty(); at = len(hrr) - len(exts) {
+		var typ uint16
+		var d cryptobyte.String
+		if !exts.ReadUint16(&typ) || !exts.ReadUint16LengthPrefixed(&d) {
+			return false, errBad
+		}
+		if typ == extECH && len(d) == 8 {
+			t := newHash()
+			t.Write(message(msgHash, sum(newHash, first)))
+			return confirms(newHash, t, hrr, at+4, first, "hrr ech accept confirmation")
+		}
+	}
+	return false, nil
+}
+
+// readServerHello returns the hash of its cipher suite and its extensions,
+// which are the end of the message.
+func readServerHello(sh []byte) (newHash func() hash.Hash, exts cryptobyte.String, err error) {
+	s := cryptobyte.String(sh)
+	var sid cryptobyte.String
+	var suite uint16
+	if len(sh) == 0 || sh[0] != msgServerHello || !s.Skip(4+2+32) || !s.ReadUint8LengthPrefixed(&sid) || !s.ReadUint16(&suite) ||
+		!s.Skip(1) || !s.ReadUint16LengthPrefixed(&exts) || !s.Empty() {
+		return nil, nil, errBad
+	}
+	if suite == tls.TLS_AES_256_GCM_SHA384 {
+		return func() hash.Hash { return sha512.New384() }, exts, nil
+	}
+	return func() hash.Hash { return sha256.New() }, exts, nil
+}
+
+func sum(newHash func() hash.Hash, b []byte) []byte {
+	h := newHash()
+	h.Write(b)
+	return h.Sum(nil)
+}
+
+// confirms compares the 8 bytes of msg from at on with what they are if the
+// site used the inner hello first. t has what came before msg.
+func confirms(newHash func() hash.Hash, t hash.Hash, msg []byte, at int, first []byte, label string) (bool, error) {
+	conf := bytes.Clone(msg)
+	clear(conf[at : at+8])
+	t.Write(conf)
+	prk, err := hkdf.Extract(newHash, first[6:38], nil)
+	if err != nil {
+		return false, err
+	}
+	label = "tls13 " + label
+	info := append([]byte{0, 8, byte(len(label))}, label...)
+	info = append(info, byte(t.Size()))
 	want, err := hkdf.Expand(newHash, prk, string(t.Sum(info)), 8)
 	if err != nil {
 		return false, err
 	}
-	return bytes.Equal(want, random[24:]), nil
+	return bytes.Equal(want, msg[at:at+8]), nil
 }

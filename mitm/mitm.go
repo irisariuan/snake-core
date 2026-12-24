@@ -110,7 +110,7 @@ type Proxy struct {
 	accepted map[key]bool
 	// fronts are the outer names that apps said, see Hidden.
 	fronts map[string]*front
-	// letOne: until when the next hello with a real key is left alone.
+	// letOne: until when hellos with a real key are left alone.
 	letOne map[key]time.Time
 	// offered counts the keys of Snake's that apps did not use.
 	offered map[key]offers
@@ -658,6 +658,14 @@ type Request struct {
 	// Began is told when the app accepted the certificate.
 	Began func()
 
+	// Dst is the address of the site. Seen: Snake saw the app look Name up
+	// there. Only Hidden reads them.
+	Dst  string
+	Seen bool
+
+	// offer is a key of Snake's that an app is to try again with if it did
+	// hide a name.
+	offer []tls.EncryptedClientHelloKey
 	// Of a connection on which the app hid the name, with a key of Snake's
 	// (Hidden): that key, and the site's own ECHConfigList. Snake's connection
 	// hides the name too, or there is none.
@@ -749,7 +757,7 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 		return alone(up, err)
 	}
 	hidden := site.ConnectionState().ECHAccepted
-	conf := &tls.Config{Certificates: []tls.Certificate{*leaf}, MinVersion: tls.VersionTLS12, EncryptedClientHelloKeys: r.keys}
+	conf := &tls.Config{Certificates: []tls.Certificate{*leaf}, MinVersion: tls.VersionTLS12, EncryptedClientHelloKeys: slices.Concat(r.keys, r.offer)}
 	if p := site.ConnectionState().NegotiatedProtocol; p != "" {
 		conf.NextProtos = []string{p} // the app speaks what the site chose
 	}
