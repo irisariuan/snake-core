@@ -189,6 +189,7 @@ func handler(d api) http.Handler {
 			fail(w, http.StatusBadRequest, err.Error())
 			return
 		}
+		keepSiteRules(body, d.Config(), cfg)
 		if err := rules.CheckSize(cfg); err != nil {
 			fail(w, http.StatusBadRequest, err.Error())
 			return

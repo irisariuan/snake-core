@@ -25,10 +25,10 @@ func before(domains []string, name string) bool {
 
 func TestOldListsMatchAsBefore(t *testing.T) {
 	names := []string{"example.com", "www.example.com", "a.b.example.com", "notexample.com", "example.com.test", "com", "nas", "x.nas", "anas",
-		"bank.example.com", "a.bank.example.com", "mybank.example.com", "other.test", "xn--fa-hia.de", "1.2.test", "a_b.example.com"}
+		"bank.example.com", "a.bank.example.com", "mybank.example.com", "other.test", "xn--fa-hia.de", "1.2.test", "a_b.example.com", "10.0.0.1", "x.a-.com"}
 	for _, list := range [][]string{
 		nil, {"example.com"}, {"*"}, {"example.com", "!bank.example.com"}, {"!bank.example.com", "example.com"}, {"*", "!example.com"},
-		{"!example.com"}, {"nas"}, {"*", "!nas"}, {"com", "!example.com"}, {"xn--fa-hia.de", "2.test"}, {"bank.example.com", "!example.com"},
+		{"!example.com"}, {"nas"}, {"*", "!nas"}, {"*", "!com"}, {"*", "!org", "!10.0.0.1", "!a-.com"}, {"10.0.0.1"}, {"com", "!example.com"}, {"xn--fa-hia.de", "2.test"}, {"bank.example.com", "!example.com"},
 	} {
 		l := Compile(list, nil)
 		for _, n := range names {
@@ -40,8 +40,13 @@ func TestOldListsMatchAsBefore(t *testing.T) {
 			t.Errorf("%q: any %v", list, l.Any())
 		}
 		// What an older version kept is kept the same way.
-		if d, r, err := Fold(list); err != nil || r != nil && !slices.ContainsFunc(list, func(s string) bool { return strings.Contains(s, "nas") || s == "com" }) || r == nil && !slices.Equal(d, list) {
-			t.Errorf("%q: %q %q %v", list, d, r, err)
+		if d, r, err := Fold(list); err == nil {
+			l := Compile(d, r)
+			for _, n := range names {
+				if l.Covers(n) != before(list, n) {
+					t.Errorf("%q saved as %q %q: %s changed", list, d, r, n)
+				}
+			}
 		}
 	}
 	if (*List)(nil).Any() || (*List)(nil).Covers("example.com") || Compile([]string{"*"}, nil).Covers("") {
@@ -94,12 +99,14 @@ func TestRead(t *testing.T) {
 		"asn:13335": errAddress, "cidr:203.0.113.0/24": errAddress, "203.0.113.9": errAddress, "!203.0.113.0/24": errAddress, "2001:db8::1": errAddress, "ip:1.2.3.4": errAddress,
 		"app:/Applications/Safari.app": errApp, "!app:name:curl": errApp, "app[tag=web]:example.com": errApp,
 		"!*": errAll, "!**": errAll, "!re:.": errAll,
+		"!com": nil, "!**.com": nil, "!~net": nil, "!nas": nil,
 	} {
 		if _, err := Read(line); err != want {
 			t.Errorf("%s: %v", line, err)
 		}
 	}
-	for _, bad := range []string{"!", "a b", "faß.de", "/x", "re:(", "***", "a..b", "**/x", "*://*.a.test/*", "*.a.test, *.b.test"} {
+	for _, bad := range []string{"!", "a b", "faß.de", "/x", "re:(", "***", "a..b", "**/x", "*://*.a.test/*", "*.a.test, *.b.test",
+		"!domain:bank.com", "!RE:bank", "RE:^bank", "!keyword:bank", "https//bank.com"} {
 		if _, err := Read(bad); err == nil {
 			t.Errorf("%q was taken", bad)
 		}
@@ -111,5 +118,21 @@ func TestRead(t *testing.T) {
 		if l, err := Read(line); err != nil || (l.Warning == Wide) != wide {
 			t.Errorf("%s: %+v %v", line, l, err)
 		}
+	}
+}
+
+func TestUnreadExclusionOpensNothing(t *testing.T) {
+	if l := Compile(nil, []string{"*", "! re:("}); l.Any() || l.Covers("a.test") {
+		t.Error("a list whose exclusion is lost is in use")
+	}
+}
+
+func TestPatternLimit(t *testing.T) {
+	list := slices.Repeat([]string{"~word"}, maxPatterns+1)
+	if _, _, err := Fold(list); err == nil {
+		t.Error("too many patterns")
+	}
+	if _, _, err := Fold(slices.Concat(list[1:], slices.Repeat([]string{"nas", "=a.test", ".a.test", "a.test"}, 1000))); err != nil {
+		t.Error(err)
 	}
 }

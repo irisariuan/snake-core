@@ -20,7 +20,6 @@ import (
 	"fmt"
 	"net/netip"
 	"regexp"
-	"slices"
 	"strings"
 
 	"github.com/irisariuan/snake-core/shared/match"
@@ -31,6 +30,10 @@ const All = "*"
 
 // Max is how many lines a list may have.
 const Max = 10000
+
+// maxPatterns is how many of them may be more than a name: those are tried
+// one by one on every connection.
+const maxPatterns = 1000
 
 // What is wrong with a line.
 var (
@@ -77,18 +80,11 @@ func Read(line string) (Line, error) {
 		return Line{}, errAction
 	}
 	p, err := match.Parse(s)
-	if err != nil {
+	if lo := strings.TrimSuffix(strings.ToLower(rest), "."); err != nil && word.MatchString(lo) {
 		// A name of one word, such as nas, with what is below it: it could
-		// always be listed.
-		if n := match.Normalize(rest); word.MatchString(n) {
-			bang := ""
-			if not {
-				bang = "!"
-			}
-			if p, err = match.Parse(bang + `re:^(.+\.)?` + regexp.QuoteMeta(n) + `$`); err == nil {
-				p.Raw = bang + n
-			}
-		}
+		// always be listed. The text itself has to be one: Normalize also
+		// leaves a word of a mistake such as domain:example.com.
+		p, err = name(lo, not), nil
 	}
 	if err != nil {
 		return Line{}, err
@@ -97,11 +93,11 @@ func Read(line string) (Line, error) {
 		return Line{}, errors.New(m) // it could open every site
 	}
 	l := Line{Pattern: p}
-	if wide(p) {
-		if not {
-			return Line{}, errAll
-		}
+	switch n := wide(p); {
+	case !not && n > 0:
 		l.Warning = Wide
+	case not && n == len(unlikely):
+		return Line{}, errAll
 	}
 	return l, nil
 }
@@ -120,16 +116,28 @@ func address(s string) bool {
 	return err == nil
 }
 
-// wide reports whether a rule takes about every site, or every one of a
-// large top-level domain: it has names that nobody would have listed.
-func wide(p match.Pattern) bool {
+// name is the rule for a name and what is below it.
+func name(d string, not bool) match.Pattern {
+	p := match.Pattern{Raw: d, Kind: match.Suffix, Value: d, Negate: not}
+	if not {
+		p.Raw = "!" + d
+	}
+	return p
+}
+
+// unlikely are names that nobody would have listed, some of them below large
+// top-level domains.
+var unlikely = []string{"qzxjvk.com", "www.qzxjvk.org", "qzxjvk.net", "a.b.qzxjvk", "qzxjvk"}
+
+// wide is how many of the unlikely names a rule has.
+func wide(p match.Pattern) (n int) {
 	p.Negate = false
-	for _, tld := range []string{"com", "org", "net"} {
-		if p.Match("qzxjvk."+tld) || p.Match("www.qzxjvk."+tld) {
-			return true
+	for _, u := range unlikely {
+		if p.Match(u) {
+			n++
 		}
 	}
-	return false
+	return n
 }
 
 // Fold returns the two fields of a list as they are saved: a list that the
@@ -139,7 +147,7 @@ func Fold(lines []string) (domains, rules []string, err error) {
 	if len(lines) > Max {
 		return nil, nil, fmt.Errorf("more than %d sites", Max)
 	}
-	old := true
+	old, patterns := true, 0
 	seen := map[string]bool{}
 	for _, line := range lines {
 		line = strings.TrimSpace(line)
@@ -154,15 +162,22 @@ func Fold(lines []string) (domains, rules []string, err error) {
 			old = old && line == ""
 			continue
 		}
-		name := l.Pattern.Raw
-		if name == "**" {
-			name = All
+		switch l.Pattern.Kind {
+		case match.Suffix, match.Exact, match.Subdomains:
+		default:
+			if patterns++; patterns > maxPatterns {
+				return nil, nil, fmt.Errorf("more than %d rules with a pattern", maxPatterns)
+			}
+		}
+		text := l.Pattern.Raw
+		if text == "**" {
+			text = All
 		} else if l.Pattern.Kind != match.Suffix || !plain.MatchString(l.Pattern.Value) || strings.Contains(line, " #") {
 			old = false
 		}
-		if !seen[name] {
-			seen[name] = true
-			domains = append(domains, name)
+		if !seen[text] {
+			seen[text] = true
+			domains = append(domains, text)
 		}
 	}
 	if old {
@@ -174,18 +189,34 @@ func Fold(lines []string) (domains, rules []string, err error) {
 // List is a list ready for use. nil has no site.
 type List struct{ set *match.Set }
 
-// Compile compiles both fields together. Lines that are no rules are left
-// out (validation refuses them at save).
+// Compile compiles both fields together. domains are names with what is below
+// them, "*" and "!name", as they always were. Lines of rules that cannot be
+// read are left out (validation refuses them at save), but when one of them
+// says what to leave out, the list has no site at all.
 func Compile(domains, rules []string) *List {
 	s := &match.Set{}
-	for _, line := range slices.Concat(domains, rules) {
+	add := func(p match.Pattern) {
+		if p.Negate {
+			s.Exclude = append(s.Exclude, p)
+		} else {
+			s.Include = append(s.Include, p)
+		}
+	}
+	for _, d := range domains {
+		if d == All {
+			l, _ := Read(All)
+			add(l.Pattern)
+		} else if n, not := strings.CutPrefix(d, "!"); n != "" {
+			add(name(n, not))
+		}
+	}
+	for _, line := range rules {
 		l, err := Read(line)
 		switch {
-		case err != nil || l.Blank:
-		case l.Pattern.Negate:
-			s.Exclude = append(s.Exclude, l.Pattern)
-		default:
-			s.Include = append(s.Include, l.Pattern)
+		case err != nil && strings.HasPrefix(strings.TrimSpace(line), "!"):
+			return &List{&match.Set{}}
+		case err == nil && !l.Blank:
+			add(l.Pattern)
 		}
 	}
 	return &List{s}
@@ -195,6 +226,6 @@ func Compile(domains, rules []string) *List {
 func (l *List) Any() bool { return l != nil && len(l.set.Include) > 0 }
 
 // Covers reports whether a site (a lower case name) is in the list.
-func (l *List) Covers(name string) bool {
-	return l.Any() && name != "" && l.set.MatchAny(name).Matched
+func (l *List) Covers(site string) bool {
+	return l.Any() && site != "" && l.set.MatchAny(site).Matched
 }

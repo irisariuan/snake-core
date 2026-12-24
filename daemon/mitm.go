@@ -161,13 +161,22 @@ func mitmRoutes(mux *http.ServeMux, d mitmAPI) {
 }
 
 // setsMITM reports whether settings change those of HTTPS interception: it
-// is only set on the computer itself. An app that does not know the newer
-// list of the sites leaves it out, and so changes nothing: it is put back.
+// is only set on the computer itself.
 func setsMITM(was, now *config.Config) bool {
-	if len(now.MITM.SiteRules) == 0 {
-		now.MITM.SiteRules = was.MITM.SiteRules
-	}
 	a, _ := json.Marshal(was.MITM)
 	b, _ := json.Marshal(now.MITM)
 	return !bytes.Equal(a, b)
+}
+
+// keepSiteRules puts back the list of the sites that settings sent as body
+// lack, because the app does not know its newer form (config.MITM.SiteRules).
+// One that empties the list sends it empty.
+func keepSiteRules(body []byte, was, now *config.Config) {
+	var sent struct{ MITM map[string]json.RawMessage }
+	if len(was.MITM.SiteRules) == 0 || len(now.MITM.Domains) > 0 || json.Unmarshal(body, &sent) != nil || sent.MITM == nil {
+		return
+	}
+	if _, there := sent.MITM["site_rules"]; !there {
+		now.MITM.SiteRules = was.MITM.SiteRules
+	}
 }

@@ -93,11 +93,21 @@ func TestMITMCalls(t *testing.T) {
 	}
 	// An older app there does not send back the list it does not know.
 	ruled := *d.Config()
-	ruled.MITM.Domains, ruled.MITM.SiteRules = nil, []string{"=example.com"}
+	ruled.MITM.On, ruled.MITM.Domains, ruled.MITM.SiteRules = true, nil, []string{"=example.com"}
 	if err := d.SetConfig(&ruled); err != nil {
 		t.Fatal(err)
 	}
 	if code, b := save(func(c *config.Config) { c.SniffSNI, c.MITM.SiteRules = false, nil }); code != http.StatusOK || !slices.Equal(d.Config().MITM.SiteRules, ruled.MITM.SiteRules) {
+		t.Fatalf("%d %s %+v", code, b, d.Config().MITM)
+	}
+	// Nor one here; what an app empties is empty.
+	body, _ := json.Marshal(d.Config())
+	body = bytes.Replace(body, []byte(`"site_rules":["=example.com"]`), []byte(`"domains":[]`), 1)
+	if code, b := call("PUT", "/v1/config", string(body)); code != http.StatusOK || !slices.Equal(d.Config().MITM.SiteRules, ruled.MITM.SiteRules) {
+		t.Fatalf("%d %s %+v", code, b, d.Config().MITM)
+	}
+	body = bytes.Replace(body, []byte(`"domains":[]`), []byte(`"domains":[],"site_rules":[]`), 1)
+	if code, b := call("PUT", "/v1/config", string(body)); code != http.StatusOK || len(d.Config().MITM.SiteRules) != 0 {
 		t.Fatalf("%d %s %+v", code, b, d.Config().MITM)
 	}
 	if code, b := save(func(c *config.Config) { c.MITM.SiteRules = []string{"**"} }); code != http.StatusForbidden {
