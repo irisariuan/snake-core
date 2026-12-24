@@ -16,7 +16,7 @@ import "errors"
 
 // confine asks for Apple's sandbox: sandbox_init(3) with the profile that
 // takes away everything but computing. Files that are open stay so.
-func confine() error {
+func confine(bool) error {
 	var why *C.char
 	if C.confine(&why) != 0 {
 		defer C.done(why)

@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -30,10 +31,10 @@ func TestMain(m *testing.M) {
 
 // escape is a worker that a script has taken over: it says what it still can
 // do. what has the port of a listener and a file that anyone may read and
-// write, with | between them.
+// write, in a directory that anyone may list, with | between them.
 func escape(what string) int {
 	port, file, _ := strings.Cut(what, "|")
-	if err := drop(); err != nil {
+	if err := drop(false); err != nil {
 		fmt.Print("could not drop: ", err)
 		return 1
 	}
@@ -45,7 +46,7 @@ func escape(what string) int {
 	try("reads a file", func() error { _, err := os.ReadFile(file); return err })
 	try("writes a file", func() error { return os.WriteFile(file, []byte("x"), 0o666) })
 	try("makes a file", func() error { return os.WriteFile(file+".new", nil, 0o600) })
-	try("lists files", func() error { _, err := os.ReadDir(os.TempDir()); return err })
+	try("lists files", func() error { _, err := os.ReadDir(filepath.Dir(file)); return err })
 	try("starts a program", func() error {
 		self, _ := os.Executable()
 		return exec.Command(self, Arg, "nothing").Start()
@@ -57,6 +58,7 @@ func escape(what string) int {
 		}
 		return err
 	})
+	tryMore(try)
 	fmt.Println(finished)
 	return 0
 }
@@ -85,22 +87,25 @@ func TestAnswers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var log locked
-	h := extension.NewHost(New(self, false, &log), extension.Computer, nil)
-	defer h.Close()
-	h.Set([]extension.Source{{Name: "a", Allowed: true, Code: `function connection(c) { return c.names[0] === "work.example" }`}})
-	var v extension.Verdict
-	for range 20 { // a slow machine may miss the first
-		if v, err = h.Connection("a", extension.Connection{Names: []string{"work.example"}}); err == nil {
-			break
+	for _, phone := range []bool{false, true} {
+		var log locked
+		h := extension.NewHost(New(self, phone, &log), extension.Computer, nil)
+		h.Set([]extension.Source{{Name: "a", Allowed: true, Code: `function connection(c) { return c.names[0] === "work.example" }`}})
+		var v extension.Verdict
+		for range 20 { // a slow machine may miss the first
+			if v, err = h.Connection("a", extension.Connection{Names: []string{"work.example"}}); err == nil {
+				break
+			}
+			time.Sleep(100 * time.Millisecond)
 		}
-		time.Sleep(100 * time.Millisecond)
-	}
-	if err != nil || !v.Yes {
-		t.Errorf("%+v %v\n%s", v, err, log.String())
+		if err != nil || !v.Yes {
+			t.Errorf("phone %v: %+v %v\n%s", phone, v, err, log.String())
+		}
+		h.Close()
 	}
 }
 
+// In every way that a worker may be started.
 func TestNoRights(t *testing.T) {
 	self, err := os.Executable()
 	if err != nil {
@@ -111,30 +116,38 @@ func TestNoRights(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer ln.Close()
-	f, err := os.CreateTemp("", "worker-test-")
+	dir, err := os.MkdirTemp("", "worker-test-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+	os.Chmod(dir, 0o755)
+	f, err := os.Create(filepath.Join(dir, "file"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	f.Close()
-	defer os.Remove(f.Name())
 	os.Chmod(f.Name(), 0o666)
 	_, port, _ := net.SplitHostPort(ln.Addr().String())
 
-	var log locked
-	w, err := start(self, []string{Arg, probe + port + "|" + f.Name()}, &log)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer w.Kill()
-	said, _ := io.ReadAll(w.Out)
-	t.Logf("still can: %q\n%s", said, log.String())
-	lines := strings.Split(strings.TrimSpace(string(said)), "\n")
-	if lines[len(lines)-1] != finished {
-		t.Fatal("it did not get to the end")
-	}
-	for _, line := range lines[:len(lines)-1] {
-		if !allowed(line) {
-			t.Errorf("a worker %s", line)
+	defer leak(t)()
+	for i, way := range ways() {
+		var log locked
+		w, err := startAs(way, self, []string{Arg, probe + port + "|" + f.Name()}, &log)
+		if err != nil {
+			t.Fatal(err)
+		}
+		said, _ := io.ReadAll(w.Out)
+		w.Kill()
+		t.Logf("way %d, still can: %q\n%s", i, said, log.String())
+		lines := strings.Split(strings.TrimSpace(string(said)), "\n")
+		if lines[len(lines)-1] != finished {
+			t.Fatal("it did not get to the end")
+		}
+		for _, line := range lines[:len(lines)-1] {
+			if !allowed(line) {
+				t.Errorf("way %d: a worker %s", i, line)
+			}
 		}
 	}
 }

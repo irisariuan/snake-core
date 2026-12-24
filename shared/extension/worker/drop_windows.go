@@ -8,7 +8,7 @@ import (
 
 // drop makes sure that whoever started this process has taken its rights away
 // (restricted): there is nothing left to give up here.
-func drop() error {
+func drop(bool) error {
 	if restricted, err := windows.GetCurrentProcessToken().IsRestricted(); err != nil {
 		return err
 	} else if !restricted {

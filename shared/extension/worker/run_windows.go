@@ -18,6 +18,9 @@ var createRestrictedToken = windows.NewLazySystemDLL("advapi32.dll").NewProc("Cr
 // through folders (CreateRestrictedToken).
 const disableMaxPrivilege = 0x1
 
+// lacks: there is one way only.
+func lacks(error) bool { return false }
+
 func ways() []func(*exec.Cmd) (started, error) {
 	return []func(*exec.Cmd) (started, error){restricted}
 }

@@ -2,4 +2,4 @@
 
 package worker
 
-func confine() error { return nil }
+func confine(bool) error { return nil }

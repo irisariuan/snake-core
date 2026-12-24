@@ -8,7 +8,8 @@
 //
 //   - Linux and the router: a user id that nothing else has, no capabilities,
 //     an empty directory as its root, no files, and where the kernel can, a
-//     network and process space of its own with nothing in it
+//     network and process space of its own with nothing in it, and a filter
+//     that refuses system calls for new processes, sockets and shared memory
 //   - macOS: the same user id and root, and Apple's sandbox without any rights
 //   - Windows: a restricted token of low integrity without privileges, in a
 //     job that allows one process
@@ -39,7 +40,8 @@ func Main(args []string) int {
 	if len(args) > 0 && args[0] == small {
 		limits = extension.Phone
 	}
-	if err := drop(); err != nil {
+	extension.Warm()
+	if err := drop(limits == extension.Phone); err != nil {
 		fmt.Fprintln(os.Stderr, "extensions do not run, as their process could not give up its rights:", err)
 		return 1
 	}
@@ -62,9 +64,12 @@ func New(path string, phone bool, log io.Writer) *extension.Process {
 
 func start(path string, args []string, log io.Writer) (w extension.Worker, err error) {
 	// The first way is the strictest; a system may lack what it needs.
-	for _, prepare := range ways() {
-		if w, err = startAs(prepare, path, args, log); err == nil {
-			return w, nil
+	for i, prepare := range ways() {
+		if w, err = startAs(prepare, path, args, log); err == nil || !lacks(err) {
+			break
+		}
+		if i == 0 && log != nil {
+			fmt.Fprintln(log, "this system cannot keep the process of the extensions apart in every way:", err)
 		}
 	}
 	return w, err
@@ -73,6 +78,9 @@ func start(path string, args []string, log io.Writer) (w extension.Worker, err e
 func startAs(prepare func(*exec.Cmd) (started, error), path string, args []string, log io.Writer) (w extension.Worker, err error) {
 	cmd := exec.Command(path, args...)
 	cmd.Env = []string{} // it says things about the system and the user
+	if zone, ok := os.LookupEnv("TZ"); ok {
+		cmd.Env = append(cmd.Env, "TZ="+zone)
+	}
 	cmd.Stderr = &capped{w: log, left: 4 << 10}
 	cmd.WaitDelay = time.Second
 	s, err := prepare(cmd)

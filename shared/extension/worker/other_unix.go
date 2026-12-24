@@ -9,4 +9,6 @@ import (
 
 func ways() []func(*exec.Cmd) (started, error) { return nil }
 
+func prepare() {}
+
 func empty() error { return errors.New("not made for this system") }
