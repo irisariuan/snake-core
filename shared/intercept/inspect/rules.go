@@ -1,5 +1,5 @@
 // Package inspect applies the content rules (config.MITM.Rules) to the HTTP
-// messages of intercepted connections (package mitm) and keeps the traffic
+// messages of intercepted connections (package intercept) and keeps the traffic
 // for the live viewer. The matching, the editing and the viewer are those of
 // packages shared/content and shared/inspect, which the router uses too.
 package inspect
@@ -7,7 +7,7 @@ package inspect
 import (
 	"slices"
 
-	"github.com/irisariuan/snake-core/config"
+	"github.com/irisariuan/snake-core/shared/config"
 	"github.com/irisariuan/snake-core/shared/content"
 	"github.com/irisariuan/snake-core/shared/sitelist"
 )

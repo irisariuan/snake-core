@@ -24,12 +24,12 @@ import (
 	"github.com/irisariuan/snake-core/engine"
 	"github.com/irisariuan/snake-core/gateway"
 	"github.com/irisariuan/snake-core/inbound"
-	"github.com/irisariuan/snake-core/mitm"
 	"github.com/irisariuan/snake-core/ovpn"
 	"github.com/irisariuan/snake-core/ovpnsrv"
 	"github.com/irisariuan/snake-core/platform"
 	"github.com/irisariuan/snake-core/router"
 	"github.com/irisariuan/snake-core/server"
+	mitm "github.com/irisariuan/snake-core/shared/intercept"
 	"github.com/irisariuan/snake-core/snakey"
 	"github.com/irisariuan/snake-core/wg"
 )

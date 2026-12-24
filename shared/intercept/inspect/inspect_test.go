@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/irisariuan/snake-core/config"
+	"github.com/irisariuan/snake-core/shared/config"
 	"github.com/irisariuan/snake-core/shared/sitelist"
 )
 
@@ -52,7 +52,7 @@ func TestBegin(t *testing.T) {
 	h := &Hub{}
 	h.After(0) // a viewer
 	for _, set := range []*Set{nil, Compile([]config.ContentRule{rule("upload", "headers", "accept", "record", "", false)}, nil)} {
-		x := Begin(set, h, config.App{ID: "app"}, 0, "a.example", "h2")
+		x := Begin(set, h, config.App{ID: "app"}, 0, "a.example", "h2", nil)
 		req, _ := http.NewRequest("GET", "https://a.example/x", nil)
 		req.Header.Set("Accept-Encoding", "gzip, br")
 		x.Request(req, "a.example")

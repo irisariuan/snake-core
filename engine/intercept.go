@@ -10,11 +10,11 @@ import (
 
 	"github.com/irisariuan/snake-core/config"
 	"github.com/irisariuan/snake-core/decide"
-	"github.com/irisariuan/snake-core/mitm"
+	mitm "github.com/irisariuan/snake-core/shared/intercept"
 	"github.com/irisariuan/snake-core/shared/sni"
 )
 
-// HTTPS interception (config.MITM, package mitm): after a connection was
+// HTTPS interception (config.MITM, package shared/intercept): after a connection was
 // decided and opened, as without it, its first bytes tell the site, and
 // mitm.Proxy may take it over. Snake's own connection to the site is the
 // one the policies chose, and so are those that replace it.
