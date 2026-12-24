@@ -730,6 +730,8 @@ func (s *Sessions) Sweep() []int {
 		for id, x := range m {
 			if !s.alive(k, x) {
 				s.del(k, id)
+			} else if x, in := s.seen(k, x); in {
+				m[id] = x // whoever the session is shared with later
 			}
 		}
 	}
