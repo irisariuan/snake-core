@@ -105,7 +105,7 @@ func againRoutes(mux *http.ServeMux, d mitmAPI) {
 			fail(w, http.StatusConflict, "switch Snake on first: requests go the way your policies say")
 			return
 		}
-		n, err := d.mitmProxy().Send(dr, way)
+		n, err := d.mitmProxy().Send(dr, way, nil)
 		if err != nil {
 			bad(w, err)
 			return

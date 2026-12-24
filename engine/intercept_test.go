@@ -338,6 +338,20 @@ func TestResolverOfSite(t *testing.T) {
 	if r.e.askFor(config.App{}, "video.example") != nil {
 		t.Error("the resolver of another network is asked")
 	}
+	// One that is kept while the network changes, as for a held request.
+	r.lookup(t, "plain.example")
+	kept := r.e.askFor(config.App{}, "plain.example")
+	r.e.real = resolver
+	r.e.NetworkChanged()
+	r.w.mu.Lock()
+	r.w.askedAt = nil
+	r.w.mu.Unlock()
+	kept(t.Context(), "udp", query(t, "plain.example", dnsmessage.TypeA))
+	r.w.mu.Lock()
+	if len(r.w.askedAt) != 1 || r.w.askedAt[0] != "direct 192.0.2.53" {
+		t.Errorf("asked at %q", r.w.askedAt)
+	}
+	r.w.mu.Unlock()
 }
 
 // A hello may arrive without the part that names the site: the name it was

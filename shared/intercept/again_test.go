@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"errors"
 	"net"
 	"net/http"
 	"testing"
@@ -57,10 +58,10 @@ func TestSentAgainHidden(t *testing.T) {
 			h.Hub.After(0)
 			way := &asked{h: h}
 			later := 0
-			c.r.Later = func(context.Context) (net.Conn, error) {
+			c.r.Later = func(context.Context) (net.Conn, Ask, error) {
 				later++
 				conn, err := net.Dial("tcp", h.s.ln.Addr().String())
-				return tap{conn, h}, err
+				return tap{conn, h}, nil, err
 			}
 			x := inspect.Begin(inspect.Options{Hub: &h.Hub, App: h.app, Host: secretName, Way: *quietOf(c.r)})
 			req, _ := http.NewRequest("GET", "https://"+secretName+"/", nil)
@@ -75,11 +76,14 @@ func TestSentAgainHidden(t *testing.T) {
 				if u != "" {
 					d.URL = u
 				}
-				if id, err = h.Send(d, way); (err != nil) != (c.err && i == len(c.urls)-1) {
+				if id, err = h.Send(d, way, func(o *inspect.Options) { o.Client = "a" }); (err != nil) != (c.err && i == len(c.urls)-1) {
 					t.Fatal(err)
 				}
 				for end := time.Now().Add(5 * time.Second); err == nil; time.Sleep(time.Millisecond) {
 					if e, _ := h.Hub.Event(id); e.Done {
+						if e.Client != "a" {
+							t.Error("more is not asked")
+						}
 						break
 					} else if time.Now().After(end) {
 						t.Fatal("no end")
@@ -117,4 +121,47 @@ func TestQuietOf(t *testing.T) {
 			t.Errorf("%+v: %+v", c.r, q)
 		}
 	}
+}
+
+// A request that waited until its connection had ended: nobody is asked about
+// the site unless the policies of now let a connection go there, and then on
+// its way.
+func TestReopenAsksLater(t *testing.T) {
+	h := newRig(t, newSite(t, nil), config.MITM{})
+	was, now, closed := 0, 0, 0
+	no := errors.New("blocked")
+	r := Request{App: h.app, Name: secretName, Ask: func(context.Context, string, []byte) []byte { was++; return nil }}
+	r.Later = func(context.Context) (net.Conn, Ask, error) { return nil, nil, no }
+	if _, err := h.reopen(t.Context(), r, "http/1.1", "", false); !errors.Is(err, no) || was != 0 {
+		t.Fatalf("%v, asked %d times", err, was)
+	}
+	r.Later = func(context.Context) (net.Conn, Ask, error) {
+		c, err := net.Dial("tcp", h.s.ln.Addr().String())
+		return closing{c, &closed}, func(context.Context, string, []byte) []byte { now++; return nil }, err
+	}
+	c, err := h.reopen(t.Context(), r, "http/1.1", "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Close()
+	if was != 0 || now == 0 || closed != 1 {
+		t.Errorf("asked %d times as before and %d as now, %d closed", was, now, closed)
+	}
+	// A site whose name cannot be hidden: the connection is not used.
+	if err := h.Configure(config.MITM{On: true, Domains: []string{"example"}, ECHOnly: true}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.reopen(t.Context(), r, "http/1.1", "", false); err == nil || closed != 2 {
+		t.Errorf("%v, %d closed", err, closed)
+	}
+}
+
+type closing struct {
+	net.Conn
+	n *int
+}
+
+func (c closing) Close() error {
+	*c.n++
+	return c.Conn.Close()
 }
