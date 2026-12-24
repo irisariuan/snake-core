@@ -1,6 +1,7 @@
 package rules
 
 import (
+	"slices"
 	"strconv"
 	"strings"
 
@@ -93,5 +94,6 @@ func interceptParts(l string, lead int) []Part {
 	if p.Comment.To > 0 {
 		out = append(out, part(l, p.Comment.From, p.Comment.To, Comment))
 	}
+	slices.SortStableFunc(out, func(a, b Part) int { return a.Start - b.Start })
 	return out
 }
