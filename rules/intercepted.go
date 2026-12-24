@@ -1,19 +1,12 @@
 package rules
 
 import (
-	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/irisariuan/snake-core/shared/sitelist"
 	"github.com/irisariuan/snake-core/shared/suggest"
 )
-
-// startIntercepted are the beginnings of a site rule that the list of
-// HTTPS interception takes.
-var startIntercepted = slices.DeleteFunc(slices.Clone(suggest.Start), func(it Item) bool {
-	return !slices.Contains([]string{"**.", "=", "~", "re:", "!"}, it.Text)
-})
 
 // checkIntercepted is Check for the sites of HTTPS interception.
 func checkIntercepted(text string, o Options) Result {
@@ -53,7 +46,7 @@ func checkIntercepted(text string, o Options) Result {
 		res.Lines[i] = ln
 	}
 	if o.Cursor >= 0 {
-		res.Completion = suggest.Rule{Names: o.Recent.Names, Start: startIntercepted}.Complete(text, o.Cursor)
+		res.Completion = suggest.Rule{Names: o.Recent.Names, Start: sitelist.Start}.Complete(text, o.Cursor)
 	}
 	return res
 }

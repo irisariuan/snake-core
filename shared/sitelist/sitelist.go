@@ -20,9 +20,11 @@ import (
 	"fmt"
 	"net/netip"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/irisariuan/snake-core/shared/match"
+	"github.com/irisariuan/snake-core/shared/suggest"
 )
 
 // All is the line for every site.
@@ -49,6 +51,11 @@ const Wide = "this opens very many sites, also those of banks and mail: leave so
 
 // oneWord is the warning for a wildcard without a dot, such as *bank*.
 const oneWord = "this matches only names without a dot: write ~ and a word for every name that contains it"
+
+// Start are the beginnings of a rule that an editor of the list suggests.
+var Start = slices.DeleteFunc(slices.Clone(suggest.Start), func(it suggest.Item) bool {
+	return !slices.Contains([]string{"**.", "=", "~", "re:", "!"}, it.Text)
+})
 
 // Line is a line as it was read.
 type Line struct {
