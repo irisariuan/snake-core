@@ -40,7 +40,8 @@ var (
 
 	hosts = map[string]string{ // last byte of the address
 		"front.example": "10", "listed.example": "10", "listed2.example": "10", "unlisted.example": "10", "hrr.example": "10", "stale.example": "10",
-		"plain.example": "11", "doh.example": "54"}
+		"plain.example": "11", "doh.example": "54",
+		"www.gstatic.com": "11"} // Chrome tries an automatic DNS server with this one
 
 	realCfg, oldCfg []byte
 	realKey, oldKey *ecdh.PrivateKey
@@ -412,6 +413,33 @@ func (o *oneConn) Accept() (net.Conn, error) {
 func (o *oneConn) Close() error   { return nil }
 func (o *oneConn) Addr() net.Addr { return o.c.LocalAddr() }
 
+// let: until when one hello with a front's real key is left alone. (Per front
+// here; Snake would keep it per program too.)
+var let sync.Map
+
+// counted counts what the program sends.
+type counted struct {
+	net.Conn
+	sent int
+}
+
+func (c *counted) Read(b []byte) (int, error) {
+	n, err := c.Conn.Read(b)
+	c.sent += n
+	return n, err
+}
+
+// distrusts is a program that uses ECH and does not know Snake's authority.
+func distrusts() {
+	for _, n := range []string{"unlisted.example", "listed.example"} {
+		c, err := tls.Dial("tcp", net3+"10:443", &tls.Config{ServerName: n, RootCAs: roots, EncryptedClientHelloConfigList: listOf(realCfg)})
+		if err == nil {
+			c.Close()
+		}
+		ev("distrusting_program", "site", n, "err", fmt.Sprint(err))
+	}
+}
+
 // hidden handles a hello whose name is that of a front.
 func hidden(c net.Conn, m, raw []byte, h *hello, e *outerECH, name, host string, f *front) {
 	if *way == "ownkey" {
@@ -431,7 +459,24 @@ func hidden(c net.Conn, m, raw []byte, h *hello, e *outerECH, name, host string,
 		real = real || x.id == e.id
 	}
 	if !real { // made up (GREASE), or a key the front no longer has
-		ev("not_the_fronts_key", "sni", name, "id", e.id)
+		// The front answers an old key with its new ones, and the program
+		// tries again with those, once: turned down again, it gives up. A
+		// program that made the key up goes on instead.
+		up, err := dial(host, "pass")
+		if err != nil {
+			return
+		}
+		n := &counted{Conn: again(c, raw)}
+		join(n, up)
+		old := n.sent < len(raw)+200 // no more than an alert came after the hello
+		if old {
+			let.Store(name, time.Now().Add(5*time.Second))
+		}
+		ev("not_the_fronts_key", "sni", name, "id", e.id, "old_key", old)
+		return
+	}
+	if t, ok := let.LoadAndDelete(name); ok && time.Now().Before(t.(time.Time)) {
+		ev("second_try_let_through", "sni", name)
 		if up, err := dial(host, "pass"); err == nil {
 			join(again(c, raw), up)
 		}
@@ -630,6 +675,8 @@ func main() {
 	serveOrigins()
 	serveDNS()
 	serveSnake()
+	distrusts()
+	fronts.Clear()
 	os.WriteFile(*dir+"/ready", nil, 0o644)
 	select {}
 }
