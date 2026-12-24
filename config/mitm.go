@@ -12,7 +12,7 @@ import (
 // the listed sites itself, with certificates of an authority that only
 // this device has and has to trust, and opens its own connections to the
 // sites, with their names hidden (Encrypted Client Hello) where the site
-// can do that. The settings are the router's (its "mitm"), as far as they
+// can do that, unless ECHAsSent. The settings are the router's (its "mitm"), as far as they
 // make sense on one device. Connections of devices that this computer
 // serves are never intercepted.
 type MITM struct {
@@ -27,7 +27,12 @@ type MITM struct {
 	// after Rules.
 	// Validation moves the whole list to the one of the two that it fits.
 	SiteRules []string `json:"site_rules,omitempty"`
-	// ECHOnly intercepts only sites whose name can be hidden.
+	// ECHAsSent leaves the site's name readable on the way there, as the
+	// program sent it. Without it Snake hides the name (ECH) where the
+	// site can do that. It says nothing about which sites are opened.
+	ECHAsSent bool `json:"ech_as_sent,omitempty"`
+	// ECHOnly intercepts only sites whose name can be hidden, and always
+	// hides it: a choice of before ECHAsSent, which apps only take back.
 	ECHOnly bool `json:"ech_only,omitempty"`
 	// OpenECH intercepts the listed sites also where the app hides their
 	// names itself (Encrypted Client Hello): the keys for that are left out

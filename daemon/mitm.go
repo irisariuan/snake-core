@@ -269,10 +269,11 @@ func policyBefore(was *config.Config, p config.Policy) config.Policy {
 // know it: the newer form of the list of the sites (config.MITM.SiteRules),
 // and the policies' own lists. One that empties a list sends it empty, or for
 // the first no settings of interception at all; far: a computer that manages
-// this one never does.
+// this one never does. From there what is missing is always what it does not
+// know, as it may change none of this.
 func keepMITM(body []byte, was, now *config.Config, far bool) {
 	lists := slices.ContainsFunc(was.Policies, func(p config.Policy) bool { return len(p.MITM) > 0 })
-	if len(was.MITM.SiteRules) == 0 && !lists {
+	if len(was.MITM.SiteRules) == 0 && !lists && !(far && was.MITM.ECHAsSent) {
 		return
 	}
 	var sent struct {
@@ -284,6 +285,9 @@ func keepMITM(body []byte, was, now *config.Config, far bool) {
 	}
 	if _, there := sent.MITM["site_rules"]; !there && len(now.MITM.Domains) == 0 && (sent.MITM != nil || far) {
 		now.MITM.SiteRules = was.MITM.SiteRules
+	}
+	if _, there := sent.MITM["ech_as_sent"]; !there && far {
+		now.MITM.ECHAsSent = was.MITM.ECHAsSent
 	}
 	if len(sent.Policies) != len(now.Policies) {
 		return

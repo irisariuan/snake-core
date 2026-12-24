@@ -310,6 +310,28 @@ func TestNoECH(t *testing.T) {
 	}
 }
 
+// The site could hide its name, and the settings say to leave that.
+func TestLeftReadable(t *testing.T) {
+	k := echKey(t, 1, publicName)
+	for _, only := range []bool{false, true} {
+		r := newRig(t, newSite(t, nil, k), config.MITM{ECHAsSent: true, ECHOnly: only})
+		r.ech.Put(secretName, configList(k), time.Hour, time.Now())
+		r.want(t, r.trusted(), true)
+		if st := r.s.states(); len(st) != 1 || st[0].ECHAccepted != only {
+			t.Fatalf("only %v: the site saw %+v", only, st)
+		}
+	}
+	// The app would have hidden the name, had its keys not been taken out.
+	r := newRig(t, newSite(t, nil, k), config.MITM{ECHAsSent: true, OpenECH: true})
+	if answer := httpsRecord(t, configList(k)); bytes.Equal(r.StripECH(r.app, 0, secretName, answer), answer) {
+		t.Fatal("not taken out")
+	}
+	r.want(t, r.trusted(), true)
+	if st := r.s.states(); len(st) != 1 || !st[0].ECHAccepted {
+		t.Fatalf("a hidden name was shown: %+v", st)
+	}
+}
+
 func TestStaleECH(t *testing.T) {
 	old, now := echKey(t, 1, publicName), echKey(t, 2, publicName)
 	r := newRig(t, newSite(t, nil, now), config.MITM{ECHOnly: true})
