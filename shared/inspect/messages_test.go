@@ -103,7 +103,7 @@ func TestMessagesBounded(t *testing.T) {
 	}
 	x, c = open(h, nil, big...)
 	io.Copy(io.Discard, c)
-	if e, _ = h.Event(x.ev.ID); len(e.Messages) < 6 || len(e.Messages) > 8 || cap(e.Messages) > 16 || e.texts > messagesMax || h.size > contentMax {
+	if e, _ = h.Event(x.ev.ID); len(e.Messages) < 13 || len(e.Messages) > 16 || cap(e.Messages) > 32 || e.texts > messagesMax || h.size > contentMax {
 		t.Errorf("%d large ones kept, %d in all", len(e.Messages), h.size)
 	}
 	if h.SetContent(false); h.size != 0 {
