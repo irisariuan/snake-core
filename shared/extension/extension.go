@@ -164,7 +164,8 @@ type Message struct {
 	URL    string `json:"url"`
 	Method string `json:"method"`
 	Status int    `json:"status,omitempty"` // of an answer
-	// Headers have names in lower case.
+	// Headers have names in lower case. Those that say which site it is
+	// for and where it ends (see fixed) come back as they were.
 	Headers map[string][]string `json:"headers"`
 	// Body is nil if the script does not get it: it is too long, or not
 	// text. Then the script cannot change it either.

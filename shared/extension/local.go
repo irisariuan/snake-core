@@ -2,64 +2,67 @@ package extension
 
 import (
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
 // An Engine answers questions. Local does it here, Process in another
 // process. Safe for use by several goroutines.
 type Engine interface {
+	// open makes code known under a number that was not used before.
+	open(id uint64, code string)
+	// forget ends what runs of it. Questions to it fail from now on.
+	forget(id uint64)
 	// ask waits for the answer to one question, for at most j.wait().
 	ask(j job) reply
-	// forget ends what runs of an extension that is gone or has new code.
-	forget(name string)
 	// Close ends everything. Questions after it get a Stopped.
 	Close()
 }
 
-// job is a question to one extension. The engine keeps the script loaded
-// under Name and Code; other code under the same name replaces it.
+// job is a question to an extension.
 type job struct {
-	Name string
-	Code string
+	ID uint64
 	question
-	// Once is for a look at code that is not in use: it is loaded, asked and
-	// forgotten. Without a Function the reply is an Info.
+	// Once is for a look at Code, which is not in use: it is loaded, asked
+	// and forgotten. Without a Function the reply is an Info. ID is 0.
 	Once bool
+	Code string
 }
 
-// wait is how long the one who asks waits at most: for a question before
-// this one, for the code's first run, and for the answer. Several questions
-// come at once when a page opens, and most take microseconds.
+// wait is how long the one who asks waits at most: for questions before this
+// one, for the first run of the code, and for the answer. Several questions
+// come at once when a page opens; most take microseconds.
 func (j job) wait(l Limits) time.Duration {
 	if j.Once {
-		return 2*l.Start + 2*l.time(j.Function)
+		return 2 * (l.Start + l.time(j.Function))
 	}
-	return max(4*l.time(j.Function), 100*time.Millisecond)
+	return l.Start + max(4*l.time(j.Function), 100*time.Millisecond)
 }
 
 // Local runs extensions in this process.
 type Local struct {
 	limits Limits
 
-	mu      sync.Mutex
-	closed  bool
-	running map[slot]*runner
-	once    chan struct{} // holds one for each look that runs
+	mu     sync.Mutex
+	closed bool
+	all    map[uint64]*loaded
+	once   chan struct{} // holds one for each look that runs
 }
 
-// slot is one running script. Questions about connections and messages of
-// one extension go to two: a slow message must not hold up connections.
-type slot struct {
-	name        string
-	connections bool
+// loaded is an extension with its two running scripts. Questions about
+// messages go to the first and those about connections to the second: a slow
+// message must not hold up connections.
+type loaded struct {
+	code string
+	run  [2]*runner // nil before the first question
 }
 
 // NewLocal makes an engine with these limits for each extension.
 func NewLocal(limits Limits) *Local {
-	return &Local{limits: limits, running: map[slot]*runner{}, once: make(chan struct{}, 2)}
+	return &Local{limits: limits, all: map[uint64]*loaded{}, once: make(chan struct{}, 2)}
 }
 
-// runner is the goroutine of one loaded script.
+// runner is the goroutine of one script.
 type runner struct {
 	code string
 	jobs chan waiting
@@ -68,66 +71,95 @@ type runner struct {
 
 type waiting struct {
 	question
-	until time.Time
-	out   chan reply // room for one
+	asked, until time.Time
+	out          chan reply // room for one
 }
 
 func late() reply {
 	return reply{Err: &Error{Kind: Busy, Message: "it is still busy with earlier questions"}}
 }
 
-func (l *Local) ask(j job) reply {
-	wait := j.wait(l.limits)
-	timer := time.NewTimer(wait)
-	defer timer.Stop()
-	out := make(chan reply, 1)
-	if j.Once {
-		select {
-		case l.once <- struct{}{}:
-		case <-timer.C:
-			return late()
-		}
-		go func() {
-			defer func() { <-l.once }()
-			out <- l.look(j)
-		}()
-	} else {
-		r := l.runner(j)
-		if r == nil {
-			return reply{Err: crashed()}
-		}
-		select {
-		case r.jobs <- waiting{j.question, time.Now().Add(wait), out}:
-		default:
-			return late()
-		}
+func missing() reply {
+	return reply{Err: &Error{Kind: Missing, Message: "there is no such extension"}}
+}
+
+// deaths numbers the ends of engines in this program.
+var deaths atomic.Uint64
+
+// kindOf is the place of a function in loaded.run and known.of.
+func kindOf(function string) int {
+	if function == OnConnection {
+		return 1
 	}
-	select {
-	case r := <-out:
-		return r
-	case <-timer.C:
-		return late()
+	return 0
+}
+
+func (l *Local) open(id uint64, code string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if !l.closed {
+		l.all[id] = &loaded{code: code}
 	}
 }
 
-func (l *Local) runner(j job) *runner {
-	at := slot{j.Name, j.Function == OnConnection}
+func (l *Local) ask(j job) reply { return l.begin(j)() }
+
+// begin hands the question in, before anything that comes later, and gives
+// back what waits for the answer.
+func (l *Local) begin(j job) func() reply {
+	now := time.Now()
+	wait := j.wait(l.limits)
+	out := make(chan reply, 1)
+	if !j.Once {
+		r, bad := l.runner(j)
+		if r == nil {
+			return func() reply { return bad }
+		}
+		select {
+		case r.jobs <- waiting{j.question, now, now.Add(wait), out}:
+		default:
+			return late
+		}
+	}
+	return func() reply {
+		timer := time.NewTimer(wait)
+		defer timer.Stop()
+		if j.Once {
+			select {
+			case l.once <- struct{}{}:
+			case <-timer.C:
+				return late()
+			}
+			go func() {
+				defer func() { <-l.once }()
+				out <- l.look(j)
+			}()
+		}
+		select {
+		case r := <-out:
+			return r
+		case <-timer.C:
+			return late()
+		}
+	}
+}
+
+func (l *Local) runner(j job) (*runner, reply) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.closed {
-		return nil
+		return nil, reply{Err: crashed()}
 	}
-	r := l.running[at]
-	if r != nil && r.code == j.Code {
-		return r
+	e := l.all[j.ID]
+	if e == nil {
+		return nil, missing()
 	}
-	if r != nil {
-		close(r.gone)
+	r := &e.run[kindOf(j.Function)]
+	if *r == nil {
+		*r = &runner{code: e.code, jobs: make(chan waiting, 256), gone: make(chan struct{})}
+		go (*r).run(l.limits)
 	}
-	r = &runner{code: j.Code, jobs: make(chan waiting, 256), gone: make(chan struct{})}
-	l.running[at] = r
-	go r.run(l.limits)
-	return r
+	return *r, reply{}
 }
 
 // run answers questions one after the other. The script is loaded for the
@@ -141,11 +173,23 @@ func (r *runner) run(limits Limits) {
 		}
 	}
 	defer end()
+	// Why the code did not run the last time, and when that was known.
+	var bad reply
+	var when time.Time
 	for {
 		select {
 		case <-r.gone:
 			return
+		default:
+		}
+		select {
+		case <-r.gone:
+			return
 		case w := <-r.jobs:
+			if s == nil && w.asked.Before(when) {
+				w.out <- reply{Err: bad.Err, death: bad.death} // not once more for each that waits
+				continue
+			}
 			if time.Now().After(w.until) {
 				continue // nobody waits any more
 			}
@@ -153,11 +197,12 @@ func (r *runner) run(limits Limits) {
 			var err *Error
 			if s == nil {
 				if s, log, err = load(r.code, limits); err != nil {
-					w.out <- reply{Log: log, Err: err}
+					bad, when = died(reply{Log: log, Err: err}), time.Now()
+					w.out <- bad
 					continue
 				}
 			}
-			a := s.ask(w.question)
+			a := died(s.ask(w.question))
 			a.Log = append(log, a.Log...)
 			w.out <- a
 			if a.Err != nil && a.Err.Kind != Code && a.Err.Kind != Answer {
@@ -165,6 +210,13 @@ func (r *runner) run(limits Limits) {
 			}
 		}
 	}
+}
+
+func died(r reply) reply {
+	if r.Err != nil && r.Err.Kind == Stopped {
+		r.death = deaths.Add(1)
+	}
+	return r
 }
 
 func (l *Local) look(j job) reply {
@@ -181,14 +233,20 @@ func (l *Local) look(j job) reply {
 	return r
 }
 
-func (l *Local) forget(name string) {
+func (l *Local) forget(id uint64) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	for _, c := range []bool{true, false} {
-		if r := l.running[slot{name, c}]; r != nil {
-			close(r.gone)
-			delete(l.running, slot{name, c})
+	l.end(id)
+}
+
+func (l *Local) end(id uint64) {
+	if e := l.all[id]; e != nil {
+		for _, r := range e.run {
+			if r != nil {
+				close(r.gone)
+			}
 		}
+		delete(l.all, id)
 	}
 }
 
@@ -197,8 +255,7 @@ func (l *Local) Close() {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.closed = true
-	for at, r := range l.running {
-		close(r.gone)
-		delete(l.running, at)
+	for id := range l.all {
+		l.end(id)
 	}
 }

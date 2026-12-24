@@ -5767,7 +5767,7 @@ func ___JS_FreeAtom(tls *libc.TLS, rt uintptr, i Tuint32_t) {
 //
 //	/* Warning: 'p' is freed */
 func _JS_NewAtomStr(tls *libc.TLS, ctx uintptr, p uintptr) (r TJSAtom) {
-	(*TJSContext)(unsafe.Pointer(ctx)).Finterrupt_counter -= 250
+	snakeOver(tls, ctx, 250)
 	var n Tuint32_t
 	var rt uintptr
 	_, _ = n, rt
@@ -7651,7 +7651,9 @@ func _js_string_eq(tls *libc.TLS, ctx uintptr, p1 uintptr, p2 uintptr) (r TBOOL)
 //
 //	/* return < 0, 0 or > 0 */
 func _js_string_compare(tls *libc.TLS, ctx uintptr, p1 uintptr, p2 uintptr) (r int32) {
-	(*TJSContext)(unsafe.Pointer(ctx)).Finterrupt_counter -= 250
+	if snakeOver(tls, ctx, 250+int32(*(*uint32)(unsafe.Pointer(p1))&0x7fffffff)/256) {
+		return 0
+	}
 	var len1, res, v1, v2, v3 int32
 	_, _, _, _, _ = len1, res, v1, v2, v3
 	v1 = int32(*(*uint32)(unsafe.Pointer(p1 + 0)) & 0x7fffffff >> 0)
@@ -12875,6 +12877,7 @@ func ___js_poll_interrupts(tls *libc.TLS, ctx uintptr) (r int32) {
 	(*TJSContext)(unsafe.Pointer(ctx)).Finterrupt_counter = int32(MJS_INTERRUPT_COUNTER_INIT)
 	if (*TJSRuntime)(unsafe.Pointer(rt)).Finterrupt_handler != 0 {
 		if (*(*func(*libc.TLS, uintptr, uintptr) int32)(unsafe.Pointer(&struct{ uintptr }{(*TJSRuntime)(unsafe.Pointer(rt)).Finterrupt_handler})))(tls, rt, (*TJSRuntime)(unsafe.Pointer(rt)).Finterrupt_opaque) != 0 {
+			(*TJSContext)(unsafe.Pointer(ctx)).Finterrupt_counter = 0
 			_JS_ThrowInterrupted(tls, ctx)
 			return -int32(1)
 		}
@@ -21198,7 +21201,7 @@ func _js_bigint_neg(tls *libc.TLS, ctx uintptr, a uintptr) (r uintptr) {
 }
 
 func _js_bigint_mul(tls *libc.TLS, ctx uintptr, a uintptr, b uintptr) (r1 uintptr) {
-	(*TJSContext)(unsafe.Pointer(ctx)).Finterrupt_counter -= 250
+	snakeOver(tls, ctx, 250)
 	var r uintptr
 	_ = r
 	r = _js_bigint_new(tls, ctx, libc.Int32FromUint32((*TJSBigInt)(unsafe.Pointer(a)).Flen1+(*TJSBigInt)(unsafe.Pointer(b)).Flen1))
@@ -21222,7 +21225,7 @@ func _js_bigint_mul(tls *libc.TLS, ctx uintptr, a uintptr, b uintptr) (r1 uintpt
 //	/* return the division or the remainder. 'b' must be != 0. return NULL
 //	   in case of exception (division by zero or memory error) */
 func _js_bigint_divrem(tls *libc.TLS, ctx uintptr, a uintptr, b uintptr, is_rem TBOOL) (r1 uintptr) {
-	(*TJSContext)(unsafe.Pointer(ctx)).Finterrupt_counter -= 250
+	snakeOver(tls, ctx, 250)
 	var a_sign, b_sign, na, nb, shift, v1 int32
 	var h Tjs_limb_t
 	var q, r, tabb uintptr
@@ -21987,7 +21990,7 @@ var _js_pow_dec = [10]Tjs_limb_t{
 //	/* syntax: [-]digits in base radix. Return NULL if memory error. radix
 //	   = 10, 2, 8 or 16. */
 func _js_bigint_from_string(tls *libc.TLS, ctx uintptr, str uintptr, radix int32) (r2 uintptr) {
-	(*TJSContext)(unsafe.Pointer(ctx)).Finterrupt_counter -= 250
+	snakeOver(tls, ctx, 250)
 	var bit_pos, pos, shift uint32
 	var c, h, v Tjs_limb_t
 	var digits_per_limb, i, is_neg, len1, log2_radix, n_bits, n_digits, n_limbs, v1, v3, v4 int32
@@ -22308,7 +22311,7 @@ var _radix_base_table = [35]Tjs_limb_t{
 }
 
 func _js_bigint_to_string1(tls *libc.TLS, ctx uintptr, val TJSValue, radix int32) (r1 TJSValue) {
-	(*TJSContext)(unsafe.Pointer(ctx)).Finterrupt_counter -= 250
+	snakeOver(tls, ctx, 250)
 	bp := tls.Alloc(80)
 	defer tls.Free(80)
 	var bit_pos, c, pos uint32
@@ -22457,7 +22460,7 @@ func _JS_CompactBigInt(tls *libc.TLS, ctx1 uintptr, p uintptr) (r TJSValue) {
 //	   invalid syntax */
 //	/* XXX: directly use js_atod() */
 func _js_atof(tls *libc.TLS, ctx2 uintptr, str uintptr, pp unsafe.Pointer, radix int32, flags int32) (r1 TJSValue) {
-	(*TJSContext)(unsafe.Pointer(ctx2)).Finterrupt_counter -= 1000
+	snakeOver(tls, ctx2, 1000)
 	bp := tls.Alloc(288)
 	defer tls.Free(288)
 	var atod_type, i, i1, is_neg, j, len1, sep, v1 int32
@@ -22745,7 +22748,7 @@ const ETON_FLAG_NUMBER = 0
 const ETON_FLAG_NUMERIC = 1
 
 func _JS_ToNumberHintFree(tls *libc.TLS, ctx3 uintptr, val1 TJSValue, flag TJSToNumberHintEnum) (r TJSValue) {
-	(*TJSContext)(unsafe.Pointer(ctx3)).Finterrupt_counter -= 1000
+	snakeOver(tls, ctx3, 1000)
 	bp := tls.Alloc(16)
 	defer tls.Free(16)
 	var flags, v1 int32
@@ -32195,7 +32198,7 @@ func _close_lexical_var(tls *libc.TLS, ctx uintptr, b uintptr, sf uintptr, var_i
 }
 
 func _js_call_c_function(tls *libc.TLS, ctx2 uintptr, func_obj TJSValue, this_obj TJSValue, argc int32, argv uintptr, flags int32) (r TJSValue) {
-	(*TJSContext)(unsafe.Pointer(ctx2)).Finterrupt_counter -= 250
+	snakeOver(tls, ctx2, 250)
 	bp := tls.Alloc(64)
 	defer tls.Free(64)
 	var arg_buf, p, prev_sf, rt, sf uintptr
@@ -52051,6 +52054,9 @@ func _set_eval_ret_undefined(tls *libc.TLS, s uintptr) {
 }
 
 func _js_parse_statement_or_decl(tls *libc.TLS, s uintptr, decl_mask int32) (r int32) {
+	if _js_poll_interrupts(tls, (*TJSParseState)(unsafe.Pointer(s)).Fctx) != 0 {
+		return -int32(1)
+	}
 	bp := tls.Alloc(192)
 	defer tls.Free(192)
 	var bc, be, ctx, ls, op_token_ptr, op_token_ptr1 uintptr
@@ -89202,7 +89208,6 @@ func _string_indexof_char(tls *libc.TLS, p uintptr, c int32, from int32) (r int3
 }
 
 func _string_indexof(tls *libc.TLS, ctx uintptr, p1 uintptr, p2 uintptr, from int32) (r int32) {
-	var work int32
 	var c, i, j, len1, len2 int32
 	_, _, _, _, _ = c, i, j, len1, len2
 	len1 = int32(*(*uint32)(unsafe.Pointer(p1 + 0)) & 0x7fffffff >> 0)
@@ -89220,7 +89225,7 @@ func _string_indexof(tls *libc.TLS, ctx uintptr, p1 uintptr, p2 uintptr, from in
 		if j < 0 || j+len2 > len1 {
 			break
 		}
-		if snakeStop(tls, ctx, &work, len2) {
+		if snakeOver(tls, ctx, len2/256+1) {
 			return -int32(1)
 		}
 		if !(_string_cmp(tls, p1, p2, j+int32(1), int32(1), len2-int32(1)) != 0) {
@@ -89403,7 +89408,6 @@ _9:
 }
 
 func _js_string_indexOf(tls *libc.TLS, ctx2 uintptr, this_val TJSValue, argc int32, argv uintptr, lastIndexOf int32) (r TJSValue) {
-	var work int32
 	var __u struct {
 		F__ccgo_align [0]uint32
 		F__i          [0]uint64
@@ -89471,7 +89475,7 @@ _4:
 	if len1 >= v_len && inc*(stop-start) >= 0 {
 		i = start
 		for {
-			if snakeStop(tls, ctx2, &work, v_len) {
+			if snakeOver(tls, ctx2, v_len/256+1) {
 				break
 			}
 			if !(_string_cmp(tls, p1, p11, i, 0, v_len) != 0) {
@@ -89550,7 +89554,6 @@ fail:
 }
 
 func _js_string_includes(tls *libc.TLS, ctx2 uintptr, this_val TJSValue, argc int32, argv uintptr, magic int32) (r TJSValue) {
-	var work int32
 	var i, len1, pos, ret, start, stop, v_len, v1 int32
 	var p, p1, p11, v12, v15 uintptr
 	var str, v3, v11 TJSValue
@@ -89618,7 +89621,7 @@ _4:
 	if start >= 0 && start <= stop {
 		i = start
 		for {
-			if snakeStop(tls, ctx2, &work, v_len) {
+			if snakeOver(tls, ctx2, v_len/256+1) {
 				break
 			}
 			if !(_string_cmp(tls, p1, p11, i, 0, v_len) != 0) {
@@ -101415,6 +101418,9 @@ _2:
 //
 //	/* 'pr' can be NULL */
 func _json_parse_value(tls *libc.TLS, s uintptr, pr uintptr) (r TJSValue) {
+	if _js_poll_interrupts(tls, (*TJSParseState)(unsafe.Pointer(s)).Fctx) != 0 {
+		return snakeException()
+	}
 	bp := tls.Alloc(32)
 	defer tls.Free(32)
 	var ctx5, p, p1, pr1, pr11, v20, v24 uintptr
@@ -103298,7 +103304,7 @@ exception:
 }
 
 func XJS_JSONStringify(tls *libc.TLS, ctx2 uintptr, obj TJSValue, replacer TJSValue, space0 TJSValue) (r TJSValue) {
-	(*TJSContext)(unsafe.Pointer(ctx2)).Finterrupt_counter -= 1000
+	snakeOver(tls, ctx2, 1000)
 	bp := tls.Alloc(32)
 	defer tls.Free(32)
 	var i, j, n, v6 Tint64_t
@@ -176936,7 +176942,7 @@ func _sort_cc(tls *libc.TLS, buf uintptr, len1 int32) {
 		if cc != 0 {
 			start = i
 			j = i + int32(1)
-			for j < len1 {
+			for j < len1 && j-start < 256 {
 				ch1 = *(*int32)(__ccgo_ptr(buf + uintptr(j)*4))
 				cc1 = _unicode_get_cc(tls, libc.Uint32FromInt32(ch1))
 				if cc1 == 0 {
@@ -177136,6 +177142,9 @@ _6:
 	last_cc = _unicode_get_cc(tls, libc.Uint32FromInt32(*(*int32)(__ccgo_ptr(buf + uintptr(i)*4))))
 	starter_pos = out_len - int32(1)
 	for starter_pos >= 0 {
+		if starter_pos < out_len-256 {
+			goto next
+		}
 		cc = _unicode_get_cc(tls, libc.Uint32FromInt32(*(*int32)(__ccgo_ptr(buf + uintptr(starter_pos)*4))))
 		if cc == 0 {
 			break
@@ -191297,20 +191306,20 @@ func snakeException() (r TJSValue) {
 	return libc.Uint64FromInt32(int32(EJS_TAG_EXCEPTION))<<libc.Int32FromInt32(32) | uint64(libc.Uint32FromInt32(libc.Int32FromInt32(0)))
 }
 
-// snakeStop reports whether the time is over, looking at it now and then. The
-// caller then ends with any result: the next poll ends the script.
-func snakeStop(tls *libc.TLS, ctx uintptr, work *int32, n int32) bool {
-	const every = 1 << 18 // characters compared
-	*work += min(n, every) + 16
-	if *work < every {
+// snakeOver counts work of n steps and reports whether the time is over. It
+// throws nothing: the caller ends with any result, and the next poll throws.
+func snakeOver(tls *libc.TLS, ctx uintptr, n int32) bool {
+	c := &(*TJSContext)(unsafe.Pointer(ctx)).Finterrupt_counter
+	if *c > n {
+		*c -= n
 		return false
 	}
-	*work = 0
 	rt := (*TJSContext)(unsafe.Pointer(ctx)).Frt
 	h := (*TJSRuntime)(unsafe.Pointer(rt)).Finterrupt_handler
-	if h == 0 || (*(*func(*libc.TLS, uintptr, uintptr) int32)(unsafe.Pointer(&struct{ uintptr }{h})))(tls, rt, (*TJSRuntime)(unsafe.Pointer(rt)).Finterrupt_opaque) == 0 {
-		return false
+	if h != 0 && (*(*func(*libc.TLS, uintptr, uintptr) int32)(unsafe.Pointer(&struct{ uintptr }{h})))(tls, rt, (*TJSRuntime)(unsafe.Pointer(rt)).Finterrupt_opaque) != 0 {
+		*c = 0
+		return true
 	}
-	(*TJSContext)(unsafe.Pointer(ctx)).Finterrupt_counter = 0
-	return true
+	*c = 1000
+	return false
 }

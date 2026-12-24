@@ -19,7 +19,7 @@ func TestMain(m *testing.M) {
 	case "":
 		os.Exit(m.Run())
 	case "serve":
-		if Serve(os.Stdin, os.Stdout, Phone) != nil {
+		if Serve(os.Stdin, os.Stdout, roomy) != nil {
 			os.Exit(1)
 		}
 	case "hang":
@@ -53,13 +53,13 @@ func worker(t *testing.T, how string, started *atomic.Int32) func() (Worker, err
 // both runs a test with each engine.
 func both(t *testing.T, f func(t *testing.T, e Engine)) {
 	t.Run("local", func(t *testing.T) {
-		e := NewLocal(Phone)
+		e := NewLocal(roomy)
 		defer e.Close()
 		f(t, e)
 	})
 	t.Run("process", func(t *testing.T) {
 		var n atomic.Int32
-		e := NewProcess(Phone, worker(t, "serve", &n))
+		e := NewProcess(roomy, worker(t, "serve", &n))
 		defer e.Close()
 		f(t, e)
 	})
@@ -67,7 +67,7 @@ func both(t *testing.T, f func(t *testing.T, e Engine)) {
 
 func TestHost(t *testing.T) {
 	both(t, func(t *testing.T, e Engine) {
-		h := NewHost(e, Phone, nil)
+		h := NewHost(e, roomy, nil)
 		code := `
 log("hello");
 let n = 0;
@@ -120,7 +120,7 @@ function answer(a) { a.body = a.body.toUpperCase(); return a }`
 
 func TestTry(t *testing.T) {
 	both(t, func(t *testing.T, e Engine) {
-		h := NewHost(e, Phone, nil)
+		h := NewHost(e, roomy, nil)
 		r := h.Check("log(1);\nfunction answer(a) {}")
 		if r.Err != nil || len(r.Info.Functions) != 1 || r.Info.Functions[0] != OnAnswer || len(r.Log) != 1 {
 			t.Errorf("%+v", r)
@@ -143,7 +143,7 @@ func TestTry(t *testing.T) {
 
 // What a script may not change, and what would let it write into the stream.
 func TestRefusedChanges(t *testing.T) {
-	h := NewHost(NewLocal(Phone), Phone, nil)
+	h := NewHost(NewLocal(roomy), roomy, nil)
 	defer h.Close()
 	for code, want := range map[string]string{
 		`r.url = "https://b.example/"`:             "not its site",
@@ -155,6 +155,11 @@ func TestRefusedChanges(t *testing.T) {
 		`r.headers["x"] = "a\r\nb: c"`:             "line break",
 		`r.headers["x\r\ny"] = "a"`:                "name of a header",
 		`r.headers["x"] = ["a", "\0"]`:             "line break",
+		`r.headers.host = "b.example"`:             "cannot change",
+		`r.headers["content-length"] = "3"`:        "cannot change",
+		`r.headers.Accept = "b"`:                   "twice",
+		`r.url = "https://a.example/x HTTP/1.1"`:   "cannot be read",
+		`r.method = "CONNECT"`:                     "method",
 		`r.headers = [1]`:                          "headers must",
 		`return reply({status: 101})`:              "status",
 		`return reply({status: "x"})`:              "status",
@@ -162,10 +167,20 @@ func TestRefusedChanges(t *testing.T) {
 		`r.headers.x = "y".repeat(300000)`:         "too long",
 		`return reply({body: "y".repeat(600000)})`: "too long",
 	} {
-		r := h.TryMessage("function request(r) {"+code+"}", OnRequest, Message{URL: "https://a.example/", Method: "GET"})
+		r := h.TryMessage("function request(r) {"+code+"}", OnRequest, Message{URL: "https://a.example/", Method: "GET",
+			Headers: map[string][]string{"accept": {"a"}, "Host": {"a.example"}}})
 		if r.Err == nil || r.Err.Kind != Answer || !strings.Contains(r.Err.Message, want) {
 			t.Errorf("%s: %+v", code, r.Err)
 		}
+	}
+	// Left out, they come back; in a reply they do not count.
+	m := Message{URL: "https://a.example/", Method: "POST", Headers: map[string][]string{"host": {"a.example"}, "content-length": {"5"}, "accept": {"x"}}}
+	if r := h.TryMessage(`function request(r) { r.headers = {"X-A": 1}; r.url += "ü" }`, OnRequest, m); r.Err != nil ||
+		len(r.Message.Message.Headers) != 3 || r.Message.Message.Headers["x-a"] == nil || r.Message.Message.URL != "https://a.example/%C3%BC" {
+		t.Errorf("%+v", r)
+	}
+	if r := h.TryMessage(`function request(r) { return reply({headers: r.headers}) }`, OnRequest, m); r.Err != nil || len(r.Message.Message.Headers) != 1 {
+		t.Errorf("%+v", r)
 	}
 	// A body too long for it is not given, and stays as it is.
 	long := strings.Repeat("x", Phone.Body+1)
@@ -177,7 +192,7 @@ func TestRefusedChanges(t *testing.T) {
 
 func TestPause(t *testing.T) {
 	var told []string
-	h := NewHost(NewLocal(Phone), Phone, func(name string, problem error) { told = append(told, name+": "+problem.Error()) })
+	h := NewHost(NewLocal(roomy), roomy, func(name string, problem error) { told = append(told, name+": "+problem.Error()) })
 	defer h.Close()
 	now := time.Now()
 	h.now = func() time.Time { return now }
@@ -216,7 +231,7 @@ function request(r) {}`, true}})
 // their answer.
 func TestTogether(t *testing.T) {
 	both(t, func(t *testing.T, e Engine) {
-		h := NewHost(e, Phone, nil)
+		h := NewHost(e, roomy, nil)
 		h.Set([]Source{{"a", `function connection(c) { return String(c.port) }
 function request(r) { for(;;); }`, true}})
 		if _, err := h.Connection("a", Connection{}); err != nil {
@@ -247,40 +262,136 @@ function request(r) { for(;;); }`, true}})
 // nothing else.
 func TestBadProcess(t *testing.T) {
 	var n atomic.Int32
-	noise := NewProcess(Phone, worker(t, "noise", &n))
+	noise := NewProcess(roomy, worker(t, "noise", &n))
 	defer noise.Close()
 	for range 2 {
-		if r := noise.ask(job{Name: "a", question: connectionQuestion(Connection{})}); r.Err == nil || r.Err.Kind != Stopped {
+		if r := noise.ask(job{Once: true, question: connectionQuestion(Connection{})}); r.Err == nil || r.Err.Kind != Stopped {
 			t.Errorf("%+v", r.Err)
 		}
 	}
-	if n.Load() != 2 {
+	if n.Load() != 1 { // it never answered, so not again at once
 		t.Errorf("started %d times", n.Load())
 	}
 
 	n.Store(0)
-	hang := NewProcess(Phone, worker(t, "hang", &n))
+	hang := NewProcess(roomy, worker(t, "hang", &n))
 	defer hang.Close()
+	hang.open(1, "")
 	big := strings.Repeat("x", Phone.Body) // more than a pipe holds
 	start := time.Now()
-	if r := hang.ask(job{Name: "a", question: question{Function: OnConnection, Body: &big}}); r.Err == nil || r.Err.Kind != Busy || time.Since(start) > time.Second {
+	if r := hang.ask(job{ID: 1, question: question{Function: OnConnection, Body: &big}}); r.Err == nil || r.Err.Kind != Busy || time.Since(start) > time.Second {
 		t.Errorf("%+v after %v", r.Err, time.Since(start))
 	}
-	for end := time.Now().Add(20 * time.Second); hang.live.ended() == false; time.Sleep(20 * time.Millisecond) {
+	alive := func() bool { hang.mu.Lock(); defer hang.mu.Unlock(); return hang.live != nil }
+	for end := time.Now().Add(20 * time.Second); alive(); time.Sleep(20 * time.Millisecond) {
 		if time.Now().After(end) {
 			t.Fatal("goes on")
 		}
 	}
 
 	tries := 0
-	none := NewProcess(Phone, func() (Worker, error) { tries++; return Worker{}, errors.New("no") })
+	none := NewProcess(roomy, func() (Worker, error) { tries++; return Worker{}, errors.New("no") })
 	for range 5 {
-		if r := none.ask(job{}); r.Err == nil || r.Err.Kind != Stopped {
+		if r := none.ask(job{Once: true}); r.Err == nil || r.Err.Kind != Stopped {
 			t.Errorf("%+v", r.Err)
 		}
 	}
 	if tries != 1 {
 		t.Errorf("tried %d times", tries)
+	}
+}
+
+// Code that hangs before its first answer, wherever, pauses like any other.
+func TestHangingStart(t *testing.T) {
+	both(t, func(t *testing.T, e Engine) {
+		for i, code := range []string{"for(;;);", "function connection() { for(;;); }"} {
+			var told atomic.Int32
+			h := NewHost(e, roomy, func(string, error) { told.Add(1) })
+			h.last = uint64(i) * 100 // one engine for both
+			h.Set([]Source{{"a", code, true}})
+			for range 3 {
+				if _, err := h.Connection("a", Connection{}); KindOf(err) != Time {
+					t.Errorf("%q: %v", code, err)
+				}
+			}
+			if _, err := h.Connection("a", Connection{}); KindOf(err) != Paused || told.Load() != 1 {
+				t.Errorf("%q: %v, told %d", code, err, told.Load())
+			}
+			h.Set(nil)
+		}
+	})
+}
+
+// Settings that change under questions never bring old code back.
+func TestSetMeanwhile(t *testing.T) {
+	both(t, func(t *testing.T, e Engine) {
+		h := NewHost(e, roomy, nil)
+		stop := make(chan struct{})
+		var wg sync.WaitGroup
+		for range 4 {
+			wg.Go(func() {
+				for {
+					select {
+					case <-stop:
+						return
+					default:
+						h.Connection("a", Connection{})
+					}
+				}
+			})
+		}
+		for i := range 200 {
+			want := string(encode(i))
+			h.Set([]Source{{"a", "let n = 0; function connection() { return '" + want + "' }", true}})
+			if v, err := h.Connection("a", Connection{}); err != nil || v.Word != want {
+				t.Errorf("%d: %+v %v", i, v, err)
+			}
+		}
+		h.Set(nil)
+		if _, err := h.Connection("a", Connection{}); KindOf(err) != Missing {
+			t.Errorf("%v", err)
+		}
+		close(stop)
+		wg.Wait()
+		if l, ok := e.(*Local); ok && len(l.all) != 0 {
+			t.Errorf("%d are left", len(l.all))
+		}
+	})
+}
+
+// One end of the process counts once for each extension.
+func TestDeathCountsOnce(t *testing.T) {
+	h := NewHost(NewLocal(roomy), roomy, nil)
+	defer h.Close()
+	k, one := &known{}, &health{}
+	for range 5 {
+		h.count(k, one, reply{death: 7}, crashed())
+	}
+	if one.failed != 1 {
+		t.Errorf("%d", one.failed)
+	}
+	h.count(k, one, reply{death: 8}, crashed())
+	if one.failed != 2 {
+		t.Errorf("%d", one.failed)
+	}
+}
+
+// What a process that a script took over says about messages.
+func TestTakenOver(t *testing.T) {
+	x := "x"
+	m := Message{URL: "https://a.example/", Method: "GET"}
+	for _, r := range []reply{
+		{Head: []byte(`{"message":{"url":"https://a.example/","method":"GET"}}`), Body: &x}, // a body for one that was not given
+		{Head: []byte(`{"message":{}}`)},
+		{Head: []byte(`{`)},
+		{Head: append([]byte(`{"same":true}`), make([]byte, headLimit)...)},
+	} {
+		if _, err := readChange(OnRequest, m, r); err == nil {
+			t.Errorf("%.80s", r.Head)
+		}
+	}
+	if _, err := readChange(OnAnswer, m, reply{Head: []byte(`{"reply":true,"message":{"status":200}}`), Body: &x}); err == nil {
+		t.Error("a reply to an answer")
 	}
 }
 
@@ -295,7 +406,7 @@ func TestCheckName(t *testing.T) {
 
 func BenchmarkProcess(b *testing.B) {
 	var n atomic.Int32
-	h := NewHost(NewProcess(Phone, worker(nil, "serve", &n)), Phone, nil)
+	h := NewHost(NewProcess(roomy, worker(nil, "serve", &n)), roomy, nil)
 	defer h.Close()
 	h.Set([]Source{{"a", `function connection(c) { return c.port === 443 }`, true}})
 	for b.Loop() {

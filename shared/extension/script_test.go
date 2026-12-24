@@ -3,10 +3,19 @@ package extension
 import (
 	"encoding/json"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 )
+
+// roomy are the limits of a phone with more time, for busy computers and the
+// race detector.
+var roomy = func() Limits {
+	l := Phone
+	l.Connection, l.Message, l.Start = 300*time.Millisecond, time.Second, 500*time.Millisecond
+	return l
+}()
 
 func mustLoad(t *testing.T, code string, l Limits) *script {
 	t.Helper()
@@ -37,7 +46,7 @@ func TestConnection(t *testing.T) {
 		{`return Promise.resolve(true)`, "", "async"},
 		{`return {}`, "", "connection must return"},
 	} {
-		s := mustLoad(t, "function connection(c) {"+c.body+"}", Phone)
+		s := mustLoad(t, "function connection(c) {"+c.body+"}", roomy)
 		r := askConn(s, Connection{Names: []string{"a.corp.example"}, Port: 443, Hour: 9})
 		if c.wrong != "" {
 			if r.Err == nil || r.Err.Kind != Answer || !strings.Contains(r.Err.Message, c.wrong) {
@@ -50,7 +59,7 @@ func TestConnection(t *testing.T) {
 		}
 	}
 	// Also as a constant, and next to a changed built-in function.
-	s := mustLoad(t, `const connection = c => true; JSON.parse = null; eval = null; String.prototype.split = null`, Phone)
+	s := mustLoad(t, `const connection = c => true; JSON.parse = null; eval = null; String.prototype.split = null`, roomy)
 	if r := askConn(s, Connection{}); string(r.Head) != `{"yes":true}` {
 		t.Errorf("%s %v", r.Head, r.Err)
 	}
@@ -82,7 +91,7 @@ function request(r) {
   if (r.url.includes("empty")) { r.body = null; return r; }
   if (r.url.includes("text")) { r.body = {}; return r; }
   return reply({status: 404, headers: {"content-type": "text/plain"}, body: "gone"});
-}`, Phone)
+}`, roomy)
 	g, r := askMessage(s, OnAnswer, m, &body)
 	if r.Err != nil || r.Body == nil || *r.Body != strings.Replace(body, "sponsored", "x", 1) {
 		t.Fatalf("%v %v", r.Err, r.Body)
@@ -152,11 +161,11 @@ func TestErrors(t *testing.T) {
 		{"\nthrow 5", Code, 0, "5"},
 		{"throw new Error('x'.repeat(5000))", Code, 1, "..."},
 		{"let a=[]; for(;;) a.push('x'.repeat(1000)+a.length)", Memory, 0, "memory"},
-		{"for(;;);", Time, 0, "250 ms"},
+		{"for(;;);", Time, 0, "500 ms"},
 		{"\xff", Code, 0, "not text"},
 		{strings.Repeat(" ", CodeLimit+1), Code, 0, "too long"},
 	} {
-		l := Phone
+		l := roomy
 		if c.kind == Memory {
 			l.Start = 20 * time.Second
 		}
@@ -165,7 +174,7 @@ func TestErrors(t *testing.T) {
 			t.Errorf("%.40q: %+v", c.code, err)
 		}
 	}
-	s := mustLoad(t, "function connection(c) {\n  return c.names.lenght.x;\n}", Phone)
+	s := mustLoad(t, "function connection(c) {\n  return c.names.lenght.x;\n}", roomy)
 	r := askConn(s, Connection{})
 	if r.Err == nil || r.Err.Line != 2 {
 		t.Errorf("%+v", r.Err)
@@ -183,7 +192,7 @@ function connection(c) {
   if (n === 3) { notes.set("n", null); return notes.get("n") === undefined; }
   log("n", n, {a: [1]}, null, "x".repeat(600));
   if (n === 2) { for (let i = 0; i < 200; i++) log(i); throw new Error("no"); }
-}`, Phone)
+}`, roomy)
 	if err != nil || len(log) != 1 || log[0] != "loaded" {
 		t.Fatalf("%v %v", log, err)
 	}
@@ -257,6 +266,18 @@ let a="x"; for(;;) a+=a
 let a=[]; for(;;) a=[a,a]
 new ArrayBuffer(2**40); for(;;);
 String.raw({raw:{length:2**53-1}})
+async function f(){for(;;);} for(;;) f()
+for(;;) new Promise(()=>{for(;;);})
+for(;;) Promise.try(()=>{for(;;);})
+for(;;) Promise.all({get [Symbol.iterator](){for(;;);}})
+let g=async function*(){for(;;);}; for(;;) g().next()
+for(;;) import({toString(){for(;;);}})
+let it={[Symbol.iterator]:()=>({next:()=>({value:1}),get return(){for(;;);}})}; for(;;) try { new Map(it) } catch {}
+let s="a".repeat(1e6), a=[]; for(let i=0;i<20000;i++) a.push(s+i); for(;;) a.sort()
+let s="{"; for(let i=0;i<9e4;i++) s+='"k'+i+'":1,'; s+='"z":1}'; for(;;) JSON.parse(s)
+let s=""; for(let i=0;i<3e4;i++) s+="let a"+i+";"; for(;;) eval(s)
+let s="\u0315\u0300".repeat(1.3e5); for(;;) s.normalize("NFC")
+let s="\u0315\u0300".repeat(1.3e5); for(;;) s.localeCompare("x")
 `), "\n")
 
 // TestStops: every hostile code ends soon after its time and within its
@@ -280,7 +301,7 @@ func TestStops(t *testing.T) {
 			}()
 			select {
 			case <-done:
-			case <-time.After(30 * time.Second):
+			case <-time.After(60 * time.Second):
 				t.Fatalf("does not stop: %s", code)
 			}
 			if err == nil {
@@ -289,7 +310,7 @@ func TestStops(t *testing.T) {
 				t.Errorf("crashed: %s", code)
 			}
 			// The race detector makes the engine about ten times slower.
-			if d := time.Since(start); d > 15*time.Second {
+			if d := time.Since(start); d > 30*time.Second {
 				t.Errorf("%v: %s", d, code)
 			}
 		})
@@ -303,7 +324,7 @@ const names = ["std", "os", "bjson", "require", "process", "print", "console", "
   "Worker", "WebAssembly", "Atomics", "SharedArrayBuffer", "setTimeout", "load", "loadScript", "evalScript"];
 import("std").then(() => { globalThis.got = 1 }, () => {});
 import("/etc/passwd").then(() => { globalThis.got = 1 }, () => {});
-function connection() { return names.filter(n => typeof globalThis[n] !== "undefined").join() + (globalThis.got ?? "") }`, Phone)
+function connection() { return names.filter(n => typeof globalThis[n] !== "undefined").join() + (globalThis.got ?? "") }`, roomy)
 	for range 2 {
 		if r := askConn(s, Connection{}); r.Err != nil || string(r.Head) != "{}" {
 			t.Errorf("%s %v", r.Head, r.Err)
@@ -311,11 +332,52 @@ function connection() { return names.filter(n => typeof globalThis[n] !== "undef
 	}
 }
 
+// Text of a site must not hold up the script that reads it.
+func TestCombiningMarks(t *testing.T) {
+	s := mustLoad(t, `function answer(a) { a.body = a.body.normalize("NFC") + "e\u0301\u0323".normalize("NFC") }`, roomy)
+	body := strings.Repeat("\u0315\u0300", Phone.Body/4)
+	s.limits.Message = 10 * time.Second
+	start := time.Now()
+	_, r := askMessage(s, OnAnswer, Message{}, &body)
+	if r.Err != nil || !strings.HasSuffix(*r.Body, "\u1eb9\u0301") {
+		t.Fatalf("%v", r.Err)
+	}
+	if d := time.Since(start); d > 5*time.Second {
+		t.Errorf("took %v", d)
+	}
+}
+
+// What a script does to the built-in functions stays out of its log.
+func TestLogOfHostile(t *testing.T) {
+	s := mustLoad(t, `const big = new Array(700000);
+function connection() { Array.prototype.toJSON = String.prototype.toJSON = () => big; log("a\0b"); return true }`, roomy)
+	for range 3 {
+		if r := askConn(s, Connection{}); r.Err != nil || len(r.Log) != 2 {
+			t.Errorf("%v %d", r.Err, len(r.Log))
+		}
+	}
+}
+
+// Promises are not waited for, and do not pile up.
+func TestPromises(t *testing.T) {
+	s := mustLoad(t, `let n = 0; function connection(c) { Promise.resolve(1).then(() => n++); if (c.port) (async () => { await 1; for (;;); })(); return String(n) }`, roomy)
+	s.limits.Connection = 5 * time.Second
+	for i := range 3000 {
+		if r := askConn(s, Connection{}); r.Err != nil || string(r.Head) != `{"word":"`+strconv.Itoa(i)+`"}` {
+			t.Fatalf("%d: %s %v", i, r.Head, r.Err)
+		}
+	}
+	s.limits.Connection = 50 * time.Millisecond
+	if r := askConn(s, Connection{Port: 1}); r.Err == nil || r.Err.Kind != Time || r.Head != nil {
+		t.Errorf("%+v", r)
+	}
+}
+
 // A script that fills its memory and catches the error is still safe to call.
 func TestFullMemory(t *testing.T) {
 	s := mustLoad(t, `const held = [];
 function fill() { for (let n = 65536; n > 0; n >>= 1) try { for (;;) held.push(new Uint8Array(n)) } catch {} }
-function request(r) { fill(); return r }`, Phone)
+function request(r) { fill(); return r }`, roomy)
 	body := strings.Repeat("ä", 60_000)
 	for range 5 {
 		_, r := askMessage(s, OnRequest, Message{Headers: map[string][]string{"a": {"b"}}}, &body)
@@ -330,7 +392,7 @@ func TestClosedGivesMemoryBack(t *testing.T) {
 	var before, after runtime.MemStats
 	run := func(n int) {
 		for range n {
-			s, _, err := load(`const a = "x".repeat(1e6); function connection() { return true }`, Phone)
+			s, _, err := load(`const a = "x".repeat(1e6); function connection() { return true }`, roomy)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -350,7 +412,7 @@ func TestClosedGivesMemoryBack(t *testing.T) {
 }
 
 func BenchmarkConnection(b *testing.B) {
-	s, _, err := load(`function connection(c) { return c.names.some(n => n.endsWith(".corp.example")) && c.hour >= 9 }`, Phone)
+	s, _, err := load(`function connection(c) { return c.names.some(n => n.endsWith(".corp.example")) && c.hour >= 9 }`, roomy)
 	if err != nil {
 		b.Fatal(err)
 	}

@@ -3,6 +3,7 @@ package extension
 import (
 	"encoding/json"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -60,11 +61,13 @@ type Host struct {
 	now    func() time.Time
 
 	mu   sync.Mutex
+	last uint64 // the last known.id
 	have map[string]*known
 }
 
 type known struct {
 	Source
+	id  uint64 // for the engine; 0 while it is not allowed
 	log []Line
 	// [0] is for messages, [1] for connections, as they run apart.
 	of [2]health
@@ -72,6 +75,7 @@ type known struct {
 
 type health struct {
 	failed  int
+	death   uint64 // the last end of an engine that was counted
 	told    bool
 	until   time.Time
 	problem string
@@ -83,26 +87,32 @@ func NewHost(engine Engine, limits Limits, paused func(name string, problem erro
 }
 
 // Set takes the extensions of the settings. One whose code is as before
-// goes on with its log and its notes.
+// goes on with its log and its notes. One that is gone, or not allowed any
+// more, answers nothing from now on, also not a question that is on its way.
 func (h *Host) Set(all []Source) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	next := map[string]*known{}
 	for _, s := range all {
-		old := h.have[s.Name]
-		if old == nil || old.Code != s.Code {
-			next[s.Name] = &known{Source: s}
-			continue
+		k := h.have[s.Name]
+		if k == nil || k.Code != s.Code {
+			k = &known{}
 		}
-		if old.Allowed && !s.Allowed {
-			h.engine.forget(s.Name)
+		k.Source = s
+		if s.Allowed && k.id == 0 {
+			h.last++
+			k.id = h.last
+			h.engine.open(k.id, s.Code)
 		}
-		old.Source = s
-		next[s.Name] = old
+		if !s.Allowed && k.id != 0 {
+			h.engine.forget(k.id)
+			k.id = 0
+		}
+		next[s.Name] = k
 	}
 	for name, old := range h.have {
-		if n := next[name]; n != old {
-			h.engine.forget(name)
+		if next[name] != old && old.id != 0 {
+			h.engine.forget(old.id)
 		}
 	}
 	h.have = next
@@ -193,7 +203,7 @@ type Trial struct {
 // Check runs the code once, without its functions, for the editor.
 func (h *Host) Check(code string) Trial {
 	r := h.engine.ask(job{Code: code, Once: true})
-	t := Trial{Info: Info{Functions: []string{}}, Log: lines(r.Log)}
+	t := Trial{Info: Info{Functions: []string{}}, Log: r.Log}
 	if r.Err != nil {
 		t.Err = clean(r.Err)
 		return t
@@ -214,7 +224,7 @@ func (h *Host) Check(code string) Trial {
 // TryConnection asks code that is not in use about a connection.
 func (h *Host) TryConnection(code string, c Connection) Trial {
 	r := h.engine.ask(job{Code: code, Once: true, question: connectionQuestion(c)})
-	t := Trial{Log: lines(r.Log)}
+	t := Trial{Log: r.Log}
 	if r.Err != nil {
 		t.Err = clean(r.Err)
 	} else {
@@ -227,7 +237,7 @@ func (h *Host) TryConnection(code string, c Connection) Trial {
 func (h *Host) TryMessage(code, function string, m Message) Trial {
 	m = h.fit(m)
 	r := h.engine.ask(job{Code: code, Once: true, question: messageQuestion(function, m)})
-	t := Trial{Log: lines(r.Log)}
+	t := Trial{Log: r.Log}
 	if r.Err != nil {
 		t.Err = clean(r.Err)
 	} else {
@@ -238,27 +248,16 @@ func (h *Host) TryMessage(code, function string, m Message) Trial {
 
 // ask asks an extension of the settings and keeps count of its failures.
 func (h *Host) ask(name string, q question, read func(reply) *Error) error {
-	i := 0
-	if q.Function == OnConnection {
-		i = 1
-	}
 	h.mu.Lock()
 	k := h.have[name]
-	switch {
-	case k == nil:
+	if err := h.asks(k, q.Function); err != nil {
 		h.mu.Unlock()
-		return &Error{Kind: Missing, Message: "there is no extension " + short(name)}
-	case !k.Allowed:
-		h.mu.Unlock()
-		return &Error{Kind: NotAllowed, Message: "it is not allowed on this device yet"}
-	case k.of[i].until.After(h.now()):
-		h.mu.Unlock()
-		return &Error{Kind: Paused, Message: "it is paused, as it failed several times"}
+		return err
 	}
-	code := k.Code
+	id := k.id
 	h.mu.Unlock()
 
-	r := h.engine.ask(job{Name: name, Code: code, question: q})
+	r := h.engine.ask(job{ID: id, question: q})
 	err := r.Err
 	if err != nil {
 		err = clean(err)
@@ -267,27 +266,11 @@ func (h *Host) ask(name string, q question, read func(reply) *Error) error {
 	}
 
 	h.mu.Lock()
-	now := h.now()
-	for _, l := range lines(r.Log) {
-		k.write(Line{Time: now, Text: l})
+	if h.have[name] != k || k.id != id {
+		h.mu.Unlock()
+		return missing().Err // taken away meanwhile
 	}
-	one := &k.of[i]
-	tell := false
-	switch {
-	case err == nil:
-		*one = health{}
-	case err.Kind == Busy:
-		// Many questions at once are not its fault, and a script that
-		// hangs is counted by the question it hangs on.
-		one.problem = err.Error()
-	default:
-		one.problem = err.Error()
-		k.write(Line{Time: now, Text: err.Error(), Problem: true})
-		if one.failed++; one.failed >= failures {
-			one.until = now.Add(pause)
-			tell, one.told = !one.told, true
-		}
-	}
+	tell := h.count(k, &k.of[kindOf(q.Function)], r, err)
 	h.mu.Unlock()
 	if tell && h.paused != nil {
 		h.paused(name, err)
@@ -296,6 +279,51 @@ func (h *Host) ask(name string, q question, read func(reply) *Error) error {
 		return err
 	}
 	return nil
+}
+
+// asks says why k is not asked, or nil.
+func (h *Host) asks(k *known, function string) *Error {
+	switch {
+	case k == nil:
+		return missing().Err
+	case k.id == 0:
+		return &Error{Kind: NotAllowed, Message: "it is not allowed on this device yet"}
+	case k.of[kindOf(function)].until.After(h.now()):
+		return &Error{Kind: Paused, Message: "it is paused, as it failed several times"}
+	}
+	return nil
+}
+
+// count notes what came of a question, and reports whether that is the
+// beginning of a pause to tell.
+func (h *Host) count(k *known, one *health, r reply, err *Error) (tell bool) {
+	now := h.now()
+	for _, l := range r.Log {
+		k.write(Line{Time: now, Text: l})
+	}
+	if err == nil {
+		*one = health{}
+		return false
+	}
+	one.problem = err.Error()
+	switch {
+	case err.Kind == Busy:
+		// Many questions at once are not its fault, and one that takes too
+		// long is counted by itself.
+		return false
+	case r.death != 0 && r.death == one.death:
+		// The same end as for another question: all extensions share a
+		// process, and the end can be the fault of another one.
+		return false
+	}
+	one.death = r.death
+	k.write(Line{Time: now, Text: err.Error(), Problem: true})
+	if one.failed++; one.failed < failures {
+		return false
+	}
+	one.until = now.Add(pause)
+	tell, one.told = !one.told, true
+	return tell
 }
 
 func (k *known) write(l Line) {
@@ -322,17 +350,6 @@ func clean(e *Error) *Error {
 	return &out
 }
 
-func lines(log []string) []string {
-	out := make([]string, 0, min(len(log), logLines))
-	for _, l := range log[:min(len(log), logLines)] {
-		if len(l) > logWidth {
-			l = l[:logWidth]
-		}
-		out = append(out, strings.ToValidUTF8(l, "\uFFFD"))
-	}
-	return out
-}
-
 func encode(v any) []byte {
 	b, _ := json.Marshal(v)
 	return b
@@ -347,7 +364,7 @@ func connectionQuestion(c Connection) question {
 
 func readVerdict(r reply) (Verdict, *Error) {
 	var v Verdict
-	if json.Unmarshal(r.Head, &v) != nil {
+	if len(r.Head) > headLimit || json.Unmarshal(r.Head, &v) != nil {
 		return Verdict{}, crashed()
 	}
 	switch {
@@ -374,7 +391,7 @@ func Clean(m Message) Message {
 		for _, v := range values {
 			all = append(all, u(v))
 		}
-		headers[u(name)] = all
+		headers[strings.ToLower(u(name))] = all
 	}
 	m.Headers = headers
 	return m
@@ -396,48 +413,41 @@ func messageQuestion(function string, m Message) question {
 func readChange(function string, m Message, r reply) (Change, *Error) {
 	bad := func(why string) (Change, *Error) { return Change{}, &Error{Kind: Answer, Message: why} }
 	var g given
-	if json.Unmarshal(r.Head, &g) != nil {
+	if len(r.Head) > headLimit || json.Unmarshal(r.Head, &g) != nil {
 		return Change{}, crashed()
 	}
 	if g.Block {
 		return Change{Block: true}, nil
 	}
 	c := Change{Reply: g.Reply, Message: g.Message}
-	if !g.Same {
+	switch {
+	case g.Reply && function != OnRequest, !g.Same && r.Body == nil, !g.Same && !g.Reply && m.Body == nil:
+		return Change{}, crashed() // prelude.js and script.go never say this
+	case !g.Same:
 		c.Message.Body = r.Body
 	}
-	for name, values := range c.Message.Headers {
-		if !token(name) {
-			return bad("the name of a header is not allowed: " + short(name))
-		}
-		for _, v := range values {
-			if strings.ContainsFunc(v, func(r rune) bool { return r < ' ' && r != '\t' || r == 0x7f }) {
-				return bad("a header has a line break or another sign that is not allowed: " + short(name))
-			}
-		}
+	headers, err := readHeaders(m.Headers, g.Message.Headers, g.Reply)
+	if err != nil {
+		return Change{}, err
 	}
+	c.Message.Headers = headers
 	if g.Reply || function == OnAnswer {
-		if function == OnAnswer && g.Reply {
-			return Change{}, crashed()
-		}
 		if c.Message.Status < 200 || c.Message.Status > 599 {
 			return bad("status must be a number from 200 to 599")
 		}
 		// These are of the request, which has long gone.
 		c.Message.URL, c.Message.Method = m.URL, m.Method
-		if c.Reply && c.Message.Body == nil {
-			c.Message.Body = new(string)
-		}
 		return c, nil
 	}
 	c.Message.Status = 0
-	if c.Message.Method != m.Method && !token(c.Message.Method) {
+	// CONNECT asks for a tunnel, which no page and no app does here.
+	if c.Message.Method != m.Method && (!token(c.Message.Method) || strings.EqualFold(c.Message.Method, "CONNECT")) {
 		return bad("the method is not allowed")
 	}
 	if c.Message.URL != m.URL {
 		before, err := url.Parse(m.URL)
 		after, err2 := url.Parse(c.Message.URL)
-		if err != nil || err2 != nil {
+		if err != nil || err2 != nil || strings.ContainsFunc(c.Message.URL, func(r rune) bool { return r <= ' ' || r == 0x7f }) {
 			return bad("the address cannot be read")
 		}
 		// The site is in the rule and not in the code: an extension never
@@ -445,8 +455,58 @@ func readChange(function string, m Message, r reply) (Change, *Error) {
 		if after.Scheme != before.Scheme || after.Host != before.Host || after.User != nil || after.Opaque != "" {
 			return bad("an extension can change the path of an address, not its site")
 		}
+		c.Message.URL = after.String()
 	}
 	return c, nil
+}
+
+// fixed are the headers that say which site a message is for, and where it
+// ends. They are Snake's: with others a site could read one message as two.
+var fixed = map[string]bool{
+	"host": true, "content-length": true, "transfer-encoding": true, "connection": true, "keep-alive": true,
+	"proxy-connection": true, "te": true, "trailer": true, "upgrade": true, "expect": true,
+}
+
+// readHeaders checks the headers that a script gives back, and gives them
+// names in lower case. before are those it got.
+func readHeaders(before, after map[string][]string, reply bool) (map[string][]string, *Error) {
+	bad := func(why, name string) (map[string][]string, *Error) {
+		return nil, &Error{Kind: Answer, Message: why + ": " + short(name)}
+	}
+	out := make(map[string][]string, len(after))
+	for given, values := range after {
+		name := strings.ToLower(given)
+		if !token(given) {
+			return bad("the name of a header is not allowed", given)
+		}
+		if _, twice := out[name]; twice {
+			return bad("a header is there twice, in small and in capital letters", given)
+		}
+		for _, v := range values {
+			if strings.ContainsFunc(v, func(r rune) bool { return r < ' ' && r != '\t' || r == 0x7f }) {
+				return bad("a header has a line break or another sign that is not allowed", given)
+			}
+		}
+		if fixed[name] {
+			if reply {
+				continue // Snake writes its own
+			}
+			if !slices.Equal(values, before[name]) {
+				return bad("an extension cannot change this header", given)
+			}
+		}
+		if len(values) > 0 {
+			out[name] = values
+		}
+	}
+	if !reply {
+		for name := range fixed {
+			if v := before[name]; len(v) > 0 {
+				out[name] = v // taken out, or left out of a new object
+			}
+		}
+	}
+	return out, nil
 }
 
 // token says whether s can be a method or the name of a header (RFC 9110,

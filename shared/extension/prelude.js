@@ -10,6 +10,8 @@
   const evaluate = eval;
   const define = Object.defineProperty;
   const keys = Object.keys;
+  const bound = Function.prototype.call;
+  const cut = bound.bind(String.prototype.substring);
 
   // Nothing here waits, and what remains of these only costs memory.
   delete globalThis.Atomics;
@@ -17,11 +19,13 @@
 
   const LINES = 100, WIDTH = 500, NOTES = 65536;
 
-  let lines = [];
+  // One text, each line with "\0" behind it. No array: that would give Go
+  // whatever Array.prototype.toJSON of the script says.
+  let lines = "", count = 0;
   function snake_log(...values) {
-    if (lines.length > LINES) return;
-    if (lines.length === LINES) {
-      lines[LINES] = "...";
+    if (count > LINES) return;
+    if (count++ === LINES) {
+      lines += "...\0";
       return;
     }
     let line = "";
@@ -30,7 +34,7 @@
       const s = typeof v === "object" && v !== null && !(v instanceof Error) ? stringify(v) : text(v);
       line += (i ? " " : "") + s;
     }
-    lines[lines.length] = line.length > WIDTH ? line.substring(0, WIDTH) + "..." : line;
+    lines += (line.length > WIDTH ? cut(line, 0, WIDTH) + "..." : line) + "\0";
   }
 
   const kept = { __proto__: null };
@@ -145,17 +149,24 @@
       });
     },
 
-    body() {
+    // Without a copy for Go of what is too long.
+    body(most) {
       const b = body;
       body = null;
-      return b;
+      return b.length > most ? null : b;
     },
 
     log() {
       const l = lines;
-      lines = [];
-      return stringify(l);
+      lines = "";
+      count = 0;
+      return l;
     },
   };
-  return (what, a, b, c) => work[what](a, b, c);
+  const HEAD = 262144;
+  return (what, a, b, c) => {
+    const out = work[what](a, b, c);
+    if (what !== "body" && what !== "log" && out.length > HEAD) return wrong("the answer is too long");
+    return out;
+  };
 })()

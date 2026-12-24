@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"strings"
 	"sync"
 	"time"
 )
@@ -22,26 +23,30 @@ import (
 // nothing that comes back: lengths are limited, and Host checks the rest.
 
 type request struct {
-	ID       uint64 `json:"id"`
+	Question uint64 `json:"q,omitempty"`
+	ID       uint64 `json:"id,omitempty"` // of the extension
+	Open     bool   `json:"open,omitempty"`
 	Forget   bool   `json:"forget,omitempty"`
-	Name     string `json:"name"`
-	Code     string `json:"code,omitempty"` // only what the process does not have yet
-	Known    bool   `json:"known,omitempty"`
 	Once     bool   `json:"once,omitempty"`
+	Code     string `json:"code,omitempty"` // with Open and Once
 	Function string `json:"function,omitempty"`
 	Head     []byte `json:"head,omitempty"`
 }
 
 type response struct {
-	ID   uint64   `json:"id"`
-	Head []byte   `json:"head,omitempty"`
-	Log  []string `json:"log,omitempty"`
-	Err  *Error   `json:"err,omitempty"`
+	Question uint64 `json:"q"`
+	Head     []byte `json:"head,omitempty"`
+	Log      string `json:"log,omitempty"` // see splitLog
+	Err      *Error `json:"err,omitempty"`
 }
 
-// frameLimit is the most bytes of a head. JSON of headLimit and CodeLimit,
-// with every byte escaped or in base64, fits.
-const frameLimit = 4 << 20
+// The most bytes of a head: of a question, with CodeLimit or headLimit, and
+// of an answer, with headLimit and a log, each with every byte escaped or in
+// base64.
+const (
+	requestLimit  = 4 << 20
+	responseLimit = 2 << 20
+)
 
 func writeFrame(w io.Writer, head any, body *string) error {
 	h, err := json.Marshal(head)
@@ -60,13 +65,13 @@ func writeFrame(w io.Writer, head any, body *string) error {
 	return err
 }
 
-func readFrame(r io.Reader, head any, bodyLimit int) (*string, error) {
+func readFrame(r io.Reader, head any, headLimit, bodyLimit int) (*string, error) {
 	var sizes [8]byte
 	if _, err := io.ReadFull(r, sizes[:]); err != nil {
 		return nil, err
 	}
 	h, b := binary.BigEndian.Uint32(sizes[:]), binary.BigEndian.Uint32(sizes[4:])
-	if h > frameLimit || int64(b) > int64(bodyLimit)+1 {
+	if int64(h) > int64(headLimit) || int64(b) > int64(bodyLimit)+1 {
 		return nil, errors.New("extension: a frame is too long")
 	}
 	buf := make([]byte, h)
@@ -92,35 +97,32 @@ func readFrame(r io.Reader, head any, bodyLimit int) (*string, error) {
 func Serve(in io.Reader, out io.Writer, limits Limits) error {
 	l := NewLocal(limits)
 	defer l.Close()
-	codes := map[string]string{}
 	var mu sync.Mutex // out
 	r := bufio.NewReaderSize(in, 64<<10)
 	for {
 		var q request
-		body, err := readFrame(r, &q, 2*limits.Body)
+		body, err := readFrame(r, &q, requestLimit, 2*limits.Body)
 		if err == io.EOF {
 			return nil
 		}
 		if err != nil {
 			return err
 		}
-		if q.Forget {
-			delete(codes, q.Name)
-			l.forget(q.Name)
+		if q.Open {
+			l.open(q.ID, q.Code)
 			continue
 		}
-		code := q.Code
-		if q.Known {
-			code = codes[q.Name]
-		} else if !q.Once {
-			codes[q.Name] = code
+		if q.Forget {
+			l.forget(q.ID)
+			continue
 		}
+		answer := l.begin(job{ID: q.ID, Code: q.Code, Once: q.Once,
+			question: question{Function: q.Function, Head: q.Head, Body: body}})
 		go func() {
-			a := l.ask(job{Name: q.Name, Code: code, Once: q.Once,
-				question: question{Function: q.Function, Head: q.Head, Body: body}})
+			a := answer()
 			mu.Lock()
 			defer mu.Unlock()
-			writeFrame(out, response{ID: q.ID, Head: a.Head, Log: a.Log, Err: a.Err}, a.Body)
+			writeFrame(out, response{Question: q.Question, Head: a.Head, Log: strings.Join(a.Log, "\x00"), Err: a.Err}, a.Body)
 		}()
 	}
 }
@@ -141,26 +143,33 @@ type Process struct {
 
 	mu     sync.Mutex
 	closed bool
+	codes  map[uint64]string
 	live   *live
-	failed time.Time // when it last could not start
+	// starting is closed when the start that goes on now is over.
+	starting chan struct{}
+	failed   time.Time // when one could not start, or never answered
 }
 
 // NewProcess makes an engine whose process start starts. The limits are the
 // same as in the call of Serve there.
 func NewProcess(limits Limits, start func() (Worker, error)) *Process {
-	return &Process{limits: limits, start: start}
+	return &Process{limits: limits, start: start, codes: map[uint64]string{}}
 }
 
 // live is one process.
 type live struct {
 	Worker
-	write   sync.Mutex
-	codes   map[string]string // what it knows; under write
-	mu      sync.Mutex
-	last    uint64
-	waiting map[uint64]pending
-	gone    bool
-	kill    sync.Once
+	p     *Process
+	death uint64
+
+	write sync.Mutex
+	has   map[uint64]bool // the extensions it knows; under write
+
+	mu       sync.Mutex
+	last     uint64
+	waiting  map[uint64]pending
+	answered bool
+	gone     bool
 }
 
 type pending struct {
@@ -176,49 +185,82 @@ const (
 	again = 10 * time.Second
 )
 
-func (p *Process) process() *live {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.closed {
-		return nil
+// process gives the process, and starts it if it is not there. bad is the
+// reply without one.
+func (p *Process) process(over <-chan time.Time) (l *live, bad reply) {
+	for {
+		p.mu.Lock()
+		switch {
+		case p.closed, p.live == nil && !p.failed.IsZero() && time.Since(p.failed) < again:
+			p.mu.Unlock()
+			return nil, reply{Err: crashed()}
+		case p.live != nil:
+			defer p.mu.Unlock()
+			return p.live, reply{}
+		}
+		wait := p.starting
+		if wait == nil {
+			wait = make(chan struct{})
+			p.starting = wait
+			go p.begin(wait)
+		}
+		p.mu.Unlock()
+		select {
+		case <-wait:
+		case <-over:
+			return nil, late()
+		}
 	}
-	if p.live != nil && !p.live.ended() {
-		return p.live
-	}
-	if !p.failed.IsZero() && time.Since(p.failed) < again {
-		return nil
-	}
-	w, err := p.start()
-	if err != nil {
-		p.failed, p.live = time.Now(), nil
-		return nil
-	}
-	p.failed = time.Time{}
-	p.live = &live{Worker: w, codes: map[string]string{}, waiting: map[uint64]pending{}}
-	go p.live.read(p.limits)
-	return p.live
 }
 
-func (l *live) ended() bool {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.gone
+func (p *Process) begin(done chan struct{}) {
+	w, err := p.start()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.starting = nil
+	close(done)
+	if err != nil {
+		p.failed = time.Now()
+		return
+	}
+	if p.closed {
+		go func() {
+			w.In.Close()
+			w.Kill()
+		}()
+		return
+	}
+	p.failed = time.Time{}
+	p.live = &live{Worker: w, p: p, death: deaths.Add(1), has: map[uint64]bool{}, waiting: map[uint64]pending{}}
+	go p.live.read(p.limits)
 }
 
 // end kills the process and answers whoever still waits.
 func (l *live) end() {
 	l.mu.Lock()
-	l.gone = true
-	for id, w := range l.waiting {
-		w.hangs.Stop()
-		w.out <- reply{Err: crashed()}
-		delete(l.waiting, id)
+	if l.gone {
+		l.mu.Unlock()
+		return
 	}
+	l.gone = true
+	waiting, answered := l.waiting, l.answered
+	l.waiting = nil
 	l.mu.Unlock()
-	l.kill.Do(func() {
-		l.In.Close()
-		l.Kill()
-	})
+
+	l.p.mu.Lock()
+	if l.p.live == l {
+		l.p.live = nil
+		if !answered {
+			l.p.failed = time.Now()
+		}
+	}
+	l.p.mu.Unlock()
+	for _, w := range waiting {
+		w.hangs.Stop()
+		w.out <- reply{Err: crashed(), death: l.death}
+	}
+	l.In.Close()
+	l.Kill()
 }
 
 func (l *live) read(limits Limits) {
@@ -226,58 +268,80 @@ func (l *live) read(limits Limits) {
 	r := bufio.NewReaderSize(l.Out, 64<<10)
 	for {
 		var a response
-		body, err := readFrame(r, &a, 2*limits.Body)
+		body, err := readFrame(r, &a, responseLimit, 2*limits.Body)
 		if err != nil {
 			return
 		}
 		l.mu.Lock()
-		if w, ok := l.waiting[a.ID]; ok {
-			w.hangs.Stop()
-			w.out <- reply{Head: a.Head, Body: body, Log: a.Log, Err: a.Err}
-			delete(l.waiting, a.ID)
-		}
+		w, ok := l.waiting[a.Question]
+		delete(l.waiting, a.Question)
+		l.answered = true
 		l.mu.Unlock()
+		if !ok {
+			return // nobody asked this: it is not ours any more
+		}
+		w.hangs.Stop()
+		w.out <- reply{Head: a.Head, Body: body, Log: splitLog(a.Log), Err: a.Err}
 	}
 }
 
 // send asks the process. If that fails, the process is ended.
 func (l *live) send(j job, wait time.Duration, out chan reply) {
+	l.write.Lock()
+	defer l.write.Unlock()
+	q := request{Once: j.Once, ID: j.ID, Function: j.Function, Head: j.Head}
+	code := ""
+	if j.Once {
+		q.Code = j.Code
+	} else {
+		// Looked at here, as forget writes only after this.
+		l.p.mu.Lock()
+		c, ok := l.p.codes[j.ID]
+		l.p.mu.Unlock()
+		if !ok {
+			out <- missing()
+			return
+		}
+		code = c
+	}
+	// Before the first write: that hangs too if the process does.
 	l.mu.Lock()
 	if l.gone {
 		l.mu.Unlock()
-		out <- reply{Err: crashed()}
+		out <- reply{Err: crashed(), death: l.death}
 		return
 	}
 	l.last++
-	id := l.last
-	l.waiting[id] = pending{out, time.AfterFunc(wait+grace, l.end)}
+	q.Question = l.last
+	l.waiting[q.Question] = pending{out, time.AfterFunc(wait+grace, l.end)}
 	l.mu.Unlock()
-
-	q := request{ID: id, Name: j.Name, Once: j.Once, Function: j.Function, Head: j.Head}
-	l.write.Lock()
-	defer l.write.Unlock()
-	if known, ok := l.codes[j.Name]; !j.Once && ok && known == j.Code {
-		q.Known = true
-	} else {
-		q.Code = j.Code
-		if !j.Once {
-			l.codes[j.Name] = j.Code
+	if !j.Once && !l.has[j.ID] {
+		l.has[j.ID] = true
+		if writeFrame(l.In, request{Open: true, ID: j.ID, Code: code}, nil) != nil {
+			go l.end()
+			return
 		}
 	}
 	if writeFrame(l.In, q, j.Body) != nil {
-		l.end()
+		go l.end()
 	}
 }
 
+func (p *Process) open(id uint64, code string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.codes[id] = code
+}
+
 func (p *Process) ask(j job) reply {
-	l := p.process()
-	if l == nil {
-		return reply{Err: crashed()}
-	}
-	out := make(chan reply, 1)
 	wait := j.wait(p.limits)
 	timer := time.NewTimer(wait)
 	defer timer.Stop()
+	l, bad := p.process(timer.C)
+	if l == nil {
+		return bad
+	}
+	out := make(chan reply, 1)
 	// Not here, as a process that hangs reads nothing either.
 	go l.send(j, wait, out)
 	select {
@@ -288,19 +352,20 @@ func (p *Process) ask(j job) reply {
 	}
 }
 
-func (p *Process) forget(name string) {
+func (p *Process) forget(id uint64) {
 	p.mu.Lock()
+	delete(p.codes, id)
 	l := p.live
 	p.mu.Unlock()
-	if l == nil || l.ended() {
+	if l == nil {
 		return
 	}
 	go func() {
 		l.write.Lock()
 		defer l.write.Unlock()
-		if _, ok := l.codes[name]; ok {
-			delete(l.codes, name)
-			writeFrame(l.In, request{Forget: true, Name: name}, nil)
+		if l.has[id] {
+			delete(l.has, id)
+			writeFrame(l.In, request{Forget: true, ID: id}, nil)
 		}
 	}()
 }
@@ -310,7 +375,6 @@ func (p *Process) Close() {
 	p.mu.Lock()
 	p.closed = true
 	l := p.live
-	p.live = nil
 	p.mu.Unlock()
 	if l != nil {
 		l.end()

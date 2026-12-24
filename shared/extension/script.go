@@ -44,6 +44,9 @@ type reply struct {
 	Body *string
 	Log  []string
 	Err  *Error
+	// death, with a Stopped, is which end of an engine it was. All questions
+	// that waited then have the same; 0 if the engine did not start.
+	death uint64
 }
 
 // given is what prelude.js says about a message.
@@ -94,7 +97,10 @@ func load(code string, limits Limits) (s *script, log []string, err *Error) {
 	if err == nil {
 		err = s.look()
 	}
-	log = s.log()
+	log, e2 := s.log(limits.Start, start)
+	if err == nil {
+		err = e2
+	}
 	if err != nil {
 		s.close()
 		return nil, log, err
@@ -167,11 +173,32 @@ func (s *script) ask(q question) (r reply) {
 	if err == nil {
 		r.Head, r.Body, err = s.check(q, out, limit, start)
 	}
-	r.Err = err
-	if err == nil || err.Kind == Code || err.Kind == Answer {
-		r.Log = s.log()
+	if err == nil {
+		err = s.jobs(limit, start)
 	}
+	if err == nil || err.Kind == Code || err.Kind == Answer {
+		// Its own time: what an error left of the other can be little.
+		var bad *Error
+		if r.Log, bad = s.log(limit, time.Now()); bad != nil {
+			err = bad
+		}
+	}
+	if err != nil {
+		r.Head, r.Body = nil, nil
+	}
+	r.Err = err
 	return r
+}
+
+// jobs runs what the script gave to promises. Nobody waits for it, but it
+// would stay and fill the memory.
+func (s *script) jobs(limit time.Duration, start time.Time) *Error {
+	s.vm.SetEvalTimeout(max(limit-time.Since(start), time.Nanosecond))
+	_, err := s.vm.ExecutePendingJobs()
+	if e := s.failed(err, start, limit); e != nil && e.Kind != Code {
+		return e
+	}
+	return nil
 }
 
 // check reads what prelude.js gave back. Nothing in it is believed.
@@ -195,43 +222,60 @@ func (s *script) check(q question, out string, limit time.Duration, start time.T
 	if q.Body == nil && !g.Reply {
 		return nil, nil, &Error{Kind: Answer, Message: "this body cannot be changed: it is too long or not text"}
 	}
-	body, bad := s.call(limit, start, "body")
+	most := 2 * s.limits.Body
+	v, bad := s.value(limit, start, "body", most)
 	if bad != nil {
 		return nil, nil, bad
 	}
-	if len(body) > 2*s.limits.Body {
+	body, ok := v.(string)
+	if !ok || len(body) > most {
 		return nil, nil, &Error{Kind: Answer, Message: "the new body is too long"}
 	}
 	return []byte(out), &body, nil
 }
 
 // log takes the lines written since the last time.
-func (s *script) log() []string {
-	s.vm.SetEvalTimeout(s.limits.Start)
-	v, err := s.run.Call(quickjs.UndefinedValue, "log")
-	text, ok := v.(string)
-	if err != nil || !ok {
+func (s *script) log(limit time.Duration, start time.Time) ([]string, *Error) {
+	text, err := s.call(limit, start, "log")
+	return splitLog(text), err
+}
+
+// splitLog makes lines of what prelude.js keeps as the log.
+func splitLog(text string) []string {
+	if text == "" {
 		return nil
 	}
-	var lines []string
-	if json.Unmarshal([]byte(text), &lines) != nil {
-		return nil
+	out := strings.SplitN(strings.TrimSuffix(text, "\x00"), "\x00", logLines+1)
+	out = out[:min(len(out), logLines)]
+	for i, l := range out {
+		if len(l) > logWidth {
+			l = strings.Clone(l[:logWidth])
+		}
+		out[i] = strings.ToValidUTF8(l, "\uFFFD")
 	}
-	return lines
+	return out
 }
 
 // call calls prelude.js, which gives back text.
 func (s *script) call(limit time.Duration, start time.Time, what string, args ...any) (string, *Error) {
-	s.vm.SetEvalTimeout(max(limit-time.Since(start), time.Nanosecond))
-	v, err := s.run.Call(quickjs.UndefinedValue, append([]any{what}, args...)...)
-	if e := s.failed(err, start, limit); e != nil {
-		return "", e
+	v, err := s.value(limit, start, what, args...)
+	if err != nil {
+		return "", err
 	}
 	text, ok := v.(string)
 	if !ok {
 		return "", crashed()
 	}
 	return text, nil
+}
+
+func (s *script) value(limit time.Duration, start time.Time, what string, args ...any) (any, *Error) {
+	s.vm.SetEvalTimeout(max(limit-time.Since(start), time.Nanosecond))
+	v, err := s.run.Call(quickjs.UndefinedValue, append([]any{what}, args...)...)
+	if e := s.failed(err, start, limit); e != nil {
+		return nil, e
+	}
+	return v, nil
 }
 
 // failed says what an error of the engine was. A call that took too long
