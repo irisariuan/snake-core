@@ -18,6 +18,9 @@ var Start = append([]suggest.Item{
 	word("record:", "mark a site's requests in the live traffic"),
 	word("replace:", "put another text in place of one"),
 	word("remove:", "take a text out"),
+	word("append:", "add a text at the end of what a site sends"),
+	word("header:", "set, add or delete a header"),
+	word("slow:", "delay a site or slow it down"),
 	word("fake:", "answer a site's requests yourself"),
 }, slices.DeleteFunc(slices.Clone(suggest.Start), func(it suggest.Item) bool {
 	return !slices.Contains([]string{"**.", "=", "~", "re:", "!"}, it.Text)
@@ -25,11 +28,26 @@ var Start = append([]suggest.Item{
 
 var (
 	textItems = []suggest.Item{word("text:", "only what contains this text")}
-	toItems   = []suggest.Item{word("to:", "the text to put there instead")}
-	optItems  = []suggest.Item{
+	// keyItems are what goes behind a site, by the command.
+	keyItems = map[string][]suggest.Item{
+		replace:  {word("text:", "the text to replace"), word("field:", "a field of JSON, such as user.name")},
+		remove:   {word("text:", "the text to take out"), word("field:", "a field of JSON, such as user.name")},
+		appendTo: {word("body:", "the text to add"), word("field:", "a list in JSON, or a new field")},
+		header: {word("set:", "a header in place of the one there is"), word("add:", "one more header"),
+			word("delete:", "the name of a header to take out")},
+		slow: nil,
+	}
+	valueItems = []suggest.Item{word("value:", "what to put there")}
+	fieldTo    = []suggest.Item{word("to:", "what to put in the field instead")}
+	toItems    = []suggest.Item{word("to:", "the text to put there instead")}
+	optItems   = []suggest.Item{
 		word("in=", "which way: upload or download"),
 		word("part=", "where to look: url, headers or body"),
 		word("regex=", "the text is a regular expression"),
+		word("method=", "only for this kind of request"),
+		word("status=", "only for answers such as 404 or 4xx"),
+		word("delay=", "how long to wait first, such as 2s"),
+		word("speed=", "how much a second: 50KB or 2Mbit"),
 		word("app=", "only for this app"),
 	}
 	bodyItems = []suggest.Item{word("body:", "what is answered")}
@@ -79,6 +97,11 @@ var (
 			{Text: content.Body, Detail: "the contents, if they are text", Kind: "value"},
 		},
 		"regex": {{Text: "true", Kind: "value"}},
+		"status": {
+			{Text: "4xx", Detail: "what was wrong with the request", Kind: "value"}, {Text: "5xx", Detail: "what went wrong at the site", Kind: "value"},
+			{Text: "404", Detail: "Not Found", Kind: "value"}, {Text: "200", Detail: "OK", Kind: "value"},
+		},
+		"speed": {{Text: "50KB", Detail: "a slow phone connection", Kind: "value"}, {Text: "1Mbit", Kind: "value"}, {Text: "10Mbit", Kind: "value"}},
 	}
 )
 
@@ -106,25 +129,23 @@ func Complete(text string, cursor int, names []string, apps bool) *suggest.Compl
 	case p.HasTo && p.Verb == fake:
 		return nil
 	case p.HasText:
-		switch {
-		case p.HasTo || len(p.Other) != 1 || p.Other[0].From < p.Key.From:
+		second := map[string][]suggest.Item{replace + textKey: toItems, replace + fieldKey: fieldTo, appendTo + fieldKey: valueItems, fake + textKey: bodyItems}[p.Verb+p.By]
+		if second == nil || p.HasTo || len(p.Other) != 1 || p.Other[0].From < p.Key.From {
 			return nil
-		case p.Verb == replace:
-			c.Add(toItems, from(p.Other[0].From+1))
-			return c.Trim()
-		case p.Verb == fake:
-			c.Add(bodyItems, from(p.Other[0].From+1))
-			return c.Trim()
 		}
-		return nil
+		c.Add(second, from(p.Other[0].From+1))
+		return c.Trim()
 	case p.Open && (p.Not || p.Nested):
 		return nil // nothing to do behind !, or an app's own options
 	case p.Open:
 		if n := len(p.Params); n > 0 && p.Params[n-1].Set && p.Params[n-1].Key.From >= p.Last {
 			o := p.Params[n-1]
-			values := optValues[o.Name]
-			if v, ok := fakeValues[o.Name]; ok && p.Verb == fake {
-				values = v
+			values, more := optValues[o.Name], fakeValues[o.Name]
+			if values == nil || p.Verb == fake && more != nil {
+				values = more
+			}
+			if !slices.Contains(optionsOf(p.Verb), o.Name) {
+				values = nil
 			}
 			c.Add(values, from(o.Key.To))
 			return c.Trim()
@@ -136,15 +157,18 @@ func Complete(text string, cursor int, names []string, apps bool) *suggest.Compl
 		}
 		for _, it := range items {
 			name := strings.TrimSuffix(it.Text, "=")
-			if name == "app" && apps || name != "app" && (name == "header" || !slices.ContainsFunc(p.Params, func(o Param) bool { return o.Set && o.Name == name })) {
+			if name == "app" && apps || name != "app" && slices.Contains(optionsOf(p.Verb), name) && (name == "header" || !slices.ContainsFunc(p.Params, func(o Param) bool { return o.Set && o.Name == name })) {
 				c.Add([]suggest.Item{it}, typed)
 			}
 		}
 		return c.Trim()
 	case len(p.Other) == 1 && p.Verb != "" && !p.Not:
-		items := textItems
-		if p.Verb == fake {
+		items, known := keyItems[p.Verb]
+		switch {
+		case p.Verb == fake:
 			items = slices.Concat(textItems, bodyItems)
+		case !known:
+			items = textItems
 		}
 		c.Add(items, from(p.Other[0].From+1))
 		return c.Trim()
