@@ -5,6 +5,7 @@
 package inspect
 
 import (
+	"io"
 	"net/http"
 	"strings"
 	"sync"
@@ -226,10 +227,14 @@ func (x *Exchange) Request(req *http.Request, host string) (blocked bool) {
 	if !blocked {
 		content.Ask(x.pick(host, content.Download, content.Body), req)
 	}
+	if blocked && req.Body != nil && req.Body != http.NoBody {
+		x.keepBlocked(&req.Body, req.Header, true)
+	}
 	if !blocked && req.Body != nil && req.Body != http.NoBody {
 		rules := x.pick(host, content.Upload, content.Body)
 		if p := content.NewPlan(rules, req.Header, x.content, x.o.Decoder, x.hit); p != nil {
 			enc := req.Header.Get("Content-Encoding")
+			p.Length = req.ContentLength
 			if p.Edits {
 				req.Header.Del("Content-Encoding")
 				req.Header.Del("Content-Length")
@@ -270,7 +275,9 @@ func (x *Exchange) Response(resp *http.Response, host string) (blocked bool) {
 	}
 	x.mu.Unlock()
 	if blocked {
-		x.Finish(nil)
+		if resp.Body == nil || resp.Body == http.NoBody || !x.keepBlocked(&resp.Body, resp.Header, false) {
+			x.Finish(nil)
+		}
 		return true
 	}
 	// A switch of protocols (WebSocket) is relayed as bytes afterwards.
@@ -282,6 +289,7 @@ func (x *Exchange) Response(resp *http.Response, host string) (blocked bool) {
 	rules := x.pick(host, content.Download, content.Body)
 	if p := content.NewPlan(rules, resp.Header, x.content, x.o.Decoder, x.hit); p != nil {
 		enc := resp.Header.Get("Content-Encoding")
+		p.Length = resp.ContentLength
 		if p.Edits {
 			p.Headers(resp.Header)
 			resp.ContentLength = -1
@@ -308,6 +316,51 @@ func (x *Exchange) Response(resp *http.Response, host string) (blocked bool) {
 	resp.Body = body
 	return false
 }
+
+// keepBlocked wraps the body of a blocked message so that who reads it (see
+// Taken) keeps its start for the viewer. false: there is nothing to keep. An
+// answer's body also ends the exchange.
+func (x *Exchange) keepBlocked(body *io.ReadCloser, h http.Header, sent bool) bool {
+	p := content.NewPlan(nil, h, x.content, x.o.Decoder, func(*content.Rule) {})
+	picture := p == nil
+	if picture {
+		if p = x.picture(h); p == nil {
+			return false
+		}
+	}
+	n := &x.ev.Recv
+	if sent {
+		n = new(int64) // none of it reaches the site
+	}
+	*body = &Taken{most: p.Most(), ReadCloser: p.Wrap(&countBody{rc: *body, n: n, mu: &x.mu}, h.Get("Content-Encoding"), func() {
+		if picture {
+			x.keepPicture(p.Picture(), sent)
+		} else if b, ok := p.Captured(); ok {
+			x.mu.Lock()
+			cut := p.Cut() || !p.Whole()
+			if sent {
+				x.ev.ReqBody, x.ev.ReqCut = b, cut
+			} else {
+				x.ev.RespBody, x.ev.RespCut = b, cut
+			}
+			x.mu.Unlock()
+		}
+		if !sent {
+			x.Finish(nil)
+		}
+	})}
+	return true
+}
+
+// Taken is the body of a blocked message that the viewer is to show.
+type Taken struct {
+	io.ReadCloser
+	most int64
+}
+
+// Take reads what is kept of it. The caller limits how long that takes, and
+// closes the body.
+func (t *Taken) Take() { _, _ = io.CopyN(io.Discard, t.ReadCloser, t.most) }
 
 // picture is the plan that keeps a body that is a picture (nil: none is).
 func (x *Exchange) picture(h http.Header) *content.Plan {
