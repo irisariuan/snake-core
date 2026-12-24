@@ -12,7 +12,7 @@ if B in('chrome','edge'):
     st={'dns_over_https':{'mode':{'system':'off','auto':'automatic','secure':'secure'}[D],'templates':'https://doh.example/dns-query' if D!='system' else ''}}
     json.dump(st,open(prof+'/Local State','w'))
     p=subprocess.Popen([os.environ.get(B.upper()+'DRIVER',{'chrome':'chromedriver','edge':'msedgedriver'}[B]),f'--port={PORT}'],stdout=log,stderr=log)
-    caps={'browserName':{'chrome':'chrome','edge':'MicrosoftEdge'}[B],{'chrome':'goog:chromeOptions','edge':'ms:edgeOptions'}[B]:{'args':['--headless=new','--no-sandbox','--user-data-dir='+prof,'--no-proxy-server','--no-first-run','--disable-background-networking']}}
+    caps={'browserName':{'chrome':'chrome','edge':'MicrosoftEdge'}[B],{'chrome':'goog:chromeOptions','edge':'ms:edgeOptions'}[B]:{'args':['--headless=new','--no-sandbox','--user-data-dir='+prof,'--no-proxy-server','--no-first-run']}}
 else:
     trust(prof)
     prefs={'network.trr.mode':{'system':5,'auto':2,'secure':3}[D],'network.trr.uri':'https://doh.example/dns-query','network.trr.custom_uri':'https://doh.example/dns-query','network.trr.bootstrapAddr':'203.0.113.54','network.trr.confirmationNS':'skip','network.captive-portal-service.enabled':False,'network.connectivity-service.enabled':False,'network.proxy.type':0,'browser.safebrowsing.downloads.remote.enabled':False,'datareporting.policy.dataSubmissionEnabled':False,'app.normandy.enabled':False}
