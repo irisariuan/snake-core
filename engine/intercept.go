@@ -95,7 +95,7 @@ func (e *Engine) openable(app config.App, rec Record, resp []byte) []byte {
 	if resp == nil || !e.reads(app) {
 		return resp
 	}
-	return e.mitm.StripECH(app, rec.Verdict.Policy, rec.Name, resp)
+	return e.mitm.StripECH(app, e.opener(rec.Verdict), rec.Name, resp)
 }
 
 // refusesQUIC reports whether a flow is QUIC to a site that is intercepted:
