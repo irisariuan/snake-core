@@ -95,6 +95,11 @@ func (c *Config) MoveMITM(name string) (*Config, MovedMITM, error) {
 			return did(l) && actions == nil || own[l]
 		})
 		if len(lines) > 0 {
+			if slices.ContainsFunc(lines, func(l string) bool { return !strings.HasPrefix(l, "!") }) && len(out.Redirects(*p)) > 0 {
+				// Its redirect: rules begin to count for these sites now,
+				// and another device may have made them.
+				p.MITMHeld = true
+			}
 			p.MITM = append(lines, p.MITM...)
 			moved.Policies = append(moved.Policies, p.Name)
 			if p.MITMHeld {

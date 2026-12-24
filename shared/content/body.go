@@ -541,6 +541,15 @@ func (e *editBody) read(p []byte) (int, error) {
 	return 0, e.err
 }
 
+func (e *editBody) end() {
+	e.ended.Do(func() {
+		e.mu.Lock()
+		e.chain.free()
+		e.mu.Unlock()
+		e.done()
+	})
+}
+
 // fail ends the body with err. (e.mu is held.)
 func (e *editBody) fail(err error) {
 	e.err = err
@@ -577,15 +586,6 @@ func (c *counter) Read(p []byte) (int, error) {
 	c.n += int64(n)
 	c.eof = c.eof || err == io.EOF
 	return n, err
-}
-
-func (e *editBody) end() {
-	e.ended.Do(func() {
-		e.mu.Lock()
-		e.chain.free()
-		e.mu.Unlock()
-		e.done()
-	})
 }
 
 func (e *editBody) Close() error {

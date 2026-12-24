@@ -159,8 +159,9 @@ type Policy struct {
 	// takes may be changed by a computer that manages this one.
 	MITM []string `json:"mitm,omitempty"`
 	// MITMHeld: those lines are not used on this device. They came from
-	// another one while interception was on, and the person has not said yet
-	// that they count here too.
+	// another one while interception was on, or it changed where a redirect:
+	// rule leads (HoldRedirects), and the person has not said yet that they
+	// count here too.
 	MITMHeld bool `json:"mitm_held,omitempty"`
 	// From is set on a policy that a profile takes from a router it follows.
 	From *Origin `json:"from,omitempty"`
@@ -872,6 +873,11 @@ type Config struct {
 	SniffSNI bool `json:"sniff_sni,omitempty"`
 	// MITM is HTTPS interception on this device.
 	MITM MITM `json:"mitm,omitzero"`
+	// QuotedSites is true once the values in lines for sites (MITM.SiteRules,
+	// Policy.MITM) have quotation marks where they need them. A file without
+	// it is from before: Load writes its lines the new way. Validate sets it
+	// when there are any.
+	QuotedSites bool `json:"quoted_sites,omitempty"`
 	// OtherDNS is the tunnel (id) that asks the name lookups no policy
 	// takes; "" asks them directly. In connected mode it is used away
 	// from saved routers only. On macOS
@@ -1310,6 +1316,7 @@ func (c *Config) Validate() error {
 			return fmt.Errorf("%s: %w", where, err)
 		}
 	}
+	c.QuotedSites = len(c.siteLines()) > 0
 	return c.validateProfiles()
 }
 

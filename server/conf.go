@@ -1,26 +1,15 @@
 package server
 
 import (
-	"crypto/rand"
-	"crypto/tls"
-	"encoding/base64"
 	"errors"
 	"fmt"
-	"github.com/irisariuan/snake-core/platform"
-	"net"
 	"net/netip"
 	"slices"
-	"strconv"
 	"strings"
 
-	"github.com/irisariuan/snakey-protocol/snakey/auth"
-	"github.com/irisariuan/snakey-protocol/snakey/krait"
-	"github.com/irisariuan/snakey-protocol/snakey/mamba"
-	"github.com/irisariuan/snakey-protocol/snakey/transport"
-	"github.com/irisariuan/snakey-protocol/snakey/tunnel"
-
 	"github.com/irisariuan/snake-core/config"
-	"github.com/irisariuan/snake-core/shared/snakeyconf"
+	"github.com/irisariuan/snake-core/platform"
+	"github.com/irisariuan/snake-core/shared/snakeyserve"
 )
 
 // Fill completes a server that is switched on: it makes the keys it
@@ -34,11 +23,11 @@ func Fill(c *config.Server) (bool, error) {
 	}
 	changed := false
 	if c.Cert == "" || c.Key == "" {
-		cert, key, _, err := auth.GenerateIdentity("snake-server")
+		cert, key, _, err := snakeyserve.NewIdentity("snake-server")
 		if err != nil {
 			return false, err
 		}
-		c.Cert, c.Key = string(cert), string(key)
+		c.Cert, c.Key = cert, key
 		// A new server: the ports a router's server uses too.
 		if c.Port == 0 && c.MambaPort == 0 && c.CobraPort == 0 && !c.Krait && !c.NoViper {
 			c.Port, c.MambaPort = config.DefaultServerPort, config.DefaultServerMambaPort
@@ -50,27 +39,27 @@ func Fill(c *config.Server) (bool, error) {
 		changed = true
 	}
 	if c.KnockKey == "" {
-		k, err := auth.NewKnockKey()
+		k, err := snakeyserve.NewKnockKey()
 		if err != nil {
 			return false, err
 		}
-		c.KnockKey = k.String()
+		c.KnockKey = k
 		changed = true
 	}
 	if c.MambaKey == "" {
-		priv, _, err := mamba.GenerateKey()
+		k, err := snakeyserve.NewMambaKey()
 		if err != nil {
 			return false, err
 		}
-		c.MambaKey = priv.String()
+		c.MambaKey = k
 		changed = true
 	}
 	if c.WS && c.WSPath == "" {
-		b := make([]byte, 24)
-		if _, err := rand.Read(b); err != nil {
+		p, err := snakeyserve.NewWSPath()
+		if err != nil {
 			return false, err
 		}
-		c.WSPath = "/" + base64.RawURLEncoding.EncodeToString(b)
+		c.WSPath = p
 		changed = true
 	}
 	gw, err := gateway(c)
@@ -111,11 +100,14 @@ func Check(c *config.Server) error {
 	if c == nil || !c.On {
 		return nil
 	}
-	if _, err := build(c); err != nil {
+	conf, err := confOf(c)
+	if err != nil {
 		return err
 	}
-	gw, _ := gateway(c)
-	return overlapsLocal(gw)
+	if err := conf.Check(); err != nil {
+		return err
+	}
+	return overlapsLocal(conf.Address)
 }
 
 // overlapsLocal refuses a tunnel network this computer is on: the
@@ -149,223 +141,65 @@ func gateway(c *config.Server) (netip.Prefix, error) {
 	return gw, nil
 }
 
-// nextAddress is the lowest free device address in gw's network.
 func nextAddress(gw netip.Prefix, used []netip.Addr) (netip.Addr, error) {
-	taken := map[netip.Addr]bool{gw.Addr(): true}
-	for _, a := range used {
-		taken[a] = true
-	}
-	network := gw.Masked()
-	last := lastAddr(network)
-	for a := network.Addr().Next(); a.IsValid() && network.Contains(a) && a != last; a = a.Next() {
-		if !taken[a] {
-			return a, nil
-		}
-	}
-	return netip.Addr{}, fmt.Errorf("the tunnel network %s has no free address", network)
+	return snakeyserve.NextAddress(gw, used)
 }
 
-func lastAddr(p netip.Prefix) netip.Addr {
-	b := p.Addr().AsSlice()
-	for i := p.Bits(); i < len(b)*8; i++ {
-		b[i/8] |= 1 << (7 - i%8)
-	}
-	a, _ := netip.AddrFromSlice(b)
-	return a
-}
+func lastAddr(p netip.Prefix) netip.Addr { return snakeyserve.LastAddr(p) }
 
-// built is a checked configuration in the form the server runs it.
-type built struct {
-	id     tls.Certificate
-	knock  auth.KnockKey
-	mkey   mamba.Key
-	mtu    int
-	cc     transport.Congestion
-	gw     netip.Prefix
-	routes []netip.Prefix
-	devs   []auth.Device
-	// params by pin, Mamba devices by key, device names by address.
-	params map[string]tunnel.Params
-	mdevs  map[mamba.Key]auth.Device
-	byAddr map[netip.Addr]string
-	// mambaOf is each device's Mamba key, to tell whose changed.
-	mambaOf map[string]string
-}
-
-func build(c *config.Server) (*built, error) {
-	b := &built{params: map[string]tunnel.Params{}, mdevs: map[mamba.Key]auth.Device{}, byAddr: map[netip.Addr]string{}, mambaOf: map[string]string{}}
-	var err error
-	if b.id, err = tls.X509KeyPair([]byte(c.Cert), []byte(c.Key)); err != nil {
-		return nil, fmt.Errorf("the server's key: %w", err)
-	}
-	if b.knock, err = auth.ParseKnockKey(c.KnockKey); err != nil {
-		return nil, errors.New("no valid knock key")
-	}
-	if b.mkey, err = mamba.ParseKey(c.MambaKey); err != nil {
-		return nil, errors.New("no valid Mamba key for the server")
-	}
-	switch {
-	case c.MTU == 0:
-		b.mtu = tunnel.DefaultMTU
-	case c.MTU < 576 || c.MTU > 1372:
-		return nil, fmt.Errorf("mtu %d is outside 576..1372", c.MTU)
-	default:
-		b.mtu = c.MTU
-	}
-	if b.cc, err = transport.ParseCongestion(c.Congestion); err != nil {
+// confOf is what the server runs with.
+func confOf(c *config.Server) (*snakeyserve.Conf, error) {
+	gw, err := gateway(c)
+	if err != nil {
 		return nil, err
 	}
-	if c.NoViper && !c.WS && !c.UsesMambaKey() {
-		return nil, errors.New("turn on at least one protocol: Viper, Boa, Mamba, Krait or Cobra")
-	}
-	if c.Krait {
-		if strings.TrimSpace(c.KraitMeet) == "" {
-			return nil, errors.New("Krait needs a meeting point: enter its address (https://…)")
-		}
-		if err := krait.CheckMeet(c.KraitMeet); err != nil {
-			return nil, fmt.Errorf("Krait: %w", err)
-		}
-		for _, s := range c.KraitSTUN {
-			if err := krait.CheckSTUN(s); err != nil {
-				return nil, fmt.Errorf("Krait: %w", err)
-			}
-		}
-	}
-	for _, p := range []struct {
-		on   bool
-		port int
-		name string
-	}{{!c.NoViper || c.WS, c.Port, "Viper/Boa"}, {c.MambaPort != 0, c.MambaPort, "Mamba"}, {c.CobraPort != 0, c.CobraPort, "Cobra"}} {
-		if p.on && (p.port < 1 || p.port > 65535) {
-			return nil, fmt.Errorf("%s port %d is outside 1..65535", p.name, p.port)
-		}
-	}
-	if !c.NoViper && c.MambaPort == c.Port {
-		return nil, fmt.Errorf("Viper already uses UDP port %d: give Mamba another port", c.Port)
-	}
-	if c.WS && c.CobraPort == c.Port {
-		return nil, fmt.Errorf("Boa already uses TCP port %d: give Cobra another port", c.Port)
-	}
-	if c.WS && (len(c.WSPath) < 2 || c.WSPath[0] != '/') {
-		return nil, errors.New("Boa has no path")
-	}
-	if b.gw, err = gateway(c); err != nil {
-		return nil, err
-	}
-	network := b.gw.Masked()
+	o := &snakeyserve.Conf{Self: "this computer", Cert: c.Cert, Key: c.Key, KnockKey: c.KnockKey,
+		Port: c.Port, NoViper: c.NoViper, WS: c.WS, WSPath: c.WSPath,
+		MambaPort: c.MambaPort, MambaKey: c.MambaKey, CobraPort: c.CobraPort,
+		Krait: c.Krait, KraitMeet: c.KraitMeet, KraitSTUN: slices.Clone(c.KraitSTUN),
+		Passthrough: c.Passthrough, MTU: c.MTU, Congestion: c.Congestion, Address: gw,
+		// The server answers lookups at its own address, through this
+		// device's policies.
+		DNS: []netip.Addr{gw.Addr()}}
 	for _, r := range c.Routes {
 		p, err := netip.ParsePrefix(strings.TrimSpace(r))
 		if err != nil {
 			return nil, fmt.Errorf("route %q is not a network like 192.168.1.0/24", r)
 		}
-		b.routes = append(b.routes, p.Masked())
+		o.Routes = append(o.Routes, p.Masked())
 	}
-	if len(b.routes) == 0 {
-		b.routes = []netip.Prefix{netip.MustParsePrefix("0.0.0.0/0")}
+	if len(o.Routes) == 0 {
+		o.Routes = []netip.Prefix{netip.MustParsePrefix("0.0.0.0/0")}
 	}
-	used := map[netip.Addr]string{b.gw.Addr(): "this computer"}
 	for _, d := range c.Devices {
-		if !auth.ValidPin(d.Pin) {
-			return nil, fmt.Errorf("device %q: the pin is not valid (copy it as the device shows it)", d.Name)
-		}
-		if _, dup := b.params[d.Pin]; dup {
-			return nil, fmt.Errorf("device %q repeats the pin of another device", d.Name)
-		}
 		a, err := netip.ParseAddr(d.Address)
 		if err != nil {
 			return nil, fmt.Errorf("device %q has no tunnel address", d.Name)
 		}
-		if who, dup := used[a]; dup {
-			return nil, fmt.Errorf("device %q: address %s is already used by %s", d.Name, a, who)
+		if a == lastAddr(gw.Masked()) {
+			return nil, fmt.Errorf("device %q: address %s is outside the tunnel network %s", d.Name, a, gw.Masked())
 		}
-		if !network.Contains(a) || a == network.Addr() || a == lastAddr(network) {
-			return nil, fmt.Errorf("device %q: address %s is outside the tunnel network %s", d.Name, a, network)
-		}
-		used[a] = "device " + d.Name
-		dev := auth.Device{Name: d.Name, Pin: d.Pin}
-		b.devs = append(b.devs, dev)
-		if d.MambaKey != "" {
-			k, err := mamba.ParseKey(d.MambaKey)
-			if err != nil {
-				return nil, fmt.Errorf("device %q: the Mamba key is not valid (copy it as the device shows it)", d.Name)
-			}
-			if other, dup := b.mdevs[k]; dup {
-				return nil, fmt.Errorf("devices %q and %q have the same Mamba key", other.Name, d.Name)
-			}
-			b.mdevs[k] = dev
-		}
-		b.params[d.Pin] = tunnel.Params{
-			Addresses: []netip.Prefix{netip.PrefixFrom(a, 32)},
-			Routes:    b.routes,
-			// The server answers lookups at its own address, through
-			// this device's policies.
-			DNS: []netip.Addr{b.gw.Addr()},
-		}
-		b.byAddr[a] = d.Name
-		b.mambaOf[d.Name] = d.MambaKey
+		o.Devices = append(o.Devices, snakeyserve.Device{Name: d.Name, Pin: d.Pin, Address: a, MambaKey: d.MambaKey})
 	}
-	return b, nil
+	return o, nil
 }
 
-// Invite is the line devices are set up with: host is the name or
-// address they dial. With Krait there need not be one: the invite then
-// offers only Krait, and says if there is more ("partial"), so that a
-// device paired nearby keeps the addresses it has for the rest.
+// Invite is the line devices are set up with: host is the name or address
+// they dial (snakeyserve.Conf.Invite).
 func Invite(c *config.Server, host string) (string, error) {
 	if c == nil || !c.On {
 		return "", errors.New("the server is off")
 	}
-	b, err := build(c)
+	conf, err := confOf(c)
+	if err == nil {
+		err = conf.Check()
+	}
 	if err != nil {
 		return "", err
 	}
-	host = strings.TrimSpace(host)
-	if host == "" && !c.Krait {
-		return "", errors.New("no host: enter the name or address devices reach this computer at")
+	inv, err := conf.Invite(strings.TrimSpace(host))
+	if errors.Is(err, snakeyserve.ErrNoHost) {
+		err = errors.New("no host: enter the name or address devices reach this computer at")
 	}
-	pin, err := auth.IdentityPin(b.id)
-	if err != nil {
-		return "", err
-	}
-	pub, err := mamba.PublicKey(b.mkey)
-	if err != nil {
-		return "", err
-	}
-	inv := snakeyconf.Invite{Version: 1, ServerPin: pin}
-	inv.Endpoints.Order = []string{}
-	if host == "" && (c.MambaPort != 0 || c.CobraPort != 0 || !c.NoViper || c.WS) {
-		inv.Endpoints.Partial = true
-		if !c.NoViper {
-			inv.KnockKey = c.KnockKey
-		}
-	}
-	if c.MambaPort != 0 && host != "" {
-		inv.MambaKey = pub.String()
-		inv.Endpoints.MambaAddr = net.JoinHostPort(host, strconv.Itoa(c.MambaPort))
-		inv.Endpoints.Order = append(inv.Endpoints.Order, "mamba")
-	}
-	if c.Krait {
-		inv.MambaKey = pub.String()
-		inv.Endpoints.KraitMeet = c.KraitMeet
-		inv.Endpoints.KraitRoom = krait.Room(b.mkey)
-		inv.Endpoints.KraitSTUN = c.KraitSTUN
-		inv.Endpoints.Order = append(inv.Endpoints.Order, "krait")
-	}
-	if c.CobraPort != 0 && host != "" {
-		inv.MambaKey = pub.String()
-		inv.Endpoints.CobraAddr = net.JoinHostPort(host, strconv.Itoa(c.CobraPort))
-		inv.Endpoints.Order = append(inv.Endpoints.Order, "cobra")
-	}
-	hp := net.JoinHostPort(host, strconv.Itoa(c.Port))
-	if !c.NoViper && host != "" {
-		inv.KnockKey = c.KnockKey
-		inv.Endpoints.QUICAddr = hp
-		inv.Endpoints.Order = append(inv.Endpoints.Order, "quic")
-	}
-	if c.WS && host != "" {
-		inv.Endpoints.WSURL = "wss://" + hp + c.WSPath
-		inv.Endpoints.PinOuter = true
-		inv.Endpoints.Order = append(inv.Endpoints.Order, "ws")
-	}
-	return inv.String(), nil
+	return inv, err
 }

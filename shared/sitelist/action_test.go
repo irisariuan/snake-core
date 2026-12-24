@@ -223,6 +223,7 @@ func TestComplete(t *testing.T) {
 		"append[part=":                   "body message",
 		"replace[part=":                  "url headers body message",
 		"fake[part=":                     "url headers body",
+		`drop[app="a]b";p`:               "part=",
 	} {
 		c := Complete("x.test\n"+line, len("x.test\n"+line), []string{"seen.test", "nas"}, true)
 		got := "-"
