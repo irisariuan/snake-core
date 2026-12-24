@@ -10,7 +10,7 @@ import (
 	"golang.org/x/net/dns/dnsmessage"
 
 	"github.com/irisariuan/snake-core/capture"
-	"github.com/irisariuan/snake-core/config"
+	"github.com/irisariuan/snake-core/shared/config"
 	mitm "github.com/irisariuan/snake-core/shared/intercept"
 	"github.com/irisariuan/snake-core/shared/sni"
 )

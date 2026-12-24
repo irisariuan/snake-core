@@ -1,10 +1,12 @@
-// Package config is the Snake client's configuration: the device's own
-// tunnels (isolated mode), its policies and the router it is paired with
-// (connected mode).
+// Package config is the settings of a program that takes part in Snake: the
+// device's own tunnels (isolated mode), its policies and the router it is
+// paired with (connected mode). The client core reads all of it. The router
+// takes parts: which program a connection belongs to (App, AppRule), how a DNS
+// server is asked (Resolver), and what HTTPS interception does (MITM,
+// ContentRule).
 //
-// Policies use the router's rule language (package match of snake) and
-// add one match the router does not have: the app that opened the
-// connection.
+// Policies use the rule language of package match, and one match more: the app
+// that opened the connection.
 package config
 
 import (
@@ -17,7 +19,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/irisariuan/snake-core/shared/config"
 	"github.com/irisariuan/snake-core/shared/match"
 	"github.com/irisariuan/snake-core/shared/ruleset"
 )
@@ -387,7 +388,7 @@ type Leak struct {
 	// DNSProtocol is how DNSServer is asked: DNSOverTLS, DNSOverHTTPS,
 	// or DNSPlain ("" is the same). DNSTLSName is the name on the
 	// server's certificate, needed unless the server is a well-known one
-	// (config.ResolverNames), and DNSDoHPath the path of DNS over HTTPS ("":
+	// (ResolverNames), and DNSDoHPath the path of DNS over HTTPS ("":
 	// /dns-query). The three belong to DNSServer: they are set beside it
 	// and inherited with it, never alone.
 	DNSProtocol string `json:"dns_protocol,omitempty"`
@@ -426,8 +427,8 @@ const (
 )
 
 // dns is how the DNS server of these settings is asked.
-func (l Leak) dns() config.DNS {
-	return config.DNS{Server: l.DNSServer, Protocol: l.DNSProtocol, TLSName: l.DNSTLSName, Path: l.DNSDoHPath}
+func (l Leak) dns() DNS {
+	return DNS{Server: l.DNSServer, Protocol: l.DNSProtocol, TLSName: l.DNSTLSName, Path: l.DNSDoHPath}
 }
 
 // Encrypted is the server to ask when it is asked encrypted, else the
@@ -992,7 +993,7 @@ func (c *Config) SavedRules(p Policy) (domains []string, asns []int, cidrs []str
 // Validate reports the first problem that makes the configuration
 // unusable.
 func (c *Config) Validate() error {
-	if err := checkExtensions(c.Extensions); err != nil {
+	if err := CheckExtensions(c.Extensions); err != nil {
 		return err
 	}
 	// A removed tunnel no longer asks the other lookups: they go direct.

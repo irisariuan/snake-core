@@ -15,8 +15,8 @@ import (
 	"time"
 
 	"github.com/irisariuan/snake-core/capture"
-	"github.com/irisariuan/snake-core/config"
 	"github.com/irisariuan/snake-core/decide"
+	"github.com/irisariuan/snake-core/shared/config"
 	"golang.org/x/net/dns/dnsmessage"
 	"golang.zx2c4.com/wireguard/tun/netstack"
 )

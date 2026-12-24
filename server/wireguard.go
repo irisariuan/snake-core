@@ -23,8 +23,8 @@ import (
 	"golang.zx2c4.com/wireguard/tun"
 
 	"github.com/irisariuan/snake-core/capture"
-	"github.com/irisariuan/snake-core/config"
 	"github.com/irisariuan/snake-core/platform"
+	"github.com/irisariuan/snake-core/shared/config"
 	"github.com/irisariuan/snake-core/wg"
 )
 

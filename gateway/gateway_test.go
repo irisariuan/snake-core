@@ -7,7 +7,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/irisariuan/snake-core/config"
+	"github.com/irisariuan/snake-core/shared/config"
 )
 
 type fakeFW struct {

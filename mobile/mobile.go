@@ -25,9 +25,9 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/irisariuan/snake-core/config"
 	"github.com/irisariuan/snake-core/daemon"
 	"github.com/irisariuan/snake-core/platform"
+	"github.com/irisariuan/snake-core/shared/config"
 )
 
 // Host is implemented by the app.

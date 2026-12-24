@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/irisariuan/snake-core/config"
+	"github.com/irisariuan/snake-core/shared/config"
 )
 
 // A policy or rule that pretends opens the connection and never answers;

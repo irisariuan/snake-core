@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/irisariuan/snake-core/config"
+	"github.com/irisariuan/snake-core/shared/config"
 )
 
 // When this computer's addresses cannot be read, devices reach none of

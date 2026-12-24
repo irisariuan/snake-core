@@ -16,7 +16,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/irisariuan/snake-core/config"
+	"github.com/irisariuan/snake-core/shared/config"
 	"github.com/irisariuan/snake-core/shared/inspect"
 	mitm "github.com/irisariuan/snake-core/shared/intercept"
 	"github.com/irisariuan/snake-core/shared/sitelist"

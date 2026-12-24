@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/irisariuan/snake-core/config"
 	"github.com/irisariuan/snake-core/decide"
+	"github.com/irisariuan/snake-core/shared/config"
 )
 
 func TestHealthOrder(t *testing.T) {

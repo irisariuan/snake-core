@@ -9,11 +9,11 @@ import (
 	"sync"
 	"time"
 
-	"github.com/irisariuan/snake-core/config"
 	"github.com/irisariuan/snake-core/decide"
 	"github.com/irisariuan/snake-core/engine"
 	"github.com/irisariuan/snake-core/ovpn"
 	"github.com/irisariuan/snake-core/router"
+	"github.com/irisariuan/snake-core/shared/config"
 	"github.com/irisariuan/snake-core/shared/extension/keep"
 )
 

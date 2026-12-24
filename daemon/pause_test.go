@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/irisariuan/snake-core/config"
 	"github.com/irisariuan/snake-core/engine"
+	"github.com/irisariuan/snake-core/shared/config"
 )
 
 // POST /v1/pause and /v1/resume, and what the status says.

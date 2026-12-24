@@ -15,7 +15,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/irisariuan/snake-core/config"
+	"github.com/irisariuan/snake-core/shared/config"
 )
 
 // The server's certificate's common name, which profiles check

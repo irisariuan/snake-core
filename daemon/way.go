@@ -5,8 +5,8 @@ import (
 	"slices"
 	"time"
 
-	"github.com/irisariuan/snake-core/config"
 	"github.com/irisariuan/snake-core/engine"
+	"github.com/irisariuan/snake-core/shared/config"
 )
 
 // Ways say how connections go, in one set of phrases every app shows

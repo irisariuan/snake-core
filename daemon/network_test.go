@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/irisariuan/snake-core/config"
 	"github.com/irisariuan/snake-core/platform"
+	"github.com/irisariuan/snake-core/shared/config"
 	"github.com/irisariuan/snake-core/snakey"
 	"github.com/irisariuan/snake-core/snakey/snakeytest"
 	"golang.zx2c4.com/wireguard/tun"

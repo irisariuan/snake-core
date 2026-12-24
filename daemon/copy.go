@@ -9,8 +9,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/irisariuan/snake-core/config"
 	"github.com/irisariuan/snake-core/router"
+	"github.com/irisariuan/snake-core/shared/config"
 )
 
 // Copies is what the router of this network lets the device copy.

@@ -4,7 +4,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/irisariuan/snake-core/config"
+	"github.com/irisariuan/snake-core/shared/config"
 )
 
 // Check compiles the rules that New leaves alone too: Prune does later.

@@ -50,8 +50,8 @@ import (
 	"unicode"
 	"unicode/utf16"
 
-	"github.com/irisariuan/snake-core/config"
 	"github.com/irisariuan/snake-core/internal/buildversion"
+	"github.com/irisariuan/snake-core/shared/config"
 	"github.com/irisariuan/snake-core/shared/dnslookup"
 )
 

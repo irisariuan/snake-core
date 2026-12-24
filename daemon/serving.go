@@ -6,10 +6,10 @@ import (
 	"slices"
 	"time"
 
-	"github.com/irisariuan/snake-core/config"
 	"github.com/irisariuan/snake-core/inbound"
 	"github.com/irisariuan/snake-core/keepawake"
 	"github.com/irisariuan/snake-core/ovpnsrv"
+	"github.com/irisariuan/snake-core/shared/config"
 	"github.com/irisariuan/snake-core/shared/control"
 	"github.com/irisariuan/snakey-protocol/snakey/pair"
 )

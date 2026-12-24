@@ -5,7 +5,7 @@ package procinfo
 import (
 	"net/netip"
 
-	"github.com/irisariuan/snake-core/config"
+	"github.com/irisariuan/snake-core/shared/config"
 )
 
 // No lookup on this platform yet.

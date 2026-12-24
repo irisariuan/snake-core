@@ -3,7 +3,7 @@ package mobile
 import (
 	"testing"
 
-	"github.com/irisariuan/snake-core/config"
+	"github.com/irisariuan/snake-core/shared/config"
 )
 
 func TestHostApp(t *testing.T) {

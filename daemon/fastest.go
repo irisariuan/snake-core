@@ -4,8 +4,8 @@ import (
 	"slices"
 	"time"
 
-	"github.com/irisariuan/snake-core/config"
 	"github.com/irisariuan/snake-core/shared/choose"
+	"github.com/irisariuan/snake-core/shared/config"
 )
 
 // The fastest tunnel: a policy may leave the order of its tunnels to how

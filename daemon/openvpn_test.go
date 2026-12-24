@@ -4,7 +4,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/irisariuan/snake-core/config"
+	"github.com/irisariuan/snake-core/shared/config"
 )
 
 // A changed copy never changes the configuration it came from (the

@@ -9,11 +9,11 @@ import (
 	"runtime"
 	"slices"
 
-	"github.com/irisariuan/snake-core/config"
 	"github.com/irisariuan/snake-core/gateway"
 	"github.com/irisariuan/snake-core/ovpnsrv"
 	"github.com/irisariuan/snake-core/platform"
 	"github.com/irisariuan/snake-core/server"
+	"github.com/irisariuan/snake-core/shared/config"
 	"github.com/irisariuan/snakey-protocol/snakey/pair"
 )
 

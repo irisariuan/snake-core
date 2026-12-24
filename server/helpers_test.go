@@ -5,8 +5,8 @@ import (
 
 	"github.com/irisariuan/snakey-protocol/snakey/auth"
 
-	"github.com/irisariuan/snake-core/config"
 	"github.com/irisariuan/snake-core/decide"
+	"github.com/irisariuan/snake-core/shared/config"
 )
 
 func decideNew(cfg *config.Config) *decide.Engine { return decide.New(cfg, nil) }

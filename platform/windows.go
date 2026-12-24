@@ -16,9 +16,9 @@ import (
 	"time"
 	"unsafe"
 
-	"github.com/irisariuan/snake-core/config"
 	"github.com/irisariuan/snake-core/inbound"
 	"github.com/irisariuan/snake-core/procinfo"
+	"github.com/irisariuan/snake-core/shared/config"
 	"github.com/irisariuan/snake-core/tag"
 	"github.com/tailscale/wf"
 	"golang.org/x/sys/windows"

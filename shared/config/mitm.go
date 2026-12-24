@@ -1,6 +1,3 @@
-// Package config holds the settings that the router and the client core share:
-// which program a connection belongs to (App, AppRule), and what HTTPS
-// interception does (MITM, ContentRule).
 package config
 
 import (

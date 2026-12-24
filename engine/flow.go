@@ -4,7 +4,7 @@ import (
 	"net"
 	"net/netip"
 
-	"github.com/irisariuan/snake-core/config"
+	"github.com/irisariuan/snake-core/shared/config"
 )
 
 // Captures and Flow make the Engine a flows.Handler: connections whose
