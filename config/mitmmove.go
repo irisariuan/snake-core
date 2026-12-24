@@ -83,6 +83,11 @@ func (c *Config) MoveMITM(name string) (*Config, MovedMITM, error) {
 		n := len(p.MITM)
 		lines = slices.DeleteFunc(slices.Clone(lines), func(l string) bool { return slices.Contains(p.MITM, l) })
 		p.MITM = append(lines, p.MITM...)
+		if n == 0 && len(p.MITM) > 0 && len(out.Redirects(*p)) > 0 {
+			// Its redirect: rules begin to count for these sites now, and
+			// another device may have made them.
+			p.MITMHeld = true
+		}
 		if len(p.MITM) > n {
 			moved.Policies = append(moved.Policies, p.Name)
 			if p.MITMHeld {

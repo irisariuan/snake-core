@@ -389,6 +389,12 @@ func fit(cfg *config.Config, states map[string]*followed, current bool) (*config
 		}
 		f.put(&out, saved, x, &next)
 	}
+	out.HoldRedirects(cfg, func(p config.Policy) config.Policy {
+		if i := slices.IndexFunc(cfg.Policies, func(w config.Policy) bool { return w.ID == p.ID }); i >= 0 {
+			return cfg.Policies[i]
+		}
+		return config.Policy{}
+	})
 	return &out, states
 }
 
@@ -507,7 +513,7 @@ func (f *followed) putPolicies(cfg *config.Config, saved config.Router, x found,
 			was := f.Known[rp.ID]
 			ruled := len(p.Domains)+len(p.ASNs)+len(p.CIDRs)+len(p.Lists) > 0
 			same := slices.Contains(was, nameMark(p.Name)) || ruled && slices.Contains(was, rulesMark(p.Domains, p.ASNs, p.CIDRs, p.Lists))
-			p.MITM, p.MITMHeld = now.MITM, now.MITMHeld || len(now.MITM) > 0 && (!same || p.NewRedirects(now.Domains))
+			p.MITM, p.MITMHeld = now.MITM, now.MITMHeld || len(now.MITM) > 0 && !same
 		} else {
 			p.ID, p.Folder = next.policy, f.Folder
 			next.policy++

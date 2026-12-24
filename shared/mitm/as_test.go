@@ -23,6 +23,7 @@ func TestMoveOrigin(t *testing.T) {
 		"https://user@new.test/":            "https://user@new.test/",
 		"http://new.test/":                  "http://new.test/",
 		"/new.test":                         "/new.test",
+		"//new.test/x":                      "//[2001:db8::1]/x",
 		"https://x.test/?https://new.test/": "https://x.test/?https://new.test/",
 	} {
 		got := []string{in}

@@ -200,7 +200,8 @@ func handler(d api) http.Handler {
 			return
 		}
 		if fromController(r) {
-			holdRedirects(d.Config(), cfg)
+			was := d.Config()
+			cfg.HoldRedirects(was, func(p config.Policy) config.Policy { return policyBefore(was, p) })
 		}
 		switch {
 		case rev == "":

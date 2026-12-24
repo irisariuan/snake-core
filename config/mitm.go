@@ -110,14 +110,30 @@ func (c *Config) Intercepts() map[int][]string {
 	return out
 }
 
-// NewRedirects reports whether a policy has a redirect: rule that it did not
-// have in was. Such a rule says which site Snake shows, with its own
-// certificate, for one on the policy's list (mitm.Request.To): made by
-// another device, it waits for the person's yes as the list does.
-func (p *Policy) NewRedirects(was []string) bool {
-	return slices.ContainsFunc(p.Domains, func(l string) bool {
-		return strings.Contains(strings.ToLower(l), "redirect") && !slices.Contains(was, l)
-	})
+// Redirects are the redirect: rules of a policy, those in its rule lists too,
+// whether they are used now or not. Such a rule says which site Snake shows,
+// with its own certificate, for one on the policy's list (mitm.Request.To):
+// where another device made one, the list waits for the person's yes.
+func (c *Config) Redirects(p Policy) []string {
+	domains, _, _ := c.SavedRules(p)
+	return slices.DeleteFunc(domains, func(l string) bool { return !strings.Contains(strings.ToLower(l), "redirect") })
+}
+
+// HoldRedirects has the list of each policy wait that has a redirect: rule
+// its state before, by before from the settings was, did not have.
+func (c *Config) HoldRedirects(was *Config, before func(Policy) Policy) {
+	for i := range c.Policies {
+		p := &c.Policies[i]
+		if len(p.MITM) == 0 || p.MITMHeld {
+			continue
+		}
+		now := c.Redirects(*p)
+		if len(now) == 0 {
+			continue
+		}
+		had := was.Redirects(before(*p))
+		p.MITMHeld = slices.ContainsFunc(now, func(l string) bool { return !slices.Contains(had, l) })
+	}
 }
 
 func mitmDomain(s string) (string, error) {

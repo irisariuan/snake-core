@@ -63,8 +63,11 @@ func sameHost(host, name string) bool {
 
 // moveOrigin makes web addresses at from ones at to.
 func moveOrigin(urls []string, from, to string) {
-	const scheme = "https://"
 	for i, u := range urls {
+		scheme := "https://"
+		if strings.HasPrefix(u, "//") {
+			scheme = "//" // as the request
+		}
 		if len(u) < len(scheme) || !strings.EqualFold(u[:len(scheme)], scheme) {
 			continue
 		}

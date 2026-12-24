@@ -29,6 +29,7 @@ import (
 	"io"
 	"maps"
 	"net"
+	"net/netip"
 	"os"
 	"slices"
 	"strings"
@@ -41,6 +42,10 @@ import (
 	"github.com/irisariuan/snake-core/shared/mitm"
 	"github.com/irisariuan/snake-core/shared/sitelist"
 )
+
+// firstTimeout is for the first of two names a site is asked for: some
+// servers say nothing at all to one they do not know.
+var firstTimeout = 4 * time.Second
 
 const (
 	handshakeTimeout = 10 * time.Second
@@ -387,6 +392,9 @@ func (m *Proxy) DropsQUIC(ctx context.Context, app config.App, policy int, name 
 
 // echOf returns the site's ECHConfigList (nil: it has none).
 func (m *Proxy) echOf(ctx context.Context, ask Ask, name string) []byte {
+	if _, err := netip.ParseAddr(name); err == nil {
+		return nil // an address has no records
+	}
 	now := m.clock()
 	if cfg, ok := m.ech.Get(name, now); ok {
 		return cfg
@@ -557,7 +565,7 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 		}
 	}
 	set := m.cfg.Load().rulesFor(r.Policy, r.App, r.Name)
-	o := &open{app: r.App, policy: r.Policy, name: r.Name}
+	o := &open{app: r.App, policy: r.Policy, name: r.Name, led: as != ""}
 	m.track(o, true)
 	defer m.track(o, false)
 	proto := site.ConnectionState().NegotiatedProtocol
@@ -610,7 +618,7 @@ func (m *Proxy) connect(r Request, k key, echOnly bool) (site *tls.Conn, as stri
 		}
 	}
 	raw := r.Up
-	for _, name := range names {
+	for i, name := range names {
 		if err != nil && (errors.Is(err, errClientCert) || ctx.Err() != nil) {
 			break
 		}
@@ -629,7 +637,13 @@ func (m *Proxy) connect(r Request, k key, echOnly bool) (site *tls.Conn, as stri
 				return nil, "", nil, err
 			}
 		}
-		if site, err = m.handshake(ctx, r, name, ech, echOnly, raw); err == nil {
+		one, done := ctx, context.CancelFunc(func() {})
+		if i < len(names)-1 {
+			one, done = context.WithTimeout(ctx, firstTimeout)
+		}
+		site, err = m.handshake(one, r, name, ech, echOnly, raw)
+		done()
+		if err == nil {
 			if r.To != "" {
 				yes := as != ""
 				m.isLed(r, &yes)
@@ -791,6 +805,7 @@ type open struct {
 	app    config.App
 	policy int
 	name   string
+	led    bool   // asked for as Request.To
 	http   bool   // relayed as HTTP: the rules of now apply to each request
 	stop   func() // nil: it is not to be ended
 }
@@ -821,7 +836,7 @@ func (m *Proxy) begun(o *open, http bool, stop func()) {
 // is relayed as bytes.
 func (m *Proxy) recheck(o *open) {
 	c := m.cfg.Load()
-	wanted := c != nil && c.On && c.covers(o.policy, o.name)
+	wanted := c != nil && c.On && c.covers(o.policy, o.name) && (!o.led || c.policies[o.policy].sites.Covers(o.name))
 	ruled := wanted && c.rulesFor(o.policy, o.app, o.name) != nil
 	m.mu.Lock()
 	stop := o.stop

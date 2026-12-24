@@ -1,9 +1,12 @@
 package engine
 
 import (
+	"context"
 	"net/netip"
 	"slices"
 	"testing"
+
+	"golang.org/x/net/dns/dnsmessage"
 
 	"github.com/irisariuan/snake-core/config"
 	"github.com/irisariuan/snake-core/decide"
@@ -38,6 +41,11 @@ func TestInterceptedRedirect(t *testing.T) {
 	// Another site that is taken to be at the address is not shown as this one.
 	if ours, _ := r.browse(t, secure, "bank.example"); ours {
 		t.Error("another site was taken for the one the rule leads to")
+	}
+	// What it is an alias of is asked about the same way.
+	_, ask := r.e.ledSite(decide.Flow{Dst: netip.MustParseAddr("203.0.113.10")}, decide.Verdict{Policy: 1, Redirect: "video.example"}, "old.example")
+	if ask == nil || ask(context.Background(), "udp", query(t, "alias.example", dnsmessage.TypeHTTPS)) == nil || !slices.Contains(asked(r), "tokyo alias.example") {
+		t.Errorf("the alias: %v", asked(r))
 	}
 	// By the address.
 	set("redirect:198.51.100.1;to:203.0.113.10")

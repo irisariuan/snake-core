@@ -1,11 +1,13 @@
 package mitm
 
 import (
+	"crypto/tls"
 	"io"
 	"net/http"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/irisariuan/snake-core/config"
 )
@@ -98,4 +100,28 @@ func TestLedSite(t *testing.T) {
 			t.Errorf("%v: no ECH: %v", protos, err)
 		}
 	}
+}
+
+// A server may say nothing at all to a name it does not know.
+func TestLedSilentSite(t *testing.T) {
+	was := firstTimeout
+	firstTimeout = 100 * time.Millisecond
+	defer func() { firstTimeout = was }()
+	s := newSite(t, func(c *tls.Config) {
+		c.GetConfigForClient = func(h *tls.ClientHelloInfo) (*tls.Config, error) {
+			if h.ServerName != secretName {
+				<-h.Context().Done()
+				return nil, h.Context().Err()
+			}
+			return nil, nil
+		}
+	})
+	r := newRig(t, s, config.MITM{})
+	r.Configure(config.MITM{On: true}, map[int][]string{1: {"old.test"}})
+	r.to = secretName
+	c, err := tls.Dial("tcp", r.ln.Addr().String(), &tls.Config{ServerName: "old.test", RootCAs: r.trusted()})
+	if err != nil {
+		t.Fatalf("%v %+v", err, r.Status())
+	}
+	c.Close()
 }

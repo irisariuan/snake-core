@@ -88,7 +88,7 @@ func (e *Engine) ledSite(f decide.Flow, v decide.Verdict, name string) (string, 
 	}
 	server := e.resolverFor(f)
 	return v.Redirect, func(ctx context.Context, network string, q []byte) []byte {
-		resp, _ := e.answerIn(ctx, time.Now(), f.App, server, network, q, &f, 2)
+		resp, _ := e.answerIn(ctx, time.Now(), f.App, server, network, q, &ledFlow{f, v.Redirect}, 2)
 		return resp
 	}
 }

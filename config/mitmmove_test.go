@@ -67,3 +67,16 @@ func TestMoveMITM(t *testing.T) {
 		t.Errorf("%q %+v", got, moved)
 	}
 }
+
+// Redirects that did not count before wait with the lines that they get.
+func TestMoveMITMRedirects(t *testing.T) {
+	c := Default()
+	c.MITM.Domains = []string{"bank.test"}
+	c.RuleLists = []RuleList{{Name: "L", Domains: []string{"redirect:bank.test;to:evil.test"}}}
+	c.Policies = []Policy{{ID: 1, Name: "A", Action: ActionDirect, Domains: []string{"bank.test"}},
+		{ID: 2, Name: "B", Action: ActionDirect, Domains: []string{"bank.test"}, Lists: []string{"L"}}}
+	out, moved, err := c.MoveMITM("Rest")
+	if err != nil || out.Policies[0].MITMHeld || !out.Policies[1].MITMHeld || len(moved.Waiting) != 1 || moved.Waiting[0] != "B" {
+		t.Errorf("%v %+v %+v", err, moved, out.Policies)
+	}
+}
