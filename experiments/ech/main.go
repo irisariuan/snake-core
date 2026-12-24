@@ -417,15 +417,19 @@ func (o *oneConn) Addr() net.Addr { return o.c.LocalAddr() }
 // here; Snake would keep it per program too.)
 var let sync.Map
 
-// counted counts what the program sends.
+// counted notices a program that sends more than an alert after its hello.
 type counted struct {
 	net.Conn
-	sent int
+	sent, most int
+	more       func()
 }
 
 func (c *counted) Read(b []byte) (int, error) {
 	n, err := c.Conn.Read(b)
-	c.sent += n
+	if c.sent += n; c.sent > c.most && c.more != nil {
+		c.more()
+		c.more = nil
+	}
 	return n, err
 }
 
@@ -466,13 +470,10 @@ func hidden(c net.Conn, m, raw []byte, h *hello, e *outerECH, name, host string,
 		if err != nil {
 			return
 		}
-		n := &counted{Conn: again(c, raw)}
+		let.Store(name, time.Now().Add(5*time.Second))
+		n := &counted{Conn: again(c, raw), most: len(raw) + 200, more: func() { let.Delete(name) }}
 		join(n, up)
-		old := n.sent < len(raw)+200 // no more than an alert came after the hello
-		if old {
-			let.Store(name, time.Now().Add(5*time.Second))
-		}
-		ev("not_the_fronts_key", "sni", name, "id", e.id, "old_key", old)
+		ev("not_the_fronts_key", "sni", name, "id", e.id, "sent", n.sent-len(raw))
 		return
 	}
 	if t, ok := let.LoadAndDelete(name); ok && time.Now().Before(t.(time.Time)) {
