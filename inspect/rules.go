@@ -5,6 +5,8 @@
 package inspect
 
 import (
+	"slices"
+
 	"github.com/irisariuan/snake-core/config"
 	"github.com/irisariuan/snake-core/shared/content"
 	"github.com/irisariuan/snake-core/shared/sitelist"
@@ -66,6 +68,26 @@ func (s *Set) For(app config.App, site string) *Set {
 	}
 	if len(out.Rules) == 0 {
 		return nil
+	}
+	return out
+}
+
+// otherSet keeps the rules of two sets apart by their Index.
+const otherSet = 1 << 20
+
+// With is s with the rules of o behind them; nil: there are none.
+func (s *Set) With(o *Set) *Set {
+	switch {
+	case o == nil:
+		return s
+	case s == nil:
+		return o
+	}
+	out := &Set{Rules: slices.Clone(s.Rules), apps: slices.Concat(s.apps, o.apps)}
+	for _, r := range o.Rules {
+		r := *r
+		r.Index += otherSet // the viewer counts by it
+		out.Rules = append(out.Rules, &r)
 	}
 	return out
 }

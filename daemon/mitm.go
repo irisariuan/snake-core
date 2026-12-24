@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 
 	"github.com/irisariuan/snake-core/config"
@@ -92,7 +93,7 @@ func (d *Daemon) setMITM(cfg *config.Config) {
 		return
 	}
 	had := d.mitm.CA() != nil
-	if err := d.mitm.Configure(cfg.MITM); err != nil {
+	if err := d.mitm.Configure(cfg.MITM, cfg.Intercepts()); err != nil {
 		d.logf("HTTPS interception: %v", err)
 	} else if !had && cfg.MITM.On {
 		d.logf("HTTPS interception is on, with the certificate authority %s", d.mitm.CA().Info().Subject)
@@ -104,8 +105,8 @@ func (d *Daemon) mitmProxy() *mitm.Proxy { return d.mitm }
 // mitmProxy is made for each call: a helper that ran since may have made
 // another authority.
 func (o *Offline) mitmProxy() *mitm.Proxy {
-	m := newMITM(o.path)
-	m.Configure(o.Config().MITM) // an error is in its status
+	m, cfg := newMITM(o.path), o.Config()
+	m.Configure(cfg.MITM, cfg.Intercepts()) // an error is in its status
 	return m
 }
 
@@ -198,19 +199,57 @@ func mitmRoutes(mux *http.ServeMux, d mitmAPI) {
 func setsMITM(was, now *config.Config) bool {
 	a, _ := json.Marshal(was.MITM)
 	b, _ := json.Marshal(now.MITM)
-	return !bytes.Equal(a, b)
+	if !bytes.Equal(a, b) {
+		return true
+	}
+	// A policy that is gone takes its list along.
+	return slices.ContainsFunc(now.Policies, func(p config.Policy) bool {
+		w := policyBefore(was, p)
+		return !slices.Equal(w.MITM, p.MITM) || w.MITMHeld != p.MITMHeld
+	})
 }
 
-// keepSiteRules puts back the list of the sites that settings sent as body
-// lack, because the app does not know its newer form (config.MITM.SiteRules).
-// One that empties the list sends it empty, or no settings of interception at
-// all; far: a computer that manages this one never does.
-func keepSiteRules(body []byte, was, now *config.Config, far bool) {
-	var sent struct{ MITM map[string]json.RawMessage }
-	if len(was.MITM.SiteRules) == 0 || len(now.MITM.Domains) > 0 || json.Unmarshal(body, &sent) != nil || sent.MITM == nil && !far {
+// policyBefore is what a policy was in the settings before; empty: it is new.
+// An id is used again once its policy is gone. An app may give a policy its
+// first uid, or leave it out: then the name says whether it is the same.
+// Without uids, as before the first sync, only the id does.
+func policyBefore(was *config.Config, p config.Policy) config.Policy {
+	for _, w := range was.Policies {
+		if w.ID == p.ID && (w.UID == p.UID || (w.UID == "" || p.UID == "") && w.Name == p.Name) {
+			return w
+		}
+	}
+	return config.Policy{}
+}
+
+// keepMITM puts back what settings sent as body lack because the app does not
+// know it: the newer form of the list of the sites (config.MITM.SiteRules),
+// and the policies' own lists. One that empties a list sends it empty, or for
+// the first no settings of interception at all; far: a computer that manages
+// this one never does.
+func keepMITM(body []byte, was, now *config.Config, far bool) {
+	lists := slices.ContainsFunc(was.Policies, func(p config.Policy) bool { return len(p.MITM) > 0 })
+	if len(was.MITM.SiteRules) == 0 && !lists {
 		return
 	}
-	if _, there := sent.MITM["site_rules"]; !there {
+	var sent struct {
+		MITM     map[string]json.RawMessage
+		Policies []map[string]json.RawMessage
+	}
+	if json.Unmarshal(body, &sent) != nil {
+		return
+	}
+	if _, there := sent.MITM["site_rules"]; !there && len(now.MITM.Domains) == 0 && (sent.MITM != nil || far) {
 		now.MITM.SiteRules = was.MITM.SiteRules
+	}
+	if len(sent.Policies) != len(now.Policies) {
+		return
+	}
+	for i := range now.Policies {
+		p := &now.Policies[i]
+		if _, there := sent.Policies[i]["mitm"]; !there {
+			w := policyBefore(was, *p)
+			p.MITM, p.MITMHeld = w.MITM, w.MITMHeld
+		}
 	}
 }

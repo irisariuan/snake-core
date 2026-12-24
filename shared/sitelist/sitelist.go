@@ -312,6 +312,8 @@ type List struct {
 	set *match.Set
 	// Actions are what its lines do with the traffic, in their order.
 	Actions []Action
+	// shut: it cannot be told what it leaves out.
+	shut bool
 }
 
 // Compile compiles both fields together. domains are names with what is below
@@ -339,7 +341,7 @@ func Compile(domains, rules []string) *List {
 		l, err := Read(line)
 		switch {
 		case err != nil && excludes(line):
-			return &List{set: &match.Set{}}
+			return &List{set: &match.Set{}, shut: true}
 		case err != nil || l.Blank:
 			continue
 		}
@@ -370,6 +372,10 @@ func (l *List) Any() bool { return l != nil && len(l.set.Include) > 0 }
 
 // Covers reports whether a site (a lower case name) is in the list.
 func (l *List) Covers(site string) bool { return l.Match(site).Matched }
+
+// Excludes reports whether the list leaves a site out, whatever else says
+// that it is opened.
+func (l *List) Excludes(site string) bool { return l != nil && (l.shut || l.set.Excludes(site)) }
 
 // Match is Covers with the rule that says so.
 func (l *List) Match(site string) match.Result {
