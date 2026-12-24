@@ -141,8 +141,8 @@ func TestFollowedPolicies(t *testing.T) {
 	}
 	m[testRouter].Tunnels = nil
 
-	// The person's switches, folder and places in the list stay, whatever
-	// else an app sends does not.
+	// The person's switches and places in the list stay, whatever else an app
+	// sends does not. In their folder they stand together.
 	prof, _ = c.Profile(m[testRouter].Profile)
 	prof.Policies = []int{both.ID, news.ID, 1}
 	c.Policies[1], c.Policies[0] = c.Policies[0], c.Policies[1]
@@ -158,10 +158,10 @@ func TestFollowedPolicies(t *testing.T) {
 	if !slices.Equal(prof.Policies, []int{1, both.ID, news.ID}) {
 		t.Errorf("in the profile: %v", prof.Policies)
 	}
-	if got := names(c); !slices.Equal(got, []string{"Anime", "Mine", "Both", "News", "Rest"}) {
+	if got := names(c); !slices.Equal(got, []string{"Anime", "Both", "News", "Rest", "Mine"}) {
 		t.Errorf("policies %v", got)
 	}
-	if p := policyNamed(t, c, "Anime"); p.Folder != "Here" || p.Domains[0] != "anime.example" || p.From == nil {
+	if p := policyNamed(t, c, "Anime"); p.Folder != "Flat" || p.Domains[0] != "anime.example" || p.From == nil {
 		t.Errorf("anime %+v", p)
 	}
 
@@ -173,13 +173,13 @@ func TestFollowedPolicies(t *testing.T) {
 	next.Lists = nil
 	m[testRouter].Policies = next
 	c, m = fitted(t, c, m)
-	if got := names(c); !slices.Equal(got, []string{"Both", "Mine", "News", "Rest", "New"}) {
+	if got := names(c); !slices.Equal(got, []string{"Both", "News", "Rest", "New", "Mine"}) {
 		t.Errorf("policies %v", got)
 	}
 	added := policyNamed(t, c, "New")
 	prof, _ = c.Profile(m[testRouter].Profile)
 	slices.Sort(prof.Policies)
-	if !slices.Equal(prof.Policies, []int{1, news.ID, added.ID}) || added.Folder != "Here" {
+	if !slices.Equal(prof.Policies, []int{1, news.ID, added.ID}) || added.Folder != "Flat" {
 		t.Errorf("in the profile: %v, %+v", prof.Policies, added)
 	}
 	if _, ok := c.List("Films (Flat)"); ok {
@@ -240,6 +240,106 @@ func TestFollowedPolicies(t *testing.T) {
 	got, left := fitted(t, lone, m)
 	if p := policyNamed(t, got, "News"); len(left) != 0 || p.From != nil || p.Action != config.ActionBlock || p.OtherRouters.Action != config.ActionBlock || len(p.AtRouters) != 0 {
 		t.Errorf("without the router: %+v, %d", p, len(left))
+	}
+}
+
+// The folder of a router's policies holds those and nothing else.
+func TestFollowedFolder(t *testing.T) {
+	folder := func(c *config.Config, name string) *config.Folder {
+		t.Helper()
+		for i := range c.Folders {
+			if c.Folders[i].Name == name {
+				return &c.Folders[i]
+			}
+		}
+		t.Fatalf("no folder %q in %+v", name, c.Folders)
+		return nil
+	}
+	in := func(c *config.Config) (out []string) {
+		for _, p := range c.Policies {
+			out = append(out, p.Folder+"/"+p.Name)
+		}
+		return
+	}
+	c, m := fitted(t, followConfig(), map[string]*followed{testRouter: {Policies: routerPolicies()}})
+	if f := folder(c, "Flat"); f.From == nil || f.From.Router != testRouter {
+		t.Fatalf("folder %+v", f)
+	}
+
+	// What an app puts in it goes where the folder is, what it takes out
+	// comes back; its settings are dropped, its switch and place stay.
+	c.Folders = append(c.Folders, config.Folder{Name: "Outer"}, config.Folder{Name: "Inner", Parent: "Flat"})
+	f := folder(c, "Flat")
+	f.Parent, f.Off, f.Tunnels = "Outer", true, []string{"a"}
+	for i := range c.Policies {
+		switch p := &c.Policies[i]; p.Name {
+		case "Mine":
+			p.Folder = "Flat"
+		case "News":
+			p.Folder = "Inner"
+		}
+	}
+	c, m = fitted(t, c, m)
+	if got := in(c); !slices.Equal(got, []string{"Outer/Mine", "Flat/Anime", "Flat/Both", "Flat/News", "Flat/Rest"}) {
+		t.Errorf("policies %v", got)
+	}
+	if f := folder(c, "Flat"); f.From == nil || !f.Off || f.Parent != "Outer" || len(f.Tunnels) != 0 {
+		t.Errorf("folder %+v", f)
+	}
+	if f := folder(c, "Inner"); f.Parent != "Outer" || f.From != nil {
+		t.Errorf("inner %+v", f)
+	}
+
+	// An app that does not know the mark drops it; one that does renames.
+	folder(c, "Flat").From = nil
+	c, m = fitted(t, c, m)
+	folder(c, "Flat").Name = "Home"
+	c, m = fitted(t, c, m)
+	if got := in(c); !slices.Equal(got[1:], []string{"Home/Anime", "Home/Both", "Home/News", "Home/Rest"}) || folder(c, "Home").From == nil || len(c.Folders) != 3 {
+		t.Errorf("renamed: %v, %+v", got, c.Folders)
+	}
+
+	// A one-time copy does not go in it.
+	c.Routers[0].Name = "Home"
+	if got := CopyPolicies(c, testRouter, []router.CopyPolicy{{Name: "Copy"}}); got[0].Folder != "Home 2" {
+		t.Errorf("copied into %q", got[0].Folder)
+	}
+
+	// From before there was such a folder: the one they are in, unless it
+	// has something of the person.
+	for _, mixed := range []bool{false, true} {
+		old, _ := copyConfig(c)
+		folder(old, "Home").From = nil
+		for i := range old.Policies {
+			old.Policies[i].Folder = "Home"
+			if p := &old.Policies[i]; p.From == nil && !mixed {
+				p.Folder = ""
+			}
+		}
+		was := m[testRouter].clone()
+		was.Folder = ""
+		got, _ := fitted(t, old, map[string]*followed{testRouter: was})
+		want := "Home"
+		if mixed {
+			want = "Home 2"
+		}
+		if p := policyNamed(t, got, "Anime"); p.Folder != want || folder(got, want).From == nil {
+			t.Errorf("mixed %v: %v", mixed, in(got))
+		}
+	}
+
+	// It goes with the profile, and is the person's without the router.
+	gone, _ := copyConfig(c)
+	gone.Profiles = nil
+	got, _ := fitted(t, gone, m)
+	if len(got.Folders) != 2 || !slices.Equal(in(got), []string{"Outer/Mine"}) {
+		t.Errorf("without its profile: %v, %+v", in(got), got.Folders)
+	}
+	lone, _ := copyConfig(c)
+	lone.Routers = nil
+	got, _ = fitted(t, lone, m)
+	if f := folder(got, "Home"); f.From != nil || policyNamed(t, got, "Anime").Folder != "Home" {
+		t.Errorf("without the router: %+v", f)
 	}
 }
 

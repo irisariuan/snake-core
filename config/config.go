@@ -586,6 +586,11 @@ type Folder struct {
 	// policies) in the list: how many policies come before it. Apps
 	// keep it up to date; it does not change routing.
 	At *int `json:"at,omitempty"`
+	// From is set on the folder of the policies that a profile takes from a
+	// router it follows. It holds those and nothing else, and its settings
+	// are empty: the policies say everything themselves. Its switch, its
+	// name and its place are the person's.
+	From *Origin `json:"from,omitempty"`
 	Settings
 }
 

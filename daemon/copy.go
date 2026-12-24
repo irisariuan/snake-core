@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"net/netip"
+	"slices"
 	"sync"
 	"time"
 
@@ -157,10 +158,10 @@ func CopyPolicies(cfg *config.Config, routerKey string, copies []router.CopyPoli
 			next = p.ID + 1
 		}
 	}
-	folder := saved.Name
-	if folder == "" {
-		folder = "Router"
-	}
+	// Not in the folder of the policies that follow the router.
+	folder := freeLabel(routerName(saved), func(n string) bool {
+		return slices.ContainsFunc(cfg.Folders, func(x config.Folder) bool { return x.Name == n && x.From != nil })
+	})
 	out := []config.Policy{}
 	for _, c := range copies {
 		p := config.Policy{ID: next, Name: c.Name, Enabled: c.Enabled, Folder: folder,

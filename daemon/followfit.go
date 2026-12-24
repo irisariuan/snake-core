@@ -44,6 +44,8 @@ const (
 type followed struct {
 	Profile     int    `json:"profile"` // the profile's id; 0: not made yet
 	ProfileName string `json:"profile_name,omitempty"`
+	// Folder is the name of the folder of the policies.
+	Folder string `json:"folder,omitempty"`
 	// IDs are the ids here of the router's policies, by theirs, and On
 	// whether they were on at the router.
 	IDs map[int]int  `json:"ids,omitempty"`
@@ -109,6 +111,7 @@ func remember(known []string, marks ...string) []string {
 type found struct {
 	policies map[int]int     // the router's id -> the id here
 	profile  int             // 0: not there
+	folder   string          // "": not there
 	lists    map[string]bool // the router's names, of those that are at their names in followed.Lists
 	gone     map[int]bool    // ids here of policies that the router has no more, from an old copy
 }
@@ -145,6 +148,15 @@ func (f *followed) find(cfg *config.Config, key string) found {
 			}
 		}
 	}
+	for _, x := range cfg.Folders {
+		if x.From != nil && x.From.Router == key {
+			out.folder = x.Name
+			break
+		}
+		if x.Name == f.Folder {
+			out.folder = x.Name
+		}
+	}
 	if p, ok := cfg.Profile(f.Profile); ok && f.Profile != 0 {
 		mine := p.From != nil && p.From.Router == key || strings.TrimSpace(p.Name) == f.ProfileName
 		for _, id := range out.policies {
@@ -177,6 +189,10 @@ func listMark(l config.RuleList) string {
 func fit(cfg *config.Config, states map[string]*followed, current bool) (*config.Config, map[string]*followed) {
 	out := *cfg
 	out.Policies, out.Profiles, out.RuleLists = slices.Clone(cfg.Policies), slices.Clone(cfg.Profiles), slices.Clone(cfg.RuleLists)
+	out.Folders = slices.Clone(cfg.Folders)
+	for i := range out.Folders {
+		out.Folders[i].From = nil
+	}
 	for i := range out.Policies {
 		out.Policies[i].From = nil
 	}
@@ -253,6 +269,10 @@ func (f *followed) remove(cfg *config.Config, key string, x found) {
 	}
 	f.Policies = follow.Policies{}
 	f.putPolicies(cfg, config.Router{Key: key}, x, nil)
+	if x.folder != "" {
+		emptyFolder(cfg, x.folder, nil)
+		cfg.Folders = slices.DeleteFunc(cfg.Folders, func(f config.Folder) bool { return f.Name == x.folder })
+	}
 	f.dropLists(cfg, x)
 }
 
@@ -263,6 +283,11 @@ func (f *followed) leave(cfg *config.Config, key string, x found, next *newIDs) 
 	for i := range cfg.Policies {
 		if p := &cfg.Policies[i]; p.From != nil && p.From.Router == key {
 			p.From, p.AtRouters = nil, nil // which is new, see policy
+		}
+	}
+	for i := range cfg.Folders {
+		if x := &cfg.Folders[i]; x.From != nil && x.From.Router == key {
+			x.From = nil
 		}
 	}
 	for i := range cfg.Profiles {
@@ -320,13 +345,8 @@ func (f *followed) putPolicies(cfg *config.Config, saved config.Router, x found,
 		}
 	}
 	folder := ""
-	if len(slots) > 0 {
-		folder = cfg.Policies[slots[0]].Folder
-	} else {
-		folder = freeLabel(routerName(saved), func(n string) bool {
-			return slices.ContainsFunc(cfg.Folders, func(x config.Folder) bool { return x.Name == n }) ||
-				slices.ContainsFunc(cfg.Policies, func(x config.Policy) bool { return x.Folder == n })
-		})
+	if next != nil && (x.folder != "" || len(f.Policies.Policies) > 0) {
+		folder = f.putFolder(cfg, saved, x, old, slots)
 	}
 
 	var made []config.Policy
@@ -335,9 +355,9 @@ func (f *followed) putPolicies(cfg *config.Config, saved config.Router, x found,
 		p := f.policy(cfg, saved, rp)
 		id, had := x.policies[rp.ID]
 		if had {
-			// The switches and the place in the list are the person's.
+			// The switch and the place in the list are the person's.
 			now := cfg.Policies[at[id]]
-			p.ID, p.Enabled, p.Folder, p.UID = id, now.Enabled, now.Folder, now.UID
+			p.ID, p.Enabled, p.Folder, p.UID = id, now.Enabled, folder, now.UID
 		} else {
 			p.ID, p.Folder = next.policy, folder
 			next.policy++
@@ -356,7 +376,14 @@ func (f *followed) putPolicies(cfg *config.Config, saved config.Router, x found,
 	f.IDs, f.On, f.Known = ids, on, known
 
 	// They take the places they have, in the router's order; new ones come
-	// behind the last of them.
+	// behind the last of them. A folder's policies stand together: others
+	// between them come after them.
+	for i := range slots {
+		slots[i] = slots[0] + i
+	}
+	if len(slots) > 0 {
+		cfg.Policies = gathered(cfg.Policies, slots[0], old)
+	}
 	var list []config.Policy
 	n := 0
 	for i, p := range cfg.Policies {
@@ -375,6 +402,71 @@ func (f *followed) putPolicies(cfg *config.Config, saved config.Router, x found,
 	}
 	cfg.Policies = append(list, made[n:]...)
 	return old, members
+}
+
+// gathered is all with those of old together, from the first of them, which
+// is at place first.
+func gathered(all []config.Policy, first int, old map[int]bool) []config.Policy {
+	out := slices.Clone(all[:first])
+	for _, theirs := range []bool{true, false} {
+		for _, p := range all[first:] {
+			if old[p.ID] == theirs {
+				out = append(out, p)
+			}
+		}
+	}
+	return out
+}
+
+// putFolder makes the folder of the router's policies, or takes the one
+// they have, and gives its name. old are their ids, slots their places.
+func (f *followed) putFolder(cfg *config.Config, saved config.Router, x found, old map[int]bool, slots []int) string {
+	name := x.folder
+	if name == "" && len(slots) > 0 {
+		// From before there was such a folder, or renamed by an app that
+		// does not know it: the one they are in, when it has nothing else.
+		if in := cfg.Policies[slots[0]].Folder; in != "" &&
+			!slices.ContainsFunc(cfg.Policies, func(p config.Policy) bool { return p.Folder == in && !old[p.ID] }) &&
+			!slices.ContainsFunc(cfg.Folders, func(x config.Folder) bool { return x.Name == in && x.From != nil || x.Parent == in }) {
+			name = in
+		}
+	}
+	if name == "" {
+		name = freeLabel(routerName(saved), func(n string) bool {
+			return slices.ContainsFunc(cfg.Folders, func(x config.Folder) bool { return x.Name == n }) ||
+				slices.ContainsFunc(cfg.Policies, func(x config.Policy) bool { return x.Folder == n })
+		})
+	}
+	i := slices.IndexFunc(cfg.Folders, func(x config.Folder) bool { return x.Name == name })
+	if i < 0 {
+		i = len(cfg.Folders)
+		cfg.Folders = append(cfg.Folders, config.Folder{Name: name})
+	}
+	emptyFolder(cfg, name, old)
+	cfg.Folders[i].From, cfg.Folders[i].Settings = &config.Origin{Router: saved.Key}, config.Settings{}
+	f.Folder = name
+	return name
+}
+
+// emptyFolder puts what is in the folder, but for the policies of these ids,
+// where the folder itself is.
+func emptyFolder(cfg *config.Config, name string, but map[int]bool) {
+	outer := ""
+	for _, x := range cfg.Folders {
+		if x.Name == name && x.Parent != name {
+			outer = x.Parent
+		}
+	}
+	for i := range cfg.Policies {
+		if p := &cfg.Policies[i]; p.Folder == name && !but[p.ID] {
+			p.Folder = outer
+		}
+	}
+	for i := range cfg.Folders {
+		if x := &cfg.Folders[i]; x.Parent == name {
+			x.Parent = outer
+		}
+	}
 }
 
 // freeLabel is name, with a number when it is taken.
