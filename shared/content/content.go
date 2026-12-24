@@ -41,6 +41,10 @@ const (
 	// Route and any other action only count the matches here.
 )
 
+// ErrEmptyMatch is Rule.Compile's error for a pattern that matches nothing at
+// all, everywhere.
+var ErrEmptyMatch = errors.New("the pattern matches the empty text")
+
 // ScanLimit is how much of a body is matched; the rest passes unchanged.
 const ScanLimit = 1 << 20
 
@@ -51,7 +55,11 @@ type Rule struct {
 	Name  string
 	Index int // position in its list, from 1
 	// Sites it is for, see CoversPath. Empty: every site.
-	Sites     []string
+	Sites []string
+	// Host, if set, says which sites it is for in place of Sites, and Path
+	// is the path on them ("": every one), written as in an entry of Sites.
+	Host      func(name string) bool
+	Path      string
 	Direction string // Upload or Download
 	Where     string // URL, Headers or Body
 	// Pattern is plain text (matched without regard to case) or, with
@@ -86,7 +94,7 @@ func (r Rule) Compile() (*Rule, error) {
 		return nil, err
 	}
 	if re.MatchString("") {
-		return nil, errors.New("the pattern matches the empty text")
+		return nil, ErrEmptyMatch
 	}
 	r.re, r.plain, r.hold = re, nil, regexHold
 	if !r.Regex {
@@ -96,6 +104,24 @@ func (r Rule) Compile() (*Rule, error) {
 		}
 	}
 	return &r, nil
+}
+
+// Covers reports whether the rule can apply to a site: to some request to
+// it, whatever the path. Known before the connection is decrypted.
+func (r *Rule) Covers(name string) bool {
+	if r.Host != nil {
+		return r.Host(name)
+	}
+	return Covers(r.Sites, name)
+}
+
+// CoversPath reports whether the rule applies to a request to a site with
+// this path (as in the request, without the query).
+func (r *Rule) CoversPath(name, path string) bool {
+	if r.Host != nil {
+		return r.Host(name) && (r.Path == "" || pathUnder(r.Path, path))
+	}
+	return CoversPath(r.Sites, name, path)
 }
 
 // Label names the rule for the viewer.
@@ -201,7 +227,7 @@ func pathUnder(pat, path string) bool {
 func Pick(rules []*Rule, site, path, direction, where string) []*Rule {
 	var out []*Rule
 	for _, r := range rules {
-		if r.Direction == direction && r.Where == where && CoversPath(r.Sites, site, path) {
+		if r.Direction == direction && r.Where == where && r.CoversPath(site, path) {
 			out = append(out, r)
 		}
 	}

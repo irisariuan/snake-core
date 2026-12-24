@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/irisariuan/snake-core/config"
+	"github.com/irisariuan/snake-core/shared/sitelist"
 )
 
 func rule(dir, where, pat, action, repl string, regex bool) config.ContentRule {
@@ -19,7 +20,7 @@ func TestSetFor(t *testing.T) {
 	site.Sites, app.Apps = []string{"other.example"}, []string{"/Applications/Browser.app"}
 	off := r
 	off.Disabled = true
-	set := Compile([]config.ContentRule{site, app, off})
+	set := Compile([]config.ContentRule{site, app, off}, nil)
 	browser := config.App{Path: "/Applications/Browser.app/Contents/MacOS/Browser"}
 	for _, c := range []struct {
 		app  config.App
@@ -34,15 +35,23 @@ func TestSetFor(t *testing.T) {
 			t.Errorf("%+v: %d rules", c, n)
 		}
 	}
-	if s := Compile([]config.ContentRule{off}); s.For(browser, "b.example") != nil {
+	if s := Compile([]config.ContentRule{off}, nil); s.For(browser, "b.example") != nil {
 		t.Error("a rule that is off")
+	}
+	// Lines of the list of sites come behind the rules.
+	set = Compile([]config.ContentRule{off}, sitelist.Compile(nil, []string{"# x", "drop[app=/Applications/Browser.app]:b.example", "drop:other.example"}).Actions)
+	if s := set.For(browser, "www.b.example"); s == nil || len(s.Rules) != 1 || s.Rules[0].Index != 3 {
+		t.Errorf("%+v", s)
+	}
+	if set.For(config.App{Path: "/bin/curl"}, "b.example") != nil {
+		t.Error("a line for another app")
 	}
 }
 
 func TestBegin(t *testing.T) {
 	h := &Hub{}
 	h.After(0) // a viewer
-	for _, set := range []*Set{nil, Compile([]config.ContentRule{rule("upload", "headers", "accept", "record", "", false)})} {
+	for _, set := range []*Set{nil, Compile([]config.ContentRule{rule("upload", "headers", "accept", "record", "", false)}, nil)} {
 		x := Begin(set, h, config.App{ID: "app"}, "a.example", "h2")
 		req, _ := http.NewRequest("GET", "https://a.example/x", nil)
 		req.Header.Set("Accept-Encoding", "gzip, br")

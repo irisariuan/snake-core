@@ -782,3 +782,25 @@ func TestECHIsCached(t *testing.T) {
 		}
 	}
 }
+
+func TestSiteRules(t *testing.T) {
+	m := &Proxy{Path: filepath.Join(t.TempDir(), "ca.pem")}
+	set := func(rules ...string) {
+		t.Helper()
+		if err := m.Configure(config.MITM{On: true, SiteRules: rules}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if set("!~bank"); m.On() {
+		t.Error("on with nothing to open")
+	}
+	set("=example.com", "**.shop.test", "!~bank")
+	for name, want := range map[string]bool{"example.com": true, "www.example.com": false, "a.b.shop.test": true, "mybank.shop.test": false, "": false} {
+		if m.Wants(browser, name) != want {
+			t.Errorf("%q: want %v", name, want)
+		}
+		if _, err := m.Certificate(name); (err == nil) != want {
+			t.Errorf("%q: certificate %v", name, err)
+		}
+	}
+}

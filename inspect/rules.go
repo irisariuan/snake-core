@@ -7,6 +7,7 @@ package inspect
 import (
 	"github.com/irisariuan/snake-core/config"
 	"github.com/irisariuan/snake-core/shared/content"
+	"github.com/irisariuan/snake-core/shared/sitelist"
 )
 
 // Set is the content rules that are on.
@@ -15,9 +16,10 @@ type Set struct {
 	apps  [][]config.AppRule // of each rule
 }
 
-// Compile compiles the rules that are on. Those that do not compile are
-// left out (validation refuses them at save). nil: there are none.
-func Compile(rules []config.ContentRule) *Set {
+// Compile compiles the rules that are on, and behind them the actions of the
+// list of sites. Those that do not compile are left out (validation refuses
+// them at save). nil: there are none.
+func Compile(rules []config.ContentRule, actions []sitelist.Action) *Set {
 	s := &Set{}
 	for i, r := range rules {
 		if r.Disabled {
@@ -34,6 +36,17 @@ func Compile(rules []config.ContentRule) *Set {
 		}
 		s.Rules, s.apps = append(s.Rules, c), append(s.apps, apps)
 	}
+	for _, a := range actions {
+		apps, err := config.ContentRule{Apps: a.Apps}.AppRules()
+		if err != nil {
+			continue
+		}
+		for _, r := range a.Rules {
+			r := *r
+			r.Index += len(rules)
+			s.Rules, s.apps = append(s.Rules, &r), append(s.apps, apps)
+		}
+	}
 	if len(s.Rules) == 0 {
 		return nil
 	}
@@ -47,7 +60,7 @@ func (s *Set) For(app config.App, site string) *Set {
 	}
 	out := &Set{}
 	for i, r := range s.Rules {
-		if content.Covers(r.Sites, site) && coversApp(s.apps[i], app) {
+		if r.Covers(site) && coversApp(s.apps[i], app) {
 			out.Rules, out.apps = append(out.Rules, r), append(out.apps, s.apps[i])
 		}
 	}
