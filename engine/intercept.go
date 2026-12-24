@@ -10,11 +10,11 @@ import (
 
 	"github.com/irisariuan/snake-core/config"
 	"github.com/irisariuan/snake-core/decide"
-	"github.com/irisariuan/snake-core/mitm"
+	mitm "github.com/irisariuan/snake-core/shared/intercept"
 	"github.com/irisariuan/snake-core/shared/sni"
 )
 
-// HTTPS interception (config.MITM, package mitm): after a connection was
+// HTTPS interception (config.MITM, package shared/intercept): after a connection was
 // decided and opened, as without it, its first bytes tell the site, and
 // mitm.Proxy may take it over. Snake's own connection to the site is the
 // one the policies chose, and so are those that replace it.
@@ -66,15 +66,20 @@ func (e *Engine) hidesName(app config.App, h sni.Hello, known []string, dst neti
 func (e *Engine) intercept(f decide.Flow, r route, known []string, dst netip.AddrPort, in, out net.Conn, seq uint64, redial func(context.Context) (net.Conn, error)) (_, _ net.Conn, done bool) {
 	app, policy := f.App, e.opener(r.v)
 	h, whole, in := sni.TCPHello(in)
-	if !whole || e.hidesName(app, h, known, dst) {
+	ended := e.mitm.Ended()
+	// Again whether it is paused: the program may have taken its time.
+	if !whole || e.hidesName(app, h, known, dst) || !e.intercepts(app, policy, dst) {
 		return in, out, false
 	}
 	var up net.Conn
 	var err error
 	switch {
 	case e.mitm.Wants(app, policy, h.ServerName):
-		req := mitm.Request{App: app, Policy: policy, Conn: seq, Name: h.ServerName, ALPN: h.ALPN, ECH: h.ECH, Client: in, Up: out, Redial: redial,
-			Ask: e.askFor(app, h.ServerName), Began: func() { e.change(seq, func(r *Record) { r.Intercepted, r.Conn = true, seq }) }}
+		req := mitm.Request{App: app, Policy: policy, Name: h.ServerName, ALPN: h.ALPN, ECH: h.ECH, Client: in, Up: out, Ended: ended, Redial: redial,
+			Ask: e.askFor(app, h.ServerName), Began: func() uint64 {
+				e.change(seq, func(r *Record) { r.Intercepted, r.Conn = true, seq })
+				return seq
+			}}
 		if r.v.Redirect != "" {
 			req.To, req.AskTo = e.ledSite(f, r.v, h.ServerName)
 		}

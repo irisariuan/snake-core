@@ -60,7 +60,6 @@ var Start = []Item{
 	{Text: "drop[", Detail: "block with options, such as type=pretend", Kind: "keyword"},
 	{Text: "drop[blockDNS=true]:", Detail: "block a site and the lookups of its name", Kind: "keyword"},
 	{Text: "redirect:", Detail: "connect to another site or address instead", Kind: "keyword"},
-	{Text: "redirect[mode=browser]:", Detail: "send the browser to another site instead", Kind: "keyword"},
 	{Text: "if:", Detail: "a rule that depends on which sites are open", Kind: "keyword"},
 	{Text: "route:", Detail: "route what and:( ), or:( ) and not: describe", Kind: "keyword"},
 	{Text: "route[", Detail: "route with options, such as ttl=10m", Kind: "keyword"},

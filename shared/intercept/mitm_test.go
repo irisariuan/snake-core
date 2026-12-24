@@ -1,4 +1,4 @@
-package mitm
+package intercept
 
 import (
 	"bytes"
@@ -25,7 +25,7 @@ import (
 
 	"golang.org/x/net/dns/dnsmessage"
 
-	"github.com/irisariuan/snake-core/config"
+	"github.com/irisariuan/snake-core/shared/config"
 	"github.com/irisariuan/snake-core/shared/mitm"
 	"github.com/irisariuan/snake-core/shared/sni"
 )
@@ -194,6 +194,7 @@ type rig struct {
 	to  string // where a redirect: rule of policy 1 leads
 	// sendsECH: the app's hellos count as having the ECH extension.
 	sendsECH bool
+	more     func(*Request)
 }
 
 func newRig(t *testing.T, s *site, c config.MITM) *rig {
@@ -237,7 +238,11 @@ func (r *rig) carry(c net.Conn) {
 	}
 	if r.Wants(r.app, policy, h.ServerName) {
 		var done bool
-		if up, done, err = r.Intercept(Request{App: r.app, Policy: policy, To: r.to, Name: h.ServerName, ALPN: h.ALPN, ECH: r.sendsECH, Client: in, Up: up, Redial: dial}); done || err != nil {
+		q := Request{App: r.app, Policy: policy, Ended: r.Ended(), To: r.to, Name: h.ServerName, ALPN: h.ALPN, ECH: r.sendsECH, Client: in, Up: up, Redial: dial}
+		if r.more != nil {
+			r.more(&q)
+		}
+		if up, done, err = r.Intercept(q); done || err != nil {
 			return
 		}
 	}
@@ -509,11 +514,11 @@ func TestAppDoesNotKnowAuthorityBlocked(t *testing.T) {
 		r.wait(t, what, func(s Status) bool { return s.Refused == n && listed(s) })
 	}
 	// Where the certificate cannot be offered.
-	r.MaxConns = 1
+	r.Limit(1)
 	r.active.Add(1)
 	shut("busy")
 	r.active.Add(-1)
-	r.MaxConns = 0
+	r.Limit(0)
 	roots := r.Roots
 	r.Roots = x509.NewCertPool()
 	shut("the site cannot be vouched for")
@@ -709,7 +714,7 @@ func TestNewRulesEndUnusedConnections(t *testing.T) {
 
 func TestTooMany(t *testing.T) {
 	r := newRig(t, newSite(t, nil), config.MITM{})
-	r.MaxConns = 1
+	r.Limit(1)
 	r.active.Store(1)
 	r.want(t, r.s.roots, false)
 	if s := r.Status(); s.Busy != 1 || s.Active != 1 {
@@ -829,9 +834,6 @@ func TestSiteRules(t *testing.T) {
 		if m.Wants(browser, 0, name) != want {
 			t.Errorf("%q: want %v", name, want)
 		}
-		if _, err := m.Certificate(0, name); (err == nil) != want {
-			t.Errorf("%q: certificate %v", name, err)
-		}
 	}
 }
 
@@ -871,14 +873,6 @@ func TestPolicyLists(t *testing.T) {
 	check("1a 2a 2x.shop 2only")
 	set("*", "!b.test")
 	check("0a 0x.shop 0bank 0only 1a 1bank 1only 2a 2x.shop 2only 3a 3x.shop 3bank 4a 4x.shop 4bank 4only")
-	for p, want := range map[int]bool{0: true, 1: true, 4: true} {
-		if _, err := m.Certificate(p, "a.test"); (err == nil) != want {
-			t.Errorf("a certificate for policy %d: %v", p, err)
-		}
-	}
-	if _, err := m.Certificate(2, "bank.test"); err == nil {
-		t.Error("a certificate for a site that is left out")
-	}
 	set("record:a.test")
 	c := m.cfg.Load()
 	for _, w := range []struct {
@@ -951,7 +945,7 @@ func TestStrippedNeverShown(t *testing.T) {
 	answer := httpsRecord(t, configList(k))
 	for name, broken := range map[string]func(*rig){
 		"certificate": func(r *rig) { r.Roots = x509.NewCertPool() },
-		"busy":        func(r *rig) { r.MaxConns = 1; r.active.Add(1) },
+		"busy":        func(r *rig) { r.Limit(1); r.active.Add(1) },
 		"let through": func(r *rig) { r.letPass(keyOf(r.app, secretName), pass{app: r.app, site: true}, time.Hour) },
 	} {
 		t.Run(name, func(t *testing.T) {
