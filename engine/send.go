@@ -160,7 +160,7 @@ func (e *Engine) send(app config.App, chain []string, dst netip.AddrPort, rec Re
 		if name == "" {
 			name = dst.Addr().Unmap().String()
 		}
-		c, err := e.sendTLS(app, name, in)
+		c, err := e.sendTLS(app, e.opener(rec.Verdict), name, in)
 		if err != nil {
 			rec.Error = err.Error()
 			e.record(rec)
@@ -181,14 +181,14 @@ var (
 )
 
 // sendTLS answers a connection as the site name does.
-func (e *Engine) sendTLS(app config.App, name string, in net.Conn) (net.Conn, error) {
+func (e *Engine) sendTLS(app config.App, policy int, name string, in net.Conn) (net.Conn, error) {
 	if app.Device != "" || e.mitm == nil {
 		return nil, errNoCert
 	}
 	if _, paused := e.Paused(); paused {
 		return nil, errPaused
 	}
-	cert, err := e.mitm.Certificate(name)
+	cert, err := e.mitm.Certificate(policy, name)
 	if err != nil {
 		return nil, err
 	}

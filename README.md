@@ -66,6 +66,7 @@ Each folder is one feature: a program takes those it needs.
 | `shared/securedns` | The client for DNS over TLS and over HTTPS, with kept connections |
 | `shared/snakeyconf` | A snakey tunnel as a device keeps it: its settings, server invites, and what a dial needs |
 | `shared/snakeypair` | Pairing by icons, both sides: join a server that waits, or wait for a device |
+| `shared/snakeyserve` | The snakey server: protocols, keys, invites, devices, passes. The program says where the devices' packets go: into the capture stack here, to a kernel interface on the router |
 | `shared/follow` | How a device takes over a router's policies: the messages, and how they are signed and encrypted |
 
 For `asn:` rules the helper downloads the network's

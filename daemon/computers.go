@@ -133,7 +133,7 @@ func computerRoutes(mux *http.ServeMux, path string, dial dialFunc) {
 	}
 	mux.HandleFunc("GET /v1/computers", func(w http.ResponseWriter, r *http.Request) { list(w) })
 	mux.HandleFunc("GET /v1/computers/nearby", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, snakeypair.FindComputers(r.Context(), 2*time.Second))
+		writeJSON(w, findComputers(r.Context(), 2*time.Second))
 	})
 	mux.HandleFunc("POST /v1/computers/pair", func(w http.ResponseWriter, r *http.Request) {
 		joinPairing(w, r, &computerPairings, func(ctx context.Context, where string, o snakeypair.JoinOptions) (*snakeypair.Joining, error) {

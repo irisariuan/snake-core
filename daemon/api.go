@@ -196,7 +196,7 @@ func handler(d api) http.Handler {
 		}
 		made := ""
 		if fromController(r) && setsMITM(d.Config(), cfg) {
-			fail(w, http.StatusForbidden, "HTTPS interception can only be changed on the computer itself")
+			fail(w, http.StatusForbidden, onlyHere)
 			return
 		}
 		switch {
@@ -379,7 +379,7 @@ func handler(d api) http.Handler {
 	// in progress lives in pairings, not in this handler: phones build a
 	// handler per call (mobile.Core.Call), so join and answer meet there.
 	mux.HandleFunc("GET /v1/snakey/pair/nearby", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, snakeypair.FindNearby(r.Context(), 2*time.Second))
+		writeJSON(w, findNearby(r.Context(), 2*time.Second))
 	})
 	mux.HandleFunc("POST /v1/snakey/pair/join", func(w http.ResponseWriter, r *http.Request) {
 		var dial func(context.Context, string) (net.Conn, error)
