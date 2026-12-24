@@ -24,13 +24,13 @@ import (
 // is open at that moment. What only a lookup can mean stays with lookups:
 // onlookup=1 counts from one and set=toggle flips at one.
 //
-// Not here yet, and needed before a router that serves many devices can use
-// Sessions: share= for a group or a device, a default ttl from its settings,
-// and removing ended sessions in time (now one goes when its device uses the
-// address again, or when the device has MaxSessions).
+// A router, whose kernel carries the connections, uses Sessions the other way
+// round: it tells what is open from time to time (SetOpen), ends what ran out
+// (Sweep) and writes what is left (List) into its firewall.
 
 // SessionTTL is how long a session lasts after its last connection
-// unless its rule says so (ttl=): the router's session_ttl default.
+// unless its rule (ttl=) or Sessions.TTL says so: the router's session_ttl
+// default.
 const SessionTTL = 10 * time.Minute
 
 // MaxSessions bounds the sessions each device may cause, so that one
@@ -47,13 +47,17 @@ const everyone = "\n"
 // changes. The zero Sessions is not usable: call NewSessions.
 type Sessions struct {
 	mu sync.Mutex
-	// opens counts the open connections by device and address, and for
-	// everyone together; names those of each device by the names they
-	// are known by.
-	opens map[devAddr]int
+	// opens counts the open connections by address and device, names
+	// those of each device by the names they are known by.
+	opens map[netip.Addr]map[string]int
 	names map[string]map[string]int
 	m     map[devAddr]map[site]session
 	count map[string]int // sessions in m by the device that caused them
+	// named counts the sessions with a session.share, by address and the
+	// device whose they are.
+	named map[netip.Addr]map[string]int
+	// open are the connections of the last SetOpen.
+	open []*Conn
 	// dirty: a permanent session changed since OnChange was called.
 	dirty bool
 	// Now is the clock; set before use, in tests.
@@ -61,6 +65,14 @@ type Sessions struct {
 	// OnChange, when set (before use), is called after the sessions that
 	// never expire changed. It must return at once: a connection waits.
 	OnChange func()
+	// TTL, when set (before use), is how long a session lasts whose rule
+	// does not say (0: SessionTTL).
+	TTL func() time.Duration
+	// Member, when set (before use), reports whether a device is meant by a
+	// share= value: a group, a device or a network. nil: sessions are
+	// shared with everyone or no one (see Rules.Shares). It is called for
+	// each connection, with Sessions locked.
+	Member func(share, device string) bool
 }
 
 type devAddr struct {
@@ -93,21 +105,38 @@ type session struct {
 	onLookup  bool
 	reverse   bool // by the address's reverse DNS name (Flow.Reverse)
 	ttl       time.Duration
+	share     []string  // the devices and groups of share=, without global
 	at        time.Time // decided
 	used      time.Time // the ttl counts from here
 }
 
 // NewSessions makes an empty Sessions.
 func NewSessions() *Sessions {
-	return &Sessions{opens: map[devAddr]int{}, names: map[string]map[string]int{}, m: map[devAddr]map[site]session{}, count: map[string]int{}, Now: time.Now}
+	return &Sessions{opens: map[netip.Addr]map[string]int{}, named: map[netip.Addr]map[string]int{}, names: map[string]map[string]int{}, m: map[devAddr]map[site]session{}, count: map[string]int{}, Now: time.Now}
+}
+
+// add changes a count kept by address and device.
+func add(m map[netip.Addr]map[string]int, k devAddr, n int) {
+	if m[k.addr] == nil {
+		m[k.addr] = map[string]int{}
+	}
+	if m[k.addr][k.device] += n; m[k.addr][k.device] <= 0 {
+		if delete(m[k.addr], k.device); len(m[k.addr]) == 0 {
+			delete(m, k.addr)
+		}
+	}
 }
 
 // Opened notes that the device (Flow.Device) has a connection to
 // addr, known by names. Call Close on the result when it ends.
 func (s *Sessions) Opened(device string, names []string, addr netip.Addr) *Conn {
-	c := &Conn{s: s, key: devAddr{device, addr.Unmap()}, names: names}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.opened(device, names, addr)
+}
+
+func (s *Sessions) opened(device string, names []string, addr netip.Addr) *Conn {
+	c := &Conn{s: s, key: devAddr{device, addr.Unmap()}, names: names}
 	now := s.Now()
 	for _, k := range c.keys() {
 		// A session that ended does not come back with the connection.
@@ -116,8 +145,13 @@ func (s *Sessions) Opened(device string, names []string, addr netip.Addr) *Conn 
 				s.del(k, id)
 			}
 		}
-		s.opens[k]++
 	}
+	s.eachShared(c.key, func(k devAddr, id site, x session) {
+		if !s.alive(k, x, now) {
+			s.del(k, id)
+		}
+	})
+	add(s.opens, c.key, 1)
 	if s.names[device] == nil {
 		s.names[device] = map[string]int{}
 	}
@@ -127,6 +161,51 @@ func (s *Sessions) Opened(device string, names []string, addr netip.Addr) *Conn 
 	return c
 }
 
+// Open is a connection for SetOpen, as for Opened.
+type Open struct {
+	Device string
+	Names  []string
+	Addr   netip.Addr
+}
+
+// SetOpen says which connections are open now, all of them, instead of Opened
+// and Close for each.
+func (s *Sessions) SetOpen(conns []Open) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	was := s.open
+	s.open = make([]*Conn, len(conns))
+	for i, c := range conns {
+		s.open[i] = s.opened(c.Device, c.Names, c.Addr)
+	}
+	for _, c := range was {
+		c.once.Do(c.end)
+	}
+}
+
+// eachShared calls f for the sessions other devices share with k's by name.
+func (s *Sessions) eachShared(k devAddr, f func(k devAddr, id site, x session)) {
+	if s.Member == nil || len(s.named[k.addr]) == 0 {
+		return
+	}
+	for d := range s.named[k.addr] {
+		if d == k.device {
+			continue
+		}
+		o := devAddr{d, k.addr}
+		for id, x := range s.m[o] {
+			if s.shares(x, k.device) {
+				f(o, id, x)
+			}
+		}
+	}
+}
+
+// shares: the session is for this device too, by name.
+func (s *Sessions) shares(x session, device string) bool {
+	return s.Member != nil && slices.ContainsFunc(x.share, func(v string) bool { return s.Member(v, device) })
+}
+
 func (c *Conn) keys() [2]devAddr { return [2]devAddr{c.key, {everyone, c.key.addr}} }
 
 // Close notes that the connection ended: the time its address's sessions
@@ -134,23 +213,30 @@ func (c *Conn) keys() [2]devAddr { return [2]devAddr{c.key, {everyone, c.key.add
 func (c *Conn) Close() { c.once.Do(c.close) }
 
 func (c *Conn) close() {
+	c.s.mu.Lock()
+	defer c.s.mu.Unlock()
+	c.end()
+}
+
+// end is close with s.mu held.
+func (c *Conn) end() {
 	s := c.s
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	now := s.Now()
-	for _, k := range c.keys() {
-		if s.opens[k]--; s.opens[k] <= 0 {
-			delete(s.opens, k)
-		}
-		for id, x := range s.m[k] {
-			// The connection is a use of a session that routes, not of
-			// one that blocks.
-			if !x.drop && !x.onLookup {
-				x.used = now
-				s.m[k][id] = x
-			}
+	add(s.opens, c.key, -1)
+	use := func(k devAddr, id site, x session) {
+		// The connection is a use of a session that routes, not of
+		// one that blocks.
+		if !x.drop && !x.onLookup {
+			x.used = now
+			s.m[k][id] = x
 		}
 	}
+	for _, k := range c.keys() {
+		for id, x := range s.m[k] {
+			use(k, id, x)
+		}
+	}
+	s.eachShared(c.key, use)
 	open := s.names[c.key.device]
 	for _, n := range c.names {
 		if open[n]--; open[n] <= 0 {
@@ -175,7 +261,26 @@ func (s *Sessions) holds(cond *match.Expr, device string) bool {
 }
 
 func (s *Sessions) alive(k devAddr, x session, now time.Time) bool {
-	return x.permanent || now.Sub(x.used) < x.ttl || !x.drop && !x.onLookup && s.opens[k] > 0
+	return x.permanent || now.Sub(x.used) < x.ttl || !x.drop && !x.onLookup && s.inUse(k, x)
+}
+
+// inUse: a device the session is for has a connection to its address.
+func (s *Sessions) inUse(k devAddr, x session) bool {
+	open := s.opens[k.addr]
+	if k.device == everyone {
+		return len(open) > 0
+	}
+	if open[k.device] > 0 {
+		return true
+	}
+	if len(x.share) > 0 {
+		for d := range open {
+			if s.shares(x, d) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // Size is how many connections are open, and how many sessions the device
@@ -183,8 +288,8 @@ func (s *Sessions) alive(k devAddr, x session, now time.Time) bool {
 func (s *Sessions) Size(device string) (open, sessions int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for k, n := range s.opens {
-		if k.device == everyone {
+	for _, m := range s.opens {
+		for _, n := range m {
 			open += n
 		}
 	}
@@ -200,8 +305,13 @@ func (s *Sessions) put(k devAddr, id site, x session) {
 		}
 		s.del(k, id)
 		s.count[x.by]++
+	} else if len(old.share) > 0 {
+		add(s.named, k, -1)
 	}
-	if x.permanent && (!had || !old.permanent || old.drop != x.drop || old.dropType != x.dropType || old.rule != x.rule || old.reverse != x.reverse) || had && old.permanent && !x.permanent {
+	if len(x.share) > 0 {
+		add(s.named, k, 1)
+	}
+	if x.permanent && (!had || !old.permanent || old.drop != x.drop || old.dropType != x.dropType || old.rule != x.rule || old.reverse != x.reverse || !slices.Equal(old.share, x.share)) || had && old.permanent && !x.permanent {
 		s.dirty = true
 	}
 	if s.m[k] == nil {
@@ -217,6 +327,9 @@ func (s *Sessions) del(k devAddr, id site) {
 	}
 	if s.count[x.by]--; s.count[x.by] <= 0 {
 		delete(s.count, x.by)
+	}
+	if len(x.share) > 0 {
+		add(s.named, k, -1)
 	}
 	s.dirty = s.dirty || x.permanent
 	delete(s.m[k], id)
@@ -286,6 +399,7 @@ type SavedSession struct {
 	Policy int        `json:"policy"`
 	Device string     `json:"device,omitempty"`
 	Shared bool       `json:"shared,omitempty"` // share=global, by Device
+	Share  []string   `json:"share,omitempty"`  // the other values of share=
 	Name   string     `json:"name"`
 	Addr   netip.Addr `json:"addr"`
 	Rule   string     `json:"rule"`
@@ -306,12 +420,15 @@ func (s *Sessions) Permanent() []SavedSession {
 			if !x.permanent {
 				continue
 			}
-			v := SavedSession{Policy: id.policy, Device: x.by, Shared: k.device == everyone, Name: id.name, Addr: k.addr, Rule: x.rule, Drop: x.drop, Type: x.dropType, Reverse: x.reverse, At: x.at}
-			out = append(out, v)
+			out = append(out, x.saved(k, id))
 		}
 	}
 	slices.SortFunc(out, func(a, b SavedSession) int { return a.At.Compare(b.At) })
 	return out
+}
+
+func (x session) saved(k devAddr, id site) SavedSession {
+	return SavedSession{Policy: id.policy, Device: x.by, Shared: k.device == everyone, Share: x.share, Name: id.name, Addr: k.addr, Rule: x.rule, Drop: x.drop, Type: x.dropType, Reverse: x.reverse, At: x.at}
 }
 
 // Load adds sessions Permanent listed before.
@@ -326,9 +443,82 @@ func (s *Sessions) Load(list []SavedSession) {
 		if v.Shared {
 			k.device = everyone
 		}
-		s.put(k, site{v.Policy, v.Name}, session{rule: v.Rule, by: v.Device, drop: v.Drop, dropType: v.Type, permanent: true, reverse: v.Reverse, at: v.At, used: v.At})
+		s.put(k, site{v.Policy, v.Name}, session{rule: v.Rule, by: v.Device, drop: v.Drop, dropType: v.Type, permanent: true, reverse: v.Reverse, share: v.Share, at: v.At, used: v.At})
 	}
 	s.dirty = false
+}
+
+// Session is one of List.
+type Session struct {
+	SavedSession
+	Permanent bool
+	// Ends is when it ends if it is not used again (zero: Permanent, or a
+	// connection uses it).
+	Ends time.Time
+}
+
+// List lists the sessions that have not ended, the latest decision last. A
+// session with Shared stands beside the device's own.
+func (s *Sessions) List() []Session {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := s.Now()
+	var out []Session
+	for k, m := range s.m {
+		for id, x := range m {
+			if !s.alive(k, x, now) {
+				continue
+			}
+			v := Session{SavedSession: x.saved(k, id), Permanent: x.permanent}
+			if !x.permanent && (x.drop || x.onLookup || !s.inUse(k, x)) {
+				v.Ends = x.used.Add(x.ttl)
+			}
+			out = append(out, v)
+		}
+	}
+	slices.SortFunc(out, func(a, b Session) int { return a.At.Compare(b.At) })
+	return out
+}
+
+// Sweep takes out the sessions that ended and returns the policies that had
+// one. Without it one goes when its address is used again, or when its device
+// has MaxSessions.
+func (s *Sessions) Sweep() (policies []int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := s.Now()
+	for k, m := range s.m {
+		for id, x := range m {
+			if !s.alive(k, x, now) {
+				s.del(k, id)
+				policies = append(policies, id.policy)
+			}
+		}
+	}
+	slices.Sort(policies)
+	return slices.Compact(policies)
+}
+
+// Used notes an attempt to reach what the device's sessions block at an
+// address: with it their time counts anew, as a connection does for those that
+// route.
+func (s *Sessions) Used(policy int, device string, addr netip.Addr) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	c := Conn{key: devAddr{device, addr.Unmap()}}
+	now := s.Now()
+	use := func(k devAddr, id site, x session) {
+		if id.policy == policy && x.drop && !x.onLookup && s.alive(k, x, now) {
+			x.used = now
+			s.m[k][id] = x
+		}
+	}
+	for _, k := range c.keys() {
+		for id, x := range s.m[k] {
+			use(k, id, x)
+		}
+	}
+	s.eachShared(c.key, use)
 }
 
 // Prune ends the sessions of rules that are gone: of removed policies, and
@@ -614,7 +804,7 @@ func (t *steps) locked(s *Sessions, policy int, f Flow, acts []action, list []ma
 				}
 				continue
 			}
-			cur[i] = a.apply(cur[i], device, now)
+			cur[i] = a.apply(cur[i], device, now, s.ttl())
 		}
 	}
 
@@ -624,9 +814,28 @@ func (t *steps) locked(s *Sessions, policy int, f Flow, acts []action, list []ma
 	if win == nil || cur[1] != nil && cur[1].at.After(win.at) {
 		win = cur[1]
 	}
+	// What other devices share with this one by name is theirs: it is not
+	// changed here.
+	var theirs struct {
+		k  devAddr
+		id site
+	}
+	if addr.IsValid() {
+		s.eachShared(keys[0], func(k devAddr, id site, x session) {
+			if id.policy != policy || !t.rules[x.rule] || len(f.Names) > 0 && id.name != f.Names[0] || f.leftOut && x.reverse || !s.alive(k, x, now) {
+				return
+			}
+			if win == nil || x.at.After(win.at) {
+				win, theirs.k, theirs.id = &x, k, id
+			}
+		})
+	}
 	if why != whenAsked && addr.IsValid() {
 		if why == whenOpened && win != nil && !win.onLookup {
 			win.used = now
+			if theirs.id != (site{}) {
+				s.m[theirs.k][theirs.id] = *win
+			}
 		}
 		for i, k := range keys {
 			switch {
@@ -653,9 +862,28 @@ func (a action) ends(x *session) bool {
 	return same == off
 }
 
+// share are the devices and groups of share=.
+func (a action) share() (out []string) {
+	for _, v := range a.opts.Share {
+		if v != match.ShareGlobal {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
+func (s *Sessions) ttl() time.Duration {
+	if s.TTL != nil {
+		if d := s.TTL(); d > 0 {
+			return d
+		}
+	}
+	return SessionTTL
+}
+
 // apply does the action to a session (nil: none) and returns what it
 // becomes, as the router's AddSessions.
-func (a action) apply(x *session, by string, now time.Time) *session {
+func (a action) apply(x *session, by string, now time.Time, def time.Duration) *session {
 	same := x != nil && x.drop == a.drop
 	mode := a.opts.SetMode()
 	switch {
@@ -667,14 +895,14 @@ func (a action) apply(x *session, by string, now time.Time) *session {
 		return x
 	case same && x.permanent:
 		// A timed rule does not shorten a permanent session.
-		x.rule, x.dropType, x.reverse, x.at = a.rule, a.opts.Type, a.reverse, now
+		x.rule, x.dropType, x.reverse, x.share, x.at = a.rule, a.opts.Type, a.reverse, a.share(), now
 		return x
 	}
 	ttl := a.opts.TTL
 	if ttl == 0 {
-		ttl = SessionTTL
+		ttl = def
 	}
-	return &session{rule: a.rule, by: by, drop: a.drop, dropType: a.opts.Type, permanent: a.opts.Permanent(), onLookup: a.opts.OnLookup, reverse: a.reverse, ttl: ttl, at: now, used: now}
+	return &session{rule: a.rule, by: by, drop: a.drop, dropType: a.opts.Type, permanent: a.opts.Permanent(), onLookup: a.opts.OnLookup, reverse: a.reverse, share: a.share(), ttl: ttl, at: now, used: now}
 }
 
 // Looked applies the if:, route: and drop[...]: rules for a name a device
