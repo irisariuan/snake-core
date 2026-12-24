@@ -218,7 +218,7 @@ function connection(c) {
 var hostile = strings.Split(strings.TrimSpace(`
 for(;;);
 "a".repeat(3e6).indexOf("a".repeat(1.5e6)+"b")
-"a".repeat(3e6).lastIndexOf("b"+"a".repeat(1.5e6))
+for(;;) "a".repeat(3e6).lastIndexOf("b"+"a".repeat(1.5e6))
 "a".repeat(1e6).includes("a".repeat(5e5)+"b")
 "a".repeat(1e6).split("a".repeat(5e5)+"b").length
 "a".repeat(1e6).replaceAll("a".repeat(5e5)+"b","").length
