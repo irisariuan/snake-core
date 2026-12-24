@@ -47,6 +47,7 @@ type carrier struct {
 	key         *mitm.OwnKey // that apps are given for it
 	err         error        // it could not be asked lately, at dst
 	dst         string
+	at          time.Time // when it was asked
 }
 
 // offers are the times that an app was given Snake's key for a name and has
@@ -119,7 +120,7 @@ func (m *Proxy) ask(r Request, name string) carrier {
 		ctx, cancel := context.WithTimeout(context.Background(), probeTimeout)
 		defer cancel()
 		got, long := old, frontFor
-		got.dst = r.Dst
+		got.dst, got.at = r.Dst, now
 		var conn net.Conn
 		if conn, got.err = r.Redial(ctx); got.err == nil {
 			got.Front, got.err = mitm.Probe(ctx, conn, name, m.Roots)
@@ -232,6 +233,12 @@ func (m *Proxy) Hidden(r Request) (client, up net.Conn, done bool, err error) {
 		// The app looked it up where nobody could see, so Snake asks nobody
 		// either.
 		r.Ask = nil
+	}
+	if f.err == nil && f.Front != nil && !f.Has(h.ID) && m.clock().Sub(f.at) >= mitm.MinTTL {
+		// The app may have a newer key than Snake: some sites change theirs
+		// every hour.
+		m.renew(r.Name, f)
+		f = m.frontOf(r, r.Name)
 	}
 	switch {
 	case f.err != nil:
@@ -390,6 +397,7 @@ func (m *Proxy) inner(r Request, f carrier, h *mitm.Hidden, name string, alpn []
 	}
 	// Not listed, or it cannot be intercepted: hidden again, unread.
 	client = h.Rest
+	own := f.key // that the hello was made with
 	fail := func(err error) (net.Conn, net.Conn, bool, error) {
 		client.Close()
 		return nil, nil, true, err
@@ -398,7 +406,7 @@ func (m *Proxy) inner(r Request, f carrier, h *mitm.Hidden, name string, alpn []
 		end := time.Now().Add(handshakeTimeout)
 		client.SetDeadline(end)
 		up.SetDeadline(end)
-		if err = mitm.Reseal(client, up, f.key, h, f.Front); err == nil {
+		if err = mitm.Reseal(client, up, own, h, f.Front); err == nil {
 			break
 		}
 		up.Close()
@@ -410,7 +418,7 @@ func (m *Proxy) inner(r Request, f carrier, h *mitm.Hidden, name string, alpn []
 		}
 		m.renew(r.Name, f)
 		now := m.frontOf(r, r.Name)
-		if now.err != nil || now.Front == nil || now.Front == f.Front || now.key != f.key {
+		if now.err != nil || now.Front == nil || now.Front == f.Front {
 			return fail(errNotResealed) // the app begins again
 		}
 		f = now

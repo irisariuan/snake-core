@@ -392,3 +392,30 @@ func TestHiddenMadeUp(t *testing.T) {
 		}
 	}
 }
+
+// An app has a site's new key before Snake does.
+func TestHiddenNewerKey(t *testing.T) {
+	old, now := echKey(t, 1, publicName), echKey(t, 2, publicName)
+	keys := []tls.EncryptedClientHelloKey{old}
+	var mu sync.Mutex
+	h := newHides(t, newSite(t, func(c *tls.Config) {
+		c.GetEncryptedClientHelloKeys = func(*tls.ClientHelloInfo) ([]tls.EncryptedClientHelloKey, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			return keys, nil
+		}
+	}), config.MITM{Domains: []string{secretName}})
+	issuer, _, err := h.visit(t, configList(old), nil)
+	h.wantHidden(t, issuer, true, err)
+	mu.Lock()
+	keys = []tls.EncryptedClientHelloKey{now, old}
+	mu.Unlock()
+	h.mu.Lock() // the rig's: before the next connection
+	later := time.Now().Add(2 * time.Minute)
+	h.now = func() time.Time { return later }
+	h.mu.Unlock()
+	for range 2 {
+		issuer, _, err = h.visit(t, configList(now), nil)
+		h.wantHidden(t, issuer, true, err)
+	}
+}
