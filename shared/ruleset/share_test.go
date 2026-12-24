@@ -5,6 +5,8 @@ import (
 	"slices"
 	"testing"
 	"time"
+
+	"github.com/irisariuan/snake-core/shared/match"
 )
 
 // A router's view: sessions shared by name, connections told from time to
@@ -36,15 +38,20 @@ func TestSharedByName(t *testing.T) {
 
 	// A connection of a device it is shared with keeps it, another's not.
 	s.SetOpen([]Open{{Device: "bob", Addr: cdn}, {Device: "guest", Addr: ads}})
+	seen := now
 	now = now.Add(10 * time.Minute)
 	if p := s.Sweep(); !slices.Equal(p, []int{1}) {
 		t.Errorf("ended in %v", p)
 	}
-	if l := s.List(); len(l) != 1 || l[0].Addr != cdn || !l[0].Ends.IsZero() {
+	if l := s.List(); len(l) != 1 || l[0].Addr != cdn || !l[0].InUse || l[0].Ends != seen.Add(time.Minute) {
 		t.Fatalf("%+v", l)
 	}
-	// Its time counts from the end of that connection.
+	// Its time counts from when that connection was last seen.
+	s.SetOpen([]Open{{Device: "bob", Addr: cdn}})
+	last := now
+	now = now.Add(20 * time.Second)
 	s.SetOpen(nil)
+	now = last
 	now = now.Add(59 * time.Second)
 	if s.Sweep() != nil || what("ann", cdn) != Route {
 		t.Error("ended early")
@@ -70,13 +77,15 @@ func TestSharedByName(t *testing.T) {
 	d.Looked(s, 1, "tv", []string{"ads.example"}, []netip.Addr{ads})
 	now = now.Add(4 * time.Minute)
 	s.Used(1, "guest", ads)
-	s.Used(1, "ann", ads)
+	s.Used(1, "ann", ads) // its own, not those shared with it
+	s.Used(1, "tv", ads)
 	now = now.Add(4 * time.Minute)
 	if what("tv", ads) != Drop {
-		t.Error("an attempt of a device it is shared with did not count")
+		t.Error("the attempt did not count")
 	}
 	now = now.Add(2 * time.Minute)
-	s.Used(1, "ann", ads) // too late
+	s.Sweep()
+	s.Used(1, "tv", ads) // too late
 	if what("tv", ads) != None {
 		t.Error("an attempt brought back what had ended")
 	}
@@ -152,5 +161,163 @@ func TestTrimKeepsUsed(t *testing.T) {
 	}
 	if !slices.ContainsFunc(s.List(), func(x Session) bool { return x.Addr == first }) {
 		t.Error("the session in use is gone")
+	}
+}
+
+func TestEnd(t *testing.T) {
+	s := NewSessions()
+	changed := 0
+	s.OnChange = func() { changed++ }
+	d := Compile("", []string{"route[ttl=-1]:a.example", "drop[ttl=5m;onlookup=1]:b.example"}, nil, nil, nil)
+	addr := netip.MustParseAddr("192.0.2.1")
+	d.Looked(s, 1, "tv", []string{"a.example"}, []netip.Addr{addr})
+	d.Looked(s, 1, "tv", []string{"b.example"}, []netip.Addr{addr})
+	s.Changed()
+	l := s.List()
+	if len(l) != 2 || !l[0].Permanent || l[0].TTL > 0 || !l[1].OnLookup || l[1].TTL != 5*time.Minute {
+		t.Fatalf("%+v", l)
+	}
+	s.End(func(x SavedSession) bool { return x.Name == "a.example" })
+	if l = s.List(); len(l) != 1 || l[0].Name != "b.example" || changed != 2 || !slices.Equal(s.Sweep(), []int{1}) {
+		t.Errorf("%+v, %d changes", l, changed)
+	}
+}
+
+func TestByAddress(t *testing.T) {
+	addr := netip.MustParseAddr("192.0.2.1")
+	d := Compile("", []string{"route[ttl=-1;set=toggle]:switch.example", "drop[ttl=5m]:other.example"}, nil, nil, nil)
+	for _, by := range []bool{false, true} {
+		s := NewSessions()
+		s.ByAddress = by
+		look := func(name string) (out []string) {
+			d.Looked(s, 1, "tv", []string{name}, []netip.Addr{addr})
+			for _, x := range s.List() {
+				out = append(out, x.Name)
+			}
+			return out
+		}
+		look("a.switch.example")
+		got := look("other.example")
+		want := []string{"a.switch.example", "other.example"}
+		if by {
+			want = want[1:]
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("%v: %q, want %q", by, got, want)
+		}
+		look("a.switch.example")
+		got = look("b.switch.example") // switches the address off again
+		if by && len(got) != 0 {
+			t.Errorf("%q", got)
+		}
+		list := s.List()
+		s2 := NewSessions()
+		s2.ByAddress = by
+		s2.Load(s.Permanent())
+		for _, x := range s2.List() {
+			if !slices.ContainsFunc(list, func(y Session) bool { return x.Name == y.Name }) {
+				t.Errorf("%v: loaded %+v", by, x)
+			}
+		}
+	}
+}
+
+// What a program decides itself lasts as what the rules decide, and a session
+// keeps the longer of two times.
+func TestDecide(t *testing.T) {
+	now := time.Now()
+	s := NewSessions()
+	s.ByAddress, s.Limit = true, 32
+	s.Now = func() time.Time { return now }
+	s.Member = func(string, string) bool { return false }
+	addr := netip.MustParseAddr("192.0.2.1")
+	decide := func(rule string, d Decision) {
+		d.Rule = rule
+		s.Decide(1, "tv", []netip.Addr{addr}, d)
+	}
+	ends := func(want time.Duration, rule string, drop bool) {
+		t.Helper()
+		x, ok := s.At(1, "tv", addr)
+		if !ok || x.Ends != now.Add(want) || x.Rule != rule || x.Drop != drop {
+			t.Errorf("%v %+v, want %v %q", ok, x, want, rule)
+		}
+	}
+	decide("a", Decision{Opts: match.Opts{TTL: time.Hour}})
+	ends(time.Hour, "a", false)
+	decide("b", Decision{Opts: match.Opts{TTL: time.Minute}})
+	ends(time.Hour, "b", false)
+	decide("", Decision{}) // no rule: nothing else changes
+	ends(time.Hour, "b", false)
+	decide("c", Decision{Drop: true, Opts: match.Opts{TTL: time.Minute}})
+	ends(time.Minute, "c", true)
+	decide("", Decision{})
+	ends(SessionTTL, "", false)
+
+	// Handed on, with a connection that keeps it.
+	s2 := NewSessions()
+	s2.ByAddress, s2.Now = true, s.Now
+	s2.Restore(s.List())
+	if a, b := s.List(), s2.List(); len(a) != 1 || len(b) != 1 || a[0].Ends != b[0].Ends || a[0].Rule != b[0].Rule {
+		t.Errorf("%+v, handed on %+v", a, b)
+	}
+	s.SetOpen([]Open{{Device: "tv", Addr: addr}})
+	s.Sweep()
+
+	// Too many: those that end soonest go, not the one in use.
+	now = now.Add(9 * time.Minute)
+	s.Decide(1, "tv", []netip.Addr{netip.MustParseAddr("192.0.2.200")}, Decision{Rule: "p", Opts: match.Opts{TTL: -1}})
+	for i := range 100 {
+		s.Decide(1, "tv", []netip.Addr{netip.AddrFrom4([4]byte{198, 18, 0, byte(i)})}, Decision{Rule: "x", Opts: match.Opts{TTL: time.Duration(1+i) * time.Second}})
+		if n := s.Len(); n > 32 {
+			t.Fatalf("%d sessions", n)
+		}
+	}
+	if x, ok := s.At(1, "tv", addr); !ok || !x.InUse {
+		t.Error("the session in use is gone")
+	}
+	if x, ok := s.At(1, "tv", netip.MustParseAddr("192.0.2.200")); !ok || !x.Permanent {
+		t.Error("the permanent session is gone")
+	}
+}
+
+// A connection counts for a shared session as long as its device was meant:
+// the group can change while it is open.
+func TestSweepNotesUse(t *testing.T) {
+	now, in := time.Now(), true
+	s := NewSessions()
+	s.ByAddress = true
+	s.Now = func() time.Time { return now }
+	s.Member = func(share, device string) bool { return in && device == "bob" }
+	addr := netip.MustParseAddr("192.0.2.1")
+	s.Decide(1, "tv", []netip.Addr{addr}, Decision{Rule: "a", Opts: match.Opts{TTL: time.Minute, Share: []string{"kids"}}})
+	scan := func(after time.Duration) bool {
+		now = now.Add(after)
+		s.SetOpen([]Open{{Device: "bob", Addr: addr}})
+		s.Sweep()
+		_, ok := s.At(1, "tv", addr)
+		return ok
+	}
+	for range 10 {
+		if !scan(50 * time.Second) {
+			t.Fatal("gone while in use")
+		}
+	}
+	in = false
+	if !scan(50 * time.Second) {
+		t.Error("gone 50 s after its last use")
+	}
+	if scan(20 * time.Second) {
+		t.Error("still there 70 s after its last use")
+	}
+
+	// Nor does one that began before its device was meant.
+	s.Decide(1, "tv", []netip.Addr{addr}, Decision{Rule: "a", Opts: match.Opts{TTL: time.Minute, Share: []string{"kids"}}})
+	scan(50 * time.Second)
+	in = true
+	now = now.Add(20 * time.Second)
+	s.SetOpen(nil)
+	s.Sweep()
+	if _, ok := s.At(1, "tv", addr); ok {
+		t.Error("kept by a connection from before")
 	}
 }
