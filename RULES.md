@@ -343,10 +343,17 @@ it nor the messages. An extension without one of the two functions lets those
 messages pass, unless `in=` or `status=` asks for just them.
 
 An extension runs only after you have allowed its code on this device, and
-again after each change. One that fails, takes too long or is not allowed
+again after each change. A phone or Mac that you set up from the backup of
+another one asks again too. One that fails, takes too long or is not allowed
 changes nothing; with `onfail=block` the request or answer is blocked. In a
 policy the connection then takes the more protected of the two ways it could
 have gone: a tunnel rather than none.
+
+A router knows the device but not its app: there `c.device` is the device's name
+or address, and `c.app` is empty. For the own connections of a computer or phone
+it is the other way round, also with the extensions of a router that it follows.
+So one that goes by `c.device` can answer differently on the router and on the
+device itself.
 
 ### Options
 

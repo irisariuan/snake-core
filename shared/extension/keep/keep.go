@@ -9,6 +9,7 @@ package keep
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -53,6 +54,27 @@ type View struct {
 type allowedCode struct {
 	Name string `json:"name"`
 	Code string `json:"code"`
+}
+
+// allowedFile is what AllowedFile holds. Those before marks were only the list.
+type allowedFile struct {
+	// Mark is the file's own number on the disk, where marked: 0 elsewhere.
+	Mark    uint64        `json:"mark,omitempty"`
+	Allowed []allowedCode `json:"allowed"`
+}
+
+// marked: a backup or a move to a new device takes the files of apps along
+// here. A copy of the file has another number, so nothing in it is allowed:
+// each device asks for itself. (Apple calls leaving a file out of backups only
+// a hint, and some Android devices move it although the app says no.) Not
+// elsewhere: a router may keep its files on a disk whose numbers do not last.
+var marked = runtime.GOOS == "darwin" || runtime.GOOS == "ios" || runtime.GOOS == "android"
+
+func markOf(st os.FileInfo) uint64 {
+	if !marked || st == nil {
+		return 0
+	}
+	return number(st)
 }
 
 // File is held to change the file by those that read it for each call, while
@@ -158,7 +180,15 @@ var lastAllowed struct {
 
 func (x *Keeper) load() error {
 	x.allowed = map[string]allowedCode{}
-	st, err := os.Stat(x.path)
+	file, err := os.Open(x.path) // the number and the contents are of the same one
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	st, err := file.Stat()
 	if err == nil {
 		lastAllowed.Lock()
 		defer lastAllowed.Unlock()
@@ -167,19 +197,23 @@ func (x *Keeper) load() error {
 			return nil
 		}
 	}
-	b, err := os.ReadFile(x.path)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
+	b, err := io.ReadAll(file)
+	if err != nil {
+		return err
+	}
+	var f allowedFile
+	if bytes.HasPrefix(b, []byte("[")) {
+		err = json.Unmarshal(b, &f.Allowed)
+	} else {
+		err = json.Unmarshal(b, &f)
 	}
 	if err != nil {
 		return err
 	}
-	var all []allowedCode
-	if err := json.Unmarshal(b, &all); err != nil {
-		return err
-	}
-	for _, a := range all {
-		x.allowed[match.ExtensionKey(a.Name)] = a
+	if f.Mark == markOf(st) { // else it was made on another device
+		for _, a := range f.Allowed {
+			x.allowed[match.ExtensionKey(a.Name)] = a
+		}
 	}
 	if st != nil {
 		lastAllowed.path, lastAllowed.info, lastAllowed.of = x.path, st, x.allowed
@@ -195,16 +229,20 @@ func (x *Keeper) save(allowed map[string]allowedCode) error {
 			all = append(all, a)
 		}
 	}
-	b, err := json.Marshal(all)
-	if err != nil {
-		return err
-	}
 	tmp, err := os.CreateTemp(filepath.Dir(x.path), ".extensions-*.json") // 0600
 	if err != nil {
 		return err
 	}
 	defer os.Remove(tmp.Name())
-	if _, err = tmp.Write(b); err == nil {
+	st, err := tmp.Stat() // the number stays when it is renamed
+	var b []byte
+	if err == nil {
+		b, err = json.Marshal(allowedFile{markOf(st), all})
+	}
+	if err == nil {
+		_, err = tmp.Write(b)
+	}
+	if err == nil {
 		err = tmp.Sync() // a file cut short by a power failure would let none run
 	}
 	if cerr := tmp.Close(); err == nil {
