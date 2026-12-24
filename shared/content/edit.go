@@ -2,13 +2,13 @@ package content
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -30,7 +30,7 @@ const Whole = "whole"
 // Request is what the rules for a message are picked by.
 type Request struct {
 	Host, Path string // the path as in the request, without the query
-	Method     string // in upper case
+	Method     string
 	// Status of the answer. 0: there is none yet, and rules that ask for one
 	// do not apply; AnyStatus: they all do.
 	Status int
@@ -44,7 +44,7 @@ type Range struct{ From, To int }
 
 // covers reports whether the rule is for a request.
 func (r *Rule) covers(q Request) bool {
-	if len(r.Methods) > 0 && !slices.Contains(r.Methods, q.Method) {
+	if len(r.Methods) > 0 && !slices.Contains(r.Methods, strings.ToUpper(q.Method)) {
 		return false
 	}
 	if len(r.Statuses) > 0 && q.Status != AnyStatus && !slices.ContainsFunc(r.Statuses, func(s Range) bool { return q.Status >= s.From && q.Status <= s.To }) {
@@ -151,6 +151,23 @@ func wait(ctx context.Context, closed <-chan struct{}, d time.Duration) error {
 	}
 }
 
+// earlyBody is how much of a request's body Early reads.
+const earlyBody = 64 << 10
+
+// Early is Wait for a request with a body: net/http notices that the app has
+// gone only once the body is read, so its start is read meanwhile. The request
+// goes on with the body returned. A longer body, or one that takes longer than
+// the Delay, goes on over HTTP/1.1 even if the app has gone.
+func (p *Pace) Early(ctx context.Context, body io.ReadCloser) (io.ReadCloser, error) {
+	if p.Delay <= 0 || body == nil || body == http.NoBody {
+		return body, p.Wait(ctx)
+	}
+	until := time.Now().Add(p.Delay)
+	a := readAhead(body)
+	_, _ = a.peek(earlyBody+1, p.Delay) // what went wrong is read again
+	return a, wait(ctx, nil, time.Until(until))
+}
+
 // Body passes a body on at the Rate.
 func (p *Pace) Body(ctx context.Context, body io.ReadCloser) io.ReadCloser {
 	if p.Rate <= 0 || body == nil || body == http.NoBody {
@@ -178,7 +195,7 @@ func (s *slowBody) Read(p []byte) (int, error) {
 		}
 		s.due = s.due.Add(time.Duration(float64(n) / float64(s.rate) * float64(time.Second)))
 		if werr := wait(s.ctx, s.closed, s.due.Sub(now)); werr != nil {
-			return 0, cmp.Or(err, werr)
+			return 0, werr
 		}
 	}
 	return n, err

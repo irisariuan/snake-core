@@ -27,9 +27,8 @@ import (
 //	record[status=4xx]:example.com
 //
 // method= and status= say for which requests, by how they were sent and by
-// what the site answered: a line with a status is about the answer. (With
-// status=101, a WebSocket, also about what is sent afterwards.) fake: has its
-// own status=, the one it answers with.
+// what the site answered: a line with a status is about the answer. fake: has
+// its own status=, the one it answers with.
 //
 // header: is for what the device sends, unless in= or status= says otherwise.
 // append: is for what the site sends, as replace: is. slow: waits before the
@@ -40,7 +39,14 @@ import (
 // ;field: in place of ;text: is for JSON, see content.Field. What stands
 // behind ;to: and ;value: is JSON if it can be read as such, else a text:
 // 5 is a number, "5" and Bob are texts. append: puts the value at the end of
-// a list, or adds the field where there is none.
+// a list, or adds the field where there is none. Not changed is a document over
+// 1 MB, one that is no valid JSON, a part of one (Content-Range), one with more
+// than 10,000 such places, and an answer when many large ones come at once. An
+// empty body stays empty, also with append:. Nor is it changed if more than
+// 2 MB would come in.
+//
+// A request whose app gives up during the delay is not sent, but over HTTP/1.1
+// one with more than 64 KB of body still is.
 
 const (
 	appendTo = "append"
@@ -98,6 +104,7 @@ var (
 	errFieldTo    = errors.New("say what to put in the field, as in replace:example.com;field:user.name;to:Bob, or use remove:")
 	errFieldOpt   = errors.New("regex= does not go with a field")
 	errEditPart   = errors.New("part must be body or message here")
+	errFieldEnds  = errors.New(`a field has no ; in it: each change goes on its own line, and a name with ; stands in ""`)
 	errAllGone    = errors.New("$ is the whole document: name a field of it")
 	errSetHeader  = errors.New("write the header with its value, as in header:example.com;set:User-Agent: Test")
 	errDelHeader  = errors.New("write only the name of the header, as in header:example.com;delete:Cookie")
@@ -115,6 +122,7 @@ const (
 
 var (
 	valueRe  = regexp.MustCompile(`(?i);\s*value\s*:`)
+	nextRe   = regexp.MustCompile(`(?i);\s*(in|part|regex|app|as|method|status|text|field|to|value|body|set|add|delete)\s*([:=;]|$)`)
 	setsRe   = regexp.MustCompile(`(?i);\s*(set|add|delete)\s*:`)
 	statusRe = regexp.MustCompile(`^([1-5])xx$|^([1-5]\d\d)(?:\s*-\s*([1-5]\d\d))?$`)
 	speedRe  = regexp.MustCompile(`^(\d{1,9}(?:\.\d{1,3})?)\s*(b|kb|mb|gb|kbit|mbit|gbit|kbps|mbps|gbps)(?:/s)?$`)
@@ -192,11 +200,6 @@ func readDelay(v string) (time.Duration, error) {
 	return d, nil
 }
 
-// only101: the statuses are none but that of a WebSocket.
-func only101(s []content.Range) bool {
-	return len(s) > 0 && !slices.ContainsFunc(s, func(r content.Range) bool { return r.From != 101 || r.To != 101 })
-}
-
 // cutSecond finds the second part of a line, whose first one is p.Key.
 func (p *Parts) cutSecond(line string, to int) {
 	var re *regexp.Regexp
@@ -234,7 +237,8 @@ func (t cutLine) edit(r content.Rule, o options) (rules []content.Rule, warning 
 	if r.Where = content.Body; o.part != "" {
 		r.Where = o.part
 	}
-	either := content.Download // without in=
+	r.Name = strings.TrimSpace(t.Where.in(t.line)) // for the live traffic
+	either := content.Download                     // without in=
 	switch {
 	case t.Verb == slow:
 		if o.fake.Delay == 0 && o.speed == 0 {
@@ -273,7 +277,7 @@ func (t cutLine) edit(r content.Rule, o options) (rules []content.Rule, warning 
 		if err := e.Check(); err != nil {
 			return nil, "", err
 		}
-		r.Action, r.Where, r.Header = content.Header, content.Headers, &e
+		r.Action, r.Where, r.Header, r.Name = content.Header, content.Headers, &e, e.Name
 		either = content.Upload
 		if in == "" && len(r.Statuses) == 0 && answers(e.Name) {
 			warning = answerHeader
@@ -283,6 +287,8 @@ func (t cutLine) edit(r content.Rule, o options) (rules []content.Rule, warning 
 		switch {
 		case text == "":
 			return nil, "", errNoField
+		case fieldEnds(text):
+			return nil, "", errFieldEnds
 		case err != nil:
 			return nil, "", err
 		case t.Verb == remove && len(f) == 0:
@@ -292,7 +298,7 @@ func (t cutLine) edit(r content.Rule, o options) (rules []content.Rule, warning 
 		case t.Verb == appendTo && with == "":
 			return nil, "", errNoValue
 		}
-		r.Field, r.Action, r.Remove = &f, content.Replace, t.Verb == remove
+		r.Field, r.Action, r.Remove, r.Name = &f, content.Replace, t.Verb == remove, text
 		if !r.Remove {
 			r.Replace = content.JSONValue(with)
 		}
@@ -317,6 +323,23 @@ func (t cutLine) edit(r content.Rule, o options) (rules []content.Rule, warning 
 		r.Direction = either
 	}
 	return []content.Rule{r}, warning, nil
+}
+
+// fieldEnds: a ; stands outside of "".
+func fieldEnds(field string) bool {
+	for i := 0; i < len(field); i++ {
+		switch field[i] {
+		case ';':
+			return true
+		case '"':
+			n := closing(field[i:])
+			if n < 0 {
+				return strings.Contains(field[i:], ";")
+			}
+			i += n
+		}
+	}
+	return false
 }
 
 // answers: only answers have this header.

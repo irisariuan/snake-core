@@ -283,7 +283,7 @@ func (h *Hub) fit(id uint64) {
 		for i := range h.ring {
 			e := &h.ring[i]
 			switch {
-			case e.open() && e.texts > 0 && !(e.ID == id && len(e.Messages) == 1): // it may have just come
+			case e.open() && len(e.Messages) > 1:
 				if texts += e.texts; long < 0 || e.texts > h.ring[long].texts {
 					long = i
 				}

@@ -100,8 +100,9 @@ func Fakes(rules []*Rule, name string) (some, all bool) {
 
 // FakeFor returns the first of the rules that answers a request to a site
 // itself; nil: none does. path is the one that was asked for, without the
-// query. It may read some of the body and leaves req with all of it, but only
-// if sized: a body of no known length may go on until it is answered. An error
+// query. It may read some of the body and leaves req with all of it. Without
+// sized the length of the body is not known, and only what comes of it at once
+// is looked at (peekWait). An error
 // is that of a rule that blocks the body on its way.
 func FakeFor(rules []*Rule, req *http.Request, host, path string, sized bool) (*Rule, error) {
 	var body []byte
@@ -123,10 +124,10 @@ func FakeFor(rules []*Rule, req *http.Request, host, path string, sized bool) (*
 				hit = hit || slices.ContainsFunc(vs, func(v string) bool { return r.matches([]byte(k + ": " + v)) })
 			}
 		case Body:
-			if !read && sized {
+			if !read {
 				read = true
 				var err error
-				if body, err = peekBody(req); err != nil {
+				if body, err = peekBody(req, sized); err != nil {
 					return nil, err
 				}
 			}
@@ -143,22 +144,31 @@ func (r *Rule) matches(b []byte) bool { return len(b) > 0 && len(r.all(b)) > 0 }
 
 // peekBody returns the start of a request's body, decompressed, if it is text.
 // The request keeps all of it.
-func peekBody(req *http.Request) ([]byte, error) {
+func peekBody(req *http.Request, sized bool) ([]byte, error) {
 	if req.Body == nil || req.Body == http.NoBody || !textLike(req.Header.Get("Content-Type")) {
 		return nil, nil
 	}
-	b, err := io.ReadAll(io.LimitReader(req.Body, fakeScan))
+	var b []byte
+	var err error
+	if sized {
+		b, err = io.ReadAll(io.LimitReader(req.Body, fakeScan))
+		rest := io.Reader(req.Body)
+		if err != nil {
+			rest = failed{err}
+		}
+		req.Body = struct {
+			io.Reader
+			io.Closer
+		}{io.MultiReader(bytes.NewReader(b), rest), req.Body}
+	} else {
+		a := readAhead(req.Body)
+		req.Body = a
+		b, err = a.peek(fakeScan, peekWait)
+	}
 	if errors.Is(err, ErrBlocked) {
+		_ = req.Body.Close()
 		return nil, err
 	}
-	rest := io.Reader(req.Body)
-	if err != nil {
-		rest = failed{err}
-	}
-	req.Body = struct {
-		io.Reader
-		io.Closer
-	}{io.MultiReader(bytes.NewReader(b), rest), req.Body}
 	dec, ok := decoder(req.Header.Get("Content-Encoding"), bytes.NewReader(b), nil)
 	if !ok {
 		return nil, nil
