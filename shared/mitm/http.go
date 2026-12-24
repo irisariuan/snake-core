@@ -34,10 +34,11 @@ type HTTP struct {
 	// Site's TLS is to run on a Watched, see Watch. Without one (nil) only
 	// what an Exchange answers itself is answered; any other request gets
 	// the text NoSite, and the app is to connect again.
-	App, Site *tls.Conn
-	NoSite    string
-	Proto     string // "h2" or "http/1.1"
-	Host      string
+	App    AppConn
+	Site   *tls.Conn
+	NoSite string
+	Proto  string // "h2" or "http/1.1"
+	Host   string
 	// As is the name or address the site was asked for and proved to be,
 	// when that is not Host (see as.go); "": Host.
 	As string

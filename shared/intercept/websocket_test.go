@@ -38,11 +38,13 @@ type talk struct {
 	c *websocket.Conn
 }
 
-func dialEcho(t *testing.T, r *rig, path string) talk {
+// As a browser does, it says which protocol it speaks.
+func dialEcho(t *testing.T, r *rig, path string) talk { return dialWith(t, r, path, "http/1.1") }
+
+func dialWith(t *testing.T, r *rig, path string, alpn ...string) talk {
 	t.Helper()
-	// As a browser does, it says which protocol it speaks.
 	client := &http.Client{Transport: &http.Transport{DialTLSContext: func(context.Context, string, string) (net.Conn, error) {
-		return tls.Dial("tcp", r.ln.Addr().String(), &tls.Config{ServerName: "example.com", RootCAs: r.trusted(), NextProtos: []string{"http/1.1"}})
+		return tls.Dial("tcp", r.ln.Addr().String(), &tls.Config{ServerName: "example.com", RootCAs: r.trusted(), NextProtos: alpn})
 	}}}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -188,6 +190,41 @@ func TestWebSocketMessages(t *testing.T) {
 	ev = until(t, h, func(e inspect.Event) bool { return e.Done })
 	if m := ev.Messages[4]; m.Kind != "close" || m.Code != 4001 || m.Text != "bye" || !m.Sent {
 		t.Errorf("%+v", m)
+	}
+}
+
+// Many programs do not say that they speak HTTP.
+func TestWebSocketWithoutALPN(t *testing.T) {
+	r, _ := rulesRig(t, []string{"http/1.1"}, config.MITM{On: true, SiteRules: []string{"example.com",
+		"replace[part=message]:example.com;text:moon;to:sun"}}, echo)
+	k := dialWith(t, r, "/")
+	k.say(websocket.MessageText, "the moon")
+	k.hear("the sun")
+}
+
+// An app may connect ahead of time and only speak much later, and a rule may
+// come in between.
+func TestWebSocketWithoutALPNLater(t *testing.T) {
+	r, _ := rulesRig(t, []string{"http/1.1"}, config.MITM{On: true, SiteRules: []string{"example.com"}}, echo)
+	c, err := tls.Dial("tcp", r.ln.Addr().String(), &tls.Config{ServerName: "example.com", RootCAs: r.trusted()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	time.Sleep(50 * time.Millisecond)
+	if err := r.Configure(config.MITM{On: true, Domains: []string{"*"}, SiteRules: []string{"example.com", `fake:example.com;body:"from Snake"`}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(50 * time.Millisecond)
+	_ = c.SetDeadline(time.Now().Add(5 * time.Second))
+	_, _ = io.WriteString(c, "GET / HTTP/1.1\r\nHost: example.com\r\nConnection: close\r\n\r\n")
+	if b, err := io.ReadAll(c); err != nil || !strings.HasSuffix(string(b), "from Snake") {
+		t.Fatalf("%q %v", b, err)
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if n := len(r.strikes); n != 0 {
+		t.Errorf("%d strikes", n)
 	}
 }
 

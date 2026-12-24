@@ -1,7 +1,6 @@
 package mitm
 
 import (
-	"crypto/tls"
 	"io"
 	"net"
 	"sync"
@@ -17,6 +16,9 @@ const halfOpen = 2 * time.Minute
 type Watched struct {
 	net.Conn
 	cut atomic.Bool
+	// A Read that fails now was only interrupted; a real end comes again.
+	// (Not every connection says which it was in the same way.)
+	interrupted atomic.Bool
 
 	mu   sync.Mutex
 	over bool
@@ -33,7 +35,7 @@ func (c *Watched) Cut() bool { return c.cut.Load() }
 
 func (c *Watched) Read(b []byte) (int, error) {
 	n, err := c.Conn.Read(b)
-	if err != nil {
+	if err != nil && !c.interrupted.Load() {
 		c.cut.Store(true)
 		c.end()
 	}
@@ -71,7 +73,7 @@ var bufs = sync.Pool{New: func() any { b := make([]byte, 16<<10); return &b }} /
 // nothing arrives for halfOpen, and closes both. It returns how much the app
 // sent; talks is called when it sends for the first time, and may be nil.
 // left: the app ended the connection, not the site.
-func Relay(app, site *tls.Conn, talks func()) (sent int64, left bool) {
+func Relay(app, site AppConn, talks func()) (sent int64, left bool) {
 	defer site.Close()
 	defer app.Close()
 	var last atomic.Int64 // since base, when something last arrived
@@ -90,7 +92,7 @@ func Relay(app, site *tls.Conn, talks func()) (sent int64, left bool) {
 		}
 		first.CompareAndSwap(0, who)
 	}
-	pipe := func(dst, src *tls.Conn, fromApp bool) {
+	pipe := func(dst, src AppConn, fromApp bool) {
 		bp := bufs.Get().(*[]byte)
 		defer bufs.Put(bp)
 		e := end{fromApp: fromApp}
