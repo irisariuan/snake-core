@@ -422,6 +422,12 @@ func (x *Exchange) edit(req *http.Request, d, was *Draft) error {
 	}
 	x.mu.Lock()
 	defer x.mu.Unlock()
+	if d.URL != was.URL { // now it is asked for this; else see Request
+		if x.path = req.URL.Path; x.path == "" {
+			x.path = "/"
+		}
+		x.target = *req.URL
+	}
 	x.ev.Edited = true
 	x.ev.Method = shorten(req.Method, 32)
 	x.ev.Path = shorten(req.URL.RequestURI(), pathMax)

@@ -141,6 +141,9 @@ func (h relayed) RoundTrip(req *http.Request) (*http.Response, error) {
 		resp, err = f.Fake(req, h.Host)
 	}
 	if resp != nil && err == nil {
+		if waited && h.gone() {
+			h.leave()
+		}
 		if x.Response(resp, h.Host) {
 			return h.blocked(req), nil
 		}
