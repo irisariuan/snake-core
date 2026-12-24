@@ -130,7 +130,7 @@ func TestMITMCalls(t *testing.T) {
 	if code, b := call("PUT", "/v1/mitm/live", `{"content":true}`); code != http.StatusOK || !strings.Contains(b, `"content":true`) || !d.mitm.Hub.Watching() {
 		t.Fatalf("%d %s", code, b)
 	}
-	for _, c := range [][2]string{{"GET", ""}, {"PUT", ""}, {"DELETE", ""}, {"GET", "/1"}} {
+	for _, c := range [][2]string{{"GET", ""}, {"PUT", ""}, {"DELETE", ""}, {"GET", "/1"}, {"GET", "/1/messages/1"}} {
 		if code, b := callAt(t, http.DefaultClient, c[0], far.URL+"/v1/mitm/live"+c[1], "{}"); code != http.StatusForbidden {
 			t.Fatalf("%v: %d %s", c, code, b)
 		}
@@ -145,6 +145,24 @@ func TestMITMCalls(t *testing.T) {
 	}
 	if code, b := call("GET", "/v1/mitm/live/"+id+"?parsed=1", ""); code != http.StatusOK || !strings.Contains(b, `"host":"site.test"`) ||
 		!strings.Contains(b, `"parsed":{"query":[{"name":"b","value":"1"}],"resp_headers":[{"name":"X-A","value":"1"}]}`) {
+		t.Fatalf("%d %s", code, b)
+	}
+	// Of the messages of a WebSocket it gives the start, and each one whole.
+	long := `{"a":"` + strings.Repeat("x", 300) + `"}`
+	ws := inspect.Event{ID: 5, Host: "site.test", WebSocket: true, Messages: []inspect.Message{{N: 3, Kind: "text", Text: long, Sent: true}, {N: 4, Kind: "binary", Data: []byte{1, 2}, Size: 2}}}
+	d.mitm.Hub.Remote(ws)
+	live := d.mitm.Hub.After(0).Events
+	id = fmt.Sprint(live[len(live)-1].ID)
+	if code, b := call("GET", "/v1/mitm/live/"+id+"?parsed=1", ""); code != http.StatusOK || !strings.Contains(b, `{"n":3,`) || strings.Contains(b, long[6:290]) || strings.Contains(b, `"data"`) {
+		t.Fatalf("%d %s", code, b)
+	}
+	if code, b := call("GET", "/v1/mitm/live/"+id+"/messages/3", ""); code != http.StatusOK || !strings.Contains(b, long[6:290]) || !strings.Contains(b, `"format":"JSON"`) || !strings.Contains(b, `"sent":true`) {
+		t.Fatalf("%d %s", code, b)
+	}
+	if code, b := call("GET", "/v1/mitm/live/"+id+"/messages/4", ""); code != http.StatusOK || !strings.Contains(b, `00000000  01 02`) {
+		t.Fatalf("%d %s", code, b)
+	}
+	if code, b := call("GET", "/v1/mitm/live/"+id+"/messages/5", ""); code != http.StatusNotFound {
 		t.Fatalf("%d %s", code, b)
 	}
 	// A large body goes to a file that only this user can read, and is gone

@@ -45,6 +45,9 @@ import (
 //	GET    /v1/mitm/live/{id}  one event with its content -> inspect.Event;
 //	                        with ?parsed=1 also "parsed", what to draw of
 //	                        it (parsed.Exchange)
+//	                        and of the messages of a WebSocket the start of each
+//	GET    /v1/mitm/live/{id}/messages/{n}  one of them -> {"message":
+//	                        inspect.Message,"parsed":parsed.Body}
 //	GET    /v1/mitm/live/{id}/body?of=request&from=N  a piece of its whole
 //	                        body, or of=answer -> LiveBody
 //	PUT    /v1/mitm/live    {"content":true} keeps headers and bodies too -> inspect.Live
@@ -321,6 +324,11 @@ func mitmRoutes(mux *http.ServeMux, d mitmAPI) {
 			fail(w, http.StatusNotFound, "this is no longer kept")
 			return
 		}
+		starts := make([]inspect.Message, 0, len(ev.Messages))
+		for _, m := range ev.Messages {
+			starts = append(starts, m.Start())
+		}
+		ev.Messages = starts
 		if r.URL.Query().Get("parsed") == "" {
 			writeJSON(w, ev)
 			return
@@ -329,6 +337,19 @@ func mitmRoutes(mux *http.ServeMux, d mitmAPI) {
 			inspect.Event
 			Parsed parsed.Exchange `json:"parsed"`
 		}{ev, parsed.Of(ev)})
+	})
+	mux.HandleFunc("GET /v1/mitm/live/{id}/messages/{n}", func(w http.ResponseWriter, r *http.Request) {
+		id, _ := strconv.ParseUint(r.PathValue("id"), 10, 64)
+		n, _ := strconv.ParseUint(r.PathValue("n"), 10, 64)
+		m, ok := d.mitmProxy().Hub.Message(id, n)
+		if !ok {
+			fail(w, http.StatusNotFound, "this is no longer kept")
+			return
+		}
+		writeJSON(w, struct {
+			Message inspect.Message `json:"message"`
+			Parsed  *parsed.Body    `json:"parsed,omitempty"`
+		}{m, parsed.Message(m)})
 	})
 	mux.HandleFunc("GET /v1/mitm/live/{id}/body", func(w http.ResponseWriter, r *http.Request) {
 		id, _ := strconv.ParseUint(r.PathValue("id"), 10, 64)

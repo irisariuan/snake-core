@@ -102,6 +102,15 @@ func Of(e inspect.Event) Exchange {
 	return x
 }
 
+// Message parses one message of a WebSocket (nil: it is empty).
+func Message(m inspect.Message) *Body {
+	if len(m.Data) > 0 {
+		dump := hex.Dump(m.Data[:min(len(m.Data), hexMax)])
+		return &Body{Kind: Text, Blocks: blocks([]Run{{Text: dump}}), Raw: rawBlocks(dump), Cut: m.Cut}
+	}
+	return body(nil, m.Text, nil, m.Cut)
+}
+
 func headers(lines []string) []Header {
 	var out []Header
 	for _, l := range lines {

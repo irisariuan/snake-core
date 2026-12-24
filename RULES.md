@@ -301,7 +301,7 @@ More commands:
 | Option | Goes with | Values | What it says |
 |---|---|---|---|
 | `in=` | all but `fake` | `upload`, `download` | what the device sends, or what the site answers |
-| `part=` | `drop`, `record`, `replace`, `remove`, `fake`, 🔜 `append` | `url`, `headers`, `body`, 🔜 `message` | where to look. `message` is for WebSockets, not for `fake`; `append` takes only `body` and `message` |
+| `part=` | `drop`, `record`, `replace`, `remove`, `fake`, `append` | `url`, `headers`, `body`, `message` | where to look. `message` is for WebSockets, not for `fake`; `append` takes only `body` and `message` |
 | `regex=` | `drop`, `record`, `replace`, `remove`, `fake` | `true`, `false` | the text is a regular expression. `$1` in `to:` is its first group |
 | `app=` | all | an app rule without `app:` | only for this app |
 | `method=` | `fake`, all others | `GET`, `POST`, … | only requests of this kind |

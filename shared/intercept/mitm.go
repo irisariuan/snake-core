@@ -1041,7 +1041,7 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 			blocked = blockedText
 		}
 		sent, left = (&mitm.HTTP{App: app, Site: site, Proto: proto, Host: r.Name, As: as, Blocked: blocked, NoSite: noSiteText, Talks: talks,
-			Exchange: func() mitm.Exchange { return inspect.Begin(rules(), &m.Hub, r.App, conn, r.Name, proto, r.Exchange) },
+			Exchange: func() mitm.Exchange { return inspect.Begin(rules, &m.Hub, r.App, conn, r.Name, proto, r.Exchange) },
 			Began: func(stop func()) {
 				if as != "" {
 					// At once: a WebSocket would go on to a site that the

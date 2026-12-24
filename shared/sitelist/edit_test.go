@@ -67,11 +67,14 @@ func TestEdits(t *testing.T) {
 		"drop[method=POST]:a.test":                                           {"u/url block POST", ""},
 		"drop[status=4xx;status=500-503]:a.test":                             {"d/whole block 400-499 500-503", ""},
 		"record[status=404]:a.test;text:x":                                   {"d/headers record 404-404|d/body record 404-404", ""},
-		"record[status=101]:a.test;text:x":                                   {"d/headers record 101-101|d/body record 101-101", ""},
 		`remove:a.test;field:'"a;b"'`:                                        {"d/body replace field:1 remove", ""},
 		"replace[status=200,201;method=GET;part=headers]:a.test;text:a;to:b": {"d/headers replace b GET 200-200 201-201", ""},
 		"fake[method=GET;status=404]:a.test":                                 {"u/url fake GET", ""},
 		`append:a.test;body:"x # y"`:                                         {"d/body append x # y", ""},
+		"record[status=101]:a.test;text:x":                                   {"u/message record 101-101|d/headers record 101-101|d/body record 101-101|d/message record 101-101", ""},
+		"append[part=message;in=upload]:a.test;body:x":                       {"u/message append x", ""},
+		"replace[part=message]:a.test;field:a.b;to:1":                        {"d/message replace field:2 1", ""},
+		"remove[part=message;status=101]:a.test;field:a":                     {"d/message replace field:1 remove 101-101", ""},
 	} {
 		l, err := Read(line)
 		if err != nil {
@@ -88,7 +91,8 @@ func TestEdits(t *testing.T) {
 		"header:a.test;set:User-Agent: Test": errNeedQuotes, "header:a.test;set:A:b": errNeedQuotes, `header:a.test;set:"A: b";add:"C: d"`: errRest,
 		"header:a.test": errPartHeader, "header:a.test;X:y": errPartHeader, "header:a.test;set:X": errSetHeader, `header:a.test;set:": y"`: errSetHeader, `header:a.test;delete:"X: y"`: errDelHeader, "header:a.test;delete:": errDelHeader,
 		"slow:a.test": errNoPace, "slow[delay=2s]:a.test;text:x": errPartSlow, "slow[delay=2m]:a.test": errDelay, "slow[speed=50]:a.test": errSpeed, "slow[speed=1B]:a.test": errSpeed, "slow[speed=2GB]:a.test": errSpeed,
-		"replace:a.test;field:a": errFieldTo, "replace:a.test;field:;to:x": errNoField, "remove:a.test;field:$": errAllGone, `replace:a.test;field:\$;to:x`: content.ErrField, `remove:a.test;field:user\.name`: content.ErrField, "remove:a.test;field:password;field:token": errRest, `remove:a.test;field:"a;b`: errQuoteEnd, "remove[part=headers]:a.test;field:a": errFieldOpt, "remove[regex=true]:a.test;field:a": errFieldOpt,
+		"replace:a.test;field:a": errFieldTo, "replace:a.test;field:;to:x": errNoField, "remove:a.test;field:$": errAllGone, `replace:a.test;field:\$;to:x`: content.ErrField, `remove:a.test;field:user\.name`: content.ErrField, "remove:a.test;field:password;field:token": errRest, `remove:a.test;field:"a;b`: errQuoteEnd, "remove[part=headers]:a.test;field:a": errEditPart, "append[part=url]:a.test;body:x": errEditPart, "fake[part=message]:a.test;text:x;body:y": errFakeMessage,
+		"drop[part=message;status=404]:a.test;text:x": errMessageStatus, "append[part=message;status=200]:a.test;body:x": errMessageStatus, "remove[regex=true]:a.test;field:a": errFieldOpt,
 		"drop:a.test;field:a": errPart, "drop[status=99]:a.test": errStatusIs, "drop[status=5]:a.test": errStatusIs, "drop[status=404-400]:a.test": errStatusIs,
 		"drop[status=404;in=upload]:a.test;text:x": errStatusUp, "drop[status=404;part=url]:a.test;text:x": errStatusUp, "append[in=upload;status=200]:a.test;body:x": errStatusUp,
 		`drop[method="G T"]:a.test`: errMethod, "!append:a.test;body:x": errNotDo, "header:!a.test;delete:X": errNotDo, "slow[delay=1s]:": errNoSite,
@@ -98,7 +102,7 @@ func TestEdits(t *testing.T) {
 		}
 	}
 	for _, line := range []string{`header:a.test;set:"Host: b.test"`, "header:a.test;delete:Content-Length", `header:a.test;set:"A b: c"`, "header:a.test;set:\"A: \x01\"", `header:a.test;set:"A: b\nC: d"`, "append[as=text]:a.test;body:x", "slow[part=body;delay=1s]:a.test",
-		"header[regex=true]:a.test;delete:X", "append:a.test;field:a..b;value:x", "fake[speed=1KB]:a.test"} {
+		"header[regex=true]:a.test;delete:X", "header[part=message]:a.test;delete:X", "slow[part=message;delay=1s]:a.test", "append:a.test;field:a..b;value:x", "fake[speed=1KB]:a.test"} {
 		if l, err := Read(line); err == nil {
 			t.Errorf("%q was taken: %+v", line, l)
 		}

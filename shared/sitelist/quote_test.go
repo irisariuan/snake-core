@@ -63,7 +63,7 @@ func TestQuotedLines(t *testing.T) {
 		}
 	}
 	l, err := Read(`drop[app="/Applications/My App;1].app";in=upload]:a.test;text:"a;b"`)
-	if err != nil || !slices.Equal(l.Action.Apps, []string{"/Applications/My App;1].app"}) || l.Action.Rules[0].Pattern != "a;b" || len(l.Action.Rules) != 3 {
+	if err != nil || !slices.Equal(l.Action.Apps, []string{"/Applications/My App;1].app"}) || l.Action.Rules[0].Pattern != "a;b" || len(l.Action.Rules) != 4 {
 		t.Errorf("%+v %v", l, err)
 	}
 }

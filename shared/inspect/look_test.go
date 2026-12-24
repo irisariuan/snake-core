@@ -6,8 +6,8 @@ import "testing"
 func TestLook(t *testing.T) {
 	h := &Hub{}
 	h.SetContent(true)
-	h.publish(Event{ID: 1, Path: "/reset?token=a", RespBody: "x"}, false, h.gen)
-	h.publish(Event{ID: 2, Path: "/ads", RespBody: "y", Matches: []Match{{Rule: "ads"}}}, false, h.gen)
+	h.publish(Event{ID: 1, Path: "/reset?token=a", RespBody: "x"}, false, h.gen, h.gen)
+	h.publish(Event{ID: 2, Path: "/ads", RespBody: "y", Matches: []Match{{Rule: "ads"}}}, false, h.gen, h.gen)
 	if l := h.Look(0); len(l.Events) != 2 || !h.Watching() {
 		t.Fatalf("%+v", l)
 	}
