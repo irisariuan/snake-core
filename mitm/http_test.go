@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -257,6 +258,89 @@ func TestBlockedAnswers(t *testing.T) {
 		if st := hub.Counters(); st.Blocked != 4 {
 			t.Errorf("%s: %+v", proto, st)
 		}
+	}
+}
+
+// What a blocked message held can be seen, and the site still gets nothing.
+func TestBlockedKept(t *testing.T) {
+	const secret = `{"id":7,"note":"classified"}`
+	long := strings.Repeat("0123456789", 20000)
+	var asked atomic.Int64
+	site := http.NewServeMux()
+	site.HandleFunc("/ads", func(w http.ResponseWriter, r *http.Request) { asked.Add(1) })
+	site.HandleFunc("/fine", func(w http.ResponseWriter, r *http.Request) {})
+	site.HandleFunc("/answer", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.RawQuery == "head" {
+			w.Header().Set("X-Ad", "1")
+		}
+		w.Header().Set("Content-Length", strconv.Itoa(len(secret)))
+		io.WriteString(w, secret)
+	})
+	rules := []config.ContentRule{
+		{Direction: "upload", Where: "url", Pattern: "/ads", Action: "block"},
+		{Direction: "upload", Where: "body", Pattern: "classified", Action: "block"},
+		{Direction: "download", Where: "headers", Pattern: "^x-ad:", Regex: true, Action: "block"},
+		{Direction: "download", Where: "body", Pattern: "classified", Action: "block"},
+	}
+	for _, proto := range []string{"h2", "http/1.1"} {
+		t.Run(proto, func(t *testing.T) {
+			hub := &inspect.Hub{}
+			hub.SetContent(true)
+			hub.After(0)
+			c := relayFixture(t, proto, rules, hub, site)
+			ask := func(path string, body io.Reader) (inspect.Event, int) {
+				t.Helper()
+				seq, status := hub.After(0).Seq, 0
+				req, _ := http.NewRequest("POST", "https://site.test"+path, body)
+				req.Header.Set("Content-Type", "application/json")
+				if res, err := c.Do(req); err == nil {
+					status = res.StatusCode
+					io.Copy(io.Discard, res.Body)
+					res.Body.Close()
+				}
+				for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
+					if l := hub.After(seq); len(l.Events) == 1 && l.Events[0].Done {
+						ev, _ := hub.Event(l.Events[0].ID)
+						return ev, status
+					}
+				}
+				t.Fatal("not seen: " + path)
+				return inspect.Event{}, 0
+			}
+			ev, status := ask("/ads", strings.NewReader(secret))
+			if status != 403 || ev.Blocked != "upload" || ev.ReqBody != secret || ev.ReqCut || ev.Sent != 0 || len(ev.ReqHeaders) == 0 {
+				t.Errorf("by address: %d %+v", status, ev)
+			}
+			if ev, _ = ask("/ads", strings.NewReader(long)); len(ev.ReqBody) != 64<<10 || !ev.ReqCut {
+				t.Errorf("long: %d %v", len(ev.ReqBody), ev.ReqCut)
+			}
+			if ev, _ = ask("/fine", strings.NewReader(secret)); ev.Blocked != "upload" || ev.ReqBody != secret || ev.ReqCut {
+				t.Errorf("by body: %+v", ev)
+			}
+			if ev, status = ask("/answer?head", nil); status != 403 || ev.RespBody != secret || ev.RespCut || len(ev.RespHeaders) == 0 {
+				t.Errorf("answer by header: %d %+v", status, ev)
+			}
+			if ev, _ = ask("/answer", nil); ev.Blocked != "download" || ev.RespBody != secret || ev.RespCut {
+				t.Errorf("answer by body: %+v", ev)
+			}
+			// An upload that stops midway does not hold the app for long.
+			r, w := io.Pipe()
+			defer w.Close()
+			go io.WriteString(w, secret)
+			began := time.Now()
+			go func() { time.Sleep(4 * time.Second); w.Close() }() // net/http's own server waits for its end (HTTP/1.1)
+			ev, _ = ask("/ads", r)
+			if ev.ReqBody != secret || !ev.ReqCut || time.Since(began) > 6*time.Second {
+				t.Errorf("stalled: %v %+v", time.Since(began), ev)
+			}
+			if _, status = ask("/answer?head", nil); status != 403 {
+				t.Errorf("afterwards: %d", status)
+			}
+		})
+	}
+	if asked.Load() != 0 {
+		t.Error("the site got a blocked request")
 	}
 }
 

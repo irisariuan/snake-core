@@ -65,10 +65,11 @@ func (h relayed) RoundTrip(req *http.Request) (*http.Response, error) {
 	}
 	x := h.Exchange()
 	if x.Request(req, h.Host) {
-		x.Finish(nil)
 		if req.Body != nil {
+			take(req)
 			_ = req.Body.Close()
 		}
+		x.Finish(nil)
 		return h.blocked(req), nil
 	}
 	resp, err := h.up.RoundTrip(req)
@@ -84,10 +85,45 @@ func (h relayed) RoundTrip(req *http.Request) (*http.Response, error) {
 		resp.Body = &untilEnd{resp.Body, h.raw}
 	}
 	if x.Response(resp, h.Host) {
+		if t, ok := resp.Body.(taker); ok {
+			late := time.AfterFunc(takeFor, func() { _ = resp.Body.Close() })
+			t.Take()
+			late.Stop()
+		}
 		_ = resp.Body.Close()
 		return h.blocked(req), nil
 	}
 	return resp, nil
+}
+
+// taker is the body of a blocked message whose start the viewer is to show.
+type taker interface{ Take() }
+
+// takeFor is how long that start may take to come: the app waits for its
+// answer meanwhile.
+const takeFor = 2 * time.Second
+
+// readUntil is the key of a request's http.ResponseController.
+type readUntil struct{}
+
+// take reads the start of a blocked upload. The server's body cannot be closed
+// while it is read, so only a deadline ends that.
+func take(req *http.Request) {
+	t, ok := req.Body.(taker)
+	if !ok {
+		return
+	}
+	c, ok := req.Context().Value(readUntil{}).(*http.ResponseController)
+	if !ok || c.SetReadDeadline(time.Now().Add(takeFor)) != nil {
+		return
+	}
+	t.Take()
+	_ = c.SetReadDeadline(time.Time{})
+}
+
+// forward hands a request to the reverse proxy.
+func forward(rp http.Handler, w http.ResponseWriter, r *http.Request) {
+	rp.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), readUntil{}, http.NewResponseController(w))))
 }
 
 // untilEnd is the body of an answer that ends when its connection does. If
@@ -208,7 +244,7 @@ func (h *HTTP) Relay() (sent int64, left bool) {
 					stop()
 				}
 			}()
-			rp.ServeHTTP(w, r)
+			forward(rp, w, r)
 		})
 		raw.Then(stop)
 		began(stop)
@@ -233,7 +269,7 @@ func (h *HTTP) Relay() (sent int64, left bool) {
 	srv.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		handlers.Add(1)
 		defer handlers.Done()
-		rp.ServeHTTP(w, r)
+		forward(rp, w, r)
 	})
 	stop := func() {
 		stopped.Store(true)
