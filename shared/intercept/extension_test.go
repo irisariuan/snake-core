@@ -261,6 +261,9 @@ func TestExtensionGuards(t *testing.T) {
 			_, _ = io.WriteString(w, "bad")
 		}, "extension[onfail=block]:example.com;run:guard")
 		c.Timeout = time.Minute // with -race it takes long
+		// With more handshakes at once a slow computer takes longer to begin
+		// one than the proxy waits, and then it is not intercepted.
+		c.Transport.(*http.Transport).MaxConnsPerHost = 60
 		get := func(path string) (int, string) {
 			req, _ := http.NewRequest("GET", "https://example.com"+path, nil)
 			return statusOf(t, c, req)
