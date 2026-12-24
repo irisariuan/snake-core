@@ -32,10 +32,20 @@ import (
 // The second says which limits hold.
 const Arg = "extension-worker"
 
-const small = "small"
+const (
+	small = "small"
+	// sweeps is the argument of a process that ends what workers left behind.
+	sweeps = "sweep"
+)
 
 // Main is the worker. It returns the exit code.
 func Main(args []string) int {
+	if len(args) > 0 && args[0] == sweeps {
+		if err := sweep(); err != nil {
+			return 1
+		}
+		return 0
+	}
 	limits := extension.Computer
 	if len(args) > 0 && args[0] == small {
 		limits = extension.Phone
@@ -53,7 +63,8 @@ func Main(args []string) int {
 
 // New makes an engine that starts the program at path (os.Executable) as its
 // worker, with extension.Phone as the limits if phone is set (routers), else
-// extension.Computer. What the worker says on its standard error goes to log.
+// extension.Computer. What the worker says on its standard error goes to log. A
+// worker keeps the time zone that the program had when it started.
 func New(path string, phone bool, log io.Writer) *extension.Process {
 	limits, args := extension.Computer, []string{Arg}
 	if phone {
@@ -63,9 +74,15 @@ func New(path string, phone bool, log io.Writer) *extension.Process {
 }
 
 func start(path string, args []string, log io.Writer) (w extension.Worker, err error) {
+	over := watch(path)
+	defer func() {
+		if err != nil {
+			over()
+		}
+	}()
 	// The first way is the strictest; a system may lack what it needs.
 	for i, prepare := range ways() {
-		if w, err = startAs(prepare, path, args, log); err == nil || !lacks(err) {
+		if w, err = startAs(prepare, path, args, log, over); err == nil || !lacks(err) {
 			break
 		}
 		if i == 0 && log != nil {
@@ -75,7 +92,7 @@ func start(path string, args []string, log io.Writer) (w extension.Worker, err e
 	return w, err
 }
 
-func startAs(prepare func(*exec.Cmd) (started, error), path string, args []string, log io.Writer) (w extension.Worker, err error) {
+func startAs(prepare func(*exec.Cmd) (started, error), path string, args []string, log io.Writer, over func()) (w extension.Worker, err error) {
 	cmd := exec.Command(path, args...)
 	cmd.Env = []string{} // it says things about the system and the user
 	if zone, ok := os.LookupEnv("TZ"); ok {
@@ -108,11 +125,16 @@ func startAs(prepare func(*exec.Cmd) (started, error), path string, args []strin
 		return w, err
 	}
 	var once sync.Once
+	begun := false
 	kill := func() {
 		once.Do(func() {
 			cmd.Process.Kill()
 			in.Close()
 			go func() {
+				cmd.Process.Wait() // cmd.Wait takes longer if its output is still open
+				if begun {
+					over()
+				}
 				cmd.Wait()
 				free()
 			}()
@@ -124,6 +146,7 @@ func startAs(prepare func(*exec.Cmd) (started, error), path string, args []strin
 			return w, err
 		}
 	}
+	begun = true
 	return extension.Worker{In: in, Out: out, Kill: kill}, nil
 }
 

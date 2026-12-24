@@ -158,7 +158,7 @@ func handler(d api) http.Handler {
 	mux := http.NewServeMux()
 	followRoutes(mux, d)
 	extensionRoutes(mux, d)
-	mux.HandleFunc("GET /v1/status", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, d.Status()) })
+	mux.HandleFunc("GET /v1/status", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, statusFor(r, d)) })
 	// The configuration, with its "revision" where others may change it
 	// too. A PUT with ?revision= is refused with 409 when that is no
 	// longer the current one, or cannot be told; its answer has the
@@ -227,14 +227,14 @@ func handler(d api) http.Handler {
 		writeJSON(w, struct {
 			Status
 			Revision string `json:"revision,omitempty"`
-		}{d.Status(), made})
+		}{statusFor(r, d), made})
 	})
 	mux.HandleFunc("POST /v1/home/check", func(w http.ResponseWriter, r *http.Request) {
 		if a, ok := d.(interface{ askAgain() }); ok {
 			a.askAgain()
 		}
 		d.CheckHome(r.Context())
-		writeJSON(w, d.Status())
+		writeJSON(w, statusFor(r, d))
 	})
 	// The policies the router of this network lets the device copy
 	// (GET), and those of them by name turned into policies of this
@@ -438,11 +438,11 @@ func handler(d api) http.Handler {
 			return
 		}
 		d.Pause(time.Duration(q.Minutes) * time.Minute)
-		writeJSON(w, d.Status())
+		writeJSON(w, statusFor(r, d))
 	})
 	mux.HandleFunc("POST /v1/resume", func(w http.ResponseWriter, r *http.Request) {
 		d.Resume()
-		writeJSON(w, d.Status())
+		writeJSON(w, statusFor(r, d))
 	})
 	// Restarts one tunnel. Answers at once with the status (the tunnel
 	// "restarting"); the new session comes up in the background, and
@@ -467,7 +467,7 @@ func handler(d api) http.Handler {
 			}
 		case <-time.After(300 * time.Millisecond):
 		}
-		writeJSON(w, d.Status())
+		writeJSON(w, statusFor(r, d))
 	})
 	// Checks one tunnel now: whether anything answers through it, how
 	// fast, and where its connections come out. Answers its health.

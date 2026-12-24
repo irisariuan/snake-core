@@ -43,7 +43,9 @@ type Switch struct {
 	path string // configuration file
 	open func() (platform.System, error)
 	log  *Log
-	logf func(string, ...any) // log.Logf
+	// extMu is held while extensions are looked at without a daemon.
+	extMu sync.Mutex
+	logf  func(string, ...any) // log.Logf
 
 	mu      sync.Mutex
 	d       *Daemon
@@ -258,12 +260,16 @@ func (s *Switch) closeLocked() {
 func (s *Switch) stoppedStatus() Status {
 	mode := config.ModeIsolated
 	var offered map[string][]string
+	var ext []ExtensionStatus
 	if cfg, err := config.Load(s.path); err == nil {
 		mode = cfg.Mode
 		offered = readDirectStore(s.path + passesFile).offeredBy(cfg)
+		x := readExtensions(s.path, s.logf)
+		x.all = cfg.Extensions
+		ext = x.status()
 	}
 	return Status{Version: Version, Features: features, Build: Build(), Mode: mode, Stopped: true, Tunnels: []TunnelStatus{},
-		OpenVPN: ovpn.Available, Snakey: true, Home: HomeStatus{State: HomeOff, Policies: []router.Policy{}}, RouterPolicies: offered}
+		OpenVPN: ovpn.Available, Snakey: true, Home: HomeStatus{State: HomeOff, Policies: []router.Policy{}}, RouterPolicies: offered, Extensions: ext}
 }
 
 func (s *Switch) status() any {
@@ -321,6 +327,15 @@ func (s *Switch) Handler() http.Handler {
 			mux := http.NewServeMux()
 			computerRoutes(mux, control.ComputersPath(s.path), nil)
 			mux.ServeHTTP(w, r)
+		case r.URL.Path == "/v1/extensions", strings.HasPrefix(r.URL.Path, "/v1/extensions/"):
+			o, err := NewOffline(s.path, s.log)
+			if err != nil {
+				fail(w, http.StatusInternalServerError, err.Error())
+				return
+			}
+			s.extMu.Lock() // o is new for each call: one at a time changes the file
+			defer s.extMu.Unlock()
+			o.Handler().ServeHTTP(w, r)
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/status":
 			writeJSON(w, s.status())
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/config":

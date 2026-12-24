@@ -4,6 +4,7 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"errors"
@@ -459,6 +460,7 @@ func (d *Daemon) saveConfig(cfg *config.Config) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	defer d.ext.follow(d.Config) // before an apply that may wait; after the unlock
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	for id, inv := range d.invites {
@@ -521,9 +523,7 @@ func (d *Daemon) swapConfig(cfg *config.Config) []string {
 	// the traffic whenever the device is not at home.
 	ids := used(cfg)
 	d.setMITM(cfg)
-	if d.ext != nil {
-		d.ext.set(cfg)
-	}
+	d.ext.follow(func() *config.Config { return cmp.Or(d.Config(), cfg) }) // none yet at the start
 	d.mu.Lock()
 	dec := d.decideLocked(cfg) // first: when it panics the old one goes on
 	old := d.tunnels
@@ -855,9 +855,10 @@ type TunnelStatus struct {
 // quiet=1 of /v1/mitm/live, "policy_mitm" config.Policy.MITM,
 // "mitm_move" POST /v1/mitm/move, "mitm_ech" config.MITM.ECHAsSent,
 // "open_ech" config.MITM.OpenECH, "fake" the fake: lines and
-// POST /v1/mitm/fake, "extensions" config.Config.Extensions and the calls
-// under /v1/extensions.
-var features = []string{"country", "selection", "dns_protocol", "own_dns", "sniff_sni", "drop_mode", "webrtc", "mitm", "all_private", "missing", "follow_router", "follow_own", "path", "problems", "mitm_rules", "mitm_activity", "policy_mitm", "mitm_move", "mitm_ech", "open_ech", "fake", "extensions"}
+// POST /v1/mitm/fake, "mitm_edit" the lines of sitelist/edit.go,
+// "extensions" config.Config.Extensions and the calls under
+// /v1/extensions.
+var features = []string{"country", "selection", "dns_protocol", "own_dns", "sniff_sni", "drop_mode", "webrtc", "mitm", "all_private", "missing", "follow_router", "follow_own", "path", "problems", "mitm_rules", "mitm_activity", "policy_mitm", "mitm_move", "mitm_ech", "open_ech", "fake", "mitm_edit", "extensions"}
 
 // Status is the daemon's state.
 type Status struct {

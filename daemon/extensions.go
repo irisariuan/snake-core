@@ -76,15 +76,25 @@ type extensions struct {
 	// changed is called, without mu, when other code runs than before.
 	changed func()
 
+	// file, if not nil, is held to change the file, which others change too.
+	file *sync.Mutex
+
+	order   sync.Mutex // so that the newest settings come last (follow)
 	mu      sync.Mutex
 	all     []config.Extension
 	allowed map[string]allowedCode // by match.ExtensionKey
 	bad     error                  // the file cannot be read: nothing runs
 }
 
-func newExtensions(path string, logf func(string, ...any)) *extensions {
-	x := &extensions{path: filepath.Join(filepath.Dir(path), allowedFile), logf: logf, allowed: map[string]allowedCode{}}
+// readExtensions reads which may run, without anything to run them.
+func readExtensions(path string, logf func(string, ...any)) *extensions {
+	x := &extensions{path: filepath.Join(filepath.Dir(path), allowedFile), logf: logf}
 	x.bad = x.load()
+	return x
+}
+
+func newExtensions(path string, logf func(string, ...any)) *extensions {
+	x := readExtensions(path, logf)
 	if x.bad != nil {
 		logf("extensions: which ones may run cannot be read, so none does: %v", x.bad)
 	}
@@ -124,6 +134,7 @@ type writerFunc func([]byte)
 func (f writerFunc) Write(b []byte) (int, error) { f(b); return len(b), nil }
 
 func (x *extensions) load() error {
+	x.allowed = map[string]allowedCode{}
 	b, err := os.ReadFile(x.path)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
@@ -141,10 +152,10 @@ func (x *extensions) load() error {
 	return nil
 }
 
-// save writes what is allowed, of the extensions there are. x.mu is held.
+// save writes what is allowed. x.mu is held.
 func (x *extensions) save(allowed map[string]allowedCode) error {
 	all := []allowedCode{}
-	for _, e := range x.all {
+	for _, e := range x.all { // in their order
 		if a, ok := allowed[match.ExtensionKey(e.Name)]; ok {
 			all = append(all, a)
 		}
@@ -171,6 +182,16 @@ func (x *extensions) save(allowed map[string]allowedCode) error {
 func (x *extensions) mayRun(e config.Extension) bool {
 	a, ok := x.allowed[match.ExtensionKey(e.Name)]
 	return ok && a.Code == e.Code
+}
+
+// follow is set with the newest settings, also when several change at once.
+func (x *extensions) follow(newest func() *config.Config) {
+	if x == nil { // a Daemon that was not started (tests)
+		return
+	}
+	x.order.Lock()
+	defer x.order.Unlock()
+	x.set(newest())
 }
 
 // set has the extensions of cfg run, those that may.
@@ -216,20 +237,28 @@ var (
 // no more. On this device only.
 func (x *extensions) allow(name string, code *string) error {
 	err := func() error {
+		if x.file != nil {
+			x.file.Lock()
+			defer x.file.Unlock()
+		}
 		x.mu.Lock()
 		defer x.mu.Unlock()
+		if x.file != nil {
+			x.bad = x.load()
+		}
 		if x.bad != nil {
 			// Nothing in it can be used, and the person decides anew.
 			x.logf("extensions: starting a new list of those that may run")
 		}
 		key := match.ExtensionKey(name)
 		next := map[string]allowedCode{}
-		for k, a := range x.allowed {
-			next[k] = a
-		}
 		found := false
 		for _, e := range x.all {
-			if match.ExtensionKey(e.Name) != key {
+			k := match.ExtensionKey(e.Name)
+			if a, ok := x.allowed[k]; ok {
+				next[k] = a // of one that is gone nothing stays
+			}
+			if k != key {
 				continue
 			}
 			found = true
@@ -258,7 +287,11 @@ func (x *extensions) allow(name string, code *string) error {
 }
 
 func (x *extensions) statusOf(e config.Extension) (ExtensionStatus, string) {
-	s, st := ExtensionStatus{Name: e.Name, Allowed: x.mayRun(e)}, x.host.State(e.Name)
+	s := ExtensionStatus{Name: e.Name, Allowed: x.mayRun(e)}
+	if x.host == nil { // only read
+		return s, ""
+	}
+	st := x.host.State(e.Name)
 	if !st.Paused.IsZero() {
 		s.Paused = &st.Paused
 	}
@@ -293,15 +326,24 @@ func (x *extensions) views() []ExtensionView {
 	return out
 }
 
+// statusFor is the status for who asks: a computer that manages this one does
+// not learn which extensions the person here allowed.
+func statusFor(r *http.Request, d api) Status {
+	s := d.Status()
+	if fromController(r) {
+		s.Extensions = nil
+	}
+	return s
+}
+
 func (d *Daemon) withExtensions(f func(*extensions)) { f(d.ext) }
 
 // withExtensions reads them for each call: a helper that ran since may have
 // changed the file. A process starts only when one is asked something.
 func (o *Offline) withExtensions(f func(*extensions)) {
-	o.extMu.Lock()
-	defer o.extMu.Unlock()
 	x := newExtensions(o.path, func(string, ...any) {}) // the app asks often
 	defer x.close()
+	x.file = &o.extMu
 	x.set(o.Config())
 	f(x)
 }

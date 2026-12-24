@@ -22,7 +22,6 @@ require (
 	github.com/quic-go/quic-go v0.67.0 // indirect
 	github.com/remyoudompheng/bigfft v0.0.0-20230129092748-24d4a6f8daec // indirect
 	github.com/yosida95/uritemplate/v3 v3.0.2 // indirect
-	golang.org/x/crypto v0.62.0 // indirect
 	golang.org/x/text v0.45.0 // indirect
 	modernc.org/libc v1.83.0 // indirect
 	modernc.org/libquickjs v0.16.0 // indirect
@@ -32,6 +31,7 @@ require (
 
 require (
 	github.com/irisariuan/snakey-protocol v0.8.0
+	golang.org/x/crypto v0.62.0
 	golang.org/x/sys v0.51.0
 	modernc.org/quickjs v0.28.0
 )

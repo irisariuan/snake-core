@@ -280,9 +280,9 @@ A command that names a site also opens it. `drop:`, `record:` and `fake:`
 without `;text:` are for every request. A `drop:` rule comes before a `fake:`
 one, and of several `fake:` rules the first that fits counts.
 
-🔜 New commands:
+More commands:
 
-<!-- check: mitm soon -->
+<!-- check: mitm -->
 
 | Example | What it does |
 |---|---|
@@ -304,10 +304,10 @@ one, and of several `fake:` rules the first that fits counts.
 | `part=` | `drop`, `record`, `replace`, `remove`, `fake`, 🔜 `append` | `url`, `headers`, `body`, 🔜 `message` | where to look. `message` is for WebSockets, not for `fake`; `append` takes only `body` and `message` |
 | `regex=` | `drop`, `record`, `replace`, `remove`, `fake` | `true`, `false` | the text is a regular expression. `$1` in `to:` is its first group |
 | `app=` | all | an app rule without `app:` | only for this app |
-| `method=` | `fake`, 🔜 all others | `GET`, `POST`, … | only requests of this kind |
-| 🔜 `status=` | all but `fake` | `404`, `4xx`, `400-499` | only when the site answers this |
-| `delay=` | `fake`, 🔜 `slow` | `500ms`, `2s` | how long to wait, one minute at most |
-| 🔜 `speed=` | `slow` | `50KB`, `2Mbit` | how much a second |
+| `method=` | `fake`, all others | `GET`, `POST`, … | only requests of this kind |
+| `status=` | all but `fake` | `404`, `4xx`, `400-499` | only when the site answers this |
+| `delay=` | `fake`, `slow` | `500ms`, `2s` | how long to wait, one minute at most |
+| `speed=` | `slow` | `50KB`, `2Mbit` | how much a second |
 | `status=` | `fake` | `200` to `599` | the status that Snake answers |
 | `type=` | `fake` | `text/html` | the kind of the body |
 | `header=` | `fake` | `"X-Test: 1"` | a header of the answer |
@@ -324,9 +324,9 @@ Without `in=` and `part=`:
 |---|---|---|
 | `drop`, `record` with a text | both | everywhere |
 | `replace`, `remove` | download | the body |
-| 🔜 `append` | download | the body |
-| 🔜 `header` | upload | the headers |
-| 🔜 `slow` | both | the body; it waits before the request |
+| `append` | download | the body |
+| `header` | upload | the headers |
+| `slow` | both | the body; it waits before the request |
 
 <!-- check: mitm -->
 
@@ -342,11 +342,11 @@ Without `in=` and `part=`:
 |---|---|---|
 | `text:` | `drop`, `record`, `replace`, `remove`, `fake` | the text to look for |
 | `to:` | `replace` | what to put in its place |
-| 🔜 `field:` | `replace`, `remove`, `append` | a place in JSON: `user.name`, `items[0].price`, `items.*.price` |
-| 🔜 `value:` | `append` with `field:` | what to add there |
-| `body:` | `fake`, 🔜 `append` | the whole answer, or the text to add |
-| 🔜 `set:`, `add:` | `header` | the header with its value |
-| 🔜 `delete:` | `header` | only the header's name |
+| `field:` | `replace`, `remove`, `append` | a place in JSON: `user.name`, `items[0].price`, `items.*.price` |
+| `value:` | `append` with `field:` | what to add there |
+| `body:` | `fake`, `append` | the whole answer, or the text to add |
+| `set:`, `add:` | `header` | the header with its value |
+| `delete:` | `header` | only the header's name |
 
 ### Values and quotation marks
 
@@ -412,9 +412,9 @@ that have a rule it does not know.
 | `route` | the command `route:` | the option `app[route=false]`: this line only gives the tag |
 | `app` | `app[…]:` in front of a policy rule | `[app=…]` as an option of a MITM rule |
 | `type=` | `drop`: how it blocks | `fake`: the kind of the body |
-| `status=` | 🔜 most commands: what the site answered | `fake`: what Snake answers |
-| header | the option `header=`, 🔜 the command `header:` | `part=headers`, a place to look |
-| Taking away | `remove:` a text or field, 🔜 `delete:` a header | `drop:` blocks, and changes nothing |
+| `status=` | most commands: what the site answered | `fake`: what Snake answers |
+| header | the option `header=`, the command `header:` | `part=headers`, a place to look |
+| Taking away | `remove:` a text or field, `delete:` a header | `drop:` blocks, and changes nothing |
 | Separators | policy options: `;` or `,` | MITM options: `;` only |
 | Regular expressions | a site: `/…/`, capital letters make no difference | a MITM text: `regex=true`, capital letters count |
 | Quotation marks | MITM values need them for spaces and colons | policy rules have none |

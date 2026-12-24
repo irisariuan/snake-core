@@ -25,7 +25,7 @@ type Offline struct {
 	mu   sync.Mutex
 	asn  asnLists // what a running helper downloaded (asn.go)
 	log  *Log
-	// extMu is held while the extensions are used (extensions.go).
+	// extMu is held to change which extensions may run (extensions.go).
 	extMu sync.Mutex
 }
 
@@ -79,7 +79,9 @@ func (o *Offline) Status() Status {
 	if f, err := readFollowStore(o.path); err == nil {
 		s.Follows = f.views(cfg, nil)
 	}
-	o.withExtensions(func(x *extensions) { s.Extensions = x.status() })
+	x := readExtensions(o.path, o.log.Logf)
+	x.all = cfg.Extensions
+	s.Extensions = x.status()
 	s.Unsupported = o.unsupported(cfg)
 	return s
 }

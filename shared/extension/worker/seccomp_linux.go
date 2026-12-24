@@ -1,9 +1,9 @@
 package worker
 
 import (
-	"errors"
 	"fmt"
 	"runtime"
+	"sync"
 	"unsafe"
 
 	"golang.org/x/sys/unix"
@@ -21,9 +21,17 @@ var refused = append([]uint32{
 	unix.SYS_IO_URING_SETUP, unix.SYS_IO_URING_ENTER, unix.SYS_IO_URING_REGISTER,
 }, refusedHere...)
 
-// filter has the kernel refuse them, for every thread. A kernel without
-// seccomp (a router's) goes without: the user id, the root and the limits hold
-// there too.
+// canFilter reports whether the kernel has seccomp's filters for all threads
+// (seccomp(2): it then reads the filter, which is not there). Without them, as
+// on routers, a worker that a script took over can start processes and share
+// memory, both within its limits, and make segments of System V shared memory
+// if the kernel has those. What it starts is ended with it (watch).
+var canFilter = sync.OnceValue(func() bool {
+	_, _, err := unix.Syscall(unix.SYS_SECCOMP, unix.SECCOMP_SET_MODE_FILTER, unix.SECCOMP_FILTER_FLAG_TSYNC, 0)
+	return err == unix.EFAULT
+})
+
+// filter has the kernel refuse them, for every thread.
 func filter() error {
 	const (
 		load   = unix.BPF_LD | unix.BPF_W | unix.BPF_ABS
@@ -80,8 +88,6 @@ func filter() error {
 	thread, _, err := unix.Syscall(unix.SYS_SECCOMP, unix.SECCOMP_SET_MODE_FILTER, unix.SECCOMP_FILTER_FLAG_TSYNC, uintptr(unsafe.Pointer(&prog)))
 	runtime.KeepAlive(p)
 	switch {
-	case errors.Is(err, unix.ENOSYS) || errors.Is(err, unix.EINVAL):
-		return nil
 	case err != 0:
 		return fmt.Errorf("seccomp: %w", err)
 	case thread != 0:

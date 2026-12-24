@@ -208,7 +208,7 @@ type Trial struct {
 
 // Check runs the code once, without its functions, for the editor.
 func (h *Host) Check(code string) Trial {
-	r := h.engine.ask(job{Code: code, Once: true})
+	r := h.once(code, question{})
 	t := Trial{Info: Info{Functions: []string{}}, Log: r.Log}
 	if r.Err != nil {
 		t.Err = clean(r.Err)
@@ -229,6 +229,15 @@ func (h *Host) Check(code string) Trial {
 
 func (h *Host) try(code string, q question) reply {
 	if err := tooLarge(q); err != nil {
+		return reply{Err: err}
+	}
+	return h.once(code, q)
+}
+
+// once asks code that is not in use. What is too long for any script does not
+// go to the engine, which others use too.
+func (h *Host) once(code string, q question) reply {
+	if err := tooLong(code); err != nil {
 		return reply{Err: err}
 	}
 	return h.engine.ask(job{Code: code, Once: true, question: q})
