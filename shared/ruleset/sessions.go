@@ -58,7 +58,7 @@ type Sessions struct {
 	// named counts the sessions with a session.share, by address and the
 	// device whose they are.
 	named map[netip.Addr]map[string]int
-	// open are the connections of the last SetOpen (openKey).
+	// open are the connections of the last SetOpen (Open.key).
 	open map[string][]*Conn
 	// ended are the policies that lost a session since the last Sweep.
 	ended map[int]bool
@@ -387,6 +387,12 @@ func (s *Sessions) trim(by string) {
 	if s.count[by] < MaxSessions {
 		return
 	}
+	for i, e := range all {
+		// used is only noted when a connection ends.
+		if !e.x.drop && !e.x.onLookup && s.inUse(e.k, e.x) {
+			all[i].x.used = now
+		}
+	}
 	slices.SortFunc(all, func(a, b entry) int {
 		if a.x.permanent != b.x.permanent {
 			if b.x.permanent {
@@ -499,14 +505,22 @@ func (s *Sessions) List() []Session {
 		}
 	}
 	slices.SortFunc(out, func(a, b Session) int {
-		return cmp.Or(a.At.Compare(b.At), a.Addr.Compare(b.Addr), strings.Compare(a.Device, b.Device), strings.Compare(a.Name, b.Name))
+		return cmp.Or(a.At.Compare(b.At), a.Addr.Compare(b.Addr), strings.Compare(a.Device, b.Device), strings.Compare(a.Name, b.Name),
+			cmp.Compare(a.Policy, b.Policy), cmp.Compare(btoi(a.Shared), btoi(b.Shared)))
 	})
 	return out
 }
 
+func btoi(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}
+
 // Sweep takes out the sessions that ended and returns the policies that lost
-// one since the last Sweep, for whatever reason. Without it one goes when its address is used again, or when its device
-// has MaxSessions.
+// one since the last Sweep, for whatever reason. Without it one goes when its address is used
+// again, or when its device has MaxSessions.
 func (s *Sessions) Sweep() []int {
 	s.mu.Lock()
 	defer s.mu.Unlock()

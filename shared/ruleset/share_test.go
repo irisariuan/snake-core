@@ -112,17 +112,45 @@ func TestSetOpen(t *testing.T) {
 func BenchmarkSetOpen(b *testing.B) {
 	s := NewSessions()
 	s.Member = func(share, device string) bool { return share == "kids" }
-	d := Compile("", []string{"route[share=kids]:example"}, nil, nil, nil)
+	d := Compile("", []string{"route[share=kids]:x.example"}, nil, nil, nil)
 	cdn := netip.MustParseAddr("192.0.2.1")
 	var open []Open
 	for i := range 250 {
 		device := netip.AddrFrom4([4]byte{10, 0, 0, byte(i)}).String()
 		for j := range 5 {
-			d.Looked(s, 1, device, []string{string(rune('a'+j)) + ".example"}, []netip.Addr{cdn})
-			open = append(open, Open{Device: device, Addr: cdn}, Open{Device: device, Addr: cdn, Names: []string{"a.example"}})
+			d.Looked(s, 1, device, []string{string(rune('a'+j)) + ".x.example"}, []netip.Addr{cdn})
+			open = append(open, Open{Device: device, Addr: cdn}, Open{Device: device, Addr: cdn, Names: []string{"a.x.example"}})
 		}
 	}
+	if len(s.List()) == 0 {
+		b.Fatal("no sessions")
+	}
+	s.SetOpen(open)
 	for b.Loop() {
 		s.SetOpen(open)
+	}
+}
+
+// A device with too many sessions keeps the one that a connection uses, however
+// long that has been open.
+func TestTrimKeepsUsed(t *testing.T) {
+	s := NewSessions()
+	now := time.Now()
+	s.Now = func() time.Time { return now }
+	d := Compile("", []string{"route[ttl=1h]:x.example"}, nil, nil, nil)
+	first := netip.MustParseAddr("192.0.2.1")
+	d.Looked(s, 1, "tv", []string{"a.x.example"}, []netip.Addr{first})
+	open := []Open{{"tv", []string{"a.x.example"}, first}}
+	s.SetOpen(open)
+	for i := range MaxSessions + 5 {
+		now = now.Add(time.Millisecond)
+		d.Looked(s, 1, "tv", []string{"b.x.example"}, []netip.Addr{netip.AddrFrom4([4]byte{198, 18, byte(i >> 8), byte(i)})})
+	}
+	s.SetOpen(open)
+	if _, n := s.Size("tv"); n > MaxSessions || n < MaxSessions/2 {
+		t.Fatalf("%d sessions", n)
+	}
+	if !slices.ContainsFunc(s.List(), func(x Session) bool { return x.Addr == first }) {
+		t.Error("the session in use is gone")
 	}
 }
