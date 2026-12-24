@@ -197,7 +197,7 @@ func findFolders(cfg *config.Config, all map[string]found, states map[string]*fo
 		func(key string, x config.Folder) bool { return all[key].holds(cfg, x.Name) },
 		func(key string, x config.Folder) bool {
 			theirs := all[key].ids()
-			return x.Name == states[key].Folder && ((!x.Off || len(theirs) == 0) && reflect.ValueOf(x.Settings).IsZero() ||
+			return x.Name == states[key].Folder && (len(theirs) == 0 || !x.Off && reflect.ValueOf(x.Settings).IsZero() ||
 				slices.ContainsFunc(cfg.Policies, func(p config.Policy) bool { return p.Folder == x.Name && theirs[p.ID] }))
 		},
 	} {
