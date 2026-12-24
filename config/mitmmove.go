@@ -2,7 +2,6 @@ package config
 
 import (
 	"encoding/json"
-	"net/netip"
 	"regexp"
 	"slices"
 	"strings"
@@ -33,9 +32,6 @@ type MovedMITM struct {
 	// Waiting are those of Policies whose lines are not used until the
 	// person says so (Policy.MITMHeld).
 	Waiting []string `json:"waiting,omitempty"`
-	// Left are lines that no list takes any more: addresses, which never
-	// were the name of a site.
-	Left []string `json:"left,omitempty"`
 }
 
 // MoveMITM returns the settings with the lines of the list for all
@@ -56,19 +52,14 @@ func (c *Config) MoveMITM(name string) (*Config, MovedMITM, error) {
 	}
 	var list []string
 	for _, d := range slices.Concat(out.MITM.Domains, out.MITM.SiteRules) {
-		_, err := sitelist.Read(d)
-		n := strings.TrimPrefix(d, "!")
-		if err == nil {
+		if _, err := sitelist.Read(d); err == nil {
 			list = append(list, d)
 			continue
 		}
-		if _, err := netip.ParseAddr(n); err == nil {
-			moved.Left = append(moved.Left, d)
-			continue
-		}
-		// A name that rules take in no other way, such as one of one word,
-		// with what is below it.
-		if n == d && !strings.Contains(n, ".") {
+		// A name that rules take in no other way, such as one of one word or
+		// an address that a program gives as one, with what is below it.
+		n := strings.TrimPrefix(d, "!")
+		if _, err := sitelist.Read("=" + n); err == nil && n == d && !strings.Contains(n, ".") {
 			list = append(list, "="+n, "**."+n)
 		} else {
 			list = append(list, d[:len(d)-len(n)]+`re:(^|\.)`+regexp.QuoteMeta(n)+"$")
@@ -79,11 +70,21 @@ func (c *Config) MoveMITM(name string) (*Config, MovedMITM, error) {
 		return out, moved, nil
 	}
 	add := func(p *Policy, lines []string) {
-		// In front: the list for all connections did its work first.
-		n := len(p.MITM)
-		lines = slices.DeleteFunc(slices.Clone(lines), func(l string) bool { return slices.Contains(p.MITM, l) })
-		p.MITM = append(lines, p.MITM...)
-		if len(p.MITM) > n {
+		// In front: the list for all connections did its work first. What a
+		// line does may come twice, with others between, as it did.
+		did := func(l string) bool { r, err := sitelist.Read(l); return err == nil && r.Action != nil }
+		before, now := split(p.MITM, did), split(lines, did)
+		plain := slices.DeleteFunc(now[0], func(l string) bool { return slices.Contains(before[0], l) })
+		actions := now[1]
+		if len(before[1]) >= len(actions) && slices.Equal(before[1][:len(actions)], actions) {
+			actions = nil // moved before
+		}
+		if len(plain)+len(actions) > 0 {
+			// The order of the lines given stays, for the person who reads it.
+			lines = slices.DeleteFunc(slices.Clone(lines), func(l string) bool {
+				return did(l) && actions == nil || !did(l) && !slices.Contains(plain, l)
+			})
+			p.MITM = append(lines, p.MITM...)
 			moved.Policies = append(moved.Policies, p.Name)
 			if p.MITMHeld {
 				moved.Waiting = append(moved.Waiting, p.Name)
@@ -113,6 +114,18 @@ func (c *Config) MoveMITM(name string) (*Config, MovedMITM, error) {
 		moved.Added = name
 	}
 	return out, moved, out.Validate()
+}
+
+// split parts lines by a question about each: no, yes.
+func split(lines []string, is func(string) bool) (out [2][]string) {
+	for _, l := range lines {
+		i := 0
+		if is(l) {
+			i = 1
+		}
+		out[i] = append(out[i], l)
+	}
+	return out
 }
 
 // alwaysOn reports whether a policy is on whatever profile runs.
