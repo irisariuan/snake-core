@@ -1091,3 +1091,25 @@ func TestFollowRouter(t *testing.T) {
 		t.Fatalf("removed: %v, %+v", names(c), view())
 	}
 }
+
+// What interception does with a followed policy's connections is the
+// person's, and stays when the policy is made their own.
+func TestFollowedPolicyKeepsItsMITM(t *testing.T) {
+	c, m := fitted(t, followConfig(), map[string]*followed{testRouter: {Policies: routerPolicies()}})
+	for i := range c.Policies {
+		if c.Policies[i].Name == "Anime" {
+			c.Policies[i].MITM, c.Policies[i].MITMHeld = []string{"!anime.example"}, true
+		}
+	}
+	c, m = fitted(t, c, m)
+	if p := policyNamed(t, c, "Anime"); p.From == nil || len(p.MITM) != 1 || !p.MITMHeld {
+		t.Fatalf("%+v", p)
+	}
+	if err := makeOwn(c, m, policyNamed(t, c, "Anime").ID, false); err != nil {
+		t.Fatal(err)
+	}
+	c, _ = fitted(t, c, m)
+	if p := policyNamed(t, c, "Anime"); p.From != nil || len(p.MITM) != 1 || !p.MITMHeld {
+		t.Fatalf("%+v", p)
+	}
+}

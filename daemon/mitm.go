@@ -192,35 +192,31 @@ func setsMITM(was, now *config.Config) bool {
 	}
 	// A policy that is gone takes its list along.
 	return slices.ContainsFunc(now.Policies, func(p config.Policy) bool {
-		var lines []string
-		if w := policyBefore(was, p); w != nil {
-			lines = w.MITM
-		}
-		return !slices.Equal(lines, p.MITM)
+		w := policyBefore(was, p)
+		return !slices.Equal(w.MITM, p.MITM) || w.MITMHeld != p.MITMHeld
 	})
 }
 
-// policyBefore is what a policy was in the settings before; nil: it is new.
-// An id is used again once its policy is gone, and an app may give a policy
-// its first uid or not know of them.
-func policyBefore(was *config.Config, p config.Policy) *config.Policy {
-	i := slices.IndexFunc(was.Policies, func(w config.Policy) bool {
-		return w.ID == p.ID && (w.UID == p.UID || w.UID == "" || p.UID == "")
-	})
-	if i < 0 {
-		return nil
+// policyBefore is what a policy was in the settings before; empty: it is new.
+// An id is used again once its policy is gone. An app may give a policy its
+// first uid, or not know of them: then the name says whether it is the same.
+func policyBefore(was *config.Config, p config.Policy) config.Policy {
+	for _, w := range was.Policies {
+		if w.ID == p.ID && (w.UID == p.UID || (w.UID == "" || p.UID == "") && w.Name == p.Name) {
+			return w
+		}
 	}
-	return &was.Policies[i]
+	return config.Policy{}
 }
 
 // keepMITM puts back what settings sent as body lack because the app does not
 // know it: the newer form of the list of the sites (config.MITM.SiteRules),
-// the policies' own lists and which of them wait (Held). One that empties a
-// list sends it empty, or no settings of interception at all; far: a computer
-// that manages this one never does.
+// and the policies' own lists. One that empties a list sends it empty, or for
+// the first no settings of interception at all; far: a computer that manages
+// this one never does.
 func keepMITM(body []byte, was, now *config.Config, far bool) {
 	lists := slices.ContainsFunc(was.Policies, func(p config.Policy) bool { return len(p.MITM) > 0 })
-	if len(was.MITM.SiteRules)+len(was.MITM.Held) == 0 && !lists {
+	if len(was.MITM.SiteRules) == 0 && !lists {
 		return
 	}
 	var sent struct {
@@ -230,27 +226,17 @@ func keepMITM(body []byte, was, now *config.Config, far bool) {
 	if json.Unmarshal(body, &sent) != nil {
 		return
 	}
-	if sent.MITM != nil || far {
-		if _, there := sent.MITM["site_rules"]; !there && len(now.MITM.Domains) == 0 {
-			now.MITM.SiteRules = was.MITM.SiteRules
-		}
-		if _, there := sent.MITM["held"]; !there {
-			now.MITM.Held = was.MITM.Held
-		}
+	if _, there := sent.MITM["site_rules"]; !there && len(now.MITM.Domains) == 0 && (sent.MITM != nil || far) {
+		now.MITM.SiteRules = was.MITM.SiteRules
 	}
 	if len(sent.Policies) != len(now.Policies) {
 		return
 	}
 	for i := range now.Policies {
 		p := &now.Policies[i]
-		if _, there := sent.Policies[i]["mitm"]; there {
-			continue
-		}
-		if w := policyBefore(was, *p); w != nil && len(w.MITM) > 0 {
-			p.MITM = w.MITM
-			if p.UID == "" {
-				p.UID = w.UID // Held names it
-			}
+		if _, there := sent.Policies[i]["mitm"]; !there {
+			w := policyBefore(was, *p)
+			p.MITM, p.MITMHeld = w.MITM, w.MITMHeld
 		}
 	}
 }

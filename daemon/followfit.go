@@ -499,9 +499,11 @@ func (f *followed) putPolicies(cfg *config.Config, saved config.Router, x found,
 		p := f.policy(cfg, saved, rp)
 		id, had := x.policies[rp.ID]
 		if had {
-			// The switch and the place in the list are the person's.
+			// The switch, the place in the list and what interception does
+			// are the person's.
 			now := cfg.Policies[at[id]]
 			p.ID, p.Enabled, p.Folder, p.UID = id, now.Enabled && !x.off[id], f.Folder, now.UID
+			p.MITM, p.MITMHeld = now.MITM, now.MITMHeld
 		} else {
 			p.ID, p.Folder = next.policy, f.Folder
 			next.policy++

@@ -33,10 +33,6 @@ type MITM struct {
 	// it did not accept the certificate, instead of letting them through
 	// untouched.
 	BlockRefused bool `json:"block_refused,omitempty"`
-	// Held are policies (by uid) whose own lines (Policy.MITM) are not used
-	// on this device: they came from another one while interception was on,
-	// and the person has not said yet that they count here too.
-	Held []string `json:"held,omitempty"`
 	// Rules look at and change what the intercepted sites are sent and
 	// answer.
 	Rules []ContentRule `json:"rules,omitempty"`
@@ -107,7 +103,7 @@ func siteLines(lines []string) (out []string, err error) {
 func (c *Config) Intercepts() map[int][]string {
 	out := map[int][]string{}
 	for _, p := range c.Policies {
-		if len(p.MITM) > 0 && (p.UID == "" || !slices.Contains(c.MITM.Held, p.UID)) {
+		if len(p.MITM) > 0 && !p.MITMHeld {
 			out[p.ID] = p.MITM
 		}
 	}

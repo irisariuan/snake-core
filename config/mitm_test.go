@@ -71,15 +71,14 @@ func TestMITMSiteRules(t *testing.T) {
 func TestPolicyMITM(t *testing.T) {
 	c := Default()
 	c.Policies = []Policy{{ID: 1, UID: "u1", Name: "A", Action: ActionDirect, MITM: []string{" Example.com ", "", "drop:a.test/ads"}},
-		{ID: 2, UID: "u2", Name: "B", Action: ActionDirect}, {ID: 3, UID: "u3", Name: "C", Action: ActionDirect, MITM: []string{"*"}}}
-	c.MITM.Held = []string{"u3", "u2", "gone", ""}
-	if err := c.Validate(); err != nil || !slices.Equal(c.Policies[0].MITM, []string{"Example.com", "drop:a.test/ads"}) || !slices.Equal(c.MITM.Held, []string{"u3"}) {
+		{ID: 2, UID: "u2", Name: "B", Action: ActionDirect, MITMHeld: true}, {ID: 3, UID: "u3", Name: "C", Action: ActionDirect, MITM: []string{"*"}, MITMHeld: true}}
+	if err := c.Validate(); err != nil || !slices.Equal(c.Policies[0].MITM, []string{"Example.com", "drop:a.test/ads"}) || c.Policies[1].MITMHeld || !c.Policies[2].MITMHeld {
 		t.Fatalf("%v %+v", err, c)
 	}
 	if got := c.Intercepts(); len(got) != 1 || len(got[1]) != 2 {
 		t.Fatalf("%v", got)
 	}
-	c.MITM.Held = nil
+	c.Policies[2].MITMHeld = false
 	if len(c.Intercepts()) != 2 {
 		t.Error("a policy is still held")
 	}
