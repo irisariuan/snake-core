@@ -2,7 +2,6 @@ package sitelist
 
 import (
 	"errors"
-	"regexp/syntax"
 	"strings"
 	"unicode"
 )
@@ -17,8 +16,8 @@ import (
 // between "" or ''. Inside and outside of them a backslash takes away the
 // meaning of the character behind it, and \n, \r and \t are a new line, a
 // return and a tab. Any other letter or digit behind a backslash is refused. In a
-// regular expression the backslashes are the expression's own, \" and \:
-// included. Whatever could be read in two ways is refused.
+// regular expression the backslashes are the expression's own; only \" in "" is
+// a quotation mark. Whatever could be read in two ways is refused.
 
 var (
 	errNeedQuotes = errors.New(`put a value with a space, a colon or a quotation mark in "", as in replace:example.com;text:old;to:"new text"`)
@@ -93,6 +92,7 @@ func Unquote(raw string, pattern bool) (string, error) {
 // unquote is Unquote. With expand it is what a regular expression puts in:
 // \s is a space there, and \$ a $ that means no group.
 func unquote(raw string, pattern, expand bool) (string, error) {
+	mark := byte(0)
 	switch {
 	case raw == "":
 		return "", nil
@@ -106,7 +106,7 @@ func unquote(raw string, pattern, expand bool) (string, error) {
 		if n != len(raw)-1 {
 			return "", errQuoteRest
 		}
-		raw = raw[1:n]
+		mark, raw = raw[0], raw[1:n]
 	default:
 		escaped := false
 		for _, c := range raw {
@@ -119,10 +119,21 @@ func unquote(raw string, pattern, expand bool) (string, error) {
 	if n := len(raw) - len(strings.TrimRight(raw, `\`)); n%2 == 1 {
 		return "", errLast
 	}
-	if pattern || !strings.Contains(raw, `\`) {
+	if !strings.Contains(raw, `\`) {
 		return raw, nil
 	}
 	var b strings.Builder
+	if pattern { // only the mark's own backslash is not the expression's
+		for i := 0; i < len(raw); i++ {
+			if raw[i] == '\\' {
+				if i++; raw[i] != mark {
+					b.WriteByte('\\')
+				}
+			}
+			b.WriteByte(raw[i])
+		}
+		return b.String(), nil
+	}
 	for i := 0; i < len(raw); i++ {
 		c := raw[i]
 		if c != '\\' {
@@ -165,25 +176,24 @@ func quotePattern(v string) string {
 	if got, err := Unquote(v, true); err == nil && got == v && v[0] != '#' {
 		return v
 	}
-	if strings.Contains(v, `\Q`) { // no backslash can be added behind it
-		if re, err := syntax.Parse(v, syntax.Perl); err == nil {
-			v = re.String()
-		}
+	if n := len(v) - len(strings.TrimRight(v, `\`)); n%2 == 1 {
+		v += `\E` // only behind \Q can it end so
 	}
-	var b strings.Builder
-	b.WriteByte('"')
+	mark := byte('"')
+	if strings.Contains(v, `"`) && !strings.Contains(v, "'") {
+		mark = '\''
+	}
+	b := []byte{mark}
 	for i := 0; i < len(v); i++ {
-		switch {
-		case v[i] == '\\' && i+1 < len(v):
-			b.WriteByte(v[i])
+		if v[i] == '\\' && i+1 < len(v) {
+			b = append(b, v[i])
 			i++
-		case v[i] == '"':
-			b.WriteByte('\\')
+		} else if v[i] == mark {
+			b = append(b, '\\')
 		}
-		b.WriteByte(v[i])
+		b = append(b, v[i])
 	}
-	b.WriteByte('"')
-	return b.String()
+	return string(append(b, mark))
 }
 
 // Upgrade writes a line from before values had quotation marks the way it is

@@ -111,6 +111,12 @@ func TestLoadQuotesSavedValues(t *testing.T) {
 	if c, err = Load(path); err != nil || c.MITM.SiteRules[0] != `drop:a.test;text:"ads" # why` {
 		t.Fatalf("%+v %v", c, err)
 	}
+	if err := c.OldSiteLines(); err != nil {
+		t.Error(err)
+	}
+	if c.QuotedSites = false; c.OldSiteLines() == nil {
+		t.Error("a line that can be read in two ways was taken")
+	}
 	// What someone writes now is refused instead.
 	c.MITM.SiteRules = []string{"drop:a.test;text:a b"}
 	if err := c.Validate(); err == nil {

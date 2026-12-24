@@ -1314,7 +1314,7 @@ func (c *Config) Validate() error {
 			return fmt.Errorf("%s: %w", where, err)
 		}
 	}
-	c.QuotedSites = c.hasSiteLines()
+	c.QuotedSites = len(c.siteLines()) > 0
 	return c.validateProfiles()
 }
 

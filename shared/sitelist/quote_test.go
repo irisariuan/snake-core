@@ -27,7 +27,7 @@ func TestValues(t *testing.T) {
 			t.Errorf("%s: %v", raw, err)
 		}
 	}
-	for raw, want := range map[string]string{`"a \d\" (?:b)"`: `a \d\" (?:b)`, `a\d+\:`: `a\d+\:`} {
+	for raw, want := range map[string]string{`"a \d\" (?:b)"`: `a \d" (?:b)`, `'a "\d\' \"'`: `a "\d' \"`, `"a\\\\\"b"`: `a\\\\"b`, `a\d+\:`: `a\d+\:`} {
 		if got, err := Unquote(raw, true); err != nil || got != want {
 			t.Errorf("%s: %q %v", raw, got, err)
 		}
@@ -94,7 +94,7 @@ func TestUpgrade(t *testing.T) {
 		`remove:a.test;text:"ads":true`:                              `remove:a.test;text:"\"ads\":true"`,
 		`drop:a.test;text:C\dir`:                                     `drop:a.test;text:"C\\dir"`,
 		"drop[in=upload;app=name:curl]:a.test;text:x y":              `drop[in=upload;app="name:curl"]:a.test;text:"x y"`,
-		`replace[regex=true]:a.test;text:"a"\s(?:\d);to:$1\n \\n\sx`: `replace[regex=true]:a.test;text:"\"a\"\s(?:\d)";to:"$1\n \\n x"`,
+		`replace[regex=true]:a.test;text:"a"\s(?:\d);to:$1\n \\n\sx`: `replace[regex=true]:a.test;text:'"a"\s(?:\d)';to:"$1\n \\n x"`,
 		"drop:a.test;text:x;in:upload":                               `drop:a.test;text:"x;in:upload"`,
 	} {
 		if want == "" {
@@ -118,6 +118,15 @@ func TestUpgradeQuotedPattern(t *testing.T) {
 	re, err := content.Regexp(l.Action.Rules[0].Pattern, true)
 	if err != nil || !re.MatchString(`xa"b (c1`) || re.MatchString(`a\"b (c1`) {
 		t.Errorf("%s %v", l.Action.Rules[0].Pattern, err)
+	}
+}
+
+func TestUpgradeKeepsPatterns(t *testing.T) {
+	for _, v := range []string{strings.Repeat(`"id":\d+,`, 113), `\pL \Qa`, `C:\\Quelle\\\pL+`, `\Q;\`, `a "b\"c`, `'a' \d`} {
+		l, err := Read(Upgrade("drop[regex=true]:a.test;text:" + v))
+		if err != nil || strings.TrimSuffix(l.Action.Rules[0].Pattern, `\E`) != v {
+			t.Errorf("%.40s: %+v %v", v, l, err)
+		}
 	}
 }
 

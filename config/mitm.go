@@ -112,19 +112,37 @@ func (c *Config) upgradeSiteLines() {
 	if c.QuotedSites {
 		return
 	}
-	for i, l := range c.MITM.SiteRules {
-		c.MITM.SiteRules[i] = sitelist.Upgrade(l)
-	}
-	for _, p := range c.Policies {
-		for i, l := range p.MITM {
-			p.MITM[i] = sitelist.Upgrade(l)
-		}
+	for _, l := range c.siteLines() {
+		*l = sitelist.Upgrade(*l)
 	}
 }
 
-// hasSiteLines: there are lines that can have values.
-func (c *Config) hasSiteLines() bool {
-	return len(c.MITM.SiteRules) > 0 || slices.ContainsFunc(c.Policies, func(p Policy) bool { return len(p.MITM) > 0 })
+// siteLines are all lines that can have values.
+func (c *Config) siteLines() (out []*string) {
+	for i := range c.MITM.SiteRules {
+		out = append(out, &c.MITM.SiteRules[i])
+	}
+	for _, p := range c.Policies {
+		for i := range p.MITM {
+			out = append(out, &p.MITM[i])
+		}
+	}
+	return out
+}
+
+// OldSiteLines is an error when settings from a file, such as a backup, may
+// have a line from before its values had quotation marks. It means something
+// else now, and nobody but the person can tell which is meant.
+func (c *Config) OldSiteLines() error {
+	if c.QuotedSites {
+		return nil
+	}
+	for _, l := range c.siteLines() {
+		if now := sitelist.Upgrade(*l); now != *l {
+			return fmt.Errorf("the settings do not say \"quoted_sites\": true, and %s can be read in two ways: write %s if the file is from an older version, then add \"quoted_sites\": true", *l, now)
+		}
+	}
+	return nil
 }
 
 // Intercepts are the lists of the policies that have one in use here, by the
