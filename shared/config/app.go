@@ -151,13 +151,10 @@ func parseAppRule(raw string) (AppRule, error) {
 		r.Kind, r.Val, r.Name = AppDevice, p.Value, p
 		r.Glob = p.Kind != match.Exact
 		return r, nil
-	case strings.HasPrefix(lo, "group:"):
-		if r.Children {
-			return r, fmt.Errorf("app rule %q: a device starts no programs; leave out children:", raw)
-		}
-		if r.Kind, r.Val = AppGroup, strings.TrimSpace(s[6:]); r.Val == "" {
-			return r, fmt.Errorf("app rule %q: write the group's name after group:", raw)
-		}
+	case strings.HasPrefix(lo, "group:") && !r.Children && strings.TrimSpace(s[6:]) != "":
+		// Without a name, or for programs that it started, it stays the name
+		// of a program, as in settings from before there were groups.
+		r.Kind, r.Val = AppGroup, strings.TrimSpace(s[6:])
 		return r, nil
 	case strings.HasPrefix(lo, "folder:"), strings.HasPrefix(lo, "exact:"):
 		i := strings.IndexByte(s, ':')

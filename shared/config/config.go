@@ -1115,6 +1115,14 @@ func (c *Config) validate() error {
 		c.Policies[i].Tunnels, lost = keep(c.Policies[i].Tunnels)
 		lostTunnel[c.Policies[i].ID] = lost
 	}
+	if c.Network != nil {
+		// A router's program takes a removed tunnel out itself.
+		for _, p := range c.Policies {
+			if gone := lostTunnel[p.ID]; len(gone) > 0 {
+				return fmt.Errorf("policy %q: unknown tunnel %q", p.Name, gone[0])
+			}
+		}
+	}
 	// A removed tunnel leaves the routers that ended at it: removing the
 	// tunnel is the person's word that it is gone.
 	for i := range c.Routers {
@@ -1267,9 +1275,9 @@ func (c *Config) validate() error {
 		if err := checkRules(p.Domains, p.CIDRs, tags); err != nil {
 			return fmt.Errorf("%s: %w", where, err)
 		}
-		if err := c.Network.checkGroups(p); err != nil {
-			return fmt.Errorf("%s: %w", where, err)
-		}
+	}
+	if err := c.checkDevices(); err != nil {
+		return err
 	}
 	c.QuotedSites = len(c.siteLines()) > 0
 	return c.validateProfiles()

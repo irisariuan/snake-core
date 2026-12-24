@@ -45,9 +45,19 @@ func TestNetwork(t *testing.T) {
 	}
 
 	for want, change := range map[string]func(*Config){
-		"no such group":       func(c *Config) { c.Policies[0].Apps[0] = "group:kids" },
-		"app rule \"group:x":  func(c *Config) { c.Policies[0].ExcludeApps[0] = "group:x" },
-		"app rule \"group:y":  func(c *Config) { c.Policies[0].Domains = []string{"app:(group:y):example.com"} },
+		"no such group":      func(c *Config) { c.Policies[0].Apps[0] = "group:kids" },
+		"app rule \"group:x": func(c *Config) { c.Policies[0].ExcludeApps[0] = "group:x" },
+		"app rule \"group:y": func(c *Config) { c.Policies[0].Domains = []string{"app:(group:y):example.com"} },
+		"app rule \"group:z": func(c *Config) {
+			c.RuleLists = []RuleList{{Name: "l", Domains: []string{"app:(group:z):example.com"}}}
+		},
+		"app rule \"group:v":  func(c *Config) { c.Policies[0].MITM = []string{`drop[app="group:v"]:example.com`} },
+		"app rule \"group:w":  func(c *Config) { c.MITM.SiteRules = []string{`drop[app="group:w"]:example.com`} },
+		"only device:":        func(c *Config) { c.Policies[0].Apps[0] = "name:curl" },
+		"\"tv\" is no hard":   func(c *Config) { c.Policies[0].Apps[0] = "device:TV" },
+		"\"02:00:00\" is no":  func(c *Config) { c.Policies[0].ExcludeApps[0] = "device:02:00:00" },
+		"one device's":        func(c *Config) { c.Policies[0].Apps[0] = "device:~02" },
+		"unknown tunnel":      func(c *Config) { c.Policies[0].Tunnels[0] = "wgc2" },
 		"exists twice":        func(c *Config) { c.Network.Groups = append(c.Network.Groups, c.Network.Groups[0]) },
 		"no hardware address": func(c *Config) { c.Network.Devices[0].ID = "TV" },
 		"\"wgx1\" is not":     func(c *Config) { c.Network.Tunnels[0] = "wgx1" },
@@ -84,7 +94,8 @@ func TestNetworkElsewhere(t *testing.T) {
 	// What was no error before is none now: such a rule matches nothing.
 	c = Default()
 	c.Tunnels = []Tunnel{{ID: "t", Type: TypeWireGuard}}
-	c.Policies = []Policy{{ID: 1, Name: "p", Tunnels: []string{"t"}, Apps: []string{"group:Kids"}}}
+	c.Policies = []Policy{{ID: 1, Name: "p", Tunnels: []string{"t"}, Apps: []string{"group:Kids", "group:", "children:group:Kids"},
+		ExcludeApps: []string{"children:group:x"}, Domains: []string{"app:(children:group:x):example.com"}, Platform: json.RawMessage("null")}}
 	if err := c.Validate(); err != nil {
 		t.Error(err)
 	}
@@ -98,9 +109,9 @@ func TestGroupRule(t *testing.T) {
 	if !r.Match(App{Device: "tv", Groups: []string{"TVs", "Kids"}}) || r.Match(App{Device: "Kids", Path: "/bin/group:Kids"}) {
 		t.Error("a group rule is for the devices of the group")
 	}
-	for _, bad := range []string{"group:", "children:group:Kids"} {
-		if _, err := ParseApp(bad); err == nil {
-			t.Errorf("%q was taken", bad)
+	for _, old := range []string{"group:", "children:group:Kids"} {
+		if r, err := ParseApp(old); err != nil || r.Kind != AppName {
+			t.Errorf("%q is no longer the name of a program: %v", old, err)
 		}
 	}
 }

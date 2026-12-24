@@ -8,6 +8,8 @@ import (
 	"net/netip"
 	"slices"
 	"strings"
+
+	"github.com/irisariuan/snake-core/shared/sitelist"
 )
 
 // Network is what the settings of a router have and those of a phone or
@@ -65,7 +67,8 @@ func (c *Config) ValidateNetwork() error {
 
 // refuseNetwork is an error for settings that only a router can use.
 func (c *Config) refuseNetwork() error {
-	if c.Network != nil || slices.ContainsFunc(c.Policies, func(p Policy) bool { return p.Platform != nil }) {
+	router := func(p Policy) bool { return len(p.Platform) > 0 && string(p.Platform) != "null" }
+	if c.Network != nil || slices.ContainsFunc(c.Policies, router) {
 		return ErrNetwork
 	}
 	return nil
@@ -109,25 +112,73 @@ func checkDevice(id string) error {
 	return fmt.Errorf("%q is no hardware address, address or range", id)
 }
 
-// checkGroups checks that the groups which a policy's app rules name are
-// there. Elsewhere than on a router (n is nil) such a rule matches nothing.
-func (n *Network) checkGroups(p Policy) error {
+// checkDevices checks the app rules of a router's settings: each names a device
+// or a group that is there. Any other would match nothing, and what the policy
+// is for would go out without it.
+func (c *Config) checkDevices() error {
+	n := c.Network
 	if n == nil {
 		return nil
 	}
-	var rules []AppRule
-	for _, a := range slices.Concat(p.Apps, p.ExcludeApps) {
-		if r, err := ParseApp(a); err == nil {
-			rules = append(rules, r)
+	check := func(where string, rules []AppRule, err error) error {
+		for _, r := range rules {
+			if err != nil {
+				break
+			}
+			switch {
+			case r.Kind == AppGroup:
+				if !slices.ContainsFunc(n.Groups, func(g DeviceGroup) bool { return g.Name == r.Val }) {
+					err = fmt.Errorf("app rule %q: there is no such group of devices", r.Raw)
+				}
+			case r.Kind != AppDevice:
+				err = fmt.Errorf("app rule %q: on a router, only device: and group: match", r.Raw)
+			case r.Glob:
+				err = fmt.Errorf("app rule %q: on a router, write one device's address", r.Raw)
+			default:
+				err = checkDevice(r.Val)
+			}
+		}
+		if err != nil {
+			return fmt.Errorf("%s: %w", where, err)
+		}
+		return nil
+	}
+	inSites := func(lines []string) (rules []AppRule, err error) {
+		_, scoped, err := SplitAppSites(lines)
+		for _, s := range scoped {
+			if s.Tag == "" { // else it is one of the policy's
+				rules = append(rules, s.App)
+			}
+		}
+		return rules, err
+	}
+	for _, l := range c.RuleLists {
+		rules, err := inSites(l.Domains)
+		if err := check(fmt.Sprintf("rule list %q", l.Name), rules, err); err != nil {
+			return err
 		}
 	}
-	_, scoped, _ := SplitAppSites(p.Domains)
-	for _, s := range scoped {
-		rules = append(rules, s.App)
+	for _, p := range c.Policies {
+		rules, err := ContentRule{Apps: slices.Concat(p.Apps, p.ExcludeApps)}.AppRules()
+		sites, serr := inSites(p.Domains)
+		if err := check(fmt.Sprintf("policy %q", p.Name), append(rules, sites...), errors.Join(err, serr)); err != nil {
+			return err
+		}
 	}
-	for _, r := range rules {
-		if r.Kind == AppGroup && !slices.ContainsFunc(n.Groups, func(g DeviceGroup) bool { return g.Name == r.Val }) {
-			return fmt.Errorf("app rule %q: there is no such group of devices", r.Raw)
+	for _, r := range c.MITM.Rules {
+		rules, err := r.AppRules()
+		if err := check("HTTPS interception", rules, err); err != nil {
+			return err
+		}
+	}
+	for _, line := range c.siteLines() {
+		l, err := sitelist.Read(*line)
+		if err != nil || l.Action == nil {
+			continue // checked before
+		}
+		rules, err := ContentRule{Apps: l.Action.Apps}.AppRules()
+		if err := check("HTTPS interception", rules, err); err != nil {
+			return err
 		}
 	}
 	return nil

@@ -70,7 +70,7 @@ func TestAppText(t *testing.T) {
 		"app:name:curl": true, "app:(old) tool": true, "app:(name:curl):example.com": false,
 		"app[tag=a]:/Applications/Safari.app": true, `app[tag=a]:C:\x.exe`: true, "app[tag=a]:name:Safari": true,
 		"app[tag=a]:example.com": false, "app[tag=a]:192.0.2.1": false, "app[tag=a]:cidr:192.0.2.0/24": false,
-		"app[route=false;tag=a]:Safari": true,
+		"app[route=false;tag=a]:Safari": true, "app[tag=a]:group:Kids": true,
 	} {
 		if AppText(in) != want {
 			t.Errorf("%s: want app line %v", in, want)
