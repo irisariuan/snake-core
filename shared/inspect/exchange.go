@@ -141,19 +141,25 @@ func (x *Exchange) hit(r *content.Rule) {
 }
 
 func (x *Exchange) publish() {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	x.publishLocked()
+}
+
+// publishLocked is publish with x.mu held, also while the hub takes the event:
+// the ends of the upload and of the answer may come at once, and the hub has
+// to get them in their order.
+func (x *Exchange) publishLocked() {
 	h := x.o.Hub
 	if h == nil {
 		return
 	}
-	x.mu.Lock()
 	ev, again := x.ev, x.told
 	if !again && len(ev.Matches) == 0 && !h.KeepAll && !h.Watching() {
-		x.mu.Unlock()
 		return // nobody asked for it
 	}
 	x.told = true
 	ev.Matches = append([]Match(nil), ev.Matches...)
-	x.mu.Unlock()
 	h.publish(ev, again, x.gen)
 }
 
@@ -309,12 +315,15 @@ func (x *Exchange) picture(h http.Header) *content.Plan {
 }
 
 // keepPicture hands a picture to the hub, which may not have the exchange yet:
-// nobody watched when it began.
+// nobody watched when it began. One sent while nobody watches is not kept.
 func (x *Exchange) keepPicture(b []byte, sent bool) {
+	if len(b) == 0 {
+		return
+	}
 	x.mu.Lock()
-	told := x.told
+	first := !x.told && !x.ev.Done // not one that ended unseen
 	x.mu.Unlock()
-	if !told {
+	if first {
 		x.publish()
 	}
 	x.o.Hub.picture(x.ev.ID, x.gen, b, sent)
@@ -332,8 +341,8 @@ func (x *Exchange) Finish(err error) {
 	if err != nil {
 		x.ev.Error = err.Error()
 	}
+	x.publishLocked()
 	x.mu.Unlock()
-	x.publish()
 }
 
 // countBody counts a body's bytes and reports its end.
