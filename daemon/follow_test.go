@@ -404,9 +404,19 @@ func TestFollowedFolderFound(t *testing.T) {
 		}
 	}
 
-	// The name of a folder that is gone is free for the person.
+	// Its folder stays its own, off as it is, while the router has no
+	// policies for this device.
 	m[testRouter].Policies = follow.Policies{}
 	c, m = fitted(t, c, m)
+	c.Folders[0].Off, c.Folders[0].From = true, nil
+	c, m = fitted(t, c, m)
+	m[testRouter].Policies = routerPolicies()
+	if got, _ := fitted(t, c, m); len(runs(got)) != 0 || len(got.Folders) != 1 {
+		t.Errorf("back in a folder that is off: on %v, folders %+v", runs(got), got.Folders)
+	}
+	m[testRouter].Policies = follow.Policies{}
+
+	// The name of a folder that is gone is free for the person.
 	c.Folders = nil
 	c, m = fitted(t, c, m)
 	c.Folders = []config.Folder{{Name: "Flat", Settings: config.Settings{KillSwitch: config.Ptr(true)}}}
