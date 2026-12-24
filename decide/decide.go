@@ -594,6 +594,27 @@ func (e *Engine) Rest(at string) int {
 	return 0
 }
 
+// AnyOpener reports whether HTTPS interception may go by a policy that on is
+// true of, for some connection of the app at a place: one that can take it,
+// or Rest (0: none).
+func (e *Engine) AnyOpener(app config.App, at string, on func(policy int) bool) bool {
+	if on(e.Rest(at)) {
+		return true
+	}
+	prof, _ := e.cfg.ProfileAt(at)
+	for i := range e.pols {
+		p := &e.pols[i]
+		if !p.runs(prof) || !on(p.p.ID) {
+			continue
+		}
+		var buf [4]*ruleset.Rules
+		if dests, _ := p.dests(app, buf[:0]); len(dests) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
 // OtherDNS is the tunnel for lookups no policy takes at a place (see
 // config.PlaceOf), or "" to ask them directly. In connected mode a saved
 // router resolves them by its own rules; alone, the device's own tunnels

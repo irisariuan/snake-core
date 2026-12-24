@@ -37,14 +37,25 @@ func (e *Engine) opener(v decide.Verdict) int {
 // openerOf is opener for a site whose name was found out after the way of its
 // connection was chosen.
 func (e *Engine) openerOf(app config.App, dst netip.AddrPort, name string) int {
-	return e.opener(e.planOr(decide.Flow{App: app, Names: []string{name}, Dst: dst.Addr(), Network: "tcp", Port: dst.Port()}, false).v)
+	return e.opener(e.planOr(decide.Flow{App: app, Names: e.namedBy(app, name), Dst: dst.Addr(), Network: "tcp", Port: dst.Port()}, false).v)
 }
 
 // intercepts reports whether a connection is to be read for interception:
 // one of this device's own programs, not of a device it serves, which has
 // not been given the certificate. A pause pauses this too.
 func (e *Engine) intercepts(app config.App, policy int, dst netip.AddrPort) bool {
-	return dst.Port() == 443 && e.mitm != nil && (e.mitm.On(policy) || e.mitm.Owes() || e.mitm.OpensHidden(app)) && e.reads(app)
+	return dst.Port() == 443 && e.mitm != nil && (e.mitm.On(policy) || e.mitm.Owes() || e.opensHidden(app)) && e.reads(app)
+}
+
+// opensHidden reports whether the app's connections are to be read whatever
+// policy takes them: that was found without the names that the app hides.
+func (e *Engine) opensHidden(app config.App) bool {
+	if !e.mitm.OpensHidden(app) {
+		return false
+	}
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return e.dec.AnyOpener(app, e.at, e.mitm.On)
 }
 
 // reads is the part of intercepts that no site has to be known for.
@@ -128,7 +139,7 @@ func (e *Engine) refusesQUIC(app config.App, policy int, known []string, dst net
 		return in, false
 	}
 	if e.hidesName(app, h, known, dst) {
-		return in, e.mitm.HiddenQUIC(app, policy, h.ServerName)
+		return in, e.opensHidden(app) && e.mitm.HiddenQUIC(app, policy, h.ServerName)
 	}
 	return in, e.mitm.DropsQUIC(context.Background(), app, policy, h.ServerName, e.askFor(app, h.ServerName)) ||
 		e.mitm.Bare(app, h.ServerName) // over TCP it is seen whether it can hide it

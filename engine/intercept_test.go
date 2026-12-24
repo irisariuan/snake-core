@@ -574,7 +574,7 @@ func TestOpensHiddenNames(t *testing.T) {
 		}
 		return ours, nil
 	}
-	quic := func() bool { return m.HiddenQUIC(app, 1, "carrier.example") }
+	quic := func() bool { return r.e.opensHidden(app) && m.HiddenQUIC(app, 1, "carrier.example") }
 	// Not known as one that accepts the certificate, it is left alone.
 	if ours, retry := visit("video.example", list); ours || retry != nil || quic() {
 		t.Fatal("not left alone")
@@ -599,29 +599,46 @@ func TestOpensHiddenNames(t *testing.T) {
 	// The way was chosen for the carrier, which no policy takes. What counts
 	// are the lines of the policy that takes the site.
 	took = 2
-	for name, c := range map[string]struct {
-		video, rest []string
-		ours        bool
-	}{
-		"its policy leaves it out":  {[]string{"!video.example"}, []string{"*"}, false},
-		"its policy opens nothing":  {nil, []string{"*"}, false},
-		"only its policy opens any": {[]string{"video.example"}, nil, true},
-	} {
+	set := func(video, rest config.Policy) {
+		t.Helper()
 		conf := config.Default()
 		conf.Tunnels = []config.Tunnel{{ID: "tokyo", Name: "Tokyo", Enabled: true}}
-		conf.Policies = []config.Policy{
-			{ID: 1, Name: "Video", Enabled: true, Tunnels: []string{"tokyo"}, Domains: []string{"video.example"}, MITM: c.video},
-			{ID: 2, Name: "Rest", Enabled: true, MITM: c.rest},
-		}
+		video.ID, video.Name, video.Tunnels = 1, "Video", []string{"tokyo"}
+		rest.ID, rest.Name, rest.Enabled = 2, "Rest", true
+		conf.Policies = []config.Policy{video, rest}
 		r.e.Set(decide.New(conf, nil), nil)
 		if err := m.Configure(config.MITM{On: true, OpenECH: true}, conf.Intercepts()); err != nil {
 			t.Fatal(err)
 		}
+	}
+	site, alias := []string{"video.example"}, []string{"cdn.example"}
+	for name, c := range map[string]struct {
+		video, rest config.Policy
+		ours        bool
+	}{
+		"its policy leaves it out":   {config.Policy{Domains: site, MITM: []string{"!video.example"}}, config.Policy{MITM: []string{"*"}}, false},
+		"left out, taken by alias":   {config.Policy{Domains: alias, MITM: []string{"!video.example"}}, config.Policy{MITM: []string{"*"}}, false},
+		"its policy opens nothing":   {config.Policy{Domains: site}, config.Policy{MITM: []string{"*"}}, false},
+		"only its policy opens any":  {config.Policy{Domains: site, MITM: site}, config.Policy{}, true},
+		"only it does, by its alias": {config.Policy{Domains: alias, MITM: site}, config.Policy{}, true},
+	} {
+		c.video.Enabled = true
+		set(c.video, c.rest)
+		r.e.names.renewAlias([]string{"video.example", "cdn.example"})
 		if !r.e.intercepts(app, took, dst) {
 			t.Fatalf("%s: not read", name)
 		}
 		if ours, _ := visit("video.example", own); ours != c.ours {
 			t.Errorf("%s: intercepted %v", name, ours)
+		}
+	}
+	// Lists that count for none of the app's connections change nothing.
+	for name, video := range map[string]config.Policy{
+		"off":         {Domains: site, MITM: site},
+		"another app": {Enabled: true, Apps: []string{"/other"}, MITM: site},
+	} {
+		if set(video, config.Policy{}); quic() || r.e.intercepts(app, took, dst) {
+			t.Errorf("%s: touched for nothing", name)
 		}
 	}
 	// Nothing is opened anywhere: apps are left alone.

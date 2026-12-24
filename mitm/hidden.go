@@ -75,8 +75,7 @@ func (m *Proxy) opens(app config.App) bool {
 	return m.accepted[keyOf(app, everySite)]
 }
 
-// OpensHidden reports whether the app's connections are to be read whatever
-// policy takes them: that was found without the names that the app hides.
+// OpensHidden reports whether Snake offers its key to the app.
 func (m *Proxy) OpensHidden(app config.App) bool { return m.opens(app) }
 
 // OwnKeyFor reports whether apps may have been given a key of Snake's for the
