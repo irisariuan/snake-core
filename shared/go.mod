@@ -22,6 +22,6 @@ require (
 	golang.org/x/text v0.45.0 // indirect
 )
 
-require github.com/irisariuan/snakey-protocol v0.7.1-0.20261223201312-482b75d4c1f7
+require github.com/irisariuan/snakey-protocol v0.8.0
 
 replace github.com/quic-go/quic-go => github.com/irisariuan/snakey-protocol/third_party/quic-go v0.0.0-20261223201312-482b75d4c1f7
