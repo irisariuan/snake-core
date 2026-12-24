@@ -70,13 +70,16 @@ func IsAppSite(line string) bool {
 	return ok
 }
 
-// cutApp returns what follows the word app of a site rule for one app.
+// cutApp returns what follows the word app of a site rule for one app. A name
+// with a choice of letters (app[ab]*.example.com) is a plain rule.
 func cutApp(s string) (string, bool) {
 	if len(s) < 4 || !strings.EqualFold(s[:3], "app") {
 		return "", false
 	}
 	if s[3] == '[' {
-		return s[3:], true
+		in, after, _ := strings.Cut(s[4:], "]")
+		name := after != "" && strings.IndexByte("*?.-[", after[0]) >= 0 && !strings.Contains(in, "=")
+		return s[3:], !name
 	}
 	if s[3] == ':' && strings.HasPrefix(strings.TrimLeft(s[4:], " \t"), "(") {
 		return s[3:], true
