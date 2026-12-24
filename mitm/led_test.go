@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/irisariuan/snake-core/config"
+	"github.com/irisariuan/snake-core/shared/inspect"
 )
 
 // A redirect: rule leads old.test to a site that is only example.com.
@@ -208,5 +209,41 @@ func TestLedBytesEnd(t *testing.T) {
 	set(nil)
 	if err := ask(); err == nil || errors.Is(err, os.ErrDeadlineExceeded) {
 		t.Errorf("goes on: %v", err)
+	}
+}
+
+// A request that waited goes on a new connection, which is asked for the
+// name that the site has.
+func TestLedHeld(t *testing.T) {
+	for _, protos := range [][]string{{"h2", "http/1.1"}, {"http/1.1"}} {
+		r, c := rulesRig(t, protos, config.MITM{}, func(w http.ResponseWriter, req *http.Request) { io.WriteString(w, "hello from "+req.Host) })
+		if err := r.Configure(config.MITM{On: true}, map[int][]string{1: {"old.test"}}); err != nil {
+			t.Fatal(err)
+		}
+		r.to = "example.com"
+		r.Hub.SetContent(true)
+		r.Hub.After(0)
+		if err := r.Hub.Hold([]string{"old.test"}); err != nil {
+			t.Fatal(err)
+		}
+		go func() {
+			for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(time.Millisecond) {
+				for _, ev := range r.Hub.After(0).Events {
+					if ev.Held == "waiting" {
+						r.Hub.LetGo(ev.ID, inspect.Answer{})
+						return
+					}
+				}
+			}
+		}()
+		res, err := c.Get("https://old.test/")
+		if err != nil {
+			t.Fatal(protos, err)
+		}
+		b, _ := io.ReadAll(res.Body)
+		res.Body.Close()
+		if string(b) != "hello from example.com" {
+			t.Errorf("%v: %q", protos, b)
+		}
 	}
 }
