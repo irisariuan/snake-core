@@ -1,8 +1,7 @@
 // Package content matches and edits the content of HTTP messages of
 // intercepted connections against content rules: the address, the headers
-// and the bodies, in each direction. The client core (package inspect) and
-// the router (snake, internal/inspect) use it; which rules apply to whom,
-// and what is shown of the traffic, is theirs.
+// and the bodies, in each direction. Which rules apply to whom, and what is
+// shown of the traffic, is up to those who use it.
 //
 // Bodies are matched as a stream. A stage keeps the end of what it has
 // seen (the hold) until more arrives, so a match is found whole however the
@@ -70,6 +69,8 @@ type Rule struct {
 	// Replace is what the action Replace puts in place of a match. With
 	// Regex, $1 or ${name} stand for the pattern's groups.
 	Replace string
+	// Fake is what the action Fake answers.
+	Fake *Answer
 
 	re   *regexp.Regexp
 	hold int
@@ -223,11 +224,11 @@ func pathUnder(pat, path string) bool {
 }
 
 // Pick returns the rules for a request to a site (its path without the
-// query), direction and place, in order.
+// query), direction and place, in order. Those of FakeFor are not among them.
 func Pick(rules []*Rule, site, path, direction, where string) []*Rule {
 	var out []*Rule
 	for _, r := range rules {
-		if r.Direction == direction && r.Where == where && r.CoversPath(site, path) {
+		if r.Direction == direction && r.Where == where && r.Action != Fake && r.CoversPath(site, path) {
 			out = append(out, r)
 		}
 	}

@@ -52,9 +52,6 @@ func TestOptionTable(t *testing.T) {
 		if o.name == "matchReverseDNS" {
 			r.word = "route"
 		}
-		if o.name == "mode" {
-			r = optionRule{word: "redirect", target: "a.example;to:b.example"}
-		}
 		if o.name == "onfail" {
 			r = optionRule{word: "extension", target: "name"}
 		}

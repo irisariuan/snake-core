@@ -80,7 +80,7 @@ func (e *Engine) refusesName(f decide.Flow) func(name string) bool {
 			f.At, f.Sessions = e.at, e.sessions
 			_, no = e.dec.RefusesLookup(f)
 		}
-		f := decide.Flow{App: f.App, Names: []string{name}, KillOnly: f.KillOnly}
+		f := decide.Flow{App: f.App, Names: []string{name}, Lookup: true, KillOnly: f.KillOnly}
 		f.Extensions = e.answers(f, look)
 		look(f)
 		return no

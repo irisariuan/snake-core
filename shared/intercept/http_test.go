@@ -1,4 +1,4 @@
-package mitm
+package intercept
 
 import (
 	"bytes"
@@ -20,8 +20,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/irisariuan/snake-core/config"
-	"github.com/irisariuan/snake-core/inspect"
+	"github.com/irisariuan/snake-core/shared/config"
+	"github.com/irisariuan/snake-core/shared/intercept/inspect"
 	"github.com/irisariuan/snake-core/shared/mitm"
 	"github.com/irisariuan/snake-core/shared/sitelist"
 )
@@ -72,7 +72,7 @@ func relayFixture(t *testing.T, proto string, rules []config.ContentRule, hub *i
 					return
 				}
 				(&mitm.HTTP{App: dev, Site: up, Proto: proto, Host: "site.test", Blocked: blockedText,
-					Exchange: func() mitm.Exchange { return inspect.Begin(set, hub, browser, 7, "site.test", proto) }}).Relay()
+					Exchange: func() mitm.Exchange { return inspect.Begin(set, hub, browser, 7, "site.test", proto, nil) }}).Relay()
 			}()
 		}
 	}()
@@ -660,8 +660,8 @@ func TestRelaySiteActions(t *testing.T) {
 		_, _ = fmt.Fprintf(w, "%s: the old text, secret=%v", r.URL.Path, r.URL.Path == "/hidden")
 	})
 	for _, proto := range []string{"h2", "http/1.1"} {
-		c := relayFixture(t, proto, nil, nil, site, "drop:site.test/ads", "replace:*;text:the old;to:a new", "drop:~site;text:secret=true",
-			"drop:other.test", "drop[in=upload;part=headers]:site.test;text:x-bad: ")
+		c := relayFixture(t, proto, nil, nil, site, "drop:site.test/ads", `replace:*;text:"the old";to:"a new"`, "drop:~site;text:secret=true",
+			"drop:other.test", `drop[in=upload;part=headers]:site.test;text:"x-bad: "`)
 		get := func(path, header string) string {
 			t.Helper()
 			req, _ := http.NewRequest("GET", "https://site.test"+path, nil)

@@ -73,6 +73,12 @@ func (c *ledCache) put(k ledKey, e ledEntry) {
 	c.m[k] = e
 }
 
+// ledFlow is a flow that a redirect: rule leads to to.
+type ledFlow struct {
+	decide.Flow
+	to string
+}
+
 // planLed plans the lookup of to, where a redirect: rule leads f. ok is
 // false when none does any more, or its policy blocks.
 func (e *Engine) planLed(ctx context.Context, f decide.Flow, to string) (route, bool) {
@@ -128,7 +134,7 @@ func (e *Engine) ledAddrs(ctx context.Context, f decide.Flow, v decide.Verdict, 
 	for _, network := range []string{"udp", "tcp"} {
 		cut, was := resp, rec
 		some, _ := parseAnswer(cut)
-		resp, rec = e.answerIn(ctx, time.Now(), f.App, server, network, msg, &f, 2)
+		resp, rec = e.answerIn(ctx, time.Now(), f.App, server, network, msg, &ledFlow{f, v.Redirect}, nil, 2)
 		if len(some.addrs) > 0 && !answered(resp) {
 			resp, rec, whole = cut, was, true // better than none
 			break

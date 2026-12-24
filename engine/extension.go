@@ -23,6 +23,9 @@ const (
 	// asksMax is how many extensions are asked about one connection. The rest
 	// count as failed.
 	asksMax = 16
+	// asksFor is how long extensions are asked about one connection, about
+	// all the sites at its address too. The rest count as failed.
+	asksFor = 250 * time.Millisecond
 )
 
 // AskExtension asks an extension about a connection (extension.Host.Connection).
@@ -33,13 +36,13 @@ type AskExtension func(name string, c extension.Connection) (extension.Verdict, 
 type said struct {
 	mu   sync.Mutex
 	ask  AskExtension
-	gen  uint64 // grows with forget: an answer of before is not kept
-	kept map[string]keptSays
+	kept map[string]*keptSays
 }
 
 type keptSays struct {
 	says  ruleset.Says
 	until time.Time
+	done  chan struct{} // not nil: being asked, closed when says is there
 }
 
 // SetExtensions says who asks the extensions of the policies' rules; nil: they
@@ -55,8 +58,7 @@ func (e *Engine) SetExtensions(ask AskExtension) {
 // whether it may run here.
 func (e *Engine) ForgetExtensions() {
 	e.said.mu.Lock()
-	e.said.gen++
-	e.said.kept = nil
+	e.said.kept = nil // also what is being asked: nobody else gets its answer
 	e.said.mu.Unlock()
 }
 
@@ -71,10 +73,11 @@ func (e *Engine) answers(f decide.Flow, look func(f decide.Flow)) *ruleset.Said 
 		return nil
 	}
 	f.Extensions = &ruleset.Said{}
-	for range asksMax {
+	began := time.Now()
+	for i := range asksMax {
 		look(f)
 		name := f.Extensions.Needs()
-		if name == "" {
+		if name == "" || i > 0 && time.Since(began) > asksFor {
 			break
 		}
 		f.Extensions.Set(name, e.said.about(name, connectionOf(f, place)))
@@ -117,29 +120,36 @@ func (s *said) about(name string, c extension.Connection) ruleset.Says {
 		strconv.FormatBool(c.Lookup), strings.Join(c.Names, "\n"), strings.Join(c.Apps, "\n")}, "\x00")
 	now := time.Now()
 	s.mu.Lock()
-	k, ok := s.kept[key]
-	ask, gen := s.ask, s.gen
-	s.mu.Unlock()
-	if ok && now.Before(k.until) {
-		return k.says
-	}
-	if ask == nil {
+	if s.ask == nil {
+		s.mu.Unlock()
 		return ruleset.Says{Failed: true}
 	}
-	c.At(now)
-	v, err := ask(name, c)
-	says := ruleset.Says{Yes: v.Yes, Block: v.Block, Word: v.Word}
-	if err != nil {
-		says = ruleset.Says{Failed: true}
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.gen != gen {
-		return says
+	k := s.kept[key]
+	if k != nil && (k.done != nil || now.Before(k.until)) {
+		done := k.done
+		s.mu.Unlock()
+		if done != nil {
+			<-done // no longer than the one who asks
+		}
+		return k.says
 	}
 	if s.kept == nil || len(s.kept) >= saidMax {
-		s.kept = map[string]keptSays{}
+		s.kept = map[string]*keptSays{}
 	}
-	s.kept[key] = keptSays{says, time.Now().Add(saidFor)}
-	return says
+	done := make(chan struct{})
+	k = &keptSays{done: done, says: ruleset.Says{Failed: true}}
+	s.kept[key] = k
+	ask := s.ask
+	s.mu.Unlock()
+	defer func() { // whatever happens in ask
+		s.mu.Lock()
+		k.done, k.until = nil, time.Now().Add(saidFor)
+		s.mu.Unlock()
+		close(done)
+	}()
+	c.At(now)
+	if v, err := ask(name, c); err == nil {
+		k.says = ruleset.Says{Yes: v.Yes, Block: v.Block, Word: v.Word}
+	}
+	return k.says
 }

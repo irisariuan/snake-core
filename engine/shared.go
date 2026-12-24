@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/netip"
 	"strings"
+	"time"
 
 	"github.com/irisariuan/snake-core/config"
 	"github.com/irisariuan/snake-core/decide"
@@ -27,8 +28,13 @@ func (e *Engine) namesFor(app config.App, n *names, network string, dst netip.Ad
 	}
 	e.awaitHome(context.Background()) // what the policies do depends on it
 	last := e.ledNames(app, en, addr)
+	began := time.Now()
 	plan := func(chain []string) route {
-		return e.planOr(decide.Flow{App: app, Names: chain, Dst: addr, Network: network, Port: dst.Port()}, false)
+		f := decide.Flow{App: app, Names: chain, Dst: addr, Network: network, Port: dst.Port()}
+		if time.Since(began) > asksFor {
+			return e.planNow(f, false) // as if the extensions failed
+		}
+		return e.planOr(f, false)
 	}
 	r := plan(last)
 	first := guardOf(r)
@@ -72,11 +78,11 @@ func guardOf(r route) guard {
 		return tunnelled // goes by the name: no reason to refuse the others
 	case strings.HasPrefix(r.v.Rule, "leak:"):
 		return guarded // it would go another way, but never like this
-	case r.v.Action == config.ActionBlock || r.v.SendTo != "":
+	case r.v.Action == config.ActionBlock:
 		return refused
 	case r.via == "direct" || r.thenDirect && len(r.tuns) == 0:
 		return unguarded
-	case r.thenDirect || r.hold && !r.v.KillSwitch: // or while it is on its way
+	case r.thenDirect || r.assumed || r.hold && !r.v.KillSwitch: // or while it is on its way
 		return tunnelled
 	}
 	return guarded

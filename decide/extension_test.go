@@ -88,7 +88,7 @@ func TestExtensions(t *testing.T) {
 		{"two tunnels, the second with a kill switch", []config.Policy{tunnel("a", "extension:x"), guarded(site)}, nil, false, 2, config.ActionTunnel, true, 1},
 		{"two tunnels, the first with a kill switch", []config.Policy{guarded("extension:x"), tunnel("b", site)}, nil, false, 1, config.ActionTunnel, true, 1},
 		{"three", []config.Policy{does(config.ActionDirect, "extension:x"), tunnel("a", "extension:x;is:w"), guarded("extension:y"), tunnel("b", site)}, nil, false, 3, config.ActionTunnel, true, 2},
-		{"a block is skipped", []config.Policy{does(config.ActionBlock, "extension:x")}, nil, false, 0, config.ActionDirect, false, 1},
+		{"a block is skipped", []config.Policy{does(config.ActionBlock, "extension:x")}, nil, false, 0, config.ActionDirect, true, 1},
 		{"a later rule still blocks", []config.Policy{tunnel("a", "extension:x"), does(config.ActionBlock, site)}, nil, false, 2, config.ActionBlock, true, 1},
 		{"onfail=block", []config.Policy{tunnel("a", "extension[onfail=block]:x")}, nil, false, 1, config.ActionBlock, false, 1},
 		{"onfail=block, but it said no", []config.Policy{tunnel("a", "extension[onfail=block]:x")}, says{"x": no}, false, 0, config.ActionDirect, false, 1},

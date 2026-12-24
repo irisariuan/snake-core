@@ -9,6 +9,8 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/irisariuan/snake-core/shared/match"
 )
 
 const (
@@ -94,10 +96,11 @@ func (h *Host) Set(all []Source) {
 	defer h.mu.Unlock()
 	next := map[string]*known{}
 	for _, s := range all {
-		if next[s.Name] != nil {
+		key := match.ExtensionKey(s.Name)
+		if next[key] != nil {
 			continue // the settings allow a name once
 		}
-		k := h.have[s.Name]
+		k := h.have[key]
 		if k == nil || k.Code != s.Code {
 			k = &known{}
 		}
@@ -111,10 +114,10 @@ func (h *Host) Set(all []Source) {
 			h.engine.forget(k.id)
 			k.id = 0
 		}
-		next[s.Name] = k
+		next[key] = k
 	}
-	for name, old := range h.have {
-		if next[name] != old && old.id != 0 {
+	for key, old := range h.have {
+		if next[key] != old && old.id != 0 {
 			h.engine.forget(old.id)
 		}
 	}
@@ -128,7 +131,7 @@ func (h *Host) Close() { h.engine.Close() }
 func (h *Host) Log(name string) []Line {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if k := h.have[name]; k != nil {
+	if k := h.have[match.ExtensionKey(name)]; k != nil {
 		return append([]Line{}, k.log...)
 	}
 	return []Line{}
@@ -138,7 +141,7 @@ func (h *Host) Log(name string) []Line {
 func (h *Host) ClearLog(name string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if k := h.have[name]; k != nil {
+	if k := h.have[match.ExtensionKey(name)]; k != nil {
 		k.log = nil
 	}
 }
@@ -148,7 +151,7 @@ func (h *Host) State(name string) State {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	var s State
-	k := h.have[name]
+	k := h.have[match.ExtensionKey(name)]
 	if k == nil {
 		return s
 	}
@@ -259,7 +262,7 @@ func (h *Host) TryMessage(code, function string, m Message) Trial {
 // ask asks an extension of the settings and keeps count of its failures.
 func (h *Host) ask(name string, q question, read func(reply) *Error) error {
 	h.mu.Lock()
-	k := h.have[name]
+	k := h.have[match.ExtensionKey(name)]
 	if err := h.asks(k, q.Function); err != nil {
 		h.mu.Unlock()
 		return err
@@ -279,7 +282,7 @@ func (h *Host) ask(name string, q question, read func(reply) *Error) error {
 	}
 
 	h.mu.Lock()
-	if h.have[name] != k || k.id != id {
+	if h.have[match.ExtensionKey(name)] != k || k.id != id {
 		h.mu.Unlock()
 		return missing().Err // taken away meanwhile
 	}

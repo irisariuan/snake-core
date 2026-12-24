@@ -83,7 +83,8 @@ type Pattern struct {
 	Base string `json:"base,omitempty"`
 	// To is where a redirect: rule leads: a name or an address.
 	To string `json:"to,omitempty"`
-	// Browser: the browser is sent to To, instead of the connection.
+	// Browser: a redirect[mode=browser]: rule, which sent the browser to To.
+	// It blocks now (BrowserGone).
 	Browser bool `json:"browser,omitempty"`
 	// Is is the word an extension: rule waits for ("": for a yes), and
 	// OnFailBlock its onfail=block.

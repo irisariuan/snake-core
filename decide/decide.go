@@ -8,6 +8,7 @@
 package decide
 
 import (
+	"cmp"
 	"net/netip"
 	"slices"
 	"strconv"
@@ -66,6 +67,9 @@ type Flow struct {
 	// Extensions is what extensions said about the flow (see Asks). nil, or
 	// one that is not in it: it failed.
 	Extensions *ruleset.Said
+	// NotYes are the policies that do not take the flow when their extension
+	// fails: their tunnels were tried in vain (Verdict.Assumed).
+	NotYes []int
 }
 
 // rules is the flow as the rules of a policy look at it.
@@ -99,10 +103,11 @@ type Verdict struct {
 	// Unanswered is the extension: rule whose extension failed and could have
 	// changed the way ("": none). The flow goes the more protected way.
 	Unanswered string `json:"unanswered,omitempty"`
-	// Otherwise is where the flow goes if none of the tunnels of this verdict
-	// is up and it would go out directly: an extension failed, and that is
-	// its other answer. nil: there is none.
-	Otherwise *Verdict `json:"-"`
+	// Assumed: the policy has the flow only because its extension failed. It
+	// may not leave its tunnels for a direct connection, as the other answer
+	// may be a stricter way: then decide again, with the policy in
+	// Flow.NotYes.
+	Assumed bool `json:"-"`
 	// Blocked: a lookup, and the connections to its name are refused. The
 	// rest says where the lookup goes.
 	Blocked bool `json:"-"`
@@ -114,9 +119,6 @@ type Verdict struct {
 	// Redirect is the name or address to connect to instead (redirect:
 	// rules); the lookup of its name goes the way of the policy's others.
 	Redirect string `json:"redirect,omitempty"`
-	// SendTo is where the browser is sent instead (redirect[mode=browser]:
-	// rules): this device answers, and nothing goes out.
-	SendTo string `json:"send_to,omitempty"`
 	// DNSServer is the resolver to ask through the tunnel (the
 	// policy's leak protection), when set.
 	DNSServer string `json:"dns_server,omitempty"`
@@ -458,33 +460,35 @@ const (
 func (e *Engine) either(f Flow, wide string) (Verdict, string, int) {
 	var y asked
 	v := e.walk(f, &wide, &y)
+	v.Unanswered = y.rule
 	if y.v == nil {
 		return v, wide, no
 	}
-	a, b := protection(*y.v, f.Lookup), protection(v, f.Lookup)
+	a, b := protection(*y.v, y.wide, f.Lookup), protection(v, wide, f.Lookup)
 	// Directly by a policy is less than by none: OtherDNS and an app's calls
 	// go by the latter.
 	if a < b || a == 0 && (!v.Matched || v.Action == config.ActionBlock) {
-		v.Unanswered = y.v.Unanswered
 		return v, wide, no
 	}
-	if !y.v.KillSwitch {
-		v.Unanswered = y.v.Unanswered
-		y.v.Otherwise = &v
-	}
+	y.v.Assumed = !y.v.KillSwitch
 	return *y.v, y.wide, yes
 }
 
 // asked is the most protected way that a yes gives, nil if none failed, and
-// what is left of the device-wide rule there (see decide).
+// what is left of the device-wide rule there (see decide). rule is the first
+// that failed.
 type asked struct {
 	v    *Verdict
 	wide string
+	rule string
 }
 
-// protection ranks how little of a flow a verdict lets out past a tunnel.
-func protection(v Verdict, lookup bool) int {
+// protection ranks how little of a flow a verdict lets out past a tunnel. wide
+// is what is left of the device-wide rule: it refuses the flow (Decide).
+func protection(v Verdict, wide string, lookup bool) int {
 	switch {
+	case wide != "":
+		return 3
 	case v.Action == config.ActionBlock && lookup:
 		return 0 // the lookup itself still goes out, by no policy
 	case v.Action == config.ActionBlock:
@@ -577,24 +581,23 @@ func (e *Engine) walk(f Flow, wide *string, y *asked) Verdict {
 			}
 			v.Blocked = blocked != nil
 			if v.Action != config.ActionBlock && !v.Blocked {
-				if r.Browser {
-					v.SendTo = r.To
-				} else {
-					v.Redirect = r.To
-				}
+				v.Redirect = r.To
 			}
 			return v
 		}
 		if f.As != 0 && r.What != ruleset.Leave {
 			return e.verdict(p, f, pl, "leak:webrtc")
 		}
-		if r.Unsure != "" && y != nil && f.As == 0 && pl.Action != config.ActionBlock {
-			v := e.verdict(p, f, pl, r.Unsure)
-			v.Unanswered, v.Blocked = r.Unsure, blocked != nil
-			if (v.Action == config.ActionTunnel || blocked == nil) && (y.v == nil || protection(v, f.Lookup) > protection(*y.v, f.Lookup)) {
-				y.v, y.wide = &v, *wide
+		if r.Unsure != "" && y != nil && f.As == 0 {
+			y.rule = cmp.Or(y.rule, r.Unsure)
+			if pl.Action != config.ActionBlock && !slices.Contains(f.NotYes, p.p.ID) {
+				v, left := e.verdict(p, f, pl, r.Unsure), *wide
+				v.Unanswered, v.Blocked = r.Unsure, blocked != nil
 				if own != nil && !*own {
-					y.wide = ""
+					left = ""
+				}
+				if (v.Action == config.ActionTunnel || blocked == nil) && (y.v == nil || protection(v, left, f.Lookup) > protection(*y.v, y.wide, f.Lookup)) {
+					y.v, y.wide = &v, left
 				}
 			}
 		}
