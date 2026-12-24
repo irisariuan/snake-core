@@ -534,6 +534,7 @@ func (e *editBody) fail(err error) {
 		// nobody waits for the rest.
 		var end error
 		if e.in.n == e.plan.Length || e.in.eof {
+			e.in.eof = true
 			bp := bufs.Get().(*[]byte)
 			defer bufs.Put(bp)
 			for !t.cut && end == nil {
@@ -554,6 +555,9 @@ type counter struct {
 }
 
 func (c *counter) Read(p []byte) (int, error) {
+	if c.eof { // of HTTP/2 the end can come long after the last byte
+		return 0, io.EOF
+	}
 	n, err := c.r.Read(p)
 	c.n += int64(n)
 	c.eof = c.eof || err == io.EOF
