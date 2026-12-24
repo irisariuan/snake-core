@@ -434,6 +434,159 @@ func TestFollowedFolderFound(t *testing.T) {
 	}
 }
 
+// A followed policy becomes the person's own, instead of the router's or
+// beside it, and does what it did.
+func TestMakeOwn(t *testing.T) {
+	c, m := fitted(t, followConfig(), map[string]*followed{testRouter: {Policies: routerPolicies()}})
+	before := policyNamed(t, c, "Anime")
+	is := func(c *config.Config, id int) (config.Policy, bool) {
+		i := slices.IndexFunc(c.Policies, func(p config.Policy) bool { return p.ID == id })
+		x, _ := c.Profile(m[testRouter].Profile)
+		return c.Policies[i], c.On(c.Policies[i], x)
+	}
+	change := func(c *config.Config, m map[string]*followed, do func(*config.Config, map[string]*followed) error) (*config.Config, map[string]*followed) {
+		t.Helper()
+		c, _ = copyConfig(c)
+		m = cloneFollowed(m)
+		if err := do(c, m); err != nil {
+			t.Fatal(err)
+		}
+		return fitted(t, c, m)
+	}
+	names := func(c *config.Config) (out []string) {
+		for _, p := range c.Policies {
+			out = append(out, p.Folder+"/"+p.Name)
+		}
+		return
+	}
+
+	one, m1 := change(c, m, func(c *config.Config, m map[string]*followed) error { return makeOwn(c, m, before.ID, false) })
+	own, on := is(one, before.ID)
+	if own.From != nil || !on || own.Folder != "" || !slices.Equal(own.Domains, before.Domains) || !slices.Equal(own.Tunnels, before.Tunnels) || config.On(own.KillSwitch) != config.On(before.KillSwitch) {
+		t.Errorf("own %+v, on %v", own, on)
+	}
+	if got := names(one); !slices.Equal(got, []string{"/Mine", "/Anime", "Flat/Both", "Flat/News", "Flat/Rest"}) {
+		t.Errorf("policies %v", got)
+	}
+	// Its list does not change with the router any more, and that of the
+	// router, which no other policy uses, is gone.
+	if l, ok := one.List(own.Lists[0]); !ok || l.From != nil || !slices.Equal(l.Domains, []string{"films.example"}) || len(one.RuleLists) != 2 {
+		t.Errorf("list %+v of %+v", l, one.RuleLists)
+	}
+	info := (&followStore{Routers: m1}).info(one, nil).Follows[0]
+	if !slices.Equal(info.Own, []FollowOwn{{3, "Anime"}}) {
+		t.Errorf("own of the router's %+v", info.Own)
+	}
+	// Edited, and the router sends all of its policies again.
+	one.Policies[1].Name, one.Policies[1].Domains = "My anime", []string{"else.example"}
+	one, m1 = fitted(t, one, m1)
+	if got := names(one); len(got) != 5 || got[1] != "/My anime" {
+		t.Errorf("after the router's answer: %v", got)
+	}
+	back, _ := change(one, m1, bringBack(testRouter, 3))
+	if p := policyNamed(t, back, "Anime"); p.From == nil || p.Folder != "Flat" || p.ID == before.ID || len(back.Policies) != 6 {
+		t.Errorf("brought back: %+v", names(back))
+	}
+
+	// Beside it.
+	two, m2 := change(c, m, func(c *config.Config, m map[string]*followed) error { return makeOwn(c, m, before.ID, true) })
+	if p, on := is(two, before.ID); p.From == nil || on {
+		t.Errorf("the router's: %+v, on %v", p, on)
+	}
+	if p, on := is(two, two.Policies[1].ID); p.Name != "Anime" || p.From != nil || !on || len(m2[testRouter].Own) != 0 {
+		t.Errorf("own: %+v, on %v", p, on)
+	}
+
+	// From a folder that is off nothing comes on.
+	for _, keep := range []bool{false, true} {
+		off, _ := copyConfig(c)
+		off.Folders[0].Off = true
+		off, moff := fitted(t, off, m)
+		got, _ := change(off, moff, func(c *config.Config, m map[string]*followed) error { return makeOwn(c, m, before.ID, keep) })
+		if p, on := is(got, got.Policies[1].ID); p.From != nil || on {
+			t.Errorf("from a folder that is off: %+v, on %v", p, on)
+		}
+	}
+
+	// The folder that the router's is in may be off: it stays there.
+	outer, _ := copyConfig(c)
+	outer.Folders = append(outer.Folders, config.Folder{Name: "Outer", Off: true})
+	outer.Folders[0].Parent = "Outer"
+	outer, mouter := fitted(t, outer, m)
+	outer, _ = change(outer, mouter, func(c *config.Config, m map[string]*followed) error { return makeOwn(c, m, before.ID, false) })
+	outer.Folders[slices.IndexFunc(outer.Folders, func(f config.Folder) bool { return f.Name == "Outer" })].Off = false
+	if p, on := is(outer, before.ID); p.Folder != "Outer" || !on {
+		t.Errorf("in the outer folder: %+v, on %v", p, on)
+	}
+
+	// Following ends and the router's policies go: the own one goes on. The
+	// choice for a tunnel that is not shown stays.
+	rest := policyNamed(t, c, "Rest").ID
+	ends, mends := change(c, m, func(c *config.Config, m map[string]*followed) error { return makeOwn(c, m, rest, false) })
+	mends[testRouter].Tunnels = map[string]string{"wgc2": "a", "ovpnc1": "a"}
+	mends[testRouter].Own[1] = []string{"left out too"}
+	ends, mends = fitted(t, ends, mends)
+	ends, mends = change(ends, mends, setFollowTunnels(testRouter, map[string]string{"ovpnc1": ""}))
+	if got := mends[testRouter].Tunnels; len(got) != 1 || got["wgc2"] != "a" {
+		t.Errorf("choices %v", got)
+	}
+	ends.Policies[0].Enabled = false
+	for i := range ends.Profiles {
+		ends.Profiles[i].Policies = append(ends.Profiles[i].Policies, 1)
+	}
+	ends.Profiles = append(ends.Profiles, config.Profile{ID: 90, Name: "Work", Policies: []int{rest}})
+	ends, _ = change(ends, mends, stopFollowing(testRouter, true))
+	if p := policyNamed(t, ends, "Rest"); !p.Enabled || len(ends.Policies) != 2 || policyNamed(t, ends, "Mine").Enabled {
+		t.Errorf("after the end: %+v", ends.Policies)
+	}
+
+	// A copy from before, with the marks: the policy is the person's.
+	_, mold := change(c, m, func(c *config.Config, m map[string]*followed) error { return makeOwn(c, m, before.ID, false) })
+	if got, _ := fitted(t, c, mold); policyNamed(t, got, "Anime").From != nil || len(got.Policies) != 5 {
+		t.Errorf("an old copy: %v", names(got))
+	}
+
+	// The router's id belongs to another policy meanwhile; or it was gone
+	// for a while, or renamed.
+	f := mold[testRouter]
+	f.Policies = follow.Policies{}
+	f.heardOwn()
+	f.Policies = routerPolicies()
+	f.Policies.Policies[0].Name = "Cartoons"
+	if f.heardOwn(); f.Own[3] == nil {
+		t.Error("renamed, and it came back")
+	}
+	f.Own[8] = routerMarks(f.Policies.Policies[3])
+	f.Policies.Policies[3].Name = "All"
+	if f.heardOwn(); f.Own[8] == nil {
+		t.Error("renamed one with a drop rule, and it came back")
+	}
+	f.Policies.Policies[3].Domains = nil
+	f.Own[8] = routerMarks(f.Policies.Policies[3])
+	f.Policies.Policies[3].Name = "Everything"
+	if f.heardOwn(); f.Own[8] == nil {
+		t.Error("renamed one without rules, and it came back")
+	}
+	f.Policies.Policies[0].Name, f.Policies.Policies[0].Domains = "Bank", []string{"bank.example"}
+	if f.heardOwn(); f.Own[3] != nil {
+		t.Error("another policy of that id is left out")
+	}
+
+	// The person's own is no policy of the router.
+	if err := makeOwn(one, m1, 1, false); err == nil {
+		t.Error("made a policy of the person their own")
+	}
+	// All of them, and the profile deleted: the person's stay.
+	all, mall := c, m
+	for _, p := range c.Policies[1:] {
+		all, mall = change(all, mall, func(c *config.Config, m map[string]*followed) error { return makeOwn(c, m, p.ID, false) })
+	}
+	all.Profiles = nil
+	if all, mall = fitted(t, all, mall); len(all.Policies) != 5 || len(mall) != 0 {
+		t.Errorf("left: %v, %v", names(all), mall)
+	}
+}
+
 // An app that drops the marks renames, or sends names or lists from before
 // the router changed them.
 func TestFollowedUnmarked(t *testing.T) {
@@ -824,6 +977,22 @@ func TestFollowRouter(t *testing.T) {
 	call(h, "POST", "/v1/follow/tunnels", map[string]any{"router": key, "tunnels": map[string]string{"wgc2": "a"}}, 200)
 	if p := policyNamed(t, d.Config(), "Rest"); p.Action != config.ActionTunnel {
 		t.Fatalf("rest %+v", p)
+	}
+
+	// One made the person's own, and brought back.
+	id := policyNamed(t, d.Config(), "Rest").ID
+	call(h, "POST", "/v1/follow/own", map[string]any{"id": id}, 200)
+	if p := policyNamed(t, d.Config(), "Rest"); p.From != nil || p.ID != id {
+		t.Fatalf("own %+v", p)
+	}
+	call(h, "POST", "/v1/follow/own", map[string]any{"id": id}, 400)
+	call(h, "POST", "/v1/follow/back", map[string]any{"router": key, "id": 8}, 200)
+	c, _ = copyConfig(d.Config())
+	if c.Policies = slices.DeleteFunc(c.Policies, func(p config.Policy) bool { return p.ID == id }); len(c.Policies) != 5 {
+		t.Fatalf("brought back: %v", names(c))
+	}
+	if _, err := d.SetConfigAt(c, d.Status().ConfigRevision); err != nil {
+		t.Fatal(err)
 	}
 
 	// Taken off the router's list: the policies stay, nothing is asked.

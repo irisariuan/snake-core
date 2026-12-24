@@ -123,6 +123,8 @@ func controlled(h http.Handler) http.Handler {
 		"POST /v1/follow/stop",
 		"POST /v1/follow/tunnels",
 		"POST /v1/follow/edit",
+		"POST /v1/follow/own",
+		"POST /v1/follow/back",
 		"POST /v1/snakey/import",
 		"GET /v1/snakey/pair/nearby",
 		"POST /v1/snakey/pair/join",
