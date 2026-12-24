@@ -15,6 +15,8 @@ import (
 
 	"golang.org/x/net/http/httpguts"
 	"golang.org/x/net/idna"
+
+	"github.com/irisariuan/snake-core/shared/extension"
 )
 
 // Draft is a request as a person edits it: one that is to be sent again
@@ -124,6 +126,49 @@ func (e *Event) Draft() (Draft, error) {
 		}
 	}
 	return d, nil
+}
+
+// Message is the event's request or answer as an extension gets it, as far as
+// it was kept, to try one with. body says what its Body is, as
+// Draft.BodyState does.
+func (e *Event) Message(answer bool) (m extension.Message, body string, err error) {
+	d, err := e.Draft()
+	if err != nil {
+		return m, "", err
+	}
+	m = extension.Message{URL: d.URL, Method: e.Method, Headers: map[string][]string{}}
+	lines, text, cut, missing := e.ReqHeaders, e.ReqBody, e.ReqCut, e.hadBody()
+	if answer {
+		if e.Status == 0 || len(e.RespHeaders) == 0 {
+			return m, "", errors.New("there is no answer to this request")
+		}
+		m.Status = e.Status
+		lines, text, cut, missing = e.RespHeaders, e.RespBody, e.RespCut, e.Recv > 0 && !e.WebSocket || len(e.RespImage) > 0
+	}
+	for _, l := range lines {
+		name, value, _ := strings.Cut(l, ": ")
+		m.Headers[name] = append(m.Headers[name], value)
+	}
+	if cut { // maybe in the middle of a character
+		for i := len(text) - 1; i >= 0 && i >= len(text)-utf8.UTFMax; i-- {
+			if utf8.RuneStart(text[i]) {
+				if !utf8.FullRuneInString(text[i:]) {
+					text = text[:i]
+				}
+				break
+			}
+		}
+	}
+	switch {
+	case text == "" && missing:
+		return m, BodyMissing, nil
+	case !utf8.ValidString(text):
+		return m, BodyOther, nil
+	case cut:
+		body = BodyCut
+	}
+	m.Body = &text
+	return m, body, nil
 }
 
 // hadBody reports whether the request had a body that is not in ReqBody. A

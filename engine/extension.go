@@ -95,6 +95,16 @@ func saysOf(v extension.Verdict, err error) ruleset.Says {
 	return ruleset.Says{Yes: v.Yes, Block: v.Block, Word: v.Word}
 }
 
+// ConnectionOf is f as an extension gets to know it now.
+func (e *Engine) ConnectionOf(f decide.Flow) extension.Connection {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return connectionOf(f, e.dec.Place(e.at))
+}
+
+// ConnectionOf is f as an extension gets to know it where no routing is.
+func ConnectionOf(f decide.Flow) extension.Connection { return connectionOf(f, "") }
+
 func askAll(f decide.Flow, place string, look func(f decide.Flow), about func(string, extension.Connection) ruleset.Says) *ruleset.Said {
 	f.Extensions = &ruleset.Said{}
 	began := time.Now()
