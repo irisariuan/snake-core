@@ -213,8 +213,13 @@ func TestStalledUpload(t *testing.T) {
 	hub := &inspect.Hub{}
 	hub.After(0)
 	tr := relayFixture(t, "http/1.1", rules, hub, http.NotFoundHandler()).Transport.(*http.Transport)
-	for _, keep := range []bool{true, false} {
+	for i, keep := range []bool{true, false, false} {
 		hub.SetContent(keep)
+		start, most := "\r\n{\"id\":", 4*time.Second
+		if i == 2 { // waits before it sends any of it
+			start, most = "Expect: 100-continue\r\n\r\n", time.Second
+		}
+		began := time.Now()
 		raw, err := tr.DialContext(t.Context(), "tcp", "")
 		if err != nil {
 			t.Fatal(err)
@@ -222,10 +227,10 @@ func TestStalledUpload(t *testing.T) {
 		// Go's own client may wait for its body before it shows the answer.
 		c := tls.Client(raw, tr.TLSClientConfig)
 		_ = c.SetDeadline(time.Now().Add(5 * time.Second))
-		io.WriteString(c, "POST /ads HTTP/1.1\r\nHost: site.test\r\nContent-Type: application/json\r\nContent-Length: 1000\r\n\r\n{\"id\":")
+		io.WriteString(c, "POST /ads HTTP/1.1\r\nHost: site.test\r\nContent-Type: application/json\r\nContent-Length: 1000\r\n"+start)
 		res, err := http.ReadResponse(bufio.NewReader(c), nil)
-		if err != nil || res.StatusCode != 403 || !res.Close {
-			t.Errorf("kept %v: %+v, %v", keep, res, err)
+		if err != nil || res.StatusCode != 403 || !res.Close || time.Since(began) > most {
+			t.Errorf("%d: after %v: %+v, %v", i, time.Since(began), res, err)
 		}
 		_ = c.Close()
 	}

@@ -125,6 +125,9 @@ func drop(req *http.Request) {
 	ok = ok && c.SetReadDeadline(time.Now().Add(takeFor)) == nil
 	if t, is := req.Body.(taker); is && ok {
 		t.Take()
+	} else if ok && req.ProtoMajor == 1 && req.Header.Get("Expect") != "" {
+		// The app may wait for a "100 Continue", which closing does not send.
+		_ = c.SetReadDeadline(time.Unix(1, 0))
 	}
 	_ = req.Body.Close()
 	if !ok {
