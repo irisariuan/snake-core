@@ -159,7 +159,7 @@ func OwnName(ctx context.Context, dial func(context.Context) (net.Conn, error), 
 			return true, nil
 		}
 		if !first || !errors.As(err, &rej) {
-			if op := (*net.OpError)(nil); ctx.Err() != nil || errors.Is(err, io.EOF) || errors.As(err, &op) && op.Op != "remote error" {
+			if op := (*net.OpError)(nil); ctx.Err() != nil || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.As(err, &op) && op.Op != "remote error" {
 				return false, err
 			}
 			// Another server than the one that the record is for. It gets no
