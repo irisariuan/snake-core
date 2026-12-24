@@ -152,7 +152,9 @@ func (c *Config) Save(path string) error {
 	return writeFile(path, append(b, '\n'))
 }
 
-// writeFile replaces the file at path, readable by its owner only.
+// writeFile replaces the file at path, readable by its owner only. After a
+// power cut it is the old one or the new one, never an empty one: without its
+// key every device would have to be paired again.
 func writeFile(path string, b []byte) error {
 	tmp, err := os.CreateTemp(filepath.Dir(path), ".control-*.tmp")
 	if err != nil {
@@ -163,11 +165,22 @@ func writeFile(path string, b []byte) error {
 	if err == nil {
 		err = tmp.Chmod(0o600)
 	}
+	if err == nil {
+		err = tmp.Sync()
+	}
 	if cerr := tmp.Close(); err == nil {
 		err = cerr
 	}
 	if err != nil {
 		return err
 	}
-	return os.Rename(tmp.Name(), path)
+	if err := os.Rename(tmp.Name(), path); err != nil {
+		return err
+	}
+	// The new name too, where a folder can be synced (not on Windows).
+	if d, err := os.Open(filepath.Dir(path)); err == nil {
+		_ = d.Sync()
+		d.Close()
+	}
+	return nil
 }
