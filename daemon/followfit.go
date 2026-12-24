@@ -661,8 +661,10 @@ func makeOwn(cfg *config.Config, states map[string]*followed, id int, keep bool)
 	p.Enabled = p.Enabled && on
 	f.Mine = append(f.Mine, p.ID)
 	// It goes in front of the router's policies, or behind them when it was
-	// the last or takes all traffic: a folder's policies stand together in the
-	// apps, so between them it would show at another place than it has.
+	// the last: a folder's policies stand together in the apps, so between
+	// them it would show at another place than it has. One from the middle
+	// thus comes before some that were tried earlier; one that takes all
+	// traffic would leave those nothing, so it goes behind.
 	first, last := i, i
 	for k, x := range cfg.Policies {
 		if x.From != nil && x.From.Router == from.Router {
@@ -670,7 +672,7 @@ func makeOwn(cfg *config.Config, states map[string]*followed, id int, keep bool)
 		}
 	}
 	to := first
-	if i > first && i == last || p.AllTraffic {
+	if i > first && (i == last || p.AllTraffic) {
 		to = last + 1
 	}
 	cfg.Policies = slices.Insert(slices.Clone(cfg.Policies), to, p)
