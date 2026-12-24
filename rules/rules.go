@@ -136,10 +136,19 @@ type Options struct {
 // hasExtension reports whether the extension that rule t asks is there.
 func (o *Options) hasExtension(t string) (name string, ok bool) {
 	p, err := match.Parse(t)
-	if err != nil || o.Extensions == nil {
+	if err != nil {
 		return "", true
 	}
-	return p.Value, slices.ContainsFunc(o.Extensions, func(n string) bool { return match.ExtensionKey(n) == match.ExtensionKey(p.Value) })
+	return p.Value, o.knows(p.Value)
+}
+
+// knows reports whether there is an extension of this name, as far as is known.
+func (o *Options) knows(name string) bool {
+	return o.Extensions == nil || slices.ContainsFunc(o.Extensions, func(n string) bool { return match.ExtensionKey(n) == match.ExtensionKey(name) })
+}
+
+func noExtension(name string) string {
+	return "there is no extension " + strconv.Quote(name) + ": until there is one, the rule counts as an extension that gives no answer"
 }
 
 // isAppLine: the line is about an app itself, not a site for one app.
@@ -321,7 +330,7 @@ func Check(text string, o Options) Result {
 			note = dropNote(t)
 			if match.IsExtension(t) {
 				if name, ok := o.hasExtension(t); !ok {
-					ln.Warning = "there is no extension " + strconv.Quote(name) + ": until there is one, the rule counts as an extension that gives no answer"
+					ln.Warning = noExtension(name)
 				}
 			}
 			at := 0

@@ -72,3 +72,20 @@ func TestExtensionInList(t *testing.T) {
 		t.Errorf("the person's own file: %+v", r)
 	}
 }
+
+func TestExtensionLines(t *testing.T) {
+	mine := []string{"Clean", "guard"}
+	res := Check("extension:a.example;run:clean\nextension:a.example;run:gone\nextension:Clean", Options{Mode: ModeIntercept, Cursor: -1, Extensions: mine})
+	for i, want := range []string{"", `there is no extension "gone"`, ";run:"} {
+		if l := res.Lines[i]; !strings.Contains(l.Warning+l.Error, want) || want == "" && l.Warning+l.Error != "" {
+			t.Errorf("line %d: %+v", i+1, l)
+		}
+	}
+	if p := res.Lines[0].Parts; p[len(p)-1].Kind != Name {
+		t.Errorf("%+v", p)
+	}
+	line := "extension:a.example;run:"
+	if c := Check(line, Options{Mode: ModeIntercept, Cursor: len(line), Extensions: mine}).Completion; c == nil || len(c.Items) != 2 {
+		t.Errorf("%+v", c)
+	}
+}

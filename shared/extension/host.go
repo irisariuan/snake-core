@@ -62,6 +62,8 @@ type Host struct {
 	paused func(name string, problem error)
 	now    func() time.Time
 
+	bodies *Room
+
 	mu   sync.Mutex
 	last uint64 // the last known.id
 	have map[string]*known
@@ -71,6 +73,8 @@ type known struct {
 	Source
 	id  uint64 // for the engine; 0 while it is not allowed
 	log []Line
+	// lacks are the functions that its code does not have (NoFunction).
+	lacks [2]bool // request, answer
 	// [0] is for messages, [1] for connections, as they run apart.
 	of [2]health
 }
@@ -85,7 +89,7 @@ type health struct {
 
 // NewHost makes a Host. paused can be nil; it must not call the Host.
 func NewHost(engine Engine, limits Limits, paused func(name string, problem error)) *Host {
-	return &Host{engine: engine, limits: limits, paused: paused, now: time.Now, have: map[string]*known{}}
+	return &Host{engine: engine, limits: limits, bodies: NewRoom(limits.Bodies), paused: paused, now: time.Now, have: map[string]*known{}}
 }
 
 // Set takes the extensions of the settings. One whose code is as before
@@ -193,6 +197,29 @@ func (h *Host) Request(name string, m Message) (Change, error) { return h.messag
 // Answer asks function answer about the answer of a site, before it goes to
 // the app. m has the address and the method of its request.
 func (h *Host) Answer(name string, m Message) (Change, error) { return h.message(name, OnAnswer, m) }
+
+// Ready says why an extension would not even be asked such a question now, as
+// Request or Answer would (nil: it is asked). It counts as no failure.
+func (h *Host) Ready(name, function string) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	k := h.have[match.ExtensionKey(name)]
+	if err := h.asks(k, function); err != nil {
+		return err
+	}
+	return nil
+}
+
+func lackOf(function string) int {
+	if function == OnAnswer {
+		return 1
+	}
+	return 0
+}
+
+// Bodies is how long a body may be that an extension is given, and the room
+// for all that are looked at at once.
+func (h *Host) Bodies() (most int, room *Room) { return h.limits.Body, h.bodies }
 
 func (h *Host) message(name, function string, m Message) (Change, error) {
 	m = h.fit(m)
@@ -304,7 +331,7 @@ func (h *Host) ask(name string, q question, counts bool, read func(reply) *Error
 		h.mu.Unlock()
 		return missing().Err // taken away meanwhile
 	}
-	tell := counts && h.count(k, &k.of[kindOf(q.Function)], r, err)
+	tell := counts && h.count(k, q.Function, &k.of[kindOf(q.Function)], r, err)
 	h.mu.Unlock()
 	if tell && h.paused != nil {
 		h.paused(name, err)
@@ -333,19 +360,25 @@ func (h *Host) asks(k *known, function string) *Error {
 		return &Error{Kind: NotAllowed, Message: "it is not allowed on this device yet"}
 	case k.of[kindOf(function)].until.After(h.now()):
 		return &Error{Kind: Paused, Message: "it is paused, as it failed several times"}
+	case function != OnConnection && k.lacks[lackOf(function)]:
+		return noFunction(function)
 	}
 	return nil
 }
 
 // count notes what came of a question, and reports whether that is the
 // beginning of a pause to tell.
-func (h *Host) count(k *known, one *health, r reply, err *Error) (tell bool) {
+func (h *Host) count(k *known, function string, one *health, r reply, err *Error) (tell bool) {
 	now := h.now()
 	for _, l := range r.Log {
 		k.write(Line{Time: now, Text: l})
 	}
 	if err == nil {
 		*one = health{}
+		return false
+	}
+	if err.Kind == NoFunction {
+		k.lacks[lackOf(function)] = true
 		return false
 	}
 	one.problem = err.Error()
@@ -381,7 +414,7 @@ func (k *known) write(l Line) {
 // What follows reads answers. They can come from a process that a script
 // has taken over, so each is checked in full.
 
-var kinds = map[Kind]bool{Code: true, Answer: true, Time: true, Memory: true, Busy: true, Large: true, Stopped: true}
+var kinds = map[Kind]bool{Code: true, Answer: true, Time: true, Memory: true, Busy: true, Large: true, Stopped: true, NoFunction: true}
 
 func clean(e *Error) *Error {
 	out := *e
@@ -480,7 +513,7 @@ func readChange(function string, m Message, r reply) (Change, *Error) {
 	}
 	c.Message.Headers = headers
 	if g.Reply || function == OnAnswer {
-		if c.Message.Status < 200 || c.Message.Status > 599 {
+		if (g.Reply || c.Message.Status != m.Status) && (c.Message.Status < 200 || c.Message.Status > 599) {
 			return bad("status must be a number from 200 to 599")
 		}
 		// These are of the request, which has long gone.
@@ -488,6 +521,9 @@ func readChange(function string, m Message, r reply) (Change, *Error) {
 		return c, nil
 	}
 	c.Message.Status = 0
+	if c.Message.Method != m.Method && (c.Message.Method == "HEAD" || m.Method == "HEAD") {
+		return bad("HEAD cannot be changed, nor put in the place of another method")
+	}
 	// CONNECT asks for a tunnel, which no page and no app does here.
 	if c.Message.Method != m.Method && (!token(c.Message.Method) || strings.EqualFold(c.Message.Method, "CONNECT")) {
 		return bad("the method is not allowed")
@@ -508,11 +544,11 @@ func readChange(function string, m Message, r reply) (Change, *Error) {
 	return c, nil
 }
 
-// fixed are the headers that say which site a message is for, and where it
-// ends. They are Snake's: with others a site could read one message as two.
+// fixed are the headers that say which site a message is for, where it ends
+// and how its body is packed, which a script always gets unpacked. They are Snake's: with others a site could read one message as two.
 var fixed = map[string]bool{
 	"host": true, "content-length": true, "transfer-encoding": true, "connection": true, "keep-alive": true,
-	"proxy-connection": true, "te": true, "trailer": true, "upgrade": true, "expect": true,
+	"proxy-connection": true, "te": true, "trailer": true, "upgrade": true, "expect": true, "content-encoding": true,
 }
 
 // readHeaders checks the headers that a script gives back, and gives them
@@ -524,6 +560,10 @@ func readHeaders(before, after map[string][]string, reply bool) (map[string][]st
 	out := make(map[string][]string, len(after))
 	for given, values := range after {
 		name := strings.ToLower(given)
+		if v := before[given]; !reply && len(v) > 0 && slices.Equal(values, v) && out[given] == nil {
+			out[given] = v // whatever the site or the app put there
+			continue
+		}
 		if !token(given) {
 			return bad("the name of a header is not allowed", given)
 		}

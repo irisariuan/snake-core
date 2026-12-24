@@ -3,12 +3,14 @@ package content
 import (
 	"bytes"
 	"compress/gzip"
+	"context"
 	"io"
 	"math/rand"
 	"net/http"
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 )
 
 func rule(dir, where, pat, action, repl string, regex bool) Rule {
@@ -467,5 +469,66 @@ func TestCountsBeforeBlock(t *testing.T) {
 		if err != ErrBlocked || hits[1] != 2 || hits[2] != 1 {
 			t.Errorf("%d at a time: %v, hits %v", chunk, err, hits)
 		}
+	}
+}
+
+// An upload that stalls goes on after a while with all that comes.
+func TestReadTextStalls(t *testing.T) {
+	t.Parallel()
+	pr, pw := io.Pipe()
+	go func() { _, _ = io.WriteString(pw, "abc") }()
+	start := time.Now()
+	texts := Texts{Most: 1000, Space: noLimit{}}
+	_, ok, rest, held, err := texts.Read(t.Context(), pr, http.Header{"Content-Type": {"text/plain"}}, 6, true)
+	if d := time.Since(start); ok || held != 0 || err != ErrLate || d < textWait || d > 2*textWait {
+		t.Errorf("%v %d %v after %v", ok, held, err, d)
+	}
+	go func() { _, _ = io.WriteString(pw, "def"); _ = pw.Close() }()
+	if b, err := io.ReadAll(rest); err != nil || string(b) != "abcdef" {
+		t.Errorf("%q %v", b, err)
+	}
+}
+
+type noLimit struct{}
+
+func (noLimit) Take(context.Context, int) error { return nil }
+func (noLimit) Give(int)                        {}
+
+type space struct{ ch chan struct{} } // of 10 pieces, whatever is asked for
+
+func (s space) Take(ctx context.Context, n int) error {
+	select {
+	case s.ch <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+func (s space) Give(int) {}
+
+// Waiting for room does not count as the body's own time, and is an error if
+// there is none.
+func TestReadTextSpace(t *testing.T) {
+	t.Parallel()
+	read := func(s Space) (bool, error) {
+		pr, pw := io.Pipe()
+		go func() {
+			for range 4 {
+				_, _ = io.WriteString(pw, strings.Repeat("x", 8<<10))
+				time.Sleep(300 * time.Millisecond)
+			}
+			_ = pw.Close()
+		}()
+		_, ok, _, _, err := Texts{Most: 100 << 10, Space: s}.Read(t.Context(), pr, http.Header{"Content-Type": {"text/plain"}}, -1, false)
+		return ok, err
+	}
+	s := space{make(chan struct{}, 1)}
+	s.ch <- struct{}{}
+	time.AfterFunc(textWait, func() { <-s.ch })
+	if ok, err := read(s); !ok || err != nil {
+		t.Errorf("%v %v", ok, err)
+	}
+	if ok, err := read(s); ok || err == nil {
+		t.Errorf("%v %v", ok, err)
 	}
 }

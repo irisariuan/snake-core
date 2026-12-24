@@ -161,7 +161,7 @@ func TestActionsOfAList(t *testing.T) {
 
 func TestComplete(t *testing.T) {
 	for line, want := range map[string]string{
-		"":                               "drop: record: replace: remove: append: header: slow: fake: **. = ~ re: ! seen.test",
+		"":                               "drop: record: replace: remove: append: header: slow: extension: fake: **. = ~ re: ! seen.test",
 		"drop:":                          "**. = ~ re: * seen.test",
 		"drop[in=upload]:":               "**. = ~ re: * seen.test",
 		"!drop:":                         "-",
@@ -212,6 +212,10 @@ func TestComplete(t *testing.T) {
 		"drop[app=c[depth=1;":            "-",
 		"drop[in=upload]:a.test;":        "text:",
 		"fake:a.test;":                   "text: body:",
+		"extension:a.test;":              "run:",
+		"extension:a.test;run:cl":        "Clean",
+		"extension[":                     "in= method= status= onfail= app=",
+		"extension[onfail=":              "block",
 		"fake:a.test;b":                  "body:",
 		"fake:a.test;text:x;":            "body:",
 		`fake:a.test;text:"x;`:           "-",
@@ -225,7 +229,7 @@ func TestComplete(t *testing.T) {
 		"fake[part=":                     "url headers body",
 		`drop[app="a]b";p`:               "part=",
 	} {
-		c := Complete("x.test\n"+line, len("x.test\n"+line), []string{"seen.test", "nas"}, true)
+		c := Complete("x.test\n"+line, len("x.test\n"+line), []string{"seen.test", "nas"}, true, []string{"Clean"})
 		got := "-"
 		if c != nil {
 			got = ""

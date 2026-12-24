@@ -46,14 +46,15 @@ type Limits struct {
 	// Depth is how deep calls may go. It stands for memory outside of
 	// Memory: about 6 KB a call on x86, more on ARM.
 	Depth int
-	// Body is the most bytes of a message's body that it is given.
-	Body int
+	// Body is the most bytes of a message's body that it is given, and
+	// Bodies the most of those of all messages that are looked at at once.
+	Body, Bodies int
 }
 
 // The limits of the platforms. The router has those of a phone.
 var (
-	Phone    = Limits{Connection: 10 * time.Millisecond, Message: 250 * time.Millisecond, Start: 250 * time.Millisecond, Memory: 4 << 20, Depth: 200, Body: 256 << 10}
-	Computer = Limits{Connection: 10 * time.Millisecond, Message: 250 * time.Millisecond, Start: 250 * time.Millisecond, Memory: 16 << 20, Depth: 500, Body: 1 << 20}
+	Phone    = Limits{Connection: 10 * time.Millisecond, Message: 250 * time.Millisecond, Start: 250 * time.Millisecond, Memory: 4 << 20, Depth: 200, Body: 256 << 10, Bodies: 2 << 20}
+	Computer = Limits{Connection: 10 * time.Millisecond, Message: 250 * time.Millisecond, Start: 250 * time.Millisecond, Memory: 16 << 20, Depth: 500, Body: 1 << 20, Bodies: 32 << 20}
 )
 
 // time is how long one call of a function may take.
@@ -88,6 +89,9 @@ const (
 	Paused Kind = "paused"
 	// NotAllowed: the user has not allowed this code on this device.
 	NotAllowed Kind = "not allowed"
+	// NoFunction: the code has a function for requests but none for answers,
+	// or the other way round. That is no failure.
+	NoFunction Kind = "function"
 	// Missing: there is no extension of this name.
 	Missing Kind = "missing"
 )
@@ -115,6 +119,10 @@ func KindOf(err error) Kind {
 		return e.Kind
 	}
 	return ""
+}
+
+func noFunction(name string) *Error {
+	return &Error{Kind: NoFunction, Message: "the code has no function " + name}
 }
 
 // CheckName says what is wrong with the name of an extension. A name stands
