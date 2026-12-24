@@ -6,7 +6,7 @@ import (
 	"errors"
 	"net"
 	"net/http"
-	"net/netip"
+	"net/url"
 	"slices"
 	"strings"
 	"time"
@@ -47,22 +47,42 @@ func (m *Proxy) hiddenSite(name string, alpn []string, list []byte, dial func(co
 // could see (inspect.Origin.Way): a request sent again goes to the same
 // address, and nobody is asked about the name either.
 type quiet struct {
-	dst    netip.AddrPort
-	hidden bool   // with list, as Request.keys
-	list   []byte // Request.list
+	dial   func(context.Context) (net.Conn, error) // Request.Later
+	hidden bool                                    // with list, as Request.keys
+	list   []byte                                  // Request.list
 }
 
 // quietOf: nil if it is not such a connection.
 func quietOf(r Request) *quiet {
-	if r.keys == nil && r.Seen {
+	if r.keys == nil && (r.Seen || r.Dst == "") { // the program does not say
 		return nil
 	}
-	dst, err := netip.ParseAddrPort(r.Dst)
-	if err != nil {
-		return nil // the program does not say
-	}
-	return &quiet{dst, r.keys != nil, r.list}
+	return &quiet{r.Later, r.keys != nil, r.list}
 }
+
+// send sends req to the site name of the connection.
+func (q quiet) send(m *Proxy, app config.App, name string, req *http.Request) (*http.Response, error) {
+	alpn := []string{"h2", "http/1.1"}
+	s := m.site(app, name, alpn, nil, q.dial, m.Bare(app, name))
+	if q.hidden {
+		s = m.hiddenSite(name, alpn, q.list, q.dial)
+	}
+	ctx, cancel := context.WithTimeout(req.Context(), handshakeTimeout)
+	defer cancel()
+	c, err := s.Open(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return mitm.Once(c).RoundTrip(req)
+}
+
+// sameSite reports whether the draft is for the site it was made from.
+func sameSite(d inspect.Draft, from inspect.Origin) (_ *url.URL, same bool) {
+	u, err := url.Parse(strings.TrimSpace(d.URL))
+	return u, err == nil && strings.EqualFold(strings.TrimSuffix(u.Hostname(), "."), strings.TrimSuffix(from.Host, "."))
+}
+
+var errQuietPort = errors.New("the app looked this site up in secret, so the request can only go to the same port again")
 
 // errOffNow: nothing of a request is kept while interception is off.
 var errOffNow = errors.New("HTTPS interception is off")
@@ -98,6 +118,19 @@ func (m *Proxy) Send(d inspect.Draft, way Way) (id uint64, err error) {
 		return 0, err
 	}
 	app, _ := from.App.(config.App)
+	if q, ok := from.Way.(quiet); ok {
+		if u, same := sameSite(d, from); same {
+			if p := u.Port(); p != "" && p != "443" {
+				return 0, errQuietPort
+			}
+			if q.dial == nil {
+				return 0, errNoLater
+			}
+			return m.Hub.Send(d, inspect.Options{App: app, Way: q}, func(req *http.Request) (*http.Response, error) {
+				return q.send(m, app, strings.TrimSuffix(from.Host, "."), req)
+			})
+		}
+	}
 	return m.Hub.Send(d, inspect.Options{App: app}, func(req *http.Request) (*http.Response, error) {
 		name, port := req.URL.Hostname(), uint16(443)
 		if p := req.URL.Port(); p != "" {
@@ -109,12 +142,7 @@ func (m *Proxy) Send(d inspect.Draft, way Way) (id uint64, err error) {
 		}
 		ctx, cancel := context.WithTimeout(req.Context(), 3*handshakeTimeout)
 		defer cancel()
-		to := name
-		q, isQuiet := from.Way.(quiet)
-		if isQuiet = isQuiet && port == q.dst.Port() && strings.EqualFold(name, from.Host); isQuiet {
-			to = q.dst.Addr().String()
-		}
-		raw, led, err := way.Dial(ctx, app, to, port)
+		raw, led, err := way.Dial(ctx, app, name, port)
 		if err != nil {
 			return nil, err
 		}
@@ -123,7 +151,7 @@ func (m *Proxy) Send(d inspect.Draft, way Way) (id uint64, err error) {
 				raw = nil
 				return c, nil
 			}
-			c, _, err := way.Dial(ctx, app, to, port)
+			c, _, err := way.Dial(ctx, app, name, port)
 			return c, err
 		}
 		defer func() {
@@ -131,17 +159,6 @@ func (m *Proxy) Send(d inspect.Draft, way Way) (id uint64, err error) {
 				_ = raw.Close()
 			}
 		}()
-		if isQuiet {
-			s := m.site(app, name, []string{"h2", "http/1.1"}, nil, dial, m.Bare(app, name))
-			if q.hidden {
-				s = m.hiddenSite(name, s.ALPN, q.list, dial)
-			}
-			c, err := s.Open(ctx)
-			if err != nil {
-				return nil, err
-			}
-			return mitm.Once(c).RoundTrip(req)
-		}
 		// As in Intercept and connect.
 		names, ledAs := []string{name}, Request{Name: name, To: led.To}
 		if led.To != "" && led.To != name && port == 443 && m.leads(conf, led.Policy, name) {

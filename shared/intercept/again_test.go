@@ -6,7 +6,6 @@ import (
 	"crypto/tls"
 	"net"
 	"net/http"
-	"net/netip"
 	"testing"
 	"time"
 
@@ -30,86 +29,90 @@ func (a *asked) Asker(_ config.App, name string) Ask {
 	return func(context.Context, string, []byte) []byte { a.names = append(a.names, "? "+name); return nil }
 }
 
-// A request of a connection whose name the app hid itself goes to the same
-// address again, hidden as well, and nobody is asked about the name. With
-// another site in its address it is looked up.
+// A request of a connection whose name the app hid itself goes the way of that
+// connection again, hidden as well, and nobody is asked about the name, however
+// often it is sent. With another site in its address it is looked up.
 func TestSentAgainHidden(t *testing.T) {
 	k, old := echKey(t, 1, publicName), echKey(t, 2, publicName)
-	send := func(t *testing.T, r Request, address string) (*hides, *asked) {
-		t.Helper()
-		h := newHides(t, newSite(t, nil, k), config.MITM{})
-		h.Hub.SetContent(true)
-		h.Hub.After(0)
-		x := inspect.Begin(inspect.Options{Hub: &h.Hub, App: h.app, Host: secretName, Way: *quietOf(r)})
-		req, _ := http.NewRequest("GET", "https://"+secretName+"/", nil)
-		x.Request(req, secretName)
-		x.Finish(nil)
-		d, err := h.Hub.Draft(h.Hub.After(0).Events[0].ID)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if address != "" {
-			d.URL = address
-		}
-		way := &asked{h: h}
-		id, err := h.Send(d, way)
-		if err != nil {
-			t.Fatal(err)
-		}
-		for end := time.Now().Add(5 * time.Second); ; time.Sleep(time.Millisecond) {
-			if e, _ := h.Hub.Event(id); e.Done {
-				return h, way
-			} else if time.Now().After(end) {
-				t.Fatal("no end")
-			}
-		}
-	}
 	own := []tls.EncryptedClientHelloKey{k}
-	for name, r := range map[string]Request{
-		"its key":      {keys: own, list: configList(k), Dst: "192.0.2.9:443"},
-		"an older key": {keys: own, list: configList(old), Dst: "192.0.2.9:443"},
+	for _, c := range []struct {
+		name string
+		r    Request
+		urls []string // sent one after the other, each from the one before
+		seen int      // hidden connections at the end
+		err  bool     // the last is refused
+		asks string   // the first name asked for
+	}{
+		{name: "its key", r: Request{keys: own, list: configList(k)}, urls: []string{"", ""}, seen: 2},
+		{name: "an older key", r: Request{keys: own, list: configList(old)}, urls: []string{""}, seen: 1},
+		{name: "no key", r: Request{keys: own}, urls: []string{""}},
+		{name: "a dot", r: Request{keys: own, list: configList(k)}, urls: []string{"https://" + secretName + "./", ""}, seen: 2},
+		{name: "another port", r: Request{keys: own, list: configList(k)}, urls: []string{"https://" + secretName + ":8443/"}, err: true},
+		{name: "another site", r: Request{keys: own, list: configList(k)}, urls: []string{"https://" + publicName + "/"}, asks: publicName},
 	} {
-		t.Run(name, func(t *testing.T) {
-			h, way := send(t, r, "")
-			for _, n := range way.names {
-				if n != "192.0.2.9" {
-					t.Fatalf("%q", way.names)
+		t.Run(c.name, func(t *testing.T) {
+			h := newHides(t, newSite(t, nil, k), config.MITM{})
+			h.Hub.SetContent(true)
+			h.Hub.After(0)
+			way := &asked{h: h}
+			later := 0
+			c.r.Later = func(context.Context) (net.Conn, error) {
+				later++
+				conn, err := net.Dial("tcp", h.s.ln.Addr().String())
+				return tap{conn, h}, err
+			}
+			x := inspect.Begin(inspect.Options{Hub: &h.Hub, App: h.app, Host: secretName, Way: *quietOf(c.r)})
+			req, _ := http.NewRequest("GET", "https://"+secretName+"/", nil)
+			x.Request(req, secretName)
+			x.Finish(nil)
+			id := h.Hub.After(0).Events[0].ID
+			for i, u := range c.urls {
+				d, err := h.Hub.Draft(id)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if u != "" {
+					d.URL = u
+				}
+				if id, err = h.Send(d, way); (err != nil) != (c.err && i == len(c.urls)-1) {
+					t.Fatal(err)
+				}
+				for end := time.Now().Add(5 * time.Second); err == nil; time.Sleep(time.Millisecond) {
+					if e, _ := h.Hub.Event(id); e.Done {
+						break
+					} else if time.Now().After(end) {
+						t.Fatal("no end")
+					}
 				}
 			}
-			s := h.s.states()
-			if len(s) == 0 || !s[len(s)-1].ECHAccepted || s[len(s)-1].ServerName != secretName || bytes.Contains(h.sent.Bytes(), []byte(secretName)) {
-				t.Fatalf("%d connections", len(s))
+			if c.asks != "" {
+				if len(way.names) == 0 || way.names[0] != c.asks {
+					t.Fatalf("%q", way.names)
+				}
+				return
+			}
+			hidden := 0
+			for _, s := range h.s.states() {
+				if s.ECHAccepted && s.ServerName == secretName {
+					hidden++
+				}
+			}
+			h.mu.Lock()
+			defer h.mu.Unlock()
+			if len(way.names) != 0 || hidden != c.seen || later < hidden || bytes.Contains(h.sent.Bytes(), []byte(secretName)) {
+				t.Fatalf("asked %q, %d hidden of %d", way.names, hidden, later)
 			}
 		})
 	}
-	t.Run("no key", func(t *testing.T) {
-		h, way := send(t, Request{keys: own, Dst: "192.0.2.9:443"}, "")
-		if len(h.s.states()) != 0 || bytes.Contains(h.sent.Bytes(), []byte(secretName)) {
-			t.Fatalf("%q", way.names)
-		}
-	})
-	t.Run("not hidden", func(t *testing.T) { // but looked up in secret
-		h, way := send(t, Request{Dst: "192.0.2.9:443"}, "")
-		if s := h.s.states(); len(way.names) != 1 || way.names[0] != "192.0.2.9" || len(s) != 1 || s[0].ECHAccepted {
-			t.Fatalf("%q %+v", way.names, s)
-		}
-	})
-	t.Run("another site", func(t *testing.T) {
-		_, way := send(t, Request{keys: own, list: configList(k), Dst: "192.0.2.9:443"}, "https://"+publicName+"/")
-		if len(way.names) == 0 || way.names[0] != publicName {
-			t.Fatalf("%q", way.names)
-		}
-	})
 }
 
 func TestQuietOf(t *testing.T) {
-	at := netip.MustParseAddrPort("192.0.2.9:443")
 	for _, c := range []struct {
 		r    Request
 		want bool
-	}{{Request{Seen: true, Dst: at.String()}, false}, {Request{}, false}, {Request{Dst: at.String()}, true},
-		{Request{Seen: true, Dst: at.String(), keys: []tls.EncryptedClientHelloKey{{}}}, true}} {
-		if q := quietOf(c.r); (q != nil) != c.want || q != nil && (q.dst != at || q.hidden != (c.r.keys != nil)) {
+	}{{Request{Seen: true, Dst: "192.0.2.9:443"}, false}, {Request{}, false}, {Request{Dst: "192.0.2.9:443"}, true},
+		{Request{Seen: true, keys: []tls.EncryptedClientHelloKey{{}}}, true}} {
+		if q := quietOf(c.r); (q != nil) != c.want || q != nil && q.hidden != (c.r.keys != nil) {
 			t.Errorf("%+v: %+v", c.r, q)
 		}
 	}
