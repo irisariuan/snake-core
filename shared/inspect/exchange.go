@@ -396,7 +396,8 @@ func (x *Exchange) Response(resp *http.Response, host string) (blocked bool) {
 	}
 	x.mu.Unlock()
 	if blocked {
-		if resp.Body == nil || resp.Body == http.NoBody || !x.keepBlocked(&resp.Body, resp.Header, false) {
+		// After a switch of protocols the body is the connection itself.
+		if resp.StatusCode == http.StatusSwitchingProtocols || resp.Body == nil || resp.Body == http.NoBody || !x.keepBlocked(&resp.Body, resp.Header, false) {
 			x.Finish(nil)
 		}
 		return true

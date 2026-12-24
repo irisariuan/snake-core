@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/irisariuan/snake-core/shared/content"
+	"github.com/irisariuan/snake-core/shared/websock"
 )
 
 type fakeSite struct {
@@ -194,7 +195,7 @@ func TestMessageStart(t *testing.T) {
 		t.Errorf("%d %q", len([]rune(m.Text)), m.Text)
 	}
 	// A text is not cut within a letter.
-	s := &side{}
+	s := &side{most: textMax}
 	if got := s.message(true, []byte("a"+strings.Repeat("é", textMax)), false); !got.Cut || len(got.Text) != textMax-1 {
 		t.Errorf("%d", len(got.Text))
 	}
@@ -208,5 +209,48 @@ func TestIsText(t *testing.T) {
 	}
 	if !content.IsText([]byte("aé")[:2], true) || content.IsText([]byte("aé")[:2], false) {
 		t.Error("cut within a letter")
+	}
+}
+
+// The body of a blocked switch of protocols is the connection: nothing waits
+// for what the site says on it.
+func TestBlockedSocket(t *testing.T) {
+	free := uint64(1 << 40)
+	h, _ := stored(t, &free)
+	h.KeepUpTo(-1)
+	x := Begin(Options{Hub: h, Host: "a.test", Rules: compile([]content.Rule{{Direction: "download", Where: "whole", Action: "block"}})})
+	req, _ := http.NewRequest("GET", "https://a.test/ws", nil)
+	req.Header = http.Header{"Upgrade": {"websocket"}}
+	x.Request(req, "a.test")
+	body := &fakeSite{Reader: strings.NewReader("")}
+	r := &http.Response{StatusCode: 101, Header: http.Header{"Upgrade": {"websocket"}, "Content-Type": {"text/plain"}}, Body: body}
+	if !x.Response(r, "a.test") {
+		t.Fatal("not blocked")
+	}
+	if _, taken := r.Body.(*Taken); taken {
+		t.Error("the connection is read as a body")
+	}
+	if e, _ := h.Event(x.ev.ID); !e.Done || e.WebSocket {
+		t.Errorf("%+v", e)
+	}
+}
+
+func TestLongMessages(t *testing.T) {
+	free := uint64(1 << 40)
+	h, _ := stored(t, &free)
+	long := strings.Repeat("ä", 150<<10) // 300 KB
+	for most, want := range map[int64]int{0: textMax, 1: textMax, 100 << 10: 100 << 10, 1 << 20: heldMax, -1: heldMax} {
+		h.KeepUpTo(most)
+		x := Begin(Options{Hub: h, Host: "a.test"})
+		s := &side{x: x, host: "a.test", dir: "download"}
+		if s.Mode(websock.Text); !s.keep {
+			t.Fatal("not kept")
+		}
+		s.Size(len(long), true)
+		s.Piece(websock.Text, []byte(long), true)
+		e, _ := h.Event(x.ev.ID)
+		if len(e.Messages) != 1 || len(e.Messages[0].Text) != want || !e.Messages[0].Cut || e.Messages[0].Size != int64(len(long)) {
+			t.Errorf("%d: %d messages, %+v", most, len(e.Messages), e.Messages[0].Start())
+		}
 	}
 }

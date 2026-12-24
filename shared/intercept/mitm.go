@@ -810,6 +810,8 @@ type Request struct {
 	Rules *inspect.Set
 	// Exchange adds to what is said of each request on the connection, or
 	// done with it (nil: nothing). Several requests may call it at once.
+	// It must leave Options.Rules alone, which are read again for each message
+	// of a WebSocket: Rules above is for more of them.
 	Exchange func(*inspect.Options)
 	// Began is told when the app accepted the certificate, and gives the
 	// connection's number (inspect.Event.Conn).
