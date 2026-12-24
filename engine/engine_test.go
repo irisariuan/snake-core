@@ -37,7 +37,8 @@ type world struct {
 	dnsVia map[string][]string
 	// secure, if set, is the far side of connections to port 443.
 	secure func(via string) net.Conn
-	cut    bool // answers over UDP do not fit
+	ech    map[string][]byte // name -> the ECH keys in its HTTPS record
+	cut    bool              // answers over UDP do not fit
 }
 
 func (w *world) serve(via, network string, dst netip.AddrPort) net.Conn {
@@ -133,6 +134,11 @@ func (w *world) answer(via string, q []byte) []byte {
 		vals := w.dns[cur]
 		if isSpecial && cur == name {
 			vals = special
+		}
+		if keys := w.ech[cur]; keys != nil && qu.Type == dnsmessage.TypeHTTPS {
+			b.HTTPSResource(dnsmessage.ResourceHeader{Name: qu.Name, Class: dnsmessage.ClassINET, TTL: 300}, dnsmessage.HTTPSResource{SVCBResource: dnsmessage.SVCBResource{
+				Priority: 1, Target: dnsmessage.MustNewName("."), Params: []dnsmessage.SVCParam{{Key: dnsmessage.SVCParamECH, Value: keys}}}})
+			break
 		}
 		if qu.Type == dnsmessage.TypePTR {
 			for _, v := range vals {
