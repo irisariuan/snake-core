@@ -101,7 +101,7 @@ func readSite(line string) (Line, error) {
 		return Line{}, errApp
 	case strings.HasPrefix(lo, "asn:") || strings.HasPrefix(lo, "cidr:") || strings.HasPrefix(lo, "ip:") || address(rest):
 		return Line{}, errAddress
-	case match.IsRoute(rest) || match.IsDropExpr(rest) || match.IsRedirect(rest) || command.MatchString(rest):
+	case match.IsRoute(rest) || match.IsDropExpr(rest) || match.IsRedirect(rest) || match.IsExtension(rest) || command.MatchString(rest):
 		return Line{}, errAction
 	}
 	site, path := splitPath(rest)

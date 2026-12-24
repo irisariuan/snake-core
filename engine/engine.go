@@ -768,9 +768,21 @@ func (e *Engine) planNow(f decide.Flow, opening bool) route {
 			v.Action = config.ActionDirect
 			return route{v: v, via: "direct"}
 		}
-		return e.routeLocked(v, f.Lead)
+		return e.eitherLocked(v, f.Lead)
 	}
-	return e.routeLocked(v, f.Dst)
+	return e.eitherLocked(v, f.Dst)
+}
+
+// eitherLocked is routeLocked, and where an extension failed the other way
+// of the two if v would go out directly now (decide.Verdict.Otherwise).
+func (e *Engine) eitherLocked(v decide.Verdict, dst netip.Addr) route {
+	other := v.Otherwise
+	v.Otherwise = nil
+	r := e.routeLocked(v, dst)
+	if other != nil && guardOf(r) == unguarded {
+		return e.routeLocked(*other, dst)
+	}
+	return r
 }
 
 // routeLocked lists the ways of a verdict for a flow to dst (not valid: a

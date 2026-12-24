@@ -66,10 +66,8 @@ func extensions(ds []*Rules, f Flow) (a Answer) {
 			p := &d.set.Extensions[i]
 			x := f.Extensions.of(p.Value)
 			switch {
-			case x.Block || x.Failed && p.OnFailBlock:
-				if !f.PastDrops {
-					return Answer{What: Drop, Rule: d.prefix + p.Raw}
-				}
+			case !f.PastDrops && (x.Block || x.Failed && p.OnFailBlock):
+				return Answer{What: Drop, Rule: d.prefix + p.Raw}
 			case x.Failed:
 				if a.Unsure == "" {
 					a.Unsure = d.prefix + p.Raw

@@ -99,6 +99,10 @@ type Verdict struct {
 	// Unanswered is the extension: rule whose extension failed and could have
 	// changed the way ("": none). The flow goes the more protected way.
 	Unanswered string `json:"unanswered,omitempty"`
+	// Otherwise is where the flow goes if none of the tunnels of this verdict
+	// is up and it would go out directly: an extension failed, and that is
+	// its other answer. nil: there is none.
+	Otherwise *Verdict `json:"-"`
 	// Blocked: a lookup, and the connections to its name are refused. The
 	// rest says where the lookup goes.
 	Blocked bool `json:"-"`
@@ -429,23 +433,53 @@ func (e *Engine) decide(f Flow, wide *string) Verdict {
 		return e.walk(f, wide, nil)
 	}
 	// Nothing is remembered of the way that is not taken.
-	ask, w := f, *wide
+	ask := f
 	ask.Opening = false
-	var yes *Verdict
-	v := e.walk(ask, &w, &yes)
-	if yes != nil && protection(*yes, f.Lookup) >= protection(v, f.Lookup) {
-		return *yes
-	}
-	if f.Opening {
-		w = *wide
-		yes = nil
-		v = e.walk(f, &w, &yes)
+	v, w, took := e.either(ask, *wide)
+	if took == no && f.Opening {
+		if e.between != nil {
+			e.between()
+		}
+		// Something may have ended since, so this is compared again.
+		v, w, _ = e.either(f, *wide)
 	}
 	*wide = w
-	if yes != nil {
-		v.Unanswered = yes.Unanswered
-	}
 	return v
+}
+
+// yes and no name the way that either takes.
+const (
+	no = iota
+	yes
+)
+
+// either follows both answers of the extensions that failed. It returns also
+// what is left of wide, and which way this is.
+func (e *Engine) either(f Flow, wide string) (Verdict, string, int) {
+	var y asked
+	v := e.walk(f, &wide, &y)
+	if y.v == nil {
+		return v, wide, no
+	}
+	a, b := protection(*y.v, f.Lookup), protection(v, f.Lookup)
+	// Directly by a policy is less than by none: OtherDNS and an app's calls
+	// go by the latter.
+	if a < b || a == 0 && (!v.Matched || v.Action == config.ActionBlock) {
+		v.Unanswered = y.v.Unanswered
+		return v, wide, no
+	}
+	if !y.v.KillSwitch {
+		v.Unanswered = y.v.Unanswered
+		y.v.Otherwise = &v
+	}
+	return *y.v, y.wide, yes
+}
+
+// asked is the most protected way that a yes gives, nil if none failed, and
+// what is left of the device-wide rule there (see decide).
+type asked struct {
+	v    *Verdict
+	wide string
 }
 
 // protection ranks how little of a flow a verdict lets out past a tunnel.
@@ -464,9 +498,9 @@ func protection(v Verdict, lookup bool) int {
 }
 
 // walk goes through the policies. Where an extension failed it goes on as if
-// it had said no; yes gets the most protected verdict among those where it had
+// it had said no; y gets the most protected verdict among those where it had
 // said yes, if there is one.
-func (e *Engine) walk(f Flow, wide *string, yes **Verdict) Verdict {
+func (e *Engine) walk(f Flow, wide *string, y *asked) Verdict {
 	prof, _ := e.cfg.ProfileAt(f.At)
 	// blocked is what refuses the connections to a name being looked up.
 	// Its lookup goes on to the rules after that one: a tunnel that takes
@@ -554,11 +588,14 @@ func (e *Engine) walk(f Flow, wide *string, yes **Verdict) Verdict {
 		if f.As != 0 && r.What != ruleset.Leave {
 			return e.verdict(p, f, pl, "leak:webrtc")
 		}
-		if r.Unsure != "" && yes != nil && f.As == 0 && pl.Action != config.ActionBlock {
+		if r.Unsure != "" && y != nil && f.As == 0 && pl.Action != config.ActionBlock {
 			v := e.verdict(p, f, pl, r.Unsure)
 			v.Unanswered, v.Blocked = r.Unsure, blocked != nil
-			if (v.Action == config.ActionTunnel || blocked == nil) && (*yes == nil || protection(v, f.Lookup) > protection(**yes, f.Lookup)) {
-				*yes = &v
+			if (v.Action == config.ActionTunnel || blocked == nil) && (y.v == nil || protection(v, f.Lookup) > protection(*y.v, f.Lookup)) {
+				y.v, y.wide = &v, *wide
+				if own != nil && !*own {
+					y.wide = ""
+				}
 			}
 		}
 		// A later policy can still match it.
@@ -794,9 +831,10 @@ func (e *Engine) ReverseWays(f Flow) []Verdict {
 		if p.leak(f, pl.Action == config.ActionTunnel || pl.Action == config.ActionVia) != "" {
 			break
 		}
-		what := p.takes(dests, plain, f).What
-		if what == ruleset.Drop || what == ruleset.Route {
-			break
+		r := p.takes(dests, plain, f)
+		what := r.What
+		if what == ruleset.Drop || what == ruleset.Route || r.Unsure != "" {
+			break // for the last: it may take the flow
 		}
 		if what == ruleset.None && pl.Action == config.ActionTunnel && slices.ContainsFunc(dests, (*ruleset.Rules).ReverseDNS) {
 			ways = append(ways, e.verdict(p, f, pl, ""))

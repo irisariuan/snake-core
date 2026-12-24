@@ -93,7 +93,7 @@ func TestExtensions(t *testing.T) {
 		{"onfail=block", []config.Policy{tunnel("a", "extension[onfail=block]:x")}, nil, false, 1, config.ActionBlock, false, 1},
 		{"onfail=block, but it said no", []config.Policy{tunnel("a", "extension[onfail=block]:x")}, says{"x": no}, false, 0, config.ActionDirect, false, 1},
 		{"the policy takes the site itself", []config.Policy{tunnel("a", "extension:x", site), guarded(site)}, nil, false, 1, config.ActionTunnel, false, 1},
-		{"direct either way", []config.Policy{does(config.ActionDirect, "extension:x")}, nil, false, 1, config.ActionDirect, true, 1},
+		{"direct either way", []config.Policy{does(config.ActionDirect, "extension:x")}, nil, false, 0, config.ActionDirect, true, 1},
 
 		// Lookups go where the connection would.
 		{"lookup, yes", []config.Policy{tunnel("a", "extension:x")}, says{"x": yes}, true, 1, config.ActionTunnel, false, 1},
@@ -101,7 +101,10 @@ func TestExtensions(t *testing.T) {
 		{"lookup of what is blocked goes on to the tunnel", []config.Policy{tunnel("a", "extension:x"), tunnel("b", site)}, says{"x": block}, true, 2, config.ActionTunnel, false, 1},
 		{"lookup, tunnel or blocked", []config.Policy{tunnel("a", "extension:x"), does(config.ActionBlock, site)}, nil, true, 1, config.ActionTunnel, true, 1},
 		{"lookup, blocked before and failed", []config.Policy{does(config.ActionBlock, site), tunnel("a", "extension:x")}, nil, true, 2, config.ActionTunnel, true, 1},
-		{"lookup, onfail=block", []config.Policy{tunnel("a", "extension[onfail=block]:x"), tunnel("b", site)}, nil, true, 2, config.ActionTunnel, false, 1},
+		{"lookup, direct or by none", []config.Policy{does(config.ActionDirect, "extension:x")}, nil, true, 0, config.ActionDirect, true, 1},
+		{"lookup, direct or blocked", []config.Policy{does(config.ActionDirect, "extension:x"), does(config.ActionBlock, site)}, nil, true, 2, config.ActionBlock, true, 1},
+		{"lookup, onfail=block, one policy", []config.Policy{guarded("extension[onfail=block]:x")}, nil, true, 1, config.ActionTunnel, true, 1},
+		{"lookup, onfail=block", []config.Policy{tunnel("a", "extension[onfail=block]:x"), guarded(site)}, nil, true, 2, config.ActionTunnel, true, 1},
 	} {
 		e := extensionEngine(t, tc.pols...)
 		for _, opening := range []bool{false, true} {
@@ -154,5 +157,46 @@ func TestExtensionNoSteps(t *testing.T) {
 	f := Flow{Names: []string{"site.example"}, Dst: netip.MustParseAddr("203.0.113.7"), Network: "udp", Port: 443, NoSteps: true}
 	if v, asked := told(e, f, map[string]ruleset.Says{"x": {Yes: true}}); v.Matched || len(asked) > 0 {
 		t.Errorf("%+v, asked %v", v, asked)
+	}
+}
+
+// Something a rule goes by ends between the two looks: the way is compared
+// again.
+func TestExtensionFailedComparesAgain(t *testing.T) {
+	on := true
+	e := extensionEngine(t,
+		config.Policy{Tunnels: []string{"a"}, Domains: []string{"extension:x"}},
+		config.Policy{Tunnels: []string{"k"}, KillSwitch: &on, Domains: []string{"if:open.example;then:route:site.example"}})
+	s := NewSessions()
+	dst := netip.MustParseAddr("203.0.113.7")
+	open := s.Opened("", []string{"open.example"}, netip.MustParseAddr("203.0.113.8"))
+	f := Flow{Names: []string{"site.example"}, Dst: dst, Network: "tcp", Port: 443, Sessions: s, Opening: true}
+	ask := f
+	ask.Opening = false
+	if v, _ := told(e, ask, nil); v.Policy != 2 {
+		t.Fatalf("%+v", v)
+	}
+	e.between = open.Close
+	if v, _ := told(e, f, nil); v.Policy != 1 || v.Action != config.ActionTunnel {
+		t.Errorf("%+v", v)
+	}
+}
+
+// What the policy allows of encrypted DNS holds for a yes that is assumed.
+func TestExtensionFailedKeepsOwnDNS(t *testing.T) {
+	off := false
+	c := config.Default()
+	c.BlockDoT = config.BlockAlways
+	c.Tunnels = []config.Tunnel{{ID: "a", Name: "a", Type: config.TypeWireGuard, Enabled: true}}
+	c.Policies = []config.Policy{{ID: 1, Name: "A", Enabled: true, Tunnels: []string{"a"}, Apps: []string{"name:curl"}, Domains: []string{"extension:x"},
+		Leak: config.Leak{OwnDoT: true, BlockDoT: &off}}}
+	if err := c.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	f := Flow{App: config.App{Path: "/usr/bin/curl"}, Dst: netip.MustParseAddr("203.0.113.7"), Network: "tcp", Port: 853}
+	for _, say := range []map[string]ruleset.Says{nil, {"x": {Yes: true}}} {
+		if v, _ := told(New(c, nil), f, say); v.Action != config.ActionTunnel {
+			t.Errorf("%v: %+v", say, v)
+		}
 	}
 }

@@ -1,7 +1,6 @@
 package engine
 
 import (
-	"errors"
 	"slices"
 	"strconv"
 	"strings"
@@ -90,9 +89,6 @@ func connectionOf(f decide.Flow, place string) extension.Connection {
 		Names: f.Names, Port: int(f.Port), Protocol: f.Network, App: f.App.ID, Apps: appNames(f.App),
 		Device: f.App.Device, Network: place, Lookup: f.Lookup,
 	}
-	if len(c.Names) == 0 {
-		c.Names = f.Reverse
-	}
 	if f.Dst.IsValid() {
 		c.Address = f.Dst.Unmap().String()
 	}
@@ -135,10 +131,6 @@ func (s *said) about(name string, c extension.Connection) ruleset.Says {
 	says := ruleset.Says{Yes: v.Yes, Block: v.Block, Word: v.Word}
 	if err != nil {
 		says = ruleset.Says{Failed: true}
-		var why *extension.Error
-		if errors.As(err, &why) && why.Kind == extension.Busy {
-			return says // the next one may get an answer
-		}
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()

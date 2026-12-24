@@ -177,3 +177,59 @@ func BenchmarkPlanWithExtension(b *testing.B) {
 		})
 	}
 }
+
+// Without an answer nothing goes out more openly than a no would send it.
+func TestExtensionFailedNotWorseThanNo(t *testing.T) {
+	policy := func(id int, action string, tunnel string, rules ...string) config.Policy {
+		p := config.Policy{ID: id, Name: "p" + tunnel + action, Enabled: true, Action: action, Domains: rules}
+		if tunnel != "" {
+			p.Tunnels = []string{tunnel}
+		}
+		return p
+	}
+	const site = "work.example"
+	for name, tc := range map[string]struct {
+		pols        []config.Policy
+		other       string
+		down        bool // the tunnel of the policy that asks
+		lookup, via string
+	}{
+		"a direct policy and OtherDNS":     {[]config.Policy{policy(1, config.ActionDirect, "", "extension:x")}, "nyc", false, "nyc", "direct"},
+		"its tunnel is down":               {[]config.Policy{policy(1, "", "tokyo", "extension:x"), policy(2, "", "nyc", site)}, "", true, "nyc", "nyc"},
+		"its tunnel is up":                 {[]config.Policy{policy(1, "", "tokyo", "extension:x"), policy(2, "", "nyc", site)}, "", false, "tokyo", "tokyo"},
+		"its tunnel is down, then blocked": {[]config.Policy{policy(1, "", "tokyo", "extension:x"), policy(2, config.ActionBlock, "", site)}, "nyc", true, "nyc", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newRigWith(t, tc.pols, func(c *config.Config) { c.OtherDNS = tc.other })
+			r.w.dns[site] = []string{"192.0.2.80"}
+			if tc.down {
+				r.e.mu.Lock()
+				delete(r.e.tunnels, "tokyo")
+				r.e.mu.Unlock()
+			}
+			r.lookup(t, site)
+			for _, q := range asked(r) {
+				if q != tc.lookup+" "+site {
+					t.Errorf("the lookup went out as %q", q)
+				}
+			}
+			got, err := r.get(t, "192.0.2.80:8443")
+			if want := tc.via + ":192.0.2.80:8443"; tc.via != "" && got != want || tc.via == "" && err == nil {
+				t.Errorf("%q %v", got, err)
+			}
+		})
+	}
+}
+
+// The same for a call, which its app's policy takes when no policy takes its
+// address.
+func TestExtensionFailedCall(t *testing.T) {
+	on := true
+	r := newRig(t, []config.Policy{
+		{ID: 1, Name: "asks", Enabled: true, Action: config.ActionDirect, Domains: []string{"extension:x"}},
+		{ID: 2, Name: "Video", Enabled: true, Tunnels: []string{"tokyo"}, KillSwitch: &on, Domains: []string{"meet.example"}, Leak: config.Leak{WebRTC: &on}},
+	})
+	if f := (decide.Flow{Dst: netip.MustParseAddr("203.0.113.9"), Network: "udp", Port: 5000}); !r.e.free(f) {
+		t.Error("the call goes directly by the policy that asked in vain")
+	}
+}
