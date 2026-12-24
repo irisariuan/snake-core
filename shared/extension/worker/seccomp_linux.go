@@ -23,9 +23,10 @@ var refused = append([]uint32{
 
 // canFilter reports whether the kernel has seccomp's filters for all threads
 // (seccomp(2): it then reads the filter, which is not there). Without them, as
-// on routers, a worker that a script took over can start processes and share
-// memory, both within its limits, and make segments of System V shared memory
-// if the kernel has those. What it starts is ended with it (watch).
+// on routers, a worker that a script took over can start processes, of which
+// each has the limits of memory for itself, and use System V's shared memory
+// if the kernel has that. What it started and made is gone when it ends
+// (sweep_linux.go), but until then it can use up a router's memory.
 var canFilter = sync.OnceValue(func() bool {
 	_, _, err := unix.Syscall(unix.SYS_SECCOMP, unix.SECCOMP_SET_MODE_FILTER, unix.SECCOMP_FILTER_FLAG_TSYNC, 0)
 	return err == unix.EFAULT
@@ -73,7 +74,7 @@ func filter() error {
 		// Memory that RLIMIT_DATA does not count.
 		unix.SockFilter{Code: equal, K: sysMmap, Jf: 3},
 		arg(3),
-		unix.SockFilter{Code: set, K: unix.MAP_SHARED, Jf: 1},
+		unix.SockFilter{Code: set, K: unix.MAP_SHARED | unix.MAP_GROWSDOWN, Jf: 1},
 		no(unix.EPERM),
 		yes,
 	)

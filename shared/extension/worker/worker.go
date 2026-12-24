@@ -52,7 +52,7 @@ func Main(args []string) int {
 	}
 	extension.Warm()
 	if err := drop(limits == extension.Phone); err != nil {
-		fmt.Fprintln(os.Stderr, "extensions do not run, as their process could not give up its rights:", err)
+		fmt.Fprintln(os.Stderr, "extensions: they do not run, as their process could not give up its rights:", err)
 		return 1
 	}
 	if err := extension.Serve(os.Stdin, os.Stdout, limits); err != nil {
@@ -74,32 +74,35 @@ func New(path string, phone bool, log io.Writer) *extension.Process {
 }
 
 func start(path string, args []string, log io.Writer) (w extension.Worker, err error) {
-	over := watch(path)
+	count, err := watch(path)
+	if err != nil {
+		return w, err
+	}
 	defer func() {
 		if err != nil {
-			over()
+			count.over()
 		}
 	}()
 	// The first way is the strictest; a system may lack what it needs.
 	for i, prepare := range ways() {
-		if w, err = startAs(prepare, path, args, log, over); err == nil || !lacks(err) {
+		if w, err = startAs(prepare, path, args, log, count); err == nil || !lacks(err) {
 			break
 		}
 		if i == 0 && log != nil {
-			fmt.Fprintln(log, "this system cannot keep the process of the extensions apart in every way:", err)
+			fmt.Fprintln(log, "extensions: this system cannot keep the process of the extensions apart in every way:", err)
 		}
 	}
 	return w, err
 }
 
-func startAs(prepare func(*exec.Cmd) (started, error), path string, args []string, log io.Writer, over func()) (w extension.Worker, err error) {
+func startAs(prepare func(*exec.Cmd) (started, error), path string, args []string, log io.Writer, count *watched) (w extension.Worker, err error) {
 	cmd := exec.Command(path, args...)
 	cmd.Env = []string{} // it says things about the system and the user
 	if zone, ok := os.LookupEnv("TZ"); ok {
 		cmd.Env = append(cmd.Env, "TZ="+zone)
 	}
 	cmd.Stderr = &capped{w: log, left: 4 << 10}
-	cmd.WaitDelay = time.Second
+	cmd.WaitDelay = 100 * time.Millisecond // for its last words; what it left behind may hold on to them
 	s, err := prepare(cmd)
 	if err != nil {
 		return w, err
@@ -128,15 +131,17 @@ func startAs(prepare func(*exec.Cmd) (started, error), path string, args []strin
 	begun := false
 	kill := func() {
 		once.Do(func() {
+			if begun {
+				count.ends()
+			}
 			cmd.Process.Kill()
 			in.Close()
 			go func() {
-				cmd.Process.Wait() // cmd.Wait takes longer if its output is still open
-				if begun {
-					over()
-				}
 				cmd.Wait()
 				free()
+				if begun {
+					count.over()
+				}
 			}()
 		})
 	}
