@@ -28,6 +28,29 @@ import (
 	"github.com/irisariuan/snakey-protocol/snakey/pair"
 )
 
+// No test asks the real network for servers that wait for a device (mDNS).
+func init() {
+	findNearby = func(context.Context, time.Duration) []snakeypair.Nearby {
+		return []snakeypair.Nearby{{Name: "stand-in", Addr: "192.0.2.4:7445"}}
+	}
+	findComputers = func(context.Context, time.Duration) []snakeypair.Nearby {
+		return []snakeypair.Nearby{{Name: "stand-in computer", Addr: "192.0.2.5:7445"}}
+	}
+}
+
+// Each address of the API has its own search.
+func TestNearby(t *testing.T) {
+	_, call := controlDaemon(t, config.Default())
+	for p, want := range map[string]string{
+		"/v1/snakey/pair/nearby": `[{"name":"stand-in","addr":"192.0.2.4:7445"}]`,
+		"/v1/computers/nearby":   `[{"name":"stand-in computer","addr":"192.0.2.5:7445"}]`,
+	} {
+		if code, b := call("GET", p, ""); code != http.StatusOK || strings.TrimSpace(b) != want {
+			t.Errorf("%s: %d %s", p, code, b)
+		}
+	}
+}
+
 func controlDaemon(t *testing.T, cfg *config.Config) (*Daemon, func(method, path, body string) (int, string)) {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "config.json")
