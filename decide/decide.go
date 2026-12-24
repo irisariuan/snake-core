@@ -104,9 +104,6 @@ type Verdict struct {
 	// Redirect is the name or address to connect to instead (redirect:
 	// rules); the lookup of its name goes the way of the policy's others.
 	Redirect string `json:"redirect,omitempty"`
-	// SendTo is where the browser is sent instead (redirect[mode=browser]:
-	// rules): this device answers, and nothing goes out.
-	SendTo string `json:"send_to,omitempty"`
 	// DNSServer is the resolver to ask through the tunnel (the
 	// policy's leak protection), when set.
 	DNSServer string `json:"dns_server,omitempty"`
@@ -488,11 +485,7 @@ func (e *Engine) decide(f Flow, wide *string) Verdict {
 			}
 			v.Blocked = blocked != nil
 			if v.Action != config.ActionBlock && !v.Blocked {
-				if r.Browser {
-					v.SendTo = r.To
-				} else {
-					v.Redirect = r.To
-				}
+				v.Redirect = r.To
 			}
 			return v
 		}

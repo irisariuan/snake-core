@@ -83,12 +83,17 @@ func (e *Engine) hidesName(app config.App, h sni.Hello, known []string, dst neti
 func (e *Engine) intercept(f decide.Flow, r route, known []string, dst netip.AddrPort, in, out net.Conn, seq uint64, redial func(context.Context) (net.Conn, error)) (_, _ net.Conn, done bool) {
 	app, policy := f.App, e.opener(r.v)
 	h, whole, in := sni.TCPHello(in)
-	if !whole {
+	ended := e.mitm.Ended()
+	// Again whether it is paused: the program may have taken its time.
+	if !whole || !e.intercepts(app, policy, dst) {
 		return in, out, false
 	}
-	q := mitm.Request{App: app, Policy: policy, Conn: seq, Dst: dst.String(), Name: h.ServerName, ALPN: h.ALPN, ECH: h.ECH, Client: in, Up: out, Redial: redial,
+	q := mitm.Request{App: app, Policy: policy, Dst: dst.String(), Name: h.ServerName, ALPN: h.ALPN, ECH: h.ECH, Client: in, Up: out, Ended: ended, Redial: redial,
 		PolicyOf: func(name string) int { return e.openerOf(app, dst, name) },
-		Began:    func() { e.change(seq, func(r *Record) { r.Intercepted, r.Conn = true, seq }) }}
+		Began: func() uint64 {
+			e.change(seq, func(r *Record) { r.Intercepted, r.Conn = true, seq })
+			return seq
+		}}
 	// seen is what is known of a name that the app does not hide.
 	seen := func() {
 		q.Seen, q.Ask = true, e.askFor(app, h.ServerName)

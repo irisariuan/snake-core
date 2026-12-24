@@ -53,7 +53,7 @@ func TestMatch(t *testing.T) {
 		{"a.ads.example.com", "192.0.2.1", []*Rules{d}, Answer{What: Drop, Rule: "drop[type=pretend]:ads.example.com", DropType: "pretend"}},
 		{"www.example.com", "198.51.100.1", []*Rules{d}, Answer{What: Drop, Rule: "drop:cidr:198.51.100.0/24"}},
 		{"old.example", "", []*Rules{d}, Answer{What: Route, Rule: "redirect:old.example;to:new.example", To: "new.example"}},
-		{"web.example", "", []*Rules{d}, Answer{What: Route, Rule: "redirect[mode=browser]:web.example;to:site.example", To: "site.example", Browser: true}},
+		{"web.example", "", []*Rules{d}, Answer{What: Drop, Rule: "redirect[mode=browser]:web.example;to:site.example"}},
 		{"other.example", "8.8.8.8", []*Rules{d}, Answer{}},
 		{"example.net", "192.0.2.1", []*Rules{d, own}, Answer{What: Drop, Rule: "app:(name:x):drop:example.net"}},
 		{"ok.example.com", "", []*Rules{own, d}, Answer{What: Leave}},
