@@ -6,7 +6,6 @@ import (
 	"errors"
 	"net"
 	"net/http"
-	"net/url"
 	"slices"
 	"strings"
 	"time"
@@ -76,12 +75,6 @@ func (q quiet) send(m *Proxy, app config.App, name string, req *http.Request) (*
 	return mitm.Once(c).RoundTrip(req)
 }
 
-// sameSite reports whether the draft is for the site it was made from.
-func sameSite(d inspect.Draft, from inspect.Origin) (_ *url.URL, same bool) {
-	u, err := url.Parse(strings.TrimSpace(d.URL))
-	return u, err == nil && strings.EqualFold(strings.TrimSuffix(u.Hostname(), "."), strings.TrimSuffix(from.Host, "."))
-}
-
 var errQuietPort = errors.New("the app looked this site up in secret, so the request can only go to the same port again")
 
 // errOffNow: nothing of a request is kept while interception is off.
@@ -119,7 +112,11 @@ func (m *Proxy) Send(d inspect.Draft, way Way) (id uint64, err error) {
 	}
 	app, _ := from.App.(config.App)
 	if q, ok := from.Way.(quiet); ok {
-		if u, same := sameSite(d, from); same {
+		u, err := d.Address()
+		if err != nil {
+			return 0, err
+		}
+		if strings.EqualFold(u.Hostname(), strings.TrimSuffix(from.Host, ".")) {
 			if p := u.Port(); p != "" && p != "443" {
 				return 0, errQuietPort
 			}
@@ -127,7 +124,7 @@ func (m *Proxy) Send(d inspect.Draft, way Way) (id uint64, err error) {
 				return 0, errNoLater
 			}
 			return m.Hub.Send(d, inspect.Options{App: app, Way: q}, func(req *http.Request) (*http.Response, error) {
-				return q.send(m, app, strings.TrimSuffix(from.Host, "."), req)
+				return q.send(m, app, req.URL.Hostname(), req)
 			})
 		}
 	}

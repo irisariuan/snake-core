@@ -47,6 +47,7 @@ func TestSentAgainHidden(t *testing.T) {
 		{name: "an older key", r: Request{keys: own, list: configList(old)}, urls: []string{""}, seen: 1},
 		{name: "no key", r: Request{keys: own}, urls: []string{""}},
 		{name: "a dot", r: Request{keys: own, list: configList(k)}, urls: []string{"https://" + secretName + "./", ""}, seen: 2},
+		{name: "letters", r: Request{keys: own, list: configList(k)}, urls: []string{"https://SECRET.example/", ""}, seen: 2},
 		{name: "another port", r: Request{keys: own, list: configList(k)}, urls: []string{"https://" + secretName + ":8443/"}, err: true},
 		{name: "another site", r: Request{keys: own, list: configList(k)}, urls: []string{"https://" + publicName + "/"}, asks: publicName},
 	} {

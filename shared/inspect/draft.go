@@ -7,12 +7,14 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"slices"
 	"strings"
 	"unicode/utf8"
 
 	"golang.org/x/net/http/httpguts"
+	"golang.org/x/net/idna"
 )
 
 // Draft is a request as a person edits it: one that is to be sent again
@@ -123,7 +125,7 @@ func (e *Event) Draft() (Draft, error) {
 // hadBody reports whether the request had a body that is not in ReqBody. A
 // blocked one may not have been sent.
 func (e *Event) hadBody() bool {
-	return e.Sent > 0 || len(e.ReqImage) > 0 || slices.ContainsFunc(e.ReqHeaders, func(l string) bool {
+	return e.Sent > 0 && !e.WebSocket || len(e.ReqImage) > 0 || slices.ContainsFunc(e.ReqHeaders, func(l string) bool {
 		v, ok := strings.CutPrefix(l, "content-length: ")
 		return ok && v != "0"
 	})
@@ -161,22 +163,52 @@ func (d *Draft) header() (http.Header, error) {
 	return h, nil
 }
 
-func (d *Draft) address() (*url.URL, error) {
+// Address is where the draft goes. Its host is as in a TLS hello: small
+// letters, other scripts as xn--, and no dot at the end.
+func (d *Draft) Address() (*url.URL, error) {
 	u, err := url.Parse(strings.TrimSpace(d.URL))
 	if err != nil {
 		return nil, errors.New("the address cannot be read")
 	}
 	if u.Scheme != "https" || u.Hostname() == "" {
-		return nil, errors.New("the address has to begin with https:// and name a site")
+		return nil, errNoSite
 	}
 	if u.User != nil {
 		return nil, errors.New("a name and password do not go in the address: use an Authorization header")
+	}
+	host, err := hostOf(u.Hostname())
+	if err != nil {
+		return nil, err
+	}
+	if host != u.Hostname() {
+		if p := u.Port(); p != "" {
+			host += ":" + p
+		}
+		u.Host = host
 	}
 	if u.Path == "" {
 		u.Path = "/"
 	}
 	u.Fragment, u.RawFragment = "", ""
 	return u, nil
+}
+
+var errNoSite = errors.New("the address has to begin with https:// and name a site")
+
+func hostOf(name string) (string, error) {
+	if _, err := netip.ParseAddr(name); err == nil {
+		return name, nil
+	}
+	if strings.IndexFunc(name, func(r rune) bool { return r >= utf8.RuneSelf }) >= 0 {
+		var err error
+		if name, err = idna.Lookup.ToASCII(name); err != nil {
+			return "", errors.New("the name of the site cannot be read")
+		}
+	}
+	if name = strings.TrimSuffix(strings.ToLower(name), "."); name == "" {
+		return "", errNoSite
+	}
+	return name, nil
 }
 
 func (d *Draft) method() (string, error) {
@@ -193,7 +225,7 @@ func (d *Draft) request(ctx context.Context) (*http.Request, error) {
 	if err != nil {
 		return nil, err
 	}
-	u, err := d.address()
+	u, err := d.Address()
 	if err != nil {
 		return nil, err
 	}

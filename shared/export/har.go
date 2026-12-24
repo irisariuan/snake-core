@@ -150,9 +150,13 @@ func entry(e *inspect.Event, clean bool) harEntry {
 	}
 	out.Comment = strings.Join(notes, " ")
 
+	sent, recv := e.Sent, e.Recv
+	if e.WebSocket { // that of its messages
+		sent, recv = 0, 0
+	}
 	h, kind := headers(e.ReqHeaders, clean)
 	out.Request = harRequest{Method: e.Method, URL: address, HTTPVersion: version, Headers: h, QueryString: query(address),
-		Cookies: cookies(e.ReqHeaders, clean, false), HeadersSize: -1, BodySize: e.Sent}
+		Cookies: cookies(e.ReqHeaders, clean, false), HeadersSize: -1, BodySize: sent}
 	switch {
 	case e.ReqBody != "":
 		out.Request.PostData = &harPost{MimeType: kind, Params: []harPair{}, Text: e.ReqBody}
@@ -164,8 +168,8 @@ func entry(e *inspect.Event, clean bool) harEntry {
 	}
 	h, kind = headers(e.RespHeaders, clean)
 	out.Response = harResponse{Status: e.Status, StatusText: http.StatusText(e.Status), HTTPVersion: version, Headers: h,
-		Cookies: cookies(e.RespHeaders, clean, true), HeadersSize: -1, BodySize: e.Recv,
-		Content: harContent{Size: e.Recv, MimeType: kind, Text: e.RespBody}}
+		Cookies: cookies(e.RespHeaders, clean, true), HeadersSize: -1, BodySize: recv,
+		Content: harContent{Size: recv, MimeType: kind, Text: e.RespBody}}
 	for _, p := range h {
 		if p.Name == "location" {
 			out.Response.RedirectURL = p.Value
@@ -179,7 +183,7 @@ func entry(e *inspect.Event, clean bool) harEntry {
 		c.Comment = cutNote
 	case e.RespBody != "":
 		c.Size = int64(len(e.RespBody)) // as it is here, not compressed
-	case e.Recv > 0:
+	case recv > 0:
 		c.Comment = noneNote
 	}
 	return out

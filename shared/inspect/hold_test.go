@@ -354,3 +354,30 @@ func TestHoldWhole(t *testing.T) {
 		t.Errorf("%q %v", d.BodyState, err)
 	}
 }
+
+func TestAddress(t *testing.T) {
+	for in, want := range map[string]string{
+		"https://SITE.test./a":           "https://site.test/a",
+		"https://b\u00dccher.test:8443/": "https://xn--bcher-kva.test:8443/",
+		"https://b%C3%BCcher.test":       "https://xn--bcher-kva.test/",
+		"https://secret\u3002test/":      "https://secret.test/",
+		"https://my_site.test/A":         "https://my_site.test/A",
+		"https://[2001:DB8::1]:44/":      "https://[2001:DB8::1]:44/",
+		"https://xn--a.test/":            "https://xn--a.test/",
+		"https://\u200d.test/":           "",
+		"https://./":                     "",
+	} {
+		u, err := (&Draft{URL: in}).Address()
+		if got := ""; err == nil {
+			if got = u.String(); got != want {
+				t.Errorf("%s: %s", in, got)
+			}
+		} else if want != "" {
+			t.Errorf("%s: %v", in, err)
+		}
+	}
+	e := Event{HasContent: true, WebSocket: true, Sent: 12, Host: "site.test", Path: "/"}
+	if d, err := e.Draft(); err != nil || d.BodyState != "" {
+		t.Errorf("%+v %v", d, err)
+	}
+}
