@@ -933,7 +933,7 @@ func TestStrippedNeverShown(t *testing.T) {
 				if issuer, _, err := r.get(r.s.roots); err == nil {
 					t.Fatalf("went through: %s", issuer)
 				}
-			} else if !r.Exposes(secretName, true) {
+			} else if !r.Exposes(r.app, secretName, true) {
 				t.Fatal("would go through")
 			}
 			for _, s := range r.s.states() {
@@ -948,7 +948,7 @@ func TestStrippedNeverShown(t *testing.T) {
 			}
 			later := time.Now().Add(mitm.StrippedFor + time.Second)
 			r.now = func() time.Time { return later }
-			if r.Exposes(secretName, true) || r.Owes() {
+			if r.Exposes(r.app, secretName, true) || r.Owes() {
 				t.Fatal("still closed when the answer is out of use")
 			}
 		})
@@ -985,5 +985,69 @@ func TestAliasKeepsKeys(t *testing.T) {
 	r.StripECH(r.app, 0, "www.unlisted.test", alias)
 	if answer := httpsRecord(t, configList(echKey(t, 1, publicName))); !bytes.Equal(r.StripECH(r.app, 0, secretName, answer), answer) {
 		t.Fatal("taken out")
+	}
+}
+
+// Closing one app's connections does not change what others are answered,
+// unless they look sites up for it, and lasts longer each time.
+func TestStrippedPerApp(t *testing.T) {
+	r := newRig(t, newSite(t, nil), config.MITM{OpenECH: true})
+	now := time.Now()
+	r.now = func() time.Time { return now }
+	answer := httpsRecord(t, configList(echKey(t, 1, publicName)))
+	bare := func(app config.App) bool { return !bytes.Equal(r.StripECH(app, 0, secretName, answer), answer) }
+	other, system, plain := config.App{Path: "/other"}, config.App{Path: "/resolver"}, config.App{Path: "/plain"}
+	r.StripECH(other, 0, "www.unlisted.test", answer) // it asks itself
+	if !bare(r.app) || r.Exposes(other, secretName, true) || !bare(r.app) {
+		t.Fatal("another app that asks itself counts")
+	}
+	if !bare(other) || !r.Exposes(other, secretName, true) || bare(other) || !bare(r.app) {
+		t.Fatal("not for the one app alone")
+	}
+	if r.Exposes(plain, secretName, false) || !r.Bare(plain, secretName) {
+		t.Fatal("an app that cannot hide names is closed")
+	}
+	now = now.Add(time.Hour)
+	for _, long := range []time.Duration{badSiteFor, 4 * badSiteFor, 16 * badSiteFor} {
+		if !bare(system) || !r.Exposes(plain, secretName, true) || !r.Exposes(plain, secretName, true) || bare(system) {
+			t.Fatal("not for the one that asked for the app")
+		}
+		if now = now.Add(long - time.Second); bare(system) {
+			t.Fatalf("not whole for %v", long)
+		}
+		now = now.Add(time.Second)
+	}
+	if !bare(system) {
+		t.Fatal("whole for too long")
+	}
+	r.letPass(keyOf(plain, secretName), pass{app: plain}, passFor)
+	r.Exposes(plain, secretName, true)
+	if now = now.Add(passFor - time.Second); bare(system) {
+		t.Fatal("not for as long as the app is let through")
+	}
+}
+
+// A site that gave ECH up is not asked with its old keys for long.
+func TestStrippedThenNone(t *testing.T) {
+	r := newRig(t, newSite(t, nil), config.MITM{OpenECH: true})
+	now := time.Now()
+	r.now = func() time.Time { return now }
+	r.StripECH(r.app, 0, secretName, httpsRecord(t, configList(echKey(t, 1, publicName))))
+	r.ech = mitm.ECHCache{}
+	none := func(_ context.Context, _ string, q []byte) []byte {
+		var m dnsmessage.Message
+		if m.Unpack(q) != nil {
+			return nil
+		}
+		m.Response, m.Additionals = true, nil
+		b, _ := m.Pack()
+		return b
+	}
+	if r.echOf(t.Context(), none, secretName) == nil {
+		t.Fatal("shown while an app relies on it")
+	}
+	now = now.Add(mitm.StrippedFor + time.Second)
+	if r.echOf(t.Context(), none, secretName) != nil {
+		t.Fatal("the old keys are still used")
 	}
 }

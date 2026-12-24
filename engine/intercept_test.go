@@ -219,7 +219,7 @@ func TestHiddenNamesAreLeftAlone(t *testing.T) {
 		{"carrier.example", []string{"carrier.example"}, true, false}, // the system says so
 		{"edge.cdn.example", nil, true, true},                         // an alias is no name a program connects to
 	} {
-		if got := r.e.hidesName(sni.Hello{ServerName: c.name, ECH: c.ech}, c.known, dst); got != c.want {
+		if got := r.e.hidesName(config.App{}, sni.Hello{ServerName: c.name, ECH: c.ech}, c.known, dst); got != c.want {
 			t.Errorf("%+v: %v", c, got)
 		}
 	}
@@ -473,7 +473,8 @@ func TestOpensECH(t *testing.T) {
 			}
 			tls.Client(far, conf).Handshake()
 		}()
-		_, out, done := r.e.intercept(app, 1, []string{"video.example"}, video, near, up, 0, nil)
+		// The address came from the lookup of another name: the record's target.
+		_, out, done := r.e.intercept(app, 1, []string{"svc.example"}, video, near, up, 0, nil)
 		if done != ech || !ech && out != up {
 			t.Fatalf("with ECH %v: closed %v", ech, done)
 		}

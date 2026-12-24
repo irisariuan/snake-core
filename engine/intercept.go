@@ -43,16 +43,17 @@ func (e *Engine) reads(app config.App) bool {
 // one, which is hidden (ECH). Browsers send a made-up ECH extension to every
 // site that does not offer ECH (RFC 9849, 6.2), and only the site can tell
 // the two apart. But the name of a real one, that of the company that
-// carries the site, is not one the program looked up.
-func (e *Engine) hidesName(h sni.Hello, known []string, dst netip.AddrPort) bool {
-	return h.ECH && !(len(known) > 0 && known[0] == h.ServerName) && !e.names.asked(dst.Addr(), h.ServerName)
+// carries the site, is not one the program looked up. One whose keys were
+// taken out of the answer is said for itself, whatever its address.
+func (e *Engine) hidesName(app config.App, h sni.Hello, known []string, dst netip.AddrPort) bool {
+	return h.ECH && !(len(known) > 0 && known[0] == h.ServerName) && !e.names.asked(dst.Addr(), h.ServerName) && !e.mitm.Bare(app, h.ServerName)
 }
 
 // intercept offers a connection to the proxy. done: it is over. Otherwise
 // what it returns is to be joined.
 func (e *Engine) intercept(app config.App, policy int, known []string, dst netip.AddrPort, in, out net.Conn, seq uint64, redial func(context.Context) (net.Conn, error)) (_, _ net.Conn, done bool) {
 	h, whole, in := sni.TCPHello(in)
-	if !whole || e.hidesName(h, known, dst) {
+	if !whole || e.hidesName(app, h, known, dst) {
 		return in, out, false
 	}
 	var up net.Conn
@@ -61,7 +62,7 @@ func (e *Engine) intercept(app config.App, policy int, known []string, dst netip
 	case e.mitm.Wants(app, policy, h.ServerName):
 		up, done, err = e.mitm.Intercept(mitm.Request{App: app, Policy: policy, Name: h.ServerName, ALPN: h.ALPN, ECH: h.ECH, Client: in, Up: out, Redial: redial,
 			Ask: e.askFor(app, h.ServerName), Began: func() { e.change(seq, func(r *Record) { r.Intercepted = true }) }})
-	case e.mitm.Exposes(h.ServerName, h.ECH):
+	case e.mitm.Exposes(app, h.ServerName, h.ECH):
 		out.Close()
 		err = mitm.ErrExposes
 	default:
@@ -95,11 +96,11 @@ func (e *Engine) refusesQUIC(app config.App, policy int, known []string, dst net
 	if h.ServerName == "" && len(known) > 0 {
 		h.ServerName = known[0] // the part that says it did not arrive
 	}
-	if !begins || e.hidesName(h, known, dst) {
+	if !begins || e.hidesName(app, h, known, dst) {
 		return in, false
 	}
 	return in, e.mitm.DropsQUIC(context.Background(), app, policy, h.ServerName, e.askFor(app, h.ServerName)) ||
-		e.mitm.Exposes(h.ServerName, true) // over TCP its whole hello tells
+		e.mitm.Bare(app, h.ServerName) // over TCP it is seen whether it can hide it
 }
 
 // discard throws away what a refused flow still sends, until it is silent.

@@ -23,13 +23,13 @@ const (
 )
 
 // Alias returns the name that the answer to a lookup of an HTTPS record sends
-// the program on to ("": none).
-func Alias(msg []byte) string {
+// the program on to ("": none). https is false if it is another answer.
+func Alias(msg []byte) (to string, https bool) {
 	if !asksHTTPS(msg) {
-		return ""
+		return "", false
 	}
 	_, _, alias, _ := echFromAnswer(msg)
-	return strings.ToLower(alias)
+	return strings.ToLower(alias), true
 }
 
 // asksHTTPS: an answer about the HTTPS record of a site on port 443. For
