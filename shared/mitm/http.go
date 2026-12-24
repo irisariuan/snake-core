@@ -76,10 +76,10 @@ func (h relayed) RoundTrip(req *http.Request) (*http.Response, error) {
 	}
 	x := h.Exchange()
 	if x.Request(req, h.Host) {
-		x.Finish(nil)
 		if req.Body != nil {
-			_ = req.Body.Close()
+			drop(req)
 		}
+		x.Finish(nil)
 		return h.blocked(req), nil
 	}
 	var resp *http.Response
@@ -108,10 +108,52 @@ func (h relayed) RoundTrip(req *http.Request) (*http.Response, error) {
 		resp.Body = &untilEnd{resp.Body, h.raw}
 	}
 	if x.Response(resp, h.Host) {
+		if t, ok := resp.Body.(taker); ok {
+			late := time.AfterFunc(takeFor, func() { _ = resp.Body.Close() })
+			t.Take()
+			late.Stop()
+		}
 		_ = resp.Body.Close()
 		return h.blocked(req), nil
 	}
 	return resp, nil
+}
+
+// taker is the body of a blocked message whose start the viewer is to show.
+type taker interface{ Take() }
+
+// takeFor is how long that start may take to come: the app waits for its
+// answer meanwhile.
+const takeFor = 2 * time.Second
+
+// answerTo is the key of a request's http.ResponseWriter.
+type answerTo struct{}
+
+// drop ends a blocked upload, of which the viewer may get the start. The
+// server's body cannot be closed while it is read, and closing it also waits
+// for some of the rest: only a deadline ends that when the app stalls.
+func drop(req *http.Request) {
+	w, ok := req.Context().Value(answerTo{}).(http.ResponseWriter)
+	c := http.NewResponseController(w)
+	ok = ok && c.SetReadDeadline(time.Now().Add(takeFor)) == nil
+	if t, is := req.Body.(taker); is && ok {
+		t.Take()
+	}
+	_ = req.Body.Close()
+	if !ok {
+		return
+	}
+	_ = c.SetReadDeadline(time.Time{})
+	if req.ProtoMajor == 1 && req.Context().Err() != nil {
+		// A read that failed ended the context of the whole connection, and
+		// with it all later requests on it.
+		w.Header().Set("Connection", "close")
+	}
+}
+
+// forward hands a request to the reverse proxy.
+func forward(rp http.Handler, w http.ResponseWriter, r *http.Request) {
+	rp.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), answerTo{}, w)))
 }
 
 // untilEnd is the body of an answer that ends when its connection does. If
@@ -263,7 +305,7 @@ func (h *HTTP) Relay() (sent int64, left bool) {
 					stop()
 				}
 			}()
-			rp.ServeHTTP(w, r)
+			forward(rp, w, r)
 		})
 		raw.Then(stop)
 		began(stop)
@@ -288,7 +330,7 @@ func (h *HTTP) Relay() (sent int64, left bool) {
 	srv.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		handlers.Add(1)
 		defer handlers.Done()
-		rp.ServeHTTP(w, r)
+		forward(rp, w, r)
 	})
 	stop := func() {
 		stopped.Store(true)
