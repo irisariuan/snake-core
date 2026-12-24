@@ -13,7 +13,7 @@ import (
 	"golang.org/x/net/dns/dnsmessage"
 
 	"github.com/irisariuan/snake-core/config"
-	"github.com/irisariuan/snake-core/mitm"
+	mitm "github.com/irisariuan/snake-core/shared/intercept"
 )
 
 // Connections that Snake opens in the name of an app, for a request that the

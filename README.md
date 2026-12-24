@@ -23,6 +23,9 @@ settings):
   the router which tunnel the traffic it sees should use. The router never
   hands tunnel keys to a client.
 
+What each part of a rule is called, and every command and option, is in
+[RULES.md](RULES.md).
+
 ## Packages
 
 | Package | What it does |
@@ -33,8 +36,6 @@ settings):
 | `flows` | Connections from Apple's network extension in the Mac app, beside the virtual interface |
 | `wg` | WireGuard tunnels inside the core, with no interface of their own |
 | `engine` | The data path: app lookup, name memory from DNS, decide, carry |
-| `mitm` | HTTPS interception for listed sites (off by default): the device's own certificate authority, and connections to the sites with their names hidden (ECH) where they can be |
-| `inspect` | rules for what is in intercepted messages (record, block, replace), and the live viewer's events, kept in memory only |
 | `procinfo` | The program behind a connection (macOS so far) |
 | `platform` | Per operating system: virtual interface, routes, sockets outside the capture (Linux, macOS) |
 | `server` | The Snake Server: a Snakey server for other devices (computers): their connections go through this device's policies, matched with `device:NAME`. Also a WireGuard server for devices with any WireGuard app, the same way |
@@ -56,6 +57,9 @@ Each folder is one feature: a program takes those it needs.
 | `shared/sitelist` | The list of the sites whose HTTPS is intercepted: the rule format for names, what is done with their traffic (`drop:example.com/ads`, see action.go), values in quotation marks (see quote.go), and how the list is saved for older versions |
 | `shared/content` | Content rules for intercepted HTTP messages: matching and editing addresses, headers and bodies |
 | `shared/export` | Intercepted requests written down for other tools: a curl command, a HAR file |
+| `shared/config` | Settings both read: which program a connection belongs to, HTTPS interception and its content rules |
+| `shared/intercept` | HTTPS interception for listed sites (off by default): the certificate authority, connections to the sites with their names hidden (ECH) where they can be, what apps refuse. A program says in the fields of `Proxy` and `Request` what it does its own way |
+| `shared/intercept/inspect` | Rules for what is in intercepted messages (record, block, replace), and the live viewer's events, kept in memory only |
 | `shared/inspect` | Content rules on the HTTP messages of intercepted connections, and the live viewer of them; holds requests for a person to edit, and sends them again |
 | `shared/mitm` | Parts of HTTPS interception: certificate authority, ECH lookup, relay as bytes or HTTP |
 | `shared/asn` | The address ranges of a network number (`asn:` rules) |

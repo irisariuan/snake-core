@@ -11,7 +11,7 @@ import (
 
 	"github.com/irisariuan/snake-core/capture"
 	"github.com/irisariuan/snake-core/config"
-	"github.com/irisariuan/snake-core/mitm"
+	mitm "github.com/irisariuan/snake-core/shared/intercept"
 	"github.com/irisariuan/snake-core/shared/sni"
 )
 

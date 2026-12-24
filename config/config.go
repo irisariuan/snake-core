@@ -1116,7 +1116,7 @@ func (c *Config) Validate() error {
 			return fmt.Errorf("encrypted DNS %q: want policy, always or never", m)
 		}
 	}
-	if err := c.MITM.validate(); err != nil {
+	if err := c.MITM.Validate(); err != nil {
 		return err
 	}
 	ids := map[string]bool{}

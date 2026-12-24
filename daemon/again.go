@@ -6,9 +6,9 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/irisariuan/snake-core/mitm"
 	"github.com/irisariuan/snake-core/shared/export"
 	"github.com/irisariuan/snake-core/shared/inspect"
+	mitm "github.com/irisariuan/snake-core/shared/intercept"
 )
 
 // Requests in intercepted connections, for the person to pause, edit, send

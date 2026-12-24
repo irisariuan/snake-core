@@ -1,4 +1,4 @@
-package mitm
+package intercept
 
 import (
 	"bytes"
@@ -12,9 +12,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/irisariuan/snake-core/config"
-	"github.com/irisariuan/snake-core/inspect"
+	"github.com/irisariuan/snake-core/shared/config"
 	held "github.com/irisariuan/snake-core/shared/inspect"
+	"github.com/irisariuan/snake-core/shared/intercept/inspect"
 	"github.com/irisariuan/snake-core/shared/sni"
 )
 

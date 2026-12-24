@@ -1,4 +1,4 @@
-package mitm
+package intercept
 
 import (
 	"context"
@@ -9,7 +9,7 @@ import (
 	"slices"
 	"time"
 
-	"github.com/irisariuan/snake-core/config"
+	"github.com/irisariuan/snake-core/shared/config"
 	"github.com/irisariuan/snake-core/shared/inspect"
 	"github.com/irisariuan/snake-core/shared/mitm"
 )
@@ -96,7 +96,7 @@ func (m *Proxy) Send(d inspect.Draft, way Way) (id uint64, err error) {
 		}()
 		// As in Intercept and connect.
 		names, ledAs := []string{name}, Request{Name: name, To: led.To}
-		if led.To != "" && led.To != name && port == 443 && conf.policies[led.Policy].sites.Covers(name) {
+		if led.To != "" && led.To != name && port == 443 && m.leads(conf, led.Policy, name) {
 			if names = append(names, led.To); m.isLed(ledAs, nil) {
 				slices.Reverse(names)
 			}
