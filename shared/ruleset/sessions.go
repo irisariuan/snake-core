@@ -85,6 +85,9 @@ type Sessions struct {
 	// its shares like the others. For a program that routes by address, such
 	// as a router's firewall.
 	ByAddress bool
+	// Limit, set before use, is how many sessions there can be (0:
+	// MaxSessions for each device). Those that end soonest give way.
+	Limit int
 }
 
 type devAddr struct {
@@ -353,7 +356,9 @@ func (s *Sessions) Size(device string) (open, sessions int) {
 func (s *Sessions) put(k devAddr, id site, x session) {
 	old, had := s.m[k][id]
 	if !had || old.by != x.by {
-		if s.count[x.by] >= MaxSessions {
+		if s.Limit > 0 {
+			s.total(s.Limit)
+		} else if s.count[x.by] >= MaxSessions {
 			s.trim(x.by)
 		}
 		s.del(k, id)
@@ -442,6 +447,44 @@ func (s *Sessions) trim(by string) {
 	}
 }
 
+// total makes room when there are limit sessions: a sixteenth goes, those that
+// end soonest first, the permanent ones last.
+func (s *Sessions) total(limit int) {
+	n := 0
+	for _, c := range s.count {
+		n += c
+	}
+	if n < limit {
+		return
+	}
+	type entry struct {
+		k         devAddr
+		id        site
+		permanent bool
+		ends      time.Time
+	}
+	now := s.Now()
+	all := make([]entry, 0, n)
+	for k, m := range s.m {
+		for id, x := range m {
+			t := s.told(k, id, x)
+			if in := now.Add(x.ttl); t.InUse && in.After(t.Ends) {
+				t.Ends = in // it goes on, however long ago SetOpen was
+			}
+			all = append(all, entry{k, id, x.permanent, t.Ends})
+		}
+	}
+	slices.SortFunc(all, func(a, b entry) int {
+		if a.permanent != b.permanent {
+			return btoi(a.permanent) - btoi(b.permanent)
+		}
+		return a.ends.Compare(b.ends)
+	})
+	for _, e := range all[:n-limit+max(limit/16, 1)] {
+		s.del(e.k, e.id)
+	}
+}
+
 // Changed calls OnChange if a permanent session changed.
 func (s *Sessions) Changed() {
 	s.mu.Lock()
@@ -515,8 +558,9 @@ type Session struct {
 	// OnLookup: only a lookup makes it last longer, not a connection.
 	OnLookup bool
 	TTL      time.Duration
-	// Ends is when it ends if it is not used again (zero: Permanent, or a
-	// connection uses it).
+	// InUse: a connection uses it now.
+	InUse bool
+	// Ends is when it ends if it is not used again (zero: Permanent).
 	Ends time.Time
 }
 
@@ -531,11 +575,7 @@ func (s *Sessions) List() []Session {
 			if !s.alive(k, x) {
 				continue
 			}
-			v := Session{SavedSession: x.saved(k, id), Permanent: x.permanent, OnLookup: x.onLookup, TTL: x.ttl}
-			if !x.permanent && (x.drop || x.onLookup || !s.inUse(k, x)) {
-				v.Ends = x.ends()
-			}
-			out = append(out, v)
+			out = append(out, s.told(k, id, x))
 		}
 	}
 	slices.SortFunc(out, func(a, b Session) int {
@@ -550,6 +590,116 @@ func btoi(b bool) int {
 		return 1
 	}
 	return 0
+}
+
+// Decision is what a rule decided, for Decide.
+type Decision struct {
+	Rule string // "": no rule, but something else the program learned
+	Name string // the site's
+	Drop bool
+	Opts match.Opts
+}
+
+// Decide keeps what a program decided by itself about addresses for a device,
+// as Looked does for the rules it knows. One without a Rule makes a session
+// last longer and changes nothing else of it. For Sessions with ByAddress.
+func (s *Sessions) Decide(policy int, device string, addrs []netip.Addr, d Decision) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := s.Now()
+	a := action{rule: d.Rule, drop: d.Drop, opts: d.Opts}
+	for _, addr := range addrs {
+		k, id := devAddr{device, addr.Unmap()}, s.site(policy, d.Name)
+		var cur *session
+		x, had := s.m[k][id]
+		if had && s.alive(k, x) {
+			x, _ = s.seen(k, x)
+			cur = &x
+		}
+		if d.Rule == "" && cur != nil && cur.drop == d.Drop {
+			if t := now.Add(s.ttl()); t.After(cur.ends()) {
+				cur.until = t
+			}
+		} else {
+			cur = a.apply(s, cur, d.Name, device, now)
+		}
+		switch {
+		case cur != nil:
+			s.put(k, id, *cur)
+		case had:
+			s.del(k, id)
+		}
+	}
+}
+
+// Restore adds sessions that List or At gave, or that a program kept by itself.
+// One without Ends and not Permanent lasts its TTL from now.
+func (s *Sessions) Restore(list []Session) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := s.Now()
+	for _, v := range list {
+		if !v.Addr.IsValid() {
+			continue
+		}
+		k := devAddr{v.Device, v.Addr.Unmap()}
+		if v.Shared {
+			k.device = everyone
+		}
+		x := session{rule: v.Rule, name: v.Name, by: v.Device, drop: v.Drop, dropType: v.Type, permanent: v.Permanent, onLookup: v.OnLookup, reverse: v.Reverse, share: v.Share, ttl: v.TTL, at: v.At, used: now, until: v.Ends}
+		if !v.Ends.IsZero() {
+			x.used = v.Ends.Add(-v.TTL)
+		}
+		s.put(k, s.site(v.Policy, v.Name), x)
+	}
+}
+
+// At is the device's session for an address, with ByAddress.
+func (s *Sessions) At(policy int, device string, addr netip.Addr) (Session, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	k, id := devAddr{device, addr.Unmap()}, s.site(policy, "")
+	x, ok := s.m[k][id]
+	if !ok || !s.alive(k, x) {
+		return Session{}, false
+	}
+	return s.told(k, id, x), true
+}
+
+// Len is how many sessions there are.
+func (s *Sessions) Len() (n int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, c := range s.count {
+		n += c
+	}
+	return n
+}
+
+// told is the session for List.
+func (s *Sessions) told(k devAddr, id site, x session) Session {
+	v := Session{SavedSession: x.saved(k, id), Permanent: x.permanent, OnLookup: x.onLookup, TTL: x.ttl}
+	if !x.permanent {
+		x, v.InUse = s.seen(k, x)
+		v.Ends = x.ends()
+	}
+	return v
+}
+
+// seen is the session with the time a connection was last seen to use it, and
+// whether one does now.
+func (s *Sessions) seen(k devAddr, x session) (session, bool) {
+	if x.drop || x.onLookup || !s.inUse(k, x) {
+		return x, false
+	}
+	at := s.openAt
+	if at.IsZero() {
+		at = s.Now()
+	}
+	if at.After(x.used) {
+		x.used = at
+	}
+	return x, true
 }
 
 // End ends the sessions that which picks, also permanent ones. It is called with
@@ -568,9 +718,9 @@ func (s *Sessions) End(which func(SavedSession) bool) {
 }
 
 // Sweep takes out the sessions that ended until now and returns the policies
-// that lost one since the last Sweep, for whatever reason. Without it one goes when its address is used
-// again, or when its device has MaxSessions; once called, only here, so call it
-// from time to time, after SetOpen and Used.
+// that lost one since the last Sweep, for whatever reason. Without it one goes
+// when its address is used again, or when its device has MaxSessions; once
+// called, only here, so call it from time to time, after SetOpen and Used.
 func (s *Sessions) Sweep() []int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -588,9 +738,10 @@ func (s *Sessions) Sweep() []int {
 	return ended
 }
 
-// Used notes an attempt to reach what the device's sessions block at an
-// address: with it their time counts anew, as a connection does for those that
-// route.
+// Used notes an attempt to reach what the device's sessions, and those shared
+// with everyone, block at an address: with it their time counts anew, as a
+// connection does for those that route. An attempt of a device that others
+// share theirs with is told for each of them.
 func (s *Sessions) Used(policy int, device string, addr netip.Addr) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -607,7 +758,6 @@ func (s *Sessions) Used(policy int, device string, addr netip.Addr) {
 			use(k, id, x)
 		}
 	}
-	s.eachShared(c.key, func(id site, x session) bool { return id.policy == policy && x.drop }, use)
 }
 
 // Prune ends the sessions of rules that are gone: of removed policies, and
@@ -857,6 +1007,9 @@ func (t *steps) locked(s *Sessions, policy int, f Flow, acts []action, list []ma
 				x, ok := s.m[k][ids[i]]
 				had[i] = ok
 				if ok && s.alive(k, x) && (s.ByAddress || slices.ContainsFunc(list, func(st match.Step) bool { return st.Raw() == x.rule })) {
+					if s.ByAddress {
+						x, _ = s.seen(k, x)
+					}
 					cur[i] = &x
 				}
 				continue
@@ -901,16 +1054,7 @@ func (t *steps) locked(s *Sessions, policy int, f Flow, acts []action, list []ma
 			if s.ByAddress {
 				n = name
 			}
-			x := cur[i]
-			same := s.ByAddress && x != nil && x.drop == a.drop
-			if same && x.permanent && !a.opts.Permanent() {
-				x.at = now // a timed rule for another site changes nothing
-				continue
-			}
-			cur[i] = a.apply(s, x, n, device, now)
-			if same && !x.onLookup && cur[i] != nil {
-				cur[i].until = x.ends()
-			}
+			cur[i] = a.apply(s, cur[i], n, device, now)
 		}
 	}
 
@@ -1000,6 +1144,9 @@ func (a action) apply(s *Sessions, x *session, name, by string, now time.Time) *
 			return nil
 		}
 		return x
+	case same && x.permanent && s.ByAddress && !a.opts.Permanent():
+		x.at = now // a timed rule for another site changes nothing
+		return x
 	case same && x.permanent:
 		// A timed rule does not shorten a permanent session.
 		x.rule, x.name, x.dropType, x.reverse, x.share, x.at = a.rule, name, a.opts.Type, a.reverse, a.share(s), now
@@ -1009,7 +1156,11 @@ func (a action) apply(s *Sessions, x *session, name, by string, now time.Time) *
 	if ttl == 0 {
 		ttl = s.ttl()
 	}
-	return &session{rule: a.rule, name: name, by: by, drop: a.drop, dropType: a.opts.Type, permanent: a.opts.Permanent(), onLookup: a.opts.OnLookup, reverse: a.reverse, share: a.share(s), ttl: ttl, at: now, used: now}
+	y := &session{rule: a.rule, name: name, by: by, drop: a.drop, dropType: a.opts.Type, permanent: a.opts.Permanent(), onLookup: a.opts.OnLookup, reverse: a.reverse, share: a.share(s), ttl: ttl, at: now, used: now}
+	if s.ByAddress && same && !x.onLookup {
+		y.until = x.ends()
+	}
+	return y
 }
 
 // Looked applies the if:, route: and drop[...]: rules for a name a device
