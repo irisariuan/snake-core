@@ -1,6 +1,7 @@
 package mitm
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"io"
@@ -309,6 +310,20 @@ func TestFakeBadSite(t *testing.T) {
 		}
 		if resp, _ := ask(t, c, "GET", "https://wrong.example/", ""); resp.StatusCode != 502 {
 			t.Errorf("%d", resp.StatusCode)
+		}
+	}
+}
+
+// While fake: lines answer without the site, an app is still answered
+// without the site's keys: with them it would hide the name, and no line
+// would count.
+func TestFakeStripsKeys(t *testing.T) {
+	answer := httpsRecord(t, configList(echKey(t, 1, publicName)))
+	for line, want := range map[string]bool{"fake:" + secretName + "/api": true, "fake:" + secretName: true, secretName: false} {
+		r := newRig(t, newSite(t, nil), config.MITM{OpenECH: true, SiteRules: []string{line}})
+		r.letPass(keyOf(r.app, secretName), pass{app: r.app, site: true, brief: true}, time.Minute)
+		if got := !bytes.Equal(r.StripECH(r.app, 0, secretName, answer), answer); got != want {
+			t.Errorf("%s: %v", line, got)
 		}
 	}
 }

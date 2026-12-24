@@ -1706,8 +1706,7 @@ func (e *Engine) resolve(app config.App, server netip.AddrPort, network string, 
 		ctx = context.WithValue(ctx, standing{}, typ)
 	}
 	resp, rec := e.answer(ctx, app, server, network, q)
-	resp = e.standFor(app, q, resp, rec)
-	return resp
+	return e.openable(app, rec, e.standFor(app, q, resp, rec))
 }
 
 // answer is resolve, with the record it left. It asks nobody any more

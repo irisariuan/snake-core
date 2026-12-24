@@ -114,19 +114,17 @@ func FakeFor(rules []*Rule, req *http.Request, host, path string, sized bool) (*
 		if r.Action != Fake || !r.CoversPath(host, path) || len(r.Fake.Methods) > 0 && !slices.Contains(r.Fake.Methods, req.Method) {
 			continue
 		}
-		if r.Fake.Always {
-			return r, nil
-		}
-		hit := false
-		switch r.Where {
-		case URL:
+		hit := r.Fake.Always
+		switch {
+		case hit:
+		case r.Where == URL:
 			hit = r.matches([]byte("https://" + host + req.URL.RequestURI()))
-		case Headers:
+		case r.Where == Headers:
 			for k, vs := range req.Header {
 				k = strings.ToLower(k)
 				hit = hit || slices.ContainsFunc(vs, func(v string) bool { return r.matches([]byte(k + ": " + v)) })
 			}
-		case Body:
+		case r.Where == Body:
 			if !read {
 				read = true
 				var err error
