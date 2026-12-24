@@ -45,6 +45,15 @@ type Rule struct {
 	Names []string
 	// Share are values of share= besides global: device groups.
 	Share []Item
+	// Extensions are the names of the extensions. nil: extension: rules are
+	// not suggested, as nobody here asks them.
+	Extensions []string
+}
+
+// ExtensionStart are the beginnings of a rule that asks an extension.
+var ExtensionStart = []Item{
+	{Text: "extension:", Detail: "ask an extension, a script of your own", Kind: "keyword"},
+	{Text: "extension[onfail=block]:", Detail: "ask an extension, and block if it gives no answer", Kind: "keyword"},
 }
 
 // Start are the beginnings of a site rule.
@@ -166,6 +175,28 @@ func (r Rule) redirectItems(c *Completion, p string, base int, from func(int)) *
 	return c.Trim()
 }
 
+var isItem = Item{Text: "is:", Detail: "only when the extension answers with this word", Kind: "keyword"}
+
+// extensionItems suggests how the extension: rule at base of p goes on.
+func (r Rule) extensionItems(c *Completion, p string, base int, from func(int)) *Completion {
+	at := base + strings.IndexByte(p[base:], ':') + 1
+	if at == base || strings.Contains(p, " #") {
+		return nil // a comment, or no : yet
+	}
+	semi := strings.IndexByte(p[at:], ';')
+	if semi >= 0 {
+		at += semi + 1
+	}
+	at += len(p[at:]) - len(strings.TrimLeft(p[at:], " \t"))
+	from(at)
+	if semi >= 0 {
+		c.Add([]Item{isItem}, p[at:])
+	} else {
+		c.Recent(r.Extensions, p[at:], "extension", "an extension of yours")
+	}
+	return c.Trim()
+}
+
 // Complete suggests how the rule goes on at cursor, an offset into text in
 // UTF-16 code units. The line is not one about apps.
 func (r Rule) Complete(text string, cursor int) *Completion {
@@ -198,6 +229,9 @@ func (r Rule) Complete(text string, cursor int) *Completion {
 	}
 	if match.IsRedirect(p[base:]) {
 		return r.redirectItems(c, p, base, from)
+	}
+	if match.IsExtension(p[base:]) {
+		return r.extensionItems(c, p, base, from)
 	}
 	// An if: or route: rule or a drop: rule with an expression, which may have begun on a line above.
 	above, within := openRule(strings.Split(text[:cur], "\n"))
@@ -250,6 +284,9 @@ func (r Rule) Complete(text string, cursor int) *Completion {
 	from(at)
 	if at == base {
 		c.Add(r.Start, typed)
+		if r.Extensions != nil && r.App == nil {
+			c.Add(ExtensionStart, typed)
+		}
 	}
 	if drop && strings.HasSuffix(lo[:at], ":") {
 		c.Add(exprItems, typed)

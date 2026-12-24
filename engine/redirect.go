@@ -134,7 +134,7 @@ func (e *Engine) ledAddrs(ctx context.Context, f decide.Flow, v decide.Verdict, 
 	for _, network := range []string{"udp", "tcp"} {
 		cut, was := resp, rec
 		some, _ := parseAnswer(cut)
-		resp, rec = e.answerIn(ctx, time.Now(), f.App, server, network, msg, &ledFlow{f, v.Redirect}, 2)
+		resp, rec = e.answerIn(ctx, time.Now(), f.App, server, network, msg, &ledFlow{f, v.Redirect}, nil, 2)
 		if len(some.addrs) > 0 && !answered(resp) {
 			resp, rec, whole = cut, was, true // better than none
 			break
