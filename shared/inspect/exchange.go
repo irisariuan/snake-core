@@ -56,6 +56,12 @@ type Event struct {
 	RespHeaders []string `json:"resp_headers,omitempty"`
 	ReqBody     string   `json:"req_body,omitempty"`
 	RespBody    string   `json:"resp_body,omitempty"`
+	// Cut: the body above is only the start.
+	ReqCut  bool `json:"req_cut,omitempty"`
+	RespCut bool `json:"resp_cut,omitempty"`
+	// A body that is a picture (Hub.Pictures).
+	ReqImage  []byte `json:"-"`
+	RespImage []byte `json:"-"`
 }
 
 // Options say what an Exchange is of and what is done with it.
@@ -224,9 +230,16 @@ func (x *Exchange) Request(req *http.Request, host string) (blocked bool) {
 			req.Body = p.Wrap(&countBody{rc: req.Body, n: &x.ev.Sent, mu: &x.mu}, enc, func() {
 				if b, ok := p.Captured(); ok {
 					x.mu.Lock()
-					x.ev.ReqBody = b
+					x.ev.ReqBody, x.ev.ReqCut = b, p.Cut()
 					x.mu.Unlock()
 				}
+			})
+		} else if p := x.picture(req.Header); p != nil {
+			req.Body = p.Wrap(&countBody{rc: req.Body, n: &x.ev.Sent, mu: &x.mu}, req.Header.Get("Content-Encoding"), func() {
+				b := p.Picture()
+				x.mu.Lock()
+				x.ev.ReqImage = b
+				x.mu.Unlock()
 			})
 		} else {
 			req.Body = &countBody{rc: req.Body, n: &x.ev.Sent, mu: &x.mu}
@@ -270,9 +283,19 @@ func (x *Exchange) Response(resp *http.Response, host string) (blocked bool) {
 		resp.Body = p.Wrap(body, enc, func() {
 			if b, ok := p.Captured(); ok {
 				x.mu.Lock()
-				x.ev.RespBody = b
+				x.ev.RespBody, x.ev.RespCut = b, p.Cut()
 				x.mu.Unlock()
 			}
+			x.Finish(nil)
+		})
+		return false
+	}
+	if p := x.picture(resp.Header); p != nil {
+		resp.Body = p.Wrap(body, resp.Header.Get("Content-Encoding"), func() {
+			b := p.Picture()
+			x.mu.Lock()
+			x.ev.RespImage = b
+			x.mu.Unlock()
 			x.Finish(nil)
 		})
 		return false
@@ -280,6 +303,14 @@ func (x *Exchange) Response(resp *http.Response, host string) (blocked bool) {
 	body.end = func(err error) { x.Finish(nil) }
 	resp.Body = body
 	return false
+}
+
+// picture is the plan that keeps a body that is a picture (nil: none is).
+func (x *Exchange) picture(h http.Header) *content.Plan {
+	if !x.content {
+		return nil
+	}
+	return content.NewPicture(h, &x.o.Hub.room, x.o.Decoder)
 }
 
 // Finish ends the exchange (once).

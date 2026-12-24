@@ -10,8 +10,10 @@ import (
 	"mime"
 	"net"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 )
 
 // textLike reports whether a Content-Type is text a rule can sensibly
@@ -201,6 +203,46 @@ func (p *peekReader) Read(b []byte) (int, error) {
 // captureLimit is how much of a body a Plan keeps for the viewer.
 const captureLimit = 64 << 10
 
+// Room bounds the pictures that are being kept while they come: many come at
+// once. The zero value keeps none.
+type Room struct {
+	most int   // bytes of one
+	left int64 // for all, atomic
+}
+
+// Open has pictures of up to most bytes kept, and in bytes of them at once.
+func (r *Room) Open(most, in int) {
+	r.most = most
+	atomic.StoreInt64(&r.left, int64(in))
+}
+
+func (r *Room) take(n int) bool {
+	if atomic.AddInt64(&r.left, -int64(n)) >= 0 {
+		return true
+	}
+	r.give(n)
+	return false
+}
+
+func (r *Room) give(n int) { atomic.AddInt64(&r.left, int64(n)) }
+
+// NewPicture returns the plan for a picture, which passes untouched while a
+// copy is kept for the viewer: all of it or nothing, as a part shows nothing.
+// nil: these headers are not of one, or it is too large.
+func NewPicture(h http.Header, room *Room, more Decoder) *Plan {
+	mt, _, _ := strings.Cut(h.Get("Content-Type"), ";")
+	if room.most == 0 || !strings.HasPrefix(strings.ToLower(strings.TrimSpace(mt)), "image/") || textLike(mt) {
+		return nil
+	}
+	if n, err := strconv.ParseInt(h.Get("Content-Length"), 10, 64); err == nil && n > int64(room.most) {
+		return nil
+	}
+	if _, ok := decoder(h.Get("Content-Encoding"), nil, more); !ok {
+		return nil
+	}
+	return &Plan{more: more, hit: func(*Rule) {}, capture: &bytes.Buffer{}, room: room}
+}
+
 var bufs = sync.Pool{New: func() any { b := make([]byte, 16<<10); return &b }}
 
 // Plan is what to do with one body.
@@ -215,6 +257,8 @@ type Plan struct {
 	rules   []*Rule
 	more    Decoder
 	capture *bytes.Buffer
+	cut     bool  // capture is not all of it
+	room    *Room // a picture's: capture took this much of it
 	hit     func(*Rule)
 }
 
@@ -254,7 +298,39 @@ func (p *Plan) Captured() (_ string, ok bool) {
 	return p.capture.String(), true
 }
 
+// Cut reports whether Captured is less than the whole body.
+func (p *Plan) Cut() bool { return p.cut }
+
+// Picture is what NewPicture's plan kept (Wrap's done), nil if it was too
+// large. It is asked once: the picture is the caller's then.
+func (p *Plan) Picture() []byte {
+	b := p.capture.Bytes()
+	if cap(b) > len(b)+len(b)/8 {
+		b = bytes.Clone(b)
+	}
+	p.drop()
+	return b
+}
+
+func (p *Plan) drop() {
+	p.room.give(p.capture.Len())
+	p.capture = &bytes.Buffer{}
+}
+
 func (p *Plan) keep(b []byte) {
+	if p.room != nil {
+		if p.cut {
+			return
+		}
+		if p.capture.Len()+len(b) > p.room.most || !p.room.take(len(b)) {
+			p.cut = true
+			p.drop()
+			return
+		}
+		p.capture.Write(b)
+		return
+	}
+	p.cut = p.cut || p.capture != nil && p.capture.Len()+len(b) > captureLimit
 	if p.capture != nil && p.capture.Len() < captureLimit {
 		p.capture.Write(b[:min(len(b), captureLimit-p.capture.Len())])
 	}
@@ -339,7 +415,7 @@ func (p *Plan) Wrap(body io.ReadCloser, encoding string, done func()) io.ReadClo
 			n, err := dec.Read(buf)
 			if n > 0 {
 				_ = ch.write(buf[:n]) // no rule blocks
-				if total += n; total >= ScanLimit && err == nil {
+				if total += n; err == nil && (p.room == nil && total >= ScanLimit || p.room != nil && p.cut) {
 					// Enough matched: the rest is not even decompressed.
 					_ = ch.close()
 					_, _ = io.Copy(io.Discard, pr)

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/x509"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/irisariuan/snake-core/config"
 	"github.com/irisariuan/snake-core/mitm"
+	"github.com/irisariuan/snake-core/shared/inspect"
 )
 
 func TestMITMCalls(t *testing.T) {
@@ -99,6 +101,18 @@ func TestMITMCalls(t *testing.T) {
 		if code, b := callAt(t, http.DefaultClient, c[0], far.URL+"/v1/mitm/live"+c[1], "{}"); code != http.StatusForbidden {
 			t.Fatalf("%v: %d %s", c, code, b)
 		}
+	}
+	x := inspect.Begin(inspect.Options{Hub: &d.mitm.Hub, Host: "site.test"})
+	req, _ := http.NewRequest("GET", "https://site.test/a?b=1", nil)
+	x.Request(req, "site.test")
+	x.Response(&http.Response{StatusCode: 200, Header: http.Header{"X-A": {"1"}}}, "site.test")
+	id := fmt.Sprint(d.mitm.Hub.After(0).Events[0].ID)
+	if code, b := call("GET", "/v1/mitm/live/"+id, ""); code != http.StatusOK || strings.Contains(b, `"parsed"`) {
+		t.Fatalf("%d %s", code, b)
+	}
+	if code, b := call("GET", "/v1/mitm/live/"+id+"?parsed=1", ""); code != http.StatusOK || !strings.Contains(b, `"host":"site.test"`) ||
+		!strings.Contains(b, `"parsed":{"query":[{"name":"b","value":"1"}],"resp_headers":[{"name":"X-A","value":"1"}]}`) {
+		t.Fatalf("%d %s", code, b)
 	}
 	if code, b := call("GET", "/v1/mitm/live/99", ""); code != http.StatusNotFound {
 		t.Fatalf("%d %s", code, b)

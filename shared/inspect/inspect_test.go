@@ -6,6 +6,7 @@ import (
 	"compress/zlib"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -439,4 +440,85 @@ func TestOptions(t *testing.T) {
 	x = Begin(Options{}) // nothing to keep it in
 	x.Request(req, "a.example")
 	x.Finish(nil)
+}
+
+func TestPictures(t *testing.T) {
+	const most = 40 << 10
+	h := &Hub{}
+	h.Pictures(most)
+	h.After(0)
+	answer := func(size int, known bool, enc string) uint64 {
+		t.Helper()
+		x := exchange([]content.Rule{rule("download", "body", "x", "block", "", false)}, h)
+		pic := bytes.Repeat([]byte("x"), size)
+		raw := encode(t, enc, string(pic))
+		resp := &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"image/png"}}, Body: io.NopCloser(bytes.NewReader(raw))}
+		if enc != "" {
+			resp.Header.Set("Content-Encoding", enc)
+		}
+		if known {
+			resp.Header.Set("Content-Length", strconv.Itoa(len(raw)))
+		}
+		if x.Response(resp, "www.example.com") {
+			t.Fatal("blocked")
+		}
+		got, err := io.ReadAll(resp.Body)
+		if err != nil || !bytes.Equal(got, raw) {
+			t.Fatalf("%d bytes, %v", len(got), err)
+		}
+		return x.ev.ID
+	}
+	kept := func(id uint64) int {
+		e, _ := h.Event(id)
+		return len(e.RespImage)
+	}
+	if id := answer(100, true, ""); kept(id) != 0 {
+		t.Fatal("kept without being asked to")
+	}
+	h.SetContent(true)
+	for _, known := range []bool{true, false} {
+		if n := kept(answer(most, known, "")); n != most {
+			t.Errorf("known %v: %d", known, n)
+		}
+		if n := kept(answer(most+1, known, "")); n != 0 {
+			t.Errorf("known %v, too large: %d", known, n)
+		}
+	}
+	// It is unpacked no further than it is kept.
+	if n := kept(answer(5<<20, true, "gzip")); n != 0 {
+		t.Errorf("a packed one: %d", n)
+	}
+	first := answer(most, false, "gzip")
+	for range roomFor - 1 {
+		answer(most, true, "")
+	}
+	if kept(first) != most {
+		t.Error("gone too early")
+	}
+	answer(1, true, "")
+	if e, _ := h.Event(first); e.RespImage != nil || !e.HasContent || len(e.RespHeaders) == 0 {
+		t.Errorf("%+v", e)
+	}
+	if h.kept != (roomFor-1)*most+1 {
+		t.Errorf("%d bytes counted", h.kept)
+	}
+	// All the room is given back.
+	x := exchange(nil, h)
+	req, _ := http.NewRequest("POST", "https://www.example.com/", bytes.NewReader(make([]byte, 9)))
+	req.Header.Set("Content-Type", "image/webp")
+	x.Request(req, "www.example.com")
+	_, _ = io.ReadAll(req.Body)
+	x.Finish(nil)
+	if e, _ := h.Event(x.ev.ID); len(e.ReqImage) != 9 {
+		t.Errorf("%+v", e)
+	}
+	for range 2 * roomFor {
+		if kept(answer(most, false, "")) != most {
+			t.Fatal("no room")
+		}
+	}
+	h.SetContent(false)
+	if h.kept != 0 || h.size != 0 {
+		t.Errorf("%d %d left", h.kept, h.size)
+	}
 }

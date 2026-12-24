@@ -10,6 +10,8 @@ import (
 
 	"github.com/irisariuan/snake-core/config"
 	"github.com/irisariuan/snake-core/mitm"
+	"github.com/irisariuan/snake-core/shared/inspect"
+	"github.com/irisariuan/snake-core/shared/parsed"
 )
 
 // HTTPS interception (config.MITM, package mitm).
@@ -29,7 +31,9 @@ import (
 //
 //	GET    /v1/mitm/live?after=SEQ  -> inspect.Live. Asking has what goes
 //	                        through looked at, for a few seconds
-//	GET    /v1/mitm/live/{id}  one event with its content -> inspect.Event
+//	GET    /v1/mitm/live/{id}  one event with its content -> inspect.Event;
+//	                        with ?parsed=1 also "parsed", what to draw of
+//	                        it (parsed.Exchange)
 //	PUT    /v1/mitm/live    {"content":true} keeps headers and bodies too -> inspect.Live
 //	DELETE /v1/mitm/live    forgets the events -> inspect.Live
 //
@@ -61,10 +65,20 @@ type mitmAPI interface {
 // connection takes its buffers and two TLS sessions.
 const phoneMITMConns = 64
 
+// The largest picture the live viewer keeps, in bytes. A few of them are
+// kept at once (Hub.Pictures).
+const (
+	picture      = 4 << 20
+	phonePicture = 512 << 10
+)
+
 func newMITM(path string) *mitm.Proxy {
 	m := &mitm.Proxy{Path: filepath.Join(filepath.Dir(path), "mitm-ca.pem")}
 	if runtime.GOOS == "ios" || runtime.GOOS == "android" {
 		m.MaxConns = phoneMITMConns
+		m.Hub.Pictures(phonePicture)
+	} else {
+		m.Hub.Pictures(picture)
 	}
 	return m
 }
@@ -142,7 +156,14 @@ func mitmRoutes(mux *http.ServeMux, d mitmAPI) {
 			fail(w, http.StatusNotFound, "this is no longer kept")
 			return
 		}
-		writeJSON(w, ev)
+		if r.URL.Query().Get("parsed") == "" {
+			writeJSON(w, ev)
+			return
+		}
+		writeJSON(w, struct {
+			inspect.Event
+			Parsed parsed.Exchange `json:"parsed"`
+		}{ev, parsed.Of(ev)})
 	})
 	mux.HandleFunc("PUT /v1/mitm/live", func(w http.ResponseWriter, r *http.Request) {
 		var q struct{ Content bool }
