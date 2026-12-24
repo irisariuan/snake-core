@@ -54,9 +54,9 @@ are in the [glossary of snake-app](https://github.com/irisariuan/snake-app/blob/
 | **Comment** | Text for people, behind `#`. See below for where it can stand. | `# no ads` |
 
 A comment can always stand on a line of its own. Behind a site or an address it
-needs a space before the `#`. Behind an app's path or a regular expression it
-would become part of it, so give it its own line. In a MITM rule with a text,
-it can only follow a value in quotation marks.
+needs a space before the `#`. Behind an app rule or a regular expression, give
+it its own line: there it could become part of the rule. In a MITM rule with a
+text, it can only follow a value in quotation marks.
 
 ## Sites, addresses and apps
 
