@@ -24,11 +24,11 @@ type Flow struct {
 	// device (its MAC address, say), as sessions are kept by it, and has no
 	// line end.
 	Device string
-	// Names are the names the destination address was looked up under by
-	// this device, or the one it names itself: the queried name first, then
-	// its CNAME chain. Empty when the address was not learned from DNS.
-	// Another device's lookup does not count: session: rules route only the
-	// device that asked.
+	// Names are the names Device looked the destination address up under, or
+	// the one it names itself: the queried name first, then its CNAME chain.
+	// Empty when the address was not learned from DNS. A router takes no
+	// other device's lookup for it: session: rules route only the device
+	// that asked, and here every name given counts.
 	Names []string
 	// Reverse are the reverse DNS names of Dst (package rdns), when there
 	// are no Names. Only actions with matchreversedns=1 go by them.
@@ -269,8 +269,8 @@ func Match(policy int, ds []*Rules, f Flow) Answer {
 		if say[i].what == Route {
 			return Answer{What: Route, Rule: d.prefix + say[i].rule}
 		}
-		// A session: rule is a plain rule here: f.Names are what this
-		// device looked up.
+		// A session: rule is a plain rule here: f.Names are what
+		// f.Device looked up.
 		if res[i].Matched {
 			return Answer{What: Route, Rule: d.prefix + res[i].Rule}
 		}
@@ -353,7 +353,9 @@ func (d *Rules) Remembers() bool { return len(d.steps.list) > 0 }
 
 // RefusesLookup is the rule with blockdns=1 that refuses the lookup of
 // f.Names[0] with the connections open now, if one does. It looks at those
-// rules only: ask Match first, for exclusions and the policies before.
+// rules only, not at exclusions: ask Match first, with the queried name alone
+// and without Lookup and Opening, and this with the same flow when it says
+// Drop.
 func (d *Rules) RefusesLookup(f Flow) (rule string, ok bool) {
 	if len(f.Names) == 0 {
 		return "", false

@@ -26,8 +26,8 @@ import (
 //
 // Not here yet, and needed before a router that serves many devices can use
 // Sessions: share= for a group or a device, a default ttl from its settings,
-// and removing the ended sessions of devices that do not come back (now they
-// go when their device or address is seen again).
+// and removing ended sessions in time (now one goes when its device uses the
+// address again, or when the device has MaxSessions).
 
 // SessionTTL is how long a session lasts after its last connection
 // unless its rule says so (ttl=): the router's session_ttl default.
@@ -64,7 +64,7 @@ type Sessions struct {
 }
 
 type devAddr struct {
-	device string // Flow.Device
+	device string // Flow.Device, or everyone
 	addr   netip.Addr
 }
 
