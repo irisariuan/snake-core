@@ -108,6 +108,12 @@ type Proxy struct {
 	// accepted are the apps (key.name is everySite) that sent something on
 	// an intercepted connection: they know the authority.
 	accepted map[key]bool
+	// fronts are the outer names that apps said, see Hidden.
+	fronts map[string]*front
+	// letOne: until when the next hello with a real key is left alone.
+	letOne map[key]time.Time
+	// offered counts the keys of Snake's that apps did not use.
+	offered map[key]offers
 	// bare are the sites whose answers were given out without their
 	// configuration, whole those that keep theirs for an app for now, and
 	// asking when an app last looked a site up itself (key.app).
@@ -290,7 +296,7 @@ func (m *Proxy) NewCA() (*CA, error) {
 func (m *Proxy) Forget() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.pass, m.strikes, m.accepted = nil, nil, nil
+	m.pass, m.strikes, m.accepted, m.offered = nil, nil, nil, nil
 }
 
 // fail keeps what went wrong last, for Status. It names a site, so it does
@@ -651,6 +657,12 @@ type Request struct {
 	Ask    Ask
 	// Began is told when the app accepted the certificate.
 	Began func()
+
+	// Of a connection on which the app hid the name, with a key of Snake's
+	// (Hidden): that key, and the site's own ECHConfigList. Snake's connection
+	// hides the name too, or there is none.
+	keys []tls.EncryptedClientHelloKey
+	list []byte
 }
 
 // errClientCert: the site asks who the app is, which only the app can say.
@@ -677,7 +689,7 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 	k := keyOf(r.App, r.Name)
 	// alone leaves the connection alone, unless that shows the name.
 	alone := func(up net.Conn, err error) (net.Conn, bool, error) {
-		if err != nil || !m.Exposes(r.App, r.Name, r.ECH) {
+		if err != nil || r.keys != nil || !m.Exposes(r.App, r.Name, r.ECH) {
 			return up, false, err
 		}
 		if up != nil {
@@ -737,7 +749,7 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 		return alone(up, err)
 	}
 	hidden := site.ConnectionState().ECHAccepted
-	conf := &tls.Config{Certificates: []tls.Certificate{*leaf}, MinVersion: tls.VersionTLS12}
+	conf := &tls.Config{Certificates: []tls.Certificate{*leaf}, MinVersion: tls.VersionTLS12, EncryptedClientHelloKeys: r.keys}
 	if p := site.ConnectionState().NegotiatedProtocol; p != "" {
 		conf.NextProtos = []string{p} // the app speaks what the site chose
 	}
@@ -827,7 +839,10 @@ func redial(r Request) (net.Conn, error) {
 func (m *Proxy) connect(r Request, k key, echOnly bool) (site *tls.Conn, up net.Conn, err error) {
 	ctx, cancel := context.WithTimeout(context.Background(), handshakeTimeout)
 	defer cancel()
-	ech := m.echOf(ctx, r.Ask, r.Name)
+	ech := r.list
+	if r.keys == nil {
+		ech = m.echOf(ctx, r.Ask, r.Name)
+	}
 	if ech == nil && echOnly {
 		m.noECH.Add(1)
 		return nil, r.Up, nil
@@ -852,7 +867,9 @@ func (m *Proxy) connect(r Request, k key, echOnly bool) (site *tls.Conn, up net.
 		if errors.As(err, &rej) && first {
 			// The site proved who it is and turned the configuration down:
 			// with new keys, or because it no longer does ECH.
-			if ech = nil; len(rej.RetryConfigList) > 0 {
+			if ech = nil; r.keys != nil {
+				ech = rej.RetryConfigList // nil: not in clear instead
+			} else if len(rej.RetryConfigList) > 0 {
 				ech = rej.RetryConfigList
 				m.ech.Put(r.Name, ech, mitm.MinTTL, m.clock())
 				m.told.Put(r.Name, ech, mitm.MinTTL, m.clock())
@@ -860,7 +877,7 @@ func (m *Proxy) connect(r Request, k key, echOnly bool) (site *tls.Conn, up net.
 				m.ech.Put(r.Name, nil, mitm.RejectedTTL, m.clock())
 				m.told.Put(r.Name, nil, mitm.RejectedTTL, m.clock())
 			}
-			again = ech != nil || !echOnly
+			again = len(ech) > 0 || !echOnly && r.keys == nil
 		}
 		if !again {
 			break
