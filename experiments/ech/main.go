@@ -34,7 +34,7 @@ import (
 const net3 = "203.0.113."
 
 var (
-	way  = flag.String("way", "none", "none, strip, dohblock, dohopen, refuse, ownkey")
+	way  = flag.String("way", "none", "none, strip, dohblock, dohopen, refuse, ownkey, core")
 	dir  = flag.String("dir", ".", "certificates and log")
 	list = map[string]bool{"listed.example": true, "listed2.example": true}
 
@@ -147,6 +147,10 @@ func answer(q []byte, via string, strip bool) []byte {
 	b, err := m.Pack()
 	if err != nil {
 		log.Print(err)
+	}
+	if core != nil && via == "system" {
+		asked.Store(name, true)
+		b = core.StripECH(program, 0, name, b)
 	}
 	return b
 }
@@ -340,6 +344,10 @@ func probe(name, host string) *front {
 }
 
 func snake(c net.Conn, host string) {
+	if core != nil {
+		carryCore(c, host)
+		return
+	}
 	defer c.Close()
 	c.SetReadDeadline(time.Now().Add(10 * time.Second))
 	m, raw, err := readMsg(c, false)
@@ -673,11 +681,18 @@ func main() {
 	realCfg, realKey = newKey(77, "front.example")
 	oldCfg, oldKey = newKey(76, "front.example")
 	ownCfg["front.example"], ownKey["front.example"] = newKey(201, "front.example")
+	if *way == "core" {
+		startCore()
+	}
 	serveOrigins()
 	serveDNS()
 	serveSnake()
-	distrusts()
-	fronts.Clear()
+	if core != nil {
+		acceptCore()
+	} else {
+		distrusts()
+		fronts.Clear()
+	}
 	os.WriteFile(*dir+"/ready", nil, 0o644)
 	select {}
 }
