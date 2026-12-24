@@ -87,6 +87,7 @@ type FakeLine struct {
 
 type mitmAPI interface {
 	mitmProxy() *mitm.Proxy
+	mitmWay() mitm.Way // nil: nothing is routed
 	Config() *config.Config
 	SetConfig(*config.Config) error
 }
@@ -101,6 +102,10 @@ const (
 	picture      = 4 << 20
 	phonePicture = 512 << 10
 )
+
+// phoneAway is how long a phone holds requests while Snake is not on the
+// screen: the app that makes them has to be.
+const phoneAway = 2 * time.Minute
 
 // How much of a large body the live viewer shows, and in what pieces an app
 // reads all of it. The apps draw the whole start, and an iPhone's extension
@@ -122,6 +127,7 @@ func newMITM(path string) *mitm.Proxy {
 	if onPhone() {
 		m.Limit(phoneMITMConns)
 		m.Hub.Pictures(phonePicture)
+		m.Hub.Away = phoneAway
 	} else {
 		m.Hub.Pictures(picture)
 	}

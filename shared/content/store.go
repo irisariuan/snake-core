@@ -201,7 +201,7 @@ func (s *Store) write(k *Kept, b []byte) {
 	if k.noFile {
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		if left := captureLimit - len(k.memory); len(b) > left {
+		if left := CaptureLimit - len(k.memory); len(b) > left {
 			b, k.cut = b[:left], true
 		}
 		if !k.gone {

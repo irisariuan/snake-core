@@ -609,6 +609,7 @@ func handler(d api) http.Handler {
 	mux.HandleFunc("GET /v1/logs", d.Logs().serve)
 	if m, ok := d.(mitmAPI); ok {
 		mitmRoutes(mux, m)
+		againRoutes(mux, m)
 	}
 	return mux
 }

@@ -238,7 +238,7 @@ func (r *rig) carry(c net.Conn) {
 	}
 	if r.Wants(r.app, policy, h.ServerName) {
 		var done bool
-		q := Request{App: r.app, Policy: policy, Ended: r.Ended(), To: r.to, Name: h.ServerName, ALPN: h.ALPN, ECH: r.sendsECH, Client: in, Up: up, Redial: dial}
+		q := Request{App: r.app, Policy: policy, Ended: r.Ended(), To: r.to, Name: h.ServerName, ALPN: h.ALPN, ECH: r.sendsECH, Client: in, Up: up, Redial: dial, Later: dial}
 		if r.more != nil {
 			r.more(&q)
 		}
@@ -330,6 +330,12 @@ func TestLeftReadable(t *testing.T) {
 		if st := r.s.states(); len(st) != 1 || st[0].ECHAccepted != only {
 			t.Fatalf("only %v: the site saw %+v", only, st)
 		}
+		// So does what is opened later, or for a request sent again.
+		up, err := r.site(r.app, secretName, []string{"http/1.1"}, nil, func(context.Context) (net.Conn, error) { return net.Dial("tcp", r.s.ln.Addr().String()) }, false).Open(t.Context())
+		if err != nil || up.ConnectionState().ECHAccepted != only {
+			t.Fatalf("only %v: later: %v", only, err)
+		}
+		up.Close()
 	}
 	// The app would have hidden the name, had its keys not been taken out.
 	r := newRig(t, newSite(t, nil, k), config.MITM{ECHAsSent: true, OpenECH: true})

@@ -56,6 +56,13 @@ func (c *Watched) end() {
 	}
 }
 
+// Over reports whether the connection has ended, on either side.
+func (c *Watched) Over() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.over
+}
+
 // Then has f called once the connection has ended, on either side.
 func (c *Watched) Then(f func()) {
 	c.mu.Lock()

@@ -1059,6 +1059,12 @@ func (e *Engine) TCP(src, dst netip.AddrPort, accept func() (net.Conn, error), r
 // tcp carries a connection of app to dst, known by the names in chain, or,
 // when shared, by those it says itself (see namesFor).
 func (e *Engine) tcp(app config.App, chain []string, shared bool, dst netip.AddrPort, accept func() (net.Conn, error), reject func()) {
+	e.carry(app, chain, shared, nil, dst, accept, reject)
+}
+
+// carry is tcp. own is not nil: Snake itself opens it in the name of app
+// (again.go), and own gets where a redirect: rule leads it, before accept.
+func (e *Engine) carry(app config.App, chain []string, shared bool, own *mitm.Led, dst netip.AddrPort, accept func() (net.Conn, error), reject func()) {
 	known := chain // not only by what the connection says
 	sniffed := e.sniffs(chain, shared, dst)
 	if sniffed {
@@ -1085,7 +1091,7 @@ func (e *Engine) tcp(app config.App, chain []string, shared bool, dst netip.Addr
 	some, all := false, false // what the proxy answers itself
 	r, waited := e.planWaitIf(context.Background(), f, func(r *route) bool {
 		some, all = false, false
-		if dst.Port() == 443 {
+		if dst.Port() == 443 && own == nil { // a request sent again is for the site
 			some, all = e.fakes(app, e.opener(r.v), name)
 		}
 		stands = r.v.Redirect == "" && e.stands(app, chain, dst)
@@ -1102,7 +1108,7 @@ func (e *Engine) tcp(app config.App, chain []string, shared bool, dst netip.Addr
 		if r.lost != "" {
 			rec.Error = fmt.Sprintf("the router does not offer its policy %q and the kill switch is on", r.lost)
 		}
-		if r.v.Pretend {
+		if r.v.Pretend && own == nil { // the person is told
 			in, err := accept()
 			if errors.Is(err, capture.ErrAbandoned) {
 				rec.Abandoned = true
@@ -1187,6 +1193,10 @@ func (e *Engine) tcp(app config.App, chain []string, shared bool, dst netip.Addr
 		reject()
 		return
 	}
+	if own != nil && r.v.Redirect != "" && len(chain) > 0 {
+		own.Policy = e.opener(r.v)
+		own.To, own.Ask = e.ledSite(f, r.v, chain[0])
+	}
 	in, err := accept()
 	if err != nil {
 		out.Close()
@@ -1208,7 +1218,7 @@ func (e *Engine) tcp(app config.App, chain []string, shared bool, dst netip.Addr
 	defer w.stop()
 	watch := func(out net.Conn) net.Conn { return &watched{Conn: out, onRead: w.answered} }
 	in, out = &watched{Conn: in, onRead: w.asked}, watch(out)
-	if e.intercepts(app, opener, dst) {
+	if own == nil && e.intercepts(app, opener, dst) {
 		var done bool
 		if in, out, done = e.intercept(f, r, known, dst, in, out, seq, func(ctx context.Context) (net.Conn, error) {
 			c, via, straight, err := e.dial(ctx, r, "tcp", to)

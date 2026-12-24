@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/irisariuan/snake-core/shared/config"
+	held "github.com/irisariuan/snake-core/shared/inspect"
 	"github.com/irisariuan/snake-core/shared/intercept/inspect"
 	"github.com/irisariuan/snake-core/shared/sni"
 )
@@ -330,6 +331,51 @@ func TestFakeStripsKeys(t *testing.T) {
 		r.letPass(keyOf(r.app, secretName), pass{app: r.app, site: true, brief: true}, time.Minute)
 		if got := !bytes.Equal(r.StripECH(r.app, 0, secretName, answer), answer); got != want {
 			t.Errorf("%s: %v", line, got)
+		}
+	}
+}
+
+// A request that waited is answered by its line too, also when the person gave
+// it the line's address, and the next one has a site to go to.
+func TestFakeHeld(t *testing.T) {
+	for _, proto := range []string{"h2", "http/1.1"} {
+		hub := &inspect.Hub{}
+		hub.SetContent(true)
+		hub.After(0)
+		c := relayFixture(t, proto, nil, hub, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, "site") }), "fake[vars=true]:site.test/a;body:'line {path}'")
+		for _, k := range []struct{ path, to, want string }{
+			{"/a", "", "line /a"}, {"/b", "", "site"}, {"/a/stop", "", blockedText}, {"/b", "/a/x", "line /a/x"}, {"/a", "/b", "site"},
+		} {
+			if err := hub.Hold([]string{"site.test"}); err != nil {
+				t.Fatal(err)
+			}
+			go func() {
+				for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(time.Millisecond) {
+					for _, ev := range hub.After(0).Events {
+						if ev.Held != "waiting" {
+							continue
+						}
+						a := held.Answer{Stop: k.want == blockedText}
+						if d, err := hub.Draft(ev.ID); err == nil && k.to != "" {
+							d.URL = "https://site.test" + k.to
+							a.Draft = &d
+						}
+						if err := hub.LetGo(ev.ID, a); err != nil {
+							t.Error(err)
+						}
+						return
+					}
+				}
+			}()
+			if _, got := ask(t, c, "POST", "https://site.test"+k.path, "x"); got != k.want {
+				t.Errorf("%s %+v: %q", proto, k, got)
+			}
+			if err := hub.Hold(nil); err != nil {
+				t.Fatal(err)
+			}
+			if _, got := ask(t, c, "POST", "https://site.test/c", "x"); got != "site" {
+				t.Errorf("%s after %+v: %q", proto, k, got)
+			}
 		}
 	}
 }

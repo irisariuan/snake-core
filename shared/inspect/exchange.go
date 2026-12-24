@@ -44,7 +44,13 @@ type Event struct {
 	App    any    `json:"app,omitempty"`
 	Client string `json:"client,omitempty"`
 	// Conn tells which requests came on one connection (0: not known).
-	Conn    uint64  `json:"conn,omitempty"`
+	Conn uint64 `json:"conn,omitempty"`
+	// Dst is the site's address, where that is what says the way there.
+	Dst string `json:"dst,omitempty"`
+	// Again: a person sent it (Hub.Send), not the app.
+	Again bool `json:"again,omitempty"`
+	// Held: it waited for a person (Exchange.Hold).
+	Held    string  `json:"held,omitempty"`
 	Host    string  `json:"host"`
 	Proto   string  `json:"proto"`
 	Method  string  `json:"method"`
@@ -86,6 +92,8 @@ type Event struct {
 	// (Hub.KeepUpTo). Hub.Body reads it.
 	ReqWhole  *Whole `json:"req_whole,omitempty"`
 	RespWhole *Whole `json:"resp_whole,omitempty"`
+
+	way any // Origin.Way
 }
 
 // Whole tells of a body that Hub.Body reads.
@@ -103,6 +111,9 @@ type Options struct {
 	App         any  // Event.App
 	Client      string
 	Conn        uint64 // Event.Conn
+	Dst         string // Event.Dst
+	Again       bool   // Event.Again
+	Way         any    // Origin.Way
 	Host, Proto string
 
 	// Rules are the content rules for the connection; Policy names whose
@@ -131,6 +142,8 @@ type Exchange struct {
 	gen     uint64 // Hub.publish
 	turn    uint64 // Store.Turn
 	path    string // the request's path, as it was asked for
+	length  int64  // of its body, as the app said
+	held    time.Duration
 	target  url.URL
 	ctx     context.Context // the request's
 	method  string
@@ -139,10 +152,11 @@ type Exchange struct {
 	socket  bool // the request asks for a WebSocket
 	faked   bool // the answer is a rule's own
 
-	mu   sync.Mutex
-	ev   Event
-	told bool // the hub has it
-	msgs uint64
+	mu        sync.Mutex
+	ev        Event
+	told      bool // the hub has it
+	msgs      uint64
+	wroteBody bool // the person wrote the request's body (wrote)
 }
 
 // Begin starts an exchange.
@@ -152,7 +166,7 @@ func Begin(o Options) *Exchange {
 	if x.content && o.Hub.store != nil {
 		x.most = o.Hub.most.Load()
 	}
-	x.ev = Event{Time: time.Now(), App: o.App, Client: o.Client, Conn: o.Conn, Host: o.Host, Proto: o.Proto, HasContent: x.content}
+	x.ev = Event{Time: time.Now(), App: o.App, Client: o.Client, Conn: o.Conn, Dst: o.Dst, Again: o.Again, Host: o.Host, Proto: o.Proto, HasContent: x.content, way: o.Way}
 	if o.Hub != nil {
 		x.ev.ID = o.Hub.next()
 	}
@@ -236,7 +250,7 @@ func (x *Exchange) publishLocked(newsGen uint64, news ...Message) {
 		return
 	}
 	ev, again := x.ev, x.told
-	if !again && len(ev.Matches) == 0 && !h.KeepAll && !h.Watching() {
+	if !again && len(ev.Matches) == 0 && !ev.Again && !h.KeepAll && !h.Watching() {
 		return // nobody asked for it
 	}
 	x.told = true
@@ -279,6 +293,7 @@ func AcceptEncoding(values []string) string {
 // It may change req.URL's path and query and req.Header. blocked: answer
 // it with Blocked and do not contact the site.
 func (x *Exchange) Request(req *http.Request, host string) (blocked bool) {
+	x.length = req.ContentLength
 	x.mu.Lock()
 	x.ev.Method = shorten(req.Method, 32)
 	x.ev.Path = shorten(req.URL.RequestURI(), pathMax)
@@ -499,6 +514,12 @@ func (x *Exchange) keep(p *content.Plan, sent bool) {
 				k.Remove()
 				return
 			}
+			x.mu.Lock()
+			defer x.mu.Unlock()
+			if sent && x.wroteBody {
+				k.Remove()
+				return
+			}
 			x.o.Hub.whole(x.ev.ID, x.gen, &Whole{Size: n, Cut: cut || more, kept: k}, sent)
 		})
 		return
@@ -537,7 +558,7 @@ func (x *Exchange) Finish(err error) {
 		return
 	}
 	x.ev.Done = true
-	x.ev.Millis = time.Since(x.ev.Time).Milliseconds()
+	x.ev.Millis = (time.Since(x.ev.Time) - x.held).Milliseconds()
 	if err != nil {
 		x.ev.Error = err.Error()
 	}
