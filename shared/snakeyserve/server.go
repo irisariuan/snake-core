@@ -29,10 +29,12 @@ import (
 	"github.com/irisariuan/snakey-protocol/snakey/tunnel"
 )
 
-// Options are what the server needs from the program around it.
+// Options are what the server needs from the program around it. Open and
+// Ready are called with the server's locks held: they may not call it.
 type Options struct {
 	// Open makes where the devices' packets go to and come from, for a
-	// server with this configuration and MTU. The server closes it.
+	// server with this configuration and MTU. The server closes it. Give a
+	// *tun.Device as it is: a wrapper hides that it takes packets in batches.
 	Open func(c *Conf, mtu int) (tunnel.Device, error)
 	// Control, if set, prepares each listening socket (it keeps them
 	// outside the device's own capture).
@@ -51,7 +53,7 @@ type Options struct {
 
 // Passes is how the server gives out passes (package pass): devices ask at
 // its own tunnel address, so Open has to make that an address of this
-// device.
+// device. That socket does not go through Options.Control.
 type Passes struct {
 	Name, Kind string // of this server, for the path a device sees
 	// Next, if set, is the way on for all that a device sends through
@@ -72,10 +74,10 @@ type Session struct {
 type Status struct {
 	// Conf is what it runs with, or could not start with (nil: it is off).
 	// It is not to be changed.
-	Conf    *Conf
+	Conf    *Conf `json:"-"` // it holds the server's keys
 	Running bool
 	Error   string
-	Invite  string // what connected devices are told
+	Invite  string `json:"-"` // what connected devices are told
 	// GSO and GRO say whether Mamba's UDP offload is working.
 	GSO, GRO bool
 	// KraitRoom is the server's room at the meeting point; KraitOnline: it
@@ -174,6 +176,7 @@ func (s *Server) apply(c *Conf, inv string) (bool, error) {
 			s.invite.Store(inv) // the same server under another name
 			s.refresh()
 		}
+		s.err = "" // of a change refused since, which this takes back
 		return false, nil
 	}
 	if s.stop != nil && s.base == base {
@@ -384,6 +387,7 @@ func (s *Server) halt() {
 	}
 	s.live.Store(nil)
 	s.sessions, s.ep, s.allow, s.krait, s.book, s.endPass = nil, nil, nil, nil, nil, nil
+	s.offload = [2]bool{}
 }
 
 // start runs c. s.mu is held.
@@ -570,7 +574,9 @@ func (s *Server) start(c *Conf) (func(), error) {
 			ErrorLog:       slog.NewLogLogger(slog.DiscardHandler, slog.LevelError),
 		}
 		go hs.Serve(tln)
-		closers = append(closers, func() { hs.Close() })
+		// Serve may not have taken the listener over yet: hs.Close alone
+		// would then leave the port taken for the next start.
+		closers = append(closers, func() { hs.Close(); ln.Close() })
 	}
 	// Up: devices are named and the session handlers find the server.
 	s.live.Store(b)

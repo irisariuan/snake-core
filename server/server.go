@@ -205,7 +205,8 @@ func (s *Server) Apply(c *config.Server) error {
 	}
 	conf, err := confOf(c)
 	if err != nil {
-		s.Server.Apply(nil, "")
+		// One that runs goes on as it was, like after any change of the
+		// devices that cannot be made.
 		s.confErr.Store(err.Error())
 		return fmt.Errorf("snakey server: %w", err)
 	}
@@ -315,7 +316,8 @@ func (s *Server) Status() Status {
 		st.Address, st.Invite = c.Address.String(), in.Invite
 		st.InviteError, _ = s.inviteErr.Load().(string)
 		st.GSO, st.GRO = in.GSO, in.GRO
-	} else if e, _ := s.confErr.Load().(string); e != "" {
+	}
+	if e, _ := s.confErr.Load().(string); e != "" {
 		st.On, st.Error = true, e
 	}
 	return st

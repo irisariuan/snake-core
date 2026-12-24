@@ -19,10 +19,11 @@ import (
 type idle struct {
 	done chan struct{}
 	once sync.Once
+	got  atomic.Int32 // packets from devices
 }
 
 func (d *idle) Read([]byte) (int, error)    { <-d.done; return 0, tunnel.ErrClosed }
-func (d *idle) Write(p []byte) (int, error) { return len(p), nil }
+func (d *idle) Write(p []byte) (int, error) { d.got.Add(1); return len(p), nil }
 func (d *idle) Close() error                { d.once.Do(func() { close(d.done) }); return nil }
 
 // boa is a server with only Boa on, on a free port, and one device.
@@ -93,6 +94,9 @@ func TestLifecycle(t *testing.T) {
 	}
 	if _, ok := s.Device(phone); !ok || !s.Status().Running || s.Status().Error == "" {
 		t.Errorf("after a bad change: %+v", s.Status())
+	}
+	if started, err := s.Apply(&more, "two"); err != nil || started || s.Status().Error != "" {
+		t.Errorf("after taking it back: %v %v %+v", started, err, s.Status())
 	}
 
 	not = errors.New("not here")
