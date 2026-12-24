@@ -33,14 +33,20 @@ func TestFakeForLetsGo(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	b := &openBody{strings.NewReader("id=7"), make(chan struct{})}
-	req := &http.Request{Method: "POST", URL: &url.URL{Path: "/"}, Header: http.Header{"Content-Type": {"text/plain"}}, Body: b}
-	if hit, err := FakeFor([]*Rule{r}, req, "a.test", "/", false); hit != r || err != nil {
-		t.Fatal(hit, err)
+	any, err := (&Rule{Direction: Upload, Where: URL, Pattern: "^https://", Regex: true, Action: Fake, Fake: &Answer{Status: 200, Always: true}}).Compile()
+	if err != nil {
+		t.Fatal(err)
 	}
-	select {
-	case <-b.closed:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the body is still being read")
+	for text, want := range map[string]*Rule{"id=7": r, "id=8": any} {
+		b := &openBody{strings.NewReader(text), make(chan struct{})}
+		req := &http.Request{Method: "POST", URL: &url.URL{Path: "/"}, Header: http.Header{"Content-Type": {"text/plain"}}, Body: b}
+		if hit, err := FakeFor([]*Rule{r, any}, req, "a.test", "/", false); hit != want || err != nil {
+			t.Fatal(text, hit, err)
+		}
+		select {
+		case <-b.closed:
+		case <-time.After(5 * time.Second):
+			t.Fatal(text, "the body is still being read")
+		}
 	}
 }

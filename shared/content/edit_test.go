@@ -36,7 +36,7 @@ func fieldRule(t testing.TB, action, field, value string, remove bool) *Rule {
 		t.Fatal(err)
 	}
 	if !remove {
-		r.Replace = JSONValue(value)
+		r.Replace = JSONValue(value, false)
 	}
 	return r
 }

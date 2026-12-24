@@ -314,7 +314,7 @@ func TestFakeLine(t *testing.T) {
 		`{"line":"fake[status=404]:a.test/x;body:no"}`:             `{"fake":{"site":"a.test/x","status":404,"body":"no"}}`,
 		`{"line":"drop:a.test"}`:                                   `{}`,
 		`{"line":"fake[status=9]:a.test"}`:                         `{}`,
-		`{"fake":{"site":"a.test/x","status":404,"body":"a\nb"}}`:  `{"line":"fake[status=404;as=escaped]:a.test/x;body:a\\nb"}`,
+		`{"fake":{"site":"a.test/x","status":404,"body":"a\nb"}}`:  `{"line":"fake[status=404]:a.test/x;body:\"a\\nb\""}`,
 		`{"fake":{"site":"a.test","status":200,"apps":["pid:x"]}}`: `"error":`,
 		`{"fake":{"site":"","status":200}}`:                        `"error":`,
 		`{"fake":{"site":"a.test/x","status":302}}`:                `"warning":`,
@@ -326,7 +326,7 @@ func TestFakeLine(t *testing.T) {
 	long := strings.Repeat("\u0001<", 30<<10) // six letters each in JSON
 	q, _ := json.Marshal(map[string]any{"fake": sitelist.Fake{Site: "a.test", Body: long, Comment: "why"}})
 	var said FakeLine
-	if _, b := call("POST", "/v1/mitm/fake", string(q)); json.Unmarshal([]byte(b), &said) != nil || said.Line != "# why\nfake:a.test;body:"+long {
+	if _, b := call("POST", "/v1/mitm/fake", string(q)); json.Unmarshal([]byte(b), &said) != nil || said.Line != "fake:a.test;body:\""+long+"\" # why" {
 		t.Errorf("a long body: %.200s", b)
 	}
 	if !slices.Contains(d.Status().Features, "fake") {

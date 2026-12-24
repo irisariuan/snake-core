@@ -16,8 +16,8 @@ import (
 // More commands, and what every command can have:
 //
 //	append:example.com;body:<script src="/x.js"></script>
-//	header[in=upload]:example.com;set:User-Agent: Test
-//	header[in=download]:example.com;add:Access-Control-Allow-Origin: *
+//	header[in=upload]:example.com;set:"User-Agent: Test"
+//	header[in=download]:example.com;add:"Access-Control-Allow-Origin: *"
 //	header:example.com;delete:Cookie
 //	slow[delay=2s;speed=50KB]:example.com/video
 //	replace:example.com;field:user.name;to:Bob
@@ -36,7 +36,9 @@ import (
 //
 // ;field: in place of ;text: is for JSON, see content.Field. What stands
 // behind ;to: and ;value: is JSON if it can be read as such, else a text:
-// 5 is a number, "5" and Bob are texts. append: puts the value at the end of
+// 5 is a number, Bob is a text, and so is "5": in quotation marks only an
+// object or a list is JSON, as '{"a":1}'. A name with a dot in it has marks of
+// its own: ;field:'"a.b".c'. append: puts the value at the end of
 // a list, or adds the field where there is none. Not changed is a document over
 // 1 MB, one that is no valid JSON, a part of one (Content-Range), one with more
 // than 10,000 such places, and an answer when many large ones come at once. An
@@ -76,6 +78,19 @@ func keys(verb string) []string {
 	return []string{textKey}
 }
 
+// second is what can stand behind the first part, or in its place (fake:).
+func (p *Parts) second() string {
+	switch {
+	case p.Verb == fake:
+		return "body"
+	case p.Verb == replace && p.HasText:
+		return "to"
+	case p.Verb == appendTo && p.By == fieldKey:
+		return "value"
+	}
+	return ""
+}
+
 var conditions = []string{"method", "status"}
 
 // optionsOf are the options of a command.
@@ -84,7 +99,7 @@ func optionsOf(verb string) []string {
 	case fake:
 		return []string{"status", "type", "header", "method", "delay", "vars", "as", "part", "regex", "app"}
 	case appendTo:
-		return slices.Concat([]string{"in", "as"}, conditions, []string{"app"})
+		return slices.Concat([]string{"in"}, conditions, []string{"app"})
 	case header:
 		return slices.Concat([]string{"in"}, conditions, []string{"app"})
 	case slow:
@@ -95,33 +110,25 @@ func optionsOf(verb string) []string {
 
 var (
 	errPartAppend = errors.New("behind the site goes ;body: with the text to add, or ;field: and then ;value:, as in append:example.com;body:text")
-	errPartHeader = errors.New("behind the site goes ;set:, ;add: or ;delete: with a header, as in header:example.com;set:User-Agent: Test")
+	errPartHeader = errors.New("behind the site goes ;set:, ;add: or ;delete: with a header, as in header:example.com;set:\"User-Agent: Test\"")
 	errPartSlow   = errors.New("nothing goes behind the site: the options say how slow, as in slow[delay=2s;speed=50KB]:example.com")
 	errNoAdd      = errors.New("write the text to add, as in append:example.com;body:text")
 	errNoField    = errors.New("write the field, as in replace:example.com;field:user.name;to:Bob")
 	errNoValue    = errors.New("say what to add, as in append:example.com;field:user.tags;value:new")
 	errFieldTo    = errors.New("say what to put in the field, as in replace:example.com;field:user.name;to:Bob, or use remove:")
 	errFieldOpt   = errors.New("part= and regex= do not go with a field")
-	errFieldEnds  = errors.New(`a field has no ; in it: each change goes on its own line, and a name with ; stands in ""`)
 	errAllGone    = errors.New("$ is the whole document: name a field of it")
-	errSetHeader  = errors.New("write the header with its value, as in header:example.com;set:User-Agent: Test")
+	errSetHeader  = errors.New("write the header with its value, as in header:example.com;set:\"User-Agent: Test\"")
 	errDelHeader  = errors.New("write only the name of the header, as in header:example.com;delete:Cookie")
 	errStatusIs   = errors.New("status must be like 404, 4xx or 400-499")
 	errStatusUp   = errors.New("a request goes out before the site answers: status= goes with in=download")
 	errSpeed      = errors.New("speed must be like 50KB or 2Mbit a second, from 100B to 1GB")
 	errNoPace     = errors.New("say how slow, as in slow[delay=2s]:example.com or slow[speed=50KB]:example.com")
-	errAsAppend   = errors.New("as must be text or escaped, and goes with ;body:")
 )
 
-const (
-	answerHeader = "sites send this header, apps do not: write header[in=download]"
-	oneHeader    = "a header has one value here: a second change goes on its own line"
-)
+const answerHeader = "sites send this header, apps do not: write header[in=download]"
 
 var (
-	valueRe  = regexp.MustCompile(`(?i);\s*value\s*:`)
-	nextRe   = regexp.MustCompile(`(?i);\s*(in|part|regex|app|as|method|status|text|field|to|value|body|set|add|delete)\s*([:=;]|$)`)
-	setsRe   = regexp.MustCompile(`(?i);\s*(set|add|delete)\s*:`)
 	statusRe = regexp.MustCompile(`^([1-5])xx$|^([1-5]\d\d)(?:\s*-\s*([1-5]\d\d))?$`)
 	speedRe  = regexp.MustCompile(`^(\d{1,9}(?:\.\d{1,3})?)\s*(b|kb|mb|gb|kbit|mbit|gbit|kbps|mbps|gbps)(?:/s)?$`)
 )
@@ -198,35 +205,13 @@ func readDelay(v string) (time.Duration, error) {
 	return d, nil
 }
 
-// cutSecond finds the second part of a line, whose first one is p.Key.
-func (p *Parts) cutSecond(line string, to int) {
-	var re *regexp.Regexp
-	switch {
-	case p.Verb == replace:
-		re = toRe
-	case p.Verb == appendTo && p.By == fieldKey:
-		re = valueRe
-	default:
-		return
-	}
-	if loc := re.FindStringIndex(line[p.Key.To:to]); loc != nil {
-		p.HasTo = true
-		p.To = Span{p.Key.To + loc[0], p.Key.To + loc[1]}
-		p.With = trim(line, p.To.To, to)
-		p.Text = trim(line, p.Key.To, p.To.From)
-	}
-}
-
 // edit makes rules of a line with append:, header:, slow: or ;field:, from
-// what they have in common, r. warning is about the line.
-func (t cutLine) edit(r content.Rule, o options) (rules []content.Rule, warning string, err error) {
-	text, with := t.Text.in(t.line), t.With.in(t.line)
+// what they have in common, r, and their values. warning is about the line.
+func (t cutLine) edit(r content.Rule, o options, text, with string) (rules []content.Rule, warning string, err error) {
 	in := o.in
 	switch {
 	case o.part != "" || o.regex:
 		return nil, "", errFieldOpt // no other line gets here with them
-	case o.as != "" && (t.Verb != appendTo || t.By != "body" || o.as == asBase64):
-		return nil, "", errAsAppend
 	case len(with) > maxReplace || len(text) > maxReplace:
 		return nil, "", errTooLong
 	}
@@ -263,9 +248,6 @@ func (t cutLine) edit(r content.Rule, o options) (rules []content.Rule, warning 
 			if e.Name, e.Value = strings.TrimSpace(name), strings.TrimSpace(value); !ok || e.Name == "" {
 				return nil, "", errSetHeader
 			}
-			if setsRe.MatchString(e.Value) {
-				warning = oneHeader
-			}
 		}
 		if err := e.Check(); err != nil {
 			return nil, "", err
@@ -280,20 +262,18 @@ func (t cutLine) edit(r content.Rule, o options) (rules []content.Rule, warning 
 		switch {
 		case text == "":
 			return nil, "", errNoField
-		case fieldEnds(text):
-			return nil, "", errFieldEnds
 		case err != nil:
 			return nil, "", err
 		case t.Verb == remove && len(f) == 0:
 			return nil, "", errAllGone
-		case t.Verb == replace && with == "":
+		case t.Verb == replace && t.With.From == t.With.To:
 			return nil, "", errFieldTo
-		case t.Verb == appendTo && with == "":
+		case t.Verb == appendTo && t.With.From == t.With.To:
 			return nil, "", errNoValue
 		}
 		r.Field, r.Action, r.Remove, r.Name = &f, content.Replace, t.Verb == remove, text
 		if !r.Remove {
-			r.Replace = content.JSONValue(with)
+			r.Replace = content.JSONValue(with, quoteMark(t.With.in(t.line)[0]))
 		}
 		if t.Verb == appendTo {
 			r.Action = content.Append
@@ -305,9 +285,7 @@ func (t cutLine) edit(r content.Rule, o options) (rules []content.Rule, warning 
 		case text == "":
 			return nil, "", errNoAdd
 		}
-		if r.Action, r.Replace = content.Append, text; o.as == asEscaped {
-			r.Replace = bodyEx.Replace(text)
-		}
+		r.Action, r.Replace = content.Append, text
 	}
 	if len(r.Statuses) > 0 {
 		either = content.Download
@@ -316,23 +294,6 @@ func (t cutLine) edit(r content.Rule, o options) (rules []content.Rule, warning 
 		r.Direction = either
 	}
 	return []content.Rule{r}, warning, nil
-}
-
-// fieldEnds: a ; stands outside of "".
-func fieldEnds(field string) bool {
-	for i := 0; i < len(field); i++ {
-		switch field[i] {
-		case ';':
-			return true
-		case '"':
-			n := closing(field[i:])
-			if n < 0 {
-				return strings.Contains(field[i:], ";")
-			}
-			i += n
-		}
-	}
-	return false
 }
 
 // answers: only answers have this header.

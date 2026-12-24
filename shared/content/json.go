@@ -26,7 +26,7 @@ const (
 )
 
 var (
-	errField     = errors.New(`write a field as in user.name, items[0].price or items.*.price, and "a.b" for a name with a dot`)
+	errField     = errors.New(`write a field as in user.name, items[0].price or items.*.price, and '"a.b"' for a name with a dot`)
 	errFieldLong = errors.New("the field is too long")
 )
 
@@ -94,10 +94,11 @@ func ParseField(s string) (Field, error) {
 }
 
 // JSONValue is a value as it is written in a rule: JSON (5, true, null,
-// "5", {"a":1}), and anything else is a text.
-func JSONValue(s string) string {
-	if json.Valid([]byte(s)) {
-		return strings.TrimSpace(s)
+// {"a":1}), and anything else is a text. If it stood in quotation marks, only
+// an object or a list is JSON.
+func JSONValue(s string, quoted bool) string {
+	if t := strings.TrimSpace(s); json.Valid([]byte(s)) && (!quoted || t[0] == '{' || t[0] == '[') {
+		return t
 	}
 	return quoteJSON(s)
 }

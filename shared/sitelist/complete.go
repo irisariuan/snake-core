@@ -48,14 +48,13 @@ var (
 		word("status=", "only for answers such as 404 or 4xx"),
 		word("delay=", "how long to wait first, such as 2s"),
 		word("speed=", "how much a second: 50KB or 2Mbit"),
-		word("as=", "how the text is written"),
 		word("app=", "only for this app"),
 	}
 	bodyItems = []suggest.Item{word("body:", "what is answered")}
 	fakeItems = []suggest.Item{
 		word("status=", "the status, such as 404"),
 		word("type=", "what the body is, such as application/json"),
-		word("header=", "a header of the answer"),
+		word("header=", `a header of the answer, as in "X-Test: 1"`),
 		word("method=", "only for this kind of request"),
 		word("delay=", "how long to wait first, such as 2s"),
 		word("vars=", "{path} and others stand for the request's own"),
@@ -83,7 +82,6 @@ var (
 		"delay": {{Text: "500ms", Kind: "value"}, {Text: "2s", Kind: "value"}, {Text: "10s", Kind: "value"}},
 		"vars":  {{Text: "true", Kind: "value"}},
 		"as": {
-			{Text: asEscaped, Detail: `with \n for a new line`, Kind: "value"},
 			{Text: asBase64, Detail: "for pictures and other files", Kind: "value"},
 		},
 	}
@@ -103,7 +101,6 @@ var (
 			{Text: "404", Detail: "Not Found", Kind: "value"}, {Text: "200", Detail: "OK", Kind: "value"},
 		},
 		"speed": {{Text: "50KB", Detail: "a slow phone connection", Kind: "value"}, {Text: "1Mbit", Kind: "value"}, {Text: "10Mbit", Kind: "value"}},
-		"as":    {{Text: asEscaped, Detail: `with \n for a new line`, Kind: "value"}},
 	}
 )
 
@@ -131,20 +128,16 @@ func Complete(text string, cursor int, names []string, apps bool) *suggest.Compl
 	case p.HasTo && p.Verb == fake:
 		return nil
 	case p.HasText:
-		if i := strings.LastIndexByte(line, ';'); p.Verb == fake && i >= p.Key.To {
-			c.Add(bodyItems, from(i+1))
-			return c.Trim()
+		second := map[string][]suggest.Item{replace + textKey: toItems, replace + fieldKey: fieldTo, appendTo + fieldKey: valueItems, fake + textKey: bodyItems}[p.Verb+p.By]
+		if second == nil || p.HasTo || len(p.Other) != 1 || p.Other[0].From < p.Key.From {
+			return nil
 		}
-		second := map[string][]suggest.Item{replace + textKey: toItems, replace + fieldKey: fieldTo, appendTo + fieldKey: valueItems}[p.Verb+p.By]
-		if i := strings.LastIndexByte(line, ';'); second != nil && !p.HasTo && i >= p.Key.To {
-			c.Add(second, from(i+1))
-			return c.Trim()
-		}
-		return nil
+		c.Add(second, from(p.Other[0].From+1))
+		return c.Trim()
 	case p.Open && (p.Not || strings.Count(line, "[") != strings.Count(line, "]")+1):
 		return nil // nothing to do behind !, or an app's own options
 	case p.Open:
-		if n := len(p.Params); n > 0 && p.Params[n-1].Set && !strings.HasSuffix(strings.TrimRight(line, " \t"), ";") {
+		if n := len(p.Params); n > 0 && p.Params[n-1].Set && p.Params[n-1].Key.From >= p.Last {
 			o := p.Params[n-1]
 			values, more := optValues[o.Name], fakeValues[o.Name]
 			if values == nil || p.Verb == fake && more != nil {
@@ -156,7 +149,7 @@ func Complete(text string, cursor int, names []string, apps bool) *suggest.Compl
 			c.Add(values, from(o.Key.To))
 			return c.Trim()
 		}
-		typed := from(max(p.Head.To, strings.LastIndexByte(line, ';')+1))
+		typed := from(p.Last)
 		items := optItems
 		if p.Verb == fake {
 			items = fakeItems
