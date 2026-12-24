@@ -75,12 +75,12 @@ func TestRecheckFollowsOverlap(t *testing.T) {
 	w := newWorld(t, nil)
 	on := []net.Addr{&net.IPNet{IP: net.IPv4(10, 98, 0, 9), Mask: net.CIDRMask(24, 32)}}
 	interfaceAddrs = func() ([]net.Addr, error) { return on, nil }
-	w.srv.recheck()
+	w.srv.CheckReady()
 	if st := w.srv.Status(); st.Running || !strings.Contains(st.Error, "overlaps") {
 		t.Fatalf("still running on an overlapping network: %+v", st)
 	}
 	interfaceAddrs = func() ([]net.Addr, error) { return nil, nil }
-	w.srv.recheck()
+	w.srv.CheckReady()
 	if st := w.srv.Status(); !st.Running || st.Error != "" {
 		t.Fatalf("did not start again: %+v", st)
 	}
