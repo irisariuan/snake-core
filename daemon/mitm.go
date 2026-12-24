@@ -2,12 +2,15 @@ package daemon
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/irisariuan/snake-core/config"
 	"github.com/irisariuan/snake-core/mitm"
@@ -60,6 +63,8 @@ const mitmProbe = "snake-check.invalid"
 
 type mitmAPI interface {
 	mitmProxy() *mitm.Proxy
+	Config() *config.Config
+	SetConfig(*config.Config) error
 }
 
 // phoneMITMConns: a phone gives a VPN little memory, and each intercepted
@@ -134,6 +139,42 @@ func mitmRoutes(mux *http.ServeMux, d mitmAPI) {
 		}
 		authority(w, ca)
 	})
+	// The older list for all connections goes to the policies' own lists
+	// (config.Config.MoveMITM). {"name"} is what a new policy is called.
+	mux.HandleFunc("POST /v1/mitm/move", func(w http.ResponseWriter, r *http.Request) {
+		if fromController(r) {
+			fail(w, http.StatusForbidden, onlyHere)
+			return
+		}
+		var q struct{ Name string }
+		if !readJSON(w, r, &q) {
+			return
+		}
+		var cfg *config.Config
+		var rev string
+		at, _ := d.(configAt)
+		if at != nil {
+			cfg, rev = at.ConfigAt()
+		} else {
+			cfg = d.Config()
+		}
+		to, moved, err := cfg.MoveMITM(cmp.Or(strings.TrimSpace(q.Name), "Intercepted Sites"))
+		switch {
+		case err != nil:
+		case at != nil:
+			_, err = at.SetConfigAt(to, rev)
+		default:
+			err = d.SetConfig(to)
+		}
+		switch {
+		case errors.Is(err, errConfigChanged):
+			fail(w, http.StatusConflict, err.Error())
+		case err != nil:
+			fail(w, refusedCode(err), err.Error())
+		default:
+			writeJSON(w, moved)
+		}
+	})
 	mux.HandleFunc("DELETE /v1/mitm/passed", func(w http.ResponseWriter, r *http.Request) {
 		m := d.mitmProxy()
 		m.Forget()
@@ -181,6 +222,8 @@ func mitmRoutes(mux *http.ServeMux, d mitmAPI) {
 		writeJSON(w, h.After(0))
 	})
 }
+
+const onlyHere = "HTTPS interception can only be changed on the computer itself"
 
 // setsMITM reports whether settings change those of HTTPS interception: it
 // is only set on the computer itself.

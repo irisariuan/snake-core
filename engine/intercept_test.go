@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/irisariuan/snake-core/config"
+	"github.com/irisariuan/snake-core/decide"
 	"github.com/irisariuan/snake-core/mitm"
 	"github.com/irisariuan/snake-core/shared/sni"
 )
@@ -390,4 +391,13 @@ func TestPolicyOpensItsOwn(t *testing.T) {
 	try(false, false)
 	set([]string{"*"}, map[int][]string{1: {"!video.example"}})
 	try(false, true)
+	// A policy that takes nothing has the list for what no policy takes.
+	c := config.Default()
+	c.Policies = []config.Policy{{ID: 2, Name: "Rest", Enabled: true, MITM: []string{"*"}}}
+	r.e.Set(decide.New(c, nil), nil)
+	set(nil, c.Intercepts())
+	r.lookup(t, "plain.example")
+	if ours, via := r.browse(t, "198.51.100.20:443", "plain.example"); !ours || via != "direct" {
+		t.Fatalf("what none takes: intercepted %v, by %q", ours, via)
+	}
 }

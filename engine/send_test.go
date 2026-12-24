@@ -157,7 +157,7 @@ func TestSendBrowserSecure(t *testing.T) {
 		t.Errorf("record %+v", rec)
 	}
 	r.e.SetPause(Pause{On: true, KeepKill: true})
-	if _, err := r.e.sendTLS(config.App{}, "old.example", nil); err != errPaused {
+	if _, err := r.e.sendTLS(config.App{}, 0, "old.example", nil); err != errPaused {
 		t.Errorf("paused: %v", err)
 	}
 	r.e.SetPause(Pause{})
