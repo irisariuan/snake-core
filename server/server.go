@@ -68,8 +68,7 @@ type Server struct {
 	watchOnce, closeOnce sync.Once
 	// inviteErr says why there is no invite (string).
 	inviteErr atomic.Value
-	// confErr says why it is off though it should be on: the configuration
-	// cannot be read (string).
+	// confErr says why the last configuration cannot be read (string).
 	confErr atomic.Value
 	locals
 }
@@ -206,7 +205,11 @@ func (s *Server) Apply(c *config.Server) error {
 	conf, err := confOf(c)
 	if err != nil {
 		// One that runs goes on as it was, like after any change of the
-		// devices that cannot be made.
+		// devices that cannot be made; an older one that could not start
+		// is not to start later.
+		if !s.Server.Status().Running {
+			s.Server.Apply(nil, "")
+		}
 		s.confErr.Store(err.Error())
 		return fmt.Errorf("snakey server: %w", err)
 	}

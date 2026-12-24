@@ -85,3 +85,29 @@ func TestRecheckFollowsOverlap(t *testing.T) {
 		t.Fatalf("did not start again: %+v", st)
 	}
 }
+
+// A configuration that cannot be read leaves the running server as it was,
+// and says so until a good one comes.
+func TestUnreadableConfiguration(t *testing.T) {
+	w := newWorld(t, nil)
+	bad := *w.conf
+	bad.Routes = []string{"nonsense"}
+	if err := w.srv.Apply(&bad); err == nil {
+		t.Fatal("accepted")
+	}
+	if st := w.srv.Status(); !st.Running || !strings.Contains(st.Error, "nonsense") {
+		t.Errorf("%+v", st)
+	}
+	if err := w.srv.Apply(w.conf); err != nil || w.srv.Status().Error != "" {
+		t.Errorf("%v, %+v", err, w.srv.Status())
+	}
+	off := *w.conf
+	off.On = false
+	w.srv.Apply(&off)
+	if err := w.srv.Apply(&bad); err == nil {
+		t.Fatal("accepted")
+	}
+	if st := w.srv.Status(); !st.On || st.Running || st.Error == "" {
+		t.Errorf("while off: %+v", st)
+	}
+}

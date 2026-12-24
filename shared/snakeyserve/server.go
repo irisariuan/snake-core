@@ -82,7 +82,7 @@ type Status struct {
 	GSO, GRO bool
 	// KraitRoom is the server's room at the meeting point; KraitOnline: it
 	// waits there now.
-	KraitRoom   string
+	KraitRoom   string `json:"-"` // whoever knows it may knock there
 	KraitOnline bool
 	Sessions    []Session // by device name
 }
