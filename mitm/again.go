@@ -14,10 +14,15 @@ import (
 
 // site opens connections to a site that is one of those to intercept, or that
 // a person sends a request to. ask and dial go the way of the app.
-func (m *Proxy) site(name string, alpn []string, ask Ask, dial func(context.Context) (net.Conn, error)) mitm.Site {
+func (m *Proxy) site(app config.App, name string, alpn []string, ask Ask, dial func(context.Context) (net.Conn, error)) mitm.Site {
 	c := m.cfg.Load()
 	return mitm.Site{Name: name, ALPN: alpn, Roots: m.Roots, Dial: dial, ECHOnly: c == nil || c.ECHOnly,
-		Lookup: func(ctx context.Context) []byte { return m.echOf(ctx, ask, name) },
+		Lookup: func(ctx context.Context) []byte {
+			if c := m.cfg.Load(); c != nil && c.ECHAsSent && !c.ECHOnly && !m.Bare(app, name) {
+				return nil // no upgrade, as in Intercept
+			}
+			return m.echOf(ctx, ask, name)
+		},
 		Told: func(cfg []byte, ttl time.Duration) {
 			m.ech.Put(name, cfg, ttl, m.clock())
 			m.told.Put(name, cfg, ttl, m.clock())
@@ -60,7 +65,7 @@ func (m *Proxy) Send(d inspect.Draft, way Way) (id uint64, err error) {
 		}
 		ctx, cancel := context.WithTimeout(req.Context(), 3*handshakeTimeout)
 		defer cancel()
-		s := m.site(name, []string{"h2", "http/1.1"}, way.Asker(app, name), func(ctx context.Context) (net.Conn, error) {
+		s := m.site(app, name, []string{"h2", "http/1.1"}, way.Asker(app, name), func(ctx context.Context) (net.Conn, error) {
 			return way.Dial(ctx, app, name, port)
 		})
 		addr := net.ParseIP(name) != nil // TLS names none, so there is nothing to hide

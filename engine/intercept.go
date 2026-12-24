@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/irisariuan/snake-core/config"
+	"github.com/irisariuan/snake-core/decide"
 	"github.com/irisariuan/snake-core/mitm"
 	"github.com/irisariuan/snake-core/shared/sni"
 )
@@ -21,6 +22,17 @@ import (
 // SetMITM gives the engine what intercepts HTTPS. It is called before the
 // engine is used.
 func (e *Engine) SetMITM(m *mitm.Proxy) { e.mitm = m }
+
+// opener is the policy whose lines interception goes by: the one that takes
+// the connection, else the one for what none takes (0: none).
+func (e *Engine) opener(v decide.Verdict) int {
+	if v.Policy != 0 {
+		return v.Policy
+	}
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return e.dec.Rest(e.at)
+}
 
 // intercepts reports whether a connection is to be read for interception:
 // one of this device's own programs, not of a device it serves, which has
@@ -50,9 +62,10 @@ func (e *Engine) hidesName(app config.App, h sni.Hello, known []string, dst neti
 }
 
 // intercept offers a connection to the proxy. done: it is over. Otherwise
-// what it returns is to be joined. chain are the names that decided it, known
-// those from before it said one itself.
-func (e *Engine) intercept(app config.App, policy int, known, chain []string, dst netip.AddrPort, in, out net.Conn, seq uint64, redial func(context.Context) (net.Conn, error)) (_, _ net.Conn, done bool) {
+// what it returns is to be joined. f and r are how it was opened, known the
+// names from before it said one itself.
+func (e *Engine) intercept(f decide.Flow, r route, known []string, dst netip.AddrPort, in, out net.Conn, seq uint64, redial func(context.Context) (net.Conn, error)) (_, _ net.Conn, done bool) {
+	app, policy := f.App, e.opener(r.v)
 	h, whole, in := sni.TCPHello(in)
 	if !whole || e.hidesName(app, h, known, dst) {
 		return in, out, false
@@ -61,9 +74,13 @@ func (e *Engine) intercept(app config.App, policy int, known, chain []string, ds
 	var err error
 	switch {
 	case e.mitm.Wants(app, policy, h.ServerName):
-		up, done, err = e.mitm.Intercept(mitm.Request{App: app, Policy: policy, Conn: seq, Name: h.ServerName, ALPN: h.ALPN, ECH: h.ECH, Client: in, Up: out, Redial: redial,
-			Later: func(ctx context.Context) (net.Conn, error) { return e.dialAs(ctx, app, chain, false, dst) },
-			Ask:   e.askFor(app, h.ServerName), Began: func() { e.change(seq, func(r *Record) { r.Intercepted, r.Conn = true, seq }) }})
+		req := mitm.Request{App: app, Policy: policy, Conn: seq, Name: h.ServerName, ALPN: h.ALPN, ECH: h.ECH, Client: in, Up: out, Redial: redial,
+			Later: func(ctx context.Context) (net.Conn, error) { return e.dialAs(ctx, app, f.Names, false, dst) },
+			Ask:   e.askFor(app, h.ServerName), Began: func() { e.change(seq, func(r *Record) { r.Intercepted, r.Conn = true, seq }) }}
+		if r.v.Redirect != "" {
+			req.To, req.AskTo = e.ledSite(f, r.v, h.ServerName)
+		}
+		up, done, err = e.mitm.Intercept(req)
 	case e.mitm.Exposes(app, h.ServerName, h.ECH):
 		out.Close()
 		err = mitm.ErrExposes
@@ -78,6 +95,22 @@ func (e *Engine) intercept(app config.App, policy int, known, chain []string, ds
 	return in, up, done
 }
 
+// ledSite is where the redirect: rule that v names leads the site that a
+// connection says it is for, and how to ask about it: as the rule's policy
+// asks. "": the rule is not about that site, but about another one at the
+// address, which would be taken for it.
+func (e *Engine) ledSite(f decide.Flow, v decide.Verdict, name string) (string, mitm.Ask) {
+	f.Names = []string{name}
+	if now := e.planOr(f, false).v; now.Policy != v.Policy || now.Redirect != v.Redirect {
+		return "", nil
+	}
+	server := e.resolverFor(f)
+	return v.Redirect, func(ctx context.Context, network string, q []byte) []byte {
+		resp, _ := e.answerIn(ctx, time.Now(), f.App, server, network, q, &ledFlow{f, v.Redirect}, 2)
+		return resp
+	}
+}
+
 // openable is the answer to a lookup of app as the app gets it: without the
 // keys that would hide the name of a site that is intercepted
 // (config.MITM.OpenECH). Those are kept for Snake's own connection.
@@ -85,7 +118,7 @@ func (e *Engine) openable(app config.App, rec Record, resp []byte) []byte {
 	if resp == nil || !e.reads(app) {
 		return resp
 	}
-	return e.mitm.StripECH(app, rec.Verdict.Policy, rec.Name, resp)
+	return e.mitm.StripECH(app, e.opener(rec.Verdict), rec.Name, resp)
 }
 
 // refusesQUIC reports whether a flow is QUIC to a site that is intercepted:

@@ -244,6 +244,35 @@ func TestPolicyMITM(t *testing.T) {
 	if code := put(true, func(c *config.Config) { c.Policies[0].MITMHeld = true }); code != http.StatusForbidden {
 		t.Errorf("let go from afar: %d", code)
 	}
+	// Where a rule leads a site is another matter: the list waits.
+	lead := func(line string) func(*config.Config) {
+		return func(c *config.Config) { c.Policies[0].Domains = append(c.Policies[0].Domains, line) }
+	}
+	if code := put(false, lead("redirect:a.test;to:b.test")); code != http.StatusOK || d.Config().Policies[0].MITMHeld {
+		t.Errorf("led here: %d %+v", code, d.Config())
+	}
+	if code := put(true, lead("c.test")); code != http.StatusOK || d.Config().Policies[0].MITMHeld {
+		t.Errorf("no redirect: %d %+v", code, d.Config())
+	}
+	if code := put(true, lead("Redirect:a2.test;to:evil.test")); code != http.StatusOK || !d.Config().Policies[0].MITMHeld || len(d.Config().Policies[0].MITM) != 1 {
+		t.Errorf("led from afar: %d %+v", code, d.Config())
+	}
+	clean := func(c *config.Config) {
+		c.Policies[0].Domains, c.Policies[0].Lists, c.RuleLists, c.Policies[0].MITMHeld = nil, nil, nil, false
+	}
+	put(false, clean)
+	list := func(lines ...string) func(*config.Config) {
+		return func(c *config.Config) {
+			c.RuleLists, c.Policies[0].Lists = []config.RuleList{{Name: "L", Domains: lines}}, []string{"L"}
+		}
+	}
+	if code := put(true, list("c.test")); code != http.StatusOK || d.Config().Policies[0].MITMHeld {
+		t.Errorf("a list without one: %d %+v", code, d.Config())
+	}
+	if code := put(true, list("c.test", "redirect:a.test;to:evil.test")); code != http.StatusOK || !d.Config().Policies[0].MITMHeld {
+		t.Errorf("led in a list: %d %+v", code, d.Config())
+	}
+	put(false, clean)
 	// Nor does a list start to count because its policy looks like another.
 	for _, edit := range []func(*config.Config){
 		func(c *config.Config) { c.Policies[1].UID = "" },
@@ -279,5 +308,43 @@ func TestPolicyMITM(t *testing.T) {
 	put(false, func(c *config.Config) { c.Policies[0].UID, c.Policies[0].MITM = "b", []string{"b.test"} })
 	if code := put(false, func(c *config.Config) { c.Policies[0].UID, c.Policies[0].MITM = "new", nil }); code != http.StatusOK || len(d.Config().Policies[0].MITM) != 0 {
 		t.Errorf("%d %+v", code, d.Config())
+	}
+}
+
+// An older app that manages this computer does not know the choice, and is
+// not told that it changed it.
+func TestOlderAppKeepsECHAsSent(t *testing.T) {
+	was, now := config.Default(), config.Default()
+	was.MITM.ECHAsSent = true
+	if keepMITM([]byte(`{"mode":"isolated"}`), was, now, true); setsMITM(was, now) {
+		t.Error("lost")
+	}
+	now.MITM.ECHAsSent = false
+	if keepMITM([]byte(`{"mitm":{"ech_as_sent":false}}`), was, now, true); !setsMITM(was, now) {
+		t.Error("a change passed as none")
+	}
+}
+
+func TestMoveMITM(t *testing.T) {
+	cfg := config.Default()
+	cfg.MITM = config.MITM{SiteRules: []string{"a.test", "drop:b.test/x"}}
+	cfg.Policies = []config.Policy{{ID: 1, Name: "A", Action: config.ActionDirect, Domains: []string{"a.test"}}}
+	d, call := controlDaemon(t, cfg)
+	if err := d.SetConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+	far := httptest.NewServer(controlled(d.Handler()))
+	defer far.Close()
+	if code, _ := callAt(t, http.DefaultClient, "POST", far.URL+"/v1/mitm/move", `{}`); code != http.StatusForbidden && code != http.StatusNotFound {
+		t.Errorf("moved from afar: %d", code)
+	}
+	code, b := call("POST", "/v1/mitm/move", `{"name":"Rest"}`)
+	now := d.Config()
+	if code != http.StatusOK || !strings.Contains(b, `"policies":["A"]`) || !strings.Contains(b, `"added":"Rest"`) || len(now.Policies) != 2 ||
+		len(now.Policies[0].MITM) != 2 || len(now.Policies[1].MITM) != 2 || len(now.MITM.SiteRules) != 0 {
+		t.Errorf("%d %s %+v", code, b, now)
+	}
+	if code, b := call("POST", "/v1/mitm/move", `{"name":"Rest"}`); code != http.StatusOK || !strings.Contains(b, `"policies":[]`) || len(d.Config().Policies) != 2 {
+		t.Errorf("again: %d %s", code, b)
 	}
 }

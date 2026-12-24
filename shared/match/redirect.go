@@ -18,7 +18,9 @@ import (
 // to: instead. In front of ;to: is a domain rule (example.com with its
 // subdomains, =example.com, *.example.com, ~word, /regex/), an address or an
 // address range; behind it one name or one address. The program does not
-// notice: it still asks for the name it was given.
+// notice: it still asks for the name it was given. Over HTTPS the new server
+// needs a certificate for that name, or interception opens the site (package
+// mitm): then the server is asked under its own name.
 //
 // The policy with the rule carries the connection, and looks the new name up
 // as it does its other names. Exclusions (!) and drop: rules come first; a

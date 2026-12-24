@@ -153,13 +153,15 @@ type Policy struct {
 	Missing []Missing `json:"missing,omitempty"`
 	// MITM is what HTTPS interception does with the connections this policy
 	// takes: lines as in MITM.SiteRules, which count for them only. The
-	// policy's own sites are not opened by themselves. Like those settings
+	// policy's own sites are not opened by themselves. Those of a policy that
+	// takes nothing (TakesNothing) count for what no policy takes. Like those settings
 	// they are only set on the device itself; which connections the policy
 	// takes may be changed by a computer that manages this one.
 	MITM []string `json:"mitm,omitempty"`
 	// MITMHeld: those lines are not used on this device. They came from
-	// another one while interception was on, and the person has not said yet
-	// that they count here too.
+	// another one while interception was on, or it changed where a redirect:
+	// rule leads (HoldRedirects), and the person has not said yet that they
+	// count here too.
 	MITMHeld bool `json:"mitm_held,omitempty"`
 	// From is set on a policy that a profile takes from a router it follows.
 	From *Origin `json:"from,omitempty"`
