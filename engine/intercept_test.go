@@ -502,4 +502,16 @@ func TestOpensECH(t *testing.T) {
 	if !hides(app, "video.example") {
 		t.Fatal("the next answer is not whole")
 	}
+
+	// The lines of the policy for what no policy takes.
+	c := config.Default()
+	c.Policies = []config.Policy{{ID: 2, Name: "Rest", Enabled: true, MITM: []string{"plain.example"}}}
+	r.e.Set(decide.New(c, nil), nil)
+	set(config.MITM{On: true, OpenECH: true}, map[int][]string{2: {"plain.example"}})
+	if hides(app, "plain.example") {
+		t.Fatal("a site that no policy takes is still hidden")
+	}
+	if !hides(app, "video.example") {
+		t.Fatal("a site that no line names lost its ECH")
+	}
 }
