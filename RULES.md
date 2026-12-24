@@ -165,9 +165,9 @@ the site:
 - `drop:` takes everything: a site, an expression, `asn:`, `cidr:` and `ip:`.
 - `redirect:` takes a site or an address, with one name or one address behind
   `to:`. The app does not notice, and a secure site needs a certificate for the
-  old name. `redirect[mode=connect]:` is the same rule. `mode=browser`, which
-  sends the browser there and changes the address bar, 🔜 goes away; `fake:`
-  can do that instead.
+  old name. `redirect[mode=connect]:` is the same rule. `mode=browser` is
+  gone: a rule that still has it blocks its site. To send a browser to another
+  site, answer with a `fake:` rule.
 
 ### Which rule wins
 
@@ -273,10 +273,12 @@ only. They work while HTTPS interception is on.
 | `record:example.com;text:token` | marks what contains the text in the live traffic |
 | `replace:example.com;text:old;to:new` | puts another text in its place |
 | `remove:example.com;text:old` | takes the text out |
+| `fake[status=404]:example.com/api;body:"not here"` | Snake answers, the site gets nothing |
 | `replace:*;text:old;to:new` | `*` behind a command: every site that other rules open |
 
-A command that names a site also opens it. `drop:` and `record:` without
-`;text:` are for every request.
+A command that names a site also opens it. `drop:`, `record:` and `fake:`
+without `;text:` are for every request. A `drop:` rule comes before a `fake:`
+one, and of several `fake:` rules the first that fits counts.
 
 🔜 New commands:
 
@@ -288,7 +290,6 @@ A command that names a site also opens it. `drop:` and `record:` without
 | `header:example.com;set:"User-Agent: Test"` | sets a header; `add:` adds one more |
 | `header:example.com;delete:Cookie` | takes a header out |
 | `slow[delay=2s;speed=50KB]:example.com/video` | waits, and limits the speed |
-| `fake[status=404]:example.com/api;body:"not here"` | Snake answers, the site gets nothing |
 | `replace:example.com;field:user.name;to:Bob` | changes one field of JSON |
 | `remove:example.com;field:ads` | takes a field out |
 | `append:example.com;field:user.tags;value:new` | adds to a list, or adds a field |
@@ -300,20 +301,20 @@ A command that names a site also opens it. `drop:` and `record:` without
 | Option | Goes with | Values | What it says |
 |---|---|---|---|
 | `in=` | all but `fake` | `upload`, `download` | what the device sends, or what the site answers |
-| `part=` | `drop`, `record`, `replace`, `remove`, 🔜 `append`, `fake` | `url`, `headers`, `body`, 🔜 `message` | where to look. `message` is for WebSockets, not for `fake`; `append` takes only `body` and `message` |
-| `regex=` | `drop`, `record`, `replace`, `remove`, 🔜 `fake` | `true`, `false` | the text is a regular expression. `$1` in `to:` is its first group |
+| `part=` | `drop`, `record`, `replace`, `remove`, `fake`, 🔜 `append` | `url`, `headers`, `body`, 🔜 `message` | where to look. `message` is for WebSockets, not for `fake`; `append` takes only `body` and `message` |
+| `regex=` | `drop`, `record`, `replace`, `remove`, `fake` | `true`, `false` | the text is a regular expression. `$1` in `to:` is its first group |
 | `app=` | all | an app rule without `app:` | only for this app |
-| 🔜 `method=` | all | `GET`, `POST`, … | only requests of this kind |
+| `method=` | `fake`, 🔜 all others | `GET`, `POST`, … | only requests of this kind |
 | 🔜 `status=` | all but `fake` | `404`, `4xx`, `400-499` | only when the site answers this |
-| 🔜 `delay=` | `slow`, `fake` | `500ms`, `2s` | how long to wait, one minute at most |
+| `delay=` | `fake`, 🔜 `slow` | `500ms`, `2s` | how long to wait, one minute at most |
 | 🔜 `speed=` | `slow` | `50KB`, `2Mbit` | how much a second |
-| 🔜 `status=` | `fake` | `200` to `599` | the status that Snake answers |
-| 🔜 `type=` | `fake` | `text/html` | the kind of the body |
-| 🔜 `header=` | `fake` | `"X-Test: 1"` | a header of the answer |
-| 🔜 `vars=` | `fake` | `true`, `false` | `{path}`, `{host}` and others become the request's own |
-| 🔜 `as=` | `fake` | `text`, `base64` | how the body is written |
+| `status=` | `fake` | `200` to `599` | the status that Snake answers |
+| `type=` | `fake` | `text/html` | the kind of the body |
+| `header=` | `fake` | `"X-Test: 1"` | a header of the answer |
+| `vars=` | `fake` | `true`, `false` | `{path}`, `{host}` and others become the request's own |
+| `as=` | `fake` | `text`, `base64` | how the body is written |
 
-`part=` and `regex=` say how to look for a text, so `drop`, `record` and 🔜
+`part=` and `regex=` say how to look for a text, so `drop`, `record` and
 `fake` need a `;text:` with them. So does `in=` with `drop` and `record`.
 `part=url` is only for what the device sends.
 
@@ -339,11 +340,11 @@ Without `in=` and `part=`:
 
 | Part | Goes with | Its value |
 |---|---|---|
-| `text:` | `drop`, `record`, `replace`, `remove`, 🔜 `fake` | the text to look for |
+| `text:` | `drop`, `record`, `replace`, `remove`, `fake` | the text to look for |
 | `to:` | `replace` | what to put in its place |
 | 🔜 `field:` | `replace`, `remove`, `append` | a place in JSON: `user.name`, `items[0].price`, `items.*.price` |
 | 🔜 `value:` | `append` with `field:` | what to add there |
-| 🔜 `body:` | `append`, `fake` | the text to add, or the whole answer |
+| `body:` | `fake`, 🔜 `append` | the whole answer, or the text to add |
 | 🔜 `set:`, `add:` | `header` | the header with its value |
 | 🔜 `delete:` | `header` | only the header's name |
 
@@ -393,6 +394,7 @@ belong to the expression.
 | `app:` with `name:`, `pid:`, `children:` | yes | no | no | no | no |
 | `app:` with `device:` | Snake Server | no | no | Snake Server | no |
 | MITM rules | yes | yes | yes | yes | experiment |
+| `fake:` | yes | yes | yes | yes | no |
 | `app=` in MITM rules | yes | yes | no | no | no |
 
 "Experiment" is the router's experiment channel. "Snake Server" means that it
@@ -409,9 +411,9 @@ that have a rule it does not know.
 | `part=` and part | the option `part=`: where in the traffic to look | a part of the rule, such as `;text:` |
 | `route` | the command `route:` | the option `app[route=false]`: this line only gives the tag |
 | `app` | `app[…]:` in front of a policy rule | `[app=…]` as an option of a MITM rule |
-| `type=` | `drop`: how it blocks | 🔜 `fake`: the kind of the body |
-| `status=` | 🔜 most commands: what the site answered | 🔜 `fake`: what Snake answers |
-| header | 🔜 the command `header:` and the option `header=` | `part=headers`, a place to look |
+| `type=` | `drop`: how it blocks | `fake`: the kind of the body |
+| `status=` | 🔜 most commands: what the site answered | `fake`: what Snake answers |
+| header | the option `header=`, 🔜 the command `header:` | `part=headers`, a place to look |
 | Taking away | `remove:` a text or field, 🔜 `delete:` a header | `drop:` blocks, and changes nothing |
 | Separators | policy options: `;` or `,` | MITM options: `;` only |
 | Regular expressions | a site: `/…/`, capital letters make no difference | a MITM text: `regex=true`, capital letters count |
