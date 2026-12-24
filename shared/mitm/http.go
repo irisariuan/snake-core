@@ -38,6 +38,9 @@ type HTTP struct {
 	NoSite    string
 	Proto     string // "h2" or "http/1.1"
 	Host      string
+	// As is the name or address the site was asked for and proved to be,
+	// when that is not Host (see as.go); "": Host.
+	As string
 	// Exchange begins one request and its answer.
 	Exchange func() Exchange
 	Blocked  string // the text the app gets for a blocked message
@@ -94,7 +97,7 @@ func (h relayed) RoundTrip(req *http.Request) (*http.Response, error) {
 		return resp, nil
 	}
 	if err == nil {
-		resp, err = h.up.RoundTrip(req)
+		resp, err = h.up.RoundTrip(h.asked(req))
 	}
 	if err != nil {
 		if errors.Is(err, content.ErrBlocked) {
@@ -104,6 +107,7 @@ func (h relayed) RoundTrip(req *http.Request) (*http.Response, error) {
 		x.Finish(err)
 		return nil, err
 	}
+	h.told(resp, req)
 	if h.Proto == "http/1.1" && req.Method != http.MethodHead && resp.ContentLength < 0 && len(resp.TransferEncoding) == 0 && resp.StatusCode != http.StatusSwitchingProtocols {
 		resp.Body = &untilEnd{resp.Body, h.raw}
 	}
