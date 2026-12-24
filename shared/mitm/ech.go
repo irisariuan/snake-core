@@ -155,6 +155,12 @@ func checked(resp []byte, id uint16) (_ []byte, truncated bool, _ error) {
 	return resp, h.Truncated, nil
 }
 
+// on443 reports whether a record is of a service on port 443.
+func on443(r *dnsmessage.SVCBResource) bool {
+	port, ok := r.GetParam(dnsmessage.SVCParamPort)
+	return !ok || len(port) == 2 && binary.BigEndian.Uint16(port) == 443
+}
+
 // echFromAnswer reads the HTTPS records of a DNS answer.
 func echFromAnswer(msg []byte) (cfg []byte, ttl time.Duration, alias string, err error) {
 	var p dnsmessage.Parser
@@ -193,7 +199,7 @@ func echFromAnswer(msg []byte) (cfg []byte, ttl time.Duration, alias string, err
 			}
 			continue
 		}
-		if port, ok := r.GetParam(dnsmessage.SVCParamPort); ok && !(len(port) == 2 && binary.BigEndian.Uint16(port) == 443) {
+		if !on443(&r.SVCBResource) {
 			continue // a service on another port: not what port 443 connections reach
 		}
 		if v, ok := r.GetParam(dnsmessage.SVCParamECH); ok && len(v) > 0 && cfg == nil {
