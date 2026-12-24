@@ -304,9 +304,20 @@ func TestBlockedKept(t *testing.T) {
 			hub.SetContent(true)
 			hub.After(0)
 			c := relayFixture(t, proto, rules, hub, site)
+			// ended is the first request after the one with this ID that has
+			// ended. (An earlier one can change once more.)
+			ended := func(after uint64) (inspect.Event, bool) {
+				for _, e := range hub.After(0).Events {
+					if e.ID > after && e.Done {
+						return hub.Event(e.ID)
+					}
+				}
+				return inspect.Event{}, false
+			}
+			var last uint64
 			ask := func(path string, body io.Reader, length int64) (inspect.Event, int) {
 				t.Helper()
-				seq, status := hub.After(0).Seq, 0
+				status := 0
 				req, _ := http.NewRequest("POST", "https://site.test"+path, body)
 				req.ContentLength = length
 				req.Header.Set("Content-Type", "application/json")
@@ -317,8 +328,8 @@ func TestBlockedKept(t *testing.T) {
 						res.Body.Close()
 					}
 					for late := time.Now().Add(time.Second); time.Now().Before(late); time.Sleep(5 * time.Millisecond) {
-						if l := hub.After(seq); len(l.Events) == 1 && l.Events[0].Done {
-							ev, _ := hub.Event(l.Events[0].ID)
+						if ev, ok := ended(last); ok {
+							last = ev.ID
 							return ev, status
 						}
 					}
@@ -356,10 +367,18 @@ func TestBlockedKept(t *testing.T) {
 				hub.SetContent(keep)
 				for _, length := range []int64{-1, 1000} {
 					r, w := io.Pipe()
-					go io.WriteString(w, secret)
-					began := time.Now()
+					began, last := time.Now(), last
+					go func() {
+						io.WriteString(w, secret)
+						// Go 1.26's client waits for its own body, also with
+						// the answer there.
+						for ok := false; !ok && time.Since(began) < 5*time.Second; _, ok = ended(last) {
+							time.Sleep(5 * time.Millisecond)
+						}
+						io.WriteString(w, strings.Repeat(" ", 1000-len(secret))) // as announced
+						w.Close()
+					}()
 					ev, status := ask("/ads", r, length)
-					w.Close()
 					if status != 403 || keep && (ev.ReqBody != secret || !ev.ReqCut) || time.Since(began) > 4*time.Second {
 						t.Errorf("stalled: %v %d %+v", time.Since(began), status, ev)
 					}
@@ -368,7 +387,7 @@ func TestBlockedKept(t *testing.T) {
 			hub.SetContent(true)
 			// All of a compressed body shows, also behind the match.
 			if ev, _ = ask("/answer?gzip", nil, 0); ev.RespBody != secret+long[:40000] || ev.RespCut {
-				t.Errorf("gzip: %d %v", len(ev.RespBody), ev.RespCut)
+				t.Errorf("gzip: %d %+v", len(ev.RespBody), ev)
 			}
 			if _, status = ask("/answer?head", nil, 0); status != 403 {
 				t.Errorf("afterwards: %d", status)
