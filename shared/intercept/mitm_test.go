@@ -238,7 +238,8 @@ func (r *rig) carry(c net.Conn) {
 	}
 	if r.Wants(r.app, policy, h.ServerName) {
 		var done bool
-		q := Request{App: r.app, Policy: policy, Ended: r.Ended(), To: r.to, Name: h.ServerName, ALPN: h.ALPN, ECH: r.sendsECH, Client: in, Up: up, Redial: dial, Later: dial}
+		q := Request{App: r.app, Policy: policy, Ended: r.Ended(), To: r.to, Name: h.ServerName, ALPN: h.ALPN, ECH: r.sendsECH, Client: in, Up: up, Redial: dial,
+			Later: func(ctx context.Context) (net.Conn, Ask, error) { c, err := dial(ctx); return c, nil, err }}
 		if r.more != nil {
 			r.more(&q)
 		}

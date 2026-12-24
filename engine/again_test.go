@@ -38,7 +38,7 @@ func TestSentAgain(t *testing.T) {
 	send := func(url string) inspect.Event {
 		t.Helper()
 		d.URL = url
-		id, err := m.Send(d, r.e)
+		id, err := m.Send(d, r.e, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -145,7 +145,7 @@ func TestSentAgainRedirected(t *testing.T) {
 			t.Fatal(err)
 		}
 		for range 2 { // the second time it is known
-			id, err := m.Send(d, r.e)
+			id, err := m.Send(d, r.e, nil)
 			if err != nil {
 				t.Fatal(err)
 			}

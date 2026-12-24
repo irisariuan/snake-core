@@ -91,9 +91,9 @@ func (e *Engine) intercept(f decide.Flow, r route, known []string, dst netip.Add
 	}
 	q := mitm.Request{App: app, Policy: policy, Dst: dst.String(), Name: h.ServerName, ALPN: h.ALPN, ECH: h.ECH, Client: in, Up: out, Ended: ended, Redial: redial,
 		PolicyOf: func(name string) int { return e.openerOf(app, dst, name) },
-		Later: func(ctx context.Context) (net.Conn, error) {
+		Later: func(ctx context.Context) (net.Conn, mitm.Ask, error) {
 			c, _, err := e.dialAs(ctx, app, f.Names, false, dst)
-			return c, err
+			return c, nil, err // askFor goes by the policies of now
 		},
 		Began: func() uint64 {
 			e.change(seq, func(r *Record) { r.Intercepted, r.Conn = true, seq })

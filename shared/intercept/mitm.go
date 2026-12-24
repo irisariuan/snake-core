@@ -828,8 +828,9 @@ type Request struct {
 	Redial func(ctx context.Context) (net.Conn, error)
 	// Later opens one for a request that was held: long after, so the
 	// policies decide anew. Without it (nil) a held request is refused when
-	// its connection has ended meanwhile.
-	Later func(ctx context.Context) (net.Conn, error)
+	// its connection has ended meanwhile. It also gives what to ask about the
+	// site then, on the way of the new connection (nil: as Ask and AskTo).
+	Later func(ctx context.Context) (net.Conn, Ask, error)
 	Ask   Ask
 	// To is where a redirect: rule of Policy leads the connection, a name or
 	// an address, and AskTo asks about it; "": nowhere else. A site that
@@ -1136,21 +1137,7 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 				}
 				m.begun(o, true, stop)
 			},
-			Reopen: func(ctx context.Context) (*tls.Conn, error) {
-				if r.Later == nil {
-					return nil, errNoLater
-				}
-				ctx, cancel := context.WithTimeout(ctx, handshakeTimeout)
-				defer cancel()
-				if r.keys != nil {
-					return m.hiddenSite(r.Name, []string{proto}, r.list, r.Later).Open(ctx)
-				}
-				name, ask := r.Name, r.Ask
-				if as != "" {
-					name, ask = as, r.AskTo
-				}
-				return m.site(r.App, name, []string{proto}, ask, r.Later, hide).Open(ctx) // Bare may be over by now
-			}}).Relay()
+			Reopen: func(ctx context.Context) (*tls.Conn, error) { return m.reopen(ctx, r, proto, as, hide) }}).Relay()
 	} else {
 		if proto == "h2" || proto == "http/1.1" || as != "" {
 			m.begun(o, false, cut)
