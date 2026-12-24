@@ -101,9 +101,13 @@ func (e *Event) Draft() (Draft, error) {
 	if len(e.Path) > pathMax {
 		return Draft{}, errors.New("the address of this request is too long to be kept whole")
 	}
-	d := Draft{Method: e.Method, URL: "https://" + e.Host + e.Path, Headers: []string{}, Body: e.ReqBody, From: e.ID}
+	host := e.Host
+	if ip, err := netip.ParseAddr(host); err == nil && ip.Is6() {
+		host = "[" + host + "]"
+	}
+	d := Draft{Method: e.Method, URL: "https://" + host + e.Path, Headers: []string{}, Body: e.ReqBody, From: e.ID}
 	if !strings.HasPrefix(e.Path, "/") { // "*", of OPTIONS
-		d.URL = "https://" + e.Host + "/"
+		d.URL = "https://" + host + "/"
 	}
 	switch {
 	case e.ReqCut:
@@ -193,7 +197,10 @@ func (d *Draft) Address() (*url.URL, error) {
 	return u, nil
 }
 
-var errNoSite = errors.New("the address has to begin with https:// and name a site")
+var (
+	errNoSite   = errors.New("the address has to begin with https:// and name a site")
+	errSiteName = errors.New("the name of the site cannot be read")
+)
 
 func hostOf(name string) (string, error) {
 	if _, err := netip.ParseAddr(name); err == nil {
@@ -202,11 +209,14 @@ func hostOf(name string) (string, error) {
 	if strings.IndexFunc(name, func(r rune) bool { return r >= utf8.RuneSelf }) >= 0 {
 		var err error
 		if name, err = idna.Lookup.ToASCII(name); err != nil {
-			return "", errors.New("the name of the site cannot be read")
+			return "", errSiteName
 		}
 	}
 	if name = strings.TrimSuffix(strings.ToLower(name), "."); name == "" {
 		return "", errNoSite
+	}
+	if strings.HasPrefix(name, ".") || strings.HasSuffix(name, ".") || strings.Contains(name, "..") {
+		return "", errSiteName
 	}
 	return name, nil
 }

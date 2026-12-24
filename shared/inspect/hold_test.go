@@ -376,6 +376,10 @@ func TestAddress(t *testing.T) {
 			t.Errorf("%s: %v", in, err)
 		}
 	}
+	six := Event{HasContent: true, Host: "2001:db8::1", Path: "/"}
+	if d, err := six.Draft(); err != nil || d.URL != "https://[2001:db8::1]/" {
+		t.Errorf("%+v %v", d, err)
+	}
 	e := Event{HasContent: true, WebSocket: true, Sent: 12, Host: "site.test", Path: "/"}
 	if d, err := e.Draft(); err != nil || d.BodyState != "" {
 		t.Errorf("%+v %v", d, err)
