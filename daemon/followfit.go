@@ -1226,7 +1226,7 @@ func (f *followed) notes(cfg *config.Config, saved config.Router, rp follow.Poli
 	if names := match.Extensions(p.Domains); len(names) > 0 {
 		out = append(out, fmt.Sprintf("Its rules ask extensions of the router: %s. Each runs on this device only after you have allowed its code here.", strings.Join(names, ", ")))
 		if slices.ContainsFunc(cfg.Extensions, func(x config.Extension) bool {
-			return goesByDevice.MatchString(x.Code) && slices.ContainsFunc(names, func(n string) bool { return match.ExtensionKey(n) == match.ExtensionKey(x.Name) })
+			return strings.Contains(x.Code, "device") && goesByDevice.MatchString(x.Code) && slices.ContainsFunc(names, func(n string) bool { return match.ExtensionKey(n) == match.ExtensionKey(x.Name) })
 		}) {
 			out = append(out, "Its extensions ask for the name of the device, which they are told on the router only: they can answer differently here.")
 		}

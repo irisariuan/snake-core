@@ -180,7 +180,15 @@ var lastAllowed struct {
 
 func (x *Keeper) load() error {
 	x.allowed = map[string]allowedCode{}
-	st, err := os.Stat(x.path)
+	file, err := os.Open(x.path) // the number and the contents are of the same one
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	st, err := file.Stat()
 	if err == nil {
 		lastAllowed.Lock()
 		defer lastAllowed.Unlock()
@@ -189,10 +197,7 @@ func (x *Keeper) load() error {
 			return nil
 		}
 	}
-	b, err := os.ReadFile(x.path)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
+	b, err := io.ReadAll(file)
 	if err != nil {
 		return err
 	}
