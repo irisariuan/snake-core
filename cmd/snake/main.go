@@ -83,11 +83,12 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprint(os.Stderr, `snake controls the snake helper.
+	fmt.Fprint(os.Stderr, `snake controls the Snake helper.
 
   snake status                       state, mode, tunnels and totals
   snake start | stop                 start or stop routing
-  snake mode [isolated|connected]    show or set the mode
+  snake mode [isolated|connected]    how the Snake Client works: alone
+                                     (isolated) or with your router (connected)
   snake policies                     list policies
   snake enable|disable <policy>      turn a policy on or off (id or name)
   snake tunnels                      list tunnels
@@ -96,7 +97,7 @@ func usage() {
   snake import <file> [-name N] [-user U]
                                      add a WireGuard .conf or OpenVPN .ovpn
   snake snakey <invite> [-name N] [-device D] [-bbr]
-                                     add a snakey tunnel from a server's invite
+                                     add a Snakey tunnel from a server's invite
   snake remove <tunnel>              remove a tunnel (id or name)
   snake activity [-f] [-n N]         recent connections; -f keeps following
   snake test [-app P] [-name N] [-dst A]
@@ -449,7 +450,7 @@ func status() error {
 			case "home":
 				m += fmt.Sprintf(", at home (%s, group %s)", firstOf(s.Home.Name, s.Home.Router), firstOf(s.Home.Group, "none"))
 			case "found":
-				m += ", a snake router is here but not saved"
+				m += ", a Snake router is here but not saved"
 			default:
 				m += ", away from home"
 			}
@@ -991,7 +992,7 @@ func addSnakey(args []string) error {
 	fmt.Println("the server lets this device in once its owner adds the code:")
 	fmt.Println("  with the snakey program:       snakey device add   (paste the code when it asks)")
 	fmt.Println("  on a computer with Snake:      snake server add <code>")
-	fmt.Println("  on a snake router:             its web page, under the snakey server")
+	fmt.Println("  on a Snake router:             its web page, under the Snakey server")
 	return nil
 }
 

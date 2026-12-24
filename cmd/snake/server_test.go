@@ -277,13 +277,13 @@ func must(t *testing.T, args ...string) string {
 
 func TestServerSettings(t *testing.T) {
 	h := startFake(t)
-	if out := must(t); !strings.Contains(out, "snakey server: off") {
+	if out := must(t); !strings.Contains(out, "Snakey server: off") {
 		t.Fatalf("new: %s", out)
 	}
 	// Naming one protocol of a new server keeps the usual ones.
 	must(t, "set", "cobra=on", "host=vpn.example.org")
 	out := must(t, "on")
-	for _, want := range []string{"snakey server: running", "Mamba 7443/UDP, Cobra 7443/TCP, Viper 4443/UDP", "vpn.example.org", "devices send: everything"} {
+	for _, want := range []string{"Snakey server: running", "Mamba 7443/UDP, Cobra 7443/TCP, Viper 4443/UDP", "vpn.example.org", "devices send: everything"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("no %q in:\n%s", want, out)
 		}
@@ -348,7 +348,7 @@ func TestServerWireGuard(t *testing.T) {
 	startWait = time.Millisecond // the fake starts nothing
 	defer func() { startWait = 10 * time.Second }()
 	must(t, "set", "wireguard-port=4000", "wireguard-network=10.50.0.0/24")
-	if out := must(t, "on", "wireguard"); !strings.Contains(out, "port: 4000/UDP") || !strings.Contains(out, "clients' network: 10.50.0.0/24") {
+	if out := must(t, "on", "wireguard"); !strings.Contains(out, "port: 4000/UDP") || !strings.Contains(out, "devices' network: 10.50.0.0/24") {
 		t.Fatalf("on: %s", out)
 	}
 	must(t, "set", "wireguard-network=")
