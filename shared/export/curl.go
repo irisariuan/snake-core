@@ -64,7 +64,8 @@ func Curl(d inspect.Draft, cmd bool) string {
 }
 
 // posix quotes for sh, bash and zsh. Whatever is not to be typed is written as
-// a code, and so is "!", which some of them take for an earlier command.
+// a code, and so is "!", which some of them take for an earlier command. A
+// plain sh does not know codes: it gets another text, but runs nothing of it.
 func posix(s string) string {
 	plain := true
 	for _, r := range s {
@@ -74,7 +75,7 @@ func posix(s string) string {
 		}
 	}
 	if plain {
-		return "'" + s + "'"
+		return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 	}
 	var b strings.Builder
 	b.WriteString("$'")
@@ -83,7 +84,7 @@ func posix(s string) string {
 		case r == '\\':
 			b.WriteString(`\\`)
 		case r == '\'':
-			b.WriteString(`\'`)
+			b.WriteString(`\047`) // \' ends the text where the shell does not know $'
 		case r == '\n':
 			b.WriteString(`\n`)
 		case r == '\r':
@@ -105,10 +106,9 @@ func posix(s string) string {
 	return b.String()
 }
 
-// special: a control character, one that changes how a line reads, or one
-// that means something to a shell within '…'.
+// special: a control character, one that changes how a line reads, or "!".
 func special(r rune) bool {
-	return r < ' ' || r >= 0x7f && r < 0xa0 || r == '!' || r == '\'' ||
+	return r < ' ' || r >= 0x7f && r < 0xa0 || r == '!' ||
 		r == 0x2028 || r == 0x2029 || r >= 0x202a && r <= 0x202e || r >= 0x2066 && r <= 0x2069 || r == 0xfeff
 }
 
@@ -133,8 +133,9 @@ func windows(s string) string {
 	return `^"` + s + `^"`
 }
 
-// CurlLoses reports whether Curl for the command prompt cannot say all of the
-// request: letters that the prompt has no safe way to write.
-func CurlLoses(d inspect.Draft) bool {
-	return oddCmd.MatchString(d.URL + strings.Join(d.Headers, "") + d.Body)
+// CurlLoses reports whether Curl cannot say all of the request: letters that
+// the command prompt has no safe way to write, or an end of text.
+func CurlLoses(d inspect.Draft, cmd bool) bool {
+	all := d.URL + strings.Join(d.Headers, "") + d.Body
+	return strings.Contains(all, "\x00") || cmd && oddCmd.MatchString(all)
 }

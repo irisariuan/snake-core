@@ -44,6 +44,10 @@ func (h *Hub) Send(d Draft, o Options, trip func(*http.Request) (*http.Response,
 			}
 		}()
 		resp, err := trip(req)
+		_ = req.Body.Close() // it may not have got as far as being sent
+		x.mu.Lock()
+		x.wrote(d.Body) // all of it, also when little was read
+		x.mu.Unlock()
 		if err != nil {
 			x.Finish(err)
 			return

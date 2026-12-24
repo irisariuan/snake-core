@@ -55,9 +55,15 @@ func (m *Proxy) Send(d inspect.Draft, way Way) (id uint64, err error) {
 		}
 		ctx, cancel := context.WithTimeout(req.Context(), 3*handshakeTimeout)
 		defer cancel()
-		c, err := m.site(name, []string{"h2", "http/1.1"}, way.Asker(app, name), func(ctx context.Context) (net.Conn, error) {
+		s := m.site(name, []string{"h2", "http/1.1"}, way.Asker(app, name), func(ctx context.Context) (net.Conn, error) {
 			return way.Dial(ctx, app, name, port)
-		}).Open(ctx)
+		})
+		addr := net.ParseIP(name) != nil // TLS names none, so there is nothing to hide
+		if s.ECHOnly = s.ECHOnly && !addr; addr || port != 443 {
+			// What is known of a site is of its port 443.
+			s.ECH, s.Lookup = &mitm.ECHCache{}, func(context.Context) []byte { return nil }
+		}
+		c, err := s.Open(ctx)
 		if err != nil {
 			return nil, err
 		}

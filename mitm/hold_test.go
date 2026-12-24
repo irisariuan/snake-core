@@ -102,6 +102,21 @@ func TestHeldInRelay(t *testing.T) {
 				t.Fatalf("%q", got)
 			}
 			mu.Unlock()
+			// The first request of a connection: the site ends the one it did
+			// not get, and the next request works too.
+			c.CloseIdleConnections()
+			id, done = start("/one")
+			hub.LetGo(id, inspect.Answer{})
+			if r := <-done; r.s != "answer" {
+				t.Fatalf("%+v", r)
+			}
+			hub.Hold(nil)
+			if s, err := post("/two"); s != "answer" || err != nil {
+				t.Fatal(s, err)
+			}
+			if err := hub.Hold([]string{"site.test"}); err != nil {
+				t.Fatal(err)
+			}
 			// The app gives up.
 			c.Timeout = 100 * time.Millisecond
 			_, done = start("/gone")

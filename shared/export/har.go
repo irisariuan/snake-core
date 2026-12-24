@@ -3,8 +3,11 @@ package export
 import (
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
+	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -13,13 +16,9 @@ import (
 
 // HAR 1.2: https://github.com/ahmadnassri/har-spec/blob/master/versions/1.2.md
 type (
-	har struct {
-		Log harLog `json:"log"`
-	}
 	harLog struct {
 		Version string     `json:"version"`
 		Creator harCreator `json:"creator"`
-		Entries []harEntry `json:"entries"`
 		Comment string     `json:"comment,omitempty"`
 	}
 	harCreator struct {
@@ -87,16 +86,34 @@ const Removed = "(removed by Snake)"
 
 // HAR writes requests down as a HAR file, the oldest first. Unless logins is
 // set, cookies and headers and parts of addresses that by their names hold a
-// login are left out. Passwords in bodies stay either way.
-func HAR(events []inspect.Event, version string, logins bool) ([]byte, error) {
-	l := harLog{Version: "1.2", Creator: harCreator{"Snake", version}, Entries: []harEntry{}}
+// login are left out. Bodies stay as they are either way.
+func HAR(w io.Writer, events []inspect.Event, version string, logins bool) error {
+	head := harLog{Version: "1.2", Creator: harCreator{"Snake", version}}
 	if !logins {
-		l.Comment = "Cookies and login headers were left out."
+		head.Comment = "Cookies and login headers were left out, and what looks like a login in addresses. Bodies are as they were."
 	}
+	b, err := json.Marshal(head)
+	if err != nil {
+		return err
+	}
+	// One entry after the other: together they take a phone's memory.
+	if _, err = fmt.Fprintf(w, `{"log":%s,"entries":[`, b[:len(b)-1]); err != nil {
+		return err
+	}
+	enc := json.NewEncoder(w)
+	enc.SetEscapeHTML(false) // "<" as six bytes
 	for i := range events {
-		l.Entries = append(l.Entries, entry(&events[i], !logins))
+		if i > 0 {
+			if _, err = io.WriteString(w, ","); err != nil {
+				return err
+			}
+		}
+		if err = enc.Encode(entry(&events[i], !logins)); err != nil {
+			return err
+		}
 	}
-	return json.Marshal(har{l})
+	_, err = io.WriteString(w, "]}}\n")
+	return err
 }
 
 const (
@@ -111,7 +128,7 @@ func entry(e *inspect.Event, clean bool) harEntry {
 	}
 	address := "https://" + e.Host + e.Path
 	if clean {
-		address = cleanURL(address)
+		address = scrub(address, 0)
 	}
 	out := harEntry{Started: e.Time.Format("2006-01-02T15:04:05.000Z07:00"), Time: e.Millis, Timings: harTimings{Wait: e.Millis}}
 	if e.Conn != 0 {
@@ -175,10 +192,10 @@ func headers(lines []string, clean bool) (out []harPair, contentType string) {
 		case name == "content-type":
 			contentType = value
 		case !clean:
-		case name == "cookie", name == "set-cookie", login(name):
+		case login(name) || token.MatchString(value):
 			value = Removed
-		case name == "location", name == "referer", name == "content-location":
-			value = cleanURL(value)
+		default:
+			value = scrub(value, 0)
 		}
 		out = append(out, harPair{name, value})
 	}
@@ -186,22 +203,69 @@ func headers(lines []string, clean bool) (out []harPair, contentType string) {
 }
 
 // login reports whether something of this name lets people in, or is likely
-// to.
+// to. Too many are better than too few.
 func login(name string) bool {
 	name = strings.NewReplacer("-", "", "_", "").Replace(strings.ToLower(name))
 	if strings.HasPrefix(name, "accesscontrol") {
 		return false
 	}
 	switch name {
-	case "sid", "sig", "code", "state", "pass", "pwd", "jwt", "key", "otp", "pin":
+	case "sid", "sig", "state", "pass", "pwd", "otp", "pin", "nonce":
 		return true
 	}
-	for _, s := range []string{"auth", "token", "secret", "apikey", "password", "passwd", "session", "credential", "csrf", "xsrf", "signature", "accesskey"} {
+	for _, s := range []string{"key", "code", "sessid", "sessionid"} {
+		if strings.HasSuffix(name, s) {
+			return true
+		}
+	}
+	for _, s := range []string{"auth", "token", "secret", "apikey", "password", "passwd", "passcode", "session", "credential", "csrf", "xsrf", "signature",
+		"accesskey", "cookie", "jwt", "assertion", "saml", "ticket"} {
 		if strings.Contains(name, s) {
 			return true
 		}
 	}
 	return false
+}
+
+var (
+	// token is a value that is a login whatever its name.
+	token = regexp.MustCompile(`(?i)^(bearer|basic|digest|negotiate) |\beyJ[\w-]+\.[\w-]+\.`)
+	// pair is name=value, wherever it stands: in a query, a path, what
+	// follows "#", or an address within a header.
+	pair     = regexp.MustCompile(`([^\s=&;#?/"'<>,]+)=([^\s&;#"'<>,]*)`)
+	userinfo = regexp.MustCompile(`//[^/?#@\s]+@`)
+)
+
+// scrub takes logins out of an address, or of a text that holds some, also
+// out of addresses that are values in it.
+func scrub(s string, depth int) string {
+	s = userinfo.ReplaceAllString(s, "//")
+	return pair.ReplaceAllStringFunc(s, func(p string) string {
+		name, value, _ := strings.Cut(p, "=")
+		if value == "" {
+			return p
+		}
+		if login(text(name)) || token.MatchString(text(value)) {
+			return name + "=" + url.QueryEscape(Removed)
+		}
+		return name + "=" + scrubValue(value, depth+1)
+	})
+}
+
+// scrubValue is scrub for a value that may be written as in an address, more
+// than once.
+func scrubValue(v string, depth int) string {
+	inner := text(v)
+	switch {
+	case depth > 5 && strings.ContainsAny(v, "=%"):
+		return url.QueryEscape(Removed)
+	case inner == v:
+		return scrub(v, depth)
+	}
+	if c := scrubValue(inner, depth+1); c != inner {
+		return url.QueryEscape(c)
+	}
+	return v
 }
 
 func cookies(lines []string, clean, set bool) []harPair {
@@ -225,17 +289,6 @@ func cookies(lines []string, clean, set bool) []harPair {
 	return out
 }
 
-// params takes an address apart: before its query, the name=value parts, also
-// where they do not parse, and what follows "#".
-func params(address string) (front string, list []string, back string) {
-	front, back, _ = strings.Cut(address, "#")
-	front, q, ok := strings.Cut(front, "?")
-	if ok {
-		list = strings.Split(q, "&")
-	}
-	return front, list, back
-}
-
 func text(s string) string {
 	if t, err := url.QueryUnescape(s); err == nil {
 		return t
@@ -245,34 +298,12 @@ func text(s string) string {
 
 func query(address string) []harPair {
 	out := []harPair{}
-	_, list, _ := params(address)
-	for _, p := range list {
+	address, _, _ = strings.Cut(address, "#")
+	_, q, _ := strings.Cut(address, "?")
+	for _, p := range strings.Split(q, "&") {
 		if name, value, _ := strings.Cut(p, "="); p != "" {
 			out = append(out, harPair{text(name), text(value)})
 		}
 	}
 	return out
-}
-
-func cleanURL(address string) string {
-	front, list, back := params(address)
-	clean := func(list []string) string {
-		for i, p := range list {
-			if name, value, ok := strings.Cut(p, "="); ok && value != "" && login(text(name)) {
-				list[i] = name + "=" + url.QueryEscape(Removed)
-			}
-		}
-		return strings.Join(list, "&")
-	}
-	if u, err := url.Parse(front); err == nil && u.User != nil {
-		u.User = nil
-		front = u.String()
-	}
-	if list != nil {
-		front += "?" + clean(list)
-	}
-	if back != "" { // logins hand tokens over there too
-		front += "#" + clean(strings.Split(back, "&"))
-	}
-	return front
 }

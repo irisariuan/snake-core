@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"crypto/tls"
 	"io"
 	"net/http"
 	"net/netip"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/irisariuan/snake-core/config"
+	"github.com/irisariuan/snake-core/decide"
 	"github.com/irisariuan/snake-core/shared/inspect"
 )
 
@@ -69,6 +71,14 @@ func TestSentAgain(t *testing.T) {
 	if ev := send("https://ads.example/"); ev.Status != 0 || !strings.Contains(ev.Error, "certificate") {
 		t.Fatalf("%+v", ev)
 	}
+	// Another port says nothing of what the site does at 443.
+	send("https://plain.example:8443/")
+	// An address says no name: it goes as the app's own connection to it.
+	since = newest(r.e)
+	send("https://203.0.113.10/")
+	if rec := last(t, r.e, since, secure); rec.Via != "tokyo" || rec.Name != "video.example" && rec.Name != "edge.cdn.example" {
+		t.Fatalf("%+v", rec)
+	}
 	// The kill switch holds.
 	r.w.mu.Lock()
 	r.w.down["tokyo"] = true
@@ -105,5 +115,58 @@ func TestSentAgainBlocked(t *testing.T) {
 	defer c.Close()
 	if b, _ := io.ReadAll(c); string(b) != "direct:198.51.100.20:443" {
 		t.Fatalf("%q", b)
+	}
+}
+
+// A request that was held goes the way the policies say when it is let go,
+// not when its connection began.
+func TestHeldGoesTheNewWay(t *testing.T) {
+	r, m := mitmRigWith(t, false)
+	r.e.real = resolver
+	r.lookup(t, "video.example")
+	hub := &m.Hub
+	hub.SetContent(true)
+	hub.After(0)
+	if err := hub.Hold([]string{"*"}); err != nil {
+		t.Fatal(err)
+	}
+	c, err := r.tnet.DialTCPAddrPort(netip.MustParseAddrPort(secure))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	c.SetDeadline(time.Now().Add(10 * time.Second))
+	s := tls.Client(c, &tls.Config{ServerName: "video.example", InsecureSkipVerify: true, NextProtos: []string{"http/1.1"}})
+	io.WriteString(s, "GET /held HTTP/1.1\r\nHost: video.example\r\n\r\n")
+	var id uint64
+	for end := time.Now().Add(5 * time.Second); id == 0; time.Sleep(time.Millisecond) {
+		if l := hub.After(0).Events; len(l) == 1 && l[0].Held == inspect.HeldWaiting {
+			id = l[0].ID
+		} else if time.Now().After(end) {
+			t.Fatalf("%+v", l)
+		}
+	}
+	conf := config.Default()
+	conf.Tunnels = []config.Tunnel{{ID: "tokyo", Type: config.TypeWireGuard, Enabled: true}}
+	conf.Policies = []config.Policy{{ID: 1, Name: "Video", Enabled: true, KillSwitch: config.Ptr(true), Tunnels: []string{"tokyo"}, Domains: []string{"video.example"}}}
+	if err := conf.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	r.w.mu.Lock()
+	r.w.down["tokyo"] = true
+	r.w.mu.Unlock()
+	r.e.Set(decide.New(conf, nil), map[string]Tunnel{"tokyo": &fakeTunnel{w: r.w, id: "tokyo"}})
+	if err := hub.LetGo(id, inspect.Answer{}); err != nil {
+		t.Fatal(err)
+	}
+	for end := time.Now().Add(9 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+		if ev, _ := hub.Event(id); ev.Done {
+			if ev.Status != 0 || ev.Error == "" {
+				t.Fatalf("it went out: %+v", ev)
+			}
+			return
+		} else if time.Now().After(end) {
+			t.Fatalf("%+v", ev)
+		}
 	}
 }

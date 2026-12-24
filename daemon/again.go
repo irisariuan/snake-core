@@ -25,14 +25,19 @@ import (
 //	                        way of the app that made the request
 //	GET  /v1/mitm/live/{id}/curl  a command for the person's clipboard
 //	                        -> {"text","loses"}; ?shell=cmd for Windows'
-//	                        command prompt, and loses: it cannot say it all
+//	                        command prompt. loses: it cannot say it all
 //	GET  /v1/mitm/har       the events as a HAR file; ?id=1,2 only those,
 //	                        ?logins=1 with cookies and login headers
 //
 // Exports hold passwords: they are in no log, and the apps say so.
 
 // draftMax bounds a sent draft: its body can be typed or pasted.
-const draftMax = 8 << 20
+const (
+	draftMax      = 8 << 20
+	phoneDraftMax = 1 << 20
+)
+
+func onPhone() bool { return runtime.GOOS == "ios" || runtime.GOOS == "android" }
 
 func (d *Daemon) mitmWay() mitm.Way  { return d.eng }
 func (o *Offline) mitmWay() mitm.Way { return nil }
@@ -44,6 +49,10 @@ func againRoutes(mux *http.ServeMux, d mitmAPI) {
 			code = http.StatusNotFound
 		}
 		fail(w, code, err.Error())
+	}
+	most := int64(draftMax)
+	if onPhone() {
+		most = phoneDraftMax
 	}
 	id := func(r *http.Request) uint64 {
 		n, _ := strconv.ParseUint(r.PathValue("id"), 10, 64)
@@ -63,7 +72,7 @@ func againRoutes(mux *http.ServeMux, d mitmAPI) {
 	})
 	mux.HandleFunc("POST /v1/mitm/live/{id}/go", func(w http.ResponseWriter, r *http.Request) {
 		var a inspect.Answer
-		if !readUpTo(w, r, draftMax, &a) {
+		if !readUpTo(w, r, most, &a) {
 			return
 		}
 		h := &d.mitmProxy().Hub
@@ -83,7 +92,7 @@ func againRoutes(mux *http.ServeMux, d mitmAPI) {
 	})
 	mux.HandleFunc("POST /v1/mitm/send", func(w http.ResponseWriter, r *http.Request) {
 		var dr inspect.Draft
-		if !readUpTo(w, r, draftMax, &dr) {
+		if !readUpTo(w, r, most, &dr) {
 			return
 		}
 		way := d.mitmWay()
@@ -110,7 +119,7 @@ func againRoutes(mux *http.ServeMux, d mitmAPI) {
 		writeJSON(w, struct {
 			Text  string `json:"text"`
 			Loses bool   `json:"loses,omitempty"`
-		}{export.Curl(dr, cmd), dr.BodyState != "" || cmd && export.CurlLoses(dr)})
+		}{export.Curl(dr, cmd), dr.BodyState != "" || export.CurlLoses(dr, cmd)})
 	})
 	mux.HandleFunc("GET /v1/mitm/har", func(w http.ResponseWriter, r *http.Request) {
 		var ids []uint64
@@ -129,18 +138,13 @@ func againRoutes(mux *http.ServeMux, d mitmAPI) {
 			bad(w, inspect.ErrGone)
 			return
 		}
-		if len(evs) > 1 && (runtime.GOOS == "ios" || runtime.GOOS == "android") {
+		if len(evs) > 1 && onPhone() {
 			for i := range evs { // the memory of a phone's VPN
 				evs[i].ReqImage, evs[i].RespImage = nil, nil
 			}
 		}
-		b, err := export.HAR(evs, Version, r.URL.Query().Get("logins") != "")
-		if err != nil {
-			fail(w, http.StatusInternalServerError, err.Error())
-			return
-		}
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "no-store")
-		_, _ = w.Write(b)
+		_ = export.HAR(w, evs, Version, r.URL.Query().Get("logins") != "") // the app went away
 	})
 }

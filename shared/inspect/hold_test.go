@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -136,6 +137,19 @@ func TestHold(t *testing.T) {
 		t.Fatalf("%+v %q", req, b)
 	}
 
+	// Nor one that is not UTF-8, which a draft would spoil.
+	x, req = held(h, "caf\xe9", ctx)
+	id, out = hold(t, h, x, req)
+	d, _ = h.Draft(id)
+	d.Headers = append(d.Headers, "x-c: 1")
+	if err := h.LetGo(id, Answer{Draft: &d}); err != nil || d.BodyState != BodyFixed {
+		t.Fatalf("%v %+v", err, d)
+	}
+	ended(t, out)
+	if b, _ := io.ReadAll(req.Body); string(b) != "caf\xe9" || req.Header.Get("X-C") != "1" {
+		t.Fatalf("%q", b)
+	}
+
 	// Long ones go as they are, whole.
 	long := strings.Repeat("a", holdBody+1)
 	x, req = held(h, long, ctx)
@@ -149,6 +163,11 @@ func TestHold(t *testing.T) {
 		t.Fatalf("%d bytes, %d held", h.bodies, len(h.held))
 	}
 
+	x, req = held(h, "", ctx)
+	h.Clear()
+	if _, waited, _ := x.Hold(req, "site.test"); waited {
+		t.Fatal("waits unseen")
+	}
 	x, req = held(h, "", ctx)
 	if _, waited, _ := x.Hold(req, "other.test"); waited {
 		t.Fatal("another site waits")
@@ -228,6 +247,20 @@ func TestSend(t *testing.T) {
 	}
 	if ev := end(func(*http.Request) (*http.Response, error) { panic("x") }); ev.Error == "" {
 		t.Fatalf("%+v", ev)
+	}
+	// One that fails before it is sent leaves nothing behind, and shows what
+	// it was to say.
+	d.Headers = []string{"Content-Type: text/plain"}
+	before := runtime.NumGoroutine()
+	for range 20 {
+		if ev := end(func(*http.Request) (*http.Response, error) { return nil, errors.New("no way") }); ev.Error != "no way" || ev.ReqBody != "hi" {
+			t.Fatalf("%+v", ev)
+		}
+	}
+	for end := time.Now().Add(5 * time.Second); runtime.NumGoroutine() > before+2; time.Sleep(time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatalf("%d goroutines, %d before", runtime.NumGoroutine(), before)
+		}
 	}
 }
 

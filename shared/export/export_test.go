@@ -2,6 +2,7 @@ package export
 
 import (
 	"encoding/json"
+	"os"
 	"os/exec"
 	"strings"
 	"testing"
@@ -27,6 +28,16 @@ func TestCurl(t *testing.T) {
 			t.Fatalf("%s: %q", sh, got)
 		}
 	}
+	// A plain sh (here: dash) runs nothing of it either.
+	dir := t.TempDir()
+	for _, v := range []string{"'; touch x; #", "'\n; touch x; #", "\\'; touch x; #\t", "!'; touch x; '"} {
+		c := exec.Command("sh", "-c", "curl() { :; }; "+Curl(inspect.Draft{Method: "GET", URL: "https://site.test/" + v, Body: v}, false))
+		c.Dir = dir
+		_ = c.Run()
+		if f, _ := os.ReadDir(dir); len(f) > 0 {
+			t.Fatalf("%q was run", v)
+		}
+	}
 	if s := Curl(inspect.Draft{Method: "GET", URL: "https://site.test/"}, false); s != "curl --globoff --url 'https://site.test/'" {
 		t.Fatal(s)
 	}
@@ -50,7 +61,7 @@ func TestCurlWindows(t *testing.T) {
 			t.Errorf("%q: %q, want %q", in, got, want)
 		}
 	}
-	if !CurlLoses(inspect.Draft{Body: "é"}) || CurlLoses(inspect.Draft{Body: "a\nb"}) {
+	if !CurlLoses(inspect.Draft{Body: "é"}, true) || CurlLoses(inspect.Draft{Body: "é\n"}, false) || CurlLoses(inspect.Draft{Body: "a\nb"}, true) || !CurlLoses(inspect.Draft{Body: "a\x00"}, false) {
 		t.Error("loses")
 	}
 }
@@ -60,18 +71,42 @@ func TestHAR(t *testing.T) {
 		Method: "POST", Status: 302, HasContent: true, Done: true, Millis: 12, Sent: 3, Recv: 4,
 		ReqHeaders: []string{"content-type: text/plain", "cookie: sid=SECRET3; a=b", "authorization: Bearer SECRET4", "x-api-key: SECRET5", "referer: https://x.test/?token=SECRET6&z=1", "accept: */*"},
 		ReqBody:    "one", RespHeaders: []string{"set-cookie: sid=SECRET7; Path=/", "location: https://y.test/#id_token=SECRET8"}, RespImage: []byte("\x89PNG")}
-	clean, err := HAR([]inspect.Event{e}, "1.0", false)
+	write := func(logins bool, e ...inspect.Event) (string, error) {
+		var b strings.Builder
+		err := HAR(&b, e, "1.0", logins)
+		if !json.Valid([]byte(b.String())) {
+			t.Fatal(b.String())
+		}
+		return b.String(), err
+	}
+	clean, err := write(false, e)
 	if err != nil || strings.Contains(string(clean), "SECRET") || !strings.Contains(string(clean), "accept") {
 		t.Fatalf("%v %s", err, clean)
 	}
-	all, _ := HAR([]inspect.Event{e}, "1.0", true)
+	all, _ := write(true, e, e)
 	for _, n := range "12345678" {
 		if !strings.Contains(string(all), "SECRET"+string(n)) {
 			t.Fatalf("SECRET%c is missing: %s", n, all)
 		}
 	}
-	var h har
-	if err := json.Unmarshal(all, &h); err != nil {
+	for _, p := range []string{"/a;jsessionid=SECRET", "/a?next=https%3A%2F%2Fy%2F%3Ftoken%3DSECRET%26z%3D1", "/a?next=https://y/?token=SECRET", "/a?oobCode=SECRET", "/a?SAMLResponse=SECRET",
+		"/a?x=eyJSECRET.eyJSECRET.SECRET", "/a?u=https%3A%2F%2Fme%3ASECRET%40y%2F", "/a?%74oken=SECRET", "/a?a=b%253Fsid%253DSECRET"} {
+		e := inspect.Event{Host: "s.test", Path: p, ReqHeaders: []string{"x-back: https://s.test" + p}, RespHeaders: []string{"location: /x#/cb?code=SECRET", "refresh: 0; url=" + p, "link: <" + p + ">; rel=next",
+			"cf-access-jwt-assertion: SECRET", "ocp-apim-subscription-key: SECRET", "x-cookie: SECRET", "x-odd: Bearer SECRET"}}
+		if s, _ := write(false, e); strings.Contains(s, "SECRET") {
+			t.Errorf("%s: %s", p, s)
+		}
+	}
+	if s := scrub("/a?q=a+b&n=%2F&u=https%3A%2F%2Fy%2F%3Fa%3D1", 0); s != "/a?q=a+b&n=%2F&u=https%3A%2F%2Fy%2F%3Fa%3D1" {
+		t.Error("changed without a login:", s)
+	}
+	var h struct {
+		Log struct {
+			harLog
+			Entries []harEntry `json:"entries"`
+		} `json:"log"`
+	}
+	if err := json.Unmarshal([]byte(all), &h); err != nil || len(h.Log.Entries) != 2 {
 		t.Fatal(err)
 	}
 	g := h.Log.Entries[0]

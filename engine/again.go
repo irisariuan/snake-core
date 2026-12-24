@@ -2,6 +2,8 @@ package engine
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"net"
@@ -35,6 +37,7 @@ func (e *Engine) Dial(ctx context.Context, app config.App, name string, port uin
 	var addrs []netip.Addr
 	if a, err := netip.ParseAddr(name); err == nil {
 		addrs = []netip.Addr{a.Unmap()}
+		name = addrs[0].String()
 	}
 	var failed error
 	for _, typ := range []dnsmessage.Type{dnsmessage.TypeA, dnsmessage.TypeAAAA} {
@@ -51,7 +54,13 @@ func (e *Engine) Dial(ctx context.Context, app config.App, name string, port uin
 			if i == againTries || ctx.Err() != nil {
 				break
 			}
-			c, err := e.dialAs(ctx, app, name, netip.AddrPortFrom(a, port))
+			dst := netip.AddrPortFrom(a, port)
+			// An address that was typed says no name: as for the app's own.
+			chain, shared := e.names.getNamed(a, name), false
+			if a.String() == name {
+				chain, shared = e.namesOf(app, "tcp", dst)
+			}
+			c, err := e.dialAs(ctx, app, chain, shared, dst)
 			if err == nil {
 				return c, nil
 			}
@@ -81,7 +90,11 @@ func (e *Engine) addrsOf(ctx context.Context, app config.App, name string, typ d
 	if err != nil {
 		return nil, fmt.Errorf("%s is no name of a site", name)
 	}
-	q, err := (&dnsmessage.Message{Header: dnsmessage.Header{ID: uint16(e.dns.Load()), RecursionDesired: true},
+	var id [2]byte
+	if _, err := rand.Read(id[:]); err != nil {
+		return nil, err
+	}
+	q, err := (&dnsmessage.Message{Header: dnsmessage.Header{ID: binary.BigEndian.Uint16(id[:]), RecursionDesired: true},
 		Questions: []dnsmessage.Question{{Name: n, Type: typ, Class: dnsmessage.ClassINET}}}).Pack()
 	if err != nil {
 		return nil, err
@@ -106,9 +119,10 @@ func (e *Engine) addrsOf(ctx context.Context, app config.App, name string, typ d
 	return a.addrs, nil
 }
 
-// dialAs has tcp carry a connection of app to a site, whose other end it
-// returns.
-func (e *Engine) dialAs(ctx context.Context, app config.App, name string, dst netip.AddrPort) (net.Conn, error) {
+// dialAs has tcp carry a connection of app to a site known by the names in
+// chain (shared: see namesFor), and returns its other end. It is planned now,
+// also where one of the app is replaced that began long ago.
+func (e *Engine) dialAs(ctx context.Context, app config.App, chain []string, shared bool, dst netip.AddrPort) (net.Conn, error) {
 	if real, ok := e.resolver(dst); !ok || real != dst || dst.Port() == 53 {
 		return nil, errors.New("this address is Snake's own")
 	}
@@ -123,7 +137,7 @@ func (e *Engine) dialAs(ctx context.Context, app config.App, name string, dst ne
 	go func() {
 		defer say(false)
 		defer far.Close()
-		e.tcpOwn(app, e.names.getNamed(dst.Addr(), name), dst, func() (net.Conn, error) { say(true); return far, nil }, func() { say(false) })
+		e.carry(app, chain, shared, true, dst, func() (net.Conn, error) { say(true); return far, nil }, func() { say(false) })
 	}()
 	select {
 	case <-ctx.Done():

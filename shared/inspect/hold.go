@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/irisariuan/snake-core/shared/content"
 	"github.com/irisariuan/snake-core/shared/sitelist"
@@ -24,7 +25,10 @@ import (
 
 const (
 	holdFor = 5 * time.Minute
-	holdMax = 50 // requests at once; more go on
+	// Of a body that is not read yet: until it is, nobody notices when the
+	// app goes away.
+	holdUnread = 2 * time.Minute
+	holdMax    = 50 // requests at once; more go on
 	// Bodies up to holdBody can be edited, as long as all that are held
 	// stay below holdBodies.
 	holdBody   = 256 << 10
@@ -210,12 +214,12 @@ func (h *Hub) holds(host string) *holding {
 	return h.hold
 }
 
-// wait adds a held request (false: too many wait, or the holding is over).
+// wait adds a held request (false: it does not wait).
 func (h *Hub) wait(on *holding, id uint64, w *heldRequest) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if h.hold != on || len(h.held) >= holdMax {
-		return false
+	if h.hold != on || len(h.held) >= holdMax || !slices.ContainsFunc(h.ring, func(e Event) bool { return e.ID == id }) {
+		return false // the last: cleared, so nobody would see it
 	}
 	if h.held == nil {
 		h.held = map[uint64]*heldRequest{}
@@ -291,7 +295,9 @@ func (x *Exchange) Hold(req *http.Request, host string) (stop, waited bool, err 
 				h.giveRoom(holdBody)
 				return false, false, rerr
 			}
-			if whole {
+			if whole && !utf8.Valid(b) { // a Draft would change it
+				h.giveRoom(holdBody)
+			} else if whole {
 				d.Body, d.BodyState, w.size = string(b), "", len(b)
 				h.giveRoom(holdBody - len(b))
 			} else {
@@ -357,7 +363,11 @@ func (x *Exchange) answer(ctx context.Context, on *holding, w *heldRequest) (a A
 	h := x.o.Hub
 	look := time.NewTicker(holdLook)
 	defer look.Stop()
-	end := time.NewTimer(holdFor)
+	long := holdFor
+	if w.draft.BodyState == BodyFixed {
+		long = holdUnread
+	}
+	end := time.NewTimer(long)
 	defer end.Stop()
 	for {
 		select {
@@ -368,6 +378,9 @@ func (x *Exchange) answer(ctx context.Context, on *holding, w *heldRequest) (a A
 		case <-ctx.Done():
 			return a, false, ctx.Err()
 		case <-end.C:
+			if long != holdFor {
+				return a, false, nil
+			}
 		case <-look.C:
 			if h.Watching() {
 				continue

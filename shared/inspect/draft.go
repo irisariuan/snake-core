@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"golang.org/x/net/http/httpguts"
 )
@@ -73,6 +74,7 @@ var errNoOrigin = errors.New("the request this was made from is no longer known:
 const (
 	BodyCut     = "cut"     // only its start was kept
 	BodyMissing = "missing" // there was one, but it was not kept
+	BodyOther   = "other"   // it is not UTF-8: some of it is not as it was
 	BodyFixed   = "fixed"   // of a held request: it goes as it is and cannot be changed
 )
 
@@ -102,6 +104,8 @@ func (e *Event) Draft() (Draft, error) {
 	switch {
 	case e.ReqCut:
 		d.BodyState = BodyCut
+	case !utf8.ValidString(e.ReqBody):
+		d.BodyState = BodyOther
 	case e.ReqBody == "" && e.hadBody():
 		d.BodyState = BodyMissing
 	}

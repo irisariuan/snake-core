@@ -411,7 +411,10 @@ type Request struct {
 	// Redial opens another one the same way.
 	Up     net.Conn
 	Redial func(ctx context.Context) (net.Conn, error)
-	Ask    Ask
+	// Later opens one for a request that was held: long after, so the
+	// policies decide anew.
+	Later func(ctx context.Context) (net.Conn, error)
+	Ask   Ask
 	// Began is told when the app accepted the certificate.
 	Began func()
 }
@@ -554,7 +557,7 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 			Reopen: func(ctx context.Context) (*tls.Conn, error) {
 				ctx, cancel := context.WithTimeout(ctx, handshakeTimeout)
 				defer cancel()
-				return m.site(r.Name, []string{proto}, r.Ask, r.Redial).Open(ctx)
+				return m.site(r.Name, []string{proto}, r.Ask, r.Later).Open(ctx)
 			}}).Relay()
 	} else {
 		var stopped atomic.Bool // by new settings

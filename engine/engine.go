@@ -1064,13 +1064,7 @@ func (e *Engine) tcp(app config.App, chain []string, shared bool, dst netip.Addr
 	e.carry(app, chain, shared, false, dst, accept, reject)
 }
 
-// tcpOwn is tcp for a connection that Snake itself opens in the name of app
-// (again.go).
-func (e *Engine) tcpOwn(app config.App, chain []string, dst netip.AddrPort, accept func() (net.Conn, error), reject func()) {
-	e.carry(app, chain, false, true, dst, accept, reject)
-}
-
-// carry is tcp; own: see tcpOwn.
+// carry is tcp. own: Snake itself opens it in the name of app (again.go).
 func (e *Engine) carry(app config.App, chain []string, shared, own bool, dst netip.AddrPort, accept func() (net.Conn, error), reject func()) {
 	known := chain // not only by what the connection says
 	sniffed := e.sniffs(chain, shared, dst)

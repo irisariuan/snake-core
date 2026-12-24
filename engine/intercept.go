@@ -51,6 +51,7 @@ func (e *Engine) intercept(app config.App, policy int, known []string, dst netip
 		return in, out, false
 	}
 	up, done, err := e.mitm.Intercept(mitm.Request{App: app, Policy: policy, Conn: seq, Name: h.ServerName, ALPN: h.ALPN, Client: in, Up: out, Redial: redial,
+		Later: func(ctx context.Context) (net.Conn, error) { return e.dialAs(ctx, app, known, false, dst) },
 		Ask: e.askFor(app, h.ServerName), Began: func() { e.change(seq, func(r *Record) { r.Intercepted, r.Conn = true, seq }) }})
 	if err != nil {
 		e.change(seq, func(r *Record) { r.Error = err.Error() }) // before the program sees the end

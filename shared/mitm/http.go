@@ -47,9 +47,12 @@ type HTTP struct {
 
 	raw  *Watched
 	gone func() bool // Site takes no more requests, or that is not known
-	up   http.RoundTripper
-	reqs atomic.Int64
-	used atomic.Bool // something was sent on Site
+	// leave has the app open another connection for its next request, once
+	// Site is gone.
+	leave func()
+	up    http.RoundTripper
+	reqs  atomic.Int64
+	used  atomic.Bool // something was sent on Site
 }
 
 // Exchange applies the rules to one request and its answer.
@@ -84,6 +87,7 @@ func (h relayed) hold(x Exchange, req *http.Request) (up http.RoundTripper, stop
 	if err != nil {
 		return nil, false, err
 	}
+	h.leave()
 	return Once(site), false, nil
 }
 
@@ -112,8 +116,12 @@ func (h relayed) RoundTrip(req *http.Request) (*http.Response, error) {
 	}
 	var resp *http.Response
 	if err == nil {
-		h.used.Store(h.used.Load() || up == h.up)
+		if up == h.up {
+			h.used.Store(true)
+		}
 		resp, err = up.RoundTrip(req)
+	} else if req.Body != nil {
+		_ = req.Body.Close()
 	}
 	if err != nil {
 		if errors.Is(err, content.ErrBlocked) {
@@ -224,6 +232,7 @@ func (h *HTTP) Relay() (sent int64, left bool) {
 		}
 		h.up = cc
 		h.gone = func() bool { s := cc.State(); return s.Closed || s.Closing }
+		h.leave = func() {}
 		var once sync.Once
 		stop := func() {
 			once.Do(func() {
@@ -284,6 +293,7 @@ func (h *HTTP) Relay() (sent int64, left bool) {
 		stopped.Store(true)
 		srv.SetKeepAlivesEnabled(false)
 	}
+	h.leave = func() { stop(); _ = site.Close() }
 	raw.Then(stop)
 	began(stop)
 	return serve()
