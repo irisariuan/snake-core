@@ -25,7 +25,7 @@ func TestIntercepted(t *testing.T) {
 	for _, it := range r.Completion.Items {
 		got = append(got, it.Text)
 	}
-	if want := "drop: record: replace: remove: **. = ~ re: ! seen.test"; strings.Join(got, " ") != want {
+	if want := "drop: record: replace: remove: fake: **. = ~ re: ! seen.test"; strings.Join(got, " ") != want {
 		t.Errorf("%q", got)
 	}
 }

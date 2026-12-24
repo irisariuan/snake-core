@@ -236,7 +236,7 @@ func withoutQ(v string) string {
 // an old one, and a line that has the new form would be changed.
 func Upgrade(line string) string {
 	p, ok, err := cutAs(line, true)
-	if !ok || err != nil || p.Verb == "" {
+	if !ok || err != nil || p.Verb == "" || p.Verb == fake { // fake: always had them
 		return line
 	}
 	var b strings.Builder
