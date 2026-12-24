@@ -1,0 +1,172 @@
+package engine
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net"
+	"net/netip"
+	"sync"
+
+	"golang.org/x/net/dns/dnsmessage"
+
+	"github.com/irisariuan/snake-core/config"
+	"github.com/irisariuan/snake-core/mitm"
+)
+
+// Connections that Snake opens in the name of an app, for a request that the
+// person sends again (mitm.Way). They go exactly the way of one that the app
+// itself opens now: the name is looked up as for it, and the connection is
+// decided, opened, counted and listed by tcp. Only interception leaves them
+// alone, as Snake itself is at this end.
+
+// againTries is how many addresses of a site are tried.
+const againTries = 3
+
+// Asker implements mitm.Way.
+func (e *Engine) Asker(app config.App, name string) mitm.Ask { return e.askFor(app, name) }
+
+// Dial implements mitm.Way.
+func (e *Engine) Dial(ctx context.Context, app config.App, name string, port uint16) (net.Conn, error) {
+	if app.Device != "" {
+		return nil, errors.New("requests of other devices are not sent from here")
+	}
+	name = cleanName(name)
+	var addrs []netip.Addr
+	if a, err := netip.ParseAddr(name); err == nil {
+		addrs = []netip.Addr{a.Unmap()}
+	}
+	var failed error
+	for _, typ := range []dnsmessage.Type{dnsmessage.TypeA, dnsmessage.TypeAAAA} {
+		if typ == dnsmessage.TypeAAAA && len(addrs) > 0 {
+			break
+		}
+		if len(addrs) == 0 {
+			var err error
+			if addrs, err = e.addrsOf(ctx, app, name, typ); err != nil {
+				failed = cmpErr(failed, err)
+			}
+		}
+		for i, a := range addrs {
+			if i == againTries || ctx.Err() != nil {
+				break
+			}
+			c, err := e.dialAs(ctx, app, name, netip.AddrPortFrom(a, port))
+			if err == nil {
+				return c, nil
+			}
+			failed = cmpErr(failed, err)
+		}
+	}
+	if failed == nil {
+		if failed = ctx.Err(); failed == nil {
+			failed = fmt.Errorf("%s has no address", name)
+		}
+	}
+	return nil, failed
+}
+
+// addrsOf looks name up as app would.
+func (e *Engine) addrsOf(ctx context.Context, app config.App, name string, typ dnsmessage.Type) ([]netip.Addr, error) {
+	server, ok := e.names.resolverOf(name)
+	if !ok && e.real != nil {
+		if all := e.real(); len(all) > 0 {
+			server = netip.AddrPortFrom(all[0].Unmap(), 53)
+		}
+	}
+	if !server.IsValid() {
+		return nil, errors.New("this network has no resolver")
+	}
+	n, err := dnsmessage.NewName(name + ".")
+	if err != nil {
+		return nil, fmt.Errorf("%s is no name of a site", name)
+	}
+	q, err := (&dnsmessage.Message{Header: dnsmessage.Header{ID: uint16(e.dns.Load()), RecursionDesired: true},
+		Questions: []dnsmessage.Question{{Name: n, Type: typ, Class: dnsmessage.ClassINET}}}).Pack()
+	if err != nil {
+		return nil, err
+	}
+	resp, rec := e.answer(ctx, app, server, "udp", q)
+	if resp != nil {
+		var p dnsmessage.Parser
+		if h, err := p.Start(resp); err == nil && h.Truncated {
+			resp, rec = e.answer(ctx, app, server, "tcp", q)
+		}
+	}
+	if resp == nil {
+		return nil, fmt.Errorf("%s could not be looked up: %s", name, rec.Error)
+	}
+	a, ok := parseAnswer(resp)
+	if !ok || len(a.addrs) == 0 {
+		if rec.Via == "block" {
+			return nil, refusedBy(rec)
+		}
+		return nil, nil
+	}
+	return a.addrs, nil
+}
+
+// dialAs has tcp carry a connection of app to a site, whose other end it
+// returns.
+func (e *Engine) dialAs(ctx context.Context, app config.App, name string, dst netip.AddrPort) (net.Conn, error) {
+	if real, ok := e.resolver(dst); !ok || real != dst || dst.Port() == 53 {
+		return nil, errors.New("this address is Snake's own")
+	}
+	e.rmu.Lock()
+	since := e.rseq
+	e.rmu.Unlock()
+	near, far := net.Pipe()
+	// What tcp answers: nil, or that it refused.
+	said := make(chan bool, 1)
+	var once sync.Once
+	say := func(ok bool) { once.Do(func() { said <- ok }) }
+	go func() {
+		defer say(false)
+		defer far.Close()
+		e.tcpOwn(app, e.names.getNamed(dst.Addr(), name), dst, func() (net.Conn, error) { say(true); return far, nil }, func() { say(false) })
+	}()
+	select {
+	case <-ctx.Done():
+		near.Close()
+		return nil, ctx.Err()
+	case ok := <-said:
+		if ok {
+			return near, nil
+		}
+	}
+	near.Close()
+	return nil, e.whyNot(app, dst.String(), since)
+}
+
+// recordOf is the newest record of a connection of app to dst.
+func (e *Engine) recordOf(app config.App, dst string, since uint64) (rec Record, ok bool) {
+	e.rmu.Lock()
+	defer e.rmu.Unlock()
+	for _, r := range e.recs {
+		if r.seq > since && r.seq >= rec.seq && !r.Lookup && r.Dst == dst && r.App.ID == app.ID && r.App.Path == app.Path {
+			rec, ok = r, true
+		}
+	}
+	return rec, ok
+}
+
+func (e *Engine) whyNot(app config.App, dst string, since uint64) error {
+	rec, ok := e.recordOf(app, dst, since)
+	switch {
+	case !ok:
+		return errors.New("the connection was refused")
+	case rec.Error != "":
+		return errors.New(rec.Error)
+	}
+	return refusedBy(rec)
+}
+
+func refusedBy(rec Record) error {
+	if rec.Error != "" {
+		return errors.New(rec.Error)
+	}
+	if n := rec.Verdict.PolicyName; n != "" {
+		return fmt.Errorf("the policy %q blocks this site", n)
+	}
+	return errors.New("this site is blocked")
+}

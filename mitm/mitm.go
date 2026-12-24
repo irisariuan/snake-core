@@ -550,7 +550,12 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 		rules := func() *inspect.Set { return m.cfg.Load().rulesFor(r.Policy, r.App, r.Name) }
 		sent, left = (&mitm.HTTP{App: app, Site: site, Proto: proto, Host: r.Name, Blocked: blockedText, Talks: talks,
 			Exchange: func() mitm.Exchange { return inspect.Begin(rules(), &m.Hub, r.App, r.Conn, r.Name, proto) },
-			Began:    func(stop func()) { m.begun(o, true, stop) }}).Relay()
+			Began:    func(stop func()) { m.begun(o, true, stop) },
+			Reopen: func(ctx context.Context) (*tls.Conn, error) {
+				ctx, cancel := context.WithTimeout(ctx, handshakeTimeout)
+				defer cancel()
+				return m.site(r.Name, []string{proto}, r.Ask, r.Redial).Open(ctx)
+			}}).Relay()
 	} else {
 		var stopped atomic.Bool // by new settings
 		if proto == "h2" || proto == "http/1.1" {

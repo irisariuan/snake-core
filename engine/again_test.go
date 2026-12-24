@@ -1,0 +1,109 @@
+package engine
+
+import (
+	"io"
+	"net/http"
+	"net/netip"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/irisariuan/snake-core/config"
+	"github.com/irisariuan/snake-core/shared/inspect"
+)
+
+func resolver() []netip.Addr { return []netip.Addr{netip.MustParseAddr("192.0.2.53")} }
+
+// A request sent again goes the way of the app's own, and nowhere else.
+func TestSentAgain(t *testing.T) {
+	r, m := mitmRig(t)
+	app := config.App{Path: "/bin/app"}
+	r.e.real = resolver
+	hub := &m.Hub
+	hub.SetContent(true)
+	hub.After(0)
+	x := inspect.Begin(inspect.Options{Hub: hub, App: app, Host: "video.example"})
+	req, _ := http.NewRequest("GET", "https://video.example/a", nil)
+	x.Request(req, "video.example")
+	x.Finish(nil)
+	d, err := hub.Draft(hub.After(0).Events[0].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	send := func(url string) inspect.Event {
+		t.Helper()
+		d.URL = url
+		id, err := m.Send(d, r.e)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for end := time.Now().Add(10 * time.Second); time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
+			if ev, ok := hub.Event(id); ok && ev.Done {
+				if !ev.Again || ev.App.(config.App).Path != app.Path {
+					t.Fatalf("%+v", ev)
+				}
+				return ev
+			}
+		}
+		t.Fatal("no end")
+		return inspect.Event{}
+	}
+	since := newest(r.e)
+	if ev := send("https://video.example/a"); ev.Status != 200 || ev.RespBody != "tokyo" {
+		t.Fatalf("%+v", ev)
+	}
+	if rec := last(t, r.e, since, secure); rec.Via != "tokyo" || rec.App.Path != app.Path || rec.Intercepted {
+		t.Fatalf("%+v", rec)
+	}
+	r.w.mu.Lock()
+	asked := slices.Clone(r.w.asked)
+	r.w.mu.Unlock()
+	if len(asked) == 0 || slices.ContainsFunc(asked, func(s string) bool { return strings.HasPrefix(s, "direct") && strings.Contains(s, "video") }) {
+		t.Fatalf("asked %v", asked)
+	}
+	if ev := send("https://plain.example/"); ev.RespBody != "direct" {
+		t.Fatalf("%+v", ev)
+	}
+	// The certificate has to be the site's.
+	if ev := send("https://ads.example/"); ev.Status != 0 || !strings.Contains(ev.Error, "certificate") {
+		t.Fatalf("%+v", ev)
+	}
+	// The kill switch holds.
+	r.w.mu.Lock()
+	r.w.down["tokyo"] = true
+	r.w.mu.Unlock()
+	if ev := send("https://video.example/a"); ev.Status != 0 || ev.Error == "" {
+		t.Fatalf("%+v", ev)
+	}
+}
+
+func TestSentAgainBlocked(t *testing.T) {
+	r := newRig(t, []config.Policy{{ID: 1, Name: "No ads", Enabled: true, Action: config.ActionDirect, Domains: []string{"drop[type=pretend]:ads.example"}}})
+	r.e.real = resolver
+	began := time.Now()
+	_, err := r.e.Dial(t.Context(), config.App{Path: "/bin/app"}, "ads.example", 443)
+	if err == nil || !strings.Contains(err.Error(), "No ads") || time.Since(began) > 3*time.Second {
+		t.Fatalf("%v after %v", err, time.Since(began))
+	}
+	if _, err := r.e.Dial(t.Context(), config.App{Device: "phone"}, "plain.example", 443); err == nil {
+		t.Fatal("for another device")
+	}
+	for _, own := range []string{"198.18.0.1", "192.168.1.1"} {
+		if c, err := r.e.Dial(t.Context(), config.App{}, own, 53); err == nil {
+			c.Close()
+			t.Fatalf("%s: Snake's own", own)
+		}
+	}
+	if _, err := r.e.Dial(t.Context(), config.App{}, "nowhere.example", 443); err == nil {
+		t.Fatal("no address")
+	}
+	c, err := r.e.Dial(t.Context(), config.App{}, "plain.example", 443)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	if b, _ := io.ReadAll(c); string(b) != "direct:198.51.100.20:443" {
+		t.Fatalf("%q", b)
+	}
+}

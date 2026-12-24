@@ -200,8 +200,8 @@ func (p *peekReader) Read(b []byte) (int, error) {
 	return p.r.Read(b)
 }
 
-// captureLimit is how much of a body a Plan keeps for the viewer.
-const captureLimit = 64 << 10
+// CaptureLimit is how much of a body is kept to be shown.
+const CaptureLimit = 64 << 10
 
 // Room bounds the pictures that are being kept while they come: many come at
 // once. The zero value keeps none.
@@ -338,9 +338,9 @@ func (p *Plan) keep(b []byte) {
 		p.capture.Write(b)
 		return
 	}
-	p.cut = p.cut || p.capture != nil && p.capture.Len()+len(b) > captureLimit
-	if p.capture != nil && p.capture.Len() < captureLimit {
-		p.capture.Write(b[:min(len(b), captureLimit-p.capture.Len())])
+	p.cut = p.cut || p.capture != nil && p.capture.Len()+len(b) > CaptureLimit
+	if p.capture != nil && p.capture.Len() < CaptureLimit {
+		p.capture.Write(b[:min(len(b), CaptureLimit-p.capture.Len())])
 	}
 }
 

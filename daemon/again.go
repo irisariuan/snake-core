@@ -1,0 +1,146 @@
+package daemon
+
+import (
+	"net/http"
+	"runtime"
+	"strconv"
+	"strings"
+
+	"github.com/irisariuan/snake-core/mitm"
+	"github.com/irisariuan/snake-core/shared/export"
+	"github.com/irisariuan/snake-core/shared/inspect"
+)
+
+// Requests in intercepted connections, for the person to pause, edit, send
+// again and take along. For the apps here only, as all of /v1/mitm/live is:
+//
+//	PUT  /v1/mitm/hold      {"sites":["example.com"]} has requests to them
+//	                        wait -> inspect.Live; none: nothing waits.
+//	                        Contents have to be kept (PUT /v1/mitm/live)
+//	POST /v1/mitm/live/{id}/go  inspect.Answer: lets a waiting request go,
+//	                        {} as it is, {"stop":true} not at all, or
+//	                        {"draft":…} as edited -> inspect.Live
+//	GET  /v1/mitm/live/{id}/request  the request, to be edited -> inspect.Draft
+//	POST /v1/mitm/send      inspect.Draft -> {"id"}, its event. It goes the
+//	                        way of the app that made the request
+//	GET  /v1/mitm/live/{id}/curl  a command for the person's clipboard
+//	                        -> {"text","loses"}; ?shell=cmd for Windows'
+//	                        command prompt, and loses: it cannot say it all
+//	GET  /v1/mitm/har       the events as a HAR file; ?id=1,2 only those,
+//	                        ?logins=1 with cookies and login headers
+//
+// Exports hold passwords: they are in no log, and the apps say so.
+
+// draftMax bounds a sent draft: its body can be typed or pasted.
+const draftMax = 8 << 20
+
+func (d *Daemon) mitmWay() mitm.Way  { return d.eng }
+func (o *Offline) mitmWay() mitm.Way { return nil }
+
+func againRoutes(mux *http.ServeMux, d mitmAPI) {
+	bad := func(w http.ResponseWriter, err error) {
+		code := http.StatusBadRequest
+		if err == inspect.ErrGone {
+			code = http.StatusNotFound
+		}
+		fail(w, code, err.Error())
+	}
+	id := func(r *http.Request) uint64 {
+		n, _ := strconv.ParseUint(r.PathValue("id"), 10, 64)
+		return n
+	}
+	mux.HandleFunc("PUT /v1/mitm/hold", func(w http.ResponseWriter, r *http.Request) {
+		var q struct{ Sites []string }
+		if !readUpTo(w, r, 1<<16, &q) {
+			return
+		}
+		h := &d.mitmProxy().Hub
+		if err := h.Hold(q.Sites); err != nil {
+			bad(w, err)
+			return
+		}
+		writeJSON(w, look(h, r, 0))
+	})
+	mux.HandleFunc("POST /v1/mitm/live/{id}/go", func(w http.ResponseWriter, r *http.Request) {
+		var a inspect.Answer
+		if !readUpTo(w, r, draftMax, &a) {
+			return
+		}
+		h := &d.mitmProxy().Hub
+		if err := h.LetGo(id(r), a); err != nil {
+			bad(w, err)
+			return
+		}
+		writeJSON(w, look(h, r, 0))
+	})
+	mux.HandleFunc("GET /v1/mitm/live/{id}/request", func(w http.ResponseWriter, r *http.Request) {
+		dr, err := d.mitmProxy().Hub.Draft(id(r))
+		if err != nil {
+			bad(w, err)
+			return
+		}
+		writeJSON(w, dr)
+	})
+	mux.HandleFunc("POST /v1/mitm/send", func(w http.ResponseWriter, r *http.Request) {
+		var dr inspect.Draft
+		if !readUpTo(w, r, draftMax, &dr) {
+			return
+		}
+		way := d.mitmWay()
+		if way == nil {
+			fail(w, http.StatusConflict, "switch Snake on first: requests go the way your policies say")
+			return
+		}
+		n, err := d.mitmProxy().Send(dr, way)
+		if err != nil {
+			bad(w, err)
+			return
+		}
+		writeJSON(w, struct {
+			ID uint64 `json:"id"`
+		}{n})
+	})
+	mux.HandleFunc("GET /v1/mitm/live/{id}/curl", func(w http.ResponseWriter, r *http.Request) {
+		dr, err := d.mitmProxy().Hub.Draft(id(r))
+		if err != nil {
+			bad(w, err)
+			return
+		}
+		cmd := r.URL.Query().Get("shell") == "cmd"
+		writeJSON(w, struct {
+			Text  string `json:"text"`
+			Loses bool   `json:"loses,omitempty"`
+		}{export.Curl(dr, cmd), dr.BodyState != "" || cmd && export.CurlLoses(dr)})
+	})
+	mux.HandleFunc("GET /v1/mitm/har", func(w http.ResponseWriter, r *http.Request) {
+		var ids []uint64
+		if s := r.URL.Query().Get("id"); s != "" {
+			for _, p := range strings.Split(s, ",") {
+				n, err := strconv.ParseUint(p, 10, 64)
+				if err != nil {
+					fail(w, http.StatusBadRequest, "id must be numbers of events")
+					return
+				}
+				ids = append(ids, n)
+			}
+		}
+		evs := d.mitmProxy().Hub.Whole(ids)
+		if len(evs) == 0 {
+			bad(w, inspect.ErrGone)
+			return
+		}
+		if len(evs) > 1 && (runtime.GOOS == "ios" || runtime.GOOS == "android") {
+			for i := range evs { // the memory of a phone's VPN
+				evs[i].ReqImage, evs[i].RespImage = nil, nil
+			}
+		}
+		b, err := export.HAR(evs, Version, r.URL.Query().Get("logins") != "")
+		if err != nil {
+			fail(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		_, _ = w.Write(b)
+	})
+}

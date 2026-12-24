@@ -63,6 +63,7 @@ const mitmProbe = "snake-check.invalid"
 
 type mitmAPI interface {
 	mitmProxy() *mitm.Proxy
+	mitmWay() mitm.Way // nil: nothing is routed
 }
 
 // phoneMITMConns: a phone gives a VPN little memory, and each intercepted

@@ -61,15 +61,19 @@ func relayFixture(t *testing.T, proto string, rules []config.ContentRule, hub *i
 				if dev.Handshake() != nil {
 					return
 				}
-				raw, err := net.Dial("tcp", srv.Listener.Addr().String())
+				open := func(context.Context) (*tls.Conn, error) {
+					raw, err := net.Dial("tcp", srv.Listener.Addr().String())
+					if err != nil {
+						return nil, err
+					}
+					up := tls.Client(mitm.Watch(raw), &tls.Config{InsecureSkipVerify: true, NextProtos: []string{proto}})
+					return up, up.Handshake()
+				}
+				up, err := open(context.Background())
 				if err != nil {
 					return
 				}
-				up := tls.Client(mitm.Watch(raw), &tls.Config{InsecureSkipVerify: true, NextProtos: []string{proto}})
-				if up.Handshake() != nil {
-					return
-				}
-				(&mitm.HTTP{App: dev, Site: up, Proto: proto, Host: "site.test", Blocked: blockedText,
+				(&mitm.HTTP{App: dev, Site: up, Proto: proto, Host: "site.test", Blocked: blockedText, Reopen: open,
 					Exchange: func() mitm.Exchange { return inspect.Begin(set, hub, browser, 7, "site.test", proto) }}).Relay()
 			}()
 		}

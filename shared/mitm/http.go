@@ -40,10 +40,16 @@ type HTTP struct {
 	// Began gets what ends the connection once the requests under way are
 	// answered; may be nil.
 	Began func(stop func())
+	// Reopen opens another connection to the site, the same way as Site and
+	// with Proto, for a request that was held (Holder) until Site had ended.
+	// nil: such a request fails.
+	Reopen func(ctx context.Context) (*tls.Conn, error)
 
 	raw  *Watched
+	gone func() bool // Site takes no more requests, or that is not known
 	up   http.RoundTripper
 	reqs atomic.Int64
+	used atomic.Bool // something was sent on Site
 }
 
 // Exchange applies the rules to one request and its answer.
@@ -54,6 +60,31 @@ type Exchange interface {
 	Response(resp *http.Response, host string) (blocked bool)
 	// Finish ends the exchange. It may be called again.
 	Finish(err error)
+}
+
+// Holder is an Exchange that may have a request wait before it is sent, and
+// change it.
+type Holder interface {
+	// Hold comes after Request. stop: the request is not to be sent. waited:
+	// it waited for some time.
+	Hold(req *http.Request, host string) (stop, waited bool, err error)
+}
+
+// hold has the request wait if x wants that. up is what is to send it then.
+func (h relayed) hold(x Exchange, req *http.Request) (up http.RoundTripper, stop bool, err error) {
+	y, ok := x.(Holder)
+	if !ok {
+		return h.up, false, nil
+	}
+	stop, waited, err := y.Hold(req, h.Host)
+	if err != nil || stop || !waited || !h.gone() || h.Reopen == nil {
+		return h.up, stop, err
+	}
+	site, err := h.Reopen(req.Context())
+	if err != nil {
+		return nil, false, err
+	}
+	return Once(site), false, nil
 }
 
 // relayed is HTTP as a RoundTripper.
@@ -71,7 +102,19 @@ func (h relayed) RoundTrip(req *http.Request) (*http.Response, error) {
 		}
 		return h.blocked(req), nil
 	}
-	resp, err := h.up.RoundTrip(req)
+	up, stop, err := h.hold(x, req)
+	if stop {
+		x.Finish(nil)
+		if req.Body != nil {
+			_ = req.Body.Close()
+		}
+		return h.blocked(req), nil
+	}
+	var resp *http.Response
+	if err == nil {
+		h.used.Store(h.used.Load() || up == h.up)
+		resp, err = up.RoundTrip(req)
+	}
 	if err != nil {
 		if errors.Is(err, content.ErrBlocked) {
 			x.Finish(nil)
@@ -80,7 +123,7 @@ func (h relayed) RoundTrip(req *http.Request) (*http.Response, error) {
 		x.Finish(err)
 		return nil, err
 	}
-	if h.Proto == "http/1.1" && req.Method != http.MethodHead && resp.ContentLength < 0 && len(resp.TransferEncoding) == 0 && resp.StatusCode != http.StatusSwitchingProtocols {
+	if _, once := up.(*once); !once && h.Proto == "http/1.1" && req.Method != http.MethodHead && resp.ContentLength < 0 && len(resp.TransferEncoding) == 0 && resp.StatusCode != http.StatusSwitchingProtocols {
 		resp.Body = &untilEnd{resp.Body, h.raw}
 	}
 	if x.Response(resp, h.Host) {
@@ -180,6 +223,7 @@ func (h *HTTP) Relay() (sent int64, left bool) {
 			return 0, false
 		}
 		h.up = cc
+		h.gone = func() bool { s := cc.State(); return s.Closed || s.Closing }
 		var once sync.Once
 		stop := func() {
 			once.Do(func() {
@@ -230,6 +274,7 @@ func (h *HTTP) Relay() (sent int64, left bool) {
 	}
 	defer tr.CloseIdleConnections()
 	h.up = tr
+	h.gone = func() bool { return !h.used.Load() || raw.Over() } // nobody reads it before the first request
 	srv.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		handlers.Add(1)
 		defer handlers.Done()

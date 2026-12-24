@@ -60,6 +60,12 @@ type Hub struct {
 	keep bool    // headers and bodies too
 	gen  uint64  // how often keep was switched off
 	off  *time.Timer
+
+	hold   *holding // nil: no request waits
+	held   map[uint64]*heldRequest
+	bodies int // bytes of the bodies in held
+
+	origins []origin // the oldest first
 }
 
 // Pictures also keeps bodies that are pictures of up to most bytes, while
@@ -151,6 +157,7 @@ func (h *Hub) setContent(on bool) {
 		return
 	}
 	h.gen++
+	h.endHold()
 	for i := range h.ring {
 		h.scrub(&h.ring[i])
 	}
@@ -233,10 +240,14 @@ func (h *Hub) publish(ev Event, again bool, gen uint64) {
 		h.ring = append(h.ring, ev)
 	}
 	if n := len(h.ring) - hubKeep; n > 0 {
-		for i := range h.ring[:n] {
-			h.scrub(&h.ring[i])
-		}
-		h.ring = slices.Delete(h.ring, 0, n)
+		h.ring = slices.DeleteFunc(h.ring, func(e Event) bool {
+			if n <= 0 || e.Held == HeldWaiting { // the person has to find it
+				return false
+			}
+			n--
+			h.scrub(&e)
+			return true
+		})
 	}
 	for i := 0; h.size > contentMax && i < len(h.ring); i++ {
 		h.scrub(&h.ring[i])
@@ -353,6 +364,8 @@ type Live struct {
 	Events  []Event `json:"events"`
 	Seq     uint64  `json:"seq"`
 	Content bool    `json:"content"`
+	// Hold are the sites whose requests wait (Hub.Hold).
+	Hold []string `json:"hold,omitempty"`
 	Counters
 }
 
@@ -394,7 +407,7 @@ func (h *Hub) since(seq uint64) Live {
 	if seq > h.seq {
 		seq = 0 // of a helper before this one
 	}
-	l := Live{Events: []Event{}, Seq: h.seq, Content: h.keep, Counters: h.Counters()}
+	l := Live{Events: []Event{}, Seq: h.seq, Content: h.keep, Hold: h.holding(), Counters: h.Counters()}
 	for _, e := range h.ring {
 		if e.Seq > seq {
 			e.light()
@@ -416,6 +429,20 @@ func (h *Hub) Event(id uint64) (Event, bool) {
 	return Event{}, false
 }
 
+// Whole returns events with their content, in their order: those with these
+// numbers, or all without any.
+func (h *Hub) Whole(ids []uint64) []Event {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	out := []Event{}
+	for _, e := range h.ring {
+		if len(ids) == 0 || slices.Contains(ids, e.ID) {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
 // Stop forgets the events and that a viewer asked. Viewers of Subscribe stay
 // until their Close.
 func (h *Hub) Stop() {
@@ -428,5 +455,10 @@ func (h *Hub) Stop() {
 func (h *Hub) Clear() {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	h.ring, h.size, h.kept = nil, 0, 0
+	h.ring, h.size, h.kept, h.origins = nil, 0, 0, nil
+	if on := h.hold; on != nil {
+		// What waits is no longer shown, so it goes on.
+		h.hold = &holding{lines: on.lines, sites: on.sites, over: make(chan struct{})}
+		close(on.over)
+	}
 }

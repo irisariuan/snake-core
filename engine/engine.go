@@ -1061,6 +1061,17 @@ func (e *Engine) TCP(src, dst netip.AddrPort, accept func() (net.Conn, error), r
 // tcp carries a connection of app to dst, known by the names in chain, or,
 // when shared, by those it says itself (see namesFor).
 func (e *Engine) tcp(app config.App, chain []string, shared bool, dst netip.AddrPort, accept func() (net.Conn, error), reject func()) {
+	e.carry(app, chain, shared, false, dst, accept, reject)
+}
+
+// tcpOwn is tcp for a connection that Snake itself opens in the name of app
+// (again.go).
+func (e *Engine) tcpOwn(app config.App, chain []string, dst netip.AddrPort, accept func() (net.Conn, error), reject func()) {
+	e.carry(app, chain, false, true, dst, accept, reject)
+}
+
+// carry is tcp; own: see tcpOwn.
+func (e *Engine) carry(app config.App, chain []string, shared, own bool, dst netip.AddrPort, accept func() (net.Conn, error), reject func()) {
 	known := chain // not only by what the connection says
 	sniffed := e.sniffs(chain, shared, dst)
 	if sniffed {
@@ -1091,7 +1102,7 @@ func (e *Engine) tcp(app config.App, chain []string, shared bool, dst netip.Addr
 		if r.lost != "" {
 			rec.Error = fmt.Sprintf("the router does not offer its policy %q and the kill switch is on", r.lost)
 		}
-		if r.v.Pretend {
+		if r.v.Pretend && !own { // the person is told
 			in, err := accept()
 			if errors.Is(err, capture.ErrAbandoned) {
 				rec.Abandoned = true
@@ -1174,7 +1185,7 @@ func (e *Engine) tcp(app config.App, chain []string, shared bool, dst netip.Addr
 	defer w.stop()
 	watch := func(out net.Conn) net.Conn { return &watched{Conn: out, onRead: w.answered} }
 	in, out = &watched{Conn: in, onRead: w.asked}, watch(out)
-	if e.intercepts(app, r.v.Policy, dst) {
+	if !own && e.intercepts(app, r.v.Policy, dst) {
 		var done bool
 		if in, out, done = e.intercept(app, r.v.Policy, known, dst, in, out, seq, func(ctx context.Context) (net.Conn, error) {
 			c, via, straight, err := e.dial(ctx, r, "tcp", to)

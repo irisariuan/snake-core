@@ -1,0 +1,248 @@
+package inspect
+
+import (
+	"context"
+	"errors"
+	"io"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+)
+
+func held(h *Hub, body string, ctx context.Context) (*Exchange, *http.Request) {
+	x := Begin(Options{Hub: h, App: "app", Client: "10.0.0.2", Dst: "192.0.2.1:443", Host: "site.test"})
+	req, _ := http.NewRequestWithContext(ctx, "POST", "https://site.test/a?b=1", strings.NewReader(body))
+	req.Header = http.Header{"Content-Type": {"text/plain"}, "X-A": {"1"}, "Keep-Alive": {"3"}}
+	if x.Request(req, "site.test") {
+		panic("blocked")
+	}
+	return x, req
+}
+
+type outcome struct {
+	stop, waited bool
+	err          error
+}
+
+// hold has a request wait, and returns its number.
+func hold(t *testing.T, h *Hub, x *Exchange, req *http.Request) (uint64, chan outcome) {
+	t.Helper()
+	out := make(chan outcome, 1)
+	go func() {
+		stop, waited, err := x.Hold(req, "site.test")
+		out <- outcome{stop, waited, err}
+	}()
+	for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(time.Millisecond) {
+		h.mu.Lock()
+		_, ok := h.held[x.ev.ID]
+		h.mu.Unlock()
+		if ok {
+			return x.ev.ID, out
+		}
+	}
+	t.Fatal("does not wait")
+	return 0, nil
+}
+
+func ended(t *testing.T, out chan outcome) outcome {
+	t.Helper()
+	select {
+	case o := <-out:
+		return o
+	case <-time.After(5 * time.Second):
+		t.Fatal("still waits")
+		return outcome{}
+	}
+}
+
+func holdingHub(t *testing.T) *Hub {
+	t.Helper()
+	h := &Hub{}
+	h.SetContent(true)
+	h.After(0)
+	if err := h.Hold([]string{"site.test"}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(h.Stop)
+	return h
+}
+
+func TestHold(t *testing.T) {
+	h := holdingHub(t)
+	ctx := context.Background()
+
+	x, req := held(h, "one", ctx)
+	id, out := hold(t, h, x, req)
+	d, err := h.Draft(id)
+	if err != nil || d.Method != "POST" || d.URL != "https://site.test/a?b=1" || d.Body != "one" || d.BodyState != "" || d.From != id ||
+		strings.Join(d.Headers, "|") != "content-type: text/plain|x-a: 1" {
+		t.Fatalf("%v %+v", err, d)
+	}
+	if o, err := h.Origin(d); err != nil || o.App != "app" || o.Client != "10.0.0.2" || o.Dst != "192.0.2.1:443" || o.Host != "site.test" || o.Remote {
+		t.Fatalf("%v %+v", err, o)
+	}
+	for _, bad := range []Draft{{Method: "GET", URL: "https://other.test/"}, {Method: "GET", URL: "https://site.test:8443/"}, {Method: "G T", URL: d.URL},
+		{Method: "GET", URL: d.URL, Headers: []string{"Host: other.test"}}, {Method: "GET", URL: d.URL, Headers: []string{"X: a\nY: b"}}, {Method: "GET", URL: "https://a:b@site.test/"}} {
+		if err := h.LetGo(id, Answer{Draft: &bad}); err == nil {
+			t.Fatalf("taken: %+v", bad)
+		}
+	}
+	d.Method, d.URL, d.Body, d.Headers = "PUT", "https://site.test/c", "three", []string{"Content-Type: text/plain", "x-b: 2"}
+	if err := h.LetGo(id, Answer{Draft: &d}); err != nil {
+		t.Fatal(err)
+	}
+	if o := ended(t, out); o != (outcome{waited: true}) {
+		t.Fatalf("%+v", o)
+	}
+	b, _ := io.ReadAll(req.Body)
+	if req.Method != "PUT" || req.URL.String() != "https://site.test/c" || string(b) != "three" || req.ContentLength != 5 ||
+		req.Header.Get("X-A") != "" || req.Header.Get("X-B") != "2" || req.Header.Get("Keep-Alive") != "3" {
+		t.Fatalf("%+v %s", req, b)
+	}
+	if ev, _ := h.Event(id); ev.Held != HeldChanged || ev.Path != "/c" || ev.ReqBody != "three" || !ev.Edited {
+		t.Fatalf("%+v", ev)
+	}
+	if err := h.LetGo(id, Answer{}); err == nil {
+		t.Fatal("answered twice")
+	}
+
+	x, req = held(h, "one", ctx)
+	id, out = hold(t, h, x, req)
+	h.LetGo(id, Answer{Stop: true})
+	if o := ended(t, out); !o.stop {
+		t.Fatalf("%+v", o)
+	}
+	if ev, _ := h.Event(id); ev.Held != HeldStopped || ev.Blocked == "" {
+		t.Fatalf("%+v", ev)
+	}
+
+	// Of a compressed body only the rest can be changed.
+	x, req = held(h, "\x1f\x8b", ctx)
+	req.Header.Set("Content-Encoding", "gzip")
+	id, out = hold(t, h, x, req)
+	d, _ = h.Draft(id)
+	if d.BodyState != BodyFixed {
+		t.Fatalf("%+v", d)
+	}
+	d.Body = "x"
+	if h.LetGo(id, Answer{Draft: &d}) == nil {
+		t.Fatal("taken")
+	}
+	d.Body, d.URL = "", "https://site.test/z"
+	h.LetGo(id, Answer{Draft: &d})
+	ended(t, out)
+	if b, _ := io.ReadAll(req.Body); req.URL.Path != "/z" || string(b) != "\x1f\x8b" || req.Header.Get("Content-Encoding") != "gzip" {
+		t.Fatalf("%+v %q", req, b)
+	}
+
+	// Long ones go as they are, whole.
+	long := strings.Repeat("a", holdBody+1)
+	x, req = held(h, long, ctx)
+	id, out = hold(t, h, x, req)
+	h.LetGo(id, Answer{})
+	ended(t, out)
+	if b, _ := io.ReadAll(req.Body); string(b) != long {
+		t.Fatal("not whole")
+	}
+	if h.bodies != 0 || len(h.held) != 0 {
+		t.Fatalf("%d bytes, %d held", h.bodies, len(h.held))
+	}
+
+	x, req = held(h, "", ctx)
+	if _, waited, _ := x.Hold(req, "other.test"); waited {
+		t.Fatal("another site waits")
+	}
+}
+
+// A request never waits for good.
+func TestHoldEnds(t *testing.T) {
+	was := holdLook
+	holdLook = 5 * time.Millisecond
+	t.Cleanup(func() { holdLook = was })
+	for name, end := range map[string]func(h *Hub){
+		"nobody looks": func(h *Hub) { h.asked.Store(0) },
+		"contents off": func(h *Hub) { h.SetContent(false) },
+		"no sites":     func(h *Hub) { h.Hold(nil) },
+		"other sites":  func(h *Hub) { h.Hold([]string{"else.test"}) },
+		"clear":        func(h *Hub) { h.Clear() },
+	} {
+		h := holdingHub(t)
+		x, req := held(h, "one", context.Background())
+		_, out := hold(t, h, x, req)
+		end(h)
+		if o := ended(t, out); o != (outcome{waited: true}) {
+			t.Fatalf("%s: %+v", name, o)
+		}
+		if b, _ := io.ReadAll(req.Body); string(b) != "one" {
+			t.Fatalf("%s: %q", name, b)
+		}
+		if on := name == "other sites" || name == "clear"; (h.Holding() != nil) != on {
+			t.Fatalf("%s: holding %v", name, h.Holding())
+		}
+	}
+	h := holdingHub(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	x, req := held(h, "one", ctx)
+	_, out := hold(t, h, x, req)
+	cancel()
+	if o := ended(t, out); !errors.Is(o.err, context.Canceled) {
+		t.Fatalf("%+v", o)
+	}
+}
+
+func TestSend(t *testing.T) {
+	h := &Hub{}
+	d := Draft{Method: "POST", URL: "https://site.test/a", Headers: []string{"X-A: 1"}, Body: "hi"}
+	trip := func(req *http.Request) (*http.Response, error) {
+		b, _ := io.ReadAll(req.Body)
+		if req.Header.Get("X-A") != "1" || string(b) != "hi" || req.Host != "site.test" {
+			return nil, errors.New("not as written")
+		}
+		return &http.Response{StatusCode: 201, ProtoMajor: 2, Header: http.Header{"Content-Type": {"text/plain"}}, ContentLength: -1, Body: io.NopCloser(strings.NewReader("ok"))}, nil
+	}
+	if _, err := h.Send(d, Options{}, trip); err == nil {
+		t.Fatal("sent without contents")
+	}
+	h.SetContent(true)
+	if err := func() error { h.After(0); return h.Hold([]string{"*"}) }(); err != nil { // one's own does not wait
+		t.Fatal(err)
+	}
+	defer h.Stop()
+	end := func(trip func(*http.Request) (*http.Response, error)) Event {
+		t.Helper()
+		id, err := h.Send(d, Options{App: "app", Rules: nil}, trip)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(time.Millisecond) {
+			if ev, _ := h.Event(id); ev.Done {
+				return ev
+			}
+		}
+		t.Fatal("no end")
+		return Event{}
+	}
+	if ev := end(trip); ev.Status != 201 || ev.RespBody != "ok" || ev.ReqBody != "hi" || !ev.Again || ev.App != "app" || ev.Proto != "h2" || ev.Error != "" {
+		t.Fatalf("%+v", ev)
+	}
+	if ev := end(func(*http.Request) (*http.Response, error) { panic("x") }); ev.Error == "" {
+		t.Fatalf("%+v", ev)
+	}
+}
+
+func TestDraftOfEvent(t *testing.T) {
+	e := Event{ID: 5, Host: "site.test", Path: "/", Method: "POST", HasContent: true, Sent: 9, ReqHeaders: []string{"content-encoding: gzip", "content-length: 9", "x-a: 1"}}
+	d, err := e.Draft()
+	if err != nil || d.BodyState != BodyMissing || strings.Join(d.Headers, "") != "x-a: 1" {
+		t.Fatalf("%v %+v", err, d)
+	}
+	e.ReqBody, e.ReqCut = "a", true
+	if d, _ = e.Draft(); d.BodyState != BodyCut {
+		t.Fatalf("%+v", d)
+	}
+	e.HasContent = false
+	if _, err = e.Draft(); err == nil {
+		t.Fatal("without contents")
+	}
+}

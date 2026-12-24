@@ -1,0 +1,212 @@
+package inspect
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"slices"
+	"strings"
+
+	"golang.org/x/net/http/httpguts"
+)
+
+// Draft is a request as a person edits it: one that is to be sent again
+// (Hub.Send), or one that is held (Hub.LetGo).
+type Draft struct {
+	Method string `json:"method"`
+	URL    string `json:"url"`
+	// Headers are "name: value" lines, without those that follow from the
+	// address and the body, or are between two programs only (notShown).
+	Headers []string `json:"headers"`
+	Body    string   `json:"body"`
+	// BodyState says what Body is, unless it is the whole body.
+	BodyState string `json:"body_state,omitempty"`
+	// From is the event it was made from (Hub.Origin).
+	From uint64 `json:"from"`
+}
+
+// Origin is whose request a Draft was made from, and where it went: sent
+// again, it goes the same way. The hub remembers that itself, and does not
+// take it from who edits.
+type Origin struct {
+	App               any
+	Client, Host, Dst string
+	Remote            bool // another device handled it
+}
+
+const originKeep = 32
+
+type origin struct {
+	id uint64
+	Origin
+}
+
+// from remembers where the draft of an event comes from. h.mu is held.
+func (h *Hub) from(ev *Event) {
+	h.origins = slices.DeleteFunc(h.origins, func(o origin) bool { return o.id == ev.ID })
+	if len(h.origins) >= originKeep {
+		h.origins = slices.Delete(h.origins, 0, 1)
+	}
+	h.origins = append(h.origins, origin{ev.ID, Origin{App: ev.App, Client: ev.Client, Host: ev.Host, Dst: ev.Dst, Remote: ev.ID&remoteIDs != 0}})
+}
+
+// Origin tells where d was made from. Drafts of the last requests that were
+// opened are known, until Clear.
+func (h *Hub) Origin(d Draft) (Origin, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for _, o := range h.origins {
+		if o.id == d.From {
+			return o.Origin, nil
+		}
+	}
+	return Origin{}, errNoOrigin
+}
+
+var errNoOrigin = errors.New("the request this was made from is no longer known: open it again")
+
+// Draft.BodyState.
+const (
+	BodyCut     = "cut"     // only its start was kept
+	BodyMissing = "missing" // there was one, but it was not kept
+	BodyFixed   = "fixed"   // of a held request: it goes as it is and cannot be changed
+)
+
+// notShown are the headers a Draft leaves out: they are made anew when the
+// request is sent.
+func notShown(name string) bool {
+	switch strings.ToLower(name) {
+	case "connection", "proxy-connection", "keep-alive", "te", "trailer", "transfer-encoding", "upgrade",
+		"host", "content-length":
+		return true
+	}
+	return false
+}
+
+// Draft is the event's request, to be edited and sent again.
+func (e *Event) Draft() (Draft, error) {
+	if !e.HasContent {
+		return Draft{}, errNoContent
+	}
+	if len(e.Path) > pathMax {
+		return Draft{}, errors.New("the address of this request is too long to be kept whole")
+	}
+	d := Draft{Method: e.Method, URL: "https://" + e.Host + e.Path, Headers: []string{}, Body: e.ReqBody, From: e.ID}
+	if !strings.HasPrefix(e.Path, "/") { // "*", of OPTIONS
+		d.URL = "https://" + e.Host + "/"
+	}
+	switch {
+	case e.ReqCut:
+		d.BodyState = BodyCut
+	case e.ReqBody == "" && e.hadBody():
+		d.BodyState = BodyMissing
+	}
+	for _, l := range e.ReqHeaders {
+		// The body was kept as text, whatever it was compressed with.
+		if name, value, _ := strings.Cut(l, ": "); !notShown(name) && name != "content-encoding" && !(name == "user-agent" && value == "") {
+			d.Headers = append(d.Headers, l)
+		}
+	}
+	return d, nil
+}
+
+// hadBody reports whether the request had a body that is not in ReqBody. A
+// blocked one may not have been sent.
+func (e *Event) hadBody() bool {
+	return e.Sent > 0 || len(e.ReqImage) > 0 || slices.ContainsFunc(e.ReqHeaders, func(l string) bool {
+		v, ok := strings.CutPrefix(l, "content-length: ")
+		return ok && v != "0"
+	})
+}
+
+// errSend: see Hub.Send.
+var errSend = errors.New("the answer could not be read")
+
+var errNoContent = errors.New("the contents of this request were not kept: switch Live Traffic on before the request is made")
+
+// header reads the lines of a Draft.
+func (d *Draft) header() (http.Header, error) {
+	h := http.Header{}
+	for _, l := range d.Headers {
+		l = strings.TrimSpace(l)
+		if l == "" {
+			continue
+		}
+		name, value, ok := strings.Cut(l, ":")
+		name, value = strings.TrimSpace(name), strings.TrimSpace(value)
+		if !ok || !httpguts.ValidHeaderFieldName(name) {
+			return nil, fmt.Errorf("%q is not a header: write Name: value", shorten(l, 60))
+		}
+		if !httpguts.ValidHeaderFieldValue(value) {
+			return nil, fmt.Errorf("the value of the header %s has characters that cannot be sent", name)
+		}
+		if notShown(name) {
+			return nil, fmt.Errorf("the header %s cannot be set: Snake sets it itself", name)
+		}
+		h.Add(name, value)
+	}
+	if _, ok := h["User-Agent"]; !ok {
+		h["User-Agent"] = []string{""} // else Go adds its own
+	}
+	return h, nil
+}
+
+func (d *Draft) address() (*url.URL, error) {
+	u, err := url.Parse(strings.TrimSpace(d.URL))
+	if err != nil {
+		return nil, errors.New("the address cannot be read")
+	}
+	if u.Scheme != "https" || u.Hostname() == "" {
+		return nil, errors.New("the address has to begin with https:// and name a site")
+	}
+	if u.User != nil {
+		return nil, errors.New("a name and password do not go in the address: use an Authorization header")
+	}
+	if u.Path == "" {
+		u.Path = "/"
+	}
+	u.Fragment, u.RawFragment = "", ""
+	return u, nil
+}
+
+func (d *Draft) method() (string, error) {
+	m := strings.TrimSpace(d.Method)
+	if !httpguts.ValidHeaderFieldName(m) || strings.EqualFold(m, http.MethodConnect) { // both are tokens
+		return "", fmt.Errorf("%q is not a method, such as GET or POST", shorten(m, 60))
+	}
+	return m, nil
+}
+
+// request is what the draft says to send.
+func (d *Draft) request(ctx context.Context) (*http.Request, error) {
+	m, err := d.method()
+	if err != nil {
+		return nil, err
+	}
+	u, err := d.address()
+	if err != nil {
+		return nil, err
+	}
+	h, err := d.header()
+	if err != nil {
+		return nil, err
+	}
+	r := (&http.Request{Method: m, URL: u, Host: u.Host, Header: h, Proto: "HTTP/1.1", ProtoMajor: 1, ProtoMinor: 1}).WithContext(ctx)
+	setBody(r, d.Body)
+	return r, nil
+}
+
+func setBody(r *http.Request, body string) {
+	r.Header.Del("Content-Length")
+	r.TransferEncoding = nil
+	r.GetBody = nil
+	r.ContentLength = int64(len(body))
+	r.Body = http.NoBody
+	if body != "" {
+		r.Body = io.NopCloser(bytes.NewReader([]byte(body)))
+	}
+}
