@@ -106,15 +106,22 @@ type taker interface{ Take() }
 // answer meanwhile.
 const takeFor = 2 * time.Second
 
-// answerTo is the key of a request's http.ResponseWriter.
-type answerTo struct{}
+// inbound is the key of the server's side of a request.
+type inbound struct{}
+
+// serverSide is what the server has of a request. The reverse proxy hands on
+// another body, whose Close does nothing (in Go 1.26).
+type serverSide struct {
+	w    http.ResponseWriter
+	body io.Closer
+}
 
 // drop ends a blocked upload, of which the viewer may get the start. The
 // server's body cannot be closed while it is read, and closing it also waits
 // for some of the rest: only a deadline ends that when the app stalls.
 func drop(req *http.Request) {
-	w, ok := req.Context().Value(answerTo{}).(http.ResponseWriter)
-	c := http.NewResponseController(w)
+	in, ok := req.Context().Value(inbound{}).(serverSide)
+	c := http.NewResponseController(in.w)
 	ok = ok && c.SetReadDeadline(time.Now().Add(takeFor)) == nil
 	if t, is := req.Body.(taker); is && ok {
 		t.Take()
@@ -123,17 +130,18 @@ func drop(req *http.Request) {
 	if !ok {
 		return
 	}
+	_ = in.body.Close() // while the deadline holds: else the server waits for the rest
 	_ = c.SetReadDeadline(time.Time{})
 	if req.ProtoMajor == 1 && req.Context().Err() != nil {
 		// A read that failed ended the context of the whole connection, and
 		// with it all later requests on it.
-		w.Header().Set("Connection", "close")
+		in.w.Header().Set("Connection", "close")
 	}
 }
 
 // forward hands a request to the reverse proxy.
 func forward(rp http.Handler, w http.ResponseWriter, r *http.Request) {
-	rp.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), answerTo{}, w)))
+	rp.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), inbound{}, serverSide{w, r.Body})))
 }
 
 // untilEnd is the body of an answer that ends when its connection does. If
