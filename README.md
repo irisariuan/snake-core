@@ -65,6 +65,7 @@ Each folder is one feature: a program takes those it needs.
 | `shared/extension` | Extensions: the user's JavaScript that a rule calls, with limits on time and memory, here or in a process without rights. Its engine is `third_party/libquickjs`, a changed copy (see `update.py` there); a program that uses it needs the same `replace` line as `shared/go.mod` |
 | `shared/asn` | The address ranges of a network number (`asn:` rules) |
 | `shared/wgconf` | WireGuard configuration files |
+| `shared/dnsanswer` | What a DNS response says: the names it goes through, the addresses |
 | `shared/dnslookup` | One DNS question to a chosen server, with every record of the answer |
 | `shared/dnslists` | The well-known encrypted DNS resolvers, and the names that turn encrypted DNS off |
 | `shared/securedns` | The client for DNS over TLS and over HTTPS, with kept connections |
