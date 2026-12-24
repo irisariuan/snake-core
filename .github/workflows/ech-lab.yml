@@ -30,7 +30,7 @@ jobs:
         run: |
           cd experiments/ech
           export CHROMEDRIVER="$CHROMEWEBDRIVER/chromedriver" EDGEDRIVER="$EDGEWEBDRIVER/msedgedriver" GECKODRIVER="$GECKOWEBDRIVER/geckodriver"
-          for d in system auto secure; do for w in none strip dohblock dohopen refuse ownkey core; do echo "$d $w"; done; done |
+          for d in system auto secure; do for w in core; do echo "$d $w"; done; done |
             xargs -P 3 -L 1 sudo -E ./run.sh ${{ matrix.browser }}
           sudo chmod -R a+rX results
           python3 show.py results

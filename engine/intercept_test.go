@@ -10,6 +10,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/hex"
+	"errors"
 	"io"
 	"math/big"
 	"net"
@@ -69,6 +70,8 @@ func mitmRigWith(t *testing.T, kill bool, sites ...string) (*rig, *mitm.Proxy) {
 			panic(err)
 		}
 		go func() {
+			conf := conf.Clone()
+			conf.EncryptedClientHelloKeys = r.w.keys
 			s := tls.Server(far, conf)
 			b := make([]byte, 16)
 			if _, err := s.Read(b); err == nil {
@@ -400,12 +403,7 @@ func TestPolicyOpensItsOwn(t *testing.T) {
 // here whose connections to it are intercepted, and nowhere else.
 func TestOpensECH(t *testing.T) {
 	r, m := mitmRig(t)
-	key, err := ecdh.X25519().GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	keys := append([]byte{0, 64, 0xfe, 0x0d, 0, 60, 1, 0, 0x20, 0, 32}, key.PublicKey().Bytes()...)
-	keys = append(keys, "\x00\x04\x00\x01\x00\x01\x20\x0dfront.example\x00\x00"...)
+	_, keys := echKeys(t, "front.example")
 	r.w.ech = map[string][]byte{"video.example": keys, "plain.example": keys}
 	hides := func(app config.App, name string) bool {
 		t.Helper()
@@ -491,5 +489,87 @@ func TestOpensECH(t *testing.T) {
 	set(config.MITM{On: true, Domains: sites, OpenECH: true}, nil)
 	if !hides(app, "video.example") {
 		t.Fatal("the next answer is not whole")
+	}
+}
+
+// echKeys are a site's key and its ECHConfigList.
+func echKeys(t *testing.T, public string) (tls.EncryptedClientHelloKey, []byte) {
+	t.Helper()
+	key, err := ecdh.X25519().GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := append([]byte{1, 0, 0x20, 0, 32}, key.PublicKey().Bytes()...)
+	c = append(c, 0, 4, 0, 1, 0, 1, 32, byte(len(public)))
+	c = append(append(c, public...), 0, 0)
+	c = append([]byte{0xfe, 0x0d, 0, byte(len(c))}, c...)
+	return tls.EncryptedClientHelloKey{Config: c, PrivateKey: key.Bytes(), SendAsRetry: true}, append([]byte{0, byte(len(c))}, c...)
+}
+
+// A program that hides the site's name by itself, with keys that nobody saw
+// it look up: the listed site is intercepted, over the connection's own way,
+// and QUIC refused. Any other site stays the program's.
+func TestOpensHiddenNames(t *testing.T) {
+	r, m := mitmRig(t, "video.example")
+	key, list := echKeys(t, "carrier.example")
+	r.w.keys = []tls.EncryptedClientHelloKey{key}
+	if err := m.Configure(config.MITM{On: true, Domains: []string{"video.example"}, OpenECH: true}, nil); err != nil {
+		t.Fatal(err)
+	}
+	app, dst := config.App{Path: "/browser"}, netip.MustParseAddrPort("203.0.113.9:443")
+	visit := func(name string, list []byte) (ours bool, retry []byte) {
+		t.Helper()
+		far, near := net.Pipe()
+		defer far.Close()
+		since := newest(r.e)
+		seq := r.e.record(Record{Dst: dst.String()})
+		go func() {
+			in, out, done := r.e.intercept(app, 1, nil, dst, near, r.w.secure("tokyo"), seq, func(context.Context) (net.Conn, error) { return r.w.secure("tokyo"), nil })
+			if !done {
+				relay(in, out, time.Second)
+			}
+		}()
+		far.SetDeadline(time.Now().Add(5 * time.Second))
+		c := tls.Client(far, &tls.Config{ServerName: name, InsecureSkipVerify: true, EncryptedClientHelloConfigList: list,
+			EncryptedClientHelloRejectionVerify: func(tls.ConnectionState) error { return nil }})
+		err := c.Handshake()
+		var rej *tls.ECHRejectionError
+		if errors.As(err, &rej) {
+			return false, rej.RetryConfigList
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		io.WriteString(c, "hello")
+		b, _ := io.ReadAll(c)
+		if string(b) != "tokyo" {
+			t.Fatalf("%q", b)
+		}
+		ours = strings.HasPrefix(c.ConnectionState().PeerCertificates[0].Issuer.CommonName, "Snake CA")
+		if rec := last(t, r.e, since, dst.String()); rec.Intercepted != ours {
+			t.Fatalf("%+v", rec)
+		}
+		return ours, nil
+	}
+	quic := func() bool { return m.HiddenQUIC(app, 1, "carrier.example") }
+	// Not known as one that accepts the certificate, it is left alone.
+	if ours, retry := visit("video.example", list); ours || retry != nil || quic() {
+		t.Fatal("not left alone")
+	}
+	if ours, _ := visit("video.example", nil); !ours {
+		t.Fatal("not intercepted with its name in clear")
+	}
+	_, own := visit("video.example", list)
+	if own == nil || bytes.Equal(own, list) {
+		t.Fatal("no key of Snake's")
+	}
+	if ours, _ := visit("video.example", own); !ours {
+		t.Fatal("a listed site is not intercepted")
+	}
+	if ours, _ := visit("plain.example", own); ours {
+		t.Fatal("a site is intercepted that is not listed")
+	}
+	if !quic() {
+		t.Fatal("QUIC goes through")
 	}
 }
