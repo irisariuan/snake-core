@@ -73,8 +73,9 @@ func (l *File) HandOver(taken bool, x *Keeper) {
 	}
 }
 
-// Keeper keeps the extensions of a device and says which may run. A nil one has
-// none.
+// Keeper keeps the extensions of a device and says which may run. One of Read is
+// only for Status, Views and Lines. A nil one is for Status, Follow, Apply, Look
+// and Close: a program that was not started has none.
 type Keeper struct {
 	path string
 	// Host runs them; nil after Read.

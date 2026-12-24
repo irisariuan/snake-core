@@ -86,6 +86,7 @@ func TestRoutes(t *testing.T) {
 		t.Fatalf("%+v", all)
 	}
 	var tried Trial
+	x.File = &File{} // so that Warm waits for the process
 	x.Warm()
 	json.Unmarshal(call("POST", "/try", map[string]any{"code": yes, "record": map[string]any{"site": "a.example", "time": "2026-12-24T10:00:00Z"}}, 200), &tried)
 	if tried.Verdict == nil || !tried.Verdict.Yes {

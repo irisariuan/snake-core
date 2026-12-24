@@ -93,7 +93,7 @@ func (s *Kept) Forget() {
 
 // Says is what the extension says about c, now or a moment ago.
 func (s *Kept) Says(name string, c extension.Connection) ruleset.Says {
-	key := strings.Join([]string{match.ExtensionKey(name), c.Address, strconv.Itoa(c.Port), c.Protocol, c.Device, c.Network,
+	key := strings.Join([]string{match.ExtensionKey(name), c.App, c.Address, strconv.Itoa(c.Port), c.Protocol, c.Device, c.Network,
 		strconv.FormatBool(c.Lookup), strings.Join(c.Names, "\n"), strings.Join(c.Apps, "\n")}, "\x00")
 	now := time.Now()
 	s.mu.Lock()
