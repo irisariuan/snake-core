@@ -44454,6 +44454,9 @@ done:
 }
 
 func _next_token(tls *libc.TLS, s1 uintptr) (r int32) {
+	if _js_poll_interrupts(tls, (*TJSParseState)(unsafe.Pointer(s1)).Fctx) != 0 {
+		return -int32(1)
+	}
 	bp := tls.Alloc(32)
 	defer tls.Free(32)
 	var atom TJSAtom
@@ -52593,9 +52596,6 @@ func _set_eval_ret_undefined(tls *libc.TLS, s uintptr) {
 }
 
 func _js_parse_statement_or_decl(tls *libc.TLS, s uintptr, decl_mask int32) (r int32) {
-	if _js_poll_interrupts(tls, (*TJSParseState)(unsafe.Pointer(s)).Fctx) != 0 {
-		return -int32(1)
-	}
 	bp := tls.Alloc(240)
 	defer tls.Free(240)
 	var bc, be, ctx, ls, op_token_ptr, op_token_ptr1 uintptr
@@ -98111,7 +98111,12 @@ _9:
 			Ftag: int64(EJS_TAG_EXCEPTION),
 		}
 	}
-	re_bytecode_buf = Xlre_compile(tls, bp+8, bp+12, int32(64), str, *(*Tsize_t)(__ccgo_ptr(bp)), re_flags, ctx1)
+	if *(*Tsize_t)(__ccgo_ptr(bp)) > 16<<10 {
+		re_bytecode_buf = 0
+		copy(unsafe.Slice((*byte)(unsafe.Pointer(bp+12)), 64), "the pattern is longer than 16 KB\x00")
+	} else {
+		re_bytecode_buf = Xlre_compile(tls, bp+8, bp+12, int32(64), str, *(*Tsize_t)(__ccgo_ptr(bp)), re_flags, ctx1)
+	}
 	XJS_FreeCString(tls, ctx1, str)
 	if !(re_bytecode_buf != 0) {
 		XJS_ThrowSyntaxError(tls, ctx1, __ccgo_ts+12024, libc.VaList(bp+88, bp+12))

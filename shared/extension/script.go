@@ -95,7 +95,7 @@ func load(code string, limits Limits) (s *script, log []string, err *Error) {
 	}
 	err = s.failed(e, start, limits.Start)
 	if err == nil {
-		err = s.look()
+		err = s.look(start)
 	}
 	log, e2 := s.log(limits.Start, start)
 	if err == nil {
@@ -109,8 +109,7 @@ func load(code string, limits Limits) (s *script, log []string, err *Error) {
 }
 
 // look finds the functions of the code.
-func (s *script) look() *Error {
-	start := time.Now()
+func (s *script) look(start time.Time) *Error {
 	out, err := s.call(s.limits.Start, start, "look", `["`+OnConnection+`","`+OnRequest+`","`+OnAnswer+`"]`)
 	if err != nil {
 		return err
@@ -245,13 +244,12 @@ func splitLog(text string) []string {
 	if text == "" {
 		return nil
 	}
+	text = text[:min(len(text), logLines*logWidth)]
 	out := strings.SplitN(strings.TrimSuffix(text, "\x00"), "\x00", logLines+1)
 	out = out[:min(len(out), logLines)]
 	for i, l := range out {
-		if len(l) > logWidth {
-			l = strings.Clone(l[:logWidth])
-		}
-		out[i] = strings.ToValidUTF8(l, "\uFFFD")
+		// A copy, or one line would keep the whole text.
+		out[i] = strings.Clone(strings.ToValidUTF8(l[:min(len(l), logWidth)], "\uFFFD"))
 	}
 	return out
 }

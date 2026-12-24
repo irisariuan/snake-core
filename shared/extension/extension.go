@@ -78,6 +78,9 @@ const (
 	Memory Kind = "memory"
 	// Busy: it is still at work on earlier questions.
 	Busy Kind = "busy"
+	// Large: the message has more headers than an extension is given. It was
+	// not asked.
+	Large Kind = "large"
 	// Stopped: the engine itself is gone or could not start.
 	Stopped Kind = "stopped"
 	// Paused: it failed too often, see Host.

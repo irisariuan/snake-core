@@ -148,6 +148,7 @@ type Process struct {
 	// starting is closed when the start that goes on now is over.
 	starting chan struct{}
 	failed   time.Time // when one could not start, or never answered
+	death    uint64    // what end that was
 }
 
 // NewProcess makes an engine whose process start starts. The limits are the
@@ -192,8 +193,8 @@ func (p *Process) process(over <-chan time.Time) (l *live, bad reply) {
 		p.mu.Lock()
 		switch {
 		case p.closed, p.live == nil && !p.failed.IsZero() && time.Since(p.failed) < again:
-			p.mu.Unlock()
-			return nil, reply{Err: crashed()}
+			defer p.mu.Unlock()
+			return nil, reply{Err: crashed(), death: p.death}
 		case p.live != nil:
 			defer p.mu.Unlock()
 			return p.live, reply{}
@@ -220,7 +221,7 @@ func (p *Process) begin(done chan struct{}) {
 	p.starting = nil
 	close(done)
 	if err != nil {
-		p.failed = time.Now()
+		p.failed, p.death = time.Now(), deaths.Add(1)
 		return
 	}
 	if p.closed {
@@ -251,7 +252,7 @@ func (l *live) end() {
 	if l.p.live == l {
 		l.p.live = nil
 		if !answered {
-			l.p.failed = time.Now()
+			l.p.failed, l.p.death = time.Now(), l.death
 		}
 	}
 	l.p.mu.Unlock()
@@ -285,10 +286,20 @@ func (l *live) read(limits Limits) {
 	}
 }
 
+// writes takes the right to write, and gives back what ends it. A process
+// that reads nothing meanwhile is ended, whatever it has answered.
+func (l *live) writes() func() {
+	l.write.Lock()
+	hangs := time.AfterFunc(grace, l.end)
+	return func() {
+		hangs.Stop()
+		l.write.Unlock()
+	}
+}
+
 // send asks the process. If that fails, the process is ended.
 func (l *live) send(j job, wait time.Duration, out chan reply) {
-	l.write.Lock()
-	defer l.write.Unlock()
+	defer l.writes()()
 	q := request{Once: j.Once, ID: j.ID, Function: j.Function, Head: j.Head}
 	code := ""
 	if j.Once {
@@ -304,7 +315,6 @@ func (l *live) send(j job, wait time.Duration, out chan reply) {
 		}
 		code = c
 	}
-	// Before the first write: that hangs too if the process does.
 	l.mu.Lock()
 	if l.gone {
 		l.mu.Unlock()
@@ -361,8 +371,7 @@ func (p *Process) forget(id uint64) {
 		return
 	}
 	go func() {
-		l.write.Lock()
-		defer l.write.Unlock()
+		defer l.writes()()
 		if l.has[id] {
 			delete(l.has, id)
 			writeFrame(l.In, request{Forget: true, ID: id}, nil)

@@ -2,6 +2,7 @@ package extension
 
 import (
 	"bytes"
+	"encoding/binary"
 	"errors"
 	"io"
 	"os"
@@ -23,6 +24,14 @@ func TestMain(m *testing.M) {
 			os.Exit(1)
 		}
 	case "hang":
+		select {}
+	case "deaf":
+		// Answers the first question before its body has come, and then
+		// reads nothing more.
+		var sizes [8]byte
+		io.ReadFull(os.Stdin, sizes[:])
+		io.CopyN(io.Discard, os.Stdin, int64(binary.BigEndian.Uint32(sizes[:])))
+		writeFrame(os.Stdout, response{Question: 1, Head: []byte("{}")}, nil)
 		select {}
 	case "noise":
 		os.Stdout.Write(bytes.Repeat([]byte{0xff}, 1000))
@@ -289,6 +298,17 @@ func TestBadProcess(t *testing.T) {
 		}
 	}
 
+	n.Store(0)
+	deaf := NewProcess(roomy, worker(t, "deaf", &n))
+	defer deaf.Close()
+	deaf.ask(job{Once: true, question: question{Function: OnConnection, Body: &big}})
+	for end := time.Now().Add(20 * time.Second); n.Load() < 2; time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal("a process that reads nothing goes on")
+		}
+		deaf.ask(job{Once: true, question: question{Function: OnConnection}})
+	}
+
 	tries := 0
 	none := NewProcess(roomy, func() (Worker, error) { tries++; return Worker{}, errors.New("no") })
 	for range 5 {
@@ -298,6 +318,14 @@ func TestBadProcess(t *testing.T) {
 	}
 	if tries != 1 {
 		t.Errorf("tried %d times", tries)
+	}
+	// That is nobody's fault, and pauses nothing.
+	h := NewHost(none, roomy, nil)
+	h.Set([]Source{{"a", "", true}, {"a", "", true}})
+	for range 5 {
+		if _, err := h.Connection("a", Connection{}); KindOf(err) != Stopped {
+			t.Errorf("%v", err)
+		}
 	}
 }
 
@@ -374,6 +402,26 @@ func TestDeathCountsOnce(t *testing.T) {
 	if one.failed != 2 {
 		t.Errorf("%d", one.failed)
 	}
+}
+
+// The headers of a site do not make an extension fail.
+func TestLargeHeaders(t *testing.T) {
+	both(t, func(t *testing.T, e Engine) {
+		h := NewHost(e, roomy, nil)
+		h.Set([]Source{{"a", "function answer(a) {}", true}})
+		ask := func(n int) Kind {
+			_, err := h.Answer("a", Message{Status: 200, Headers: map[string][]string{"x": {strings.Repeat("<", n)}}})
+			return KindOf(err)
+		}
+		for range 4 {
+			if k := ask(600000); k != Large {
+				t.Errorf("%q", k)
+			}
+		}
+		if k := ask(20000); k != "" {
+			t.Errorf("%q", k)
+		}
+	})
 }
 
 // What a process that a script took over says about messages.

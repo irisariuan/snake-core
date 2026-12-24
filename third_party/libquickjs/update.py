@@ -20,8 +20,8 @@ a goroutine. So the time limit is also looked at
 What cannot be stopped is one eval of code with tens of thousands of
 variables: it ends by itself after a few seconds.
 
-And whole numbers (1n) have at most 64 Kbit, so that no single operation on
-them takes long.
+And whole numbers (1n) have at most 64 Kbit and regular expressions 16 KB, so
+that no single operation on them takes long.
 
 TestStops in shared/extension checks it. A change of the engine that this
 script does not expect stops it with an error.
@@ -46,7 +46,7 @@ def once(pattern, new, s):
 
 def head(s, name, code, first="ctx"):
     """Puts code at the start of a function; CTX in it is its first argument."""
-    m = re.search(rf"^func {name}\(tls \*libc\.TLS, ({first}\d*) uintptr,.*\{{$", s, re.M)
+    m = re.search(rf"^func {name}\(tls \*libc\.TLS, ({first}\d*) uintptr[,)].*\{{$", s, re.M)
     if not m:
         sys.exit("no function " + name)
     return s[: m.end()] + "\n\t" + code.replace("CTX", m[1]) + s[m.end():]
@@ -66,7 +66,7 @@ def patch(s):
     # context.
     parser = poll.replace("CTX", "(*TJSParseState)(unsafe.Pointer(CTX)).Fctx")
     s = head(s, "_json_parse_value", parser % "snakeException()", "s")
-    s = head(s, "_js_parse_statement_or_decl", parser % "-int32(1)", "s")
+    s = head(s, "_next_token", parser % "-int32(1)", "s")
 
     # Once the time is over every poll throws. The code of a promise takes
     # the exception for itself, and the loop around it would go on otherwise.
@@ -84,6 +84,15 @@ def patch(s):
         s = head(s, name, f"snakeOver(tls, CTX, {cost})")
     # Of long texts, which sort compares without a poll.
     s = head(s, "_js_string_compare", f"if snakeOver(tls, CTX, {EVERY // 4}+int32(*(*uint32)(unsafe.Pointer(p1))&0x7fffffff)/256) {{\n\t\treturn 0\n\t}}")
+
+    # Reading a pattern takes the square of its length, in several places.
+    s = once(r"^\t(re_bytecode_buf = Xlre_compile\(tls, bp\+\d+, (bp\+\d+), int32\(64\), str, (\S+), re_flags, ctx1\))$",
+             "\t" + r"""if \3 > 16<<10 {
+\t\tre_bytecode_buf = 0
+\t\tcopy(unsafe.Slice((*byte)(unsafe.Pointer(\2)), 64), "the pattern is longer than 16 KB\\x00")
+\t} else {
+\t\t\1
+\t}""", s)
 
     # normalize and localeCompare take the square of the length of a run of
     # combining marks. Text has a few in a row; Unicode's own Stream-Safe Text

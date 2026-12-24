@@ -94,6 +94,9 @@ func (h *Host) Set(all []Source) {
 	defer h.mu.Unlock()
 	next := map[string]*known{}
 	for _, s := range all {
+		if next[s.Name] != nil {
+			continue // the settings allow a name once
+		}
 		k := h.have[s.Name]
 		if k == nil || k.Code != s.Code {
 			k = &known{}
@@ -256,6 +259,9 @@ func (h *Host) ask(name string, q question, read func(reply) *Error) error {
 	}
 	id := k.id
 	h.mu.Unlock()
+	if len(q.Head) > headLimit/2 { // room for what the script adds
+		return &Error{Kind: Large, Message: "the message has too many headers for an extension"}
+	}
 
 	r := h.engine.ask(job{ID: id, question: q})
 	err := r.Err

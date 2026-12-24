@@ -162,6 +162,8 @@ func TestErrors(t *testing.T) {
 		{"throw new Error('x'.repeat(5000))", Code, 1, "..."},
 		{"let a=[]; for(;;) a.push('x'.repeat(1000)+a.length)", Memory, 0, "memory"},
 		{"for(;;);", Time, 0, "500 ms"},
+		{"new RegExp('a'.repeat(20000))", Code, 1, "longer than 16 KB"},
+		{"let t = Date.now(); while (Date.now()-t < 400); Object.defineProperty(globalThis, 'connection', {get(){for(;;);}})", Time, 0, "500 ms"},
 		{"\xff", Code, 0, "not text"},
 		{strings.Repeat(" ", CodeLimit+1), Code, 0, "too long"},
 	} {
@@ -276,6 +278,11 @@ let it={[Symbol.iterator]:()=>({next:()=>({value:1}),get return(){for(;;);}})}; 
 let s="a".repeat(1e6), a=[]; for(let i=0;i<20000;i++) a.push(s+i); for(;;) a.sort()
 let s="{"; for(let i=0;i<9e4;i++) s+='"k'+i+'":1,'; s+='"z":1}'; for(;;) JSON.parse(s)
 let s=""; for(let i=0;i<3e4;i++) s+="let a"+i+";"; for(;;) eval(s)
+let p='['; for(let i=0;i<5000;i++) p+=String.fromCharCode(3e4+2*i); p+=']'; for(;;) new RegExp(p,'iu')
+for(;;) try { new RegExp('\\k<a>'.repeat(3000)+'(?<a>x)') } catch {}
+for(;;) eval('(a=>'.repeat(60)+'1+'.repeat(150000)+'1'+')'.repeat(60))
+for(;;) eval('('.repeat(60)+'1+'.repeat(150000)+'1'+')'.repeat(60))
+let s="class A {"; for(let i=0;i<30000;i++) s+="#a"+i+";"; for(;;) eval(s+"}")
 let s="\u0315\u0300".repeat(1.3e5); for(;;) s.normalize("NFC")
 let s="\u0315\u0300".repeat(1.3e5); for(;;) s.localeCompare("x")
 `), "\n")
