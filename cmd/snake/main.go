@@ -1310,8 +1310,12 @@ func configCmd(args []string) error {
 		return err
 	}
 	// Checked here, and sent as it is: a newer Snake there may know more.
-	if err := json.Unmarshal(b, config.Default()); err != nil {
+	given := config.Default()
+	if err := json.Unmarshal(b, given); err != nil {
 		return fmt.Errorf("the settings are not valid JSON: %v", err)
+	}
+	if err := given.OldSiteLines(); err != nil {
+		return err
 	}
 	// The file replaces what is there, whatever it is.
 	rev := ""
