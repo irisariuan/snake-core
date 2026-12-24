@@ -310,6 +310,28 @@ func TestNoECH(t *testing.T) {
 	}
 }
 
+// The site could hide its name, and the settings say to leave that.
+func TestLeftReadable(t *testing.T) {
+	k := echKey(t, 1, publicName)
+	for _, only := range []bool{false, true} {
+		r := newRig(t, newSite(t, nil, k), config.MITM{ECHAsSent: true, ECHOnly: only})
+		r.ech.Put(secretName, configList(k), time.Hour, time.Now())
+		r.want(t, r.trusted(), true)
+		if st := r.s.states(); len(st) != 1 || st[0].ECHAccepted != only {
+			t.Fatalf("only %v: the site saw %+v", only, st)
+		}
+	}
+	// The app would have hidden the name, had its keys not been taken out.
+	r := newRig(t, newSite(t, nil, k), config.MITM{ECHAsSent: true, OpenECH: true})
+	if answer := httpsRecord(t, configList(k)); bytes.Equal(r.StripECH(r.app, 0, secretName, answer), answer) {
+		t.Fatal("not taken out")
+	}
+	r.want(t, r.trusted(), true)
+	if st := r.s.states(); len(st) != 1 || !st[0].ECHAccepted {
+		t.Fatalf("a hidden name was shown: %+v", st)
+	}
+}
+
 func TestStaleECH(t *testing.T) {
 	old, now := echKey(t, 1, publicName), echKey(t, 2, publicName)
 	r := newRig(t, newSite(t, nil, now), config.MITM{ECHOnly: true})
@@ -802,7 +824,7 @@ func TestSiteRules(t *testing.T) {
 		if m.Wants(browser, 0, name) != want {
 			t.Errorf("%q: want %v", name, want)
 		}
-		if _, err := m.Certificate(name); (err == nil) != want {
+		if _, err := m.Certificate(0, name); (err == nil) != want {
 			t.Errorf("%q: certificate %v", name, err)
 		}
 	}
@@ -844,8 +866,13 @@ func TestPolicyLists(t *testing.T) {
 	check("1a 2a 2x.shop 2only")
 	set("*", "!b.test")
 	check("0a 0x.shop 0bank 0only 1a 1bank 1only 2a 2x.shop 2only 3a 3x.shop 3bank 4a 4x.shop 4bank 4only")
-	if _, err := m.Certificate("b.test"); err == nil {
-		t.Error("a certificate for a site of a policy's list")
+	for p, want := range map[int]bool{0: true, 1: true, 4: true} {
+		if _, err := m.Certificate(p, "a.test"); (err == nil) != want {
+			t.Errorf("a certificate for policy %d: %v", p, err)
+		}
+	}
+	if _, err := m.Certificate(2, "bank.test"); err == nil {
+		t.Error("a certificate for a site that is left out")
 	}
 	set("record:a.test")
 	c := m.cfg.Load()
