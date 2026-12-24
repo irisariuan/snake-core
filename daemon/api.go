@@ -199,6 +199,10 @@ func handler(d api) http.Handler {
 			fail(w, http.StatusForbidden, onlyHere)
 			return
 		}
+		if fromController(r) {
+			was := d.Config()
+			cfg.HoldRedirects(was, func(p config.Policy) config.Policy { return policyBefore(was, p) })
+		}
 		switch {
 		case rev == "":
 			err = d.SetConfig(cfg)

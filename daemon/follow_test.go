@@ -1124,8 +1124,30 @@ func TestFollowedPolicyKeepsItsMITM(t *testing.T) {
 	if p := free(0, func(p *follow.Policy) { p.Name, p.Domains = "Bank", []string{"bank.example"} }); len(p.MITM) != 1 || !p.MITMHeld {
 		t.Errorf("another: %+v", p)
 	}
+	if p := free(0, func(p *follow.Policy) {
+		p.Name, p.Domains = "Bank", append(slices.Clone(p.Domains), "redirect:bank.example;to:evil.example")
+	}); !p.MITMHeld {
+		t.Errorf("leads a site elsewhere: %+v", p)
+	}
 	if p := free(3, func(p *follow.Policy) { p.Name, p.Domains = "Bank", nil }); !p.MITMHeld {
 		t.Errorf("without rules: %+v", p)
+	}
+	// The router's lists count, also in a policy of the person's own.
+	{
+		c, m := *c, cloneFollowed(m)
+		name := c.RuleLists[slices.IndexFunc(c.RuleLists, func(l config.RuleList) bool { return l.From != nil })].Name
+		c.Policies = append(slices.Clone(c.Policies), config.Policy{ID: 90, Name: "My Bank", Enabled: true, Action: config.ActionDirect, Lists: []string{name}, MITM: []string{"bank.example"}})
+		out, _ := fitted(t, &c, m)
+		if p := policyNamed(t, out, "My Bank"); p.MITMHeld {
+			t.Errorf("held for nothing: %+v", p)
+		}
+		m[testRouter].Policies = routerPolicies()
+		l := &m[testRouter].Policies.Lists[0]
+		l.Domains = append(slices.Clone(l.Domains), "redirect:bank.example;to:evil.example")
+		out, _ = fitted(t, &c, m)
+		if p := policyNamed(t, out, "My Bank"); !p.MITMHeld {
+			t.Errorf("led by a router's list: %+v %+v", p, out.RuleLists)
+		}
 	}
 	if err := makeOwn(c, m, policyNamed(t, c, "Anime").ID, false); err != nil {
 		t.Fatal(err)
