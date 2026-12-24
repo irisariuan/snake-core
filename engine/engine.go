@@ -1210,7 +1210,7 @@ func (e *Engine) tcp(app config.App, chain []string, shared bool, dst netip.Addr
 	in, out = &watched{Conn: in, onRead: w.asked}, watch(out)
 	if e.intercepts(app, opener, dst) {
 		var done bool
-		if in, out, done = e.intercept(app, opener, known, dst, in, out, seq, func(ctx context.Context) (net.Conn, error) {
+		if in, out, done = e.intercept(f, r, known, dst, in, out, seq, func(ctx context.Context) (net.Conn, error) {
 			c, via, straight, err := e.dial(ctx, r, "tcp", to)
 			e.change(seq, func(r *Record) { r.Via, r.Straight = via, straight })
 			if err != nil {
@@ -1719,7 +1719,7 @@ func (e *Engine) answer(ctx context.Context, app config.App, server netip.AddrPo
 // answerIn is answer, which begins anew up to tries times when what it goes
 // by changes before the lookup goes out directly. led: q asks for where a
 // redirect: rule leads that flow, and goes the way of the rule's policy.
-func (e *Engine) answerIn(ctx context.Context, start time.Time, app config.App, server netip.AddrPort, network string, q []byte, led *decide.Flow, tries int) ([]byte, Record) {
+func (e *Engine) answerIn(ctx context.Context, start time.Time, app config.App, server netip.AddrPort, network string, q []byte, led *ledFlow, tries int) ([]byte, Record) {
 	// For each lookup, as the conversation may be older than the client.
 	if app.Device != "" && e.isClient(server.Addr()) {
 		return nil, Record{}
@@ -1752,7 +1752,7 @@ func (e *Engine) answerIn(ctx context.Context, start time.Time, app config.App, 
 	var alias []string // the known CNAME chain that chose r, if one did
 	switch {
 	case led != nil:
-		if r, ok = e.planLed(ctx, *led, name); !ok {
+		if r, ok = e.planLed(ctx, led.Flow, led.to); !ok {
 			return nil, Record{}
 		}
 	case ok:

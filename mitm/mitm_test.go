@@ -191,6 +191,7 @@ type rig struct {
 	s   *site
 	ln  net.Listener
 	app config.App
+	to  string // where a redirect: rule of policy 1 leads
 	// sendsECH: the app's hellos count as having the ECH extension.
 	sendsECH bool
 }
@@ -230,9 +231,13 @@ func (r *rig) carry(c net.Conn) {
 	if err != nil || !whole {
 		return
 	}
-	if r.Wants(r.app, 0, h.ServerName) {
+	policy := 0
+	if r.to != "" {
+		policy = 1
+	}
+	if r.Wants(r.app, policy, h.ServerName) {
 		var done bool
-		if up, done, err = r.Intercept(Request{App: r.app, Ended: r.Ended(), Name: h.ServerName, ALPN: h.ALPN, ECH: r.sendsECH, Client: in, Up: up, Redial: dial}); done || err != nil {
+		if up, done, err = r.Intercept(Request{App: r.app, Policy: policy, Ended: r.Ended(), To: r.to, Name: h.ServerName, ALPN: h.ALPN, ECH: r.sendsECH, Client: in, Up: up, Redial: dial}); done || err != nil {
 			return
 		}
 	}
