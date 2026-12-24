@@ -363,6 +363,23 @@ func TestSharedAddressDoHName(t *testing.T) {
 	if got, _ := r.hello(t, web, "cloudflare-dns.com"); got != "" {
 		t.Errorf("the DNS server: %q", got)
 	}
+	// The same beside a site whose tunnel has no kill switch, in any order.
+	for _, looked := range [][]string{{"cloudflare-dns.com", "weak.example"}, {"weak.example", "cloudflare-dns.com"}} {
+		r = newRig(t, []config.Policy{
+			{ID: 1, Name: "Weak", Enabled: true, Tunnels: []string{"nyc"}, Domains: []string{"weak.example"}},
+			{ID: 2, Name: "All", Enabled: true, Tunnels: []string{"tokyo"}, AllTraffic: true, KillSwitch: config.Ptr(true), Leak: config.Leak{BlockDoH: config.Ptr(true)}},
+		})
+		look(looked...)
+		if got, err := r.hello(t, web, "weak.example"); got != "nyc:"+web {
+			t.Errorf("%v: the site: %q %v", looked, got, err)
+		}
+		r.w.mu.Lock()
+		r.w.down["nyc"] = true
+		r.w.mu.Unlock()
+		if got, _ := r.hello(t, web, "cloudflare-dns.com"); got != "" {
+			t.Errorf("%v: the DNS server: %q", looked, got)
+		}
+	}
 }
 
 func BenchmarkSharedAddress(b *testing.B) {

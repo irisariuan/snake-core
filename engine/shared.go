@@ -30,7 +30,10 @@ func (e *Engine) namesFor(app config.App, n *names, network string, dst netip.Ad
 	plan := func(chain []string) route {
 		return e.planOr(decide.Flow{App: app, Names: chain, Dst: addr, Network: network, Port: dst.Port()}, false)
 	}
-	first := guardOf(plan(last))
+	r := plan(last)
+	first := guardOf(r)
+	// The name alone refuses it, so whether it is that site has to be read.
+	shared = r.v.Rule == "leak:doh"
 	if first == refused || first == guarded {
 		return last, false
 	}
@@ -38,7 +41,7 @@ func (e *Engine) namesFor(app config.App, n *names, network string, dst netip.Ad
 	for _, o := range en.others {
 		r := plan(o.names)
 		g := guardOf(r)
-		shared = shared || g > first
+		shared = shared || g > first || r.v.Rule == "leak:doh"
 		if r.v.Redirect != "" && r.v.Redirect != o.ledTo {
 			continue // the rule leads its connections elsewhere, not those of the others
 		}
