@@ -67,8 +67,9 @@ func Curl(d inspect.Draft, cmd bool) string {
 // a code, and so is "!", which some of them take for an earlier command. A
 // plain sh does not know codes: it gets another text, but runs nothing of it.
 func posix(s string) string {
-	// Together they end the text in fish, where \' is a quote within '…'.
-	plain := !(strings.Contains(s, `\`) && strings.Contains(s, "'"))
+	// In fish \' is a quote within '…', which would then end elsewhere. It
+	// refuses $'…', and runs nothing.
+	plain := !strings.Contains(s, `\`)
 	for _, r := range s {
 		if special(r) {
 			plain = false

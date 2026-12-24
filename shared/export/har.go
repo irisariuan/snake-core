@@ -189,8 +189,6 @@ func headers(lines []string, clean bool) (out []harPair, contentType string) {
 		name, value, _ := strings.Cut(l, ":")
 		value = strings.TrimSpace(value)
 		switch {
-		case name == "content-type":
-			contentType = value
 		case !clean:
 		case login(name) || token.MatchString(value):
 			value = Removed
@@ -198,6 +196,9 @@ func headers(lines []string, clean bool) (out []harPair, contentType string) {
 			value = scrub(value, 0, inAddress)
 		default:
 			value = scrub(addresses.ReplaceAllStringFunc(value, func(a string) string { return scrub(a, 0, inAddress) }), 0, inText)
+		}
+		if name == "content-type" {
+			contentType = value
 		}
 		out = append(out, harPair{name, value})
 	}
@@ -235,9 +236,9 @@ var (
 	// name=value, wherever it stands: in a query, a path or what follows "#",
 	// and in a header, where other things may follow it.
 	inAddress = regexp.MustCompile(`([^\s=&;#?/"'<>,]+)=([^\s&#"<>]*)`)
-	inText    = regexp.MustCompile(`([^\s=&;#?/"'<>,]+)=([^\s&;#"'<>,]*)`)
+	inText    = regexp.MustCompile(`([^\s=&;#?/"'<>,]+)=("(?:[^"\\]|\\.)*"|[^\s&;#"'<>,]*)`)
 	addresses = regexp.MustCompile(`https?://[^\s<>"]+|<[^<>]*>`)
-	inJSON    = regexp.MustCompile(`"([^"\\]+)"\s*:\s*("(?:[^"\\]|\\.)*"|[^\s",{}\[\]]+)`)
+	inJSON    = regexp.MustCompile(`"([^"\\]+)"\s*:\s*("(?:[^"\\]|\\.)*"|[\[{].*|[^\s",{}\[\]]+)`)
 	userinfo  = regexp.MustCompile(`//[^/?#@\s]+@`)
 )
 

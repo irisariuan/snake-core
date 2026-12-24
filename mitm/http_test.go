@@ -30,6 +30,7 @@ func relayFixture(t *testing.T, proto string, rules []config.ContentRule, hub *i
 	t.Helper()
 	srv := httptest.NewUnstartedServer(site)
 	srv.EnableHTTP2 = true
+	srv.Config.ReadHeaderTimeout = 300 * time.Millisecond // a connection that nobody uses ends
 	srv.Config.ConnContext = func(ctx context.Context, c net.Conn) context.Context { return context.WithValue(ctx, connKey{}, c) }
 	srv.StartTLS()
 	t.Cleanup(srv.Close)

@@ -120,6 +120,7 @@ func TestHeldInRelay(t *testing.T) {
 			// The same when the first one is stopped.
 			c.CloseIdleConnections()
 			id, done = start("/one")
+			time.Sleep(400 * time.Millisecond)
 			hub.LetGo(id, inspect.Answer{Stop: true})
 			<-done
 			hub.Hold(nil)

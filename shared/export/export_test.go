@@ -42,6 +42,9 @@ func TestCurl(t *testing.T) {
 	if s := posix(`\'; touch x; #'`); !strings.HasPrefix(s, "$'") {
 		t.Fatal(s)
 	}
+	if s := Curl(inspect.Draft{Method: "GET", URL: "https://site.test/", Headers: []string{`a: x\`, "b: ; touch x; #"}}, false); strings.Contains(s, `x\' `) || !strings.Contains(s, `$'a: x\\'`) {
+		t.Fatal(s)
+	}
 	if s := Curl(inspect.Draft{Method: "GET", URL: "https://site.test/"}, false); s != "curl --globoff --url 'https://site.test/'" {
 		t.Fatal(s)
 	}
@@ -95,9 +98,9 @@ func TestHAR(t *testing.T) {
 	}
 	for _, p := range []string{"/a;jsessionid=SECRET", "/a?next=https%3A%2F%2Fy%2F%3Ftoken%3DSECRET%26z%3D1", "/a?next=https://y/?token=SECRET", "/a?oobCode=SECRET", "/a?SAMLResponse=SECRET",
 		"/a?x=eyJSECRET.eyJSECRET.SECRET", "/a?u=https%3A%2F%2Fme%3ASECRET%40y%2F", "/a?%74oken=SECRET", "/a?a=b%253Fsid%253DSECRET", "/a?token=x,SECRET", "/a?token=x;SECRET'SECRET", "/a?u=https%3A%2F%2Fy%2F%3Ftoken%3Dx%2CSECRET",
-		"/a?data=%7B%22token%22%3A%22SECRET%22%7D", "/a;b=1;jsessionid=SECRET"} {
+		"/a?data=%7B%22token%22%3A%22SECRET%22%7D", "/a;b=1;jsessionid=SECRET", "/a?d=%7B%22token%22%3A%5B%22SECRET%22%5D%7D"} {
 		e := inspect.Event{Host: "s.test", Path: p, ReqHeaders: []string{"x-back: https://s.test" + p}, RespHeaders: []string{"location: /x#/cb?code=SECRET", "refresh: 0; url=" + p, "link: <" + p + ">; rel=next",
-			"cf-access-jwt-assertion: SECRET", "ocp-apim-subscription-key: SECRET", "x-cookie: SECRET", "x-odd: Bearer SECRET"}}
+			"cf-access-jwt-assertion: SECRET", "ocp-apim-subscription-key: SECRET", "x-cookie: SECRET", "x-odd: Bearer SECRET", `x-a: token="SECRET SECRET"`, "content-type: text/html; token=SECRET"}}
 		if s, _ := write(false, e); strings.Contains(s, "SECRET") {
 			t.Errorf("%s: %s", p, s)
 		}
