@@ -19,7 +19,7 @@ func TestMITMDomains(t *testing.T) {
 		"example.com": true, "www.example.com": true, "notexample.com": false, "com": false, "shop.test": true,
 		"bank.example.com": false, "a.bank.example.com": false, "mybank.example.com": true, "other.test": false,
 	} {
-		if c.MITM.Covers(name) != want {
+		if c.MITM.Sites().Covers(name) != want {
 			t.Errorf("%s: want %v", name, want)
 		}
 	}
@@ -28,5 +28,30 @@ func TestMITMDomains(t *testing.T) {
 		if c.Validate() == nil {
 			t.Errorf("%q was taken as %q", bad, c.MITM.Domains)
 		}
+	}
+}
+
+func TestMITMSiteRules(t *testing.T) {
+	c := Default()
+	// An app saves the whole list as rules; what older versions know goes back.
+	c.MITM.SiteRules = []string{"Example.com", "!bank.example.com"}
+	if err := c.Validate(); err != nil || !slices.Equal(c.MITM.Domains, []string{"example.com", "!bank.example.com"}) || c.MITM.SiteRules != nil {
+		t.Fatalf("%+v %v", c.MITM, err)
+	}
+	// Never a part of the list there: what is left out could be missing.
+	c.MITM.SiteRules = []string{"!~bank", "=one.test"}
+	for range 2 {
+		if err := c.Validate(); err != nil || c.MITM.Domains != nil || !slices.Equal(c.MITM.SiteRules, []string{"example.com", "!bank.example.com", "!~bank", "=one.test"}) {
+			t.Fatalf("%+v %v", c.MITM, err)
+		}
+	}
+	for name, want := range map[string]bool{"www.example.com": true, "mybank.example.com": false, "one.test": true, "a.one.test": false} {
+		if c.MITM.Sites().Covers(name) != want {
+			t.Errorf("%s: want %v", name, want)
+		}
+	}
+	c.MITM.SiteRules = []string{"drop:a.test"}
+	if c.Validate() == nil {
+		t.Error("drop: was taken")
 	}
 }

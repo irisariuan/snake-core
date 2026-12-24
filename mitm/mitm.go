@@ -38,6 +38,7 @@ import (
 	"github.com/irisariuan/snake-core/config"
 	"github.com/irisariuan/snake-core/inspect"
 	"github.com/irisariuan/snake-core/shared/mitm"
+	"github.com/irisariuan/snake-core/shared/sitelist"
 )
 
 const (
@@ -71,7 +72,7 @@ type Proxy struct {
 	// Hub keeps what is relayed for the live viewer.
 	Hub inspect.Hub
 
-	cfg   atomic.Pointer[config.MITM]
+	cfg   atomic.Pointer[settings]
 	rules atomic.Pointer[inspect.Set]
 	ca    atomic.Pointer[CA]
 
@@ -94,6 +95,12 @@ type Proxy struct {
 	intercepted, hidden, noECH, siteErr, busy, passed, refused, quicDropped atomic.Uint64
 
 	now func() time.Time
+}
+
+// settings are those in use, with the list of the sites compiled.
+type settings struct {
+	config.MITM
+	sites *sitelist.List
 }
 
 // key is one app's connections to one site.
@@ -159,7 +166,6 @@ func (m *Proxy) clock() time.Time {
 func (m *Proxy) Configure(c config.MITM) error {
 	m.setMu.Lock()
 	defer m.setMu.Unlock()
-	c.Domains = slices.Clone(c.Domains)
 	var err error
 	if m.ca.Load() == nil {
 		var ca *CA
@@ -176,7 +182,7 @@ func (m *Proxy) Configure(c config.MITM) error {
 		m.mu.Unlock()
 	}
 	m.rules.Store(inspect.Compile(c.Rules))
-	m.cfg.Store(&c)
+	m.cfg.Store(&settings{c, c.Sites()})
 	m.mu.Lock()
 	open := slices.Collect(maps.Keys(m.open))
 	m.mu.Unlock()
@@ -234,7 +240,7 @@ func keyOf(app config.App, name string) key {
 // On reports whether any connection may be intercepted now.
 func (m *Proxy) On() bool {
 	c, ca := m.cfg.Load(), m.ca.Load()
-	return c != nil && c.On && len(c.Domains) > 0 && ca != nil && ca.Usable() == nil
+	return c != nil && c.On && c.sites.Any() && ca != nil && ca.Usable() == nil
 }
 
 var (
@@ -251,7 +257,7 @@ func (m *Proxy) Certificate(name string) (*tls.Certificate, error) {
 	switch {
 	case c == nil || !c.On || ca == nil:
 		return nil, errOff
-	case !c.Covers(name):
+	case !c.sites.Covers(name):
 		return nil, errNot
 	}
 	if err := ca.Usable(); err != nil {
@@ -267,7 +273,7 @@ func (m *Proxy) Wants(app config.App, name string) bool {
 		return false
 	}
 	c := m.cfg.Load()
-	if !c.Covers(name) {
+	if !c.sites.Covers(name) {
 		return false
 	}
 	p, ok := m.passes(keyOf(app, name))
@@ -601,7 +607,7 @@ func (m *Proxy) begun(o *open, http bool, stop func()) {
 // is relayed as bytes.
 func (m *Proxy) recheck(o *open) {
 	c := m.cfg.Load()
-	wanted := c != nil && c.On && c.Covers(o.name)
+	wanted := c != nil && c.On && c.sites.Covers(o.name)
 	ruled := wanted && m.rules.Load().For(o.app, o.name) != nil
 	m.mu.Lock()
 	stop := o.stop

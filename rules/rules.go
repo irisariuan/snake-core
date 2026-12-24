@@ -67,6 +67,8 @@ const (
 	ModeAny   = ""
 	ModeApps  = "apps"  // only app: and !app: lines (the Apps box)
 	ModeSites = "sites" // sites, networks, addresses (the Sites box)
+	// ModeIntercept: the sites of HTTPS interception (shared/sitelist).
+	ModeIntercept = "intercept"
 )
 
 // Part is a coloured stretch of a line.
@@ -177,6 +179,9 @@ func (o Options) known(text string) (map[string]bool, []string) {
 
 // Check reads the text.
 func Check(text string, o Options) Result {
+	if o.Mode == ModeIntercept {
+		return checkIntercepted(text, o)
+	}
 	raw := strings.Split(text, "\n")
 	res := Result{Lines: make([]Line, len(raw))}
 	var sites []string // site lines, for match.Compile (if: rules span lines)
