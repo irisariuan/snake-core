@@ -279,3 +279,34 @@ func TestDecide(t *testing.T) {
 		t.Error("the permanent session is gone")
 	}
 }
+
+// A connection counts for a shared session as long as its device was meant:
+// the group can change while it is open.
+func TestSweepNotesUse(t *testing.T) {
+	now, in := time.Now(), true
+	s := NewSessions()
+	s.ByAddress = true
+	s.Now = func() time.Time { return now }
+	s.Member = func(share, device string) bool { return in && device == "bob" }
+	addr := netip.MustParseAddr("192.0.2.1")
+	s.Decide(1, "tv", []netip.Addr{addr}, Decision{Rule: "a", Opts: match.Opts{TTL: time.Minute, Share: []string{"kids"}}})
+	scan := func(after time.Duration) bool {
+		now = now.Add(after)
+		s.SetOpen([]Open{{Device: "bob", Addr: addr}})
+		s.Sweep()
+		_, ok := s.At(1, "tv", addr)
+		return ok
+	}
+	for range 10 {
+		if !scan(50 * time.Second) {
+			t.Fatal("gone while in use")
+		}
+	}
+	in = false
+	if !scan(50 * time.Second) {
+		t.Error("gone 50 s after its last use")
+	}
+	if scan(20 * time.Second) {
+		t.Error("still there 70 s after its last use")
+	}
+}
