@@ -1,11 +1,9 @@
-package decide
+package ruleset
 
 import (
 	"net/netip"
 	"slices"
 	"sort"
-
-	"github.com/irisariuan/snake-core/config"
 )
 
 // Prefixes is a set of address ranges that is fast to search: a large
@@ -23,7 +21,7 @@ type Prefixes struct {
 func NewPrefixes(all []netip.Prefix) *Prefixes {
 	list := make([]netip.Prefix, 0, len(all))
 	for _, p := range all {
-		if !p.IsValid() || p.Addr().Is4In6() || config.LocalNetwork(p.Addr()) {
+		if !p.IsValid() || p.Addr().Is4In6() || LocalNetwork(p.Addr()) {
 			continue
 		}
 		least := 16

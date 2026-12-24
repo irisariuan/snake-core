@@ -442,6 +442,12 @@ func TestEncryptedDNSOwnChoiceOrder(t *testing.T) {
 
 const refuse = config.ActionBlock
 
+// held is how many sessions this device has.
+func held(s *Sessions) int {
+	_, n := s.Size("")
+	return n
+}
+
 // What if: and drop[...]: rules remember when the device refuses DoT.
 func TestEncryptedDNSRemembers(t *testing.T) {
 	allow := config.Leak{BlockDoT: config.Ptr(false), OwnDoT: true}
@@ -452,12 +458,12 @@ func TestEncryptedDNSRemembers(t *testing.T) {
 		return e, s, Flow{Names: []string{"x.example"}, Dst: netip.MustParseAddr("192.0.2.1"), Network: "tcp", Port: 853, Sessions: s, Opening: true}
 	}
 	e, s, f := mk(config.Leak{}, "route:x.example")
-	if v := e.Decide(f); v.Rule != "dns:dot" || len(s.m) != 0 {
-		t.Errorf("refused: %+v, remembered %v", v, s.m)
+	if v := e.Decide(f); v.Rule != "dns:dot" || held(s) != 0 {
+		t.Errorf("refused: %+v, remembered %v", v, held(s))
 	}
 	e, s, f = mk(allow, "route:x.example")
-	if v := e.Decide(f); v.Action != tun || len(s.m) == 0 {
-		t.Errorf("allowed: %+v, remembered %v", v, s.m)
+	if v := e.Decide(f); v.Action != tun || held(s) == 0 {
+		t.Errorf("allowed: %+v, remembered %v", v, held(s))
 	}
 	// The policy lets DoT through but drops the site: that is remembered
 	// for the address, as without a device-wide setting.
@@ -469,8 +475,8 @@ func TestEncryptedDNSRemembers(t *testing.T) {
 	}
 	for _, apps := range [][]string{{"name:Browser"}, nil} {
 		e, s, f = c(apps...)
-		if v := e.Decide(f); v.Action != refuse || len(s.m) == 0 {
-			t.Errorf("dropped, apps %v: %+v, remembered %v", apps, v, s.m)
+		if v := e.Decide(f); v.Action != refuse || held(s) == 0 {
+			t.Errorf("dropped, apps %v: %+v, remembered %v", apps, v, held(s))
 		}
 	}
 	// The condition ends between the two looks Decide takes: refused, not

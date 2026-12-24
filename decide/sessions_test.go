@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/irisariuan/snake-core/config"
+	"github.com/irisariuan/snake-core/shared/ruleset"
 )
 
 // sim is a device with one policy, a clock and an address for each name.
@@ -21,7 +22,7 @@ type sim struct {
 
 func newSim(t *testing.T, domains ...string) *sim {
 	m := &sim{t: t, s: NewSessions(), now: time.Unix(1e9, 0), addrs: map[string]netip.Addr{}}
-	m.s.now = func() time.Time { return m.now }
+	m.s.Now = func() time.Time { return m.now }
 	m.rules(domains...)
 	return m
 }
@@ -97,8 +98,8 @@ func TestConditionFollowsOpenConnections(t *testing.T) {
 	c.Close()
 	c.Close() // twice does no harm
 	m.try("closed", "", "one.example", tun)
-	if len(m.s.names)+len(m.s.opens) != 0 {
-		t.Error("connections left", m.s.names, m.s.opens)
+	if open, _ := m.s.Size(""); open != 0 {
+		t.Error("connections left:", open)
 	}
 }
 
@@ -183,7 +184,7 @@ func TestPermanent(t *testing.T) {
 		t.Fatal(kept)
 	}
 	m.s = NewSessions()
-	m.s.now = func() time.Time { return m.now }
+	m.s.Now = func() time.Time { return m.now }
 	m.s.Load(kept)
 	m.s.OnChange = func() { changes++ }
 	m.try("x restarted", "", "x.example", block)
@@ -207,7 +208,7 @@ func TestShareGlobal(t *testing.T) {
 	m.try("phone", "phone", "cdn.example", tun)
 	m.try("tv", "tv", "cdn.example", tun)
 	m.try("this computer", "", "cdn.example", tun)
-	m.now = m.now.Add(sessionTTL + time.Second)
+	m.now = m.now.Add(ruleset.SessionTTL + time.Second)
 	m.try("ended", "tv", "cdn.example", direct)
 }
 
@@ -217,8 +218,8 @@ func TestAskingRemembersNothing(t *testing.T) {
 	if v := m.e.Decide(m.flow("", "x.example")); v.Action != tun {
 		t.Error(v)
 	}
-	if len(m.s.m) != 0 {
-		t.Error("sessions:", m.s.m)
+	if _, n := m.s.Size(""); n != 0 {
+		t.Error("sessions:", n)
 	}
 }
 
@@ -226,17 +227,13 @@ func TestSessionsBounded(t *testing.T) {
 	m := newSim(t, "route:x.example", "drop[ttl=-1]:keep.example")
 	m.lookup("", "keep.example")
 	a := netip.MustParseAddr("10.0.0.0")
-	for range maxSessions * 2 {
+	for range ruleset.MaxSessions * 2 {
 		a = a.Next()
 		m.now = m.now.Add(time.Millisecond)
 		m.e.Looked(m.s, "", "", []string{"x.example"}, []netip.Addr{a}, false)
 	}
-	n := 0
-	for _, x := range m.s.m {
-		n += len(x)
-	}
-	if n != m.s.count[""] || n > maxSessions {
-		t.Error(n, m.s.count)
+	if _, n := m.s.Size(""); n > ruleset.MaxSessions || n < ruleset.MaxSessions/2 {
+		t.Error("sessions:", n)
 	}
 	m.try("permanent ones stay", "", "keep.example", block)
 	if v := m.e.Decide(Flow{Dst: a, Network: "tcp", Port: 443, Sessions: m.s}); v.Action != tun {
@@ -266,7 +263,7 @@ func TestDevicesApart(t *testing.T) {
 	m := newSim(t, "route[ttl=-1]:keep.example", "drop[ttl=-1;share=global]:z.example")
 	m.lookup("", "keep.example")
 	a := netip.MustParseAddr("10.0.0.0")
-	for range maxSessions + 10 {
+	for range ruleset.MaxSessions + 10 {
 		a = a.Next()
 		m.e.Looked(m.s, "phone", "", []string{"z.example"}, []netip.Addr{a}, false)
 	}
@@ -278,7 +275,7 @@ func TestDevicesApart(t *testing.T) {
 	if v := m.e.Decide(bare); v.Action != tun {
 		t.Errorf("pushed out: %+v", v)
 	}
-	if n := m.s.count["phone"]; n > maxSessions {
+	if _, n := m.s.Size("phone"); n > ruleset.MaxSessions {
 		t.Error(n)
 	}
 }
@@ -328,12 +325,14 @@ func TestUncoveredDevice(t *testing.T) {
 	m.e = New(c, nil)
 	m.lookup("phone", "x.example")
 	m.lookup("", "x.example")
-	if len(m.s.m) != 0 {
-		t.Error(m.s.m)
+	for _, d := range []string{"phone", ""} {
+		if _, n := m.s.Size(d); n != 0 {
+			t.Errorf("%q has %d sessions", d, n)
+		}
 	}
 	m.lookup("tv", "x.example")
-	if len(m.s.m) != 2 {
-		t.Error(m.s.m)
+	if _, n := m.s.Size("tv"); n != 2 { // its own and the shared one
+		t.Errorf("%d sessions", n)
 	}
 }
 
@@ -383,7 +382,7 @@ func TestPrune(t *testing.T) {
 			if err := c.Validate(); err != nil {
 				t.Fatal(err)
 			}
-			s.Prune(c)
+			Prune(s, c)
 			var got []string
 			for _, v := range s.Permanent() {
 				got = append(got, v.Rule)
