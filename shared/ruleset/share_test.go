@@ -154,3 +154,22 @@ func TestTrimKeepsUsed(t *testing.T) {
 		t.Error("the session in use is gone")
 	}
 }
+
+func TestEnd(t *testing.T) {
+	s := NewSessions()
+	changed := 0
+	s.OnChange = func() { changed++ }
+	d := Compile("", []string{"route[ttl=-1]:a.example", "drop[ttl=5m;onlookup=1]:b.example"}, nil, nil, nil)
+	addr := netip.MustParseAddr("192.0.2.1")
+	d.Looked(s, 1, "tv", []string{"a.example"}, []netip.Addr{addr})
+	d.Looked(s, 1, "tv", []string{"b.example"}, []netip.Addr{addr})
+	s.Changed()
+	l := s.List()
+	if len(l) != 2 || !l[0].Permanent || l[0].TTL > 0 || !l[1].OnLookup || l[1].TTL != 5*time.Minute {
+		t.Fatalf("%+v", l)
+	}
+	s.End(func(x SavedSession) bool { return x.Name == "a.example" })
+	if l = s.List(); len(l) != 1 || l[0].Name != "b.example" || changed != 2 || !slices.Equal(s.Sweep(), []int{1}) {
+		t.Errorf("%+v, %d changes", l, changed)
+	}
+}

@@ -480,6 +480,9 @@ func (s *Sessions) Load(list []SavedSession) {
 type Session struct {
 	SavedSession
 	Permanent bool
+	// OnLookup: only a lookup makes it last longer, not a connection.
+	OnLookup bool
+	TTL      time.Duration
 	// Ends is when it ends if it is not used again (zero: Permanent, or a
 	// connection uses it).
 	Ends time.Time
@@ -497,7 +500,7 @@ func (s *Sessions) List() []Session {
 			if !s.alive(k, x, now) {
 				continue
 			}
-			v := Session{SavedSession: x.saved(k, id), Permanent: x.permanent}
+			v := Session{SavedSession: x.saved(k, id), Permanent: x.permanent, OnLookup: x.onLookup, TTL: x.ttl}
 			if !x.permanent && (x.drop || x.onLookup || !s.inUse(k, x)) {
 				v.Ends = x.used.Add(x.ttl)
 			}
@@ -516,6 +519,21 @@ func btoi(b bool) int {
 		return 1
 	}
 	return 0
+}
+
+// End ends the sessions that which picks, also permanent ones. It is called with
+// Sessions locked.
+func (s *Sessions) End(which func(SavedSession) bool) {
+	s.mu.Lock()
+	for k, m := range s.m {
+		for id, x := range m {
+			if which(x.saved(k, id)) {
+				s.del(k, id)
+			}
+		}
+	}
+	s.mu.Unlock()
+	s.Changed()
 }
 
 // Sweep takes out the sessions that ended and returns the policies that lost
