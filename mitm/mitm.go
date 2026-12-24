@@ -588,7 +588,7 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 	o := &open{app: r.App, policy: r.Policy, name: r.Name}
 	m.track(o, true)
 	defer m.track(o, false)
-	if proto == "" && slices.Contains(r.ALPN, "http/1.1") {
+	if proto == "" && (slices.Contains(r.ALPN, "http/1.1") || fakes && len(r.ALPN) == 0) {
 		proto = "http/1.1" // the site does not say
 	}
 	if (proto == "h2" || proto == "http/1.1") && (site == nil || set != nil || m.Hub.Watching()) {
