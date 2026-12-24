@@ -20,11 +20,15 @@ import (
 // Flow is a connection, or a name lookup, as the rules look at it.
 type Flow struct {
 	// Device is who opens it, for the rules that remember: "" this device,
-	// else a device it serves.
+	// else a device it serves. It is the same text for all addresses of a
+	// device (its MAC address, say), as sessions are kept by it, and has no
+	// line end.
 	Device string
-	// Names are the names the destination address was looked up under:
-	// the queried name first, then its CNAME chain. Empty when the
-	// address was not learned from DNS.
+	// Names are the names the destination address was looked up under by
+	// this device, or the one it names itself: the queried name first, then
+	// its CNAME chain. Empty when the address was not learned from DNS.
+	// Another device's lookup does not count: session: rules route only the
+	// device that asked.
 	Names []string
 	// Reverse are the reverse DNS names of Dst (package rdns), when there
 	// are no Names. Only actions with matchreversedns=1 go by them.
@@ -265,8 +269,8 @@ func Match(policy int, ds []*Rules, f Flow) Answer {
 		if say[i].what == Route {
 			return Answer{What: Route, Rule: d.prefix + say[i].rule}
 		}
-		// On one device a session: rule is a plain rule: the device
-		// that looked the name up is this one.
+		// A session: rule is a plain rule here: f.Names are what this
+		// device looked up.
 		if res[i].Matched {
 			return Answer{What: Route, Rule: d.prefix + res[i].Rule}
 		}
@@ -336,11 +340,11 @@ func (d *Rules) BlocksDNS() bool { return d.drop.BlocksDNS() || d.steps.blockDNS
 func (d *Rules) ReverseDNS() bool { return d.steps.reverse }
 
 // Shares: a rule names a device or a group in share=, which Sessions do not
-// know.
+// know: such a session is only for the device that caused it.
 func (d *Rules) Shares() bool { return d.shares }
 
 // ASNs are the network numbers in the rules, Missing those whose ranges were
-// not known: their rules do nothing.
+// not known: their rules do nothing. The lists are not to be changed.
 func (d *Rules) ASNs() []int    { return d.asns }
 func (d *Rules) Missing() []int { return d.noList }
 
@@ -348,8 +352,12 @@ func (d *Rules) Missing() []int { return d.noList }
 func (d *Rules) Remembers() bool { return len(d.steps.list) > 0 }
 
 // RefusesLookup is the rule with blockdns=1 that refuses the lookup of
-// f.Names[0] with the connections open now, if one does.
+// f.Names[0] with the connections open now, if one does. It looks at those
+// rules only: ask Match first, for exclusions and the policies before.
 func (d *Rules) RefusesLookup(f Flow) (rule string, ok bool) {
+	if len(f.Names) == 0 {
+		return "", false
+	}
 	rule, ok = d.drop.BlocksLookup(f.Names[0], nil)
 	if !ok {
 		rule, ok = d.steps.refusesLookup(f)

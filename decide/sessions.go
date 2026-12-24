@@ -8,8 +8,8 @@ import (
 	"github.com/irisariuan/snake-core/shared/ruleset"
 )
 
-// What the rules of one policy do is in package ruleset, which the router
-// uses too.
+// What the rules of one policy do is in package ruleset, which is
+// meant for the router too.
 type (
 	// Sessions is what if:, route: and drop[...]: rules remember.
 	Sessions = ruleset.Sessions

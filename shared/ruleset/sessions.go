@@ -19,10 +19,15 @@ import (
 // the device has a live connection to a site of that name, and an action
 // routes or blocks an address for the device until its session ends.
 //
-// A router decides when a name is looked up, all it can see. Here each
-// new connection is seen with its names, so it decides too, by what is
-// open at that moment. What only a lookup can mean stays with lookups:
+// The router's own engine decides when a name is looked up, all it can see.
+// Here each new connection is seen with its names, so it decides too, by what
+// is open at that moment. What only a lookup can mean stays with lookups:
 // onlookup=1 counts from one and set=toggle flips at one.
+//
+// Not here yet, and needed before a router that serves many devices can use
+// Sessions: share= for a group or a device, a default ttl from its settings,
+// and removing the ended sessions of devices that do not come back (now they
+// go when their device or address is seen again).
 
 // SessionTTL is how long a session lasts after its last connection
 // unless its rule says so (ttl=): the router's session_ttl default.
@@ -59,7 +64,7 @@ type Sessions struct {
 }
 
 type devAddr struct {
-	device string // "": this device; else a device of its server
+	device string // Flow.Device
 	addr   netip.Addr
 }
 
@@ -174,7 +179,7 @@ func (s *Sessions) alive(k devAddr, x session, now time.Time) bool {
 }
 
 // Size is how many connections are open, and how many sessions the device
-// caused.
+// caused. It goes through all open connections: not for each new one.
 func (s *Sessions) Size(device string) (open, sessions int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -358,7 +363,8 @@ func (s *Sessions) Prune(texts func(policy int) map[string]bool) {
 	s.Changed()
 }
 
-// Texts are the texts of the if:, route: and drop[...]: rules.
+// Texts are the texts of the if:, route: and drop[...]: rules. The map is not
+// to be changed.
 func (d *Rules) Texts() map[string]bool { return d.steps.rules }
 
 // ---- the rules ----
@@ -707,8 +713,8 @@ func (t *steps) route() bool {
 	})
 }
 
-// shares says that a rule names a device or a group in share=, which this
-// device does not apply.
+// shares says that a rule names a device or a group in share=, which Sessions
+// do not know.
 func (t *steps) shares() bool {
 	named := func(o match.Opts) bool {
 		return slices.ContainsFunc(o.Share, func(v string) bool { return !strings.EqualFold(v, match.ShareGlobal) })
