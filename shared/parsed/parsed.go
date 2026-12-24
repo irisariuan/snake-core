@@ -21,7 +21,7 @@ import (
 
 // The kinds of a Body.
 const (
-	Text  = "text"  // Runs
+	Text  = "text"  // Blocks
 	Form  = "form"  // Fields
 	Image = "image" // Data
 	// LeftOut: there was a body, of which nothing was kept.
@@ -54,14 +54,18 @@ type Header struct {
 type Body struct {
 	Kind string `json:"kind"`
 	// Format is its name ("JSON", "PNG"), "" for plain text.
-	Format string  `json:"format,omitempty"`
-	Runs   []Run   `json:"runs,omitempty"`
+	Format string `json:"format,omitempty"`
+	// Blocks are the text in pieces that an app draws one below the other:
+	// a very long one at once is slow, or fails. A line that ends with its
+	// block still has its line break.
+	Blocks [][]Run `json:"blocks,omitempty"`
 	Fields []Field `json:"fields,omitempty"`
 	// Data is the picture. An app decodes it with the limits it needs: that
 	// it begins like one is all that is known.
 	Data []byte `json:"data,omitempty"`
-	// Hex is the start of what is no text, for showing it raw.
-	Hex string `json:"hex,omitempty"`
+	// Raw is the body as it came, in blocks too; of what is no text the
+	// start in hexadecimal.
+	Raw []string `json:"raw,omitempty"`
 	// Cut: only the start was kept.
 	Cut bool `json:"cut,omitempty"`
 }
@@ -156,7 +160,7 @@ func unescape(s string) string {
 
 func body(headers []string, text string, picture []byte, cut bool) *Body {
 	if len(picture) > 0 {
-		b := &Body{Kind: Image, Format: imageFormat(picture), Data: picture, Hex: hex.Dump(picture[:min(len(picture), hexMax)])}
+		b := &Body{Kind: Image, Format: imageFormat(picture), Data: picture, Raw: rawBlocks(hex.Dump(picture[:min(len(picture), hexMax)]))}
 		if b.Format == "" { // it only says that it is one
 			b.Kind, b.Data = LeftOut, nil
 		}
@@ -171,7 +175,7 @@ func body(headers []string, text string, picture []byte, cut bool) *Body {
 			text = latin1(text)
 		}
 	}
-	b := &Body{Kind: Text, Cut: cut}
+	b := &Body{Kind: Text, Cut: cut, Raw: rawBlocks(clean(text))}
 	if mt == "application/x-www-form-urlencoded" {
 		if b.Fields = form(text); b.Fields != nil {
 			b.Kind = Form
@@ -192,7 +196,7 @@ func body(headers []string, text string, picture []byte, cut bool) *Body {
 	default:
 		p.add("", text)
 	}
-	b.Runs = p.done()
+	b.Blocks = blocks(p.done())
 	return b
 }
 

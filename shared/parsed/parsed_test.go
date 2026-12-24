@@ -2,6 +2,7 @@ package parsed
 
 import (
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -11,7 +12,7 @@ import (
 
 func shown(b *Body) string {
 	var s strings.Builder
-	for _, r := range b.Runs {
+	for _, r := range slices.Concat(b.Blocks...) {
 		s.WriteString(r.Text)
 	}
 	return s.String()
@@ -19,7 +20,7 @@ func shown(b *Body) string {
 
 func marked(b *Body) string {
 	var s strings.Builder
-	for _, r := range b.Runs {
+	for _, r := range slices.Concat(b.Blocks...) {
 		if r.Kind == "" {
 			s.WriteString(r.Text)
 		} else {
@@ -95,7 +96,7 @@ func TestExchange(t *testing.T) {
 	}
 	// What a body is goes by its first bytes.
 	for in, want := range map[string]string{"\x89PNG\r\n\x1a\nxyz": Image, "<html>": LeftOut} {
-		if b := Of(inspect.Event{RespImage: []byte(in)}).RespBody; b.Kind != want || (b.Data != nil) != (want == Image) || b.Hex == "" {
+		if b := Of(inspect.Event{RespImage: []byte(in)}).RespBody; b.Kind != want || (b.Data != nil) != (want == Image) || len(b.Raw) != 1 {
 			t.Errorf("%q: %+v", in, b)
 		}
 	}
@@ -110,12 +111,35 @@ func TestExchange(t *testing.T) {
 func TestBounds(t *testing.T) {
 	for name, in := range map[string]string{"deep": strings.Repeat("[", 64<<10), "commas": strings.Repeat("[", 100) + strings.Repeat("1,", 32<<10)} {
 		b := of("application/json", in)
-		if n := len(shown(b)); n > linesMax+256<<10 || len(b.Runs) > runsMax+1 {
-			t.Errorf("%s: %d bytes in %d runs", name, n, len(b.Runs))
+		if n := len(shown(b)); n > linesMax+256<<10 || len(slices.Concat(b.Blocks...)) > runsMax+1+len(b.Blocks) {
+			t.Errorf("%s: %d bytes in %d runs", name, n, len(slices.Concat(b.Blocks...)))
 		}
 	}
 	if f := form(strings.Repeat("a&", fieldsMax+1)); f != nil {
 		t.Error("too many fields")
+	}
+}
+
+func TestBlocks(t *testing.T) {
+	for _, in := range []string{strings.Repeat("line\n", 1000), strings.Repeat("你", 10000), strings.Repeat(strings.Repeat("a", 50)+"\n", 300) + "end", "\n", "x"} {
+		b := of("text/plain", in)
+		if shown(b) != in || strings.Join(b.Raw, "") != in {
+			t.Fatalf("%.20q changed", in)
+		}
+		for i, r := range b.Raw {
+			n := strings.Count(r, "\n")
+			if len(r) > blockMost || n > blockLines || !utf8.ValidString(r) {
+				t.Errorf("%.20q: block %d has %d bytes", in, i, len(r))
+			}
+			if i < len(b.Raw)-1 && !strings.HasSuffix(r, "\n") && len(r) < blockMost-utf8.UTFMax {
+				t.Errorf("%.20q: block %d ends early", in, i)
+			}
+		}
+	}
+	// A block may end within a piece, whose colour goes on.
+	b := of("application/json", `"`+strings.Repeat("a", 2*blockMost)+`"`)
+	if len(b.Blocks) != 3 || b.Blocks[2][0].Kind != "string" {
+		t.Errorf("%d blocks", len(b.Blocks))
 	}
 }
 
