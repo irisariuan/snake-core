@@ -444,7 +444,9 @@ func TestSecondTries(t *testing.T) {
 
 // What an app sends after its hello, cut anywhere: turned down, or going on.
 func TestGoesOn(t *testing.T) {
-	record := func(typ byte, n int) []byte { return append([]byte{typ, 3, 3, byte(n >> 8), byte(n)}, make([]byte, n)...) }
+	record := func(typ byte, n int) []byte {
+		return append([]byte{typ, 3, 3, byte(n >> 8), byte(n)}, make([]byte, n)...)
+	}
 	down := slices.Concat(record(22, 1700), record(20, 1), record(22, 1800), record(23, 53), record(23, 19))
 	for name, c := range map[string]struct {
 		sent []byte
