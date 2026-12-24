@@ -72,6 +72,7 @@ type guard int
 const (
 	refused guard = iota - 1 // nothing goes out. No reason to refuse the other sites at the address
 	unguarded
+	perhaps   // directly, but an extension that failed may have wanted a tunnel, which is tried first
 	tunnelled // while its tunnel works
 	guarded   // always
 )
@@ -86,7 +87,7 @@ func guardOf(r route) guard {
 	case r.v.Action == config.ActionBlock:
 		return refused
 	case r.open() && len(r.tuns) == 0 && len(r.perhaps) > 0:
-		return tunnelled
+		return perhaps
 	case r.via == "direct" || r.thenDirect && len(r.tuns) == 0:
 		return unguarded
 	case r.thenDirect || r.hold && !r.v.KillSwitch: // or while it is on its way
