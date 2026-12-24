@@ -20,6 +20,7 @@ import (
 //	replace:example.com;text:old;to:new
 //	remove:example.com;text:old
 //	replace:*;text:old;to:new
+//	fake[status=404]:example.com;body:gone (see fake.go)
 //
 // Such a line opens its site too. "*" behind a command is every site that
 // other lines open, and opens none itself.
@@ -72,7 +73,7 @@ var (
 	errPart     = errors.New("behind the site goes ;text: with the text to look for, as in " + textExample)
 	errPartTo   = errors.New("behind the site goes ;text: and then ;to:, as in replace:example.com;text:old;to:new")
 	errNoVerb   = errors.New("say in front what to do, as in " + textExample)
-	errColon    = errors.New("a site stands alone, or behind drop:, record:, replace: or remove:, as in drop:example.com")
+	errColon    = errors.New("a site stands alone, or behind drop:, record:, replace:, remove: or fake:, as in drop:example.com")
 	errWord     = errors.New("this is not a whole site name: write one such as block.example, or =block for a device with that name")
 	errPath     = errors.New("a path starts with /, has no spaces, and * only at its end")
 	errQuery    = errors.New("a path ends before ? and #: to look for what is behind them, write drop[part=url]:example.com;text:id=1")
@@ -91,8 +92,8 @@ const (
 )
 
 var (
-	verbRe = regexp.MustCompile(`(?i)^(drop|record|replace|remove)\s*[:\[]`)
-	partRe = regexp.MustCompile(`(?i);\s*(in|part|regex|app|text|to|drop|record|replace|remove)\s*([:=;]|$)`)
+	verbRe = regexp.MustCompile(`(?i)^(drop|record|replace|remove|fake)\s*[:\[]`)
+	partRe = regexp.MustCompile(`(?i);\s*(in|part|regex|app|text|to|drop|record|replace|remove|fake)\s*([:=;]|$)`)
 	portRe = regexp.MustCompile(`^[^:]*:(\d+|\*)$`)
 	toRe   = regexp.MustCompile(`(?i);\s*to\s*:`)
 )
@@ -125,7 +126,7 @@ type Parts struct {
 	Where  Span
 	Global bool
 	// Key is ;text: and Text what is behind it, To ;to: and With what is
-	// behind that.
+	// behind that. For fake: To is ;body:, which can stand there alone.
 	Key, Text, To, With Span
 	HasText, HasTo      bool
 	// Other are parts between semicolons that mean nothing.
@@ -192,6 +193,12 @@ func Cut(line string) (p Parts, ok bool, err error) {
 		end = stop(line, from+1, all.To)
 		key := trim(line, from+1, end)
 		i := strings.IndexByte(key.in(line), ':')
+		if i >= 0 && p.Verb == fake && len(p.Other) == 0 {
+			if k := strings.TrimSpace(key.in(line)[:i]); strings.EqualFold(k, "text") || strings.EqualFold(k, "body") {
+				p.cutFake(line, from, all.To)
+				return p, ok, nil
+			}
+		}
 		if i < 0 || !strings.EqualFold(strings.TrimSpace(key.in(line)[:i]), "text") {
 			p.Other = append(p.Other, Span{from, trim(line, from, end).To})
 			continue
@@ -235,6 +242,14 @@ func (p *Parts) brackets(line string, to int) int {
 	}
 	for i := from; i < to; i++ {
 		switch line[i] {
+		case '"': // a value of fake:
+			if p.Verb == fake && strings.HasSuffix(strings.TrimRight(line[from:i], " \t"), "=") && strings.Count(line[from:i], "=") == 1 {
+				n := closing(line[i:to])
+				if n < 0 {
+					n = to - i
+				}
+				i += n
+			}
 		case '[': // of an app's own options
 			depth++
 		case ';':
@@ -274,21 +289,40 @@ type options struct {
 	in, part string
 	regex    bool
 	apps     []string
+	fake     fakeOptions
 }
 
 func (t cutLine) options() (o options, err error) {
 	seen := map[string]bool{}
 	for _, p := range t.Params {
 		v := p.Value.in(t.line)
+		many := p.Name == "app"
 		switch p.Name {
 		case "in", "part", "regex", "app":
+			if t.Verb == fake && p.Name == "in" {
+				return o, errFakeIn
+			}
+		case "status", "type", "header", "method", "delay", "vars", "as":
+			if t.Verb == fake {
+				many = many || p.Name == "header" || p.Name == "method"
+				break
+			}
+			fallthrough
 		default:
+			if t.Verb == fake {
+				return o, fmt.Errorf("unknown option %q (status, type, header, method, delay, vars, as, part, regex, app)", p.Name)
+			}
 			return o, fmt.Errorf("unknown option %q (in, part, regex, app)", p.Name)
+		}
+		if t.Verb == fake {
+			if v, err = unquote(v); err != nil {
+				return o, err
+			}
 		}
 		if v == "" {
 			return o, fmt.Errorf("%s= needs a value", p.Name)
 		}
-		if seen[p.Name] && p.Name != "app" {
+		if seen[p.Name] && !many {
 			return o, fmt.Errorf("%s= stands there twice", p.Name)
 		}
 		seen[p.Name] = true
@@ -311,6 +345,10 @@ func (t cutLine) options() (o options, err error) {
 			}
 		case "app":
 			o.apps = append(o.apps, v)
+		default:
+			if _, err := o.fake.set(p.Name, v); err != nil {
+				return o, err
+			}
 		}
 	}
 	return o, nil
@@ -392,6 +430,8 @@ func (t cutLine) read() (Line, error) {
 		return Line{}, errNotDo
 	case len(t.Other) > 0 && t.Verb == replace:
 		return Line{}, errPartTo
+	case len(t.Other) > 0 && t.Verb == fake:
+		return Line{}, errPartFake
 	case len(t.Other) > 0:
 		return Line{}, errPart
 	}
@@ -441,6 +481,13 @@ func (t cutLine) read() (Line, error) {
 			in = content.Download
 		}
 	}
+	faked := ""
+	if t.Verb == fake {
+		if r.Fake, faked, err = o.fake.answer(with, whole); err != nil {
+			return Line{}, err
+		}
+		in = content.Upload
+	}
 	c, err := r.Compile()
 	if errors.Is(err, content.ErrEmptyMatch) {
 		return Line{}, errEmpty
@@ -460,6 +507,18 @@ func (t cutLine) read() (Line, error) {
 		}
 	}
 	switch {
+	case t.Verb == fake:
+		switch {
+		case faked != "":
+			l.Warning = faked
+		case t.HasText && (partRe.MatchString(t.Text.in(t.line)) || fakePart.MatchString(t.Text.in(t.line))):
+			l.Warning = partText
+		case l.Warning != "":
+		case len(o.apps) > 0 && !t.Global:
+			l.Warning = oneApp
+		case whole && r.Path == "" && !t.Global && len(r.Fake.Methods) == 0:
+			l.Warning = wholeFake
+		}
 	case t.HasText && partRe.MatchString(t.line[t.Key.To:]) && !(t.HasTo && !partRe.MatchString(t.Text.in(t.line)) && !partRe.MatchString(with)):
 		l.Warning = strings.TrimPrefix(l.Warning+"; "+partText, "; ")
 	case l.Warning != "":

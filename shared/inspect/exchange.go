@@ -5,7 +5,10 @@
 package inspect
 
 import (
+	"errors"
+	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -48,6 +51,7 @@ type Event struct {
 	Done    bool    `json:"done"`
 	Blocked string  `json:"blocked,omitempty"` // "upload" or "download"
 	Edited  bool    `json:"edited,omitempty"`
+	Faked   bool    `json:"faked,omitempty"` // a rule answered, not the site
 	Matches []Match `json:"matches,omitempty"`
 	Error   string  `json:"error,omitempty"`
 	// HasContent: the fields below were kept. A list leaves them out.
@@ -93,6 +97,8 @@ type Exchange struct {
 	content bool
 	gen     uint64 // Hub.publish
 	path    string // the request's path, as it was asked for
+	target  url.URL
+	faked   bool // the answer is a rule's own
 
 	mu   sync.Mutex
 	ev   Event
@@ -111,6 +117,9 @@ func Begin(o Options) *Exchange {
 }
 
 func (x *Exchange) pick(host, direction, where string) []*content.Rule {
+	if x.faked && direction == content.Download {
+		return nil // it is what the person wrote already
+	}
 	return content.Pick(x.o.Rules, host, x.path, direction, where)
 }
 
@@ -207,6 +216,7 @@ func (x *Exchange) Request(req *http.Request, host string) (blocked bool) {
 		x.path = "/"
 	}
 	x.mu.Unlock()
+	x.target = *req.URL
 	blocked = content.EditURL(x.pick(host, content.Upload, content.URL), req.URL, host, x.hit) ||
 		content.EditHeaders(x.pick(host, content.Upload, content.Headers), req.Header, x.hit)
 	x.mu.Lock()
@@ -251,6 +261,35 @@ func (x *Exchange) Request(req *http.Request, host string) (blocked bool) {
 	}
 	x.publish()
 	return blocked
+}
+
+// Fake answers a request, which went through Request, if a rule says so: the
+// site is not to get it. It waits as long as the rule says. nil: none does.
+// ErrBlocked: a rule blocks the request's body. The answer goes through
+// Response as one of the site does.
+func (x *Exchange) Fake(req *http.Request, host string) (*http.Response, error) {
+	r, err := content.FakeFor(x.o.Rules, req, host, x.path)
+	if r == nil || err != nil {
+		return nil, err
+	}
+	x.hit(r)
+	x.faked = true
+	x.mu.Lock()
+	x.ev.Faked = true
+	x.mu.Unlock()
+	x.publish()
+	if req.Body != nil {
+		// The rest is read as the site would, above all for the viewer.
+		_, err := io.Copy(io.Discard, io.LimitReader(req.Body, content.ScanLimit))
+		_ = req.Body.Close()
+		if errors.Is(err, ErrBlocked) {
+			return nil, err
+		}
+	}
+	if err := r.Fake.Wait(req.Context()); err != nil {
+		return nil, err
+	}
+	return r.Fake.Response(req, host, &x.target), nil
 }
 
 // Response applies the download rules to the answer's headers and wraps

@@ -16,6 +16,7 @@ import (
 	"github.com/irisariuan/snake-core/mitm"
 	"github.com/irisariuan/snake-core/shared/inspect"
 	"github.com/irisariuan/snake-core/shared/parsed"
+	"github.com/irisariuan/snake-core/shared/sitelist"
 )
 
 // HTTPS interception (config.MITM, package mitm).
@@ -60,6 +61,15 @@ type MITMCA struct {
 
 // mitmProbe is a name that no site has (RFC 6761, 6.4).
 const mitmProbe = "snake-check.invalid"
+
+// FakeLine answers POST /v1/mitm/fake. Neither Fake nor Line nor Error: the
+// line is no fake: line that can be read.
+type FakeLine struct {
+	Fake    *sitelist.Fake `json:"fake,omitempty"`
+	Line    string         `json:"line,omitempty"`
+	Error   string         `json:"error,omitempty"`
+	Warning string         `json:"warning,omitempty"`
+}
 
 type mitmAPI interface {
 	mitmProxy() *mitm.Proxy
@@ -138,6 +148,32 @@ func mitmRoutes(mux *http.ServeMux, d mitmAPI) {
 			return
 		}
 		authority(w, ca)
+	})
+	// For the apps' form of a fake: line (shared/sitelist, fake.go): {"line"}
+	// gives its parts, {"fake"} the line, or in "error" why there is none.
+	mux.HandleFunc("POST /v1/mitm/fake", func(w http.ResponseWriter, r *http.Request) {
+		var q struct {
+			Line string         `json:"line"`
+			Fake *sitelist.Fake `json:"fake"`
+		}
+		if !readJSON(w, r, &q) {
+			return
+		}
+		var a FakeLine
+		if q.Fake != nil {
+			var err error
+			if a.Line, err = q.Fake.Line(); err == nil {
+				err = config.CheckSiteLine(a.Line)
+			}
+			if err != nil {
+				a = FakeLine{Error: err.Error()}
+			} else if l, err := sitelist.Read(a.Line); err == nil {
+				a.Warning = l.Warning
+			}
+		} else if f, ok := sitelist.ReadFake(strings.TrimSpace(q.Line)); ok {
+			a.Fake = &f
+		}
+		writeJSON(w, a)
 	})
 	// The older list for all connections goes to the policies' own lists
 	// (config.Config.MoveMITM). {"name"} is what a new policy is called.

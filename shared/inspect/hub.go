@@ -32,6 +32,7 @@ type Counters struct {
 	Blocked  uint64 `json:"blocked"`
 	Replaced uint64 `json:"replaced"`
 	Routed   uint64 `json:"routed,omitempty"`
+	Faked    uint64 `json:"faked,omitempty"`
 }
 
 // Hub keeps the newest events for the live viewer, in memory only. The
@@ -45,11 +46,11 @@ type Hub struct {
 	room     content.Room
 	pictures int // Pictures
 
-	id                                  atomic.Uint64
-	recorded, blocked, replaced, routed atomic.Uint64
-	asked                               atomic.Int64 // when After was last called (now)
-	seen                                atomic.Int64 // the same, or a viewer left or chose what is kept
-	viewers                             atomic.Int32 // len(subs)
+	id                                         atomic.Uint64
+	recorded, blocked, replaced, routed, faked atomic.Uint64
+	asked                                      atomic.Int64 // when After was last called (now)
+	seen                                       atomic.Int64 // the same, or a viewer left or chose what is kept
+	viewers                                    atomic.Int32 // len(subs)
 
 	mu   sync.Mutex
 	seq  uint64
@@ -95,6 +96,8 @@ func (h *Hub) count(action string) {
 		h.replaced.Add(1)
 	case "route":
 		h.routed.Add(1)
+	case "fake":
+		h.faked.Add(1)
 	default:
 		h.recorded.Add(1)
 	}
@@ -102,7 +105,7 @@ func (h *Hub) count(action string) {
 
 // Counters returns the counters.
 func (h *Hub) Counters() Counters {
-	return Counters{Recorded: h.recorded.Load(), Blocked: h.blocked.Load(), Replaced: h.replaced.Load(), Routed: h.routed.Load()}
+	return Counters{Recorded: h.recorded.Load(), Blocked: h.blocked.Load(), Replaced: h.replaced.Load(), Routed: h.routed.Load(), Faked: h.faked.Load()}
 }
 
 // Watching reports whether a viewer is open: only then is traffic no rule
