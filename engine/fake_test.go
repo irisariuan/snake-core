@@ -64,7 +64,7 @@ func staysIn(t *testing.T, r *rig) {
 
 // A site that does not exist.
 func TestFakeGone(t *testing.T) {
-	r, m := fakeRig(t, "fake:gone.example/api;body:made up", "fake:failed.example;body:all", "other.example", "fake:nodata.example/x")
+	r, m := fakeRig(t, "fake:gone.example/api;body:\"made up\"", "fake:failed.example;body:all", "other.example", "fake:nodata.example/x")
 	for _, n := range []string{"gone.example", "failed.example"} {
 		if a := r.lookup(t, n); len(a) != 1 || a[0] != "198.19.0.1" {
 			t.Fatalf("%s: %v", n, a)
@@ -137,7 +137,7 @@ func TestFakeGone(t *testing.T) {
 
 // Nothing is opened to a site of which every request is answered.
 func TestFakeWhole(t *testing.T) {
-	r, m := fakeRig(t, "fake[status=404]:video.example;body:none here")
+	r, m := fakeRig(t, "fake[status=404]:video.example;body:\"none here\"")
 	r.lookup(t, "video.example")
 	staysIn(t, r)
 	addr, _, _ := net.SplitHostPort(secure)
@@ -170,7 +170,7 @@ func TestFakeWhole(t *testing.T) {
 
 // The site is there for what no line answers, and not needed for the rest.
 func TestFakeSiteDown(t *testing.T) {
-	r, _ := fakeRig(t, "fake:video.example/api;body:made up")
+	r, _ := fakeRig(t, "fake:video.example/api;body:\"made up\"")
 	r.lookup(t, "video.example")
 	addr, _, _ := net.SplitHostPort(secure)
 	since := newest(r.e)
@@ -201,7 +201,7 @@ func TestFakeSiteDown(t *testing.T) {
 
 // Another Snake on the way, a router's say, may use the same address.
 func TestFakeOfAnother(t *testing.T) {
-	r, _ := fakeRig(t, "fake:gone.example;body:made up")
+	r, _ := fakeRig(t, "fake:gone.example;body:\"made up\"")
 	r.w.dns["plain.example"] = []string{"198.19.0.1"}
 	if a := r.lookup(t, "plain.example"); len(a) != 1 || a[0] != "198.19.0.1" {
 		t.Fatalf("addresses: %v", a)
@@ -248,5 +248,36 @@ func TestFakeWholeWhileTunnelStarts(t *testing.T) {
 	}
 	if d := time.Since(start); d > 5*time.Second {
 		t.Errorf("after %v", d)
+	}
+}
+
+// A pause also counts for a connection that says only later which site it is
+// for.
+func TestFakePausedBeforeHello(t *testing.T) {
+	r, _ := fakeRig(t, "fake:gone.example;body:\"made up\"", "fake:video.example/api;body:\"made up\"")
+	r.lookup(t, "gone.example")
+	r.lookup(t, "video.example")
+	addr, _, _ := net.SplitHostPort(secure)
+	for _, c := range [][2]string{{"gone.example", "198.19.0.1"}, {"video.example", addr}} {
+		in, err := r.tnet.DialContextTCPAddrPort(context.Background(), netip.MustParseAddrPort(net.JoinHostPort(c[1], "443")))
+		if err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(50 * time.Millisecond)
+		r.e.SetPause(Pause{On: true})
+		_ = in.SetDeadline(time.Now().Add(2 * time.Second))
+		cl := &http.Client{Transport: &http.Transport{
+			TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
+			DialContext:     func(context.Context, string, string) (net.Conn, error) { return in, nil },
+		}}
+		if resp, err := cl.Get("https://" + c[0] + "/api"); err == nil {
+			b, _ := io.ReadAll(resp.Body)
+			resp.Body.Close()
+			if string(b) == "made up" {
+				t.Errorf("%s was answered while paused", c[0])
+			}
+		}
+		in.Close()
+		r.e.SetPause(Pause{})
 	}
 }

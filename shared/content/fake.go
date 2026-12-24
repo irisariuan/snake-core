@@ -100,7 +100,8 @@ func Fakes(rules []*Rule, name string) (some, all bool) {
 
 // FakeFor returns the first of the rules that answers a request to a site
 // itself; nil: none does. path is the one that was asked for, without the
-// query. It may read some of the body and leaves req with all of it. Without
+// query. It may read some of the body and leaves req with all of it, unless a
+// rule answers and the length of the body is not known. Without
 // sized the length of the body is not known, and only what comes of it at once
 // is looked at (peekWait). An error
 // is that of a rule that blocks the body on its way.
@@ -111,19 +112,17 @@ func FakeFor(rules []*Rule, req *http.Request, host, path string, sized bool) (*
 		if r.Action != Fake || !r.covers(Request{Host: host, Path: path, Method: req.Method}) {
 			continue
 		}
-		if r.Fake.Always {
-			return r, nil
-		}
-		hit := false
-		switch r.Where {
-		case URL:
+		hit := r.Fake.Always
+		switch {
+		case hit:
+		case r.Where == URL:
 			hit = r.matches([]byte("https://" + host + req.URL.RequestURI()))
-		case Headers:
+		case r.Where == Headers:
 			for k, vs := range req.Header {
 				k = strings.ToLower(k)
 				hit = hit || slices.ContainsFunc(vs, func(v string) bool { return r.matches([]byte(k + ": " + v)) })
 			}
-		case Body:
+		case r.Where == Body:
 			if !read {
 				read = true
 				var err error
@@ -134,6 +133,9 @@ func FakeFor(rules []*Rule, req *http.Request, host, path string, sized bool) (*
 			hit = r.matches(body)
 		}
 		if hit {
+			if a, ok := req.Body.(*ahead); ok && !sized {
+				_ = a.Close() // nobody reads on
+			}
 			return r, nil
 		}
 	}
@@ -161,7 +163,7 @@ func peekBody(req *http.Request, sized bool) ([]byte, error) {
 			io.Closer
 		}{io.MultiReader(bytes.NewReader(b), rest), req.Body}
 	} else {
-		a := readAhead(req.Body)
+		a := readAhead(req.Context(), req.Body)
 		req.Body = a
 		b, err = a.peek(fakeScan, peekWait)
 	}

@@ -31,10 +31,10 @@ func TestIntercepted(t *testing.T) {
 }
 
 func TestInterceptedActions(t *testing.T) {
-	text := "drop[in=upload]:a.test/x;text:secret #1\ndrop[app=]:a.test\ndrop[app=pid:x]:a.test\ndrop:a.test\nrecord:a.test\ndrop:a.test\n!b.test # no\nreplace:a.test;text:x;to:y\nheader[status=404]:a.test;set:A: b\nappend:a.test;field:a;value:b\nslow[speed=1MB]:a.test"
+	text := "drop[in=upload]:a.test/x;text:\"secret; #1\" # why\ndrop[app=]:a.test\ndrop[app=pid:x]:a.test\ndrop:a.test\nrecord:a.test\ndrop:a.test\n!b.test # no\nreplace:a.test;text:x;to:y\nheader[status=404]:a.test;set:\"A: b\"\nappend:a.test;field:a;value:b\nslow[speed=1MB]:a.test"
 	r := Check(text, Options{Mode: ModeIntercept, Cursor: -1})
 	for i, l := range r.Lines {
-		if (l.Error != "") != (i == 1 || i == 2) || (l.Warning != "") != (i == 0 || i == 3 || i == 5) {
+		if (l.Error != "") != (i == 1 || i == 2) || (l.Warning != "") != (i == 3 || i == 5) {
 			t.Errorf("%+v", l)
 		}
 		end := 0
@@ -45,8 +45,12 @@ func TestInterceptedActions(t *testing.T) {
 			end = p.Start + p.Len
 		}
 	}
-	if m := r.Lines[0].Mark; m == nil || m.Len != len("drop[in=upload]:a.test/x;text:secret #1") {
-		t.Errorf("%+v", m)
+	if p := r.Lines[0].Parts; p[len(p)-1].Kind != Comment || p[len(p)-1].Len != len(" # why") {
+		t.Errorf("%+v", p)
+	}
+	l := Check(`drop:a.test;text:"x" # "y`+"\n"+`drop:a.test;text:a b # c`, Options{Mode: ModeIntercept, Cursor: -1}).Lines
+	if l[0].Error != "" || l[1].Error == "" || l[1].Mark == nil {
+		t.Errorf("%+v", l)
 	}
 	if n := len(r.Lines[7].Parts); n != 4 {
 		t.Errorf("%+v", r.Lines[7].Parts)
