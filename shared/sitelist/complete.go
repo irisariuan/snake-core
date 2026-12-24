@@ -18,6 +18,7 @@ var Start = append([]suggest.Item{
 	word("record:", "mark a site's requests in the live traffic"),
 	word("replace:", "put another text in place of one"),
 	word("remove:", "take a text out"),
+	word("fake:", "answer a site's requests yourself"),
 }, slices.DeleteFunc(slices.Clone(suggest.Start), func(it suggest.Item) bool {
 	return !slices.Contains([]string{"**.", "=", "~", "re:", "!"}, it.Text)
 })...)
@@ -30,6 +31,42 @@ var (
 		word("part=", "where to look: url, headers or body"),
 		word("regex=", "the text is a regular expression"),
 		word("app=", "only for this app"),
+	}
+	bodyItems = []suggest.Item{word("body:", "what is answered")}
+	fakeItems = []suggest.Item{
+		word("status=", "the status, such as 404"),
+		word("type=", "what the body is, such as application/json"),
+		word("header=", `a header of the answer, as in "X-Test: 1"`),
+		word("method=", "only for this kind of request"),
+		word("delay=", "how long to wait first, such as 2s"),
+		word("vars=", "{path} and others stand for the request's own"),
+		word("as=", "how the body is written"),
+		word("part=", "where to look: url, headers or body"),
+		word("regex=", "the text is a regular expression"),
+		word("app=", "only for this app"),
+	}
+	fakeValues = map[string][]suggest.Item{
+		"in": nil, // a fake response is for what is asked
+		"status": {
+			{Text: "200", Detail: "OK", Kind: "value"}, {Text: "204", Detail: "No Content", Kind: "value"},
+			{Text: "302", Detail: "Found", Kind: "value"}, {Text: "400", Detail: "Bad Request", Kind: "value"},
+			{Text: "401", Detail: "Unauthorized", Kind: "value"}, {Text: "403", Detail: "Forbidden", Kind: "value"},
+			{Text: "404", Detail: "Not Found", Kind: "value"}, {Text: "429", Detail: "Too Many Requests", Kind: "value"},
+			{Text: "500", Detail: "Internal Server Error", Kind: "value"}, {Text: "503", Detail: "Service Unavailable", Kind: "value"},
+		},
+		"type": {
+			{Text: "application/json", Kind: "value"}, {Text: "text/html", Kind: "value"},
+			{Text: "text/plain", Kind: "value"}, {Text: "application/xml", Kind: "value"},
+		},
+		"method": {
+			{Text: "GET", Kind: "value"}, {Text: "POST", Kind: "value"}, {Text: "PUT", Kind: "value"},
+			{Text: "PATCH", Kind: "value"}, {Text: "DELETE", Kind: "value"},
+		},
+		"delay": {{Text: "500ms", Kind: "value"}, {Text: "2s", Kind: "value"}, {Text: "10s", Kind: "value"}},
+		"vars":  {{Text: "true", Kind: "value"}},
+		"as": {
+			{Text: asBase64, Detail: "for pictures and other files", Kind: "value"},
+		},
 	}
 	optValues = map[string][]suggest.Item{
 		"in": {
@@ -66,9 +103,17 @@ func Complete(text string, cursor int, names []string, apps bool) *suggest.Compl
 	switch {
 	case p.Comment.To > 0:
 		return nil
+	case p.HasTo && p.Verb == fake:
+		return nil
 	case p.HasText:
-		if p.Verb == replace && !p.HasTo && len(p.Other) == 1 && p.Other[0].From > p.Key.From {
+		switch {
+		case p.HasTo || len(p.Other) != 1 || p.Other[0].From < p.Key.From:
+			return nil
+		case p.Verb == replace:
 			c.Add(toItems, from(p.Other[0].From+1))
+			return c.Trim()
+		case p.Verb == fake:
+			c.Add(bodyItems, from(p.Other[0].From+1))
 			return c.Trim()
 		}
 		return nil
@@ -77,19 +122,31 @@ func Complete(text string, cursor int, names []string, apps bool) *suggest.Compl
 	case p.Open:
 		if n := len(p.Params); n > 0 && p.Params[n-1].Set && p.Params[n-1].Key.From >= p.Last {
 			o := p.Params[n-1]
-			c.Add(optValues[o.Name], from(o.Key.To))
+			values := optValues[o.Name]
+			if v, ok := fakeValues[o.Name]; ok && p.Verb == fake {
+				values = v
+			}
+			c.Add(values, from(o.Key.To))
 			return c.Trim()
 		}
 		typed := from(p.Last)
-		for _, it := range optItems {
+		items := optItems
+		if p.Verb == fake {
+			items = fakeItems
+		}
+		for _, it := range items {
 			name := strings.TrimSuffix(it.Text, "=")
-			if name == "app" && apps || name != "app" && !slices.ContainsFunc(p.Params, func(o Param) bool { return o.Set && o.Name == name }) {
+			if name == "app" && apps || name != "app" && (name == "header" || !slices.ContainsFunc(p.Params, func(o Param) bool { return o.Set && o.Name == name })) {
 				c.Add([]suggest.Item{it}, typed)
 			}
 		}
 		return c.Trim()
 	case len(p.Other) == 1 && p.Verb != "" && !p.Not:
-		c.Add(textItems, from(p.Other[0].From+1))
+		items := textItems
+		if p.Verb == fake {
+			items = slices.Concat(textItems, bodyItems)
+		}
+		c.Add(items, from(p.Other[0].From+1))
 		return c.Trim()
 	case len(p.Other) > 0:
 		return nil

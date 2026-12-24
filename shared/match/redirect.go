@@ -30,8 +30,13 @@ import (
 //
 //	redirect[mode=browser]:old.example.com;to:new.example.com
 //
-// sends the browser there instead: it is told that the page is at the new
-// name and shows that. mode=connect is the default, as above.
+// sent the browser there instead, until interception could answer for a site
+// itself (package sitelist, fake:). Settings with such a rule still load, and
+// it blocks: whoever wrote it did not want the old site to be reached.
+// mode=connect is the default, as above.
+
+// BrowserGone is what an editor says about a rule with mode=browser.
+const BrowserGone = "the browser mode is gone, and this line now blocks the site: delete it, or answer for the site with a fake: line under MITM"
 
 // RedirectPrefix marks a rule that leads connections elsewhere.
 const RedirectPrefix = "redirect:"
@@ -75,6 +80,15 @@ func cutTo(s string) (start, end int) {
 // IsRedirect reports whether a rule is a redirect: rule, also a wrong one.
 func IsRedirect(s string) bool {
 	return redirectRe.MatchString(strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(s), "!")))
+}
+
+// BrowserRedirect reports whether a rule is one of BrowserGone.
+func BrowserRedirect(s string) bool {
+	if s = strings.TrimSpace(s); !redirectRe.MatchString(s) {
+		return false
+	}
+	browser, _ := redirectOptions(s)
+	return browser
 }
 
 // CutRedirect cuts a redirect: rule in what it is about and where it leads.
@@ -121,7 +135,7 @@ func redirectOptions(s string) (browser bool, err error) {
 	}
 	opts, rest, ok := strings.Cut(s[1:], "]")
 	if !ok || !strings.HasPrefix(strings.TrimSpace(rest), ":") {
-		return false, errors.New("write the option as in " + browserExample)
+		return false, errors.New("write the option as in " + connectExample)
 	}
 	seen := false
 	for _, o := range strings.FieldsFunc(opts, func(c rune) bool { return c == ';' || c == ',' }) {
@@ -131,21 +145,21 @@ func redirectOptions(s string) (browser bool, err error) {
 		case !strings.EqualFold(strings.TrimSpace(k), "mode"):
 			return false, fmt.Errorf("redirect: takes the option mode= only, not %q", strings.TrimSpace(o))
 		case v != "connect" && v != "browser":
-			return false, fmt.Errorf("mode must be connect or browser, not %q", v)
+			return false, fmt.Errorf("mode must be connect, not %q", v)
 		case seen:
 			return false, errors.New("mode= stands there twice")
 		}
 		seen, browser = true, v == "browser"
 	}
 	if !seen {
-		return false, errors.New("write the option as in " + browserExample)
+		return false, errors.New("write the option as in " + connectExample)
 	}
 	return browser, nil
 }
 
 const (
 	browserPrefix  = "redirect[mode=browser]:"
-	browserExample = browserPrefix + "old.example.com;to:new.example.com"
+	connectExample = "redirect[mode=connect]:old.example.com;to:new.example.com"
 )
 
 func normalizeRedirect(s string) string {

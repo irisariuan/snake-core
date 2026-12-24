@@ -100,16 +100,22 @@ func siteLines(lines []string) (out []string, err error) {
 		if line = strings.TrimSpace(line); line == "" {
 			continue
 		}
-		l, err := n.Read(line)
-		if err == nil && l.Action != nil {
-			_, err = ContentRule{Apps: l.Action.Apps}.AppRules()
-		}
-		if err != nil {
+		if err := checkSiteLine(n.Read(line)); err != nil {
 			return nil, fmt.Errorf("%q: %w", line, err)
 		}
 		out = append(out, line)
 	}
 	return out, nil
+}
+
+// CheckSiteLine checks one of a policy's lines.
+func CheckSiteLine(line string) error { return checkSiteLine(sitelist.Read(line)) }
+
+func checkSiteLine(l sitelist.Line, err error) error {
+	if err == nil && l.Action != nil {
+		_, err = ContentRule{Apps: l.Action.Apps}.AppRules()
+	}
+	return err
 }
 
 // upgradeSiteLines: a file from before the values of lines had quotation marks

@@ -39,8 +39,8 @@ func (e *Engine) DialOwn(ctx context.Context, server netip.AddrPort, host string
 		dst := netip.AddrPortFrom(ip.Unmap(), port)
 		r := e.planWait(decide.Flow{Names: []string{host}, Dst: dst.Addr(), Network: "tcp", Port: port})
 		rec := Record{Time: time.Now(), Network: "tcp", Dst: dst.String(), Name: host, Verdict: r.v, Via: r.via, Elsewhere: r.elsewhere}
-		if r.via == "block" || r.v.SendTo != "" || dst.Addr() == sendAddr {
-			rec.Via = "block" // a web page to be sent on is not one for Snake
+		if r.via == "block" || dst.Addr() == standIn {
+			rec.Via = "block"
 			e.record(rec)
 			if first == nil {
 				first = fmt.Errorf("the policy %q blocks %s", r.v.PolicyName, host)
