@@ -14,8 +14,8 @@ import (
 	"time"
 
 	"github.com/irisariuan/snake-core/config"
-	"github.com/irisariuan/snake-core/control"
 	"github.com/irisariuan/snake-core/platform"
+	"github.com/irisariuan/snake-core/shared/control"
 	"github.com/irisariuan/snake-core/shared/snakeypair"
 	"github.com/irisariuan/snakey-protocol/snakey/auth"
 	"github.com/irisariuan/snakey-protocol/snakey/pair"

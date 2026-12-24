@@ -19,7 +19,6 @@ import (
 
 	"github.com/irisariuan/snake-core/capture"
 	"github.com/irisariuan/snake-core/config"
-	"github.com/irisariuan/snake-core/control"
 	"github.com/irisariuan/snake-core/decide"
 	"github.com/irisariuan/snake-core/engine"
 	"github.com/irisariuan/snake-core/gateway"
@@ -29,6 +28,7 @@ import (
 	"github.com/irisariuan/snake-core/platform"
 	"github.com/irisariuan/snake-core/router"
 	"github.com/irisariuan/snake-core/server"
+	"github.com/irisariuan/snake-core/shared/control"
 	mitm "github.com/irisariuan/snake-core/shared/intercept"
 	"github.com/irisariuan/snake-core/snakey"
 	"github.com/irisariuan/snake-core/wg"

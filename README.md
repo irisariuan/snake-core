@@ -68,6 +68,7 @@ Each folder is one feature: a program takes those it needs.
 | `shared/dnslists` | The well-known encrypted DNS resolvers, and the names that turn encrypted DNS off |
 | `shared/securedns` | The client for DNS over TLS and over HTTPS, with kept connections |
 | `shared/snakeyconf` | A snakey tunnel as a device keeps it: its settings, server invites, and what a dial needs |
+| `shared/control` | Being managed by other devices on the local network: who may, each known by its key (TLS 1.3, both sides pinned), and the list of computers this one manages. The program answers the requests and says what is allowed |
 | `shared/snakeypair` | Pairing by icons, both sides: join a server that waits, or wait for a device |
 | `shared/snakeyserve` | The snakey server: protocols, keys, invites, devices, passes. The program says where the devices' packets go: into the capture stack here, to a kernel interface on the router |
 | `shared/follow` | How a device takes over a router's policies: the messages, and how they are signed and encrypted |
