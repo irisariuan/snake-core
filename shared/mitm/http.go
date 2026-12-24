@@ -52,6 +52,7 @@ type HTTP struct {
 	// The connection was given to another protocol (WebSocket), and it is to
 	// end: whichever comes second ends it.
 	switched, leave atomic.Bool
+	last            Exchange // the one that switched it
 }
 
 // Exchange applies the rules to one request and its answer.
@@ -119,7 +120,8 @@ func (h relayed) RoundTrip(req *http.Request) (*http.Response, error) {
 		_ = resp.Body.Close()
 		return h.blocked(req), nil
 	}
-	if resp.StatusCode == http.StatusSwitchingProtocols {
+	if resp.StatusCode == http.StatusSwitchingProtocols && h.Proto != "h2" {
+		h.last = x
 		if h.switched.Store(true); h.leave.Load() {
 			_ = resp.Body.Close()
 		}
@@ -269,6 +271,9 @@ func (h *HTTP) Relay() (sent int64, left bool) {
 		left := !stopped.Load()
 		handlers.Wait()
 		srv.Close()
+		if h.last != nil {
+			h.last.Finish(nil) // the reverse proxy may have refused the answer
+		}
 		return h.reqs.Load(), left
 	}
 	if h.Proto == "h2" {

@@ -93,7 +93,7 @@ func TestMessagesBounded(t *testing.T) {
 	x, c := open(h, nil, append(make([]string, messagesKeep), "last")...)
 	io.Copy(io.Discard, c)
 	e, _ := h.Event(x.ev.ID)
-	if n := len(e.Messages); n != messagesKeep || e.Messages[n-1].Text != "last" || e.Messages[0].N != 2 {
+	if n := len(e.Messages); n != messagesKeep*7/8 || cap(e.Messages) > messagesKeep || e.Messages[n-1].Text != "last" {
 		t.Errorf("%d kept", n)
 	}
 	var big []string
@@ -102,11 +102,70 @@ func TestMessagesBounded(t *testing.T) {
 	}
 	x, c = open(h, nil, big...)
 	io.Copy(io.Discard, c)
-	if e, _ = h.Event(x.ev.ID); len(e.Messages) != messagesMax/(64<<10+63) || h.size > contentMax {
+	if e, _ = h.Event(x.ev.ID); len(e.Messages) < 6 || len(e.Messages) > 8 || cap(e.Messages) > 16 || e.texts > messagesMax || h.size > contentMax {
 		t.Errorf("%d large ones kept, %d in all", len(e.Messages), h.size)
 	}
 	if h.SetContent(false); h.size != 0 {
 		t.Errorf("%d left", h.size)
+	}
+}
+
+// When all is full the newest message is there all the same, and those of
+// many connections do not take the place of everything else.
+func TestMessagesWhenFull(t *testing.T) {
+	h := &Hub{KeepAll: true}
+	h.SetContent(true)
+	x, c := open(h, nil, "one", "two")
+	body := strings.Repeat("x", 64<<10)
+	finished := func() {
+		h.publish(Event{ID: h.next(), Done: true, HasContent: true, RespBody: body}, false, h.gen, h.gen)
+	}
+	for range 70 {
+		finished()
+	}
+	io.Copy(io.Discard, c)
+	if e, _ := h.Event(x.ev.ID); len(e.Messages) != 2 || h.size > contentMax {
+		t.Errorf("%d kept, %d in all", len(e.Messages), h.size)
+	}
+	var big []string
+	for range 7 {
+		big = append(big, body[:60<<10])
+	}
+	for range 20 {
+		x, c = open(h, nil, big...)
+		io.Copy(io.Discard, c)
+	}
+	for range 40 {
+		finished()
+	}
+	e, _ := h.Event(x.ev.ID)
+	bodies, size := 0, 0
+	for i := range h.ring {
+		bodies += len(h.ring[i].RespBody)
+		size += h.ring[i].size()
+	}
+	if len(e.Messages) == 0 || bodies < contentMax/3 || h.size > contentMax || h.size != size {
+		t.Errorf("%d messages, %d of bodies, %d in all (%d)", len(e.Messages), bodies, h.size, size)
+	}
+	for range hubKeep {
+		open(h, nil)
+	}
+	finished()
+	if n := len(h.ring); n != hubKeep || !h.ring[n-1].Done || !h.ring[n-hubKeep/2].WebSocket {
+		t.Error("the list is not kept short")
+	}
+}
+
+// Rules of now can have the number of one of before.
+func TestCountAfterRulesChanged(t *testing.T) {
+	routed := 0
+	x := Begin(Options{Hub: &Hub{KeepAll: true}, Route: func() { routed++ }})
+	x.count(&content.Rule{Index: 1, Direction: "upload", Action: "record", Name: "a"})
+	for range 2 {
+		x.count(&content.Rule{Index: 1, Direction: "upload", Action: content.Route, Name: "b"})
+	}
+	if len(x.ev.Matches) != 2 || x.ev.Matches[1].Count != 2 || routed != 1 {
+		t.Errorf("%+v, %d", x.ev.Matches, routed)
 	}
 }
 

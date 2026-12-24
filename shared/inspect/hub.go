@@ -250,16 +250,64 @@ func (h *Hub) publish(ev Event, again bool, gen, newsGen uint64) {
 		h.ring = append(h.ring, ev)
 	}
 	if len(h.ring) > hubKeep {
-		// The oldest that is over: a WebSocket is still in use.
-		i := slices.IndexFunc(h.ring[:hubKeep], func(e Event) bool { return !e.WebSocket || e.Done })
-		i = max(i, 0)
+		// The oldest that is over: a WebSocket is still in use, but not more
+		// than half of the list is for those.
+		open := 0
+		for i := range h.ring {
+			if h.ring[i].open() {
+				open++
+			}
+		}
+		i := 0
+		if open <= hubKeep/2 {
+			i = slices.IndexFunc(h.ring, func(e Event) bool { return !e.open() })
+		} else {
+			i = slices.IndexFunc(h.ring, func(e Event) bool { return e.open() })
+		}
 		h.scrub(&h.ring[i])
 		h.ring = slices.Delete(h.ring, i, i+1)
 	}
-	for i := 0; h.size > contentMax && i < len(h.ring); i++ {
-		h.scrub(&h.ring[i])
-	}
+	h.fit(ev.ID)
 	h.wake()
+}
+
+// open reports whether it is a WebSocket that goes on.
+func (e *Event) open() bool { return e.WebSocket && !e.Done }
+
+// fit makes room for the content of the event id, which goes last: the oldest
+// of what is over goes first, but not all of it for the messages of open
+// WebSockets. h.mu is held.
+func (h *Hub) fit(id uint64) {
+	for h.size > contentMax {
+		first, last, long, texts := -1, -1, -1, 0
+		for i := range h.ring {
+			e := &h.ring[i]
+			switch {
+			case e.open() && e.texts > 0:
+				if texts += e.texts; long < 0 || e.texts > h.ring[long].texts {
+					long = i
+				}
+			case first < 0 && e.ID != id && e.size() > 0:
+				first = i
+			}
+			if e.ID == id {
+				last = i
+			}
+		}
+		switch {
+		case long >= 0 && (first < 0 || texts > contentMax/2):
+			e := &h.ring[long]
+			was := e.texts
+			e.trim(messagesKeep, was/2)
+			h.size -= was - e.texts
+		case first >= 0:
+			h.scrub(&h.ring[first])
+		case last >= 0:
+			h.scrub(&h.ring[last])
+		default:
+			return
+		}
+	}
 }
 
 // wake tells the viewers. h.mu is held.

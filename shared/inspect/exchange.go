@@ -120,6 +120,7 @@ type Exchange struct {
 	method  string
 	status  int  // the answer's (0: there is none)
 	sized   bool // the request said how long its body is
+	socket  bool // the request asks for a WebSocket
 	faked   bool // the answer is a rule's own
 
 	mu   sync.Mutex
@@ -181,8 +182,9 @@ func (x *Exchange) count(r *content.Rule) {
 	}
 	x.mu.Lock()
 	defer x.mu.Unlock()
+	// The rules may be others than when a WebSocket was opened.
 	for i := range x.ev.Matches {
-		if m := &x.ev.Matches[i]; m.Index == r.Index && m.Direction == r.Direction {
+		if m := &x.ev.Matches[i]; m.Index == r.Index && m.Direction == r.Direction && m.Rule == r.Label() && m.Action == r.Action {
 			m.Count++
 			return
 		}
@@ -286,7 +288,7 @@ func (x *Exchange) Request(req *http.Request, host string) (blocked bool) {
 	if v := req.Header.Values("Accept-Encoding"); len(v) > 0 && !blocked && !x.o.AllEncodings {
 		req.Header.Set("Accept-Encoding", AcceptEncoding(v))
 	}
-	websock.Offer(req.Header)
+	x.socket = websock.Offer(req.Header)
 	if !blocked {
 		content.Ask(x.pickAt(host, content.Download, content.Body, content.AnyStatus), req)
 	}
@@ -379,11 +381,12 @@ func (x *Exchange) Response(resp *http.Response, host string) (blocked bool) {
 		}
 		return true
 	}
-	if site, ok := resp.Body.(io.ReadWriteCloser); ok && websock.Is(resp) {
+	pace := x.hold(host, content.Download)
+	if site, ok := resp.Body.(io.ReadWriteCloser); ok && x.socket && websock.Is(resp) {
 		resp.Body = x.messages(site, host)
 		return false
 	}
-	if p := x.hold(host, content.Download); p != nil && resp.StatusCode != http.StatusSwitchingProtocols {
+	if p := pace; p != nil && resp.StatusCode != http.StatusSwitchingProtocols {
 		defer func() { resp.Body = p.Body(x.ctx, resp.Body) }()
 	}
 	// Any other switch of protocols is relayed as bytes afterwards.

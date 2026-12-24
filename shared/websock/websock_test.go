@@ -256,14 +256,57 @@ func (s iotestSmall) Read(p []byte) (int, error) { return s.r.Read(p[:min(len(p)
 func TestHandshake(t *testing.T) {
 	h := http.Header{"Upgrade": {"WebSocket"}, "Sec-Websocket-Extensions": {"permessage-deflate"}}
 	r := &http.Response{StatusCode: 101, Header: h}
-	if Is(r) {
-		t.Error("with an extension the frames are not known")
+	if !Is(r) || len(h) != 1 {
+		t.Errorf("an extension that was not offered is passed on: %v", h)
 	}
-	if Offer(h); len(h) != 1 || !Is(r) {
+	h.Set("Sec-WebSocket-Extensions", "x")
+	if !Offer(h) || len(h) != 1 || Offer(http.Header{"Upgrade": {"h2c"}}) {
 		t.Errorf("%v", h)
 	}
 	if r.StatusCode = 200; Is(r) {
 		t.Error("200 opens none")
+	}
+}
+
+// A rule that comes after something that is no frame ends the connection.
+func TestRuleAfterBrokenFrame(t *testing.T) {
+	h := &handler{mode: Pass}
+	s := stream{h: h, most: 100}
+	bad := []byte{0xf1, 1, 'x'}
+	for range 2 {
+		if out, err := s.feed(bad); err != nil || !bytes.Equal(out, bad) {
+			t.Fatalf("%x %v", out, err)
+		}
+	}
+	h.mode = Hold
+	if out, err := s.feed([]byte{0x81, 1, 'x'}); err != ErrProtocol || len(out) > 0 {
+		t.Errorf("%x %v", out, err)
+	}
+}
+
+// What messages being held take is given back, and is not without a limit.
+func TestHeldRoom(t *testing.T) {
+	whole := func() *handler {
+		return &handler{mode: Hold, edit: func(p string, _ bool) (string, bool) { return p, false }}
+	}
+	start := append([]byte{0x81, 127}, 0, 0, 0, 0, 0, 4, 0, 0) // 256 KB
+	site := &pipe{Reader: bytes.NewReader(nil)}
+	c := Wrap(site, whole(), whole(), 256<<10)
+	if _, err := c.Write(append(start, make([]byte, 200<<10)...)); err != nil || site.Len() > 0 || heldAll.Load() < 200<<10 {
+		t.Fatalf("%v, %d on, %d held", err, site.Len(), heldAll.Load())
+	}
+	c.Close()
+	if n := heldAll.Load(); n != 0 {
+		t.Errorf("%d still held", n)
+	}
+	heldAll.Store(heldRoom + 1)
+	defer heldAll.Store(0)
+	c = Wrap(site, whole(), whole(), 256<<10)
+	if _, err := c.Write(append(start, make([]byte, 200<<10)...)); err != nil || site.Len() < 200<<10 {
+		t.Errorf("%v, %d on", err, site.Len())
+	}
+	if n := heldAll.Load(); n != heldRoom+1 {
+		t.Errorf("%d too many", n-heldRoom-1)
 	}
 }
 

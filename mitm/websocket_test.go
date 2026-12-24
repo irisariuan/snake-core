@@ -3,6 +3,7 @@ package mitm
 import (
 	"context"
 	"crypto/tls"
+	"io"
 	"net"
 	"net/http"
 	"slices"
@@ -188,6 +189,74 @@ func TestWebSocketMessages(t *testing.T) {
 	if m := ev.Messages[4]; m.Kind != "close" || m.Code != 4001 || m.Text != "bye" || !m.Sent {
 		t.Errorf("%+v", m)
 	}
+}
+
+// Without contents and rules the messages are counted all the same.
+func TestWebSocketCounts(t *testing.T) {
+	r, _ := rulesRig(t, []string{"http/1.1"}, config.MITM{On: true, SiteRules: []string{"example.com"}}, echo)
+	r.Hub.After(0)
+	k := dialEcho(t, r, "/")
+	for range 2 {
+		k.say(websocket.MessageText, "abc")
+		k.hear("abc")
+	}
+	until(t, &r.Hub, func(e inspect.Event) bool {
+		return e.MsgsSent == 2 && e.MsgsRecv == 2 && e.Sent == 6 && len(e.Messages) == 0 && !e.Done
+	})
+}
+
+// raw answers the handshake with these headers and then says "secret".
+func raw(header string) http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) {
+		c, _, _ := http.NewResponseController(w).Hijack()
+		defer c.Close()
+		_, _ = io.WriteString(c, "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\n"+header+"\r\n\x81\x06secret\x81\x02ok")
+		_, _ = io.Copy(io.Discard, c)
+	}
+}
+
+// byHand sends a request by hand and returns what comes until upTo or the end.
+func byHand(t *testing.T, r *rig, header, upTo string) string {
+	t.Helper()
+	c, err := tls.Dial("tcp", r.ln.Addr().String(), &tls.Config{ServerName: "example.com", RootCAs: r.trusted(), NextProtos: []string{"http/1.1"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	_ = c.SetDeadline(time.Now().Add(5 * time.Second))
+	if header != "" {
+		header = "Connection: Upgrade\r\n" + header
+	}
+	_, _ = io.WriteString(c, "GET / HTTP/1.1\r\nHost: example.com\r\n"+header+"\r\n")
+	var got []byte
+	for b := make([]byte, 1024); upTo == "" || !strings.HasSuffix(string(got), upTo); {
+		n, err := c.Read(b)
+		if got = append(got, b[:n]...); err != nil {
+			if upTo != "" {
+				t.Fatalf("%v after %q", err, got)
+			}
+			break
+		}
+	}
+	return string(got)
+}
+
+// A site cannot get around the rules with an extension nobody offered it.
+func TestWebSocketExtensionNotOffered(t *testing.T) {
+	r, _ := rulesRig(t, []string{"http/1.1"}, config.MITM{On: true, SiteRules: []string{"example.com",
+		"drop[part=message]:example.com;text:secret"}}, raw("Upgrade: websocket\r\nSec-WebSocket-Extensions: permessage-deflate\r\n"))
+	got := byHand(t, r, "Upgrade: websocket\r\nSec-WebSocket-Extensions: permessage-deflate\r\n", "\x81\x02ok")
+	if strings.Contains(got, "secret") || strings.Contains(got, "deflate") {
+		t.Errorf("%q", got)
+	}
+}
+
+// One that nobody asked for ends in the live view too.
+func TestWebSocketNotAskedFor(t *testing.T) {
+	r, _ := rulesRig(t, []string{"http/1.1"}, config.MITM{On: true, SiteRules: []string{"example.com"}}, raw("Upgrade: websocket\r\n"))
+	r.Hub.After(0)
+	byHand(t, r, "", "")
+	until(t, &r.Hub, func(e inspect.Event) bool { return e.Done && !e.WebSocket })
 }
 
 // Lines that write into a body do the same with a message of part=message.

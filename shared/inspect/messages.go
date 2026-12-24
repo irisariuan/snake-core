@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"io"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -16,7 +17,7 @@ const (
 	// messagesKeep and messagesMax bound the messages that are kept of one
 	// connection, and their bytes. The oldest go first.
 	messagesKeep = 500
-	messagesMax  = contentMax / 4
+	messagesMax  = contentMax / 8
 	// textMax is how much is kept of one message, binaryMax of one that is no
 	// text: that is only shown as numbers.
 	textMax   = 64 << 10
@@ -103,6 +104,7 @@ func (s *socket) Close() error {
 type side struct {
 	x         *Exchange
 	host, dir string
+	mode      websock.Mode
 
 	// The message that is on its way.
 	rules []*content.Rule
@@ -122,11 +124,13 @@ func (s *side) Mode(byte) websock.Mode {
 	s.buf, s.cut, s.size, s.ended, s.long = nil, false, 0, false, nil
 	switch {
 	case content.Changes(s.rules):
-		return websock.Hold
+		s.mode = websock.Hold
 	case s.keep || len(s.rules) > 0:
-		return websock.Watch
+		s.mode = websock.Watch
+	default:
+		s.mode = websock.Pass
 	}
-	return websock.Pass
+	return s.mode
 }
 
 func (s *side) Size(n int, last bool) {
@@ -138,7 +142,10 @@ func (s *side) Size(n int, last bool) {
 	}
 	s.x.mu.Unlock()
 	s.size, s.ended = s.size+int64(n), last
-	if last && s.long != nil {
+	switch {
+	case last && s.mode == websock.Pass:
+		s.tell(&Message{}) // not kept, but counted
+	case last && s.long != nil:
 		s.tell(s.long)
 		s.long = nil
 	}
@@ -277,12 +284,20 @@ func (h *Hub) add(e *Event, m Message) {
 	// Who was given the messages keeps them as they are: this only appends.
 	e.Messages = append(e.Messages, m)
 	e.texts += m.size()
+	if len(e.Messages) > messagesKeep || e.texts > messagesMax {
+		e.trim(messagesKeep*7/8, messagesMax*7/8) // some more, not to do it each time
+	}
+}
+
+// trim leaves the newest messages, at most so many and of that size. They are
+// copied: the old ones would stay in memory with their list.
+func (e *Event) trim(keep, most int) {
 	drop := 0
-	for len(e.Messages)-drop > messagesKeep || e.texts > messagesMax {
+	for drop < len(e.Messages) && (len(e.Messages)-drop > keep || e.texts > most) {
 		e.texts -= e.Messages[drop].size()
 		drop++
 	}
-	e.Messages = e.Messages[drop:]
+	e.Messages = slices.Clone(e.Messages[drop:])
 }
 
 // Message returns one message of an event.

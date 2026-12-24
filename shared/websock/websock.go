@@ -4,7 +4,7 @@
 // taken care of here.
 //
 // It takes no extensions, so whoever passes the handshake on leaves them out
-// (Offer): messages then come uncompressed, and one that is first looked at
+// (Offer, Is): messages then come uncompressed, and one that is first looked at
 // hours after the connection was opened can be read.
 package websock
 
@@ -15,6 +15,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync/atomic"
 )
 
 // The kinds of messages.
@@ -39,7 +40,8 @@ const (
 type Handler interface {
 	// Mode is asked when a message of a kind (Text, Binary) begins. While it
 	// says Hold for texts, a connection that breaks the rules of the protocol
-	// is ended; otherwise it is left alone from there on.
+	// is ended; otherwise it is left alone from there on, and Mode(Text) asked
+	// again with all that comes.
 	Mode(kind byte) Mode
 	// Piece gets the next part of a watched message, with last its end. Close
 	// messages come here too, whole.
@@ -57,19 +59,26 @@ type Handler interface {
 // gets past a Handler that edits.
 var ErrProtocol = errors.New("websocket: not a frame that can be read")
 
-// Is reports whether an answer of 101 opens a WebSocket that can be read: one
-// without extensions.
+// Is reports whether the answer to a request that asked for a WebSocket (see
+// Offer) opens one. It takes out the extensions that a site chose though it
+// was offered none: the app did offer some, and would believe it.
 func Is(answer *http.Response) bool {
-	return answer.StatusCode == http.StatusSwitchingProtocols && has(answer.Header, "Upgrade", "websocket") &&
-		len(answer.Header.Values("Sec-WebSocket-Extensions")) == 0
+	if answer.StatusCode != http.StatusSwitchingProtocols || !has(answer.Header, "Upgrade", "websocket") {
+		return false
+	}
+	answer.Header.Del("Sec-WebSocket-Extensions")
+	return true
 }
 
-// Offer takes the extensions out of a request that asks for a WebSocket: they
-// are an offer that a site may turn down as well (RFC 6455, 9.1).
-func Offer(req http.Header) {
-	if has(req, "Upgrade", "websocket") {
-		req.Del("Sec-WebSocket-Extensions")
+// Offer reports whether a request asks for a WebSocket, and takes the
+// extensions out of it: they are an offer that a site may turn down as well
+// (RFC 6455, 9.1).
+func Offer(req http.Header) bool {
+	if !has(req, "Upgrade", "websocket") {
+		return false
 	}
+	req.Del("Sec-WebSocket-Extensions")
+	return true
 }
 
 func has(h http.Header, name, want string) bool {
@@ -110,18 +119,51 @@ type stream struct {
 	sent bool   // held, and its start was sent on: the rest passes
 	drop bool
 	tmp  []byte
+
+	held  atomic.Int64 // of heldAll
+	ended atomic.Bool  // nothing is to be held any more
+}
+
+const (
+	// heldRoom is how much of the messages being held may be kept at once, of
+	// all connections: a phone gives a VPN little memory. While it is full, no
+	// more than a small message (small) is held of one.
+	heldRoom = 8 << 20
+	small    = 16 << 10
+)
+
+var heldAll atomic.Int64
+
+// count takes the held message into heldAll, or out of it.
+func (s *stream) count() {
+	n := int64(cap(s.buf))
+	if n <= small {
+		n = 0
+	}
+	if n != s.held.Load() {
+		heldAll.Add(n - s.held.Swap(n))
+		if s.ended.Load() {
+			s.end()
+		}
+	}
+}
+
+// end is for a connection that was closed, maybe while feed runs.
+func (s *stream) end() {
+	s.ended.Store(true)
+	heldAll.Add(-s.held.Swap(0))
 }
 
 // feed takes what came and returns what to send on; it is good until the next
 // call. p is not changed.
 func (s *stream) feed(p []byte) ([]byte, error) {
 	if s.blind {
+		if s.h.Mode(Text) == Hold {
+			return nil, ErrProtocol // a rule that came since
+		}
 		return p, nil
 	}
 	s.out = s.out[:0]
-	if cap(s.out) > 64<<10 {
-		s.out = nil
-	}
 	for len(p) > 0 || s.frame && s.left == 0 {
 		if !s.frame {
 			n := s.size()
@@ -137,6 +179,7 @@ func (s *stream) feed(p []byte) ([]byte, error) {
 				}
 				// Whoever it is for will end it, or knows better.
 				s.blind, s.buf = true, nil
+				s.count()
 				s.out = append(append(s.out, s.head[:s.have]...), p...)
 				return s.out, nil
 			}
@@ -242,16 +285,22 @@ func (s *stream) payload(p []byte, end bool) error {
 		return s.write(more, last, s.plain(p))
 	default:
 		for !s.sent && !s.drop {
-			n := min(len(p), s.most-len(s.buf))
+			most := s.most
+			if heldAll.Load() > heldRoom {
+				most = min(most, max(small, len(s.buf)))
+			}
+			n := min(len(p), most-len(s.buf))
 			s.buf = append(s.buf, s.plain(p[:n])...)
+			s.count()
 			p = p[n:]
 			if len(p) == 0 && !last {
 				return nil // also when it is full: this may be all of it
 			}
 			cut := len(p) > 0
 			b, drop := s.h.Edit(s.msg, s.buf, cut)
-			if cap(s.buf) > 16<<10 {
+			if cap(s.buf) > small {
 				s.buf = nil // connections are open for hours
+				s.count()
 			}
 			if s.drop = drop; drop {
 				return nil
@@ -338,6 +387,13 @@ func Wrap(site io.ReadWriteCloser, up, down Handler, most int) *Conn {
 	return &Conn{site: site, up: stream{h: up, most: most}, down: stream{h: down, most: most}}
 }
 
+// shrink lets a large out go once it was passed on.
+func (s *stream) shrink() {
+	if cap(s.out) > 64<<10 {
+		s.out = nil
+	}
+}
+
 func (c *Conn) Read(p []byte) (int, error) {
 	if len(p) == 0 {
 		return 0, nil
@@ -356,7 +412,10 @@ func (c *Conn) Read(p []byte) (int, error) {
 		c.err = err
 	}
 	n := copy(p, c.rest) // once nothing is read any more, rest is p itself
-	c.rest = c.rest[n:]
+	if c.rest = c.rest[n:]; len(c.rest) == 0 {
+		c.rest = nil
+		c.down.shrink()
+	}
 	return n, nil
 }
 
@@ -367,6 +426,7 @@ func (c *Conn) Write(p []byte) (int, error) {
 			return 0, werr
 		}
 	}
+	c.up.shrink()
 	if err != nil {
 		return 0, err
 	}
@@ -382,4 +442,9 @@ func (c *Conn) CloseWrite() error {
 }
 
 // Close ends the connection.
-func (c *Conn) Close() error { return c.site.Close() }
+func (c *Conn) Close() error {
+	err := c.site.Close()
+	c.up.end()
+	c.down.end()
+	return err
+}
