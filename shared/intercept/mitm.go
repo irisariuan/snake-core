@@ -923,17 +923,19 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 		return nil, true, ErrExposes
 	}
 	p, passed := m.passes(k, c.BlockRefused)
+	bad := false // tried a moment ago
 	if at := m.siteKey(c, k, r); at != k {
 		if passed && p.site {
 			passed = false // from before the settings changed
 		}
 		if s, failed := m.passes(at, true); failed && !passed {
 			p, passed = s, true
+		} else if failed && p.unknown && fakes && (always || !s.cert) {
+			bad = s.brief // it can be offered the certificate without the site
 		} else if failed {
 			p.unknown = false // no use to offer it the certificate again now
 		}
 	}
-	bad := false // tried a moment ago
 	if passed && p.site && fakes && (always || !p.cert) {
 		bad, passed = p.brief, false
 	}

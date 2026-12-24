@@ -240,6 +240,27 @@ func TestSiteFailsByWay(t *testing.T) {
 	}
 }
 
+// What fake: lines answer needs no site: the certificate is offered again also
+// a moment after the site failed.
+func TestSiteFailsButFakes(t *testing.T) {
+	s := newSite(t, nil)
+	r := newRig(t, s, config.MITM{BlockRefused: true, SiteRules: []string{"fake:" + secretName + "/api;body:x"}})
+	r.ManyPrograms, r.Roots = true, x509.NewCertPool() // it trusts no site
+	r.letPass(keyOf(r.app, secretName), pass{app: r.app, unknown: true}, time.Hour)
+	for i, roots := range []*x509.CertPool{s.roots, r.trusted()} { // told to trust it in between
+		c, err := tls.Dial("tcp", r.ln.Addr().String(), &tls.Config{ServerName: secretName, RootCAs: roots, NextProtos: []string{"h2", "http/1.1"}})
+		if err == nil {
+			c.Close()
+		}
+		if (err == nil) != (i == 1) {
+			t.Fatalf("connection %d: %v", i, err)
+		}
+	}
+	if s := r.Status(); s.SiteErr != 1 {
+		t.Fatalf("tried again: %+v", s)
+	}
+}
+
 func TestStaleECHIsCounted(t *testing.T) {
 	now := echKey(t, 2, publicName)
 	r := newRig(t, newSite(t, nil, now), config.MITM{})
