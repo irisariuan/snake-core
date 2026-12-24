@@ -123,3 +123,17 @@ func TestLoadQuotesSavedValues(t *testing.T) {
 		t.Error("a value without quotation marks was taken")
 	}
 }
+
+// A name may have a _, alone too and next to other lines.
+func TestUnderscoreNames(t *testing.T) {
+	if err := (DNS{Server: "192.0.2.1", Protocol: DNSOverTLS, TLSName: "my_dns.example.com"}).Check(); err != nil {
+		t.Error(err)
+	}
+	want := []string{"my_site.example.com", "!my_nas"}
+	for _, rules := range [][]string{nil, {"drop:example.org"}} {
+		m := MITM{Domains: slices.Clone(want), SiteRules: rules}
+		if err := m.Validate(); err != nil {
+			t.Errorf("with %q: %v", rules, err)
+		}
+	}
+}

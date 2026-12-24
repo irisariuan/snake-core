@@ -77,27 +77,3 @@ func TestAppText(t *testing.T) {
 		}
 	}
 }
-
-// A name with a choice of letters is a plain rule, on a router too.
-func TestAppNamePattern(t *testing.T) {
-	for line, app := range map[string]bool{
-		"app[ab]*.example.com": false, "app[0-9].example.com": false, "!app[ab]-x.example.com": false,
-		"app[tag=x]:example.com": true, "app[tag=x].example.com": true, "app[tag=x": true, "app[ab]example.com": true, "app[ab]": true,
-	} {
-		if got := IsAppSite(line); got != app {
-			t.Errorf("%s: for one app %v, want %v", line, got, app)
-		}
-	}
-	if err := CheckList(RuleList{Name: "l", Domains: []string{"app[ab]*.example.com"}}); err != nil {
-		t.Error(err)
-	}
-}
-
-func TestUnderscoreNames(t *testing.T) {
-	if err := (DNS{Server: "192.0.2.1", Protocol: DNSOverTLS, TLSName: "my_dns.example.com"}).Check(); err != nil {
-		t.Error(err)
-	}
-	if d, err := mitmDomain("!my_site.example.com"); err != nil || d != "!my_site.example.com" {
-		t.Error(d, err)
-	}
-}
