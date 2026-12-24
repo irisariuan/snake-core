@@ -7,6 +7,7 @@ import (
 	"net/netip"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -133,6 +134,8 @@ func TestUnreachable(t *testing.T) {
 func TestSearchHeldUp(t *testing.T) {
 	oldBrowse, oldWait := browse, sendWait
 	hold := make(chan struct{})
+	release := sync.OnceFunc(func() { close(hold) })
+	defer release()
 	started := make(chan struct{}, 2*cap(searches))
 	browse = func(*pair.Kind, context.Context, time.Duration) ([]pair.Found, error) {
 		started <- struct{}{}
@@ -150,16 +153,24 @@ func TestSearchHeldUp(t *testing.T) {
 			t.Fatalf("took %v", took)
 		}
 	}
-	if n := len(started); n != cap(searches) {
-		t.Errorf("%d searches under way, want %d", n, cap(searches))
+	for range cap(searches) {
+		select {
+		case <-started:
+		case <-time.After(5 * time.Second):
+			t.Fatal("too few searches under way")
+		}
 	}
-	close(hold)
+	if len(started) > 0 {
+		t.Errorf("more than %d searches under way", cap(searches))
+	}
+	release()
 	for end := time.Now().Add(5 * time.Second); len(searches) > 0; time.Sleep(time.Millisecond) {
 		if time.Now().After(end) {
 			t.Fatal("the searches held up did not end")
 		}
 	}
 
+	sendWait = 10 * time.Second // the answers come at once
 	browse = func(k *pair.Kind, _ context.Context, _ time.Duration) ([]pair.Found, error) {
 		name := "a server"
 		if k == pair.Control {

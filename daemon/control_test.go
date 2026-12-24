@@ -38,7 +38,7 @@ func init() {
 	}
 }
 
-// Each search answers for its own kind of server.
+// Each address of the API has its own search.
 func TestNearby(t *testing.T) {
 	_, call := controlDaemon(t, config.Default())
 	for p, want := range map[string]string{

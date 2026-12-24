@@ -104,6 +104,11 @@ func findNearby(ctx context.Context, kind *pair.Kind, wait time.Duration) []Near
 	select {
 	case searches <- struct{}{}:
 	default:
+		// No faster than a search, for an app that asks again at once.
+		select {
+		case <-time.After(wait):
+		case <-ctx.Done():
+		}
 		return out
 	}
 	search, answers := browse, make(chan []pair.Found, 1)
