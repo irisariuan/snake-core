@@ -29,34 +29,33 @@ const (
 	// message. Code is always shown whole.
 	linesMost = 3000
 	lineMost  = 2000
-	// compareMost bounds the work of comparing two texts line by line.
-	compareMost = 1 << 20
+	// changesMost is the most changed lines for which what stayed between them
+	// is looked for: the memory grows with its square (4 MB).
+	changesMost = 1000
 )
 
 // CodeLines shows the code of an extension; before, if not nil, is the code it
 // takes the place of.
 func CodeLines(code string, before *string) []Shown {
 	if before == nil {
-		return shown(changes(nil, split(code, false), 0))
+		return shown(compared(nil, split(code, false)))
 	}
-	out := changes(split(*before, false), split(code, false), 0)
-	if *before != code && !marked(out) { // only the ends of lines
-		out = changes(split(*before, true), split(code, true), 0)
-	}
-	return shown(out)
+	// Only the ends of lines changed: else nothing would be seen of it.
+	exact := *before != code && unixEnds(*before) == unixEnds(code)
+	return shown(compared(split(*before, exact), split(code, exact)))
 }
 
 // MessageLines shows what became of a message; after nil: nothing did.
 func MessageLines(before Message, after *Message) []Shown {
 	if after == nil {
-		return shown(cut(changes(nil, split(messageText(before, false), false), linesMost)))
+		return shown(cut(some(compared(nil, split(messageText(before, niceBody(before.Body)), false)))))
 	}
-	was, now := messageText(before, true), messageText(*after, true)
-	out := changes(split(messageText(before, false), false), split(messageText(*after, false), false), linesMost)
-	if was != now && !marked(out) { // only what is left out for the eye
-		out = changes(split(was, true), split(now, true), linesMost)
+	was, now := niceBody(before.Body), niceBody(after.Body)
+	exact := was == now && before.Body != nil && after.Body != nil && *before.Body != *after.Body
+	if exact { // only what is left out for the eye
+		was, now = *before.Body, *after.Body
 	}
-	return shown(cut(out))
+	return shown(cut(some(compared(split(messageText(before, was), exact), split(messageText(*after, now), exact)))))
 }
 
 // ConnectionLines shows what function connection is told.
@@ -65,12 +64,10 @@ func ConnectionLines(c Connection) []Shown {
 	if err != nil {
 		return nil
 	}
-	return shown(cut(changes(nil, split(string(b), false), linesMost)))
+	return shown(cut(some(compared(nil, split(string(b), false)))))
 }
 
-func marked(lines []Shown) bool {
-	return slices.ContainsFunc(lines, func(l Shown) bool { return l.Kind != "" })
-}
+func unixEnds(s string) string { return strings.ReplaceAll(s, "\r\n", "\n") }
 
 // line is a line of a text. on: it goes on with the one before it for all but
 // JavaScript.
@@ -84,7 +81,7 @@ type line struct {
 // keeps the carriage returns before the ends of lines.
 func split(s string, exact bool) []line {
 	if !exact {
-		s = strings.ReplaceAll(s, "\r\n", "\n")
+		s = unixEnds(s)
 	}
 	out := make([]line, 0, strings.Count(s, "\n")+1)
 	for l := range strings.SplitSeq(s, "\n") {
@@ -107,7 +104,7 @@ func split(s string, exact bool) []line {
 	return out
 }
 
-func messageText(m Message, exact bool) string {
+func messageText(m Message, body string) string {
 	var b strings.Builder
 	if m.Status != 0 {
 		b.WriteString(strconv.Itoa(m.Status))
@@ -124,15 +121,23 @@ func messageText(m Message, exact bool) string {
 			b.WriteString("\n" + name + ": " + v)
 		}
 	}
-	if m.Body != nil && *m.Body != "" {
-		b.WriteString("\n\n")
-		// One long line would only say that something changed.
-		if !exact && indent(&b, *m.Body) {
-			return b.String()
-		}
-		b.WriteString(*m.Body)
+	if body != "" {
+		b.WriteString("\n\n" + body)
 	}
 	return b.String()
+}
+
+// niceBody is a body for the eye: one long line would only say that something
+// changed.
+func niceBody(body *string) string {
+	if body == nil {
+		return ""
+	}
+	var b strings.Builder
+	if indent(&b, *body) {
+		return b.String()
+	}
+	return unixEnds(*body)
 }
 
 // indent writes JSON with a line for each of its parts, unless that would be
@@ -222,14 +227,43 @@ func indent(b *strings.Builder, s string) bool {
 	return true
 }
 
-// changes compares two texts; without was nothing is new. All of now is in it,
-// and what is gone. most, if not 0, is about how many lines it gives at most:
-// what is left out is counted, and what changed comes first.
-func changes(was, now []line, most int) []Shown {
+// compared is all of now, and what is gone of was; was nil: nothing is new.
+func compared(was, now []line) []Shown {
 	added := "+"
 	if was == nil {
 		added = ""
 	}
+	out := make([]Shown, 0, len(now)+len(was)/8)
+	n := 0
+	add := func(kind string, lines []line) {
+		for _, l := range lines {
+			s := Shown{Kind: kind, Text: l.text}
+			if kind != "-" && !l.on {
+				n++
+				s.Number = n
+			}
+			out = append(out, s)
+		}
+	}
+	i, j := 0, 0
+	for _, p := range common(was, now) {
+		add("-", was[i:p.was])
+		add(added, now[j:p.now])
+		add("", now[p.now:p.now+p.n])
+		i, j = p.was+p.n, p.now+p.n
+	}
+	add("-", was[i:])
+	add(added, now[j:])
+	return out
+}
+
+// run is n lines that are the same in both texts.
+type run struct{ was, now, n int }
+
+// common finds what stayed, in its order: the most lines there can be (E. W.
+// Myers, "An O(ND) Difference Algorithm and Its Variations", 1986), or none
+// between the first and the last change if there are more than changesMost.
+func common(was, now []line) []run {
 	start := 0
 	for start < len(was) && start < len(now) && was[start] == now[start] {
 		start++
@@ -238,114 +272,179 @@ func changes(was, now []line, most int) []Shown {
 	for end < len(was)-start && end < len(now)-start && was[len(was)-1-end] == now[len(now)-1-end] {
 		end++
 	}
-	out := make([]Shown, 0, min(len(was)+len(now), 2*max(most, len(now))))
-	n := 0
-	add := func(kind string, l line) {
-		s := Shown{Kind: kind, Text: l.text}
-		if kind != "-" && !l.on {
-			n++
-			s.Number = n
-		}
-		out = append(out, s)
-	}
-	// part adds lines that are all of one kind, at most so many: the first
-	// ones, and as many of the last if tail.
-	part := func(kind string, lines []line, most int, tail bool) {
-		skip := len(lines) - most
-		if most == 0 || skip <= 0 {
-			skip = 0
-			most = len(lines)
-		}
-		head := most
-		if skip > 0 && tail {
-			head = most / 2
-		}
+	numbers := map[line]int32{}
+	number := func(lines []line) []int32 {
+		out := make([]int32, len(lines))
 		for i, l := range lines {
-			if i < head || i >= head+skip {
-				add(kind, l)
-				continue
+			k, ok := numbers[l]
+			if !ok {
+				k = int32(len(numbers))
+				numbers[l] = k
 			}
-			if i == head {
-				out = append(out, Shown{Kind: kind, Text: fmt.Sprintf("… (+%d)", skip)})
-			}
-			if kind != "-" && !l.on {
-				n++
-			}
+			out[i] = k
 		}
-	}
-	if was == nil {
-		part("", now, most, false)
 		return out
 	}
-	part("", now[:start], most/3, true)
-	a, b := was[start:len(was)-end], now[start:len(now)-end]
-	if len(a) > 0 && len(b) > 0 && len(a) <= compareMost/len(b) && (most == 0 || len(a)+len(b) <= most) {
-		// same[i][j]: how many lines a[i:] and b[j:] can have in common.
-		w := len(b) + 1
-		same := make([]int32, (len(a)+1)*w)
-		for i := len(a) - 1; i >= 0; i-- {
-			for j := len(b) - 1; j >= 0; j-- {
-				if a[i] == b[j] {
-					same[i*w+j] = same[(i+1)*w+j+1] + 1
-				} else {
-					same[i*w+j] = max(same[(i+1)*w+j], same[i*w+j+1])
-				}
-			}
+	a, b := number(was[start:len(was)-end]), number(now[start:len(now)-end])
+	last := run{len(was) - end, len(now) - end, end}
+
+	// ends[d][k+d] is how far in a one gets with d changes when k = x - y.
+	var ends [][]int32
+	x, y := 0, 0
+	found := len(a) == 0 || len(b) == 0
+	for d := 0; !found; d++ {
+		if d > changesMost {
+			return []run{{0, 0, start}, last}
 		}
-		i, j := 0, 0
-		for i < len(a) && j < len(b) {
+		row := make([]int32, 2*d+1)
+		for k := -d; k <= d; k += 2 {
 			switch {
-			case a[i] == b[j]:
-				add("", b[j])
-				i, j = i+1, j+1
-			case same[(i+1)*w+j] >= same[i*w+j+1]:
-				add("-", a[i])
-				i++
+			case d == 0:
+				x = 0
+			case k == -d || k != d && ends[d-1][k-1+d-1] < ends[d-1][k+1+d-1]:
+				x = int(ends[d-1][k+1+d-1])
 			default:
-				add(added, b[j])
-				j++
+				x = int(ends[d-1][k-1+d-1]) + 1
+			}
+			// Beyond the end of one of them there is nothing.
+			for y = x - k; x < len(a) && y < len(b) && a[x] == b[y]; y = x - k {
+				x++
+			}
+			row[k+d] = int32(x)
+			if x >= len(a) && y >= len(b) {
+				found = true
+				break
 			}
 		}
-		a, b = a[i:], b[j:]
+		ends = append(ends, row)
 	}
-	part("-", a, most/6, false)
-	part(added, b, most/6, false)
-	part("", now[len(now)-end:], most/3, false)
+	out := []run{last}
+	for d := len(ends) - 1; d >= 0; d-- {
+		// Where the way with d changes began to be the same.
+		from := 0
+		k := x - y
+		if d > 0 {
+			if k == -d || k != d && ends[d-1][k-1+d-1] < ends[d-1][k+1+d-1] {
+				from = int(ends[d-1][k+1+d-1])
+			} else {
+				from = int(ends[d-1][k-1+d-1]) + 1
+			}
+		}
+		if n := x - from; n > 0 {
+			out = append(out, run{start + from, start + from - k, n})
+		}
+		if d > 0 {
+			if k == -d || k != d && ends[d-1][k-1+d-1] < ends[d-1][k+1+d-1] {
+				x, y = from, from-k-1
+			} else {
+				x, y = from-1, from-k
+			}
+		}
+	}
+	out = append(out, run{0, 0, start})
+	slices.Reverse(out)
 	return out
 }
 
-// cut shortens long lines of a message: those that took the place of others
-// to where they differ.
+// some leaves lines of a long message out: first those far from a change, then
+// the end of many that changed.
+func some(lines []Shown) []Shown {
+	if len(lines) <= linesMost {
+		return lines
+	}
+	keep := make([]bool, len(lines))
+	for i := range min(len(lines), linesMost/6) {
+		keep[i] = true
+	}
+	const near = 5
+	left := linesMost - linesMost/6
+	for i, in := 0, 0; i < len(lines) && left > 0; i++ {
+		if lines[i].Kind == "" {
+			in = 0
+			continue
+		}
+		if i > 0 && lines[i].Kind != lines[i-1].Kind {
+			in = 0
+		}
+		if in++; in > linesMost/6 {
+			continue
+		}
+		for j := max(0, i-near); j <= min(len(lines)-1, i+near); j++ {
+			if !keep[j] && (lines[j].Kind == "" || j == i) {
+				keep[j] = true
+				left--
+			}
+		}
+	}
+	for i := 0; i < len(lines) && left > 0; i++ {
+		if !keep[i] && lines[i].Kind == "" {
+			keep[i] = true
+			left--
+		}
+	}
+	out := make([]Shown, 0, linesMost+linesMost/6)
+	for i := 0; i < len(lines); {
+		if keep[i] {
+			out = append(out, lines[i])
+			i++
+			continue
+		}
+		from := i
+		for i < len(lines) && !keep[i] && lines[i].Kind == lines[from].Kind {
+			i++
+		}
+		if n := len(out); len(out) >= 2*linesMost {
+			out = append(out[:n:n], Shown{Kind: lines[from].Kind, Text: fmt.Sprintf("… (+%d)", len(lines)-from)})
+			break
+		}
+		out = append(out, Shown{Kind: lines[from].Kind, Text: fmt.Sprintf("… (+%d)", i-from)})
+	}
+	return out
+}
+
+// cut shortens long lines of a message: those that changed to where they
+// differ from the one that is most like them.
 func cut(lines []Shown) []Shown {
 	for i := 0; i < len(lines); {
-		gone := i
-		for i < len(lines) && lines[i].Kind == "-" {
+		from := i
+		for i < len(lines) && lines[i].Kind != "" {
 			i++
 		}
-		next := i
-		for i < len(lines) && lines[i].Kind == "+" {
-			i++
-		}
-		if i == gone {
+		if i == from {
 			lines[i].Text = around(lines[i].Text, 0)
 			i++
 			continue
 		}
-		for j := gone; j < i; j++ {
-			at := 0
-			if other := j + next - gone; j < next && other < i {
-				a, b := lines[j].Text, lines[other].Text
-				for at < len(a) && at < len(b) && a[at] == b[at] {
-					at++
-				}
-				lines[other].Text = around(b, at)
-			} else if j >= next && j-next < next-gone {
-				continue // with the line it took the place of
+		at := make([]int, i-from)
+		for j := from; j < i; j++ {
+			if len(lines[j].Text) <= lineMost {
+				continue
 			}
-			lines[j].Text = around(lines[j].Text, at)
+			for _, other := range lines[from:i] {
+				if other.Kind != lines[j].Kind {
+					at[j-from] = max(at[j-from], same(lines[j].Text, other.Text))
+				}
+			}
+		}
+		for j := from; j < i; j++ {
+			lines[j].Text = around(lines[j].Text, at[j-from])
 		}
 	}
 	return lines
+}
+
+// same is how many bytes at the start of both are the same.
+func same(a, b string) int {
+	n := min(len(a), len(b))
+	const step = 256 // the runtime compares faster than a loop
+	i := 0
+	for i+step <= n && a[i:i+step] == b[i:i+step] {
+		i += step
+	}
+	for i < n && a[i] == b[i] {
+		i++
+	}
+	return i
 }
 
 // around is what is near the place at of a long line.
@@ -378,7 +477,7 @@ func odd(r rune) bool {
 	switch {
 	case r == ' ' || r == '\t':
 		return false
-	case !unicode.IsGraphic(r) || unicode.Is(unicode.Zs, r) || r == 0x2800:
+	case !unicode.IsGraphic(r) || unicode.Is(unicode.Zs, r) || r == 0x2800 || r == 0x16FE4 || r == 0x1D159:
 		return true
 	}
 	return unicode.In(r, unicode.Other_Default_Ignorable_Code_Point, unicode.Variation_Selector)

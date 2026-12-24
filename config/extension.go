@@ -43,7 +43,7 @@ func checkExtensions(all []Extension) error {
 		if len(x.Code) > MaxCode {
 			return fmt.Errorf("the code of the extension %q is too long: %d KB are the most", x.Name, MaxCode>>10)
 		}
-		if strings.Count(x.Code, "\n") >= maxCodeLines {
+		if codeLines(x.Code) > maxCodeLines {
 			return fmt.Errorf("the code of the extension %q has too many lines: %d are the most", x.Name, maxCodeLines)
 		}
 		if !utf8.ValidString(x.Code) {
@@ -55,6 +55,12 @@ func checkExtensions(all []Extension) error {
 		return fmt.Errorf("the code of all extensions together is too long: %d KB are the most", maxCodes>>10)
 	}
 	return nil
+}
+
+// codeLines counts lines as JavaScript does.
+func codeLines(s string) int {
+	n := 1 + strings.Count(s, "\n") + strings.Count(s, "\r") - strings.Count(s, "\r\n")
+	return n + strings.Count(s, "\u2028") + strings.Count(s, "\u2029")
 }
 
 // ExtensionNames are the names of the extensions, never nil.

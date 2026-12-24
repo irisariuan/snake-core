@@ -219,6 +219,19 @@ function request(r) { return reply({ status: 404, body: r.method + " " + r.url }
 	if a.Change == nil || a.Change.Body == nil || *a.Change.Body != `{"items":[1]}` || kinds != ".....--+.." || a.Body != "" || a.Edited {
 		t.Errorf("%s %+v", kinds, a)
 	}
+	// Only the start of a long one is kept, here up to within a character.
+	x = inspect.Begin(inspect.Options{Hub: &d.mitm.Hub, Host: "site.test"})
+	x.Request(req, "site.test")
+	resp = &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"text/plain"}}, Body: io.NopCloser(strings.NewReader(strings.Repeat("漢", 200<<10))), ContentLength: 600 << 10}
+	x.Response(resp, "site.test")
+	io.Copy(io.Discard, resp.Body)
+	resp.Body.Close()
+	events := d.mitm.Hub.After(0).Events
+	a = Trial{}
+	callAPI(t, h, "POST", "/v1/extensions/try", map[string]any{"code": `function answer(a) { log(a.body[0]) }`, "function": "answer", "live": events[len(events)-1].ID}, 200, &a)
+	if a.Body != inspect.BodyCut || len(a.Log) != 1 || a.Log[0] != "漢" {
+		t.Errorf("%s %v %+v", a.Body, a.Log, a.Error)
+	}
 	a = Trial{}
 	callAPI(t, h, "POST", "/v1/extensions/try", map[string]any{"code": code, "function": "request", "live": id}, 200, &a)
 	if a.Change == nil || !a.Change.Reply || a.Lines[0].Text != "404" || a.Lines[len(a.Lines)-1].Text != "GET https://site.test/a?b=1" {
@@ -276,13 +289,14 @@ func TestExtensionSettings(t *testing.T) {
 		many = append(many, config.Extension{Name: "a"})
 	}
 	for name, all := range map[string][]config.Extension{
-		"no name":   {{Code: "x"}},
-		"two":       {{Name: "a"}, {Name: "A"}},
-		"too long":  {{Name: "a", Code: strings.Repeat("x", config.MaxCode+1)}},
-		"too many":  many,
-		"lines":     {{Name: "a", Code: strings.Repeat("\n", 20000)}},
-		"not text":  {{Name: "a", Code: "\xff"}},
-		"a bad one": {{Name: "a:b"}},
+		"no name":     {{Code: "x"}},
+		"two":         {{Name: "a"}, {Name: "A"}},
+		"too long":    {{Name: "a", Code: strings.Repeat("x", config.MaxCode+1)}},
+		"too many":    many,
+		"lines":       {{Name: "a", Code: strings.Repeat("\n", 20000)}},
+		"other lines": {{Name: "a", Code: strings.Repeat("\r", 20000)}},
+		"not text":    {{Name: "a", Code: "\xff"}},
+		"a bad one":   {{Name: "a:b"}},
 	} {
 		c := config.Default()
 		c.Extensions = all

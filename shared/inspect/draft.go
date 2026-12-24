@@ -149,6 +149,16 @@ func (e *Event) Message(answer bool) (m extension.Message, body string, err erro
 		name, value, _ := strings.Cut(l, ": ")
 		m.Headers[name] = append(m.Headers[name], value)
 	}
+	if cut { // maybe in the middle of a character
+		for i := len(text) - 1; i >= 0 && i >= len(text)-utf8.UTFMax; i-- {
+			if utf8.RuneStart(text[i]) {
+				if !utf8.FullRuneInString(text[i:]) {
+					text = text[:i]
+				}
+				break
+			}
+		}
+	}
 	switch {
 	case text == "" && missing:
 		return m, BodyMissing, nil

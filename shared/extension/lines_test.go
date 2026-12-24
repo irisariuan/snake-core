@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"math/rand/v2"
 	"runtime"
 	"slices"
 	"strings"
@@ -129,5 +130,97 @@ func TestIndent(t *testing.T) {
 	MessageLines(Message{Method: "GET", Body: &deep}, nil)
 	if runtime.ReadMemStats(&after); after.TotalAlloc-before.TotalAlloc > 20<<20 {
 		t.Error(after.TotalAlloc - before.TotalAlloc)
+	}
+}
+
+// Two changes far from each other are both seen, and only they.
+func TestLinesApart(t *testing.T) {
+	var code strings.Builder
+	for i := range 19000 {
+		fmt.Fprintf(&code, "\"f%d\": 1,\n", i)
+	}
+	was := code.String()
+	now := "// new\n" + strings.Replace(was, `"f18999": 1`, `"f18999": 2`, 1)
+	count := func(lines []Shown) string {
+		var out string
+		for _, l := range lines {
+			if l.Kind != "" {
+				out += l.Kind + l.Text + ";"
+			}
+		}
+		return out
+	}
+	want := `+// new;-"f18999": 1,;+"f18999": 2,;`
+	if got := count(CodeLines(now, &was)); got != want {
+		t.Error(got)
+	}
+	long := strings.Repeat("c", 2500)
+	m := Message{Status: 200, Headers: map[string][]string{"accept": {"x"}, "cookie": {long + "1"}}, Body: &was}
+	n := Message{Status: 200, Headers: map[string][]string{"cookie": {long + "2"}}, Body: &now}
+	out := MessageLines(m, &n)
+	if got := count(out); !strings.HasSuffix(got, want) || !strings.Contains(got, "c1;") || !strings.Contains(got, "c2;") || len(out) > linesMost+10 {
+		t.Errorf("%d %s", len(out), got)
+	}
+	// Ends of lines, next to another change.
+	crlf, lf := "a\r\nb", "a\nb"
+	m, n = Message{Status: 200, Body: &crlf}, Message{Status: 404, Body: &lf}
+	if got := count(MessageLines(m, &n)); got != `-200;+404;-a\u{D};+a;` {
+		t.Error(got)
+	}
+}
+
+func TestCompared(t *testing.T) {
+	r := rand.New(rand.NewPCG(1, 2))
+	text := func() string {
+		b := make([]byte, r.IntN(30))
+		for i := range b {
+			b[i] = "ab\n\n\r"[r.IntN(5)]
+		}
+		return string(b)
+	}
+	for range 20000 {
+		a, b := split(text(), false), split(text(), false)
+		var was, now []string
+		n, marks := 0, 0
+		for _, l := range compared(a, b) {
+			if l.Kind != "+" {
+				was = append(was, l.Text)
+			}
+			if l.Kind != "" {
+				marks++
+			}
+			if l.Kind == "-" {
+				continue
+			}
+			if now = append(now, l.Text); l.Number != 0 {
+				if n++; l.Number != n {
+					t.Fatalf("%v %v: %+v", a, b, l)
+				}
+			}
+		}
+		texts := func(l []line) (out []string) {
+			for _, x := range l {
+				out = append(out, x.text)
+			}
+			return out
+		}
+		if !slices.Equal(was, texts(a)) || !slices.Equal(now, texts(b)) || (marks == 0) != slices.Equal(a, b) {
+			t.Fatalf("%v %v: %q %q", a, b, was, now)
+		}
+		// No longer than by the simple way.
+		best := make([][]int, len(a)+1)
+		for i := range best {
+			best[i] = make([]int, len(b)+1)
+		}
+		for i := range a {
+			for j := range b {
+				if best[i+1][j+1] = max(best[i][j+1], best[i+1][j]); a[i] == b[j] {
+					best[i+1][j+1] = best[i][j] + 1
+				}
+			}
+		}
+		if marks != len(a)+len(b)-2*best[len(a)][len(b)] {
+			t.Fatalf("%v %v: %d", a, b, marks)
+		}
 	}
 }
