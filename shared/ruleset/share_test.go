@@ -309,4 +309,15 @@ func TestSweepNotesUse(t *testing.T) {
 	if scan(20 * time.Second) {
 		t.Error("still there 70 s after its last use")
 	}
+
+	// Nor does one that began before its device was meant.
+	s.Decide(1, "tv", []netip.Addr{addr}, Decision{Rule: "a", Opts: match.Opts{TTL: time.Minute, Share: []string{"kids"}}})
+	scan(50 * time.Second)
+	in = true
+	now = now.Add(20 * time.Second)
+	s.SetOpen(nil)
+	s.Sweep()
+	if _, ok := s.At(1, "tv", addr); ok {
+		t.Error("kept by a connection from before")
+	}
 }

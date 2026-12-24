@@ -61,6 +61,8 @@ type Sessions struct {
 	// open are the connections of the last SetOpen (Open.key).
 	open   map[string][]*Conn
 	openAt time.Time
+	// noted: Sweep has noted their use since, by who was meant then.
+	noted bool
 	// ended are the policies that lost a session since the last Sweep.
 	ended map[int]bool
 	// swept is when Sweep was last called.
@@ -224,13 +226,16 @@ func (s *Sessions) SetOpen(conns []Open) {
 		}
 		now[k] = append(now[k], s.opened(c.Device, slices.Clone(c.Names), c.Addr))
 	}
+	last := s.openAt // they were last seen then; when they ended is not known
+	if s.noted {
+		last = time.Time{}
+	}
 	for _, was := range s.open {
 		for _, c := range was {
-			// It was last seen then; when it ended is not known.
-			c.once.Do(func() { c.end(s.openAt) })
+			c.once.Do(func() { c.end(last) })
 		}
 	}
-	s.open, s.openAt = now, s.Now()
+	s.open, s.openAt, s.noted = now, s.Now(), false
 }
 
 // eachShared calls f for the sessions other devices share with k's by name.
@@ -725,7 +730,7 @@ func (s *Sessions) Sweep() []int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := s.Now()
-	s.swept = now
+	s.swept, s.noted = now, true
 	for k, m := range s.m {
 		for id, x := range m {
 			if !s.alive(k, x) {
