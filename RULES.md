@@ -337,8 +337,9 @@ request `reply(...)`, which answers in the site's place. It cannot lead a
 request to another site. Extensions come before all other MITM rules, which
 then apply to what they made of it. `body` is null, and cannot be changed, when
 it is no text, is longer than 1 MB (256 KB on phones and routers), or does not
-come to its end within 5 seconds. They see the request that opens a WebSocket,
-but not its messages. An extension without one of the two functions lets those
+come to its end within 5 seconds; also when an app sends it without saying how
+long it is. They see the request that opens a WebSocket, but not the answer to
+it nor the messages. An extension without one of the two functions lets those
 messages pass, unless `in=` or `status=` asks for just them.
 
 An extension runs only after you have allowed its code on this device, and

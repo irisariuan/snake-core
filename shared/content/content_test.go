@@ -3,12 +3,14 @@ package content
 import (
 	"bytes"
 	"compress/gzip"
+	"context"
 	"io"
 	"math/rand"
 	"net/http"
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 )
 
 func rule(dir, where, pat, action, repl string, regex bool) Rule {
@@ -469,3 +471,24 @@ func TestCountsBeforeBlock(t *testing.T) {
 		}
 	}
 }
+
+// An upload that stalls goes on after a while with all that comes.
+func TestReadTextStalls(t *testing.T) {
+	pr, pw := io.Pipe()
+	go func() { _, _ = io.WriteString(pw, "abc") }()
+	start := time.Now()
+	texts := Texts{Most: 1000, Space: noLimit{}}
+	_, ok, rest, held, err := texts.Read(t.Context(), pr, http.Header{"Content-Type": {"text/plain"}}, 6, true)
+	if d := time.Since(start); ok || held != 0 || err != nil || d < textWait || d > 2*textWait {
+		t.Errorf("%v %d %v after %v", ok, held, err, d)
+	}
+	go func() { _, _ = io.WriteString(pw, "def"); _ = pw.Close() }()
+	if b, err := io.ReadAll(rest); err != nil || string(b) != "abcdef" {
+		t.Errorf("%q %v", b, err)
+	}
+}
+
+type noLimit struct{}
+
+func (noLimit) Take(context.Context, int) error { return nil }
+func (noLimit) Give(int)                        {}

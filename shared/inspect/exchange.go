@@ -334,7 +334,7 @@ func (x *Exchange) Request(req *http.Request, host string) (blocked bool) {
 	}
 	x.socket = websock.Offer(req.Header)
 	if !blocked {
-		content.Ask(slices.Concat(x.pickAt(host, content.Download, content.Body, content.AnyStatus), x.asks(host, content.Download, content.AnyStatus)), req)
+		content.Ask(slices.Concat(x.pickAt(host, content.Download, content.Body, content.AnyStatus), x.ready(host)), req)
 	}
 	if blocked && req.Body != nil && req.Body != http.NoBody {
 		x.keepBlocked(&req.Body, req.Header, true)

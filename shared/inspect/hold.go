@@ -286,7 +286,7 @@ func (h *Hub) giveRoom(n int) {
 func (x *Exchange) Hold(req *http.Request, host string) (stop, waited bool, err error) {
 	h := x.o.Hub
 	on := h.holds(host)
-	if on == nil || !x.content || x.o.Again || req.Header.Get("Upgrade") != "" {
+	if on == nil || !x.content || x.o.Again || x.reply != nil || req.Header.Get("Upgrade") != "" {
 		return false, false, nil
 	}
 	w := &heldRequest{host: host, answer: make(chan Answer, 1)}

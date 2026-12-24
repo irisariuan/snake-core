@@ -6,7 +6,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -63,7 +62,7 @@ type Host struct {
 	paused func(name string, problem error)
 	now    func() time.Time
 
-	bodies atomic.Int64 // see Room
+	bodies *Room
 
 	mu   sync.Mutex
 	last uint64 // the last known.id
@@ -90,7 +89,7 @@ type health struct {
 
 // NewHost makes a Host. paused can be nil; it must not call the Host.
 func NewHost(engine Engine, limits Limits, paused func(name string, problem error)) *Host {
-	return &Host{engine: engine, limits: limits, paused: paused, now: time.Now, have: map[string]*known{}}
+	return &Host{engine: engine, limits: limits, bodies: NewRoom(limits.Bodies), paused: paused, now: time.Now, have: map[string]*known{}}
 }
 
 // Set takes the extensions of the settings. One whose code is as before
@@ -199,13 +198,16 @@ func (h *Host) Request(name string, m Message) (Change, error) { return h.messag
 // the app. m has the address and the method of its request.
 func (h *Host) Answer(name string, m Message) (Change, error) { return h.message(name, OnAnswer, m) }
 
-// Wants reports whether an extension is to be asked about such messages: false
-// if its code is known to have no such function, while it has the other.
-func (h *Host) Wants(name, function string) bool {
+// Ready says why an extension would not even be asked such a question now, as
+// Request or Answer would (nil: it is asked). It counts as no failure.
+func (h *Host) Ready(name, function string) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	k := h.have[match.ExtensionKey(name)]
-	return k == nil || !k.lacks[lackOf(function)]
+	if err := h.asks(k, function); err != nil {
+		return err
+	}
+	return nil
 }
 
 func lackOf(function string) int {
@@ -215,20 +217,9 @@ func lackOf(function string) int {
 	return 0
 }
 
-// Room says how long a body may be that an extension is given. With ok there
-// is room to read one of size bytes (-1: not known) until free is called.
-func (h *Host) Room(size int64) (most int, free func(), ok bool) {
-	most = h.limits.Body
-	n := int64(most)
-	if size >= 0 {
-		n = min(n, size)
-	}
-	if h.bodies.Add(n) > int64(h.limits.Bodies) {
-		h.bodies.Add(-n)
-		return most, nil, false
-	}
-	return most, sync.OnceFunc(func() { h.bodies.Add(-n) }), true
-}
+// Bodies is how long a body may be that an extension is given, and the room
+// for all that are looked at at once.
+func (h *Host) Bodies() (most int, room *Room) { return h.limits.Body, h.bodies }
 
 func (h *Host) message(name, function string, m Message) (Change, error) {
 	m = h.fit(m)
@@ -322,11 +313,7 @@ func (h *Host) ask(name string, q question, counts bool, read func(reply) *Error
 		return err
 	}
 	id := k.id
-	lacks := q.Function != OnConnection && k.lacks[lackOf(q.Function)]
 	h.mu.Unlock()
-	if lacks {
-		return noFunction(q.Function)
-	}
 	if err := tooLarge(q); err != nil {
 		return err
 	}
@@ -373,6 +360,8 @@ func (h *Host) asks(k *known, function string) *Error {
 		return &Error{Kind: NotAllowed, Message: "it is not allowed on this device yet"}
 	case k.of[kindOf(function)].until.After(h.now()):
 		return &Error{Kind: Paused, Message: "it is paused, as it failed several times"}
+	case function != OnConnection && k.lacks[lackOf(function)]:
+		return noFunction(function)
 	}
 	return nil
 }
@@ -524,7 +513,7 @@ func readChange(function string, m Message, r reply) (Change, *Error) {
 	}
 	c.Message.Headers = headers
 	if g.Reply || function == OnAnswer {
-		if c.Message.Status < 200 || c.Message.Status > 599 {
+		if (g.Reply || c.Message.Status != m.Status) && (c.Message.Status < 200 || c.Message.Status > 599) {
 			return bad("status must be a number from 200 to 599")
 		}
 		// These are of the request, which has long gone.
@@ -532,6 +521,9 @@ func readChange(function string, m Message, r reply) (Change, *Error) {
 		return c, nil
 	}
 	c.Message.Status = 0
+	if c.Message.Method != m.Method && (c.Message.Method == "HEAD" || m.Method == "HEAD") {
+		return bad("HEAD cannot be changed, nor put in the place of another method")
+	}
 	// CONNECT asks for a tunnel, which no page and no app does here.
 	if c.Message.Method != m.Method && (!token(c.Message.Method) || strings.EqualFold(c.Message.Method, "CONNECT")) {
 		return bad("the method is not allowed")
@@ -568,6 +560,10 @@ func readHeaders(before, after map[string][]string, reply bool) (map[string][]st
 	out := make(map[string][]string, len(after))
 	for given, values := range after {
 		name := strings.ToLower(given)
+		if v := before[given]; !reply && len(v) > 0 && slices.Equal(values, v) && out[given] == nil {
+			out[given] = v // whatever the site or the app put there
+			continue
+		}
 		if !token(given) {
 			return bad("the name of a header is not allowed", given)
 		}
