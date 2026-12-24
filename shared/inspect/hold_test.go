@@ -174,6 +174,25 @@ func TestHold(t *testing.T) {
 	}
 }
 
+// On a phone the person leaves the viewer to use the app.
+func TestHoldAway(t *testing.T) {
+	h := holdingHub(t)
+	h.Away = time.Minute
+	h.asked.Store(now() - int64(30*time.Second))
+	if !h.Watching() {
+		t.Fatal("held requests are let go too soon")
+	}
+	h.asked.Store(now() - int64(2*time.Minute))
+	if h.Watching() {
+		t.Fatal("held for good")
+	}
+	h.asked.Store(now() - int64(30*time.Second))
+	h.Hold(nil)
+	if h.Watching() {
+		t.Fatal("watched without a viewer, with nothing held")
+	}
+}
+
 // A request never waits for good.
 func TestHoldEnds(t *testing.T) {
 	was := holdLook

@@ -41,6 +41,10 @@ type Hub struct {
 	// KeepAll also keeps requests that no rule matched while no viewer is
 	// open. It is set before the first use.
 	KeepAll bool
+	// Away is how long requests are held after the viewer was last there
+	// (0: watchFor). On a phone the person has to leave the viewer to use the
+	// app whose requests are held. It is set before the first use.
+	Away time.Duration
 
 	room     content.Room
 	pictures int // Pictures
@@ -61,7 +65,8 @@ type Hub struct {
 	gen  uint64  // how often keep was switched off
 	off  *time.Timer
 
-	hold   *holding // nil: no request waits
+	hold   *holding    // nil: no request waits
+	paused atomic.Bool // hold is set
 	held   map[uint64]*heldRequest
 	bodies int // bytes of the bodies in held
 
@@ -114,7 +119,14 @@ func (h *Hub) Counters() Counters {
 // Watching reports whether a viewer is open: only then is traffic no rule
 // is for looked at.
 func (h *Hub) Watching() bool {
-	return h != nil && (h.viewers.Load() > 0 || since(h.asked.Load()) < watchFor)
+	if h == nil {
+		return false
+	}
+	long := watchFor
+	if h.paused.Load() {
+		long = max(long, h.Away)
+	}
+	return h.viewers.Load() > 0 || since(h.asked.Load()) < long
 }
 
 // Viewers is how many viewers Subscribe serves.

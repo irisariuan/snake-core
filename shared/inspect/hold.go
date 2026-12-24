@@ -111,6 +111,7 @@ func (h *Hub) Hold(lines []string) error {
 		h.endHold()
 	case h.hold == nil:
 		h.hold = on
+		h.paused.Store(true)
 	default:
 		h.hold.lines, h.hold.sites = on.lines, on.sites
 		for _, w := range h.held {
@@ -131,6 +132,7 @@ func (h *Hub) endHold() {
 	if h.hold != nil {
 		close(h.hold.over)
 		h.hold = nil
+		h.paused.Store(false)
 	}
 }
 

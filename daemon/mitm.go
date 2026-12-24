@@ -8,6 +8,7 @@ import (
 	"runtime"
 	"slices"
 	"strconv"
+	"time"
 
 	"github.com/irisariuan/snake-core/config"
 	"github.com/irisariuan/snake-core/mitm"
@@ -77,11 +78,16 @@ const (
 	phonePicture = 512 << 10
 )
 
+// phoneAway is how long a phone holds requests while Snake is not on the
+// screen: the app that makes them has to be.
+const phoneAway = 2 * time.Minute
+
 func newMITM(path string) *mitm.Proxy {
 	m := &mitm.Proxy{Path: filepath.Join(filepath.Dir(path), "mitm-ca.pem")}
 	if runtime.GOOS == "ios" || runtime.GOOS == "android" {
 		m.MaxConns = phoneMITMConns
 		m.Hub.Pictures(phonePicture)
+		m.Hub.Away = phoneAway
 	} else {
 		m.Hub.Pictures(picture)
 	}
