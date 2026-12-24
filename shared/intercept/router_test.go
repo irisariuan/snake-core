@@ -248,10 +248,13 @@ func TestSiteFailsButFakes(t *testing.T) {
 	r.ManyPrograms, r.Roots = true, x509.NewCertPool() // it trusts no site
 	r.letPass(keyOf(r.app, secretName), pass{app: r.app, unknown: true}, time.Hour)
 	for i, roots := range []*x509.CertPool{s.roots, r.trusted()} { // told to trust it in between
-		c, err := tls.Dial("tcp", r.ln.Addr().String(), &tls.Config{ServerName: secretName, RootCAs: roots, NextProtos: []string{"h2", "http/1.1"}})
-		if err == nil {
-			c.Close()
+		c, err := net.Dial("tcp", r.ln.Addr().String())
+		if err != nil {
+			t.Fatal(err)
 		}
+		c.SetDeadline(time.Now().Add(5 * time.Second))
+		err = tls.Client(firefox{c}, &tls.Config{ServerName: secretName, RootCAs: roots, MaxVersion: tls.VersionTLS12, NextProtos: []string{"h2", "http/1.1"}}).Handshake()
+		c.Close()
 		if (err == nil) != (i == 1) {
 			t.Fatalf("connection %d: %v", i, err)
 		}
