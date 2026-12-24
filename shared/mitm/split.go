@@ -105,7 +105,8 @@ func (f *Front) Has(id byte) bool {
 // is the outer name of others. It offers a key made up for the name: a server
 // that does ECH turns that down and sends its own, and its certificate
 // vouches for them. Nobody is asked about a name, and none is sent that was
-// not in the app's hello. nil without an error: name is a site's own.
+// not in the app's hello, but that one may never go out: see OwnName. nil
+// without an error: name is a site's own.
 func Probe(ctx context.Context, conn net.Conn, name string, roots *x509.CertPool) (*Front, error) {
 	key, err := ecdh.X25519().GenerateKey(rand.Reader)
 	if err != nil {
@@ -127,6 +128,39 @@ func Probe(ctx context.Context, conn net.Conn, name string, roots *x509.CertPool
 		return nil, nil
 	}
 	return newFront(name, rej.RetryConfigList)
+}
+
+// OwnName asks a server whether name, which an app's hello with the ECH
+// extension said, is a site's own, without showing it: list, the site's
+// ECHConfigList from its DNS record, hides it behind another name. The server
+// proves with its certificate that it took that. false without an error: this
+// cannot tell, and Probe can, which says the name. That is so when list is
+// empty, when the site no longer does ECH, or when name is itself one that
+// others are hidden behind. dial is called at most twice.
+func OwnName(ctx context.Context, dial func(context.Context) (net.Conn, error), name string, list []byte, roots *x509.CertPool) (own bool, err error) {
+	for first := true; ; first = false {
+		if len(list) == 0 {
+			return false, nil
+		}
+		all, err := parseList(list)
+		if err != nil {
+			return false, err
+		}
+		if slices.ContainsFunc(all, func(c echConfig) bool { return strings.EqualFold(c.publicName, name) }) {
+			return false, nil
+		}
+		conn, err := dial(ctx)
+		if err != nil {
+			return false, err
+		}
+		err = tls.Client(conn, &tls.Config{ServerName: name, RootCAs: roots, MinVersion: tls.VersionTLS13, EncryptedClientHelloConfigList: list}).HandshakeContext(ctx)
+		conn.Close()
+		var rej *tls.ECHRejectionError
+		if err == nil || !first || !errors.As(err, &rej) {
+			return err == nil, err
+		}
+		list = rej.RetryConfigList // new ones, or it no longer has any
+	}
 }
 
 // newFront: nil if none of the configurations is for name, as a site hidden

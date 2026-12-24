@@ -123,15 +123,12 @@ func (m *Proxy) ask(r Request, name string) carrier {
 	old := f.carrier
 	m.mu.Unlock()
 	f.once.Do(func() {
+		list := m.echOf(context.Background(), r.Ask, name) // with a time limit of its own
 		ctx, cancel := context.WithTimeout(context.Background(), probeTimeout)
 		defer cancel()
 		got, long := old, frontFor
 		got.dst, got.at = r.Dst, now
-		var conn net.Conn
-		if conn, got.err = r.Redial(ctx); got.err == nil {
-			got.Front, got.err = mitm.Probe(ctx, conn, name, m.Roots)
-			conn.Close()
-		}
+		got.Front, got.err = m.frontAt(ctx, r, name, list)
 		if got.err == nil && (got.key == nil || got.Front != nil && got.Has(got.key.ID())) {
 			got.key, got.err = mitm.NewOwnKey(name, got.Front)
 		}
@@ -153,6 +150,20 @@ func (m *Proxy) ask(r Request, name string) carrier {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return f.carrier
+}
+
+// frontAt asks the site. A name that Snake's connection to it would hide,
+// with list, is not shown for that either.
+func (m *Proxy) frontAt(ctx context.Context, r Request, name string, list []byte) (*mitm.Front, error) {
+	if own, err := mitm.OwnName(ctx, r.Redial, name, list, m.Roots); own || err != nil {
+		return nil, err
+	}
+	conn, err := r.Redial(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer conn.Close()
+	return mitm.Probe(ctx, conn, name, m.Roots)
 }
 
 // renew has a site asked again: it has turned one of its keys down.
