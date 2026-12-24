@@ -1,6 +1,7 @@
 package config
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -100,6 +101,14 @@ func TestLoadQuotesSavedValues(t *testing.T) {
 	}
 	c, err := Load(path)
 	if err != nil || !slices.Equal(c.MITM.SiteRules, []string{`drop:a.test;text:"a b"`}) || !slices.Equal(c.Policies[0].MITM, []string{`replace:b.test;text:"x: 1";to:y`}) {
+		t.Fatalf("%+v %v", c, err)
+	}
+	// Once: the file then says that its lines are new.
+	c.MITM.SiteRules[0] = `drop:a.test;text:"ads" # why`
+	if err := errors.Join(c.Validate(), c.Save(path)); err != nil {
+		t.Fatal(err)
+	}
+	if c, err = Load(path); err != nil || c.MITM.SiteRules[0] != `drop:a.test;text:"ads" # why` {
 		t.Fatalf("%+v %v", c, err)
 	}
 	// What someone writes now is refused instead.

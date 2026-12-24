@@ -2,6 +2,7 @@ package sitelist
 
 import (
 	"errors"
+	"regexp/syntax"
 	"strings"
 	"unicode"
 )
@@ -25,6 +26,7 @@ var (
 	errQuoteRest  = errors.New(`the value ends at its second quotation mark: write \" for one that belongs to the value`)
 	errCurly      = errors.New(`write straight quotation marks, "like these"`)
 	errEscape     = errors.New(`write \\ for a backslash: only \n, \r and \t mean something else`)
+	errLast       = errors.New(`nothing is behind the last backslash: write \\ for a backslash, and put a value that ends with a space in ""`)
 	errHash       = errors.New(`put the value in "": a # behind a space begins a comment`)
 	errRest       = errors.New(`nothing goes behind the value: options go in brackets behind the command, and a value with ; in it goes in ""`)
 )
@@ -61,6 +63,13 @@ func skipQuoted(line string, from, to int) int {
 	return to
 }
 
+// closed: the option has a value whose quotation marks are closed, or none.
+func closed(option string) bool {
+	v := option[strings.IndexByte(option, '=')+1:]
+	i := trim(v, 0, len(v)).From
+	return i == len(v) || !quoteMark(v[i]) || closing(v[i:]) >= 0
+}
+
 // valueEnd is where the value ends that begins at from: at a semicolon, a
 // comment or to.
 func valueEnd(line string, from, to int) int {
@@ -78,12 +87,12 @@ func valueEnd(line string, from, to int) int {
 // Unquote is the value that is written as raw in a line. With pattern it is a
 // regular expression, which keeps its backslashes.
 func Unquote(raw string, pattern bool) (string, error) {
-	return unquote(raw, pattern, "")
+	return unquote(raw, pattern, false)
 }
 
-// unquote is Unquote where also the letters in more can stand behind a
-// backslash: s, a space.
-func unquote(raw string, pattern bool, more string) (string, error) {
+// unquote is Unquote. With expand it is what a regular expression puts in:
+// \s is a space there, and \$ a $ that means no group.
+func unquote(raw string, pattern, expand bool) (string, error) {
 	switch {
 	case raw == "":
 		return "", nil
@@ -107,6 +116,9 @@ func unquote(raw string, pattern bool, more string) (string, error) {
 			escaped = !escaped && c == '\\'
 		}
 	}
+	if n := len(raw) - len(strings.TrimRight(raw, `\`)); n%2 == 1 {
+		return "", errLast
+	}
 	if pattern || !strings.Contains(raw, `\`) {
 		return raw, nil
 	}
@@ -117,9 +129,7 @@ func unquote(raw string, pattern bool, more string) (string, error) {
 			b.WriteByte(c)
 			continue
 		}
-		if i++; i == len(raw) {
-			return "", errEscape
-		}
+		i++ // it is not the last one
 		switch c = raw[i]; {
 		case c == 'n':
 			c = '\n'
@@ -127,8 +137,10 @@ func unquote(raw string, pattern bool, more string) (string, error) {
 			c = '\r'
 		case c == 't':
 			c = '\t'
-		case strings.IndexByte(more, c) >= 0:
+		case expand && c == 's':
 			c = ' '
+		case expand && c == '$':
+			b.WriteByte('$') // $$ is one for Regexp.Expand
 		case c >= 0x80 || c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z':
 			return "", errEscape
 		}
@@ -142,7 +154,7 @@ var escape = strings.NewReplacer(`\`, `\\`, `"`, `\"`, "\n", `\n`, "\r", `\r`, "
 // Quote writes a value for a line, between "" where it needs them. Unquote
 // reads it.
 func Quote(v string) string {
-	if v != "" && !quoteMark(v[0]) && !curly(v) && !strings.ContainsAny(v, `:;"\[]`) && strings.IndexFunc(v, unicode.IsSpace) < 0 {
+	if v != "" && v[0] != '#' && !quoteMark(v[0]) && !curly(v) && !strings.ContainsAny(v, `:;"\[]`) && strings.IndexFunc(v, unicode.IsSpace) < 0 {
 		return v
 	}
 	return `"` + escape.Replace(v) + `"`
@@ -150,8 +162,13 @@ func Quote(v string) string {
 
 // quotePattern is Quote for a regular expression.
 func quotePattern(v string) string {
-	if got, err := Unquote(v, true); err == nil && got == v {
+	if got, err := Unquote(v, true); err == nil && got == v && v[0] != '#' {
 		return v
+	}
+	if strings.Contains(v, `\Q`) { // no backslash can be added behind it
+		if re, err := syntax.Parse(v, syntax.Perl); err == nil {
+			v = re.String()
+		}
 	}
 	var b strings.Builder
 	b.WriteByte('"')
@@ -169,16 +186,15 @@ func quotePattern(v string) string {
 	return b.String()
 }
 
-// Upgrade writes a saved line the way it is written now. Before values had
-// quotation marks, a text went on to the end of the line, and only ;to: of a
-// replace: line ended it. A line that can be read as it is, or that was wrong
-// then too, stays the same. It is for lines that were saved, never for those
-// that someone writes now: they are refused, not guessed.
+// Upgrade writes a line from before values had quotation marks the way it is
+// written now, with the meaning it had: a text went on to the end of the line,
+// only ;to: of a replace: line ended it, and quotation marks and backslashes
+// were part of it. A line that was wrong then stays the same.
+//
+// The line does not show which form it has: only the caller knows that it is
+// an old one, and a line that has the new form would be changed.
 func Upgrade(line string) string {
-	if _, err := Read(line); err == nil {
-		return line
-	}
-	p, ok, err := Cut(line)
+	p, ok, err := cutAs(line, true)
 	if !ok || err != nil || p.Verb == "" || p.Verb == fake { // fake: always had them
 		return line
 	}
@@ -191,39 +207,21 @@ func Upgrade(line string) string {
 	}
 	regex := false
 	for _, o := range p.Params {
-		v := o.Value.in(line)
-		regex = regex || o.Name == "regex" && strings.EqualFold(v, "true")
-		if _, err := Unquote(v, false); err != nil {
+		if v := o.Value.in(line); v != "" {
+			regex = regex || o.Name == "regex" && strings.EqualFold(v, "true")
 			put(o.Value, Quote(v))
 		}
 	}
-	if p.HasText {
-		all := trim(line, 0, len(line))
-		text, with := trim(line, p.Key.To, all.To), Span{}
-		if p.Verb == replace {
-			if loc := toRe.FindStringIndex(line[p.Key.To:all.To]); loc != nil {
-				with = trim(line, p.Key.To+loc[1], all.To)
-				text = trim(line, p.Key.To, p.Key.To+loc[0])
-			}
-		}
-		if text.From == text.To {
-			return line
-		}
+	if v := p.Text.in(line); v != "" && regex {
+		put(p.Text, quotePattern(v))
+	} else if v != "" {
+		put(p.Text, Quote(v))
+	}
+	if v := p.With.in(line); v != "" {
 		if regex {
-			put(text, quotePattern(text.in(line)))
-		} else {
-			put(text, Quote(text.in(line)))
+			v = oldEscapes.Replace(v)
 		}
-		if with.To > 0 {
-			v := with.in(line)
-			if v == "" {
-				return line
-			}
-			if regex {
-				v = oldEscapes.Replace(v)
-			}
-			put(with, Quote(v))
-		}
+		put(p.With, Quote(v))
 	}
 	b.WriteString(line[at:])
 	if _, err := Read(b.String()); err != nil {

@@ -872,6 +872,11 @@ type Config struct {
 	SniffSNI bool `json:"sniff_sni,omitempty"`
 	// MITM is HTTPS interception on this device.
 	MITM MITM `json:"mitm,omitzero"`
+	// QuotedSites is true once the values in lines for sites (MITM.SiteRules,
+	// Policy.MITM) have quotation marks where they need them. A file without
+	// it is from before: Load writes its lines the new way. Validate sets it
+	// when there are any.
+	QuotedSites bool `json:"quoted_sites,omitempty"`
 	// OtherDNS is the tunnel (id) that asks the name lookups no policy
 	// takes; "" asks them directly. In connected mode it is used away
 	// from saved routers only. On macOS
@@ -1310,6 +1315,7 @@ func (c *Config) Validate() error {
 			return fmt.Errorf("%s: %w", where, err)
 		}
 	}
+	c.QuotedSites = c.hasSiteLines()
 	return c.validateProfiles()
 }
 

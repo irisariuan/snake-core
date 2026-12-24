@@ -2,6 +2,7 @@ package sitelist
 
 import (
 	"reflect"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -55,9 +56,9 @@ func TestFake(t *testing.T) {
 		"fake[status=99]:a.test": errStatus, "fake[status=101]:a.test": errStatus, "fake[status=x]:a.test": errStatus, "fake[status=600]:a.test": errStatus,
 		"fake[delay=2]:a.test": errDelay, "fake[delay=2m]:a.test": errDelay, "fake[delay=-1s]:a.test": errDelay, `fake[method="G T"]:a.test`: errMethod,
 		"fake[header=x]:a.test": errHeader, `fake[header="X: a"b]:a.test`: errQuoteRest, "fake[header=X: a]:a.test": errNeedQuotes, "fake[as=escaped]:a.test": errAs,
-		"fake:a.test;body:a b": errNeedQuotes, `fake:a.test;body:{"a":1}`: errNeedQuotes, `fake:a.test;body:"a`: errQuoteEnd, `fake:a.test;body:\d`: errEscape, "fake:a.test;body:a # b": errHash,
+		"fake:a.test;body:a b": errNeedQuotes, `fake:a.test;body:{"a":1}`: errNeedQuotes, `fake:a.test;body:"a`: errQuoteEnd, `fake:a.test;body:\d`: errEscape, "fake:a.test;body:a # b": errHash, "fake:a.test;body: # b": errHash, "fake:a.test;text:x;body: # b": errHash,
 		"fake:a.test;body:a;text:b": errRest, "fake:a.test;body:a;body:b": errRest, "fake:a.test;text:a;x;body:b": errPartFake, "fake:a.test;text:a;x": errPartFake, "fake:a.test;x;body:b": errPartFake,
-		`fake[regex=true]:a.test;text:a;body:\s`: errEscape, `fake[header="X: a]:a.test`: errBrackets, "fake[as=x]:a.test": errAs, "fake[as=base64]:a.test;body:%": errBase64,
+		`fake[regex=true]:a.test;text:a;body:\s`: errEscape, `fake[header="X: a]:a.test`: errQuoteEnd, "fake[as=x]:a.test": errAs, "fake[as=base64]:a.test;body:%": errBase64,
 		"fake[status=204]:a.test;body:x": errNoBody, `fake[type=a/b;header="content-type: b/c"]:a.test`: errTypeTwice, "fake[status=404:a.test": errBrackets,
 	} {
 		if _, err := Read(line); err != want {
@@ -127,6 +128,10 @@ func TestFakeForm(t *testing.T) {
 	line, err := Fake{Site: "a.test", Text: `a"b`, Regex: true}.Line()
 	if g, ok := ReadFake(line); err != nil || !ok || g.Text != `a\"b` {
 		t.Error(line, err, g)
+	}
+	line, err = Fake{Site: "a.test", Text: `\Qid="7"\E`, Regex: true}.Line()
+	if l, err2 := Read(line); err != nil || err2 != nil || !regexp.MustCompile(l.Action.Rules[0].Pattern).MatchString(`x id="7"`) {
+		t.Error(line, err, err2)
 	}
 	if _, ok := ReadFake("drop:a.test"); ok {
 		t.Error("another line")

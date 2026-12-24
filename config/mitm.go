@@ -115,6 +115,9 @@ func checkSiteLine(l sitelist.Line, err error) error {
 // upgradeSiteLines: a file from before the values of lines had quotation marks
 // keeps working.
 func (c *Config) upgradeSiteLines() {
+	if c.QuotedSites {
+		return
+	}
 	for i, l := range c.MITM.SiteRules {
 		c.MITM.SiteRules[i] = sitelist.Upgrade(l)
 	}
@@ -123,6 +126,11 @@ func (c *Config) upgradeSiteLines() {
 			p.MITM[i] = sitelist.Upgrade(l)
 		}
 	}
+}
+
+// hasSiteLines: there are lines that can have values.
+func (c *Config) hasSiteLines() bool {
+	return len(c.MITM.SiteRules) > 0 || slices.ContainsFunc(c.Policies, func(p Policy) bool { return len(p.MITM) > 0 })
 }
 
 // Intercepts are the lists of the policies that have one in use here, by the

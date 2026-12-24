@@ -31,8 +31,8 @@ import (
 // say otherwise: in= (upload, download), part= (url, headers, body),
 // regex=true and app=. A value with a space or a colon in it goes in "", see
 // Unquote. Texts are matched without regard to case, or with regex=true as
-// regular expressions; the replacement then has $1 for a group, and also \s
-// for a space.
+// regular expressions; the replacement then has $1 for a group, \$ for a $,
+// and also \s for a space.
 
 // Action is what a line does with the traffic.
 type Action struct {
@@ -118,9 +118,9 @@ type Parts struct {
 	Head, Tail Span
 	Params     []Param
 	// Open: the brackets are not closed. Last is then where the option begins
-	// that the line ends in.
-	Open bool
-	Last int
+	// that the line ends in, and Nested says that it has open brackets itself.
+	Open, Nested bool
+	Last         int
 	// Where is the site. Global: it is *, with a path or without.
 	Where  Span
 	Global bool
@@ -159,7 +159,11 @@ func stop(line string, from, to int) int {
 
 // Cut finds the parts of a line that has a command in front or something
 // behind its site. ok is false for any other line. An error is about brackets.
-func Cut(line string) (p Parts, ok bool, err error) {
+func Cut(line string) (p Parts, ok bool, err error) { return cutAs(line, false) }
+
+// cutAs is Cut, with old for a line from before values had quotation marks:
+// see Upgrade.
+func cutAs(line string, old bool) (p Parts, ok bool, err error) {
 	all := trim(line, 0, len(line))
 	at := all.From
 	if at < all.To && line[at] == '#' {
@@ -174,8 +178,8 @@ func Cut(line string) (p Parts, ok bool, err error) {
 		p.Head = Span{at, at + strings.IndexAny(line[at:], ":[") + 1}
 		p.Verb = strings.ToLower(trim(line, at, p.Head.To-1).in(line))
 		if at = p.Head.To; line[at-1] == '[' {
-			if at = p.brackets(line, all.To); p.Open {
-				return p, true, errBrackets
+			if at, err = p.brackets(line, all.To, old); err != nil {
+				return p, true, err
 			}
 		}
 	} else if command.MatchString(line[at:all.To]) {
@@ -197,6 +201,10 @@ func Cut(line string) (p Parts, ok bool, err error) {
 		if i >= 0 {
 			name = strings.ToLower(strings.TrimSpace(key.in(line)[:i]))
 			i += key.From + 1
+			if old && name == "text" {
+				p.cutOld(line, Span{from, i}, all.To)
+				return p, ok, nil
+			}
 			end = valueEnd(line, i, all.To)
 		}
 		switch {
@@ -214,13 +222,28 @@ func Cut(line string) (p Parts, ok bool, err error) {
 	return p, ok, nil
 }
 
+// cutOld reads what is behind ;text: as before values had quotation marks: it
+// goes on to the end of the line, and only ;to: of replace: ends it.
+func (p *Parts) cutOld(line string, key Span, to int) {
+	p.HasText, p.Key, p.Text = true, key, trim(line, key.To, to)
+	if p.Verb != replace {
+		return
+	}
+	if loc := toRe.FindStringIndex(line[key.To:to]); loc != nil {
+		p.HasTo, p.To = true, Span{key.To + loc[0], key.To + loc[1]}
+		p.With = trim(line, p.To.To, to)
+		p.Text = trim(line, key.To, p.To.From)
+	}
+}
+
 // brackets reads the options from behind the [ and returns where the site
-// begins.
-func (p *Parts) brackets(line string, to int) int {
-	from, depth := p.Head.To, 0
+// begins. old: they have no quotation marks and no escapes.
+func (p *Parts) brackets(line string, to int, old bool) (int, error) {
+	from, depth, value := p.Head.To, 0, false // value: behind the = of an option
+	err := errBrackets
 	add := func(end int) {
 		o := trim(line, from, end)
-		from = end + 1
+		from, value = end+1, false
 		if o.From == o.To {
 			return
 		}
@@ -236,11 +259,16 @@ func (p *Parts) brackets(line string, to int) int {
 	for i := from; i < to; i++ {
 		switch line[i] {
 		case '\\':
-			i++
-		case '=':
-			if depth == 0 && strings.Count(line[from:i], "=") == 0 {
-				i = skipQuoted(line, i+1, to) - 1
+			if !old {
+				i++
 			}
+		case '=':
+			if !old && !value && depth == 0 {
+				if i = skipQuoted(line, i+1, to) - 1; i == to-1 && !closed(line[from:to]) {
+					err = errQuoteEnd
+				}
+			}
+			value = true
 		case '[': // of an app's own options
 			depth++
 		case ';':
@@ -253,18 +281,18 @@ func (p *Parts) brackets(line string, to int) int {
 			}
 			colon := trim(line, i+1, to)
 			if colon.From == colon.To || line[colon.From] != ':' {
-				p.Open = true
-				return to
+				p.Open, p.Nested = true, true
+				return to, errBrackets
 			}
 			add(i)
 			p.Tail = Span{i, colon.From + 1}
-			return p.Tail.To
+			return p.Tail.To, nil
 		}
 	}
 	p.Last = min(from, to)
 	add(to)
-	p.Open = true
-	return to
+	p.Open, p.Nested = true, depth > 0
+	return to, err
 }
 
 type cutLine struct {
@@ -395,17 +423,14 @@ func (t cutLine) values(regex bool) (text, with string, err error) {
 	if t.HasTo {
 		last = t.With
 	}
-	if last.To > last.From && t.Comment.To > 0 && !quoteMark(t.line[last.From]) {
+	empty := last.To == last.From
+	if t.Comment.To > 0 && (empty && t.Verb == fake && (t.HasText || t.HasTo) || !empty && !quoteMark(t.line[last.From])) {
 		return "", "", errHash
 	}
 	if text, err = Unquote(t.Text.in(t.line), regex); err != nil {
 		return "", "", err
 	}
-	more := ""
-	if regex && t.Verb == replace {
-		more = "s"
-	}
-	with, err = unquote(t.With.in(t.line), false, more)
+	with, err = unquote(t.With.in(t.line), false, regex && t.Verb == replace)
 	return text, with, err
 }
 
