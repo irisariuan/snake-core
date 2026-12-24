@@ -106,7 +106,7 @@ func checkDevice(id string) error {
 	if a, err := netip.ParseAddr(id); err == nil && a.Zone() == "" {
 		return nil
 	}
-	if _, err := netip.ParsePrefix(id); err == nil {
+	if p, err := netip.ParsePrefix(id); err == nil && !p.Addr().Is4In6() {
 		return nil
 	}
 	return fmt.Errorf("%q is no hardware address, address or range", id)

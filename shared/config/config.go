@@ -1111,17 +1111,13 @@ func (c *Config) validate() error {
 	}
 	lostTunnel := map[int][]string{}
 	for i := range c.Policies {
-		var lost []string
-		c.Policies[i].Tunnels, lost = keep(c.Policies[i].Tunnels)
-		lostTunnel[c.Policies[i].ID] = lost
-	}
-	if c.Network != nil {
-		// A router's program takes a removed tunnel out itself.
-		for _, p := range c.Policies {
-			if gone := lostTunnel[p.ID]; len(gone) > 0 {
-				return fmt.Errorf("policy %q: unknown tunnel %q", p.Name, gone[0])
-			}
+		kept, lost := keep(c.Policies[i].Tunnels)
+		if len(lost) > 0 && c.Network != nil {
+			// A router's program takes a removed tunnel out itself.
+			return fmt.Errorf("policy %q: unknown tunnel %q", c.Policies[i].Name, lost[0])
 		}
+		c.Policies[i].Tunnels = kept
+		lostTunnel[c.Policies[i].ID] = lost
 	}
 	// A removed tunnel leaves the routers that ended at it: removing the
 	// tunnel is the person's word that it is gone.

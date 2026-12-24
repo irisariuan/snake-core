@@ -51,11 +51,15 @@ func TestNetwork(t *testing.T) {
 		"app rule \"group:z": func(c *Config) {
 			c.RuleLists = []RuleList{{Name: "l", Domains: []string{"app:(group:z):example.com"}}}
 		},
-		"app rule \"group:v":  func(c *Config) { c.Policies[0].MITM = []string{`drop[app="group:v"]:example.com`} },
-		"app rule \"group:w":  func(c *Config) { c.MITM.SiteRules = []string{`drop[app="group:w"]:example.com`} },
-		"only device:":        func(c *Config) { c.Policies[0].Apps[0] = "name:curl" },
-		"\"tv\" is no hard":   func(c *Config) { c.Policies[0].Apps[0] = "device:TV" },
-		"\"02:00:00\" is no":  func(c *Config) { c.Policies[0].ExcludeApps[0] = "device:02:00:00" },
+		"app rule \"group:v": func(c *Config) { c.Policies[0].MITM = []string{`drop[app="group:v"]:example.com`} },
+		"app rule \"group:w": func(c *Config) { c.MITM.SiteRules = []string{`drop[app="group:w"]:example.com`} },
+		"only device:":       func(c *Config) { c.Policies[0].Apps[0] = "name:curl" },
+		"\"tv\" is no hard":  func(c *Config) { c.Policies[0].Apps[0] = "device:TV" },
+		"\"02:00:00\" is no": func(c *Config) { c.Policies[0].ExcludeApps[0] = "device:02:00:00" },
+		"/120\" is no":       func(c *Config) { c.Network.Groups[0].Devices[0] = "::ffff:10.8.0.0/120" },
+		"interception": func(c *Config) {
+			c.MITM.Rules = []ContentRule{{Direction: ContentDownload, Where: ContentBody, Pattern: "x", Apps: []string{"group:u"}}}
+		},
 		"one device's":        func(c *Config) { c.Policies[0].Apps[0] = "device:~02" },
 		"unknown tunnel":      func(c *Config) { c.Policies[0].Tunnels[0] = "wgc2" },
 		"exists twice":        func(c *Config) { c.Network.Groups = append(c.Network.Groups, c.Network.Groups[0]) },
@@ -66,8 +70,10 @@ func TestNetwork(t *testing.T) {
 	} {
 		c := routerSettings()
 		change(c)
-		if err := c.ValidateNetwork(); err == nil || !strings.Contains(err.Error(), want) {
-			t.Errorf("%s: %v", want, err)
+		for range 2 { // what is refused stays refused
+			if err := c.ValidateNetwork(); err == nil || !strings.Contains(err.Error(), want) {
+				t.Errorf("%s: %v", want, err)
+			}
 		}
 	}
 }
@@ -91,7 +97,8 @@ func TestNetworkElsewhere(t *testing.T) {
 	if err := c.Validate(); !errors.Is(err, ErrNetwork) {
 		t.Errorf("one policy of a router: %v", err)
 	}
-	// What was no error before is none now: such a rule matches nothing.
+	// What was no error before is none now: such a rule
+	// matches nothing, unless a program had that very name.
 	c = Default()
 	c.Tunnels = []Tunnel{{ID: "t", Type: TypeWireGuard}}
 	c.Policies = []Policy{{ID: 1, Name: "p", Tunnels: []string{"t"}, Apps: []string{"group:Kids", "group:", "children:group:Kids"},
