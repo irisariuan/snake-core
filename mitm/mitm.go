@@ -445,10 +445,10 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 	if err != nil {
 		site.Close()
 		m.fail("%s: making a certificate: %v", r.Name, err)
-		if m.blocks(k) {
-			return shut(nil)
-		}
 		up, err = redial(r)
+		if m.blocks(k) {
+			return shut(up)
+		}
 		return up, false, err
 	}
 	hidden := site.ConnectionState().ECHAccepted
@@ -464,11 +464,14 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 		site.Close()
 		r.Client.Close()
 		m.fail("%s: the app did not accept the certificate: %v", r.Name, err)
+		if m.ca.Load() != ca {
+			return nil, true, errNotAccepted // of the one there is now it says nothing
+		}
 		if mitm.UnknownCA(err) {
 			m.unknown(k, r.App, c.BlockRefused)
 		} else if said(err) {
 			m.letPass(k, pass{app: r.App, reason: "the app does not accept Snake's certificate"}, passFor)
-		} else if !passed { // it stays what it is: the app only went away
+		} else if !m.blocks(k) { // it stays what it is: the app only went away
 			m.strike(k, r.App)
 		}
 		if passed {
