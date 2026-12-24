@@ -1,10 +1,8 @@
 package mitm
 
 import (
-	"errors"
 	"io"
 	"net"
-	"os"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -18,6 +16,9 @@ const halfOpen = 2 * time.Minute
 type Watched struct {
 	net.Conn
 	cut atomic.Bool
+	// A Read that fails now was only interrupted; a real end comes again.
+	// (Not every connection says which it was in the same way.)
+	interrupted atomic.Bool
 
 	mu   sync.Mutex
 	over bool
@@ -34,7 +35,7 @@ func (c *Watched) Cut() bool { return c.cut.Load() }
 
 func (c *Watched) Read(b []byte) (int, error) {
 	n, err := c.Conn.Read(b)
-	if err != nil && !errors.Is(err, os.ErrDeadlineExceeded) { // only interrupted, see Sniff
+	if err != nil && !c.interrupted.Load() {
 		c.cut.Store(true)
 		c.end()
 	}

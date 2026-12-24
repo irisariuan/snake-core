@@ -2,8 +2,10 @@ package mitm
 
 import (
 	"crypto/tls"
+	"errors"
 	"io"
 	"net"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -101,6 +103,24 @@ func TestSniffSiteFirst(t *testing.T) {
 	}
 }
 
+// tunnelled is a connection through a tunnel: gVisor's error for a deadline
+// is no os.ErrDeadlineExceeded.
+type tunnelled struct{ net.Conn }
+
+type tookLong struct{}
+
+func (tookLong) Error() string   { return "i/o timeout" }
+func (tookLong) Timeout() bool   { return true }
+func (tookLong) Temporary() bool { return true }
+
+func (c tunnelled) Read(p []byte) (int, error) {
+	n, err := c.Conn.Read(p)
+	if errors.Is(err, os.ErrDeadlineExceeded) {
+		err = tookLong{}
+	}
+	return n, err
+}
+
 // tlsPair returns two ends; the client's runs on a Watched.
 func tlsPair(t *testing.T) (client, server *tls.Conn) {
 	t.Helper()
@@ -117,7 +137,7 @@ func tlsPair(t *testing.T) (client, server *tls.Conn) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	client = tls.Client(Watch(raw), &tls.Config{InsecureSkipVerify: true})
+	client = tls.Client(Watch(tunnelled{raw}), &tls.Config{InsecureSkipVerify: true})
 	leaf, err := newTestCA(t).Leaf("site.test")
 	if err != nil {
 		t.Fatal(err)

@@ -3,9 +3,7 @@ package mitm
 import (
 	"bytes"
 	"crypto/tls"
-	"errors"
 	"net"
-	"os"
 	"sync"
 	"time"
 )
@@ -38,19 +36,19 @@ var methods = [...]string{"GET ", "HEAD ", "POST ", "PUT ", "PATCH ", "DELETE ",
 // said something, and may be nil; said reports that too.
 func Sniff(app, site *tls.Conn, talks func()) (a, s AppConn, isHTTP, said bool) {
 	var mu sync.Mutex
-	var siteFirst bool
+	var siteFirst, interrupted bool
 	past := time.Unix(1, 0)
 	heard := make(chan []byte, 1)
 	if site != nil {
 		go func() {
 			b := make([]byte, 4<<10)
-			n, err := site.Read(b)
-			if n > 0 || !errors.Is(err, os.ErrDeadlineExceeded) {
-				mu.Lock()
+			n, _ := site.Read(b)
+			mu.Lock()
+			if n > 0 || !interrupted {
 				siteFirst = true
 				app.SetReadDeadline(past)
-				mu.Unlock()
 			}
+			mu.Unlock()
 			heard <- b[:n]
 		}()
 	}
@@ -91,9 +89,19 @@ func Sniff(app, site *tls.Conn, talks func()) (a, s AppConn, isHTTP, said bool) 
 		a = &sniffed{app, b}
 	}
 	if site != nil {
+		mu.Lock()
+		interrupted = true
+		mu.Unlock()
+		w, watched := site.NetConn().(*Watched)
+		if watched {
+			w.interrupted.Store(true)
+		}
 		site.SetReadDeadline(past)
 		first := <-heard
 		site.SetReadDeadline(time.Time{})
+		if watched {
+			w.interrupted.Store(false)
+		}
 		s = site
 		if len(first) > 0 {
 			s = &sniffed{site, first}
