@@ -2,6 +2,8 @@ package config
 
 import (
 	"encoding/json"
+	"net/netip"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -56,13 +58,20 @@ func (c *Config) MoveMITM(name string) (*Config, MovedMITM, error) {
 	for _, d := range slices.Concat(out.MITM.Domains, out.MITM.SiteRules) {
 		_, err := sitelist.Read(d)
 		n := strings.TrimPrefix(d, "!")
-		switch {
-		case err == nil:
+		if err == nil {
 			list = append(list, d)
-		case n == d && !strings.ContainsAny(n, ".:"): // a name of one word, with what is below it
-			list = append(list, "="+n, "*."+n)
-		default:
+			continue
+		}
+		if _, err := netip.ParseAddr(n); err == nil {
 			moved.Left = append(moved.Left, d)
+			continue
+		}
+		// A name that rules take in no other way, such as one of one word,
+		// with what is below it.
+		if n == d && !strings.Contains(n, ".") {
+			list = append(list, "="+n, "**."+n)
+		} else {
+			list = append(list, d[:len(d)-len(n)]+`re:(^|\.)`+regexp.QuoteMeta(n)+"$")
 		}
 	}
 	out.MITM.Domains, out.MITM.SiteRules = []string{}, nil
@@ -70,12 +79,10 @@ func (c *Config) MoveMITM(name string) (*Config, MovedMITM, error) {
 		return out, moved, nil
 	}
 	add := func(p *Policy, lines []string) {
+		// In front: the list for all connections did its work first.
 		n := len(p.MITM)
-		for _, l := range lines {
-			if !slices.Contains(p.MITM, l) {
-				p.MITM = append(p.MITM, l)
-			}
-		}
+		lines = slices.DeleteFunc(slices.Clone(lines), func(l string) bool { return slices.Contains(p.MITM, l) })
+		p.MITM = append(lines, p.MITM...)
 		if len(p.MITM) > n {
 			moved.Policies = append(moved.Policies, p.Name)
 			if p.MITMHeld {
