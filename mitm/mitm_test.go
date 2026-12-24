@@ -447,19 +447,74 @@ func TestAppDoesNotKnowAuthority(t *testing.T) {
 		t.Fatal("the other sites are left alone too")
 	}
 
-	// Blocked instead: nothing gets through, until it knows the authority.
-	r = newRig(t, newSite(t, nil), config.MITM{BlockRefused: true})
+	// Nobody knows which app it was: it may have been any.
+	r = newRig(t, newSite(t, nil), config.MITM{})
+	r.app = config.App{}
 	r.refuseCA(t, secretName)
-	if s := r.wait(t, "listed", func(s Status) bool { return len(s.List) == 1 }); s.List[0].Name != "*" || !s.List[0].Blocked {
+	if s := r.wait(t, "listed", func(s Status) bool { return len(s.List) == 1 }); s.List[0].Name != secretName {
 		t.Fatalf("%+v", s.List)
 	}
-	if !r.DropsQUIC(context.Background(), browser, "other.example", nil) {
+}
+
+// With BlockRefused, nothing of an app that does not know the authority
+// gets through, until it does.
+func TestAppDoesNotKnowAuthorityBlocked(t *testing.T) {
+	c := config.MITM{BlockRefused: true}
+	r := newRig(t, newSite(t, nil), c)
+	r.refuseCA(t, secretName)
+	listed := func(s Status) bool { return len(s.List) == 1 && s.List[0].Name == secretName && s.List[0].Blocked }
+	r.wait(t, "listed", listed)
+	if !r.DropsQUIC(context.Background(), browser, secretName, nil) {
 		t.Fatal("QUIC is a way around")
 	}
 	r.refuseCA(t, secretName)
-	r.wait(t, "counted", func(s Status) bool { return s.Refused == 1 })
+	n := uint64(1)
+	r.wait(t, "counted", func(s Status) bool { return s.Refused == n })
+	shut := func(what string) {
+		t.Helper()
+		if iss, _, err := r.get(r.s.roots); err == nil {
+			t.Fatalf("%s: reached the site: %q", what, iss)
+		}
+		n++
+		r.wait(t, what, func(s Status) bool { return s.Refused == n && listed(s) })
+	}
+	// Where the certificate cannot be offered.
+	r.MaxConns = 1
+	r.active.Add(1)
+	shut("busy")
+	r.active.Add(-1)
+	r.MaxConns = 0
+	roots := r.Roots
+	r.Roots = x509.NewCertPool()
+	shut("the site cannot be vouched for")
+	r.Roots = roots
+	only := c
+	only.On, only.Domains, only.ECHOnly = true, []string{"example"}, true
+	if err := r.Configure(only); err != nil {
+		t.Fatal(err)
+	}
+	shut("the site has no ECH")
+	only.ECHOnly = false
+	if err := r.Configure(only); err != nil {
+		t.Fatal(err)
+	}
 	r.want(t, r.trusted(), true)
 	r.wait(t, "forgotten", func(s Status) bool { return len(s.List) == 0 })
+
+	// Every site was left alone, and now it is to be blocked.
+	r = newRig(t, newSite(t, nil), config.MITM{})
+	r.refuseCA(t, secretName)
+	r.wait(t, "listed", func(s Status) bool { return len(s.List) == 1 && s.List[0].Name == "*" })
+	only.ECHOnly = false
+	if err := r.Configure(only); err != nil {
+		t.Fatal(err)
+	}
+	if !r.Wants(browser, secretName) {
+		t.Fatal("still left alone")
+	}
+	if _, _, err := r.get(r.s.roots); err == nil {
+		t.Fatal("reached the site")
+	}
 }
 
 // One that goes away in the middle is not taken to refuse at once.

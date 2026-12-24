@@ -113,11 +113,13 @@ type pass struct {
 	// unknown: the app does not know the authority. With
 	// config.MITM.BlockRefused it is offered the certificate again on each
 	// connection: refusing it blocks as well, and the site opens as soon as
-	// the app has been told to trust it.
+	// the app has been told to trust it. A connection on which it cannot be
+	// offered is closed.
 	unknown bool
 }
 
-// everySite is the name in a key that stands for all of an app's sites.
+// everySite is the name in a key that stands for all of an app's sites. It
+// only lets through: with config.MITM.BlockRefused it does not count.
 const everySite = "*"
 
 func (k key) every() key { return key{k.app, everySite} }
@@ -284,7 +286,7 @@ func (m *Proxy) Wants(app config.App, name string) bool {
 	if !c.Covers(name) {
 		return false
 	}
-	p, ok := m.passes(keyOf(app, name))
+	p, ok := m.passes(keyOf(app, name), c.BlockRefused)
 	if ok && (p.site || !c.BlockRefused) {
 		m.passed.Add(1)
 		return false
@@ -293,10 +295,16 @@ func (m *Proxy) Wants(app config.App, name string) bool {
 	return true
 }
 
-func (m *Proxy) passes(k key) (pass, bool) {
+// passes returns what is noted about the app and the site, or with block
+// (config.MITM.BlockRefused) unset about the app and every site.
+func (m *Proxy) passes(k key, block bool) (pass, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	for _, k := range [...]key{k, k.every()} {
+	keys := []key{k, k.every()}
+	if block {
+		keys = keys[:1]
+	}
+	for _, k := range keys {
 		p, ok := m.pass[k]
 		if ok && m.clock().Before(p.until) {
 			return p, true
@@ -379,13 +387,23 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 		return r.Up, false, nil
 	}
 	k := keyOf(r.App, r.Name)
-	p, passed := m.passes(k)
+	p, passed := m.passes(k, c.BlockRefused)
 	if passed && (p.site || !c.BlockRefused) {
 		return r.Up, false, nil
 	}
 	if passed && !p.unknown {
 		m.refused.Add(1)
 		r.Up.Close()
+		r.Client.Close()
+		return nil, true, errBlocked
+	}
+	// From here on, passed means that the certificate is offered again, and
+	// that the connection is never left alone.
+	shut := func(c net.Conn) (net.Conn, bool, error) {
+		m.refused.Add(1)
+		if c != nil {
+			c.Close()
+		}
 		r.Client.Close()
 		return nil, true, errBlocked
 	}
@@ -396,20 +414,29 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 	defer m.active.Add(-1)
 	if m.active.Add(1) > most {
 		m.busy.Add(1)
+		if passed {
+			return shut(r.Up)
+		}
 		return r.Up, false, nil
 	}
 
 	// The site first: the app is only answered once it is known that the
 	// site can be vouched for. Until then nothing was sent to the app, and
 	// leaving the connection alone is still possible.
-	site, up, err := m.connect(r, k, c.ECHOnly)
+	site, up, err := m.connect(r, k, c.ECHOnly, passed)
 	if site == nil {
+		if passed {
+			return shut(up)
+		}
 		return up, false, err
 	}
 	leaf, err := ca.Leaf(r.Name)
 	if err != nil {
 		site.Close()
 		m.fail("%s: making a certificate: %v", r.Name, err)
+		if passed {
+			return shut(nil)
+		}
 		up, err = redial(r)
 		return up, false, err
 	}
@@ -427,15 +454,14 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 		r.Client.Close()
 		m.fail("%s: the app did not accept the certificate: %v", r.Name, err)
 		if mitm.UnknownCA(err) {
-			m.unknown(k, r.App)
-			if passed {
-				m.refused.Add(1)
-				return nil, true, errBlocked
-			}
+			m.unknown(k, r.App, c.BlockRefused)
 		} else if said(err) {
 			m.letPass(k, pass{app: r.App, reason: "the app does not accept Snake's certificate"}, passFor)
-		} else {
+		} else if !passed { // it stays what it is: the app only went away
 			m.strike(k, r.App)
+		}
+		if passed {
+			return shut(nil)
 		}
 		return nil, true, errNotAccepted
 	}
@@ -493,8 +519,9 @@ func redial(r Request) (net.Conn, error) {
 }
 
 // connect opens Snake's TLS connection to the site on r.Up. Without one it
-// gives back a connection to join the app with.
-func (m *Proxy) connect(r Request, k key, echOnly bool) (site *tls.Conn, up net.Conn, err error) {
+// gives back a connection to join the app with; with blocked it gives none, and
+// what is noted about the app stays.
+func (m *Proxy) connect(r Request, k key, echOnly, blocked bool) (site *tls.Conn, up net.Conn, err error) {
 	ctx, cancel := context.WithTimeout(context.Background(), handshakeTimeout)
 	defer cancel()
 	ech := m.echOf(ctx, r.Ask, r.Name)
@@ -536,6 +563,11 @@ func (m *Proxy) connect(r Request, k key, echOnly bool) (site *tls.Conn, up net.
 		if raw, err = r.Redial(ctx); err != nil {
 			return nil, nil, err
 		}
+	}
+	if blocked {
+		m.siteErr.Add(1)
+		m.fail("%s: %v", r.Name, err)
+		return nil, nil, err
 	}
 	if errors.Is(err, errClientCert) {
 		m.letPass(k, pass{app: r.App, reason: errClientCert.Error(), site: true}, passFor)
@@ -588,12 +620,13 @@ func (m *Proxy) talk(k key, n int) {
 // its sites, and leaving them all alone now spares the person an error for
 // each: a browser lets nobody past it on a site with HSTS. An app that did
 // accept the certificate elsewhere has more than one list of authorities,
-// so only this site is left alone.
-func (m *Proxy) unknown(k key, app config.App) {
+// so only this site is left alone. So it is when the app is not known (iOS
+// never tells): that would be every app.
+func (m *Proxy) unknown(k key, app config.App, block bool) {
 	m.mu.Lock()
 	accepted := m.accepted[k.every()]
 	m.mu.Unlock()
-	if !accepted {
+	if !accepted && !block && app.Known() {
 		k = k.every()
 	}
 	m.letPass(k, pass{app: app, reason: "the app does not know Snake's certificate", unknown: true}, passFor)
