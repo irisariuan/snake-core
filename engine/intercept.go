@@ -60,8 +60,8 @@ func (e *Engine) intercept(app config.App, policy int, known []string, dst netip
 	var err error
 	switch {
 	case e.mitm.Wants(app, policy, h.ServerName):
-		up, done, err = e.mitm.Intercept(mitm.Request{App: app, Policy: policy, Name: h.ServerName, ALPN: h.ALPN, ECH: h.ECH, Client: in, Up: out, Redial: redial,
-			Ask: e.askFor(app, h.ServerName), Began: func() { e.change(seq, func(r *Record) { r.Intercepted = true }) }})
+		up, done, err = e.mitm.Intercept(mitm.Request{App: app, Policy: policy, Conn: seq, Name: h.ServerName, ALPN: h.ALPN, ECH: h.ECH, Client: in, Up: out, Redial: redial,
+			Ask: e.askFor(app, h.ServerName), Began: func() { e.change(seq, func(r *Record) { r.Intercepted, r.Conn = true, seq }) }})
 	case e.mitm.Exposes(app, h.ServerName, h.ECH):
 		out.Close()
 		err = mitm.ErrExposes

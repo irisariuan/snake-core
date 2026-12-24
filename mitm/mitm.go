@@ -638,6 +638,7 @@ type Request struct {
 	App config.App
 	// Policy took the connection (0: none).
 	Policy int
+	Conn   uint64   // inspect.Event.Conn
 	Name   string   // the server name in its ClientHello
 	ALPN   []string // the protocols in it
 	ECH    bool     // it has the ECH extension
@@ -792,7 +793,7 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 	if (proto == "h2" || proto == "http/1.1") && (set != nil || m.Hub.Watching()) {
 		rules := func() *inspect.Set { return m.cfg.Load().rulesFor(r.Policy, r.App, r.Name) }
 		sent, left = (&mitm.HTTP{App: app, Site: site, Proto: proto, Host: r.Name, Blocked: blockedText, Talks: talks,
-			Exchange: func() mitm.Exchange { return inspect.Begin(rules(), &m.Hub, r.App, r.Name, proto) },
+			Exchange: func() mitm.Exchange { return inspect.Begin(rules(), &m.Hub, r.App, r.Conn, r.Name, proto) },
 			Began:    func(stop func()) { m.begun(o, true, stop) }}).Relay()
 	} else {
 		var stopped atomic.Bool // by new settings

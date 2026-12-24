@@ -35,8 +35,10 @@ type Event struct {
 	Time time.Time `json:"time"`
 	// Whose connection it was: a program on this computer, or a device by
 	// its address.
-	App     any     `json:"app,omitempty"`
-	Client  string  `json:"client,omitempty"`
+	App    any    `json:"app,omitempty"`
+	Client string `json:"client,omitempty"`
+	// Conn tells which requests came on one connection (0: not known).
+	Conn    uint64  `json:"conn,omitempty"`
 	Host    string  `json:"host"`
 	Proto   string  `json:"proto"`
 	Method  string  `json:"method"`
@@ -70,6 +72,7 @@ type Options struct {
 	Hub         *Hub // nil: nothing is kept or counted
 	App         any  // Event.App
 	Client      string
+	Conn        uint64 // Event.Conn
 	Host, Proto string
 
 	// Rules are the content rules for the connection; Policy names whose
@@ -103,7 +106,7 @@ type Exchange struct {
 func Begin(o Options) *Exchange {
 	x := &Exchange{o: o}
 	x.content, x.gen = o.Hub.content()
-	x.ev = Event{Time: time.Now(), App: o.App, Client: o.Client, Host: o.Host, Proto: o.Proto, HasContent: x.content}
+	x.ev = Event{Time: time.Now(), App: o.App, Client: o.Client, Conn: o.Conn, Host: o.Host, Proto: o.Proto, HasContent: x.content}
 	if o.Hub != nil {
 		x.ev.ID = o.Hub.next()
 	}

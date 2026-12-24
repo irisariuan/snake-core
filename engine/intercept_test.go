@@ -112,7 +112,7 @@ func TestInterceptedKeepsItsWay(t *testing.T) {
 	if ours, via := r.browse(t, secure, "video.example"); !ours || via != "tokyo" {
 		t.Fatalf("intercepted %v, by %q", ours, via)
 	}
-	if rec := last(t, r.e, since, secure); !rec.Intercepted || rec.Via != "tokyo" || rec.Error != "" {
+	if rec := last(t, r.e, since, secure); !rec.Intercepted || rec.Conn == 0 || rec.Via != "tokyo" || rec.Error != "" {
 		t.Fatalf("record: %+v", rec)
 	}
 	// Whether the name can be hidden was asked the same way.
@@ -127,7 +127,7 @@ func TestInterceptedKeepsItsWay(t *testing.T) {
 	if ours, via := r.browse(t, "198.51.100.20:443", "plain.example"); ours || via != "direct" {
 		t.Fatalf("not listed: intercepted %v, by %q", ours, via)
 	}
-	if rec := last(t, r.e, since, "198.51.100.20:443"); rec.Intercepted {
+	if rec := last(t, r.e, since, "198.51.100.20:443"); rec.Intercepted || rec.Conn != 0 {
 		t.Fatalf("record: %+v", rec)
 	}
 	// A pause pauses it, and off is off.
