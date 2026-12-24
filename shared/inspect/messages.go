@@ -86,16 +86,20 @@ func (x *Exchange) messages(site io.ReadWriteCloser, host string) io.ReadWriteCl
 	x.ev.WebSocket = true
 	x.mu.Unlock()
 	x.publish()
-	return &socket{Conn: websock.Wrap(site, &side{x: x, host: host, dir: content.Upload}, &side{x: x, host: host, dir: content.Download}, heldMax), x: x}
+	up, down := &side{x: x, host: host, dir: content.Upload}, &side{x: x, host: host, dir: content.Download}
+	return &socket{Conn: websock.Wrap(site, up, down, heldMax), x: x, up: up, down: down}
 }
 
 type socket struct {
 	*websock.Conn
-	x *Exchange
+	x        *Exchange
+	up, down *side
 }
 
 func (s *socket) Close() error {
 	err := s.Conn.Close()
+	s.up.held.End()
+	s.down.held.End()
 	s.x.Finish(nil)
 	return err
 }
@@ -111,7 +115,8 @@ type side struct {
 	keep  bool
 	gen   uint64
 	buf   []byte
-	cut   bool // buf is only the start
+	held  websock.Held // buf
+	cut   bool         // buf is only the start
 	size  int64
 	ended bool     // size is all of it
 	long  *Message // told once it has ended
@@ -160,8 +165,12 @@ func (s *side) Piece(kind byte, p []byte, last bool) {
 	if len(s.rules) > 0 {
 		most = heldMax
 	}
-	n := min(len(p), most-len(s.buf))
+	n := 0
+	if !s.cut {
+		n = min(len(p), s.held.Most(len(s.buf), most)-len(s.buf))
+	}
 	s.buf = append(s.buf, p[:n]...)
+	s.held.Set(cap(s.buf))
 	s.cut = s.cut || n < len(p)
 	if !last {
 		return
@@ -172,6 +181,7 @@ func (s *side) Piece(kind byte, p []byte, last bool) {
 	}
 	s.tell(s.message(text, s.buf, s.cut))
 	s.buf = nil
+	s.held.Set(0)
 }
 
 func (s *side) Edit(kind byte, p []byte, cut bool) (out []byte, drop bool) {

@@ -120,8 +120,7 @@ type stream struct {
 	drop bool
 	tmp  []byte
 
-	held  atomic.Int64 // of heldAll
-	ended atomic.Bool  // nothing is to be held any more
+	held Held // buf
 }
 
 const (
@@ -134,24 +133,38 @@ const (
 
 var heldAll atomic.Int64
 
-// count takes the held message into heldAll, or out of it.
-func (s *stream) count() {
-	n := int64(cap(s.buf))
-	if n <= small {
-		n = 0
+// Held is what the start of a message that is not all there takes of the
+// memory for all of them. The zero value is ready.
+type Held struct {
+	n     atomic.Int64
+	ended atomic.Bool
+}
+
+// Set says how large the buffer is now. Small ones do not count.
+func (h *Held) Set(size int) {
+	if size <= small {
+		size = 0
 	}
-	if n != s.held.Load() {
-		heldAll.Add(n - s.held.Swap(n))
-		if s.ended.Load() {
-			s.end()
+	if n := int64(size); n != h.n.Load() {
+		heldAll.Add(n - h.n.Swap(n))
+		if h.ended.Load() {
+			h.End()
 		}
 	}
 }
 
-// end is for a connection that was closed, maybe while feed runs.
-func (s *stream) end() {
-	s.ended.Store(true)
-	heldAll.Add(-s.held.Swap(0))
+// End is for a connection that was closed, maybe while Set runs.
+func (h *Held) End() {
+	h.ended.Store(true)
+	heldAll.Add(-h.n.Swap(0))
+}
+
+// Most is how long a buffer may get that has so many bytes and may have most.
+func (h *Held) Most(have, most int) int {
+	if heldAll.Load() > heldRoom {
+		return min(most, max(small, have))
+	}
+	return most
 }
 
 // feed takes what came and returns what to send on; it is good until the next
@@ -179,7 +192,7 @@ func (s *stream) feed(p []byte) ([]byte, error) {
 				}
 				// Whoever it is for will end it, or knows better.
 				s.blind, s.buf = true, nil
-				s.count()
+				s.held.Set(cap(s.buf))
 				s.out = append(append(s.out, s.head[:s.have]...), p...)
 				return s.out, nil
 			}
@@ -285,13 +298,9 @@ func (s *stream) payload(p []byte, end bool) error {
 		return s.write(more, last, s.plain(p))
 	default:
 		for !s.sent && !s.drop {
-			most := s.most
-			if heldAll.Load() > heldRoom {
-				most = min(most, max(small, len(s.buf)))
-			}
-			n := min(len(p), most-len(s.buf))
+			n := min(len(p), s.held.Most(len(s.buf), s.most)-len(s.buf))
 			s.buf = append(s.buf, s.plain(p[:n])...)
-			s.count()
+			s.held.Set(cap(s.buf))
 			p = p[n:]
 			if len(p) == 0 && !last {
 				return nil // also when it is full: this may be all of it
@@ -300,7 +309,7 @@ func (s *stream) payload(p []byte, end bool) error {
 			b, drop := s.h.Edit(s.msg, s.buf, cut)
 			if cap(s.buf) > small {
 				s.buf = nil // connections are open for hours
-				s.count()
+				s.held.Set(cap(s.buf))
 			}
 			if s.drop = drop; drop {
 				return nil
@@ -444,7 +453,7 @@ func (c *Conn) CloseWrite() error {
 // Close ends the connection.
 func (c *Conn) Close() error {
 	err := c.site.Close()
-	c.up.end()
-	c.down.end()
+	c.up.held.End()
+	c.down.held.End()
 	return err
 }

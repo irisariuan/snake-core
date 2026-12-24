@@ -381,6 +381,7 @@ func (x *Exchange) Response(resp *http.Response, host string) (blocked bool) {
 		}
 		return true
 	}
+	// A WebSocket waits with its answer; there is no speed for its messages.
 	pace := x.hold(host, content.Download)
 	if site, ok := resp.Body.(io.ReadWriteCloser); ok && x.socket && websock.Is(resp) {
 		resp.Body = x.messages(site, host)

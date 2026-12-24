@@ -156,6 +156,25 @@ func TestMessagesWhenFull(t *testing.T) {
 	}
 }
 
+// A message that is only looked at does not take more than there is room for.
+func TestWatchedRoom(t *testing.T) {
+	r, err := content.Rule{Index: 1, Direction: content.Upload, Where: content.InMessage, Action: "record", Pattern: "zz"}.Compile()
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, held := &Hub{KeepAll: true}, 0
+	start := append([]byte{0x81, 127, 0, 0, 0, 0, 0, 5, 0, 0}, make([]byte, 300<<10)...)
+	for range 60 {
+		_, c := open(h, []*content.Rule{r})
+		defer c.Close()
+		c.Write(start)
+		held += cap(c.(*socket).up.buf)
+	}
+	if held > 12<<20 || held < 6<<20 {
+		t.Errorf("%d KB held", held>>10)
+	}
+}
+
 // Rules of now can have the number of one of before.
 func TestCountAfterRulesChanged(t *testing.T) {
 	routed := 0
