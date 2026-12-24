@@ -144,7 +144,7 @@ func TestFakeForm(t *testing.T) {
 func FuzzFake(f *testing.F) {
 	f.Add(`fake[header="A: \"";regex=true]:a.test;text:'x"\d';body:"\n" # y`)
 	f.Fuzz(func(t *testing.T, line string) {
-		Complete(line, len(line), nil, true)
+		Complete(line, len(line), nil, true, nil)
 		if strings.ContainsAny(line, "\r\n") {
 			return
 		}

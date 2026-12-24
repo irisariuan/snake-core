@@ -22,7 +22,7 @@ import (
 //	remove:example.com;text:old
 //	replace:*;text:old;to:new
 //	fake[status=404]:example.com;body:gone (see fake.go)
-//	append:, header:, slow:, ;field: and conditions (see edit.go)
+//	append:, header:, slow:, extension:, ;field: and conditions (see edit.go)
 //
 // Such a line opens its site too. "*" behind a command is every site that
 // other lines open, and opens none itself.
@@ -75,7 +75,7 @@ var (
 	errPart          = errors.New("behind the site goes ;text: with the text to look for, as in " + textExample)
 	errPartTo        = errors.New("behind the site goes ;text: and then ;to:, as in replace:example.com;text:old;to:new")
 	errNoVerb        = errors.New("say in front what to do, as in " + textExample)
-	errColon         = errors.New("a site stands alone, or behind drop:, record:, replace:, remove:, append:, header:, slow: or fake:, as in drop:example.com")
+	errColon         = errors.New("a site stands alone, or behind drop:, record:, replace:, remove:, append:, header:, slow:, extension: or fake:, as in drop:example.com")
 	errWord          = errors.New("this is not a whole site name: write one such as block.example, or =block for a device with that name")
 	errPath          = errors.New("a path starts with /, has no spaces, and * only at its end")
 	errQuery         = errors.New("a path ends before ? and #: to look for what is behind them, write drop[part=url]:example.com;text:id=1")
@@ -95,7 +95,7 @@ const (
 )
 
 var (
-	verbRe = regexp.MustCompile(`(?i)^(drop|record|replace|remove|append|header|slow|fake)\s*[:\[]`)
+	verbRe = regexp.MustCompile(`(?i)^(drop|record|replace|remove|append|header|slow|extension|fake)\s*[:\[]`)
 	portRe = regexp.MustCompile(`^[^:]*:(\d+|\*)$`)
 	toRe   = regexp.MustCompile(`(?i);\s*to\s*:`)
 )
@@ -132,8 +132,8 @@ type Parts struct {
 	// Key is ;text: and Text what is behind it, To ;to: and With what is
 	// behind that: values as they are written, for Unquote. To is ;value: for
 	// append:, and for fake: ;body:, which can stand there alone. By is the word
-	// of Key in lower case: text, field, body (append:), and set, add or delete
-	// (header:).
+	// of Key in lower case: text, field, body (append:), run (extension:), and set, add or
+	// delete (header:).
 	By                  string
 	Key, Text, To, With Span
 	HasText, HasTo      bool
@@ -321,6 +321,7 @@ type options struct {
 	methods  []string
 	statuses []content.Range
 	speed    int64
+	block    bool // onfail=block
 }
 
 func (t cutLine) options() (o options, err error) {
@@ -367,6 +368,10 @@ func (t cutLine) options() (o options, err error) {
 			o.methods, err = readMethods(o.methods, v)
 		case "speed":
 			o.speed, err = readSpeed(v)
+		case "onfail":
+			if o.block = strings.EqualFold(v, "block"); !o.block {
+				return o, fmt.Errorf("onfail must be block, not %q", v)
+			}
 		case "status":
 			if t.Verb != fake {
 				o.statuses, err = readStatuses(o.statuses, v)
@@ -455,6 +460,9 @@ func (t cutLine) read() (Line, error) {
 	if t.Verb != "" && site[0] == '!' {
 		return Line{}, errNotDo
 	}
+	if t.Verb == extension && !t.HasText && len(t.Params) == 0 {
+		return Line{}, errPartRun // maybe a policy's rule, with a name for the site
+	}
 	var l Line
 	if !t.Global {
 		var err error
@@ -486,6 +494,8 @@ func (t cutLine) read() (Line, error) {
 		return Line{}, errPartHeader
 	case len(t.Other) > 0 && t.Verb == slow:
 		return Line{}, errPartSlow
+	case len(t.Other) > 0 && t.Verb == extension:
+		return Line{}, errPartRun
 	case len(t.Other) > 0:
 		return Line{}, errPart
 	}

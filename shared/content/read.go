@@ -1,0 +1,153 @@
+package content
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"io"
+	"mime"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+	"unicode/utf8"
+)
+
+const (
+	// textWait is how long a body whose text is to be read as a whole may
+	// take: it can also go on for ever. As long again it waits for Space.
+	textWait = 5 * time.Second
+	// textStart is what is read of it without Space: most bodies are no
+	// longer.
+	textStart = 16 << 10
+)
+
+// Space is where bodies that are held share a limit.
+type Space interface {
+	// Take waits for n bytes, no longer than ctx.
+	Take(ctx context.Context, n int) error
+	Give(n int)
+}
+
+var (
+	// ErrSpace: there was no Space for a body in time.
+	ErrSpace = errors.New("too many messages are looked at at once")
+	// ErrLate: a request's body did not come in time.
+	ErrLate = errors.New("the body of the request did not come in time")
+)
+
+// Texts reads whole bodies as text.
+type Texts struct {
+	Most  int // the longest one, in bytes, as it is sent and unpacked
+	Space Space
+	More  Decoder // as for NewPlan
+}
+
+// Read reads a body with these headers as one text, decompressed. ok is
+// false if it is no text, too long, came apart, or takes too long; nothing is
+// waited for if the headers say so already. rest is to stand for the body from
+// now on, and has all of it. length is its length as it is sent (-1: not
+// known).
+//
+// err: it may be a text, but there was no Space for it (ErrSpace), or it was
+// late although its length is known (ErrLate): then the app waits, or others
+// of its uploads leave no room for this one on their connection. held is what
+// it has of Space, also without ok: the caller gives that back when the
+// beginning of rest (or what is sent in its place) has been read.
+//
+// upload: the body is of a request. One of no known length is not read, as it
+// may wait for the answer.
+func (t Texts) Read(ctx context.Context, body io.ReadCloser, h http.Header, length int64, upload bool) (text string, ok bool, rest io.ReadCloser, held int, err error) {
+	mt, _, _ := strings.Cut(h.Get("Content-Type"), ";")
+	if !TextLike(mt) || strings.EqualFold(strings.TrimSpace(mt), "text/event-stream") || h.Get("Content-Range") != "" ||
+		length > int64(t.Most) || upload && length < 0 {
+		return "", false, body, 0, nil
+	}
+	enc := strings.ToLower(strings.TrimSpace(h.Get("Content-Encoding")))
+	if _, known := decoder(enc, nil, t.More); !known {
+		return "", false, body, 0, nil
+	}
+	plain := enc == "" || enc == "identity"
+	// It is taken once and all at once: who waits for more while holding some
+	// can wait for others that do the same.
+	take := func(n int) error {
+		in, cancel := context.WithTimeout(ctx, textWait)
+		defer cancel()
+		if t.Space.Take(in, n) != nil {
+			return ErrSpace
+		}
+		held = n
+		return nil
+	}
+	// keep has it hold no more than n.
+	keep := func(n int) {
+		if n < held {
+			t.Space.Give(held - n)
+			held = n
+		}
+	}
+	a := readAhead(ctx, body)
+	end := time.Now().Add(textWait)
+	b, err := a.peek(min(textStart, t.Most+1), textWait)
+	if err == nil && time.Now().Before(end) {
+		n := t.Most + 1
+		if plain && length >= 0 {
+			n = int(length) + 1
+		}
+		if n > len(b) {
+			left := time.Until(end)
+			if err := take(n); err != nil {
+				return "", false, a, 0, err
+			}
+			b, err = a.peek(n, left)
+		}
+	}
+	if err != io.EOF || len(b) > t.Most {
+		keep(len(b))
+		if upload && err == nil && len(b) <= t.Most {
+			return "", false, a, held, ErrLate
+		}
+		return "", false, a, held, nil
+	}
+	rest = io.NopCloser(bytes.NewReader(b))
+	if plain {
+		keep(len(b))
+		if !utf8.Valid(b) {
+			return "", false, rest, held, nil
+		}
+		return string(b), true, rest, held, nil
+	}
+	if held == 0 {
+		if err := take(t.Most + 1); err != nil {
+			return "", false, rest, 0, err
+		}
+	}
+	dec, _ := decoder(enc, bytes.NewReader(b), t.More)
+	defer dec.Close()
+	out, err := io.ReadAll(io.LimitReader(dec, int64(t.Most)+1))
+	if err != nil || len(out) > t.Most || !utf8.Valid(out) {
+		keep(len(b))
+		return "", false, rest, held, nil
+	}
+	keep(max(len(b), len(out)))
+	return string(out), true, rest, held, nil
+}
+
+// SetText puts a text in the place of a body: it changes the headers that no
+// longer hold. answer: they are those of an answer.
+func SetText(h http.Header, text string, answer bool) io.ReadCloser {
+	if answer {
+		edited(h, true)
+	} else {
+		for _, k := range []string{"Content-Encoding", "Content-MD5", "Digest"} {
+			h.Del(k)
+		}
+	}
+	h.Set("Content-Length", strconv.Itoa(len(text)))
+	mt, params, err := mime.ParseMediaType(h.Get("Content-Type"))
+	if set := params["charset"]; err == nil && set != "" && !strings.EqualFold(set, "utf-8") && strings.ContainsFunc(text, func(r rune) bool { return r >= utf8.RuneSelf }) {
+		params["charset"] = "utf-8" // all of it could be read as such before
+		h.Set("Content-Type", mime.FormatMediaType(mt, params))
+	}
+	return io.NopCloser(strings.NewReader(text))
+}

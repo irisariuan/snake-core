@@ -43,7 +43,7 @@ const maxPatterns = 1000
 // What is wrong with a line.
 var (
 	errAll     = errors.New("this leaves out every site")
-	errAction  = errors.New("rules that redirect, remember or depend on other sites go in a policy: here go sites, and drop:, record:, replace:, remove:, append:, header:, slow: and fake:")
+	errAction  = errors.New("rules that redirect, remember or depend on other sites go in a policy: here go sites, and drop:, record:, replace:, remove:, append:, header:, slow:, extension: and fake:")
 	errAddress = errors.New("sites are opened by their names: write a name here, not an address or a network number")
 	errApp     = errors.New("this list counts for every app: write only the site")
 	errNoName  = errors.New("write a name behind the *, as in *.example.com")

@@ -178,6 +178,7 @@ func StartLog(path string, sys platform.System, log *Log) (*Daemon, error) {
 	d.ext = newExtensions(path, logf)
 	d.ext.changed = d.eng.ForgetExtensions
 	d.eng.SetExtensions(d.ext.host.Connection)
+	d.mitm.Extensions = d.ext.host
 	d.sessions = keepSessions(path, d.eng.Sessions(), logf)
 	if rs, ok := sys.(platform.ResolverSource); ok {
 		d.eng.SetResolvers([]netip.Addr{platform.DNS4, platform.DNS6}, rs.Resolvers)
@@ -862,8 +863,8 @@ type TunnelStatus struct {
 // POST /v1/mitm/fake, "mitm_edit" the lines of sitelist/edit.go,
 // "mitm_messages" part=message and GET /v1/mitm/live/{id}/messages/{n},
 // "mitm_again" the calls of again.go,
-// "extensions" config.Config.Extensions and the calls under
-// /v1/extensions.
+// "extensions" config.Config.Extensions, the rules and the lines of
+// interception that name them, and the calls under /v1/extensions.
 var features = []string{"country", "selection", "dns_protocol", "own_dns", "sniff_sni", "drop_mode", "webrtc", "mitm", "all_private", "missing", "follow_router", "follow_own", "path", "problems", "mitm_rules", "mitm_activity", "policy_mitm", "mitm_move", "mitm_ech", "open_ech", "fake", "mitm_edit", "keep_bodies", "mitm_messages", "mitm_again", "extensions"}
 
 // Status is the daemon's state.

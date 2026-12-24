@@ -394,12 +394,12 @@ func TestDeathCountsOnce(t *testing.T) {
 	defer h.Close()
 	k, one := &known{}, &health{}
 	for range 5 {
-		h.count(k, one, reply{death: 7}, crashed())
+		h.count(k, OnRequest, one, reply{death: 7}, crashed())
 	}
 	if one.failed != 1 {
 		t.Errorf("%d", one.failed)
 	}
-	h.count(k, one, reply{death: 8}, crashed())
+	h.count(k, OnRequest, one, reply{death: 8}, crashed())
 	if one.failed != 2 {
 		t.Errorf("%d", one.failed)
 	}

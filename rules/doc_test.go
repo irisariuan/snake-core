@@ -108,7 +108,7 @@ func TestDocIsWhole(t *testing.T) {
 	for _, c := range []struct{ mode, part, starts string }{
 		{ModeSites, policy, " drop[ route[ session[ redirect[ drop[ttl=-1;"},
 		{ModeAny, policy, "app[ app:children["},
-		{ModeIntercept, sites + mitm, " drop[ record[ replace[ remove[ append[ header[ slow[ fake["},
+		{ModeIntercept, sites + mitm, " drop[ record[ replace[ remove[ append[ header[ slow[ extension[ fake["},
 	} {
 		for _, start := range strings.Split(c.starts, " ") {
 			got := Check(start, Options{Mode: c.mode, Cursor: len(start)}).Completion

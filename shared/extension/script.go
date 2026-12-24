@@ -164,6 +164,12 @@ func (s *script) ask(q question) (r reply) {
 	}()
 	if !s.has[q.Function] {
 		r.Err = &Error{Kind: Code, Message: "the code has no function " + q.Function}
+		if q.Function != OnConnection {
+			r.Err = &Error{Kind: Code, Message: "the code has neither a function request nor a function answer"}
+			if s.has[OnRequest] || s.has[OnAnswer] {
+				r.Err = noFunction(q.Function)
+			}
+		}
 		return r
 	}
 	limit := s.limits.time(q.Function)

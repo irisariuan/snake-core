@@ -11,6 +11,7 @@ import (
 	"golang.org/x/net/http/httpguts"
 
 	"github.com/irisariuan/snake-core/shared/content"
+	"github.com/irisariuan/snake-core/shared/match"
 )
 
 // More commands, and what every command can have:
@@ -25,6 +26,8 @@ import (
 //	append:example.com;field:user.tags;value:new
 //	drop[method=POST]:example.com/api
 //	record[status=4xx]:example.com
+//	extension:example.com;run:NAME
+//	extension[onfail=block;in=upload]:example.com/api;run:NAME
 //
 // method= and status= say for which requests, by how they were sent and by
 // what the site answered: a line with a status is about the answer. fake: has
@@ -35,6 +38,11 @@ import (
 // request goes on, and passes both bodies on at the speed.
 //
 // part=message has append: and ;field: change the messages of a WebSocket.
+//
+// extension: has an extension of the person's (package extension) look at each
+// request and each answer, before the other lines do. It can change or block
+// them, or answer in the site's place. One that fails changes nothing, or
+// blocks with onfail=block.
 //
 // ;field: in place of ;text: is for JSON, see content.Field. What stands
 // behind ;to: and ;value: is JSON if it can be read as such, else a text:
@@ -51,18 +59,22 @@ import (
 // one with more than 64 KB of body still is, or one that a ;field: line is for.
 
 const (
-	appendTo = "append"
-	header   = "header"
-	slow     = "slow"
+	appendTo  = "append"
+	header    = "header"
+	slow      = "slow"
+	extension = "extension"
 )
 
 const (
 	textKey  = "text"
 	fieldKey = "field"
+	runKey   = "run"
 )
 
 // edits: a command that does something else than look for a text.
-func edits(verb string) bool { return verb == appendTo || verb == header || verb == slow }
+func edits(verb string) bool {
+	return verb == appendTo || verb == header || verb == slow || verb == extension
+}
 
 // keys are what can stand behind the site first.
 func keys(verb string) []string {
@@ -73,6 +85,8 @@ func keys(verb string) []string {
 		return []string{"body", fieldKey}
 	case header:
 		return []string{content.SetHeader, content.AddHeader, content.DeleteHeader}
+	case extension:
+		return []string{runKey}
 	case slow:
 		return nil
 	}
@@ -103,6 +117,8 @@ func optionsOf(verb string) []string {
 		return slices.Concat([]string{"in", "part"}, conditions, []string{"app"})
 	case header:
 		return slices.Concat([]string{"in"}, conditions, []string{"app"})
+	case extension:
+		return slices.Concat([]string{"onfail", "in"}, conditions, []string{"app"})
 	case slow:
 		return slices.Concat([]string{"delay", "speed", "in"}, conditions, []string{"app"})
 	}
@@ -113,6 +129,7 @@ var (
 	errPartAppend = errors.New("behind the site goes ;body: with the text to add, or ;field: and then ;value:, as in append:example.com;body:text")
 	errPartHeader = errors.New("behind the site goes ;set:, ;add: or ;delete: with a header, as in header:example.com;set:\"User-Agent: Test\"")
 	errPartSlow   = errors.New("nothing goes behind the site: the options say how slow, as in slow[delay=2s;speed=50KB]:example.com")
+	errPartRun    = errors.New("behind the site goes ;run: with the name of an extension, as in extension:example.com;run:NAME")
 	errNoAdd      = errors.New("write the text to add, as in append:example.com;body:text")
 	errNoField    = errors.New("write the field, as in replace:example.com;field:user.name;to:Bob")
 	errNoValue    = errors.New("say what to add, as in append:example.com;field:user.tags;value:new")
@@ -245,6 +262,21 @@ func (t cutLine) edit(r content.Rule, o options, text, with string) (rules []con
 			rules = append(rules, r)
 		}
 		return rules, "", nil
+	case t.Verb == extension:
+		if !t.HasText {
+			return nil, "", errPartRun
+		}
+		if err := match.CheckExtensionName(text); err != nil {
+			return nil, "", err
+		}
+		r.Action, r.Where, r.Name = content.Extension, content.Whole, text
+		r.Run = &content.Run{Name: text, Block: o.block, Only: in != "" || len(r.Statuses) > 0}
+		if r.Run.Only {
+			break
+		}
+		up := r
+		up.Direction, r.Direction = content.Upload, content.Download
+		return []content.Rule{up, r}, "", nil
 	case t.Verb == header:
 		if !t.HasText {
 			return nil, "", errPartHeader

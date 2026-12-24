@@ -20,7 +20,19 @@ const (
 	Append = "append" // put Rule.Replace behind a body, or see Rule.Field
 	Header = "header" // change a header, see Rule.Header
 	Slow   = "slow"   // hold a message or pass it on slowly, see Rule.Slow
+	// Extension has a script look at a message, see Rule.Run. The caller does
+	// that (package inspect).
+	Extension = "extension"
 )
+
+// Run is what the action Extension does.
+type Run struct {
+	Name  string // of the extension
+	Block bool   // what it gives no answer for is blocked
+	// Only: the rule is for requests alone, or for answers alone. Else an
+	// extension without a function for one of them lets it pass.
+	Only bool
+}
 
 // Whole in place of URL, Headers or Body is a message as such: for the action
 // Slow, and for others on every message, whatever is in it (Rule.Pattern is
@@ -106,7 +118,7 @@ func (e *HeaderEdit) apply(h http.Header) bool {
 // Blocks applies the picked rules for Whole to a message.
 func Blocks(rules []*Rule, hit func(*Rule)) (blocked bool) {
 	for _, r := range rules {
-		if r.Action == Slow {
+		if r.Action == Slow || r.Action == Extension {
 			continue
 		}
 		hit(r)
