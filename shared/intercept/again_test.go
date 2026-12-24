@@ -75,11 +75,14 @@ func TestSentAgainHidden(t *testing.T) {
 				if u != "" {
 					d.URL = u
 				}
-				if id, err = h.Send(d, way); (err != nil) != (c.err && i == len(c.urls)-1) {
+				if id, err = h.Send(d, way, func(o *inspect.Options) { o.Client = "a" }); (err != nil) != (c.err && i == len(c.urls)-1) {
 					t.Fatal(err)
 				}
 				for end := time.Now().Add(5 * time.Second); err == nil; time.Sleep(time.Millisecond) {
 					if e, _ := h.Hub.Event(id); e.Done {
+						if e.Client != "a" {
+							t.Error("more is not asked")
+						}
 						break
 					} else if time.Now().After(end) {
 						t.Fatal("no end")
