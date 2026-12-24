@@ -87,3 +87,24 @@ func TestMoveMITM(t *testing.T) {
 		t.Errorf("%v %+v", err, c)
 	}
 }
+
+// Redirects that did not count before wait with the lines that they get.
+func TestMoveMITMRedirects(t *testing.T) {
+	c := Default()
+	c.MITM.Domains = []string{"bank.test"}
+	c.RuleLists = []RuleList{{Name: "L", Domains: []string{"redirect:bank.test;to:evil.test"}}, {Name: "ads", Domains: []string{"redirector.test"}}}
+	c.Policies = []Policy{{ID: 1, Name: "A", Action: ActionDirect, Domains: []string{"bank.test"}},
+		{ID: 2, Name: "B", Action: ActionDirect, Domains: []string{"bank.test"}, Lists: []string{"L"}},
+		{ID: 3, Name: "C", Action: ActionDirect, Domains: []string{"bank.test"}, Lists: []string{"L"}, MITM: []string{"c.test"}},
+		{ID: 4, Name: "D", Action: ActionDirect, Domains: []string{"bank.test"}, Lists: []string{"L"}, MITM: []string{"bank.test"}},
+		{ID: 5, Name: "E", Action: ActionDirect, Domains: []string{"bank.test"}, Lists: []string{"ads"}}}
+	out, moved, err := c.MoveMITM("Rest")
+	if err != nil || !slices.Equal(moved.Waiting, []string{"B", "C"}) {
+		t.Fatalf("%v %+v %+v", err, moved, out.Policies)
+	}
+	for _, p := range out.Policies {
+		if p.MITMHeld != slices.Contains(moved.Waiting, p.Name) {
+			t.Errorf("%+v", p)
+		}
+	}
+}
