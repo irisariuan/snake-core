@@ -32,9 +32,10 @@ type MITM struct {
 	// OpenECH intercepts the listed sites also where the app hides their
 	// names itself (Encrypted Client Hello): the keys for that are left out
 	// of the answers to lookups. Snake then hides the name on its own
-	// connection. But an app that does not accept the certificate, and does
-	// not look the site up again, shows the name when it is let through. An
-	// experiment, off by default.
+	// connection. Where it cannot intercept one after all, it closes the
+	// connection, and the app is given the keys again. Not covered: for up to
+	// three minutes after interception is paused or turned off, an app may
+	// still show the name. An experiment, off by default.
 	OpenECH bool `json:"open_ech,omitempty"`
 	// BlockRefused refuses the connections of an app to a site for which
 	// it did not accept the certificate, instead of letting them through

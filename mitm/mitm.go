@@ -83,7 +83,13 @@ type Proxy struct {
 	// stripped are the configurations taken out of answers: a program that
 	// was not given one relies on Snake to hide the name.
 	stripped mitm.ECHCache
-	active   atomic.Int64
+	// told is what sites said themselves when they turned a configuration
+	// down: it counts more than what a lookup says.
+	told mitm.ECHCache
+	// owed is until when (Unix nanoseconds) some answer without a
+	// configuration may be in use.
+	owed   atomic.Int64
+	active atomic.Int64
 
 	setMu sync.Mutex // Configure and NewCA, one at a time
 	mu    sync.Mutex
@@ -98,8 +104,12 @@ type Proxy struct {
 	// accepted are the apps (key.name is everySite) that sent something on
 	// an intercepted connection: they know the authority.
 	accepted map[key]bool
-	lastErr  string
-	lastAt   time.Time
+	// bare are the sites whose answers were given out without their
+	// configuration, until when these may be in use, and whole those whose
+	// answers are left as they are for now.
+	bare, whole map[string]time.Time
+	lastErr     string
+	lastAt      time.Time
 
 	intercepted, hidden, noECH, siteErr, busy, passed, refused, quicDropped atomic.Uint64
 
@@ -396,10 +406,12 @@ func (m *Proxy) echOf(ctx context.Context, ask Ask, name string) []byte {
 	defer cancel()
 	cfg, ttl, err := mitm.LookupECH(ctx, ask, name)
 	if err != nil {
-		// The site says so if it has a newer one than this.
-		cfg, _ = m.stripped.Get(name, now)
 		m.fail("%s: looking up whether its name can be hidden: %v", name, err)
 		ttl = 30 * time.Second // not for every connection
+	}
+	if cfg == nil {
+		// The site says so if it has a newer one than this.
+		cfg, _ = m.stripped.Get(name, now)
 	}
 	m.ech.Put(name, cfg, ttl, now)
 	return cfg
@@ -410,7 +422,16 @@ func (m *Proxy) echOf(ctx context.Context, ask Ask, name string) []byte {
 // connections there, which policy takes, are to be intercepted.
 func (m *Proxy) StripECH(app config.App, policy int, name string, answer []byte) []byte {
 	c := m.cfg.Load()
-	if c == nil || !c.OpenECH || name == "" || !m.On(policy) || !c.covers(policy, name) {
+	if c == nil || !c.On || !c.OpenECH || name == "" {
+		return answer
+	}
+	if to := mitm.Alias(answer); to != "" {
+		// The program looks this name up next, and says the first one to
+		// the site, which may not be among those to intercept.
+		m.keepWhole(to, passFor)
+		return answer
+	}
+	if !m.On(policy) || !c.covers(policy, name) || m.active.Load() >= m.most() {
 		return answer
 	}
 	// One that is let through untouched hides the name itself.
@@ -418,14 +439,96 @@ func (m *Proxy) StripECH(app config.App, policy int, name string, answer []byte)
 		return answer
 	}
 	out, cfg, ttl, ok := mitm.StripECH(answer)
-	if !ok {
+	if !ok || !m.giveBare(name) {
 		return answer
 	}
-	if cfg != nil {
-		m.ech.Put(name, cfg, ttl, m.clock())
-		m.stripped.Put(name, cfg, strippedFor, m.clock())
+	now := m.clock()
+	if _, told := m.told.Get(name, now); !told {
+		m.ech.Put(name, cfg, ttl, now)
+		m.stripped.Put(name, cfg, strippedFor, now)
 	}
 	return out
+}
+
+// giveBare notes that an answer without the site's configuration is given
+// out. It reports whether that may be.
+func (m *Proxy) giveBare(name string) bool {
+	now := m.clock()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if now.Before(m.whole[name]) || len(m.whole) >= passMax && !tidy(m.whole, now) {
+		return false
+	}
+	if m.bare == nil {
+		m.bare = map[string]time.Time{}
+	}
+	if len(m.bare) >= passMax && !tidy(m.bare, now) {
+		return false
+	}
+	until := now.Add(mitm.StrippedFor)
+	m.bare[name] = until
+	m.owed.Store(until.UnixNano())
+	return true
+}
+
+// keepWhole leaves the answers about a site as they are for a time.
+func (m *Proxy) keepWhole(name string, long time.Duration) {
+	now := m.clock()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.whole == nil {
+		m.whole = map[string]time.Time{}
+	}
+	// With no room for more, no answer is changed any more (giveBare).
+	if _, ok := m.whole[name]; !ok && len(m.whole) >= passMax && !tidy(m.whole, now) {
+		return
+	}
+	if until := now.Add(long); until.After(m.whole[name]) {
+		m.whole[name] = until
+	}
+}
+
+// tidy throws away what is over, and reports whether that made room.
+func tidy(of map[string]time.Time, now time.Time) bool {
+	maps.DeleteFunc(of, func(_ string, until time.Time) bool { return !now.Before(until) })
+	return len(of) < passMax
+}
+
+// Owes reports whether some program may still use an answer that a site's
+// configuration was taken out of.
+func (m *Proxy) Owes() bool {
+	c := m.cfg.Load()
+	return c != nil && c.On && m.clock().UnixNano() < m.owed.Load()
+}
+
+// Exposes reports whether a connection that is not intercepted would show
+// the site's name only because its configuration was taken out of an answer.
+// It is to be closed: the answers are whole from now on, so the program soon
+// hides the name itself. ech: its hello has the ECH extension, which a
+// program that can hide names sends to every site.
+func (m *Proxy) Exposes(name string, ech bool) bool { return m.exposes(name, ech, passFor) }
+
+func (m *Proxy) exposes(name string, ech bool, long time.Duration) bool {
+	if !ech || !m.Owes() {
+		return false
+	}
+	m.mu.Lock()
+	is := m.clock().Before(m.bare[name])
+	m.mu.Unlock()
+	if is {
+		m.keepWhole(name, long)
+	}
+	return is
+}
+
+// ErrExposes: see Exposes.
+var ErrExposes = errors.New("Snake closed the connection so that the site's name is not shown; the app can hide it again within a few minutes")
+
+func (m *Proxy) most() int64 {
+	if m.MaxConns <= 0 {
+		return DefaultMaxConns
+	}
+	return int64(m.MaxConns)
 }
 
 // Request is one connection that Wants took.
@@ -435,6 +538,7 @@ type Request struct {
 	Policy int
 	Name   string   // the server name in its ClientHello
 	ALPN   []string // the protocols in it
+	ECH    bool     // it has the ECH extension
 	// Client is the app's connection, from the ClientHello on.
 	Client net.Conn
 	// Up is a connection to the site, with nothing sent on it yet, and
@@ -468,9 +572,20 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 		return r.Up, false, nil
 	}
 	k := keyOf(r.App, r.Name)
+	// alone leaves the connection alone, unless that shows the name.
+	alone := func(up net.Conn, err error, long time.Duration) (net.Conn, bool, error) {
+		if err != nil || !m.exposes(r.Name, r.ECH, long) {
+			return up, false, err
+		}
+		if up != nil {
+			up.Close()
+		}
+		r.Client.Close()
+		return nil, true, ErrExposes
+	}
 	p, passed := m.passes(k, c.BlockRefused)
 	if passed && (p.site || !c.BlockRefused) {
-		return r.Up, false, nil
+		return alone(r.Up, nil, passFor)
 	}
 	if passed && !p.unknown {
 		m.refused.Add(1)
@@ -489,17 +604,13 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 		r.Client.Close()
 		return nil, true, errBlocked
 	}
-	most := int64(m.MaxConns)
-	if most <= 0 {
-		most = DefaultMaxConns
-	}
 	defer m.active.Add(-1)
-	if m.active.Add(1) > most {
+	if m.active.Add(1) > m.most() {
 		m.busy.Add(1)
 		if m.blocks(k) {
 			return shut(r.Up)
 		}
-		return r.Up, false, nil
+		return alone(r.Up, nil, badSiteFor)
 	}
 
 	// The site first: the app is only answered once it is known that the
@@ -510,7 +621,7 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 		if m.blocks(k) {
 			return shut(up)
 		}
-		return up, false, err
+		return alone(up, err, badSiteFor)
 	}
 	leaf, err := ca.Leaf(r.Name)
 	if err != nil {
@@ -520,7 +631,7 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 		if m.blocks(k) {
 			return shut(up)
 		}
-		return up, false, err
+		return alone(up, err, badSiteFor)
 	}
 	hidden := site.ConnectionState().ECHAccepted
 	conf := &tls.Config{Certificates: []tls.Certificate{*leaf}, MinVersion: tls.VersionTLS12}
@@ -641,8 +752,10 @@ func (m *Proxy) connect(r Request, k key, echOnly bool) (site *tls.Conn, up net.
 			if ech = nil; len(rej.RetryConfigList) > 0 {
 				ech = rej.RetryConfigList
 				m.ech.Put(r.Name, ech, mitm.MinTTL, m.clock())
+				m.told.Put(r.Name, ech, mitm.MinTTL, m.clock())
 			} else {
 				m.ech.Put(r.Name, nil, mitm.RejectedTTL, m.clock())
+				m.told.Put(r.Name, nil, mitm.RejectedTTL, m.clock())
 			}
 			again = ech != nil || !echOnly
 		}

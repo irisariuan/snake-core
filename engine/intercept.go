@@ -26,7 +26,12 @@ func (e *Engine) SetMITM(m *mitm.Proxy) { e.mitm = m }
 // one of this device's own programs, not of a device it serves, which has
 // not been given the certificate. A pause pauses this too.
 func (e *Engine) intercepts(app config.App, policy int, dst netip.AddrPort) bool {
-	if e.mitm == nil || dst.Port() != 443 || app.Device != "" || !e.mitm.On(policy) {
+	return dst.Port() == 443 && e.mitm != nil && (e.mitm.On(policy) || e.mitm.Owes()) && e.reads(app)
+}
+
+// reads is the part of intercepts that no site has to be known for.
+func (e *Engine) reads(app config.App) bool {
+	if e.mitm == nil || app.Device != "" {
 		return false
 	}
 	e.mu.RLock()
@@ -47,11 +52,21 @@ func (e *Engine) hidesName(h sni.Hello, known []string, dst netip.AddrPort) bool
 // what it returns is to be joined.
 func (e *Engine) intercept(app config.App, policy int, known []string, dst netip.AddrPort, in, out net.Conn, seq uint64, redial func(context.Context) (net.Conn, error)) (_, _ net.Conn, done bool) {
 	h, whole, in := sni.TCPHello(in)
-	if !whole || e.hidesName(h, known, dst) || !e.mitm.Wants(app, policy, h.ServerName) {
+	if !whole || e.hidesName(h, known, dst) {
 		return in, out, false
 	}
-	up, done, err := e.mitm.Intercept(mitm.Request{App: app, Policy: policy, Name: h.ServerName, ALPN: h.ALPN, Client: in, Up: out, Redial: redial,
-		Ask: e.askFor(app, h.ServerName), Began: func() { e.change(seq, func(r *Record) { r.Intercepted = true }) }})
+	var up net.Conn
+	var err error
+	switch {
+	case e.mitm.Wants(app, policy, h.ServerName):
+		up, done, err = e.mitm.Intercept(mitm.Request{App: app, Policy: policy, Name: h.ServerName, ALPN: h.ALPN, ECH: h.ECH, Client: in, Up: out, Redial: redial,
+			Ask: e.askFor(app, h.ServerName), Began: func() { e.change(seq, func(r *Record) { r.Intercepted = true }) }})
+	case e.mitm.Exposes(h.ServerName, h.ECH):
+		out.Close()
+		err = mitm.ErrExposes
+	default:
+		return in, out, false
+	}
 	if err != nil {
 		e.change(seq, func(r *Record) { r.Error = err.Error() }) // before the program sees the end
 		in.Close()
@@ -64,7 +79,7 @@ func (e *Engine) intercept(app config.App, policy int, known []string, dst netip
 // keys that would hide the name of a site that is intercepted
 // (config.MITM.OpenECH). Those are kept for Snake's own connection.
 func (e *Engine) openable(app config.App, rec Record, resp []byte) []byte {
-	if resp == nil || !e.intercepts(app, rec.Verdict.Policy, netip.AddrPortFrom(netip.Addr{}, 443)) {
+	if resp == nil || !e.reads(app) {
 		return resp
 	}
 	return e.mitm.StripECH(app, rec.Verdict.Policy, rec.Name, resp)
@@ -83,7 +98,8 @@ func (e *Engine) refusesQUIC(app config.App, policy int, known []string, dst net
 	if !begins || e.hidesName(h, known, dst) {
 		return in, false
 	}
-	return in, e.mitm.DropsQUIC(context.Background(), app, policy, h.ServerName, e.askFor(app, h.ServerName))
+	return in, e.mitm.DropsQUIC(context.Background(), app, policy, h.ServerName, e.askFor(app, h.ServerName)) ||
+		e.mitm.Exposes(h.ServerName, true) // over TCP its whole hello tells
 }
 
 // discard throws away what a refused flow still sends, until it is silent.

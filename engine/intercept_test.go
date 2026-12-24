@@ -3,6 +3,7 @@ package engine
 import (
 	"bytes"
 	"context"
+	"crypto/ecdh"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -399,7 +400,12 @@ func TestPolicyOpensItsOwn(t *testing.T) {
 // here whose connections to it are intercepted, and nowhere else.
 func TestOpensECH(t *testing.T) {
 	r, m := mitmRig(t)
-	keys := []byte("a site's keys")
+	key, err := ecdh.X25519().GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys := append([]byte{0, 64, 0xfe, 0x0d, 0, 60, 1, 0, 0x20, 0, 32}, key.PublicKey().Bytes()...)
+	keys = append(keys, "\x00\x04\x00\x01\x00\x01\x20\x0dfront.example\x00\x00"...)
 	r.w.ech = map[string][]byte{"video.example": keys, "plain.example": keys}
 	hides := func(app config.App, name string) bool {
 		t.Helper()
@@ -447,5 +453,42 @@ func TestOpensECH(t *testing.T) {
 	set(config.MITM{On: true, OpenECH: true}, map[int][]string{1: {"video.example"}})
 	if hides(app, "video.example") || !hides(app, "plain.example") {
 		t.Fatal("not by the policy's own list")
+	}
+
+	// A program that got such an answer, and whose connection a policy without
+	// the site takes: it is closed, over QUIC too, and the next answer is whole.
+	set(config.MITM{On: true, OpenECH: true}, map[int][]string{7: {"video.example"}})
+	video := netip.MustParseAddrPort("203.0.113.1:443")
+	if !r.e.intercepts(app, 1, video) {
+		t.Fatal("not read")
+	}
+	for _, ech := range []bool{false, true} { // whether it can hide names at all
+		far, near := net.Pipe()
+		up, site := net.Pipe()
+		go func() {
+			conf := &tls.Config{ServerName: "video.example"}
+			if ech { // the outer hello says the name, as one with a made-up extension
+				conf.MinVersion = tls.VersionTLS13
+				conf.EncryptedClientHelloConfigList = bytes.Replace(keys, []byte("front"), []byte("video"), 1)
+			}
+			tls.Client(far, conf).Handshake()
+		}()
+		_, out, done := r.e.intercept(app, 1, []string{"video.example"}, video, near, up, 0, nil)
+		if done != ech || !ech && out != up {
+			t.Fatalf("with ECH %v: closed %v", ech, done)
+		}
+		far.Close()
+		site.Close()
+	}
+	a, b := net.Pipe()
+	defer a.Close()
+	defer b.Close()
+	go b.Write(quicDatagram(t, "quic_ech_nameless.txt"))
+	if _, no := r.e.refusesQUIC(app, 1, []string{"video.example"}, video, a); !no {
+		t.Fatal("goes through over QUIC")
+	}
+	set(config.MITM{On: true, Domains: sites, OpenECH: true}, nil)
+	if !hides(app, "video.example") {
+		t.Fatal("the next answer is not whole")
 	}
 }
