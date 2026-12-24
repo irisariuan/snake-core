@@ -1,0 +1,44 @@
+# An experiment (experiments/ech), not part of the checks: real browsers
+# against mock sites that use ECH. Runs only for the experiment's branch.
+name: ech-lab
+on:
+  push:
+    branches: [claude/project-thread-d9ltms]
+    paths: [experiments/ech/**, .github/workflows/ech-lab.yml]
+permissions:
+  contents: read
+concurrency:
+  group: ech-lab
+  cancel-in-progress: true
+jobs:
+  lab:
+    runs-on: ubuntu-latest
+    timeout-minutes: 7
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [chrome, edge, firefox]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27'
+          cache-dependency-path: experiments/ech/go.sum
+      - run: which certutil || (sudo apt-get update -q && sudo apt-get install -y -q libnss3-tools)
+      - run: cd experiments/ech && go vet . && go build -o echlab .
+      - name: Run
+        run: |
+          cd experiments/ech
+          export CHROMEDRIVER="$CHROMEWEBDRIVER/chromedriver" EDGEDRIVER="$EDGEWEBDRIVER/msedgedriver" GECKODRIVER="$GECKOWEBDRIVER/geckodriver"
+          for d in system auto secure; do for w in none strip dohblock dohopen refuse ownkey; do echo "$d $w"; done; done |
+            xargs -P 3 -L 1 sudo -E ./run.sh ${{ matrix.browser }}
+          sudo chmod -R a+rX results
+          python3 show.py results
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ech-${{ matrix.browser }}
+          path: |
+            experiments/ech/results/*/*.json*
+            experiments/ech/results/*/*.err
+            experiments/ech/results/*/*.log
