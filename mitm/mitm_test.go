@@ -326,7 +326,7 @@ func TestLeftReadable(t *testing.T) {
 			t.Fatalf("only %v: the site saw %+v", only, st)
 		}
 		// So does what is opened later, or for a request sent again.
-		up, err := r.site(r.app, secretName, []string{"http/1.1"}, nil, func(context.Context) (net.Conn, error) { return net.Dial("tcp", r.s.ln.Addr().String()) }).Open(t.Context())
+		up, err := r.site(r.app, secretName, []string{"http/1.1"}, nil, func(context.Context) (net.Conn, error) { return net.Dial("tcp", r.s.ln.Addr().String()) }, false).Open(t.Context())
 		if err != nil || up.ConnectionState().ECHAccepted != only {
 			t.Fatalf("only %v: later: %v", only, err)
 		}

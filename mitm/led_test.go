@@ -2,9 +2,11 @@ package mitm
 
 import (
 	"bufio"
+	"context"
 	"crypto/tls"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"slices"
@@ -245,5 +247,24 @@ func TestLedHeld(t *testing.T) {
 		if string(b) != "hello from example.com" {
 			t.Errorf("%v: %q", protos, b)
 		}
+	}
+}
+
+// A connection that is opened again for a request that waited hides the name
+// as the first one did, also once the app's own answers are whole again.
+func TestReopenedStaysHidden(t *testing.T) {
+	k := echKey(t, 1, publicName)
+	r := newRig(t, newSite(t, nil, k), config.MITM{ECHAsSent: true})
+	r.ech.Put(secretName, configList(k), time.Hour, time.Now())
+	dial := func(context.Context) (net.Conn, error) { return net.Dial("tcp", r.s.ln.Addr().String()) }
+	for _, hide := range []bool{true, false} {
+		c, err := r.site(r.app, secretName, []string{"h2"}, nil, dial, hide).Open(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.ConnectionState().ECHAccepted != hide {
+			t.Errorf("hidden: %v", !hide)
+		}
+		c.Close()
 	}
 }

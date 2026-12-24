@@ -752,7 +752,8 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 	}
 	// A name that the app says only because its keys were taken out was to be
 	// hidden, whatever the settings are for the others.
-	site, as, up, err := m.connect(r, k, c.ECHOnly, !c.ECHAsSent || c.ECHOnly || m.Bare(r.App, r.Name))
+	hide := !c.ECHAsSent || c.ECHOnly || m.Bare(r.App, r.Name)
+	site, as, up, err := m.connect(r, k, c.ECHOnly, hide)
 	if site == nil {
 		if m.blocks(k) {
 			return shut(up)
@@ -847,7 +848,7 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 				if as != "" {
 					name, ask = as, r.AskTo
 				}
-				return m.site(r.App, name, []string{proto}, ask, r.Later).Open(ctx)
+				return m.site(r.App, name, []string{proto}, ask, r.Later, hide).Open(ctx) // Bare may be over by now
 			}}).Relay()
 	} else {
 		var stopped atomic.Bool // by new settings

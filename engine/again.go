@@ -29,9 +29,9 @@ const againTries = 3
 func (e *Engine) Asker(app config.App, name string) mitm.Ask { return e.askFor(app, name) }
 
 // Dial implements mitm.Way.
-func (e *Engine) Dial(ctx context.Context, app config.App, name string, port uint16) (net.Conn, error) {
+func (e *Engine) Dial(ctx context.Context, app config.App, name string, port uint16) (net.Conn, mitm.Led, error) {
 	if app.Device != "" {
-		return nil, errors.New("requests of other devices are not sent from here")
+		return nil, mitm.Led{}, errors.New("requests of other devices are not sent from here")
 	}
 	name = cleanName(name)
 	var addrs []netip.Addr
@@ -60,9 +60,9 @@ func (e *Engine) Dial(ctx context.Context, app config.App, name string, port uin
 			if a.String() == name {
 				chain, shared = e.namesOf(app, "tcp", dst)
 			}
-			c, err := e.dialAs(ctx, app, chain, shared, dst)
+			c, led, err := e.dialAs(ctx, app, chain, shared, dst)
 			if err == nil {
-				return c, nil
+				return c, led, nil
 			}
 			failed = cmpErr(failed, err)
 		}
@@ -72,7 +72,7 @@ func (e *Engine) Dial(ctx context.Context, app config.App, name string, port uin
 			failed = fmt.Errorf("%s has no address", name)
 		}
 	}
-	return nil, failed
+	return nil, mitm.Led{}, failed
 }
 
 // addrsOf looks name up as app would.
@@ -120,15 +120,17 @@ func (e *Engine) addrsOf(ctx context.Context, app config.App, name string, typ d
 }
 
 // dialAs has tcp carry a connection of app to a site known by the names in
-// chain (shared: see namesFor), and returns its other end. It is planned now,
-// also where one of the app is replaced that began long ago.
-func (e *Engine) dialAs(ctx context.Context, app config.App, chain []string, shared bool, dst netip.AddrPort) (net.Conn, error) {
+// chain (shared: see namesFor), and returns its other end and
+// where a rule led it. It is planned now, also where one of the app is
+// replaced that began long ago.
+func (e *Engine) dialAs(ctx context.Context, app config.App, chain []string, shared bool, dst netip.AddrPort) (net.Conn, mitm.Led, error) {
 	if real, ok := e.resolver(dst); !ok || real != dst || dst.Port() == 53 {
-		return nil, errors.New("this address is Snake's own")
+		return nil, mitm.Led{}, errors.New("this address is Snake's own")
 	}
 	e.rmu.Lock()
 	since := e.rseq
 	e.rmu.Unlock()
+	var led mitm.Led // written before tcp says that it did not refuse
 	near, far := net.Pipe()
 	// What tcp answers: nil, or that it refused.
 	said := make(chan bool, 1)
@@ -137,19 +139,19 @@ func (e *Engine) dialAs(ctx context.Context, app config.App, chain []string, sha
 	go func() {
 		defer say(false)
 		defer far.Close()
-		e.carry(app, chain, shared, true, dst, func() (net.Conn, error) { say(true); return far, nil }, func() { say(false) })
+		e.carry(app, chain, shared, &led, dst, func() (net.Conn, error) { say(true); return far, nil }, func() { say(false) })
 	}()
 	select {
 	case <-ctx.Done():
 		near.Close()
-		return nil, ctx.Err()
+		return nil, mitm.Led{}, ctx.Err()
 	case ok := <-said:
 		if ok {
-			return near, nil
+			return near, led, nil
 		}
 	}
 	near.Close()
-	return nil, e.whyNot(app, dst.String(), since)
+	return nil, mitm.Led{}, e.whyNot(app, dst.String(), since)
 }
 
 // recordOf is the newest record of a connection of app to dst.

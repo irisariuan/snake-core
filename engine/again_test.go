@@ -94,29 +94,72 @@ func TestSentAgainBlocked(t *testing.T) {
 	r := newRig(t, []config.Policy{{ID: 1, Name: "No ads", Enabled: true, Action: config.ActionDirect, Domains: []string{"drop[type=pretend]:ads.example"}}})
 	r.e.real = resolver
 	began := time.Now()
-	_, err := r.e.Dial(t.Context(), config.App{Path: "/bin/app"}, "ads.example", 443)
+	_, _, err := r.e.Dial(t.Context(), config.App{Path: "/bin/app"}, "ads.example", 443)
 	if err == nil || !strings.Contains(err.Error(), "No ads") || time.Since(began) > 3*time.Second {
 		t.Fatalf("%v after %v", err, time.Since(began))
 	}
-	if _, err := r.e.Dial(t.Context(), config.App{Device: "phone"}, "plain.example", 443); err == nil {
+	if _, _, err := r.e.Dial(t.Context(), config.App{Device: "phone"}, "plain.example", 443); err == nil {
 		t.Fatal("for another device")
 	}
 	for _, own := range []string{"198.18.0.1", "192.168.1.1"} {
-		if c, err := r.e.Dial(t.Context(), config.App{}, own, 53); err == nil {
+		if c, _, err := r.e.Dial(t.Context(), config.App{}, own, 53); err == nil {
 			c.Close()
 			t.Fatalf("%s: Snake's own", own)
 		}
 	}
-	if _, err := r.e.Dial(t.Context(), config.App{}, "nowhere.example", 443); err == nil {
+	if _, _, err := r.e.Dial(t.Context(), config.App{}, "nowhere.example", 443); err == nil {
 		t.Fatal("no address")
 	}
-	c, err := r.e.Dial(t.Context(), config.App{}, "plain.example", 443)
+	c, _, err := r.e.Dial(t.Context(), config.App{}, "plain.example", 443)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer c.Close()
 	if b, _ := io.ReadAll(c); string(b) != "direct:198.51.100.20:443" {
 		t.Fatalf("%q", b)
+	}
+}
+
+// A site that a redirect: rule leads elsewhere is asked for under the name of
+// the other one, if the policy's list has it.
+func TestSentAgainRedirected(t *testing.T) {
+	r, m := mitmRig(t)
+	r.e.real = resolver
+	r.w.dns["old.example"] = []string{"198.51.100.1"}
+	app, hub := config.App{Path: "/bin/app"}, &m.Hub
+	hub.SetContent(true)
+	hub.After(0)
+	x := inspect.Begin(inspect.Options{Hub: hub, App: app, Host: "old.example"})
+	req, _ := http.NewRequest("GET", "https://old.example/a", nil)
+	x.Request(req, "old.example")
+	x.Finish(nil)
+	d, err := hub.Draft(hub.After(0).Events[0].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, list := range [][]string{{"*"}, nil} {
+		c := config.Default()
+		c.Policies = []config.Policy{{ID: 1, Name: "Moved", Enabled: true, KillSwitch: config.Ptr(true), Tunnels: []string{"tokyo"}, Domains: []string{"redirect:old.example;to:video.example"}, MITM: list}}
+		r.e.Set(decide.New(c, nil), r.e.tunnels)
+		if err := m.Configure(config.MITM{On: true}, c.Intercepts()); err != nil {
+			t.Fatal(err)
+		}
+		for range 2 { // the second time it is known
+			id, err := m.Send(d, r.e)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var ev inspect.Event
+			for end := time.Now().Add(10 * time.Second); !ev.Done && time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
+				ev, _ = hub.Event(id)
+			}
+			if list != nil && (ev.Status != 200 || ev.RespBody != "tokyo" || ev.Host != "old.example") {
+				t.Errorf("%+v", ev)
+			}
+			if list == nil && (ev.Status != 0 || !strings.Contains(ev.Error, "certificate")) {
+				t.Errorf("not on the list: %+v", ev)
+			}
+		}
 	}
 }
 

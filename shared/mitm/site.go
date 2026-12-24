@@ -76,6 +76,24 @@ func (s Site) Open(ctx context.Context) (*tls.Conn, error) {
 // it closes at the end of the answer. It does not follow redirects.
 func Once(site *tls.Conn) http.RoundTripper { return &once{site: site} }
 
+// OnceAs is Once for a site that was asked for as as (HTTP.As, "": as host).
+func OnceAs(site *tls.Conn, host, as string) http.RoundTripper {
+	return onceAs{relayed{&HTTP{Host: host, As: as}}, Once(site)}
+}
+
+type onceAs struct {
+	h  relayed
+	up http.RoundTripper
+}
+
+func (o onceAs) RoundTrip(req *http.Request) (*http.Response, error) {
+	resp, err := o.up.RoundTrip(o.h.asked(req))
+	if err == nil {
+		o.h.told(resp, req)
+	}
+	return resp, err
+}
+
 type once struct{ site *tls.Conn }
 
 func (o *once) RoundTrip(req *http.Request) (*http.Response, error) {

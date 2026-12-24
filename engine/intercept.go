@@ -75,8 +75,11 @@ func (e *Engine) intercept(f decide.Flow, r route, known []string, dst netip.Add
 	switch {
 	case e.mitm.Wants(app, policy, h.ServerName):
 		req := mitm.Request{App: app, Policy: policy, Conn: seq, Name: h.ServerName, ALPN: h.ALPN, ECH: h.ECH, Client: in, Up: out, Redial: redial,
-			Later: func(ctx context.Context) (net.Conn, error) { return e.dialAs(ctx, app, f.Names, false, dst) },
-			Ask:   e.askFor(app, h.ServerName), Began: func() { e.change(seq, func(r *Record) { r.Intercepted, r.Conn = true, seq }) }}
+			Later: func(ctx context.Context) (net.Conn, error) {
+				c, _, err := e.dialAs(ctx, app, f.Names, false, dst)
+				return c, err
+			},
+			Ask: e.askFor(app, h.ServerName), Began: func() { e.change(seq, func(r *Record) { r.Intercepted, r.Conn = true, seq }) }}
 		if r.v.Redirect != "" {
 			req.To, req.AskTo = e.ledSite(f, r.v, h.ServerName)
 		}
