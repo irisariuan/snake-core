@@ -1,0 +1,83 @@
+package engine
+
+import (
+	"context"
+	"net/netip"
+	"strings"
+
+	"github.com/irisariuan/snake-core/config"
+	"github.com/irisariuan/snake-core/decide"
+)
+
+// Sites that share an address (those one company carries, as a rule). The
+// address alone does not say which of them a connection is for, and the one
+// looked up last need not be it. Where a policy keeps another one's connections
+// from going out directly more than that one's (guard), the connection is taken for the other's, unless it
+// says itself that it is not (sniffs): the wrong way round, a site would leave
+// its tunnel, past the kill switch, each time another one is looked up.
+
+// namesFor are the names in n of where a flow goes that says none. shared: it
+// may be for another site than the one looked up last, as above, and what it
+// says decides. The names are then those to go by when it does not.
+func (e *Engine) namesFor(app config.App, n *names, network string, dst netip.AddrPort) (_ []string, shared bool) {
+	addr := dst.Addr()
+	en := n.entry(addr)
+	if len(en.others) == 0 {
+		return e.ledNames(app, en, addr), false
+	}
+	e.awaitHome(context.Background()) // what the policies do depends on it
+	last := e.ledNames(app, en, addr)
+	plan := func(chain []string) route {
+		return e.planOr(decide.Flow{App: app, Names: chain, Dst: addr, Network: network, Port: dst.Port()}, false)
+	}
+	r := plan(last)
+	first := guardOf(r)
+	// The name alone refuses it, so whether it is that site has to be read.
+	shared = r.v.Rule == "leak:doh"
+	if first == refused || first == guarded {
+		return last, false
+	}
+	best, names := first, last
+	for _, o := range en.others {
+		r := plan(o.names)
+		g := guardOf(r)
+		shared = shared || g > first || r.v.Rule == "leak:doh"
+		if r.v.Redirect != "" && r.v.Redirect != o.ledTo {
+			continue // the rule leads its connections elsewhere, not those of the others
+		}
+		if g > best {
+			names, best = o.names, g
+		}
+		if best == guarded {
+			break
+		}
+	}
+	return names, shared
+}
+
+// guard is how much a policy keeps connections from going out directly.
+type guard int
+
+const (
+	refused guard = iota - 1 // nothing goes out. No reason to refuse the other sites at the address
+	unguarded
+	tunnelled // while its tunnel works
+	guarded   // always
+)
+
+// guardOf is what holds now for connections that go by r.
+func guardOf(r route) guard {
+	switch {
+	case r.v.Rule == "leak:doh":
+		return tunnelled // goes by the name: no reason to refuse the others
+	case strings.HasPrefix(r.v.Rule, "leak:"):
+		return guarded // it would go another way, but never like this
+	case r.v.Action == config.ActionBlock || r.v.SendTo != "":
+		return refused
+	case r.via == "direct" || r.thenDirect && len(r.tuns) == 0:
+		return unguarded
+	case r.thenDirect || r.hold && !r.v.KillSwitch: // or while it is on its way
+		return tunnelled
+	}
+	return guarded
+}

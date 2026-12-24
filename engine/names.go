@@ -21,14 +21,17 @@ type names struct {
 }
 
 type nameEntry struct {
-	names []string // queried name first, then its CNAME chain
-	// others are those of the lookups of other names before that led to
-	// the same address, newest first (at most othersMax).
-	others [][]string
+	looked // the last one
+	// others are the lookups of other names before that led to the same
+	// address, newest first (at most othersMax). Never changed in place.
+	others []looked
 	exp    time.Time
-	// led are the names of the last lookup that a redirect: rule answered
-	// with the address, ledTo where that rule leads.
-	led   []string
+}
+
+// looked is a lookup that led to an address.
+type looked struct {
+	names []string // queried name first, then its CNAME chain
+	// ledTo is where the redirect: rule leads that answered it, if one did.
 	ledTo string
 }
 
@@ -40,7 +43,8 @@ type aliasEntry struct {
 	avoid map[string]time.Time
 }
 
-const othersMax = 7
+// othersMax: many sites share the addresses of the company that carries them.
+const othersMax = 31
 
 // aliasLife is how long a name's CNAME chain counts for its next lookups.
 // Far longer than its TTL: once it is forgotten, a lookup leaves outside
@@ -92,28 +96,22 @@ func (n *names) keep(addr netip.Addr, chain []string, ttl time.Duration, ledTo s
 			delete(n.m, a)
 		}
 	}
-	e := nameEntry{names: chain, exp: now.Add(ttl)}
+	e := nameEntry{looked: looked{chain, ledTo}, exp: now.Add(ttl)}
 	if old, ok := n.m[addr]; ok && !now.After(old.exp) {
 		if old.exp.After(e.exp) {
 			e.exp = old.exp
-		}
-		if len(old.led) > 0 && old.led[0] != chain[0] {
-			e.led, e.ledTo = old.led, old.ledTo
 		}
 		if old.names[0] == chain[0] {
 			e.others = old.others
 		} else {
 			// A new list: getNamed may still read the old one.
-			e.others = append(make([][]string, 0, min(len(old.others)+1, othersMax)), old.names)
+			e.others = append(make([]looked, 0, min(len(old.others)+1, othersMax)), old.looked)
 			for _, o := range old.others {
-				if len(e.others) < othersMax && o[0] != chain[0] {
+				if len(e.others) < othersMax && o.names[0] != chain[0] {
 					e.others = append(e.others, o)
 				}
 			}
 		}
-	}
-	if ledTo != "" {
-		e.led, e.ledTo = chain, ledTo
 	}
 	n.m[addr] = e
 }
@@ -186,8 +184,20 @@ func (n *names) alias(name string) aliasEntry {
 // wasLed reports whether a redirect: rule that leads to there answered the
 // last lookup of name with addr.
 func (n *names) wasLed(addr netip.Addr, name, there string) bool {
-	e := n.entry(addr)
-	return len(e.led) > 0 && e.led[0] == name && e.ledTo == there
+	for _, l := range n.entry(addr).lookups() {
+		if l.names[0] == name {
+			return l.ledTo == there
+		}
+	}
+	return false
+}
+
+// lookups are all of them, newest first.
+func (e nameEntry) lookups() []looked {
+	if len(e.names) == 0 {
+		return nil
+	}
+	return append([]looked{e.looked}, e.others...)
 }
 
 func (n *names) get(addr netip.Addr) []string { return n.entry(addr).names }
@@ -216,13 +226,13 @@ func (n *names) getNamed(addr netip.Addr, name string) []string {
 		return e.names
 	}
 	for _, o := range e.others {
-		if o[0] == name {
-			return o
+		if o.names[0] == name {
+			return o.names
 		}
 	}
-	for _, o := range append([][]string{e.names}, e.others...) {
-		if strings.HasPrefix(o[0], name+".") {
-			return append([]string{name}, o...)
+	for _, o := range e.lookups() {
+		if strings.HasPrefix(o.names[0], name+".") {
+			return append([]string{name}, o.names...)
 		}
 	}
 	return append([]string{name}, e.names...)
@@ -235,7 +245,7 @@ func (n *names) asked(addr netip.Addr, name string) bool {
 		return true
 	}
 	for _, o := range e.others {
-		if o[0] == name {
+		if o.names[0] == name {
 			return true
 		}
 	}

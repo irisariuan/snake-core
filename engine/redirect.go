@@ -171,26 +171,26 @@ func (e *Engine) leadsTo(app config.App, a netip.Addr) bool {
 	return match.CanLeadTo(a) && !slices.Contains(e.virtual, a.Unmap()) && !(app.Device != "" && (e.isClient(a) || e.isOwn(a)))
 }
 
-// namesFor are the names of addr in n for a flow that says none: those of the
-// last lookup, but the name a redirect: rule leads there where no rule is
+// ledNames are the names of addr, which en is about, by the last lookup, but the name a redirect: rule leads there where no rule is
 // about the other. A redirect always makes two names share their addresses,
 // and what the rule's policy carries must not go out another way because the
 // other was looked up since.
-func (e *Engine) namesFor(app config.App, n *names, addr netip.Addr) []string {
-	en := n.entry(addr)
-	if len(en.led) == 0 || len(en.names) == 0 || en.led[0] == en.names[0] {
-		return en.names
-	}
+func (e *Engine) ledNames(app config.App, en nameEntry, addr netip.Addr) []string {
 	plan := func(chain []string) decide.Verdict {
 		return e.planOr(decide.Flow{App: app, Names: chain, Dst: addr}, false).v
 	}
-	if plan(en.led).Redirect != en.ledTo {
-		return en.names // the rule is gone, or leads elsewhere now
+	if len(en.names) == 0 || en.ledTo != "" {
+		return en.names
 	}
-	// What takes the address whatever its name says nothing about the name.
-	v, bare := plan(en.names), plan(nil)
-	if !v.Matched || v.Policy == bare.Policy && v.Rule == bare.Rule {
-		return en.led
+	for _, o := range en.others {
+		if o.ledTo == "" || plan(o.names).Redirect != o.ledTo {
+			continue // the rule is gone, or leads elsewhere now
+		}
+		// What takes the address whatever its name says nothing about the name.
+		if v, bare := plan(en.names), plan(nil); !v.Matched || v.Policy == bare.Policy && v.Rule == bare.Rule {
+			return o.names
+		}
+		break
 	}
 	return en.names
 }
