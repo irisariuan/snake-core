@@ -34,6 +34,7 @@ jobs:
             xargs -P 3 -L 1 sudo -E ./run.sh ${{ matrix.browser }}
           sudo chmod -R a+rX results
           python3 show.py results
+          python3 notices.py results
       - uses: actions/upload-artifact@v4
         if: always()
         with:
