@@ -529,6 +529,10 @@ func (d *Daemon) heard(key, state string, ans *follow.Answer) error {
 			m[key] = f
 		}
 		f.Rev, f.Policies, f.State, f.Problem, f.Checked, f.Changed = ans.Rev, *ans.Policies, state, "", now, now
+		// The router may give the id of a policy it has no more to a new one.
+		f.Own = slices.DeleteFunc(f.Own, func(id int) bool {
+			return !slices.ContainsFunc(f.Policies.Policies, func(p follow.Policy) bool { return p.ID == id })
+		})
 		return nil
 	})
 	d.follow.mu.Lock()
@@ -774,6 +778,27 @@ func setFollowTunnels(key string, tunnels map[string]string) func(*config.Config
 	}
 }
 
+// MakeOwn makes a followed policy, by its id here, the person's own: instead
+// of the router's, or beside it (keep), which is switched off then.
+func (d *Daemon) MakeOwn(id int, keep bool) error {
+	return d.changeFollowed(func(cfg *config.Config, m map[string]*followed) error { return makeOwn(cfg, m, id, keep) })
+}
+
+// BringBack has a policy of the router, by its id there, follow again after
+// MakeOwn. The person's own stays.
+func (d *Daemon) BringBack(key string, id int) error { return d.changeFollowed(bringBack(key, id)) }
+
+func bringBack(key string, id int) func(*config.Config, map[string]*followed) error {
+	return func(_ *config.Config, m map[string]*followed) error {
+		f := m[key]
+		if f == nil {
+			return errNotFollowed
+		}
+		f.Own = slices.DeleteFunc(f.Own, func(x int) bool { return x == id })
+		return nil
+	}
+}
+
 var errNotFollowed = errors.New("this device does not follow that router")
 
 // errEdited is a change made from a policy that is not as it was.
@@ -841,6 +866,15 @@ type FollowDetail struct {
 	// Tunnels are the tunnels its policies use.
 	Tunnels  []FollowTunnel `json:"tunnels"`
 	Policies []FollowNote   `json:"policies"`
+	// Own are its policies that the person made their own here (MakeOwn),
+	// which can be brought back.
+	Own []FollowOwn `json:"own,omitempty"`
+}
+
+// FollowOwn is a policy of the router that is left out here.
+type FollowOwn struct {
+	ID   int    `json:"id"` // the router's
+	Name string `json:"name"`
 }
 
 // FollowTunnel is a tunnel of the router and what it is on this device.
@@ -912,6 +946,10 @@ func (s *followStore) info(cfg *config.Config, asks map[string]*followAsk) Follo
 			saved, _ := cfg.SavedRouter(v.Router)
 			x.Others = f.Policies.Others
 			for _, rp := range f.Policies.Policies {
+				if slices.Contains(f.Own, rp.ID) {
+					x.Own = append(x.Own, FollowOwn{rp.ID, rp.Name})
+					continue
+				}
 				if n, kill := f.notes(cfg, saved, rp), f.killForced(cfg, saved, rp); len(n) > 0 || kill {
 					x.Policies = append(x.Policies, FollowNote{f.IDs[rp.ID], n, kill})
 				}
@@ -989,6 +1027,14 @@ func (o *Offline) SetFollowTunnels(key string, tunnels map[string]string) error 
 	return o.changeFollowed(setFollowTunnels(key, tunnels))
 }
 
+// MakeOwn is Daemon's.
+func (o *Offline) MakeOwn(id int, keep bool) error {
+	return o.changeFollowed(func(cfg *config.Config, m map[string]*followed) error { return makeOwn(cfg, m, id, keep) })
+}
+
+// BringBack is Daemon's.
+func (o *Offline) BringBack(key string, id int) error { return o.changeFollowed(bringBack(key, id)) }
+
 func (o *Offline) changeFollowed(change func(*config.Config, map[string]*followed) error) error {
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -1026,6 +1072,8 @@ func (o *Offline) saveLocked(cfg *config.Config, s *followStore, next map[string
 //	POST /v1/follow/stop     {"router","remove"} the policies stay as the person's own, or go
 //	POST /v1/follow/tunnels  {"router","tunnels":{"the router's id":"FollowTunnel.Choice"}}
 //	POST /v1/follow/edit     {"base": a followed policy as it was read, "policy": as it is to be} changes it on the router
+//	POST /v1/follow/own      {"id": a followed policy's here, "keep"} makes it the person's own, beside the router's if keep
+//	POST /v1/follow/back     {"router","id": FollowOwn.ID} has it follow again
 //
 // Each POST answers with the status.
 func followRoutes(mux *http.ServeMux, d api) {
@@ -1044,6 +1092,8 @@ func followRoutes(mux *http.ServeMux, d api) {
 		Tunnels map[string]string `json:"tunnels"`
 		Base    config.Policy     `json:"base"`
 		Policy  config.Policy     `json:"policy"`
+		ID      int               `json:"id"`
+		Keep    bool              `json:"keep"`
 	}
 	post := func(path string, do func(context.Context, question) error) {
 		mux.HandleFunc("POST /v1/follow"+path, func(w http.ResponseWriter, r *http.Request) {
@@ -1066,5 +1116,7 @@ func followRoutes(mux *http.ServeMux, d api) {
 	post("", func(ctx context.Context, q question) error { return d.Follow(ctx, q.Router, q.Name) })
 	post("/stop", func(_ context.Context, q question) error { return d.StopFollowing(q.Router, q.Remove) })
 	post("/tunnels", func(_ context.Context, q question) error { return d.SetFollowTunnels(q.Router, q.Tunnels) })
+	post("/own", func(_ context.Context, q question) error { return d.MakeOwn(q.ID, q.Keep) })
+	post("/back", func(_ context.Context, q question) error { return d.BringBack(q.Router, q.ID) })
 	post("/edit", func(ctx context.Context, q question) error { return d.EditFollowed(ctx, q.Base, q.Policy) })
 }

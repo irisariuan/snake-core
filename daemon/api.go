@@ -105,6 +105,8 @@ type api interface {
 	Follow(ctx context.Context, router, name string) error
 	StopFollowing(router string, remove bool) error
 	SetFollowTunnels(router string, tunnels map[string]string) error
+	MakeOwn(id int, keep bool) error
+	BringBack(router string, id int) error
 	EditFollowed(ctx context.Context, base, want config.Policy) error
 }
 

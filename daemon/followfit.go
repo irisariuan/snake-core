@@ -62,6 +62,11 @@ type followed struct {
 	// ids: a tunnel of the device, followVia or followBlock.
 	Tunnels map[string]string `json:"tunnels,omitempty"`
 
+	// Own are the router's ids of policies that the person made their own
+	// here, instead of the router's: these are left out until they are
+	// brought back.
+	Own []int `json:"own,omitempty"`
+
 	Rev      string          `json:"rev,omitempty"` // of Policies
 	Policies follow.Policies `json:"policies"`
 	// State is the router's last word (follow.OK, Waiting or Refused), and
@@ -78,7 +83,25 @@ func (f *followed) clone() *followed {
 	c := *f
 	c.IDs, c.On, c.Known = maps.Clone(f.IDs), maps.Clone(f.On), maps.Clone(f.Known)
 	c.Lists, c.KnownLists, c.Tunnels = maps.Clone(f.Lists), maps.Clone(f.KnownLists), maps.Clone(f.Tunnels)
+	c.Own = slices.Clone(f.Own)
 	return &c
+}
+
+// shown are the router's policies that are to be here, and their lists.
+func (f *followed) shown() follow.Policies {
+	out := f.Policies
+	if len(f.Own) == 0 {
+		return out
+	}
+	own := func(p follow.Policy) bool { return slices.Contains(f.Own, p.ID) }
+	uses := func(l follow.List) func(follow.Policy) bool {
+		return func(p follow.Policy) bool { return slices.Contains(p.Lists, l.Name) }
+	}
+	out.Policies = slices.DeleteFunc(slices.Clone(out.Policies), own)
+	out.Lists = slices.DeleteFunc(slices.Clone(out.Lists), func(l follow.List) bool {
+		return slices.ContainsFunc(f.Policies.Policies, uses(l)) && !slices.ContainsFunc(out.Policies, uses(l))
+	})
+	return out
 }
 
 func cloneFollowed(m map[string]*followed) map[string]*followed {
@@ -425,7 +448,7 @@ func (f *followed) putPolicies(cfg *config.Config, saved config.Router, x found,
 		}
 	}
 	f.Folder = ""
-	if next != nil && (x.folder != "" || len(f.Policies.Policies) > 0) {
+	if next != nil && (x.folder != "" || len(f.shown().Policies) > 0) {
 		f.Folder = putFolder(cfg, saved, x, old)
 	}
 	for i := range cfg.Profiles {
@@ -434,7 +457,7 @@ func (f *followed) putPolicies(cfg *config.Config, saved config.Router, x found,
 
 	var made []config.Policy
 	ids, on, known := map[int]int{}, map[int]bool{}, map[int][]string{}
-	for _, rp := range f.Policies.Policies {
+	for _, rp := range f.shown().Policies {
 		p := f.policy(cfg, saved, rp)
 		id, had := x.policies[rp.ID]
 		if had {
@@ -555,6 +578,87 @@ func freeLabel(name string, taken func(string) bool) string {
 	return try
 }
 
+// makeOwn makes the followed policy of that id the person's own, which no
+// longer follows the router: instead of the router's, which is left out from
+// then on, or beside it (keep), which is off then. It does what the router's
+// did, in the same profiles, with lists of its own.
+func makeOwn(cfg *config.Config, states map[string]*followed, id int, keep bool) error {
+	i := slices.IndexFunc(cfg.Policies, func(p config.Policy) bool { return p.ID == id && p.From != nil })
+	if i < 0 {
+		return errNotFollowed
+	}
+	p := cfg.Policies[i]
+	from := *p.From
+	f := states[from.Router]
+	if f == nil || f.IDs[from.ID] != id {
+		return errNotFollowed
+	}
+	on := cfg.FolderOn(p)
+	p.From, p.UID, p.Folder = nil, "", ""
+	if x := slices.IndexFunc(cfg.Folders, func(x config.Folder) bool { return x.From != nil && x.From.Router == from.Router }); x >= 0 {
+		p.Folder = cfg.Folders[x].Parent
+	}
+	p.Lists = ownLists(cfg, p.Lists)
+	if keep {
+		p.ID = 1
+		for _, x := range cfg.Policies {
+			p.ID = max(p.ID, x.ID+1)
+		}
+		for _, x := range states {
+			for _, id := range x.IDs {
+				p.ID = max(p.ID, id+1)
+			}
+		}
+	}
+	for k := range cfg.Profiles {
+		of := slices.Clone(cfg.Profiles[k].Policies)
+		if at := slices.Index(of, id); at >= 0 {
+			of[at] = p.ID
+		}
+		if !on { // it leaves the folder that had it off
+			of = slices.DeleteFunc(of, func(x int) bool { return x == p.ID })
+		}
+		cfg.Profiles[k].Policies = of
+	}
+	p.Enabled = p.Enabled && on
+	if keep {
+		cfg.Policies = slices.Clone(cfg.Policies)
+		cfg.Policies[i].Enabled = false
+		cfg.Policies = slices.Insert(cfg.Policies, i, p)
+		return nil
+	}
+	cfg.Policies[i] = p
+	delete(f.IDs, from.ID)
+	delete(f.On, from.ID)
+	delete(f.Known, from.ID)
+	f.Own = append(f.Own, from.ID)
+	return nil
+}
+
+// ownLists are lists of the person that say the same as those of these
+// names: the router's change with the router.
+func ownLists(cfg *config.Config, names []string) []string {
+	out := slices.Clone(names)
+	for i, name := range out {
+		l, ok := cfg.List(name)
+		if !ok || l.From == nil {
+			continue
+		}
+		same := slices.IndexFunc(cfg.RuleLists, func(o config.RuleList) bool { return o.From == nil && listMark(o) == listMark(l) })
+		if same < 0 {
+			same = len(cfg.RuleLists)
+			own := l
+			own.From = nil
+			own.Name = freeLabel(name, func(n string) bool {
+				return slices.ContainsFunc(cfg.RuleLists, func(o config.RuleList) bool { return strings.EqualFold(o.Name, n) })
+			})
+			cfg.RuleLists = append(cfg.RuleLists, own)
+		}
+		out[i] = cfg.RuleLists[same].Name
+	}
+	return out
+}
+
 // putLists puts the router's rule lists in cfg.
 func (f *followed) putLists(cfg *config.Config, saved config.Router, x found) {
 	index := func(name string) int {
@@ -563,7 +667,7 @@ func (f *followed) putLists(cfg *config.Config, saved config.Router, x found) {
 	if f.Lists == nil {
 		f.Lists, f.KnownLists = map[string]string{}, map[string][]string{}
 	}
-	for _, l := range f.Policies.Lists {
+	for _, l := range f.shown().Lists {
 		here, ok := f.Lists[l.Name]
 		i := index(here)
 		if !ok || i >= 0 && !x.lists[l.Name] {
@@ -586,8 +690,9 @@ func (f *followed) putLists(cfg *config.Config, saved config.Router, x found) {
 // dropLists takes the lists away that the router's policies do not use any
 // more, but for one that a policy of the person uses.
 func (f *followed) dropLists(cfg *config.Config, x found) {
+	shown := f.shown().Lists
 	for _, theirs := range slices.Collect(maps.Keys(f.Lists)) {
-		if slices.ContainsFunc(f.Policies.Lists, func(l follow.List) bool { return l.Name == theirs }) {
+		if slices.ContainsFunc(shown, func(l follow.List) bool { return l.Name == theirs }) {
 			continue
 		}
 		here := f.Lists[theirs]
