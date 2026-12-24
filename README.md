@@ -23,6 +23,9 @@ settings):
   the router which tunnel the traffic it sees should use. The router never
   hands tunnel keys to a client.
 
+What each part of a rule is called, and every command and option, is in
+[RULES.md](RULES.md).
+
 ## Packages
 
 | Package | What it does |
