@@ -80,7 +80,13 @@ func TestHAR(t *testing.T) {
 		ReqBody:    "one", RespHeaders: []string{"set-cookie: sid=SECRET7; Path=/", "location: https://y.test/#id_token=SECRET8"}, RespImage: []byte("\x89PNG")}
 	write := func(logins bool, e ...inspect.Event) (string, error) {
 		var b strings.Builder
-		err := HAR(&b, e, "1.0", logins)
+		err := HAR(&b, func(yield func(*inspect.Event) bool) {
+			for i := range e {
+				if !yield(&e[i]) {
+					return
+				}
+			}
+		}, "1.0", logins)
 		if !json.Valid([]byte(b.String())) {
 			t.Fatal(b.String())
 		}

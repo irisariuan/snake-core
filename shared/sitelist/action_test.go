@@ -138,7 +138,7 @@ func TestActionsOfAList(t *testing.T) {
 	}
 	for path, want := range map[string]bool{"/ads": true, "/ads/x": true, "/adsx": false, "/api/1": true, "/": false} {
 		u, _ := url.Parse("https://a.test" + path)
-		if got := content.EditURL(content.Pick(rules, "a.test", path, content.Upload, content.URL), u, "a.test", func(*content.Rule) {}); got != want {
+		if got := content.EditURL(content.Pick(rules, content.Request{Host: "a.test", Path: path, Method: "GET"}, content.Upload, content.URL), u, "a.test", func(*content.Rule) {}); got != want {
 			t.Errorf("%s: blocked %v", path, got)
 		}
 	}
@@ -159,7 +159,7 @@ func TestActionsOfAList(t *testing.T) {
 
 func TestComplete(t *testing.T) {
 	for line, want := range map[string]string{
-		"":                               "drop: record: replace: remove: fake: **. = ~ re: ! seen.test",
+		"":                               "drop: record: replace: remove: append: header: slow: fake: **. = ~ re: ! seen.test",
 		"drop:":                          "**. = ~ re: * seen.test",
 		"drop[in=upload]:":               "**. = ~ re: * seen.test",
 		"!drop:":                         "-",
@@ -173,13 +173,27 @@ func TestComplete(t *testing.T) {
 		"drop[in=upload]:se":             "seen.test",
 		"drop:a.test;":                   "text:",
 		"drop:*;":                        "text:",
+		"replace:a.test;":                "text: field:",
+		"replace:a.test;field:a;":        "to:",
+		"append:a.test;":                 "body: field:",
+		"append:a.test;body:x;":          "-",
+		`append:a.test;field:'"a;b"';`:   "value:",
+		"header:a.test;":                 "set: add: delete:",
+		`header:a.test;set:"A: b;`:       "-",
+		`header:a.test;set:"A: b";`:      "-",
+		"slow:a.test;":                   "",
+		"slow[":                          "in= method= status= delay= speed= app=",
+		"header[":                        "in= method= status= app=",
+		"append[":                        "in= method= status= app=",
+		"drop[status=4":                  "4xx 404",
+		"drop[type=":                     "",
 		"replace:a.test;te":              "text:",
 		"a.test;":                        "-",
-		"drop[":                          "in= part= regex= app=",
+		"drop[":                          "in= part= regex= method= status= app=",
 		"drop[p":                         "part=",
 		"drop[in=":                       "upload download",
 		"drop[in=up":                     "upload",
-		"drop[in=upload;":                "part= regex= app=",
+		"drop[in=upload;":                "part= regex= method= status= app=",
 		"drop[in=upload; re":             "regex=",
 		"replace:a.test;text:x":          "-",
 		"replace:a.test;text:x;":         "to:",

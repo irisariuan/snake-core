@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"iter"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -84,10 +85,10 @@ type (
 // Removed stands in a HAR file for what was left out of it.
 const Removed = "(removed by Snake)"
 
-// HAR writes requests down as a HAR file, the oldest first. Unless logins is
+// HAR writes requests down as a HAR file, in the order they come in. Unless logins is
 // set, cookies and headers and parts of addresses that by their names hold a
 // login are left out. Bodies stay as they are either way.
-func HAR(w io.Writer, events []inspect.Event, version string, logins bool) error {
+func HAR(w io.Writer, events iter.Seq[*inspect.Event], version string, logins bool) error {
 	head := harLog{Version: "1.2", Creator: harCreator{"Snake", version}}
 	if !logins {
 		head.Comment = "Cookies and login headers were left out, and what looks like a login in addresses. Bodies are as they were."
@@ -96,19 +97,20 @@ func HAR(w io.Writer, events []inspect.Event, version string, logins bool) error
 	if err != nil {
 		return err
 	}
-	// One entry after the other: together they take a phone's memory.
 	if _, err = fmt.Fprintf(w, `{"log":%s,"entries":[`, b[:len(b)-1]); err != nil {
 		return err
 	}
 	enc := json.NewEncoder(w)
 	enc.SetEscapeHTML(false) // "<" as six bytes
-	for i := range events {
-		if i > 0 {
+	first := true
+	for e := range events {
+		if !first {
 			if _, err = io.WriteString(w, ","); err != nil {
 				return err
 			}
 		}
-		if err = enc.Encode(entry(&events[i], !logins)); err != nil {
+		first = false
+		if err = enc.Encode(entry(e, !logins)); err != nil {
 			return err
 		}
 	}
@@ -157,7 +159,7 @@ func entry(e *inspect.Event, clean bool) harEntry {
 		if e.ReqCut {
 			out.Request.PostData.Comment = cutNote
 		}
-	case len(e.ReqImage) > 0:
+	case len(e.ReqImage) > 0 || e.ReqWhole != nil:
 		out.Request.PostData = &harPost{MimeType: kind, Params: []harPair{}, Comment: noneNote}
 	}
 	h, kind = headers(e.RespHeaders, clean)

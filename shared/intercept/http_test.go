@@ -1,6 +1,7 @@
 package intercept
 
 import (
+	"bufio"
 	"bytes"
 	"compress/gzip"
 	"context"
@@ -207,6 +208,36 @@ func TestHTTPRelayRules(t *testing.T) {
 				t.Errorf("events: %+v", past)
 			}
 		})
+	}
+}
+
+// TestStalledUpload: an app that stops midway in a blocked upload, and waits
+// for the answer, gets it, whether something is kept of the upload or not.
+func TestStalledUpload(t *testing.T) {
+	rules := []config.ContentRule{{Direction: "upload", Where: "url", Pattern: "/ads", Action: "block"}}
+	hub := &inspect.Hub{}
+	hub.After(0)
+	tr := relayFixture(t, "http/1.1", rules, hub, http.NotFoundHandler()).Transport.(*http.Transport)
+	for i, keep := range []bool{true, false, false} {
+		hub.SetContent(keep)
+		start, most := "\r\n{\"id\":", 4*time.Second
+		if i == 2 { // waits before it sends any of it
+			start, most = "Expect: 100-continue\r\n\r\n", time.Second
+		}
+		began := time.Now()
+		raw, err := tr.DialContext(t.Context(), "tcp", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Go's own client may wait for its body before it shows the answer.
+		c := tls.Client(raw, tr.TLSClientConfig)
+		_ = c.SetDeadline(time.Now().Add(5 * time.Second))
+		io.WriteString(c, "POST /ads HTTP/1.1\r\nHost: site.test\r\nContent-Type: application/json\r\nContent-Length: 1000\r\n"+start)
+		res, err := http.ReadResponse(bufio.NewReader(c), nil)
+		if err != nil || res.StatusCode != 403 || !res.Close || time.Since(began) > most {
+			t.Errorf("%d: after %v: %+v, %v", i, time.Since(began), res, err)
+		}
+		_ = c.Close()
 	}
 }
 

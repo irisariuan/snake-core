@@ -34,11 +34,28 @@ func (e *Engine) opener(v decide.Verdict) int {
 	return e.dec.Rest(e.at)
 }
 
+// openerOf is opener for a site whose name was found out after the way of its
+// connection was chosen.
+func (e *Engine) openerOf(app config.App, dst netip.AddrPort, name string) int {
+	return e.opener(e.planOr(decide.Flow{App: app, Names: e.namedBy(app, name), Dst: dst.Addr(), Network: "tcp", Port: dst.Port()}, false).v)
+}
+
 // intercepts reports whether a connection is to be read for interception:
 // one of this device's own programs, not of a device it serves, which has
 // not been given the certificate. A pause pauses this too.
 func (e *Engine) intercepts(app config.App, policy int, dst netip.AddrPort) bool {
-	return dst.Port() == 443 && e.mitm != nil && (e.mitm.On(policy) || e.mitm.Owes()) && e.reads(app)
+	return dst.Port() == 443 && e.mitm != nil && (e.mitm.On(policy) || e.mitm.Owes() || e.opensHidden(app)) && e.reads(app)
+}
+
+// opensHidden reports whether the app's connections are to be read whatever
+// policy takes them: that was found without the names that the app hides.
+func (e *Engine) opensHidden(app config.App) bool {
+	if !e.mitm.OpensHidden(app) {
+		return false
+	}
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return e.dec.AnyOpener(app, e.at, e.mitm.On)
 }
 
 // reads is the part of intercepts that no site has to be known for.
@@ -69,26 +86,37 @@ func (e *Engine) intercept(f decide.Flow, r route, known []string, dst netip.Add
 	h, whole, in := sni.TCPHello(in)
 	ended := e.mitm.Ended()
 	// Again whether it is paused: the program may have taken its time.
-	if !whole || e.hidesName(app, h, known, dst) || !e.intercepts(app, policy, dst) {
+	if !whole || !e.intercepts(app, policy, dst) {
 		return in, out, false
+	}
+	q := mitm.Request{App: app, Policy: policy, Dst: dst.String(), Name: h.ServerName, ALPN: h.ALPN, ECH: h.ECH, Client: in, Up: out, Ended: ended, Redial: redial,
+		PolicyOf: func(name string) int { return e.openerOf(app, dst, name) },
+		Later: func(ctx context.Context) (net.Conn, error) {
+			c, _, err := e.dialAs(ctx, app, f.Names, false, dst)
+			return c, err
+		},
+		Began: func() uint64 {
+			e.change(seq, func(r *Record) { r.Intercepted, r.Conn = true, seq })
+			return seq
+		}}
+	// seen is what is known of a name that the app does not hide.
+	seen := func() {
+		q.Seen, q.Ask = true, e.askFor(app, h.ServerName)
+		if r.v.Redirect != "" {
+			q.To, q.AskTo = e.ledSite(f, r.v, h.ServerName)
+		}
 	}
 	var up net.Conn
 	var err error
 	switch {
+	case e.hidesName(app, h, known, dst):
+		in, up, done, err = e.mitm.Hidden(q)
+	case h.ECH && e.mitm.OwnKeyFor(h.ServerName):
+		seen()
+		in, up, done, err = e.mitm.Hidden(q)
 	case e.mitm.Wants(app, policy, h.ServerName):
-		req := mitm.Request{App: app, Policy: policy, Name: h.ServerName, ALPN: h.ALPN, ECH: h.ECH, Client: in, Up: out, Ended: ended, Redial: redial,
-			Later: func(ctx context.Context) (net.Conn, error) {
-				c, _, err := e.dialAs(ctx, app, f.Names, false, dst)
-				return c, err
-			},
-			Ask: e.askFor(app, h.ServerName), Began: func() uint64 {
-				e.change(seq, func(r *Record) { r.Intercepted, r.Conn = true, seq })
-				return seq
-			}}
-		if r.v.Redirect != "" {
-			req.To, req.AskTo = e.ledSite(f, r.v, h.ServerName)
-		}
-		up, done, err = e.mitm.Intercept(req)
+		seen()
+		up, done, err = e.mitm.Intercept(q)
 	case e.mitm.Exposes(app, h.ServerName, h.ECH):
 		out.Close()
 		err = mitm.ErrExposes
@@ -97,7 +125,9 @@ func (e *Engine) intercept(f decide.Flow, r route, known []string, dst netip.Add
 	}
 	if err != nil {
 		e.change(seq, func(r *Record) { r.Error = err.Error() }) // before the program sees the end
-		in.Close()
+		if in != nil {
+			in.Close()
+		}
 		return nil, nil, true
 	}
 	return in, up, done
@@ -139,8 +169,11 @@ func (e *Engine) refusesQUIC(app config.App, policy int, known []string, dst net
 	if h.ServerName == "" && len(known) > 0 {
 		h.ServerName = known[0] // the part that says it did not arrive
 	}
-	if !begins || e.hidesName(app, h, known, dst) {
+	if !begins {
 		return in, false
+	}
+	if e.hidesName(app, h, known, dst) {
+		return in, e.opensHidden(app) && e.mitm.HiddenQUIC(app, policy, h.ServerName)
 	}
 	return in, e.mitm.DropsQUIC(context.Background(), app, policy, h.ServerName, e.askFor(app, h.ServerName)) ||
 		e.mitm.Bare(app, h.ServerName) // over TCP it is seen whether it can hide it

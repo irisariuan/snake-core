@@ -298,3 +298,59 @@ func TestDraftOfEvent(t *testing.T) {
 		t.Fatal("without contents")
 	}
 }
+
+// With bodies in files a held request shows all of its own, an edited one what
+// the person wrote, and a draft of an earlier one is made from the file.
+func TestHoldWhole(t *testing.T) {
+	free := uint64(1 << 40)
+	h, files := stored(t, &free)
+	t.Cleanup(h.Stop)
+	h.KeepUpTo(-1)
+	if err := h.Hold([]string{"site.test"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range []int{100, 20 << 10} { // in memory, in a file
+		was, now := strings.Repeat("a", n), strings.Repeat("b", n+1)
+		for _, edit := range []bool{false, true} {
+			x, req := held(h, was, context.Background())
+			id, out := hold(t, h, x, req)
+			d, err := h.Draft(id)
+			if err != nil || d.Body != was {
+				t.Fatalf("%d of %d: %v", len(d.Body), n, err)
+			}
+			a := Answer{}
+			if edit {
+				d.Method, d.Body, was = "PUT", now, now
+				a.Draft = &d
+			}
+			if err := h.LetGo(id, a); err != nil {
+				t.Fatal(err)
+			}
+			ended(t, out)
+			if b, _ := io.ReadAll(req.Body); string(b) != was {
+				t.Fatalf("sent %d", len(b))
+			}
+			req.Body.Close()
+			x.Finish(nil)
+			h.Flush(5 * time.Second)
+			d, err = h.Draft(id)
+			if e, _ := h.Event(id); err != nil || d.Body != was || d.BodyState != "" || e.ReqBody != was || edit && e.ReqWhole != nil {
+				t.Fatalf("edited %v: %d of %d, %q, %v", edit, len(d.Body), len(was), d.BodyState, err)
+			}
+			if b, ok := h.Body(id, true); !ok || b.Size != int64(len(was)) {
+				t.Fatalf("edited %v: %+v", edit, b)
+			}
+		}
+	}
+	if n := files(); n != 1 {
+		t.Errorf("%d files", n)
+	}
+	x, req := held(h, strings.Repeat("a", 40<<10), context.Background()) // longer than what is shown
+	id, out := hold(t, h, x, req)
+	h.LetGo(id, Answer{})
+	ended(t, out)
+	h.Flush(5 * time.Second)
+	if d, err := h.Draft(id); err != nil || d.BodyState != BodyCut {
+		t.Errorf("%q %v", d.BodyState, err)
+	}
+}

@@ -37,6 +37,8 @@ type Origin struct {
 	App               any
 	Client, Host, Dst string
 	Remote            bool // another device handled it
+	// Way is what the program noted of how it went (Options.Way).
+	Way any
 }
 
 const originKeep = 32
@@ -52,7 +54,7 @@ func (h *Hub) from(ev *Event) {
 	if len(h.origins) >= originKeep {
 		h.origins = slices.Delete(h.origins, 0, 1)
 	}
-	h.origins = append(h.origins, origin{ev.ID, Origin{App: ev.App, Client: ev.Client, Host: ev.Host, Dst: ev.Dst, Remote: ev.ID&remoteIDs != 0}})
+	h.origins = append(h.origins, origin{ev.ID, Origin{App: ev.App, Client: ev.Client, Host: ev.Host, Dst: ev.Dst, Remote: ev.ID&remoteIDs != 0, Way: ev.way}})
 }
 
 // Origin tells where d was made from. Drafts of the last requests that were

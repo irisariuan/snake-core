@@ -153,18 +153,32 @@ func (h *Hub) holding() []string {
 // Draft is the request of an event, to be edited: a held one's as it is about
 // to be sent.
 func (h *Hub) Draft(id uint64) (Draft, error) {
+	ev, held, ok := h.drafted(id)
+	switch {
+	case !ok:
+		return Draft{}, ErrGone
+	case held != nil:
+		return *held, nil
+	}
+	h.readRequest(&ev)
+	return ev.Draft()
+}
+
+// drafted remembers the event for Origin. held is what waits of it.
+func (h *Hub) drafted(id uint64) (ev Event, held *Draft, ok bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	for i := range h.ring {
-		if ev := &h.ring[i]; ev.ID == id {
-			h.from(ev)
+		if ev = h.ring[i]; ev.ID == id {
+			h.from(&ev)
 			if w := h.held[id]; w != nil {
-				return w.draft, nil
+				d := w.draft
+				held = &d
 			}
-			return ev.Draft()
+			return ev, held, true
 		}
 	}
-	return Draft{}, ErrGone
+	return Event{}, nil, false
 }
 
 // ErrGone: the event is no longer kept.
@@ -428,6 +442,7 @@ func (x *Exchange) edit(req *http.Request, d, was *Draft) error {
 		}
 		x.target = *req.URL
 	}
+	x.method = req.Method // rules for the answer go by it
 	x.ev.Edited = true
 	x.ev.Method = shorten(req.Method, 32)
 	x.ev.Path = shorten(req.URL.RequestURI(), pathMax)
@@ -442,10 +457,16 @@ func (x *Exchange) edit(req *http.Request, d, was *Draft) error {
 // wrote keeps a body that the person wrote, whatever its headers call it.
 // x.mu is held.
 func (x *Exchange) wrote(body string) {
-	x.ev.ReqCut = len(body) > content.CaptureLimit
-	if x.ev.ReqCut {
-		body = body[:content.CaptureLimit]
+	most := content.CaptureLimit
+	if x.most != 0 {
+		most = max(most, x.o.Hub.start)
 	}
+	x.ev.ReqCut = len(body) > most
+	if x.ev.ReqCut {
+		body = body[:most]
+	}
+	x.wroteBody = true // what the store gets of it does not count
+	x.o.Hub.written(x.ev.ID)
 	x.ev.ReqBody = strings.Clone(strings.ToValidUTF8(body, ""))
 }
 

@@ -9,5 +9,5 @@ import (
 // kind that a rule could match, and not compressed.
 func Text(h http.Header) bool {
 	enc := strings.ToLower(strings.TrimSpace(h.Get("Content-Encoding")))
-	return (enc == "" || enc == "identity") && textLike(h.Get("Content-Type"))
+	return (enc == "" || enc == "identity") && TextLike(h.Get("Content-Type"))
 }

@@ -44,7 +44,14 @@ type MITM struct {
 	// connection. Where it cannot intercept one after all, it closes the
 	// connection, and the app is given the keys again. Not covered: for up to
 	// three minutes after interception is paused or turned off, an app may
-	// still show the name. An experiment, off by default.
+	// still show the name.
+	//
+	// An app that looks names up itself, encrypted, has the keys. Snake turns
+	// them down and offers its own: once that is used, it can read which site
+	// it is. It hides the name of a site that is not listed again, and leaves
+	// that connection the app's. This is done for apps that have accepted the
+	// certificate at some site since Snake began, not where the app of a
+	// connection is unknown (iOS). An experiment, off by default.
 	OpenECH bool `json:"open_ech,omitempty"`
 	// BlockRefused refuses the connections of an app to a site for which
 	// it did not accept the certificate, instead of letting them through
@@ -53,7 +60,13 @@ type MITM struct {
 	// Rules look at and change what the intercepted sites are sent and
 	// answer.
 	Rules []ContentRule `json:"rules,omitempty"`
+	// KeepBodies is how much of one body live traffic keeps, in bytes: 0 is
+	// the start of texts and small pictures, KeepAll everything.
+	KeepBodies int64 `json:"keep_bodies,omitempty"`
 }
+
+// KeepAll is MITM.KeepBodies without a limit.
+const KeepAll = -1
 
 // MITMAll is the entry of MITM.Domains that covers every site.
 const MITMAll = "*"
@@ -63,6 +76,9 @@ func (m *MITM) Sites() *sitelist.List { return sitelist.Compile(m.Domains, m.Sit
 
 // Validate checks the settings and writes the names as they are compared.
 func (m *MITM) Validate() error {
+	if m.KeepBodies < KeepAll {
+		return fmt.Errorf("HTTPS interception: %d is no size of a body", m.KeepBodies)
+	}
 	if len(m.Domains) > sitelist.Max {
 		return fmt.Errorf("HTTPS interception: more than %d sites", sitelist.Max)
 	}

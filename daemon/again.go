@@ -2,9 +2,9 @@ package daemon
 
 import (
 	"net/http"
-	"runtime"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/irisariuan/snake-core/shared/export"
 	"github.com/irisariuan/snake-core/shared/inspect"
@@ -37,10 +37,15 @@ const (
 	phoneDraftMax = 1 << 20
 )
 
-func onPhone() bool { return runtime.GOOS == "ios" || runtime.GOOS == "android" }
-
 func (d *Daemon) mitmWay() mitm.Way  { return d.eng }
 func (o *Offline) mitmWay() mitm.Way { return nil }
+
+// draft is Hub.Draft once the body has arrived in its file.
+func draft(d mitmAPI, id uint64) (inspect.Draft, error) {
+	h := &d.mitmProxy().Hub
+	h.Flush(2 * time.Second)
+	return h.Draft(id)
+}
 
 func againRoutes(mux *http.ServeMux, d mitmAPI) {
 	bad := func(w http.ResponseWriter, err error) {
@@ -83,7 +88,7 @@ func againRoutes(mux *http.ServeMux, d mitmAPI) {
 		writeJSON(w, look(h, r, 0))
 	})
 	mux.HandleFunc("GET /v1/mitm/live/{id}/request", func(w http.ResponseWriter, r *http.Request) {
-		dr, err := d.mitmProxy().Hub.Draft(id(r))
+		dr, err := draft(d, id(r))
 		if err != nil {
 			bad(w, err)
 			return
@@ -110,7 +115,7 @@ func againRoutes(mux *http.ServeMux, d mitmAPI) {
 		}{n})
 	})
 	mux.HandleFunc("GET /v1/mitm/live/{id}/curl", func(w http.ResponseWriter, r *http.Request) {
-		dr, err := d.mitmProxy().Hub.Draft(id(r))
+		dr, err := draft(d, id(r))
 		if err != nil {
 			bad(w, err)
 			return
@@ -133,14 +138,22 @@ func againRoutes(mux *http.ServeMux, d mitmAPI) {
 				ids = append(ids, n)
 			}
 		}
-		evs := d.mitmProxy().Hub.Whole(ids)
-		if len(evs) == 0 {
+		h := &d.mitmProxy().Hub
+		h.Flush(2 * time.Second)
+		if ids = h.Has(ids); len(ids) == 0 {
 			bad(w, inspect.ErrGone)
 			return
 		}
-		if len(evs) > 1 && onPhone() {
-			for i := range evs { // the memory of a phone's VPN
-				evs[i].ReqImage, evs[i].RespImage = nil, nil
+		// One at a time: together they take a lot of memory.
+		evs := func(yield func(*inspect.Event) bool) {
+			for _, id := range ids {
+				e, ok := h.Event(id)
+				if len(ids) > 1 && onPhone() { // the memory of a phone's VPN
+					e.ReqImage, e.RespImage = nil, nil
+				}
+				if ok && !yield(&e) {
+					return
+				}
 			}
 		}
 		w.Header().Set("Content-Type", "application/json")

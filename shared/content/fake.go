@@ -41,8 +41,6 @@ type Answer struct {
 	Vars bool
 	// Delay is waited before the answer.
 	Delay time.Duration
-	// Methods it is for, in upper case; none: all.
-	Methods []string
 	// Always: it is for every request with this path and method, whatever
 	// is in it. The Pattern does not count.
 	Always bool
@@ -94,7 +92,7 @@ func Fakes(rules []*Rule, name string) (some, all bool) {
 	for _, r := range rules {
 		if r.Action == Fake && r.Covers(name) {
 			some = true
-			all = all || r.Fake.Always && len(r.Fake.Methods) == 0 && r.Path == ""
+			all = all || r.Fake.Always && len(r.Methods) == 0 && r.Path == ""
 		}
 	}
 	return some, all
@@ -111,7 +109,7 @@ func FakeFor(rules []*Rule, req *http.Request, host, path string, sized bool) (*
 	var body []byte
 	read := false
 	for _, r := range rules {
-		if r.Action != Fake || !r.CoversPath(host, path) || len(r.Fake.Methods) > 0 && !slices.Contains(r.Fake.Methods, req.Method) {
+		if r.Action != Fake || !r.covers(Request{Host: host, Path: path, Method: req.Method}) {
 			continue
 		}
 		hit := r.Fake.Always
@@ -135,7 +133,7 @@ func FakeFor(rules []*Rule, req *http.Request, host, path string, sized bool) (*
 			hit = r.matches(body)
 		}
 		if hit {
-			if a, ok := req.Body.(*ahead); ok {
+			if a, ok := req.Body.(*ahead); ok && !sized {
 				_ = a.Close() // nobody reads on
 			}
 			return r, nil
@@ -149,7 +147,7 @@ func (r *Rule) matches(b []byte) bool { return len(b) > 0 && len(r.all(b)) > 0 }
 // peekBody returns the start of a request's body, decompressed, if it is text.
 // The request keeps all of it.
 func peekBody(req *http.Request, sized bool) ([]byte, error) {
-	if req.Body == nil || req.Body == http.NoBody || !textLike(req.Header.Get("Content-Type")) {
+	if req.Body == nil || req.Body == http.NoBody || !TextLike(req.Header.Get("Content-Type")) {
 		return nil, nil
 	}
 	var b []byte
@@ -165,7 +163,7 @@ func peekBody(req *http.Request, sized bool) ([]byte, error) {
 			io.Closer
 		}{io.MultiReader(bytes.NewReader(b), rest), req.Body}
 	} else {
-		a := readAhead(req.Body)
+		a := readAhead(req.Context(), req.Body)
 		req.Body = a
 		b, err = a.peek(fakeScan, peekWait)
 	}
@@ -188,17 +186,7 @@ func (f failed) Read([]byte) (int, error) { return 0, f.err }
 
 // Wait waits for the answer's Delay, no longer than ctx.
 func (a *Answer) Wait(ctx context.Context) error {
-	if a.Delay <= 0 {
-		return ctx.Err()
-	}
-	t := time.NewTimer(a.Delay)
-	defer t.Stop()
-	select {
-	case <-t.C:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	}
+	return wait(ctx, nil, a.Delay)
 }
 
 // Response is the answer to a request, which asked for target.

@@ -6,7 +6,9 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"net/netip"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/irisariuan/snake-core/shared/config"
@@ -30,6 +32,36 @@ func (m *Proxy) site(app config.App, name string, alpn []string, ask Ask, dial f
 			m.ech.Put(name, cfg, ttl, m.clock())
 			m.told.Put(name, cfg, ttl, m.clock())
 		}}
+}
+
+// hiddenSite is site for one whose name the app hid itself, with the site's
+// own ECHConfigList: it is asked with that, never in clear, and nobody else is
+// asked about it.
+func (m *Proxy) hiddenSite(name string, alpn []string, list []byte, dial func(context.Context) (net.Conn, error)) mitm.Site {
+	return mitm.Site{Name: name, ALPN: alpn, Roots: m.Roots, Dial: dial, ECHOnly: true,
+		Lookup: func(context.Context) []byte { return list },
+		Told:   func([]byte, time.Duration) {}}
+}
+
+// quiet is the way of a connection whose site the app looked up where nobody
+// could see (inspect.Origin.Way): a request sent again goes to the same
+// address, and nobody is asked about the name either.
+type quiet struct {
+	dst    netip.AddrPort
+	hidden bool   // with list, as Request.keys
+	list   []byte // Request.list
+}
+
+// quietOf: nil if it is not such a connection.
+func quietOf(r Request) *quiet {
+	if r.keys == nil && r.Seen {
+		return nil
+	}
+	dst, err := netip.ParseAddrPort(r.Dst)
+	if err != nil {
+		return nil // the program does not say
+	}
+	return &quiet{dst, r.keys != nil, r.list}
 }
 
 // errOffNow: nothing of a request is kept while interception is off.
@@ -77,7 +109,12 @@ func (m *Proxy) Send(d inspect.Draft, way Way) (id uint64, err error) {
 		}
 		ctx, cancel := context.WithTimeout(req.Context(), 3*handshakeTimeout)
 		defer cancel()
-		raw, led, err := way.Dial(ctx, app, name, port)
+		to := name
+		q, isQuiet := from.Way.(quiet)
+		if isQuiet = isQuiet && port == q.dst.Port() && strings.EqualFold(name, from.Host); isQuiet {
+			to = q.dst.Addr().String()
+		}
+		raw, led, err := way.Dial(ctx, app, to, port)
 		if err != nil {
 			return nil, err
 		}
@@ -86,7 +123,7 @@ func (m *Proxy) Send(d inspect.Draft, way Way) (id uint64, err error) {
 				raw = nil
 				return c, nil
 			}
-			c, _, err := way.Dial(ctx, app, name, port)
+			c, _, err := way.Dial(ctx, app, to, port)
 			return c, err
 		}
 		defer func() {
@@ -94,6 +131,17 @@ func (m *Proxy) Send(d inspect.Draft, way Way) (id uint64, err error) {
 				_ = raw.Close()
 			}
 		}()
+		if isQuiet {
+			s := m.site(app, name, []string{"h2", "http/1.1"}, nil, dial, m.Bare(app, name))
+			if q.hidden {
+				s = m.hiddenSite(name, s.ALPN, q.list, dial)
+			}
+			c, err := s.Open(ctx)
+			if err != nil {
+				return nil, err
+			}
+			return mitm.Once(c).RoundTrip(req)
+		}
 		// As in Intercept and connect.
 		names, ledAs := []string{name}, Request{Name: name, To: led.To}
 		if led.To != "" && led.To != name && port == 443 && m.leads(conf, led.Policy, name) {
