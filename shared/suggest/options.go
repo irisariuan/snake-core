@@ -44,10 +44,6 @@ var ruleOptions = []option{
 		{Text: "true", Detail: "when an app uses an address it never looked up", Kind: "value"},
 		{Text: "false", Detail: "only names that were looked up (the default)", Kind: "value"},
 	}},
-	{"mode", "what redirect: does", []Item{
-		{Text: "connect", Detail: "connect to the other server, unseen by the app (the default)", Kind: "value"},
-		{Text: "browser", Detail: "tell the browser to go there", Kind: "value"},
-	}},
 	{"share", "who else the rule holds for", []Item{
 		// Devices and groups work on routers only: Rule.Share.
 		{Text: "global", Detail: "every device of the policy", Kind: "value"},

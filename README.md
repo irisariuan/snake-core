@@ -51,10 +51,9 @@ Each folder is one feature: a program takes those it needs.
 | Package | What it does |
 |---|---|
 | `shared/sni` | The server name at the start of a TLS or QUIC connection |
-| `shared/sendon` | The answer that sends a browser on to another site (`redirect[mode=browser]:` rules) |
 | `shared/match`, `shared/rulefile` | Rule matching and the rule file format: the client and the router read rules the same way |
 | `shared/ruleset` | What the rules of one policy do with a connection (route it, refuse it, leave it), with the memory of `if:`, `route:` and `drop[...]:` rules |
-| `shared/sitelist` | The list of the sites whose HTTPS is intercepted: the rule format for names, what is done with their traffic (`drop:example.com/ads`, see action.go), and how the list is saved for older versions |
+| `shared/sitelist` | The list of the sites whose HTTPS is intercepted: the rule format for names, what is done with their traffic (`drop:example.com/ads`, see action.go), values in quotation marks (see quote.go), and how the list is saved for older versions |
 | `shared/content` | Content rules for intercepted HTTP messages: matching and editing addresses, headers and bodies |
 | `shared/inspect` | Content rules on the HTTP messages of intercepted connections, and the live viewer of them |
 | `shared/mitm` | Parts of HTTPS interception: certificate authority, ECH lookup, relay as bytes or HTTP |

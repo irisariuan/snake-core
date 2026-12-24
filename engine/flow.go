@@ -30,7 +30,7 @@ func (e *Engine) Captures(dst netip.AddrPort) bool {
 // where several share an address.
 func (e *Engine) Flow(app config.App, name string, dst netip.AddrPort, accept func() (net.Conn, error), reject func()) {
 	e.extension.Add(1)
-	if dst.Addr().Unmap() == sendAddr {
+	if dst.Addr().Unmap() == standIn {
 		e.tcpUnnamed(app, dst, accept, reject)
 		return
 	}
