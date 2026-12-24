@@ -243,7 +243,7 @@ func TestHeldAfterSniffing(t *testing.T) {
 	keys := append([]byte{0, 64, 0xfe, 0x0d, 0, 60, 1, 0, 0x20, 0, 32}, key.PublicKey().Bytes()...)
 	keys = append(keys, "\x00\x04\x00\x01\x00\x01\x20\x0dfront.example\x00\x00"...)
 	r.w.ech = map[string][]byte{"video.example": keys}
-	r.w.site.EncryptedClientHelloKeys = []tls.EncryptedClientHelloKey{{Config: keys[2:], PrivateKey: key.Bytes()}}
+	r.w.keys = []tls.EncryptedClientHelloKey{{Config: keys[2:], PrivateKey: key.Bytes()}}
 	hub := &m.Hub
 	hub.SetContent(true)
 	hub.After(0)

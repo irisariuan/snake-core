@@ -57,7 +57,6 @@ func mitmRigWith(t *testing.T, kill bool, sites ...string) (*rig, *mitm.Proxy) {
 	roots := x509.NewCertPool()
 	roots.AddCert(cert)
 	conf := &tls.Config{Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: key}}}
-	r.w.site = conf
 	r.w.secure = func(via string) net.Conn {
 		ln, err := net.Listen("tcp", "127.0.0.1:0")
 		if err != nil {

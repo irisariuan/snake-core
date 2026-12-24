@@ -38,7 +38,6 @@ type world struct {
 	dnsVia map[string][]string
 	// secure, if set, is the far side of connections to port 443.
 	secure func(via string) net.Conn
-	site   *tls.Config                   // of those behind secure
 	keys   []tls.EncryptedClientHelloKey // the ECH keys of that one
 	ech    map[string][]byte             // name -> the ECH keys in its HTTPS record
 	cut    bool                          // answers over UDP do not fit
