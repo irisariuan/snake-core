@@ -199,7 +199,8 @@ func setsMITM(was, now *config.Config) bool {
 
 // policyBefore is what a policy was in the settings before; empty: it is new.
 // An id is used again once its policy is gone. An app may give a policy its
-// first uid, or not know of them: then the name says whether it is the same.
+// first uid, or leave it out: then the name says whether it is the same.
+// Without uids, as before the first sync, only the id does.
 func policyBefore(was *config.Config, p config.Policy) config.Policy {
 	for _, w := range was.Policies {
 		if w.ID == p.ID && (w.UID == p.UID || (w.UID == "" || p.UID == "") && w.Name == p.Name) {

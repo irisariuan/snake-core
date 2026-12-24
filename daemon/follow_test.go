@@ -1105,6 +1105,25 @@ func TestFollowedPolicyKeepsItsMITM(t *testing.T) {
 	if p := policyNamed(t, c, "Anime"); p.From == nil || len(p.MITM) != 1 || !p.MITMHeld {
 		t.Fatalf("%+v", p)
 	}
+	// Renamed it is the same one; with other rules too, the id is all there
+	// is, which the router uses again.
+	free := func(edit func(*follow.Policy)) config.Policy {
+		c, m := *c, cloneFollowed(m)
+		c.Policies = slices.Clone(c.Policies)
+		for i := range c.Policies {
+			c.Policies[i].MITMHeld = false
+		}
+		m[testRouter].Policies = routerPolicies()
+		edit(&m[testRouter].Policies.Policies[0])
+		out, _ := fitted(t, &c, m)
+		return policyNamed(t, out, "Bank")
+	}
+	if p := free(func(p *follow.Policy) { p.Name = "Bank" }); len(p.MITM) != 1 || p.MITMHeld {
+		t.Errorf("renamed: %+v", p)
+	}
+	if p := free(func(p *follow.Policy) { p.Name, p.Domains = "Bank", []string{"bank.example"} }); len(p.MITM) != 1 || !p.MITMHeld {
+		t.Errorf("another: %+v", p)
+	}
 	if err := makeOwn(c, m, policyNamed(t, c, "Anime").ID, false); err != nil {
 		t.Fatal(err)
 	}
