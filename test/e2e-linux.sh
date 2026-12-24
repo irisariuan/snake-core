@@ -227,8 +227,8 @@ api -X PUT -d '{"on":false,"gateway":{"on":true,"interface":"l0"}}' http://snake
 # The same setup from the command line, and a snakey server beside it.
 SNAKE="$BIN/snake -socket $BIN/snake.sock"
 check "snake server: gateway off" "$($SNAKE server off gateway | grep -c '^gateway: off')" "1"
-check "snake server: settings" "$($SNAKE server set host=10.0.0.2 mamba=17443 cobra=17443 port=14443 | grep -c '^snakey server: off')" "1"
-check "snake server: running" "$($SNAKE server on | grep -c '^snakey server: running\|protocols: Mamba 17443/UDP, Cobra 17443/TCP, Viper 14443/UDP')" "2"
+check "snake server: settings" "$($SNAKE server set host=10.0.0.2 mamba=17443 cobra=17443 port=14443 | grep -c '^Snakey server: off')" "1"
+check "snake server: running" "$($SNAKE server on | grep -c '^Snakey server: running\|protocols: Mamba 17443/UDP, Cobra 17443/TCP, Viper 14443/UDP')" "2"
 check "snake server: invite" "$($SNAKE server invite | grep -c '^snakey')" "1"
 $SNAKE server add 192.168.7.2 -name TV > /dev/null
 check "snake server: names a gateway device" "$($SNAKE server | grep -c '^TV *gateway *192.168.7.2')" "1"
@@ -261,7 +261,7 @@ check "wireguard server: client removed" "$($SNAKE server remove tab; $SNAKE ser
 check "wireguard server: a removed client is refused" "$(ip netns exec srv $T wg "$BIN/tab.conf" 10.0.0.1:8080 | grep -c ERROR)" "1"
 api -X PUT -d '{"on":false,"gateway":{"on":false,"interface":"l0"},"wireguard":{"on":false}}' http://snake/v1/server > /dev/null
 check "wireguard server: off" "$(ss -lnu | grep -c ':51820')" "0"
-check "snake server: off" "$($SNAKE server off | grep -c '^snakey server: off')" "1"
+check "snake server: off" "$($SNAKE server off | grep -c '^Snakey server: off')" "1"
 check "snake server: gateway on again" "$($SNAKE server on gateway | grep -c '^gateway: running')" "1"
 
 # The helper dies with gateway mode on: the kernel must not forward the
