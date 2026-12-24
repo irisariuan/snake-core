@@ -67,9 +67,6 @@ type Flow struct {
 	// Extensions is what extensions said about the flow (see Asks). nil, or
 	// one that is not in it: it failed.
 	Extensions *ruleset.Said
-	// NotYes are the policies that do not take the flow when their extension
-	// fails: their tunnels were tried in vain (Verdict.Assumed).
-	NotYes []int
 }
 
 // rules is the flow as the rules of a policy look at it.
@@ -100,14 +97,13 @@ type Verdict struct {
 	// takes all traffic.
 	Rule    string `json:"rule,omitempty"`
 	Matched bool   `json:"matched"` // false: no policy matched, the flow goes out directly
-	// Unanswered is the extension: rule whose extension failed and could have
-	// changed the way ("": none). The flow goes the more protected way.
+	// Unanswered is the first extension: rule whose extension failed and could
+	// have changed the way ("": none). The flow goes as if it had said no, or
+	// the more protected way (Perhaps).
 	Unanswered string `json:"unanswered,omitempty"`
-	// Assumed: the policy has the flow only because its extension failed. It
-	// may not leave its tunnels for a direct connection, as the other answer
-	// may be a stricter way: then decide again, with the policy in
-	// Flow.NotYes.
-	Assumed bool `json:"-"`
+	// Perhaps are the ways into a tunnel or to the router that the extensions
+	// that failed could have chosen, in the order of the policies.
+	Perhaps []Verdict `json:"-"`
 	// Blocked: a lookup, and the connections to its name are refused. The
 	// rest says where the lookup goes.
 	Blocked bool `json:"-"`
@@ -427,83 +423,49 @@ func (p *policy) choice(rule string) *bool {
 // policy that names apps speaks for all their connections, one that names
 // none only for those it takes: it would open every app's otherwise.
 //
-// Where an extension failed, both of its answers are followed: the one a yes
-// gives (each policy that asked in vain, in turn) and the one a no gives. The
-// more protected one counts, and between equal ones the policy that asked.
+// Where an extension failed it goes on as if that had said no, in everything:
+// what a no gives is never made more open. What a yes would have given is
+// added to the verdict (Perhaps).
 func (e *Engine) decide(f Flow, wide *string) Verdict {
-	if !e.extensions {
-		return e.walk(f, wide, nil)
-	}
-	// Nothing is remembered of the way that is not taken.
-	ask := f
-	ask.Opening = false
-	v, w, took := e.either(ask, *wide)
-	if took == no && f.Opening {
-		if e.between != nil {
-			e.between()
-		}
-		// Something may have ended since, so this is compared again.
-		v, w, _ = e.either(f, *wide)
-	}
-	*wide = w
+	var y asked
+	v := e.walk(f, wide, &y)
+	v.Unanswered, v.Perhaps = y.rule, y.ways
 	return v
 }
 
-// yes and no name the way that either takes.
-const (
-	no = iota
-	yes
-)
-
-// either follows both answers of the extensions that failed. It returns also
-// what is left of wide, and which way this is.
-func (e *Engine) either(f Flow, wide string) (Verdict, string, int) {
-	var y asked
-	v := e.walk(f, &wide, &y)
-	v.Unanswered = y.rule
-	if y.v == nil {
-		return v, wide, no
-	}
-	a, b := protection(*y.v, y.wide, f.Lookup), protection(v, wide, f.Lookup)
-	// Directly by a policy is less than by none: OtherDNS and an app's calls
-	// go by the latter.
-	if a < b || a == 0 && (!v.Matched || v.Action == config.ActionBlock) {
-		return v, wide, no
-	}
-	y.v.Assumed = !y.v.KillSwitch
-	return *y.v, y.wide, yes
-}
-
-// asked is the most protected way that a yes gives, nil if none failed, and
-// what is left of the device-wide rule there (see decide). rule is the first
-// that failed.
+// asked is what the extensions that failed could have changed.
 type asked struct {
-	v    *Verdict
-	wide string
 	rule string
+	ways []Verdict
 }
 
-// protection ranks how little of a flow a verdict lets out past a tunnel. wide
-// is what is left of the device-wide rule: it refuses the flow (Decide).
-func protection(v Verdict, wide string, lookup bool) int {
-	switch {
-	case wide != "":
-		return 3
-	case v.Action == config.ActionBlock && lookup:
-		return 0 // the lookup itself still goes out, by no policy
-	case v.Action == config.ActionBlock:
-		return 3
-	case v.Action != config.ActionTunnel && v.Action != config.ActionRouter:
-		return 0
-	case v.KillSwitch:
-		return 2
+// Likely is where a flow goes when all tunnels work: v, or a way of Perhaps
+// that is more protected (engine: weighLocked).
+func (v Verdict) Likely(lookup bool) Verdict {
+	pick := func(only bool) *Verdict {
+		for i := range v.Perhaps {
+			if w := &v.Perhaps[i]; (w.KillSwitch || !only) && !(lookup && w.Action == config.ActionRouter) {
+				return w
+			}
+		}
+		return nil
 	}
-	return 1
+	refused := v.Action == config.ActionBlock && !lookup
+	if refused || v.KillSwitch || v.Action == config.ActionRouter {
+		return v
+	}
+	w := pick(true)
+	if w == nil && v.Action != config.ActionTunnel {
+		w = pick(false)
+	}
+	if w == nil {
+		return v
+	}
+	return *w
 }
 
-// walk goes through the policies. Where an extension failed it goes on as if
-// it had said no; y gets the most protected verdict among those where it had
-// said yes, if there is one.
+// walk goes through the policies. y is told what extensions that failed could
+// have changed.
 func (e *Engine) walk(f Flow, wide *string, y *asked) Verdict {
 	prof, _ := e.cfg.ProfileAt(f.At)
 	// blocked is what refuses the connections to a name being looked up.
@@ -588,17 +550,13 @@ func (e *Engine) walk(f Flow, wide *string, y *asked) Verdict {
 		if f.As != 0 && r.What != ruleset.Leave {
 			return e.verdict(p, f, pl, "leak:webrtc")
 		}
-		if r.Unsure != "" && y != nil && f.As == 0 {
+		if r.Unsure != "" && f.As == 0 {
 			y.rule = cmp.Or(y.rule, r.Unsure)
-			if pl.Action != config.ActionBlock && !slices.Contains(f.NotYes, p.p.ID) {
-				v, left := e.verdict(p, f, pl, r.Unsure), *wide
+			v := e.verdict(p, f, pl, r.Unsure)
+			allows := *wide == "" || own != nil && !*own
+			if allows && (v.Action == config.ActionTunnel || v.Action == config.ActionRouter && blocked == nil) {
 				v.Unanswered, v.Blocked = r.Unsure, blocked != nil
-				if own != nil && !*own {
-					left = ""
-				}
-				if (v.Action == config.ActionTunnel || blocked == nil) && (y.v == nil || protection(v, left, f.Lookup) > protection(*y.v, y.wide, f.Lookup)) {
-					y.v, y.wide = &v, left
-				}
+				y.ways = append(y.ways, v)
 			}
 		}
 		// A later policy can still match it.
@@ -857,7 +815,7 @@ func (e *Engine) ReverseWays(f Flow) []Verdict {
 		}
 		r := p.takes(dests, plain, f)
 		what := r.What
-		if what == ruleset.Drop || what == ruleset.Route || r.Unsure != "" {
+		if what == ruleset.Drop || what == ruleset.Route {
 			break // for the last: it may take the flow
 		}
 		if what == ruleset.None && pl.Action == config.ActionTunnel && slices.ContainsFunc(dests, (*ruleset.Rules).ReverseDNS) {

@@ -1046,7 +1046,7 @@ func testFlow(cfg *config.Config, asn decide.ASNPrefixes, at string, s *decide.S
 	}
 	dec := decide.New(cfg, asn)
 	f.Extensions = engine.Answers(dec, f, ask)
-	v := dec.Decide(f)
+	v := dec.Decide(f).Likely(false)
 	// "The router decides" goes out as it is (ActionDirect), but it is
 	// the router's rules that say where: not the same answer.
 	if v.RouterDecides {
