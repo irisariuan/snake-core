@@ -31,11 +31,14 @@ const (
 	echMaxTTL      = time.Hour
 	echNegativeTTL = 5 * time.Minute
 	echCacheMax    = 2048
+	echAgainFor    = 24 * time.Hour
 )
 
 type echEntry struct {
 	cfg []byte // ECHConfigList; nil: the site publishes none
 	exp time.Time
+	// last is until when cfg serves if the site cannot be looked up.
+	last time.Time
 }
 
 // ECHCache keeps the sites' configurations. The zero value is ready.
@@ -56,6 +59,21 @@ func (c *ECHCache) Get(name string, now time.Time) (cfg []byte, known bool) {
 	return e.cfg, true
 }
 
+// Again returns the ECHConfigList that a site had until lately, for when it
+// cannot be looked up, and keeps it for ttl more. A site that has a newer one
+// says so when it is used. nil: there was none, or it is too long ago.
+func (c *ECHCache) Again(name string, ttl time.Duration, now time.Time) []byte {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	e, ok := c.m[name]
+	if !ok || !now.Before(e.last) {
+		return nil
+	}
+	e.exp = now.Add(ttl)
+	c.m[name] = e
+	return e.cfg
+}
+
 // Put keeps what is known of a site for ttl.
 func (c *ECHCache) Put(name string, cfg []byte, ttl time.Duration, now time.Time) {
 	c.mu.Lock()
@@ -73,7 +91,7 @@ func (c *ECHCache) Put(name string, cfg []byte, ttl time.Duration, now time.Time
 			c.m = map[string]echEntry{}
 		}
 	}
-	c.m[name] = echEntry{cfg: cfg, exp: now.Add(ttl)}
+	c.m[name] = echEntry{cfg: cfg, exp: now.Add(ttl), last: now.Add(ttl + echAgainFor)}
 }
 
 // LookupECH asks for name's HTTPS record (RFC 9460) and returns the ECHConfigList of its "ech" parameter (nil if there is none)

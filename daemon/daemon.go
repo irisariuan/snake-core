@@ -124,6 +124,8 @@ type Daemon struct {
 	// asn are the address lists for asn: rules (asn.go).
 	asn asnLists
 
+	ext *extensions // extensions.go
+
 	// sessions keeps what rules with ttl=-1 decided (sessions.go).
 	sessions *sessionsFile
 
@@ -173,6 +175,9 @@ func StartLog(path string, sys platform.System, log *Log) (*Daemon, error) {
 	clearBodies(path)
 	d.mitm = newMITM(path)
 	d.eng.SetMITM(d.mitm)
+	d.ext = newExtensions(path, logf)
+	d.ext.changed = d.eng.ForgetExtensions
+	d.eng.SetExtensions(d.ext.host.Connection)
 	d.sessions = keepSessions(path, d.eng.Sessions(), logf)
 	if rs, ok := sys.(platform.ResolverSource); ok {
 		d.eng.SetResolvers([]netip.Addr{platform.DNS4, platform.DNS6}, rs.Resolvers)
@@ -241,6 +246,7 @@ func (d *Daemon) Close() {
 	d.stopServing()
 	d.sys.Close()
 	d.cap.Close()
+	d.ext.close()
 	d.mitm.Hub.Stop()
 	d.mitm.Hub.Flush(2 * time.Second)
 	clearBodies(d.path)
@@ -454,6 +460,7 @@ func (d *Daemon) saveConfig(cfg *config.Config) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	defer d.ext.follow(d.Config) // before an apply that may wait; after the unlock
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	for id, inv := range d.invites {
@@ -516,6 +523,9 @@ func (d *Daemon) swapConfig(cfg *config.Config) []string {
 	// the traffic whenever the device is not at home.
 	ids := used(cfg)
 	d.setMITM(cfg)
+	if d.ext != nil && d.Config() == nil { // the start
+		d.ext.set(cfg)
+	}
 	d.mu.Lock()
 	dec := d.decideLocked(cfg) // first: when it panics the old one goes on
 	old := d.tunnels
@@ -542,6 +552,7 @@ func (d *Daemon) swapConfig(cfg *config.Config) []string {
 	d.kickHome()
 	d.sendHealthLocked() // by the new policies
 	d.mu.Unlock()
+	d.ext.apply(cfg, d.Config)
 	for id, t := range old {
 		d.closeOld(id, t) // logged: the others still close, and the new ones open
 	}
@@ -850,8 +861,10 @@ type TunnelStatus struct {
 // "open_ech" config.MITM.OpenECH, "fake" the fake: lines and
 // POST /v1/mitm/fake, "mitm_edit" the lines of sitelist/edit.go,
 // "mitm_messages" part=message and GET /v1/mitm/live/{id}/messages/{n},
-// "mitm_again" the calls of again.go.
-var features = []string{"country", "selection", "dns_protocol", "own_dns", "sniff_sni", "drop_mode", "webrtc", "mitm", "all_private", "missing", "follow_router", "follow_own", "path", "problems", "mitm_rules", "mitm_activity", "policy_mitm", "mitm_move", "mitm_ech", "open_ech", "fake", "mitm_edit", "keep_bodies", "mitm_messages", "mitm_again"}
+// "mitm_again" the calls of again.go,
+// "extensions" config.Config.Extensions and the calls under
+// /v1/extensions.
+var features = []string{"country", "selection", "dns_protocol", "own_dns", "sniff_sni", "drop_mode", "webrtc", "mitm", "all_private", "missing", "follow_router", "follow_own", "path", "problems", "mitm_rules", "mitm_activity", "policy_mitm", "mitm_move", "mitm_ech", "open_ech", "fake", "mitm_edit", "keep_bodies", "mitm_messages", "mitm_again", "extensions"}
 
 // Status is the daemon's state.
 type Status struct {
@@ -895,6 +908,8 @@ type Status struct {
 	// Paused is the running pause (nil: not paused). Until is absent for
 	// a pause that lasts until resumed.
 	Paused *PauseStatus `json:"paused,omitempty"`
+	// Extensions says which of the extensions may run here and do.
+	Extensions []ExtensionStatus `json:"extensions,omitempty"`
 	// Profile is the profile running now (nil: every policy runs).
 	Profile *ProfileStatus `json:"profile,omitempty"`
 	// Policies say how each policy's connections go right now, in the
@@ -994,6 +1009,7 @@ func (d *Daemon) Status() Status {
 		s.Tunnels = append(s.Tunnels, ts)
 	}
 	s.RouterPolicies = d.offeredBy(d.cfg)
+	s.Extensions = d.ext.status()
 	s.Server = srv
 	s.Gateway = gws
 	// Not compiled again: apps ask for the status every second or two, and
@@ -1018,23 +1034,34 @@ func (d *Daemon) Records() []engine.Record {
 // Test says where a connection would go, without making one: at the
 // place the device is now.
 func (d *Daemon) Test(app config.App, name string, dst netip.Addr) (decide.Verdict, error) {
+	return d.testAsking(app, name, dst, d.ext.ask())
+}
+
+// testAsking is Test, which asks ask about extensions; nil: all of them count
+// as failed.
+func (d *Daemon) testAsking(app config.App, name string, dst netip.Addr, ask engine.AskExtension) (decide.Verdict, error) {
 	if name == "" && !dst.IsValid() && !app.Known() {
 		return decide.Verdict{}, fmt.Errorf("give a name, an address or an app")
 	}
 	d.mu.Lock()
 	cfg := d.cfg
 	d.mu.Unlock()
-	return testFlow(cfg, d.asn.prefixes, d.eng.At(), d.eng.Sessions(), app, name, dst, d.eng.Near(dst), d.eng.ReverseNames(dst)), nil
+	return testFlow(cfg, d.asn.prefixes, d.eng.At(), d.eng.Sessions(), app, name, dst, d.eng.Near(dst), d.eng.ReverseNames(dst), ask), nil
 }
 
-func testFlow(cfg *config.Config, asn decide.ASNPrefixes, at string, s *decide.Sessions, app config.App, name string, dst netip.Addr, near bool, reverse []string) decide.Verdict {
+func testFlow(cfg *config.Config, asn decide.ASNPrefixes, at string, s *decide.Sessions, app config.App, name string, dst netip.Addr, near bool, reverse []string, ask engine.AskExtension) decide.Verdict {
 	f := decide.Flow{At: at, App: app, Dst: dst, Sessions: s, Near: near}
 	if name != "" {
 		f.Names = []string{name}
 	} else {
 		f.Reverse = reverse
 	}
-	v := decide.New(cfg, asn).Decide(f)
+	dec := decide.New(cfg, asn)
+	f.Extensions = engine.Answers(dec, f, ask)
+	v := dec.Decide(f)
+	if !near { // engine: weighLocked
+		v = v.Likely(false)
+	}
 	// "The router decides" goes out as it is (ActionDirect), but it is
 	// the router's rules that say where: not the same answer.
 	if v.RouterDecides {

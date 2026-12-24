@@ -1120,7 +1120,7 @@ func followRoutes(mux *http.ServeMux, d api) {
 				fail(w, refusedCode(err), err.Error())
 				return
 			}
-			writeJSON(w, d.Status())
+			writeJSON(w, statusFor(r, d))
 		})
 	}
 	post("", func(ctx context.Context, q question) error { return d.Follow(ctx, q.Router, q.Name) })

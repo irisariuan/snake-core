@@ -1,0 +1,437 @@
+package daemon
+
+import (
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/irisariuan/snake-core/config"
+)
+
+func callAPI(t *testing.T, h http.Handler, method, path string, body any, want int, to any) string {
+	t.Helper()
+	b, _ := json.Marshal(body)
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, httptest.NewRequest(method, path, strings.NewReader(string(b))))
+	if w.Code != want {
+		t.Fatalf("%s %s: %d %s", method, path, w.Code, w.Body)
+	}
+	if to != nil {
+		if err := json.Unmarshal(w.Body.Bytes(), to); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return w.Body.String()
+}
+
+const (
+	workOnly = `function connection(c) { return c.names[0] === "work.example" }`
+	always   = `function connection(c) { return true }`
+)
+
+func extensionConfig(code string) *config.Config {
+	c := config.Default()
+	c.Policies = []config.Policy{{ID: 1, Name: "Work", Enabled: true, Action: config.ActionBlock, Domains: []string{"extension:My-Work"}}}
+	c.Extensions = []config.Extension{{Name: "My-Work", Code: code}}
+	return c
+}
+
+// An extension runs once the person allowed its code on this device, and not
+// any more when the code is another.
+func TestExtensionAllowed(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	if err := extensionConfig(workOnly).Save(path); err != nil {
+		t.Fatal(err)
+	}
+	o, err := NewOffline(path, NewLog(t.Logf))
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := o.Handler()
+	blocked := func(name string) bool {
+		t.Helper()
+		var v struct{ Action string }
+		for range 20 { // a slow machine may take too long for the first
+			callAPI(t, h, "POST", "/v1/test", map[string]string{"name": name}, 200, &v)
+			if v.Action == "block" {
+				return true
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		return false
+	}
+	name := "/v1/extensions/" + "My-Work"
+	if blocked("work.example") {
+		t.Error("it runs though nobody allowed it")
+	}
+	callAPI(t, h, "POST", name+"/allow", map[string]string{"code": always}, 409, nil)
+	callAPI(t, h, "POST", name+"/allow", map[string]string{}, 400, nil)
+	callAPI(t, h, "POST", "/v1/extensions/other/allow", map[string]string{"code": workOnly}, 404, nil)
+	var all []ExtensionView
+	callAPI(t, h, "POST", name+"/allow", map[string]string{"code": workOnly}, 200, &all)
+	if len(all) != 1 || !all[0].Allowed || all[0].Before != nil {
+		t.Errorf("%+v", all)
+	}
+	if !blocked("work.example") {
+		t.Error("it does not run")
+	}
+	if st, err := os.Stat(filepath.Join(filepath.Dir(path), allowedFile)); err != nil || st.Mode().Perm()&0o077 != 0 && os.PathSeparator == '/' {
+		t.Error(st, err)
+	}
+
+	// Other code, by the settings (iCloud, a router, another computer).
+	callAPI(t, h, "PUT", "/v1/config", extensionConfig(always), 200, nil)
+	if blocked("work.example") {
+		t.Error("code that nobody allowed runs")
+	}
+	callAPI(t, h, "GET", "/v1/extensions", nil, 200, &all)
+	if all[0].Allowed || all[0].Before == nil || *all[0].Before != workOnly || all[0].Code != always {
+		t.Errorf("%+v", all)
+	}
+	// An older app that does not know extensions leaves them.
+	var older map[string]any
+	b, _ := json.Marshal(extensionConfig(""))
+	json.Unmarshal(b, &older)
+	delete(older, "extensions")
+	callAPI(t, h, "PUT", "/v1/config", older, 200, nil)
+	if x := o.Config().Extensions; len(x) != 1 || x[0].Code != always {
+		t.Errorf("%+v", x)
+	}
+	older["extensions"] = []any{}
+	callAPI(t, h, "PUT", "/v1/config", older, 200, nil)
+	if x := o.Config().Extensions; len(x) != 0 {
+		t.Errorf("%+v", x)
+	}
+	// Back to the code that was allowed.
+	callAPI(t, h, "PUT", "/v1/config", extensionConfig(workOnly), 200, nil)
+	if !blocked("work.example") {
+		t.Error("the person allowed this code")
+	}
+	callAPI(t, h, "DELETE", name+"/allow", nil, 200, &all)
+	if all[0].Allowed || blocked("work.example") {
+		t.Error("it still runs")
+	}
+}
+
+func TestExtensionTry(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	o, err := NewOffline(path, NewLog(t.Logf))
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := o.Handler()
+	try := func(call string, q any) (a Trial) {
+		for range 20 {
+			a = Trial{}
+			callAPI(t, h, "POST", "/v1/extensions/"+call, q, 200, &a)
+			if a.Error == nil || a.Error.Line > 0 {
+				break
+			}
+		}
+		return a
+	}
+	if a := try("check", map[string]string{"code": workOnly}); a.Info == nil || len(a.Info.Functions) != 1 {
+		t.Errorf("%+v", a)
+	}
+	if a := try("check", map[string]string{"code": "\nfunction ("}); a.Error == nil || a.Error.Line != 2 || a.Info != nil {
+		t.Errorf("%+v", a)
+	}
+	if a := try("try", map[string]any{"code": workOnly, "connection": map[string]any{"names": []string{"work.example"}}}); a.Verdict == nil || !a.Verdict.Yes {
+		t.Errorf("%+v", a)
+	}
+	a := try("try", map[string]any{"code": `function request(r) { log("hi"); r.body += "!"; return r }`, "function": "request",
+		"message": map[string]any{"url": "https://a.example/", "method": "POST", "headers": map[string]any{}}, "body": "hello"})
+	if a.Change == nil || a.Change.Body == nil || *a.Change.Body != "hello!" || len(a.Log) != 1 {
+		t.Errorf("%+v", a)
+	}
+	callAPI(t, h, "POST", "/v1/extensions/try", map[string]string{"code": workOnly}, 400, nil)
+	// More than the engine takes at all.
+	long := strings.Repeat(" ", 5<<20)
+	for call, q := range map[string]any{"check": map[string]any{"code": long}, "try": map[string]any{"code": long, "connection": map[string]any{}}} {
+		if a := try(call, q); a.Error == nil || a.Error.Message != "the code is too long" {
+			t.Errorf("%s: %+v", call, a.Error)
+		}
+	}
+}
+
+// A computer that manages this one can change the code, but neither let it run
+// nor see what was allowed or logged.
+func TestExtensionController(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	if err := extensionConfig(workOnly).Save(path); err != nil {
+		t.Fatal(err)
+	}
+	o, err := NewOffline(path, NewLog(t.Logf))
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := controlled(o.Handler())
+	var s struct{ Extensions []any }
+	if callAPI(t, h, "GET", "/v1/status", nil, 200, &s); len(s.Extensions) > 0 {
+		t.Errorf("the status tells what is allowed: %+v", s)
+	}
+	if callAPI(t, o.Handler(), "GET", "/v1/status", nil, 200, &s); len(s.Extensions) != 1 {
+		t.Errorf("the status here: %+v", s)
+	}
+	for _, c := range [][2]string{{"GET", ""}, {"POST", "/My-Work/allow"}, {"DELETE", "/My-Work/allow"}, {"GET", "/My-Work/log"},
+		{"DELETE", "/My-Work/log"}, {"POST", "/check"}, {"POST", "/try"}} {
+		callAPI(t, h, c[0], "/v1/extensions"+c[1], map[string]string{"code": workOnly}, 403, nil)
+	}
+}
+
+// With a file that cannot be read nothing runs, until the person decides anew.
+func TestExtensionFileDamaged(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	os.WriteFile(filepath.Join(filepath.Dir(path), allowedFile), []byte("[{"), 0o600)
+	x := newExtensions(path, t.Logf)
+	defer x.close()
+	x.set(extensionConfig(workOnly))
+	if s := x.status(); s[0].Allowed {
+		t.Errorf("%+v", s)
+	}
+	code := workOnly
+	if err := x.allow("my-work", &code); err != nil {
+		t.Fatal(err)
+	}
+	if s := x.status(); !s[0].Allowed {
+		t.Errorf("%+v", s)
+	}
+}
+
+func TestExtensionSettings(t *testing.T) {
+	many := []config.Extension{}
+	for range 65 {
+		many = append(many, config.Extension{Name: "a"})
+	}
+	for name, all := range map[string][]config.Extension{
+		"no name":   {{Code: "x"}},
+		"two":       {{Name: "a"}, {Name: "A"}},
+		"too long":  {{Name: "a", Code: strings.Repeat("x", config.MaxCode+1)}},
+		"too many":  many,
+		"not text":  {{Name: "a", Code: "\xff"}},
+		"a bad one": {{Name: "a:b"}},
+	} {
+		c := config.Default()
+		c.Extensions = all
+		if c.Validate() == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}
+
+// The running helper asks a process of its own.
+func TestExtensionRunning(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	if err := extensionConfig(workOnly).Save(path); err != nil {
+		t.Fatal(err)
+	}
+	d, err := Start(path, newWatchSys(), t.Logf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	code := workOnly
+	if err := d.ext.allow("My-Work", &code); err != nil {
+		t.Fatal(err)
+	}
+	if s := d.Status().Extensions; len(s) != 1 || !s[0].Allowed {
+		t.Errorf("%+v", s)
+	}
+	for range 20 {
+		v, err := d.Test(config.App{}, "work.example", netip.Addr{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if v.Action == config.ActionBlock {
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	t.Error("the extension does not count")
+}
+
+// The person can allow what was just saved, though it is not applied yet, and
+// nothing stays of an extension that is gone.
+func TestExtensionSavedNotApplied(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	if err := extensionConfig(workOnly).Save(path); err != nil {
+		t.Fatal(err)
+	}
+	d, err := Start(path, newWatchSys(), t.Logf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	first, second := workOnly, always
+	if err := d.ext.allow("My-Work", &first); err != nil {
+		t.Fatal(err)
+	}
+	both := extensionConfig(always)
+	both.Extensions = append(both.Extensions, config.Extension{Name: "other", Code: always})
+	if _, err := d.saveConfig(both); err != nil { // alone: nothing applies it
+		t.Fatal(err)
+	}
+	if v := d.ext.views(); len(v) != 2 || v[0].Allowed || v[0].Code != always {
+		t.Errorf("%+v", v)
+	}
+	for _, name := range []string{"My-Work", "other"} {
+		if err := d.ext.allow(name, &second); err != nil {
+			t.Error(err)
+		}
+	}
+	if _, err := d.saveConfig(extensionConfig(always)); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.ext.allow("My-Work", &second); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(d.ext.allowed); n != 1 {
+		t.Errorf("%d are still allowed", n)
+	}
+}
+
+// The extensions can be looked at and allowed while nothing is routed.
+func TestExtensionStopped(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	if err := extensionConfig(workOnly).Save(path); err != nil {
+		t.Fatal(err)
+	}
+	h := (&Switch{path: path, logf: t.Logf, log: NewLog(t.Logf)}).Handler()
+	var all []ExtensionView
+	callAPI(t, h, "GET", "/v1/extensions", nil, 200, &all)
+	if len(all) != 1 || all[0].Allowed {
+		t.Errorf("%+v", all)
+	}
+	callAPI(t, h, "POST", "/v1/extensions/My-Work/allow", map[string]string{"code": workOnly}, 200, &all)
+	if len(all) != 1 || !all[0].Allowed {
+		t.Errorf("%+v", all)
+	}
+	var s struct{ Extensions []ExtensionStatus }
+	callAPI(t, h, "GET", "/v1/status", nil, 200, &s)
+	if len(s.Extensions) != 1 || !s.Extensions[0].Allowed {
+		t.Errorf("%+v", s)
+	}
+}
+
+func startedWith(t *testing.T, cfg *config.Config) (d *Daemon, dir string) {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "config.json")
+	if err := cfg.Save(path); err != nil {
+		t.Fatal(err)
+	}
+	d, err := Start(path, newWatchSys(), t.Logf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { d.Close() })
+	return d, filepath.Dir(path)
+}
+
+// A computer that manages this one does not learn by a test whether an
+// extension runs, and tests do not pause one.
+func TestExtensionTestOnly(t *testing.T) {
+	d, _ := startedWith(t, extensionConfig(`function connection(c) { throw new Error("no") }`))
+	h := controlled(d.Handler())
+	q := map[string]string{"name": "work.example"}
+	before := callAPI(t, h, "POST", "/v1/test", q, 200, nil)
+	code := d.Config().Extensions[0].Code
+	if err := d.ext.allow("My-Work", &code); err != nil {
+		t.Fatal(err)
+	}
+	if after := callAPI(t, h, "POST", "/v1/test", q, 200, nil); after != before {
+		t.Errorf("%s, then %s", before, after)
+	}
+	for range 5 {
+		callAPI(t, d.Handler(), "POST", "/v1/test", q, 200, nil)
+	}
+	if s := d.ext.status(); s[0].Paused != nil {
+		t.Error("tests paused it")
+	}
+}
+
+// Until new settings are in force, the policies before them keep the
+// extension that the new ones do not have.
+func TestExtensionGoneNotApplied(t *testing.T) {
+	d, _ := startedWith(t, extensionConfig(workOnly))
+	code := workOnly
+	if err := d.ext.allow("My-Work", &code); err != nil {
+		t.Fatal(err)
+	}
+	blocked := func() bool {
+		for range 40 {
+			if v, _ := d.Test(config.App{}, "work.example", netip.Addr{}); v.Action == config.ActionBlock {
+				return true
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+		return false
+	}
+	if !blocked() {
+		t.Fatal("it does not run")
+	}
+	next := extensionConfig("")
+	next.Extensions, next.Policies[0].Domains = nil, []string{"work.example"}
+	if _, err := d.saveConfig(next); err != nil {
+		t.Fatal(err)
+	}
+	if v, _ := d.Test(config.App{}, "work.example", netip.Addr{}); v.Action != config.ActionBlock {
+		t.Errorf("%+v", v)
+	}
+	if len(d.ext.views()) != 0 {
+		t.Error("the app still sees it")
+	}
+}
+
+// One that may not run any more ends, also if that cannot be written down.
+func TestExtensionRevokeUnsaved(t *testing.T) {
+	x := newExtensions(filepath.Join(t.TempDir(), "gone", "config.json"), t.Logf)
+	defer x.close()
+	x.set(extensionConfig(workOnly))
+	x.allowed = map[string]allowedCode{"my-work": {"My-Work", workOnly}}
+	if !x.status()[0].Allowed {
+		t.Fatal("not allowed")
+	}
+	if err := x.allow("My-Work", nil); err == nil {
+		t.Error("no word of the file")
+	}
+	if x.status()[0].Allowed {
+		t.Error("it still runs")
+	}
+}
+
+// A request that takes its time does not hold up the start, and what it asks
+// for afterwards is not lost.
+func TestExtensionHandOver(t *testing.T) {
+	d, dir := startedWith(t, extensionConfig(workOnly))
+	s := &Switch{path: filepath.Join(dir, "config.json"), logf: t.Logf, log: NewLog(t.Logf)}
+	h := s.Handler()
+	body, end := io.Pipe()
+	done := make(chan int)
+	go func() {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest("POST", "/v1/extensions/My-Work/allow", body))
+		done <- w.Code
+	}()
+	b, _ := json.Marshal(map[string]string{"code": workOnly})
+	end.Write(b[:5]) // it is being read
+	s.ext.handOver(d)
+	end.Write(b[5:])
+	end.Close()
+	if code := <-done; code != 503 || d.ext.status()[0].Allowed {
+		t.Errorf("%d %+v", code, d.ext.status())
+	}
+	// What was changed just before counts.
+	s.ext.handOver(nil)
+	callAPI(t, h, "POST", "/v1/extensions/My-Work/allow", map[string]string{"code": workOnly}, 200, nil)
+	s.ext.handOver(d)
+	if !d.ext.status()[0].Allowed {
+		t.Error("it was lost")
+	}
+}

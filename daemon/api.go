@@ -44,6 +44,7 @@ import (
 //	POST /v1/lookup    {"name":"host or address","type":"A","via":"","server":""} ask DNS; via "": where the policies send it, "direct" or a tunnel's id -> dnslookup.Result
 //	GET  /v1/path?policy=ID or ?tunnel=ID  the routers and servers on the way, asked now -> Path (path.go)
 //	     /v1/mitm…  HTTPS interception (mitm.go)
+//	     /v1/extensions…  scripts that rules call (extensions.go)
 //	GET  /v1/logs?after=SEQ  what the helper reported lately -> [{"seq","time","text"}]
 //	POST /v1/tunnels/{id}/restart  close one tunnel and open it again -> status
 //	GET  /v1/server    the snakey server for other devices (server.go)
@@ -94,6 +95,8 @@ type api interface {
 	Path(ctx context.Context, policy int) (Path, error)
 	TunnelPath(ctx context.Context, id string) (Path, error)
 	Logs() *Log
+	// withExtensions calls f with the extensions, which are not kept.
+	withExtensions(f func(*extensions))
 	Pause(time.Duration)
 	Resume()
 	RestartTunnel(id string) error
@@ -151,7 +154,8 @@ func readConfig(w http.ResponseWriter, r *http.Request) ([]byte, bool) {
 func handler(d api) http.Handler {
 	mux := http.NewServeMux()
 	followRoutes(mux, d)
-	mux.HandleFunc("GET /v1/status", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, d.Status()) })
+	extensionRoutes(mux, d)
+	mux.HandleFunc("GET /v1/status", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, statusFor(r, d)) })
 	// The configuration, with its "revision" where others may change it
 	// too. A PUT with ?revision= is refused with 409 when that is no
 	// longer the current one, or cannot be told; its answer has the
@@ -187,6 +191,7 @@ func handler(d api) http.Handler {
 			return
 		}
 		keepMITM(body, d.Config(), cfg, control.FromController(r))
+		keepExtensions(body, d.Config(), cfg)
 		if err := rules.CheckSize(cfg); err != nil {
 			fail(w, http.StatusBadRequest, err.Error())
 			return
@@ -219,14 +224,14 @@ func handler(d api) http.Handler {
 		writeJSON(w, struct {
 			Status
 			Revision string `json:"revision,omitempty"`
-		}{d.Status(), made})
+		}{statusFor(r, d), made})
 	})
 	mux.HandleFunc("POST /v1/home/check", func(w http.ResponseWriter, r *http.Request) {
 		if a, ok := d.(interface{ askAgain() }); ok {
 			a.askAgain()
 		}
 		d.CheckHome(r.Context())
-		writeJSON(w, d.Status())
+		writeJSON(w, statusFor(r, d))
 	})
 	// The policies the router of this network lets the device copy
 	// (GET), and those of them by name turned into policies of this
@@ -317,7 +322,8 @@ func handler(d api) http.Handler {
 			fail(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		o := rules.Options{Mode: q.Mode, Cursor: -1, Apps: q.Apps, Stat: runtime.GOOS != "ios" && runtime.GOOS != "android" && !control.FromController(r)}
+		o := rules.Options{Mode: q.Mode, Cursor: -1, Apps: q.Apps, Stat: runtime.GOOS != "ios" && runtime.GOOS != "android" && !control.FromController(r),
+			Extensions: d.Config().ExtensionNames()}
 		if q.Cursor != nil {
 			o.Cursor = *q.Cursor
 			recs := d.Records()
@@ -429,11 +435,11 @@ func handler(d api) http.Handler {
 			return
 		}
 		d.Pause(time.Duration(q.Minutes) * time.Minute)
-		writeJSON(w, d.Status())
+		writeJSON(w, statusFor(r, d))
 	})
 	mux.HandleFunc("POST /v1/resume", func(w http.ResponseWriter, r *http.Request) {
 		d.Resume()
-		writeJSON(w, d.Status())
+		writeJSON(w, statusFor(r, d))
 	})
 	// Restarts one tunnel. Answers at once with the status (the tunnel
 	// "restarting"); the new session comes up in the background, and
@@ -458,7 +464,7 @@ func handler(d api) http.Handler {
 			}
 		case <-time.After(300 * time.Millisecond):
 		}
-		writeJSON(w, d.Status())
+		writeJSON(w, statusFor(r, d))
 	})
 	// Checks one tunnel now: whether anything answers through it, how
 	// fast, and where its connections come out. Answers its health.
@@ -570,7 +576,15 @@ func handler(d api) http.Handler {
 				return
 			}
 		}
-		v, err := d.Test(config.App{Path: q.App, ID: q.ID}, q.Name, dst)
+		app := config.App{Path: q.App, ID: q.ID}
+		v, err := decide.Verdict{}, error(nil)
+		if t, ok := d.(*Daemon); ok && control.FromController(r) {
+			// Whether an extension is allowed here is not for it to know, nor
+			// does code of the person here run for what it types.
+			v, err = t.testAsking(app, q.Name, dst, nil)
+		} else {
+			v, err = d.Test(app, q.Name, dst)
+		}
 		if err != nil {
 			fail(w, http.StatusBadRequest, err.Error())
 			return

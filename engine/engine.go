@@ -169,6 +169,9 @@ type Engine struct {
 	// mitm intercepts HTTPS (intercept.go); nil: never.
 	mitm *mitm.Proxy
 
+	// said is what extensions said lately (extension.go).
+	said said
+
 	names *names
 	// reverse are the reverse DNS names of addresses (reverse.go).
 	reverse rdns.Cache
@@ -669,6 +672,9 @@ type route struct {
 	// thenDirect: when no tunnel carries it, go out directly (no kill
 	// switch).
 	thenDirect bool
+	// perhaps are ways to try before going out directly, as an extension
+	// failed (decide.Verdict.Perhaps). None of them goes out directly itself.
+	perhaps []route
 	// router: at home, hand the connection to this policy of the router.
 	router *RouterRoute
 	// lost: the router's policy this connection needs is not offered.
@@ -705,6 +711,8 @@ type namedTunnel struct {
 	t  Tunnel
 	// other: it asks as OtherDNS, not for the policy: its own resolver.
 	other bool
+	// as, if not nil, is the verdict it asks by (route.perhaps).
+	as *decide.Verdict
 }
 
 // LocalName is what the records name as the policy of a connection to
@@ -726,14 +734,32 @@ func (e *Engine) Near(a netip.Addr) bool {
 func private(r *route, dst netip.Addr) bool { return r.v.Rule == decide.RuleAll && config.Private(dst) }
 
 // plan decides a flow and lists the ways to try, in order.
-func (e *Engine) plan(f decide.Flow) route { return e.planOr(f, f.Network != "") }
-
-// planOr is plan; opening: the connection is about to be opened, so what
-// is decided is remembered.
-func (e *Engine) planOr(f decide.Flow, opening bool) route {
-	f.Near = e.Near(f.Dst)
+// Where an extension failed it is the more protected way (weighLocked).
+func (e *Engine) plan(f decide.Flow) route {
+	f.Extensions = e.answers(f, func(f decide.Flow) { e.planNow(f, false) })
 	e.mu.RLock()
 	defer e.mu.RUnlock()
+	return e.weighLocked(e.planLocked(f, f.Network != ""), f)
+}
+
+// planOr says where the rules send a flow, for all that goes by them, where an
+// extension that failed counts as one that said no. opening: the connection is
+// about to be opened, so what is decided is remembered. It may ask extensions,
+// so e.mu is not held.
+func (e *Engine) planOr(f decide.Flow, opening bool) route {
+	f.Extensions = e.answers(f, func(f decide.Flow) { e.planNow(f, false) })
+	return e.planNow(f, opening)
+}
+
+// planNow is planOr by what f.Extensions says.
+func (e *Engine) planNow(f decide.Flow, opening bool) route {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return e.planLocked(f, opening)
+}
+
+func (e *Engine) planLocked(f decide.Flow, opening bool) route {
+	f.Near = e.Near(f.Dst)
 	f.At = e.at
 	paused := e.pause.Active(time.Now())
 	f.Sessions, f.Opening, f.KillOnly = e.sessions, opening, paused
@@ -754,17 +780,92 @@ func (e *Engine) planOr(f decide.Flow, opening bool) route {
 		v = e.dec.Decide(f)
 	}
 	if paused && !v.Matched {
-		return route{v: decide.Verdict{Action: config.ActionDirect, PolicyName: "Paused"}, via: "direct", kept: e.pause.KeepKill}
+		return route{v: decide.Verdict{Action: config.ActionDirect, PolicyName: "Paused", Unanswered: v.Unanswered, Perhaps: v.Perhaps}, via: "direct", kept: e.pause.KeepKill}
 	}
 	if f.Lead.IsValid() && v.Action != config.ActionBlock {
 		// As above: a device on this network is reached as it is.
 		if l, ok := e.plat.(interface{ OnLink(netip.Addr) bool }); ok && l.OnLink(f.Lead) {
-			v.Action = config.ActionDirect
+			v.Action, v.Perhaps = config.ActionDirect, nil
 			return route{v: v, via: "direct"}
 		}
 		return e.routeLocked(v, f.Lead)
 	}
 	return e.routeLocked(v, f.Dst)
+}
+
+// weighLocked is r, where a flow goes by the rules, or where an extension that
+// failed could have sent it, if that is more protected: through a tunnel with a
+// kill switch, or through any before it goes out directly. That is all that is
+// added to what a no gives, so a failure lets nothing out that a no does not.
+// e.mu is held.
+//
+// What goes to the network that the device is on stays there, as kill switches
+// leave it alone too: an extension that is not allowed yet would cut off the
+// printer.
+func (e *Engine) weighLocked(r route, f decide.Flow) route {
+	if len(r.v.Perhaps) == 0 || f.Dst.IsValid() && e.Near(f.Dst) {
+		return r
+	}
+	switch {
+	case f.Lookup && (r.via == "block" || r.router != nil): // goes on, or directly (answerIn)
+	case r.via == "block", r.router != nil && r.v.KillSwitch, r.router == nil && guardOf(r) == guarded:
+		return r
+	}
+	dst := f.Dst
+	if f.Lead.IsValid() {
+		dst = f.Lead
+	}
+	for _, v := range r.v.Perhaps {
+		if f.Lookup && v.Action == config.ActionRouter {
+			continue // the router's resolver is asked directly
+		}
+		w := e.routeLocked(v, dst)
+		if v.KillSwitch {
+			return w
+		}
+		if guardOf(w) == unguarded || r.router != nil && !f.Lookup {
+			continue // it has no tunnel now, or r does not go out directly
+		}
+		w.thenDirect = false
+		if id := e.dec.OtherDNS(e.at); f.Lookup && e.tunnels[id] != nil && (!r.v.Matched || r.via == "block") {
+			w.held = nil // no wait: that one can ask
+		}
+		r.perhaps = append(r.perhaps, w)
+	}
+	return r
+}
+
+// open reports whether r may end in a direct connection.
+func (r *route) open() bool { return r.via == "direct" || r.thenDirect }
+
+// waits reports whether nothing can carry r now but a tunnel is on its way.
+func (r *route) waits() bool {
+	if len(r.tuns) > 0 {
+		return false
+	}
+	held := len(r.held) > 0
+	if r.open() || r.router != nil { // that one's perhaps are of a lookup
+		for _, w := range r.perhaps {
+			if w.router != nil || len(w.tuns) > 0 {
+				return false
+			}
+			held = held || len(w.held) > 0
+		}
+	}
+	return held
+}
+
+// taken is the verdict of the way in r.perhaps that carried a flow through via,
+// else r's.
+func (r *route) taken(via string) decide.Verdict {
+	if !slices.ContainsFunc(r.tuns, func(nt namedTunnel) bool { return nt.id == via }) {
+		for _, w := range r.perhaps {
+			if w.via == via || slices.ContainsFunc(w.tuns, func(nt namedTunnel) bool { return nt.id == via }) {
+				return w.v
+			}
+		}
+	}
+	return r.v
 }
 
 // routeLocked lists the ways of a verdict for a flow to dst (not valid: a
@@ -919,7 +1020,7 @@ func (e *Engine) planWaitIf(ctx context.Context, f decide.Flow, use func(*route)
 			return r, false
 		}
 		left := time.Until(deadline)
-		if len(r.tuns) > 0 || len(r.held) == 0 || left <= 0 || ctx.Err() != nil {
+		if !r.waits() || left <= 0 || ctx.Err() != nil {
 			return r, true
 		}
 		select {
@@ -961,8 +1062,7 @@ func (e *Engine) dial(ctx context.Context, r route, network string, dst netip.Ad
 // dialUsual opens the outside connection the route's usual way.
 func (e *Engine) dialUsual(ctx context.Context, r route, network string, dst netip.AddrPort) (net.Conn, string, error) {
 	if r.via == "direct" {
-		c, err := e.dialDirect(ctx, network, dst)
-		return c, "direct", err
+		return e.dialLast(ctx, r, network, dst)
 	}
 	if r.router != nil {
 		m, err := r.router.Mark(dst)
@@ -992,8 +1092,7 @@ func (e *Engine) dialUsual(ctx context.Context, r route, network string, dst net
 		tried = append(tried, "through "+nt.id+": "+err.Error())
 	}
 	if r.thenDirect {
-		c, err := e.dialDirect(ctx, network, dst)
-		return c, "direct", err
+		return e.dialLast(ctx, r, network, dst)
 	}
 	if !r.v.KillSwitch && (len(r.held) > 0 || len(r.tuns) > 0 && r.hold) {
 		if len(tried) == 0 {
@@ -1013,6 +1112,29 @@ func (e *Engine) dialUsual(ctx context.Context, r route, network string, dst net
 		return nil, "block", fmt.Errorf("%w (%s)", errKill, strings.Join(tried, "; "))
 	}
 	return nil, "block", errors.New(strings.Join(tried, "; "))
+}
+
+// dialLast opens a connection that goes out directly, if none of r.perhaps
+// carries it.
+func (e *Engine) dialLast(ctx context.Context, r route, network string, dst netip.AddrPort) (net.Conn, string, error) {
+	var held error
+	for _, w := range r.perhaps {
+		c, via, err := e.dialUsual(ctx, w, network, dst)
+		if err == nil {
+			return c, via, nil
+		}
+		if ctx.Err() != nil {
+			return nil, "block", err
+		}
+		if w.hold {
+			held = err
+		}
+	}
+	if held != nil {
+		return nil, "block", held
+	}
+	c, err := e.dialDirect(ctx, network, dst)
+	return c, "direct", err
 }
 
 func (e *Engine) dialDirect(ctx context.Context, network string, dst netip.AddrPort) (net.Conn, error) {
@@ -1081,7 +1203,7 @@ func (e *Engine) carry(app config.App, chain []string, shared bool, own *mitm.Le
 	f := e.withReverse(decide.Flow{App: app, Names: chain, Dst: dst.Addr(), Network: "tcp", Port: dst.Port()})
 	if turnPort(dst.Port()) {
 		e.awaitHome(context.Background()) // as in callAs
-		f.As = e.callPolicy(f)
+		f = e.callPolicy(f)
 	}
 	var name string
 	if len(chain) > 0 {
@@ -1165,7 +1287,7 @@ func (e *Engine) carry(app config.App, chain []string, shared bool, own *mitm.Le
 	} else {
 		out, via, direct, err = e.dial(context.Background(), r, "tcp", dst)
 	}
-	rec.Via, rec.Straight = via, direct
+	rec.Via, rec.Straight, rec.Verdict = via, direct, r.taken(via)
 	if err != nil && r.via == "block" {
 		blocked() // where the redirect: rule leads
 		return
@@ -1211,7 +1333,7 @@ func (e *Engine) carry(app config.App, chain []string, shared bool, own *mitm.Le
 	}
 	seq := e.record(rec)
 	defer e.sessions.Opened(app.Device, chain, dst.Addr()).Close()
-	defer e.calls.opened(app, r.v)()
+	defer e.calls.opened(app, rec.Verdict)()
 	// The program's side is watched for what it sends, the outside for
 	// a first answer.
 	w := &answerWatch{e: e, seq: seq}
@@ -1518,7 +1640,7 @@ func (e *Engine) UDP(src, dst netip.AddrPort, in net.Conn) {
 	} else {
 		out, via, direct, err = e.dial(context.Background(), r, "udp", dst)
 	}
-	rec.Via, rec.Straight = via, direct
+	rec.Via, rec.Straight, rec.Verdict = via, direct, r.taken(via)
 	if err != nil {
 		if r.via != "block" { // else the rules refuse where the redirect: rule leads
 			rec.Error = err.Error()
@@ -1537,7 +1659,7 @@ func (e *Engine) UDP(src, dst netip.AddrPort, in net.Conn) {
 	}
 	e.record(rec)
 	defer e.sessions.Opened(app.Device, chain, dst.Addr()).Close()
-	defer e.calls.opened(app, r.v)()
+	defer e.calls.opened(app, rec.Verdict)()
 	e.relayUDP(in, out)
 }
 
@@ -1726,6 +1848,29 @@ func (e *Engine) answer(ctx context.Context, app config.App, server netip.AddrPo
 	return e.answerIn(ctx, time.Now(), app, server, network, q, nil, 2)
 }
 
+// noSuchName reports whether the lookup of name by app is answered "no such
+// name" here, and by whose word.
+func (e *Engine) noSuchName(app config.App, name string) (v decide.Verdict, no bool) {
+	look := func(f decide.Flow) {
+		e.mu.RLock()
+		defer e.mu.RUnlock()
+		f.At, f.Sessions = e.at, e.sessions
+		paused := e.pause.Active(time.Now())
+		v, no = decide.Verdict{}, false
+		if !paused {
+			v, no = e.dec.NoSuchName(f)
+		}
+		if !no && (!paused || e.pause.KeepKill) {
+			f.KillOnly = paused
+			v, no = e.dec.RefusesLookup(f)
+		}
+	}
+	f := decide.Flow{App: app, Names: []string{name}, Lookup: true}
+	f.Extensions = e.answers(f, look)
+	look(f)
+	return v, no
+}
+
 // answerIn is answer, which begins anew up to tries times when what it goes
 // by changes before the lookup goes out directly. led: q asks for where a
 // redirect: rule leads that flow, and goes the way of the rule's policy.
@@ -1736,20 +1881,7 @@ func (e *Engine) answerIn(ctx context.Context, start time.Time, app config.App, 
 	}
 	name, ok := question(q)
 	if ok {
-		e.mu.RLock()
-		f := decide.Flow{App: app, Names: []string{name}, Lookup: true, At: e.at, Sessions: e.sessions}
-		paused := e.pause.Active(time.Now())
-		var v decide.Verdict
-		no := false
-		if !paused {
-			v, no = e.dec.NoSuchName(f)
-		}
-		if !no && (!paused || e.pause.KeepKill) {
-			f.KillOnly = paused
-			v, no = e.dec.RefusesLookup(f)
-		}
-		e.mu.RUnlock()
-		if no {
+		if v, no := e.noSuchName(app, name); no {
 			if resp, err := nxdomain(q); err == nil {
 				rec := Record{Time: time.Now(), Network: network, App: app, Dst: server.String(), Name: name,
 					Verdict: v, Via: "block", Lookup: true}
@@ -1784,7 +1916,7 @@ func (e *Engine) answerIn(ctx context.Context, start time.Time, app config.App, 
 	// policy the lookup belongs to.
 	blocked := r.via == "block"
 	if blocked || r.router != nil {
-		r = route{v: r.v, via: "direct"}
+		r = route{v: r.v, via: "direct", perhaps: r.perhaps}
 	}
 	// A lookup no policy took goes through the chosen tunnel. In
 	// connected mode only away from saved routers (at one, the router
@@ -1827,6 +1959,19 @@ func (e *Engine) answerIn(ctx context.Context, start time.Time, app config.App, 
 			r.thenDirect, r.hold = false, true
 		}
 	}
+	if r.open() {
+		for _, w := range r.perhaps { // before directly
+			for _, nt := range w.tuns {
+				if !slices.ContainsFunc(r.tuns, func(have namedTunnel) bool { return have.id == nt.id }) {
+					nt.as = &w.v
+					r.tuns = append(r.tuns, nt)
+				}
+			}
+			if w.hold {
+				r.via, r.thenDirect, r.hold = "", false, true
+			}
+		}
+	}
 	var resp []byte
 	via, asked := "", netip.AddrPort{}
 	var silent []string // tunnels that were asked and did not answer
@@ -1841,6 +1986,8 @@ func (e *Engine) answerIn(ctx context.Context, start time.Time, app config.App, 
 		v := r.v
 		if nt.other {
 			v = decide.Verdict{}
+		} else if nt.as != nil {
+			v = *nt.as
 		}
 		secure := v.Encrypted.Over != ""
 		target, _ := tunnelResolver(nt.t, v, server)
@@ -1853,7 +2000,7 @@ func (e *Engine) answerIn(ctx context.Context, start time.Time, app config.App, 
 		asked = target
 		if secure {
 			var err error
-			if resp, err = e.secure.client(nt.t, r.v.Encrypted).Exchange(ctx, q); err != nil {
+			if resp, err = e.secure.client(nt.t, v.Encrypted).Exchange(ctx, q); err != nil {
 				failed, via = err, nt.id
 				if securedns.Works(err) {
 					e.noteUse(nt.id, nil)
@@ -1918,8 +2065,9 @@ func (e *Engine) answerIn(ctx context.Context, start time.Time, app config.App, 
 	// the tunnel's resolver cannot find (one only the network's own
 	// resolver knows) is asked directly, as it was before its alias was
 	// known. (Some resolvers cannot answer newer types: programs do
-	// without those.) Not where the policy wants its lookups encrypted.
-	if alias != nil && resp != nil && via != "direct" && r.thenDirect && !secure && still() {
+	// without those.) Not where the policy wants its lookups encrypted, nor
+	// where an extension that failed may have wanted it in a tunnel.
+	if alias != nil && !slices.ContainsFunc(r.perhaps, func(w route) bool { return len(w.tuns) > 0 }) && resp != nil && via != "direct" && r.thenDirect && !secure && still() {
 		if unknown, failed := unknownName(resp); unknown || failed && asksAddress(q) {
 			if d := e.exchange(ctx, still, network, q, func(ctx context.Context) (net.Conn, error) {
 				return e.plat.DialDirect(ctx, network, server)

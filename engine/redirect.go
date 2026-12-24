@@ -90,7 +90,7 @@ func (e *Engine) planLed(ctx context.Context, f decide.Flow, to string) (route, 
 		}
 		v.Redirect = "" // of the lookup itself
 		e.mu.RLock()
-		*r = e.routeLocked(v, netip.Addr{})
+		*r = e.weighLocked(e.routeLocked(v, netip.Addr{}), decide.Flow{Lookup: true})
 		e.mu.RUnlock()
 		r.still = still
 		return true

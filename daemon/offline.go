@@ -25,6 +25,8 @@ type Offline struct {
 	mu   sync.Mutex
 	asn  asnLists // what a running helper downloaded (asn.go)
 	log  *Log
+	// ext guards which extensions may run (extensions.go).
+	ext *allowedLock
 }
 
 // NewOffline checks that the configuration at path can be read. log is
@@ -37,8 +39,12 @@ func NewOffline(path string, log *Log) (_ *Offline, err error) {
 	if _, err := config.Load(path); err != nil {
 		return nil, err
 	}
-	return &Offline{path: path, asn: asnLists{dir: asnDir(path)}, log: log}, nil
+	return &Offline{path: path, asn: asnLists{dir: asnDir(path)}, log: log, ext: &allowedLock{}}, nil
 }
+
+// HandOver tells that d routes now and is asked in place of o, or nobody does
+// any more (nil).
+func (o *Offline) HandOver(d *Daemon) { o.ext.handOver(d) }
 
 // Handler serves the same API as a running Daemon's.
 func (o *Offline) Handler() http.Handler { return handler(o) }
@@ -77,6 +83,9 @@ func (o *Offline) Status() Status {
 	if f, err := readFollowStore(o.path); err == nil {
 		s.Follows = f.views(cfg, nil)
 	}
+	x := readExtensions(o.path, o.log.Logf)
+	x.all = cfg.Extensions
+	s.Extensions = x.status()
 	s.Unsupported = o.unsupported(cfg)
 	return s
 }
@@ -116,9 +125,12 @@ func (o *Offline) RestartTunnel(string) error { return ErrNotUsed }
 func (o *Offline) Records() []engine.Record { return []engine.Record{} }
 
 // Test says where a connection would go.
-func (o *Offline) Test(app config.App, name string, dst netip.Addr) (decide.Verdict, error) {
+func (o *Offline) Test(app config.App, name string, dst netip.Addr) (v decide.Verdict, _ error) {
 	if name == "" && !dst.IsValid() && !app.Known() {
 		return decide.Verdict{}, fmt.Errorf("give a name, an address or an app")
 	}
-	return testFlow(o.Config(), o.asn.prefixes, "", nil, app, name, dst, false, nil), nil
+	o.withExtensions(func(x *extensions) {
+		v = testFlow(o.Config(), o.asn.prefixes, "", nil, app, name, dst, false, nil, x.ask())
+	})
+	return v, nil
 }
