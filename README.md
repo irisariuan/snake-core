@@ -64,6 +64,7 @@ Each folder is one feature: a program takes those it needs.
 | `shared/mitm` | Parts of HTTPS interception: certificate authority, ECH lookup, relay as bytes or HTTP |
 | `shared/extension` | Extensions: the user's JavaScript that a rule calls, with limits on time and memory, here or in a process without rights. Its engine is `third_party/libquickjs`, a changed copy (see `update.py` there); a program that uses it needs the same `replace` line as `shared/go.mod` |
 | `shared/asn` | The address ranges of a network number (`asn:` rules) |
+| `shared/choose` | Which of its tunnels a policy uses: by their order, or by what was measured |
 | `shared/wgconf` | WireGuard configuration files |
 | `shared/dnsanswer` | What a DNS response says: the names it goes through, the addresses |
 | `shared/dnslookup` | One DNS question to a chosen server, with every record of the answer |
