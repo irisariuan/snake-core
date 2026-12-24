@@ -63,8 +63,8 @@ func (e *Engine) intercept(f decide.Flow, r route, known []string, dst netip.Add
 	if !whole || e.hidesName(h, known, dst) || !e.mitm.Wants(app, policy, h.ServerName) {
 		return in, out, false
 	}
-	req := mitm.Request{App: app, Policy: policy, Name: h.ServerName, ALPN: h.ALPN, Client: in, Up: out, Redial: redial,
-		Ask: e.askFor(app, h.ServerName), Began: func() { e.change(seq, func(r *Record) { r.Intercepted = true }) }}
+	req := mitm.Request{App: app, Policy: policy, Conn: seq, Name: h.ServerName, ALPN: h.ALPN, Client: in, Up: out, Redial: redial,
+		Ask: e.askFor(app, h.ServerName), Began: func() { e.change(seq, func(r *Record) { r.Intercepted, r.Conn = true, seq }) }}
 	if r.v.Redirect != "" {
 		req.To, req.AskTo = e.ledSite(f, r.v, h.ServerName)
 	}
