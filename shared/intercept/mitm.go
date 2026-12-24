@@ -571,6 +571,13 @@ func (m *Proxy) DropsQUIC(ctx context.Context, app config.App, policy int, name 
 	return true
 }
 
+// ECHOf is the ECHConfigList that hides a site's name on Snake's connection to
+// it, nil if there is none. The site is looked up with ask if it was not
+// lately.
+func (m *Proxy) ECHOf(ctx context.Context, ask Ask, name string) []byte {
+	return m.echOf(ctx, ask, name)
+}
+
 // echOf returns the site's ECHConfigList (nil: it has none).
 func (m *Proxy) echOf(ctx context.Context, ask Ask, name string) []byte {
 	if _, err := netip.ParseAddr(name); err == nil {
