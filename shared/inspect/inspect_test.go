@@ -6,9 +6,11 @@ import (
 	"compress/zlib"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
+	"testing/iotest"
 
 	"github.com/irisariuan/snake-core/shared/content"
 )
@@ -439,4 +441,158 @@ func TestOptions(t *testing.T) {
 	x = Begin(Options{}) // nothing to keep it in
 	x.Request(req, "a.example")
 	x.Finish(nil)
+}
+
+// Parts are not kept, and who looks only once the picture is on its way sees it, too.
+func TestPicturesLate(t *testing.T) {
+	h := &Hub{}
+	h.Pictures(100)
+	h.SetContent(true)
+	raw := encode(t, "gzip", "picture")
+	for name, c := range map[string]struct {
+		h    http.Header
+		body []byte
+		want int
+	}{
+		"whole":    {http.Header{"Content-Encoding": {"gzip"}}, raw, 7},
+		"cut gzip": {http.Header{"Content-Encoding": {"gzip"}}, raw[:len(raw)-4], 0},
+		"a range":  {http.Header{"Content-Range": {"bytes 0-8/5000"}}, []byte("123456789"), 0},
+	} {
+		x := exchange(nil, h)
+		get, _ := http.NewRequest("GET", "https://www.example.com/", nil)
+		x.Request(get, "www.example.com")
+		c.h.Set("Content-Type", "image/png")
+		resp := &http.Response{StatusCode: 200, Header: c.h, Body: io.NopCloser(bytes.NewReader(c.body))}
+		x.Response(resp, "www.example.com")
+		if h.Watching() || x.told {
+			t.Fatal("somebody watches")
+		}
+		v := h.Subscribe()
+		_, _ = io.ReadAll(resp.Body)
+		if e, _ := h.Event(x.ev.ID); len(e.RespImage) != c.want {
+			t.Errorf("%s: %d", name, len(e.RespImage))
+		}
+		v.Close()
+	}
+}
+
+func TestPictures(t *testing.T) {
+	const most = 40 << 10
+	h := &Hub{}
+	h.Pictures(most)
+	h.After(0)
+	answer := func(size int, known bool, enc string) uint64 {
+		t.Helper()
+		x := exchange([]content.Rule{rule("download", "body", "x", "block", "", false)}, h)
+		get, _ := http.NewRequest("GET", "https://www.example.com/", nil)
+		x.Request(get, "www.example.com")
+		pic := bytes.Repeat([]byte("x"), size)
+		raw := encode(t, enc, string(pic))
+		resp := &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"image/png"}}, Body: io.NopCloser(bytes.NewReader(raw))}
+		if enc != "" {
+			resp.Header.Set("Content-Encoding", enc)
+		}
+		if known {
+			resp.Header.Set("Content-Length", strconv.Itoa(len(raw)))
+		}
+		if x.Response(resp, "www.example.com") {
+			t.Fatal("blocked")
+		}
+		got, err := io.ReadAll(resp.Body)
+		if err != nil || !bytes.Equal(got, raw) {
+			t.Fatalf("%d bytes, %v", len(got), err)
+		}
+		return x.ev.ID
+	}
+	kept := func(id uint64) int {
+		e, _ := h.Event(id)
+		return len(e.RespImage)
+	}
+	if id := answer(100, true, ""); kept(id) != 0 {
+		t.Fatal("kept without being asked to")
+	}
+	h.SetContent(true)
+	for _, known := range []bool{true, false} {
+		if n := kept(answer(most, known, "")); n != most {
+			t.Errorf("known %v: %d", known, n)
+		}
+		if n := kept(answer(most+1, known, "")); n != 0 {
+			t.Errorf("known %v, too large: %d", known, n)
+		}
+	}
+	// It is unpacked no further than it is kept.
+	if n := kept(answer(5<<20, true, "gzip")); n != 0 {
+		t.Errorf("a packed one: %d", n)
+	}
+	first := answer(most, false, "gzip")
+	for range roomFor - 1 {
+		answer(most, true, "")
+	}
+	if kept(first) != most {
+		t.Error("gone too early")
+	}
+	answer(1, true, "")
+	if e, _ := h.Event(first); e.RespImage != nil || !e.HasContent || len(e.RespHeaders) == 0 {
+		t.Errorf("%+v", e)
+	}
+	if h.kept != (roomFor-1)*most+1 {
+		t.Errorf("%d bytes counted", h.kept)
+	}
+	// All the room is given back.
+	x := exchange(nil, h)
+	req, _ := http.NewRequest("POST", "https://www.example.com/", bytes.NewReader(make([]byte, 9)))
+	req.Header.Set("Content-Type", "image/webp")
+	x.Request(req, "www.example.com")
+	_, _ = io.ReadAll(req.Body)
+	x.Finish(nil)
+	if e, _ := h.Event(x.ev.ID); len(e.ReqImage) != 9 {
+		t.Errorf("%+v", e)
+	}
+	for range 2 * roomFor {
+		if kept(answer(most, false, "")) != most {
+			t.Fatal("no room")
+		}
+	}
+	// Those sent count while the site has not answered yet.
+	var waiting []*Exchange
+	for range 3 * roomFor {
+		x := exchange(nil, h)
+		req, _ := http.NewRequest("POST", "https://www.example.com/", bytes.NewReader(make([]byte, most)))
+		req.Header.Set("Content-Type", "image/png")
+		x.Request(req, "www.example.com")
+		_, _ = io.ReadAll(req.Body)
+		waiting = append(waiting, x)
+	}
+	if last := waiting[len(waiting)-1]; h.kept != roomFor*most || last.ev.ReqImage != nil {
+		t.Errorf("%d bytes counted", h.kept)
+	} else if last.Finish(nil); kept(last.ev.ID) != 0 {
+		t.Error("an answer")
+	} else if e, _ := h.Event(last.ev.ID); len(e.ReqImage) != most || !e.Done {
+		t.Error("lost with the answer")
+	}
+	// One that is cut off shows nothing; one closed at its known end does.
+	for _, c := range []struct {
+		length string
+		err    error
+		want   int
+	}{{"", io.ErrUnexpectedEOF, 0}, {"9", nil, 9}, {"10", nil, 0}} {
+		x := exchange(nil, h)
+		resp := &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"image/png"}, "Content-Length": {c.length}},
+			Body: io.NopCloser(io.MultiReader(bytes.NewReader(make([]byte, 9)), iotest.ErrReader(c.err)))}
+		req, _ := http.NewRequest("GET", "https://www.example.com/", nil)
+		x.Request(req, "www.example.com")
+		x.Response(resp, "www.example.com")
+		_, _ = io.ReadFull(resp.Body, make([]byte, 9))
+		if c.err != nil {
+			_, _ = io.ReadAll(resp.Body)
+		}
+		_ = resp.Body.Close()
+		if n := kept(x.ev.ID); n != c.want {
+			t.Errorf("%+v: %d", c, n)
+		}
+	}
+	h.SetContent(false)
+	if h.kept != 0 || h.size != 0 {
+		t.Errorf("%d %d left", h.kept, h.size)
+	}
 }

@@ -5,6 +5,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/irisariuan/snake-core/shared/content"
 )
 
 const (
@@ -19,6 +21,9 @@ const (
 	contentFor = 10 * time.Minute
 	// remoteIDs keeps the events of another machine apart.
 	remoteIDs = 1 << 52
+	// roomFor is how many of the largest pictures are kept, and again as
+	// many while they come.
+	roomFor = 4
 )
 
 // Counters are the rules' matches since the program started.
@@ -37,6 +42,9 @@ type Hub struct {
 	// open. It is set before the first use.
 	KeepAll bool
 
+	room     content.Room
+	pictures int // Pictures
+
 	id                                  atomic.Uint64
 	recorded, blocked, replaced, routed atomic.Uint64
 	asked                               atomic.Int64 // when After was last called (now)
@@ -47,10 +55,19 @@ type Hub struct {
 	seq  uint64
 	subs map[*Viewer]struct{}
 	ring []Event // in the order they first came
-	size int     // of the content in ring
+	size int     // of the content in ring, without the pictures
+	kept int     // bytes of the pictures in ring
 	keep bool    // headers and bodies too
 	gen  uint64  // how often keep was switched off
 	off  *time.Timer
+}
+
+// Pictures also keeps bodies that are pictures of up to most bytes, while
+// contents are kept. Of the pictures too the oldest go first; they do not
+// take the place of texts. It is called before the first use.
+func (h *Hub) Pictures(most int) {
+	h.pictures = most
+	h.room.Open(most, roomFor*most)
 }
 
 var start = time.Now()
@@ -168,14 +185,20 @@ func (e *Event) size() int {
 	return n
 }
 
+func (e *Event) imageSize() int { return len(e.ReqImage) + len(e.RespImage) }
+
 // scrub drops an event's content. h.mu is held.
 func (h *Hub) scrub(e *Event) {
 	h.size -= e.size()
+	h.kept -= e.imageSize()
 	e.light()
 	e.HasContent = false
 }
 
-func (e *Event) light() { e.ReqHeaders, e.RespHeaders, e.ReqBody, e.RespBody = nil, nil, "", "" }
+func (e *Event) light() {
+	e.ReqHeaders, e.RespHeaders, e.ReqBody, e.RespBody = nil, nil, "", ""
+	e.ReqImage, e.RespImage = nil, nil
+}
 
 // publish keeps an event, in place of its earlier state, and tells the
 // viewers. again: it was published before, so when it is gone it was old, or
@@ -191,6 +214,9 @@ func (h *Hub) publish(ev Event, again bool, gen uint64) {
 	if i < 0 && again {
 		return
 	}
+	if i >= 0 {
+		ev.ReqImage, ev.RespImage = h.ring[i].ReqImage, h.ring[i].RespImage
+	}
 	if !h.keep || gen != h.gen {
 		ev.light()
 		ev.HasContent = false
@@ -198,8 +224,10 @@ func (h *Hub) publish(ev Event, again bool, gen uint64) {
 	h.seq++
 	ev.Seq = h.seq
 	h.size += ev.size()
+	h.kept += ev.imageSize()
 	if i >= 0 {
 		h.size -= h.ring[i].size()
+		h.kept -= h.ring[i].imageSize()
 		h.ring[i] = ev
 	} else {
 		h.ring = append(h.ring, ev)
@@ -213,12 +241,46 @@ func (h *Hub) publish(ev Event, again bool, gen uint64) {
 	for i := 0; h.size > contentMax && i < len(h.ring); i++ {
 		h.scrub(&h.ring[i])
 	}
+	h.wake()
+}
+
+// wake tells the viewers. h.mu is held.
+func (h *Hub) wake() {
 	for v := range h.subs {
 		select {
 		case v.wake <- struct{}{}:
 		default: // it knows already
 		}
 	}
+}
+
+// picture adds a body that is a picture to an event it has, unless contents
+// were switched off since (gen) or the event is gone. The oldest pictures
+// make room for it.
+func (h *Hub) picture(id, gen uint64, b []byte, sent bool) {
+	if len(b) == 0 {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	i := slices.IndexFunc(h.ring, func(e Event) bool { return e.ID == id })
+	if i < 0 || !h.keep || gen != h.gen || !h.ring[i].HasContent {
+		return
+	}
+	h.seq++
+	h.ring[i].Seq = h.seq
+	if sent {
+		h.ring[i].ReqImage = b
+	} else {
+		h.ring[i].RespImage = b
+	}
+	h.kept += len(b)
+	for i := 0; h.kept > roomFor*h.pictures && i < len(h.ring); i++ {
+		e := &h.ring[i]
+		h.kept -= e.imageSize()
+		e.ReqImage, e.RespImage = nil, nil
+	}
+	h.wake()
 }
 
 // Remote keeps an event that another machine intercepted. That one has to be
@@ -338,5 +400,5 @@ func (h *Hub) Stop() {
 func (h *Hub) Clear() {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	h.ring, h.size = nil, 0
+	h.ring, h.size, h.kept = nil, 0, 0
 }

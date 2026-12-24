@@ -56,6 +56,13 @@ type Event struct {
 	RespHeaders []string `json:"resp_headers,omitempty"`
 	ReqBody     string   `json:"req_body,omitempty"`
 	RespBody    string   `json:"resp_body,omitempty"`
+	// Cut: the body above is only the start.
+	ReqCut  bool `json:"req_cut,omitempty"`
+	RespCut bool `json:"resp_cut,omitempty"`
+	// A body that is a picture (Hub.Pictures). Only the hub's events have
+	// it, so that it counts there from the start.
+	ReqImage  []byte `json:"-"`
+	RespImage []byte `json:"-"`
 }
 
 // Options say what an Exchange is of and what is done with it.
@@ -134,19 +141,25 @@ func (x *Exchange) hit(r *content.Rule) {
 }
 
 func (x *Exchange) publish() {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	x.publishLocked()
+}
+
+// publishLocked is publish with x.mu held, also while the hub takes the event:
+// the ends of the upload and of the answer may come at once, and the hub has
+// to get them in their order.
+func (x *Exchange) publishLocked() {
 	h := x.o.Hub
 	if h == nil {
 		return
 	}
-	x.mu.Lock()
 	ev, again := x.ev, x.told
 	if !again && len(ev.Matches) == 0 && !h.KeepAll && !h.Watching() {
-		x.mu.Unlock()
 		return // nobody asked for it
 	}
 	x.told = true
 	ev.Matches = append([]Match(nil), ev.Matches...)
-	x.mu.Unlock()
 	h.publish(ev, again, x.gen)
 }
 
@@ -224,9 +237,13 @@ func (x *Exchange) Request(req *http.Request, host string) (blocked bool) {
 			req.Body = p.Wrap(&countBody{rc: req.Body, n: &x.ev.Sent, mu: &x.mu}, enc, func() {
 				if b, ok := p.Captured(); ok {
 					x.mu.Lock()
-					x.ev.ReqBody = b
+					x.ev.ReqBody, x.ev.ReqCut = b, p.Cut()
 					x.mu.Unlock()
 				}
+			})
+		} else if p := x.picture(req.Header); p != nil {
+			req.Body = p.Wrap(&countBody{rc: req.Body, n: &x.ev.Sent, mu: &x.mu}, req.Header.Get("Content-Encoding"), func() {
+				x.keepPicture(p.Picture(), true)
 			})
 		} else {
 			req.Body = &countBody{rc: req.Body, n: &x.ev.Sent, mu: &x.mu}
@@ -270,9 +287,16 @@ func (x *Exchange) Response(resp *http.Response, host string) (blocked bool) {
 		resp.Body = p.Wrap(body, enc, func() {
 			if b, ok := p.Captured(); ok {
 				x.mu.Lock()
-				x.ev.RespBody = b
+				x.ev.RespBody, x.ev.RespCut = b, p.Cut()
 				x.mu.Unlock()
 			}
+			x.Finish(nil)
+		})
+		return false
+	}
+	if p := x.picture(resp.Header); p != nil {
+		resp.Body = p.Wrap(body, resp.Header.Get("Content-Encoding"), func() {
+			x.keepPicture(p.Picture(), false)
 			x.Finish(nil)
 		})
 		return false
@@ -280,6 +304,29 @@ func (x *Exchange) Response(resp *http.Response, host string) (blocked bool) {
 	body.end = func(err error) { x.Finish(nil) }
 	resp.Body = body
 	return false
+}
+
+// picture is the plan that keeps a body that is a picture (nil: none is).
+func (x *Exchange) picture(h http.Header) *content.Plan {
+	if !x.content {
+		return nil
+	}
+	return content.NewPicture(h, &x.o.Hub.room, x.o.Decoder)
+}
+
+// keepPicture hands a picture to the hub, which may not have the exchange yet:
+// nobody watched when it began. One sent while nobody watches is not kept.
+func (x *Exchange) keepPicture(b []byte, sent bool) {
+	if len(b) == 0 {
+		return
+	}
+	x.mu.Lock()
+	first := !x.told && !x.ev.Done // not one that ended unseen
+	x.mu.Unlock()
+	if first {
+		x.publish()
+	}
+	x.o.Hub.picture(x.ev.ID, x.gen, b, sent)
 }
 
 // Finish ends the exchange (once).
@@ -294,8 +341,8 @@ func (x *Exchange) Finish(err error) {
 	if err != nil {
 		x.ev.Error = err.Error()
 	}
+	x.publishLocked()
 	x.mu.Unlock()
-	x.publish()
 }
 
 // countBody counts a body's bytes and reports its end.
