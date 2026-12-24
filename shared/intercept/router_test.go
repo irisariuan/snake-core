@@ -11,8 +11,10 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -120,6 +122,132 @@ func TestBlocks(t *testing.T) {
 	r.NoteQUICDrop()
 	if s := r.Status(); s.QUICDropped != 1 {
 		t.Fatalf("%+v", s)
+	}
+}
+
+// Where an App is a whole device, a site that fails for one of its programs is
+// not opened unread to the others, if refusing programs are to be blocked.
+func TestSiteFailsForOneProgram(t *testing.T) {
+	for _, cert := range []bool{false, true} { // the site wants one from that program
+		for _, many := range []bool{false, true} {
+			for _, block := range []bool{false, true} {
+				s := newSite(t, func(c *tls.Config) {
+					if !cert {
+						return
+					}
+					asks := c.Clone()
+					asks.NextProtos, asks.ClientAuth = []string{"odd"}, tls.RequestClientCert
+					c.GetConfigForClient = func(h *tls.ClientHelloInfo) (*tls.Config, error) {
+						if slices.Contains(h.SupportedProtos, "odd") {
+							return asks, nil
+						}
+						return nil, nil
+					}
+				})
+				r := newRig(t, s, config.MITM{BlockRefused: block})
+				r.ManyPrograms = many
+				for range 2 { // the second time it is not tried again
+					c, err := tls.Dial("tcp", r.ln.Addr().String(), &tls.Config{ServerName: secretName, RootCAs: s.roots, NextProtos: []string{"odd"}})
+					if err == nil {
+						c.Close()
+					}
+					if (err == nil) != cert {
+						t.Fatalf("certificate %v: %v", cert, err)
+					}
+				}
+				if st := r.Status(); len(st.List) != 1 || !cert && st.SiteErr != 1 || st.Passed != 1 {
+					t.Fatalf("certificate %v, many %v, block %v: %+v", cert, many, block, st)
+				}
+				if read := many && block; read {
+					if !r.DropsQUIC(context.Background(), r.app, 0, secretName, nil) {
+						t.Fatal("QUIC is a way around")
+					}
+					r.want(t, r.trusted(), true)
+				} else {
+					r.want(t, s.roots, false)
+				}
+			}
+		}
+	}
+}
+
+// Neither do programs that take turns make the site be tried each time, nor
+// does one that takes the name to an address of its own open the site.
+func TestSiteFailsByWay(t *testing.T) {
+	r := newRig(t, newSite(t, nil), config.MITM{BlockRefused: true})
+	r.ManyPrograms = true
+	var to atomic.Pointer[site] // where the app goes instead
+	r.more = func(q *Request) {
+		if s := to.Load(); s != nil {
+			q.Up.Close()
+			q.Redial = func(context.Context) (net.Conn, error) { return net.Dial("tcp", s.ln.Addr().String()) }
+			q.Up, _ = q.Redial(context.Background())
+		}
+	}
+	dial := func(s *site, alpn ...string) error {
+		to.Store(s)
+		defer to.Store(nil)
+		c, err := tls.Dial("tcp", r.ln.Addr().String(), &tls.Config{ServerName: secretName, RootCAs: s.roots, NextProtos: alpn})
+		if err == nil {
+			c.Close()
+		}
+		return err
+	}
+	other := newSite(t, nil) // its certificate is not one that Snake trusts
+	for range 3 {
+		for _, alpn := range [][]string{{"h2", "http/1.1"}, {"http/1.1"}} {
+			if err := dial(other, alpn...); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if s := r.Status(); s.SiteErr != 2 || s.Passed != 4 || len(s.List) != 1 || s.List[0].Blocked {
+		t.Fatalf("%+v", s)
+	}
+	r.want(t, r.trusted(), true)
+	r.refuseCA(t, secretName)
+	r.wait(t, "listed once, as blocked", func(s Status) bool { return len(s.List) == 1 && s.List[0].Blocked })
+	if err := dial(other, "http/1.1"); err == nil {
+		t.Fatal("the site's trouble opens it to an app that is blocked")
+	}
+	r.Forget()
+	if s := r.Status(); len(s.List) != 0 {
+		t.Fatalf("%+v", s)
+	}
+
+	// The names of protocols may hold any byte.
+	r.want(t, r.trusted(), true)
+	if c, err := tls.Dial("tcp", r.ln.Addr().String(), &tls.Config{ServerName: secretName, RootCAs: r.s.roots, NextProtos: []string{"h2\x00http/1.1"}}); err == nil {
+		c.Close()
+		t.Fatal("the site speaks it")
+	}
+	r.want(t, r.trusted(), true)
+	// Noted by a connection from before the setting was on.
+	r.letPass(keyOf(r.app, secretName), pass{app: r.app, site: true}, time.Hour)
+	r.want(t, r.trusted(), true)
+}
+
+// What fake: lines answer needs no site: the certificate is offered again also
+// a moment after the site failed.
+func TestSiteFailsButFakes(t *testing.T) {
+	s := newSite(t, nil)
+	r := newRig(t, s, config.MITM{BlockRefused: true, SiteRules: []string{"fake:" + secretName + "/api;body:x"}})
+	r.ManyPrograms, r.Roots = true, x509.NewCertPool() // it trusts no site
+	r.letPass(keyOf(r.app, secretName), pass{app: r.app, unknown: true}, time.Hour)
+	for i, roots := range []*x509.CertPool{s.roots, r.trusted()} { // told to trust it in between
+		c, err := net.Dial("tcp", r.ln.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.SetDeadline(time.Now().Add(5 * time.Second))
+		err = tls.Client(firefox{c}, &tls.Config{ServerName: secretName, RootCAs: roots, MaxVersion: tls.VersionTLS12, NextProtos: []string{"h2", "http/1.1"}}).Handshake()
+		c.Close()
+		if (err == nil) != (i == 1) {
+			t.Fatalf("connection %d: %v", i, err)
+		}
+	}
+	if s := r.Status(); s.SiteErr != 1 {
+		t.Fatalf("tried again: %+v", s)
 	}
 }
 
