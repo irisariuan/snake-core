@@ -75,7 +75,7 @@ func mitmRigWith(t *testing.T, kill bool, sites ...string) (*rig, *mitm.Proxy) {
 		return c
 	}
 	m := &mitm.Proxy{Path: filepath.Join(t.TempDir(), "ca.pem"), Roots: roots}
-	if err := m.Configure(config.MITM{On: true, Domains: sites}); err != nil {
+	if err := m.Configure(config.MITM{On: true, Domains: sites}, nil); err != nil {
 		t.Fatal(err)
 	}
 	r.e.SetMITM(m)
@@ -135,7 +135,7 @@ func TestInterceptedKeepsItsWay(t *testing.T) {
 	if ours, _ := r.browse(t, secure, "video.example"); !ours {
 		t.Fatal("not after the pause")
 	}
-	m.Configure(config.MITM{Domains: []string{"*"}})
+	m.Configure(config.MITM{Domains: []string{"*"}}, nil)
 	if ours, _ := r.browse(t, secure, "video.example"); ours {
 		t.Fatal("intercepted while off")
 	}
@@ -190,7 +190,7 @@ func TestQUICToInterceptedSites(t *testing.T) {
 	if got := say("hello"); got != "direct:hello" {
 		t.Fatalf("not QUIC: %q", got)
 	}
-	m.Configure(config.MITM{On: true, Domains: []string{"other.example"}})
+	m.Configure(config.MITM{On: true, Domains: []string{"other.example"}}, nil)
 	if got := say(initial); got != "direct:"+initial {
 		t.Fatalf("not listed: %.20q", got)
 	}
@@ -284,7 +284,7 @@ func TestInterceptedRecordAfterRedial(t *testing.T) {
 // says so.
 func TestBlockedRefusalIsRecorded(t *testing.T) {
 	r, m := mitmRig(t)
-	m.Configure(config.MITM{On: true, Domains: []string{"*"}, BlockRefused: true})
+	m.Configure(config.MITM{On: true, Domains: []string{"*"}, BlockRefused: true}, nil)
 	r.lookup(t, "video.example")
 	for _, want := range []string{"did not accept", "are blocked"} {
 		since := newest(r.e)
@@ -334,7 +334,7 @@ func TestQUICHelloWithoutItsName(t *testing.T) {
 	for known, want := range map[string]bool{"www.netflix.com": true, "other.example": false} {
 		a, b := net.Pipe()
 		go b.Write(quicDatagram(t, "quic_ech_nameless.txt"))
-		_, no := r.e.refusesQUIC(config.App{}, []string{known}, dst, a)
+		_, no := r.e.refusesQUIC(config.App{}, 0, []string{known}, dst, a)
 		if no != want {
 			t.Errorf("%s: refused %v", known, no)
 		}
@@ -362,4 +362,32 @@ func quicDatagram(t *testing.T, file string) []byte {
 	}
 	t.Fatal("none")
 	return nil
+}
+
+// A policy's own list opens what that policy takes, and nothing else.
+func TestPolicyOpensItsOwn(t *testing.T) {
+	r, m := mitmRig(t)
+	set := func(general []string, own map[int][]string) {
+		t.Helper()
+		if err := m.Configure(config.MITM{On: true, SiteRules: general}, own); err != nil {
+			t.Fatal(err)
+		}
+	}
+	try := func(video, plain bool) {
+		t.Helper()
+		if ours, via := r.browse(t, secure, "video.example"); ours != video || via != "tokyo" {
+			t.Fatalf("the policy's: intercepted %v, by %q", ours, via)
+		}
+		if ours, via := r.browse(t, "198.51.100.20:443", "plain.example"); ours != plain || via != "direct" {
+			t.Fatalf("no policy's: intercepted %v, by %q", ours, via)
+		}
+	}
+	r.lookup(t, "video.example")
+	r.lookup(t, "plain.example")
+	set(nil, map[int][]string{1: {"*"}})
+	try(true, false)
+	set(nil, map[int][]string{2: {"*"}})
+	try(false, false)
+	set([]string{"*"}, map[int][]string{1: {"!video.example"}})
+	try(false, true)
 }

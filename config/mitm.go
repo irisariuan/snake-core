@@ -33,6 +33,10 @@ type MITM struct {
 	// it did not accept the certificate, instead of letting them through
 	// untouched.
 	BlockRefused bool `json:"block_refused,omitempty"`
+	// Held are policies (by uid) whose own lines (Policy.MITM) are not used
+	// on this device: they came from another one while interception was on,
+	// and the person has not said yet that they count here too.
+	Held []string `json:"held,omitempty"`
 	// Rules look at and change what the intercepted sites are sent and
 	// answer.
 	Rules []ContentRule `json:"rules,omitempty"`
@@ -74,6 +78,40 @@ func (m *MITM) validate() error {
 		}
 	}
 	return m.validateRules()
+}
+
+// siteLines checks a policy's lines, and leaves the empty ones out.
+func siteLines(lines []string) (out []string, err error) {
+	if len(lines) > sitelist.Max {
+		return nil, fmt.Errorf("more than %d sites", sitelist.Max)
+	}
+	var n sitelist.Limits
+	for _, line := range lines {
+		if line = strings.TrimSpace(line); line == "" {
+			continue
+		}
+		l, err := n.Read(line)
+		if err == nil && l.Action != nil {
+			_, err = ContentRule{Apps: l.Action.Apps}.AppRules()
+		}
+		if err != nil {
+			return nil, fmt.Errorf("%q: %w", line, err)
+		}
+		out = append(out, line)
+	}
+	return out, nil
+}
+
+// Intercepts are the lists of the policies that have one in use here, by the
+// policy's id.
+func (c *Config) Intercepts() map[int][]string {
+	out := map[int][]string{}
+	for _, p := range c.Policies {
+		if len(p.MITM) > 0 && (p.UID == "" || !slices.Contains(c.MITM.Held, p.UID)) {
+			out[p.ID] = p.MITM
+		}
+	}
+	return out
 }
 
 func mitmDomain(s string) (string, error) {

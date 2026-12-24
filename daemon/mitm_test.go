@@ -173,15 +173,82 @@ func TestMITMIsApplied(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer d.Close()
-	if d.mitm.On() {
+	if d.mitm.On(0) {
 		t.Fatal("on by itself")
 	}
 	cfg := config.Default()
 	cfg.MITM = config.MITM{On: true, Domains: []string{"*"}}
-	if err := d.SetConfig(cfg); err != nil || !d.mitm.On() {
+	if err := d.SetConfig(cfg); err != nil || !d.mitm.On(0) {
 		t.Fatalf("%v %+v", err, d.mitm.Status())
 	}
-	if err := d.SetConfig(config.Default()); err != nil || d.mitm.On() {
+	if err := d.SetConfig(config.Default()); err != nil || d.mitm.On(0) {
 		t.Fatalf("%v %+v", err, d.mitm.Status())
+	}
+}
+
+// The policies' own lists stay with an app that does not know them, and are
+// set on the computer itself only.
+func TestPolicyMITM(t *testing.T) {
+	cfg := config.Default()
+	cfg.MITM = config.MITM{Domains: []string{"example.com"}, Held: []string{"b"}}
+	cfg.Policies = []config.Policy{{ID: 1, UID: "a", Name: "A", Action: config.ActionDirect, MITM: []string{"a.test"}},
+		{ID: 2, UID: "b", Name: "B", Action: config.ActionDirect, MITM: []string{"b.test"}}}
+	d, call := controlDaemon(t, cfg)
+	if err := d.SetConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+	far := httptest.NewServer(controlled(d.Handler()))
+	defer far.Close()
+	put := func(at bool, edit func(*config.Config)) int {
+		t.Helper()
+		var c config.Config
+		b, _ := json.Marshal(d.Config())
+		json.Unmarshal(b, &c)
+		edit(&c)
+		b, _ = json.Marshal(c) // without what is empty, as an older app
+		if !at {
+			code, _ := call("PUT", "/v1/config", string(b))
+			return code
+		}
+		_, rev := d.ConfigAt()
+		code, _ := callAt(t, http.DefaultClient, "PUT", far.URL+"/v1/config?revision="+rev, string(b))
+		return code
+	}
+	drop := func(c *config.Config) {
+		c.Policies[0].MITM, c.Policies[1].MITM, c.MITM.Held = nil, nil, nil
+		c.Policies[0].Name += "x"
+	}
+	for i, far := range []bool{false, true} {
+		if code := put(far, drop); code != http.StatusOK || len(d.Config().Policies[0].Name) != 2+i || len(d.Config().Policies[0].MITM) != 1 || len(d.Config().Policies[1].MITM) != 1 || len(d.Config().MITM.Held) != 1 {
+			t.Fatalf("%v: %d %+v", far, code, d.Config())
+		}
+	}
+	if code := put(false, func(c *config.Config) { c.Policies[1].UID, c.Policies[1].MITM = "", nil }); code != http.StatusOK || len(d.Config().MITM.Held) != 1 || len(d.Config().Intercepts()) != 1 {
+		t.Errorf("without its uid: %d %+v", code, d.Config())
+	}
+	if code := put(true, func(c *config.Config) { c.Policies[0].MITM = []string{"*"} }); code != http.StatusForbidden {
+		t.Errorf("changed from afar: %d", code)
+	}
+	if code := put(true, func(c *config.Config) { c.MITM.Held = []string{"a"} }); code != http.StatusForbidden {
+		t.Errorf("let go from afar: %d", code)
+	}
+	if code := put(true, func(c *config.Config) {
+		c.Policies = append(c.Policies, config.Policy{ID: 3, Name: "C", Action: config.ActionDirect, MITM: []string{"c.test"}})
+	}); code != http.StatusForbidden {
+		t.Errorf("added from afar: %d", code)
+	}
+	if code := put(true, func(c *config.Config) { c.Policies = c.Policies[1:] }); code != http.StatusOK || len(d.Config().Policies) != 1 || len(d.Config().Policies[0].MITM) != 1 {
+		t.Errorf("deleting a policy: %d %+v", code, d.Config())
+	}
+	// Said empty, it is empty.
+	b, _ := json.Marshal(d.Config())
+	b = bytes.Replace(b, []byte(`"mitm":["b.test"]`), []byte(`"mitm":[]`), 1)
+	if code, s := call("PUT", "/v1/config", string(b)); code != http.StatusOK || len(d.Config().Policies[0].MITM) != 0 || len(d.Config().MITM.Held) != 0 {
+		t.Errorf("%d %s %+v", code, s, d.Config())
+	}
+	// Another policy with a used number does not get its list.
+	put(false, func(c *config.Config) { c.Policies[0].UID, c.Policies[0].MITM = "b", []string{"b.test"} })
+	if code := put(false, func(c *config.Config) { c.Policies[0].UID, c.Policies[0].MITM = "new", nil }); code != http.StatusOK || len(d.Config().Policies[0].MITM) != 0 {
+		t.Errorf("%d %+v", code, d.Config())
 	}
 }

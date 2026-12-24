@@ -67,3 +67,26 @@ func TestMITMSiteRules(t *testing.T) {
 		t.Error("an app that is none was taken")
 	}
 }
+
+func TestPolicyMITM(t *testing.T) {
+	c := Default()
+	c.Policies = []Policy{{ID: 1, UID: "u1", Name: "A", Action: ActionDirect, MITM: []string{" Example.com ", "", "drop:a.test/ads"}},
+		{ID: 2, UID: "u2", Name: "B", Action: ActionDirect}, {ID: 3, UID: "u3", Name: "C", Action: ActionDirect, MITM: []string{"*"}}}
+	c.MITM.Held = []string{"u3", "u2", "gone", ""}
+	if err := c.Validate(); err != nil || !slices.Equal(c.Policies[0].MITM, []string{"Example.com", "drop:a.test/ads"}) || !slices.Equal(c.MITM.Held, []string{"u3"}) {
+		t.Fatalf("%v %+v", err, c)
+	}
+	if got := c.Intercepts(); len(got) != 1 || len(got[1]) != 2 {
+		t.Fatalf("%v", got)
+	}
+	c.MITM.Held = nil
+	if len(c.Intercepts()) != 2 {
+		t.Error("a policy is still held")
+	}
+	for _, bad := range []string{"1.2.3.4", "drop:", "redirect:a.test;to:b.test", "drop[app=pid:x]:a.test"} {
+		c.Policies[0].MITM = []string{bad}
+		if c.Validate() == nil {
+			t.Errorf("%q was taken", bad)
+		}
+	}
+}

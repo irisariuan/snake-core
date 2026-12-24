@@ -151,6 +151,11 @@ type Policy struct {
 	// Missing is what the policy uses on another device and this one does
 	// not have.
 	Missing []Missing `json:"missing,omitempty"`
+	// MITM is what HTTPS interception does with the connections this policy
+	// takes: lines as in MITM.SiteRules, which count for them only. The
+	// policy's own sites are not opened by themselves. Like those settings
+	// they are only set on the device itself.
+	MITM []string `json:"mitm,omitempty"`
 	// From is set on a policy that a profile takes from a router it follows.
 	From *Origin `json:"from,omitempty"`
 }
@@ -1253,6 +1258,11 @@ func (c *Config) Validate() error {
 		if err := checkMissing(where, own.Missing, true); err != nil {
 			return err
 		}
+		lines, err := siteLines(own.MITM)
+		if err != nil {
+			return fmt.Errorf("%s: HTTPS interception: %w", where, err)
+		}
+		c.Policies[i].MITM = lines
 		if err := c.checkPlaces(where, own); err != nil {
 			return err
 		}
@@ -1293,6 +1303,9 @@ func (c *Config) Validate() error {
 			return fmt.Errorf("%s: %w", where, err)
 		}
 	}
+	c.MITM.Held = slices.DeleteFunc(c.MITM.Held, func(uid string) bool {
+		return uid == "" || !slices.ContainsFunc(c.Policies, func(p Policy) bool { return p.UID == uid && len(p.MITM) > 0 })
+	})
 	return c.validateProfiles()
 }
 

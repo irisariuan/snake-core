@@ -60,7 +60,7 @@ func TestSwitchStopped(t *testing.T) {
 	if w := do("PUT", "/v1/config", string(body)); w.Code != 200 {
 		t.Fatalf("save while stopped: %d %s", w.Code, w.Body)
 	}
-	// Sites that the app does not know stay (keepSiteRules).
+	// Sites that the app does not know stay (keepMITM).
 	for body, want := range map[string]int{`{"mitm":{"site_rules":["=a.test"]}}`: 1, `{"mitm":{"domains":[]}}`: 1, `{"mitm":{"site_rules":[]}}`: 0} {
 		cfg.MITM.SiteRules = []string{"=a.test"}
 		if err := cfg.Save(path); err != nil {

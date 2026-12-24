@@ -1169,9 +1169,9 @@ func (e *Engine) tcp(app config.App, chain []string, shared bool, dst netip.Addr
 	defer w.stop()
 	watch := func(out net.Conn) net.Conn { return &watched{Conn: out, onRead: w.answered} }
 	in, out = &watched{Conn: in, onRead: w.asked}, watch(out)
-	if e.intercepts(app, dst) {
+	if e.intercepts(app, r.v.Policy, dst) {
 		var done bool
-		if in, out, done = e.intercept(app, known, dst, in, out, seq, func(ctx context.Context) (net.Conn, error) {
+		if in, out, done = e.intercept(app, r.v.Policy, known, dst, in, out, seq, func(ctx context.Context) (net.Conn, error) {
 			c, via, straight, err := e.dial(ctx, r, "tcp", to)
 			e.change(seq, func(r *Record) { r.Via, r.Straight = via, straight })
 			if err != nil {
@@ -1452,9 +1452,9 @@ func (e *Engine) UDP(src, dst netip.AddrPort, in net.Conn) {
 		e.record(rec)
 		return
 	}
-	if e.intercepts(app, dst) {
+	if e.intercepts(app, r.v.Policy, dst) {
 		var no bool
-		if in, no = e.refusesQUIC(app, known, dst, in); no {
+		if in, no = e.refusesQUIC(app, r.v.Policy, known, dst, in); no {
 			rec.Via, rec.NoQUIC = "block", true
 			e.record(rec)
 			e.discard(in)
