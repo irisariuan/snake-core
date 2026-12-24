@@ -134,7 +134,7 @@ func (x *Exchange) pickAt(host, direction, where string, status int) []*content.
 
 // hold waits as a slow: rule says, before a message is passed on, and returns
 // it for the body; nil: there is none.
-func (x *Exchange) hold(host, direction string) *content.Pace {
+func (x *Exchange) hold(host, direction string, wait func(*content.Pace)) *content.Pace {
 	r := content.Slows(x.pick(host, direction, content.Whole))
 	if r == nil {
 		return nil
@@ -142,7 +142,7 @@ func (x *Exchange) hold(host, direction string) *content.Pace {
 	x.hit(r)
 	if r.Slow.Delay > 0 {
 		x.publish() // it shows while it waits
-		_ = r.Slow.Wait(x.ctx)
+		wait(r.Slow)
 	}
 	return r.Slow
 }
@@ -226,6 +226,10 @@ func AcceptEncoding(values []string) string {
 	return strings.Join(out, ", ")
 }
 
+// earlyBody is how long a request's body may be to be read before a slow: rule
+// waits, see content.Early.
+const earlyBody = 64 << 10
+
 // Request applies the upload rules to the request's address and headers.
 // It may change req.URL's path and query and req.Header. blocked: answer
 // it with Blocked and do not contact the site.
@@ -241,7 +245,8 @@ func (x *Exchange) Request(req *http.Request, host string) (blocked bool) {
 	}
 	x.mu.Unlock()
 	x.target, x.ctx, x.method = *req.URL, req.Context(), req.Method
-	x.sized = req.ContentLength >= 0
+	length := req.ContentLength // as the app said
+	x.sized = length >= 0
 	blocked = content.EditURL(x.pick(host, content.Upload, content.URL), req.URL, host, x.hit) ||
 		content.EditHeaders(x.pick(host, content.Upload, content.Headers), req.Header, x.hit)
 	x.mu.Lock()
@@ -289,7 +294,12 @@ func (x *Exchange) Request(req *http.Request, host string) (blocked bool) {
 	}
 	x.publish()
 	if !blocked {
-		if p := x.hold(host, content.Upload); p != nil {
+		if p := x.hold(host, content.Upload, func(p *content.Pace) {
+			if length > 0 && length <= earlyBody && req.Body != nil {
+				req.Body = content.Early(req.Body)
+			}
+			_ = p.Wait(x.ctx) // the round trip fails when the app has gone
+		}); p != nil {
 			req.Body = p.Body(x.ctx, req.Body)
 		}
 	}
@@ -344,7 +354,7 @@ func (x *Exchange) Response(resp *http.Response, host string) (blocked bool) {
 		x.Finish(nil)
 		return true
 	}
-	if p := x.hold(host, content.Download); p != nil && resp.StatusCode != http.StatusSwitchingProtocols {
+	if p := x.hold(host, content.Download, func(p *content.Pace) { _ = p.Wait(x.ctx) }); p != nil && resp.StatusCode != http.StatusSwitchingProtocols {
 		defer func() { resp.Body = p.Body(x.ctx, resp.Body) }()
 	}
 	// A switch of protocols (WebSocket) is relayed as bytes afterwards.

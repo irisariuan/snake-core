@@ -2,13 +2,13 @@ package content
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -30,7 +30,7 @@ const Whole = "whole"
 // Request is what the rules for a message are picked by.
 type Request struct {
 	Host, Path string // the path as in the request, without the query
-	Method     string // in upper case
+	Method     string
 	// Status of the answer. 0: there is none yet, and rules that ask for one
 	// do not apply; AnyStatus: they all do.
 	Status int
@@ -44,7 +44,7 @@ type Range struct{ From, To int }
 
 // covers reports whether the rule is for a request.
 func (r *Rule) covers(q Request) bool {
-	if len(r.Methods) > 0 && !slices.Contains(r.Methods, q.Method) {
+	if len(r.Methods) > 0 && !slices.Contains(r.Methods, strings.ToUpper(q.Method)) {
 		return false
 	}
 	if len(r.Statuses) > 0 && q.Status != AnyStatus && !slices.ContainsFunc(r.Statuses, func(s Range) bool { return q.Status >= s.From && q.Status <= s.To }) {
@@ -151,6 +151,20 @@ func wait(ctx context.Context, closed <-chan struct{}, d time.Duration) error {
 	}
 }
 
+// Early reads all of a body: net/http notices that the app has gone only once
+// the request's body is read, so one that waits has a small body read first.
+func Early(body io.ReadCloser) io.ReadCloser {
+	b, err := io.ReadAll(body)
+	rest := io.Reader(http.NoBody)
+	if err != nil {
+		rest = failed{err}
+	}
+	return struct {
+		io.Reader
+		io.Closer
+	}{io.MultiReader(bytes.NewReader(b), rest), body}
+}
+
 // Body passes a body on at the Rate.
 func (p *Pace) Body(ctx context.Context, body io.ReadCloser) io.ReadCloser {
 	if p.Rate <= 0 || body == nil || body == http.NoBody {
@@ -178,7 +192,7 @@ func (s *slowBody) Read(p []byte) (int, error) {
 		}
 		s.due = s.due.Add(time.Duration(float64(n) / float64(s.rate) * float64(time.Second)))
 		if werr := wait(s.ctx, s.closed, s.due.Sub(now)); werr != nil {
-			return 0, cmp.Or(err, werr)
+			return 0, werr
 		}
 	}
 	return n, err

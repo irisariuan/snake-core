@@ -112,24 +112,17 @@ func quoteJSON(s string) string {
 
 // EditJSON does what a rule with a Field says to a JSON document, and leaves
 // every other byte of it as it is. n is how many places it changed; 0 also
-// when doc is no JSON.
+// when doc is no JSON, or has more than maxPlaces.
 func (r *Rule) EditJSON(doc []byte) (out []byte, n int) {
 	if !json.Valid(doc) {
 		return doc, 0
 	}
 	e := jsonEdit{r: r, b: doc}
 	e.value(e.space(0), *r.Field)
-	if e.n == 0 {
+	if e.n == 0 || e.over {
 		return doc, 0
 	}
-	size := len(doc)
-	for _, c := range e.cuts {
-		size += len(c.with)
-	}
-	if size > 4*ScanLimit {
-		return doc, 0 // a small document with very many places
-	}
-	out = make([]byte, 0, size)
+	out = make([]byte, 0, len(doc)+e.more)
 	pos := 0
 	for _, c := range e.cuts {
 		out = append(append(out, doc[pos:c.from]...), c.with...)
@@ -144,14 +137,27 @@ type jsonEdit struct {
 	b    []byte
 	cuts []jsonCut // in their order
 	n    int
+	more int  // bytes put in
+	over bool // too many places
 }
+
+// A site says how many places a field has: they are not to take much memory.
+const (
+	maxPlaces = 10000
+	maxMore   = 2 << 20
+)
 
 type jsonCut struct {
 	from, to int
 	with     string
 }
 
-func (e *jsonEdit) cut(from, to int, with string) { e.cuts = append(e.cuts, jsonCut{from, to, with}) }
+func (e *jsonEdit) cut(from, to int, with string) {
+	e.more += len(with)
+	if e.over = e.over || len(e.cuts) == maxPlaces || e.more > maxMore; !e.over {
+		e.cuts = append(e.cuts, jsonCut{from, to, with})
+	}
+}
 
 func (e *jsonEdit) space(i int) int {
 	for i < len(e.b) && (e.b[i] == ' ' || e.b[i] == '\t' || e.b[i] == '\n' || e.b[i] == '\r') {
@@ -260,7 +266,7 @@ func (e *jsonEdit) value(i int, rest Field) int {
 	if remove && kept == 0 && prev > 0 {
 		e.cut(first, prev, "") // all of them
 	}
-	if object && last && !found && !s.any && e.r.Action == Append {
+	if !e.over && object && last && !found && !s.any && e.r.Action == Append {
 		member := quoteJSON(s.name) + ":" + e.r.Replace
 		if prev > 0 {
 			e.cut(prev, prev, ","+member)
@@ -300,51 +306,141 @@ func (e *jsonEdit) key(quoted []byte) string {
 	return s
 }
 
-// jsonRoom is how much of the documents being edited may be kept at once: a
-// phone gives a VPN little memory. One that finds no room passes as it is.
-const jsonRoom = 8 << 20
+// Documents over jsonSmall share jsonRoom for each direction: a phone gives a
+// VPN little memory. An answer that finds no room passes as it is; an upload
+// fails, as something in it may not be meant to reach the site.
+const (
+	jsonSmall = 64 << 10
+	jsonRoom  = 6 << 20
+)
 
-var jsonKept atomic.Int64
+var jsonKept = map[string]*atomic.Int64{Upload: {}, Download: {}}
 
-// fielded is the stage of a rule with a Field: it takes the whole document,
-// up to ScanLimit, and passes a longer one, or what is no JSON, as it is.
-func fielded(r *Rule, hit func(*Rule), cut *bool, out func([]byte) error) (write func([]byte, bool) error, free func()) {
-	var buf []byte
-	done, held := false, int64(0)
-	free = func() {
-		jsonKept.Add(-held)
-		buf, held = nil, 0
+var errNoRoom = errors.New("too many large JSON documents at once")
+
+// documents is the stage of a rule with a Field. It holds each JSON document
+// of the body until it is whole and edits it; one after another, as some
+// sites send them, are edited one by one. It passes as it is what does not
+// begin as a document, is not valid JSON or is longer than ScanLimit, with all
+// that follows. What came of a document that was cut off is not passed on.
+type documents struct {
+	r    *Rule
+	hit  func(*Rule)
+	cut  *bool
+	out  func([]byte) error
+	buf  []byte // the document so far
+	held int64  // of jsonKept
+
+	depth    int // of brackets; 0: between documents
+	str, esc bool
+	begun    bool
+	done     bool
+}
+
+// reserve has n bytes counted in place of those so far.
+func (d *documents) reserve(n int) (fits bool) {
+	if n <= jsonSmall {
+		n = 0
 	}
-	return func(p []byte, eof bool) error {
-		if done {
-			if len(p) == 0 {
-				return nil
+	kept := jsonKept[d.r.Direction]
+	if kept == nil {
+		return true
+	}
+	more := int64(n) - d.held
+	d.held = int64(n)
+	return kept.Add(more) <= jsonRoom || more <= 0
+}
+
+func (d *documents) free() {
+	d.buf = nil
+	d.reserve(0)
+}
+
+func (d *documents) pass(b []byte) error {
+	if len(b) == 0 {
+		return nil
+	}
+	return d.out(b)
+}
+
+// stop passes on what is held, and everything from now on.
+func (d *documents) stop(p []byte) error {
+	b := append(d.buf, p...)
+	d.done = true
+	d.free()
+	return d.pass(b)
+}
+
+func (d *documents) write(p []byte, eof bool) error {
+	if d.done {
+		return d.pass(p)
+	}
+	from := 0 // of p, not passed on or kept yet
+	for i, c := range p {
+		switch {
+		case d.depth == 0:
+			switch c {
+			case '{', '[':
+				if err := d.pass(p[from:i]); err != nil {
+					return err
+				}
+				from, d.depth, d.begun = i, 1, true
+			case ' ', '\t', '\r', '\n', 0x1e: // RFC 7464 has the last one
+			case 0xef, 0xbb, 0xbf: // a byte order mark
+				if d.begun {
+					return d.stop(p[from:])
+				}
+			default:
+				return d.stop(p[from:])
 			}
-			return out(p)
+		case d.esc:
+			d.esc = false
+		case d.str:
+			d.esc, d.str = c == '\\', c != '"'
+		case c == '"':
+			d.str = true
+		case c == '{' || c == '[':
+			d.depth++
+		case c == '}' || c == ']':
+			if d.depth--; d.depth > 0 {
+				continue
+			}
+			doc := append(d.buf, p[from:i+1]...)
+			d.buf, from = nil, i+1
+			if len(doc) <= ScanLimit {
+				var n int
+				doc, n = d.r.EditJSON(doc)
+				for range n {
+					d.hit(d.r)
+				}
+			}
+			d.reserve(len(doc)) // until it is read: nothing more comes before
+			if err := d.pass(doc); err != nil {
+				return err
+			}
 		}
-		buf = append(buf, p...)
-		if n := int64(cap(buf)) - held; n > 0 {
-			held += n
-			jsonKept.Add(n)
-		}
-		start := bytes.TrimLeft(buf, " \t\r\n")
-		is := len(start) == 0 || start[0] == '{' || start[0] == '['
-		if is && !eof && len(buf) < ScanLimit && jsonKept.Load() <= jsonRoom {
+	}
+	if d.depth == 0 {
+		return d.pass(p[from:])
+	}
+	if eof {
+		if *d.cut {
+			d.free()
 			return nil
 		}
-		b := buf
-		done = true
-		defer free()
-		if is && eof && !*cut {
-			var n int
-			b, n = r.EditJSON(b)
-			for range n {
-				hit(r)
-			}
+		return d.stop(p[from:])
+	}
+	d.buf = append(d.buf, p[from:]...)
+	if len(d.buf) > ScanLimit {
+		return d.stop(nil)
+	}
+	if !d.reserve(cap(d.buf)) {
+		if d.r.Direction == Upload {
+			d.done = true
+			d.free()
+			return errNoRoom
 		}
-		if len(b) == 0 {
-			return nil
-		}
-		return out(b)
-	}, free
+		return d.stop(nil)
+	}
+	return nil
 }

@@ -146,7 +146,11 @@ func TestEditStages(t *testing.T) {
 			{[]*Rule{add, text}, "abc", "abc<END>", false},
 			{[]*Rule{text, add}, "the end", "the END<end>", false},
 			{[]*Rule{field}, ` {"a":1}`, ` {"a":2}`, false},
-			{[]*Rule{field}, `{"a":1}`, `{"a":1}`, true},
+			{[]*Rule{field}, `{"a":1}`, `{"a":2}`, true},
+			{[]*Rule{field}, `{"a":1`, ``, true},
+			{[]*Rule{field}, "\xef\xbb\xbf{\"a\":1}\n\x1e[{}] {\"a\":\"}\\\"\"}", "\xef\xbb\xbf{\"a\":2}\n\x1e[{}] {\"a\":2}", false},
+			{[]*Rule{field}, `{"a":1}; {"a":1}`, `{"a":2}; {"a":1}`, false},
+			{[]*Rule{field}, `x{"a":1}`, `x{"a":1}`, false},
 			{[]*Rule{field}, `{"a":1`, `{"a":1`, false},
 			{[]*Rule{field}, `hello`, `hello`, false},
 			{[]*Rule{field, add}, `{"a":1}`, `{"a":2}<end>`, false},
@@ -162,7 +166,7 @@ func TestEditStages(t *testing.T) {
 			}
 		}
 	}
-	if n := jsonKept.Load(); n != 0 {
+	if n := jsonKept[Download].Load(); n != 0 {
 		t.Errorf("%d bytes are still kept", n)
 	}
 	if b, err := Apply([]*Rule{field}, []byte(`{"a":1}`), func(*Rule) {}); err != nil || string(b) != `{"a":2}` {
@@ -178,8 +182,6 @@ func TestEditPlans(t *testing.T) {
 		want int // rules that stay
 	}{
 		{http.Header{"Content-Type": {"application/json"}}, 2},
-		{http.Header{"Content-Type": {"application/x-ndjson; charset=utf-8"}}, 1},
-		{http.Header{"Content-Type": {"text/event-stream"}}, 1},
 		{http.Header{"Content-Type": {"text/plain"}, "Content-Range": {"bytes 0-1/5"}}, 0},
 	} {
 		p := NewPlan([]*Rule{add, field}, c.h, false, nil, func(*Rule) {})
@@ -226,5 +228,46 @@ func TestPace(t *testing.T) {
 	defer cancel()
 	if err := (&Pace{Delay: time.Minute}).Wait(ctx); !errors.Is(err, context.DeadlineExceeded) {
 		t.Error(err)
+	}
+}
+
+// What a site or an app sends cannot make the editor keep much.
+func TestJSONRoom(t *testing.T) {
+	many := []byte("[" + strings.Repeat("{},", 300000) + "{}]")
+	if out, n := fieldRule(t, Append, "*.x", "1", false).EditJSON(many); n != 0 || len(out) != len(many) {
+		t.Errorf("%d places, %d bytes", n, len(out))
+	}
+	doc := `{"a":1,"b":"` + strings.Repeat("x", ScanLimit-100) + `"`
+	for _, dir := range []string{Download, Upload} {
+		r := *fieldRule(t, Replace, "a", "2", false)
+		r.Direction = dir
+		var open []*chain
+		var err error
+		for range 10 {
+			c := newChain([]*Rule{&r}, func(*Rule) {}, func([]byte) error { return nil })
+			open = append(open, c)
+			err = errors.Join(err, c.write([]byte(doc)))
+		}
+		if errors.Is(err, errNoRoom) != (dir == Upload) {
+			t.Errorf("%s: %v", dir, err)
+		}
+		if b, err := Apply([]*Rule{&r}, []byte(`{"a":1}`), func(*Rule) {}); err != nil || string(b) != `{"a":2}` {
+			t.Errorf("%s: a small one: %s %v", dir, b, err)
+		}
+		for _, c := range open {
+			c.free()
+		}
+		if n := jsonKept[dir].Load(); n != 0 {
+			t.Errorf("%s: %d bytes are still kept", dir, n)
+		}
+	}
+	// The edited document counts until it is read, or the body closed.
+	p := NewPlan([]*Rule{fieldRule(t, Replace, "a", "2", false)}, http.Header{"Content-Type": {"application/json"}}, false, nil, func(*Rule) {})
+	b := p.Wrap(io.NopCloser(strings.NewReader(doc+"}")), "", func() {})
+	if _, err := b.Read(make([]byte, 1)); err != nil || jsonKept[Download].Load() == 0 {
+		t.Errorf("not counted: %v", err)
+	}
+	if _ = b.Close(); jsonKept[Download].Load() != 0 {
+		t.Error("still counted")
 	}
 }

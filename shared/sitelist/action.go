@@ -462,8 +462,7 @@ func (t cutLine) read() (Line, error) {
 			return Line{}, err
 		}
 	}
-	socket := only101(o.statuses)
-	if len(o.statuses) > 0 && !socket && (o.in == content.Upload || o.part == content.URL) {
+	if len(o.statuses) > 0 && (o.in == content.Upload || o.part == content.URL) {
 		return Line{}, errStatusUp
 	}
 	if edits(t.Verb) || t.By == fieldKey {
@@ -483,6 +482,8 @@ func (t cutLine) read() (Line, error) {
 		switch {
 		case warning != "":
 			l.Warning = warning
+		case l.Warning == "" && t.Verb != header && (nextRe.MatchString(t.With.in(t.line)) || t.By != fieldKey && nextRe.MatchString(t.Text.in(t.line))):
+			l.Warning = partText
 		case l.Warning == "" && t.HasText && strings.Contains(t.line[t.Key.To:], " #"):
 			l.Warning = hashText
 		case l.Warning == "" && len(o.apps) > 0 && !t.Global:
@@ -519,7 +520,7 @@ func (t cutLine) read() (Line, error) {
 			r.Pattern, r.Regex, in, part = "", false, content.Download, content.Whole
 			r.Where = part
 		}
-	} else if len(o.statuses) > 0 && !socket {
+	} else if len(o.statuses) > 0 {
 		in = content.Download
 	}
 	if r.Action == content.Replace {
