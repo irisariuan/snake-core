@@ -206,7 +206,7 @@ func (v *serverView) write(out io.Writer) {
 	if v.FileError != "" {
 		fmt.Fprintln(out, "the server's file cannot be read:", v.FileError)
 	}
-	fmt.Fprintln(out, "snakey server:", partState(c.On, v.Status.Running, v.Status.Error))
+	fmt.Fprintln(out, "Snakey server:", partState(c.On, v.Status.Running, v.Status.Error))
 	if c.On {
 		fmt.Fprintln(out, "  host:", firstOf(c.Host, "not set (snake server set host=NAME)"))
 		fmt.Fprintln(out, "  protocols:", protocols(c))
@@ -229,12 +229,12 @@ func (v *serverView) write(out io.Writer) {
 			port = config.DefaultOpenVPNPort
 		}
 		fmt.Fprintf(out, "  port: %d/%s\n", port, map[bool]string{true: "TCP", false: "UDP"}[c.OpenVPN.TCP])
-		fmt.Fprintln(out, "  clients' network:", firstOf(c.OpenVPN.Network, config.DefaultOpenVPNNetwork))
+		fmt.Fprintln(out, "  devices' network:", firstOf(c.OpenVPN.Network, config.DefaultOpenVPNNetwork))
 	}
 	fmt.Fprintln(out, "WireGuard server:", partState(c.WireGuard.On, v.WireGuard.Running, v.WireGuard.Error))
 	if c.WireGuard.On {
 		fmt.Fprintf(out, "  port: %d/UDP\n", c.WireGuard.UDPPort())
-		fmt.Fprintln(out, "  clients' network:", firstOf(c.WireGuard.Network, config.DefaultWireGuardNetwork))
+		fmt.Fprintln(out, "  devices' network:", firstOf(c.WireGuard.Network, config.DefaultWireGuardNetwork))
 	}
 	if v.Serving.AwakeError != "" {
 		fmt.Fprintln(out, "this computer may fall asleep:", v.Serving.AwakeError)
@@ -459,7 +459,7 @@ func setServer(args []string) error {
 	var saved savedError
 	if err == nil || errors.As(err, &saved) {
 		for _, kind := range stale {
-			fmt.Fprintf(os.Stderr, "The %s profiles handed out before no longer work: remove those clients and add them again.\n", kind)
+			fmt.Fprintf(os.Stderr, "The %s profiles handed out before no longer work: remove those devices and add them again.\n", kind)
 		}
 	}
 	if err != nil {
@@ -601,7 +601,7 @@ func invite() error {
 	}
 	switch {
 	case !v.Config.On:
-		return errors.New("the snakey server is off (snake server on)")
+		return errors.New("the Snakey server is off (snake server on)")
 	case v.Status.Invite == "":
 		return errors.New(firstOf(v.Status.InviteError, v.Status.Error, "the server has no invite yet"))
 	}
@@ -757,7 +757,7 @@ func addDevice(args []string) error {
 			fmt.Println("without its Mamba key it cannot use Mamba, Krait or Cobra")
 		}
 		if !v.Config.On {
-			fmt.Println("the snakey server is off: snake server on")
+			fmt.Println("the Snakey server is off: snake server on")
 			return
 		}
 		fmt.Println("give it the invite: snake server invite")
@@ -796,7 +796,7 @@ func nameGatewayDevice(name string, a netip.Addr) error {
 
 func removeDevice(args []string) error {
 	if len(args) != 1 {
-		return errors.New("name one device or client")
+		return errors.New("name one device")
 	}
 	v, err := getServer()
 	if err != nil {

@@ -991,7 +991,7 @@ func addSnakey(args []string) error {
 	fmt.Println("the server lets this device in once its owner adds the code:")
 	fmt.Println("  with the snakey program:       snakey device add   (paste the code when it asks)")
 	fmt.Println("  on a computer with Snake:      snake server add <code>")
-	fmt.Println("  on a snake router:             its web page, under the snakey server")
+	fmt.Println("  on a Snake router:             its web page, under the Snakey server")
 	return nil
 }
 
