@@ -183,9 +183,8 @@ type Answer struct {
 	// DropType is the type= of a drop rule ("": as the policy drops).
 	DropType string
 	// To is where a redirect: rule leads: the flow goes to that name or
-	// address instead or, with Browser, the browser is sent there.
-	To      string
-	Browser bool
+	// address instead.
+	To string
 }
 
 // Match finds the rule for the flow in the rules a policy has for its app, in
@@ -261,7 +260,13 @@ func Match(policy int, ds []*Rules, f Flow) Answer {
 				continue
 			}
 			if p, ok := d.set.Redirect(name, f.Dst); ok {
-				return Answer{What: Route, Rule: d.prefix + p.Raw, To: p.To, Browser: p.Browser}
+				if p.Browser { // of an older version: match.BrowserGone
+					if f.PastDrops {
+						continue
+					}
+					return Answer{What: Drop, Rule: d.prefix + p.Raw}
+				}
+				return Answer{What: Route, Rule: d.prefix + p.Raw, To: p.To}
 			}
 		}
 	}

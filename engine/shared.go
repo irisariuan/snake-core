@@ -72,7 +72,7 @@ func guardOf(r route) guard {
 		return tunnelled // goes by the name: no reason to refuse the others
 	case strings.HasPrefix(r.v.Rule, "leak:"):
 		return guarded // it would go another way, but never like this
-	case r.v.Action == config.ActionBlock || r.v.SendTo != "":
+	case r.v.Action == config.ActionBlock:
 		return refused
 	case r.via == "direct" || r.thenDirect && len(r.tuns) == 0:
 		return unguarded

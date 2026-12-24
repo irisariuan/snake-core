@@ -70,6 +70,8 @@ type Rule struct {
 	// Replace is what the action Replace puts in place of a match. With
 	// Regex, $1 or ${name} stand for the pattern's groups.
 	Replace string
+	// Fake is what the action Fake answers.
+	Fake *Answer
 
 	re   *regexp.Regexp
 	hold int
@@ -223,11 +225,11 @@ func pathUnder(pat, path string) bool {
 }
 
 // Pick returns the rules for a request to a site (its path without the
-// query), direction and place, in order.
+// query), direction and place, in order. Those of FakeFor are not among them.
 func Pick(rules []*Rule, site, path, direction, where string) []*Rule {
 	var out []*Rule
 	for _, r := range rules {
-		if r.Direction == direction && r.Where == where && r.CoversPath(site, path) {
+		if r.Direction == direction && r.Where == where && r.Action != Fake && r.CoversPath(site, path) {
 			out = append(out, r)
 		}
 	}

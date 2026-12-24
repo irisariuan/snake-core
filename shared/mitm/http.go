@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httputil"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -30,8 +31,12 @@ import (
 // HTTP/1.1) is relayed as bytes after the handshake. The proxy does not
 // offer WebSocket over HTTP/2, so browsers open it over HTTP/1.1.
 type HTTP struct {
-	App, Site *tls.Conn // Site's TLS is to run on a Watched, see Watch
-	Proto     string    // "h2" or "http/1.1"
+	// Site's TLS is to run on a Watched, see Watch. Without one (nil) only
+	// what an Exchange answers itself is answered; any other request gets
+	// the text NoSite, and the app is to connect again.
+	App, Site *tls.Conn
+	NoSite    string
+	Proto     string // "h2" or "http/1.1"
 	Host      string
 	// As is the name or address the site was asked for and proved to be,
 	// when that is not Host (see as.go); "": Host.
@@ -76,25 +81,36 @@ type Holder interface {
 	Hold(req *http.Request, host string) (stop, waited bool, err error)
 }
 
-// hold has the request wait if x wants that. up is what is to send it then.
-func (h relayed) hold(x Exchange, req *http.Request) (up http.RoundTripper, stop bool, err error) {
+// Faker is an Exchange that may answer a request itself, after Request (and
+// Hold) let it through; nil: it does not. The answer goes through Response too.
+type Faker interface {
+	Fake(req *http.Request, host string) (*http.Response, error)
+}
+
+// hold has the request wait if x wants that.
+func (h relayed) hold(x Exchange, req *http.Request) (stop, waited bool, err error) {
 	y, ok := x.(Holder)
 	if !ok {
-		return h.up, false, nil
+		return false, false, nil
 	}
-	stop, waited, err := y.Hold(req, h.Host)
-	if stop && h.gone() {
+	if stop, waited, err = y.Hold(req, h.Host); stop && h.gone() {
 		h.leave()
 	}
-	if err != nil || stop || !waited || !h.gone() || h.Reopen == nil {
-		return h.up, stop, err
+	return stop, waited, err
+}
+
+// sender is what is to send a request, which may have waited until Site had
+// ended.
+func (h relayed) sender(ctx context.Context, waited bool) (http.RoundTripper, error) {
+	if !waited || h.Reopen == nil || !h.gone() {
+		return h.up, nil
 	}
-	site, err := h.Reopen(req.Context())
+	site, err := h.Reopen(ctx)
 	if err != nil {
-		return nil, false, err
+		return nil, err
 	}
 	h.leave()
-	return Once(site), false, nil
+	return Once(site), nil
 }
 
 // relayed is HTTP as a RoundTripper.
@@ -112,7 +128,7 @@ func (h relayed) RoundTrip(req *http.Request) (*http.Response, error) {
 		x.Finish(nil)
 		return h.blocked(req), nil
 	}
-	up, stop, err := h.hold(x, req)
+	stop, waited, err := h.hold(x, req)
 	if stop {
 		if req.Body != nil {
 			drop(req)
@@ -121,8 +137,21 @@ func (h relayed) RoundTrip(req *http.Request) (*http.Response, error) {
 		return h.blocked(req), nil
 	}
 	var resp *http.Response
+	if f, ok := x.(Faker); ok && err == nil {
+		resp, err = f.Fake(req, h.Host)
+	}
+	if resp != nil && err == nil {
+		if x.Response(resp, h.Host) {
+			return h.blocked(req), nil
+		}
+		return resp, nil
+	}
+	var up http.RoundTripper
 	if err == nil {
-		if up == h.up {
+		up, err = h.sender(req.Context(), waited)
+	}
+	if err == nil {
+		if _, other := up.(*once); !other {
 			h.used.Store(true)
 		}
 		resp, err = up.RoundTrip(h.asked(req))
@@ -207,10 +236,28 @@ func (b *untilEnd) Read(p []byte) (int, error) {
 
 // blocked is what the app gets for a blocked message.
 func (h *HTTP) blocked(req *http.Request) *http.Response {
-	return &http.Response{StatusCode: http.StatusForbidden, Status: "403 Forbidden", Proto: req.Proto,
-		ProtoMajor: req.ProtoMajor, ProtoMinor: req.ProtoMinor, Request: req, ContentLength: int64(len(h.Blocked)),
+	return says(req, http.StatusForbidden, h.Blocked)
+}
+
+func says(req *http.Request, status int, text string) *http.Response {
+	return &http.Response{StatusCode: status, Status: strconv.Itoa(status) + " " + http.StatusText(status), Proto: req.Proto,
+		ProtoMajor: req.ProtoMajor, ProtoMinor: req.ProtoMinor, Request: req, ContentLength: int64(len(text)),
 		Header: http.Header{"Content-Type": {"text/plain; charset=utf-8"}, "Cache-Control": {"no-store"}},
-		Body:   io.NopCloser(strings.NewReader(h.Blocked))}
+		Body:   io.NopCloser(strings.NewReader(text))}
+}
+
+// noSite answers for a site that there is no connection to.
+type noSite struct {
+	text string
+	stop func()
+}
+
+func (n noSite) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.Body != nil {
+		_ = req.Body.Close()
+	}
+	n.stop() // the next connection tries the site again
+	return says(req, http.StatusBadGateway, n.text), nil
 }
 
 // Relay serves the app's connection until it ends, closes both, and returns
@@ -219,10 +266,14 @@ func (h *HTTP) blocked(req *http.Request) *http.Response {
 func (h *HTTP) Relay() (sent int64, left bool) {
 	app, site, host := h.App, h.Site, h.Host
 	defer app.Close()
-	defer site.Close()
-	var ok bool
-	if h.raw, ok = site.NetConn().(*Watched); !ok {
-		h.raw = Watch(site) // never read: such a connection is never cut off
+	if site == nil {
+		h.raw = Watch(app) // never read
+	} else {
+		defer site.Close()
+		var ok bool
+		if h.raw, ok = site.NetConn().(*Watched); !ok {
+			h.raw = Watch(site) // never read: such a connection is never cut off
+		}
 	}
 	began := h.Began
 	if began == nil {
@@ -275,12 +326,22 @@ func (h *HTTP) Relay() (sent int64, left bool) {
 		return h.reqs.Load(), left
 	}
 	if h.Proto == "h2" {
-		cc, err := (&http2.Transport{DisableCompression: true}).NewClientConn(site)
-		if err != nil {
-			return 0, false
+		var cc *http2.ClientConn
+		if site != nil {
+			var err error
+			if cc, err = (&http2.Transport{DisableCompression: true}).NewClientConn(site); err != nil {
+				return 0, false
+			}
+			h.up = cc
 		}
-		h.up = cc
-		h.gone = func() bool { s := cc.State(); return s.Closed || s.Closing }
+		// Without a site nothing is ever sent on a connection of its own.
+		h.gone = func() bool {
+			if cc == nil {
+				return false
+			}
+			s := cc.State()
+			return s.Closed || s.Closing
+		}
 		h.leave = func() {}
 		var once sync.Once
 		stop := func() {
@@ -300,12 +361,18 @@ func (h *HTTP) Relay() (sent int64, left bool) {
 				}()
 			})
 		}
+		if site == nil {
+			h.up = noSite{h.NoSite, stop}
+		}
 		// The site may also say that it takes no more requests (GOAWAY) and
 		// end the connection later: the app hears that too.
 		srv.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			handlers.Add(1)
 			defer handlers.Done()
 			defer func() {
+				if cc == nil {
+					return
+				}
 				if s := cc.State(); s.Closing || s.Closed {
 					stop()
 				}
@@ -342,7 +409,16 @@ func (h *HTTP) Relay() (sent int64, left bool) {
 		stopped.Store(true)
 		srv.SetKeepAlivesEnabled(false)
 	}
-	h.leave = func() { stop(); _ = site.Close() }
+	h.leave = func() {
+		stop()
+		if site != nil {
+			_ = site.Close()
+		}
+	}
+	if site == nil {
+		h.up = noSite{h.NoSite, stop}
+		h.gone = func() bool { return false }
+	}
 	raw.Then(stop)
 	began(stop)
 	return serve()
