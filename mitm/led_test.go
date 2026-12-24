@@ -176,3 +176,37 @@ func TestLedEnds(t *testing.T) {
 		t.Errorf("goes on: %v", err)
 	}
 }
+
+// One whose app does not say what it speaks is relayed as bytes, and ends too.
+func TestLedBytesEnd(t *testing.T) {
+	r, _ := rulesRig(t, []string{"http/1.1"}, config.MITM{}, func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, "ok") })
+	r.to = "example.com"
+	set := func(lists map[int][]string) {
+		if err := r.Configure(config.MITM{On: true, Domains: []string{"*"}}, lists); err != nil {
+			t.Fatal(err)
+		}
+	}
+	set(map[int][]string{1: {"old.test", "record:old.test"}})
+	c, err := tls.Dial("tcp", r.ln.Addr().String(), &tls.Config{ServerName: "old.test", RootCAs: r.trusted()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	c.SetDeadline(time.Now().Add(5 * time.Second))
+	b := bufio.NewReader(c)
+	ask := func() error {
+		io.WriteString(c, "GET / HTTP/1.1\r\nHost: example.com\r\n\r\n")
+		res, err := http.ReadResponse(b, nil)
+		if err == nil {
+			_, err = io.Copy(io.Discard, res.Body)
+		}
+		return err
+	}
+	if err := ask(); err != nil {
+		t.Fatal(err)
+	}
+	set(nil)
+	if err := ask(); err == nil || errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Errorf("goes on: %v", err)
+	}
+}

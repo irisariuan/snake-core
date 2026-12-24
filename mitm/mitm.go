@@ -592,7 +592,7 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 			}}).Relay()
 	} else {
 		var stopped atomic.Bool // by new settings
-		if proto == "h2" || proto == "http/1.1" {
+		if proto == "h2" || proto == "http/1.1" || as != "" {
 			// Closed, both see a connection that was cut.
 			m.begun(o, false, func() {
 				stopped.Store(true)
@@ -846,14 +846,19 @@ func (m *Proxy) begun(o *open, http bool, stop func()) {
 
 // recheck ends a connection that is no longer to be intercepted, once its
 // requests are answered, and at once one that rules are for now though it
-// is relayed as bytes.
+// is relayed as bytes. (Of one that was led elsewhere as bytes, none knew
+// that it is HTTP: rules do not end it.)
 func (m *Proxy) recheck(o *open) {
 	c := m.cfg.Load()
 	wanted := c != nil && c.On && c.covers(o.policy, o.name) && (!o.led || c.policies[o.policy].sites.Covers(o.name))
 	ruled := wanted && c.rulesFor(o.policy, o.app, o.name) != nil
 	m.mu.Lock()
 	stop := o.stop
-	if o.http && wanted || !o.http && !ruled {
+	keep := wanted
+	if !o.http && !o.led {
+		keep = !ruled
+	}
+	if keep {
 		stop = nil
 	} else {
 		o.stop = nil
