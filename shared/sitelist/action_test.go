@@ -186,6 +186,7 @@ func TestComplete(t *testing.T) {
 		`replace:a.test;text:"x;`:   "-",
 		`replace:a.test;text:"x;";`: "to:",
 		`drop[app="a;b`:             "",
+		`drop[app="a]b";p`:          "part=",
 		`drop[app="a;b";p`:          "part=",
 		"drop:a.test;text:x;":       "-",
 		"drop:a.test # x;":          "-",

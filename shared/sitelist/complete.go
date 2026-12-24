@@ -72,7 +72,7 @@ func Complete(text string, cursor int, names []string, apps bool) *suggest.Compl
 			return c.Trim()
 		}
 		return nil
-	case p.Open && (p.Not || strings.Count(line, "[") != strings.Count(line, "]")+1):
+	case p.Open && (p.Not || p.Nested):
 		return nil // nothing to do behind !, or an app's own options
 	case p.Open:
 		if n := len(p.Params); n > 0 && p.Params[n-1].Set && p.Params[n-1].Key.From >= p.Last {
