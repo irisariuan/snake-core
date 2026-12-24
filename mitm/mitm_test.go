@@ -191,6 +191,8 @@ type rig struct {
 	s   *site
 	ln  net.Listener
 	app config.App
+	// sendsECH: the app's hellos count as having the ECH extension.
+	sendsECH bool
 }
 
 func newRig(t *testing.T, s *site, c config.MITM) *rig {
@@ -230,7 +232,7 @@ func (r *rig) carry(c net.Conn) {
 	}
 	if r.Wants(r.app, 0, h.ServerName) {
 		var done bool
-		if up, done, err = r.Intercept(Request{App: r.app, Name: h.ServerName, ALPN: h.ALPN, Client: in, Up: up, Redial: dial}); done || err != nil {
+		if up, done, err = r.Intercept(Request{App: r.app, Name: h.ServerName, ALPN: h.ALPN, ECH: r.sendsECH, Client: in, Up: up, Redial: dial}); done || err != nil {
 			return
 		}
 	}
@@ -870,5 +872,197 @@ func TestPolicyLists(t *testing.T) {
 	}
 	if err := m.Configure(config.MITM{SiteRules: []string{"a.test"}}, own); err != nil || m.On(1) {
 		t.Error("opened though it is off")
+	}
+}
+
+// httpsRecord is an answer with a site's ECH configuration.
+func httpsRecord(t *testing.T, cfg []byte) []byte {
+	t.Helper()
+	n := dnsmessage.MustNewName(secretName + ".")
+	m := dnsmessage.Message{Header: dnsmessage.Header{Response: true}, Questions: []dnsmessage.Question{{Name: n, Type: dnsmessage.TypeHTTPS, Class: dnsmessage.ClassINET}},
+		Answers: []dnsmessage.Resource{{Header: dnsmessage.ResourceHeader{Name: n, Class: dnsmessage.ClassINET, TTL: 300}, Body: &dnsmessage.HTTPSResource{SVCBResource: dnsmessage.SVCBResource{
+			Priority: 1, Target: dnsmessage.MustNewName("."), Params: []dnsmessage.SVCParam{{Key: dnsmessage.SVCParamECH, Value: cfg}}}}}}}
+	b, err := m.Pack()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+// What was taken out of the answer hides the name on Snake's own connection,
+// also later, when it cannot be looked up.
+func TestStrippedStaysHidden(t *testing.T) {
+	k := echKey(t, 1, publicName)
+	r := newRig(t, newSite(t, nil, k), config.MITM{OpenECH: true})
+	answer := httpsRecord(t, configList(k))
+	if bytes.Equal(r.StripECH(r.app, 0, secretName, answer), answer) {
+		t.Fatal("not taken out")
+	}
+	r.want(t, r.trusted(), true)
+	r.ech = mitm.ECHCache{}
+	none := func(context.Context, string, []byte) []byte { return nil }
+	if got := r.echOf(t.Context(), none, secretName); !bytes.Equal(got, configList(k)) {
+		t.Fatalf("after a failed lookup: %x", got)
+	}
+	r.want(t, r.trusted(), true)
+	for _, s := range r.s.states() {
+		if !s.ECHAccepted {
+			t.Fatal("the name went out in clear")
+		}
+	}
+	// An app that does not accept the certificate hides the name itself.
+	r.letPass(keyOf(r.app, secretName), pass{app: r.app}, time.Hour)
+	if !bytes.Equal(r.StripECH(r.app, 0, secretName, answer), answer) {
+		t.Fatal("taken out for an app that is let through")
+	}
+}
+
+// A connection that cannot be intercepted does not show a name that was only
+// said because the keys were taken out of the answer.
+func TestStrippedNeverShown(t *testing.T) {
+	k := echKey(t, 1, publicName)
+	answer := httpsRecord(t, configList(k))
+	for name, broken := range map[string]func(*rig){
+		"certificate": func(r *rig) { r.Roots = x509.NewCertPool() },
+		"busy":        func(r *rig) { r.MaxConns = 1; r.active.Add(1) },
+		"let through": func(r *rig) { r.letPass(keyOf(r.app, secretName), pass{app: r.app, site: true}, time.Hour) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newRig(t, newSite(t, nil, k), config.MITM{OpenECH: true})
+			r.sendsECH = true
+			if bytes.Equal(r.StripECH(r.app, 0, secretName, answer), answer) {
+				t.Fatal("not taken out")
+			}
+			broken(r)
+			if r.Wants(r.app, 0, secretName) {
+				if issuer, _, err := r.get(r.s.roots); err == nil {
+					t.Fatalf("went through: %s", issuer)
+				}
+			} else if !r.Exposes(r.app, secretName, true) {
+				t.Fatal("would go through")
+			}
+			for _, s := range r.s.states() {
+				if !s.ECHAccepted {
+					t.Fatal("the name went out in clear")
+				}
+			}
+			r.active.Store(0)
+			r.Forget()
+			if !bytes.Equal(r.StripECH(r.app, 0, secretName, answer), answer) {
+				t.Fatal("the next answer is not whole")
+			}
+			later := time.Now().Add(mitm.StrippedFor + time.Second)
+			r.now = func() time.Time { return later }
+			if r.Exposes(r.app, secretName, true) || r.Owes() {
+				t.Fatal("still closed when the answer is out of use")
+			}
+		})
+	}
+}
+
+// What the site said itself counts more than an answer.
+func TestStrippedAfterRejection(t *testing.T) {
+	r := newRig(t, newSite(t, nil), config.MITM{OpenECH: true}) // it does no ECH any more
+	answer := httpsRecord(t, configList(echKey(t, 1, publicName)))
+	for range 2 {
+		if bytes.Equal(r.StripECH(r.app, 0, secretName, answer), answer) {
+			t.Fatal("not taken out")
+		}
+		r.want(t, r.trusted(), true)
+		if cfg, known := r.ech.Get(secretName, time.Now()); cfg != nil || !known {
+			t.Fatal("old keys are used again")
+		}
+	}
+}
+
+// A name that another one leads to is said for that one, which may not be
+// opened.
+func TestAliasKeepsKeys(t *testing.T) {
+	r := newRig(t, newSite(t, nil), config.MITM{OpenECH: true})
+	n := dnsmessage.MustNewName("www.unlisted.test.")
+	m := dnsmessage.Message{Header: dnsmessage.Header{Response: true}, Questions: []dnsmessage.Question{{Name: n, Type: dnsmessage.TypeHTTPS, Class: dnsmessage.ClassINET}},
+		Answers: []dnsmessage.Resource{{Header: dnsmessage.ResourceHeader{Name: n, Class: dnsmessage.ClassINET, TTL: 300},
+			Body: &dnsmessage.HTTPSResource{SVCBResource: dnsmessage.SVCBResource{Target: dnsmessage.MustNewName(secretName + ".")}}}}}
+	alias, err := m.Pack()
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.StripECH(r.app, 0, "www.unlisted.test", alias)
+	if answer := httpsRecord(t, configList(echKey(t, 1, publicName))); !bytes.Equal(r.StripECH(r.app, 0, secretName, answer), answer) {
+		t.Fatal("taken out")
+	}
+}
+
+// Closing one app's connections does not change what others are answered,
+// unless they look sites up for it, and lasts longer each time.
+func TestStrippedPerApp(t *testing.T) {
+	r := newRig(t, newSite(t, nil), config.MITM{OpenECH: true})
+	now := time.Now()
+	r.now = func() time.Time { return now }
+	answer := httpsRecord(t, configList(echKey(t, 1, publicName)))
+	bare := func(app config.App) bool { return !bytes.Equal(r.StripECH(app, 0, secretName, answer), answer) }
+	other, system, plain := config.App{Path: "/other"}, config.App{Path: "/resolver"}, config.App{Path: "/plain"}
+	r.StripECH(other, 0, "www.unlisted.test", answer) // it asks itself
+	if !bare(r.app) || r.Exposes(other, secretName, true) || !bare(r.app) {
+		t.Fatal("another app that asks itself counts")
+	}
+	if !bare(other) || !r.Exposes(other, secretName, true) || bare(other) || !bare(r.app) {
+		t.Fatal("not for the one app alone")
+	}
+	if r.Exposes(plain, secretName, false) || !r.Bare(plain, secretName) {
+		t.Fatal("an app that cannot hide names is closed")
+	}
+	// Its answers are whole now: others that look the site up do not matter.
+	for range 4 {
+		if now = now.Add(time.Minute); !bare(r.app) {
+			t.Fatal("whole for the others")
+		}
+	}
+	r.StripECH(other, 0, secretName, answer)
+	if r.Exposes(other, secretName, true) {
+		t.Fatal("closed for as long as others look it up")
+	}
+	now = now.Add(time.Hour)
+	for _, long := range []time.Duration{badSiteFor, 4 * badSiteFor, 16 * badSiteFor} {
+		if !bare(system) || !r.Exposes(plain, secretName, true) || !r.Exposes(plain, secretName, true) || bare(system) {
+			t.Fatal("not for the one that asked for the app")
+		}
+		if now = now.Add(long - time.Second); bare(system) {
+			t.Fatalf("not whole for %v", long)
+		}
+		now = now.Add(time.Second)
+	}
+	if !bare(system) {
+		t.Fatal("whole for too long")
+	}
+	r.letPass(keyOf(plain, secretName), pass{app: plain}, passFor)
+	r.Exposes(plain, secretName, true)
+	if now = now.Add(passFor - time.Second); bare(system) {
+		t.Fatal("not for as long as the app is let through")
+	}
+}
+
+// A site that gave ECH up is not asked with its old keys for long.
+func TestStrippedThenNone(t *testing.T) {
+	r := newRig(t, newSite(t, nil), config.MITM{OpenECH: true})
+	now := time.Now()
+	r.now = func() time.Time { return now }
+	r.StripECH(r.app, 0, secretName, httpsRecord(t, configList(echKey(t, 1, publicName))))
+	r.ech = mitm.ECHCache{}
+	none := func(_ context.Context, _ string, q []byte) []byte {
+		var m dnsmessage.Message
+		if m.Unpack(q) != nil {
+			return nil
+		}
+		m.Response, m.Additionals = true, nil
+		b, _ := m.Pack()
+		return b
+	}
+	if r.echOf(t.Context(), none, secretName) == nil {
+		t.Fatal("shown while an app relies on it")
+	}
+	now = now.Add(mitm.StrippedFor + time.Second)
+	if r.echOf(t.Context(), none, secretName) != nil {
+		t.Fatal("the old keys are still used")
 	}
 }
