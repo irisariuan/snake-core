@@ -104,9 +104,6 @@ type Verdict struct {
 	// Redirect is the name or address to connect to instead (redirect:
 	// rules); the lookup of its name goes the way of the policy's others.
 	Redirect string `json:"redirect,omitempty"`
-	// SendTo is where the browser is sent instead (redirect[mode=browser]:
-	// rules): this device answers, and nothing goes out.
-	SendTo string `json:"send_to,omitempty"`
 	// DNSServer is the resolver to ask through the tunnel (the
 	// policy's leak protection), when set.
 	DNSServer string `json:"dns_server,omitempty"`
@@ -216,6 +213,9 @@ type Engine struct {
 	dnsDrops bool
 	// reverse: a rule has matchreversedns=1 (see ReverseWays).
 	reverse bool
+	// rests are the policies that take nothing and have lines for HTTPS
+	// interception (see Rest).
+	rests []policy
 	// between runs between the two looks of Decide, for tests.
 	between func()
 	// Unsupported lists rules the client cannot honour yet, as
@@ -240,6 +240,9 @@ func New(c *config.Config, asn ASNPrefixes) *Engine {
 			continue
 		}
 		own := p.Enabled
+		if p.TakesNothing() && len(p.MITM) > 0 && !p.MITMHeld {
+			e.rests = append(e.rests, policy{p: p, own: own})
+		}
 		p = c.Effective(p)
 		pol := policy{p: p, own: own}
 		limited := false
@@ -482,11 +485,7 @@ func (e *Engine) decide(f Flow, wide *string) Verdict {
 			}
 			v.Blocked = blocked != nil
 			if v.Action != config.ActionBlock && !v.Blocked {
-				if r.Browser {
-					v.SendTo = r.To
-				} else {
-					v.Redirect = r.To
-				}
+				v.Redirect = r.To
 			}
 			return v
 		}
@@ -570,6 +569,22 @@ func (e *Engine) encryptedDNS(f Flow) string {
 		return "dns:doh"
 	}
 	return ""
+}
+
+// Rest is the policy whose lines HTTPS interception goes by for connections
+// that no policy takes at a place: the first one on that takes nothing itself
+// (config.Policy.TakesNothing). 0: there is none.
+func (e *Engine) Rest(at string) int {
+	if len(e.rests) == 0 {
+		return 0
+	}
+	prof, _ := e.cfg.ProfileAt(at)
+	for i := range e.rests {
+		if e.rests[i].runs(prof) {
+			return e.rests[i].p.ID
+		}
+	}
+	return 0
 }
 
 // OtherDNS is the tunnel for lookups no policy takes at a place (see

@@ -2,17 +2,21 @@ package daemon
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/irisariuan/snake-core/config"
 	"github.com/irisariuan/snake-core/mitm"
 	"github.com/irisariuan/snake-core/shared/inspect"
 	"github.com/irisariuan/snake-core/shared/parsed"
+	"github.com/irisariuan/snake-core/shared/sitelist"
 )
 
 // HTTPS interception (config.MITM, package mitm).
@@ -64,8 +68,19 @@ type MITMCA struct {
 // mitmProbe is a name that no site has (RFC 6761, 6.4).
 const mitmProbe = "snake-check.invalid"
 
+// FakeLine answers POST /v1/mitm/fake. Neither Fake nor Line nor Error: the
+// line is no fake: line that can be read.
+type FakeLine struct {
+	Fake    *sitelist.Fake `json:"fake,omitempty"`
+	Line    string         `json:"line,omitempty"`
+	Error   string         `json:"error,omitempty"`
+	Warning string         `json:"warning,omitempty"`
+}
+
 type mitmAPI interface {
 	mitmProxy() *mitm.Proxy
+	Config() *config.Config
+	SetConfig(*config.Config) error
 }
 
 // phoneMITMConns: a phone gives a VPN little memory, and each intercepted
@@ -149,6 +164,68 @@ func mitmRoutes(mux *http.ServeMux, d mitmAPI) {
 		}
 		authority(w, ca)
 	})
+	// For the apps' form of a fake: line (shared/sitelist, fake.go): {"line"}
+	// gives its parts, {"fake"} the line, or in "error" why there is none.
+	mux.HandleFunc("POST /v1/mitm/fake", func(w http.ResponseWriter, r *http.Request) {
+		var q struct {
+			Line string         `json:"line"`
+			Fake *sitelist.Fake `json:"fake"`
+		}
+		if !readJSON(w, r, &q) {
+			return
+		}
+		var a FakeLine
+		if q.Fake != nil {
+			var err error
+			if a.Line, err = q.Fake.Line(); err == nil {
+				err = config.CheckSiteLine(a.Line)
+			}
+			if err != nil {
+				a = FakeLine{Error: err.Error()}
+			} else if l, err := sitelist.Read(a.Line); err == nil {
+				a.Warning = l.Warning
+			}
+		} else if f, ok := sitelist.ReadFake(strings.TrimSpace(q.Line)); ok {
+			a.Fake = &f
+		}
+		writeJSON(w, a)
+	})
+	// The older list for all connections goes to the policies' own lists
+	// (config.Config.MoveMITM). {"name"} is what a new policy is called.
+	mux.HandleFunc("POST /v1/mitm/move", func(w http.ResponseWriter, r *http.Request) {
+		if fromController(r) {
+			fail(w, http.StatusForbidden, onlyHere)
+			return
+		}
+		var q struct{ Name string }
+		if !readJSON(w, r, &q) {
+			return
+		}
+		var cfg *config.Config
+		var rev string
+		at, _ := d.(configAt)
+		if at != nil {
+			cfg, rev = at.ConfigAt()
+		} else {
+			cfg = d.Config()
+		}
+		to, moved, err := cfg.MoveMITM(cmp.Or(strings.TrimSpace(q.Name), "Intercepted Sites"))
+		switch {
+		case err != nil:
+		case at != nil:
+			_, err = at.SetConfigAt(to, rev)
+		default:
+			err = d.SetConfig(to)
+		}
+		switch {
+		case errors.Is(err, errConfigChanged):
+			fail(w, http.StatusConflict, err.Error())
+		case err != nil:
+			fail(w, refusedCode(err), err.Error())
+		default:
+			writeJSON(w, moved)
+		}
+	})
 	mux.HandleFunc("DELETE /v1/mitm/passed", func(w http.ResponseWriter, r *http.Request) {
 		m := d.mitmProxy()
 		m.Forget()
@@ -214,6 +291,8 @@ func mitmRoutes(mux *http.ServeMux, d mitmAPI) {
 		writeJSON(w, look(h, r, 0))
 	})
 }
+
+const onlyHere = "HTTPS interception can only be changed on the computer itself"
 
 // setsMITM reports whether settings change those of HTTPS interception: it
 // is only set on the computer itself.

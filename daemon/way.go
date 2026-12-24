@@ -431,8 +431,8 @@ func recordWay(cfg *config.Config, r engine.Record) string {
 	}
 	v := r.Verdict
 	switch {
-	case r.Sent:
-		return "The browser was sent to " + v.SendTo
+	case r.Faked:
+		return "Answered by Snake: a fake response"
 	case r.NoQUIC:
 		return "Blocked: QUIC, so that the app takes TCP, which can be intercepted"
 	case r.Via == "block":

@@ -298,3 +298,54 @@ func TestPolicyMITM(t *testing.T) {
 		t.Errorf("%d %+v", code, d.Config())
 	}
 }
+
+func TestMoveMITM(t *testing.T) {
+	cfg := config.Default()
+	cfg.MITM = config.MITM{SiteRules: []string{"a.test", "drop:b.test/x"}}
+	cfg.Policies = []config.Policy{{ID: 1, Name: "A", Action: config.ActionDirect, Domains: []string{"a.test"}}}
+	d, call := controlDaemon(t, cfg)
+	if err := d.SetConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+	far := httptest.NewServer(controlled(d.Handler()))
+	defer far.Close()
+	if code, _ := callAt(t, http.DefaultClient, "POST", far.URL+"/v1/mitm/move", `{}`); code != http.StatusForbidden && code != http.StatusNotFound {
+		t.Errorf("moved from afar: %d", code)
+	}
+	code, b := call("POST", "/v1/mitm/move", `{"name":"Rest"}`)
+	now := d.Config()
+	if code != http.StatusOK || !strings.Contains(b, `"policies":["A"]`) || !strings.Contains(b, `"added":"Rest"`) || len(now.Policies) != 2 ||
+		len(now.Policies[0].MITM) != 2 || len(now.Policies[1].MITM) != 2 || len(now.MITM.SiteRules) != 0 {
+		t.Errorf("%d %s %+v", code, b, now)
+	}
+	if code, b := call("POST", "/v1/mitm/move", `{"name":"Rest"}`); code != http.StatusOK || !strings.Contains(b, `"policies":[]`) || len(d.Config().Policies) != 2 {
+		t.Errorf("again: %d %s", code, b)
+	}
+}
+
+// The apps' form of a fake: line.
+func TestFakeLine(t *testing.T) {
+	cfg := config.Default()
+	d, call := controlDaemon(t, cfg)
+	for in, want := range map[string]string{
+		`{"line":"fake[status=404]:a.test/x;body:no"}`:             `{"fake":{"site":"a.test/x","status":404,"body":"no"}}`,
+		`{"line":"drop:a.test"}`:                                   `{}`,
+		`{"line":"fake[status=9]:a.test"}`:                         `{}`,
+		`{"fake":{"site":"a.test/x","status":404,"body":"a\nb"}}`:  `{"line":"fake[status=404;as=escaped]:a.test/x;body:a\\nb"}`,
+		`{"fake":{"site":"a.test","status":200,"apps":["pid:x"]}}`: `"error":`,
+		`{"fake":{"site":"","status":200}}`:                        `"error":`,
+		`{"fake":{"site":"a.test/x","status":302}}`:                `"warning":`,
+	} {
+		if code, b := call("POST", "/v1/mitm/fake", in); code != http.StatusOK || !strings.Contains(b, want) {
+			t.Errorf("%s: %d %s, want %s", in, code, b, want)
+		}
+	}
+	if !slices.Contains(d.Status().Features, "fake") {
+		t.Error("the apps are not told")
+	}
+	far := httptest.NewServer(controlled(d.Handler()))
+	defer far.Close()
+	if code, _ := callAt(t, http.DefaultClient, "POST", far.URL+"/v1/mitm/fake", `{"line":"fake:a.test"}`); code != http.StatusForbidden && code != http.StatusNotFound {
+		t.Errorf("from afar: %d", code)
+	}
+}

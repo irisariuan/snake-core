@@ -72,6 +72,15 @@ func (s *Set) For(app config.App, site string) *Set {
 	return out
 }
 
+// Fakes reports whether some requests to a site, of those the set is For, and
+// whether all are answered without it.
+func (s *Set) Fakes(site string) (some, all bool) {
+	if s == nil {
+		return false, false
+	}
+	return content.Fakes(s.Rules, site)
+}
+
 // otherSet keeps the rules of two sets apart by their Index.
 const otherSet = 1 << 20
 

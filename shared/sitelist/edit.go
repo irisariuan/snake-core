@@ -1,0 +1,329 @@
+package sitelist
+
+import (
+	"errors"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"golang.org/x/net/http/httpguts"
+
+	"github.com/irisariuan/snake-core/shared/content"
+)
+
+// More commands, and what every command can have:
+//
+//	append:example.com;body:<script src="/x.js"></script>
+//	header[in=upload]:example.com;set:User-Agent: Test
+//	header[in=download]:example.com;add:Access-Control-Allow-Origin: *
+//	header:example.com;delete:Cookie
+//	slow[delay=2s;speed=50KB]:example.com/video
+//	replace:example.com;field:user.name;to:Bob
+//	remove:example.com;field:ads
+//	append:example.com;field:user.tags;value:new
+//	drop[method=POST]:example.com/api
+//	record[status=4xx]:example.com
+//
+// method= and status= say for which requests, by how they were sent and by
+// what the site answered: a line with a status is about the answer. (With
+// status=101, a WebSocket, also about what is sent afterwards.) fake: has its
+// own status=, the one it answers with.
+//
+// header: is for what the device sends, unless in= or status= says otherwise.
+// append: is for what the site sends, as replace: is. slow: waits before the
+// request goes on, and passes both bodies on at the speed.
+//
+// part=message has append: and ;field: change the messages of a WebSocket.
+//
+// ;field: in place of ;text: is for JSON, see content.Field. What stands
+// behind ;to: and ;value: is JSON if it can be read as such, else a text:
+// 5 is a number, "5" and Bob are texts. append: puts the value at the end of
+// a list, or adds the field where there is none.
+
+const (
+	appendTo = "append"
+	header   = "header"
+	slow     = "slow"
+)
+
+const (
+	textKey  = "text"
+	fieldKey = "field"
+)
+
+// edits: a command that does something else than look for a text.
+func edits(verb string) bool { return verb == appendTo || verb == header || verb == slow }
+
+// keys are what can stand behind the site first.
+func keys(verb string) []string {
+	switch verb {
+	case replace, remove:
+		return []string{textKey, fieldKey}
+	case appendTo:
+		return []string{"body", fieldKey}
+	case header:
+		return []string{content.SetHeader, content.AddHeader, content.DeleteHeader}
+	case slow:
+		return nil
+	}
+	return []string{textKey}
+}
+
+var conditions = []string{"method", "status"}
+
+// optionsOf are the options of a command.
+func optionsOf(verb string) []string {
+	switch verb {
+	case fake:
+		return []string{"status", "type", "header", "method", "delay", "vars", "as", "part", "regex", "app"}
+	case appendTo:
+		return slices.Concat([]string{"in", "part", "as"}, conditions, []string{"app"})
+	case header:
+		return slices.Concat([]string{"in"}, conditions, []string{"app"})
+	case slow:
+		return slices.Concat([]string{"delay", "speed", "in"}, conditions, []string{"app"})
+	}
+	return slices.Concat([]string{"in", "part", "regex"}, conditions, []string{"app"})
+}
+
+var (
+	errPartAppend = errors.New("behind the site goes ;body: with the text to add, or ;field: and then ;value:, as in append:example.com;body:text")
+	errPartHeader = errors.New("behind the site goes ;set:, ;add: or ;delete: with a header, as in header:example.com;set:User-Agent: Test")
+	errPartSlow   = errors.New("nothing goes behind the site: the options say how slow, as in slow[delay=2s;speed=50KB]:example.com")
+	errNoAdd      = errors.New("write the text to add, as in append:example.com;body:text")
+	errNoField    = errors.New("write the field, as in replace:example.com;field:user.name;to:Bob")
+	errNoValue    = errors.New("say what to add, as in append:example.com;field:user.tags;value:new")
+	errFieldTo    = errors.New("say what to put in the field, as in replace:example.com;field:user.name;to:Bob, or use remove:")
+	errFieldOpt   = errors.New("regex= does not go with a field")
+	errEditPart   = errors.New("part must be body or message here")
+	errAllGone    = errors.New("$ is the whole document: name a field of it")
+	errSetHeader  = errors.New("write the header with its value, as in header:example.com;set:User-Agent: Test")
+	errDelHeader  = errors.New("write only the name of the header, as in header:example.com;delete:Cookie")
+	errStatusIs   = errors.New("status must be like 404, 4xx or 400-499")
+	errStatusUp   = errors.New("a request goes out before the site answers: status= goes with in=download")
+	errSpeed      = errors.New("speed must be like 50KB or 2Mbit a second, from 100B to 1GB")
+	errNoPace     = errors.New("say how slow, as in slow[delay=2s]:example.com or slow[speed=50KB]:example.com")
+	errAsAppend   = errors.New("as must be text or escaped, and goes with ;body:")
+)
+
+const (
+	answerHeader = "sites send this header, apps do not: write header[in=download]"
+	oneHeader    = "a header has one value here: a second change goes on its own line"
+)
+
+var (
+	valueRe  = regexp.MustCompile(`(?i);\s*value\s*:`)
+	setsRe   = regexp.MustCompile(`(?i);\s*(set|add|delete)\s*:`)
+	statusRe = regexp.MustCompile(`^([1-5])xx$|^([1-5]\d\d)(?:\s*-\s*([1-5]\d\d))?$`)
+	speedRe  = regexp.MustCompile(`^(\d{1,9}(?:\.\d{1,3})?)\s*(b|kb|mb|gb|kbit|mbit|gbit|kbps|mbps|gbps)(?:/s)?$`)
+)
+
+// readMethods adds the methods in v to those there are.
+func readMethods(have []string, v string) ([]string, error) {
+	for _, m := range strings.Split(v, ",") {
+		if m = strings.ToUpper(strings.TrimSpace(m)); !httpguts.ValidHeaderFieldName(m) {
+			return nil, errMethod
+		}
+		if !slices.Contains(have, m) {
+			have = append(have, m)
+		}
+	}
+	return have, nil
+}
+
+func readStatuses(have []content.Range, v string) ([]content.Range, error) {
+	for _, s := range strings.Split(v, ",") {
+		m := statusRe.FindStringSubmatch(strings.ToLower(strings.TrimSpace(s)))
+		if m == nil {
+			return nil, errStatusIs
+		}
+		var r content.Range
+		if m[1] != "" {
+			n, _ := strconv.Atoi(m[1])
+			r = content.Range{From: n * 100, To: n*100 + 99}
+		} else {
+			r.From, _ = strconv.Atoi(m[2])
+			if r.To = r.From; m[3] != "" {
+				r.To, _ = strconv.Atoi(m[3])
+			}
+		}
+		if r.To < r.From {
+			return nil, errStatusIs
+		}
+		have = append(have, r)
+	}
+	return have, nil
+}
+
+// readSpeed returns bytes a second.
+func readSpeed(v string) (int64, error) {
+	m := speedRe.FindStringSubmatch(strings.ToLower(v))
+	if m == nil {
+		return 0, errSpeed
+	}
+	n, err := strconv.ParseFloat(m[1], 64)
+	if err != nil {
+		return 0, errSpeed
+	}
+	switch m[2][0] {
+	case 'k':
+		n *= 1e3
+	case 'm':
+		n *= 1e6
+	case 'g':
+		n *= 1e9
+	}
+	if strings.HasSuffix(m[2], "bit") || strings.HasSuffix(m[2], "bps") {
+		n /= 8
+	}
+	if n < 100 || n > 1e9 {
+		return 0, errSpeed
+	}
+	return int64(n), nil
+}
+
+func readDelay(v string) (time.Duration, error) {
+	d, err := time.ParseDuration(strings.ToLower(v))
+	if err != nil || d < 0 || d > maxDelay {
+		return 0, errDelay
+	}
+	return d, nil
+}
+
+// only101: the statuses are none but that of a WebSocket.
+func only101(s []content.Range) bool {
+	return len(s) > 0 && !slices.ContainsFunc(s, func(r content.Range) bool { return r.From != 101 || r.To != 101 })
+}
+
+// cutSecond finds the second part of a line, whose first one is p.Key.
+func (p *Parts) cutSecond(line string, to int) {
+	var re *regexp.Regexp
+	switch {
+	case p.Verb == replace:
+		re = toRe
+	case p.Verb == appendTo && p.By == fieldKey:
+		re = valueRe
+	default:
+		return
+	}
+	if loc := re.FindStringIndex(line[p.Key.To:to]); loc != nil {
+		p.HasTo = true
+		p.To = Span{p.Key.To + loc[0], p.Key.To + loc[1]}
+		p.With = trim(line, p.To.To, to)
+		p.Text = trim(line, p.Key.To, p.To.From)
+	}
+}
+
+// edit makes rules of a line with append:, header:, slow: or ;field:, from
+// what they have in common, r. warning is about the line.
+func (t cutLine) edit(r content.Rule, o options) (rules []content.Rule, warning string, err error) {
+	text, with := t.Text.in(t.line), t.With.in(t.line)
+	in := o.in
+	switch {
+	case o.regex:
+		return nil, "", errFieldOpt // no other line gets here with it
+	case o.part != "" && o.part != content.Body && o.part != content.InMessage:
+		return nil, "", errEditPart
+	case o.as != "" && (t.Verb != appendTo || t.By != "body" || o.as == asBase64):
+		return nil, "", errAsAppend
+	case len(with) > maxReplace || len(text) > maxReplace:
+		return nil, "", errTooLong
+	}
+	if r.Where = content.Body; o.part != "" {
+		r.Where = o.part
+	}
+	either := content.Download // without in=
+	switch {
+	case t.Verb == slow:
+		if o.fake.Delay == 0 && o.speed == 0 {
+			return nil, "", errNoPace
+		}
+		r.Action, r.Where = content.Slow, content.Whole
+		pace := content.Pace{Delay: o.fake.Delay, Rate: o.speed}
+		if r.Slow = &pace; in != "" || len(r.Statuses) > 0 {
+			break
+		}
+		up := r
+		up.Direction, r.Direction = content.Upload, content.Download
+		if rules = append(rules, up); o.speed > 0 {
+			r.Slow = &content.Pace{Rate: o.speed} // it has waited
+			rules = append(rules, r)
+		}
+		return rules, "", nil
+	case t.Verb == header:
+		if !t.HasText {
+			return nil, "", errPartHeader
+		}
+		e := content.HeaderEdit{Do: t.By, Name: text}
+		if t.By == content.DeleteHeader {
+			if strings.Contains(text, ":") || text == "" {
+				return nil, "", errDelHeader
+			}
+		} else {
+			name, value, ok := strings.Cut(text, ":")
+			if e.Name, e.Value = strings.TrimSpace(name), strings.TrimSpace(value); !ok || e.Name == "" {
+				return nil, "", errSetHeader
+			}
+			if setsRe.MatchString(e.Value) {
+				warning = oneHeader
+			}
+		}
+		if err := e.Check(); err != nil {
+			return nil, "", err
+		}
+		r.Action, r.Where, r.Header = content.Header, content.Headers, &e
+		either = content.Upload
+		if in == "" && len(r.Statuses) == 0 && answers(e.Name) {
+			warning = answerHeader
+		}
+	case t.By == fieldKey:
+		f, err := content.ParseField(text)
+		switch {
+		case text == "":
+			return nil, "", errNoField
+		case err != nil:
+			return nil, "", err
+		case t.Verb == remove && len(f) == 0:
+			return nil, "", errAllGone
+		case t.Verb == replace && with == "":
+			return nil, "", errFieldTo
+		case t.Verb == appendTo && with == "":
+			return nil, "", errNoValue
+		}
+		r.Field, r.Action, r.Remove = &f, content.Replace, t.Verb == remove
+		if !r.Remove {
+			r.Replace = content.JSONValue(with)
+		}
+		if t.Verb == appendTo {
+			r.Action = content.Append
+		}
+	default: // append: with a text
+		switch {
+		case t.By != "body":
+			return nil, "", errPartAppend
+		case text == "":
+			return nil, "", errNoAdd
+		}
+		if r.Action, r.Replace = content.Append, text; o.as == asEscaped {
+			r.Replace = bodyEx.Replace(text)
+		}
+	}
+	if len(r.Statuses) > 0 {
+		either = content.Download
+	}
+	if r.Direction = in; in == "" {
+		r.Direction = either
+	}
+	return []content.Rule{r}, warning, nil
+}
+
+// answers: only answers have this header.
+func answers(name string) bool {
+	name = strings.ToLower(name)
+	return strings.HasPrefix(name, "access-control-allow-") || strings.HasPrefix(name, "access-control-expose-") ||
+		slices.Contains([]string{"set-cookie", "content-security-policy", "content-security-policy-report-only", "x-frame-options", "strict-transport-security",
+			"location", "etag", "last-modified", "server", "www-authenticate", "retry-after", "vary", "age", "expires", "x-content-type-options",
+			"referrer-policy", "permissions-policy", "cross-origin-opener-policy", "cross-origin-embedder-policy", "cross-origin-resource-policy"}, name)
+}

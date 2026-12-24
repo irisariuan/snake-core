@@ -5,8 +5,11 @@
 package inspect
 
 import (
+	"context"
+	"errors"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -52,6 +55,7 @@ type Event struct {
 	Done    bool    `json:"done"`
 	Blocked string  `json:"blocked,omitempty"` // "upload" or "download"
 	Edited  bool    `json:"edited,omitempty"`
+	Faked   bool    `json:"faked,omitempty"` // a rule answered, not the site
 	Matches []Match `json:"matches,omitempty"`
 	Error   string  `json:"error,omitempty"`
 	// WebSocket: the connection was given to one. Sent and Recv are then the
@@ -111,6 +115,12 @@ type Exchange struct {
 	content bool
 	gen     uint64 // Hub.publish
 	path    string // the request's path, as it was asked for
+	target  url.URL
+	ctx     context.Context // the request's
+	method  string
+	status  int  // the answer's (0: there is none)
+	sized   bool // the request said how long its body is
+	faked   bool // the answer is a rule's own
 
 	mu   sync.Mutex
 	ev   Event
@@ -120,7 +130,7 @@ type Exchange struct {
 
 // Begin starts an exchange.
 func Begin(o Options) *Exchange {
-	x := &Exchange{o: o}
+	x := &Exchange{o: o, ctx: context.Background()}
 	x.content, x.gen = o.Hub.content()
 	x.ev = Event{Time: time.Now(), App: o.App, Client: o.Client, Conn: o.Conn, Host: o.Host, Proto: o.Proto, HasContent: x.content}
 	if o.Hub != nil {
@@ -130,7 +140,29 @@ func Begin(o Options) *Exchange {
 }
 
 func (x *Exchange) pick(host, direction, where string) []*content.Rule {
-	return content.Pick(x.o.Rules, host, x.path, direction, where)
+	if x.faked && direction == content.Download {
+		return nil // it is what the person wrote already
+	}
+	return x.pickAt(host, direction, where, x.status)
+}
+
+func (x *Exchange) pickAt(host, direction, where string, status int) []*content.Rule {
+	return content.Pick(x.o.Rules, content.Request{Host: host, Path: x.path, Method: x.method, Status: status}, direction, where)
+}
+
+// hold waits as a slow: rule says, before a message is passed on, and returns
+// it for the body; nil: there is none.
+func (x *Exchange) hold(host, direction string) *content.Pace {
+	r := content.Slows(x.pick(host, direction, content.Whole))
+	if r == nil {
+		return nil
+	}
+	x.hit(r)
+	if r.Slow.Delay > 0 {
+		x.publish() // it shows while it waits
+		_ = r.Slow.Wait(x.ctx)
+	}
+	return r.Slow
 }
 
 func (x *Exchange) hit(r *content.Rule) {
@@ -162,7 +194,7 @@ func (x *Exchange) count(r *content.Rule) {
 		if x.o.Route != nil {
 			x.o.Route()
 		}
-	case content.Replace:
+	case content.Replace, content.Append, content.Header:
 		x.ev.Edited = true
 	}
 }
@@ -236,6 +268,8 @@ func (x *Exchange) Request(req *http.Request, host string) (blocked bool) {
 		x.path = "/"
 	}
 	x.mu.Unlock()
+	x.target, x.ctx, x.method = *req.URL, req.Context(), req.Method
+	x.sized = req.ContentLength >= 0
 	blocked = content.EditURL(x.pick(host, content.Upload, content.URL), req.URL, host, x.hit) ||
 		content.EditHeaders(x.pick(host, content.Upload, content.Headers), req.Header, x.hit)
 	x.mu.Lock()
@@ -246,12 +280,15 @@ func (x *Exchange) Request(req *http.Request, host string) (blocked bool) {
 		x.ev.ReqHeaders = content.HeaderLines(req.Header)
 	}
 	x.mu.Unlock()
+	if _, ok := req.Header["User-Agent"]; !ok {
+		req.Header["User-Agent"] = []string{""} // or net/http puts its own there
+	}
 	if v := req.Header.Values("Accept-Encoding"); len(v) > 0 && !blocked && !x.o.AllEncodings {
 		req.Header.Set("Accept-Encoding", AcceptEncoding(v))
 	}
 	websock.Offer(req.Header)
 	if !blocked {
-		content.Ask(x.pick(host, content.Download, content.Body), req)
+		content.Ask(x.pickAt(host, content.Download, content.Body, content.AnyStatus), req)
 	}
 	if blocked && req.Body != nil && req.Body != http.NoBody {
 		x.keepBlocked(&req.Body, req.Header, true)
@@ -284,13 +321,49 @@ func (x *Exchange) Request(req *http.Request, host string) (blocked bool) {
 		}
 	}
 	x.publish()
+	if !blocked {
+		if p := x.hold(host, content.Upload); p != nil {
+			req.Body = p.Body(x.ctx, req.Body)
+		}
+	}
 	return blocked
+}
+
+// Fake answers a request, which went through Request, if a rule says so: the
+// site is not to get it. It waits as long as the rule says. nil: none does.
+// ErrBlocked: a rule blocks the request's body. The answer goes through
+// Response as one of the site does.
+func (x *Exchange) Fake(req *http.Request, host string) (*http.Response, error) {
+	r, err := content.FakeFor(x.o.Rules, req, host, x.path, x.sized)
+	if r == nil || err != nil {
+		return nil, err
+	}
+	x.hit(r)
+	x.faked = true
+	x.mu.Lock()
+	x.ev.Faked = true
+	x.mu.Unlock()
+	x.publish()
+	if req.Body != nil && x.sized { // else it may go on until it is answered
+		// The rest is read as the site would, above all for the viewer.
+		_, err := io.Copy(io.Discard, io.LimitReader(req.Body, content.ScanLimit))
+		_ = req.Body.Close()
+		if errors.Is(err, ErrBlocked) {
+			return nil, err
+		}
+	}
+	if err := r.Fake.Wait(req.Context()); err != nil {
+		return nil, err
+	}
+	return r.Fake.Response(req, host, &x.target), nil
 }
 
 // Response applies the download rules to the answer's headers and wraps
 // its body. blocked: do not pass the answer on.
 func (x *Exchange) Response(resp *http.Response, host string) (blocked bool) {
-	blocked = content.EditHeaders(x.pick(host, content.Download, content.Headers), resp.Header, x.hit)
+	x.status = resp.StatusCode
+	blocked = content.Blocks(x.pick(host, content.Download, content.Whole), x.hit) ||
+		content.EditHeaders(x.pick(host, content.Download, content.Headers), resp.Header, x.hit)
 	x.mu.Lock()
 	x.ev.Status = resp.StatusCode
 	if blocked {
@@ -309,6 +382,9 @@ func (x *Exchange) Response(resp *http.Response, host string) (blocked bool) {
 	if site, ok := resp.Body.(io.ReadWriteCloser); ok && websock.Is(resp) {
 		resp.Body = x.messages(site, host)
 		return false
+	}
+	if p := x.hold(host, content.Download); p != nil && resp.StatusCode != http.StatusSwitchingProtocols {
+		defer func() { resp.Body = p.Body(x.ctx, resp.Body) }()
 	}
 	// Any other switch of protocols is relayed as bytes afterwards.
 	if resp.StatusCode == http.StatusSwitchingProtocols || resp.Body == nil || resp.Body == http.NoBody {

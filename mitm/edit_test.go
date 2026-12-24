@@ -1,0 +1,116 @@
+package mitm
+
+import (
+	"context"
+	"io"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/irisariuan/snake-core/inspect"
+)
+
+// The lines of shared/sitelist/edit.go on real connections.
+func TestEditLines(t *testing.T) {
+	site := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		_, agent := r.Header["User-Agent"]
+		switch r.URL.Path {
+		case "/json":
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("ETag", `"1"`)
+			_, _ = io.WriteString(w, `{"user":{"name":"Al","id":1},"ads":[1,2],"got":"`+strings.ReplaceAll(string(b), `"`, "'")+`"}`)
+		case "/missing":
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = io.WriteString(w, "site's 404")
+		case "/agent":
+			if agent {
+				_, _ = io.WriteString(w, "agent "+r.Header.Get("User-Agent"))
+			}
+		case "/big":
+			_, _ = io.WriteString(w, strings.Repeat("x", 6000))
+		default:
+			w.Header().Set("X-Old", "1")
+			_, _ = io.WriteString(w, r.Method+" "+r.Header.Get("X-New")+" "+strings.Join(r.Header.Values("Cookie"), ";")+" "+string(b))
+		}
+	})
+	for _, proto := range []string{"h2", "http/1.1"} {
+		hub := &inspect.Hub{}
+		hub.After(0)
+		c := relayFixture(t, proto, nil, hub, site,
+			"append:site.test/page;body:<end>",
+			"append[in=upload]:site.test/page;body:&more=1",
+			"header:site.test/page;set:X-New: yes",
+			"header:site.test;delete:Cookie",
+			"header:site.test/agent;delete:User-Agent",
+			"header[in=download]:site.test/page;delete:X-Old",
+			"header[in=download]:site.test/page;add:Access-Control-Allow-Origin: *",
+			"replace:site.test/json;field:user.name;to:Bob",
+			"remove:site.test/json;field:ads",
+			"append:site.test/json;field:user.vip;value:true",
+			"replace[in=upload;method=PUT]:site.test/json;field:a;to:2",
+			"drop[method=DELETE]:site.test",
+			"drop[status=404]:site.test",
+			"slow[delay=100ms]:site.test/wait",
+			"slow[speed=20KB]:site.test/big",
+		)
+		do := func(method, path, kind, text string) (*http.Response, string) {
+			t.Helper()
+			req, err := http.NewRequest(method, "https://site.test"+path, strings.NewReader(text))
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Header.Set("Content-Type", kind)
+			req.Header.Set("Cookie", "secret=1")
+			resp, err := c.Do(req)
+			if err != nil {
+				t.Errorf("%s %s %s: %v", proto, method, path, err)
+				return &http.Response{Header: http.Header{}}, ""
+			}
+			defer func() { _ = resp.Body.Close() }()
+			b, err := io.ReadAll(resp.Body)
+			if err != nil {
+				t.Errorf("%s %s %s: %v", proto, method, path, err)
+			}
+			return resp, string(b)
+		}
+		r, got := do("POST", "/page", "application/x-www-form-urlencoded", "a=1")
+		if got != "POST yes  a=1&more=1<end>" || r.Header.Get("X-Old") != "" || r.Header.Get("Access-Control-Allow-Origin") != "*" {
+			t.Errorf("%s: %q %v", proto, got, r.Header)
+		}
+		if _, got = do("GET", "/agent", "text/plain", ""); got != "" {
+			t.Errorf("%s: %q", proto, got)
+		}
+		if r, got = do("PUT", "/json", "application/json", `{"a": 1}`); got != `{"user":{"name":"Bob","id":1,"vip":true},"got":"{'a': 2}"}` || r.Header.Get("ETag") != "" {
+			t.Errorf("%s: %s %v", proto, got, r.Header)
+		}
+		if _, got = do("POST", "/json", "application/json", `{"a": 1}`); !strings.Contains(got, `"{'a': 1}"`) {
+			t.Errorf("%s: %s", proto, got)
+		}
+		for _, x := range [][2]string{{"DELETE", "/x"}, {"GET", "/missing"}} {
+			if r, got = do(x[0], x[1], "text/plain", ""); r.StatusCode != http.StatusForbidden || !strings.HasPrefix(got, "Blocked") {
+				t.Errorf("%s %s: %d %s", proto, x, r.StatusCode, got)
+			}
+		}
+		start := time.Now()
+		if do("GET", "/wait", "text/plain", ""); time.Since(start) < 100*time.Millisecond {
+			t.Errorf("%s: not delayed", proto)
+		}
+		start = time.Now()
+		if _, got = do("GET", "/big", "text/plain", ""); len(got) != 6000 || time.Since(start) < 280*time.Millisecond {
+			t.Errorf("%s: %d bytes in %v", proto, len(got), time.Since(start))
+		}
+		// An app that gives up does not leave the wait behind.
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+		req, _ := http.NewRequestWithContext(ctx, "GET", "https://site.test/wait", nil)
+		if resp, err := c.Do(req); err == nil {
+			_ = resp.Body.Close()
+			t.Errorf("%s: it was answered", proto)
+		}
+		cancel()
+		if n := hub.Counters(); n.Blocked != 2 || n.Replaced < 10 || n.Recorded != 0 {
+			t.Errorf("%s: %+v", proto, n)
+		}
+	}
+}

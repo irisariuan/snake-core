@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/irisariuan/snake-core/config"
+	"github.com/irisariuan/snake-core/decide"
 	"github.com/irisariuan/snake-core/mitm"
 	"github.com/irisariuan/snake-core/shared/sni"
 )
@@ -21,6 +22,17 @@ import (
 // SetMITM gives the engine what intercepts HTTPS. It is called before the
 // engine is used.
 func (e *Engine) SetMITM(m *mitm.Proxy) { e.mitm = m }
+
+// opener is the policy whose lines interception goes by: the one that takes
+// the connection, else the one for what none takes (0: none).
+func (e *Engine) opener(v decide.Verdict) int {
+	if v.Policy != 0 {
+		return v.Policy
+	}
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return e.dec.Rest(e.at)
+}
 
 // intercepts reports whether a connection is to be read for interception:
 // one of this device's own programs, not of a device it serves, which has

@@ -11,6 +11,7 @@ import (
 	"mime"
 	"net"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -286,6 +287,7 @@ type Plan struct {
 // hit is called once per match, also from another goroutine. more knows
 // further encodings, and may be nil.
 func NewPlan(rules []*Rule, h http.Header, capture bool, more Decoder, hit func(*Rule)) *Plan {
+	rules = fitting(rules, h)
 	if (len(rules) == 0 && !capture) || !textLike(h.Get("Content-Type")) {
 		return nil
 	}
@@ -294,8 +296,8 @@ func NewPlan(rules []*Rule, h http.Header, capture bool, more Decoder, hit func(
 	}
 	p := &Plan{rules: rules, more: more, hit: hit, Length: -1}
 	for _, r := range rules {
-		p.Replaces = p.Replaces || r.Action == Replace
-		p.through = p.through || r.Action == Replace || r.Action == Block
+		p.Replaces = p.Replaces || r.edits()
+		p.through = p.through || r.edits() || r.Action == Block
 	}
 	switch strings.ToLower(strings.TrimSpace(h.Get("Content-Encoding"))) {
 	case "", "identity":
@@ -313,6 +315,22 @@ func NewPlan(rules []*Rule, h http.Header, capture bool, more Decoder, hit func(
 		}
 	}
 	return p
+}
+
+// fitting is the rules without those that cannot be for a body with these
+// headers: a part of a body has not its end, and a stream of documents, which
+// may go on for ever, is not one.
+func fitting(rules []*Rule, h http.Header) []*Rule {
+	mt, _, _ := strings.Cut(strings.ToLower(h.Get("Content-Type")), ";")
+	mt = strings.TrimSpace(mt)
+	stream := mt == "application/x-ndjson" || mt == "text/event-stream"
+	part := h.Get("Content-Range") != ""
+	if !stream && !part {
+		return rules
+	}
+	return slices.DeleteFunc(slices.Clone(rules), func(r *Rule) bool {
+		return r.Field != nil || part && r.Action == Append
+	})
 }
 
 // Captured is the start of the body, once it has ended (Wrap's done).
@@ -395,7 +413,7 @@ func Ask(rules []*Rule, req *http.Request) {
 		return // no text
 	}
 	for _, r := range rules {
-		if r.Action != Replace && r.Action != Block {
+		if !r.edits() && r.Action != Block {
 			continue
 		}
 		// A part of a compressed body cannot be read, and several parts come
@@ -407,7 +425,7 @@ func Ask(rules []*Rule, req *http.Request) {
 		} else if v != "" {
 			h.Set("Accept-Encoding", "identity")
 		}
-		if r.Action == Replace {
+		if r.edits() {
 			// Not what the app keeps of an earlier answer.
 			h.Del("If-None-Match")
 			h.Del("If-Modified-Since")
@@ -514,7 +532,11 @@ func (e *editBody) read(p []byte) (int, error) {
 		}
 		if err != nil {
 			// Also if the body was cut: what is held back came, too.
-			if cerr := e.chain.close(); cerr != nil {
+			end := e.chain.close
+			if err != io.EOF {
+				end = e.chain.end
+			}
+			if cerr := end(); cerr != nil {
 				err = cerr
 			}
 			e.fail(err)
@@ -566,6 +588,7 @@ func (e *editBody) Close() error {
 	err := e.src.Close() // ends a Read that waits
 	e.mu.Lock()
 	e.dec.Close()
+	e.chain.free()
 	if e.err == nil {
 		e.err = net.ErrClosed
 	}

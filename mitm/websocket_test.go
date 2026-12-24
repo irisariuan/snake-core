@@ -190,6 +190,29 @@ func TestWebSocketMessages(t *testing.T) {
 	}
 }
 
+// Lines that write into a body do the same with a message of part=message.
+func TestWebSocketFields(t *testing.T) {
+	r, _ := rulesRig(t, []string{"http/1.1"}, config.MITM{On: true, SiteRules: []string{"example.com",
+		"append[in=upload;part=message]:example.com;field:tags;value:new",
+		"replace[part=message;status=101;method=GET]:example.com;field:user.name;to:Bob",
+		"remove[part=message]:example.com;field:id",
+		"append[part=message]:example.com;body:!",
+		"append:example.com;body:not in messages",
+		"replace[part=message;method=POST]:example.com;field:user.name;to:never",
+	}}, echo)
+	k := dialEcho(t, r, "/")
+	k.say(websocket.MessageText, `{"id":1,"user":{"name":"Al"},"tags":["a"]}`)
+	k.hear(`{"user":{"name":"Bob"},"tags":["a","new"]}!`)
+	k.say(websocket.MessageText, "no JSON")
+	k.hear("no JSON!")
+	k.say(websocket.MessageBinary, "\x00\x01")
+	k.hear("\x00\x01")
+	// Nothing is added behind the start of one that is too long to hold.
+	long := strings.Repeat("0123456789", 60_000)
+	k.say(websocket.MessageText, long)
+	k.hear(long)
+}
+
 // One that is open ends when its site is not to be intercepted any more: it
 // would go on for hours.
 func TestWebSocketEndsWithInterception(t *testing.T) {

@@ -30,7 +30,7 @@ func open(h *Hub, rules []*content.Rule, says ...string) (*Exchange, io.ReadWrit
 	req, _ := http.NewRequest("GET", "https://a.test/ws", nil)
 	req.Header = http.Header{"Upgrade": {"websocket"}, "Sec-Websocket-Extensions": {"permessage-deflate"}}
 	x.Request(req, "a.test")
-	if len(req.Header) != 1 {
+	if req.Header["Sec-Websocket-Extensions"] != nil {
 		panic("the site is offered an extension")
 	}
 	r := &http.Response{StatusCode: 101, Header: http.Header{"Upgrade": {"websocket"}}, Body: &fakeSite{Reader: bytes.NewReader(in)}}

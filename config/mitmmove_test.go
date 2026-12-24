@@ -1,0 +1,89 @@
+package config
+
+import (
+	"slices"
+	"strings"
+	"testing"
+)
+
+func TestMoveMITM(t *testing.T) {
+	c := Default()
+	p := func(id int, name string, edit func(*Policy)) {
+		x := Policy{ID: id, Name: name, Enabled: true, Action: ActionDirect}
+		edit(&x)
+		c.Policies = append(c.Policies, x)
+	}
+	p(1, "films", func(p *Policy) { p.Domains = []string{"films.test", "drop:bank.test", "!shop.test"} })
+	p(2, "app", func(p *Policy) { p.Apps = []string{"name:x"} })
+	p(3, "off", func(p *Policy) { p.Enabled, p.Domains = false, []string{"=www.bank.test"} })
+	p(4, "other", func(p *Policy) { p.Domains = []string{"other.test"} })
+	p(5, "own", func(p *Policy) { p.Domains, p.MITM = []string{"shop.test"}, []string{"**"} })
+	p(6, "list", func(p *Policy) { p.Lists = []string{"L"} })
+	p(7, "all", func(p *Policy) { p.AllTraffic = true })
+	p(8, "word", func(p *Policy) { p.Domains = []string{"~film"} })
+	p(9, "sent", func(p *Policy) { p.Domains = []string{"redirect[mode=browser]:a.films.test;to:x.test"} })
+	p(10, "apps site", func(p *Policy) { p.Domains = []string{"app:(name:y):bank.test"} })
+	c.RuleLists = []RuleList{{Name: "L", Domains: []string{"a.films.test"}}}
+	c.Profiles = []Profile{{ID: 1, Name: "P", Policies: []int{1}}}
+	list := []string{"films.test", "bank.test", "!shop.test", "record:*;text:x", "drop:films.test/ads"}
+	c.MITM.SiteRules = slices.Clone(list)
+	if err := c.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	out, moved, err := c.MoveMITM("Rest")
+	if err != nil {
+		t.Fatal(err)
+	}
+	films := "films.test !shop.test record:*;text:x drop:films.test/ads"
+	for i, want := range []string{films, strings.Join(list, " "), "bank.test !shop.test record:*;text:x drop:films.test/ads", "", "!shop.test record:*;text:x drop:films.test/ads **", films, strings.Join(list, " "),
+		strings.Join(list, " "), films, "bank.test !shop.test record:*;text:x drop:films.test/ads", strings.Join(list, " ")} {
+		if got := strings.Join(out.Policies[i].MITM, " "); got != want {
+			t.Errorf("%s: %q, want %q", out.Policies[i].Name, got, want)
+		}
+	}
+	rest := out.Policies[10]
+	if moved.Added != "Rest" || len(moved.Policies) != 9 || rest.ID != 11 || !rest.TakesNothing() || !out.Profiles[0].Has(11) || len(out.MITM.Sites().Actions) > 0 || out.MITM.Sites().Any() {
+		t.Errorf("%+v %+v", moved, rest)
+	}
+	if len(c.Policies) != 10 || len(c.MITM.SiteRules) != 5 || c.Policies[0].MITM != nil {
+		t.Error("the settings it was given changed")
+	}
+	// An older app wrote a list again: it goes to the policy that is there.
+	out.MITM.Domains = []string{"new.test"}
+	again, moved, err := out.MoveMITM("Rest")
+	if err != nil || moved.Added != "" || len(again.Policies) != 11 || !slices.Contains(again.Policies[10].MITM, "new.test") {
+		t.Errorf("%v %+v", err, moved)
+	}
+	// Every one that takes nothing gets it: the first that is on counts. A
+	// name of one word is kept, and an address that a program gives as one.
+	out.Policies[10].Enabled, out.Policies[10].MITMHeld = false, true
+	out.MITM.Domains = []string{"nas", "!192.0.2.1", "!last.test", "!a-.test"}
+	again, moved, err = out.MoveMITM("More")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(again.Policies[11].MITM, " "); got != `=nas **.nas !re:(^|\.)192\.0\.2\.1$ !last.test !re:(^|\.)a-\.test$` || moved.Added != "More" || !slices.Contains(moved.Waiting, "Rest") ||
+		!slices.Contains(again.Policies[10].MITM, "!last.test") {
+		t.Errorf("%q %+v", got, moved)
+	}
+	// A line that does something runs where it did, also when the policy has
+	// the same; moving the same list again adds nothing.
+	ab, bc := "replace[part=url]:shop.test;text:aa;to:bb", "replace[part=url]:shop.test;text:bb;to:cc"
+	c = Default()
+	p(1, "shop", func(p *Policy) { p.Domains, p.MITM = []string{"shop.test"}, []string{ab} })
+	long := strings.Repeat("q", 64)
+	c.MITM.Domains, c.MITM.SiteRules = []string{}, []string{"shop.test", ab, bc}
+	for range 2 {
+		if c, _, err = c.MoveMITM("Rest"); err != nil {
+			t.Fatal(err)
+		}
+		if got := c.Policies[0].MITM; !slices.Equal(got, []string{"shop.test", ab, bc, ab}) {
+			t.Errorf("%q", got)
+		}
+		c.MITM.SiteRules = []string{"shop.test", ab, bc}
+	}
+	c.MITM.Domains, c.MITM.SiteRules = []string{long}, nil
+	if c, _, err = c.MoveMITM("Rest"); err != nil || !slices.Contains(c.Policies[1].MITM, `re:(^|\.)`+long+"$") {
+		t.Errorf("%v %+v", err, c)
+	}
+}
