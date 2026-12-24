@@ -281,17 +281,22 @@ func TestPolicyMITM(t *testing.T) {
 	}
 }
 
-// An older app that manages this computer does not know the choice, and is
-// not told that it changed it.
-func TestOlderAppKeepsECHAsSent(t *testing.T) {
-	was, now := config.Default(), config.Default()
-	was.MITM.ECHAsSent = true
-	if keepMITM([]byte(`{"mode":"isolated"}`), was, now, true); setsMITM(was, now) {
-		t.Error("lost")
-	}
-	now.MITM.ECHAsSent = false
-	if keepMITM([]byte(`{"mitm":{"ech_as_sent":false}}`), was, now, true); !setsMITM(was, now) {
-		t.Error("a change passed as none")
+// An older app that manages this computer does not know the choices about
+// ECH, and is not told that it changed them.
+func TestOlderAppKeepsECH(t *testing.T) {
+	for key, choice := range map[string]func(*config.Config) *bool{
+		"ech_as_sent": func(c *config.Config) *bool { return &c.MITM.ECHAsSent },
+		"open_ech":    func(c *config.Config) *bool { return &c.MITM.OpenECH },
+	} {
+		was, now := config.Default(), config.Default()
+		*choice(was) = true
+		if keepMITM([]byte(`{"mode":"isolated"}`), was, now, true); setsMITM(was, now) {
+			t.Error(key, "lost")
+		}
+		*choice(now) = false
+		if keepMITM([]byte(`{"mitm":{"`+key+`":false}}`), was, now, true); !setsMITM(was, now) {
+			t.Error(key, "changed, passed as not")
+		}
 	}
 }
 
