@@ -508,6 +508,54 @@ func TestMakeOwn(t *testing.T) {
 		}
 	}
 
+	// The folder that the router's is in may be off: it stays there.
+	outer, _ := copyConfig(c)
+	outer.Folders = append(outer.Folders, config.Folder{Name: "Outer", Off: true})
+	outer.Folders[0].Parent = "Outer"
+	outer, mouter := fitted(t, outer, m)
+	outer, _ = change(outer, mouter, func(c *config.Config, m map[string]*followed) error { return makeOwn(c, m, before.ID, false) })
+	outer.Folders[slices.IndexFunc(outer.Folders, func(f config.Folder) bool { return f.Name == "Outer" })].Off = false
+	if p, on := is(outer, before.ID); p.Folder != "Outer" || !on {
+		t.Errorf("in the outer folder: %+v, on %v", p, on)
+	}
+
+	// Following ends and the router's policies go: the own one goes on. The
+	// choice for a tunnel that is not shown stays.
+	rest := policyNamed(t, c, "Rest").ID
+	ends, mends := change(c, m, func(c *config.Config, m map[string]*followed) error { return makeOwn(c, m, rest, false) })
+	mends[testRouter].Tunnels = map[string]string{"wgc2": "a", "ovpnc1": "a"}
+	mends[testRouter].Own[1] = []string{"left out too"}
+	ends, mends = fitted(t, ends, mends)
+	ends, mends = change(ends, mends, setFollowTunnels(testRouter, map[string]string{"ovpnc1": ""}))
+	if got := mends[testRouter].Tunnels; len(got) != 1 || got["wgc2"] != "a" {
+		t.Errorf("choices %v", got)
+	}
+	ends, _ = change(ends, mends, stopFollowing(testRouter, true))
+	if p := policyNamed(t, ends, "Rest"); !p.Enabled || len(ends.Policies) != 2 {
+		t.Errorf("after the end: %+v", p)
+	}
+
+	// A copy from before, with the marks: the policy is the person's.
+	_, mold := change(c, m, func(c *config.Config, m map[string]*followed) error { return makeOwn(c, m, before.ID, false) })
+	if got, _ := fitted(t, c, mold); policyNamed(t, got, "Anime").From != nil || len(got.Policies) != 5 {
+		t.Errorf("an old copy: %v", names(got))
+	}
+
+	// The router's id belongs to another policy meanwhile; or it was gone
+	// for a while, or renamed.
+	f := mold[testRouter]
+	f.Policies = follow.Policies{}
+	f.heardOwn()
+	f.Policies = routerPolicies()
+	f.Policies.Policies[0].Name = "Cartoons"
+	if f.heardOwn(); f.Own[3] == nil {
+		t.Error("renamed, and it came back")
+	}
+	f.Policies.Policies[0].Name, f.Policies.Policies[0].Domains = "Bank", []string{"bank.example"}
+	if f.heardOwn(); f.Own[3] != nil {
+		t.Error("another policy of that id is left out")
+	}
+
 	// The person's own is no policy of the router.
 	if err := makeOwn(one, m1, 1, false); err == nil {
 		t.Error("made a policy of the person their own")

@@ -529,10 +529,7 @@ func (d *Daemon) heard(key, state string, ans *follow.Answer) error {
 			m[key] = f
 		}
 		f.Rev, f.Policies, f.State, f.Problem, f.Checked, f.Changed = ans.Rev, *ans.Policies, state, "", now, now
-		// The router may give the id of a policy it has no more to a new one.
-		f.Own = slices.DeleteFunc(f.Own, func(id int) bool {
-			return !slices.ContainsFunc(f.Policies.Policies, func(p follow.Policy) bool { return p.ID == id })
-		})
+		f.heardOwn()
 		return nil
 	})
 	d.follow.mu.Lock()
@@ -747,7 +744,7 @@ func stopFollowing(key string, remove bool) func(*config.Config, map[string]*fol
 			return nil
 		}
 		if remove {
-			f.remove(cfg, key, findAll(cfg, m)[key])
+			f.remove(cfg, key, findAll(cfg, m))
 		}
 		delete(m, key)
 		return nil
@@ -765,7 +762,20 @@ func setFollowTunnels(key string, tunnels map[string]string) func(*config.Config
 		if f == nil {
 			return errNotFollowed
 		}
+		// Those of policies that are left out were not shown.
+		shown := map[string]bool{}
+		for _, p := range f.shown().Policies {
+			for _, t := range p.Tunnels {
+				shown[t.ID] = true
+			}
+		}
+		was := f.Tunnels
 		f.Tunnels = map[string]string{}
+		for theirs, choice := range was {
+			if !shown[theirs] {
+				f.Tunnels[theirs] = choice
+			}
+		}
 		for theirs, choice := range tunnels {
 			if _, ok := cfg.Tunnel(choice); choice != "" && choice != followVia && choice != followBlock && !ok {
 				return errors.New("this tunnel is not on this device any more")
@@ -794,7 +804,7 @@ func bringBack(key string, id int) func(*config.Config, map[string]*followed) er
 		if f == nil {
 			return errNotFollowed
 		}
-		f.Own = slices.DeleteFunc(f.Own, func(x int) bool { return x == id })
+		delete(f.Own, id)
 		return nil
 	}
 }
@@ -946,7 +956,7 @@ func (s *followStore) info(cfg *config.Config, asks map[string]*followAsk) Follo
 			saved, _ := cfg.SavedRouter(v.Router)
 			x.Others = f.Policies.Others
 			for _, rp := range f.Policies.Policies {
-				if slices.Contains(f.Own, rp.ID) {
+				if f.Own[rp.ID] != nil {
 					x.Own = append(x.Own, FollowOwn{rp.ID, rp.Name})
 					continue
 				}

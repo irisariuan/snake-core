@@ -62,10 +62,11 @@ type followed struct {
 	// ids: a tunnel of the device, followVia or followBlock.
 	Tunnels map[string]string `json:"tunnels,omitempty"`
 
-	// Own are the router's ids of policies that the person made their own
-	// here, instead of the router's: these are left out until they are
-	// brought back.
-	Own []int `json:"own,omitempty"`
+	// Own are the policies that the person made their own here, instead of
+	// the router's, by the router's ids: these are left out until they are
+	// brought back. With the names and rules they had lately (routerMarks),
+	// as the router gives the id of a policy it has no more to a new one.
+	Own map[int][]string `json:"own,omitempty"`
 
 	Rev      string          `json:"rev,omitempty"` // of Policies
 	Policies follow.Policies `json:"policies"`
@@ -83,8 +84,32 @@ func (f *followed) clone() *followed {
 	c := *f
 	c.IDs, c.On, c.Known = maps.Clone(f.IDs), maps.Clone(f.On), maps.Clone(f.Known)
 	c.Lists, c.KnownLists, c.Tunnels = maps.Clone(f.Lists), maps.Clone(f.KnownLists), maps.Clone(f.Tunnels)
-	c.Own = slices.Clone(f.Own)
+	c.Own = maps.Clone(f.Own)
 	return &c
+}
+
+// routerMarks tell a policy of the router from another of the same id.
+func routerMarks(p follow.Policy) []string {
+	marks := []string{nameMark(p.Name)}
+	if len(p.Domains)+len(p.ASNs)+len(p.CIDRs)+len(p.Lists) > 0 {
+		marks = append(marks, rulesMark(p.Domains, p.ASNs, p.CIDRs, p.Lists))
+	}
+	return marks
+}
+
+// heardOwn goes on with Own after the router sent its policies.
+func (f *followed) heardOwn() {
+	for _, p := range f.Policies.Policies {
+		known, marks := f.Own[p.ID], routerMarks(p)
+		if known == nil {
+			continue
+		}
+		if slices.ContainsFunc(marks, func(m string) bool { return slices.Contains(known, m) }) {
+			f.Own[p.ID] = remember(known, marks...)
+		} else {
+			delete(f.Own, p.ID)
+		}
+	}
 }
 
 // shown are the router's policies that are to be here, and their lists.
@@ -93,7 +118,7 @@ func (f *followed) shown() follow.Policies {
 	if len(f.Own) == 0 {
 		return out
 	}
-	own := func(p follow.Policy) bool { return slices.Contains(f.Own, p.ID) }
+	own := func(p follow.Policy) bool { return f.Own[p.ID] != nil }
 	uses := func(l follow.List) func(follow.Policy) bool {
 		return func(p follow.Policy) bool { return slices.Contains(p.Lists, l.Name) }
 	}
@@ -167,7 +192,8 @@ func (f *followed) find(cfg *config.Config, key string) found {
 	}
 	for _, p := range cfg.Policies {
 		if p.From != nil && p.From.Router == key && f.Profile != 0 {
-			if _, has := f.IDs[p.From.ID]; !has {
+			// One in Own is from before it was made the person's: it is theirs.
+			if _, has := f.IDs[p.From.ID]; !has && f.Own[p.From.ID] == nil {
 				out.gone[p.ID] = true
 			}
 		}
@@ -350,7 +376,7 @@ func fit(cfg *config.Config, states map[string]*followed, current bool) (*config
 		saved, ok := out.SavedRouter(key)
 		x := all[key]
 		if _, there := cfg.Profile(f.Profile); f.Profile != 0 && !there && (current || len(x.policies) > 0 || len(f.IDs) == 0) {
-			f.remove(&out, key, x)
+			f.remove(&out, key, all)
 			delete(states, key)
 			continue
 		}
@@ -369,8 +395,19 @@ func fit(cfg *config.Config, states map[string]*followed, current bool) (*config
 type newIDs struct{ policy, profile int }
 
 // remove takes the router's policies, lists and profile out of cfg.
-func (f *followed) remove(cfg *config.Config, key string, x found) {
-	if x.profile != 0 {
+// all is what was found of every router.
+func (f *followed) remove(cfg *config.Config, key string, all map[string]found) {
+	x := all[key]
+	if prof, ok := cfg.Profile(x.profile); ok {
+		// The person's own that were on in this profile only (makeOwn) go on
+		// by their own switch, which they were not on by.
+		for i := range cfg.Policies {
+			p := &cfg.Policies[i]
+			own := !slices.ContainsFunc(slices.Collect(maps.Values(all)), func(x found) bool { return x.ids()[p.ID] })
+			if own && prof.Has(p.ID) && !slices.ContainsFunc(cfg.Profiles, func(o config.Profile) bool { return o.ID != x.profile && o.Has(p.ID) }) {
+				p.Enabled = true
+			}
+		}
 		cfg.Profiles = slices.DeleteFunc(cfg.Profiles, func(p config.Profile) bool { return p.ID == x.profile })
 	}
 	f.Policies = follow.Policies{}
@@ -588,16 +625,16 @@ func makeOwn(cfg *config.Config, states map[string]*followed, id int, keep bool)
 		return errNotFollowed
 	}
 	p := cfg.Policies[i]
-	from := *p.From
+	from, folder := *p.From, p.Folder
 	f := states[from.Router]
 	if f == nil || f.IDs[from.ID] != id {
 		return errNotFollowed
 	}
-	on := cfg.FolderOn(p)
 	p.From, p.UID, p.Folder = nil, "", ""
 	if x := slices.IndexFunc(cfg.Folders, func(x config.Folder) bool { return x.From != nil && x.From.Router == from.Router }); x >= 0 {
 		p.Folder = cfg.Folders[x].Parent
 	}
+	on := !offWithin(cfg, folder, p.Folder)
 	p.Lists = ownLists(cfg, p.Lists)
 	if keep {
 		p.ID = 1
@@ -631,7 +668,14 @@ func makeOwn(cfg *config.Config, states map[string]*followed, id int, keep bool)
 	delete(f.IDs, from.ID)
 	delete(f.On, from.ID)
 	delete(f.Known, from.ID)
-	f.Own = append(f.Own, from.ID)
+	if f.Own == nil {
+		f.Own = map[int][]string{}
+	}
+	for _, rp := range f.Policies.Policies {
+		if rp.ID == from.ID {
+			f.Own[from.ID] = routerMarks(rp)
+		}
+	}
 	return nil
 }
 
