@@ -115,6 +115,50 @@ func TestFakeOpenBody(t *testing.T) {
 	}
 }
 
+// The text is looked for also in a body of no known length.
+func TestFakeUnsized(t *testing.T) {
+	for _, proto := range []string{"h2", "http/1.1"} {
+		c := relayFixture(t, proto, nil, nil, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			b, _ := io.ReadAll(r.Body)
+			_, _ = w.Write(b)
+		}), "fake[part=body]:site.test;text:id=7;body:made up")
+		long := strings.Repeat("a=1&", 200<<10)
+		for text, want := range map[string]string{"a=1&id=7": "made up", "a=1&id=8": "a=1&id=8", long: long} {
+			resp, err := c.Post("https://site.test/", "text/plain", io.MultiReader(strings.NewReader(text)))
+			if err != nil {
+				t.Errorf("%s: %v", proto, err)
+				continue
+			}
+			if b, err := io.ReadAll(resp.Body); err != nil || string(b) != want {
+				t.Errorf("%s: %d bytes, want %d: %v", proto, len(b), len(want), err)
+			}
+			_ = resp.Body.Close()
+		}
+	}
+}
+
+// A pause that comes while a connection is being set up ends it too.
+func TestFakePausedMeanwhile(t *testing.T) {
+	r := newRig(t, newSite(t, nil), config.MITM{SiteRules: []string{"fake:all.example;body:all"}})
+	near, far := net.Pipe()
+	defer func() { _ = near.Close() }()
+	go func() {
+		_, _, _ = r.Intercept(Request{App: r.app, Name: "all.example", Client: far, Began: r.EndFakes})
+	}()
+	_ = near.SetDeadline(time.Now().Add(5 * time.Second))
+	c := tls.Client(near, &tls.Config{ServerName: "all.example", RootCAs: r.trusted()})
+	for range 3 {
+		if _, err := io.WriteString(c, "GET / HTTP/1.1\r\nHost: all.example\r\n\r\n"); err != nil {
+			return
+		}
+		b := make([]byte, 1024)
+		if _, err := c.Read(b); err != nil {
+			return
+		}
+	}
+	t.Error("it goes on")
+}
+
 // One failed handshake does not keep the site away for long.
 func TestFakeSiteBack(t *testing.T) {
 	r, c := rulesRig(t, []string{"h2", "http/1.1"}, config.MITM{}, func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, "site") })

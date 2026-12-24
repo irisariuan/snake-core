@@ -86,6 +86,7 @@ type Proxy struct {
 	mu    sync.Mutex
 	caErr error
 	pass  map[key]pass
+	ended atomic.Uint64 // counts EndFakes
 	// strikes count silent refusals in a row.
 	strikes map[key]int
 	open    map[*open]bool
@@ -463,6 +464,7 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 	if c == nil || !c.On || ca == nil {
 		return r.Up, false, nil
 	}
+	ended := m.ended.Load()
 	k := keyOf(r.App, r.Name)
 	// What fake: lines answer needs no site.
 	fakes, always := c.rulesFor(r.Policy, r.App, r.Name).Fakes(r.Name)
@@ -598,7 +600,7 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 		}
 	}
 	set := m.cfg.Load().rulesFor(r.Policy, r.App, r.Name)
-	o := &open{app: r.App, policy: r.Policy, name: r.Name, alone: site == nil}
+	o := &open{app: r.App, policy: r.Policy, name: r.Name, alone: site == nil, fakes: ended}
 	m.track(o, true)
 	defer m.track(o, false)
 	if proto == "" && (slices.Contains(r.ALPN, "http/1.1") || fakes && len(r.ALPN) == 0) {
@@ -797,6 +799,7 @@ type open struct {
 	app    config.App
 	policy int
 	name   string
+	fakes  uint64 // Proxy.ended as it was when this began
 	alone  bool   // without a connection to the site: only fake: lines answer
 	http   bool   // relayed as HTTP: the rules of now apply to each request
 	stop   func() // nil: it is not to be ended
@@ -826,6 +829,7 @@ func (m *Proxy) begun(o *open, http bool, stop func()) {
 // EndFakes ends the connections on which fake: lines may answer, once the
 // requests under way are answered: Snake is paused.
 func (m *Proxy) EndFakes() {
+	m.ended.Add(1)
 	c := m.cfg.Load()
 	if c == nil {
 		return
@@ -833,7 +837,7 @@ func (m *Proxy) EndFakes() {
 	var stops []func()
 	m.mu.Lock()
 	for o := range m.open {
-		if some, _ := c.rulesFor(o.policy, o.app, o.name).Fakes(o.name); (some || o.alone) && o.stop != nil {
+		if o.stop != nil && o.answers(c) {
 			stops = append(stops, o.stop)
 			o.stop = nil
 		}
@@ -842,6 +846,12 @@ func (m *Proxy) EndFakes() {
 	for _, stop := range stops {
 		stop()
 	}
+}
+
+// answers reports whether fake: lines may answer on it.
+func (o *open) answers(c *settings) bool {
+	some, _ := c.rulesFor(o.policy, o.app, o.name).Fakes(o.name)
+	return some || o.alone
 }
 
 // recheck ends a connection that is no longer to be intercepted, once its
@@ -854,6 +864,7 @@ func (m *Proxy) recheck(o *open) {
 	if o.alone && wanted {
 		wanted, _ = c.rulesFor(o.policy, o.app, o.name).Fakes(o.name)
 	}
+	wanted = wanted && (o.fakes == m.ended.Load() || !o.answers(c))
 	m.mu.Lock()
 	stop := o.stop
 	if o.http && wanted || !o.http && !ruled {
