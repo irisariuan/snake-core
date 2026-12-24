@@ -5,6 +5,7 @@
 //	snaked [flags]                      run
 //	snaked install [-socket-owner id]   install as a system service and start (macOS, Windows)
 //	snaked uninstall                    stop and remove the service
+//	snaked version                      print the version the apps show
 package main
 
 import (
@@ -36,6 +37,8 @@ func main() {
 			err = install(os.Args[2:])
 		case "uninstall":
 			err = uninstall(os.Args[2:])
+		case "version":
+			fmt.Println("snaked", daemon.Version)
 		default:
 			goto run
 		}

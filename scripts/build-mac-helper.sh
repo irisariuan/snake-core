@@ -32,14 +32,21 @@ done
 export CGO_ENABLED=1
 export CGO_CXXFLAGS="-I$P/opt/openssl@3/include -I$P/opt/lz4/include -I$P/opt/asio/include -I$P/opt/fmt/include"
 export CGO_LDFLAGS="$P/opt/openssl@3/lib/libssl.a $P/opt/openssl@3/lib/libcrypto.a $P/opt/lz4/lib/liblz4.a"
-go build -tags "openvpn3 ovpnstatic" -o "$out" ./cmd/snaked
+# The version the apps show. Set here, because Go leaves the commit out
+# without a word in some setups (GOFLAGS=-buildvcs=false).
+if ! version=${SNAKE_VERSION:-$(git describe --tags --always --dirty)}; then
+	echo "git cannot tell the version: set SNAKE_VERSION=..." >&2
+	exit 1
+fi
+ldflags="-X github.com/irisariuan/snake-core/internal/buildversion.Stamp=$version"
+go build -tags "openvpn3 ovpnstatic" -ldflags "$ldflags" -o "$out" ./cmd/snaked
 if otool -L "$out" | grep -q "$P"; then
 	echo "the helper still needs a Homebrew library:" >&2
 	otool -L "$out" >&2
 	exit 1
 fi
 # The command line tool is plain Go and goes next to the helper.
-go build -o "$(dirname "$out")/snake" ./cmd/snake
+go build -ldflags "$ldflags" -o "$(dirname "$out")/snake" ./cmd/snake
 # The openvpn program for the helper's OpenVPN server, also next to it
 # (the app carries it; snaked install copies it beside the helper).
 # SKIP_OPENVPN=1 leaves it out.
@@ -47,4 +54,5 @@ if [ -z "${SKIP_OPENVPN:-}" ]; then
 	sh scripts/build-mac-openvpn.sh "$(dirname "$out")/openvpn"
 fi
 echo "$out"
+echo "version $version" >&2
 echo "$(dirname "$out")/snake"

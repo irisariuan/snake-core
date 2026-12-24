@@ -5,6 +5,14 @@ import (
 	"testing"
 )
 
+func TestStampWins(t *testing.T) {
+	defer func(old string) { Stamp = old }(Stamp)
+	Stamp = "v1.2.3"
+	if got := Get(); got != "v1.2.3" {
+		t.Errorf("got %q, want the stamp", got)
+	}
+}
+
 func TestFromSettings(t *testing.T) {
 	rev := "b37dee1f0c5a9e2d4b6a8c0e1f2a3b4c5d6e7f80"
 	for _, c := range []struct {
