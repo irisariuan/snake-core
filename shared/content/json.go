@@ -335,6 +335,7 @@ type documents struct {
 	str, esc bool
 	begun    bool
 	done     bool
+	last     bool // of the body's stages of this kind
 }
 
 // reserve has n bytes counted in place of those so far.
@@ -417,6 +418,9 @@ func (d *documents) write(p []byte, eof bool) error {
 			d.reserve(len(doc)) // until it is read: nothing more comes before
 			if err := d.pass(doc); err != nil {
 				return err
+			}
+			if !d.last {
+				d.reserve(0) // the last one has it now
 			}
 		}
 	}

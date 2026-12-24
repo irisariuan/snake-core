@@ -40,7 +40,11 @@ import (
 // a list, or adds the field where there is none. Not changed is a document over
 // 1 MB, one that is no valid JSON, a part of one (Content-Range), one with more
 // than 10,000 such places, and an answer when many large ones come at once. An
-// empty body stays empty, also with append:.
+// empty body stays empty, also with append:. Nor is it changed if more than
+// 2 MB would come in.
+//
+// A request whose app gives up during the delay is not sent, but over HTTP/1.1
+// one with more than 64 KB of body still is.
 
 const (
 	appendTo = "append"

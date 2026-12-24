@@ -154,9 +154,12 @@ func TestEditBroken(t *testing.T) {
 			t.Errorf("%s: %v", proto, s)
 		}
 		got.Store(nil)
-		for range 5 {
+		for i := range 6 {
 			ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 			req, _ := http.NewRequestWithContext(ctx, "post", "https://site.test/wait", strings.NewReader("order=1"))
+			if i%2 == 1 {
+				req.ContentLength = -1 // in chunks
+			}
 			if resp, err := c.Do(req); err == nil {
 				_ = resp.Body.Close()
 			}

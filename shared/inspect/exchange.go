@@ -229,10 +229,6 @@ func AcceptEncoding(values []string) string {
 	return strings.Join(out, ", ")
 }
 
-// earlyBody is how long a request's body may be to be read before a slow: rule
-// waits, see content.Early.
-const earlyBody = 64 << 10
-
 // Request applies the upload rules to the request's address and headers.
 // It may change req.URL's path and query and req.Header. blocked: answer
 // it with Blocked and do not contact the site.
@@ -248,8 +244,7 @@ func (x *Exchange) Request(req *http.Request, host string) (blocked bool) {
 	}
 	x.mu.Unlock()
 	x.target, x.ctx, x.method = *req.URL, req.Context(), req.Method
-	length := req.ContentLength // as the app said
-	x.sized = length >= 0
+	x.sized = req.ContentLength >= 0
 	blocked = content.EditURL(x.pick(host, content.Upload, content.URL), req.URL, host, x.hit) ||
 		content.EditHeaders(x.pick(host, content.Upload, content.Headers), req.Header, x.hit)
 	x.mu.Lock()
@@ -298,10 +293,7 @@ func (x *Exchange) Request(req *http.Request, host string) (blocked bool) {
 	x.publish()
 	if !blocked {
 		if p := x.hold(host, content.Upload, func(p *content.Pace) {
-			if length > 0 && length <= earlyBody && req.Body != nil {
-				req.Body = content.Early(req.Body)
-			}
-			_ = p.Wait(x.ctx) // the round trip fails when the app has gone
+			req.Body, _ = p.Early(x.ctx, req.Body) // the round trip fails when the app has gone
 		}); p != nil {
 			req.Body = p.Body(x.ctx, req.Body)
 		}

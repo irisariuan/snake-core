@@ -261,11 +261,13 @@ func TestJSONRoom(t *testing.T) {
 			t.Errorf("%s: %d bytes are still kept", dir, n)
 		}
 	}
-	// The edited document counts until it is read, or the body closed.
-	p := NewPlan([]*Rule{fieldRule(t, Replace, "a", "2", false)}, http.Header{"Content-Type": {"application/json"}}, false, nil, func(*Rule) {})
+	// The edited document counts until it is read, or the body closed: once,
+	// also when several rules went over it.
+	r := fieldRule(t, Replace, "a", "2", false)
+	p := NewPlan([]*Rule{r, r, r}, http.Header{"Content-Type": {"application/json"}}, false, nil, func(*Rule) {})
 	b := p.Wrap(io.NopCloser(strings.NewReader(doc+"}")), "", func() {})
-	if _, err := b.Read(make([]byte, 1)); err != nil || jsonKept[Download].Load() == 0 {
-		t.Errorf("not counted: %v", err)
+	if _, err := b.Read(make([]byte, 1)); err != nil || jsonKept[Download].Load() < ScanLimit/2 || jsonKept[Download].Load() > ScanLimit {
+		t.Errorf("%d bytes are counted: %v", jsonKept[Download].Load(), err)
 	}
 	if _ = b.Close(); jsonKept[Download].Load() != 0 {
 		t.Error("still counted")
