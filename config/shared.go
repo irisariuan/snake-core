@@ -3,13 +3,15 @@ package config
 import "github.com/irisariuan/snake-core/shared/config"
 
 // Settings that the router reads too are in shared/config: which program a
-// connection belongs to, and what HTTPS interception does.
+// connection belongs to, how a DNS server is asked, and what HTTPS
+// interception does.
 type (
 	App         = config.App
 	AppRule     = config.AppRule
 	AppSite     = config.AppSite
 	MITM        = config.MITM
 	ContentRule = config.ContentRule
+	Resolver    = config.Resolver
 )
 
 // App rule kinds.
@@ -33,6 +35,13 @@ const (
 	ContentRecord  = config.ContentRecord
 	ContentBlock   = config.ContentBlock
 	ContentReplace = config.ContentReplace
+)
+
+// How a DNS server is asked (Leak.DNSProtocol).
+const (
+	DNSPlain     = config.DNSPlain
+	DNSOverTLS   = config.DNSOverTLS
+	DNSOverHTTPS = config.DNSOverHTTPS
 )
 
 // KeepAll is MITM.KeepBodies without a limit.

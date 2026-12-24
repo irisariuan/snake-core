@@ -14,10 +14,10 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 
+	"github.com/irisariuan/snake-core/shared/config"
 	"github.com/irisariuan/snake-core/shared/match"
 	"github.com/irisariuan/snake-core/shared/ruleset"
 )
@@ -387,7 +387,7 @@ type Leak struct {
 	// DNSProtocol is how DNSServer is asked: DNSOverTLS, DNSOverHTTPS,
 	// or DNSPlain ("" is the same). DNSTLSName is the name on the
 	// server's certificate, needed unless the server is a well-known one
-	// (resolverNames), and DNSDoHPath the path of DNS over HTTPS ("":
+	// (config.ResolverNames), and DNSDoHPath the path of DNS over HTTPS ("":
 	// /dns-query). The three belong to DNSServer: they are set beside it
 	// and inherited with it, never alone.
 	DNSProtocol string `json:"dns_protocol,omitempty"`
@@ -425,67 +425,14 @@ const (
 	DNSAnnounced   = "announced"
 )
 
-// How a DNS server is asked (Leak.DNSProtocol), named as on the router.
-const (
-	DNSPlain     = "udp"
-	DNSOverTLS   = "dot" // port 853
-	DNSOverHTTPS = "doh" // port 443
-)
-
-// resolverNames are the certificate names of well-known DNS servers, as
-// on the router.
-var resolverNames = map[string]string{
-	"9.9.9.9":         "dns.quad9.net",
-	"149.112.112.112": "dns.quad9.net",
-	"9.9.9.11":        "dns11.quad9.net",
-	"1.1.1.1":         "cloudflare-dns.com",
-	"1.0.0.1":         "cloudflare-dns.com",
-	"8.8.8.8":         "dns.google",
-	"8.8.4.4":         "dns.google",
-	"94.140.14.14":    "dns.adguard-dns.com",
-	"94.140.15.15":    "dns.adguard-dns.com",
-	"208.67.222.222":  "dns.opendns.com",
-	"208.67.220.220":  "dns.opendns.com",
-	"194.242.2.2":     "dns.mullvad.net",
-}
-
-// Resolver is an encrypted DNS server. The zero one is none.
-type Resolver struct {
-	Over string // DNSOverTLS or DNSOverHTTPS
-	Addr netip.Addr
-	Name string // on its certificate
-	Path string // DNSOverHTTPS
-}
-
-// AddrPort is where the server is asked.
-func (r Resolver) AddrPort() netip.AddrPort {
-	if r.Over == DNSOverHTTPS {
-		return netip.AddrPortFrom(r.Addr, 443)
-	}
-	return netip.AddrPortFrom(r.Addr, 853)
+// dns is how the DNS server of these settings is asked.
+func (l Leak) dns() config.DNS {
+	return config.DNS{Server: l.DNSServer, Protocol: l.DNSProtocol, TLSName: l.DNSTLSName, Path: l.DNSDoHPath}
 }
 
 // Encrypted is the server to ask when it is asked encrypted, else the
 // zero Resolver.
-func (l Leak) Encrypted() Resolver {
-	if l.DNSProtocol != DNSOverTLS && l.DNSProtocol != DNSOverHTTPS {
-		return Resolver{}
-	}
-	a, err := netip.ParseAddr(l.DNSServer)
-	if err != nil {
-		return Resolver{}
-	}
-	r := Resolver{Over: l.DNSProtocol, Addr: a, Name: l.DNSTLSName}
-	if r.Name == "" {
-		r.Name = resolverNames[a.String()]
-	}
-	if r.Over == DNSOverHTTPS {
-		if r.Path = l.DNSDoHPath; r.Path == "" {
-			r.Path = "/dns-query"
-		}
-	}
-	return r
-}
+func (l Leak) Encrypted() Resolver { return l.dns().Encrypted() }
 
 // checkDNS checks the settings of one level (they are inherited
 // together).
@@ -495,33 +442,8 @@ func (l Leak) checkDNS() error {
 			return fmt.Errorf("DNS server %q is not an address", d)
 		}
 	}
-	switch l.DNSProtocol {
-	case "", DNSPlain:
-		return nil
-	case DNSOverTLS, DNSOverHTTPS:
-	default:
-		return fmt.Errorf("DNS protocol %q: want udp, dot or doh", l.DNSProtocol)
-	}
-	r := l.Encrypted()
-	if !r.Addr.IsValid() {
-		return errors.New("encrypted DNS needs the address of a DNS server")
-	}
-	if r.Name == "" {
-		return fmt.Errorf("encrypted DNS needs the name on the certificate of the DNS server %s", l.DNSServer)
-	}
-	if _, err := netip.ParseAddr(r.Name); err != nil && !hostName.MatchString(r.Name) {
-		return fmt.Errorf("%q is not a name a certificate can have", r.Name)
-	}
-	if r.Over == DNSOverHTTPS && !dohPath.MatchString(r.Path) {
-		return fmt.Errorf("the path %q of DNS over HTTPS: want one such as /dns-query", r.Path)
-	}
-	return nil
+	return l.dns().Check()
 }
-
-var (
-	hostName = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$`)
-	dohPath  = regexp.MustCompile(`^/[A-Za-z0-9._~/?=&%-]*$`)
-)
 
 // On reports a setting that may be unset (unset: off).
 func On(b *bool) bool { return b != nil && *b }
