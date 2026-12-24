@@ -230,7 +230,7 @@ func (e *Engine) sniffTCP(app config.App, shared []string, dst netip.AddrPort, a
 			f = e.withReverse(f) // its name may put it into a tunnel
 		}
 		r := e.planOr(f, false)
-		rec, no := e.sniffed.refused(app, dst, r.via == "direct" && shared == nil)
+		rec, no := e.sniffed.refused(app, dst, r.via == "direct")
 		// One that pretends is to be answered, and what refuses the address
 		// says nothing about the sites known to share it.
 		if r.via == "block" && !r.v.Pretend && shared == nil {

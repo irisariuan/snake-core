@@ -5,10 +5,8 @@ import (
 	"io"
 	"net"
 	"net/netip"
-	"os"
 	"slices"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
@@ -341,17 +339,29 @@ func TestSharedAddressRedirectedSince(t *testing.T) {
 	}
 }
 
-// No IPv6 on this network says nothing about sites that share an address and
-// have tunnels.
-func TestSharedAddressNoIPv6Here(t *testing.T) {
-	r := sharedRig(t, config.Policy{ID: 2, Name: "Weak", Enabled: true, Tunnels: []string{"nyc"}, Domains: []string{"weak.example"}})
-	noRoute := &net.OpError{Op: "dial", Err: os.NewSyscallError("connect", syscall.ENETUNREACH)}
-	r.e.sniffed.failed(config.App{}, netip.MustParseAddr("2001:db8::1"), Record{Via: "direct", Error: noRoute.Error()}, noRoute)
-	answered := false
-	r.e.sniffTCP(config.App{}, []string{"site.example"}, netip.MustParseAddrPort("[2001:db8::50]:443"),
-		func() (net.Conn, error) { answered = true; return nil, net.ErrClosed }, func() {})
-	if !answered {
-		t.Error("refused")
+// The name of an encrypted DNS server, which a policy refuses, does not take
+// the other sites at its address with it.
+func TestSharedAddressDoHName(t *testing.T) {
+	const web = sharedAddr + ":443"
+	r := newRig(t, []config.Policy{
+		{ID: 1, Name: "Site", Enabled: true, Tunnels: []string{"nyc"}, Domains: []string{"site.example"}, KillSwitch: config.Ptr(true)},
+		{ID: 2, Name: "All", Enabled: true, Tunnels: []string{"tokyo"}, AllTraffic: true, Leak: config.Leak{BlockDoH: config.Ptr(true)}},
+	})
+	look := func(names ...string) {
+		for _, n := range names {
+			r.e.names.add(netip.MustParseAddr(sharedAddr), []string{n}, time.Hour)
+		}
+	}
+	look("cloudflare-dns.com", "other.example")
+	if got, err := r.hello(t, web, "carrier.example"); got != "tokyo:"+web {
+		t.Errorf("a name nobody looked up: %q %v", got, err)
+	}
+	look("site.example", "cloudflare-dns.com")
+	if got, err := r.hello(t, web, "site.example"); got != "nyc:"+web {
+		t.Errorf("the site: %q %v", got, err)
+	}
+	if got, _ := r.hello(t, web, "cloudflare-dns.com"); got != "" {
+		t.Errorf("the DNS server: %q", got)
 	}
 }
 
