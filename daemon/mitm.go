@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/irisariuan/snake-core/config"
 	"github.com/irisariuan/snake-core/mitm"
@@ -234,7 +235,9 @@ func mitmRoutes(mux *http.ServeMux, d mitmAPI) {
 	})
 	mux.HandleFunc("GET /v1/mitm/live/{id}", func(w http.ResponseWriter, r *http.Request) {
 		id, _ := strconv.ParseUint(r.PathValue("id"), 10, 64)
-		ev, ok := d.mitmProxy().Hub.Event(id)
+		hub := &d.mitmProxy().Hub
+		hub.Flush(2 * time.Second) // a body that just ended is on its way to its file
+		ev, ok := hub.Event(id)
 		if !ok {
 			fail(w, http.StatusNotFound, "this is no longer kept")
 			return

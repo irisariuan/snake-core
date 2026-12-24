@@ -189,7 +189,7 @@ func (h *Hub) clear() {
 }
 
 // Flush waits up to most until the store has written and deleted what it was
-// told to.
+// told to by now.
 func (h *Hub) Flush(most time.Duration) {
 	if h.store != nil {
 		h.store.Wait(most)

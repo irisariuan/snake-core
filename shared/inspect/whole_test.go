@@ -234,3 +234,22 @@ func TestBrokenOff(t *testing.T) {
 		}
 	}
 }
+
+// Nor for long in all when it is only slow.
+func TestSlowerDisk(t *testing.T) {
+	h, dir := &Hub{}, t.TempDir()
+	h.Files(&content.Store{Dir: func() (string, error) { return os.MkdirTemp(dir, "live-*") }, Free: func(string) (uint64, error) { time.Sleep(300 * time.Millisecond); return 1 << 40, nil }}, 32<<10)
+	h.SetContent(true)
+	h.After(0)
+	h.KeepUpTo(-1)
+	began := time.Now()
+	x, answer := begin(h, io.LimitReader(zeros{}, 400<<20))
+	answer()
+	if d := time.Since(began); d > 5*time.Second {
+		t.Fatal(d)
+	}
+	h.Flush(20 * time.Second)
+	if e, _ := h.Event(x.ev.ID); e.RespWhole == nil || !e.RespWhole.Cut {
+		t.Fatalf("%+v", e.RespWhole)
+	}
+}

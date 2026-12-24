@@ -539,6 +539,7 @@ type editBody struct {
 	dec   io.ReadCloser
 	chain *chain
 	out   bytes.Buffer
+	given atomic.Int64 // by Read
 	err   error
 	done  func()
 	ended sync.Once
@@ -546,6 +547,7 @@ type editBody struct {
 
 func (e *editBody) Read(p []byte) (int, error) {
 	n, err := e.read(p)
+	e.given.Add(int64(n))
 	if err != nil {
 		e.end()
 	}
@@ -636,6 +638,8 @@ func (e *editBody) Close() error {
 	e.mu.Lock()
 	e.dec.Close()
 	if e.err == nil {
+		// Who knows the length may close without asking for the end.
+		e.plan.whole = !e.plan.Edits && e.given.Load() == e.plan.Length
 		e.err = net.ErrClosed
 	}
 	e.mu.Unlock()

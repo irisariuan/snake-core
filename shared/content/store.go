@@ -19,7 +19,8 @@ const (
 	freeLeft  = 1 << 30
 	freeEvery = 16 << 20
 	// waitingMost bounds what waits for the disk, in all. A body that finds
-	// no room waits up to diskFor for it, and is cut off then.
+	// no room waits for it, but not more than diskFor in its whole time: then
+	// it is cut off.
 	waitingMost = 2 << 20
 	diskFor     = time.Second
 	// writeMost is what is written at once.
@@ -50,6 +51,8 @@ type Store struct {
 	moved   chan struct{} // closed when jobs gets shorter; nil: nobody waits
 	stuck   bool          // the disk was too slow, and nothing moved since
 	running bool          // work
+	added   uint64        // jobs so far
+	did     uint64        // of them done
 
 	// Only work uses these.
 	dir     string
@@ -101,13 +104,13 @@ func (s *Store) Clear() {
 	}
 }
 
-// Wait waits up to most until the disk has all that was asked for.
+// Wait waits up to most until the disk has all that was asked for by now.
 func (s *Store) Wait(most time.Duration) {
 	late := time.NewTimer(most)
 	defer late.Stop()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for s.running && s.move(late.C) {
+	for all := s.added; s.did < all && s.move(late.C); {
 	}
 }
 
@@ -134,6 +137,7 @@ func (s *Store) add(j job) {
 		s.jobs[n].data = append(s.jobs[n].data, j.data...)
 	} else {
 		s.jobs = append(s.jobs, j)
+		s.added++
 	}
 	s.waiting += len(j.data)
 	if !s.running {
@@ -163,11 +167,11 @@ func (s *Store) work() {
 		}
 		s.mu.Lock()
 		s.waiting -= len(j.data)
+		s.did++
 		s.stuck = false
 		s.tell()
 	}
 	s.running = false
-	s.tell()
 }
 
 func (s *Store) tell() {
@@ -310,6 +314,7 @@ type Kept struct {
 	queued bool  // work has it, or had
 	cut    bool  // no more is taken
 	gone   bool
+	waited time.Duration // for the disk
 
 	// Only work uses these.
 	f      *os.File
@@ -356,8 +361,9 @@ func (k *Kept) wait() bool {
 	if s.waiting < waitingMost {
 		return true
 	}
-	late := time.NewTimer(diskFor)
+	late := time.NewTimer(diskFor - k.waited)
 	defer late.Stop()
+	defer func(from time.Time) { k.waited += time.Since(from) }(time.Now())
 	for s.waiting >= waitingMost && !k.gone && !k.cut {
 		if s.stuck || !s.move(late.C) {
 			s.stuck, k.cut = true, true
