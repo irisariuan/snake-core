@@ -59,7 +59,7 @@ const serverUsage = `snake server: let other devices use this computer as their 
   snake server openvpn|wireguard add <name> [-host H] [-o FILE]
                                      add a device with any OpenVPN or WireGuard
                                      app, write its profile
-  snake server remove <name>         remove a device or client
+  snake server remove <name>         remove a device
   snake server invite                the invite for devices added by code
 `
 
