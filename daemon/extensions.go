@@ -1,0 +1,432 @@
+package daemon
+
+import (
+	"bufio"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/irisariuan/snake-core/config"
+	"github.com/irisariuan/snake-core/engine"
+	"github.com/irisariuan/snake-core/shared/extension"
+	"github.com/irisariuan/snake-core/shared/extension/worker"
+	"github.com/irisariuan/snake-core/shared/match"
+)
+
+// Extensions (package shared/extension). Their code is in the settings, which
+// may come from another device; which code may run is in a file of this device,
+// which is in no answer to a computer that manages this one. Code that changed
+// waits for a new yes, and counts as an extension that failed until then.
+//
+// API, for the apps here only:
+//
+//	GET    /v1/extensions                -> [ExtensionView]
+//	POST   /v1/extensions/{name}/allow   {"code"} the code the person saw and
+//	                                     allows; 409 when it is another by now
+//	DELETE /v1/extensions/{name}/allow   it runs no more
+//	GET    /v1/extensions/{name}/log     -> [{"time","text","problem"}]
+//	DELETE /v1/extensions/{name}/log     forgets it
+//	POST   /v1/extensions/check          {"code"} -> Trial, with "info" or "error"
+//	POST   /v1/extensions/try            {"code","connection"} or
+//	                                     {"code","function":"request","message","body"} -> Trial
+//
+// The calls that change something answer with the list. The last two run code
+// that is not saved and may not run yet, for the person who writes it: what it
+// answers has no effect.
+
+// allowedFile is next to the settings.
+const allowedFile = "extensions-allowed.json"
+
+// ExtensionStatus says how an extension does, without a word of its own.
+type ExtensionStatus struct {
+	Name    string `json:"name"`
+	Allowed bool   `json:"allowed"`
+	// Paused is until when it rests, as it failed several times in a row.
+	Paused *time.Time `json:"paused,omitempty"`
+}
+
+// ExtensionView is an extension for the app.
+type ExtensionView struct {
+	ExtensionStatus
+	Code string `json:"code"`
+	// Before is the code that was allowed last, when that is another.
+	Before *string `json:"before,omitempty"`
+	// Problem is why its last answer is missing.
+	Problem string `json:"problem,omitempty"`
+}
+
+// allowedCode is the code of an extension that may run.
+type allowedCode struct {
+	Name string `json:"name"`
+	Code string `json:"code"`
+}
+
+type extensions struct {
+	path string
+	host *extension.Host
+	logf func(string, ...any)
+	// changed is called, without mu, when other code runs than before.
+	changed func()
+
+	mu      sync.Mutex
+	all     []config.Extension
+	allowed map[string]allowedCode // by match.ExtensionKey
+	bad     error                  // the file cannot be read: nothing runs
+}
+
+func newExtensions(path string, logf func(string, ...any)) *extensions {
+	x := &extensions{path: filepath.Join(filepath.Dir(path), allowedFile), logf: logf, allowed: map[string]allowedCode{}}
+	x.bad = x.load()
+	if x.bad != nil {
+		logf("extensions: which ones may run cannot be read, so none does: %v", x.bad)
+	}
+	limits, on := extension.Computer, extension.Engine(nil)
+	if runtime.GOOS == "ios" || runtime.GOOS == "android" {
+		// An app cannot start a process there, and is without rights itself.
+		limits = extension.Phone
+		on = extension.NewLocal(limits)
+	} else if self, err := os.Executable(); err != nil {
+		logf("extensions: %v", err)
+		on = extension.NewProcess(limits, func() (extension.Worker, error) { return extension.Worker{}, err })
+	} else {
+		on = worker.New(self, false, workerLog(logf))
+	}
+	x.host = extension.NewHost(on, limits, func(name string, problem error) {
+		// Not what the problem says: that can be the script's own words.
+		logf("the extension %q failed several times in a row (%s) and rests for a minute", name, extension.KindOf(problem))
+	})
+	return x
+}
+
+// workerLog passes on what the worker itself reports. Anything else there may
+// be from a script.
+func workerLog(logf func(string, ...any)) io.Writer {
+	return writerFunc(func(b []byte) {
+		s := bufio.NewScanner(strings.NewReader(string(b)))
+		for s.Scan() {
+			if strings.HasPrefix(s.Text(), "extensions: ") {
+				logf("%s", s.Text())
+			}
+		}
+	})
+}
+
+type writerFunc func([]byte)
+
+func (f writerFunc) Write(b []byte) (int, error) { f(b); return len(b), nil }
+
+func (x *extensions) load() error {
+	b, err := os.ReadFile(x.path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var all []allowedCode
+	if err := json.Unmarshal(b, &all); err != nil {
+		return err
+	}
+	for _, a := range all {
+		x.allowed[match.ExtensionKey(a.Name)] = a
+	}
+	return nil
+}
+
+// save writes what is allowed, of the extensions there are. x.mu is held.
+func (x *extensions) save(allowed map[string]allowedCode) error {
+	all := []allowedCode{}
+	for _, e := range x.all {
+		if a, ok := allowed[match.ExtensionKey(e.Name)]; ok {
+			all = append(all, a)
+		}
+	}
+	b, err := json.Marshal(all)
+	if err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(x.path), ".extensions-*.json") // 0600
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	_, err = tmp.Write(b)
+	if cerr := tmp.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), x.path)
+}
+
+func (x *extensions) mayRun(e config.Extension) bool {
+	a, ok := x.allowed[match.ExtensionKey(e.Name)]
+	return ok && a.Code == e.Code
+}
+
+// set has the extensions of cfg run, those that may.
+func (x *extensions) set(cfg *config.Config) {
+	x.mu.Lock()
+	x.all = cfg.Extensions
+	x.give()
+	x.mu.Unlock()
+	if x.changed != nil {
+		x.changed()
+	}
+}
+
+// give tells the host. x.mu is held.
+func (x *extensions) give() {
+	list := make([]extension.Source, 0, len(x.all))
+	for _, e := range x.all {
+		list = append(list, extension.Source{Name: e.Name, Code: e.Code, Allowed: x.mayRun(e)})
+	}
+	x.host.Set(list)
+}
+
+func (x *extensions) close() {
+	if x != nil {
+		x.host.Close()
+	}
+}
+
+// ask is who answers for them.
+func (x *extensions) ask() engine.AskExtension {
+	if x == nil {
+		return nil
+	}
+	return x.host.Connection
+}
+
+var (
+	errNoExtension    = errors.New("there is no such extension")
+	errOtherExtension = errors.New("the code of the extension changed meanwhile: look at it again")
+)
+
+// allow lets the extension run with code, which the person saw; nil: it runs
+// no more. On this device only.
+func (x *extensions) allow(name string, code *string) error {
+	err := func() error {
+		x.mu.Lock()
+		defer x.mu.Unlock()
+		if x.bad != nil {
+			// Nothing in it can be used, and the person decides anew.
+			x.logf("extensions: starting a new list of those that may run")
+		}
+		key := match.ExtensionKey(name)
+		next := map[string]allowedCode{}
+		for k, a := range x.allowed {
+			next[k] = a
+		}
+		found := false
+		for _, e := range x.all {
+			if match.ExtensionKey(e.Name) != key {
+				continue
+			}
+			found = true
+			if code == nil {
+				delete(next, key)
+			} else if *code != e.Code {
+				return errOtherExtension
+			} else {
+				next[key] = allowedCode(e)
+			}
+		}
+		if !found {
+			return errNoExtension
+		}
+		if err := x.save(next); err != nil {
+			return fmt.Errorf("could not save which extensions may run: %w", err)
+		}
+		x.allowed, x.bad = next, nil
+		x.give()
+		return nil
+	}()
+	if err == nil && x.changed != nil {
+		x.changed()
+	}
+	return err
+}
+
+func (x *extensions) statusOf(e config.Extension) (ExtensionStatus, string) {
+	s, st := ExtensionStatus{Name: e.Name, Allowed: x.mayRun(e)}, x.host.State(e.Name)
+	if !st.Paused.IsZero() {
+		s.Paused = &st.Paused
+	}
+	return s, st.Problem
+}
+
+func (x *extensions) status() (out []ExtensionStatus) {
+	if x == nil { // a Daemon that was not started (tests)
+		return nil
+	}
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	for _, e := range x.all {
+		s, _ := x.statusOf(e)
+		out = append(out, s)
+	}
+	return out
+}
+
+func (x *extensions) views() []ExtensionView {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	out := []ExtensionView{}
+	for _, e := range x.all {
+		v := ExtensionView{Code: e.Code}
+		v.ExtensionStatus, v.Problem = x.statusOf(e)
+		if a, ok := x.allowed[match.ExtensionKey(e.Name)]; ok && !v.Allowed {
+			v.Before = &a.Code
+		}
+		out = append(out, v)
+	}
+	return out
+}
+
+func (d *Daemon) withExtensions(f func(*extensions)) { f(d.ext) }
+
+// withExtensions reads them for each call: a helper that ran since may have
+// changed the file. A process starts only when one is asked something.
+func (o *Offline) withExtensions(f func(*extensions)) {
+	o.extMu.Lock()
+	defer o.extMu.Unlock()
+	x := newExtensions(o.path, func(string, ...any) {}) // the app asks often
+	defer x.close()
+	x.set(o.Config())
+	f(x)
+}
+
+// keepExtensions puts back the extensions that settings sent as body lack
+// because the app does not know them. One that removes the last sends an empty
+// list.
+func keepExtensions(body []byte, was, now *config.Config) {
+	var sent struct{ Extensions *json.RawMessage }
+	if len(was.Extensions) > 0 && json.Unmarshal(body, &sent) == nil && sent.Extensions == nil {
+		now.Extensions = was.Extensions
+	}
+}
+
+// trialMax is the longest question to try code with: the code and a body, which
+// grow in JSON.
+const trialMax = 8 << 20
+
+// Trial is what code that was only tried did.
+type Trial struct {
+	// One of these three is set, unless Error is.
+	Info    *extension.Info    `json:"info,omitempty"`
+	Verdict *extension.Verdict `json:"verdict,omitempty"`
+	Change  *TrialChange       `json:"change,omitempty"`
+	Log     []string           `json:"log"`
+	Error   *extension.Error   `json:"error,omitempty"`
+}
+
+// TrialChange is extension.Change. Without Body the message keeps its own.
+type TrialChange struct {
+	Block   bool              `json:"block,omitempty"`
+	Reply   bool              `json:"reply,omitempty"`
+	Message extension.Message `json:"message"`
+	Body    *string           `json:"body,omitempty"`
+}
+
+func trialOf(t extension.Trial, set func(*Trial)) Trial {
+	out := Trial{Log: append([]string{}, t.Log...), Error: t.Err}
+	if t.Err == nil {
+		set(&out)
+	}
+	return out
+}
+
+func extensionRoutes(mux *http.ServeMux, d api) {
+	route := func(pattern string, f func(w http.ResponseWriter, r *http.Request, x *extensions)) {
+		mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
+			if fromController(r) { // controlled does not let them come here either
+				fail(w, http.StatusForbidden, onlyHere)
+				return
+			}
+			d.withExtensions(func(x *extensions) { f(w, r, x) })
+		})
+	}
+	read := func(w http.ResponseWriter, r *http.Request, to any) bool {
+		err := json.NewDecoder(http.MaxBytesReader(w, r.Body, trialMax)).Decode(to)
+		if err != nil {
+			fail(w, http.StatusBadRequest, err.Error())
+		}
+		return err == nil
+	}
+	allow := func(w http.ResponseWriter, x *extensions, name string, code *string) {
+		switch err := x.allow(name, code); {
+		case errors.Is(err, errNoExtension):
+			fail(w, http.StatusNotFound, err.Error())
+		case errors.Is(err, errOtherExtension):
+			fail(w, http.StatusConflict, err.Error())
+		case err != nil:
+			fail(w, http.StatusInternalServerError, err.Error())
+		default:
+			writeJSON(w, x.views())
+		}
+	}
+	route("GET /v1/extensions", func(w http.ResponseWriter, r *http.Request, x *extensions) { writeJSON(w, x.views()) })
+	route("POST /v1/extensions/{name}/allow", func(w http.ResponseWriter, r *http.Request, x *extensions) {
+		var q struct{ Code *string }
+		if !read(w, r, &q) {
+			return
+		}
+		if q.Code == nil {
+			fail(w, http.StatusBadRequest, "say which code may run")
+			return
+		}
+		allow(w, x, r.PathValue("name"), q.Code)
+	})
+	route("DELETE /v1/extensions/{name}/allow", func(w http.ResponseWriter, r *http.Request, x *extensions) {
+		allow(w, x, r.PathValue("name"), nil)
+	})
+	route("GET /v1/extensions/{name}/log", func(w http.ResponseWriter, r *http.Request, x *extensions) {
+		writeJSON(w, x.host.Log(r.PathValue("name")))
+	})
+	route("DELETE /v1/extensions/{name}/log", func(w http.ResponseWriter, r *http.Request, x *extensions) {
+		x.host.ClearLog(r.PathValue("name"))
+		writeJSON(w, x.views())
+	})
+	route("POST /v1/extensions/check", func(w http.ResponseWriter, r *http.Request, x *extensions) {
+		var q struct{ Code string }
+		if read(w, r, &q) {
+			t := x.host.Check(q.Code)
+			writeJSON(w, trialOf(t, func(o *Trial) { o.Info = &t.Info }))
+		}
+	})
+	route("POST /v1/extensions/try", func(w http.ResponseWriter, r *http.Request, x *extensions) {
+		var q struct {
+			Code       string
+			Connection *extension.Connection
+			Function   string
+			Message    *extension.Message
+			Body       *string // of the message
+		}
+		if !read(w, r, &q) {
+			return
+		}
+		switch {
+		case q.Connection != nil:
+			q.Connection.At(time.Now())
+			t := x.host.TryConnection(q.Code, *q.Connection)
+			writeJSON(w, trialOf(t, func(o *Trial) { o.Verdict = &t.Connection }))
+		case q.Message != nil && (q.Function == extension.OnRequest || q.Function == extension.OnAnswer):
+			q.Message.Body = q.Body
+			t := x.host.TryMessage(q.Code, q.Function, *q.Message)
+			c := t.Message
+			writeJSON(w, trialOf(t, func(o *Trial) { o.Change = &TrialChange{c.Block, c.Reply, c.Message, c.Message.Body} }))
+		default:
+			fail(w, http.StatusBadRequest, "say what to try it with")
+		}
+	})
+}

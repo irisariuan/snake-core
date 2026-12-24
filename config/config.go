@@ -878,6 +878,8 @@ type Config struct {
 	// it is from before: Load writes its lines the new way. Validate sets it
 	// when there are any.
 	QuotedSites bool `json:"quoted_sites,omitempty"`
+	// Extensions are the scripts that extension: rules call.
+	Extensions []Extension `json:"extensions,omitempty"`
 	// OtherDNS is the tunnel (id) that asks the name lookups no policy
 	// takes; "" asks them directly. In connected mode it is used away
 	// from saved routers only. On macOS
@@ -1068,6 +1070,9 @@ func (c *Config) SavedRules(p Policy) (domains []string, asns []int, cidrs []str
 // Validate reports the first problem that makes the configuration
 // unusable.
 func (c *Config) Validate() error {
+	if err := checkExtensions(c.Extensions); err != nil {
+		return err
+	}
 	// A removed tunnel no longer asks the other lookups: they go direct.
 	if c.OtherDNS != "" {
 		if _, ok := c.Tunnel(c.OtherDNS); !ok {

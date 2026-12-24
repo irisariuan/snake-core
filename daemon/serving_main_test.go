@@ -8,6 +8,7 @@ import (
 
 	"github.com/irisariuan/snake-core/config"
 	"github.com/irisariuan/snake-core/inbound"
+	"github.com/irisariuan/snake-core/shared/extension/worker"
 )
 
 // fakeAwake stands for keepawake.Lock in tests.
@@ -44,6 +45,9 @@ var testRules struct {
 }
 
 func TestMain(m *testing.M) {
+	if len(os.Args) > 1 && os.Args[1] == worker.Arg { // as in cmd/snaked
+		os.Exit(worker.Main(os.Args[2:]))
+	}
 	setInbound = func(_ []string, rules []inbound.Rule) error {
 		testRules.Lock()
 		testRules.last, testRules.sets = rules, testRules.sets+1

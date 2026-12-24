@@ -72,6 +72,30 @@ func (e *Engine) answers(f decide.Flow, look func(f decide.Flow)) *ruleset.Said 
 	if !uses {
 		return nil
 	}
+	return askAll(f, place, look, e.said.about)
+}
+
+// Answers asks the extensions that dec needs to know about to decide f, which
+// is only a look (nothing is kept).
+func Answers(dec *decide.Engine, f decide.Flow, ask AskExtension) *ruleset.Said {
+	if !dec.UsesExtensions() || ask == nil {
+		return nil
+	}
+	return askAll(f, dec.Place(f.At), func(f decide.Flow) { f.Opening = false; dec.Decide(f) },
+		func(name string, c extension.Connection) ruleset.Says {
+			c.At(time.Now())
+			return saysOf(ask(name, c))
+		})
+}
+
+func saysOf(v extension.Verdict, err error) ruleset.Says {
+	if err != nil {
+		return ruleset.Says{Failed: true}
+	}
+	return ruleset.Says{Yes: v.Yes, Block: v.Block, Word: v.Word}
+}
+
+func askAll(f decide.Flow, place string, look func(f decide.Flow), about func(string, extension.Connection) ruleset.Says) *ruleset.Said {
 	f.Extensions = &ruleset.Said{}
 	began := time.Now()
 	for i := range asksMax {
@@ -80,7 +104,7 @@ func (e *Engine) answers(f decide.Flow, look func(f decide.Flow)) *ruleset.Said 
 		if name == "" || i > 0 && time.Since(began) > asksFor {
 			break
 		}
-		f.Extensions.Set(name, e.said.about(name, connectionOf(f, place)))
+		f.Extensions.Set(name, about(name, connectionOf(f, place)))
 	}
 	return f.Extensions
 }
@@ -148,8 +172,6 @@ func (s *said) about(name string, c extension.Connection) ruleset.Says {
 		close(done)
 	}()
 	c.At(now)
-	if v, err := ask(name, c); err == nil {
-		k.says = ruleset.Says{Yes: v.Yes, Block: v.Block, Word: v.Word}
-	}
+	k.says = saysOf(ask(name, c))
 	return k.says
 }

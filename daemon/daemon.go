@@ -127,6 +127,8 @@ type Daemon struct {
 	// asn are the address lists for asn: rules (asn.go).
 	asn asnLists
 
+	ext *extensions // extensions.go
+
 	// sessions keeps what rules with ttl=-1 decided (sessions.go).
 	sessions *sessionsFile
 
@@ -175,6 +177,9 @@ func StartLog(path string, sys platform.System, log *Log) (*Daemon, error) {
 		asn: asnLists{dir: asnDir(path), kick: make(chan struct{}, 1)}}
 	d.mitm = newMITM(path)
 	d.eng.SetMITM(d.mitm)
+	d.ext = newExtensions(path, logf)
+	d.ext.changed = d.eng.ForgetExtensions
+	d.eng.SetExtensions(d.ext.host.Connection)
 	d.sessions = keepSessions(path, d.eng.Sessions(), logf)
 	if rs, ok := sys.(platform.ResolverSource); ok {
 		d.eng.SetResolvers([]netip.Addr{platform.DNS4, platform.DNS6}, rs.Resolvers)
@@ -243,6 +248,7 @@ func (d *Daemon) Close() {
 	d.stopServing()
 	d.sys.Close()
 	d.cap.Close()
+	d.ext.close()
 	if d.sessions != nil {
 		d.sessions.close()
 	}
@@ -515,6 +521,9 @@ func (d *Daemon) swapConfig(cfg *config.Config) []string {
 	// the traffic whenever the device is not at home.
 	ids := used(cfg)
 	d.setMITM(cfg)
+	if d.ext != nil {
+		d.ext.set(cfg)
+	}
 	d.mu.Lock()
 	dec := d.decideLocked(cfg) // first: when it panics the old one goes on
 	old := d.tunnels
@@ -846,8 +855,9 @@ type TunnelStatus struct {
 // quiet=1 of /v1/mitm/live, "policy_mitm" config.Policy.MITM,
 // "mitm_move" POST /v1/mitm/move, "mitm_ech" config.MITM.ECHAsSent,
 // "open_ech" config.MITM.OpenECH, "fake" the fake: lines and
-// POST /v1/mitm/fake.
-var features = []string{"country", "selection", "dns_protocol", "own_dns", "sniff_sni", "drop_mode", "webrtc", "mitm", "all_private", "missing", "follow_router", "follow_own", "path", "problems", "mitm_rules", "mitm_activity", "policy_mitm", "mitm_move", "mitm_ech", "open_ech", "fake"}
+// POST /v1/mitm/fake, "extensions" config.Config.Extensions and the calls
+// under /v1/extensions.
+var features = []string{"country", "selection", "dns_protocol", "own_dns", "sniff_sni", "drop_mode", "webrtc", "mitm", "all_private", "missing", "follow_router", "follow_own", "path", "problems", "mitm_rules", "mitm_activity", "policy_mitm", "mitm_move", "mitm_ech", "open_ech", "fake", "extensions"}
 
 // Status is the daemon's state.
 type Status struct {
@@ -891,6 +901,8 @@ type Status struct {
 	// Paused is the running pause (nil: not paused). Until is absent for
 	// a pause that lasts until resumed.
 	Paused *PauseStatus `json:"paused,omitempty"`
+	// Extensions says which of the extensions may run here and do.
+	Extensions []ExtensionStatus `json:"extensions,omitempty"`
 	// Profile is the profile running now (nil: every policy runs).
 	Profile *ProfileStatus `json:"profile,omitempty"`
 	// Policies say how each policy's connections go right now, in the
@@ -990,6 +1002,7 @@ func (d *Daemon) Status() Status {
 		s.Tunnels = append(s.Tunnels, ts)
 	}
 	s.RouterPolicies = d.offeredBy(d.cfg)
+	s.Extensions = d.ext.status()
 	s.Server = srv
 	s.Gateway = gws
 	// Not compiled again: apps ask for the status every second or two, and
@@ -1020,17 +1033,19 @@ func (d *Daemon) Test(app config.App, name string, dst netip.Addr) (decide.Verdi
 	d.mu.Lock()
 	cfg := d.cfg
 	d.mu.Unlock()
-	return testFlow(cfg, d.asn.prefixes, d.eng.At(), d.eng.Sessions(), app, name, dst, d.eng.Near(dst), d.eng.ReverseNames(dst)), nil
+	return testFlow(cfg, d.asn.prefixes, d.eng.At(), d.eng.Sessions(), app, name, dst, d.eng.Near(dst), d.eng.ReverseNames(dst), d.ext.ask()), nil
 }
 
-func testFlow(cfg *config.Config, asn decide.ASNPrefixes, at string, s *decide.Sessions, app config.App, name string, dst netip.Addr, near bool, reverse []string) decide.Verdict {
+func testFlow(cfg *config.Config, asn decide.ASNPrefixes, at string, s *decide.Sessions, app config.App, name string, dst netip.Addr, near bool, reverse []string, ask engine.AskExtension) decide.Verdict {
 	f := decide.Flow{At: at, App: app, Dst: dst, Sessions: s, Near: near}
 	if name != "" {
 		f.Names = []string{name}
 	} else {
 		f.Reverse = reverse
 	}
-	v := decide.New(cfg, asn).Decide(f)
+	dec := decide.New(cfg, asn)
+	f.Extensions = engine.Answers(dec, f, ask)
+	v := dec.Decide(f)
 	// "The router decides" goes out as it is (ActionDirect), but it is
 	// the router's rules that say where: not the same answer.
 	if v.RouterDecides {

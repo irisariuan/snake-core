@@ -25,6 +25,8 @@ type Offline struct {
 	mu   sync.Mutex
 	asn  asnLists // what a running helper downloaded (asn.go)
 	log  *Log
+	// extMu is held while the extensions are used (extensions.go).
+	extMu sync.Mutex
 }
 
 // NewOffline checks that the configuration at path can be read. log is
@@ -77,6 +79,7 @@ func (o *Offline) Status() Status {
 	if f, err := readFollowStore(o.path); err == nil {
 		s.Follows = f.views(cfg, nil)
 	}
+	o.withExtensions(func(x *extensions) { s.Extensions = x.status() })
 	s.Unsupported = o.unsupported(cfg)
 	return s
 }
@@ -116,9 +119,12 @@ func (o *Offline) RestartTunnel(string) error { return ErrNotUsed }
 func (o *Offline) Records() []engine.Record { return []engine.Record{} }
 
 // Test says where a connection would go.
-func (o *Offline) Test(app config.App, name string, dst netip.Addr) (decide.Verdict, error) {
+func (o *Offline) Test(app config.App, name string, dst netip.Addr) (v decide.Verdict, _ error) {
 	if name == "" && !dst.IsValid() && !app.Known() {
 		return decide.Verdict{}, fmt.Errorf("give a name, an address or an app")
 	}
-	return testFlow(o.Config(), o.asn.prefixes, "", nil, app, name, dst, false, nil), nil
+	o.withExtensions(func(x *extensions) {
+		v = testFlow(o.Config(), o.asn.prefixes, "", nil, app, name, dst, false, nil, x.ask())
+	})
+	return v, nil
 }

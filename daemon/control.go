@@ -94,7 +94,8 @@ func fromController(r *http.Request) bool { return r.Context().Value(controllerK
 // not say who else may manage this computer, manage others through it,
 // or start and stop the helper: that would shut them out. Nor may they
 // change HTTPS interception (setsMITM), which gives away what is inside
-// the connections.
+// the connections. They may change the code of extensions, but not allow it to
+// run: changed code waits for the person at the computer (extensions.go).
 func controlled(h http.Handler) http.Handler {
 	mux := http.NewServeMux()
 	marked := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

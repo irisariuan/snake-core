@@ -42,7 +42,7 @@ func Main(args []string) int {
 	}
 	extension.Warm()
 	if err := drop(limits == extension.Phone); err != nil {
-		fmt.Fprintln(os.Stderr, "extensions do not run, as their process could not give up its rights:", err)
+		fmt.Fprintln(os.Stderr, "extensions: they do not run, as their process could not give up its rights:", err)
 		return 1
 	}
 	if err := extension.Serve(os.Stdin, os.Stdout, limits); err != nil {
@@ -69,7 +69,7 @@ func start(path string, args []string, log io.Writer) (w extension.Worker, err e
 			break
 		}
 		if i == 0 && log != nil {
-			fmt.Fprintln(log, "this system cannot keep the process of the extensions apart in every way:", err)
+			fmt.Fprintln(log, "extensions: this system cannot keep their process apart in every way:", err)
 		}
 	}
 	return w, err

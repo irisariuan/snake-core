@@ -6,6 +6,7 @@
 //	snaked install [-socket-owner id]   install as a system service and start (macOS, Windows)
 //	snaked uninstall                    stop and remove the service
 //	snaked version                      print the version the apps show
+//	snaked extension-worker             the process that runs extensions; the helper starts it
 package main
 
 import (
@@ -22,6 +23,7 @@ import (
 
 	"github.com/irisariuan/snake-core/daemon"
 	"github.com/irisariuan/snake-core/platform"
+	"github.com/irisariuan/snake-core/shared/extension/worker"
 )
 
 // options are the run flags.
@@ -30,6 +32,9 @@ type options struct {
 }
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == worker.Arg {
+		os.Exit(worker.Main(os.Args[2:]))
+	}
 	if len(os.Args) > 1 {
 		var err error
 		switch os.Args[1] {

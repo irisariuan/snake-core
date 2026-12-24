@@ -44,6 +44,7 @@ import (
 //	POST /v1/lookup    {"name":"host or address","type":"A","via":"","server":""} ask DNS; via "": where the policies send it, "direct" or a tunnel's id -> dnslookup.Result
 //	GET  /v1/path?policy=ID or ?tunnel=ID  the routers and servers on the way, asked now -> Path (path.go)
 //	     /v1/mitm…  HTTPS interception (mitm.go)
+//	     /v1/extensions…  scripts that rules call (extensions.go)
 //	GET  /v1/logs?after=SEQ  what the helper reported lately -> [{"seq","time","text"}]
 //	POST /v1/tunnels/{id}/restart  close one tunnel and open it again -> status
 //	GET  /v1/server    the snakey server for other devices (server.go)
@@ -97,6 +98,8 @@ type api interface {
 	Path(ctx context.Context, policy int) (Path, error)
 	TunnelPath(ctx context.Context, id string) (Path, error)
 	Logs() *Log
+	// withExtensions calls f with the extensions, which are not kept.
+	withExtensions(f func(*extensions))
 	Pause(time.Duration)
 	Resume()
 	RestartTunnel(id string) error
@@ -154,6 +157,7 @@ func readConfig(w http.ResponseWriter, r *http.Request) ([]byte, bool) {
 func handler(d api) http.Handler {
 	mux := http.NewServeMux()
 	followRoutes(mux, d)
+	extensionRoutes(mux, d)
 	mux.HandleFunc("GET /v1/status", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, d.Status()) })
 	// The configuration, with its "revision" where others may change it
 	// too. A PUT with ?revision= is refused with 409 when that is no
@@ -190,6 +194,7 @@ func handler(d api) http.Handler {
 			return
 		}
 		keepMITM(body, d.Config(), cfg, fromController(r))
+		keepExtensions(body, d.Config(), cfg)
 		if err := rules.CheckSize(cfg); err != nil {
 			fail(w, http.StatusBadRequest, err.Error())
 			return
@@ -320,7 +325,8 @@ func handler(d api) http.Handler {
 			fail(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		o := rules.Options{Mode: q.Mode, Cursor: -1, Apps: q.Apps, Stat: runtime.GOOS != "ios" && runtime.GOOS != "android" && !fromController(r)}
+		o := rules.Options{Mode: q.Mode, Cursor: -1, Apps: q.Apps, Stat: runtime.GOOS != "ios" && runtime.GOOS != "android" && !fromController(r),
+			Extensions: d.Config().ExtensionNames()}
 		if q.Cursor != nil {
 			o.Cursor = *q.Cursor
 			recs := d.Records()
