@@ -237,7 +237,7 @@ func (x *Exchange) Request(req *http.Request, host string) (blocked bool) {
 			})
 		} else if p := x.picture(req.Header); p != nil {
 			req.Body = p.Wrap(&countBody{rc: req.Body, n: &x.ev.Sent, mu: &x.mu}, req.Header.Get("Content-Encoding"), func() {
-				x.o.Hub.picture(x.ev.ID, x.gen, p.Picture(), true)
+				x.keepPicture(p.Picture(), true)
 			})
 		} else {
 			req.Body = &countBody{rc: req.Body, n: &x.ev.Sent, mu: &x.mu}
@@ -290,7 +290,7 @@ func (x *Exchange) Response(resp *http.Response, host string) (blocked bool) {
 	}
 	if p := x.picture(resp.Header); p != nil {
 		resp.Body = p.Wrap(body, resp.Header.Get("Content-Encoding"), func() {
-			x.o.Hub.picture(x.ev.ID, x.gen, p.Picture(), false)
+			x.keepPicture(p.Picture(), false)
 			x.Finish(nil)
 		})
 		return false
@@ -306,6 +306,18 @@ func (x *Exchange) picture(h http.Header) *content.Plan {
 		return nil
 	}
 	return content.NewPicture(h, &x.o.Hub.room, x.o.Decoder)
+}
+
+// keepPicture hands a picture to the hub, which may not have the exchange yet:
+// nobody watched when it began.
+func (x *Exchange) keepPicture(b []byte, sent bool) {
+	x.mu.Lock()
+	told := x.told
+	x.mu.Unlock()
+	if !told {
+		x.publish()
+	}
+	x.o.Hub.picture(x.ev.ID, x.gen, b, sent)
 }
 
 // Finish ends the exchange (once).

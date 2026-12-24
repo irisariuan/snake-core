@@ -231,7 +231,7 @@ func (r *Room) give(n int) { r.left.Add(int64(n)) }
 // nil: these headers are not of one, or it is too large.
 func NewPicture(h http.Header, room *Room, more Decoder) *Plan {
 	mt, _, _ := strings.Cut(h.Get("Content-Type"), ";")
-	if room.most == 0 || !strings.HasPrefix(strings.ToLower(strings.TrimSpace(mt)), "image/") || textLike(mt) {
+	if room.most == 0 || h.Get("Content-Range") != "" || !strings.HasPrefix(strings.ToLower(strings.TrimSpace(mt)), "image/") || textLike(mt) {
 		return nil
 	}
 	size, err := strconv.ParseInt(h.Get("Content-Length"), 10, 64)
@@ -433,6 +433,9 @@ func (p *Plan) Wrap(body io.ReadCloser, encoding string, done func()) io.ReadClo
 			if err != nil {
 				if err == io.EOF {
 					_ = ch.close()
+				} else if p.room != nil && !p.cut {
+					p.cut = true
+					p.drop()
 				}
 				// The rest is passed without being matched.
 				_, _ = io.Copy(io.Discard, pr)
@@ -512,8 +515,9 @@ func (e *editBody) Close() error {
 type tapBody struct {
 	plan     *Plan
 	src      io.ReadCloser
-	seen     atomic.Int64 // bytes of src
-	eof      atomic.Bool
+	seen     atomic.Int64 // bytes of src that the copy got
+	eof      atomic.Bool  // and it got all
+	lost     bool         // a Close during a Read came before its bytes
 	pw       *io.PipeWriter
 	finished chan struct{}
 	done     func()
@@ -523,11 +527,14 @@ type tapBody struct {
 func (t *tapBody) Read(p []byte) (int, error) {
 	n, err := t.src.Read(p)
 	if n > 0 {
-		t.seen.Add(int64(n))
-		_, _ = t.pw.Write(p[:n])
+		if _, werr := t.pw.Write(p[:n]); werr == nil {
+			t.seen.Add(int64(n))
+		} else {
+			t.lost = true
+		}
 	}
 	if err != nil {
-		t.eof.Store(err == io.EOF)
+		t.eof.Store(err == io.EOF && !t.lost)
 		t.end()
 	}
 	return n, err

@@ -443,6 +443,39 @@ func TestOptions(t *testing.T) {
 	x.Finish(nil)
 }
 
+// Parts are not kept, and who looks only once the picture is on its way sees it, too.
+func TestPicturesLate(t *testing.T) {
+	h := &Hub{}
+	h.Pictures(100)
+	h.SetContent(true)
+	raw := encode(t, "gzip", "picture")
+	for name, c := range map[string]struct {
+		h    http.Header
+		body []byte
+		want int
+	}{
+		"whole":    {http.Header{"Content-Encoding": {"gzip"}}, raw, 7},
+		"cut gzip": {http.Header{"Content-Encoding": {"gzip"}}, raw[:len(raw)-4], 0},
+		"a range":  {http.Header{"Content-Range": {"bytes 0-8/5000"}}, []byte("123456789"), 0},
+	} {
+		x := exchange(nil, h)
+		get, _ := http.NewRequest("GET", "https://www.example.com/", nil)
+		x.Request(get, "www.example.com")
+		c.h.Set("Content-Type", "image/png")
+		resp := &http.Response{StatusCode: 200, Header: c.h, Body: io.NopCloser(bytes.NewReader(c.body))}
+		x.Response(resp, "www.example.com")
+		if h.Watching() || x.told {
+			t.Fatal("somebody watches")
+		}
+		v := h.Subscribe()
+		_, _ = io.ReadAll(resp.Body)
+		if e, _ := h.Event(x.ev.ID); len(e.RespImage) != c.want {
+			t.Errorf("%s: %d", name, len(e.RespImage))
+		}
+		v.Close()
+	}
+}
+
 func TestPictures(t *testing.T) {
 	const most = 40 << 10
 	h := &Hub{}
