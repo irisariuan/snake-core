@@ -286,7 +286,7 @@ func TestMoveMITM(t *testing.T) {
 	code, b := call("POST", "/v1/mitm/move", `{"name":"Rest"}`)
 	now := d.Config()
 	if code != http.StatusOK || !strings.Contains(b, `"policies":["A"]`) || !strings.Contains(b, `"added":"Rest"`) || len(now.Policies) != 2 ||
-		len(now.Policies[0].MITM) != 1 || len(now.Policies[1].MITM) != 2 || len(now.MITM.SiteRules) != 0 {
+		len(now.Policies[0].MITM) != 2 || len(now.Policies[1].MITM) != 2 || len(now.MITM.SiteRules) != 0 {
 		t.Errorf("%d %s %+v", code, b, now)
 	}
 	if code, b := call("POST", "/v1/mitm/move", `{"name":"Rest"}`); code != http.StatusOK || !strings.Contains(b, `"policies":[]`) || len(d.Config().Policies) != 2 {

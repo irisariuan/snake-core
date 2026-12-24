@@ -34,9 +34,9 @@ func TestMoveMITM(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	films := "films.test record:*;text:x drop:films.test/ads"
-	for i, want := range []string{films, strings.Join(list, " "), "bank.test record:*;text:x", "", "** !shop.test record:*;text:x", films, strings.Join(list, " "),
-		strings.Join(list, " "), films, "bank.test record:*;text:x", strings.Join(list, " ")} {
+	films := "films.test !shop.test record:*;text:x drop:films.test/ads"
+	for i, want := range []string{films, strings.Join(list, " "), "bank.test !shop.test record:*;text:x drop:films.test/ads", "", "** !shop.test record:*;text:x drop:films.test/ads", films, strings.Join(list, " "),
+		strings.Join(list, " "), films, "bank.test !shop.test record:*;text:x drop:films.test/ads", strings.Join(list, " ")} {
 		if got := strings.Join(out.Policies[i].MITM, " "); got != want {
 			t.Errorf("%s: %q, want %q", out.Policies[i].Name, got, want)
 		}
@@ -53,5 +53,17 @@ func TestMoveMITM(t *testing.T) {
 	again, moved, err := out.MoveMITM("Rest")
 	if err != nil || moved.Added != "" || len(again.Policies) != 11 || !slices.Contains(again.Policies[10].MITM, "new.test") {
 		t.Errorf("%v %+v", err, moved)
+	}
+	// Every one that takes nothing gets it: the first that is on counts. A
+	// name of one word is kept, an address never was one.
+	out.Policies[10].Enabled, out.Policies[10].MITMHeld = false, true
+	out.MITM.Domains = []string{"nas", "!192.0.2.1", "!last.test"}
+	again, moved, err = out.MoveMITM("More")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(again.Policies[11].MITM, " "); got != "=nas *.nas !last.test" || moved.Added != "More" || !slices.Contains(moved.Waiting, "Rest") ||
+		!slices.Contains(again.Policies[10].MITM, "!last.test") || !slices.Equal(moved.Left, []string{"!192.0.2.1"}) {
+		t.Errorf("%q %+v", got, moved)
 	}
 }

@@ -28,15 +28,21 @@ type MovedMITM struct {
 	// Added is a new policy that takes nothing, for the connections that no
 	// policy takes; "": one was there.
 	Added string `json:"added,omitempty"`
+	// Waiting are those of Policies whose lines are not used until the
+	// person says so (Policy.MITMHeld).
+	Waiting []string `json:"waiting,omitempty"`
+	// Left are lines that no list takes any more: addresses, which never
+	// were the name of a site.
+	Left []string `json:"left,omitempty"`
 }
 
 // MoveMITM returns the settings with the lines of the list for all
 // connections in the policies' own lists. No connection goes another way for
-// it, and no site is opened that was not: each policy gets the lines for sites
-// it can take, with what the list leaves out there, and the whole list goes to
-// a policy that takes nothing (name, when there is none yet). A policy may
-// take a site under another name only, that of an alias: the site is left
-// alone then. c is not changed.
+// it, and no site is opened that was not. Each policy gets the lines for sites
+// it can take, and with them all that leave a site out or do something: it may
+// take a connection by another name of the site, that of an alias. (A site
+// that it takes only so is left alone then.) The whole list goes to a policy
+// that takes nothing (name, when there is none yet). c is not changed.
 func (c *Config) MoveMITM(name string) (*Config, MovedMITM, error) {
 	out, moved := new(Config), MovedMITM{Policies: []string{}}
 	b, err := json.Marshal(c)
@@ -46,7 +52,19 @@ func (c *Config) MoveMITM(name string) (*Config, MovedMITM, error) {
 	if err != nil {
 		return nil, moved, err
 	}
-	list := slices.Concat(out.MITM.Domains, out.MITM.SiteRules)
+	var list []string
+	for _, d := range slices.Concat(out.MITM.Domains, out.MITM.SiteRules) {
+		_, err := sitelist.Read(d)
+		n := strings.TrimPrefix(d, "!")
+		switch {
+		case err == nil:
+			list = append(list, d)
+		case n == d && !strings.ContainsAny(n, ".:"): // a name of one word, with what is below it
+			list = append(list, "="+n, "*."+n)
+		default:
+			moved.Left = append(moved.Left, d)
+		}
+	}
 	out.MITM.Domains, out.MITM.SiteRules = []string{}, nil
 	if len(list) == 0 {
 		return out, moved, nil
@@ -60,6 +78,9 @@ func (c *Config) MoveMITM(name string) (*Config, MovedMITM, error) {
 		}
 		if len(p.MITM) > n {
 			moved.Policies = append(moved.Policies, p.Name)
+			if p.MITMHeld {
+				moved.Waiting = append(moved.Waiting, p.Name)
+			}
 		}
 	}
 	rest := false
@@ -68,8 +89,8 @@ func (c *Config) MoveMITM(name string) (*Config, MovedMITM, error) {
 		switch {
 		case !p.TakesNothing():
 			add(p, out.linesFor(*p, list))
-		case len(p.MITM) > 0 && !p.MITMHeld && out.alwaysOn(*p) && !rest:
-			rest = true
+		case len(p.MITM) > 0: // the first one that is on counts
+			rest = rest || !p.MITMHeld && out.alwaysOn(*p)
 			add(p, list)
 		}
 	}
@@ -95,21 +116,20 @@ func (c *Config) alwaysOn(p Policy) bool {
 // linesFor are the lines of a list that matter to a policy.
 func (c *Config) linesFor(p Policy, list []string) (out []string) {
 	takes := c.takesSites(p)
-	var others []bool // the lines that open nothing themselves
 	opens := len(p.MITM) > 0
 	for _, line := range list {
 		l, err := sitelist.Read(line)
 		if err != nil || l.Blank {
 			continue
 		}
-		other := l.Action != nil && l.Action.Global || l.Action == nil && l.Pattern.Negate
-		if l.Action == nil || !l.Action.Global {
-			if !takes(l.Pattern) {
-				continue
-			}
+		var here bool // it opens a site that the policy takes
+		if !l.Pattern.Negate && (l.Action == nil || !l.Action.Global) {
+			here = takes(l.Pattern)
 		}
-		out, others = append(out, line), append(others, other)
-		opens = opens || !other
+		if here || l.Pattern.Negate || l.Action != nil {
+			out = append(out, line)
+		}
+		opens = opens || here
 	}
 	if !opens {
 		return nil

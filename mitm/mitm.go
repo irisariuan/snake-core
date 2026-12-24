@@ -299,6 +299,7 @@ var (
 // policy says. The site has to be among those to intercept for that policy:
 // the lists are set on the device alone, so somebody who may only change the
 // rules cannot answer for another site with the certificate the device trusts.
+// (With every site on the list they can for any, as they always could.)
 func (m *Proxy) Certificate(policy int, name string) (*tls.Certificate, error) {
 	c, ca := m.cfg.Load(), m.ca.Load()
 	switch {
