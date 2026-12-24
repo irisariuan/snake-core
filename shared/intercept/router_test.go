@@ -225,19 +225,6 @@ func TestSiteFailsByWay(t *testing.T) {
 	// Noted by a connection from before the setting was on.
 	r.letPass(keyOf(r.app, secretName), pass{app: r.app, site: true}, time.Hour)
 	r.want(t, r.trusted(), true)
-	r.Forget()
-	// An app that does not know the authority is not kept waiting for a site
-	// that failed a moment ago.
-	r.letPass(keyOf(r.app, secretName), pass{app: r.app, unknown: true}, time.Hour)
-	before := r.Status().SiteErr
-	for range 2 {
-		if err := dial(other, "http/1.1"); err == nil {
-			t.Fatal("reached the site")
-		}
-	}
-	if s := r.Status(); s.SiteErr != before+1 {
-		t.Fatalf("%+v", s)
-	}
 }
 
 // What fake: lines answer needs no site: the certificate is offered again also

@@ -933,8 +933,6 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 			p, passed = s, true
 		} else if failed && p.unknown && fakes && (always || !s.cert) {
 			bad = s.brief // it can be offered the certificate without the site
-		} else if failed {
-			p.unknown = false // no use to offer it the certificate again now
 		}
 	}
 	if passed && p.site && fakes && (always || !p.cert) {
