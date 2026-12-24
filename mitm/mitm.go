@@ -369,6 +369,7 @@ func (m *Proxy) echOf(ctx context.Context, ask Ask, name string) []byte {
 // Request is one connection that Wants took.
 type Request struct {
 	App  config.App
+	Conn uint64   // inspect.Event.Conn
 	Name string   // the server name in its ClientHello
 	ALPN []string // the protocols in it
 	// Client is the app's connection, from the ClientHello on.
@@ -515,7 +516,7 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 	if (proto == "h2" || proto == "http/1.1") && (set != nil || m.Hub.Watching()) {
 		rules := func() *inspect.Set { return m.rules.Load().For(r.App, r.Name) }
 		sent, left = (&mitm.HTTP{App: app, Site: site, Proto: proto, Host: r.Name, Blocked: blockedText, Talks: talks,
-			Exchange: func() mitm.Exchange { return inspect.Begin(rules(), &m.Hub, r.App, r.Name, proto) },
+			Exchange: func() mitm.Exchange { return inspect.Begin(rules(), &m.Hub, r.App, r.Conn, r.Name, proto) },
 			Began:    func(stop func()) { m.begun(o, true, stop) }}).Relay()
 	} else {
 		var stopped atomic.Bool // by new settings

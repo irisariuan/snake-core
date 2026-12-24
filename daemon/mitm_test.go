@@ -146,6 +146,16 @@ func TestMITMCalls(t *testing.T) {
 	if code, b := call("GET", "/v1/mitm/live/99", ""); code != http.StatusNotFound {
 		t.Fatalf("%d %s", code, b)
 	}
+	// The list of all connections shows them without having more looked at.
+	if code, b := call("PUT", "/v1/mitm/live?quiet=1", `{"content":true}`); code != http.StatusOK || !d.mitm.Hub.Watching() {
+		t.Fatalf("%d %s", code, b)
+	}
+	if code, b := call("PUT", "/v1/mitm/live?quiet=1", `{"content":false}`); code != http.StatusOK || d.mitm.Hub.Watching() {
+		t.Fatalf("%d %s", code, b)
+	}
+	if code, b := call("GET", "/v1/mitm/live?quiet=1&after=0", ""); code != http.StatusOK || !strings.Contains(b, `"host":"site.test"`) || d.mitm.Hub.Watching() {
+		t.Fatalf("%d %s", code, b)
+	}
 	if code, b := call("DELETE", "/v1/mitm/live", ""); code != http.StatusOK || !strings.Contains(b, `"events":[]`) {
 		t.Fatalf("%d %s", code, b)
 	}

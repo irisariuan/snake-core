@@ -361,6 +361,21 @@ func (h *Hub) After(seq uint64) Live {
 	t := now()
 	h.asked.Store(t)
 	h.seen.Store(t)
+	return h.since(seq)
+}
+
+// Look is After for a list that shows more than requests: it counts as a
+// viewer only while contents are kept, so that opening it has nothing looked
+// at. What rules recorded is in it either way.
+func (h *Hub) Look(seq uint64) Live {
+	if h.Content() {
+		return h.After(seq)
+	}
+	h.asked.Store(0)
+	return h.since(seq)
+}
+
+func (h *Hub) since(seq uint64) Live {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if seq > h.seq {
