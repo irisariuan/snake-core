@@ -412,6 +412,7 @@ func TestAskedHidden(t *testing.T) {
 		"an old key":    {list: configList(old), site: k},
 		"none any more": {list: configList(k), show: true},
 		"never had one": {show: true},
+		"no use":        {list: []byte{0, 5, 0xfe, 0x0a, 0, 1, 0}, show: true},
 	} {
 		t.Run(what, func(t *testing.T) {
 			var keys []tls.EncryptedClientHelloKey
@@ -433,6 +434,22 @@ func TestAskedHidden(t *testing.T) {
 				t.Errorf("the name went out in clear: %v", shown)
 			}
 		})
+	}
+}
+
+// A name that others are hidden behind stays that, whatever its record says.
+func TestAskedAgainOuterName(t *testing.T) {
+	other := echKey(t, 2, secretName)
+	h := newHides(t, newSite(t, nil, echKey(t, 1, publicName), other), config.MITM{})
+	r := Request{Redial: func(context.Context) (net.Conn, error) { return net.Dial("tcp", h.s.ln.Addr().String()) }}
+	f := h.frontOf(r, publicName)
+	for range 2 {
+		if f.err != nil || f.Front == nil {
+			t.Fatalf("%+v", f)
+		}
+		h.ech.Put(publicName, configList(other), time.Hour, time.Now())
+		h.renew(publicName, f)
+		f = h.frontOf(r, publicName)
 	}
 }
 

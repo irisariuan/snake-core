@@ -123,7 +123,10 @@ func (m *Proxy) ask(r Request, name string) carrier {
 	old := f.carrier
 	m.mu.Unlock()
 	f.once.Do(func() {
-		list := m.echOf(context.Background(), r.Ask, name) // with a time limit of its own
+		var list []byte
+		if old.Front == nil { // else it is known to be the name of others
+			list = m.echOf(context.Background(), r.Ask, name) // with a time limit of its own
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), probeTimeout)
 		defer cancel()
 		got, long := old, frontFor

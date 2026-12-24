@@ -135,16 +135,13 @@ func Probe(ctx context.Context, conn net.Conn, name string, roots *x509.CertPool
 // ECHConfigList from its DNS record, hides it behind another name. The server
 // proves with its certificate that it took that. false without an error: this
 // cannot tell, and Probe can, which says the name. That is so when list is
-// empty, when the site no longer does ECH, or when name is itself one that
+// empty or of no use to Snake, when the site no longer does ECH, or when name is itself one that
 // others are hidden behind. dial is called at most twice.
 func OwnName(ctx context.Context, dial func(context.Context) (net.Conn, error), name string, list []byte, roots *x509.CertPool) (own bool, err error) {
 	for first := true; ; first = false {
-		if len(list) == 0 {
-			return false, nil
-		}
 		all, err := parseList(list)
-		if err != nil {
-			return false, err
+		if err != nil || !usable(list) {
+			return false, nil
 		}
 		if slices.ContainsFunc(all, func(c echConfig) bool { return strings.EqualFold(c.publicName, name) }) {
 			return false, nil
