@@ -90,7 +90,7 @@ func (e *Engine) tcpUnnamed(app config.App, dst netip.AddrPort, accept func() (n
 	if chain == nil {
 		chain = e.namedBy(app, name)
 	}
-	e.tcp(app, chain, dst, func() (net.Conn, error) { return in, nil }, func() { in.Close() })
+	e.tcp(app, chain, false, dst, func() (net.Conn, error) { return in, nil }, func() { in.Close() })
 }
 
 // askedNames are the names of a lookup of name that led to addr, nil when
@@ -141,7 +141,7 @@ func (e *Engine) send(app config.App, chain []string, dst netip.AddrPort, rec Re
 		// that of the company that carries the site (ECH), and the policy
 		// of the one looked up must not lose the connection by it.
 		if other := e.askedNames(app, dst.Addr(), name); other != nil {
-			e.tcp(app, other, dst, func() (net.Conn, error) { return in, nil }, func() { in.Close() })
+			e.tcp(app, other, false, dst, func() (net.Conn, error) { return in, nil }, func() { in.Close() })
 			return
 		}
 		// Unless the same rule takes that one too: nothing goes out.

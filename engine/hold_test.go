@@ -48,7 +48,7 @@ func TestPretendWithServerNames(t *testing.T) {
 		}, func(c *config.Config) { c.SniffSNI = true })
 		for _, dst := range []string{"203.0.113.1:443", "[2001:db8::7]:443", "[2001:db8::7]:80"} {
 			opened, refused := make(chan net.Conn, 1), make(chan bool, 1)
-			go r.e.tcp(config.App{}, nil, netip.MustParseAddrPort(dst), func() (net.Conn, error) {
+			go r.e.tcp(config.App{}, nil, false, netip.MustParseAddrPort(dst), func() (net.Conn, error) {
 				a, b := net.Pipe()
 				opened <- a
 				return b, nil

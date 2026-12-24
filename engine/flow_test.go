@@ -33,7 +33,7 @@ func TestNamesByName(t *testing.T) {
 	if e := n.entry(a); len(e.others) != 2 {
 		t.Errorf("%v", e.others)
 	}
-	for i := range 20 {
+	for i := range othersMax + 5 {
 		n.add(a, []string{string(rune('a'+i)) + ".many.example"}, time.Minute)
 	}
 	if e := n.entry(a); len(e.others) != othersMax {

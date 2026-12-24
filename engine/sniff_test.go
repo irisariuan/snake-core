@@ -190,7 +190,7 @@ func TestQUICNamesAreBounded(t *testing.T) {
 	if len(s.quic) > quicNamesMax+1 {
 		t.Errorf("%d", len(s.quic))
 	}
-	if s.quicName(config.App{}, netip.MustParseAddrPort("10.9.9.9:1"), dst) == "" {
+	if s.quicName(config.App{}, netip.MustParseAddrPort("10.9.9.9:1"), dst, false) == "" {
 		t.Error("the latest one is gone")
 	}
 }
@@ -209,7 +209,7 @@ func TestServerNameTurnedAway(t *testing.T) {
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
-			r.e.tcp(config.App{}, nil, netip.MustParseAddrPort(dst), func() (net.Conn, error) {
+			r.e.tcp(config.App{}, nil, false, netip.MustParseAddrPort(dst), func() (net.Conn, error) {
 				answered = true
 				a, b := net.Pipe()
 				go func() {

@@ -109,12 +109,16 @@ func (s *sniffed) keepQUIC(app config.App, src, dst netip.AddrPort, name string)
 }
 
 // quicName is the name of a connection that goes on in a new flow, or "".
-func (s *sniffed) quicName(app config.App, src, dst netip.AddrPort) string {
+// exact: only of one from src.
+func (s *sniffed) quicName(app config.App, src, dst netip.AddrPort, exact bool) string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, k := range []quicFlow{{sniffKey(app), src, dst}, {app: sniffKey(app), dst: dst}} {
 		if n, ok := s.quic[k]; ok && time.Now().Before(n.until) {
 			return n.name
+		}
+		if exact {
+			break
 		}
 	}
 	return ""
@@ -197,7 +201,12 @@ func isNoRoute(err error) bool {
 }
 
 // sniffs reports whether a connection is to be read before it is decided.
-func (e *Engine) sniffs(chain []string, dst netip.AddrPort) bool {
+// shared (see namesFor): whatever the setting says, or a site without a
+// policy would take the way of another one at its address.
+func (e *Engine) sniffs(chain []string, shared bool, dst netip.AddrPort) bool {
+	if shared {
+		return dst.Port() == 443
+	}
 	if len(chain) > 0 || dst.Port() != 443 {
 		return false
 	}
@@ -211,17 +220,20 @@ func (e *Engine) sniffs(chain []string, dst netip.AddrPort) bool {
 	return !ok || !l.OnLink(dst.Addr())
 }
 
-// sniffTCP answers a connection and reads its name. ok is false when it
-// was refused instead, or is gone.
-func (e *Engine) sniffTCP(app config.App, dst netip.AddrPort, accept func() (net.Conn, error), reject func()) (chain []string, in net.Conn, ok bool) {
+// sniffTCP answers a connection and reads its name. shared are the names of a
+// shared address (saidNames), or nil. ok is false when it was refused
+// instead, or is gone.
+func (e *Engine) sniffTCP(app config.App, shared []string, dst netip.AddrPort, accept func() (net.Conn, error), reject func()) (chain []string, in net.Conn, ok bool) {
 	if !dst.Addr().Unmap().Is4() {
 		f := decide.Flow{App: app, Dst: dst.Addr(), Network: "tcp", Port: dst.Port(), Reverse: e.ReverseNames(dst.Addr())}
-		if e.sniffed.lacksIPv6() {
+		if e.sniffed.lacksIPv6() && shared == nil {
 			f = e.withReverse(f) // its name may put it into a tunnel
 		}
 		r := e.planOr(f, false)
 		rec, no := e.sniffed.refused(app, dst, r.via == "direct")
-		if r.via == "block" && !r.v.Pretend { // one that pretends is to be answered
+		// One that pretends is to be answered, and what refuses the address
+		// says nothing about the sites known to share it.
+		if r.via == "block" && !r.v.Pretend && shared == nil {
 			rec, no = Record{Time: time.Now(), Network: "tcp", App: app, Dst: dst.String(), Verdict: r.v, Via: r.via}, true
 		}
 		if no {
@@ -243,29 +255,44 @@ func (e *Engine) sniffTCP(app config.App, dst netip.AddrPort, accept func() (net
 		return nil, nil, false
 	}
 	name, in := sni.TCP(in)
-	if name != "" {
-		chain = e.namedBy(app, name)
-	}
-	return chain, in, true
+	return e.saidNames(app, shared, dst.Addr(), name), in, true
 }
 
 // sniffUDP reads the name of a flow of datagrams. ended is to be called
-// when the flow is over.
-func (e *Engine) sniffUDP(app config.App, src, dst netip.AddrPort, in net.Conn) (chain []string, _ net.Conn, ended func()) {
+// when the flow is over. shared: as for sniffTCP.
+func (e *Engine) sniffUDP(app config.App, shared []string, src, dst netip.AddrPort, in net.Conn) (chain []string, _ net.Conn, ended func()) {
 	buf := udpBufPool.Get().(*[]byte)
 	name, begins, in := sni.UDP(in, *buf)
 	udpBufPool.Put(buf)
 	if !begins {
 		// Not QUIC, or a QUIC connection that began in an earlier flow: by
 		// its address alone it could leave its tunnel midway.
-		name = e.sniffed.quicName(app, src, dst)
+		// The program's latest one may be for another site that shares it.
+		name = e.sniffed.quicName(app, src, dst, shared != nil)
 	}
 	if name == "" {
-		return nil, in, func() {}
+		return shared, in, func() {}
 	}
 	keep := func() { e.sniffed.keepQUIC(app, src, dst, name) }
 	keep()
-	return e.namedBy(app, name), in, keep
+	return e.saidNames(app, shared, dst.Addr(), name), in, keep
+}
+
+// saidNames is the names of a connection to addr that says it is for name (""
+// when it says none). At an address that sites share (shared are the names
+// namesFor gave for it) what it says only chooses among those looked up: any
+// other name may be that of the company that carries the site (ECH).
+func (e *Engine) saidNames(app config.App, shared []string, addr netip.Addr, name string) []string {
+	switch {
+	case name == "":
+		return shared
+	case shared == nil:
+		return e.namedBy(app, name)
+	}
+	if c := e.askedNames(app, addr, name); c != nil {
+		return c
+	}
+	return shared
 }
 
 // namedBy is the names of a connection that says it is for name: with what

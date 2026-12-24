@@ -294,7 +294,7 @@ func TestReverseDNSSniffed(t *testing.T) {
 	r.e.tunnels["tokyo"].(*fakeTunnel).v6 = true
 	r.e.sniffed.failed(config.App{}, netip.MustParseAddr("2001:4860::99"), Record{Via: "direct"}, syscall.ENETUNREACH)
 	answered := false
-	r.e.sniffTCP(config.App{}, a, func() (net.Conn, error) { answered = true; return nil, net.ErrClosed }, func() {})
+	r.e.sniffTCP(config.App{}, nil, a, func() (net.Conn, error) { answered = true; return nil, net.ErrClosed }, func() {})
 	if !answered {
 		t.Error("refused")
 	}
@@ -304,7 +304,7 @@ func TestReverseDNSSniffed(t *testing.T) {
 		t.Helper()
 		r.e.sniffed.failed(config.App{}, netip.MustParseAddr("2001:4860::99"), Record{Via: "direct"}, syscall.ENETUNREACH)
 		answered = false
-		r.e.sniffTCP(config.App{}, a, func() (net.Conn, error) { answered = true; return nil, net.ErrClosed }, func() {})
+		r.e.sniffTCP(config.App{}, nil, a, func() (net.Conn, error) { answered = true; return nil, net.ErrClosed }, func() {})
 		if answered {
 			t.Error("answered:", what)
 		}

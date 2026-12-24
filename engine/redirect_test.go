@@ -334,7 +334,8 @@ func TestRedirectSharedAddressElsewhere(t *testing.T) {
 	for _, other := range []config.Policy{
 		{ID: 2, Name: "rest", Enabled: true, Tunnels: []string{"nyc"}, AllTraffic: true},
 		{ID: 2, Name: "range", Enabled: true, Action: config.ActionDirect, CIDRs: []string{"192.0.2.0/24"}},
-		{ID: 2, Name: "site", Enabled: true, Tunnels: []string{"nyc"}, Domains: []string{"new.example"}},
+		{ID: 2, Name: "site", Enabled: true, Tunnels: []string{"nyc"}, Domains: []string{"new.example"}, KillSwitch: config.Ptr(true)},
+		{ID: 2, Name: "direct site", Enabled: true, Action: config.ActionDirect, Domains: []string{"new.example"}},
 	} {
 		want := "tokyo:" + addr
 		if other.Name == "site" { // a rule of its own
