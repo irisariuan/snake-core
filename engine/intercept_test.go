@@ -482,7 +482,7 @@ func TestOpensECH(t *testing.T) {
 			tls.Client(far, conf).Handshake()
 		}()
 		// The address came from the lookup of another name: the record's target.
-		_, out, done := r.e.intercept(app, 1, []string{"svc.example"}, video, near, up, 0, nil)
+		_, out, done := r.e.intercept(decide.Flow{App: app}, route{v: decide.Verdict{Policy: 1}}, []string{"svc.example"}, video, near, up, 0, nil)
 		if done != ech || !ech && out != up {
 			t.Fatalf("with ECH %v: closed %v", ech, done)
 		}
@@ -547,7 +547,7 @@ func TestOpensHiddenNames(t *testing.T) {
 		since := newest(r.e)
 		seq := r.e.record(Record{Dst: dst.String()})
 		go func() {
-			in, out, done := r.e.intercept(app, took, nil, dst, near, r.w.secure("tokyo"), seq, func(context.Context) (net.Conn, error) { return r.w.secure("tokyo"), nil })
+			in, out, done := r.e.intercept(decide.Flow{App: app}, route{v: decide.Verdict{Policy: took}}, nil, dst, near, r.w.secure("tokyo"), seq, func(context.Context) (net.Conn, error) { return r.w.secure("tokyo"), nil })
 			if !done {
 				relay(in, out, time.Second)
 			}

@@ -30,6 +30,7 @@ import (
 	"io"
 	"maps"
 	"net"
+	"net/netip"
 	"os"
 	"slices"
 	"strings"
@@ -43,6 +44,10 @@ import (
 	"github.com/irisariuan/snake-core/shared/sitelist"
 )
 
+// firstTimeout is for the first of two names a site is asked for: some
+// servers say nothing at all to one they do not know.
+var firstTimeout = 4 * time.Second
+
 const (
 	handshakeTimeout = 10 * time.Second
 	passFor          = 24 * time.Hour
@@ -51,6 +56,7 @@ const (
 	// reached is sooner.
 	badSiteFor = 5 * time.Minute
 	noSiteFor  = 30 * time.Second
+	ledFor     = time.Hour
 	// strippedFor is how long a configuration taken out of an answer stands
 	// in for one that cannot be looked up.
 	strippedFor = 24 * time.Hour
@@ -115,6 +121,8 @@ type Proxy struct {
 	let map[key][]*second
 	// offered counts the keys of Snake's that apps did not use.
 	offered map[key]offers
+	// led are the sites that had to be asked for as Request.To, until when.
+	led map[led]time.Time
 	// bare are the sites whose answers were given out without their
 	// configuration, whole those that keep theirs for an app for now, and
 	// asking when an app last looked a site up itself (key.app).
@@ -164,6 +172,9 @@ func (s *settings) rulesFor(policy int, app config.App, name string) *inspect.Se
 
 // key is one app's connections to one site.
 type key struct{ app, name string }
+
+// led is a site, and where a rule leads its connections.
+type led struct{ name, to string }
 
 type pass struct {
 	app    config.App
@@ -263,6 +274,8 @@ func (m *Proxy) Configure(c config.MITM, policies map[int][]string) error {
 	}
 	m.cfg.Store(now)
 	m.mu.Lock()
+	// What a site could not do says nothing once a rule leads elsewhere.
+	maps.DeleteFunc(m.pass, func(_ key, p pass) bool { return p.site })
 	open := slices.Collect(maps.Keys(m.open))
 	m.mu.Unlock()
 	for _, o := range open {
@@ -412,6 +425,9 @@ func (m *Proxy) DropsQUIC(ctx context.Context, app config.App, policy int, name 
 
 // echOf returns the site's ECHConfigList (nil: it has none).
 func (m *Proxy) echOf(ctx context.Context, ask Ask, name string) []byte {
+	if _, err := netip.ParseAddr(name); err == nil {
+		return nil // an address has no records
+	}
 	now := m.clock()
 	if cfg, ok := m.ech.Get(name, now); ok {
 		return cfg
@@ -660,6 +676,14 @@ type Request struct {
 	Up     net.Conn
 	Redial func(ctx context.Context) (net.Conn, error)
 	Ask    Ask
+	// To is where a redirect: rule of Policy leads the connection, a name or
+	// an address, and AskTo asks about it; "": nowhere else. A site that
+	// cannot prove to be Name is then asked for as To, and has to prove that.
+	// It counts only for a site on the policy's own list: that waits for the
+	// person's yes when another device changed where a rule leads
+	// (config.Policy.MITMHeld).
+	To    string
+	AskTo Ask
 	// Began is told when the app accepted the certificate.
 	Began func()
 
@@ -747,9 +771,12 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 	// The site first: the app is only answered once it is known that the
 	// site can be vouched for. Until then nothing was sent to the app, and
 	// leaving the connection alone is still possible.
+	if r.To == r.Name || !c.policies[r.Policy].sites.Covers(r.Name) {
+		r.To = ""
+	}
 	// A name that the app says only because its keys were taken out was to be
 	// hidden, whatever the settings are for the others.
-	site, up, err := m.connect(r, k, c.ECHOnly, !c.ECHAsSent || c.ECHOnly || m.Bare(r.App, r.Name))
+	site, as, up, err := m.connect(r, k, c.ECHOnly, !c.ECHAsSent || c.ECHOnly || m.Bare(r.App, r.Name))
 	if site == nil {
 		if m.blocks(k) {
 			return shut(up)
@@ -813,21 +840,33 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 		}
 	}
 	set := m.cfg.Load().rulesFor(r.Policy, r.App, r.Name)
-	o := &open{app: r.App, policy: r.Policy, name: r.Name}
+	o := &open{app: r.App, policy: r.Policy, name: r.Name, led: as != ""}
 	m.track(o, true)
 	defer m.track(o, false)
 	proto := site.ConnectionState().NegotiatedProtocol
 	if proto == "" && slices.Contains(r.ALPN, "http/1.1") {
 		proto = "http/1.1" // the site does not say
 	}
-	if (proto == "h2" || proto == "http/1.1") && (set != nil || m.Hub.Watching()) {
+	if (proto == "h2" || proto == "http/1.1") && (set != nil || as != "" || m.Hub.Watching()) {
 		rules := func() *inspect.Set { return m.cfg.Load().rulesFor(r.Policy, r.App, r.Name) }
-		sent, left = (&mitm.HTTP{App: app, Site: site, Proto: proto, Host: r.Name, Blocked: blockedText, Talks: talks,
+		sent, left = (&mitm.HTTP{App: app, Site: site, Proto: proto, Host: r.Name, As: as, Blocked: blockedText, Talks: talks,
 			Exchange: func() mitm.Exchange { return inspect.Begin(rules(), &m.Hub, r.App, r.Conn, r.Name, proto) },
-			Began:    func(stop func()) { m.begun(o, true, stop) }}).Relay()
+			Began: func(stop func()) {
+				if as != "" {
+					// At once: a WebSocket would go on to a site that the
+					// person no longer agrees to.
+					end := stop
+					stop = func() {
+						end()
+						app.NetConn().Close()
+						site.NetConn().Close()
+					}
+				}
+				m.begun(o, true, stop)
+			}}).Relay()
 	} else {
 		var stopped atomic.Bool // by new settings
-		if proto == "h2" || proto == "http/1.1" {
+		if proto == "h2" || proto == "http/1.1" || as != "" {
 			// Closed, both see a connection that was cut.
 			m.begun(o, false, func() {
 				stopped.Store(true)
@@ -852,58 +891,61 @@ func redial(r Request) (net.Conn, error) {
 	return r.Redial(ctx)
 }
 
-// connect opens Snake's TLS connection to the site on r.Up. Without one it
-// gives back a connection to join the app with. hide: the site's name, where
-// the site can do that (echOnly: else there is no connection).
-func (m *Proxy) connect(r Request, k key, echOnly, hide bool) (site *tls.Conn, up net.Conn, err error) {
+// connect opens Snake's TLS connection to the site on r.Up. as is r.To when
+// the site is that, "" when it is r.Name. Without one connect gives back a
+// connection to join the app with. hide: the site's name, where the site can
+// do that (echOnly: else there is no connection).
+func (m *Proxy) connect(r Request, k key, echOnly, hide bool) (site *tls.Conn, as string, up net.Conn, err error) {
 	ctx, cancel := context.WithTimeout(context.Background(), handshakeTimeout)
 	defer cancel()
-	ech := r.list
-	if r.keys == nil && hide {
-		ech = m.echOf(ctx, r.Ask, r.Name)
-	}
-	if ech == nil && echOnly {
-		m.noECH.Add(1)
-		return nil, r.Up, nil
+	names := []string{r.Name}
+	if r.To != "" {
+		names = append(names, r.To)
+		if m.isLed(r, nil) {
+			slices.Reverse(names)
+		}
 	}
 	raw := r.Up
-	for first := true; ; first = false {
-		conf := &tls.Config{ServerName: r.Name, NextProtos: r.ALPN, RootCAs: m.Roots, MinVersion: tls.VersionTLS12,
-			GetClientCertificate: func(*tls.CertificateRequestInfo) (*tls.Certificate, error) {
-				return nil, errClientCert
-			}}
-		if ech != nil {
-			conf.MinVersion = tls.VersionTLS13 // ECH needs it
-			conf.EncryptedClientHelloConfigList = ech
-		}
-		site = tls.Client(mitm.Watch(raw), conf)
-		if err = site.HandshakeContext(ctx); err == nil {
-			return site, nil, nil
-		}
-		raw.Close()
-		again := false
-		var rej *tls.ECHRejectionError
-		if errors.As(err, &rej) && first {
-			// The site proved who it is and turned the configuration down:
-			// with new keys, or because it no longer does ECH.
-			if ech = nil; r.keys != nil {
-				ech = rej.RetryConfigList // nil: not in clear instead
-			} else if len(rej.RetryConfigList) > 0 {
-				ech = rej.RetryConfigList
-				m.ech.Put(r.Name, ech, mitm.MinTTL, m.clock())
-				m.told.Put(r.Name, ech, mitm.MinTTL, m.clock())
-			} else {
-				m.ech.Put(r.Name, nil, mitm.RejectedTTL, m.clock())
-				m.told.Put(r.Name, nil, mitm.RejectedTTL, m.clock())
-			}
-			again = len(ech) > 0 || !echOnly && r.keys == nil
-		}
-		if !again {
+	for i, name := range names {
+		if err != nil && (errors.Is(err, errClientCert) || ctx.Err() != nil) {
 			break
 		}
-		if raw, err = r.Redial(ctx); err != nil {
-			return nil, nil, err
+		ask := r.Ask
+		if name != r.Name {
+			ask, as = r.AskTo, name
+		} else {
+			as = ""
 		}
+		ech := r.list
+		if r.keys == nil && hide {
+			ech = m.echOf(ctx, ask, name)
+		}
+		if ech == nil && echOnly {
+			continue
+		}
+		if raw == nil {
+			if raw, err = r.Redial(ctx); err != nil {
+				return nil, "", nil, err
+			}
+		}
+		one, done := ctx, context.CancelFunc(func() {})
+		if i < len(names)-1 && name == r.Name {
+			one, done = context.WithTimeout(ctx, firstTimeout)
+		}
+		site, err = m.handshake(one, r, name, ech, echOnly, raw)
+		done()
+		if err == nil {
+			if r.To != "" {
+				yes := as != ""
+				m.isLed(r, &yes)
+			}
+			return site, as, nil, nil
+		}
+		raw = nil // used up
+	}
+	if err == nil {
+		m.noECH.Add(1)
+		return nil, "", raw, nil
 	}
 	if errors.Is(err, errClientCert) {
 		m.letPass(k, pass{app: r.App, reason: errClientCert.Error(), site: true}, passFor)
@@ -917,7 +959,69 @@ func (m *Proxy) connect(r Request, k key, echOnly, hide bool) (site *tls.Conn, u
 	}
 	m.fail("%s: %v", r.Name, err)
 	up, err = redial(r)
-	return nil, up, err
+	return nil, "", up, err
+}
+
+// handshake has the site on raw prove that it is name, once more on another
+// connection where it turned ech down. After an error no connection is open.
+func (m *Proxy) handshake(ctx context.Context, r Request, name string, ech []byte, echOnly bool, raw net.Conn) (*tls.Conn, error) {
+	for first := true; ; first = false {
+		conf := &tls.Config{ServerName: name, NextProtos: r.ALPN, RootCAs: m.Roots, MinVersion: tls.VersionTLS12,
+			GetClientCertificate: func(*tls.CertificateRequestInfo) (*tls.Certificate, error) {
+				return nil, errClientCert
+			}}
+		if ech != nil {
+			conf.MinVersion = tls.VersionTLS13 // ECH needs it
+			conf.EncryptedClientHelloConfigList = ech
+		}
+		site := tls.Client(mitm.Watch(raw), conf)
+		err := site.HandshakeContext(ctx)
+		if err == nil {
+			return site, nil
+		}
+		raw.Close()
+		var rej *tls.ECHRejectionError
+		if !errors.As(err, &rej) || !first {
+			return nil, err
+		}
+		// The site proved who it is and turned the configuration down:
+		// with new keys, or because it no longer does ECH.
+		if ech = nil; r.keys != nil {
+			ech = rej.RetryConfigList // nil: not in clear instead
+		} else if len(rej.RetryConfigList) > 0 {
+			ech = rej.RetryConfigList
+			m.ech.Put(name, ech, mitm.MinTTL, m.clock())
+			m.told.Put(name, ech, mitm.MinTTL, m.clock())
+		} else {
+			m.ech.Put(name, nil, mitm.RejectedTTL, m.clock())
+			m.told.Put(name, nil, mitm.RejectedTTL, m.clock())
+		}
+		if len(ech) == 0 && (echOnly || r.keys != nil) {
+			return nil, err
+		}
+		if raw, err = r.Redial(ctx); err != nil {
+			return nil, err
+		}
+	}
+}
+
+// isLed reports whether the site had to be asked for as r.To lately, after
+// noting what now says.
+func (m *Proxy) isLed(r Request, now *bool) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	k := led{r.Name, r.To}
+	switch {
+	case now == nil:
+	case !*now:
+		delete(m.led, k)
+	case !m.clock().Before(m.led[k]):
+		if m.led == nil || len(m.led) >= passMax {
+			m.led = map[led]time.Time{}
+		}
+		m.led[k] = m.clock().Add(ledFor)
+	}
+	return m.clock().Before(m.led[k])
 }
 
 // said reports whether a handshake failed because the app said no (an
@@ -996,6 +1100,7 @@ type open struct {
 	app    config.App
 	policy int
 	name   string
+	led    bool   // asked for as Request.To
 	http   bool   // relayed as HTTP: the rules of now apply to each request
 	stop   func() // nil: it is not to be ended
 }
@@ -1023,14 +1128,19 @@ func (m *Proxy) begun(o *open, http bool, stop func()) {
 
 // recheck ends a connection that is no longer to be intercepted, once its
 // requests are answered, and at once one that rules are for now though it
-// is relayed as bytes.
+// is relayed as bytes. (Of one that was led elsewhere as bytes, none knew
+// that it is HTTP: rules do not end it.)
 func (m *Proxy) recheck(o *open) {
 	c := m.cfg.Load()
-	wanted := c != nil && c.On && c.covers(o.policy, o.name)
+	wanted := c != nil && c.On && c.covers(o.policy, o.name) && (!o.led || c.policies[o.policy].sites.Covers(o.name))
 	ruled := wanted && c.rulesFor(o.policy, o.app, o.name) != nil
 	m.mu.Lock()
 	stop := o.stop
-	if o.http && wanted || !o.http && !ruled {
+	keep := wanted
+	if !o.http && !o.led {
+		keep = !ruled
+	}
+	if keep {
 		stop = nil
 	} else {
 		o.stop = nil

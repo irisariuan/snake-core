@@ -446,6 +446,7 @@ func (m *Proxy) inner(r Request, f carrier, h *mitm.Hidden, name string, alpn []
 	if (hidden || f.err == nil && name == r.Name) && m.Wants(r.App, r.Policy, name) {
 		in := r
 		in.Name, in.ALPN, in.Ask, in.keys = name, alpn, nil, f.key.TLS()
+		in.To, in.AskTo = "", nil // a rule about the outer name
 		if hidden {
 			in.list = f.List
 		}

@@ -1,0 +1,55 @@
+package engine
+
+import (
+	"context"
+	"net/netip"
+	"slices"
+	"testing"
+
+	"golang.org/x/net/dns/dnsmessage"
+
+	"github.com/irisariuan/snake-core/config"
+	"github.com/irisariuan/snake-core/decide"
+)
+
+// A site that a redirect: rule leads elsewhere, on the list of its policy.
+func TestInterceptedRedirect(t *testing.T) {
+	r, m := mitmRig(t)
+	set := func(rules ...string) {
+		t.Helper()
+		c := config.Default()
+		c.Policies = []config.Policy{{ID: 1, Name: "Moved", Enabled: true, KillSwitch: config.Ptr(true), Tunnels: []string{"tokyo"}, Domains: rules, MITM: []string{"*"}}}
+		r.e.Set(decide.New(c, nil), r.e.tunnels)
+		if err := m.Configure(config.MITM{On: true}, c.Intercepts()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r.w.dns["old.example"] = []string{"198.51.100.1"}
+	set("redirect:old.example;to:video.example")
+	r.lookup(t, "old.example")
+	since := newest(r.e)
+	if ours, via := r.browse(t, secure, "old.example"); !ours || via != "tokyo" {
+		t.Fatalf("intercepted %v, by %q: %+v", ours, via, m.Status())
+	}
+	if rec := last(t, r.e, since, secure); !rec.Intercepted || rec.Name != "old.example" || rec.Verdict.Redirect != "video.example" {
+		t.Errorf("record %+v", rec)
+	}
+	// All that was asked about the new name went the policy's way.
+	if a := asked(r); !slices.Contains(a, "tokyo video.example") || slices.Contains(a, "direct video.example") || slices.Contains(a, "tokyo old.example") {
+		t.Errorf("asked %v", a)
+	}
+	// Another site that is taken to be at the address is not shown as this one.
+	if ours, _ := r.browse(t, secure, "bank.example"); ours {
+		t.Error("another site was taken for the one the rule leads to")
+	}
+	// What it is an alias of is asked about the same way.
+	_, ask := r.e.ledSite(decide.Flow{Dst: netip.MustParseAddr("203.0.113.10")}, decide.Verdict{Policy: 1, Redirect: "video.example"}, "old.example")
+	if ask == nil || ask(context.Background(), "udp", query(t, "alias.example", dnsmessage.TypeHTTPS)) == nil || !slices.Contains(asked(r), "tokyo alias.example") {
+		t.Errorf("the alias: %v", asked(r))
+	}
+	// By the address.
+	set("redirect:198.51.100.1;to:203.0.113.10")
+	if to, _ := r.e.ledSite(decide.Flow{Dst: netip.MustParseAddr("198.51.100.1")}, decide.Verdict{Policy: 1, Redirect: "203.0.113.10"}, "old.example"); to != "203.0.113.10" {
+		t.Errorf("by address: %q", to)
+	}
+}

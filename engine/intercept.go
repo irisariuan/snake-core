@@ -79,26 +79,34 @@ func (e *Engine) hidesName(app config.App, h sni.Hello, known []string, dst neti
 }
 
 // intercept offers a connection to the proxy. done: it is over. Otherwise
-// what it returns is to be joined.
-func (e *Engine) intercept(app config.App, policy int, known []string, dst netip.AddrPort, in, out net.Conn, seq uint64, redial func(context.Context) (net.Conn, error)) (_, _ net.Conn, done bool) {
+// what it returns is to be joined. f and r are how it was opened.
+func (e *Engine) intercept(f decide.Flow, r route, known []string, dst netip.AddrPort, in, out net.Conn, seq uint64, redial func(context.Context) (net.Conn, error)) (_, _ net.Conn, done bool) {
+	app, policy := f.App, e.opener(r.v)
 	h, whole, in := sni.TCPHello(in)
 	if !whole {
 		return in, out, false
 	}
-	r := mitm.Request{App: app, Policy: policy, Conn: seq, Dst: dst.String(), Name: h.ServerName, ALPN: h.ALPN, ECH: h.ECH, Client: in, Up: out, Redial: redial,
+	q := mitm.Request{App: app, Policy: policy, Conn: seq, Dst: dst.String(), Name: h.ServerName, ALPN: h.ALPN, ECH: h.ECH, Client: in, Up: out, Redial: redial,
 		PolicyOf: func(name string) int { return e.openerOf(app, dst, name) },
 		Began:    func() { e.change(seq, func(r *Record) { r.Intercepted, r.Conn = true, seq }) }}
+	// seen is what is known of a name that the app does not hide.
+	seen := func() {
+		q.Seen, q.Ask = true, e.askFor(app, h.ServerName)
+		if r.v.Redirect != "" {
+			q.To, q.AskTo = e.ledSite(f, r.v, h.ServerName)
+		}
+	}
 	var up net.Conn
 	var err error
 	switch {
 	case e.hidesName(app, h, known, dst):
-		in, up, done, err = e.mitm.Hidden(r)
+		in, up, done, err = e.mitm.Hidden(q)
 	case h.ECH && e.mitm.OwnKeyFor(h.ServerName):
-		r.Seen, r.Ask = true, e.askFor(app, h.ServerName)
-		in, up, done, err = e.mitm.Hidden(r)
+		seen()
+		in, up, done, err = e.mitm.Hidden(q)
 	case e.mitm.Wants(app, policy, h.ServerName):
-		r.Ask = e.askFor(app, h.ServerName)
-		up, done, err = e.mitm.Intercept(r)
+		seen()
+		up, done, err = e.mitm.Intercept(q)
 	case e.mitm.Exposes(app, h.ServerName, h.ECH):
 		out.Close()
 		err = mitm.ErrExposes
@@ -113,6 +121,22 @@ func (e *Engine) intercept(app config.App, policy int, known []string, dst netip
 		return nil, nil, true
 	}
 	return in, up, done
+}
+
+// ledSite is where the redirect: rule that v names leads the site that a
+// connection says it is for, and how to ask about it: as the rule's policy
+// asks. "": the rule is not about that site, but about another one at the
+// address, which would be taken for it.
+func (e *Engine) ledSite(f decide.Flow, v decide.Verdict, name string) (string, mitm.Ask) {
+	f.Names = []string{name}
+	if now := e.planOr(f, false).v; now.Policy != v.Policy || now.Redirect != v.Redirect {
+		return "", nil
+	}
+	server := e.resolverFor(f)
+	return v.Redirect, func(ctx context.Context, network string, q []byte) []byte {
+		resp, _ := e.answerIn(ctx, time.Now(), f.App, server, network, q, &ledFlow{f, v.Redirect}, 2)
+		return resp
+	}
 }
 
 // openable is the answer to a lookup of app as the app gets it: without the
