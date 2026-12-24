@@ -356,10 +356,18 @@ func TestBlockedKept(t *testing.T) {
 				hub.SetContent(keep)
 				for _, length := range []int64{-1, 1000} {
 					r, w := io.Pipe()
-					go io.WriteString(w, secret)
-					began := time.Now()
+					began, seq := time.Now(), hub.After(0).Seq
+					go func() {
+						io.WriteString(w, secret)
+						// Go 1.26's client waits for its own body, also with
+						// the answer there.
+						for l := hub.After(seq); time.Since(began) < 5*time.Second && (len(l.Events) == 0 || !l.Events[0].Done); l = hub.After(seq) {
+							time.Sleep(5 * time.Millisecond)
+						}
+						io.WriteString(w, strings.Repeat(" ", 1000-len(secret))) // as announced
+						w.Close()
+					}()
 					ev, status := ask("/ads", r, length)
-					w.Close()
 					if status != 403 || keep && (ev.ReqBody != secret || !ev.ReqCut) || time.Since(began) > 4*time.Second {
 						t.Errorf("stalled: %v %d %+v", time.Since(began), status, ev)
 					}
