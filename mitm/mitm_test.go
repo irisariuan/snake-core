@@ -1007,6 +1007,16 @@ func TestStrippedPerApp(t *testing.T) {
 	if r.Exposes(plain, secretName, false) || !r.Bare(plain, secretName) {
 		t.Fatal("an app that cannot hide names is closed")
 	}
+	// Its answers are whole now: others that look the site up do not matter.
+	for range 4 {
+		if now = now.Add(time.Minute); !bare(r.app) {
+			t.Fatal("whole for the others")
+		}
+	}
+	r.StripECH(other, 0, secretName, answer)
+	if r.Exposes(other, secretName, true) {
+		t.Fatal("closed for as long as others look it up")
+	}
 	now = now.Add(time.Hour)
 	for _, long := range []time.Duration{badSiteFor, 4 * badSiteFor, 16 * badSiteFor} {
 		if !bare(system) || !r.Exposes(plain, secretName, true) || !r.Exposes(plain, secretName, true) || bare(system) {

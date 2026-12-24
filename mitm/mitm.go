@@ -478,8 +478,8 @@ func (m *Proxy) StripECH(app config.App, policy int, name string, answer []byte)
 
 // bareSite is a site whose answers were given out without its configuration.
 type bareSite struct {
-	until time.Time       // they may be in use
-	apps  map[string]bool // who asked (key.app)
+	until time.Time            // some may be in use
+	apps  map[string]time.Time // the same for each that asked (key.app)
 }
 
 // wholeSite is a site whose answers are left as they are for an app.
@@ -526,13 +526,17 @@ func (m *Proxy) giveBare(k key) bool {
 		m.bare = map[string]*bareSite{}
 	}
 	if b == nil || !now.Before(b.until) {
-		b = &bareSite{apps: map[string]bool{}}
+		b = &bareSite{apps: map[string]time.Time{}}
 		m.bare[k.name] = b
 	}
-	if !b.apps[k.app] && len(b.apps) >= bareApps {
-		return false
+	if _, ok := b.apps[k.app]; !ok && len(b.apps) >= bareApps {
+		maps.DeleteFunc(b.apps, func(_ string, until time.Time) bool { return !now.Before(until) })
+		if len(b.apps) >= bareApps {
+			return false
+		}
 	}
-	b.apps[k.app], b.until = true, now.Add(mitm.StrippedFor)
+	b.until = now.Add(mitm.StrippedFor)
+	b.apps[k.app] = b.until
 	m.owed.Store(b.until.UnixNano())
 	return true
 }
@@ -542,7 +546,7 @@ func (m *Proxy) giveBare(k key) bool {
 func (m *Proxy) bareLocked(k key) *bareSite {
 	b := m.bare[k.name]
 	now := m.clock()
-	if b == nil || !now.Before(b.until) || !b.apps[k.app] && now.Before(m.asking[k.app].Add(asksFor)) {
+	if b == nil || !now.Before(b.until) || !now.Before(b.apps[k.app]) && now.Before(m.asking[k.app].Add(asksFor)) {
 		return nil
 	}
 	return b
@@ -609,7 +613,7 @@ func (m *Proxy) Exposes(app config.App, name string, ech bool) bool {
 	if b == nil {
 		return false
 	}
-	if b.apps[k.app] {
+	if m.clock().Before(b.apps[k.app]) {
 		m.keepWholeLocked(k, long)
 		return true
 	}
