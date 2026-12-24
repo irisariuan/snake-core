@@ -23,6 +23,8 @@ type MITM struct {
 	Domains []string `json:"domains,omitempty"`
 	// SiteRules are the sites when the list needs more than Domains can
 	// say: lines of the rule format, as package shared/sitelist reads them.
+	// A line can also say what is done with the site's traffic, which comes
+	// after Rules.
 	// Validation moves the whole list to the one of the two that it fits.
 	SiteRules []string `json:"site_rules,omitempty"`
 	// ECHOnly intercepts only sites whose name can be hidden.
@@ -64,6 +66,11 @@ func (m *MITM) validate() error {
 		var err error
 		if m.Domains, m.SiteRules, err = sitelist.Fold(slices.Concat(m.Domains, m.SiteRules)); err != nil {
 			return fmt.Errorf("HTTPS interception: %w", err)
+		}
+		for _, a := range m.Sites().Actions {
+			if _, err := (ContentRule{Apps: a.Apps}).AppRules(); err != nil {
+				return fmt.Errorf("HTTPS interception: %w", err)
+			}
 		}
 	}
 	return m.validateRules()

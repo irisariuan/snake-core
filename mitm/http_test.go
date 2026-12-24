@@ -22,10 +22,11 @@ import (
 	"github.com/irisariuan/snake-core/config"
 	"github.com/irisariuan/snake-core/inspect"
 	"github.com/irisariuan/snake-core/shared/mitm"
+	"github.com/irisariuan/snake-core/shared/sitelist"
 )
 
 // relayFixture is a site, the relay in front of it and a device's client.
-func relayFixture(t *testing.T, proto string, rules []config.ContentRule, hub *inspect.Hub, site http.Handler) *http.Client {
+func relayFixture(t *testing.T, proto string, rules []config.ContentRule, hub *inspect.Hub, site http.Handler, lines ...string) *http.Client {
 	t.Helper()
 	srv := httptest.NewUnstartedServer(site)
 	srv.EnableHTTP2 = true
@@ -41,7 +42,7 @@ func relayFixture(t *testing.T, proto string, rules []config.ContentRule, hub *i
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = ln.Close() })
-	set := inspect.Compile(rules)
+	set := inspect.Compile(rules, sitelist.Compile(nil, lines).Actions)
 	if hub == nil {
 		hub = &inspect.Hub{}
 	}
@@ -510,5 +511,42 @@ func TestRulesChange(t *testing.T) {
 		want("the rule is gone", "100 EUR", 2)
 		set(false, "")
 		over("switched off")
+	}
+}
+
+// The lines of the list of sites that do something with the traffic.
+func TestRelaySiteActions(t *testing.T) {
+	site := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/plain")
+		_, _ = fmt.Fprintf(w, "%s: the old text, secret=%v", r.URL.Path, r.URL.Path == "/hidden")
+	})
+	for _, proto := range []string{"h2", "http/1.1"} {
+		c := relayFixture(t, proto, nil, nil, site, "site:site.test/ads;block", "site[global=true]:;replace:the old;to:a new", "~site;block:secret=true",
+			"site:other.test;block", "site[in=upload;part=headers]:site.test;block:x-bad: ")
+		get := func(path, header string) string {
+			t.Helper()
+			req, _ := http.NewRequest("GET", "https://site.test"+path, nil)
+			if header != "" {
+				req.Header.Set(header, "1")
+			}
+			resp, err := c.Do(req)
+			if err != nil {
+				return "error"
+			}
+			defer func() { _ = resp.Body.Close() }()
+			b, err := io.ReadAll(resp.Body)
+			if err != nil {
+				return "error"
+			}
+			return string(b)
+		}
+		if got := get("/page", ""); got != "/page: a new text, secret=false" {
+			t.Errorf("%s: %q", proto, got)
+		}
+		for _, r := range [][2]string{{"/ads/1", ""}, {"/hidden", ""}, {"/page", "X-Bad"}} {
+			if got := get(r[0], r[1]); strings.Contains(got, "text, secret") {
+				t.Errorf("%s: %v got through: %q", proto, r, got)
+			}
+		}
 	}
 }

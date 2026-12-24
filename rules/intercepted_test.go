@@ -25,7 +25,30 @@ func TestIntercepted(t *testing.T) {
 	for _, it := range r.Completion.Items {
 		got = append(got, it.Text)
 	}
-	if want := "**. = ~ re: ! seen.test"; strings.Join(got, " ") != want {
+	if want := "site: site[ site[global=true]: **. = ~ re: ! seen.test"; strings.Join(got, " ") != want {
 		t.Errorf("%q", got)
+	}
+}
+
+func TestInterceptedActions(t *testing.T) {
+	text := "site[in=upload]:a.test/x;block:secret #1\nsite[app=]:a.test;block\nsite[app=pid:x]:a.test;block\na.test;block\na.test;record\na.test;block\n!site:b.test # no\na.test;replace:x;to:y"
+	r := Check(text, Options{Mode: ModeIntercept, Cursor: -1})
+	for i, l := range r.Lines {
+		if (l.Error != "") != (i == 1 || i == 2) || (l.Warning != "") != (i == 0 || i == 5) {
+			t.Errorf("%+v", l)
+		}
+		end := 0
+		for _, p := range l.Parts {
+			if p.Start < end && p.Kind != Comment || p.Len <= 0 {
+				t.Errorf("line %d: parts %+v", i, l.Parts)
+			}
+			end = p.Start + p.Len
+		}
+	}
+	if m := r.Lines[0].Mark; m == nil || m.Len != len("site[in=upload]:a.test/x;block:secret #1") {
+		t.Errorf("%+v", m)
+	}
+	if n := len(r.Lines[7].Parts); n != 3 {
+		t.Errorf("%+v", r.Lines[7].Parts)
 	}
 }

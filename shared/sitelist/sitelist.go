@@ -5,9 +5,13 @@
 // A line is any rule for names: example.com with its subdomains,
 // =example.com, *.example.com, ~word, a regular expression, and ! in front
 // to leave out what the rule matches, whatever else is listed. "*" and "**"
-// are every site. What else the format has makes no sense here and is
-// refused: rules that block, redirect or remember, and addresses, as a site
-// is opened by its name.
+// are every site. What else that format has makes no sense here and is
+// refused: rules that redirect or remember, and addresses, as a site is
+// opened by its name.
+//
+// site: may stand in front, and behind the site what is done with its
+// traffic: site:example.com/ads;block, site:example.com;replace:a;to:b. See
+// Action.
 //
 // The settings keep the list in two fields. "domains" is the older one,
 // which older versions know: names, "*" and "!name". Only a list that needs
@@ -20,11 +24,9 @@ import (
 	"fmt"
 	"net/netip"
 	"regexp"
-	"slices"
 	"strings"
 
 	"github.com/irisariuan/snake-core/shared/match"
-	"github.com/irisariuan/snake-core/shared/suggest"
 )
 
 // All is the line for every site.
@@ -40,7 +42,7 @@ const maxPatterns = 1000
 // What is wrong with a line.
 var (
 	errAll     = errors.New("this leaves out every site")
-	errAction  = errors.New("this list only says which sites are opened: rules that block, redirect or depend on other sites go in a policy")
+	errAction  = errors.New("write what to do behind the site, such as site:example.com;block: rules that redirect or depend on other sites go in a policy")
 	errAddress = errors.New("sites are opened by their names: write a name here, not an address or a network number")
 	errApp     = errors.New("this list counts for every app: write only the site")
 	errNever   = errors.New("this matches no site: a name has only letters, digits, dots and hyphens")
@@ -52,11 +54,6 @@ const Wide = "this opens very many sites, also those of banks and mail: leave so
 // oneWord is the warning for a wildcard without a dot, such as *bank*.
 const oneWord = "this matches only names without a dot: write ~ and a word for every name that contains it"
 
-// Start are the beginnings of a rule that an editor of the list suggests.
-var Start = slices.DeleteFunc(slices.Clone(suggest.Start), func(it suggest.Item) bool {
-	return !slices.Contains([]string{"**.", "=", "~", "re:", "!"}, it.Text)
-})
-
 // Line is a line as it was read.
 type Line struct {
 	Pattern match.Pattern
@@ -64,12 +61,27 @@ type Line struct {
 	Blank bool
 	// Warning: the line works, but maybe not as meant.
 	Warning string
+	// Action is what the line does with the traffic; nil: it only says
+	// whether the site is opened.
+	Action *Action
 }
 
 var appLine = regexp.MustCompile(`(?i)^!?\s*app\s*[:\[]`)
 
 // Read reads a line.
 func Read(line string) (Line, error) {
+	t, ok, err := cut(line)
+	if err != nil {
+		return Line{}, err
+	}
+	if !ok {
+		return readSite(line)
+	}
+	return t.read()
+}
+
+// readSite reads a line that is only a site.
+func readSite(line string) (Line, error) {
 	s := match.StripComment(line)
 	if s == "" {
 		return Line{Blank: true}, nil
@@ -91,7 +103,7 @@ func Read(line string) (Line, error) {
 		return Line{}, errAction
 	}
 	p, err := match.Parse(s)
-	if lo := strings.TrimSuffix(strings.ToLower(rest), "."); err != nil && word.MatchString(lo) {
+	if lo := strings.TrimSuffix(strings.ToLower(rest), "."); err != nil && oneLabel.MatchString(lo) {
 		// A name of one word, such as nas, with what is below it: it could
 		// always be listed. The text itself has to be one: Normalize also
 		// leaves a word of a mistake such as domain:example.com.
@@ -130,10 +142,10 @@ func Read(line string) (Line, error) {
 }
 
 var (
-	command = regexp.MustCompile(`(?i)^(drop|session|route|redirect|if|then|else|finally|and|or|not)\s*(\[[^\]]*\]?)?\s*:`)
-	notName = regexp.MustCompile(`[^a-z0-9._-]`)
-	word    = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?$`)
-	plain   = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$`)
+	command  = regexp.MustCompile(`(?i)^(drop|session|route|redirect|if|then|else|finally|and|or|not)\s*(\[[^\]]*\]?)?\s*:`)
+	notName  = regexp.MustCompile(`[^a-z0-9._-]`)
+	oneLabel = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?$`)
+	plain    = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$`)
 )
 
 func address(s string) bool {
@@ -175,7 +187,7 @@ func Fold(lines []string) (domains, rules []string, err error) {
 	if len(lines) > Max {
 		return nil, nil, fmt.Errorf("more than %d sites", Max)
 	}
-	old, patterns := true, 0
+	old, patterns, actions := true, 0, 0
 	seen := map[string]bool{}
 	for _, line := range lines {
 		line = strings.TrimSpace(line)
@@ -189,6 +201,15 @@ func Fold(lines []string) (domains, rules []string, err error) {
 		if l.Blank {
 			old = old && line == ""
 			continue
+		}
+		if l.Action != nil {
+			if actions++; actions > maxActions {
+				return nil, nil, fmt.Errorf("more than %d rules that block, record or replace", maxActions)
+			}
+			old = false
+			if l.Action.Global {
+				continue
+			}
 		}
 		switch l.Pattern.Kind {
 		case match.Suffix, match.Exact, match.Subdomains:
@@ -215,14 +236,18 @@ func Fold(lines []string) (domains, rules []string, err error) {
 }
 
 // List is a list ready for use. nil has no site.
-type List struct{ set *match.Set }
+type List struct {
+	set *match.Set
+	// Actions are what its lines do with the traffic, in their order.
+	Actions []Action
+}
 
 // Compile compiles both fields together. domains are names with what is below
 // them, "*" and "!name", as they always were. Lines of rules that cannot be
 // read are left out (validation refuses them at save), but when one of them
 // says what to leave out, the list has no site at all.
 func Compile(domains, rules []string) *List {
-	s := &match.Set{}
+	s, out := &match.Set{}, &List{}
 	add := func(p match.Pattern) {
 		if p.Negate {
 			s.Exclude = append(s.Exclude, p)
@@ -238,16 +263,26 @@ func Compile(domains, rules []string) *List {
 			add(name(n, not))
 		}
 	}
-	for _, line := range rules {
+	for i, line := range rules {
 		l, err := Read(line)
 		switch {
 		case err != nil && strings.HasPrefix(strings.TrimSpace(line), "!"):
-			return &List{&match.Set{}}
-		case err == nil && !l.Blank:
+			return &List{set: &match.Set{}}
+		case err != nil || l.Blank:
+			continue
+		}
+		if l.Action == nil || !l.Action.Global {
 			add(l.Pattern)
 		}
+		if l.Action != nil {
+			for _, r := range l.Action.Rules {
+				r.Index = i + 1
+			}
+			out.Actions = append(out.Actions, *l.Action)
+		}
 	}
-	return &List{s}
+	out.set = s
+	return out
 }
 
 // Any reports whether the list has any site: something that is not left out.

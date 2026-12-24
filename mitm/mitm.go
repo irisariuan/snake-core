@@ -181,8 +181,9 @@ func (m *Proxy) Configure(c config.MITM) error {
 		m.caErr = err
 		m.mu.Unlock()
 	}
-	m.rules.Store(inspect.Compile(c.Rules))
-	m.cfg.Store(&settings{c, c.Sites()})
+	sites := c.Sites()
+	m.rules.Store(inspect.Compile(c.Rules, sites.Actions))
+	m.cfg.Store(&settings{c, sites})
 	m.mu.Lock()
 	open := slices.Collect(maps.Keys(m.open))
 	m.mu.Unlock()

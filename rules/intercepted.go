@@ -4,8 +4,8 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/irisariuan/snake-core/config"
 	"github.com/irisariuan/snake-core/shared/sitelist"
-	"github.com/irisariuan/snake-core/shared/suggest"
 )
 
 // checkIntercepted is Check for the sites of HTTPS interception.
@@ -19,6 +19,13 @@ func checkIntercepted(text string, o Options) Result {
 		t := strings.TrimSpace(l)
 		ln := Line{Line: i + 1, Kind: Site, Parts: []Part{}}
 		read, err := sitelist.Read(t)
+		same := read.Pattern.Raw
+		if read.Action != nil {
+			same = t
+			if err == nil {
+				_, err = config.ContentRule{Apps: read.Action.Apps}.AppRules()
+			}
+		}
 		switch {
 		case t == "":
 			ln.Kind = Blank
@@ -26,27 +33,54 @@ func checkIntercepted(text string, o Options) Result {
 			ln.Kind = Note
 			ln.Parts = append(ln.Parts, part(l, lead, len(l), Comment))
 		default:
-			ln.Parts = append(ln.Parts, siteParts(l, lead)...)
+			ln.Parts = append(ln.Parts, interceptParts(l, lead)...)
 			if err != nil {
 				ln.Error = err.Error()
 				res.Errors++
-			} else if j, ok := seen[read.Pattern.Raw]; ok {
+			} else if j, ok := seen[same]; ok {
 				ln.Warning = "the same rule as line " + strconv.Itoa(j+1)
 			} else {
-				seen[read.Pattern.Raw] = i
+				seen[same] = i
 				ln.Warning = read.Warning
 			}
 			if ln.Warning != "" {
 				res.Warnings++
 			}
 			if ln.Error != "" || ln.Warning != "" {
-				ln.Mark = ruleSpan(l, lead, t, false)
+				ln.Mark = ruleSpan(l, lead, t, read.Action != nil)
 			}
 		}
 		res.Lines[i] = ln
 	}
 	if o.Cursor >= 0 {
-		res.Completion = suggest.Rule{Names: o.Recent.Names, Start: sitelist.Start}.Complete(text, o.Cursor)
+		res.Completion = sitelist.Complete(text, o.Cursor, o.Recent.Names, true)
 	}
 	return res
+}
+
+// interceptParts colours a line of the list.
+func interceptParts(l string, lead int) []Part {
+	p, ok, _ := sitelist.Cut(l)
+	if !ok {
+		return siteParts(l, lead)
+	}
+	var out []Part
+	if p.Not {
+		out = append(out, part(l, lead, lead+1, Negate))
+	}
+	if p.HasOpts {
+		out = append(out, optionsOf(l, p.Head.From, p.Head.To)...)
+	} else if p.Head.To > p.Head.From {
+		out = append(out, part(l, p.Head.From, p.Head.To, Keyword))
+	}
+	if p.Where.To > p.Where.From {
+		out = append(out, siteParts(l[:p.Where.To], p.Where.From)...)
+	}
+	if p.Verb != "" {
+		out = append(out, part(l, p.Word.From, p.Word.To, Keyword))
+	}
+	if p.HasTo {
+		out = append(out, part(l, p.To.From, p.To.To, Keyword))
+	}
+	return out
 }
