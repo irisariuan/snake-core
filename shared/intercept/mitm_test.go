@@ -855,7 +855,7 @@ func TestECHKeptWhileLookupsFail(t *testing.T) {
 			t.Fatal("the name went out in clear")
 		}
 	}
-	now = now.Add(24 * time.Hour)
+	now = now.Add(18 * time.Hour) // a day after its time was over, however often it was used since
 	if r.echOf(t.Context(), nil, secretName) != nil {
 		t.Fatal("kept forever")
 	}
