@@ -56,6 +56,14 @@ func (c *ECHCache) Get(name string, now time.Time) (cfg []byte, known bool) {
 	return e.cfg, true
 }
 
+// Last returns the last ECHConfigList that is remembered of a site, also when
+// its time is over. A site that has a newer one says so when it is used.
+func (c *ECHCache) Last(name string) []byte {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.m[name].cfg
+}
+
 // Put keeps what is known of a site for ttl.
 func (c *ECHCache) Put(name string, cfg []byte, ttl time.Duration, now time.Time) {
 	c.mu.Lock()

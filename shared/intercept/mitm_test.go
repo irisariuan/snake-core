@@ -824,6 +824,41 @@ func TestECHIsCached(t *testing.T) {
 	}
 }
 
+// While a site cannot be looked up its last keys hide the name, unless the
+// site or a later answer said that it has none.
+func TestECHKeptWhileLookupsFail(t *testing.T) {
+	k := echKey(t, 1, publicName)
+	r := newRig(t, newSite(t, nil, k), config.MITM{})
+	now := time.Now()
+	r.now = func() time.Time { return now }
+	answer := httpsRecord(t, configList(k))
+	r.more = func(q *Request) {
+		q.Ask = func(_ context.Context, _ string, b []byte) []byte {
+			if answer == nil {
+				return nil
+			}
+			return append(b[:2:2], answer[2:]...)
+		}
+	}
+	r.want(t, r.trusted(), true)
+	answer = nil
+	for range 3 {
+		now = now.Add(2 * time.Hour)
+		r.want(t, r.trusted(), true)
+	}
+	for _, s := range r.s.states() {
+		if !s.ECHAccepted {
+			t.Fatal("the name went out in clear")
+		}
+	}
+	r.ech.Put(secretName, nil, time.Minute, now)
+	now = now.Add(time.Hour)
+	r.want(t, r.trusted(), true)
+	if st := r.s.states(); st[len(st)-1].ECHAccepted {
+		t.Fatal("keys that the site no longer has")
+	}
+}
+
 func TestSiteRules(t *testing.T) {
 	m := &Proxy{Path: filepath.Join(t.TempDir(), "ca.pem")}
 	set := func(rules ...string) {

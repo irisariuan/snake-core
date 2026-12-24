@@ -589,6 +589,7 @@ func (m *Proxy) echOf(ctx context.Context, ask Ask, name string) []byte {
 	if err != nil {
 		m.fail("%s: looking up whether its name can be hidden: %v", name, err)
 		ttl = 30 * time.Second // not for every connection
+		cfg = m.ech.Last(name) // rather an old one than the name in clear
 	}
 	if cfg == nil && (err != nil || m.anyBare(name)) {
 		// Some app would hide the name with this one. The site says so if
