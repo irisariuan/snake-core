@@ -49,6 +49,17 @@ func TestFollowedExtensions(t *testing.T) {
 	if got, _ = fitted(t, x, m); len(got.Extensions) != 3 || got.Extensions[2].Name != "Guard-2" {
 		t.Errorf("%+v", got.Extensions)
 	}
+	// One of the person's with its name and code, from another device, stays
+	// theirs, and the router's has the name that the app gave it.
+	x, _ = copyConfig(c)
+	x.Extensions[2].Name = "Guard-3"
+	x.Extensions = append(x.Extensions, config.Extension{Name: "Guard-2", Code: code})
+	if got, _ = fitted(t, x, m); len(got.Extensions) != 4 || got.Extensions[2].Name != "Guard-3" || got.Extensions[2].From == nil || got.Extensions[3].From != nil {
+		t.Errorf("%+v", got.Extensions)
+	}
+	if p := policyNamed(t, got, "Both"); p.Domains[0] != "extension:Guard-3" {
+		t.Errorf("rules %q", p.Domains)
+	}
 	// Nor does it gather copies with an app that does not know the mark.
 	x, _ = copyConfig(c)
 	left := m

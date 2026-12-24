@@ -199,7 +199,8 @@ type found struct {
 // as an app sent it. The marks tell. An app that does not know them drops
 // them all: then what was made of a policy tells it, by its number and its
 // name or its rules. One that has the number only is the person's: an app
-// gave it to a new policy.
+// gave it to a new policy. f, a copy, learns the names that an app gave to its
+// extensions.
 func (f *followed) find(cfg *config.Config, key string) found {
 	out := found{policies: map[int]int{}, lists: map[string]bool{}, scripts: map[string]bool{}, gone: map[int]bool{}}
 	marked := slices.ContainsFunc(cfg.Policies, func(p config.Policy) bool { return p.From != nil && p.From.Router == key })
@@ -242,11 +243,21 @@ func (f *followed) find(cfg *config.Config, key string) found {
 			out.lists[theirs] = l.From != nil && l.From.Router == key && l.From.Name == theirs || slices.Contains(f.KnownLists[theirs], listMark(l))
 		}
 	}
+	marked = false
+	for _, e := range cfg.Extensions {
+		if e.From == nil || e.From.Router != key {
+			continue
+		}
+		marked = true
+		// Under another name when the person has one of its name now, as the
+		// apps do it when that came from another device.
+		if theirs := match.ExtensionKey(e.From.Name); f.Extensions[theirs] != "" && !out.scripts[theirs] {
+			out.scripts[theirs], f.Extensions[theirs] = true, e.Name
+		}
+	}
 	for theirs, here := range f.Extensions {
-		if i := extensionAt(cfg, here); i >= 0 {
-			e := cfg.Extensions[i]
-			out.scripts[theirs] = e.From != nil && e.From.Router == key && match.ExtensionKey(e.From.Name) == theirs ||
-				slices.Contains(f.KnownExtensions[theirs], codeMark(e.Code))
+		if i := extensionAt(cfg, here); i >= 0 && !marked {
+			out.scripts[theirs] = slices.Contains(f.KnownExtensions[theirs], codeMark(cfg.Extensions[i].Code))
 		}
 	}
 	return out
