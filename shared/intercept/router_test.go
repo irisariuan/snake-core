@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -175,13 +176,17 @@ func TestSiteFailsForOneProgram(t *testing.T) {
 func TestSiteFailsByWay(t *testing.T) {
 	r := newRig(t, newSite(t, nil), config.MITM{BlockRefused: true})
 	r.ManyPrograms = true
-	dial := func(s *site, alpn ...string) error {
-		r.more = func(q *Request) {
+	var to atomic.Pointer[site] // where the app goes instead
+	r.more = func(q *Request) {
+		if s := to.Load(); s != nil {
 			q.Up.Close()
 			q.Redial = func(context.Context) (net.Conn, error) { return net.Dial("tcp", s.ln.Addr().String()) }
 			q.Up, _ = q.Redial(context.Background())
 		}
-		defer func() { r.more = nil }()
+	}
+	dial := func(s *site, alpn ...string) error {
+		to.Store(s)
+		defer to.Store(nil)
 		c, err := tls.Dial("tcp", r.ln.Addr().String(), &tls.Config{ServerName: secretName, RootCAs: s.roots, NextProtos: alpn})
 		if err == nil {
 			c.Close()
@@ -207,6 +212,30 @@ func TestSiteFailsByWay(t *testing.T) {
 	}
 	r.Forget()
 	if s := r.Status(); len(s.List) != 0 {
+		t.Fatalf("%+v", s)
+	}
+
+	// The names of protocols may hold any byte.
+	r.want(t, r.trusted(), true)
+	if c, err := tls.Dial("tcp", r.ln.Addr().String(), &tls.Config{ServerName: secretName, RootCAs: r.s.roots, NextProtos: []string{"h2\x00http/1.1"}}); err == nil {
+		c.Close()
+		t.Fatal("the site speaks it")
+	}
+	r.want(t, r.trusted(), true)
+	// Noted by a connection from before the setting was on.
+	r.letPass(keyOf(r.app, secretName), pass{app: r.app, site: true}, time.Hour)
+	r.want(t, r.trusted(), true)
+	r.Forget()
+	// An app that does not know the authority is not kept waiting for a site
+	// that failed a moment ago.
+	r.letPass(keyOf(r.app, secretName), pass{app: r.app, unknown: true}, time.Hour)
+	before := r.Status().SiteErr
+	for range 2 {
+		if err := dial(other, "http/1.1"); err == nil {
+			t.Fatal("reached the site")
+		}
+	}
+	if s := r.Status(); s.SiteErr != before+1 {
 		t.Fatalf("%+v", s)
 	}
 }

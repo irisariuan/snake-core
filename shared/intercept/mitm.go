@@ -26,6 +26,7 @@ package intercept
 
 import (
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
@@ -487,11 +488,13 @@ func (m *Proxy) siteKey(c *settings, k key, r Request) key {
 	if !m.ManyPrograms || !c.BlockRefused {
 		return k
 	}
-	k.way = strings.Join(r.ALPN, "\x00")
+	to := ""
 	if r.Up != nil && r.Up.RemoteAddr() != nil {
-		k.way = r.Up.RemoteAddr().String() + "\x00" + k.way
+		to = r.Up.RemoteAddr().String()
 	}
-	k.way += "\x00" // never empty
+	// The names of protocols are any bytes, and as many as the app likes.
+	sum := sha256.Sum256(fmt.Appendf(nil, "%q %q", to, r.ALPN))
+	k.way = string(sum[:16])
 	return k
 }
 
@@ -920,8 +923,15 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 		return nil, true, ErrExposes
 	}
 	p, passed := m.passes(k, c.BlockRefused)
-	if at := m.siteKey(c, k, r); !passed && at != k {
-		p, passed = m.passes(at, true)
+	if at := m.siteKey(c, k, r); at != k {
+		if passed && p.site {
+			passed = false // from before the settings changed
+		}
+		if s, failed := m.passes(at, true); failed && !passed {
+			p, passed = s, true
+		} else if failed {
+			p.unknown = false // no use to offer it the certificate again now
+		}
 	}
 	bad := false // tried a moment ago
 	if passed && p.site && fakes && (always || !p.cert) {
