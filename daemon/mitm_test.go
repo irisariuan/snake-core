@@ -269,3 +269,17 @@ func TestPolicyMITM(t *testing.T) {
 		t.Errorf("%d %+v", code, d.Config())
 	}
 }
+
+// An older app that manages this computer does not know the choice, and is
+// not told that it changed it.
+func TestOlderAppKeepsECHAsSent(t *testing.T) {
+	was, now := config.Default(), config.Default()
+	was.MITM.ECHAsSent = true
+	if keepMITM([]byte(`{"mode":"isolated"}`), was, now, true); setsMITM(was, now) {
+		t.Error("lost")
+	}
+	now.MITM.ECHAsSent = false
+	if keepMITM([]byte(`{"mitm":{"ech_as_sent":false}}`), was, now, true); !setsMITM(was, now) {
+		t.Error("a change passed as none")
+	}
+}

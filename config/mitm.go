@@ -27,8 +27,8 @@ type MITM struct {
 	// after Rules.
 	// Validation moves the whole list to the one of the two that it fits.
 	SiteRules []string `json:"site_rules,omitempty"`
-	// ECHAsSent sends a program's connection on as the program made it, with the
-	// site's name readable. Without it Snake hides the name (ECH) where the
+	// ECHAsSent leaves the site's name readable on the way there, as the
+	// program sent it. Without it Snake hides the name (ECH) where the
 	// site can do that. It says nothing about which sites are opened.
 	ECHAsSent bool `json:"ech_as_sent,omitempty"`
 	// ECHOnly intercepts only sites whose name can be hidden, and always
