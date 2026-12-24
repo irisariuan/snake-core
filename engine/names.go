@@ -40,7 +40,8 @@ type aliasEntry struct {
 	avoid map[string]time.Time
 }
 
-const othersMax = 7
+// othersMax: many sites share the addresses of the company that carries them.
+const othersMax = 31
 
 // aliasLife is how long a name's CNAME chain counts for its next lookups.
 // Far longer than its TTL: once it is forgotten, a lookup leaves outside

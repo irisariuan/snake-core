@@ -35,11 +35,12 @@ func (e *Engine) Flow(app config.App, name string, dst netip.AddrPort, accept fu
 		return
 	}
 	var chain []string
+	shared := false
 	name = cleanName(name)
 	if _, err := netip.ParseAddr(name); err == nil || name == "" {
-		chain = e.namesFor(app, e.names, dst.Addr())
+		chain, shared = e.namesFor(app, e.names, dst.Addr())
 	} else {
 		chain = e.names.getNamed(dst.Addr(), name)
 	}
-	e.tcp(app, chain, dst, accept, reject)
+	e.tcp(app, chain, shared, dst, accept, reject)
 }

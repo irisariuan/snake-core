@@ -209,7 +209,7 @@ func TestServerNameTurnedAway(t *testing.T) {
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
-			r.e.tcp(config.App{}, nil, netip.MustParseAddrPort(dst), func() (net.Conn, error) {
+			r.e.tcp(config.App{}, nil, false, netip.MustParseAddrPort(dst), func() (net.Conn, error) {
 				answered = true
 				a, b := net.Pipe()
 				go func() {

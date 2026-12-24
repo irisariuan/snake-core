@@ -254,10 +254,11 @@ func (e *Engine) Sessions() *decide.Sessions { return e.sessions }
 
 // namesOf is the names an address was looked up by, as app sees them:
 // a device sees its own (devices') lookups first, then this computer's.
-func (e *Engine) namesOf(app config.App, addr netip.Addr) []string {
+// shared: see namesFor.
+func (e *Engine) namesOf(app config.App, addr netip.Addr) (_ []string, shared bool) {
 	if app.Device != "" {
-		if c := e.namesFor(app, e.deviceNames(app.Device), addr); c != nil {
-			return c
+		if c, shared := e.namesFor(app, e.deviceNames(app.Device), addr); c != nil {
+			return c, shared
 		}
 	}
 	return e.namesFor(app, e.names, addr)
@@ -1048,18 +1049,23 @@ func (e *Engine) TCP(src, dst netip.AddrPort, accept func() (net.Conn, error), r
 		e.tcpUnnamed(app, dst, accept, reject)
 		return
 	}
-	e.tcp(app, e.namesOf(app, dst.Addr()), dst, accept, reject)
+	chain, shared := e.namesOf(app, dst.Addr())
+	e.tcp(app, chain, shared, dst, accept, reject)
 }
 
-// tcp carries a connection of app to dst, known by the names in chain.
-func (e *Engine) tcp(app config.App, chain []string, dst netip.AddrPort, accept func() (net.Conn, error), reject func()) {
+// tcp carries a connection of app to dst, known by the names in chain, or,
+// when shared, by those it says itself (see namesFor).
+func (e *Engine) tcp(app config.App, chain []string, shared bool, dst netip.AddrPort, accept func() (net.Conn, error), reject func()) {
 	known := chain // not only by what the connection says
-	sniffed := e.sniffs(chain, dst)
+	sniffed := e.sniffs(chain, shared, dst)
 	if sniffed {
 		var in net.Conn
 		var ok bool
-		if chain, in, ok = e.sniffTCP(app, dst, accept, reject); !ok {
+		if chain, in, ok = e.sniffTCP(app, chain, dst, accept, reject); !ok {
 			return
+		}
+		if shared {
+			known = chain // of a lookup, either way
 		}
 		accept, reject = func() (net.Conn, error) { return in, nil }, func() { in.Close() }
 	}
@@ -1406,11 +1412,14 @@ func (e *Engine) UDP(src, dst netip.AddrPort, in net.Conn) {
 	if !ok {
 		return
 	}
-	chain := e.namesOf(app, dst.Addr())
+	chain, shared := e.namesOf(app, dst.Addr())
 	known := chain
-	if e.sniffs(chain, dst) {
+	if e.sniffs(chain, shared, dst) {
 		var ended func()
-		chain, in, ended = e.sniffUDP(app, src, dst, in)
+		chain, in, ended = e.sniffUDP(app, chain, src, dst, in)
+		if shared {
+			known = chain // of a lookup, either way
+		}
 		defer ended()
 	}
 	f := decide.Flow{App: app, Names: chain, Dst: dst.Addr(), Network: "udp", Port: dst.Port()}
