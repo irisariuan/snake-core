@@ -69,21 +69,32 @@ func (c *Config) MoveMITM(name string) (*Config, MovedMITM, error) {
 	if len(list) == 0 {
 		return out, moved, nil
 	}
+	does := map[string]bool{} // whether a line does something, read once
+	did := func(l string) bool {
+		is, known := does[l]
+		if !known {
+			r, err := sitelist.Read(l)
+			is = err == nil && r.Action != nil
+			does[l] = is
+		}
+		return is
+	}
 	add := func(p *Policy, lines []string) {
 		// In front: the list for all connections did its work first. What a
 		// line does may come twice, with others between, as it did.
-		did := func(l string) bool { r, err := sitelist.Read(l); return err == nil && r.Action != nil }
-		before, now := split(p.MITM, did), split(lines, did)
-		plain := slices.DeleteFunc(now[0], func(l string) bool { return slices.Contains(before[0], l) })
-		actions := now[1]
+		before, actions := split(p.MITM, did), split(lines, did)[1]
+		own := make(map[string]bool, len(before[0]))
+		for _, l := range before[0] {
+			own[l] = true
+		}
 		if len(before[1]) >= len(actions) && slices.Equal(before[1][:len(actions)], actions) {
 			actions = nil // moved before
 		}
-		if len(plain)+len(actions) > 0 {
-			// The order of the lines given stays, for the person who reads it.
-			lines = slices.DeleteFunc(slices.Clone(lines), func(l string) bool {
-				return did(l) && actions == nil || !did(l) && !slices.Contains(plain, l)
-			})
+		// The order of the lines given stays, for the person who reads it.
+		lines = slices.DeleteFunc(slices.Clone(lines), func(l string) bool {
+			return did(l) && actions == nil || own[l]
+		})
+		if len(lines) > 0 {
 			p.MITM = append(lines, p.MITM...)
 			moved.Policies = append(moved.Policies, p.Name)
 			if p.MITMHeld {
