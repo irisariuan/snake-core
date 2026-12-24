@@ -16,13 +16,19 @@ import (
 	"github.com/irisariuan/snake-core/shared/extension"
 )
 
-const probe = "probe"
+const (
+	probe     = "probe"
+	oldKernel = "old kernel"
+)
 
 // TestMain is the worker too, as main is in a program that uses it.
 func TestMain(m *testing.M) {
 	if len(os.Args) > 1 && os.Args[1] == Arg {
 		if len(os.Args) > 2 && strings.HasPrefix(os.Args[2], probe) {
 			os.Exit(escape(strings.TrimPrefix(os.Args[2], probe)))
+		}
+		if len(os.Args) > 2 && os.Args[2] == oldKernel {
+			os.Exit(old())
 		}
 		os.Exit(Main(os.Args[2:]))
 	}
@@ -133,7 +139,7 @@ func TestNoRights(t *testing.T) {
 	defer leak(t)()
 	for i, way := range ways() {
 		var log locked
-		w, err := startAs(way, self, []string{Arg, probe + port + "|" + f.Name()}, &log)
+		w, err := startAs(way, self, []string{Arg, probe + port + "|" + f.Name()}, &log, func() {})
 		if err != nil {
 			t.Fatal(err)
 		}
