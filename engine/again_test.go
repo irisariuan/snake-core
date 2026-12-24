@@ -166,9 +166,18 @@ func TestSentAgainRedirected(t *testing.T) {
 // A request that was held goes the way the policies say when it is let go,
 // not when its connection began.
 func TestHeldGoesTheNewWay(t *testing.T) {
+	t.Run("looked up", func(t *testing.T) { heldGoesTheNewWay(t, true, false) })
+	// Its name is known from its own hello alone, when names in hellos begin
+	// to count. Nobody is asked about it before the policy refuses it.
+	t.Run("sniffed later", func(t *testing.T) { heldGoesTheNewWay(t, false, true) })
+}
+
+func heldGoesTheNewWay(t *testing.T, looked, sniff bool) {
 	r, m := mitmRigWith(t, false)
 	r.e.real = resolver
-	r.lookup(t, "video.example")
+	if looked {
+		r.lookup(t, "video.example")
+	}
 	hub := &m.Hub
 	hub.SetContent(true)
 	hub.After(0)
@@ -177,6 +186,7 @@ func TestHeldGoesTheNewWay(t *testing.T) {
 	}
 	id := r.heldGet(t, hub)
 	conf := config.Default()
+	conf.SniffSNI = sniff
 	conf.Tunnels = []config.Tunnel{{ID: "tokyo", Type: config.TypeWireGuard, Enabled: true}}
 	conf.Policies = []config.Policy{{ID: 1, Name: "Video", Enabled: true, KillSwitch: config.Ptr(true), Tunnels: []string{"tokyo"}, Domains: []string{"video.example"}}}
 	if err := conf.Validate(); err != nil {
@@ -184,8 +194,10 @@ func TestHeldGoesTheNewWay(t *testing.T) {
 	}
 	r.w.mu.Lock()
 	r.w.down["tokyo"] = true
+	r.w.asked = nil
 	r.w.mu.Unlock()
 	r.e.Set(decide.New(conf, nil), map[string]Tunnel{"tokyo": &fakeTunnel{w: r.w, id: "tokyo"}})
+	since := newest(r.e)
 	if err := hub.LetGo(id, inspect.Answer{}); err != nil {
 		t.Fatal(err)
 	}
@@ -193,6 +205,18 @@ func TestHeldGoesTheNewWay(t *testing.T) {
 		if ev, _ := hub.Event(id); ev.Done {
 			if ev.Status != 0 || ev.Error == "" {
 				t.Fatalf("it went out: %+v", ev)
+			}
+			// Decided before anything was sent, by the name.
+			if !strings.Contains(ev.Error, "tokyo") {
+				t.Errorf("not refused at once: %q", ev.Error)
+			}
+			if rec := last(t, r.e, since, secure); rec.Name != "video.example" || rec.Via == "direct" {
+				t.Errorf("%+v", rec)
+			}
+			r.w.mu.Lock()
+			defer r.w.mu.Unlock()
+			if len(r.w.asked) != 0 {
+				t.Errorf("asked %q", r.w.asked)
 			}
 			return
 		} else if time.Now().After(end) {
