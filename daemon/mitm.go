@@ -84,11 +84,12 @@ const (
 	phonePicture = 512 << 10
 )
 
-// How much of a large body the live viewer shows; the rest is read in pieces
-// of this size.
+// How much of a large body the live viewer shows, and in what pieces an app
+// reads all of it. The apps draw the whole start, and an iPhone's extension
+// has little memory.
 const (
-	bodyStart      = 1 << 20
-	phoneBodyStart = 256 << 10
+	bodyStart = 256 << 10
+	bodyPiece = 512 << 10
 )
 
 func onPhone() bool { return runtime.GOOS == "ios" || runtime.GOOS == "android" }
@@ -99,13 +100,12 @@ func newMITM(path string) *mitm.Proxy {
 		in, name := bodiesIn(path)
 		return os.MkdirTemp(in, name) // 0700
 	}}
+	m.Hub.Files(files, bodyStart)
 	if onPhone() {
 		m.MaxConns = phoneMITMConns
 		m.Hub.Pictures(phonePicture)
-		m.Hub.Files(files, phoneBodyStart)
 	} else {
 		m.Hub.Pictures(picture)
-		m.Hub.Files(files, bodyStart)
 	}
 	return m
 }
@@ -144,11 +144,7 @@ func liveBody(h *inspect.Hub, id uint64, sent bool, from int64) (LiveBody, error
 	if !ok || from < 0 || from > b.Size {
 		return LiveBody{}, content.ErrGone
 	}
-	most := int64(bodyStart)
-	if onPhone() {
-		most = phoneBodyStart
-	}
-	out := LiveBody{Data: make([]byte, min(most, b.Size-from)), Size: b.Size, Cut: b.Cut}
+	out := LiveBody{Data: make([]byte, min(bodyPiece, b.Size-from)), Size: b.Size, Cut: b.Cut}
 	if n, err := b.ReadAt(out.Data, from); n < len(out.Data) {
 		return LiveBody{}, cmp.Or(err, io.ErrUnexpectedEOF)
 	}
