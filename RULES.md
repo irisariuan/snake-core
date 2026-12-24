@@ -278,7 +278,8 @@ only. They work while HTTPS interception is on.
 
 A command that names a site also opens it. `drop:`, `record:` and `fake:`
 without `;text:` are for every request. A `drop:` rule comes before a `fake:`
-one, and of several `fake:` rules the first that fits counts.
+one, and of several `fake:` rules the first that fits counts. On a router the
+name of a faked site must have an address; the site may be down.
 
 More commands:
 
@@ -394,7 +395,6 @@ belong to the expression.
 | `app:` with `name:`, `pid:`, `children:` | yes | no | no | no | no |
 | `app:` with `device:` | Snake Server | no | no | Snake Server | no |
 | MITM rules | yes | yes | yes | yes | experiment |
-| `fake:` | yes | yes | yes | yes | no |
 | `app=` in MITM rules | yes | yes | no | no | no |
 
 "Experiment" is the router's experiment channel. "Snake Server" means that it
