@@ -82,7 +82,7 @@ func guardOf(r route) guard {
 		return refused
 	case r.via == "direct" || r.thenDirect && len(r.tuns) == 0:
 		return unguarded
-	case r.thenDirect || r.assumed || r.hold && !r.v.KillSwitch: // or while it is on its way
+	case r.thenDirect || r.hold && !r.v.KillSwitch: // or while it is on its way
 		return tunnelled
 	}
 	return guarded

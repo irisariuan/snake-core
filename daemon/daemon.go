@@ -1030,7 +1030,7 @@ func testFlow(cfg *config.Config, asn decide.ASNPrefixes, at string, s *decide.S
 	} else {
 		f.Reverse = reverse
 	}
-	v := decide.New(cfg, asn).Decide(f)
+	v := decide.New(cfg, asn).Decide(f).Likely(false)
 	// "The router decides" goes out as it is (ActionDirect), but it is
 	// the router's rules that say where: not the same answer.
 	if v.RouterDecides {

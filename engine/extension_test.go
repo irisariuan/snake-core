@@ -197,7 +197,7 @@ func TestExtensionFailedNotWorseThanNo(t *testing.T) {
 	}{
 		"a direct policy and OtherDNS":     {[]config.Policy{policy(1, config.ActionDirect, "", "extension:x")}, "nyc", false, "nyc", "direct"},
 		"its tunnel is down":               {[]config.Policy{policy(1, "", "tokyo", "extension:x"), policy(2, "", "nyc", site)}, "", true, "nyc", "nyc"},
-		"its tunnel is up":                 {[]config.Policy{policy(1, "", "tokyo", "extension:x"), policy(2, "", "nyc", site)}, "", false, "tokyo", "tokyo"},
+		"both tunnels are up":              {[]config.Policy{policy(1, "", "tokyo", "extension:x"), policy(2, "", "nyc", site)}, "", false, "nyc", "nyc"},
 		"its tunnel is down, then blocked": {[]config.Policy{policy(1, "", "tokyo", "extension:x"), policy(2, config.ActionBlock, "", site)}, "nyc", true, "nyc", ""},
 	} {
 		t.Run(name, func(t *testing.T) {

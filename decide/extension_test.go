@@ -84,7 +84,7 @@ func TestExtensions(t *testing.T) {
 		{"tunnel or direct", []config.Policy{tunnel("a", "extension:x")}, nil, false, 1, config.ActionTunnel, true, 1},
 		{"direct or tunnel", []config.Policy{does(config.ActionDirect, "extension:x"), tunnel("a", site)}, nil, false, 2, config.ActionTunnel, true, 1},
 		{"direct or tunnel, by two that failed", []config.Policy{does(config.ActionDirect, "extension:x"), tunnel("a", "extension:y")}, nil, false, 2, config.ActionTunnel, true, 2},
-		{"two tunnels", []config.Policy{tunnel("a", "extension:x"), tunnel("b", site)}, nil, false, 1, config.ActionTunnel, true, 1},
+		{"two tunnels", []config.Policy{tunnel("a", "extension:x"), tunnel("b", site)}, nil, false, 2, config.ActionTunnel, true, 1},
 		{"two tunnels, the second with a kill switch", []config.Policy{tunnel("a", "extension:x"), guarded(site)}, nil, false, 2, config.ActionTunnel, true, 1},
 		{"two tunnels, the first with a kill switch", []config.Policy{guarded("extension:x"), tunnel("b", site)}, nil, false, 1, config.ActionTunnel, true, 1},
 		{"three", []config.Policy{does(config.ActionDirect, "extension:x"), tunnel("a", "extension:x;is:w"), guarded("extension:y"), tunnel("b", site)}, nil, false, 3, config.ActionTunnel, true, 2},
@@ -113,6 +113,7 @@ func TestExtensions(t *testing.T) {
 				f.Dst, f.Network, f.Port = netip.MustParseAddr("203.0.113.7"), "tcp", 443
 			}
 			v, asked := told(e, f, tc.say)
+			v = v.Likely(tc.lookup)
 			if v.Policy != tc.policy || v.Action != tc.action || v.Unanswered != "" != tc.failed || len(asked) != tc.asked {
 				t.Errorf("%s: %+v, asked %v", tc.name, v, asked)
 			}
@@ -124,30 +125,11 @@ func TestExtensions(t *testing.T) {
 func TestExtensionsNotAsked(t *testing.T) {
 	e := extensionEngine(t, config.Policy{Tunnels: []string{"a"}, Domains: []string{"extension:x"}})
 	f := Flow{Names: []string{"site.example"}, Dst: netip.MustParseAddr("203.0.113.7"), Network: "tcp", Port: 443}
-	if v := e.Decide(f); v.Action != config.ActionTunnel || v.Unanswered != "extension:x" {
+	if v := e.Decide(f).Likely(false); v.Action != config.ActionTunnel || v.Unanswered != "extension:x" {
 		t.Errorf("%+v", v)
 	}
 	if e := extensionEngine(t, config.Policy{Tunnels: []string{"a"}, Domains: []string{"a.example"}}); e.UsesExtensions() || e.Asks(f) != "" {
 		t.Error("asks without a rule")
-	}
-}
-
-// What a session: or if: rule remembers belongs to the way that is taken.
-func TestExtensionFailedRemembersNothing(t *testing.T) {
-	on := true
-	e := extensionEngine(t,
-		config.Policy{Tunnels: []string{"k"}, KillSwitch: &on, Domains: []string{"extension:x"}},
-		config.Policy{Tunnels: []string{"a"}, Domains: []string{"route[ttl=1h]:site.example"}})
-	s := NewSessions()
-	f := Flow{Names: []string{"site.example"}, Dst: netip.MustParseAddr("203.0.113.7"), Network: "tcp", Port: 443, Sessions: s, Opening: true}
-	if v, _ := told(e, f, nil); v.Policy != 1 {
-		t.Fatalf("%+v", v)
-	}
-	if _, got := s.Size(""); got > 0 {
-		t.Errorf("remembered: %d", got)
-	}
-	if v, _ := told(e, f, map[string]ruleset.Says{"x": {}}); v.Policy != 2 {
-		t.Fatalf("%+v", v)
 	}
 }
 
@@ -160,29 +142,22 @@ func TestExtensionNoSteps(t *testing.T) {
 	}
 }
 
-// Something a rule goes by ends between the two looks: the way is compared
-// again.
-func TestExtensionFailedComparesAgain(t *testing.T) {
-	on := true
-	e := extensionEngine(t,
-		config.Policy{Tunnels: []string{"a"}, Domains: []string{"extension:x"}},
-		config.Policy{Tunnels: []string{"k"}, KillSwitch: &on, Domains: []string{"if:open.example;then:route:site.example"}})
-	s := NewSessions()
-	dst := netip.MustParseAddr("203.0.113.7")
-	open := s.Opened("", []string{"open.example"}, netip.MustParseAddr("203.0.113.8"))
-	f := Flow{Names: []string{"site.example"}, Dst: dst, Network: "tcp", Port: 443, Sessions: s, Opening: true}
-	ask := f
-	ask.Opening = false
-	if v, _ := told(e, ask, nil); v.Policy != 2 {
-		t.Fatalf("%+v", v)
-	}
-	e.between = open.Close
-	if v, _ := told(e, f, nil); v.Policy != 1 || v.Action != config.ActionTunnel {
+// Policies that block, go directly or are refused by the device add no way.
+func TestExtensionPerhaps(t *testing.T) {
+	x := func(p config.Policy) config.Policy { p.Domains = []string{"extension:x"}; return p }
+	e := extensionEngine(t, x(config.Policy{Action: config.ActionBlock}), x(config.Policy{Action: config.ActionDirect}),
+		x(config.Policy{Tunnels: []string{"a"}}), x(config.Policy{Tunnels: []string{"b"}}))
+	f := Flow{Names: []string{"site.example"}, Dst: netip.MustParseAddr("203.0.113.7"), Network: "tcp", Port: 443}
+	v, _ := told(e, f, nil)
+	if v.Matched || v.Action != config.ActionDirect || len(v.Perhaps) != 2 || v.Perhaps[0].Policy != 3 || v.Perhaps[1].Policy != 4 {
 		t.Errorf("%+v", v)
+	}
+	if v, _ := told(e, f, map[string]ruleset.Says{"x": {}}); len(v.Perhaps) > 0 || v.Unanswered != "" {
+		t.Errorf("answered: %+v", v)
 	}
 }
 
-// What the policy allows of encrypted DNS holds for a yes that is assumed.
+// What the policy allows of encrypted DNS holds when its extension fails.
 func TestExtensionFailedKeepsOwnDNS(t *testing.T) {
 	off := false
 	c := config.Default()
@@ -195,7 +170,7 @@ func TestExtensionFailedKeepsOwnDNS(t *testing.T) {
 	}
 	f := Flow{App: config.App{Path: "/usr/bin/curl"}, Dst: netip.MustParseAddr("203.0.113.7"), Network: "tcp", Port: 853}
 	for _, say := range []map[string]ruleset.Says{nil, {"x": {Yes: true}}} {
-		if v, _ := told(New(c, nil), f, say); v.Action != config.ActionTunnel {
+		if v, _ := told(New(c, nil), f, say); v.Likely(false).Action != config.ActionTunnel {
 			t.Errorf("%v: %+v", say, v)
 		}
 	}
