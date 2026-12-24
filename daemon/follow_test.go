@@ -530,9 +530,14 @@ func TestMakeOwn(t *testing.T) {
 	if got := mends[testRouter].Tunnels; len(got) != 1 || got["wgc2"] != "a" {
 		t.Errorf("choices %v", got)
 	}
+	ends.Policies[0].Enabled = false
+	for i := range ends.Profiles {
+		ends.Profiles[i].Policies = append(ends.Profiles[i].Policies, 1)
+	}
+	ends.Profiles = append(ends.Profiles, config.Profile{ID: 90, Name: "Work", Policies: []int{rest}})
 	ends, _ = change(ends, mends, stopFollowing(testRouter, true))
-	if p := policyNamed(t, ends, "Rest"); !p.Enabled || len(ends.Policies) != 2 {
-		t.Errorf("after the end: %+v", p)
+	if p := policyNamed(t, ends, "Rest"); !p.Enabled || len(ends.Policies) != 2 || policyNamed(t, ends, "Mine").Enabled {
+		t.Errorf("after the end: %+v", ends.Policies)
 	}
 
 	// A copy from before, with the marks: the policy is the person's.
@@ -550,6 +555,17 @@ func TestMakeOwn(t *testing.T) {
 	f.Policies.Policies[0].Name = "Cartoons"
 	if f.heardOwn(); f.Own[3] == nil {
 		t.Error("renamed, and it came back")
+	}
+	f.Own[8] = routerMarks(f.Policies.Policies[3])
+	f.Policies.Policies[3].Name = "All"
+	if f.heardOwn(); f.Own[8] == nil {
+		t.Error("renamed one with a drop rule, and it came back")
+	}
+	f.Policies.Policies[3].Domains = nil
+	f.Own[8] = routerMarks(f.Policies.Policies[3])
+	f.Policies.Policies[3].Name = "Everything"
+	if f.heardOwn(); f.Own[8] == nil {
+		t.Error("renamed one without rules, and it came back")
 	}
 	f.Policies.Policies[0].Name, f.Policies.Policies[0].Domains = "Bank", []string{"bank.example"}
 	if f.heardOwn(); f.Own[3] != nil {

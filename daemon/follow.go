@@ -744,7 +744,7 @@ func stopFollowing(key string, remove bool) func(*config.Config, map[string]*fol
 			return nil
 		}
 		if remove {
-			f.remove(cfg, key, findAll(cfg, m))
+			f.remove(cfg, key, findAll(cfg, m)[key])
 		}
 		delete(m, key)
 		return nil
