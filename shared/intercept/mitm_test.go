@@ -846,11 +846,20 @@ func TestECHKeptWhileLookupsFail(t *testing.T) {
 		now = now.Add(2 * time.Hour)
 		r.want(t, r.trusted(), true)
 	}
+	now = now.Add(2 * time.Hour)
+	if r.echOf(t.Context(), nil, secretName) == nil {
+		t.Fatal("not where nobody can be asked")
+	}
 	for _, s := range r.s.states() {
 		if !s.ECHAccepted {
 			t.Fatal("the name went out in clear")
 		}
 	}
+	now = now.Add(24 * time.Hour)
+	if r.echOf(t.Context(), nil, secretName) != nil {
+		t.Fatal("kept forever")
+	}
+	r.ech.Put(secretName, configList(k), time.Minute, now)
 	r.ech.Put(secretName, nil, time.Minute, now)
 	now = now.Add(time.Hour)
 	r.want(t, r.trusted(), true)
