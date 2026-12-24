@@ -56,7 +56,63 @@ func quietOf(r Request) *quiet {
 	if r.keys == nil && (r.Seen || r.Dst == "") { // the program does not say
 		return nil
 	}
-	return &quiet{r.Later, r.keys != nil, r.list}
+	q := quiet{hidden: r.keys != nil, list: r.list}
+	if r.Later != nil {
+		q.dial = r.dialLater
+	}
+	return &q
+}
+
+// dialLater is Later without what to ask.
+func (r Request) dialLater(ctx context.Context) (net.Conn, error) {
+	c, _, err := r.Later(ctx)
+	return c, err
+}
+
+// reopen opens another connection to the site of r for a request that was
+// held until the first one had ended. as is the name that a redirect: rule
+// led it by ("": its own), and hide as for site.
+func (m *Proxy) reopen(ctx context.Context, r Request, proto, as string, hide bool) (*tls.Conn, error) {
+	if r.Later == nil {
+		return nil, errNoLater
+	}
+	ctx, cancel := context.WithTimeout(ctx, 2*handshakeTimeout)
+	defer cancel()
+	if r.keys != nil {
+		return m.hiddenSite(r.Name, []string{proto}, r.list, r.dialLater).Open(ctx)
+	}
+	// First the connection: where the policies let none go now, nobody is
+	// asked about the site either.
+	raw, now, err := r.Later(ctx)
+	if err != nil {
+		return nil, err
+	}
+	dial, unused := firstly(raw, r.dialLater)
+	defer unused()
+	name, ask := r.Name, r.Ask
+	if as != "" {
+		name, ask = as, r.AskTo
+	}
+	if now != nil {
+		ask = now
+	}
+	return m.site(r.App, name, []string{proto}, ask, dial, hide).Open(ctx) // Bare may be over by now
+}
+
+// firstly gives raw, and after that what dial does. unused closes raw if it
+// was not asked for.
+func firstly(raw net.Conn, dial func(context.Context) (net.Conn, error)) (first func(context.Context) (net.Conn, error), unused func()) {
+	return func(ctx context.Context) (net.Conn, error) {
+			if c := raw; c != nil {
+				raw = nil
+				return c, nil
+			}
+			return dial(ctx)
+		}, func() {
+			if raw != nil {
+				_ = raw.Close()
+			}
+		}
 }
 
 // send sends req to the site name of the connection.
@@ -100,8 +156,9 @@ type Led struct {
 
 // Send sends a request in the name of the app that made the one it was edited
 // from (inspect.Hub.Send). The connection is checked, and the site's name
-// hidden, as for those intercepted.
-func (m *Proxy) Send(d inspect.Draft, way Way) (id uint64, err error) {
+// hidden, as for those intercepted. more is as Request.Exchange, for the new
+// one (nil: nothing).
+func (m *Proxy) Send(d inspect.Draft, way Way, more func(*inspect.Options)) (id uint64, err error) {
 	conf := m.cfg.Load()
 	if conf == nil || !conf.On {
 		return 0, errOffNow
@@ -111,6 +168,10 @@ func (m *Proxy) Send(d inspect.Draft, way Way) (id uint64, err error) {
 		return 0, err
 	}
 	app, _ := from.App.(config.App)
+	options := inspect.Options{App: app}
+	if more != nil {
+		more(&options)
+	}
 	if q, ok := from.Way.(quiet); ok {
 		u, err := d.Address()
 		if err != nil {
@@ -123,12 +184,13 @@ func (m *Proxy) Send(d inspect.Draft, way Way) (id uint64, err error) {
 			if q.dial == nil {
 				return 0, errNoLater
 			}
-			return m.Hub.Send(d, inspect.Options{App: app, Way: q}, func(req *http.Request) (*http.Response, error) {
+			options.Way = q
+			return m.Hub.Send(d, options, func(req *http.Request) (*http.Response, error) {
 				return q.send(m, app, req.URL.Hostname(), req)
 			})
 		}
 	}
-	return m.Hub.Send(d, inspect.Options{App: app}, func(req *http.Request) (*http.Response, error) {
+	return m.Hub.Send(d, options, func(req *http.Request) (*http.Response, error) {
 		name, port := req.URL.Hostname(), uint16(443)
 		if p := req.URL.Port(); p != "" {
 			n, err := net.LookupPort("tcp", p)
@@ -143,19 +205,11 @@ func (m *Proxy) Send(d inspect.Draft, way Way) (id uint64, err error) {
 		if err != nil {
 			return nil, err
 		}
-		dial := func(ctx context.Context) (net.Conn, error) {
-			if c := raw; c != nil {
-				raw = nil
-				return c, nil
-			}
+		dial, unused := firstly(raw, func(ctx context.Context) (net.Conn, error) {
 			c, _, err := way.Dial(ctx, app, name, port)
 			return c, err
-		}
-		defer func() {
-			if raw != nil {
-				_ = raw.Close()
-			}
-		}()
+		})
+		defer unused()
 		// As in Intercept and connect.
 		names, ledAs := []string{name}, Request{Name: name, To: led.To}
 		if led.To != "" && led.To != name && port == 443 && m.leads(conf, led.Policy, name) {

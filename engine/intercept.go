@@ -89,11 +89,18 @@ func (e *Engine) intercept(f decide.Flow, r route, known []string, dst netip.Add
 	if !whole || !e.intercepts(app, policy, dst) {
 		return in, out, false
 	}
-	q := mitm.Request{App: app, Policy: policy, Dst: dst.String(), Name: h.ServerName, ALPN: h.ALPN, ECH: h.ECH, Client: in, Up: out, Ended: ended, Redial: redial,
+	var q mitm.Request
+	q = mitm.Request{App: app, Policy: policy, Dst: dst.String(), Name: h.ServerName, ALPN: h.ALPN, ECH: h.ECH, Client: in, Up: out, Ended: ended, Redial: redial,
 		PolicyOf: func(name string) int { return e.openerOf(app, dst, name) },
-		Later: func(ctx context.Context) (net.Conn, error) {
-			c, _, err := e.dialAs(ctx, app, f.Names, false, dst)
-			return c, err
+		Later: func(ctx context.Context) (net.Conn, mitm.Ask, error) {
+			names := f.Names
+			if q.Seen && e.sniffs(names, false, dst) {
+				// Its name is known: read again, it could be decided without
+				// one when it is not sent soon, past the name's policy.
+				names = e.namedBy(app, h.ServerName)
+			}
+			c, _, err := e.dialAs(ctx, app, names, false, dst)
+			return c, nil, err // Ask and AskTo go by the policies of now
 		},
 		Began: func() uint64 {
 			e.change(seq, func(r *Record) { r.Intercepted, r.Conn = true, seq })
@@ -142,8 +149,8 @@ func (e *Engine) ledSite(f decide.Flow, v decide.Verdict, name string) (string, 
 	if now := e.planOr(f, false).v; now.Policy != v.Policy || now.Redirect != v.Redirect {
 		return "", nil
 	}
-	server := e.resolverFor(f)
 	return v.Redirect, func(ctx context.Context, network string, q []byte) []byte {
+		server := e.resolverFor(f) // the network may have changed
 		resp, _ := e.answerIn(ctx, time.Now(), f.App, server, network, q, &ledFlow{f, v.Redirect}, 2)
 		return resp
 	}
@@ -197,16 +204,23 @@ func (e *Engine) discard(in net.Conn) {
 // site already: the one its name was looked up at, else the system's.
 // nil: none is known.
 func (e *Engine) askFor(app config.App, name string) mitm.Ask {
-	server, ok := e.names.resolverOf(name)
-	if !ok && e.real != nil {
-		if all := e.real(); len(all) > 0 {
-			server = netip.AddrPortFrom(all[0].Unmap(), 53)
+	find := func() (server netip.AddrPort) {
+		server, ok := e.names.resolverOf(name)
+		if !ok && e.real != nil {
+			if all := e.real(); len(all) > 0 {
+				server = netip.AddrPortFrom(all[0].Unmap(), 53)
+			}
 		}
+		return server
 	}
-	if !server.IsValid() {
+	if !find().IsValid() {
 		return nil
 	}
 	return func(ctx context.Context, network string, q []byte) []byte {
+		server := find() // the network may have changed
+		if !server.IsValid() {
+			return nil
+		}
 		resp, _ := e.answer(ctx, app, server, network, q)
 		return resp
 	}

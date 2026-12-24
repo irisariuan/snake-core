@@ -136,3 +136,15 @@ func ownConfig(t *testing.T, id byte, exts []byte) []byte {
 	c[2], c[3] = byte((len(c)-4)>>8), byte(len(c)-4)
 	return c
 }
+
+// A list that Snake cannot use tells nothing, and nobody is asked with it.
+func TestOwnNameOfNoUse(t *testing.T) {
+	c := ownConfig(t, 1, nil)
+	other := append([]byte(nil), c...)
+	other[5], other[6] = 0x7f, 0xff // a key of an unknown kind
+	for _, list := range [][]byte{nil, {1}, listOf(other)} {
+		if own, err := OwnName(t.Context(), nil, "a.example", list, nil); own || err != nil {
+			t.Errorf("%x: %v %v", list, own, err)
+		}
+	}
+}
