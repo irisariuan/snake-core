@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"bufio"
-	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -34,6 +33,8 @@ import (
 // API, for the apps here only:
 //
 //	GET    /v1/extensions                -> [ExtensionView]
+//	GET    /v1/extensions/{name}/lines   -> {"code","lines"} the code as a person reads it who
+//	                                     is asked to allow it, with what changed since "before"
 //	POST   /v1/extensions/{name}/allow   {"code"} the code the person saw and
 //	                                     allows; 409 when it is another by now
 //	DELETE /v1/extensions/{name}/allow   it runs no more
@@ -68,9 +69,6 @@ type ExtensionView struct {
 	Code string `json:"code"`
 	// Before is the code that was allowed last, when that is another.
 	Before *string `json:"before,omitempty"`
-	// Lines show the code to the person who is asked to allow it, with what
-	// changed since Before. Only while it is not allowed.
-	Lines []extension.Shown `json:"lines,omitempty"`
 	// Problem is why its last answer is missing.
 	Problem string `json:"problem,omitempty"`
 }
@@ -430,12 +428,24 @@ func (x *extensions) views() []ExtensionView {
 		if a, ok := x.allowed[match.ExtensionKey(e.Name)]; ok && !v.Allowed {
 			v.Before = &a.Code
 		}
-		if !v.Allowed {
-			v.Lines = extension.CodeLines(e.Code, v.Before)
-		}
 		out = append(out, v)
 	}
 	return out
+}
+
+// CodeView is the code of an extension for the person who may allow it.
+type CodeView struct {
+	Code  string            `json:"code"` // what to allow
+	Lines []extension.Shown `json:"lines"`
+}
+
+func (x *extensions) lines(name string) (CodeView, error) {
+	for _, v := range x.views() { // not under x.mu: it can take a while
+		if match.ExtensionKey(v.Name) == match.ExtensionKey(name) {
+			return CodeView{v.Code, extension.CodeLines(v.Code, v.Before)}, nil
+		}
+	}
+	return CodeView{}, errNoExtension
 }
 
 // statusFor is the status for who asks: a computer that manages this one does
@@ -500,8 +510,9 @@ type Trial struct {
 	// Lines show what the code was asked about and, for a message, what
 	// became of it. Of one that the code answered itself, only the answer.
 	Lines []extension.Shown `json:"lines,omitempty"`
-	// Body says why a kept message has no body, or less than all of it
-	// (inspect.Draft.BodyState).
+	// Body says why the message has no body, or less than all of it: as
+	// inspect.Draft.BodyState, or "long": it is longer than one that a script
+	// gets.
 	Body string `json:"body_state,omitempty"`
 	// Edited: Snake had changed the message, maybe with this extension, before
 	// it was kept.
@@ -558,6 +569,14 @@ func extensionRoutes(mux *http.ServeMux, d api) {
 		}
 	}
 	route("GET /v1/extensions", func(w http.ResponseWriter, r *http.Request, x *extensions) { writeJSON(w, x.views()) })
+	route("GET /v1/extensions/{name}/lines", func(w http.ResponseWriter, r *http.Request, x *extensions) {
+		v, err := x.lines(r.PathValue("name"))
+		if err != nil {
+			fail(w, http.StatusNotFound, err.Error())
+			return
+		}
+		writeJSON(w, v)
+	})
 	route("POST /v1/extensions/{name}/allow", func(w http.ResponseWriter, r *http.Request, x *extensions) {
 		var q struct{ Code *string }
 		if !read(w, r, &q) {
@@ -652,6 +671,11 @@ func (q *trialQuestion) try(d api, x *extensions) (Trial, error) {
 	case c == nil:
 		m.Body = q.Body
 	}
+	if m != nil && m.Body != nil {
+		if most, _ := x.host.Bodies(); len(*m.Body) > most {
+			m.Body, state = nil, "long"
+		}
+	}
 	x.warm()
 	if c != nil {
 		c.At(at)
@@ -682,8 +706,11 @@ func (q *trialQuestion) try(d api, x *extensions) (Trial, error) {
 
 func (r *triedRecord) flow() (decide.Flow, error) {
 	f := decide.Flow{App: r.App, Network: r.Network, Lookup: r.Lookup, Port: 443}
-	if name := cmp.Or(r.Name, r.ReverseName); name != "" {
-		f.Names = []string{name}
+	if r.Name != "" {
+		f.Names = []string{r.Name}
+	}
+	if r.ReverseName != "" {
+		f.Reverse = []string{r.ReverseName}
 	}
 	if r.Lookup { // Dst is the server that was asked
 		f.Network = ""

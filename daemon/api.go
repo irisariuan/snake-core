@@ -24,7 +24,6 @@ import (
 	"github.com/irisariuan/snake-core/shared/dnslookup"
 	"github.com/irisariuan/snake-core/shared/extension"
 	mitm "github.com/irisariuan/snake-core/shared/intercept"
-
 	"github.com/irisariuan/snake-core/shared/snakeypair"
 	"github.com/irisariuan/snake-core/snakey"
 )

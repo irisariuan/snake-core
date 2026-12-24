@@ -95,9 +95,15 @@ func TestExtensionAllowed(t *testing.T) {
 		t.Error("code that nobody allowed runs")
 	}
 	callAPI(t, h, "GET", "/v1/extensions", nil, 200, &all)
-	if all[0].Allowed || all[0].Before == nil || *all[0].Before != workOnly || all[0].Code != always || len(all[0].Lines) < 2 || all[0].Lines[0].Kind != "-" {
+	if all[0].Allowed || all[0].Before == nil || *all[0].Before != workOnly || all[0].Code != always {
 		t.Errorf("%+v", all)
 	}
+	var seen CodeView
+	callAPI(t, h, "GET", name+"/lines", nil, 200, &seen)
+	if seen.Code != always || len(seen.Lines) < 2 || seen.Lines[0].Kind != "-" {
+		t.Errorf("%+v", seen)
+	}
+	callAPI(t, h, "GET", "/v1/extensions/other/lines", nil, 404, nil)
 	// An older app that does not know extensions leaves them.
 	var older map[string]any
 	b, _ := json.Marshal(extensionConfig(""))
@@ -157,6 +163,10 @@ func TestExtensionTry(t *testing.T) {
 	if len(a.Lines) != 4 || a.Lines[2].Kind != "-" || a.Lines[3].Text != "hello!" {
 		t.Errorf("%+v", a.Lines)
 	}
+	if a := try("try", map[string]any{"code": `function request(r) { log(String(r.body)) }`, "function": "request",
+		"message": map[string]any{"url": "https://a.example/", "method": "POST", "headers": map[string]any{}}, "body": strings.Repeat("x", 1<<20+1)}); a.Body != "long" || len(a.Lines) != 1 || len(a.Log) != 1 || a.Log[0] != "null" {
+		t.Errorf("%s %d %v", a.Body, len(a.Lines), a.Log)
+	}
 	callAPI(t, h, "POST", "/v1/extensions/try", map[string]string{"code": workOnly}, 400, nil)
 	// With a connection of the activity.
 	at := time.Date(2026, 5, 1, 7, 30, 0, 0, time.Local)
@@ -165,6 +175,12 @@ func TestExtensionTry(t *testing.T) {
 	if a := try("try", map[string]any{"code": seen, "record": record}); a.Verdict == nil || a.Verdict.Word != "work.example 192.0.2.1 8443 udp com.example.app 7 false" || len(a.Lines) == 0 {
 		t.Errorf("%+v", a)
 	}
+	// Real use does not take a reverse name for a site's either.
+	record.Name, record.ReverseName = "", "host.example"
+	if a := try("try", map[string]any{"code": seen, "record": record}); a.Verdict == nil || a.Verdict.Word != " 192.0.2.1 8443 udp com.example.app 7 false" {
+		t.Errorf("%+v", a)
+	}
+	record.Name = "work.example"
 	record.Lookup, record.Dst = true, "8.8.8.8:53"
 	if a := try("try", map[string]any{"code": seen, "record": record}); a.Verdict == nil || a.Verdict.Word != "work.example  443 tcp com.example.app 7 true" {
 		t.Errorf("%+v", a)
@@ -229,7 +245,7 @@ func TestExtensionController(t *testing.T) {
 	if callAPI(t, o.Handler(), "GET", "/v1/status", nil, 200, &s); len(s.Extensions) != 1 {
 		t.Errorf("the status here: %+v", s)
 	}
-	for _, c := range [][2]string{{"GET", ""}, {"POST", "/My-Work/allow"}, {"DELETE", "/My-Work/allow"}, {"GET", "/My-Work/log"},
+	for _, c := range [][2]string{{"GET", ""}, {"POST", "/My-Work/allow"}, {"DELETE", "/My-Work/allow"}, {"GET", "/My-Work/log"}, {"GET", "/My-Work/lines"},
 		{"DELETE", "/My-Work/log"}, {"POST", "/check"}, {"POST", "/try"}} {
 		callAPI(t, h, c[0], "/v1/extensions"+c[1], map[string]string{"code": workOnly}, 403, nil)
 	}
@@ -264,6 +280,7 @@ func TestExtensionSettings(t *testing.T) {
 		"two":       {{Name: "a"}, {Name: "A"}},
 		"too long":  {{Name: "a", Code: strings.Repeat("x", config.MaxCode+1)}},
 		"too many":  many,
+		"lines":     {{Name: "a", Code: strings.Repeat("\n", 20000)}},
 		"not text":  {{Name: "a", Code: "\xff"}},
 		"a bad one": {{Name: "a:b"}},
 	} {
