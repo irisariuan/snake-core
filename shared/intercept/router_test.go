@@ -123,6 +123,34 @@ func TestBlocks(t *testing.T) {
 	}
 }
 
+// Where an App is a whole device, a site that fails for one of its programs is
+// not opened unread to the others, if refusing programs are to be blocked.
+func TestSiteFailsForOneProgram(t *testing.T) {
+	for _, many := range []bool{false, true} {
+		for _, block := range []bool{false, true} {
+			r := newRig(t, newSite(t, nil), config.MITM{BlockRefused: block})
+			r.ManyPrograms = many
+			c, err := tls.Dial("tcp", r.ln.Addr().String(), &tls.Config{ServerName: secretName, RootCAs: r.s.roots, NextProtos: []string{"odd"}})
+			if err == nil {
+				c.Close()
+				t.Fatal("the site speaks it")
+			}
+			if s := r.Status(); s.SiteErr != 1 {
+				t.Fatalf("%+v", s)
+			}
+			alone := !(many && block)
+			if left := len(r.Status().List) == 1; left != alone {
+				t.Fatalf("many %v, block %v: left alone %v", many, block, left)
+			}
+			roots := r.trusted()
+			if alone {
+				roots = r.s.roots
+			}
+			r.want(t, roots, !alone)
+		}
+	}
+}
+
 func TestStaleECHIsCounted(t *testing.T) {
 	now := echKey(t, 2, publicName)
 	r := newRig(t, newSite(t, nil, now), config.MITM{})

@@ -106,6 +106,12 @@ type Proxy struct {
 	// those on the policy's own list. Only for a program whose rules and lists
 	// come from the same person at the same place.
 	LeadAll bool
+	// ManyPrograms: an App stands for a whole device. With
+	// config.MITM.BlockRefused a site that fails is then left alone on that
+	// connection only: one program can make it fail for itself (by asking for
+	// a protocol that the site does not speak), and must not open it unread
+	// to the others.
+	ManyPrograms bool
 	// Log is given what goes wrong. It names sites, so it is only for a log
 	// that may (nil: only Status has the last one). Several connections may
 	// call it at once.
@@ -1140,7 +1146,9 @@ func (m *Proxy) connect(r Request, k key, echOnly, hide, fakes bool) (site *tls.
 		if fakes {
 			p.brief, long = true, fakeSiteFor
 		}
-		m.letPass(k, p, long)
+		if c := m.cfg.Load(); !m.ManyPrograms || c == nil || !c.BlockRefused {
+			m.letPass(k, p, long)
+		}
 	}
 	m.fail("%s: %v", r.Name, err)
 	if fakes {
