@@ -497,6 +497,25 @@ func TestMakeOwn(t *testing.T) {
 		t.Errorf("own: %+v, on %v", p, on)
 	}
 
+	// Its place: never between the router's.
+	for _, x := range []struct {
+		name string
+		keep bool
+		want []string
+	}{
+		{"Both", false, []string{"/Mine", "/Both", "Flat/Anime", "Flat/News", "Flat/Rest"}},
+		{"Both", true, []string{"/Mine", "/Both", "Flat/Anime", "Flat/Both", "Flat/News", "Flat/Rest"}},
+		{"Rest", false, []string{"/Mine", "Flat/Anime", "Flat/Both", "Flat/News", "/Rest"}},
+		{"Rest", true, []string{"/Mine", "Flat/Anime", "Flat/Both", "Flat/News", "Flat/Rest", "/Rest"}},
+	} {
+		got, _ := change(c, m, func(c *config.Config, m map[string]*followed) error {
+			return makeOwn(c, m, policyNamed(t, c, x.name).ID, x.keep)
+		})
+		if !slices.Equal(names(got), x.want) {
+			t.Errorf("%s, keep %v: %v", x.name, x.keep, names(got))
+		}
+	}
+
 	// From a folder that is off nothing comes on.
 	for _, keep := range []bool{false, true} {
 		off, _ := copyConfig(c)
