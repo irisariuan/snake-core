@@ -1082,7 +1082,7 @@ func (o *Offline) saveLocked(cfg *config.Config, s *followStore, next map[string
 //	POST /v1/follow/stop     {"router","remove"} the policies stay as the person's own, or go
 //	POST /v1/follow/tunnels  {"router","tunnels":{"the router's id":"FollowTunnel.Choice"}}
 //	POST /v1/follow/edit     {"base": a followed policy as it was read, "policy": as it is to be} changes it on the router
-//	POST /v1/follow/own      {"id": a followed policy's here, "keep"} makes it the person's own, beside the router's if keep
+//	POST /v1/follow/own      {"id": a followed policy's here, "keep"} makes it the person's own, beside the router's if keep; one from the middle is then tried before or after all of the router's
 //	POST /v1/follow/back     {"router","id": FollowOwn.ID} has it follow again
 //
 // Each POST answers with the status.

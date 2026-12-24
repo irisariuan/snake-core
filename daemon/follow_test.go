@@ -497,6 +497,38 @@ func TestMakeOwn(t *testing.T) {
 		t.Errorf("own: %+v, on %v", p, on)
 	}
 
+	// Its place: never between the router's.
+	for _, x := range []struct {
+		name string
+		keep bool
+		want []string
+	}{
+		{"Both", false, []string{"/Mine", "/Both", "Flat/Anime", "Flat/News", "Flat/Rest"}},
+		{"Both", true, []string{"/Mine", "/Both", "Flat/Anime", "Flat/Both", "Flat/News", "Flat/Rest"}},
+		{"Rest", false, []string{"/Mine", "Flat/Anime", "Flat/Both", "Flat/News", "/Rest"}},
+		{"Rest", true, []string{"/Mine", "Flat/Anime", "Flat/Both", "Flat/News", "Flat/Rest", "/Rest"}},
+	} {
+		got, _ := change(c, m, func(c *config.Config, m map[string]*followed) error {
+			return makeOwn(c, m, policyNamed(t, c, x.name).ID, x.keep)
+		})
+		if !slices.Equal(names(got), x.want) {
+			t.Errorf("%s, keep %v: %v", x.name, x.keep, names(got))
+		}
+	}
+	// One that takes all traffic: the first stays the first, another goes behind.
+	for name, want := range map[string][]string{
+		"Anime": {"/Mine", "/Anime", "Flat/Both", "Flat/News", "Flat/Rest"},
+		"Both":  {"/Mine", "Flat/Anime", "Flat/News", "Flat/Rest", "/Both"},
+	} {
+		all, _ := copyConfig(c)
+		states := cloneFollowed(m)
+		i := slices.IndexFunc(all.Policies, func(p config.Policy) bool { return p.Name == name })
+		all.Policies[i].AllTraffic = true
+		if err := makeOwn(all, states, all.Policies[i].ID, false); err != nil || !slices.Equal(names(all), want) {
+			t.Errorf("%s for all traffic: %v, %v", name, names(all), err)
+		}
+	}
+
 	// From a folder that is off nothing comes on.
 	for _, keep := range []bool{false, true} {
 		off, _ := copyConfig(c)
