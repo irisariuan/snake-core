@@ -596,6 +596,31 @@ func TestOpensHiddenNames(t *testing.T) {
 		t.Fatal("QUIC goes through")
 	}
 
+	// A line that answers for the carrier itself does not answer a connection
+	// that may be for a name behind it. Asked in clear, it does.
+	if err := m.Configure(config.MITM{On: true, Domains: []string{"video.example"}, SiteRules: []string{"fake:carrier.example;body:x"}, OpenECH: true}, nil); err != nil {
+		t.Fatal(err)
+	}
+	r.e.names.add(dst.Addr(), []string{"carrier.example"}, time.Hour)
+	for name, list := range map[string][]byte{"video.example": own, "carrier.example": nil} {
+		far, near := net.Pipe()
+		c := tls.Client(far, &tls.Config{ServerName: name, InsecureSkipVerify: true, EncryptedClientHelloConfigList: list})
+		go c.Handshake()
+		answers := make(chan bool, 1)
+		go func() {
+			_, done := r.e.fake(app, took, nil, dst, Record{Dst: dst.String()}, true, func() (net.Conn, error) { return near, nil })
+			answers <- done
+		}()
+		if list == nil {
+			c.Handshake()
+			c.Close()
+		}
+		if <-answers != (list == nil) {
+			t.Errorf("%s: wrongly answered or not", name)
+		}
+		far.Close()
+	}
+
 	// The way was chosen for the carrier, which no policy takes. What counts
 	// are the lines of the policy that takes the site.
 	took = 2
