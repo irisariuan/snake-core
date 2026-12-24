@@ -1,6 +1,7 @@
 package content
 
 import (
+	"context"
 	"io"
 	"sync"
 	"time"
@@ -26,7 +27,8 @@ type piece struct {
 	err error
 }
 
-func readAhead(rc io.ReadCloser) *ahead {
+// It ends with ctx: whoever answers in the site's place may not close the body.
+func readAhead(ctx context.Context, rc io.ReadCloser) *ahead {
 	a := &ahead{rc: rc, ch: make(chan piece), done: make(chan struct{})}
 	go func() {
 		// Closed here and not by Close: that may wait for a Read.
@@ -44,6 +46,7 @@ func readAhead(rc io.ReadCloser) *ahead {
 			}
 		}
 	}()
+	context.AfterFunc(ctx, func() { _ = a.Close() })
 	return a
 }
 

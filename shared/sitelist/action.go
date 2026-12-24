@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/irisariuan/snake-core/shared/content"
@@ -21,6 +22,7 @@ import (
 //	remove:example.com;text:old
 //	replace:*;text:old;to:new
 //	fake[status=404]:example.com;body:gone (see fake.go)
+//	append:, header:, slow:, ;field: and conditions (see edit.go)
 //
 // Such a line opens its site too. "*" behind a command is every site that
 // other lines open, and opens none itself.
@@ -73,12 +75,13 @@ var (
 	errPart     = errors.New("behind the site goes ;text: with the text to look for, as in " + textExample)
 	errPartTo   = errors.New("behind the site goes ;text: and then ;to:, as in replace:example.com;text:old;to:new")
 	errNoVerb   = errors.New("say in front what to do, as in " + textExample)
-	errColon    = errors.New("a site stands alone, or behind drop:, record:, replace:, remove: or fake:, as in drop:example.com")
+	errColon    = errors.New("a site stands alone, or behind drop:, record:, replace:, remove:, append:, header:, slow: or fake:, as in drop:example.com")
 	errWord     = errors.New("this is not a whole site name: write one such as block.example, or =block for a device with that name")
 	errPath     = errors.New("a path starts with /, has no spaces, and * only at its end")
 	errQuery    = errors.New("a path ends before ? and #: to look for what is behind them, write drop[part=url]:example.com;text:id=1")
 	errEmpty    = errors.New("the regular expression matches the empty text")
 	errURLDown  = errors.New("part=url goes with in=upload: an answer has no address")
+	errTooLong  = errors.New("the replacement is longer than 64 KB")
 	errWholeOpt = errors.New("in=, part= and regex= need a text to look for, as in drop[in=upload]:example.com;text:secret")
 )
 
@@ -90,7 +93,7 @@ const (
 )
 
 var (
-	verbRe = regexp.MustCompile(`(?i)^(drop|record|replace|remove|fake)\s*[:\[]`)
+	verbRe = regexp.MustCompile(`(?i)^(drop|record|replace|remove|append|header|slow|fake)\s*[:\[]`)
 	portRe = regexp.MustCompile(`^[^:]*:(\d+|\*)$`)
 	toRe   = regexp.MustCompile(`(?i);\s*to\s*:`)
 )
@@ -125,8 +128,11 @@ type Parts struct {
 	Where  Span
 	Global bool
 	// Key is ;text: and Text what is behind it, To ;to: and With what is
-	// behind that: values as they are written, for Unquote. For fake: To is
-	// ;body:, which can stand there alone.
+	// behind that: values as they are written, for Unquote. To is ;value: for
+	// append:, and for fake: ;body:, which can stand there alone. By is the word
+	// of Key in lower case: text, field, body (append:), and set, add or delete
+	// (header:).
+	By                  string
 	Key, Text, To, With Span
 	HasText, HasTo      bool
 	// Other are parts between semicolons that mean nothing.
@@ -208,9 +214,9 @@ func cutAs(line string, old bool) (p Parts, ok bool, err error) {
 			end = valueEnd(line, i, all.To)
 		}
 		switch {
-		case name == "text" && !p.HasText && !p.HasTo:
-			p.HasText, p.Key, p.Text = true, Span{from, i}, trim(line, i, end)
-		case !p.HasTo && (name == "to" && p.HasText && p.Verb == replace || name == "body" && p.Verb == fake):
+		case !p.HasText && !p.HasTo && slices.Contains(keys(p.Verb), name):
+			p.HasText, p.By, p.Key, p.Text = true, name, Span{from, i}, trim(line, i, end)
+		case !p.HasTo && name != "" && name == p.second():
 			p.HasTo, p.To, p.With = true, Span{from, i}, trim(line, i, end)
 		default:
 			p.Other = append(p.Other, Span{from, trim(line, from, end).To})
@@ -225,7 +231,7 @@ func cutAs(line string, old bool) (p Parts, ok bool, err error) {
 // cutOld reads what is behind ;text: as before values had quotation marks: it
 // goes on to the end of the line, and only ;to: of replace: ends it.
 func (p *Parts) cutOld(line string, key Span, to int) {
-	p.HasText, p.Key, p.Text = true, key, trim(line, key.To, to)
+	p.HasText, p.By, p.Key, p.Text = true, textKey, key, trim(line, key.To, to)
 	if p.Verb != replace {
 		return
 	}
@@ -310,29 +316,21 @@ type options struct {
 	regex    bool
 	apps     []string
 	fake     fakeOptions
+	methods  []string
+	statuses []content.Range
+	speed    int64
 }
 
 func (t cutLine) options() (o options, err error) {
 	seen := map[string]bool{}
 	for _, p := range t.Params {
 		v := p.Value.in(t.line)
-		many := p.Name == "app"
-		switch p.Name {
-		case "in", "part", "regex", "app":
-			if t.Verb == fake && p.Name == "in" {
-				return o, errFakeIn
-			}
-		case "status", "type", "header", "method", "delay", "vars", "as":
-			if t.Verb == fake {
-				many = many || p.Name == "header" || p.Name == "method"
-				break
-			}
-			fallthrough
-		default:
-			if t.Verb == fake {
-				return o, fmt.Errorf("unknown option %q (status, type, header, method, delay, vars, as, part, regex, app)", p.Name)
-			}
-			return o, fmt.Errorf("unknown option %q (in, part, regex, app)", p.Name)
+		many := p.Name == "app" || p.Name == "method" || p.Name == "header" || p.Name == "status" && t.Verb != fake
+		if t.Verb == fake && p.Name == "in" {
+			return o, errFakeIn
+		}
+		if known := optionsOf(t.Verb); !slices.Contains(known, p.Name) {
+			return o, fmt.Errorf("unknown option %q (%s)", p.Name, strings.Join(known, ", "))
 		}
 		if v, err = Unquote(v, false); err != nil {
 			return o, err
@@ -363,10 +361,21 @@ func (t cutLine) options() (o options, err error) {
 			}
 		case "app":
 			o.apps = append(o.apps, v)
-		default:
-			if _, err := o.fake.set(p.Name, v); err != nil {
-				return o, err
+		case "method":
+			o.methods, err = readMethods(o.methods, v)
+		case "speed":
+			o.speed, err = readSpeed(v)
+		case "status":
+			if t.Verb != fake {
+				o.statuses, err = readStatuses(o.statuses, v)
+				break
 			}
+			fallthrough
+		default:
+			_, err = o.fake.set(p.Name, v)
+		}
+		if err != nil {
+			return o, err
 		}
 	}
 	return o, nil
@@ -465,10 +474,16 @@ func (t cutLine) read() (Line, error) {
 		return Line{}, errNotDo
 	case len(t.Other) > 0 && t.Verb == fake && (!t.HasTo || t.Other[0].From < t.To.From):
 		return Line{}, errPartFake
-	case len(t.Other) > 0 && (t.Verb == fake || t.HasText && t.Other[0].From > t.Key.From && (t.Verb != replace || t.HasTo)):
+	case len(t.Other) > 0 && (t.Verb == fake || t.HasText && t.Other[0].From > t.Key.From && (t.HasTo || t.second() == "")):
 		return Line{}, errRest
 	case len(t.Other) > 0 && t.Verb == replace:
 		return Line{}, errPartTo
+	case len(t.Other) > 0 && t.Verb == appendTo:
+		return Line{}, errPartAppend
+	case len(t.Other) > 0 && t.Verb == header:
+		return Line{}, errPartHeader
+	case len(t.Other) > 0 && t.Verb == slow:
+		return Line{}, errPartSlow
 	case len(t.Other) > 0:
 		return Line{}, errPart
 	}
@@ -476,7 +491,8 @@ func (t cutLine) read() (Line, error) {
 	if err != nil {
 		return Line{}, err
 	}
-	r := content.Rule{Host: func(string) bool { return true }, Action: t.Verb, Regex: o.regex, Pattern: text}
+	r := content.Rule{Host: func(string) bool { return true }, Action: t.Verb, Regex: o.regex, Pattern: text,
+		Methods: o.methods, Statuses: o.statuses}
 	if !t.Global {
 		r.Host = l.Pattern.Match
 	}
@@ -484,6 +500,31 @@ func (t cutLine) read() (Line, error) {
 		if r.Path, err = cleanPath(path); err != nil {
 			return Line{}, err
 		}
+	}
+	if len(o.statuses) > 0 && (o.in == content.Upload || o.part == content.URL) {
+		return Line{}, errStatusUp
+	}
+	if edits(t.Verb) || t.By == fieldKey {
+		r.Pattern = ""
+		rules, warning, err := t.edit(r, o, text, with)
+		if err != nil {
+			return Line{}, err
+		}
+		l.Action = &Action{Global: t.Global, Apps: o.apps}
+		for _, r := range rules {
+			c, err := r.Compile()
+			if err != nil {
+				return Line{}, err
+			}
+			l.Action.Rules = append(l.Action.Rules, c)
+		}
+		switch {
+		case warning != "":
+			l.Warning = warning
+		case l.Warning == "" && len(o.apps) > 0 && !t.Global:
+			l.Warning = oneApp
+		}
+		return l, nil
 	}
 	switch t.Verb {
 	case drop:
@@ -504,12 +545,18 @@ func (t cutLine) read() (Line, error) {
 	case len(r.Pattern) > maxText:
 		return Line{}, fmt.Errorf("the text to look for is longer than %d characters", maxText)
 	case len(with) > maxReplace:
-		return Line{}, errors.New("the replacement is longer than 64 KB")
+		return Line{}, errTooLong
 	}
 	if whole {
 		// Every request: its address always begins like this.
 		r.Name = where
 		r.Pattern, r.Regex, in, part = "^https://", true, content.Upload, content.URL
+		if len(o.statuses) > 0 {
+			r.Pattern, r.Regex, in, part = "", false, content.Download, content.Whole
+			r.Where = part
+		}
+	} else if len(o.statuses) > 0 {
+		in = content.Download
 	}
 	if r.Action == content.Replace {
 		r.Replace = with
@@ -536,7 +583,10 @@ func (t cutLine) read() (Line, error) {
 	a := &Action{Global: t.Global, Apps: o.apps}
 	l.Action = a
 	for _, d := range []string{content.Upload, content.Download} {
-		for _, w := range []string{content.URL, content.Headers, content.Body} {
+		for _, w := range []string{content.URL, content.Headers, content.Body, content.Whole} {
+			if w == content.Whole && part != w {
+				continue
+			}
 			if in != "" && in != d || part != "" && part != w || w == content.URL && d == content.Download {
 				continue
 			}
@@ -553,13 +603,13 @@ func (t cutLine) read() (Line, error) {
 		case l.Warning != "":
 		case len(o.apps) > 0 && !t.Global:
 			l.Warning = oneApp
-		case whole && r.Path == "" && !t.Global && len(r.Fake.Methods) == 0:
+		case whole && r.Path == "" && !t.Global && len(r.Methods) == 0:
 			l.Warning = wholeFake
 		}
 	case l.Warning != "":
 	case len(o.apps) > 0 && !t.Global:
 		l.Warning = oneApp
-	case whole && t.Verb == drop && r.Path == "" && !t.Global:
+	case whole && t.Verb == drop && r.Path == "" && !t.Global && len(o.methods) == 0 && len(o.statuses) == 0:
 		l.Warning = wholeSite
 	}
 	return l, nil
