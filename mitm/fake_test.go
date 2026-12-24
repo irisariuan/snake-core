@@ -143,7 +143,7 @@ func TestFakePausedMeanwhile(t *testing.T) {
 	near, far := net.Pipe()
 	defer func() { _ = near.Close() }()
 	go func() {
-		_, _, _ = r.Intercept(Request{App: r.app, Name: "all.example", Client: far, Began: r.EndFakes})
+		_, _, _ = r.Intercept(Request{App: r.app, Name: "all.example", Client: far, Began: func() uint64 { r.EndFakes(); return 0 }})
 	}()
 	_ = near.SetDeadline(time.Now().Add(5 * time.Second))
 	c := tls.Client(near, &tls.Config{ServerName: "all.example", RootCAs: r.trusted()})

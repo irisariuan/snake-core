@@ -432,8 +432,9 @@ type Request struct {
 	Up     net.Conn
 	Redial func(ctx context.Context) (net.Conn, error)
 	Ask    Ask
-	// Began is told when the app accepted the certificate.
-	Began func()
+	// Began is told when the app accepted the certificate, and gives the
+	// connection's number (inspect.Event.Conn).
+	Began func() uint64
 }
 
 // errClientCert: the site asks who the app is, which only the app can say.
@@ -585,8 +586,9 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 	if hidden {
 		m.hidden.Add(1)
 	}
+	conn := uint64(0)
 	if r.Began != nil {
-		r.Began()
+		conn = r.Began()
 	}
 	start := m.clock()
 	// With content rules for this app and site, or the viewer open, the
@@ -609,7 +611,7 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 	if (proto == "h2" || proto == "http/1.1") && (site == nil || set != nil || m.Hub.Watching()) {
 		rules := func() *inspect.Set { return m.cfg.Load().rulesFor(r.Policy, r.App, r.Name) }
 		sent, left = (&mitm.HTTP{App: app, Site: site, Proto: proto, Host: r.Name, Blocked: blockedText, NoSite: noSiteText, Talks: talks,
-			Exchange: func() mitm.Exchange { return inspect.Begin(rules(), &m.Hub, r.App, r.Name, proto) },
+			Exchange: func() mitm.Exchange { return inspect.Begin(rules(), &m.Hub, r.App, conn, r.Name, proto) },
 			Began:    func(stop func()) { m.begun(o, true, stop) }}).Relay()
 	} else {
 		var stopped atomic.Bool // by new settings

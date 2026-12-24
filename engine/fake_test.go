@@ -92,7 +92,7 @@ func TestFakeGone(t *testing.T) {
 	if _, b, err := r.page(t, "https://gone.example/api", "198.19.0.1"); err != nil || b != "made up" {
 		t.Errorf("%q %v", b, err)
 	}
-	if rec := last(t, r.e, since, "198.19.0.1:443"); !rec.Faked || !rec.Intercepted || rec.Via != "block" || rec.Name != "gone.example" || rec.Error != "" {
+	if rec := last(t, r.e, since, "198.19.0.1:443"); !rec.Faked || !rec.Intercepted || rec.Conn == 0 || rec.Via != "block" || rec.Name != "gone.example" || rec.Error != "" {
 		t.Errorf("record %+v", rec)
 	}
 	if code, _, err := r.page(t, "https://gone.example/", "198.19.0.1"); err != nil || code != http.StatusBadGateway {

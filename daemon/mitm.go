@@ -42,6 +42,9 @@ import (
 //	PUT    /v1/mitm/live    {"content":true} keeps headers and bodies too -> inspect.Live
 //	DELETE /v1/mitm/live    forgets the events -> inspect.Live
 //
+// With quiet=1 these calls are for the list of all connections: what goes
+// through is looked at only while contents are kept.
+//
 // The authority is made when interception is first switched on. Its key
 // stays in a file of this device and is in no answer.
 
@@ -120,6 +123,15 @@ func (o *Offline) mitmProxy() *mitm.Proxy {
 	m, cfg := newMITM(o.path), o.Config()
 	m.Configure(cfg.MITM, cfg.Intercepts()) // an error is in its status
 	return m
+}
+
+// look is what is new since after. With quiet=1 it is asked for the list of
+// all connections (inspect.Hub.Look).
+func look(h *inspect.Hub, r *http.Request, after uint64) inspect.Live {
+	if r.URL.Query().Get("quiet") != "" {
+		return h.Look(after)
+	}
+	return h.After(after)
 }
 
 func mitmRoutes(mux *http.ServeMux, d mitmAPI) {
@@ -225,7 +237,7 @@ func mitmRoutes(mux *http.ServeMux, d mitmAPI) {
 				return
 			}
 		}
-		writeJSON(w, d.mitmProxy().Hub.After(after))
+		writeJSON(w, look(&d.mitmProxy().Hub, r, after))
 	})
 	mux.HandleFunc("GET /v1/mitm/live/{id}", func(w http.ResponseWriter, r *http.Request) {
 		id, _ := strconv.ParseUint(r.PathValue("id"), 10, 64)
@@ -250,12 +262,12 @@ func mitmRoutes(mux *http.ServeMux, d mitmAPI) {
 		}
 		h := &d.mitmProxy().Hub
 		h.SetContent(q.Content)
-		writeJSON(w, h.After(0))
+		writeJSON(w, look(h, r, 0))
 	})
 	mux.HandleFunc("DELETE /v1/mitm/live", func(w http.ResponseWriter, r *http.Request) {
 		h := &d.mitmProxy().Hub
 		h.Clear()
-		writeJSON(w, h.After(0))
+		writeJSON(w, look(h, r, 0))
 	})
 }
 
