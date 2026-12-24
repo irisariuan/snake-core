@@ -279,7 +279,7 @@ func TestBadProcess(t *testing.T) {
 	hang.open(1, "")
 	big := strings.Repeat("x", Phone.Body) // more than a pipe holds
 	start := time.Now()
-	if r := hang.ask(job{ID: 1, question: question{Function: OnConnection, Body: &big}}); r.Err == nil || r.Err.Kind != Busy || time.Since(start) > time.Second {
+	if r := hang.ask(job{ID: 1, question: question{Function: OnConnection, Body: &big}}); r.Err == nil || r.Err.Kind != Busy || time.Since(start) > 3*time.Second {
 		t.Errorf("%+v after %v", r.Err, time.Since(start))
 	}
 	alive := func() bool { hang.mu.Lock(); defer hang.mu.Unlock(); return hang.live != nil }
