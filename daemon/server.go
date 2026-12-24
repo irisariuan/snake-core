@@ -260,7 +260,7 @@ func (d *Daemon) SetServer(c *config.Server, sent SentParts, revision string) er
 	}
 	off, err := d.replaceServer(c, sent, revision)
 	if off {
-		d.stopPairing(pair.Tunnel) // waits for addPaired, which takes srvMu
+		d.waits.Stop(pair.Tunnel) // waits for addPaired, which takes srvMu
 	}
 	return err
 }
@@ -442,7 +442,7 @@ func (d *Daemon) rebindServer() {
 	if !ok || !lc.ListenFollowsNetwork() {
 		return
 	}
-	d.pairingNetworkChanged()
+	d.waits.NetworkChanged()
 	if d.ctl != nil {
 		d.ctl.Rebind() // logs trouble and tries again
 	}

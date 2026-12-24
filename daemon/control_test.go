@@ -67,7 +67,7 @@ func controlDaemon(t *testing.T, cfg *config.Config) (*Daemon, func(method, path
 	d.newControl()
 	t.Cleanup(d.srv.Close)
 	t.Cleanup(d.ctl.Close)
-	t.Cleanup(func() { d.stopPairing(nil) })
+	t.Cleanup(func() { d.waits.Close(ErrClosed) })
 	api := httptest.NewServer(d.Handler())
 	t.Cleanup(api.Close)
 	return d, func(method, p, body string) (int, string) {
@@ -119,7 +119,7 @@ func TestControlByPairedDevice(t *testing.T) {
 		t.Fatalf("without on: %d %s", code, b)
 	}
 	code, b := call("PUT", "/v1/control", `{"on":true,"port":`+port+`}`)
-	var v ControlView
+	var v control.View
 	json.Unmarshal([]byte(b), &v)
 	if code != http.StatusOK || !v.On || !v.Status.Running || strings.Contains(b, "PRIVATE") {
 		t.Fatalf("switch on: %d %s", code, b)
@@ -218,7 +218,7 @@ func TestControlByPairedDevice(t *testing.T) {
 	if code, _ := callAt(t, phone, "POST", base+"/v1/policies/9", `{"on":true}`); code != http.StatusNotFound {
 		t.Errorf("no such policy: %d", code)
 	}
-	if v := d.Control(); len(v.Status.Seen) != 1 || v.Status.Seen[0].Name != "Phone" || v.Controllers[0].Name != "Phone" {
+	if v := d.ctl.View(); len(v.Status.Seen) != 1 || v.Status.Seen[0].Name != "Phone" || v.Controllers[0].Name != "Phone" {
 		t.Errorf("view %+v", v)
 	}
 
@@ -250,7 +250,7 @@ func TestControlByPairedDevice(t *testing.T) {
 	if code, _ := callAt(t, phone, "GET", base+"/v1/status", ""); code == http.StatusOK {
 		t.Error("removed, but still let in")
 	}
-	if code, b := call("PUT", "/v1/control", `{"on":false}`); code != http.StatusOK || d.Control().Status.Running {
+	if code, b := call("PUT", "/v1/control", `{"on":false}`); code != http.StatusOK || d.ctl.View().Status.Running {
 		t.Fatalf("off: %d %s", code, b)
 	}
 }
@@ -305,8 +305,8 @@ func TestControlKeepsBadFile(t *testing.T) {
 	d, call := controlDaemon(t, config.Default())
 	path := control.Path(d.path)
 	os.WriteFile(path, []byte("{"), 0o600)
-	d.startControl()
-	if v := d.Control(); v.FileError == "" {
+	d.ctl.Start()
+	if v := d.ctl.View(); v.FileError == "" {
 		t.Error("the view does not say so")
 	}
 	if code, b := call("PUT", "/v1/control", `{"on":true}`); code != http.StatusBadRequest {
@@ -348,7 +348,7 @@ func letIn(t *testing.T, d *Daemon, name string) (*http.Client, tls.Certificate,
 		t.Fatal(err)
 	}
 	id, _ := tls.X509KeyPair(cert, key)
-	_, text, _, err := d.addController(pair.Device{Name: name, Pin: pin}, "")
+	_, text, _, err := d.ctl.Add(pair.Device{Name: name, Pin: pin}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -486,7 +486,7 @@ func TestManageAnotherComputer(t *testing.T) {
 	}
 	call("PUT", at, `{"addr":"127.0.0.1:`+port+`"}`)
 
-	if err := far.RemoveController("Tablet"); err != nil {
+	if err := far.ctl.Remove("Tablet"); err != nil {
 		t.Fatal(err)
 	}
 	for range 5 {
@@ -599,7 +599,7 @@ func controlOn(t *testing.T, d *Daemon) (addr string) {
 	addr = freeTCP(t)
 	_, port, _ := net.SplitHostPort(addr)
 	n, _ := strconv.Atoi(port)
-	if err := d.SetControl(true, n); err != nil {
+	if err := d.ctl.Set(true, n); err != nil {
 		t.Fatal(err)
 	}
 	return addr
@@ -678,7 +678,7 @@ func TestControllerRemovedMidRequest(t *testing.T) {
 	body := `{"on":true}`
 	io.WriteString(c, "POST /v1/policies/1 HTTP/1.1\r\nHost: x\r\nContent-Length: "+itoa(len(body))+"\r\n\r\n"+body[:4])
 	time.Sleep(100 * time.Millisecond)
-	if err := d.RemoveController("Phone"); err != nil {
+	if err := d.ctl.Remove("Phone"); err != nil {
 		t.Fatal(err)
 	}
 	io.WriteString(c, body[4:])
@@ -742,18 +742,18 @@ func TestFailedPairingAgainKeepsController(t *testing.T) {
 	d, _ := controlDaemon(t, config.Default())
 	controlOn(t, d)
 	_, _, pin, _ := auth.GenerateIdentity("Phone")
-	if _, _, _, err := d.addController(pair.Device{Name: "Phone", Pin: pin}, ""); err != nil {
+	if _, _, _, err := d.ctl.Add(pair.Device{Name: "Phone", Pin: pin}, ""); err != nil {
 		t.Fatal(err)
 	}
-	name, _, undo, err := d.addController(pair.Device{Name: "Phone", Pin: pin}, "New name")
+	name, _, undo, err := d.ctl.Add(pair.Device{Name: "Phone", Pin: pin}, "New name")
 	if err != nil || name != "New name" {
 		t.Fatalf("%q %v", name, err)
 	}
 	undo()
-	if c := d.Control().Controllers; len(c) != 1 || c[0].Name != "Phone" {
+	if c := d.ctl.View().Controllers; len(c) != 1 || c[0].Name != "Phone" {
 		t.Errorf("controllers %+v", c)
 	}
-	if err := d.SetControl(true, pair.Port); err == nil {
+	if err := d.ctl.Set(true, pair.Port); err == nil {
 		t.Error("the pairing port was taken")
 	}
 }

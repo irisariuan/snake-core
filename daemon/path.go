@@ -13,6 +13,7 @@ import (
 
 	"github.com/irisariuan/snake-core/config"
 	"github.com/irisariuan/snake-core/router"
+	"github.com/irisariuan/snake-core/shared/control"
 	"github.com/irisariuan/snake-core/snakey"
 )
 
@@ -78,7 +79,7 @@ func (d *Daemon) Path(ctx context.Context, policy int) (Path, error) {
 	d.mu.Unlock()
 	p, ok := policyByID(cfg, policy)
 	if !ok {
-		return Path{}, errNoPolicy
+		return Path{}, control.ErrNoPolicy
 	}
 	out := Path{Text: way.Text, Hops: []PathHop{}}
 	switch way.State {
