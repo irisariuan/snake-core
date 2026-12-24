@@ -9,87 +9,6 @@ import (
 	"github.com/irisariuan/snake-core/shared/sitelist"
 )
 
-// MITM is HTTPS interception: Snake answers this device's connections to
-// the listed sites itself, with certificates of an authority that only
-// this device has and has to trust, and opens its own connections to the
-// sites, with their names hidden (Encrypted Client Hello) where the site
-// can do that, unless ECHAsSent. The settings are the router's (its "mitm"), as far as they
-// make sense on one device. Connections of devices that this computer
-// serves are never intercepted.
-type MITM struct {
-	On bool `json:"on,omitempty"`
-	// Domains are the sites: a name covers its subdomains too, "*" is
-	// every site, and "!name" is never intercepted, whatever else is
-	// listed. The order means nothing.
-	Domains []string `json:"domains,omitempty"`
-	// SiteRules are the sites when the list needs more than Domains can
-	// say: lines of the rule format, as package shared/sitelist reads them.
-	// A line can also say what is done with the site's traffic, which comes
-	// after Rules.
-	// Validation moves the whole list to the one of the two that it fits.
-	SiteRules []string `json:"site_rules,omitempty"`
-	// ECHAsSent leaves the site's name readable on the way there, as the
-	// program sent it. Without it Snake hides the name (ECH) where the
-	// site can do that. It says nothing about which sites are opened.
-	ECHAsSent bool `json:"ech_as_sent,omitempty"`
-	// ECHOnly intercepts only sites whose name can be hidden, and always
-	// hides it: a choice of before ECHAsSent, which apps only take back.
-	ECHOnly bool `json:"ech_only,omitempty"`
-	// OpenECH intercepts the listed sites also where the app hides their
-	// names itself (Encrypted Client Hello): the keys for that are left out
-	// of the answers to lookups. Snake then hides the name on its own
-	// connection. Where it cannot intercept one after all, it closes the
-	// connection, and the app is given the keys again. Not covered: for up to
-	// three minutes after interception is paused or turned off, an app may
-	// still show the name. An experiment, off by default.
-	OpenECH bool `json:"open_ech,omitempty"`
-	// BlockRefused refuses the connections of an app to a site for which
-	// it did not accept the certificate, instead of letting them through
-	// untouched.
-	BlockRefused bool `json:"block_refused,omitempty"`
-	// Rules look at and change what the intercepted sites are sent and
-	// answer.
-	Rules []ContentRule `json:"rules,omitempty"`
-}
-
-// MITMAll is the entry of MITM.Domains that covers every site.
-const MITMAll = "*"
-
-// Sites is the list of the sites, ready for use.
-func (m *MITM) Sites() *sitelist.List { return sitelist.Compile(m.Domains, m.SiteRules) }
-
-// validate checks the settings and writes the names as they are compared.
-func (m *MITM) validate() error {
-	if len(m.Domains) > sitelist.Max {
-		return fmt.Errorf("HTTPS interception: more than %d sites", sitelist.Max)
-	}
-	seen := map[string]bool{}
-	var out []string
-	for _, d := range m.Domains {
-		n, err := mitmDomain(d)
-		if err != nil {
-			return err
-		}
-		if n != "" && !seen[n] {
-			seen[n] = true
-			out = append(out, n)
-		}
-	}
-	m.Domains = out
-	if len(m.SiteRules) > 0 {
-		var err error
-		if m.Domains, m.SiteRules, err = sitelist.Fold(slices.Concat(m.Domains, m.SiteRules)); err != nil {
-			return fmt.Errorf("HTTPS interception: %w", err)
-		}
-		for _, a := range m.Sites().Actions {
-			if _, err := (ContentRule{Apps: a.Apps}).AppRules(); err != nil {
-				return fmt.Errorf("HTTPS interception: %w", err)
-			}
-		}
-	}
-	return m.validateRules()
-}
-
 // siteLines checks a policy's lines, and leaves the empty ones out.
 func siteLines(lines []string) (out []string, err error) {
 	if len(lines) > sitelist.Max {
@@ -175,7 +94,7 @@ func (c *Config) Intercepts() map[int][]string {
 
 // Redirects are the redirect: rules of a policy, those in its rule lists too,
 // whether they are used now or not. Such a rule says which site Snake shows,
-// with its own certificate, for one on the policy's list (mitm.Request.To):
+// with its own certificate, for one on the policy's list (intercept.Request.To):
 // where another device made one, the list waits for the person's yes.
 func (c *Config) Redirects(p Policy) []string {
 	domains, _, _ := c.SavedRules(p)
@@ -207,28 +126,4 @@ func (c *Config) HoldRedirects(was *Config, before func(Policy) Policy) {
 		}
 		p.MITMHeld = slices.ContainsFunc(now, func(l string) bool { return !had[l] })
 	}
-}
-
-func mitmDomain(s string) (string, error) {
-	d, not := strings.CutPrefix(strings.TrimSpace(s), "!")
-	d = strings.ToLower(strings.TrimSpace(d))
-	if d == MITMAll && !not {
-		return d, nil
-	}
-	if d == "" && !not {
-		return "", nil
-	}
-	if strings.Contains(d, ";") {
-		return "", fmt.Errorf("HTTPS interception: %q is not the name of a site", s) // a line of SiteRules
-	}
-	d = strings.TrimPrefix(strings.TrimPrefix(d, "https://"), "http://")
-	d, _, _ = strings.Cut(d, "/")
-	d = strings.TrimSuffix(strings.TrimPrefix(d, "*."), ".")
-	if len(d) > 253 || !hostName.MatchString(d) {
-		return "", fmt.Errorf("HTTPS interception: %q is not the name of a site", s)
-	}
-	if not {
-		return "!" + d, nil
-	}
-	return d, nil
 }
