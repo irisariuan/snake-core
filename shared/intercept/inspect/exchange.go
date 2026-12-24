@@ -1,0 +1,35 @@
+package inspect
+
+import (
+	"github.com/irisariuan/snake-core/shared/config"
+	"github.com/irisariuan/snake-core/shared/content"
+	"github.com/irisariuan/snake-core/shared/inspect"
+)
+
+// The viewer's parts, which the router uses too.
+type (
+	Hub      = inspect.Hub
+	Event    = inspect.Event
+	Exchange = inspect.Exchange
+	Live     = inspect.Live
+	Options  = inspect.Options
+)
+
+// ErrBlocked ends a message a rule blocked.
+var ErrBlocked = content.ErrBlocked
+
+// Begin starts an exchange of an app with a site on the connection conn. set
+// may be nil (viewer only), and more changes what is said and done otherwise
+// (nil: nothing). Sites are asked only for encodings that take little memory
+// to undo: others need too much for a phone. A program with room for them says
+// so in more.
+func Begin(set *Set, hub *Hub, app config.App, conn uint64, host, proto string, more func(*Options)) *Exchange {
+	o := inspect.Options{Hub: hub, App: app, Conn: conn, Host: host, Proto: proto}
+	if set != nil {
+		o.Rules = set.Rules
+	}
+	if more != nil {
+		more(&o)
+	}
+	return inspect.Begin(o)
+}

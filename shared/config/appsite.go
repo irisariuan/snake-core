@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/irisariuan/snake-core/shared/match"
+	"github.com/irisariuan/snake-core/shared/ruleset"
 )
 
 // AppSite is a site rule for one app only, a line among a policy's
@@ -186,18 +187,18 @@ func ParseAppSite(line string) (AppSite, error) {
 		s.ASN = n
 		return s, nil
 	case strings.HasPrefix(lo, "cidr:"), strings.HasPrefix(lo, "ip:"):
-		p, err := ParsePrefix(rule[strings.IndexByte(rule, ':')+1:])
+		p, err := ruleset.ParsePrefix(rule[strings.IndexByte(rule, ':')+1:])
 		if err != nil {
 			return s, err
 		}
 		s.CIDR = p.String()
 		return s, nil
 	}
-	if p, err := ParsePrefix(rule); err == nil {
+	if p, err := ruleset.ParsePrefix(rule); err == nil {
 		s.CIDR = p.String()
 		return s, nil
 	}
-	if _, ok, err := ExcludedAddress(rule); ok {
+	if _, ok, err := ruleset.ExcludedAddress(rule); ok {
 		s.Domain = rule
 		return s, err
 	}

@@ -18,14 +18,14 @@ import (
 	"time"
 
 	"github.com/irisariuan/snake-core/config"
-	"github.com/irisariuan/snake-core/mitm"
 	"github.com/irisariuan/snake-core/shared/content"
 	"github.com/irisariuan/snake-core/shared/inspect"
+	mitm "github.com/irisariuan/snake-core/shared/intercept"
 	"github.com/irisariuan/snake-core/shared/parsed"
 	"github.com/irisariuan/snake-core/shared/sitelist"
 )
 
-// HTTPS interception (config.MITM, package mitm).
+// HTTPS interception (config.MITM, package shared/intercept).
 //
 // API, for the apps here and for those that manage this computer:
 //
@@ -117,7 +117,7 @@ func newMITM(path string) *mitm.Proxy {
 	}}
 	m.Hub.Files(files, bodyStart)
 	if onPhone() {
-		m.MaxConns = phoneMITMConns
+		m.Limit(phoneMITMConns)
 		m.Hub.Pictures(phonePicture)
 	} else {
 		m.Hub.Pictures(picture)
