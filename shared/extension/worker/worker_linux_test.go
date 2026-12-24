@@ -3,7 +3,9 @@ package worker
 import (
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -151,5 +153,29 @@ func TestOldKernel(t *testing.T) {
 	}
 	if alive.n != 0 || alive.stops != 0 || alive.ending != nil {
 		t.Errorf("%d, %d", alive.n, alive.stops)
+	}
+}
+
+// What is to be ended does not take the time from what ends it, and the
+// program keeps its own priority.
+func TestStartFirst(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("needs root")
+	}
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	was, _ := unix.Getpriority(unix.PRIO_PROCESS, 0)
+	cmd := exec.Command("sleep", "10")
+	if err := startFirst(cmd); err != nil {
+		t.Fatal(err)
+	}
+	got, err := unix.Getpriority(unix.PRIO_PROCESS, cmd.Process.Pid)
+	cmd.Process.Kill()
+	cmd.Wait()
+	if err != nil || got != 40 {
+		t.Errorf("priority %d %v", 20-got, err)
+	}
+	if now, _ := unix.Getpriority(unix.PRIO_PROCESS, 0); now != was {
+		t.Errorf("left at %d, was %d", 20-now, 20-was)
 	}
 }

@@ -254,6 +254,9 @@ func (l *live) end() {
 	l.waiting = nil
 	l.mu.Unlock()
 
+	// Before another can be started.
+	l.In.Close()
+	l.Kill()
 	l.p.mu.Lock()
 	if l.p.live == l {
 		l.p.live = nil
@@ -266,8 +269,6 @@ func (l *live) end() {
 		w.hangs.Stop()
 		w.out <- reply{Err: crashed(), death: l.death}
 	}
-	l.In.Close()
-	l.Kill()
 }
 
 func (l *live) read(limits Limits) {
