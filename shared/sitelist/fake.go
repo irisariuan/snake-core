@@ -53,6 +53,7 @@ var (
 	errAs        = errors.New("as must be text, escaped or base64")
 	errBase64    = errors.New("the body is not base64")
 	errNoBody    = errors.New("an answer with this status has no body")
+	errFakeSpace = errors.New("there is an unusual space at the end: leave it out")
 	errFakeText  = errors.New("the text to look for goes on one line, without spaces around it and without ;body: in it")
 	errFakeSite  = errors.New("write one site, with a path if you like, as in example.com/api")
 )
@@ -337,6 +338,8 @@ func (f Fake) Line() (string, error) {
 	}
 	t, _, err := cut(line)
 	switch {
+	case strings.TrimSpace(line) != line: // reading it would leave that out
+		return "", errFakeSpace
 	case err != nil:
 		return "", err
 	case t.Where.in(line) != site || t.Comment.To > 0:

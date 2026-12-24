@@ -100,9 +100,10 @@ func Fakes(rules []*Rule, name string) (some, all bool) {
 
 // FakeFor returns the first of the rules that answers a request to a site
 // itself; nil: none does. path is the one that was asked for, without the
-// query. It may read some of the body and leaves req with all of it. An error
+// query. It may read some of the body and leaves req with all of it, but only
+// if sized: a body of no known length may go on until it is answered. An error
 // is that of a rule that blocks the body on its way.
-func FakeFor(rules []*Rule, req *http.Request, host, path string) (*Rule, error) {
+func FakeFor(rules []*Rule, req *http.Request, host, path string, sized bool) (*Rule, error) {
 	var body []byte
 	read := false
 	for _, r := range rules {
@@ -122,7 +123,7 @@ func FakeFor(rules []*Rule, req *http.Request, host, path string) (*Rule, error)
 				hit = hit || slices.ContainsFunc(vs, func(v string) bool { return r.matches([]byte(k + ": " + v)) })
 			}
 		case Body:
-			if !read {
+			if !read && sized {
 				read = true
 				var err error
 				if body, err = peekBody(req); err != nil {
@@ -183,11 +184,14 @@ func (a *Answer) Response(req *http.Request, host string, target *url.URL) *http
 		h = http.Header{}
 	}
 	if a.Vars {
-		put := vars(req.Method, host, target)
+		put := vars(req.Method, host, target, false)
 		for _, vs := range h {
 			for i := range vs {
 				vs[i] = put.Replace(vs[i])
 			}
+		}
+		if t := strings.ToLower(h.Get("Content-Type")); strings.Contains(t, "html") || strings.Contains(t, "xml") {
+			put = vars(req.Method, host, target, true)
 		}
 		body = []byte(put.Replace(string(body)))
 	}
@@ -206,12 +210,15 @@ func (a *Answer) Response(req *http.Request, host string, target *url.URL) *http
 
 // vars puts a request's parts in. Whoever makes a link chooses them, and the
 // answer counts as the site's own: so nothing in them can begin a tag, end a
-// quoted text or a header line.
-func vars(method, host string, u *url.URL) *strings.Replacer {
+// quoted text or a header line. markup: nor be a character reference, which
+// could stand for one of these.
+func vars(method, host string, u *url.URL, markup bool) *strings.Replacer {
 	safe := func(s string) string {
 		var b strings.Builder
 		for i := range len(s) {
 			switch c := s[i]; {
+			case c == '&' && markup:
+				b.WriteString("&amp;")
 			case c <= ' ' || c >= 0x7f || strings.IndexByte("\"'<>\\`{}", c) >= 0:
 				fmt.Fprintf(&b, "%%%02X", c)
 			default:
