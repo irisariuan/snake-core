@@ -1662,8 +1662,8 @@ func (e *Engine) serveDNSTCP(app config.App, server netip.AddrPort, in net.Conn)
 // or "tcp"); the query goes on the same way, so a long answer that does
 // not fit a datagram still arrives whole over TCP.
 func (e *Engine) resolve(app config.App, server netip.AddrPort, network string, q []byte) []byte {
-	resp, _ := e.answer(context.Background(), app, server, network, q)
-	return resp
+	resp, rec := e.answer(context.Background(), app, server, network, q)
+	return e.openable(app, rec, resp)
 }
 
 // answer is resolve, with the record it left. It asks nobody any more

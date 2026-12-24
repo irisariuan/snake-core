@@ -50,6 +50,9 @@ const (
 	// reached is sooner.
 	badSiteFor = 5 * time.Minute
 	noSiteFor  = 30 * time.Second
+	// strippedFor is how long a configuration taken out of an answer stands
+	// in for one that cannot be looked up.
+	strippedFor = 24 * time.Hour
 	// An app that ends the handshake without a word, or completes it and
 	// hangs up without sending anything, this many times in a row is taken
 	// to refuse the certificate (those that pin one check after the
@@ -76,8 +79,11 @@ type Proxy struct {
 	cfg atomic.Pointer[settings]
 	ca  atomic.Pointer[CA]
 
-	ech    mitm.ECHCache
-	active atomic.Int64
+	ech mitm.ECHCache
+	// stripped are the configurations taken out of answers: a program that
+	// was not given one relies on Snake to hide the name.
+	stripped mitm.ECHCache
+	active   atomic.Int64
 
 	setMu sync.Mutex // Configure and NewCA, one at a time
 	mu    sync.Mutex
@@ -390,11 +396,36 @@ func (m *Proxy) echOf(ctx context.Context, ask Ask, name string) []byte {
 	defer cancel()
 	cfg, ttl, err := mitm.LookupECH(ctx, ask, name)
 	if err != nil {
+		// The site says so if it has a newer one than this.
+		cfg, _ = m.stripped.Get(name, now)
 		m.fail("%s: looking up whether its name can be hidden: %v", name, err)
 		ttl = 30 * time.Second // not for every connection
 	}
 	m.ech.Put(name, cfg, ttl, now)
 	return cfg
+}
+
+// StripECH is the answer to app's lookup of a site as the app gets it (see
+// config.MITM.OpenECH): without the site's ECH configuration if its
+// connections there, which policy takes, are to be intercepted.
+func (m *Proxy) StripECH(app config.App, policy int, name string, answer []byte) []byte {
+	c := m.cfg.Load()
+	if c == nil || !c.OpenECH || name == "" || !m.On(policy) || !c.covers(policy, name) {
+		return answer
+	}
+	// One that is let through untouched hides the name itself.
+	if p, ok := m.passes(keyOf(app, name), c.BlockRefused); ok && (p.site || !c.BlockRefused) {
+		return answer
+	}
+	out, cfg, ttl, ok := mitm.StripECH(answer)
+	if !ok {
+		return answer
+	}
+	if cfg != nil {
+		m.ech.Put(name, cfg, ttl, m.clock())
+		m.stripped.Put(name, cfg, strippedFor, m.clock())
+	}
+	return out
 }
 
 // Request is one connection that Wants took.

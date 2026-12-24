@@ -60,6 +60,16 @@ func (e *Engine) intercept(app config.App, policy int, known []string, dst netip
 	return in, up, done
 }
 
+// openable is the answer to a lookup of app as the app gets it: without the
+// keys that would hide the name of a site that is intercepted
+// (config.MITM.OpenECH). Those are kept for Snake's own connection.
+func (e *Engine) openable(app config.App, rec Record, resp []byte) []byte {
+	if resp == nil || !e.intercepts(app, rec.Verdict.Policy, netip.AddrPortFrom(netip.Addr{}, 443)) {
+		return resp
+	}
+	return e.mitm.StripECH(app, rec.Verdict.Policy, rec.Name, resp)
+}
+
 // refusesQUIC reports whether a flow is QUIC to a site that is intercepted:
 // left without an answer, the program takes TCP. It returns the flow with
 // nothing of it missing.

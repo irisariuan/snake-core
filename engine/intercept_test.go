@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -18,6 +19,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"golang.org/x/net/dns/dnsmessage"
 
 	"github.com/irisariuan/snake-core/config"
 	"github.com/irisariuan/snake-core/mitm"
@@ -390,4 +393,59 @@ func TestPolicyOpensItsOwn(t *testing.T) {
 	try(false, false)
 	set([]string{"*"}, map[int][]string{1: {"!video.example"}})
 	try(false, true)
+}
+
+// The keys that hide a site's name are left out of the answers to programs
+// here whose connections to it are intercepted, and nowhere else.
+func TestOpensECH(t *testing.T) {
+	r, m := mitmRig(t)
+	keys := []byte("a site's keys")
+	r.w.ech = map[string][]byte{"video.example": keys, "plain.example": keys}
+	hides := func(app config.App, name string) bool {
+		t.Helper()
+		b := dnsmessage.NewBuilder(nil, dnsmessage.Header{ID: 9, RecursionDesired: true})
+		b.StartQuestions()
+		b.Question(dnsmessage.Question{Name: dnsmessage.MustNewName(name + "."), Type: dnsmessage.TypeHTTPS, Class: dnsmessage.ClassINET})
+		q, _ := b.Finish()
+		resp := r.e.resolve(app, netip.MustParseAddrPort("8.8.8.8:53"), "udp", q)
+		if resp == nil {
+			t.Fatal("no answer")
+		}
+		return bytes.Contains(resp, keys)
+	}
+	app, sites := config.App{ID: "browser"}, []string{"example", "!plain.example"}
+	set := func(c config.MITM, policies map[int][]string) {
+		t.Helper()
+		if err := m.Configure(c, policies); err != nil {
+			t.Fatal(err)
+		}
+	}
+	set(config.MITM{On: true, Domains: sites}, nil)
+	if !hides(app, "video.example") {
+		t.Fatal("changed without the setting")
+	}
+	set(config.MITM{On: true, Domains: sites, OpenECH: true}, nil)
+	if hides(app, "video.example") {
+		t.Fatal("still hidden from Snake")
+	}
+	if !hides(app, "plain.example") {
+		t.Fatal("a site that is not opened lost its ECH")
+	}
+	if !hides(config.App{Device: "phone"}, "video.example") {
+		t.Fatal("changed for a device that this computer serves")
+	}
+	r.e.SetPause(Pause{On: true, Until: time.Now().Add(time.Hour)})
+	if !hides(app, "video.example") {
+		t.Fatal("changed during a pause")
+	}
+	r.e.SetPause(Pause{})
+	set(config.MITM{Domains: sites, OpenECH: true}, nil)
+	if !hides(app, "video.example") {
+		t.Fatal("changed while off")
+	}
+	// The list of the policy that takes the site.
+	set(config.MITM{On: true, OpenECH: true}, map[int][]string{1: {"video.example"}})
+	if hides(app, "video.example") || !hides(app, "plain.example") {
+		t.Fatal("not by the policy's own list")
+	}
 }

@@ -867,3 +867,45 @@ func TestPolicyLists(t *testing.T) {
 		t.Error("opened though it is off")
 	}
 }
+
+// httpsRecord is an answer with a site's ECH configuration.
+func httpsRecord(t *testing.T, cfg []byte) []byte {
+	t.Helper()
+	n := dnsmessage.MustNewName(secretName + ".")
+	m := dnsmessage.Message{Header: dnsmessage.Header{Response: true}, Questions: []dnsmessage.Question{{Name: n, Type: dnsmessage.TypeHTTPS, Class: dnsmessage.ClassINET}},
+		Answers: []dnsmessage.Resource{{Header: dnsmessage.ResourceHeader{Name: n, Class: dnsmessage.ClassINET, TTL: 300}, Body: &dnsmessage.HTTPSResource{SVCBResource: dnsmessage.SVCBResource{
+			Priority: 1, Target: dnsmessage.MustNewName("."), Params: []dnsmessage.SVCParam{{Key: dnsmessage.SVCParamECH, Value: cfg}}}}}}}
+	b, err := m.Pack()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+// What was taken out of the answer hides the name on Snake's own connection,
+// also later, when it cannot be looked up.
+func TestStrippedStaysHidden(t *testing.T) {
+	k := echKey(t, 1, publicName)
+	r := newRig(t, newSite(t, nil, k), config.MITM{OpenECH: true})
+	answer := httpsRecord(t, configList(k))
+	if bytes.Equal(r.StripECH(r.app, 0, secretName, answer), answer) {
+		t.Fatal("not taken out")
+	}
+	r.want(t, r.trusted(), true)
+	r.ech = mitm.ECHCache{}
+	none := func(context.Context, string, []byte) []byte { return nil }
+	if got := r.echOf(t.Context(), none, secretName); !bytes.Equal(got, configList(k)) {
+		t.Fatalf("after a failed lookup: %x", got)
+	}
+	r.want(t, r.trusted(), true)
+	for _, s := range r.s.states() {
+		if !s.ECHAccepted {
+			t.Fatal("the name went out in clear")
+		}
+	}
+	// An app that does not accept the certificate hides the name itself.
+	r.letPass(keyOf(r.app, secretName), pass{app: r.app}, time.Hour)
+	if !bytes.Equal(r.StripECH(r.app, 0, secretName, answer), answer) {
+		t.Fatal("taken out for an app that is let through")
+	}
+}
