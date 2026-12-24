@@ -1,4 +1,4 @@
-package mitm
+package intercept
 
 import (
 	"bytes"
@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/irisariuan/snake-core/config"
+	"github.com/irisariuan/snake-core/shared/config"
 	"github.com/irisariuan/snake-core/shared/sni"
 )
 
@@ -182,7 +182,7 @@ func TestHiddenByTheApp(t *testing.T) {
 func TestHiddenNotIntercepted(t *testing.T) {
 	for name, broken := range map[string]func(*hides){
 		"let through": func(h *hides) { h.letPass(keyOf(h.app, secretName), pass{app: h.app}, time.Hour) },
-		"busy":        func(h *hides) { h.MaxConns = 1; h.active.Add(1) },
+		"busy":        func(h *hides) { h.Limit(1); h.active.Add(1) },
 	} {
 		t.Run(name, func(t *testing.T) {
 			k := echKey(t, 1, publicName)

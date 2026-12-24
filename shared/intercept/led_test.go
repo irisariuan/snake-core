@@ -1,4 +1,4 @@
-package mitm
+package intercept
 
 import (
 	"bufio"
@@ -12,8 +12,30 @@ import (
 	"testing"
 	"time"
 
-	"github.com/irisariuan/snake-core/config"
+	"github.com/irisariuan/snake-core/shared/config"
 )
+
+// Where one person says it all, a site need not be on the policy's own list.
+func TestLedFromTheListForAll(t *testing.T) {
+	r, c := rulesRig(t, []string{"h2"}, config.MITM{Domains: []string{"old.test"}}, func(w http.ResponseWriter, req *http.Request) {
+		io.WriteString(w, req.Host)
+	})
+	r.to = "example.com"
+	if res, err := c.Get("https://old.test/"); err == nil {
+		res.Body.Close()
+		t.Fatal("led without the policy's own list")
+	}
+	r.Forget()
+	r.LeadAll = true
+	res, err := c.Get("https://old.test/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	if b, _ := io.ReadAll(res.Body); string(b) != "example.com" {
+		t.Fatalf("%q", b)
+	}
+}
 
 // A redirect: rule leads old.test to a site that is only example.com.
 func TestLedSite(t *testing.T) {
