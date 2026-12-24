@@ -393,6 +393,151 @@ func TestAppRefuses(t *testing.T) {
 	r.want(t, r.trusted(), true)
 }
 
+// firefox is a connection of a program that says that it does not know the
+// authority, as Firefox does; crypto/tls only calls the certificate bad.
+type firefox struct{ net.Conn }
+
+func (c firefox) Write(b []byte) (int, error) {
+	if bytes.Equal(b, []byte{21, 3, 3, 0, 2, 2, 42}) { // bad_certificate, in clear until TLS 1.3
+		b = []byte{21, 3, 3, 0, 2, 2, 48} // unknown_ca
+	}
+	return c.Conn.Write(b)
+}
+
+func (r *rig) refuseCA(t *testing.T, name string) {
+	t.Helper()
+	c, err := net.Dial("tcp", r.ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	c.SetDeadline(time.Now().Add(5 * time.Second))
+	if err := tls.Client(firefox{c}, &tls.Config{ServerName: name, RootCAs: r.s.roots, MaxVersion: tls.VersionTLS12}).Handshake(); err == nil {
+		t.Fatal("accepted")
+	}
+}
+
+// An app that does not know the authority is left alone everywhere, not
+// after an error at each site.
+func TestAppDoesNotKnowAuthority(t *testing.T) {
+	r := newRig(t, newSite(t, nil), config.MITM{})
+	r.refuseCA(t, secretName)
+	s := r.wait(t, "listed", func(s Status) bool { return len(s.List) == 1 })
+	if s.List[0].Name != "*" || s.List[0].App.Path != browser.Path || s.List[0].Blocked {
+		t.Fatalf("%+v", s.List)
+	}
+	if r.Wants(browser, secretName) || r.Wants(browser, "other.example") || !r.Wants(config.App{Path: "/other"}, secretName) {
+		t.Fatal("it holds for one app and all its sites")
+	}
+	r.want(t, r.s.roots, false)
+	r.now = func() time.Time { return time.Now().Add(passFor + time.Minute) }
+	if !r.Wants(browser, "other.example") {
+		t.Fatal("after a day")
+	}
+	r.now = nil
+
+	// It accepted the certificate before: it has another list for this one.
+	r = newRig(t, newSite(t, nil), config.MITM{})
+	r.want(t, r.trusted(), true)
+	r.refuseCA(t, secretName)
+	if s := r.wait(t, "listed", func(s Status) bool { return len(s.List) == 1 }); s.List[0].Name != secretName {
+		t.Fatalf("%+v", s.List)
+	}
+	if !r.Wants(browser, "other.example") {
+		t.Fatal("the other sites are left alone too")
+	}
+
+	// Nobody knows which app it was: it may have been any.
+	r = newRig(t, newSite(t, nil), config.MITM{})
+	r.app = config.App{}
+	r.refuseCA(t, secretName)
+	if s := r.wait(t, "listed", func(s Status) bool { return len(s.List) == 1 }); s.List[0].Name != secretName {
+		t.Fatalf("%+v", s.List)
+	}
+}
+
+// With BlockRefused, nothing of an app that does not know the authority
+// gets through, until it does.
+func TestAppDoesNotKnowAuthorityBlocked(t *testing.T) {
+	c := config.MITM{BlockRefused: true}
+	r := newRig(t, newSite(t, nil), c)
+	r.refuseCA(t, secretName)
+	listed := func(s Status) bool { return len(s.List) == 1 && s.List[0].Name == secretName && s.List[0].Blocked }
+	r.wait(t, "listed", listed)
+	if !r.DropsQUIC(context.Background(), browser, secretName, nil) {
+		t.Fatal("QUIC is a way around")
+	}
+	r.refuseCA(t, secretName)
+	n := uint64(1)
+	r.wait(t, "counted", func(s Status) bool { return s.Refused == n })
+	shut := func(what string) {
+		t.Helper()
+		if iss, _, err := r.get(r.s.roots); err == nil {
+			t.Fatalf("%s: reached the site: %q", what, iss)
+		}
+		n++
+		r.wait(t, what, func(s Status) bool { return s.Refused == n && listed(s) })
+	}
+	// Where the certificate cannot be offered.
+	r.MaxConns = 1
+	r.active.Add(1)
+	shut("busy")
+	r.active.Add(-1)
+	r.MaxConns = 0
+	roots := r.Roots
+	r.Roots = x509.NewCertPool()
+	shut("the site cannot be vouched for")
+	r.Roots = roots
+	only := c
+	only.On, only.Domains, only.ECHOnly = true, []string{"example"}, true
+	if err := r.Configure(only); err != nil {
+		t.Fatal(err)
+	}
+	shut("the site has no ECH")
+	if !r.DropsQUIC(context.Background(), browser, secretName, nil) {
+		t.Fatal("QUIC is a way around without ECH")
+	}
+	only.ECHOnly = false
+	if err := r.Configure(only); err != nil {
+		t.Fatal(err)
+	}
+	r.want(t, r.trusted(), true)
+	r.wait(t, "forgotten", func(s Status) bool { return len(s.List) == 0 })
+
+	// Refused on one connection while another waits for the site, which
+	// then cannot be vouched for.
+	r = newRig(t, newSite(t, nil), c)
+	r.Roots = x509.NewCertPool()
+	k := keyOf(browser, secretName)
+	up, _ := net.Dial("tcp", r.s.ln.Addr().String())
+	here, there := net.Pipe()
+	defer there.Close()
+	_, done, _ := r.Intercept(Request{App: browser, Name: secretName, Client: here, Up: up, Redial: func(context.Context) (net.Conn, error) {
+		return net.Dial("tcp", r.s.ln.Addr().String())
+	}, Ask: func(context.Context, string, []byte) []byte {
+		r.letPass(k, pass{app: browser, unknown: true}, passFor)
+		return nil
+	}})
+	if !done || !r.blocks(k) {
+		t.Fatalf("done %v, %+v", done, r.Status().List)
+	}
+
+	// Every site was left alone, and now it is to be blocked.
+	r = newRig(t, newSite(t, nil), config.MITM{})
+	r.refuseCA(t, secretName)
+	r.wait(t, "listed", func(s Status) bool { return len(s.List) == 1 && s.List[0].Name == "*" })
+	only.ECHOnly = false
+	if err := r.Configure(only); err != nil {
+		t.Fatal(err)
+	}
+	if !r.Wants(browser, secretName) || len(r.Status().List) != 0 {
+		t.Fatal("still left alone")
+	}
+	if _, _, err := r.get(r.s.roots); err == nil {
+		t.Fatal("reached the site")
+	}
+}
+
 // One that goes away in the middle is not taken to refuse at once.
 func TestAppHangsUp(t *testing.T) {
 	r := newRig(t, newSite(t, nil), config.MITM{})
