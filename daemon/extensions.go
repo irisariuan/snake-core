@@ -2,11 +2,13 @@ package daemon
 
 import (
 	"bufio"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -16,6 +18,7 @@ import (
 	"time"
 
 	"github.com/irisariuan/snake-core/config"
+	"github.com/irisariuan/snake-core/decide"
 	"github.com/irisariuan/snake-core/engine"
 	"github.com/irisariuan/snake-core/shared/control"
 	"github.com/irisariuan/snake-core/shared/extension"
@@ -37,8 +40,12 @@ import (
 //	GET    /v1/extensions/{name}/log     -> [{"time","text","problem"}]
 //	DELETE /v1/extensions/{name}/log     forgets it
 //	POST   /v1/extensions/check          {"code"} -> Trial, with "info" or "error"
-//	POST   /v1/extensions/try            {"code","connection"} or
-//	                                     {"code","function":"request","message","body"} -> Trial
+//	POST   /v1/extensions/try            {"code"} and what to try it with -> Trial:
+//	                                     "record": {"name","reverse_name","dst","network","app","lookup","time"},
+//	                                     one of GET /v1/records;
+//	                                     "function":"request" or "answer" and "live": the id of a request
+//	                                     whose contents are kept; or, typed by hand,
+//	                                     "connection", or "function","message","body"
 //
 // The calls that change something answer with the list. The last two run code
 // that is not saved and may not run yet, for the person who writes it: what it
@@ -61,6 +68,9 @@ type ExtensionView struct {
 	Code string `json:"code"`
 	// Before is the code that was allowed last, when that is another.
 	Before *string `json:"before,omitempty"`
+	// Lines show the code to the person who is asked to allow it, with what
+	// changed since Before. Only while it is not allowed.
+	Lines []extension.Shown `json:"lines,omitempty"`
 	// Problem is why its last answer is missing.
 	Problem string `json:"problem,omitempty"`
 }
@@ -420,6 +430,9 @@ func (x *extensions) views() []ExtensionView {
 		if a, ok := x.allowed[match.ExtensionKey(e.Name)]; ok && !v.Allowed {
 			v.Before = &a.Code
 		}
+		if !v.Allowed {
+			v.Lines = extension.CodeLines(e.Code, v.Before)
+		}
 		out = append(out, v)
 	}
 	return out
@@ -436,6 +449,10 @@ func statusFor(r *http.Request, d api) Status {
 }
 
 func (d *Daemon) withExtensions(f func(*extensions)) { f(d.ext) }
+
+func (d *Daemon) connectionOf(f decide.Flow) extension.Connection { return d.eng.ConnectionOf(f) }
+
+func (o *Offline) connectionOf(f decide.Flow) extension.Connection { return engine.ConnectionOf(f) }
 
 // withExtensions reads them for each call: a helper that ran since may have
 // changed the file. A process starts only when one is asked something.
@@ -480,8 +497,17 @@ type Trial struct {
 	Info    *extension.Info    `json:"info,omitempty"`
 	Verdict *extension.Verdict `json:"verdict,omitempty"`
 	Change  *TrialChange       `json:"change,omitempty"`
-	Log     []string           `json:"log"`
-	Error   *extension.Error   `json:"error,omitempty"`
+	// Lines show what the code was asked about and, for a message, what
+	// became of it. Of one that the code answered itself, only the answer.
+	Lines []extension.Shown `json:"lines,omitempty"`
+	// Body says why a kept message has no body, or less than all of it
+	// (inspect.Draft.BodyState).
+	Body string `json:"body_state,omitempty"`
+	// Edited: Snake had changed the message, maybe with this extension, before
+	// it was kept.
+	Edited bool             `json:"edited,omitempty"`
+	Log    []string         `json:"log"`
+	Error  *extension.Error `json:"error,omitempty"`
 }
 
 // TrialChange is extension.Change. Without Body the message keeps its own.
@@ -562,29 +588,111 @@ func extensionRoutes(mux *http.ServeMux, d api) {
 		}
 	})
 	route("POST /v1/extensions/try", func(w http.ResponseWriter, r *http.Request, x *extensions) {
-		var q struct {
-			Code       string
-			Connection *extension.Connection
-			Function   string
-			Message    *extension.Message
-			Body       *string // of the message
-		}
+		var q trialQuestion
 		if !read(w, r, &q) {
 			return
 		}
-		x.warm()
-		switch {
-		case q.Connection != nil:
-			q.Connection.At(time.Now())
-			t := x.host.TryConnection(q.Code, *q.Connection)
-			writeJSON(w, trialOf(t, func(o *Trial) { o.Verdict = &t.Connection }))
-		case q.Message != nil && (q.Function == extension.OnRequest || q.Function == extension.OnAnswer):
-			q.Message.Body = q.Body
-			t := x.host.TryMessage(q.Code, q.Function, *q.Message)
-			c := t.Message
-			writeJSON(w, trialOf(t, func(o *Trial) { o.Change = &TrialChange{c.Block, c.Reply, c.Message, c.Message.Body} }))
-		default:
-			fail(w, http.StatusBadRequest, "say what to try it with")
+		out, err := q.try(d, x)
+		if err != nil {
+			fail(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		writeJSON(w, out)
+	})
+}
+
+// trialQuestion is code to try, and what with.
+type trialQuestion struct {
+	Code       string
+	Record     *triedRecord
+	Connection *extension.Connection
+	Function   string
+	Live       uint64
+	Message    *extension.Message
+	Body       *string // of the message
+}
+
+// triedRecord is what matters of an engine.Record.
+type triedRecord struct {
+	Time               time.Time
+	Name, Dst, Network string
+	ReverseName        string `json:"reverse_name"`
+	App                config.App
+	Lookup             bool
+}
+
+func (q *trialQuestion) try(d api, x *extensions) (Trial, error) {
+	c, m, state, edited := q.Connection, q.Message, "", false
+	at := time.Now()
+	switch {
+	case q.Record != nil:
+		f, err := q.Record.flow()
+		if err != nil {
+			return Trial{}, err
+		}
+		if !q.Record.Time.IsZero() {
+			at = q.Record.Time.Local()
+		}
+		known := d.connectionOf(f)
+		c = &known
+	case c == nil && q.Function != extension.OnRequest && q.Function != extension.OnAnswer:
+		return Trial{}, errors.New("say what to try it with")
+	case c == nil && q.Live != 0:
+		e, ok := d.mitmProxy().Hub.Event(q.Live)
+		if !ok {
+			return Trial{}, errors.New("this request is no longer kept")
+		}
+		kept, body, err := e.Message(q.Function == extension.OnAnswer)
+		if err != nil {
+			return Trial{}, err
+		}
+		m, state, edited = &kept, body, e.Edited
+	case c == nil && m == nil:
+		return Trial{}, errors.New("say what to try it with")
+	case c == nil:
+		m.Body = q.Body
+	}
+	x.warm()
+	if c != nil {
+		c.At(at)
+		t := x.host.TryConnection(q.Code, *c)
+		out := trialOf(t, func(o *Trial) { o.Verdict = &t.Connection })
+		out.Lines = extension.ConnectionLines(*c)
+		return out, nil
+	}
+	*m = extension.Clean(*m)
+	t := x.host.TryMessage(q.Code, q.Function, *m)
+	var after *extension.Message
+	was := *m
+	out := trialOf(t, func(o *Trial) {
+		now := t.Message
+		o.Change = &TrialChange{now.Block, now.Reply, now.Message, now.Message.Body}
+		if now.Reply {
+			was = now.Message
+		} else if !now.Block {
+			if now.Message.Body == nil {
+				now.Message.Body = m.Body
+			}
+			after = &now.Message
 		}
 	})
+	out.Lines, out.Body, out.Edited = extension.MessageLines(was, after), state, edited
+	return out, nil
+}
+
+func (r *triedRecord) flow() (decide.Flow, error) {
+	f := decide.Flow{App: r.App, Network: r.Network, Lookup: r.Lookup, Port: 443}
+	if name := cmp.Or(r.Name, r.ReverseName); name != "" {
+		f.Names = []string{name}
+	}
+	if r.Lookup { // Dst is the server that was asked
+		f.Network = ""
+		return f, nil
+	}
+	dst, err := netip.ParseAddrPort(r.Dst)
+	if err != nil {
+		return f, errors.New("the address of the connection cannot be read")
+	}
+	f.Dst, f.Port = dst.Addr(), dst.Port()
+	return f, nil
 }

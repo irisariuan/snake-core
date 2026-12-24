@@ -22,6 +22,9 @@ import (
 	"github.com/irisariuan/snake-core/rules"
 	"github.com/irisariuan/snake-core/shared/control"
 	"github.com/irisariuan/snake-core/shared/dnslookup"
+	"github.com/irisariuan/snake-core/shared/extension"
+	mitm "github.com/irisariuan/snake-core/shared/intercept"
+
 	"github.com/irisariuan/snake-core/shared/snakeypair"
 	"github.com/irisariuan/snake-core/snakey"
 )
@@ -97,6 +100,9 @@ type api interface {
 	Logs() *Log
 	// withExtensions calls f with the extensions, which are not kept.
 	withExtensions(f func(*extensions))
+	// connectionOf is f as an extension gets to know it.
+	connectionOf(f decide.Flow) extension.Connection
+	mitmProxy() *mitm.Proxy
 	Pause(time.Duration)
 	Resume()
 	RestartTunnel(id string) error
