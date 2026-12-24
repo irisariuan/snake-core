@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"path"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -28,6 +29,7 @@ import (
 //	id:com.apple.Safari        the app's bundle or package id, where the platform has one
 //	device:phone               a device connected to this computer's snakey server
 //	device:~ipad                 (Server.Devices, by name), in the format of name:
+//	group:Kids                 a router's devices of this group (Network.Groups)
 //	children:/Applications/iTerm.app   also every program that app started, and what those started
 //	children:name:code                 (children: goes in front of any of the forms above)
 //	children[depth=2]:name:code        only down to that many steps: 1 is what the app starts
@@ -92,6 +94,8 @@ const (
 	AppWhere = "where"
 	// AppDevice: a device connected to this computer's server.
 	AppDevice = "device"
+	// AppGroup: a device of one of a router's groups (Network.Groups).
+	AppGroup = "group"
 )
 
 // ParseApp parses one app rule, with or without options.
@@ -146,6 +150,11 @@ func parseAppRule(raw string) (AppRule, error) {
 		}
 		r.Kind, r.Val, r.Name = AppDevice, p.Value, p
 		r.Glob = p.Kind != match.Exact
+		return r, nil
+	case strings.HasPrefix(lo, "group:") && !r.Children && strings.TrimSpace(s[6:]) != "":
+		// Without a name, or for programs that it started, it stays the name
+		// of a program, as in settings from before there were groups.
+		r.Kind, r.Val = AppGroup, strings.TrimSpace(s[6:])
 		return r, nil
 	case strings.HasPrefix(lo, "folder:"), strings.HasPrefix(lo, "exact:"):
 		i := strings.IndexByte(s, ':')
@@ -316,6 +325,8 @@ type App struct {
 	// computer's snakey server (Server): set for those only,
 	// with nothing else.
 	Device string `json:"device,omitempty"`
+	// Groups are the groups of a router that the device is in.
+	Groups []string `json:"-"`
 }
 
 // Known reports whether anything is known about the app.
@@ -395,6 +406,8 @@ func (r AppRule) matchOne(a App) bool {
 	switch r.Kind {
 	case AppDevice:
 		return a.Device != "" && r.Name.Match(a.Device)
+	case AppGroup:
+		return slices.Contains(a.Groups, r.Val)
 	case AppID:
 		return a.ID != "" && globOrEq(r, strings.ToLower(a.ID))
 	case AppName:
