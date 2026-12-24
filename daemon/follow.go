@@ -425,7 +425,7 @@ func (d *Daemon) askRouter(ctx context.Context, key string, edit *follow.Edit) (
 	m, rev, turn := a.memory, a.rev, a.turn
 	if f == nil {
 		rev = ""
-	} else if rev == "" {
+	} else if rev == "" && f.Scripts {
 		rev = f.Rev
 	}
 	d.follow.mu.Unlock()
@@ -489,7 +489,7 @@ func (d *Daemon) heard(key, state string, ans *follow.Answer) error {
 		return err
 	}
 	f := s.Routers[key]
-	if ans == nil || ans.Policies == nil || f != nil && ans.Rev == f.Rev && f.Problem == "" {
+	if ans == nil || ans.Policies == nil || f != nil && ans.Rev == f.Rev && f.Problem == "" && f.Scripts {
 		// Nothing for the configuration.
 		if f == nil {
 			d.follow.mu.Lock()
@@ -528,7 +528,8 @@ func (d *Daemon) heard(key, state string, ans *follow.Answer) error {
 			f = &followed{}
 			m[key] = f
 		}
-		f.Rev, f.Policies, f.State, f.Problem, f.Checked, f.Changed = ans.Rev, *ans.Policies, state, "", now, now
+		f.Rev, f.Policies, f.State, f.Problem, f.Checked, f.Changed = ans.Rev, ans.Policies.Whole(), state, "", now, now
+		f.Scripts = true
 		f.heardOwn()
 		return nil
 	})

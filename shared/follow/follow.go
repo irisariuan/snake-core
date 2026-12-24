@@ -46,6 +46,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/irisariuan/snake-core/shared/match"
 )
 
 // Path is where the router answers.
@@ -131,6 +133,82 @@ type Policies struct {
 	Others int `json:"others,omitempty"`
 	// MayEdit: the owner lets this device change the policies.
 	MayEdit bool `json:"may_edit,omitempty"`
+
+	// Extensions are those that the policies' rules name.
+	Extensions []Extension `json:"extensions,omitempty"`
+	// Scripted and Order are on the way only: see Sent.
+	Scripted []Policy `json:"scripted,omitempty"`
+	Order    []int    `json:"order,omitempty"`
+}
+
+// Extension is a script of the router's. Each device asks its own person
+// before it runs one.
+type Extension struct {
+	Name string `json:"name"`
+	Code string `json:"code"`
+}
+
+// Sent is p as it goes to a device. One that is older than extensions reads
+// Policies only, and would take an extension: rule for one whose extension
+// fails, which can take all connections. So these rules are left out there,
+// and a policy that takes nothing without them; Scripted has those policies as
+// they are, and Order the ids of all. Whole puts them together again.
+func (p Policies) Sent() Policies {
+	if !slices.ContainsFunc(p.Policies, Policy.scripted) {
+		p.Extensions = nil
+		return p
+	}
+	all := p.Policies
+	p.Policies, p.Scripted, p.Order = []Policy{}, nil, nil
+	for _, x := range all {
+		p.Order = append(p.Order, x.ID)
+		if x.scripted() {
+			p.Scripted = append(p.Scripted, x)
+			if x = x.WithoutExtensions(); !x.takes() {
+				continue
+			}
+		}
+		p.Policies = append(p.Policies, x)
+	}
+	return p
+}
+
+// Whole is what was Sent.
+func (p Policies) Whole() Policies {
+	if len(p.Order) == 0 {
+		p.Scripted = nil
+		return p
+	}
+	byID := map[int]Policy{}
+	for _, x := range slices.Concat(p.Policies, p.Scripted) {
+		byID[x.ID] = x
+	}
+	p.Policies = []Policy{}
+	for _, id := range p.Order {
+		if x, ok := byID[id]; ok {
+			delete(byID, id)
+			p.Policies = append(p.Policies, x)
+		}
+	}
+	p.Scripted, p.Order = nil, nil
+	return p
+}
+
+func (p Policy) scripted() bool { return slices.ContainsFunc(p.Domains, match.IsExtension) }
+
+// WithoutExtensions is the policy as a device sees it that does not know of
+// extensions.
+func (p Policy) WithoutExtensions() Policy {
+	if p.scripted() {
+		p.Domains = slices.DeleteFunc(slices.Clone(p.Domains), match.IsExtension)
+	}
+	return p
+}
+
+// takes: a rule of the policy is not just an exclusion.
+func (p Policy) takes() bool {
+	return len(p.ASNs)+len(p.CIDRs)+len(p.Lists) > 0 ||
+		slices.ContainsFunc(p.Domains, func(r string) bool { return !strings.HasPrefix(strings.TrimSpace(r), "!") })
 }
 
 // Rev names the policies as they are: the same text for the same content.

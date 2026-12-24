@@ -2,7 +2,9 @@ package follow
 
 import (
 	"crypto/ed25519"
+	"encoding/json"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -239,5 +241,37 @@ func TestSmallThings(t *testing.T) {
 		if change(&c); a.Same(c) {
 			t.Errorf("%s makes no difference", what)
 		}
+	}
+}
+
+// A device that does not know of extensions gets no rule that names one, and
+// one that does gets all.
+func TestExtensionsOnTheWay(t *testing.T) {
+	plain := Policies{Policies: []Policy{{ID: 4, Domains: []string{"a.example"}}}, Extensions: []Extension{{Name: "unused"}}}
+	if s := plain.Sent(); len(s.Policies) != 1 || s.Scripted != nil || s.Order != nil || s.Extensions != nil {
+		t.Errorf("%+v", s)
+	}
+	p := Policies{Others: 1, Extensions: []Extension{{"x", "code"}}, Policies: []Policy{
+		{ID: 9, Domains: []string{"!b.example", "extension:x"}},
+		{ID: 2, Domains: []string{"a.example"}},
+		{ID: 5, Domains: []string{"extension:x", "c.example"}},
+		{ID: 1, Whole: true},
+	}}
+	before, _ := json.Marshal(p)
+	s := p.Sent()
+	b, _ := json.Marshal(s)
+	var old struct{ Policies []Policy }
+	if err := json.Unmarshal(b, &old); err != nil || len(old.Policies) != 3 || old.Policies[0].ID != 2 || !slices.Equal(old.Policies[1].Domains, []string{"c.example"}) || old.Policies[2].ID != 1 {
+		t.Errorf("an older device: %+v %v", old, err)
+	}
+	var now Policies
+	if err := json.Unmarshal(b, &now); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := json.Marshal(now.Whole()); string(got) != string(before) {
+		t.Errorf("%s\n%s", got, before)
+	}
+	if after, _ := json.Marshal(p); string(after) != string(before) {
+		t.Error("Sent changed what it was given")
 	}
 }

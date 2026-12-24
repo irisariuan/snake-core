@@ -14,6 +14,18 @@ import (
 type Extension struct {
 	Name string `json:"name"`
 	Code string `json:"code"`
+	// From is set on one that is kept as a followed router has it.
+	From *Origin `json:"from,omitempty"`
+}
+
+// Origin says that a policy, a profile, a rule list or an extension is kept as
+// a saved router has it (daemon/follow.go): what an app changes in it, but for a
+// policy's switches, order and folder, is undone when it is saved. The
+// helper sets it; what an app sends is not looked at.
+type Origin struct {
+	Router string `json:"router"`         // the router's key
+	ID     int    `json:"id,omitempty"`   // a policy's at the router
+	Name   string `json:"name,omitempty"` // a rule list's or an extension's at the router
 }
 
 const (

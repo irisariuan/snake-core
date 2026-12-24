@@ -204,7 +204,9 @@ func (x *Keeper) save(allowed map[string]allowedCode) error {
 		return err
 	}
 	defer os.Remove(tmp.Name())
-	_, err = tmp.Write(b)
+	if _, err = tmp.Write(b); err == nil {
+		err = tmp.Sync() // a file cut short by a power failure would let none run
+	}
 	if cerr := tmp.Close(); err == nil {
 		err = cerr
 	}
@@ -343,7 +345,7 @@ func (x *Keeper) Allow(name string, code *string) error {
 			} else if *code != e.Code {
 				return errOtherExtension
 			} else {
-				next[key] = allowedCode(e)
+				next[key] = allowedCode{e.Name, e.Code}
 			}
 		}
 		if !found {

@@ -1,0 +1,104 @@
+package daemon
+
+import (
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/irisariuan/snake-core/shared/config"
+	"github.com/irisariuan/snake-core/shared/follow"
+)
+
+// The extensions that a router's rules name come along, under a name that is
+// free here, and go again with the rules.
+func TestFollowedExtensions(t *testing.T) {
+	const code, mine = "function connection(c) { return true }", "function connection(c) { return false }"
+	theirs := func() follow.Policies {
+		ps := routerPolicies()
+		ps.Policies[0].Domains = []string{"anime.example", "extension[onfail=block]:Guard;is:tv # why", "extension:gone"}
+		ps.Policies[1].Domains = []string{"extension:guard"}
+		ps.Extensions = []follow.Extension{{Name: "Guard", Code: code}}
+		return ps
+	}
+	start := followConfig()
+	start.Extensions = []config.Extension{{Name: "guard", Code: mine}, {Name: "Gone", Code: mine}}
+	c, m := fitted(t, start, map[string]*followed{testRouter: {Policies: theirs()}})
+	anime, both := policyNamed(t, c, "Anime"), policyNamed(t, c, "Both")
+	if want := []string{"anime.example", "extension[onfail=block]:Guard-2;is:tv # why", "extension:gone-2"}; !slices.Equal(anime.Domains, want) || !slices.Equal(both.Domains, []string{"extension:Guard-2"}) {
+		t.Errorf("rules %q, %q", anime.Domains, both.Domains)
+	}
+	if len(c.Extensions) != 3 || c.Extensions[0].Code != mine || c.Extensions[0].From != nil {
+		t.Fatalf("%+v", c.Extensions)
+	}
+	if e := c.Extensions[2]; e.Name != "Guard-2" || e.Code != code || e.From == nil || *e.From != (config.Origin{Router: testRouter, Name: "Guard"}) {
+		t.Errorf("%+v", e)
+	}
+	saved, _ := c.SavedRouter(testRouter)
+	if n := m[testRouter].notes(c, saved, theirs().Policies[1]); !slices.ContainsFunc(n, func(s string) bool { return strings.Contains(s, "Guard-2") }) {
+		t.Errorf("notes %q", n)
+	}
+
+	// What an app changes in it, or takes away, comes back; new code comes.
+	x, _ := copyConfig(c)
+	x.Extensions[2].Code = mine
+	got, _ := fitted(t, x, m)
+	if got.Extensions[2].Code != code {
+		t.Error("the router's code was changed here")
+	}
+	x.Extensions = x.Extensions[:2]
+	if got, _ = fitted(t, x, m); len(got.Extensions) != 3 || got.Extensions[2].Name != "Guard-2" {
+		t.Errorf("%+v", got.Extensions)
+	}
+	next := cloneFollowed(m)
+	next[testRouter].Policies.Extensions = []follow.Extension{{Name: "Guard", Code: code + "\n"}}
+	if got, _ = fitted(t, c, next); len(got.Extensions) != 3 || got.Extensions[2].Code != code+"\n" {
+		t.Errorf("%+v", got.Extensions)
+	}
+
+	// Edited here, the router gets its own names.
+	f := m[testRouter]
+	want := anime
+	want.Domains = append([]string{"extension:guard-2"}, anime.Domains...)
+	e, err := f.edit(c, anime, want)
+	if err != nil || !slices.Equal(e.New.Domains, []string{"extension:Guard", "anime.example", "extension[onfail=block]:Guard;is:tv # why", "extension:gone"}) {
+		t.Errorf("%q %v", e.New.Domains, err)
+	}
+	want.Domains = []string{"extension:guard"}
+	if _, err := f.edit(c, anime, want); err == nil {
+		t.Error("an extension of the device's own went to the router")
+	}
+
+	// Made the person's own, with the code.
+	own, _ := copyConfig(c)
+	n := cloneFollowed(m)
+	if err := makeOwn(own, n, both.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	own, _ = fitted(t, own, n)
+	if p := policyNamed(t, own, "Both"); !slices.Equal(p.Domains, []string{"extension:Guard-3"}) || len(own.Extensions) != 4 {
+		t.Errorf("%q %+v", p.Domains, own.Extensions)
+	}
+
+	// Not named any more, it goes, unless the person uses it.
+	less := cloneFollowed(m)
+	less[testRouter].Policies = routerPolicies()
+	if got, left := fitted(t, c, less); len(got.Extensions) != 2 || left[testRouter].Extensions != nil {
+		t.Errorf("%+v %v", got.Extensions, left[testRouter].Extensions)
+	}
+	uses, _ := copyConfig(c)
+	uses.Policies[0].MITM = []string{"extension:site.example;run:guard-2"}
+	if got, _ := fitted(t, uses, less); len(got.Extensions) != 3 || got.Extensions[2].From != nil {
+		t.Errorf("%+v", got.Extensions)
+	}
+	// No longer followed: they go with the profile, or stay as the person's.
+	bare, _ := copyConfig(c)
+	bare.Profiles = nil
+	if got, left := fit(bare, m, true); len(got.Extensions) != 2 || len(left) != 0 {
+		t.Errorf("%+v", got.Extensions)
+	}
+	bare, _ = copyConfig(c)
+	bare.Routers = nil
+	if got, left := fit(bare, m, true); len(got.Extensions) != 3 || got.Extensions[2].From != nil || len(left) != 0 {
+		t.Errorf("%+v", got.Extensions)
+	}
+}

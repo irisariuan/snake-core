@@ -168,16 +168,6 @@ type Policy struct {
 	From *Origin `json:"from,omitempty"`
 }
 
-// Origin says that a policy, a profile or a rule list is kept as a saved
-// router has it (daemon/follow.go): what an app changes in it, but for a
-// policy's switches, order and folder, is undone when it is saved. The
-// helper sets it; what an app sends is not looked at.
-type Origin struct {
-	Router string `json:"router"`         // the router's key
-	ID     int    `json:"id,omitempty"`   // a policy's at the router
-	Name   string `json:"name,omitempty"` // a rule list's at the router
-}
-
 // Missing names a tunnel or saved router that a policy (or the folder or
 // global settings) brought from another device needs, and this device
 // lacks. While there is one, a policy never goes out directly for want of
