@@ -1,6 +1,8 @@
 package ruleset
 
 import (
+	"cmp"
+	"maps"
 	"net/netip"
 	"slices"
 	"strings"
@@ -56,8 +58,10 @@ type Sessions struct {
 	// named counts the sessions with a session.share, by address and the
 	// device whose they are.
 	named map[netip.Addr]map[string]int
-	// open are the connections of the last SetOpen.
-	open []*Conn
+	// open are the connections of the last SetOpen (openKey).
+	open map[string][]*Conn
+	// ended are the policies that lost a session since the last Sweep.
+	ended map[int]bool
 	// dirty: a permanent session changed since OnChange was called.
 	dirty bool
 	// Now is the clock; set before use, in tests.
@@ -66,7 +70,7 @@ type Sessions struct {
 	// never expire changed. It must return at once: a connection waits.
 	OnChange func()
 	// TTL, when set (before use), is how long a session lasts whose rule
-	// does not say (0: SessionTTL).
+	// does not say (0: SessionTTL). It is called with Sessions locked.
 	TTL func() time.Duration
 	// Member, when set (before use), reports whether a device is meant by a
 	// share= value: a group, a device or a network. nil: sessions are
@@ -112,7 +116,7 @@ type session struct {
 
 // NewSessions makes an empty Sessions.
 func NewSessions() *Sessions {
-	return &Sessions{opens: map[netip.Addr]map[string]int{}, named: map[netip.Addr]map[string]int{}, names: map[string]map[string]int{}, m: map[devAddr]map[site]session{}, count: map[string]int{}, Now: time.Now}
+	return &Sessions{opens: map[netip.Addr]map[string]int{}, named: map[netip.Addr]map[string]int{}, ended: map[int]bool{}, names: map[string]map[string]int{}, m: map[devAddr]map[site]session{}, count: map[string]int{}, Now: time.Now}
 }
 
 // add changes a count kept by address and device.
@@ -146,7 +150,7 @@ func (s *Sessions) opened(device string, names []string, addr netip.Addr) *Conn 
 			}
 		}
 	}
-	s.eachShared(c.key, func(k devAddr, id site, x session) {
+	s.eachShared(c.key, nil, func(k devAddr, id site, x session) {
 		if !s.alive(k, x, now) {
 			s.del(k, id)
 		}
@@ -168,23 +172,40 @@ type Open struct {
 	Addr   netip.Addr
 }
 
+// key is the same text for connections that count the same.
+func (o Open) key() string {
+	return o.Device + "\n" + o.Addr.Unmap().String() + "\n" + strings.Join(o.Names, "\n")
+}
+
 // SetOpen says which connections are open now, all of them, instead of Opened
-// and Close for each.
+// and Close for each. Only those that are new or gone cost more than a look.
 func (s *Sessions) SetOpen(conns []Open) {
+	now := make(map[string][]*Conn, len(conns))
+	keys := make([]string, len(conns))
+	for i, c := range conns {
+		keys[i] = c.key()
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	was := s.open
-	s.open = make([]*Conn, len(conns))
 	for i, c := range conns {
-		s.open[i] = s.opened(c.Device, c.Names, c.Addr)
+		k := keys[i]
+		if was := s.open[k]; len(was) > 0 {
+			now[k], s.open[k] = append(now[k], was[0]), was[1:]
+			continue
+		}
+		now[k] = append(now[k], s.opened(c.Device, slices.Clone(c.Names), c.Addr))
 	}
-	for _, c := range was {
-		c.once.Do(c.end)
+	for _, was := range s.open {
+		for _, c := range was {
+			c.once.Do(c.end)
+		}
 	}
+	s.open = now
 }
 
 // eachShared calls f for the sessions other devices share with k's by name.
-func (s *Sessions) eachShared(k devAddr, f func(k devAddr, id site, x session)) {
+// fit, if not nil, says which count: asking Member costs more.
+func (s *Sessions) eachShared(k devAddr, fit func(id site, x session) bool, f func(k devAddr, id site, x session)) {
 	if s.Member == nil || len(s.named[k.addr]) == 0 {
 		return
 	}
@@ -194,7 +215,7 @@ func (s *Sessions) eachShared(k devAddr, f func(k devAddr, id site, x session)) 
 		}
 		o := devAddr{d, k.addr}
 		for id, x := range s.m[o] {
-			if s.shares(x, k.device) {
+			if len(x.share) > 0 && (fit == nil || fit(id, x)) && s.shares(x, k.device) {
 				f(o, id, x)
 			}
 		}
@@ -236,7 +257,7 @@ func (c *Conn) end() {
 			use(k, id, x)
 		}
 	}
-	s.eachShared(c.key, use)
+	s.eachShared(c.key, nil, use)
 	open := s.names[c.key.device]
 	for _, n := range c.names {
 		if open[n]--; open[n] <= 0 {
@@ -325,6 +346,7 @@ func (s *Sessions) del(k devAddr, id site) {
 	if !ok {
 		return
 	}
+	s.ended[id.policy] = true
 	if s.count[x.by]--; s.count[x.by] <= 0 {
 		delete(s.count, x.by)
 	}
@@ -476,14 +498,16 @@ func (s *Sessions) List() []Session {
 			out = append(out, v)
 		}
 	}
-	slices.SortFunc(out, func(a, b Session) int { return a.At.Compare(b.At) })
+	slices.SortFunc(out, func(a, b Session) int {
+		return cmp.Or(a.At.Compare(b.At), a.Addr.Compare(b.Addr), strings.Compare(a.Device, b.Device), strings.Compare(a.Name, b.Name))
+	})
 	return out
 }
 
-// Sweep takes out the sessions that ended and returns the policies that had
-// one. Without it one goes when its address is used again, or when its device
+// Sweep takes out the sessions that ended and returns the policies that lost
+// one since the last Sweep, for whatever reason. Without it one goes when its address is used again, or when its device
 // has MaxSessions.
-func (s *Sessions) Sweep() (policies []int) {
+func (s *Sessions) Sweep() []int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := s.Now()
@@ -491,12 +515,12 @@ func (s *Sessions) Sweep() (policies []int) {
 		for id, x := range m {
 			if !s.alive(k, x, now) {
 				s.del(k, id)
-				policies = append(policies, id.policy)
 			}
 		}
 	}
-	slices.Sort(policies)
-	return slices.Compact(policies)
+	ended := slices.Sorted(maps.Keys(s.ended))
+	clear(s.ended)
+	return ended
 }
 
 // Used notes an attempt to reach what the device's sessions block at an
@@ -518,7 +542,7 @@ func (s *Sessions) Used(policy int, device string, addr netip.Addr) {
 			use(k, id, x)
 		}
 	}
-	s.eachShared(c.key, use)
+	s.eachShared(c.key, func(id site, x session) bool { return id.policy == policy && x.drop }, use)
 }
 
 // Prune ends the sessions of rules that are gone: of removed policies, and
@@ -815,17 +839,18 @@ func (t *steps) locked(s *Sessions, policy int, f Flow, acts []action, list []ma
 		win = cur[1]
 	}
 	// What other devices share with this one by name is theirs: it is not
-	// changed here.
+	// changed here. It counts for a flow without names too, unlike what is
+	// shared with everyone above: on a router share= is for the address,
+	// and whoever wrote the rule named the devices.
 	var theirs struct {
 		k  devAddr
 		id site
 	}
-	if addr.IsValid() {
-		s.eachShared(keys[0], func(k devAddr, id site, x session) {
-			if id.policy != policy || !t.rules[x.rule] || len(f.Names) > 0 && id.name != f.Names[0] || f.leftOut && x.reverse || !s.alive(k, x, now) {
-				return
-			}
-			if win == nil || x.at.After(win.at) {
+	if addr.IsValid() && why != whenLooked {
+		s.eachShared(keys[0], func(id site, x session) bool {
+			return id.policy == policy && t.rules[x.rule] && (len(f.Names) == 0 || id.name == f.Names[0]) && !(f.leftOut && x.reverse) && (win == nil || x.at.After(win.at))
+		}, func(k devAddr, id site, x session) {
+			if s.alive(k, x, now) {
 				win, theirs.k, theirs.id = &x, k, id
 			}
 		})

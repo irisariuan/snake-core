@@ -57,6 +57,15 @@ func TestSharedByName(t *testing.T) {
 		t.Errorf("left over: %+v", s)
 	}
 
+	// One that ended is told also when a connection took it out.
+	d.Looked(s, 1, "tv", []string{"ads.example"}, []netip.Addr{ads})
+	now = now.Add(6 * time.Minute)
+	s.SetOpen([]Open{{Device: "tv", Addr: ads}})
+	if p := s.Sweep(); !slices.Equal(p, []int{1}) || s.Sweep() != nil {
+		t.Errorf("ended in %v", p)
+	}
+	s.SetOpen(nil)
+
 	// An attempt renews what blocks.
 	d.Looked(s, 1, "tv", []string{"ads.example"}, []netip.Addr{ads})
 	now = now.Add(4 * time.Minute)
@@ -97,5 +106,23 @@ func TestSetOpen(t *testing.T) {
 	s.SetOpen([]Open{{"tablet", []string{"video.example"}, video}})
 	if got := look(); got != Drop {
 		t.Errorf("another device's: %v", got)
+	}
+}
+
+func BenchmarkSetOpen(b *testing.B) {
+	s := NewSessions()
+	s.Member = func(share, device string) bool { return share == "kids" }
+	d := Compile("", []string{"route[share=kids]:example"}, nil, nil, nil)
+	cdn := netip.MustParseAddr("192.0.2.1")
+	var open []Open
+	for i := range 250 {
+		device := netip.AddrFrom4([4]byte{10, 0, 0, byte(i)}).String()
+		for j := range 5 {
+			d.Looked(s, 1, device, []string{string(rune('a'+j)) + ".example"}, []netip.Addr{cdn})
+			open = append(open, Open{Device: device, Addr: cdn}, Open{Device: device, Addr: cdn, Names: []string{"a.example"}})
+		}
+	}
+	for b.Loop() {
+		s.SetOpen(open)
 	}
 }
