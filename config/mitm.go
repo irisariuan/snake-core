@@ -29,6 +29,14 @@ type MITM struct {
 	SiteRules []string `json:"site_rules,omitempty"`
 	// ECHOnly intercepts only sites whose name can be hidden.
 	ECHOnly bool `json:"ech_only,omitempty"`
+	// OpenECH intercepts the listed sites also where the app hides their
+	// names itself (Encrypted Client Hello): the keys for that are left out
+	// of the answers to lookups. Snake then hides the name on its own
+	// connection. Where it cannot intercept one after all, it closes the
+	// connection, and the app is given the keys again. Not covered: for up to
+	// three minutes after interception is paused or turned off, an app may
+	// still show the name. An experiment, off by default.
+	OpenECH bool `json:"open_ech,omitempty"`
 	// BlockRefused refuses the connections of an app to a site for which
 	// it did not accept the certificate, instead of letting them through
 	// untouched.
@@ -74,6 +82,40 @@ func (m *MITM) validate() error {
 		}
 	}
 	return m.validateRules()
+}
+
+// siteLines checks a policy's lines, and leaves the empty ones out.
+func siteLines(lines []string) (out []string, err error) {
+	if len(lines) > sitelist.Max {
+		return nil, fmt.Errorf("more than %d sites", sitelist.Max)
+	}
+	var n sitelist.Limits
+	for _, line := range lines {
+		if line = strings.TrimSpace(line); line == "" {
+			continue
+		}
+		l, err := n.Read(line)
+		if err == nil && l.Action != nil {
+			_, err = ContentRule{Apps: l.Action.Apps}.AppRules()
+		}
+		if err != nil {
+			return nil, fmt.Errorf("%q: %w", line, err)
+		}
+		out = append(out, line)
+	}
+	return out, nil
+}
+
+// Intercepts are the lists of the policies that have one in use here, by the
+// policy's id.
+func (c *Config) Intercepts() map[int][]string {
+	out := map[int][]string{}
+	for _, p := range c.Policies {
+		if len(p.MITM) > 0 && !p.MITMHeld {
+			out[p.ID] = p.MITM
+		}
+	}
+	return out
 }
 
 func mitmDomain(s string) (string, error) {

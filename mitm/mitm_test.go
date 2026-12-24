@@ -11,6 +11,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/binary"
+	"fmt"
 	"io"
 	"math/big"
 	"net"
@@ -190,6 +191,8 @@ type rig struct {
 	s   *site
 	ln  net.Listener
 	app config.App
+	// sendsECH: the app's hellos count as having the ECH extension.
+	sendsECH bool
 }
 
 func newRig(t *testing.T, s *site, c config.MITM) *rig {
@@ -199,7 +202,7 @@ func newRig(t *testing.T, s *site, c config.MITM) *rig {
 	if c.Domains == nil {
 		c.Domains = []string{"example"}
 	}
-	if err := r.Configure(c); err != nil {
+	if err := r.Configure(c, nil); err != nil {
 		t.Fatal(err)
 	}
 	var err error
@@ -227,9 +230,9 @@ func (r *rig) carry(c net.Conn) {
 	if err != nil || !whole {
 		return
 	}
-	if r.Wants(r.app, h.ServerName) {
+	if r.Wants(r.app, 0, h.ServerName) {
 		var done bool
-		if up, done, err = r.Intercept(Request{App: r.app, Name: h.ServerName, ALPN: h.ALPN, Client: in, Up: up, Redial: dial}); done || err != nil {
+		if up, done, err = r.Intercept(Request{App: r.app, Name: h.ServerName, ALPN: h.ALPN, ECH: r.sendsECH, Client: in, Up: up, Redial: dial}); done || err != nil {
 			return
 		}
 	}
@@ -300,7 +303,7 @@ func TestNoECH(t *testing.T) {
 	if s := r.Status(); s.NoECH != 1 || s.Intercepted != 0 {
 		t.Fatalf("%+v", s)
 	}
-	r.Configure(config.MITM{On: true, Domains: []string{"*"}})
+	r.Configure(config.MITM{On: true, Domains: []string{"*"}}, nil)
 	r.want(t, r.trusted(), true)
 	if s := r.Status(); s.Intercepted != 1 || s.Hidden != 0 {
 		t.Fatalf("%+v", s)
@@ -367,12 +370,12 @@ func TestAppRefuses(t *testing.T) {
 	if s.List[0].Name != secretName || s.List[0].App.Path != browser.Path || s.List[0].Blocked {
 		t.Fatalf("%+v", s.List)
 	}
-	if r.Wants(browser, secretName) || !r.Wants(browser, "other.example") || !r.Wants(config.App{Path: "/other"}, secretName) {
+	if r.Wants(browser, 0, secretName) || !r.Wants(browser, 0, "other.example") || !r.Wants(config.App{Path: "/other"}, 0, secretName) {
 		t.Fatal("it holds for one app and one name")
 	}
 	r.want(t, r.s.roots, false)
 	r.now = func() time.Time { return time.Now().Add(passFor + time.Minute) }
-	if !r.Wants(browser, secretName) {
+	if !r.Wants(browser, 0, secretName) {
 		t.Fatal("after a day")
 	}
 	r.now = nil
@@ -383,7 +386,7 @@ func TestAppRefuses(t *testing.T) {
 	if s := r.wait(t, "listed", func(s Status) bool { return len(s.List) == 1 }); !s.List[0].Blocked {
 		t.Fatalf("%+v", s.List)
 	}
-	if !r.DropsQUIC(context.Background(), browser, secretName, nil) {
+	if !r.DropsQUIC(context.Background(), browser, 0, secretName, nil) {
 		t.Fatal("QUIC is a way around")
 	}
 	if _, _, err := r.get(r.s.roots); err == nil {
@@ -426,12 +429,12 @@ func TestAppDoesNotKnowAuthority(t *testing.T) {
 	if s.List[0].Name != "*" || s.List[0].App.Path != browser.Path || s.List[0].Blocked {
 		t.Fatalf("%+v", s.List)
 	}
-	if r.Wants(browser, secretName) || r.Wants(browser, "other.example") || !r.Wants(config.App{Path: "/other"}, secretName) {
+	if r.Wants(browser, 0, secretName) || r.Wants(browser, 0, "other.example") || !r.Wants(config.App{Path: "/other"}, 0, secretName) {
 		t.Fatal("it holds for one app and all its sites")
 	}
 	r.want(t, r.s.roots, false)
 	r.now = func() time.Time { return time.Now().Add(passFor + time.Minute) }
-	if !r.Wants(browser, "other.example") {
+	if !r.Wants(browser, 0, "other.example") {
 		t.Fatal("after a day")
 	}
 	r.now = nil
@@ -443,7 +446,7 @@ func TestAppDoesNotKnowAuthority(t *testing.T) {
 	if s := r.wait(t, "listed", func(s Status) bool { return len(s.List) == 1 }); s.List[0].Name != secretName {
 		t.Fatalf("%+v", s.List)
 	}
-	if !r.Wants(browser, "other.example") {
+	if !r.Wants(browser, 0, "other.example") {
 		t.Fatal("the other sites are left alone too")
 	}
 
@@ -464,7 +467,7 @@ func TestAppDoesNotKnowAuthorityBlocked(t *testing.T) {
 	r.refuseCA(t, secretName)
 	listed := func(s Status) bool { return len(s.List) == 1 && s.List[0].Name == secretName && s.List[0].Blocked }
 	r.wait(t, "listed", listed)
-	if !r.DropsQUIC(context.Background(), browser, secretName, nil) {
+	if !r.DropsQUIC(context.Background(), browser, 0, secretName, nil) {
 		t.Fatal("QUIC is a way around")
 	}
 	r.refuseCA(t, secretName)
@@ -490,15 +493,15 @@ func TestAppDoesNotKnowAuthorityBlocked(t *testing.T) {
 	r.Roots = roots
 	only := c
 	only.On, only.Domains, only.ECHOnly = true, []string{"example"}, true
-	if err := r.Configure(only); err != nil {
+	if err := r.Configure(only, nil); err != nil {
 		t.Fatal(err)
 	}
 	shut("the site has no ECH")
-	if !r.DropsQUIC(context.Background(), browser, secretName, nil) {
+	if !r.DropsQUIC(context.Background(), browser, 0, secretName, nil) {
 		t.Fatal("QUIC is a way around without ECH")
 	}
 	only.ECHOnly = false
-	if err := r.Configure(only); err != nil {
+	if err := r.Configure(only, nil); err != nil {
 		t.Fatal(err)
 	}
 	r.want(t, r.trusted(), true)
@@ -527,10 +530,10 @@ func TestAppDoesNotKnowAuthorityBlocked(t *testing.T) {
 	r.refuseCA(t, secretName)
 	r.wait(t, "listed", func(s Status) bool { return len(s.List) == 1 && s.List[0].Name == "*" })
 	only.ECHOnly = false
-	if err := r.Configure(only); err != nil {
+	if err := r.Configure(only, nil); err != nil {
 		t.Fatal(err)
 	}
-	if !r.Wants(browser, secretName) || len(r.Status().List) != 0 {
+	if !r.Wants(browser, 0, secretName) || len(r.Status().List) != 0 {
 		t.Fatal("still left alone")
 	}
 	if _, _, err := r.get(r.s.roots); err == nil {
@@ -557,7 +560,7 @@ func TestAppHangsUp(t *testing.T) {
 		c.Read(buf)
 	}
 	for i := 1; i <= silentStrikes; i++ {
-		if !r.Wants(browser, secretName) {
+		if !r.Wants(browser, 0, secretName) {
 			t.Fatalf("let through after %d", i-1)
 		}
 		hello()
@@ -567,7 +570,7 @@ func TestAppHangsUp(t *testing.T) {
 			return r.strikes[keyOf(browser, secretName)] == i || len(r.pass) == 1
 		})
 	}
-	if r.Wants(browser, secretName) {
+	if r.Wants(browser, 0, secretName) {
 		t.Fatal("still intercepted")
 	}
 }
@@ -600,7 +603,7 @@ func TestSpareConnections(t *testing.T) {
 		spare()
 	}
 	r.wait(t, "over", func(s Status) bool { return s.Active == 1 })
-	if !r.Wants(browser, secretName) || len(r.Status().List) != 0 {
+	if !r.Wants(browser, 0, secretName) || len(r.Status().List) != 0 {
 		t.Fatalf("taken to refuse: %+v", r.Status().List)
 	}
 	used.Close()
@@ -640,7 +643,7 @@ func TestSiteEndsUnusedConnections(t *testing.T) {
 		c.Close()
 	}
 	r.wait(t, "over", func(s Status) bool { return s.Active == 0 })
-	if got := r.Status(); len(got.List) != 0 || !r.Wants(browser, secretName) {
+	if got := r.Status(); len(got.List) != 0 || !r.Wants(browser, 0, secretName) {
 		t.Fatalf("taken to refuse: %+v", got.List)
 	}
 }
@@ -668,11 +671,11 @@ func TestNewRulesEndUnusedConnections(t *testing.T) {
 		return n == silentStrikes
 	})
 	if err := r.Configure(config.MITM{On: true, Domains: []string{"example"}, Rules: []config.ContentRule{
-		{Direction: "download", Where: "body", Pattern: "x", Action: "record"}}}); err != nil {
+		{Direction: "download", Where: "body", Pattern: "x", Action: "record"}}}, nil); err != nil {
 		t.Fatal(err)
 	}
 	r.wait(t, "over", func(s Status) bool { return s.Active == 0 })
-	if got := r.Status(); len(got.List) != 0 || !r.Wants(browser, secretName) {
+	if got := r.Status(); len(got.List) != 0 || !r.Wants(browser, 0, secretName) {
 		t.Fatalf("taken to refuse: %+v", got.List)
 	}
 }
@@ -711,10 +714,10 @@ func TestCutOff(t *testing.T) {
 func TestAuthority(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "ca.pem")
 	m := &Proxy{Path: path}
-	if err := m.Configure(config.MITM{Domains: []string{"*"}}); err != nil || m.CA() != nil || m.On() {
+	if err := m.Configure(config.MITM{Domains: []string{"*"}}, nil); err != nil || m.CA() != nil || m.On(0) {
 		t.Fatalf("made while off: %v", err)
 	}
-	if err := m.Configure(config.MITM{On: true, Domains: []string{"*"}}); err != nil || !m.On() {
+	if err := m.Configure(config.MITM{On: true, Domains: []string{"*"}}, nil); err != nil || !m.On(0) {
 		t.Fatal(err)
 	}
 	if fi, err := os.Stat(path); err != nil || runtime.GOOS != "windows" && fi.Mode().Perm() != 0o600 {
@@ -749,7 +752,7 @@ func TestAuthority(t *testing.T) {
 	// Without a clock nothing is made nor used.
 	then := func() time.Time { return time.Date(2018, 5, 5, 0, 0, 0, 0, time.UTC) }
 	m.CA().Now = then
-	if m.On() || m.Status().Problem == "" {
+	if m.On(0) || m.Status().Problem == "" {
 		t.Fatal("on without a clock")
 	}
 	if _, err := CreateCA(path, then()); err == nil {
@@ -758,10 +761,10 @@ func TestAuthority(t *testing.T) {
 	// A damaged file is not replaced without asking.
 	os.WriteFile(path, []byte("x"), 0o600)
 	m = &Proxy{Path: path}
-	if err := m.Configure(config.MITM{On: true, Domains: []string{"*"}}); err == nil || m.On() || m.Status().Problem == "" {
+	if err := m.Configure(config.MITM{On: true, Domains: []string{"*"}}, nil); err == nil || m.On(0) || m.Status().Problem == "" {
 		t.Fatalf("%v %+v", err, m.Status())
 	}
-	if _, err := m.NewCA(); err != nil || !m.On() || m.Status().Problem != "" {
+	if _, err := m.NewCA(); err != nil || !m.On(0) || m.Status().Problem != "" {
 		t.Fatalf("%v %+v", err, m.Status())
 	}
 }
@@ -787,20 +790,274 @@ func TestSiteRules(t *testing.T) {
 	m := &Proxy{Path: filepath.Join(t.TempDir(), "ca.pem")}
 	set := func(rules ...string) {
 		t.Helper()
-		if err := m.Configure(config.MITM{On: true, SiteRules: rules}); err != nil {
+		if err := m.Configure(config.MITM{On: true, SiteRules: rules}, nil); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if set("!~bank"); m.On() {
+	if set("!~bank"); m.On(0) {
 		t.Error("on with nothing to open")
 	}
 	set("=example.com", "**.shop.test", "!~bank")
 	for name, want := range map[string]bool{"example.com": true, "www.example.com": false, "a.b.shop.test": true, "mybank.shop.test": false, "": false} {
-		if m.Wants(browser, name) != want {
+		if m.Wants(browser, 0, name) != want {
 			t.Errorf("%q: want %v", name, want)
 		}
 		if _, err := m.Certificate(name); (err == nil) != want {
 			t.Errorf("%q: certificate %v", name, err)
 		}
+	}
+}
+
+// A policy's own list counts for the connections it takes, and either list
+// leaves out what it says.
+func TestPolicyLists(t *testing.T) {
+	m := &Proxy{Path: filepath.Join(t.TempDir(), "ca.pem")}
+	own := map[int][]string{1: {"a.test", "!x.shop.test", "drop:b.test/ads", "record:*;text:s"}, 2: {"**", "!bank.test"}, 3: {"!only.test"}}
+	set := func(sites ...string) {
+		t.Helper()
+		if err := m.Configure(config.MITM{On: true, SiteRules: sites}, own); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(want string) {
+		t.Helper()
+		got := ""
+		for p := range 5 {
+			for _, n := range []string{"a", "b", "x.shop", "bank", "only"} {
+				if m.Wants(browser, p, n+".test") {
+					got += fmt.Sprintf(" %d%s", p, n)
+				}
+			}
+		}
+		if got = strings.TrimSpace(got); got != want {
+			t.Errorf("%q, want %q", got, want)
+		}
+	}
+	set()
+	check("1a 1b 2a 2b 2x.shop 2only")
+	if m.On(0) || !m.On(1) || m.On(3) {
+		t.Error("a policy's list counts for others")
+	}
+	set("shop.test", "!b.test")
+	check("0x.shop 1a 2a 2x.shop 2only 3x.shop 4x.shop")
+	set("!b.test") // that alone says something too
+	check("1a 2a 2x.shop 2only")
+	set("*", "!b.test")
+	check("0a 0x.shop 0bank 0only 1a 1bank 1only 2a 2x.shop 2only 3a 3x.shop 3bank 4a 4x.shop 4bank 4only")
+	if _, err := m.Certificate("b.test"); err == nil {
+		t.Error("a certificate for a site of a policy's list")
+	}
+	set("record:a.test")
+	c := m.cfg.Load()
+	for _, w := range []struct {
+		policy int
+		name   string
+		want   int
+	}{{0, "a.test", 1}, {1, "a.test", 6}, {1, "b.test", 6}, {2, "b.test", 0}} {
+		s, n := c.rulesFor(w.policy, browser, w.name), 0
+		seen := map[int]bool{}
+		if s != nil {
+			for _, r := range s.Rules {
+				n, seen[r.Index] = n+1, true
+			}
+		}
+		if n != w.want || w.want == 6 && len(seen) != 2 {
+			t.Errorf("%+v: %d rules, %v", w, n, seen)
+		}
+	}
+	if err := m.Configure(config.MITM{SiteRules: []string{"a.test"}}, own); err != nil || m.On(1) {
+		t.Error("opened though it is off")
+	}
+}
+
+// httpsRecord is an answer with a site's ECH configuration.
+func httpsRecord(t *testing.T, cfg []byte) []byte {
+	t.Helper()
+	n := dnsmessage.MustNewName(secretName + ".")
+	m := dnsmessage.Message{Header: dnsmessage.Header{Response: true}, Questions: []dnsmessage.Question{{Name: n, Type: dnsmessage.TypeHTTPS, Class: dnsmessage.ClassINET}},
+		Answers: []dnsmessage.Resource{{Header: dnsmessage.ResourceHeader{Name: n, Class: dnsmessage.ClassINET, TTL: 300}, Body: &dnsmessage.HTTPSResource{SVCBResource: dnsmessage.SVCBResource{
+			Priority: 1, Target: dnsmessage.MustNewName("."), Params: []dnsmessage.SVCParam{{Key: dnsmessage.SVCParamECH, Value: cfg}}}}}}}
+	b, err := m.Pack()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+// What was taken out of the answer hides the name on Snake's own connection,
+// also later, when it cannot be looked up.
+func TestStrippedStaysHidden(t *testing.T) {
+	k := echKey(t, 1, publicName)
+	r := newRig(t, newSite(t, nil, k), config.MITM{OpenECH: true})
+	answer := httpsRecord(t, configList(k))
+	if bytes.Equal(r.StripECH(r.app, 0, secretName, answer), answer) {
+		t.Fatal("not taken out")
+	}
+	r.want(t, r.trusted(), true)
+	r.ech = mitm.ECHCache{}
+	none := func(context.Context, string, []byte) []byte { return nil }
+	if got := r.echOf(t.Context(), none, secretName); !bytes.Equal(got, configList(k)) {
+		t.Fatalf("after a failed lookup: %x", got)
+	}
+	r.want(t, r.trusted(), true)
+	for _, s := range r.s.states() {
+		if !s.ECHAccepted {
+			t.Fatal("the name went out in clear")
+		}
+	}
+	// An app that does not accept the certificate hides the name itself.
+	r.letPass(keyOf(r.app, secretName), pass{app: r.app}, time.Hour)
+	if !bytes.Equal(r.StripECH(r.app, 0, secretName, answer), answer) {
+		t.Fatal("taken out for an app that is let through")
+	}
+}
+
+// A connection that cannot be intercepted does not show a name that was only
+// said because the keys were taken out of the answer.
+func TestStrippedNeverShown(t *testing.T) {
+	k := echKey(t, 1, publicName)
+	answer := httpsRecord(t, configList(k))
+	for name, broken := range map[string]func(*rig){
+		"certificate": func(r *rig) { r.Roots = x509.NewCertPool() },
+		"busy":        func(r *rig) { r.MaxConns = 1; r.active.Add(1) },
+		"let through": func(r *rig) { r.letPass(keyOf(r.app, secretName), pass{app: r.app, site: true}, time.Hour) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newRig(t, newSite(t, nil, k), config.MITM{OpenECH: true})
+			r.sendsECH = true
+			if bytes.Equal(r.StripECH(r.app, 0, secretName, answer), answer) {
+				t.Fatal("not taken out")
+			}
+			broken(r)
+			if r.Wants(r.app, 0, secretName) {
+				if issuer, _, err := r.get(r.s.roots); err == nil {
+					t.Fatalf("went through: %s", issuer)
+				}
+			} else if !r.Exposes(r.app, secretName, true) {
+				t.Fatal("would go through")
+			}
+			for _, s := range r.s.states() {
+				if !s.ECHAccepted {
+					t.Fatal("the name went out in clear")
+				}
+			}
+			r.active.Store(0)
+			r.Forget()
+			if !bytes.Equal(r.StripECH(r.app, 0, secretName, answer), answer) {
+				t.Fatal("the next answer is not whole")
+			}
+			later := time.Now().Add(mitm.StrippedFor + time.Second)
+			r.now = func() time.Time { return later }
+			if r.Exposes(r.app, secretName, true) || r.Owes() {
+				t.Fatal("still closed when the answer is out of use")
+			}
+		})
+	}
+}
+
+// What the site said itself counts more than an answer.
+func TestStrippedAfterRejection(t *testing.T) {
+	r := newRig(t, newSite(t, nil), config.MITM{OpenECH: true}) // it does no ECH any more
+	answer := httpsRecord(t, configList(echKey(t, 1, publicName)))
+	for range 2 {
+		if bytes.Equal(r.StripECH(r.app, 0, secretName, answer), answer) {
+			t.Fatal("not taken out")
+		}
+		r.want(t, r.trusted(), true)
+		if cfg, known := r.ech.Get(secretName, time.Now()); cfg != nil || !known {
+			t.Fatal("old keys are used again")
+		}
+	}
+}
+
+// A name that another one leads to is said for that one, which may not be
+// opened.
+func TestAliasKeepsKeys(t *testing.T) {
+	r := newRig(t, newSite(t, nil), config.MITM{OpenECH: true})
+	n := dnsmessage.MustNewName("www.unlisted.test.")
+	m := dnsmessage.Message{Header: dnsmessage.Header{Response: true}, Questions: []dnsmessage.Question{{Name: n, Type: dnsmessage.TypeHTTPS, Class: dnsmessage.ClassINET}},
+		Answers: []dnsmessage.Resource{{Header: dnsmessage.ResourceHeader{Name: n, Class: dnsmessage.ClassINET, TTL: 300},
+			Body: &dnsmessage.HTTPSResource{SVCBResource: dnsmessage.SVCBResource{Target: dnsmessage.MustNewName(secretName + ".")}}}}}
+	alias, err := m.Pack()
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.StripECH(r.app, 0, "www.unlisted.test", alias)
+	if answer := httpsRecord(t, configList(echKey(t, 1, publicName))); !bytes.Equal(r.StripECH(r.app, 0, secretName, answer), answer) {
+		t.Fatal("taken out")
+	}
+}
+
+// Closing one app's connections does not change what others are answered,
+// unless they look sites up for it, and lasts longer each time.
+func TestStrippedPerApp(t *testing.T) {
+	r := newRig(t, newSite(t, nil), config.MITM{OpenECH: true})
+	now := time.Now()
+	r.now = func() time.Time { return now }
+	answer := httpsRecord(t, configList(echKey(t, 1, publicName)))
+	bare := func(app config.App) bool { return !bytes.Equal(r.StripECH(app, 0, secretName, answer), answer) }
+	other, system, plain := config.App{Path: "/other"}, config.App{Path: "/resolver"}, config.App{Path: "/plain"}
+	r.StripECH(other, 0, "www.unlisted.test", answer) // it asks itself
+	if !bare(r.app) || r.Exposes(other, secretName, true) || !bare(r.app) {
+		t.Fatal("another app that asks itself counts")
+	}
+	if !bare(other) || !r.Exposes(other, secretName, true) || bare(other) || !bare(r.app) {
+		t.Fatal("not for the one app alone")
+	}
+	if r.Exposes(plain, secretName, false) || !r.Bare(plain, secretName) {
+		t.Fatal("an app that cannot hide names is closed")
+	}
+	// Its answers are whole now: others that look the site up do not matter.
+	for range 4 {
+		if now = now.Add(time.Minute); !bare(r.app) {
+			t.Fatal("whole for the others")
+		}
+	}
+	r.StripECH(other, 0, secretName, answer)
+	if r.Exposes(other, secretName, true) {
+		t.Fatal("closed for as long as others look it up")
+	}
+	now = now.Add(time.Hour)
+	for _, long := range []time.Duration{badSiteFor, 4 * badSiteFor, 16 * badSiteFor} {
+		if !bare(system) || !r.Exposes(plain, secretName, true) || !r.Exposes(plain, secretName, true) || bare(system) {
+			t.Fatal("not for the one that asked for the app")
+		}
+		if now = now.Add(long - time.Second); bare(system) {
+			t.Fatalf("not whole for %v", long)
+		}
+		now = now.Add(time.Second)
+	}
+	if !bare(system) {
+		t.Fatal("whole for too long")
+	}
+	r.letPass(keyOf(plain, secretName), pass{app: plain}, passFor)
+	r.Exposes(plain, secretName, true)
+	if now = now.Add(passFor - time.Second); bare(system) {
+		t.Fatal("not for as long as the app is let through")
+	}
+}
+
+// A site that gave ECH up is not asked with its old keys for long.
+func TestStrippedThenNone(t *testing.T) {
+	r := newRig(t, newSite(t, nil), config.MITM{OpenECH: true})
+	now := time.Now()
+	r.now = func() time.Time { return now }
+	r.StripECH(r.app, 0, secretName, httpsRecord(t, configList(echKey(t, 1, publicName))))
+	r.ech = mitm.ECHCache{}
+	none := func(_ context.Context, _ string, q []byte) []byte {
+		var m dnsmessage.Message
+		if m.Unpack(q) != nil {
+			return nil
+		}
+		m.Response, m.Additionals = true, nil
+		b, _ := m.Pack()
+		return b
+	}
+	if r.echOf(t.Context(), none, secretName) == nil {
+		t.Fatal("shown while an app relies on it")
+	}
+	now = now.Add(mitm.StrippedFor + time.Second)
+	if r.echOf(t.Context(), none, secretName) != nil {
+		t.Fatal("the old keys are still used")
 	}
 }

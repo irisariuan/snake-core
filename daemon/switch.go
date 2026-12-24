@@ -345,7 +345,7 @@ func (s *Switch) Handler() http.Handler {
 				return
 			}
 			if was, err := config.Load(s.path); err == nil {
-				keepSiteRules(body, was, cfg, false)
+				keepMITM(body, was, cfg, false)
 			}
 			if err := check(cfg, nil, s.logf); err != nil {
 				fail(w, refusedCode(err), err.Error())
