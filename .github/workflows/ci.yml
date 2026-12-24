@@ -313,7 +313,12 @@ jobs:
         run: |
           # The openvpn program it also builds is checked by the
           # mac-openvpn-server job.
-          SKIP_OPENVPN=1 sh scripts/build-mac-helper.sh /tmp/snaked-app
+          # The version must be right even when Go is told to leave the
+          # commit out.
+          GOFLAGS=-buildvcs=false SKIP_OPENVPN=1 sh scripts/build-mac-helper.sh /tmp/snaked-app
+          want=$(git describe --tags --always --dirty)
+          test "$(/tmp/snaked-app version)" = "snaked $want"
+          test "$(/tmp/snake version)" = "snake $want"
           otool -L /tmp/snaked-app
           /tmp/snaked-app -h 2>&1 | head -5 || true
       - name: end to end (macOS)
@@ -411,7 +416,13 @@ jobs:
           key: msys2-pkgs-${{ steps.image.outputs.version }}-${{ hashFiles('scripts/build-windows-helper.ps1') }}
       - name: build the helper with OpenVPN inside
         run: |
+          # The version must be right even when Go is told to leave the
+          # commit out.
+          $env:GOFLAGS = '-buildvcs=false'
           ./scripts/build-windows-helper.ps1 -Out "$env:RUNNER_TEMP\snaked.exe"
+          $got = & "$env:RUNNER_TEMP\snaked.exe" version
+          $want = "snaked $(git describe --tags --always --dirty)"
+          if ($got -ne $want) { throw "the helper says '$got', not '$want'" }
           & "$env:RUNNER_TEMP\snaked.exe" -h 2>&1 | Select-Object -First 3
           "{0:N1} MB" -f ((Get-Item "$env:RUNNER_TEMP\snaked.exe").Length / 1MB)
       - name: an OpenVPN server on this machine

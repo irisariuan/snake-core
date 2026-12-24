@@ -73,11 +73,16 @@ if ($Test) {
     if ($LASTEXITCODE -ne 0) { throw 'the OpenVPN test failed' }
     return
 }
-go build -tags openvpn3 -o $Out ./cmd/snaked
+# The version the apps show. Set here, because Go leaves the commit out
+# without a word in some setups (GOFLAGS=-buildvcs=false).
+$version = $env:SNAKE_VERSION
+if (-not $version) { $version = git describe --tags --always --dirty }
+if (-not $version) { throw 'git cannot tell the version: set $env:SNAKE_VERSION' }
+go build -tags openvpn3 -ldflags "-X github.com/irisariuan/snake-core/internal/buildversion.Stamp=$version" -o $Out ./cmd/snaked
 if ($LASTEXITCODE -ne 0) { throw 'the build failed' }
 # Nothing from MSYS2 may be needed at run time.
 $dlls = (objdump -p $Out | Select-String 'DLL Name: (.+)').Matches | ForEach-Object { $_.Groups[1].Value.Trim() }
 $foreign = $dlls | Where-Object { $_ -match '^(lib|msys-)' }
 if ($foreign) { throw "the helper still needs: $($foreign -join ', ')" }
 "needs only: $($dlls -join ', ')"
-Write-Host "built $Out"
+Write-Host "built $Out ($version)"
