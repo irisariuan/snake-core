@@ -17,9 +17,10 @@ const (
 	// messagesKeep and messagesMax bound the messages that are kept of one
 	// connection, and their bytes. The oldest go first.
 	messagesKeep = 500
-	messagesMax  = contentMax / 8
-	// textMax is how much is kept of one message, binaryMax of one that is no
-	// text: that is only shown as numbers.
+	messagesMax  = contentMax / 4 // some of the longest (heldMax)
+	// textMax is how much is kept of one message, and up to heldMax if whole
+	// bodies are kept (Hub.KeepUpTo). binaryMax is for one that is no text:
+	// that is only shown as numbers.
 	textMax   = 64 << 10
 	binaryMax = 2 << 10
 	// heldMax is how much of a message rules see. One they may change waits
@@ -114,6 +115,7 @@ type side struct {
 	rules []*content.Rule
 	keep  bool
 	gen   uint64
+	most  int // kept of a text
 	buf   []byte
 	held  websock.Held // buf
 	cut   bool         // buf is only the start
@@ -126,6 +128,10 @@ type side struct {
 func (s *side) Mode(byte) websock.Mode {
 	s.rules = s.x.pickNow(s.host, s.dir, content.InMessage)
 	s.keep, s.gen = s.x.keeps()
+	s.most = textMax
+	if s.keep {
+		s.most = textMost(s.x.o.Hub.Most())
+	}
 	s.buf, s.cut, s.size, s.ended, s.long = nil, false, 0, false, nil
 	s.held.Set(0)
 	switch {
@@ -137,6 +143,15 @@ func (s *side) Mode(byte) websock.Mode {
 		s.mode = websock.Pass
 	}
 	return s.mode
+}
+
+// textMost is how much of a text is kept when that much of a body is
+// (Hub.Most).
+func textMost(body int64) int {
+	if body < 0 {
+		return heldMax
+	}
+	return int(min(max(body, textMax), heldMax))
 }
 
 func (s *side) Size(n int, last bool) {
@@ -162,7 +177,7 @@ func (s *side) Piece(kind byte, p []byte, last bool) {
 		s.goodbye(p)
 		return
 	}
-	most := textMax
+	most := s.most
 	if len(s.rules) > 0 {
 		most = heldMax
 	}
@@ -209,11 +224,11 @@ func (s *side) message(text bool, b []byte, cut bool) *Message {
 	m := &Message{Kind: "binary", Cut: cut}
 	most := binaryMax
 	if text {
-		m.Kind, most = "text", textMax
+		m.Kind, most = "text", s.most
 	}
 	if len(b) > most {
 		m.Cut = true
-		for text && most > textMax-utf8.UTFMax && !utf8.RuneStart(b[most]) {
+		for text && most > s.most-utf8.UTFMax && !utf8.RuneStart(b[most]) {
 			most--
 		}
 		b = b[:most]

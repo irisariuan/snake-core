@@ -49,10 +49,19 @@ type HTTP struct {
 	// Began gets what ends the connection once the requests under way are
 	// answered, and a WebSocket at once; may be nil.
 	Began func(stop func())
+	// Reopen opens another connection to the site, the same way as Site and
+	// with Proto, for a request that was held (Holder) until Site had ended.
+	// nil: such a request fails.
+	Reopen func(ctx context.Context) (*tls.Conn, error)
 
 	raw  *Watched
-	up   http.RoundTripper
-	reqs atomic.Int64
+	gone func() bool // Site takes no more requests, or that is not known
+	// letGo has the app open another connection for its next request, once
+	// Site is gone.
+	letGo func()
+	up    http.RoundTripper
+	reqs  atomic.Int64
+	used  atomic.Bool // something was sent on Site
 	// The connection was given to another protocol (WebSocket), and it is to
 	// end: whichever comes second ends it.
 	switched, leave atomic.Bool
@@ -69,10 +78,44 @@ type Exchange interface {
 	Finish(err error)
 }
 
-// Faker is an Exchange that may answer a request itself, after Request let it
-// through; nil: it does not. The answer goes through Response too.
+// Holder is an Exchange that may have a request wait before it is sent, and
+// change it.
+type Holder interface {
+	// Hold comes after Request. stop: the request is not to be sent. waited:
+	// it waited for some time.
+	Hold(req *http.Request, host string) (stop, waited bool, err error)
+}
+
+// Faker is an Exchange that may answer a request itself, after Request (and
+// Hold) let it through; nil: it does not. The answer goes through Response too.
 type Faker interface {
 	Fake(req *http.Request, host string) (*http.Response, error)
+}
+
+// hold has the request wait if x wants that.
+func (h relayed) hold(x Exchange, req *http.Request) (stop, waited bool, err error) {
+	y, ok := x.(Holder)
+	if !ok {
+		return false, false, nil
+	}
+	if stop, waited, err = y.Hold(req, h.Host); stop && h.gone() {
+		h.letGo()
+	}
+	return stop, waited, err
+}
+
+// sender is what is to send a request, which may have waited until Site had
+// ended.
+func (h relayed) sender(ctx context.Context, waited bool) (http.RoundTripper, error) {
+	if !waited || h.Reopen == nil || !h.gone() {
+		return h.up, nil
+	}
+	site, err := h.Reopen(ctx)
+	if err != nil {
+		return nil, err
+	}
+	h.letGo()
+	return Once(site), nil
 }
 
 // relayed is HTTP as a RoundTripper.
@@ -90,19 +133,38 @@ func (h relayed) RoundTrip(req *http.Request) (*http.Response, error) {
 		x.Finish(nil)
 		return h.blocked(req), nil
 	}
+	stop, waited, err := h.hold(x, req)
+	if stop {
+		if req.Body != nil {
+			drop(req)
+		}
+		x.Finish(nil)
+		return h.blocked(req), nil
+	}
 	var resp *http.Response
-	var err error
-	if f, ok := x.(Faker); ok {
+	if f, ok := x.(Faker); ok && err == nil {
 		resp, err = f.Fake(req, h.Host)
 	}
 	if resp != nil && err == nil {
+		if waited && h.gone() {
+			h.letGo()
+		}
 		if x.Response(resp, h.Host) {
 			return h.blocked(req), nil
 		}
 		return resp, nil
 	}
+	var up http.RoundTripper
 	if err == nil {
-		resp, err = h.up.RoundTrip(h.asked(req))
+		up, err = h.sender(req.Context(), waited)
+	}
+	if err == nil {
+		if _, other := up.(*once); !other {
+			h.used.Store(true)
+		}
+		resp, err = up.RoundTrip(h.asked(req))
+	} else if req.Body != nil {
+		_ = req.Body.Close()
 	}
 	if err != nil {
 		if errors.Is(err, content.ErrBlocked) {
@@ -113,7 +175,7 @@ func (h relayed) RoundTrip(req *http.Request) (*http.Response, error) {
 		return nil, err
 	}
 	h.told(resp, req)
-	if h.Proto == "http/1.1" && req.Method != http.MethodHead && resp.ContentLength < 0 && len(resp.TransferEncoding) == 0 && resp.StatusCode != http.StatusSwitchingProtocols {
+	if _, once := up.(*once); !once && h.Proto == "http/1.1" && req.Method != http.MethodHead && resp.ContentLength < 0 && len(resp.TransferEncoding) == 0 && resp.StatusCode != http.StatusSwitchingProtocols {
 		resp.Body = &untilEnd{resp.Body, h.raw}
 	}
 	if x.Response(resp, h.Host) {
@@ -308,6 +370,15 @@ func (h *HTTP) Relay() (sent int64, left bool) {
 			}
 			h.up = cc
 		}
+		// Without a site nothing is ever sent on a connection of its own.
+		h.gone = func() bool {
+			if cc == nil {
+				return false
+			}
+			s := cc.State()
+			return s.Closed || s.Closing
+		}
+		h.letGo = func() {}
 		var once sync.Once
 		stop := func() {
 			once.Do(func() {
@@ -364,6 +435,7 @@ func (h *HTTP) Relay() (sent int64, left bool) {
 	}
 	defer tr.CloseIdleConnections()
 	h.up = tr
+	h.gone = func() bool { return !h.used.Load() || raw.Over() } // nobody reads it before the first request
 	srv.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		handlers.Add(1)
 		defer handlers.Done()
@@ -373,8 +445,15 @@ func (h *HTTP) Relay() (sent int64, left bool) {
 		stopped.Store(true)
 		srv.SetKeepAlivesEnabled(false)
 	}
+	h.letGo = func() {
+		stop()
+		if site != nil {
+			_ = site.Close()
+		}
+	}
 	if site == nil {
 		h.up = noSite{h.NoSite, stop}
+		h.gone = func() bool { return false }
 	}
 	raw.Then(stop)
 	began(func() {

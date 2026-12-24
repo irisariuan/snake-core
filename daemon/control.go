@@ -546,7 +546,12 @@ func controlRoutes(mux *http.ServeMux, d controlAPI) {
 
 // readJSON reads a small request; false: it has answered already.
 func readJSON(w http.ResponseWriter, r *http.Request, to any) bool {
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<12)).Decode(to); err != nil {
+	return readUpTo(w, r, 1<<12, to)
+}
+
+// readUpTo is readJSON for bodies of up to most bytes.
+func readUpTo(w http.ResponseWriter, r *http.Request, most int64, to any) bool {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, most)).Decode(to); err != nil {
 		fail(w, http.StatusBadRequest, err.Error())
 		return false
 	}

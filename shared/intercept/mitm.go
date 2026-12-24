@@ -826,7 +826,11 @@ type Request struct {
 	// fake: lines answer is answered: see Fakes.
 	Up     net.Conn
 	Redial func(ctx context.Context) (net.Conn, error)
-	Ask    Ask
+	// Later opens one for a request that was held: long after, so the
+	// policies decide anew. Without it (nil) a held request is refused when
+	// its connection has ended meanwhile.
+	Later func(ctx context.Context) (net.Conn, error)
+	Ask   Ask
 	// To is where a redirect: rule of Policy leads the connection, a name or
 	// an address, and AskTo asks about it; "": nowhere else. A site that
 	// cannot prove to be Name is then asked for as To, and has to prove that.
@@ -840,6 +844,8 @@ type Request struct {
 	Rules *inspect.Set
 	// Exchange adds to what is said of each request on the connection, or
 	// done with it (nil: nothing). Several requests may call it at once.
+	// It must leave Options.Rules alone, which are read again for each message
+	// of a WebSocket: Rules above is for more of them.
 	Exchange func(*inspect.Options)
 	// Began is told when the app accepted the certificate, and gives the
 	// connection's number (inspect.Event.Conn).
@@ -865,6 +871,9 @@ type Request struct {
 
 // errClientCert: the site asks who the app is, which only the app can say.
 var errClientCert = errors.New(ReasonClientCert)
+
+// errNoLater: the program has no way to open a connection anew.
+var errNoLater = errors.New("the connection to the site has ended: send the request again")
 
 // blockedText is what the app gets for a message a content rule blocked.
 const blockedText = "Blocked by a content rule of Snake on this device.\n"
@@ -976,6 +985,9 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 	if r.To == r.Name || !m.leads(c, r.Policy, r.Name) {
 		r.To = ""
 	}
+	// A name that the app says only because its keys were taken out was to be
+	// hidden, whatever the settings are for the others.
+	hide := !c.ECHAsSent || c.ECHOnly || m.Bare(r.App, r.Name)
 	var site *tls.Conn
 	as := ""
 	switch {
@@ -985,9 +997,7 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 		r.Up.Close()
 		err = errNoSite
 	default:
-		// A name that the app says only because its keys were taken out was to
-		// be hidden, whatever the settings are for the others.
-		site, as, up, err = m.connect(r, m.siteKey(c, k, r), c.ECHOnly, !c.ECHAsSent || c.ECHOnly || m.Bare(r.App, r.Name), fakes)
+		site, as, up, err = m.connect(r, m.siteKey(c, k, r), c.ECHOnly, hide, fakes)
 	}
 	if site == nil && err != errNoSite {
 		if m.blocks(k) {
@@ -1103,8 +1113,16 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 		if blocked == "" {
 			blocked = blockedText
 		}
+		more := r.Exchange
+		if quiet := quietOf(r); quiet != nil {
+			more = func(o *inspect.Options) {
+				if o.Way = *quiet; r.Exchange != nil {
+					r.Exchange(o)
+				}
+			}
+		}
 		sent, left = (&mitm.HTTP{App: client, Site: site, Proto: proto, Host: r.Name, As: as, Blocked: blocked, NoSite: noSiteText, Talks: talks,
-			Exchange: func() mitm.Exchange { return inspect.Begin(rules, &m.Hub, r.App, conn, r.Name, proto, r.Exchange) },
+			Exchange: func() mitm.Exchange { return inspect.Begin(rules, &m.Hub, r.App, conn, r.Name, proto, more) },
 			Began: func(stop func()) {
 				if as != "" {
 					// At once: a WebSocket would go on to a site that the
@@ -1117,6 +1135,21 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 					}
 				}
 				m.begun(o, true, stop)
+			},
+			Reopen: func(ctx context.Context) (*tls.Conn, error) {
+				if r.Later == nil {
+					return nil, errNoLater
+				}
+				ctx, cancel := context.WithTimeout(ctx, handshakeTimeout)
+				defer cancel()
+				if r.keys != nil {
+					return m.hiddenSite(r.Name, []string{proto}, r.list, r.Later).Open(ctx)
+				}
+				name, ask := r.Name, r.Ask
+				if as != "" {
+					name, ask = as, r.AskTo
+				}
+				return m.site(r.App, name, []string{proto}, ask, r.Later, hide).Open(ctx) // Bare may be over by now
 			}}).Relay()
 	} else {
 		if proto == "h2" || proto == "http/1.1" || as != "" {
