@@ -79,6 +79,7 @@ func staysIn(t *testing.T, r *rig) {
 // A site that does not exist.
 func TestFakeGone(t *testing.T) {
 	r, m := fakeRig(t, "fake:gone.example/api;body:\"made up\"", "fake:failed.example;body:all", "other.example", "fake:nodata.example/x")
+	r.e.UDPIdle = 200 * time.Millisecond // before the first lookup reads it
 	for _, n := range []string{"gone.example", "failed.example"} {
 		if a := r.lookup(t, n); len(a) != 1 || a[0] != "198.19.0.1" {
 			t.Fatalf("%s: %v", n, a)
@@ -126,7 +127,6 @@ func TestFakeGone(t *testing.T) {
 	}
 	in, app := net.Pipe()
 	defer app.Close()
-	r.e.UDPIdle = 50 * time.Millisecond
 	since = newest(r.e)
 	go r.e.UDP(netip.MustParseAddrPort("10.77.0.2:4000"), netip.MustParseAddrPort("198.19.0.1:443"), in)
 	app.Write([]byte("quic"))
