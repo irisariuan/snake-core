@@ -1,0 +1,74 @@
+package config
+
+import (
+	"fmt"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/irisariuan/snake-core/shared/match"
+)
+
+// Extension is a script that the person wrote (package shared/extension).
+// Whether it may run is not in the settings, which come from other devices
+// too: each device asks for that itself, for each version of the code.
+type Extension struct {
+	Name string `json:"name"`
+	Code string `json:"code"`
+}
+
+const (
+	maxExtensions = 64
+	// MaxCode is the longest code of one extension and maxCodes that of all,
+	// in bytes.
+	MaxCode  = 256 << 10
+	maxCodes = 1 << 20
+	// maxCodeLines bounds what it takes to show what changed in it.
+	maxCodeLines = 20000
+)
+
+// CheckExtensions says what is wrong with the extensions of settings.
+func CheckExtensions(all []Extension) error {
+	if len(all) > maxExtensions {
+		return fmt.Errorf("there are %d extensions: %d are the most", len(all), maxExtensions)
+	}
+	seen, size := map[string]bool{}, 0
+	for _, x := range all {
+		if err := match.CheckExtensionName(x.Name); err != nil {
+			return err
+		}
+		if key := match.ExtensionKey(x.Name); seen[key] {
+			return fmt.Errorf("there are two extensions with the name %q", x.Name)
+		} else {
+			seen[key] = true
+		}
+		if len(x.Code) > MaxCode {
+			return fmt.Errorf("the code of the extension %q is too long: %d KB are the most", x.Name, MaxCode>>10)
+		}
+		if codeLines(x.Code) > maxCodeLines {
+			return fmt.Errorf("the code of the extension %q has too many lines: %d are the most", x.Name, maxCodeLines)
+		}
+		if !utf8.ValidString(x.Code) {
+			return fmt.Errorf("the code of the extension %q is not text", x.Name)
+		}
+		size += len(x.Code)
+	}
+	if size > maxCodes {
+		return fmt.Errorf("the code of all extensions together is too long: %d KB are the most", maxCodes>>10)
+	}
+	return nil
+}
+
+// codeLines counts lines as JavaScript does.
+func codeLines(s string) int {
+	n := 1 + strings.Count(s, "\n") + strings.Count(s, "\r") - strings.Count(s, "\r\n")
+	return n + strings.Count(s, "\u2028") + strings.Count(s, "\u2029")
+}
+
+// ExtensionNames are the names of extensions, never nil.
+func ExtensionNames(all []Extension) []string {
+	names := []string{}
+	for _, x := range all {
+		names = append(names, x.Name)
+	}
+	return names
+}

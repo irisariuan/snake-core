@@ -1,0 +1,98 @@
+package keep
+
+import (
+	"bytes"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/irisariuan/snake-core/shared/config"
+	"github.com/irisariuan/snake-core/shared/extension"
+	"github.com/irisariuan/snake-core/shared/extension/worker"
+	"github.com/irisariuan/snake-core/shared/inspect"
+)
+
+func TestMain(m *testing.M) {
+	if len(os.Args) > 1 && os.Args[1] == worker.Arg {
+		os.Exit(worker.Main(os.Args[2:]))
+	}
+	os.Exit(m.Run())
+}
+
+const yes = "function connection(c) { return c.names.includes('a.example') }"
+
+func one(code string) []config.Extension { return []config.Extension{{Name: "My-Work", Code: code}} }
+
+// One that may not run any more ends, also if that cannot be written down.
+func TestRevokeUnsaved(t *testing.T) {
+	x := New(filepath.Join(t.TempDir(), "gone"), true, t.Logf)
+	defer x.Close()
+	x.Set(one(yes))
+	x.allowed = map[string]allowedCode{"my-work": {"My-Work", yes}}
+	if !x.Status()[0].Allowed {
+		t.Fatal("not allowed")
+	}
+	if err := x.Allow("My-Work", nil); err == nil {
+		t.Error("no word of the file")
+	}
+	if x.Status()[0].Allowed {
+		t.Error("it still runs")
+	}
+}
+
+// The calls work under any prefix, and wrap stands before each of them.
+func TestRoutes(t *testing.T) {
+	x := New(t.TempDir(), true, t.Logf)
+	defer x.Close()
+	x.Set(one(yes))
+	mux, open := http.NewServeMux(), true
+	Routes(mux, "/api/extensions", func(h http.HandlerFunc) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			if !open {
+				w.WriteHeader(403)
+				return
+			}
+			h(w, r)
+		}
+	}, API{
+		With: func(f func(*Keeper)) { f(x) },
+		Record: func(b json.RawMessage) (c extension.Connection, _ error) {
+			var r struct{ Site string }
+			err := json.Unmarshal(b, &r)
+			c.Names = []string{r.Site}
+			return c, err
+		},
+		Event: func(uint64) (e inspect.Event, ok bool) { return },
+	})
+	call := func(method, path string, body any, want int) []byte {
+		t.Helper()
+		b, _ := json.Marshal(body)
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, httptest.NewRequest(method, "/api/extensions"+path, bytes.NewReader(b)))
+		if w.Code != want {
+			t.Fatalf("%s %s: %d %s", method, path, w.Code, w.Body)
+		}
+		return w.Body.Bytes()
+	}
+	var all []View
+	if json.Unmarshal(call("GET", "", nil, 200), &all); len(all) != 1 || all[0].Allowed {
+		t.Fatalf("%+v", all)
+	}
+	call("POST", "/my-work/allow", map[string]string{"code": "other"}, 409)
+	if json.Unmarshal(call("POST", "/my-work/allow", map[string]string{"code": yes}, 200), &all); !all[0].Allowed {
+		t.Fatalf("%+v", all)
+	}
+	var tried Trial
+	x.Warm()
+	json.Unmarshal(call("POST", "/try", map[string]any{"code": yes, "record": map[string]any{"site": "a.example", "time": "2026-12-24T10:00:00Z"}}, 200), &tried)
+	if tried.Verdict == nil || !tried.Verdict.Yes {
+		t.Fatalf("%+v", tried)
+	}
+	call("POST", "/try", map[string]any{"code": yes, "function": "request", "live": 7}, 400)
+	open = false
+	call("GET", "", nil, 403)
+	call("POST", "/check", map[string]string{"code": yes}, 403)
+}

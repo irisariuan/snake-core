@@ -8,6 +8,7 @@ import (
 
 	"github.com/irisariuan/snake-core/config"
 	"github.com/irisariuan/snake-core/decide"
+	"github.com/irisariuan/snake-core/shared/extension/ask"
 )
 
 // Sites that share an address (those one company carries, as a rule). The
@@ -31,7 +32,7 @@ func (e *Engine) namesFor(app config.App, n *names, network string, dst netip.Ad
 	began := time.Now()
 	plan := func(chain []string) route {
 		f := decide.Flow{App: app, Names: chain, Dst: addr, Network: network, Port: dst.Port()}
-		if time.Since(began) <= asksFor { // else as if the extensions failed
+		if time.Since(began) <= ask.Time { // else as if the extensions failed
 			f.Extensions = e.answers(f, func(f decide.Flow) { e.planNow(f, false) })
 		}
 		e.mu.RLock()
