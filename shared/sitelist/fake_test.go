@@ -22,7 +22,7 @@ func TestFake(t *testing.T) {
 		`fake:a.test;text:id=1;body:"one;body:two"`:                                 {200, "text/plain; charset=utf-8", "one;body:two", "", "u/url u/headers u/body", "id=1", ""},
 		`fake[part=headers]:a.test;text:"x-a: 1"`:                                   {200, "", "", "", "u/headers", "x-a: 1", ""},
 		`fake:a.test;text:"a;status=404";body:b`:                                    {200, "text/plain; charset=utf-8", "b", "", "u/url u/headers u/body", "a;status=404", ""},
-		`fake[regex=true]:a.test;text:"a \"\d";body:"\\d"`:                          {200, "text/plain; charset=utf-8", `\d`, "", "u/url u/headers u/body", `a \"\d`, ""},
+		`fake[regex=true]:a.test;text:"a \"\d";body:"\\d"`:                          {200, "text/plain; charset=utf-8", `\d`, "", "u/url u/headers u/body", `a "\d`, ""},
 		`fake:a.test/;body:"<html>\n\\n"`:                                           {200, "text/html; charset=utf-8", "<html>\n\\n", "", "u/url", "^https://", wholeFake},
 		`fake:a.test/x;body:a\ b\:c`:                                                {200, "text/plain; charset=utf-8", "a b:c", "/x", "u/url", "^https://", ""},
 		`fake:a.test/x;body:""`:                                                     {200, "", "", "/x", "u/url", "^https://", ""},
@@ -90,6 +90,7 @@ func TestFakeForm(t *testing.T) {
 		{Site: "a.test", Status: 200, Text: "x", Comment: `why "not"`},
 		{Site: "a.test", Status: 200, Text: `x\d`, Regex: true, Comment: "why"},
 		{Site: "a.test", Status: 200, Body: "x", Comment: "why # not"},
+		{Site: "a.test", Status: 200, Text: `^{"a":\s"it's"`, Regex: true},
 		{Site: "a.test", Status: 200, Body: "iVBORw0KGgo=", Binary: true, Comment: "why"},
 	} {
 		line, err := f.Line()
@@ -124,14 +125,16 @@ func TestFakeForm(t *testing.T) {
 			t.Error(line, err)
 		}
 	}
-	// A pattern has its " with a backslash then, which means the same.
 	line, err := Fake{Site: "a.test", Text: `a"b`, Regex: true}.Line()
-	if g, ok := ReadFake(line); err != nil || !ok || g.Text != `a\"b` {
+	if g, ok := ReadFake(line); err != nil || !ok || g.Text != `a"b` {
 		t.Error(line, err, g)
 	}
 	line, err = Fake{Site: "a.test", Text: `\Qid="7"\E`, Regex: true}.Line()
 	if l, err2 := Read(line); err != nil || err2 != nil || !regexp.MustCompile(l.Action.Rules[0].Pattern).MatchString(`x id="7"`) {
 		t.Error(line, err, err2)
+	}
+	if line, err = (Fake{Site: "a.test", Text: `a\"b`, Regex: true, Comment: "why"}).Line(); err != nil {
+		t.Error(line, err)
 	}
 	if _, ok := ReadFake("drop:a.test"); ok {
 		t.Error("another line")
