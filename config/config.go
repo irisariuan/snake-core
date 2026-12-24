@@ -932,6 +932,7 @@ func Load(path string) (*Config, error) {
 	}
 	// A file from before names had to differ keeps working.
 	c.RenameDuplicateTunnels()
+	c.upgradeSiteLines()
 	if err := c.Validate(); err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}

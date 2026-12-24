@@ -67,20 +67,20 @@ func Complete(text string, cursor int, names []string, apps bool) *suggest.Compl
 	case p.Comment.To > 0:
 		return nil
 	case p.HasText:
-		if i := strings.LastIndexByte(line, ';'); p.Verb == replace && !p.HasTo && i >= p.Key.To {
-			c.Add(toItems, from(i+1))
+		if p.Verb == replace && !p.HasTo && len(p.Other) == 1 && p.Other[0].From > p.Key.From {
+			c.Add(toItems, from(p.Other[0].From+1))
 			return c.Trim()
 		}
 		return nil
 	case p.Open && (p.Not || strings.Count(line, "[") != strings.Count(line, "]")+1):
 		return nil // nothing to do behind !, or an app's own options
 	case p.Open:
-		if n := len(p.Params); n > 0 && p.Params[n-1].Set && !strings.HasSuffix(strings.TrimRight(line, " \t"), ";") {
+		if n := len(p.Params); n > 0 && p.Params[n-1].Set && p.Params[n-1].Key.From >= p.Last {
 			o := p.Params[n-1]
 			c.Add(optValues[o.Name], from(o.Key.To))
 			return c.Trim()
 		}
-		typed := from(max(p.Head.To, strings.LastIndexByte(line, ';')+1))
+		typed := from(p.Last)
 		for _, it := range optItems {
 			name := strings.TrimSuffix(it.Text, "=")
 			if name == "app" && apps || name != "app" && !slices.ContainsFunc(p.Params, func(o Param) bool { return o.Set && o.Name == name }) {
