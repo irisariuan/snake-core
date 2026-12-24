@@ -151,20 +151,20 @@ func wait(ctx context.Context, closed <-chan struct{}, d time.Duration) error {
 	}
 }
 
-// earlyBody is how much of a request's body Early reads.
-const earlyBody = 64 << 10
+// EarlyBody is how much of a request's body Early reads.
+const EarlyBody = 64 << 10
 
 // Early is Wait for a request with a body: net/http notices that the app has
 // gone only once the body is read, so its start is read meanwhile. The request
-// goes on with the body returned. A longer body, or one that takes longer than
-// the Delay, goes on over HTTP/1.1 even if the app has gone.
+// goes on with the body returned. A body that takes longer than the Delay goes
+// on over HTTP/1.1 even if the app has gone.
 func (p *Pace) Early(ctx context.Context, body io.ReadCloser) (io.ReadCloser, error) {
 	if p.Delay <= 0 || body == nil || body == http.NoBody {
 		return body, p.Wait(ctx)
 	}
 	until := time.Now().Add(p.Delay)
-	a := readAhead(body)
-	_, _ = a.peek(earlyBody+1, p.Delay) // what went wrong is read again
+	a := readAhead(ctx, body)
+	_, _ = a.peek(EarlyBody+1, p.Delay) // what went wrong is read again
 	return a, wait(ctx, nil, time.Until(until))
 }
 

@@ -36,7 +36,7 @@ func fieldRule(t testing.TB, action, field, value string, remove bool) *Rule {
 		t.Fatal(err)
 	}
 	if !remove {
-		r.Replace = JSONValue(value)
+		r.Replace = JSONValue(value, false)
 	}
 	return r
 }
@@ -272,4 +272,31 @@ func TestJSONRoom(t *testing.T) {
 	if _ = b.Close(); jsonKept[Download].Load() != 0 {
 		t.Error("still counted")
 	}
+}
+
+// Whoever answers in the site's place leaves the body as it is.
+func TestEarlyEnds(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	r, w := io.Pipe()
+	closed := make(chan struct{})
+	go func() {
+		defer close(closed)
+		for {
+			if _, err := w.Write([]byte("x")); err != nil {
+				return
+			}
+		}
+	}()
+	p := Pace{Delay: 10 * time.Millisecond}
+	b, err := p.Early(ctx, r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cancel()
+	select {
+	case <-closed:
+	case <-time.After(5 * time.Second):
+		t.Error("the body is still read")
+	}
+	_ = b.Close()
 }

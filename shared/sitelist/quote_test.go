@@ -1,0 +1,93 @@
+package sitelist
+
+import (
+	"slices"
+	"testing"
+)
+
+func TestValues(t *testing.T) {
+	for raw, want := range map[string]string{
+		`secret`: "secret", `"a b"`: "a b", `'a "b": 1'`: `a "b": 1`, `"it's"`: "it's", `it's`: "it's", `"a\"b\\"`: `a"b\`, `'it\'s'`: "it's",
+		`a\ b\:c\;d\"`: `a b:c;d"`, `"a\nb\tc\rd"`: "a\nb\tc\rd", `a\nb`: "a\nb", `\\n`: `\n`, `""`: "", `#a`: "#a", `a=b`: "a=b", `\"a\"`: `"a"`,
+	} {
+		if got, err := Unquote(raw, false); err != nil || got != want {
+			t.Errorf("%s: %q %v", raw, got, err)
+		}
+	}
+	for raw, want := range map[string]error{
+		`a b`: errNeedQuotes, `a:b`: errNeedQuotes, `a"b"`: errNeedQuotes, "a\u00a0b": errNeedQuotes, `a\\ b`: errNeedQuotes,
+		`"a`: errQuoteEnd, `"a\"`: errQuoteEnd, `"`: errQuoteEnd, `"a" b`: errQuoteRest, `"a""b"`: errQuoteRest, `“a b”`: errCurly,
+		`a\d`: errEscape, `"a\s"`: errEscape, `a\`: errEscape, `"\1"`: errEscape,
+	} {
+		if _, err := Unquote(raw, false); err != want {
+			t.Errorf("%s: %v", raw, err)
+		}
+	}
+	for raw, want := range map[string]string{`"a \d\" (?:b)"`: `a \d\" (?:b)`, `a\d+\:`: `a\d+\:`} {
+		if got, err := Unquote(raw, true); err != nil || got != want {
+			t.Errorf("%s: %q %v", raw, got, err)
+		}
+	}
+}
+
+func FuzzQuote(f *testing.F) {
+	for _, s := range []string{"", "a", `a b`, `"`, `\`, "'a", "a\n", `a;to:b`, "x #y", "“a", "]", "\u00a0"} {
+		f.Add(s)
+	}
+	f.Fuzz(func(t *testing.T, s string) {
+		q := Quote(s)
+		if got, err := Unquote(q, false); err != nil || got != s {
+			t.Fatalf("%q: %s: %q %v", s, q, got, err)
+		}
+		line := "x;to:" + q
+		if end := valueEnd(line+"; y", 5, len(line)+3); end != len(line) {
+			t.Fatalf("%q ends at %d of %d", line, end, len(line))
+		}
+	})
+}
+
+func TestQuotedLines(t *testing.T) {
+	for line, want := range map[string]error{
+		"drop:a.test;text:a b": errNeedQuotes, "drop:a.test;text:id: 1": errNeedQuotes, "replace:a.test;text:x;to:a b": errNeedQuotes, `drop:a.test;text:"a`: errQuoteEnd,
+		"drop[app=name:x]:a.test": errNeedQuotes, "drop[app=My App]:a.test": errNeedQuotes, `drop[app="x]:a.test`: errBrackets,
+		`drop:a.test;text:"a"b`: errQuoteRest, "drop:a.test;text:a # b": errHash, "drop:a.test;text:x;": errRest, "drop:a.test;text:x;in:upload": errRest, "drop:a.test;text:x;in=upload": errRest,
+		"replace:a.test;text:x;to:y;to:z": errRest, "replace:a.test;text:x;regex=true;to:y": errRest, `replace:a.test;text:x;to:""`: errTo, "remove:a.test;text:x;to:y": errRest,
+		`drop:a.test;x:"a;text:b"`: errPart, `replace[regex=true]:a.test;text:x;to:\1`: errEscape,
+	} {
+		if _, err := Read(line); err != want {
+			t.Errorf("%s: %v", line, err)
+		}
+	}
+	l, err := Read(`drop[app="/Applications/My App;1].app";in=upload]:a.test;text:"a;b"`)
+	if err != nil || !slices.Equal(l.Action.Apps, []string{"/Applications/My App;1].app"}) || l.Action.Rules[0].Pattern != "a;b" || len(l.Action.Rules) != 4 {
+		t.Errorf("%+v %v", l, err)
+	}
+}
+
+// A saved line from before the quotation marks keeps its meaning.
+func TestUpgrade(t *testing.T) {
+	for line, want := range map[string]string{
+		"a.test": "", "!b.test": "", "# a: b": "", "drop:a.test/x # why: y": "", "drop:a.test;text:x": "", `drop:a.test;text:"a b"`: "", "drop:a.test;blok x": "", "drop:a.test;text:": "", "replace:a.test;text:a b": "", "a b": "",
+		"drop:a.test;text:a b":                                       `drop:a.test;text:"a b"`,
+		"  record:a.test ;text: a;b # c ":                            `  record:a.test ;text: "a;b # c" `,
+		"replace:a.test;text:old text;to:new;to:x":                   `replace:a.test;text:"old text";to:"new;to:x"`,
+		`remove:a.test;text:"ads":true`:                              `remove:a.test;text:"\"ads\":true"`,
+		`drop:a.test;text:C\dir`:                                     `drop:a.test;text:"C\\dir"`,
+		"drop[in=upload;app=name:curl]:a.test;text:x y":              `drop[in=upload;app="name:curl"]:a.test;text:"x y"`,
+		`replace[regex=true]:a.test;text:"a"\s(?:\d);to:$1\n \\n\sx`: `replace[regex=true]:a.test;text:"\"a\"\s(?:\d)";to:"$1\n \\n x"`,
+		"drop:a.test;text:x;in:upload":                               `drop:a.test;text:"x;in:upload"`,
+	} {
+		if want == "" {
+			want = line
+		}
+		if got := Upgrade(line); got != want {
+			t.Errorf("%s: %s, want %s", line, got, want)
+		} else if Upgrade(got) != got {
+			t.Errorf("%s changes again", got)
+		}
+	}
+	l, err := Read(Upgrade(`replace[regex=true]:a.test;text:a (\d);to:$1\n\\n\sx \q`))
+	if err != nil || l.Action.Rules[0].Pattern != `a (\d)` || l.Action.Rules[0].Replace != "$1\n\\n x \\q" {
+		t.Errorf("%+v %v", l, err)
+	}
+}

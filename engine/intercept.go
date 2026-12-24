@@ -38,7 +38,12 @@ func (e *Engine) opener(v decide.Verdict) int {
 // one of this device's own programs, not of a device it serves, which has
 // not been given the certificate. A pause pauses this too.
 func (e *Engine) intercepts(app config.App, policy int, dst netip.AddrPort) bool {
-	if e.mitm == nil || dst.Port() != 443 || app.Device != "" || !e.mitm.On(policy) {
+	return dst.Port() == 443 && e.mitm != nil && (e.mitm.On(policy) || e.mitm.Owes()) && e.reads(app)
+}
+
+// reads is the part of intercepts that no site has to be known for.
+func (e *Engine) reads(app config.App) bool {
+	if e.mitm == nil || app.Device != "" {
 		return false
 	}
 	e.mu.RLock()
@@ -50,29 +55,52 @@ func (e *Engine) intercepts(app config.App, policy int, dst netip.AddrPort) bool
 // one, which is hidden (ECH). Browsers send a made-up ECH extension to every
 // site that does not offer ECH (RFC 9849, 6.2), and only the site can tell
 // the two apart. But the name of a real one, that of the company that
-// carries the site, is not one the program looked up.
-func (e *Engine) hidesName(h sni.Hello, known []string, dst netip.AddrPort) bool {
-	return h.ECH && !(len(known) > 0 && known[0] == h.ServerName) && !e.names.asked(dst.Addr(), h.ServerName)
+// carries the site, is not one the program looked up. One whose keys were
+// taken out of the answer is said for itself, whatever its address.
+func (e *Engine) hidesName(app config.App, h sni.Hello, known []string, dst netip.AddrPort) bool {
+	return h.ECH && !(len(known) > 0 && known[0] == h.ServerName) && !e.names.asked(dst.Addr(), h.ServerName) && !e.mitm.Bare(app, h.ServerName)
 }
 
 // intercept offers a connection to the proxy. done: it is over. Otherwise
 // what it returns is to be joined.
 func (e *Engine) intercept(app config.App, policy int, known []string, dst netip.AddrPort, in, out net.Conn, seq uint64, redial func(context.Context) (net.Conn, error)) (_, _ net.Conn, done bool) {
 	h, whole, in := sni.TCPHello(in)
-	if !whole || e.hidesName(h, known, dst) || !e.mitm.Wants(app, policy, h.ServerName) {
+	ended := e.mitm.Ended()
+	// Again whether it is paused: the program may have taken its time.
+	if !whole || e.hidesName(app, h, known, dst) || !e.intercepts(app, policy, dst) {
 		return in, out, false
 	}
-	up, done, err := e.mitm.Intercept(mitm.Request{App: app, Policy: policy, Name: h.ServerName, ALPN: h.ALPN, Client: in, Up: out, Redial: redial,
-		Ask: e.askFor(app, h.ServerName), Began: func() uint64 {
-			e.change(seq, func(r *Record) { r.Intercepted, r.Conn = true, seq })
-			return seq
-		}})
+	var up net.Conn
+	var err error
+	switch {
+	case e.mitm.Wants(app, policy, h.ServerName):
+		up, done, err = e.mitm.Intercept(mitm.Request{App: app, Policy: policy, Name: h.ServerName, ALPN: h.ALPN, ECH: h.ECH, Client: in, Up: out, Ended: ended, Redial: redial,
+			Ask: e.askFor(app, h.ServerName), Began: func() uint64 {
+				e.change(seq, func(r *Record) { r.Intercepted, r.Conn = true, seq })
+				return seq
+			}})
+	case e.mitm.Exposes(app, h.ServerName, h.ECH):
+		out.Close()
+		err = mitm.ErrExposes
+	default:
+		return in, out, false
+	}
 	if err != nil {
 		e.change(seq, func(r *Record) { r.Error = err.Error() }) // before the program sees the end
 		in.Close()
 		return nil, nil, true
 	}
 	return in, up, done
+}
+
+// openable is the answer to a lookup of app as the app gets it: without the
+// keys that would hide the name of a site that is intercepted
+// (config.MITM.OpenECH). Those are kept for Snake's own connection.
+func (e *Engine) openable(app config.App, rec Record, resp []byte) []byte {
+	if resp == nil || !e.reads(app) {
+		return resp
+	}
+	return e.mitm.StripECH(app, e.opener(rec.Verdict), rec.Name, resp)
 }
 
 // refusesQUIC reports whether a flow is QUIC to a site that is intercepted:
@@ -85,10 +113,11 @@ func (e *Engine) refusesQUIC(app config.App, policy int, known []string, dst net
 	if h.ServerName == "" && len(known) > 0 {
 		h.ServerName = known[0] // the part that says it did not arrive
 	}
-	if !begins || e.hidesName(h, known, dst) {
+	if !begins || e.hidesName(app, h, known, dst) {
 		return in, false
 	}
-	return in, e.mitm.DropsQUIC(context.Background(), app, policy, h.ServerName, e.askFor(app, h.ServerName))
+	return in, e.mitm.DropsQUIC(context.Background(), app, policy, h.ServerName, e.askFor(app, h.ServerName)) ||
+		e.mitm.Bare(app, h.ServerName) // over TCP it is seen whether it can hide it
 }
 
 // discard throws away what a refused flow still sends, until it is silent.

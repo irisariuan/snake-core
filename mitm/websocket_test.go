@@ -115,7 +115,7 @@ func TestWebSocketMessages(t *testing.T) {
 		"replace[part=message]:example.com;text:moon;to:sun",
 		"remove[in=upload;part=message]:example.com/chat;text:please",
 		"record[part=message]:example.com;text:hello",
-		"replace:example.com;text:hello;to:a body has this", // not for messages
+		"replace:example.com;text:hello;to:\"a body has this\"", // not for messages
 	), echo)
 	h := &r.Hub
 	k := dialEcho(t, r, "/chat")
@@ -172,7 +172,7 @@ func TestWebSocketMessages(t *testing.T) {
 
 	// New rules are for the next message.
 	long := strings.Repeat("0123456789", 60_000)
-	if err := r.Configure(rules("replace[part=message]:example.com;text:again;to:once more"), nil); err != nil {
+	if err := r.Configure(rules("replace[part=message]:example.com;text:again;to:\"once more\""), nil); err != nil {
 		t.Fatal(err)
 	}
 	h.SetContent(true)
@@ -266,7 +266,7 @@ func TestWebSocketFields(t *testing.T) {
 		"replace[part=message;status=101;method=GET]:example.com;field:user.name;to:Bob",
 		"remove[part=message]:example.com;field:id",
 		"append[part=message]:example.com;body:!",
-		"append:example.com;body:not in messages",
+		"append:example.com;body:\"not in messages\"",
 		"replace[part=message;method=POST]:example.com;field:user.name;to:never",
 	}}, echo)
 	k := dialEcho(t, r, "/")

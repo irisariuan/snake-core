@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -271,7 +272,8 @@ func (x *Exchange) Request(req *http.Request, host string) (blocked bool) {
 	}
 	x.mu.Unlock()
 	x.target, x.ctx, x.method = *req.URL, req.Context(), req.Method
-	x.sized = req.ContentLength >= 0
+	length, fields := req.ContentLength, false // as the app said
+	x.sized = length >= 0
 	blocked = content.EditURL(x.pick(host, content.Upload, content.URL), req.URL, host, x.hit) ||
 		content.EditHeaders(x.pick(host, content.Upload, content.Headers), req.Header, x.hit)
 	x.mu.Lock()
@@ -297,6 +299,7 @@ func (x *Exchange) Request(req *http.Request, host string) (blocked bool) {
 	}
 	if !blocked && req.Body != nil && req.Body != http.NoBody {
 		rules := x.pick(host, content.Upload, content.Body)
+		fields = slices.ContainsFunc(rules, func(r *content.Rule) bool { return r.Field != nil })
 		if p := content.NewPlan(rules, req.Header, x.content, x.o.Decoder, x.hit); p != nil {
 			enc := req.Header.Get("Content-Encoding")
 			p.Length = req.ContentLength
@@ -325,7 +328,14 @@ func (x *Exchange) Request(req *http.Request, host string) (blocked bool) {
 	x.publish()
 	if !blocked {
 		if p := x.hold(host, content.Upload, func(p *content.Pace) {
-			req.Body, _ = p.Early(x.ctx, req.Body) // the round trip fails when the app has gone
+			// Not begun early are a long body, and one with a rule for a
+			// field: it would hold its part of the shared room all the while.
+			// The round trip fails when the app has gone.
+			if length > content.EarlyBody || fields {
+				_ = p.Wait(x.ctx)
+			} else {
+				req.Body, _ = p.Early(x.ctx, req.Body)
+			}
 		}); p != nil {
 			req.Body = p.Body(x.ctx, req.Body)
 		}

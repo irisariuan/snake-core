@@ -44,11 +44,11 @@ func TestEditLines(t *testing.T) {
 		c := relayFixture(t, proto, nil, hub, site,
 			"append:site.test/page;body:<end>",
 			"append[in=upload]:site.test/page;body:&more=1",
-			"header:site.test/page;set:X-New: yes",
+			`header:site.test/page;set:"X-New: yes"`,
 			"header:site.test;delete:Cookie",
 			"header:site.test/agent;delete:User-Agent",
 			"header[in=download]:site.test/page;delete:X-Old",
-			"header[in=download]:site.test/page;add:Access-Control-Allow-Origin: *",
+			"header[in=download]:site.test/page;add:Access-Control-Allow-Origin\\:\\ *",
 			"replace:site.test/json;field:user.name;to:Bob",
 			"remove:site.test/json;field:ads",
 			"append:site.test/json;field:user.vip;value:true",
@@ -133,7 +133,7 @@ func TestEditBroken(t *testing.T) {
 		got.Store(&s)
 	})
 	for _, proto := range []string{"h2", "http/1.1"} {
-		c := relayFixture(t, proto, nil, nil, site, "remove[in=upload]:site.test;field:password", "slow[delay=300ms;method=POST]:site.test/wait")
+		c := relayFixture(t, proto, nil, nil, site, "remove[in=upload]:site.test/login;field:password", "slow[delay=300ms;method=POST]:site.test/wait")
 		var zipped bytes.Buffer
 		z := gzip.NewWriter(&zipped)
 		_, _ = io.WriteString(z, `{"password":"hunter2","x":1}`)
@@ -169,5 +169,31 @@ func TestEditBroken(t *testing.T) {
 		if n := reached.Load(); n != 0 {
 			t.Errorf("%s: the site got %d requests that were given up", proto, n)
 		}
+	}
+}
+
+// A line that blocks a body does so too when the request waited and another
+// line answers it.
+func TestEditFakeSlowBody(t *testing.T) {
+	for _, proto := range []string{"h2", "http/1.1"} {
+		c := relayFixture(t, proto, nil, nil, http.NotFoundHandler(), "slow[delay=50ms]:site.test", "drop[in=upload]:site.test;text:secret", "fake:site.test;body:hi")
+		r, w := io.Pipe()
+		go func() {
+			_, _ = io.WriteString(w, "begins")
+			time.Sleep(200 * time.Millisecond)
+			_, _ = io.WriteString(w, "secret")
+			_ = w.Close()
+		}()
+		req, _ := http.NewRequest("POST", "https://site.test/", r)
+		req.ContentLength = 12
+		req.Header.Set("Content-Type", "text/plain")
+		resp, err := c.Do(req)
+		if err != nil {
+			continue
+		}
+		if b, _ := io.ReadAll(resp.Body); string(b) == "hi" {
+			t.Errorf("%s: it was answered", proto)
+		}
+		_ = resp.Body.Close()
 	}
 }

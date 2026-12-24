@@ -171,18 +171,22 @@ func mitmRoutes(mux *http.ServeMux, d mitmAPI) {
 			Line string         `json:"line"`
 			Fake *sitelist.Fake `json:"fake"`
 		}
-		if !readJSON(w, r, &q) {
+		// A body of 64 KB grows in JSON.
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&q); err != nil {
+			fail(w, http.StatusBadRequest, err.Error())
 			return
 		}
 		var a FakeLine
 		if q.Fake != nil {
+			var line string
 			var err error
 			if a.Line, err = q.Fake.Line(); err == nil {
-				err = config.CheckSiteLine(a.Line)
+				line = a.Line[strings.LastIndexByte(a.Line, '\n')+1:] // a comment may stand in front
+				err = config.CheckSiteLine(line)
 			}
 			if err != nil {
 				a = FakeLine{Error: err.Error()}
-			} else if l, err := sitelist.Read(a.Line); err == nil {
+			} else if l, err := sitelist.Read(line); err == nil {
 				a.Warning = l.Warning
 			}
 		} else if f, ok := sitelist.ReadFake(strings.TrimSpace(q.Line)); ok {
