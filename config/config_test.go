@@ -265,11 +265,11 @@ func TestEncryptedDNS(t *testing.T) {
 		own  Leak
 		want Resolver
 	}{
-		{Leak{BlockDoT: Ptr(true)}, Resolver{DNSOverHTTPS, netip.MustParseAddr("192.0.2.53"), "dns.example", "/q"}},
+		{Leak{BlockDoT: Ptr(true)}, Resolver{Over: DNSOverHTTPS, Addr: netip.MustParseAddr("192.0.2.53"), Name: "dns.example", Path: "/q"}},
 		{leak("9.9.9.9", "", "", ""), Resolver{}},
 		{leak(DNSAnnounced, "", "", ""), Resolver{}},
-		{leak("9.9.9.9", DNSOverTLS, "", ""), Resolver{DNSOverTLS, netip.MustParseAddr("9.9.9.9"), "dns.quad9.net", ""}},
-		{leak("1.1.1.1", DNSOverHTTPS, "", ""), Resolver{DNSOverHTTPS, netip.MustParseAddr("1.1.1.1"), "cloudflare-dns.com", "/dns-query"}},
+		{leak("9.9.9.9", DNSOverTLS, "", ""), Resolver{Over: DNSOverTLS, Addr: netip.MustParseAddr("9.9.9.9"), Name: "dns.quad9.net", Path: ""}},
+		{leak("1.1.1.1", DNSOverHTTPS, "", ""), Resolver{Over: DNSOverHTTPS, Addr: netip.MustParseAddr("1.1.1.1"), Name: "cloudflare-dns.com", Path: "/dns-query"}},
 	} {
 		if got := c.own.Over(base).Encrypted(); got != c.want {
 			t.Errorf("%+v: %+v, want %+v", c.own, got, c.want)
