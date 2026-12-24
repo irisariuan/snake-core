@@ -2,12 +2,15 @@ package daemon
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/irisariuan/snake-core/config"
 	"github.com/irisariuan/snake-core/mitm"
@@ -38,6 +41,9 @@ import (
 //	PUT    /v1/mitm/live    {"content":true} keeps headers and bodies too -> inspect.Live
 //	DELETE /v1/mitm/live    forgets the events -> inspect.Live
 //
+// With quiet=1 these calls are for the list of all connections: what goes
+// through is looked at only while contents are kept.
+//
 // The authority is made when interception is first switched on. Its key
 // stays in a file of this device and is in no answer.
 
@@ -60,6 +66,8 @@ const mitmProbe = "snake-check.invalid"
 
 type mitmAPI interface {
 	mitmProxy() *mitm.Proxy
+	Config() *config.Config
+	SetConfig(*config.Config) error
 }
 
 // phoneMITMConns: a phone gives a VPN little memory, and each intercepted
@@ -107,6 +115,15 @@ func (o *Offline) mitmProxy() *mitm.Proxy {
 	return m
 }
 
+// look is what is new since after. With quiet=1 it is asked for the list of
+// all connections (inspect.Hub.Look).
+func look(h *inspect.Hub, r *http.Request, after uint64) inspect.Live {
+	if r.URL.Query().Get("quiet") != "" {
+		return h.Look(after)
+	}
+	return h.After(after)
+}
+
 func mitmRoutes(mux *http.ServeMux, d mitmAPI) {
 	status := func(w http.ResponseWriter, m *mitm.Proxy) { writeJSON(w, m.Status()) }
 	authority := func(w http.ResponseWriter, ca *mitm.CA) {
@@ -134,6 +151,42 @@ func mitmRoutes(mux *http.ServeMux, d mitmAPI) {
 		}
 		authority(w, ca)
 	})
+	// The older list for all connections goes to the policies' own lists
+	// (config.Config.MoveMITM). {"name"} is what a new policy is called.
+	mux.HandleFunc("POST /v1/mitm/move", func(w http.ResponseWriter, r *http.Request) {
+		if fromController(r) {
+			fail(w, http.StatusForbidden, onlyHere)
+			return
+		}
+		var q struct{ Name string }
+		if !readJSON(w, r, &q) {
+			return
+		}
+		var cfg *config.Config
+		var rev string
+		at, _ := d.(configAt)
+		if at != nil {
+			cfg, rev = at.ConfigAt()
+		} else {
+			cfg = d.Config()
+		}
+		to, moved, err := cfg.MoveMITM(cmp.Or(strings.TrimSpace(q.Name), "Intercepted Sites"))
+		switch {
+		case err != nil:
+		case at != nil:
+			_, err = at.SetConfigAt(to, rev)
+		default:
+			err = d.SetConfig(to)
+		}
+		switch {
+		case errors.Is(err, errConfigChanged):
+			fail(w, http.StatusConflict, err.Error())
+		case err != nil:
+			fail(w, refusedCode(err), err.Error())
+		default:
+			writeJSON(w, moved)
+		}
+	})
 	mux.HandleFunc("DELETE /v1/mitm/passed", func(w http.ResponseWriter, r *http.Request) {
 		m := d.mitmProxy()
 		m.Forget()
@@ -148,7 +201,7 @@ func mitmRoutes(mux *http.ServeMux, d mitmAPI) {
 				return
 			}
 		}
-		writeJSON(w, d.mitmProxy().Hub.After(after))
+		writeJSON(w, look(&d.mitmProxy().Hub, r, after))
 	})
 	mux.HandleFunc("GET /v1/mitm/live/{id}", func(w http.ResponseWriter, r *http.Request) {
 		id, _ := strconv.ParseUint(r.PathValue("id"), 10, 64)
@@ -173,14 +226,16 @@ func mitmRoutes(mux *http.ServeMux, d mitmAPI) {
 		}
 		h := &d.mitmProxy().Hub
 		h.SetContent(q.Content)
-		writeJSON(w, h.After(0))
+		writeJSON(w, look(h, r, 0))
 	})
 	mux.HandleFunc("DELETE /v1/mitm/live", func(w http.ResponseWriter, r *http.Request) {
 		h := &d.mitmProxy().Hub
 		h.Clear()
-		writeJSON(w, h.After(0))
+		writeJSON(w, look(h, r, 0))
 	})
 }
+
+const onlyHere = "HTTPS interception can only be changed on the computer itself"
 
 // setsMITM reports whether settings change those of HTTPS interception: it
 // is only set on the computer itself.

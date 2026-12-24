@@ -80,6 +80,9 @@ type Record struct {
 	// Intercepted: Snake opened the connection up on the way
 	// (config.Config.MITM).
 	Intercepted bool `json:"intercepted,omitempty"`
+	// Conn is what the requests in an intercepted connection name it by
+	// (inspect.Event.Conn).
+	Conn uint64 `json:"conn,omitempty"`
 	// seq names the record in the list, to change it later.
 	seq uint64
 	// TookMS is how long the device took to answer the program, in
@@ -234,13 +237,15 @@ const recordsKept = 500
 // until Set is called.
 func New(p Platform) *Engine {
 	return &Engine{
-		plat:        p,
-		dec:         decide.New(config.Default(), nil),
-		tunnels:     map[string]Tunnel{},
-		names:       newNames(50000),
-		sessions:    decide.NewSessions(),
-		devNames:    map[string]*names{},
-		recs:        make([]Record, 0, recordsKept),
+		plat:     p,
+		dec:      decide.New(config.Default(), nil),
+		tunnels:  map[string]Tunnel{},
+		names:    newNames(50000),
+		sessions: decide.NewSessions(),
+		devNames: map[string]*names{},
+		recs:     make([]Record, 0, recordsKept),
+		// Not the numbers of a run before, which an app may still show.
+		rseq:        uint64(max(time.Now().UnixMilli(), 1)),
 		DialTimeout: 10 * time.Second,
 		HoldTimeout: 10 * time.Second,
 		UDPIdle:     60 * time.Second,
@@ -1169,9 +1174,9 @@ func (e *Engine) tcp(app config.App, chain []string, shared bool, dst netip.Addr
 	defer w.stop()
 	watch := func(out net.Conn) net.Conn { return &watched{Conn: out, onRead: w.answered} }
 	in, out = &watched{Conn: in, onRead: w.asked}, watch(out)
-	if e.intercepts(app, r.v.Policy, dst) {
+	if e.intercepts(app, e.opener(r.v), dst) {
 		var done bool
-		if in, out, done = e.intercept(app, r.v.Policy, known, dst, in, out, seq, func(ctx context.Context) (net.Conn, error) {
+		if in, out, done = e.intercept(app, e.opener(r.v), known, dst, in, out, seq, func(ctx context.Context) (net.Conn, error) {
 			c, via, straight, err := e.dial(ctx, r, "tcp", to)
 			e.change(seq, func(r *Record) { r.Via, r.Straight = via, straight })
 			if err != nil {
@@ -1452,9 +1457,9 @@ func (e *Engine) UDP(src, dst netip.AddrPort, in net.Conn) {
 		e.record(rec)
 		return
 	}
-	if e.intercepts(app, r.v.Policy, dst) {
+	if e.intercepts(app, e.opener(r.v), dst) {
 		var no bool
-		if in, no = e.refusesQUIC(app, r.v.Policy, known, dst, in); no {
+		if in, no = e.refusesQUIC(app, e.opener(r.v), known, dst, in); no {
 			rec.Via, rec.NoQUIC = "block", true
 			e.record(rec)
 			e.discard(in)

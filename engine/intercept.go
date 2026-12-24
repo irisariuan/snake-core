@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/irisariuan/snake-core/config"
+	"github.com/irisariuan/snake-core/decide"
 	"github.com/irisariuan/snake-core/mitm"
 	"github.com/irisariuan/snake-core/shared/sni"
 )
@@ -21,6 +22,17 @@ import (
 // SetMITM gives the engine what intercepts HTTPS. It is called before the
 // engine is used.
 func (e *Engine) SetMITM(m *mitm.Proxy) { e.mitm = m }
+
+// opener is the policy whose lines interception goes by: the one that takes
+// the connection, else the one for what none takes (0: none).
+func (e *Engine) opener(v decide.Verdict) int {
+	if v.Policy != 0 {
+		return v.Policy
+	}
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return e.dec.Rest(e.at)
+}
 
 // intercepts reports whether a connection is to be read for interception:
 // one of this device's own programs, not of a device it serves, which has
@@ -50,8 +62,8 @@ func (e *Engine) intercept(app config.App, policy int, known []string, dst netip
 	if !whole || e.hidesName(h, known, dst) || !e.mitm.Wants(app, policy, h.ServerName) {
 		return in, out, false
 	}
-	up, done, err := e.mitm.Intercept(mitm.Request{App: app, Policy: policy, Name: h.ServerName, ALPN: h.ALPN, Client: in, Up: out, Redial: redial,
-		Ask: e.askFor(app, h.ServerName), Began: func() { e.change(seq, func(r *Record) { r.Intercepted = true }) }})
+	up, done, err := e.mitm.Intercept(mitm.Request{App: app, Policy: policy, Conn: seq, Name: h.ServerName, ALPN: h.ALPN, Client: in, Up: out, Redial: redial,
+		Ask: e.askFor(app, h.ServerName), Began: func() { e.change(seq, func(r *Record) { r.Intercepted, r.Conn = true, seq }) }})
 	if err != nil {
 		e.change(seq, func(r *Record) { r.Error = err.Error() }) // before the program sees the end
 		in.Close()
