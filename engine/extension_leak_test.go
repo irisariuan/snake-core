@@ -355,3 +355,19 @@ func TestExtensionFailedPageCall(t *testing.T) {
 		t.Errorf("the call: %q", via)
 	}
 }
+
+// What a no keeps in another site's tunnel at a shared address stays there.
+func TestExtensionFailedSharedNo(t *testing.T) {
+	r := newRig(t, []config.Policy{asking("tokyo"),
+		{ID: 2, Name: "other", Enabled: true, Tunnels: []string{"nyc"}, Domains: []string{"other.example"}}})
+	r.e.SetExtensions(fails)
+	for _, n := range []string{"other.example", "secret.example"} {
+		r.w.dns[n] = []string{"192.0.2.80"}
+		r.lookup(t, n)
+	}
+	breaks(r, "tokyo")
+	wantGet(t, r, "192.0.2.80:8443", "nyc")
+	if via := r.say(t, "192.0.2.80:9000", "hi"); via != "nyc" {
+		t.Errorf("udp: %q", via)
+	}
+}
