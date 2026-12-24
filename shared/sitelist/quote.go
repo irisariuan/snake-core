@@ -2,6 +2,7 @@ package sitelist
 
 import (
 	"errors"
+	"regexp"
 	"strings"
 	"unicode"
 )
@@ -176,8 +177,8 @@ func quotePattern(v string) string {
 	if got, err := Unquote(v, true); err == nil && got == v && v[0] != '#' {
 		return v
 	}
-	if n := len(v) - len(strings.TrimRight(v, `\`)); n%2 == 1 {
-		v += `\E` // only behind \Q can it end so
+	if both := strings.Contains(v, `"`) && strings.Contains(v, "'"); both || strings.HasSuffix(v, `\`) {
+		v = withoutQ(v) // a backslash would be a part of the text there
 	}
 	mark := byte('"')
 	if strings.Contains(v, `"`) && !strings.Contains(v, "'") {
@@ -194,6 +195,28 @@ func quotePattern(v string) string {
 		b = append(b, v[i])
 	}
 	return string(append(b, mark))
+}
+
+// withoutQ writes the text between \Q and \E of a regular expression with a
+// backslash before each character that needs one.
+func withoutQ(v string) string {
+	var b strings.Builder
+	for i := 0; i < len(v); i++ {
+		switch {
+		case v[i] != '\\' || i+1 == len(v):
+			b.WriteByte(v[i])
+		case v[i+1] == 'Q':
+			text, _, found := strings.Cut(v[i+2:], `\E`)
+			b.WriteString(regexp.QuoteMeta(text))
+			if i += 1 + len(text); found {
+				i += 2
+			}
+		default:
+			b.WriteString(v[i : i+2])
+			i++
+		}
+	}
+	return b.String()
 }
 
 // Upgrade writes a line from before values had quotation marks the way it is

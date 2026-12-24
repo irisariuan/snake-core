@@ -137,10 +137,14 @@ func (c *Config) OldSiteLines() error {
 	if c.QuotedSites {
 		return nil
 	}
+	var out strings.Builder
 	for _, l := range c.siteLines() {
 		if now := sitelist.Upgrade(*l); now != *l {
-			return fmt.Errorf("the settings do not say \"quoted_sites\": true, and %s can be read in two ways: write %s if the file is from an older version, then add \"quoted_sites\": true", *l, now)
+			fmt.Fprintf(&out, "\n  %s\n    from an older version: %s", *l, now)
 		}
+	}
+	if out.Len() > 0 {
+		return fmt.Errorf("the settings do not say \"quoted_sites\": true, and these lines can be read in two ways. If the file is from an older version, write each one as shown. Then add \"quoted_sites\": true:%s", out.String())
 	}
 	return nil
 }

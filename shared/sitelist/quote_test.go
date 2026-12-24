@@ -122,11 +122,25 @@ func TestUpgradeQuotedPattern(t *testing.T) {
 }
 
 func TestUpgradeKeepsPatterns(t *testing.T) {
-	for _, v := range []string{strings.Repeat(`"id":\d+,`, 113), `\pL \Qa`, `C:\\Quelle\\\pL+`, `\Q;\`, `a "b\"c`, `'a' \d`} {
+	for _, v := range []string{strings.Repeat(`"id":\d+,`, 113), `\pL \Qa`, `C:\\Quelle\\\pL+`, `a "b\"c`, `'a' \d`} {
 		l, err := Read(Upgrade("drop[regex=true]:a.test;text:" + v))
-		if err != nil || strings.TrimSuffix(l.Action.Rules[0].Pattern, `\E`) != v {
+		if err != nil || l.Action.Rules[0].Pattern != v {
 			t.Errorf("%.40s: %+v %v", v, l, err)
 		}
+	}
+}
+
+func TestUpgradeWithoutQ(t *testing.T) {
+	for v, match := range map[string]string{`\Q{\"a\":"it's"}\E\d+`: `{\"a\":"it's"}12`, `\Q;\`: `;\`, `x\Qa.b` + "'\"": `xa.b'"`, `\Q` + strings.Repeat("a", 1021) + `\`: strings.Repeat("a", 1021) + `\`} {
+		l, err := Read(Upgrade("drop[regex=true]:a.test;text:" + v))
+		if err != nil {
+			t.Errorf("%.40s: %v", v, err)
+		} else if re, err := content.Regexp(l.Action.Rules[0].Pattern, true); err != nil || re.FindString(match) != match {
+			t.Errorf("%.40s: %s %v", v, l.Action.Rules[0].Pattern, err)
+		}
+	}
+	if l := `drop[regex=true]:a.test;text:abc\`; Upgrade(l) != l {
+		t.Error(Upgrade(l))
 	}
 }
 
