@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"slices"
 	"strconv"
 	"sync"
 	"syscall"
@@ -23,11 +24,14 @@ import (
 // (net/http closes connections that agreed on a name it does not know).
 const ALPN = "http/1.1"
 
-// Connections at once, in all and from one address: strangers' ones are
-// among them until their handshake has failed.
+// Connections at once: of controllers, from one address, and of those that
+// did not show yet who they are. A stranger may hold all of the last kind
+// until their handshakes fail, so a new one takes the place of the oldest:
+// a controller's handshake is done long before its turn comes.
 const (
 	maxConns   = 64
 	maxPerAddr = 8
+	maxPending = 32
 )
 
 // MaxBody is the longest request: a configuration with its rule lists.
@@ -45,7 +49,10 @@ type Options struct {
 	Control func(network, address string, c syscall.RawConn) error
 	// Allow says which addresses may connect (nil: any).
 	Allow func(netip.Addr) bool
-	Logf  func(string, ...any)
+	// Body is the longest request it reads, where memory is small (0:
+	// MaxBody).
+	Body int64
+	Logf func(string, ...any)
 }
 
 // Status is how it goes.
@@ -85,6 +92,9 @@ type Server struct {
 func New(o Options) *Server {
 	if o.Logf == nil {
 		o.Logf = func(string, ...any) {}
+	}
+	if o.Body <= 0 {
+		o.Body = MaxBody
 	}
 	allow, _ := auth.NewAllowList(nil)
 	return &Server{o: o, allow: allow, conf: &Config{}, seen: map[string]Seen{}}
@@ -189,7 +199,14 @@ func (s *Server) listen() error {
 	if err != nil {
 		return fmt.Errorf("control: %w", err)
 	}
+	l := newLimited(ln, s.o.Allow)
 	srv := &http.Server{
+		// A request came in, so the handshake is done: a controller.
+		ConnState: func(c net.Conn, st http.ConnState) {
+			if t, ok := c.(*tls.Conn); ok && st == http.StateActive {
+				l.known(t.NetConn())
+			}
+		},
 		Handler:           http.HandlerFunc(s.serve),
 		ReadHeaderTimeout: 10 * time.Second, // the handshake too
 		ReadTimeout:       30 * time.Second,
@@ -199,7 +216,7 @@ func (s *Server) listen() error {
 	}
 	s.srv, s.ln = srv, ln
 	go func() {
-		err := srv.Serve(tls.NewListener(&limited{Listener: ln, allow: s.o.Allow, perIP: map[netip.Addr]int{}}, auth.ServerTLS(id, s.allow, ALPN)))
+		err := srv.Serve(tls.NewListener(l, auth.ServerTLS(id, s.allow, ALPN)))
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		if s.srv != srv { // stopped by us
@@ -228,7 +245,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	// The whole request first: a controller removed while it still sends
 	// one is refused too.
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, MaxBody))
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, s.o.Body))
 	if err != nil {
 		refuse(http.StatusBadRequest)
 		return
@@ -272,9 +289,14 @@ type limited struct {
 	net.Listener
 	allow func(netip.Addr) bool
 
-	mu    sync.Mutex
-	all   int
-	perIP map[netip.Addr]int
+	mu      sync.Mutex
+	conns   int            // of controllers
+	pending []*limitedConn // the others, the oldest first
+	perIP   map[netip.Addr]int
+}
+
+func newLimited(ln net.Listener, allow func(netip.Addr) bool) *limited {
+	return &limited{Listener: ln, allow: allow, perIP: map[netip.Addr]int{}}
 }
 
 func (l *limited) Accept() (net.Conn, error) {
@@ -289,35 +311,72 @@ func (l *limited) Accept() (net.Conn, error) {
 			c.Close()
 			continue
 		}
-		l.mu.Lock()
-		full := l.all >= maxConns || l.perIP[ip] >= maxPerAddr
-		if !full {
-			l.all++
-			l.perIP[ip]++
-		}
-		l.mu.Unlock()
-		if full {
+		lc := &limitedConn{Conn: c, l: l, ip: ip}
+		oldest, ok := l.add(lc)
+		if !ok {
 			c.Close()
 			continue
 		}
-		return &limitedConn{Conn: c, done: func() {
-			l.mu.Lock()
-			defer l.mu.Unlock()
-			l.all--
-			if l.perIP[ip]--; l.perIP[ip] == 0 {
-				delete(l.perIP, ip)
-			}
-		}}, nil
+		if oldest != nil {
+			oldest.Close()
+		}
+		return lc, nil
+	}
+}
+
+// add counts c, unless there are too many. oldest is to be closed for it.
+func (l *limited) add(c *limitedConn) (oldest *limitedConn, ok bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.conns >= maxConns || l.perIP[c.ip] >= maxPerAddr {
+		return nil, false
+	}
+	if len(l.pending) >= maxPending {
+		oldest = l.pending[0]
+	}
+	l.pending = append(l.pending, c)
+	l.perIP[c.ip]++
+	return oldest, true
+}
+
+// known: c is a controller's.
+func (l *limited) known(c net.Conn) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if i := l.waits(c); i >= 0 {
+		l.pending[i].known = true
+		l.pending = slices.Delete(l.pending, i, i+1)
+		l.conns++
+	}
+}
+
+// waits is the place of c in pending, or -1. l.mu is held.
+func (l *limited) waits(c net.Conn) int {
+	return slices.IndexFunc(l.pending, func(x *limitedConn) bool { return x == c })
+}
+
+func (l *limited) remove(c *limitedConn) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if c.known {
+		l.conns--
+	} else if i := l.waits(c); i >= 0 {
+		l.pending = slices.Delete(l.pending, i, i+1)
+	}
+	if l.perIP[c.ip]--; l.perIP[c.ip] == 0 {
+		delete(l.perIP, c.ip)
 	}
 }
 
 type limitedConn struct {
 	net.Conn
-	once sync.Once
-	done func()
+	l     *limited
+	ip    netip.Addr
+	known bool // l.mu
+	once  sync.Once
 }
 
 func (c *limitedConn) Close() error {
-	c.once.Do(c.done)
+	c.once.Do(func() { c.l.remove(c) })
 	return c.Conn.Close()
 }
