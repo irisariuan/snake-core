@@ -19,6 +19,7 @@ import (
 
 	"github.com/irisariuan/snake-core/config"
 	"github.com/irisariuan/snake-core/shared/content"
+	"github.com/irisariuan/snake-core/shared/control"
 	"github.com/irisariuan/snake-core/shared/inspect"
 	mitm "github.com/irisariuan/snake-core/shared/intercept"
 	"github.com/irisariuan/snake-core/shared/parsed"
@@ -272,7 +273,7 @@ func mitmRoutes(mux *http.ServeMux, d mitmAPI) {
 	// The older list for all connections goes to the policies' own lists
 	// (config.Config.MoveMITM). {"name"} is what a new policy is called.
 	mux.HandleFunc("POST /v1/mitm/move", func(w http.ResponseWriter, r *http.Request) {
-		if fromController(r) {
+		if control.FromController(r) {
 			fail(w, http.StatusForbidden, onlyHere)
 			return
 		}

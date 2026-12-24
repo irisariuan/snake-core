@@ -17,6 +17,7 @@ import (
 
 	"github.com/irisariuan/snake-core/config"
 	"github.com/irisariuan/snake-core/engine"
+	"github.com/irisariuan/snake-core/shared/control"
 	"github.com/irisariuan/snake-core/shared/extension"
 	"github.com/irisariuan/snake-core/shared/extension/worker"
 	"github.com/irisariuan/snake-core/shared/match"
@@ -428,7 +429,7 @@ func (x *extensions) views() []ExtensionView {
 // not learn which extensions the person here allowed.
 func statusFor(r *http.Request, d api) Status {
 	s := d.Status()
-	if fromController(r) {
+	if control.FromController(r) {
 		s.Extensions = nil
 	}
 	return s
@@ -502,7 +503,7 @@ func trialOf(t extension.Trial, set func(*Trial)) Trial {
 func extensionRoutes(mux *http.ServeMux, d api) {
 	route := func(pattern string, f func(w http.ResponseWriter, r *http.Request, x *extensions)) {
 		mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
-			if fromController(r) { // controlled does not let them come here either
+			if control.FromController(r) { // controlled does not let them come here either
 				fail(w, http.StatusForbidden, onlyHere)
 				return
 			}

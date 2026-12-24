@@ -72,10 +72,7 @@ func (d *Daemon) Handler() http.Handler {
 type serverAPI interface {
 	Server() ServerView
 	SetServer(c *config.Server, sent SentParts, revision string) error
-	PairWait(name string, enter bool) (snakeypair.Status, error)
-	PairStatus(id string) (snakeypair.Status, error)
-	PairAnswer(id string, match bool) (snakeypair.Status, error)
-	PairCancel(id string) (snakeypair.Status, error)
+	control.Pairer
 	OpenVPNAddClient(name, host string) (string, error)
 	OpenVPNRemoveClient(name string) error
 	WireGuardAddClient(name, host string) (string, error)
@@ -178,7 +175,7 @@ func handler(d api) http.Handler {
 	})
 	mux.HandleFunc("PUT /v1/config", func(w http.ResponseWriter, r *http.Request) {
 		rev := r.URL.Query().Get("revision")
-		if rev == "" && fromController(r) {
+		if rev == "" && control.FromController(r) {
 			// The person at the computer may be changing it too.
 			fail(w, http.StatusPreconditionRequired, "say which revision of the settings the change was made from")
 			return
@@ -193,18 +190,18 @@ func handler(d api) http.Handler {
 			fail(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		keepMITM(body, d.Config(), cfg, fromController(r))
+		keepMITM(body, d.Config(), cfg, control.FromController(r))
 		keepExtensions(body, d.Config(), cfg)
 		if err := rules.CheckSize(cfg); err != nil {
 			fail(w, http.StatusBadRequest, err.Error())
 			return
 		}
 		made := ""
-		if fromController(r) && setsMITM(d.Config(), cfg) {
+		if control.FromController(r) && setsMITM(d.Config(), cfg) {
 			fail(w, http.StatusForbidden, onlyHere)
 			return
 		}
-		if fromController(r) {
+		if control.FromController(r) {
 			was := d.Config()
 			cfg.HoldRedirects(was, func(p config.Policy) config.Policy { return policyBefore(was, p) })
 		}
@@ -325,7 +322,7 @@ func handler(d api) http.Handler {
 			fail(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		o := rules.Options{Mode: q.Mode, Cursor: -1, Apps: q.Apps, Stat: runtime.GOOS != "ios" && runtime.GOOS != "android" && !fromController(r),
+		o := rules.Options{Mode: q.Mode, Cursor: -1, Apps: q.Apps, Stat: runtime.GOOS != "ios" && runtime.GOOS != "android" && !control.FromController(r),
 			Extensions: d.Config().ExtensionNames()}
 		if q.Cursor != nil {
 			o.Cursor = *q.Cursor
@@ -501,7 +498,7 @@ func handler(d api) http.Handler {
 				return
 			}
 			json.Unmarshal(body, &has)
-			if fromController(r) {
+			if control.FromController(r) {
 				c.DropSecrets()
 			}
 			rev, err := serverRevision(r)
@@ -520,7 +517,7 @@ func handler(d api) http.Handler {
 			writeJSON(w, sv.Server())
 		})
 		// Pairing a device with this server by icons.
-		pairRoutes(mux, "/v1/server/pair", sv.PairWait, sv.PairStatus, sv.PairAnswer, sv.PairCancel)
+		control.PairRoutes(mux, "/v1/server/pair", sv)
 		addClient := func(add func(name, host string) (string, error)) http.HandlerFunc {
 			return func(w http.ResponseWriter, r *http.Request) {
 				var q struct{ Name, Host string }
@@ -559,7 +556,10 @@ func handler(d api) http.Handler {
 		computerRoutes(mux, c.computersPath(), c.computerDial())
 	}
 	if c, ok := d.(controlAPI); ok {
-		controlRoutes(mux, c)
+		if m := c.manager(); m != nil { // nil while newControl makes it: not for controllers
+			m.Routes(mux)
+		}
+		control.PolicyRoutes(mux, c.Policies, c.SetPolicy)
 	}
 	mux.HandleFunc("GET /v1/records", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, d.Records()) })
 	mux.HandleFunc("POST /v1/test", func(w http.ResponseWriter, r *http.Request) {
@@ -578,7 +578,7 @@ func handler(d api) http.Handler {
 		}
 		app := config.App{Path: q.App, ID: q.ID}
 		v, err := decide.Verdict{}, error(nil)
-		if t, ok := d.(*Daemon); ok && fromController(r) {
+		if t, ok := d.(*Daemon); ok && control.FromController(r) {
 			// Whether an extension is allowed here is not for it to know, nor
 			// does code of the person here run for what it types.
 			v, err = t.testAsking(app, q.Name, dst, nil)
@@ -610,7 +610,7 @@ func handler(d api) http.Handler {
 		if q.Has("tunnel") {
 			p, err = d.TunnelPath(r.Context(), q.Get("tunnel"))
 		} else if id, bad := strconv.Atoi(q.Get("policy")); bad != nil {
-			err = errNoPolicy
+			err = control.ErrNoPolicy
 		} else {
 			p, err = d.Path(r.Context(), id)
 		}
@@ -662,47 +662,6 @@ func joinPairing(w http.ResponseWriter, r *http.Request, store *joinStore, join 
 			t.Cancel()
 		}
 	}
-}
-
-// pairRoutes adds the calls of a wait for a device under path.
-func pairRoutes(mux *http.ServeMux, path string, wait func(name string, enter bool) (snakeypair.Status, error), status func(string) (snakeypair.Status, error), answer func(string, bool) (snakeypair.Status, error), cancel func(string) (snakeypair.Status, error)) {
-	out := func(w http.ResponseWriter, st snakeypair.Status, err error) {
-		switch {
-		case errors.Is(err, errNoPairing):
-			fail(w, http.StatusNotFound, err.Error())
-		case err != nil:
-			fail(w, http.StatusConflict, err.Error())
-		default:
-			writeJSON(w, st)
-		}
-	}
-	mux.HandleFunc("POST "+path, func(w http.ResponseWriter, r *http.Request) {
-		var q struct {
-			Name   string
-			Colors bool
-		}
-		if r.ContentLength != 0 && !readJSON(w, r, &q) {
-			return
-		}
-		st, err := wait(q.Name, q.Colors)
-		out(w, st, err)
-	})
-	mux.HandleFunc("GET "+path, func(w http.ResponseWriter, r *http.Request) {
-		st, err := status("")
-		out(w, st, err)
-	})
-	mux.HandleFunc("POST "+path+"/{id}/answer", func(w http.ResponseWriter, r *http.Request) {
-		var q struct{ Match bool }
-		if !readJSON(w, r, &q) {
-			return
-		}
-		st, err := answer(r.PathValue("id"), q.Match)
-		out(w, st, err)
-	})
-	mux.HandleFunc("POST "+path+"/{id}/cancel", func(w http.ResponseWriter, r *http.Request) {
-		st, err := cancel(r.PathValue("id"))
-		out(w, st, err)
-	})
 }
 
 func writeJSON(w http.ResponseWriter, v any) {

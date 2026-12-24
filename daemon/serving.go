@@ -66,9 +66,10 @@ func (d *Daemon) serving(c *config.Server) {
 	// Rules change only when they differ from the last ones set (each
 	// change is several netsh runs); the first call clears what a
 	// helper that died left.
-	d.mu.Lock()
-	ctl := d.ctlConf
-	d.mu.Unlock()
+	var ctl *control.Config
+	if d.ctl != nil {
+		ctl = d.ctl.Config()
+	}
 	rules := firewallRules(c, ctl)
 	if !d.rulesSet || !slices.EqualFunc(rules, d.rules, sameRule) {
 		if err := setInbound(ServingRules, rules); err != nil {

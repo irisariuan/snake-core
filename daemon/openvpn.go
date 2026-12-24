@@ -8,6 +8,7 @@ import (
 
 	"github.com/irisariuan/snake-core/config"
 	"github.com/irisariuan/snake-core/ovpnsrv"
+	"github.com/irisariuan/snake-core/shared/snakeypair"
 )
 
 // The OpenVPN server's clients (package ovpnsrv):
@@ -43,7 +44,7 @@ func (d *Daemon) OpenVPNAddClient(name, host string) (string, error) {
 // profile, and applies the change.
 func (d *Daemon) addVPNClient(name, host string, add func(c *config.Server, name, host string) (string, error)) (string, error) {
 	name = strings.TrimSpace(name)
-	if name == "" || !goodName(name) {
+	if name == "" || !snakeypair.GoodName(name) {
 		return "", errors.New("a device name is one line of up to 40 letters, without control characters")
 	}
 	d.srvMu.Lock()
