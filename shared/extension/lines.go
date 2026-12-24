@@ -405,30 +405,22 @@ func some(lines []Shown) []Shown {
 // cut shortens long lines of a message: those that changed to where they
 // differ from the one that is most like them.
 func cut(lines []Shown) []Shown {
-	for i := 0; i < len(lines); {
-		from := i
-		for i < len(lines) && lines[i].Kind != "" {
-			i++
+	texts := map[string][]string{}
+	for _, l := range lines {
+		if l.Kind != "" {
+			texts[l.Kind] = append(texts[l.Kind], l.Text)
 		}
-		if i == from {
-			lines[i].Text = around(lines[i].Text, 0)
-			i++
+	}
+	other := map[string]string{"+": "-", "-": "+"}
+	for i, l := range lines {
+		if len(l.Text) <= lineMost {
 			continue
 		}
-		at := make([]int, i-from)
-		for j := from; j < i; j++ {
-			if len(lines[j].Text) <= lineMost {
-				continue
-			}
-			for _, other := range lines[from:i] {
-				if other.Kind != lines[j].Kind {
-					at[j-from] = max(at[j-from], same(lines[j].Text, other.Text))
-				}
-			}
+		at := 0
+		for _, t := range texts[other[l.Kind]] {
+			at = max(at, same(l.Text, t))
 		}
-		for j := from; j < i; j++ {
-			lines[j].Text = around(lines[j].Text, at[j-from])
-		}
+		lines[i].Text = around(l.Text, at)
 	}
 	return lines
 }

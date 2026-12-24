@@ -161,6 +161,12 @@ func TestLinesApart(t *testing.T) {
 	if got := count(out); !strings.HasSuffix(got, want) || !strings.Contains(got, "c1;") || !strings.Contains(got, "c2;") || len(out) > linesMost+10 {
 		t.Errorf("%d %s", len(out), got)
 	}
+	// An unchanged line may stand between the two.
+	one, two := long+"1\nx", "x\n"+long+"2"
+	m, n = Message{Status: 200, Body: &one}, Message{Status: 200, Body: &two}
+	if got := count(MessageLines(m, &n)); !strings.Contains(got, "c1;") || !strings.Contains(got, "c2;") {
+		t.Error(got)
+	}
 	// Ends of lines, next to another change.
 	crlf, lf := "a\r\nb", "a\nb"
 	m, n = Message{Status: 200, Body: &crlf}, Message{Status: 404, Body: &lf}
