@@ -35,6 +35,9 @@ const (
 	ContentReplace = config.ContentReplace
 )
 
+// KeepAll is MITM.KeepBodies without a limit.
+const KeepAll = config.KeepAll
+
 // ParseApp parses one app rule, with or without options.
 func ParseApp(raw string) (AppRule, error) { return config.ParseApp(raw) }
 
