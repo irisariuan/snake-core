@@ -96,6 +96,18 @@ func TestFakeForm(t *testing.T) {
 			t.Errorf("%+v was written: %q", f, line)
 		}
 	}
+	f, ok := ReadFake("fake:a.test/x  # for  the test")
+	if !ok || f.Comment != "for the test" {
+		t.Errorf("%+v", f)
+	}
+	f.Status, f.Type = 404, "  "
+	if line, err := f.Line(); err != nil || line != "fake[status=404]:a.test/x # for the test" {
+		t.Error(line, err)
+	}
+	f.Body = "x" // which would go on over the comment
+	if line, err := f.Line(); err != nil || line != "# for the test\nfake[status=404]:a.test/x;body:x" {
+		t.Error(line, err)
+	}
 	if _, ok := ReadFake("drop:a.test"); ok {
 		t.Error("another line")
 	}

@@ -143,7 +143,7 @@ func TestFakePausedMeanwhile(t *testing.T) {
 	near, far := net.Pipe()
 	defer func() { _ = near.Close() }()
 	go func() {
-		_, _, _ = r.Intercept(Request{App: r.app, Name: "all.example", Client: far, Began: func() uint64 { r.EndFakes(); return 0 }})
+		_, _, _ = r.Intercept(Request{App: r.app, Ended: r.Ended(), Name: "all.example", Client: far, Began: func() uint64 { r.EndFakes(); return 0 }})
 	}()
 	_ = near.SetDeadline(time.Now().Add(5 * time.Second))
 	c := tls.Client(near, &tls.Config{ServerName: "all.example", RootCAs: r.trusted()})
@@ -240,7 +240,7 @@ func alone(t *testing.T, r *rig, h2 bool) *http.Client {
 			go func() {
 				defer func() { _ = c.Close() }()
 				h, _, in := sni.TCPHello(c)
-				if up, done, err := r.Intercept(Request{App: r.app, Name: h.ServerName, ALPN: h.ALPN, Client: in}); !done || up != nil {
+				if up, done, err := r.Intercept(Request{App: r.app, Ended: r.Ended(), Name: h.ServerName, ALPN: h.ALPN, Client: in}); !done || up != nil {
 					t.Errorf("%s: done %v, up %v, %v", h.ServerName, done, up, err)
 				}
 			}()
@@ -289,10 +289,10 @@ func TestFakeWithoutSite(t *testing.T) {
 	if len(s.states()) != 0 {
 		t.Error("the site was reached")
 	}
-	if up, done, err := r.Intercept(Request{App: r.app, Name: "other.example", ALPN: []string{"h2"}}); up != nil || done || err != nil {
+	if up, done, err := r.Intercept(Request{App: r.app, Ended: r.Ended(), Name: "other.example", ALPN: []string{"h2"}}); up != nil || done || err != nil {
 		t.Errorf("no line for it: %v %v %v", up, done, err)
 	}
-	if up, done, err := r.Intercept(Request{App: r.app, Name: "all.example", ALPN: []string{"imap"}}); up != nil || done || err != nil {
+	if up, done, err := r.Intercept(Request{App: r.app, Ended: r.Ended(), Name: "all.example", ALPN: []string{"imap"}}); up != nil || done || err != nil {
 		t.Errorf("another protocol: %v %v %v", up, done, err)
 	}
 }

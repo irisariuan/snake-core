@@ -426,6 +426,9 @@ type Request struct {
 	ALPN   []string // the protocols in it
 	// Client is the app's connection, from the ClientHello on.
 	Client net.Conn
+	// Ended is Proxy.Ended as it was before fake: lines were last found to
+	// count for the connection.
+	Ended uint64
 	// Up is a connection to the site, with nothing sent on it yet, and
 	// Redial opens another one the same way. Without them (nil) only what
 	// fake: lines answer is answered: see Fakes.
@@ -465,7 +468,6 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 	if c == nil || !c.On || ca == nil {
 		return r.Up, false, nil
 	}
-	ended := m.ended.Load()
 	k := keyOf(r.App, r.Name)
 	// What fake: lines answer needs no site.
 	fakes, always := c.rulesFor(r.Policy, r.App, r.Name).Fakes(r.Name)
@@ -602,7 +604,7 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 		}
 	}
 	set := m.cfg.Load().rulesFor(r.Policy, r.App, r.Name)
-	o := &open{app: r.App, policy: r.Policy, name: r.Name, alone: site == nil, fakes: ended}
+	o := &open{app: r.App, policy: r.Policy, name: r.Name, alone: site == nil, fakes: r.Ended}
 	m.track(o, true)
 	defer m.track(o, false)
 	if proto == "" && (slices.Contains(r.ALPN, "http/1.1") || fakes && len(r.ALPN) == 0) {
@@ -827,6 +829,9 @@ func (m *Proxy) begun(o *open, http bool, stop func()) {
 	m.mu.Unlock()
 	m.recheck(o) // the settings may have changed since it was decided
 }
+
+// Ended counts the calls of EndFakes.
+func (m *Proxy) Ended() uint64 { return m.ended.Load() }
 
 // EndFakes ends the connections on which fake: lines may answer, once the
 // requests under way are answered: Snake is paused.

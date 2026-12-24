@@ -102,7 +102,8 @@ func Fakes(rules []*Rule, name string) (some, all bool) {
 
 // FakeFor returns the first of the rules that answers a request to a site
 // itself; nil: none does. path is the one that was asked for, without the
-// query. It may read some of the body and leaves req with all of it. Without
+// query. It may read some of the body and leaves req with all of it, unless a
+// rule answers and the length of the body is not known. Without
 // sized the length of the body is not known, and only what comes of it at once
 // is looked at (peekWait). An error
 // is that of a rule that blocks the body on its way.
@@ -136,6 +137,9 @@ func FakeFor(rules []*Rule, req *http.Request, host, path string, sized bool) (*
 			hit = r.matches(body)
 		}
 		if hit {
+			if a, ok := req.Body.(*ahead); ok {
+				_ = a.Close() // nobody reads on
+			}
 			return r, nil
 		}
 	}

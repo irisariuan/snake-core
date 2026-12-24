@@ -59,10 +59,12 @@ func (e *Engine) hidesName(h sni.Hello, known []string, dst netip.AddrPort) bool
 // what it returns is to be joined.
 func (e *Engine) intercept(app config.App, policy int, known []string, dst netip.AddrPort, in, out net.Conn, seq uint64, redial func(context.Context) (net.Conn, error)) (_, _ net.Conn, done bool) {
 	h, whole, in := sni.TCPHello(in)
-	if !whole || e.hidesName(h, known, dst) || !e.mitm.Wants(app, policy, h.ServerName) {
+	ended := e.mitm.Ended()
+	// Again whether it is paused: the program may have taken its time.
+	if !whole || e.hidesName(h, known, dst) || !e.intercepts(app, policy, dst) || !e.mitm.Wants(app, policy, h.ServerName) {
 		return in, out, false
 	}
-	up, done, err := e.mitm.Intercept(mitm.Request{App: app, Policy: policy, Name: h.ServerName, ALPN: h.ALPN, Client: in, Up: out, Redial: redial,
+	up, done, err := e.mitm.Intercept(mitm.Request{App: app, Policy: policy, Name: h.ServerName, ALPN: h.ALPN, Client: in, Up: out, Ended: ended, Redial: redial,
 		Ask: e.askFor(app, h.ServerName), Began: func() uint64 {
 			e.change(seq, func(r *Record) { r.Intercepted, r.Conn = true, seq })
 			return seq
