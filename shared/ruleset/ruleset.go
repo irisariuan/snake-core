@@ -51,6 +51,9 @@ type Flow struct {
 	// NoSteps leaves the if:, route: and drop[...]: rules out, and with
 	// them the sessions: only the plain rules count.
 	NoSteps bool
+	// Extensions is what the extensions of extension: rules said about the
+	// flow. nil: they count as failed. With NoSteps they are not asked.
+	Extensions *Said
 	// reverse: Names are those of Reverse.
 	reverse bool
 	// leftOut: an exclusion has one of the reverse names, so what a rule
@@ -134,7 +137,7 @@ func Compile(prefix string, domains []string, asns []int, cidrs []string, asn AS
 			d.drops[had+j].drop = d.set.DropASNTypes[i]
 		}
 	}
-	d.routes = len(d.set.Include)+len(d.set.Session)+len(d.set.Redirects)+len(cidrs)+len(asns) > 0 || d.steps.route()
+	d.routes = len(d.set.Include)+len(d.set.Session)+len(d.set.Redirects)+len(d.set.Extensions)+len(cidrs)+len(asns) > 0 || d.steps.route()
 	return d
 }
 
@@ -186,6 +189,9 @@ type Answer struct {
 	// address instead or, with Browser, the browser is sent there.
 	To      string
 	Browser bool
+	// Unsure is the extension: rule that would route the flow if its
+	// extension had not failed; only with None.
+	Unsure string
 }
 
 // Match finds the rule for the flow in the rules a policy has for its app, in
@@ -193,7 +199,8 @@ type Answer struct {
 // later policies, then drop rules come before include rules. if:, route:
 // and drop[...]: rules do one or the other (steps); when they say nothing
 // the other rules for the name do. A redirect: rule comes before all that
-// route. policy is what the sessions of its if:, route: and drop[...]: rules
+// route. An extension: rule is asked once nothing else refuses the flow, and
+// routes what no other rule of the policy does. policy is what the sessions of its if:, route: and drop[...]: rules
 // are kept by.
 func Match(policy int, ds []*Rules, f Flow) Answer {
 	var buf [4]match.Result
@@ -250,6 +257,10 @@ func Match(policy int, ds []*Rules, f Flow) Answer {
 			return Answer{What: Drop, Rule: d.prefix + say[i].rule, DropType: say[i].drop}
 		}
 	}
+	ext := extensions(ds, f)
+	if ext.What == Drop {
+		return ext
+	}
 	name := ""
 	if len(f.Names) > 0 {
 		name = f.Names[0]
@@ -278,7 +289,7 @@ func Match(policy int, ds []*Rules, f Flow) Answer {
 			return Answer{What: Route, Rule: d.prefix + rule}
 		}
 	}
-	return Answer{}
+	return ext
 }
 
 // excludes: an exclusion has one of the names.

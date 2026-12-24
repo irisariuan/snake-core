@@ -169,6 +169,9 @@ type Engine struct {
 	// mitm intercepts HTTPS (intercept.go); nil: never.
 	mitm *mitm.Proxy
 
+	// said is what extensions said lately (extension.go).
+	said said
+
 	names *names
 	// reverse are the reverse DNS names of addresses (reverse.go).
 	reverse rdns.Cache
@@ -726,8 +729,14 @@ func private(r *route, dst netip.Addr) bool { return r.v.Rule == decide.RuleAll 
 func (e *Engine) plan(f decide.Flow) route { return e.planOr(f, f.Network != "") }
 
 // planOr is plan; opening: the connection is about to be opened, so what
-// is decided is remembered.
+// is decided is remembered. It may ask extensions, so e.mu is not held.
 func (e *Engine) planOr(f decide.Flow, opening bool) route {
+	f.Extensions = e.answers(f, func(f decide.Flow) { e.planNow(f, false) })
+	return e.planNow(f, opening)
+}
+
+// planNow is planOr by what f.Extensions says.
+func (e *Engine) planNow(f decide.Flow, opening bool) route {
 	f.Near = e.Near(f.Dst)
 	e.mu.RLock()
 	defer e.mu.RUnlock()
@@ -1678,6 +1687,29 @@ func (e *Engine) answer(ctx context.Context, app config.App, server netip.AddrPo
 	return e.answerIn(ctx, time.Now(), app, server, network, q, nil, 2)
 }
 
+// noSuchName reports whether the lookup of name by app is answered "no such
+// name" here, and by whose word.
+func (e *Engine) noSuchName(app config.App, name string) (v decide.Verdict, no bool) {
+	look := func(f decide.Flow) {
+		e.mu.RLock()
+		defer e.mu.RUnlock()
+		f.At, f.Sessions = e.at, e.sessions
+		paused := e.pause.Active(time.Now())
+		v, no = decide.Verdict{}, false
+		if !paused {
+			v, no = e.dec.NoSuchName(f)
+		}
+		if !no && (!paused || e.pause.KeepKill) {
+			f.KillOnly = paused
+			v, no = e.dec.RefusesLookup(f)
+		}
+	}
+	f := decide.Flow{App: app, Names: []string{name}, Lookup: true}
+	f.Extensions = e.answers(f, look)
+	look(f)
+	return v, no
+}
+
 // answerIn is answer, which begins anew up to tries times when what it goes
 // by changes before the lookup goes out directly. led: q asks for where a
 // redirect: rule leads that flow, and goes the way of the rule's policy.
@@ -1688,20 +1720,7 @@ func (e *Engine) answerIn(ctx context.Context, start time.Time, app config.App, 
 	}
 	name, ok := question(q)
 	if ok {
-		e.mu.RLock()
-		f := decide.Flow{App: app, Names: []string{name}, Lookup: true, At: e.at, Sessions: e.sessions}
-		paused := e.pause.Active(time.Now())
-		var v decide.Verdict
-		no := false
-		if !paused {
-			v, no = e.dec.NoSuchName(f)
-		}
-		if !no && (!paused || e.pause.KeepKill) {
-			f.KillOnly = paused
-			v, no = e.dec.RefusesLookup(f)
-		}
-		e.mu.RUnlock()
-		if no {
+		if v, no := e.noSuchName(app, name); no {
 			if resp, err := nxdomain(q); err == nil {
 				rec := Record{Time: time.Now(), Network: network, App: app, Dst: server.String(), Name: name,
 					Verdict: v, Via: "block", Lookup: true}

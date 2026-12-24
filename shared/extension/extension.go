@@ -18,8 +18,9 @@ package extension
 import (
 	"errors"
 	"fmt"
-	"regexp"
 	"time"
+
+	"github.com/irisariuan/snake-core/shared/match"
 )
 
 // The functions that an extension can have. Snake calls no others.
@@ -116,21 +117,9 @@ func KindOf(err error) Kind {
 	return ""
 }
 
-var nameForm = regexp.MustCompile(`^[\p{L}\p{N}][\p{L}\p{M}\p{N}._-]*$`)
-
 // CheckName says what is wrong with the name of an extension. A name stands
 // in rules, so it has none of the signs that have a meaning there.
-func CheckName(name string) error {
-	switch {
-	case name == "":
-		return errors.New("an extension needs a name")
-	case len(name) > 64:
-		return errors.New("the name of an extension is too long")
-	case !nameForm.MatchString(name):
-		return errors.New("the name of an extension has only letters, digits, dots, - and _")
-	}
-	return nil
-}
+func CheckName(name string) error { return match.CheckExtensionName(name) }
 
 // Connection is what function connection is told, as its argument c.
 type Connection struct {
@@ -140,9 +129,17 @@ type Connection struct {
 	Address  string   `json:"address"`
 	Port     int      `json:"port"`
 	Protocol string   `json:"protocol"` // "tcp" or "udp"
-	App      string   `json:"app"`      // "" where it is not known
-	Device   string   `json:"device"`
-	Network  string   `json:"network"` // the network the device is on
+	// App is the program: its bundle or package id, else its path; ""
+	// where it is not known. Apps has all that it goes by: also the paths
+	// of the programs that started it or that it works for. Never nil in the
+	// script.
+	App     string   `json:"app"`
+	Apps    []string `json:"apps"`
+	Device  string   `json:"device"`  // a device that this one serves, or ""
+	Network string   `json:"network"` // the saved router the device is at, or ""
+	// Lookup: the name is being looked up, for connections that come after.
+	// There is no address yet, and port and protocol are a guess.
+	Lookup bool `json:"lookup"`
 	// The time on the clock of the device. Weekday is 0 on Sunday.
 	Hour    int `json:"hour"`
 	Minute  int `json:"minute"`

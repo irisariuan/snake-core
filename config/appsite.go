@@ -173,6 +173,9 @@ func ParseAppSite(line string) (AppSite, error) {
 	if match.IsRoute(rule) {
 		return s, errors.New("if: and route: rules cannot be for one app")
 	}
+	if match.IsExtension(rule) {
+		return s, errors.New("extension: rules cannot be for one app: the extension is told which app it is")
+	}
 	if len(match.Group([]string{rule, "x"})) == 1 {
 		return s, errors.New("a rule for one app stands on one line: its brackets are not closed")
 	}

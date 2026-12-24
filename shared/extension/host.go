@@ -383,6 +383,9 @@ func connectionQuestion(c Connection) question {
 	if c.Names == nil {
 		c.Names = []string{}
 	}
+	if c.Apps == nil {
+		c.Apps = []string{}
+	}
 	return question{Function: OnConnection, Head: encode(c)}
 }
 

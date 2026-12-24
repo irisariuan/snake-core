@@ -127,6 +127,19 @@ type Options struct {
 	// the tags of app[tag=...] lines come from. nil: not known, and
 	// unknown tags are not reported.
 	Apps *string
+	// Extensions are the names of the extensions of the settings, for
+	// extension: rules. nil: not known, and they are neither suggested nor
+	// reported as missing.
+	Extensions []string
+}
+
+// hasExtension reports whether the extension that rule t asks is there.
+func (o *Options) hasExtension(t string) (name string, ok bool) {
+	p, err := match.Parse(t)
+	if err != nil || o.Extensions == nil {
+		return "", true
+	}
+	return p.Value, slices.ContainsFunc(o.Extensions, func(n string) bool { return match.ExtensionKey(n) == match.ExtensionKey(p.Value) })
 }
 
 // isAppLine: the line is about an app itself, not a site for one app.
@@ -306,6 +319,11 @@ func Check(text string, o Options) Result {
 			sites = append(sites, t)
 			siteLine = append(siteLine, i)
 			note = dropNote(t)
+			if match.IsExtension(t) {
+				if name, ok := o.hasExtension(t); !ok {
+					ln.Warning = "there is no extension " + strconv.Quote(name) + ": until there is one, the rule counts as an extension that gives no answer"
+				}
+			}
 			if !isRegex(t) && (strings.Contains(t, "://") || strings.Contains(match.StripComment(t), "/") && !match.IsRoute(t)) {
 				if p, err := match.Parse(t); err == nil && !p.Negate && p.Kind == match.Suffix {
 					ln.Warning = "only the site's name counts: " + p.Value
@@ -760,6 +778,9 @@ func siteParts(l string, lead int) []Part {
 	if match.IsRedirect(l[at:end]) {
 		return append(append(body, redirectParts(l, at, end)...), out...)
 	}
+	if match.IsExtension(l[at:end]) {
+		return append(append(body, extensionParts(l, at, end)...), out...)
+	}
 	if match.IsRoute(l[at:end]) || match.IsDropExpr(l[at:end]) || strings.ContainsAny(l[at:end], "();") && strings.Contains(lowerASCII(l[at:end]), ":") {
 		body = append(body, routeParts(l, at, end)...)
 		return append(body, out...)
@@ -826,6 +847,28 @@ func redirectParts(l string, from, to int) []Part {
 	out = append(out, part(l, semi, semi+1, Operator), part(l, semi+1, target, Keyword))
 	side(target, to)
 	return out
+}
+
+// extensionParts colours an extension: rule.
+func extensionParts(l string, from, to int) []Part {
+	at := from + strings.IndexByte(l[from:to], ':') + 1
+	if at == from { // options that have not ended
+		return optionsOf(l, from, to)
+	}
+	out := []Part{part(l, from, at, Keyword)}
+	if strings.IndexByte(l[from:at], '[') >= 0 {
+		out = optionsOf(l, from, at)
+	}
+	semi := strings.IndexByte(l[at:to], ';')
+	if semi < 0 {
+		return append(out, part(l, at, to, Name))
+	}
+	semi += at
+	out = append(out, part(l, at, semi, Name), part(l, semi, semi+1, Operator))
+	if i := strings.IndexByte(l[semi:to], ':'); i >= 0 {
+		return append(out, part(l, semi+1, semi+i+1, Keyword), part(l, semi+i+1, to, Name))
+	}
+	return append(out, part(l, semi+1, to, Keyword))
 }
 
 // optionsOf colours redirect[mode=...]: in l[from:to].
@@ -1063,7 +1106,7 @@ func complete(text string, o Options) *Completion {
 		add(startApps, p)
 		return trim(c)
 	}
-	r := suggest.Rule{Base: base, Names: o.Recent.Names}
+	r := suggest.Rule{Base: base, Names: o.Recent.Names, Extensions: o.Extensions}
 	if base > 0 {
 		r.App = func(rule string) bool {
 			_, err := config.ParseAppSite("app[tag=x]:" + rule)

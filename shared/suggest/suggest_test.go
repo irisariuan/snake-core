@@ -55,6 +55,9 @@ func TestOptionTable(t *testing.T) {
 		if o.name == "mode" {
 			r = optionRule{word: "redirect", target: "a.example;to:b.example"}
 		}
+		if o.name == "onfail" {
+			r = optionRule{word: "extension", target: "name"}
+		}
 		for _, v := range o.values {
 			opts := o.name + "=" + v.Text
 			if o.name == "set" {

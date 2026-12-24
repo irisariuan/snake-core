@@ -7,8 +7,8 @@ import (
 	"github.com/irisariuan/snake-core/shared/match"
 )
 
-// option is an option of drop[...]:, route[...]: and session[...]: with
-// the values suggested for it. Which rules take it, and with which other
+// option is an option of drop[...]:, route[...]:, session[...]: and the
+// others with the values suggested for it. Which rules take it, and with which other
 // options, is asked of the rules' own parser (optionRule.takes).
 type option struct {
 	name, detail string
@@ -52,11 +52,14 @@ var ruleOptions = []option{
 		// Devices and groups work on routers only: Rule.Share.
 		{Text: "global", Detail: "every device of the policy", Kind: "value"},
 	}},
+	{"onfail", "what happens when the extension gives no answer", []Item{
+		{Text: "block", Detail: "the connection is blocked", Kind: "value"},
+	}},
 }
 
 // optionRule is a rule whose options are being typed.
 type optionRule struct {
-	word   string                 // drop, route, session or redirect
+	word   string                 // drop, route, session, redirect or extension
 	branch bool                   // an action of an if: rule
 	target string                 // what the rule is about, as far as it matters
 	app    func(rule string) bool // Rule.App
@@ -107,7 +110,7 @@ func optionStart(p string, base int) (at int, word string, ok bool) {
 	if i < base || strings.Contains(p[i:], "]") || strings.Contains(p[:i], " #") {
 		return 0, "", false
 	}
-	for _, w := range []string{"drop", "route", "session", "redirect"} {
+	for _, w := range []string{"drop", "route", "session", "redirect", "extension"} {
 		n := i - len(w)
 		if n >= base && strings.EqualFold(p[n:i], w) && (n == base || strings.IndexByte(":; \t", p[n-1]) >= 0) {
 			return i + 1, w, true
@@ -129,6 +132,9 @@ func (s Rule) optionItems(word, before, typed, after string) (items []Item, from
 	if word == "redirect" {
 		r.target = "example.com;to:www.example.com"
 	}
+	if word == "extension" {
+		r.target = "name"
+	}
 	if before != "" && (s.App != nil || !r.branch) {
 		return nil, 0
 	}
@@ -140,7 +146,7 @@ func (s Rule) optionItems(word, before, typed, after string) (items []Item, from
 		}
 		tail = strings.ToLower(strings.TrimSpace(strings.TrimPrefix(tail, ":")))
 		switch {
-		case word == "redirect":
+		case word == "redirect", word == "extension":
 		case strings.HasPrefix(tail, "asn:"):
 			r.target = "asn:1"
 		case strings.HasPrefix(tail, "cidr:"), strings.HasPrefix(tail, "ip:"):

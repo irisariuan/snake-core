@@ -85,9 +85,13 @@ type Pattern struct {
 	To string `json:"to,omitempty"`
 	// Browser: the browser is sent to To, instead of the connection.
 	Browser bool `json:"browser,omitempty"`
-	re      *regexp.Regexp
-	expr    *Expr // of an Expression
-	cut     bool  // see cutToStars
+	// Is is the word an extension: rule waits for ("": for a yes), and
+	// OnFailBlock its onfail=block.
+	Is          string `json:"is,omitempty"`
+	OnFailBlock bool   `json:"onfail_block,omitempty"`
+	re          *regexp.Regexp
+	expr        *Expr // of an Expression
+	cut         bool  // see cutToStars
 }
 
 var labelRe = regexp.MustCompile(`^([a-z0-9_]([a-z0-9_\-]{0,61}[a-z0-9_])?)$`)
@@ -130,6 +134,9 @@ func Normalize(s string) string {
 	}
 	if IsRedirect(s) {
 		return normalizeRedirect(s)
+	}
+	if IsExtension(s) {
+		return normalizeExtension(s)
 	}
 	s = StripComment(s)
 	if s == "" {
@@ -254,6 +261,12 @@ func parse(raw string) (Pattern, error) {
 			return p, fmt.Errorf("! and redirect: cannot be combined; write !name to exempt a name")
 		}
 		return parseRedirect(s)
+	}
+	if IsExtension(s) {
+		if p.Negate {
+			return p, fmt.Errorf("! and extension: cannot be combined; write !name to exempt a name")
+		}
+		return parseExtension(s)
 	}
 	if strings.HasPrefix(s, DropPrefix) || strings.HasPrefix(s, "drop[") {
 		if p.Negate {
@@ -427,6 +440,9 @@ func parseDrop(s string) (Pattern, error) {
 			}
 			return p, err
 		}
+		if q.Kind == Script {
+			return p, fmt.Errorf("drop: and extension: cannot be combined; the extension blocks by its answer \"block\"")
+		}
 		if q.Negate || q.Drop || q.Session || q.To != "" {
 			return p, fmt.Errorf("drop: must be followed by a domain rule, asn: or cidr:")
 		}
@@ -451,7 +467,7 @@ func parseSession(s string) (Pattern, error) {
 	if err != nil {
 		return p, err
 	}
-	if q.Negate || q.Drop || q.Session || q.To != "" || q.Kind == ASN || q.Kind == CIDR {
+	if q.Negate || q.Drop || q.Session || q.To != "" || q.Kind == ASN || q.Kind == CIDR || q.Kind == Script {
 		return p, fmt.Errorf("session: must be followed by a domain rule (a session starts with a DNS lookup)")
 	}
 	if o.Permanent() {
@@ -577,6 +593,7 @@ type Set struct {
 	Routes             []*Route  // if:...;then:... and route: rules
 	Redirects          []Pattern // redirect:...;to:... rules
 	red                redirects
+	Extensions         []Pattern // extension: rules
 	// Steps are the rules that start route or drop sessions (if:/route:
 	// rules and drop[...]: rules), in the order written: a lookup
 	// matching several applies them all, top to bottom.
@@ -625,6 +642,8 @@ func Compile(rules []string) (*Set, []LineError) {
 			s.Exclude = append(s.Exclude, p)
 		case p.To != "":
 			s.Redirects = append(s.Redirects, p)
+		case p.Kind == Script:
+			s.Extensions = append(s.Extensions, p)
 		case p.Kind == ASN:
 			n, _ := strconv.Atoi(p.Value)
 			s.DropASNs = append(s.DropASNs, n)
@@ -901,9 +920,9 @@ func (s *Set) build() {
 	s.inc, s.exc, s.drp, s.ses = newIndex(s.Include), newIndex(s.Exclude), newIndex(s.plainDrop), newIndex(s.Session)
 }
 
-// Empty reports whether the set has no include rules (session: and redirect: rules count).
+// Empty reports whether the set has no include rules (session:, redirect: and extension: rules count).
 func (s *Set) Empty() bool {
-	return s == nil || len(s.Include)+len(s.Session)+len(s.Routes)+len(s.Redirects) == 0
+	return s == nil || len(s.Include)+len(s.Session)+len(s.Routes)+len(s.Redirects)+len(s.Extensions) == 0
 }
 
 // HasSessions reports whether the set has session: or route: rules.

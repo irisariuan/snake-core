@@ -209,7 +209,7 @@ func parseRedirect(s string) (Pattern, error) {
 	if wrongNet(from) {
 		return p, fmt.Errorf("%q is not an address or address range", from)
 	}
-	if IsRoute(from) || IsRedirect(from) || startsExpr(from) || strings.HasPrefix(from, "(") {
+	if IsRoute(from) || IsRedirect(from) || IsExtension(from) || startsExpr(from) || strings.HasPrefix(from, "(") {
 		return p, errors.New("redirect: takes one site or address; write a line for each")
 	}
 	q, err := Parse(from)

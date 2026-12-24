@@ -56,6 +56,11 @@ func (e *Engine) withReverse(f decide.Flow) decide.Flow {
 // reverseWays are the policies that can ask for the names of f's address
 // (decide.Engine.ReverseWays) as things are now, which f is told.
 func (e *Engine) reverseWays(f *decide.Flow) []decide.Verdict {
+	f.Extensions = e.answers(*f, func(f decide.Flow) { e.reverseWaysNow(&f) })
+	return e.reverseWaysNow(f)
+}
+
+func (e *Engine) reverseWaysNow(f *decide.Flow) []decide.Verdict {
 	e.mu.RLock()
 	defer e.mu.RUnlock()
 	paused := e.pause.Active(time.Now())
@@ -68,10 +73,16 @@ func (e *Engine) reverseWays(f *decide.Flow) []decide.Verdict {
 
 // refusesName says which names are not to be looked up for f (blockdns=1).
 func (e *Engine) refusesName(f decide.Flow) func(name string) bool {
-	return func(name string) bool {
-		e.mu.RLock()
-		defer e.mu.RUnlock()
-		_, no := e.dec.RefusesLookup(decide.Flow{App: f.App, Names: []string{name}, At: e.at, Sessions: e.sessions, KillOnly: f.KillOnly})
+	return func(name string) (no bool) {
+		look := func(f decide.Flow) {
+			e.mu.RLock()
+			defer e.mu.RUnlock()
+			f.At, f.Sessions = e.at, e.sessions
+			_, no = e.dec.RefusesLookup(f)
+		}
+		f := decide.Flow{App: f.App, Names: []string{name}, KillOnly: f.KillOnly}
+		f.Extensions = e.answers(f, look)
+		look(f)
 		return no
 	}
 }
