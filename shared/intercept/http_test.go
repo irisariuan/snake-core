@@ -647,6 +647,31 @@ func TestCutOffAnswer(t *testing.T) {
 	}
 }
 
+// A site may answer before it has the whole upload: the app gets all of that
+// answer, though nothing more is sent.
+func TestAnswerBeforeUpload(t *testing.T) {
+	for _, status := range []int{http.StatusOK, http.StatusFound, http.StatusRequestEntityTooLarge} {
+		r, c := rulesRig(t, []string{"h2"}, config.MITM{On: true, Rules: []config.ContentRule{
+			{Direction: "download", Where: "body", Pattern: "enough", Action: "replace", Replace: "all"}}}, func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "text/plain")
+			w.WriteHeader(status)
+			io.WriteString(w, "enough")
+		})
+		c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+		more, app := io.Pipe()
+		defer app.Close()
+		req, _ := http.NewRequest("POST", "https://example.com/", more)
+		res, err := c.Do(req)
+		if err != nil {
+			t.Fatal(status, err)
+		}
+		b, err := io.ReadAll(res.Body)
+		if res.Body.Close(); err != nil || string(b) != "all" || res.StatusCode != status || r.Status().Intercepted != 1 {
+			t.Errorf("%d: %d %q %v %+v", status, res.StatusCode, b, err, r.Status())
+		}
+	}
+}
+
 // New rules count for connections that are open already.
 func TestRulesChange(t *testing.T) {
 	for _, proto := range []string{"h2", "http/1.1"} {

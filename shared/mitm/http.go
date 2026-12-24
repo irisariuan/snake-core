@@ -125,6 +125,9 @@ func (h relayed) RoundTrip(req *http.Request) (*http.Response, error) {
 	if h.reqs.Add(1) == 1 && h.Talks != nil {
 		h.Talks()
 	}
+	if in, ok := req.Context().Value(inbound{}).(serverSide); ok && req.Body != nil && h.Proto == "h2" {
+		req.Body = &upload{req.Body, in.body}
+	}
 	x := h.Exchange()
 	if x.Request(req, h.Host) {
 		if req.Body != nil {
@@ -219,6 +222,21 @@ type inbound struct{}
 type serverSide struct {
 	w    http.ResponseWriter
 	body io.Closer
+}
+
+// upload is the body of an HTTP/2 request. A site may answer before it has
+// all of it, and the app then stops sending (Go's client does for a redirect)
+// and waits for the end of the answer. That comes only once nobody reads the
+// upload any more, so Close has to end a Read. With HTTP/2 it never waits.
+type upload struct {
+	io.ReadCloser
+	server io.Closer
+}
+
+func (u *upload) Close() error {
+	err := u.ReadCloser.Close()
+	_ = u.server.Close()
+	return err
 }
 
 // drop ends a blocked upload, of which the viewer may get the start. The
