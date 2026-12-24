@@ -169,7 +169,7 @@ var (
 	written  = regexp.MustCompile(`^(re:|/|\|\|)`)
 	command  = regexp.MustCompile(`(?i)^(drop|session|route|redirect|if|then|else|finally|and|or|not)\s*(\[[^\]]*\]?)?\s*:`)
 	notName  = regexp.MustCompile(`[^a-z0-9._-]`)
-	oneLabel = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?$`)
+	oneLabel = regexp.MustCompile(`^[a-z0-9_]([a-z0-9_-]*[a-z0-9_])?$`)
 	plain    = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$`)
 )
 
