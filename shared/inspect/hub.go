@@ -361,23 +361,36 @@ func (h *Hub) After(seq uint64) Live {
 	t := now()
 	h.asked.Store(t)
 	h.seen.Store(t)
+	h.mu.Lock()
+	defer h.mu.Unlock()
 	return h.since(seq)
 }
 
 // Look is After for a list that shows more than requests: it counts as a
 // viewer only while contents are kept, so that opening it has nothing looked
-// at. What rules recorded is in it either way.
+// at. Without them only what a rule was for is kept.
 func (h *Hub) Look(seq uint64) Live {
-	if h.Content() {
-		return h.After(seq)
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.keep {
+		t := now()
+		h.asked.Store(t)
+		h.seen.Store(t)
+		return h.since(seq)
 	}
 	h.asked.Store(0)
+	h.ring = slices.DeleteFunc(h.ring, func(e Event) bool {
+		if len(e.Matches) > 0 {
+			return false
+		}
+		h.scrub(&e)
+		return true
+	})
 	return h.since(seq)
 }
 
+// since is what changed after seq. h.mu is held.
 func (h *Hub) since(seq uint64) Live {
-	h.mu.Lock()
-	defer h.mu.Unlock()
 	if seq > h.seq {
 		seq = 0 // of a helper before this one
 	}
