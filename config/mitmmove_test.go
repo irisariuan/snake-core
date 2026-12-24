@@ -55,16 +55,36 @@ func TestMoveMITM(t *testing.T) {
 		t.Errorf("%v %+v", err, moved)
 	}
 	// Every one that takes nothing gets it: the first that is on counts. A
-	// name of one word is kept, an address never was one.
+	// name of one word is kept, and an address that a program gives as one.
 	out.Policies[10].Enabled, out.Policies[10].MITMHeld = false, true
 	out.MITM.Domains = []string{"nas", "!192.0.2.1", "!last.test", "!a-.test"}
 	again, moved, err = out.MoveMITM("More")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := strings.Join(again.Policies[11].MITM, " "); got != `=nas **.nas !last.test !re:(^|\.)a-\.test$` || moved.Added != "More" || !slices.Contains(moved.Waiting, "Rest") ||
-		!slices.Contains(again.Policies[10].MITM, "!last.test") || !slices.Equal(moved.Left, []string{"!192.0.2.1"}) {
+	if got := strings.Join(again.Policies[11].MITM, " "); got != `=nas **.nas !re:(^|\.)192\.0\.2\.1$ !last.test !re:(^|\.)a-\.test$` || moved.Added != "More" || !slices.Contains(moved.Waiting, "Rest") ||
+		!slices.Contains(again.Policies[10].MITM, "!last.test") {
 		t.Errorf("%q %+v", got, moved)
+	}
+	// A line that does something runs where it did, also when the policy has
+	// the same; moving the same list again adds nothing.
+	ab, bc := "replace[part=url]:shop.test;text:aa;to:bb", "replace[part=url]:shop.test;text:bb;to:cc"
+	c = Default()
+	p(1, "shop", func(p *Policy) { p.Domains, p.MITM = []string{"shop.test"}, []string{ab} })
+	long := strings.Repeat("q", 64)
+	c.MITM.Domains, c.MITM.SiteRules = []string{}, []string{"shop.test", ab, bc}
+	for range 2 {
+		if c, _, err = c.MoveMITM("Rest"); err != nil {
+			t.Fatal(err)
+		}
+		if got := c.Policies[0].MITM; !slices.Equal(got, []string{"shop.test", ab, bc, ab}) {
+			t.Errorf("%q", got)
+		}
+		c.MITM.SiteRules = []string{"shop.test", ab, bc}
+	}
+	c.MITM.Domains, c.MITM.SiteRules = []string{long}, nil
+	if c, _, err = c.MoveMITM("Rest"); err != nil || !slices.Contains(c.Policies[1].MITM, `re:(^|\.)`+long+"$") {
+		t.Errorf("%v %+v", err, c)
 	}
 }
 
