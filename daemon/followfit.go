@@ -64,6 +64,8 @@ type followed struct {
 	// Extensions are the names here of the extensions that the router's rules
 	// name, by theirs (match.ExtensionKey).
 	Extensions map[string]string `json:"extensions,omitempty"`
+	// KnownExtensions are the marks (codeMark) of the code they had, as Known.
+	KnownExtensions map[string][]string `json:"known_extensions,omitempty"`
 	// Tunnels are what the person chose for the router's tunnels, by their
 	// ids: a tunnel of the device, followVia or followBlock.
 	Tunnels map[string]string `json:"tunnels,omitempty"`
@@ -95,7 +97,8 @@ func (f *followed) clone() *followed {
 	c := *f
 	c.IDs, c.On, c.Known = maps.Clone(f.IDs), maps.Clone(f.On), maps.Clone(f.Known)
 	c.Lists, c.KnownLists, c.Tunnels = maps.Clone(f.Lists), maps.Clone(f.KnownLists), maps.Clone(f.Tunnels)
-	c.Own, c.Mine, c.Extensions = maps.Clone(f.Own), slices.Clone(f.Mine), maps.Clone(f.Extensions)
+	c.Own, c.Mine = maps.Clone(f.Own), slices.Clone(f.Mine)
+	c.Extensions, c.KnownExtensions = maps.Clone(f.Extensions), maps.Clone(f.KnownExtensions)
 	return &c
 }
 
@@ -239,8 +242,11 @@ func (f *followed) find(cfg *config.Config, key string) found {
 		}
 	}
 	for theirs, here := range f.Extensions {
-		i := extensionAt(cfg, here)
-		out.scripts[theirs] = i >= 0 && cfg.Extensions[i].From != nil && cfg.Extensions[i].From.Router == key && match.ExtensionKey(cfg.Extensions[i].From.Name) == theirs
+		if i := extensionAt(cfg, here); i >= 0 {
+			e := cfg.Extensions[i]
+			out.scripts[theirs] = e.From != nil && e.From.Router == key && match.ExtensionKey(e.From.Name) == theirs ||
+				slices.Contains(f.KnownExtensions[theirs], codeMark(e.Code))
+		}
 	}
 	return out
 }
@@ -823,10 +829,11 @@ func extensionAt(cfg *config.Config, name string) int {
 	return slices.IndexFunc(cfg.Extensions, func(e config.Extension) bool { return match.ExtensionKey(e.Name) == match.ExtensionKey(name) })
 }
 
-// freeExtension is a name for another extension.
-func freeExtension(cfg *config.Config, name string) string {
+// freeExtension is a name for another extension that nothing in cfg has and no
+// rule in used names.
+func freeExtension(cfg *config.Config, used map[string]bool, name string) string {
 	try := name
-	for n := 2; extensionAt(cfg, try) >= 0; n++ {
+	for n := 2; extensionAt(cfg, try) >= 0 || used[match.ExtensionKey(try)]; n++ {
 		end := fmt.Sprintf("-%d", n)
 		for len(name)+len(end) > 64 { // CheckExtensionName
 			_, size := utf8.DecodeLastRuneInString(name)
@@ -837,31 +844,72 @@ func freeExtension(cfg *config.Config, name string) string {
 	return try
 }
 
-// putExtensions puts the extensions that the router's rules name in cfg. Here
-// too each runs only once the person of this device allowed its code (package
-// keep). One that the router lacks gets a name that nothing has: its rules are
-// not to ask an extension of the person's.
-func (f *followed) putExtensions(cfg *config.Config, saved config.Router, x found) {
-	shown, was := f.shown(), f.Extensions
-	names := map[string]string{}
-	missing := []string{}
-	for _, name := range scriptsOf(shown.Policies) {
-		key := match.ExtensionKey(name)
-		k := slices.IndexFunc(shown.Extensions, func(e follow.Extension) bool { return match.ExtensionKey(e.Name) == key })
-		if k < 0 {
-			missing = append(missing, name)
+// extensionsUsed are the extensions (match.ExtensionKey) that the policies
+// name, but for those with these ids, in rules or in lines about what they
+// intercept.
+func extensionsUsed(cfg *config.Config, but map[int]bool) map[string]bool {
+	used := map[string]bool{}
+	for _, p := range cfg.Policies {
+		if but[p.ID] {
 			continue
 		}
-		e, i := shown.Extensions[k], -1
-		here := was[key]
+		for _, n := range match.Extensions(p.Domains) {
+			used[match.ExtensionKey(n)] = true
+		}
+		for _, line := range p.MITM {
+			if !strings.Contains(strings.ToLower(line), "extension") {
+				continue
+			}
+			if l, err := sitelist.Read(line); err == nil && l.Action != nil && len(l.Action.Rules) > 0 && l.Action.Rules[0].Run != nil {
+				used[match.ExtensionKey(l.Action.Rules[0].Run.Name)] = true
+			}
+		}
+	}
+	return used
+}
+
+func codeMark(code string) string {
+	h := sha256.Sum256([]byte(code))
+	return "code " + hex.EncodeToString(h[:16])
+}
+
+// putExtensions puts the extensions that the router's rules name in cfg. Here
+// too each runs only once the person of this device allowed its code (package
+// keep). None gets a name that a rule of another policy has, and one that the
+// router lacks a name that nothing has: neither's rules are to ask the
+// other's.
+func (f *followed) putExtensions(cfg *config.Config, saved config.Router, x found) {
+	shown, was := f.shown(), f.Extensions
+	asked := scriptsOf(shown.Policies)
+	if len(asked) == 0 {
+		return
+	}
+	used, names, missing := extensionsUsed(cfg, x.ids()), map[string]string{}, []string{}
+	for _, name := range asked {
+		key := match.ExtensionKey(name)
+		here, i := was[key], -1
 		if x.scripts[key] {
 			i = extensionAt(cfg, here)
 		}
-		if i < 0 && (here == "" || extensionAt(cfg, here) >= 0) {
-			here = freeExtension(cfg, e.Name)
+		k := slices.IndexFunc(shown.Extensions, func(e follow.Extension) bool { return match.ExtensionKey(e.Name) == key })
+		if k < 0 {
+			if i >= 0 && !used[match.ExtensionKey(here)] {
+				cfg.Extensions = slices.Delete(cfg.Extensions, i, i+1)
+			}
+			missing = append(missing, name)
+			continue
+		}
+		e := shown.Extensions[k]
+		// Its name is kept while an old copy of the settings lacks it.
+		if i < 0 && (len(f.KnownExtensions[key]) == 0 || extensionAt(cfg, here) >= 0) {
+			here = freeExtension(cfg, used, e.Name)
 		}
 		names[key] = here
 		made := config.Extension{Name: here, Code: e.Code, From: &config.Origin{Router: saved.Key, Name: e.Name}}
+		if f.KnownExtensions == nil {
+			f.KnownExtensions = map[string][]string{}
+		}
+		f.KnownExtensions[key] = remember(f.KnownExtensions[key], codeMark(e.Code))
 		if i >= 0 {
 			cfg.Extensions[i] = made
 		} else {
@@ -869,23 +917,25 @@ func (f *followed) putExtensions(cfg *config.Config, saved config.Router, x foun
 		}
 	}
 	for _, name := range missing {
-		names[match.ExtensionKey(name)] = freeExtension(cfg, name)
+		key := match.ExtensionKey(name)
+		names[key] = freeExtension(cfg, used, name)
+		delete(f.KnownExtensions, key)
 	}
 	for key, here := range was { // for dropExtensions
 		if _, ok := names[key]; !ok {
 			names[key] = here
 		}
 	}
-	f.Extensions = nil
-	if len(names) > 0 {
-		f.Extensions = names
-	}
+	f.Extensions = names
 }
 
 // dropExtensions takes those away that the router's rules do not name any
 // more, but for one that the person uses.
 func (f *followed) dropExtensions(cfg *config.Config, x found) {
-	asked := map[string]bool{}
+	if len(f.Extensions) == 0 {
+		return
+	}
+	asked, used := map[string]bool{}, extensionsUsed(cfg, nil)
 	for _, name := range scriptsOf(f.shown().Policies) {
 		asked[match.ExtensionKey(name)] = true
 	}
@@ -893,27 +943,17 @@ func (f *followed) dropExtensions(cfg *config.Config, x found) {
 		if asked[key] {
 			continue
 		}
-		here := match.ExtensionKey(f.Extensions[key])
-		if x.scripts[key] && !slices.ContainsFunc(cfg.Policies, func(p config.Policy) bool { return usesExtension(p, here) }) {
-			cfg.Extensions = slices.DeleteFunc(cfg.Extensions, func(e config.Extension) bool { return match.ExtensionKey(e.Name) == here })
+		if here := f.Extensions[key]; x.scripts[key] && !used[match.ExtensionKey(here)] {
+			if i := extensionAt(cfg, here); i >= 0 {
+				cfg.Extensions = slices.Delete(cfg.Extensions, i, i+1)
+			}
 		}
 		delete(f.Extensions, key)
+		delete(f.KnownExtensions, key)
 	}
 	if len(f.Extensions) == 0 {
-		f.Extensions = nil
+		f.Extensions, f.KnownExtensions = nil, nil
 	}
-}
-
-// usesExtension: a rule of the policy, or a line about what it intercepts,
-// names the extension with this match.ExtensionKey.
-func usesExtension(p config.Policy, key string) bool {
-	if slices.ContainsFunc(match.Extensions(p.Domains), func(n string) bool { return match.ExtensionKey(n) == key }) {
-		return true
-	}
-	return slices.ContainsFunc(p.MITM, func(line string) bool {
-		l, err := sitelist.Read(line)
-		return err == nil && l.Action != nil && len(l.Action.Rules) > 0 && l.Action.Rules[0].Run != nil && match.ExtensionKey(l.Action.Rules[0].Run.Name) == key
-	})
 }
 
 // ownExtensions are the rules with extensions of the person's that have the
@@ -931,7 +971,7 @@ func ownExtensions(cfg *config.Config, rules []string) []string {
 			same := slices.IndexFunc(cfg.Extensions, func(e config.Extension) bool { return e.From == nil && e.Code == code })
 			if same < 0 {
 				same = len(cfg.Extensions)
-				cfg.Extensions = append(cfg.Extensions, config.Extension{Name: freeExtension(cfg, cfg.Extensions[at].From.Name), Code: code})
+				cfg.Extensions = append(cfg.Extensions, config.Extension{Name: freeExtension(cfg, extensionsUsed(cfg, nil), cfg.Extensions[at].From.Name), Code: code})
 			}
 			return cfg.Extensions[same].Name
 		})
@@ -954,12 +994,14 @@ func (f *followed) rulesHere(rules []string) []string {
 
 // rulesThere are rules of here with the names of the router's extensions.
 func (f *followed) rulesThere(rules []string) (out []string, err error) {
+	names := map[string]string{}
+	for _, theirs := range scriptsOf(f.shown().Policies) {
+		names[match.ExtensionKey(f.Extensions[match.ExtensionKey(theirs)])] = theirs
+	}
 	for _, r := range rules {
 		out = append(out, match.RenameExtension(r, func(name string) string {
-			for _, theirs := range scriptsOf(f.shown().Policies) {
-				if match.ExtensionKey(f.Extensions[match.ExtensionKey(theirs)]) == match.ExtensionKey(name) {
-					return theirs
-				}
+			if theirs := names[match.ExtensionKey(name)]; theirs != "" {
+				return theirs
 			}
 			err = fmt.Errorf("the extension %q is not on the router: use one of the router's extensions", name)
 			return name

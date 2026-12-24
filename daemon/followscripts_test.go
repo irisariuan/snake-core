@@ -49,6 +49,29 @@ func TestFollowedExtensions(t *testing.T) {
 	if got, _ = fitted(t, x, m); len(got.Extensions) != 3 || got.Extensions[2].Name != "Guard-2" {
 		t.Errorf("%+v", got.Extensions)
 	}
+	// Nor does it gather copies with an app that does not know the mark.
+	x, _ = copyConfig(c)
+	left := m
+	for range 3 {
+		for i := range x.Extensions {
+			x.Extensions[i].From = nil
+		}
+		if x, left = fitted(t, x, left); len(x.Extensions) != 3 || x.Extensions[2].From == nil {
+			t.Fatalf("%+v", x.Extensions)
+		}
+	}
+	// A name that a rule of the person's has stays free, and one whose code the
+	// router lost goes.
+	x = followConfig()
+	x.Policies[0].Domains = []string{"extension:guard"}
+	if got, left = fitted(t, x, map[string]*followed{testRouter: {Policies: theirs()}}); len(got.Extensions) != 1 || got.Extensions[0].Name != "Guard-2" {
+		t.Errorf("%+v", got.Extensions)
+	}
+	left = cloneFollowed(left)
+	left[testRouter].Policies.Extensions = nil
+	if got, _ = fitted(t, got, left); len(got.Extensions) != 0 {
+		t.Errorf("%+v", got.Extensions)
+	}
 	next := cloneFollowed(m)
 	next[testRouter].Policies.Extensions = []follow.Extension{{Name: "Guard", Code: code + "\n"}}
 	if got, _ = fitted(t, c, next); len(got.Extensions) != 3 || got.Extensions[2].Code != code+"\n" {

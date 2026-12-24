@@ -254,7 +254,8 @@ func TestExtensionsOnTheWay(t *testing.T) {
 	p := Policies{Others: 1, Extensions: []Extension{{"x", "code"}}, Policies: []Policy{
 		{ID: 9, Domains: []string{"!b.example", "extension:x"}},
 		{ID: 2, Domains: []string{"a.example"}},
-		{ID: 5, Domains: []string{"extension:x", "c.example"}},
+		{ID: 5, Domains: []string{"extension:x", "c.example", "extension:y", "extension:z"}},
+		{ID: 6, Domains: []string{"extension:x"}},
 		{ID: 1, Whole: true},
 	}}
 	before, _ := json.Marshal(p)

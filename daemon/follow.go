@@ -506,7 +506,7 @@ func (d *Daemon) heard(key, state string, ans *follow.Answer) error {
 			}
 			was := *f
 			f.State, f.Checked = state, now
-			if ans != nil && ans.Rev == f.Rev {
+			if ans != nil && ans.Rev == f.Rev && f.Scripts {
 				f.Problem = ""
 			}
 			return f.State != was.State || f.Problem != was.Problem

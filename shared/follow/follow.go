@@ -137,8 +137,19 @@ type Policies struct {
 	// Extensions are those that the policies' rules name.
 	Extensions []Extension `json:"extensions,omitempty"`
 	// Scripted and Order are on the way only: see Sent.
-	Scripted []Policy `json:"scripted,omitempty"`
-	Order    []int    `json:"order,omitempty"`
+	Scripted []Scripted `json:"scripted,omitempty"`
+	Order    []int      `json:"order,omitempty"`
+}
+
+// Scripted is what a policy has besides what Policies says of it.
+type Scripted struct {
+	ID int `json:"id"`
+	// Rules are its extension: rules and At their places in its Domains,
+	// going up.
+	Rules []string `json:"rules"`
+	At    []int    `json:"at"`
+	// Policy is the policy without them when it is not in Policies.
+	Policy *Policy `json:"policy,omitempty"`
 }
 
 // Extension is a script of the router's. Each device asks its own person
@@ -150,9 +161,9 @@ type Extension struct {
 
 // Sent is p as it goes to a device. One that is older than extensions reads
 // Policies only, and would take an extension: rule for one whose extension
-// fails, which can take all connections. So these rules are left out there,
-// and a policy that takes nothing without them; Scripted has those policies as
-// they are, and Order the ids of all. Whole puts them together again.
+// fails, which can take all connections. So these rules are in Scripted, with
+// the policies that take nothing without them, and Order has the ids of all.
+// Whole puts them together again.
 func (p Policies) Sent() Policies {
 	if !slices.ContainsFunc(p.Policies, Policy.scripted) {
 		p.Extensions = nil
@@ -163,8 +174,18 @@ func (p Policies) Sent() Policies {
 	for _, x := range all {
 		p.Order = append(p.Order, x.ID)
 		if x.scripted() {
-			p.Scripted = append(p.Scripted, x)
-			if x = x.WithoutExtensions(); !x.takes() {
+			s := Scripted{ID: x.ID}
+			for i, r := range x.Domains {
+				if match.IsExtension(r) {
+					s.Rules, s.At = append(s.Rules, r), append(s.At, i)
+				}
+			}
+			x = x.WithoutExtensions()
+			if !x.takes() {
+				s.Policy = &x
+			}
+			p.Scripted = append(p.Scripted, s)
+			if s.Policy != nil {
 				continue
 			}
 		}
@@ -180,8 +201,26 @@ func (p Policies) Whole() Policies {
 		return p
 	}
 	byID := map[int]Policy{}
-	for _, x := range slices.Concat(p.Policies, p.Scripted) {
+	for _, x := range p.Policies {
 		byID[x.ID] = x
+	}
+	for _, s := range p.Scripted {
+		x, ok := byID[s.ID]
+		if s.Policy != nil {
+			x, ok = *s.Policy, true
+		}
+		if !ok || len(s.At) != len(s.Rules) {
+			continue
+		}
+		rest := x.Domains
+		x.Domains = make([]string, 0, len(rest)+len(s.Rules))
+		for i, r := range s.Rules {
+			n := min(max(s.At[i]-len(x.Domains), 0), len(rest))
+			x.Domains = append(append(x.Domains, rest[:n]...), r)
+			rest = rest[n:]
+		}
+		x.Domains = append(x.Domains, rest...)
+		byID[s.ID] = x
 	}
 	p.Policies = []Policy{}
 	for _, id := range p.Order {
