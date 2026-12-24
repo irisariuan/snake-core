@@ -80,6 +80,9 @@ func (h relayed) hold(x Exchange, req *http.Request) (up http.RoundTripper, stop
 		return h.up, false, nil
 	}
 	stop, waited, err := y.Hold(req, h.Host)
+	if stop && h.gone() {
+		h.leave()
+	}
 	if err != nil || stop || !waited || !h.gone() || h.Reopen == nil {
 		return h.up, stop, err
 	}

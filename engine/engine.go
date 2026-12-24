@@ -1181,7 +1181,7 @@ func (e *Engine) carry(app config.App, chain []string, shared, own bool, dst net
 	in, out = &watched{Conn: in, onRead: w.asked}, watch(out)
 	if !own && e.intercepts(app, r.v.Policy, dst) {
 		var done bool
-		if in, out, done = e.intercept(app, r.v.Policy, known, dst, in, out, seq, func(ctx context.Context) (net.Conn, error) {
+		if in, out, done = e.intercept(app, r.v.Policy, known, chain, dst, in, out, seq, func(ctx context.Context) (net.Conn, error) {
 			c, via, straight, err := e.dial(ctx, r, "tcp", to)
 			e.change(seq, func(r *Record) { r.Via, r.Straight = via, straight })
 			if err != nil {

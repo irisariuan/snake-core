@@ -55,6 +55,7 @@ func mitmRigWith(t *testing.T, kill bool, sites ...string) (*rig, *mitm.Proxy) {
 	roots := x509.NewCertPool()
 	roots.AddCert(cert)
 	conf := &tls.Config{Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: key}}}
+	r.w.site = conf
 	r.w.secure = func(via string) net.Conn {
 		ln, err := net.Listen("tcp", "127.0.0.1:0")
 		if err != nil {
@@ -480,7 +481,7 @@ func TestOpensECH(t *testing.T) {
 			tls.Client(far, conf).Handshake()
 		}()
 		// The address came from the lookup of another name: the record's target.
-		_, out, done := r.e.intercept(app, 1, []string{"svc.example"}, video, near, up, 0, nil)
+		_, out, done := r.e.intercept(app, 1, []string{"svc.example"}, []string{"svc.example"}, video, near, up, 0, nil)
 		if done != ech || !ech && out != up {
 			t.Fatalf("with ECH %v: closed %v", ech, done)
 		}

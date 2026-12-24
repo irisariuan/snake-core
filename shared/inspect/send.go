@@ -57,6 +57,12 @@ func (h *Hub) Send(d Draft, o Options, trip func(*http.Request) (*http.Response,
 		x.mu.Unlock()
 		x.Response(resp, o.Host)
 		if resp.Body != nil {
+			if resp.StatusCode == http.StatusSwitchingProtocols {
+				// Nobody asked for that, and it has no end.
+				_ = resp.Body.Close()
+				x.Finish(nil)
+				return
+			}
 			// Only the viewer reads it, which keeps no more than it wants.
 			_, err = io.Copy(io.Discard, resp.Body)
 			_ = resp.Body.Close()

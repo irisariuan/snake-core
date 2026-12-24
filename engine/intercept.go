@@ -50,8 +50,9 @@ func (e *Engine) hidesName(app config.App, h sni.Hello, known []string, dst neti
 }
 
 // intercept offers a connection to the proxy. done: it is over. Otherwise
-// what it returns is to be joined.
-func (e *Engine) intercept(app config.App, policy int, known []string, dst netip.AddrPort, in, out net.Conn, seq uint64, redial func(context.Context) (net.Conn, error)) (_, _ net.Conn, done bool) {
+// what it returns is to be joined. chain are the names that decided it, known
+// those from before it said one itself.
+func (e *Engine) intercept(app config.App, policy int, known, chain []string, dst netip.AddrPort, in, out net.Conn, seq uint64, redial func(context.Context) (net.Conn, error)) (_, _ net.Conn, done bool) {
 	h, whole, in := sni.TCPHello(in)
 	if !whole || e.hidesName(app, h, known, dst) {
 		return in, out, false
@@ -61,7 +62,7 @@ func (e *Engine) intercept(app config.App, policy int, known []string, dst netip
 	switch {
 	case e.mitm.Wants(app, policy, h.ServerName):
 		up, done, err = e.mitm.Intercept(mitm.Request{App: app, Policy: policy, Conn: seq, Name: h.ServerName, ALPN: h.ALPN, ECH: h.ECH, Client: in, Up: out, Redial: redial,
-			Later: func(ctx context.Context) (net.Conn, error) { return e.dialAs(ctx, app, known, false, dst) },
+			Later: func(ctx context.Context) (net.Conn, error) { return e.dialAs(ctx, app, chain, false, dst) },
 			Ask:   e.askFor(app, h.ServerName), Began: func() { e.change(seq, func(r *Record) { r.Intercepted, r.Conn = true, seq }) }})
 	case e.mitm.Exposes(app, h.ServerName, h.ECH):
 		out.Close()

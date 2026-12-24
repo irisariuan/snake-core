@@ -128,7 +128,7 @@ func entry(e *inspect.Event, clean bool) harEntry {
 	}
 	address := "https://" + e.Host + e.Path
 	if clean {
-		address = scrub(address, 0)
+		address = scrub(address, 0, inAddress)
 	}
 	out := harEntry{Started: e.Time.Format("2006-01-02T15:04:05.000Z07:00"), Time: e.Millis, Timings: harTimings{Wait: e.Millis}}
 	if e.Conn != 0 {
@@ -194,8 +194,10 @@ func headers(lines []string, clean bool) (out []harPair, contentType string) {
 		case !clean:
 		case login(name) || token.MatchString(value):
 			value = Removed
+		case name == "location", name == "referer", name == "content-location":
+			value = scrub(value, 0, inAddress)
 		default:
-			value = scrub(value, 0)
+			value = scrub(addresses.ReplaceAllStringFunc(value, func(a string) string { return scrub(a, 0, inAddress) }), 0, inText)
 		}
 		out = append(out, harPair{name, value})
 	}
@@ -219,7 +221,7 @@ func login(name string) bool {
 		}
 	}
 	for _, s := range []string{"auth", "token", "secret", "apikey", "password", "passwd", "passcode", "session", "credential", "csrf", "xsrf", "signature",
-		"accesskey", "cookie", "jwt", "assertion", "saml", "ticket"} {
+		"accesskey", "cookie", "jwt", "assertion", "saml", "ticket", "refresh"} {
 		if strings.Contains(name, s) {
 			return true
 		}
@@ -230,16 +232,25 @@ func login(name string) bool {
 var (
 	// token is a value that is a login whatever its name.
 	token = regexp.MustCompile(`(?i)^(bearer|basic|digest|negotiate) |\beyJ[\w-]+\.[\w-]+\.`)
-	// pair is name=value, wherever it stands: in a query, a path, what
-	// follows "#", or an address within a header.
-	pair     = regexp.MustCompile(`([^\s=&;#?/"'<>,]+)=([^\s&;#"'<>,]*)`)
-	userinfo = regexp.MustCompile(`//[^/?#@\s]+@`)
+	// name=value, wherever it stands: in a query, a path or what follows "#",
+	// and in a header, where other things may follow it.
+	inAddress = regexp.MustCompile(`([^\s=&;#?/"'<>,]+)=([^\s&#"<>]*)`)
+	inText    = regexp.MustCompile(`([^\s=&;#?/"'<>,]+)=([^\s&;#"'<>,]*)`)
+	addresses = regexp.MustCompile(`https?://[^\s<>"]+|<[^<>]*>`)
+	inJSON    = regexp.MustCompile(`"([^"\\]+)"\s*:\s*("(?:[^"\\]|\\.)*"|[^\s",{}\[\]]+)`)
+	userinfo  = regexp.MustCompile(`//[^/?#@\s]+@`)
 )
 
 // scrub takes logins out of an address, or of a text that holds some, also
 // out of addresses that are values in it.
-func scrub(s string, depth int) string {
+func scrub(s string, depth int, pair *regexp.Regexp) string {
 	s = userinfo.ReplaceAllString(s, "//")
+	s = inJSON.ReplaceAllStringFunc(s, func(p string) string {
+		if m := inJSON.FindStringSubmatch(p); login(m[1]) {
+			return `"` + m[1] + `":"` + Removed + `"`
+		}
+		return p
+	})
 	return pair.ReplaceAllStringFunc(s, func(p string) string {
 		name, value, _ := strings.Cut(p, "=")
 		if value == "" {
@@ -260,7 +271,7 @@ func scrubValue(v string, depth int) string {
 	case depth > 5 && strings.ContainsAny(v, "=%"):
 		return url.QueryEscape(Removed)
 	case inner == v:
-		return scrub(v, depth)
+		return scrub(v, depth, inAddress)
 	}
 	if c := scrubValue(inner, depth+1); c != inner {
 		return url.QueryEscape(c)

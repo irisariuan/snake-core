@@ -84,6 +84,9 @@ func (o *once) RoundTrip(req *http.Request) (*http.Response, error) {
 		cc, err := (&http2.Transport{DisableCompression: true}).NewClientConn(o.site)
 		if err != nil {
 			_ = o.site.Close()
+			if req.Body != nil {
+				_ = req.Body.Close()
+			}
 			return nil, err
 		}
 		up = cc

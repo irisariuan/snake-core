@@ -38,6 +38,10 @@ func TestCurl(t *testing.T) {
 			t.Fatalf("%q was run", v)
 		}
 	}
+	// fish takes \' within '…' for a quote: then $'…' stops it.
+	if s := posix(`\'; touch x; #'`); !strings.HasPrefix(s, "$'") {
+		t.Fatal(s)
+	}
 	if s := Curl(inspect.Draft{Method: "GET", URL: "https://site.test/"}, false); s != "curl --globoff --url 'https://site.test/'" {
 		t.Fatal(s)
 	}
@@ -90,14 +94,15 @@ func TestHAR(t *testing.T) {
 		}
 	}
 	for _, p := range []string{"/a;jsessionid=SECRET", "/a?next=https%3A%2F%2Fy%2F%3Ftoken%3DSECRET%26z%3D1", "/a?next=https://y/?token=SECRET", "/a?oobCode=SECRET", "/a?SAMLResponse=SECRET",
-		"/a?x=eyJSECRET.eyJSECRET.SECRET", "/a?u=https%3A%2F%2Fme%3ASECRET%40y%2F", "/a?%74oken=SECRET", "/a?a=b%253Fsid%253DSECRET"} {
+		"/a?x=eyJSECRET.eyJSECRET.SECRET", "/a?u=https%3A%2F%2Fme%3ASECRET%40y%2F", "/a?%74oken=SECRET", "/a?a=b%253Fsid%253DSECRET", "/a?token=x,SECRET", "/a?token=x;SECRET'SECRET", "/a?u=https%3A%2F%2Fy%2F%3Ftoken%3Dx%2CSECRET",
+		"/a?data=%7B%22token%22%3A%22SECRET%22%7D", "/a;b=1;jsessionid=SECRET"} {
 		e := inspect.Event{Host: "s.test", Path: p, ReqHeaders: []string{"x-back: https://s.test" + p}, RespHeaders: []string{"location: /x#/cb?code=SECRET", "refresh: 0; url=" + p, "link: <" + p + ">; rel=next",
 			"cf-access-jwt-assertion: SECRET", "ocp-apim-subscription-key: SECRET", "x-cookie: SECRET", "x-odd: Bearer SECRET"}}
 		if s, _ := write(false, e); strings.Contains(s, "SECRET") {
 			t.Errorf("%s: %s", p, s)
 		}
 	}
-	if s := scrub("/a?q=a+b&n=%2F&u=https%3A%2F%2Fy%2F%3Fa%3D1", 0); s != "/a?q=a+b&n=%2F&u=https%3A%2F%2Fy%2F%3Fa%3D1" {
+	if s := scrub("/a?q=a+b&n=%2F&u=https%3A%2F%2Fy%2F%3Fa%3D1", 0, inAddress); s != "/a?q=a+b&n=%2F&u=https%3A%2F%2Fy%2F%3Fa%3D1" {
 		t.Error("changed without a login:", s)
 	}
 	var h struct {

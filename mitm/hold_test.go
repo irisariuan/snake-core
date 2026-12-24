@@ -117,6 +117,18 @@ func TestHeldInRelay(t *testing.T) {
 			if err := hub.Hold([]string{"site.test"}); err != nil {
 				t.Fatal(err)
 			}
+			// The same when the first one is stopped.
+			c.CloseIdleConnections()
+			id, done = start("/one")
+			hub.LetGo(id, inspect.Answer{Stop: true})
+			<-done
+			hub.Hold(nil)
+			if s, err := post("/two"); s != "answer" || err != nil {
+				t.Fatal(s, err)
+			}
+			if err := hub.Hold([]string{"site.test"}); err != nil {
+				t.Fatal(err)
+			}
 			// The app gives up.
 			c.Timeout = 100 * time.Millisecond
 			_, done = start("/gone")

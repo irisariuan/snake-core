@@ -1,6 +1,8 @@
 package engine
 
 import (
+	"crypto/ecdh"
+	"crypto/rand"
 	"crypto/tls"
 	"io"
 	"net/http"
@@ -130,22 +132,7 @@ func TestHeldGoesTheNewWay(t *testing.T) {
 	if err := hub.Hold([]string{"*"}); err != nil {
 		t.Fatal(err)
 	}
-	c, err := r.tnet.DialTCPAddrPort(netip.MustParseAddrPort(secure))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer c.Close()
-	c.SetDeadline(time.Now().Add(10 * time.Second))
-	s := tls.Client(c, &tls.Config{ServerName: "video.example", InsecureSkipVerify: true, NextProtos: []string{"http/1.1"}})
-	io.WriteString(s, "GET /held HTTP/1.1\r\nHost: video.example\r\n\r\n")
-	var id uint64
-	for end := time.Now().Add(5 * time.Second); id == 0; time.Sleep(time.Millisecond) {
-		if l := hub.After(0).Events; len(l) == 1 && l[0].Held == inspect.HeldWaiting {
-			id = l[0].ID
-		} else if time.Now().After(end) {
-			t.Fatalf("%+v", l)
-		}
-	}
+	id := r.heldGet(t, hub)
 	conf := config.Default()
 	conf.Tunnels = []config.Tunnel{{ID: "tokyo", Type: config.TypeWireGuard, Enabled: true}}
 	conf.Policies = []config.Policy{{ID: 1, Name: "Video", Enabled: true, KillSwitch: config.Ptr(true), Tunnels: []string{"tokyo"}, Domains: []string{"video.example"}}}
@@ -163,6 +150,71 @@ func TestHeldGoesTheNewWay(t *testing.T) {
 		if ev, _ := hub.Event(id); ev.Done {
 			if ev.Status != 0 || ev.Error == "" {
 				t.Fatalf("it went out: %+v", ev)
+			}
+			return
+		} else if time.Now().After(end) {
+			t.Fatalf("%+v", ev)
+		}
+	}
+}
+
+// heldGet opens a page of video.example, which waits. Its number.
+func (r *rig) heldGet(t *testing.T, hub *inspect.Hub) uint64 {
+	t.Helper()
+	c, err := r.tnet.DialTCPAddrPort(netip.MustParseAddrPort(secure))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { c.Close() })
+	c.SetDeadline(time.Now().Add(10 * time.Second))
+	s := tls.Client(c, &tls.Config{ServerName: "video.example", InsecureSkipVerify: true, NextProtos: []string{"http/1.1"}})
+	io.WriteString(s, "GET /held HTTP/1.1\r\nHost: video.example\r\n\r\n")
+	var id uint64
+	for end := time.Now().Add(5 * time.Second); id == 0; time.Sleep(time.Millisecond) {
+		if l := hub.After(0).Events; len(l) == 1 && l[0].Held == inspect.HeldWaiting {
+			id = l[0].ID
+		} else if time.Now().After(end) {
+			t.Fatalf("%+v", l)
+		}
+	}
+	return id
+}
+
+// One that was decided by the name it said itself goes the same way again,
+// though Snake's own connection hides that name.
+func TestHeldAfterSniffing(t *testing.T) {
+	r, m := mitmRig(t)
+	r.e.real = resolver
+	conf := config.Default()
+	conf.SniffSNI = true
+	conf.Tunnels = []config.Tunnel{{ID: "tokyo", Type: config.TypeWireGuard, Enabled: true}}
+	conf.Policies = []config.Policy{{ID: 1, Name: "Video", Enabled: true, KillSwitch: config.Ptr(true), Tunnels: []string{"tokyo"}, Domains: []string{"video.example"}}}
+	if err := conf.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	r.e.Set(decide.New(conf, nil), map[string]Tunnel{"tokyo": &fakeTunnel{w: r.w, id: "tokyo", dns: []netip.Addr{netip.MustParseAddr("10.64.0.1")}}})
+	key, err := ecdh.X25519().GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys := append([]byte{0, 64, 0xfe, 0x0d, 0, 60, 1, 0, 0x20, 0, 32}, key.PublicKey().Bytes()...)
+	keys = append(keys, "\x00\x04\x00\x01\x00\x01\x20\x0dfront.example\x00\x00"...)
+	r.w.ech = map[string][]byte{"video.example": keys}
+	r.w.site.EncryptedClientHelloKeys = []tls.EncryptedClientHelloKey{{Config: keys[2:], PrivateKey: key.Bytes()}}
+	hub := &m.Hub
+	hub.SetContent(true)
+	hub.After(0)
+	if err := hub.Hold([]string{"*"}); err != nil {
+		t.Fatal(err)
+	}
+	id := r.heldGet(t, hub)
+	if err := hub.LetGo(id, inspect.Answer{}); err != nil {
+		t.Fatal(err)
+	}
+	for end := time.Now().Add(9 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+		if ev, _ := hub.Event(id); ev.Done {
+			if ev.RespBody != "tokyo" {
+				t.Fatalf("%+v", ev)
 			}
 			return
 		} else if time.Now().After(end) {
