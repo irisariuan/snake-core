@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/irisariuan/snake-core/config"
+	"github.com/irisariuan/snake-core/shared/config"
 )
 
 // Keys are made once and go together; clients get the next free

@@ -5,8 +5,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/irisariuan/snake-core/config"
 	"github.com/irisariuan/snake-core/server"
+	"github.com/irisariuan/snake-core/shared/config"
 )
 
 // The WireGuard server's clients (package server):

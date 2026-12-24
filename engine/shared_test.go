@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/irisariuan/snake-core/config"
 	"github.com/irisariuan/snake-core/decide"
+	"github.com/irisariuan/snake-core/shared/config"
 )
 
 const sharedAddr = "203.0.113.50"

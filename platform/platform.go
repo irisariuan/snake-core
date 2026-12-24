@@ -14,7 +14,7 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/irisariuan/snake-core/config"
+	"github.com/irisariuan/snake-core/shared/config"
 	"golang.zx2c4.com/wireguard/tun"
 )
 

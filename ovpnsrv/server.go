@@ -32,7 +32,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/irisariuan/snake-core/config"
+	"github.com/irisariuan/snake-core/shared/config"
 )
 
 // Options are what a Server needs.

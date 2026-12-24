@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/irisariuan/snake-core/config"
+	"github.com/irisariuan/snake-core/shared/config"
 )
 
 // if:/then:/else: through the captured path: blocked while the site in

@@ -15,11 +15,11 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/irisariuan/snake-core/config"
 	"github.com/irisariuan/snake-core/decide"
 	"github.com/irisariuan/snake-core/engine"
 	"github.com/irisariuan/snake-core/router"
 	"github.com/irisariuan/snake-core/rules"
+	"github.com/irisariuan/snake-core/shared/config"
 	"github.com/irisariuan/snake-core/shared/control"
 	"github.com/irisariuan/snake-core/shared/dnslookup"
 	"github.com/irisariuan/snake-core/shared/extension"

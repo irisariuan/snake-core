@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/irisariuan/snake-core/config"
+	"github.com/irisariuan/snake-core/shared/config"
 )
 
 var rawAddr = netip.MustParseAddr("192.0.2.200")

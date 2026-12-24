@@ -3,7 +3,7 @@ package daemon
 import (
 	"net/netip"
 
-	"github.com/irisariuan/snake-core/config"
+	"github.com/irisariuan/snake-core/shared/config"
 )
 
 // clientNets are the networks of the VPN servers that are on in c.

@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/irisariuan/snake-core/config"
 	"github.com/irisariuan/snake-core/decide"
+	"github.com/irisariuan/snake-core/shared/config"
 )
 
 // stunRequest is a binding request without attributes.

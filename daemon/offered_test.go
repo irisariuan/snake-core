@@ -11,10 +11,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/irisariuan/snake-core/config"
 	"github.com/irisariuan/snake-core/engine"
 	"github.com/irisariuan/snake-core/router"
 	"github.com/irisariuan/snake-core/router/routertest"
+	"github.com/irisariuan/snake-core/shared/config"
 )
 
 // The names of a saved router's policies can be shown everywhere: as

@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/irisariuan/snake-core/config"
+	"github.com/irisariuan/snake-core/shared/config"
 	"golang.org/x/net/dns/dnsmessage"
 )
 

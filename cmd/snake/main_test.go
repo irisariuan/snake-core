@@ -7,9 +7,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/irisariuan/snake-core/config"
 	"github.com/irisariuan/snake-core/daemon"
 	"github.com/irisariuan/snake-core/platform"
+	"github.com/irisariuan/snake-core/shared/config"
 )
 
 // The commands that edit settings, against a real helper API that is

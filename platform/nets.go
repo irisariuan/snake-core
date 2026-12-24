@@ -6,7 +6,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/irisariuan/snake-core/config"
+	"github.com/irisariuan/snake-core/shared/config"
 )
 
 // Neighbours is a System that can tell the private networks the device is

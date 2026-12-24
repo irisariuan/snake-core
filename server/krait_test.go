@@ -9,7 +9,7 @@ import (
 	"github.com/irisariuan/snakey-protocol/snakey/krait"
 	"github.com/irisariuan/snakey-protocol/snakey/krait/meet"
 
-	"github.com/irisariuan/snake-core/config"
+	"github.com/irisariuan/snake-core/shared/config"
 	"github.com/irisariuan/snake-core/snakey"
 )
 

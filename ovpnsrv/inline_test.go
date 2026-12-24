@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/irisariuan/snake-core/config"
+	"github.com/irisariuan/snake-core/shared/config"
 )
 
 // Text around or inside a key never reaches openvpn's configuration,

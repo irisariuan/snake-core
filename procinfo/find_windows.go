@@ -8,7 +8,7 @@ import (
 	"time"
 	"unsafe"
 
-	"github.com/irisariuan/snake-core/config"
+	"github.com/irisariuan/snake-core/shared/config"
 	"golang.org/x/sys/windows"
 )
 

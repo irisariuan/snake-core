@@ -29,8 +29,8 @@ import (
 	"github.com/irisariuan/snakey-protocol/snakey/tunnel"
 
 	"github.com/irisariuan/snake-core/capture"
-	"github.com/irisariuan/snake-core/config"
 	"github.com/irisariuan/snake-core/platform"
+	"github.com/irisariuan/snake-core/shared/config"
 	"github.com/irisariuan/snake-core/shared/snakeyserve"
 )
 

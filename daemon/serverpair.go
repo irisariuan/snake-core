@@ -9,9 +9,9 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/irisariuan/snake-core/config"
 	"github.com/irisariuan/snake-core/platform"
 	"github.com/irisariuan/snake-core/server"
+	"github.com/irisariuan/snake-core/shared/config"
 	"github.com/irisariuan/snake-core/shared/snakeypair"
 	"github.com/irisariuan/snakey-protocol/snakey/pair"
 )

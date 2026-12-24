@@ -72,3 +72,6 @@ func ExtensionNames(all []Extension) []string {
 	}
 	return names
 }
+
+// ExtensionNames are the names of the extensions, never nil.
+func (c *Config) ExtensionNames() []string { return ExtensionNames(c.Extensions) }

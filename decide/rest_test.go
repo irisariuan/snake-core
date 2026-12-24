@@ -5,7 +5,7 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/irisariuan/snake-core/config"
+	"github.com/irisariuan/snake-core/shared/config"
 )
 
 // Moving the list of HTTPS interception into the policies changes no way.

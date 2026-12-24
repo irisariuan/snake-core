@@ -14,8 +14,8 @@ import (
 	"sync"
 	"syscall"
 
-	"github.com/irisariuan/snake-core/config"
 	"github.com/irisariuan/snake-core/procinfo"
+	"github.com/irisariuan/snake-core/shared/config"
 	"github.com/irisariuan/snake-core/tag"
 	"golang.org/x/sys/unix"
 	"golang.zx2c4.com/wireguard/tun"

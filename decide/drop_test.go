@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/irisariuan/snake-core/config"
+	"github.com/irisariuan/snake-core/shared/config"
 )
 
 // drop[...] rules block, set=0 ends a block, and what the device does not

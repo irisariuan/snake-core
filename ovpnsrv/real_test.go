@@ -17,8 +17,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/irisariuan/snake-core/config"
 	"github.com/irisariuan/snake-core/ovpn"
+	"github.com/irisariuan/snake-core/shared/config"
 )
 
 // The real openvpn program as this package's server, the OpenVPN 3

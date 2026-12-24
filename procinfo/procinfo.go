@@ -3,7 +3,7 @@ package procinfo
 import (
 	"net/netip"
 
-	"github.com/irisariuan/snake-core/config"
+	"github.com/irisariuan/snake-core/shared/config"
 )
 
 // maxParents bounds the walk up the process tree. It is far above what

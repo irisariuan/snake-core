@@ -8,8 +8,8 @@ import (
 	"net/netip"
 	"time"
 
-	"github.com/irisariuan/snake-core/config"
 	"github.com/irisariuan/snake-core/decide"
+	"github.com/irisariuan/snake-core/shared/config"
 )
 
 // DialOwn opens a TCP connection of the helper's own to host, a name or

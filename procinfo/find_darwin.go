@@ -7,7 +7,7 @@ import (
 	"net/netip"
 	"unsafe"
 
-	"github.com/irisariuan/snake-core/config"
+	"github.com/irisariuan/snake-core/shared/config"
 	"golang.org/x/sys/unix"
 )
 

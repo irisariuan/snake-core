@@ -5,7 +5,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/irisariuan/snake-core/config"
+	"github.com/irisariuan/snake-core/shared/config"
 )
 
 // A policy handed to a router that is not saved here: at every place its

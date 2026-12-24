@@ -21,9 +21,9 @@ import (
 	"github.com/irisariuan/snakey-protocol/snakey/auth"
 	"github.com/irisariuan/snakey-protocol/snakey/mamba"
 
-	"github.com/irisariuan/snake-core/config"
 	"github.com/irisariuan/snake-core/daemon"
 	"github.com/irisariuan/snake-core/server"
+	"github.com/irisariuan/snake-core/shared/config"
 )
 
 // fakeHelper answers the server API as the helper does (config and

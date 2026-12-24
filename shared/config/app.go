@@ -313,7 +313,7 @@ type App struct {
 	// Fold: compare paths without regard to case (Windows).
 	Fold bool `json:"-"`
 	// Device names the device a connection came from through this
-	// computer's snakey server (config.Server): set for those only,
+	// computer's snakey server (Server): set for those only,
 	// with nothing else.
 	Device string `json:"device,omitempty"`
 }

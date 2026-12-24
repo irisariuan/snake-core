@@ -7,9 +7,9 @@ import (
 	"net/netip"
 	"testing"
 
-	"github.com/irisariuan/snake-core/config"
 	"github.com/irisariuan/snake-core/daemon"
 	"github.com/irisariuan/snake-core/platform"
+	"github.com/irisariuan/snake-core/shared/config"
 	"golang.zx2c4.com/wireguard/tun"
 )
 

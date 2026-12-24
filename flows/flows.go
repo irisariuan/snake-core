@@ -45,7 +45,7 @@ import (
 	"time"
 
 	"github.com/irisariuan/snake-core/capture"
-	"github.com/irisariuan/snake-core/config"
+	"github.com/irisariuan/snake-core/shared/config"
 )
 
 // Version of the messages. A connection of another version is passed.

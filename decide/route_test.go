@@ -3,7 +3,7 @@ package decide
 import (
 	"testing"
 
-	"github.com/irisariuan/snake-core/config"
+	"github.com/irisariuan/snake-core/shared/config"
 )
 
 // Where if:, route: and drop[...]: rules stand among a policy's others.
