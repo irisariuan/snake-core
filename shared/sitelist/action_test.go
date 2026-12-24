@@ -17,7 +17,7 @@ func dirs(a *Action) string {
 }
 
 func TestActions(t *testing.T) {
-	const every = "u/url u/headers u/body d/headers d/body"
+	const every = "u/url u/headers u/body u/message d/headers d/body d/message"
 	for line, want := range map[string]struct{ verb, dirs, text, with, path string }{
 		"drop:example.com":                                                          {"block", "u/url", "^https://", "", ""},
 		"drop:example.com/ads/ # ads;text:x":                                        {"block", "u/url", "^https://", "", "/ads"},
@@ -34,6 +34,8 @@ func TestActions(t *testing.T) {
 		"drop:~example/ads":                                                         {"block", "u/url", "^https://", "", "/ads"},
 		"drop:**.com/a%2Fb/":                                                        {"block", "u/url", "^https://", "", "/a/b"},
 		`drop[app="id:com.example.app";app="children[depth=1]:name:curl"]:~example`: {"block", "u/url", "^https://", "", ""},
+		"replace[part=message]:example.com;text:old;to:new":                         {"replace", "d/message", "old", "new", ""},
+		"drop[part=Message]:example.com/ws;text:x":                                  {"block", "u/message d/message", "x", "", "/ws"},
 	} {
 		l, err := Read(line)
 		if err != nil || l.Action == nil || l.Action.Global || !l.Pattern.Match("example.com") {
@@ -184,7 +186,7 @@ func TestComplete(t *testing.T) {
 		"slow:a.test;":                   "",
 		"slow[":                          "in= method= status= delay= speed= app=",
 		"header[":                        "in= method= status= app=",
-		"append[":                        "in= method= status= app=",
+		"append[":                        "in= part= method= status= app=",
 		"drop[status=4":                  "4xx 404",
 		"drop[type=":                     "",
 		"replace:a.test;te":              "text:",
@@ -218,6 +220,9 @@ func TestComplete(t *testing.T) {
 		"fake[":                          "status= type= header= method= delay= vars= as= part= regex= app=",
 		"fake[status=40":                 "400 401 403 404",
 		`fake[header="A: b";status=404;`: "type= header= method= delay= vars= as= part= regex= app=",
+		"append[part=":                   "body message",
+		"replace[part=":                  "url headers body message",
+		"fake[part=":                     "url headers body",
 		`drop[app="a]b";p`:               "part=",
 	} {
 		c := Complete("x.test\n"+line, len("x.test\n"+line), []string{"seen.test", "nas"}, true)

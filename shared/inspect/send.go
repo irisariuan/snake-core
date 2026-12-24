@@ -33,7 +33,7 @@ func (h *Hub) Send(d Draft, o Options, trip func(*http.Request) (*http.Response,
 	x.Request(req, o.Host)
 	x.mu.Lock()
 	x.wrote(d.Body)
-	x.publishLocked()
+	x.publishLocked(x.gen)
 	x.mu.Unlock()
 	go func() {
 		defer cancel()

@@ -237,7 +237,7 @@ func TestHub(t *testing.T) {
 	// Bounded, by number and by size.
 	h.SetContent(true)
 	for i := range hubKeep + 50 {
-		h.publish(Event{ID: h.next(), HasContent: true, RespBody: strings.Repeat("x", 64<<10), Status: i}, false, h.gen)
+		h.publish(Event{ID: h.next(), HasContent: true, RespBody: strings.Repeat("x", 64<<10), Status: i}, false, h.gen, h.gen)
 	}
 	sum := 0
 	for i := range h.ring {

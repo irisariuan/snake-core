@@ -11,7 +11,6 @@ require golang.org/x/net v0.65.0
 
 require (
 	filippo.io/nistec v0.0.4 // indirect
-	github.com/coder/websocket v1.8.17 // indirect
 	github.com/dunglas/httpsfv v1.1.2 // indirect
 	github.com/dustin/go-humanize v1.1.0 // indirect
 	github.com/flynn/noise v1.1.0 // indirect
@@ -31,6 +30,7 @@ require (
 )
 
 require (
+	github.com/coder/websocket v1.8.17
 	github.com/irisariuan/snakey-protocol v0.8.0
 	golang.org/x/crypto v0.62.0
 	modernc.org/quickjs v0.28.0

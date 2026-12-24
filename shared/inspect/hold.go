@@ -477,5 +477,5 @@ func (x *Exchange) heldAs(state string, long time.Duration) {
 	defer x.mu.Unlock()
 	x.ev.Held = state
 	x.held += long
-	x.publishLocked()
+	x.publishLocked(x.gen)
 }

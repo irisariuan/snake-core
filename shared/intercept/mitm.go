@@ -1036,14 +1036,37 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 		}
 	}
 	rules := func() *inspect.Set { return r.Rules.With(m.cfg.Load().rulesFor(r.Policy, r.App, r.Name)) }
-	set := rules()
 	o := &open{app: r.App, policy: r.Policy, name: r.Name, alone: site == nil, fakes: r.Ended, led: as != ""}
 	m.track(o, true)
 	defer m.track(o, false)
 	if proto == "" && (slices.Contains(r.ALPN, "http/1.1") || fakes && len(r.ALPN) == 0) {
 		proto = "http/1.1" // the site does not say
 	}
-	if (proto == "h2" || proto == "http/1.1") && (site == nil || set != nil || as != "" || m.Hub.Watching()) {
+	var stopped atomic.Bool // by new settings
+	cut := func() {         // both see a connection that was cut
+		stopped.Store(true)
+		app.NetConn().Close()
+		if site != nil {
+			site.NetConn().Close()
+		}
+	}
+	var client, server mitm.AppConn = app, site
+	said := false
+	if proto == "" && len(r.ALPN) == 0 && site != nil {
+		// Nobody said. It may wait here for long, so the settings that count
+		// are those there are afterwards.
+		m.begun(o, true, cut)
+		var is bool
+		if client, server, is, said = mitm.Sniff(app, site, talks); is {
+			proto = "http/1.1"
+		}
+		if said {
+			talks = nil
+		}
+		m.begun(o, true, nil)
+	}
+	look := site == nil || as != "" || rules() != nil || m.Hub.Watching()
+	if (proto == "h2" || proto == "http/1.1") && look {
 		blocked := m.Blocked
 		if blocked == "" {
 			blocked = blockedText
@@ -1056,8 +1079,8 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 				}
 			}
 		}
-		sent, left = (&mitm.HTTP{App: app, Site: site, Proto: proto, Host: r.Name, As: as, Blocked: blocked, NoSite: noSiteText, Talks: talks,
-			Exchange: func() mitm.Exchange { return inspect.Begin(rules(), &m.Hub, r.App, conn, r.Name, proto, more) },
+		sent, left = (&mitm.HTTP{App: client, Site: site, Proto: proto, Host: r.Name, As: as, Blocked: blocked, NoSite: noSiteText, Talks: talks,
+			Exchange: func() mitm.Exchange { return inspect.Begin(rules, &m.Hub, r.App, conn, r.Name, proto, more) },
 			Began: func(stop func()) {
 				if as != "" {
 					// At once: a WebSocket would go on to a site that the
@@ -1087,17 +1110,14 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 				return m.site(r.App, name, []string{proto}, ask, r.Later, hide).Open(ctx) // Bare may be over by now
 			}}).Relay()
 	} else {
-		var stopped atomic.Bool // by new settings
 		if proto == "h2" || proto == "http/1.1" || as != "" {
-			// Closed, both see a connection that was cut.
-			m.begun(o, false, func() {
-				stopped.Store(true)
-				app.NetConn().Close()
-				site.NetConn().Close()
-			})
+			m.begun(o, false, cut)
 		}
-		sent, left = mitm.Relay(app, site, talks)
-		left = left && !stopped.Load()
+		sent, left = mitm.Relay(client, server, talks)
+	}
+	left = left && !stopped.Load()
+	if said {
+		sent = max(sent, 1) // also when no request came of it
 	}
 	if sent > 0 {
 		m.talk(k, -1)
