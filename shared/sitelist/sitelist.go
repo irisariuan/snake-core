@@ -247,6 +247,12 @@ func Compile(domains, rules []string) *List {
 func (l *List) Any() bool { return l != nil && len(l.set.Include) > 0 }
 
 // Covers reports whether a site (a lower case name) is in the list.
-func (l *List) Covers(site string) bool {
-	return l.Any() && site != "" && l.set.MatchAny(site).Matched
+func (l *List) Covers(site string) bool { return l.Match(site).Matched }
+
+// Match is Covers with the rule that says so.
+func (l *List) Match(site string) match.Result {
+	if !l.Any() || site == "" {
+		return match.Result{}
+	}
+	return l.set.MatchAny(site)
 }
