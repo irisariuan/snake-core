@@ -1,0 +1,161 @@
+// What Snake puts around the code of an extension. It runs before that code
+// and keeps the built-in functions it needs, so that the code can redefine
+// them only for itself. The names of functions that the code can call begin
+// with snake_: where an error came from skips them (see place in script.go).
+(() => {
+  "use strict";
+  const { parse, stringify } = JSON;
+  const text = String;
+  const list = Array.isArray;
+  const evaluate = eval;
+  const define = Object.defineProperty;
+  const keys = Object.keys;
+
+  // Nothing here waits, and what remains of these only costs memory.
+  delete globalThis.Atomics;
+  delete globalThis.SharedArrayBuffer;
+
+  const LINES = 100, WIDTH = 500, NOTES = 65536;
+
+  let lines = [];
+  function snake_log(...values) {
+    if (lines.length > LINES) return;
+    if (lines.length === LINES) {
+      lines[LINES] = "...";
+      return;
+    }
+    let line = "";
+    for (let i = 0; i < values.length && line.length <= WIDTH; i++) {
+      const v = values[i];
+      const s = typeof v === "object" && v !== null && !(v instanceof Error) ? stringify(v) : text(v);
+      line += (i ? " " : "") + s;
+    }
+    lines[lines.length] = line.length > WIDTH ? line.substring(0, WIDTH) + "..." : line;
+  }
+
+  const kept = { __proto__: null };
+  let used = 0;
+  function snake_get(name) {
+    return kept[text(name)];
+  }
+  function snake_set(name, value) {
+    name = text(name);
+    const old = kept[name] === undefined ? 0 : name.length + kept[name].length;
+    if (value === undefined || value === null) {
+      delete kept[name];
+      used -= old;
+      return;
+    }
+    value = text(value);
+    const now = used - old + name.length + value.length;
+    if (now > NOTES) throw new RangeError("the notes of an extension have at most 64 KB");
+    kept[name] = value;
+    used = now;
+  }
+
+  const replies = new WeakSet();
+  const add = replies.add.bind(replies), has = replies.has.bind(replies);
+  function snake_reply(r) {
+    r = { status: 200, headers: {}, body: "", ...r };
+    add(r);
+    return r;
+  }
+
+  const give = (name, value) => define(globalThis, name, { value, writable: true, configurable: true });
+  give("log", snake_log);
+  give("notes", Object.freeze({ get: snake_get, set: snake_set }));
+  give("reply", snake_reply);
+
+  const find = (name) => evaluate("typeof " + name + " === 'function' ? " + name + " : undefined");
+
+  // wrong is an answer that means nothing, said to the user.
+  const wrong = (why) => stringify({ wrong: why });
+
+  function headers(given) {
+    const out = { __proto__: null };
+    if (typeof given !== "object" || given === null || list(given)) return null;
+    const names = keys(given);
+    for (let i = 0; i < names.length; i++) {
+      const v = given[names[i]];
+      if (v === undefined || v === null) continue;
+      const values = [];
+      if (list(v)) {
+        for (let j = 0; j < v.length; j++) values[j] = text(v[j]);
+      } else {
+        values[0] = text(v);
+      }
+      out[names[i]] = values;
+    }
+    return out;
+  }
+
+  let body = null;
+  const functions = { __proto__: null };
+  const work = {
+    __proto__: null,
+
+    // The functions the code has. After its first run they stay what they are.
+    look(names) {
+      names = parse(names);
+      const found = [];
+      for (let i = 0; i < names.length; i++) {
+        const f = find(names[i]);
+        if (f === undefined) continue;
+        functions[names[i]] = f;
+        found[found.length] = names[i];
+      }
+      return stringify({ functions: found });
+    },
+
+    connection(head) {
+      const f = functions.connection;
+      const v = f(parse(head));
+      if (v === true) return '{"yes":true}';
+      if (v === false || v === undefined || v === null || v === "") return "{}";
+      if (v === "block") return '{"block":true}';
+      if (typeof v === "string") return stringify({ word: v });
+      if (typeof v === "object" && typeof v.then === "function") return wrong("async functions cannot be used");
+      return wrong("connection must return true, false, \"block\" or a word");
+    },
+
+    message(head, given, name) {
+      const m = parse(head);
+      const several = m.headers;
+      m.headers = {};
+      for (const name in several) m.headers[name] = several[name].length === 1 ? several[name][0] : several[name];
+      m.body = given;
+      let v = functions[name](m);
+      if (v === undefined) v = m;
+      if (v === "block") return '{"block":true}';
+      if (typeof v !== "object" || v === null) return wrong(name + " must return the message, \"block\" or nothing");
+      if (typeof v.then === "function") return wrong("async functions cannot be used");
+      const reply = has(v);
+      if (reply && name !== "request") return wrong("reply can only be used for a request");
+      const out = headers(v.headers);
+      if (out === null) return wrong("headers must be an object");
+      let after = v.body;
+      if (after === undefined) after = reply ? "" : null;
+      if (after !== null && typeof after !== "string") return wrong("body must be text; JSON.stringify makes text of an object");
+      if (!reply && after === null && given !== null) after = "";
+      const same = !reply && after === given;
+      body = same ? null : after;
+      return stringify({
+        reply, same,
+        message: { url: text(v.url), method: text(v.method), status: +v.status || 0, headers: out },
+      });
+    },
+
+    body() {
+      const b = body;
+      body = null;
+      return b;
+    },
+
+    log() {
+      const l = lines;
+      lines = [];
+      return stringify(l);
+    },
+  };
+  return (what, a, b, c) => work[what](a, b, c);
+})()

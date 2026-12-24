@@ -1,0 +1,296 @@
+package extension
+
+import (
+	_ "embed"
+	"encoding/json"
+	"errors"
+	"math"
+	"regexp"
+	"runtime/debug"
+	"strconv"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"modernc.org/quickjs"
+)
+
+//go:embed prelude.js
+var prelude string
+
+// headLimit is the most bytes of what a script gives back about a message
+// besides its body: address, method and headers.
+const headLimit = 256 << 10
+
+// script is one extension that is loaded: its code has run, and its
+// functions can be called. Not safe for use by several goroutines at once.
+type script struct {
+	limits Limits
+	vm     *quickjs.VM
+	run    quickjs.Value // what prelude.js gives back
+	has    map[string]bool
+}
+
+// question is one call of a function.
+type question struct {
+	Function string
+	Head     []byte // a Connection or a Message, as JSON
+	Body     *string
+}
+
+// reply is what came of it. Log is set with an error too.
+type reply struct {
+	Head []byte // a Verdict, or a given
+	Body *string
+	Log  []string
+	Err  *Error
+}
+
+// given is what prelude.js says about a message.
+type given struct {
+	Block   bool    `json:"block,omitempty"`
+	Reply   bool    `json:"reply,omitempty"`
+	Same    bool    `json:"same,omitempty"` // the body is as it was
+	Wrong   string  `json:"wrong,omitempty"`
+	Message Message `json:"message"`
+}
+
+// load runs the code once. The log tells what it wrote meanwhile, also if
+// it failed.
+func load(code string, limits Limits) (s *script, log []string, err *Error) {
+	if len(code) > CodeLimit {
+		return nil, nil, &Error{Kind: Code, Message: "the code is too long"}
+	}
+	if !utf8.ValidString(code) {
+		return nil, nil, &Error{Kind: Code, Message: "the code is not text"}
+	}
+	// A fault in the engine, which is C code in Go's clothes, ends this
+	// script and not the program.
+	defer debug.SetPanicOnFault(debug.SetPanicOnFault(true))
+	defer func() {
+		if p := recover(); p != nil {
+			s, err = nil, crashed()
+		}
+	}()
+	vm, e := quickjs.NewVM()
+	if e != nil {
+		return nil, nil, &Error{Kind: Stopped, Message: e.Error()}
+	}
+	s = &script{limits: limits, vm: vm, has: map[string]bool{}}
+	vm.SetMemoryLimit(uintptr(limits.Memory))
+	vm.SetMaxStackSize(uintptr(limits.Depth))
+	vm.SetCanBlock(false)
+	if s.run, e = vm.EvalValue(prelude, quickjs.EvalGlobal); e != nil {
+		vm.Close()
+		return nil, nil, &Error{Kind: Stopped, Message: e.Error()}
+	}
+	vm.SetEvalTimeout(limits.Start)
+	start := time.Now()
+	v, e := vm.EvalValue(code, quickjs.EvalGlobal)
+	if e == nil {
+		v.Free()
+	}
+	err = s.failed(e, start, limits.Start)
+	if err == nil {
+		err = s.look()
+	}
+	log = s.log()
+	if err != nil {
+		s.close()
+		return nil, log, err
+	}
+	return s, log, nil
+}
+
+// look finds the functions of the code.
+func (s *script) look() *Error {
+	start := time.Now()
+	out, err := s.call(s.limits.Start, start, "look", `["`+OnConnection+`","`+OnRequest+`","`+OnAnswer+`"]`)
+	if err != nil {
+		return err
+	}
+	var info Info
+	if json.Unmarshal([]byte(out), &info) != nil {
+		return crashed()
+	}
+	for _, f := range info.Functions {
+		s.has[f] = true
+	}
+	return nil
+}
+
+func (s *script) info() Info {
+	info := Info{Functions: []string{}}
+	for _, f := range []string{OnConnection, OnRequest, OnAnswer} {
+		if s.has[f] {
+			info.Functions = append(info.Functions, f)
+		}
+	}
+	return info
+}
+
+func (s *script) close() {
+	if s.vm != nil {
+		s.vm.Close()
+		s.vm = nil
+	}
+}
+
+// ask calls a function. After a Time, Memory or Stopped the script is not to
+// be used again: what it keeps can be half changed, or fill its memory.
+func (s *script) ask(q question) (r reply) {
+	defer debug.SetPanicOnFault(debug.SetPanicOnFault(true))
+	defer func() {
+		if p := recover(); p != nil {
+			// What the engine holds may be damaged: it is left as it is.
+			s.vm = nil
+			r = reply{Err: crashed()}
+		}
+	}()
+	if !s.has[q.Function] {
+		r.Err = &Error{Kind: Code, Message: "the code has no function " + q.Function}
+		return r
+	}
+	limit := s.limits.time(q.Function)
+	start := time.Now()
+	var out string
+	var err *Error
+	if q.Function == OnConnection {
+		out, err = s.call(limit, start, "connection", string(q.Head))
+	} else {
+		var body any
+		if q.Body != nil {
+			body = *q.Body
+		}
+		out, err = s.call(limit, start, "message", string(q.Head), body, q.Function)
+	}
+	if err == nil {
+		r.Head, r.Body, err = s.check(q, out, limit, start)
+	}
+	r.Err = err
+	if err == nil || err.Kind == Code || err.Kind == Answer {
+		r.Log = s.log()
+	}
+	return r
+}
+
+// check reads what prelude.js gave back. Nothing in it is believed.
+func (s *script) check(q question, out string, limit time.Duration, start time.Time) ([]byte, *string, *Error) {
+	if len(out) > headLimit {
+		return nil, nil, &Error{Kind: Answer, Message: "the answer is too long"}
+	}
+	var g given
+	if err := json.Unmarshal([]byte(out), &g); err != nil {
+		return nil, nil, &Error{Kind: Answer, Message: "the answer cannot be read"}
+	}
+	if g.Wrong != "" {
+		return nil, nil, &Error{Kind: Answer, Message: g.Wrong}
+	}
+	if q.Function == OnConnection || g.Block {
+		return []byte(out), nil, nil
+	}
+	if g.Same {
+		return []byte(out), nil, nil
+	}
+	if q.Body == nil && !g.Reply {
+		return nil, nil, &Error{Kind: Answer, Message: "this body cannot be changed: it is too long or not text"}
+	}
+	body, bad := s.call(limit, start, "body")
+	if bad != nil {
+		return nil, nil, bad
+	}
+	if len(body) > 2*s.limits.Body {
+		return nil, nil, &Error{Kind: Answer, Message: "the new body is too long"}
+	}
+	return []byte(out), &body, nil
+}
+
+// log takes the lines written since the last time.
+func (s *script) log() []string {
+	s.vm.SetEvalTimeout(s.limits.Start)
+	v, err := s.run.Call(quickjs.UndefinedValue, "log")
+	text, ok := v.(string)
+	if err != nil || !ok {
+		return nil
+	}
+	var lines []string
+	if json.Unmarshal([]byte(text), &lines) != nil {
+		return nil
+	}
+	return lines
+}
+
+// call calls prelude.js, which gives back text.
+func (s *script) call(limit time.Duration, start time.Time, what string, args ...any) (string, *Error) {
+	s.vm.SetEvalTimeout(max(limit-time.Since(start), time.Nanosecond))
+	v, err := s.run.Call(quickjs.UndefinedValue, append([]any{what}, args...)...)
+	if e := s.failed(err, start, limit); e != nil {
+		return "", e
+	}
+	text, ok := v.(string)
+	if !ok {
+		return "", crashed()
+	}
+	return text, nil
+}
+
+// failed says what an error of the engine was. A call that took too long
+// failed even without one: the engine's own functions stop in the middle and
+// give back something wrong, which only the next step of the script notices.
+func (s *script) failed(err error, start time.Time, limit time.Duration) *Error {
+	if time.Since(start) >= limit {
+		return &Error{Kind: Time, Message: "it took longer than " + strconv.FormatInt(limit.Milliseconds(), 10) + " ms"}
+	}
+	if err == nil {
+		return nil
+	}
+	var e *quickjs.Error
+	if !errors.As(err, &e) {
+		return &Error{Kind: Code, Message: short(err.Error())}
+	}
+	switch {
+	// Without memory for an error object the engine throws null.
+	case e.Name == "InternalError" && e.Message == "out of memory", e.Name == "" && e.Error() == "null":
+		return &Error{Kind: Memory, Message: "it used more memory than it may"}
+	case e.Name == "InternalError" && e.Message == "interrupted":
+		return &Error{Kind: Time, Message: "it took too long"}
+	}
+	out := &Error{Kind: Code, Message: short(e.Error()), Line: e.LineNumber, Column: e.ColumnNumber}
+	if out.Line == 0 {
+		out.Line, out.Column = place(e.Stack)
+	}
+	return out
+}
+
+func crashed() *Error { return &Error{Kind: Stopped, Message: "the engine stopped"} }
+
+// short cuts a text that a script wrote.
+func short(s string) string {
+	const most = 500
+	if len(s) <= most {
+		return s
+	}
+	return strings.ToValidUTF8(s[:most], "") + "..."
+}
+
+// frame is a line of a stack: "    at name (<eval>:2:24)", or without a name
+// "    at <eval>:4:1".
+var frame = regexp.MustCompile(`^\s*at (?:(.*) \()?<eval>:(\d+):(\d+)\)?$`)
+
+// place finds where in the code an error came from: the innermost call that
+// is not one of prelude.js.
+func place(stack string) (line, column int) {
+	for l := range strings.Lines(stack) {
+		m := frame.FindStringSubmatch(strings.TrimRight(l, "\n"))
+		if m == nil || strings.HasPrefix(m[1], "snake_") {
+			continue
+		}
+		line, _ = strconv.Atoi(m[2])
+		column, _ = strconv.Atoi(m[3])
+		if line > math.MaxInt32 || column > math.MaxInt32 {
+			return 0, 0
+		}
+		return line, column
+	}
+	return 0, 0
+}
