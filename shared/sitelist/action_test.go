@@ -56,7 +56,7 @@ func TestActions(t *testing.T) {
 		"site[path=/b]:a.test/a;block": errTwoPaths, "https://a.test/?id=1;block": errQuery, "a.test/#/x;block": errQuery, "a.test?x;block": errQuery,
 		"site:a.test;blok:x": errPart, "site:a.test;drop": errPart, "a.test/ads;blok": errPart, "a.test/ads;block all": errPart, "a.test/ads;block#x": errPart, "a.test/ads; to:x": errPart, "a.test;": errPart,
 		"!a.test/x;blok": errPart, "a.test/a;blok:x;block:y": errPart, "a.test;record;block": errAfter, "a.test;block;in:upload": errAfter,
-		"a.test:block": errColon, "site:a.test:block": errColon, "a.test:in:upload;block:x": errColon, "!a.test:block": errColon,
+		"a.test:block": errColon, "a.test:": errColon, "!=wss://b.test": errColon, "!=ftp://b.test/": errColon, "!site:=wss://b.test": errColon, "!**.wss://b.test": errColon, "!=https:/b.test": errColon, "!=https://https://b.test": errColon, "=wss://b.test;block": errColon, "!=https:": errColon, "site:\u00a0!b.test;block": errNotDo, "site:a.test:block": errColon, "a.test:in:upload;block:x": errColon, "!a.test:block": errColon,
 		"/ads;block:/x/": errNoSite, "site:\u00a0;block": errNoSite, "site:#x": errNoSite, "a.test/%2A;block": errPath, "a.test/x%2a;block": errPath,
 		"site:1.2.3.4;block": errAddress, "site:drop:a.test": errAction, "site:drop:a.test;block": errAction, "!site:*": errAll, "drop[a=b;c=d]:a.test;block": errAction,
 	} {
@@ -77,7 +77,7 @@ func TestActions(t *testing.T) {
 		}
 	}
 	for line, want := range map[string]string{"a.test;block:x;in:upload": partText, "a.test;record:x;block:y": partText, "a.test;block: # x": hashText, "a.test;replace:x;to:#y": "",
-		"a.test:8443;block:x": noPort, "=https://a.test": "", "!=https://a.test/x": onlyPath, "=http://a.test:443": noPort, "a.test:*": noPort, "a.test:": noPort, "a.test:443;block:x;in=upload": noPort + "; " + partText, "a.test:443": noPort, "nas/x;record": "", "*/x;block": Wide,
+		"a.test:8443;block:x": noPort, "=https://a.test": "", "!=https://a.test/x": onlyPath, "=http://a.test:443": noPort, "a.test:*": noPort, "a.test;remove:x;to:y": partText, "a.test:443;block:x;in=upload": noPort + "; " + partText, "a.test:443": noPort, "nas/x;record": "", "*/x;block": Wide,
 		"site:a.test/x": onlyPath, "a.test/x": onlyPath, "!a.test/x": onlyPath, "https://a.test/": "", "site:*;block:x #y": Wide, "a.test;block": wholeSite, "a.test/x;block": "", "site[app=name:x]:a.test;block": oneApp, "site:*": Wide, "site:*;block:x": Wide, "site:a.test;block:x #y": hashText, "site:a.test": "", "!site:a.test": ""} {
 		if l, err := Read(line); err != nil || l.Warning != want {
 			t.Errorf("%s: %+v %v", line, l, err)
@@ -111,7 +111,7 @@ func TestActionsOfAList(t *testing.T) {
 			t.Errorf("%s: blocked %v", path, got)
 		}
 	}
-	if l := Compile(nil, []string{"*", "site:!b.test"}); l.Any() {
+	if l := Compile(nil, []string{"*", "site:\u00a0!b.test;blok"}); l.Any() || Compile(nil, []string{"*", "site:!b.test"}).Any() {
 		t.Error("an exclusion was lost")
 	}
 	if d, r, err := Fold([]string{"a.test/ads;blok"}); err == nil {
@@ -128,31 +128,35 @@ func TestActionsOfAList(t *testing.T) {
 
 func TestComplete(t *testing.T) {
 	for line, want := range map[string]string{
-		"":                      "site: site[ site:mode:global; **. = ~ re: ! seen.test",
-		"site:":                 "**. = ~ re: mode:global; seen.test",
-		"site[in=upload]:":      "**. = ~ re: mode:global; seen.test",
-		"site:mo":               "mode:global;",
-		"!site:":                "**. = ~ re: seen.test",
-		"si":                    "site: site[ site:mode:global;",
-		"site:se":               "seen.test",
-		"site[in=upload]:se":    "seen.test",
-		"se":                    "seen.test",
-		"site:a.test;":          "block block: record record: replace: remove:",
-		"site:mode:global;":     "block block: record record: replace: remove:",
-		"a.test;re":             "record record: replace: remove:",
-		"a.test;block":          "block:",
-		"site[":                 "in= part= regex= path= app=",
-		"site[p":                "part= path=",
-		"site[in=":              "upload download",
-		"site[in=up":            "upload",
-		"site[in=upload;":       "part= regex= path= app=",
-		"site[in=upload; re":    "regex=",
-		"site:a.test;replace:x": "-",
-		"a.test;replace:x;":     "to:",
-		"a.test;block:":         "-",
-		"a.test # x;":           "-",
-		"# a;":                  "-",
-		"!a.test;":              "-",
+		"":                        "site: site[ site:mode:global; **. = ~ re: ! seen.test",
+		"site:":                   "**. = ~ re: mode:global; seen.test",
+		"site[in=upload]:":        "**. = ~ re: mode:global; seen.test",
+		"site:mo":                 "mode:global;",
+		"!site:":                  "**. = ~ re: seen.test",
+		"si":                      "site: site[ site:mode:global;",
+		"site:se":                 "seen.test",
+		"site[in=upload]:se":      "seen.test",
+		"se":                      "seen.test",
+		"site:a.test;":            "block block: record record: replace: remove:",
+		"site:mode:global;":       "block block: record record: replace: remove:",
+		"a.test;re":               "record record: replace: remove:",
+		"a.test;block":            "block:",
+		"site[":                   "in= part= regex= path= app=",
+		"site[p":                  "part= path=",
+		"site[in=":                "upload download",
+		"site[in=up":              "upload",
+		"site[in=upload;":         "part= regex= path= app=",
+		"site[in=upload; re":      "regex=",
+		"site:a.test;replace:x":   "-",
+		"a.test;replace:x;":       "to:",
+		"a.test;block:":           "-",
+		"a.test # x;":             "-",
+		"# a;":                    "-",
+		"!a.test;":                "-",
+		"!site[":                  "-",
+		"site[in=upload];":        "-",
+		"site[app=c[depth=1;":     "-",
+		"site[in=upload]:a.test;": "block: record: replace: remove:",
 	} {
 		c := Complete("x.test\n"+line, len("x.test\n"+line), []string{"seen.test"}, true)
 		got := "-"

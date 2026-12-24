@@ -312,7 +312,7 @@ func Compile(domains, rules []string) *List {
 func excludes(line string) bool {
 	line = strings.TrimSpace(line)
 	p, _, _ := Cut(line)
-	return p.Not || strings.HasPrefix(strings.TrimSpace(line), "!") || strings.HasPrefix(p.Where.in(line), "!")
+	return p.Not || strings.HasPrefix(strings.TrimSpace(line), "!") || strings.HasPrefix(strings.TrimSpace(p.Where.in(line)), "!")
 }
 
 // Any reports whether the list has any site: something that is not left out.

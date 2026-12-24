@@ -70,6 +70,10 @@ func Complete(text string, cursor int, names []string, apps bool) *suggest.Compl
 	}
 	p, ok, _ := Cut(line)
 	lead := len(line) - len(strings.TrimLeft(line, " \t"))
+	verbs := slices.DeleteFunc(slices.Clone(verbItems), func(it suggest.Item) bool {
+		// Without a text there is nothing to look for in a part of a request.
+		return !strings.HasSuffix(it.Text, ":") && slices.ContainsFunc(p.Params, func(o Param) bool { return o.Name == "in" || o.Name == "part" || o.Name == "regex" })
+	})
 	switch {
 	case p.Comment.To > 0:
 		return nil
@@ -79,6 +83,8 @@ func Complete(text string, cursor int, names []string, apps bool) *suggest.Compl
 			return c.Trim()
 		}
 		return nil
+	case p.Open && (p.Not || strings.Count(line, "[") != strings.Count(line, "]")+1):
+		return nil // nothing to do behind !, or an app's own options
 	case p.Open:
 		if n := len(p.Params); n > 0 && p.Params[n-1].Set && !strings.HasSuffix(strings.TrimRight(line, " \t"), ";") {
 			o := p.Params[n-1]
@@ -96,10 +102,10 @@ func Complete(text string, cursor int, names []string, apps bool) *suggest.Compl
 	case ok && p.Not && strings.Contains(line, ";"):
 		return nil
 	case p.Verb != "" && len(p.Other) == 0:
-		c.Add(verbItems, from(p.Word.From+1))
+		c.Add(verbs, from(p.Word.From+1))
 		return c.Trim()
 	case len(p.Other) == 1 && p.Verb == "":
-		c.Add(verbItems, from(p.Other[0].From+1))
+		c.Add(verbs, from(p.Other[0].From+1))
 		return c.Trim()
 	case p.Verb != "" || len(p.Other) > 0:
 		return nil

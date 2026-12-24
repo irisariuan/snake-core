@@ -93,7 +93,7 @@ var (
 	siteRe = regexp.MustCompile(`(?i)^site\s*[:\[]`)
 	modeRe = regexp.MustCompile(`(?i)^mode\s*:`)
 	partRe = regexp.MustCompile(`(?i);\s*(in|part|regex|path|app|block|record|replace|remove)\s*([:=;]|$)`)
-	portRe = regexp.MustCompile(`^[^:]*:(\d*|\*)$`)
+	portRe = regexp.MustCompile(`^[^:]*:(\d+|\*)$`)
 	toRe   = regexp.MustCompile(`(?i);\s*to\s*:`)
 )
 
@@ -375,7 +375,7 @@ func splitPath(s string) (site, path string) {
 }
 
 func (t cutLine) read() (Line, error) {
-	where := t.Where.in(t.line)
+	where := strings.TrimSpace(t.Where.in(t.line))
 	isMode := modeRe.MatchString(where)
 	if isMode && !t.Global {
 		return Line{}, errMode
@@ -496,7 +496,7 @@ func (t cutLine) read() (Line, error) {
 		}
 	}
 	switch {
-	case t.Colon && partRe.MatchString(t.line[t.Word.To:]):
+	case t.Colon && partRe.MatchString(t.line[t.Word.To:]), t.Verb == remove && toRe.MatchString(t.line[t.Word.To:]):
 		l.Warning = strings.TrimPrefix(l.Warning+"; "+partText, "; ")
 	case l.Warning != "":
 	case t.Colon && strings.Contains(t.line[t.Word.To:], " #"):
