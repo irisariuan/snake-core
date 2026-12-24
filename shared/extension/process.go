@@ -92,6 +92,12 @@ func readFrame(r io.Reader, head any, headLimit, bodyLimit int) (*string, error)
 	return &body, nil
 }
 
+// Warm has the engine read what it needs from the disk, the time zone, while
+// it can: a process that serves gives that right up.
+func Warm() {
+	NewLocal(Phone).look(job{Once: true, Code: "new Date().getTimezoneOffset()"})
+}
+
 // Serve is the process: it answers the questions from in on out, until in
 // ends. The one who starts it has taken its rights away.
 func Serve(in io.Reader, out io.Writer, limits Limits) error {
@@ -248,6 +254,9 @@ func (l *live) end() {
 	l.waiting = nil
 	l.mu.Unlock()
 
+	// Before another can be started.
+	l.In.Close()
+	l.Kill()
 	l.p.mu.Lock()
 	if l.p.live == l {
 		l.p.live = nil
@@ -260,8 +269,6 @@ func (l *live) end() {
 		w.hangs.Stop()
 		w.out <- reply{Err: crashed(), death: l.death}
 	}
-	l.In.Close()
-	l.Kill()
 }
 
 func (l *live) read(limits Limits) {
