@@ -23,11 +23,8 @@ type hides struct {
 	mu   sync.Mutex
 	sent bytes.Buffer // all that went to the site
 	errs []error
-<<<<<<< HEAD
-=======
 	seen bool
 	dst  string
->>>>>>> claude/project-thread-d9ltms-ownkey
 }
 
 // tap keeps what is written.
@@ -71,11 +68,7 @@ func newHides(t *testing.T, s *site, c config.MITM) *hides {
 				if err != nil || !whole {
 					return
 				}
-<<<<<<< HEAD
-				client, up, done, err := h.Hidden(Request{App: h.app, Name: hello.ServerName, ALPN: hello.ALPN, ECH: hello.ECH, Client: in, Up: up, Redial: dial})
-=======
 				client, up, done, err := h.Hidden(Request{App: h.app, Name: hello.ServerName, ALPN: hello.ALPN, ECH: hello.ECH, Client: in, Up: up, Redial: dial, Seen: h.seen, Dst: h.dst})
->>>>>>> claude/project-thread-d9ltms-ownkey
 				if err != nil {
 					h.mu.Lock()
 					h.errs = append(h.errs, err)
@@ -152,11 +145,7 @@ func (h *hides) wantHidden(t *testing.T, issuer string, ours bool, err error) {
 
 func TestHiddenByTheApp(t *testing.T) {
 	unlisted := config.MITM{Domains: []string{"else.example"}}
-<<<<<<< HEAD
-	retry := func(c *tls.Config) { c.CurvePreferences = []tls.CurveID{tls.CurveP384} }
-=======
 	retry := func(c *tls.Config) { c.CurvePreferences = []tls.CurveID{tls.CurveP521} } // the app sends no share for it
->>>>>>> claude/project-thread-d9ltms-ownkey
 	for name, c := range map[string]struct {
 		conf config.MITM
 		site func(*tls.Config)
@@ -166,11 +155,7 @@ func TestHiddenByTheApp(t *testing.T) {
 		"listed":                {ours: true},
 		"unlisted":              {conf: unlisted},
 		"left out":              {conf: config.MITM{Domains: []string{"example", "!" + secretName}}},
-<<<<<<< HEAD
-		"only P-384":            {conf: unlisted, site: retry},
-=======
 		"HelloRetry":            {conf: unlisted, site: retry},
->>>>>>> claude/project-thread-d9ltms-ownkey
 		"only X25519":           {conf: unlisted, app: func(c *tls.Config) { c.CurvePreferences = []tls.CurveID{tls.X25519} }},
 		"listed, HelloRetry":    {ours: true, site: retry},
 		"listed, only hidden":   {conf: config.MITM{ECHOnly: true}, ours: true},
@@ -215,12 +200,8 @@ func TestHiddenNotIntercepted(t *testing.T) {
 
 // A site that changes its keys: those that Snake kept are turned down.
 func TestHiddenNewKeys(t *testing.T) {
-<<<<<<< HEAD
-	for _, ours := range []bool{false, true} {
-=======
 	for i := range 4 {
 		ours := i&1 != 0
->>>>>>> claude/project-thread-d9ltms-ownkey
 		old, now := echKey(t, 1, publicName), echKey(t, 2, publicName)
 		keys := []tls.EncryptedClientHelloKey{old}
 		var mu sync.Mutex
@@ -230,16 +211,11 @@ func TestHiddenNewKeys(t *testing.T) {
 				defer mu.Unlock()
 				return keys, nil
 			}
-<<<<<<< HEAD
-		})
-		c := config.MITM{}
-=======
 			if i&2 != 0 {
 				c.CurvePreferences = []tls.CurveID{tls.CurveP521}
 			}
 		})
 		c := config.MITM{Domains: []string{secretName}} // not the outer name
->>>>>>> claude/project-thread-d9ltms-ownkey
 		if !ours {
 			c.Domains = []string{"else.example"}
 		}
@@ -253,20 +229,6 @@ func TestHiddenNewKeys(t *testing.T) {
 		issuer, _, err = h.visit(t, configList(old), nil)
 		h.wantHidden(t, issuer, ours, err)
 		// The app has a key that Snake knows nothing of: the site gives it the
-<<<<<<< HEAD
-		// new one, and with that it gets through too.
-		h.mu.Lock()
-		h.fronts = nil
-		h.mu.Unlock()
-		issuer, tries, err := h.visit(t, configList(old), nil)
-		h.wantHidden(t, issuer, false, err)
-		if tries != 2 {
-			t.Fatalf("%d hellos", tries)
-		}
-	}
-}
-
-=======
 		// new one, and with that it gets through, on all its connections.
 		h.mu.Lock()
 		h.fronts = nil
@@ -345,7 +307,6 @@ func TestHiddenWrongServer(t *testing.T) {
 	h.wantHidden(t, issuer, true, err)
 }
 
->>>>>>> claude/project-thread-d9ltms-ownkey
 // Only an app that accepted the certificate is answered under the outer name,
 // and one that refuses it there is left alone from then on.
 func TestHiddenOtherApps(t *testing.T) {
@@ -420,20 +381,41 @@ func TestHiddenMadeUp(t *testing.T) {
 				roots = h.s.roots
 			}
 			_, _, err := h.visit(t, grease, func(c *tls.Config) { c.RootCAs = roots })
-<<<<<<< HEAD
-			// The made-up key is turned down, by whoever has the certificate.
-			var rej *tls.ECHRejectionError
-			if !errors.As(err, &rej) && !(behind && !listed) {
-=======
 			// Turned down by the site, or taken up with Snake's key.
 			var rej *tls.ECHRejectionError
 			if listed != (err == nil) || !listed && !behind && !errors.As(err, &rej) {
->>>>>>> claude/project-thread-d9ltms-ownkey
 				t.Fatalf("listed %v, behind another name %v: %v", listed, behind, err)
 			}
 			if h.HiddenQUIC(h.app, 0, secretName) != listed || !h.HiddenQUIC(h.app, 0, "unknown.example") {
 				t.Fatal("QUIC")
 			}
 		}
+	}
+}
+
+// An app has a site's new key before Snake does.
+func TestHiddenNewerKey(t *testing.T) {
+	old, now := echKey(t, 1, publicName), echKey(t, 2, publicName)
+	keys := []tls.EncryptedClientHelloKey{old}
+	var mu sync.Mutex
+	h := newHides(t, newSite(t, func(c *tls.Config) {
+		c.GetEncryptedClientHelloKeys = func(*tls.ClientHelloInfo) ([]tls.EncryptedClientHelloKey, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			return keys, nil
+		}
+	}), config.MITM{Domains: []string{secretName}})
+	issuer, _, err := h.visit(t, configList(old), nil)
+	h.wantHidden(t, issuer, true, err)
+	mu.Lock()
+	keys = []tls.EncryptedClientHelloKey{now, old}
+	mu.Unlock()
+	h.mu.Lock() // the rig's: before the next connection
+	later := time.Now().Add(2 * time.Minute)
+	h.now = func() time.Time { return later }
+	h.mu.Unlock()
+	for range 2 {
+		issuer, _, err = h.visit(t, configList(now), nil)
+		h.wantHidden(t, issuer, true, err)
 	}
 }

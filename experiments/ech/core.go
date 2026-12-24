@@ -63,12 +63,13 @@ func carryCore(c net.Conn, host string) {
 		return
 	}
 	redial := func(context.Context) (net.Conn, error) { return dial(host, "core") }
-	r := mitm.Request{App: program, Name: h.ServerName, ALPN: h.ALPN, ECH: h.ECH, Client: in, Up: up, Redial: redial}
 	_, known := asked.Load(h.ServerName)
+	known = known || core.Bare(program, h.ServerName)
+	r := mitm.Request{App: program, Name: h.ServerName, ALPN: h.ALPN, ECH: h.ECH, Dst: host, Seen: known, Client: in, Up: up, Redial: redial}
 	done := false
 	switch {
 	case !whole:
-	case h.ECH && (!known && !core.Bare(program, h.ServerName) || core.OwnKeyFor(h.ServerName)):
+	case h.ECH && (!known || core.OwnKeyFor(h.ServerName)):
 		in, up, done, err = core.Hidden(r)
 		ev("core_hidden", "sni", h.ServerName, "done", done, "err", errText(err))
 	case core.Wants(program, 0, h.ServerName):
