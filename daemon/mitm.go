@@ -355,7 +355,7 @@ func policyBefore(was *config.Config, p config.Policy) config.Policy {
 // back sends 0.
 func keepMITM(body []byte, was, now *config.Config, far bool) {
 	lists := slices.ContainsFunc(was.Policies, func(p config.Policy) bool { return len(p.MITM) > 0 })
-	if len(was.MITM.SiteRules) == 0 && !lists && was.MITM.KeepBodies == 0 && !(far && was.MITM.ECHAsSent) {
+	if len(was.MITM.SiteRules) == 0 && !lists && was.MITM.KeepBodies == 0 && !(far && (was.MITM.ECHAsSent || was.MITM.OpenECH)) {
 		return
 	}
 	var sent struct {
@@ -373,6 +373,9 @@ func keepMITM(body []byte, was, now *config.Config, far bool) {
 	}
 	if _, there := sent.MITM["ech_as_sent"]; !there && far {
 		now.MITM.ECHAsSent = was.MITM.ECHAsSent
+	}
+	if _, there := sent.MITM["open_ech"]; !there && far {
+		now.MITM.OpenECH = was.MITM.OpenECH
 	}
 	if len(sent.Policies) != len(now.Policies) {
 		return
