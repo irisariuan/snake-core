@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -112,10 +113,15 @@ func TestPairDialGoesDirect(t *testing.T) {
 	if got := <-sys.dialled; got.String() != ln.Addr().String() {
 		t.Fatalf("dialled %v", got)
 	}
-	_, port, _ := net.SplitHostPort(ln.Addr().String())
-	c, err = d.pairDial(ctx, net.JoinHostPort("snake-test.local", port))
-	if err == nil {
-		c.Close()
+	// A stand-in: looking the name up would ask the real network.
+	old, plain := plainDial, ""
+	plainDial = func(_ context.Context, network, addr string) (net.Conn, error) {
+		plain = network + " " + addr
+		return nil, errors.New("no such name")
+	}
+	defer func() { plainDial = old }()
+	if _, err = d.pairDial(ctx, "snake-test.local:7445"); err == nil || plain != "tcp snake-test.local:7445" {
+		t.Fatalf("a .local name was not dialled the plain way: %q, %v", plain, err)
 	}
 	select {
 	case got := <-sys.dialled:

@@ -2,7 +2,8 @@
 // listed sites it answers an app's TLS connection with a certificate of
 // the device's own authority and opens its own TLS connection to the site,
 // with Encrypted Client Hello (ECH) where the site offers it, so that the
-// site's name does not appear in clear on the way there. It is the
+// site's name does not appear in clear on the way there (unless
+// config.MITM.ECHAsSent). It is the
 // router's package internal/mitm (snake), for one device.
 //
 // It only takes a connection when all of this holds:
@@ -318,17 +319,17 @@ var (
 	errNot = errors.New("this site is not among those of HTTPS interception: without it only http:// pages can be sent on")
 )
 
-// Certificate is one for a site that Snake answers itself. The site has to be
-// among those to intercept: that list is set on the device alone, so nobody
-// who may change its rules gets to answer for a site with the certificate the
-// device trusts. A policy's own list does not count: whoever may change the
-// policy says which connections it takes.
-func (m *Proxy) Certificate(name string) (*tls.Certificate, error) {
+// Certificate is one for a site that Snake answers itself, as a rule of the
+// policy says. The site has to be among those to intercept for that policy:
+// the lists are set on the device alone, so somebody who may only change the
+// rules cannot answer for another site with the certificate the device trusts.
+// (With every site on the list they can for any, as they always could.)
+func (m *Proxy) Certificate(policy int, name string) (*tls.Certificate, error) {
 	c, ca := m.cfg.Load(), m.ca.Load()
 	switch {
 	case c == nil || !c.On || ca == nil:
 		return nil, errOff
-	case !c.sites.Covers(name):
+	case !c.covers(policy, name):
 		return nil, errNot
 	}
 	if err := ca.Usable(); err != nil {
@@ -720,7 +721,9 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 	// The site first: the app is only answered once it is known that the
 	// site can be vouched for. Until then nothing was sent to the app, and
 	// leaving the connection alone is still possible.
-	site, up, err := m.connect(r, k, c.ECHOnly)
+	// A name that the app says only because its keys were taken out was to be
+	// hidden, whatever the settings are for the others.
+	site, up, err := m.connect(r, k, c.ECHOnly, !c.ECHAsSent || c.ECHOnly || m.Bare(r.App, r.Name))
 	if site == nil {
 		if m.blocks(k) {
 			return shut(up)
@@ -824,11 +827,15 @@ func redial(r Request) (net.Conn, error) {
 }
 
 // connect opens Snake's TLS connection to the site on r.Up. Without one it
-// gives back a connection to join the app with.
-func (m *Proxy) connect(r Request, k key, echOnly bool) (site *tls.Conn, up net.Conn, err error) {
+// gives back a connection to join the app with. hide: the site's name, where
+// the site can do that (echOnly: else there is no connection).
+func (m *Proxy) connect(r Request, k key, echOnly, hide bool) (site *tls.Conn, up net.Conn, err error) {
 	ctx, cancel := context.WithTimeout(context.Background(), handshakeTimeout)
 	defer cancel()
-	ech := m.echOf(ctx, r.Ask, r.Name)
+	var ech []byte
+	if hide {
+		ech = m.echOf(ctx, r.Ask, r.Name)
+	}
 	if ech == nil && echOnly {
 		m.noECH.Add(1)
 		return nil, r.Up, nil
