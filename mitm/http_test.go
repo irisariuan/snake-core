@@ -522,7 +522,7 @@ func TestRelaySiteActions(t *testing.T) {
 	})
 	for _, proto := range []string{"h2", "http/1.1"} {
 		c := relayFixture(t, proto, nil, nil, site, "site:site.test/ads;block", "site:mode:global;replace:the old;to:a new", "~site;block:secret=true",
-			"site:other.test;block", "site:site.test;in:upload;part:headers;block:x-bad: ")
+			"site:other.test;block", "site[in=upload;part=headers]:site.test;block:x-bad: ")
 		get := func(path, header string) string {
 			t.Helper()
 			req, _ := http.NewRequest("GET", "https://site.test"+path, nil)

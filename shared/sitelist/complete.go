@@ -15,6 +15,7 @@ func word(text, detail string) suggest.Item {
 // Start are the beginnings of a line that an editor of the list suggests.
 var Start = append([]suggest.Item{
 	word("site:", "open a site, and say what to do with its traffic"),
+	word("site[", "with options, such as in=upload"),
 	word("site:mode:global;", "for every site that other lines open"),
 }, slices.DeleteFunc(slices.Clone(suggest.Start), func(it suggest.Item) bool {
 	return !slices.Contains([]string{"**.", "=", "~", "re:", "!"}, it.Text)
@@ -27,14 +28,15 @@ var (
 		word("record", "mark every request in the live traffic"),
 		word("record:", "mark what contains a text in the live traffic"),
 		word("replace:", "put another text in place of one"),
+		word("remove:", "take a text out"),
 	}
 	toItems  = []suggest.Item{word("to:", "the text to put there instead")}
 	optItems = []suggest.Item{
-		word("in:", "which way: upload or download"),
-		word("part:", "where to look: url, headers or body"),
-		word("regex:", "the text is a regular expression"),
-		word("path:", "only below this path"),
-		word("app:", "only for this app"),
+		word("in=", "which way: upload or download"),
+		word("part=", "where to look: url, headers or body"),
+		word("regex=", "the text is a regular expression"),
+		word("path=", "only below this path"),
+		word("app=", "only for this app"),
 	}
 	optValues = map[string][]suggest.Item{
 		"in": {
@@ -77,28 +79,30 @@ func Complete(text string, cursor int, names []string, apps bool) *suggest.Compl
 			return c.Trim()
 		}
 		return nil
-	case ok && p.Not && strings.Contains(line, ";"):
-		return nil
-	case p.Verb != "" && (len(p.Params) == 0 || p.Params[len(p.Params)-1].Key.From < p.Word.From):
-		c.Add(verbItems, from(p.Word.From+1))
-		return c.Trim()
-	case p.Verb != "":
-		return nil
-	case len(p.Params) > 0:
-		o := p.Params[len(p.Params)-1]
-		if o.Colon {
+	case p.Open:
+		if n := len(p.Params); n > 0 && p.Params[n-1].Set && !strings.HasSuffix(strings.TrimRight(line, " \t"), ";") {
+			o := p.Params[n-1]
 			c.Add(optValues[o.Name], from(o.Key.To))
 			return c.Trim()
 		}
-		typed := from(o.Key.From + 1)
+		typed := from(max(p.Head.To, strings.LastIndexByte(line, ';')+1))
 		for _, it := range optItems {
-			name := strings.TrimSuffix(it.Text, ":")
-			if name == "app" && apps || name != "app" && !slices.ContainsFunc(p.Params, func(o Param) bool { return o.Name == name }) {
+			name := strings.TrimSuffix(it.Text, "=")
+			if name == "app" && apps || name != "app" && !slices.ContainsFunc(p.Params, func(o Param) bool { return o.Set && o.Name == name }) {
 				c.Add([]suggest.Item{it}, typed)
 			}
 		}
-		c.Add(verbItems, typed)
 		return c.Trim()
+	case ok && p.Not && strings.Contains(line, ";"):
+		return nil
+	case p.Verb != "" && len(p.Other) == 0:
+		c.Add(verbItems, from(p.Word.From+1))
+		return c.Trim()
+	case len(p.Other) == 1 && p.Verb == "":
+		c.Add(verbItems, from(p.Other[0].From+1))
+		return c.Trim()
+	case p.Verb != "" || len(p.Other) > 0:
+		return nil
 	}
 	r := suggest.Rule{Names: names, Start: Start}
 	if p.Head.To > 0 { // only a site can follow
@@ -108,7 +112,7 @@ func Complete(text string, cursor int, names []string, apps bool) *suggest.Compl
 		if !p.Not {
 			r.Start = append(r.Start, word("mode:global;", "for every site that other lines open"))
 		}
-		r.Base = p.Head.To - lead
+		r.Base = max(p.Head.To, p.Tail.To) - lead
 	}
 	return r.Complete(text, cursor)
 }

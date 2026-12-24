@@ -19,21 +19,21 @@ func dirs(a *Action) string {
 func TestActions(t *testing.T) {
 	const every = "u/url u/headers u/body d/headers d/body"
 	for line, want := range map[string]struct{ verb, dirs, text, with, path string }{
-		"site:example.com;block":                                                     {"block", "u/url", "^https://", "", ""},
-		"example.com/ads/;block # ads;record":                                        {"block", "u/url", "^https://", "", "/ads"},
-		"site:https://example.com/%61b/;record":                                      {"record", "u/url", "^https://", "", "/ab"},
-		"SITE: example.com ; Block: secret ":                                         {"block", every, "secret", "", ""},
-		"site:example.com;record:a;b # c":                                            {"record", every, "a;b # c", "", ""},
-		"site:example.com;replace:old text;to:new;to:x":                              {"replace", "d/body", "old text", "new;to:x", ""},
-		"site:example.com;replace:old;to:":                                           {"replace", "d/body", "old", "", ""},
-		"site:example.com/shop*;part:url;replace:old;to:new":                         {"replace", "u/url", "old", "new", "/shop*"},
-		"example.com; In: upload; part:headers ;block:x-id: 1":                       {"block", "u/headers", "x-id: 1", "", ""},
-		"site:example.com;in:upload;replace:old;to:new":                              {"replace", "u/body", "old", "new", ""},
-		`site:example.com;regex:true;replace:a(\d);to:$1\n\\n\sx`:                    {"replace", "d/body", `a(\d)`, "$1\n\\n x", ""},
-		`/^(www\.)?example\.com$/;path:/x;block`:                                     {"block", "u/url", "^https://", "", "/x"},
-		"~example/ads;block":                                                         {"block", "u/url", "^https://", "", "/ads"},
-		"**.com/a%2Fb/;block":                                                        {"block", "u/url", "^https://", "", "/a/b"},
-		"site:~example;app:id:com.example.app;app:children[depth=1]:name:curl;block": {"block", "u/url", "^https://", "", ""},
+		"site:example.com;block":                                                      {"block", "u/url", "^https://", "", ""},
+		"example.com/ads/;block # ads;record":                                         {"block", "u/url", "^https://", "", "/ads"},
+		"site:https://example.com/%61b/;record":                                       {"record", "u/url", "^https://", "", "/ab"},
+		"SITE: example.com ; Block: secret ":                                          {"block", every, "secret", "", ""},
+		"site:example.com;record:a;b # c":                                             {"record", every, "a;b # c", "", ""},
+		"site:example.com;replace:old text;to:new;to:x":                               {"replace", "d/body", "old text", "new;to:x", ""},
+		"site:example.com;remove:old":                                                 {"replace", "d/body", "old", "", ""},
+		"site[part=url]:example.com/shop*;replace:old;to:new":                         {"replace", "u/url", "old", "new", "/shop*"},
+		"site[ In = upload ; part=headers;]: example.com ;block:x-id: 1":              {"block", "u/headers", "x-id: 1", "", ""},
+		"site[in=upload]:example.com;replace:old;to:new":                              {"replace", "u/body", "old", "new", ""},
+		`site[regex=true]:example.com;replace:a(\d);to:$1\n\\n\sx`:                    {"replace", "d/body", `a(\d)`, "$1\n\\n x", ""},
+		`site[path=/x]:/^(www\.)?example\.com$/;block`:                                {"block", "u/url", "^https://", "", "/x"},
+		"~example/ads;block":                                                          {"block", "u/url", "^https://", "", "/ads"},
+		"**.com/a%2Fb/;block":                                                         {"block", "u/url", "^https://", "", "/a/b"},
+		"site[app=id:com.example.app;app=children[depth=1]:name:curl]:~example;block": {"block", "u/url", "^https://", "", ""},
 	} {
 		l, err := Read(line)
 		if err != nil || l.Action == nil || l.Action.Global || !l.Pattern.Match("example.com") {
@@ -47,12 +47,13 @@ func TestActions(t *testing.T) {
 	}
 	for line, want := range map[string]error{
 		"site:": errNoSite, "site:;block": errNoSite, ";block": errNoSite, "site:/ads;block": errNoSite, "/ads;block": errNoSite,
-		"site:a.test;in:upload": errNoAction, "site:mode:global": errNoAction, "site:mode:global # x": errNoAction, "a.test;path:/x # ;block": errNoAction,
-		"site[in=upload]:a.test;block:x": errBrackets, "site:!a.test": errNotFirst, "site:!a.test;block": errNotDo, "!site:a.test;block": errNotDo, "!a.test;record:x": errNotDo, "!site:mode:global;block": errNotDo,
-		"site:mode:all;block:x": errMode, "site:a.test;mode:global;block:x": errMode, "site:a.test;block:": errNoText, "site:a.test;replace:": errNoText,
-		"site:a.test;replace:x": errTo, "site:a.test;replace": errTo, "site:a.test;in:upload;block": errWholeOpt, "site:a.test;part:url;in:download;block:x": errURLDown,
-		"site:a.test;regex:true;block:x*": errEmpty, "site:a.test/a b;block": errPath, "a.test/a%20b;block": errPath, "a.test/*.js;block": errPath, "a.test;path:x;block": errPath,
-		"a.test/a;path:/b;block": errTwoPaths, "https://a.test/?id=1;block": errQuery, "a.test/#/x;block": errQuery, "a.test?x;block": errQuery,
+		"site[in=upload]:a.test": errNoAction, "site[]:a.test": errNoAction, "site:mode:global": errGlobal, "site:mode:global # x": errGlobal, "site[path=/x]:a.test # ;block": errNoAction, "site[in=upload]:": errNoSite,
+		"site[in=upload]:;block:x": errNoSite, "a.test;remove:": errNoText, "a.test;remove": errNoText, "a.test;replace:x;to:": errTo, "a.test;in:upload;block:x": errPart,
+		"site[in=upload:a.test;block:x": errBrackets, "site[in=upload]a.test;block:x": errBrackets, "site:!a.test": errNotFirst, "site:!a.test;block": errNotDo, "!site:a.test;block": errNotDo, "!a.test;record:x": errNotDo, "!site:mode:global;block": errNotDo,
+		"site:mode:all;block:x": errMode, "site:a.test;mode:global;block:x": errPart, "site:a.test;block:": errNoText, "site:a.test;replace:": errNoText,
+		"site:a.test;replace:x": errTo, "site:a.test;replace": errTo, "site[in=upload]:a.test;block": errWholeOpt, "site[part=url;in=download]:a.test;block:x": errURLDown,
+		"site[regex=true]:a.test;block:x*": errEmpty, "site:a.test/a b;block": errPath, "a.test/a%20b;block": errPath, "a.test/*.js;block": errPath, "site[path=x]:a.test;block": errPath,
+		"site[path=/b]:a.test/a;block": errTwoPaths, "https://a.test/?id=1;block": errQuery, "a.test/#/x;block": errQuery, "a.test?x;block": errQuery,
 		"site:a.test;blok:x": errPart, "site:a.test;drop": errPart, "a.test/ads;blok": errPart, "a.test/ads;block all": errPart, "a.test/ads;block#x": errPart, "a.test/ads; to:x": errPart, "a.test;": errPart,
 		"!a.test/x;blok": errPart, "a.test/a;blok:x;block:y": errPart, "a.test;record;block": errAfter, "a.test;block;in:upload": errAfter,
 		"a.test:block": errColon, "site:a.test:block": errColon, "a.test:in:upload;block:x": errColon, "!a.test:block": errColon,
@@ -63,8 +64,8 @@ func TestActions(t *testing.T) {
 			t.Errorf("%s: %v", line, err)
 		}
 	}
-	for _, line := range []string{"site:a.test;in:up;block:x", "site:a.test;in;block:x", "site:a.test;in:upload;in:upload;block:x",
-		"site:a.test;part:x;block:x", "site:a.test;regex:maybe;block:x", "site:a.test;regex:true;block:(", "site:a b;block", "site:a.test;block:" + strings.Repeat("x", 2000)} {
+	for _, line := range []string{"site[in=up]:a.test;block:x", "site[in]:a.test;block:x", "site[in=upload;in=upload]:a.test;block:x", "site[mode=global]:a.test;block",
+		"site[part=x]:a.test;block:x", "site[regex=maybe]:a.test;block:x", "site[regex=true]:a.test;block:(", "site:a b;block", "site:a.test;block:" + strings.Repeat("x", 2000)} {
 		if l, err := Read(line); err == nil {
 			t.Errorf("%.40s was taken: %+v", line, l)
 		}
@@ -76,8 +77,8 @@ func TestActions(t *testing.T) {
 		}
 	}
 	for line, want := range map[string]string{"a.test;block:x;in:upload": partText, "a.test;record:x;block:y": partText, "a.test;block: # x": hashText, "a.test;replace:x;to:#y": "",
-		"a.test:8443;block:x": noPort, "a.test:443": noPort, "nas/x;record": "", "*/x;block": Wide,
-		"site:a.test/x": onlyPath, "a.test/x": onlyPath, "!a.test/x": onlyPath, "https://a.test/": "", "site:*;block:x #y": Wide, "a.test;block": wholeSite, "a.test/x;block": "", "a.test;app:name:x;block": oneApp, "site:*": Wide, "site:*;block:x": Wide, "site:a.test;block:x #y": hashText, "site:a.test": "", "!site:a.test": ""} {
+		"a.test:8443;block:x": noPort, "=https://a.test": "", "!=https://a.test/x": onlyPath, "=http://a.test:443": noPort, "a.test:*": noPort, "a.test:": noPort, "a.test:443;block:x;in=upload": noPort + "; " + partText, "a.test:443": noPort, "nas/x;record": "", "*/x;block": Wide,
+		"site:a.test/x": onlyPath, "a.test/x": onlyPath, "!a.test/x": onlyPath, "https://a.test/": "", "site:*;block:x #y": Wide, "a.test;block": wholeSite, "a.test/x;block": "", "site[app=name:x]:a.test;block": oneApp, "site:*": Wide, "site:*;block:x": Wide, "site:a.test;block:x #y": hashText, "site:a.test": "", "!site:a.test": ""} {
 		if l, err := Read(line); err != nil || l.Warning != want {
 			t.Errorf("%s: %+v %v", line, l, err)
 		}
@@ -89,7 +90,7 @@ func TestActionsOfAList(t *testing.T) {
 	if err != nil || len(r) > 0 || strings.Join(d, " ") != "a.test !b.a.test" {
 		t.Errorf("%q %q %v", d, r, err)
 	}
-	lines := []string{"site:a.test/ads;block", "site:mode:global;replace:x;to:y", "site:mode:global;path:/api;block", "!b.a.test"}
+	lines := []string{"site:a.test/ads;block", "site:mode:global;replace:x;to:y", "site[path=/api]:mode:global;block", "!b.a.test"}
 	if d, r, err = Fold(lines); err != nil || d != nil || len(r) != 4 {
 		t.Fatalf("%q %q %v", d, r, err)
 	}
@@ -127,26 +128,31 @@ func TestActionsOfAList(t *testing.T) {
 
 func TestComplete(t *testing.T) {
 	for line, want := range map[string]string{
-		"":                       "site: site:mode:global; **. = ~ re: ! seen.test",
-		"site:":                  "**. = ~ re: mode:global; seen.test",
-		"site:mo":                "mode:global;",
-		"!site:":                 "**. = ~ re: seen.test",
-		"si":                     "site: site:mode:global;",
-		"site:se":                "seen.test",
-		"se":                     "seen.test",
-		"site:a.test;":           "in: part: regex: path: app: block block: record record: replace:",
-		"site:mode:global;":      "in: part: regex: path: app: block block: record record: replace:",
-		"a.test;re":              "regex: record record: replace:",
-		"a.test;block":           "block:",
-		"site:a.test;in:":        "upload download",
-		"a.test;in:up":           "upload",
-		"site:a.test;in:upload;": "part: regex: path: app: block block: record record: replace:",
-		"site:a.test;replace:x":  "-",
-		"a.test;replace:x;":      "to:",
-		"a.test;block:":          "-",
-		"a.test # x;":            "-",
-		"# a;":                   "-",
-		"!a.test;":               "-",
+		"":                      "site: site[ site:mode:global; **. = ~ re: ! seen.test",
+		"site:":                 "**. = ~ re: mode:global; seen.test",
+		"site[in=upload]:":      "**. = ~ re: mode:global; seen.test",
+		"site:mo":               "mode:global;",
+		"!site:":                "**. = ~ re: seen.test",
+		"si":                    "site: site[ site:mode:global;",
+		"site:se":               "seen.test",
+		"site[in=upload]:se":    "seen.test",
+		"se":                    "seen.test",
+		"site:a.test;":          "block block: record record: replace: remove:",
+		"site:mode:global;":     "block block: record record: replace: remove:",
+		"a.test;re":             "record record: replace: remove:",
+		"a.test;block":          "block:",
+		"site[":                 "in= part= regex= path= app=",
+		"site[p":                "part= path=",
+		"site[in=":              "upload download",
+		"site[in=up":            "upload",
+		"site[in=upload;":       "part= regex= path= app=",
+		"site[in=upload; re":    "regex=",
+		"site:a.test;replace:x": "-",
+		"a.test;replace:x;":     "to:",
+		"a.test;block:":         "-",
+		"a.test # x;":           "-",
+		"# a;":                  "-",
+		"!a.test;":              "-",
 	} {
 		c := Complete("x.test\n"+line, len("x.test\n"+line), []string{"seen.test"}, true)
 		got := "-"

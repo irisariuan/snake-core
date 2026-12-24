@@ -197,7 +197,7 @@ type Limits struct{ patterns, actions int }
 func (n *Limits) Read(line string) (Line, error) {
 	if p, ok, _ := Cut(line); ok && p.Verb != "" {
 		if n.actions++; n.actions > maxActions {
-			return Line{}, fmt.Errorf("more than %d rules that block, record or replace", maxActions)
+			return Line{}, fmt.Errorf("more than %d rules that do something with the traffic", maxActions)
 		}
 	}
 	l, err := Read(line)
@@ -310,6 +310,7 @@ func Compile(domains, rules []string) *List {
 
 // excludes: a line, maybe a wrong one, that says what to leave out.
 func excludes(line string) bool {
+	line = strings.TrimSpace(line)
 	p, _, _ := Cut(line)
 	return p.Not || strings.HasPrefix(strings.TrimSpace(line), "!") || strings.HasPrefix(p.Where.in(line), "!")
 }

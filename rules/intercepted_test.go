@@ -25,13 +25,13 @@ func TestIntercepted(t *testing.T) {
 	for _, it := range r.Completion.Items {
 		got = append(got, it.Text)
 	}
-	if want := "site: site:mode:global; **. = ~ re: ! seen.test"; strings.Join(got, " ") != want {
+	if want := "site: site[ site:mode:global; **. = ~ re: ! seen.test"; strings.Join(got, " ") != want {
 		t.Errorf("%q", got)
 	}
 }
 
 func TestInterceptedActions(t *testing.T) {
-	text := "site:a.test/x;in:upload;block:secret #1\nsite:a.test;app:;block\nsite:a.test;app:pid:x;block\na.test;block\na.test;record\na.test;block\n!site:b.test # no\na.test;replace:x;to:y"
+	text := "site[in=upload]:a.test/x;block:secret #1\nsite[app=]:a.test;block\nsite[app=pid:x]:a.test;block\na.test;block\na.test;record\na.test;block\n!site:b.test # no\na.test;replace:x;to:y"
 	r := Check(text, Options{Mode: ModeIntercept, Cursor: -1})
 	for i, l := range r.Lines {
 		if (l.Error != "") != (i == 1 || i == 2) || (l.Warning != "") != (i == 0 || i == 3 || i == 5) {
@@ -45,7 +45,7 @@ func TestInterceptedActions(t *testing.T) {
 			end = p.Start + p.Len
 		}
 	}
-	if m := r.Lines[0].Mark; m == nil || m.Len != len("site:a.test/x;in:upload;block:secret #1") {
+	if m := r.Lines[0].Mark; m == nil || m.Len != len("site[in=upload]:a.test/x;block:secret #1") {
 		t.Errorf("%+v", m)
 	}
 	if n := len(r.Lines[7].Parts); n != 3 {

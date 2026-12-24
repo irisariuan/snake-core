@@ -73,17 +73,20 @@ func interceptParts(l string, lead int) []Part {
 	if p.Head.To > p.Head.From {
 		out = append(out, part(l, p.Head.From, p.Head.To, Keyword))
 	}
-	switch {
-	case p.Global:
-		out = append(out, part(l, p.Where.From, p.Where.To, Keyword))
-	case p.Where.To > p.Where.From:
-		out = append(out, siteParts(l[:p.Where.To], p.Where.From)...)
-	}
 	for _, o := range p.Params {
 		out = append(out, part(l, o.Key.From, o.Key.To, Keyword))
 		if o.Value.To > o.Value.From {
 			out = append(out, part(l, o.Value.From, o.Value.To, Name))
 		}
+	}
+	if p.Tail.To > 0 {
+		out = append(out, part(l, p.Tail.From, p.Tail.To, Keyword))
+	}
+	switch {
+	case p.Global:
+		out = append(out, part(l, p.Where.From, p.Where.To, Keyword))
+	case p.Where.To > p.Where.From:
+		out = append(out, siteParts(l[:p.Where.To], p.Where.From)...)
 	}
 	if p.Verb != "" {
 		out = append(out, part(l, p.Word.From, p.Word.To, Keyword))
