@@ -327,6 +327,7 @@ type goesOn struct {
 	app  func()
 	head []byte // of the TLS record that is read
 	left int    // of its contents
+	ends bool   // the handshake: its first encrypted record came
 }
 
 func (g *goesOn) Read(b []byte) (int, error) {
@@ -343,9 +344,12 @@ func (g *goesOn) Read(b []byte) (int, error) {
 			break
 		}
 		size := int(g.head[3])<<8 | int(g.head[4])
-		if g.head[0] == 23 && !endsHandshake(size) {
-			g.app()
-			g.app = nil
+		if g.head[0] == 23 {
+			if g.ends && !endsHandshake(size) {
+				g.app()
+				g.app = nil
+			}
+			g.ends = true
 		}
 		g.head, g.left = g.head[:0], size
 	}
@@ -354,7 +358,8 @@ func (g *goesOn) Read(b []byte) (int, error) {
 
 // endsHandshake reports whether an encrypted record is as long as what an app
 // sends before it is turned down for good: Finished with either hash, no
-// certificate, and an alert, each with its type and 16 bytes of the AEAD.
+// certificate, and an alert, each with its type and 16 bytes of the AEAD. Some
+// apps put all of it but the alert in the first record, of any length.
 func endsHandshake(size int) bool {
 	switch size - 17 {
 	case 4 + 32, 4 + 48, 4 + 4, 2:

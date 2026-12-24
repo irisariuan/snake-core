@@ -453,7 +453,8 @@ func TestGoesOn(t *testing.T) {
 		want bool
 	}{
 		"turned down": {down, false},
-		"goes on":     {slices.Concat(record(22, 1700), record(20, 1), record(23, 69), record(23, 120)), true},
+		"in one":      {slices.Concat(record(22, 1700), record(20, 1), record(23, 61), record(23, 19)), false},
+		"goes on":     {slices.Concat(record(22, 1700), record(20, 1), record(23, 53), record(23, 120)), true},
 	} {
 		for size := 1; size < 9; size++ {
 			a, b := net.Pipe()
