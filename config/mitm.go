@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -116,11 +117,18 @@ func (c *Config) Intercepts() map[int][]string {
 // where another device made one, the list waits for the person's yes.
 func (c *Config) Redirects(p Policy) []string {
 	domains, _, _ := c.SavedRules(p)
-	return slices.DeleteFunc(domains, func(l string) bool { return !strings.Contains(strings.ToLower(l), "redirect") })
+	return slices.DeleteFunc(domains, func(l string) bool { return !redirects.MatchString(l) })
 }
 
+// redirects finds every line that match reads as such a rule, for some apps
+// too. One line too many only asks the person once more.
+var redirects = regexp.MustCompile(`(?i)redirect\s*[:\[]`)
+
 // HoldRedirects has the list of each policy wait that has a redirect: rule
-// its state before, by before from the settings was, did not have.
+// its state before, by before from the settings was, did not have. Where the
+// person agreed to a rule, a change of what else decides whether it counts (an
+// exception, the order, the apps of a group) does not ask again: it leads
+// nowhere new.
 func (c *Config) HoldRedirects(was *Config, before func(Policy) Policy) {
 	for i := range c.Policies {
 		p := &c.Policies[i]
@@ -131,8 +139,11 @@ func (c *Config) HoldRedirects(was *Config, before func(Policy) Policy) {
 		if len(now) == 0 {
 			continue
 		}
-		had := was.Redirects(before(*p))
-		p.MITMHeld = slices.ContainsFunc(now, func(l string) bool { return !slices.Contains(had, l) })
+		had := map[string]bool{}
+		for _, l := range was.Redirects(before(*p)) {
+			had[l] = true
+		}
+		p.MITMHeld = slices.ContainsFunc(now, func(l string) bool { return !had[l] })
 	}
 }
 

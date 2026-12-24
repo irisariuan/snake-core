@@ -1,9 +1,12 @@
 package mitm
 
 import (
+	"bufio"
 	"crypto/tls"
+	"errors"
 	"io"
 	"net/http"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -113,15 +116,63 @@ func TestLedSilentSite(t *testing.T) {
 				<-h.Context().Done()
 				return nil, h.Context().Err()
 			}
+			time.Sleep(2 * firstTimeout) // slow, not silent
 			return nil, nil
 		}
 	})
 	r := newRig(t, s, config.MITM{})
 	r.Configure(config.MITM{On: true}, map[int][]string{1: {"old.test"}})
 	r.to = secretName
-	c, err := tls.Dial("tcp", r.ln.Addr().String(), &tls.Config{ServerName: "old.test", RootCAs: r.trusted()})
-	if err != nil {
-		t.Fatalf("%v %+v", err, r.Status())
+	for i := range 3 { // the second time it is known
+		c, err := tls.Dial("tcp", r.ln.Addr().String(), &tls.Config{ServerName: "old.test", RootCAs: r.trusted()})
+		if err != nil {
+			t.Fatalf("%d: %v %+v", i, err, r.Status())
+		}
+		c.Close()
 	}
-	c.Close()
+}
+
+// Nothing goes on to where a rule leads once the policy's list is not in use,
+// not even in a WebSocket.
+func TestLedEnds(t *testing.T) {
+	r, _ := rulesRig(t, []string{"http/1.1"}, config.MITM{}, func(w http.ResponseWriter, _ *http.Request) {
+		c, b, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		io.WriteString(c, "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n")
+		io.Copy(c, b)
+	})
+	set := func(lists map[int][]string) {
+		if err := r.Configure(config.MITM{On: true, Domains: []string{"*"}}, lists); err != nil {
+			t.Fatal(err)
+		}
+	}
+	set(map[int][]string{1: {"old.test"}})
+	r.to = "example.com"
+	c, err := tls.Dial("tcp", r.ln.Addr().String(), &tls.Config{ServerName: "old.test", RootCAs: r.trusted(), NextProtos: []string{"http/1.1"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	c.SetDeadline(time.Now().Add(5 * time.Second))
+	io.WriteString(c, "GET / HTTP/1.1\r\nHost: old.test\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n")
+	b := bufio.NewReader(c)
+	if res, err := http.ReadResponse(b, nil); err != nil || res.StatusCode != http.StatusSwitchingProtocols {
+		t.Fatalf("%v %v", res, err)
+	}
+	echo := func() error {
+		io.WriteString(c, "ping")
+		_, err := io.ReadFull(b, make([]byte, 4))
+		return err
+	}
+	set(map[int][]string{1: {"old.test", "new.test"}})
+	if err := echo(); err != nil {
+		t.Fatalf("still agreed to: %v", err)
+	}
+	set(nil)
+	if err := echo(); err == nil || errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Errorf("goes on: %v", err)
+	}
 }
