@@ -1,4 +1,4 @@
-// Package inspect applies the content rules (config.MITM.Rules) to the HTTP
+// Package inspect applies the content rules (config.Policy.Content) to the HTTP
 // messages of intercepted connections (package intercept) and keeps the traffic
 // for the live viewer. The matching, the editing and the viewer are those of
 // packages shared/content and shared/inspect, which the router uses too.

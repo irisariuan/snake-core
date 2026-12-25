@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"math/big"
 	"net"
 	"net/netip"
@@ -116,7 +117,7 @@ func (r *rig) browse(t *testing.T, dst, name string) (ours bool, via string) {
 }
 
 func TestInterceptedKeepsItsWay(t *testing.T) {
-	r, m := mitmRig(t, "example", "!plain.example")
+	r, m := mitmRig(t, "**.example", "!plain.example")
 	r.lookup(t, "video.example")
 	since := newest(r.e)
 	if ours, via := r.browse(t, secure, "video.example"); !ours || via != "tokyo" {
@@ -706,6 +707,7 @@ type everywhere struct {
 // with are the settings and what the policies say; own: what some say besides.
 func (e everywhere) with(own map[int]config.Intercept) (config.MITM, map[int]config.Intercept) {
 	policies := map[int]config.Intercept{}
+	maps.Copy(policies, own)
 	for id := range 5 {
 		policies[id] = config.Intercept{Lines: slices.Concat(e.Sites, own[id].Lines), Content: own[id].Content}
 	}

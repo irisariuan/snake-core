@@ -13,6 +13,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"io"
+	"maps"
 	"math/big"
 	"net"
 	"os"
@@ -1180,6 +1181,7 @@ type everywhere struct {
 // with are the settings and what the policies say; own: what some say besides.
 func (e everywhere) with(own map[int]config.Intercept) (config.MITM, map[int]config.Intercept) {
 	policies := map[int]config.Intercept{}
+	maps.Copy(policies, own)
 	for id := range 5 {
 		policies[id] = config.Intercept{Lines: slices.Concat(e.Sites, own[id].Lines), Content: slices.Concat(e.Rules, own[id].Content)}
 	}
