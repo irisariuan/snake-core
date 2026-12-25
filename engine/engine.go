@@ -1225,7 +1225,7 @@ func (e *Engine) carry(app config.App, chain []string, shared bool, own *mitm.Le
 	if len(chain) > 0 {
 		name = chain[0]
 	}
-	by := e.Rules()
+	still := e.unchanged()
 	stands := false
 	some, all := false, false // what the proxy answers itself
 	r, waited := e.planWaitIf(context.Background(), f, func(r *route) bool {
@@ -1357,13 +1357,14 @@ func (e *Engine) carry(app config.App, chain []string, shared bool, own *mitm.Le
 	defer w.stop()
 	watch := func(out net.Conn) net.Conn { return &watched{Conn: out, onRead: w.answered} }
 	in, out = &watched{Conn: in, onRead: w.asked}, watch(out)
+	var ours atomic.Bool // Snake ended it
 	if own == nil {
 		in, out := in, out
-		defer e.ledOpen(by, f, r.v.Redirect, func() { in.Close(); out.Close() })()
+		defer e.ledOpen(still, f, r.v.Redirect, func() { ours.Store(true); in.Close(); out.Close() })()
 	}
 	if own == nil && e.intercepts(app, opener, dst) {
 		var done bool
-		if in, out, done = e.intercept(f, r, known, dst, in, out, seq, func(ctx context.Context) (net.Conn, error) {
+		if in, out, done = e.intercept(f, r, known, dst, in, out, seq, ours.Load, func(ctx context.Context) (net.Conn, error) {
 			c, via, straight, err := e.dial(ctx, r, "tcp", to)
 			e.change(seq, func(r *Record) { r.Via, r.Straight = via, straight })
 			if err != nil {
@@ -1618,7 +1619,7 @@ func (e *Engine) UDP(src, dst netip.AddrPort, in net.Conn) {
 	var over func()
 	f, in, over = e.callAs(f, src, in)
 	defer over()
-	by := e.Rules()
+	still := e.unchanged()
 	r := e.planWait(f)
 	rec := Record{Time: time.Now(), Network: "udp", App: app, Dst: dst.String(), Verdict: r.v, Via: r.via, Elsewhere: r.elsewhere}
 	if len(chain) > 0 {
@@ -1682,7 +1683,7 @@ func (e *Engine) UDP(src, dst netip.AddrPort, in net.Conn) {
 	e.record(rec)
 	defer e.sessions.Opened(app.Device, chain, dst.Addr()).Close()
 	defer e.calls.opened(app, rec.Verdict)()
-	defer e.ledOpen(by, f, r.v.Redirect, func() { in.Close(); out.Close() })()
+	defer e.ledOpen(still, f, r.v.Redirect, func() { in.Close(); out.Close() })()
 	e.relayUDP(in, out)
 }
 

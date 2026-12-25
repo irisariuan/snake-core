@@ -1,11 +1,9 @@
 package engine
 
 import (
-	"errors"
 	"io"
 	"net"
 	"net/netip"
-	"os"
 	"testing"
 	"time"
 
@@ -57,7 +55,7 @@ func TestRedirectEndsOpen(t *testing.T) {
 	ends := func(c net.Conn) bool {
 		c.SetDeadline(time.Now().Add(5 * time.Second))
 		_, err := c.Read(make([]byte, 4))
-		return err != nil && !errors.Is(err, os.ErrDeadlineExceeded)
+		return err != nil && !timedOut(err)
 	}
 	settled := func(n int) bool {
 		for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(time.Millisecond) {
@@ -115,30 +113,38 @@ func TestRedirectEndsOpen(t *testing.T) {
 	}
 }
 
-// The rule comes while the connection is being opened.
+// The rule comes, or a pause from it ends, while the connection is being opened.
 func TestRedirectWhileDialing(t *testing.T) {
-	r := redirectRig(t, nil)
-	c := config.Default()
-	c.Policies = []config.Policy{{ID: 1, Name: "moved", Enabled: true, Action: config.ActionDirect, Domains: []string{"redirect:198.51.100.1;to:192.0.2.80"}}}
-	if err := c.Validate(); err != nil {
-		t.Fatal(err)
-	}
-	r.w.hold = func(_, _ string, dst netip.AddrPort) net.Conn {
-		if dst.Addr() == netip.MustParseAddr("198.51.100.1") {
-			r.e.Set(decide.New(c, nil), nil)
-			time.Sleep(20 * time.Millisecond) // it has looked
+	for _, paused := range []bool{false, true} {
+		r := redirectRig(t, nil)
+		c := config.Default()
+		c.Policies = []config.Policy{{ID: 1, Name: "moved", Enabled: true, Action: config.ActionDirect, Domains: []string{"redirect:198.51.100.1;to:192.0.2.80"}}}
+		if err := c.Validate(); err != nil {
+			t.Fatal(err)
 		}
-		a, b := net.Pipe()
-		go io.Copy(b, b)
-		return a
-	}
-	in, err := r.tnet.DialTCPAddrPort(netip.MustParseAddrPort("198.51.100.1:8443"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer in.Close()
-	in.SetDeadline(time.Now().Add(5 * time.Second))
-	if _, err := in.Read(make([]byte, 1)); err == nil || errors.Is(err, os.ErrDeadlineExceeded) {
-		t.Errorf("goes on: %v", err)
+		change := func() { r.e.Set(decide.New(c, nil), nil) }
+		if paused {
+			r.e.SetPause(Pause{On: true})
+			change()
+			change = func() { r.e.SetPause(Pause{}) }
+		}
+		r.w.hold = func(_, _ string, dst netip.AddrPort) net.Conn {
+			if dst.Addr() == netip.MustParseAddr("198.51.100.1") {
+				change()
+				time.Sleep(20 * time.Millisecond) // it has looked
+			}
+			a, b := net.Pipe()
+			go io.Copy(b, b)
+			return a
+		}
+		in, err := r.tnet.DialTCPAddrPort(netip.MustParseAddrPort("198.51.100.1:8443"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		in.SetDeadline(time.Now().Add(5 * time.Second))
+		if _, err := in.Read(make([]byte, 1)); err == nil || timedOut(err) {
+			t.Errorf("paused %v: goes on: %v", paused, err)
+		}
+		in.Close()
 	}
 }
