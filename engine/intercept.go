@@ -24,8 +24,12 @@ import (
 func (e *Engine) SetMITM(m *mitm.Proxy) { e.mitm = m }
 
 // opener is the policy whose lines interception goes by: the one that takes
-// the connection, else the one for what none takes (0: none).
+// the connection, else the one for what none takes (0: none). It is
+// config.Led of it for one that a rule leads elsewhere.
 func (e *Engine) opener(v decide.Verdict) int {
+	if v.Policy != 0 && v.Redirect != "" {
+		return config.Led(v.Policy)
+	}
 	if v.Policy != 0 {
 		return v.Policy
 	}
@@ -55,7 +59,7 @@ func (e *Engine) opensHidden(app config.App) bool {
 	}
 	e.mu.RLock()
 	defer e.mu.RUnlock()
-	return e.dec.AnyOpener(app, e.at, e.mitm.On)
+	return e.dec.AnyOpener(app, e.at, func(policy int) bool { return e.mitm.On(config.Led(policy)) })
 }
 
 // reads is the part of intercepts that no site has to be known for.
@@ -91,7 +95,13 @@ func (e *Engine) intercept(f decide.Flow, r route, known []string, dst netip.Add
 	}
 	var q mitm.Request
 	q = mitm.Request{App: app, Policy: policy, Dst: dst.String(), Name: h.ServerName, ALPN: h.ALPN, ECH: h.ECH, Client: in, Up: out, Ended: ended, Ours: ours, Redial: redial,
-		PolicyOf: func(name string) int { return e.openerOf(app, dst, name) },
+		PolicyOf: func(name string) int {
+			by := e.openerOf(app, dst, name)
+			if by < 0 && r.v.Redirect == "" {
+				return config.Led(by) // this connection was not led elsewhere
+			}
+			return by
+		},
 		Later: func(ctx context.Context) (net.Conn, mitm.Ask, error) {
 			names := f.Names
 			if q.Seen && e.sniffs(names, false, dst) {

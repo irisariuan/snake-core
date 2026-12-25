@@ -582,3 +582,64 @@ func TestPolicyMITMLists(t *testing.T) {
 		t.Error("a list is read for a computer that cannot change one")
 	}
 }
+
+// Which sites are intercepted by themselves is this computer's choice, and an
+// app that does not know the switch leaves it.
+func TestMITMAutoSwitch(t *testing.T) {
+	cfg := config.Default()
+	cfg.MITM.On = true
+	cfg.Policies = []config.Policy{{ID: 1, UID: "a", Name: "A", Action: config.ActionDirect, MITMAuto: true, MITMHeld: true, Domains: []string{"redirect:a.test;to:b.test"}}}
+	d, call := controlDaemon(t, cfg)
+	if err := d.SetConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+	far := httptest.NewServer(controlled(d.Handler()))
+	defer far.Close()
+	put := func(at bool, edit func(p map[string]any)) int {
+		t.Helper()
+		var c map[string]any
+		b, _ := json.Marshal(d.Config())
+		json.Unmarshal(b, &c)
+		edit(c["policies"].([]any)[0].(map[string]any))
+		b, _ = json.Marshal(c)
+		if !at {
+			code, _ := call("PUT", "/v1/config", string(b))
+			return code
+		}
+		_, rev := d.ConfigAt()
+		code, _ := callAt(t, http.DefaultClient, "PUT", far.URL+"/v1/config?revision="+rev, string(b))
+		return code
+	}
+	for _, at := range []bool{false, true} {
+		for _, lacks := range [][]string{{"mitm_auto"}, {"mitm_auto", "mitm_held"}, {"mitm_auto", "mitm_held", "content", "mitm", "mitm_lists"}} {
+			code := put(at, func(p map[string]any) {
+				p["content"], p["mitm"], p["mitm_lists"] = []string{}, []string{}, []string{}
+				for _, k := range lacks {
+					delete(p, k)
+				}
+			})
+			if p := d.Config().Policies[0]; code != http.StatusOK || !p.MITMAuto || !p.MITMHeld {
+				t.Errorf("%v %v: %d %+v", at, lacks, code, p)
+			}
+		}
+	}
+	if code := put(true, func(p map[string]any) { p["mitm_auto"] = false }); code != http.StatusForbidden {
+		t.Errorf("changed from afar: %d", code)
+	}
+	all := func(p map[string]any) { p["content"], p["mitm"], p["mitm_lists"] = []string{}, []string{}, []string{} }
+	put(false, func(p map[string]any) { all(p); p["mitm_auto"] = true; delete(p, "mitm_held") })
+	if got := d.Config().Intercepts(); len(got) != 1 || !slices.Equal(got[config.Led(1)].Lines, []string{"a.test"}) {
+		t.Errorf("agreed to: %v", got)
+	}
+	code := put(true, func(p map[string]any) { p["domains"] = []string{"redirect:a.test;to:c.test"} })
+	if code != http.StatusOK || !d.Config().Policies[0].MITMHeld {
+		t.Errorf("led elsewhere from afar: %d %+v", code, d.Config().Policies[0])
+	}
+	if code, body := call("POST", "/v1/mitm/needs", `{"policy":{"domains":["redirect:a.test;to:c.test"],"mitm_auto":true}}`); code != http.StatusOK || !strings.Contains(string(body), `"state":"auto"`) {
+		t.Errorf("%d %s", code, body)
+	}
+	put(false, func(p map[string]any) { all(p); p["mitm_auto"] = false })
+	if d.Config().Policies[0].MITMAuto {
+		t.Error("cannot be switched off")
+	}
+}

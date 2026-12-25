@@ -178,6 +178,10 @@ type Policy struct {
 	// MITMLists are the names of lists (Config.MITMLists) whose lines count
 	// as if they stood behind those of MITM.
 	MITMLists []string `json:"mitm_lists,omitempty"`
+	// MITMAuto adds a line for each site of the policy that needs interception
+	// (MITMNeeds). A line with ! still leaves a site out. It is only set on
+	// the device itself too.
+	MITMAuto bool `json:"mitm_auto,omitempty"`
 	// From is set on a policy that a profile takes from a router it follows.
 	From *Origin `json:"from,omitempty"`
 	// Platform are the policy's settings that only a kind of router knows,
@@ -1227,6 +1231,9 @@ func (c *Config) validate() error {
 				return fmt.Errorf("%s: country %q: want its code of two letters, such as JP", where, own.Country)
 			}
 			c.Policies[i].Country = own.Country
+		}
+		if own.ID < 0 {
+			return fmt.Errorf("%s: id %d: it cannot be negative", where, own.ID) // Led
 		}
 		if pids[own.ID] {
 			return fmt.Errorf("%s: id %d is used twice", where, own.ID)

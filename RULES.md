@@ -170,6 +170,10 @@ the site:
   have that very site. `redirect[mode=connect]:` is the same rule. `mode=browser` is
   gone: a rule that still has it blocks its site. To send a browser to another
   site, answer with a `fake:` rule.
+  Snake's own certificate can stand in for the old name: with HTTPS
+  interception on, the sites of a policy's `redirect:` rules are opened by
+  themselves while “Intercept Sites That Need It” is on in its MITM tab. A
+  `!site` there still leaves a site out.
 
 - `extension:NAME` takes the connection when the extension says yes, and
   `extension:NAME;is:WORD` when it answers with this word. It never chooses the

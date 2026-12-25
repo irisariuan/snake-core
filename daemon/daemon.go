@@ -872,7 +872,8 @@ type TunnelStatus struct {
 // "intercept" of POST /v1/rules/check, "mitm_activity" engine.Record.Conn and
 // quiet=1 of /v1/mitm/live, "policy_mitm" config.Policy.MITM,
 // "mitm_lists" config.Config.MITMLists and the calls under /v1/mitm/lists,
-// "policy_content" config.Policy.Content,
+// "policy_content" config.Policy.Content, "mitm_auto" config.Policy.MITMAuto
+// and POST /v1/mitm/needs,
 // "keep_bodies" config.MITM.KeepBodies and /v1/mitm/live/{id}/body,
 // "mitm_ech" config.MITM.ECHAsSent,
 // "open_ech" config.MITM.OpenECH, "fake" the fake: lines and
@@ -886,7 +887,7 @@ type TunnelStatus struct {
 // interception that name them, and the calls under /v1/extensions,
 // "extensions_cloud" POST /v1/extensions/cloud, "mitm_try" the calls of try.go,
 // and "changes" in "parsed" of /v1/mitm/live/{id}.
-var features = []string{"country", "selection", "selection_speed", "dns_protocol", "own_dns", "dns_lists", "sniff_sni", "drop_mode", "webrtc", "mitm", "all_private", "missing", "follow_router", "follow_own", "path", "problems", "mitm_rules", "mitm_activity", "policy_mitm", "mitm_ech", "open_ech", "fake", "mitm_edit", "mitm_where", "mitm_rewrite", "mitm_rewrite_site", "keep_bodies", "mitm_messages", "mitm_again", "mitm_answers", "extensions", "policy_content", "mitm_lists", "mitm_try", "extensions_cloud"}
+var features = []string{"country", "selection", "selection_speed", "dns_protocol", "own_dns", "dns_lists", "sniff_sni", "drop_mode", "webrtc", "mitm", "all_private", "missing", "follow_router", "follow_own", "path", "problems", "mitm_rules", "mitm_activity", "policy_mitm", "mitm_ech", "open_ech", "fake", "mitm_edit", "mitm_where", "mitm_rewrite", "mitm_rewrite_site", "keep_bodies", "mitm_messages", "mitm_again", "mitm_answers", "extensions", "policy_content", "mitm_lists", "mitm_try", "extensions_cloud", "mitm_auto"}
 
 // Status is the daemon's state.
 type Status struct {

@@ -179,7 +179,7 @@ type Proxy struct {
 // settings are those in use.
 type settings struct {
 	config.MITM
-	// policies are the lists of single policies, by id.
+	// policies are the lists of single policies, by id, and by config.Led.
 	policies map[int]list
 	// anywhere: some site is opened for some policy.
 	anywhere bool
@@ -192,19 +192,28 @@ type list struct {
 	rules *inspect.Set
 }
 
+// of is a policy's list. One without a list of its own for the connections
+// that its rules lead elsewhere (config.Led) has the same for them.
+func (s *settings) of(policy int) list {
+	if l, ok := s.policies[policy]; ok || policy >= 0 {
+		return l
+	}
+	return s.policies[config.Led(policy)]
+}
+
 // any reports whether some site is opened for a policy's connections.
-func (s *settings) any(policy int) bool { return s.policies[policy].sites.Any() }
+func (s *settings) any(policy int) bool { return s.of(policy).sites.Any() }
 
 // covers reports whether a site is opened for a policy's connections (0: no
 // policy took them).
 func (s *settings) covers(policy int, name string) bool {
-	own := s.policies[policy].sites
+	own := s.of(policy).sites
 	return own.Covers(name) && !own.Excludes(name)
 }
 
 // rulesFor is what is done with an app's connections to a site; nil: nothing.
 func (s *settings) rulesFor(policy int, app config.App, name string) *inspect.Set {
-	return s.policies[policy].rules.For(app, name)
+	return s.of(policy).rules.For(app, name)
 }
 
 // key is one app's connections to one site. way is only set for what is noted
@@ -818,7 +827,8 @@ func (m *Proxy) most() int64 {
 // Request is one connection that Wants took.
 type Request struct {
 	App config.App
-	// Policy took the connection (0: none).
+	// Policy took the connection (0: none); config.Led of it: and one of its
+	// rules led it elsewhere.
 	Policy int
 	Name   string   // the server name in its ClientHello
 	ALPN   []string // the protocols in it

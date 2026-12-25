@@ -99,8 +99,9 @@ func (c *Config) OldSiteLines() error {
 // HasMITM reports whether the policy says something about interception.
 func (p *Policy) HasMITM() bool { return p.hasLines() || len(p.Content) > 0 }
 
-// hasLines reports whether it has lines for sites, its own or in lists.
-func (p *Policy) hasLines() bool { return len(p.MITM)+len(p.MITMLists) > 0 }
+// hasLines reports whether it has lines for sites, its own or in lists, or may
+// get some by itself.
+func (p *Policy) hasLines() bool { return len(p.MITM)+len(p.MITMLists) > 0 || p.MITMAuto }
 
 // Intercept is what a policy says about interception.
 type Intercept struct {
@@ -109,12 +110,19 @@ type Intercept struct {
 }
 
 // Intercepts is that of the policies that have some in use here, by the
-// policy's id.
+// policy's id. What counts for the connections led elsewhere alone is under
+// Led of it, and has the rest too.
 func (c *Config) Intercepts() map[int]Intercept {
 	out := map[int]Intercept{}
 	for _, p := range c.Policies {
-		if p.HasMITM() && !p.MITMHeld {
-			out[p.ID] = Intercept{c.SiteLines(p), p.Content}
+		if !p.HasMITM() || p.MITMHeld {
+			continue
+		}
+		if lines := c.SiteLines(p); len(lines)+len(p.Content) > 0 {
+			out[p.ID] = Intercept{lines, p.Content}
+		}
+		if lines := c.ledLines(p); lines != nil {
+			out[Led(p.ID)] = Intercept{lines, p.Content}
 		}
 	}
 	return out
