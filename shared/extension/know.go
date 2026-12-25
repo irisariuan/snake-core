@@ -89,10 +89,10 @@ func changes(functions []string) bool {
 }
 
 // joined reports whether what one script of an extension is told can get to the
-// other one.
+// other one. A site can send back what it was sent.
 func joined(open []Wish) bool {
 	return slices.ContainsFunc(open, func(w Wish) bool {
-		return w.Kind == WishStorage || w.Kind == WishShared || w.Kind == WishFrom
+		return w.Kind == WishStorage || w.Kind == WishShared || w.Kind == WishFrom || w.Kind == WishNetwork
 	})
 }
 

@@ -150,13 +150,16 @@ type Keeper struct {
 	wmu     sync.Mutex
 	smu     sync.Mutex // never held while anything else is taken
 	dirty   bool
-	over    bool        // closed
+	over    bool // closed
+	closing sync.Once
+	unread  bool        // the file is there but could not be read
 	later   *time.Timer // writes it
 }
 
 // Read reads which of all may run from dir, without anything to run them.
 func Read(dir string, all []config.Extension, logf func(string, ...any)) *Keeper {
 	x := &Keeper{path: filepath.Join(dir, AllowedFile), logf: logf, all: all}
+	x.storage = filepath.Join(dir, StorageFile)
 	x.bad = x.load()
 	return x
 }
@@ -186,8 +189,11 @@ func New(dir string, small bool, logf func(string, ...any)) *Keeper {
 	// manages this one can read.
 	x.Host = extension.NewHost(on, limits, nil)
 	delay := 2 * time.Second
-	if small {
+	switch {
+	case small:
 		delay = time.Minute // for the flash memory of a router
+	case limits == extension.Phone:
+		delay = 20 * time.Second
 	}
 	x.delay, x.retry = delay, time.Minute
 	return x
@@ -342,6 +348,12 @@ func (x *Keeper) Reread() {
 func (x *Keeper) Set(all []config.Extension) {
 	x.mu.Lock()
 	x.all = all
+	if x.File == nil && !x.started {
+		// Only at the start: what is taken away can come back until then.
+		x.started = true
+		x.stored()
+		x.Host.Tidy(x.sources())
+	}
 	x.give()
 	x.mu.Unlock()
 	if x.Changed != nil {
@@ -354,6 +366,10 @@ func (x *Keeper) give() {
 	if x.File == nil { // else only for what needs them: that is new for each call
 		x.stored()
 	}
+	x.Host.Set(x.sources())
+}
+
+func (x *Keeper) sources() []extension.Source {
 	list := make([]extension.Source, 0, len(x.all))
 	for _, e := range slices.Concat(x.all, x.applied) { // the first of a name counts
 		s := extension.Source{Name: e.Name, Code: e.Code}
@@ -363,30 +379,29 @@ func (x *Keeper) give() {
 		}
 		list = append(list, s)
 	}
-	if x.File == nil && !x.started && x.all != nil {
-		x.started = true
-		// Only at the start: what is taken away can come back until then.
-		x.Host.Tidy(list)
-	}
-	x.Host.Set(list)
+	return list
 }
 
 // Close ends the process.
 func (x *Keeper) Close() {
 	if x != nil {
-		x.Host.Close()
-		x.smu.Lock()
-		x.over = true
-		x.smu.Unlock()
-		if x.File != nil {
-			x.File.Lock()
-			defer x.File.Unlock()
-			if x.File.taken {
-				return // the other one has the file now
-			}
-		}
-		x.saveStorage()
+		x.closing.Do(x.close)
 	}
+}
+
+func (x *Keeper) close() {
+	x.Host.Close()
+	x.smu.Lock()
+	x.over = true
+	x.smu.Unlock()
+	if x.File != nil {
+		x.File.Lock()
+		defer x.File.Unlock()
+		if x.File.taken {
+			return // the other one has the file now
+		}
+	}
+	x.saveStorage()
 }
 
 // Look is who says how they would answer.
@@ -456,6 +471,9 @@ func (x *Keeper) AllowWith(name string, code *string, g Grant) error {
 		defer x.mu.Unlock()
 		if x.File != nil {
 			x.bad = x.load()
+			x.stored() // the downloads that are to come again are noted there
+			x.again()
+			defer x.saveStorage()
 		}
 		// If the file could not be read, the person decides anew.
 		key := match.ExtensionKey(name)
@@ -504,11 +522,11 @@ func (x *Keeper) AllowWith(name string, code *string, g Grant) error {
 		}
 		x.allowed, x.bad = next, nil
 		x.give()
+		if fresh {
+			x.Host.Anew(name)
+		}
 		return nil
 	}()
-	if err == nil && fresh {
-		x.Host.Anew(name)
-	}
 	if x.Changed != nil {
 		x.Changed()
 	}

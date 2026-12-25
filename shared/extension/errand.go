@@ -81,7 +81,9 @@ func (c *call) check(sites *match.Set) error {
 	if !Reaches(sites, u.Hostname()) {
 		return fmt.Errorf("the code does not ask for this site at its top: // @network %s", u.Hostname())
 	}
-	c.URL = u.String()
+	if c.URL = u.String(); len(c.URL) > addressLong { // it can be longer now
+		return fmt.Errorf("an address has %d KB at most", addressLong>>10)
+	}
 	switch c.Method = strings.ToUpper(c.Method); c.Method {
 	case "":
 		c.Method = http.MethodGet
@@ -96,6 +98,9 @@ func (c *call) check(sites *match.Set) error {
 	for name, values := range c.Headers {
 		if !token(name) || fixed[strings.ToLower(name)] {
 			return errors.New("this header cannot be sent: " + short(name))
+		}
+		if len(values) == 0 {
+			return errors.New("a header has no value: " + short(name))
 		}
 		for _, v := range values {
 			size += len(name) + len(v)

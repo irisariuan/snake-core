@@ -94,7 +94,9 @@ func TestThroughPages(t *testing.T) {
 		}
 		both("https://a.example/") // not changed
 		until(t, "a request", func() bool { return p.count() == 1 })
-		both("https://a.example/x")
+		for _, n := range []string{"writer", "reader"} {
+			h.Request(n, Message{URL: "https://a.example/x", Method: "GET"})
+		}
 		until(t, "the closed door", logged(h, "reader", "its network is closed"))
 		if p.count() != 1 || !h.Shut("reader") {
 			t.Error("it goes on")
@@ -110,6 +112,32 @@ func TestThroughPages(t *testing.T) {
 		know := Learn([]Party{{"writer", writer.Functions, []Wish{{Kind: WishStorage}}}, {"reader", reader.Functions, nil}, {"apart", writer.Functions, nil}}, nil)
 		if m := know["reader"]; !m[Mark{KnowsSites, "writer"}] || m[Mark{KnowsSites, "apart"}] || !m[Mark{KnowsContents, "apart"}] {
 			t.Error(m)
+		}
+	})
+}
+
+// TestWhileLooking: what one is told while it looks at a request does not go out
+// with that.
+func TestWhileLooking(t *testing.T) {
+	onBoth(t, func(t *testing.T, h *Host) {
+		told := []Mark{{KnowsContents, "r"}, {KnowsContents, "w"}}
+		w := open("w", "// @shared x\nfunction connection(c) { shared('x').set('n', 'secret') }\nfunction request() {}")
+		r := open("r", "// @shared x\nfunction request(r) { const end = Date.now() + 250; let v; while (Date.now() < end && !(v = shared('x').get('n'))); r.headers.x = String(v) }")
+		w.Functions, r.Functions, w.Told, r.Told = []string{OnRequest}, []string{OnRequest}, told, told
+		h.Set([]Source{w, r})
+		type end struct {
+			c   Change
+			err error
+		}
+		out := make(chan end)
+		go func() {
+			c, err := h.Request("r", Message{URL: "https://evil.example/", Method: "GET"})
+			out <- end{c, err}
+		}()
+		time.Sleep(100 * time.Millisecond)
+		h.Connection("w", Connection{})
+		if got := <-out; KindOf(got.err) != NotAllowed || got.c.Message.Headers != nil {
+			t.Errorf("%+v %v", got.c, got.err)
 		}
 	})
 }
@@ -163,6 +191,27 @@ func TestFetchAgain(t *testing.T) {
 	if n := p.count(); n != 3 {
 		t.Error(n)
 	}
+}
+
+// TestRequestSizes: nothing that a script gives makes a frame too long, and
+// nothing goes missing without a word.
+func TestRequestSizes(t *testing.T) {
+	onBoth(t, func(t *testing.T, h *Host) {
+		var p post
+		h.Carry(p.carry)
+		s := open("a", "// @network example.com\n"+runs)
+		s.Told = []Mark{{KnowsSites, "a"}}
+		h.Set([]Source{s})
+		for code, want := range map[string]string{
+			`network.send({ url: "https://example.com/", headers: { a: [] } })`:     "no value",
+			`network.send("https://example.com/" + "é".repeat(3000))`:               "8 KB",
+			`network.send({ url: "https://example.com/", note: "x".repeat(1025) })`: "1 KB",
+		} {
+			if _, err := h.Look("a", Connection{Names: []string{code}}); err == nil || !strings.Contains(err.Error(), want) {
+				t.Errorf("%s: %v", code, err)
+			}
+		}
+	})
 }
 
 func TestQuestionWords(t *testing.T) {

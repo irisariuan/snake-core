@@ -272,18 +272,26 @@ func (h *Host) told(area string, m Marks) {
 // told of. h.mu is held.
 func (k *known) passes() bool { return !joined(k.openWishes()) || k.opened() }
 
-// changed notes what k may have put into a page or a request.
-func (h *Host) changed(name string, before Message, c Change) {
+func tooKnowing() *Error {
+	return &Error{Kind: NotAllowed, Message: "it could know more by now than you were told, and pass that on in pages: allow it again"}
+}
+
+// changed notes what an extension may have put into a page or a request, or
+// says that it must not: it can have been told more while it looked at it.
+func (h *Host) changed(name string, before Message, c Change) *Error {
 	after := c.Message
 	if !c.Block && !c.Reply && after.Body == nil && after.URL == before.URL && after.Method == before.Method &&
 		after.Status == before.Status && maps.EqualFunc(after.Headers, before.Headers, slices.Equal[[]string]) {
-		return
+		return nil
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	k := h.have[match.ExtensionKey(name)]
 	if k == nil {
-		return
+		return missing().Err
+	}
+	if !k.passes() {
+		return tooKnowing()
 	}
 	knows := k.knows
 	if !joined(k.openWishes()) {
@@ -293,6 +301,7 @@ func (h *Host) changed(name string, before Message, c Change) {
 		h.marks[pages] = Marks{}
 	}
 	h.marks[pages].add(knows)
+	return nil
 }
 
 // legal says whether a text of a script is what the script's desk gives.
@@ -350,6 +359,7 @@ func (k *known) lose(now time.Time, why string) {
 // that is not too much. h.mu is held.
 func (h *Host) post(k *known, q question, done func(error)) {
 	size := q.size()
+	h.minute(k)
 	if len(k.wait) >= waitMost || len(k.wait) > 0 && k.heavy+size > 4*h.limits.Body {
 		k.lose(h.now(), "it does not keep up: messages or answers are lost")
 		if done != nil {
@@ -433,7 +443,7 @@ func (h *Host) Load(all Kept, saved func()) {
 	for _, area := range h.stores.used() {
 		h.put(Saved{Area: area})
 	}
-	clear(h.marks)
+	maps.DeleteFunc(h.marks, func(area string, _ Marks) bool { return area != pages })
 	for _, s := range all.Stores {
 		h.put(s)
 	}

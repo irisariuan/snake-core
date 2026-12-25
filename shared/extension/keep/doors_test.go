@@ -279,3 +279,119 @@ func TestPages(t *testing.T) {
 		}
 	}
 }
+
+const lists = "// @storage\n// @download list https://example.com/a every 30d\nfunction downloaded(d) { storage.set('x', d.body) }"
+
+// What is allowed while nothing is routed has its downloads come again too.
+func TestFetchAgainLater(t *testing.T) {
+	dir := t.TempDir()
+	all, code := one(lists), lists
+	wishes, _ := extension.Wishes(lists)
+	door := wishes[1].Door
+	x := New(dir, false, t.Logf)
+	x.Set(all)
+	if err := x.AllowWith("my-work", &code, Grant{Open: []string{door}}); err != nil {
+		t.Fatal(err)
+	}
+	x.Close()
+	p := filepath.Join(dir, StorageFile)
+	if err := writeStorage(p, extension.Kept{Fetched: map[string]time.Time{"my-work " + door: time.Now()}}); err != nil {
+		t.Fatal(err)
+	}
+	x = New(dir, false, t.Logf)
+	x.File = &File{}
+	x.Set(all)
+	if err := x.AllowWith("my-work", &code, Grant{Open: []string{"storage", door}}); err != nil {
+		t.Fatal(err)
+	}
+	x.Close()
+	if k, err := readStorage(p); err != nil || len(k.Fetched) != 0 {
+		t.Error(k, err)
+	}
+}
+
+// Two calls at once, while nothing is routed, do not undo each other.
+func TestEmptyBoth(t *testing.T) {
+	dir := t.TempDir()
+	file := &File{}
+	all := one("// @storage\n// @shared s")
+	x := New(dir, false, t.Logf)
+	x.Set(all)
+	for _, area := range []string{"own/my-work", "shared/s"} {
+		x.Host.Put(extension.Saved{Area: area, Values: map[string]string{"a": "1"}})
+	}
+	x.Close()
+	var two []*Keeper
+	for range 2 {
+		x := New(dir, false, t.Logf)
+		x.File = file
+		x.Set(all)
+		x.stored()
+		two = append(two, x)
+	}
+	if a, b := two[0].Empty("my-work", "own/my-work"), two[1].Empty("my-work", "shared/s"); a != nil || b != nil {
+		t.Error(a, b)
+	}
+	two[0].Close()
+	two[1].Close()
+	if k, err := readStorage(filepath.Join(dir, StorageFile)); err != nil || len(k.Stores) != 0 {
+		t.Error(k, err)
+	}
+}
+
+// Settings without any extension have the last storages deleted, once.
+func TestTidyNone(t *testing.T) {
+	dir := t.TempDir()
+	put := func(x *Keeper) {
+		x.Host.Put(extension.Saved{Area: "own/my-work", Values: map[string]string{"a": "1"}})
+	}
+	x := New(dir, false, t.Logf)
+	x.Set(one("// @storage"))
+	put(x)
+	x.Close()
+	x = New(dir, false, t.Logf)
+	defer x.Close()
+	x.Set(nil)
+	if s := x.Host.Storage("own/my-work"); len(s.Values) != 0 {
+		t.Error(s)
+	}
+	put(x)
+	x.Set(one("1"))
+	if s := x.Host.Storage("own/my-work"); len(s.Values) != 1 {
+		t.Error(s)
+	}
+}
+
+// A file that cannot be read for now stays as it is, and counts once it can be.
+func TestUnread(t *testing.T) {
+	dir := t.TempDir()
+	good := extension.Kept{Stores: []extension.Saved{{Area: "own/my-work", Values: map[string]string{"a": "1"}}}}
+	p := filepath.Join(dir, StorageFile)
+	// A folder in its place cannot be read either, whoever asks.
+	if err := os.Mkdir(p, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	x := New(dir, false, t.Logf)
+	x.retry, x.delay = time.Hour, time.Hour
+	x.Set(one("// @storage"))
+	x.Host.Put(extension.Saved{Area: "own/my-work", Values: map[string]string{"new": "1"}})
+	if err := x.Empty("my-work", "own/my-work"); !errors.Is(err, errUnread) {
+		t.Error(err)
+	}
+	x.saveStorage()
+	if st, err := os.Stat(p); err != nil || !st.IsDir() {
+		t.Fatal(st, err)
+	}
+	os.Remove(p)
+	if err := writeStorage(p, good); err != nil {
+		t.Fatal(err)
+	}
+	x.saveStorage()
+	if s := x.Host.Storage("own/my-work"); s.Values["a"] != "1" {
+		t.Error(s)
+	}
+	x.Close()
+	if k, err := readStorage(p); err != nil || k.Stores[0].Values["a"] != "1" {
+		t.Error(k, err)
+	}
+}

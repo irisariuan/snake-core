@@ -428,6 +428,13 @@ also has a storage or gets messages is asked about in the same way, and does not
 run on pages while it could know more than you were told. What it writes there
 counts as told to every other extension that reads pages.
 
+An extension that only decides about connections can still let a site notice
+whether it was blocked, or which way it was reached. Snake does not count that.
+
+A storage that no code asks for any more is deleted when Snake starts the next
+time. A fifth request at once is not kept waiting: `arrived` gets it back with an
+error.
+
 **The network door is narrow.** Only `https://` at its usual port with a valid
 certificate, only the sites named, also when one leads to the next, and never an
 address on your own network. A request goes the way your policies give that site,
@@ -440,7 +447,7 @@ name. No extension is asked about it. Snake adds nothing that says who you are.
 | one storage in iCloud | 64 KB | 64 KB |
 | all storages | 4 MB | 32 MB |
 | an answer or a download | 256 KB of text | 1 MB of text |
-| requests | 30 a minute, 4 at once, 16 KB of headers and 1 KB of `note` each | the same |
+| requests | 30 a minute, 4 at once, each with an address of 8 KB, 16 KB of headers and 1 KB of `note` at most | the same |
 | messages | 60 a minute, 64 KB each | the same |
 
 ### Options

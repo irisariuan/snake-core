@@ -159,6 +159,9 @@ func Serve(in io.Reader, out io.Writer, limits Limits) error {
 			question: question{Function: q.Function, Head: q.Head, Body: body, Dry: q.Dry}})
 		go func() {
 			a := answer()
+			// After what others wrote that it may have read: see Host.changed.
+			m.order.Lock()
+			defer m.order.Unlock()
 			mu.Lock()
 			defer mu.Unlock()
 			writeFrame(out, response{Question: q.Question, Head: a.Head, Log: strings.Join(a.Log, "\x00"), Err: a.Err}, a.Body)

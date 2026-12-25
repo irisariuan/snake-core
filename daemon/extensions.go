@@ -48,6 +48,10 @@ func statusFor(r *http.Request, d api) Status {
 	return s
 }
 
+// CloseExtensions ends the extensions and saves what they stored, before
+// another may change that file. Close does it too.
+func (d *Daemon) CloseExtensions() { d.ext.Close() }
+
 func (d *Daemon) withExtensions(f func(*keep.Keeper)) { f(d.ext) }
 
 func (d *Daemon) connectionOf(f decide.Flow) extension.Connection { return d.eng.ConnectionOf(f) }

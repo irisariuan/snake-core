@@ -166,7 +166,7 @@ func Routes(mux *http.ServeMux, prefix string, wrap func(http.HandlerFunc) http.
 	})
 	route("DELETE /{name}/storage", func(w http.ResponseWriter, r *http.Request, x *Keeper) {
 		switch err := x.Empty(r.PathValue("name"), r.URL.Query().Get("area")); {
-		case errors.Is(err, errTaken):
+		case errors.Is(err, errTaken), errors.Is(err, errUnread):
 			fail(w, http.StatusServiceUnavailable, err.Error())
 		case err != nil:
 			fail(w, http.StatusNotFound, err.Error())

@@ -52,12 +52,20 @@ type ValueView struct {
 }
 
 // stored reads the storages, once, and has changes saved from then on.
-func (x *Keeper) stored() { x.loaded.Do(x.loadStorage) }
+func (x *Keeper) stored() {
+	x.loaded.Do(func() {
+		x.wmu.Lock()
+		defer x.wmu.Unlock()
+		x.loadStorage()
+	})
+}
 
 // again reads them again if someone else changed the file since.
 func (x *Keeper) again() {
+	x.wmu.Lock()
+	defer x.wmu.Unlock()
 	x.smu.Lock()
-	same := x.dirty || x.storage == "" || sameFile(x.was, x.look())
+	same := x.dirty || x.unread || sameFile(x.was, x.look())
 	x.smu.Unlock()
 	if !same {
 		x.loadStorage()
@@ -69,6 +77,13 @@ func (x *Keeper) look() os.FileInfo {
 	return st
 }
 
+// seen notes the file as it is now. x.smu is held.
+func (x *Keeper) seen() {
+	if x.was = x.look(); x.was != nil {
+		x.size = x.was.Size()
+	}
+}
+
 func sameFile(a, b os.FileInfo) bool {
 	if a == nil || b == nil {
 		return a == nil && b == nil
@@ -76,30 +91,50 @@ func sameFile(a, b os.FileInfo) bool {
 	return os.SameFile(a, b) && a.ModTime().Equal(b.ModTime()) && a.Size() == b.Size()
 }
 
+// loadStorage reads them. x.wmu is held.
 func (x *Keeper) loadStorage() {
 	x.smu.Lock()
-	x.storage = filepath.Join(filepath.Dir(x.path), StorageFile)
-	if x.was = x.look(); x.was != nil {
-		x.size = x.was.Size()
-	}
+	x.seen()
+	was := x.unread
 	x.smu.Unlock()
 	k, err := readStorage(x.storage)
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+	unread := false
+	switch {
+	case err == nil || errors.Is(err, fs.ErrNotExist):
+	case errors.Is(err, errStorage):
 		x.logf("extensions: what they stored cannot be read, so they start without it: %v", err)
-		if errors.Is(err, errStorage) {
-			// Kept aside, as the next change writes a new one.
-			os.Rename(x.storage, x.storage+".bad")
+		// Kept aside, as the next change writes a new one.
+		os.Rename(x.storage, x.storage+".bad")
+	default:
+		// It may be read another time: until then nothing is written over it.
+		unread = true
+		if !was {
+			x.logf("extensions: what they stored cannot be read now: %v", err)
 		}
+	}
+	x.smu.Lock()
+	x.unread = unread
+	if unread {
+		x.wait(x.retry)
+	}
+	x.smu.Unlock()
+	if unread && was {
+		return
 	}
 	x.Host.Load(k, func() {
 		x.smu.Lock()
 		defer x.smu.Unlock()
 		x.dirty = true
-		if x.later == nil && !x.over {
-			// Less often when there is much to write.
-			x.later = time.AfterFunc(x.delay*time.Duration(1+min(x.size>>19, 8)), x.saveLater)
-		}
+		// Less often when there is much to write.
+		x.wait(min(x.delay*time.Duration(1+x.size>>19), 10*time.Minute))
 	})
+}
+
+// wait has them written later, if that is not to happen yet. x.smu is held.
+func (x *Keeper) wait(d time.Duration) {
+	if x.later == nil && !x.over {
+		x.later = time.AfterFunc(d, x.saveLater)
+	}
 }
 
 // saveLater is saveStorage when its time has come. One for a single call
@@ -116,13 +151,17 @@ func (x *Keeper) saveStorage() {
 	x.wmu.Lock()
 	defer x.wmu.Unlock()
 	x.smu.Lock()
-	dirty := x.dirty
+	dirty, unread := x.dirty, x.unread
 	x.dirty = false
 	if x.later != nil {
 		x.later.Stop()
 		x.later = nil
 	}
 	x.smu.Unlock()
+	if unread {
+		x.loadStorage() // what was stored counts, not what came since
+		return
+	}
 	if !dirty {
 		return
 	}
@@ -132,20 +171,18 @@ func (x *Keeper) saveStorage() {
 	if err != nil {
 		x.logf("extensions: could not save what they stored: %v", err)
 		x.dirty = true
-		if x.later == nil && !x.over {
-			x.later = time.AfterFunc(x.retry, x.saveLater)
-		}
+		x.wait(x.retry)
 		return
 	}
-	if x.was = x.look(); x.was != nil {
-		x.size = x.was.Size()
-	}
+	x.seen()
 }
 
 // The file has a line of JSON, then all values one behind the other, each with
 // its length: as JSON a value could take six times the room, twice in memory.
 
 const storageMark = "snake extensions storage 1\n"
+
+var errUnread = errors.New("what extensions stored cannot be read now: try it again later")
 
 // errStorage: the file is there but wrong.
 var errStorage = errors.New("the file is damaged")
@@ -327,6 +364,13 @@ func (x *Keeper) Empty(name, area string) error {
 		if x.File.taken {
 			return errTaken
 		}
+		x.again() // another may have changed it since Storage
+	}
+	x.smu.Lock()
+	unread := x.unread
+	x.smu.Unlock()
+	if unread {
+		return errUnread
 	}
 	x.Host.Put(extension.Saved{Area: area})
 	x.saveStorage() // the person waits for it to be gone

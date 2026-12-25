@@ -261,10 +261,13 @@ func (h *Host) message(name, function string, m Message) (Change, error) {
 	var c Change
 	err := h.ask(name, 0, messageQuestion(function, m), true, func(r reply) (e *Error) {
 		if c, e = readChange(function, m, r); e == nil {
-			h.changed(name, m, c)
+			e = h.changed(name, m, c)
 		}
 		return e
 	})
+	if err != nil {
+		c = Change{}
+	}
 	return c, err
 }
 
@@ -406,7 +409,7 @@ func (h *Host) asks(k *known, function string) *Error {
 	case k.lacks[function], changes([]string{function}) && len(k.Functions) > 0 && !slices.Contains(k.Functions, function):
 		return noFunction(function)
 	case changes([]string{function}) && !k.passes():
-		return &Error{Kind: NotAllowed, Message: "it could know more by now than you were told, and pass that on in pages: allow it again"}
+		return tooKnowing()
 	}
 	return nil
 }
