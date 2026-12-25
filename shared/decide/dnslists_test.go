@@ -40,4 +40,14 @@ func TestOwnDNSLists(t *testing.T) {
 			}
 		}
 	}
+
+	// A name in both lists: refused as a server's while the other answer is off.
+	c.DoHCanary, c.DNSLists.CanaryDomains = config.Ptr(false), []string{"doh.example", "canary.example"}
+	e := New(c, nil)
+	if v, ok := e.NoSuchName(ask("doh.example")); !ok || v.Rule != "dns:doh" {
+		t.Errorf("a name in both lists: %+v %v", v, ok)
+	}
+	if _, ok := e.NoSuchName(ask("canary.example")); ok {
+		t.Error("answered while that is off")
+	}
 }

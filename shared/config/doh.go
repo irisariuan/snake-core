@@ -44,7 +44,9 @@ var dnsHost = regexp.MustCompile(`^([a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?\.)*[a-
 func (l *DNSLists) validate() error {
 	host := func(s string) (string, bool) {
 		s = strings.TrimSuffix(strings.ToLower(s), ".")
-		return s, len(s) <= 253 && dnsHost.MatchString(s)
+		// An address here would block nothing: only names are looked for.
+		_, err := netip.ParseAddr(s)
+		return s, err != nil && len(s) <= 253 && dnsHost.MatchString(s)
 	}
 	for _, x := range []struct {
 		list *[]string
@@ -106,7 +108,8 @@ func (l *DNSLists) Tidy() error {
 
 func readAddresses(s string) (string, bool) {
 	if p, err := netip.ParsePrefix(s); err == nil {
-		return p.Masked().String(), true
+		// Connections never go to IPv4 written as IPv6 (::ffff:1.2.3.0/120).
+		return p.Masked().String(), !p.Addr().Is4In6()
 	}
 	a, err := netip.ParseAddr(s)
 	return a.String(), err == nil && a.Zone() == ""

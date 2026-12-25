@@ -55,7 +55,7 @@ func TestDNSLists(t *testing.T) {
 
 func TestDNSListsRefused(t *testing.T) {
 	for _, l := range []DNSLists{
-		{DoHDomains: []string{"https://dns.google"}}, {DoHDomains: []string{"*.example.net"}}, {CanaryDomains: []string{"a b"}},
+		{DoHDomains: []string{"https://dns.google"}}, {DoHDomains: []string{"*.example.net"}}, {DoHDomains: []string{"1.1.1.1"}}, {CanaryDomains: []string{"1.1.1.1"}}, {DoHAddresses: []string{"::ffff:1.2.3.0/120"}}, {CanaryDomains: []string{"a b"}},
 		{DoHAddresses: []string{"dns.google"}}, {DoHAddresses: []string{"fe80::1%en0"}}, {DoHAddresses: []string{"1.2.3.4/33"}},
 		{DoHDomains: make([]string, maxDNSLines+1)}, {DoHDomains: []string{"#" + strings.Repeat("x", maxDNSLine)}},
 	} {

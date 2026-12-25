@@ -726,24 +726,28 @@ func (e *Engine) SniffSNI() bool { return e.cfg.SniffSNI }
 // policy that speaks for the app or takes the lookup, and chose for
 // itself, decides; else the device-wide settings do.
 func (e *Engine) NoSuchName(f Flow) (Verdict, bool) {
-	v := Verdict{Action: config.ActionBlock, Matched: true, PolicyName: allApps}
-	var on bool
-	switch name := f.Names[0]; {
-	case e.dns.Canary(name):
-		v.Rule, on = "dns:canary", e.canary
-	case e.doHNames && e.dns.DoHName(name):
-		v.Rule, on = "dns:doh", true
-	default:
-		return Verdict{}, false
+	said := func(rule string, on bool) (Verdict, bool) {
+		v := Verdict{Action: config.ActionBlock, Matched: true, PolicyName: allApps, Rule: rule}
+		if p, choice := e.chooser(f, rule); p != nil {
+			on = choice
+			v.Policy, v.PolicyName = p.p.ID, p.p.Name
+		}
+		if !on {
+			return Verdict{}, false
+		}
+		return v, true
 	}
-	if p, choice := e.chooser(f, v.Rule); p != nil {
-		on = choice
-		v.Policy, v.PolicyName = p.p.ID, p.p.Name
+	name := f.Names[0]
+	if e.dns.Canary(name) {
+		if v, ok := said("dns:canary", e.canary); ok {
+			return v, true
+		}
 	}
-	if !on {
-		return Verdict{}, false
+	// The person's lists can have a name in both.
+	if e.doHNames && e.dns.DoHName(name) {
+		return said("dns:doh", true)
 	}
-	return v, true
+	return Verdict{}, false
 }
 
 // RefusesLookup reports whether a drop: rule with blockdns=1 answers the
