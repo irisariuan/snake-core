@@ -189,6 +189,9 @@ func New(dir string, small bool, logf func(string, ...any)) *Keeper {
 	// That one rests is in the status and not in the log, which a computer that
 	// manages this one can read.
 	x.Host = extension.NewHost(on, limits, nil)
+	if Cloud {
+		x.Host.KeepsCloud()
+	}
 	delay := 2 * time.Second
 	switch {
 	case small:
@@ -626,6 +629,9 @@ func (x *Keeper) Lines(name string) (CodeView, error) {
 	for _, v := range x.Views() { // not under x.mu: it can take a while
 		if match.ExtensionKey(v.Name) == match.ExtensionKey(name) {
 			c := CodeView{Code: v.Code, Lines: extension.CodeLines(v.Code, v.Before), Wishes: v.Wishes}
+			if v.Before != nil {
+				x.propose(name, c.Wishes, *v.Before)
+			}
 			if x.Host != nil && len(v.Wishes) > 0 {
 				x.couldKnow(v, &c)
 			}
@@ -633,6 +639,21 @@ func (x *Keeper) Lines(name string) (CodeView, error) {
 		}
 	}
 	return CodeView{}, errNoExtension
+}
+
+// propose has those wishes of changed code open that the person opened before,
+// in the same words. Not the network if fewer sites are left out now.
+func (x *Keeper) propose(name string, wishes []WishView, before string) {
+	x.mu.Lock()
+	a := x.allowed[match.ExtensionKey(name)]
+	x.mu.Unlock()
+	was, _ := extension.Wishes(before)
+	wider := slices.ContainsFunc(was, func(o extension.Wish) bool {
+		return o.Kind == extension.WishExcept && !slices.ContainsFunc(wishes, func(w WishView) bool { return w.Wish == o })
+	})
+	for i, w := range wishes {
+		wishes[i].Open = slices.Contains(a.Open, w.Door) && slices.Contains(was, w.Wish) && !(wider && w.Kind == extension.WishNetwork)
+	}
 }
 
 // couldKnow fills in what v could come to know with all doors that it asks
