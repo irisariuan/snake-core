@@ -450,6 +450,15 @@ func TestPolicyContent(t *testing.T) {
 			delete(p[1], "mitm_held")
 		}))
 	}
+	// The program's own settings leave out empty lines.
+	bare := func(held any) func(p []map[string]any) {
+		return func(p []map[string]any) { delete(p[1], "mitm"); p[1]["mitm_held"] = held }
+	}
+	kept("still waiting", put(false, bare(true)))
+	if code := put(false, bare(false)); code != http.StatusOK || d.Config().Policies[1].MITMHeld {
+		t.Errorf("a yes without lines: %d %+v", code, d.Config().Policies)
+	}
+	kept("waiting again", put(false, bare(true)))
 	for what, edit := range map[string]func(p []map[string]any){
 		"taken away": func(p []map[string]any) { p[0]["content"] = []any{} },
 		"changed":    func(p []map[string]any) { p[0]["content"].([]any)[0].(map[string]any)["pattern"] = "y" },

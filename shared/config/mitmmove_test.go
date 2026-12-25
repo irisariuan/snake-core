@@ -165,6 +165,26 @@ func TestMoveContent(t *testing.T) {
 	if again, moved, err := out.MoveMITM("Rest"); err != nil || len(moved.Policies) != 0 || names(again.Policies[0]) != names(out.Policies[0]) {
 		t.Errorf("%v %+v", err, moved)
 	}
+	// A site for it comes to the same policy.
+	out.MITM.Domains = []string{"film.test"}
+	if again, moved, err := out.MoveMITM("Rest"); err != nil || moved.Added != "" || len(again.Policies) != 2 || !slices.Equal(again.Policies[1].MITM, []string{"film.test"}) {
+		t.Errorf("%v %+v", err, moved)
+	}
+	// Two of one name are told apart, and too many rules are said.
+	c = Default()
+	add("V", []string{"shop.test"}, []string{"shop.test"})
+	add("V", []string{"shop.test"}, []string{"shop.test"})
+	c.Policies[1].MITMHeld = true
+	c.MITM.Rules = []ContentRule{rule("r")}
+	if _, moved, err = c.MoveMITM("V"); err != nil || len(moved.Policies) != 2 || len(moved.Waiting) != 1 {
+		t.Errorf("%v %+v", err, moved)
+	}
+	for i := range MaxContentRules {
+		c.Policies[1].Content = append(c.Policies[1].Content, rule(strings.Repeat("x", i+1)))
+	}
+	if _, _, err = c.MoveMITM("V"); err == nil || !strings.Contains(err.Error(), "delete some first") {
+		t.Errorf("%v", err)
+	}
 	// With the sites, to where those go.
 	c = Default()
 	add("shop", []string{"shop.test"}, nil)

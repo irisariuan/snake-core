@@ -462,7 +462,9 @@ func keepMITM(body []byte, was, now *config.Config, far bool) {
 			p.MITMHeld = p.MITMHeld || w.MITMHeld && len(p.Content) > 0
 		}
 		if !lines {
-			p.MITM, p.MITMHeld = w.MITM, w.MITMHeld
+			p.MITM = w.MITM
+			// Go leaves out empty lines: with rules it says itself whether they wait.
+			p.MITMHeld = w.MITMHeld && (!content || len(p.MITM) > 0) || content && p.MITMHeld
 		}
 	}
 }

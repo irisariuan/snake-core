@@ -2,6 +2,7 @@ package config
 
 import (
 	"encoding/json"
+	"fmt"
 	"regexp"
 	"slices"
 	"strings"
@@ -76,8 +77,10 @@ func (c *Config) MoveMITM(name string) (*Config, MovedMITM, error) {
 	if len(list)+len(rules) == 0 {
 		return out, moved, nil
 	}
+	said := map[int]bool{}
 	got := func(p *Policy) {
-		if p.Name != moved.Added && !slices.Contains(moved.Policies, p.Name) {
+		if !said[p.ID] {
+			said[p.ID] = true
 			moved.Policies = append(moved.Policies, p.Name)
 			if p.MITMHeld {
 				moved.Waiting = append(moved.Waiting, p.Name)
@@ -129,6 +132,10 @@ func (c *Config) MoveMITM(name string) (*Config, MovedMITM, error) {
 		case len(p.MITM) > 0: // the first one that is on counts
 			rest = rest || !p.MITMHeld && out.alwaysOn(*p)
 			add(p, list)
+		case len(p.Content) > 0 && !rest && !p.MITMHeld && out.alwaysOn(*p):
+			// Made for rules that waited for a site.
+			rest = true
+			add(p, list)
 		}
 	}
 	placed := make([]bool, len(rules))
@@ -157,7 +164,7 @@ func (c *Config) MoveMITM(name string) (*Config, MovedMITM, error) {
 		for i := range out.Profiles {
 			out.Profiles[i].Policies = append(out.Profiles[i].Policies, p.ID)
 		}
-		moved.Added = name
+		moved.Added, said[p.ID] = name, true
 		return &out.Policies[len(out.Policies)-1]
 	}
 	if !rest {
@@ -178,6 +185,11 @@ func (c *Config) MoveMITM(name string) (*Config, MovedMITM, error) {
 		}
 		was := slices.Clone(placed)
 		give(p, func(i int) bool { return !was[i] })
+	}
+	for _, p := range out.Policies {
+		if len(p.Content) > MaxContentRules {
+			return nil, MovedMITM{}, fmt.Errorf("the policy %q would have more than %d content rules: delete some first", p.Name, MaxContentRules)
+		}
 	}
 	return out, moved, out.Validate()
 }

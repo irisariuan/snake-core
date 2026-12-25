@@ -161,8 +161,9 @@ type Policy struct {
 	MITM []string `json:"mitm,omitempty"`
 	// Content are the policy's content rules, which look at and change what
 	// the connections that this policy takes are sent and answer. They open no
-	// site: MITM does, and they come before what its lines do. They are only
-	// set on the device itself too.
+	// site: MITM does, and they come before what its lines do. (Those of a
+	// policy that takes nothing need such lines to count.) They are only set
+	// on the device itself too.
 	Content []ContentRule `json:"content,omitempty"`
 	// MITMHeld: those lines and rules are not used on this device. They came from
 	// another one while interception was on, or it changed where a redirect:

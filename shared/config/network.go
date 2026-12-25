@@ -165,9 +165,9 @@ func (c *Config) checkDevices() error {
 			return err
 		}
 	}
-	content := c.MITM.Rules
+	content := slices.Clone(c.MITM.Rules)
 	for _, p := range c.Policies {
-		content = slices.Concat(content, p.Content)
+		content = append(content, p.Content...)
 	}
 	for _, r := range content {
 		rules, err := r.AppRules()
