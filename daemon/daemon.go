@@ -30,6 +30,7 @@ import (
 	"github.com/irisariuan/snake-core/shared/config"
 	"github.com/irisariuan/snake-core/shared/control"
 	"github.com/irisariuan/snake-core/shared/extension/keep"
+	"github.com/irisariuan/snake-core/shared/extension/reach"
 	mitm "github.com/irisariuan/snake-core/shared/intercept"
 	"github.com/irisariuan/snake-core/shared/snakeypair"
 	"github.com/irisariuan/snake-core/snakey"
@@ -202,6 +203,8 @@ func StartLog(path string, sys platform.System, log *Log) (*Daemon, error) {
 	if ps, ok := sys.(platform.PacketSource); ok {
 		ps.SetPackets(d.cap.Inject)
 	}
+	// Not before: until swapConfig there were no policies to go by.
+	d.ext.Host.Carry(reach.New(d.eng.Errand, nil))
 	started := false
 	defer func() {
 		if !started { // a panic, which the caller may recover from
@@ -864,13 +867,14 @@ type TunnelStatus struct {
 // "open_ech" config.MITM.OpenECH, "fake" the fake: lines and
 // POST /v1/mitm/fake, "mitm_edit" the lines of sitelist/edit.go,
 // "mitm_where" param=, reqheader= and respheader= there,
+// "mitm_rewrite" rewrite:,
 // "mitm_messages" part=message and GET /v1/mitm/live/{id}/messages/{n},
 // "mitm_again" the calls of again.go, "mitm_answers" those of them for
 // answers that wait,
 // "extensions" config.Config.Extensions, the rules and the lines of
 // interception that name them, and the calls under /v1/extensions, "mitm_try"
 // the calls of try.go, and "changes" in "parsed" of /v1/mitm/live/{id}.
-var features = []string{"country", "selection", "dns_protocol", "own_dns", "sniff_sni", "drop_mode", "webrtc", "mitm", "all_private", "missing", "follow_router", "follow_own", "path", "problems", "mitm_rules", "mitm_activity", "policy_mitm", "mitm_move", "mitm_ech", "open_ech", "fake", "mitm_edit", "mitm_where", "keep_bodies", "mitm_messages", "mitm_again", "mitm_answers", "extensions", "policy_content", "mitm_try"}
+var features = []string{"country", "selection", "dns_protocol", "own_dns", "sniff_sni", "drop_mode", "webrtc", "mitm", "all_private", "missing", "follow_router", "follow_own", "path", "problems", "mitm_rules", "mitm_activity", "policy_mitm", "mitm_move", "mitm_ech", "open_ech", "fake", "mitm_edit", "mitm_where", "mitm_rewrite", "keep_bodies", "mitm_messages", "mitm_again", "mitm_answers", "extensions", "policy_content", "mitm_try"}
 
 // Status is the daemon's state.
 type Status struct {

@@ -2,7 +2,7 @@
 // and keeps the built-in functions it needs, so that the code can redefine
 // them only for itself. The names of functions that the code can call begin
 // with snake_: where an error came from skips them (see place in script.go).
-(() => {
+((call) => {
   "use strict";
   const { parse, stringify } = JSON;
   const text = String;
@@ -12,6 +12,7 @@
   const keys = Object.keys;
   const bound = Function.prototype.call;
   const cut = bound.bind(String.prototype.substring);
+  const lower = bound.bind(String.prototype.toLowerCase);
 
   // Nothing here waits, and what remains of these only costs memory.
   delete globalThis.Atomics;
@@ -70,6 +71,54 @@
   give("notes", Object.freeze({ get: snake_get, set: snake_set }));
   give("reply", snake_reply);
 
+  // What the code asks for at its top, and only that, has a name here. Whether
+  // the door is open is looked at behind call, in Go.
+  const storage = (key) => Object.freeze({
+    get open() { return call("open", key); },
+    get: function snake_get(name) {
+      const v = call("get", key, text(name));
+      return v === null ? undefined : v;
+    },
+    set: function snake_set(name, value) {
+      return call("set", key, text(name), value === undefined || value === null ? null : text(value));
+    },
+    names: function snake_names() {
+      return parse(call("names", key));
+    },
+  });
+  function doors(own, names, sends, net) {
+    if (own) give("storage", storage(""));
+    if (names.length > 0) {
+      const all = { __proto__: null };
+      for (let i = 0; i < names.length; i++) all[names[i]] = storage(names[i]);
+      give("shared", function snake_shared(name) {
+        const s = all[lower(text(name))];
+        if (s === undefined) throw new TypeError("the code does not ask for this at its top: // @shared " + text(name));
+        return s;
+      });
+    }
+    if (net) {
+      give("network", Object.freeze({
+        get open() { return call("network"); },
+        send: function snake_send(r) {
+          if (typeof r === "string") r = { url: r };
+          if (typeof r !== "object" || r === null) throw new TypeError("write it as in network.send({ url: \"https://example.com/\" })");
+          const { url, method, headers: given, body, note } = r;
+          const h = given === undefined ? {} : headers(given);
+          if (h === null) throw new TypeError("headers must be an object");
+          return call("fetch", stringify({
+            url: text(url), method: method === undefined ? "" : text(method), headers: h, note: note === undefined ? "" : text(note),
+          }), body === undefined || body === null ? null : text(body));
+        },
+      }));
+    }
+    if (sends) {
+      give("send", function snake_send(to, value) {
+        return call("send", text(to), text(value));
+      });
+    }
+  }
+
   const find = (name) => evaluate("typeof " + name + " === 'function' ? " + name + " : undefined");
 
   // wrong is an answer that means nothing, said to the user.
@@ -90,6 +139,16 @@
       }
       out[names[i]] = values;
     }
+    return out;
+  }
+
+  const refused = (v) =>
+    typeof v === "object" && v !== null && typeof v.then === "function" ? wrong("async functions cannot be used") : "{}";
+
+  // Of a header that is there once a script gets the value itself.
+  function single(several) {
+    const out = {};
+    for (const name in several) out[name] = several[name].length === 1 ? several[name][0] : several[name];
     return out;
   }
 
@@ -124,9 +183,7 @@
 
     message(head, given, name) {
       const m = parse(head);
-      const several = m.headers;
-      m.headers = {};
-      for (const name in several) m.headers[name] = several[name].length === 1 ? several[name][0] : several[name];
+      m.headers = single(m.headers);
       m.body = given;
       let v = functions[name](m);
       if (v === undefined) v = m;
@@ -149,6 +206,20 @@
       });
     },
 
+    // What nobody waits for: the answer does not count.
+    event(head, given, name) {
+      const m = parse(head);
+      if (m.headers !== undefined) m.headers = single(m.headers);
+      m[name === "message" ? "text" : "body"] = given;
+      return refused(functions[name](m));
+    },
+
+    doors(names) {
+      const d = parse(names);
+      doors(d.own, d.shared, d.sends, d.net);
+      return "{}";
+    },
+
     // Without a copy for Go of what is too long.
     body(most) {
       const b = body;
@@ -169,4 +240,4 @@
     if (what !== "body" && what !== "log" && out.length > HEAD) return wrong("the answer is too long");
     return out;
   };
-})()
+})

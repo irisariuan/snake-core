@@ -22,7 +22,7 @@ import (
 //	remove:example.com;text:old
 //	replace:*;text:old;to:new
 //	fake[status=404]:example.com;body:gone (see fake.go)
-//	append:, header:, slow:, extension:, ;field: and conditions (see edit.go)
+//	append:, header:, rewrite:, slow:, extension:, ;field: and conditions (see edit.go)
 //
 // Such a line opens its site too. "*" behind a command is every site that
 // other lines open, and opens none itself.
@@ -75,7 +75,7 @@ var (
 	errPart          = errors.New("behind the site goes ;text: with the text to look for, as in " + textExample)
 	errPartTo        = errors.New("behind the site goes ;text: and then ;to:, as in replace:example.com;text:old;to:new")
 	errNoVerb        = errors.New("say in front what to do, as in " + textExample)
-	errColon         = errors.New("a site stands alone, or behind drop:, record:, replace:, remove:, append:, header:, slow:, extension: or fake:, as in drop:example.com")
+	errColon         = errors.New("a site stands alone, or behind drop:, record:, replace:, remove:, append:, header:, rewrite:, slow:, extension: or fake:, as in drop:example.com")
 	errWord          = errors.New("this is not a whole site name: write one such as block.example, or =block for a device with that name")
 	errPath          = errors.New("a path starts with /, has no spaces, and * only at its end")
 	errQuery         = errors.New("a path ends before ? and #: for a parameter behind them write drop[param=\"id=1\"]:example.com")
@@ -95,7 +95,7 @@ const (
 )
 
 var (
-	verbRe = regexp.MustCompile(`(?i)^(drop|record|replace|remove|append|header|slow|extension|fake)\s*[:\[]`)
+	verbRe = regexp.MustCompile(`(?i)^(drop|record|replace|remove|append|header|rewrite|slow|extension|fake)\s*[:\[]`)
 	portRe = regexp.MustCompile(`^[^:]*:(\d+|\*)$`)
 	toRe   = regexp.MustCompile(`(?i);\s*to\s*:`)
 )
@@ -132,7 +132,7 @@ type Parts struct {
 	// Key is ;text: and Text what is behind it, To ;to: and With what is
 	// behind that: values as they are written, for Unquote. To is ;value: for
 	// append:, and for fake: ;body:, which can stand there alone. By is the word
-	// of Key in lower case: text, field, body (append:), run (extension:), and set, add or
+	// of Key in lower case: text, field, body (append:), to (rewrite:), run (extension:), and set, add or
 	// delete (header:).
 	By                  string
 	Key, Text, To, With Span
@@ -504,6 +504,8 @@ func (t cutLine) read() (Line, error) {
 		return Line{}, errPartAppend
 	case len(t.Other) > 0 && t.Verb == header:
 		return Line{}, errPartHeader
+	case len(t.Other) > 0 && t.Verb == rewrite:
+		return Line{}, errPartRewrite
 	case len(t.Other) > 0 && t.Verb == slow:
 		return Line{}, errPartSlow
 	case len(t.Other) > 0 && t.Verb == extension:

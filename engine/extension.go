@@ -25,7 +25,13 @@ func (e *Engine) ForgetExtensions() { e.said.Forget() }
 // answers asks the extensions that look needs to know about for f, one after
 // the other. look decides f, or a part of it, and remembers nothing. It is
 // called without e.mu, as is the script, which takes time. nil: no rule asks.
+//
+// What an extension asks a site for itself is told to none: it would ask again
+// for each. They count as failed then.
 func (e *Engine) answers(f decide.Flow, look func(f decide.Flow)) *ruleset.Said {
+	if isErrand(f.App) {
+		return nil
+	}
 	e.mu.RLock()
 	uses, place := e.dec.UsesExtensions(), e.dec.Place(e.at)
 	e.mu.RUnlock()

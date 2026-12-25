@@ -299,16 +299,37 @@ More commands:
 | `append:example.com;body:"<p>hi</p>"` | adds a text at the end |
 | `header:example.com;set:"User-Agent: Test"` | sets a header; `add:` adds one more |
 | `header:example.com;delete:Cookie` | takes a header out |
+| `rewrite:example.com/v1;to:/v2` | asks the site for `/v2/a?id=1` when the app asks for `/v1/a?id=1` |
 | `slow[delay=2s;speed=50KB]:example.com/video` | waits, and limits the speed |
 | `replace:example.com;field:user.name;to:Bob` | changes one field of JSON |
 | `remove:example.com;field:ads` | takes a field out |
 | `append:example.com;field:user.tags;value:new` | adds to a list, or adds a field |
 
+`rewrite:` changes the start of a path and stays on the same site; to lead a
+site elsewhere is `redirect:` in a policy. What is behind the old path, and the
+`?` with what follows, stay as they are. The app keeps the old address, but
+links and cookies in the answer can name the new path.
+
+<!-- check: mitm -->
+
+| Example | The app asks for | The site gets |
+|---|---|---|
+| `rewrite:example.com/v1;to:/v2` | `/v1`, `/v1/a` (not `/v10`) | `/v2`, `/v2/a` |
+| `rewrite:example.com/old*;to:/new*` | `/old`, `/old-a`, `/old/a` | `/new`, `/new-a`, `/new/a` |
+| `rewrite:example.com;to:/test` | `/a` | `/test/a` |
+| `rewrite:example.com/app;to:/` | `/app/a` | `/a` |
+
+Of several `rewrite:` rules the first that fits counts. All rules are chosen by
+the path that the app asked for: a rule for `example.com/v2` is not for a request
+that came from `/v1`. Only a text that is looked for in the address (`;text:`)
+is compared with the new one, by rules below the `rewrite:` rule and by `fake:`.
+
 ### Extensions
 
 An extension is a small JavaScript file that you write in Snake. A policy rule
 asks its function `connection`, a MITM rule its functions `request` and
-`answer`. It has no files and no network, and little time and memory.
+`answer`. It has little time and memory, no files, and nothing else that it does
+not [ask for](#what-an-extension-can-ask-for).
 
 <!-- check: mitm -->
 
@@ -355,20 +376,114 @@ it is the other way round, also with the extensions of a router that it follows.
 So one that goes by `c.device` can answer differently on the router and on the
 device itself.
 
+### What an extension can ask for
+
+An extension that needs more than its answers says so in lines at the top of
+its code, before anything else. Each line is a **door**. All doors are closed
+until you open them, one by one, on this device; new code asks again. What the
+code does not ask for is not there for it.
+
+| Line | What it allows |
+|---|---|
+| `// @storage` | keeps values of its own on this device |
+| `// @shared ads` | reads and writes the storage `ads`, together with every other extension that you allow there |
+| `// @storage icloud`, `// @shared ads icloud` | 🔜 the same in your iCloud, on Mac and iPhone. Elsewhere, and until then, the values stay on the device |
+| `// @download list https://example.com/list.txt every 6h` | Snake fetches this one address, every 1 to 24 hours (`6h`) or up to 30 days (`7d`). The script has no say in it, so nothing can be sent this way |
+| `// @network example.com` | sends requests to the sites of this rule and gets the answers |
+| `// @network !my.example.com` | leaves these sites out, whatever else is open |
+| `// @message to sorter` | sends messages to the extension `sorter` |
+| `// @message from reader` | gets messages from the extension `reader`. Both have to ask, and both doors have to be open |
+
+The sites behind `@network` are written as in a policy, see [Sites](#sites):
+`example.com` with everything below it, `=example.com`, `*.example.com`, `~ads`
+and so on, one a line. A command cannot stand there.
+
+```js
+// @storage
+// @download list https://example.com/list.txt every 6h
+// @network api.example.com
+// @message to sorter
+// @message from reader
+
+function downloaded(d) {          // d: name, url, body
+  storage.set("list", d.body);
+}
+let text, list = [];
+function connection(c) {
+  const now = storage.get("list") ?? "";
+  if (now !== text) { text = now; list = now.split("\n"); }
+  return c.names.some(n => list.includes(n));
+}
+function message(m) {             // m: from, text
+  network.send({ url: "https://api.example.com/count", method: "POST", body: m.text, note: "count" });
+}
+function arrived(a) {             // a: url, status, headers, body, note, error
+  if (a.error) log(a.note, a.error); else send("sorter", a.body);
+}
+```
+
+| Function | What it does |
+|---|---|
+| `storage.get(name)`, `storage.set(name, value)`, `storage.names()` | a value is text; `set` without a value takes it out |
+| `shared("ads").get(name)` and so on | the same for a shared storage |
+| `send("sorter", text)` | a message, which the other gets in `message` |
+| `network.send({url, method, headers, body, note})` | a request; its answer comes to `arrived`, with the same `note` |
+| `storage.open`, `shared("ads").open`, `network.open` | whether you opened the door |
+
+Behind a closed door a storage is empty, and `set` and `send` give back `false`
+and do nothing. Nothing waits for the network: a script asks and goes on. What a
+call of a function sets and sends counts only if that call ends without an error.
+
+**Who could send what.** Snake keeps track of what each extension is told: the
+sites you visit (`connection`) and the contents of pages (`request` and
+`answer`). That goes on to whoever reads a storage that it writes, or gets its
+messages, and on from there. The question for the network names all of it. If an
+extension could know more than you were told, its network closes until you allow
+it again; what it wants to send then comes back to `arrived` with an error. A
+storage keeps the mark until you empty it.
+
+**Changed pages are a way out too.** An extension with `request` or `answer`
+writes into requests and pages, and the sites you visit see those. So one that
+also has a storage, gets messages or reaches the network is asked about in the
+same way, and does not run on pages while it could know more than you were told. What it writes there
+counts as told to every other extension that reads pages.
+
+An extension that only decides about connections can still let a site notice
+whether it was blocked, or which way it was reached. Snake does not count that.
+
+A storage that no code asks for any more is deleted when Snake starts the next
+time. A fifth request at once is not kept waiting: `arrived` gets it back with an
+error.
+
+**The network door is narrow.** Only `https://` at its usual port with a valid
+certificate, only the sites named, also when one leads to the next, and never an
+address on your own network. A request goes the way your policies give that site,
+with their tunnels and kill switches, and is in Activity under the extension's
+name. No extension is asked about it. Snake adds nothing that says who you are.
+
+| Limit | Phones, routers | Computers |
+|---|---|---|
+| one storage | 256 KB | 1 MB |
+| one storage in iCloud | 64 KB | 64 KB |
+| all storages | 4 MB | 32 MB |
+| an answer or a download | 256 KB of text | 1 MB of text |
+| requests | 30 a minute, 4 at once, each with an address of 8 KB, 16 KB of headers and 1 KB of `note` at most | the same |
+| messages | 60 a minute, 64 KB each | the same |
+
 ### Options
 
 | Option | Goes with | Values | What it says |
 |---|---|---|---|
 | `onfail=` | `extension` | `block` | an extension that gives no answer blocks |
-| `in=` | all but `fake` | `upload`, `download` | what the device sends, or what the site answers |
+| `in=` | all but `fake` and `rewrite` | `upload`, `download` | what the device sends, or what the site answers |
 | `part=` | `drop`, `record`, `replace`, `remove`, `fake`, `append` | `url`, `headers`, `body`, `message` | where to look. `message` is for WebSockets, not for `fake`; `append` takes only `body` and `message` |
 | `regex=` | `drop`, `record`, `replace`, `remove`, `fake` | `true`, `false` | the text is a regular expression. `$1` in `to:` is its first group |
 | `app=` | all | an app rule without `app:` | only for this app |
 | `method=` | `fake`, all others | `GET`, `POST`, … | only requests of this kind |
-| `status=` | all but `fake` | `404`, `4xx`, `400-499` | only when the site answers this |
+| `status=` | all but `fake` and `rewrite` | `404`, `4xx`, `400-499` | only when the site answers this |
 | `param=` | all | `"id=1"`, `id` | only requests with this parameter behind the `?` of the address |
 | `reqheader=` | all | `"X-Test: 1"`, `X-Test` | only requests with this header |
-| `respheader=` | all but `fake` | `"Content-Type: text/html*"` | only when the site's answer has this header |
+| `respheader=` | all but `fake` and `rewrite` | `"Content-Type: text/html*"` | only when the site's answer has this header |
 | `delay=` | `fake`, `slow` | `500ms`, `2s` | how long to wait, one minute at most |
 | `speed=` | `slow` | `50KB`, `2Mbit` | how much a second |
 | `status=` | `fake` | `200` to `599` | the status that Snake answers |
@@ -397,7 +512,7 @@ three can stand there several times, and then all must be true.
   extension gave the request.
 - `status=` and `respheader=` make a rule about the answer: `drop` then still
   sends the request, but the app gets no answer. That is why `fake`, which
-  answers before the site is asked, has neither of them.
+  answers before the site is asked, and `rewrite` have neither of them.
 
 <!-- check: mitm -->
 
@@ -431,7 +546,7 @@ Without `in=` and `part=`:
 | Part | Goes with | Its value |
 |---|---|---|
 | `text:` | `drop`, `record`, `replace`, `remove`, `fake` | the text to look for |
-| `to:` | `replace` | what to put in its place |
+| `to:` | `replace`, `rewrite` | what to put in its place, or the new path |
 | `field:` | `replace`, `remove`, `append` | a place in JSON: `user.name`, `items[0].price`, `items.*.price` |
 | `value:` | `append` with `field:` | what to add there |
 | `body:` | `fake`, `append` | the whole answer, or the text to add |
@@ -498,7 +613,7 @@ that have a rule it does not know.
 |---|---|---|
 | `drop:` | policy: no connection to the site at all | MITM: single requests, or what contains a text. An app that does not accept Snake's certificate still gets through. |
 | `*` | in a name: any text up to the next dot | alone: every site that other MITM rules open (behind a command), or every site at all (without one, MITM only) |
-| `to:` | `redirect`: the site or address to connect to | `replace`: the text to put there |
+| `to:` | `redirect`: the site or address to connect to | `replace`: the text to put there, `rewrite`: the new path |
 | `part=` and part | the option `part=`: where in the traffic to look | a part of the rule, such as `;text:` |
 | `route` | the command `route:` | the option `app[route=false]`: this line only gives the tag |
 | `app` | `app[…]:` in front of a policy rule | `[app=…]` as an option of a MITM rule |

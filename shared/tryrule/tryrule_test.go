@@ -190,6 +190,17 @@ func TestTryWithoutUserAgent(t *testing.T) {
 	}
 }
 
+func TestTryRewrite(t *testing.T) {
+	h, id := kept(t)
+	r, err := Try(h, id, Options{Lines: []string{"rewrite:example.com/api;to:/v2"}, Most: 1 << 20})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Lines[0].State != Matched || !strings.Contains(draw(r.Changes), "request address: -https://www.example.com/api/user?id=7 +https://www.example.com/v2/user?id=7") {
+		t.Errorf("%+v\n%s", r, draw(r.Changes))
+	}
+}
+
 func TestTryContentRules(t *testing.T) {
 	h, id := kept(t)
 	c, err := content.Rule{Index: 2, Direction: content.Download, Where: content.Body, Pattern: "ann", Action: content.Replace, Replace: "Eve"}.Compile()
