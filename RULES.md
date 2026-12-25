@@ -383,6 +383,7 @@ and so on, one a line. A command cannot stand there.
 // @download list https://example.com/list.txt every 6h
 // @network api.example.com
 // @message to sorter
+// @message from reader
 
 function downloaded(d) {          // d: name, url, body
   storage.set("list", d.body);
@@ -407,7 +408,7 @@ function arrived(a) {             // a: url, status, headers, body, note, error
 | `shared("ads").get(name)` and so on | the same for a shared storage |
 | `send("sorter", text)` | a message, which the other gets in `message` |
 | `network.send({url, method, headers, body, note})` | a request; its answer comes to `arrived`, with the same `note` |
-| `storage.open`, `shared("ads").open`, `network.open` | whether the door is open |
+| `storage.open`, `shared("ads").open`, `network.open` | whether you opened the door |
 
 Behind a closed door a storage is empty, and `set` and `send` give back `false`
 and do nothing. Nothing waits for the network: a script asks and goes on. What a
@@ -418,7 +419,14 @@ sites you visit (`connection`) and the contents of pages (`request` and
 `answer`). That goes on to whoever reads a storage that it writes, or gets its
 messages, and on from there. The question for the network names all of it. If an
 extension could know more than you were told, its network closes until you allow
-it again. A storage keeps the mark until you empty it.
+it again; what it wants to send then comes back to `arrived` with an error. A
+storage keeps the mark until you empty it.
+
+**Changed pages are a way out too.** An extension with `request` or `answer`
+writes into requests and pages, and the sites you visit see those. So one that
+also has a storage or gets messages is asked about in the same way, and does not
+run on pages while it could know more than you were told. What it writes there
+counts as told to every other extension that reads pages.
 
 **The network door is narrow.** Only `https://` at its usual port with a valid
 certificate, only the sites named, also when one leads to the next, and never an
@@ -432,7 +440,7 @@ name. No extension is asked about it. Snake adds nothing that says who you are.
 | one storage in iCloud | 64 KB | 64 KB |
 | all storages | 4 MB | 32 MB |
 | an answer or a download | 256 KB of text | 1 MB of text |
-| requests | 30 a minute, 4 at once | the same |
+| requests | 30 a minute, 4 at once, 16 KB of headers and 1 KB of `note` each | the same |
 | messages | 60 a minute, 64 KB each | the same |
 
 ### Options

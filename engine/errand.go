@@ -27,7 +27,8 @@ var public = reach.Public
 // extension that asks for a site by name must not come out at home.
 func (e *Engine) Errand(ctx context.Context, extension, site string) (net.Conn, error) {
 	c, led, err := e.dialTo(ctx, config.App{ID: errandID + extension}, site, 443, func(a netip.Addr) error {
-		if !public(a) {
+		n, ok := e.plat.(interface{ OnNetwork(netip.Addr) bool })
+		if !public(a) || ok && n.OnNetwork(a) {
 			return errors.New("this site is on your own network, where extensions cannot go")
 		}
 		return nil

@@ -1,6 +1,7 @@
 package extension
 
 import (
+	"maps"
 	"slices"
 
 	"github.com/irisariuan/snake-core/shared/match"
@@ -24,13 +25,21 @@ func Learn(all []Party, stored map[string]Marks) map[string]Marks {
 	type way struct{ from, to string }
 	sends, takes := map[way]bool{}, map[way]bool{}
 	in := map[string][]string{}
+	areas[pages] = Marks{}
+	areas[pages].add(stored[pages])
+	// Whoever changes pages can put into them what it knows, and whoever reads
+	// pages finds that there. But the script for connections shares nothing
+	// with the one for pages, unless they have a storage or messages.
+	apart := map[string]bool{}
 	for _, p := range all {
 		me := match.ExtensionKey(p.Name)
 		know[me] = Marks{}
 		if slices.Contains(p.Functions, OnConnection) {
 			know[me][Mark{KnowsSites, me}] = true
 		}
-		if slices.Contains(p.Functions, OnRequest) || slices.Contains(p.Functions, OnAnswer) {
+		if changes(p.Functions) {
+			apart[me] = !joined(p.Open)
+			in[me] = append(in[me], pages)
 			know[me][Mark{KnowsContents, me}] = true
 		}
 		for _, w := range p.Open {
@@ -53,7 +62,11 @@ func Learn(all []Party, stored map[string]Marks) map[string]Marks {
 		grew = false
 		for me, all := range in {
 			for _, a := range all {
-				grew = areas[a].add(know[me]) || grew
+				k := know[me]
+				if a == pages && apart[me] {
+					k = without(k, Mark{KnowsSites, me})
+				}
+				grew = areas[a].add(k) || grew
 				grew = know[me].add(areas[a]) || grew
 			}
 		}
@@ -64,6 +77,36 @@ func Learn(all []Party, stored map[string]Marks) map[string]Marks {
 		}
 	}
 	return know
+}
+
+// pages stands for the pages that extensions change, as if they were a
+// storage that all of those read and write.
+const pages = "pages"
+
+// changes reports whether one with these functions sees and changes pages.
+func changes(functions []string) bool {
+	return slices.Contains(functions, OnRequest) || slices.Contains(functions, OnAnswer)
+}
+
+// joined reports whether what one script of an extension is told can get to the
+// other one.
+func joined(open []Wish) bool {
+	return slices.ContainsFunc(open, func(w Wish) bool {
+		return w.Kind == WishStorage || w.Kind == WishShared || w.Kind == WishFrom
+	})
+}
+
+// Passes reports whether p could put what it got through a door into the pages
+// and requests that it changes.
+func (p Party) Passes() bool { return joined(p.Open) && changes(p.Functions) }
+
+func without(all Marks, one Mark) Marks {
+	if !all[one] {
+		return all
+	}
+	out := maps.Clone(all)
+	delete(out, one)
+	return out
 }
 
 // Marks are those of all storages.

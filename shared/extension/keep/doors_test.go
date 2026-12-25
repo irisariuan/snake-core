@@ -3,6 +3,7 @@ package keep
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -86,9 +87,9 @@ false except Never to my.example.com and everything below it
 		t.Errorf("%+v", v)
 	}
 	ask := func() bool {
-		x.File = &File{} // so that Warm waits for the process
-		x.Warm()
-		x.File = nil
+		for t := x.Host.Check(""); t.Err != nil && t.Err.Kind == extension.Busy; t = x.Host.Check("") {
+			// the process starts
+		}
 		v, err := x.Host.Connection("asker", extension.Connection{})
 		return err == nil && v.Yes
 	}
@@ -160,7 +161,8 @@ false except Never to my.example.com and everything below it
 	x = New(dir, false, t.Logf)
 	x.Set(all)
 	x.Host.Put(extension.Saved{Area: "own/asker", Values: map[string]string{"a": "1"}})
-	x.Host.Put(extension.Saved{Area: "shared/ads", Values: map[string]string{"a": "1"}})
+	x.Host.Put(extension.Saved{Area: "icloud/shared/ads", Values: map[string]string{"a": "1"}})
+	x.Host.Put(extension.Saved{Area: "shared/nobody", Values: map[string]string{"a": "1"}})
 	x.Close()
 	x = New(dir, false, t.Logf)
 	x.Set(all[1:])
@@ -168,8 +170,8 @@ false except Never to my.example.com and everything below it
 	x = New(dir, false, t.Logf)
 	x.Set(all)
 	defer x.Close()
-	if a, b := x.Host.Storage("own/asker"), x.Host.Storage("shared/ads"); len(a.Values) != 0 || len(b.Values) != 1 {
-		t.Error(a, b)
+	if a, b, c := x.Host.Storage("own/asker"), x.Host.Storage("icloud/shared/ads"), x.Host.Storage("shared/nobody"); len(a.Values) != 0 || len(b.Values) != 1 || len(c.Values) != 0 {
+		t.Error(a, b, c)
 	}
 }
 
@@ -185,7 +187,95 @@ func TestBadStorage(t *testing.T) {
 	if b, _ := os.ReadFile(p + ".bad"); string(b) != "{" {
 		t.Error(string(b))
 	}
-	if b, _ := os.ReadFile(p); !strings.Contains(string(b), `"a":"1"`) {
-		t.Error(string(b))
+	if k, err := readStorage(p); err != nil || len(k.Stores) != 1 || k.Stores[0].Values["a"] != "1" {
+		t.Error(k, err)
+	}
+}
+
+func TestStorageFile(t *testing.T) {
+	p := filepath.Join(t.TempDir(), StorageFile)
+	k := extension.Kept{Stores: []extension.Saved{
+		{Area: "own/a", Values: map[string]string{"n\n": "", "é": strings.Repeat("\x00\"", 5000)}},
+		{Area: "own/b", Values: map[string]string{}, Marks: []extension.Mark{{What: "sites", From: "a"}}},
+	}, Fetched: map[string]time.Time{"a x": time.Unix(1, 0).UTC()}}
+	if err := writeStorage(p, k); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := readStorage(p); err != nil || !reflect.DeepEqual(got, k) {
+		t.Fatal(got, err)
+	}
+	b, _ := os.ReadFile(p)
+	if len(b) > 11000 {
+		t.Error(len(b))
+	}
+	for _, n := range []int{0, 10, 60, 200, 5000, len(b) - 1} {
+		os.WriteFile(p, b[:n], 0o600)
+		if got, err := readStorage(p); !errors.Is(err, errStorage) || got.Stores != nil {
+			t.Error(n, got, err)
+		}
+	}
+}
+
+// A file that could not be written is written later.
+func TestStorageAgain(t *testing.T) {
+	dir := t.TempDir()
+	x := New(dir, false, t.Logf)
+	defer x.Close()
+	x.delay, x.retry = time.Millisecond, 50*time.Millisecond
+	x.Set(one("// @storage"))
+	good := x.storage
+	x.wmu.Lock()
+	x.storage = filepath.Join(dir, "gone", "x")
+	x.wmu.Unlock()
+	x.Host.Put(extension.Saved{Area: "own/my-work", Values: map[string]string{"a": "1"}})
+	time.Sleep(30 * time.Millisecond)
+	x.wmu.Lock()
+	x.storage = good
+	x.wmu.Unlock()
+	for range 100 {
+		if _, err := os.Stat(good); err == nil {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Error("it is not written")
+}
+
+// One for a single call writes nothing once another has the file.
+func TestStorageTaken(t *testing.T) {
+	dir := t.TempDir()
+	file := &File{}
+	x := New(dir, false, t.Logf)
+	x.File = file
+	x.Set(one("// @storage"))
+	x.stored()
+	x.Host.Put(extension.Saved{Area: "own/my-work", Values: map[string]string{"a": "1"}})
+	file.HandOver(true, nil)
+	x.Close()
+	if _, err := os.Stat(filepath.Join(dir, StorageFile)); err == nil {
+		t.Error("it is written")
+	}
+}
+
+// One that changes pages and has a storage could pass on what others know: the
+// person is told, and it stands still until then.
+func TestPages(t *testing.T) {
+	x := New(t.TempDir(), false, t.Logf)
+	defer x.Close()
+	const code = "// @storage\nfunction request(r) { storage.set('a', r.url) }"
+	x.Set(one(code))
+	see, err := x.Lines("my-work")
+	if err != nil || !see.Pages || fmt.Sprint(see.Say) != "[the contents of pages you open]" {
+		t.Fatalf("%+v %v", see, err)
+	}
+	c := code
+	for _, told := range [][]extension.Mark{nil, see.Knows} {
+		if err := x.AllowWith("my-work", &c, Grant{Open: []string{"storage"}, Told: told}); err != nil {
+			t.Fatal(err)
+		}
+		_, err := x.Host.Request("my-work", extension.Message{URL: "https://a.example/", Method: "GET"})
+		if closed := x.Views()[0].Closed; closed != (told == nil) || closed != (extension.KindOf(err) == extension.NotAllowed) {
+			t.Error(closed, err)
+		}
 	}
 }

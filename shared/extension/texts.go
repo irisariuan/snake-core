@@ -48,6 +48,10 @@ func (w Wish) Text(cloud bool) string {
 func sitesText(rule string) string {
 	p, err := match.Parse(rule)
 	if err == nil {
+		switch {
+		case p.Value == "**":
+			return "every site"
+		}
 		switch p.Kind {
 		case match.Suffix:
 			return p.Value + " and everything below it"
@@ -59,7 +63,7 @@ func sitesText(rule string) string {
 			return fmt.Sprintf("every site with “%s” in its name", p.Value)
 		}
 	}
-	return fmt.Sprintf("every site that %s stands for", rule)
+	return fmt.Sprintf("every site that the rule “%s” stands for", rule)
 }
 
 // Text says what a mark means to me, a match.ExtensionKey.

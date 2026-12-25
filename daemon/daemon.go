@@ -181,7 +181,6 @@ func StartLog(path string, sys platform.System, log *Log) (*Daemon, error) {
 	d.ext.Changed = d.eng.ForgetExtensions
 	d.eng.SetExtensions(d.ext.Host.Connection)
 	d.mitm.Extensions = d.ext.Host
-	d.ext.Host.Carry(reach.New(d.eng.Errand, nil))
 	d.sessions = keepSessions(path, d.eng.Sessions(), logf)
 	if rs, ok := sys.(platform.ResolverSource); ok {
 		d.eng.SetResolvers([]netip.Addr{platform.DNS4, platform.DNS6}, rs.Resolvers)
@@ -204,6 +203,8 @@ func StartLog(path string, sys platform.System, log *Log) (*Daemon, error) {
 	if ps, ok := sys.(platform.PacketSource); ok {
 		ps.SetPackets(d.cap.Inject)
 	}
+	// Not before: until swapConfig there were no policies to go by.
+	d.ext.Host.Carry(reach.New(d.eng.Errand, nil))
 	started := false
 	defer func() {
 		if !started { // a panic, which the caller may recover from

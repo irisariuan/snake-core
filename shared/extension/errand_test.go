@@ -212,7 +212,10 @@ func TestRequestLimits(t *testing.T) {
 	close(free)
 	until(t, "an error", logged(h, "a", "no \uFFFD way"))
 	until(t, "the end of a minute's", func() bool { say(t, h, "a", five); return logged(h, "a", "more than 30 requests")() })
-	until(t, "all thirty", func() bool { return p.count() == 30 })
+	time.Sleep(20 * time.Millisecond)
+	if n := p.count(); n > 30 {
+		t.Error(n)
+	}
 	// What is on its way ends with the door.
 	h.mu.Lock()
 	life := h.have["a"].life

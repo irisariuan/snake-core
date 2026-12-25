@@ -41,6 +41,7 @@ type request struct {
 	Code     string      `json:"code,omitempty"` // with Open and Once
 	Function string      `json:"function,omitempty"`
 	Head     []byte      `json:"head,omitempty"`
+	Dry      bool        `json:"dry,omitempty"`
 }
 
 type response struct {
@@ -155,7 +156,7 @@ func Serve(in io.Reader, out io.Writer, limits Limits) error {
 			continue
 		}
 		answer := l.begin(job{ID: q.ID, Code: q.Code, Once: q.Once,
-			question: question{Function: q.Function, Head: q.Head, Body: body}})
+			question: question{Function: q.Function, Head: q.Head, Body: body, Dry: q.Dry}})
 		go func() {
 			a := answer()
 			mu.Lock()
@@ -363,7 +364,7 @@ func (l *live) writes() func() {
 // send asks the process. If that fails, the process is ended.
 func (l *live) send(j job, wait time.Duration, out chan reply) {
 	defer l.writes()()
-	q := request{Once: j.Once, ID: j.ID, Function: j.Function, Head: j.Head}
+	q := request{Once: j.Once, ID: j.ID, Function: j.Function, Head: j.Head, Dry: j.Dry}
 	var code coded
 	if j.Once {
 		q.Code = j.Code

@@ -64,7 +64,9 @@ func TestStorage(t *testing.T) {
 	onBoth(t, func(t *testing.T, h *Host) {
 		var saves atomic.Int32
 		h.Load(Kept{}, func() { saves.Add(1) })
-		h.Set([]Source{open("A", "// @storage\n"+runs)})
+		s := open("A", "// @storage\n"+runs)
+		s.Told = []Mark{{KnowsSites, "a"}, {KnowsContents, "a"}}
+		h.Set([]Source{s})
 		for _, c := range [][2]string{
 			{`return storage.open + " " + storage.get("a") + " " + storage.set("a", 1) + " " + storage.get("a")`, "true undefined true 1"},
 			{`return typeof storage.get("a") + storage.names()`, "stringa"},
@@ -106,10 +108,15 @@ func TestStorage(t *testing.T) {
 			}
 		}
 
+		// Nothing comes of a look.
+		h.Look("a", Connection{Names: []string{`storage.set("look", "1")`}})
+		if s := h.Storage("own/a"); len(s.Values) != 1 {
+			t.Error(s.Values)
+		}
+
 		// What the person puts there counts from now on, and closing the door too.
 		h.Put(Saved{Area: "own/a", Values: map[string]string{"a": "mine"}})
 		until(t, "the new value", func() bool { return say(t, h, "a", `return storage.names() + storage.get("a")`) == "amine" })
-		s := open("A", "// @storage\n"+runs)
 		s.Open = nil
 		h.Set([]Source{s})
 		if got := say(t, h, "a", `return storage.open + " " + storage.get("a") + storage.set("a", 1) + storage.names().length`); got != "false undefinedfalse0" {
@@ -221,7 +228,7 @@ let last = ""; function message(m) { log(m.from + ":" + m.text); if (m.text === 
 		// Three that fail stop messages, not the rest.
 		say(t, h, "reader", `send("sorter", "bad"); send("sorter", "bad"); send("sorter", "bad"); send("sorter", "two")`)
 		until(t, "the pause", func() bool { return !h.State("sorter").Paused.IsZero() })
-		if h.Ready("sorter", OnRequest) != nil || h.Ready("sorter", OnMessage) == nil {
+		if h.Ready("sorter", OnConnection) != nil || h.Ready("sorter", OnMessage) == nil {
 			t.Error("the wrong ones are paused")
 		}
 		if _, err := h.Connection("reader", Connection{Names: []string{`send("sorter", "x".repeat(65537))`}}); err == nil {

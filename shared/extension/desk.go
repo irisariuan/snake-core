@@ -250,7 +250,7 @@ func (d *desk) fetch(c call) error {
 	if d.sites == nil {
 		d.sites = match.MustCompile(d.access.Sites)
 	}
-	size := len(c.Note) + len(c.URL)
+	size := len(c.URL) // the rest is short, see callHeaders
 	if c.Body != nil {
 		size += len(*c.Body)
 	}

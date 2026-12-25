@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"golang.org/x/net/idna"
 
@@ -82,6 +83,11 @@ func Wishes(code string) (out []Wish, err *Error) {
 			continue
 		}
 		w, bad := wishOf(m[1], m[2])
+		if strings.ContainsFunc(l, func(r rune) bool { return r != '\t' && !unicode.IsPrint(r) }) {
+			// The person is asked with these words: signs that turn the
+			// direction of a text, for one, would show others.
+			bad = errors.New("there is a sign in this line that cannot be seen")
+		}
 		if bad == nil {
 			switch {
 			case had[w.Door]:

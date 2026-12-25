@@ -39,6 +39,7 @@ type script struct {
 type question struct {
 	Function string
 	Head     []byte // a Connection or a Message, as JSON
+	Dry      bool   // nothing comes of what the script wants to have done
 	Body     *string
 }
 
@@ -264,8 +265,8 @@ func (s *script) ask(q question) (r reply) {
 	}
 	if err != nil {
 		r.Head, r.Body = nil, nil
-	} else {
-		r.did = s.desk.end()
+	} else if did := s.desk.end(); !q.Dry {
+		r.did = did
 	}
 	r.Err = err
 	return r

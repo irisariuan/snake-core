@@ -73,8 +73,9 @@ type doors struct {
 	life context.Context
 	end  context.CancelFunc
 
-	wait []errand // for it, that nobody else waits for
-	busy bool     // someone is at them
+	wait  []errand // for it, that nobody else waits for
+	heavy int      // bytes in them
+	busy  bool     // someone is at them
 
 	since  time.Time // the beginning of a minute
 	sent   int       // messages in it
@@ -87,6 +88,7 @@ type doors struct {
 // of it.
 type errand struct {
 	question
+	id   uint64 // the known.id then
 	done func(error)
 }
 
@@ -96,12 +98,21 @@ type doing struct {
 	// marks are those of the areas. An area keeps them until the person
 	// empties it, whatever is still in it. Under Host.mu.
 	marks map[string]Marks
+	// gone are those that were shut a moment ago, by the id they had: what
+	// they wrote can still come, and others may have read it.
+	gone map[uint64]*ghost
 	// saved is told after each change of what Keep gives.
 	saved func()
 
 	carrier Carrier
 	fetched map[string]time.Time // the last download, by fetchedKey
 	clock   *time.Timer          // for the next one
+}
+
+// ghost is what is left of a known that was shut.
+type ghost struct {
+	access access
+	knows  Marks
 }
 
 // behind is the Host as its engine sees it.
@@ -131,7 +142,7 @@ func (h *Host) reopen(k *known) {
 	k.access = accessOf(k.Name, open)
 	k.sites = match.MustCompile(k.access.Sites)
 	k.life, k.end = context.WithCancel(context.Background())
-	k.knows, k.wait = Marks{}, nil
+	k.knows, k.wait, k.heavy = Marks{}, nil, 0
 	for _, area := range k.access.Stores {
 		k.knows.add(h.marks[area])
 	}
@@ -139,7 +150,14 @@ func (h *Host) reopen(k *known) {
 
 // shut ends what runs of k, and what it has on its way. h.mu is held.
 func (h *Host) shut(k *known) {
-	h.engine.forget(k.id)
+	id := k.id
+	h.engine.forget(id)
+	h.gone[id] = &ghost{k.access, k.knows}
+	time.AfterFunc(10*time.Second, func() {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		delete(h.gone, id)
+	})
 	k.id = 0
 	k.end()
 }
@@ -166,6 +184,9 @@ func (h *Host) tells(k *known, function string) {
 		return
 	}
 	k.knows[m] = true
+	if m.What == KnowsContents {
+		k.knows.add(h.marks[pages])
+	}
 }
 
 // commit does what an extension wants, as far as its doors let it.
@@ -178,8 +199,18 @@ func (h *Host) commit(id uint64, d deeds) {
 		}
 	}
 	if k == nil {
+		// Forgotten, or not allowed any more. The values do not count, but
+		// others may have read them in the engine's copy.
+		if g := h.gone[id]; g != nil {
+			for _, w := range d.Writes {
+				if g.access.reads(w.Area) {
+					h.told(w.Area, g.knows)
+					h.engine.changed(w.Area)
+				}
+			}
+		}
 		h.mu.Unlock()
-		return // forgotten, or not allowed any more
+		return
 	}
 	changed := h.write(k, d.Writes)
 	for _, s := range d.Sends {
@@ -213,19 +244,55 @@ func (h *Host) write(k *known, all []Write) (changed bool) {
 		}
 		if h.marks[w.Area].add(k.knows) {
 			changed = true
-			for _, one := range h.have {
-				if one.id != 0 && one.access.reads(w.Area) {
-					one.knows.add(h.marks[w.Area])
-				}
-			}
+			h.told(w.Area, h.marks[w.Area])
 		}
 	}
 	did, full := h.stores.apply(good)
 	for area := range full {
 		h.engine.changed(area)
 		k.lose(h.now(), "a value was not saved: the storages are full")
+		for _, m := range h.marks {
+			k.knows.add(m) // that they are full says something about the others
+		}
 	}
 	return did || changed
+}
+
+// told has all that read an area know what may be in it. h.mu is held.
+func (h *Host) told(area string, m Marks) {
+	for _, one := range h.have {
+		if one.id != 0 && one.access.reads(area) {
+			one.knows.add(m)
+		}
+	}
+}
+
+// passes reports whether k may go on with pages: not if it could put
+// something into them that it got through a door and that the person was not
+// told of. h.mu is held.
+func (k *known) passes() bool { return !joined(k.openWishes()) || k.opened() }
+
+// changed notes what k may have put into a page or a request.
+func (h *Host) changed(name string, before Message, c Change) {
+	after := c.Message
+	if !c.Block && !c.Reply && after.Body == nil && after.URL == before.URL && after.Method == before.Method &&
+		after.Status == before.Status && maps.EqualFunc(after.Headers, before.Headers, slices.Equal[[]string]) {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	k := h.have[match.ExtensionKey(name)]
+	if k == nil {
+		return
+	}
+	knows := k.knows
+	if !joined(k.openWishes()) {
+		knows = without(knows, Mark{KnowsSites, match.ExtensionKey(k.Name)})
+	}
+	if h.marks[pages] == nil {
+		h.marks[pages] = Marks{}
+	}
+	h.marks[pages].add(knows)
 }
 
 // legal says whether a text of a script is what the script's desk gives.
@@ -256,6 +323,13 @@ func (h *Host) pass(k *known, s send) {
 	}{k.Name})}, nil)
 }
 
+func (q question) size() int {
+	if q.Body == nil {
+		return len(q.Head)
+	}
+	return len(q.Head) + len(*q.Body)
+}
+
 // minute begins to count anew when one is over.
 func (h *Host) minute(k *known) {
 	now := h.now()
@@ -272,10 +346,18 @@ func (k *known) lose(now time.Time, why string) {
 	}
 }
 
-// post asks k something that nobody waits for, after what already does. h.mu
-// is held.
+// post asks k something that nobody waits for, after what already does, if
+// that is not too much. h.mu is held.
 func (h *Host) post(k *known, q question, done func(error)) {
-	k.wait = append(k.wait, errand{q, done})
+	size := q.size()
+	if len(k.wait) >= waitMost || len(k.wait) > 0 && k.heavy+size > 4*h.limits.Body {
+		k.lose(h.now(), "it does not keep up: messages or answers are lost")
+		if done != nil {
+			go done(&Error{Kind: Busy, Message: "it does not keep up"})
+		}
+		return
+	}
+	k.wait, k.heavy = append(k.wait, errand{q, k.id, done}), k.heavy+size
 	if !k.busy {
 		k.busy = true
 		go h.work(k)
@@ -286,15 +368,16 @@ func (h *Host) work(k *known) {
 	for {
 		h.mu.Lock()
 		if len(k.wait) == 0 || h.have[match.ExtensionKey(k.Name)] != k {
-			k.wait, k.busy = nil, false
+			k.wait, k.heavy, k.busy = nil, 0, false
 			h.mu.Unlock()
 			return
 		}
 		q := k.wait[0]
-		k.wait = k.wait[1:]
+		k.wait[0] = errand{}
+		k.wait, k.heavy = k.wait[1:], k.heavy-q.size()
 		name := k.Name
 		h.mu.Unlock()
-		err := h.ask(name, q.question, true, func(reply) *Error { return nil })
+		err := h.ask(name, q.id, q.question, true, func(reply) *Error { return nil })
 		if q.done != nil {
 			q.done(err)
 		} else if kind := KindOf(err); kind == Busy || kind == Large {
@@ -326,7 +409,9 @@ func (h *Host) Keep() Kept {
 	defer h.mu.Unlock()
 	names := h.stores.used()
 	for area := range h.marks {
-		names = append(names, area)
+		if area != pages { // of now only
+			names = append(names, area)
+		}
 	}
 	slices.Sort(names)
 	out := []Saved{}
@@ -368,13 +453,43 @@ func (h *Host) put(s Saved) {
 			h.marks[s.Area][m] = true
 		}
 	}
-	for _, k := range h.have {
-		if k.id != 0 && k.access.reads(s.Area) {
-			k.knows.add(h.marks[s.Area])
-		}
-	}
+	h.told(s.Area, h.marks[s.Area])
 	h.foresee(h.have)
 	h.engine.changed(s.Area)
+}
+
+// Tidy forgets what no extension asks for any more: storages with their marks,
+// and when downloads came. sources are all of the settings.
+func (h *Host) Tidy(sources []Source) {
+	areas, loads := map[string]bool{pages: true}, map[string]bool{}
+	for _, s := range sources {
+		wishes, _ := Wishes(s.Code)
+		for _, w := range wishes {
+			if w.Kind == WishDownload {
+				loads[fetchedKey(s.Name, w)] = true
+			} else if a := w.Area(s.Name); a != "" {
+				areas[a] = true
+			}
+		}
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	did := false
+	for _, a := range slices.Concat(h.stores.used(), slices.Collect(maps.Keys(h.marks))) {
+		if !areas[a] {
+			h.put(Saved{Area: a})
+			did = true
+		}
+	}
+	for key := range h.fetched {
+		if !loads[key] {
+			delete(h.fetched, key)
+			did = true
+		}
+	}
+	if did && h.saved != nil {
+		h.saved()
+	}
 }
 
 // Put has s in place of what a storage holds. What scripts wrote and that did
@@ -382,6 +497,13 @@ func (h *Host) put(s Saved) {
 func (h *Host) Put(s Saved) {
 	h.mu.Lock()
 	h.put(s)
+	if len(s.Values) == 0 {
+		for _, k := range h.have {
+			if k.id != 0 && k.access.reads(s.Area) {
+				h.refetch(k)
+			}
+		}
+	}
 	saved := h.saved
 	h.mu.Unlock()
 	if saved != nil {
@@ -398,13 +520,16 @@ func (h *Host) Storage(area string) Saved {
 	return s
 }
 
-// Shut reports whether the network, which the person opened to an extension, is
-// closed because it could know more than they were told.
+// Shut reports whether the network, which the person opened to an extension, or
+// its work on pages is closed because it could know more than they were told.
 func (h *Host) Shut(name string) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	k := h.have[match.ExtensionKey(name)]
-	return k != nil && k.id != 0 && len(k.access.Sites) > 0 && !k.opened()
+	if k == nil || k.id == 0 || k.opened() {
+		return false
+	}
+	return len(k.access.Sites) > 0 || !k.passes() && (k.Functions == nil || changes(k.Functions))
 }
 
 // Knows is what an extension could have been told since its code runs.

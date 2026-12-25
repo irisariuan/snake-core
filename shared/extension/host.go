@@ -101,7 +101,7 @@ type health struct {
 // NewHost makes a Host. paused can be nil; it must not call the Host.
 func NewHost(engine Engine, limits Limits, paused func(name string, problem error)) *Host {
 	h := &Host{engine: engine, limits: limits, bodies: NewRoom(limits.Bodies), paused: paused, now: time.Now, have: map[string]*known{}}
-	h.doing = doing{stores: newStores(limits), marks: map[string]Marks{}, fetched: map[string]time.Time{}}
+	h.doing = doing{stores: newStores(limits), marks: map[string]Marks{}, fetched: map[string]time.Time{}, gone: map[uint64]*ghost{}}
 	engine.from(behind{h.stores, h})
 	return h
 }
@@ -122,6 +122,9 @@ func (h *Host) Set(all []Source) {
 		if k == nil || k.Code != s.Code {
 			k = &known{lacks: map[string]bool{}}
 			k.wishes, _ = Wishes(s.Code)
+		}
+		if h.have[key] != nil && opens(k.Open, s.Open) {
+			h.refetch(k)
 		}
 		if k.id != 0 && (!s.Allowed || !slices.Equal(k.Open, s.Open)) {
 			h.shut(k)
@@ -204,12 +207,15 @@ func (h *Host) Connection(name string, c Connection) (Verdict, error) {
 }
 
 // Look is Connection for one that is not there, to say what would become of
-// it: it leaves nothing in the log and does not count as a failure.
+// it: it leaves nothing in the log and does not count as a failure, and nothing
+// comes of what the script wants to have done.
 func (h *Host) Look(name string, c Connection) (Verdict, error) { return h.connection(name, c, false) }
 
 func (h *Host) connection(name string, c Connection, counts bool) (Verdict, error) {
 	var v Verdict
-	err := h.ask(name, connectionQuestion(c), counts, func(r reply) (e *Error) {
+	q := connectionQuestion(c)
+	q.Dry = !counts
+	err := h.ask(name, 0, q, counts, func(r reply) (e *Error) {
 		v, e = readVerdict(r)
 		return e
 	})
@@ -253,8 +259,10 @@ func (h *Host) Bodies() (most int, room *Room) { return h.limits.Body, h.bodies 
 func (h *Host) message(name, function string, m Message) (Change, error) {
 	m = h.fit(m)
 	var c Change
-	err := h.ask(name, messageQuestion(function, m), true, func(r reply) (e *Error) {
-		c, e = readChange(function, m, r)
+	err := h.ask(name, 0, messageQuestion(function, m), true, func(r reply) (e *Error) {
+		if c, e = readChange(function, m, r); e == nil {
+			h.changed(name, m, c)
+		}
 		return e
 	})
 	return c, err
@@ -334,8 +342,8 @@ func (h *Host) TryMessage(code, function string, m Message) Trial {
 }
 
 // ask asks an extension of the settings and keeps count of its failures, if it
-// counts.
-func (h *Host) ask(name string, q question, counts bool, read func(reply) *Error) error {
+// counts. only is the known.id it is for, 0 for any.
+func (h *Host) ask(name string, only uint64, q question, counts bool, read func(reply) *Error) error {
 	h.mu.Lock()
 	k := h.have[match.ExtensionKey(name)]
 	if err := h.asks(k, q.Function); err != nil {
@@ -343,6 +351,10 @@ func (h *Host) ask(name string, q question, counts bool, read func(reply) *Error
 		return err
 	}
 	id := k.id
+	if only != 0 && id != only {
+		h.mu.Unlock()
+		return missing().Err
+	}
 	h.tells(k, q.Function)
 	h.mu.Unlock()
 	if err := tooLarge(q); err != nil {
@@ -391,8 +403,10 @@ func (h *Host) asks(k *known, function string) *Error {
 		return &Error{Kind: NotAllowed, Message: "it is not allowed on this device yet"}
 	case k.of[healthOf(function)].until.After(h.now()):
 		return &Error{Kind: Paused, Message: "it is paused, as it failed several times"}
-	case k.lacks[function]:
+	case k.lacks[function], changes([]string{function}) && len(k.Functions) > 0 && !slices.Contains(k.Functions, function):
 		return noFunction(function)
+	case changes([]string{function}) && !k.passes():
+		return &Error{Kind: NotAllowed, Message: "it could know more by now than you were told, and pass that on in pages: allow it again"}
 	}
 	return nil
 }

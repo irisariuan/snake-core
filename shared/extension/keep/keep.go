@@ -50,8 +50,9 @@ type View struct {
 	Problem string `json:"problem,omitempty"`
 	// Wishes are what it asks for beyond its answers.
 	Wishes []WishView `json:"wishes,omitempty"`
-	// Closed: its network is open for the person but closed for now, as the
-	// extension could know more than they were told (Lines says what).
+	// Closed: its network is open for the person, or it changes pages, but not
+	// for now, as the extension could know more than they were told (Lines says
+	// what).
 	Closed bool `json:"closed,omitempty"`
 }
 
@@ -144,6 +145,8 @@ type Keeper struct {
 	storage string    // their file
 	was     os.FileInfo
 	delay   time.Duration // before it is written
+	retry   time.Duration // after that failed
+	size    int64         // of the file
 	wmu     sync.Mutex
 	smu     sync.Mutex // never held while anything else is taken
 	dirty   bool
@@ -186,7 +189,7 @@ func New(dir string, small bool, logf func(string, ...any)) *Keeper {
 	if small {
 		delay = time.Minute // for the flash memory of a router
 	}
-	x.delay = delay
+	x.delay, x.retry = delay, time.Minute
 	return x
 }
 
@@ -362,11 +365,8 @@ func (x *Keeper) give() {
 	}
 	if x.File == nil && !x.started && x.all != nil {
 		x.started = true
-		names := map[string]bool{}
-		for _, s := range list {
-			names[match.ExtensionKey(s.Name)] = true
-		}
-		x.tidy(names)
+		// Only at the start: what is taken away can come back until then.
+		x.Host.Tidy(list)
 	}
 	x.Host.Set(list)
 }
@@ -378,6 +378,13 @@ func (x *Keeper) Close() {
 		x.smu.Lock()
 		x.over = true
 		x.smu.Unlock()
+		if x.File != nil {
+			x.File.Lock()
+			defer x.File.Unlock()
+			if x.File.taken {
+				return // the other one has the file now
+			}
+		}
 		x.saveStorage()
 	}
 }
@@ -434,10 +441,8 @@ func (x *Keeper) AllowWith(name string, code *string, g Grant) error {
 		if g, err = g.of(*code); err != nil {
 			return err
 		}
-		if len(g.Open) > 0 {
-			x.Warm()
-			functions = x.Host.Check(*code).Info.Functions // if it does not run, none
-		}
+		x.Warm()
+		functions = x.Host.Check(*code).Info.Functions // if it does not run, none
 	}
 	err := func() error {
 		if x.File != nil {
@@ -515,16 +520,13 @@ func (g Grant) of(code string) (Grant, error) {
 	wishes, _ := extension.Wishes(code)
 	out := Grant{}
 	for _, door := range g.Open {
-		i := slices.IndexFunc(wishes, func(w extension.Wish) bool { return w.Door == door && w.Kind != extension.WishExcept })
-		if i < 0 {
+		if !slices.ContainsFunc(wishes, func(w extension.Wish) bool { return w.Door == door && w.Kind != extension.WishExcept }) {
 			return out, fmt.Errorf("%w: the code does not ask for %q", errDoor, door)
 		}
 		if !slices.Contains(out.Open, door) {
 			out.Open = append(out.Open, door)
 		}
-		if wishes[i].Kind == extension.WishNetwork {
-			out.Told = g.Told // matters for the network only
-		}
+		out.Told = g.Told // matters with doors only
 	}
 	return out, nil
 }
@@ -587,9 +589,12 @@ type CodeView struct {
 	// were before, as a proposal.
 	Wishes []WishView `json:"wishes,omitempty"`
 	// Knows is what it could come to know if all of them were open, and what
-	// it knows already: for Grant.Told. Say has it in words.
+	// it knows already: for Grant.Told. Say has it in words. Only for one that
+	// could pass it on: to the sites behind its network door or, with Pages, to
+	// those that are open, in the requests and pages that it changes.
 	Knows []extension.Mark `json:"knows,omitempty"`
 	Say   []string         `json:"say,omitempty"`
+	Pages bool             `json:"pages,omitempty"`
 }
 
 // Lines shows the code of an extension.
@@ -597,9 +602,8 @@ func (x *Keeper) Lines(name string) (CodeView, error) {
 	for _, v := range x.Views() { // not under x.mu: it can take a while
 		if match.ExtensionKey(v.Name) == match.ExtensionKey(name) {
 			c := CodeView{Code: v.Code, Lines: extension.CodeLines(v.Code, v.Before), Wishes: v.Wishes}
-			if x.Host != nil && slices.ContainsFunc(v.Wishes, func(w WishView) bool { return w.Kind == extension.WishNetwork }) {
-				c.Knows = x.couldKnow(v)
-				c.Say = texts(c.Knows, name)
+			if x.Host != nil && len(v.Wishes) > 0 {
+				x.couldKnow(v, &c)
 			}
 			return c, nil
 		}
@@ -607,14 +611,18 @@ func (x *Keeper) Lines(name string) (CodeView, error) {
 	return CodeView{}, errNoExtension
 }
 
-// couldKnow is what v could come to know with all doors that it asks for, and
-// those of the others as they are.
-func (x *Keeper) couldKnow(v View) []extension.Mark {
+// couldKnow fills in what v could come to know with all doors that it asks
+// for, and those of the others as they are.
+func (x *Keeper) couldKnow(v View, c *CodeView) {
 	x.Warm()
 	x.stored()
 	me := extension.Party{Name: v.Name, Functions: x.Host.Check(v.Code).Info.Functions}
 	for _, w := range v.Wishes {
 		me.Open = append(me.Open, w.Wish)
+	}
+	c.Pages = me.Passes()
+	if !c.Pages && !slices.ContainsFunc(me.Open, func(w extension.Wish) bool { return w.Kind == extension.WishNetwork }) {
+		return
 	}
 	all := []extension.Party{me}
 	x.mu.Lock()
@@ -639,7 +647,8 @@ func (x *Keeper) couldKnow(v View) []extension.Mark {
 	for _, m := range x.Host.Knows(v.Name) {
 		know[m] = true
 	}
-	return know.Sorted()
+	c.Knows = know.Sorted()
+	c.Say = texts(c.Knows, v.Name)
 }
 
 // Warm waits until the process of the extensions is there: it is new for each

@@ -53,7 +53,13 @@ const (
 	// callsMinute and callsAtOnce are the most requests of an extension.
 	callsMinute = 30
 	callsAtOnce = 4
-	callHeaders = 64 << 10
+	// callHeaders, noteLength and addressLong are the most bytes of the
+	// headers, the note and the address of a request: a call can make several,
+	// and all have to fit in the head of a frame, where JSON can make six
+	// bytes of one.
+	callHeaders = 16 << 10
+	noteLength  = 1 << 10
+	addressLong = 8 << 10
 	// soon is how long after a download that failed the next try is, at
 	// first; each time twice as long.
 	soon = 5 * time.Minute
@@ -62,6 +68,12 @@ const (
 // read checks a request that a script wants, in the script's place and again
 // in the Host.
 func (c *call) check(sites *match.Set) error {
+	if len(c.URL) > addressLong {
+		return fmt.Errorf("an address has %d KB at most", addressLong>>10)
+	}
+	if len(c.Note) > noteLength {
+		return fmt.Errorf("a note has %d KB at most", noteLength>>10)
+	}
 	u, err := Address(c.URL)
 	if err != nil {
 		return err
@@ -80,7 +92,7 @@ func (c *call) check(sites *match.Set) error {
 	if c.Body != nil && (c.Method == http.MethodGet || c.Method == http.MethodHead) {
 		return errors.New("a request with this method has no body")
 	}
-	size := len(c.Note)
+	size := 0
 	for name, values := range c.Headers {
 		if !token(name) || fixed[strings.ToLower(name)] {
 			return errors.New("this header cannot be sent: " + short(name))
@@ -126,24 +138,26 @@ func (h *Host) fetch(k *known, c call) {
 		return // only a process that was taken over gets here
 	}
 	h.minute(k)
+	// Each counts, also one that is refused: a script that asks again when it
+	// hears of that would never end.
+	if k.calls++; k.calls > callsMinute {
+		k.lose(h.now(), fmt.Sprintf("it made more than %d requests in a minute: the others are lost", callsMinute))
+		return
+	}
 	answer := func(a Arrival, err error) { h.arrived(k, c.Note, a, err) }
 	a := Arrival{URL: c.URL}
 	switch {
 	case !k.opened():
 		k.lose(h.now(), "its network is closed: it could know more by now than you were told. Allow it again to open it")
+		answer(a, errors.New("the network is closed until the extension is allowed again"))
 		return
 	case h.carrier == nil:
 		answer(a, errors.New("nothing is routed at the moment"))
-		return
-	case k.calls >= callsMinute:
-		k.lose(h.now(), fmt.Sprintf("it made more than %d requests in a minute: the others are lost", callsMinute))
-		answer(a, errors.New("these are too many requests"))
 		return
 	case k.flying >= callsAtOnce:
 		answer(a, fmt.Errorf("%d requests are on their way already", callsAtOnce))
 		return
 	}
-	k.calls++
 	k.flying++
 	id, ctx, carry := k.id, k.life, h.carrier
 	sites := k.sites
@@ -179,7 +193,12 @@ func (h *Host) arrived(k *known, note string, a Arrival, err error) {
 	if err != nil {
 		head.Error, a.Body = short(strings.ToValidUTF8(err.Error(), "\uFFFD")), nil
 	}
-	h.post(k, question{Function: OnArrived, Head: encode(head), Body: a.Body}, nil)
+	b := encode(head)
+	if len(b) > headLimit/2 {
+		head.Headers = map[string][]string{} // it would not take them at all
+		b = encode(head)
+	}
+	h.post(k, question{Function: OnArrived, Head: b, Body: a.Body}, nil)
 }
 
 // download is a download of an extension and how it goes.
@@ -297,9 +316,33 @@ func (h *Host) Anew(name string) {
 		}
 	}
 	if k := h.have[match.ExtensionKey(name)]; k != nil {
-		for _, d := range k.loads {
-			d.next, d.wait = time.Time{}, 0
+		h.refetch(k)
+	} else if h.saved != nil {
+		h.saved()
+	}
+}
+
+// opens reports whether a storage is open now that was not before.
+func opens(before, now []string) bool {
+	return slices.ContainsFunc(now, func(door string) bool {
+		kind, _, _ := strings.Cut(door, " ")
+		return (kind == WishStorage || kind == WishShared) && !slices.Contains(before, door)
+	})
+}
+
+// refetch has the downloads of k fetched now: what became of the last ones is
+// gone. h.mu is held.
+func (h *Host) refetch(k *known) {
+	for _, w := range k.wishes {
+		if w.Kind == WishDownload {
+			delete(h.fetched, fetchedKey(k.Name, w))
 		}
-		h.plan()
+	}
+	for _, d := range k.loads {
+		d.next, d.wait = time.Time{}, 0
+	}
+	h.plan()
+	if h.saved != nil {
+		h.saved()
 	}
 }
