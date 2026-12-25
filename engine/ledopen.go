@@ -24,9 +24,9 @@ type openFlow struct {
 	end func()
 }
 
-// ledOpen keeps an open connection until the returned function is called. by
-// is the rules (Rules) from before it was decided.
-func (e *Engine) ledOpen(by *decide.Engine, f decide.Flow, to string, end func()) (over func()) {
+// ledOpen keeps an open connection until the returned function is called. still
+// is unchanged from before it was decided.
+func (e *Engine) ledOpen(still func() bool, f decide.Flow, to string, end func()) (over func()) {
 	o := &openFlow{f: f, to: to, end: end}
 	e.open.mu.Lock()
 	if e.open.m == nil {
@@ -34,7 +34,7 @@ func (e *Engine) ledOpen(by *decide.Engine, f decide.Flow, to string, end func()
 	}
 	e.open.m[o] = struct{}{}
 	e.open.mu.Unlock()
-	if e.Rules() != by { // endLed may have looked before it was there
+	if !still() { // endLed may have looked before it was there
 		e.endUnled(o)
 	}
 	return func() {

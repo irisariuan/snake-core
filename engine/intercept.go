@@ -84,8 +84,8 @@ func (e *Engine) hidesName(app config.App, h sni.Hello, known []string, dst neti
 
 // intercept offers a connection to the proxy. done: it is over. Otherwise
 // what it returns is to be joined. f and r are how it was opened, known the
-// names from before it said one itself.
-func (e *Engine) intercept(f decide.Flow, r route, known []string, dst netip.AddrPort, in, out net.Conn, seq uint64, redial func(context.Context) (net.Conn, error)) (_, _ net.Conn, done bool) {
+// names from before it said one itself, ours whether Snake has ended it.
+func (e *Engine) intercept(f decide.Flow, r route, known []string, dst netip.AddrPort, in, out net.Conn, seq uint64, ours func() bool, redial func(context.Context) (net.Conn, error)) (_, _ net.Conn, done bool) {
 	app, policy := f.App, e.opener(r.v)
 	h, whole, in := sni.TCPHello(in)
 	ended := e.mitm.Ended()
@@ -94,7 +94,7 @@ func (e *Engine) intercept(f decide.Flow, r route, known []string, dst netip.Add
 		return in, out, false
 	}
 	var q mitm.Request
-	q = mitm.Request{App: app, Policy: policy, Dst: dst.String(), Name: h.ServerName, ALPN: h.ALPN, ECH: h.ECH, Client: in, Up: out, Ended: ended, Redial: redial,
+	q = mitm.Request{App: app, Policy: policy, Dst: dst.String(), Name: h.ServerName, ALPN: h.ALPN, ECH: h.ECH, Client: in, Up: out, Ended: ended, Ours: ours, Redial: redial,
 		PolicyOf: func(name string) int { return e.openerOf(app, dst, name) },
 		Later: func(ctx context.Context) (net.Conn, mitm.Ask, error) {
 			names := f.Names

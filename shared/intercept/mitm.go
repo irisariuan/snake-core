@@ -867,6 +867,9 @@ type Request struct {
 	// Began is told when the app accepted the certificate, and gives the
 	// connection's number (inspect.Event.Conn).
 	Began func() uint64
+	// Ours reports whether Snake itself has ended Client, which then says
+	// nothing about the app (nil: it does not).
+	Ours func() bool
 
 	// Dst is the address of the site. Seen: Snake saw the app look Name up
 	// there. PolicyOf is the policy that takes connections to a site there by
@@ -1065,7 +1068,7 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 		} else if said(err) {
 			m.letPass(k, pass{app: r.App, reason: ReasonRefused}, passFor)
 		} else if !m.blocks(k) { // it stays what it is: the app only went away
-			m.strike(k, r.App)
+			m.strike(k, r)
 		}
 		if passed {
 			return shut(nil)
@@ -1168,7 +1171,7 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 	if sent > 0 {
 		m.talk(k, -1)
 	} else if left && m.clock().Sub(start) < silentWithin {
-		m.strike(k, r.App)
+		m.strike(k, r)
 	}
 	return nil, true, nil
 }
@@ -1391,7 +1394,11 @@ func (m *Proxy) unknown(k key, app config.App, block bool) {
 
 // strike counts a silent refusal. While another connection of the app to
 // the site is in use, it is none: programs open some they never need.
-func (m *Proxy) strike(k key, app config.App) {
+func (m *Proxy) strike(k key, r Request) {
+	if r.Ours != nil && r.Ours() {
+		return
+	}
+	app := r.App
 	m.mu.Lock()
 	if m.talking[k] > 0 {
 		m.mu.Unlock()

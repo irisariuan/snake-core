@@ -616,6 +616,24 @@ func TestAppHangsUp(t *testing.T) {
 	}
 }
 
+// A connection that Snake itself ends says nothing about the app.
+func TestOursNotSilent(t *testing.T) {
+	r := newRig(t, newSite(t, nil), everywhere{})
+	r.more = func(q *Request) { q.Ours = func() bool { return true } }
+	for range silentStrikes + 1 {
+		c, err := tls.Dial("tcp", r.ln.Addr().String(), &tls.Config{ServerName: secretName, RootCAs: r.trusted()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.wait(t, "carried", func(s Status) bool { return s.Active > 0 })
+		c.Close()
+		r.wait(t, "over", func(s Status) bool { return s.Active == 0 })
+	}
+	if !r.Wants(browser, 0, secretName) {
+		t.Error("let through")
+	}
+}
+
 // Programs open spare connections and never use them.
 func TestSpareConnections(t *testing.T) {
 	r := newRig(t, newSite(t, nil), everywhere{BlockRefused: true})
