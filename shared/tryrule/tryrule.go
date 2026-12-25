@@ -105,6 +105,9 @@ func Try(h *inspect.Hub, id uint64, o Options) (Result, error) {
 	if q.Path == "" {
 		q.Path = "/"
 	}
+	if v := q.Header["User-Agent"]; len(v) == 1 && v[0] == "" {
+		delete(q.Header, "User-Agent") // as Exchange.Request: the app sent none
+	}
 
 	var rules []*content.Rule
 	for i := range out.Content {

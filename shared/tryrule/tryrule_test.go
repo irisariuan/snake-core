@@ -171,6 +171,25 @@ func TestTryWithoutAnswer(t *testing.T) {
 	}
 }
 
+// A proxy gives a request without User-Agent an empty one: a condition does
+// not see it, as in real traffic.
+func TestTryWithoutUserAgent(t *testing.T) {
+	h := &inspect.Hub{KeepAll: true}
+	h.SetContent(true)
+	defer h.SetContent(false)
+	x := inspect.Begin(inspect.Options{Hub: h, Host: "www.example.com", Proto: "h2"})
+	u, _ := url.Parse("/")
+	x.Request(&http.Request{Method: "GET", URL: u, Header: http.Header{"User-Agent": {""}, "X-Token": {"abc"}}, Body: http.NoBody}, "www.example.com")
+	x.Finish(nil)
+	r, err := Try(h, h.Has(nil)[0], Options{Lines: []string{`drop[reqheader="User-Agent"]:example.com`, `drop[reqheader="X-Token"]:example.com`}, Most: 1 << 20})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Lines[0].State != Other || r.Lines[1].State != Matched {
+		t.Errorf("%+v", r.Lines)
+	}
+}
+
 func TestTryContentRules(t *testing.T) {
 	h, id := kept(t)
 	c, err := content.Rule{Index: 2, Direction: content.Download, Where: content.Body, Pattern: "ann", Action: content.Replace, Replace: "Eve"}.Compile()
