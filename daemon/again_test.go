@@ -3,6 +3,7 @@ package daemon
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 	"testing"
@@ -81,4 +82,41 @@ func TestAgainCalls(t *testing.T) {
 	if o.mitmWay() != nil {
 		t.Fatal("a way while nothing is routed")
 	}
+}
+
+// An answer waits, and the app gets it as the person edited it.
+func TestAnswerCalls(t *testing.T) {
+	d, call := controlDaemon(t, config.Default())
+	want := func(method, path, body string, code int, part string) {
+		t.Helper()
+		if got, b := call(method, path, body); got != code || !strings.Contains(b, part) {
+			t.Fatalf("%s %s: %d %s", method, path, got, b)
+		}
+	}
+	want("PUT", "/v1/mitm/live", `{"content":true}`, 200, "")
+	want("PUT", "/v1/mitm/hold", `{"sites":["site.test"],"what":"x"}`, 400, "can be paused")
+	want("PUT", "/v1/mitm/hold", `{"sites":["site.test"],"what":"answers"}`, 200, `"hold_what":"answers"`)
+	h := &d.mitm.Hub
+	x := inspect.Begin(inspect.Options{Hub: h, Host: "site.test"})
+	req, _ := http.NewRequest("GET", "https://site.test/a", nil)
+	x.Request(req, "site.test")
+	resp := &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/json"}}, ContentLength: 2, Body: io.NopCloser(strings.NewReader("{}"))}
+	done := make(chan bool)
+	go func() { done <- x.Response(resp, "site.test") }()
+	id := ""
+	for end := time.Now().Add(5 * time.Second); id == ""; time.Sleep(time.Millisecond) {
+		if l := h.After(0); len(l.Events) == 1 && l.Events[0].HeldAnswer == inspect.HeldWaiting {
+			id = fmt.Sprint(l.Events[0].ID)
+		} else if time.Now().After(end) {
+			t.Fatalf("%+v", l)
+		}
+	}
+	want("GET", "/v1/mitm/live/"+id+"/answer", "", 200, `{"status":200,"headers":["content-type: application/json"],"body":"{}"}`)
+	want("POST", "/v1/mitm/live/"+id+"/go", `{}`, 400, "no longer waiting")
+	want("POST", "/v1/mitm/live/"+id+"/answer", `{"answer":{"status":99}}`, 400, "from 200 to 599")
+	want("POST", "/v1/mitm/live/"+id+"/answer", `{"answer":{"status":404,"headers":[],"body":"no"}}`, 200, `"held_answer"`)
+	if <-done || resp.StatusCode != 404 {
+		t.Fatalf("%+v", resp)
+	}
+	want("GET", "/v1/mitm/live/"+id+"/answer", "", 400, "no longer waiting")
 }

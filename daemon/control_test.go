@@ -186,10 +186,13 @@ func TestControlByPairedDevice(t *testing.T) {
 			t.Errorf("GET %s: %d %s", p, code, b)
 		}
 	}
-	// Never who else manages it, other computers through it, or its stop.
+	// Never who else manages it, other computers through it, its stop, or
+	// what is in its intercepted traffic.
 	for _, p := range []string{"GET /v1/control", "PUT /v1/control", "POST /v1/control/pair", "GET /v1/control/pair",
 		"DELETE /v1/control/controllers/Phone", "POST /v1/start", "POST /v1/stop", "POST /v1/restart",
-		"GET /v1/computers", "POST /v1/computers/pair", "GET /v1/remote/x/status", "GET /v1/server/../control", "GET /v1//control"} {
+		"GET /v1/computers", "POST /v1/computers/pair", "GET /v1/remote/x/status", "GET /v1/server/../control", "GET /v1//control",
+		"GET /v1/mitm/live", "PUT /v1/mitm/live", "PUT /v1/mitm/hold", "GET /v1/mitm/live/1/request", "POST /v1/mitm/live/1/go",
+		"GET /v1/mitm/live/1/answer", "POST /v1/mitm/live/1/answer", "POST /v1/mitm/send", "GET /v1/mitm/har"} {
 		method, path, _ := strings.Cut(p, " ")
 		if code, b := callAt(t, phone, method, base+path, "{}"); code != http.StatusForbidden {
 			t.Errorf("%s: %d %s, want 403", p, code, b)
