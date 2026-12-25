@@ -592,6 +592,7 @@ func TestShareWithDevice(t *testing.T) {
 		{"drop[share=192.168.1.23]:example.com", devices, ""},
 		{"drop[share=192.168.1.9]:example.com", devices, "names no device"},
 		{"drop[share=📺 Sofa & TV]:example.com", devices, ""},
+		{"drop[share=リビング・テレビ]:example.com", &config.Server{Devices: []config.ServerDevice{{Name: "リビング・テレビ"}}}, ""},
 		{"drop[share=phone;share=kids]:example.com", devices, "names no device"},
 		{"drop[share=phone]:example.com", &config.Server{}, "names no device"},
 		{"drop[share=phone]:example.com", nil, "works on routers and computers only"},
