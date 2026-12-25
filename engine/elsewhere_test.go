@@ -253,9 +253,14 @@ func TestRewriteElsewhereStays(t *testing.T) {
 			r.e.AwaitHome()
 			time.AfterFunc(200*time.Millisecond, func() { r.e.SetHome("", nil) })
 		}, want: "tokyo"},
-		"no kill switch":         {policies: []config.Policy{video(false)}, want: "direct"},
-		"on its way":             {policies: []config.Policy{video(false)}, then: waits},
-		"extension":              {policies: []config.Policy{asking("tokyo")}, fails: true, want: "direct"},
+		"no kill switch": {policies: []config.Policy{video(false)}, want: "direct"},
+		"on its way":     {policies: []config.Policy{video(false)}, then: waits},
+		"extension":      {policies: []config.Policy{asking("tokyo")}, fails: true},
+		"extension, another tunnel": {policies: func() []config.Policy {
+			below := video(false)
+			below.ID = 2
+			return []config.Policy{asking("nyc"), below}
+		}(), fails: true},
 		"extension, kill switch": {policies: []config.Policy{killing(asking("tokyo"))}, fails: true},
 		"extension, on its way":  {policies: []config.Policy{asking("tokyo")}, fails: true, then: waits},
 		"extension, loose below": {policies: func() []config.Policy {

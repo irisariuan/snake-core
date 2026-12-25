@@ -4,7 +4,6 @@ import (
 	"context"
 	"net"
 	"net/netip"
-	"slices"
 	"time"
 
 	"github.com/irisariuan/snake-core/shared/config"
@@ -63,10 +62,9 @@ func (w *elsewhere) led(ctx context.Context, name string) (f decide.Flow, own ro
 }
 
 // free reports whether a connection that goes by r may go out directly when no
-// tunnel carries it: one that is on its way, or a kill switch, says no.
-func free(r route) bool {
-	return r.open() && !slices.ContainsFunc(r.perhaps, func(w route) bool { return w.hold })
-}
+// tunnel carries it: one that is on its way, or a kill switch, says no. So does
+// an extension that failed: not every way that it may have wanted was tried.
+func free(r route) bool { return r.open() && len(r.perhaps) == 0 }
 
 // lets reports whether requests may go another way after the tunnel failed them:
 // if the connection may go out directly, as it was before that and as it is now.
