@@ -878,6 +878,9 @@ type Request struct {
 	list []byte
 }
 
+// toName reports whether a rule leads the connection to another name.
+func (r *Request) toName() bool { return r.To != "" && net.ParseIP(r.To) == nil }
+
 // errClientCert: the site asks who the app is, which only the app can say.
 var errClientCert = errors.New(ReasonClientCert)
 
@@ -982,9 +985,23 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 		r.Client.Close()
 		return nil, true, errBlocked
 	}
+	if r.To == r.Name || !c.covers(r.Policy, r.Name) {
+		r.To = ""
+	}
+	// not has the app get no connection: see namesOf.
+	not := func(c net.Conn) (net.Conn, bool, error) {
+		if c != nil {
+			c.Close()
+		}
+		r.Client.Close()
+		return nil, true, errNotLed
+	}
 	defer m.active.Add(-1)
 	if m.active.Add(1) > m.most() {
 		m.busy.Add(1)
+		if r.toName() {
+			return not(r.Up)
+		}
 		if m.blocks(k) {
 			return shut(r.Up)
 		}
@@ -994,9 +1011,6 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 	// The site first: the app is only answered once it is known that the
 	// site can be vouched for. Until then nothing was sent to the app, and
 	// leaving the connection alone is still possible.
-	if r.To == r.Name || !c.covers(r.Policy, r.Name) {
-		r.To = ""
-	}
 	// A name that the app says only because its keys were taken out was to be
 	// hidden, whatever the settings are for the others.
 	hide := !c.ECHAsSent || c.ECHOnly || m.Bare(r.App, r.Name)
@@ -1012,8 +1026,7 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 		site, as, up, err = m.connect(r, m.siteKey(c, k, r), c.ECHOnly, hide, fakes)
 	}
 	if err == errNotLed {
-		r.Client.Close()
-		return nil, true, err
+		return not(nil)
 	}
 	if site == nil && err != errNoSite {
 		if m.blocks(k) {
@@ -1029,6 +1042,9 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 			return nil, true, err
 		}
 		site.Close()
+		if r.toName() {
+			return not(nil)
+		}
 		up, err = redial(r)
 		if m.blocks(k) {
 			return shut(up)
@@ -1202,7 +1218,10 @@ func (m *Proxy) connect(r Request, k key, echOnly, hide, fakes bool) (site *tls.
 	defer cancel()
 	names := m.namesOf(r)
 	// led: the server may be that of r.To, so the app is not left alone with it.
-	led := !fakes && r.To != "" && net.ParseIP(r.To) == nil
+	led, gone := r.toName(), errNotLed
+	if fakes {
+		gone = errNoSite
+	}
 	raw := r.Up
 	for i, name := range names {
 		if i > 0 && !nextName(r, name, err) {
@@ -1253,7 +1272,7 @@ func (m *Proxy) connect(r Request, k key, echOnly, hide, fakes bool) (site *tls.
 			raw.Close()
 		}
 		if led {
-			return nil, "", nil, errNotLed
+			return nil, "", nil, gone
 		}
 		return nil, "", raw, nil
 	}
@@ -1261,8 +1280,11 @@ func (m *Proxy) connect(r Request, k key, echOnly, hide, fakes bool) (site *tls.
 		// Left alone the app would ask for its own name, and the same servers
 		// may have that site too.
 		m.siteErr.Add(1)
+		if fakes { // not tried again at once
+			m.letPass(k, pass{app: r.App, reason: ReasonNotVerified, site: true, brief: true}, fakeSiteFor)
+		}
 		m.fail("%s, to which a redirect: rule leads %s: %v", r.To, r.Name, err)
-		return nil, "", nil, errNotLed
+		return nil, "", nil, gone
 	}
 	if errors.Is(err, errClientCert) {
 		m.letPass(k, pass{app: r.App, reason: ReasonClientCert, site: true, cert: true}, passFor)
@@ -1303,6 +1325,7 @@ func (m *Proxy) handshake(ctx context.Context, r Request, name string, ech []byt
 		if err == nil {
 			return site, nil
 		}
+		err = mitm.Outer(site, ech != nil, err)
 		raw.Close()
 		var rej *tls.ECHRejectionError
 		if !errors.As(err, &rej) || !first {
@@ -1352,7 +1375,7 @@ func (m *Proxy) namesOf(r Request) []string {
 // app's own, where a rule leads to another name, only of a server that proved
 // not to be that one: else it could show the site that the rule leads away from.
 func nextName(r Request, name string, err error) bool {
-	return name != r.Name || net.ParseIP(r.To) != nil || notNamed(err, r.To)
+	return name != r.Name || !r.toName() || notNamed(err, r.To)
 }
 
 // notNamed reports whether err is that a certificate is for other names than

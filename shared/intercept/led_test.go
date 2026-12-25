@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -178,6 +179,56 @@ func TestLedNotAway(t *testing.T) {
 			c.Close()
 			t.Errorf("ECH only %v: got the old site", echOnly)
 		}
+	}
+}
+
+// The same where all interception is at its limit, with a fake: line when the
+// name cannot be hidden, and where the site's keys for hiding it are old: the
+// certificate is then for the name in clear, and tells nothing of the site.
+func TestLedNotAwayRarely(t *testing.T) {
+	for _, way := range []string{"limit", "fake", "old keys"} {
+		s := newSite(t, func(c *tls.Config) {
+			ca, err := CreateCA(filepath.Join(t.TempDir(), "ca.pem"), time.Now())
+			if err != nil {
+				t.Fatal(err)
+			}
+			other, _ := ca.Leaf("other.test")
+			own := c.Certificates[0]
+			c.GetCertificate = func(h *tls.ClientHelloInfo) (*tls.Certificate, error) {
+				if h.ServerName == "front.test" {
+					return other, nil
+				}
+				return &own, nil
+			}
+			c.Certificates = nil
+		})
+		r := newRig(t, s, everywhere{})
+		lines, conf := []string{secretName}, config.MITM{On: true}
+		switch way {
+		case "limit":
+			r.Limit(1)
+			r.active.Add(1)
+		case "fake":
+			lines, conf.ECHOnly = append(lines, "fake:"+secretName+"/x;body:y"), true
+		case "old keys":
+			r.ech.Put(publicName, configList(echKey(t, 1, "front.test")), time.Hour, time.Now())
+		}
+		r.Configure(conf, lists(map[int][]string{1: lines}))
+		r.to = publicName
+		c, err := tls.Dial("tcp", r.ln.Addr().String(), &tls.Config{ServerName: secretName, InsecureSkipVerify: true, NextProtos: []string{"http/1.1"}})
+		if err == nil {
+			if n := c.ConnectionState().PeerCertificates[0].Issuer.CommonName; way != "fake" || !strings.HasPrefix(n, "Snake CA") {
+				t.Errorf("%s: a certificate of %s", way, n)
+			}
+			c.Close()
+		}
+		s.mu.Lock()
+		for _, st := range s.seen {
+			if st.ServerName == secretName {
+				t.Errorf("%s: the old site was asked", way)
+			}
+		}
+		s.mu.Unlock()
 	}
 }
 
