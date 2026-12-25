@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/irisariuan/snake-core/shared/config"
@@ -275,18 +276,24 @@ func mitmRoutes(mux *http.ServeMux, d mitmAPI) {
 	})
 	// Which sites of a policy, maybe one that is not saved, need interception,
 	// and whether they are intercepted: {"policy"} -> []config.NeedSite.
+	var needs sync.Mutex // its patterns are compiled
 	mux.HandleFunc("POST /v1/mitm/needs", func(w http.ResponseWriter, r *http.Request) {
 		var q struct{ Policy config.Policy }
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, configMax)).Decode(&q); err != nil {
 			fail(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		needs, err := d.Config().MITMNeeds(q.Policy)
+		needs.Lock()
+		defer needs.Unlock()
+		if r.Context().Err() != nil {
+			return // nobody waits for it any more
+		}
+		sites, err := d.Config().MITMNeeds(q.Policy)
 		if err != nil {
 			fail(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		writeJSON(w, needs)
+		writeJSON(w, sites)
 	})
 	// Reads the text of a list that policies share (config.MITMList), and
 	// writes one as text. Nothing is saved, as with /v1/lists/read.

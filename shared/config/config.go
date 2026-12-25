@@ -1232,6 +1232,9 @@ func (c *Config) validate() error {
 			}
 			c.Policies[i].Country = own.Country
 		}
+		if own.ID < 0 {
+			return fmt.Errorf("%s: id %d: it cannot be negative", where, own.ID) // Led
+		}
 		if pids[own.ID] {
 			return fmt.Errorf("%s: id %d is used twice", where, own.ID)
 		}

@@ -95,7 +95,13 @@ func (e *Engine) intercept(f decide.Flow, r route, known []string, dst netip.Add
 	}
 	var q mitm.Request
 	q = mitm.Request{App: app, Policy: policy, Dst: dst.String(), Name: h.ServerName, ALPN: h.ALPN, ECH: h.ECH, Client: in, Up: out, Ended: ended, Ours: ours, Redial: redial,
-		PolicyOf: func(name string) int { return e.openerOf(app, dst, name) },
+		PolicyOf: func(name string) int {
+			by := e.openerOf(app, dst, name)
+			if by < 0 && r.v.Redirect == "" {
+				return config.Led(by) // this connection was not led elsewhere
+			}
+			return by
+		},
 		Later: func(ctx context.Context) (net.Conn, mitm.Ask, error) {
 			names := f.Names
 			if q.Seen && e.sniffs(names, false, dst) {

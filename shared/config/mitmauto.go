@@ -1,6 +1,7 @@
 package config
 
 import (
+	"net/netip"
 	"slices"
 	"strings"
 
@@ -48,7 +49,10 @@ func needLine(rule string) (site, line string, ok bool) {
 	if err != nil || p.Browser {
 		return "", "", false // it leads nowhere
 	}
-	site, _, _ = match.CutRedirect(match.Normalize(s))
+	site, to, _ := match.CutRedirect(match.Normalize(s))
+	if _, err := netip.ParseAddr(to); err == nil {
+		return "", "", false // the server there is asked for the old name
+	}
 	if p.Kind == match.CIDR {
 		return site, "", true
 	}
@@ -116,7 +120,7 @@ func (c *Config) ledLines(p Policy) []string {
 	return nil
 }
 
-// needsMax is how many rules are told about.
+// needsMax is how many rules are told about: each is compiled.
 const needsMax = 1000
 
 // MITMNeeds are the sites of a policy that need interception, and whether
@@ -127,14 +131,21 @@ func (c *Config) MITMNeeds(p Policy) ([]NeedSite, error) {
 		return nil, err
 	}
 	var lists []string
-	for _, l := range p.MITMLists { // each once, however often it is named
-		if !slices.Contains(lists, l) && slices.ContainsFunc(c.MITMLists, func(m MITMList) bool { return m.Name == l }) {
-			lists = append(lists, l)
+	for _, l := range c.MITMLists { // each once, however often it is named
+		if slices.Contains(p.MITMLists, l.Name) {
+			lists = append(lists, l.Name)
 		}
 	}
-	p.MITMLists = lists
+	p.MITMLists, lists = lists, nil
+	for _, l := range c.RuleLists {
+		if slices.Contains(p.Lists, l.Name) {
+			lists = append(lists, l.Name)
+		}
+	}
+	p.Lists = lists
 	lines := c.SiteLines(p)
-	return Needs(lines, c.needRules(p), p.MITMAuto, p.MITMHeld, c.MITM.On), nil
+	rules := c.needRules(p)
+	return Needs(lines, rules[:min(len(rules), needsMax)], p.MITMAuto, p.MITMHeld, c.MITM.On), nil
 }
 
 // Needs is MITMNeeds for a policy with these lines and rules. The lines must
@@ -153,9 +164,6 @@ func Needs(lines, rules []string, auto, held, on bool) []NeedSite {
 		site, line, ok := needLine(r)
 		if !ok {
 			continue
-		}
-		if len(out) == needsMax {
-			break
 		}
 		s := NeedSite{Rule: r, Site: site, State: NeedAddress}
 		if line != "" {

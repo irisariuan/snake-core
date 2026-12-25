@@ -13,7 +13,7 @@ func TestMITMNeeds(t *testing.T) {
 	c.MITMLists = []MITMList{{Name: "out", Lines: []string{"!never.test"}}}
 	p := Policy{ID: 1, Name: "A", Action: ActionDirect, Lists: []string{"own"}, MITMLists: []string{"out"}, MITM: []string{"record:listed.test/x", "=half.test"},
 		Domains: []string{"plain.test", "redirect:Example.com;to:b.test", "redirect[mode=connect]:listed.test;to:b.test", "redirect:never.test;to:b.test",
-			"redirect:192.0.2.0/24;to:b.test", "app:(name:curl):redirect:=one.test;to:192.0.2.1", "redirect:half.test;to:b.test", "redirect:*.wild.test;to:b.test", "!x.test", "drop:y.test",
+			"redirect:192.0.2.0/24;to:b.test", "app:(name:curl):redirect:=one.test;to:b.test", "redirect:plain.test;to:192.0.2.1", "redirect:half.test;to:b.test", "redirect:*.wild.test;to:b.test", "!x.test", "drop:y.test",
 			"redirect:example.com;to:b.test", "redirect:wrong"}}
 	all := func(p Policy) []NeedSite {
 		t.Helper()
@@ -126,6 +126,11 @@ func TestLedLines(t *testing.T) {
 	needs, err := c.MITMNeeds(p)
 	if err != nil || len(needs) != 1000 || needs[99].State != NeedAuto || needs[100].State != NeedLines {
 		t.Errorf("%v %d", err, len(needs))
+	}
+	c.RuleLists = []RuleList{{Name: "big", Domains: p.Domains}}
+	many := Policy{Lists: slices.Repeat([]string{"big"}, 100_000)}
+	if n := testing.AllocsPerRun(1, func() { c.MITMNeeds(many) }); n > 1_000_000 {
+		t.Errorf("%v allocations: a list counts once", n)
 	}
 	p.MITM = append(p.MITM, p.MITM...)
 	if _, err := c.MITMNeeds(p); err == nil {
