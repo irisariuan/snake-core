@@ -23,6 +23,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync/atomic"
 
 	"github.com/irisariuan/snake-core/shared/match"
 )
@@ -91,6 +92,9 @@ type Rule struct {
 	Header *HeaderEdit // of the action Header
 	Slow   *Pace       // of the action Slow
 	Run    *Run        // of the action Extension
+	// Spare, if set, is how many bytes the rule may still write in place of
+	// texts it found; those after that stay as they are, and it is below 0.
+	Spare *atomic.Int64
 
 	re   *regexp.Regexp
 	hold int
@@ -162,7 +166,19 @@ func (r *Rule) all(b []byte) [][]int {
 }
 
 // expand returns what replaces one match.
-func (r *Rule) expand(dst, src []byte, loc []int) []byte {
+func (r *Rule) expand(dst, src []byte, loc []int) (out []byte) {
+	if r.Spare != nil {
+		most := len(r.Replace)
+		if r.Regex { // each $1 is at most all that was found
+			most += strings.Count(r.Replace, "$") * (loc[1] - loc[0])
+		}
+		if r.Spare.Load() < int64(most) {
+			r.Spare.Store(-1)
+			return append(dst, src[loc[0]:loc[1]]...)
+		}
+		from := len(dst)
+		defer func() { r.Spare.Add(int64(from - len(out))) }()
+	}
 	if !r.Regex {
 		return append(dst, r.Replace...)
 	}

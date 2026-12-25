@@ -1,0 +1,132 @@
+package inspect
+
+import (
+	"cmp"
+	"io"
+	"strings"
+	"unicode/utf8"
+)
+
+// Side is a request or an answer as it was at one end: as it came, or as it
+// was passed on.
+type Side struct {
+	Method string
+	URL    string // the whole address
+	Status int    // of an answer
+	// Headers are "name: value" lines, the names in lower case.
+	Headers []string
+	// Body is without its encoding. State says what it is, as
+	// Draft.BodyState does.
+	Body, State string
+}
+
+// Header is the value of a header; "": there is none.
+func (s *Side) Header(name string) string {
+	for _, l := range s.Headers {
+		if k, v, _ := strings.Cut(l, ": "); strings.EqualFold(k, name) {
+			return v
+		}
+	}
+	return ""
+}
+
+// Request is the event's request, as it came from the app or as it was passed
+// on. It needs the contents.
+func (e *Event) Request(came bool) Side {
+	s := Side{Method: e.Method, URL: "https://" + e.hostPort() + cmp.Or(e.Went, e.Path), Headers: e.ReqHeaders, Body: e.ReqBody}
+	if b := e.Before; came {
+		s.URL = "https://" + e.hostPort() + e.Path
+		if b != nil {
+			s.Method = cmp.Or(b.Method, s.Method)
+			if b.Path != "" {
+				s.URL = "https://" + e.hostPort() + b.Path
+			}
+			if b.ReqHeaders != nil {
+				s.Headers = b.ReqHeaders
+			}
+			if b.ReqBody != nil {
+				s.body(b.ReqBody.Text, b.ReqBody.Cut, b.ReqBody.Missing)
+				return s
+			}
+		}
+	}
+	s.body(e.ReqBody, e.ReqCut, e.hadBody() && (came || !e.reqNone))
+	return s
+}
+
+// Answer is the event's answer, likewise. ok: there is one.
+func (e *Event) Answer(came bool) (s Side, ok bool) {
+	if e.Status == 0 {
+		return s, false
+	}
+	s = Side{Method: e.Method, URL: "https://" + e.hostPort() + e.Path, Status: e.Status, Headers: e.RespHeaders}
+	if b := e.Before; came && b != nil {
+		s.Status = cmp.Or(b.Status, s.Status)
+		if b.RespHeaders != nil {
+			s.Headers = b.RespHeaders
+		}
+		if b.RespBody != nil {
+			s.body(b.RespBody.Text, b.RespBody.Cut, b.RespBody.Missing)
+			return s, true
+		}
+	}
+	s.body(e.RespBody, e.RespCut, (came || !e.respNone) && (e.Recv > 0 && !e.WebSocket || len(e.RespData) > 0 || len(e.RespImage) > 0))
+	return s, true
+}
+
+func (s *Side) body(text string, cut, had bool) {
+	s.Body = text
+	switch {
+	case text == "" && had:
+		s.State = BodyMissing
+	case cut:
+		s.State = BodyCut
+		s.Body = wholeLetters(text)
+	case !utf8.ValidString(text):
+		s.State = BodyOther
+	}
+}
+
+// Came is an event with its request and answer as they came, with up to most
+// bytes of each body, to try rules with.
+func (h *Hub) Came(id uint64, most int) (e Event, request, answer Side, answered bool, err error) {
+	e, ok := h.Event(id)
+	switch {
+	case !ok:
+		return e, request, answer, false, ErrGone
+	case !e.HasContent:
+		return e, request, answer, false, errNoContent
+	}
+	path := e.Path
+	if e.Before != nil && e.Before.Path != "" {
+		path = e.Before.Path
+	}
+	if len(path) > pathMax {
+		return e, request, answer, false, errLongPath
+	}
+	request = e.Request(true)
+	if answer, answered = e.Answer(true); e.Faked {
+		answer, answered = Side{}, false // it is not the site's
+	}
+	// More of a body than its start is in the store.
+	if b := e.Before; e.ReqWhole != nil && (b == nil || b.ReqBody == nil) {
+		h.more(id, true, most, &request)
+	}
+	if b := e.Before; answered && e.RespWhole != nil && (b == nil || b.RespBody == nil) {
+		h.more(id, false, most, &answer)
+	}
+	return e, request, answer, answered, nil
+}
+
+func (h *Hub) more(id uint64, sent bool, most int, s *Side) {
+	b, ok := h.Body(id, sent)
+	if !ok || b.Size <= int64(len(s.Body)) {
+		return
+	}
+	buf := make([]byte, min(b.Size, int64(most)))
+	if n, err := b.ReadAt(buf, 0); n < len(buf) || err != nil && err != io.EOF {
+		return // it was deleted meanwhile
+	}
+	s.State = ""
+	s.body(string(buf), b.Cut || b.Size > int64(most), true)
+}
