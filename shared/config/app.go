@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"net/netip"
 	"path"
 	"regexp"
 	"slices"
@@ -29,6 +30,8 @@ import (
 //	id:com.apple.Safari        the app's bundle or package id, where the platform has one
 //	device:phone               a device connected to this computer's snakey server
 //	device:~ipad                 (Server.Devices, by name), in the format of name:
+//	device:02:00:00:00:00:01     on a router: a device of its network, by hardware
+//	                             address, address or range (App.HW, App.Addr)
 //	group:Kids                 a router's devices of this group (Network.Groups)
 //	children:/Applications/iTerm.app   also every program that app started, and what those started
 //	children:name:code                 (children: goes in front of any of the forms above)
@@ -64,6 +67,10 @@ type AppRule struct {
 	Val  string
 	// Name is the compiled rule of a name rule.
 	Name match.TextPattern
+	// HW and Net are the hardware address, or the address or range, that a
+	// device: rule names, if it names one.
+	HW  string
+	Net netip.Prefix
 	// PID is the process id of a pid rule.
 	PID int
 	// Where is the compiled pattern of a where: rule.
@@ -150,6 +157,9 @@ func parseAppRule(raw string) (AppRule, error) {
 		}
 		r.Kind, r.Val, r.Name = AppDevice, p.Value, p
 		r.Glob = p.Kind != match.Exact
+		if !r.Glob {
+			r.HW, r.Net, _ = readDevice(r.Val)
+		}
 		return r, nil
 	case strings.HasPrefix(lo, "group:") && !r.Children && strings.TrimSpace(s[6:]) != "":
 		// Without a name, or for programs that it started, it stays the name
@@ -323,8 +333,13 @@ type App struct {
 	Fold bool `json:"-"`
 	// Device names the device a connection came from through this
 	// computer's snakey server (Server): set for those only,
-	// with nothing else.
+	// with nothing else. On a router it tells the devices of its network
+	// apart (Devices.App).
 	Device string `json:"device,omitempty"`
+	// HW and Addr are the device's hardware address ("" when unknown) and
+	// address on a router's network.
+	HW   string     `json:"-"`
+	Addr netip.Addr `json:"-"`
 	// Groups are the groups of a router that the device is in.
 	Groups []string `json:"-"`
 }
@@ -405,7 +420,7 @@ func (a App) steps() int {
 func (r AppRule) matchOne(a App) bool {
 	switch r.Kind {
 	case AppDevice:
-		return a.Device != "" && r.Name.Match(a.Device)
+		return a.Device != "" && (r.Name.Match(a.Device) || r.HW != "" && r.HW == a.HW || a.Addr.IsValid() && r.Net.Contains(a.Addr))
 	case AppGroup:
 		return slices.Contains(a.Groups, r.Val)
 	case AppID:

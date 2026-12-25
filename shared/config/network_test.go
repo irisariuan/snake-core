@@ -3,6 +3,7 @@ package config
 import (
 	"encoding/json"
 	"errors"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
@@ -120,5 +121,51 @@ func TestGroupRule(t *testing.T) {
 		if r, err := ParseApp(old); err != nil || r.Kind != AppName {
 			t.Errorf("%q is no longer the name of a program: %v", old, err)
 		}
+	}
+}
+
+func TestDeviceOfNetwork(t *testing.T) {
+	d := NewDevices(&Network{Groups: []DeviceGroup{
+		{Name: "Kids", Devices: []string{"02-00-00-00-00-0A", "10.8.0.2"}},
+		{Name: "VPN", Devices: []string{"10.8.0.0/24", "fd00:8::/64"}},
+		{Name: "None"},
+	}})
+	const hw = "02:00:00:00:00:0a"
+	for _, c := range []struct {
+		addr, hw string
+		rules    string // those that match
+		not      string
+	}{
+		{"192.168.1.5", "02:00:00:00:00:0A", "device:" + hw + " device:02-00-00-00-00-0A device:192.168.1.5 device:192.168.1.0/24 group:Kids", "group:VPN group:None device:192.168.1.50 device:fe80::/10"},
+		{"fe80::5%br0", hw, "device:" + hw + " device:fe80::/10 group:Kids", "device:192.168.1.5"},
+		{"::ffff:10.8.0.2", "", "device:10.8.0.2 device:::ffff:10.8.0.2 device:10.8.0.0/24 group:Kids group:VPN", "device:" + hw + " group:None device:10.8.0.20"},
+		{"fd00:8::9", "", "device:fd00:8:0::9 group:VPN", "group:Kids"},
+		{"192.168.1.6", "", "device:192.168.1.6", "device:" + hw + " group:Kids group:VPN device:10.8.0.0/24"},
+	} {
+		a := d.App(netip.MustParseAddr(c.addr), c.hw)
+		for _, r := range strings.Fields(c.rules) {
+			if p, err := ParseApp(r); err != nil || !p.Match(a) {
+				t.Errorf("%s is not for %+v (%v)", r, a, err)
+			}
+		}
+		for _, r := range strings.Fields(c.not) {
+			if p, err := ParseApp(r); err != nil || p.Match(a) {
+				t.Errorf("%s is for %+v (%v)", r, a, err)
+			}
+		}
+	}
+	// One device, whichever way it comes; and nobody is no device.
+	if a, b := d.App(netip.MustParseAddr("192.168.1.5"), hw), d.App(netip.MustParseAddr("fd00::5"), hw); a.Device != b.Device {
+		t.Errorf("%q and %q", a.Device, b.Device)
+	}
+	if a := NewDevices(nil).App(netip.Addr{}, ""); a.Known() {
+		t.Errorf("%+v", a)
+	}
+	if a := d.App(netip.MustParseAddr("10.8.0.9"), "00:00:00:00:00:00"); a.Device != "10.8.0.9" {
+		t.Errorf("no hardware address: %+v", a)
+	}
+	// A computer's server knows its devices by name only.
+	if r, _ := ParseApp("device:10.8.0.0/24"); r.Match(App{Device: "phone"}) || !r.Match(App{Device: "10.8.0.0/24"}) {
+		t.Error("a device's name")
 	}
 }
