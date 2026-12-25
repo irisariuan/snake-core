@@ -9,6 +9,13 @@ import (
 	"github.com/irisariuan/snake-core/shared/sitelist"
 )
 
+// TakesNothing reports whether a policy names no traffic at all: no app, no
+// destination. Its MITM lines count for the connections that no policy takes,
+// which go as if it were not there.
+func (p *Policy) TakesNothing() bool {
+	return !p.AllTraffic && len(p.Apps)+len(p.ExcludeApps)+len(p.Domains)+len(p.ASNs)+len(p.CIDRs)+len(p.Lists) == 0
+}
+
 // siteLines checks a policy's lines, and leaves the empty ones out.
 func siteLines(lines []string) (out []string, err error) {
 	var n sitelist.Limits
@@ -57,8 +64,10 @@ func (c *Config) upgradeSiteLines() {
 
 // siteLines are all lines that can have values.
 func (c *Config) siteLines() (out []*string) {
-	for i := range c.MITM.SiteRules {
-		out = append(out, &c.MITM.SiteRules[i])
+	if c.Network != nil { // a device does not use them
+		for i := range c.MITM.SiteRules {
+			out = append(out, &c.MITM.SiteRules[i])
+		}
 	}
 	for _, p := range c.Policies {
 		for i := range p.MITM {

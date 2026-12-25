@@ -868,13 +868,13 @@ type TunnelStatus struct {
 // rules (config.Policy.AllTraffic), "missing" config.Missing and the uid of
 // policies and profiles, "follow_router" the calls under /v1/follow and
 // Status.Follows, "follow_own" /v1/follow/own and /back, "path" GET /v1/path and config.Tunnel.FastHop, "problems"
-// PolicyWay.Problem, "mitm_rules" config.MITM.SiteRules and the mode
+// PolicyWay.Problem, "mitm_rules" the mode
 // "intercept" of POST /v1/rules/check, "mitm_activity" engine.Record.Conn and
 // quiet=1 of /v1/mitm/live, "policy_mitm" config.Policy.MITM,
 // "mitm_lists" config.Config.MITMLists and the calls under /v1/mitm/lists,
-// "policy_content" config.Policy.Content and that /v1/mitm/move moves rules too,
+// "policy_content" config.Policy.Content,
 // "keep_bodies" config.MITM.KeepBodies and /v1/mitm/live/{id}/body,
-// "mitm_move" POST /v1/mitm/move, "mitm_ech" config.MITM.ECHAsSent,
+// "mitm_ech" config.MITM.ECHAsSent,
 // "open_ech" config.MITM.OpenECH, "fake" the fake: lines and
 // POST /v1/mitm/fake, "mitm_edit" the lines of sitelist/edit.go,
 // "mitm_where" param=, reqheader= and respheader= there,
@@ -886,7 +886,7 @@ type TunnelStatus struct {
 // interception that name them, and the calls under /v1/extensions,
 // "extensions_cloud" POST /v1/extensions/cloud, "mitm_try" the calls of try.go,
 // and "changes" in "parsed" of /v1/mitm/live/{id}.
-var features = []string{"country", "selection", "selection_speed", "dns_protocol", "own_dns", "dns_lists", "sniff_sni", "drop_mode", "webrtc", "mitm", "all_private", "missing", "follow_router", "follow_own", "path", "problems", "mitm_rules", "mitm_activity", "policy_mitm", "mitm_move", "mitm_ech", "open_ech", "fake", "mitm_edit", "mitm_where", "mitm_rewrite", "keep_bodies", "mitm_messages", "mitm_again", "mitm_answers", "extensions", "policy_content", "mitm_lists", "mitm_try", "extensions_cloud"}
+var features = []string{"country", "selection", "selection_speed", "dns_protocol", "own_dns", "dns_lists", "sniff_sni", "drop_mode", "webrtc", "mitm", "all_private", "missing", "follow_router", "follow_own", "path", "problems", "mitm_rules", "mitm_activity", "policy_mitm", "mitm_ech", "open_ech", "fake", "mitm_edit", "mitm_where", "mitm_rewrite", "keep_bodies", "mitm_messages", "mitm_again", "mitm_answers", "extensions", "policy_content", "mitm_lists", "mitm_try", "extensions_cloud"}
 
 // Status is the daemon's state.
 type Status struct {

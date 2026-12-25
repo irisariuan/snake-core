@@ -13,11 +13,13 @@ import (
 	"encoding/binary"
 	"fmt"
 	"io"
+	"maps"
 	"math/big"
 	"net"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -197,14 +199,14 @@ type rig struct {
 	more     func(*Request)
 }
 
-func newRig(t *testing.T, s *site, c config.MITM) *rig {
+func newRig(t *testing.T, s *site, c everywhere) *rig {
 	t.Helper()
 	r := &rig{Proxy: &Proxy{Path: filepath.Join(t.TempDir(), "ca.pem"), Roots: s.roots}, s: s, app: browser}
 	c.On = true
-	if c.Domains == nil {
-		c.Domains = []string{"example"}
+	if !slices.ContainsFunc(c.Sites, func(l string) bool { return !strings.Contains(l, ":") }) {
+		c.Sites = append([]string{"**.example"}, c.Sites...)
 	}
-	if err := r.Configure(c, nil); err != nil {
+	if err := r.Configure(c.with(nil)); err != nil {
 		t.Fatal(err)
 	}
 	var err error
@@ -296,7 +298,7 @@ func (r *rig) want(t *testing.T, roots *x509.CertPool, ours bool) {
 
 func TestHiddenName(t *testing.T) {
 	k := echKey(t, 1, publicName)
-	r := newRig(t, newSite(t, nil, k), config.MITM{ECHOnly: true})
+	r := newRig(t, newSite(t, nil, k), everywhere{ECHOnly: true})
 	r.ech.Put(secretName, configList(k), time.Hour, time.Now())
 	r.want(t, r.trusted(), true)
 	if st := r.s.states(); len(st) != 1 || !st[0].ECHAccepted || st[0].NegotiatedProtocol != "h2" {
@@ -308,13 +310,13 @@ func TestHiddenName(t *testing.T) {
 }
 
 func TestNoECH(t *testing.T) {
-	r := newRig(t, newSite(t, nil), config.MITM{ECHOnly: true})
+	r := newRig(t, newSite(t, nil), everywhere{ECHOnly: true})
 	r.ech.Put(secretName, nil, time.Hour, time.Now())
 	r.want(t, r.s.roots, false)
 	if s := r.Status(); s.NoECH != 1 || s.Intercepted != 0 {
 		t.Fatalf("%+v", s)
 	}
-	r.Configure(config.MITM{On: true, Domains: []string{"*"}}, nil)
+	r.Configure(everywhere{On: true, Sites: []string{"*"}}.with(nil))
 	r.want(t, r.trusted(), true)
 	if s := r.Status(); s.Intercepted != 1 || s.Hidden != 0 {
 		t.Fatalf("%+v", s)
@@ -325,7 +327,7 @@ func TestNoECH(t *testing.T) {
 func TestLeftReadable(t *testing.T) {
 	k := echKey(t, 1, publicName)
 	for _, only := range []bool{false, true} {
-		r := newRig(t, newSite(t, nil, k), config.MITM{ECHAsSent: true, ECHOnly: only})
+		r := newRig(t, newSite(t, nil, k), everywhere{ECHAsSent: true, ECHOnly: only})
 		r.ech.Put(secretName, configList(k), time.Hour, time.Now())
 		r.want(t, r.trusted(), true)
 		if st := r.s.states(); len(st) != 1 || st[0].ECHAccepted != only {
@@ -339,7 +341,7 @@ func TestLeftReadable(t *testing.T) {
 		up.Close()
 	}
 	// The app would have hidden the name, had its keys not been taken out.
-	r := newRig(t, newSite(t, nil, k), config.MITM{ECHAsSent: true, OpenECH: true})
+	r := newRig(t, newSite(t, nil, k), everywhere{ECHAsSent: true, OpenECH: true})
 	if answer := httpsRecord(t, configList(k)); bytes.Equal(r.StripECH(r.app, 0, secretName, answer), answer) {
 		t.Fatal("not taken out")
 	}
@@ -351,7 +353,7 @@ func TestLeftReadable(t *testing.T) {
 
 func TestStaleECH(t *testing.T) {
 	old, now := echKey(t, 1, publicName), echKey(t, 2, publicName)
-	r := newRig(t, newSite(t, nil, now), config.MITM{ECHOnly: true})
+	r := newRig(t, newSite(t, nil, now), everywhere{ECHOnly: true})
 	r.ech.Put(secretName, configList(old), time.Hour, time.Now())
 	r.want(t, r.trusted(), true)
 	if s := r.Status(); s.Hidden != 1 {
@@ -359,7 +361,7 @@ func TestStaleECH(t *testing.T) {
 	}
 	// Switched off at the site.
 	for _, only := range []bool{true, false} {
-		r = newRig(t, newSite(t, nil), config.MITM{ECHOnly: only})
+		r = newRig(t, newSite(t, nil), everywhere{ECHOnly: only})
 		r.ech.Put(secretName, configList(old), time.Hour, time.Now())
 		roots := r.trusted()
 		if only {
@@ -374,7 +376,7 @@ func TestStaleECH(t *testing.T) {
 
 // Snake does not vouch for a site it cannot verify itself.
 func TestBadSiteCertificate(t *testing.T) {
-	r := newRig(t, newSite(t, nil), config.MITM{BlockRefused: true})
+	r := newRig(t, newSite(t, nil), everywhere{BlockRefused: true})
 	r.Roots = x509.NewCertPool()
 	if _, _, err := r.get(r.trusted()); err == nil {
 		t.Fatal("hidden from the app")
@@ -391,7 +393,7 @@ func TestBadSiteCertificate(t *testing.T) {
 
 func TestSiteAsksForClientCertificate(t *testing.T) {
 	for _, v := range []uint16{tls.VersionTLS12, tls.VersionTLS13} {
-		r := newRig(t, newSite(t, func(c *tls.Config) { c.ClientAuth, c.MaxVersion = tls.RequestClientCert, v }), config.MITM{BlockRefused: true})
+		r := newRig(t, newSite(t, func(c *tls.Config) { c.ClientAuth, c.MaxVersion = tls.RequestClientCert, v }), everywhere{BlockRefused: true})
 		r.want(t, r.s.roots, false)
 		r.want(t, r.s.roots, false) // it is never blocked for it
 		if s := r.Status(); len(s.List) != 1 || s.List[0].Blocked || s.Refused != 0 {
@@ -401,7 +403,7 @@ func TestSiteAsksForClientCertificate(t *testing.T) {
 }
 
 func TestAppRefuses(t *testing.T) {
-	r := newRig(t, newSite(t, nil), config.MITM{})
+	r := newRig(t, newSite(t, nil), everywhere{})
 	if _, _, err := r.get(r.s.roots); err == nil {
 		t.Fatal("accepted")
 	}
@@ -420,7 +422,7 @@ func TestAppRefuses(t *testing.T) {
 	r.now = nil
 
 	// Blocked instead.
-	r = newRig(t, newSite(t, nil), config.MITM{BlockRefused: true})
+	r = newRig(t, newSite(t, nil), everywhere{BlockRefused: true})
 	r.get(r.s.roots)
 	if s := r.wait(t, "listed", func(s Status) bool { return len(s.List) == 1 }); !s.List[0].Blocked {
 		t.Fatalf("%+v", s.List)
@@ -462,7 +464,7 @@ func (r *rig) refuseCA(t *testing.T, name string) {
 // An app that does not know the authority is left alone everywhere, not
 // after an error at each site.
 func TestAppDoesNotKnowAuthority(t *testing.T) {
-	r := newRig(t, newSite(t, nil), config.MITM{})
+	r := newRig(t, newSite(t, nil), everywhere{})
 	r.refuseCA(t, secretName)
 	s := r.wait(t, "listed", func(s Status) bool { return len(s.List) == 1 })
 	if s.List[0].Name != "*" || s.List[0].App.Path != browser.Path || s.List[0].Blocked {
@@ -479,7 +481,7 @@ func TestAppDoesNotKnowAuthority(t *testing.T) {
 	r.now = nil
 
 	// It accepted the certificate before: it has another list for this one.
-	r = newRig(t, newSite(t, nil), config.MITM{})
+	r = newRig(t, newSite(t, nil), everywhere{})
 	r.want(t, r.trusted(), true)
 	r.refuseCA(t, secretName)
 	if s := r.wait(t, "listed", func(s Status) bool { return len(s.List) == 1 }); s.List[0].Name != secretName {
@@ -490,7 +492,7 @@ func TestAppDoesNotKnowAuthority(t *testing.T) {
 	}
 
 	// Nobody knows which app it was: it may have been any.
-	r = newRig(t, newSite(t, nil), config.MITM{})
+	r = newRig(t, newSite(t, nil), everywhere{})
 	r.app = config.App{}
 	r.refuseCA(t, secretName)
 	if s := r.wait(t, "listed", func(s Status) bool { return len(s.List) == 1 }); s.List[0].Name != secretName {
@@ -501,7 +503,7 @@ func TestAppDoesNotKnowAuthority(t *testing.T) {
 // With BlockRefused, nothing of an app that does not know the authority
 // gets through, until it does.
 func TestAppDoesNotKnowAuthorityBlocked(t *testing.T) {
-	c := config.MITM{BlockRefused: true}
+	c := everywhere{BlockRefused: true}
 	r := newRig(t, newSite(t, nil), c)
 	r.refuseCA(t, secretName)
 	listed := func(s Status) bool { return len(s.List) == 1 && s.List[0].Name == secretName && s.List[0].Blocked }
@@ -531,8 +533,8 @@ func TestAppDoesNotKnowAuthorityBlocked(t *testing.T) {
 	shut("the site cannot be vouched for")
 	r.Roots = roots
 	only := c
-	only.On, only.Domains, only.ECHOnly = true, []string{"example"}, true
-	if err := r.Configure(only, nil); err != nil {
+	only.On, only.Sites, only.ECHOnly = true, []string{"**.example"}, true
+	if err := r.Configure(only.with(nil)); err != nil {
 		t.Fatal(err)
 	}
 	shut("the site has no ECH")
@@ -540,7 +542,7 @@ func TestAppDoesNotKnowAuthorityBlocked(t *testing.T) {
 		t.Fatal("QUIC is a way around without ECH")
 	}
 	only.ECHOnly = false
-	if err := r.Configure(only, nil); err != nil {
+	if err := r.Configure(only.with(nil)); err != nil {
 		t.Fatal(err)
 	}
 	r.want(t, r.trusted(), true)
@@ -565,11 +567,11 @@ func TestAppDoesNotKnowAuthorityBlocked(t *testing.T) {
 	}
 
 	// Every site was left alone, and now it is to be blocked.
-	r = newRig(t, newSite(t, nil), config.MITM{})
+	r = newRig(t, newSite(t, nil), everywhere{})
 	r.refuseCA(t, secretName)
 	r.wait(t, "listed", func(s Status) bool { return len(s.List) == 1 && s.List[0].Name == "*" })
 	only.ECHOnly = false
-	if err := r.Configure(only, nil); err != nil {
+	if err := r.Configure(only.with(nil)); err != nil {
 		t.Fatal(err)
 	}
 	if !r.Wants(browser, 0, secretName) || len(r.Status().List) != 0 {
@@ -582,7 +584,7 @@ func TestAppDoesNotKnowAuthorityBlocked(t *testing.T) {
 
 // One that goes away in the middle is not taken to refuse at once.
 func TestAppHangsUp(t *testing.T) {
-	r := newRig(t, newSite(t, nil), config.MITM{})
+	r := newRig(t, newSite(t, nil), everywhere{})
 	hello := func() {
 		c, err := net.Dial("tcp", r.ln.Addr().String())
 		if err != nil {
@@ -616,7 +618,7 @@ func TestAppHangsUp(t *testing.T) {
 
 // Programs open spare connections and never use them.
 func TestSpareConnections(t *testing.T) {
-	r := newRig(t, newSite(t, nil), config.MITM{BlockRefused: true})
+	r := newRig(t, newSite(t, nil), everywhere{BlockRefused: true})
 	open := func() *tls.Conn {
 		c, err := tls.Dial("tcp", r.ln.Addr().String(), &tls.Config{ServerName: secretName, RootCAs: r.trusted()})
 		if err != nil {
@@ -672,7 +674,7 @@ func TestSiteEndsUnusedConnections(t *testing.T) {
 			go func() { tls.Server(c, cfg).Handshake(); c.Close() }()
 		}
 	}()
-	r := newRig(t, &site{ln: ln, roots: s.roots}, config.MITM{})
+	r := newRig(t, &site{ln: ln, roots: s.roots}, everywhere{})
 	for range silentStrikes + 1 {
 		c, err := tls.Dial("tcp", r.ln.Addr().String(), &tls.Config{ServerName: secretName, RootCAs: r.trusted()})
 		if err != nil {
@@ -690,7 +692,7 @@ func TestSiteEndsUnusedConnections(t *testing.T) {
 // Nor is an app whose unused connections Snake itself ends, for new rules to
 // apply to them.
 func TestNewRulesEndUnusedConnections(t *testing.T) {
-	r := newRig(t, newSite(t, nil), config.MITM{})
+	r := newRig(t, newSite(t, nil), everywhere{})
 	for range silentStrikes {
 		c, err := tls.Dial("tcp", r.ln.Addr().String(), &tls.Config{ServerName: secretName, RootCAs: r.trusted(), NextProtos: []string{"h2"}})
 		if err != nil {
@@ -709,8 +711,8 @@ func TestNewRulesEndUnusedConnections(t *testing.T) {
 		}
 		return n == silentStrikes
 	})
-	if err := r.Configure(config.MITM{On: true, Domains: []string{"example"}, Rules: []config.ContentRule{
-		{Direction: "download", Where: "body", Pattern: "x", Action: "record"}}}, nil); err != nil {
+	if err := r.Configure(everywhere{On: true, Sites: []string{"**.example"}, Rules: []config.ContentRule{
+		{Direction: "download", Where: "body", Pattern: "x", Action: "record"}}}.with(nil)); err != nil {
 		t.Fatal(err)
 	}
 	r.wait(t, "over", func(s Status) bool { return s.Active == 0 })
@@ -720,7 +722,7 @@ func TestNewRulesEndUnusedConnections(t *testing.T) {
 }
 
 func TestTooMany(t *testing.T) {
-	r := newRig(t, newSite(t, nil), config.MITM{})
+	r := newRig(t, newSite(t, nil), everywhere{})
 	r.Limit(1)
 	r.active.Store(1)
 	r.want(t, r.s.roots, false)
@@ -732,7 +734,7 @@ func TestTooMany(t *testing.T) {
 // A connection the site's side cuts off does not end for the app as if all
 // had arrived.
 func TestCutOff(t *testing.T) {
-	r := newRig(t, newSite(t, nil), config.MITM{})
+	r := newRig(t, newSite(t, nil), everywhere{})
 	for _, say := range []string{"cut", "bye"} {
 		raw, err := net.Dial("tcp", r.ln.Addr().String())
 		if err != nil {
@@ -753,10 +755,10 @@ func TestCutOff(t *testing.T) {
 func TestAuthority(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "ca.pem")
 	m := &Proxy{Path: path}
-	if err := m.Configure(config.MITM{Domains: []string{"*"}}, nil); err != nil || m.CA() != nil || m.On(0) {
+	if err := m.Configure(everywhere{Sites: []string{"*"}}.with(nil)); err != nil || m.CA() != nil || m.On(0) {
 		t.Fatalf("made while off: %v", err)
 	}
-	if err := m.Configure(config.MITM{On: true, Domains: []string{"*"}}, nil); err != nil || !m.On(0) {
+	if err := m.Configure(everywhere{On: true, Sites: []string{"*"}}.with(nil)); err != nil || !m.On(0) {
 		t.Fatal(err)
 	}
 	if fi, err := os.Stat(path); err != nil || runtime.GOOS != "windows" && fi.Mode().Perm() != 0o600 {
@@ -800,7 +802,7 @@ func TestAuthority(t *testing.T) {
 	// A damaged file is not replaced without asking.
 	os.WriteFile(path, []byte("x"), 0o600)
 	m = &Proxy{Path: path}
-	if err := m.Configure(config.MITM{On: true, Domains: []string{"*"}}, nil); err == nil || m.On(0) || m.Status().Problem == "" {
+	if err := m.Configure(everywhere{On: true, Sites: []string{"*"}}.with(nil)); err == nil || m.On(0) || m.Status().Problem == "" {
 		t.Fatalf("%v %+v", err, m.Status())
 	}
 	if _, err := m.NewCA(); err != nil || !m.On(0) || m.Status().Problem != "" {
@@ -829,7 +831,7 @@ func TestECHIsCached(t *testing.T) {
 // site or a later answer said that it has none.
 func TestECHKeptWhileLookupsFail(t *testing.T) {
 	k := echKey(t, 1, publicName)
-	r := newRig(t, newSite(t, nil, k), config.MITM{})
+	r := newRig(t, newSite(t, nil, k), everywhere{})
 	now := time.Now()
 	r.now = func() time.Time { return now }
 	answer := httpsRecord(t, configList(k))
@@ -873,7 +875,7 @@ func TestSiteRules(t *testing.T) {
 	m := &Proxy{Path: filepath.Join(t.TempDir(), "ca.pem")}
 	set := func(rules ...string) {
 		t.Helper()
-		if err := m.Configure(config.MITM{On: true, SiteRules: rules}, nil); err != nil {
+		if err := m.Configure(everywhere{On: true, Sites: rules}.with(nil)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -888,14 +890,14 @@ func TestSiteRules(t *testing.T) {
 	}
 }
 
-// A policy's own list counts for the connections it takes, and either list
-// leaves out what it says.
+// A policy's list counts for the connections it takes, and leaves out what it
+// says.
 func TestPolicyLists(t *testing.T) {
 	m := &Proxy{Path: filepath.Join(t.TempDir(), "ca.pem")}
 	own := lists(map[int][]string{1: {"a.test", "!x.shop.test", "drop:b.test/ads", "record:*;text:s"}, 2: {"**", "!bank.test"}, 3: {"!only.test"}})
 	set := func(sites ...string) {
 		t.Helper()
-		if err := m.Configure(config.MITM{On: true, SiteRules: sites}, own); err != nil {
+		if err := m.Configure(everywhere{On: true, Sites: sites}.with(own)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -949,7 +951,7 @@ func TestPolicyLists(t *testing.T) {
 	}
 	own[1] = config.Intercept{Lines: own[1].Lines, Content: []config.ContentRule{rule("own", "a.test")}}
 	own[4] = config.Intercept{Content: []config.ContentRule{rule("alone")}}
-	if err := m.Configure(config.MITM{On: true, Rules: []config.ContentRule{rule("all")}}, own); err != nil {
+	if err := m.Configure(everywhere{On: true, Rules: []config.ContentRule{rule("all")}}.with(own)); err != nil {
 		t.Fatal(err)
 	}
 	check("1a 1b 2a 2b 2x.shop 2only")
@@ -970,7 +972,7 @@ func TestPolicyLists(t *testing.T) {
 			t.Errorf("%+v: %q, %v", w, got, seen)
 		}
 	}
-	if err := m.Configure(config.MITM{SiteRules: []string{"a.test"}}, own); err != nil || m.On(1) {
+	if err := m.Configure(everywhere{Sites: []string{"a.test"}}.with(own)); err != nil || m.On(1) {
 		t.Error("opened though it is off")
 	}
 }
@@ -993,7 +995,7 @@ func httpsRecord(t *testing.T, cfg []byte) []byte {
 // also later, when it cannot be looked up.
 func TestStrippedStaysHidden(t *testing.T) {
 	k := echKey(t, 1, publicName)
-	r := newRig(t, newSite(t, nil, k), config.MITM{OpenECH: true})
+	r := newRig(t, newSite(t, nil, k), everywhere{OpenECH: true})
 	answer := httpsRecord(t, configList(k))
 	if bytes.Equal(r.StripECH(r.app, 0, secretName, answer), answer) {
 		t.Fatal("not taken out")
@@ -1028,7 +1030,7 @@ func TestStrippedNeverShown(t *testing.T) {
 		"let through": func(r *rig) { r.letPass(keyOf(r.app, secretName), pass{app: r.app, site: true}, time.Hour) },
 	} {
 		t.Run(name, func(t *testing.T) {
-			r := newRig(t, newSite(t, nil, k), config.MITM{OpenECH: true})
+			r := newRig(t, newSite(t, nil, k), everywhere{OpenECH: true})
 			r.sendsECH = true
 			if bytes.Equal(r.StripECH(r.app, 0, secretName, answer), answer) {
 				t.Fatal("not taken out")
@@ -1062,7 +1064,7 @@ func TestStrippedNeverShown(t *testing.T) {
 
 // What the site said itself counts more than an answer.
 func TestStrippedAfterRejection(t *testing.T) {
-	r := newRig(t, newSite(t, nil), config.MITM{OpenECH: true}) // it does no ECH any more
+	r := newRig(t, newSite(t, nil), everywhere{OpenECH: true}) // it does no ECH any more
 	answer := httpsRecord(t, configList(echKey(t, 1, publicName)))
 	for range 2 {
 		if bytes.Equal(r.StripECH(r.app, 0, secretName, answer), answer) {
@@ -1078,7 +1080,7 @@ func TestStrippedAfterRejection(t *testing.T) {
 // A name that another one leads to is said for that one, which may not be
 // opened.
 func TestAliasKeepsKeys(t *testing.T) {
-	r := newRig(t, newSite(t, nil), config.MITM{OpenECH: true})
+	r := newRig(t, newSite(t, nil), everywhere{OpenECH: true})
 	n := dnsmessage.MustNewName("www.unlisted.test.")
 	m := dnsmessage.Message{Header: dnsmessage.Header{Response: true}, Questions: []dnsmessage.Question{{Name: n, Type: dnsmessage.TypeHTTPS, Class: dnsmessage.ClassINET}},
 		Answers: []dnsmessage.Resource{{Header: dnsmessage.ResourceHeader{Name: n, Class: dnsmessage.ClassINET, TTL: 300},
@@ -1096,7 +1098,7 @@ func TestAliasKeepsKeys(t *testing.T) {
 // Closing one app's connections does not change what others are answered,
 // unless they look sites up for it, and lasts longer each time.
 func TestStrippedPerApp(t *testing.T) {
-	r := newRig(t, newSite(t, nil), config.MITM{OpenECH: true})
+	r := newRig(t, newSite(t, nil), everywhere{OpenECH: true})
 	now := time.Now()
 	r.now = func() time.Time { return now }
 	answer := httpsRecord(t, configList(echKey(t, 1, publicName)))
@@ -1144,7 +1146,7 @@ func TestStrippedPerApp(t *testing.T) {
 
 // A site that gave ECH up is not asked with its old keys for long.
 func TestStrippedThenNone(t *testing.T) {
-	r := newRig(t, newSite(t, nil), config.MITM{OpenECH: true})
+	r := newRig(t, newSite(t, nil), everywhere{OpenECH: true})
 	now := time.Now()
 	r.now = func() time.Time { return now }
 	r.StripECH(r.app, 0, secretName, httpsRecord(t, configList(echKey(t, 1, publicName))))
@@ -1165,4 +1167,23 @@ func TestStrippedThenNone(t *testing.T) {
 	if r.echOf(t.Context(), none, secretName) != nil {
 		t.Fatal("the old keys are still used")
 	}
+}
+
+// everywhere are settings whose lines and rules count for the connections of
+// every policy of a test, and for those that none takes.
+type everywhere struct {
+	On, ECHOnly, ECHAsSent, OpenECH, BlockRefused bool
+	KeepBodies                                    int64
+	Sites                                         []string
+	Rules                                         []config.ContentRule
+}
+
+// with are the settings and what the policies say; own: what some say besides.
+func (e everywhere) with(own map[int]config.Intercept) (config.MITM, map[int]config.Intercept) {
+	policies := map[int]config.Intercept{}
+	maps.Copy(policies, own)
+	for id := range 5 {
+		policies[id] = config.Intercept{Lines: slices.Concat(e.Sites, own[id].Lines), Content: slices.Concat(e.Rules, own[id].Content)}
+	}
+	return config.MITM{On: e.On, ECHOnly: e.ECHOnly, ECHAsSent: e.ECHAsSent, OpenECH: e.OpenECH, BlockRefused: e.BlockRefused, KeepBodies: e.KeepBodies}, policies
 }

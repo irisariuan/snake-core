@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"math/big"
 	"net"
 	"net/netip"
@@ -89,7 +90,7 @@ func mitmRigWith(t *testing.T, kill bool, sites ...string) (*rig, *mitm.Proxy) {
 		return c
 	}
 	m := &mitm.Proxy{Path: filepath.Join(t.TempDir(), "ca.pem"), Roots: roots}
-	if err := m.Configure(config.MITM{On: true, Domains: sites}, nil); err != nil {
+	if err := m.Configure(everywhere{On: true, Sites: sites}.with(nil)); err != nil {
 		t.Fatal(err)
 	}
 	r.e.SetMITM(m)
@@ -116,7 +117,7 @@ func (r *rig) browse(t *testing.T, dst, name string) (ours bool, via string) {
 }
 
 func TestInterceptedKeepsItsWay(t *testing.T) {
-	r, m := mitmRig(t, "example", "!plain.example")
+	r, m := mitmRig(t, "**.example", "!plain.example")
 	r.lookup(t, "video.example")
 	since := newest(r.e)
 	if ours, via := r.browse(t, secure, "video.example"); !ours || via != "tokyo" {
@@ -149,7 +150,7 @@ func TestInterceptedKeepsItsWay(t *testing.T) {
 	if ours, _ := r.browse(t, secure, "video.example"); !ours {
 		t.Fatal("not after the pause")
 	}
-	m.Configure(config.MITM{Domains: []string{"*"}}, nil)
+	m.Configure(everywhere{Sites: []string{"*"}}.with(nil))
 	if ours, _ := r.browse(t, secure, "video.example"); ours {
 		t.Fatal("intercepted while off")
 	}
@@ -204,7 +205,7 @@ func TestQUICToInterceptedSites(t *testing.T) {
 	if got := say("hello"); got != "direct:hello" {
 		t.Fatalf("not QUIC: %q", got)
 	}
-	m.Configure(config.MITM{On: true, Domains: []string{"other.example"}}, nil)
+	m.Configure(everywhere{On: true, Sites: []string{"other.example"}}.with(nil))
 	if got := say(initial); got != "direct:"+initial {
 		t.Fatalf("not listed: %.20q", got)
 	}
@@ -298,7 +299,7 @@ func TestInterceptedRecordAfterRedial(t *testing.T) {
 // says so.
 func TestBlockedRefusalIsRecorded(t *testing.T) {
 	r, m := mitmRig(t)
-	m.Configure(config.MITM{On: true, Domains: []string{"*"}, BlockRefused: true}, nil)
+	m.Configure(everywhere{On: true, Sites: []string{"*"}, BlockRefused: true}.with(nil))
 	r.lookup(t, "video.example")
 	for _, want := range []string{"did not accept", "are blocked"} {
 		since := newest(r.e)
@@ -397,7 +398,7 @@ func TestPolicyOpensItsOwn(t *testing.T) {
 	r, m := mitmRig(t)
 	set := func(general []string, own map[int]config.Intercept) {
 		t.Helper()
-		if err := m.Configure(config.MITM{On: true, SiteRules: general}, own); err != nil {
+		if err := m.Configure(everywhere{On: true, Sites: general}.with(own)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -447,18 +448,18 @@ func TestOpensECH(t *testing.T) {
 		}
 		return bytes.Contains(resp, keys)
 	}
-	app, sites := config.App{ID: "browser"}, []string{"example", "!plain.example"}
-	set := func(c config.MITM, policies map[int]config.Intercept) {
+	app, sites := config.App{ID: "browser"}, []string{"**.example", "!plain.example"}
+	set := func(c everywhere, policies map[int]config.Intercept) {
 		t.Helper()
-		if err := m.Configure(c, policies); err != nil {
+		if err := m.Configure(c.with(policies)); err != nil {
 			t.Fatal(err)
 		}
 	}
-	set(config.MITM{On: true, Domains: sites}, nil)
+	set(everywhere{On: true, Sites: sites}, nil)
 	if !hides(app, "video.example") {
 		t.Fatal("changed without the setting")
 	}
-	set(config.MITM{On: true, Domains: sites, OpenECH: true}, nil)
+	set(everywhere{On: true, Sites: sites, OpenECH: true}, nil)
 	if hides(app, "video.example") {
 		t.Fatal("still hidden from Snake")
 	}
@@ -473,19 +474,19 @@ func TestOpensECH(t *testing.T) {
 		t.Fatal("changed during a pause")
 	}
 	r.e.SetPause(Pause{})
-	set(config.MITM{Domains: sites, OpenECH: true}, nil)
+	set(everywhere{Sites: sites, OpenECH: true}, nil)
 	if !hides(app, "video.example") {
 		t.Fatal("changed while off")
 	}
 	// The list of the policy that takes the site.
-	set(config.MITM{On: true, OpenECH: true}, map[int]config.Intercept{1: {Lines: []string{"video.example"}}})
+	set(everywhere{On: true, OpenECH: true}, map[int]config.Intercept{1: {Lines: []string{"video.example"}}})
 	if hides(app, "video.example") || !hides(app, "plain.example") {
 		t.Fatal("not by the policy's own list")
 	}
 
 	// A program that got such an answer, and whose connection a policy without
 	// the site takes: it is closed, over QUIC too, and the next answer is whole.
-	set(config.MITM{On: true, OpenECH: true}, map[int]config.Intercept{7: {Lines: []string{"video.example"}}})
+	set(everywhere{On: true, OpenECH: true}, map[int]config.Intercept{7: {Lines: []string{"video.example"}}})
 	video := netip.MustParseAddrPort("203.0.113.1:443")
 	if !r.e.intercepts(app, 1, video) {
 		t.Fatal("not read")
@@ -516,7 +517,7 @@ func TestOpensECH(t *testing.T) {
 	if _, no := r.e.refusesQUIC(app, 1, []string{"video.example"}, video, a); !no {
 		t.Fatal("goes through over QUIC")
 	}
-	set(config.MITM{On: true, Domains: sites, OpenECH: true}, nil)
+	set(everywhere{On: true, Sites: sites, OpenECH: true}, nil)
 	if !hides(app, "video.example") {
 		t.Fatal("the next answer is not whole")
 	}
@@ -525,7 +526,7 @@ func TestOpensECH(t *testing.T) {
 	c := config.Default()
 	c.Policies = []config.Policy{{ID: 2, Name: "Rest", Enabled: true, MITM: []string{"plain.example"}}}
 	r.e.Set(decide.New(c, nil), nil)
-	set(config.MITM{On: true, OpenECH: true}, map[int]config.Intercept{2: {Lines: []string{"plain.example"}}})
+	set(everywhere{On: true, OpenECH: true}, map[int]config.Intercept{2: {Lines: []string{"plain.example"}}})
 	if hides(app, "plain.example") {
 		t.Fatal("a site that no policy takes is still hidden")
 	}
@@ -555,7 +556,7 @@ func TestOpensHiddenNames(t *testing.T) {
 	r, m := mitmRig(t, "video.example")
 	key, list := echKeys(t, "carrier.example")
 	r.w.keys = []tls.EncryptedClientHelloKey{key}
-	if err := m.Configure(config.MITM{On: true, Domains: []string{"video.example"}, OpenECH: true}, nil); err != nil {
+	if err := m.Configure(everywhere{On: true, Sites: []string{"video.example"}, OpenECH: true}.with(nil)); err != nil {
 		t.Fatal(err)
 	}
 	app, dst := config.App{Path: "/browser"}, netip.MustParseAddrPort("203.0.113.9:443")
@@ -618,7 +619,7 @@ func TestOpensHiddenNames(t *testing.T) {
 
 	// A line that answers for the carrier itself does not answer a connection
 	// that may be for a name behind it. Asked in clear, it does.
-	if err := m.Configure(config.MITM{On: true, Domains: []string{"video.example"}, SiteRules: []string{"fake:carrier.example;body:x"}, OpenECH: true}, nil); err != nil {
+	if err := m.Configure(everywhere{On: true, Sites: []string{"video.example", "fake:carrier.example;body:x"}, OpenECH: true}.with(nil)); err != nil {
 		t.Fatal(err)
 	}
 	r.e.names.add(dst.Addr(), []string{"carrier.example"}, time.Hour)
@@ -652,7 +653,7 @@ func TestOpensHiddenNames(t *testing.T) {
 		rest.ID, rest.Name, rest.Enabled = 2, "Rest", true
 		conf.Policies = []config.Policy{video, rest}
 		r.e.Set(decide.New(conf, nil), nil)
-		if err := m.Configure(config.MITM{On: true, OpenECH: true}, conf.Intercepts()); err != nil {
+		if err := m.Configure(everywhere{On: true, OpenECH: true}.with(conf.Intercepts())); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -687,10 +688,28 @@ func TestOpensHiddenNames(t *testing.T) {
 		}
 	}
 	// Nothing is opened anywhere: apps are left alone.
-	if err := m.Configure(config.MITM{On: true, OpenECH: true}, nil); err != nil {
+	if err := m.Configure(everywhere{On: true, OpenECH: true}.with(nil)); err != nil {
 		t.Fatal(err)
 	}
 	if quic() || m.OpensHidden(app) {
 		t.Error("touched for nothing")
 	}
+}
+
+// everywhere are settings whose lines and rules count for the connections of
+// every policy of a test, and for those that none takes.
+type everywhere struct {
+	On, ECHOnly, ECHAsSent, OpenECH, BlockRefused bool
+	KeepBodies                                    int64
+	Sites                                         []string
+}
+
+// with are the settings and what the policies say; own: what some say besides.
+func (e everywhere) with(own map[int]config.Intercept) (config.MITM, map[int]config.Intercept) {
+	policies := map[int]config.Intercept{}
+	maps.Copy(policies, own)
+	for id := range 5 {
+		policies[id] = config.Intercept{Lines: slices.Concat(e.Sites, own[id].Lines), Content: own[id].Content}
+	}
+	return config.MITM{On: e.On, ECHOnly: e.ECHOnly, ECHAsSent: e.ECHAsSent, OpenECH: e.OpenECH, BlockRefused: e.BlockRefused, KeepBodies: e.KeepBodies}, policies
 }

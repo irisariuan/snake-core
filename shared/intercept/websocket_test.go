@@ -13,7 +13,6 @@ import (
 
 	"github.com/coder/websocket"
 
-	"github.com/irisariuan/snake-core/shared/config"
 	"github.com/irisariuan/snake-core/shared/inspect"
 )
 
@@ -109,8 +108,8 @@ func texts(ev inspect.Event) []string {
 
 func TestWebSocketMessages(t *testing.T) {
 	text := websocket.MessageText
-	rules := func(lines ...string) config.MITM {
-		return config.MITM{On: true, SiteRules: append([]string{"example.com"}, lines...)}
+	rules := func(lines ...string) everywhere {
+		return everywhere{On: true, Sites: append([]string{"example.com"}, lines...)}
 	}
 	r, _ := rulesRig(t, []string{"http/1.1"}, rules(
 		"drop[in=upload;part=message]:example.com;text:secret",
@@ -174,7 +173,7 @@ func TestWebSocketMessages(t *testing.T) {
 
 	// New rules are for the next message.
 	long := strings.Repeat("0123456789", 60_000)
-	if err := r.Configure(rules("replace[part=message]:example.com;text:again;to:\"once more\""), nil); err != nil {
+	if err := r.Configure(rules("replace[part=message]:example.com;text:again;to:\"once more\"").with(nil)); err != nil {
 		t.Fatal(err)
 	}
 	h.SetContent(true)
@@ -195,7 +194,7 @@ func TestWebSocketMessages(t *testing.T) {
 
 // Many programs do not say that they speak HTTP.
 func TestWebSocketWithoutALPN(t *testing.T) {
-	r, _ := rulesRig(t, []string{"http/1.1"}, config.MITM{On: true, SiteRules: []string{"example.com",
+	r, _ := rulesRig(t, []string{"http/1.1"}, everywhere{On: true, Sites: []string{"example.com",
 		"replace[part=message]:example.com;text:moon;to:sun"}}, echo)
 	k := dialWith(t, r, "/")
 	k.say(websocket.MessageText, "the moon")
@@ -205,14 +204,14 @@ func TestWebSocketWithoutALPN(t *testing.T) {
 // An app may connect ahead of time and only speak much later, and a rule may
 // come in between.
 func TestWebSocketWithoutALPNLater(t *testing.T) {
-	r, _ := rulesRig(t, []string{"http/1.1"}, config.MITM{On: true, SiteRules: []string{"example.com"}}, echo)
+	r, _ := rulesRig(t, []string{"http/1.1"}, everywhere{On: true, Sites: []string{"example.com"}}, echo)
 	c, err := tls.Dial("tcp", r.ln.Addr().String(), &tls.Config{ServerName: "example.com", RootCAs: r.trusted()})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer c.Close()
 	time.Sleep(50 * time.Millisecond)
-	if err := r.Configure(config.MITM{On: true, Domains: []string{"*"}, SiteRules: []string{"example.com", `fake:example.com;body:"from Snake"`}}, nil); err != nil {
+	if err := r.Configure(everywhere{On: true, Sites: []string{"*", "example.com", `fake:example.com;body:"from Snake"`}}.with(nil)); err != nil {
 		t.Fatal(err)
 	}
 	time.Sleep(50 * time.Millisecond)
@@ -230,7 +229,7 @@ func TestWebSocketWithoutALPNLater(t *testing.T) {
 
 // Without contents and rules the messages are counted all the same.
 func TestWebSocketCounts(t *testing.T) {
-	r, _ := rulesRig(t, []string{"http/1.1"}, config.MITM{On: true, SiteRules: []string{"example.com"}}, echo)
+	r, _ := rulesRig(t, []string{"http/1.1"}, everywhere{On: true, Sites: []string{"example.com"}}, echo)
 	r.Hub.After(0)
 	k := dialEcho(t, r, "/")
 	for range 2 {
@@ -280,7 +279,7 @@ func byHand(t *testing.T, r *rig, header, upTo string) string {
 
 // A site cannot get around the rules with an extension nobody offered it.
 func TestWebSocketExtensionNotOffered(t *testing.T) {
-	r, _ := rulesRig(t, []string{"http/1.1"}, config.MITM{On: true, SiteRules: []string{"example.com",
+	r, _ := rulesRig(t, []string{"http/1.1"}, everywhere{On: true, Sites: []string{"example.com",
 		"drop[part=message]:example.com;text:secret"}}, raw("Upgrade: websocket\r\nSec-WebSocket-Extensions: permessage-deflate\r\n"))
 	got := byHand(t, r, "Upgrade: websocket\r\nSec-WebSocket-Extensions: permessage-deflate\r\n", "\x81\x02ok")
 	if strings.Contains(got, "secret") || strings.Contains(got, "deflate") {
@@ -290,7 +289,7 @@ func TestWebSocketExtensionNotOffered(t *testing.T) {
 
 // One that nobody asked for ends in the live view too.
 func TestWebSocketNotAskedFor(t *testing.T) {
-	r, _ := rulesRig(t, []string{"http/1.1"}, config.MITM{On: true, SiteRules: []string{"example.com"}}, raw("Upgrade: websocket\r\n"))
+	r, _ := rulesRig(t, []string{"http/1.1"}, everywhere{On: true, Sites: []string{"example.com"}}, raw("Upgrade: websocket\r\n"))
 	r.Hub.After(0)
 	byHand(t, r, "", "")
 	until(t, &r.Hub, func(e inspect.Event) bool { return e.Done && !e.WebSocket })
@@ -298,7 +297,7 @@ func TestWebSocketNotAskedFor(t *testing.T) {
 
 // Lines that write into a body do the same with a message of part=message.
 func TestWebSocketFields(t *testing.T) {
-	r, _ := rulesRig(t, []string{"http/1.1"}, config.MITM{On: true, SiteRules: []string{"example.com",
+	r, _ := rulesRig(t, []string{"http/1.1"}, everywhere{On: true, Sites: []string{"example.com",
 		"append[in=upload;part=message]:example.com;field:tags;value:new",
 		"replace[part=message;status=101;method=GET]:example.com;field:user.name;to:Bob",
 		"remove[part=message]:example.com;field:id",
@@ -322,11 +321,11 @@ func TestWebSocketFields(t *testing.T) {
 // One that is open ends when its site is not to be intercepted any more: it
 // would go on for hours.
 func TestWebSocketEndsWithInterception(t *testing.T) {
-	r, _ := rulesRig(t, []string{"http/1.1"}, config.MITM{On: true, SiteRules: []string{"example.com", "record:example.com"}}, echo)
+	r, _ := rulesRig(t, []string{"http/1.1"}, everywhere{On: true, Sites: []string{"example.com", "record:example.com"}}, echo)
 	k := dialEcho(t, r, "/")
 	k.say(websocket.MessageText, "x")
 	k.hear("x")
-	if err := r.Configure(config.MITM{On: true, SiteRules: []string{"other.test"}}, nil); err != nil {
+	if err := r.Configure(everywhere{On: true, Sites: []string{"other.test"}}.with(nil)); err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

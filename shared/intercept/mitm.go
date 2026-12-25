@@ -103,10 +103,6 @@ type Proxy struct {
 	// connection on which an app sent something: it accepts ca, which may
 	// have been replaced since.
 	Trusted func(app config.App, ca *CA)
-	// LeadAll: Request.To counts for every site that is opened, not only for
-	// those on the policy's own list. Only for a program whose rules and lists
-	// come from the same person at the same place.
-	LeadAll bool
 	// ManyPrograms: an App stands for a whole device. With
 	// config.MITM.BlockRefused a site that fails, or asks for a client
 	// certificate, is then left alone only for connections to the same
@@ -179,37 +175,35 @@ type Proxy struct {
 	now func() time.Time
 }
 
-// settings are those in use, with the list of the sites compiled.
+// settings are those in use.
 type settings struct {
 	config.MITM
-	sites *sitelist.List
-	rules *inspect.Set
 	// policies are the lists of single policies, by id.
 	policies map[int]list
-	// anywhere: some site is opened for some policy, or for all.
+	// anywhere: some site is opened for some policy.
 	anywhere bool
 }
 
-// list is a policy's own list: it counts for the connections the policy
-// takes, beside the list for all.
+// list is a policy's list: it counts for the connections the policy takes (0:
+// for those that none takes).
 type list struct {
 	sites *sitelist.List
 	rules *inspect.Set
 }
 
 // any reports whether some site is opened for a policy's connections.
-func (s *settings) any(policy int) bool { return s.sites.Any() || s.policies[policy].sites.Any() }
+func (s *settings) any(policy int) bool { return s.policies[policy].sites.Any() }
 
 // covers reports whether a site is opened for a policy's connections (0: no
-// policy took them): one of the lists has it and neither leaves it out.
+// policy took them).
 func (s *settings) covers(policy int, name string) bool {
 	own := s.policies[policy].sites
-	return (s.sites.Covers(name) || own.Covers(name)) && !s.sites.Excludes(name) && !own.Excludes(name)
+	return own.Covers(name) && !own.Excludes(name)
 }
 
 // rulesFor is what is done with an app's connections to a site; nil: nothing.
 func (s *settings) rulesFor(policy int, app config.App, name string) *inspect.Set {
-	return s.rules.For(app, name).With(s.policies[policy].rules.For(app, name))
+	return s.policies[policy].rules.For(app, name)
 }
 
 // key is one app's connections to one site. way is only set for what is noted
@@ -334,9 +328,7 @@ func (m *Proxy) Configure(c config.MITM, policies map[int]config.Intercept) erro
 		m.caErr = err
 		m.mu.Unlock()
 	}
-	now := &settings{MITM: c, sites: c.Sites(), policies: map[int]list{}}
-	now.anywhere = now.sites.Any()
-	now.rules = inspect.Compile(c.Rules, now.sites.Actions)
+	now := &settings{MITM: c, policies: map[int]list{}}
 	for id, p := range policies {
 		l := sitelist.Compile(nil, p.Lines)
 		now.policies[id] = list{l, inspect.Compile(p.Content, l.Actions)}
@@ -997,7 +989,7 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 	// The site first: the app is only answered once it is known that the
 	// site can be vouched for. Until then nothing was sent to the app, and
 	// leaving the connection alone is still possible.
-	if r.To == r.Name || !m.leads(c, r.Policy, r.Name) {
+	if r.To == r.Name || !c.covers(r.Policy, r.Name) {
 		r.To = ""
 	}
 	// A name that the app says only because its keys were taken out was to be
@@ -1317,12 +1309,6 @@ func (m *Proxy) handshake(ctx context.Context, r Request, name string, ech []byt
 	}
 }
 
-// leads reports whether Request.To counts for a policy's connections to a
-// site.
-func (m *Proxy) leads(c *settings, policy int, name string) bool {
-	return c.policies[policy].sites.Covers(name) || m.LeadAll && c.covers(policy, name)
-}
-
 // isLed reports whether the site had to be asked for as r.To lately, after
 // noting what now says.
 func (m *Proxy) isLed(r Request, now *bool) bool {
@@ -1483,7 +1469,7 @@ func (o *open) answers(c *settings) bool {
 // that it is HTTP: rules do not end it.)
 func (m *Proxy) recheck(o *open) {
 	c := m.cfg.Load()
-	wanted := c != nil && c.On && c.covers(o.policy, o.name) && (!o.led || m.leads(c, o.policy, o.name))
+	wanted := c != nil && c.On && c.covers(o.policy, o.name)
 	ruled := wanted && c.rulesFor(o.policy, o.app, o.name) != nil
 	if o.alone && wanted {
 		wanted, _ = c.rulesFor(o.policy, o.app, o.name).Fakes(o.name)

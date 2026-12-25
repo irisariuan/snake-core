@@ -59,7 +59,7 @@ func TestNetwork(t *testing.T) {
 		"\"02:00:00\" is no": func(c *Config) { c.Policies[0].ExcludeApps[0] = "device:02:00:00" },
 		"/120\" is no":       func(c *Config) { c.Network.Groups[0].Devices[0] = "::ffff:10.8.0.0/120" },
 		"interception": func(c *Config) {
-			c.MITM.Rules = []ContentRule{{Direction: ContentDownload, Where: ContentBody, Pattern: "x", Apps: []string{"group:u"}}}
+			c.Policies[0].Content = []ContentRule{{Direction: ContentDownload, Where: ContentBody, Pattern: "x", Apps: []string{"group:u"}}}
 		},
 		"one device's":        func(c *Config) { c.Policies[0].Apps[0] = "device:~02" },
 		"unknown tunnel":      func(c *Config) { c.Policies[0].Tunnels[0] = "wgc2" },

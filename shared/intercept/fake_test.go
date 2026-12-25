@@ -12,7 +12,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/irisariuan/snake-core/shared/config"
 	held "github.com/irisariuan/snake-core/shared/inspect"
 	"github.com/irisariuan/snake-core/shared/intercept/inspect"
 	"github.com/irisariuan/snake-core/shared/sni"
@@ -147,7 +146,7 @@ func TestFakeUnsized(t *testing.T) {
 
 // A pause that comes while a connection is being set up ends it too.
 func TestFakePausedMeanwhile(t *testing.T) {
-	r := newRig(t, newSite(t, nil), config.MITM{SiteRules: []string{"fake:all.example;body:all"}})
+	r := newRig(t, newSite(t, nil), everywhere{Sites: []string{"fake:all.example;body:all"}})
 	near, far := net.Pipe()
 	defer func() { _ = near.Close() }()
 	go func() {
@@ -169,11 +168,11 @@ func TestFakePausedMeanwhile(t *testing.T) {
 
 // One failed handshake does not keep the site away for long.
 func TestFakeSiteBack(t *testing.T) {
-	r, c := rulesRig(t, []string{"h2", "http/1.1"}, config.MITM{}, func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, "site") })
+	r, c := rulesRig(t, []string{"h2", "http/1.1"}, everywhere{}, func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, "site") })
 	now := time.Now()
 	var add atomic.Int64
 	r.now = func() time.Time { return now.Add(time.Duration(add.Load())) }
-	if err := r.Configure(config.MITM{On: true, SiteRules: []string{"fake:example.com/api;body:\"made up\""}}, nil); err != nil {
+	if err := r.Configure(everywhere{On: true, Sites: []string{"fake:example.com/api;body:\"made up\""}}.with(nil)); err != nil {
 		t.Fatal(err)
 	}
 	r.letPass(keyOf(r.app, "example.com"), pass{app: r.app, site: true, brief: true}, fakeSiteFor)
@@ -200,11 +199,11 @@ func TestFakeSiteBack(t *testing.T) {
 // not needed at all.
 func TestFakeClientCert(t *testing.T) {
 	s := newSite(t, func(c *tls.Config) { c.ClientAuth = tls.RequestClientCert })
-	r := newRig(t, s, config.MITM{SiteRules: []string{"fake:secret.example/api"}})
+	r := newRig(t, s, everywhere{Sites: []string{"fake:secret.example/api"}})
 	for range 2 {
 		r.want(t, s.roots, false)
 	}
-	if err := r.Configure(config.MITM{On: true, SiteRules: []string{"fake:secret.example;body:all"}}, nil); err != nil {
+	if err := r.Configure(everywhere{On: true, Sites: []string{"fake:secret.example;body:all"}}.with(nil)); err != nil {
 		t.Fatal(err)
 	}
 	if _, b := ask(t, through(t, r, r.ln.Addr().String(), true), "GET", "https://secret.example/", ""); b != "all" {
@@ -214,10 +213,10 @@ func TestFakeClientCert(t *testing.T) {
 
 // Connections without a site end with the lines, and when Snake is paused.
 func TestFakesEnd(t *testing.T) {
-	r := newRig(t, newSite(t, nil), config.MITM{SiteRules: []string{"fake:all.example;body:all"}})
+	r := newRig(t, newSite(t, nil), everywhere{Sites: []string{"fake:all.example;body:all"}})
 	for _, h2 := range []bool{true, false} {
 		c := alone(t, r, h2)
-		for _, end := range []func(){r.EndFakes, func() { _ = r.Configure(config.MITM{On: true, SiteRules: []string{"all.example"}}, nil) }} {
+		for _, end := range []func(){r.EndFakes, func() { _ = r.Configure(everywhere{On: true, Sites: []string{"all.example"}}.with(nil)) }} {
 			if _, b := ask(t, c, "GET", "https://all.example/", ""); b != "all" {
 				t.Errorf("%q", b)
 			}
@@ -225,7 +224,7 @@ func TestFakesEnd(t *testing.T) {
 			end()
 			r.wait(t, "ended", func(s Status) bool { return s.Active == 0 })
 			c.CloseIdleConnections()
-			_ = r.Configure(config.MITM{On: true, SiteRules: []string{"fake:all.example;body:all"}}, nil)
+			_ = r.Configure(everywhere{On: true, Sites: []string{"fake:all.example;body:all"}}.with(nil))
 		}
 	}
 }
@@ -272,7 +271,7 @@ func through(t *testing.T, r *rig, addr string, h2 bool) *http.Client {
 // and the connection ends: the next one tries the site again.
 func TestFakeWithoutSite(t *testing.T) {
 	s := newSite(t, nil)
-	r := newRig(t, s, config.MITM{SiteRules: []string{"fake:gone.example/api;body:\"made up\"", "fake:all.example;body:all"}})
+	r := newRig(t, s, everywhere{Sites: []string{"fake:gone.example/api;body:\"made up\"", "fake:all.example;body:all"}})
 	for _, h2 := range []bool{true, false} {
 		c := alone(t, r, h2)
 		for range 2 {
@@ -309,7 +308,7 @@ func TestFakeWithoutSite(t *testing.T) {
 // lines say, also on the connections after.
 func TestFakeBadSite(t *testing.T) {
 	s := newSite(t, nil) // its certificate is for another name
-	r := newRig(t, s, config.MITM{SiteRules: []string{"fake:wrong.example/api;body:\"made up\""}})
+	r := newRig(t, s, everywhere{Sites: []string{"fake:wrong.example/api;body:\"made up\""}})
 	c := through(t, r, r.ln.Addr().String(), true)
 	for range 3 {
 		if _, b := ask(t, c, "GET", "https://wrong.example/api", ""); b != "made up" {
@@ -327,7 +326,7 @@ func TestFakeBadSite(t *testing.T) {
 func TestFakeStripsKeys(t *testing.T) {
 	answer := httpsRecord(t, configList(echKey(t, 1, publicName)))
 	for line, want := range map[string]bool{"fake:" + secretName + "/api": true, "fake:" + secretName: true, secretName: false} {
-		r := newRig(t, newSite(t, nil), config.MITM{OpenECH: true, SiteRules: []string{line}})
+		r := newRig(t, newSite(t, nil), everywhere{OpenECH: true, Sites: []string{line}})
 		r.letPass(keyOf(r.app, secretName), pass{app: r.app, site: true, brief: true}, time.Minute)
 		if got := !bytes.Equal(r.StripECH(r.app, 0, secretName, answer), answer); got != want {
 			t.Errorf("%s: %v", line, got)

@@ -7,14 +7,15 @@ import (
 
 func TestContentRules(t *testing.T) {
 	c := Default()
+	c.Policies = []Policy{{ID: 1, Name: "A", Action: ActionDirect}}
 	rule := ContentRule{Direction: ContentDownload, Where: ContentBody, Pattern: "x"}
 	in := rule
 	in.Sites = []string{" https://Example.com/Shop/?a=1 ", "!example.com/Shop/private", "/api", "", "*"}
-	c.MITM.Rules = []ContentRule{in}
+	c.Policies[0].Content = []ContentRule{in}
 	if err := c.Validate(); err != nil {
 		t.Fatal(err)
 	}
-	got := c.MITM.Rules[0]
+	got := c.Policies[0].Content[0]
 	if want := []string{"example.com/Shop", "!example.com/Shop/private", "*/api", "*"}; !slices.Equal(got.Sites, want) || got.Action != ContentRecord {
 		t.Fatalf("%q %q", got.Sites, got.Action)
 	}
@@ -50,14 +51,14 @@ func TestContentRules(t *testing.T) {
 	} {
 		r := rule
 		change(&r)
-		c.MITM.Rules = []ContentRule{r}
+		c.Policies[0].Content = []ContentRule{r}
 		if c.Validate() == nil {
 			t.Errorf("%s: taken", name)
 		}
 	}
 }
 
-// A policy's own are checked as those for all.
+// All of a policy's are checked, and they may wait.
 func TestPolicyContent(t *testing.T) {
 	c := Default()
 	good := ContentRule{Direction: ContentDownload, Where: ContentBody, Pattern: "x", Sites: []string{" Example.com/ "}}

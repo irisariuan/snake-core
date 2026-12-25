@@ -35,11 +35,11 @@ func TestOwnAuthority(t *testing.T) {
 			return CreateCA(filepath.Join(dir, "own.pem"), now)
 		},
 	}
-	on := config.MITM{On: true, Domains: []string{"*"}}
-	if err := m.Configure(config.MITM{}, nil); err != nil || made != 0 {
+	on := everywhere{On: true, Sites: []string{"*"}}
+	if err := m.Configure(everywhere{}.with(nil)); err != nil || made != 0 {
 		t.Fatalf("made %d while off: %v", made, err)
 	}
-	if err := m.Configure(on, nil); err != nil || made != 1 || !m.On(0) {
+	if err := m.Configure(on.with(nil)); err != nil || made != 1 || !m.On(0) {
 		t.Fatalf("made %d: %v", made, err)
 	}
 	if _, err := m.NewCA(); err != nil || made != 2 {
@@ -49,7 +49,7 @@ func TestOwnAuthority(t *testing.T) {
 	// One that cannot be read is never replaced.
 	bad := errors.New("damaged")
 	m = &Proxy{Load: func() (*CA, error) { return nil, bad }, Create: m.Create}
-	if err := m.Configure(on, nil); !errors.Is(err, bad) || made != 2 || m.On(0) || m.Status().Problem != "damaged" {
+	if err := m.Configure(on.with(nil)); !errors.Is(err, bad) || made != 2 || m.On(0) || m.Status().Problem != "damaged" {
 		t.Fatalf("made %d: %v", made, err)
 	}
 
@@ -59,7 +59,7 @@ func TestOwnAuthority(t *testing.T) {
 		t.Fatal(err)
 	}
 	m.SetCA(first)
-	if err := m.Configure(on, nil); err != nil || !m.On(0) || m.Status().Problem != "" {
+	if err := m.Configure(on.with(nil)); err != nil || !m.On(0) || m.Status().Problem != "" {
 		t.Fatalf("%v, %+v", err, m.Status())
 	}
 	phone := config.App{Device: "192.168.1.5"}
@@ -80,7 +80,7 @@ func TestOwnAuthority(t *testing.T) {
 // A device is many programs: what one of them says about the authority holds
 // for the site only, unless the program can be told.
 func TestDeviceIsNoProgram(t *testing.T) {
-	r := newRig(t, newSite(t, nil), config.MITM{})
+	r := newRig(t, newSite(t, nil), everywhere{})
 	r.app = config.App{Device: "192.168.1.5"}
 	r.refuseCA(t, secretName)
 	s := r.wait(t, "listed", func(s Status) bool { return len(s.List) == 1 })
@@ -102,7 +102,7 @@ func TestDeviceIsNoProgram(t *testing.T) {
 
 // Who looks at a connection before Intercept can ask what holds for it.
 func TestBlocks(t *testing.T) {
-	r := newRig(t, newSite(t, nil), config.MITM{BlockRefused: true})
+	r := newRig(t, newSite(t, nil), everywhere{BlockRefused: true})
 	if r.Blocks(browser, secretName) {
 		t.Fatal("nothing was refused yet")
 	}
@@ -144,7 +144,7 @@ func TestSiteFailsForOneProgram(t *testing.T) {
 						return nil, nil
 					}
 				})
-				r := newRig(t, s, config.MITM{BlockRefused: block})
+				r := newRig(t, s, everywhere{BlockRefused: block})
 				r.ManyPrograms = many
 				for range 2 { // the second time it is not tried again
 					c, err := tls.Dial("tcp", r.ln.Addr().String(), &tls.Config{ServerName: secretName, RootCAs: s.roots, NextProtos: []string{"odd"}})
@@ -174,7 +174,7 @@ func TestSiteFailsForOneProgram(t *testing.T) {
 // Neither do programs that take turns make the site be tried each time, nor
 // does one that takes the name to an address of its own open the site.
 func TestSiteFailsByWay(t *testing.T) {
-	r := newRig(t, newSite(t, nil), config.MITM{BlockRefused: true})
+	r := newRig(t, newSite(t, nil), everywhere{BlockRefused: true})
 	r.ManyPrograms = true
 	var to atomic.Pointer[site] // where the app goes instead
 	r.more = func(q *Request) {
@@ -231,7 +231,7 @@ func TestSiteFailsByWay(t *testing.T) {
 // a moment after the site failed.
 func TestSiteFailsButFakes(t *testing.T) {
 	s := newSite(t, nil)
-	r := newRig(t, s, config.MITM{BlockRefused: true, SiteRules: []string{"fake:" + secretName + "/api;body:x"}})
+	r := newRig(t, s, everywhere{BlockRefused: true, Sites: []string{"fake:" + secretName + "/api;body:x"}})
 	r.ManyPrograms, r.Roots = true, x509.NewCertPool() // it trusts no site
 	r.letPass(keyOf(r.app, secretName), pass{app: r.app, unknown: true}, time.Hour)
 	for i, roots := range []*x509.CertPool{s.roots, r.trusted()} { // told to trust it in between
@@ -253,7 +253,7 @@ func TestSiteFailsButFakes(t *testing.T) {
 
 func TestStaleECHIsCounted(t *testing.T) {
 	now := echKey(t, 2, publicName)
-	r := newRig(t, newSite(t, nil, now), config.MITM{})
+	r := newRig(t, newSite(t, nil, now), everywhere{})
 	r.ech.Put(secretName, configList(echKey(t, 1, publicName)), time.Hour, time.Now())
 	r.want(t, r.trusted(), true)
 	if s := r.Status(); s.ECHRetried != 1 || s.Hidden != 1 {
@@ -272,7 +272,7 @@ func TestOfTheConnection(t *testing.T) {
 	defer srv.Close()
 	roots := x509.NewCertPool()
 	roots.AddCert(srv.Certificate())
-	r := newRig(t, &site{ln: srv.Listener, roots: roots}, config.MITM{Domains: []string{"*"}, Rules: []config.ContentRule{
+	r := newRig(t, &site{ln: srv.Listener, roots: roots}, everywhere{Sites: []string{"*"}, Rules: []config.ContentRule{
 		{Direction: "upload", Where: "url", Pattern: "/list", Action: "block"}}})
 	r.app = config.App{Device: "192.168.1.5"}
 	r.Blocked = "Blocked by the router.\n"

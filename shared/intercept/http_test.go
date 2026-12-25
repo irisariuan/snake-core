@@ -438,7 +438,7 @@ func TestBlockedKept(t *testing.T) {
 }
 
 func TestViewer(t *testing.T) {
-	r := newRig(t, newSite(t, nil), config.MITM{})
+	r := newRig(t, newSite(t, nil), everywhere{})
 	r.want(t, r.trusted(), true) // not HTTP at all: relayed as bytes
 	hub := &inspect.Hub{}
 	hub.SetContent(true)
@@ -478,7 +478,7 @@ func TestRulesOfInterceptedConnection(t *testing.T) {
 	defer srv.Close()
 	roots := x509.NewCertPool()
 	roots.AddCert(srv.Certificate())
-	r := newRig(t, &site{ln: srv.Listener, roots: roots}, config.MITM{Domains: []string{"*"}, Rules: []config.ContentRule{
+	r := newRig(t, &site{ln: srv.Listener, roots: roots}, everywhere{Sites: []string{"*"}, Rules: []config.ContentRule{
 		{Direction: "download", Where: "body", Pattern: "EUR", Action: "replace", Replace: "USD", Apps: []string{browser.Path}}}})
 	get := func() string {
 		tr := &http.Transport{ForceAttemptHTTP2: true, TLSClientConfig: &tls.Config{RootCAs: r.trusted()},
@@ -596,7 +596,7 @@ func TestHTTPRelayUpgrade(t *testing.T) {
 }
 
 // rulesRig is a rig in front of a site over HTTP.
-func rulesRig(t *testing.T, protos []string, c config.MITM, h http.HandlerFunc) (*rig, *http.Client) {
+func rulesRig(t *testing.T, protos []string, c everywhere, h http.HandlerFunc) (*rig, *http.Client) {
 	t.Helper()
 	srv := httptest.NewUnstartedServer(h)
 	srv.TLS = &tls.Config{NextProtos: protos}
@@ -606,7 +606,7 @@ func rulesRig(t *testing.T, protos []string, c config.MITM, h http.HandlerFunc) 
 	t.Cleanup(srv.Close)
 	roots := x509.NewCertPool()
 	roots.AddCert(srv.Certificate())
-	c.Domains = []string{"*"}
+	c.Sites = append([]string{"*"}, c.Sites...)
 	r := newRig(t, &site{ln: srv.Listener, roots: roots}, c)
 	tr := &http.Transport{ForceAttemptHTTP2: true, TLSClientConfig: &tls.Config{RootCAs: r.trusted()},
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) { return net.Dial("tcp", r.ln.Addr().String()) }}
@@ -629,7 +629,7 @@ func body(t *testing.T, c *http.Client) (string, error) {
 func TestCutOffAnswer(t *testing.T) {
 	for _, action := range []string{"record", "replace"} {
 		for _, cut := range []bool{false, true} {
-			_, c := rulesRig(t, []string{"http/1.1"}, config.MITM{Rules: []config.ContentRule{
+			_, c := rulesRig(t, []string{"http/1.1"}, everywhere{Rules: []config.ContentRule{
 				{Direction: "download", Where: "body", Pattern: "half", Action: action, Replace: "part"}}},
 				func(w http.ResponseWriter, r *http.Request) {
 					conn, _, _ := w.(http.Hijacker).Hijack()
@@ -651,7 +651,7 @@ func TestCutOffAnswer(t *testing.T) {
 // answer, though nothing more is sent.
 func TestAnswerBeforeUpload(t *testing.T) {
 	for _, status := range []int{http.StatusOK, http.StatusFound, http.StatusRequestEntityTooLarge} {
-		r, c := rulesRig(t, []string{"h2"}, config.MITM{On: true, Rules: []config.ContentRule{
+		r, c := rulesRig(t, []string{"h2"}, everywhere{On: true, Rules: []config.ContentRule{
 			{Direction: "download", Where: "body", Pattern: "enough", Action: "replace", Replace: "all"}}}, func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Content-Type", "text/plain")
 			w.WriteHeader(status)
@@ -675,7 +675,7 @@ func TestAnswerBeforeUpload(t *testing.T) {
 // New rules count for connections that are open already.
 func TestRulesChange(t *testing.T) {
 	for _, proto := range []string{"h2", "http/1.1"} {
-		r, c := rulesRig(t, []string{proto}, config.MITM{}, func(w http.ResponseWriter, r *http.Request) {
+		r, c := rulesRig(t, []string{proto}, everywhere{}, func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "text/plain")
 			w.Header().Set("ETag", `"1"`)
 			io.WriteString(w, "100 EUR")
@@ -689,11 +689,11 @@ func TestRulesChange(t *testing.T) {
 		}
 		set := func(on bool, to string) {
 			t.Helper()
-			m := config.MITM{On: on, Domains: []string{"*"}}
+			m := everywhere{On: on, Sites: []string{"*"}}
 			if to != "" {
 				m.Rules = []config.ContentRule{{Direction: "download", Where: "body", Pattern: "EUR", Action: "replace", Replace: to}}
 			}
-			if err := r.Configure(m, nil); err != nil {
+			if err := r.Configure(m.with(nil)); err != nil {
 				t.Fatal(err)
 			}
 		}
