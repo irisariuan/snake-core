@@ -9,7 +9,8 @@ import (
 // Connections that are open when a redirect: rule comes, goes or changes:
 // browsers keep theirs for minutes, and would go on showing the site the rule
 // led to until then, or did not lead away from. They end, and the program
-// connects anew. All others keep their way (Engine.Set).
+// connects anew. The same after a pause, in which no rule counted. All others
+// keep their way (Engine.Set).
 
 type openFlows struct {
 	mu sync.Mutex
@@ -58,7 +59,7 @@ func (e *Engine) endLed() {
 
 func (e *Engine) endUnled(o *openFlow) {
 	if _, paused := e.Paused(); paused {
-		return // no rule leads anywhere for now
+		return // no rule leads anywhere for now: SetPause looks again
 	}
 	// No extension is asked again: what depends on one stays as it is.
 	if v := e.planNow(o.f, false).v; v.Unanswered == "" && v.Redirect != o.to {

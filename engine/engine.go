@@ -573,7 +573,15 @@ func (e *Engine) SetPause(p Pause) {
 	e.pause = p
 	e.mu.Unlock()
 	e.held.closeAll()
-	if e.mitm != nil && p.Active(time.Now()) {
+	now := time.Now()
+	if !p.Active(now) {
+		go e.endLed()
+		return
+	}
+	if !p.Until.IsZero() {
+		time.AfterFunc(p.Until.Sub(now), e.endLed) // does nothing in a pause begun since
+	}
+	if e.mitm != nil {
 		e.mitm.EndFakes()
 	}
 }
