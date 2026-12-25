@@ -18,18 +18,19 @@ import (
 	"github.com/irisariuan/snake-core/shared/sitelist"
 )
 
-// Holding requests: those to the sites a viewer names wait, after the rules
-// changed them, until the person has edited them, let them go or stopped
-// them. Nothing of it is saved. An app never waits for good: requests go on
-// unchanged once no viewer is open, contents are no longer kept, or after
-// holdFor; and one that nobody answered in all that time ends the holding.
+// Holding requests and answers (reply.go): those of the sites a viewer names
+// wait, after the rules changed them, until the person has edited them, let
+// them go or stopped them. Nothing of it is saved. An app never waits for good:
+// they go on unchanged once no viewer is open, contents are no longer kept, or
+// after holdFor; and one that nobody answered in all that time ends the
+// holding.
 
 const (
 	holdFor = 5 * time.Minute
 	// Of a body that is not read yet: until it is, nobody notices when the
 	// app goes away.
 	holdUnread = 2 * time.Minute
-	holdMax    = 50 // requests at once; more go on
+	holdMax    = 50 // at once; more go on
 	// Bodies up to holdBody can be edited, as long as all that are held
 	// stay below holdBodies.
 	holdBody   = 256 << 10
@@ -40,7 +41,15 @@ const (
 // holdLook is how often a held request looks whether somebody is there.
 var holdLook = time.Second
 
-// Event.Held.
+// What of a site waits (Hub.Hold). HoldRequests is "" as that is what older
+// apps mean, which do not say.
+const (
+	HoldRequests = ""
+	HoldAnswers  = "answers"
+	HoldBoth     = "both"
+)
+
+// Event.Held and Event.HeldAnswer.
 const (
 	HeldWaiting = "waiting"
 	HeldSent    = "sent"    // as it was
@@ -53,16 +62,26 @@ type Answer struct {
 	Stop bool `json:"stop"`
 	// Draft is what is sent instead; nil: the request as it is.
 	Draft *Draft `json:"draft"`
+
+	reply *Reply // of a held answer (Hub.LetReplyGo)
 }
 
 type holding struct {
+	what  string
 	lines []string
 	sites *sitelist.List
 	over  chan struct{} // closed when it ends
 }
 
-type heldRequest struct {
+// holds reports whether the answers of a site wait, or else its requests.
+func (o *holding) holds(host string, answers bool) bool {
+	return (o.what == HoldBoth || answers == (o.what == HoldAnswers)) && o.sites.Covers(host)
+}
+
+type heldMessage struct {
 	draft  Draft
+	reply  *Reply // an answer waits, and not a request
+	method string // of its request
 	host   string
 	size   int
 	answer chan Answer // one place: the first answer counts
@@ -73,12 +92,16 @@ var (
 	errNotOn    = errors.New("switch Live Traffic on first")
 	errHeldSite = errors.New("a paused request can only go to the site it was made for")
 	errHeldBody = errors.New("the body of this request goes as it is and cannot be changed")
+	errHoldWhat = errors.New("only requests, answers or both can be paused")
 )
 
-// Hold has requests to these sites wait, in place of those named before:
-// names as in the list of sites, "*" for all. None: nothing waits, and what
-// waits goes on.
-func (h *Hub) Hold(lines []string) error {
+// Hold has requests to these sites wait, their answers or both, in place of
+// what was named before: names as in the list of sites, "*" for all. None:
+// nothing waits, and what waits goes on.
+func (h *Hub) Hold(lines []string, what string) error {
+	if what != HoldRequests && what != HoldAnswers && what != HoldBoth {
+		return errHoldWhat
+	}
 	var kept []string
 	for _, l := range lines {
 		if l = strings.TrimSpace(l); l == "" {
@@ -98,7 +121,7 @@ func (h *Hub) Hold(lines []string) error {
 	}
 	var on *holding
 	if len(kept) > 0 {
-		if on = (&holding{lines: kept, sites: sitelist.Compile(nil, kept), over: make(chan struct{})}); !on.sites.Any() {
+		if on = (&holding{what: what, lines: kept, sites: sitelist.Compile(nil, kept), over: make(chan struct{})}); !on.sites.Any() {
 			return errors.New("name at least one site to pause")
 		}
 	}
@@ -114,13 +137,10 @@ func (h *Hub) Hold(lines []string) error {
 		h.hold = on
 		h.paused.Store(true)
 	default:
-		h.hold.lines, h.hold.sites = on.lines, on.sites
+		h.hold.what, h.hold.lines, h.hold.sites = on.what, on.lines, on.sites
 		for _, w := range h.held {
-			if !on.sites.Covers(w.host) {
-				select {
-				case w.answer <- Answer{}: // goes on as it is
-				default:
-				}
+			if !on.holds(w.host, w.reply != nil) {
+				w.take(Answer{}) // goes on as it is
 			}
 		}
 	}
@@ -137,18 +157,18 @@ func (h *Hub) endHold() {
 	}
 }
 
-// Holding returns the sites whose requests wait.
-func (h *Hub) Holding() []string {
+// Holding returns the sites of Hold, and what of them waits.
+func (h *Hub) Holding() (lines []string, what string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return h.holding()
 }
 
-func (h *Hub) holding() []string {
+func (h *Hub) holding() (lines []string, what string) {
 	if h.hold == nil {
-		return nil
+		return nil, ""
 	}
-	return h.hold.lines
+	return h.hold.lines, h.hold.what
 }
 
 // Draft is the request of an event, to be edited: a held one's as it is about
@@ -172,7 +192,7 @@ func (h *Hub) drafted(id uint64) (ev Event, held *Draft, ok bool) {
 	for i := range h.ring {
 		if ev = h.ring[i]; ev.ID == id {
 			h.from(&ev)
-			if w := h.held[id]; w != nil {
+			if w := h.held[id]; w != nil && w.reply == nil {
 				d := w.draft
 				held = &d
 			}
@@ -191,7 +211,7 @@ func (h *Hub) LetGo(id uint64, a Answer) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	w := h.held[id]
-	if w == nil {
+	if w == nil || w.reply != nil {
 		return errNotHeld
 	}
 	if d := a.Draft; d != nil && !a.Stop {
@@ -206,46 +226,57 @@ func (h *Hub) LetGo(id uint64, a Answer) error {
 			return errHeldBody
 		}
 	}
-	select {
-	case w.answer <- a:
-	default:
+	if !w.take(a) {
 		return errNotHeld
 	}
 	return nil
+}
+
+// take gives an answer to what waits; false: it has one.
+func (w *heldMessage) take(a Answer) bool {
+	select {
+	case w.answer <- a:
+		return true
+	default:
+		return false
+	}
 }
 
 func sameSite(u *url.URL, host string) bool {
 	return strings.EqualFold(strings.TrimSuffix(u.Hostname(), "."), strings.Trim(host, "[].")) && (u.Port() == "" || u.Port() == "443")
 }
 
-// holds is the holding that a request to host is for (nil: none).
-func (h *Hub) holds(host string) *holding {
+// holds is the holding that a request to host is for, or its answer (nil:
+// none).
+func (h *Hub) holds(host string, answer bool) *holding {
 	if h == nil {
 		return nil
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if h.hold == nil || !h.keep || !h.hold.sites.Covers(host) {
+	if h.hold == nil || !h.keep || !h.hold.holds(host, answer) {
 		return nil
 	}
 	return h.hold
 }
 
-// wait adds a held request (false: it does not wait).
-func (h *Hub) wait(on *holding, id uint64, w *heldRequest) bool {
+// wait adds a held message (false: it does not wait).
+func (h *Hub) wait(on *holding, id uint64, w *heldMessage) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if h.hold != on || len(h.held) >= holdMax || !slices.ContainsFunc(h.ring, func(e Event) bool { return e.ID == id }) {
-		return false // the last: cleared, so nobody would see it
+	if h.hold != on || !on.holds(w.host, w.reply != nil) || len(h.held) >= holdMax || !slices.ContainsFunc(h.ring, func(e Event) bool { return e.ID == id }) {
+		// It may have been read for long before this. The last: cleared, so
+		// nobody would see it.
+		return false
 	}
 	if h.held == nil {
-		h.held = map[uint64]*heldRequest{}
+		h.held = map[uint64]*heldMessage{}
 	}
 	h.held[id] = w
 	return true
 }
 
-// waited takes a request out again, with an answer that came at the last
+// waited takes a message out again, with an answer that came at the last
 // moment.
 func (h *Hub) waited(id uint64) (a Answer, ok bool) {
 	h.mu.Lock()
@@ -268,7 +299,7 @@ func (h *Hub) waited(id uint64) (a Answer, ok bool) {
 func (h *Hub) roomFor(n int) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if h.bodies+n > holdBodies {
+	if h.bodies+n > max(holdBodies, 8*h.Replies) {
 		return false
 	}
 	h.bodies += n
@@ -286,11 +317,11 @@ func (h *Hub) giveRoom(n int) {
 // it pass. stop: it is not to be sent. waited: some time has gone by.
 func (x *Exchange) Hold(req *http.Request, host string) (stop, waited bool, err error) {
 	h := x.o.Hub
-	on := h.holds(host)
+	on := h.holds(host, false)
 	if on == nil || !x.content || x.o.Again || x.reply != nil || req.Header.Get("Upgrade") != "" {
 		return false, false, nil
 	}
-	w := &heldRequest{host: host, answer: make(chan Answer, 1)}
+	w := &heldMessage{host: host, answer: make(chan Answer, 1)}
 	d := &w.draft
 	d.Method, d.Headers = req.Method, []string{}
 	u := *req.URL
@@ -326,13 +357,8 @@ func (x *Exchange) Hold(req *http.Request, host string) (stop, waited bool, err 
 		h.giveRoom(w.size)
 		return false, false, nil
 	}
-	began := time.Now()
 	x.heldAs(HeldWaiting, 0)
-	a, answered, err := x.answer(req.Context(), on, w)
-	if last, ok := h.waited(x.ev.ID); ok && !answered {
-		a, answered = last, true
-	}
-	long := time.Since(began)
+	a, long, err := x.await(req.Context(), on, w)
 	switch {
 	case err != nil: // the app went away
 		x.heldAs("", long)
@@ -375,13 +401,24 @@ func readHeld(req *http.Request) (b []byte, whole bool, err error) {
 	return b, true, nil
 }
 
-// answer waits for the person. Without an answer the request goes on.
-func (x *Exchange) answer(ctx context.Context, on *holding, w *heldRequest) (a Answer, ok bool, err error) {
+// await waits for the person with a message that wait took, and takes it out
+// again. long is how long that was.
+func (x *Exchange) await(ctx context.Context, on *holding, w *heldMessage) (a Answer, long time.Duration, err error) {
+	began := time.Now()
+	a, answered, err := x.answer(ctx, on, w)
+	if last, ok := x.o.Hub.waited(x.ev.ID); ok && !answered {
+		a = last
+	}
+	return a, time.Since(began), err
+}
+
+// answer waits for the person. Without an answer the message goes on.
+func (x *Exchange) answer(ctx context.Context, on *holding, w *heldMessage) (a Answer, ok bool, err error) {
 	h := x.o.Hub
 	look := time.NewTicker(holdLook)
 	defer look.Stop()
 	long := holdFor
-	if w.draft.BodyState == BodyFixed {
+	if w.draft.BodyState == BodyFixed || w.reply != nil && w.reply.BodyState == BodyFixed {
 		long = holdUnread
 	}
 	end := time.NewTimer(long)
@@ -461,26 +498,31 @@ func (x *Exchange) edit(req *http.Request, d, was *Draft) error {
 		b.ReqBody = beforeBody(was.Body)
 	}
 	if was.BodyState != BodyFixed {
-		x.wrote(d.Body)
+		x.wrote(d.Body, true)
 		x.ev.Sent = int64(len(d.Body))
 	}
 	return nil
 }
 
-// wrote keeps a body that the person wrote, whatever its headers call it.
-// x.mu is held.
-func (x *Exchange) wrote(body string) {
+// wrote keeps the body of the request (sent) or of the answer that the person
+// wrote, whatever its headers call it. x.mu is held.
+func (x *Exchange) wrote(body string, sent bool) {
 	most := content.CaptureLimit
 	if x.most != 0 {
 		most = max(most, x.o.Hub.start)
 	}
-	x.ev.ReqCut = len(body) > most
-	if x.ev.ReqCut {
+	cut := len(body) > most
+	if cut {
 		body = body[:most]
 	}
-	x.wroteBody = true // what the store gets of it does not count
-	x.o.Hub.written(x.ev.ID)
-	x.ev.ReqBody = strings.Clone(strings.ToValidUTF8(body, ""))
+	body = strings.Clone(strings.ToValidUTF8(body, ""))
+	// What the store gets of the one before does not count.
+	if sent {
+		x.wroteBody, x.ev.ReqBody, x.ev.ReqCut = true, body, cut
+	} else {
+		x.wroteReply, x.ev.RespBody, x.ev.RespCut = true, body, cut
+	}
+	x.o.Hub.written(x.ev.ID, sent)
 }
 
 // heldAs tells the viewers what became of the request. How long it waited

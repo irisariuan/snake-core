@@ -181,7 +181,7 @@ func heldGoesTheNewWay(t *testing.T, looked, sniff bool) {
 	hub := &m.Hub
 	hub.SetContent(true)
 	hub.After(0)
-	if err := hub.Hold([]string{"*"}); err != nil {
+	if err := hub.Hold([]string{"*"}, ""); err != nil {
 		t.Fatal(err)
 	}
 	id := r.heldGet(t, hub)
@@ -271,7 +271,7 @@ func TestHeldAfterSniffing(t *testing.T) {
 	hub := &m.Hub
 	hub.SetContent(true)
 	hub.After(0)
-	if err := hub.Hold([]string{"*"}); err != nil {
+	if err := hub.Hold([]string{"*"}, ""); err != nil {
 		t.Fatal(err)
 	}
 	id := r.heldGet(t, hub)

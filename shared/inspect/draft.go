@@ -200,8 +200,20 @@ var errNoContent = errors.New("the contents of this request were not kept: switc
 
 // header reads the lines of a Draft.
 func (d *Draft) header() (http.Header, error) {
+	h, err := headerOf(d.Headers, notShown)
+	if err != nil {
+		return nil, err
+	}
+	if _, ok := h["User-Agent"]; !ok {
+		h["User-Agent"] = []string{""} // else Go adds its own
+	}
+	return h, nil
+}
+
+// headerOf reads "Name: value" lines; those that are hidden cannot be set.
+func headerOf(lines []string, hidden func(name string) bool) (http.Header, error) {
 	h := http.Header{}
-	for _, l := range d.Headers {
+	for _, l := range lines {
 		l = strings.TrimSpace(l)
 		if l == "" {
 			continue
@@ -214,13 +226,10 @@ func (d *Draft) header() (http.Header, error) {
 		if !httpguts.ValidHeaderFieldValue(value) {
 			return nil, fmt.Errorf("the value of the header %s has characters that cannot be sent", name)
 		}
-		if notShown(name) {
+		if hidden(name) {
 			return nil, fmt.Errorf("the header %s cannot be set: Snake sets it itself", name)
 		}
 		h.Add(name, value)
-	}
-	if _, ok := h["User-Agent"]; !ok {
-		h["User-Agent"] = []string{""} // else Go adds its own
 	}
 	return h, nil
 }

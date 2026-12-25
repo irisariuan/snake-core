@@ -62,7 +62,7 @@ func holdingHub(t *testing.T) *Hub {
 	h := &Hub{}
 	h.SetContent(true)
 	h.After(0)
-	if err := h.Hold([]string{"site.test"}); err != nil {
+	if err := h.Hold([]string{"site.test"}, ""); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(h.Stop)
@@ -187,7 +187,7 @@ func TestHoldAway(t *testing.T) {
 		t.Fatal("held for good")
 	}
 	h.asked.Store(now() - int64(30*time.Second))
-	h.Hold(nil)
+	h.Hold(nil, "")
 	if h.Watching() {
 		t.Fatal("watched without a viewer, with nothing held")
 	}
@@ -201,8 +201,8 @@ func TestHoldEnds(t *testing.T) {
 	for name, end := range map[string]func(h *Hub){
 		"nobody looks": func(h *Hub) { h.asked.Store(0) },
 		"contents off": func(h *Hub) { h.SetContent(false) },
-		"no sites":     func(h *Hub) { h.Hold(nil) },
-		"other sites":  func(h *Hub) { h.Hold([]string{"else.test"}) },
+		"no sites":     func(h *Hub) { h.Hold(nil, "") },
+		"other sites":  func(h *Hub) { h.Hold([]string{"else.test"}, "") },
 		"clear":        func(h *Hub) { h.Clear() },
 	} {
 		h := holdingHub(t)
@@ -215,8 +215,9 @@ func TestHoldEnds(t *testing.T) {
 		if b, _ := io.ReadAll(req.Body); string(b) != "one" {
 			t.Fatalf("%s: %q", name, b)
 		}
-		if on := name == "other sites" || name == "clear"; (h.Holding() != nil) != on {
-			t.Fatalf("%s: holding %v", name, h.Holding())
+		on := name == "other sites" || name == "clear"
+		if sites, _ := h.Holding(); (sites != nil) != on {
+			t.Fatalf("%s: %v", name, sites)
 		}
 	}
 	h := holdingHub(t)
@@ -243,7 +244,7 @@ func TestSend(t *testing.T) {
 		t.Fatal("sent without contents")
 	}
 	h.SetContent(true)
-	if err := func() error { h.After(0); return h.Hold([]string{"*"}) }(); err != nil { // one's own does not wait
+	if err := func() error { h.After(0); return h.Hold([]string{"*"}, "") }(); err != nil { // one's own does not wait
 		t.Fatal(err)
 	}
 	defer h.Stop()
@@ -306,7 +307,7 @@ func TestHoldWhole(t *testing.T) {
 	h, files := stored(t, &free)
 	t.Cleanup(h.Stop)
 	h.KeepUpTo(-1)
-	if err := h.Hold([]string{"site.test"}); err != nil {
+	if err := h.Hold([]string{"site.test"}, ""); err != nil {
 		t.Fatal(err)
 	}
 	for _, n := range []int{100, 20 << 10} { // in memory, in a file
