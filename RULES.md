@@ -299,10 +299,30 @@ More commands:
 | `append:example.com;body:"<p>hi</p>"` | adds a text at the end |
 | `header:example.com;set:"User-Agent: Test"` | sets a header; `add:` adds one more |
 | `header:example.com;delete:Cookie` | takes a header out |
+| `rewrite:example.com/v1;to:/v2` | asks the site for `/v2/a?id=1` when the app asks for `/v1/a?id=1` |
 | `slow[delay=2s;speed=50KB]:example.com/video` | waits, and limits the speed |
 | `replace:example.com;field:user.name;to:Bob` | changes one field of JSON |
 | `remove:example.com;field:ads` | takes a field out |
 | `append:example.com;field:user.tags;value:new` | adds to a list, or adds a field |
+
+`rewrite:` changes the start of a path and stays on the same site; to lead a
+site elsewhere is `redirect:` in a policy. What is behind the old path, and the
+`?` with what follows, stay as they are. The app keeps the old address, but
+links and cookies in the answer can name the new path.
+
+<!-- check: mitm -->
+
+| Example | The app asks for | The site gets |
+|---|---|---|
+| `rewrite:example.com/v1;to:/v2` | `/v1`, `/v1/a` (not `/v10`) | `/v2`, `/v2/a` |
+| `rewrite:example.com/old*;to:/new*` | `/old`, `/old-a`, `/old/a` | `/new`, `/new-a`, `/new/a` |
+| `rewrite:example.com;to:/test` | `/a` | `/test/a` |
+| `rewrite:example.com/app;to:/` | `/app/a` | `/a` |
+
+Of several `rewrite:` rules the first that fits counts. All rules are chosen by
+the path that the app asked for: a rule for `example.com/v2` is not for a request
+that came from `/v1`. Only a text that is looked for in the address (`;text:`)
+is compared with the new one, by rules below the `rewrite:` rule and by `fake:`.
 
 ### Shared lists of MITM rules
 
@@ -370,15 +390,15 @@ device itself.
 | Option | Goes with | Values | What it says |
 |---|---|---|---|
 | `onfail=` | `extension` | `block` | an extension that gives no answer blocks |
-| `in=` | all but `fake` | `upload`, `download` | what the device sends, or what the site answers |
+| `in=` | all but `fake` and `rewrite` | `upload`, `download` | what the device sends, or what the site answers |
 | `part=` | `drop`, `record`, `replace`, `remove`, `fake`, `append` | `url`, `headers`, `body`, `message` | where to look. `message` is for WebSockets, not for `fake`; `append` takes only `body` and `message` |
 | `regex=` | `drop`, `record`, `replace`, `remove`, `fake` | `true`, `false` | the text is a regular expression. `$1` in `to:` is its first group |
 | `app=` | all | an app rule without `app:` | only for this app |
 | `method=` | `fake`, all others | `GET`, `POST`, … | only requests of this kind |
-| `status=` | all but `fake` | `404`, `4xx`, `400-499` | only when the site answers this |
+| `status=` | all but `fake` and `rewrite` | `404`, `4xx`, `400-499` | only when the site answers this |
 | `param=` | all | `"id=1"`, `id` | only requests with this parameter behind the `?` of the address |
 | `reqheader=` | all | `"X-Test: 1"`, `X-Test` | only requests with this header |
-| `respheader=` | all but `fake` | `"Content-Type: text/html*"` | only when the site's answer has this header |
+| `respheader=` | all but `fake` and `rewrite` | `"Content-Type: text/html*"` | only when the site's answer has this header |
 | `delay=` | `fake`, `slow` | `500ms`, `2s` | how long to wait, one minute at most |
 | `speed=` | `slow` | `50KB`, `2Mbit` | how much a second |
 | `status=` | `fake` | `200` to `599` | the status that Snake answers |
@@ -407,7 +427,7 @@ three can stand there several times, and then all must be true.
   extension gave the request.
 - `status=` and `respheader=` make a rule about the answer: `drop` then still
   sends the request, but the app gets no answer. That is why `fake`, which
-  answers before the site is asked, has neither of them.
+  answers before the site is asked, and `rewrite` have neither of them.
 
 <!-- check: mitm -->
 
@@ -441,7 +461,7 @@ Without `in=` and `part=`:
 | Part | Goes with | Its value |
 |---|---|---|
 | `text:` | `drop`, `record`, `replace`, `remove`, `fake` | the text to look for |
-| `to:` | `replace` | what to put in its place |
+| `to:` | `replace`, `rewrite` | what to put in its place, or the new path |
 | `field:` | `replace`, `remove`, `append` | a place in JSON: `user.name`, `items[0].price`, `items.*.price` |
 | `value:` | `append` with `field:` | what to add there |
 | `body:` | `fake`, `append` | the whole answer, or the text to add |
@@ -508,7 +528,7 @@ that have a rule it does not know.
 |---|---|---|
 | `drop:` | policy: no connection to the site at all | MITM: single requests, or what contains a text. An app that does not accept Snake's certificate still gets through. |
 | `*` | in a name: any text up to the next dot | alone: every site that other MITM rules open (behind a command), or every site at all (without one, MITM only) |
-| `to:` | `redirect`: the site or address to connect to | `replace`: the text to put there |
+| `to:` | `redirect`: the site or address to connect to | `replace`: the text to put there, `rewrite`: the new path |
 | `part=` and part | the option `part=`: where in the traffic to look | a part of the rule, such as `;text:` |
 | `route` | the command `route:` | the option `app[route=false]`: this line only gives the tag |
 | `app` | `app[…]:` in front of a policy rule | `[app=…]` as an option of a MITM rule |
