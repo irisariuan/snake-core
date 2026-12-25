@@ -76,6 +76,9 @@ type Rule struct {
 	// Methods and Statuses it is for; none: all.
 	Methods  []string // in upper case
 	Statuses []Range
+	// What the request must have besides, all of it: parameters of its address,
+	// headers, and headers of the answer.
+	Params, Asked, Answered []Condition
 	// Field, if set, is what Replace and Append change in place of a text, in
 	// bodies that are JSON. Replace is then the value, as JSON. Append puts it
 	// at the end of an array, or adds the field if there is none.

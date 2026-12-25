@@ -78,7 +78,7 @@ var (
 	errColon         = errors.New("a site stands alone, or behind drop:, record:, replace:, remove:, append:, header:, slow:, extension: or fake:, as in drop:example.com")
 	errWord          = errors.New("this is not a whole site name: write one such as block.example, or =block for a device with that name")
 	errPath          = errors.New("a path starts with /, has no spaces, and * only at its end")
-	errQuery         = errors.New("a path ends before ? and #: to look for what is behind them, write drop[part=url]:example.com;text:id=1")
+	errQuery         = errors.New("a path ends before ? and #: for a parameter behind them write drop[param=\"id=1\"]:example.com")
 	errEmpty         = errors.New("the regular expression matches the empty text")
 	errURLDown       = errors.New("part=url goes with in=upload: an answer has no address")
 	errTooLong       = errors.New("the replacement is longer than 64 KB")
@@ -320,15 +320,18 @@ type options struct {
 	fake     fakeOptions
 	methods  []string
 	statuses []content.Range
-	speed    int64
-	block    bool // onfail=block
+	// Conditions, see content.Rule.
+	params, asked, answered []content.Condition
+	speed                   int64
+	block                   bool // onfail=block
 }
 
 func (t cutLine) options() (o options, err error) {
 	seen := map[string]bool{}
 	for _, p := range t.Params {
 		v := p.Value.in(t.line)
-		many := p.Name == "app" || p.Name == "method" || p.Name == "header" || p.Name == "status" && t.Verb != fake
+		var c content.Condition
+		many := repeats[p.Name] || p.Name == "app" || p.Name == "method" || p.Name == "status" && t.Verb != fake
 		if t.Verb == fake && p.Name == "in" {
 			return o, errFakeIn
 		}
@@ -366,6 +369,15 @@ func (t cutLine) options() (o options, err error) {
 			o.apps = append(o.apps, v)
 		case "method":
 			o.methods, err = readMethods(o.methods, v)
+		case "param":
+			c, err = readCondition(v, '=')
+			o.params = append(o.params, c)
+		case "reqheader":
+			c, err = readCondition(v, ':')
+			o.asked = append(o.asked, c)
+		case "respheader":
+			c, err = readCondition(v, ':')
+			o.answered = append(o.answered, c)
 		case "speed":
 			o.speed, err = readSpeed(v)
 		case "onfail":
@@ -504,7 +516,7 @@ func (t cutLine) read() (Line, error) {
 		return Line{}, err
 	}
 	r := content.Rule{Host: func(string) bool { return true }, Action: t.Verb, Regex: o.regex, Pattern: text,
-		Methods: o.methods, Statuses: o.statuses}
+		Methods: o.methods, Statuses: o.statuses, Params: o.params, Asked: o.asked, Answered: o.answered}
 	if !t.Global {
 		r.Host = l.Pattern.Match
 	}
@@ -522,7 +534,10 @@ func (t cutLine) read() (Line, error) {
 		case !socket:
 			return Line{}, errMessageStatus
 		}
-	} else if len(o.statuses) > 0 && (o.in == content.Upload || o.part == content.URL) {
+	} else if r.OfAnswer() && (o.in == content.Upload || o.part == content.URL) {
+		if len(o.statuses) == 0 {
+			return Line{}, errStatusDown
+		}
 		return Line{}, errStatusUp
 	}
 	if edits(t.Verb) || t.By == fieldKey {
@@ -573,11 +588,11 @@ func (t cutLine) read() (Line, error) {
 		// Every request: its address always begins like this.
 		r.Name = where
 		r.Pattern, r.Regex, in, part = "^https://", true, content.Upload, content.URL
-		if len(o.statuses) > 0 {
+		if r.OfAnswer() {
 			r.Pattern, r.Regex, in, part = "", false, content.Download, content.Whole
 			r.Where = part
 		}
-	} else if len(o.statuses) > 0 && part != content.InMessage {
+	} else if r.OfAnswer() && part != content.InMessage {
 		answers, in = in == "", content.Download
 	}
 	if r.Action == content.Replace {
@@ -625,13 +640,13 @@ func (t cutLine) read() (Line, error) {
 		case l.Warning != "":
 		case len(o.apps) > 0 && !t.Global:
 			l.Warning = oneApp
-		case whole && r.Path == "" && !t.Global && len(r.Methods) == 0:
+		case whole && r.Path == "" && !t.Global && !r.Limited():
 			l.Warning = wholeFake
 		}
 	case l.Warning != "":
 	case len(o.apps) > 0 && !t.Global:
 		l.Warning = oneApp
-	case whole && t.Verb == drop && r.Path == "" && !t.Global && len(o.methods) == 0 && len(o.statuses) == 0:
+	case whole && t.Verb == drop && r.Path == "" && !t.Global && !r.Limited():
 		l.Warning = wholeSite
 	}
 	return l, nil

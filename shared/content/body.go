@@ -43,6 +43,22 @@ func TextLike(contentType string) bool {
 	return false
 }
 
+// Protobuf reports whether a Content-Type is of Protocol Buffers, as a message
+// by itself (RFC 9996 and its older names, and application/proto of Connect) or
+// in the frames of gRPC, gRPC-Web or Connect. No rule matches such a body: it
+// is only kept for the viewer. What says that it is JSON is TextLike.
+func Protobuf(contentType string) bool {
+	mt, _, _ := strings.Cut(contentType, ";")
+	mt = strings.ToLower(strings.TrimSpace(mt))
+	switch mt {
+	case "application/protobuf", "application/x-protobuf", "application/x-protobuffer",
+		"application/vnd.google.protobuf", "application/proto", "application/connect+proto",
+		"application/grpc", "application/grpc-web", "application/grpc-web-text":
+		return true
+	}
+	return strings.HasPrefix(mt, "application/") && (strings.HasSuffix(mt, "+proto") || strings.HasSuffix(mt, "+protobuf"))
+}
+
 // Decoder decompresses one more encoding (in lower case), besides gzip and
 // deflate; nil: not one it knows. It is also asked with r nil, and must not
 // read from r before the first Read (see Lazy).
@@ -275,10 +291,13 @@ type Plan struct {
 	// replaces or blocks. Otherwise they get a copy.
 	through bool
 	// Length is the message's, or -1. The caller sets it.
-	Length  int64
-	rules   []*Rule
-	more    Decoder
-	capture *bytes.Buffer
+	Length int64
+	// Protobuf: what is Captured is that (see Protobuf) and no text. The caller
+	// sets it.
+	Protobuf bool
+	rules    []*Rule
+	more     Decoder
+	capture  *bytes.Buffer
 	// kept takes the place of capture (KeepIn).
 	kept *Kept
 	// tried is what came, as a rule may block it: then it is what the viewer
@@ -328,7 +347,8 @@ func NewPlan(rules []*Rule, h http.Header, capture bool, more Decoder, hit func(
 }
 
 // NewCopy returns the plan for a body of any kind, which passes untouched
-// while a copy is kept (KeepIn); nil: its encoding is not known.
+// while a copy of its start is kept, or more of it (KeepIn); nil: its encoding
+// is not known.
 func NewCopy(h http.Header, more Decoder) *Plan {
 	if _, ok := decoder(h.Get("Content-Encoding"), nil, more); !ok {
 		return nil
@@ -444,18 +464,26 @@ func edited(h http.Header, replaces bool) {
 	}
 }
 
-// Ask changes the headers of a request so that the picked rules for the
-// body of its answer can apply.
+// Ask changes the headers of a request so that the picked rules for its answer
+// can apply.
 func Ask(rules []*Rule, req *http.Request) {
 	if req.Method != http.MethodGet {
 		return // in others, conditions guard what is stored at the site
 	}
 	h := req.Header
+	if slices.ContainsFunc(rules, func(r *Rule) bool { return len(r.Answered) > 0 }) {
+		// That nothing has changed is said without most of the headers.
+		h.Del("If-None-Match")
+		h.Del("If-Modified-Since")
+	}
 	switch h.Get("Sec-Fetch-Dest") {
 	case "audio", "font", "image", "video":
 		return // no text
 	}
 	for _, r := range rules {
+		if r.Where != Body && r.Action != Extension {
+			continue
+		}
 		if !r.edits() && r.Action != Block && r.Action != Extension {
 			continue
 		}
@@ -540,7 +568,7 @@ func (p *Plan) enough(total int) bool {
 	case p.kept != nil:
 		return (len(p.rules) == 0 || total >= ScanLimit) && p.kept.full()
 	}
-	return total >= ScanLimit
+	return total >= ScanLimit || len(p.rules) == 0 && p.cut
 }
 
 // editBody reads the decompressed body through the rules' stages.

@@ -89,8 +89,14 @@ func Of(e inspect.Event) Exchange {
 	if _, q, ok := strings.Cut(e.Path, "?"); ok {
 		x.Query = form(q)
 	}
-	x.ReqBody = body(e.ReqHeaders, e.ReqBody, e.ReqImage, e.ReqCut)
-	x.RespBody = body(e.RespHeaders, e.RespBody, e.RespImage, e.RespCut)
+	x.ReqBody = Protobuf(e.ReqHeaders, e.ReqData, e.ReqCut)
+	if x.ReqBody == nil {
+		x.ReqBody = body(e.ReqHeaders, e.ReqBody, e.ReqImage, e.ReqCut)
+	}
+	x.RespBody = Protobuf(e.RespHeaders, e.RespData, e.RespCut)
+	if x.RespBody == nil {
+		x.RespBody = body(e.RespHeaders, e.RespBody, e.RespImage, e.RespCut)
+	}
 	if e.HasContent && e.Done {
 		if x.ReqBody == nil && (e.Sent > 0 || e.ReqWhole != nil) {
 			x.ReqBody = &Body{Kind: LeftOut}
@@ -105,10 +111,23 @@ func Of(e inspect.Event) Exchange {
 // Message parses one message of a WebSocket (nil: it is empty).
 func Message(m inspect.Message) *Body {
 	if len(m.Data) > 0 {
-		dump := hex.Dump(m.Data[:min(len(m.Data), hexMax)])
-		return &Body{Kind: Text, Blocks: blocks([]Run{{Text: dump}}), Raw: rawBlocks(dump), Cut: m.Cut}
+		return numbers(m.Data, m.Cut)
 	}
 	return body(nil, m.Text, nil, m.Cut)
+}
+
+// numbers is the start of what is no text, in hexadecimal.
+func numbers(b []byte, cut bool) *Body {
+	s := dump(b)
+	return &Body{Kind: Text, Blocks: blocks([]Run{{Text: s}}), Raw: rawBlocks(s), Cut: cut}
+}
+
+func dump(b []byte) string {
+	s := hex.Dump(b[:min(len(b), hexMax)])
+	if len(b) > hexMax {
+		s += "…"
+	}
+	return s
 }
 
 func headers(lines []string) []Header {
