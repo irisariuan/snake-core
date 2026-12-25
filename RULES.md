@@ -11,8 +11,6 @@ are in the [glossary of snake-app](https://github.com/irisariuan/snake-app/blob/
 5. [Where each rule works](#where-each-rule-works)
 6. [Easy to mix up](#easy-to-mix-up)
 
-🔜 marks what is being built and is not in Snake yet. It can still change.
-
 ## The parts of a rule
 
 ```
@@ -397,7 +395,7 @@ code does not ask for is not there for it.
 |---|---|
 | `// @storage` | keeps values of its own on this device |
 | `// @shared ads` | reads and writes the storage `ads`, together with every other extension that you allow there |
-| `// @storage icloud`, `// @shared ads icloud` | 🔜 the same in your iCloud, on Mac and iPhone. Elsewhere, and until then, the values stay on the device |
+| `// @storage icloud`, `// @shared ads icloud` | the same in your iCloud, on Mac and iPhone, while “Sync Policies with iCloud” is on. Elsewhere the values stay on the device |
 | `// @download list https://example.com/list.txt every 6h` | Snake fetches this one address, every 1 to 24 hours (`6h`) or up to 30 days (`7d`). The script has no say in it, so nothing can be sent this way |
 | `// @network example.com` | sends requests to the sites of this rule and gets the answers |
 | `// @network !my.example.com` | leaves these sites out, whatever else is open |
@@ -461,9 +459,19 @@ counts as told to every other extension that reads pages.
 An extension that only decides about connections can still let a site notice
 whether it was blocked, or which way it was reached. Snake does not count that.
 
+**A storage in iCloud** is exchanged by the app: when it starts, about every five
+minutes while it runs, and soon after another device changed something. Of each
+value the newest counts; to set a value to what it already is changes nothing. A
+device takes part only in storages whose door you opened on it. In iCloud the
+values are locked with a key that only your devices have, in iCloud Keychain. What the storage can hold goes along, so a network
+door can close because of something that an extension wrote on another device.
+"Empty" empties it on all of them. All storages in iCloud together hold 512 KB;
+when that is full, the oldest values go.
+
 A storage that no code asks for any more is deleted when Snake starts the next
-time. A fifth request at once is not kept waiting: `arrived` gets it back with an
-error.
+time. In iCloud it stays for 30 days, and longer while no other extension stores
+anything there: empty it before you delete the extension. A fifth
+request at once is not kept waiting: `arrived` gets it back with an error.
 
 **The network door is narrow.** Only `https://` at its usual port with a valid
 certificate, only the sites named, also when one leads to the next, and never an
