@@ -161,6 +161,9 @@ func TestDeviceOfNetwork(t *testing.T) {
 	if a := NewDevices(nil).App(netip.Addr{}, ""); a.Known() {
 		t.Errorf("%+v", a)
 	}
+	if a := d.App(netip.MustParseAddr("10.8.0.9"), "00:00:00:00:00:00"); a.Device != "10.8.0.9" {
+		t.Errorf("no hardware address: %+v", a)
+	}
 	// A computer's server knows its devices by name only.
 	if r, _ := ParseApp("device:10.8.0.0/24"); r.Match(App{Device: "phone"}) || !r.Match(App{Device: "10.8.0.0/24"}) {
 		t.Error("a device's name")

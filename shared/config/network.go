@@ -155,10 +155,12 @@ func NewDevices(n *Network) *Devices {
 // App is the device with this address and hardware address ("" when it is
 // unknown or there is none, as for a device of a VPN server). A device is the
 // same over IPv4 and IPv6 only when its hardware address is known. While it is
-// not, the rules that name it by that do not match.
+// not, the rules that name it by that do not match, and
+// what rules remember for it (sessions go by App.Device) is not found: find the
+// hardware address the same way for a device's lookups and its connections.
 func (d *Devices) App(addr netip.Addr, hw string) App {
 	a := App{Addr: addr.Unmap().WithZone("")}
-	if m, err := net.ParseMAC(hw); err == nil && len(m) == 6 {
+	if m, err := net.ParseMAC(hw); err == nil && len(m) == 6 && m.String() != "00:00:00:00:00:00" {
 		a.HW = m.String()
 	}
 	if a.Device = a.HW; a.Device == "" && a.Addr.IsValid() {
