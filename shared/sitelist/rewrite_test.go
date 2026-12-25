@@ -30,6 +30,7 @@ func TestRewriteLines(t *testing.T) {
 		"rewrite:a.test/v1*;to:/v2": errToStar, "rewrite:a.test/v1;to:/v2*": errToStar, "rewrite:a.test/v1;to:/v1/": errToSame, "rewrite:a.test;to:/": errToSame,
 		"rewrite:a.test/v1*/;to:/v2": errToStar, "rewrite:a.test/v1;to:/v2*/": errToStar, "rewrite:a.test/v1*;to:/*": errToStar, "rewrite:a.test/v1/*;to:/v2*": errToStar,
 		"rewrite:a.test/v1;to:/a%2Fb": errToPath, "rewrite:a.test/v1;to://b.test": errToPath, "rewrite:a.test/v1;to:/../x": errToPath, "rewrite:a.test/v1;to:/a/%2e%2e/x": errToPath,
+		"rewrite:a.test/v1*;to:/x/..*": errToPath, "rewrite:a.test/v1*;to:/.*": errToPath, "rewrite:a.test/v1;to:/a//": errToPath, "rewrite:a.test/v1%2F*;to:/v2*": errToStar,
 		"rewrite:;to:/v2": errNoSite,
 	} {
 		if _, err := Read(line); !errors.Is(err, want) {

@@ -353,7 +353,7 @@ func (t cutLine) edit(r content.Rule, o options, text, with string) (rules []con
 		}
 		// Of /v1* and /v2/* the names behind would run into each other.
 		if star := strings.HasSuffix(old, "*"); star != strings.HasSuffix(text, "*") || strings.HasSuffix(old, "/*") != strings.HasSuffix(text, "/*") ||
-			strings.Contains(old, "*/") || strings.Contains(text, "*/") {
+			strings.Contains(old, "*/") || strings.Contains(text, "*/") || star && strings.Contains(strings.ToLower(old), "%2f") {
 			return nil, "", errToStar
 		} else if star { // cleanPath leaves out /*
 			r.Path, into = cmp.Or(r.Path, "/*"), cmp.Or(into, "/*")
@@ -449,8 +449,8 @@ func (t cutLine) edit(r content.Rule, o options, text, with string) (rules []con
 // unclearPath: a new path that a site could read in another way than the person
 // meant it, or that looks like another site.
 func unclearPath(written, path string) bool {
-	return strings.Contains(strings.ToLower(written), "%2f") || strings.Contains(path, "//") ||
-		slices.ContainsFunc(strings.Split(path, "/"), func(s string) bool { return s == "." || s == ".." })
+	return strings.Contains(strings.ToLower(written), "%2f") || strings.Contains(written, "//") || strings.Contains(path, "//") ||
+		slices.ContainsFunc(strings.Split(strings.TrimSuffix(path, "*"), "/"), func(s string) bool { return s == "." || s == ".." })
 }
 
 // answers: only answers have this header.

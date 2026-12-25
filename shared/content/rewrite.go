@@ -35,6 +35,9 @@ func (r *Rule) rewrite(u *url.URL) bool {
 	if raw == "" {
 		raw = "/"
 	}
+	for strings.HasPrefix(raw, "//") { // which would look like another site
+		raw = raw[1:]
+	}
 	now, err := url.PathUnescape(raw)
 	if err != nil || now == path {
 		return false
