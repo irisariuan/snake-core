@@ -391,6 +391,7 @@ three can stand there several times, and then all must be true.
   are for an empty one.
 - Capital letters count, but not in the name of a header.
 - Parameters are written as they read: `"q=a b"` is for `?q=a%20b` and `?q=a+b`.
+  Write `*` for an `&`, a line break, or a space at the start or end of a value.
 - `param=`, `reqheader=`, `respheader=` and `status=` go by what the app and the
   site sent, whatever other rules changed. `method=` goes by the method that an
   extension gave the request.

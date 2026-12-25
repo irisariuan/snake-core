@@ -112,6 +112,18 @@ func TestHold(t *testing.T) {
 		t.Fatal("answered twice")
 	}
 
+	// What a rule changed and the person left alone stays as the app sent it.
+	x, req = held(h, "one", ctx)
+	x.sent = http.Header{"X-A": {"app"}}
+	id, out = hold(t, h, x, req)
+	d, _ = h.Draft(id)
+	d.Headers = append(d.Headers, "x-b: 2")
+	h.LetGo(id, Answer{Draft: &d})
+	ended(t, out)
+	if x.sent.Get("X-A") != "app" || x.sent.Get("X-B") != "2" || req.Header.Get("X-A") != "1" {
+		t.Fatalf("%v", x.sent)
+	}
+
 	x, req = held(h, "one", ctx)
 	id, out = hold(t, h, x, req)
 	h.LetGo(id, Answer{Stop: true})

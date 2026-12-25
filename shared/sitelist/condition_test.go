@@ -49,7 +49,7 @@ func TestConditions(t *testing.T) {
 		}
 	}
 	for line, want := range map[string]error{
-		`drop[param="=1"]:a.test`: errCondParam, `drop[param="?id=1"]:a.test`: errCondParam, `drop[param="id = 1"]:a.test`: errCondParam, `drop[param="q=a%20b"]:a.test`: errCondPercent, `drop[param="utm_*=1"]:a.test`: errCondStar, `drop[reqheader=X-*]:a.test`: errCondStar, `drop[reqheader="X-A: a\nb"]:a.test`: errCondValue, `drop[param="a=1&b=2"]:a.test`: errCondAnd,
+		`drop[param="=1"]:a.test`: errCondParam, `drop[param="?id=1"]:a.test`: errCondParam, `drop[param="id = 1"]:a.test`: errCondParam, `drop[param="q=1 "]:a.test`: errCondParam, `drop[param="q=a\nb"]:a.test`: errCondParam, `drop[param="q=a%20b"]:a.test`: errCondPercent, `drop[param="utm_*=1"]:a.test`: errCondStar, `drop[reqheader=X-*]:a.test`: errCondStar, `drop[reqheader="X-A: a\nb"]:a.test`: errCondValue, `drop[param="a=1&b=2"]:a.test`: errCondAnd,
 		`drop[reqheader="a b"]:a.test`: errCondHeader, `drop[reqheader="x=1"]:a.test`: errCondHeader,
 		`drop[reqheader="Host: b.test"]:a.test`: errCondHost, `drop[respheader=upgrade]:a.test`: errCondConn,
 		`drop[reqheader=x: 1]:a.test`: errNeedQuotes, `drop[in=upload;respheader=x]:a.test;text:a`: errStatusDown,

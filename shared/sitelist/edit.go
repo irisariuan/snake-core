@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"golang.org/x/net/http/httpguts"
 
@@ -216,7 +217,7 @@ func readCondition(v string, sep byte) (c content.Condition, err error) {
 		switch {
 		case strings.Contains(v, "&"):
 			return c, errCondAnd
-		case name == "" || name[0] == '?' || strings.TrimSpace(name) != name:
+		case name == "" || name[0] == '?' || strings.TrimSpace(name) != name || strings.TrimSpace(value) != value || strings.ContainsFunc(v, unicode.IsControl):
 			return c, errCondParam
 		case percentRe.MatchString(v):
 			return c, errCondPercent
