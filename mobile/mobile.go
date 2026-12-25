@@ -246,7 +246,8 @@ func (c *Core) SetOnline(online bool) {
 // SetMetered tells the core whether data costs on the network the device is
 // on (Android: no NET_CAPABILITY_NOT_METERED; iPhone: NWPath.isExpensive or
 // isConstrained). Nothing large is downloaded there to compare tunnels. Call
-// it before Start and at every change, before NetworkChanged; until it is
+// it before Start and at every change: true before NetworkChanged, false after
+// it, or the first test would still be on the old network. Until it is
 // called, data costs.
 func (c *Core) SetMetered(metered bool) {
 	if c.free.Swap(!metered) != metered {
