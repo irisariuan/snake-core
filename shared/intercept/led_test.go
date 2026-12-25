@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"io"
 	"net"
@@ -164,6 +165,19 @@ func TestLedNotAway(t *testing.T) {
 	}
 	if len(s.seen) != 0 {
 		t.Error("the old site was asked")
+	}
+	// Nor where its certificate is for the right name, but not to be trusted,
+	// or it cannot hide the name that has to be.
+	s = newSite(t, nil)
+	s.roots = x509.NewCertPool()
+	for _, echOnly := range []bool{false, true} {
+		r = newRig(t, s, everywhere{})
+		r.Configure(config.MITM{On: true, ECHOnly: echOnly}, lists(map[int][]string{1: {secretName}}))
+		r.to = publicName
+		if c, err := tls.Dial("tcp", r.ln.Addr().String(), &tls.Config{ServerName: secretName, InsecureSkipVerify: true}); err == nil {
+			c.Close()
+			t.Errorf("ECH only %v: got the old site", echOnly)
+		}
 	}
 }
 

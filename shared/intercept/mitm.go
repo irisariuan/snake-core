@@ -1201,6 +1201,8 @@ func (m *Proxy) connect(r Request, k key, echOnly, hide, fakes bool) (site *tls.
 	ctx, cancel := context.WithTimeout(context.Background(), handshakeTimeout)
 	defer cancel()
 	names := m.namesOf(r)
+	// led: the server may be that of r.To, so the app is not left alone with it.
+	led := !fakes && r.To != "" && net.ParseIP(r.To) == nil
 	raw := r.Up
 	for i, name := range names {
 		if i > 0 && !nextName(r, name, err) {
@@ -1242,13 +1244,20 @@ func (m *Proxy) connect(r Request, k key, echOnly, hide, fakes bool) (site *tls.
 			}
 			return site, as, nil, nil
 		}
+		led = led && !(name == r.To && notNamed(err, r.To))
 		raw = nil // used up
 	}
 	if err == nil {
 		m.noECH.Add(1)
+		if led && raw != nil {
+			raw.Close()
+		}
+		if led {
+			return nil, "", nil, errNotLed
+		}
 		return nil, "", raw, nil
 	}
-	if no := (*tls.CertificateVerificationError)(nil); !fakes && r.To != "" && net.ParseIP(r.To) == nil && !errors.As(err, &no) {
+	if led {
 		// Left alone the app would ask for its own name, and the same servers
 		// may have that site too.
 		m.siteErr.Add(1)
@@ -1343,8 +1352,14 @@ func (m *Proxy) namesOf(r Request) []string {
 // app's own, where a rule leads to another name, only of a server that proved
 // not to be that one: else it could show the site that the rule leads away from.
 func nextName(r Request, name string, err error) bool {
+	return name != r.Name || net.ParseIP(r.To) != nil || notNamed(err, r.To)
+}
+
+// notNamed reports whether err is that a certificate is for other names than
+// this. One that is only not to be trusted tells nothing of them.
+func notNamed(err error, name string) bool {
 	var no *tls.CertificateVerificationError
-	return name != r.Name || net.ParseIP(r.To) != nil || errors.As(err, &no)
+	return errors.As(err, &no) && len(no.Certificates) > 0 && no.Certificates[0].VerifyHostname(name) != nil
 }
 
 // other reports whether the second name of namesOf was the right one lately,

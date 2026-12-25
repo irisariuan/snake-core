@@ -165,8 +165,9 @@ the site:
 - `redirect:` takes a site or an address, with one name or one address behind
   `to:`. The app does not notice, and a secure site needs a certificate for the
   old name. With HTTPS interception on for the old name Snake makes that one, and
-  asks the new server for the new name. Without it the server is asked for the
-  old one, and may even have that very site. `redirect[mode=connect]:` is the same rule. `mode=browser` is
+  asks the new server for the new name. Without it, also for an app that does not
+  accept Snake's certificate, the server is asked for the old one, and may even
+  have that very site. `redirect[mode=connect]:` is the same rule. `mode=browser` is
   gone: a rule that still has it blocks its site. To send a browser to another
   site, answer with a `fake:` rule.
 
