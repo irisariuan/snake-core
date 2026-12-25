@@ -84,10 +84,18 @@ type TunnelHealth struct {
 	Country      string `json:"country,omitempty"`
 	CountryError string `json:"country_error,omitempty"`
 
+	// Mbps is how fast a download through it was, measured only while a
+	// policy chooses by that (speed.go), and SpeedChecked when it was last
+	// tried. SpeedError is why the last try failed; Mbps is then an older one.
+	Mbps         float64   `json:"mbps,omitempty"`
+	SpeedChecked time.Time `json:"speed_checked,omitzero"`
+	SpeedError   string    `json:"speed_error,omitempty"`
+
 	fails    int
 	answered bool      // to a check, ever
 	asked    time.Time // when the country was last asked for
 	stale    bool      // the network changed since
+	speedOld bool      // the same, since the speed was measured
 }
 
 // healthOf is the health of the tunnel that was open then.
@@ -128,6 +136,14 @@ type healthNeed struct {
 	// compare: how fast it is decides whether it is used, so it must be
 	// known while it is not.
 	compare bool
+	// speeds are the policies whose choice its download speed decides too.
+	speeds []speedNeed
+}
+
+// speedNeed is a policy that chooses by speed.
+type speedNeed struct {
+	tunnels []string
+	country string
 }
 
 // healthNeeds are the tunnels to check, by id: those of the policies that
@@ -162,7 +178,10 @@ func healthNeeds(cfg *config.Config, at string) map[string]healthNeed {
 			if p.Country != "" {
 				n.countries = append(n.countries, p.Country)
 			}
-			n.compare = n.compare || len(p.Tunnels) > 1 && p.Selection == config.SelectLatency
+			n.compare = n.compare || len(p.Tunnels) > 1 && p.Measured()
+			if len(p.Tunnels) > 1 && p.MeasuresSpeed() {
+				n.speeds = append(n.speeds, speedNeed{p.Tunnels, p.Country})
+			}
 			out[id] = n
 		}
 	}
@@ -245,7 +264,9 @@ func (d *Daemon) checkDue(ctx context.Context) (soon bool) {
 	d.mu.Lock()
 	if !d.closed && !d.offline && !paused {
 		now := time.Now()
-		for id, n := range healthNeeds(d.cfg, at) {
+		needs := healthNeeds(d.cfg, at)
+		d.testSpeedsLocked(ctx, needs)
+		for id, n := range needs {
 			tun, ok := d.tunnels[id]
 			if !ok {
 				continue
@@ -399,13 +420,25 @@ func (d *Daemon) sendHealthLocked() {
 
 // recheckLocked has every tunnel looked at again soon: on another network
 // a server may answer that did not, and a new session may come out
-// elsewhere. d.mu is held.
-func (d *Daemon) recheckLocked() {
+// elsewhere. moved: this is another network, so the speeds may differ too.
+// d.mu is held.
+func (d *Daemon) recheckLocked(moved bool) {
+	d.stopSpeedLocked()
 	for id, h := range d.health {
 		h.fails, h.Down, h.stale, h.asked, h.RTTMs = 0, false, true, time.Time{}, 0
+		h.speedOld = h.speedOld || moved // it counts until it is measured here
 		d.health[id] = h
 	}
-	d.picks = nil // another may be the fastest from here
+	// Another may be the fastest from here. Speeds are still known, so
+	// their choice stands, but may be left at once.
+	for policy, c := range d.picks {
+		if c.by == config.SelectLatency {
+			delete(d.picks, policy)
+		} else {
+			c.since = time.Time{}
+			d.picks[policy] = c
+		}
+	}
 	d.sendHealthLocked()
 }
 
@@ -467,46 +500,7 @@ func probeTunnel(ctx context.Context, tun engine.Tunnel) (time.Duration, error) 
 func tunnelCountry(ctx context.Context, tun engine.Tunnel) (ip, country string, err error) {
 	ctx, cancel := context.WithTimeout(ctx, countryWait)
 	defer cancel()
-	// The name is looked up through the tunnel as well.
-	server := tunnelDNS
-	if i := slices.IndexFunc(tun.DNS(), tun.Has); i >= 0 {
-		server = tun.DNS()[i]
-	}
-	r := &net.Resolver{PreferGo: true, Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
-		c, err := tun.DialContext(ctx, network[:3], netip.AddrPortFrom(server, 53).String())
-		if err != nil || !strings.HasPrefix(network, "udp") {
-			return c, err
-		}
-		return datagrams{c}, nil
-	}}
-	tr := &http.Transport{
-		DisableKeepAlives: true,
-		DialContext: func(ctx context.Context, _, addr string) (net.Conn, error) {
-			host, port, err := net.SplitHostPort(addr)
-			if err != nil {
-				return nil, err
-			}
-			ips := []netip.Addr{}
-			if a, err := netip.ParseAddr(host); err == nil {
-				ips = append(ips, a)
-			} else if ips, err = r.LookupNetIP(ctx, "ip", host+"."); err != nil {
-				return nil, err
-			}
-			// IPv4 first, as most tunnels carry nothing else.
-			slices.SortStableFunc(ips, func(a, b netip.Addr) int { return a.Unmap().BitLen() - b.Unmap().BitLen() })
-			err = errNotCheckable
-			for _, a := range ips {
-				if a = a.Unmap(); !tun.Has(a) {
-					continue
-				}
-				var c net.Conn
-				if c, err = tun.DialContext(ctx, "tcp", net.JoinHostPort(a.String(), port)); err == nil {
-					return c, nil
-				}
-			}
-			return nil, err
-		},
-	}
+	tr := &http.Transport{DisableKeepAlives: true, DialContext: tunnelDial(tun)}
 	cl := &http.Client{Transport: tr, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, countryURL, nil)
 	if err != nil {
@@ -535,6 +529,47 @@ func tunnelCountry(ctx context.Context, tun engine.Tunnel) (ip, country string, 
 		return "", "", errors.New("the site that knows the country did not say it")
 	}
 	return addr.String(), country, nil
+}
+
+// tunnelDial opens connections to a host and port through the tunnel or
+// nowhere; the host's name is looked up through it as well.
+func tunnelDial(tun engine.Tunnel) func(ctx context.Context, network, addr string) (net.Conn, error) {
+	server := tunnelDNS
+	if i := slices.IndexFunc(tun.DNS(), tun.Has); i >= 0 {
+		server = tun.DNS()[i]
+	}
+	r := &net.Resolver{PreferGo: true, Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
+		c, err := tun.DialContext(ctx, network[:3], netip.AddrPortFrom(server, 53).String())
+		if err != nil || !strings.HasPrefix(network, "udp") {
+			return c, err
+		}
+		return datagrams{c}, nil
+	}}
+	return func(ctx context.Context, _, addr string) (net.Conn, error) {
+		host, port, err := net.SplitHostPort(addr)
+		if err != nil {
+			return nil, err
+		}
+		ips := []netip.Addr{}
+		if a, err := netip.ParseAddr(host); err == nil {
+			ips = append(ips, a)
+		} else if ips, err = r.LookupNetIP(ctx, "ip", host+"."); err != nil {
+			return nil, err
+		}
+		// IPv4 first, as most tunnels carry nothing else.
+		slices.SortStableFunc(ips, func(a, b netip.Addr) int { return a.Unmap().BitLen() - b.Unmap().BitLen() })
+		err = errNotCheckable
+		for _, a := range ips {
+			if a = a.Unmap(); !tun.Has(a) {
+				continue
+			}
+			var c net.Conn
+			if c, err = tun.DialContext(ctx, "tcp", net.JoinHostPort(a.String(), port)); err == nil {
+				return c, nil
+			}
+		}
+		return nil, err
+	}
 }
 
 // tunnelDNS is asked through a tunnel whose server names no resolver.

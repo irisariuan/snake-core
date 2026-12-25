@@ -6,12 +6,13 @@ import (
 
 	"github.com/irisariuan/snake-core/shared/choose"
 	"github.com/irisariuan/snake-core/shared/config"
+	"github.com/irisariuan/snake-core/shared/speedtest"
 )
 
 // The fastest tunnel: a policy may leave the order of its tunnels to how
-// fast they answer (config.SelectLatency), as on the router. The router
-// can also compare download speeds; a computer or phone does not, as that
-// costs megabytes on whatever network it is on.
+// fast they answer (config.SelectLatency), how fast downloads are
+// (config.SelectSpeed, see speed.go) or both (config.SelectBalanced), as on
+// the router.
 
 const (
 	// switchMargin is how much faster, in percent, another tunnel must
@@ -26,13 +27,40 @@ const (
 type pick struct {
 	id    string
 	since time.Time
+	by    string // what it went by (basisLocked)
+}
+
+// basisLocked is what a policy with this Selection goes by now: how fast its
+// tunnels answer until their speeds are known, also where they cannot be
+// measured. d.mu is held.
+func (d *Daemon) basisLocked(policy int, by string, tunnels []string) string {
+	if by == config.SelectLatency {
+		return by
+	}
+	known, all := false, true
+	for _, id := range tunnels {
+		h := d.healthOfLocked(id, d.tunnels[id])
+		// Where all hardly move, it is the test that does not work.
+		known = known || h.Mbps > speedtest.Slowest
+		// Only one that answers is measured.
+		all = all && (!h.OK || !h.SpeedChecked.IsZero())
+	}
+	// One that connected anew has no speed yet: the others' still count.
+	if known && (all || d.metered() || d.picks[policy].by == by) {
+		return by
+	}
+	return config.SelectLatency
 }
 
 // pickLocked chooses for one policy among tunnels, the usable ones in the
-// policy's order; short says that others of its tunnels are not usable now.
-// d.mu is held.
-func (d *Daemon) pickLocked(policy int, tunnels []string, short bool, now time.Time) pick {
+// policy's order, by config.Policy.Selection; short says that others of its
+// tunnels are not usable now. d.mu is held.
+func (d *Daemon) pickLocked(policy int, by string, tunnels []string, short bool, now time.Time) pick {
 	cur := d.picks[policy]
+	by = d.basisLocked(policy, by, tunnels)
+	if cur.by != by {
+		cur = pick{} // the person changed how it chooses, or speeds came in
+	}
 	curAt := slices.Index(tunnels, cur.id)
 	all := true
 	ts := make([]choose.Tunnel, len(tunnels))
@@ -45,9 +73,13 @@ func (d *Daemon) pickLocked(policy int, tunnels []string, short bool, now time.T
 		}
 		if h.fails == 0 {
 			ts[i].RTT = h.RTTMs // 0: it leads to no server a check asks
+			ts[i].Mbps = h.Mbps // 0: not measured
+			if h.Mbps == 0 && (i != curAt || h.SpeedError != "") {
+				ts[i].Mbps = speedtest.Slowest // never the fastest unseen
+			}
 		}
 	}
-	next, costs := choose.Next(ts, curAt, cur.since, choose.Rules{By: choose.Latency, Margin: switchMargin, Stay: switchHold}, now)
+	next, costs := choose.Next(ts, curAt, cur.since, choose.Rules{By: by, Margin: switchMargin, Stay: switchHold}, now)
 	switch {
 	case next == curAt:
 		return cur
@@ -58,9 +90,9 @@ func (d *Daemon) pickLocked(policy int, tunnels []string, short bool, now time.T
 	case curAt < 0 && short:
 		// Whichever is left: a faster one may come back any moment, and
 		// need not wait out switchHold.
-		return pick{id: tunnels[next]}
+		return pick{id: tunnels[next], by: by}
 	}
-	return pick{tunnels[next], now}
+	return pick{tunnels[next], now, by}
 }
 
 // picksLocked chooses for every policy that leaves it to Snake, and
@@ -68,7 +100,7 @@ func (d *Daemon) pickLocked(policy int, tunnels []string, short bool, now time.T
 func (d *Daemon) picksLocked(now time.Time) map[int]string {
 	picks, first := map[int]pick{}, map[int]string{}
 	for _, own := range d.cfg.Policies {
-		if own.Selection != config.SelectLatency {
+		if !own.Measured() {
 			continue
 		}
 		p := d.cfg.Effective(own)
@@ -100,13 +132,17 @@ func (d *Daemon) picksLocked(now time.Time) map[int]string {
 			}
 			continue
 		}
-		c := d.pickLocked(p.ID, usable, short, now)
+		c := d.pickLocked(p.ID, own.Selection, usable, short, now)
 		if c.id == "" {
 			continue
 		}
 		picks[p.ID], first[p.ID] = c, c.id
 		if c.id != was.id {
-			d.logf("policy %d: tunnel %s answers fastest", p.ID, c.id)
+			if c.by != config.SelectLatency {
+				d.logf("policy %d: tunnel %s is the fastest", p.ID, c.id)
+			} else {
+				d.logf("policy %d: tunnel %s answers fastest", p.ID, c.id)
+			}
 		}
 	}
 	d.picks = picks

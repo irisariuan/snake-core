@@ -71,7 +71,7 @@ func TestFastestTunnel(t *testing.T) {
 	step("all down", time.Second, map[int]string{1: "c", 3: "b"})
 
 	d.mu.Lock()
-	d.recheckLocked()
+	d.recheckLocked(true)
 	left := len(d.picks)
 	d.mu.Unlock()
 	if left != 0 {

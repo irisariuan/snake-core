@@ -65,6 +65,7 @@ type Core struct {
 	off  *daemon.Offline
 	log  *daemon.Log
 	nets atomic.Pointer[[]netip.Prefix] // SetNetworks
+	free atomic.Bool                    // SetMetered(false)
 
 	mu   sync.Mutex
 	d    *daemon.Daemon
@@ -180,6 +181,7 @@ func (c *Core) start(sys platform.System, started func()) (err error) {
 		sys.Device().Close()
 		return err
 	}
+	d.Metered = func() bool { return !c.free.Load() }
 	ctx, cancel := context.WithCancel(context.Background())
 	go daemon.WatchSleep(ctx, 2*time.Second, 10*time.Second, d.Woke)
 	go d.WatchHome(ctx)
@@ -238,6 +240,24 @@ func (c *Core) SetOnline(online bool) {
 	c.mu.Unlock()
 	if d != nil {
 		d.SetOnline(online)
+	}
+}
+
+// SetMetered tells the core whether data costs on the network the device is
+// on (Android: no NET_CAPABILITY_NOT_METERED; iPhone: NWPath.isExpensive or
+// isConstrained). Nothing large is downloaded there to compare tunnels. Call
+// it before Start and at every change: true before NetworkChanged, false after
+// it, or the first test would still be on the old network. Until it is
+// called, data costs.
+func (c *Core) SetMetered(metered bool) {
+	if c.free.Swap(!metered) != metered {
+		return // nothing new
+	}
+	c.mu.Lock()
+	d := c.d
+	c.mu.Unlock()
+	if d != nil {
+		d.MeteredChanged()
 	}
 }
 

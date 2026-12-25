@@ -167,7 +167,7 @@ func TestCheckDownAndBack(t *testing.T) {
 		}
 	}
 	d.mu.Lock()
-	d.recheckLocked() // another network
+	d.recheckLocked(true) // another network
 	down := d.health["a"].Down
 	d.mu.Unlock()
 	if down {

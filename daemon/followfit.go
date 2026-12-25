@@ -1068,7 +1068,11 @@ func (f *followed) policy(cfg *config.Config, saved config.Router, rp follow.Pol
 		Domains: f.rulesHere(rp.Domains), ASNs: rp.ASNs, CIDRs: rp.CIDRs, Leak: followLeak(rp.Leak),
 		AtRouters: map[string]config.Place{saved.Key: {Action: config.PlaceRouterDecides}},
 		From:      &config.Origin{Router: saved.Key, ID: rp.ID}}
-	if rp.Selection != "" && rp.Selection != config.SelectPriority {
+	switch rp.Selection {
+	case "", config.SelectPriority:
+	case config.SelectSpeed, config.SelectBalanced:
+		p.Selection = rp.Selection
+	default:
 		p.Selection = config.SelectLatency
 	}
 	for _, n := range rp.Lists {
@@ -1238,9 +1242,6 @@ func (f *followed) notes(cfg *config.Config, saved config.Router, rp follow.Poli
 	}
 	if rp.IgnoreCNAME {
 		out = append(out, "The router goes by the name asked only. Here a site's other names count too.")
-	}
-	if rp.Selection != "" && rp.Selection != config.SelectPriority && rp.Selection != config.SelectLatency {
-		out = append(out, "The router chooses the tunnel by speed. Here it is the one that answers fastest.")
 	}
 	return out
 }

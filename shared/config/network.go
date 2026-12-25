@@ -47,13 +47,6 @@ type DeviceGroup struct {
 // tunnel would go out without one.
 var ErrNetwork = errors.New("these are the settings of a router; they cannot be used on this device")
 
-// How a policy of a router can choose among its tunnels, besides
-// SelectLatency.
-const (
-	SelectSpeed    = "speed"
-	SelectBalanced = "balanced"
-)
-
 // ValidateNetwork is Validate for the settings of a router.
 func (c *Config) ValidateNetwork() error {
 	if c.Network == nil {

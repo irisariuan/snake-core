@@ -122,6 +122,14 @@ type Daemon struct {
 	// picks are the tunnels the policies that go by speed try first
 	// (fastest.go).
 	picks map[int]pick
+	// Metered says whether data costs on the network the device is on, so
+	// that no speed is measured there (speed.go); nil: it never does. Set
+	// it before WatchHealth runs.
+	Metered func() bool
+	// speedTried is when a tunnel's speed was last measured, or tried to
+	// be; speedStop ends the tests on their way (nil: there are none).
+	speedTried map[string]time.Time
+	speedStop  context.CancelFunc
 
 	// asn are the address lists for asn: rules (asn.go).
 	asn asnLists
@@ -848,7 +856,8 @@ type TunnelStatus struct {
 }
 
 // features are Status.Features: "country" is a policy's expected_country,
-// "selection" its choice of the fastest tunnel, "dns_protocol" encrypted
+// "selection" its choice of the fastest tunnel and "selection_speed" by
+// download speed (config.SelectSpeed, SelectBalanced), "dns_protocol" encrypted
 // lookups (config.Leak.DNSProtocol), "sniff_sni" config.Config.SniffSNI,
 // "drop_mode" config.Policy.DropMode, "webrtc" config.Leak.WebRTC,
 // "own_dns": a policy's own choice about encrypted DNS wins over the
@@ -876,7 +885,7 @@ type TunnelStatus struct {
 // interception that name them, and the calls under /v1/extensions,
 // "extensions_cloud" POST /v1/extensions/cloud, "mitm_try" the calls of try.go,
 // and "changes" in "parsed" of /v1/mitm/live/{id}.
-var features = []string{"country", "selection", "dns_protocol", "own_dns", "sniff_sni", "drop_mode", "webrtc", "mitm", "all_private", "missing", "follow_router", "follow_own", "path", "problems", "mitm_rules", "mitm_activity", "policy_mitm", "mitm_move", "mitm_ech", "open_ech", "fake", "mitm_edit", "mitm_where", "mitm_rewrite", "keep_bodies", "mitm_messages", "mitm_again", "mitm_answers", "extensions", "policy_content", "mitm_lists", "mitm_try", "extensions_cloud"}
+var features = []string{"country", "selection", "selection_speed", "dns_protocol", "own_dns", "sniff_sni", "drop_mode", "webrtc", "mitm", "all_private", "missing", "follow_router", "follow_own", "path", "problems", "mitm_rules", "mitm_activity", "policy_mitm", "mitm_move", "mitm_ech", "open_ech", "fake", "mitm_edit", "mitm_where", "mitm_rewrite", "keep_bodies", "mitm_messages", "mitm_again", "mitm_answers", "extensions", "policy_content", "mitm_lists", "mitm_try", "extensions_cloud"}
 
 // Status is the daemon's state.
 type Status struct {
@@ -949,6 +958,9 @@ func (d *Daemon) Pause(dur time.Duration) {
 		p.Until = time.Now().Add(dur)
 	}
 	d.eng.SetPause(p)
+	d.mu.Lock()
+	d.stopSpeedLocked()
+	d.mu.Unlock()
 	if dur > 0 {
 		d.logf("routing paused for %s", dur)
 	} else {
@@ -1334,7 +1346,7 @@ func (d *Daemon) Woke(slept time.Duration) {
 	go d.renewAwake()
 	d.mu.Lock()
 	d.logf("awake after %v asleep: refreshing %d tunnel(s)", slept.Round(time.Second), len(d.tunnels))
-	d.renewLocked()
+	d.renewLocked(changed)
 	d.mu.Unlock()
 	if changed {
 		// Only this look saw it, WatchNetwork's will not.
@@ -1347,9 +1359,10 @@ func (d *Daemon) Woke(slept time.Duration) {
 }
 
 // renewLocked gives every tunnel a new session (none while offline: they
-// wait for the network) and forgets what was known about the network.
+// wait for the network) and forgets what was known about the network. moved:
+// it is another one, not the same after a sleep.
 // d.mu is held.
-func (d *Daemon) renewLocked() {
+func (d *Daemon) renewLocked(moved bool) {
 	// The router's home address may not be on this network.
 	d.setLocalLocked(nil, nil)
 	if !d.offline {
@@ -1360,7 +1373,7 @@ func (d *Daemon) renewLocked() {
 		}
 		d.eng.SetWaiting(maps.Clone(d.waiting))
 	}
-	d.recheckLocked()
+	d.recheckLocked(moved)
 	d.kickHealth()
 	// Another network: it may be home, or no longer home.
 	d.forgetRouterLocked()
@@ -1387,6 +1400,7 @@ func (d *Daemon) setOffline(off bool) bool {
 	}
 	d.offline = off
 	if off {
+		d.stopSpeedLocked()
 		d.logf("no network: %d tunnel(s) wait for one", len(d.tunnels))
 	} else {
 		d.logf("network is back")
@@ -1445,7 +1459,7 @@ func (d *Daemon) SetOnline(online bool) {
 		return
 	}
 	d.mu.Lock()
-	d.renewLocked()
+	d.renewLocked(true)
 	d.mu.Unlock()
 }
 
@@ -1532,7 +1546,7 @@ func (d *Daemon) WatchNetwork(ctx context.Context, every time.Duration) {
 func (d *Daemon) NetworkChanged() {
 	d.mu.Lock()
 	d.logf("network changed: refreshing %d tunnel(s)", len(d.tunnels))
-	d.renewLocked()
+	d.renewLocked(true)
 	// Tunnels that failed on the old network try again at once on the
 	// new one (nothing happens while offline). With d.mu held, see
 	// setOffline.
