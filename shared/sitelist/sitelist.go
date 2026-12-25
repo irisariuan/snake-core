@@ -340,7 +340,7 @@ func Compile(domains, rules []string) *List {
 	for i, line := range rules {
 		l, err := Read(line)
 		switch {
-		case err != nil && excludes(line):
+		case err != nil && Excludes(line):
 			return &List{set: &match.Set{}, shut: true}
 		case err != nil || l.Blank:
 			continue
@@ -359,8 +359,8 @@ func Compile(domains, rules []string) *List {
 	return out
 }
 
-// excludes: a line, maybe a wrong one, that says what to leave out.
-func excludes(line string) bool {
+// Excludes reports whether a line, maybe a wrong one, says what to leave out.
+func Excludes(line string) bool {
 	line = strings.TrimSpace(line)
 	p, _, _ := Cut(line)
 	site, _ := splitPath(strings.TrimPrefix(strings.TrimSpace(p.Where.in(line)), "="))

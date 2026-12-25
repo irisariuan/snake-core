@@ -858,6 +858,7 @@ type TunnelStatus struct {
 // PolicyWay.Problem, "mitm_rules" config.MITM.SiteRules and the mode
 // "intercept" of POST /v1/rules/check, "mitm_activity" engine.Record.Conn and
 // quiet=1 of /v1/mitm/live, "policy_mitm" config.Policy.MITM,
+// "mitm_lists" config.Config.MITMLists and the calls under /v1/mitm/lists,
 // "policy_content" config.Policy.Content and that /v1/mitm/move moves rules too,
 // "keep_bodies" config.MITM.KeepBodies and /v1/mitm/live/{id}/body,
 // "mitm_move" POST /v1/mitm/move, "mitm_ech" config.MITM.ECHAsSent,
@@ -867,7 +868,7 @@ type TunnelStatus struct {
 // "mitm_again" the calls of again.go,
 // "extensions" config.Config.Extensions, the rules and the lines of
 // interception that name them, and the calls under /v1/extensions.
-var features = []string{"country", "selection", "dns_protocol", "own_dns", "sniff_sni", "drop_mode", "webrtc", "mitm", "all_private", "missing", "follow_router", "follow_own", "path", "problems", "mitm_rules", "mitm_activity", "policy_mitm", "mitm_move", "mitm_ech", "open_ech", "fake", "mitm_edit", "keep_bodies", "mitm_messages", "mitm_again", "extensions", "policy_content"}
+var features = []string{"country", "selection", "dns_protocol", "own_dns", "sniff_sni", "drop_mode", "webrtc", "mitm", "all_private", "missing", "follow_router", "follow_own", "path", "problems", "mitm_rules", "mitm_activity", "policy_mitm", "mitm_move", "mitm_ech", "open_ech", "fake", "mitm_edit", "keep_bodies", "mitm_messages", "mitm_again", "extensions", "policy_content", "mitm_lists"}
 
 // Status is the daemon's state.
 type Status struct {

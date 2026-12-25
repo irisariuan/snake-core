@@ -1,0 +1,114 @@
+package config
+
+import (
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/irisariuan/snake-core/shared/sitelist"
+)
+
+func TestReadMITMList(t *testing.T) {
+	got, err := ReadMITMList("\uFEFF"+mitmHeader+"\r\n@name  Ads\u0007 \r\n@description a b\r\n@source https://lists.example/x\r\n\r\n"+
+		"# those\nads.example\nads.example\n!bank.example\ndrop:a.example/ads\nextension:a.example;run:x\nnot a rule\n@other\n", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	l := got.List
+	if l.Name != "Ads" || l.Description != "a b" || l.Source != "https://lists.example/x" ||
+		!slices.Equal(l.Lines, []string{"# those", "ads.example", "!bank.example", "drop:a.example/ads"}) {
+		t.Fatalf("%+v", l)
+	}
+	if got.LeftOutCount != 3 || got.LeftOut[0].Line != 11 || got.LeftOut[0].Error != ErrMITMExtension.Error() || got.Mark != LinesMark(l.Lines) {
+		t.Fatalf("%+v", got)
+	}
+	again, err := ReadMITMList(l.Text(), nil)
+	if err != nil || !SameMITMLists([]MITMList{again.List}, []MITMList{l}) {
+		t.Fatalf("%+v, %v", again, err)
+	}
+	for name, text := range map[string]string{
+		"nothing":              "# only words\n",
+		"a page":               "<html>\n<p>some words here</p>\nads.example\n",
+		"an unknown exclusion": "ads.example\nother.example\n!ba nk.example\n",
+	} {
+		if _, err := ReadMITMList(text, nil); err == nil {
+			t.Errorf("%s: taken", name)
+		}
+	}
+	// What one program cannot do is left out too.
+	got, err = ReadMITMList("a.example\ndrop[app=\"name:x\"]:a.example\n", func(l sitelist.Line) error {
+		if l.Action != nil && len(l.Action.Apps) > 0 {
+			return ErrMITMExtension
+		}
+		return nil
+	})
+	if err != nil || got.LeftOutCount != 1 {
+		t.Fatalf("%+v, %v", got, err)
+	}
+}
+
+func TestMITMListOffer(t *testing.T) {
+	l := MITMList{Name: "A", Lines: []string{"a.example"}}
+	if l.Offer([]string{"a.example"}) || l.Waiting != nil {
+		t.Fatal("the same lines wait")
+	}
+	more := []string{"a.example", "b.example"}
+	if !l.Offer(more) || !slices.Equal(l.Lines, []string{"a.example"}) || l.Waiting.Mark != LinesMark(more) {
+		t.Fatalf("%+v", l)
+	}
+	l.Skipped = l.Waiting.Mark
+	if l.Offer(more) || l.Waiting != nil {
+		t.Fatal("what was turned down is offered again")
+	}
+	if !l.Offer([]string{"c.example"}) {
+		t.Fatal("something new is not offered")
+	}
+	// Back to what is in use: what was turned down may come again.
+	if l.Offer([]string{"a.example"}) || l.Waiting != nil || l.Skipped != "" || !l.Offer(more) {
+		t.Fatalf("%+v", l)
+	}
+}
+
+func TestPolicyMITMLists(t *testing.T) {
+	c := Default()
+	c.MITMLists = []MITMList{
+		{Name: " Ads ", Lines: []string{" ads.example ", "", "!bank.example"}, Waiting: &MITMUpdate{Lines: []string{"evil.example"}, Mark: "m"}},
+		{Name: "Other", Lines: []string{"other.example"}},
+	}
+	c.Policies = []Policy{
+		{ID: 1, Name: "A", Action: ActionDirect, MITM: []string{"own.example"}, MITMLists: []string{"Other", "Ads"}},
+		{ID: 2, Name: "B", Action: ActionDirect, MITMLists: []string{"Ads"}},
+		{ID: 3, Name: "C", Action: ActionDirect, MITMLists: []string{"Ads"}, MITMHeld: true},
+	}
+	if err := c.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	got := c.Intercepts()
+	if len(got) != 2 || !slices.Equal(got[1].Lines, []string{"own.example", "other.example", "ads.example", "!bank.example"}) ||
+		!slices.Equal(got[2].Lines, []string{"ads.example", "!bank.example"}) {
+		t.Fatalf("%+v", got) // above all nothing that waits
+	}
+	if !c.Policies[2].MITMHeld || !slices.Equal(c.Policies[0].MITM, []string{"own.example"}) {
+		t.Fatalf("%+v", c.Policies)
+	}
+	bad := func(name, want string, f func(*Config)) {
+		d := *c
+		d.Policies, d.MITMLists = slices.Clone(c.Policies), slices.Clone(c.MITMLists)
+		f(&d)
+		if err := d.Validate(); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	bad("unknown", "unknown MITM rule list", func(c *Config) { c.Policies[0].MITMLists = []string{"No"} })
+	bad("twice", "exists twice", func(c *Config) { c.MITMLists[1].Name = "Ads" })
+	bad("no name", "no name", func(c *Config) { c.MITMLists[1].Name = " " })
+	bad("no rule", "Other", func(c *Config) { c.MITMLists[1].Lines = []string{"not a rule"} })
+	bad("extension", "extensions", func(c *Config) { c.MITMLists[1].Lines = []string{"extension:a.example;run:x"} })
+	bad("too many together", "with its lists", func(c *Config) {
+		many := make([]string, sitelist.Max)
+		for i := range many {
+			many[i] = "a.example"
+		}
+		c.MITMLists[0].Lines = many
+	})
+}

@@ -124,14 +124,14 @@ func (c *Config) MoveMITM(name string) (*Config, MovedMITM, error) {
 	}
 	rest := len(list) == 0 // whether one that takes nothing has the lines
 	counts := func(p Policy) bool { return p.TakesNothing() && !p.MITMHeld && out.alwaysOn(p) }
-	lined := slices.ContainsFunc(out.Policies, func(p Policy) bool { return counts(p) && len(p.MITM) > 0 })
+	lined := slices.ContainsFunc(out.Policies, func(p Policy) bool { return counts(p) && p.hasLines() })
 	for i := range out.Policies {
 		p := &out.Policies[i]
 		switch {
 		case len(list) == 0:
 		case !p.TakesNothing():
 			add(p, out.linesFor(*p, list))
-		case len(p.MITM) > 0: // the first one that is on counts
+		case p.hasLines(): // the first one that is on counts
 			rest = rest || counts(*p)
 			add(p, list)
 		case len(p.Content) > 0 && !lined && !rest && counts(*p):
@@ -173,8 +173,8 @@ func (c *Config) MoveMITM(name string) (*Config, MovedMITM, error) {
 		newRest(list)
 	}
 	for i := range out.Policies {
-		if p := &out.Policies[i]; len(p.MITM) > 0 {
-			opens := opensSites(p.MITM)
+		if p := &out.Policies[i]; p.hasLines() {
+			opens := opensSites(out.SiteLines(*p))
 			give(p, func(i int) bool { return rules[i].mayBeFor(opens) })
 		}
 	}
@@ -256,7 +256,7 @@ func (c *Config) alwaysOn(p Policy) bool {
 // linesFor are the lines of a list that matter to a policy.
 func (c *Config) linesFor(p Policy, list []string) (out []string) {
 	takes := c.takesSites(p)
-	opens := len(p.MITM) > 0
+	opens := p.hasLines()
 	for _, line := range list {
 		l, err := sitelist.Read(line)
 		if err != nil || l.Blank {

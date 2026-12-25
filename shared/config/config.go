@@ -170,6 +170,9 @@ type Policy struct {
 	// rule leads (HoldRedirects), and the person has not said yet that they
 	// count here too.
 	MITMHeld bool `json:"mitm_held,omitempty"`
+	// MITMLists are the names of lists (Config.MITMLists) whose lines count
+	// as if they stood behind those of MITM.
+	MITMLists []string `json:"mitm_lists,omitempty"`
 	// From is set on a policy that a profile takes from a router it follows.
 	From *Origin `json:"from,omitempty"`
 	// Platform are the policy's settings that only a kind of router knows,
@@ -766,6 +769,8 @@ type Config struct {
 	Tunnels   []Tunnel   `json:"tunnels"`
 	Policies  []Policy   `json:"policies"`
 	RuleLists []RuleList `json:"rule_lists"`
+	// MITMLists are lists of lines for sites that policies can share.
+	MITMLists []MITMList `json:"mitm_lists,omitempty"`
 	// Routers are the saved routers of connected mode.
 	Routers []Router `json:"routers,omitempty"`
 	// RouterPort is where to look for a router that is not saved yet
@@ -1272,6 +1277,9 @@ func (c *Config) validate() error {
 		if err := checkRules(p.Domains, p.CIDRs, tags); err != nil {
 			return fmt.Errorf("%s: %w", where, err)
 		}
+	}
+	if err := c.checkMITMLists(); err != nil {
+		return err
 	}
 	if err := c.checkDevices(); err != nil {
 		return err

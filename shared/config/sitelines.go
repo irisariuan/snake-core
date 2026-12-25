@@ -11,6 +11,10 @@ import (
 
 // siteLines checks a policy's lines, and leaves the empty ones out.
 func siteLines(lines []string) (out []string, err error) {
+	return checkedLines(lines, checkSiteLine)
+}
+
+func checkedLines(lines []string, check func(sitelist.Line, error) error) (out []string, err error) {
 	if len(lines) > sitelist.Max {
 		return nil, fmt.Errorf("more than %d sites", sitelist.Max)
 	}
@@ -19,7 +23,7 @@ func siteLines(lines []string) (out []string, err error) {
 		if line = strings.TrimSpace(line); line == "" {
 			continue
 		}
-		if err := checkSiteLine(n.Read(line)); err != nil {
+		if err := check(n.Read(line)); err != nil {
 			return nil, fmt.Errorf("%q: %w", line, err)
 		}
 		out = append(out, line)
@@ -81,11 +85,14 @@ func (c *Config) OldSiteLines() error {
 }
 
 // HasMITM reports whether the policy says something about interception.
-func (p *Policy) HasMITM() bool { return len(p.MITM)+len(p.Content) > 0 }
+func (p *Policy) HasMITM() bool { return p.hasLines() || len(p.Content) > 0 }
+
+// hasLines reports whether it has lines for sites, its own or in lists.
+func (p *Policy) hasLines() bool { return len(p.MITM)+len(p.MITMLists) > 0 }
 
 // Intercept is what a policy says about interception.
 type Intercept struct {
-	Lines   []string      // Policy.MITM
+	Lines   []string      // Config.SiteLines
 	Content []ContentRule // Policy.Content
 }
 
@@ -95,7 +102,7 @@ func (c *Config) Intercepts() map[int]Intercept {
 	out := map[int]Intercept{}
 	for _, p := range c.Policies {
 		if p.HasMITM() && !p.MITMHeld {
-			out[p.ID] = Intercept{p.MITM, p.Content}
+			out[p.ID] = Intercept{c.SiteLines(p), p.Content}
 		}
 	}
 	return out
@@ -122,7 +129,7 @@ var redirects = regexp.MustCompile(`(?i)redirect\s*[:\[]`)
 func (c *Config) HoldRedirects(was *Config, before func(Policy) Policy) {
 	for i := range c.Policies {
 		p := &c.Policies[i]
-		if len(p.MITM) == 0 || p.MITMHeld {
+		if !p.hasLines() || p.MITMHeld {
 			continue
 		}
 		now := c.Redirects(*p)
