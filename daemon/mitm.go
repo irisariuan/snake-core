@@ -273,6 +273,16 @@ func mitmRoutes(mux *http.ServeMux, d mitmAPI) {
 		}
 		writeJSON(w, a)
 	})
+	// Which sites of a policy, maybe one that is not saved, need interception,
+	// and whether they are intercepted: {"policy"} -> []config.NeedSite.
+	mux.HandleFunc("POST /v1/mitm/needs", func(w http.ResponseWriter, r *http.Request) {
+		var q struct{ Policy config.Policy }
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, configMax)).Decode(&q); err != nil {
+			fail(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		writeJSON(w, d.Config().MITMNeeds(q.Policy))
+	})
 	// Reads the text of a list that policies share (config.MITMList), and
 	// writes one as text. Nothing is saved, as with /v1/lists/read.
 	mux.HandleFunc("POST /v1/mitm/lists/read", func(w http.ResponseWriter, r *http.Request) {
@@ -387,7 +397,7 @@ func setsMITM(was, now *config.Config) bool {
 	// A policy that is gone takes its list along.
 	return slices.ContainsFunc(now.Policies, func(p config.Policy) bool {
 		w := policyBefore(was, p)
-		return !slices.Equal(w.MITM, p.MITM) || !slices.Equal(w.MITMLists, p.MITMLists) || !config.SameContent(w.Content, p.Content) || w.MITMHeld != p.MITMHeld
+		return !slices.Equal(w.MITM, p.MITM) || !slices.Equal(w.MITMLists, p.MITMLists) || !config.SameContent(w.Content, p.Content) || w.MITMHeld != p.MITMHeld || w.MITMAuto != p.MITMAuto
 	})
 }
 
@@ -443,10 +453,15 @@ func keepMITM(body []byte, was, now *config.Config, far bool) {
 		_, lines := sent.Policies[i]["mitm"]
 		_, content := sent.Policies[i]["content"]
 		_, shared := sent.Policies[i]["mitm_lists"]
-		if lines && content && shared {
+		_, auto := sent.Policies[i]["mitm_auto"]
+		if lines && content && shared && auto {
 			continue
 		}
 		w := policyBefore(was, *p)
+		if !auto {
+			p.MITMAuto = w.MITMAuto
+			p.MITMHeld = p.MITMHeld || w.MITMHeld && p.MITMAuto
+		}
 		if !shared {
 			for _, n := range w.MITMLists {
 				if _, ok := now.MITMList(n); ok {
@@ -463,7 +478,7 @@ func keepMITM(body []byte, was, now *config.Config, far bool) {
 		if !lines {
 			p.MITM = w.MITM
 			// Go leaves out empty lines: with rules it says itself whether they wait.
-			p.MITMHeld = w.MITMHeld && (!content || len(p.MITM)+len(p.MITMLists) > 0) || content && p.MITMHeld
+			p.MITMHeld = w.MITMHeld && (!content || len(p.MITM)+len(p.MITMLists) > 0 || p.MITMAuto) || content && p.MITMHeld
 		}
 	}
 }

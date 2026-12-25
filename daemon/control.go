@@ -49,6 +49,7 @@ func controlled(h http.Handler) http.Handler {
 		"GET /v1/mitm",
 		"GET /v1/mitm/ca",
 		"POST /v1/rules/check",
+		"POST /v1/mitm/needs",
 		"POST /v1/lists/read",
 		"POST /v1/lists/text",
 		"POST /v1/home/check",

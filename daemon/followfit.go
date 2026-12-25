@@ -583,7 +583,7 @@ func (f *followed) putPolicies(cfg *config.Config, saved config.Router, x found,
 			was := f.Known[rp.ID]
 			ruled := len(p.Domains)+len(p.ASNs)+len(p.CIDRs)+len(p.Lists) > 0
 			same := slices.Contains(was, nameMark(p.Name)) || ruled && slices.Contains(was, rulesMark(p.Domains, p.ASNs, p.CIDRs, p.Lists))
-			p.MITM, p.Content, p.MITMLists = now.MITM, now.Content, now.MITMLists
+			p.MITM, p.Content, p.MITMLists, p.MITMAuto = now.MITM, now.Content, now.MITMLists, now.MITMAuto
 			p.MITMHeld = now.MITMHeld || now.HasMITM() && !same
 		} else {
 			p.ID, p.Folder = next.policy, f.Folder

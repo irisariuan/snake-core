@@ -189,9 +189,11 @@ func (c *Config) MITMList(name string) (MITMList, bool) {
 }
 
 // SiteLines are a policy's lines for sites, its own first, then those of its
-// lists in their order. "!" in one of them leaves a site out of all.
+// lists in their order, then those it has by itself (MITMAuto). "!" in one of
+// them leaves a site out of all.
 func (c *Config) SiteLines(p Policy) []string {
-	if len(p.MITMLists) == 0 {
+	auto := c.autoLines(p)
+	if len(p.MITMLists)+len(auto) == 0 {
 		return p.MITM
 	}
 	out := slices.Clone(p.MITM)
@@ -200,7 +202,7 @@ func (c *Config) SiteLines(p Policy) []string {
 			out = append(out, l.Lines...)
 		}
 	}
-	return out
+	return append(out, auto...)
 }
 
 // SameMITMLists reports whether two sets of lists say the same.

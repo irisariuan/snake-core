@@ -47,6 +47,19 @@ func TestInterceptedRedirect(t *testing.T) {
 	if ask == nil || ask(context.Background(), "udp", query(t, "alias.example", dnsmessage.TypeHTTPS)) == nil || !slices.Contains(asked(r), "tokyo alias.example") {
 		t.Errorf("the alias: %v", asked(r))
 	}
+	// Without a line for it: only by itself.
+	for _, auto := range []bool{false, true} {
+		c := config.Default()
+		c.Policies = []config.Policy{{ID: 1, Name: "Moved", Enabled: true, Tunnels: []string{"tokyo"}, Domains: []string{"redirect:old.example;to:video.example", "bank.example"}, MITMAuto: auto}}
+		r.e.Set(decide.New(c, nil), r.e.tunnels)
+		if err := m.Configure(config.MITM{On: true}, c.Intercepts()); err != nil {
+			t.Fatal(err)
+		}
+		r.lookup(t, "old.example")
+		if ours, _ := r.browse(t, secure, "old.example"); ours != auto {
+			t.Errorf("by itself %v: intercepted %v", auto, ours)
+		}
+	}
 	// By the address.
 	set("redirect:198.51.100.1;to:203.0.113.10")
 	if to, _ := r.e.ledSite(decide.Flow{Dst: netip.MustParseAddr("198.51.100.1")}, decide.Verdict{Policy: 1, Redirect: "203.0.113.10"}, "old.example"); to != "203.0.113.10" {

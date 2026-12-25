@@ -178,6 +178,10 @@ type Policy struct {
 	// MITMLists are the names of lists (Config.MITMLists) whose lines count
 	// as if they stood behind those of MITM.
 	MITMLists []string `json:"mitm_lists,omitempty"`
+	// MITMAuto adds a line for each site of the policy that needs interception
+	// (MITMNeeds). A line with ! still leaves a site out. It is only set on
+	// the device itself too.
+	MITMAuto bool `json:"mitm_auto,omitempty"`
 	// From is set on a policy that a profile takes from a router it follows.
 	From *Origin `json:"from,omitempty"`
 	// Platform are the policy's settings that only a kind of router knows,
