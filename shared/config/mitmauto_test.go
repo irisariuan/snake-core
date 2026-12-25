@@ -127,10 +127,12 @@ func TestLedLines(t *testing.T) {
 	if err != nil || len(needs) != 1000 || needs[99].State != NeedAuto || needs[100].State != NeedLines {
 		t.Errorf("%v %d", err, len(needs))
 	}
-	for _, dear := range []Policy{{MITM: []string{"/(a{100}){1000}/"}}, {Domains: []string{"app:(name:curl):redirect:/(a{100}){1000}/;to:b.test"}}} {
-		if _, err := c.MITMNeeds(dear); err != errMITMCost {
-			t.Errorf("%v: %v", dear, err)
-		}
+	if _, err := c.MITMNeeds(Policy{MITM: []string{"/(a{100}){1000}/"}}); err != errMITMCost {
+		t.Error(err)
+	}
+	some := Policy{MITM: []string{`/^[^.]+\.[^.]+\.[^.]+\.[^.]+\.[^.]+\.x\.test$/`}, Domains: []string{"app:(name:curl):redirect:/(a{100}){1000}/;to:b.test", "redirect:a.test;to:b.test"}}
+	if got, err := c.MITMNeeds(some); err != nil || len(got) != 1 || got[0].Site != "a.test" {
+		t.Errorf("%v %v", got, err)
 	}
 	c.RuleLists = []RuleList{{Name: "big", Domains: p.Domains}}
 	many := Policy{Lists: slices.Repeat([]string{"big"}, 100_000)}

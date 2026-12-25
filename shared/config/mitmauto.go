@@ -125,19 +125,20 @@ const needsMax = 1000
 
 // MITMNeeds are the sites of a policy that need interception, and whether
 // they are intercepted. p need not be saved: an error is a line of it that could
-// not be.
+// not be, or lines that are too much work.
 func (c *Config) MITMNeeds(p Policy) ([]NeedSite, error) {
 	cost := 0
-	spend := func(line string) error { // before it is compiled
-		n := sitelist.Cost(line, mitmLineCost)
-		if cost += n; n > mitmLineCost || cost > mitmListCost {
-			return errMITMCost
+	spend := func(line string) bool { // before it is compiled
+		n := sitelist.Cost(line, mitmListCost)
+		if cost+n > mitmListCost {
+			return false
 		}
-		return nil
+		cost += n
+		return true
 	}
 	for _, l := range p.MITM {
-		if err := spend(l); err != nil {
-			return nil, err
+		if !spend(l) {
+			return nil, errMITMCost
 		}
 	}
 	if _, err := siteLines(p.MITM); err != nil {
@@ -158,8 +159,8 @@ func (c *Config) MITMNeeds(p Policy) ([]NeedSite, error) {
 	p.Lists = lists
 	lines := c.SiteLines(p)
 	rules := c.needRules(p)
-	rules = rules[:min(len(rules), needsMax)]
-	for _, r := range rules {
+	var read []string
+	for _, r := range rules[:min(len(rules), needsMax)] {
 		site := strings.TrimSpace(r)
 		if IsAppSite(site) {
 			at, err := AppSiteRule(site)
@@ -169,11 +170,11 @@ func (c *Config) MITMNeeds(p Policy) ([]NeedSite, error) {
 			site = site[at:]
 		}
 		site, _, _ = match.CutRedirect(site)
-		if err := spend(site); err != nil {
-			return nil, err
+		if spend(site) { // else nothing is told of it
+			read = append(read, r)
 		}
 	}
-	return Needs(lines, rules, p.MITMAuto, p.MITMHeld, c.MITM.On), nil
+	return Needs(lines, read, p.MITMAuto, p.MITMHeld, c.MITM.On), nil
 }
 
 // Needs is MITMNeeds for a policy with these lines and rules. The lines must
