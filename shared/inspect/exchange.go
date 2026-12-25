@@ -88,6 +88,10 @@ type Event struct {
 	// Cut: the body above is only the start.
 	ReqCut  bool `json:"req_cut,omitempty"`
 	RespCut bool `json:"resp_cut,omitempty"`
+	// The start of a body that is Protobuf (content.Protobuf), in place of the
+	// text above.
+	ReqData  []byte `json:"req_data,omitempty"`
+	RespData []byte `json:"resp_data,omitempty"`
 	// A body that is a picture (Hub.Pictures). Only the hub's events have
 	// it, so that it counts there from the start.
 	ReqImage  []byte `json:"-"`
@@ -156,6 +160,9 @@ type Exchange struct {
 	ctx     context.Context // the request's
 	method  string
 	status  int             // the answer's (0: there is none)
+	query   content.Query   // of target
+	sent    http.Header     // the request's headers, before any rule
+	got     http.Header     // the answer's
 	sized   bool            // the request said how long its body is
 	socket  bool            // the request asks for a WebSocket
 	faked   bool            // the answer is a rule's own
@@ -193,8 +200,23 @@ func (x *Exchange) pick(host, direction, where string) []*content.Rule {
 	return x.pickAt(host, direction, where, x.status)
 }
 
+// asked is what rules go by: the request as the app sent it, or a person who
+// changed it, and the answer as it came to Response.
+func (x *Exchange) asked(host string, status int) content.Request {
+	return content.Request{Host: host, Path: x.path, Method: x.method, Query: x.query, Header: x.sent, Status: status, Answer: x.got}
+}
+
 func (x *Exchange) pickAt(host, direction, where string, status int) []*content.Rule {
-	return content.Pick(x.o.Rules, content.Request{Host: host, Path: x.path, Method: x.method, Status: status}, direction, where)
+	return content.Pick(x.o.Rules, x.asked(host, status), direction, where)
+}
+
+// byAnswer are the other rules that go by a header of the answer.
+func (x *Exchange) byAnswer(host string) []*content.Rule {
+	if !slices.ContainsFunc(x.o.Rules, func(r *content.Rule) bool { return len(r.Answered) > 0 }) {
+		return nil
+	}
+	return slices.DeleteFunc(slices.Concat(x.pickAt(host, content.Download, content.Headers, content.AnyStatus), x.pickAt(host, content.Download, content.Whole, content.AnyStatus)),
+		func(r *content.Rule) bool { return len(r.Answered) == 0 || r.Action == content.Extension })
 }
 
 // hold waits as a slow: rule says, before a message is passed on, and returns
@@ -318,6 +340,10 @@ func (x *Exchange) Request(req *http.Request, host string) (blocked bool) {
 	}
 	x.mu.Unlock()
 	x.target, x.ctx, x.method = *req.URL, req.Context(), req.Method
+	x.query, x.sent = content.ParseQuery(req.URL.RawQuery), req.Header.Clone()
+	if v := x.sent["User-Agent"]; len(v) == 1 && v[0] == "" {
+		delete(x.sent, "User-Agent") // httputil.ReverseProxy put it there
+	}
 	blocked = x.askRequest(req, host)
 	x.length = req.ContentLength
 	length, fields := req.ContentLength, false // as the app said
@@ -340,7 +366,7 @@ func (x *Exchange) Request(req *http.Request, host string) (blocked bool) {
 	}
 	x.socket = websock.Offer(req.Header)
 	if !blocked {
-		rules := slices.Concat(x.pickAt(host, content.Download, content.Body, content.AnyStatus), x.ready(host))
+		rules := slices.Concat(x.pickAt(host, content.Download, content.Body, content.AnyStatus), x.ready(host), x.byAnswer(host))
 		if x.holdsReply(host) != nil { // which is to be seen whole, as by an extension
 			rules = append(rules, &content.Rule{Action: content.Extension})
 		}
@@ -392,7 +418,7 @@ func (x *Exchange) Request(req *http.Request, host string) (blocked bool) {
 func (x *Exchange) Fake(req *http.Request, host string) (*http.Response, error) {
 	a := x.reply
 	if a == nil {
-		r, err := content.FakeFor(x.o.Rules, req, host, x.path, x.sized)
+		r, err := content.FakeFor(x.o.Rules, req, x.asked(host, 0), x.sized)
 		if r == nil || err != nil {
 			return nil, err
 		}
@@ -445,7 +471,7 @@ func (x *Exchange) Response(resp *http.Response, host string) (blocked bool) {
 // answered is Response up to where the answer may wait. pace is what its body
 // is to go at.
 func (x *Exchange) answered(resp *http.Response, host string) (pace *content.Pace, blocked bool) {
-	x.status = resp.StatusCode
+	x.status, x.got = resp.StatusCode, resp.Header.Clone()
 	blocked = x.askAnswer(resp, host) || content.Blocks(x.pick(host, content.Download, content.Whole), x.hit) ||
 		content.EditHeaders(x.pick(host, content.Download, content.Headers), resp.Header, x.hit)
 	x.mu.Lock()
@@ -538,7 +564,13 @@ func (x *Exchange) plan(rules []*content.Rule, h http.Header) *content.Plan {
 	case !x.content:
 	case x.most == 0:
 		if p == nil {
-			p = content.NewPicture(h, &x.o.Hub.room, x.o.Decoder)
+			if content.Protobuf(h.Get("Content-Type")) {
+				if p = content.NewCopy(h, x.o.Decoder); p != nil {
+					p.Protobuf = true
+				}
+			} else {
+				p = content.NewPicture(h, &x.o.Hub.room, x.o.Decoder)
+			}
 		}
 	default:
 		if p == nil {
@@ -577,9 +609,14 @@ func (x *Exchange) keep(p *content.Plan, sent bool) {
 	}
 	if b, ok := p.Captured(); ok {
 		x.mu.Lock()
-		if sent {
+		switch {
+		case sent && p.Protobuf:
+			x.ev.ReqData, x.ev.ReqCut = []byte(b), cut
+		case sent:
 			x.ev.ReqBody, x.ev.ReqCut = b, cut
-		} else {
+		case p.Protobuf:
+			x.ev.RespData, x.ev.RespCut = []byte(b), cut
+		default:
 			x.ev.RespBody, x.ev.RespCut = b, cut
 		}
 		x.mu.Unlock()

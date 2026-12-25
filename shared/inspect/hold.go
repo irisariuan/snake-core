@@ -477,7 +477,20 @@ func (x *Exchange) edit(req *http.Request, d, was *Draft) error {
 		if x.path = req.URL.Path; x.path == "" {
 			x.path = "/"
 		}
-		x.target = *req.URL
+		x.target, x.query = *req.URL, content.ParseQuery(req.URL.RawQuery)
+	}
+	// Of the headers only what the person changed: the rest may be what rules
+	// made of them.
+	before, after := byName(was.Headers), byName(d.Headers)
+	for k := range before {
+		if after[k] == nil {
+			delete(x.sent, k)
+		}
+	}
+	for k, v := range after {
+		if !slices.Equal(before[k], v) {
+			x.sent[k] = v
+		}
 	}
 	x.method = req.Method // rules for the answer go by it
 	x.ev.Edited = true
@@ -489,6 +502,16 @@ func (x *Exchange) edit(req *http.Request, d, was *Draft) error {
 		x.ev.Sent = int64(len(d.Body))
 	}
 	return nil
+}
+
+// byName are the headers of a draft.
+func byName(lines []string) http.Header {
+	h := http.Header{}
+	for _, l := range lines {
+		name, value, _ := strings.Cut(l, ":")
+		h.Add(strings.TrimSpace(name), strings.TrimSpace(value))
+	}
+	return h
 }
 
 // wrote keeps the body of the request (sent) or of the answer that the person
@@ -505,9 +528,9 @@ func (x *Exchange) wrote(body string, sent bool) {
 	body = strings.Clone(strings.ToValidUTF8(body, ""))
 	// What the store gets of the one before does not count.
 	if sent {
-		x.wroteBody, x.ev.ReqBody, x.ev.ReqCut = true, body, cut
+		x.wroteBody, x.ev.ReqBody, x.ev.ReqData, x.ev.ReqCut = true, body, nil, cut
 	} else {
-		x.wroteReply, x.ev.RespBody, x.ev.RespCut = true, body, cut
+		x.wroteReply, x.ev.RespBody, x.ev.RespData, x.ev.RespCut = true, body, nil, cut
 	}
 	x.o.Hub.written(x.ev.ID, sent)
 }

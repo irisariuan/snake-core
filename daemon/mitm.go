@@ -342,13 +342,13 @@ func mitmRoutes(mux *http.ServeMux, d mitmAPI) {
 		}
 		ev.Messages = starts
 		if r.URL.Query().Get("parsed") == "" {
-			writeJSON(w, ev)
+			writeJSON(w, ev.WithoutData())
 			return
 		}
 		writeJSON(w, struct {
 			inspect.Event
 			Parsed parsed.Exchange `json:"parsed"`
-		}{ev, parsed.Of(ev)})
+		}{ev.WithoutData(), parsed.Of(ev)})
 	})
 	mux.HandleFunc("GET /v1/mitm/live/{id}/messages/{n}", func(w http.ResponseWriter, r *http.Request) {
 		id, _ := strconv.ParseUint(r.PathValue("id"), 10, 64)

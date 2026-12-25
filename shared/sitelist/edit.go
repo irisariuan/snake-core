@@ -2,11 +2,13 @@ package sitelist
 
 import (
 	"errors"
+	"net/http"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"golang.org/x/net/http/httpguts"
 
@@ -32,6 +34,17 @@ import (
 // method= and status= say for which requests, by how they were sent and by
 // what the site answered: a line with a status is about the answer. fake: has
 // its own status=, the one it answers with.
+//
+//	drop[param="id=1"]:example.com
+//	replace[param=debug;reqheader="X-Test: 1"]:example.com;text:old;to:new
+//	remove[respheader="Content-Type: text/html*"]:example.com;text:old
+//
+// param= is for a parameter behind the ? of the address, reqheader= for a header
+// of the request and respheader= for one of the answer, which makes the line one
+// about the answer, as status= does. Without a value any will do. Capital
+// letters count, but not in the name of a header, and * is any text. A line with
+// several is for requests that have all of them. They go by what the app and the
+// site sent, whatever other lines made of it.
 //
 // header: is for what the device sends, unless in= or status= says otherwise.
 // append: is for what the site sends, as replace: is. slow: waits before the
@@ -106,13 +119,16 @@ func (p *Parts) second() string {
 	return ""
 }
 
-var conditions = []string{"method", "status"}
+var conditions = []string{"method", "status", "param", "reqheader", "respheader"}
+
+// repeats are the options that say something more each time.
+var repeats = map[string]bool{"header": true, "param": true, "reqheader": true, "respheader": true}
 
 // optionsOf are the options of a command.
 func optionsOf(verb string) []string {
 	switch verb {
 	case fake:
-		return []string{"status", "type", "header", "method", "delay", "vars", "as", "part", "regex", "app"}
+		return []string{"status", "type", "header", "method", "param", "reqheader", "delay", "vars", "as", "part", "regex", "app"}
 	case appendTo:
 		return slices.Concat([]string{"in", "part"}, conditions, []string{"app"})
 	case header:
@@ -126,23 +142,32 @@ func optionsOf(verb string) []string {
 }
 
 var (
-	errPartAppend = errors.New("behind the site goes ;body: with the text to add, or ;field: and then ;value:, as in append:example.com;body:text")
-	errPartHeader = errors.New("behind the site goes ;set:, ;add: or ;delete: with a header, as in header:example.com;set:\"User-Agent: Test\"")
-	errPartSlow   = errors.New("nothing goes behind the site: the options say how slow, as in slow[delay=2s;speed=50KB]:example.com")
-	errPartRun    = errors.New("behind the site goes ;run: with the name of an extension, as in extension:example.com;run:NAME")
-	errNoAdd      = errors.New("write the text to add, as in append:example.com;body:text")
-	errNoField    = errors.New("write the field, as in replace:example.com;field:user.name;to:Bob")
-	errNoValue    = errors.New("say what to add, as in append:example.com;field:user.tags;value:new")
-	errFieldTo    = errors.New("say what to put in the field, as in replace:example.com;field:user.name;to:Bob, or use remove:")
-	errFieldOpt   = errors.New("regex= does not go with a field")
-	errEditPart   = errors.New("part must be body or message here")
-	errAllGone    = errors.New("$ is the whole document: name a field of it")
-	errSetHeader  = errors.New("write the header with its value, as in header:example.com;set:\"User-Agent: Test\"")
-	errDelHeader  = errors.New("write only the name of the header, as in header:example.com;delete:Cookie")
-	errStatusIs   = errors.New("status must be like 404, 4xx or 400-499")
-	errStatusUp   = errors.New("a request goes out before the site answers: status= goes with in=download")
-	errSpeed      = errors.New("speed must be like 50KB or 2Mbit a second, from 100B to 1GB")
-	errNoPace     = errors.New("say how slow, as in slow[delay=2s]:example.com or slow[speed=50KB]:example.com")
+	errPartAppend  = errors.New("behind the site goes ;body: with the text to add, or ;field: and then ;value:, as in append:example.com;body:text")
+	errPartHeader  = errors.New("behind the site goes ;set:, ;add: or ;delete: with a header, as in header:example.com;set:\"User-Agent: Test\"")
+	errPartSlow    = errors.New("nothing goes behind the site: the options say how slow, as in slow[delay=2s;speed=50KB]:example.com")
+	errPartRun     = errors.New("behind the site goes ;run: with the name of an extension, as in extension:example.com;run:NAME")
+	errNoAdd       = errors.New("write the text to add, as in append:example.com;body:text")
+	errNoField     = errors.New("write the field, as in replace:example.com;field:user.name;to:Bob")
+	errNoValue     = errors.New("say what to add, as in append:example.com;field:user.tags;value:new")
+	errFieldTo     = errors.New("say what to put in the field, as in replace:example.com;field:user.name;to:Bob, or use remove:")
+	errFieldOpt    = errors.New("regex= does not go with a field")
+	errEditPart    = errors.New("part must be body or message here")
+	errAllGone     = errors.New("$ is the whole document: name a field of it")
+	errSetHeader   = errors.New("write the header with its value, as in header:example.com;set:\"User-Agent: Test\"")
+	errDelHeader   = errors.New("write only the name of the header, as in header:example.com;delete:Cookie")
+	errStatusIs    = errors.New("status must be like 404, 4xx or 400-499")
+	errStatusUp    = errors.New("a request goes out before the site answers: status= goes with in=download")
+	errStatusDown  = errors.New("respheader= is about the answer: a request goes out before the site answers")
+	errCondParam   = errors.New("write a parameter as in param=\"id=1\", or only its name")
+	errCondAnd     = errors.New("one parameter each, as in drop[param=\"id=1\";param=\"lang=en\"]:example.com, and * for an & in a value")
+	errCondPercent = errors.New("write the parameter as it reads: a space, not %20")
+	errCondStar    = errors.New("* stands for any text only in the value, not in the name")
+	errCondValue   = errors.New("a header has no line breaks or other control characters in its value")
+	errCondHeader  = errors.New("write a header as in reqheader=\"X-Test: 1\", or only its name")
+	errCondHost    = errors.New("the header Host is the site: write it behind the command")
+	errCondConn    = errors.New("this header is only about the connection: a line cannot go by it")
+	errSpeed       = errors.New("speed must be like 50KB or 2Mbit a second, from 100B to 1GB")
+	errNoPace      = errors.New("say how slow, as in slow[delay=2s]:example.com or slow[speed=50KB]:example.com")
 )
 
 const (
@@ -153,6 +178,7 @@ const (
 var (
 	pathEscape = regexp.MustCompile(`\\[.*$\[\]]`)
 	statusRe   = regexp.MustCompile(`^([1-5])xx$|^([1-5]\d\d)(?:\s*-\s*([1-5]\d\d))?$`)
+	percentRe  = regexp.MustCompile(`%[0-9A-Fa-f]{2}`)
 	speedRe    = regexp.MustCompile(`^(\d{1,9}(?:\.\d{1,3})?)\s*(b|kb|mb|gb|kbit|mbit|gbit|kbps|mbps|gbps)(?:/s)?$`)
 )
 
@@ -167,6 +193,43 @@ func readMethods(have []string, v string) ([]string, error) {
 		}
 	}
 	return have, nil
+}
+
+// readCondition reads name=value, or with sep ':' the header "Name: value".
+func readCondition(v string, sep byte) (c content.Condition, err error) {
+	name, value, found := strings.Cut(v, string(sep))
+	if sep == ':' {
+		name = strings.TrimSpace(name)
+		if !httpguts.ValidHeaderFieldName(name) {
+			return c, errCondHeader
+		}
+		switch name = http.CanonicalHeaderKey(name); name {
+		case "Host":
+			return c, errCondHost
+		case "Connection", "Keep-Alive", "Proxy-Authenticate", "Proxy-Authorization", "Proxy-Connection", "Te", "Trailer", "Transfer-Encoding", "Upgrade":
+			return c, errCondConn // HTTP/2 has none of them
+		}
+		value = strings.TrimSpace(value)
+		if !httpguts.ValidHeaderFieldValue(value) {
+			return c, errCondValue
+		}
+	} else {
+		switch {
+		case strings.Contains(v, "&"):
+			return c, errCondAnd
+		case name == "" || name[0] == '?' || strings.TrimSpace(name) != name || strings.TrimSpace(value) != value || strings.ContainsFunc(v, unicode.IsControl):
+			return c, errCondParam
+		case percentRe.MatchString(v):
+			return c, errCondPercent
+		}
+	}
+	if strings.Contains(name, "*") {
+		return c, errCondStar
+	}
+	if c.Name = name; found {
+		c.Value = &value
+	}
+	return c, nil
 }
 
 func readStatuses(have []content.Range, v string) ([]content.Range, error) {
@@ -252,7 +315,7 @@ func (t cutLine) edit(r content.Rule, o options, text, with string) (rules []con
 		}
 		r.Action, r.Where = content.Slow, content.Whole
 		pace := content.Pace{Delay: o.fake.Delay, Rate: o.speed}
-		if r.Slow = &pace; in != "" || len(r.Statuses) > 0 {
+		if r.Slow = &pace; in != "" || r.OfAnswer() {
 			break
 		}
 		up := r
@@ -270,7 +333,7 @@ func (t cutLine) edit(r content.Rule, o options, text, with string) (rules []con
 			return nil, "", err
 		}
 		r.Action, r.Where, r.Name = content.Extension, content.Whole, text
-		r.Run = &content.Run{Name: text, Block: o.block, Only: in != "" || len(r.Statuses) > 0}
+		r.Run = &content.Run{Name: text, Block: o.block, Only: in != "" || r.OfAnswer()}
 		if r.Run.Only {
 			break
 		}
@@ -297,7 +360,7 @@ func (t cutLine) edit(r content.Rule, o options, text, with string) (rules []con
 		}
 		r.Action, r.Where, r.Header, r.Name = content.Header, content.Headers, &e, e.Name
 		either = content.Upload
-		if in == "" && len(r.Statuses) == 0 && answers(e.Name) {
+		if in == "" && !r.OfAnswer() && answers(e.Name) {
 			warning = answerHeader
 		}
 	case t.By == fieldKey:
@@ -335,7 +398,7 @@ func (t cutLine) edit(r content.Rule, o options, text, with string) (rules []con
 		}
 		r.Action, r.Replace = content.Append, text
 	}
-	if len(r.Statuses) > 0 {
+	if r.OfAnswer() {
 		either = content.Download
 	}
 	if r.Direction = in; in == "" {

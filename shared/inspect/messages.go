@@ -286,7 +286,7 @@ func (x *Exchange) pickNow(host, direction, where string) []*content.Rule {
 	if x.o.Now != nil {
 		rules = x.o.Now()
 	}
-	return content.Pick(rules, content.Request{Host: host, Path: x.path, Method: x.method, Status: x.status}, direction, where)
+	return content.Pick(rules, x.asked(host, x.status), direction, where)
 }
 
 // keeps reports whether the hub takes messages now, and what publish takes

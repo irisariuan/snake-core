@@ -341,7 +341,7 @@ it is no text, is longer than 1 MB (256 KB on phones and routers), or does not
 come to its end within 5 seconds; also when an app sends it without saying how
 long it is. A request whose body does not arrive in time counts as no answer. They see the request that opens a WebSocket, but not the answer to
 it nor the messages. An extension without one of the two functions lets those
-messages pass, unless `in=` or `status=` asks for just them.
+messages pass, unless `in=`, `status=` or `respheader=` asks for just them.
 
 An extension runs only after you have allowed its code on this device, and
 again after each change. A phone or Mac that you set up from the backup of
@@ -461,6 +461,9 @@ name. No extension is asked about it. Snake adds nothing that says who you are.
 | `app=` | all | an app rule without `app:` | only for this app |
 | `method=` | `fake`, all others | `GET`, `POST`, … | only requests of this kind |
 | `status=` | all but `fake` | `404`, `4xx`, `400-499` | only when the site answers this |
+| `param=` | all | `"id=1"`, `id` | only requests with this parameter behind the `?` of the address |
+| `reqheader=` | all | `"X-Test: 1"`, `X-Test` | only requests with this header |
+| `respheader=` | all but `fake` | `"Content-Type: text/html*"` | only when the site's answer has this header |
 | `delay=` | `fake`, `slow` | `500ms`, `2s` | how long to wait, one minute at most |
 | `speed=` | `slow` | `50KB`, `2Mbit` | how much a second |
 | `status=` | `fake` | `200` to `599` | the status that Snake answers |
@@ -472,6 +475,33 @@ name. No extension is asked about it. Snake adds nothing that says who you are.
 `part=` and `regex=` say how to look for a text, so `drop`, `record` and
 `fake` need a `;text:` with them. So does `in=` with `drop` and `record`.
 `part=url` is only for what the device sends.
+
+`method=`, `status=`, `param=`, `reqheader=` and `respheader=` say for which
+requests a rule is. A rule with several of them needs all of them. `method=`
+and `status=` can have a list, `GET,POST`, of which one is enough; the other
+three can stand there several times, and then all must be true.
+
+- A value is the whole value: `id=1` is not `id=10`. `*` in it is any text.
+- With only the name, `id` or `X-Test`, any value will do. `id=` and `X-Test:`
+  are for an empty one.
+- Capital letters count, but not in the name of a header.
+- Parameters are written as they read: `"q=a b"` is for `?q=a%20b` and `?q=a+b`.
+  Write `*` for an `&`, a line break, or a space at the start or end of a value.
+- `param=`, `reqheader=`, `respheader=` and `status=` go by what the app and the
+  site sent, whatever other rules changed. `method=` goes by the method that an
+  extension gave the request.
+- `status=` and `respheader=` make a rule about the answer: `drop` then still
+  sends the request, but the app gets no answer. That is why `fake`, which
+  answers before the site is asked, has neither of them.
+
+<!-- check: mitm -->
+
+| Example | It means |
+|---|---|
+| `drop[param="id=1"]:example.com/api` | block requests such as `/api?id=1&lang=en` |
+| `replace[param="lang=en";reqheader="X-Test: 1"]:example.com;text:old;to:new` | only with this parameter and this header |
+| `remove[respheader="Content-Type: application/json*"]:example.com;field:ads` | only in answers that say they are JSON |
+| `fake[reqheader=Authorization;status=401]:example.com/me` | answer 401 to those that sign in |
 
 Without `in=` and `part=`:
 
@@ -569,7 +599,7 @@ that have a rule it does not know.
 | `app` | `app[…]:` in front of a policy rule | `[app=…]` as an option of a MITM rule |
 | `type=` | `drop`: how it blocks | `fake`: the kind of the body |
 | `status=` | most commands: what the site answered | `fake`: what Snake answers |
-| header | the option `header=`, the command `header:` | `part=headers`, a place to look |
+| header | `header=`: what `fake` answers with, `reqheader=` and `respheader=`: a condition, the command `header:` | `part=headers`, a place to look |
 | Taking away | `remove:` a text or field, `delete:` a header | `drop:` blocks, and changes nothing |
 | Separators | policy options: `;` or `,` | MITM options: `;` only |
 | Regular expressions | a site: `/…/`, capital letters make no difference | a MITM text: `regex=true`, capital letters count |

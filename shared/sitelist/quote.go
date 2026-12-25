@@ -3,6 +3,7 @@ package sitelist
 import (
 	"errors"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode"
 )
@@ -238,6 +239,9 @@ func Upgrade(line string) string {
 	p, ok, err := cutAs(line, true)
 	if !ok || err != nil || p.Verb == "" || p.Verb == fake || edits(p.Verb) || p.By == fieldKey { // these always had them
 		return line
+	}
+	if slices.ContainsFunc(p.Params, func(o Param) bool { return repeats[o.Name] && o.Name != "header" }) {
+		return line // so had these options
 	}
 	var b strings.Builder
 	at := 0
