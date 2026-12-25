@@ -19,6 +19,7 @@ func blocks(runs []Run) [][]Run {
 	var now []Run
 	size, lines := 0, 0
 	for _, r := range runs {
+		from := -1 // where the last of now begins in r.Text, if it is of r
 		for s := r.Text; s != ""; {
 			end := strings.IndexByte(s, '\n') + 1
 			line := end > 0
@@ -32,10 +33,13 @@ func blocks(runs []Run) [][]Run {
 				}
 			}
 			if end > 0 {
-				if n := len(now) - 1; n >= 0 && now[n].Kind == r.Kind {
+				at := len(r.Text) - len(s)
+				if n := len(now) - 1; from >= 0 {
+					now[n].Text = r.Text[from : at+end] // nothing is copied
+				} else if n >= 0 && now[n].Kind == r.Kind {
 					now[n].Text += s[:end]
 				} else {
-					now = append(now, Run{r.Kind, s[:end]})
+					now, from = append(now, Run{r.Kind, s[:end]}), at
 				}
 				size += end
 				s = s[end:]
@@ -45,7 +49,7 @@ func blocks(runs []Run) [][]Run {
 			}
 			if full || line && (lines == blockLines || size >= blockMax) {
 				out = append(out, now)
-				now, size, lines = nil, 0, 0
+				now, size, lines, from = nil, 0, 0, -1
 			}
 		}
 	}

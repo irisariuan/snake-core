@@ -19,7 +19,7 @@ import (
 const (
 	bytesMax  = 64        // shown of a field that is neither text nor message
 	unzipMost = 256 << 10 // of all compressed messages of a body
-	lastMost  = 4 << 10   // of the trailers after them
+	lastMost  = 64 << 10  // of the trailers after them
 	framesMax = 1000      // messages laid out
 	fieldMax  = 1<<29 - 1 // the largest field number
 	deepCheck = 100       // groups in groups, as many as the usual parsers take
@@ -34,27 +34,50 @@ func Protobuf(headers []string, data []byte, cut bool) *Body {
 	if len(data) == 0 {
 		return nil
 	}
+	b := numbers(data, cut)
+	runs, format, encoded := protobuf(headers, data, cut)
+	if encoded {
+		b.Raw = rawBlocks(clean(string(data)))
+	}
+	if runs != nil {
+		b.Format, b.Blocks = format, blocks(runs)
+	}
+	return b
+}
+
+// ProtobufText is Protobuf for a page that shows texts only.
+func ProtobufText(headers []string, data []byte, cut bool) string {
+	runs, _, _ := protobuf(headers, data, cut)
+	if runs == nil && len(data) > 0 {
+		return dump(data)
+	}
+	var s strings.Builder
+	for _, r := range runs {
+		s.WriteString(r.Text)
+	}
+	return s.String()
+}
+
+// protobuf lays data out; nil: it is not what the headers say. encoded: it came
+// as base64, so what came is a text.
+func protobuf(headers []string, data []byte, cut bool) (_ []Run, format string, encoded bool) {
 	mt, _ := contentType(headers)
 	// These have messages in frames, the others are one message.
 	grpc, connect := strings.HasPrefix(mt, "application/grpc"), mt == "application/connect+proto"
-	b := numbers(data, cut)
 	in := data
-	if strings.HasPrefix(mt, "application/grpc-web-text") {
-		b.Raw = rawBlocks(clean(string(data)))
+	if encoded = strings.HasPrefix(mt, "application/grpc-web-text"); encoded {
 		var ok bool
 		if in, ok = base64Pieces(data, cut); !ok {
-			b.Blocks = blocks([]Run{{Text: clean(string(data))}})
-			b.Cut = cut
-			return b
+			return []Run{{Text: clean(string(data))}}, "", true
 		}
 	}
 	var p pieces
-	format := "Protobuf"
+	format = "Protobuf"
 	switch {
 	case grpc || connect:
 		list, ok := frames(in, connect, cut)
 		if !ok {
-			return b
+			return nil, "", encoded
 		}
 		format = "Protobuf (gRPC)"
 		encoding := "grpc-encoding"
@@ -65,10 +88,9 @@ func Protobuf(headers []string, data []byte, cut bool) *Body {
 	case fits(in, cut):
 		p.message(in, 0, cut)
 	default:
-		return b
+		return nil, "", encoded
 	}
-	b.Format, b.Cut, b.Blocks = format, cut, blocks(p.done())
-	return b
+	return p.done(), format, encoded
 }
 
 func value(headers []string, name string) string {
@@ -190,7 +212,7 @@ func (p *pieces) frames(list []frame, encoding string) {
 		default:
 			p.bytes(f.data)
 		}
-		if more && !p.ended {
+		if more && !p.full() {
 			p.add("comment", "\n…")
 		}
 	}

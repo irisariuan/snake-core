@@ -118,11 +118,16 @@ func Message(m inspect.Message) *Body {
 
 // numbers is the start of what is no text, in hexadecimal.
 func numbers(b []byte, cut bool) *Body {
-	dump := hex.Dump(b[:min(len(b), hexMax)])
+	s := dump(b)
+	return &Body{Kind: Text, Blocks: blocks([]Run{{Text: s}}), Raw: rawBlocks(s), Cut: cut}
+}
+
+func dump(b []byte) string {
+	s := hex.Dump(b[:min(len(b), hexMax)])
 	if len(b) > hexMax {
-		dump += "…"
+		s += "…"
 	}
-	return &Body{Kind: Text, Blocks: blocks([]Run{{Text: dump}}), Raw: rawBlocks(dump), Cut: cut}
+	return s
 }
 
 func headers(lines []string) []Header {

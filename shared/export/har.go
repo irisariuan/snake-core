@@ -120,6 +120,7 @@ func HAR(w io.Writer, events iter.Seq[*inspect.Event], version string, logins bo
 
 const (
 	cutNote  = "Only the start was kept."
+	dataNote = "The contents are not text and are left out."
 	noneNote = "The contents were not kept."
 )
 
@@ -163,7 +164,9 @@ func entry(e *inspect.Event, clean bool) harEntry {
 		if e.ReqCut {
 			out.Request.PostData.Comment = cutNote
 		}
-	case len(e.ReqData) > 0 || len(e.ReqImage) > 0 || e.ReqWhole != nil:
+	case len(e.ReqData) > 0:
+		out.Request.PostData = &harPost{MimeType: kind, Params: []harPair{}, Comment: dataNote}
+	case len(e.ReqImage) > 0 || e.ReqWhole != nil:
 		out.Request.PostData = &harPost{MimeType: kind, Params: []harPair{}, Comment: noneNote}
 	}
 	h, kind = headers(e.RespHeaders, clean)

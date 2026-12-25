@@ -132,19 +132,20 @@ func TestProtobufBounds(t *testing.T) {
 		bomb.WriteString(framed(1, zipped(strings.Repeat("\x08\x01", 1<<20))))
 	}
 	for name, b := range map[string]*Body{
-		"deep":    answer("application/protobuf", deep, false),
-		"groups":  answer("application/protobuf", strings.Repeat("\x0b", deepCheck)+strings.Repeat("\x0c", deepCheck), false),
-		"many":    answer("application/protobuf", strings.Repeat("\x08\x01", 128<<10), false),
-		"frames":  answer("application/grpc", strings.Repeat(framed(0, ""), 50<<10), false),
-		"trailer": answer("application/grpc-web", framed(0x80, strings.Repeat("\n", 256<<10)), false),
-		"zipped":  answer("application/grpc", strings.Repeat(framed(1, zipped("")), 9000), false, "grpc-encoding: gzip"),
-		"bomb":    answer("application/grpc", bomb.String(), false, "grpc-encoding: gzip"),
+		"deep":       answer("application/protobuf", deep, false),
+		"groups":     answer("application/protobuf", strings.Repeat("\x0b", deepCheck)+strings.Repeat("\x0c", deepCheck), false),
+		"many":       answer("application/protobuf", strings.Repeat("\x08\x01", 128<<10), false),
+		"frames":     answer("application/grpc", strings.Repeat(framed(0, ""), 50<<10), false),
+		"at the end": answer("application/grpc", framed(1, zipped(length(1, strings.Repeat("a", 300<<10))))+framed(0, num(1, 1)), false, "grpc-encoding: gzip"),
+		"trailer":    answer("application/grpc-web", framed(0x80, strings.Repeat("\n", 256<<10)), false),
+		"zipped":     answer("application/grpc", strings.Repeat(framed(1, zipped("")), 9000), false, "grpc-encoding: gzip"),
+		"bomb":       answer("application/grpc", bomb.String(), false, "grpc-encoding: gzip"),
 	} {
 		n, runs := len(shown(b)), 0
 		for _, l := range b.Blocks {
 			runs += len(l)
 		}
-		if b.Format == "" || n > linesMax+1<<10 || runs > runsMax+1+len(b.Blocks) {
+		if b.Format == "" || name != "at the end" && n > linesMax+1<<10 || runs > runsMax+1+len(b.Blocks) {
 			t.Errorf("%s: %q, %d bytes in %d runs", name, b.Format, n, runs)
 		}
 		if strings.HasSuffix(shown(b), "…\n…") {
@@ -153,6 +154,18 @@ func TestProtobufBounds(t *testing.T) {
 		if name != "deep" && name != "groups" && !strings.HasSuffix(shown(b), "\n…") {
 			t.Errorf("%s: it does not say that there is more", name)
 		}
+	}
+}
+
+func TestProtobufText(t *testing.T) {
+	for _, in := range []string{length(1, "a"), strings.Repeat(length(1, num(1, 1)), 9000), "\x00\x01", strings.Repeat("\xff", 9000)} {
+		h := []string{"content-type: application/protobuf"}
+		if got, want := ProtobufText(h, []byte(in), false), shown(Protobuf(h, []byte(in), false)); got != want {
+			t.Errorf("%.80q, not %.80q", got, want)
+		}
+	}
+	if ProtobufText(nil, nil, false) != "" {
+		t.Error("of nothing")
 	}
 }
 
@@ -173,6 +186,23 @@ func FuzzProtobuf(f *testing.F) {
 			if got := shown(b); !utf8.ValidString(got) || strings.ContainsAny(got, "\x00\x1b\u202e") {
 				t.Fatalf("%s: %q", mt, got)
 			}
+		}
+	})
+}
+
+func BenchmarkProtobuf(b *testing.B) {
+	in := []byte(strings.Repeat(length(1, num(1, 5)+length(2, "a name")+length(3, num(1, 1)+num(2, 7))), 3000))
+	h := []string{"content-type: application/protobuf"}
+	b.Run("blocks", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			Protobuf(h, in, false)
+		}
+	})
+	b.Run("text", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			ProtobufText(h, in, false)
 		}
 	})
 }
