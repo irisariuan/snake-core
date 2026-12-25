@@ -202,6 +202,7 @@ func TestRewriteElsewhere(t *testing.T) {
 // The kill switch holds for the lookup and the connection.
 func TestRewriteElsewhereKillSwitch(t *testing.T) {
 	r, m := mitmRig(t)
+	r.e.real = resolver
 	if err := m.Configure(everywhere{On: true, Sites: []string{"*", "rewrite:video.example/v1;to:plain.example/v2"}}.with(nil)); err != nil {
 		t.Fatal(err)
 	}
@@ -230,38 +231,92 @@ func TestRewriteElsewhereKillSwitch(t *testing.T) {
 	}
 }
 
-// A tunnel that is on its way again keeps the requests of a connection from
-// before, also without a kill switch, as it keeps a new connection.
-func TestRewriteElsewhereWaits(t *testing.T) {
-	r, m := mitmRig(t)
-	r.e.HoldTimeout = 100 * time.Millisecond
-	c := config.Default()
-	c.Policies = []config.Policy{{ID: 1, Enabled: true, Name: "Video", KillSwitch: config.Ptr(false), Tunnels: []string{"tokyo"}, Domains: []string{"video.example"}}}
-	r.e.Set(decide.New(c, nil), r.e.tunnels)
-	if err := m.Configure(everywhere{On: true, Sites: []string{"*", "rewrite:video.example/v1;to:plain.example/v2"}}.with(nil)); err != nil {
-		t.Fatal(err)
+// Where the site's own connection would not go out directly, its requests do
+// not either, whatever has changed since that was opened.
+func TestRewriteElsewhereStays(t *testing.T) {
+	video := func(kill bool) config.Policy {
+		return config.Policy{ID: 1, Enabled: true, Name: "Video", KillSwitch: config.Ptr(kill), Tunnels: []string{"tokyo"}, Domains: []string{"video.example"}}
 	}
-	r.lookup(t, "video.example")
-	conn, err := r.tnet.DialTCPAddrPort(netip.MustParseAddrPort(secure))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Close()
-	conn.SetDeadline(time.Now().Add(10 * time.Second))
-	s := tls.Client(conn, &tls.Config{ServerName: "video.example", InsecureSkipVerify: true, NextProtos: []string{"http/1.1"}})
-	if err := s.Handshake(); err != nil {
-		t.Fatal(err)
-	}
-	r.e.SetWaiting(map[string]time.Time{"tokyo": {}})
-	r.w.mu.Lock()
-	r.w.down["tokyo"] = true
-	r.w.mu.Unlock()
-	io.WriteString(s, "GET /v1/a HTTP/1.1\r\nHost: video.example\r\n\r\n")
-	if res, err := http.ReadResponse(bufio.NewReader(s), nil); err == nil {
-		b, _ := io.ReadAll(res.Body)
-		t.Errorf("answered %q", b)
-	}
-	if a := asked(r); slices.Contains(a, "direct plain.example") {
-		t.Errorf("asked %v", a)
+	waits := func(r *rig) { r.e.SetWaiting(map[string]time.Time{"tokyo": {}}) }
+	for name, c := range map[string]struct {
+		policies []config.Policy
+		fails    bool // the extension, for video.example
+		then     func(*rig)
+		home     bool // the site's connection began at the router H
+		want     string
+	}{
+		"left home": {policies: func() []config.Policy {
+			p := video(true)
+			p.AtRouters = map[string]config.Place{"H": {Action: config.ActionDirect}}
+			return []config.Policy{p}
+		}(), home: true, then: func(r *rig) {
+			r.e.AwaitHome()
+			time.AfterFunc(200*time.Millisecond, func() { r.e.SetHome("", nil) })
+		}, want: "tokyo"},
+		"no kill switch":         {policies: []config.Policy{video(false)}, want: "direct"},
+		"on its way":             {policies: []config.Policy{video(false)}, then: waits},
+		"extension":              {policies: []config.Policy{asking("tokyo")}, fails: true, want: "direct"},
+		"extension, kill switch": {policies: []config.Policy{killing(asking("tokyo"))}, fails: true},
+		"extension, on its way":  {policies: []config.Policy{asking("tokyo")}, fails: true, then: waits},
+		"extension, loose below": {policies: func() []config.Policy {
+			below := video(false)
+			below.ID = 2
+			return []config.Policy{killing(asking("tokyo")), below}
+		}(), fails: true},
+		"ready in the meantime": {policies: []config.Policy{video(false)}, then: func(r *rig) {
+			waits(r)
+			r.e.HoldTimeout = 300 * time.Millisecond
+			time.AfterFunc(320*time.Millisecond, func() { r.e.SetWaiting(nil) })
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r, m := mitmRig(t)
+			r.e.real = resolver
+			r.e.HoldTimeout = 100 * time.Millisecond
+			r.e.SetExtensions(func(_ string, x extension.Connection) (extension.Verdict, error) {
+				if c.fails && slices.Contains(x.Names, "video.example") {
+					return extension.Verdict{}, errors.New("broken")
+				}
+				return extension.Verdict{}, nil
+			})
+			conf := config.Default()
+			conf.Policies = c.policies
+			r.e.Set(decide.New(conf, nil), r.e.tunnels)
+			if c.home {
+				r.e.SetHome("H", nil)
+			}
+			if err := m.Configure(everywhere{On: true, Sites: []string{"*", "rewrite:video.example/v1;to:plain.example/v2"}}.with(nil)); err != nil {
+				t.Fatal(err)
+			}
+			r.lookup(t, "video.example")
+			conn, err := r.tnet.DialTCPAddrPort(netip.MustParseAddrPort(secure))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close()
+			conn.SetDeadline(time.Now().Add(10 * time.Second))
+			s := tls.Client(conn, &tls.Config{ServerName: "video.example", InsecureSkipVerify: true, NextProtos: []string{"http/1.1"}})
+			if err := s.Handshake(); err != nil {
+				t.Fatal(err)
+			}
+			if !c.home {
+				breaks(r, "tokyo")
+			}
+			if c.then != nil {
+				c.then(r)
+			}
+			io.WriteString(s, "GET /v1/a HTTP/1.1\r\nHost: video.example\r\n\r\n")
+			got := ""
+			if res, err := http.ReadResponse(bufio.NewReader(s), nil); err == nil {
+				b, _ := io.ReadAll(res.Body)
+				got = string(b)
+			}
+			if got != c.want {
+				t.Errorf("by %q, want %q", got, c.want)
+			}
+			if a := asked(r); c.want != "direct" && slices.Contains(a, "direct plain.example") {
+				t.Errorf("asked %v", a)
+			}
+		})
 	}
 }

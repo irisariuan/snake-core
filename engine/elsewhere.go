@@ -35,41 +35,59 @@ func viaTunnel(v decide.Verdict) bool {
 	return v.Matched && (v.Action == config.ActionTunnel || v.Action == config.ActionRouter)
 }
 
-// flow is the connection by its names of now, and own how it would go.
-func (w *elsewhere) flow() (f decide.Flow, own route) {
+// flow is the connection by its names of now, and own how it would go: as
+// Engine.plan says, but it is not opened. Like that of a connection, the answer
+// waits until it is known whether this network is home.
+func (w *elsewhere) flow(ctx context.Context) (f decide.Flow, own route) {
+	e := w.e
 	f = w.f
 	if f.Lead, f.Opening = (netip.Addr{}), false; w.said != "" && len(f.Names) == 0 {
-		f.Names = w.e.namedBy(f.App, w.said)
+		f.Names = e.namedBy(f.App, w.said)
 	}
-	return f, w.e.planOr(f, false)
+	e.awaitHome(ctx)
+	f.Extensions = e.answers(f, func(f decide.Flow) { e.planNow(f, false) })
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	own = e.weighLocked(e.planLocked(f, false), f)
+	f.Extensions = nil
+	return f, own
 }
 
 // led is the flow to name, by the policy that takes the connection. first is
 // false if that goes out directly and nothing says otherwise.
-func (w *elsewhere) led(name string) (f decide.Flow, own route, first bool) {
-	f, own = w.flow()
+func (w *elsewhere) led(ctx context.Context, name string) (f decide.Flow, own route, first bool) {
+	f, own = w.flow(ctx)
 	f.Into = name
 	v := own.v.Likely(false)
 	return f, own, v.Action == config.ActionBlock || viaTunnel(v)
 }
 
-// free reports whether the connection itself may go out directly now: a tunnel
-// that is on its way, or a kill switch, says no.
-func (w *elsewhere) free() bool {
-	_, own := w.flow()
-	return own.open() && !slices.ContainsFunc(own.perhaps, func(r route) bool { return r.hold })
+// free reports whether a connection that goes by r may go out directly when no
+// tunnel carries it: one that is on its way, or a kill switch, says no.
+func free(r route) bool {
+	return r.open() && !slices.ContainsFunc(r.perhaps, func(w route) bool { return w.hold })
+}
+
+// lets reports whether requests may go another way after the tunnel failed them:
+// if the connection may go out directly, as it was before that and as it is now.
+func (w *elsewhere) lets(ctx context.Context, was route) bool {
+	if !free(was) {
+		return false
+	}
+	_, now := w.flow(ctx)
+	return ctx.Err() == nil && free(now)
 }
 
 // Dial implements mitm.Way.
 func (w *elsewhere) Dial(ctx context.Context, app config.App, name string, port uint16) (net.Conn, mitm.Led, error) {
-	if f, own, first := w.led(name); first {
+	if f, own, first := w.led(ctx, name); first {
 		tctx, cancel := ctx, context.CancelFunc(func() {})
-		if until, ok := ctx.Deadline(); ok && own.open() { // some of the time is for the other way
+		if until, ok := ctx.Deadline(); ok && free(own) { // some of the time is for the other way
 			tctx, cancel = context.WithTimeout(ctx, time.Until(until)/2)
 		}
 		c, _, err := w.e.dialVia(tctx, app, f.Names, false, name, netip.AddrPortFrom(w.dst.Addr(), port))
 		cancel()
-		if err == nil || ctx.Err() != nil || !w.free() {
+		if err == nil || !w.lets(ctx, own) {
 			return c, mitm.Led{}, err
 		}
 	}
@@ -84,9 +102,9 @@ func (w *elsewhere) Dial(ctx context.Context, app config.App, name string, port 
 // Asker implements mitm.Way.
 func (w *elsewhere) Asker(app config.App, name string) mitm.Ask {
 	return func(ctx context.Context, network string, q []byte) []byte {
-		if f, _, first := w.led(name); first {
+		if f, own, first := w.led(ctx, name); first {
 			resp, _ := w.e.answerIn(ctx, time.Now(), app, w.e.resolverFor(f), network, q, &ledFlow{f, name}, 2)
-			if resp != nil || ctx.Err() != nil || !w.free() {
+			if resp != nil || !w.lets(ctx, own) {
 				return resp
 			}
 		}
