@@ -89,7 +89,6 @@ func TestRedirectEndsOpen(t *testing.T) {
 		t.Fatal("ended while paused")
 	}
 	r.e.SetPause(Pause{})
-	set("redirect:old.example;to:new.example")
 	if !ends(old) || !settled(1) || !goesOn(other) {
 		t.Fatal("still at the old site, or the other one ended")
 	}
@@ -108,6 +107,11 @@ func TestRedirectEndsOpen(t *testing.T) {
 	set()
 	if !ends(led) || !goesOn(other) {
 		t.Error("the rule is gone, and it goes on")
+	}
+	set("redirect:old.example;to:new.example")
+	r.e.SetPause(Pause{On: true, Until: time.Now().Add(300 * time.Millisecond)})
+	if old = open("tcp", "old.example"); !ends(old) || !goesOn(other) {
+		t.Error("the pause is over, and it goes on")
 	}
 }
 
