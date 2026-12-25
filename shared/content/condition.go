@@ -3,6 +3,7 @@ package content
 import (
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 )
 
@@ -16,9 +17,11 @@ type Condition struct {
 
 func (c Condition) fits(value string) bool { return c.Value == nil || glob(*c.Value, value) }
 
-// inQuery reports whether a query has the parameter. Its names and values are
-// compared as they are once decoded.
-func (c Condition) inQuery(query string) bool {
+// Query is the parameters of an address, decoded.
+type Query []struct{ name, value string }
+
+// ParseQuery reads the query of an address, without its ?.
+func ParseQuery(query string) (q Query) {
 	for query != "" {
 		var part string
 		part, query, _ = strings.Cut(query, "&")
@@ -26,11 +29,13 @@ func (c Condition) inQuery(query string) bool {
 			continue
 		}
 		name, value, _ := strings.Cut(part, "=")
-		if plain(name) == c.Name && c.fits(plain(value)) {
-			return true
-		}
+		q = append(q, struct{ name, value string }{plain(name), plain(value)})
 	}
-	return false
+	return q
+}
+
+func (c Condition) inQuery(q Query) bool {
+	return slices.ContainsFunc(q, func(p struct{ name, value string }) bool { return p.name == c.Name && c.fits(p.value) })
 }
 
 // plain decodes a part of a query; one that is written wrong stays as it is.

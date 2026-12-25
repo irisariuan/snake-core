@@ -386,11 +386,14 @@ requests a rule is. A rule with several of them needs all of them. `method=`
 and `status=` can have a list, `GET,POST`, of which one is enough; the other
 three can stand there several times, and then all must be true.
 
-- A value is the whole value: `id=1` is not `id=10`. `*` is any text, and
-  without a value any will do.
+- A value is the whole value: `id=1` is not `id=10`. `*` in it is any text.
+- With only the name, `id` or `X-Test`, any value will do. `id=` and `X-Test:`
+  are for an empty one.
 - Capital letters count, but not in the name of a header.
-- Parameters are compared as they read, so `"q=a b"` is `?q=a%20b` too.
-- They go by what the app and the site sent, whatever other rules changed.
+- Parameters are written as they read: `"q=a b"` is for `?q=a%20b` and `?q=a+b`.
+- `param=`, `reqheader=`, `respheader=` and `status=` go by what the app and the
+  site sent, whatever other rules changed. `method=` goes by the method that an
+  extension gave the request.
 - `status=` and `respheader=` make a rule about the answer: `drop` then still
   sends the request, but the app gets no answer. That is why `fake`, which
   answers before the site is asked, has neither of them.

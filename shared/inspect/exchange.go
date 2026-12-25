@@ -154,6 +154,7 @@ type Exchange struct {
 	ctx     context.Context // the request's
 	method  string
 	status  int             // the answer's (0: there is none)
+	query   content.Query   // of target
 	sent    http.Header     // the request's headers, before any rule
 	got     http.Header     // the answer's
 	sized   bool            // the request said how long its body is
@@ -189,14 +190,20 @@ func (x *Exchange) pick(host, direction, where string) []*content.Rule {
 	return x.pickAt(host, direction, where, x.status)
 }
 
-// asked is what rules go by: the request as the app sent it, and the answer as
-// the site did.
+// asked is what rules go by: the request as the app sent it, or a person who
+// changed it, and the answer as it came to Response.
 func (x *Exchange) asked(host string, status int) content.Request {
-	return content.Request{Host: host, Path: x.path, Method: x.method, Query: x.target.RawQuery, Header: x.sent, Status: status, Answer: x.got}
+	return content.Request{Host: host, Path: x.path, Method: x.method, Query: x.query, Header: x.sent, Status: status, Answer: x.got}
 }
 
 func (x *Exchange) pickAt(host, direction, where string, status int) []*content.Rule {
 	return content.Pick(x.o.Rules, x.asked(host, status), direction, where)
+}
+
+// byAnswer are the other rules that go by a header of the answer.
+func (x *Exchange) byAnswer(host string) []*content.Rule {
+	return slices.DeleteFunc(slices.Concat(x.pickAt(host, content.Download, content.Headers, content.AnyStatus), x.pickAt(host, content.Download, content.Whole, content.AnyStatus)),
+		func(r *content.Rule) bool { return len(r.Answered) == 0 || r.Action == content.Extension })
 }
 
 // hold waits as a slow: rule says, before a message is passed on, and returns
@@ -320,7 +327,10 @@ func (x *Exchange) Request(req *http.Request, host string) (blocked bool) {
 	}
 	x.mu.Unlock()
 	x.target, x.ctx, x.method = *req.URL, req.Context(), req.Method
-	x.sent = req.Header.Clone()
+	x.query, x.sent = content.ParseQuery(req.URL.RawQuery), req.Header.Clone()
+	if v := x.sent["User-Agent"]; len(v) == 1 && v[0] == "" {
+		delete(x.sent, "User-Agent") // httputil.ReverseProxy put it there
+	}
 	blocked = x.askRequest(req, host)
 	x.length = req.ContentLength
 	length, fields := req.ContentLength, false // as the app said
@@ -343,7 +353,7 @@ func (x *Exchange) Request(req *http.Request, host string) (blocked bool) {
 	}
 	x.socket = websock.Offer(req.Header)
 	if !blocked {
-		content.Ask(slices.Concat(x.pickAt(host, content.Download, content.Body, content.AnyStatus), x.ready(host)), req)
+		content.Ask(slices.Concat(x.pickAt(host, content.Download, content.Body, content.AnyStatus), x.ready(host), x.byAnswer(host)), req)
 	}
 	if blocked && req.Body != nil && req.Body != http.NoBody {
 		x.keepBlocked(&req.Body, req.Header, true)

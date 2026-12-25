@@ -101,6 +101,10 @@ func TestHold(t *testing.T) {
 		req.Header.Get("X-A") != "" || req.Header.Get("X-B") != "2" || req.Header.Get("Keep-Alive") != "3" {
 		t.Fatalf("%+v %s", req, b)
 	}
+	// Rules go by what the person asked for.
+	if q := x.asked("site.test", 0); q.Path != "/c" || len(q.Query) != 0 || q.Header.Get("X-A") != "" || q.Header.Get("X-B") != "2" {
+		t.Fatalf("%+v", q)
+	}
 	if ev, _ := h.Event(id); ev.Held != HeldChanged || ev.Path != "/c" || ev.ReqBody != "three" || !ev.Edited {
 		t.Fatalf("%+v", ev)
 	}

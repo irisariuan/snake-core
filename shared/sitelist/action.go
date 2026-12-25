@@ -331,7 +331,7 @@ func (t cutLine) options() (o options, err error) {
 	for _, p := range t.Params {
 		v := p.Value.in(t.line)
 		var c content.Condition
-		many := slices.Contains([]string{"param", "reqheader", "respheader"}, p.Name) || p.Name == "app" || p.Name == "method" || p.Name == "header" || p.Name == "status" && t.Verb != fake
+		many := repeats[p.Name] || p.Name == "app" || p.Name == "method" || p.Name == "status" && t.Verb != fake
 		if t.Verb == fake && p.Name == "in" {
 			return o, errFakeIn
 		}

@@ -28,7 +28,7 @@ func TestConditions(t *testing.T) {
 		{"q=xaybz", Condition{"q", is("*a*b*")}, true},
 		{"q=xbya", Condition{"q", is("*a*b*")}, false},
 	} {
-		if got := c.c.inQuery(c.query); got != c.want {
+		if got := c.c.inQuery(ParseQuery(c.query)); got != c.want {
 			t.Errorf("%s %+v: %v", c.query, c.c, got)
 		}
 	}

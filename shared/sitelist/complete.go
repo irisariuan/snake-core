@@ -178,7 +178,7 @@ func Complete(text string, cursor int, names []string, apps bool, extensions []s
 		}
 		for _, it := range items {
 			name := strings.TrimSuffix(it.Text, "=")
-			if name == "app" && apps || name != "app" && slices.Contains(optionsOf(p.Verb), name) && (slices.Contains([]string{"header", "param", "reqheader", "respheader"}, name) || !slices.ContainsFunc(p.Params, func(o Param) bool { return o.Set && o.Name == name })) {
+			if name == "app" && apps || name != "app" && slices.Contains(optionsOf(p.Verb), name) && (repeats[name] || !slices.ContainsFunc(p.Params, func(o Param) bool { return o.Set && o.Name == name })) {
 				c.Add([]suggest.Item{it}, typed)
 			}
 		}

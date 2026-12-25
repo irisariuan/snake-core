@@ -201,6 +201,13 @@ func TestEditFakeSlowBody(t *testing.T) {
 // param=, reqheader= and respheader= on real connections.
 func TestConditionLines(t *testing.T) {
 	site := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.RawQuery == "cached" {
+			if w.Header().Set("ETag", `"1"`); r.Header.Get("If-None-Match") != "" {
+				w.WriteHeader(http.StatusNotModified)
+				return
+			}
+			w.Header().Set("X-Ads", "1")
+		}
 		if k := r.URL.Query().Get("kind"); k != "" {
 			w.Header().Set("Content-Type", k+"; charset=utf-8")
 		}
@@ -214,15 +221,19 @@ func TestConditionLines(t *testing.T) {
 			`remove[respheader="Content-Type: text/css*"]:site.test;text:old`,
 			`drop[respheader="content-type: text/csv*"]:site.test`,
 			`fake[param=fake;reqheader="X-Test: 1"]:site.test;body:faked`,
+			`drop[respheader=x-ads]:site.test`,
+			`drop[reqheader=user-agent;param=agent]:site.test`,
 			`append[respheader=x-none]:site.test;body:never`,
 		)
 		for _, x := range []struct{ query, test, want string }{
 			{"id=10&xid=1", "", "old "}, {"a=2&id=1", "", "Blocked"}, {"%69d=%31", "", "Blocked"},
 			{"change=1", "1", "new "}, {"change=1", "10", "old "}, {"", "1", "old "},
 			{"kind=text/css", "", " "}, {"kind=text/html", "", "old "}, {"kind=text/csv", "", "Blocked"},
-			{"fake", "1", "faked"}, {"fake", "2", "old "}, {"", "1", "old "},
+			{"fake", "1", "faked"}, {"fake", "2", "old "}, {"cached", "", "Blocked"}, {"agent", "", "old "},
 		} {
 			req, _ := http.NewRequest("GET", "https://site.test/?"+x.query, nil)
+			req.Header.Set("User-Agent", "") // none is sent
+			req.Header.Set("If-None-Match", `"1"`)
 			if x.test != "" {
 				req.Header.Set("X-Test", x.test)
 			}

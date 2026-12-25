@@ -440,7 +440,10 @@ func (x *Exchange) edit(req *http.Request, d, was *Draft) error {
 		if x.path = req.URL.Path; x.path == "" {
 			x.path = "/"
 		}
-		x.target = *req.URL
+		x.target, x.query = *req.URL, content.ParseQuery(req.URL.RawQuery)
+	}
+	if !slices.Equal(d.Headers, was.Headers) {
+		x.sent = req.Header.Clone()
 	}
 	x.method = req.Method // rules for the answer go by it
 	x.ev.Edited = true

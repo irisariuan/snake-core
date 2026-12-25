@@ -120,6 +120,9 @@ func (p *Parts) second() string {
 
 var conditions = []string{"method", "status", "param", "reqheader", "respheader"}
 
+// repeats are the options that say something more each time.
+var repeats = map[string]bool{"header": true, "param": true, "reqheader": true, "respheader": true}
+
 // optionsOf are the options of a command.
 func optionsOf(verb string) []string {
 	switch verb {
@@ -138,29 +141,32 @@ func optionsOf(verb string) []string {
 }
 
 var (
-	errPartAppend = errors.New("behind the site goes ;body: with the text to add, or ;field: and then ;value:, as in append:example.com;body:text")
-	errPartHeader = errors.New("behind the site goes ;set:, ;add: or ;delete: with a header, as in header:example.com;set:\"User-Agent: Test\"")
-	errPartSlow   = errors.New("nothing goes behind the site: the options say how slow, as in slow[delay=2s;speed=50KB]:example.com")
-	errPartRun    = errors.New("behind the site goes ;run: with the name of an extension, as in extension:example.com;run:NAME")
-	errNoAdd      = errors.New("write the text to add, as in append:example.com;body:text")
-	errNoField    = errors.New("write the field, as in replace:example.com;field:user.name;to:Bob")
-	errNoValue    = errors.New("say what to add, as in append:example.com;field:user.tags;value:new")
-	errFieldTo    = errors.New("say what to put in the field, as in replace:example.com;field:user.name;to:Bob, or use remove:")
-	errFieldOpt   = errors.New("regex= does not go with a field")
-	errEditPart   = errors.New("part must be body or message here")
-	errAllGone    = errors.New("$ is the whole document: name a field of it")
-	errSetHeader  = errors.New("write the header with its value, as in header:example.com;set:\"User-Agent: Test\"")
-	errDelHeader  = errors.New("write only the name of the header, as in header:example.com;delete:Cookie")
-	errStatusIs   = errors.New("status must be like 404, 4xx or 400-499")
-	errStatusUp   = errors.New("a request goes out before the site answers: status= goes with in=download")
-	errStatusDown = errors.New("respheader= is about the answer: a request goes out before the site answers")
-	errCondParam  = errors.New("write a parameter as in param=\"id=1\", or only its name")
-	errCondAnd    = errors.New("one parameter each, as in drop[param=\"id=1\";param=\"lang=en\"]:example.com")
-	errCondHeader = errors.New("write a header as in reqheader=\"X-Test: 1\", or only its name")
-	errCondHost   = errors.New("the header Host is the site: write it behind the command")
-	errCondConn   = errors.New("this header is only about the connection: a line cannot go by it")
-	errSpeed      = errors.New("speed must be like 50KB or 2Mbit a second, from 100B to 1GB")
-	errNoPace     = errors.New("say how slow, as in slow[delay=2s]:example.com or slow[speed=50KB]:example.com")
+	errPartAppend  = errors.New("behind the site goes ;body: with the text to add, or ;field: and then ;value:, as in append:example.com;body:text")
+	errPartHeader  = errors.New("behind the site goes ;set:, ;add: or ;delete: with a header, as in header:example.com;set:\"User-Agent: Test\"")
+	errPartSlow    = errors.New("nothing goes behind the site: the options say how slow, as in slow[delay=2s;speed=50KB]:example.com")
+	errPartRun     = errors.New("behind the site goes ;run: with the name of an extension, as in extension:example.com;run:NAME")
+	errNoAdd       = errors.New("write the text to add, as in append:example.com;body:text")
+	errNoField     = errors.New("write the field, as in replace:example.com;field:user.name;to:Bob")
+	errNoValue     = errors.New("say what to add, as in append:example.com;field:user.tags;value:new")
+	errFieldTo     = errors.New("say what to put in the field, as in replace:example.com;field:user.name;to:Bob, or use remove:")
+	errFieldOpt    = errors.New("regex= does not go with a field")
+	errEditPart    = errors.New("part must be body or message here")
+	errAllGone     = errors.New("$ is the whole document: name a field of it")
+	errSetHeader   = errors.New("write the header with its value, as in header:example.com;set:\"User-Agent: Test\"")
+	errDelHeader   = errors.New("write only the name of the header, as in header:example.com;delete:Cookie")
+	errStatusIs    = errors.New("status must be like 404, 4xx or 400-499")
+	errStatusUp    = errors.New("a request goes out before the site answers: status= goes with in=download")
+	errStatusDown  = errors.New("respheader= is about the answer: a request goes out before the site answers")
+	errCondParam   = errors.New("write a parameter as in param=\"id=1\", or only its name")
+	errCondAnd     = errors.New("one parameter each, as in drop[param=\"id=1\";param=\"lang=en\"]:example.com")
+	errCondPercent = errors.New("write the parameter as it reads: a space, not %20")
+	errCondStar    = errors.New("* stands for any text only in the value, not in the name")
+	errCondValue   = errors.New("a header has no line breaks or other control characters in its value")
+	errCondHeader  = errors.New("write a header as in reqheader=\"X-Test: 1\", or only its name")
+	errCondHost    = errors.New("the header Host is the site: write it behind the command")
+	errCondConn    = errors.New("this header is only about the connection: a line cannot go by it")
+	errSpeed       = errors.New("speed must be like 50KB or 2Mbit a second, from 100B to 1GB")
+	errNoPace      = errors.New("say how slow, as in slow[delay=2s]:example.com or slow[speed=50KB]:example.com")
 )
 
 const (
@@ -171,6 +177,7 @@ const (
 var (
 	pathEscape = regexp.MustCompile(`\\[.*$\[\]]`)
 	statusRe   = regexp.MustCompile(`^([1-5])xx$|^([1-5]\d\d)(?:\s*-\s*([1-5]\d\d))?$`)
+	percentRe  = regexp.MustCompile(`%[0-9A-Fa-f]{2}`)
 	speedRe    = regexp.MustCompile(`^(\d{1,9}(?:\.\d{1,3})?)\s*(b|kb|mb|gb|kbit|mbit|gbit|kbps|mbps|gbps)(?:/s)?$`)
 )
 
@@ -198,14 +205,25 @@ func readCondition(v string, sep byte) (c content.Condition, err error) {
 		switch name = http.CanonicalHeaderKey(name); name {
 		case "Host":
 			return c, errCondHost
-		case "Connection", "Keep-Alive", "Proxy-Connection", "Te", "Trailer", "Transfer-Encoding", "Upgrade":
+		case "Connection", "Keep-Alive", "Proxy-Authenticate", "Proxy-Authorization", "Proxy-Connection", "Te", "Trailer", "Transfer-Encoding", "Upgrade":
 			return c, errCondConn // HTTP/2 has none of them
 		}
 		value = strings.TrimSpace(value)
-	} else if name == "" {
-		return c, errCondParam
-	} else if strings.Contains(v, "&") {
-		return c, errCondAnd
+		if !httpguts.ValidHeaderFieldValue(value) {
+			return c, errCondValue
+		}
+	} else {
+		switch {
+		case strings.Contains(v, "&"):
+			return c, errCondAnd
+		case name == "" || name[0] == '?' || strings.TrimSpace(name) != name:
+			return c, errCondParam
+		case percentRe.MatchString(v):
+			return c, errCondPercent
+		}
+	}
+	if strings.Contains(name, "*") {
+		return c, errCondStar
 	}
 	if c.Name = name; found {
 		c.Value = &value

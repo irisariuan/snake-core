@@ -44,7 +44,7 @@ type Request struct {
 	Host, Path string // the path as in the request, without the query
 	Method     string
 	// Query and Header are those that the app sent, whatever became of them.
-	Query  string
+	Query  Query
 	Header http.Header
 	// Status of the answer. 0: there is none yet, and rules that ask for one
 	// do not apply; AnyStatus: they all do.
