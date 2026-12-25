@@ -1,6 +1,7 @@
 package config
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -9,65 +10,82 @@ import (
 )
 
 func TestMITMDomains(t *testing.T) {
-	c := Default()
-	c.MITM.Domains = []string{" Example.com ", "*.example.com", "https://shop.test/cart", "! Bank.example.com.", "", "*"}
+	var c MITM
+	c.Domains = []string{" Example.com ", "*.example.com", "https://shop.test/cart", "! Bank.example.com.", "", "*"}
 	if err := c.Validate(); err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{"example.com", "shop.test", "!bank.example.com", "*"}; !slices.Equal(c.MITM.Domains, want) {
-		t.Fatalf("%q", c.MITM.Domains)
+	if want := []string{"example.com", "shop.test", "!bank.example.com", "*"}; !slices.Equal(c.Domains, want) {
+		t.Fatalf("%q", c.Domains)
 	}
-	c.MITM.Domains = c.MITM.Domains[:3]
+	c.Domains = c.Domains[:3]
 	for name, want := range map[string]bool{
 		"example.com": true, "www.example.com": true, "notexample.com": false, "com": false, "shop.test": true,
 		"bank.example.com": false, "a.bank.example.com": false, "mybank.example.com": true, "other.test": false,
 	} {
-		if c.MITM.Sites().Covers(name) != want {
+		if c.Sites().Covers(name) != want {
 			t.Errorf("%s: want %v", name, want)
 		}
 	}
 	for _, bad := range []string{"!", "!*", "a b", "faß.de", "ex*mple.com", "example.com:8443"} {
-		c.MITM.Domains = []string{bad}
+		c.Domains = []string{bad}
 		if c.Validate() == nil {
-			t.Errorf("%q was taken as %q", bad, c.MITM.Domains)
+			t.Errorf("%q was taken as %q", bad, c.Domains)
 		}
 	}
 }
 
 func TestMITMSiteRules(t *testing.T) {
-	c := Default()
+	var c MITM
 	// An app saves the whole list as rules; what older versions know goes back.
-	c.MITM.SiteRules = []string{"Example.com", "!bank.example.com"}
-	if err := c.Validate(); err != nil || !slices.Equal(c.MITM.Domains, []string{"example.com", "!bank.example.com"}) || c.MITM.SiteRules != nil {
-		t.Fatalf("%+v %v", c.MITM, err)
+	c.SiteRules = []string{"Example.com", "!bank.example.com"}
+	if err := c.Validate(); err != nil || !slices.Equal(c.Domains, []string{"example.com", "!bank.example.com"}) || c.SiteRules != nil {
+		t.Fatalf("%+v %v", c, err)
 	}
 	// Never a part of the list there: what is left out could be missing.
-	c.MITM.SiteRules = []string{"!~bank", "=one.test"}
+	c.SiteRules = []string{"!~bank", "=one.test"}
 	for range 2 {
-		if err := c.Validate(); err != nil || c.MITM.Domains != nil || !slices.Equal(c.MITM.SiteRules, []string{"example.com", "!bank.example.com", "!~bank", "=one.test"}) {
-			t.Fatalf("%+v %v", c.MITM, err)
+		if err := c.Validate(); err != nil || c.Domains != nil || !slices.Equal(c.SiteRules, []string{"example.com", "!bank.example.com", "!~bank", "=one.test"}) {
+			t.Fatalf("%+v %v", c, err)
 		}
 	}
 	for name, want := range map[string]bool{"www.example.com": true, "mybank.example.com": false, "one.test": true, "a.one.test": false} {
-		if c.MITM.Sites().Covers(name) != want {
+		if c.Sites().Covers(name) != want {
 			t.Errorf("%s: want %v", name, want)
 		}
 	}
-	c.MITM = MITM{Domains: []string{"drop:a.test/ads"}}
+	c = MITM{Domains: []string{"drop:a.test/ads"}}
 	if c.Validate() == nil {
 		t.Error("a line with an action was cut to its site")
 	}
-	c.MITM = MITM{SiteRules: []string{"redirect:a.test;to:b.test"}}
+	c = MITM{SiteRules: []string{"redirect:a.test;to:b.test"}}
 	if c.Validate() == nil {
 		t.Error("redirect: was taken")
 	}
-	c.MITM.SiteRules = []string{`drop[app="name:curl"]:a.test`}
-	if err := c.Validate(); err != nil || len(c.MITM.SiteRules) != 1 || len(c.MITM.Sites().Actions) != 1 {
-		t.Errorf("%+v %v", c.MITM, err)
+	c.SiteRules = []string{`drop[app="name:curl"]:a.test`}
+	if err := c.Validate(); err != nil || len(c.SiteRules) != 1 || len(c.Sites().Actions) != 1 {
+		t.Errorf("%+v %v", c, err)
 	}
-	c.MITM.SiteRules = []string{"drop[app=pid:x]:a.test"}
+	c.SiteRules = []string{"drop[app=pid:x]:a.test"}
 	if c.Validate() == nil {
 		t.Error("an app that is none was taken")
+	}
+}
+
+// The list for what no policy takes is a router's. A device has no page that
+// shows one, so what a file or an app says there is not used, and not kept.
+func TestNoListForAllHere(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "c.json")
+	b := `{"mitm":{"on":true,"domains":["a.test"],"site_rules":["drop:b.test/x"],"rules":[{"direction":"download","where":"body","pattern":"x"}]}}`
+	if err := os.WriteFile(path, []byte(b), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := json.Marshal(c.MITM); string(got) != `{"on":true}` || len(c.Intercepts()) != 0 {
+		t.Errorf("%s", got)
 	}
 }
 
@@ -95,20 +113,20 @@ func TestPolicyMITM(t *testing.T) {
 
 func TestLoadQuotesSavedValues(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "c.json")
-	b := `{"mitm":{"site_rules":["drop:a.test;text:a b"]},"policies":[{"id":1,"name":"p","action":"direct","mitm":["replace:b.test;text:x: 1;to:y"]}]}`
+	b := `{"policies":[{"id":1,"name":"p","action":"direct","mitm":["drop:a.test;text:a b","replace:b.test;text:x: 1;to:y"]}]}`
 	if err := os.WriteFile(path, []byte(b), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	c, err := Load(path)
-	if err != nil || !slices.Equal(c.MITM.SiteRules, []string{`drop:a.test;text:"a b"`}) || !slices.Equal(c.Policies[0].MITM, []string{`replace:b.test;text:"x: 1";to:y`}) {
+	if err != nil || !slices.Equal(c.Policies[0].MITM, []string{`drop:a.test;text:"a b"`, `replace:b.test;text:"x: 1";to:y`}) {
 		t.Fatalf("%+v %v", c, err)
 	}
 	// Once: the file then says that its lines are new.
-	c.MITM.SiteRules[0] = `drop:a.test;text:"ads" # why`
+	c.Policies[0].MITM[0] = `drop:a.test;text:"ads" # why`
 	if err := errors.Join(c.Validate(), c.Save(path)); err != nil {
 		t.Fatal(err)
 	}
-	if c, err = Load(path); err != nil || c.MITM.SiteRules[0] != `drop:a.test;text:"ads" # why` {
+	if c, err = Load(path); err != nil || c.Policies[0].MITM[0] != `drop:a.test;text:"ads" # why` {
 		t.Fatalf("%+v %v", c, err)
 	}
 	if err := c.OldSiteLines(); err != nil {
@@ -118,7 +136,7 @@ func TestLoadQuotesSavedValues(t *testing.T) {
 		t.Error("a line that can be read in two ways was taken")
 	}
 	// What someone writes now is refused instead.
-	c.MITM.SiteRules = []string{"drop:a.test;text:a b"}
+	c.Policies[0].MITM = []string{"drop:a.test;text:a b"}
 	if err := c.Validate(); err == nil {
 		t.Error("a value without quotation marks was taken")
 	}

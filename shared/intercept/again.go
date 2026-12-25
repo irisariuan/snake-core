@@ -212,7 +212,7 @@ func (m *Proxy) Send(d inspect.Draft, way Way, more func(*inspect.Options)) (id 
 		defer unused()
 		// As in Intercept and connect.
 		names, ledAs := []string{name}, Request{Name: name, To: led.To}
-		if led.To != "" && led.To != name && port == 443 && m.leads(conf, led.Policy, name) {
+		if led.To != "" && led.To != name && port == 443 && conf.covers(led.Policy, name) {
 			if names = append(names, led.To); m.isLed(ledAs, nil) {
 				slices.Reverse(names)
 			}

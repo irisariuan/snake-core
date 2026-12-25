@@ -22,7 +22,7 @@ import (
 func fakeRig(t *testing.T, lines ...string) (*rig, *mitm.Proxy) {
 	t.Helper()
 	r, m := mitmRig(t)
-	if err := m.Configure(config.MITM{On: true, SiteRules: lines}, nil); err != nil {
+	if err := m.Configure(everywhere{On: true, Sites: lines}.with(nil)); err != nil {
 		t.Fatal(err)
 	}
 	r.w.dnsVia = map[string][]string{}
@@ -139,7 +139,7 @@ func TestFakeGone(t *testing.T) {
 		t.Errorf("paused: %q", b)
 	}
 	r.e.SetPause(Pause{})
-	m.Configure(config.MITM{On: true, SiteRules: []string{"gone.example"}}, nil)
+	m.Configure(everywhere{On: true, Sites: []string{"gone.example"}}.with(nil))
 	if _, b, err := r.page(t, "https://gone.example/api", "198.19.0.1"); err == nil {
 		t.Errorf("without the line: %q", b)
 	}
@@ -176,7 +176,7 @@ func TestFakeWhole(t *testing.T) {
 		t.Errorf("a device: %v", err)
 	}
 	// Interception is off.
-	m.Configure(config.MITM{SiteRules: []string{"fake:video.example"}}, nil)
+	m.Configure(everywhere{Sites: []string{"fake:video.example"}}.with(nil))
 	if ours, via := r.browse(t, secure, "video.example"); ours || via != "tokyo" {
 		t.Errorf("switched off: %v %q", ours, via)
 	}

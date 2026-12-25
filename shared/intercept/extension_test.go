@@ -10,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/irisariuan/snake-core/shared/config"
 	"github.com/irisariuan/snake-core/shared/extension"
 	"github.com/irisariuan/snake-core/shared/inspect"
 )
@@ -80,7 +79,7 @@ func TestExtensionLines(t *testing.T) {
 			"extension[onfail=block]:example.com/none;run:Missing",
 			"extension[onfail=block]:example.com/other;run:Other",
 		}
-		r, c := rulesRig(t, []string{proto}, config.MITM{SiteRules: lines}, site)
+		r, c := rulesRig(t, []string{proto}, everywhere{Sites: lines}, site)
 		h := extension.NewHost(extension.NewLocal(extension.Phone), extension.Phone, nil)
 		t.Cleanup(h.Close)
 		var all []extension.Source
@@ -90,7 +89,7 @@ func TestExtensionLines(t *testing.T) {
 		h.Set(all)
 		r.Extensions = h
 		r.Hub.After(0)
-		if err := r.Configure(config.MITM{On: true, SiteRules: lines}, nil); err != nil {
+		if err := r.Configure(everywhere{On: true, Sites: lines}.with(nil)); err != nil {
 			t.Fatal(err)
 		}
 		do := func(method, path, sent string) (*http.Response, string) {
@@ -200,7 +199,7 @@ func TestExtensionLines(t *testing.T) {
 // extensionRig is a rig whose extension Guard has this code.
 func extensionRig(t *testing.T, proto, code string, allowed bool, site http.HandlerFunc, lines ...string) (*rig, *http.Client, *extension.Host) {
 	t.Helper()
-	r, c := rulesRig(t, []string{proto}, config.MITM{SiteRules: lines}, site)
+	r, c := rulesRig(t, []string{proto}, everywhere{Sites: lines}, site)
 	limits := extension.Phone
 	limits.Start, limits.Message = 5*time.Second, 5*time.Second // with -race it takes long
 	h := extension.NewHost(extension.NewLocal(limits), limits, nil)
@@ -208,7 +207,7 @@ func extensionRig(t *testing.T, proto, code string, allowed bool, site http.Hand
 	h.Set([]extension.Source{{Name: "Guard", Code: code, Allowed: allowed}})
 	r.Extensions = h
 	r.Hub.After(0)
-	if err := r.Configure(config.MITM{On: true, SiteRules: lines}, nil); err != nil {
+	if err := r.Configure(everywhere{On: true, Sites: lines}.with(nil)); err != nil {
 		t.Fatal(err)
 	}
 	return r, c, h

@@ -18,33 +18,11 @@ import (
 	"github.com/irisariuan/snake-core/shared/inspect"
 )
 
-// Where one person says it all, a site need not be on the policy's own list.
-func TestLedFromTheListForAll(t *testing.T) {
-	r, c := rulesRig(t, []string{"h2"}, config.MITM{Domains: []string{"old.test"}}, func(w http.ResponseWriter, req *http.Request) {
-		io.WriteString(w, req.Host)
-	})
-	r.to = "example.com"
-	if res, err := c.Get("https://old.test/"); err == nil {
-		res.Body.Close()
-		t.Fatal("led without the policy's own list")
-	}
-	r.Forget()
-	r.LeadAll = true
-	res, err := c.Get("https://old.test/")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer res.Body.Close()
-	if b, _ := io.ReadAll(res.Body); string(b) != "example.com" {
-		t.Fatalf("%q", b)
-	}
-}
-
 // A redirect: rule leads old.test to a site that is only example.com.
 func TestLedSite(t *testing.T) {
 	for _, protos := range [][]string{{"h2", "http/1.1"}, {"http/1.1"}} {
 		var got http.Request
-		r, c := rulesRig(t, protos, config.MITM{}, func(w http.ResponseWriter, req *http.Request) {
+		r, c := rulesRig(t, protos, everywhere{}, func(w http.ResponseWriter, req *http.Request) {
 			got = *req
 			h := w.Header()
 			h.Set("Location", "https://example.com/in?next=https://example.com/")
@@ -114,14 +92,7 @@ func TestLedSite(t *testing.T) {
 		if _, body, err := ask("old.test"); err != nil || body != "hello from 127.0.0.1" {
 			t.Errorf("%v: by address: %q %v", protos, body, err)
 		}
-		// The list for all connections says nothing about it.
-		r.Configure(config.MITM{On: true, Domains: []string{"*"}}, nil)
-		c.CloseIdleConnections()
-		r.to = "example.com"
-		if _, _, err := ask("old.test"); err == nil {
-			t.Errorf("%v: led without the policy's own list", protos)
-		}
-		// Nor is a site opened whose name has to stay hidden and cannot.
+		// No site is opened whose name has to stay hidden and cannot.
 		r.Configure(config.MITM{On: true, ECHOnly: true}, lists(map[int][]string{1: {"*"}}))
 		c.CloseIdleConnections()
 		if _, _, err := ask("old.test"); err == nil || r.Status().NoECH == 0 {
@@ -145,7 +116,7 @@ func TestLedSilentSite(t *testing.T) {
 			return nil, nil
 		}
 	})
-	r := newRig(t, s, config.MITM{})
+	r := newRig(t, s, everywhere{})
 	r.Configure(config.MITM{On: true}, lists(map[int][]string{1: {"old.test"}}))
 	r.to = secretName
 	for i := range 3 { // the second time it is known
@@ -160,7 +131,7 @@ func TestLedSilentSite(t *testing.T) {
 // Nothing goes on to where a rule leads once the policy's list is not in use,
 // not even in a WebSocket.
 func TestLedEnds(t *testing.T) {
-	r, _ := rulesRig(t, []string{"http/1.1"}, config.MITM{}, func(w http.ResponseWriter, _ *http.Request) {
+	r, _ := rulesRig(t, []string{"http/1.1"}, everywhere{}, func(w http.ResponseWriter, _ *http.Request) {
 		c, b, err := w.(http.Hijacker).Hijack()
 		if err != nil {
 			return
@@ -170,7 +141,7 @@ func TestLedEnds(t *testing.T) {
 		io.Copy(c, b)
 	})
 	set := func(own map[int][]string) {
-		if err := r.Configure(config.MITM{On: true, Domains: []string{"*"}}, lists(own)); err != nil {
+		if err := r.Configure(config.MITM{On: true}, lists(own)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -204,10 +175,10 @@ func TestLedEnds(t *testing.T) {
 
 // One whose app does not say what it speaks is relayed as bytes, and ends too.
 func TestLedBytesEnd(t *testing.T) {
-	r, _ := rulesRig(t, []string{"http/1.1"}, config.MITM{}, func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, "ok") })
+	r, _ := rulesRig(t, []string{"http/1.1"}, everywhere{}, func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, "ok") })
 	r.to = "example.com"
 	set := func(own map[int][]string) {
-		if err := r.Configure(config.MITM{On: true, Domains: []string{"*"}}, lists(own)); err != nil {
+		if err := r.Configure(config.MITM{On: true}, lists(own)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -240,7 +211,7 @@ func TestLedBytesEnd(t *testing.T) {
 // name that the site has.
 func TestLedHeld(t *testing.T) {
 	for _, protos := range [][]string{{"h2", "http/1.1"}, {"http/1.1"}} {
-		r, c := rulesRig(t, protos, config.MITM{}, func(w http.ResponseWriter, req *http.Request) { io.WriteString(w, "hello from "+req.Host) })
+		r, c := rulesRig(t, protos, everywhere{}, func(w http.ResponseWriter, req *http.Request) { io.WriteString(w, "hello from "+req.Host) })
 		if err := r.Configure(config.MITM{On: true}, lists(map[int][]string{1: {"old.test"}})); err != nil {
 			t.Fatal(err)
 		}
@@ -276,7 +247,7 @@ func TestLedHeld(t *testing.T) {
 // as the first one did, also once the app's own answers are whole again.
 func TestReopenedStaysHidden(t *testing.T) {
 	k := echKey(t, 1, publicName)
-	r := newRig(t, newSite(t, nil, k), config.MITM{ECHAsSent: true})
+	r := newRig(t, newSite(t, nil, k), everywhere{ECHAsSent: true})
 	r.ech.Put(secretName, configList(k), time.Hour, time.Now())
 	dial := func(context.Context) (net.Conn, error) { return net.Dial("tcp", r.s.ln.Addr().String()) }
 	for _, hide := range []bool{true, false} {

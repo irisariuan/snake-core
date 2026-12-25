@@ -5,7 +5,6 @@ import (
 	"cmp"
 	"crypto/sha256"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -19,7 +18,6 @@ import (
 
 	"github.com/irisariuan/snake-core/shared/config"
 	"github.com/irisariuan/snake-core/shared/content"
-	"github.com/irisariuan/snake-core/shared/control"
 	"github.com/irisariuan/snake-core/shared/inspect"
 	mitm "github.com/irisariuan/snake-core/shared/intercept"
 	"github.com/irisariuan/snake-core/shared/parsed"
@@ -275,42 +273,6 @@ func mitmRoutes(mux *http.ServeMux, d mitmAPI) {
 		}
 		writeJSON(w, a)
 	})
-	// The older list for all connections goes to the policies' own lists
-	// (config.Config.MoveMITM). {"name"} is what a new policy is called.
-	mux.HandleFunc("POST /v1/mitm/move", func(w http.ResponseWriter, r *http.Request) {
-		if control.FromController(r) {
-			fail(w, http.StatusForbidden, onlyHere)
-			return
-		}
-		var q struct{ Name string }
-		if !readJSON(w, r, &q) {
-			return
-		}
-		var cfg *config.Config
-		var rev string
-		at, _ := d.(configAt)
-		if at != nil {
-			cfg, rev = at.ConfigAt()
-		} else {
-			cfg = d.Config()
-		}
-		to, moved, err := cfg.MoveMITM(cmp.Or(strings.TrimSpace(q.Name), "Intercepted Sites"))
-		switch {
-		case err != nil:
-		case at != nil:
-			_, err = at.SetConfigAt(to, rev)
-		default:
-			err = d.SetConfig(to)
-		}
-		switch {
-		case errors.Is(err, errConfigChanged):
-			fail(w, http.StatusConflict, err.Error())
-		case err != nil:
-			fail(w, refusedCode(err), err.Error())
-		default:
-			writeJSON(w, moved)
-		}
-	})
 	// Reads the text of a list that policies share (config.MITMList), and
 	// writes one as text. Nothing is saved, as with /v1/lists/read.
 	mux.HandleFunc("POST /v1/mitm/lists/read", func(w http.ResponseWriter, r *http.Request) {
@@ -443,15 +405,14 @@ func policyBefore(was *config.Config, p config.Policy) config.Policy {
 }
 
 // keepMITM puts back what settings sent as body lack because the app does not
-// know it: the newer form of the list of the sites (config.MITM.SiteRules),
-// KeepBodies, the lists that policies share, and the policies' own lines, lists and content rules. One that empties a list sends it
-// empty, or for the first no settings of interception at all; far: a computer
-// that manages this one never does. From there what is missing is always what
-// it does not know, as it may change none of this. One that sets KeepBodies
+// know it: KeepBodies, the lists that policies share, and
+// the policies' own lines, lists and content rules. One that empties a list
+// sends it empty; far: a computer that manages this one never does. From there
+// what is missing is always what it does not know, as it may change none of this. One that sets KeepBodies
 // back sends 0.
 func keepMITM(body []byte, was, now *config.Config, far bool) {
 	lists := slices.ContainsFunc(was.Policies, func(p config.Policy) bool { return p.HasMITM() })
-	if len(was.MITM.SiteRules)+len(was.MITMLists) == 0 && !lists && was.MITM.KeepBodies == 0 && !(far && (was.MITM.ECHAsSent || was.MITM.OpenECH)) {
+	if len(was.MITMLists) == 0 && !lists && was.MITM.KeepBodies == 0 && !(far && (was.MITM.ECHAsSent || was.MITM.OpenECH)) {
 		return
 	}
 	var sent struct {
@@ -461,9 +422,6 @@ func keepMITM(body []byte, was, now *config.Config, far bool) {
 	}
 	if json.Unmarshal(body, &sent) != nil {
 		return
-	}
-	if _, there := sent.MITM["site_rules"]; !there && len(now.MITM.Domains) == 0 && (sent.MITM != nil || far) {
-		now.MITM.SiteRules = was.MITM.SiteRules
 	}
 	if sent.MITMLists == nil {
 		now.MITMLists = was.MITMLists

@@ -18,14 +18,15 @@ import (
 // serves are never intercepted.
 type MITM struct {
 	On bool `json:"on,omitempty"`
-	// Domains are the sites: a name covers its subdomains too, "*" is
-	// every site, and "!name" is never intercepted, whatever else is
-	// listed. The order means nothing.
+	// Domains are the sites for the connections that no policy takes. Only a
+	// router has them (Config.Network); a device has the policies' own lines
+	// alone (Policy.MITM). A name covers its subdomains too, "*" is every
+	// site, and "!name" is never intercepted, whatever else is listed. The
+	// order means nothing.
 	Domains []string `json:"domains,omitempty"`
 	// SiteRules are the sites when the list needs more than Domains can
 	// say: lines of the rule format, as package shared/sitelist reads them.
-	// A line can also say what is done with the site's traffic, which comes
-	// after Rules.
+	// A line can also say what is done with the site's traffic.
 	// Validation moves the whole list to the one of the two that it fits.
 	SiteRules []string `json:"site_rules,omitempty"`
 	// ECHAsSent leaves the site's name readable on the way there, as the
@@ -54,11 +55,6 @@ type MITM struct {
 	// it did not accept the certificate, instead of letting them through
 	// untouched.
 	BlockRefused bool `json:"block_refused,omitempty"`
-	// Rules look at and change what the intercepted sites are sent and
-	// answer, whichever policy takes the connection: a list of before each
-	// policy had its own (Policy.Content). They come first, until MoveMITM
-	// shares them out.
-	Rules []ContentRule `json:"rules,omitempty"`
 	// KeepBodies is how much of one body live traffic keeps, in bytes: 0 is
 	// the start of texts and small pictures, KeepAll everything.
 	KeepBodies int64 `json:"keep_bodies,omitempty"`
@@ -105,9 +101,7 @@ func (m *MITM) Validate() error {
 			}
 		}
 	}
-	var err error
-	m.Rules, err = contentRules(m.Rules)
-	return err
+	return nil
 }
 
 // hostName is the name of a host. Some have a _, which browsers and

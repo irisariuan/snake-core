@@ -1,15 +1,17 @@
 package decide
 
 import (
+	"errors"
 	"net/netip"
 	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/irisariuan/snake-core/shared/config"
 )
 
-// Moving the list of HTTPS interception into the policies changes no way.
-func TestMovedMITMChangesNoRoute(t *testing.T) {
+// A policy that takes nothing, for what no other takes, changes no way.
+func TestRestChangesNoRoute(t *testing.T) {
 	c := config.Default()
 	c.Tunnels = []config.Tunnel{{ID: "a", Name: "A", Type: config.TypeWireGuard, Enabled: true}}
 	c.OtherDNS = "a"
@@ -22,17 +24,15 @@ func TestMovedMITMChangesNoRoute(t *testing.T) {
 	}
 	c.Profiles = []config.Profile{{ID: 1, Name: "P", Policies: []int{1, 2}}}
 	c.Global.KillSwitch, c.Global.Leak.WebRTC = config.Ptr(true), config.Ptr(true)
-	c.MITM = config.MITM{On: true, Domains: []string{"*"}}
+	m := *c
+	m.Policies = append(slices.Clone(c.Policies), config.Policy{ID: 5, Name: "Rest", Enabled: true, Action: config.ActionDirect, MITM: []string{"*"}})
+	m.Profiles = []config.Profile{{ID: 1, Name: "P", Policies: []int{1, 2, 5}}}
 	for _, pick := range []int{0, 1} {
-		c.ProfilePick = pick
-		if err := c.Validate(); err != nil {
+		c.ProfilePick, m.ProfilePick = pick, pick
+		if err := errors.Join(c.Validate(), m.Validate()); err != nil {
 			t.Fatal(err)
 		}
-		m, moved, err := c.MoveMITM("Rest")
-		if err != nil || moved.Added == "" {
-			t.Fatal(err, moved)
-		}
-		was, now := New(c, nil), New(m, nil)
+		was, now := New(c, nil), New(&m, nil)
 		for _, at := range []string{"", c.Routers[0].Key} {
 			for _, n := range []string{"kill.test", "off.test", "block.test", "none.test", ""} {
 				for _, app := range []string{"x", "y"} {

@@ -157,7 +157,8 @@ type Policy struct {
 	// not have.
 	Missing []Missing `json:"missing,omitempty"`
 	// MITM is what HTTPS interception does with the connections this policy
-	// takes: lines as in MITM.SiteRules, which count for them only. The
+	// takes: lines of the rule format, as package
+	// shared/sitelist reads them, which count for them only. The
 	// policy's own sites are not opened by themselves. Those of a policy that
 	// takes nothing (TakesNothing) count for what no policy takes. Like those settings
 	// they are only set on the device itself; which connections the policy
@@ -1074,6 +1075,10 @@ func (c *Config) validate() error {
 	}
 	if err := c.DNSLists.validate(); err != nil {
 		return err
+	}
+	if c.Network == nil {
+		// A device has the policies' own lines alone.
+		c.MITM.Domains, c.MITM.SiteRules = nil, nil
 	}
 	if err := c.MITM.Validate(); err != nil {
 		return err

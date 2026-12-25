@@ -53,7 +53,7 @@ func TestSentAgainHidden(t *testing.T) {
 		{name: "another site", r: Request{keys: own, list: configList(k)}, urls: []string{"https://" + publicName + "/"}, asks: publicName},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			h := newHides(t, newSite(t, nil, k), config.MITM{})
+			h := newHides(t, newSite(t, nil, k), everywhere{})
 			h.Hub.SetContent(true)
 			h.Hub.After(0)
 			way := &asked{h: h}
@@ -127,7 +127,7 @@ func TestQuietOf(t *testing.T) {
 // the site unless the policies of now let a connection go there, and then on
 // its way.
 func TestReopenAsksLater(t *testing.T) {
-	h := newRig(t, newSite(t, nil), config.MITM{})
+	h := newRig(t, newSite(t, nil), everywhere{})
 	was, now, closed := 0, 0, 0
 	no := errors.New("blocked")
 	r := Request{App: h.app, Name: secretName, Ask: func(context.Context, string, []byte) []byte { was++; return nil }}
@@ -148,7 +148,7 @@ func TestReopenAsksLater(t *testing.T) {
 		t.Errorf("asked %d times as before and %d as now, %d closed", was, now, closed)
 	}
 	// A site whose name cannot be hidden: the connection is not used.
-	if err := h.Configure(config.MITM{On: true, Domains: []string{"example"}, ECHOnly: true}, nil); err != nil {
+	if err := h.Configure(everywhere{On: true, Sites: []string{"**.example"}, ECHOnly: true}.with(nil)); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := h.reopen(t.Context(), r, "http/1.1", "", false); err == nil || closed != 2 {

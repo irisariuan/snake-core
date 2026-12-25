@@ -41,7 +41,7 @@ func (c tap) Write(b []byte) (int, error) {
 	return c.Conn.Write(b)
 }
 
-func newHides(t *testing.T, s *site, c config.MITM) *hides {
+func newHides(t *testing.T, s *site, c everywhere) *hides {
 	t.Helper()
 	c.OpenECH = true
 	h := &hides{rig: newRig(t, s, c)}
@@ -145,22 +145,22 @@ func (h *hides) wantHidden(t *testing.T, issuer string, ours bool, err error) {
 }
 
 func TestHiddenByTheApp(t *testing.T) {
-	unlisted := config.MITM{Domains: []string{"else.example"}}
+	unlisted := everywhere{Sites: []string{"else.example"}}
 	retry := func(c *tls.Config) { c.CurvePreferences = []tls.CurveID{tls.CurveP521} } // the app sends no share for it
 	for name, c := range map[string]struct {
-		conf config.MITM
+		conf everywhere
 		site func(*tls.Config)
 		app  func(*tls.Config)
 		ours bool
 	}{
 		"listed":                {ours: true},
 		"unlisted":              {conf: unlisted},
-		"left out":              {conf: config.MITM{Domains: []string{"example", "!" + secretName}}},
+		"left out":              {conf: everywhere{Sites: []string{"**.example", "!" + secretName}}},
 		"HelloRetry":            {conf: unlisted, site: retry},
 		"only X25519":           {conf: unlisted, app: func(c *tls.Config) { c.CurvePreferences = []tls.CurveID{tls.X25519} }},
 		"listed, HelloRetry":    {ours: true, site: retry},
-		"listed, only hidden":   {conf: config.MITM{ECHOnly: true}, ours: true},
-		"listed, no upgrade":    {conf: config.MITM{ECHAsSent: true}, ours: true},
+		"listed, only hidden":   {conf: everywhere{ECHOnly: true}, ours: true},
+		"listed, no upgrade":    {conf: everywhere{ECHAsSent: true}, ours: true},
 		"unlisted, big hello":   {conf: unlisted, app: func(c *tls.Config) { c.NextProtos = append(c.NextProtos, string(bytes.Repeat([]byte("p"), 200))) }},
 		"unlisted, client auth": {conf: unlisted, site: func(c *tls.Config) { c.ClientAuth = tls.RequestClientCert }},
 	} {
@@ -186,7 +186,7 @@ func TestHiddenNotIntercepted(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			k := echKey(t, 1, publicName)
-			h := newHides(t, newSite(t, nil, k), config.MITM{})
+			h := newHides(t, newSite(t, nil, k), everywhere{})
 			broken(h)
 			issuer, _, err := h.visit(t, configList(k), nil)
 			h.wantHidden(t, issuer, false, err)
@@ -194,7 +194,7 @@ func TestHiddenNotIntercepted(t *testing.T) {
 	}
 	t.Run("client certificate", func(t *testing.T) {
 		k := echKey(t, 1, publicName)
-		h := newHides(t, newSite(t, func(c *tls.Config) { c.ClientAuth = tls.RequestClientCert }, k), config.MITM{})
+		h := newHides(t, newSite(t, func(c *tls.Config) { c.ClientAuth = tls.RequestClientCert }, k), everywhere{})
 		issuer, _, err := h.visit(t, configList(k), nil)
 		h.wantHidden(t, issuer, false, err)
 	})
@@ -217,9 +217,9 @@ func TestHiddenNewKeys(t *testing.T) {
 				c.CurvePreferences = []tls.CurveID{tls.CurveP521}
 			}
 		})
-		c := config.MITM{Domains: []string{secretName}} // not the outer name
+		c := everywhere{Sites: []string{secretName}} // not the outer name
 		if !ours {
-			c.Domains = []string{"else.example"}
+			c.Sites = []string{"else.example"}
 		}
 		h := newHides(t, s, c)
 		issuer, _, err := h.visit(t, configList(old), nil)
@@ -266,7 +266,7 @@ func TestHiddenListedOuterName(t *testing.T) {
 					defer mu.Unlock()
 					return keys, nil
 				}
-			}), config.MITM{})
+			}), everywhere{})
 			h.seen = seen
 			if f := h.frontOf(Request{Redial: func(context.Context) (net.Conn, error) { return net.Dial("tcp", h.s.ln.Addr().String()) }}, secretName); f.err != nil || f.Front != nil {
 				t.Fatalf("%+v", f)
@@ -292,7 +292,7 @@ func TestHiddenListedOuterName(t *testing.T) {
 // that is.
 func TestHiddenWrongServer(t *testing.T) {
 	k := echKey(t, 1, publicName)
-	h := newHides(t, newSite(t, nil, k), config.MITM{})
+	h := newHides(t, newSite(t, nil, k), everywhere{})
 	evil := newSite(t, nil, k) // with a certificate that nobody trusts
 	ask := func(dst string, s *site) carrier {
 		return h.frontOf(Request{Dst: dst, Redial: func(context.Context) (net.Conn, error) { return net.Dial("tcp", s.ln.Addr().String()) }}, publicName)
@@ -325,23 +325,23 @@ func TestHiddenOtherApps(t *testing.T) {
 		}
 	}
 	t.Run("never accepted", func(t *testing.T) {
-		h := newHides(t, newSite(t, nil, k), config.MITM{})
+		h := newHides(t, newSite(t, nil, k), everywhere{})
 		h.Forget()
 		alone(t, h)
 	})
 	t.Run("not known", func(t *testing.T) {
-		h := newHides(t, newSite(t, nil, k), config.MITM{})
+		h := newHides(t, newSite(t, nil, k), everywhere{})
 		h.app = config.App{}
 		h.accepts(keyOf(h.app, "other.example"))
 		alone(t, h)
 	})
 	t.Run("switched off", func(t *testing.T) {
-		h := newHides(t, newSite(t, nil, k), config.MITM{})
-		h.Configure(config.MITM{On: true, Domains: []string{"example"}}, nil)
+		h := newHides(t, newSite(t, nil, k), everywhere{})
+		h.Configure(everywhere{On: true, Sites: []string{"**.example"}}.with(nil))
 		alone(t, h)
 	})
 	t.Run("refuses", func(t *testing.T) {
-		h := newHides(t, newSite(t, nil, k), config.MITM{})
+		h := newHides(t, newSite(t, nil, k), everywhere{})
 		if _, _, err := h.visit(t, configList(k), func(c *tls.Config) { c.RootCAs = h.s.roots }); err == nil {
 			t.Fatal("accepted")
 		}
@@ -349,7 +349,7 @@ func TestHiddenOtherApps(t *testing.T) {
 		alone(t, h)
 	})
 	t.Run("never comes back", func(t *testing.T) {
-		h := newHides(t, newSite(t, nil, k), config.MITM{})
+		h := newHides(t, newSite(t, nil, k), everywhere{})
 		now := time.Now()
 		h.now = func() time.Time { return now }
 		for range silentStrikes {
@@ -375,9 +375,9 @@ func TestHiddenMadeUp(t *testing.T) {
 			if behind {
 				s = newSite(t, nil, echKey(t, 1, publicName))
 			}
-			c := config.MITM{}
+			c := everywhere{}
 			if !listed {
-				c.Domains = []string{"else.example"}
+				c.Sites = []string{"else.example"}
 			}
 			h := newHides(t, s, c)
 			roots := x509.NewCertPool()
@@ -418,7 +418,7 @@ func TestAskedHidden(t *testing.T) {
 			if c.site.Config != nil {
 				keys = append(keys, c.site)
 			}
-			h := newHides(t, newSite(t, nil, keys...), config.MITM{})
+			h := newHides(t, newSite(t, nil, keys...), everywhere{})
 			h.seen = true
 			h.ech.Put(secretName, c.list, time.Hour, time.Now())
 			// Intercepted, it has the extension turned down by Snake.
@@ -439,7 +439,7 @@ func TestAskedHidden(t *testing.T) {
 // A name that others are hidden behind stays that, whatever its record says.
 func TestAskedAgainOuterName(t *testing.T) {
 	other := echKey(t, 2, secretName)
-	h := newHides(t, newSite(t, nil, echKey(t, 1, publicName), other), config.MITM{})
+	h := newHides(t, newSite(t, nil, echKey(t, 1, publicName), other), everywhere{})
 	r := Request{Redial: func(context.Context) (net.Conn, error) { return net.Dial("tcp", h.s.ln.Addr().String()) }}
 	f := h.frontOf(r, publicName)
 	for range 2 {
@@ -463,7 +463,7 @@ func TestHiddenNewerKey(t *testing.T) {
 			defer mu.Unlock()
 			return keys, nil
 		}
-	}), config.MITM{Domains: []string{secretName}})
+	}), everywhere{Sites: []string{secretName}})
 	issuer, _, err := h.visit(t, configList(old), nil)
 	h.wantHidden(t, issuer, true, err)
 	mu.Lock()

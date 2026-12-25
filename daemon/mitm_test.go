@@ -40,7 +40,7 @@ func TestMITMCalls(t *testing.T) {
 		t.Fatalf("%d %s", code, b)
 	}
 	cfg := config.Default()
-	cfg.MITM = config.MITM{On: true, Domains: []string{"example.com"}}
+	cfg.MITM.On = true
 	d.setMITM(cfg)
 	authority := func(code int, b string) MITMCA {
 		t.Helper()
@@ -91,39 +91,16 @@ func TestMITMCalls(t *testing.T) {
 		sent, _ := json.Marshal(now.Config)
 		return callAt(t, http.DefaultClient, "PUT", far.URL+"/v1/config?revision="+now.Revision, string(sent))
 	}
-	if code, b := save(func(c *config.Config) { c.MITM.Domains = []string{"*"} }); code != http.StatusForbidden || !strings.Contains(b, "on the computer itself") {
+	if code, b := save(func(c *config.Config) { c.MITM.BlockRefused = true }); code != http.StatusForbidden || !strings.Contains(b, "on the computer itself") {
 		t.Fatalf("%d %s", code, b)
 	}
 	if code, b := save(func(c *config.Config) { c.SniffSNI = true }); code == http.StatusForbidden {
 		t.Fatalf("%d %s", code, b)
 	}
-	// An older app there does not send back the list it does not know.
-	ruled := *d.Config()
-	ruled.MITM.On, ruled.MITM.Domains, ruled.MITM.SiteRules = true, nil, []string{"=example.com"}
-	for _, on := range []bool{false, true} {
-		ruled.MITM.On = on
-		if err := d.SetConfig(&ruled); err != nil {
-			t.Fatal(err)
-		}
-		if code, b := save(func(c *config.Config) { c.MITM.SiteRules = nil }); code != http.StatusOK || len(d.Config().MITM.SiteRules) != 1 {
-			t.Fatalf("%d %s %+v", code, b, d.Config().MITM)
-		}
-	}
-	if code, b := save(func(c *config.Config) { c.SniffSNI, c.MITM.SiteRules = false, nil }); code != http.StatusOK || !slices.Equal(d.Config().MITM.SiteRules, ruled.MITM.SiteRules) {
-		t.Fatalf("%d %s %+v", code, b, d.Config().MITM)
-	}
-	// Nor one here; what an app empties is empty.
-	body, _ := json.Marshal(d.Config())
-	body = bytes.Replace(body, []byte(`"site_rules":["=example.com"]`), []byte(`"domains":[]`), 1)
-	if code, b := call("PUT", "/v1/config", string(body)); code != http.StatusOK || !slices.Equal(d.Config().MITM.SiteRules, ruled.MITM.SiteRules) {
-		t.Fatalf("%d %s %+v", code, b, d.Config().MITM)
-	}
-	body = bytes.Replace(body, []byte(`"domains":[]`), []byte(`"domains":[],"site_rules":[]`), 1)
-	if code, b := call("PUT", "/v1/config", string(body)); code != http.StatusOK || len(d.Config().MITM.SiteRules) != 0 {
-		t.Fatalf("%d %s %+v", code, b, d.Config().MITM)
-	}
-	if code, b := save(func(c *config.Config) { c.MITM.SiteRules = []string{"**"} }); code != http.StatusForbidden {
-		t.Fatalf("%d %s", code, b)
+	on := *d.Config()
+	on.MITM.On = true
+	if err := d.SetConfig(&on); err != nil {
+		t.Fatal(err)
 	}
 
 	// What is in the connections is shown on the computer itself only.
@@ -271,15 +248,15 @@ func TestMITMIsApplied(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer d.Close()
-	if d.mitm.On(0) {
+	if d.mitm.On(1) {
 		t.Fatal("on by itself")
 	}
 	cfg := config.Default()
-	cfg.MITM = config.MITM{On: true, Domains: []string{"*"}}
-	if err := d.SetConfig(cfg); err != nil || !d.mitm.On(0) {
+	cfg.MITM.On, cfg.Policies = true, []config.Policy{{ID: 1, UID: "r", Name: "Rest", Enabled: true, Action: config.ActionDirect, MITM: []string{"*"}}}
+	if err := d.SetConfig(cfg); err != nil || !d.mitm.On(1) {
 		t.Fatalf("%v %+v", err, d.mitm.Status())
 	}
-	if err := d.SetConfig(config.Default()); err != nil || d.mitm.On(0) {
+	if err := d.SetConfig(config.Default()); err != nil || d.mitm.On(1) {
 		t.Fatalf("%v %+v", err, d.mitm.Status())
 	}
 }
@@ -288,7 +265,6 @@ func TestMITMIsApplied(t *testing.T) {
 // set on the computer itself only.
 func TestPolicyMITM(t *testing.T) {
 	cfg := config.Default()
-	cfg.MITM = config.MITM{Domains: []string{"example.com"}}
 	cfg.Policies = []config.Policy{{ID: 1, UID: "a", Name: "A", Action: config.ActionDirect, MITM: []string{"a.test"}},
 		{ID: 2, UID: "b", Name: "B", Action: config.ActionDirect, MITM: []string{"b.test"}, MITMHeld: true}}
 	d, call := controlDaemon(t, cfg)
@@ -489,39 +465,6 @@ func TestOlderAppKeepsECH(t *testing.T) {
 		if keepMITM([]byte(`{"mitm":{"`+key+`":false}}`), was, now, true); !setsMITM(was, now) {
 			t.Error(key, "changed, passed as not")
 		}
-	}
-}
-
-func TestMoveMITM(t *testing.T) {
-	cfg := config.Default()
-	cfg.MITM = config.MITM{SiteRules: []string{"a.test", "drop:b.test/x"}}
-	cfg.Policies = []config.Policy{{ID: 1, Name: "A", Action: config.ActionDirect, Domains: []string{"a.test"}}}
-	d, call := controlDaemon(t, cfg)
-	if err := d.SetConfig(cfg); err != nil {
-		t.Fatal(err)
-	}
-	far := httptest.NewServer(controlled(d.Handler()))
-	defer far.Close()
-	if code, _ := callAt(t, http.DefaultClient, "POST", far.URL+"/v1/mitm/move", `{}`); code != http.StatusForbidden && code != http.StatusNotFound {
-		t.Errorf("moved from afar: %d", code)
-	}
-	code, b := call("POST", "/v1/mitm/move", `{"name":"Rest"}`)
-	now := d.Config()
-	if code != http.StatusOK || !strings.Contains(b, `"policies":["A"]`) || !strings.Contains(b, `"added":"Rest"`) || len(now.Policies) != 2 ||
-		len(now.Policies[0].MITM) != 2 || len(now.Policies[1].MITM) != 2 || len(now.MITM.SiteRules) != 0 {
-		t.Errorf("%d %s %+v", code, b, now)
-	}
-	if code, b := call("POST", "/v1/mitm/move", `{"name":"Rest"}`); code != http.StatusOK || !strings.Contains(b, `"policies":[]`) || len(d.Config().Policies) != 2 {
-		t.Errorf("again: %d %s", code, b)
-	}
-	// An older app wrote a rule for all.
-	now = d.Config()
-	now.MITM.Rules = []config.ContentRule{{Direction: "download", Where: "body", Pattern: "x", Sites: []string{"b.test"}}}
-	if err := d.SetConfig(now); err != nil {
-		t.Fatal(err)
-	}
-	if code, b := call("POST", "/v1/mitm/move", `{"name":"Rest"}`); code != http.StatusOK || !strings.Contains(b, `"policies":["A","Rest"]`) || len(d.Config().MITM.Rules) != 0 || len(d.Config().Policies[1].Content) != 1 {
-		t.Errorf("a rule: %d %s", code, b)
 	}
 }
 
