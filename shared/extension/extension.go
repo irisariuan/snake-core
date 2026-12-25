@@ -5,7 +5,11 @@
 // site that the rule names and says how that goes on. It never chooses a
 // tunnel or a site.
 //
-// The code is not trusted. It has no files and no network, its time, memory
+// It can also ask for more (Wish): to keep values, alone or together with other
+// extensions, and to send them messages. Each is a door that the person opens
+// on this device.
+//
+// The code is not trusted. It opens no file and no connection, its time, memory
 // and depth of calls are limited, and what it answers is checked here before
 // anyone uses it. On computers and on the router it also runs in a process
 // of its own without rights (Serve, there; Process, in the helper); on
@@ -28,7 +32,12 @@ const (
 	OnConnection = "connection"
 	OnRequest    = "request"
 	OnAnswer     = "answer"
+	// OnMessage gets what another extension sent. Nothing waits for it.
+	OnMessage = "message"
 )
+
+// functions are all of them.
+var functions = []string{OnConnection, OnRequest, OnAnswer, OnMessage}
 
 // CodeLimit is the most bytes the code of an extension has.
 const CodeLimit = 256 << 10
@@ -49,12 +58,14 @@ type Limits struct {
 	// Body is the most bytes of a message's body that it is given, and
 	// Bodies the most of those of all messages that are looked at at once.
 	Body, Bodies int
+	// Store is the most bytes of names and values in one storage.
+	Store int
 }
 
 // The limits of the platforms. The router has those of a phone.
 var (
-	Phone    = Limits{Connection: 10 * time.Millisecond, Message: 250 * time.Millisecond, Start: 250 * time.Millisecond, Memory: 4 << 20, Depth: 200, Body: 256 << 10, Bodies: 2 << 20}
-	Computer = Limits{Connection: 10 * time.Millisecond, Message: 250 * time.Millisecond, Start: 250 * time.Millisecond, Memory: 16 << 20, Depth: 500, Body: 1 << 20, Bodies: 32 << 20}
+	Phone    = Limits{Connection: 10 * time.Millisecond, Message: 250 * time.Millisecond, Start: 250 * time.Millisecond, Memory: 4 << 20, Depth: 200, Body: 256 << 10, Bodies: 2 << 20, Store: 256 << 10}
+	Computer = Limits{Connection: 10 * time.Millisecond, Message: 250 * time.Millisecond, Start: 250 * time.Millisecond, Memory: 16 << 20, Depth: 500, Body: 1 << 20, Bodies: 32 << 20, Store: 1 << 20}
 )
 
 // time is how long one call of a function may take.
@@ -62,7 +73,7 @@ func (l Limits) time(function string) time.Duration {
 	switch function {
 	case OnConnection:
 		return l.Connection
-	case OnRequest, OnAnswer:
+	case OnRequest, OnAnswer, OnMessage:
 		return l.Message
 	}
 	return l.Start
@@ -194,6 +205,9 @@ type Change struct {
 
 // Info is what a look at the code of an extension tells.
 type Info struct {
-	// Functions are those of the three that the code has.
+	// Functions are those of Snake that the code has.
 	Functions []string `json:"functions"`
+	// Wishes are what it asks for beyond its answers. Read from the code,
+	// not told by the script.
+	Wishes []Wish `json:"wishes,omitempty"`
 }

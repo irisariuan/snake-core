@@ -19,6 +19,11 @@ import (
 //	head: a request or a response as JSON
 //	body: the body of a message
 //
+// The process has a copy of the values that its scripts read (mirror): the
+// helper sends an area before the first extension that has it, and again when
+// something other than a script changed it. What scripts change comes back in
+// a frame of its own, in the order in which they did it.
+//
 // The helper has all rights and the process none, so the helper believes
 // nothing that comes back: lengths are limited, and Host checks the rest.
 
@@ -27,10 +32,15 @@ type request struct {
 	ID       uint64 `json:"id,omitempty"` // of the extension
 	Open     bool   `json:"open,omitempty"`
 	Forget   bool   `json:"forget,omitempty"`
-	Once     bool   `json:"once,omitempty"`
-	Code     string `json:"code,omitempty"` // with Open and Once
-	Function string `json:"function,omitempty"`
-	Head     []byte `json:"head,omitempty"`
+	Access   access `json:"access,omitzero"` // with Open
+	// Fill puts the values of the body in place of those of an area, Drop
+	// forgets it.
+	Fill     *packedArea `json:"fill,omitempty"`
+	Drop     string      `json:"drop,omitempty"`
+	Once     bool        `json:"once,omitempty"`
+	Code     string      `json:"code,omitempty"` // with Open and Once
+	Function string      `json:"function,omitempty"`
+	Head     []byte      `json:"head,omitempty"`
 }
 
 type response struct {
@@ -38,6 +48,9 @@ type response struct {
 	Head     []byte `json:"head,omitempty"`
 	Log      string `json:"log,omitempty"` // see splitLog
 	Err      *Error `json:"err,omitempty"`
+	// Did, without a Question, is what the extension ID wants to have done.
+	Did *packedDeeds `json:"did,omitempty"`
+	ID  uint64       `json:"id,omitempty"`
 }
 
 // The most bytes of a head: of a question, with CodeLimit or headLimit, and
@@ -104,10 +117,17 @@ func Serve(in io.Reader, out io.Writer, limits Limits) error {
 	l := NewLocal(limits)
 	defer l.Close()
 	var mu sync.Mutex // out
+	m := &mirror{Stores: newStores(limits), tell: func(id uint64, d deeds) {
+		head, body := packDeeds(d)
+		mu.Lock()
+		defer mu.Unlock()
+		writeFrame(out, response{Did: head, ID: id}, body)
+	}}
+	l.from(m)
 	r := bufio.NewReaderSize(in, 64<<10)
 	for {
 		var q request
-		body, err := readFrame(r, &q, requestLimit, 2*limits.Body)
+		body, err := readFrame(r, &q, requestLimit, max(2*limits.Body, limits.Store))
 		if err == io.EOF {
 			return nil
 		}
@@ -115,7 +135,19 @@ func Serve(in io.Reader, out io.Writer, limits Limits) error {
 			return err
 		}
 		if q.Open {
-			l.open(q.ID, q.Code)
+			l.open(q.ID, q.Code, q.Access)
+			continue
+		}
+		if q.Drop != "" {
+			m.drop(q.Drop)
+			continue
+		}
+		if q.Fill != nil {
+			values, err := q.Fill.unpack(body)
+			if err != nil {
+				return err
+			}
+			m.put(q.Fill.Area, values, q.Fill.Gen)
 			continue
 		}
 		if q.Forget {
@@ -146,10 +178,14 @@ type Worker struct {
 type Process struct {
 	limits Limits
 	start  func() (Worker, error)
+	on     interface { // set once, before all else
+		backing
+		all(area string) (map[string]string, uint64)
+	}
 
 	mu     sync.Mutex
 	closed bool
-	codes  map[uint64]string
+	codes  map[uint64]coded
 	live   *live
 	// starting is closed when the start that goes on now is over.
 	starting chan struct{}
@@ -160,7 +196,12 @@ type Process struct {
 // NewProcess makes an engine whose process start starts. The limits are the
 // same as in the call of Serve there.
 func NewProcess(limits Limits, start func() (Worker, error)) *Process {
-	return &Process{limits: limits, start: start, codes: map[uint64]string{}}
+	return &Process{limits: limits, start: start, codes: map[uint64]coded{}}
+}
+
+type coded struct {
+	code   string
+	access access
 }
 
 // live is one process.
@@ -171,6 +212,7 @@ type live struct {
 
 	write sync.Mutex
 	has   map[uint64]bool // the extensions it knows; under write
+	areas map[string]bool // and the areas
 
 	mu       sync.Mutex
 	last     uint64
@@ -238,7 +280,7 @@ func (p *Process) begin(done chan struct{}) {
 		return
 	}
 	p.failed = time.Time{}
-	p.live = &live{Worker: w, p: p, death: deaths.Add(1), has: map[uint64]bool{}, waiting: map[uint64]pending{}}
+	p.live = &live{Worker: w, p: p, death: deaths.Add(1), has: map[uint64]bool{}, areas: map[string]bool{}, waiting: map[uint64]pending{}}
 	go p.live.read(p.limits)
 }
 
@@ -276,9 +318,23 @@ func (l *live) read(limits Limits) {
 	r := bufio.NewReaderSize(l.Out, 64<<10)
 	for {
 		var a response
-		body, err := readFrame(r, &a, responseLimit, 2*limits.Body)
+		body, err := readFrame(r, &a, responseLimit, max(2*limits.Body, limits.deeds()))
 		if err != nil {
 			return
+		}
+		if a.Did != nil {
+			d, err := a.Did.unpack(body)
+			if err != nil {
+				return
+			}
+			// Under mu, so that nothing of it comes after its end: the next
+			// one starts with the values as they are then.
+			l.mu.Lock()
+			if !l.gone {
+				l.p.on.commit(a.ID, d)
+			}
+			l.mu.Unlock()
+			continue
 		}
 		l.mu.Lock()
 		w, ok := l.waiting[a.Question]
@@ -308,7 +364,7 @@ func (l *live) writes() func() {
 func (l *live) send(j job, wait time.Duration, out chan reply) {
 	defer l.writes()()
 	q := request{Once: j.Once, ID: j.ID, Function: j.Function, Head: j.Head}
-	code := ""
+	var code coded
 	if j.Once {
 		q.Code = j.Code
 	} else {
@@ -334,7 +390,16 @@ func (l *live) send(j job, wait time.Duration, out chan reply) {
 	l.mu.Unlock()
 	if !j.Once && !l.has[j.ID] {
 		l.has[j.ID] = true
-		if writeFrame(l.In, request{Open: true, ID: j.ID, Code: code}, nil) != nil {
+		for _, area := range code.access.Stores {
+			if !l.areas[area] {
+				l.areas[area] = true
+				if l.fill(area) != nil {
+					go l.end()
+					return
+				}
+			}
+		}
+		if writeFrame(l.In, request{Open: true, ID: j.ID, Code: code.code, Access: code.access}, nil) != nil {
 			go l.end()
 			return
 		}
@@ -344,10 +409,38 @@ func (l *live) send(j job, wait time.Duration, out chan reply) {
 	}
 }
 
-func (p *Process) open(id uint64, code string) {
+// fill sends an area as it is now. l.write is held.
+func (l *live) fill(area string) error {
+	head, body := packArea(area, l.p.on.all)
+	return writeFrame(l.In, request{Fill: head}, body)
+}
+
+func (p *Process) from(on backing) {
+	p.on = on.(interface {
+		backing
+		all(area string) (map[string]string, uint64)
+	})
+}
+
+func (p *Process) open(id uint64, code string, a access) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.codes[id] = code
+	p.codes[id] = coded{code, a}
+}
+
+func (p *Process) changed(area string) {
+	p.mu.Lock()
+	l := p.live
+	p.mu.Unlock()
+	if l == nil {
+		return
+	}
+	go func() {
+		defer l.writes()()
+		if l.areas[area] && l.fill(area) != nil {
+			go l.end()
+		}
+	}()
 }
 
 func (p *Process) ask(j job) reply {
@@ -383,7 +476,25 @@ func (p *Process) forget(id uint64) {
 			delete(l.has, id)
 			writeFrame(l.In, request{Forget: true, ID: id}, nil)
 		}
+		for area := range l.areas {
+			if !p.reads(area) {
+				delete(l.areas, area)
+				writeFrame(l.In, request{Drop: area}, nil)
+			}
+		}
 	}()
+}
+
+// reads says whether any extension has the area.
+func (p *Process) reads(area string) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, c := range p.codes {
+		if c.access.reads(area) {
+			return true
+		}
+	}
+	return false
 }
 
 // Close ends the process.

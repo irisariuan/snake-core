@@ -31,6 +31,9 @@ type Source struct {
 	Code string
 	// Allowed: the user of this device has said yes to this very code.
 	Allowed bool
+	// Open are the doors (Wish.Door) that the user opened for this code. Those
+	// that the code does not ask for count for nothing.
+	Open []string
 }
 
 // Line is a line of an extension's log.
@@ -67,6 +70,7 @@ type Host struct {
 	mu   sync.Mutex
 	last uint64 // the last known.id
 	have map[string]*known
+	doing
 }
 
 type known struct {
@@ -74,9 +78,11 @@ type known struct {
 	id  uint64 // for the engine; 0 while it is not allowed
 	log []Line
 	// lacks are the functions that its code does not have (NoFunction).
-	lacks [2]bool // request, answer
-	// [0] is for messages, [1] for connections, as they run apart.
-	of [2]health
+	lacks map[string]bool
+	// of has one for messages, one for connections, as they run apart, and
+	// one for what nobody waits for: that must not stop the others.
+	of [3]health
+	doors
 }
 
 type health struct {
@@ -89,11 +95,14 @@ type health struct {
 
 // NewHost makes a Host. paused can be nil; it must not call the Host.
 func NewHost(engine Engine, limits Limits, paused func(name string, problem error)) *Host {
-	return &Host{engine: engine, limits: limits, bodies: NewRoom(limits.Bodies), paused: paused, now: time.Now, have: map[string]*known{}}
+	h := &Host{engine: engine, limits: limits, bodies: NewRoom(limits.Bodies), paused: paused, now: time.Now, have: map[string]*known{}}
+	h.doing = doing{stores: newStores(limits), marks: map[string]Marks{}}
+	engine.from(behind{h.stores, h})
+	return h
 }
 
-// Set takes the extensions of the settings. One whose code is as before
-// goes on with its log and its notes. One that is gone, or not allowed any
+// Set takes the extensions of the settings. One whose code and doors are as
+// before goes on with its log and its notes. One that is gone, or not allowed any
 // more, answers nothing from now on, also not a question that is on its way.
 func (h *Host) Set(all []Source) {
 	h.mu.Lock()
@@ -106,17 +115,19 @@ func (h *Host) Set(all []Source) {
 		}
 		k := h.have[key]
 		if k == nil || k.Code != s.Code {
-			k = &known{}
+			k = &known{lacks: map[string]bool{}}
+			k.wishes, _ = Wishes(s.Code)
+		}
+		if k.id != 0 && (!s.Allowed || !slices.Equal(k.Open, s.Open)) {
+			h.engine.forget(k.id)
+			k.id = 0
 		}
 		k.Source = s
 		if s.Allowed && k.id == 0 {
 			h.last++
 			k.id = h.last
-			h.engine.open(k.id, s.Code)
-		}
-		if !s.Allowed && k.id != 0 {
-			h.engine.forget(k.id)
-			k.id = 0
+			h.reopen(k)
+			h.engine.open(k.id, s.Code, k.access)
 		}
 		next[key] = k
 	}
@@ -210,11 +221,12 @@ func (h *Host) Ready(name, function string) error {
 	return nil
 }
 
-func lackOf(function string) int {
-	if function == OnAnswer {
-		return 1
+// healthOf is the place of a function in known.of.
+func healthOf(function string) int {
+	if function == OnMessage {
+		return 2
 	}
-	return 0
+	return kindOf(function)
 }
 
 // Bodies is how long a body may be that an extension is given, and the room
@@ -255,10 +267,11 @@ func (h *Host) Check(code string) Trial {
 		return t
 	}
 	for _, f := range info.Functions {
-		if f == OnConnection || f == OnRequest || f == OnAnswer {
+		if slices.Contains(functions, f) {
 			t.Info.Functions = append(t.Info.Functions, f)
 		}
 	}
+	t.Info.Wishes, _ = Wishes(code)
 	return t
 }
 
@@ -313,6 +326,7 @@ func (h *Host) ask(name string, q question, counts bool, read func(reply) *Error
 		return err
 	}
 	id := k.id
+	h.tells(k, q.Function)
 	h.mu.Unlock()
 	if err := tooLarge(q); err != nil {
 		return err
@@ -331,7 +345,7 @@ func (h *Host) ask(name string, q question, counts bool, read func(reply) *Error
 		h.mu.Unlock()
 		return missing().Err // taken away meanwhile
 	}
-	tell := counts && h.count(k, q.Function, &k.of[kindOf(q.Function)], r, err)
+	tell := counts && h.count(k, q.Function, &k.of[healthOf(q.Function)], r, err)
 	h.mu.Unlock()
 	if tell && h.paused != nil {
 		h.paused(name, err)
@@ -358,9 +372,9 @@ func (h *Host) asks(k *known, function string) *Error {
 		return missing().Err
 	case k.id == 0:
 		return &Error{Kind: NotAllowed, Message: "it is not allowed on this device yet"}
-	case k.of[kindOf(function)].until.After(h.now()):
+	case k.of[healthOf(function)].until.After(h.now()):
 		return &Error{Kind: Paused, Message: "it is paused, as it failed several times"}
-	case function != OnConnection && k.lacks[lackOf(function)]:
+	case k.lacks[function]:
 		return noFunction(function)
 	}
 	return nil
@@ -378,7 +392,7 @@ func (h *Host) count(k *known, function string, one *health, r reply, err *Error
 		return false
 	}
 	if err.Kind == NoFunction {
-		k.lacks[lackOf(function)] = true
+		k.lacks[function] = true
 		return false
 	}
 	one.problem = err.Error()
