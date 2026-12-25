@@ -2,6 +2,8 @@ package daemon
 
 import (
 	"context"
+	"errors"
+	"net"
 	"slices"
 	"time"
 
@@ -126,6 +128,21 @@ func (d *Daemon) MeteredChanged() {
 	d.kickHealth()
 }
 
+// ownLookup makes a name lookup that got no answer count as a download that
+// got none: here the tunnel carries the lookup too, so it is the tunnel's
+// fault. speedtest.Measure leaves failed lookups out, as the router's do not
+// go through the tunnel.
+func ownLookup(dial func(context.Context, string, string) (net.Conn, error)) func(context.Context, string, string) (net.Conn, error) {
+	return func(ctx context.Context, network, addr string) (net.Conn, error) {
+		c, err := dial(ctx, network, addr)
+		var dns *net.DNSError
+		if errors.As(err, &dns) && dns.IsTimeout {
+			return nil, context.DeadlineExceeded
+		}
+		return c, err
+	}
+}
+
 // testSpeed measures one tunnel, through it, and keeps what it found.
 func (d *Daemon) testSpeed(ctx context.Context, id string) {
 	_, paused := d.eng.Paused()
@@ -140,7 +157,7 @@ func (d *Daemon) testSpeed(ctx context.Context, id string) {
 	}
 	d.speedTried[id] = time.Now()
 	d.mu.Unlock()
-	mbps, err := speedtest.Measure(ctx, tunnelDial(tun), speedURL, "snake")
+	mbps, err := speedtest.Measure(ctx, ownLookup(tunnelDial(tun)), speedURL, "snake")
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if ctx.Err() != nil || d.closed || d.tunnels[id] != tun {

@@ -48,6 +48,12 @@ func Measure(ctx context.Context, dial Dial, url, agent string) (float64, error)
 	req.Header.Set("User-Agent", agent)
 	resp, err := (&http.Client{Transport: tr}).Do(req)
 	if err != nil {
+		// A name that cannot be looked up says nothing about the tunnel: the
+		// router asks for it outside of it.
+		var dns *net.DNSError
+		if errors.As(err, &dns) {
+			return 0, err
+		}
 		var t net.Error
 		if errors.As(err, &t) && t.Timeout() {
 			return Slowest, nil
@@ -58,7 +64,11 @@ func Measure(ctx context.Context, dial Dial, url, agent string) (float64, error)
 	if resp.StatusCode != http.StatusOK {
 		return 0, fmt.Errorf("speed test HTTP %d", resp.StatusCode)
 	}
-	return Rate(resp.Body)
+	mbps, err := Rate(resp.Body)
+	if errors.Is(err, context.DeadlineExceeded) {
+		return Slowest, nil // the answer began, and nothing came of it
+	}
+	return mbps, err
 }
 
 // Rate reads r, up to MaxBytes, and returns how fast it came, in Mbit/s,
