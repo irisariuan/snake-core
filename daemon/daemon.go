@@ -18,7 +18,6 @@ import (
 	"time"
 
 	"github.com/irisariuan/snake-core/capture"
-	"github.com/irisariuan/snake-core/decide"
 	"github.com/irisariuan/snake-core/engine"
 	"github.com/irisariuan/snake-core/gateway"
 	"github.com/irisariuan/snake-core/inbound"
@@ -29,6 +28,7 @@ import (
 	"github.com/irisariuan/snake-core/server"
 	"github.com/irisariuan/snake-core/shared/config"
 	"github.com/irisariuan/snake-core/shared/control"
+	"github.com/irisariuan/snake-core/shared/decide"
 	"github.com/irisariuan/snake-core/shared/extension/keep"
 	"github.com/irisariuan/snake-core/shared/extension/reach"
 	mitm "github.com/irisariuan/snake-core/shared/intercept"

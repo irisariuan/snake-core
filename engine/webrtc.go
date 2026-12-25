@@ -12,8 +12,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/irisariuan/snake-core/decide"
 	"github.com/irisariuan/snake-core/shared/config"
+	"github.com/irisariuan/snake-core/shared/decide"
 )
 
 // Calls (WebRTC) of a policy's sites (config.Leak.WebRTC). A call's sound

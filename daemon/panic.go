@@ -4,9 +4,9 @@ import (
 	"errors"
 	"net/http"
 
-	"github.com/irisariuan/snake-core/decide"
 	"github.com/irisariuan/snake-core/mistake"
 	"github.com/irisariuan/snake-core/shared/config"
+	"github.com/irisariuan/snake-core/shared/decide"
 )
 
 // See package mistake. What recovers in the helper says so here.

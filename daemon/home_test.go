@@ -9,11 +9,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/irisariuan/snake-core/decide"
 	"github.com/irisariuan/snake-core/engine"
 	"github.com/irisariuan/snake-core/router"
 	"github.com/irisariuan/snake-core/router/routertest"
 	"github.com/irisariuan/snake-core/shared/config"
+	"github.com/irisariuan/snake-core/shared/decide"
 	"github.com/irisariuan/snake-core/tag"
 	"golang.zx2c4.com/wireguard/tun"
 )
