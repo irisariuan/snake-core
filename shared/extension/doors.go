@@ -514,10 +514,15 @@ func (h *Host) Tidy(sources []Source) {
 	defer h.mu.Unlock()
 	did := false
 	for _, a := range slices.Concat(h.stores.used(), h.stores.pasts(), slices.Collect(maps.Keys(h.marks))) {
-		if !areas[a] {
-			h.put(Saved{Area: a})
-			did = true
+		if areas[a] {
+			continue
 		}
+		s := Saved{Area: a}
+		if t := h.emptied(a); t > 0 {
+			s.Past = &Past{Cleared: t} // the other devices may not know yet
+		}
+		h.put(s)
+		did = true
 	}
 	for key := range h.fetched {
 		if !loads[key] {

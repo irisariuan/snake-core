@@ -58,8 +58,10 @@ const (
 	cloudLong     = 90 * 24 * time.Hour
 	// cloudUnused is how long a storage stays that no code asks for.
 	cloudUnused = 30 * 24 * time.Hour
-	// cloudLast is a time that no clock reaches.
-	cloudLast = 1 << 50
+	// cloudFar is the year 2200: no clock is taken for later (saw), and nothing
+	// that is later than cloudLast counts. Between them is room for ticks.
+	cloudFar  = 7258118400000
+	cloudLast = cloudFar + 1<<40
 )
 
 // Past is what is known of the changes of a storage in iCloud.
@@ -88,7 +90,7 @@ func (s *Stores) tick() int64 {
 func (s *Stores) saw(t int64) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if t <= s.newest {
+	if t <= s.newest || t > cloudFar {
 		return false
 	}
 	s.newest = t
@@ -149,9 +151,9 @@ func (s *Stores) setPast(area string, p *Past) {
 		p.last = max(p.last, t)
 	}
 	s.past[area] = p
-	s.newest = max(s.newest, p.last, p.Cleared)
+	s.newest = max(s.newest, min(p.last, cloudFar), min(p.Cleared, cloudFar))
 	for _, m := range p.Marks {
-		s.newest = max(s.newest, m.Time)
+		s.newest = max(s.newest, min(m.Time, cloudFar))
 	}
 }
 
@@ -395,6 +397,11 @@ func (h *Host) meetAll(there Cloud, asked map[string]bool) (out Cloud, upload bo
 			}
 		}
 	}
+	for _, area := range h.stores.pasts() {
+		if h.emptied(area) > 0 {
+			asked[area] = true
+		}
+	}
 	now, before := h.now(), Cloud{cloudFormat, map[string]CloudArea{}}
 	did := false
 	for area, a := range there.Areas {
@@ -422,6 +429,15 @@ func (h *Host) meetAll(there Cloud, asked map[string]bool) (out Cloud, upload bo
 		h.saved()
 	}
 	return out, !reflect.DeepEqual(out, before)
+}
+
+// emptied is when the person emptied an area in iCloud here, 0 if that is so
+// long ago that all devices heard of it or none does.
+func (h *Host) emptied(area string) int64 {
+	if p := h.stores.pastOf(area); p != nil && p.Cleared > h.now().Add(-cloudUnused).UnixMilli() {
+		return p.Cleared
+	}
+	return 0
 }
 
 // meet has an area here be as it is in the document. h.mu is held.
@@ -454,7 +470,7 @@ func (h *Host) meet(area string, a CloudArea) (did bool) {
 	}
 	was := h.stores.pastOf(area)
 	h.put(s)
-	if len(s.Values) == 0 && (was == nil || a.Cleared > was.Cleared) {
+	if was == nil && a.Cleared > 0 || was != nil && a.Cleared > was.Cleared {
 		h.refill(area)
 	}
 	return true

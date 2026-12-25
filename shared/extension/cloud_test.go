@@ -293,3 +293,69 @@ func TestCloudEmptiesAfterRestart(t *testing.T) {
 		t.Error(a.has())
 	}
 }
+
+// Emptied, and then the extension was deleted, before the other devices heard.
+func TestCloudEmptiesDeleted(t *testing.T) {
+	a, b := newDevice(t, true), newDevice(t, true)
+	a.set("x", "secret")
+	doc := ""
+	a.meet(&doc)
+	b.meet(&doc)
+	b.Put(Saved{Area: inCloud})
+	b.Set(nil)
+	b.Tidy(nil)
+	again := newDevice(t, true)
+	again.now = b.now
+	again.Load(b.Keep(), func() {})
+	again.Set(nil)
+	out, upload, err := again.Meet([]byte(doc), nil)
+	if err != nil || !upload || strings.Contains(string(out), "secret") {
+		t.Fatal(string(out), upload, err)
+	}
+	if _, upload, _ := again.Meet(out, nil); upload {
+		t.Error("once more")
+	}
+	doc = string(out)
+	if a.meet(&doc); a.has() != "map[] []" {
+		t.Error(a.has())
+	}
+}
+
+// A damaged document with a time that is far away does not stop a storage.
+func TestCloudFarTimes(t *testing.T) {
+	for _, far := range []int64{1<<50 - 1, cloudLast - 1, cloudFar, 1 << 62} {
+		a, b := newDevice(t, true), newDevice(t, true)
+		doc := fmt.Sprintf(`{"format":1,"areas":{%q:{"values":{"odd":{"t":%d,"v":"1"}}}}}`, inCloud, far)
+		a.meet(&doc)
+		a.set("x", "1")
+		a.meet(&doc)
+		if b.meet(&doc); !strings.Contains(b.has(), "x:1") {
+			t.Error(far, b.has())
+		}
+		if a.meet(&doc) || b.meet(&doc) {
+			t.Error(far, "goes on")
+		}
+	}
+}
+
+// A list comes again after its storage was emptied elsewhere, also when
+// something was written there since.
+func TestCloudFetchesAgain(t *testing.T) {
+	list := open("A", "// @storage icloud\n// @download list https://example.com/a every 7d\nfunction downloaded(d) { storage.set('list', d.body) }")
+	a, c := newDevice(t, true), newDevice(t, true)
+	p := post{}
+	a.Set([]Source{list})
+	a.Carry(p.carry)
+	until(t, "the list", func() bool { return a.Storage(inCloud).Values["list"] != "" && len(a.Keep().Fetched) == 1 })
+	doc := ""
+	a.meet(&doc)
+	c.meet(&doc)
+	c.Put(Saved{Area: inCloud})
+	c.set("w", "1")
+	c.meet(&doc)
+	a.meet(&doc)
+	if a.Storage(inCloud).Values["w"] != "1" {
+		t.Error(a.has())
+	}
+	until(t, "the list again", func() bool { return p.count() == 2 && a.Storage(inCloud).Values["list"] != "" })
+}
