@@ -126,6 +126,7 @@ type Stats struct {
 // Engine implements capture.Handler.
 type Engine struct {
 	led  ledCache
+	open openFlows
 	plat Platform
 
 	mu      sync.RWMutex
@@ -383,9 +384,11 @@ func (e *Engine) who(network string, src, dst netip.AddrPort) (config.App, bool)
 }
 
 // Set swaps in a compiled configuration and the running tunnels.
-// Connections already open keep their route.
+// Connections already open keep their route, but for those that a redirect:
+// rule leads elsewhere now (ledopen.go).
 func (e *Engine) Set(dec *decide.Engine, tunnels map[string]Tunnel) {
 	e.set(func() { e.dec, e.tunnels = dec, tunnels })
+	go e.endLed()
 }
 
 // Rules is the compiled configuration in use.
@@ -1214,6 +1217,7 @@ func (e *Engine) carry(app config.App, chain []string, shared bool, own *mitm.Le
 	if len(chain) > 0 {
 		name = chain[0]
 	}
+	by := e.Rules()
 	stands := false
 	some, all := false, false // what the proxy answers itself
 	r, waited := e.planWaitIf(context.Background(), f, func(r *route) bool {
@@ -1345,6 +1349,10 @@ func (e *Engine) carry(app config.App, chain []string, shared bool, own *mitm.Le
 	defer w.stop()
 	watch := func(out net.Conn) net.Conn { return &watched{Conn: out, onRead: w.answered} }
 	in, out = &watched{Conn: in, onRead: w.asked}, watch(out)
+	if own == nil {
+		in, out := in, out
+		defer e.ledOpen(by, f, r.v.Redirect, func() { in.Close(); out.Close() })()
+	}
 	if own == nil && e.intercepts(app, opener, dst) {
 		var done bool
 		if in, out, done = e.intercept(f, r, known, dst, in, out, seq, func(ctx context.Context) (net.Conn, error) {
@@ -1602,6 +1610,7 @@ func (e *Engine) UDP(src, dst netip.AddrPort, in net.Conn) {
 	var over func()
 	f, in, over = e.callAs(f, src, in)
 	defer over()
+	by := e.Rules()
 	r := e.planWait(f)
 	rec := Record{Time: time.Now(), Network: "udp", App: app, Dst: dst.String(), Verdict: r.v, Via: r.via, Elsewhere: r.elsewhere}
 	if len(chain) > 0 {
@@ -1665,6 +1674,7 @@ func (e *Engine) UDP(src, dst netip.AddrPort, in net.Conn) {
 	e.record(rec)
 	defer e.sessions.Opened(app.Device, chain, dst.Addr()).Close()
 	defer e.calls.opened(app, rec.Verdict)()
+	defer e.ledOpen(by, f, r.v.Redirect, func() { in.Close(); out.Close() })()
 	e.relayUDP(in, out)
 }
 
