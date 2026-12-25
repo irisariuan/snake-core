@@ -239,7 +239,7 @@ func (h *Hub) expire() {
 }
 
 func (e *Event) size() int {
-	n := len(e.ReqBody) + len(e.RespBody) + e.texts
+	n := len(e.ReqBody) + len(e.RespBody) + e.texts + e.Before.size()
 	for _, l := range e.ReqHeaders {
 		n += len(l)
 	}
@@ -266,7 +266,7 @@ func (h *Hub) scrub(e *Event) {
 		}
 	}
 	e.light()
-	e.HasContent = false
+	e.HasContent, e.Compares = false, false
 }
 
 func (e *Event) light() {
@@ -274,6 +274,7 @@ func (e *Event) light() {
 	e.ReqImage, e.RespImage = nil, nil
 	e.Messages, e.texts = nil, 0
 	e.ReqWhole, e.RespWhole = nil, nil
+	e.Before = nil
 }
 
 // publish keeps an event, in place of its earlier state, and tells the
@@ -304,6 +305,7 @@ func (h *Hub) publish(ev Event, again bool, gen, newsGen uint64) {
 		ev.light()
 		ev.HasContent = false
 	}
+	ev.Compares = ev.HasContent && (ev.Before != nil || ev.Went != "")
 	h.seq++
 	ev.Seq, ev.Messages, ev.texts = h.seq, nil, 0
 	if i >= 0 {

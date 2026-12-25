@@ -165,6 +165,9 @@ func (x *Exchange) askRequest(req *http.Request, host string) (blocked bool) {
 			if req.Body != nil {
 				_ = req.Body.Close()
 			}
+			if m.Body != nil {
+				x.wasBody(beforeBody(*m.Body), true)
+			}
 			req.Body, req.ContentLength = content.SetText(req.Header, *now.Body, false), int64(len(*now.Body))
 			req.TransferEncoding, req.GetBody, req.Trailer = nil, nil, nil
 			now.Headers = headersOf(req.Header)
@@ -221,6 +224,9 @@ func (x *Exchange) askAnswer(resp *http.Response, host string) (blocked bool) {
 		if body != nil && !head {
 			if resp.Body != nil {
 				_ = resp.Body.Close()
+			}
+			if m.Body != nil {
+				x.wasBody(beforeBody(*m.Body), false)
 			}
 			resp.Body, resp.ContentLength = content.SetText(resp.Header, *body, true), int64(len(*body))
 			if !content.HasBody(now.Status) {

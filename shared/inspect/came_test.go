@@ -1,0 +1,59 @@
+package inspect
+
+import (
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
+	"testing"
+
+	"github.com/irisariuan/snake-core/shared/content"
+)
+
+// What came is kept beside what was passed on, only where it was changed, and
+// goes with the rest of the contents.
+func TestBefore(t *testing.T) {
+	run := func(h *Hub, rules ...content.Rule) Event {
+		x := exchange(rules, h)
+		u, _ := url.Parse("/a?x=1")
+		req := &http.Request{Method: "GET", URL: u, Header: http.Header{"X-A": {"1"}}, Body: http.NoBody}
+		x.Request(req, "www.example.com")
+		resp := &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"text/plain"}}, ContentLength: -1,
+			Body: io.NopCloser(oneByte{strings.NewReader("one two " + strings.Repeat("z", content.CaptureLimit))})}
+		x.Response(resp, "www.example.com")
+		_, _ = io.Copy(io.Discard, resp.Body)
+		_ = resp.Body.Close()
+		ev, _ := h.Event(h.Has(nil)[len(h.Has(nil))-1])
+		return ev
+	}
+	h := &Hub{KeepAll: true}
+	h.SetContent(true)
+	defer h.SetContent(false)
+
+	if ev := run(h, rule("download", "body", "none", "replace", "x", false), rule("upload", "headers", "one", "replace", "x", false)); ev.Before != nil || ev.Compares {
+		t.Errorf("nothing was changed: %+v", ev.Before)
+	}
+	ev := run(h, rule("download", "body", "two", "replace", "2", false), rule("upload", "headers", "x-a: 1", "replace", "x-a: 9", false), rule("upload", "url", "x=1", "replace", "x=2", false))
+	b := ev.Before
+	if b == nil || !ev.Compares || ev.Went != "/a?x=2" || ev.Path != "/a?x=1" || strings.Join(b.ReqHeaders, "") != "x-a: 1" || b.RespHeaders != nil || b.ReqBody != nil {
+		t.Fatalf("%+v", ev)
+	}
+	if b.RespBody == nil || !b.RespBody.Cut || !strings.HasPrefix(b.RespBody.Text, "one two z") || len(b.RespBody.Text) != content.CaptureLimit || !strings.HasPrefix(ev.RespBody, "one 2 z") {
+		t.Errorf("%.20q %.20q", b.RespBody.Text, ev.RespBody)
+	}
+	size := 0
+	for i := range h.ring {
+		size += h.ring[i].size()
+	}
+	if h.size != size {
+		t.Errorf("counted %d of %d", h.size, size)
+	}
+	h.SetContent(false)
+	if ev, _ := h.Event(ev.ID); ev.Before != nil || ev.Compares || h.size != 0 {
+		t.Errorf("it is still there: %d", h.size)
+	}
+	h.Clear()
+	if ev := run(h, rule("download", "body", "two", "replace", "2", false)); ev.Before != nil {
+		t.Error("kept without contents")
+	}
+}

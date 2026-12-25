@@ -630,6 +630,7 @@ func handler(d api) http.Handler {
 	if m, ok := d.(mitmAPI); ok {
 		mitmRoutes(mux, m)
 		againRoutes(mux, m)
+		tryRoutes(mux, m)
 	}
 	return mux
 }
