@@ -856,6 +856,8 @@ type Request struct {
 	// (config.Policy.MITMHeld).
 	To    string
 	AskTo Ask
+	// Moved: as mitm.HTTP.Moved, for To.
+	Moved func(to string) bool
 	// Rules are content rules besides those of the settings, which come
 	// after them (nil: none). They apply whatever apps they name.
 	Rules *inspect.Set
@@ -1139,7 +1141,7 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 				r.Exchange(o)
 			}
 		}
-		sent, left = (&mitm.HTTP{App: client, Site: site, Proto: proto, Host: r.Name, As: as, Blocked: blocked, NoSite: noSiteText, Talks: talks,
+		sent, left = (&mitm.HTTP{App: client, Site: site, Proto: proto, Host: r.Name, As: as, Moved: r.Moved, Blocked: blocked, NoSite: noSiteText, Talks: talks,
 			Exchange: func() mitm.Exchange { return inspect.Begin(rules, &m.Hub, r.App, conn, r.Name, proto, more) },
 			Began: func(stop func()) {
 				if as != "" {

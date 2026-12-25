@@ -171,6 +171,8 @@ the site:
   interception on, the sites of a policy's `redirect:` rules are opened by
   themselves while “Intercept Sites That Need It” is on in its MITM tab. A
   `!site` there still leaves a site out.
+  The browser then keeps the old address, also where the new site sends its
+  visitors on from `new.example` to `www.new.example`.
 
 - `extension:NAME` takes the connection when the extension says yes, and
   `extension:NAME;is:WORD` when it answers with this word. It never chooses the

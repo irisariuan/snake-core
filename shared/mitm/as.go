@@ -39,6 +39,7 @@ func (h relayed) told(resp *http.Response, req *http.Request) {
 		return
 	}
 	resp.Request = req
+	h.stay(resp)
 	moveOrigin(resp.Header["Location"], h.As, h.Host)
 	for i, c := range resp.Header["Set-Cookie"] {
 		resp.Header["Set-Cookie"][i] = ownCookie(c, h.Host, h.As)
@@ -46,6 +47,48 @@ func (h relayed) told(resp *http.Response, req *http.Request) {
 	// The app would keep to these for longer than the rule is there.
 	resp.Header.Del("Strict-Transport-Security")
 	resp.Header.Del("Alt-Svc")
+}
+
+// stay keeps the app at the name it asked for where the site only sends it on
+// from example.com to www.example.com, or back: that one is what the name
+// leads to, and the app asks once more on a new connection (HTTP.Moved).
+func (h relayed) stay(resp *http.Response) {
+	to, other := resp.Header["Location"], sibling(h.As)
+	if h.Moved == nil || other == "" || len(to) != 1 || resp.StatusCode < 301 || resp.StatusCode > 308 {
+		return
+	}
+	here := []string{to[0]}
+	if moveOrigin(here, other, h.Host); here[0] == to[0] || !h.Moved(other) {
+		return
+	}
+	resp.Header["Location"] = here
+	// It leads to itself: kept, it would do so for ever.
+	switch resp.StatusCode {
+	case http.StatusMovedPermanently:
+		resp.StatusCode = http.StatusFound
+	case http.StatusPermanentRedirect:
+		resp.StatusCode = http.StatusTemporaryRedirect
+	}
+	resp.Status = "" // written anew
+	for _, k := range []string{"Expires", "Age", "Etag", "Last-Modified", "Cdn-Cache-Control"} {
+		resp.Header.Del(k)
+	}
+	resp.Header.Set("Cache-Control", "no-store")
+	h.end()
+}
+
+// sibling is a site's other name, with www. or without; "": none.
+func sibling(name string) string {
+	if _, err := netip.ParseAddr(name); err == nil {
+		return ""
+	}
+	if rest, ok := strings.CutPrefix(strings.ToLower(name), "www."); ok {
+		if !strings.Contains(rest, ".") {
+			return ""
+		}
+		return rest
+	}
+	return "www." + name
 }
 
 // hostText is a name or an address as it stands in a web address.

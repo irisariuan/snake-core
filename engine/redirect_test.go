@@ -431,3 +431,40 @@ func TestRedirectTargetMoved(t *testing.T) {
 		t.Errorf("rule changed: %q %v", got, err)
 	}
 }
+
+// A site that sends its visitors on to its other name: connections go to that
+// one's addresses then, asked for the same way, also where the program still
+// has the addresses from before.
+func TestRedirectMoved(t *testing.T) {
+	r := redirectRig(t, nil, "redirect:old.example;to:new.example")
+	r.w.dns["www.new.example"] = []string{"192.0.2.90"}
+	r.lookup(t, "old.example")
+	open := func() Record {
+		t.Helper()
+		since := newest(r.e)
+		c, err := r.tnet.DialTCPAddrPort(netip.MustParseAddrPort("192.0.2.80:8443"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.Close()
+		return last(t, r.e, since, "192.0.2.80:8443")
+	}
+	open()
+	if slices.Contains(asked(r), "tokyo www.new.example") {
+		t.Fatal("asked too early")
+	}
+	var app config.App
+	for _, rec := range r.e.Records() {
+		app = rec.App
+	}
+	r.e.led.move(app, decide.Verdict{Policy: 1, Redirect: "new.example"}, "www.new.example")
+	if rec := open(); rec.Via != "tokyo" || rec.Verdict.Redirect != "new.example" {
+		t.Errorf("%+v", rec)
+	}
+	if a := asked(r); !slices.Contains(a, "tokyo www.new.example") || slices.Contains(a, "direct www.new.example") {
+		t.Errorf("asked %v", a)
+	}
+	if a := r.lookup(t, "old.example"); !slices.Equal(a, []string{"192.0.2.90"}) {
+		t.Errorf("addresses: %v", a)
+	}
+}

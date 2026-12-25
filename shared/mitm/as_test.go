@@ -32,3 +32,11 @@ func TestMoveOrigin(t *testing.T) {
 		}
 	}
 }
+
+func TestSibling(t *testing.T) {
+	for in, want := range map[string]string{"new.test": "www.new.test", "WWW.New.test": "new.test", "www.test": "", "192.0.2.1": "", "2001:db8::1": ""} {
+		if got := sibling(in); got != want {
+			t.Errorf("%q: %q", in, got)
+		}
+	}
+}

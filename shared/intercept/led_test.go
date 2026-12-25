@@ -11,6 +11,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -97,6 +98,74 @@ func TestLedSite(t *testing.T) {
 		c.CloseIdleConnections()
 		if _, _, err := ask("old.test"); err == nil || r.Status().NoECH == 0 {
 			t.Errorf("%v: no ECH: %v", protos, err)
+		}
+	}
+}
+
+// The site sends its visitors on to its other name, with www. or without: the
+// app stays with the name it asked for, and gets that one on a new connection.
+func TestLedStays(t *testing.T) {
+	for _, protos := range [][]string{{"h2", "http/1.1"}, {"http/1.1"}} {
+		r, c := rulesRig(t, protos, everywhere{}, func(w http.ResponseWriter, req *http.Request) {
+			if req.Host != "example.com" {
+				w.Header().Set("Cache-Control", "max-age=99")
+				w.Header().Set("Location", "https://example.com"+req.URL.RequestURI())
+				w.WriteHeader(http.StatusMovedPermanently)
+				return
+			}
+			io.WriteString(w, req.Host+req.URL.RequestURI())
+		})
+		if err := r.Configure(config.MITM{On: true}, lists(map[int][]string{1: {"old.test"}})); err != nil {
+			t.Fatal(err)
+		}
+		var mu sync.Mutex
+		to, moves, may := "www.example.com", 0, true
+		r.to = to
+		r.more = func(q *Request) {
+			mu.Lock()
+			defer mu.Unlock()
+			q.To = to
+			q.Moved = func(other string) bool {
+				mu.Lock()
+				defer mu.Unlock()
+				if moves++; may {
+					to = other
+				}
+				return may
+			}
+		}
+		stays := http.ErrUseLastResponse
+		c.CheckRedirect = func(*http.Request, []*http.Request) error { return stays }
+		res, err := c.Get("https://old.test/x?y=1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		if res.StatusCode != http.StatusFound || res.Header.Get("Location") != "https://old.test/x?y=1" || res.Header.Get("Cache-Control") != "no-store" || moves != 1 {
+			t.Errorf("%v: %d %v, %d moves", protos, res.StatusCode, res.Header, moves)
+		}
+		stays = nil
+		c.CloseIdleConnections()
+		mu.Lock()
+		to = "www.example.com"
+		mu.Unlock()
+		if res, err = c.Get("https://old.test/x?y=1"); err != nil {
+			t.Fatal(err)
+		}
+		b, _ := io.ReadAll(res.Body)
+		res.Body.Close()
+		if string(b) != "example.com/x?y=1" || res.Request.URL.Host != "old.test" {
+			t.Errorf("%v: %q at %s", protos, b, res.Request.URL)
+		}
+		// Not twice: then it goes where the site sends it.
+		stays, may, to = http.ErrUseLastResponse, false, "www.example.com"
+		c.CloseIdleConnections()
+		if res, err = c.Get("https://old.test/"); err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		if res.StatusCode != http.StatusMovedPermanently || res.Header.Get("Location") != "https://example.com/" {
+			t.Errorf("%v: %d %v", protos, res.StatusCode, res.Header)
 		}
 	}
 }

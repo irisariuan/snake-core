@@ -115,6 +115,9 @@ func (e *Engine) intercept(f decide.Flow, r route, known []string, dst netip.Add
 		q.Seen, q.Ask = true, e.askFor(app, h.ServerName)
 		if r.v.Redirect != "" {
 			q.To, q.AskTo = e.ledSite(f, r.v, h.ServerName)
+			if q.To == r.v.Redirect { // once: two names could lead to each other
+				q.Moved = func(to string) bool { return e.led.move(app, r.v, to) }
+			}
 		}
 	}
 	var up net.Conn
@@ -153,7 +156,7 @@ func (e *Engine) ledSite(f decide.Flow, v decide.Verdict, name string) (string, 
 	if now := e.planOr(f, false).v; now.Policy != v.Policy || now.Redirect != v.Redirect {
 		return "", nil
 	}
-	return v.Redirect, func(ctx context.Context, network string, q []byte) []byte {
+	return e.led.name(f.App, v), func(ctx context.Context, network string, q []byte) []byte {
 		server := e.resolverFor(f) // the network may have changed
 		resp, _ := e.answerIn(ctx, time.Now(), f.App, server, network, q, &ledFlow{f, v.Redirect}, 2)
 		return resp

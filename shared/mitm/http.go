@@ -42,6 +42,10 @@ type HTTP struct {
 	// As is the name or address the site was asked for and proved to be,
 	// when that is not Host (see as.go); "": Host.
 	As string
+	// Moved is told that the site sends its visitors on to its other name, with
+	// www. or without. true: a new connection goes there, so the app stays with
+	// Host and opens one. nil: it goes where the site sends it.
+	Moved func(to string) bool
 	// Exchange begins one request and its answer.
 	Exchange func() Exchange
 	Blocked  string // the text the app gets for a blocked message
@@ -59,6 +63,7 @@ type HTTP struct {
 	// letGo has the app open another connection for its next request, once
 	// Site is gone.
 	letGo func()
+	end   func() // the connection, once the requests under way are answered
 	up    http.RoundTripper
 	reqs  atomic.Int64
 	used  atomic.Bool // something was sent on Site
@@ -457,6 +462,7 @@ func (h *HTTP) Relay() (sent int64, left bool) {
 			}()
 			forward(rp, w, r)
 		})
+		h.end = stop
 		raw.Then(stop)
 		began(stop)
 		return serve()
@@ -497,6 +503,7 @@ func (h *HTTP) Relay() (sent int64, left bool) {
 		h.up = noSite{h.NoSite, stop}
 		h.gone = func() bool { return false }
 	}
+	h.end = stop
 	raw.Then(stop)
 	began(func() {
 		stop()

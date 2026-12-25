@@ -33,6 +33,8 @@ const (
 	// ledTries is how many addresses a connection tries.
 	ledTries = 4
 	ledMax   = 256
+	// movedFor is how long a site's other name counts for it (ledCache.move).
+	movedFor = time.Hour
 )
 
 var errLed = errors.New("the rules changed while the connection was being redirected")
@@ -42,6 +44,37 @@ var errLed = errors.New("the rules changed while the connection was being redire
 type ledCache struct {
 	mu sync.Mutex
 	m  map[ledKey]ledEntry
+	// moved are the sites that send their visitors on to their other name, by
+	// ledKey without a type.
+	moved map[ledKey]movedTo
+}
+
+type movedTo struct {
+	name string
+	exp  time.Time
+}
+
+// name is the site that v leads an app's connection to: the one its rule
+// names, or that one's other name.
+func (c *ledCache) name(app config.App, v decide.Verdict) string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if m, ok := c.moved[ledKey{policy: v.Policy, app: sniffKey(app), to: v.Redirect}]; ok && time.Now().Before(m.exp) {
+		return m.name
+	}
+	return v.Redirect
+}
+
+// move notes that where v leads an app, the site sends it on to to
+// (mitm.Request.Moved).
+func (c *ledCache) move(app config.App, v decide.Verdict, to string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.moved == nil || len(c.moved) >= ledMax {
+		c.moved = map[ledKey]movedTo{}
+	}
+	c.moved[ledKey{policy: v.Policy, app: sniffKey(app), to: v.Redirect}] = movedTo{to, time.Now().Add(movedFor)}
+	return true
 }
 
 type ledKey struct {
@@ -108,11 +141,12 @@ func (e *Engine) ledAddrs(ctx context.Context, f decide.Flow, v decide.Verdict, 
 		}
 		return []netip.Addr{a}, ledLife, rec, nil
 	}
-	k := ledKey{v.Policy, sniffKey(f.App), v.Redirect, typ}
+	site := e.led.name(f.App, v)
+	k := ledKey{v.Policy, sniffKey(f.App), site, typ}
 	if c, ok := e.led.get(k); ok {
 		return c.addrs, max(time.Until(c.exp), time.Second), rec, nil
 	}
-	name, err := dnsmessage.NewName(v.Redirect + ".")
+	name, err := dnsmessage.NewName(site + ".")
 	if err != nil {
 		return nil, 0, rec, err
 	}
@@ -278,9 +312,10 @@ func (e *Engine) dialLed(ctx context.Context, f decide.Flow, r *route, network s
 		slices.Reverse(types)
 	}
 	// The program was given this address for the name by the same rule: it is
-	// the one it means, whatever the new name's lookup says by now.
+	// the one it means, whatever the new name's lookup says by now, unless the
+	// site has sent it on to another name since.
 	var given netip.Addr
-	if a := dst.Addr().Unmap(); len(f.Names) > 0 && e.leadsTo(f.App, a) &&
+	if a := dst.Addr().Unmap(); e.led.name(f.App, was) == was.Redirect && len(f.Names) > 0 && e.leadsTo(f.App, a) &&
 		(e.names.wasLed(a, f.Names[0], was.Redirect) || f.App.Device != "" && e.deviceNames(f.App.Device).wasLed(a, f.Names[0], was.Redirect)) {
 		given = a
 	}
