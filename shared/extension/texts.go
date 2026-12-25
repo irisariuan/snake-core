@@ -17,7 +17,7 @@ func (w Wish) Text(cloud bool) string {
 		case !w.ICloud:
 			return "Keep its own values on this device"
 		case cloud:
-			return "Keep its own values in your iCloud, for all your Apple devices"
+			return "Keep its own values in your iCloud, for all your Apple devices, while the sync with iCloud is on"
 		}
 		return "Keep its own values. It asks for iCloud, but here they stay on this device"
 	case WishShared:
@@ -25,7 +25,7 @@ func (w Wish) Text(cloud bool) string {
 		case !w.ICloud:
 			return fmt.Sprintf("Read and write the shared storage “%s” on this device", w.Name)
 		case cloud:
-			return fmt.Sprintf("Read and write the shared storage “%s” in your iCloud, for all your Apple devices", w.Name)
+			return fmt.Sprintf("Read and write the shared storage “%s” in your iCloud, for all your Apple devices, while the sync with iCloud is on", w.Name)
 		}
 		return fmt.Sprintf("Read and write the shared storage “%s”. It asks for iCloud, but here it stays on this device", w.Name)
 	case WishDownload:
