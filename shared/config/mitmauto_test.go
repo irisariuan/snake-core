@@ -127,6 +127,11 @@ func TestLedLines(t *testing.T) {
 	if err != nil || len(needs) != 1000 || needs[99].State != NeedAuto || needs[100].State != NeedLines {
 		t.Errorf("%v %d", err, len(needs))
 	}
+	for _, dear := range []Policy{{MITM: []string{"/(a{100}){1000}/"}}, {Domains: []string{"app:(name:curl):redirect:/(a{100}){1000}/;to:b.test"}}} {
+		if _, err := c.MITMNeeds(dear); err != errMITMCost {
+			t.Errorf("%v: %v", dear, err)
+		}
+	}
 	c.RuleLists = []RuleList{{Name: "big", Domains: p.Domains}}
 	many := Policy{Lists: slices.Repeat([]string{"big"}, 100_000)}
 	if n := testing.AllocsPerRun(1, func() { c.MITMNeeds(many) }); n > 1_000_000 {

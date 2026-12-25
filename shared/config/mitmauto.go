@@ -127,6 +127,19 @@ const needsMax = 1000
 // they are intercepted. p need not be saved: an error is a line of it that could
 // not be.
 func (c *Config) MITMNeeds(p Policy) ([]NeedSite, error) {
+	cost := 0
+	spend := func(line string) error { // before it is compiled
+		n := sitelist.Cost(line, mitmLineCost)
+		if cost += n; n > mitmLineCost || cost > mitmListCost {
+			return errMITMCost
+		}
+		return nil
+	}
+	for _, l := range p.MITM {
+		if err := spend(l); err != nil {
+			return nil, err
+		}
+	}
 	if _, err := siteLines(p.MITM); err != nil {
 		return nil, err
 	}
@@ -145,7 +158,22 @@ func (c *Config) MITMNeeds(p Policy) ([]NeedSite, error) {
 	p.Lists = lists
 	lines := c.SiteLines(p)
 	rules := c.needRules(p)
-	return Needs(lines, rules[:min(len(rules), needsMax)], p.MITMAuto, p.MITMHeld, c.MITM.On), nil
+	rules = rules[:min(len(rules), needsMax)]
+	for _, r := range rules {
+		site := strings.TrimSpace(r)
+		if IsAppSite(site) {
+			at, err := AppSiteRule(site)
+			if err != nil {
+				continue
+			}
+			site = site[at:]
+		}
+		site, _, _ = match.CutRedirect(site)
+		if err := spend(site); err != nil {
+			return nil, err
+		}
+	}
+	return Needs(lines, rules, p.MITMAuto, p.MITMHeld, c.MITM.On), nil
 }
 
 // Needs is MITMNeeds for a policy with these lines and rules. The lines must
