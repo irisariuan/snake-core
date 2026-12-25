@@ -1278,7 +1278,7 @@ func (c *Config) validate() error {
 			return fmt.Errorf("%s: %w", where, err)
 		}
 	}
-	if err := c.checkMITMLists(); err != nil {
+	if err := c.CheckMITMLists(); err != nil {
 		return err
 	}
 	if err := c.checkDevices(); err != nil {

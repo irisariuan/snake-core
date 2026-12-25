@@ -126,9 +126,10 @@ func (l *MITMList) validate() (n sitelist.Limits, err error) {
 	return m.n, nil
 }
 
-// checkMITMLists checks the lists, and the policies' lines with those of
-// their lists. The policies' own are checked before.
-func (c *Config) checkMITMLists() error {
+// CheckMITMLists checks the lists, and the policies' lines with those of
+// their lists. The policies' own are checked before. The router, which has
+// settings of its own, gives it only these parts of the policies.
+func (c *Config) CheckMITMLists() error {
 	type size struct {
 		lines int
 		n     sitelist.Limits
