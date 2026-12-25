@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -35,6 +36,18 @@ var ErrNoECH = errors.New("the name of this site cannot be hidden, and Snake is 
 
 var errClientCert = errors.New("the site asks for a client certificate")
 
+// Outer returns why the handshake of c failed, which offered ECH or did not. A
+// certificate that was refused after it did, and the server did not take it, was for the name in
+// clear: it tells nothing of the site, so the error is no
+// CertificateVerificationError then.
+func Outer(c *tls.Conn, offered bool, err error) error {
+	var no *tls.CertificateVerificationError
+	if offered && errors.As(err, &no) && !c.ConnectionState().ECHAccepted {
+		return fmt.Errorf("the server did not take the hidden name: %v", err)
+	}
+	return err
+}
+
 // Open opens the connection. Its TLS runs on a Watched.
 func (s Site) Open(ctx context.Context) (*tls.Conn, error) {
 	ech := s.Lookup(ctx)
@@ -56,6 +69,7 @@ func (s Site) Open(ctx context.Context) (*tls.Conn, error) {
 		if err = c.HandshakeContext(ctx); err == nil {
 			return c, nil
 		}
+		err = Outer(c, ech != nil, err)
 		_ = raw.Close()
 		var rej *tls.ECHRejectionError
 		if !errors.As(err, &rej) || !first {
