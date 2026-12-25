@@ -806,6 +806,8 @@ type Config struct {
 	// nil: on, as on the router. A policy may choose otherwise
 	// (Leak.DoHCanary).
 	DoHCanary *bool `json:"doh_canary,omitempty"`
+	// DNSLists are the servers and names those two and DoHCanary are about.
+	DNSLists DNSLists `json:"dns_lists,omitzero"`
 	// SniffSNI has a connection to port 443 whose address was not looked
 	// up here (a program that asks its own encrypted DNS server) go by the
 	// server name it begins with, over TLS and QUIC. Such a connection is
@@ -1069,6 +1071,9 @@ func (c *Config) validate() error {
 		if m != "" && m != BlockPolicy && m != BlockAlways && m != BlockNever {
 			return fmt.Errorf("encrypted DNS %q: want policy, always or never", m)
 		}
+	}
+	if err := c.DNSLists.validate(); err != nil {
+		return err
 	}
 	if err := c.MITM.Validate(); err != nil {
 		return err

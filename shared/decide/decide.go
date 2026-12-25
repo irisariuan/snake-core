@@ -224,6 +224,7 @@ type Engine struct {
 	// NoNames are names answered "no such name" (DoH names when DoH is
 	// refused for every app, canary names).
 	doHNames, canary bool
+	dns              *config.DNSMatcher // which servers and names those are about
 	// dnsDrops: a rule has blockdns=1 (see RefusesLookup).
 	dnsDrops bool
 	// reverse: a rule has matchreversedns=1 (see ReverseWays).
@@ -245,7 +246,7 @@ type Engine struct {
 
 // New compiles the enabled policies. The configuration must be valid.
 func New(c *config.Config, asn ASNPrefixes) *Engine {
-	e := &Engine{dot: c.BlockDoT, doh: c.BlockDoH, canary: c.CanaryOn(), routerTunnel: map[string]string{}, routerName: map[string]string{}}
+	e := &Engine{dot: c.BlockDoT, doh: c.BlockDoH, canary: c.CanaryOn(), dns: c.DNSLists.Matcher(), routerTunnel: map[string]string{}, routerName: map[string]string{}}
 	e.doHNames = e.doh == config.BlockAlways
 	e.cfg = c
 	for _, r := range c.Routers {
@@ -511,7 +512,7 @@ func (e *Engine) walk(f Flow, wide *string, y *asked) Verdict {
 			}
 			*wide = ""
 		}
-		if rule := p.leak(f, tunnelled); rule != "" {
+		if rule := p.leak(e.dns, f, tunnelled); rule != "" {
 			return e.refuse(p, f, rule)
 		}
 		r := p.takes(dests, plain, f)
@@ -634,7 +635,7 @@ func (p *policy) takes(dests []*ruleset.Rules, plain bool, f Flow) ruleset.Answe
 // app when the policy names none), like the router's covers its devices.
 // An app that only has site rules of its own is one of them: a lookup
 // or connection the policy cannot read would get past those rules.
-func (p *policy) leak(f Flow, tunnelled bool) string {
+func (p *policy) leak(dns *config.DNSMatcher, f Flow, tunnelled bool) string {
 	l := p.p.Leak
 	if !tunnelled || f.Network == "" {
 		return ""
@@ -644,7 +645,7 @@ func (p *policy) leak(f Flow, tunnelled bool) string {
 		return "leak:dot"
 	case config.On(l.BlockQUIC) && f.Network == "udp" && f.Port == 443:
 		return "leak:quic"
-	case config.On(l.BlockDoH) && f.Port == 443 && config.IsDoH(f.to(), f.Names):
+	case config.On(l.BlockDoH) && f.Port == 443 && dns.DoH(f.to(), f.Names):
 		return "leak:doh"
 	case l.IPv6 == config.LeakIPv6Block && f.Dst.IsValid() && !f.to().Unmap().Is4():
 		return RuleIPv6
@@ -661,7 +662,7 @@ func (e *Engine) encryptedDNS(f Flow) string {
 	switch {
 	case e.dot == config.BlockAlways && f.Port == 853:
 		return "dns:dot"
-	case e.doh == config.BlockAlways && f.Port == 443 && config.IsDoH(f.to(), f.Names):
+	case e.doh == config.BlockAlways && f.Port == 443 && e.dns.DoH(f.to(), f.Names):
 		return "dns:doh"
 	}
 	return ""
@@ -728,9 +729,9 @@ func (e *Engine) NoSuchName(f Flow) (Verdict, bool) {
 	v := Verdict{Action: config.ActionBlock, Matched: true, PolicyName: allApps}
 	var on bool
 	switch name := f.Names[0]; {
-	case config.IsCanary(name):
+	case e.dns.Canary(name):
 		v.Rule, on = "dns:canary", e.canary
-	case e.doHNames && config.IsDoHName(name):
+	case e.doHNames && e.dns.DoHName(name):
 		v.Rule, on = "dns:doh", true
 	default:
 		return Verdict{}, false
@@ -817,7 +818,7 @@ func (e *Engine) ReverseWays(f Flow) []Verdict {
 		if f.KillOnly && !p.keeps(pl) {
 			continue
 		}
-		if p.leak(f, pl.Action == config.ActionTunnel || pl.Action == config.ActionVia) != "" {
+		if p.leak(e.dns, f, pl.Action == config.ActionTunnel || pl.Action == config.ActionVia) != "" {
 			break
 		}
 		r := p.takes(dests, plain, f)
