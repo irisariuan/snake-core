@@ -199,7 +199,7 @@ func (h *Host) write(k *known, all []Write) (changed bool) {
 	var good []Write
 	marked := map[string]bool{}
 	for _, w := range all {
-		if !k.access.reads(w.Area) || w.Name == "" || len(w.Name) > valueName || !clear(w.Name) || w.Value != nil && !clear(*w.Value) {
+		if !k.access.reads(w.Area) || w.Name == "" || len(w.Name) > valueName || !legal(w.Name) || w.Value != nil && !legal(*w.Value) {
 			continue
 		}
 		good = append(good, w)
@@ -220,14 +220,19 @@ func (h *Host) write(k *known, all []Write) (changed bool) {
 			}
 		}
 	}
-	return h.stores.apply(good) || changed
+	did, full := h.stores.apply(good)
+	for area := range full {
+		h.engine.changed(area)
+		k.lose(h.now(), "a value was not saved: the storages are full")
+	}
+	return did || changed
 }
 
-// clear says whether a text of a script is what the script's desk gives.
-func clear(s string) bool { return utf8.ValidString(s) }
+// legal says whether a text of a script is what the script's desk gives.
+func legal(s string) bool { return utf8.ValidString(s) }
 
 func (h *Host) pass(k *known, s send) {
-	if !slices.Contains(k.access.To, s.To) || len(s.Text) > TextLimit || !clear(s.Text) {
+	if !slices.Contains(k.access.To, s.To) || len(s.Text) > TextLimit || !legal(s.Text) {
 		return
 	}
 	h.minute(k)
@@ -335,11 +340,15 @@ func (h *Host) Keep() Kept {
 	return Kept{out, maps.Clone(h.fetched)}
 }
 
-// Load puts back what Keep gave, before the first Set. saved is called after
+// Load puts back what Keep gave, best before the first Set. saved is called after
 // each change from then on; it must not call the Host, nor wait.
 func (h *Host) Load(all Kept, saved func()) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	for _, area := range h.stores.used() {
+		h.put(Saved{Area: area})
+	}
+	clear(h.marks)
 	for _, s := range all.Stores {
 		h.put(s)
 	}
@@ -387,6 +396,15 @@ func (h *Host) Storage(area string) Saved {
 	s := Saved{Area: area, Marks: h.marks[area].Sorted()}
 	s.Values, _ = h.stores.all(area)
 	return s
+}
+
+// Shut reports whether the network, which the person opened to an extension, is
+// closed because it could know more than they were told.
+func (h *Host) Shut(name string) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	k := h.have[match.ExtensionKey(name)]
+	return k != nil && k.id != 0 && len(k.access.Sites) > 0 && !k.opened()
 }
 
 // Knows is what an extension could have been told since its code runs.

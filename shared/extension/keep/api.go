@@ -68,11 +68,17 @@ type API struct {
 //	GET    PREFIX                -> [View]
 //	GET    PREFIX/{name}/lines   -> {"code","lines"} the code as a person reads it who
 //	                             is asked to allow it, with what changed since "before"
-//	POST   PREFIX/{name}/allow   {"code"} the code the person saw and
-//	                             allows; 409 when it is another by now
+//	                             "wishes" is what it asks for, "knows" and "say" what it
+//	                             could know then and so send to the network
+//	POST   PREFIX/{name}/allow   {"code","open","told"} the code the person saw and
+//	                             allows; 409 when it is another by now. open are the
+//	                             "door"s of the wishes they allow, all others are closed;
+//	                             told is "knows" as they saw it
 //	DELETE PREFIX/{name}/allow   it runs no more
 //	GET    PREFIX/{name}/log     -> [{"time","text","problem"}]
 //	DELETE PREFIX/{name}/log     forgets it
+//	GET    PREFIX/{name}/storage -> [StorageView]
+//	DELETE PREFIX/{name}/storage?area=  empties one of them
 //	POST   PREFIX/check          {"code"} -> Trial, with "info" or "error"
 //	POST   PREFIX/try            {"code"} and what to try it with -> Trial:
 //	                             "record": one of the program's activity, with its "time";
@@ -101,10 +107,12 @@ func Routes(mux *http.ServeMux, prefix string, wrap func(http.HandlerFunc) http.
 		}
 		return err == nil
 	}
-	allow := func(w http.ResponseWriter, x *Keeper, name string, code *string) {
-		switch err := x.Allow(name, code); {
+	allow := func(w http.ResponseWriter, x *Keeper, name string, code *string, g Grant) {
+		switch err := x.AllowWith(name, code, g); {
 		case errors.Is(err, errNoExtension):
 			fail(w, http.StatusNotFound, err.Error())
+		case errors.Is(err, errDoor):
+			fail(w, http.StatusBadRequest, err.Error())
 		case errors.Is(err, errOtherExtension):
 			fail(w, http.StatusConflict, err.Error())
 		case errors.Is(err, errTaken):
@@ -125,7 +133,10 @@ func Routes(mux *http.ServeMux, prefix string, wrap func(http.HandlerFunc) http.
 		writeJSON(w, v)
 	})
 	route("POST /{name}/allow", func(w http.ResponseWriter, r *http.Request, x *Keeper) {
-		var q struct{ Code *string }
+		var q struct {
+			Code *string
+			Grant
+		}
 		if !read(w, r, &q) {
 			return
 		}
@@ -133,10 +144,10 @@ func Routes(mux *http.ServeMux, prefix string, wrap func(http.HandlerFunc) http.
 			fail(w, http.StatusBadRequest, "say which code may run")
 			return
 		}
-		allow(w, x, r.PathValue("name"), q.Code)
+		allow(w, x, r.PathValue("name"), q.Code, q.Grant)
 	})
 	route("DELETE /{name}/allow", func(w http.ResponseWriter, r *http.Request, x *Keeper) {
-		allow(w, x, r.PathValue("name"), nil)
+		allow(w, x, r.PathValue("name"), nil, Grant{})
 	})
 	route("GET /{name}/log", func(w http.ResponseWriter, r *http.Request, x *Keeper) {
 		writeJSON(w, x.Host.Log(r.PathValue("name")))
@@ -144,6 +155,25 @@ func Routes(mux *http.ServeMux, prefix string, wrap func(http.HandlerFunc) http.
 	route("DELETE /{name}/log", func(w http.ResponseWriter, r *http.Request, x *Keeper) {
 		x.Host.ClearLog(r.PathValue("name"))
 		writeJSON(w, x.Views())
+	})
+	route("GET /{name}/storage", func(w http.ResponseWriter, r *http.Request, x *Keeper) {
+		v, err := x.Storage(r.PathValue("name"))
+		if err != nil {
+			fail(w, http.StatusNotFound, err.Error())
+			return
+		}
+		writeJSON(w, v)
+	})
+	route("DELETE /{name}/storage", func(w http.ResponseWriter, r *http.Request, x *Keeper) {
+		switch err := x.Empty(r.PathValue("name"), r.URL.Query().Get("area")); {
+		case errors.Is(err, errTaken):
+			fail(w, http.StatusServiceUnavailable, err.Error())
+		case err != nil:
+			fail(w, http.StatusNotFound, err.Error())
+		default:
+			v, _ := x.Storage(r.PathValue("name"))
+			writeJSON(w, v)
+		}
 	})
 	route("POST /check", func(w http.ResponseWriter, r *http.Request, x *Keeper) {
 		var q struct{ Code string }

@@ -122,7 +122,7 @@ func (k *known) opened() bool {
 
 // fetch has a request of k carried. h.mu is held.
 func (h *Host) fetch(k *known, c call) {
-	if len(k.access.Sites) == 0 || c.check(k.sites) != nil || c.Body != nil && !clear(*c.Body) || !clear(c.Note) {
+	if len(k.access.Sites) == 0 || c.check(k.sites) != nil || c.Body != nil && !legal(*c.Body) || !legal(c.Note) {
 		return // only a process that was taken over gets here
 	}
 	h.minute(k)

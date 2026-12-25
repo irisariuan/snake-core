@@ -15,6 +15,7 @@ type Stores struct {
 
 	mu    sync.Mutex
 	areas map[string]*area // none is empty
+	size  int              // of all
 	// gens has another number for an area each time that something other than
 	// a script changed it. What a script wrote with the one before in mind
 	// does not count any more.
@@ -102,20 +103,32 @@ func (s *Stores) used() []string {
 	return slices.Sorted(maps.Keys(s.areas))
 }
 
-// apply makes changes, those that fit and do not come too late, and reports
-// whether anything is another now.
-func (s *Stores) apply(all []Write) (changed bool) {
+// apply makes changes that do not come too late, and reports whether anything
+// is another now. Areas that a change did not fit in are in full: a copy may
+// have it, though.
+func (s *Stores) apply(all []Write) (changed bool, full map[string]bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, w := range all {
-		if w.gen == s.gens[w.Area] && s.write(w) {
-			changed = true
+		if w.gen != s.gens[w.Area] {
+			continue
+		}
+		did, fits := s.write(w)
+		changed = changed || did
+		if !fits {
+			if full == nil {
+				full = map[string]bool{}
+			}
+			full[w.Area] = true
 		}
 	}
-	return changed
+	for area := range full {
+		s.gens[area]++
+	}
+	return changed, full
 }
 
-func (s *Stores) write(w Write) bool {
+func (s *Stores) write(w Write) (changed, fits bool) {
 	a := s.areas[w.Area]
 	had, is := "", false
 	size, count := 0, 0
@@ -129,23 +142,29 @@ func (s *Stores) write(w Write) bool {
 	}
 	if w.Value == nil {
 		if !is {
-			return false
+			return false, true
 		}
+		s.size -= a.size - size
 		if count == 0 {
 			delete(s.areas, w.Area)
-			return true
+			return true, true
 		}
 		delete(a.values, w.Name)
 		a.size = size
-		return true
+		return true, true
 	}
 	if is && had == *w.Value {
-		return false
+		return false, true
 	}
 	size += len(w.Name) + len(*w.Value)
-	if size > s.limits.room(w.Area) || count >= valuesMost {
-		return false // two scripts filled it at once
+	before := 0
+	if a != nil {
+		before = a.size
 	}
+	if size > s.limits.room(w.Area) || count >= valuesMost || s.size-before+size > s.limits.Stores {
+		return false, false
+	}
+	s.size += size - before
 	if a == nil {
 		a = &area{values: map[string]string{}}
 		s.areas[w.Area] = a
@@ -153,14 +172,14 @@ func (s *Stores) write(w Write) bool {
 	// Copies: a script's text can be part of a much longer one.
 	a.values[strings.Clone(w.Name)] = strings.Clone(*w.Value)
 	a.size = size
-	return true
+	return true, true
 }
 
 // put has values, those that fit, in place of all that an area has.
 func (s *Stores) put(area string, values map[string]string, gen uint64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	delete(s.areas, area)
+	s.clear(area)
 	s.gens[area] = gen
 	for _, name := range slices.Sorted(maps.Keys(values)) {
 		v := values[name]
@@ -172,6 +191,13 @@ func (s *Stores) put(area string, values map[string]string, gen uint64) {
 func (s *Stores) drop(area string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	delete(s.areas, area)
+	s.clear(area)
 	delete(s.gens, area)
+}
+
+func (s *Stores) clear(area string) {
+	if a := s.areas[area]; a != nil {
+		s.size -= a.size
+		delete(s.areas, area)
+	}
 }

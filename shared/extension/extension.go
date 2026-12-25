@@ -64,12 +64,14 @@ type Limits struct {
 	Body, Bodies int
 	// Store is the most bytes of names and values in one storage.
 	Store int
+	// Stores is the most of all storages together.
+	Stores int
 }
 
 // The limits of the platforms. The router has those of a phone.
 var (
-	Phone    = Limits{Connection: 10 * time.Millisecond, Message: 250 * time.Millisecond, Start: 250 * time.Millisecond, Memory: 4 << 20, Depth: 200, Body: 256 << 10, Bodies: 2 << 20, Store: 256 << 10}
-	Computer = Limits{Connection: 10 * time.Millisecond, Message: 250 * time.Millisecond, Start: 250 * time.Millisecond, Memory: 16 << 20, Depth: 500, Body: 1 << 20, Bodies: 32 << 20, Store: 1 << 20}
+	Phone    = Limits{Connection: 10 * time.Millisecond, Message: 250 * time.Millisecond, Start: 250 * time.Millisecond, Memory: 4 << 20, Depth: 200, Body: 256 << 10, Bodies: 2 << 20, Store: 256 << 10, Stores: 4 << 20}
+	Computer = Limits{Connection: 10 * time.Millisecond, Message: 250 * time.Millisecond, Start: 250 * time.Millisecond, Memory: 16 << 20, Depth: 500, Body: 1 << 20, Bodies: 32 << 20, Store: 1 << 20, Stores: 32 << 20}
 )
 
 // time is how long one call of a function may take.
