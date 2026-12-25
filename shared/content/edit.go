@@ -59,6 +59,9 @@ const AnyStatus = -1
 // Range is the statuses From to To.
 type Range struct{ From, To int }
 
+// Applies reports whether the rule is for a request, whatever is in it.
+func (r *Rule) Applies(q Request) bool { return r.covers(q) }
+
 // covers reports whether the rule is for a request.
 func (r *Rule) covers(q Request) bool {
 	if len(r.Methods) > 0 && !slices.Contains(r.Methods, strings.ToUpper(q.Method)) {

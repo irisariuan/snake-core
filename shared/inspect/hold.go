@@ -2,6 +2,7 @@ package inspect
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -494,9 +495,21 @@ func (x *Exchange) edit(req *http.Request, d, was *Draft) error {
 	}
 	x.method = req.Method // rules for the answer go by it
 	x.ev.Edited = true
-	x.ev.Method = shorten(req.Method, 32)
-	x.ev.Path = shorten(req.URL.RequestURI(), pathMax)
+	b := x.was() // what the app sent, or what rules made of that is no longer known
+	if m := shorten(req.Method, 32); m != x.ev.Method {
+		b.Method, x.ev.Method = cmp.Or(b.Method, x.ev.Method), m
+	}
+	if p := shorten(req.URL.RequestURI(), pathMax); p != x.ev.Path {
+		b.Path, x.ev.Path = x.ev.Path, p
+	}
+	x.ev.Went = "" // Path is where it goes now
+	if lines := content.HeaderLines(req.Header); b.ReqHeaders == nil && !slices.Equal(lines, x.ev.ReqHeaders) {
+		b.ReqHeaders = append([]string{}, x.ev.ReqHeaders...)
+	}
 	x.ev.ReqHeaders = content.HeaderLines(req.Header)
+	if b.ReqBody == nil && was.BodyState != BodyFixed && d.Body != was.Body {
+		b.ReqBody = beforeBody(was.Body)
+	}
 	if was.BodyState != BodyFixed {
 		x.wrote(d.Body, true)
 		x.ev.Sent = int64(len(d.Body))
@@ -532,6 +545,7 @@ func (x *Exchange) wrote(body string, sent bool) {
 	} else {
 		x.wroteReply, x.ev.RespBody, x.ev.RespData, x.ev.RespCut = true, body, nil, cut
 	}
+	x.none(body == "", sent)
 	x.o.Hub.written(x.ev.ID, sent)
 }
 

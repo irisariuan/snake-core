@@ -36,6 +36,8 @@ type Exchange struct {
 	RespHeaders []Header `json:"resp_headers,omitempty"`
 	ReqBody     *Body    `json:"req_body,omitempty"`
 	RespBody    *Body    `json:"resp_body,omitempty"`
+	// Changes is what rules, extensions and the person changed on its way.
+	Changes []Change `json:"changes,omitempty"`
 }
 
 // Field is a name with its value.
@@ -85,7 +87,7 @@ const (
 
 // Of parses what was kept of an event.
 func Of(e inspect.Event) Exchange {
-	x := Exchange{ReqHeaders: headers(e.ReqHeaders), RespHeaders: headers(e.RespHeaders)}
+	x := Exchange{ReqHeaders: headers(e.ReqHeaders), RespHeaders: headers(e.RespHeaders), Changes: Changes(e)}
 	if _, q, ok := strings.Cut(e.Path, "?"); ok {
 		x.Query = form(q)
 	}

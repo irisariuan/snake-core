@@ -50,3 +50,12 @@ func TestFakeForLetsGo(t *testing.T) {
 		}
 	}
 }
+
+// An answer does not grow without end by a long address.
+func TestFakeVarsLong(t *testing.T) {
+	u, _ := url.Parse("https://example.com/" + strings.Repeat("a", 4000))
+	a := &Answer{Status: 200, Vars: true, Body: []byte(strings.Repeat("{url}", 10000))}
+	if resp := a.Response(&http.Request{Method: "GET"}, "example.com", u); resp.ContentLength != 50000 {
+		t.Error(resp.ContentLength)
+	}
+}

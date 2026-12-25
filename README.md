@@ -60,6 +60,7 @@ Each folder is one feature: a program takes those it needs.
 | `shared/intercept` | HTTPS interception for listed sites (off by default): the certificate authority, connections to the sites with their names hidden (ECH) where they can be, what apps refuse. A program says in the fields of `Proxy` and `Request` what it does its own way |
 | `shared/intercept/inspect` | Rules for what is in intercepted messages (record, block, replace), and the live viewer's events, kept in memory only |
 | `shared/inspect` | Content rules on the HTTP messages of intercepted connections, and the live viewer of them; holds requests and answers for a person to edit, and sends requests again |
+| `shared/tryrule` | Interception rules made from a kept request, and tried on one: what they would have done, without sending anything |
 | `shared/parsed` | What the live viewer kept, ready to be drawn: coloured texts, forms, headers, pictures, and Protobuf by its field numbers, also in the frames of gRPC, gRPC-Web and Connect |
 | `shared/mitm` | Parts of HTTPS interception: certificate authority, ECH lookup, relay as bytes or HTTP |
 | `shared/extension` | Extensions: the user's JavaScript that a rule calls, with limits on time and memory, here or in a process without rights. Its engine is `third_party/libquickjs`, a changed copy (see `update.py` there); a program that uses it needs the same `replace` line as `shared/go.mod` |

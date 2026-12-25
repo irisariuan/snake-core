@@ -303,12 +303,15 @@ type Plan struct {
 	// tried is what came, as a rule may block it: then it is what the viewer
 	// shows, as capture is without the part that matched.
 	tried *Plan
-	cut   bool  // capture is not all of it
-	room  *Room // a picture's: capture took this much of it
-	size  int64 // what the picture's headers say, or -1
-	whole bool  // see Whole
-	read  bool  // it was decompressed to its end
-	hit   func(*Rule)
+	// came is the start of what came, where a rule may change it (Came).
+	came    *Plan
+	changed atomic.Bool // one did
+	cut     bool        // capture is not all of it
+	room    *Room       // a picture's: capture took this much of it
+	size    int64       // what the picture's headers say, or -1
+	whole   bool        // see Whole
+	read    bool        // it was decompressed to its end
+	hit     func(*Rule)
 }
 
 // NewPlan decides how a body with these headers is handled by the picked
@@ -323,7 +326,13 @@ func NewPlan(rules []*Rule, h http.Header, capture bool, more Decoder, hit func(
 	if _, ok := decoder(h.Get("Content-Encoding"), nil, more); !ok {
 		return nil
 	}
-	p := &Plan{rules: rules, more: more, hit: hit, Length: -1}
+	p := &Plan{rules: rules, more: more, Length: -1}
+	p.hit = func(r *Rule) {
+		if r.edits() {
+			p.changed.Store(true)
+		}
+		hit(r)
+	}
 	for _, r := range rules {
 		p.Replaces = p.Replaces || r.edits()
 		p.through = p.through || r.edits() || r.Action == Block
@@ -336,6 +345,9 @@ func NewPlan(rules []*Rule, h http.Header, capture bool, more Decoder, hit func(
 	}
 	if capture {
 		p.capture = &bytes.Buffer{}
+		if p.Replaces {
+			p.came = &Plan{capture: &bytes.Buffer{}}
+		}
 		for _, r := range rules {
 			if r.Action == Block {
 				p.tried = &Plan{capture: &bytes.Buffer{}}
@@ -391,6 +403,15 @@ func (p *Plan) Captured() (_ string, ok bool) {
 		return "", false
 	}
 	return p.capture.String(), true
+}
+
+// Came is the start of the body as it came, once it has ended (Wrap's done).
+// cut: it was longer. ok is false if no rule changed it.
+func (p *Plan) Came() (text string, cut, ok bool) {
+	if p.came == nil || !p.changed.Load() {
+		return "", false, false
+	}
+	return p.came.capture.String(), p.came.cut || !p.whole, true
 }
 
 // Cut reports whether Captured is less than the whole body.
@@ -607,8 +628,10 @@ func (e *editBody) read(p []byte) (int, error) {
 	for e.out.Len() == 0 && e.err == nil {
 		n, err := e.dec.Read(buf)
 		if n > 0 {
-			if e.plan.tried != nil {
-				e.plan.tried.keep(buf[:n])
+			for _, q := range []*Plan{e.plan.tried, e.plan.came} {
+				if q != nil {
+					q.keep(buf[:n])
+				}
 			}
 			if werr := e.chain.write(buf[:n]); werr != nil {
 				e.fail(werr)
