@@ -126,6 +126,7 @@ type Stats struct {
 // Engine implements capture.Handler.
 type Engine struct {
 	led  ledCache
+	open openFlows
 	plat Platform
 
 	mu      sync.RWMutex
@@ -383,9 +384,11 @@ func (e *Engine) who(network string, src, dst netip.AddrPort) (config.App, bool)
 }
 
 // Set swaps in a compiled configuration and the running tunnels.
-// Connections already open keep their route.
+// Connections already open keep their route, but for those that a redirect:
+// rule leads elsewhere now (ledopen.go).
 func (e *Engine) Set(dec *decide.Engine, tunnels map[string]Tunnel) {
 	e.set(func() { e.dec, e.tunnels = dec, tunnels })
+	go e.endLed()
 }
 
 // Rules is the compiled configuration in use.
@@ -570,7 +573,15 @@ func (e *Engine) SetPause(p Pause) {
 	e.pause = p
 	e.mu.Unlock()
 	e.held.closeAll()
-	if e.mitm != nil && p.Active(time.Now()) {
+	now := time.Now()
+	if !p.Active(now) {
+		go e.endLed()
+		return
+	}
+	if !p.Until.IsZero() {
+		time.AfterFunc(p.Until.Sub(now), e.endLed) // does nothing in a pause begun since
+	}
+	if e.mitm != nil {
 		e.mitm.EndFakes()
 	}
 }
@@ -1225,6 +1236,7 @@ func (e *Engine) carry(app config.App, chain []string, shared bool, own *mitm.Le
 	if len(chain) > 0 {
 		name = chain[0]
 	}
+	still := e.unchanged()
 	stands := false
 	some, all := false, false // what the proxy answers itself
 	r, waited := e.planWaitIf(context.Background(), f, func(r *route) bool {
@@ -1370,9 +1382,14 @@ func (e *Engine) carry(app config.App, chain []string, shared bool, own *mitm.Le
 	defer w.stop()
 	watch := func(out net.Conn) net.Conn { return &watched{Conn: out, onRead: w.answered} }
 	in, out = &watched{Conn: in, onRead: w.asked}, watch(out)
+	var ours atomic.Bool // Snake ended it
+	if own == nil {
+		in, out := in, out
+		defer e.ledOpen(still, f, r.v.Redirect, func() { ours.Store(true); in.Close(); out.Close() })()
+	}
 	if own == nil && e.intercepts(app, opener, dst) {
 		var done bool
-		if in, out, done = e.intercept(f, r, known, dst, in, out, seq, func(ctx context.Context) (net.Conn, error) {
+		if in, out, done = e.intercept(f, r, known, dst, in, out, seq, ours.Load, func(ctx context.Context) (net.Conn, error) {
 			c, via, straight, err := e.dial(ctx, r, "tcp", to)
 			e.change(seq, func(r *Record) { r.Via, r.Straight = via, straight })
 			if err != nil {
@@ -1627,6 +1644,7 @@ func (e *Engine) UDP(src, dst netip.AddrPort, in net.Conn) {
 	var over func()
 	f, in, over = e.callAs(f, src, in)
 	defer over()
+	still := e.unchanged()
 	r := e.planWait(f)
 	rec := Record{Time: time.Now(), Network: "udp", App: app, Dst: dst.String(), Verdict: r.v, Via: r.via, Elsewhere: r.elsewhere}
 	if len(chain) > 0 {
@@ -1690,6 +1708,7 @@ func (e *Engine) UDP(src, dst netip.AddrPort, in net.Conn) {
 	e.record(rec)
 	defer e.sessions.Opened(app.Device, chain, dst.Addr()).Close()
 	defer e.calls.opened(app, rec.Verdict)()
+	defer e.ledOpen(still, f, r.v.Redirect, func() { in.Close(); out.Close() })()
 	e.relayUDP(in, out)
 }
 

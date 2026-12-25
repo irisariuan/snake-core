@@ -25,6 +25,7 @@ import (
 // through a tunnel answer with the way they were reached, and a resolver
 // answers from a table.
 type world struct {
+	hold     func(via, network string, dst netip.AddrPort) net.Conn // where not nil: the far side, but of lookups
 	mu       sync.Mutex
 	apps     map[uint16]config.App // by source port
 	dns      map[string][]string   // name -> CNAME target or addresses
@@ -46,6 +47,9 @@ type world struct {
 func (w *world) serve(via, network string, dst netip.AddrPort) net.Conn {
 	if w.secure != nil && network == "tcp" && dst.Port() == 443 {
 		return w.secure(via)
+	}
+	if w.hold != nil && dst.Port() != 53 {
+		return w.hold(via, network, dst)
 	}
 	a, b := net.Pipe()
 	go func() {

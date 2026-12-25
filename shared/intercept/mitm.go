@@ -863,6 +863,9 @@ type Request struct {
 	// Began is told when the app accepted the certificate, and gives the
 	// connection's number (inspect.Event.Conn).
 	Began func() uint64
+	// Ours reports whether Snake itself has ended Client, which then says
+	// nothing about the app (nil: it does not).
+	Ours func() bool
 
 	// Dst is the address of the site. Seen: Snake saw the app look Name up
 	// there. PolicyOf is the policy that takes connections to a site there by
@@ -881,6 +884,8 @@ type Request struct {
 	keys []tls.EncryptedClientHelloKey
 	list []byte
 }
+
+func (r *Request) ours() bool { return r.Ours != nil && r.Ours() }
 
 // toName reports whether a rule leads the connection to another name.
 func (r *Request) toName() bool { return r.To != "" && net.ParseIP(r.To) == nil }
@@ -1084,7 +1089,7 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 		} else if said(err) {
 			m.letPass(k, pass{app: r.App, reason: ReasonRefused}, passFor)
 		} else if !m.blocks(k) { // it stays what it is: the app only went away
-			m.strike(k, r.App)
+			m.strike(k, r)
 		}
 		if passed {
 			return shut(nil)
@@ -1200,7 +1205,7 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 	if sent > 0 {
 		m.talk(k, -1)
 	} else if left && m.clock().Sub(start) < silentWithin {
-		m.strike(k, r.App)
+		m.strike(k, r)
 	}
 	return nil, true, nil
 }
@@ -1292,6 +1297,9 @@ func (m *Proxy) connect(r Request, k key, echOnly, hide, fakes bool) (site *tls.
 			return nil, "", nil, gone
 		}
 		return nil, "", raw, nil
+	}
+	if r.ours() {
+		return nil, "", nil, err // it says nothing about the site
 	}
 	if led {
 		// Left alone the app would ask for its own name, and the same servers
@@ -1475,7 +1483,11 @@ func (m *Proxy) unknown(k key, app config.App, block bool) {
 
 // strike counts a silent refusal. While another connection of the app to
 // the site is in use, it is none: programs open some they never need.
-func (m *Proxy) strike(k key, app config.App) {
+func (m *Proxy) strike(k key, r Request) {
+	if r.ours() {
+		return
+	}
+	app := r.App
 	m.mu.Lock()
 	if m.talking[k] > 0 {
 		m.mu.Unlock()
