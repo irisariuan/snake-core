@@ -164,7 +164,9 @@ the site:
 - `drop:` takes everything: a site, an expression, `asn:`, `cidr:` and `ip:`.
 - `redirect:` takes a site or an address, with one name or one address behind
   `to:`. The app does not notice, and a secure site needs a certificate for the
-  old name. `redirect[mode=connect]:` is the same rule. `mode=browser` is
+  old name. With HTTPS interception on for the old name Snake makes that one, and
+  asks the new server for the new name. Without it the server is asked for the
+  old one, and may even have that very site. `redirect[mode=connect]:` is the same rule. `mode=browser` is
   gone: a rule that still has it blocks its site. To send a browser to another
   site, answer with a `fake:` rule.
 

@@ -159,7 +159,8 @@ type Proxy struct {
 	let map[key][]*second
 	// offered counts the keys of Snake's that apps did not use.
 	offered map[key]offers
-	// led are the sites that had to be asked for as Request.To, until when.
+	// led are the sites that had to be asked for the second name, until when
+	// (other).
 	led map[led]time.Time
 	// bare are the sites whose answers were given out without their
 	// configuration, whole those that keep theirs for an app for now, and
@@ -839,8 +840,9 @@ type Request struct {
 	Later func(ctx context.Context) (net.Conn, Ask, error)
 	Ask   Ask
 	// To is where a redirect: rule of Policy leads the connection, a name or
-	// an address, and AskTo asks about it; "": nowhere else. A site that
-	// cannot prove to be Name is then asked for as To, and has to prove that.
+	// an address, and AskTo asks about it; "": nowhere else. The site is asked
+	// for as To, and has to prove that. One that cannot is asked for as Name;
+	// with an address the other way round (namesOf).
 	// It counts only for a site on the policy's own list: that waits for the
 	// person's yes when another device changed where a rule leads
 	// (config.Policy.MITMHeld).
@@ -904,6 +906,9 @@ var errNoSite = errors.New("no connection to the site")
 
 // errBlocked: see config.MITM.BlockRefused.
 var errBlocked = errors.New("the app does not accept Snake's certificate, and its connections to this site are blocked")
+
+// errNotLed: see namesOf.
+var errNotLed = errors.New("the site to which the redirect: rule leads could not be reached under its name")
 
 // errNotAccepted ends the connection on which the app refused.
 var errNotAccepted = errors.New("the app did not accept Snake's certificate")
@@ -1005,6 +1010,10 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 		err = errNoSite
 	default:
 		site, as, up, err = m.connect(r, m.siteKey(c, k, r), c.ECHOnly, hide, fakes)
+	}
+	if err == errNotLed {
+		r.Client.Close()
+		return nil, true, err
 	}
 	if site == nil && err != errNoSite {
 		if m.blocks(k) {
@@ -1186,20 +1195,17 @@ func redial(r Request) (net.Conn, error) {
 // connect opens Snake's TLS connection to the site on r.Up. as is r.To when
 // the site is that, "" when it is r.Name. Without one connect gives back a
 // connection to join the app with, or errNoSite with fakes: the app is answered
-// without the site. hide: the site's name, where the site can do that (echOnly:
-// else there is no connection).
+// without the site, or errNotLed: the app gets no connection. hide: the site's
+// name, where the site can do that (echOnly: else there is no connection).
 func (m *Proxy) connect(r Request, k key, echOnly, hide, fakes bool) (site *tls.Conn, as string, up net.Conn, err error) {
 	ctx, cancel := context.WithTimeout(context.Background(), handshakeTimeout)
 	defer cancel()
-	names := []string{r.Name}
-	if r.To != "" {
-		names = append(names, r.To)
-		if m.isLed(r, nil) {
-			slices.Reverse(names)
-		}
-	}
+	names := m.namesOf(r)
 	raw := r.Up
 	for i, name := range names {
+		if i > 0 && !nextName(r, name, err) {
+			break
+		}
 		if err != nil && (errors.Is(err, errClientCert) || ctx.Err() != nil) {
 			break
 		}
@@ -1232,8 +1238,7 @@ func (m *Proxy) connect(r Request, k key, echOnly, hide, fakes bool) (site *tls.
 		done()
 		if err == nil {
 			if r.To != "" {
-				yes := as != ""
-				m.isLed(r, &yes)
+				m.other(r, name)
 			}
 			return site, as, nil, nil
 		}
@@ -1242,6 +1247,13 @@ func (m *Proxy) connect(r Request, k key, echOnly, hide, fakes bool) (site *tls.
 	if err == nil {
 		m.noECH.Add(1)
 		return nil, "", raw, nil
+	}
+	if no := (*tls.CertificateVerificationError)(nil); !fakes && r.To != "" && net.ParseIP(r.To) == nil && !errors.As(err, &no) {
+		// Left alone the app would ask for its own name, and the same servers
+		// may have that site too.
+		m.siteErr.Add(1)
+		m.fail("%s, to which a redirect: rule leads %s: %v", r.To, r.Name, err)
+		return nil, "", nil, errNotLed
 	}
 	if errors.Is(err, errClientCert) {
 		m.letPass(k, pass{app: r.App, reason: ReasonClientCert, site: true, cert: true}, passFor)
@@ -1309,15 +1321,42 @@ func (m *Proxy) handshake(ctx context.Context, r Request, name string, ech []byt
 	}
 }
 
-// isLed reports whether the site had to be asked for as r.To lately, after
-// noting what now says.
-func (m *Proxy) isLed(r Request, now *bool) bool {
+// namesOf are the names that a site is asked for. Where a redirect: rule leads
+// to a name that comes first: the same servers can have both sites. An address
+// is no name of a site, so that is asked for the one the app wants. The other
+// one is for a server that has a certificate for that alone.
+func (m *Proxy) namesOf(r Request) []string {
+	if r.To == "" {
+		return []string{r.Name}
+	}
+	names := []string{r.To, r.Name}
+	if net.ParseIP(r.To) != nil {
+		slices.Reverse(names)
+	}
+	if m.other(r, "") {
+		slices.Reverse(names)
+	}
+	return names
+}
+
+// nextName reports whether name is asked for after the other one failed. The
+// app's own, where a rule leads to another name, only of a server that proved
+// not to be that one: else it could show the site that the rule leads away from.
+func nextName(r Request, name string, err error) bool {
+	var no *tls.CertificateVerificationError
+	return name != r.Name || net.ParseIP(r.To) != nil || errors.As(err, &no)
+}
+
+// other reports whether the second name of namesOf was the right one lately,
+// after noting that now was it.
+func (m *Proxy) other(r Request, now string) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	k := led{r.Name, r.To}
+	second := now != "" && (now == r.Name) == (net.ParseIP(r.To) == nil)
 	switch {
-	case now == nil:
-	case !*now:
+	case now == "":
+	case !second:
 		delete(m.led, k)
 	case !m.clock().Before(m.led[k]):
 		if m.led == nil || len(m.led) >= passMax {

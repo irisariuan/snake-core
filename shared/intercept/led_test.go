@@ -74,7 +74,21 @@ func TestLedSite(t *testing.T) {
 			}
 			c.CloseIdleConnections()
 		}
-		// A site that can prove the old name is asked for that.
+		// Servers that have both sites are asked for the one that the rule
+		// leads to.
+		set("www.example.com")
+		for range 2 {
+			if _, body, err := ask("www.example.com"); err != nil || body != "hello from example.com" {
+				t.Errorf("%v: both: %q %v", protos, body, err)
+			}
+			c.CloseIdleConnections()
+		}
+		// With an address it is asked for its own name.
+		r.to = "127.0.0.1"
+		if _, body, err := ask("www.example.com"); err != nil || body != "hello from www.example.com" {
+			t.Errorf("%v: both, by address: %q %v", protos, body, err)
+		}
+		// A site that can only prove the old name is asked for that.
 		set("example.com")
 		r.to = "other.test"
 		if res, body, err := ask("example.com"); err != nil || body != "hello from example.com" || !strings.HasPrefix(res.Header.Get("Location"), "https://example.com/in") {
@@ -108,7 +122,7 @@ func TestLedSilentSite(t *testing.T) {
 	defer func() { firstTimeout = was }()
 	s := newSite(t, func(c *tls.Config) {
 		c.GetConfigForClient = func(h *tls.ClientHelloInfo) (*tls.Config, error) {
-			if h.ServerName != secretName {
+			if h.ServerName != "" {
 				<-h.Context().Done()
 				return nil, h.Context().Err()
 			}
@@ -118,13 +132,38 @@ func TestLedSilentSite(t *testing.T) {
 	})
 	r := newRig(t, s, everywhere{})
 	r.Configure(config.MITM{On: true}, lists(map[int][]string{1: {"old.test"}}))
-	r.to = secretName
+	r.to = "127.0.0.1"
 	for i := range 3 { // the second time it is known
 		c, err := tls.Dial("tcp", r.ln.Addr().String(), &tls.Config{ServerName: "old.test", RootCAs: r.trusted()})
 		if err != nil {
 			t.Fatalf("%d: %v %+v", i, err, r.Status())
 		}
 		c.Close()
+	}
+}
+
+// Where the site that a rule leads to does not answer, the app does not get the
+// one that it leads away from, which the same servers have.
+func TestLedNotAway(t *testing.T) {
+	s := newSite(t, func(c *tls.Config) {
+		c.GetConfigForClient = func(h *tls.ClientHelloInfo) (*tls.Config, error) {
+			if h.ServerName != secretName {
+				return nil, errors.New("not here")
+			}
+			return nil, nil
+		}
+	})
+	r := newRig(t, s, everywhere{})
+	r.Configure(config.MITM{On: true}, lists(map[int][]string{1: {secretName}}))
+	r.to = publicName
+	for range 2 {
+		if c, err := tls.Dial("tcp", r.ln.Addr().String(), &tls.Config{ServerName: secretName, InsecureSkipVerify: true}); err == nil {
+			c.Close()
+			t.Fatal("got the old site")
+		}
+	}
+	if len(s.seen) != 0 {
+		t.Error("the old site was asked")
 	}
 }
 

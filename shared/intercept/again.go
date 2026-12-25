@@ -6,7 +6,6 @@ import (
 	"errors"
 	"net"
 	"net/http"
-	"slices"
 	"strings"
 	"time"
 
@@ -213,12 +212,13 @@ func (m *Proxy) Send(d inspect.Draft, way Way, more func(*inspect.Options)) (id 
 		// As in Intercept and connect.
 		names, ledAs := []string{name}, Request{Name: name, To: led.To}
 		if led.To != "" && led.To != name && port == 443 && conf.covers(led.Policy, name) {
-			if names = append(names, led.To); m.isLed(ledAs, nil) {
-				slices.Reverse(names)
-			}
+			names = m.namesOf(ledAs)
 		}
 		hide := m.Bare(app, name)
 		for i, n := range names {
+			if i > 0 && !nextName(ledAs, n, err) {
+				break
+			}
 			as, ask, one, done := "", way.Asker(app, name), ctx, context.CancelFunc(func() {})
 			if n != name {
 				as, ask = n, led.Ask
@@ -238,8 +238,7 @@ func (m *Proxy) Send(d inspect.Draft, way Way, more func(*inspect.Options)) (id 
 				continue
 			}
 			if len(names) > 1 {
-				yes := as != ""
-				m.isLed(ledAs, &yes)
+				m.other(ledAs, n)
 			}
 			return mitm.OnceAs(c, name, as).RoundTrip(req)
 		}
