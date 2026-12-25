@@ -1,7 +1,9 @@
 package daemon
 
 import (
+	"context"
 	"maps"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -299,5 +301,19 @@ func TestSpeedNeeds(t *testing.T) {
 	cfg.Policies[1].Selection = config.SelectBalanced
 	if n := healthNeeds(cfg, ""); len(n["b"].speeds) != 1 || len(n["c"].speeds) != 1 || !n["b"].compare || len(n["a"].speeds) != 0 {
 		t.Errorf("%+v", n)
+	}
+}
+
+// A lookup the tunnel swallows makes it a slow one; a name that does not
+// exist says nothing about it.
+func TestSpeedLookupThroughTunnel(t *testing.T) {
+	for _, timeout := range []bool{true, false} {
+		dial := ownLookup(func(context.Context, string, string) (net.Conn, error) {
+			return nil, &net.DNSError{Err: "failed", Name: "speed.example", IsTimeout: timeout}
+		})
+		mbps, err := speedtest.Measure(t.Context(), dial, "http://speed.example/", "test")
+		if timeout && (err != nil || mbps != speedtest.Slowest) || !timeout && err == nil {
+			t.Error(timeout, mbps, err)
+		}
 	}
 }
