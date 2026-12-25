@@ -30,7 +30,7 @@ func TestDropOptions(t *testing.T) {
 		{[]string{"drop[ttl=10m]:and:(~exam, not:x.example)"}, "drop[ttl=10m]:and:(~exam, not:x.example)", 0},
 		{[]string{"example.com", "drop:and:(~exam, not:www.example.com)"}, "example.com", 0},
 		{[]string{"app:(name:x):drop:or:(a.example, b.example)", "example.com"}, "example.com", 0},
-		{[]string{"drop[share=kids]:example.com"}, "drop[share=kids]:example.com", 1},
+		{[]string{"drop[share=kids]:example.com"}, "drop[share=kids]:example.com", 0},
 		// Top to bottom, and a rule that says nothing does not get in the
 		// way of the others.
 		{[]string{"drop[ttl=-1;set=0]:example.com", "example.com"}, "example.com", 0},

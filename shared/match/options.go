@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 )
 
 // Command options: CMD[SETTING=VALUE;SETTING=VALUE;...]:rule
@@ -329,6 +330,10 @@ func normalizeShare(v string) (string, error) {
 		return n.String(), nil
 	}
 	for _, r := range v {
+		// A name may be in any language, as those of a Snake Server's devices.
+		if r > 0x7f && (unicode.IsLetter(r) || unicode.IsMark(r) || unicode.IsNumber(r)) || r == '\'' || r == '’' {
+			continue
+		}
 		if !(r == ' ' || r == '_' || r == '.' || r == '-' || r == '+' || r >= '0' && r <= '9' || r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z') {
 			return "", fmt.Errorf("share %q is not global, a group name or a device (IP, subnet, MAC)", v)
 		}

@@ -211,6 +211,24 @@ const (
 	DefaultServerMambaPort = 7443
 )
 
+// DeviceNames are the names of the devices this server knows, whichever way
+// they connect. Several can have the same.
+func (c *Server) DeviceNames() (out []string) {
+	for _, d := range c.Devices {
+		out = append(out, d.Name)
+	}
+	for _, d := range c.OpenVPN.Clients {
+		out = append(out, d.Name)
+	}
+	for _, d := range c.WireGuard.Clients {
+		out = append(out, d.Name)
+	}
+	for _, d := range c.Gateway.Devices {
+		out = append(out, d.Name)
+	}
+	return out
+}
+
 // ServerPath is the server's file beside the configuration at path.
 func ServerPath(path string) string { return filepath.Join(filepath.Dir(path), "server.json") }
 

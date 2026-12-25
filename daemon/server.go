@@ -8,12 +8,14 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strings"
 
 	"github.com/irisariuan/snake-core/gateway"
 	"github.com/irisariuan/snake-core/ovpnsrv"
 	"github.com/irisariuan/snake-core/platform"
 	"github.com/irisariuan/snake-core/server"
 	"github.com/irisariuan/snake-core/shared/config"
+	"github.com/irisariuan/snake-core/shared/decide"
 	"github.com/irisariuan/snakey-protocol/snakey/pair"
 )
 
@@ -495,4 +497,20 @@ func pickResolver(all []netip.Addr) (netip.AddrPort, bool) {
 		}
 	}
 	return netip.AddrPort{}, false
+}
+
+// deviceNames are the names of the devices of this computer's servers.
+func (d *Daemon) deviceNames() []string { return d.pairServer().DeviceNames() }
+
+// notShared says which rules are shared with a device (share=) that is not
+// one of names. A device of gateway mode without a name goes by its address.
+func notShared(shares []decide.Share, names []string) (out []string) {
+	for _, s := range shares {
+		for _, n := range s.Names {
+			if _, err := netip.ParseAddr(n); err != nil && !slices.ContainsFunc(names, func(d string) bool { return strings.EqualFold(d, n) }) {
+				out = append(out, s.Policy+": share="+n+": no Snake Server on this device has a device of this name, so the rule is not shared")
+			}
+		}
+	}
+	return out
 }

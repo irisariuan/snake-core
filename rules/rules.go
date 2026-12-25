@@ -24,6 +24,7 @@
 package rules
 
 import (
+	"net/netip"
 	"os"
 	"path"
 	"runtime"
@@ -131,6 +132,9 @@ type Options struct {
 	// extension: rules. nil: not known, and they are neither suggested nor
 	// reported as missing.
 	Extensions []string
+	// Devices are the names of the devices of this computer's Snake Server,
+	// for share=. nil: this device can have none.
+	Devices []string
 }
 
 // hasExtension reports whether the extension that rule t asks is there.
@@ -284,7 +288,7 @@ func Check(text string, o Options) Result {
 				ln.Kind = Address
 			}
 			if err == nil {
-				note = dropNote(s.Domain)
+				note = o.dropNote(s.Domain)
 				if p, err := match.Parse(s.Domain); err == nil && p.Mistake() != "" {
 					note = p.Mistake()
 				} else if note == "" && err == nil && p.Opts.BlockDNS {
@@ -327,7 +331,7 @@ func Check(text string, o Options) Result {
 			ln.Parts = append(ln.Parts, siteParts(l, lead)...)
 			sites = append(sites, t)
 			siteLine = append(siteLine, i)
-			note = dropNote(t)
+			note = o.dropNote(t)
 			if match.IsExtension(t) {
 				if name, ok := o.hasExtension(t); !ok {
 					ln.Warning = noExtension(name)
@@ -408,7 +412,7 @@ func Check(text string, o Options) Result {
 					ln.Error = "this line cannot stand inside another rule: write it above or below"
 				}
 			}
-			if note := dropNote(g.Text); note != "" && res.Lines[lines[0]].Warning == "" {
+			if note := o.dropNote(g.Text); note != "" && res.Lines[lines[0]].Warning == "" {
 				res.Lines[lines[0]].Warning = note
 			}
 		}
@@ -422,7 +426,7 @@ func Check(text string, o Options) Result {
 			res.Lines[lines[0]].Warning = g
 		}
 		for _, b := range st.Route.Branches() {
-			if note := optsNote(b.Opts); note != "" && res.Lines[lines[0]].Warning == "" {
+			if note := o.optsNote(b.Opts); note != "" && res.Lines[lines[0]].Warning == "" {
 				res.Lines[lines[0]].Warning = note
 			}
 		}
@@ -453,7 +457,7 @@ func Check(text string, o Options) Result {
 
 // dropNote says what a drop rule written for a router does not do on this
 // device (see decide), or "".
-func dropNote(rule string) string {
+func (o *Options) dropNote(rule string) string {
 	if !isDrop(rule) {
 		return ""
 	}
@@ -461,13 +465,19 @@ func dropNote(rule string) string {
 	if err != nil {
 		return ""
 	}
-	return optsNote(p.Opts)
+	return o.optsNote(p.Opts)
 }
 
 // optsNote says which of a rule's options this device does not apply, or "".
-func optsNote(o match.Opts) string {
-	if slices.ContainsFunc(o.Share, func(v string) bool { return v != match.ShareGlobal }) {
-		return "share= with a device or a group works on routers only: this device applies the rule without it"
+func (o *Options) optsNote(opts match.Opts) string {
+	for _, v := range opts.Share {
+		if _, err := netip.ParseAddr(v); v == match.ShareGlobal || err == nil && o.Devices != nil || slices.ContainsFunc(o.Devices, func(d string) bool { return strings.EqualFold(d, v) }) {
+			continue
+		}
+		if o.Devices == nil {
+			return "share= with a device or a group works on routers and computers only: this device applies the rule without it"
+		}
+		return "share= names no device of this computer's Snake Server: the rule is not shared"
 	}
 	return ""
 }
@@ -1123,6 +1133,9 @@ func complete(text string, o Options) *Completion {
 		return trim(c)
 	}
 	r := suggest.Rule{Base: base, Names: o.Recent.Names, Extensions: o.Extensions}
+	for _, n := range o.Devices {
+		r.Share = append(r.Share, Item{Text: n, Detail: "a device of this computer's Snake Server", Kind: "value"})
+	}
 	if base > 0 {
 		r.App = func(rule string) bool {
 			_, err := config.ParseAppSite("app[tag=x]:" + rule)

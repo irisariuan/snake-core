@@ -2,6 +2,7 @@ package rules
 
 import (
 	"os"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -570,5 +571,37 @@ func TestAddressInsideRule(t *testing.T) {
 		if r := Check(strings.Replace(text, "%s", "# why", 1), Options{Mode: ModeSites, Cursor: -1}); r.Errors != 0 {
 			t.Errorf("a comment in %q: %+v", text, r)
 		}
+	}
+}
+
+// A computer's Snake Server knows devices by name: share= takes them, and
+// says so when there is none of that name.
+func TestShareWithDevice(t *testing.T) {
+	devices := []string{"Anna’s iPad", "居間のテレビ", "phone"}
+	for _, c := range []struct {
+		line    string
+		devices []string
+		want    string
+	}{
+		{"drop[share=Phone]:example.com", devices, ""},
+		{"drop[share=anna’s ipad]:example.com", devices, ""},
+		{"if:a.example;then:route[share=居間のテレビ]:b.example", devices, ""},
+		{"drop[share=192.168.1.23]:example.com", devices, ""},
+		{"drop[share=phone;share=kids]:example.com", devices, "names no device"},
+		{"drop[share=phone]:example.com", []string{}, "names no device"},
+		{"drop[share=phone]:example.com", nil, "works on routers and computers only"},
+	} {
+		l := Check(c.line, Options{Mode: ModeSites, Cursor: -1, Devices: c.devices}).Lines[0]
+		if l.Error != "" || (c.want == "") != (l.Warning == "") || !strings.Contains(l.Warning, c.want) {
+			t.Errorf("%s: %+v", c.line, l)
+		}
+	}
+	var got []string
+	text := "drop[share="
+	for _, it := range Check(text, Options{Mode: ModeSites, Cursor: u16(text), Devices: append(devices, "a;b")}).Completion.Items {
+		got = append(got, it.Text)
+	}
+	if want := append([]string{"global"}, devices...); !slices.Equal(got, want) {
+		t.Errorf("%q", got)
 	}
 }

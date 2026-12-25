@@ -43,7 +43,7 @@ type Rule struct {
 	Start []Item
 	// Names are the sites seen lately, newest first.
 	Names []string
-	// Share are values of share= besides global: device groups.
+	// Share are values of share= besides global: device groups, devices.
 	Share []Item
 	// Extensions are the names of the extensions. nil: extension: rules are
 	// not suggested, as nobody here asks them.

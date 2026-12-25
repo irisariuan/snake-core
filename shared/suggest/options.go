@@ -45,7 +45,7 @@ var ruleOptions = []option{
 		{Text: "false", Detail: "only names that were looked up (the default)", Kind: "value"},
 	}},
 	{"share", "who else the rule holds for", []Item{
-		// Devices and groups work on routers only: Rule.Share.
+		// Devices, and on routers groups: Rule.Share.
 		{Text: "global", Detail: "every device of the policy", Kind: "value"},
 	}},
 	{"onfail", "what happens when the extension gives no answer", []Item{
