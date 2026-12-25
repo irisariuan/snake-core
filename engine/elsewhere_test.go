@@ -256,6 +256,11 @@ func TestRewriteElsewhereStays(t *testing.T) {
 		"no kill switch": {policies: []config.Policy{video(false)}, want: "direct"},
 		"on its way":     {policies: []config.Policy{video(false)}, then: waits},
 		"extension":      {policies: []config.Policy{asking("tokyo")}, fails: true},
+		"extension, tunnel gone": {policies: []config.Policy{asking("tokyo")}, fails: true, then: func(r *rig) {
+			conf := config.Default()
+			conf.Policies = []config.Policy{asking("tokyo")}
+			r.e.Set(decide.New(conf, nil), map[string]Tunnel{})
+		}},
 		"extension, another tunnel": {policies: func() []config.Policy {
 			below := video(false)
 			below.ID = 2
