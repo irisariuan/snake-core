@@ -23,6 +23,7 @@ func newDevice(t *testing.T, allowed bool) *appleDevice {
 	d := &appleDevice{t: t, now: time.UnixMilli(1_800_000_000_000)}
 	d.Host = NewHost(NewLocal(Computer), Computer, nil)
 	d.Host.now = func() time.Time { return d.now }
+	d.KeepsCloud()
 	d.Load(Kept{}, func() {})
 	s := open("A", "// @storage icloud\n"+runs)
 	s.Allowed = allowed
@@ -107,11 +108,18 @@ func TestCloud(t *testing.T) {
 	if b.meet(&doc); b.has() != "map[new:1] [{sites a}]" {
 		t.Error(b.has())
 	}
-	// One that nobody asks for goes after a while.
+	// One that nobody asks for goes after a while, but not for that alone.
 	later := newDevice(t, true)
 	later.now = a.now.Add(cloudUnused + time.Hour)
-	if out, upload, err := later.Meet([]byte(doc), nil); err != nil || !upload || string(out) != `{"format":1,"areas":{}}` {
+	later.Set([]Source{open("B", "// @storage icloud\n"+runs)})
+	if out, upload, err := later.Meet([]byte(doc), nil); err != nil || upload || string(out) != `{"format":1,"areas":{}}` {
 		t.Error(string(out), upload, err)
+	}
+	v := "1"
+	later.stores.apply([]Write{{Area: "icloud/own/b", Name: "n", Value: &v}})
+	// Its storage is open, so nothing here is lost although nobody asks.
+	if out, upload, _ := later.Meet([]byte(doc), nil); !upload || strings.Contains(string(out), "own/a") || len(later.Storage("icloud/own/b").Values) != 1 {
+		t.Error(string(out), upload)
 	}
 	for _, bad := range []string{"{", `{"format":2}`, `{"format":0}`} {
 		if _, _, err := a.Meet([]byte(bad), nil); err == nil {
@@ -210,7 +218,7 @@ func TestCloudFits(t *testing.T) {
 		}
 	}
 	slices.Sort(left)
-	if len(left) != cloudMost/(30000+1+cloudEach) || !strings.HasSuffix(left[len(left)-1], "08a") || taken != cloudGone || c.Areas["icloud/own/gone"].Cleared != 0 {
+	if len(left) != cloudMost/(30002+3+cloudEach) || !strings.HasSuffix(left[len(left)-1], "08a") || taken != cloudGone+3*40-len(left) || c.Areas["icloud/own/gone"].Cleared != 0 {
 		t.Error(len(left), left[len(left)-1], taken)
 	}
 }
@@ -218,6 +226,10 @@ func TestCloudFits(t *testing.T) {
 // Without a sync, what is known of values that were taken out stays small.
 func TestCloudForgets(t *testing.T) {
 	d := newDevice(t, true)
+	none := NewHost(NewLocal(Computer), Computer, nil) // without iCloud
+	if none.stores.apply([]Write{{Area: inCloud, Name: "n"}}); none.stores.past != nil {
+		t.Error("it is remembered where there is no iCloud")
+	}
 	v := "v"
 	for i := range 5000 {
 		n := fmt.Sprint(i)
@@ -225,5 +237,59 @@ func TestCloudForgets(t *testing.T) {
 	}
 	if n := len(d.stores.pastOf(inCloud).Times); n > 2*cloudGone+1 {
 		t.Error(n)
+	}
+}
+
+// Devices with clocks far apart do not go on and on about what is too old.
+func TestCloudSettles(t *testing.T) {
+	a, b := newDevice(t, true), newDevice(t, true)
+	a.set("x", "1")
+	a.set("y", "1")
+	say(t, a.Host, "a", `storage.set("x")`)
+	b.now = a.now.Add(cloudLong + 24*time.Hour)
+	doc, uploads := "", 0
+	for range 20 {
+		for _, d := range []*appleDevice{a, b} {
+			if d.meet(&doc) {
+				uploads++
+			}
+		}
+	}
+	if uploads > 3 {
+		t.Error(uploads)
+	}
+}
+
+// The document has room in one record, whatever a script stores.
+func TestCloudIsSmall(t *testing.T) {
+	d := newDevice(t, true)
+	odd := strings.Repeat("<\x01", 30000)
+	all := []Write{{Area: inCloud, Name: "v", Value: &odd}}
+	for i := range 1000 {
+		n := fmt.Sprintf("%0254d", i)
+		all = append(all, Write{Area: inCloud, Name: n, Value: new(string)}, Write{Area: inCloud, Name: n})
+	}
+	d.stores.apply(all)
+	doc := ""
+	if d.meet(&doc); len(doc) > cloudMost+cloudGoneMost {
+		t.Error(len(doc))
+	}
+}
+
+// Emptied on a device whose clock is behind and that started anew since.
+func TestCloudEmptiesAfterRestart(t *testing.T) {
+	a, c := newDevice(t, true), newDevice(t, false)
+	a.set("x", "1")
+	doc := ""
+	a.meet(&doc)
+	c.now = a.now.Add(-time.Hour)
+	c.meet(&doc)
+	again := newDevice(t, false)
+	again.now = c.now
+	again.Load(c.Keep(), func() {})
+	again.Put(Saved{Area: inCloud})
+	again.meet(&doc)
+	if a.meet(&doc); a.has() != "map[] []" {
+		t.Error(a.has())
 	}
 }

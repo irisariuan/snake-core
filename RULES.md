@@ -461,16 +461,17 @@ whether it was blocked, or which way it was reached. Snake does not count that.
 
 **A storage in iCloud** is exchanged by the app: when it starts, about every five
 minutes while it runs, and soon after another device changed something. Of each
-value the newest counts. A device takes part only in storages whose door you
-opened on it. In iCloud the values are locked with a key that only your devices
-have, in iCloud Keychain. What the storage can hold goes along, so a network
+value the newest counts; to set a value to what it already is changes nothing. A
+device takes part only in storages whose door you opened on it. In iCloud the
+values are locked with a key that only your devices have, in iCloud Keychain. What the storage can hold goes along, so a network
 door can close because of something that an extension wrote on another device.
 "Empty" empties it on all of them. All storages in iCloud together hold 512 KB;
 when that is full, the oldest values go.
 
 A storage that no code asks for any more is deleted when Snake starts the next
-time, and from iCloud after 30 days. A fifth request at once is not kept waiting: `arrived` gets it back with an
-error.
+time. In iCloud it stays for 30 days, and longer while no other extension stores
+anything there: empty it before you delete the extension. A fifth
+request at once is not kept waiting: `arrived` gets it back with an error.
 
 **The network door is narrow.** Only `https://` at its usual port with a valid
 certificate, only the sites named, also when one leads to the next, and never an

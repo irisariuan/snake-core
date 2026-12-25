@@ -415,6 +415,8 @@ type Kept struct {
 	Stores []Saved `json:"stores"`
 	// Fetched is when each download came last.
 	Fetched map[string]time.Time `json:"fetched,omitempty"`
+	// Newest is the latest time seen in iCloud.
+	Newest int64 `json:"newest,omitempty"`
 }
 
 // Keep gives all storages that hold something or have marks, and what else is
@@ -438,7 +440,7 @@ func (h *Host) Keep() Kept {
 			out = append(out, s)
 		}
 	}
-	return Kept{out, maps.Clone(h.fetched)}
+	return Kept{out, maps.Clone(h.fetched), h.stores.seen()}
 }
 
 // Load puts back what Keep gave, best before the first Set. saved is called after
@@ -453,6 +455,7 @@ func (h *Host) Load(all Kept, saved func()) {
 	for _, s := range all.Stores {
 		h.put(s)
 	}
+	h.stores.saw(all.Newest)
 	h.fetched = map[string]time.Time{}
 	maps.Copy(h.fetched, all.Fetched)
 	for _, k := range h.have {
@@ -536,11 +539,7 @@ func (h *Host) Put(s Saved) {
 	}
 	h.put(s)
 	if len(s.Values) == 0 {
-		for _, k := range h.have {
-			if k.id != 0 && k.access.reads(s.Area) {
-				h.refetch(k)
-			}
-		}
+		h.refill(s.Area)
 	}
 	saved := h.saved
 	h.mu.Unlock()

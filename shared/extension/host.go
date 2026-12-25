@@ -102,7 +102,7 @@ type health struct {
 func NewHost(engine Engine, limits Limits, paused func(name string, problem error)) *Host {
 	h := &Host{engine: engine, limits: limits, bodies: NewRoom(limits.Bodies), paused: paused, now: time.Now, have: map[string]*known{}}
 	h.doing = doing{stores: newStores(limits), marks: map[string]Marks{}, fetched: map[string]time.Time{}, gone: map[uint64]*ghost{}}
-	h.stores.past, h.stores.now = map[string]*Past{}, func() time.Time { return h.now() }
+	h.stores.now = func() time.Time { return h.now() }
 	engine.from(behind{h.stores, h})
 	return h
 }

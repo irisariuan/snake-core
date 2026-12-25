@@ -508,3 +508,17 @@ func TestProposesWhatWasOpen(t *testing.T) {
 		t.Error("it is open already")
 	}
 }
+
+func TestProposesNoWiderNetwork(t *testing.T) {
+	x := New(t.TempDir(), false, t.Logf)
+	defer x.Close()
+	was, now := "// @storage\n// @network b.example\n// @network !a.b.example\n", "// @storage\n// @network b.example\n"
+	x.Set([]config.Extension{{Name: "a", Code: was}})
+	if err := x.AllowWith("a", &was, Grant{Open: []string{"storage", "network b.example"}}); err != nil {
+		t.Fatal(err)
+	}
+	x.Set([]config.Extension{{Name: "a", Code: now}})
+	if c, err := x.Lines("a"); err != nil || !c.Wishes[0].Open || c.Wishes[1].Open {
+		t.Errorf("%+v %v", c.Wishes, err)
+	}
+}

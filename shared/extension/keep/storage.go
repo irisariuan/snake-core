@@ -195,6 +195,7 @@ var errStorage = errors.New("the file is damaged")
 type storageHead struct {
 	Stores  []storageArea        `json:"stores"`
 	Fetched map[string]time.Time `json:"fetched,omitempty"`
+	Newest  int64                `json:"newest,omitempty"`
 }
 
 type storageArea struct {
@@ -213,7 +214,7 @@ func writeStorage(path string, k extension.Kept) error {
 	defer os.Remove(tmp.Name())
 	w := bufio.NewWriter(tmp) // keeps the first error
 	w.WriteString(storageMark)
-	head := storageHead{Fetched: k.Fetched}
+	head := storageHead{Fetched: k.Fetched, Newest: k.Newest}
 	for _, s := range k.Stores {
 		head.Stores = append(head.Stores, storageArea{s.Area, s.Marks, len(s.Values), s.Past})
 	}
@@ -294,7 +295,7 @@ func readStorage(path string) (k extension.Kept, err error) {
 		_, err = io.ReadFull(r, b)
 		return string(b), err
 	}
-	out := extension.Kept{Fetched: head.Fetched}
+	out := extension.Kept{Fetched: head.Fetched, Newest: head.Newest}
 	for _, a := range head.Stores {
 		s := extension.Saved{Area: a.Area, Marks: a.Marks, Past: a.Past, Values: map[string]string{}}
 		for range a.Count {

@@ -22,7 +22,7 @@ type Stores struct {
 	// does not count any more.
 	gens map[string]uint64
 	// past is of areas in iCloud (cloud.go), newest the last time in it, and
-	// now the clock. nil for a copy.
+	// now the clock. past is nil without iCloud and for a copy.
 	past   map[string]*Past
 	newest int64
 	now    func() time.Time

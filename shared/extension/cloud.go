@@ -1,10 +1,12 @@
 package extension
 
 import (
+	"bytes"
 	"cmp"
 	"encoding/json"
 	"errors"
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -44,14 +46,16 @@ type CloudMark struct {
 
 const (
 	cloudFormat = 1
-	// cloudMost is the most bytes of all storages in iCloud, which share one
-	// record of 1 MB there. Each value counts cloudEach more.
+	// cloudMost is the most bytes of all values in iCloud, as they are in the
+	// document: they share one record of 1 MB there. Each counts cloudEach more.
 	cloudMost = 512 << 10
-	cloudEach = 64
-	// cloudGone is how many values that were taken out are remembered, and
-	// cloudLong for how long: a device that was away longer brings them back.
-	cloudGone = 1000
-	cloudLong = 90 * 24 * time.Hour
+	cloudEach = 48
+	// Of the values that were taken out the last cloudGone of each storage are
+	// remembered, cloudGoneMost bytes of all, for cloudLong. A device that did
+	// not hear of one in time brings it back.
+	cloudGone     = 250
+	cloudGoneMost = 128 << 10
+	cloudLong     = 90 * 24 * time.Hour
 	// cloudUnused is how long a storage stays that no code asks for.
 	cloudUnused = 30 * 24 * time.Hour
 	// cloudLast is a time that no clock reaches.
@@ -80,11 +84,21 @@ func (s *Stores) tick() int64 {
 	return s.newest
 }
 
-// saw has later changes be later than t.
-func (s *Stores) saw(t int64) {
+// saw has later changes be later than t, and reports whether that is new.
+func (s *Stores) saw(t int64) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.newest = max(s.newest, t)
+	if t <= s.newest {
+		return false
+	}
+	s.newest = t
+	return true
+}
+
+func (s *Stores) seen() int64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.newest
 }
 
 // touch notes that a value changed. s.mu is held.
@@ -126,7 +140,7 @@ func (s *Stores) touch(area, name string) {
 func (s *Stores) setPast(area string, p *Past) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if p == nil {
+	if p == nil || s.past == nil {
 		delete(s.past, area)
 		return
 	}
@@ -289,6 +303,7 @@ func (a CloudArea) newest() int64 {
 
 // fit takes out the oldest of what finds no room, on every device the same.
 func (c *Cloud) fit(now time.Time) {
+	// What of it is too old goes with the next real change (Host.Meet).
 	type one struct {
 		area, name string
 		CloudValue
@@ -307,35 +322,49 @@ func (c *Cloud) fit(now time.Time) {
 		return cmp.Or(cmp.Compare(y.Time, x.Time), cmp.Compare(x.area, y.area), cmp.Compare(x.name, y.name))
 	})
 	total, gone := 0, 0
-	sizes, counts := map[string]int{}, map[string]int{}
+	sizes, counts, goners := map[string]int{}, map[string]int{}, map[string]int{}
 	for _, v := range all {
+		name := len(plain(v.name)) + cloudEach
 		if v.Value != nil {
-			size := len(v.name) + len(*v.Value)
-			if sizes[v.area]+size <= CloudStore && counts[v.area] < valuesMost && total+size+cloudEach <= cloudMost {
+			size, wide := len(v.name)+len(*v.Value), name+len(plain(*v.Value))
+			if sizes[v.area]+size <= CloudStore && counts[v.area] < valuesMost && total+wide <= cloudMost {
 				sizes[v.area] += size
 				counts[v.area]++
-				total += size + cloudEach
+				total += wide
 				continue
 			}
 			v.Value = nil
 			c.Areas[v.area].Values[v.name] = v.CloudValue
 		}
-		if gone++; gone > cloudGone || v.Time < now.Add(-cloudLong).UnixMilli() {
+		if goners[v.area] >= cloudGone || gone+name > cloudGoneMost || v.Time < now.Add(-cloudLong).UnixMilli() {
 			delete(c.Areas[v.area].Values, v.name)
+			continue
 		}
+		goners[v.area]++
+		gone += name
 	}
 	maps.DeleteFunc(c.Areas, func(_ string, a CloudArea) bool {
 		return len(a.Values)+len(a.Marks) == 0 && a.Cleared == 0
 	})
 }
 
+// plain is JSON in which < and & stay one byte.
+func plain(v any) []byte {
+	var b bytes.Buffer
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(false)
+	enc.Encode(v) // of what always can be
+	return bytes.TrimSuffix(b.Bytes(), []byte("\n"))
+}
+
 // Meet puts the document, nil for none yet, together with the storages here,
-// and gives what it is then; upload says that this is another than theirs. Only
+// and gives what it is then; upload says that this is another than theirs, by more
+// than what is too old: devices do not agree about that to the hour. Only
 // what an extension here has an open door to is exchanged: of the rest nothing comes
 // and nothing goes, but what the person emptied here is emptied there. asked are
 // the areas that any code asks for.
 func (h *Host) Meet(theirs []byte, asked map[string]bool) (doc []byte, upload bool, err error) {
-	there, out := Cloud{Format: cloudFormat}, Cloud{cloudFormat, map[string]CloudArea{}}
+	there := Cloud{Format: cloudFormat}
 	if len(theirs) > 0 {
 		var is struct{ Format int }
 		if json.Unmarshal(theirs, &is) == nil && is.Format > cloudFormat {
@@ -345,26 +374,34 @@ func (h *Host) Meet(theirs []byte, asked map[string]bool) (doc []byte, upload bo
 			return nil, false, errors.New("what extensions stored in iCloud cannot be read")
 		}
 	}
+	out, upload := h.meetAll(there, asked)
+	return plain(out), upload, nil
+}
+
+func (h *Host) meetAll(there Cloud, asked map[string]bool) (out Cloud, upload bool) {
+	out = Cloud{cloudFormat, map[string]CloudArea{}}
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	open := map[string]bool{}
+	open, asked := map[string]bool{}, maps.Clone(asked)
+	if asked == nil {
+		asked = map[string]bool{}
+	}
 	for _, k := range h.have {
 		if k.id != 0 {
 			for _, area := range k.access.Stores {
 				if InCloud(area) {
-					open[area] = true
+					open[area], asked[area] = true, true
 				}
 			}
 		}
 	}
-	now := h.now()
+	now, before := h.now(), Cloud{cloudFormat, map[string]CloudArea{}}
+	did := false
 	for area, a := range there.Areas {
 		if a = a.sound(); InCloud(area) && (asked[area] || a.newest() > now.Add(-cloudUnused).UnixMilli()) {
-			out.Areas[area] = a.with(CloudArea{})
+			out.Areas[area], before.Areas[area] = a.with(CloudArea{}), a.with(CloudArea{})
+			did = h.stores.saw(a.newest()) || did
 		}
-	}
-	for _, a := range out.Areas {
-		h.stores.saw(a.newest())
 	}
 	for area := range asked {
 		if !InCloud(area) {
@@ -377,19 +414,14 @@ func (h *Host) Meet(theirs []byte, asked map[string]bool) (doc []byte, upload bo
 		out.Areas[area] = out.Areas[area].with(mine)
 	}
 	out.fit(now)
-	did := false
+	before.fit(now)
 	for area := range open {
 		did = h.meet(area, out.Areas[area]) || did
 	}
 	if did && h.saved != nil {
 		h.saved()
 	}
-	before, err := json.Marshal(there)
-	if err != nil {
-		return nil, false, err
-	}
-	doc, err = json.Marshal(out)
-	return doc, string(doc) != string(before) && len(out.Areas)+len(there.Areas) > 0, err
+	return out, !reflect.DeepEqual(out, before)
 }
 
 // meet has an area here be as it is in the document. h.mu is held.
@@ -420,8 +452,29 @@ func (h *Host) meet(area string, a CloudArea) (did bool) {
 		h.stores.setPast(area, s.Past)
 		return did || was.Cleared != a.Cleared || !maps.Equal(was.Times, s.Past.Times)
 	}
+	was := h.stores.pastOf(area)
 	h.put(s)
+	if len(s.Values) == 0 && (was == nil || a.Cleared > was.Cleared) {
+		h.refill(area)
+	}
 	return true
+}
+
+// refill has what comes by itself come again into a storage that was emptied.
+// h.mu is held.
+func (h *Host) refill(area string) {
+	for _, k := range h.have {
+		if k.id != 0 && k.access.reads(area) {
+			h.refetch(k)
+		}
+	}
+}
+
+// KeepsCloud says that this device takes part in iCloud (Meet). Before Load.
+func (h *Host) KeepsCloud() {
+	h.stores.mu.Lock()
+	defer h.stores.mu.Unlock()
+	h.stores.past = map[string]*Past{}
 }
 
 // Asks are the storages that extensions ask for.
