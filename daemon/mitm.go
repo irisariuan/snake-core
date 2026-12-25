@@ -116,6 +116,10 @@ const (
 	bodyPiece = 512 << 10
 )
 
+// heldAnswer is the longest answer that can be edited while it is paused. (On
+// a phone it is less, as for requests.)
+const heldAnswer = 1 << 20
+
 func onPhone() bool { return runtime.GOOS == "ios" || runtime.GOOS == "android" }
 
 func newMITM(path string) *mitm.Proxy {
@@ -131,6 +135,7 @@ func newMITM(path string) *mitm.Proxy {
 		m.Hub.Away = phoneAway
 	} else {
 		m.Hub.Pictures(picture)
+		m.Hub.Replies = heldAnswer
 	}
 	return m
 }

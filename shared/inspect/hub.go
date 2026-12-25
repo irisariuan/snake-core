@@ -46,10 +46,13 @@ type Hub struct {
 	// KeepAll also keeps requests that no rule matched while no viewer is
 	// open. It is set before the first use.
 	KeepAll bool
-	// Away is how long requests are held after the viewer was last there
+	// Away is how long messages are held after the viewer was last there
 	// (0: watchFor). On a phone the person has to leave the viewer to use the
 	// app whose requests are held. It is set before the first use.
 	Away time.Duration
+	// Replies is the longest text, in bytes, of an answer that can be edited
+	// while it is held (0: as of a request). It is set before the first use.
+	Replies int
 
 	room     content.Room
 	pictures int            // Pictures
@@ -73,9 +76,9 @@ type Hub struct {
 	gen  uint64  // how often keep was switched off
 	off  *time.Timer
 
-	hold   *holding    // nil: no request waits
+	hold   *holding    // nil: nothing waits
 	paused atomic.Bool // hold is set
-	held   map[uint64]*heldRequest
+	held   map[uint64]*heldMessage
 	bodies int // bytes of the bodies in held
 
 	origins []origin // the oldest first
@@ -339,7 +342,7 @@ func (h *Hub) publish(ev Event, again bool, gen, newsGen uint64) {
 		}
 		i := 0
 		if open <= hubKeep/2 {
-			i = slices.IndexFunc(h.ring, func(e Event) bool { return !e.open() && e.Held != HeldWaiting })
+			i = slices.IndexFunc(h.ring, func(e Event) bool { return !e.open() && e.Held != HeldWaiting && e.HeldAnswer != HeldWaiting })
 		} else {
 			i = slices.IndexFunc(h.ring, func(e Event) bool { return e.open() })
 		}
@@ -452,16 +455,23 @@ func (h *Hub) whole(id, gen uint64, w *Whole, sent bool) {
 	h.wake()
 }
 
-// written takes the body of an event's request out of the store: the person
-// wrote another one.
-func (h *Hub) written(id uint64) {
+// written takes the body of an event's request (sent) or answer out of the
+// store: the person wrote another one.
+func (h *Hub) written(id uint64, sent bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	for i := range h.ring {
-		if e := &h.ring[i]; e.ID == id && e.ReqWhole != nil {
-			h.size -= e.ReqWhole.memory
-			e.ReqWhole.kept.Remove()
-			e.ReqWhole = nil
+		if h.ring[i].ID != id {
+			continue
+		}
+		w := &h.ring[i].RespWhole
+		if sent {
+			w = &h.ring[i].ReqWhole
+		}
+		if *w != nil {
+			h.size -= (*w).memory
+			(*w).kept.Remove()
+			*w = nil
 		}
 	}
 }
@@ -539,8 +549,10 @@ type Live struct {
 	Events  []Event `json:"events"`
 	Seq     uint64  `json:"seq"`
 	Content bool    `json:"content"`
-	// Hold are the sites whose requests wait (Hub.Hold).
-	Hold []string `json:"hold,omitempty"`
+	// Hold are the sites of which something waits, and HoldWhat is what
+	// (Hub.Hold).
+	Hold     []string `json:"hold,omitempty"`
+	HoldWhat string   `json:"hold_what,omitempty"`
 	Counters
 }
 
@@ -582,7 +594,8 @@ func (h *Hub) since(seq uint64) Live {
 	if seq > h.seq {
 		seq = 0 // of a helper before this one
 	}
-	l := Live{Events: []Event{}, Seq: h.seq, Content: h.keep, Hold: h.holding(), Counters: h.Counters()}
+	l := Live{Events: []Event{}, Seq: h.seq, Content: h.keep, Counters: h.Counters()}
+	l.Hold, l.HoldWhat = h.holding()
 	for _, e := range h.ring {
 		if e.Seq > seq {
 			e.light()
@@ -723,7 +736,7 @@ func (h *Hub) Clear() {
 	h.ring, h.size, h.kept, h.origins = nil, 0, 0, nil
 	if on := h.hold; on != nil {
 		// What waits is no longer shown, so it goes on.
-		h.hold = &holding{lines: on.lines, sites: on.sites, over: make(chan struct{})}
+		h.hold = &holding{what: on.what, lines: on.lines, sites: on.sites, over: make(chan struct{})}
 		close(on.over)
 	}
 	h.clear()
