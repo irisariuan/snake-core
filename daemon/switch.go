@@ -39,7 +39,7 @@ import (
 //
 // While stopped, GET /v1/status answers with "stopped": true, and
 // GET/PUT /v1/config read and save the file, GET /v1/logs,
-// /v1/computers and /v1/remote work as ever; the rest answers 503.
+// /v1/dns/lists, /v1/computers and /v1/remote work as ever; the rest answers 503.
 type Switch struct {
 	path string // configuration file
 	open func() (platform.System, error)
@@ -338,6 +338,10 @@ func (s *Switch) Handler() http.Handler {
 			}
 			o.ext = &s.ext // o is new for each call
 			o.Handler().ServeHTTP(w, r)
+		case r.URL.Path == "/v1/dns/lists":
+			mux := http.NewServeMux()
+			dnsListRoutes(mux)
+			mux.ServeHTTP(w, r)
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/status":
 			writeJSON(w, s.status())
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/config":

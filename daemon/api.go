@@ -45,6 +45,9 @@ import (
 //	POST /v1/lists/text  a rule list -> {"text"} the same as a .rules file
 //	POST /v1/test      {"app":"/path","id":"bundle.id","name":"host","dst":"1.2.3.4"} -> verdict
 //	POST /v1/lookup    {"name":"host or address","type":"A","via":"","server":""} ask DNS; via "": where the policies send it, "direct" or a tunnel's id -> dnslookup.Result
+//	GET  /v1/dns/lists  the built-in lists of config.DNSLists -> the same three lists
+//	POST /v1/dns/lists  the lists as typed -> as the settings keep them, without
+//	                    those that are the built-in ones; nothing is saved
 //	GET  /v1/path?policy=ID or ?tunnel=ID  the routers and servers on the way, asked now -> Path (path.go)
 //	     /v1/mitm…  HTTPS interception (mitm.go)
 //	     /v1/extensions…  scripts that rules call (extensions.go)
@@ -609,6 +612,7 @@ func handler(d api) http.Handler {
 		}
 		writeJSON(w, res)
 	})
+	dnsListRoutes(mux)
 	mux.HandleFunc("GET /v1/path", func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
 		var p Path
@@ -680,6 +684,24 @@ func writeJSON(w http.ResponseWriter, v any) {
 
 // there: a PUT had this part.
 func there(b json.RawMessage) bool { return len(b) > 0 && string(b) != "null" }
+
+// dnsListRoutes are the calls about config.DNSLists. Nothing is saved: that
+// goes with PUT /v1/config.
+func dnsListRoutes(mux *http.ServeMux) {
+	mux.HandleFunc("GET /v1/dns/lists", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, config.PresetDNSLists()) })
+	mux.HandleFunc("POST /v1/dns/lists", func(w http.ResponseWriter, r *http.Request) {
+		var l config.DNSLists
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, configMax)).Decode(&l); err != nil {
+			fail(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		if err := l.Tidy(); err != nil {
+			fail(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		writeJSON(w, l)
+	})
+}
 
 func fail(w http.ResponseWriter, code int, msg string) {
 	failWith(w, code, map[string]any{"error": msg})

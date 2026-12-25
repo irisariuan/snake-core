@@ -858,7 +858,8 @@ type TunnelStatus struct {
 // features are Status.Features: "country" is a policy's expected_country,
 // "selection" its choice of the fastest tunnel and "selection_speed" by
 // download speed (config.SelectSpeed, SelectBalanced), "dns_protocol" encrypted
-// lookups (config.Leak.DNSProtocol), "sniff_sni" config.Config.SniffSNI,
+// lookups (config.Leak.DNSProtocol), "dns_lists" config.Config.DNSLists and
+// GET /v1/dns/lists, "sniff_sni" config.Config.SniffSNI,
 // "drop_mode" config.Policy.DropMode, "webrtc" config.Leak.WebRTC,
 // "own_dns": a policy's own choice about encrypted DNS wins over the
 // device-wide one (config.Leak OwnDoT, OwnDoH, DoHCanary), "mitm"
@@ -885,7 +886,7 @@ type TunnelStatus struct {
 // interception that name them, and the calls under /v1/extensions,
 // "extensions_cloud" POST /v1/extensions/cloud, "mitm_try" the calls of try.go,
 // and "changes" in "parsed" of /v1/mitm/live/{id}.
-var features = []string{"country", "selection", "selection_speed", "dns_protocol", "own_dns", "sniff_sni", "drop_mode", "webrtc", "mitm", "all_private", "missing", "follow_router", "follow_own", "path", "problems", "mitm_rules", "mitm_activity", "policy_mitm", "mitm_move", "mitm_ech", "open_ech", "fake", "mitm_edit", "mitm_where", "mitm_rewrite", "keep_bodies", "mitm_messages", "mitm_again", "mitm_answers", "extensions", "policy_content", "mitm_lists", "mitm_try", "extensions_cloud"}
+var features = []string{"country", "selection", "selection_speed", "dns_protocol", "own_dns", "dns_lists", "sniff_sni", "drop_mode", "webrtc", "mitm", "all_private", "missing", "follow_router", "follow_own", "path", "problems", "mitm_rules", "mitm_activity", "policy_mitm", "mitm_move", "mitm_ech", "open_ech", "fake", "mitm_edit", "mitm_where", "mitm_rewrite", "keep_bodies", "mitm_messages", "mitm_again", "mitm_answers", "extensions", "policy_content", "mitm_lists", "mitm_try", "extensions_cloud"}
 
 // Status is the daemon's state.
 type Status struct {
