@@ -110,7 +110,8 @@ type Intercept struct {
 }
 
 // Intercepts is that of the policies that have some in use here, by the
-// policy's id.
+// policy's id. What counts for the connections led elsewhere alone is under
+// Led of it, and has the rest too.
 func (c *Config) Intercepts() map[int]Intercept {
 	out := map[int]Intercept{}
 	for _, p := range c.Policies {
@@ -119,6 +120,9 @@ func (c *Config) Intercepts() map[int]Intercept {
 		}
 		if lines := c.SiteLines(p); len(lines)+len(p.Content) > 0 {
 			out[p.ID] = Intercept{lines, p.Content}
+		}
+		if lines := c.ledLines(p); lines != nil {
+			out[Led(p.ID)] = Intercept{lines, p.Content}
 		}
 	}
 	return out

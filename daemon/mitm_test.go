@@ -628,7 +628,7 @@ func TestMITMAutoSwitch(t *testing.T) {
 	}
 	all := func(p map[string]any) { p["content"], p["mitm"], p["mitm_lists"] = []string{}, []string{}, []string{} }
 	put(false, func(p map[string]any) { all(p); p["mitm_auto"] = true; delete(p, "mitm_held") })
-	if got := d.Config().Intercepts(); len(got) != 1 || !slices.Equal(got[1].Lines, []string{"a.test"}) {
+	if got := d.Config().Intercepts(); len(got) != 1 || !slices.Equal(got[config.Led(1)].Lines, []string{"a.test"}) {
 		t.Errorf("agreed to: %v", got)
 	}
 	code := put(true, func(p map[string]any) { p["domains"] = []string{"redirect:a.test;to:c.test"} })

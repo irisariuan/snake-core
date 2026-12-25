@@ -281,7 +281,12 @@ func mitmRoutes(mux *http.ServeMux, d mitmAPI) {
 			fail(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		writeJSON(w, d.Config().MITMNeeds(q.Policy))
+		needs, err := d.Config().MITMNeeds(q.Policy)
+		if err != nil {
+			fail(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		writeJSON(w, needs)
 	})
 	// Reads the text of a list that policies share (config.MITMList), and
 	// writes one as text. Nothing is saved, as with /v1/lists/read.

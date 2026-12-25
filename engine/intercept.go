@@ -24,8 +24,12 @@ import (
 func (e *Engine) SetMITM(m *mitm.Proxy) { e.mitm = m }
 
 // opener is the policy whose lines interception goes by: the one that takes
-// the connection, else the one for what none takes (0: none).
+// the connection, else the one for what none takes (0: none). It is
+// config.Led of it for one that a rule leads elsewhere.
 func (e *Engine) opener(v decide.Verdict) int {
+	if v.Policy != 0 && v.Redirect != "" {
+		return config.Led(v.Policy)
+	}
 	if v.Policy != 0 {
 		return v.Policy
 	}
@@ -55,7 +59,7 @@ func (e *Engine) opensHidden(app config.App) bool {
 	}
 	e.mu.RLock()
 	defer e.mu.RUnlock()
-	return e.dec.AnyOpener(app, e.at, e.mitm.On)
+	return e.dec.AnyOpener(app, e.at, func(policy int) bool { return e.mitm.On(config.Led(policy)) })
 }
 
 // reads is the part of intercepts that no site has to be known for.

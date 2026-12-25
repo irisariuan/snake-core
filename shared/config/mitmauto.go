@@ -72,48 +72,102 @@ func (c *Config) needRules(p Policy) []string {
 	return out
 }
 
-// autoLines are the lines for sites that p has by itself.
-func (c *Config) autoLines(p Policy) []string {
-	if !p.MITMAuto {
-		return nil
-	}
-	var out []string
+// Led is the number that a policy goes by in Intercepts for the connections
+// that its redirect: rules lead elsewhere. The lines that it has by itself
+// (Policy.MITMAuto) count for those alone: a rule can be for some of its
+// connections only, such as those of one app.
+func Led(policy int) int { return -policy }
+
+// LedLines are the lines for sites that count for the connections that a
+// policy's redirect: rules lead elsewhere: its own, then one for each site of
+// such a rule. What a list has no more room for is left out.
+func LedLines(own, rules []string) []string {
 	var n sitelist.Limits
-	for _, r := range c.needRules(p) {
-		if _, line, _ := needLine(r); line != "" && !slices.Contains(out, line) {
-			if _, err := n.Read(line); err == nil {
-				out = append(out, line)
-			}
+	for _, l := range own {
+		n.Read(l)
+	}
+	out := slices.Clone(own)
+	seen := map[string]bool{}
+	for _, r := range rules {
+		_, line, _ := needLine(r)
+		if line == "" || seen[line] {
+			continue
+		}
+		if len(out) >= sitelist.Max {
+			break
+		}
+		seen[line] = true
+		if _, err := n.Read(line); err == nil {
+			out = append(out, line)
 		}
 	}
 	return out
 }
 
+// ledLines is that of p; nil when it has none by itself.
+func (c *Config) ledLines(p Policy) []string {
+	if !p.MITMAuto {
+		return nil
+	}
+	own := c.SiteLines(p)
+	if out := LedLines(own, c.needRules(p)); len(out) > len(own) {
+		return out
+	}
+	return nil
+}
+
+// needsMax is how many rules are told about.
+const needsMax = 1000
+
 // MITMNeeds are the sites of a policy that need interception, and whether
-// they are intercepted. p need not be saved.
-func (c *Config) MITMNeeds(p Policy) []NeedSite {
+// they are intercepted. p need not be saved: an error is a line of it that could
+// not be.
+func (c *Config) MITMNeeds(p Policy) ([]NeedSite, error) {
+	if _, err := siteLines(p.MITM); err != nil {
+		return nil, err
+	}
+	var lists []string
+	for _, l := range p.MITMLists { // each once, however often it is named
+		if !slices.Contains(lists, l) && slices.ContainsFunc(c.MITMLists, func(m MITMList) bool { return m.Name == l }) {
+			lists = append(lists, l)
+		}
+	}
+	p.MITMLists = lists
+	lines := c.SiteLines(p)
+	return Needs(lines, c.needRules(p), p.MITMAuto, p.MITMHeld, c.MITM.On), nil
+}
+
+// Needs is MITMNeeds for a policy with these lines and rules. The lines must
+// be valid. auto: the sites are opened by themselves; held: nothing is used
+// before the person agrees; on: interception is.
+func Needs(lines, rules []string, auto, held, on bool) []NeedSite {
 	out := []NeedSite{}
-	own := p
-	own.MITMAuto = false
-	lines := c.SiteLines(own)
-	list := sitelist.Compile(nil, lines)
-	for _, r := range c.needRules(p) {
+	said := readNeeds(lines)
+	made := map[string]bool{}
+	if auto {
+		for _, l := range LedLines(lines, rules)[len(lines):] {
+			made[l] = true
+		}
+	}
+	for _, r := range rules {
 		site, line, ok := needLine(r)
 		if !ok {
 			continue
 		}
+		if len(out) == needsMax {
+			break
+		}
 		s := NeedSite{Rule: r, Site: site, State: NeedAddress}
 		if line != "" {
 			l, _ := sitelist.Read(line)
-			var in bool
-			if s.State, in = needState(list, lines, l.Pattern); !in && p.MITMAuto && s.State == NeedLines {
-				s.State, in = NeedAuto, true
+			if s.State = said.of(l.Pattern); s.State == NeedLines && made[line] {
+				s.State = NeedAuto
 			}
 			switch {
-			case !in:
-			case p.MITMHeld:
+			case s.State != NeedListed && s.State != NeedAuto:
+			case held:
 				s.State = NeedHeld
-			case !c.MITM.On:
+			case !on:
 				s.State = NeedOff
 			}
 		}
@@ -122,8 +176,38 @@ func (c *Config) MITMNeeds(p Policy) []NeedSite {
 	return out
 }
 
-// needState is what the lines of a list say about a pattern as a whole.
-func needState(list *sitelist.List, lines []string, p match.Pattern) (state string, in bool) {
+// needs is what the lines of a list say about patterns.
+type needs struct {
+	list    *sitelist.List
+	in, out map[needKey]bool // each pattern of its lines
+	all     bool             // a line is every site
+}
+
+type needKey struct {
+	kind  match.Kind
+	value string
+}
+
+func readNeeds(lines []string) needs {
+	n := needs{list: sitelist.Compile(nil, lines), in: map[needKey]bool{}, out: map[needKey]bool{}}
+	for _, line := range lines {
+		l, err := sitelist.Read(line)
+		if err != nil || l.Blank || l.Action != nil && l.Action.Global {
+			continue
+		}
+		k := needKey{l.Pattern.Kind, l.Pattern.Value}
+		if l.Pattern.Negate {
+			n.out[k] = true
+			continue
+		}
+		n.in[k] = true
+		n.all = n.all || k.kind == match.Glob && strings.Trim(k.value, "*") == ""
+	}
+	return n
+}
+
+// of is what they say about a pattern as a whole.
+func (n needs) of(p match.Pattern) string {
 	var names []string
 	switch p.Kind {
 	case match.Exact:
@@ -132,34 +216,22 @@ func needState(list *sitelist.List, lines []string, p match.Pattern) (state stri
 		names = []string{p.Value, "www." + p.Value}
 	case match.Subdomains:
 		names = []string{"www." + p.Value}
-	}
-	if len(names) > 0 {
-		if slices.ContainsFunc(names, list.Excludes) {
-			return NeedLeftOut, false
+	default:
+		// Whether one pattern has all of another's names is not told: only the
+		// same one, and every site.
+		switch k := (needKey{p.Kind, p.Value}); {
+		case n.out[k]:
+			return NeedLeftOut
+		case n.all || n.in[k]:
+			return NeedListed
 		}
-		if !slices.ContainsFunc(names, func(n string) bool { return !list.Covers(n) }) {
-			return NeedListed, true
-		}
-		return NeedLines, false
+		return NeedLines
 	}
-	// Whether one pattern has all of another's names is not told: only the
-	// same one, and every site.
-	for _, line := range lines {
-		l, err := sitelist.Read(line)
-		if err != nil || l.Blank || l.Action != nil && l.Action.Global || l.Pattern.Negate && !same(l.Pattern, p) {
-			continue
-		}
-		switch every := l.Pattern.Kind == match.Glob && strings.Trim(l.Pattern.Value, "*") == ""; {
-		case l.Pattern.Negate:
-			return NeedLeftOut, false
-		case every || same(l.Pattern, p):
-			state, in = NeedListed, true
-		}
+	if slices.ContainsFunc(names, n.list.Excludes) {
+		return NeedLeftOut
 	}
-	if !in {
-		return NeedLines, false
+	if slices.ContainsFunc(names, func(name string) bool { return !n.list.Covers(name) }) {
+		return NeedLines
 	}
-	return state, in
+	return NeedListed
 }
-
-func same(a, b match.Pattern) bool { return a.Kind == b.Kind && a.Value == b.Value }
