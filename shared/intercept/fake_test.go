@@ -346,7 +346,7 @@ func TestFakeHeld(t *testing.T) {
 		for _, k := range []struct{ path, to, want string }{
 			{"/a", "", "line /a"}, {"/b", "", "site"}, {"/a/stop", "", blockedText}, {"/b", "/a/x", "line /a/x"}, {"/a", "/b", "site"},
 		} {
-			if err := hub.Hold([]string{"site.test"}); err != nil {
+			if err := hub.Hold([]string{"site.test"}, ""); err != nil {
 				t.Fatal(err)
 			}
 			go func() {
@@ -370,7 +370,7 @@ func TestFakeHeld(t *testing.T) {
 			if _, got := ask(t, c, "POST", "https://site.test"+k.path, "x"); got != k.want {
 				t.Errorf("%s %+v: %q", proto, k, got)
 			}
-			if err := hub.Hold(nil); err != nil {
+			if err := hub.Hold(nil, ""); err != nil {
 				t.Fatal(err)
 			}
 			if _, got := ask(t, c, "POST", "https://site.test/c", "x"); got != "site" {
