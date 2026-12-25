@@ -879,6 +879,8 @@ type Request struct {
 	list []byte
 }
 
+func (r *Request) ours() bool { return r.Ours != nil && r.Ours() }
+
 // errClientCert: the site asks who the app is, which only the app can say.
 var errClientCert = errors.New(ReasonClientCert)
 
@@ -1246,6 +1248,9 @@ func (m *Proxy) connect(r Request, k key, echOnly, hide, fakes bool) (site *tls.
 		m.noECH.Add(1)
 		return nil, "", raw, nil
 	}
+	if r.ours() {
+		return nil, "", nil, err // it says nothing about the site
+	}
 	if errors.Is(err, errClientCert) {
 		m.letPass(k, pass{app: r.App, reason: ReasonClientCert, site: true, cert: true}, passFor)
 		fakes = false // the site is left to the app, as without fake: lines
@@ -1385,7 +1390,7 @@ func (m *Proxy) unknown(k key, app config.App, block bool) {
 // strike counts a silent refusal. While another connection of the app to
 // the site is in use, it is none: programs open some they never need.
 func (m *Proxy) strike(k key, r Request) {
-	if r.Ours != nil && r.Ours() {
+	if r.ours() {
 		return
 	}
 	app := r.App

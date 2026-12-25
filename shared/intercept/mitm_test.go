@@ -634,6 +634,22 @@ func TestOursNotSilent(t *testing.T) {
 	}
 }
 
+// Nor about the site, when its handshake was under way.
+func TestOursNotSite(t *testing.T) {
+	r := newRig(t, newSite(t, nil), everywhere{})
+	r.more = func(q *Request) {
+		q.Up.Close()
+		q.Ours = func() bool { return true }
+	}
+	if c, err := tls.Dial("tcp", r.ln.Addr().String(), &tls.Config{ServerName: secretName, RootCAs: r.trusted()}); err == nil {
+		c.Close()
+		t.Fatal("it was ended")
+	}
+	if !r.Wants(browser, 0, secretName) {
+		t.Error("let through")
+	}
+}
+
 // Programs open spare connections and never use them.
 func TestSpareConnections(t *testing.T) {
 	r := newRig(t, newSite(t, nil), everywhere{BlockRefused: true})
