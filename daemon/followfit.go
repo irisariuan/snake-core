@@ -383,6 +383,7 @@ func fit(cfg *config.Config, states map[string]*followed, current bool) (*config
 	out := *cfg
 	out.Policies, out.Profiles, out.RuleLists = slices.Clone(cfg.Policies), slices.Clone(cfg.Profiles), slices.Clone(cfg.RuleLists)
 	out.Folders, out.Extensions = slices.Clone(cfg.Folders), slices.Clone(cfg.Extensions)
+	out.MITMLists = slices.Clone(cfg.MITMLists)
 	for i := range out.Extensions {
 		out.Extensions[i].From = nil
 	}

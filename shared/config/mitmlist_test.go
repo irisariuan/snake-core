@@ -1,9 +1,11 @@
 package config
 
 import (
+	"errors"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/irisariuan/snake-core/shared/sitelist"
 )
@@ -34,6 +36,31 @@ func TestReadMITMList(t *testing.T) {
 		if _, err := ReadMITMList(text, nil); err == nil {
 			t.Errorf("%s: taken", name)
 		}
+	}
+	for _, not := range []string{"# x\r!bank.example", "b.example\r!bank.example", "\uFEFF!bank.example", "\u200B!bank.example", "\u2028!bank.example"} {
+		got, err := ReadMITMList("*\n"+not+"\na.example\n", nil)
+		if err != nil || !sitelist.Compile(nil, got.List.Lines).Excludes("bank.example") {
+			t.Errorf("%q: %+v, %v", not, got, err)
+		}
+	}
+	for _, not := range []string{"\uFF01bank.example", "@@||bank.example^", "|!bank.example"} {
+		if got, err := ReadMITMList("*\na.example\nb.example\n"+not+"\n", nil); err == nil {
+			t.Errorf("%q: taken, %+v", not, got)
+		}
+	}
+	// Patterns that are too much work are not even compiled.
+	heavy := "re:(" + strings.Repeat("[a-z]{0,900}", 10) + ")x"
+	start := time.Now()
+	if got, err := ReadMITMList("a.example\nb.example\n"+heavy+"\n", nil); err != nil || got.LeftOutCount != 1 {
+		t.Errorf("%+v, %v", got, err)
+	}
+	if _, err := ReadMITMList(strings.Repeat(heavy+"\n", 10000), nil); err != errMITMCost || time.Since(start) > 5*time.Second {
+		t.Errorf("%v after %v", err, time.Since(start))
+	}
+	c := Default()
+	c.MITMLists = []MITMList{{Name: "A", Lines: []string{heavy}}}
+	if err := c.Validate(); !errors.Is(err, errMITMCost) {
+		t.Error(err)
 	}
 	// What one program cannot do is left out too.
 	got, err = ReadMITMList("a.example\ndrop[app=\"name:x\"]:a.example\n", func(l sitelist.Line) error {
@@ -76,7 +103,7 @@ func TestPolicyMITMLists(t *testing.T) {
 		{Name: "Other", Lines: []string{"other.example"}},
 	}
 	c.Policies = []Policy{
-		{ID: 1, Name: "A", Action: ActionDirect, MITM: []string{"own.example"}, MITMLists: []string{"Other", "Ads"}},
+		{ID: 1, Name: "A", Action: ActionDirect, MITM: []string{"own.example"}, MITMLists: []string{"Other", " Ads ", "Other"}},
 		{ID: 2, Name: "B", Action: ActionDirect, MITMLists: []string{"Ads"}},
 		{ID: 3, Name: "C", Action: ActionDirect, MITMLists: []string{"Ads"}, MITMHeld: true},
 	}
@@ -104,11 +131,22 @@ func TestPolicyMITMLists(t *testing.T) {
 	bad("no name", "no name", func(c *Config) { c.MITMLists[1].Name = " " })
 	bad("no rule", "Other", func(c *Config) { c.MITMLists[1].Lines = []string{"not a rule"} })
 	bad("extension", "extensions", func(c *Config) { c.MITMLists[1].Lines = []string{"extension:a.example;run:x"} })
-	bad("too many together", "with its lists", func(c *Config) {
+	bad("too many together", "too many together", func(c *Config) {
 		many := make([]string, sitelist.Max)
 		for i := range many {
 			many[i] = "a.example"
 		}
 		c.MITMLists[0].Lines = many
 	})
+}
+
+// Settings that share a list with those in use are checked without writing to
+// it (run with -race).
+func TestMITMListsAreCopied(t *testing.T) {
+	c := Default()
+	c.MITMLists = []MITMList{{Name: " A ", Lines: []string{" a.example "}}}
+	d := *c
+	if err := d.Validate(); err != nil || c.MITMLists[0].Name != " A " || d.MITMLists[0].Name != "A" || d.MITMLists[0].Lines[0] != "a.example" {
+		t.Fatalf("%v %+v %+v", err, c.MITMLists, d.MITMLists)
+	}
 }

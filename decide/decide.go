@@ -256,7 +256,7 @@ func New(c *config.Config, asn ASNPrefixes) *Engine {
 			continue
 		}
 		own := p.Enabled
-		if p.TakesNothing() && len(p.MITM)+len(p.MITMLists) > 0 && !p.MITMHeld {
+		if p.TakesNothing() && !p.MITMHeld && len(c.SiteLines(p)) > 0 {
 			e.rests = append(e.rests, policy{p: p, own: own})
 		}
 		p = c.Effective(p)

@@ -25,6 +25,7 @@ import (
 	"regexp"
 	"regexp/syntax"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/irisariuan/snake-core/shared/match"
@@ -261,6 +262,43 @@ func (n *Limits) Read(line string) (Line, error) {
 		}
 	}
 	return l, nil
+}
+
+// Add counts another list of the same policy. Each has been read.
+func (n *Limits) Add(o Limits) error {
+	n.patterns, n.actions = n.patterns+o.patterns, n.actions+o.actions
+	switch {
+	case n.actions > maxActions:
+		return fmt.Errorf("more than %d rules that do something with the traffic", maxActions)
+	case n.patterns > maxPatterns:
+		return fmt.Errorf("more than %d rules with a pattern", maxPatterns)
+	}
+	return nil
+}
+
+// Cost is about how many steps the patterns of a line have at most, once they
+// are compiled: as if all counts ({10}) in it were inside each other. It is
+// told without compiling them. 0: the line is only a name. It stops at most.
+func Cost(line string, most int) int {
+	if strings.HasPrefix(line, "#") || !strings.ContainsAny(line, "*?~/:;[({|\\+$^") {
+		return 0
+	}
+	c := 100 + min(len(line), maxText) + 100*strings.Count(line, `\p`) + 100*strings.Count(line, `\P`)
+	for s := line; c <= most; {
+		_, after, ok := strings.Cut(s, "{")
+		if !ok {
+			break
+		}
+		s = after
+		times := 1
+		for _, n := range strings.Split(after[:max(0, strings.IndexByte(after, '}'))], ",") {
+			if v, err := strconv.Atoi(n); err == nil {
+				times = max(times, min(v, 1000))
+			}
+		}
+		c *= times
+	}
+	return min(c, most+1)
 }
 
 // Fold returns the two fields of a list as they are saved: a list that the

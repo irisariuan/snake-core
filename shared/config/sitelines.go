@@ -11,19 +11,22 @@ import (
 
 // siteLines checks a policy's lines, and leaves the empty ones out.
 func siteLines(lines []string) (out []string, err error) {
-	return checkedLines(lines, checkSiteLine)
+	var n sitelist.Limits
+	return checkedLines(lines, func(line string) (sitelist.Line, error) {
+		l, err := n.Read(line)
+		return l, checkSiteLine(l, err)
+	})
 }
 
-func checkedLines(lines []string, check func(sitelist.Line, error) error) (out []string, err error) {
+func checkedLines(lines []string, read func(string) (sitelist.Line, error)) (out []string, err error) {
 	if len(lines) > sitelist.Max {
 		return nil, fmt.Errorf("more than %d sites", sitelist.Max)
 	}
-	var n sitelist.Limits
 	for _, line := range lines {
 		if line = strings.TrimSpace(line); line == "" {
 			continue
 		}
-		if err := check(n.Read(line)); err != nil {
+		if _, err := read(line); err != nil {
 			return nil, fmt.Errorf("%q: %w", line, err)
 		}
 		out = append(out, line)

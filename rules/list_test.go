@@ -430,3 +430,23 @@ func TestReadListCommentStars(t *testing.T) {
 		t.Errorf("%v %+v", err, got)
 	}
 }
+
+// Lists of MITM rules count too, once for each policy that uses them.
+func TestCheckSizeMITMLists(t *testing.T) {
+	defer func(was int) { phoneMax = was }(phoneMax)
+	phoneMax = 3
+	c := config.Default()
+	c.MITMLists = []config.MITMList{{Name: "A", Lines: []string{"a.example", "b.example"}}}
+	c.Policies = []config.Policy{{ID: 1, MITMLists: []string{"A"}}}
+	if err := CheckSize(c); err != nil {
+		t.Error(err)
+	}
+	c.Policies = append(c.Policies, config.Policy{ID: 2, MITMLists: []string{"A"}})
+	if CheckSize(c) == nil {
+		t.Error("two policies: no error")
+	}
+	c.Policies, c.MITMLists[0].Lines = c.Policies[:1], []string{"re:x{100}"}
+	if CheckSize(c) == nil {
+		t.Error("a costly pattern: no error")
+	}
+}

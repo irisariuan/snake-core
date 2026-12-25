@@ -82,49 +82,97 @@ const (
 	mitmListSource = 2048
 	mitmLeftOutMax = 50
 	mitmLineMax    = 16 << 10 // bytes of a line from elsewhere
+	// What the patterns of a list may cost (sitelist.Cost), as in rule lists:
+	// they are compiled for each policy, and a phone has little memory.
+	mitmListCost = 200_000
+	mitmLineCost = 5_000
+	// mitmRefusedMax: with so many of them refused the text is not read on.
+	mitmRefusedMax = 200
 )
 
-// validate checks the list and leaves its empty lines out.
-func (l *MITMList) validate() error {
-	if l.Name = strings.TrimSpace(l.Name); l.Name == "" {
-		return errors.New("a list of MITM rules has no name")
+var errMITMCost = errors.New("the patterns in this list are too much work: use fewer or shorter ones (*, regular expressions)")
+
+// mitmLines reads the lines of one list, within the limits.
+type mitmLines struct {
+	n    sitelist.Limits
+	cost int
+}
+
+func (m *mitmLines) read(line string) (sitelist.Line, error) {
+	c := sitelist.Cost(line, mitmLineCost)
+	if c > mitmLineCost || m.cost+c > mitmListCost {
+		return sitelist.Line{}, errMITMCost // before it is compiled
 	}
-	var err error
-	if l.Lines, err = checkedLines(l.Lines, checkMITMListLine); err != nil {
-		return fmt.Errorf("MITM rule list %q: %w", l.Name, err)
+	l, err := m.n.Read(line)
+	if err = checkMITMListLine(l, err); err == nil {
+		m.cost += c
+	}
+	return l, err
+}
+
+// validate checks the list and leaves its empty lines out.
+func (l *MITMList) validate() (n sitelist.Limits, err error) {
+	if l.Name = strings.TrimSpace(l.Name); l.Name == "" {
+		return n, errors.New("a list of MITM rules has no name")
+	}
+	var m mitmLines
+	if l.Lines, err = checkedLines(l.Lines, m.read); err != nil {
+		return n, fmt.Errorf("MITM rule list %q: %w", l.Name, err)
 	}
 	if l.Waiting != nil && len(l.Waiting.Lines) > sitelist.Max {
-		return fmt.Errorf("MITM rule list %q: more than %d sites", l.Name, sitelist.Max)
+		return n, fmt.Errorf("MITM rule list %q: more than %d sites", l.Name, sitelist.Max)
 	}
-	return nil
+	return m.n, nil
 }
 
 // checkMITMLists checks the lists, and the policies' lines with those of
 // their lists. The policies' own are checked before.
 func (c *Config) checkMITMLists() error {
-	names := map[string]bool{}
+	type size struct {
+		lines int
+		n     sitelist.Limits
+	}
+	lists := map[string]size{}
+	c.MITMLists = slices.Clone(c.MITMLists) // the settings in use may have the same
 	for i := range c.MITMLists {
 		l := &c.MITMLists[i]
-		if err := l.validate(); err != nil {
+		n, err := l.validate()
+		if err != nil {
 			return err
 		}
-		if names[l.Name] {
+		if _, twice := lists[l.Name]; twice {
 			return fmt.Errorf("MITM rule list %q exists twice", l.Name)
 		}
-		names[l.Name] = true
+		lists[l.Name] = size{len(l.Lines), n}
 	}
-	for _, p := range c.Policies {
-		for _, n := range p.MITMLists {
-			if !names[n] {
-				return fmt.Errorf("policy %q: unknown MITM rule list %q", p.Name, n)
-			}
-		}
+	for i := range c.Policies {
+		p := &c.Policies[i]
 		if len(p.MITMLists) == 0 {
 			continue
 		}
-		if _, err := siteLines(c.SiteLines(p)); err != nil {
-			return fmt.Errorf("policy %q: HTTPS interception, with its lists: %w", p.Name, err)
+		all := size{lines: len(p.MITM)}
+		for _, line := range p.MITM {
+			all.n.Read(line) // checked before
 		}
+		var names []string
+		for _, n := range p.MITMLists {
+			if n = strings.TrimSpace(n); slices.Contains(names, n) {
+				continue // its lines would do their work twice
+			}
+			l, ok := lists[n]
+			if !ok {
+				return fmt.Errorf("policy %q: unknown MITM rule list %q", p.Name, n)
+			}
+			err := all.n.Add(l.n)
+			if all.lines += l.lines; all.lines > sitelist.Max {
+				err = fmt.Errorf("more than %d sites", sitelist.Max)
+			}
+			if err != nil {
+				return fmt.Errorf("policy %q: its MITM rules are too many together with the list %q: %w", p.Name, n, err)
+			}
+			names = append(names, n)
+		}
+		p.MITMLists = names
 	}
 	return nil
 }
@@ -191,14 +239,16 @@ type ReadMITM struct {
 func ReadMITMList(text string, check func(sitelist.Line) error) (ReadMITM, error) {
 	got := ReadMITM{LeftOut: []LeftOutLine{}}
 	l := &got.List
-	var n sitelist.Limits
+	var m mitmLines
+	costly := 0
 	seen := map[string]bool{}
 	rules := 0
 	text = strings.ToValidUTF8(strings.TrimPrefix(text, "\uFEFF"), "\uFFFD")
+	text = lineEnds.Replace(text)
 	at := 0
 	for line := range strings.SplitSeq(text, "\n") {
 		at++
-		if line = strings.TrimSpace(line); line == "" {
+		if line = strings.TrimLeftFunc(strings.TrimSpace(line), hidden); line == "" {
 			continue
 		}
 		if words, ok := strings.CutPrefix(line, "@"); ok {
@@ -229,13 +279,17 @@ func ReadMITMList(text string, check func(sitelist.Line) error) (ReadMITM, error
 		if len(line) > mitmLineMax {
 			err = errors.New("the line is too long")
 		} else {
-			r, err = n.Read(line)
-			if err = checkMITMListLine(r, err); err == nil && check != nil {
+			if r, err = m.read(line); err == nil && check != nil {
 				err = check(r)
 			}
 		}
 		if err != nil {
-			if sitelist.Excludes(line) {
+			if err == errMITMCost {
+				if costly++; costly > mitmRefusedMax {
+					return ReadMITM{LeftOut: []LeftOutLine{}}, errMITMCost
+				}
+			}
+			if leavesOut(line) {
 				return ReadMITM{LeftOut: []LeftOutLine{}}, fmt.Errorf("line %d leaves a site alone and cannot be read, so the list is not used: %w", at, err)
 			}
 			got.LeftOutCount++
@@ -263,6 +317,28 @@ func ReadMITMList(text string, check func(sitelist.Line) error) (ReadMITM, error
 	}
 	got.Mark = LinesMark(l.Lines)
 	return got, nil
+}
+
+// lineEnds writes the ends of lines alike: a ! must not hide behind one.
+var lineEnds = strings.NewReplacer("\r\n", "\n", "\r", "\n", "\v", "\n", "\f", "\n", "\u0085", "\n", "\u2028", "\n", "\u2029", "\n")
+
+// hidden: a space, or a character that shows nothing.
+func hidden(c rune) bool { return unicode.IsSpace(c) || unicode.In(c, unicode.Cf, unicode.Cc) }
+
+// leavesOut reports whether a line that cannot be read may say what to leave
+// alone, also in the way of other lists.
+func leavesOut(line string) bool {
+	if sitelist.Excludes(line) || strings.HasPrefix(line, "@@") {
+		return true
+	}
+	if strings.HasPrefix(line, "<") {
+		return false // of a web page
+	}
+	head, _, _ := strings.Cut(line, "#")
+	if i := strings.IndexFunc(head, func(c rune) bool { return unicode.IsLetter(c) || unicode.IsDigit(c) }); i >= 0 {
+		head = head[:i]
+	}
+	return strings.ContainsAny(head, "!\uFF01")
 }
 
 const mitmHeader = "# snake MITM rules v1"
