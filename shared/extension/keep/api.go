@@ -79,6 +79,8 @@ type API struct {
 //	DELETE PREFIX/{name}/log     forgets it
 //	GET    PREFIX/{name}/storage -> [StorageView]
 //	DELETE PREFIX/{name}/storage?area=  empties one of them
+//	POST   PREFIX/cloud          {"doc"} the storages in iCloud, "" for none yet
+//	                             -> Met: them and those here together
 //	POST   PREFIX/check          {"code"} -> Trial, with "info" or "error"
 //	POST   PREFIX/try            {"code"} and what to try it with -> Trial:
 //	                             "record": one of the program's activity, with its "time";
@@ -173,6 +175,20 @@ func Routes(mux *http.ServeMux, prefix string, wrap func(http.HandlerFunc) http.
 		default:
 			v, _ := x.Storage(r.PathValue("name"))
 			writeJSON(w, v)
+		}
+	})
+	route("POST /cloud", func(w http.ResponseWriter, r *http.Request, x *Keeper) {
+		var q struct{ Doc string }
+		if !read(w, r, &q) {
+			return
+		}
+		switch m, err := x.Meet(q.Doc); {
+		case errors.Is(err, errTaken), errors.Is(err, errUnread):
+			fail(w, http.StatusServiceUnavailable, err.Error())
+		case err != nil:
+			fail(w, http.StatusBadRequest, err.Error())
+		default:
+			writeJSON(w, m)
 		}
 	})
 	route("POST /check", func(w http.ResponseWriter, r *http.Request, x *Keeper) {

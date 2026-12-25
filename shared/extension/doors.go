@@ -226,7 +226,7 @@ func (h *Host) commit(id uint64, d deeds) {
 
 func (h *Host) write(k *known, all []Write) (changed bool) {
 	var good []Write
-	marked := map[string]bool{}
+	marked, last, grew := map[string]bool{}, map[string]int64{}, map[string]bool{}
 	for _, w := range all {
 		if !k.access.reads(w.Area) || w.Name == "" || len(w.Name) > valueName || !legal(w.Name) || w.Value != nil && !legal(*w.Value) {
 			continue
@@ -235,17 +235,22 @@ func (h *Host) write(k *known, all []Write) (changed bool) {
 		if marked[w.Area] {
 			continue
 		}
-		marked[w.Area] = true
+		marked[w.Area], last[w.Area] = true, h.stores.lastOf(w.Area)
 		// Before the values, as others read those without asking here.
 		if h.marks[w.Area] == nil {
 			h.marks[w.Area] = Marks{}
 		}
 		if h.marks[w.Area].add(k.knows) {
-			changed = true
+			changed, grew[w.Area] = true, true
 			h.told(w.Area, h.marks[w.Area])
 		}
 	}
 	did, full := h.stores.apply(good)
+	for area := range marked {
+		if grew[area] || h.stores.lastOf(area) != last[area] {
+			h.stores.date(area, h.marks[area])
+		}
+	}
 	for area := range full {
 		h.engine.changed(area)
 		k.lose(h.now(), "a value was not saved: the storages are full")
@@ -401,6 +406,8 @@ type Saved struct {
 	Area   string            `json:"area"`
 	Values map[string]string `json:"values,omitempty"`
 	Marks  []Mark            `json:"marks,omitempty"`
+	// Past is of one in iCloud.
+	Past *Past `json:"past,omitempty"`
 }
 
 // Kept is what is to outlast the program.
@@ -408,6 +415,8 @@ type Kept struct {
 	Stores []Saved `json:"stores"`
 	// Fetched is when each download came last.
 	Fetched map[string]time.Time `json:"fetched,omitempty"`
+	// Newest is the latest time seen in iCloud.
+	Newest int64 `json:"newest,omitempty"`
 }
 
 // Keep gives all storages that hold something or have marks, and what else is
@@ -421,16 +430,17 @@ func (h *Host) Keep() Kept {
 			names = append(names, area)
 		}
 	}
+	names = append(names, h.stores.pasts()...)
 	slices.Sort(names)
 	out := []Saved{}
 	for _, area := range slices.Compact(names) {
-		s := Saved{Area: area, Marks: h.marks[area].Sorted()}
+		s := Saved{Area: area, Marks: h.marks[area].Sorted(), Past: h.stores.pastOf(area)}
 		s.Values, _ = h.stores.all(area)
-		if len(s.Values)+len(s.Marks) > 0 {
+		if len(s.Values)+len(s.Marks) > 0 || s.Past != nil {
 			out = append(out, s)
 		}
 	}
-	return Kept{out, maps.Clone(h.fetched)}
+	return Kept{out, maps.Clone(h.fetched), h.stores.seen()}
 }
 
 // Load puts back what Keep gave, best before the first Set. saved is called after
@@ -438,13 +448,14 @@ func (h *Host) Keep() Kept {
 func (h *Host) Load(all Kept, saved func()) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	for _, area := range h.stores.used() {
+	for _, area := range slices.Concat(h.stores.used(), h.stores.pasts()) {
 		h.put(Saved{Area: area})
 	}
 	maps.DeleteFunc(h.marks, func(area string, _ Marks) bool { return area != pages })
 	for _, s := range all.Stores {
 		h.put(s)
 	}
+	h.stores.saw(all.Newest)
 	h.fetched = map[string]time.Time{}
 	maps.Copy(h.fetched, all.Fetched)
 	for _, k := range h.have {
@@ -459,16 +470,30 @@ func (h *Host) Load(all Kept, saved func()) {
 func (h *Host) put(s Saved) {
 	_, _, gen := h.stores.about(s.Area)
 	h.stores.put(s.Area, s.Values, gen+1)
-	delete(h.marks, s.Area)
-	if len(s.Marks) > 0 {
-		h.marks[s.Area] = Marks{}
-		for _, m := range s.Marks {
-			h.marks[s.Area][m] = true
+	if s.Past != nil {
+		// What found no room here is not one that was taken out.
+		is, _ := h.stores.all(s.Area)
+		for name := range s.Values {
+			if _, fits := is[name]; !fits {
+				delete(s.Past.Times, name)
+			}
 		}
 	}
-	h.told(s.Area, h.marks[s.Area])
-	h.foresee(h.have)
+	h.stores.setPast(s.Area, s.Past)
+	h.setMarks(s.Area, s.Marks)
 	h.engine.changed(s.Area)
+}
+
+func (h *Host) setMarks(area string, all []Mark) {
+	delete(h.marks, area)
+	if len(all) > 0 {
+		h.marks[area] = Marks{}
+		for _, m := range all {
+			h.marks[area][m] = true
+		}
+	}
+	h.told(area, h.marks[area])
+	h.foresee(h.have)
 }
 
 // Tidy forgets what no extension asks for any more: storages with their marks,
@@ -488,11 +513,16 @@ func (h *Host) Tidy(sources []Source) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	did := false
-	for _, a := range slices.Concat(h.stores.used(), slices.Collect(maps.Keys(h.marks))) {
-		if !areas[a] {
-			h.put(Saved{Area: a})
-			did = true
+	for _, a := range slices.Concat(h.stores.used(), h.stores.pasts(), slices.Collect(maps.Keys(h.marks))) {
+		if areas[a] {
+			continue
 		}
+		s := Saved{Area: a}
+		if t := h.emptied(a); t > 0 {
+			s.Past = &Past{Cleared: t} // the other devices may not know yet
+		}
+		h.put(s)
+		did = true
 	}
 	for key := range h.fetched {
 		if !loads[key] {
@@ -509,13 +539,12 @@ func (h *Host) Tidy(sources []Source) {
 // not arrive yet is lost.
 func (h *Host) Put(s Saved) {
 	h.mu.Lock()
+	if InCloud(s.Area) {
+		s.Past = h.stores.clearedNow(s.Values, s.Marks) // on the other devices too
+	}
 	h.put(s)
 	if len(s.Values) == 0 {
-		for _, k := range h.have {
-			if k.id != 0 && k.access.reads(s.Area) {
-				h.refetch(k)
-			}
-		}
+		h.refill(s.Area)
 	}
 	saved := h.saved
 	h.mu.Unlock()
