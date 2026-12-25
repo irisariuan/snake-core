@@ -152,6 +152,7 @@ type Keeper struct {
 	dirty   bool
 	over    bool // closed
 	closing sync.Once
+	done    bool        // it has saved for the last time
 	unread  bool        // the file is there but could not be read
 	later   *time.Timer // writes it
 }
@@ -390,6 +391,11 @@ func (x *Keeper) Close() {
 }
 
 func (x *Keeper) close() {
+	defer func() {
+		x.smu.Lock()
+		x.done = true
+		x.smu.Unlock()
+	}()
 	x.Host.Close()
 	x.smu.Lock()
 	x.over = true

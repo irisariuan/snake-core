@@ -65,7 +65,7 @@ func (x *Keeper) again() {
 	x.wmu.Lock()
 	defer x.wmu.Unlock()
 	x.smu.Lock()
-	same := x.dirty || x.unread || sameFile(x.was, x.look())
+	same := x.unread || sameFile(x.was, x.look())
 	x.smu.Unlock()
 	if !same {
 		x.loadStorage()
@@ -151,6 +151,10 @@ func (x *Keeper) saveStorage() {
 	x.wmu.Lock()
 	defer x.wmu.Unlock()
 	x.smu.Lock()
+	if x.done {
+		x.smu.Unlock()
+		return
+	}
 	dirty, unread := x.dirty, x.unread
 	x.dirty = false
 	if x.later != nil {
@@ -367,9 +371,12 @@ func (x *Keeper) Empty(name, area string) error {
 		x.again() // another may have changed it since Storage
 	}
 	x.smu.Lock()
-	unread := x.unread
+	unread, done := x.unread, x.done
 	x.smu.Unlock()
-	if unread {
+	switch {
+	case done:
+		return errTaken
+	case unread:
 		return errUnread
 	}
 	x.Host.Put(extension.Saved{Area: area})

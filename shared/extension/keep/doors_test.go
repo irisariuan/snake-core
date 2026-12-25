@@ -395,3 +395,30 @@ func TestUnread(t *testing.T) {
 		t.Error(k, err)
 	}
 }
+
+// Once closed it writes nothing more, and one that gets the file reads what
+// changed while it started.
+func TestStorageHandOver(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, StorageFile)
+	file := &File{}
+	was := extension.Saved{Area: "own/my-work", Values: map[string]string{"a": "1"}}
+	writeStorage(p, extension.Kept{Stores: []extension.Saved{was}, Fetched: map[string]time.Time{"x y": time.Now()}})
+	x := New(dir, false, t.Logf)
+	x.delay = time.Hour
+	x.Set(one("// @storage")) // forgets the time of x: something to save
+	writeStorage(p, extension.Kept{})
+	file.HandOver(true, x)
+	if k := x.Host.Keep(); len(k.Stores)+len(k.Fetched) != 0 {
+		t.Error(k)
+	}
+	x.Close()
+	x.Host.Put(was)
+	x.saveStorage()
+	if err := x.Empty("my-work", was.Area); !errors.Is(err, errTaken) {
+		t.Error(err)
+	}
+	if k, err := readStorage(p); err != nil || len(k.Stores) != 0 {
+		t.Error(k, err)
+	}
+}

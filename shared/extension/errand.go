@@ -214,6 +214,14 @@ type download struct {
 	flying bool
 }
 
+// due sets when it is to come next, by when it came last (zero: never).
+func (d *download) due(last, now time.Time) {
+	d.next = time.Time{}
+	if !last.IsZero() && !last.After(now) {
+		d.next = last.Add(time.Duration(d.Every) * time.Minute)
+	}
+}
+
 // fetchedKey is what the time of a download is kept by.
 func fetchedKey(name string, w Wish) string { return match.ExtensionKey(name) + " " + w.Door }
 

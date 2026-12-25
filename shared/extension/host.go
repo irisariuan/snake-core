@@ -435,6 +435,10 @@ func (h *Host) count(k *known, function string, one *health, r reply, err *Error
 		// Many questions at once are not its fault, and one that takes too
 		// long is counted by itself.
 		return false
+	case err.Kind == NotAllowed: // see changed
+		h.minute(k)
+		k.lose(now, err.Error())
+		return false
 	case r.innocent:
 		return false
 	case r.death != 0 && r.death == one.death:

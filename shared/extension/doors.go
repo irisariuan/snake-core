@@ -133,9 +133,7 @@ func (h *Host) reopen(k *known) {
 			k.from[match.ExtensionKey(w.Name)] = true
 		case WishDownload:
 			d := &download{Wish: w}
-			if at, ok := h.fetched[fetchedKey(k.Name, w)]; ok && !at.After(h.now()) {
-				d.next = at.Add(time.Duration(w.Every) * time.Minute)
-			}
+			d.due(h.fetched[fetchedKey(k.Name, w)], h.now())
 			k.loads = append(k.loads, d)
 		}
 	}
@@ -447,9 +445,14 @@ func (h *Host) Load(all Kept, saved func()) {
 	for _, s := range all.Stores {
 		h.put(s)
 	}
-	if all.Fetched != nil {
-		h.fetched = maps.Clone(all.Fetched)
+	h.fetched = map[string]time.Time{}
+	maps.Copy(h.fetched, all.Fetched)
+	for _, k := range h.have {
+		for _, d := range k.loads {
+			d.due(h.fetched[fetchedKey(k.Name, d.Wish)], h.now())
+		}
 	}
+	h.plan()
 	h.saved = saved
 }
 

@@ -424,8 +424,8 @@ storage keeps the mark until you empty it.
 
 **Changed pages are a way out too.** An extension with `request` or `answer`
 writes into requests and pages, and the sites you visit see those. So one that
-also has a storage or gets messages is asked about in the same way, and does not
-run on pages while it could know more than you were told. What it writes there
+also has a storage, gets messages or reaches the network is asked about in the
+same way, and does not run on pages while it could know more than you were told. What it writes there
 counts as told to every other extension that reads pages.
 
 An extension that only decides about connections can still let a site notice

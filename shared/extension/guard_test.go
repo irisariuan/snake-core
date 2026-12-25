@@ -139,6 +139,10 @@ func TestWhileLooking(t *testing.T) {
 		if got := <-out; KindOf(got.err) != NotAllowed || got.c.Message.Headers != nil {
 			t.Errorf("%+v %v", got.c, got.err)
 		}
+		if h.mu.Lock(); h.have["r"].of[0].failed+h.have["r"].of[1].failed != 0 {
+			t.Error("this counts as a failure")
+		}
+		h.mu.Unlock()
 	})
 }
 
