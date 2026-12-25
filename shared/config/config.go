@@ -159,7 +159,13 @@ type Policy struct {
 	// they are only set on the device itself; which connections the policy
 	// takes may be changed by a computer that manages this one.
 	MITM []string `json:"mitm,omitempty"`
-	// MITMHeld: those lines are not used on this device. They came from
+	// Content are the policy's content rules, which look at and change what
+	// the connections that this policy takes are sent and answer. They open no
+	// site: MITM does, and they come before what its lines do. (Those of a
+	// policy that takes nothing need such lines to count.) They are only set
+	// on the device itself too.
+	Content []ContentRule `json:"content,omitempty"`
+	// MITMHeld: those lines and rules are not used on this device. They came from
 	// another one while interception was on, or it changed where a redirect:
 	// rule leads (HoldRedirects), and the person has not said yet that they
 	// count here too.
@@ -1221,7 +1227,12 @@ func (c *Config) validate() error {
 		if err != nil {
 			return fmt.Errorf("%s: HTTPS interception: %w", where, err)
 		}
-		c.Policies[i].MITM, c.Policies[i].MITMHeld = lines, own.MITMHeld && len(lines) > 0
+		rules, err := contentRules(own.Content)
+		if err != nil {
+			return fmt.Errorf("%s: %w", where, err)
+		}
+		c.Policies[i].MITM, c.Policies[i].Content = lines, rules
+		c.Policies[i].MITMHeld = own.MITMHeld && c.Policies[i].HasMITM()
 		if err := c.checkPlaces(where, own); err != nil {
 			return err
 		}

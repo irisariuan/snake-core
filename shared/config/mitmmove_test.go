@@ -108,3 +108,97 @@ func TestMoveMITMRedirects(t *testing.T) {
 		}
 	}
 }
+
+// The content rules go to the policies that open a site they may be for, and
+// none is lost.
+func TestMoveContent(t *testing.T) {
+	rule := func(name string, sites ...string) ContentRule {
+		return ContentRule{Name: name, Direction: ContentDownload, Where: ContentBody, Pattern: "x", Action: ContentRecord, Sites: sites}
+	}
+	names := func(p Policy) string {
+		var out []string
+		for _, r := range p.Content {
+			out = append(out, r.Name)
+		}
+		return strings.Join(out, " ")
+	}
+	c := Default()
+	add := func(name string, domains, lines []string, content ...ContentRule) {
+		c.Policies = append(c.Policies, Policy{ID: len(c.Policies) + 1, Name: name, Action: ActionDirect, Domains: domains, MITM: lines, Content: content})
+	}
+	add("shop", []string{"shop.test"}, []string{"www.shop.test", "!bank.test"}, rule("own"))
+	add("star", []string{"a.test"}, []string{"*"}, rule("all"))
+	add("none", []string{"b.test"}, nil)
+	add("only", []string{"b.test"}, []string{"!shop.test", "drop:*;text:x"})
+	c.Policies[1].MITMHeld = true
+	c.MITM.Rules = []ContentRule{rule("all"), rule("shop", "shop.test/cart"), rule("below", "a.www.shop.test"), rule("but", "!shop.test"), rule("path", "*/api"), rule("film", "film.test"), rule("off", "bank.test")}
+	c.MITM.Rules[1].Disabled = true
+	if err := c.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	out, moved, err := c.MoveMITM("Rest")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, want := range []string{"all shop below but path own", "shop below but path film off all", "", "all but path"} {
+		if got := names(out.Policies[i]); got != want {
+			t.Errorf("%s: %q, want %q", out.Policies[i].Name, got, want)
+		}
+	}
+	if len(out.Policies) != 4 || moved.Added != "" || !slices.Equal(moved.Policies, []string{"shop", "star", "only"}) || !slices.Equal(moved.Waiting, []string{"star"}) || len(out.MITM.Rules) != 0 || len(c.MITM.Rules) != 7 {
+		t.Errorf("%+v %+v", moved, out)
+	}
+	// One for a site that nothing opens waits for it, in a policy of its own
+	// or the one that is there.
+	c.Policies = c.Policies[:1]
+	for want := range 2 {
+		if out, moved, err = c.MoveMITM("Rest"); err != nil || len(out.Policies) != 2 || names(out.Policies[1]) != "film off" || (moved.Added == "Rest") != (want == 0) || slices.Contains(moved.Policies, "Rest") != (want == 1) {
+			t.Fatalf("%v %+v %+v", err, moved, out.Policies)
+		}
+		rules := c.MITM.Rules
+		c = out
+		c.MITM.Rules, c.Policies[1].Content = rules, nil
+	}
+	// Moved twice, as by two devices that share their policies.
+	out, _, _ = c.MoveMITM("Rest")
+	out.MITM.Rules = c.MITM.Rules
+	if again, moved, err := out.MoveMITM("Rest"); err != nil || len(moved.Policies) != 0 || names(again.Policies[0]) != names(out.Policies[0]) {
+		t.Errorf("%v %+v", err, moved)
+	}
+	// A site for it comes to the same policy.
+	out.MITM.Domains = []string{"film.test"}
+	if again, moved, err := out.MoveMITM("Rest"); err != nil || moved.Added != "" || len(again.Policies) != 2 || !slices.Equal(again.Policies[1].MITM, []string{"film.test"}) {
+		t.Errorf("%v %+v", err, moved)
+	}
+	// But not where it would come before one that has lines.
+	c = Default()
+	add("rules", nil, nil, rule("film", "film.test"))
+	add("lines", nil, []string{"own.test"})
+	c.Policies[0].Enabled, c.Policies[1].Enabled = true, true
+	c.MITM.Domains = []string{"film.test"}
+	if out, moved, err := c.MoveMITM("Rest"); err != nil || moved.Added != "" || len(out.Policies[0].MITM) != 0 || !slices.Equal(out.Policies[1].MITM, []string{"film.test", "own.test"}) {
+		t.Errorf("%v %+v %+v", err, moved, out.Policies)
+	}
+	// Two of one name are told apart, and too many rules are said.
+	c = Default()
+	add("V", []string{"shop.test"}, []string{"shop.test"})
+	add("V", []string{"shop.test"}, []string{"shop.test"})
+	c.Policies[1].MITMHeld = true
+	c.MITM.Rules = []ContentRule{rule("r")}
+	if _, moved, err = c.MoveMITM("V"); err != nil || len(moved.Policies) != 2 || len(moved.Waiting) != 1 {
+		t.Errorf("%v %+v", err, moved)
+	}
+	for i := range MaxContentRules {
+		c.Policies[1].Content = append(c.Policies[1].Content, rule(strings.Repeat("x", i+1)))
+	}
+	if _, _, err = c.MoveMITM("V"); err == nil || !strings.Contains(err.Error(), "delete some first") {
+		t.Errorf("%v", err)
+	}
+	// With the sites, to where those go.
+	c = Default()
+	add("shop", []string{"shop.test"}, nil)
+	c.MITM.Domains, c.MITM.Rules = []string{"shop.test", "film.test"}, []ContentRule{rule("shop", "shop.test"), rule("film", "film.test")}
+	if out, moved, err = c.MoveMITM("Rest"); err != nil || names(out.Policies[0]) != "shop" || names(out.Policies[1]) != "shop film" || len(moved.Policies) != 1 {
+		t.Errorf("%v %+v %+v", err, moved, out.Policies)
+	}
+}

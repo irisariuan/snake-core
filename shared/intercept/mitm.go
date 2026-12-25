@@ -315,8 +315,8 @@ func (m *Proxy) create() (*CA, error) {
 
 // Configure sets what to intercept. Turning it on makes the authority the
 // first time. An error is in Status too; nothing is intercepted then.
-// policies are the lists of single policies (config.Config.Intercepts).
-func (m *Proxy) Configure(c config.MITM, policies map[int][]string) error {
+// policies is what single policies say (config.Config.Intercepts).
+func (m *Proxy) Configure(c config.MITM, policies map[int]config.Intercept) error {
 	m.setMu.Lock()
 	defer m.setMu.Unlock()
 	var err error
@@ -337,9 +337,9 @@ func (m *Proxy) Configure(c config.MITM, policies map[int][]string) error {
 	now := &settings{MITM: c, sites: c.Sites(), policies: map[int]list{}}
 	now.anywhere = now.sites.Any()
 	now.rules = inspect.Compile(c.Rules, now.sites.Actions)
-	for id, lines := range policies {
-		l := sitelist.Compile(nil, lines)
-		now.policies[id] = list{l, inspect.Compile(nil, l.Actions)}
+	for id, p := range policies {
+		l := sitelist.Compile(nil, p.Lines)
+		now.policies[id] = list{l, inspect.Compile(p.Content, l.Actions)}
 		now.anywhere = now.anywhere || l.Any()
 	}
 	m.cfg.Store(now)

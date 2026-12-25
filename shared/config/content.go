@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -125,17 +126,31 @@ func contentSite(entry string) (string, error) {
 	return host + path, nil
 }
 
-func (m *MITM) validateRules() error {
-	if len(m.Rules) > MaxContentRules {
-		return fmt.Errorf("HTTPS interception: more than %d content rules", MaxContentRules)
+// contentRules checks rules and gives them as they are compared.
+func contentRules(rules []ContentRule) ([]ContentRule, error) {
+	if len(rules) > MaxContentRules {
+		return nil, fmt.Errorf("HTTPS interception: more than %d content rules", MaxContentRules)
 	}
-	m.Rules = slices.Clone(m.Rules)
-	for i := range m.Rules {
-		if err := m.Rules[i].validate(); err != nil {
-			return fmt.Errorf("content rule %d: %w", i+1, err)
+	rules = append([]ContentRule(nil), rules...)
+	for i := range rules {
+		if err := rules[i].validate(); err != nil {
+			return nil, fmt.Errorf("content rule %d: %w", i+1, err)
 		}
 	}
-	return nil
+	return rules, nil
+}
+
+// SameContent reports whether two lists of rules say the same.
+func SameContent(a, b []ContentRule) bool {
+	return slices.EqualFunc(a, b, ContentRule.same)
+}
+
+func (r ContentRule) same(o ContentRule) bool {
+	if !slices.Equal(r.Sites, o.Sites) || !slices.Equal(r.Apps, o.Apps) {
+		return false
+	}
+	r.Sites, r.Apps, o.Sites, o.Apps = nil, nil, nil, nil
+	return reflect.DeepEqual(r, o)
 }
 
 func (r *ContentRule) validate() error {

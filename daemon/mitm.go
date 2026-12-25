@@ -397,7 +397,7 @@ func setsMITM(was, now *config.Config) bool {
 	// A policy that is gone takes its list along.
 	return slices.ContainsFunc(now.Policies, func(p config.Policy) bool {
 		w := policyBefore(was, p)
-		return !slices.Equal(w.MITM, p.MITM) || w.MITMHeld != p.MITMHeld
+		return !slices.Equal(w.MITM, p.MITM) || !config.SameContent(w.Content, p.Content) || w.MITMHeld != p.MITMHeld
 	})
 }
 
@@ -416,13 +416,13 @@ func policyBefore(was *config.Config, p config.Policy) config.Policy {
 
 // keepMITM puts back what settings sent as body lack because the app does not
 // know it: the newer form of the list of the sites (config.MITM.SiteRules),
-// KeepBodies, and the policies' own lists. One that empties a list sends it
+// KeepBodies, and the policies' own lists and content rules. One that empties a list sends it
 // empty, or for the first no settings of interception at all; far: a computer
 // that manages this one never does. From there what is missing is always what
 // it does not know, as it may change none of this. One that sets KeepBodies
 // back sends 0.
 func keepMITM(body []byte, was, now *config.Config, far bool) {
-	lists := slices.ContainsFunc(was.Policies, func(p config.Policy) bool { return len(p.MITM) > 0 })
+	lists := slices.ContainsFunc(was.Policies, func(p config.Policy) bool { return p.HasMITM() })
 	if len(was.MITM.SiteRules) == 0 && !lists && was.MITM.KeepBodies == 0 && !(far && (was.MITM.ECHAsSent || was.MITM.OpenECH)) {
 		return
 	}
@@ -450,9 +450,21 @@ func keepMITM(body []byte, was, now *config.Config, far bool) {
 	}
 	for i := range now.Policies {
 		p := &now.Policies[i]
-		if _, there := sent.Policies[i]["mitm"]; !there {
-			w := policyBefore(was, *p)
-			p.MITM, p.MITMHeld = w.MITM, w.MITMHeld
+		_, lines := sent.Policies[i]["mitm"]
+		_, content := sent.Policies[i]["content"]
+		if lines && content {
+			continue
+		}
+		w := policyBefore(was, *p)
+		if !content {
+			p.Content = w.Content
+			// It cannot say that rules it does not know count here now.
+			p.MITMHeld = p.MITMHeld || w.MITMHeld && len(p.Content) > 0
+		}
+		if !lines {
+			p.MITM = w.MITM
+			// Go leaves out empty lines: with rules it says itself whether they wait.
+			p.MITMHeld = w.MITMHeld && (!content || len(p.MITM) > 0) || content && p.MITMHeld
 		}
 	}
 }

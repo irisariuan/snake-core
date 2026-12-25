@@ -78,7 +78,7 @@ func TestPolicyMITM(t *testing.T) {
 	if err := c.Validate(); err != nil || !slices.Equal(c.Policies[0].MITM, []string{"Example.com", "drop:a.test/ads"}) || c.Policies[1].MITMHeld || !c.Policies[2].MITMHeld {
 		t.Fatalf("%v %+v", err, c)
 	}
-	if got := c.Intercepts(); len(got) != 1 || len(got[1]) != 2 {
+	if got := c.Intercepts(); len(got) != 1 || len(got[1].Lines) != 2 {
 		t.Fatalf("%v", got)
 	}
 	c.Policies[2].MITMHeld = false

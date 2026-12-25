@@ -395,7 +395,7 @@ func quicDatagram(t *testing.T, file string) []byte {
 // A policy's own list opens what that policy takes, and nothing else.
 func TestPolicyOpensItsOwn(t *testing.T) {
 	r, m := mitmRig(t)
-	set := func(general []string, own map[int][]string) {
+	set := func(general []string, own map[int]config.Intercept) {
 		t.Helper()
 		if err := m.Configure(config.MITM{On: true, SiteRules: general}, own); err != nil {
 			t.Fatal(err)
@@ -412,11 +412,11 @@ func TestPolicyOpensItsOwn(t *testing.T) {
 	}
 	r.lookup(t, "video.example")
 	r.lookup(t, "plain.example")
-	set(nil, map[int][]string{1: {"*"}})
+	set(nil, map[int]config.Intercept{1: {Lines: []string{"*"}}})
 	try(true, false)
-	set(nil, map[int][]string{2: {"*"}})
+	set(nil, map[int]config.Intercept{2: {Lines: []string{"*"}}})
 	try(false, false)
-	set([]string{"*"}, map[int][]string{1: {"!video.example"}})
+	set([]string{"*"}, map[int]config.Intercept{1: {Lines: []string{"!video.example"}}})
 	try(false, true)
 	// A policy that takes nothing has the list for what no policy takes.
 	c := config.Default()
@@ -448,7 +448,7 @@ func TestOpensECH(t *testing.T) {
 		return bytes.Contains(resp, keys)
 	}
 	app, sites := config.App{ID: "browser"}, []string{"example", "!plain.example"}
-	set := func(c config.MITM, policies map[int][]string) {
+	set := func(c config.MITM, policies map[int]config.Intercept) {
 		t.Helper()
 		if err := m.Configure(c, policies); err != nil {
 			t.Fatal(err)
@@ -478,14 +478,14 @@ func TestOpensECH(t *testing.T) {
 		t.Fatal("changed while off")
 	}
 	// The list of the policy that takes the site.
-	set(config.MITM{On: true, OpenECH: true}, map[int][]string{1: {"video.example"}})
+	set(config.MITM{On: true, OpenECH: true}, map[int]config.Intercept{1: {Lines: []string{"video.example"}}})
 	if hides(app, "video.example") || !hides(app, "plain.example") {
 		t.Fatal("not by the policy's own list")
 	}
 
 	// A program that got such an answer, and whose connection a policy without
 	// the site takes: it is closed, over QUIC too, and the next answer is whole.
-	set(config.MITM{On: true, OpenECH: true}, map[int][]string{7: {"video.example"}})
+	set(config.MITM{On: true, OpenECH: true}, map[int]config.Intercept{7: {Lines: []string{"video.example"}}})
 	video := netip.MustParseAddrPort("203.0.113.1:443")
 	if !r.e.intercepts(app, 1, video) {
 		t.Fatal("not read")
@@ -525,7 +525,7 @@ func TestOpensECH(t *testing.T) {
 	c := config.Default()
 	c.Policies = []config.Policy{{ID: 2, Name: "Rest", Enabled: true, MITM: []string{"plain.example"}}}
 	r.e.Set(decide.New(c, nil), nil)
-	set(config.MITM{On: true, OpenECH: true}, map[int][]string{2: {"plain.example"}})
+	set(config.MITM{On: true, OpenECH: true}, map[int]config.Intercept{2: {Lines: []string{"plain.example"}}})
 	if hides(app, "plain.example") {
 		t.Fatal("a site that no policy takes is still hidden")
 	}

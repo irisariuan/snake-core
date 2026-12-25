@@ -892,7 +892,7 @@ func TestSiteRules(t *testing.T) {
 // leaves out what it says.
 func TestPolicyLists(t *testing.T) {
 	m := &Proxy{Path: filepath.Join(t.TempDir(), "ca.pem")}
-	own := map[int][]string{1: {"a.test", "!x.shop.test", "drop:b.test/ads", "record:*;text:s"}, 2: {"**", "!bank.test"}, 3: {"!only.test"}}
+	own := lists(map[int][]string{1: {"a.test", "!x.shop.test", "drop:b.test/ads", "record:*;text:s"}, 2: {"**", "!bank.test"}, 3: {"!only.test"}})
 	set := func(sites ...string) {
 		t.Helper()
 		if err := m.Configure(config.MITM{On: true, SiteRules: sites}, own); err != nil {
@@ -940,6 +940,34 @@ func TestPolicyLists(t *testing.T) {
 		}
 		if n != w.want || w.want == 8 && len(seen) != 2 {
 			t.Errorf("%+v: %d rules, %v", w, n, seen)
+		}
+	}
+	// A policy's content rules are for its connections, before what its lines do,
+	// and open nothing.
+	rule := func(name string, sites ...string) config.ContentRule {
+		return config.ContentRule{Name: name, Direction: "download", Where: "body", Pattern: "x", Action: "block", Sites: sites}
+	}
+	own[1] = config.Intercept{Lines: own[1].Lines, Content: []config.ContentRule{rule("own", "a.test")}}
+	own[4] = config.Intercept{Content: []config.ContentRule{rule("alone")}}
+	if err := m.Configure(config.MITM{On: true, Rules: []config.ContentRule{rule("all")}}, own); err != nil {
+		t.Fatal(err)
+	}
+	check("1a 1b 2a 2b 2x.shop 2only")
+	c = m.cfg.Load()
+	for _, w := range []struct {
+		policy int
+		name   string
+		want   string
+	}{{0, "a.test", "all"}, {1, "a.test", "all own"}, {1, "b.test", "all"}, {2, "a.test", "all"}} {
+		got, seen := []string{}, map[int]bool{}
+		for _, r := range c.rulesFor(w.policy, browser, w.name).Rules {
+			if r.Pattern == "x" {
+				got = append(got, r.Name)
+			}
+			seen[r.Index] = true
+		}
+		if strings.Join(got, " ") != w.want || w.name == "a.test" && w.policy == 1 && len(seen) != 3 {
+			t.Errorf("%+v: %q, %v", w, got, seen)
 		}
 	}
 	if err := m.Configure(config.MITM{SiteRules: []string{"a.test"}}, own); err != nil || m.On(1) {
