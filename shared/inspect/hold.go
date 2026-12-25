@@ -522,6 +522,7 @@ func (x *Exchange) wrote(body string, sent bool) {
 	} else {
 		x.wroteReply, x.ev.RespBody, x.ev.RespCut = true, body, cut
 	}
+	x.none(body == "", sent)
 	x.o.Hub.written(x.ev.ID, sent)
 }
 

@@ -106,6 +106,8 @@ type Event struct {
 	Before   *Before `json:"-"`
 
 	way any // Origin.Way
+	// The body that was passed on is known to be empty, though one came.
+	reqNone, respNone bool
 }
 
 // Before is what came of a message that rules, extensions or a person
@@ -675,12 +677,16 @@ func (x *Exchange) keep(p *content.Plan, sent bool) {
 	if k := p.Kept(); k != nil {
 		x.tell()
 		k.Done(func(n int64, more bool) {
-			if n == 0 {
-				k.Remove()
-				return
-			}
 			x.mu.Lock()
 			defer x.mu.Unlock()
+			if n == 0 {
+				k.Remove()
+				if !cut && !more && x.ev.Before != nil {
+					x.none(true, sent)
+					x.publishLocked(x.gen)
+				}
+				return
+			}
 			if sent && x.wroteBody || !sent && x.wroteReply {
 				k.Remove()
 				return
@@ -700,7 +706,17 @@ func (x *Exchange) keep(p *content.Plan, sent bool) {
 		} else {
 			x.ev.RespBody, x.ev.RespCut = b, cut
 		}
+		x.none(b == "" && !cut, sent)
 		x.mu.Unlock()
+	}
+}
+
+// none notes whether nothing was passed on of a body. x.mu is held.
+func (x *Exchange) none(is, sent bool) {
+	if sent {
+		x.ev.reqNone = is
+	} else {
+		x.ev.respNone = is
 	}
 }
 

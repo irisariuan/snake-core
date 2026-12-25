@@ -6,8 +6,10 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/irisariuan/snake-core/shared/content"
+	"github.com/irisariuan/snake-core/shared/extension"
 )
 
 // What came is kept beside what was passed on, only where it was changed, and
@@ -91,6 +93,69 @@ func TestCameLongPath(t *testing.T) {
 		h.mu.Unlock()
 		if _, _, _, _, err := h.Came(id, 100); err != c.want {
 			t.Errorf("%.9s %.9s: %v", c.path, c.before, err)
+		}
+	}
+}
+
+// putsPicture has each body be a picture that the viewer does not keep.
+type putsPicture struct{ room extension.Room }
+
+func (p *putsPicture) put(m extension.Message) (extension.Change, error) {
+	new := "new"
+	m.Headers = map[string][]string{"content-type": {"application/octet-stream"}}
+	m.Body = &new
+	return extension.Change{Message: m}, nil
+}
+
+func (p *putsPicture) Request(_ string, m extension.Message) (extension.Change, error) {
+	return p.put(m)
+}
+func (p *putsPicture) Answer(_ string, m extension.Message) (extension.Change, error) {
+	return p.put(m)
+}
+func (p *putsPicture) Ready(string, string) error     { return nil }
+func (p *putsPicture) Bodies() (int, *extension.Room) { return 1 << 20, &p.room }
+
+// A body that was put in place and not kept is not known. One that was taken
+// out is, also where bodies go to files.
+func TestBodyPutInPlace(t *testing.T) {
+	free := uint64(1 << 40)
+	files, _ := stored(t, &free)
+	files.KeepUpTo(-1)
+	defer files.SetContent(false)
+	memory := &Hub{KeepAll: true}
+	memory.SetContent(true)
+	defer memory.SetContent(false)
+	for _, h := range []*Hub{files, memory} {
+		for _, asks := range []bool{true, false} {
+			var rules []*content.Rule
+			for _, d := range []string{content.Upload, content.Download} {
+				r := rule(d, "body", "one", "replace", "", false)
+				if asks {
+					r = content.Rule{Direction: d, Where: content.Whole, Action: content.Extension, Run: &content.Run{Name: "x"}}
+				}
+				rules = append(rules, compile([]content.Rule{r})...)
+			}
+			x := Begin(Options{Hub: h, Host: "a.example", Rules: rules, Extensions: &putsPicture{}})
+			req, _ := http.NewRequest("POST", "https://a.example/x", strings.NewReader("one"))
+			req.Header.Set("Content-Type", "text/plain")
+			x.Request(req, "a.example")
+			sent, _ := io.ReadAll(req.Body)
+			resp := &http.Response{StatusCode: 200, ContentLength: 3, Header: http.Header{"Content-Type": {"text/plain"}}, Body: io.NopCloser(strings.NewReader("one"))}
+			x.Response(resp, "a.example")
+			got, _ := io.ReadAll(resp.Body)
+			_ = resp.Body.Close()
+			h.Flush(5 * time.Second)
+			ev, _ := h.Event(x.ev.ID)
+			answer, _ := ev.Answer(false)
+			came, _ := ev.Answer(true)
+			want := ""
+			if asks {
+				want = BodyMissing
+			}
+			if r := ev.Request(false); r.State != want || answer.State != want || came.Body != "one" || ev.Request(true).Body != "one" || asks != (string(sent)+string(got) == "newnew") {
+				t.Errorf("files %v, extension %v: %+v %+v %+v", h == files, asks, r, answer, came)
+			}
 		}
 	}
 }
