@@ -30,7 +30,8 @@ type Dial func(ctx context.Context, network, addr string) (net.Conn, error)
 
 // Measure downloads url over connections of dial and returns the speed in
 // Mbit/s, timed from the first bytes of the content, so that connecting does
-// not count. At most MaxBytes are read. agent is the User-Agent.
+// not count. Without an answer in time it is Slowest: a tunnel can let small
+// checks through and nothing else. At most MaxBytes are read. agent is the User-Agent.
 func Measure(ctx context.Context, dial Dial, url, agent string) (float64, error) {
 	ctx, cancel := context.WithTimeout(ctx, Timeout)
 	defer cancel()
@@ -47,8 +48,9 @@ func Measure(ctx context.Context, dial Dial, url, agent string) (float64, error)
 	req.Header.Set("User-Agent", agent)
 	resp, err := (&http.Client{Transport: tr}).Do(req)
 	if err != nil {
-		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			err = errors.New("no answer in time")
+		var t net.Error
+		if errors.As(err, &t) && t.Timeout() {
+			return Slowest, nil
 		}
 		return 0, err
 	}

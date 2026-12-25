@@ -5,6 +5,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/irisariuan/snake-core/shared/config"
 	"github.com/irisariuan/snake-core/shared/speedtest"
 )
 
@@ -12,8 +13,8 @@ import (
 // (config.SelectSpeed, SelectBalanced), as on the router.
 //
 // A test costs megabytes, so it is only done for tunnels of such policies
-// that are not alone, one at a time, only when such a policy used one of its
-// tunnels since the last one, and never on a network where data costs (Daemon.Metered).
+// that are not alone, one at a time, only when one of such a policy's tunnels
+// was used since the last one (by whichever policy), and never on a network where data costs (Daemon.Metered).
 
 var (
 	// speedEvery is how long a speed counts; speedAgain the least time
@@ -28,8 +29,8 @@ var (
 // metered: tests are not allowed on this network.
 func (d *Daemon) metered() bool { return d.Metered != nil && d.Metered() }
 
-// speedUseLocked is when a policy that needs to know this tunnel's speed last
-// used one of its tunnels; zero: none did, or it leaves this one out for its
+// speedUseLocked is when a tunnel of a policy that needs to know this one's
+// speed was last used; zero: never, or the policy leaves this one out for its
 // country. d.mu is held.
 func (d *Daemon) speedUseLocked(h TunnelHealth, needs []speedNeed) (last time.Time) {
 	for _, n := range needs {
@@ -102,6 +103,19 @@ func (d *Daemon) stopSpeedLocked() {
 	}
 }
 
+// freeChoiceLocked: the tunnel's speed is known on this network, where only
+// another one's was. The policies that compared it need not wait to change.
+// d.mu is held.
+func (d *Daemon) freeChoiceLocked(id string) {
+	for _, p := range d.cfg.Policies {
+		c, ok := d.picks[p.ID]
+		if ok && c.by != config.SelectLatency && slices.Contains(d.cfg.Effective(p).Tunnels, id) {
+			c.since = time.Time{}
+			d.picks[p.ID] = c
+		}
+	}
+}
+
 // MeteredChanged is to be called when Metered answers something else.
 func (d *Daemon) MeteredChanged() {
 	d.mu.Lock()
@@ -133,13 +147,16 @@ func (d *Daemon) testSpeed(ctx context.Context, id string) {
 		return // not the tunnel's fault, or not the tunnel any more
 	}
 	h := d.healthOfLocked(id, tun)
+	if h.speedOld {
+		d.freeChoiceLocked(id)
+	}
 	h.SpeedChecked, h.speedOld, h.SpeedError = time.Now(), false, ""
 	if err != nil {
 		h.SpeedError = err.Error()
 		d.logf("tunnel %s: its speed could not be measured: %v", id, err)
 	} else {
 		h.Mbps = mbps
-		d.logf("tunnel %s: downloads %.1f Mbit/s", id, mbps)
+		d.logf("tunnel %s: downloads %.3g Mbit/s", id, mbps)
 	}
 	d.health[id] = healthOf{tun, h}
 	d.sendHealthLocked()

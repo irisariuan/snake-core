@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"testing"
 )
 
@@ -55,5 +56,14 @@ func TestMeasure(t *testing.T) {
 	status = http.StatusTooManyRequests
 	if _, err := Measure(t.Context(), dial, "http://speed.example/", "test"); err == nil {
 		t.Error("a refusal was measured")
+	}
+	late := func(context.Context, string, string) (net.Conn, error) { return nil, os.ErrDeadlineExceeded }
+	if mbps, err := Measure(t.Context(), late, "http://speed.example/", "test"); err != nil || mbps != Slowest {
+		t.Error("no answer in time:", mbps, err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := Measure(ctx, dial, "http://speed.example/", "test"); err == nil {
+		t.Error("one given up was measured")
 	}
 }

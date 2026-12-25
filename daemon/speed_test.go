@@ -12,6 +12,7 @@ import (
 	"github.com/irisariuan/snake-core/decide"
 	"github.com/irisariuan/snake-core/engine"
 	"github.com/irisariuan/snake-core/shared/config"
+	"github.com/irisariuan/snake-core/shared/speedtest"
 )
 
 // speedExit is a tunnel whose downloads answer, and counts them.
@@ -243,6 +244,17 @@ func TestChoosesBySpeed(t *testing.T) {
 	step("another network, hardly faster", map[int]string{1: "b", 2: "a"})
 	set("b", 20, 2)
 	step("known here: at once", map[int]string{1: "a", 2: "a"})
+	set("b", 20, 500)
+	step("held, where it changed just now", map[int]string{1: "a", 2: "b"})
+	d.freeChoiceLocked("b")
+	step("not after the first test on another network", map[int]string{1: "b", 2: "b"})
+	for i, id := range all {
+		set(id, 20, []float64{speedtest.Slowest, 0, speedtest.Slowest}[i])
+	}
+	set("c", 10, speedtest.Slowest)
+	step("the test does not work: by the answer", map[int]string{1: "c", 2: "c"})
+	set("a", 20, 50)
+	set("b", 20, 2)
 	cfg.Policies[0].Selection = config.SelectLatency
 	set("c", 10, 1)
 	step("by the answer from now on", map[int]string{1: "c", 2: "a"})

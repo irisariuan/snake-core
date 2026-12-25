@@ -40,7 +40,8 @@ func (d *Daemon) basisLocked(policy int, by string, tunnels []string) string {
 	known, all := false, true
 	for _, id := range tunnels {
 		h := d.healthOfLocked(id, d.tunnels[id])
-		known = known || h.Mbps > 0
+		// Where all hardly move, it is the test that does not work.
+		known = known || h.Mbps > speedtest.Slowest
 		// Only one that answers is measured.
 		all = all && (!h.OK || !h.SpeedChecked.IsZero())
 	}
@@ -89,9 +90,6 @@ func (d *Daemon) pickLocked(policy int, by string, tunnels []string, short bool,
 	case curAt < 0 && short:
 		// Whichever is left: a faster one may come back any moment, and
 		// need not wait out switchHold.
-		return pick{id: tunnels[next], by: by}
-	case by != config.SelectLatency && d.healthOfLocked(tunnels[next], d.tunnels[tunnels[next]]).speedOld:
-		// By a speed from another network: left as soon as it is known here.
 		return pick{id: tunnels[next], by: by}
 	}
 	return pick{tunnels[next], now, by}
