@@ -253,3 +253,33 @@ func TestConditionLines(t *testing.T) {
 		}
 	}
 }
+
+// rewrite: on real connections: the site gets another path, and the lines for
+// the answer go by the one that the app asked for.
+func TestRewriteLine(t *testing.T) {
+	site := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, r.Host+r.RequestURI) })
+	for _, proto := range []string{"h2", "http/1.1"} {
+		hub := &inspect.Hub{}
+		c := relayFixture(t, proto, nil, hub, site,
+			"rewrite:site.test/v1;to:/v2",
+			"rewrite:site.test/v2;to:/v3",
+			"rewrite[method=POST]:site.test/get;to:/post",
+			"append:site.test/v1;body:<v1>",
+			"append:site.test/v2;body:<v2>",
+		)
+		for path, want := range map[string]string{
+			"/v1/a%2Fb?x=1": "site.test/v2/a%2Fb?x=1<v1>", "/v1": "site.test/v2<v1>", "/v2/a": "site.test/v3/a<v2>", "/v10": "site.test/v10", "/get": "site.test/get", "/": "site.test/",
+		} {
+			resp, err := c.Get("https://site.test" + path)
+			if err != nil {
+				t.Errorf("%s %s: %v", proto, path, err)
+				continue
+			}
+			b, _ := io.ReadAll(resp.Body)
+			_ = resp.Body.Close()
+			if string(b) != want {
+				t.Errorf("%s %s: %q", proto, path, b)
+			}
+		}
+	}
+}

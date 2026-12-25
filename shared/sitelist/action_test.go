@@ -161,11 +161,11 @@ func TestActionsOfAList(t *testing.T) {
 
 func TestComplete(t *testing.T) {
 	for line, want := range map[string]string{
-		"":                               "drop: record: replace: remove: append: header: slow: extension: fake: **. = ~ re: ! seen.test",
+		"":                               "drop: record: replace: remove: append: header: rewrite: slow: extension: fake: **. = ~ re: ! seen.test",
 		"drop:":                          "**. = ~ re: * seen.test",
 		"drop[in=upload]:":               "**. = ~ re: * seen.test",
 		"!drop:":                         "-",
-		"re":                             "record: replace: remove: re:",
+		"re":                             "record: replace: remove: rewrite: re:",
 		"drop:!":                         "-",
 		"=na":                            "nas",
 		"na":                             "",

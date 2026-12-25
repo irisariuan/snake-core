@@ -1,6 +1,7 @@
 package sitelist
 
 import (
+	"cmp"
 	"errors"
 	"net/http"
 	"regexp"
@@ -22,6 +23,7 @@ import (
 //	header[in=upload]:example.com;set:"User-Agent: Test"
 //	header[in=download]:example.com;add:"Access-Control-Allow-Origin: *"
 //	header:example.com;delete:Cookie
+//	rewrite:example.com/v1;to:/v2
 //	slow[delay=2s;speed=50KB]:example.com/video
 //	replace:example.com;field:user.name;to:Bob
 //	remove:example.com;field:ads
@@ -52,6 +54,12 @@ import (
 //
 // part=message has append: and ;field: change the messages of a WebSocket.
 //
+// rewrite: asks the same site for another path: /v1 becomes /v2 and /v1/a
+// becomes /v2/a, with the query as it was. Without a path the new one goes in
+// front of every path. With * at the end of both it is for every path that
+// begins so: /v1* and /v2* make /v2x of /v1x. Which line is for a request, this
+// one or another, goes by the path that the app asked for.
+//
 // extension: has an extension of the person's (package extension) look at each
 // request and each answer, before the other lines do. It can change or block
 // them, or answer in the site's place. One that fails changes nothing, or
@@ -74,6 +82,7 @@ import (
 const (
 	appendTo  = "append"
 	header    = "header"
+	rewrite   = "rewrite"
 	slow      = "slow"
 	extension = "extension"
 )
@@ -86,7 +95,7 @@ const (
 
 // edits: a command that does something else than look for a text.
 func edits(verb string) bool {
-	return verb == appendTo || verb == header || verb == slow || verb == extension
+	return verb == appendTo || verb == header || verb == rewrite || verb == slow || verb == extension
 }
 
 // keys are what can stand behind the site first.
@@ -100,6 +109,8 @@ func keys(verb string) []string {
 		return []string{content.SetHeader, content.AddHeader, content.DeleteHeader}
 	case extension:
 		return []string{runKey}
+	case rewrite:
+		return []string{"to"}
 	case slow:
 		return nil
 	}
@@ -133,6 +144,8 @@ func optionsOf(verb string) []string {
 		return slices.Concat([]string{"in", "part"}, conditions, []string{"app"})
 	case header:
 		return slices.Concat([]string{"in"}, conditions, []string{"app"})
+	case rewrite:
+		return []string{"method", "param", "reqheader", "app"}
 	case extension:
 		return slices.Concat([]string{"onfail", "in"}, conditions, []string{"app"})
 	case slow:
@@ -144,6 +157,10 @@ func optionsOf(verb string) []string {
 var (
 	errPartAppend  = errors.New("behind the site goes ;body: with the text to add, or ;field: and then ;value:, as in append:example.com;body:text")
 	errPartHeader  = errors.New("behind the site goes ;set:, ;add: or ;delete: with a header, as in header:example.com;set:\"User-Agent: Test\"")
+	errPartRewrite = errors.New("behind the site goes ;to: with the new path, as in rewrite:example.com/v1;to:/v2")
+	errToPath      = errors.New("write the new path as in rewrite:example.com/v1;to:/v2: the site and what is behind ? stay the same")
+	errToStar      = errors.New("write * at the end of both paths or of none, as in rewrite:example.com/v1*;to:/v2*")
+	errToSame      = errors.New("the new path is the same as the old one")
 	errPartSlow    = errors.New("nothing goes behind the site: the options say how slow, as in slow[delay=2s;speed=50KB]:example.com")
 	errPartRun     = errors.New("behind the site goes ;run: with the name of an extension, as in extension:example.com;run:NAME")
 	errNoAdd       = errors.New("write the text to add, as in append:example.com;body:text")
@@ -325,6 +342,27 @@ func (t cutLine) edit(r content.Rule, o options, text, with string) (rules []con
 			rules = append(rules, r)
 		}
 		return rules, "", nil
+	case t.Verb == rewrite:
+		if !t.HasText {
+			return nil, "", errPartRewrite
+		}
+		into, err := cleanPath(text)
+		_, old := splitPath(t.Where.in(t.line))
+		star := strings.HasSuffix(old, "*")
+		if err != nil {
+			return nil, "", errToPath
+		}
+		if star != strings.HasSuffix(text, "*") {
+			return nil, "", errToStar
+		}
+		if star { // cleanPath leaves out /*
+			r.Path, into = cmp.Or(r.Path, "/*"), cmp.Or(into, "/*")
+		}
+		if into == r.Path {
+			return nil, "", errToSame
+		}
+		r.Action, r.Where, r.Direction, r.Into = content.Replace, content.URL, content.Upload, &into
+		return []content.Rule{r}, "", nil
 	case t.Verb == extension:
 		if !t.HasText {
 			return nil, "", errPartRun
