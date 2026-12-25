@@ -81,6 +81,12 @@ func (s *Set) Fakes(site string) (some, all bool) {
 	return content.Fakes(s.Rules, site)
 }
 
+// LeadsTo reports whether some requests to a site, of those the set is For, are
+// led to the other site to.
+func (s *Set) LeadsTo(site, to string) bool {
+	return s != nil && content.LeadsTo(s.Rules, site, to)
+}
+
 // otherSet keeps the rules of two sets apart by their Index.
 const otherSet = 1 << 20
 

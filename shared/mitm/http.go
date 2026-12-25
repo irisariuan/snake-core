@@ -53,9 +53,20 @@ type HTTP struct {
 	// with Proto, for a request that was held (Holder) until Site had ended.
 	// nil: such a request fails.
 	Reopen func(ctx context.Context) (*tls.Conn, error)
+	// Elsewhere opens a connection to another site, for requests that an
+	// Exchange leads there (Mover), offering these protocols (ALPN). nil: such
+	// a request fails.
+	Elsewhere func(ctx context.Context, name string, alpn []string) (*tls.Conn, error)
 
-	raw  *Watched
-	gone func() bool // Site takes no more requests, or that is not known
+	// Switched is told that the connection was given to another protocol
+	// (WebSocket) at such a site; may be nil.
+	Switched func(to string)
+
+	others others
+	aside  atomic.Bool // a request was answered without Site
+	began  time.Time
+	raw    *Watched
+	gone   func() bool // Site takes no more requests, or that is not known
 	// letGo has the app open another connection for its next request, once
 	// Site is gone.
 	letGo func()
@@ -65,7 +76,8 @@ type HTTP struct {
 	// The connection was given to another protocol (WebSocket), and it is to
 	// end: whichever comes second ends it.
 	switched, leave atomic.Bool
-	last            Exchange // the one that switched it
+	last            Exchange  // the one that switched it
+	switchedTo      io.Closer // the site's side then
 }
 
 // Exchange applies the rules to one request and its answer.
@@ -91,6 +103,10 @@ type Holder interface {
 type Faker interface {
 	Fake(req *http.Request, host string) (*http.Response, error)
 }
+
+// Mover is an Exchange that may lead a request to another site: a name or an
+// address, asked for after Fake. "": it stays with this one.
+type Mover interface{ Elsewhere() string }
 
 // hold has the request wait if x wants that.
 func (h relayed) hold(x Exchange, req *http.Request) (stop, waited bool, err error) {
@@ -152,6 +168,7 @@ func (h relayed) RoundTrip(req *http.Request) (*http.Response, error) {
 		resp, err = f.Fake(req, h.Host)
 	}
 	if resp != nil && err == nil {
+		h.aside.Store(true)
 		if waited && h.gone() {
 			h.letGo()
 		}
@@ -160,11 +177,24 @@ func (h relayed) RoundTrip(req *http.Request) (*http.Response, error) {
 		}
 		return resp, nil
 	}
+	to := ""
+	if y, ok := x.(Mover); ok {
+		to = y.Elsewhere()
+	}
 	var up http.RoundTripper
-	if err == nil {
+	if err == nil && to == "" {
+		if h.Proto == "http/1.1" && !h.used.Load() && h.aside.Load() && time.Since(h.began) > UnusedFor {
+			waited = true // nobody noticed if the site ended it meanwhile
+		}
 		up, err = h.sender(req.Context(), waited)
 	}
-	if err == nil {
+	if err == nil && to != "" {
+		if waited && h.gone() {
+			h.letGo()
+		}
+		h.aside.Store(true)
+		resp, err = h.elsewhere(req, to)
+	} else if err == nil {
 		if _, other := up.(*once); !other {
 			h.used.Store(true)
 		}
@@ -180,8 +210,10 @@ func (h relayed) RoundTrip(req *http.Request) (*http.Response, error) {
 		x.Finish(err)
 		return nil, err
 	}
-	h.told(resp, req)
-	if _, once := up.(*once); !once && h.Proto == "http/1.1" && req.Method != http.MethodHead && resp.ContentLength < 0 && len(resp.TransferEncoding) == 0 && resp.StatusCode != http.StatusSwitchingProtocols {
+	if to == "" {
+		h.told(resp, req)
+	}
+	if _, once := up.(*once); to == "" && !once && h.Proto == "http/1.1" && req.Method != http.MethodHead && resp.ContentLength < 0 && len(resp.TransferEncoding) == 0 && resp.StatusCode != http.StatusSwitchingProtocols {
 		resp.Body = &untilEnd{resp.Body, h.raw}
 	}
 	if x.Response(resp, h.Host) {
@@ -194,9 +226,15 @@ func (h relayed) RoundTrip(req *http.Request) (*http.Response, error) {
 		return h.blocked(req), nil
 	}
 	if resp.StatusCode == http.StatusSwitchingProtocols && h.Proto != "h2" {
-		h.last = x
+		h.last, h.switchedTo = x, h.Site
+		if _, once := up.(*once); to != "" || once {
+			h.switchedTo = resp.Body
+		}
 		if h.switched.Store(true); h.leave.Load() {
 			_ = resp.Body.Close()
+		}
+		if to != "" && h.Switched != nil {
+			h.Switched(to)
 		}
 	}
 	return resp, nil
@@ -206,12 +244,16 @@ func (h relayed) RoundTrip(req *http.Request) (*http.Response, error) {
 // is no answer after which that would be over.
 func (h *HTTP) hangUp() {
 	if h.leave.Store(true); h.switched.Load() {
-		go h.Site.Close() // may wait for the site
+		go h.switchedTo.Close() // may wait for the site
 	}
 }
 
 // taker is the body of a blocked message whose start the viewer is to show.
 type taker interface{ Take() }
+
+// UnusedFor is how long a connection to the site on which nothing was sent is
+// taken to be still open. Only tests change it.
+var UnusedFor = 5 * time.Second
 
 // takeFor is how long that start may take to come: the app waits for its
 // answer meanwhile.
@@ -340,7 +382,9 @@ func (n noSite) RoundTrip(req *http.Request) (*http.Response, error) {
 // Began's stop.
 func (h *HTTP) Relay() (sent int64, left bool) {
 	app, site, host := h.App, h.Site, h.Host
+	h.began = time.Now()
 	defer app.Close()
+	defer h.others.close()
 	if site == nil {
 		h.raw = Watch(app) // never read
 	} else {

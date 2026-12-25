@@ -104,6 +104,9 @@ type Event struct {
 	// Went is the address that was asked for in place of Path, where rules or
 	// extensions changed it.
 	Went string `json:"went,omitempty"`
+	// To is the site that got the request in place of Host ("": Host did), a
+	// name or an address (content.Rule.Site).
+	To string `json:"to,omitempty"`
 	// Compares: some of it was changed on its way, and what came is known
 	// (Before, Went). A list says so too.
 	Compares bool    `json:"compares,omitempty"`
@@ -229,6 +232,7 @@ type Exchange struct {
 	got     http.Header     // the answer's
 	sized   bool            // the request said how long its body is
 	socket  bool            // the request asks for a WebSocket
+	led     *content.Rule   // leads it to another site; nil: none does
 	faked   bool            // the answer is a rule's own
 	reply   *content.Answer // an extension's
 
@@ -449,8 +453,13 @@ func (x *Exchange) Request(req *http.Request, host string) (blocked bool) {
 	x.length = req.ContentLength
 	length, fields := req.ContentLength, false // as the app said
 	x.sized = length >= 0
-	blocked = blocked || content.EditURL(x.pick(host, content.Upload, content.URL), req.URL, host, x.hit) ||
-		content.EditHeaders(x.pick(host, content.Upload, content.Headers), req.Header, x.hit)
+	if !blocked {
+		x.led, blocked = content.EditURL(x.pick(host, content.Upload, content.URL), req.URL, host, x.hit)
+	}
+	if x.led != nil {
+		x.led.Depart(req.Header, host) // before the lines that set a header
+	}
+	blocked = blocked || content.EditHeaders(x.pick(host, content.Upload, content.Headers), req.Header, x.hit)
 	x.mu.Lock()
 	if blocked {
 		x.ev.Blocked = content.Upload
@@ -464,9 +473,10 @@ func (x *Exchange) Request(req *http.Request, host string) (blocked bool) {
 			x.was().Method, x.ev.Method = x.ev.Method, m
 		}
 	}
-	if went := shorten(req.URL.RequestURI(), pathMax); went != x.ev.Path {
+	if went := shorten(req.URL.RequestURI(), pathMax); went != x.ev.Path || x.led != nil {
 		x.ev.Went = went
 	}
+	x.ev.To = x.Elsewhere()
 	x.mu.Unlock()
 	if _, ok := req.Header["User-Agent"]; !ok {
 		req.Header["User-Agent"] = []string{""} // or net/http puts its own there
@@ -519,6 +529,15 @@ func (x *Exchange) Request(req *http.Request, host string) (blocked bool) {
 		}
 	}
 	return blocked
+}
+
+// Elsewhere is the site that a rule leads the request to, after Request let it
+// through; "": the site it was made for.
+func (x *Exchange) Elsewhere() string {
+	if x.led == nil {
+		return ""
+	}
+	return x.led.Site
 }
 
 // Fake answers a request, which went through Request, if a rule says so: the
@@ -583,6 +602,9 @@ func (x *Exchange) Response(resp *http.Response, host string) (blocked bool) {
 func (x *Exchange) answered(resp *http.Response, host string) (pace *content.Pace, blocked bool) {
 	x.status, x.got = resp.StatusCode, resp.Header.Clone()
 	came := x.lines(resp.Header)
+	if x.led != nil && !x.faked {
+		x.led.Arrive(resp.Header, resp.Request.URL, host)
+	}
 	blocked = x.askAnswer(resp, host) || content.Blocks(x.pick(host, content.Download, content.Whole), x.hit) ||
 		content.EditHeaders(x.pick(host, content.Download, content.Headers), resp.Header, x.hit)
 	x.mu.Lock()
