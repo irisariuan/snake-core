@@ -13,6 +13,8 @@ import (
 	"unicode/utf8"
 
 	"modernc.org/quickjs"
+
+	"github.com/irisariuan/snake-core/shared/match"
 )
 
 //go:embed prelude.js
@@ -29,12 +31,15 @@ type script struct {
 	vm     *quickjs.VM
 	run    quickjs.Value // what prelude.js gives back
 	has    map[string]bool
+	desk   *desk
+	wishes []Wish
 }
 
 // question is one call of a function.
 type question struct {
 	Function string
 	Head     []byte // a Connection or a Message, as JSON
+	Dry      bool   // nothing comes of what the script wants to have done
 	Body     *string
 }
 
@@ -43,7 +48,10 @@ type reply struct {
 	Head []byte // a Verdict, or a given
 	Body *string
 	Log  []string
-	Err  *Error
+	// did is what else it wants to have done. Only between the script and its
+	// runner: see backing.
+	did deeds
+	Err *Error
 	// death, with a Stopped, is which end of an engine it was. All questions
 	// that waited then have the same; 0 if the engine did not start.
 	death uint64
@@ -69,12 +77,17 @@ func tooLong(code string) *Error {
 
 // load runs the code once. The log tells what it wrote meanwhile, also if
 // it failed.
-func load(code string, limits Limits) (s *script, log []string, err *Error) {
+// Only what is open in a is there for it.
+func load(code string, limits Limits, on backing, a access) (s *script, log []string, err *Error) {
 	if err := tooLong(code); err != nil {
 		return nil, nil, err
 	}
 	if !utf8.ValidString(code) {
 		return nil, nil, &Error{Kind: Code, Message: "the code is not text"}
+	}
+	wishes, err := Wishes(code)
+	if err != nil {
+		return nil, nil, err
 	}
 	// A fault in the engine, which is C code in Go's clothes, ends this
 	// script and not the program.
@@ -88,11 +101,12 @@ func load(code string, limits Limits) (s *script, log []string, err *Error) {
 	if e != nil {
 		return nil, nil, &Error{Kind: Stopped, Message: e.Error()}
 	}
-	s = &script{limits: limits, vm: vm, has: map[string]bool{}}
+	s = &script{limits: limits, vm: vm, has: map[string]bool{}, wishes: wishes,
+		desk: &desk{on: on, limits: limits, access: a}}
 	vm.SetMemoryLimit(uintptr(limits.Memory))
 	vm.SetMaxStackSize(uintptr(limits.Depth))
 	vm.SetCanBlock(false)
-	if s.run, e = vm.EvalValue(prelude, quickjs.EvalGlobal); e != nil {
+	if e = s.around(); e != nil {
 		vm.Close()
 		return nil, nil, &Error{Kind: Stopped, Message: e.Error()}
 	}
@@ -117,9 +131,52 @@ func load(code string, limits Limits) (s *script, log []string, err *Error) {
 	return s, log, nil
 }
 
+// around puts prelude.js around the code that is to come.
+func (s *script) around() error {
+	// The name is gone before the code runs.
+	const name = "snake_call"
+	if err := s.vm.RegisterHostFunc(name, s.desk.call); err != nil {
+		return err
+	}
+	maker, err := s.vm.EvalValue(prelude, quickjs.EvalGlobal)
+	if err != nil {
+		return err
+	}
+	defer maker.Free()
+	call, err := s.vm.EvalValue("(() => { const c = "+name+"; delete globalThis."+name+"; return c; })()", quickjs.EvalGlobal)
+	if err != nil {
+		return err
+	}
+	defer call.Free()
+	if s.run, err = maker.CallValue(quickjs.UndefinedValue, call); err != nil {
+		return err
+	}
+	var d struct {
+		Own    bool     `json:"own"`
+		Shared []string `json:"shared"`
+		Sends  bool     `json:"sends"`
+		Net    bool     `json:"net"`
+	}
+	d.Shared = []string{}
+	for _, w := range s.wishes {
+		switch w.Kind {
+		case WishStorage:
+			d.Own = true
+		case WishShared:
+			d.Shared = append(d.Shared, match.ExtensionKey(w.Name))
+		case WishTo:
+			d.Sends = true
+		case WishNetwork:
+			d.Net = true
+		}
+	}
+	_, err = s.run.Call(quickjs.UndefinedValue, "doors", string(encode(d)))
+	return err
+}
+
 // look finds the functions of the code.
 func (s *script) look(start time.Time) *Error {
-	out, err := s.call(s.limits.Start, start, "look", `["`+OnConnection+`","`+OnRequest+`","`+OnAnswer+`"]`)
+	out, err := s.call(s.limits.Start, start, "look", string(encode(functions)))
 	if err != nil {
 		return err
 	}
@@ -135,7 +192,7 @@ func (s *script) look(start time.Time) *Error {
 
 func (s *script) info() Info {
 	info := Info{Functions: []string{}}
-	for _, f := range []string{OnConnection, OnRequest, OnAnswer} {
+	for _, f := range functions {
 		if s.has[f] {
 			info.Functions = append(info.Functions, f)
 		}
@@ -164,7 +221,9 @@ func (s *script) ask(q question) (r reply) {
 	}()
 	if !s.has[q.Function] {
 		r.Err = &Error{Kind: Code, Message: "the code has no function " + q.Function}
-		if q.Function != OnConnection {
+		if event(q.Function) {
+			r.Err = noFunction(q.Function)
+		} else if q.Function != OnConnection {
 			r.Err = &Error{Kind: Code, Message: "the code has neither a function request nor a function answer"}
 			if s.has[OnRequest] || s.has[OnAnswer] {
 				r.Err = noFunction(q.Function)
@@ -176,6 +235,8 @@ func (s *script) ask(q question) (r reply) {
 	start := time.Now()
 	var out string
 	var err *Error
+	s.desk.begin()
+	defer s.desk.end() // nothing of a call that failed counts
 	if q.Function == OnConnection {
 		out, err = s.call(limit, start, "connection", string(q.Head))
 	} else {
@@ -183,7 +244,11 @@ func (s *script) ask(q question) (r reply) {
 		if q.Body != nil {
 			body = *q.Body
 		}
-		out, err = s.call(limit, start, "message", string(q.Head), body, q.Function)
+		what := "message"
+		if event(q.Function) {
+			what = "event"
+		}
+		out, err = s.call(limit, start, what, string(q.Head), body, q.Function)
 	}
 	if err == nil {
 		r.Head, r.Body, err = s.check(q, out, limit, start)
@@ -200,6 +265,8 @@ func (s *script) ask(q question) (r reply) {
 	}
 	if err != nil {
 		r.Head, r.Body = nil, nil
+	} else if did := s.desk.end(); !q.Dry {
+		r.did = did
 	}
 	r.Err = err
 	return r
@@ -228,7 +295,7 @@ func (s *script) check(q question, out string, limit time.Duration, start time.T
 	if g.Wrong != "" {
 		return nil, nil, &Error{Kind: Answer, Message: g.Wrong}
 	}
-	if q.Function == OnConnection || g.Block {
+	if q.Function == OnConnection || event(q.Function) || g.Block {
 		return []byte(out), nil, nil
 	}
 	if g.Same {

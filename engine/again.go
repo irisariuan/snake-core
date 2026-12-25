@@ -33,6 +33,11 @@ func (e *Engine) Dial(ctx context.Context, app config.App, name string, port uin
 	if app.Device != "" {
 		return nil, mitm.Led{}, errors.New("requests of other devices are not sent from here")
 	}
+	return e.dialTo(ctx, app, name, port, func(netip.Addr) error { return nil })
+}
+
+// dialTo is Dial to addresses that may be used.
+func (e *Engine) dialTo(ctx context.Context, app config.App, name string, port uint16, may func(netip.Addr) error) (net.Conn, mitm.Led, error) {
 	name = cleanName(name)
 	var addrs []netip.Addr
 	if a, err := netip.ParseAddr(name); err == nil {
@@ -53,6 +58,10 @@ func (e *Engine) Dial(ctx context.Context, app config.App, name string, port uin
 		for i, a := range addrs {
 			if i == againTries || ctx.Err() != nil {
 				break
+			}
+			if err := may(a); err != nil {
+				failed = cmpErr(failed, err)
+				continue
 			}
 			dst := netip.AddrPortFrom(a, port)
 			// An address that was typed says no name: as for the app's own.

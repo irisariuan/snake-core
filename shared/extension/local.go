@@ -9,8 +9,13 @@ import (
 // An Engine answers questions. Local does it here, Process in another
 // process. Safe for use by several goroutines.
 type Engine interface {
+	// from says where the values are that scripts read, and who does what
+	// they want. Called once, before all else.
+	from(on backing)
 	// open makes code known under a number that was not used before.
-	open(id uint64, code string)
+	open(id uint64, code string, a access)
+	// changed says that something other than a script changed an area.
+	changed(area string)
 	// forget ends what runs of it. Questions to it fail from now on.
 	forget(id uint64)
 	// ask waits for the answer to one question, for at most j.wait().
@@ -42,6 +47,7 @@ func (j job) wait(l Limits) time.Duration {
 // Local runs extensions in this process.
 type Local struct {
 	limits Limits
+	on     backing
 
 	mu     sync.Mutex
 	closed bool
@@ -53,8 +59,9 @@ type Local struct {
 // messages go to the first and those about connections to the second: a slow
 // message must not hold up connections.
 type loaded struct {
-	code string
-	run  [2]*runner // nil before the first question
+	code   string
+	access access
+	run    [2]*runner // nil before the first question
 }
 
 // NewLocal makes an engine with these limits for each extension.
@@ -64,9 +71,11 @@ func NewLocal(limits Limits) *Local {
 
 // runner is the goroutine of one script.
 type runner struct {
-	code string
-	jobs chan waiting
-	gone chan struct{} // closed: no more questions
+	loaded *loaded
+	commit func(deeds)
+	on     backing
+	jobs   chan waiting
+	gone   chan struct{} // closed: no more questions
 }
 
 type waiting struct {
@@ -86,7 +95,7 @@ func missing() reply {
 // deaths numbers the ends of engines in this program.
 var deaths atomic.Uint64
 
-// kindOf is the place of a function in loaded.run and known.of.
+// kindOf is the place of a function in loaded.run.
 func kindOf(function string) int {
 	if function == OnConnection {
 		return 1
@@ -94,11 +103,15 @@ func kindOf(function string) int {
 	return 0
 }
 
-func (l *Local) open(id uint64, code string) {
+func (l *Local) from(on backing) { l.on = on }
+
+func (l *Local) changed(string) {} // it reads the values where they are
+
+func (l *Local) open(id uint64, code string, a access) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if !l.closed {
-		l.all[id] = &loaded{code: code}
+		l.all[id] = &loaded{code: code, access: a}
 	}
 }
 
@@ -156,7 +169,7 @@ func (l *Local) runner(j job) (*runner, reply) {
 	}
 	r := &e.run[kindOf(j.Function)]
 	if *r == nil {
-		*r = &runner{code: e.code, jobs: make(chan waiting, 256), gone: make(chan struct{})}
+		*r = &runner{loaded: e, on: l.on, commit: func(d deeds) { l.on.commit(j.ID, d) }, jobs: make(chan waiting, 256), gone: make(chan struct{})}
 		go (*r).run(l.limits)
 	}
 	return *r, reply{}
@@ -196,7 +209,7 @@ func (r *runner) run(limits Limits) {
 			var log []string
 			var err *Error
 			if s == nil {
-				if s, log, err = load(r.code, limits); err != nil {
+				if s, log, err = load(r.loaded.code, limits, r.on, r.loaded.access); err != nil {
 					bad, when = died(reply{Log: log, Err: err}), time.Now()
 					w.out <- bad
 					continue
@@ -204,6 +217,9 @@ func (r *runner) run(limits Limits) {
 			}
 			a := died(s.ask(w.question))
 			a.Log = append(log, a.Log...)
+			if !a.did.none() {
+				r.commit(a.did) // before the answer: what comes next may count on it
+			}
 			w.out <- a
 			if a.Err != nil && a.Err.Kind != Code && a.Err.Kind != Answer {
 				end()
@@ -220,7 +236,9 @@ func died(r reply) reply {
 }
 
 func (l *Local) look(j job) reply {
-	s, log, err := load(j.Code, l.limits)
+	// All doors are open, but nothing is behind them.
+	wishes, _ := Wishes(j.Code)
+	s, log, err := load(j.Code, l.limits, nothing{}, accessOf("", wishes))
 	if err != nil {
 		return reply{Log: log, Err: err}
 	}

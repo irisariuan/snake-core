@@ -30,6 +30,7 @@ import (
 	"github.com/irisariuan/snake-core/shared/config"
 	"github.com/irisariuan/snake-core/shared/control"
 	"github.com/irisariuan/snake-core/shared/extension/keep"
+	"github.com/irisariuan/snake-core/shared/extension/reach"
 	mitm "github.com/irisariuan/snake-core/shared/intercept"
 	"github.com/irisariuan/snake-core/shared/snakeypair"
 	"github.com/irisariuan/snake-core/snakey"
@@ -202,6 +203,8 @@ func StartLog(path string, sys platform.System, log *Log) (*Daemon, error) {
 	if ps, ok := sys.(platform.PacketSource); ok {
 		ps.SetPackets(d.cap.Inject)
 	}
+	// Not before: until swapConfig there were no policies to go by.
+	d.ext.Host.Carry(reach.New(d.eng.Errand, nil))
 	started := false
 	defer func() {
 		if !started { // a panic, which the caller may recover from

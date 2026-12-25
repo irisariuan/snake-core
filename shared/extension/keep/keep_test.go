@@ -31,7 +31,7 @@ func TestRevokeUnsaved(t *testing.T) {
 	x := New(filepath.Join(t.TempDir(), "gone"), true, t.Logf)
 	defer x.Close()
 	x.Set(one(yes))
-	x.allowed = map[string]allowedCode{"my-work": {"My-Work", yes}}
+	x.allowed = map[string]allowedCode{"my-work": {Name: "My-Work", Code: yes}}
 	if !x.Status()[0].Allowed {
 		t.Fatal("not allowed")
 	}

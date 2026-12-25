@@ -20,7 +20,7 @@ var roomy = func() Limits {
 
 func mustLoad(t *testing.T, code string, l Limits) *script {
 	t.Helper()
-	s, _, err := load(code, l)
+	s, _, err := load(code, l, nothing{}, access{})
 	if err != nil {
 		t.Fatalf("load: %v", err)
 	}
@@ -172,7 +172,7 @@ func TestErrors(t *testing.T) {
 		if c.kind == Memory {
 			l.Start = 20 * time.Second
 		}
-		_, _, err := load(c.code, l)
+		_, _, err := load(c.code, l, nothing{}, access{})
 		if err == nil || err.Kind != c.kind || err.Line != c.line || !strings.Contains(err.Message, c.says) || len(err.Message) > 510 {
 			t.Errorf("%.40q: %+v", c.code, err)
 		}
@@ -195,7 +195,7 @@ function connection(c) {
   if (n === 3) { notes.set("n", null); return notes.get("n") === undefined; }
   log("n", n, {a: [1]}, null, "x".repeat(600));
   if (n === 2) { for (let i = 0; i < 200; i++) log(i); throw new Error("no"); }
-}`, roomy)
+}`, roomy, nothing{}, access{})
 	if err != nil || len(log) != 1 || log[0] != "loaded" {
 		t.Fatalf("%v %v", log, err)
 	}
@@ -303,7 +303,7 @@ func TestStops(t *testing.T) {
 			go func() {
 				defer close(done)
 				var s *script
-				if s, _, err = load(code, l); err == nil {
+				if s, _, err = load(code, l, nothing{}, access{}); err == nil {
 					s.close()
 				}
 			}()
@@ -409,13 +409,13 @@ func TestClosedGivesMemoryBack(t *testing.T) {
 	}
 	run := func(n int) {
 		for range n {
-			s, _, err := load(`const a = new Uint8Array(1e6).fill(1); function connection() { return true }`, roomy)
+			s, _, err := load(`const a = new Uint8Array(1e6).fill(1); function connection() { return true }`, roomy, nothing{}, access{})
 			if err != nil {
 				t.Fatal(err)
 			}
 			askConn(s, Connection{})
 			s.close()
-			load("throw new Error('no')", roomy)
+			load("throw new Error('no')", roomy, nothing{}, access{})
 		}
 	}
 	run(20)
@@ -427,7 +427,7 @@ func TestClosedGivesMemoryBack(t *testing.T) {
 }
 
 func BenchmarkConnection(b *testing.B) {
-	s, _, err := load(`function connection(c) { return c.names.some(n => n.endsWith(".corp.example")) && c.hour >= 9 }`, roomy)
+	s, _, err := load(`function connection(c) { return c.names.some(n => n.endsWith(".corp.example")) && c.hour >= 9 }`, roomy, nothing{}, access{})
 	if err != nil {
 		b.Fatal(err)
 	}
