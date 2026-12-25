@@ -451,16 +451,16 @@ func Ask(rules []*Rule, req *http.Request) {
 		return // in others, conditions guard what is stored at the site
 	}
 	h := req.Header
+	if slices.ContainsFunc(rules, func(r *Rule) bool { return len(r.Answered) > 0 }) {
+		// That nothing has changed is said without most of the headers.
+		h.Del("If-None-Match")
+		h.Del("If-Modified-Since")
+	}
 	switch h.Get("Sec-Fetch-Dest") {
 	case "audio", "font", "image", "video":
 		return // no text
 	}
 	for _, r := range rules {
-		if len(r.Answered) > 0 {
-			// That nothing has changed is said without most of the headers.
-			h.Del("If-None-Match")
-			h.Del("If-Modified-Since")
-		}
 		if r.Where != Body && r.Action != Extension {
 			continue
 		}

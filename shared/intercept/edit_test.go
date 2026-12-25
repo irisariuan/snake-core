@@ -234,6 +234,9 @@ func TestConditionLines(t *testing.T) {
 			req, _ := http.NewRequest("GET", "https://site.test/?"+x.query, nil)
 			req.Header.Set("User-Agent", "") // none is sent
 			req.Header.Set("If-None-Match", `"1"`)
+			if x.query == "cached" {
+				req.Header.Set("Sec-Fetch-Dest", "image")
+			}
 			if x.test != "" {
 				req.Header.Set("X-Test", x.test)
 			}

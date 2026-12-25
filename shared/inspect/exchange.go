@@ -202,6 +202,9 @@ func (x *Exchange) pickAt(host, direction, where string, status int) []*content.
 
 // byAnswer are the other rules that go by a header of the answer.
 func (x *Exchange) byAnswer(host string) []*content.Rule {
+	if !slices.ContainsFunc(x.o.Rules, func(r *content.Rule) bool { return len(r.Answered) > 0 }) {
+		return nil
+	}
 	return slices.DeleteFunc(slices.Concat(x.pickAt(host, content.Download, content.Headers, content.AnyStatus), x.pickAt(host, content.Download, content.Whole, content.AnyStatus)),
 		func(r *content.Rule) bool { return len(r.Answered) == 0 || r.Action == content.Extension })
 }

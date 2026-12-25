@@ -158,7 +158,7 @@ var (
 	errStatusUp    = errors.New("a request goes out before the site answers: status= goes with in=download")
 	errStatusDown  = errors.New("respheader= is about the answer: a request goes out before the site answers")
 	errCondParam   = errors.New("write a parameter as in param=\"id=1\", or only its name")
-	errCondAnd     = errors.New("one parameter each, as in drop[param=\"id=1\";param=\"lang=en\"]:example.com")
+	errCondAnd     = errors.New("one parameter each, as in drop[param=\"id=1\";param=\"lang=en\"]:example.com, and * for an & in a value")
 	errCondPercent = errors.New("write the parameter as it reads: a space, not %20")
 	errCondStar    = errors.New("* stands for any text only in the value, not in the name")
 	errCondValue   = errors.New("a header has no line breaks or other control characters in its value")

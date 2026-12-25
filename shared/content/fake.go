@@ -99,13 +99,11 @@ func Fakes(rules []*Rule, name string) (some, all bool) {
 }
 
 // FakeFor returns the first of the rules that answers a request to a site
-// itself; nil: none does. q is
-// what was asked for; without rules that change the address or the headers it is
-// what req has. It may read some of the body and leaves req with all of it, unless a
-// rule answers and the length of the body is not known. Without
-// sized the length of the body is not known, and only what comes of it at once
-// is looked at (peekWait). An error
-// is that of a rule that blocks the body on its way.
+// itself; nil: none does. q is what was asked for; rules may have changed req
+// since. It may read some of the body and leaves req with all of it, unless a
+// rule answers and the length of the body is not known. Without sized the length
+// of the body is not known, and only what comes of it at once is looked at
+// (peekWait). An error is that of a rule that blocks the body on its way.
 func FakeFor(rules []*Rule, req *http.Request, q Request, sized bool) (*Rule, error) {
 	var body []byte
 	read := false
