@@ -58,7 +58,13 @@ type HTTP struct {
 	// a request fails.
 	Elsewhere func(ctx context.Context, name string, alpn []string) (*tls.Conn, error)
 
+	// Switched is told that the connection was given to another protocol
+	// (WebSocket) at such a site; may be nil.
+	Switched func(to string)
+
 	others others
+	aside  atomic.Bool // a request was answered without Site
+	began  time.Time
 	raw    *Watched
 	gone   func() bool // Site takes no more requests, or that is not known
 	// letGo has the app open another connection for its next request, once
@@ -162,6 +168,7 @@ func (h relayed) RoundTrip(req *http.Request) (*http.Response, error) {
 		resp, err = f.Fake(req, h.Host)
 	}
 	if resp != nil && err == nil {
+		h.aside.Store(true)
 		if waited && h.gone() {
 			h.letGo()
 		}
@@ -176,12 +183,16 @@ func (h relayed) RoundTrip(req *http.Request) (*http.Response, error) {
 	}
 	var up http.RoundTripper
 	if err == nil && to == "" {
+		if h.Proto == "http/1.1" && !h.used.Load() && h.aside.Load() && time.Since(h.began) > UnusedFor {
+			waited = true // nobody noticed if the site ended it meanwhile
+		}
 		up, err = h.sender(req.Context(), waited)
 	}
 	if err == nil && to != "" {
 		if waited && h.gone() {
 			h.letGo()
 		}
+		h.aside.Store(true)
 		resp, err = h.elsewhere(req, to)
 	} else if err == nil {
 		if _, other := up.(*once); !other {
@@ -222,6 +233,9 @@ func (h relayed) RoundTrip(req *http.Request) (*http.Response, error) {
 		if h.switched.Store(true); h.leave.Load() {
 			_ = resp.Body.Close()
 		}
+		if to != "" && h.Switched != nil {
+			h.Switched(to)
+		}
 	}
 	return resp, nil
 }
@@ -236,6 +250,10 @@ func (h *HTTP) hangUp() {
 
 // taker is the body of a blocked message whose start the viewer is to show.
 type taker interface{ Take() }
+
+// UnusedFor is how long a connection to the site on which nothing was sent is
+// taken to be still open. Only tests change it.
+var UnusedFor = 5 * time.Second
 
 // takeFor is how long that start may take to come: the app waits for its
 // answer meanwhile.
@@ -364,6 +382,7 @@ func (n noSite) RoundTrip(req *http.Request) (*http.Response, error) {
 // Began's stop.
 func (h *HTTP) Relay() (sent int64, left bool) {
 	app, site, host := h.App, h.Site, h.Host
+	h.began = time.Now()
 	defer app.Close()
 	defer h.others.close()
 	if site == nil {

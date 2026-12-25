@@ -764,16 +764,6 @@ func (e *Engine) planNow(f decide.Flow, opening bool) route {
 }
 
 func (e *Engine) planLocked(f decide.Flow, opening bool) route {
-	r := e.planOwnLocked(f, opening)
-	// Once the address is known (f.Lead) it may be one of this network.
-	if f.Into != "" && r.v.Matched && r.v.Action != config.ActionBlock && (r.v.Action != config.ActionDirect || f.Lead.IsValid()) {
-		r.v.Redirect = f.Into
-	}
-	return r
-}
-
-// planOwnLocked is planLocked without f.Into.
-func (e *Engine) planOwnLocked(f decide.Flow, opening bool) route {
 	f.Near = e.Near(f.Dst)
 	f.At = e.at
 	paused := e.pause.Active(time.Now())
@@ -793,6 +783,13 @@ func (e *Engine) planOwnLocked(f decide.Flow, opening bool) route {
 	var v decide.Verdict
 	if !paused || e.pause.KeepKill {
 		v = e.dec.Decide(f)
+	}
+	if f.Into != "" && v.Matched && v.Action == config.ActionDirect && f.Lead.IsPrivate() {
+		v.Redirect = f.Into // its address turned out to be one of this network
+	} else if f.Into != "" && viaTunnel(v) {
+		// Not directly: the policy says nothing about that site then, and
+		// its own may have a kill switch (elsewhere.go).
+		v.Redirect, v.KillSwitch = f.Into, true
 	}
 	if paused && !v.Matched {
 		return route{v: decide.Verdict{Action: config.ActionDirect, PolicyName: "Paused", Unanswered: v.Unanswered, Perhaps: v.Perhaps}, via: "direct", kept: e.pause.KeepKill}
@@ -1276,7 +1273,7 @@ func (e *Engine) carry(app config.App, chain []string, shared bool, own *mitm.Le
 			e.record(rec)
 			return
 		}
-		if v, no := e.blocksInto(f, netip.Addr{}); no {
+		if v, no := e.blocksInto(f, nil, netip.Addr{}); no {
 			rec.Verdict, rec.Via = v, "block"
 			reject()
 			e.record(rec)

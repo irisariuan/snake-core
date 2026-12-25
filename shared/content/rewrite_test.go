@@ -69,6 +69,14 @@ func TestRewriteElsewhere(t *testing.T) {
 	if len(h) != 4 || h.Get("Origin") != "https://b.test" || h.Get("Referer") != "https://b.test/" || h.Get("Accept") == "" || h.Get("Sec-Websocket-Key") == "" {
 		t.Errorf("sent %v", h)
 	}
+	h = http.Header{"Sec-Websocket-Protocol": {"chat, bearer, abc"}, "Sec-Session-Token": {"x"}, "Sec-Fetch-Mode": {"cors"}}
+	if r.Depart(h, "a.test"); len(h) != 1 || h.Get("Sec-Fetch-Mode") == "" {
+		t.Errorf("sent %v", h)
+	}
+	h = http.Header{"Sec-Websocket-Protocol": {"chat"}}
+	if r.Depart(h, "a.test"); len(h) != 1 {
+		t.Errorf("sent %v", h)
+	}
 	h = http.Header{"Origin": {"https://c.test"}, "Referer": {"https://c.test/x"}}
 	if r.Depart(h, "a.test"); h.Get("Origin") != "https://c.test" || h.Get("Referer") != "https://c.test/x" {
 		t.Errorf("sent %v", h)

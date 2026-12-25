@@ -29,6 +29,29 @@ type others struct {
 	since time.Time
 	up    *http.Transport // speaks what the site chooses
 	http1 *http.Transport // for a switch of protocols (WebSocket)
+	// first has the first connection to a site by up made alone: it tells
+	// whether one is enough. Closed: it is there.
+	first map[string]chan struct{}
+}
+
+// turn waits until a request to the site to may go, no longer than ctx. The
+// caller calls done, which may be called again, once it has a connection or has
+// failed.
+func (o *others) turn(ctx context.Context, to string) (done func()) {
+	o.mu.Lock()
+	c := o.first[to]
+	if c == nil {
+		c = make(chan struct{})
+		o.first[to] = c
+		o.mu.Unlock()
+		return sync.OnceFunc(func() { close(c) })
+	}
+	o.mu.Unlock()
+	select {
+	case <-c:
+	case <-ctx.Done():
+	}
+	return func() {}
 }
 
 // get is what sends a request.
@@ -37,6 +60,7 @@ func (o *others) get(h *HTTP, switches bool) *http.Transport {
 	defer o.mu.Unlock()
 	if now := time.Now(); o.up == nil || now.Sub(o.since) > othersFor {
 		o.closeLocked()
+		o.first = map[string]chan struct{}{}
 		o.since, o.up, o.http1 = now, h.toOthers("h2", "http/1.1"), h.toOthers("http/1.1")
 	}
 	if switches {
@@ -88,9 +112,16 @@ func (h relayed) elsewhere(req *http.Request, to string) (*http.Response, error)
 		}
 		return nil, errNoElsewhere
 	}
+	switches := req.Header.Get("Upgrade") != ""
+	up, done := h.others.get(h.HTTP, switches), func() {}
+	if !switches {
+		done = h.others.turn(req.Context(), to)
+	}
+	defer done()
 	var mu sync.Mutex
 	var raw *Watched // of the connection that the request went on
 	ctx := httptrace.WithClientTrace(alone{req.Context()}, &httptrace.ClientTrace{GotConn: func(c httptrace.GotConnInfo) {
+		done()
 		mu.Lock()
 		defer mu.Unlock()
 		raw = nil
@@ -102,7 +133,7 @@ func (h relayed) elsewhere(req *http.Request, to string) (*http.Response, error)
 	u := *req.URL
 	u.Scheme, u.Host = "https", hostText(to)
 	out.URL, out.Host = &u, u.Host
-	resp, err := h.others.get(h.HTTP, req.Header.Get("Upgrade") != "").RoundTrip(out)
+	resp, err := up.RoundTrip(out)
 	if err != nil {
 		return nil, err
 	}

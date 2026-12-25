@@ -63,6 +63,23 @@ func quietOf(r Request) *quiet {
 	return &q
 }
 
+// ways is inspect.Origin.Way of a request on an intercepted connection.
+type ways struct {
+	quiet *quiet
+	// other is Request.Elsewhere, and to a site that it was used for already.
+	other Way
+	to    string
+}
+
+// wayOf: nil if it says nothing.
+func wayOf(r Request) *ways {
+	w := ways{quiet: quietOf(r), other: r.Elsewhere}
+	if w.quiet == nil && w.other == nil {
+		return nil
+	}
+	return &w
+}
+
 // dialLater is Later without what to ask.
 func (r Request) dialLater(ctx context.Context) (net.Conn, error) {
 	c, _, err := r.Later(ctx)
@@ -199,19 +216,24 @@ func (m *Proxy) Send(d inspect.Draft, way Way, more func(*inspect.Options)) (id 
 	if more != nil {
 		more(&options)
 	}
-	if q, ok := from.Way.(quiet); ok {
+	if w, ok := from.Way.(ways); ok {
 		u, err := d.Address()
 		if err != nil {
 			return 0, err
 		}
-		if strings.EqualFold(u.Hostname(), strings.TrimSuffix(from.Host, ".")) {
+		q, name := w.quiet, strings.Trim(u.Hostname(), "[]")
+		if p := u.Port(); w.other != nil && name != "" && (name == from.To || name == w.to) && (p == "" || p == "443") {
+			// It went there because of a rewrite: line, and goes the same way.
+			way, w.to = w.other, name
+			options.Way = w
+		} else if q != nil && strings.EqualFold(u.Hostname(), strings.TrimSuffix(from.Host, ".")) {
 			if p := u.Port(); p != "" && p != "443" {
 				return 0, errQuietPort
 			}
 			if q.dial == nil {
 				return 0, errNoLater
 			}
-			options.Way = q
+			options.Way = w
 			return m.Hub.Send(d, options, func(req *http.Request) (*http.Response, error) {
 				return q.send(m, app, req.URL.Hostname(), req)
 			})

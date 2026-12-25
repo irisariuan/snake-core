@@ -207,6 +207,7 @@ var (
 	pathEscape = regexp.MustCompile(`\\[.*$\[\]]`)
 	statusRe   = regexp.MustCompile(`^([1-5])xx$|^([1-5]\d\d)(?:\s*-\s*([1-5]\d\d))?$`)
 	percentRe  = regexp.MustCompile(`%[0-9A-Fa-f]{2}`)
+	fileRe     = regexp.MustCompile(`\.(?:html?|php|aspx?|jsp|js|css|json|xml|txt|png|jpe?g|gif|svg|webp|ico)$`)
 	speedRe    = regexp.MustCompile(`^(\d{1,9}(?:\.\d{1,3})?)\s*(b|kb|mb|gb|kbit|mbit|gbit|kbps|mbps|gbps)(?:/s)?$`)
 )
 
@@ -474,7 +475,8 @@ func cutSite(to string) (site, path string, err error) {
 		end = len(to)
 	}
 	site, ok := match.ParseSite(to[:end])
-	if !ok {
+	// Forgotten was the / in front of new.html.
+	if !ok || fileRe.MatchString(site) {
 		return "", "", errToSite
 	}
 	return site, cmp.Or(to[end:], "/"), nil

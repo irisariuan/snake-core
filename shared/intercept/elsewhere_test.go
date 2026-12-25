@@ -17,6 +17,7 @@ import (
 
 	"github.com/irisariuan/snake-core/shared/config"
 	"github.com/irisariuan/snake-core/shared/inspect"
+	"github.com/irisariuan/snake-core/shared/mitm"
 )
 
 // otherWay leads to the other site of a test, which answers as www.example.com.
@@ -228,5 +229,94 @@ func TestElsewhereHeld(t *testing.T) {
 	}
 	if e, _ := r.Hub.Event(id); e.Address() != "https://www.example.com/v2/b" || e.Request(true).URL != "https://example.com/v1/a" {
 		t.Errorf("%+v %+v", e, e.Before)
+	}
+}
+
+// Requests at once share the connection that the first of them opens.
+func TestElsewhereAtOnce(t *testing.T) {
+	_, c, way := elsewhereRig(t, []string{"h2", "http/1.1"}, func(w http.ResponseWriter, req *http.Request) { time.Sleep(20 * time.Millisecond) })
+	if res, err := c.Get("https://example.com/"); err != nil {
+		t.Fatal(err)
+	} else {
+		res.Body.Close()
+	}
+	var all sync.WaitGroup
+	for range 40 {
+		all.Go(func() {
+			res, err := c.Get("https://example.com/v1/a")
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			res.Body.Close()
+		})
+	}
+	all.Wait()
+	if n := way.dials.Load(); n != 1 {
+		t.Errorf("%d connections", n)
+	}
+}
+
+// A WebSocket that was led to another site ends with the line that led it.
+func TestElsewhereSocketEnds(t *testing.T) {
+	r, _, _ := elsewhereRig(t, []string{"http/1.1"}, func(w http.ResponseWriter, _ *http.Request) {
+		c, _, _ := w.(http.Hijacker).Hijack()
+		defer c.Close()
+		io.WriteString(c, "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: test\r\n\r\n")
+		io.Copy(c, c)
+	})
+	c, err := tls.Dial("tcp", r.ln.Addr().String(), &tls.Config{ServerName: "example.com", RootCAs: r.trusted(), NextProtos: []string{"http/1.1"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	c.SetDeadline(time.Now().Add(10 * time.Second))
+	io.WriteString(c, "GET /v1/s HTTP/1.1\r\nHost: example.com\r\nConnection: Upgrade\r\nUpgrade: test\r\n\r\n")
+	in := bufio.NewReader(c)
+	if res, err := http.ReadResponse(in, nil); err != nil || res.StatusCode != 101 {
+		t.Fatal(res, err)
+	}
+	echo := func() error {
+		io.WriteString(c, "ping\n")
+		_, err := in.ReadString('\n')
+		return err
+	}
+	configure := func(lines ...string) {
+		if err := r.Configure(everywhere{On: true, Sites: append([]string{"*"}, lines...)}.with(nil)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	configure("rewrite:example.com/v1;to:www.example.com/v3", "drop:example.com/x")
+	if err := echo(); err != nil {
+		t.Errorf("with a line that still leads there: %v", err)
+	}
+	configure("rewrite:example.com/v1;to:other.test")
+	if echo() == nil {
+		t.Error("goes on without the line")
+	}
+}
+
+// The connection to the site itself may have ended while all requests went
+// elsewhere: the next one that is for it gets another.
+func TestElsewhereThenSite(t *testing.T) {
+	was := mitm.UnusedFor
+	mitm.UnusedFor = 100 * time.Millisecond
+	t.Cleanup(func() { mitm.UnusedFor = was })
+	for _, line := range []string{"rewrite:example.com/v1;to:www.example.com/v2", "fake:example.com/v1;body:hi"} {
+		r, c := rulesRig(t, []string{"http/1.1"}, everywhere{Sites: []string{line}}, func(w http.ResponseWriter, req *http.Request) { io.WriteString(w, req.Host) },
+			func(s *http.Server) { s.ReadHeaderTimeout = 200 * time.Millisecond })
+		r.more = func(q *Request) { q.Elsewhere = &otherWay{addr: r.s.ln.Addr().String()} }
+		for _, path := range []string{"/v1/a", "/other"} {
+			res, err := c.Post("https://example.com"+path, "text/plain", strings.NewReader("x"))
+			if err != nil {
+				t.Fatalf("%s: %s: %v", line, path, err)
+			}
+			b, _ := io.ReadAll(res.Body)
+			res.Body.Close()
+			if path == "/other" && string(b) != "example.com" {
+				t.Errorf("%s: %q", line, b)
+			}
+			time.Sleep(500 * time.Millisecond)
+		}
 	}
 }

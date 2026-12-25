@@ -1124,10 +1124,10 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 		if blocked == "" {
 			blocked = blockedText
 		}
-		quiet := quietOf(r)
+		way := wayOf(r)
 		more := func(o *inspect.Options) {
-			if o.Extensions = m.Extensions; quiet != nil {
-				o.Way = *quiet
+			if o.Extensions = m.Extensions; way != nil {
+				o.Way = *way
 			}
 			if r.Exchange != nil {
 				r.Exchange(o)
@@ -1151,6 +1151,12 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 			Reopen: func(ctx context.Context) (*tls.Conn, error) { return m.reopen(ctx, r, proto, as, hide) },
 			Elsewhere: func(ctx context.Context, name string, alpn []string) (*tls.Conn, error) {
 				return m.elsewhere(ctx, r, name, alpn)
+			},
+			Switched: func(to string) {
+				m.mu.Lock()
+				o.to = to
+				m.mu.Unlock()
+				m.recheck(o) // the line may be gone by now
 			}}).Relay()
 	} else {
 		if proto == "h2" || proto == "http/1.1" || as != "" {
@@ -1414,6 +1420,7 @@ type open struct {
 	fakes  uint64 // Proxy.ended as it was when this began
 	alone  bool   // without a connection to the site: only fake: lines answer
 	led    bool   // asked for as Request.To
+	to     string // the site that has it now, by a rewrite: line (WebSocket)
 	http   bool   // relayed as HTTP: the rules of now apply to each request
 	stop   func() // nil: it is not to be ended
 }
@@ -1482,6 +1489,10 @@ func (m *Proxy) recheck(o *open) {
 		wanted, _ = c.rulesFor(o.policy, o.app, o.name).Fakes(o.name)
 	}
 	wanted = wanted && (o.fakes == m.ended.Load() || !o.answers(c))
+	m.mu.Lock()
+	to := o.to
+	m.mu.Unlock()
+	wanted = wanted && (to == "" || c.rulesFor(o.policy, o.app, o.name).LeadsTo(o.name, to))
 	m.mu.Lock()
 	stop := o.stop
 	keep := wanted

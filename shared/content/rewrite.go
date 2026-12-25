@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"slices"
 	"strings"
 )
 
@@ -64,24 +65,29 @@ func hostText(name string) string {
 	return name
 }
 
+// LeadsTo reports whether one of the rules leads some request to a site to the
+// other site to.
+func LeadsTo(rules []*Rule, name, to string) bool {
+	return slices.ContainsFunc(rules, func(r *Rule) bool {
+		return r.Into != nil && r.Covers(name) && r.leaves(name) && sameSite(r.Site, to)
+	})
+}
+
 // Depart readies the headers of a request to host that the rule leads to
 // another site: what lets the app in at host is left out, and what names host
 // names the other site, which would take its own forms for a stranger's.
 func (r *Rule) Depart(h http.Header, host string) {
 	for name, values := range h {
-		// Sec-: only a browser writes these, about the request itself.
-		if len(name) > 4 && strings.EqualFold(name[:4], "Sec-") && !strings.EqualFold(name, "Sec-WebSocket-Protocol") {
-			continue
+		if strings.EqualFold(name, "Sec-WebSocket-Key") {
+			continue // it lets nobody in
 		}
-		if Login(name) {
+		// Browsers have no other place for a login of a WebSocket than among
+		// its protocols, as in "bearer, TOKEN".
+		protocols := strings.EqualFold(name, "Sec-WebSocket-Protocol")
+		if Login(name) || slices.ContainsFunc(values, func(v string) bool {
+			return IsLogin(v) || protocols && slices.ContainsFunc(strings.Split(v, ","), func(p string) bool { p = strings.TrimSpace(p); return Login(p) || strings.EqualFold(p, "bearer") })
+		}) {
 			delete(h, name)
-			continue
-		}
-		for _, v := range values {
-			if IsLogin(v) {
-				delete(h, name)
-				break
-			}
 		}
 	}
 	for _, name := range []string{"Origin", "Referer"} { // of a referrer not the page either

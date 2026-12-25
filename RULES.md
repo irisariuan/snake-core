@@ -343,9 +343,12 @@ site elsewhere, with its cookies.)
   `example.com`. A redirect in the answer that stays below `/v2` leads to `/v1`
   again; any other one names `example.net`.
 - **The way:** the tunnel, kill switch and DNS of the policy that has the
-  connection to `example.com`. If that goes out without a tunnel, the request
-  goes as the app's own connection to `example.net` would. What your policies
-  block stays blocked.
+  connection to `example.com`. If that goes out without a tunnel, or if the
+  tunnel does not work and there is no kill switch, the request goes as the
+  app's own connection to `example.net` would. What your policies block stays
+  blocked.
+- Lead to the site that is to answer, not to one that a `redirect:` rule of your
+  own leads elsewhere: such a request can fail.
 - `example.net` has to prove with its own certificate who it is, on port 443.
 - `example.com` has to be reachable too, since the app connects to it first.
 - To the app the answer comes from `example.com`: a page or script from the other

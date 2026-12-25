@@ -85,6 +85,77 @@ func TestRewriteElsewhere(t *testing.T) {
 			t.Errorf("%s: the site itself: %q", rule, via)
 		}
 	}
+	// Also by what it is an alias of, known from the lookup or kept from it.
+	r.w.mu.Lock()
+	r.w.dns["carrier.example"] = []string{"198.51.100.77"}
+	r.w.dnsVia = map[string][]string{"tokyo plain.example": {"carrier.example"}}
+	r.w.mu.Unlock()
+	r.e.led = ledCache{}
+	for range 2 {
+		set(video, config.Policy{Name: "No carrier", Action: config.ActionBlock, Domains: []string{"carrier.example"}})
+		if via, why := get("/v1/a"); via != "" || !strings.Contains(why, "is refused") {
+			t.Errorf("alias: by %q: %s", via, why)
+		}
+	}
+	r.w.mu.Lock()
+	r.w.dnsVia = nil
+	r.w.mu.Unlock()
+	r.e.led = ledCache{}
+	// Sent again, it goes the same way.
+	set(video)
+	m.Hub.SetContent(true)
+	m.Hub.After(0)
+	if via, why := get("/v1/a"); via != "tokyo" {
+		t.Fatalf("by %q: %s", via, why)
+	}
+	var id uint64
+	for _, e := range m.Hub.After(0).Events {
+		id = max(id, e.ID)
+	}
+	for range 2 { // the second time what was sent again
+		d, err := m.Hub.Draft(id)
+		if err != nil || d.URL != "https://plain.example/v2/a" {
+			t.Fatal(d.URL, err)
+		}
+		if id, err = m.Send(d, r.e, nil); err != nil {
+			t.Fatal(err)
+		}
+		e, _ := m.Hub.Event(id)
+		for i := 0; !e.Done && i < 500; i++ {
+			time.Sleep(10 * time.Millisecond)
+			e, _ = m.Hub.Event(id)
+		}
+		if e.RespBody != "tokyo" {
+			t.Errorf("sent again: %q %s", e.RespBody, e.Error)
+		}
+	}
+	// A tunnel that does not work, without a kill switch: the other site's own
+	// way, which may have one.
+	loose, plain := video, config.Policy{Name: "Plain", KillSwitch: config.Ptr(true), Tunnels: []string{"nyc"}, Domains: []string{"plain.example"}}
+	loose.KillSwitch = config.Ptr(false)
+	down := func(is bool, names ...string) {
+		r.w.mu.Lock()
+		for _, n := range names {
+			r.w.down[n] = is
+		}
+		r.w.mu.Unlock()
+		r.e.led = ledCache{}
+	}
+	down(true, "tokyo")
+	set(loose, plain)
+	if via, why := get("/v1/a"); via != "nyc" {
+		t.Errorf("without tokyo: by %q: %s", via, why)
+	}
+	down(true, "nyc")
+	set(loose, plain)
+	if via, why := get("/v1/a"); via != "" {
+		t.Errorf("without both: by %q: %s", via, why)
+	}
+	set(loose)
+	if via, why := get("/v1/a"); via != "direct" {
+		t.Errorf("no kill switch at all: by %q: %s", via, why)
+	}
+	down(false, "tokyo", "nyc")
 	// Without a tunnel for the first site, the other one's own way.
 	set(config.Policy{Name: "Plain", KillSwitch: config.Ptr(true), Tunnels: []string{"tokyo"}, Domains: []string{"plain.example"}})
 	if via, why := get("/v1/a"); via != "tokyo" {

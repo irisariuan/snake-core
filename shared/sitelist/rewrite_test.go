@@ -43,7 +43,7 @@ func TestRewriteLines(t *testing.T) {
 	}
 	for line, want := range map[string]error{
 		"rewrite:a.test/v1": errPartRewrite, "rewrite:a.test/v1;text:/v2": errPartRewrite, "rewrite:a.test/v1;to:/v2;to:/v3": errRest,
-		"rewrite:a.test/v1;to:": errToPath, "rewrite:a.test/v1;to:v2": errToSite, `rewrite:a.test/v1;to:"http://b.test/v2"`: errToSite,
+		"rewrite:a.test/v1;to:": errToPath, "rewrite:a.test/v1;to:v2": errToSite, "rewrite:a.test/v1;to:new.html": errToSite, `rewrite:a.test/v1;to:"http://b.test/v2"`: errToSite,
 		`rewrite:a.test/v1;to:"b.test:8443/v2"`: errToSite, "rewrite:a.test/v1;to:127.0.0.1/v2": errToSite, "rewrite:a.test/v1;to:*.b.test/v2": errToSite,
 		"rewrite:a.test/v1;to:u@b.test/v2": errToSite, "rewrite:a.test/v1;to:b.test//v2": errToPath, "rewrite:a.test/v1;to:b.test?x": errToPath, "rewrite:a.test/v1*;to:b.test": errToStar,
 		"rewrite:a.test/v1;to:/v2?a=1": errToPath,
