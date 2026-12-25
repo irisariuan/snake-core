@@ -197,3 +197,45 @@ func TestEditFakeSlowBody(t *testing.T) {
 		_ = resp.Body.Close()
 	}
 }
+
+// param=, reqheader= and respheader= on real connections.
+func TestConditionLines(t *testing.T) {
+	site := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if k := r.URL.Query().Get("kind"); k != "" {
+			w.Header().Set("Content-Type", k+"; charset=utf-8")
+		}
+		_, _ = io.WriteString(w, "old "+r.Header.Get("X-Test"))
+	})
+	for _, proto := range []string{"h2", "http/1.1"} {
+		c := relayFixture(t, proto, nil, &inspect.Hub{}, site,
+			`drop[param="id=1"]:site.test`,
+			"header:site.test;delete:X-Test", // the others go by what the app sent
+			`replace[reqheader="x-test: 1";param=change]:site.test;text:old;to:new`,
+			`remove[respheader="Content-Type: text/css*"]:site.test;text:old`,
+			`drop[respheader="content-type: text/csv*"]:site.test`,
+			`fake[param=fake;reqheader="X-Test: 1"]:site.test;body:faked`,
+			`append[respheader=x-none]:site.test;body:never`,
+		)
+		for _, x := range []struct{ query, test, want string }{
+			{"id=10&xid=1", "", "old "}, {"a=2&id=1", "", "Blocked"}, {"%69d=%31", "", "Blocked"},
+			{"change=1", "1", "new "}, {"change=1", "10", "old "}, {"", "1", "old "},
+			{"kind=text/css", "", " "}, {"kind=text/html", "", "old "}, {"kind=text/csv", "", "Blocked"},
+			{"fake", "1", "faked"}, {"fake", "2", "old "}, {"", "1", "old "},
+		} {
+			req, _ := http.NewRequest("GET", "https://site.test/?"+x.query, nil)
+			if x.test != "" {
+				req.Header.Set("X-Test", x.test)
+			}
+			resp, err := c.Do(req)
+			if err != nil {
+				t.Errorf("%s %+v: %v", proto, x, err)
+				continue
+			}
+			b, _ := io.ReadAll(resp.Body)
+			_ = resp.Body.Close()
+			if got := string(b); got != x.want && (x.want != "Blocked" || !strings.HasPrefix(got, x.want)) {
+				t.Errorf("%s %+v: %q", proto, x, got)
+			}
+		}
+	}
+}

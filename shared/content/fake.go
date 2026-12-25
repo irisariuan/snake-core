@@ -92,31 +92,32 @@ func Fakes(rules []*Rule, name string) (some, all bool) {
 	for _, r := range rules {
 		if r.Action == Fake && r.Covers(name) {
 			some = true
-			all = all || r.Fake.Always && len(r.Methods) == 0 && r.Path == ""
+			all = all || r.Fake.Always && !r.Limited() && r.Path == ""
 		}
 	}
 	return some, all
 }
 
 // FakeFor returns the first of the rules that answers a request to a site
-// itself; nil: none does. path is the one that was asked for, without the
-// query. It may read some of the body and leaves req with all of it, unless a
+// itself; nil: none does. q is
+// what was asked for; without rules that change the address or the headers it is
+// what req has. It may read some of the body and leaves req with all of it, unless a
 // rule answers and the length of the body is not known. Without
 // sized the length of the body is not known, and only what comes of it at once
 // is looked at (peekWait). An error
 // is that of a rule that blocks the body on its way.
-func FakeFor(rules []*Rule, req *http.Request, host, path string, sized bool) (*Rule, error) {
+func FakeFor(rules []*Rule, req *http.Request, q Request, sized bool) (*Rule, error) {
 	var body []byte
 	read := false
 	for _, r := range rules {
-		if r.Action != Fake || !r.covers(Request{Host: host, Path: path, Method: req.Method}) {
+		if r.Action != Fake || !r.covers(q) {
 			continue
 		}
 		hit := r.Fake.Always
 		switch {
 		case hit:
 		case r.Where == URL:
-			hit = r.matches([]byte("https://" + host + req.URL.RequestURI()))
+			hit = r.matches([]byte("https://" + q.Host + req.URL.RequestURI()))
 		case r.Where == Headers:
 			for k, vs := range req.Header {
 				k = strings.ToLower(k)

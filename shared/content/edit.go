@@ -43,9 +43,14 @@ const Whole = "whole"
 type Request struct {
 	Host, Path string // the path as in the request, without the query
 	Method     string
+	// Query and Header are those that the app sent, whatever became of them.
+	Query  string
+	Header http.Header
 	// Status of the answer. 0: there is none yet, and rules that ask for one
 	// do not apply; AnyStatus: they all do.
 	Status int
+	// Answer is the headers that came with the Status.
+	Answer http.Header
 }
 
 // AnyStatus is a Request.Status not known yet.
@@ -62,7 +67,7 @@ func (r *Rule) covers(q Request) bool {
 	if len(r.Statuses) > 0 && q.Status != AnyStatus && !slices.ContainsFunc(r.Statuses, func(s Range) bool { return q.Status >= s.From && q.Status <= s.To }) {
 		return false
 	}
-	return r.CoversPath(q.Host, q.Path)
+	return r.CoversPath(q.Host, q.Path) && r.has(q)
 }
 
 // edits reports whether the rule changes bodies.

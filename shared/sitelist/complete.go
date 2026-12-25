@@ -48,6 +48,9 @@ var (
 		word("regex=", "the text is a regular expression"),
 		word("method=", "only for this kind of request"),
 		word("status=", "only for answers such as 404 or 4xx"),
+		word("param=", `only with this in the address, as in "id=1"`),
+		word("reqheader=", `only if the request has this header, as in "X-Test: 1"`),
+		word("respheader=", `only if the answer has this header, as in "Content-Type: text/html*"`),
 		word("delay=", "how long to wait first, such as 2s"),
 		word("onfail=", "what happens when the extension gives no answer"),
 		word("speed=", "how much a second: 50KB or 2Mbit"),
@@ -60,6 +63,8 @@ var (
 		word("header=", `a header of the answer, as in "X-Test: 1"`),
 		word("method=", "only for this kind of request"),
 		word("delay=", "how long to wait first, such as 2s"),
+		word("param=", `only with this in the address, as in "id=1"`),
+		word("reqheader=", `only if the request has this header, as in "X-Test: 1"`),
 		word("vars=", "{path} and others stand for the request's own"),
 		word("as=", "how the body is written"),
 		word("part=", "where to look: url, headers or body"),
@@ -173,7 +178,7 @@ func Complete(text string, cursor int, names []string, apps bool, extensions []s
 		}
 		for _, it := range items {
 			name := strings.TrimSuffix(it.Text, "=")
-			if name == "app" && apps || name != "app" && slices.Contains(optionsOf(p.Verb), name) && (name == "header" || !slices.ContainsFunc(p.Params, func(o Param) bool { return o.Set && o.Name == name })) {
+			if name == "app" && apps || name != "app" && slices.Contains(optionsOf(p.Verb), name) && (slices.Contains([]string{"header", "param", "reqheader", "respheader"}, name) || !slices.ContainsFunc(p.Params, func(o Param) bool { return o.Set && o.Name == name })) {
 				c.Add([]suggest.Item{it}, typed)
 			}
 		}

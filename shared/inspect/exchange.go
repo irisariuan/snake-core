@@ -154,6 +154,8 @@ type Exchange struct {
 	ctx     context.Context // the request's
 	method  string
 	status  int             // the answer's (0: there is none)
+	sent    http.Header     // the request's headers, before any rule
+	got     http.Header     // the answer's
 	sized   bool            // the request said how long its body is
 	socket  bool            // the request asks for a WebSocket
 	faked   bool            // the answer is a rule's own
@@ -187,8 +189,14 @@ func (x *Exchange) pick(host, direction, where string) []*content.Rule {
 	return x.pickAt(host, direction, where, x.status)
 }
 
+// asked is what rules go by: the request as the app sent it, and the answer as
+// the site did.
+func (x *Exchange) asked(host string, status int) content.Request {
+	return content.Request{Host: host, Path: x.path, Method: x.method, Query: x.target.RawQuery, Header: x.sent, Status: status, Answer: x.got}
+}
+
 func (x *Exchange) pickAt(host, direction, where string, status int) []*content.Rule {
-	return content.Pick(x.o.Rules, content.Request{Host: host, Path: x.path, Method: x.method, Status: status}, direction, where)
+	return content.Pick(x.o.Rules, x.asked(host, status), direction, where)
 }
 
 // hold waits as a slow: rule says, before a message is passed on, and returns
@@ -312,6 +320,7 @@ func (x *Exchange) Request(req *http.Request, host string) (blocked bool) {
 	}
 	x.mu.Unlock()
 	x.target, x.ctx, x.method = *req.URL, req.Context(), req.Method
+	x.sent = req.Header.Clone()
 	blocked = x.askRequest(req, host)
 	x.length = req.ContentLength
 	length, fields := req.ContentLength, false // as the app said
@@ -382,7 +391,7 @@ func (x *Exchange) Request(req *http.Request, host string) (blocked bool) {
 func (x *Exchange) Fake(req *http.Request, host string) (*http.Response, error) {
 	a := x.reply
 	if a == nil {
-		r, err := content.FakeFor(x.o.Rules, req, host, x.path, x.sized)
+		r, err := content.FakeFor(x.o.Rules, req, x.asked(host, 0), x.sized)
 		if r == nil || err != nil {
 			return nil, err
 		}
@@ -411,7 +420,7 @@ func (x *Exchange) Fake(req *http.Request, host string) (*http.Response, error) 
 // Response applies the download rules to the answer's headers and wraps
 // its body. blocked: do not pass the answer on.
 func (x *Exchange) Response(resp *http.Response, host string) (blocked bool) {
-	x.status = resp.StatusCode
+	x.status, x.got = resp.StatusCode, resp.Header.Clone()
 	blocked = x.askAnswer(resp, host) || content.Blocks(x.pick(host, content.Download, content.Whole), x.hit) ||
 		content.EditHeaders(x.pick(host, content.Download, content.Headers), resp.Header, x.hit)
 	x.mu.Lock()

@@ -2,6 +2,7 @@ package sitelist
 
 import (
 	"errors"
+	"net/http"
 	"regexp"
 	"slices"
 	"strconv"
@@ -32,6 +33,17 @@ import (
 // method= and status= say for which requests, by how they were sent and by
 // what the site answered: a line with a status is about the answer. fake: has
 // its own status=, the one it answers with.
+//
+//	drop[param="id=1"]:example.com
+//	replace[param=debug;reqheader="X-Test: 1"]:example.com;text:old;to:new
+//	remove[respheader="Content-Type: text/html*"]:example.com;text:old
+//
+// param= is for a parameter behind the ? of the address, reqheader= for a header
+// of the request and respheader= for one of the answer, which makes the line one
+// about the answer, as status= does. Without a value any will do. Capital
+// letters count, but not in the name of a header, and * is any text. A line with
+// several is for requests that have all of them. They go by what the app and the
+// site sent, whatever other lines made of it.
 //
 // header: is for what the device sends, unless in= or status= says otherwise.
 // append: is for what the site sends, as replace: is. slow: waits before the
@@ -106,13 +118,13 @@ func (p *Parts) second() string {
 	return ""
 }
 
-var conditions = []string{"method", "status"}
+var conditions = []string{"method", "status", "param", "reqheader", "respheader"}
 
 // optionsOf are the options of a command.
 func optionsOf(verb string) []string {
 	switch verb {
 	case fake:
-		return []string{"status", "type", "header", "method", "delay", "vars", "as", "part", "regex", "app"}
+		return []string{"status", "type", "header", "method", "param", "reqheader", "delay", "vars", "as", "part", "regex", "app"}
 	case appendTo:
 		return slices.Concat([]string{"in", "part"}, conditions, []string{"app"})
 	case header:
@@ -141,6 +153,12 @@ var (
 	errDelHeader  = errors.New("write only the name of the header, as in header:example.com;delete:Cookie")
 	errStatusIs   = errors.New("status must be like 404, 4xx or 400-499")
 	errStatusUp   = errors.New("a request goes out before the site answers: status= goes with in=download")
+	errStatusDown = errors.New("respheader= is about the answer: a request goes out before the site answers")
+	errCondParam  = errors.New("write a parameter as in param=\"id=1\", or only its name")
+	errCondAnd    = errors.New("one parameter each, as in drop[param=\"id=1\";param=\"lang=en\"]:example.com")
+	errCondHeader = errors.New("write a header as in reqheader=\"X-Test: 1\", or only its name")
+	errCondHost   = errors.New("the header Host is the site: write it behind the command")
+	errCondConn   = errors.New("this header is only about the connection: a line cannot go by it")
 	errSpeed      = errors.New("speed must be like 50KB or 2Mbit a second, from 100B to 1GB")
 	errNoPace     = errors.New("say how slow, as in slow[delay=2s]:example.com or slow[speed=50KB]:example.com")
 )
@@ -167,6 +185,32 @@ func readMethods(have []string, v string) ([]string, error) {
 		}
 	}
 	return have, nil
+}
+
+// readCondition reads name=value, or with sep ':' the header "Name: value".
+func readCondition(v string, sep byte) (c content.Condition, err error) {
+	name, value, found := strings.Cut(v, string(sep))
+	if sep == ':' {
+		name = strings.TrimSpace(name)
+		if !httpguts.ValidHeaderFieldName(name) {
+			return c, errCondHeader
+		}
+		switch name = http.CanonicalHeaderKey(name); name {
+		case "Host":
+			return c, errCondHost
+		case "Connection", "Keep-Alive", "Proxy-Connection", "Te", "Trailer", "Transfer-Encoding", "Upgrade":
+			return c, errCondConn // HTTP/2 has none of them
+		}
+		value = strings.TrimSpace(value)
+	} else if name == "" {
+		return c, errCondParam
+	} else if strings.Contains(v, "&") {
+		return c, errCondAnd
+	}
+	if c.Name = name; found {
+		c.Value = &value
+	}
+	return c, nil
 }
 
 func readStatuses(have []content.Range, v string) ([]content.Range, error) {
@@ -252,7 +296,7 @@ func (t cutLine) edit(r content.Rule, o options, text, with string) (rules []con
 		}
 		r.Action, r.Where = content.Slow, content.Whole
 		pace := content.Pace{Delay: o.fake.Delay, Rate: o.speed}
-		if r.Slow = &pace; in != "" || len(r.Statuses) > 0 {
+		if r.Slow = &pace; in != "" || r.OfAnswer() {
 			break
 		}
 		up := r
@@ -270,7 +314,7 @@ func (t cutLine) edit(r content.Rule, o options, text, with string) (rules []con
 			return nil, "", err
 		}
 		r.Action, r.Where, r.Name = content.Extension, content.Whole, text
-		r.Run = &content.Run{Name: text, Block: o.block, Only: in != "" || len(r.Statuses) > 0}
+		r.Run = &content.Run{Name: text, Block: o.block, Only: in != "" || r.OfAnswer()}
 		if r.Run.Only {
 			break
 		}
@@ -297,7 +341,7 @@ func (t cutLine) edit(r content.Rule, o options, text, with string) (rules []con
 		}
 		r.Action, r.Where, r.Header, r.Name = content.Header, content.Headers, &e, e.Name
 		either = content.Upload
-		if in == "" && len(r.Statuses) == 0 && answers(e.Name) {
+		if in == "" && !r.OfAnswer() && answers(e.Name) {
 			warning = answerHeader
 		}
 	case t.By == fieldKey:
@@ -335,7 +379,7 @@ func (t cutLine) edit(r content.Rule, o options, text, with string) (rules []con
 		}
 		r.Action, r.Replace = content.Append, text
 	}
-	if len(r.Statuses) > 0 {
+	if r.OfAnswer() {
 		either = content.Download
 	}
 	if r.Direction = in; in == "" {
