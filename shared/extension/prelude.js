@@ -86,7 +86,7 @@
       return parse(call("names", key));
     },
   });
-  function doors(own, names, sends) {
+  function doors(own, names, sends, net) {
     if (own) give("storage", storage(""));
     if (names.length > 0) {
       const all = { __proto__: null };
@@ -96,6 +96,21 @@
         if (s === undefined) throw new TypeError("the code does not ask for this at its top: // @shared " + text(name));
         return s;
       });
+    }
+    if (net) {
+      give("network", Object.freeze({
+        get open() { return call("network"); },
+        send: function snake_send(r) {
+          if (typeof r === "string") r = { url: r };
+          if (typeof r !== "object" || r === null) throw new TypeError("write it as in network.send({ url: \"https://example.com/\" })");
+          const { url, method, headers: given, body, note } = r;
+          const h = given === undefined ? {} : headers(given);
+          if (h === null) throw new TypeError("headers must be an object");
+          return call("fetch", stringify({
+            url: text(url), method: method === undefined ? "" : text(method), headers: h, note: note === undefined ? "" : text(note),
+          }), body === undefined || body === null ? null : text(body));
+        },
+      }));
     }
     if (sends) {
       give("send", function snake_send(to, value) {
@@ -130,6 +145,13 @@
   const refused = (v) =>
     typeof v === "object" && v !== null && typeof v.then === "function" ? wrong("async functions cannot be used") : "{}";
 
+  // Of a header that is there once a script gets the value itself.
+  function single(several) {
+    const out = {};
+    for (const name in several) out[name] = several[name].length === 1 ? several[name][0] : several[name];
+    return out;
+  }
+
   let body = null;
   const functions = { __proto__: null };
   const work = {
@@ -161,9 +183,7 @@
 
     message(head, given, name) {
       const m = parse(head);
-      const several = m.headers;
-      m.headers = {};
-      for (const name in several) m.headers[name] = several[name].length === 1 ? several[name][0] : several[name];
+      m.headers = single(m.headers);
       m.body = given;
       let v = functions[name](m);
       if (v === undefined) v = m;
@@ -189,13 +209,14 @@
     // What nobody waits for: the answer does not count.
     event(head, given, name) {
       const m = parse(head);
+      if (m.headers !== undefined) m.headers = single(m.headers);
       m[name === "message" ? "text" : "body"] = given;
       return refused(functions[name](m));
     },
 
     doors(names) {
       const d = parse(names);
-      doors(d.own, d.shared, d.sends);
+      doors(d.own, d.shared, d.sends, d.net);
       return "{}";
     },
 

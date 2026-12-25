@@ -34,6 +34,7 @@ type packedArea struct {
 type packedDeeds struct {
 	Writes []packedWrite `json:"writes,omitempty"`
 	Sends  []packedSend  `json:"sends,omitempty"`
+	Calls  []packedCall  `json:"calls,omitempty"`
 }
 
 type packedWrite struct {
@@ -46,6 +47,11 @@ type packedWrite struct {
 type packedSend struct {
 	To   string `json:"to"`
 	Text int    `json:"text"`
+}
+
+type packedCall struct {
+	call
+	Text int `json:"text"` // the body; -1: none
 }
 
 func packArea(area string, all func(string) (map[string]string, uint64)) (*packedArea, *string) {
@@ -115,6 +121,14 @@ func packDeeds(d deeds) (*packedDeeds, *string) {
 		b.WriteString(s.Text)
 		p.Sends = append(p.Sends, packedSend{s.To, len(s.Text)})
 	}
+	for _, c := range d.Calls {
+		one := packedCall{c, -1}
+		if c.Body != nil {
+			b.WriteString(*c.Body)
+			one.Text = len(*c.Body)
+		}
+		p.Calls = append(p.Calls, one)
+	}
 	body := b.String()
 	return p, &body
 }
@@ -122,7 +136,7 @@ func packDeeds(d deeds) (*packedDeeds, *string) {
 // unpack reads what a process says. Whether the extension may do that is
 // looked at by the Host.
 func (p *packedDeeds) unpack(body *string) (d deeds, err error) {
-	if len(p.Writes) > writesMost || len(p.Sends) > sendsMost {
+	if len(p.Writes) > writesMost || len(p.Sends) > sendsMost || len(p.Calls) > callsMost {
 		return d, errFrame
 	}
 	c := newCutter(body)
@@ -136,6 +150,13 @@ func (p *packedDeeds) unpack(body *string) (d deeds, err error) {
 	}
 	for _, s := range p.Sends {
 		d.Sends = append(d.Sends, send{s.To, c.take(s.Text)})
+	}
+	for _, one := range p.Calls {
+		if one.Text != -1 {
+			b := c.take(one.Text)
+			one.call.Body = &b
+		}
+		d.Calls = append(d.Calls, one.call)
 	}
 	if c.bad {
 		return deeds{}, errFrame

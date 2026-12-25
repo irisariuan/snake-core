@@ -154,6 +154,7 @@ func (s *script) around() error {
 		Own    bool     `json:"own"`
 		Shared []string `json:"shared"`
 		Sends  bool     `json:"sends"`
+		Net    bool     `json:"net"`
 	}
 	d.Shared = []string{}
 	for _, w := range s.wishes {
@@ -164,6 +165,8 @@ func (s *script) around() error {
 			d.Shared = append(d.Shared, match.ExtensionKey(w.Name))
 		case WishTo:
 			d.Sends = true
+		case WishNetwork:
+			d.Net = true
 		}
 	}
 	_, err = s.run.Call(quickjs.UndefinedValue, "doors", string(encode(d)))
@@ -217,7 +220,7 @@ func (s *script) ask(q question) (r reply) {
 	}()
 	if !s.has[q.Function] {
 		r.Err = &Error{Kind: Code, Message: "the code has no function " + q.Function}
-		if q.Function == OnMessage {
+		if event(q.Function) {
 			r.Err = noFunction(q.Function)
 		} else if q.Function != OnConnection {
 			r.Err = &Error{Kind: Code, Message: "the code has neither a function request nor a function answer"}
@@ -241,7 +244,7 @@ func (s *script) ask(q question) (r reply) {
 			body = *q.Body
 		}
 		what := "message"
-		if q.Function == OnMessage {
+		if event(q.Function) {
 			what = "event"
 		}
 		out, err = s.call(limit, start, what, string(q.Head), body, q.Function)
@@ -291,7 +294,7 @@ func (s *script) check(q question, out string, limit time.Duration, start time.T
 	if g.Wrong != "" {
 		return nil, nil, &Error{Kind: Answer, Message: g.Wrong}
 	}
-	if q.Function == OnConnection || q.Function == OnMessage || g.Block {
+	if q.Function == OnConnection || event(q.Function) || g.Block {
 		return []byte(out), nil, nil
 	}
 	if g.Same {

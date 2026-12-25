@@ -6,7 +6,7 @@
 // tunnel or a site.
 //
 // It can also ask for more (Wish): to keep values, alone or together with other
-// extensions, and to send them messages. Each is a door that the person opens
+// extensions, to send them messages, and for something from the network. Each is a door that the person opens
 // on this device.
 //
 // The code is not trusted. It opens no file and no connection, its time, memory
@@ -34,10 +34,14 @@ const (
 	OnAnswer     = "answer"
 	// OnMessage gets what another extension sent. Nothing waits for it.
 	OnMessage = "message"
+	// OnArrived gets the answer to a request of the extension, OnDownloaded
+	// what Snake fetched for it. Nothing waits for them either.
+	OnArrived    = "arrived"
+	OnDownloaded = "downloaded"
 )
 
 // functions are all of them.
-var functions = []string{OnConnection, OnRequest, OnAnswer, OnMessage}
+var functions = []string{OnConnection, OnRequest, OnAnswer, OnMessage, OnArrived, OnDownloaded}
 
 // CodeLimit is the most bytes the code of an extension has.
 const CodeLimit = 256 << 10
@@ -73,7 +77,7 @@ func (l Limits) time(function string) time.Duration {
 	switch function {
 	case OnConnection:
 		return l.Connection
-	case OnRequest, OnAnswer, OnMessage:
+	case OnRequest, OnAnswer, OnMessage, OnArrived, OnDownloaded:
 		return l.Message
 	}
 	return l.Start
@@ -130,6 +134,11 @@ func KindOf(err error) Kind {
 		return e.Kind
 	}
 	return ""
+}
+
+// event says whether a function gets something that nobody waits for.
+func event(function string) bool {
+	return function == OnMessage || function == OnArrived || function == OnDownloaded
 }
 
 func noFunction(name string) *Error {

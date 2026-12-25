@@ -34,6 +34,11 @@ type Source struct {
 	// Open are the doors (Wish.Door) that the user opened for this code. Those
 	// that the code does not ask for count for nothing.
 	Open []string
+	// Told is what the user was told that it could know when they opened its
+	// network. The network closes when it could know more.
+	Told []Mark
+	// Functions are those the code has, as Check gave them; nil if not known.
+	Functions []string
 }
 
 // Line is a line of an extension's log.
@@ -96,7 +101,7 @@ type health struct {
 // NewHost makes a Host. paused can be nil; it must not call the Host.
 func NewHost(engine Engine, limits Limits, paused func(name string, problem error)) *Host {
 	h := &Host{engine: engine, limits: limits, bodies: NewRoom(limits.Bodies), paused: paused, now: time.Now, have: map[string]*known{}}
-	h.doing = doing{stores: newStores(limits), marks: map[string]Marks{}}
+	h.doing = doing{stores: newStores(limits), marks: map[string]Marks{}, fetched: map[string]time.Time{}}
 	engine.from(behind{h.stores, h})
 	return h
 }
@@ -119,8 +124,7 @@ func (h *Host) Set(all []Source) {
 			k.wishes, _ = Wishes(s.Code)
 		}
 		if k.id != 0 && (!s.Allowed || !slices.Equal(k.Open, s.Open)) {
-			h.engine.forget(k.id)
-			k.id = 0
+			h.shut(k)
 		}
 		k.Source = s
 		if s.Allowed && k.id == 0 {
@@ -133,14 +137,27 @@ func (h *Host) Set(all []Source) {
 	}
 	for key, old := range h.have {
 		if next[key] != old && old.id != 0 {
-			h.engine.forget(old.id)
+			h.shut(old)
 		}
 	}
+	h.foresee(next)
 	h.have = next
+	h.plan()
 }
 
-// Close ends the engine.
-func (h *Host) Close() { h.engine.Close() }
+// Close ends the engine, and what is on its way for extensions.
+func (h *Host) Close() {
+	h.mu.Lock()
+	h.carrier = nil
+	h.plan()
+	for _, k := range h.have {
+		if k.end != nil {
+			k.end()
+		}
+	}
+	h.mu.Unlock()
+	h.engine.Close()
+}
 
 // Log is what an extension wrote, and why answers of it are missing.
 func (h *Host) Log(name string) []Line {
@@ -223,7 +240,7 @@ func (h *Host) Ready(name, function string) error {
 
 // healthOf is the place of a function in known.of.
 func healthOf(function string) int {
-	if function == OnMessage {
+	if event(function) {
 		return 2
 	}
 	return kindOf(function)

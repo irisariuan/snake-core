@@ -83,12 +83,12 @@ let n = 0;
 function connection(c) { n++; return c.names[0] === "a.example" ? "work" : n === 2 }
 function request(r) { r.url = r.url.replace("/old", "/new"); r.headers["x-a"] = ["1", "2"]; return r }
 function answer(a) { a.body = a.body.toUpperCase(); return a }`
-		h.Set([]Source{{"a", code, true, nil}, {"b", code, false, nil}})
+		h.Set([]Source{{Name: "a", Code: code, Allowed: true}, {Name: "b", Code: code, Allowed: false}})
 		if v, err := h.Connection("a", Connection{Names: []string{"a.example"}}); err != nil || v.Word != "work" {
 			t.Fatalf("%+v %v", v, err)
 		}
 		// The same settings again keep the script and what it holds.
-		h.Set([]Source{{"a", code, true, nil}, {"b", code, false, nil}})
+		h.Set([]Source{{Name: "a", Code: code, Allowed: true}, {Name: "b", Code: code, Allowed: false}})
 		if v, err := h.Connection("a", Connection{}); err != nil || !v.Yes {
 			t.Errorf("%+v %v", v, err)
 		}
@@ -115,12 +115,12 @@ function answer(a) { a.body = a.body.toUpperCase(); return a }`
 			t.Errorf("%+v", l)
 		}
 		// Taken back, it stops at once.
-		h.Set([]Source{{"a", code, false, nil}})
+		h.Set([]Source{{Name: "a", Code: code, Allowed: false}})
 		if _, err := h.Connection("a", Connection{}); KindOf(err) != NotAllowed {
 			t.Errorf("%v", err)
 		}
 		// Other code starts anew, without the old log.
-		h.Set([]Source{{"a", "function connection() { return false }", true, nil}})
+		h.Set([]Source{{Name: "a", Code: "function connection() { return false }", Allowed: true}})
 		if v, err := h.Connection("a", Connection{Names: []string{"a.example"}}); err != nil || v != (Verdict{}) || len(h.Log("a")) != 0 {
 			t.Errorf("%+v %v", v, err)
 		}
@@ -205,8 +205,8 @@ func TestPause(t *testing.T) {
 	defer h.Close()
 	now := time.Now()
 	h.now = func() time.Time { return now }
-	h.Set([]Source{{"a", `function connection(c) { if (c.port === 1) throw new Error("no"); return true }
-function request(r) {}`, true, nil}})
+	h.Set([]Source{{Name: "a", Code: `function connection(c) { if (c.port === 1) throw new Error("no"); return true }
+function request(r) {}`, Allowed: true}})
 	ask := func(port int) Kind {
 		_, err := h.Connection("a", Connection{Port: port})
 		return KindOf(err)
@@ -241,8 +241,8 @@ function request(r) {}`, true, nil}})
 func TestTogether(t *testing.T) {
 	both(t, func(t *testing.T, e Engine) {
 		h := NewHost(e, roomy, nil)
-		h.Set([]Source{{"a", `function connection(c) { return String(c.port) }
-function request(r) { for(;;); }`, true, nil}})
+		h.Set([]Source{{Name: "a", Code: `function connection(c) { return String(c.port) }
+function request(r) { for(;;); }`, Allowed: true}})
 		if _, err := h.Connection("a", Connection{}); err != nil {
 			t.Fatal(err)
 		}
@@ -321,7 +321,7 @@ func TestBadProcess(t *testing.T) {
 	}
 	// That is nobody's fault, and pauses nothing.
 	h := NewHost(none, roomy, nil)
-	h.Set([]Source{{"a", "", true, nil}, {"a", "", true, nil}})
+	h.Set([]Source{{Name: "a", Code: "", Allowed: true}, {Name: "a", Code: "", Allowed: true}})
 	for range 5 {
 		none.failed = time.Time{} // it tries again
 		if _, err := h.Connection("a", Connection{}); KindOf(err) != Stopped {
@@ -337,7 +337,7 @@ func TestHangingStart(t *testing.T) {
 			var told atomic.Int32
 			h := NewHost(e, roomy, func(string, error) { told.Add(1) })
 			h.last = uint64(i) * 100 // one engine for both
-			h.Set([]Source{{"a", code, true, nil}})
+			h.Set([]Source{{Name: "a", Code: code, Allowed: true}})
 			for range 3 {
 				if _, err := h.Connection("a", Connection{}); KindOf(err) != Time {
 					t.Errorf("%q: %v", code, err)
@@ -371,7 +371,7 @@ func TestSetMeanwhile(t *testing.T) {
 		}
 		for i := range 200 {
 			want := string(encode(i))
-			h.Set([]Source{{"a", "let n = 0; function connection() { return '" + want + "' }", true, nil}})
+			h.Set([]Source{{Name: "a", Code: "let n = 0; function connection() { return '" + want + "' }", Allowed: true}})
 			if v, err := h.Connection("a", Connection{}); err != nil || v.Word != want {
 				t.Errorf("%d: %+v %v", i, v, err)
 			}
@@ -409,7 +409,7 @@ func TestDeathCountsOnce(t *testing.T) {
 func TestLargeHeaders(t *testing.T) {
 	both(t, func(t *testing.T, e Engine) {
 		h := NewHost(e, roomy, nil)
-		h.Set([]Source{{"a", "function answer(a) {}", true, nil}})
+		h.Set([]Source{{Name: "a", Code: "function answer(a) {}", Allowed: true}})
 		ask := func(n int) Kind {
 			_, err := h.Answer("a", Message{Status: 200, Headers: map[string][]string{"x": {strings.Repeat("<", n)}}})
 			return KindOf(err)
@@ -460,7 +460,7 @@ func BenchmarkProcess(b *testing.B) {
 	var n atomic.Int32
 	h := NewHost(NewProcess(roomy, worker(nil, "serve", &n)), roomy, nil)
 	defer h.Close()
-	h.Set([]Source{{"a", `function connection(c) { return c.port === 443 }`, true, nil}})
+	h.Set([]Source{{Name: "a", Code: `function connection(c) { return c.port === 443 }`, Allowed: true}})
 	for b.Loop() {
 		if _, err := h.Connection("a", Connection{Names: []string{"a.example"}, Port: 443}); err != nil {
 			b.Fatal(err)

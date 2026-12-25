@@ -63,7 +63,7 @@ function request(r) { r.headers.x = String((0, eval)("(() => {" + r.url.slice(18
 func TestStorage(t *testing.T) {
 	onBoth(t, func(t *testing.T, h *Host) {
 		var saves atomic.Int32
-		h.Load(nil, func() { saves.Add(1) })
+		h.Load(Kept{}, func() { saves.Add(1) })
 		h.Set([]Source{open("A", "// @storage\n"+runs)})
 		for _, c := range [][2]string{
 			{`return storage.open + " " + storage.get("a") + " " + storage.set("a", 1) + " " + storage.get("a")`, "true undefined true 1"},
@@ -124,7 +124,7 @@ func TestStorage(t *testing.T) {
 func TestStorageAtStart(t *testing.T) {
 	h := NewHost(NewLocal(roomy), roomy, nil)
 	defer h.Close()
-	h.Load([]Saved{{Area: "own/a", Values: map[string]string{"n": "7"}}}, nil)
+	h.Load(Kept{Stores: []Saved{{Area: "own/a", Values: map[string]string{"n": "7"}}}}, nil)
 	h.Set([]Source{open("a", "// @storage\nconst n = storage.get('n'); function connection() { return n }")})
 	if got := say(t, h, "a", ""); got != "7" {
 		t.Error(got)
@@ -168,7 +168,7 @@ func TestShared(t *testing.T) {
 		// storage is emptied.
 		say(t, h, "b", `shared("more").set("x")`)
 		h.Set([]Source{c})
-		kept := h.Saved()
+		kept := h.Keep().Stores
 		if len(kept) != 2 || kept[1].Area != "shared/more" || len(kept[1].Values) != 0 || len(kept[1].Marks) != 2 {
 			t.Error(kept)
 		}
@@ -288,13 +288,13 @@ func TestTakenOverDoors(t *testing.T) {
 	for id := uint64(0); id < 5; id++ {
 		for _, area := range []string{"", "own/b", "own/c", "shared/x", "icloud/own/a"} {
 			if id != 3 || area != "own/c" {
-				h.commit(id, deeds{Writes: []Write{{area, "n", &v, 0}}, Sends: []send{{"c", "x"}, {"", "x"}}})
+				h.commit(id, deeds{Writes: []Write{{area, "n", &v, 0}}, Sends: []send{{"c", "x"}, {"", "x"}}, Calls: []call{{URL: "https://a.example/"}}})
 			}
 		}
 	}
 	h.commit(1, deeds{Writes: []Write{{"own/a", "", &v, 0}, {"own/a", "n", &bad, 0}, {"own/a", bad, &v, 0}, {"own/a", "n", &big, 0}, {"own/a", "n", &v, 9}, {"own/a", strings.Repeat("n", 257), &v, 0}}})
 	time.Sleep(50 * time.Millisecond)
-	for _, s := range h.Saved() {
+	for _, s := range h.Keep().Stores {
 		if len(s.Values) > 0 {
 			t.Errorf("%s: %d values", s.Area, len(s.Values))
 		}
@@ -318,7 +318,7 @@ func TestTakenOverDoors(t *testing.T) {
 func TestTrialDoors(t *testing.T) {
 	h := NewHost(NewLocal(roomy), roomy, nil)
 	defer h.Close()
-	h.Load([]Saved{{Area: "own/", Values: map[string]string{"x": "1"}}}, nil)
+	h.Load(Kept{Stores: []Saved{{Area: "own/", Values: map[string]string{"x": "1"}}}}, nil)
 	code := "// @storage\n// @shared s\n// @message to b\n" + runs
 	if r := h.Check(code); r.Err != nil || len(r.Info.Wishes) != 3 {
 		t.Errorf("%+v", r)
@@ -327,7 +327,7 @@ func TestTrialDoors(t *testing.T) {
 	if r.Err != nil || r.Connection.Word != "undefined2" {
 		t.Errorf("%+v", r)
 	}
-	if s := h.Saved(); len(s) != 1 || s[0].Values["x"] != "1" {
+	if s := h.Keep().Stores; len(s) != 1 || s[0].Values["x"] != "1" {
 		t.Error(s)
 	}
 	if r := h.Check("//\n// @shared"); r.Err == nil || r.Err.Line != 2 {

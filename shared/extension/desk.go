@@ -21,9 +21,12 @@ type access struct {
 	Stores map[string]string `json:"stores,omitempty"`
 	// To are the extensions it sends messages to, by match.ExtensionKey.
 	To []string `json:"to,omitempty"`
+	// Sites are the rules for the sites it reaches.
+	Sites []string `json:"sites,omitempty"`
 }
 
 func accessOf(name string, open []Wish) (a access) {
+	reaches := false
 	for _, w := range open {
 		switch w.Kind {
 		case WishStorage, WishShared:
@@ -33,7 +36,15 @@ func accessOf(name string, open []Wish) (a access) {
 			a.Stores[match.ExtensionKey(w.Name)] = w.Area(name)
 		case WishTo:
 			a.To = append(a.To, match.ExtensionKey(w.Name))
+		case WishNetwork:
+			reaches = true
+			a.Sites = append(a.Sites, w.Sites)
+		case WishExcept:
+			a.Sites = append(a.Sites, w.Sites)
 		}
+	}
+	if !reaches {
+		a.Sites = nil
 	}
 	return a
 }
@@ -51,6 +62,7 @@ func (a access) reads(area string) bool {
 type deeds struct {
 	Writes []Write
 	Sends  []send
+	Calls  []call
 }
 
 type send struct {
@@ -58,13 +70,14 @@ type send struct {
 	Text string
 }
 
-func (d deeds) none() bool { return len(d.Writes) == 0 && len(d.Sends) == 0 }
+func (d deeds) none() bool { return len(d.Writes) == 0 && len(d.Sends) == 0 && len(d.Calls) == 0 }
 
 const (
 	// writesMost is how many values a call can change, sendsMost how many
 	// messages it can send.
 	writesMost = 1000
 	sendsMost  = 16
+	callsMost  = 8
 	// TextLimit is the most bytes of a message to another extension.
 	TextLimit = 64 << 10
 )
@@ -90,7 +103,9 @@ type desk struct {
 	open   bool // in a call of a function
 	layers map[string]*layer
 	sends  []send
-	size   int // of all texts of the call
+	calls  []call
+	sites  *match.Set // of access.Sites, once it was needed
+	size   int        // of all texts of the call
 }
 
 // layer is what a call changed of an area.
@@ -102,7 +117,7 @@ type layer struct {
 }
 
 func (d *desk) begin() {
-	d.open, d.layers, d.sends, d.size = true, map[string]*layer{}, nil, 0
+	d.open, d.layers, d.sends, d.calls, d.size = true, map[string]*layer{}, nil, nil, 0
 }
 
 // end takes what lies there.
@@ -122,8 +137,8 @@ func (d *desk) end() (out deeds) {
 		}
 		return strings.Compare(a.Area+"\x00"+a.Name, b.Area+"\x00"+b.Name)
 	})
-	out.Sends = d.sends
-	d.open, d.layers, d.sends = false, nil, nil
+	out.Sends, out.Calls = d.sends, d.calls
+	d.open, d.layers, d.sends, d.calls = false, nil, nil, nil
 	return out
 }
 
@@ -231,6 +246,30 @@ func (d *desk) send(to, text string) error {
 	return nil
 }
 
+func (d *desk) fetch(c call) error {
+	if d.sites == nil {
+		d.sites = match.MustCompile(d.access.Sites)
+	}
+	size := len(c.Note) + len(c.URL)
+	if c.Body != nil {
+		size += len(*c.Body)
+	}
+	switch {
+	case !d.open:
+		return errors.New("a request can only be made inside a function that Snake calls")
+	case len(d.calls) >= callsMost:
+		return fmt.Errorf("one call can make %d requests at most", callsMost)
+	case d.size+size > d.limits.deeds():
+		return errTooMuch
+	}
+	if err := c.check(d.sites); err != nil {
+		return err
+	}
+	d.size += size
+	d.calls = append(d.calls, c)
+	return nil
+}
+
 // call is what the script reaches, through prelude.js or without it: it can
 // ask for anything, and gets only what is behind an open door. What is
 // behind a closed one reads as empty and writes as false.
@@ -250,6 +289,21 @@ func (d *desk) call(args []any) (any, error) {
 			return false, nil
 		}
 		return true, d.send(to, text(2))
+	case "network":
+		return len(d.access.Sites) > 0, nil
+	case "fetch":
+		if len(d.access.Sites) == 0 {
+			return false, nil
+		}
+		var c call
+		if err := json.Unmarshal([]byte(text(1)), &c); err != nil {
+			return nil, errors.New("the request cannot be read")
+		}
+		if len(args) > 2 && args[2] != nil {
+			b := text(2)
+			c.Body = &b
+		}
+		return true, d.fetch(c)
 	}
 	area, ok := d.access.Stores[match.ExtensionKey(text(1))]
 	switch text(0) {

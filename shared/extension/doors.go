@@ -2,6 +2,7 @@ package extension
 
 import (
 	"cmp"
+	"context"
 	"fmt"
 	"maps"
 	"slices"
@@ -64,13 +65,29 @@ type doors struct {
 	// knows is what it could have been told since its code runs: its notes
 	// end with that.
 	knows Marks
+	// could is what it could come to know with the doors that are open now.
+	could Marks
+	sites *match.Set // it reaches
+	loads []*download
+	// life ends with the open doors (end): so does what is on its way.
+	life context.Context
+	end  context.CancelFunc
 
-	wait []question // for it, that nobody else waits for
-	busy bool       // someone is at them
+	wait []errand // for it, that nobody else waits for
+	busy bool     // someone is at them
 
-	since time.Time // the beginning of a minute
-	sent  int       // in it
-	lost  bool      // said that messages were lost in it
+	since  time.Time // the beginning of a minute
+	sent   int       // messages in it
+	calls  int       // requests in it
+	lost   bool      // said in it that something was lost
+	flying int       // requests that are on their way
+}
+
+// errand is something to tell an extension; done, if not nil, gets what became
+// of it.
+type errand struct {
+	question
+	done func(error)
 }
 
 // doing is what the Host has for doors.
@@ -79,8 +96,12 @@ type doing struct {
 	// marks are those of the areas. An area keeps them until the person
 	// empties it, whatever is still in it. Under Host.mu.
 	marks map[string]Marks
-	// saved is told after each change of what Saved gives.
+	// saved is told after each change of what Keep gives.
 	saved func()
+
+	carrier Carrier
+	fetched map[string]time.Time // the last download, by fetchedKey
+	clock   *time.Timer          // for the next one
 }
 
 // behind is the Host as its engine sees it.
@@ -93,22 +114,44 @@ func (b behind) commit(id uint64, d deeds) { b.h.commit(id, d) }
 
 // reopen sets what k has behind its open doors. h.mu is held.
 func (h *Host) reopen(k *known) {
-	var open []Wish
-	k.from = map[string]bool{}
-	for _, w := range k.wishes {
-		if !slices.Contains(k.Open, w.Door) {
-			continue
-		}
-		open = append(open, w)
-		if w.Kind == WishFrom {
+	open := k.openWishes()
+	k.from, k.loads = map[string]bool{}, nil
+	for _, w := range open {
+		switch w.Kind {
+		case WishFrom:
 			k.from[match.ExtensionKey(w.Name)] = true
+		case WishDownload:
+			d := &download{Wish: w}
+			if at, ok := h.fetched[fetchedKey(k.Name, w)]; ok && !at.After(h.now()) {
+				d.next = at.Add(time.Duration(w.Every) * time.Minute)
+			}
+			k.loads = append(k.loads, d)
 		}
 	}
 	k.access = accessOf(k.Name, open)
+	k.sites = match.MustCompile(k.access.Sites)
+	k.life, k.end = context.WithCancel(context.Background())
 	k.knows, k.wait = Marks{}, nil
 	for _, area := range k.access.Stores {
 		k.knows.add(h.marks[area])
 	}
+}
+
+// shut ends what runs of k, and what it has on its way. h.mu is held.
+func (h *Host) shut(k *known) {
+	h.engine.forget(k.id)
+	k.id = 0
+	k.end()
+}
+
+// openWishes are those whose doors are open.
+func (k *known) openWishes() (open []Wish) {
+	for _, w := range k.wishes {
+		if w.Kind == WishExcept || slices.Contains(k.Open, w.Door) {
+			open = append(open, w)
+		}
+	}
+	return open
 }
 
 // tells notes what a question tells k, before it is asked. h.mu is held.
@@ -142,6 +185,9 @@ func (h *Host) commit(id uint64, d deeds) {
 	for _, s := range d.Sends {
 		h.pass(k, s)
 	}
+	for _, c := range d.Calls {
+		h.fetch(k, c)
+	}
 	saved := h.saved
 	h.mu.Unlock()
 	if changed && saved != nil {
@@ -153,7 +199,7 @@ func (h *Host) write(k *known, all []Write) (changed bool) {
 	var good []Write
 	marked := map[string]bool{}
 	for _, w := range all {
-		if !k.access.reads(w.Area) || w.Name == "" || len(w.Name) > valueName || !utf8.ValidString(w.Name) || w.Value != nil && !utf8.ValidString(*w.Value) {
+		if !k.access.reads(w.Area) || w.Name == "" || len(w.Name) > valueName || !clear(w.Name) || w.Value != nil && !clear(*w.Value) {
 			continue
 		}
 		good = append(good, w)
@@ -177,20 +223,15 @@ func (h *Host) write(k *known, all []Write) (changed bool) {
 	return h.stores.apply(good) || changed
 }
 
+// clear says whether a text of a script is what the script's desk gives.
+func clear(s string) bool { return utf8.ValidString(s) }
+
 func (h *Host) pass(k *known, s send) {
-	if !slices.Contains(k.access.To, s.To) || len(s.Text) > TextLimit || !utf8.ValidString(s.Text) {
+	if !slices.Contains(k.access.To, s.To) || len(s.Text) > TextLimit || !clear(s.Text) {
 		return
 	}
-	now := h.now()
-	if since := now.Sub(k.since); since < 0 || since >= time.Minute {
-		k.since, k.sent, k.lost = now, 0, false
-	}
-	lose := func(why string) {
-		if !k.lost {
-			k.lost = true
-			k.write(Line{Time: now, Text: why, Problem: true})
-		}
-	}
+	h.minute(k)
+	lose := func(why string) { k.lose(h.now(), why) }
 	if k.sent++; k.sent > aMinute {
 		lose(fmt.Sprintf("it sent more than %d messages in a minute: the others are lost", aMinute))
 		return
@@ -207,13 +248,29 @@ func (h *Host) pass(k *known, s send) {
 	to.knows.add(k.knows)
 	h.post(to, question{Function: OnMessage, Body: &s.Text, Head: encode(struct {
 		From string `json:"from"`
-	}{k.Name})})
+	}{k.Name})}, nil)
+}
+
+// minute begins to count anew when one is over.
+func (h *Host) minute(k *known) {
+	now := h.now()
+	if since := now.Sub(k.since); since < 0 || since >= time.Minute {
+		k.since, k.sent, k.calls, k.lost = now, 0, 0, false
+	}
+}
+
+// lose writes once in a minute that something was lost.
+func (k *known) lose(now time.Time, why string) {
+	if !k.lost {
+		k.lost = true
+		k.write(Line{Time: now, Text: why, Problem: true})
+	}
 }
 
 // post asks k something that nobody waits for, after what already does. h.mu
 // is held.
-func (h *Host) post(k *known, q question) {
-	k.wait = append(k.wait, q)
+func (h *Host) post(k *known, q question, done func(error)) {
+	k.wait = append(k.wait, errand{q, done})
 	if !k.busy {
 		k.busy = true
 		go h.work(k)
@@ -232,10 +289,12 @@ func (h *Host) work(k *known) {
 		k.wait = k.wait[1:]
 		name := k.Name
 		h.mu.Unlock()
-		err := h.ask(name, q, true, func(reply) *Error { return nil })
-		if KindOf(err) == Busy {
+		err := h.ask(name, q.question, true, func(reply) *Error { return nil })
+		if q.done != nil {
+			q.done(err)
+		} else if kind := KindOf(err); kind == Busy || kind == Large {
 			h.mu.Lock()
-			k.write(Line{Time: h.now(), Text: "it was too busy for a message, which is lost", Problem: true})
+			k.write(Line{Time: h.now(), Text: "a message or an answer is lost: " + err.Error(), Problem: true})
 			h.mu.Unlock()
 		}
 	}
@@ -248,8 +307,16 @@ type Saved struct {
 	Marks  []Mark            `json:"marks,omitempty"`
 }
 
-// Saved are all storages that hold something or have marks.
-func (h *Host) Saved() []Saved {
+// Kept is what is to outlast the program.
+type Kept struct {
+	Stores []Saved `json:"stores"`
+	// Fetched is when each download came last.
+	Fetched map[string]time.Time `json:"fetched,omitempty"`
+}
+
+// Keep gives all storages that hold something or have marks, and what else is
+// to be saved.
+func (h *Host) Keep() Kept {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	names := h.stores.used()
@@ -265,16 +332,19 @@ func (h *Host) Saved() []Saved {
 			out = append(out, s)
 		}
 	}
-	return out
+	return Kept{out, maps.Clone(h.fetched)}
 }
 
-// Load puts back what Saved gave, before the first Set. saved is called after
+// Load puts back what Keep gave, before the first Set. saved is called after
 // each change from then on; it must not call the Host, nor wait.
-func (h *Host) Load(all []Saved, saved func()) {
+func (h *Host) Load(all Kept, saved func()) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	for _, s := range all {
+	for _, s := range all.Stores {
 		h.put(s)
+	}
+	if all.Fetched != nil {
+		h.fetched = maps.Clone(all.Fetched)
 	}
 	h.saved = saved
 }
@@ -294,6 +364,7 @@ func (h *Host) put(s Saved) {
 			k.knows.add(h.marks[s.Area])
 		}
 	}
+	h.foresee(h.have)
 	h.engine.changed(s.Area)
 }
 

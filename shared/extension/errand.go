@@ -1,0 +1,305 @@
+package extension
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/irisariuan/snake-core/shared/match"
+)
+
+// What extensions get from the network. A script asks and goes on; what
+// arrives is told to a function of it later.
+
+// call is a request as a script wants it.
+type call struct {
+	URL     string              `json:"url"`
+	Method  string              `json:"method"`
+	Headers map[string][]string `json:"headers"`
+	// Note comes back with the answer, so that the script knows which it is.
+	Note string  `json:"note"`
+	Body *string `json:"-"`
+}
+
+// Order is what a Carrier brings.
+type Order struct {
+	Name    string // of the extension
+	URL     string
+	Method  string
+	Headers map[string][]string
+	Body    *string
+	// Allowed says whether a site may be asked, also one that the first
+	// leads to.
+	Allowed func(site string) bool
+	Most    int // bytes of the answer
+}
+
+// Arrival is what came. Body is nil with an error.
+type Arrival struct {
+	URL     string
+	Status  int
+	Headers map[string][]string
+	Body    *string
+}
+
+// Carrier asks sites for extensions (package reach).
+type Carrier func(ctx context.Context, o Order) (Arrival, error)
+
+const (
+	// callsMinute and callsAtOnce are the most requests of an extension.
+	callsMinute = 30
+	callsAtOnce = 4
+	callHeaders = 64 << 10
+	// soon is how long after a download that failed the next try is, at
+	// first; each time twice as long.
+	soon = 5 * time.Minute
+)
+
+// read checks a request that a script wants, in the script's place and again
+// in the Host.
+func (c *call) check(sites *match.Set) error {
+	u, err := Address(c.URL)
+	if err != nil {
+		return err
+	}
+	if !Reaches(sites, u.Hostname()) {
+		return fmt.Errorf("the code does not ask for this site at its top: // @network %s", u.Hostname())
+	}
+	c.URL = u.String()
+	switch c.Method = strings.ToUpper(c.Method); c.Method {
+	case "":
+		c.Method = http.MethodGet
+	case http.MethodGet, http.MethodHead, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete, http.MethodOptions:
+	default:
+		return errors.New("the method is not allowed")
+	}
+	if c.Body != nil && (c.Method == http.MethodGet || c.Method == http.MethodHead) {
+		return errors.New("a request with this method has no body")
+	}
+	size := len(c.Note)
+	for name, values := range c.Headers {
+		if !token(name) || fixed[strings.ToLower(name)] {
+			return errors.New("this header cannot be sent: " + short(name))
+		}
+		for _, v := range values {
+			size += len(name) + len(v)
+			if strings.ContainsFunc(v, func(r rune) bool { return r < ' ' && r != '\t' || r == 0x7f }) {
+				return errors.New("a header has a line break or another sign that is not allowed: " + short(name))
+			}
+		}
+	}
+	if size > callHeaders {
+		return errors.New("the headers are too long")
+	}
+	return nil
+}
+
+// Carry sets who asks sites, and begins with the downloads; nil: nobody does.
+func (h *Host) Carry(c Carrier) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.carrier = c
+	h.plan()
+}
+
+// opened reports whether the network is open to k as things are: not if it
+// knows, or could come to know, more than the person was told when they opened
+// it. h.mu is held.
+func (k *known) opened() bool {
+	for _, all := range []Marks{k.knows, k.could} {
+		for m := range all {
+			if !slices.Contains(k.Told, m) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// fetch has a request of k carried. h.mu is held.
+func (h *Host) fetch(k *known, c call) {
+	if len(k.access.Sites) == 0 || c.check(k.sites) != nil || c.Body != nil && !clear(*c.Body) || !clear(c.Note) {
+		return // only a process that was taken over gets here
+	}
+	h.minute(k)
+	answer := func(a Arrival, err error) { h.arrived(k, c.Note, a, err) }
+	a := Arrival{URL: c.URL}
+	switch {
+	case !k.opened():
+		k.lose(h.now(), "its network is closed: it could know more by now than you were told. Allow it again to open it")
+		return
+	case h.carrier == nil:
+		answer(a, errors.New("nothing is routed at the moment"))
+		return
+	case k.calls >= callsMinute:
+		k.lose(h.now(), fmt.Sprintf("it made more than %d requests in a minute: the others are lost", callsMinute))
+		answer(a, errors.New("these are too many requests"))
+		return
+	case k.flying >= callsAtOnce:
+		answer(a, fmt.Errorf("%d requests are on their way already", callsAtOnce))
+		return
+	}
+	k.calls++
+	k.flying++
+	id, ctx, carry := k.id, k.life, h.carrier
+	sites := k.sites
+	o := Order{Name: k.Name, URL: c.URL, Method: c.Method, Headers: c.Headers, Body: c.Body, Most: h.limits.Body,
+		Allowed: func(site string) bool { return Reaches(sites, site) }}
+	go func() {
+		got, err := carry(ctx, o)
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		k.flying--
+		if k.id != id {
+			return // closed or changed meanwhile
+		}
+		if got.URL == "" {
+			got.URL = c.URL
+		}
+		h.arrived(k, c.Note, got, err)
+	}()
+}
+
+// arrived tells k what became of a request. h.mu is held.
+func (h *Host) arrived(k *known, note string, a Arrival, err error) {
+	head := struct {
+		URL     string              `json:"url"`
+		Status  int                 `json:"status"`
+		Headers map[string][]string `json:"headers"`
+		Note    string              `json:"note"`
+		Error   string              `json:"error,omitempty"`
+	}{a.URL, a.Status, a.Headers, note, ""}
+	if head.Headers == nil {
+		head.Headers = map[string][]string{}
+	}
+	if err != nil {
+		head.Error, a.Body = short(strings.ToValidUTF8(err.Error(), "\uFFFD")), nil
+	}
+	h.post(k, question{Function: OnArrived, Head: encode(head), Body: a.Body}, nil)
+}
+
+// download is a download of an extension and how it goes.
+type download struct {
+	Wish
+	next   time.Time
+	wait   time.Duration // before the next try after a failure
+	flying bool
+}
+
+// fetchedKey is what the time of a download is kept by.
+func fetchedKey(name string, w Wish) string { return match.ExtensionKey(name) + " " + w.Door }
+
+// plan sets the clock for the next download. h.mu is held.
+func (h *Host) plan() {
+	if h.clock != nil {
+		h.clock.Stop()
+		h.clock = nil
+	}
+	if h.carrier == nil {
+		return
+	}
+	var next time.Time
+	any := false
+	for _, k := range h.have {
+		if k.id == 0 {
+			continue
+		}
+		for _, d := range k.loads {
+			if !d.flying && (!any || d.next.Before(next)) {
+				next, any = d.next, true
+			}
+		}
+	}
+	if any {
+		h.clock = time.AfterFunc(max(next.Sub(h.now()), 0), h.download)
+	}
+}
+
+// download begins all that are due.
+func (h *Host) download() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	defer h.plan()
+	if h.carrier == nil {
+		return
+	}
+	now := h.now()
+	for _, k := range h.have {
+		if k.id == 0 {
+			continue
+		}
+		for _, d := range k.loads {
+			if !d.flying && !d.next.After(now) {
+				d.flying = true
+				go h.bring(k, k.id, d, h.carrier, k.life, k.Name)
+			}
+		}
+	}
+}
+
+func (h *Host) bring(k *known, id uint64, d *download, carry Carrier, life context.Context, name string) {
+	a, err := carry(life, Order{Name: name, URL: d.URL, Method: http.MethodGet, Most: h.limits.Body,
+		// Only the site that the person was shown.
+		Allowed: func(site string) bool { return site == d.Host }})
+	if err == nil && a.Status != http.StatusOK {
+		err = fmt.Errorf("the site answered with status %d", a.Status)
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if k.id != id {
+		return
+	}
+	if err != nil {
+		k.write(Line{Time: h.now(), Text: short("the download " + d.Name + " failed: " + strings.ToValidUTF8(err.Error(), "\uFFFD")), Problem: true})
+		h.again(d)
+		return
+	}
+	h.post(k, question{Function: OnDownloaded, Body: a.Body, Head: encode(struct {
+		Name string `json:"name"`
+		URL  string `json:"url"`
+	}{d.Name, d.URL})}, func(told error) { // h.mu is not held
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		if k.id != id {
+			return
+		}
+		if kind := KindOf(told); kind == Busy || kind == Paused || kind == Stopped {
+			h.again(d) // it did not get it
+			return
+		}
+		now := h.now()
+		h.fetched[fetchedKey(k.Name, d.Wish)] = now
+		d.flying, d.wait, d.next = false, 0, now.Add(time.Duration(d.Every)*time.Minute)
+		h.plan()
+		if h.saved != nil {
+			h.saved()
+		}
+	})
+}
+
+func (h *Host) again(d *download) {
+	d.wait = min(max(2*d.wait, soon), time.Duration(d.Every)*time.Minute)
+	d.flying, d.next = false, h.now().Add(d.wait)
+	h.plan()
+}
+
+// Anew has the downloads of an extension fetched now, as its code is new.
+func (h *Host) Anew(name string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for key := range h.fetched {
+		if strings.HasPrefix(key, match.ExtensionKey(name)+" ") {
+			delete(h.fetched, key)
+		}
+	}
+	if k := h.have[match.ExtensionKey(name)]; k != nil {
+		for _, d := range k.loads {
+			d.next, d.wait = time.Time{}, 0
+		}
+		h.plan()
+	}
+}
