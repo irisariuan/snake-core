@@ -90,14 +90,16 @@ func TestFrames(t *testing.T) {
 		cut          bool
 		more         []string
 	}{
-		"one":       {mt: "application/grpc", in: framed(0, one), want: "1: 1"},
-		"empty":     {mt: "application/grpc+proto", in: framed(0, ""), want: "// 0 bytes"},
-		"several":   {mt: "application/grpc", in: framed(0, one) + framed(1, zipped(two)), more: []string{"grpc-encoding: gzip"}, want: "// #1\n1: 1\n\n// #2\n2: \"two\""},
-		"other":     {mt: "application/grpc", in: framed(1, "\x01\x02"), more: []string{"grpc-encoding: snappy"}, want: "// snappy\n01 02 // 2 bytes"},
-		"no gzip":   {mt: "application/grpc", in: framed(1, "\x01\x02"), more: []string{"grpc-encoding: gzip"}, want: "// gzip\n01 02 // 2 bytes"},
-		"cut":       {mt: "application/grpc", in: framed(0, one) + framed(0, two)[:8], cut: true, want: "// #1\n1: 1\n\n// #2\n2: \"t\""},
-		"cut empty": {mt: "application/grpc", in: framed(0, two)[:5], cut: true, want: "…"},
-		"deflate":   {mt: "application/grpc", in: framed(1, deflated(one)) + framed(1, deflated(two)), more: []string{"grpc-encoding: deflate"}, want: "// #1\n1: 1\n\n// #2\n2: \"two\""},
+		"one":        {mt: "application/grpc", in: framed(0, one), want: "1: 1"},
+		"empty":      {mt: "application/grpc+proto", in: framed(0, ""), want: "// 0 bytes"},
+		"several":    {mt: "application/grpc", in: framed(0, one) + framed(1, zipped(two)), more: []string{"grpc-encoding: gzip"}, want: "// #1\n1: 1\n\n// #2\n2: \"two\""},
+		"other":      {mt: "application/grpc", in: framed(1, "\x01\x02"), more: []string{"grpc-encoding: snappy"}, want: "// snappy\n01 02 // 2 bytes"},
+		"no gzip":    {mt: "application/grpc", in: framed(1, "\x01\x02"), more: []string{"grpc-encoding: gzip"}, want: "// gzip\n01 02 // 2 bytes"},
+		"cut":        {mt: "application/grpc", in: framed(0, one) + framed(0, two)[:8], cut: true, want: "// #1\n1: 1\n\n// #2\n2: \"t\""},
+		"cut empty":  {mt: "application/grpc", in: framed(0, two)[:5], cut: true, want: "…"},
+		"cut zipped": {mt: "application/grpc", in: framed(1, zipped(two))[:5], cut: true, more: []string{"grpc-encoding: gzip"}, want: "…"},
+		"zipped 0":   {mt: "application/grpc", in: framed(1, ""), more: []string{"grpc-encoding: gzip"}, want: "// 0 bytes"},
+		"deflate":    {mt: "application/grpc", in: framed(1, deflated(one)) + framed(1, deflated(two)), more: []string{"grpc-encoding: deflate"}, want: "// #1\n1: 1\n\n// #2\n2: \"two\""},
 		"too much": {mt: "application/grpc-web", in: framed(1, zipped(length(1, strings.Repeat("\xff", 300<<10)))) + framed(1, zipped(two)) + framed(1, zipped(two)) + framed(0x81, zipped("grpc-status:0\r\n")),
 			more: []string{"grpc-encoding: gzip"}, want: "// #1\n1: " + strings.Repeat("ff ", 64) + "… // 262140 bytes\n…\n\n…\n\ngrpc-status: 0\n"},
 		"cut header": {mt: "application/grpc", in: framed(0, one) + "\x00\x00", cut: true, want: "1: 1"},
@@ -130,12 +132,13 @@ func TestProtobufBounds(t *testing.T) {
 		bomb.WriteString(framed(1, zipped(strings.Repeat("\x08\x01", 1<<20))))
 	}
 	for name, b := range map[string]*Body{
-		"deep":   answer("application/protobuf", deep, false),
-		"groups": answer("application/protobuf", strings.Repeat("\x0b", deepCheck)+strings.Repeat("\x0c", deepCheck), false),
-		"many":   answer("application/protobuf", strings.Repeat("\x08\x01", 128<<10), false),
-		"frames": answer("application/grpc", strings.Repeat(framed(0, ""), 50<<10), false),
-		"zipped": answer("application/grpc", strings.Repeat(framed(1, zipped("")), 9000), false, "grpc-encoding: gzip"),
-		"bomb":   answer("application/grpc", bomb.String(), false, "grpc-encoding: gzip"),
+		"deep":    answer("application/protobuf", deep, false),
+		"groups":  answer("application/protobuf", strings.Repeat("\x0b", deepCheck)+strings.Repeat("\x0c", deepCheck), false),
+		"many":    answer("application/protobuf", strings.Repeat("\x08\x01", 128<<10), false),
+		"frames":  answer("application/grpc", strings.Repeat(framed(0, ""), 50<<10), false),
+		"trailer": answer("application/grpc-web", framed(0x80, strings.Repeat("\n", 256<<10)), false),
+		"zipped":  answer("application/grpc", strings.Repeat(framed(1, zipped("")), 9000), false, "grpc-encoding: gzip"),
+		"bomb":    answer("application/grpc", bomb.String(), false, "grpc-encoding: gzip"),
 	} {
 		n, runs := len(shown(b)), 0
 		for _, l := range b.Blocks {
@@ -143,6 +146,9 @@ func TestProtobufBounds(t *testing.T) {
 		}
 		if b.Format == "" || n > linesMax+1<<10 || runs > runsMax+1+len(b.Blocks) {
 			t.Errorf("%s: %q, %d bytes in %d runs", name, b.Format, n, runs)
+		}
+		if strings.HasSuffix(shown(b), "…\n…") {
+			t.Errorf("%s: twice", name)
 		}
 		if name != "deep" && name != "groups" && !strings.HasSuffix(shown(b), "\n…") {
 			t.Errorf("%s: it does not say that there is more", name)

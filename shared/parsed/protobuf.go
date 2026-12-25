@@ -157,7 +157,7 @@ func (p *pieces) frames(list []frame, encoding string) {
 			p.add("", "\n")
 		}
 		more := false
-		if f.compressed && zipped {
+		if f.compressed && zipped && len(f.data) > 0 {
 			data, short, ok := u.unzip(f.data, last)
 			if !ok {
 				p.add("comment", "// "+clean(encoding))
@@ -171,6 +171,9 @@ func (p *pieces) frames(list []frame, encoding string) {
 		switch {
 		case f.trailer:
 			for l := range strings.Lines(string(f.data)) {
+				if p.full() {
+					break
+				}
 				name, v, _ := strings.Cut(strings.TrimRight(l, "\r\n"), ":")
 				p.add("key", clean(name))
 				p.add("", ": "+clean(strings.TrimSpace(v))+"\n")
@@ -187,7 +190,7 @@ func (p *pieces) frames(list []frame, encoding string) {
 		default:
 			p.bytes(f.data)
 		}
-		if more {
+		if more && !p.ended {
 			p.add("comment", "\n…")
 		}
 	}
@@ -202,8 +205,8 @@ type unzipper struct {
 	zlib     io.ReadCloser
 }
 
-// unzip returns what is left for a message, and for a last one a little in any
-// case. short: that is not all of it.
+// unzip returns up to what is left for a message, and of a last one a little in
+// any case. short: that is not all of it.
 func (u *unzipper) unzip(b []byte, last bool) (out []byte, short, ok bool) {
 	r, err := u.reader(bytes.NewReader(b))
 	if err != nil {
@@ -211,7 +214,7 @@ func (u *unzipper) unzip(b []byte, last bool) (out []byte, short, ok bool) {
 	}
 	most := u.left
 	if last {
-		most = max(most, lastMost)
+		most = lastMost
 	}
 	out, err = io.ReadAll(io.LimitReader(r, most+1))
 	if short = int64(len(out)) > most; short {
