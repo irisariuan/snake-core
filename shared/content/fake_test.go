@@ -40,7 +40,7 @@ func TestFakeForLetsGo(t *testing.T) {
 	for text, want := range map[string]*Rule{"id=7": r, "id=8": any} {
 		b := &openBody{strings.NewReader(text), make(chan struct{})}
 		req := &http.Request{Method: "POST", URL: &url.URL{Path: "/"}, Header: http.Header{"Content-Type": {"text/plain"}}, Body: b}
-		if hit, err := FakeFor([]*Rule{r, any}, req, "a.test", "/", false); hit != want || err != nil {
+		if hit, err := FakeFor([]*Rule{r, any}, req, Request{Host: "a.test", Path: "/", Method: req.Method}, false); hit != want || err != nil {
 			t.Fatal(text, hit, err)
 		}
 		select {

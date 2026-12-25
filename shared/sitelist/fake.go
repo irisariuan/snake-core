@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -22,7 +23,7 @@ import (
 //	fake[header="Set-Cookie: a=1; Path=/"]:example.com;text:id=7;body:"one\ntwo"
 //
 // The options are status= (200), type= (the Content-Type, else guessed from
-// the body), header= and method= (both may stand there several times), delay=,
+// the body), header= and method= (both may stand there several times), param= and reqheader= (see edit.go), delay=,
 // vars=true ({path} and others stand for parts of the request), as=base64 (for
 // a body that is no text), and part=, regex= and app= as elsewhere. Values are
 // written as everywhere, see Unquote. With ;text: it is for the requests that
@@ -162,6 +163,9 @@ type Fake struct {
 	// Site with its path, as in the line. "*": every site that is opened.
 	Site    string   `json:"site"`
 	Methods []string `json:"methods,omitempty"`
+	// Params and ReqHeaders a request must have: "id=1", "X-Test: 1", or a name.
+	Params     []string `json:"params,omitempty"`
+	ReqHeaders []string `json:"req_headers,omitempty"`
 	// Text a request must have, in Part of it ("": anywhere).
 	Text  string   `json:"text,omitempty"`
 	Part  string   `json:"part,omitempty"`
@@ -212,6 +216,10 @@ func ReadFake(line string) (f Fake, ok bool) {
 		switch p.Name {
 		case "type":
 			f.Type = v
+		case "param":
+			f.Params = append(f.Params, v)
+		case "reqheader":
+			f.ReqHeaders = append(f.ReqHeaders, v)
 		case "header":
 			k, v, _ := strings.Cut(v, ":")
 			f.Headers = append(f.Headers, Header{strings.TrimSpace(k), strings.TrimSpace(v)})
@@ -242,6 +250,12 @@ func (f Fake) Line() (string, error) {
 	}
 	if len(f.Methods) > 0 {
 		add("method", strings.Join(f.Methods, ","))
+	}
+	for _, v := range f.Params {
+		add("param", v)
+	}
+	for _, v := range f.ReqHeaders {
+		add("reqheader", v)
 	}
 	if v := strings.TrimSpace(f.Type); v != "" {
 		add("type", v)
@@ -312,7 +326,7 @@ func (f Fake) Line() (string, error) {
 		return "", err
 	}
 	// Nothing of one part may have become another one.
-	if g, ok := ReadFake(line); !ok || g.Text != text || g.Body != f.Body || len(g.Headers) != len(f.Headers) {
+	if g, ok := ReadFake(line); !ok || g.Text != text || g.Body != f.Body || len(g.Headers) != len(f.Headers) || !slices.Equal(g.Params, f.Params) || !slices.Equal(g.ReqHeaders, f.ReqHeaders) {
 		return "", errFakeSite
 	}
 	if note != "" {

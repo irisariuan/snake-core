@@ -100,7 +100,8 @@ func Try(h *inspect.Hub, id uint64, o Options) (Result, error) {
 	if out.NoAnswer = !answered; answered {
 		out.Answer = answer.State
 	}
-	q := content.Request{Host: host, Path: u.Path, Method: req.Method, Status: answer.Status}
+	q := content.Request{Host: host, Path: u.Path, Method: req.Method, Status: answer.Status,
+		Query: content.ParseQuery(u.RawQuery), Header: headers(req.Headers), Answer: headers(answer.Headers)}
 	if q.Path == "" {
 		q.Path = "/"
 	}

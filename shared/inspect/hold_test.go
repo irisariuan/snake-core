@@ -101,11 +101,27 @@ func TestHold(t *testing.T) {
 		req.Header.Get("X-A") != "" || req.Header.Get("X-B") != "2" || req.Header.Get("Keep-Alive") != "3" {
 		t.Fatalf("%+v %s", req, b)
 	}
+	// Rules go by what the person asked for.
+	if q := x.asked("site.test", 0); q.Path != "/c" || len(q.Query) != 0 || q.Header.Get("X-A") != "" || q.Header.Get("X-B") != "2" || q.Header["User-Agent"] != nil {
+		t.Fatalf("%+v", q)
+	}
 	if ev, _ := h.Event(id); ev.Held != HeldChanged || ev.Path != "/c" || ev.ReqBody != "three" || !ev.Edited {
 		t.Fatalf("%+v", ev)
 	}
 	if err := h.LetGo(id, Answer{}); err == nil {
 		t.Fatal("answered twice")
+	}
+
+	// What a rule changed and the person left alone stays as the app sent it.
+	x, req = held(h, "one", ctx)
+	x.sent = http.Header{"X-A": {"app"}}
+	id, out = hold(t, h, x, req)
+	d, _ = h.Draft(id)
+	d.Headers = append(d.Headers, "x-b: 2")
+	h.LetGo(id, Answer{Draft: &d})
+	ended(t, out)
+	if x.sent.Get("X-A") != "app" || x.sent.Get("X-B") != "2" || req.Header.Get("X-A") != "1" {
+		t.Fatalf("%v", x.sent)
 	}
 
 	x, req = held(h, "one", ctx)

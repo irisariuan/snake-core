@@ -465,18 +465,26 @@ func edited(h http.Header, replaces bool) {
 	}
 }
 
-// Ask changes the headers of a request so that the picked rules for the
-// body of its answer can apply.
+// Ask changes the headers of a request so that the picked rules for its answer
+// can apply.
 func Ask(rules []*Rule, req *http.Request) {
 	if req.Method != http.MethodGet {
 		return // in others, conditions guard what is stored at the site
 	}
 	h := req.Header
+	if slices.ContainsFunc(rules, func(r *Rule) bool { return len(r.Answered) > 0 }) {
+		// That nothing has changed is said without most of the headers.
+		h.Del("If-None-Match")
+		h.Del("If-Modified-Since")
+	}
 	switch h.Get("Sec-Fetch-Dest") {
 	case "audio", "font", "image", "video":
 		return // no text
 	}
 	for _, r := range rules {
+		if r.Where != Body && r.Action != Extension {
+			continue
+		}
 		if !r.edits() && r.Action != Block && r.Action != Extension {
 			continue
 		}
