@@ -198,8 +198,14 @@ func (x *Exchange) editReply(resp *http.Response, r, was *Reply) {
 	}
 	h.Set("Cache-Control", "no-store")
 	for k, v := range resp.Header {
-		if ofBody(k) || slices.EqualFunc(v, h[k], func(v, now string) bool { return asText(v) == now }) {
+		if ofBody(k) {
 			h[k] = v
+			continue
+		}
+		for i, now := range h[k] {
+			if j := slices.IndexFunc(v, func(v string) bool { return asText(v) == now }); j >= 0 {
+				h[k][i] = v[j]
+			}
 		}
 	}
 	// A 304 may say how long the body is that it does not have.

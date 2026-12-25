@@ -209,6 +209,7 @@ func TestHoldAnswer(t *testing.T) {
 	// An odd status can stay, and so does a header that is not UTF-8.
 	id, out = holdAnswer(t, h, asking(h, "GET", ctx), answer(999, "a", "Content-Type", "text/plain", "X-Name", "caf\xe9\xe9"))
 	r, _ = h.Reply(id)
+	r.Headers = append(r.Headers, "x-name: added")
 	j, _ := json.Marshal(r)
 	r = Reply{}
 	_ = json.Unmarshal(j, &r)
