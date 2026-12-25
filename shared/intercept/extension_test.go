@@ -342,14 +342,14 @@ func TestExtensionTurns(t *testing.T) {
 		{Name: "B", Allowed: true, Code: `function answer(a) { a.body += a.headers["content-type"] + a.headers.etag; }`},
 	})
 	r.Hub.SetContent(true)
-	if err := r.Hub.Hold([]string{"example.com"}); err != nil {
+	if err := r.Hub.Hold([]string{"example.com"}, ""); err != nil {
 		t.Fatal(err)
 	}
 	req, _ := http.NewRequest("GET", "https://example.com/mine", nil)
 	if s, b := statusOf(t, c, req); s != 200 || b != "me" {
 		t.Errorf("%d %q", s, b)
 	}
-	_ = r.Hub.Hold(nil)
+	_ = r.Hub.Hold(nil, "")
 	req, _ = http.NewRequest("GET", "https://example.com/x", nil)
 	if s, b := statusOf(t, c, req); s != 200 || b != "helloétext/plain; charset=utf-8undefined" {
 		t.Errorf("%d %q", s, b)
