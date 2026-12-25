@@ -353,3 +353,42 @@ func TestHoldAnswerBefore(t *testing.T) {
 		}
 	}
 }
+
+// All of the body taken out, by the person or a rule, is a change too, and so
+// are the first headers.
+func TestBeforeEmptied(t *testing.T) {
+	h := holdingAnswers(t)
+	for _, how := range []string{"person", "rule", "headers"} {
+		var rules []content.Rule
+		if how == "rule" {
+			rules = append(rules, rule("download", "body", "one", "replace", "", false))
+		}
+		x := asking(h, "GET", context.Background(), rules...)
+		resp := answer(200, "one", "Content-Type", "text/plain")
+		if how == "headers" {
+			resp.Header = http.Header{}
+		}
+		id, out := holdAnswer(t, h, x, resp)
+		r, _ := h.Reply(id)
+		switch how {
+		case "person":
+			r.Body = ""
+		case "headers":
+			r.Headers = []string{"x-new: 1"}
+		}
+		if err := h.LetReplyGo(id, ReplyAnswer{Reply: &r}); err != nil {
+			t.Fatal(err)
+		}
+		got(t, out)
+		ev, _ := h.Event(id)
+		came, _ := ev.Answer(true)
+		went, _ := ev.Answer(false)
+		if how == "headers" {
+			if came.Header("x-new") != "" || went.Header("x-new") != "1" {
+				t.Errorf("%+v %+v", came, went)
+			}
+		} else if came.Body != "one" || went.Body != "" || went.State != "" {
+			t.Errorf("%s: %+v %+v", how, came, went)
+		}
+	}
+}

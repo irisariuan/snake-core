@@ -346,6 +346,18 @@ func diff(a, b []string, cutA, cutB bool) (edits []edit, endA, endB int) {
 		out = append(out, e)
 	}
 	n := len(out)
+	if n > 0 { // the same for one with pieces on both sides
+		e := &out[n-1]
+		pairs := min(e.A1-e.A0, e.B1-e.B0)
+		i, j := e.A0+pairs, e.B0+pairs
+		for pairs > 0 && i < len(a) && j < len(b) && same(i, j) {
+			i, j = i+1, j+1
+		}
+		if i > e.A0+pairs && (i == len(a) && cutA || j == len(b) && cutB) {
+			e.A1, e.B1 = e.A0+pairs, e.B0+pairs
+			return out, i, j
+		}
+	}
 	if n == 0 || out[n-1].A1 != len(a) || out[n-1].B1 != len(b) {
 		return out, len(a), len(b)
 	}

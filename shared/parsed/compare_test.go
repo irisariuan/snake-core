@@ -185,6 +185,7 @@ func TestCompare(t *testing.T) {
 		{inspect.Side{Body: "the\nsite\nsaid", State: inspect.BodyCut}, inspect.Side{Body: "one\ntwo"}, "-[the]\n-[site]\n-[said]\n+[one]\n+[two]\n"},
 		{inspect.Side{Body: "a\nb\nt1\nt2\nt", State: inspect.BodyCut}, inspect.Side{Body: "a\nb\ni1\ni2\nt1\nt2\nt3"}, " a\n b\n+[i1]\n+[i2]\n t1\n t2\n t\n"},
 		{inspect.Side{Body: `"John Smith"`, State: inspect.BodyCut}, inspect.Side{Body: `"xx", "b": 1`, State: inspect.BodyCut}, "-\"[John] [Smith]\"\n+\"[xx\",] \"…\n"},
+		{inspect.Side{Body: "a\nold\n1\n2\n1\n2", State: inspect.BodyCut}, inspect.Side{Body: "a\nnewer\n1\n2", State: inspect.BodyCut}, " a\n-[old]\n+[newer]\n 1\n 2\n"},
 		{inspect.Side{Body: "x\u202e"}, inspect.Side{}, "-[x\\u{202e}]\n"},
 		{inspect.Side{Body: "same"}, inspect.Side{Body: "same"}, ""},
 		{inspect.Side{State: inspect.BodyMissing}, inspect.Side{Body: "same"}, ""},

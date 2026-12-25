@@ -237,7 +237,7 @@ func (x *Exchange) editReply(resp *http.Response, r, was *Reply) {
 	x.mu.Lock()
 	defer x.mu.Unlock()
 	if b := x.was(); b.RespHeaders == nil { // else rules had changed them, too
-		b.RespHeaders = x.ev.RespHeaders
+		b.RespHeaders = append([]string{}, x.ev.RespHeaders...) // not nil: there were none
 	}
 	if r.Status != x.ev.Status && x.ev.Before.Status == 0 {
 		x.ev.Before.Status = x.ev.Status

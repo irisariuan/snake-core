@@ -50,7 +50,9 @@ func (e *Event) Request(came bool) Side {
 			}
 		}
 	}
-	s.body(e.ReqBody, e.ReqCut, e.hadBody())
+	// What was put in place of a body is known, also if it is nothing.
+	wrote := !came && e.Done && e.Before != nil && e.Before.ReqBody != nil
+	s.body(e.ReqBody, e.ReqCut, e.hadBody() && !wrote)
 	return s
 }
 
@@ -70,7 +72,8 @@ func (e *Event) Answer(came bool) (s Side, ok bool) {
 			return s, true
 		}
 	}
-	s.body(e.RespBody, e.RespCut, e.Recv > 0 && !e.WebSocket || len(e.RespImage) > 0)
+	wrote := !came && e.Done && e.Before != nil && e.Before.RespBody != nil
+	s.body(e.RespBody, e.RespCut, !wrote && (e.Recv > 0 && !e.WebSocket || len(e.RespImage) > 0))
 	return s, true
 }
 
