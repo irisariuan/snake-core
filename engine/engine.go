@@ -764,6 +764,16 @@ func (e *Engine) planNow(f decide.Flow, opening bool) route {
 }
 
 func (e *Engine) planLocked(f decide.Flow, opening bool) route {
+	r := e.planOwnLocked(f, opening)
+	// Once the address is known (f.Lead) it may be one of this network.
+	if f.Into != "" && r.v.Matched && r.v.Action != config.ActionBlock && (r.v.Action != config.ActionDirect || f.Lead.IsValid()) {
+		r.v.Redirect = f.Into
+	}
+	return r
+}
+
+// planOwnLocked is planLocked without f.Into.
+func (e *Engine) planOwnLocked(f decide.Flow, opening bool) route {
 	f.Near = e.Near(f.Dst)
 	f.At = e.at
 	paused := e.pause.Active(time.Now())
@@ -1186,14 +1196,15 @@ func (e *Engine) TCP(src, dst netip.AddrPort, accept func() (net.Conn, error), r
 // tcp carries a connection of app to dst, known by the names in chain, or,
 // when shared, by those it says itself (see namesFor).
 func (e *Engine) tcp(app config.App, chain []string, shared bool, dst netip.AddrPort, accept func() (net.Conn, error), reject func()) {
-	e.carry(app, chain, shared, nil, dst, accept, reject)
+	e.carry(app, chain, shared, nil, "", dst, accept, reject)
 }
 
 // carry is tcp. own is not nil: Snake itself opens it in the name of app
 // (again.go), and own gets where a redirect: rule leads it, before accept.
-func (e *Engine) carry(app config.App, chain []string, shared bool, own *mitm.Led, dst netip.AddrPort, accept func() (net.Conn, error), reject func()) {
+// into, with own: it is opened to that site instead (elsewhere.go).
+func (e *Engine) carry(app config.App, chain []string, shared bool, own *mitm.Led, into string, dst netip.AddrPort, accept func() (net.Conn, error), reject func()) {
 	known := chain // not only by what the connection says
-	sniffed := e.sniffs(chain, shared, dst)
+	sniffed := into == "" && e.sniffs(chain, shared, dst)
 	if sniffed {
 		var in net.Conn
 		var ok bool
@@ -1205,7 +1216,7 @@ func (e *Engine) carry(app config.App, chain []string, shared bool, own *mitm.Le
 		}
 		accept, reject = func() (net.Conn, error) { return in, nil }, func() { in.Close() }
 	}
-	f := e.withReverse(decide.Flow{App: app, Names: chain, Dst: dst.Addr(), Network: "tcp", Port: dst.Port()})
+	f := e.withReverse(decide.Flow{App: app, Names: chain, Dst: dst.Addr(), Network: "tcp", Port: dst.Port(), Into: into})
 	if turnPort(dst.Port()) {
 		e.awaitHome(context.Background()) // as in callAs
 		f = e.callPolicy(f)
@@ -1257,6 +1268,20 @@ func (e *Engine) carry(app config.App, chain []string, shared bool, own *mitm.Le
 	if r.via == "block" && (r.lost == "" || !all && !(stands && some)) { // an answer of Snake needs no router
 		blocked()
 		return
+	}
+	if into != "" {
+		if r.v.Redirect != into { // no tunnel is for it any more
+			rec.Error = errLed.Error()
+			reject()
+			e.record(rec)
+			return
+		}
+		if v, no := e.blocksInto(f, netip.Addr{}); no {
+			rec.Verdict, rec.Via = v, "block"
+			reject()
+			e.record(rec)
+			return
+		}
 	}
 	opener := e.opener(r.v)
 	if stands && !some {
@@ -1320,7 +1345,7 @@ func (e *Engine) carry(app config.App, chain []string, shared bool, own *mitm.Le
 		reject()
 		return
 	}
-	if own != nil && r.v.Redirect != "" && len(chain) > 0 {
+	if own != nil && into == "" && r.v.Redirect != "" && len(chain) > 0 {
 		own.Policy = e.opener(r.v)
 		own.To, own.Ask = e.ledSite(f, r.v, chain[0])
 	}

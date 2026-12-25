@@ -99,6 +99,33 @@ func (m *Proxy) reopen(ctx context.Context, r Request, proto, as string, hide bo
 	return m.site(r.App, name, []string{proto}, ask, dial, hide).Open(ctx) // Bare may be over by now
 }
 
+var errNoElsewhere = errors.New("a rewrite: line cannot lead to another site here")
+
+// elsewhere opens a connection to another site for requests on r. It has to
+// prove to be that site.
+func (m *Proxy) elsewhere(ctx context.Context, r Request, name string, alpn []string) (*tls.Conn, error) {
+	if r.Elsewhere == nil {
+		return nil, errNoElsewhere
+	}
+	ctx, cancel := context.WithTimeout(ctx, 2*handshakeTimeout)
+	defer cancel()
+	open := func(ctx context.Context) (net.Conn, error) {
+		c, _, err := r.Elsewhere.Dial(ctx, r.App, name, 443)
+		return c, err
+	}
+	raw, err := open(ctx) // before anybody is asked about the site, as in reopen
+	if err != nil {
+		return nil, err
+	}
+	dial, unused := firstly(raw, open)
+	defer unused()
+	s := m.site(r.App, name, alpn, r.Elsewhere.Asker(r.App, name), dial, m.Bare(r.App, name))
+	if net.ParseIP(name) != nil { // TLS names none, so there is nothing to hide
+		s.ECHOnly, s.Lookup = false, func(context.Context) []byte { return nil }
+	}
+	return s.Open(ctx)
+}
+
 // firstly gives raw, and after that what dial does. unused closes raw if it
 // was not asked for.
 func firstly(raw net.Conn, dial func(context.Context) (net.Conn, error)) (first func(context.Context) (net.Conn, error), unused func()) {

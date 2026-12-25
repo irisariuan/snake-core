@@ -838,6 +838,10 @@ type Request struct {
 	// site then, on the way of the new connection (nil: as Ask and AskTo).
 	Later func(ctx context.Context) (net.Conn, Ask, error)
 	Ask   Ask
+	// Elsewhere is the way to other sites for requests on this connection that
+	// a rewrite: line leads there: the one the policies have for the connection
+	// itself, unless they block the other site. nil: such requests fail.
+	Elsewhere Way
 	// To is where a redirect: rule of Policy leads the connection, a name or
 	// an address, and AskTo asks about it; "": nowhere else. A site that
 	// cannot prove to be Name is then asked for as To, and has to prove that.
@@ -1144,7 +1148,10 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 				}
 				m.begun(o, true, stop)
 			},
-			Reopen: func(ctx context.Context) (*tls.Conn, error) { return m.reopen(ctx, r, proto, as, hide) }}).Relay()
+			Reopen: func(ctx context.Context) (*tls.Conn, error) { return m.reopen(ctx, r, proto, as, hide) },
+			Elsewhere: func(ctx context.Context, name string, alpn []string) (*tls.Conn, error) {
+				return m.elsewhere(ctx, r, name, alpn)
+			}}).Relay()
 	} else {
 		if proto == "h2" || proto == "http/1.1" || as != "" {
 			m.begun(o, false, cut)

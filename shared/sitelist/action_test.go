@@ -140,7 +140,7 @@ func TestActionsOfAList(t *testing.T) {
 	}
 	for path, want := range map[string]bool{"/ads": true, "/ads/x": true, "/adsx": false, "/api/1": true, "/": false} {
 		u, _ := url.Parse("https://a.test" + path)
-		if got := content.EditURL(content.Pick(rules, content.Request{Host: "a.test", Path: path, Method: "GET"}, content.Upload, content.URL), u, "a.test", func(*content.Rule) {}); got != want {
+		if _, got := content.EditURL(content.Pick(rules, content.Request{Host: "a.test", Path: path, Method: "GET"}, content.Upload, content.URL), u, "a.test", func(*content.Rule) {}); got != want {
 			t.Errorf("%s: blocked %v", path, got)
 		}
 	}

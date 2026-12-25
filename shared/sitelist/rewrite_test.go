@@ -24,10 +24,30 @@ func TestRewriteLines(t *testing.T) {
 			t.Errorf("%s: %q %q %s", line, r.Path, *r.Into, l.Warning)
 		}
 	}
+	for line, want := range map[string][3]string{
+		"rewrite:a.test/v1;to:b.test/v2":             {"b.test", "/v2", "a.test/v1 → b.test/v2"},
+		"rewrite:a.test/v1;to:B.test./v1":            {"b.test", "/v1", "a.test/v1 → b.test/v1"},
+		"rewrite:a.test;to:b.test":                   {"b.test", "", "a.test → b.test/"},
+		"rewrite:a.test/v1*;to:b.test/v2*":           {"b.test", "/v2*", "a.test/v1* → b.test/v2*"},
+		`rewrite:a.test/v1;to:"https://bücher.test"`: {"xn--bcher-kva.test", "", "a.test/v1 → xn--bcher-kva.test/"},
+		"rewrite:a.test/v1;to:192.0.2.7/v2":          {"192.0.2.7", "/v2", "a.test/v1 → 192.0.2.7/v2"},
+	} {
+		l, err := Read(line)
+		if err != nil {
+			t.Errorf("%s: %v", line, err)
+			continue
+		}
+		if r := l.Action.Rules[0]; r.Site != want[0] || *r.Into != want[1] || r.Name != want[2] {
+			t.Errorf("%s: %q %q %q", line, r.Site, *r.Into, r.Name)
+		}
+	}
 	for line, want := range map[string]error{
 		"rewrite:a.test/v1": errPartRewrite, "rewrite:a.test/v1;text:/v2": errPartRewrite, "rewrite:a.test/v1;to:/v2;to:/v3": errRest,
-		"rewrite:a.test/v1;to:": errToPath, "rewrite:a.test/v1;to:v2": errToPath, `rewrite:a.test/v1;to:"https://b.test/v2"`: errToPath, "rewrite:a.test/v1;to:/v2?a=1": errToPath,
-		"rewrite:a.test/v1*;to:/v2": errToStar, "rewrite:a.test/v1;to:/v2*": errToStar, "rewrite:a.test/v1;to:/v1/": errToSame, "rewrite:a.test;to:/": errToSame,
+		"rewrite:a.test/v1;to:": errToPath, "rewrite:a.test/v1;to:v2": errToSite, `rewrite:a.test/v1;to:"http://b.test/v2"`: errToSite,
+		`rewrite:a.test/v1;to:"b.test:8443/v2"`: errToSite, "rewrite:a.test/v1;to:127.0.0.1/v2": errToSite, "rewrite:a.test/v1;to:*.b.test/v2": errToSite,
+		"rewrite:a.test/v1;to:u@b.test/v2": errToSite, "rewrite:a.test/v1;to:b.test//v2": errToPath, "rewrite:a.test/v1;to:b.test?x": errToPath, "rewrite:a.test/v1*;to:b.test": errToStar,
+		"rewrite:a.test/v1;to:/v2?a=1": errToPath,
+		"rewrite:a.test/v1*;to:/v2":    errToStar, "rewrite:a.test/v1;to:/v2*": errToStar, "rewrite:a.test/v1;to:/v1/": errToSame, "rewrite:a.test;to:/": errToSame,
 		"rewrite:a.test/v1*/;to:/v2": errToStar, "rewrite:a.test/v1;to:/v2*/": errToStar, "rewrite:a.test/v1*;to:/*": errToStar, "rewrite:a.test/v1/*;to:/v2*": errToStar,
 		"rewrite:a.test/v1;to:/a%2Fb": errToPath, "rewrite:a.test/v1;to://b.test": errToPath, "rewrite:a.test/v1;to:/../x": errToPath, "rewrite:a.test/v1;to:/a/%2e%2e/x": errToPath,
 		"rewrite:a.test/v1*;to:/x/..*": errToPath, "rewrite:a.test/v1*;to:/.*": errToPath, "rewrite:a.test/v1;to:/a//": errToPath, "rewrite:a.test/v1%2F*;to:/v2*": errToStar,

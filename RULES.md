@@ -303,8 +303,8 @@ More commands:
 | `remove:example.com;field:ads` | takes a field out |
 | `append:example.com;field:user.tags;value:new` | adds to a list, or adds a field |
 
-`rewrite:` changes the start of a path and stays on the same site; to lead a
-site elsewhere is `redirect:` in a policy. What is behind the old path, and the
+`rewrite:` changes the start of a path, on the same site or
+[on another one](#rewrite-to-another-site). What is behind the old path, and the
 `?` with what follows, stay as they are. The app keeps the old address, but
 links and cookies in the answer can name the new path.
 
@@ -321,6 +321,35 @@ Of several `rewrite:` rules the first that fits counts. All rules are chosen by
 the path that the app asked for: a rule for `example.com/v2` is not for a request
 that came from `/v1`. Only a text that is looked for in the address (`;text:`)
 is compared with the new one, by rules below the `rewrite:` rule and by `fake:`.
+
+#### Rewrite to another site
+
+With a site in front of the new path, the request goes to that site instead:
+
+<!-- check: mitm -->
+
+| Example | The app asks for | Snake asks |
+|---|---|---|
+| `rewrite:example.com/v1;to:example.net/v2` | `example.com/v1/a?id=1` | `example.net/v2/a?id=1` |
+| `rewrite:example.com/img;to:example.net` | `example.com/img/a.png` | `example.net/a.png` |
+
+All other paths stay with `example.com`. (`redirect:` in a policy leads a whole
+site elsewhere, with its cookies.)
+
+- **Not sent:** cookies, `Authorization` and other headers that hold a login. The
+  rest is sent as it is: the `?` part, the body, and any other header. A `header:`
+  rule can add what the other site needs.
+- **Not taken from the answer:** cookies, and what else would count for all of
+  `example.com`. A redirect in the answer that stays below `/v2` leads to `/v1`
+  again; any other one names `example.net`.
+- **The way:** the tunnel, kill switch and DNS of the policy that has the
+  connection to `example.com`. If that goes out without a tunnel, the request
+  goes as the app's own connection to `example.net` would. What your policies
+  block stays blocked.
+- `example.net` has to prove with its own certificate who it is, on port 443.
+- `example.com` has to be reachable too, since the app connects to it first.
+- To the app the answer comes from `example.com`: a page or script from the other
+  site can do what one of `example.com` can. Lead only to sites you trust.
 
 ### Shared lists of MITM rules
 
@@ -564,7 +593,7 @@ Without `in=` and `part=`:
 | Part | Goes with | Its value |
 |---|---|---|
 | `text:` | `drop`, `record`, `replace`, `remove`, `fake` | the text to look for |
-| `to:` | `replace`, `rewrite` | what to put in its place, or the new path |
+| `to:` | `replace`, `rewrite` | what to put in its place, or the new path, also [on another site](#rewrite-to-another-site) |
 | `field:` | `replace`, `remove`, `append` | a place in JSON: `user.name`, `items[0].price`, `items.*.price` |
 | `value:` | `append` with `field:` | what to add there |
 | `body:` | `fake`, `append` | the whole answer, or the text to add |
@@ -632,7 +661,7 @@ that have a rule it does not know.
 |---|---|---|
 | `drop:` | policy: no connection to the site at all | MITM: single requests, or what contains a text. An app that does not accept Snake's certificate still gets through. |
 | `*` | in a name: any text up to the next dot | alone: every site that other MITM rules open (behind a command), or every site at all (without one, MITM only) |
-| `to:` | `redirect`: the site or address to connect to | `replace`: the text to put there, `rewrite`: the new path |
+| `to:` | `redirect`: the site or address to connect to | `replace`: the text to put there, `rewrite`: the new path, or another site with it |
 | `part=` and part | the option `part=`: where in the traffic to look | a part of the rule, such as `;text:` |
 | `route` | the command `route:` | the option `app[route=false]`: this line only gives the tag |
 | `app` | `app[…]:` in front of a policy rule | `[app=…]` as an option of a MITM rule |

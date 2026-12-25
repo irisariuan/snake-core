@@ -24,6 +24,7 @@ import (
 //	header[in=download]:example.com;add:"Access-Control-Allow-Origin: *"
 //	header:example.com;delete:Cookie
 //	rewrite:example.com/v1;to:/v2
+//	rewrite:example.com/v1;to:example.net/v2
 //	slow[delay=2s;speed=50KB]:example.com/video
 //	replace:example.com;field:user.name;to:Bob
 //	remove:example.com;field:ads
@@ -59,6 +60,15 @@ import (
 // front of every path. With * at the end of both it is for every path that
 // begins so: /v1* and /v2* make /v2x of /v1x. Which line is for a request, this
 // one or another, goes by the path that the app asked for.
+//
+// With a site in front of the new path the request goes there instead, through
+// the tunnel of the connection to the first site (with its policy's kill switch
+// and resolver), or if that has none as the app's own connection there would,
+// and not at all if the policies block that site. It has to
+// prove who it is. Cookies and other headers that let the app in at the first
+// site are not sent, but for what a header: line adds. The other site cannot set
+// cookies or keep anything else for the first one. Contents are not changed: a
+// link in a page goes where it says.
 //
 // extension: has an extension of the person's (package extension) look at each
 // request and each answer, before the other lines do. It can change or block
@@ -158,7 +168,8 @@ var (
 	errPartAppend  = errors.New("behind the site goes ;body: with the text to add, or ;field: and then ;value:, as in append:example.com;body:text")
 	errPartHeader  = errors.New("behind the site goes ;set:, ;add: or ;delete: with a header, as in header:example.com;set:\"User-Agent: Test\"")
 	errPartRewrite = errors.New("behind the site goes ;to: with the new path, as in rewrite:example.com/v1;to:/v2")
-	errToPath      = errors.New("write the new path as in rewrite:example.com/v1;to:/v2: the site and what is behind ? stay the same, and it has no spaces, no // and no ..")
+	errToPath      = errors.New("write the new path as in rewrite:example.com/v1;to:/v2: what is behind ? stays the same, and it has no spaces, no // and no ..")
+	errToSite      = errors.New("behind ;to: goes a path, as in ;to:/v2, or another site with its path, as in ;to:example.net/v2, without a port")
 	errToStar      = errors.New("end both paths in the same way, with * or without, as in rewrite:example.com/v1*;to:/v2*")
 	errToSame      = errors.New("the new path is the same as the old one")
 	errPartSlow    = errors.New("nothing goes behind the site: the options say how slow, as in slow[delay=2s;speed=50KB]:example.com")
@@ -346,6 +357,10 @@ func (t cutLine) edit(r content.Rule, o options, text, with string) (rules []con
 		if !t.HasText {
 			return nil, "", errPartRewrite
 		}
+		site, text, err := cutSite(text)
+		if err != nil {
+			return nil, "", err
+		}
 		into, err := cleanPath(text)
 		_, old := splitPath(t.Where.in(t.line))
 		if err != nil || unclearPath(text, into) {
@@ -358,10 +373,10 @@ func (t cutLine) edit(r content.Rule, o options, text, with string) (rules []con
 		} else if star { // cleanPath leaves out /*
 			r.Path, into = cmp.Or(r.Path, "/*"), cmp.Or(into, "/*")
 		}
-		if into == r.Path {
+		if into == r.Path && site == "" {
 			return nil, "", errToSame
 		}
-		r.Name += " → " + text
+		r.Site, r.Name = site, r.Name+" → "+site+text
 		r.Action, r.Where, r.Direction, r.Into = content.Replace, content.URL, content.Upload, &into
 		return []content.Rule{r}, "", nil
 	case t.Verb == extension:
@@ -444,6 +459,25 @@ func (t cutLine) edit(r content.Rule, o options, text, with string) (rules []con
 		r.Direction = either
 	}
 	return []content.Rule{r}, warning, nil
+}
+
+// cutSite cuts another site off what stands behind ;to:. "": there is none.
+func cutSite(to string) (site, path string, err error) {
+	if to == "" || to[0] == '/' || to[0] == '?' {
+		return "", to, nil
+	}
+	if len(to) > 8 && strings.EqualFold(to[:8], "https://") {
+		to = to[8:]
+	}
+	end := strings.IndexAny(to, "/?#")
+	if end < 0 {
+		end = len(to)
+	}
+	site, ok := match.ParseSite(to[:end])
+	if !ok {
+		return "", "", errToSite
+	}
+	return site, cmp.Or(to[end:], "/"), nil
 }
 
 // unclearPath: a new path that a site could read in another way than the person

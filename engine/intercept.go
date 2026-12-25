@@ -106,6 +106,12 @@ func (e *Engine) intercept(f decide.Flow, r route, known []string, dst netip.Add
 			e.change(seq, func(r *Record) { r.Intercepted, r.Conn = true, seq })
 			return seq
 		}}
+	q.Elsewhere = &elsewhere{e, f, dst, func() []string {
+		if q.Seen && len(f.Names) == 0 { // as in Later
+			return e.namedBy(app, h.ServerName)
+		}
+		return f.Names
+	}}
 	// seen is what is known of a name that the app does not hide.
 	seen := func() {
 		q.Seen, q.Ask = true, e.askFor(app, h.ServerName)

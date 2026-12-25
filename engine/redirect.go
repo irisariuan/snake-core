@@ -309,6 +309,10 @@ func (e *Engine) dialLed(ctx context.Context, f decide.Flow, r *route, network s
 			if tries++; tries > ledTries || tries > 1 && ctx.Err() != nil {
 				return nil, "block", false, failed
 			}
+			if v, no := e.blocksInto(f, a); no {
+				failed = cmpErr(failed, fmt.Errorf("%s is refused (%s)", a, v.Rule))
+				continue
+			}
 			g := f
 			g.Lead = a
 			next, _ := e.planWaitIf(ctx, g, func(*route) bool { return true })
