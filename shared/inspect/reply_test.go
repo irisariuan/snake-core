@@ -331,3 +331,64 @@ func TestHoldAnswerWhole(t *testing.T) {
 		}
 	}
 }
+
+// What the site sent is kept beside what the person made of it, with and
+// without rules before.
+func TestHoldAnswerBefore(t *testing.T) {
+	h := holdingAnswers(t)
+	for _, rules := range [][]content.Rule{nil, {rule("download", "body", "one", "replace", "two", false), rule("download", "headers", "x-a: 1", "replace", "x-a: 2", false)}} {
+		x := asking(h, "GET", context.Background(), rules...)
+		id, out := holdAnswer(t, h, x, answer(200, "one", "Content-Type", "text/plain", "X-A", "1"))
+		r, _ := h.Reply(id)
+		r.Status, r.Body = 404, "three"
+		if err := h.LetReplyGo(id, ReplyAnswer{Reply: &r}); err != nil {
+			t.Fatal(err)
+		}
+		got(t, out)
+		ev, _ := h.Event(id)
+		came, _ := ev.Answer(true)
+		went, _ := ev.Answer(false)
+		if !ev.Compares || came.Status != 200 || came.Body != "one" || came.Header("x-a") != "1" || went.Status != 404 || went.Body != "three" {
+			t.Errorf("%d rules: %+v %+v", len(rules), came, went)
+		}
+	}
+}
+
+// All of the body taken out, by the person or a rule, is a change too, and so
+// are the first headers.
+func TestBeforeEmptied(t *testing.T) {
+	h := holdingAnswers(t)
+	for _, how := range []string{"person", "rule", "headers"} {
+		var rules []content.Rule
+		if how == "rule" {
+			rules = append(rules, rule("download", "body", "one", "replace", "", false))
+		}
+		x := asking(h, "GET", context.Background(), rules...)
+		resp := answer(200, "one", "Content-Type", "text/plain")
+		if how == "headers" {
+			resp.Header = http.Header{}
+		}
+		id, out := holdAnswer(t, h, x, resp)
+		r, _ := h.Reply(id)
+		switch how {
+		case "person":
+			r.Body = ""
+		case "headers":
+			r.Headers = []string{"x-new: 1"}
+		}
+		if err := h.LetReplyGo(id, ReplyAnswer{Reply: &r}); err != nil {
+			t.Fatal(err)
+		}
+		got(t, out)
+		ev, _ := h.Event(id)
+		came, _ := ev.Answer(true)
+		went, _ := ev.Answer(false)
+		if how == "headers" {
+			if came.Header("x-new") != "" || went.Header("x-new") != "1" {
+				t.Errorf("%+v %+v", came, went)
+			}
+		} else if came.Body != "one" || went.Body != "" || went.State != "" {
+			t.Errorf("%s: %+v %+v", how, came, went)
+		}
+	}
+}

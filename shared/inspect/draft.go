@@ -101,12 +101,9 @@ func (e *Event) Draft() (Draft, error) {
 		return Draft{}, errNoContent
 	}
 	if len(e.Path) > pathMax {
-		return Draft{}, errors.New("the address of this request is too long to be kept whole")
+		return Draft{}, errLongPath
 	}
-	host := e.Host
-	if ip, err := netip.ParseAddr(host); err == nil && ip.Is6() {
-		host = "[" + host + "]"
-	}
+	host := e.hostPort()
 	d := Draft{Method: e.Method, URL: "https://" + host + e.Path, Headers: []string{}, Body: e.ReqBody, From: e.ID}
 	if !strings.HasPrefix(e.Path, "/") { // "*", of OPTIONS
 		d.URL = "https://" + host + "/"
@@ -126,6 +123,29 @@ func (e *Event) Draft() (Draft, error) {
 		}
 	}
 	return d, nil
+}
+
+var errLongPath = errors.New("the address of this request is too long to be kept whole")
+
+// hostPort is the site as it stands in an address.
+func (e *Event) hostPort() string {
+	if ip, err := netip.ParseAddr(e.Host); err == nil && ip.Is6() {
+		return "[" + e.Host + "]"
+	}
+	return e.Host
+}
+
+// wholeLetters is the start of a text without the part of a letter at its end.
+func wholeLetters(text string) string {
+	for i := len(text) - 1; i >= 0 && i >= len(text)-utf8.UTFMax; i-- {
+		if utf8.RuneStart(text[i]) {
+			if !utf8.FullRuneInString(text[i:]) {
+				return text[:i]
+			}
+			break
+		}
+	}
+	return text
 }
 
 // Message is the event's request or answer as an extension gets it, as far as
@@ -149,15 +169,8 @@ func (e *Event) Message(answer bool) (m extension.Message, body string, err erro
 		name, value, _ := strings.Cut(l, ": ")
 		m.Headers[name] = append(m.Headers[name], value)
 	}
-	if cut { // maybe in the middle of a character
-		for i := len(text) - 1; i >= 0 && i >= len(text)-utf8.UTFMax; i-- {
-			if utf8.RuneStart(text[i]) {
-				if !utf8.FullRuneInString(text[i:]) {
-					text = text[:i]
-				}
-				break
-			}
-		}
+	if cut {
+		text = wholeLetters(text)
 	}
 	switch {
 	case text == "" && missing:

@@ -101,7 +101,71 @@ type Event struct {
 	ReqWhole  *Whole `json:"req_whole,omitempty"`
 	RespWhole *Whole `json:"resp_whole,omitempty"`
 
+	// Went is the address that was asked for in place of Path, where rules or
+	// extensions changed it.
+	Went string `json:"went,omitempty"`
+	// Compares: some of it was changed on its way, and what came is known
+	// (Before, Went). A list says so too.
+	Compares bool    `json:"compares,omitempty"`
+	Before   *Before `json:"-"`
+
 	way any // Origin.Way
+	// The body that was passed on is known to be empty, though one came.
+	reqNone, respNone bool
+}
+
+// Before is what came of a message that rules, extensions or a person
+// changed: only what is not as in its Event any more, the rest is empty.
+type Before struct {
+	Method, Path string
+	Status       int
+	ReqHeaders   []string
+	RespHeaders  []string
+	ReqBody      *BeforeBody
+	RespBody     *BeforeBody
+}
+
+// BeforeBody is the start of a body, without its encoding.
+type BeforeBody struct {
+	Text string
+	Cut  bool // it was longer
+	// Missing: there was one, but nobody read it.
+	Missing bool
+}
+
+func beforeBody(text string) *BeforeBody {
+	b := &BeforeBody{Text: text, Cut: len(text) > content.CaptureLimit}
+	if b.Cut {
+		b.Text = strings.Clone(text[:content.CaptureLimit])
+	}
+	return b
+}
+
+// bodyBefore is that of a body that extensions got; nil: they did not get it.
+func bodyBefore(text *string) *BeforeBody {
+	if text == nil {
+		return &BeforeBody{Missing: true}
+	}
+	return beforeBody(*text)
+}
+
+func (b *Before) size() int {
+	if b == nil {
+		return 0
+	}
+	n := 0
+	for _, l := range b.ReqHeaders {
+		n += len(l)
+	}
+	for _, l := range b.RespHeaders {
+		n += len(l)
+	}
+	for _, t := range []*BeforeBody{b.ReqBody, b.RespBody} {
+		if t != nil {
+			n += len(t.Text)
+		}
+	}
+	return n
 }
 
 // Whole tells of a body that Hub.Body reads.
@@ -191,6 +255,38 @@ func Begin(o Options) *Exchange {
 		x.ev.ID = o.Hub.next()
 	}
 	return x
+}
+
+// was is what came, to be noted before it changes. x.mu is held.
+func (x *Exchange) was() *Before {
+	if x.ev.Before == nil {
+		x.ev.Before = &Before{}
+	}
+	return x.ev.Before
+}
+
+// wasBody notes a body that is about to be changed, unless one was before.
+func (x *Exchange) wasBody(b *BeforeBody, sent bool) {
+	if !x.content {
+		return
+	}
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	at := &x.was().RespBody
+	if sent {
+		at = &x.was().ReqBody
+	}
+	if *at == nil {
+		*at = b
+	}
+}
+
+// lines are a message's headers for the viewer, if a rule may change them.
+func (x *Exchange) lines(h http.Header) []string {
+	if !x.content || len(x.o.Rules) == 0 {
+		return nil
+	}
+	return append([]string{}, content.HeaderLines(h)...)
 }
 
 func (x *Exchange) pick(host, direction, where string) []*content.Rule {
@@ -291,6 +387,10 @@ func (x *Exchange) publishLocked(newsGen uint64, news ...Message) {
 	x.told = true
 	ev.Matches = append([]Match(nil), ev.Matches...)
 	ev.Messages = news
+	if ev.Before != nil {
+		b := *ev.Before // the hub's own: more may be noted
+		ev.Before = &b
+	}
 	h.publish(ev, again, x.gen, newsGen)
 }
 
@@ -344,6 +444,7 @@ func (x *Exchange) Request(req *http.Request, host string) (blocked bool) {
 	if v := x.sent["User-Agent"]; len(v) == 1 && v[0] == "" {
 		delete(x.sent, "User-Agent") // httputil.ReverseProxy put it there
 	}
+	came := x.lines(req.Header)
 	blocked = x.askRequest(req, host)
 	x.length = req.ContentLength
 	length, fields := req.ContentLength, false // as the app said
@@ -356,6 +457,15 @@ func (x *Exchange) Request(req *http.Request, host string) (blocked bool) {
 	}
 	if x.content {
 		x.ev.ReqHeaders = content.HeaderLines(req.Header)
+		if came != nil && !slices.Equal(came, x.ev.ReqHeaders) {
+			x.was().ReqHeaders = came
+		}
+		if m := shorten(req.Method, 32); m != x.ev.Method {
+			x.was().Method, x.ev.Method = x.ev.Method, m
+		}
+	}
+	if went := shorten(req.URL.RequestURI(), pathMax); went != x.ev.Path {
+		x.ev.Went = went
 	}
 	x.mu.Unlock()
 	if _, ok := req.Header["User-Agent"]; !ok {
@@ -472,6 +582,7 @@ func (x *Exchange) Response(resp *http.Response, host string) (blocked bool) {
 // is to go at.
 func (x *Exchange) answered(resp *http.Response, host string) (pace *content.Pace, blocked bool) {
 	x.status, x.got = resp.StatusCode, resp.Header.Clone()
+	came := x.lines(resp.Header)
 	blocked = x.askAnswer(resp, host) || content.Blocks(x.pick(host, content.Download, content.Whole), x.hit) ||
 		content.EditHeaders(x.pick(host, content.Download, content.Headers), resp.Header, x.hit)
 	x.mu.Lock()
@@ -481,6 +592,12 @@ func (x *Exchange) answered(resp *http.Response, host string) (pace *content.Pac
 	}
 	if x.content {
 		x.ev.RespHeaders = content.HeaderLines(resp.Header)
+		if came != nil && !slices.Equal(came, x.ev.RespHeaders) {
+			x.was().RespHeaders = came
+		}
+		if resp.StatusCode != x.status {
+			x.was().Status = x.status
+		}
 	}
 	x.mu.Unlock()
 	if blocked {
@@ -586,15 +703,22 @@ func (x *Exchange) plan(rules []*content.Rule, h http.Header) *content.Plan {
 // keep takes what a plan kept, at the end of the body.
 func (x *Exchange) keep(p *content.Plan, sent bool) {
 	cut := p.Cut() || !p.Whole()
+	if b, cut, ok := p.Came(); ok {
+		x.wasBody(&BeforeBody{Text: b, Cut: cut}, sent)
+	}
 	if k := p.Kept(); k != nil {
 		x.tell()
 		k.Done(func(n int64, more bool) {
-			if n == 0 {
-				k.Remove()
-				return
-			}
 			x.mu.Lock()
 			defer x.mu.Unlock()
+			if n == 0 {
+				k.Remove()
+				if !cut && !more && x.ev.Before != nil {
+					x.none(true, sent)
+					x.publishLocked(x.gen)
+				}
+				return
+			}
 			if sent && x.wroteBody || !sent && x.wroteReply {
 				k.Remove()
 				return
@@ -619,7 +743,17 @@ func (x *Exchange) keep(p *content.Plan, sent bool) {
 		default:
 			x.ev.RespBody, x.ev.RespCut = b, cut
 		}
+		x.none(b == "" && !cut, sent)
 		x.mu.Unlock()
+	}
+}
+
+// none notes whether nothing was passed on of a body. x.mu is held.
+func (x *Exchange) none(is, sent bool) {
+	if sent {
+		x.ev.reqNone = is
+	} else {
+		x.ev.respNone = is
 	}
 }
 

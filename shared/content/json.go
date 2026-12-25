@@ -123,6 +123,10 @@ func (r *Rule) EditJSON(doc []byte) (out []byte, n int) {
 	if e.n == 0 || e.over {
 		return doc, 0
 	}
+	if r.Spare != nil && r.Spare.Add(-int64(e.more)) < 0 {
+		r.Spare.Store(-1)
+		return doc, 0
+	}
 	out = make([]byte, 0, len(doc)+e.more)
 	pos := 0
 	for _, c := range e.cuts {
