@@ -22,6 +22,9 @@ func TestRewrite(t *testing.T) {
 		{"/v1", "", "/v1/a", "/a"},
 		{"/v1/*", "/*", "/v1/a", "/a"},
 		{"/v1", "/v2", "*", ""},
+		{"/v1", "", "/v1%2Fa", "/a"},
+		{"/v1", "", "/v1%2f@b.test/x", "/@b.test/x"},
+		{"/v1", "/v2", "/v1%2fa", "/v2/a"},
 	} {
 		r, err := Rule{Path: c[0], Into: &c[1], Action: Replace, Where: URL, Direction: Upload}.Compile()
 		if err != nil {

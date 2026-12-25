@@ -263,12 +263,14 @@ func TestRewriteLine(t *testing.T) {
 		c := relayFixture(t, proto, nil, hub, site,
 			"rewrite:site.test/v1;to:/v2",
 			"rewrite:site.test/v2;to:/v3",
+			"rewrite:site.test/all;to:/x",
+			"rewrite:site.test/v*;to:/never*",
 			"rewrite[method=POST]:site.test/get;to:/post",
 			"append:site.test/v1;body:<v1>",
 			"append:site.test/v2;body:<v2>",
 		)
 		for path, want := range map[string]string{
-			"/v1/a%2Fb?x=1": "site.test/v2/a%2Fb?x=1<v1>", "/v1": "site.test/v2<v1>", "/v2/a": "site.test/v3/a<v2>", "/v10": "site.test/v10", "/get": "site.test/get", "/": "site.test/",
+			"/v1/a%2Fb?x=1": "site.test/v2/a%2Fb?x=1<v1>", "/v1": "site.test/v2<v1>", "/v2/a": "site.test/v3/a<v2>", "/v10": "site.test/never10", "/get": "site.test/get", "/": "site.test/",
 		} {
 			resp, err := c.Get("https://site.test" + path)
 			if err != nil {

@@ -158,8 +158,8 @@ var (
 	errPartAppend  = errors.New("behind the site goes ;body: with the text to add, or ;field: and then ;value:, as in append:example.com;body:text")
 	errPartHeader  = errors.New("behind the site goes ;set:, ;add: or ;delete: with a header, as in header:example.com;set:\"User-Agent: Test\"")
 	errPartRewrite = errors.New("behind the site goes ;to: with the new path, as in rewrite:example.com/v1;to:/v2")
-	errToPath      = errors.New("write the new path as in rewrite:example.com/v1;to:/v2: the site and what is behind ? stay the same")
-	errToStar      = errors.New("write * at the end of both paths or of none, as in rewrite:example.com/v1*;to:/v2*")
+	errToPath      = errors.New("write the new path as in rewrite:example.com/v1;to:/v2: the site and what is behind ? stay the same, and it has no spaces, no // and no ..")
+	errToStar      = errors.New("end both paths in the same way, with * or without, as in rewrite:example.com/v1*;to:/v2*")
 	errToSame      = errors.New("the new path is the same as the old one")
 	errPartSlow    = errors.New("nothing goes behind the site: the options say how slow, as in slow[delay=2s;speed=50KB]:example.com")
 	errPartRun     = errors.New("behind the site goes ;run: with the name of an extension, as in extension:example.com;run:NAME")
@@ -308,7 +308,7 @@ func readDelay(v string) (time.Duration, error) {
 	return d, nil
 }
 
-// edit makes rules of a line with append:, header:, slow: or ;field:, from
+// edit makes rules of a line with append:, header:, rewrite:, slow: or ;field:, from
 // what they have in common, r, and their values. warning is about the line.
 func (t cutLine) edit(r content.Rule, o options, text, with string) (rules []content.Rule, warning string, err error) {
 	in := o.in
@@ -348,19 +348,20 @@ func (t cutLine) edit(r content.Rule, o options, text, with string) (rules []con
 		}
 		into, err := cleanPath(text)
 		_, old := splitPath(t.Where.in(t.line))
-		star := strings.HasSuffix(old, "*")
-		if err != nil {
+		if err != nil || unclearPath(text, into) {
 			return nil, "", errToPath
 		}
-		if star != strings.HasSuffix(text, "*") {
+		// Of /v1* and /v2/* the names behind would run into each other.
+		if star := strings.HasSuffix(old, "*"); star != strings.HasSuffix(text, "*") || strings.HasSuffix(old, "/*") != strings.HasSuffix(text, "/*") ||
+			strings.Contains(old, "*/") || strings.Contains(text, "*/") {
 			return nil, "", errToStar
-		}
-		if star { // cleanPath leaves out /*
+		} else if star { // cleanPath leaves out /*
 			r.Path, into = cmp.Or(r.Path, "/*"), cmp.Or(into, "/*")
 		}
 		if into == r.Path {
 			return nil, "", errToSame
 		}
+		r.Name += " → " + text
 		r.Action, r.Where, r.Direction, r.Into = content.Replace, content.URL, content.Upload, &into
 		return []content.Rule{r}, "", nil
 	case t.Verb == extension:
@@ -443,6 +444,13 @@ func (t cutLine) edit(r content.Rule, o options, text, with string) (rules []con
 		r.Direction = either
 	}
 	return []content.Rule{r}, warning, nil
+}
+
+// unclearPath: a new path that a site could read in another way than the person
+// meant it, or that looks like another site.
+func unclearPath(written, path string) bool {
+	return strings.Contains(strings.ToLower(written), "%2f") || strings.Contains(path, "//") ||
+		slices.ContainsFunc(strings.Split(path, "/"), func(s string) bool { return s == "." || s == ".." })
 }
 
 // answers: only answers have this header.

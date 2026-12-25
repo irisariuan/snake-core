@@ -27,6 +27,9 @@ func (r *Rule) rewrite(u *url.URL) bool {
 		}
 		rest = rest[1:]
 	}
+	if !below && len(rest) >= 3 && strings.EqualFold(rest[:3], "%2F") {
+		rest = "/" + rest[3:] // the slash behind the old path
+	}
 	into := strings.TrimSuffix(*r.Into, "*")
 	raw := (&url.URL{Path: into}).EscapedPath() + rest
 	if raw == "" {

@@ -259,9 +259,11 @@ func Pick(rules []*Rule, q Request, direction, where string) []*Rule {
 // EditURL applies the picked rules to a request's address. It may change
 // the path and query of u. hit is called once per match.
 func EditURL(rules []*Rule, u *url.URL, host string, hit func(*Rule)) (blocked bool) {
+	moved := false
 	for _, r := range rules {
-		if r.Into != nil {
-			if r.rewrite(u) {
+		if r.Into != nil { // the first one that fits counts
+			if !moved && r.rewrite(u) {
+				moved = true
 				hit(r)
 			}
 			continue

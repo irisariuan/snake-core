@@ -307,8 +307,8 @@ More commands:
 
 `rewrite:` changes the start of a path and stays on the same site; to lead a
 site elsewhere is `redirect:` in a policy. What is behind the old path, and the
-`?` with what follows, stay as they are. The app does not notice: it still sees
-the old address.
+`?` with what follows, stay as they are. The app keeps the old address, but
+links and cookies in the answer can name the new path.
 
 <!-- check: mitm -->
 
@@ -319,9 +319,10 @@ the old address.
 | `rewrite:example.com;to:/test` | `/a` | `/test/a` |
 | `rewrite:example.com/app;to:/` | `/app/a` | `/a` |
 
-All rules, `rewrite:` too, are chosen by the path that the app asked for. So a
-rule for `/v2` is not for a request that came from `/v1`, and two such rules do
-not follow each other.
+Of several `rewrite:` rules the first that fits counts. All rules are chosen by
+the path that the app asked for: a rule for `example.com/v2` is not for a request
+that came from `/v1`. Only a text that is looked for in the address (`;text:`)
+is compared with the new one, by rules below the `rewrite:` rule and by `fake:`.
 
 ### Extensions
 
