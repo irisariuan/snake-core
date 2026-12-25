@@ -83,6 +83,9 @@ type Rule struct {
 	Field *Field
 	// Remove: the action Replace takes the Field out.
 	Remove bool
+	// Into, if set, is the path that the action Replace puts in place of Path
+	// in the address, written as Path is: both end in "*", or neither.
+	Into   *string
 	Header *HeaderEdit // of the action Header
 	Slow   *Pace       // of the action Slow
 	Run    *Run        // of the action Extension
@@ -105,7 +108,7 @@ func Regexp(pattern string, regex bool) (*regexp.Regexp, error) {
 // Compile returns the rule ready for use: the functions of this package
 // take no other. A pattern that matches the empty text is an error.
 func (r Rule) Compile() (*Rule, error) {
-	if r.Pattern == "" && (r.Where == Whole || r.Field != nil || r.Action == Append || r.Action == Header || r.Action == Extension) {
+	if r.Pattern == "" && (r.Where == Whole || r.Field != nil || r.Into != nil || r.Action == Append || r.Action == Header || r.Action == Extension) {
 		return &r, nil // it looks for no text
 	}
 	re, err := Regexp(r.Pattern, r.Regex)
@@ -256,7 +259,15 @@ func Pick(rules []*Rule, q Request, direction, where string) []*Rule {
 // EditURL applies the picked rules to a request's address. It may change
 // the path and query of u. hit is called once per match.
 func EditURL(rules []*Rule, u *url.URL, host string, hit func(*Rule)) (blocked bool) {
+	moved := false
 	for _, r := range rules {
+		if r.Into != nil { // the first one that fits counts
+			if !moved && r.rewrite(u) {
+				moved = true
+				hit(r)
+			}
+			continue
+		}
 		full := []byte("https://" + host + u.RequestURI())
 		locs := r.all(full)
 		if len(locs) == 0 {
