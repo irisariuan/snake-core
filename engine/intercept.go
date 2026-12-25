@@ -116,9 +116,11 @@ func (e *Engine) intercept(f decide.Flow, r route, known []string, dst netip.Add
 			e.change(seq, func(r *Record) { r.Intercepted, r.Conn = true, seq })
 			return seq
 		}}
+	other := &elsewhere{e: e, f: f, dst: dst} // kept with the requests: nothing of the connection
+	q.Elsewhere = other
 	// seen is what is known of a name that the app does not hide.
 	seen := func() {
-		q.Seen, q.Ask = true, e.askFor(app, h.ServerName)
+		q.Seen, q.Ask, other.said = true, e.askFor(app, h.ServerName), h.ServerName
 		if r.v.Redirect != "" {
 			q.To, q.AskTo = e.ledSite(f, r.v, h.ServerName)
 		}

@@ -271,17 +271,17 @@ func through(t *testing.T, r *rig, addr string, h2 bool) *http.Client {
 // and the connection ends: the next one tries the site again.
 func TestFakeWithoutSite(t *testing.T) {
 	s := newSite(t, nil)
-	r := newRig(t, s, everywhere{Sites: []string{"fake:gone.example/api;body:\"made up\"", "fake:all.example;body:all"}})
+	r := newRig(t, s, everywhere{Sites: []string{"rewrite:gone.example/v1;to:other.example", "fake:gone.example/api;body:\"made up\"", "fake:all.example;body:all"}})
 	for _, h2 := range []bool{true, false} {
 		c := alone(t, r, h2)
-		for range 2 {
+		for _, path := range []string{"/", "/v1/a", "/"} {
 			if resp, b := ask(t, c, "GET", "https://gone.example/api", ""); b != "made up" || (resp.ProtoMajor == 2) != h2 {
 				t.Errorf("%q %v", b, resp.Proto)
 			}
 			if _, b := ask(t, c, "GET", "https://all.example/x", ""); b != "all" {
 				t.Errorf("%q", b)
 			}
-			if resp, b := ask(t, c, "GET", "https://gone.example/", ""); resp.StatusCode != 502 || b != noSiteText {
+			if resp, b := ask(t, c, "GET", "https://gone.example"+path, ""); resp.StatusCode != 502 || b != noSiteText {
 				t.Errorf("%d %q", resp.StatusCode, b)
 			}
 			r.wait(t, "the connection ends", func(s Status) bool { return s.Active <= 1 }) // all.example's stays

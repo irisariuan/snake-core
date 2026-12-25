@@ -7,6 +7,9 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode"
+
+	"golang.org/x/net/idna"
 )
 
 // Redirect rules:
@@ -208,11 +211,9 @@ func parseRedirect(s string) (Pattern, error) {
 	case from == "":
 		return p, errors.New("write a site or an address after redirect:, as in " + example)
 	}
-	if a, err := netip.ParseAddr(to); err == nil {
-		if !CanLeadTo(a) {
-			return p, fmt.Errorf("a redirect cannot lead to %s", to)
-		}
-	} else if !validDomain(to) || !strings.Contains(to, ".") || numeric(to) {
+	if a, err := netip.ParseAddr(to); err == nil && !CanLeadTo(a) {
+		return p, fmt.Errorf("a redirect cannot lead to %s", to)
+	} else if err != nil && !isName(to) {
 		return p, fmt.Errorf("to: takes one name or one address, without a port or path, not %q", to)
 	}
 	if n, err := parseNet(from); err == nil {
@@ -252,6 +253,25 @@ func parseRedirect(s string) (Pattern, error) {
 func numeric(name string) bool {
 	last := name[strings.LastIndexByte(name, '.')+1:]
 	return strings.Trim(last, "0123456789") == ""
+}
+
+// isName: a name in the internet.
+func isName(s string) bool { return validDomain(s) && strings.Contains(s, ".") && !numeric(s) }
+
+// ParseSite reads one site to lead to, as it stands in a web address: a name,
+// also in other letters, or an address. It has no port. ok: it is one.
+func ParseSite(s string) (site string, ok bool) {
+	if a, err := parseAddr(s); err == nil {
+		return a.String(), CanLeadTo(a)
+	}
+	site = strings.ToLower(strings.TrimSuffix(s, "."))
+	if strings.IndexFunc(site, func(r rune) bool { return r > unicode.MaxASCII }) >= 0 {
+		var err error
+		if site, err = idna.Lookup.ToASCII(site); err != nil {
+			return "", false
+		}
+	}
+	return site, isName(site)
 }
 
 // CanLeadTo reports whether a redirect may lead to an address: not to the

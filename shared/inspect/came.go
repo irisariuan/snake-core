@@ -33,7 +33,7 @@ func (s *Side) Header(name string) string {
 // Request is the event's request, as it came from the app or as it was passed
 // on. It needs the contents.
 func (e *Event) Request(came bool) Side {
-	s := Side{Method: e.Method, URL: "https://" + e.hostPort() + cmp.Or(e.Went, e.Path), Headers: e.ReqHeaders, Body: e.ReqBody}
+	s := Side{Method: e.Method, URL: "https://" + hostText(cmp.Or(e.To, e.Host)) + cmp.Or(e.Went, e.Path), Headers: e.ReqHeaders, Body: e.ReqBody}
 	if b := e.Before; came {
 		s.URL = "https://" + e.hostPort() + e.Path
 		if b != nil {
@@ -72,6 +72,15 @@ func (e *Event) Answer(came bool) (s Side, ok bool) {
 	}
 	s.body(e.RespBody, e.RespCut, (came || !e.respNone) && (e.Recv > 0 && !e.WebSocket || len(e.RespData) > 0 || len(e.RespImage) > 0))
 	return s, true
+}
+
+// Address is where the request went, if that is another site, or else the
+// address it was made for.
+func (e *Event) Address() string {
+	if e.To != "" {
+		return "https://" + hostText(e.To) + cmp.Or(e.Went, e.Path)
+	}
+	return "https://" + e.hostPort() + e.Path
 }
 
 func (s *Side) body(text string, cut, had bool) {

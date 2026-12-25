@@ -167,6 +167,12 @@ func TestSites(t *testing.T) {
 	}
 }
 
+// blocks is EditURL of rules that stay with the site.
+func blocks(rules []*Rule, u *url.URL, host string, hit func(*Rule)) bool {
+	_, blocked := EditURL(rules, u, host, hit)
+	return blocked
+}
+
 func TestEditURLAndHeaders(t *testing.T) {
 	hits := 0
 	hit := func(*Rule) { hits++ }
@@ -174,10 +180,10 @@ func TestEditURLAndHeaders(t *testing.T) {
 	rules := compile(t, []Rule{rule(Upload, URL, "/old", Replace, "/new", false), rule(Upload, URL, "&utm=[^&]*", Replace, "", true),
 		// It may not leave the site, or make the address unusable.
 		rule(Upload, URL, "https://a.test/", Replace, "nowhere:", false)})
-	if EditURL(rules, u, "a.test", hit) || u.String() != "https://a.test/new/x?id=1" || hits != 3 {
+	if blocks(rules, u, "a.test", hit) || u.String() != "https://a.test/new/x?id=1" || hits != 3 {
 		t.Errorf("%s, %d hits", u, hits)
 	}
-	if !EditURL(compile(t, []Rule{rule(Upload, URL, "ID=1", Block, "", false)}), u, "a.test", hit) {
+	if !blocks(compile(t, []Rule{rule(Upload, URL, "ID=1", Block, "", false)}), u, "a.test", hit) {
 		t.Error("not blocked")
 	}
 	h := http.Header{"X-Token": {"secret", "other"}, "Accept": {"text/html"}}
@@ -453,10 +459,10 @@ func TestEmptyMatches(t *testing.T) {
 	}
 	rules := compile(t, []Rule{rule(Upload, URL, `\b\d*`, Block, "", true)})
 	u, _ := url.Parse("https://h.com/abc/x")
-	if EditURL(rules, u, "h.com", func(*Rule) {}) || EditHeaders(rules, http.Header{"X-A": {"foo bar"}}, func(*Rule) {}) {
+	if blocks(rules, u, "h.com", func(*Rule) {}) || EditHeaders(rules, http.Header{"X-A": {"foo bar"}}, func(*Rule) {}) {
 		t.Error("nothing was blocked")
 	}
-	if u.Path = "/abc/12"; !EditURL(rules, u, "h.com", func(*Rule) {}) {
+	if u.Path = "/abc/12"; !blocks(rules, u, "h.com", func(*Rule) {}) {
 		t.Error("a number was not blocked")
 	}
 }

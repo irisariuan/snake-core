@@ -596,12 +596,15 @@ func TestHTTPRelayUpgrade(t *testing.T) {
 }
 
 // rulesRig is a rig in front of a site over HTTP.
-func rulesRig(t *testing.T, protos []string, c everywhere, h http.HandlerFunc) (*rig, *http.Client) {
+func rulesRig(t *testing.T, protos []string, c everywhere, h http.HandlerFunc, more ...func(*http.Server)) (*rig, *http.Client) {
 	t.Helper()
 	srv := httptest.NewUnstartedServer(h)
 	srv.TLS = &tls.Config{NextProtos: protos}
 	srv.EnableHTTP2 = protos[0] == "h2"
 	srv.Config.ErrorLog = log.New(io.Discard, "", 0)
+	for _, f := range more {
+		f(srv.Config)
+	}
 	srv.StartTLS()
 	t.Cleanup(srv.Close)
 	roots := x509.NewCertPool()
