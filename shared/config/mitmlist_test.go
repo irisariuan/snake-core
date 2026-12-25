@@ -2,6 +2,8 @@ package config
 
 import (
 	"errors"
+	"fmt"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -43,7 +45,7 @@ func TestReadMITMList(t *testing.T) {
 			t.Errorf("%q: %+v, %v", not, got, err)
 		}
 	}
-	for _, not := range []string{"\uFF01bank.example", "@@||bank.example^", "|!bank.example", "1. !bank.example", "b.example,!bank.example"} {
+	for _, not := range []string{"\uFF01bank.example", "@@||bank.example^", "|!bank.example", "1. !bank.example", "b.example,!bank.example", "record:a.example,!bank.example", "record:a.example !bank.example"} {
 		if got, err := ReadMITMList("*\na.example\nb.example\n"+not+"\n", nil); err == nil {
 			t.Errorf("%q: taken, %+v", not, got)
 		}
@@ -64,6 +66,7 @@ func TestReadMITMList(t *testing.T) {
 		"long":               "re:x" + strings.Repeat("a?", 7900),
 		"open brackets":      "re:" + strings.Repeat("{,", 8000),
 		"refused in the end": "re:x/[a-z]{0,40}",
+		"nothing at all":     "x",
 	} {
 		start := time.Now()
 		ReadMITMList(strings.Repeat(line+"\n", (8<<20)/len(line)), nil)
@@ -71,6 +74,36 @@ func TestReadMITMList(t *testing.T) {
 			t.Errorf("%s: %v", name, d)
 		} else {
 			t.Log(name, d)
+		}
+	}
+	// Go must not build its "one pass" programs, which these make huge.
+	optional := ""
+	for i := range 450 {
+		optional += string(rune(0x4E00+2*i)) + "?"
+	}
+	for name, line := range map[string]string{
+		"anchors":              "re:" + strings.Repeat("^", 900) + `\pLa%d$`,
+		"optional characters":  "re:^" + optional + "a%d$",
+		"anchors in a command": `record[regex=true]:a%d.example;text:"` + strings.Repeat("^", 900) + `\\pL$"`,
+	} {
+		lines := []string{}
+		for i := range 60 {
+			lines = append(lines, fmt.Sprintf(line, i))
+		}
+		start := time.Now()
+		got, err := ReadMITMList(strings.Join(lines, "\n"), nil)
+		if err != nil || got.LeftOutCount != 0 {
+			t.Fatalf("%s: %+v, %v", name, got.LeftOut, err)
+		}
+		var was, now runtime.MemStats
+		runtime.GC()
+		runtime.ReadMemStats(&was)
+		rules := sitelist.Compile(nil, got.List.Lines)
+		runtime.GC()
+		runtime.ReadMemStats(&now)
+		runtime.KeepAlive(rules)
+		if held, d := int64(now.HeapAlloc)-int64(was.HeapAlloc), time.Since(start); held > 40<<20 || d > 5*time.Second {
+			t.Errorf("%s: %d MB, %v", name, held>>20, d)
 		}
 	}
 	// What only looks like a costly pattern.

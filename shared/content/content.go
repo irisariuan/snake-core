@@ -23,6 +23,8 @@ import (
 	"slices"
 	"sort"
 	"strings"
+
+	"github.com/irisariuan/snake-core/shared/match"
 )
 
 // The directions, places and actions of rules.
@@ -94,7 +96,7 @@ type Rule struct {
 // Regexp returns a rule's pattern as a regular expression.
 func Regexp(pattern string, regex bool) (*regexp.Regexp, error) {
 	if regex {
-		return regexp.Compile(pattern)
+		return match.CompileRegexp("", pattern)
 	}
 	return regexp.Compile("(?i)" + regexp.QuoteMeta(pattern))
 }

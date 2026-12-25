@@ -231,7 +231,7 @@ func parseWhere(r AppRule, text, raw string) (AppRule, error) {
 	default:
 		return r, fmt.Errorf("app rule %q: after where: write a path pattern (/Users/*/Downloads/**), ~text or re:regex", raw)
 	}
-	re, err := regexp.Compile("(?i)" + expr)
+	re, err := match.CompileRegexp("(?i)", expr)
 	if err != nil || expr == "" {
 		return r, fmt.Errorf("app rule %q: bad pattern", raw)
 	}

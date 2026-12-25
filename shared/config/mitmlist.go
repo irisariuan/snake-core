@@ -91,6 +91,8 @@ const (
 	mitmRefusedMax = 200
 )
 
+var errMITMNone = errors.New("this does not look like a list of MITM rules: most of its lines are none")
+
 var errMITMCost = errors.New("the patterns in this list are too much work: use fewer or shorter ones (*, regular expressions)")
 
 // mitmLines reads the lines of one list, within the limits.
@@ -292,7 +294,10 @@ func ReadMITMList(text string, check func(sitelist.Line) error) (ReadMITM, error
 			if leavesOut(line) {
 				lost = cmp.Or(lost, fmt.Errorf("line %d leaves a site alone and cannot be read, so the list is not used: %w", at, err))
 			}
-			got.LeftOutCount++
+			// A list cannot have more rules than this, so most lines are none.
+			if got.LeftOutCount++; got.LeftOutCount > sitelist.Max {
+				return got, errMITMNone
+			}
 			if len(got.LeftOut) < mitmLeftOutMax {
 				got.LeftOut = append(got.LeftOut, LeftOutLine{at, shown(line, 200), shown(err.Error(), 300)})
 			}
@@ -313,7 +318,7 @@ func ReadMITMList(text string, check func(sitelist.Line) error) (ReadMITM, error
 	case rules == 0 && lost == nil:
 		return got, errors.New("there is no MITM rule in it")
 	case got.LeftOutCount > rules:
-		return got, errors.New("this does not look like a list of MITM rules: most of its lines are none")
+		return got, errMITMNone
 	case lost != nil:
 		return got, lost
 	}
@@ -337,11 +342,14 @@ func leavesOut(line string) bool {
 	}
 	// A command's values may have a ! of their own.
 	if p, _, _ := sitelist.Cut(line); p.Verb != "" {
-		return false
+		return strings.ContainsAny(line[p.Where.From:p.Where.To], notMarks)
 	}
 	head, _, _ := strings.Cut(line, "#")
-	return strings.ContainsAny(head, "!\uFF01\uFE57\u01C3")
+	return strings.ContainsAny(head, notMarks)
 }
+
+// notMarks are ! and what looks like it.
+const notMarks = "!\uFF01\uFE57\u01C3"
 
 const mitmHeader = "# snake MITM rules v1"
 
