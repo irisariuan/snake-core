@@ -16,7 +16,7 @@ import (
 // way is b, made of a by the edits.
 func way(t *testing.T, a, b []string) []edit {
 	t.Helper()
-	edits := diff(a, b, false, false)
+	edits, _, _ := diff(a, b, false, false)
 	var got []string
 	at, bt := 0, 0
 	for _, e := range edits {
@@ -42,6 +42,33 @@ func TestDiff(t *testing.T) {
 			return out
 		}
 		way(t, list(), list())
+	}
+	// Where a side is cut, no edit is behind the end of what was compared, and
+	// all between the edits is the same.
+	for i := range 40000 {
+		list := func() (out []string) {
+			for range r.IntN(12) {
+				out = append(out, []string{"", "a", "ab", "b", "abc"}[r.IntN(5)])
+			}
+			return out
+		}
+		a, b, cutA, cutB := list(), list(), i&1 > 0, i&2 > 0
+		edits, endA, endB := diff(a, b, cutA, cutB)
+		at, bt := 0, 0
+		for _, e := range append(edits, edit{endA, endA, endB, endB}) {
+			if e.A0 < at || e.B0 < bt || e.A0-at != e.B0-bt || e.A1 < e.A0 || e.B1 < e.B0 {
+				t.Fatalf("%q %q %v %v: %v to %d, %d", a, b, cutA, cutB, edits, endA, endB)
+			}
+			for ; at < e.A0; at, bt = at+1, bt+1 {
+				if a[at] != b[bt] && !(cutA && at == len(a)-1 && strings.HasPrefix(b[bt], a[at])) && !(cutB && bt == len(b)-1 && strings.HasPrefix(a[at], b[bt])) {
+					t.Fatalf("%q %q: %v", a, b, edits)
+				}
+			}
+			at, bt = e.A1, e.B1
+		}
+		if !cutB && endA < len(a) || !cutA && endB < len(b) || endA < len(a) && endB < len(b) {
+			t.Fatalf("%q %q %v %v: %d %d", a, b, cutA, cutB, endA, endB)
+		}
 	}
 	// With too many differences the rest is one.
 	many := func(s string) (out []string) {
@@ -150,9 +177,14 @@ func TestCompare(t *testing.T) {
 		{inspect.Side{Headers: []string{"a: 1", "b: 2"}}, inspect.Side{Headers: []string{"a: 1", "b: 3"}}, " a: 1\n-b: [2]\n+b: [3]\n"},
 		{inspect.Side{Status: 200}, inspect.Side{Status: 404}, "-[200]\n+[404]\n"},
 		{inspect.Side{Body: "1\n2\n3\n4\n5\n6"}, inspect.Side{Body: "1\n2\n3\n4\n5\n7"}, "~\n 4\n 5\n-[6]\n+[7]\n"},
-		{inspect.Side{Body: "a b c d", State: inspect.BodyCut}, inspect.Side{Body: "a longer b c", State: inspect.BodyCut}, "-a b c d\n+a [longer ]b c\n"},
+		{inspect.Side{Body: "a b c d", State: inspect.BodyCut}, inspect.Side{Body: "a longer b c", State: inspect.BodyCut}, "-a b c…\n+a [longer ]b c\n"},
 		// Of a body that goes on, the ends of both starts are not compared.
-		{inspect.Side{Body: "old\nx\ny\nz", State: inspect.BodyCut}, inspect.Side{Body: "newer\nx\ny", State: inspect.BodyCut}, "-[old]\n+[newer]\n x\n y\n z\n"},
+		{inspect.Side{Body: "old\nx\ny\nz", State: inspect.BodyCut}, inspect.Side{Body: "newer\nx\ny", State: inspect.BodyCut}, "-[old]\n+[newer]\n x\n y\n"},
+		{inspect.Side{Body: "same\nprice 1\nprice 2\npri", State: inspect.BodyCut}, inspect.Side{Body: "same\ncost 1\ncost 2\nco", State: inspect.BodyCut},
+			" same\n-[price] 1\n-[price] 2\n-[pri]\n+[cost] 1\n+[cost] 2\n+[co]\n"},
+		{inspect.Side{Body: "the\nsite\nsaid", State: inspect.BodyCut}, inspect.Side{Body: "one\ntwo"}, "-[the]\n-[site]\n-[said]\n+[one]\n+[two]\n"},
+		{inspect.Side{Body: "a\nb\nt1\nt2\nt", State: inspect.BodyCut}, inspect.Side{Body: "a\nb\ni1\ni2\nt1\nt2\nt3"}, " a\n b\n+[i1]\n+[i2]\n t1\n t2\n t\n"},
+		{inspect.Side{Body: `"John Smith"`, State: inspect.BodyCut}, inspect.Side{Body: `"xx", "b": 1`, State: inspect.BodyCut}, "-\"[John] [Smith]\"\n+\"[xx\",] \"…\n"},
 		{inspect.Side{Body: "x\u202e"}, inspect.Side{}, "-[x\\u{202e}]\n"},
 		{inspect.Side{Body: "same"}, inspect.Side{Body: "same"}, ""},
 		{inspect.Side{State: inspect.BodyMissing}, inspect.Side{Body: "same"}, ""},

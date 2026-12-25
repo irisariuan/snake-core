@@ -167,7 +167,7 @@ type edit struct{ A0, A1, B0, B1 int }
 // compare says what differs between a and b. cutA, cutB: only the start of it
 // is known, up to somewhere in its last line.
 func compare(a, b []string, cutA, cutB bool) []Line {
-	edits := diff(a, b, cutA, cutB)
+	edits, end, _ := diff(a, b, cutA, cutB)
 	if len(edits) == 0 {
 		return nil
 	}
@@ -224,7 +224,7 @@ func compare(a, b []string, cutA, cutB bool) []Line {
 		out = append(out, news...)
 		at = e.A1
 	}
-	same(len(a), true)
+	same(end, true) // whether what follows changed is not known
 	return out
 }
 
@@ -249,7 +249,7 @@ func drawn(s string, most int) string {
 func within(a, b string, cutA, cutB bool, left *int) (p, q []Piece) {
 	x, y := words(a), words(b)
 	at, bt := 0, 0
-	edits := diff(x, y, cutA, cutB)
+	edits, endX, endY := diff(x, y, cutA, cutB)
 	if *left -= len(edits); *left < 0 {
 		return changedPiece(a), changedPiece(b)
 	}
@@ -263,7 +263,14 @@ func within(a, b string, cutA, cutB bool, left *int) (p, q []Piece) {
 		}
 		at, bt = e.A1, e.B1
 	}
-	return same(p, x[at:], len(edits) == 0, true), same(q, y[bt:], len(edits) == 0, true)
+	p, q = same(p, x[at:endX], len(edits) == 0, true), same(q, y[bt:endY], len(edits) == 0, true)
+	if endX < len(x) {
+		p = append(p, Piece{Text: "…"})
+	}
+	if endY < len(y) {
+		q = append(q, Piece{Text: "…"})
+	}
+	return p, q
 }
 
 // same adds what did not change, without its middle if it is long.
@@ -314,29 +321,65 @@ func words(s string) (out []string) {
 // left is one.
 //
 // cutA, cutB: only the start of it is known, up to somewhere in its last
-// piece. Then the way ends where a cut one does: what the other one has after
-// that is in no edit, as nobody knows whether it differs.
-func diff(a, b []string, cutA, cutB bool) []edit {
+// piece. What the other one has after that is in no edit, as nobody knows
+// whether it differs. What was compared ends at endA and endB.
+func diff(a, b []string, cutA, cutB bool) (edits []edit, endA, endB int) {
 	same := func(i, j int) bool {
 		return a[i] == b[j] || cutA && i == len(a)-1 && strings.HasPrefix(b[j], a[i]) || cutB && j == len(b)-1 && strings.HasPrefix(a[i], b[j])
 	}
+	edits = shortest(len(a), len(b), same)
+	if !cutA && !cutB {
+		return edits, len(a), len(b)
+	}
+	// Which of several equal pieces is the new one is open. It is taken to be
+	// the last: so what comes behind a cut end is one edit there, also if the
+	// ends are the same by chance.
+	out := edits[:0]
+	for i, e := range edits {
+		if n := len(out); n > 0 && out[n-1].A1 == e.A0 && out[n-1].B1 == e.B0 {
+			out[n-1].A1, out[n-1].B1 = e.A1, e.B1
+			e, out = out[n-1], out[:n-1]
+		}
+		for (e.A0 == e.A1) != (e.B0 == e.B1) && e.A1 < len(a) && e.B1 < len(b) && (i+1 == len(edits) || e.A1 < edits[i+1].A0 || e.B1 < edits[i+1].B0) && same(e.A0, e.B0) {
+			e = edit{e.A0 + 1, e.A1 + 1, e.B0 + 1, e.B1 + 1}
+		}
+		out = append(out, e)
+	}
+	n := len(out)
+	if n == 0 || out[n-1].A1 != len(a) || out[n-1].B1 != len(b) {
+		return out, len(a), len(b)
+	}
+	e := &out[n-1]
+	pairs := min(e.A1-e.A0, e.B1-e.B0)
+	if cutA {
+		e.B1 = e.B0 + pairs
+	}
+	if cutB {
+		e.A1 = e.A0 + pairs
+	}
+	if endA, endB = e.A1, e.B1; e.A0 == e.A1 && e.B0 == e.B1 {
+		out = out[:n-1]
+	}
+	return out, endA, endB
+}
+
+// shortest is the way between two lists of n and m pieces.
+func shortest(n, m int, same func(i, j int) bool) []edit {
 	head := 0
-	for head < len(a) && head < len(b) && same(head, head) {
+	for head < n && head < m && same(head, head) {
 		head++
 	}
 	tail := 0
-	for !cutA && !cutB && tail < len(a)-head && tail < len(b)-head && a[len(a)-1-tail] == b[len(b)-1-tail] {
+	for tail < n-head && tail < m-head && same(n-1-tail, m-1-tail) {
 		tail++
 	}
-	n, m := len(a)-tail-head, len(b)-tail-head
-	ends := func(x, y int) bool {
-		return x == n && y == m || cutA && x == n && y >= 0 && y <= m || cutB && y == m && x >= 0 && x <= n
-	}
+	whole := edit{head, n - tail, head, m - tail}
+	n, m = n-tail-head, m-tail-head
 	switch {
-	case ends(0, 0):
+	case n == 0 && m == 0:
 		return nil
 	case n == 0 || m == 0:
-		return []edit{{head, head + n, head, head + m}}
+		return []edit{whole}
 	}
 	most := min(n+m, compareSteps)
 	v := make([]int, 2*most+3) // v[most+1+k]: how far in a on the diagonal k
@@ -353,8 +396,8 @@ func diff(a, b []string, cutA, cutB bool) []edit {
 				x++
 			}
 			v[mid+k] = x
-			if ends(x, x-k) {
-				return paired(trace(steps, x, x-k, head), head+n, head+m)
+			if x >= n && x-k >= m {
+				return trace(steps, n, m, head)
 			}
 		}
 	}
@@ -365,37 +408,15 @@ func diff(a, b []string, cutA, cutB bool) []edit {
 			x, y = i, i-k
 		}
 	}
-	rest := edit{x + head, n + head, y + head, m + head}
-	pairs := min(n-x, m-y)
-	if cutA {
-		rest.B1 = rest.B0 + pairs
-	}
-	if cutB {
-		rest.A1 = rest.A0 + pairs
-	}
 	if x+y == 0 {
-		return []edit{rest}
+		return []edit{whole}
 	}
-	out := trace(steps, x, y, head)
+	out, rest := trace(steps, x, y, head), edit{x + head, whole.A1, y + head, whole.B1}
 	if n := len(out); n > 0 && out[n-1].A1 == rest.A0 && out[n-1].B1 == rest.B0 {
 		out[n-1].A1, out[n-1].B1 = rest.A1, rest.B1
 		return out
 	}
 	return append(out, rest)
-}
-
-// paired: a last piece that only one side has at its cut end was more likely
-// changed than taken out, so what stands there on the other side belongs to it.
-func paired(edits []edit, a, b int) []edit {
-	if len(edits) > 0 {
-		switch e := &edits[len(edits)-1]; {
-		case e.A1 == a && e.A1-e.A0 == 1 && e.B0 == e.B1 && e.B1 < b:
-			e.B1++
-		case e.B1 == b && e.B1-e.B0 == 1 && e.A0 == e.A1 && e.A1 < a:
-			e.A1++
-		}
-	}
-	return edits
 }
 
 // trace walks back through the steps of diff.
