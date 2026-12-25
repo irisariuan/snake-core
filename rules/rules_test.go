@@ -2,8 +2,11 @@ package rules
 
 import (
 	"os"
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/irisariuan/snake-core/shared/config"
 )
 
 func kinds(t *testing.T, l Line, text string) string {
@@ -570,5 +573,45 @@ func TestAddressInsideRule(t *testing.T) {
 		if r := Check(strings.Replace(text, "%s", "# why", 1), Options{Mode: ModeSites, Cursor: -1}); r.Errors != 0 {
 			t.Errorf("a comment in %q: %+v", text, r)
 		}
+	}
+}
+
+// A computer's Snake Server knows devices by name: share= takes them, and
+// says so when there is none of that name.
+func TestShareWithDevice(t *testing.T) {
+	devices := &config.Server{Devices: []config.ServerDevice{{Name: "Anna’s iPad"}, {Name: "居間のテレビ"}, {Name: "phone"}, {Name: "📺 Sofa & TV"}},
+		Gateway: config.Gateway{On: true, Devices: []config.GatewayDevice{{Name: "box", Address: "192.168.1.9"}}}}
+	for _, c := range []struct {
+		line   string
+		server *config.Server
+		want   string
+	}{
+		{"drop[share=Phone]:example.com", devices, ""},
+		{"drop[share=anna’s ipad]:example.com", devices, ""},
+		{"if:a.example;then:route[share=居間のテレビ]:b.example", devices, ""},
+		{"drop[share=192.168.1.23]:example.com", devices, ""},
+		{"drop[share=192.168.1.9]:example.com", devices, "names no device"},
+		{"drop[share=📺 Sofa & TV]:example.com", devices, ""},
+		{"drop[share=リビング・テレビ]:example.com", &config.Server{Devices: []config.ServerDevice{{Name: "リビング・テレビ"}}}, ""},
+		{"drop[share=phone;share=kids]:example.com", devices, "names no device"},
+		{"drop[share=phone]:example.com", &config.Server{}, "names no device"},
+		{"drop[share=phone]:example.com", nil, "works on routers and computers only"},
+	} {
+		o := Options{Mode: ModeSites, Cursor: -1}
+		if c.server != nil {
+			o.Knows = c.server.Knows
+		}
+		l := Check(c.line, o).Lines[0]
+		if l.Error != "" || (c.want == "") != (l.Warning == "") || !strings.Contains(l.Warning, c.want) {
+			t.Errorf("%s: %+v", c.line, l)
+		}
+	}
+	var got []string
+	text := "drop[share="
+	for _, it := range Check(text, Options{Mode: ModeSites, Cursor: u16(text), Devices: []string{"Anna’s iPad", "a;b", "Global", "phone"}}).Completion.Items {
+		got = append(got, it.Text)
+	}
+	if want := []string{"global", "Anna’s iPad", "phone"}; !slices.Equal(got, want) {
+		t.Errorf("%q", got)
 	}
 }

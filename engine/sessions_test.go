@@ -5,7 +5,10 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/net/dns/dnsmessage"
+
 	"github.com/irisariuan/snake-core/shared/config"
+	"github.com/irisariuan/snake-core/shared/decide"
 )
 
 // if:/then:/else: through the captured path: blocked while the site in
@@ -79,6 +82,27 @@ func TestBlockedLookupStaysInside(t *testing.T) {
 		r.w.mu.Unlock()
 		if got, err := r.get(t, ads); err == nil {
 			t.Errorf("%q: not blocked: %s", p.Domains, got)
+		}
+	}
+}
+
+// What one device looked up also counts for the device that share= names, in
+// whatever case, and for no other.
+func TestSharedWithNamedDevice(t *testing.T) {
+	r := newRig(t, []config.Policy{{ID: 1, Name: "p", Enabled: true, Action: config.ActionBlock, Domains: []string{"drop[ttl=-1;set=toggle;share=Phone]:plain.example"}}})
+	resp := r.e.resolve(config.App{Device: "tv"}, netip.MustParseAddrPort("8.8.8.8:53"), "udp", query(t, "plain.example", dnsmessage.TypeA))
+	a, ok := parseAnswer(resp)
+	if !ok || len(a.addrs) == 0 {
+		t.Fatalf("no answer: %+v", a)
+	}
+	// Another device's answer does not say what an address is.
+	if rt := r.e.plan(decide.Flow{App: config.App{Device: "phone"}, Dst: a.addrs[0], Network: "tcp", Port: 443}); rt.v.Matched {
+		t.Errorf("without a name: %+v", rt.v)
+	}
+	for device, blocked := range map[string]bool{"tv": true, "phone": true, "tablet": false, "": false} {
+		rt := r.e.plan(decide.Flow{App: config.App{Device: device}, Names: []string{"plain.example"}, Dst: a.addrs[0], Network: "tcp", Port: 443})
+		if got := rt.v.Action == config.ActionBlock; got != blocked {
+			t.Errorf("%q: %+v, want blocked %v", device, rt.v, blocked)
 		}
 	}
 }

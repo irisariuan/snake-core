@@ -240,12 +240,16 @@ const recordsKept = 500
 // New makes an engine with no policies: everything goes out directly
 // until Set is called.
 func New(p Platform) *Engine {
+	sessions := decide.NewSessions()
+	// share= names a device of this computer's server as device: rules do
+	// (SetDevices). On a phone there are none.
+	sessions.Member = strings.EqualFold
 	return &Engine{
 		plat:     p,
 		dec:      decide.New(config.Default(), nil),
 		tunnels:  map[string]Tunnel{},
 		names:    newNames(50000),
-		sessions: decide.NewSessions(),
+		sessions: sessions,
 		devNames: map[string]*names{},
 		recs:     make([]Record, 0, recordsKept),
 		// Not the numbers of a run before, which an app may still show.

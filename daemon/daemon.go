@@ -990,6 +990,7 @@ func (d *Daemon) Status() Status {
 	// The server's state first, without d.mu: its lock can be held
 	// while it starts listening.
 	srv, gws := d.serverStatus(), d.gatewayStatus()
+	conf := d.pairServer()
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	s := Status{Version: Version, Features: features, Running: true, Build: Build(), Mode: d.cfg.Mode, Interface: d.sys.Name(), Stats: d.eng.Stats(), Tunnels: []TunnelStatus{}, OpenVPN: ovpn.Available, Snakey: d.snakeyWorks(), Home: d.home, Offline: d.offline, ConfigRevision: d.configRevision(), Follows: d.followViews(d.latestLocked())}
@@ -1040,7 +1041,7 @@ func (d *Daemon) Status() Status {
 	// Not compiled again: apps ask for the status every second or two, and
 	// policies can have thousands of rules.
 	dec := d.eng.Rules()
-	s.Unsupported = slices.Concat(dec.Unsupported, d.asn.problems(dec.ASNs))
+	s.Unsupported = slices.Concat(dec.Unsupported, d.asn.problems(dec.ASNs), notShared(dec.Shares, conf))
 	s.Policies = d.policyWaysLocked(at, s.Paused != nil, s.Directs)
 	return s
 }

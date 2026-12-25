@@ -237,7 +237,7 @@ finally:route:help.example
 | `ttl=` | `session`, `route`, `drop` | `90s`, `10m`, `1h`, `-1` | how long the session lasts: 10 seconds to 7 days, or `-1` for no end (not for `session`) |
 | `set=` | `route`, `drop` with `ttl=-1` | `on`, `off`, `toggle` | what a lookup does to the session |
 | `onlookup=` | `session`, `route`, `drop` | `true`, `false` | count the time from the lookup, not from the last connection |
-| `share=` | `session`, `route`, `drop` | `global`, a device or a group | who else gets the session. A device or a group: on a router only |
+| `share=` | `session`, `route`, `drop` | `global`, a device or a group | who else gets the session. A device of this computer's Snake Server by its name (one without a name by its address); a group on a router only |
 | `mode=` | `redirect` | `connect` | see `redirect:` above |
 | `onfail=` | `extension` | `block` | an extension that gives no answer blocks |
 
@@ -255,7 +255,7 @@ finally:route:help.example
 only for the device that looked the name up. `type=` and `blockDNS=` do not.
 
 In the apps, `session:` is the same as the site alone, and its options do
-nothing: there is only one device.
+nothing.
 
 ### Lines of a rule list
 
@@ -612,7 +612,8 @@ belong to the expression.
 | `redirect:`, `drop:` with an expression, `blockDNS=`, `matchReverseDNS=` | yes | yes | yes | yes | experiment |
 | Addresses and networks | yes | yes | yes | yes | yes |
 | `!ip:`, `!cidr:` | yes | yes | yes | yes | no |
-| `share=` with a device or a group | no | no | no | no | yes |
+| `share=` with a device | Snake Server | no | no | Snake Server | yes |
+| `share=` with a group | no | no | no | no | yes |
 | `app:` with `id:` | no | yes | no | no | no |
 | `app:` with a path, `folder:`, `exact:`, `where:` | yes | yes | no | no | no |
 | `app:` with `name:`, `pid:`, `children:` | yes | no | no | no | no |

@@ -10,6 +10,7 @@ import (
 	"net/netip"
 	"net/url"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -106,6 +107,8 @@ type api interface {
 	// connectionOf is f as an extension gets to know it.
 	connectionOf(f decide.Flow) extension.Connection
 	mitmProxy() *mitm.Proxy
+	// pairServer is the servers' configuration, an empty one if none is set up.
+	pairServer() *config.Server
 	Pause(time.Duration)
 	Resume()
 	RestartTunnel(id string) error
@@ -333,6 +336,12 @@ func handler(d api) http.Handler {
 		}
 		o := rules.Options{Mode: q.Mode, Cursor: -1, Apps: q.Apps, Stat: runtime.GOOS != "ios" && runtime.GOOS != "android" && !control.FromController(r),
 			Extensions: d.Config().ExtensionNames()}
+		if runtime.GOOS != "ios" && runtime.GOOS != "android" {
+			conf := d.pairServer()
+			o.Knows, o.Devices = conf.Knows, conf.DeviceNames()
+			slices.Sort(o.Devices)
+			o.Devices = slices.Compact(o.Devices)
+		}
 		if q.Cursor != nil {
 			o.Cursor = *q.Cursor
 			recs := d.Records()

@@ -239,9 +239,18 @@ type Engine struct {
 	// Unsupported lists rules the client cannot honour yet, as
 	// "policy: rule" lines, for the UI to show.
 	Unsupported []string
+	// Shares are the policies with rules that are shared with other devices
+	// by name (share=). Only the caller knows which devices there are.
+	Shares []Share
 	// ASNs are the network numbers the policies' rules name, sorted:
 	// those the ASNPrefixes given to New should know.
 	ASNs []int
+}
+
+// Share is a policy whose rules name devices in share=.
+type Share struct {
+	Policy string
+	Names  []string
 }
 
 // New compiles the enabled policies. The configuration must be valid.
@@ -315,7 +324,7 @@ func New(c *config.Config, asn ASNPrefixes) *Engine {
 			e.Unsupported = append(e.Unsupported, p.Name+": matchreversedns= is not applied: the policy has no tunnel of its own to ask for the name through")
 		}
 		if pol.rules.Shares() {
-			e.Unsupported = append(e.Unsupported, p.Name+": share= with a device or a group is not applied on this device")
+			e.Shares = append(e.Shares, Share{p.Name, pol.rules.ShareNames()})
 		}
 		e.pols = append(e.pols, pol)
 	}

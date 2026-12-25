@@ -14,6 +14,7 @@ import (
 	"github.com/irisariuan/snake-core/platform"
 	"github.com/irisariuan/snake-core/server"
 	"github.com/irisariuan/snake-core/shared/config"
+	"github.com/irisariuan/snake-core/shared/decide"
 	"github.com/irisariuan/snakey-protocol/snakey/pair"
 )
 
@@ -495,4 +496,17 @@ func pickResolver(all []netip.Addr) (netip.AddrPort, bool) {
 		}
 	}
 	return netip.AddrPort{}, false
+}
+
+// notShared says which rules are shared with a device (share=) that c does
+// not know.
+func notShared(shares []decide.Share, c *config.Server) (out []string) {
+	for _, s := range shares {
+		for _, n := range s.Names {
+			if !c.Knows(n) {
+				out = append(out, s.Policy+": share="+n+": no Snake Server on this device has a device of this name, so the rule is not shared")
+			}
+		}
+	}
+	return out
 }

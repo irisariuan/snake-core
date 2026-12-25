@@ -13,6 +13,7 @@ import (
 	"net/netip"
 	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/irisariuan/snake-core/shared/match"
 )
@@ -356,8 +357,34 @@ func (d *Rules) BlocksDNS() bool { return d.drop.BlocksDNS() || d.steps.blockDNS
 func (d *Rules) ReverseDNS() bool { return d.steps.reverse }
 
 // Shares: a rule names a device or a group in share=, which Sessions do not
-// know: such a session is only for the device that caused it.
+// know without Sessions.Member: such a session is then only for the device
+// that caused it.
 func (d *Rules) Shares() bool { return d.shares }
+
+// ShareNames are the devices and groups the rules name in share=, each once.
+func (d *Rules) ShareNames() []string {
+	if !d.shares {
+		return nil
+	}
+	var out []string
+	add := func(o match.Opts) {
+		for _, v := range o.Share {
+			if !strings.EqualFold(v, match.ShareGlobal) && !slices.Contains(out, v) {
+				out = append(out, v)
+			}
+		}
+	}
+	for _, st := range d.steps.list {
+		if st.Drop != nil {
+			add(st.Drop.Opts)
+			continue
+		}
+		for _, b := range st.Route.Branches() {
+			add(b.Opts)
+		}
+	}
+	return out
+}
 
 // ASNs are the network numbers in the rules, Missing those whose ranges were
 // not known: their rules do nothing. The lists are not to be changed.
