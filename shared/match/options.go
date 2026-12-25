@@ -331,7 +331,7 @@ func normalizeShare(v string) (string, error) {
 	}
 	for _, r := range v {
 		// A name may be in any language, as those of a Snake Server's devices.
-		if r > 0x7f && (unicode.IsLetter(r) || unicode.IsMark(r) || unicode.IsNumber(r)) || r == '\'' || r == '’' {
+		if r > 0x7f && (unicode.IsLetter(r) || unicode.IsMark(r) || unicode.IsNumber(r) || unicode.IsSymbol(r) || r == '’' || r == '\u200d') || r == '\'' || r == '&' {
 			continue
 		}
 		if !(r == ' ' || r == '_' || r == '.' || r == '-' || r == '+' || r >= '0' && r <= '9' || r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z') {

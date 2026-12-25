@@ -107,15 +107,15 @@ func (o *Offline) unsupported(cfg *config.Config) (out []string) {
 	}()
 	defer caught(o.log.Logf, "reading the rules", &err)
 	dec := compile(cfg, o.asn.prefixes)
-	return append(dec.Unsupported, notShared(dec.Shares, o.deviceNames())...)
+	return append(dec.Unsupported, notShared(dec.Shares, o.pairServer())...)
 }
 
-func (o *Offline) deviceNames() []string {
+func (o *Offline) pairServer() *config.Server {
 	c, err := loadServer(config.ServerPath(o.path))
 	if err != nil || c == nil {
-		return nil
+		return &config.Server{}
 	}
-	return c.DeviceNames()
+	return c
 }
 
 // CheckHome cannot look at the network while nothing is routed.

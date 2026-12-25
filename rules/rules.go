@@ -24,7 +24,6 @@
 package rules
 
 import (
-	"net/netip"
 	"os"
 	"path"
 	"runtime"
@@ -133,8 +132,10 @@ type Options struct {
 	// reported as missing.
 	Extensions []string
 	// Devices are the names of the devices of this computer's Snake Server,
-	// for share=. nil: this device can have none.
+	// to suggest for share=, Knows whether there is one of this name or
+	// address. nil: this device can have none.
 	Devices []string
+	Knows   func(string) bool
 }
 
 // hasExtension reports whether the extension that rule t asks is there.
@@ -471,10 +472,10 @@ func (o *Options) dropNote(rule string) string {
 // optsNote says which of a rule's options this device does not apply, or "".
 func (o *Options) optsNote(opts match.Opts) string {
 	for _, v := range opts.Share {
-		if _, err := netip.ParseAddr(v); v == match.ShareGlobal || err == nil && o.Devices != nil || slices.ContainsFunc(o.Devices, func(d string) bool { return strings.EqualFold(d, v) }) {
+		if v == match.ShareGlobal || o.Knows != nil && o.Knows(v) {
 			continue
 		}
-		if o.Devices == nil {
+		if o.Knows == nil {
 			return "share= with a device or a group works on routers and computers only: this device applies the rule without it"
 		}
 		return "share= names no device of this computer's Snake Server: the rule is not shared"
@@ -1134,6 +1135,9 @@ func complete(text string, o Options) *Completion {
 	}
 	r := suggest.Rule{Base: base, Names: o.Recent.Names, Extensions: o.Extensions}
 	for _, n := range o.Devices {
+		if strings.EqualFold(n, match.ShareGlobal) {
+			continue // it means every device
+		}
 		r.Share = append(r.Share, Item{Text: n, Detail: "a device of this computer's Snake Server", Kind: "value"})
 	}
 	if base > 0 {

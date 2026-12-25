@@ -107,8 +107,8 @@ type api interface {
 	// connectionOf is f as an extension gets to know it.
 	connectionOf(f decide.Flow) extension.Connection
 	mitmProxy() *mitm.Proxy
-	// deviceNames are the devices of this computer's servers.
-	deviceNames() []string
+	// pairServer is the servers' configuration, an empty one if none is set up.
+	pairServer() *config.Server
 	Pause(time.Duration)
 	Resume()
 	RestartTunnel(id string) error
@@ -337,7 +337,8 @@ func handler(d api) http.Handler {
 		o := rules.Options{Mode: q.Mode, Cursor: -1, Apps: q.Apps, Stat: runtime.GOOS != "ios" && runtime.GOOS != "android" && !control.FromController(r),
 			Extensions: d.Config().ExtensionNames()}
 		if runtime.GOOS != "ios" && runtime.GOOS != "android" {
-			o.Devices = append([]string{}, d.deviceNames()...)
+			conf := d.pairServer()
+			o.Knows, o.Devices = conf.Knows, conf.DeviceNames()
 			slices.Sort(o.Devices)
 			o.Devices = slices.Compact(o.Devices)
 		}

@@ -17,6 +17,7 @@ func TestSharedByName(t *testing.T) {
 	s.Now = func() time.Time { return now }
 	s.TTL = func() time.Duration { return time.Minute }
 	s.Member = func(share, device string) bool { return share == "kids" && (device == "ann" || device == "bob") }
+	s.ByAddress = true
 	d := Compile("", []string{"route[share=kids]:cdn.example", "drop[share=kids;ttl=5m]:ads.example"}, nil, nil, nil)
 	cdn, ads := netip.MustParseAddr("192.0.2.1"), netip.MustParseAddr("192.0.2.2")
 	what := func(device string, a netip.Addr) Found {

@@ -1072,16 +1072,16 @@ func (t *steps) locked(s *Sessions, policy int, f Flow, acts []action, list []ma
 		win = cur[1]
 	}
 	// What other devices share with this one by name is theirs: it is not
-	// changed here. It counts for a flow without names too, unlike what is
-	// shared with everyone above: on a router share= is for the address,
-	// and whoever wrote the rule named the devices.
+	// changed here. With ByAddress it counts for a flow without names too,
+	// unlike what is shared with everyone above: there share= is for the
+	// address, and whoever wrote the rule named the devices.
 	var theirs struct {
 		k  devAddr
 		id site
 	}
 	if addr.IsValid() && why != whenLooked {
 		s.eachShared(keys[0], func(id site, x session) bool {
-			return id.policy == policy && t.rules[x.rule] && (len(f.Names) == 0 || id == s.site(policy, f.Names[0])) && !(f.leftOut && x.reverse) && (win == nil || x.at.After(win.at))
+			return id.policy == policy && t.rules[x.rule] && (s.ByAddress || len(f.Names) > 0 && id == s.site(policy, f.Names[0])) && !(f.leftOut && x.reverse) && (win == nil || x.at.After(win.at))
 		}, func(k devAddr, id site, x session) {
 			if s.alive(k, x) {
 				win, theirs.k, theirs.id = &x, k, id
