@@ -108,7 +108,7 @@ func TestSpeedIsMeasured(t *testing.T) {
 	useTunnel(t, d)
 	look()
 	d.mu.Lock()
-	d.recheckLocked() // another network: not again so soon
+	d.recheckLocked(true) // another network: not again so soon
 	kept := d.health["a"].Mbps
 	d.mu.Unlock()
 	look()
@@ -214,17 +214,63 @@ func TestChoosesBySpeed(t *testing.T) {
 	for _, id := range all {
 		d.tunnels[id] = &exitTunnel{}
 	}
+	set("a", 20, 0)
+	set("b", 200, 0)
+	set("c", 10, 0)
+	step("none measured: by the answer", map[int]string{1: "c", 2: "c"})
 	set("a", 20, 50)
 	set("b", 200, 100)
-	set("c", 10, 0)
-	step("one not measured", map[int]string{})
+	step("one not measured", map[int]string{1: "c", 2: "c"})
 	costs = true
-	step("where data costs, by what is known", map[int]string{1: "b", 2: "c"})
-	costs, d.picks = false, nil
+	step("where data costs, by what is known", map[int]string{1: "b", 2: "a"})
+	costs = false
 	set("c", 10, 1)
 	step("measured", map[int]string{1: "b", 2: "a"})
+	now = now.Add(2 * switchHold)
+	set("c", 1, 0)
+	step("one connected anew", map[int]string{1: "b", 2: "a"})
+	h := d.health["c"]
+	h.SpeedChecked, h.SpeedError = now, "refused"
+	d.health["c"] = h
+	step("one refused", map[int]string{1: "b", 2: "a"})
+	set("a", 20, 105)
+	d.recheckLocked(true)
+	for _, id := range all {
+		h := d.health[id]
+		h.stale, h.RTTMs = false, 20
+		d.health[id] = h
+	}
+	step("another network, hardly faster", map[int]string{1: "b", 2: "a"})
+	set("b", 20, 2)
+	step("known here: at once", map[int]string{1: "a", 2: "a"})
 	cfg.Policies[0].Selection = config.SelectLatency
+	set("c", 10, 1)
 	step("by the answer from now on", map[int]string{1: "c", 2: "a"})
+}
+
+// Only what a policy that chooses by speed uses, and may use, has its
+// tunnels measured.
+func TestSpeedUse(t *testing.T) {
+	a, _ := speedExit(t, download)
+	b, _ := speedExit(t, download)
+	d := speedDaemon(t, a, b)
+	useTunnel(t, d) // by a, the first
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for _, c := range []struct {
+		name string
+		h    TunnelHealth
+		n    speedNeed
+		want bool
+	}{
+		{"its policy", TunnelHealth{}, speedNeed{tunnels: []string{"a", "b"}}, true},
+		{"another policy", TunnelHealth{}, speedNeed{tunnels: []string{"b", "c"}}, false},
+		{"another country", TunnelHealth{Country: "US"}, speedNeed{[]string{"a", "b"}, "JP"}, false},
+	} {
+		if got := !d.speedUseLocked(c.h, []speedNeed{c.n}).IsZero(); got != c.want {
+			t.Errorf("%s: %v", c.name, got)
+		}
+	}
 }
 
 func TestSpeedNeeds(t *testing.T) {
@@ -234,12 +280,12 @@ func TestSpeedNeeds(t *testing.T) {
 		{ID: 2, Name: "answers", Enabled: true, Tunnels: []string{"b", "c"}, Selection: config.SelectLatency, AllTraffic: true},
 	}
 	for id, n := range healthNeeds(cfg, "") {
-		if n.speed {
+		if len(n.speeds) > 0 {
 			t.Errorf("%s is measured", id)
 		}
 	}
 	cfg.Policies[1].Selection = config.SelectBalanced
-	if n := healthNeeds(cfg, ""); !n["b"].speed || !n["c"].speed || !n["b"].compare || n["a"].speed {
+	if n := healthNeeds(cfg, ""); len(n["b"].speeds) != 1 || len(n["c"].speeds) != 1 || !n["b"].compare || len(n["a"].speeds) != 0 {
 		t.Errorf("%+v", n)
 	}
 }

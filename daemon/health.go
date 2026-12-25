@@ -136,8 +136,14 @@ type healthNeed struct {
 	// compare: how fast it is decides whether it is used, so it must be
 	// known while it is not.
 	compare bool
-	// speed: its download speed decides that too.
-	speed bool
+	// speeds are the policies whose choice its download speed decides too.
+	speeds []speedNeed
+}
+
+// speedNeed is a policy that chooses by speed.
+type speedNeed struct {
+	tunnels []string
+	country string
 }
 
 // healthNeeds are the tunnels to check, by id: those of the policies that
@@ -173,7 +179,9 @@ func healthNeeds(cfg *config.Config, at string) map[string]healthNeed {
 				n.countries = append(n.countries, p.Country)
 			}
 			n.compare = n.compare || len(p.Tunnels) > 1 && p.Measured()
-			n.speed = n.speed || len(p.Tunnels) > 1 && p.MeasuresSpeed()
+			if len(p.Tunnels) > 1 && p.MeasuresSpeed() {
+				n.speeds = append(n.speeds, speedNeed{p.Tunnels, p.Country})
+			}
 			out[id] = n
 		}
 	}
@@ -412,15 +420,25 @@ func (d *Daemon) sendHealthLocked() {
 
 // recheckLocked has every tunnel looked at again soon: on another network
 // a server may answer that did not, and a new session may come out
-// elsewhere. d.mu is held.
-func (d *Daemon) recheckLocked() {
+// elsewhere. moved: this is another network, so the speeds may differ too.
+// d.mu is held.
+func (d *Daemon) recheckLocked(moved bool) {
 	d.stopSpeedLocked()
 	for id, h := range d.health {
 		h.fails, h.Down, h.stale, h.asked, h.RTTMs = 0, false, true, time.Time{}, 0
-		h.speedOld = true // it counts until it is measured here
+		h.speedOld = h.speedOld || moved // it counts until it is measured here
 		d.health[id] = h
 	}
-	d.picks = nil // another may be the fastest from here
+	// Another may be the fastest from here. Speeds are still known, so
+	// their choice stands, but may be left at once.
+	for policy, c := range d.picks {
+		if c.by == config.SelectLatency {
+			delete(d.picks, policy)
+		} else {
+			c.since = time.Time{}
+			d.picks[policy] = c
+		}
+	}
 	d.sendHealthLocked()
 }
 

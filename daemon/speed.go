@@ -12,13 +12,13 @@ import (
 // (config.SelectSpeed, SelectBalanced), as on the router.
 //
 // A test costs megabytes, so it is only done for tunnels of such policies
-// that are not alone, one at a time, only when something was used since the
-// last one, and never on a network where data costs (Daemon.Metered).
+// that are not alone, one at a time, only when such a policy used one of its
+// tunnels since the last one, and never on a network where data costs (Daemon.Metered).
 
 var (
 	// speedEvery is how long a speed counts; speedAgain the least time
-	// between two tests of a tunnel, also after a failed one, a new
-	// session or a change of the network.
+	// between two tests of a tunnel, also after one that failed or was
+	// given up (it cost data too), a new session or a change of the network.
 	speedEvery = time.Hour
 	speedAgain = 10 * time.Minute
 	// speedURL is what is downloaded (replaced in tests).
@@ -28,19 +28,36 @@ var (
 // metered: tests are not allowed on this network.
 func (d *Daemon) metered() bool { return d.Metered != nil && d.Metered() }
 
-// speedDueLocked says whether the tunnel's speed is to be measured now.
-// d.mu is held.
-func (d *Daemon) speedDueLocked(id string, h TunnelHealth, any, now time.Time) bool {
+// speedUseLocked is when a policy that needs to know this tunnel's speed last
+// used one of its tunnels; zero: none did, or it leaves this one out for its
+// country. d.mu is held.
+func (d *Daemon) speedUseLocked(h TunnelHealth, needs []speedNeed) (last time.Time) {
+	for _, n := range needs {
+		if n.country != "" && h.Country != "" && h.Country != n.country {
+			continue
+		}
+		for _, id := range n.tunnels {
+			if u := d.eng.TunnelUse(id).Last; u.After(last) {
+				last = u
+			}
+		}
+	}
+	return last
+}
+
+// speedDueLocked says whether the tunnel's speed is to be measured now; used
+// is from speedUseLocked. d.mu is held.
+func (d *Daemon) speedDueLocked(id string, h TunnelHealth, used, now time.Time) bool {
 	if !h.OK || h.fails > 0 || h.stale {
 		return false
 	}
 	since, tried := time.Duration(0), d.speedTried[id]
 	if !tried.IsZero() {
-		if since = now.Sub(tried); since < speedAgain || !any.After(tried) {
+		if since = now.Sub(tried); since < speedAgain || !used.After(tried) {
 			return false
 		}
 	}
-	return !any.IsZero() && (h.SpeedChecked.IsZero() || h.speedOld || h.SpeedError != "" || since >= speedEvery)
+	return !used.IsZero() && (h.SpeedChecked.IsZero() || h.speedOld || h.SpeedError != "" || since >= speedEvery)
 }
 
 // testSpeeds measures those of the tunnels that are due, in the background
@@ -53,7 +70,11 @@ func (d *Daemon) testSpeedsLocked(ctx context.Context, needs map[string]healthNe
 	var ids []string
 	for id, n := range needs {
 		tun, ok := d.tunnels[id]
-		if ok && n.speed && d.speedDueLocked(id, d.healthOfLocked(id, tun), d.eng.TunnelUse(id).Any, now) {
+		if !ok || len(n.speeds) == 0 {
+			continue
+		}
+		h := d.healthOfLocked(id, tun)
+		if d.speedDueLocked(id, h, d.speedUseLocked(h, n.speeds), now) {
 			ids = append(ids, id)
 		}
 	}

@@ -22,6 +22,12 @@ func TestRate(t *testing.T) {
 	if mbps, err := Rate(io.MultiReader(bytes.NewReader(make([]byte, 4<<20)), failing{broken})); err != nil || mbps <= 0 {
 		t.Error(mbps, err)
 	}
+	if mbps, err := Rate(io.MultiReader(bytes.NewReader(make([]byte, 1000)), failing{context.DeadlineExceeded})); err != nil || mbps < Slowest {
+		t.Error("a download that hardly moves:", mbps, err)
+	}
+	if _, err := Rate(failing{context.DeadlineExceeded}); err == nil {
+		t.Error("no download, but a speed")
+	}
 }
 
 type failing struct{ err error }

@@ -956,6 +956,9 @@ func (d *Daemon) Pause(dur time.Duration) {
 		p.Until = time.Now().Add(dur)
 	}
 	d.eng.SetPause(p)
+	d.mu.Lock()
+	d.stopSpeedLocked()
+	d.mu.Unlock()
 	if dur > 0 {
 		d.logf("routing paused for %s", dur)
 	} else {
@@ -1341,7 +1344,7 @@ func (d *Daemon) Woke(slept time.Duration) {
 	go d.renewAwake()
 	d.mu.Lock()
 	d.logf("awake after %v asleep: refreshing %d tunnel(s)", slept.Round(time.Second), len(d.tunnels))
-	d.renewLocked()
+	d.renewLocked(changed)
 	d.mu.Unlock()
 	if changed {
 		// Only this look saw it, WatchNetwork's will not.
@@ -1354,9 +1357,10 @@ func (d *Daemon) Woke(slept time.Duration) {
 }
 
 // renewLocked gives every tunnel a new session (none while offline: they
-// wait for the network) and forgets what was known about the network.
+// wait for the network) and forgets what was known about the network. moved:
+// it is another one, not the same after a sleep.
 // d.mu is held.
-func (d *Daemon) renewLocked() {
+func (d *Daemon) renewLocked(moved bool) {
 	// The router's home address may not be on this network.
 	d.setLocalLocked(nil, nil)
 	if !d.offline {
@@ -1367,7 +1371,7 @@ func (d *Daemon) renewLocked() {
 		}
 		d.eng.SetWaiting(maps.Clone(d.waiting))
 	}
-	d.recheckLocked()
+	d.recheckLocked(moved)
 	d.kickHealth()
 	// Another network: it may be home, or no longer home.
 	d.forgetRouterLocked()
@@ -1453,7 +1457,7 @@ func (d *Daemon) SetOnline(online bool) {
 		return
 	}
 	d.mu.Lock()
-	d.renewLocked()
+	d.renewLocked(true)
 	d.mu.Unlock()
 }
 
@@ -1540,7 +1544,7 @@ func (d *Daemon) WatchNetwork(ctx context.Context, every time.Duration) {
 func (d *Daemon) NetworkChanged() {
 	d.mu.Lock()
 	d.logf("network changed: refreshing %d tunnel(s)", len(d.tunnels))
-	d.renewLocked()
+	d.renewLocked(true)
 	// Tunnels that failed on the old network try again at once on the
 	// new one (nothing happens while offline). With d.mu held, see
 	// setOffline.

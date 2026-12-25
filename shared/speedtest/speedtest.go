@@ -21,6 +21,8 @@ const (
 	MaxBytes = 50 << 20
 	// MinBytes is the least that says anything.
 	MinBytes = 256 << 10
+	// Slowest is the speed, in Mbit/s, of a download that hardly moves.
+	Slowest = 0.01
 )
 
 // Dial opens a TCP connection through the tunnel.
@@ -58,8 +60,9 @@ func Measure(ctx context.Context, dial Dial, url, agent string) (float64, error)
 }
 
 // Rate reads r, up to MaxBytes, and returns how fast it came, in Mbit/s,
-// timed from the first bytes. One that breaks off or runs out of time after
-// MinBytes still gives a usable figure.
+// timed from the first bytes. One that breaks off after MinBytes still gives
+// a usable figure, and so does one that ran out of time after any: that slow
+// it is.
 func Rate(r io.Reader) (float64, error) {
 	buf := make([]byte, 64<<10)
 	var n int64
@@ -81,11 +84,18 @@ func Rate(r io.Reader) (float64, error) {
 			break
 		}
 	}
+	if errors.Is(failed, context.DeadlineExceeded) && !start.IsZero() {
+		return max(mbps(n, start), Slowest), nil
+	}
 	if n < MinBytes {
 		if failed != nil {
 			return 0, failed
 		}
 		return 0, fmt.Errorf("speed test: only %d bytes", n)
 	}
-	return float64(n) * 8 / max(time.Since(start), time.Microsecond).Seconds() / 1e6, nil
+	return mbps(n, start), nil
+}
+
+func mbps(n int64, start time.Time) float64 {
+	return float64(n) * 8 / max(time.Since(start), time.Microsecond).Seconds() / 1e6
 }
