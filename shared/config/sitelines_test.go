@@ -84,6 +84,9 @@ func TestNoListForAllHere(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if (&Config{MITM: MITM{SiteRules: []string{"drop:b.test;text:a b"}}}).OldSiteLines() != nil {
+		t.Error("a backup is refused for a line that is not used")
+	}
 	if got, _ := json.Marshal(c.MITM); string(got) != `{"on":true}` || len(c.Intercepts()) != 0 {
 		t.Errorf("%s", got)
 	}

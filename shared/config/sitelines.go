@@ -64,8 +64,10 @@ func (c *Config) upgradeSiteLines() {
 
 // siteLines are all lines that can have values.
 func (c *Config) siteLines() (out []*string) {
-	for i := range c.MITM.SiteRules {
-		out = append(out, &c.MITM.SiteRules[i])
+	if c.Network != nil { // a device does not use them
+		for i := range c.MITM.SiteRules {
+			out = append(out, &c.MITM.SiteRules[i])
+		}
 	}
 	for _, p := range c.Policies {
 		for i := range p.MITM {
