@@ -17,6 +17,7 @@ import (
 	"github.com/irisariuan/snake-core/shared/config"
 	"github.com/irisariuan/snake-core/shared/match"
 	"github.com/irisariuan/snake-core/shared/ruleset"
+	"github.com/irisariuan/snake-core/shared/sitelist"
 )
 
 // Flow is a new connection.
@@ -256,7 +257,7 @@ func New(c *config.Config, asn ASNPrefixes) *Engine {
 			continue
 		}
 		own := p.Enabled
-		if p.TakesNothing() && !p.MITMHeld && len(c.SiteLines(p)) > 0 {
+		if p.TakesNothing() && !p.MITMHeld && sitelist.Says(c.SiteLines(p)) {
 			e.rests = append(e.rests, policy{p: p, own: own})
 		}
 		p = c.Effective(p)

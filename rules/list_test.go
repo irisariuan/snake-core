@@ -441,7 +441,7 @@ func TestCheckSizeMITMLists(t *testing.T) {
 	if err := CheckSize(c); err != nil {
 		t.Error(err)
 	}
-	c.Policies = append(c.Policies, config.Policy{ID: 2, MITMLists: []string{"A"}})
+	c.Policies = append(c.Policies, config.Policy{ID: 2, MITMLists: []string{" A", "A"}})
 	if CheckSize(c) == nil {
 		t.Error("two policies: no error")
 	}

@@ -277,28 +277,60 @@ func (n *Limits) Add(o Limits) error {
 }
 
 // Cost is about how many steps the patterns of a line have at most, once they
-// are compiled: as if all counts ({10}) in it were inside each other. It is
-// told without compiling them. 0: the line is only a name. It stops at most.
+// are compiled: as if all counts ({10}) in one were inside each other. It is
+// told from the text, without reading or compiling the patterns. 0: the line
+// is only a name or a comment. It stops above most.
 func Cost(line string, most int) int {
-	if strings.HasPrefix(line, "#") || !strings.ContainsAny(line, "*?~/:;[({|\\+$^") {
+	if strings.HasPrefix(strings.TrimSpace(line), "#") {
 		return 0
 	}
-	c := 100 + min(len(line), maxText) + 100*strings.Count(line, `\p`) + 100*strings.Count(line, `\P`)
-	for s := line; c <= most; {
-		_, after, ok := strings.Cut(s, "{")
-		if !ok {
-			break
+	p, _, err := Cut(line)
+	if p.Verb == "" {
+		site := match.StripComment(line)
+		if !strings.ContainsAny(site, `*?~/:;[]({|\+$^"'`) {
+			return 0
 		}
-		s = after
-		times := 1
-		for _, n := range strings.Split(after[:max(0, strings.IndexByte(after, '}'))], ",") {
-			if v, err := strconv.Atoi(n); err == nil {
-				times = max(times, min(v, 1000))
-			}
-		}
-		c *= times
+		return patternCost(site, most)
+	}
+	if err != nil {
+		return 0 // refused without a look at the rest
+	}
+	c := patternCost(p.Where.in(line), most)
+	// Of the rest only a text to look for is a pattern.
+	if slices.ContainsFunc(p.Params, func(o Param) bool { return o.Name == "regex" }) {
+		c += patternCost(p.Text.in(line), most)
 	}
 	return min(c, most+1)
+}
+
+var (
+	countRe = regexp.MustCompile(`\{(\d{0,4})(?:,(\d{0,4}))?\}`)
+	// rangeRe finds what stands for very many characters: a range that goes
+	// beyond ASCII, a class such as \pL.
+	rangeRe = regexp.MustCompile(`-[^\x00-\x7f]|-\\[xpP0-9]|\\[pP]|\[\^`)
+)
+
+const rangeCost = 1000
+
+func patternCost(expr string, most int) int {
+	c := 100 + len(expr)
+	if c > most {
+		return most + 1
+	}
+	if c += rangeCost * len(rangeRe.FindAllStringIndex(expr, most/rangeCost+1)); c > most {
+		return most + 1
+	}
+	for _, m := range countRe.FindAllStringSubmatch(expr, -1) {
+		times := 1
+		for _, n := range m[1:] {
+			v, _ := strconv.Atoi(n)
+			times = max(times, min(v, 1000))
+		}
+		if c *= times; c > most {
+			return most + 1
+		}
+	}
+	return c
 }
 
 // Fold returns the two fields of a list as they are saved: a list that the
@@ -403,6 +435,11 @@ func Excludes(line string) bool {
 	p, _, _ := Cut(line)
 	site, _ := splitPath(strings.TrimPrefix(strings.TrimSpace(p.Where.in(line)), "="))
 	return p.Not || strings.HasPrefix(line, "!") || strings.HasPrefix(site, "!")
+}
+
+// Says reports whether any of the lines says something: not only comments.
+func Says(lines []string) bool {
+	return slices.ContainsFunc(lines, func(l string) bool { return match.StripComment(l) != "" })
 }
 
 // Any reports whether the list has any site: something that is not left out.

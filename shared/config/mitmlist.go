@@ -1,6 +1,7 @@
 package config
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -103,11 +104,9 @@ func (m *mitmLines) read(line string) (sitelist.Line, error) {
 	if c > mitmLineCost || m.cost+c > mitmListCost {
 		return sitelist.Line{}, errMITMCost // before it is compiled
 	}
+	m.cost += c // also of one that is refused after it was compiled
 	l, err := m.n.Read(line)
-	if err = checkMITMListLine(l, err); err == nil {
-		m.cost += c
-	}
-	return l, err
+	return l, checkMITMListLine(l, err)
 }
 
 // validate checks the list and leaves its empty lines out.
@@ -241,6 +240,7 @@ func ReadMITMList(text string, check func(sitelist.Line) error) (ReadMITM, error
 	l := &got.List
 	var m mitmLines
 	costly := 0
+	var lost error // a line that leaves a site alone and cannot be used
 	seen := map[string]bool{}
 	rules := 0
 	text = strings.ToValidUTF8(strings.TrimPrefix(text, "\uFEFF"), "\uFFFD")
@@ -290,7 +290,7 @@ func ReadMITMList(text string, check func(sitelist.Line) error) (ReadMITM, error
 				}
 			}
 			if leavesOut(line) {
-				return ReadMITM{LeftOut: []LeftOutLine{}}, fmt.Errorf("line %d leaves a site alone and cannot be read, so the list is not used: %w", at, err)
+				lost = cmp.Or(lost, fmt.Errorf("line %d leaves a site alone and cannot be read, so the list is not used: %w", at, err))
 			}
 			got.LeftOutCount++
 			if len(got.LeftOut) < mitmLeftOutMax {
@@ -310,10 +310,12 @@ func ReadMITMList(text string, check func(sitelist.Line) error) (ReadMITM, error
 		}
 	}
 	switch {
-	case rules == 0:
+	case rules == 0 && lost == nil:
 		return got, errors.New("there is no MITM rule in it")
 	case got.LeftOutCount > rules:
 		return got, errors.New("this does not look like a list of MITM rules: most of its lines are none")
+	case lost != nil:
+		return got, lost
 	}
 	got.Mark = LinesMark(l.Lines)
 	return got, nil
@@ -323,7 +325,9 @@ func ReadMITMList(text string, check func(sitelist.Line) error) (ReadMITM, error
 var lineEnds = strings.NewReplacer("\r\n", "\n", "\r", "\n", "\v", "\n", "\f", "\n", "\u0085", "\n", "\u2028", "\n", "\u2029", "\n")
 
 // hidden: a space, or a character that shows nothing.
-func hidden(c rune) bool { return unicode.IsSpace(c) || unicode.In(c, unicode.Cf, unicode.Cc) }
+func hidden(c rune) bool {
+	return unicode.IsSpace(c) || unicode.In(c, unicode.Cf, unicode.Cc) || strings.ContainsRune("\u115F\u1160\u3164\uFFA0", c)
+}
 
 // leavesOut reports whether a line that cannot be read may say what to leave
 // alone, also in the way of other lists.
@@ -331,14 +335,12 @@ func leavesOut(line string) bool {
 	if sitelist.Excludes(line) || strings.HasPrefix(line, "@@") {
 		return true
 	}
-	if strings.HasPrefix(line, "<") {
-		return false // of a web page
+	// A command's values may have a ! of their own.
+	if p, _, _ := sitelist.Cut(line); p.Verb != "" {
+		return false
 	}
 	head, _, _ := strings.Cut(line, "#")
-	if i := strings.IndexFunc(head, func(c rune) bool { return unicode.IsLetter(c) || unicode.IsDigit(c) }); i >= 0 {
-		head = head[:i]
-	}
-	return strings.ContainsAny(head, "!\uFF01")
+	return strings.ContainsAny(head, "!\uFF01\uFE57\u01C3")
 }
 
 const mitmHeader = "# snake MITM rules v1"

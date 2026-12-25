@@ -43,7 +43,7 @@ func TestReadMITMList(t *testing.T) {
 			t.Errorf("%q: %+v, %v", not, got, err)
 		}
 	}
-	for _, not := range []string{"\uFF01bank.example", "@@||bank.example^", "|!bank.example"} {
+	for _, not := range []string{"\uFF01bank.example", "@@||bank.example^", "|!bank.example", "1. !bank.example", "b.example,!bank.example"} {
 		if got, err := ReadMITMList("*\na.example\nb.example\n"+not+"\n", nil); err == nil {
 			t.Errorf("%q: taken, %+v", not, got)
 		}
@@ -56,6 +56,27 @@ func TestReadMITMList(t *testing.T) {
 	}
 	if _, err := ReadMITMList(strings.Repeat(heavy+"\n", 10000), nil); err != errMITMCost || time.Since(start) > 5*time.Second {
 		t.Errorf("%v after %v", err, time.Since(start))
+	}
+	for name, line := range map[string]string{
+		"wide ranges":        "re:x" + strings.Repeat("[B-\U0001E942]", 1000),
+		"wide, in ASCII":     `re:x` + strings.Repeat(`[B-\x{1e943}]`, 1000),
+		"in a command":       "replace[regex=true]:a.example;text:(?i)" + strings.Repeat("[B-\U0001E942]", 15) + ";to:x",
+		"long":               "re:x" + strings.Repeat("a?", 7900),
+		"open brackets":      "re:" + strings.Repeat("{,", 8000),
+		"refused in the end": "re:x/[a-z]{0,40}",
+	} {
+		start := time.Now()
+		ReadMITMList(strings.Repeat(line+"\n", (8<<20)/len(line)), nil)
+		if d := time.Since(start); d > 5*time.Second {
+			t.Errorf("%s: %v", name, d)
+		} else {
+			t.Log(name, d)
+		}
+	}
+	// What only looks like a costly pattern.
+	fine := []string{`fake:api.example.com/x;body:'{"ids":[1,200,3],"n":{900},"m":{900}}'`, "a.example # {100} {100}", "!b.example # {100} {100}"}
+	if got, err := ReadMITMList(strings.Join(fine, "\n"), nil); err != nil || got.LeftOutCount != 0 || len(got.List.Lines) != 3 {
+		t.Errorf("%+v, %v", got, err)
 	}
 	c := Default()
 	c.MITMLists = []MITMList{{Name: "A", Lines: []string{heavy}}}

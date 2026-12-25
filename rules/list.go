@@ -79,12 +79,16 @@ func CheckSize(c *config.Config) error {
 	mitm := map[string]int{}
 	for _, l := range c.MITMLists {
 		for _, line := range l.Lines {
-			mitm[l.Name] += 1 + sitelist.Cost(line, ruleCost)/20
+			mitm[strings.TrimSpace(l.Name)] += 1 + sitelist.Cost(line, ruleCost)/10
 		}
 	}
 	for _, p := range c.Policies {
+		names := map[string]bool{} // as validation leaves them
 		for _, name := range p.MITMLists {
-			n += mitm[name]
+			if name = strings.TrimSpace(name); !names[name] {
+				names[name] = true
+				n += mitm[name]
+			}
 		}
 	}
 	if n > phoneMax {
