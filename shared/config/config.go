@@ -19,6 +19,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/irisariuan/snake-core/shared/choose"
 	"github.com/irisariuan/snake-core/shared/match"
 	"github.com/irisariuan/snake-core/shared/ruleset"
 )
@@ -108,7 +109,10 @@ type Policy struct {
 	// held to it.
 	Country string `json:"expected_country,omitempty"`
 	// Selection is how the policy chooses among its usable tunnels: ""
-	// in their order, SelectLatency the one that answers fastest. A
+	// in their order, SelectLatency the one that answers fastest,
+	// SelectSpeed the one with the fastest downloads, SelectBalanced the
+	// best of both. The last two download a few megabytes through each
+	// tunnel now and then to compare them. A
 	// saved router's tunnel (ActionVia) comes first either way.
 	Selection string `json:"selection,omitempty"`
 	// DropMode is what a program sees of a connection the policy blocks,
@@ -601,12 +605,21 @@ func (c *Config) Effective(p Policy) Policy {
 	return p
 }
 
-// SelectLatency is the Policy.Selection of the tunnel that answers
-// fastest, and SelectPriority the router's word for the tunnels' order.
+// How a policy chooses among its tunnels (Policy.Selection).
+// SelectPriority is the router's word for the tunnels' order.
 const (
-	SelectLatency  = "latency"
-	SelectPriority = "priority"
+	SelectLatency  = choose.Latency
+	SelectSpeed    = choose.Speed
+	SelectBalanced = choose.Balanced
+	SelectPriority = choose.Priority
 )
+
+// Measured reports whether the policy goes by what its tunnels measure, and
+// MeasuresSpeed whether that takes downloads.
+func (p Policy) Measured() bool { return p.Selection == SelectLatency || p.MeasuresSpeed() }
+func (p Policy) MeasuresSpeed() bool {
+	return p.Selection == SelectSpeed || p.Selection == SelectBalanced
+}
 
 // IsCountry reports whether s is written like a country's code: two
 // capital letters.
@@ -1192,14 +1205,11 @@ func (c *Config) validate() error {
 	for i, own := range c.Policies {
 		where := fmt.Sprintf("policy %q", own.Name)
 		switch own.Selection {
-		case "", SelectLatency:
+		case "", SelectLatency, SelectSpeed, SelectBalanced:
 		case SelectPriority:
 			c.Policies[i].Selection = ""
 		default:
-			if c.Network != nil && (own.Selection == SelectSpeed || own.Selection == SelectBalanced) {
-				break
-			}
-			return fmt.Errorf("%s: selection %q: want latency, or nothing for the tunnels' order", where, own.Selection)
+			return fmt.Errorf("%s: selection %q: want latency, speed or balanced, or nothing for the tunnels' order", where, own.Selection)
 		}
 		if own.Country != "" {
 			own.Country = strings.ToUpper(strings.TrimSpace(own.Country))

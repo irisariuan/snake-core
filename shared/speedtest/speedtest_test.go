@@ -1,0 +1,53 @@
+package speedtest
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+)
+
+func TestRate(t *testing.T) {
+	if _, err := Rate(bytes.NewReader(make([]byte, 1000))); err == nil {
+		t.Error("too little counted")
+	}
+	broken := errors.New("broken off")
+	if _, err := Rate(io.MultiReader(bytes.NewReader(make([]byte, 1000)), failing{broken})); err != broken {
+		t.Error(err)
+	}
+	if mbps, err := Rate(io.MultiReader(bytes.NewReader(make([]byte, 4<<20)), failing{broken})); err != nil || mbps <= 0 {
+		t.Error(mbps, err)
+	}
+}
+
+type failing struct{ err error }
+
+func (f failing) Read([]byte) (int, error) { return 0, f.err }
+
+func TestMeasure(t *testing.T) {
+	status := http.StatusOK
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.UserAgent() != "test" {
+			t.Errorf("agent %q", r.UserAgent())
+		}
+		w.WriteHeader(status)
+		w.Write(make([]byte, 2<<20))
+	}))
+	defer srv.Close()
+	dialed := 0
+	dial := func(ctx context.Context, network, _ string) (net.Conn, error) {
+		dialed++
+		return (&net.Dialer{}).DialContext(ctx, network, srv.Listener.Addr().String())
+	}
+	if mbps, err := Measure(t.Context(), dial, "http://speed.example/", "test"); err != nil || mbps <= 0 || dialed != 1 {
+		t.Error(mbps, err, dialed)
+	}
+	status = http.StatusTooManyRequests
+	if _, err := Measure(t.Context(), dial, "http://speed.example/", "test"); err == nil {
+		t.Error("a refusal was measured")
+	}
+}

@@ -122,6 +122,14 @@ type Daemon struct {
 	// picks are the tunnels the policies that go by speed try first
 	// (fastest.go).
 	picks map[int]pick
+	// Metered says whether data costs on the network the device is on, so
+	// that no speed is measured there (speed.go); nil: it never does. Set
+	// it before WatchHealth runs.
+	Metered func() bool
+	// speedTried is when a tunnel's speed was last measured, or tried to
+	// be; speedStop ends the tests on their way (nil: there are none).
+	speedTried map[string]time.Time
+	speedStop  context.CancelFunc
 
 	// asn are the address lists for asn: rules (asn.go).
 	asn asnLists
@@ -848,7 +856,8 @@ type TunnelStatus struct {
 }
 
 // features are Status.Features: "country" is a policy's expected_country,
-// "selection" its choice of the fastest tunnel, "dns_protocol" encrypted
+// "selection" its choice of the fastest tunnel and "selection_speed" by
+// download speed (config.SelectSpeed, SelectBalanced), "dns_protocol" encrypted
 // lookups (config.Leak.DNSProtocol), "sniff_sni" config.Config.SniffSNI,
 // "drop_mode" config.Policy.DropMode, "webrtc" config.Leak.WebRTC,
 // "own_dns": a policy's own choice about encrypted DNS wins over the
@@ -874,7 +883,7 @@ type TunnelStatus struct {
 // answers that wait,
 // "extensions" config.Config.Extensions, the rules and the lines of
 // interception that name them, and the calls under /v1/extensions.
-var features = []string{"country", "selection", "dns_protocol", "own_dns", "sniff_sni", "drop_mode", "webrtc", "mitm", "all_private", "missing", "follow_router", "follow_own", "path", "problems", "mitm_rules", "mitm_activity", "policy_mitm", "mitm_move", "mitm_ech", "open_ech", "fake", "mitm_edit", "mitm_where", "mitm_rewrite", "keep_bodies", "mitm_messages", "mitm_again", "mitm_answers", "extensions", "policy_content", "mitm_lists"}
+var features = []string{"country", "selection", "selection_speed", "dns_protocol", "own_dns", "sniff_sni", "drop_mode", "webrtc", "mitm", "all_private", "missing", "follow_router", "follow_own", "path", "problems", "mitm_rules", "mitm_activity", "policy_mitm", "mitm_move", "mitm_ech", "open_ech", "fake", "mitm_edit", "mitm_where", "mitm_rewrite", "keep_bodies", "mitm_messages", "mitm_again", "mitm_answers", "extensions", "policy_content", "mitm_lists"}
 
 // Status is the daemon's state.
 type Status struct {
@@ -1385,6 +1394,7 @@ func (d *Daemon) setOffline(off bool) bool {
 	}
 	d.offline = off
 	if off {
+		d.stopSpeedLocked()
 		d.logf("no network: %d tunnel(s) wait for one", len(d.tunnels))
 	} else {
 		d.logf("network is back")

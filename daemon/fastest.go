@@ -9,9 +9,9 @@ import (
 )
 
 // The fastest tunnel: a policy may leave the order of its tunnels to how
-// fast they answer (config.SelectLatency), as on the router. The router
-// can also compare download speeds; a computer or phone does not, as that
-// costs megabytes on whatever network it is on.
+// fast they answer (config.SelectLatency), how fast downloads are
+// (config.SelectSpeed, see speed.go) or both (config.SelectBalanced), as on
+// the router.
 
 const (
 	// switchMargin is how much faster, in percent, another tunnel must
@@ -26,15 +26,19 @@ const (
 type pick struct {
 	id    string
 	since time.Time
+	by    string // the policy's Selection then
 }
 
 // pickLocked chooses for one policy among tunnels, the usable ones in the
-// policy's order; short says that others of its tunnels are not usable now.
-// d.mu is held.
-func (d *Daemon) pickLocked(policy int, tunnels []string, short bool, now time.Time) pick {
+// policy's order, by config.Policy.Selection; short says that others of its
+// tunnels are not usable now. d.mu is held.
+func (d *Daemon) pickLocked(policy int, by string, tunnels []string, short bool, now time.Time) pick {
 	cur := d.picks[policy]
+	if cur.by != by {
+		cur = pick{} // the person changed how it chooses
+	}
 	curAt := slices.Index(tunnels, cur.id)
-	all := true
+	all, speeds := true, by != config.SelectLatency && !d.metered()
 	ts := make([]choose.Tunnel, len(tunnels))
 	for i, id := range tunnels {
 		h := d.healthOfLocked(id, d.tunnels[id])
@@ -45,22 +49,26 @@ func (d *Daemon) pickLocked(policy int, tunnels []string, short bool, now time.T
 		}
 		if h.fails == 0 {
 			ts[i].RTT = h.RTTMs // 0: it leads to no server a check asks
+			ts[i].Mbps = h.Mbps // 0: not measured
+			if speeds && h.OK && h.SpeedChecked.IsZero() {
+				all = false
+			}
 		}
 	}
-	next, costs := choose.Next(ts, curAt, cur.since, choose.Rules{By: choose.Latency, Margin: switchMargin, Stay: switchHold}, now)
+	next, costs := choose.Next(ts, curAt, cur.since, choose.Rules{By: by, Margin: switchMargin, Stay: switchHold}, now)
 	switch {
 	case next == curAt:
 		return cur
 	case curAt < 0 && (!all || choose.Best(costs) < 0):
-		// The first choice waits for every tunnel's first check: it is
-		// not left again soon.
+		// The first choice waits for every tunnel's first check, and for
+		// its speed where that counts: it is not left again soon.
 		return pick{}
 	case curAt < 0 && short:
 		// Whichever is left: a faster one may come back any moment, and
 		// need not wait out switchHold.
-		return pick{id: tunnels[next]}
+		return pick{id: tunnels[next], by: by}
 	}
-	return pick{tunnels[next], now}
+	return pick{tunnels[next], now, by}
 }
 
 // picksLocked chooses for every policy that leaves it to Snake, and
@@ -68,7 +76,7 @@ func (d *Daemon) pickLocked(policy int, tunnels []string, short bool, now time.T
 func (d *Daemon) picksLocked(now time.Time) map[int]string {
 	picks, first := map[int]pick{}, map[int]string{}
 	for _, own := range d.cfg.Policies {
-		if own.Selection != config.SelectLatency {
+		if !own.Measured() {
 			continue
 		}
 		p := d.cfg.Effective(own)
@@ -100,13 +108,17 @@ func (d *Daemon) picksLocked(now time.Time) map[int]string {
 			}
 			continue
 		}
-		c := d.pickLocked(p.ID, usable, short, now)
+		c := d.pickLocked(p.ID, own.Selection, usable, short, now)
 		if c.id == "" {
 			continue
 		}
 		picks[p.ID], first[p.ID] = c, c.id
 		if c.id != was.id {
-			d.logf("policy %d: tunnel %s answers fastest", p.ID, c.id)
+			if own.MeasuresSpeed() {
+				d.logf("policy %d: tunnel %s is the fastest", p.ID, c.id)
+			} else {
+				d.logf("policy %d: tunnel %s answers fastest", p.ID, c.id)
+			}
 		}
 	}
 	d.picks = picks

@@ -102,7 +102,7 @@ func TestFollowedPolicies(t *testing.T) {
 	if anime.Action != config.ActionTunnel || !slices.Equal(anime.Tunnels, []string{"a"}) || config.On(anime.KillSwitch) || anime.AtRouters[testRouter].Action != config.PlaceRouterDecides {
 		t.Errorf("anime %+v", anime)
 	}
-	if !config.On(both.KillSwitch) || both.Selection != config.SelectLatency {
+	if !config.On(both.KillSwitch) || both.Selection != config.SelectSpeed {
 		t.Errorf("a policy that lacks a tunnel: %+v", both)
 	}
 	// Neither a tunnel of its own nor one to the router: never directly.
@@ -925,7 +925,7 @@ func TestFollowRouter(t *testing.T) {
 		t.Fatalf("policies %v", got)
 	}
 	json.Unmarshal([]byte(call(h, "GET", "/v1/follow", nil, 200)), &in)
-	if x := in.Follows[0]; x.Others != 2 || len(x.Tunnels) != 3 || x.Tunnels[0].Now != "a" || x.Tunnels[1].Now != followBlock || len(x.Policies) != 3 || len(x.Policies[0].Notes) != 2 {
+	if x := in.Follows[0]; x.Others != 2 || len(x.Tunnels) != 3 || x.Tunnels[0].Now != "a" || x.Tunnels[1].Now != followBlock || len(x.Policies) != 3 || len(x.Policies[0].Notes) != 1 {
 		t.Fatalf("%+v", x)
 	}
 	if fi, err := os.Stat(path + followFile); err != nil || fi.Mode().Perm()&0o077 != 0 && os.PathSeparator == '/' {

@@ -228,15 +228,15 @@ func TestNestedFolders(t *testing.T) {
 func TestPolicySelection(t *testing.T) {
 	c := Default()
 	c.Policies = []Policy{{ID: 1, Name: "p", Action: ActionDirect, AllTraffic: true}}
-	for in, want := range map[string]string{"": "", SelectPriority: "", SelectLatency: SelectLatency} {
+	for in, want := range map[string]string{"": "", SelectPriority: "", SelectLatency: SelectLatency, SelectSpeed: SelectSpeed, SelectBalanced: SelectBalanced} {
 		c.Policies[0].Selection = in
 		if err := c.Validate(); err != nil || c.Policies[0].Selection != want {
 			t.Errorf("%q: %q %v", in, c.Policies[0].Selection, err)
 		}
 	}
-	c.Policies[0].Selection = "speed"
+	c.Policies[0].Selection = "any"
 	if c.Validate() == nil {
-		t.Error("speed was taken")
+		t.Error("an unknown one was taken")
 	}
 }
 
