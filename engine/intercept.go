@@ -25,10 +25,13 @@ func (e *Engine) SetMITM(m *mitm.Proxy) { e.mitm = m }
 
 // opener is the policy whose lines interception goes by: the one that takes
 // the connection, else the one for what none takes (0: none). It is
-// config.Led of it for one that a rule leads elsewhere.
+// config.Led of it for one that a rule leads to another name. (At an address the
+// server is asked for the old name, and needs no other certificate.)
 func (e *Engine) opener(v decide.Verdict) int {
 	if v.Policy != 0 && v.Redirect != "" {
-		return config.Led(v.Policy)
+		if _, err := netip.ParseAddr(v.Redirect); err != nil {
+			return config.Led(v.Policy)
+		}
 	}
 	if v.Policy != 0 {
 		return v.Policy

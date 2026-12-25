@@ -71,6 +71,19 @@ func TestInterceptedRedirect(t *testing.T) {
 	if ours, via := r.browse(t, secure, "old.example"); ours || via != "tokyo" {
 		t.Errorf("another app's rule: intercepted %v, by %q", ours, via)
 	}
+	// Nor does one for an address, also where another rule leads names around it.
+	c = config.Default()
+	c.Policies = []config.Policy{{ID: 1, Name: "Moved", Enabled: true, Tunnels: []string{"tokyo"}, Domains: []string{"redirect:=plain.example;to:203.0.113.10", "redirect:~plain;to:video.example"}, MITMAuto: true}}
+	r.e.Set(decide.New(c, nil), r.e.tunnels)
+	if err := m.Configure(config.MITM{On: true}, c.Intercepts()); err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]bool{"plain.example": false, "myplain.example": true} {
+		r.lookup(t, name)
+		if ours, via := r.browse(t, secure, name); ours != want || via != "tokyo" {
+			t.Errorf("%s: intercepted %v, by %q", name, ours, via)
+		}
+	}
 	// By the address.
 	set("redirect:198.51.100.1;to:203.0.113.10")
 	if to, _ := r.e.ledSite(decide.Flow{Dst: netip.MustParseAddr("198.51.100.1")}, decide.Verdict{Policy: 1, Redirect: "203.0.113.10"}, "old.example"); to != "203.0.113.10" {
