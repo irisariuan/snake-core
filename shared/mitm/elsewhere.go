@@ -106,6 +106,9 @@ func (alone) Value(any) any { return nil }
 
 // elsewhere sends a request to the site to. Its headers are ready.
 func (h relayed) elsewhere(req *http.Request, to string) (*http.Response, error) {
+	if h.Elsewhere == nil && h.Site == nil {
+		return h.up.RoundTrip(req) // says so, and the next connection has a way
+	}
 	if h.Elsewhere == nil {
 		if req.Body != nil {
 			_ = req.Body.Close()

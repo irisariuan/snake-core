@@ -227,7 +227,7 @@ func (h relayed) RoundTrip(req *http.Request) (*http.Response, error) {
 	}
 	if resp.StatusCode == http.StatusSwitchingProtocols && h.Proto != "h2" {
 		h.last, h.switchedTo = x, h.Site
-		if to != "" {
+		if _, once := up.(*once); to != "" || once {
 			h.switchedTo = resp.Body
 		}
 		if h.switched.Store(true); h.leave.Load() {

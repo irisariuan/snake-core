@@ -116,14 +116,9 @@ func (m *Proxy) reopen(ctx context.Context, r Request, proto, as string, hide bo
 	return m.site(r.App, name, []string{proto}, ask, dial, hide).Open(ctx) // Bare may be over by now
 }
 
-var errNoElsewhere = errors.New("a rewrite: line cannot lead to another site here")
-
 // elsewhere opens a connection to another site for requests on r. It has to
 // prove to be that site.
 func (m *Proxy) elsewhere(ctx context.Context, r Request, name string, alpn []string) (*tls.Conn, error) {
-	if r.Elsewhere == nil {
-		return nil, errNoElsewhere
-	}
 	ctx, cancel := context.WithTimeout(ctx, 2*handshakeTimeout)
 	defer cancel()
 	open := func(ctx context.Context) (net.Conn, error) {

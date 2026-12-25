@@ -3,6 +3,7 @@ package engine
 import (
 	"bufio"
 	"crypto/tls"
+	"errors"
 	"io"
 	"net/http"
 	"net/netip"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/irisariuan/snake-core/shared/config"
 	"github.com/irisariuan/snake-core/shared/decide"
+	"github.com/irisariuan/snake-core/shared/extension"
 )
 
 // Requests to video.example that a rewrite: line leads to plain.example go the
@@ -156,6 +158,26 @@ func TestRewriteElsewhere(t *testing.T) {
 		t.Errorf("no kill switch at all: by %q: %s", via, why)
 	}
 	down(false, "tokyo", "nyc")
+	// An extension that fails for the first site may have wanted its tunnel,
+	// whatever it says about the other one.
+	r.e.SetExtensions(func(_ string, c extension.Connection) (extension.Verdict, error) {
+		if slices.Contains(c.Names, "video.example") {
+			return extension.Verdict{}, errors.New("broken")
+		}
+		return extension.Verdict{}, nil
+	})
+	for _, p := range []config.Policy{asking("tokyo"), killing(asking("tokyo"))} {
+		n := len(asked(r))
+		set(p)
+		if via, why := get("/v1/a"); via != "tokyo" {
+			t.Errorf("extension: by %q: %s", via, why)
+		}
+		if a := asked(r)[n:]; slices.Contains(a, "direct plain.example") {
+			t.Errorf("extension: asked %v", a)
+		}
+		r.e.led = ledCache{}
+	}
+	r.e.SetExtensions(nil)
 	// Without a tunnel for the first site, the other one's own way.
 	set(config.Policy{Name: "Plain", KillSwitch: config.Ptr(true), Tunnels: []string{"tokyo"}, Domains: []string{"plain.example"}})
 	if via, why := get("/v1/a"); via != "tokyo" {
@@ -197,6 +219,42 @@ func TestRewriteElsewhereKillSwitch(t *testing.T) {
 	r.w.mu.Lock()
 	r.w.down["tokyo"] = true
 	r.w.onDial = func() { t.Error("went out directly") }
+	r.w.mu.Unlock()
+	io.WriteString(s, "GET /v1/a HTTP/1.1\r\nHost: video.example\r\n\r\n")
+	if res, err := http.ReadResponse(bufio.NewReader(s), nil); err == nil {
+		b, _ := io.ReadAll(res.Body)
+		t.Errorf("answered %q", b)
+	}
+	if a := asked(r); slices.Contains(a, "direct plain.example") {
+		t.Errorf("asked %v", a)
+	}
+}
+
+// A tunnel that is on its way again keeps the requests of a connection from
+// before, also without a kill switch, as it keeps a new connection.
+func TestRewriteElsewhereWaits(t *testing.T) {
+	r, m := mitmRig(t)
+	r.e.HoldTimeout = 100 * time.Millisecond
+	c := config.Default()
+	c.Policies = []config.Policy{{ID: 1, Enabled: true, Name: "Video", KillSwitch: config.Ptr(false), Tunnels: []string{"tokyo"}, Domains: []string{"video.example"}}}
+	r.e.Set(decide.New(c, nil), r.e.tunnels)
+	if err := m.Configure(everywhere{On: true, Sites: []string{"*", "rewrite:video.example/v1;to:plain.example/v2"}}.with(nil)); err != nil {
+		t.Fatal(err)
+	}
+	r.lookup(t, "video.example")
+	conn, err := r.tnet.DialTCPAddrPort(netip.MustParseAddrPort(secure))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	conn.SetDeadline(time.Now().Add(10 * time.Second))
+	s := tls.Client(conn, &tls.Config{ServerName: "video.example", InsecureSkipVerify: true, NextProtos: []string{"http/1.1"}})
+	if err := s.Handshake(); err != nil {
+		t.Fatal(err)
+	}
+	r.e.SetWaiting(map[string]time.Time{"tokyo": {}})
+	r.w.mu.Lock()
+	r.w.down["tokyo"] = true
 	r.w.mu.Unlock()
 	io.WriteString(s, "GET /v1/a HTTP/1.1\r\nHost: video.example\r\n\r\n")
 	if res, err := http.ReadResponse(bufio.NewReader(s), nil); err == nil {

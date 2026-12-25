@@ -318,5 +318,37 @@ func TestElsewhereThenSite(t *testing.T) {
 			}
 			time.Sleep(500 * time.Millisecond)
 		}
+	} // A WebSocket too, which then has a connection of its own.
+	r, _ := rulesRig(t, []string{"http/1.1"}, everywhere{Sites: []string{"fake:example.com/v1;body:hi"}}, func(w http.ResponseWriter, _ *http.Request) {
+		c, _, _ := w.(http.Hijacker).Hijack()
+		defer c.Close()
+		io.WriteString(c, "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: test\r\n\r\n")
+		io.Copy(c, c)
+	})
+	c, err := tls.Dial("tcp", r.ln.Addr().String(), &tls.Config{ServerName: "example.com", RootCAs: r.trusted(), NextProtos: []string{"http/1.1"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	c.SetDeadline(time.Now().Add(5 * time.Second))
+	in := bufio.NewReader(c)
+	io.WriteString(c, "GET /v1/a HTTP/1.1\r\nHost: example.com\r\n\r\n")
+	if res, err := http.ReadResponse(in, nil); err != nil {
+		t.Fatal(err)
+	} else {
+		io.Copy(io.Discard, res.Body)
+	}
+	time.Sleep(200 * time.Millisecond)
+	io.WriteString(c, "GET /s HTTP/1.1\r\nHost: example.com\r\nConnection: Upgrade\r\nUpgrade: test\r\n\r\n")
+	if res, err := http.ReadResponse(in, nil); err != nil || res.StatusCode != 101 {
+		t.Fatal(res, err)
+	}
+	io.WriteString(c, "ping\n")
+	if s, err := in.ReadString('\n'); s != "ping\n" {
+		t.Fatalf("%q %v", s, err)
+	}
+	r.Configure(config.MITM{}, nil)
+	if _, err := in.ReadByte(); err != io.EOF && !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Errorf("goes on: %v", err)
 	}
 }

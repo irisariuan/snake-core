@@ -784,6 +784,9 @@ func (e *Engine) planLocked(f decide.Flow, opening bool) route {
 	if !paused || e.pause.KeepKill {
 		v = e.dec.Decide(f)
 	}
+	if f.Into != "" && v.Action != config.ActionBlock {
+		v = v.Likely(false) // where an extension failed, the way it may have wanted
+	}
 	if f.Into != "" && v.Matched && v.Action == config.ActionDirect && f.Lead.IsPrivate() {
 		v.Redirect = f.Into // its address turned out to be one of this network
 	} else if f.Into != "" && viaTunnel(v) {

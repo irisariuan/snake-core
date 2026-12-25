@@ -4,6 +4,7 @@ import (
 	"context"
 	"net"
 	"net/netip"
+	"slices"
 	"time"
 
 	"github.com/irisariuan/snake-core/shared/config"
@@ -21,10 +22,12 @@ import (
 
 // elsewhere is the way of such requests (mitm.Way) on the connection f to dst.
 type elsewhere struct {
-	e     *Engine
-	f     decide.Flow
-	dst   netip.AddrPort
-	names func() []string // those f goes by now
+	e   *Engine
+	f   decide.Flow
+	dst netip.AddrPort
+	// said is the name that the connection says itself, if that is known and
+	// not hidden.
+	said string
 }
 
 // viaTunnel: a policy has a tunnel or a router for it.
@@ -32,22 +35,41 @@ func viaTunnel(v decide.Verdict) bool {
 	return v.Matched && (v.Action == config.ActionTunnel || v.Action == config.ActionRouter)
 }
 
-// led is the flow to name, by the policy that takes the connection. first is
-// false if that goes out directly, and only if there is no other way.
-func (w *elsewhere) led(name string) (f decide.Flow, first, only bool) {
+// flow is the connection by its names of now, and own how it would go.
+func (w *elsewhere) flow() (f decide.Flow, own route) {
 	f = w.f
-	f.Names, f.Lead, f.Opening = w.names(), netip.Addr{}, false
-	v := w.e.planOr(f, false).v
+	if f.Lead, f.Opening = (netip.Addr{}), false; w.said != "" && len(f.Names) == 0 {
+		f.Names = w.e.namedBy(f.App, w.said)
+	}
+	return f, w.e.planOr(f, false)
+}
+
+// led is the flow to name, by the policy that takes the connection. first is
+// false if that goes out directly and nothing says otherwise.
+func (w *elsewhere) led(name string) (f decide.Flow, own route, first bool) {
+	f, own = w.flow()
 	f.Into = name
-	only = v.Action == config.ActionBlock || viaTunnel(v) && v.KillSwitch
-	return f, only || viaTunnel(v), only
+	v := own.v.Likely(false)
+	return f, own, v.Action == config.ActionBlock || viaTunnel(v)
+}
+
+// free reports whether the connection itself may go out directly now: a tunnel
+// that is on its way, or a kill switch, says no.
+func (w *elsewhere) free() bool {
+	_, own := w.flow()
+	return own.open() && !slices.ContainsFunc(own.perhaps, func(r route) bool { return r.hold })
 }
 
 // Dial implements mitm.Way.
 func (w *elsewhere) Dial(ctx context.Context, app config.App, name string, port uint16) (net.Conn, mitm.Led, error) {
-	if f, first, only := w.led(name); first {
-		c, _, err := w.e.dialVia(ctx, app, f.Names, false, name, netip.AddrPortFrom(w.dst.Addr(), port))
-		if err == nil || only || ctx.Err() != nil {
+	if f, own, first := w.led(name); first {
+		tctx, cancel := ctx, context.CancelFunc(func() {})
+		if until, ok := ctx.Deadline(); ok && own.open() { // some of the time is for the other way
+			tctx, cancel = context.WithTimeout(ctx, time.Until(until)/2)
+		}
+		c, _, err := w.e.dialVia(tctx, app, f.Names, false, name, netip.AddrPortFrom(w.dst.Addr(), port))
+		cancel()
+		if err == nil || ctx.Err() != nil || !w.free() {
 			return c, mitm.Led{}, err
 		}
 	}
@@ -62,9 +84,9 @@ func (w *elsewhere) Dial(ctx context.Context, app config.App, name string, port 
 // Asker implements mitm.Way.
 func (w *elsewhere) Asker(app config.App, name string) mitm.Ask {
 	return func(ctx context.Context, network string, q []byte) []byte {
-		if f, first, only := w.led(name); first {
+		if f, _, first := w.led(name); first {
 			resp, _ := w.e.answerIn(ctx, time.Now(), app, w.e.resolverFor(f), network, q, &ledFlow{f, name}, 2)
-			if resp != nil || only {
+			if resp != nil || ctx.Err() != nil || !w.free() {
 				return resp
 			}
 		}

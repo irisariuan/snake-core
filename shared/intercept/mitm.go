@@ -1133,6 +1133,12 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 				r.Exchange(o)
 			}
 		}
+		var other func(ctx context.Context, name string, alpn []string) (*tls.Conn, error)
+		if r.Elsewhere != nil {
+			other = func(ctx context.Context, name string, alpn []string) (*tls.Conn, error) {
+				return m.elsewhere(ctx, r, name, alpn)
+			}
+		}
 		sent, left = (&mitm.HTTP{App: client, Site: site, Proto: proto, Host: r.Name, As: as, Blocked: blocked, NoSite: noSiteText, Talks: talks,
 			Exchange: func() mitm.Exchange { return inspect.Begin(rules, &m.Hub, r.App, conn, r.Name, proto, more) },
 			Began: func(stop func()) {
@@ -1148,10 +1154,8 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 				}
 				m.begun(o, true, stop)
 			},
-			Reopen: func(ctx context.Context) (*tls.Conn, error) { return m.reopen(ctx, r, proto, as, hide) },
-			Elsewhere: func(ctx context.Context, name string, alpn []string) (*tls.Conn, error) {
-				return m.elsewhere(ctx, r, name, alpn)
-			},
+			Reopen:    func(ctx context.Context) (*tls.Conn, error) { return m.reopen(ctx, r, proto, as, hide) },
+			Elsewhere: other,
 			Switched: func(to string) {
 				m.mu.Lock()
 				o.to = to
