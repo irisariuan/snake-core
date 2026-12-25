@@ -308,7 +308,8 @@ More commands:
 
 An extension is a small JavaScript file that you write in Snake. A policy rule
 asks its function `connection`, a MITM rule its functions `request` and
-`answer`. It has no files and no network, and little time and memory.
+`answer`. It has little time and memory, no files, and nothing else that it does
+not [ask for](#what-an-extension-can-ask-for).
 
 <!-- check: mitm -->
 
@@ -354,6 +355,85 @@ or address, and `c.app` is empty. For the own connections of a computer or phone
 it is the other way round, also with the extensions of a router that it follows.
 So one that goes by `c.device` can answer differently on the router and on the
 device itself.
+
+### What an extension can ask for
+
+An extension that needs more than its answers says so in lines at the top of
+its code, before anything else. Each line is a **door**. All doors are closed
+until you open them, one by one, on this device; new code asks again. What the
+code does not ask for is not there for it.
+
+| Line | What it allows |
+|---|---|
+| `// @storage` | keeps values of its own on this device |
+| `// @shared ads` | reads and writes the storage `ads`, together with every other extension that you allow there |
+| `// @storage icloud`, `// @shared ads icloud` | 🔜 the same in your iCloud, on Mac and iPhone. Elsewhere, and until then, the values stay on the device |
+| `// @download list https://example.com/list.txt every 6h` | Snake fetches this one address, every 1 to 24 hours (`6h`) or up to 30 days (`7d`). The script has no say in it, so nothing can be sent this way |
+| `// @network example.com` | sends requests to the sites of this rule and gets the answers |
+| `// @network !my.example.com` | leaves these sites out, whatever else is open |
+| `// @message to sorter` | sends messages to the extension `sorter` |
+| `// @message from reader` | gets messages from the extension `reader`. Both have to ask, and both doors have to be open |
+
+The sites behind `@network` are written as in a policy, see [Sites](#sites):
+`example.com` with everything below it, `=example.com`, `*.example.com`, `~ads`
+and so on, one a line. A command cannot stand there.
+
+```js
+// @storage
+// @download list https://example.com/list.txt every 6h
+// @network api.example.com
+// @message to sorter
+
+function downloaded(d) {          // d: name, url, body
+  storage.set("list", d.body);
+}
+let text, list = [];
+function connection(c) {
+  const now = storage.get("list") ?? "";
+  if (now !== text) { text = now; list = now.split("\n"); }
+  return c.names.some(n => list.includes(n));
+}
+function message(m) {             // m: from, text
+  network.send({ url: "https://api.example.com/count", method: "POST", body: m.text, note: "count" });
+}
+function arrived(a) {             // a: url, status, headers, body, note, error
+  if (a.error) log(a.note, a.error); else send("sorter", a.body);
+}
+```
+
+| Function | What it does |
+|---|---|
+| `storage.get(name)`, `storage.set(name, value)`, `storage.names()` | a value is text; `set` without a value takes it out |
+| `shared("ads").get(name)` and so on | the same for a shared storage |
+| `send("sorter", text)` | a message, which the other gets in `message` |
+| `network.send({url, method, headers, body, note})` | a request; its answer comes to `arrived`, with the same `note` |
+| `storage.open`, `shared("ads").open`, `network.open` | whether the door is open |
+
+Behind a closed door a storage is empty, and `set` and `send` give back `false`
+and do nothing. Nothing waits for the network: a script asks and goes on. What a
+call of a function sets and sends counts only if that call ends without an error.
+
+**Who could send what.** Snake keeps track of what each extension is told: the
+sites you visit (`connection`) and the contents of pages (`request` and
+`answer`). That goes on to whoever reads a storage that it writes, or gets its
+messages, and on from there. The question for the network names all of it. If an
+extension could know more than you were told, its network closes until you allow
+it again. A storage keeps the mark until you empty it.
+
+**The network door is narrow.** Only `https://` at its usual port with a valid
+certificate, only the sites named, also when one leads to the next, and never an
+address on your own network. A request goes the way your policies give that site,
+with their tunnels and kill switches, and is in Activity under the extension's
+name. No extension is asked about it. Snake adds nothing that says who you are.
+
+| Limit | Phones, routers | Computers |
+|---|---|---|
+| one storage | 256 KB | 1 MB |
+| one storage in iCloud | 64 KB | 64 KB |
+| all storages | 4 MB | 32 MB |
+| an answer or a download | 256 KB of text | 1 MB of text |
+| requests | 30 a minute, 4 at once | the same |
+| messages | 60 a minute, 64 KB each | the same |
 
 ### Options
 

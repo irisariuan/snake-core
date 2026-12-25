@@ -30,6 +30,7 @@ import (
 	"github.com/irisariuan/snake-core/shared/config"
 	"github.com/irisariuan/snake-core/shared/control"
 	"github.com/irisariuan/snake-core/shared/extension/keep"
+	"github.com/irisariuan/snake-core/shared/extension/reach"
 	mitm "github.com/irisariuan/snake-core/shared/intercept"
 	"github.com/irisariuan/snake-core/shared/snakeypair"
 	"github.com/irisariuan/snake-core/snakey"
@@ -180,6 +181,7 @@ func StartLog(path string, sys platform.System, log *Log) (*Daemon, error) {
 	d.ext.Changed = d.eng.ForgetExtensions
 	d.eng.SetExtensions(d.ext.Host.Connection)
 	d.mitm.Extensions = d.ext.Host
+	d.ext.Host.Carry(reach.New(d.eng.Errand, nil))
 	d.sessions = keepSessions(path, d.eng.Sessions(), logf)
 	if rs, ok := sys.(platform.ResolverSource); ok {
 		d.eng.SetResolvers([]netip.Addr{platform.DNS4, platform.DNS6}, rs.Resolvers)

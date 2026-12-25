@@ -6,7 +6,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -19,8 +18,9 @@ import (
 // StorageFile, next to the settings, has the storages of extensions.
 const StorageFile = "extensions-storage.json"
 
-// Cloud: storages that ask for it are in the person's iCloud here.
-var Cloud = runtime.GOOS == "darwin" || runtime.GOOS == "ios"
+// Cloud: storages that ask for it are in the person's iCloud here. Nowhere
+// yet.
+var Cloud = false
 
 // What an app is shown of a storage.
 const (
