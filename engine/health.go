@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/irisariuan/snake-core/decide"
+	"github.com/irisariuan/snake-core/shared/decide"
 )
 
 // Health is what the checks of a tunnel found (daemon/health.go).

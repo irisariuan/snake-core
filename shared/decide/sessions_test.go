@@ -45,7 +45,7 @@ func (m *sim) addr(name string) netip.Addr {
 }
 
 func (m *sim) lookup(device, name string) {
-	m.e.Looked(m.s, device, "", []string{name}, []netip.Addr{m.addr(name)}, false)
+	m.e.Looked(m.s, config.App{Device: device}, "", []string{name}, []netip.Addr{m.addr(name)}, false)
 }
 
 func (m *sim) flow(device, name string) Flow {
@@ -230,7 +230,7 @@ func TestSessionsBounded(t *testing.T) {
 	for range ruleset.MaxSessions * 2 {
 		a = a.Next()
 		m.now = m.now.Add(time.Millisecond)
-		m.e.Looked(m.s, "", "", []string{"x.example"}, []netip.Addr{a}, false)
+		m.e.Looked(m.s, config.App{}, "", []string{"x.example"}, []netip.Addr{a}, false)
 	}
 	if _, n := m.s.Size(""); n > ruleset.MaxSessions || n < ruleset.MaxSessions/2 {
 		t.Error("sessions:", n)
@@ -265,7 +265,7 @@ func TestDevicesApart(t *testing.T) {
 	a := netip.MustParseAddr("10.0.0.0")
 	for range ruleset.MaxSessions + 10 {
 		a = a.Next()
-		m.e.Looked(m.s, "phone", "", []string{"z.example"}, []netip.Addr{a}, false)
+		m.e.Looked(m.s, config.App{Device: "phone"}, "", []string{"z.example"}, []netip.Addr{a}, false)
 	}
 	bare := Flow{Dst: a, Network: "tcp", Port: 443, Sessions: m.s}
 	if v := m.e.Decide(bare); v.Matched {

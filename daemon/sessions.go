@@ -9,7 +9,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/irisariuan/snake-core/decide"
+	"github.com/irisariuan/snake-core/shared/decide"
 )
 
 // What rules with ttl=-1 decided lasts until a rule ends it, so it is

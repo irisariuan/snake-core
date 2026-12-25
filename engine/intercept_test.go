@@ -25,8 +25,8 @@ import (
 
 	"golang.org/x/net/dns/dnsmessage"
 
-	"github.com/irisariuan/snake-core/decide"
 	"github.com/irisariuan/snake-core/shared/config"
+	"github.com/irisariuan/snake-core/shared/decide"
 	mitm "github.com/irisariuan/snake-core/shared/intercept"
 	"github.com/irisariuan/snake-core/shared/sni"
 )

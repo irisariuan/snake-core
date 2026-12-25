@@ -18,7 +18,6 @@ import (
 	"time"
 
 	"github.com/irisariuan/snake-core/capture"
-	"github.com/irisariuan/snake-core/decide"
 	"github.com/irisariuan/snake-core/engine"
 	"github.com/irisariuan/snake-core/gateway"
 	"github.com/irisariuan/snake-core/inbound"
@@ -29,6 +28,7 @@ import (
 	"github.com/irisariuan/snake-core/server"
 	"github.com/irisariuan/snake-core/shared/config"
 	"github.com/irisariuan/snake-core/shared/control"
+	"github.com/irisariuan/snake-core/shared/decide"
 	"github.com/irisariuan/snake-core/shared/extension/keep"
 	"github.com/irisariuan/snake-core/shared/extension/reach"
 	mitm "github.com/irisariuan/snake-core/shared/intercept"
@@ -874,8 +874,9 @@ type TunnelStatus struct {
 // answers that wait,
 // "extensions" config.Config.Extensions, the rules and the lines of
 // interception that name them, and the calls under /v1/extensions,
-// "extensions_cloud" POST /v1/extensions/cloud.
-var features = []string{"country", "selection", "dns_protocol", "own_dns", "sniff_sni", "drop_mode", "webrtc", "mitm", "all_private", "missing", "follow_router", "follow_own", "path", "problems", "mitm_rules", "mitm_activity", "policy_mitm", "mitm_move", "mitm_ech", "open_ech", "fake", "mitm_edit", "mitm_where", "mitm_rewrite", "keep_bodies", "mitm_messages", "mitm_again", "mitm_answers", "extensions", "policy_content", "mitm_lists", "extensions_cloud"}
+// "extensions_cloud" POST /v1/extensions/cloud, "mitm_try" the calls of try.go,
+// and "changes" in "parsed" of /v1/mitm/live/{id}.
+var features = []string{"country", "selection", "dns_protocol", "own_dns", "sniff_sni", "drop_mode", "webrtc", "mitm", "all_private", "missing", "follow_router", "follow_own", "path", "problems", "mitm_rules", "mitm_activity", "policy_mitm", "mitm_move", "mitm_ech", "open_ech", "fake", "mitm_edit", "mitm_where", "mitm_rewrite", "keep_bodies", "mitm_messages", "mitm_again", "mitm_answers", "extensions", "policy_content", "mitm_lists", "mitm_try", "extensions_cloud"}
 
 // Status is the daemon's state.
 type Status struct {

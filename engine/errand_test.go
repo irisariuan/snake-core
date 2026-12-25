@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/irisariuan/snake-core/decide"
 	"github.com/irisariuan/snake-core/shared/config"
+	"github.com/irisariuan/snake-core/shared/decide"
 	"github.com/irisariuan/snake-core/shared/extension"
 	"github.com/irisariuan/snake-core/shared/extension/reach"
 )

@@ -21,8 +21,8 @@ import (
 	"time"
 
 	"github.com/irisariuan/snake-core/capture"
-	"github.com/irisariuan/snake-core/decide"
 	"github.com/irisariuan/snake-core/shared/config"
+	"github.com/irisariuan/snake-core/shared/decide"
 	"github.com/irisariuan/snake-core/shared/extension/ask"
 	mitm "github.com/irisariuan/snake-core/shared/intercept"
 	"github.com/irisariuan/snake-core/shared/rdns"
@@ -2155,7 +2155,7 @@ func (e *Engine) learn(app config.App, known *names, server netip.AddrPort, a an
 	dec, at, pause := e.dec, e.at, e.pause
 	e.mu.RUnlock()
 	if paused := pause.Active(time.Now()); !paused || pause.KeepKill {
-		dec.Looked(e.sessions, app.Device, at, a.chain, a.addrs, paused)
+		dec.Looked(e.sessions, app, at, a.chain, a.addrs, paused)
 	}
 }
 
