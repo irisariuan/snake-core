@@ -70,28 +70,29 @@ func Check(c *config.Config, asn ASNPrefixes) {
 
 var checkSteps = stepTexts // replaced in tests
 
-// Looked applies the rules for a name a device looked up: names is the
+// Looked applies the rules for a name that app looked up: names is the
 // name and its CNAME chain, addrs what they led to, at the place as
 // Flow.At. Which app of this computer asked does not matter: on most
 // systems a service asks for all of them. A device of its server is its
 // own app, and policies that are not for the one who asked stay out.
 // killOnly: as Flow.KillOnly (the other policies are
 // paused).
-func (e *Engine) Looked(s *Sessions, device, at string, names []string, addrs []netip.Addr, killOnly bool) {
+func (e *Engine) Looked(s *Sessions, app config.App, at string, names []string, addrs []netip.Addr, killOnly bool) {
 	if len(addrs) == 0 {
 		return
 	}
+	device := app.Device
 	prof, _ := e.cfg.ProfileAt(at)
 	for i := range e.pols {
 		p := &e.pols[i]
 		if !p.runs(prof) || !p.rules.Remembers() || killOnly && !p.keeps(e.cfg.PlaceOf(p.p, at)) {
 			continue
 		}
-		if device == "" && len(p.apps) > 0 && !slices.ContainsFunc(p.apps, func(r config.AppRule) bool { return r.Kind != config.AppDevice }) {
+		if device == "" && len(p.apps) > 0 && !slices.ContainsFunc(p.apps, func(r config.AppRule) bool { return r.Kind != config.AppDevice && r.Kind != config.AppGroup }) {
 			continue // only for devices
 		}
 		if device != "" {
-			if _, covered := p.dests(config.App{Device: device}, nil); !covered {
+			if _, covered := p.dests(app, nil); !covered {
 				continue
 			}
 		}

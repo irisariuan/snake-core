@@ -100,16 +100,77 @@ func (n *Network) validate() error {
 
 // checkDevice checks the id of a device of the network.
 func checkDevice(id string) error {
-	if hw, err := net.ParseMAC(id); err == nil && len(hw) == 6 {
-		return nil
+	_, _, err := readDevice(id)
+	return err
+}
+
+// readDevice reads the id of a device of the network: its hardware address, or
+// its address or range.
+func readDevice(id string) (hw string, in netip.Prefix, err error) {
+	if m, err := net.ParseMAC(id); err == nil && len(m) == 6 {
+		return m.String(), in, nil
 	}
 	if a, err := netip.ParseAddr(id); err == nil && a.Zone() == "" {
-		return nil
+		a = a.Unmap()
+		return "", netip.PrefixFrom(a, a.BitLen()), nil
 	}
 	if p, err := netip.ParsePrefix(id); err == nil && !p.Addr().Is4In6() {
-		return nil
+		return "", p, nil
 	}
-	return fmt.Errorf("%q is no hardware address, address or range", id)
+	return "", in, fmt.Errorf("%q is no hardware address, address or range", id)
+}
+
+// Devices tells the app rules which device of a router's network a connection
+// is from. It is immutable: make a new one when the settings change.
+type Devices struct {
+	hw   map[string][]string // the groups of a hardware address
+	nets []groupNet
+}
+
+type groupNet struct {
+	in    netip.Prefix
+	group string
+}
+
+// NewDevices reads the groups of a network (nil: there are none).
+func NewDevices(n *Network) *Devices {
+	d := &Devices{hw: map[string][]string{}}
+	if n == nil {
+		return d
+	}
+	for _, g := range n.Groups {
+		for _, id := range g.Devices {
+			switch hw, in, err := readDevice(id); {
+			case err != nil: // refused by ValidateNetwork
+			case hw != "":
+				d.hw[hw] = append(d.hw[hw], g.Name)
+			default:
+				d.nets = append(d.nets, groupNet{in, g.Name})
+			}
+		}
+	}
+	return d
+}
+
+// App is the device with this address and hardware address ("" when it is
+// unknown or there is none, as for a device of a VPN server). A device is the
+// same over IPv4 and IPv6 only when its hardware address is known. While it is
+// not, the rules that name it by that do not match.
+func (d *Devices) App(addr netip.Addr, hw string) App {
+	a := App{Addr: addr.Unmap().WithZone("")}
+	if m, err := net.ParseMAC(hw); err == nil && len(m) == 6 {
+		a.HW = m.String()
+	}
+	if a.Device = a.HW; a.Device == "" && a.Addr.IsValid() {
+		a.Device = a.Addr.String()
+	}
+	a.Groups = slices.Clip(d.hw[a.HW])
+	for _, n := range d.nets {
+		if n.in.Contains(a.Addr) {
+			a.Groups = append(a.Groups, n.group)
+		}
+	}
+	return a
 }
 
 // checkDevices checks the app rules of a router's settings: each names a device
