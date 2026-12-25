@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/irisariuan/snake-core/decide"
 	"github.com/irisariuan/snake-core/shared/config"
+	"github.com/irisariuan/snake-core/shared/decide"
 )
 
 // rawQuery is a DNS query for name (A).
