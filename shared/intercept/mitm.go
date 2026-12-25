@@ -1359,7 +1359,7 @@ func nextName(r Request, name string, err error) bool {
 // this. One that is only not to be trusted tells nothing of them.
 func notNamed(err error, name string) bool {
 	var no *tls.CertificateVerificationError
-	return errors.As(err, &no) && len(no.Certificates) > 0 && no.Certificates[0].VerifyHostname(name) != nil
+	return errors.As(err, &no) && len(no.UnverifiedCertificates) > 0 && no.UnverifiedCertificates[0].VerifyHostname(name) != nil
 }
 
 // other reports whether the second name of namesOf was the right one lately,
