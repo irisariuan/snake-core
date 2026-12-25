@@ -52,21 +52,23 @@ type Event struct {
 	// Again: a person sent it (Hub.Send), not the app.
 	Again bool `json:"again,omitempty"`
 	// Held: it waited for a person (Exchange.Hold).
-	Held    string  `json:"held,omitempty"`
-	Host    string  `json:"host"`
-	Proto   string  `json:"proto"`
-	Method  string  `json:"method"`
-	Path    string  `json:"path"`
-	Status  int     `json:"status,omitempty"`
-	Sent    int64   `json:"sent"`     // body bytes sent
-	Recv    int64   `json:"received"` // body bytes the site answered
-	Millis  int64   `json:"ms"`
-	Done    bool    `json:"done"`
-	Blocked string  `json:"blocked,omitempty"` // "upload" or "download"
-	Edited  bool    `json:"edited,omitempty"`
-	Faked   bool    `json:"faked,omitempty"` // a rule answered, not the site
-	Matches []Match `json:"matches,omitempty"`
-	Error   string  `json:"error,omitempty"`
+	Held string `json:"held,omitempty"`
+	// HeldAnswer: its answer did (Exchange.holdReply).
+	HeldAnswer string  `json:"held_answer,omitempty"`
+	Host       string  `json:"host"`
+	Proto      string  `json:"proto"`
+	Method     string  `json:"method"`
+	Path       string  `json:"path"`
+	Status     int     `json:"status,omitempty"`
+	Sent       int64   `json:"sent"`     // body bytes sent
+	Recv       int64   `json:"received"` // body bytes the site answered
+	Millis     int64   `json:"ms"`
+	Done       bool    `json:"done"`
+	Blocked    string  `json:"blocked,omitempty"` // "upload" or "download"
+	Edited     bool    `json:"edited,omitempty"`
+	Faked      bool    `json:"faked,omitempty"` // a rule answered, not the site
+	Matches    []Match `json:"matches,omitempty"`
+	Error      string  `json:"error,omitempty"`
 	// WebSocket: the connection was given to one. Sent and Recv are then the
 	// bytes of its messages, and it is done when the connection ends.
 	WebSocket   bool   `json:"websocket,omitempty"`
@@ -159,11 +161,15 @@ type Exchange struct {
 	faked   bool            // the answer is a rule's own
 	reply   *content.Answer // an extension's
 
-	mu        sync.Mutex
-	ev        Event
-	told      bool // the hub has it
-	msgs      uint64
-	wroteBody bool // the person wrote the request's body (wrote)
+	mu         sync.Mutex
+	ev         Event
+	told       bool // the hub has it
+	msgs       uint64
+	wroteBody  bool // the person wrote the request's body (wrote)
+	wroteReply bool // and the answer's
+	open       bool // Finish waits for finishHeld
+	over       bool // and was called
+	overErr    error
 }
 
 // Begin starts an exchange.
@@ -334,7 +340,11 @@ func (x *Exchange) Request(req *http.Request, host string) (blocked bool) {
 	}
 	x.socket = websock.Offer(req.Header)
 	if !blocked {
-		content.Ask(slices.Concat(x.pickAt(host, content.Download, content.Body, content.AnyStatus), x.ready(host)), req)
+		rules := slices.Concat(x.pickAt(host, content.Download, content.Body, content.AnyStatus), x.ready(host))
+		if x.holdsReply(host) != nil { // which is to be seen whole, as by an extension
+			rules = append(rules, &content.Rule{Action: content.Extension})
+		}
+		content.Ask(rules, req)
 	}
 	if blocked && req.Body != nil && req.Body != http.NoBody {
 		x.keepBlocked(&req.Body, req.Header, true)
@@ -409,8 +419,32 @@ func (x *Exchange) Fake(req *http.Request, host string) (*http.Response, error) 
 }
 
 // Response applies the download rules to the answer's headers and wraps
-// its body. blocked: do not pass the answer on.
+// its body, and has the answer wait if a viewer asked for that. blocked: do not
+// pass the answer on.
 func (x *Exchange) Response(resp *http.Response, host string) (blocked bool) {
+	var on *holding
+	if resp.StatusCode >= 200 && !x.faked {
+		on = x.holdsReply(host)
+	}
+	if on != nil {
+		x.mu.Lock()
+		x.open = true // reading its body does not end it
+		x.mu.Unlock()
+		defer x.finishHeld()
+	}
+	pace, blocked := x.answered(resp, host)
+	if !blocked && on != nil {
+		blocked = x.holdReply(resp, host, on)
+	}
+	if !blocked && pace != nil {
+		resp.Body = pace.Body(x.ctx, resp.Body)
+	}
+	return blocked
+}
+
+// answered is Response up to where the answer may wait. pace is what its body
+// is to go at.
+func (x *Exchange) answered(resp *http.Response, host string) (pace *content.Pace, blocked bool) {
 	x.status = resp.StatusCode
 	blocked = x.askAnswer(resp, host) || content.Blocks(x.pick(host, content.Download, content.Whole), x.hit) ||
 		content.EditHeaders(x.pick(host, content.Download, content.Headers), resp.Header, x.hit)
@@ -428,21 +462,21 @@ func (x *Exchange) Response(resp *http.Response, host string) (blocked bool) {
 		if resp.StatusCode == http.StatusSwitchingProtocols || resp.Body == nil || resp.Body == http.NoBody || !x.keepBlocked(&resp.Body, resp.Header, false) {
 			x.Finish(nil)
 		}
-		return true
+		return nil, true
 	}
 	// A WebSocket waits with its answer; there is no speed for its messages.
-	pace := x.hold(host, content.Download, func(p *content.Pace) { _ = p.Wait(x.ctx) })
+	pace = x.hold(host, content.Download, func(p *content.Pace) { _ = p.Wait(x.ctx) })
 	if site, ok := resp.Body.(io.ReadWriteCloser); ok && x.socket && websock.Is(resp) {
 		resp.Body = x.messages(site, host)
-		return false
+		return nil, false
 	}
-	if p := pace; p != nil && resp.StatusCode != http.StatusSwitchingProtocols {
-		defer func() { resp.Body = p.Body(x.ctx, resp.Body) }()
+	if resp.StatusCode == http.StatusSwitchingProtocols {
+		pace = nil
 	}
 	// Any other switch of protocols is relayed as bytes afterwards.
 	if resp.StatusCode == http.StatusSwitchingProtocols || resp.Body == nil || resp.Body == http.NoBody {
 		x.Finish(nil)
-		return false
+		return pace, false
 	}
 	body := &countBody{rc: resp.Body, n: &x.ev.Recv, mu: &x.mu}
 	rules := x.pick(host, content.Download, content.Body)
@@ -458,11 +492,11 @@ func (x *Exchange) Response(resp *http.Response, host string) (blocked bool) {
 			x.keep(p, false)
 			x.Finish(nil)
 		})
-		return false
+		return pace, false
 	}
 	body.end = func(err error) { x.Finish(nil) }
 	resp.Body = body
-	return false
+	return pace, false
 }
 
 // keepBlocked wraps the body of a blocked message so that who reads it (see
@@ -529,7 +563,7 @@ func (x *Exchange) keep(p *content.Plan, sent bool) {
 			}
 			x.mu.Lock()
 			defer x.mu.Unlock()
-			if sent && x.wroteBody {
+			if sent && x.wroteBody || !sent && x.wroteReply {
 				k.Remove()
 				return
 			}
@@ -567,6 +601,13 @@ func (x *Exchange) tell() {
 func (x *Exchange) Finish(err error) {
 	x.mu.Lock()
 	if x.ev.Done {
+		x.mu.Unlock()
+		return
+	}
+	if x.open {
+		if !x.over || err != nil {
+			x.over, x.overErr = true, err
+		}
 		x.mu.Unlock()
 		return
 	}

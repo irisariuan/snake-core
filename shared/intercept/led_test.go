@@ -247,7 +247,7 @@ func TestLedHeld(t *testing.T) {
 		r.to = "example.com"
 		r.Hub.SetContent(true)
 		r.Hub.After(0)
-		if err := r.Hub.Hold([]string{"old.test"}); err != nil {
+		if err := r.Hub.Hold([]string{"old.test"}, ""); err != nil {
 			t.Fatal(err)
 		}
 		go func() {

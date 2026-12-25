@@ -16,11 +16,18 @@ import (
 //
 //	PUT  /v1/mitm/hold      {"sites":["example.com"]} has requests to them
 //	                        wait -> inspect.Live; none: nothing waits.
+//	                        "what":"answers" has the answers wait instead,
+//	                        "both" both.
 //	                        Contents have to be kept (PUT /v1/mitm/live)
 //	POST /v1/mitm/live/{id}/go  inspect.Answer: lets a waiting request go,
 //	                        {} as it is, {"stop":true} not at all, or
 //	                        {"draft":…} as edited -> inspect.Live
 //	GET  /v1/mitm/live/{id}/request  the request, to be edited -> inspect.Draft
+//	GET  /v1/mitm/live/{id}/answer  a waiting answer, to be edited
+//	                        -> inspect.Reply
+//	POST /v1/mitm/live/{id}/answer  inspect.ReplyAnswer: lets it go, {} as it
+//	                        is, {"stop":true} not at all, or {"answer":…} as
+//	                        edited -> inspect.Live
 //	POST /v1/mitm/send      inspect.Draft -> {"id"}, its event. It goes the
 //	                        way of the app that made the request
 //	GET  /v1/mitm/live/{id}/curl  a command for the person's clipboard
@@ -64,12 +71,15 @@ func againRoutes(mux *http.ServeMux, d mitmAPI) {
 		return n
 	}
 	mux.HandleFunc("PUT /v1/mitm/hold", func(w http.ResponseWriter, r *http.Request) {
-		var q struct{ Sites []string }
+		var q struct {
+			Sites []string
+			What  string
+		}
 		if !readUpTo(w, r, 1<<16, &q) {
 			return
 		}
 		h := &d.mitmProxy().Hub
-		if err := h.Hold(q.Sites); err != nil {
+		if err := h.Hold(q.Sites, q.What); err != nil {
 			bad(w, err)
 			return
 		}
@@ -82,6 +92,26 @@ func againRoutes(mux *http.ServeMux, d mitmAPI) {
 		}
 		h := &d.mitmProxy().Hub
 		if err := h.LetGo(id(r), a); err != nil {
+			bad(w, err)
+			return
+		}
+		writeJSON(w, look(h, r, 0))
+	})
+	mux.HandleFunc("GET /v1/mitm/live/{id}/answer", func(w http.ResponseWriter, r *http.Request) {
+		a, err := d.mitmProxy().Hub.Reply(id(r))
+		if err != nil {
+			bad(w, err)
+			return
+		}
+		writeJSON(w, a)
+	})
+	mux.HandleFunc("POST /v1/mitm/live/{id}/answer", func(w http.ResponseWriter, r *http.Request) {
+		var a inspect.ReplyAnswer
+		if !readUpTo(w, r, most, &a) {
+			return
+		}
+		h := &d.mitmProxy().Hub
+		if err := h.LetReplyGo(id(r), a); err != nil {
 			bad(w, err)
 			return
 		}
