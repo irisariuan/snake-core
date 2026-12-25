@@ -22,6 +22,8 @@ import (
 // decided, opened, counted and listed by tcp. Only interception leaves them
 // alone, as Snake itself is at this end.
 
+var errOwnAddress = errors.New("this address is Snake's own")
+
 // againTries is how many addresses of a site are tried.
 const againTries = 3
 
@@ -134,8 +136,13 @@ func (e *Engine) addrsOf(ctx context.Context, app config.App, name string, typ d
 // replaced that began long ago.
 func (e *Engine) dialAs(ctx context.Context, app config.App, chain []string, shared bool, dst netip.AddrPort) (net.Conn, mitm.Led, error) {
 	if real, ok := e.resolver(dst); !ok || real != dst || dst.Port() == 53 {
-		return nil, mitm.Led{}, errors.New("this address is Snake's own")
+		return nil, mitm.Led{}, errOwnAddress
 	}
+	return e.dialVia(ctx, app, chain, shared, "", dst)
+}
+
+// dialVia is dialAs to the site into instead, if that is set (elsewhere.go).
+func (e *Engine) dialVia(ctx context.Context, app config.App, chain []string, shared bool, into string, dst netip.AddrPort) (net.Conn, mitm.Led, error) {
 	e.rmu.Lock()
 	since := e.rseq
 	e.rmu.Unlock()
@@ -149,7 +156,7 @@ func (e *Engine) dialAs(ctx context.Context, app config.App, chain []string, sha
 		defer say(false)
 		defer far.Close()
 		// A refusal is said at the end, when the record tells why.
-		e.carry(app, chain, shared, &led, dst, func() (net.Conn, error) { say(true); return far, nil }, func() {})
+		e.carry(app, chain, shared, &led, into, dst, func() (net.Conn, error) { say(true); return far, nil }, func() {})
 	}()
 	select {
 	case <-ctx.Done():

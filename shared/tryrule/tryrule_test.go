@@ -201,6 +201,17 @@ func TestTryRewrite(t *testing.T) {
 	}
 }
 
+func TestTryRewriteElsewhere(t *testing.T) {
+	h, id := kept(t)
+	r, err := Try(h, id, Options{Lines: []string{"rewrite:example.com/api;to:example.net/v2", "header:example.com;set:\"X-Token: new\""}, Most: 1 << 20})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s := draw(r.Changes); r.Lines[0].State != Matched || !strings.Contains(s, "+https://example.net/v2/user?id=7") || !strings.Contains(s, "-x-token: abc") || !strings.Contains(s, "+x-token: new") {
+		t.Errorf("%+v\n%s", r, s)
+	}
+}
+
 func TestTryContentRules(t *testing.T) {
 	h, id := kept(t)
 	c, err := content.Rule{Index: 2, Direction: content.Download, Where: content.Body, Pattern: "ann", Action: content.Replace, Replace: "Eve"}.Compile()

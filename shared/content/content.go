@@ -87,8 +87,11 @@ type Rule struct {
 	// Remove: the action Replace takes the Field out.
 	Remove bool
 	// Into, if set, is the path that the action Replace puts in place of Path
-	// in the address, written as Path is: both end in "*", or neither.
+	// in the address, written as Path is: both end in "*", or neither. Site, if
+	// set, is another site that gets the request in place of its own: a name in
+	// small letters, or an address.
 	Into   *string
+	Site   string
 	Header *HeaderEdit // of the action Header
 	Slow   *Pace       // of the action Slow
 	Run    *Run        // of the action Extension
@@ -275,14 +278,17 @@ func Pick(rules []*Rule, q Request, direction, where string) []*Rule {
 }
 
 // EditURL applies the picked rules to a request's address. It may change
-// the path and query of u. hit is called once per match.
-func EditURL(rules []*Rule, u *url.URL, host string, hit func(*Rule)) (blocked bool) {
+// the path and query of u. hit is called once per match. led is the rule that
+// leads the request to another site (Rule.Site), if one does.
+func EditURL(rules []*Rule, u *url.URL, host string, hit func(*Rule)) (led *Rule, blocked bool) {
 	moved := false
 	for _, r := range rules {
 		if r.Into != nil { // the first one that fits counts
-			if !moved && r.rewrite(u) {
+			if !moved && r.rewrite(u, host) {
 				moved = true
-				hit(r)
+				if hit(r); r.leaves(host) {
+					led, host = r, hostText(r.Site)
+				}
 			}
 			continue
 		}
@@ -296,16 +302,16 @@ func EditURL(rules []*Rule, u *url.URL, host string, hit func(*Rule)) (blocked b
 		}
 		switch r.Action {
 		case Block:
-			return true
+			return led, true
 		case Replace:
-			// The connection stays with this site: only the path and
+			// The request stays with this site: only the path and
 			// query of the result are used.
 			if n, err := url.Parse(r.replaced(full, locs)); err == nil && strings.HasPrefix(n.Path, "/") {
 				u.Path, u.RawPath, u.RawQuery = n.Path, n.RawPath, n.RawQuery
 			}
 		}
 	}
-	return false
+	return led, false
 }
 
 // EditHeaders applies the picked rules to h in place and reports a block.

@@ -45,6 +45,10 @@ type Flow struct {
 	// known: what refuses addresses (leak protection, drop: rules) goes by
 	// it then, not by Dst.
 	Lead netip.Addr
+	// Into, if set, is the site that gets the flow in place of its own, as if
+	// the rule that takes the flow were a redirect: rule leading there. Decide
+	// does not look at it: that is for who opens the flow.
+	Into string
 	// Sessions is what if:, route: and drop[...]: rules remember; nil:
 	// nothing is open and nothing was decided before.
 	Sessions *Sessions

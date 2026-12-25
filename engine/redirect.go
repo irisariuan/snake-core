@@ -52,6 +52,7 @@ type ledKey struct {
 }
 
 type ledEntry struct {
+	chain []string // the name and what it is an alias of
 	addrs []netip.Addr
 	exp   time.Time
 	still func() bool
@@ -101,20 +102,20 @@ func (e *Engine) planLed(ctx context.Context, f decide.Flow, to string) (route, 
 // ledAddrs are the addresses of one family of where a redirect: rule leads f:
 // v is the verdict that says so. rec is the record of a lookup, if one was
 // needed; no error and no address: there are none.
-func (e *Engine) ledAddrs(ctx context.Context, f decide.Flow, v decide.Verdict, server netip.AddrPort, typ dnsmessage.Type) (_ []netip.Addr, ttl time.Duration, rec Record, _ error) {
+func (e *Engine) ledAddrs(ctx context.Context, f decide.Flow, v decide.Verdict, server netip.AddrPort, typ dnsmessage.Type) (_ answer, rec Record, _ error) {
 	if a, err := netip.ParseAddr(v.Redirect); err == nil {
 		if a.Is4() != (typ == dnsmessage.TypeA) || !e.leadsTo(f.App, a) {
-			return nil, ledLife, rec, nil
+			return answer{ttl: ledLife}, rec, nil
 		}
-		return []netip.Addr{a}, ledLife, rec, nil
+		return answer{addrs: []netip.Addr{a}, ttl: ledLife}, rec, nil
 	}
 	k := ledKey{v.Policy, sniffKey(f.App), v.Redirect, typ}
 	if c, ok := e.led.get(k); ok {
-		return c.addrs, max(time.Until(c.exp), time.Second), rec, nil
+		return answer{chain: c.chain, addrs: c.addrs, ttl: max(time.Until(c.exp), time.Second)}, rec, nil
 	}
 	name, err := dnsmessage.NewName(v.Redirect + ".")
 	if err != nil {
-		return nil, 0, rec, err
+		return answer{}, rec, err
 	}
 	var id [2]byte
 	rand.Read(id[:])
@@ -126,7 +127,7 @@ func (e *Engine) ledAddrs(ctx context.Context, f decide.Flow, v decide.Verdict, 
 		Additionals: []dnsmessage.Resource{{Header: opt, Body: &dnsmessage.OPTResource{}}}}
 	msg, err := q.Pack()
 	if err != nil {
-		return nil, 0, rec, err
+		return answer{}, rec, err
 	}
 	still := e.unchanged()
 	var resp []byte
@@ -141,12 +142,12 @@ func (e *Engine) ledAddrs(ctx context.Context, f decide.Flow, v decide.Verdict, 
 		}
 		if resp == nil {
 			if rec.Error == "" {
-				return nil, 0, rec, errLed
+				return answer{}, rec, errLed
 			}
-			return nil, 0, rec, errors.New(rec.Error)
+			return answer{}, rec, errors.New(rec.Error)
 		}
 		if !answered(resp) {
-			return nil, 0, rec, errors.New("the resolver could not answer")
+			return answer{}, rec, errors.New("the resolver could not answer")
 		}
 		h, _ := new(dnsmessage.Parser).Start(resp)
 		if whole = !h.Truncated; whole {
@@ -155,14 +156,14 @@ func (e *Engine) ledAddrs(ctx context.Context, f decide.Flow, v decide.Verdict, 
 	}
 	a, _ := parseAnswer(resp)
 	addrs := slices.DeleteFunc(a.addrs, func(a netip.Addr) bool { return !e.leadsTo(f.App, a) })
-	ttl = ledLife
+	ttl := ledLife
 	if len(a.addrs) > 0 {
 		ttl = min(max(a.ttl, 5*time.Second), ledLife)
 	}
 	if whole {
-		e.led.put(k, ledEntry{addrs, time.Now().Add(ttl), still})
+		e.led.put(k, ledEntry{a.chain, addrs, time.Now().Add(ttl), still})
 	}
-	return addrs, ttl, rec, nil
+	return answer{chain: a.chain, addrs: addrs, ttl: ttl}, rec, nil
 }
 
 // answered: resp says which addresses there are, or that there are none.
@@ -219,7 +220,8 @@ func (e *Engine) answerLed(ctx context.Context, start time.Time, app config.App,
 	switch qu.Type {
 	case dnsmessage.TypeA, dnsmessage.TypeAAAA:
 		f := decide.Flow{App: app, Names: []string{name}, Lookup: true}
-		addrs, ttl, asked, err := e.ledAddrs(ctx, f, r.v, server, qu.Type)
+		a, asked, err := e.ledAddrs(ctx, f, r.v, server, qu.Type)
+		addrs, ttl := a.addrs, a.ttl
 		if asked.Lookup {
 			rec.Via, rec.Resolver = asked.Via, asked.Resolver
 		} else if len(r.tuns) > 0 && rec.Via == "" {
@@ -290,9 +292,9 @@ func (e *Engine) dialLed(ctx context.Context, f decide.Flow, r *route, network s
 		if given.IsValid() && given.Is4() != (typ == dnsmessage.TypeA) {
 			continue
 		}
-		addrs, asked, err := []netip.Addr{given}, Record{}, error(nil)
+		found, asked, err := answer{addrs: []netip.Addr{given}}, Record{}, error(nil)
 		if !given.IsValid() {
-			addrs, _, asked, err = e.ledAddrs(ctx, f, was, server, typ)
+			found, asked, err = e.ledAddrs(ctx, f, was, server, typ)
 		}
 		if err != nil {
 			failed = cmpErr(failed, fmt.Errorf("%s could not be looked up: %w", was.Redirect, err))
@@ -301,6 +303,7 @@ func (e *Engine) dialLed(ctx context.Context, f decide.Flow, r *route, network s
 			}
 			continue
 		}
+		addrs := found.addrs
 		// The one the program was given for the name, if it was.
 		if i := slices.Index(addrs, dst.Addr().Unmap()); i > 0 {
 			addrs = slices.Concat(addrs[i:], addrs[:i])
@@ -308,6 +311,10 @@ func (e *Engine) dialLed(ctx context.Context, f decide.Flow, r *route, network s
 		for _, a := range addrs {
 			if tries++; tries > ledTries || tries > 1 && ctx.Err() != nil {
 				return nil, "block", false, failed
+			}
+			if v, no := e.blocksInto(f, found.chain, a); no {
+				failed = cmpErr(failed, fmt.Errorf("%s is refused (%s)", a, v.Rule))
+				continue
 			}
 			g := f
 			g.Lead = a

@@ -20,7 +20,7 @@ var Start = append([]suggest.Item{
 	word("remove:", "take a text out"),
 	word("append:", "add a text at the end of what a site sends"),
 	word("header:", "set, add or delete a header"),
-	word("rewrite:", "ask the site for another path"),
+	word("rewrite:", "ask the site for another path, or another site"),
 	word("slow:", "delay a site or slow it down"),
 	word("extension:", "ask an extension, a script of your own"),
 	word("fake:", "answer a site's requests yourself"),
@@ -37,7 +37,7 @@ var (
 		appendTo: {word("body:", "the text to add"), word("field:", "a list in JSON, or a new field")},
 		header: {word("set:", "a header in place of the one there is"), word("add:", "one more header"),
 			word("delete:", "the name of a header to take out")},
-		rewrite:   {word("to:", "the new path, such as /v2")},
+		rewrite:   {word("to:", "the new path, such as /v2, or another site with it")},
 		extension: {word("run:", "the name of an extension")},
 		slow:      nil,
 	}
