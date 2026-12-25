@@ -128,6 +128,9 @@ func (h relayed) RoundTrip(req *http.Request) (*http.Response, error) {
 	if in, ok := req.Context().Value(inbound{}).(serverSide); ok && req.Body != nil && h.Proto == "h2" {
 		req.Body = &upload{req.Body, in.body}
 	}
+	if req.Body != nil && req.Body != http.NoBody && h.Proto == "http/1.1" {
+		req.Body = &toEnd{ReadCloser: req.Body} // below what the rules put around it
+	}
 	x := h.Exchange()
 	if x.Request(req, h.Host) {
 		if req.Body != nil {
@@ -165,11 +168,7 @@ func (h relayed) RoundTrip(req *http.Request) (*http.Response, error) {
 		if _, other := up.(*once); !other {
 			h.used.Store(true)
 		}
-		out := h.asked(req)
-		if out.Body != nil && out.Body != http.NoBody && h.Proto == "http/1.1" {
-			out.Body = &toEnd{ReadCloser: out.Body}
-		}
-		resp, err = up.RoundTrip(out)
+		resp, err = up.RoundTrip(h.asked(req))
 	} else if req.Body != nil {
 		_ = req.Body.Close()
 	}
