@@ -1,7 +1,6 @@
 package parsed
 
 import (
-	"bytes"
 	"encoding/json"
 	"strconv"
 	"strings"
@@ -61,14 +60,14 @@ func Changes(e inspect.Event) []Change {
 // ("answer") as it came and as it was passed on.
 func Compare(of string, came, went inspect.Side) []Change {
 	var out []Change
-	add := func(part string, a, b []string, cut bool) {
-		if lines := compare(a, b, cut); lines != nil {
-			out = append(out, Change{Of: of, Part: part, Lines: lines, Cut: cut})
+	add := func(part string, a, b []string) {
+		if lines := compare(a, b, false, false); lines != nil {
+			out = append(out, Change{Of: of, Part: part, Lines: lines})
 		}
 	}
 	one := func(part, a, b string) {
 		if a != b {
-			add(part, []string{a}, []string{b}, false)
+			add(part, []string{a}, []string{b})
 		}
 	}
 	if of == "request" {
@@ -76,12 +75,12 @@ func Compare(of string, came, went inspect.Side) []Change {
 		one("address", came.URL, went.URL)
 	} else if came.Status != went.Status {
 		if came.Status == 0 { // no answer came
-			add("status", nil, []string{strconv.Itoa(went.Status)}, false)
+			add("status", nil, []string{strconv.Itoa(went.Status)})
 		} else {
 			one("status", strconv.Itoa(came.Status), strconv.Itoa(went.Status))
 		}
 	}
-	add("headers", came.Headers, went.Headers, false)
+	add("headers", came.Headers, went.Headers)
 	if came.Body != went.Body && came.State != inspect.BodyMissing && went.State != inspect.BodyMissing {
 		a, b := came.Body, went.Body
 		cut := came.State == inspect.BodyCut || went.State == inspect.BodyCut
@@ -90,7 +89,9 @@ func Compare(of string, came, went inspect.Side) []Change {
 				a, b = pa, pb
 			}
 		}
-		add("body", split(a), split(b), cut)
+		if lines := compare(split(a), split(b), came.State == inspect.BodyCut, went.State == inspect.BodyCut); lines != nil {
+			out = append(out, Change{Of: of, Part: "body", Lines: lines, Cut: cut})
+		}
 	}
 	return out
 }
@@ -103,13 +104,58 @@ func split(s string) []string {
 }
 
 // pretty writes JSON one value a line: most of it is sent as one long line.
+// Not if that makes it much longer: a site may nest it thousands deep.
 func pretty(s string) (string, bool) {
-	if t := strings.TrimSpace(s); t == "" || t[0] != '{' && t[0] != '[' {
+	if t := strings.TrimSpace(s); t == "" || t[0] != '{' && t[0] != '[' || !json.Valid([]byte(s)) {
 		return s, false
 	}
-	var b bytes.Buffer
-	if json.Indent(&b, []byte(s), "", "  ") != nil {
-		return s, false
+	var b strings.Builder
+	most := 4*len(s) + 4<<10
+	depth := 0
+	line := func() {
+		b.WriteByte('\n')
+		for range min(depth, deepest) {
+			b.WriteString("  ")
+		}
+	}
+	for i := 0; i < len(s); i++ {
+		if b.Len() > most {
+			return s, false
+		}
+		switch c := s[i]; {
+		case space(c):
+		case c == '"':
+			from := i
+			for i++; s[i] != '"'; i++ {
+				if s[i] == '\\' {
+					i++
+				}
+			}
+			b.WriteString(s[from : i+1])
+		case c == '{', c == '[':
+			b.WriteByte(c)
+			for i+1 < len(s) && space(s[i+1]) {
+				i++
+			}
+			if s[i+1] == c+2 { // it is empty
+				i++
+				b.WriteByte(c + 2)
+				continue
+			}
+			depth++
+			line()
+		case c == '}', c == ']':
+			depth--
+			line()
+			b.WriteByte(c)
+		case c == ',':
+			b.WriteByte(c)
+			line()
+		case c == ':':
+			b.WriteString(": ")
+		default:
+			b.WriteByte(c)
+		}
 	}
 	return b.String(), true
 }
@@ -117,11 +163,10 @@ func pretty(s string) (string, bool) {
 // edit is a stretch of two lists: a[A0:A1] became b[B0:B1].
 type edit struct{ A0, A1, B0, B1 int }
 
-func compare(a, b []string, cut bool) []Line {
-	edits := diff(a, b)
-	if cut {
-		edits = started(edits, len(a), len(b))
-	}
+// compare says what differs between a and b. cutA, cutB: only the start of it
+// is known, up to somewhere in its last line.
+func compare(a, b []string, cutA, cutB bool) []Line {
+	edits := started(diff(a, b), a, b, cutA, cutB)
 	if len(edits) == 0 {
 		return nil
 	}
@@ -163,7 +208,7 @@ func compare(a, b []string, cut bool) []Line {
 				break
 			}
 			if i < pairs {
-				p, q := within(a[e.A0+i], b[e.B0+i], cut && e.A0+i == len(a)-1 && e.B0+i == len(b)-1)
+				p, q := within(a[e.A0+i], b[e.B0+i], cutA && e.A0+i == len(a)-1, cutB && e.B0+i == len(b)-1)
 				out, news = append(out, Line{Kind: "old", Pieces: p}), append(news, Line{Kind: "new", Pieces: q})
 				continue
 			}
@@ -197,25 +242,56 @@ func drawn(s string, most int) string {
 	return clean(s)
 }
 
-// started leaves out what stands only at the end of one of two starts: they
-// are not cut at the same place.
-func started(edits []edit, a, b int) []edit {
-	if n := len(edits); n > 1 {
-		if e := edits[n-1]; e.A1 == a && e.B1 == b && (e.A0 == e.A1 || e.B0 == e.B1) {
-			return edits[:n-1]
+// started leaves out what is in only one of a and b because the other one was
+// cut before it.
+func started(edits []edit, a, b []string, cutA, cutB bool) []edit {
+	n := len(edits)
+	if n == 0 || !cutA && !cutB || edits[n-1].A1 != len(a) || edits[n-1].B1 != len(b) {
+		return edits
+	}
+	e := edits[n-1]
+	x, y := a[e.A0:e.A1], b[e.B0:e.B1]
+	if i, ok := begins(x, y); cutA && ok {
+		x, y = x[:len(x)-1], y[:i]
+	} else if i, ok := begins(y, x); cutB && ok {
+		x, y = x[:i], y[:len(y)-1]
+	} else {
+		pairs := min(len(x), len(y))
+		if cutA {
+			y = y[:pairs]
+		}
+		if cutB {
+			x = x[:pairs]
 		}
 	}
-	return edits
+	if len(x)+len(y) == 0 {
+		return edits[:n-1]
+	}
+	return append(edits[:n-1:n-1], edit{e.A0, e.A0 + len(x), e.B0, e.B0 + len(y)})
 }
 
-// within compares two lines word by word. cut: both are only the start.
-func within(a, b string, cut bool) (p, q []Piece) {
+// begins finds the piece of y that begins with the last one of x, which was
+// cut: the nearest one, if there are more.
+func begins(x, y []string) (int, bool) {
+	if len(x) == 0 || x[len(x)-1] == "" {
+		return 0, false
+	}
+	at, last := len(x)-1, x[len(x)-1]
+	for off := 0; at-off >= 0 || at+off < len(y); off++ {
+		for _, i := range []int{at - off, at + off} {
+			if i >= 0 && i < len(y) && strings.HasPrefix(y[i], last) {
+				return i, true
+			}
+		}
+	}
+	return 0, false
+}
+
+// within compares two lines word by word. cutA, cutB: it is only the start.
+func within(a, b string, cutA, cutB bool) (p, q []Piece) {
 	x, y := words(a), words(b)
 	at, bt := 0, 0
-	edits := diff(x, y)
-	if cut {
-		edits = started(edits, len(x), len(y))
-	}
+	edits := started(diff(x, y), x, y, cutA, cutB)
 	for i, e := range edits {
 		p, q = same(p, x[at:e.A0], i == 0, false), same(q, y[bt:e.B0], i == 0, false)
 		if e.A1 > e.A0 {
@@ -273,8 +349,8 @@ func words(s string) (out []string) {
 }
 
 // diff is the shortest way from a to b (E. Myers, "An O(ND) Difference
-// Algorithm and Its Variations"). With more than compareSteps differences
-// all between the first and the last is one.
+// Algorithm and Its Variations"). After compareSteps differences all that is
+// left is one.
 func diff(a, b []string) []edit {
 	head := 0
 	for head < len(a) && head < len(b) && a[head] == b[head] {
@@ -312,7 +388,22 @@ func diff(a, b []string) []edit {
 			}
 		}
 	}
-	return []edit{whole}
+	// What is known of the way that got furthest, and the rest as one.
+	x, y := 0, 0
+	for k := -most; k <= most; k += 2 {
+		if i := v[mid+k]; i <= len(a) && i-k >= 0 && i-k <= len(b) && 2*i-k > x+y {
+			x, y = i, i-k
+		}
+	}
+	if x+y == 0 {
+		return []edit{whole}
+	}
+	out, rest := trace(steps, x, y, head), edit{x + head, whole.A1, y + head, whole.B1}
+	if n := len(out); n > 0 && out[n-1].A1 == rest.A0 && out[n-1].B1 == rest.B0 {
+		out[n-1].A1, out[n-1].B1 = rest.A1, rest.B1
+		return out
+	}
+	return append(out, rest)
 }
 
 // trace walks back through the steps of diff.

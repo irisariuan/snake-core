@@ -1,13 +1,36 @@
 package parsed
 
 import (
+	"bytes"
+	"encoding/json"
 	"math/rand/v2"
+	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/irisariuan/snake-core/shared/inspect"
 )
+
+// way is b, made of a by the edits.
+func way(t *testing.T, a, b []string) []edit {
+	t.Helper()
+	edits := diff(a, b)
+	var got []string
+	at, bt := 0, 0
+	for _, e := range edits {
+		if e.A0 < at || e.B0 < bt || e.A0-at != e.B0-bt {
+			t.Fatalf("%.200v", edits)
+		}
+		got = append(append(got, a[at:e.A0]...), b[e.B0:e.B1]...)
+		at, bt = e.A1, e.B1
+	}
+	if got = append(got, a[at:]...); !slices.Equal(got, b) {
+		t.Fatalf("%.200v to %.200v gave %.200v by %.200v", a, b, got, edits)
+	}
+	return edits
+}
 
 func TestDiff(t *testing.T) {
 	r := rand.New(rand.NewPCG(1, 2))
@@ -18,29 +41,85 @@ func TestDiff(t *testing.T) {
 			}
 			return out
 		}
-		a, b := list(), list()
-		var got []string
-		at, bt := 0, 0
-		for _, e := range diff(a, b) {
-			if e.A0 < at || e.B0 < bt || e.A0-at != e.B0-bt {
-				t.Fatalf("%v %v: %v", a, b, diff(a, b))
-			}
-			got = append(append(got, a[at:e.A0]...), b[e.B0:e.B1]...)
-			at, bt = e.A1, e.B1
-		}
-		if got = append(got, a[at:]...); !slices.Equal(got, b) {
-			t.Fatalf("%v to %v gave %v by %v", a, b, got, diff(a, b))
-		}
+		way(t, list(), list())
 	}
-	// Too many differences are one.
+	// With too many differences the rest is one.
 	many := func(s string) (out []string) {
 		for i := range 5000 {
-			out = append(out, s+strings.Repeat("x", i%7)+string(rune('a'+i%26)))
+			if out = append(out, "line "+strconv.Itoa(i)); i%5 == 0 {
+				out = append(out, s+strconv.Itoa(i))
+			}
 		}
 		return out
 	}
-	if e := diff(many("a"), many("b")); len(e) != 1 {
-		t.Fatal(len(e))
+	if e := way(t, many("a"), many("b")); len(e) < 100 || len(e) > compareSteps {
+		t.Error(len(e))
+	}
+	if e := way(t, slices.Repeat([]string{"a"}, 5000), slices.Repeat([]string{"b"}, 4000)); len(e) != 1 {
+		t.Error(len(e))
+	}
+}
+
+// Of a long page only the start is kept, and a rule that makes it shorter has
+// more of it in the start that was passed on.
+func TestCompareStarts(t *testing.T) {
+	page := func(ad string) string {
+		var b strings.Builder
+		for i := range 3000 {
+			if b.WriteString("line " + strconv.Itoa(i) + " of the page, the same on both sides\n"); i%15 == 0 {
+				b.WriteString("<ad>" + ad + "</ad>\n")
+			}
+		}
+		return b.String()[:64<<10]
+	}
+	long, short := inspect.Side{Body: page("buy this " + strings.Repeat("now ", 20)), State: inspect.BodyCut}, inspect.Side{Body: page(""), State: inspect.BodyCut}
+	for _, c := range [][2]inspect.Side{{long, short}, {short, long}} {
+		got := Compare("answer", c[0], c[1])
+		n := 0
+		for _, l := range got[0].Lines {
+			if l.Kind != "old" && l.Kind != "new" {
+				continue
+			}
+			n++
+			if text := l.Pieces[0].Text; !strings.HasPrefix(text, "<ad") {
+				t.Fatalf("%s: %+v", l.Kind, l.Pieces)
+			}
+		}
+		if n < 100 || !got[0].Cut {
+			t.Error(n)
+		}
+	}
+	// What was put behind a whole body is new, however long.
+	got := Compare("answer", inspect.Side{Body: "a\nb"}, inspect.Side{Body: "a\nb\nc\nd", State: inspect.BodyCut})
+	if s := draw(got[0]); s != " a\n b\n+[c]\n+[d]\n" {
+		t.Error(s)
+	}
+}
+
+func TestPretty(t *testing.T) {
+	for _, s := range []string{`{"a":[1,2.5e3,{"b":null}],"c":{},"d":[ ], "e" : "x\\\" {[,:" }`, " [ { } , true ]\n", `[]`, `[[[]]]`} {
+		var b bytes.Buffer
+		_ = json.Indent(&b, []byte(strings.TrimSpace(s)), "", "  ")
+		if got, ok := pretty(s); !ok || got != b.String() {
+			t.Errorf("%s: %s", s, got)
+		}
+	}
+	// Nested deep it would be some hundred megabytes.
+	deep := strings.Repeat("[", 5000) + `"ad"` + strings.Repeat(",1", 20000) + strings.Repeat("]", 5000)
+	if _, ok := pretty(deep); ok {
+		t.Error("it was laid out")
+	}
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	got := Compare("answer", inspect.Side{Body: deep}, inspect.Side{Body: strings.Replace(deep, "ad", "ok", 1)})
+	runtime.ReadMemStats(&after)
+	if len(got) != 1 || after.TotalAlloc-before.TotalAlloc > 64<<20 {
+		t.Errorf("%d bytes for %d", after.TotalAlloc-before.TotalAlloc, len(got))
+	}
+	for _, s := range []string{`{"a":`, `[1,]`, `{`, `["a`} {
+		if _, ok := pretty(s); ok {
+			t.Error(s)
+		}
 	}
 }
 

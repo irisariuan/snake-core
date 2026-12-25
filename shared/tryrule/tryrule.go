@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 
 	"github.com/irisariuan/snake-core/shared/content"
 	"github.com/irisariuan/snake-core/shared/inspect"
@@ -78,6 +79,9 @@ type Result struct {
 	Answer  string `json:"answer,omitempty"`
 	// NoAnswer: there is none by the site, so rules for it were not tried.
 	NoAnswer bool `json:"no_answer,omitempty"`
+	// Long: the rules write more than is tried. What they found after that
+	// stayed as it was.
+	Long bool `json:"long,omitempty"`
 }
 
 // Try tries the rules on the event id of a hub.
@@ -120,11 +124,11 @@ func Try(h *inspect.Hub, id uint64, o Options) (Result, error) {
 	if !out.Opened || len(rules) == 0 {
 		return out, nil
 	}
-	t := try{rules: rules, host: ev.Host, proto: ev.Proto, socket: ev.WebSocket}
+	t := try{most: o.Most, rules: rules, host: ev.Host, proto: ev.Proto, socket: ev.WebSocket}
 	if err := t.run(u, req, answer, answered); err != nil {
 		return Result{}, err
 	}
-	out.Blocked, out.Faked = t.ev.Blocked, t.ev.Faked
+	out.Blocked, out.Faked, out.Long = t.ev.Blocked, t.ev.Faked, t.long
 	for _, m := range t.ev.Matches {
 		at := out.Content
 		i := m.Index - 1
@@ -213,6 +217,7 @@ func read(line, host string, q content.Request, answered bool, covers func([]str
 
 // try is one run of the rules.
 type try struct {
+	most        int
 	rules       []*content.Rule
 	host, proto string
 	socket      bool // the answer is the beginning of a WebSocket
@@ -220,9 +225,24 @@ type try struct {
 	ev              inspect.Event
 	request, answer inspect.Side
 	answered        bool // there is an answer, the site's or a rule's
+	long            bool
 }
 
 func (t *try) run(u *url.URL, came, answer inspect.Side, answered bool) error {
+	// A short text in place of each letter of a long body would be more than a
+	// phone has memory for.
+	spare := &atomic.Int64{}
+	spare.Store(int64(t.most))
+	for i, r := range t.rules {
+		c := *r
+		c.Spare = spare
+		t.rules[i] = &c
+	}
+	short := func(s *inspect.Side) {
+		if spare.Load() < 0 {
+			s.State = inspect.BodyCut
+		}
+	}
 	hub := &inspect.Hub{KeepAll: true}
 	hub.SetContent(true)
 	defer hub.SetContent(false) // its timer
@@ -247,6 +267,7 @@ func (t *try) run(u *url.URL, came, answer inspect.Side, answered bool) error {
 		text, err := io.ReadAll(req.Body)
 		if blocked = errors.Is(err, inspect.ErrBlocked); !blocked {
 			t.request.Body = passed(came, text, req.Header)
+			short(&t.request)
 		}
 	}
 	if resp == nil && answered && !blocked {
@@ -264,11 +285,13 @@ func (t *try) run(u *url.URL, came, answer inspect.Side, answered bool) error {
 			text, err := io.ReadAll(resp.Body)
 			if blocked = errors.Is(err, inspect.ErrBlocked); !blocked {
 				t.answer.Body = passed(answer, text, resp.Header)
+				short(&t.answer)
 			}
 		}
 		_ = resp.Body.Close()
 	}
 	x.Finish(nil)
+	t.long = spare.Load() < 0
 	for _, id := range hub.Has(nil) {
 		t.ev, _ = hub.Event(id)
 	}

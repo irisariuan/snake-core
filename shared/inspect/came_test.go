@@ -57,3 +57,40 @@ func TestBefore(t *testing.T) {
 		t.Error("kept without contents")
 	}
 }
+
+// Nobody read a body that an extension put its own in place of.
+func TestCameMissing(t *testing.T) {
+	e := Event{Status: 200, RespBody: "made by it", ReqBody: "mine", Before: &Before{RespBody: bodyBefore(nil), ReqBody: bodyBefore(new(string))}}
+	if s, _ := e.Answer(true); s.Body != "" || s.State != BodyMissing {
+		t.Errorf("%+v", s)
+	}
+	if s := e.Request(true); s.Body != "" || s.State != "" {
+		t.Errorf("%+v", s)
+	}
+}
+
+func TestCameLongPath(t *testing.T) {
+	h := &Hub{KeepAll: true}
+	h.SetContent(true)
+	defer h.SetContent(false)
+	long := "/" + strings.Repeat("a", 2*pathMax)
+	for _, c := range []struct {
+		path, before string
+		want         error
+	}{{"/short", long, errLongPath}, {long, "/short", nil}, {long, "", errLongPath}, {"/short", "", nil}} {
+		x := exchange(nil, h)
+		u, _ := url.Parse(c.path)
+		x.Request(&http.Request{Method: "GET", URL: u, Header: http.Header{}, Body: http.NoBody}, "www.example.com")
+		id := h.Has(nil)[len(h.Has(nil))-1]
+		h.mu.Lock()
+		for i := range h.ring {
+			if h.ring[i].ID == id && c.before != "" {
+				h.ring[i].Before = &Before{Path: c.before}
+			}
+		}
+		h.mu.Unlock()
+		if _, _, _, _, err := h.Came(id, 100); err != c.want {
+			t.Errorf("%.9s %.9s: %v", c.path, c.before, err)
+		}
+	}
+}

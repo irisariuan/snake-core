@@ -45,7 +45,7 @@ func (e *Event) Request(came bool) Side {
 				s.Headers = b.ReqHeaders
 			}
 			if b.ReqBody != nil {
-				s.body(b.ReqBody.Text, b.ReqBody.Cut, false)
+				s.body(b.ReqBody.Text, b.ReqBody.Cut, b.ReqBody.Missing)
 				return s
 			}
 		}
@@ -66,7 +66,7 @@ func (e *Event) Answer(came bool) (s Side, ok bool) {
 			s.Headers = b.RespHeaders
 		}
 		if b.RespBody != nil {
-			s.body(b.RespBody.Text, b.RespBody.Cut, false)
+			s.body(b.RespBody.Text, b.RespBody.Cut, b.RespBody.Missing)
 			return s, true
 		}
 	}
@@ -96,7 +96,12 @@ func (h *Hub) Came(id uint64, most int) (e Event, request, answer Side, answered
 		return e, request, answer, false, ErrGone
 	case !e.HasContent:
 		return e, request, answer, false, errNoContent
-	case len(e.Path) > pathMax:
+	}
+	path := e.Path
+	if e.Before != nil && e.Before.Path != "" {
+		path = e.Before.Path
+	}
+	if len(path) > pathMax {
 		return e, request, answer, false, errLongPath
 	}
 	request = e.Request(true)

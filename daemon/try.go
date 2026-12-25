@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/irisariuan/snake-core/shared/config"
@@ -56,6 +57,7 @@ func tryRoutes(mux *http.ServeMux, d mitmAPI) {
 		writeJSON(w, m)
 	})
 	most, body := int64(draftMax), tryBody
+	var one sync.Mutex // each takes the memory of several bodies
 	if onPhone() {
 		most, body = phoneDraftMax, phoneTryBody
 	}
@@ -91,6 +93,8 @@ func tryRoutes(mux *http.ServeMux, d mitmAPI) {
 		if set := rules.Compile(q.Content, nil).For(app, ev.Host); set != nil {
 			o.Content = set.Rules
 		}
+		one.Lock()
+		defer one.Unlock()
 		res, err := tryrule.Try(h, q.ID, o)
 		if err != nil {
 			bad(w, err)

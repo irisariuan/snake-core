@@ -180,3 +180,30 @@ func TestTryContentRules(t *testing.T) {
 		t.Error(err)
 	}
 }
+
+// A long text in place of each letter is more than there is room for.
+func TestTryGrowing(t *testing.T) {
+	h, id := kept(t)
+	for _, c := range []struct {
+		line    string
+		long    bool
+		changes int
+	}{
+		{"replace:example.com;text:a;to:" + strings.Repeat("x", 3000), true, 1},
+		{`replace[regex=true]:example.com;text:"[a-z]+";to:"` + strings.Repeat("$0", 2000) + `"`, true, 0},
+		{"replace:example.com;text:Ann;to:Bob", false, 1},
+	} {
+		r, err := Try(h, id, Options{Lines: []string{c.line}, Most: 4000})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if r.Long != c.long || len(r.Changes) != c.changes || r.Lines[0].State != Matched {
+			t.Errorf("%.40s: %+v", c.line, r)
+		}
+		for _, x := range r.Changes {
+			if s := draw([]parsed.Change{x}); len(s) > 9000 {
+				t.Error(len(s))
+			}
+		}
+	}
+}

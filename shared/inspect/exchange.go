@@ -121,6 +121,8 @@ type Before struct {
 type BeforeBody struct {
 	Text string
 	Cut  bool // it was longer
+	// Missing: there was one, but nobody read it.
+	Missing bool
 }
 
 func beforeBody(text string) *BeforeBody {
@@ -129,6 +131,14 @@ func beforeBody(text string) *BeforeBody {
 		b.Text = strings.Clone(text[:content.CaptureLimit])
 	}
 	return b
+}
+
+// bodyBefore is that of a body that extensions got; nil: they did not get it.
+func bodyBefore(text *string) *BeforeBody {
+	if text == nil {
+		return &BeforeBody{Missing: true}
+	}
+	return beforeBody(*text)
 }
 
 func (b *Before) size() int {
@@ -626,7 +636,7 @@ func (x *Exchange) plan(rules []*content.Rule, h http.Header) *content.Plan {
 func (x *Exchange) keep(p *content.Plan, sent bool) {
 	cut := p.Cut() || !p.Whole()
 	if b, cut, ok := p.Came(); ok {
-		x.wasBody(&BeforeBody{b, cut}, sent)
+		x.wasBody(&BeforeBody{Text: b, Cut: cut}, sent)
 	}
 	if k := p.Kept(); k != nil {
 		x.tell()
