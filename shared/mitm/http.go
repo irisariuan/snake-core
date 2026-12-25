@@ -165,7 +165,11 @@ func (h relayed) RoundTrip(req *http.Request) (*http.Response, error) {
 		if _, other := up.(*once); !other {
 			h.used.Store(true)
 		}
-		resp, err = up.RoundTrip(h.asked(req))
+		out := h.asked(req)
+		if out.Body != nil && out.Body != http.NoBody && h.Proto == "http/1.1" {
+			out.Body = &toEnd{ReadCloser: out.Body}
+		}
+		resp, err = up.RoundTrip(out)
 	} else if req.Body != nil {
 		_ = req.Body.Close()
 	}
@@ -237,6 +241,27 @@ func (u *upload) Close() error {
 	err := u.ReadCloser.Close()
 	_ = u.server.Close()
 	return err
+}
+
+// toEnd is a body that is not read any more after its end. The transport
+// looks once more whether something follows, and if the site has answered by
+// then, the server's body is closed: the transport takes that for a failed
+// upload and ends the connection to the site, and the app's ends with it, just
+// when it may send its next request.
+type toEnd struct {
+	io.ReadCloser
+	ended atomic.Bool
+}
+
+func (b *toEnd) Read(p []byte) (int, error) {
+	if b.ended.Load() {
+		return 0, io.EOF
+	}
+	n, err := b.ReadCloser.Read(p)
+	if err == io.EOF {
+		b.ended.Store(true)
+	}
+	return n, err
 }
 
 // drop ends a blocked upload, of which the viewer may get the start. The
