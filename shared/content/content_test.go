@@ -532,3 +532,13 @@ func TestReadTextSpace(t *testing.T) {
 		t.Errorf("%v %v", ok, err)
 	}
 }
+
+func TestProtobufTypes(t *testing.T) {
+	for mt, want := range map[string]bool{"application/protobuf": true, "Application/X-Protobuf; messageType=a.B": true, "application/grpc": true, "application/grpc-web+proto": true,
+		"application/grpc-web-text+proto": true, "application/connect+proto": true, "application/proto": true, "application/vnd.a+protobuf": true,
+		"application/grpc+json": false, "application/protobuf+json": false, "application/octet-stream": false, "text/x-protobuf": false, "": false} {
+		if Protobuf(mt) != want || want && TextLike(mt) {
+			t.Errorf("%q", mt)
+		}
+	}
+}

@@ -143,7 +143,7 @@ func (e *Event) Message(answer bool) (m extension.Message, body string, err erro
 			return m, "", errors.New("there is no answer to this request")
 		}
 		m.Status = e.Status
-		lines, text, cut, missing = e.RespHeaders, e.RespBody, e.RespCut, e.Recv > 0 && !e.WebSocket || len(e.RespImage) > 0
+		lines, text, cut, missing = e.RespHeaders, e.RespBody, e.RespCut, e.Recv > 0 && !e.WebSocket || len(e.RespData) > 0 || len(e.RespImage) > 0
 	}
 	for _, l := range lines {
 		name, value, _ := strings.Cut(l, ": ")
@@ -174,7 +174,7 @@ func (e *Event) Message(answer bool) (m extension.Message, body string, err erro
 // hadBody reports whether the request had a body that is not in ReqBody. A
 // blocked one may not have been sent.
 func (e *Event) hadBody() bool {
-	return e.Sent > 0 && !e.WebSocket || len(e.ReqImage) > 0 || slices.ContainsFunc(e.ReqHeaders, func(l string) bool {
+	return e.Sent > 0 && !e.WebSocket || len(e.ReqData) > 0 || len(e.ReqImage) > 0 || slices.ContainsFunc(e.ReqHeaders, func(l string) bool {
 		v, ok := strings.CutPrefix(l, "content-length: ")
 		return ok && v != "0"
 	})

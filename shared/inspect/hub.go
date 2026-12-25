@@ -239,7 +239,7 @@ func (h *Hub) expire() {
 }
 
 func (e *Event) size() int {
-	n := len(e.ReqBody) + len(e.RespBody) + e.texts
+	n := len(e.ReqBody) + len(e.RespBody) + len(e.ReqData) + len(e.RespData) + e.texts
 	for _, l := range e.ReqHeaders {
 		n += len(l)
 	}
@@ -269,9 +269,15 @@ func (h *Hub) scrub(e *Event) {
 	e.HasContent = false
 }
 
+// WithoutData is e without what no app reads: it gets that parsed.
+func (e Event) WithoutData() Event {
+	e.ReqData, e.RespData = nil, nil
+	return e
+}
+
 func (e *Event) light() {
 	e.ReqHeaders, e.RespHeaders, e.ReqBody, e.RespBody = nil, nil, "", ""
-	e.ReqImage, e.RespImage = nil, nil
+	e.ReqData, e.RespData, e.ReqImage, e.RespImage = nil, nil, nil, nil
 	e.Messages, e.texts = nil, 0
 	e.ReqWhole, e.RespWhole = nil, nil
 }
@@ -591,7 +597,7 @@ func (h *Hub) Event(id uint64) (Event, bool) {
 	e, ok := h.event(id)
 	h.readRequest(&e)
 	if e.RespWhole != nil {
-		e.RespBody, e.RespImage, e.RespCut = h.beginning(e.RespWhole, e.RespHeaders)
+		e.RespBody, e.RespData, e.RespImage, e.RespCut = h.beginning(e.RespWhole, e.RespHeaders)
 	}
 	return e, ok
 }
@@ -599,7 +605,7 @@ func (h *Hub) Event(id uint64) (Event, bool) {
 // readRequest is the part of Event for the request.
 func (h *Hub) readRequest(e *Event) {
 	if e.ReqWhole != nil {
-		e.ReqBody, e.ReqImage, e.ReqCut = h.beginning(e.ReqWhole, e.ReqHeaders)
+		e.ReqBody, e.ReqData, e.ReqImage, e.ReqCut = h.beginning(e.ReqWhole, e.ReqHeaders)
 	}
 }
 
@@ -628,24 +634,29 @@ func (h *Hub) Has(ids []uint64) []uint64 {
 	return out
 }
 
-// beginning is what Event gives of a body in the store: the start of a text, a
-// picture that is whole and not too large, and of others nothing.
-func (h *Hub) beginning(w *Whole, headers []string) (text string, picture []byte, cut bool) {
+// beginning is what Event gives of a body in the store: the start of a text
+// or of Protobuf (data), a picture that is whole and not too large, and of others
+// nothing.
+func (h *Hub) beginning(w *Whole, headers []string) (text string, data, picture []byte, cut bool) {
 	mt := contentType(headers)
 	isPicture := !content.TextLike(mt) && strings.HasPrefix(strings.ToLower(mt), "image/")
+	isData := content.Protobuf(mt)
 	most := int64(h.start)
 	if isPicture {
 		most = int64(h.pictures)
 	}
-	if isPicture && (w.Cut || w.Size > most) || !isPicture && !content.TextLike(mt) {
-		return "", nil, false
+	if isPicture && (w.Cut || w.Size > most) || !isPicture && !isData && !content.TextLike(mt) {
+		return "", nil, nil, false
 	}
 	b := make([]byte, min(w.Size, most))
 	if n, err := w.kept.ReadAt(b, 0); n < len(b) || err != nil && err != io.EOF {
-		return "", nil, false // it was deleted meanwhile
+		return "", nil, nil, false // it was deleted meanwhile
 	}
 	if isPicture {
-		return "", b, false
+		return "", nil, b, false
+	}
+	if isData {
+		return "", b, nil, w.Cut || w.Size > most
 	}
 	if cut = w.Cut || w.Size > most; cut { // not in the middle of a letter
 		for i := 1; i <= utf8.UTFMax && i <= len(b); i++ {
@@ -657,7 +668,7 @@ func (h *Hub) beginning(w *Whole, headers []string) (text string, picture []byte
 			}
 		}
 	}
-	return string(b), nil, cut
+	return string(b), nil, nil, cut
 }
 
 func contentType(headers []string) string {
@@ -680,15 +691,17 @@ type Body struct {
 // of it is kept.
 func (h *Hub) Body(id uint64, sent bool) (Body, bool) {
 	e, _ := h.event(id)
-	w, text, picture, cut := e.RespWhole, e.RespBody, e.RespImage, e.RespCut
+	w, text, data, picture, cut := e.RespWhole, e.RespBody, e.RespData, e.RespImage, e.RespCut
 	if sent {
-		w, text, picture, cut = e.ReqWhole, e.ReqBody, e.ReqImage, e.ReqCut
+		w, text, data, picture, cut = e.ReqWhole, e.ReqBody, e.ReqData, e.ReqImage, e.ReqCut
 	}
 	switch {
 	case w != nil:
 		return Body{w.kept, w.Size, w.Cut}, true
 	case len(picture) > 0:
 		return Body{bytes.NewReader(picture), int64(len(picture)), false}, true
+	case len(data) > 0:
+		return Body{bytes.NewReader(data), int64(len(data)), cut}, true
 	case text != "":
 		return Body{strings.NewReader(text), int64(len(text)), cut}, true
 	}

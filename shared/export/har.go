@@ -163,7 +163,7 @@ func entry(e *inspect.Event, clean bool) harEntry {
 		if e.ReqCut {
 			out.Request.PostData.Comment = cutNote
 		}
-	case len(e.ReqImage) > 0 || e.ReqWhole != nil:
+	case len(e.ReqData) > 0 || len(e.ReqImage) > 0 || e.ReqWhole != nil:
 		out.Request.PostData = &harPost{MimeType: kind, Params: []harPair{}, Comment: noneNote}
 	}
 	h, kind = headers(e.RespHeaders, clean)
@@ -179,6 +179,13 @@ func entry(e *inspect.Event, clean bool) harEntry {
 	switch {
 	case len(e.RespImage) > 0:
 		c.Text, c.Encoding, c.Size = base64.StdEncoding.EncodeToString(e.RespImage), "base64", int64(len(e.RespImage))
+	case len(e.RespData) > 0:
+		c.Text, c.Encoding = base64.StdEncoding.EncodeToString(e.RespData), "base64"
+		if e.RespCut {
+			c.Comment = cutNote
+		} else {
+			c.Size = int64(len(e.RespData))
+		}
 	case e.RespCut:
 		c.Comment = cutNote
 	case e.RespBody != "":
