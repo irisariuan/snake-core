@@ -40,7 +40,8 @@ type Draft struct {
 type Origin struct {
 	App               any
 	Client, Host, Dst string
-	Remote            bool // another device handled it
+	To                string // Event.To
+	Remote            bool   // another device handled it
 	// Way is what the program noted of how it went (Options.Way).
 	Way any
 }
@@ -58,7 +59,7 @@ func (h *Hub) from(ev *Event) {
 	if len(h.origins) >= originKeep {
 		h.origins = slices.Delete(h.origins, 0, 1)
 	}
-	h.origins = append(h.origins, origin{ev.ID, Origin{App: ev.App, Client: ev.Client, Host: ev.Host, Dst: ev.Dst, Remote: ev.ID&remoteIDs != 0, Way: ev.way}})
+	h.origins = append(h.origins, origin{ev.ID, Origin{App: ev.App, Client: ev.Client, Host: ev.Host, Dst: ev.Dst, To: ev.To, Remote: ev.ID&remoteIDs != 0, Way: ev.way}})
 }
 
 // Origin tells where d was made from. Drafts of the last requests that were
@@ -100,13 +101,12 @@ func (e *Event) Draft() (Draft, error) {
 	if !e.HasContent {
 		return Draft{}, errNoContent
 	}
-	if len(e.Path) > pathMax {
+	if len(e.Path) > pathMax || e.To != "" && len(e.Went) > pathMax {
 		return Draft{}, errLongPath
 	}
-	host := e.hostPort()
-	d := Draft{Method: e.Method, URL: "https://" + host + e.Path, Headers: []string{}, Body: e.ReqBody, From: e.ID}
+	d := Draft{Method: e.Method, URL: e.Address(), Headers: []string{}, Body: e.ReqBody, From: e.ID}
 	if !strings.HasPrefix(e.Path, "/") { // "*", of OPTIONS
-		d.URL = "https://" + host + "/"
+		d.URL = "https://" + e.hostPort() + "/"
 	}
 	switch {
 	case e.ReqCut && len(e.ReqData) == 0:
@@ -128,11 +128,13 @@ func (e *Event) Draft() (Draft, error) {
 var errLongPath = errors.New("the address of this request is too long to be kept whole")
 
 // hostPort is the site as it stands in an address.
-func (e *Event) hostPort() string {
-	if ip, err := netip.ParseAddr(e.Host); err == nil && ip.Is6() {
-		return "[" + e.Host + "]"
+func (e *Event) hostPort() string { return hostText(e.Host) }
+
+func hostText(name string) string {
+	if ip, err := netip.ParseAddr(name); err == nil && ip.Is6() {
+		return "[" + name + "]"
 	}
-	return e.Host
+	return name
 }
 
 // wholeLetters is the start of a text without the part of a letter at its end.

@@ -1,14 +1,18 @@
 package content
 
 import (
+	"net/http"
+	"net/netip"
 	"net/url"
+	"slices"
 	"strings"
 )
 
 // rewrite puts the rule's Into in place of its Path at the start of the path of
 // u. What is behind it and the query stay as they are written. false: the
-// address is another one by now, or stays the same.
-func (r *Rule) rewrite(u *url.URL) bool {
+// address is another one by now, or stays the same. host is the site that was
+// asked.
+func (r *Rule) rewrite(u *url.URL, host string) bool {
 	from, below := strings.CutSuffix(r.Path, "*")
 	path := u.Path
 	if path == "" {
@@ -39,9 +43,90 @@ func (r *Rule) rewrite(u *url.URL) bool {
 		raw = raw[1:]
 	}
 	now, err := url.PathUnescape(raw)
-	if err != nil || now == path {
+	if err != nil || now == path && !r.leaves(host) {
 		return false
 	}
 	u.Path, u.RawPath = now, raw
 	return true
+}
+
+// leaves reports whether the rule leads a request to host to another site.
+func (r *Rule) leaves(host string) bool { return r.Site != "" && !sameSite(host, r.Site) }
+
+func sameSite(host, name string) bool {
+	return strings.EqualFold(strings.TrimSuffix(strings.TrimSuffix(host, ":443"), "."), hostText(name))
+}
+
+// hostText is a name or an address as it stands in a web address.
+func hostText(name string) string {
+	if a, err := netip.ParseAddr(name); err == nil && a.Is6() {
+		return "[" + name + "]"
+	}
+	return name
+}
+
+// LeadsTo reports whether one of the rules leads some request to a site to the
+// other site to.
+func LeadsTo(rules []*Rule, name, to string) bool {
+	return slices.ContainsFunc(rules, func(r *Rule) bool {
+		return r.Into != nil && r.Covers(name) && r.leaves(name) && sameSite(r.Site, to)
+	})
+}
+
+// Depart readies the headers of a request to host that the rule leads to
+// another site: what lets the app in at host is left out, and what names host
+// names the other site, which would take its own forms for a stranger's.
+func (r *Rule) Depart(h http.Header, host string) {
+	for name, values := range h {
+		if strings.EqualFold(name, "Sec-WebSocket-Key") {
+			continue // it lets nobody in
+		}
+		// Browsers have no other place for a login of a WebSocket than among
+		// its protocols, as in "bearer, TOKEN".
+		protocols := strings.EqualFold(name, "Sec-WebSocket-Protocol")
+		if Login(name) || slices.ContainsFunc(values, func(v string) bool {
+			return IsLogin(v) || protocols && slices.ContainsFunc(strings.Split(v, ","), func(p string) bool { p = strings.TrimSpace(p); return Login(p) || strings.EqualFold(p, "bearer") })
+		}) {
+			delete(h, name)
+		}
+	}
+	for _, name := range []string{"Origin", "Referer"} { // of a referrer not the page either
+		for i, v := range h[name] {
+			if u, err := url.Parse(v); err == nil && sameSite(u.Host, host) {
+				u = &url.URL{Scheme: "https", Host: hostText(r.Site)}
+				if name == "Referer" {
+					u.Path = "/"
+				}
+				h[name][i] = u.String()
+			}
+		}
+	}
+}
+
+// foreign are headers of an answer that an app keeps for the site it asked, for
+// longer than this answer: another site has no say in these.
+var foreign = []string{"Set-Cookie", "Set-Cookie2", "Strict-Transport-Security", "Alt-Svc", "Clear-Site-Data", "Www-Authenticate",
+	"Public-Key-Pins", "Public-Key-Pins-Report-Only", "Expect-Ct", "Nel", "Report-To", "Accept-Ch", "Origin-Agent-Cluster", "Service-Worker-Allowed"}
+
+// Arrive readies the headers of the other site's answer to a request for asked
+// at host. A Location where the rule leads becomes the address that leads
+// there, and any other one there says that it is the other site's.
+func (r *Rule) Arrive(h http.Header, asked *url.URL, host string) {
+	for _, name := range foreign {
+		h.Del(name)
+	}
+	at := &url.URL{Scheme: "https", Host: hostText(r.Site), Path: asked.Path, RawPath: asked.RawPath, RawQuery: asked.RawQuery}
+	for i, v := range h["Location"] {
+		u, err := at.Parse(v)
+		if err != nil {
+			continue
+		}
+		if u.Scheme == "https" && sameSite(u.Host, r.Site) && !r.Limited() {
+			back := Rule{Path: *r.Into, Into: &r.Path, Site: host}
+			if back.rewrite(u, r.Site) {
+				u.Host = host
+			}
+		}
+		h["Location"][i] = u.String()
+	}
 }

@@ -63,7 +63,7 @@ func TestSentAgainHidden(t *testing.T) {
 				conn, err := net.Dial("tcp", h.s.ln.Addr().String())
 				return tap{conn, h}, nil, err
 			}
-			x := inspect.Begin(inspect.Options{Hub: &h.Hub, App: h.app, Host: secretName, Way: *quietOf(c.r)})
+			x := inspect.Begin(inspect.Options{Hub: &h.Hub, App: h.app, Host: secretName, Way: ways{quiet: quietOf(c.r)}})
 			req, _ := http.NewRequest("GET", "https://"+secretName+"/", nil)
 			x.Request(req, secretName)
 			x.Finish(nil)

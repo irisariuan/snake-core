@@ -83,6 +83,7 @@ type heldMessage struct {
 	reply  *Reply // an answer waits, and not a request
 	method string // of its request
 	host   string
+	to     string // the site it goes to
 	size   int
 	answer chan Answer // one place: the first answer counts
 }
@@ -219,7 +220,7 @@ func (h *Hub) LetGo(id uint64, a Answer) error {
 		if err != nil {
 			return err
 		}
-		if !sameSite(r.URL, w.host) {
+		if !sameSite(r.URL, w.to) {
 			return errHeldSite
 		}
 		if w.draft.BodyState == BodyFixed && d.Body != "" {
@@ -321,11 +322,11 @@ func (x *Exchange) Hold(req *http.Request, host string) (stop, waited bool, err 
 	if on == nil || !x.content || x.o.Again || x.reply != nil || req.Header.Get("Upgrade") != "" {
 		return false, false, nil
 	}
-	w := &heldMessage{host: host, answer: make(chan Answer, 1)}
+	w := &heldMessage{host: host, to: cmp.Or(x.Elsewhere(), host), answer: make(chan Answer, 1)}
 	d := &w.draft
 	d.Method, d.Headers = req.Method, []string{}
 	u := *req.URL
-	u.Scheme, u.Host = "https", host
+	u.Scheme, u.Host = "https", hostText(w.to)
 	d.URL = u.String()
 	for _, l := range content.HeaderLines(req.Header) {
 		if name, value, _ := strings.Cut(l, ": "); !notShown(name) && !(name == "user-agent" && value == "") {
@@ -499,7 +500,7 @@ func (x *Exchange) edit(req *http.Request, d, was *Draft) error {
 	if m := shorten(req.Method, 32); m != x.ev.Method {
 		b.Method, x.ev.Method = cmp.Or(b.Method, x.ev.Method), m
 	}
-	if p := shorten(req.URL.RequestURI(), pathMax); p != x.ev.Path {
+	if p := shorten(req.URL.RequestURI(), pathMax); p != x.ev.Path || x.led != nil {
 		b.Path, x.ev.Path = x.ev.Path, p
 	}
 	x.ev.Went = "" // Path is where it goes now

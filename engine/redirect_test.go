@@ -247,8 +247,8 @@ func TestRedirectDeviceToOwn(t *testing.T) {
 	if !connect() {
 		t.Error("connected to this computer")
 	}
-	if a, _, _, _ := r.e.ledAddrs(t.Context(), decide.Flow{App: config.App{Path: "/usr/bin/curl"}, Names: []string{"old.example"}, Lookup: true},
-		decide.Verdict{Policy: 1, Redirect: "new.example"}, netip.MustParseAddrPort("8.8.8.8:53"), dnsmessage.TypeA); len(a) != 1 {
+	if a, _, _ := r.e.ledAddrs(t.Context(), decide.Flow{App: config.App{Path: "/usr/bin/curl"}, Names: []string{"old.example"}, Lookup: true},
+		decide.Verdict{Policy: 1, Redirect: "new.example"}, netip.MustParseAddrPort("8.8.8.8:53"), dnsmessage.TypeA); len(a.addrs) != 1 {
 		t.Errorf("a program of this computer: %v", a)
 	}
 }

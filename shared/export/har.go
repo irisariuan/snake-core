@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/irisariuan/snake-core/shared/content"
 	"github.com/irisariuan/snake-core/shared/inspect"
 )
 
@@ -129,7 +130,7 @@ func entry(e *inspect.Event, clean bool) harEntry {
 	if e.Proto == "h2" {
 		version = "HTTP/2"
 	}
-	address := "https://" + e.Host + e.Path
+	address := e.Address()
 	if clean {
 		address = scrub(address, 0, inAddress)
 	}
@@ -206,7 +207,7 @@ func headers(lines []string, clean bool) (out []harPair, contentType string) {
 		value = strings.TrimSpace(value)
 		switch {
 		case !clean:
-		case login(name) || token.MatchString(value):
+		case content.Login(name) || content.IsLogin(value):
 			value = Removed
 		case name == "location", name == "referer", name == "content-location":
 			value = scrub(value, 0, inAddress)
@@ -221,34 +222,7 @@ func headers(lines []string, clean bool) (out []harPair, contentType string) {
 	return out, contentType
 }
 
-// login reports whether something of this name lets people in, or is likely
-// to. Too many are better than too few.
-func login(name string) bool {
-	name = strings.NewReplacer("-", "", "_", "").Replace(strings.ToLower(name))
-	if strings.HasPrefix(name, "accesscontrol") {
-		return false
-	}
-	switch name {
-	case "sid", "sig", "state", "pass", "pwd", "otp", "pin", "nonce":
-		return true
-	}
-	for _, s := range []string{"key", "code", "sessid", "sessionid"} {
-		if strings.HasSuffix(name, s) {
-			return true
-		}
-	}
-	for _, s := range []string{"auth", "token", "secret", "apikey", "password", "passwd", "passcode", "session", "credential", "csrf", "xsrf", "signature",
-		"accesskey", "cookie", "jwt", "assertion", "saml", "ticket", "refresh"} {
-		if strings.Contains(name, s) {
-			return true
-		}
-	}
-	return false
-}
-
 var (
-	// token is a value that is a login whatever its name.
-	token = regexp.MustCompile(`(?i)^(bearer|basic|digest|negotiate) |\beyJ[\w-]+\.[\w-]+\.`)
 	// name=value, wherever it stands: in a query, a path or what follows "#",
 	// and in a header, where other things may follow it.
 	inAddress = regexp.MustCompile(`([^\s=&;#?/"'<>,]+)=([^\s&#"<>]*)`)
@@ -263,7 +237,7 @@ var (
 func scrub(s string, depth int, pair *regexp.Regexp) string {
 	s = userinfo.ReplaceAllString(s, "//")
 	s = inJSON.ReplaceAllStringFunc(s, func(p string) string {
-		if m := inJSON.FindStringSubmatch(p); login(m[1]) {
+		if m := inJSON.FindStringSubmatch(p); content.Login(m[1]) {
 			return `"` + m[1] + `":"` + Removed + `"`
 		}
 		return p
@@ -273,7 +247,7 @@ func scrub(s string, depth int, pair *regexp.Regexp) string {
 		if value == "" {
 			return p
 		}
-		if login(text(name)) || token.MatchString(text(value)) {
+		if content.Login(text(name)) || content.IsLogin(text(value)) {
 			return name + "=" + url.QueryEscape(Removed)
 		}
 		return name + "=" + scrubValue(value, depth+1)

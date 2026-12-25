@@ -839,6 +839,10 @@ type Request struct {
 	// site then, on the way of the new connection (nil: as Ask and AskTo).
 	Later func(ctx context.Context) (net.Conn, Ask, error)
 	Ask   Ask
+	// Elsewhere is the way to other sites for requests on this connection that
+	// a rewrite: line leads there: the one the policies have for the connection
+	// itself, unless they block the other site. nil: such requests fail.
+	Elsewhere Way
 	// To is where a redirect: rule of Policy leads the connection, a name or
 	// an address, and AskTo asks about it; "": nowhere else. The site is asked
 	// for as To, and has to prove that. One that cannot is asked for as Name;
@@ -1150,13 +1154,19 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 		if blocked == "" {
 			blocked = blockedText
 		}
-		quiet := quietOf(r)
+		way := wayOf(r)
 		more := func(o *inspect.Options) {
-			if o.Extensions = m.Extensions; quiet != nil {
-				o.Way = *quiet
+			if o.Extensions = m.Extensions; way != nil {
+				o.Way = *way
 			}
 			if r.Exchange != nil {
 				r.Exchange(o)
+			}
+		}
+		var other func(ctx context.Context, name string, alpn []string) (*tls.Conn, error)
+		if r.Elsewhere != nil {
+			other = func(ctx context.Context, name string, alpn []string) (*tls.Conn, error) {
+				return m.elsewhere(ctx, r, name, alpn)
 			}
 		}
 		sent, left = (&mitm.HTTP{App: client, Site: site, Proto: proto, Host: r.Name, As: as, Blocked: blocked, NoSite: noSiteText, Talks: talks,
@@ -1174,7 +1184,14 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 				}
 				m.begun(o, true, stop)
 			},
-			Reopen: func(ctx context.Context) (*tls.Conn, error) { return m.reopen(ctx, r, proto, as, hide) }}).Relay()
+			Reopen:    func(ctx context.Context) (*tls.Conn, error) { return m.reopen(ctx, r, proto, as, hide) },
+			Elsewhere: other,
+			Switched: func(to string) {
+				m.mu.Lock()
+				o.to = to
+				m.mu.Unlock()
+				m.recheck(o) // the line may be gone by now
+			}}).Relay()
 	} else {
 		if proto == "h2" || proto == "http/1.1" || as != "" {
 			m.begun(o, false, cut)
@@ -1496,6 +1513,7 @@ type open struct {
 	fakes  uint64 // Proxy.ended as it was when this began
 	alone  bool   // without a connection to the site: only fake: lines answer
 	led    bool   // asked for as Request.To
+	to     string // the site that has it now, by a rewrite: line (WebSocket)
 	http   bool   // relayed as HTTP: the rules of now apply to each request
 	stop   func() // nil: it is not to be ended
 }
@@ -1564,6 +1582,10 @@ func (m *Proxy) recheck(o *open) {
 		wanted, _ = c.rulesFor(o.policy, o.app, o.name).Fakes(o.name)
 	}
 	wanted = wanted && (o.fakes == m.ended.Load() || !o.answers(c))
+	m.mu.Lock()
+	to := o.to
+	m.mu.Unlock()
+	wanted = wanted && (to == "" || c.rulesFor(o.policy, o.app, o.name).LeadsTo(o.name, to))
 	m.mu.Lock()
 	stop := o.stop
 	keep := wanted

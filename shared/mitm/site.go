@@ -143,8 +143,24 @@ func (o *once) RoundTrip(req *http.Request) (*http.Response, error) {
 		len(resp.TransferEncoding) == 0 && resp.StatusCode != http.StatusSwitchingProtocols {
 		resp.Body = &untilEnd{resp.Body, raw}
 	}
+	if c, ok := resp.Body.(io.ReadWriteCloser); ok { // switched to another protocol
+		resp.Body = &lastConn{c, o.site}
+		return resp, nil
+	}
 	resp.Body = &lastBody{resp.Body, o.site}
 	return resp, nil
+}
+
+// lastConn is lastBody of a connection that goes on in another protocol.
+type lastConn struct {
+	io.ReadWriteCloser
+	site *tls.Conn
+}
+
+func (c *lastConn) Close() error {
+	err := c.ReadWriteCloser.Close()
+	_ = c.site.Close()
+	return err
 }
 
 // lastBody closes the connection with the body.
