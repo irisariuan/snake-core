@@ -2,6 +2,7 @@ package inspect
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"net/http"
 	"strings"
@@ -198,6 +199,27 @@ func TestHoldAnswer(t *testing.T) {
 		t.Fatalf("%+v", resp)
 	}
 
+	// A 304 says how long the body is that it does not have.
+	id, out = holdAnswer(t, h, asking(h, "GET", ctx), &http.Response{StatusCode: 304, Header: http.Header{"Content-Length": {"7"}}, Body: http.NoBody})
+	h.LetReplyGo(id, ReplyAnswer{Reply: &Reply{Status: 200}})
+	if resp, _, _ = got(t, out); resp.StatusCode != 200 || resp.Header.Get("Content-Length") != "0" || resp.ContentLength != 0 {
+		t.Fatalf("%+v", resp)
+	}
+
+	// An odd status can stay, and so does a header that is not UTF-8.
+	id, out = holdAnswer(t, h, asking(h, "GET", ctx), answer(999, "a", "Content-Type", "text/plain", "X-Name", "caf\xe9\xe9"))
+	r, _ = h.Reply(id)
+	j, _ := json.Marshal(r)
+	r = Reply{}
+	_ = json.Unmarshal(j, &r)
+	r.Body = "b"
+	if err := h.LetReplyGo(id, ReplyAnswer{Reply: &r}); err != nil {
+		t.Fatal(err)
+	}
+	if resp, b, _ = got(t, out); resp.StatusCode != 999 || b != "b" || resp.Header.Get("X-Name") != "caf\xe9\xe9" {
+		t.Fatalf("%+v %q", resp, b)
+	}
+
 	// Long ones go as they are, whole.
 	long := strings.Repeat("a", holdBody+1)
 	for _, n := range []int64{int64(len(long)), -1} {
@@ -233,6 +255,23 @@ func TestHoldAnswerRules(t *testing.T) {
 	}
 	if ev, _ := h.Event(x.ev.ID); !ev.Done || ev.HeldAnswer != "" || ev.Blocked != "download" {
 		t.Fatalf("%+v", ev)
+	}
+}
+
+// The person stops pausing a site while its answer still comes.
+func TestHoldAnswerLate(t *testing.T) {
+	h := holdingAnswers(t)
+	pr, pw := io.Pipe()
+	resp := answer(200, "", "Content-Type", "text/plain")
+	resp.Body, resp.ContentLength = pr, -1
+	x := asking(h, "GET", context.Background())
+	out := make(chan passed, 1)
+	go func() { out <- passed{resp, x.Response(resp, "site.test")} }()
+	io.WriteString(pw, "one") // it is being read now
+	h.Hold([]string{"other.test"}, HoldAnswers)
+	pw.Close()
+	if _, b, blocked := got(t, out); blocked || b != "one" {
+		t.Fatalf("%v %q", blocked, b)
 	}
 }
 

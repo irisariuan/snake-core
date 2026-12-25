@@ -74,7 +74,7 @@ func (h *Hub) LetReplyGo(id uint64, a ReplyAnswer) error {
 }
 
 func (r *Reply) check(w *heldMessage) error {
-	if r.Status < 200 || r.Status > 599 {
+	if (r.Status < 200 || r.Status > 599) && r.Status != w.reply.Status { // some sites answer 999
 		return errReplyStatus
 	}
 	if _, err := r.header(); err != nil {
@@ -128,7 +128,7 @@ func (x *Exchange) holdReply(resp *http.Response, host string, on *holding) (sto
 	w := &heldMessage{host: host, method: x.method, reply: r, answer: make(chan Answer, 1)}
 	for _, l := range content.HeaderLines(resp.Header) {
 		if name, _, _ := strings.Cut(l, ": "); !ofBody(name) {
-			r.Headers = append(r.Headers, l)
+			r.Headers = append(r.Headers, asText(l))
 		}
 	}
 	switch {
@@ -179,6 +179,10 @@ func (x *Exchange) holdReply(resp *http.Response, host string, on *holding) (sto
 	return false
 }
 
+// asText is a header as the person is shown it: what is not UTF-8 in it would
+// not come back as it was.
+func asText(s string) string { return string([]rune(s)) }
+
 // editReply makes resp what the person wrote, which LetReplyGo has checked.
 // was is what they were shown.
 func (x *Exchange) editReply(resp *http.Response, r, was *Reply) {
@@ -194,19 +198,20 @@ func (x *Exchange) editReply(resp *http.Response, r, was *Reply) {
 	}
 	h.Set("Cache-Control", "no-store")
 	for k, v := range resp.Header {
-		if ofBody(k) {
+		if ofBody(k) || slices.EqualFunc(v, h[k], func(v, now string) bool { return asText(v) == now }) {
 			h[k] = v
 		}
 	}
-	none := !content.HasBody(r.Status) && content.HasBody(was.Status) && x.method != http.MethodHead
-	if r.Body != was.Body || none {
+	// A 304 may say how long the body is that it does not have.
+	has := content.HasBody(r.Status)
+	if r.Body != was.Body || has != content.HasBody(was.Status) && x.method != http.MethodHead {
 		if resp.Body != nil {
 			_ = resp.Body.Close()
 		}
 		resp.Body, resp.ContentLength = content.SetText(h, r.Body, true), int64(len(r.Body))
 		resp.TransferEncoding, resp.Trailer, resp.Uncompressed = nil, nil, false
 	}
-	if none {
+	if !has {
 		resp.Body, resp.ContentLength = http.NoBody, 0
 		h.Del("Content-Length")
 	}

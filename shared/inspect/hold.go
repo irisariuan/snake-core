@@ -263,8 +263,10 @@ func (h *Hub) holds(host string, answer bool) *holding {
 func (h *Hub) wait(on *holding, id uint64, w *heldMessage) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if h.hold != on || len(h.held) >= holdMax || !slices.ContainsFunc(h.ring, func(e Event) bool { return e.ID == id }) {
-		return false // the last: cleared, so nobody would see it
+	if h.hold != on || !on.holds(w.host, w.reply != nil) || len(h.held) >= holdMax || !slices.ContainsFunc(h.ring, func(e Event) bool { return e.ID == id }) {
+		// It may have been read for long before this. The last: cleared, so
+		// nobody would see it.
+		return false
 	}
 	if h.held == nil {
 		h.held = map[uint64]*heldMessage{}
