@@ -170,6 +170,15 @@ func TestMoveContent(t *testing.T) {
 	if again, moved, err := out.MoveMITM("Rest"); err != nil || moved.Added != "" || len(again.Policies) != 2 || !slices.Equal(again.Policies[1].MITM, []string{"film.test"}) {
 		t.Errorf("%v %+v", err, moved)
 	}
+	// But not where it would come before one that has lines.
+	c = Default()
+	add("rules", nil, nil, rule("film", "film.test"))
+	add("lines", nil, []string{"own.test"})
+	c.Policies[0].Enabled, c.Policies[1].Enabled = true, true
+	c.MITM.Domains = []string{"film.test"}
+	if out, moved, err := c.MoveMITM("Rest"); err != nil || moved.Added != "" || len(out.Policies[0].MITM) != 0 || !slices.Equal(out.Policies[1].MITM, []string{"film.test", "own.test"}) {
+		t.Errorf("%v %+v %+v", err, moved, out.Policies)
+	}
 	// Two of one name are told apart, and too many rules are said.
 	c = Default()
 	add("V", []string{"shop.test"}, []string{"shop.test"})

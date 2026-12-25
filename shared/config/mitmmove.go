@@ -123,6 +123,8 @@ func (c *Config) MoveMITM(name string) (*Config, MovedMITM, error) {
 		}
 	}
 	rest := len(list) == 0 // whether one that takes nothing has the lines
+	counts := func(p Policy) bool { return p.TakesNothing() && !p.MITMHeld && out.alwaysOn(p) }
+	lined := slices.ContainsFunc(out.Policies, func(p Policy) bool { return counts(p) && len(p.MITM) > 0 })
 	for i := range out.Policies {
 		p := &out.Policies[i]
 		switch {
@@ -130,9 +132,9 @@ func (c *Config) MoveMITM(name string) (*Config, MovedMITM, error) {
 		case !p.TakesNothing():
 			add(p, out.linesFor(*p, list))
 		case len(p.MITM) > 0: // the first one that is on counts
-			rest = rest || !p.MITMHeld && out.alwaysOn(*p)
+			rest = rest || counts(*p)
 			add(p, list)
-		case len(p.Content) > 0 && !rest && !p.MITMHeld && out.alwaysOn(*p):
+		case len(p.Content) > 0 && !lined && !rest && counts(*p):
 			// Made for rules that waited for a site.
 			rest = true
 			add(p, list)
