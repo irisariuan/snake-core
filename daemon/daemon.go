@@ -873,8 +873,9 @@ type TunnelStatus struct {
 // "mitm_again" the calls of again.go, "mitm_answers" those of them for
 // answers that wait,
 // "extensions" config.Config.Extensions, the rules and the lines of
-// interception that name them, and the calls under /v1/extensions.
-var features = []string{"country", "selection", "dns_protocol", "own_dns", "sniff_sni", "drop_mode", "webrtc", "mitm", "all_private", "missing", "follow_router", "follow_own", "path", "problems", "mitm_rules", "mitm_activity", "policy_mitm", "mitm_move", "mitm_ech", "open_ech", "fake", "mitm_edit", "mitm_where", "mitm_rewrite", "keep_bodies", "mitm_messages", "mitm_again", "mitm_answers", "extensions", "policy_content", "mitm_lists"}
+// interception that name them, and the calls under /v1/extensions,
+// "extensions_cloud" POST /v1/extensions/cloud.
+var features = []string{"country", "selection", "dns_protocol", "own_dns", "sniff_sni", "drop_mode", "webrtc", "mitm", "all_private", "missing", "follow_router", "follow_own", "path", "problems", "mitm_rules", "mitm_activity", "policy_mitm", "mitm_move", "mitm_ech", "open_ech", "fake", "mitm_edit", "mitm_where", "mitm_rewrite", "keep_bodies", "mitm_messages", "mitm_again", "mitm_answers", "extensions", "policy_content", "mitm_lists", "extensions_cloud"}
 
 // Status is the daemon's state.
 type Status struct {

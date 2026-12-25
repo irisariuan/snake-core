@@ -626,6 +626,9 @@ func (x *Keeper) Lines(name string) (CodeView, error) {
 	for _, v := range x.Views() { // not under x.mu: it can take a while
 		if match.ExtensionKey(v.Name) == match.ExtensionKey(name) {
 			c := CodeView{Code: v.Code, Lines: extension.CodeLines(v.Code, v.Before), Wishes: v.Wishes}
+			if v.Before != nil {
+				x.propose(name, c.Wishes, *v.Before)
+			}
 			if x.Host != nil && len(v.Wishes) > 0 {
 				x.couldKnow(v, &c)
 			}
@@ -633,6 +636,18 @@ func (x *Keeper) Lines(name string) (CodeView, error) {
 		}
 	}
 	return CodeView{}, errNoExtension
+}
+
+// propose has those wishes of changed code open that the person opened before,
+// in the same words.
+func (x *Keeper) propose(name string, wishes []WishView, before string) {
+	x.mu.Lock()
+	a := x.allowed[match.ExtensionKey(name)]
+	x.mu.Unlock()
+	was, _ := extension.Wishes(before)
+	for i, w := range wishes {
+		wishes[i].Open = slices.Contains(a.Open, w.Door) && slices.Contains(was, w.Wish)
+	}
 }
 
 // couldKnow fills in what v could come to know with all doors that it asks

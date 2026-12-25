@@ -1,6 +1,7 @@
 package keep
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -64,7 +65,7 @@ func TestDoors(t *testing.T) {
 	for _, w := range see.Wishes {
 		got += fmt.Sprintln(w.Open, w.Kind, w.Text)
 	}
-	icloud := "Read and write the shared storage “ads” in your iCloud, for all your Apple devices"
+	icloud := "Read and write the shared storage “ads” in your iCloud, for all your Apple devices, while the sync with iCloud is on"
 	if !Cloud {
 		icloud = "Read and write the shared storage “ads”. It asks for iCloud, but here it stays on this device"
 	}
@@ -420,5 +421,90 @@ func TestStorageHandOver(t *testing.T) {
 	}
 	if k, err := readStorage(p); err != nil || len(k.Stores) != 0 {
 		t.Error(k, err)
+	}
+}
+
+// Two devices carry a storage through iCloud, over the calls of the app.
+func TestMeet(t *testing.T) {
+	defer func(was bool) { Cloud = was }(Cloud)
+	Cloud = true
+	code := "// @storage icloud\n// @network example.com\nfunction connection(c) { storage.set('n', c.names[0]); }"
+	device := func() (*Keeper, func(method, path string, in, to any, code int)) {
+		dir := t.TempDir()
+		x := New(dir, false, t.Logf)
+		t.Cleanup(x.Close)
+		x.Set([]config.Extension{{Name: "a", Code: code}})
+		mux := http.NewServeMux()
+		Routes(mux, "/x", nil, API{With: func(f func(*Keeper)) { f(x) }})
+		return x, func(method, path string, in, to any, want int) {
+			t.Helper()
+			b, _ := json.Marshal(in)
+			w := httptest.NewRecorder()
+			mux.ServeHTTP(w, httptest.NewRequest(method, "/x"+path, bytes.NewReader(b)))
+			if w.Code != want {
+				t.Fatalf("%s %s: %d %s", method, path, w.Code, w.Body)
+			}
+			if to != nil {
+				reflect.ValueOf(to).Elem().SetZero()
+				if err := json.Unmarshal(w.Body.Bytes(), to); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+	}
+	one, callOne := device()
+	_, callTwo := device()
+	grant := map[string]any{"code": code, "open": []string{"storage icloud"}}
+	callOne("POST", "/a/allow", grant, nil, 200)
+	callTwo("POST", "/a/allow", grant, nil, 200)
+	one.Host.Put(extension.Saved{Area: "icloud/own/a", Values: map[string]string{"n": "1"}, Marks: []extension.Mark{{What: "sites", From: "a"}}})
+	var m Met
+	callOne("POST", "/cloud", map[string]string{"doc": ""}, &m, 200)
+	doc := m.Doc
+	if !m.Upload {
+		t.Fatal("nothing goes to iCloud")
+	}
+	if callOne("POST", "/cloud", map[string]string{"doc": doc}, &m, 200); m.Upload || m.Doc != "" {
+		t.Error("it goes there again")
+	}
+	callTwo("POST", "/cloud", map[string]string{"doc": doc}, &m, 200)
+	var stores []StorageView
+	if callTwo("GET", "/a/storage", nil, &stores, 200); m.Upload || len(stores) != 1 || !stores[0].ICloud || stores[0].Count != 1 || len(stores[0].Holds) != 1 {
+		t.Errorf("%+v %+v", m, stores)
+	}
+	callTwo("DELETE", "/a/storage?area=icloud%2Fown%2Fa", nil, nil, 200)
+	callTwo("POST", "/cloud", map[string]string{"doc": doc}, &m, 200)
+	callOne("POST", "/cloud", map[string]string{"doc": m.Doc}, &m, 200)
+	if callOne("GET", "/a/storage", nil, &stores, 200); stores[0].Count != 0 || stores[0].Holds != nil {
+		t.Errorf("%+v", stores)
+	}
+	callOne("POST", "/cloud", map[string]string{"doc": "{"}, nil, 400)
+	// What is known of it is there after a restart.
+	one.Host.Put(extension.Saved{Area: "icloud/own/a", Values: map[string]string{"n": "2"}})
+	before := one.Host.Keep()
+	one.saveStorage()
+	if k, err := readStorage(one.storage); err != nil || !reflect.DeepEqual(k.Stores[0].Past.Times, before.Stores[0].Past.Times) {
+		t.Errorf("%+v %v", k, err)
+	}
+	Cloud = false
+	callOne("POST", "/cloud", map[string]string{"doc": ""}, nil, 400)
+}
+
+// Changed code: what was open before is proposed, if it is still the same.
+func TestProposesWhatWasOpen(t *testing.T) {
+	x := New(t.TempDir(), false, t.Logf)
+	defer x.Close()
+	was, now := "// @storage\n// @shared a\n", "// @storage\n// @shared b\n// @shared a icloud\n"
+	x.Set([]config.Extension{{Name: "a", Code: was}})
+	if err := x.AllowWith("a", &was, Grant{Open: []string{"storage", "shared a"}}); err != nil {
+		t.Fatal(err)
+	}
+	x.Set([]config.Extension{{Name: "a", Code: now}})
+	c, err := x.Lines("a")
+	if err != nil || len(c.Wishes) != 3 || !c.Wishes[0].Open || c.Wishes[1].Open || c.Wishes[2].Open {
+		t.Errorf("%+v %v", c.Wishes, err)
+	}
+	if x.Views()[0].Wishes[0].Open {
+		t.Error("it is open already")
 	}
 }

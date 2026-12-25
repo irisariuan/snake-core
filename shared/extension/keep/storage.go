@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"time"
 	"unicode/utf8"
@@ -21,9 +22,9 @@ import (
 // StorageFile, next to the settings, has the storages of extensions.
 const StorageFile = "extensions-storage"
 
-// Cloud: storages that ask for it are in the person's iCloud here. Nowhere
-// yet.
-var Cloud = false
+// Cloud: storages that ask for it are in the person's iCloud here, once the app
+// carries them there (Keeper.Meet).
+var Cloud = runtime.GOOS == "darwin" || runtime.GOOS == "ios"
 
 // What an app is shown of a storage.
 const (
@@ -200,6 +201,7 @@ type storageArea struct {
 	Area  string           `json:"area"`
 	Marks []extension.Mark `json:"marks,omitempty"`
 	Count int              `json:"count"`
+	Past  *extension.Past  `json:"past,omitempty"`
 }
 
 // writeStorage puts a new file in place of path, for this user only.
@@ -213,7 +215,7 @@ func writeStorage(path string, k extension.Kept) error {
 	w.WriteString(storageMark)
 	head := storageHead{Fetched: k.Fetched}
 	for _, s := range k.Stores {
-		head.Stores = append(head.Stores, storageArea{s.Area, s.Marks, len(s.Values)})
+		head.Stores = append(head.Stores, storageArea{s.Area, s.Marks, len(s.Values), s.Past})
 	}
 	err = json.NewEncoder(w).Encode(head)
 	text := func(s string) {
@@ -294,7 +296,7 @@ func readStorage(path string) (k extension.Kept, err error) {
 	}
 	out := extension.Kept{Fetched: head.Fetched}
 	for _, a := range head.Stores {
-		s := extension.Saved{Area: a.Area, Marks: a.Marks, Values: map[string]string{}}
+		s := extension.Saved{Area: a.Area, Marks: a.Marks, Past: a.Past, Values: map[string]string{}}
 		for range a.Count {
 			name, err := text()
 			if err != nil {
@@ -362,13 +364,21 @@ func (x *Keeper) Empty(name, area string) error {
 	if !slices.ContainsFunc(all, func(v StorageView) bool { return v.Area == area }) {
 		return errors.New("there is no such storage")
 	}
+	return x.changing(func() error {
+		x.Host.Put(extension.Saved{Area: area})
+		return nil
+	})
+}
+
+// changing has f change what is stored, and saves it.
+func (x *Keeper) changing(f func() error) error {
 	if x.File != nil {
 		x.File.Lock()
 		defer x.File.Unlock()
 		if x.File.taken {
 			return errTaken
 		}
-		x.again() // another may have changed it since Storage
+		x.again() // another may have changed it since it was read
 	}
 	x.smu.Lock()
 	unread, done := x.unread, x.done
@@ -379,9 +389,36 @@ func (x *Keeper) Empty(name, area string) error {
 	case unread:
 		return errUnread
 	}
-	x.Host.Put(extension.Saved{Area: area})
+	err := f()
 	x.saveStorage() // the person waits for it to be gone
-	return nil
+	return err
+}
+
+// Met is what the app takes to iCloud: Doc in place of what it brought from
+// there, if Upload.
+type Met struct {
+	Doc    string `json:"doc,omitempty"`
+	Upload bool   `json:"upload,omitempty"`
+}
+
+// Meet puts the storages in iCloud, as the app found them there ("": none yet),
+// together with those here.
+func (x *Keeper) Meet(theirs string) (m Met, err error) {
+	if !Cloud {
+		return m, errors.New("there is no iCloud on this device")
+	}
+	x.stored()
+	x.mu.Lock()
+	asked := extension.Asks(x.sources())
+	x.mu.Unlock()
+	err = x.changing(func() error {
+		doc, upload, err := x.Host.Meet([]byte(theirs), asked)
+		if upload {
+			m = Met{string(doc), true}
+		}
+		return err
+	})
+	return m, err
 }
 
 func texts(marks []extension.Mark, me string) []string {

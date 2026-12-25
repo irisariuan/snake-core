@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 )
 
 // Stores are the values that extensions keep, in areas (Wish.Area). Those of
@@ -20,6 +21,11 @@ type Stores struct {
 	// a script changed it. What a script wrote with the one before in mind
 	// does not count any more.
 	gens map[string]uint64
+	// past is of areas in iCloud (cloud.go), newest the last time in it, and
+	// now the clock. nil for a copy.
+	past   map[string]*Past
+	newest int64
+	now    func() time.Time
 }
 
 type area struct {
@@ -144,6 +150,7 @@ func (s *Stores) write(w Write) (changed, fits bool) {
 		if !is {
 			return false, true
 		}
+		s.touch(w.Area, w.Name)
 		s.size -= a.size - size
 		if count == 0 {
 			delete(s.areas, w.Area)
@@ -172,6 +179,7 @@ func (s *Stores) write(w Write) (changed, fits bool) {
 	// Copies: a script's text can be part of a much longer one.
 	a.values[strings.Clone(w.Name)] = strings.Clone(*w.Value)
 	a.size = size
+	s.touch(w.Area, w.Name)
 	return true, true
 }
 
