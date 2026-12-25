@@ -30,7 +30,6 @@ What each part of a rule is called, and every command and option, is in
 
 | Package | What it does |
 |---|---|
-| `decide` | Where a new connection goes: policy precedence as on the router |
 | `capture` | Turns the packets of the virtual interface into connections (userspace network stack) |
 | `flows` | Connections from Apple's network extension in the Mac app, beside the virtual interface |
 | `wg` | WireGuard tunnels inside the core, with no interface of their own |
@@ -53,6 +52,7 @@ Each folder is one feature: a program takes those it needs.
 | `shared/sni` | The server name at the start of a TLS or QUIC connection |
 | `shared/match`, `shared/rulefile` | Rule matching and the rule file format: the client and the router read rules the same way |
 | `shared/ruleset` | What the rules of one policy do with a connection (route it, refuse it, leave it), with the memory of `if:`, `route:` and `drop[...]:` rules |
+| `shared/decide` | Where a new connection goes: which policies are for the app or device, in which order, at which place. It asks `shared/ruleset` about each |
 | `shared/sitelist` | The list of the sites whose HTTPS is intercepted: the rule format for names, what is done with their traffic (`drop:example.com/ads`, see action.go), values in quotation marks (see quote.go), and how the list is saved for older versions |
 | `shared/content` | Content rules for intercepted HTTP messages: matching and editing addresses, headers and bodies |
 | `shared/export` | Intercepted requests written down for other tools: a curl command, a HAR file |

@@ -8,9 +8,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/irisariuan/snake-core/decide"
 	"github.com/irisariuan/snake-core/engine"
 	"github.com/irisariuan/snake-core/shared/config"
+	"github.com/irisariuan/snake-core/shared/decide"
 )
 
 func wayConfig(t *testing.T) *config.Config {
