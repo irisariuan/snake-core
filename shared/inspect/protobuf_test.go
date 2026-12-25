@@ -62,6 +62,10 @@ func TestProtobufKept(t *testing.T) {
 	if d, err := e.Draft(); err != nil || d.BodyState != BodyMissing {
 		t.Fatalf("%+v %v", d, err)
 	}
+	e.ReqCut = true
+	if d, err := e.Draft(); err != nil || d.BodyState != BodyMissing {
+		t.Fatalf("cut: %+v %v", d, err)
+	}
 	h.SetContent(false)
 	if e, _ = h.Event(x.ev.ID); e.ReqData != nil || h.size != 0 {
 		t.Fatalf("still there: %d", h.size)

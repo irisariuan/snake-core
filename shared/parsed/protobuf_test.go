@@ -3,6 +3,7 @@ package parsed
 import (
 	"bytes"
 	"compress/gzip"
+	"compress/zlib"
 	"encoding/base64"
 	"encoding/binary"
 	"math"
@@ -32,6 +33,14 @@ func framed(flags byte, s string) string {
 func zipped(s string) string {
 	var b bytes.Buffer
 	w := gzip.NewWriter(&b)
+	_, _ = w.Write([]byte(s))
+	_ = w.Close()
+	return b.String()
+}
+
+func deflated(s string) string {
+	var b bytes.Buffer
+	w := zlib.NewWriter(&b)
 	_, _ = w.Write([]byte(s))
 	_ = w.Close()
 	return b.String()
@@ -81,12 +90,16 @@ func TestFrames(t *testing.T) {
 		cut          bool
 		more         []string
 	}{
-		"one":        {mt: "application/grpc", in: framed(0, one), want: "1: 1"},
-		"empty":      {mt: "application/grpc+proto", in: framed(0, ""), want: "// 0 bytes"},
-		"several":    {mt: "application/grpc", in: framed(0, one) + framed(1, zipped(two)), more: []string{"grpc-encoding: gzip"}, want: "// #1\n1: 1\n\n// #2\n2: \"two\""},
-		"other":      {mt: "application/grpc", in: framed(1, "\x01\x02"), more: []string{"grpc-encoding: snappy"}, want: "// snappy\n01 02 // 2 bytes"},
-		"no gzip":    {mt: "application/grpc", in: framed(1, "\x01\x02"), more: []string{"grpc-encoding: gzip"}, want: "// gzip\n01 02 // 2 bytes"},
-		"cut":        {mt: "application/grpc", in: framed(0, one) + framed(0, two)[:8], cut: true, want: "// #1\n1: 1\n\n// #2\n2: \"t\""},
+		"one":       {mt: "application/grpc", in: framed(0, one), want: "1: 1"},
+		"empty":     {mt: "application/grpc+proto", in: framed(0, ""), want: "// 0 bytes"},
+		"several":   {mt: "application/grpc", in: framed(0, one) + framed(1, zipped(two)), more: []string{"grpc-encoding: gzip"}, want: "// #1\n1: 1\n\n// #2\n2: \"two\""},
+		"other":     {mt: "application/grpc", in: framed(1, "\x01\x02"), more: []string{"grpc-encoding: snappy"}, want: "// snappy\n01 02 // 2 bytes"},
+		"no gzip":   {mt: "application/grpc", in: framed(1, "\x01\x02"), more: []string{"grpc-encoding: gzip"}, want: "// gzip\n01 02 // 2 bytes"},
+		"cut":       {mt: "application/grpc", in: framed(0, one) + framed(0, two)[:8], cut: true, want: "// #1\n1: 1\n\n// #2\n2: \"t\""},
+		"cut empty": {mt: "application/grpc", in: framed(0, two)[:5], cut: true, want: "…"},
+		"deflate":   {mt: "application/grpc", in: framed(1, deflated(one)) + framed(1, deflated(two)), more: []string{"grpc-encoding: deflate"}, want: "// #1\n1: 1\n\n// #2\n2: \"two\""},
+		"too much": {mt: "application/grpc-web", in: framed(1, zipped(length(1, strings.Repeat("\xff", 300<<10)))) + framed(1, zipped(two)) + framed(1, zipped(two)) + framed(0x81, zipped("grpc-status:0\r\n")),
+			more: []string{"grpc-encoding: gzip"}, want: "// #1\n1: " + strings.Repeat("ff ", 64) + "… // 262140 bytes\n…\n\n…\n\ngrpc-status: 0\n"},
 		"cut header": {mt: "application/grpc", in: framed(0, one) + "\x00\x00", cut: true, want: "1: 1"},
 		"web":        {mt: "application/grpc-web+proto", in: framed(0, one) + framed(0x80, "grpc-status:0\r\ngrpc-message:ok\r\n"), want: "1: 1\n\ngrpc-status: 0\ngrpc-message: ok\n"},
 		"web text": {mt: "application/grpc-web-text", in: base64.StdEncoding.EncodeToString([]byte(framed(0, one))) + base64.StdEncoding.EncodeToString([]byte(framed(0x80, "grpc-status:0\r\n"))),
@@ -121,6 +134,7 @@ func TestProtobufBounds(t *testing.T) {
 		"groups": answer("application/protobuf", strings.Repeat("\x0b", deepCheck)+strings.Repeat("\x0c", deepCheck), false),
 		"many":   answer("application/protobuf", strings.Repeat("\x08\x01", 128<<10), false),
 		"frames": answer("application/grpc", strings.Repeat(framed(0, ""), 50<<10), false),
+		"zipped": answer("application/grpc", strings.Repeat(framed(1, zipped("")), 9000), false, "grpc-encoding: gzip"),
 		"bomb":   answer("application/grpc", bomb.String(), false, "grpc-encoding: gzip"),
 	} {
 		n, runs := len(shown(b)), 0

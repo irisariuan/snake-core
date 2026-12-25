@@ -6,6 +6,7 @@ import (
 	"compress/zlib"
 	"encoding/base64"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -18,6 +19,8 @@ import (
 const (
 	bytesMax  = 64        // shown of a field that is neither text nor message
 	unzipMost = 256 << 10 // of all compressed messages of a body
+	lastMost  = 4 << 10   // of the trailers after them
+	framesMax = 1000      // messages laid out
 	fieldMax  = 1<<29 - 1 // the largest field number
 	deepCheck = 100       // groups in groups, as many as the usual parsers take
 )
@@ -130,28 +133,39 @@ func frames(b []byte, connect, cut bool) (out []frame, ok bool) {
 }
 
 func (p *pieces) frames(list []frame, encoding string) {
-	left := int64(unzipMost)
+	u := unzipper{encoding: encoding, left: unzipMost}
+	zipped := encoding != "" && encoding != "identity"
 	several := len(list) > 1 && !list[1].trailer && !list[1].end
+	skipped := false
 	for i, f := range list {
 		if p.full() {
 			return
 		}
+		last := f.trailer || f.end
+		if i >= framesMax && !last || f.compressed && zipped && !last && u.left == 0 {
+			if !skipped {
+				p.add("comment", "\n\n…")
+			}
+			skipped = true
+			continue
+		}
 		if i > 0 {
 			p.add("", "\n\n")
 		}
-		if several && !f.trailer && !f.end {
+		if several && !last {
 			p.add("comment", "// #"+strconv.Itoa(i+1))
 			p.add("", "\n")
 		}
-		if f.compressed && encoding != "" && encoding != "identity" {
-			data, short, ok := unzip(f.data, encoding, left)
+		more := false
+		if f.compressed && zipped {
+			data, short, ok := u.unzip(f.data, last)
 			if !ok {
 				p.add("comment", "// "+clean(encoding))
 				p.add("", "\n")
 				p.bytes(f.data)
 				continue
 			}
-			left -= int64(len(data))
+			more = short && !f.cut // what was cut is known to be
 			f.data, f.cut = data, f.cut || short
 		}
 		switch {
@@ -163,6 +177,9 @@ func (p *pieces) frames(list []frame, encoding string) {
 			}
 		case f.end:
 			p.json(clean(string(f.data)))
+		case len(f.data) == 0 && f.cut:
+			p.add("comment", "…")
+			more = false
 		case len(f.data) == 0:
 			p.add("comment", "// 0 bytes")
 		case fits(f.data, f.cut):
@@ -170,31 +187,63 @@ func (p *pieces) frames(list []frame, encoding string) {
 		default:
 			p.bytes(f.data)
 		}
+		if more {
+			p.add("comment", "\n…")
+		}
 	}
 }
 
-// unzip undoes the compression of one message, up to most bytes. short: that is
-// not all of it.
-func unzip(b []byte, encoding string, most int64) (out []byte, short, ok bool) {
-	var r io.Reader
-	var err error
-	switch encoding {
-	case "gzip":
-		r, err = gzip.NewReader(bytes.NewReader(b))
-	case "deflate":
-		r, err = zlib.NewReader(bytes.NewReader(b))
-	default:
-		return nil, false, false
-	}
+// unzipper undoes the compression of the messages of one body. A reader takes
+// about 40 KB, so one serves them all.
+type unzipper struct {
+	encoding string
+	left     int64
+	gzip     *gzip.Reader
+	zlib     io.ReadCloser
+}
+
+// unzip returns what is left for a message, and for a last one a little in any
+// case. short: that is not all of it.
+func (u *unzipper) unzip(b []byte, last bool) (out []byte, short, ok bool) {
+	r, err := u.reader(bytes.NewReader(b))
 	if err != nil {
 		return nil, false, false
+	}
+	most := u.left
+	if last {
+		most = max(most, lastMost)
 	}
 	out, err = io.ReadAll(io.LimitReader(r, most+1))
 	if short = int64(len(out)) > most; short {
 		out = out[:most]
 	}
+	u.left = max(u.left-int64(len(out)), 0)
 	return out, short || err != nil, err == nil || len(out) > 0
 }
+
+func (u *unzipper) reader(b io.Reader) (io.Reader, error) {
+	var err error
+	switch u.encoding {
+	case "gzip":
+		if u.gzip == nil {
+			u.gzip = new(gzip.Reader)
+		}
+		return u.gzip, u.gzip.Reset(b)
+	case "deflate":
+		if u.zlib != nil {
+			return u.zlib, u.zlib.(zlib.Resetter).Reset(b, nil)
+		}
+		// A nil one of its type if that fails.
+		var z io.ReadCloser
+		if z, err = zlib.NewReader(b); err == nil {
+			u.zlib = z
+		}
+		return z, err
+	}
+	return nil, errEncoding
+}
+
+var errEncoding = errors.New("unknown encoding")
 
 // The wire types.
 const (

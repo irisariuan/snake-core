@@ -112,7 +112,7 @@ func (e *Event) Draft() (Draft, error) {
 		d.URL = "https://" + host + "/"
 	}
 	switch {
-	case e.ReqCut:
+	case e.ReqCut && len(e.ReqData) == 0:
 		d.BodyState = BodyCut
 	case !utf8.ValidString(e.ReqBody):
 		d.BodyState = BodyOther

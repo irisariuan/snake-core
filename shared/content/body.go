@@ -560,7 +560,7 @@ func (p *Plan) enough(total int) bool {
 	case p.kept != nil:
 		return (len(p.rules) == 0 || total >= ScanLimit) && p.kept.full()
 	}
-	return total >= ScanLimit
+	return total >= ScanLimit || len(p.rules) == 0 && p.cut
 }
 
 // editBody reads the decompressed body through the rules' stages.
