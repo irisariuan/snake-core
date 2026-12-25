@@ -3,6 +3,7 @@
 package worker
 
 /*
+#include <dlfcn.h>
 #include <errno.h>
 #include <sandbox.h>
 #include <sys/stat.h>
@@ -10,6 +11,10 @@ package worker
 
 static int confine(char **why) { return sandbox_init("(version 1)(deny default)", 0, why); }
 static void done(char *why) { sandbox_free_error(why); }
+
+// ready loads what reads a profile, which macOS else does at the first one:
+// too late, as by then there are no files.
+static void ready(void) { dlopen("/usr/lib/libsandbox.1.dylib", RTLD_NOW); }
 
 // loose says whether the process still sees the root directory. No file is
 // opened for that: the limit for them is 0 by now.
@@ -43,3 +48,6 @@ func confine(bool) error {
 	}
 	return nil
 }
+
+// prepare comes before anything is taken away.
+func prepare() { C.ready() }
