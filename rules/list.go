@@ -16,6 +16,7 @@ import (
 	"github.com/irisariuan/snake-core/shared/config"
 	"github.com/irisariuan/snake-core/shared/match"
 	"github.com/irisariuan/snake-core/shared/rulefile"
+	"github.com/irisariuan/snake-core/shared/sitelist"
 )
 
 // LeftOutMax is how many of the lines left out ReadList tells about.
@@ -73,6 +74,22 @@ func CheckSize(c *config.Config) error {
 			}
 		}
 		n += one * max(uses[l.Name], 1)
+	}
+	// The lists of MITM rules too. A pattern counts for what it costs.
+	mitm := map[string]int{}
+	for _, l := range c.MITMLists {
+		for _, line := range l.Lines {
+			mitm[strings.TrimSpace(l.Name)] += 1 + sitelist.Cost(line, ruleCost)/10
+		}
+	}
+	for _, p := range c.Policies {
+		names := map[string]bool{} // as validation leaves them
+		for _, name := range p.MITMLists {
+			if name = strings.TrimSpace(name); !names[name] {
+				names[name] = true
+				n += mitm[name]
+			}
+		}
 	}
 	if n > phoneMax {
 		return fmt.Errorf("the rule lists have more than %d rules together, too many for a phone (a list counts once for each policy that uses it)", phoneMax)

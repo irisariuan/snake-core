@@ -311,6 +311,29 @@ func mitmRoutes(mux *http.ServeMux, d mitmAPI) {
 			writeJSON(w, moved)
 		}
 	})
+	// Reads the text of a list that policies share (config.MITMList), and
+	// writes one as text. Nothing is saved, as with /v1/lists/read.
+	mux.HandleFunc("POST /v1/mitm/lists/read", func(w http.ResponseWriter, r *http.Request) {
+		var q struct{ Text string }
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, configMax)).Decode(&q); err != nil {
+			fail(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		got, err := config.ReadMITMList(q.Text, nil)
+		if err != nil {
+			fail(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		writeJSON(w, got)
+	})
+	mux.HandleFunc("POST /v1/mitm/lists/text", func(w http.ResponseWriter, r *http.Request) {
+		var l config.MITMList
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, configMax)).Decode(&l); err != nil {
+			fail(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		writeJSON(w, map[string]string{"text": l.Text()})
+	})
 	mux.HandleFunc("DELETE /v1/mitm/passed", func(w http.ResponseWriter, r *http.Request) {
 		m := d.mitmProxy()
 		m.Forget()
@@ -396,13 +419,13 @@ const onlyHere = "HTTPS interception can only be changed on the computer itself"
 func setsMITM(was, now *config.Config) bool {
 	a, _ := json.Marshal(was.MITM)
 	b, _ := json.Marshal(now.MITM)
-	if !bytes.Equal(a, b) {
+	if !bytes.Equal(a, b) || !config.SameMITMLists(was.MITMLists, now.MITMLists) {
 		return true
 	}
 	// A policy that is gone takes its list along.
 	return slices.ContainsFunc(now.Policies, func(p config.Policy) bool {
 		w := policyBefore(was, p)
-		return !slices.Equal(w.MITM, p.MITM) || !config.SameContent(w.Content, p.Content) || w.MITMHeld != p.MITMHeld
+		return !slices.Equal(w.MITM, p.MITM) || !slices.Equal(w.MITMLists, p.MITMLists) || !config.SameContent(w.Content, p.Content) || w.MITMHeld != p.MITMHeld
 	})
 }
 
@@ -421,25 +444,29 @@ func policyBefore(was *config.Config, p config.Policy) config.Policy {
 
 // keepMITM puts back what settings sent as body lack because the app does not
 // know it: the newer form of the list of the sites (config.MITM.SiteRules),
-// KeepBodies, and the policies' own lists and content rules. One that empties a list sends it
+// KeepBodies, the lists that policies share, and the policies' own lines, lists and content rules. One that empties a list sends it
 // empty, or for the first no settings of interception at all; far: a computer
 // that manages this one never does. From there what is missing is always what
 // it does not know, as it may change none of this. One that sets KeepBodies
 // back sends 0.
 func keepMITM(body []byte, was, now *config.Config, far bool) {
 	lists := slices.ContainsFunc(was.Policies, func(p config.Policy) bool { return p.HasMITM() })
-	if len(was.MITM.SiteRules) == 0 && !lists && was.MITM.KeepBodies == 0 && !(far && (was.MITM.ECHAsSent || was.MITM.OpenECH)) {
+	if len(was.MITM.SiteRules)+len(was.MITMLists) == 0 && !lists && was.MITM.KeepBodies == 0 && !(far && (was.MITM.ECHAsSent || was.MITM.OpenECH)) {
 		return
 	}
 	var sent struct {
-		MITM     map[string]json.RawMessage
-		Policies []map[string]json.RawMessage
+		MITM      map[string]json.RawMessage
+		MITMLists json.RawMessage `json:"mitm_lists"`
+		Policies  []map[string]json.RawMessage
 	}
 	if json.Unmarshal(body, &sent) != nil {
 		return
 	}
 	if _, there := sent.MITM["site_rules"]; !there && len(now.MITM.Domains) == 0 && (sent.MITM != nil || far) {
 		now.MITM.SiteRules = was.MITM.SiteRules
+	}
+	if sent.MITMLists == nil {
+		now.MITMLists = was.MITMLists
 	}
 	if _, there := sent.MITM["keep_bodies"]; !there {
 		now.MITM.KeepBodies = was.MITM.KeepBodies
@@ -457,10 +484,19 @@ func keepMITM(body []byte, was, now *config.Config, far bool) {
 		p := &now.Policies[i]
 		_, lines := sent.Policies[i]["mitm"]
 		_, content := sent.Policies[i]["content"]
-		if lines && content {
+		_, shared := sent.Policies[i]["mitm_lists"]
+		if lines && content && shared {
 			continue
 		}
 		w := policyBefore(was, *p)
+		if !shared {
+			for _, n := range w.MITMLists {
+				if _, ok := now.MITMList(n); ok {
+					p.MITMLists = append(p.MITMLists, n)
+				}
+			}
+			p.MITMHeld = p.MITMHeld || w.MITMHeld && len(p.MITMLists) > 0
+		}
 		if !content {
 			p.Content = w.Content
 			// It cannot say that rules it does not know count here now.
@@ -469,7 +505,7 @@ func keepMITM(body []byte, was, now *config.Config, far bool) {
 		if !lines {
 			p.MITM = w.MITM
 			// Go leaves out empty lines: with rules it says itself whether they wait.
-			p.MITMHeld = w.MITMHeld && (!content || len(p.MITM) > 0) || content && p.MITMHeld
+			p.MITMHeld = w.MITMHeld && (!content || len(p.MITM)+len(p.MITMLists) > 0) || content && p.MITMHeld
 		}
 	}
 }

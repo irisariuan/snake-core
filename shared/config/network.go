@@ -175,7 +175,13 @@ func (c *Config) checkDevices() error {
 			return err
 		}
 	}
-	for _, line := range c.siteLines() {
+	lines := c.siteLines()
+	for i := range c.MITMLists {
+		for j := range c.MITMLists[i].Lines {
+			lines = append(lines, &c.MITMLists[i].Lines[j])
+		}
+	}
+	for _, line := range lines {
 		l, err := sitelist.Read(*line)
 		if err != nil || l.Action == nil {
 			continue // checked before

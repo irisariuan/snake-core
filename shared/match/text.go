@@ -50,7 +50,7 @@ func ParseText(raw string) (TextPattern, error) {
 		if _, err := syntax.Parse(expr, syntax.Perl); err != nil {
 			return p, fmt.Errorf("bad regex: %v", err)
 		}
-		re, err := regexp.Compile("(?i)" + expr)
+		re, err := CompileRegexp("(?i)", expr)
 		if err != nil {
 			return p, fmt.Errorf("bad regex: %v", err)
 		}
@@ -72,7 +72,7 @@ func ParseText(raw string) (TextPattern, error) {
 		if err != nil {
 			return p, err
 		}
-		re, err := regexp.Compile("(?i)" + expr)
+		re, err := CompileRegexp("(?i)", expr)
 		if err != nil {
 			return p, fmt.Errorf("bad wildcard: %v", err)
 		}

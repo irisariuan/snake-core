@@ -557,3 +557,85 @@ func TestFakeLine(t *testing.T) {
 		t.Errorf("from afar: %d", code)
 	}
 }
+
+// Lists that policies share: an app that does not know them keeps them, and a
+// computer that manages this one cannot change them.
+func TestPolicyMITMLists(t *testing.T) {
+	cfg := config.Default()
+	cfg.MITMLists = []config.MITMList{{Name: "Ads", Source: "https://lists.example/a", Lines: []string{"ads.test"},
+		Waiting: &config.MITMUpdate{Lines: []string{"ads.test", "new.test"}, Mark: "m"}}}
+	cfg.Policies = []config.Policy{{ID: 1, UID: "a", Name: "A", Action: config.ActionDirect, MITM: []string{"a.test"}, MITMLists: []string{"Ads"}},
+		{ID: 2, UID: "b", Name: "B", Action: config.ActionDirect, MITMLists: []string{"Ads"}, MITMHeld: true}}
+	d, call := controlDaemon(t, cfg)
+	if err := d.SetConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+	far := httptest.NewServer(controlled(d.Handler()))
+	defer far.Close()
+	put := func(at bool, edit func(c map[string]any, p []any)) int {
+		t.Helper()
+		var c map[string]any
+		b, _ := json.Marshal(d.Config())
+		json.Unmarshal(b, &c)
+		edit(c, c["policies"].([]any))
+		b, _ = json.Marshal(c)
+		if !at {
+			code, _ := call("PUT", "/v1/config", string(b))
+			return code
+		}
+		_, rev := d.ConfigAt()
+		code, _ := callAt(t, http.DefaultClient, "PUT", far.URL+"/v1/config?revision="+rev, string(b))
+		return code
+	}
+	for _, at := range []bool{false, true} {
+		code := put(at, func(c map[string]any, p []any) {
+			delete(c, "mitm_lists")
+			for _, p := range p {
+				delete(p.(map[string]any), "mitm_lists")
+				delete(p.(map[string]any), "mitm_held")
+			}
+		})
+		now := d.Config()
+		if p := now.Policies; code != http.StatusOK || !config.SameMITMLists(now.MITMLists, cfg.MITMLists) || len(p[0].MITMLists) != 1 || len(p[1].MITMLists) != 1 || p[0].MITMHeld || !p[1].MITMHeld {
+			t.Errorf("an app that knows none (far %v): %d %+v", at, code, now)
+		}
+	}
+	if got := d.Config().Intercepts(); len(got) != 1 || !slices.Equal(got[1].Lines, []string{"a.test", "ads.test"}) {
+		t.Errorf("%+v", got)
+	}
+	list := func(c map[string]any) map[string]any { return c["mitm_lists"].([]any)[0].(map[string]any) }
+	for what, edit := range map[string]func(c map[string]any, p []any){
+		"other lines": func(c map[string]any, _ []any) { list(c)["lines"] = []string{"bank.test"} },
+		"a yes":       func(c map[string]any, _ []any) { delete(list(c), "waiting") },
+		"left out":    func(_ map[string]any, p []any) { p[0].(map[string]any)["mitm_lists"] = []string{} },
+		"let go": func(_ map[string]any, p []any) {
+			p[1].(map[string]any)["mitm"] = []string{}
+			p[1].(map[string]any)["content"] = []string{}
+			delete(p[1].(map[string]any), "mitm_held")
+		},
+	} {
+		if code := put(true, edit); code != http.StatusForbidden {
+			t.Errorf("%s from afar: %d", what, code)
+		}
+	}
+	if code := put(false, func(c map[string]any, p []any) {
+		c["mitm_lists"] = []any{}
+		for _, p := range p {
+			p.(map[string]any)["mitm_lists"] = []any{}
+		}
+	}); code != http.StatusOK || len(d.Config().MITMLists)+len(d.Config().Policies[0].MITMLists) != 0 {
+		t.Errorf("taken away: %d %+v", code, d.Config())
+	}
+
+	code, body := call("POST", "/v1/mitm/lists/read", `{"text":"@name X\nx.test\nnot a rule\n"}`)
+	var got config.ReadMITM
+	if json.Unmarshal([]byte(body), &got); code != http.StatusOK || got.List.Name != "X" || len(got.List.Lines) != 1 || got.LeftOutCount != 1 || got.Mark == "" {
+		t.Errorf("read: %d %s", code, body)
+	}
+	if code, body := call("POST", "/v1/mitm/lists/text", `{"name":"X","lines":["x.test"]}`); code != http.StatusOK || !strings.Contains(body, `@name X\nx.test\n`) {
+		t.Errorf("text: %d %s", code, body)
+	}
+	if code, _ := callAt(t, http.DefaultClient, "POST", far.URL+"/v1/mitm/lists/read", `{"text":"x.test"}`); code == http.StatusOK {
+		t.Error("a list is read for a computer that cannot change one")
+	}
+}
