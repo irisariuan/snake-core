@@ -94,8 +94,10 @@ func tryRoutes(mux *http.ServeMux, d mitmAPI) {
 			o.Content = set.Rules
 		}
 		one.Lock()
-		defer one.Unlock()
-		res, err := tryrule.Try(h, q.ID, o)
+		res, err := func() (tryrule.Result, error) {
+			defer one.Unlock()
+			return tryrule.Try(h, q.ID, o)
+		}()
 		if err != nil {
 			bad(w, err)
 			return

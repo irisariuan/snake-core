@@ -40,6 +40,7 @@ const (
 	compareText  = 2000 // letters of a changed piece
 	compareSame  = 60   // letters around it
 	compareSteps = 400  // differences that are told apart
+	compareEdits = 1000 // changes of a part that are told apart within lines
 	around       = 2    // lines shown around a change
 )
 
@@ -166,12 +167,13 @@ type edit struct{ A0, A1, B0, B1 int }
 // compare says what differs between a and b. cutA, cutB: only the start of it
 // is known, up to somewhere in its last line.
 func compare(a, b []string, cutA, cutB bool) []Line {
-	edits := started(diff(a, b), a, b, cutA, cutB)
+	edits := diff(a, b, cutA, cutB)
 	if len(edits) == 0 {
 		return nil
 	}
 	var out []Line
 	at := 0 // in a
+	left := compareEdits
 	same := func(to int, last bool) {
 		n := to - at
 		head, tail := around, around
@@ -208,7 +210,7 @@ func compare(a, b []string, cutA, cutB bool) []Line {
 				break
 			}
 			if i < pairs {
-				p, q := within(a[e.A0+i], b[e.B0+i], cutA && e.A0+i == len(a)-1, cutB && e.B0+i == len(b)-1)
+				p, q := within(a[e.A0+i], b[e.B0+i], cutA && e.A0+i == len(a)-1, cutB && e.B0+i == len(b)-1, &left)
 				out, news = append(out, Line{Kind: "old", Pieces: p}), append(news, Line{Kind: "new", Pieces: q})
 				continue
 			}
@@ -242,56 +244,15 @@ func drawn(s string, most int) string {
 	return clean(s)
 }
 
-// started leaves out what is in only one of a and b because the other one was
-// cut before it.
-func started(edits []edit, a, b []string, cutA, cutB bool) []edit {
-	n := len(edits)
-	if n == 0 || !cutA && !cutB || edits[n-1].A1 != len(a) || edits[n-1].B1 != len(b) {
-		return edits
-	}
-	e := edits[n-1]
-	x, y := a[e.A0:e.A1], b[e.B0:e.B1]
-	if i, ok := begins(x, y); cutA && ok {
-		x, y = x[:len(x)-1], y[:i]
-	} else if i, ok := begins(y, x); cutB && ok {
-		x, y = x[:i], y[:len(y)-1]
-	} else {
-		pairs := min(len(x), len(y))
-		if cutA {
-			y = y[:pairs]
-		}
-		if cutB {
-			x = x[:pairs]
-		}
-	}
-	if len(x)+len(y) == 0 {
-		return edits[:n-1]
-	}
-	return append(edits[:n-1:n-1], edit{e.A0, e.A0 + len(x), e.B0, e.B0 + len(y)})
-}
-
-// begins finds the piece of y that begins with the last one of x, which was
-// cut: the nearest one, if there are more.
-func begins(x, y []string) (int, bool) {
-	if len(x) == 0 || x[len(x)-1] == "" {
-		return 0, false
-	}
-	at, last := len(x)-1, x[len(x)-1]
-	for off := 0; at-off >= 0 || at+off < len(y); off++ {
-		for _, i := range []int{at - off, at + off} {
-			if i >= 0 && i < len(y) && strings.HasPrefix(y[i], last) {
-				return i, true
-			}
-		}
-	}
-	return 0, false
-}
-
 // within compares two lines word by word. cutA, cutB: it is only the start.
-func within(a, b string, cutA, cutB bool) (p, q []Piece) {
+// left: how many more changes may be told apart.
+func within(a, b string, cutA, cutB bool, left *int) (p, q []Piece) {
 	x, y := words(a), words(b)
 	at, bt := 0, 0
-	edits := started(diff(x, y), x, y, cutA, cutB)
+	edits := diff(x, y, cutA, cutB)
+	if *left -= len(edits); *left < 0 {
+		return changedPiece(a), changedPiece(b)
+	}
 	for i, e := range edits {
 		p, q = same(p, x[at:e.A0], i == 0, false), same(q, y[bt:e.B0], i == 0, false)
 		if e.A1 > e.A0 {
@@ -351,24 +312,33 @@ func words(s string) (out []string) {
 // diff is the shortest way from a to b (E. Myers, "An O(ND) Difference
 // Algorithm and Its Variations"). After compareSteps differences all that is
 // left is one.
-func diff(a, b []string) []edit {
+//
+// cutA, cutB: only the start of it is known, up to somewhere in its last
+// piece. Then the way ends where a cut one does: what the other one has after
+// that is in no edit, as nobody knows whether it differs.
+func diff(a, b []string, cutA, cutB bool) []edit {
+	same := func(i, j int) bool {
+		return a[i] == b[j] || cutA && i == len(a)-1 && strings.HasPrefix(b[j], a[i]) || cutB && j == len(b)-1 && strings.HasPrefix(a[i], b[j])
+	}
 	head := 0
-	for head < len(a) && head < len(b) && a[head] == b[head] {
+	for head < len(a) && head < len(b) && same(head, head) {
 		head++
 	}
 	tail := 0
-	for tail < len(a)-head && tail < len(b)-head && a[len(a)-1-tail] == b[len(b)-1-tail] {
+	for !cutA && !cutB && tail < len(a)-head && tail < len(b)-head && a[len(a)-1-tail] == b[len(b)-1-tail] {
 		tail++
 	}
-	whole := edit{head, len(a) - tail, head, len(b) - tail}
-	a, b = a[head:len(a)-tail], b[head:len(b)-tail]
-	switch {
-	case len(a) == 0 && len(b) == 0:
-		return nil
-	case len(a) == 0 || len(b) == 0:
-		return []edit{whole}
+	n, m := len(a)-tail-head, len(b)-tail-head
+	ends := func(x, y int) bool {
+		return x == n && y == m || cutA && x == n && y >= 0 && y <= m || cutB && y == m && x >= 0 && x <= n
 	}
-	most := min(len(a)+len(b), compareSteps)
+	switch {
+	case ends(0, 0):
+		return nil
+	case n == 0 || m == 0:
+		return []edit{{head, head + n, head, head + m}}
+	}
+	most := min(n+m, compareSteps)
 	v := make([]int, 2*most+3) // v[most+1+k]: how far in a on the diagonal k
 	var steps [][]int
 	mid := most + 1
@@ -379,31 +349,53 @@ func diff(a, b []string) []edit {
 			if k == -d || k != d && v[mid+k-1] < v[mid+k+1] {
 				x = v[mid+k+1]
 			}
-			for x < len(a) && x-k < len(b) && x >= 0 && x-k >= 0 && a[x] == b[x-k] {
+			for x < n && x-k < m && x-k >= 0 && same(head+x, head+x-k) {
 				x++
 			}
 			v[mid+k] = x
-			if x >= len(a) && x-k >= len(b) {
-				return trace(steps, len(a), len(b), head)
+			if ends(x, x-k) {
+				return paired(trace(steps, x, x-k, head), head+n, head+m)
 			}
 		}
 	}
 	// What is known of the way that got furthest, and the rest as one.
 	x, y := 0, 0
 	for k := -most; k <= most; k += 2 {
-		if i := v[mid+k]; i <= len(a) && i-k >= 0 && i-k <= len(b) && 2*i-k > x+y {
+		if i := v[mid+k]; i <= n && i-k >= 0 && i-k <= m && 2*i-k > x+y {
 			x, y = i, i-k
 		}
 	}
-	if x+y == 0 {
-		return []edit{whole}
+	rest := edit{x + head, n + head, y + head, m + head}
+	pairs := min(n-x, m-y)
+	if cutA {
+		rest.B1 = rest.B0 + pairs
 	}
-	out, rest := trace(steps, x, y, head), edit{x + head, whole.A1, y + head, whole.B1}
+	if cutB {
+		rest.A1 = rest.A0 + pairs
+	}
+	if x+y == 0 {
+		return []edit{rest}
+	}
+	out := trace(steps, x, y, head)
 	if n := len(out); n > 0 && out[n-1].A1 == rest.A0 && out[n-1].B1 == rest.B0 {
 		out[n-1].A1, out[n-1].B1 = rest.A1, rest.B1
 		return out
 	}
 	return append(out, rest)
+}
+
+// paired: a last piece that only one side has at its cut end was more likely
+// changed than taken out, so what stands there on the other side belongs to it.
+func paired(edits []edit, a, b int) []edit {
+	if len(edits) > 0 {
+		switch e := &edits[len(edits)-1]; {
+		case e.A1 == a && e.A1-e.A0 == 1 && e.B0 == e.B1 && e.B1 < b:
+			e.B1++
+		case e.B1 == b && e.B1-e.B0 == 1 && e.A0 == e.A1 && e.A1 < a:
+			e.A1++
+		}
+	}
+	return edits
 }
 
 // trace walks back through the steps of diff.

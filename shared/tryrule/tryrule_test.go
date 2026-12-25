@@ -207,3 +207,30 @@ func TestTryGrowing(t *testing.T) {
 		}
 	}
 }
+
+// What counts is what is written, over all documents of a body.
+func TestTryRoom(t *testing.T) {
+	for _, c := range []struct {
+		line, body string
+		long       bool
+	}{
+		{"append:example.com;field:$;value:" + strings.Repeat("x", 500), strings.Repeat("[]\n", 100), true},
+		{"append:example.com;field:$;value:x", strings.Repeat("[]\n", 100), false},
+		{`replace[regex=true]:example.com;text:"(\d+)-(\d+)-(\d+)( some words)";to:"$3.$2.$1$4"`, strings.Repeat("2024-11-12 some words\n", 170), false},
+	} {
+		h := &inspect.Hub{KeepAll: true}
+		h.SetContent(true)
+		x := inspect.Begin(inspect.Options{Hub: h, Host: "example.com"})
+		req := &http.Request{Method: "GET", URL: &url.URL{Path: "/"}, Header: http.Header{}, Body: http.NoBody}
+		x.Request(req, "example.com")
+		resp := &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(c.body)), ContentLength: int64(len(c.body))}
+		x.Response(resp, "example.com")
+		_, _ = io.Copy(io.Discard, resp.Body)
+		x.Finish(nil)
+		r, err := Try(h, h.Has(nil)[0], Options{Lines: []string{c.line}, Most: 4000})
+		if err != nil || r.Long != c.long || r.Lines[0].State != Matched {
+			t.Errorf("%.60s: %v %v %+v", c.line, err, r.Long, r.Lines)
+		}
+		h.SetContent(false)
+	}
+}

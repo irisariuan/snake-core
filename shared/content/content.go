@@ -158,17 +158,18 @@ func (r *Rule) all(b []byte) [][]int {
 }
 
 // expand returns what replaces one match.
-func (r *Rule) expand(dst, src []byte, loc []int) []byte {
+func (r *Rule) expand(dst, src []byte, loc []int) (out []byte) {
 	if r.Spare != nil {
-		n := len(r.Replace)
+		most := len(r.Replace)
 		if r.Regex { // each $1 is at most all that was found
-			n += strings.Count(r.Replace, "$") * (loc[1] - loc[0])
+			most += strings.Count(r.Replace, "$") * (loc[1] - loc[0])
 		}
-		if r.Spare.Load() < int64(n) {
+		if r.Spare.Load() < int64(most) {
 			r.Spare.Store(-1)
 			return append(dst, src[loc[0]:loc[1]]...)
 		}
-		r.Spare.Add(-int64(n))
+		from := len(dst)
+		defer func() { r.Spare.Add(int64(from - len(out))) }()
 	}
 	if !r.Regex {
 		return append(dst, r.Replace...)

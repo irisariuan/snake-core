@@ -205,7 +205,10 @@ func (a *Answer) Response(req *http.Request, host string, target *url.URL) *http
 		if t := strings.ToLower(h.Get("Content-Type")); strings.Contains(t, "html") || strings.Contains(t, "xml") {
 			put = vars(req.Method, host, target, true)
 		}
-		body = []byte(put.Replace(string(body)))
+		var filled atMost
+		if _, err := put.WriteString(&filled, string(body)); err == nil {
+			body = filled.Bytes()
+		}
 	}
 	if h.Get("Cache-Control") == "" {
 		h.Set("Cache-Control", "no-store") // it ends with the rule
@@ -218,6 +221,24 @@ func (a *Answer) Response(req *http.Request, host string, target *url.URL) *http
 	return &http.Response{StatusCode: a.Status, Status: strings.TrimSpace(strconv.Itoa(a.Status) + " " + http.StatusText(a.Status)),
 		Proto: req.Proto, ProtoMajor: req.ProtoMajor, ProtoMinor: req.ProtoMinor, Request: req, Header: h,
 		ContentLength: int64(len(body)), Body: io.NopCloser(bytes.NewReader(body))}
+}
+
+// atMost takes maxMore bytes: an answer that names a long address many times
+// goes out with those names in place.
+type atMost struct{ bytes.Buffer }
+
+func (b *atMost) Write(p []byte) (int, error) {
+	if b.Len()+len(p) > maxMore {
+		return 0, bytes.ErrTooLarge
+	}
+	return b.Buffer.Write(p)
+}
+
+func (b *atMost) WriteString(s string) (int, error) {
+	if b.Len()+len(s) > maxMore {
+		return 0, bytes.ErrTooLarge
+	}
+	return b.Buffer.WriteString(s)
 }
 
 // vars puts a request's parts in. Whoever makes a link chooses them, and the

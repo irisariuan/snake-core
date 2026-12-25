@@ -16,7 +16,7 @@ import (
 // way is b, made of a by the edits.
 func way(t *testing.T, a, b []string) []edit {
 	t.Helper()
-	edits := diff(a, b)
+	edits := diff(a, b, false, false)
 	var got []string
 	at, bt := 0, 0
 	for _, e := range edits {
@@ -170,5 +170,42 @@ func TestCompare(t *testing.T) {
 	got := Compare("answer", inspect.Side{Body: long + "a " + long}, inspect.Side{Body: long + "b " + long})
 	if s := draw(got[0]); len(s) > 400 || !strings.Contains(s, "[a]") || !strings.Contains(s, "[b]") {
 		t.Error(s)
+	}
+}
+
+// Where the two starts end is chance: also in lines that are the same.
+func TestCompareStartsByChance(t *testing.T) {
+	r := rand.New(rand.NewPCG(3, 4))
+	for range 300 {
+		var came, went strings.Builder
+		for i := range 600 {
+			line := []string{"", "  ", "  <a href=" + strconv.Itoa(r.IntN(40)) + ">", "text " + strconv.Itoa(i)}[r.IntN(4)] + "\n"
+			came.WriteString(line)
+			went.WriteString(line)
+			if i < 200 && r.IntN(20) == 0 {
+				came.WriteString("AD " + strconv.Itoa(i) + "\n")
+			}
+		}
+		most := 2500 + r.IntN(200)
+		a, b := came.String()[:most], went.String()[:most]
+		for _, c := range Compare("answer", inspect.Side{Body: a, State: inspect.BodyCut}, inspect.Side{Body: b, State: inspect.BodyCut}) {
+			for _, l := range c.Lines {
+				if text := draw(Change{Lines: []Line{l}}); l.Kind == "new" || l.Kind == "old" && !strings.HasPrefix(text, "-[AD") {
+					t.Fatalf("%s\n%q\n%q", draw(c), a[len(a)-50:], b[len(b)-50:])
+				}
+			}
+		}
+	}
+}
+
+// A body of many small changes is not told word by word to its end.
+func TestCompareManyPieces(t *testing.T) {
+	a := strings.Repeat(strings.Repeat(". ", 300)+"\n", 400)
+	n := 0
+	for _, l := range Compare("answer", inspect.Side{Body: a}, inspect.Side{Body: strings.ReplaceAll(a, ". ", ", ")})[0].Lines {
+		n += len(l.Pieces)
+	}
+	if n > 6*compareEdits {
+		t.Error(n)
 	}
 }
