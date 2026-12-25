@@ -130,3 +130,11 @@ func TestHAR(t *testing.T) {
 		t.Fatalf("%+v", g)
 	}
 }
+
+func TestHARProtobuf(t *testing.T) {
+	e := inspect.Event{Host: "site.test", Path: "/", HasContent: true, Done: true, Recv: 2, RespHeaders: []string{"content-type: application/protobuf"}, RespData: []byte("\x08\x01")}
+	var b strings.Builder
+	if err := HAR(&b, func(yield func(*inspect.Event) bool) { yield(&e) }, "1.0", false); err != nil || !strings.Contains(b.String(), `"text":"CAE=","encoding":"base64"`) {
+		t.Fatalf("%v %s", err, b.String())
+	}
+}

@@ -88,6 +88,10 @@ type Event struct {
 	// Cut: the body above is only the start.
 	ReqCut  bool `json:"req_cut,omitempty"`
 	RespCut bool `json:"resp_cut,omitempty"`
+	// The start of a body that is Protobuf (content.Protobuf), in place of the
+	// text above.
+	ReqData  []byte `json:"req_data,omitempty"`
+	RespData []byte `json:"resp_data,omitempty"`
 	// A body that is a picture (Hub.Pictures). Only the hub's events have
 	// it, so that it counts there from the start.
 	ReqImage  []byte `json:"-"`
@@ -677,7 +681,13 @@ func (x *Exchange) plan(rules []*content.Rule, h http.Header) *content.Plan {
 	case !x.content:
 	case x.most == 0:
 		if p == nil {
-			p = content.NewPicture(h, &x.o.Hub.room, x.o.Decoder)
+			if content.Protobuf(h.Get("Content-Type")) {
+				if p = content.NewCopy(h, x.o.Decoder); p != nil {
+					p.Protobuf = true
+				}
+			} else {
+				p = content.NewPicture(h, &x.o.Hub.room, x.o.Decoder)
+			}
 		}
 	default:
 		if p == nil {
@@ -723,9 +733,14 @@ func (x *Exchange) keep(p *content.Plan, sent bool) {
 	}
 	if b, ok := p.Captured(); ok {
 		x.mu.Lock()
-		if sent {
+		switch {
+		case sent && p.Protobuf:
+			x.ev.ReqData, x.ev.ReqCut = []byte(b), cut
+		case sent:
 			x.ev.ReqBody, x.ev.ReqCut = b, cut
-		} else {
+		case p.Protobuf:
+			x.ev.RespData, x.ev.RespCut = []byte(b), cut
+		default:
 			x.ev.RespBody, x.ev.RespCut = b, cut
 		}
 		x.none(b == "" && !cut, sent)

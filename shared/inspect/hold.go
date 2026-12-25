@@ -541,9 +541,9 @@ func (x *Exchange) wrote(body string, sent bool) {
 	body = strings.Clone(strings.ToValidUTF8(body, ""))
 	// What the store gets of the one before does not count.
 	if sent {
-		x.wroteBody, x.ev.ReqBody, x.ev.ReqCut = true, body, cut
+		x.wroteBody, x.ev.ReqBody, x.ev.ReqData, x.ev.ReqCut = true, body, nil, cut
 	} else {
-		x.wroteReply, x.ev.RespBody, x.ev.RespCut = true, body, cut
+		x.wroteReply, x.ev.RespBody, x.ev.RespData, x.ev.RespCut = true, body, nil, cut
 	}
 	x.none(body == "", sent)
 	x.o.Hub.written(x.ev.ID, sent)

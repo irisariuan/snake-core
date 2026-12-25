@@ -70,7 +70,7 @@ func (e *Event) Answer(came bool) (s Side, ok bool) {
 			return s, true
 		}
 	}
-	s.body(e.RespBody, e.RespCut, (came || !e.respNone) && (e.Recv > 0 && !e.WebSocket || len(e.RespImage) > 0))
+	s.body(e.RespBody, e.RespCut, (came || !e.respNone) && (e.Recv > 0 && !e.WebSocket || len(e.RespData) > 0 || len(e.RespImage) > 0))
 	return s, true
 }
 

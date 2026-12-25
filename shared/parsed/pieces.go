@@ -24,6 +24,8 @@ type pieces struct {
 	kind string
 	now  strings.Builder
 	size int
+	// ended: full said that there is more.
+	ended bool
 }
 
 func (p *pieces) add(kind, s string) {
