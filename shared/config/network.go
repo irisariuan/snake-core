@@ -165,7 +165,11 @@ func (c *Config) checkDevices() error {
 			return err
 		}
 	}
-	for _, r := range c.MITM.Rules {
+	content := c.MITM.Rules
+	for _, p := range c.Policies {
+		content = slices.Concat(content, p.Content)
+	}
+	for _, r := range content {
 		rules, err := r.AppRules()
 		if err := check("HTTPS interception", rules, err); err != nil {
 			return err

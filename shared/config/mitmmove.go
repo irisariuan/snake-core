@@ -6,14 +6,15 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/irisariuan/snake-core/shared/content"
 	"github.com/irisariuan/snake-core/shared/match"
 	"github.com/irisariuan/snake-core/shared/sitelist"
 )
 
-// The list of the sites to intercept was one for all connections before each
-// policy had its own (Policy.MITM). It still counts, so that settings from
-// before and from older apps mean what they did, until MoveMITM shares it
-// out.
+// The list of the sites to intercept and the content rules were one for all
+// connections before each policy had its own (Policy.MITM, Policy.Content).
+// They still count, so that settings from before and from older apps mean what
+// they did, until MoveMITM shares them out.
 
 // TakesNothing reports whether a policy names no traffic at all: no app, no
 // destination. Its MITM lines count for the connections that no policy takes,
@@ -22,14 +23,14 @@ func (p *Policy) TakesNothing() bool {
 	return !p.AllTraffic && len(p.Apps)+len(p.ExcludeApps)+len(p.Domains)+len(p.ASNs)+len(p.CIDRs)+len(p.Lists) == 0
 }
 
-// MovedMITM says where MoveMITM put the lines.
+// MovedMITM says where MoveMITM put the lines and the rules.
 type MovedMITM struct {
 	// Policies are the names of the policies that got some.
 	Policies []string `json:"policies"`
 	// Added is a new policy that takes nothing, for the connections that no
-	// policy takes; "": one was there.
+	// policy takes; "": none was needed.
 	Added string `json:"added,omitempty"`
-	// Waiting are those of Policies whose lines are not used until the
+	// Waiting are those of Policies whose lines and rules are not used until the
 	// person says so (Policy.MITMHeld).
 	Waiting []string `json:"waiting,omitempty"`
 }
@@ -40,7 +41,11 @@ type MovedMITM struct {
 // it can take, and with them all that leave a site out or do something: it may
 // take a connection by another name of the site, that of an alias. (A site
 // that it takes only so is left alone then.) The whole list goes to a policy
-// that takes nothing (name, when there is none yet). c is not changed.
+// that takes nothing (name, when there is none yet).
+//
+// The content rules for all connections go to each policy that opens a site
+// they may be for. Those that are for none go to a policy that takes nothing,
+// where they wait for a site. c is not changed.
 func (c *Config) MoveMITM(name string) (*Config, MovedMITM, error) {
 	out, moved := new(Config), MovedMITM{Policies: []string{}}
 	b, err := json.Marshal(c)
@@ -66,8 +71,18 @@ func (c *Config) MoveMITM(name string) (*Config, MovedMITM, error) {
 		}
 	}
 	out.MITM.Domains, out.MITM.SiteRules = []string{}, nil
-	if len(list) == 0 {
+	rules := out.MITM.Rules
+	out.MITM.Rules = nil
+	if len(list)+len(rules) == 0 {
 		return out, moved, nil
+	}
+	got := func(p *Policy) {
+		if p.Name != moved.Added && !slices.Contains(moved.Policies, p.Name) {
+			moved.Policies = append(moved.Policies, p.Name)
+			if p.MITMHeld {
+				moved.Waiting = append(moved.Waiting, p.Name)
+			}
+		}
 	}
 	does := map[string]bool{} // whether a line does something, read once
 	did := func(l string) bool {
@@ -101,16 +116,14 @@ func (c *Config) MoveMITM(name string) (*Config, MovedMITM, error) {
 				p.MITMHeld = true
 			}
 			p.MITM = append(lines, p.MITM...)
-			moved.Policies = append(moved.Policies, p.Name)
-			if p.MITMHeld {
-				moved.Waiting = append(moved.Waiting, p.Name)
-			}
+			got(p)
 		}
 	}
-	rest := false
+	rest := len(list) == 0 // whether one that takes nothing has the lines
 	for i := range out.Policies {
 		p := &out.Policies[i]
 		switch {
+		case len(list) == 0:
 		case !p.TakesNothing():
 			add(p, out.linesFor(*p, list))
 		case len(p.MITM) > 0: // the first one that is on counts
@@ -118,8 +131,25 @@ func (c *Config) MoveMITM(name string) (*Config, MovedMITM, error) {
 			add(p, list)
 		}
 	}
-	if !rest {
-		p := Policy{ID: 1, Name: name, Enabled: true, Action: ActionDirect, MITM: list}
+	placed := make([]bool, len(rules))
+	give := func(p *Policy, which func(int) bool) {
+		var more []ContentRule
+		for i, r := range rules {
+			if !which(i) {
+				continue
+			}
+			placed[i] = true
+			if !slices.ContainsFunc(p.Content, r.same) { // moved before
+				more = append(more, r)
+			}
+		}
+		if len(more) > 0 {
+			p.Content = append(more, p.Content...)
+			got(p)
+		}
+	}
+	newRest := func(lines []string) *Policy {
+		p := Policy{ID: 1, Name: name, Enabled: true, Action: ActionDirect, MITM: lines}
 		for _, q := range out.Policies {
 			p.ID = max(p.ID, q.ID+1)
 		}
@@ -128,8 +158,68 @@ func (c *Config) MoveMITM(name string) (*Config, MovedMITM, error) {
 			out.Profiles[i].Policies = append(out.Profiles[i].Policies, p.ID)
 		}
 		moved.Added = name
+		return &out.Policies[len(out.Policies)-1]
+	}
+	if !rest {
+		newRest(list)
+	}
+	for i := range out.Policies {
+		if p := &out.Policies[i]; len(p.MITM) > 0 {
+			opens := opensSites(p.MITM)
+			give(p, func(i int) bool { return rules[i].mayBeFor(opens) })
+		}
+	}
+	if slices.Contains(placed, false) {
+		var p *Policy
+		if i := slices.IndexFunc(out.Policies, func(p Policy) bool { return p.TakesNothing() }); i >= 0 {
+			p = &out.Policies[i]
+		} else {
+			p = newRest(nil)
+		}
+		was := slices.Clone(placed)
+		give(p, func(i int) bool { return !was[i] })
 	}
 	return out, moved, out.Validate()
+}
+
+// mayBeFor reports whether the rule may be for a site that opens is true for.
+func (r ContentRule) mayBeFor(opens func(match.Pattern) bool) bool {
+	all := true // it names no site, only some to leave out
+	for _, s := range r.Sites {
+		if strings.HasPrefix(s, "!") {
+			continue
+		}
+		all = false
+		_, host, _ := content.SplitSite(s)
+		if host == MITMAll || opens(match.Pattern{Kind: match.Suffix, Value: host}) {
+			return true
+		}
+	}
+	return all
+}
+
+// opensSites tells whether lines may open a site that a name covers, or below
+// it. When that cannot be told they may.
+func opensSites(lines []string) func(match.Pattern) bool {
+	var names []string
+	any := false
+	for _, line := range lines {
+		l, err := sitelist.Read(line)
+		if err != nil || l.Blank || l.Pattern.Negate || l.Action != nil && l.Action.Global {
+			continue
+		}
+		n, plain := plainName(l.Pattern)
+		any = any || !plain
+		names = append(names, n)
+	}
+	return func(p match.Pattern) bool { return any || related(names, strings.ToLower(p.Value)) }
+}
+
+// related reports whether a name is one of these, or below or above one.
+func related(names []string, n string) bool {
+	return slices.ContainsFunc(names, func(m string) bool {
+		return m == n || strings.HasSuffix(m, "."+n) || strings.HasSuffix(n, "."+m)
+	})
 }
 
 // split parts lines by a question about each: no, yes.
@@ -206,9 +296,7 @@ func (c *Config) takesSites(p Policy) func(match.Pattern) bool {
 		if !plain {
 			return len(names) > 0
 		}
-		return slices.ContainsFunc(names, func(m string) bool {
-			return m == n || strings.HasSuffix(m, "."+n) || strings.HasSuffix(n, "."+m)
-		})
+		return related(names, n)
 	}
 }
 

@@ -369,7 +369,7 @@ func TestPolicyMITM(t *testing.T) {
 	} {
 		was := *d.Config()
 		put(true, edit)
-		if got := d.Config().Intercepts(); len(got) != 1 || len(got[1]) != 1 {
+		if got := d.Config().Intercepts(); len(got) != 1 || len(got[1].Lines) != 1 {
 			t.Errorf("%v", got)
 		}
 		if err := d.SetConfig(&was); err != nil {
@@ -394,6 +394,73 @@ func TestPolicyMITM(t *testing.T) {
 	put(false, func(c *config.Config) { c.Policies[0].UID, c.Policies[0].MITM = "b", []string{"b.test"} })
 	if code := put(false, func(c *config.Config) { c.Policies[0].UID, c.Policies[0].MITM = "new", nil }); code != http.StatusOK || len(d.Config().Policies[0].MITM) != 0 {
 		t.Errorf("%d %+v", code, d.Config())
+	}
+}
+
+// So are their content rules.
+func TestPolicyContent(t *testing.T) {
+	rule := config.ContentRule{Name: "r", Direction: "download", Where: "body", Pattern: "x", Action: "block"}
+	cfg := config.Default()
+	cfg.Policies = []config.Policy{{ID: 1, UID: "a", Name: "A", Action: config.ActionDirect, MITM: []string{"a.test"}, Content: []config.ContentRule{rule}},
+		{ID: 2, UID: "b", Name: "B", Action: config.ActionDirect, Content: []config.ContentRule{rule}, MITMHeld: true}}
+	d, call := controlDaemon(t, cfg)
+	if err := d.SetConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+	far := httptest.NewServer(controlled(d.Handler()))
+	defer far.Close()
+	put := func(at bool, edit func(p []map[string]any)) int {
+		t.Helper()
+		var c map[string]any
+		var ps []map[string]any
+		b, _ := json.Marshal(d.Config())
+		json.Unmarshal(b, &c)
+		b, _ = json.Marshal(c["policies"])
+		json.Unmarshal(b, &ps)
+		edit(ps)
+		c["policies"] = ps
+		b, _ = json.Marshal(c)
+		if !at {
+			code, _ := call("PUT", "/v1/config", string(b))
+			return code
+		}
+		_, rev := d.ConfigAt()
+		code, _ := callAt(t, http.DefaultClient, "PUT", far.URL+"/v1/config?revision="+rev, string(b))
+		return code
+	}
+	kept := func(what string, code int) {
+		t.Helper()
+		if p := d.Config().Policies; code != http.StatusOK || len(p[0].Content) != 1 || len(p[1].Content) != 1 || p[0].MITMHeld || !p[1].MITMHeld || len(d.Config().Intercepts()) != 1 {
+			t.Errorf("%s: %d %+v", what, code, p)
+		}
+	}
+	for _, at := range []bool{false, true} {
+		kept("an app that knows none", put(at, func(p []map[string]any) {
+			for _, p := range p {
+				delete(p, "content")
+				delete(p, "mitm")
+				delete(p, "mitm_held")
+			}
+		}))
+		kept("one that knows the lines", put(at, func(p []map[string]any) {
+			for _, p := range p {
+				delete(p, "content")
+			}
+			p[1]["mitm"] = []string{}
+			delete(p[1], "mitm_held")
+		}))
+	}
+	for what, edit := range map[string]func(p []map[string]any){
+		"taken away": func(p []map[string]any) { p[0]["content"] = []any{} },
+		"changed":    func(p []map[string]any) { p[0]["content"].([]any)[0].(map[string]any)["pattern"] = "y" },
+		"let go":     func(p []map[string]any) { p[1]["mitm"], p[1]["mitm_held"] = []string{}, false },
+	} {
+		if code := put(true, edit); code != http.StatusForbidden {
+			t.Errorf("%s from afar: %d", what, code)
+		}
+	}
+	if code := put(false, func(p []map[string]any) { p[0]["content"], p[1]["content"] = []any{}, []any{} }); code != http.StatusOK || len(d.Config().Policies[0].Content) != 0 || d.Config().Policies[1].MITMHeld {
+		t.Errorf("%d %+v", code, d.Config().Policies)
 	}
 }
 
@@ -437,6 +504,15 @@ func TestMoveMITM(t *testing.T) {
 	}
 	if code, b := call("POST", "/v1/mitm/move", `{"name":"Rest"}`); code != http.StatusOK || !strings.Contains(b, `"policies":[]`) || len(d.Config().Policies) != 2 {
 		t.Errorf("again: %d %s", code, b)
+	}
+	// An older app wrote a rule for all.
+	now = d.Config()
+	now.MITM.Rules = []config.ContentRule{{Direction: "download", Where: "body", Pattern: "x", Sites: []string{"b.test"}}}
+	if err := d.SetConfig(now); err != nil {
+		t.Fatal(err)
+	}
+	if code, b := call("POST", "/v1/mitm/move", `{"name":"Rest"}`); code != http.StatusOK || !strings.Contains(b, `"policies":["A","Rest"]`) || len(d.Config().MITM.Rules) != 0 || len(d.Config().Policies[1].Content) != 1 {
+		t.Errorf("a rule: %d %s", code, b)
 	}
 }
 

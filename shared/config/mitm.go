@@ -55,7 +55,9 @@ type MITM struct {
 	// untouched.
 	BlockRefused bool `json:"block_refused,omitempty"`
 	// Rules look at and change what the intercepted sites are sent and
-	// answer.
+	// answer, whichever policy takes the connection: a list of before each
+	// policy had its own (Policy.Content). They come first, until MoveMITM
+	// shares them out.
 	Rules []ContentRule `json:"rules,omitempty"`
 	// KeepBodies is how much of one body live traffic keeps, in bytes: 0 is
 	// the start of texts and small pictures, KeepAll everything.
@@ -103,7 +105,9 @@ func (m *MITM) Validate() error {
 			}
 		}
 	}
-	return m.validateRules()
+	var err error
+	m.Rules, err = contentRules(m.Rules)
+	return err
 }
 
 // hostName is the name of a host. Some have a _, which browsers and

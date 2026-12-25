@@ -58,7 +58,7 @@ func TestLedSite(t *testing.T) {
 		c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 		set := func(line string) {
 			t.Helper()
-			if err := r.Configure(config.MITM{On: true}, map[int][]string{1: {line}}); err != nil {
+			if err := r.Configure(config.MITM{On: true}, lists(map[int][]string{1: {line}})); err != nil {
 				t.Fatal(err)
 			}
 			c.CloseIdleConnections()
@@ -122,7 +122,7 @@ func TestLedSite(t *testing.T) {
 			t.Errorf("%v: led without the policy's own list", protos)
 		}
 		// Nor is a site opened whose name has to stay hidden and cannot.
-		r.Configure(config.MITM{On: true, ECHOnly: true}, map[int][]string{1: {"*"}})
+		r.Configure(config.MITM{On: true, ECHOnly: true}, lists(map[int][]string{1: {"*"}}))
 		c.CloseIdleConnections()
 		if _, _, err := ask("old.test"); err == nil || r.Status().NoECH == 0 {
 			t.Errorf("%v: no ECH: %v", protos, err)
@@ -146,7 +146,7 @@ func TestLedSilentSite(t *testing.T) {
 		}
 	})
 	r := newRig(t, s, config.MITM{})
-	r.Configure(config.MITM{On: true}, map[int][]string{1: {"old.test"}})
+	r.Configure(config.MITM{On: true}, lists(map[int][]string{1: {"old.test"}}))
 	r.to = secretName
 	for i := range 3 { // the second time it is known
 		c, err := tls.Dial("tcp", r.ln.Addr().String(), &tls.Config{ServerName: "old.test", RootCAs: r.trusted()})
@@ -169,8 +169,8 @@ func TestLedEnds(t *testing.T) {
 		io.WriteString(c, "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n")
 		io.Copy(c, b)
 	})
-	set := func(lists map[int][]string) {
-		if err := r.Configure(config.MITM{On: true, Domains: []string{"*"}}, lists); err != nil {
+	set := func(own map[int][]string) {
+		if err := r.Configure(config.MITM{On: true, Domains: []string{"*"}}, lists(own)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -206,8 +206,8 @@ func TestLedEnds(t *testing.T) {
 func TestLedBytesEnd(t *testing.T) {
 	r, _ := rulesRig(t, []string{"http/1.1"}, config.MITM{}, func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, "ok") })
 	r.to = "example.com"
-	set := func(lists map[int][]string) {
-		if err := r.Configure(config.MITM{On: true, Domains: []string{"*"}}, lists); err != nil {
+	set := func(own map[int][]string) {
+		if err := r.Configure(config.MITM{On: true, Domains: []string{"*"}}, lists(own)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -241,7 +241,7 @@ func TestLedBytesEnd(t *testing.T) {
 func TestLedHeld(t *testing.T) {
 	for _, protos := range [][]string{{"h2", "http/1.1"}, {"http/1.1"}} {
 		r, c := rulesRig(t, protos, config.MITM{}, func(w http.ResponseWriter, req *http.Request) { io.WriteString(w, "hello from "+req.Host) })
-		if err := r.Configure(config.MITM{On: true}, map[int][]string{1: {"old.test"}}); err != nil {
+		if err := r.Configure(config.MITM{On: true}, lists(map[int][]string{1: {"old.test"}})); err != nil {
 			t.Fatal(err)
 		}
 		r.to = "example.com"
@@ -289,4 +289,13 @@ func TestReopenedStaysHidden(t *testing.T) {
 		}
 		c.Close()
 	}
+}
+
+// lists are policies that only have lines.
+func lists(of map[int][]string) map[int]config.Intercept {
+	out := map[int]config.Intercept{}
+	for id, l := range of {
+		out[id] = config.Intercept{Lines: l}
+	}
+	return out
 }

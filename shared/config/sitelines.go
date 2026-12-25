@@ -80,13 +80,22 @@ func (c *Config) OldSiteLines() error {
 	return nil
 }
 
-// Intercepts are the lists of the policies that have one in use here, by the
+// HasMITM reports whether the policy says something about interception.
+func (p *Policy) HasMITM() bool { return len(p.MITM)+len(p.Content) > 0 }
+
+// Intercept is what a policy says about interception.
+type Intercept struct {
+	Lines   []string      // Policy.MITM
+	Content []ContentRule // Policy.Content
+}
+
+// Intercepts is that of the policies that have some in use here, by the
 // policy's id.
-func (c *Config) Intercepts() map[int][]string {
-	out := map[int][]string{}
+func (c *Config) Intercepts() map[int]Intercept {
+	out := map[int]Intercept{}
 	for _, p := range c.Policies {
-		if len(p.MITM) > 0 && !p.MITMHeld {
-			out[p.ID] = p.MITM
+		if p.HasMITM() && !p.MITMHeld {
+			out[p.ID] = Intercept{p.MITM, p.Content}
 		}
 	}
 	return out

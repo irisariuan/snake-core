@@ -56,3 +56,27 @@ func TestContentRules(t *testing.T) {
 		}
 	}
 }
+
+// A policy's own are checked as those for all.
+func TestPolicyContent(t *testing.T) {
+	c := Default()
+	good := ContentRule{Direction: ContentDownload, Where: ContentBody, Pattern: "x", Sites: []string{" Example.com/ "}}
+	c.Policies = []Policy{{ID: 1, Name: "A", Action: ActionDirect, Content: []ContentRule{good}, MITMHeld: true}}
+	if err := c.Validate(); err != nil || c.Policies[0].Content[0].Sites[0] != "example.com" || !c.Policies[0].MITMHeld || good.Sites[0] != " Example.com/ " {
+		t.Fatalf("%v %+v", err, c.Policies)
+	}
+	bad := good
+	bad.Pattern = ""
+	for _, rules := range [][]ContentRule{{good, bad}, make([]ContentRule, MaxContentRules+1)} {
+		c.Policies[0].Content = rules
+		if c.Validate() == nil {
+			t.Errorf("%d rules were taken", len(rules))
+		}
+	}
+	x, y := good, good
+	x.Sites, x.Apps = nil, []string{}
+	y.Sites = []string{}
+	if !SameContent([]ContentRule{x}, []ContentRule{y}) || SameContent([]ContentRule{x}, []ContentRule{good}) || SameContent([]ContentRule{x}, nil) {
+		t.Error("compared wrongly")
+	}
+}
