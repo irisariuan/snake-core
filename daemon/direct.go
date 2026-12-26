@@ -878,13 +878,40 @@ func (d *Daemon) lookDirect(ctx context.Context, cfg *config.Config, home *homeR
 				}
 			}
 		}
+		d.mu.Lock()
+		d.away = nil
+		d.eng.SetAwayDirect(nil)
+		d.mu.Unlock()
+		return
+	}
+	m := map[int]awayPath{}
+	for _, a := range away {
+		if p := paths[a.spec.key()]; p != nil {
+			m[a.use.policy] = awayPath{a.use, p}
+		}
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.cfg == nil {
+		return // closed meanwhile
+	}
+	d.away = m
+	d.keepAwayLocked(d.cfg)
+}
+
+// keepAwayLocked gives the engine the direct paths away from home that lead
+// where cfg sends their policies now: another profile may have another exit.
+// d.mu is held.
+func (d *Daemon) keepAwayLocked(cfg *config.Config) {
+	if len(d.away) == 0 {
 		d.eng.SetAwayDirect(nil)
 		return
 	}
+	now := awayUses(cfg)
 	m := map[int]engine.Tunnel{}
-	for _, a := range away {
-		if p := paths[a.spec.key()]; p != nil {
-			m[a.policy] = p
+	for policy, p := range d.away {
+		if slices.Contains(now, p.use) {
+			m[policy] = p.path
 		}
 	}
 	d.eng.SetAwayDirect(m)
@@ -893,8 +920,22 @@ func (d *Daemon) lookDirect(ctx context.Context, cfg *config.Config, home *homeR
 // awayDirect is a direct path away from home and the device's policy
 // whose connections race on it.
 type awayDirect struct {
-	spec   directSpec
+	spec directSpec
+	use  awayUse
+}
+
+// awayUse is where a policy of the device hands its connections away from
+// home: a saved router's policy (rp), and the tunnel picked in it.
+type awayUse struct {
+	router string
+	rp     string
+	tunnel string
 	policy int
+}
+
+type awayPath struct {
+	use  awayUse
+	path engine.Tunnel
 }
 
 // homeRouter is the saved router the device is at.
@@ -1012,23 +1053,14 @@ func (d *Daemon) askAgain() {
 	d.followsAgain()
 }
 
-// awayDirects: away from home, each policy that hands its connections
-// to a saved router (via) whose place at that router is one of its
-// policies, when that policy is direct, gets a direct path; the router
-// is asked through the device's tunnel to it.
-func (d *Daemon) awayDirects(ctx context.Context, cfg *config.Config) (out []awayDirect) {
-	type use struct {
-		router string
-		rp     string
-		tunnel string
-		policy int
-	}
-	var uses []use
+// awayUses are the uses of the policies that run away from home now.
+func awayUses(cfg *config.Config) (uses []awayUse) {
+	prof, _ := cfg.ProfileAt("")
 	for _, p := range cfg.Policies {
-		if !cfg.MayRun(p) {
+		if !cfg.On(p, prof) {
 			continue
 		}
-		p = cfg.Effective(p)
+		p = cfg.EffectiveIn(p, prof)
 		pl := cfg.PlaceOf(p, "")
 		if pl.Action != config.ActionVia || pl.Via == "" {
 			continue
@@ -1037,8 +1069,17 @@ func (d *Daemon) awayDirects(ctx context.Context, cfg *config.Config) (out []awa
 		if at.Action != config.PlaceRouterPolicy || at.RouterPolicy == "" {
 			continue
 		}
-		uses = append(uses, use{pl.Via, at.RouterPolicy, at.RouterTunnel, p.ID})
+		uses = append(uses, awayUse{pl.Via, at.RouterPolicy, at.RouterTunnel, p.ID})
 	}
+	return uses
+}
+
+// awayDirects: away from home, each policy that hands its connections
+// to a saved router (via) whose place at that router is one of its
+// policies, when that policy is direct, gets a direct path; the router
+// is asked through the device's tunnel to it.
+func (d *Daemon) awayDirects(ctx context.Context, cfg *config.Config) (out []awayDirect) {
+	uses := awayUses(cfg)
 	if len(uses) == 0 {
 		return nil
 	}
@@ -1071,7 +1112,7 @@ func (d *Daemon) awayDirects(ctx context.Context, cfg *config.Config) (out []awa
 			continue
 		}
 		saved, _ := cfg.SavedRouter(u.router)
-		out = append(out, awayDirect{directSpec{router: u.router, routerName: saved.Name, policy: rp, tunnel: u.tunnel, tunnelName: name, away: true, client: clients[u.router]}, u.policy})
+		out = append(out, awayDirect{directSpec{router: u.router, routerName: saved.Name, policy: rp, tunnel: u.tunnel, tunnelName: name, away: true, client: clients[u.router]}, u})
 	}
 	return out
 }

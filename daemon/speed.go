@@ -111,7 +111,7 @@ func (d *Daemon) stopSpeedLocked() {
 func (d *Daemon) freeChoiceLocked(id string) {
 	for _, p := range d.cfg.Policies {
 		c, ok := d.picks[p.ID]
-		if ok && c.by != config.SelectLatency && slices.Contains(d.cfg.Effective(p).Tunnels, id) {
+		if ok && c.by != config.SelectLatency && slices.ContainsFunc(d.cfg.Ways(p), func(w config.Policy) bool { return slices.Contains(w.Tunnels, id) }) {
 			c.since = time.Time{}
 			d.picks[p.ID] = c
 		}

@@ -156,7 +156,7 @@ func healthNeeds(cfg *config.Config, at string) map[string]healthNeed {
 		if !cfg.On(p, prof) {
 			continue
 		}
-		p = cfg.Effective(p)
+		p = cfg.EffectiveIn(p, prof)
 		pl := cfg.PlaceOf(p, at)
 		// The tunnel to a router comes first whatever a check says, so
 		// only the ones after it count.

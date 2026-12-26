@@ -93,7 +93,8 @@ func (d *Daemon) Path(ctx context.Context, policy int) (Path, error) {
 		if offline {
 			break
 		}
-		p = cfg.Effective(p)
+		prof, _ := cfg.ProfileAt(at)
+		p = cfg.EffectiveIn(p, prof)
 		key, away := at, false
 		if pl := cfg.PlaceOf(p, at); pl.Action == config.ActionVia {
 			key, away = pl.Via, true

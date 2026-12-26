@@ -74,6 +74,9 @@ type Policy struct {
 	ID      int    `json:"id"`
 	Name    string `json:"name"`
 	Enabled bool   `json:"enabled"`
+	// Exit is the id of the exit its connections take, unless the profile
+	// that runs names another (Profile.Exits). "": the settings below say.
+	Exit string `json:"exit,omitempty"`
 	// Action is what the policy does away from saved routers: tunnel
 	// (default), via (Via), direct or block. See Place.
 	Action string `json:"action,omitempty"`
@@ -330,7 +333,15 @@ func (c *Config) RouterMatters() bool {
 	if c.Mode == ModeConnected {
 		return true
 	}
+	for _, e := range c.Exits {
+		if e.Kind == ExitRouter {
+			return true
+		}
+	}
 	for _, p := range c.Policies {
+		if p.Exit != "" {
+			continue // its older settings say the same, for every place
+		}
 		if p.Action == ActionVia || p.OtherRouters.Action != "" {
 			return true
 		}
@@ -579,8 +590,12 @@ func (c *Config) chosen(l Leak) Leak {
 // Effective is the policy as it routes: its unset settings filled in
 // from its folder, then from the folders that folder is in (innermost
 // first), then from the global settings; and turned off with any of
-// those folders.
-func (c *Config) Effective(p Policy) Policy {
+// those folders. A policy with an exit (Policy.Exit) takes that instead.
+// While a profile runs, EffectiveIn says what counts.
+func (c *Config) Effective(p Policy) Policy { return c.EffectiveIn(p, nil) }
+
+// byLevels is Effective for a policy without an exit.
+func (c *Config) byLevels(p Policy) Policy {
 	base := c.Global
 	base.Leak.OwnDoT, base.Leak.OwnDoH, base.Leak.DoHCanary = false, false, nil
 	base.Leak = c.chosen(base.Leak)
@@ -836,6 +851,14 @@ type Config struct {
 	OtherDNS string `json:"other_dns,omitempty"`
 	// Global settings fill in what folders and policies leave unset.
 	Global Settings `json:"global,omitzero"`
+	// Exits are the ways out that policies share; see Exit.
+	Exits []Exit `json:"exits,omitempty"`
+	// UseExits: every policy goes by an exit. Validate makes them for those
+	// that have none, of their settings, without changing where they go.
+	UseExits bool `json:"use_exits,omitempty"`
+	// ExitsKnown is sent by a program that shows and changes exits, with
+	// the settings it changed (KeepExits). It is never saved.
+	ExitsKnown bool `json:"exits_known,omitempty"`
 	// Folders organise the policy list and carry settings for their
 	// policies.
 	Folders []Folder `json:"folders,omitempty"`
@@ -1154,6 +1177,16 @@ func (c *Config) validate() error {
 			c.Routers[i].Tunnel = ""
 		}
 	}
+	if err := c.validateProfiles(); err != nil {
+		return err
+	}
+	c.ExitsKnown = false
+	c.dropExits()
+	c.makeExits()
+	if err := c.checkExits(ids); err != nil {
+		return err
+	}
+	c.mirrorExits()
 	lists := map[string]bool{}
 	for _, l := range c.RuleLists {
 		if l.Name == "" {
@@ -1312,7 +1345,7 @@ func (c *Config) validate() error {
 		return err
 	}
 	c.QuotedSites = len(c.siteLines()) > 0
-	return c.validateProfiles()
+	return nil
 }
 
 // checkPlaces checks a policy's per-place actions.

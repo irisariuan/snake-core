@@ -156,6 +156,11 @@ type policy struct {
 	// own is the policy's own switch, which counts while no profile
 	// runs (a profile has its own set: config.Config.On).
 	own bool
+	// exit is the exit (config.Policy.ExitIn) that p is with. exits: the
+	// policy has others in other profiles, each compiled as a policy of its
+	// own, and this one runs only where it has this one.
+	exit  string
+	exits bool
 	// apps are the apps the policy takes (not those only named for site
 	// rules, route=false).
 	apps, noApps []config.AppRule
@@ -279,8 +284,9 @@ func NewCompiled(c *config.Config, asn ASNPrefixes, rules func(policy int) *rule
 		if p.TakesNothing() && !p.MITMHeld && sitelist.Says(c.SiteLines(p)) {
 			e.rests = append(e.rests, policy{p: p, own: own})
 		}
-		p = c.Effective(p)
-		pol := policy{p: p, own: own}
+		exits, ways := c.ExitsOn(p), c.Ways(p)
+		p = ways[0]
+		pol := policy{p: p, own: own, exit: exits[0]}
 		limited := false
 		tagged := map[string][]config.AppRule{}
 		for _, a := range p.Apps {
@@ -336,13 +342,18 @@ func NewCompiled(c *config.Config, asn ASNPrefixes, rules func(policy int) *rule
 			}
 			e.Unsupported = append(e.Unsupported, p.Name+": "+strings.Join(names, ", ")+": not applied until the address list is downloaded")
 		}
-		if pol.rules.ReverseDNS() && c.PlaceOf(p, "").Action != config.ActionTunnel {
+		if pol.rules.ReverseDNS() && !slices.ContainsFunc(ways, func(w config.Policy) bool { return c.PlaceOf(w, "").Action == config.ActionTunnel }) {
 			e.Unsupported = append(e.Unsupported, p.Name+": matchreversedns= is not applied: the policy has no tunnel of its own to ask for the name through")
 		}
 		if pol.rules.Shares() {
 			e.Shares = append(e.Shares, Share{p.Name, pol.rules.ShareNames()})
 		}
-		e.pols = append(e.pols, pol)
+		// The policy once for each exit it has in some profile: only one of
+		// them runs at a time.
+		for i, w := range ways {
+			pol.p, pol.exit, pol.exits = w, exits[i], len(ways) > 1
+			e.pols = append(e.pols, pol)
+		}
 	}
 	slices.Sort(e.ASNs)
 	e.ASNs = slices.Compact(e.ASNs)
@@ -351,6 +362,9 @@ func NewCompiled(c *config.Config, asn ASNPrefixes, rules func(policy int) *rule
 
 // runs: the policy is on, by the profile that runs or its own switch.
 func (p *policy) runs(prof *config.Profile) bool {
+	if p.exits && p.p.ExitIn(prof) != p.exit {
+		return false
+	}
 	if prof != nil {
 		return prof.Has(p.p.ID)
 	}

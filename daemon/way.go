@@ -265,7 +265,7 @@ func (d *Daemon) policyWaysLocked(at string, paused bool, ds []DirectStatus) []P
 		case paused:
 			w.State, w.Text = WayPaused, "Paused"
 		default:
-			d.policyWayLocked(&w, cfg.Effective(p), at, ds, silent)
+			d.policyWayLocked(&w, cfg.EffectiveIn(p, prof), at, ds, silent)
 		}
 		out = append(out, w)
 	}
@@ -458,12 +458,16 @@ func recordWay(cfg *config.Config, r engine.Record) string {
 	}
 	if v.Via != "" {
 		if rt, ok := routerByName(cfg, v.Via); ok && rt.Tunnel == r.Via {
-			policy := ""
+			policy, at := "", ""
+			if here, ok := routerByName(cfg, v.Place); ok {
+				at = here.Key
+			}
+			prof, _ := cfg.ProfileAt(at)
 			for _, p := range cfg.Policies {
 				if p.ID != v.Policy {
 					continue
 				}
-				if rp := cfg.PlaceOf(p, rt.Key); rp.Action == config.PlaceRouterPolicy {
+				if rp := cfg.PlaceOf(cfg.EffectiveIn(p, prof), rt.Key); rp.Action == config.PlaceRouterPolicy {
 					policy = rp.RouterPolicy
 				}
 			}

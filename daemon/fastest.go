@@ -99,11 +99,12 @@ func (d *Daemon) pickLocked(policy int, by string, tunnels []string, short bool,
 // returns the tunnels to try first by policy. d.mu is held.
 func (d *Daemon) picksLocked(now time.Time) map[int]string {
 	picks, first := map[int]pick{}, map[int]string{}
+	prof, _ := d.cfg.ProfileAt(d.eng.At())
 	for _, own := range d.cfg.Policies {
-		if !own.Measured() {
+		p := d.cfg.EffectiveIn(own, prof)
+		if !p.Measured() {
 			continue
 		}
-		p := d.cfg.Effective(own)
 		was := d.picks[p.ID]
 		var usable []string
 		short := false
@@ -132,7 +133,7 @@ func (d *Daemon) picksLocked(now time.Time) map[int]string {
 			}
 			continue
 		}
-		c := d.pickLocked(p.ID, own.Selection, usable, short, now)
+		c := d.pickLocked(p.ID, p.Selection, usable, short, now)
 		if c.id == "" {
 			continue
 		}

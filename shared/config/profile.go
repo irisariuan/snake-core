@@ -22,11 +22,18 @@ type Profile struct {
 	// Policies are the ids of the policies that are on in this profile.
 	// They keep the policy list's order (first match wins).
 	Policies []int `json:"policies"`
+	// Exits are the exits that policies have while this profile runs, by the
+	// policies' ids, where they are other than the policy's own (Policy.Exit).
+	Exits map[int]string `json:"exits,omitempty"`
 	// UID is the profile's identity on all of the person's devices, as
 	// Policy.UID.
 	UID string `json:"uid,omitempty"`
 	// From is set on the profile that follows a router's policies.
 	From *Origin `json:"from,omitempty"`
+	// Beside is the id of the profile that follows a router and that this one
+	// was made from (makeExits): what the router adds or switches changes in
+	// both. 0: none.
+	Beside int `json:"beside,omitempty"`
 }
 
 // Has reports whether the profile uses the policy.
@@ -168,6 +175,11 @@ func (c *Config) validateProfiles() error {
 			routers = append(routers, k)
 		}
 		p.Routers = routers
+	}
+	for i := range c.Profiles {
+		if p := &c.Profiles[i]; !ids[p.Beside] || p.Beside == p.ID {
+			p.Beside = 0
+		}
 	}
 	if !ids[c.DefaultProfile] {
 		c.DefaultProfile = 0
