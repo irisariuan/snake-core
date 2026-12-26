@@ -326,9 +326,11 @@ func (c *Config) KeepExits(was *Config) {
 		before[p.ID] = p
 	}
 	changed := map[int]bool{}
+	stays := map[int]bool{} // it is the policy that had the id before
 	for i := range c.Policies {
 		p := &c.Policies[i]
 		old, ok := before[p.ID]
+		stays[p.ID] = ok && (p.UID == old.UID && p.UID != "" || (p.UID == "" || old.UID == "") && nameKey(p.Name) == nameKey(old.Name))
 		if ok && !sent {
 			p.Exit = old.Exit
 		}
@@ -342,10 +344,22 @@ func (c *Config) KeepExits(was *Config) {
 			p.Exits, p.Beside = old.Exits, old.Beside
 		}
 		p.Exits = maps.Clone(p.Exits)
-		if p.ID != c.DefaultProfile && len(p.Routers) == 0 {
-			continue // only picked by hand: the older settings do not say what it does
+		// The older settings do not say what one does that is only picked by
+		// hand: there the policies keep what they had.
+		_, had := was.Profile(p.ID)
+		byHand := had && p.ID != c.DefaultProfile && len(p.Routers) == 0
+		maps.DeleteFunc(p.Exits, func(id int, _ string) bool { return changed[id] && !(byHand && stays[id]) })
+		if !byHand {
+			continue
 		}
-		maps.DeleteFunc(p.Exits, func(id int, _ string) bool { return changed[id] })
+		for id := range changed {
+			if exit := before[id].Exit; stays[id] && exit != "" && p.Exits[id] == "" {
+				if p.Exits == nil {
+					p.Exits = map[int]string{}
+				}
+				p.Exits[id] = exit
+			}
+		}
 	}
 	c.routersGone(was)
 }

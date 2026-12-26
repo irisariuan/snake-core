@@ -41,6 +41,14 @@ func TestFollowBesideProfile(t *testing.T) {
 	more := router
 	more.Policies = slices.Clone(router.Policies)
 	more.Policies[0].Enabled = !more.Policies[0].Enabled
+	// The person had switched it in the router's profile before.
+	first := m[testRouter].IDs[more.Policies[0].ID]
+	prof, _ = c.Profile(flat)
+	if prof.Has(first) {
+		prof.Policies = slices.DeleteFunc(slices.Clone(prof.Policies), func(id int) bool { return id == first })
+	} else {
+		prof.Policies = append(slices.Clone(prof.Policies), first)
+	}
 	added := more.Policies[1]
 	added.ID, added.Name, added.Enabled = 77, "Added", true
 	more.Policies = append(more.Policies, added)

@@ -452,21 +452,41 @@ func TestExitKeepsDNSChoice(t *testing.T) {
 }
 
 // An older app changes a policy: a profile that is only picked by hand keeps
-// the exit that app could not see.
+// the exit that app could not see, but another policy with its number does not
+// get it.
 func TestOlderKeepsPicked(t *testing.T) {
-	was := oneExit(ExitDirect, "open")
-	was.Profiles = append(was.Profiles, Profile{ID: 2, Name: "Work", Policies: []int{1}, Exits: map[int]string{1: "kill"}})
-	was.ProfilePick = 2
-	if err := was.Validate(); err != nil {
-		t.Fatal(err)
-	}
-	c := older(t, was)
-	c.Policies[0].Leak.DoHCanary = Ptr(true)
-	c.KeepExits(was)
-	if err := c.Validate(); err != nil {
-		t.Fatal(err)
-	}
-	if prof, _ := c.ProfileAt(""); prof.Exits[1] != "kill" {
-		t.Errorf("%+v", c.Profiles)
+	for _, own := range []bool{true, false} {
+		was := oneExit(ExitDirect, "open")
+		was.Profiles = append(was.Profiles, Profile{ID: 2, Name: "Work", Policies: []int{1}, Exits: map[int]string{1: "kill"}})
+		if own { // Work has the policy's own exit, away another one
+			was.Policies[0].Exit = "kill"
+			was.Profiles[1].Exits = nil
+			was.Profiles = append(was.Profiles, Profile{ID: 3, Name: "Away", Policies: []int{1}, Exits: map[int]string{1: ExitDirect}})
+			was.DefaultProfile = 3
+		}
+		was.ProfilePick = 2
+		if err := was.Validate(); err != nil {
+			t.Fatal(err)
+		}
+		c := older(t, was)
+		c.Policies[0].Leak.DoHCanary = Ptr(true)
+		c.KeepExits(was)
+		if err := c.Validate(); err != nil {
+			t.Fatal(err)
+		}
+		prof, _ := c.ProfileAt("")
+		if id := c.Policies[0].ExitIn(prof); id != "kill" {
+			t.Errorf("own %v: %q", own, id)
+		}
+		c = older(t, was)
+		c.Policies[0] = Policy{ID: 1, Name: "Another", Enabled: true, Action: ActionBlock}
+		c.KeepExits(was)
+		if err := c.Validate(); err != nil {
+			t.Fatal(err)
+		}
+		prof, _ = c.ProfileAt("")
+		if id := c.Policies[0].ExitIn(prof); id != ExitBlock {
+			t.Errorf("own %v: another policy has %q", own, id)
+		}
 	}
 }

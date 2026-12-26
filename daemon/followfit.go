@@ -524,6 +524,7 @@ func (f *followed) put(cfg *config.Config, saved config.Router, x found, next *n
 	})
 	f.putLists(cfg, saved, x)
 	f.putExtensions(cfg, saved, x)
+	before, had := f.On, f.IDs
 	old, members := f.putPolicies(cfg, saved, x, next)
 	f.dropLists(cfg, x)
 	f.dropExtensions(cfg, x)
@@ -540,25 +541,29 @@ func (f *followed) put(cfg *config.Config, saved config.Router, x found, next *n
 	// The others stay where they are, so that nothing has changed when
 	// nothing did.
 	gone := func(id int) bool { return old[id] && !slices.Contains(members, id) }
-	was := slices.Clone(prof.Policies)
-	var added []int
+	prof.Policies = slices.DeleteFunc(prof.Policies, gone)
 	for _, id := range members {
-		if !slices.Contains(was, id) {
-			added = append(added, id)
+		if !slices.Contains(prof.Policies, id) {
+			prof.Policies = append(prof.Policies, id)
 		}
 	}
-	prof.Policies = append(slices.DeleteFunc(prof.Policies, gone), added...)
+	// The profiles made beside it take what the router added or switched: the
+	// person may have switched the rest in one of them alone.
 	for i := range cfg.Profiles {
 		p := &cfg.Profiles[i]
 		if p.Beside != prof.ID {
 			continue
 		}
-		p.Policies = slices.DeleteFunc(p.Policies, func(id int) bool { return slices.Contains(was, id) && gone(id) })
-		for _, id := range added {
-			if !slices.Contains(p.Policies, id) {
+		for rp, id := range f.IDs {
+			if had[rp] == id && before[rp] == f.On[rp] {
+				continue
+			}
+			p.Policies = slices.DeleteFunc(p.Policies, func(x int) bool { return x == id })
+			if slices.Contains(members, id) {
 				p.Policies = append(p.Policies, id)
 			}
 		}
+		slices.Sort(p.Policies)
 	}
 }
 
