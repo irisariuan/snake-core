@@ -467,6 +467,65 @@ func TestViewer(t *testing.T) {
 	}
 }
 
+// A stream shows while it goes on, and the app gets each part at once.
+func TestViewerStream(t *testing.T) {
+	for _, proto := range []string{"h2", "http/1.1"} {
+		t.Run(proto, func(t *testing.T) {
+			hub := &inspect.Hub{}
+			hub.SetContent(true)
+			hub.After(0)
+			more := make(chan string)
+			c := relayFixture(t, proto, nil, hub, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				w.(http.Flusher).Flush()
+				for s := range more {
+					_, _ = io.WriteString(w, s)
+					w.(http.Flusher).Flush()
+				}
+			}))
+			defer func() {
+				if more != nil {
+					close(more)
+				}
+			}()
+			res, err := c.Get("https://site.test/events")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer res.Body.Close()
+			until := func(what string, ok func(inspect.Event) bool) {
+				t.Helper()
+				for end := time.Now().Add(5 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+					var ev inspect.Event
+					if l := hub.After(0); len(l.Events) == 1 {
+						if ev, _ = hub.Event(l.Events[0].ID); ok(ev) {
+							return
+						}
+					}
+					if time.Now().After(end) {
+						t.Fatalf("%s: %+v", what, ev)
+					}
+				}
+			}
+			until("before anything came", func(e inspect.Event) bool { return e.Stream && e.Status == 200 && !e.Done })
+			for i, all := 0, ""; i < 2; i++ {
+				part := fmt.Sprintf("data: %d\n\n", i)
+				all += part
+				more <- part
+				b := make([]byte, len(part))
+				if _, err := io.ReadFull(res.Body, b); err != nil || string(b) != part {
+					t.Fatalf("%q %v", b, err)
+				}
+				until("while it goes on", func(e inspect.Event) bool { return e.RespBody == all && !e.Done })
+			}
+			close(more)
+			more = nil
+			_, _ = io.Copy(io.Discard, res.Body)
+			until("its end", func(e inspect.Event) bool { return e.Done && e.Stream && e.RespBody == "data: 0\n\ndata: 1\n\n" })
+		})
+	}
+}
+
 // Rules reach the connections they are for through Intercept.
 func TestRulesOfInterceptedConnection(t *testing.T) {
 	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

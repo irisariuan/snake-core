@@ -165,3 +165,12 @@ func FuzzOf(f *testing.F) {
 		}
 	})
 }
+
+func TestEvents(t *testing.T) {
+	b := of("text/event-stream; charset=utf-8", ": hi\nevent: delta\ndata: {\"t\": \"a\\u4f60\", \"n\": -1.5e+3, \"ok\": true}\n\ndata: [DONE]\ndata: {\"cut\": \"of")
+	want := "‹comment : hi\n›‹key event›: delta\n‹key data›: {‹key \"t\"›: ‹string \"a你\"›, ‹key \"n\"›: ‹number -1.5e+3›, ‹key \"ok\"›: ‹word true›}\n\n" +
+		"‹key data›: [‹word DONE›]\n‹key data›: {‹key \"cut\"›: ‹string \"of›"
+	if got := marked(b); got != want || b.Format != "SSE" {
+		t.Errorf("%s: %s", b.Format, got)
+	}
+}

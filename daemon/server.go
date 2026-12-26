@@ -2,6 +2,8 @@ package daemon
 
 import (
 	"crypto/rand"
+	"crypto/x509"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"net/netip"
@@ -15,6 +17,7 @@ import (
 	"github.com/irisariuan/snake-core/server"
 	"github.com/irisariuan/snake-core/shared/config"
 	"github.com/irisariuan/snake-core/shared/decide"
+	"github.com/irisariuan/snakey-protocol/snakey/auth"
 	"github.com/irisariuan/snakey-protocol/snakey/pair"
 )
 
@@ -411,6 +414,19 @@ func (d *Daemon) gatewayStatus() *gateway.Status {
 		return nil
 	}
 	return &st
+}
+
+// serverPin is the key of the snakey server set up as c, "" for none.
+func serverPin(c *config.Server) string {
+	b, _ := pem.Decode([]byte(c.Cert))
+	if b == nil {
+		return ""
+	}
+	cert, err := x509.ParseCertificate(b.Bytes)
+	if err != nil {
+		return ""
+	}
+	return auth.Pin(cert)
 }
 
 // serverStatus is the server's state, nil when none is set up.

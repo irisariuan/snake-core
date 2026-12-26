@@ -24,6 +24,7 @@ import (
 	"github.com/irisariuan/snake-core/shared/config"
 	"github.com/irisariuan/snake-core/shared/control"
 	"github.com/irisariuan/snake-core/shared/snakeypair"
+	"github.com/irisariuan/snake-core/shared/snakeyserve"
 	"github.com/irisariuan/snakey-protocol/snakey/auth"
 	"github.com/irisariuan/snakey-protocol/snakey/pair"
 )
@@ -362,6 +363,15 @@ func letIn(t *testing.T, d *Daemon, name string) (*http.Client, tls.Certificate,
 	return controller(t, id, tk.Pin, control.ALPN), id, tk.Pin
 }
 
+func learned(t *testing.T, path string) control.Computer {
+	t.Helper()
+	all, err := control.Computers(control.ComputersPath(path))
+	if err != nil || len(all) != 1 {
+		t.Fatalf("computers: %v %v", all, err)
+	}
+	return all[0]
+}
+
 // One daemon pairs with another by icons and manages it through the API
 // of its own apps, until the other removes it.
 func TestManageAnotherComputer(t *testing.T) {
@@ -412,6 +422,17 @@ func TestManageAnotherComputer(t *testing.T) {
 	}
 	if code, b := call("GET", on+"/server", ""); code != http.StatusOK || !strings.Contains(b, "revision") {
 		t.Errorf("server there: %d %s", code, b)
+	}
+	// What it says about itself stays known, also when it cannot be reached.
+	if code, b := call("GET", on+"/status", ""); code != http.StatusOK {
+		t.Errorf("status there: %d %s", code, b)
+	}
+	cert, _, pin, _ := snakeyserve.NewIdentity("server")
+	if got := serverPin(&config.Server{Cert: cert}); got != pin || serverPin(&config.Server{}) != "" {
+		t.Errorf("server pin %q, not %q", got, pin)
+	}
+	if got := learned(t, path).Known; got != (control.Known{System: runtime.GOOS}) {
+		t.Errorf("learned: %+v", got)
 	}
 	if code, b := call("PUT", on+"/server", `{"on":false,"mtu":1300}`); code != http.StatusOK || far.Server().Config.MTU != 1300 {
 		t.Errorf("set server there: %d %s", code, b)

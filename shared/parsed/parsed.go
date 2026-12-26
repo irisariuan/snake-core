@@ -99,6 +99,13 @@ func Of(e inspect.Event) Exchange {
 	if x.RespBody == nil {
 		x.RespBody = body(e.RespHeaders, e.RespBody, e.RespImage, e.RespCut)
 	}
+	// It was read as one that is cut, but is no less than what came by now.
+	if x.ReqBody != nil && e.ReqMore {
+		x.ReqBody.Cut = false
+	}
+	if x.RespBody != nil && e.RespMore {
+		x.RespBody.Cut = false
+	}
 	if e.HasContent && e.Done {
 		if x.ReqBody == nil && (e.Sent > 0 || e.ReqWhole != nil) {
 			x.ReqBody = &Body{Kind: LeftOut}
@@ -218,6 +225,8 @@ func body(headers []string, text string, picture []byte, cut bool) *Body {
 	switch b.Format = format(mt, text); b.Format {
 	case "JSON":
 		p.json(text)
+	case "SSE":
+		p.events(text)
 	case "HTML", "XML", "SVG":
 		p.markup(text, b.Format == "HTML")
 	case "JavaScript":
@@ -252,6 +261,8 @@ func format(mt, text string) string {
 	switch {
 	case mt == "image/svg+xml":
 		return "SVG"
+	case mt == "text/event-stream":
+		return "SSE"
 	case strings.HasSuffix(mt, "json"), strings.HasSuffix(mt, "json5"), strings.HasSuffix(mt, "json-seq"):
 		return "JSON"
 	// Much JSON is sent as something else.

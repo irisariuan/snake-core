@@ -24,7 +24,7 @@ import (
 //
 // API:
 //
-//	GET    /v1/computers         -> [{"id","name","addr","added"}]
+//	GET    /v1/computers         -> [{"id","name","addr","added", and what it said in its state (control.Known)}]
 //	GET    /v1/computers/nearby  computers waiting for a device -> [{"name","addr"}]
 //	POST   /v1/computers/pair    {"where":"address or snake-control:…","name":"this device","colors":true} -> {"id","enter"} or {"id","icons"}, as /v1/snakey/pair/join
 //	POST   /v1/computers/pair/{id}/answer  {"entered":[…]} or {"match":true} -> the computer, or {"error"}
@@ -188,7 +188,13 @@ func computerRoutes(mux *http.ServeMux, path string, dial dialFunc) {
 			bad(w, err)
 			return
 		}
-		passOn(w, r, c, dial)
+		status := passOn(w, r, c, dial)
+		if status == nil {
+			return
+		}
+		if k, err := control.ReadKnown(status); err == nil {
+			control.Learn(path, c, k) // only for showing it: next time then
+		}
 	})
 }
 
@@ -209,16 +215,17 @@ func pairedComputer(path string, j *snakeypair.Joining, v snakeypair.Verdict) (c
 
 // passOn makes the call r names on c and answers what c did. Each call
 // has a connection of its own: one kept open would not outlive this
-// device's capture starting or stopping, or another network.
-func passOn(w http.ResponseWriter, r *http.Request, c control.Computer, dial dialFunc) {
+// device's capture starting or stopping, or another network. When that
+// was its state, passOn returns it.
+func passOn(w http.ResponseWriter, r *http.Request, c control.Computer, dial dialFunc) (status []byte) {
 	conf, err := c.TLS()
 	if err != nil {
 		fail(w, http.StatusBadGateway, err.Error())
-		return
+		return nil
 	}
 	body, ok := readConfig(w, r)
 	if !ok {
-		return
+		return nil
 	}
 	wait := computerWait
 	if r.Method == http.MethodGet {
@@ -235,7 +242,7 @@ func passOn(w http.ResponseWriter, r *http.Request, c control.Computer, dial dia
 	req, err := http.NewRequestWithContext(ctx, r.Method, u, bytes.NewReader(body))
 	if err != nil {
 		fail(w, http.StatusBadRequest, err.Error())
-		return
+		return nil
 	}
 	for _, h := range []string{"Content-Type", "If-Match"} {
 		if v := r.Header.Get(h); v != "" {
@@ -247,7 +254,7 @@ func passOn(w http.ResponseWriter, r *http.Request, c control.Computer, dial dia
 		rev, err := serverRevision(r)
 		if err != nil {
 			fail(w, http.StatusBadRequest, err.Error())
-			return
+			return nil
 		}
 		if rev != "" {
 			req.Header.Set("If-Match", `"`+rev+`"`)
@@ -288,28 +295,32 @@ func passOn(w http.ResponseWriter, r *http.Request, c control.Computer, dial dia
 			msg["error"] = c.Name + " ended the connection: it may not let this device manage it any more"
 		}
 		failWith(w, http.StatusBadGateway, msg)
-		return
+		return nil
 	}
 	defer resp.Body.Close()
 	// WriteHeader panics for some, and the body of a 101 is the bare
 	// connection, which ctx does not end.
 	if resp.StatusCode < 200 || resp.StatusCode > 599 {
 		fail(w, http.StatusBadGateway, "the answer of "+c.Name+" is not valid")
-		return
+		return nil
 	}
 	out, err := io.ReadAll(io.LimitReader(resp.Body, computerMax+1))
 	if err != nil || len(out) > computerMax {
 		fail(w, http.StatusBadGateway, "the answer of "+c.Name+" did not arrive whole")
-		return
+		return nil
 	}
 	if resp.StatusCode == http.StatusForbidden && !strings.HasPrefix(resp.Header.Get("Content-Type"), "application/json") {
 		// Removed while connected: the computer's API refuses in JSON.
 		failWith(w, http.StatusBadGateway, refusedBy(c))
-		return
+		return nil
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(resp.StatusCode)
 	w.Write(out)
+	if call == "status" && r.Method == http.MethodGet && resp.StatusCode == http.StatusOK {
+		return out
+	}
+	return nil
 }
 
 func refusedBy(c control.Computer) map[string]any {
