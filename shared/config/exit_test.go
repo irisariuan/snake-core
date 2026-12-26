@@ -296,3 +296,156 @@ func TestCheckExits(t *testing.T) {
 		t.Error(err)
 	}
 }
+
+// older is c as a program from before exits sends it: without what it does
+// not know.
+func older(t *testing.T, c *Config) *Config {
+	t.Helper()
+	c = copied(t, c)
+	c.UseExits, c.Exits = false, nil
+	for i := range c.Policies {
+		c.Policies[i].Exit = ""
+	}
+	for i := range c.Profiles {
+		c.Profiles[i].Exits = nil
+	}
+	return c
+}
+
+// oneExit is a policy with the exit away at home, and the exit there on the
+// network of the router R.
+func oneExit(away, there string) *Config {
+	return &Config{Version: 1, UseExits: true,
+		Tunnels: []Tunnel{{ID: "a", Name: "A", Type: TypeWireGuard}, {ID: "b", Name: "B", Type: TypeWireGuard}},
+		Routers: []Router{{Key: "R", Name: "Flat", Tunnel: "a"}},
+		Exits: []Exit{{ID: "open", Name: "Open", Tunnels: []string{"b"}}, {ID: "kill", Name: "Kill", Tunnels: []string{"a"}, KillSwitch: true},
+			{ID: "bare", Name: "Bare", Kind: ExitRouter, Router: "R"}, {ID: "shut", Name: "Shut", Kind: ExitRouter, Router: "R", KillSwitch: true, Fallback: FallbackBlock},
+			{ID: "gone", Name: "Gone", Kind: ExitRouter, Router: "S", Missing: []Missing{{Kind: MissingRouter, ID: "S", Name: "S"}}}},
+		Policies: []Policy{{ID: 1, Name: "P", Enabled: true, Exit: away}},
+		Profiles: []Profile{{ID: 1, Name: "Home", Routers: []string{"R"}, Policies: []int{1}, Exits: map[int]string{1: there}}}}
+}
+
+// protects says how a policy keeps its traffic in at a place.
+func protects(c *Config, at string) string {
+	prof := c.automatic(at)
+	p := c.EffectiveIn(c.Policies[0], prof)
+	pl := c.PlaceOf(p, at)
+	switch {
+	case pl.Action == ActionDirect || pl.Action == PlaceRouterDecides || pl.Action == PlaceRouterPolicy:
+		return "open"
+	case pl.Action == ActionBlock || On(p.KillSwitch) || len(p.Missing) > 0:
+		return "closed"
+	case len(p.Tunnels) == 0:
+		return "open"
+	}
+	return "tunnel"
+}
+
+// An older helper, and an older app that changes anything, send nothing out
+// directly that an exit keeps in.
+func TestOlderKeepsIn(t *testing.T) {
+	ids := []string{ExitDirect, ExitBlock, "open", "kill", "bare", "shut", "gone"}
+	for _, away := range ids {
+		for _, there := range ids {
+			c := oneExit(away, there)
+			if err := c.Validate(); err != nil {
+				t.Fatalf("%s, %s: %v", away, there, err)
+			}
+			helper := older(t, c)
+			if err := helper.Validate(); err != nil {
+				t.Fatalf("%s, %s: an older helper: %v", away, there, err)
+			}
+			app := older(t, c)
+			app.Policies[0].Leak.DoHCanary = Ptr(true)
+			app.KeepExits(c)
+			if err := app.Validate(); err != nil {
+				t.Fatalf("%s, %s: an older app: %v", away, there, err)
+			}
+			for _, at := range []string{"", "R"} {
+				want := protects(c, at)
+				for who, x := range map[string]*Config{"helper": helper, "app": app} {
+					if got := protects(x, at); want == "closed" && got != "closed" || want == "tunnel" && got == "open" {
+						t.Errorf("%s, %s at %q: %s with exits, %s by an older %s", away, there, at, want, got, who)
+					}
+				}
+			}
+		}
+	}
+}
+
+// An older app forgets a router: the exits that lead there do not stop it, and
+// what the profiles say stays.
+func TestOlderForgetsRouter(t *testing.T) {
+	for _, drops := range []bool{true, false} {
+		was := oneExit(ExitDirect, "bare")
+		was.Exits = was.Exits[:3]
+		was.Profiles = append(was.Profiles, Profile{ID: 2, Name: "Work", Policies: []int{1}, Exits: map[int]string{1: "kill"}},
+			Profile{ID: 3, Name: "By hand", Policies: []int{1}, Exits: map[int]string{1: "shut"}})
+		was.Exits = append(was.Exits, Exit{ID: "shut", Name: "Shut", Kind: ExitRouter, Router: "R", Fallback: FallbackBlock}, Exit{ID: "spare", Name: "Spare", Kind: ExitRouter, Router: "R"})
+		if err := was.Validate(); err != nil {
+			t.Fatal(err)
+		}
+		c := copied(t, was)
+		if drops {
+			c = older(t, was)
+		}
+		c.Routers, c.Policies[0].AtRouters = nil, nil
+		c.Profiles[0].Routers = nil
+		c.KeepExits(was)
+		if err := c.Validate(); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := c.Exit("spare"); ok || len(was.Exits) != 5 {
+			t.Errorf("an exit to the forgotten router stayed: %+v", c.Exits)
+		}
+		if p := c.EffectiveIn(c.Policies[0], &c.Profiles[1]); p.Action != ActionTunnel || !On(p.KillSwitch) {
+			t.Errorf("in Work: %+v", p)
+		}
+		if p := c.EffectiveIn(c.Policies[0], &c.Profiles[2]); !On(p.KillSwitch) || len(p.Missing) != 1 {
+			t.Errorf("its router was forgotten: %+v", p)
+		}
+	}
+}
+
+// The profile a followed router has is also the one for away.
+func TestMakeExitsFollowedDefault(t *testing.T) {
+	c := oneExit("", "")
+	c.UseExits, c.Exits, c.Profiles[0].Exits = false, nil, nil
+	c.Policies[0] = Policy{ID: 1, Name: "P", Enabled: true, Action: ActionDirect, Tunnels: []string{"a"}, AtRouters: map[string]Place{"R": {Action: ActionTunnel}}}
+	c.Profiles[0].From, c.DefaultProfile = &Origin{Router: "R"}, 1
+	if err := c.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	x := copied(t, c)
+	x.UseExits = true
+	if err := x.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	for _, at := range []string{"", "R"} {
+		if want, got := answer(c, c.Policies[0], at, c.automatic(at)), answer(x, x.Policies[0], at, x.automatic(at)); got != want {
+			t.Errorf("at %q: %s, with exits %s", at, want, got)
+		}
+	}
+	if p := x.automatic("R"); p == nil || p.From == nil || x.automatic("").From != nil {
+		t.Errorf("%+v", x.Profiles)
+	}
+}
+
+// What a policy chose about encrypted DNS counts again when the device-wide
+// setting leaves it to the policies.
+func TestExitKeepsDNSChoice(t *testing.T) {
+	for _, use := range []bool{false, true} {
+		c := &Config{Version: 1, BlockDoT: BlockAlways, BlockDoH: BlockNever, UseExits: use, Tunnels: []Tunnel{{ID: "a", Name: "A", Type: TypeWireGuard}},
+			Policies: []Policy{{ID: 1, Name: "P", Enabled: true, Tunnels: []string{"a"}, Leak: Leak{BlockDoT: Ptr(true), BlockDoH: Ptr(true)}}}}
+		if err := c.Validate(); err != nil {
+			t.Fatal(err)
+		}
+		c.BlockDoT, c.BlockDoH = BlockPolicy, BlockPolicy
+		if err := c.Validate(); err != nil {
+			t.Fatal(err)
+		}
+		if l := c.Effective(c.Policies[0]).Leak; !On(l.BlockDoT) || !On(l.BlockDoH) {
+			t.Errorf("exits %v: %+v", use, l)
+		}
+	}
+}

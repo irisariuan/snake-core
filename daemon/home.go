@@ -162,6 +162,7 @@ func (d *Daemon) CheckHome(ctx context.Context) HomeStatus {
 			at = st.Key
 		}
 		d.eng.SetHome(at, routes)
+		d.sendHealthLocked() // another profile's exits may have another fastest tunnel
 		d.setLocalLocked(cfg, home)
 		if was != st.State {
 			d.logf("connected mode: %s%s", st.State, map[bool]string{true: " (" + st.Error + ")", false: ""}[st.Error != ""])
@@ -211,6 +212,7 @@ func (d *Daemon) applyHomeLocked(cfg *config.Config) {
 	}
 	d.home = st
 	d.eng.SetHome(at, routes)
+	d.keepAwayLocked(cfg)
 }
 
 // probeHome asks the network's router who it is and whether a tag on

@@ -276,8 +276,7 @@ func (c *Config) checkExit(where string, e *Exit) error {
 	case "", ExitTunnels, ExitDirect, ExitBlock:
 		e.Router, e.RouterPolicy, e.RouterTunnel, e.Fallback = "", "", "", ""
 	case ExitRouter:
-		lacks := slices.ContainsFunc(e.Missing, func(m Missing) bool { return m.Kind == MissingRouter && m.ID == e.Router })
-		if _, saved := c.SavedRouter(e.Router); !saved && !lacks {
+		if c.lostRouter(*e) {
 			return fmt.Errorf("%s: its router is not saved", where)
 		}
 	default:
@@ -318,8 +317,9 @@ func (c *Config) KeepExits(was *Config) {
 	}
 	sent := c.UseExits
 	if !sent {
-		c.UseExits, c.Exits = true, slices.Clone(was.Exits)
+		c.UseExits, c.Exits = true, was.Exits
 	}
+	c.Exits = slices.Clone(c.Exits)
 	before := map[int]Policy{}
 	for _, p := range was.Policies {
 		before[p.ID] = p
@@ -331,7 +331,7 @@ func (c *Config) KeepExits(was *Config) {
 		if ok && !sent {
 			p.Exit = old.Exit
 		}
-		if !ok || contents(olderSettings(*p)) != contents(olderSettings(old)) {
+		if !ok || contents(c.olderSettings(*p)) != contents(c.olderSettings(old)) {
 			p.Exit, changed[p.ID] = "", true
 		}
 	}
@@ -343,10 +343,43 @@ func (c *Config) KeepExits(was *Config) {
 		p.Exits = maps.Clone(p.Exits)
 		maps.DeleteFunc(p.Exits, func(id int, _ string) bool { return changed[id] })
 	}
+	c.routersGone(was)
 }
 
-// olderSettings are the settings of a policy that an exit replaces.
-func olderSettings(p Policy) Policy {
+// routersGone is for a router that a program from before exits forgot: it does
+// not know of the exits that lead there. Those that nothing uses go too, and
+// one that is used says that its router is missing, so that its traffic is
+// refused and does not go out directly.
+func (c *Config) routersGone(was *Config) {
+	used := func(id string) bool {
+		return slices.ContainsFunc(c.Policies, func(p Policy) bool { return p.Exit == id }) ||
+			slices.ContainsFunc(c.Profiles, func(p Profile) bool { return slices.Contains(slices.Collect(maps.Values(p.Exits)), id) })
+	}
+	c.Exits = slices.DeleteFunc(c.Exits, func(e Exit) bool { return c.lostRouter(e) && !used(e.ID) })
+	for i := range c.Exits {
+		if e := &c.Exits[i]; c.lostRouter(*e) {
+			r, _ := was.SavedRouter(e.Router)
+			e.Missing = append(slices.Clone(e.Missing), Missing{Kind: MissingRouter, ID: e.Router, Name: r.Name})
+		}
+	}
+}
+
+// lostRouter reports whether the exit leads to a router that is not saved,
+// and does not say so.
+func (c *Config) lostRouter(e Exit) bool {
+	if e.Kind != ExitRouter {
+		return false
+	}
+	_, saved := c.SavedRouter(e.Router)
+	return !saved && !slices.ContainsFunc(e.Missing, func(m Missing) bool { return m.Kind == MissingRouter && m.ID == e.Router })
+}
+
+// olderSettings are the settings of a policy that an exit replaces. What it
+// does at a router that is not saved (any more) says nothing.
+func (c *Config) olderSettings(p Policy) Policy {
+	at := maps.Clone(p.AtRouters)
+	maps.DeleteFunc(at, func(key string, _ Place) bool { _, saved := c.SavedRouter(key); return !saved })
+	p.AtRouters = at
 	return Policy{Action: p.Action, Via: p.Via, ViaFallback: p.ViaFallback, AtRouters: p.AtRouters, OtherRouters: p.OtherRouters,
 		Tunnels: p.Tunnels, RouterPolicy: p.RouterPolicy, GroupPolicies: p.GroupPolicies, KillSwitch: p.KillSwitch,
 		Country: p.Country, Selection: p.Selection, Leak: p.Leak, Missing: p.Missing}
@@ -359,9 +392,10 @@ func contents(v any) string {
 }
 
 // placeOfProfile is the place a profile is for: away for the default one, else
-// the network of the first router linked to it.
+// the network of the first router linked to it. One that is followed from a
+// router keeps to that one.
 func (c *Config) placeOfProfile(p *Profile) string {
-	if p.ID != c.DefaultProfile && len(p.Routers) > 0 {
+	if (p.ID != c.DefaultProfile || p.From != nil) && len(p.Routers) > 0 {
 		return p.Routers[0]
 	}
 	return ""
@@ -463,8 +497,11 @@ func (c *Config) makeExits() {
 	}
 	base := c.automatic("")
 	there := away
+	alone := false // away needs a profile of its own
 	if i := slices.IndexFunc(c.Profiles, func(p Profile) bool { return base != nil && p.ID == base.ID }); i >= 0 {
-		there, base = own[i], &c.Profiles[i]
+		base = &c.Profiles[i]
+		there = at("", base)
+		alone = !maps.Equal(on(there, base), on(own[i], base))
 	}
 	for _, r := range c.Routers {
 		linked := slices.ContainsFunc(c.Profiles, func(p Profile) bool { return slices.Contains(p.Routers, r.Key) }) ||
@@ -479,7 +516,7 @@ func (c *Config) makeExits() {
 	for i := range c.Profiles {
 		c.Profiles[i].Exits = own[i]
 	}
-	if len(splits) == 0 {
+	if len(splits) == 0 && !alone {
 		return
 	}
 	var made []Profile
@@ -497,8 +534,8 @@ func (c *Config) makeExits() {
 		made = append(made, p)
 		return p.ID
 	}
-	if slices.ContainsFunc(splits, func(s split) bool { return s.from == nil }) {
-		c.DefaultProfile = add("Away", nil, away, nil)
+	if alone || slices.ContainsFunc(splits, func(s split) bool { return s.from == nil }) {
+		c.DefaultProfile = add("Away", base, there, nil)
 	}
 	for _, s := range splits {
 		r, _ := c.SavedRouter(s.keys[0])
@@ -533,6 +570,17 @@ func numbered(name string, taken func(string) bool) string {
 func (c *Config) exitAt(own Policy, at string) Exit {
 	p := c.byLevels(own)
 	pl := c.PlaceOf(p, at)
+	// Encrypted DNS as it was chosen, also where the device-wide setting wins
+	// over it now: that may be changed later.
+	bare := *c
+	bare.BlockDoT, bare.BlockDoH = "", ""
+	plain := bare.byLevels(own).Leak
+	if !p.Leak.OwnDoT {
+		p.Leak.BlockDoT = plain.BlockDoT
+	}
+	if !p.Leak.OwnDoH {
+		p.Leak.BlockDoH = plain.BlockDoH
+	}
 	e := Exit{Tunnels: p.Tunnels, Selection: p.Selection, Country: p.Country, KillSwitch: On(p.KillSwitch), Leak: p.Leak.plain(), Missing: p.Missing}
 	router := func(key string, there Place) {
 		e.Kind, e.Router = ExitRouter, key
@@ -697,7 +745,8 @@ func (c *Config) exitName(e Exit) string {
 // exits then shows about the same, and an older helper that is put back
 // starts and does not send traffic out unprotected. What differs from place to
 // place and an older policy has only one of (its tunnels, its protection) is
-// the one it has away.
+// the one it has away, or the first place's that needs it when away does not.
+// Whatever keeps traffic in at one place does so at all of them.
 func (c *Config) mirrorExits() {
 	if c.Network != nil {
 		return
@@ -709,18 +758,42 @@ func (c *Config) mirrorExits() {
 		}
 		p := c.EffectiveIn(own, away)
 		e, _ := c.Exit(own.ExitIn(away))
+		l := e.Leak
+		kill := On(p.KillSwitch)
+		missing := slices.Clone(p.Missing)
 		places := map[string]Place{}
 		for _, r := range c.Routers {
 			prof := c.automatic(r.Key)
 			if own.ExitIn(prof) == "" {
 				continue
 			}
-			places[r.Key] = c.PlaceOf(c.EffectiveIn(own, prof), r.Key)
+			q := c.EffectiveIn(own, prof)
+			pl := c.PlaceOf(q, r.Key)
+			places[r.Key] = pl
+			for _, m := range q.Missing {
+				if !slices.Contains(missing, m) {
+					missing = append(missing, m)
+				}
+			}
+			if q.Action != ActionDirect {
+				kill = kill || On(q.KillSwitch)
+			}
+			if q.ViaFallback == FallbackBlock {
+				p.ViaFallback = FallbackBlock
+			}
+			if len(p.Tunnels) == 0 && !lacksTunnel(p.Missing) && len(q.Tunnels) > 0 {
+				p.Tunnels, p.Selection, p.Country = q.Tunnels, q.Selection, q.Country
+				if p.Action == ActionDirect || p.Action == ActionBlock {
+					x, _ := c.Exit(own.ExitIn(prof))
+					canary, calls := l.DoHCanary, l.WebRTC
+					l = x.Leak
+					l.DoHCanary, l.WebRTC = canary, calls
+				}
+			}
 		}
 		if len(places) == 0 {
 			places = nil
 		}
-		l := e.Leak
 		// Said outright, or its folder's would count.
 		no := func(b **bool) {
 			if *b == nil {
@@ -739,8 +812,8 @@ func (c *Config) mirrorExits() {
 		}
 		n := own
 		n.Action, n.Via, n.ViaFallback, n.AtRouters, n.OtherRouters = p.Action, p.Via, p.ViaFallback, places, p.OtherRouters
-		n.Tunnels, n.Selection, n.Country, n.KillSwitch = p.Tunnels, p.Selection, p.Country, p.KillSwitch
-		n.RouterPolicy, n.GroupPolicies, n.Leak, n.Missing = "", nil, l, p.Missing
+		n.Tunnels, n.Selection, n.Country, n.KillSwitch = p.Tunnels, p.Selection, p.Country, Ptr(kill || len(missing) > 0)
+		n.RouterPolicy, n.GroupPolicies, n.Leak, n.Missing = "", nil, l, missing
 		if !reflect.DeepEqual(own, n) {
 			c.Policies[i] = n
 		}

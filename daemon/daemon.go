@@ -122,6 +122,8 @@ type Daemon struct {
 	// picks are the tunnels the policies that go by speed try first
 	// (fastest.go).
 	picks map[int]pick
+	// away: the direct paths used away from home, by policy (direct.go).
+	away map[int]awayPath
 	// Metered says whether data costs on the network the device is on, so
 	// that no speed is measured there (speed.go); nil: it never does. Set
 	// it before WatchHealth runs.
@@ -1388,6 +1390,7 @@ func (d *Daemon) renewLocked(moved bool) {
 	if d.cfg.RouterMatters() {
 		d.eng.AwaitHome()
 	}
+	d.away = nil
 	d.eng.SetAwayDirect(nil)
 	d.kickHome() // direct paths get the new network's router there
 	d.asn.again()
