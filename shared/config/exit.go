@@ -687,6 +687,11 @@ func (c *Config) exitAt(own Policy, at string) Exit {
 	if e.Fallback == FallbackTunnels {
 		e.Fallback = ""
 	}
+	if len(e.Missing) > 0 {
+		// That blocks by itself, here only: other devices, which have it,
+		// must not get a kill switch from it.
+		e.KillSwitch = c.setKill(own)
+	}
 	return e
 }
 

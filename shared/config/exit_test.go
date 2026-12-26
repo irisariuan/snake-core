@@ -271,6 +271,21 @@ func TestElseBlockedAtHome(t *testing.T) {
 	}
 }
 
+// What this device lacks blocks here; the exit made of the policy has no kill
+// switch of its own for it.
+func TestMissingIsNoKillSwitch(t *testing.T) {
+	for _, kill := range []bool{false, true} {
+		c := &Config{Version: 1, UseExits: true, Global: Settings{KillSwitch: Ptr(true)}, Folders: []Folder{{Name: "F", Settings: Settings{KillSwitch: Ptr(kill)}}},
+			Policies: []Policy{{ID: 1, Name: "P", Enabled: true, Folder: "F", Missing: []Missing{{Kind: MissingTunnel, ID: "x", Name: "X"}}}}}
+		if err := c.Validate(); err != nil {
+			t.Fatal(err)
+		}
+		if len(c.Exits) != 1 || c.Exits[0].KillSwitch != kill || !On(c.EffectiveIn(c.Policies[0], nil).KillSwitch) {
+			t.Errorf("%v: %+v", kill, c.Exits)
+		}
+	}
+}
+
 // A program from before exits changes one policy: the others keep theirs.
 func TestKeepExits(t *testing.T) {
 	for _, drops := range []bool{true, false} {
