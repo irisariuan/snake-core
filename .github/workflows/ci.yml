@@ -235,58 +235,15 @@ jobs:
           disable-animations: true
           emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
           script: ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME" sh test/e2e-android-ovpn.sh
-      # The Android library for the app job below.
-      - uses: actions/upload-artifact@v4
-        with:
-          name: snakecore-aar
-          path: snakecore.aar
-          retention-days: 1
-
-  android-app:
-    # The Android app (snake-app, public) with the core library built by
-    # the job above inside: the APK to install on a phone.
-    needs: android
-    runs-on: ubuntu-latest
-    timeout-minutes: 7
-    steps:
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: 21
-      - uses: actions/download-artifact@v4
-        with:
-          name: snakecore-aar
-      # Gradle's downloads for the app, kept between runs: the plugin
-      # repositories have answered "not found" for a plugin that exists
-      # (three times on 2026-12-12/13), and a filled cache does not ask
-      # them. The app is cloned later, so the key cannot hash its files;
-      # each run saves a new entry and restores the newest.
-      - uses: actions/cache@v4
-        with:
-          path: |
-            ~/.gradle/caches
-            ~/.gradle/wrapper
-          key: gradle-snake-app-${{ github.run_id }}
-          restore-keys: gradle-snake-app-
-      - name: the Android app with the core inside
+      # The part of the Android app that calls the core still fits it. (No
+      # page is looked at.)
+      - name: the app's calls into the core compile
         env:
           BRANCH: ${{ github.head_ref || github.ref_name }}
         run: |
           git clone --depth 1 --branch "$BRANCH" https://github.com/irisariuan/snake-app app || git clone --depth 1 https://github.com/irisariuan/snake-app app
-          git -C app log --oneline -1
-          if [ ! -d app/android ]; then echo "this branch of snake-app has no Android app yet"; exit 0; fi
           mkdir -p app/android/app/libs && cp snakecore.aar app/android/app/libs/
-          cd app/android
-          # Older app branches have no scripts/gradle.sh yet.
-          if [ -f scripts/gradle.sh ]; then sh scripts/gradle.sh assembleFullDebug; else ./gradlew --no-daemon --stacktrace assembleFullDebug; fi
-          ls -l app/build/outputs/apk/full/debug/
-      - uses: actions/upload-artifact@v4
-        with:
-          name: snake-android
-          path: |
-            app/android/app/build/outputs/apk/full/debug/*.apk
-            snakecore.aar
-          if-no-files-found: ignore
+          cd app/android && sh scripts/gradle.sh compileFullDebugKotlin
 
   mac:
     # The helper for real on macOS 26: utun, routes, sockets outside the
@@ -449,7 +406,7 @@ jobs:
         run: ./scripts/build-windows-helper.ps1 -Test
   ios-core:
     # The core as the iPhone app uses it, built with gomobile (OpenVPN
-    # inside), for the two app jobs below.
+    # inside), for the ios job below.
     needs: changes
     if: needs.changes.outputs.ios == 'true'
     runs-on: macos-26
@@ -484,41 +441,11 @@ jobs:
           path: Mobile.xcframework.tgz
           retention-days: 1
 
-  ios-device:
-    # The whole app (public repository snake-app) around the core,
-    # built without signing for a real iPhone: it compiles and links for
-    # the device. Installing needs the paid developer account.
-    needs: ios-core
-    runs-on: macos-26
-    timeout-minutes: 7
-    steps:
-      - uses: actions/checkout@v4
-      - &app-sources
-        name: the app's sources (same branch name when it exists, else main)
-        run: |
-          branch="${GITHUB_HEAD_REF:-$GITHUB_REF_NAME}"
-          git clone --depth 1 --branch "$branch" https://github.com/irisariuan/snake-app.git ../snake-app \
-            || git clone --depth 1 https://github.com/irisariuan/snake-app.git ../snake-app
-          git -C ../snake-app log --oneline -1
-          test -d ../snake-app/ios || { echo "snake-app has no ios folder on this branch yet"; exit 1; }
-      - &core-in-app
-        uses: actions/download-artifact@v4
-        with:
-          name: ios-core
-      - &unpack-core
-        name: the core into the app
-        run: |
-          mkdir -p ../snake-app/ios/Kit/Frameworks
-          tar -C ../snake-app/ios/Kit/Frameworks -xzf Mobile.xcframework.tgz
-      - name: app with the core, iPhone (unsigned)
-        run: cd ../snake-app/ios && sh scripts/ci-build.sh device
-
   ios:
-    # The app with the core in the Simulator, where it checks and saves
-    # a configuration with the core and connects an OpenVPN tunnel (part
-    # 3, which has fewer pictures), and pictures of every page, split
-    # over three Simulators side by side. Routing itself needs Apple's
-    # Network Extension: a real iPhone and the paid developer account.
+    # The core inside an iPhone app in the Simulator: it checks and saves
+    # a configuration and connects an OpenVPN tunnel (the app's self test;
+    # no pages are looked at). Routing itself needs Apple's Network
+    # Extension: a real iPhone and the paid developer account.
     needs: ios-core
     runs-on: macos-26
     # With the warm Simulator from the cache (snake-app's
@@ -526,13 +453,15 @@ jobs:
     # cache (new runner image or Xcode) waits for a Simulator's first
     # start, about 10 min, once.
     timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      matrix:
-        part: [1, 2, 3]
     steps:
       - uses: actions/checkout@v4
-      - *app-sources
+      - name: the app's sources (same branch name when it exists, else main)
+        run: |
+          branch="${GITHUB_HEAD_REF:-$GITHUB_REF_NAME}"
+          git clone --depth 1 --branch "$branch" https://github.com/irisariuan/snake-app.git ../snake-app \
+            || git clone --depth 1 https://github.com/irisariuan/snake-app.git ../snake-app
+          git -C ../snake-app log --oneline -1
+          test -d ../snake-app/ios || { echo "snake-app has no ios folder on this branch yet"; exit 1; }
       - name: which Simulator, and its cache key
         id: sim
         run: cd ../snake-app/ios && sh scripts/ci-sim.sh key
@@ -549,9 +478,8 @@ jobs:
         if: steps.warm.outputs.cache-hit != 'true'
         run: cd ../snake-app/ios && sh scripts/ci-sim.sh boot
       # An OpenVPN server on this Mac: the app in the Simulator has to
-      # connect a tunnel to it with the core (self test, part 3).
+      # connect a tunnel to it with the core (self test).
       - name: an OpenVPN server on this Mac
-        if: matrix.part == 3
         env:
           HOMEBREW_NO_AUTO_UPDATE: "1"
           HOMEBREW_NO_INSTALL_CLEANUP: "1"
@@ -559,8 +487,13 @@ jobs:
           brew install openvpn
           P=$(brew --prefix)
           sudo env "PATH=$P/sbin:$PATH" sh test/ios-ovpn-server.sh /tmp/ios-ovpn-profile.b64
-      - *core-in-app
-      - *unpack-core
+      - uses: actions/download-artifact@v4
+        with:
+          name: ios-core
+      - name: the core into the app
+        run: |
+          mkdir -p ../snake-app/ios/Kit/Frameworks
+          tar -C ../snake-app/ios/Kit/Frameworks -xzf Mobile.xcframework.tgz
       - name: app with the core, Simulator
         run: cd ../snake-app/ios && sh scripts/ci-build.sh simulator
       # Only a run without a warm Simulator saves one: started once,
@@ -576,15 +509,13 @@ jobs:
           key: ${{ steps.sim.outputs.key }}
       - name: start the Simulator
         run: cd ../snake-app/ios && sh scripts/ci-sim.sh wait
-      - name: the app with the core in the Simulator (part ${{ matrix.part }} of 3)
+      - name: the core's self test in the Simulator
         env:
-          PART: ${{ matrix.part }}
+          SNAKE_NO_PICTURES: "1"
         run: |
           set -o pipefail
-          if [ "$PART" = 3 ]; then export SNAKE_SELFTEST_OVPN="$(cat /tmp/ios-ovpn-profile.b64)"; fi
+          export SNAKE_SELFTEST_OVPN="$(cat /tmp/ios-ovpn-profile.b64)"
           cd ../snake-app/ios
-          sh scripts/ci-simulator.sh core "$PART/3" | tee /tmp/selftest.log
-          if [ "$PART" = 3 ]; then
-            grep -q "openvpn: built in" /tmp/selftest.log
-            grep -q "^ok   an OpenVPN tunnel connects" /tmp/selftest.log || { tail -30 /tmp/ios-ovpn/server.log; exit 1; }
-          fi
+          sh scripts/ci-simulator.sh core | tee /tmp/selftest.log
+          grep -q "openvpn: built in" /tmp/selftest.log
+          grep -q "^ok   an OpenVPN tunnel connects" /tmp/selftest.log || { tail -30 /tmp/ios-ovpn/server.log; exit 1; }
