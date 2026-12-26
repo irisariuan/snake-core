@@ -32,6 +32,8 @@ func TestLedSite(t *testing.T) {
 			h.Add("Set-Cookie", "b=2; Path=/")
 			h.Set("Strict-Transport-Security", "max-age=99")
 			h.Set("Alt-Svc", `h3=":443"`)
+			h.Set("Cache-Control", "public, max-age=2592000")
+			h.Set("Expires", "Fri, 01 Jan 2038 00:00:00 GMT")
 			w.WriteHeader(http.StatusFound)
 			io.WriteString(w, "hello from "+req.Host)
 		})
@@ -47,6 +49,8 @@ func TestLedSite(t *testing.T) {
 			req, _ := http.NewRequest("POST", "https://"+name+"/x?y=1", strings.NewReader("z"))
 			req.Header.Set("Origin", "https://"+name)
 			req.Header.Set("Referer", "https://"+name+"/form")
+			req.Header.Set("If-None-Match", `"1"`)
+			req.Header.Set("If-Modified-Since", "Fri, 25 Dec 2026 00:00:00 GMT")
 			res, err := c.Do(req)
 			if err != nil {
 				return nil, "", err
@@ -71,6 +75,13 @@ func TestLedSite(t *testing.T) {
 			if s := res.Header["Set-Cookie"]; !slices.Equal(s, []string{"a=1; Path=/; Secure", "b=2; Path=/"}) {
 				t.Errorf("%v: cookies %q", protos, s)
 			}
+			if k := got.Header.Get("If-None-Match") + got.Header.Get("If-Modified-Since"); k != "" {
+				t.Errorf("%v: asked about a copy of the old site: %q", protos, k)
+			}
+			// Kept, a redirect outlives the rule.
+			if k := res.Header.Get("Cache-Control"); k != "no-store" || res.Header.Get("Expires") != "" {
+				t.Errorf("%v: may be kept: %q", protos, k)
+			}
 			if res.Header.Get("Strict-Transport-Security")+res.Header.Get("Alt-Svc") != "" {
 				t.Errorf("%v: %v", protos, res.Header)
 			}
@@ -93,7 +104,7 @@ func TestLedSite(t *testing.T) {
 		// A site that can only prove the old name is asked for that.
 		set("example.com")
 		r.to = "other.test"
-		if res, body, err := ask("example.com"); err != nil || body != "hello from example.com" || !strings.HasPrefix(res.Header.Get("Location"), "https://example.com/in") {
+		if res, body, err := ask("example.com"); err != nil || body != "hello from example.com" || !strings.HasPrefix(res.Header.Get("Location"), "https://example.com/in") || res.Header.Get("Cache-Control") == "no-store" {
 			t.Errorf("%v: %q %v", protos, body, err)
 		}
 		// Where it is neither, the app gets what the site shows: no trust in it.

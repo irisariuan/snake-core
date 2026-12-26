@@ -174,6 +174,9 @@ the site:
   interception on, the sites of a policy's `redirect:` rules are opened by
   themselves while “Intercept Sites That Need It” is on in its MITM tab. A
   `!site` there still leaves a site out.
+  With interception on, browsers are told not to keep the new server's answers, so
+  that none of them outlives the rule. What a browser kept before stays until you
+  delete the site's data there.
 
 - `extension:NAME` takes the connection when the extension says yes, and
   `extension:NAME;is:WORD` when it answers with this word. It never chooses the
@@ -348,7 +351,7 @@ site elsewhere, with its cookies.)
   rule can add what the other site needs.
 - **Not taken from the answer:** cookies, and what else would count for all of
   `example.com`. A redirect in the answer that stays below `/v2` leads to `/v1`
-  again; any other one names `example.net`.
+  again; any other one names `example.net`. The app is told not to keep the answer.
 - **The way:** the tunnel, kill switch and DNS of the policy that has the
   connection to `example.com`. If that goes out without a tunnel, or if the
   tunnel does not work and there is no kill switch, the request goes as the
