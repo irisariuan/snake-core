@@ -588,6 +588,7 @@ func (x *Exchange) Request(req *http.Request, host string) (blocked bool) {
 		x.led, blocked = content.EditURL(x.pick(host, content.Upload, content.URL), req.URL, host, x.hit)
 	}
 	if x.led != nil {
+		content.Unasked(req.Method, req.Header)
 		x.led.Depart(req.Header, host) // before the lines that set a header
 	}
 	blocked = blocked || content.EditHeaders(x.pick(host, content.Upload, content.Headers), req.Header, x.hit)

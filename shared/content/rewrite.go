@@ -103,6 +103,25 @@ func (r *Rule) Depart(h http.Header, host string) {
 	}
 }
 
+// Unasked takes out of a request, whose headers are h, what the app remembers of
+// the site it knows by that name: another site could answer that nothing has
+// changed since. With other methods it is a guard against overwriting.
+func Unasked(method string, h http.Header) {
+	if method == http.MethodGet || method == http.MethodHead {
+		h.Del("If-Modified-Since")
+		h.Del("If-None-Match")
+	}
+}
+
+// Unkept has an app not keep an answer that came from another site than the
+// one it asked. A browser goes by a kept "moved permanently" for weeks, without
+// asking again, also once the rule leads elsewhere or is gone.
+func Unkept(h http.Header) {
+	h.Del("Expires")
+	h.Del("Pragma")
+	h.Set("Cache-Control", "no-store")
+}
+
 // foreign are headers of an answer that an app keeps for the site it asked, for
 // longer than this answer: another site has no say in these.
 var foreign = []string{"Set-Cookie", "Set-Cookie2", "Strict-Transport-Security", "Alt-Svc", "Clear-Site-Data", "Www-Authenticate",
@@ -115,6 +134,7 @@ func (r *Rule) Arrive(h http.Header, asked *url.URL, host string) {
 	for _, name := range foreign {
 		h.Del(name)
 	}
+	Unkept(h)
 	at := &url.URL{Scheme: "https", Host: hostText(r.Site), Path: asked.Path, RawPath: asked.RawPath, RawQuery: asked.RawQuery}
 	for i, v := range h["Location"] {
 		u, err := at.Parse(v)

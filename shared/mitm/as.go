@@ -4,6 +4,8 @@ import (
 	"net/http"
 	"net/netip"
 	"strings"
+
+	"github.com/irisariuan/snake-core/shared/content"
 )
 
 // A site reached under another name (HTTP.As): a redirect: rule leads the
@@ -26,6 +28,7 @@ func (h relayed) asked(req *http.Request) *http.Request {
 	if sameHost(host, h.Host) {
 		out.Host = hostText(h.As)
 	}
+	content.Unasked(req.Method, out.Header)
 	// Else a site takes its own forms for those of a stranger.
 	for _, k := range []string{"Origin", "Referer"} {
 		moveOrigin(out.Header[k], h.Host, h.As)
@@ -46,6 +49,7 @@ func (h relayed) told(resp *http.Response, req *http.Request) {
 	// The app would keep to these for longer than the rule is there.
 	resp.Header.Del("Strict-Transport-Security")
 	resp.Header.Del("Alt-Svc")
+	content.Unkept(resp.Header)
 }
 
 // hostText is a name or an address as it stands in a web address.
