@@ -478,8 +478,18 @@ func TestOlderKeepsPicked(t *testing.T) {
 		if id := c.Policies[0].ExitIn(prof); id != "kill" {
 			t.Errorf("own %v: %q", own, id)
 		}
+		// One that goes where the old one went, too.
 		c = older(t, was)
-		c.Policies[0] = Policy{ID: 1, Name: "Another", Enabled: true, Action: ActionBlock}
+		c.Policies[0].Name, c.Policies[0].Domains = "Another", []string{"example.com"}
+		c.KeepExits(was)
+		if err := c.Validate(); err != nil {
+			t.Fatal(err)
+		}
+		if x := c.Profiles[1].Exits; len(x) != 0 {
+			t.Errorf("own %v: another policy has the exits %v", own, x)
+		}
+		c = older(t, was)
+		c.Policies[0] = Policy{ID: 1, Name: "Another", Enabled: true, Action: ActionBlock, Domains: []string{"example.com"}}
 		c.KeepExits(was)
 		if err := c.Validate(); err != nil {
 			t.Fatal(err)

@@ -330,7 +330,7 @@ func (c *Config) KeepExits(was *Config) {
 	for i := range c.Policies {
 		p := &c.Policies[i]
 		old, ok := before[p.ID]
-		stays[p.ID] = ok && (p.UID == old.UID && p.UID != "" || (p.UID == "" || old.UID == "") && nameKey(p.Name) == nameKey(old.Name))
+		stays[p.ID] = ok && samePolicy(p, &old)
 		if ok && !sent {
 			p.Exit = old.Exit
 		}
@@ -348,7 +348,12 @@ func (c *Config) KeepExits(was *Config) {
 		// hand: there the policies keep what they had.
 		_, had := was.Profile(p.ID)
 		byHand := had && p.ID != c.DefaultProfile && len(p.Routers) == 0
-		maps.DeleteFunc(p.Exits, func(id int, _ string) bool { return changed[id] && !(byHand && stays[id]) })
+		maps.DeleteFunc(p.Exits, func(id int, _ string) bool {
+			if byHand {
+				return !stays[id]
+			}
+			return changed[id]
+		})
 		if !byHand {
 			continue
 		}
@@ -390,6 +395,18 @@ func (c *Config) lostRouter(e Exit) bool {
 	}
 	_, saved := c.SavedRouter(e.Router)
 	return !saved && !slices.ContainsFunc(e.Missing, func(m Missing) bool { return m.Kind == MissingRouter && m.ID == e.Router })
+}
+
+// samePolicy reports whether a policy is the one that had its number before:
+// an app gives the number of a deleted one to the next.
+func samePolicy(a, b *Policy) bool {
+	if a.UID != "" && b.UID != "" {
+		return a.UID == b.UID
+	}
+	catches := func(p *Policy) string {
+		return contents(Policy{Apps: p.Apps, ExcludeApps: p.ExcludeApps, Domains: p.Domains, ASNs: p.ASNs, CIDRs: p.CIDRs, Lists: p.Lists, AllTraffic: p.AllTraffic})
+	}
+	return nameKey(a.Name) == nameKey(b.Name) || catches(a) == catches(b)
 }
 
 // olderSettings are the settings of a policy that an exit replaces. What it
