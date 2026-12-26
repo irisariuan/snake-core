@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -271,7 +272,7 @@ func (s *Switch) stoppedStatus() Status {
 		offered = readDirectStore(s.path + passesFile).offeredBy(cfg)
 		ext = readExtensions(s.path, cfg, s.logf).Status()
 	}
-	return Status{Version: Version, Features: features, Build: Build(), Mode: mode, Stopped: true, Tunnels: []TunnelStatus{},
+	return Status{Version: Version, Features: features, Build: Build(), System: runtime.GOOS, Mode: mode, Stopped: true, Tunnels: []TunnelStatus{},
 		OpenVPN: ovpn.Available, Snakey: true, Home: HomeStatus{State: HomeOff, Policies: []router.Policy{}}, RouterPolicies: offered, Extensions: ext}
 }
 
