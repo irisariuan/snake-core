@@ -3,6 +3,7 @@ package control
 import (
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/tls"
 	"encoding/base64"
 	"encoding/hex"
@@ -63,18 +64,36 @@ func ReadKnown(status []byte) (Known, error) {
 	if len(k.System) > 20 || strings.ContainsFunc(k.System, func(r rune) bool { return r < 'a' || r > 'z' }) {
 		k.System = ""
 	}
-	if key, err := base64.StdEncoding.DecodeString(k.RouterKey); err != nil || len(key) != ed25519.PublicKeySize {
+	// By its length too: line breaks between the letters count as nothing.
+	if key, err := base64.StdEncoding.DecodeString(k.RouterKey); err != nil || len(key) != ed25519.PublicKeySize || len(k.RouterKey) != base64.StdEncoding.EncodedLen(len(key)) {
 		k.RouterKey = ""
 	}
-	if !auth.ValidPin(k.ServerPin) {
+	if !auth.ValidPin(k.ServerPin) || len(k.ServerPin) != len(auth.PinPrefix)+base64.RawStdEncoding.EncodedLen(sha256.Size) {
 		k.ServerPin = ""
 	}
 	return k, nil
 }
 
+// learnEvery is how often one computer can have the file written.
+const learnEvery = time.Minute
+
+var (
+	learnedMu sync.Mutex
+	learnedAt = map[string]time.Time{} // by the computer's id
+)
+
 // Learn keeps what the computer c said, if that is new.
 func Learn(path string, c Computer, k Known) error {
 	if c.Known == k {
+		return nil
+	}
+	learnedMu.Lock()
+	soon := time.Since(learnedAt[c.ID]) < learnEvery
+	if !soon {
+		learnedAt[c.ID] = time.Now()
+	}
+	learnedMu.Unlock()
+	if soon { // a later state has it too
 		return nil
 	}
 	return changeComputers(path, func(all []Computer) ([]Computer, error) {

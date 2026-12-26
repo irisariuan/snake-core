@@ -28,6 +28,17 @@ func TestLearn(t *testing.T) {
 	if bad, err := ReadKnown([]byte(`{"system":"<b>","router_key":"AAAA","server_pin":"x"}`)); err != nil || bad != (Known{}) {
 		t.Errorf("not valid: %+v %v", bad, err)
 	}
+	if bad, _ := ReadKnown([]byte(`{"router_key":"` + strings.Repeat(`\n`, 1000) + key + `","server_pin":"` + pin + `\n"}`)); bad != (Known{}) {
+		t.Errorf("with line breaks: %d letters", len(bad.RouterKey)+len(bad.ServerPin))
+	}
+	// Not at every state it sends.
+	if err := Learn(path, c, Known{System: "darwin"}); err != nil {
+		t.Error(err)
+	}
+	if got, _ := FindComputer(path, "a"); got.Known != k {
+		t.Errorf("at once again: %+v", got.Known)
+	}
+	delete(learnedAt, "a")
 	// Another one has its place by now.
 	c.Pin = "sha256:other"
 	if err := Learn(path, c, Known{}); err != ErrNoComputer {
