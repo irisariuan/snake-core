@@ -379,6 +379,7 @@ func TestOlderForgetsRouter(t *testing.T) {
 	for _, drops := range []bool{true, false} {
 		was := oneExit(ExitDirect, "bare")
 		was.Exits = was.Exits[:3]
+		was.Routers[0].Name = ""
 		was.Profiles = append(was.Profiles, Profile{ID: 2, Name: "Work", Policies: []int{1}, Exits: map[int]string{1: "kill"}},
 			Profile{ID: 3, Name: "By hand", Policies: []int{1}, Exits: map[int]string{1: "shut"}})
 		was.Exits = append(was.Exits, Exit{ID: "shut", Name: "Shut", Kind: ExitRouter, Router: "R", Fallback: FallbackBlock}, Exit{ID: "spare", Name: "Spare", Kind: ExitRouter, Router: "R"})
@@ -426,7 +427,7 @@ func TestMakeExitsFollowedDefault(t *testing.T) {
 			t.Errorf("at %q: %s, with exits %s", at, want, got)
 		}
 	}
-	if p := x.automatic("R"); p == nil || p.From == nil || x.automatic("").From != nil {
+	if p := x.automatic("R"); p == nil || p.From == nil || x.automatic("").From != nil || x.automatic("").Beside != p.ID {
 		t.Errorf("%+v", x.Profiles)
 	}
 }
@@ -447,5 +448,25 @@ func TestExitKeepsDNSChoice(t *testing.T) {
 		if l := c.Effective(c.Policies[0]).Leak; !On(l.BlockDoT) || !On(l.BlockDoH) {
 			t.Errorf("exits %v: %+v", use, l)
 		}
+	}
+}
+
+// An older app changes a policy: a profile that is only picked by hand keeps
+// the exit that app could not see.
+func TestOlderKeepsPicked(t *testing.T) {
+	was := oneExit(ExitDirect, "open")
+	was.Profiles = append(was.Profiles, Profile{ID: 2, Name: "Work", Policies: []int{1}, Exits: map[int]string{1: "kill"}})
+	was.ProfilePick = 2
+	if err := was.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	c := older(t, was)
+	c.Policies[0].Leak.DoHCanary = Ptr(true)
+	c.KeepExits(was)
+	if err := c.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if prof, _ := c.ProfileAt(""); prof.Exits[1] != "kill" {
+		t.Errorf("%+v", c.Profiles)
 	}
 }

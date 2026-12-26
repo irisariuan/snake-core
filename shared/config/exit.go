@@ -1,6 +1,7 @@
 package config
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -338,9 +339,12 @@ func (c *Config) KeepExits(was *Config) {
 	for i := range c.Profiles {
 		p := &c.Profiles[i]
 		if old, ok := was.Profile(p.ID); ok && !sent {
-			p.Exits = old.Exits
+			p.Exits, p.Beside = old.Exits, old.Beside
 		}
 		p.Exits = maps.Clone(p.Exits)
+		if p.ID != c.DefaultProfile && len(p.Routers) == 0 {
+			continue // only picked by hand: the older settings do not say what it does
+		}
 		maps.DeleteFunc(p.Exits, func(id int, _ string) bool { return changed[id] })
 	}
 	c.routersGone(was)
@@ -359,7 +363,7 @@ func (c *Config) routersGone(was *Config) {
 	for i := range c.Exits {
 		if e := &c.Exits[i]; c.lostRouter(*e) {
 			r, _ := was.SavedRouter(e.Router)
-			e.Missing = append(slices.Clone(e.Missing), Missing{Kind: MissingRouter, ID: e.Router, Name: r.Name})
+			e.Missing = append(slices.Clone(e.Missing), Missing{Kind: MissingRouter, ID: e.Router, Name: cmp.Or(strings.TrimSpace(r.Name), "Router")})
 		}
 	}
 }
@@ -431,7 +435,9 @@ func (c *Config) makeExits() {
 	at := func(key string, prof *Profile) map[int]string {
 		out := map[int]string{}
 		for _, p := range c.Policies {
-			if todo[p.ID] {
+			if prof != nil && p.From == nil && prof.Exits[p.ID] != "" {
+				out[p.ID] = prof.Exits[p.ID]
+			} else if todo[p.ID] {
 				out[p.ID] = c.takeExit(c.exitAt(p, key))
 			} else if id := p.ExitIn(prof); id != "" {
 				out[p.ID] = id
@@ -524,6 +530,11 @@ func (c *Config) makeExits() {
 		p := Profile{ID: 1, Name: c.freeProfile(name, made), Routers: keys, Policies: []int{}, Exits: maps.Clone(exits)}
 		for _, x := range slices.Concat(c.Profiles, made) {
 			p.ID = max(p.ID, x.ID+1)
+		}
+		if from != nil {
+			if p.Beside = from.Beside; from.From != nil {
+				p.Beside = from.ID
+			}
 		}
 		for _, x := range c.Policies {
 			// A folder that is off stays the folder's word.

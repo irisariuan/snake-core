@@ -539,10 +539,25 @@ func (f *followed) put(cfg *config.Config, saved config.Router, x found, next *n
 	prof.From = &config.Origin{Router: saved.Key}
 	// The others stay where they are, so that nothing has changed when
 	// nothing did.
-	prof.Policies = slices.DeleteFunc(prof.Policies, func(id int) bool { return old[id] && !slices.Contains(members, id) })
+	gone := func(id int) bool { return old[id] && !slices.Contains(members, id) }
+	was := slices.Clone(prof.Policies)
+	var added []int
 	for _, id := range members {
-		if !slices.Contains(prof.Policies, id) {
-			prof.Policies = append(prof.Policies, id)
+		if !slices.Contains(was, id) {
+			added = append(added, id)
+		}
+	}
+	prof.Policies = append(slices.DeleteFunc(prof.Policies, gone), added...)
+	for i := range cfg.Profiles {
+		p := &cfg.Profiles[i]
+		if p.Beside != prof.ID {
+			continue
+		}
+		p.Policies = slices.DeleteFunc(p.Policies, func(id int) bool { return slices.Contains(was, id) && gone(id) })
+		for _, id := range added {
+			if !slices.Contains(p.Policies, id) {
+				p.Policies = append(p.Policies, id)
+			}
 		}
 	}
 }

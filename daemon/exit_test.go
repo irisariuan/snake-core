@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/irisariuan/snake-core/shared/config"
@@ -26,5 +27,33 @@ func TestAwayUses(t *testing.T) {
 		if got := awayUses(c); len(got) != 1 || got[0] != want {
 			t.Errorf("profile %d: %+v, want %+v", pick, got, want)
 		}
+	}
+}
+
+// What a followed router adds, switches and removes also changes in the
+// profile for away that was made beside the router's.
+func TestFollowBesideProfile(t *testing.T) {
+	router := routerPolicies()
+	c, m := fitted(t, followConfig(), map[string]*followed{testRouter: {Policies: router}})
+	flat := m[testRouter].Profile
+	prof, _ := c.Profile(flat)
+	c.Profiles = append(c.Profiles, config.Profile{ID: 90, Name: "Away", Policies: slices.Clone(prof.Policies), Beside: flat})
+	more := router
+	more.Policies = slices.Clone(router.Policies)
+	more.Policies[0].Enabled = !more.Policies[0].Enabled
+	added := more.Policies[1]
+	added.ID, added.Name, added.Enabled = 77, "Added", true
+	more.Policies = append(more.Policies, added)
+	m[testRouter].Policies = more
+	got, left := fitted(t, c, m)
+	a, _ := got.Profile(flat)
+	b, _ := got.Profile(90)
+	if !a.Has(policyNamed(t, got, "Added").ID) || !slices.Equal(slices.Sorted(slices.Values(a.Policies)), slices.Sorted(slices.Values(b.Policies))) {
+		t.Errorf("%v beside %v", b.Policies, a.Policies)
+	}
+	// What the person switched in one of the two stays.
+	b.Policies = b.Policies[:1]
+	if got, _ = fitted(t, got, left); len(got.Profiles[len(got.Profiles)-1].Policies) != 1 {
+		t.Errorf("%+v", got.Profiles)
 	}
 }
