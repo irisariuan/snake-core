@@ -274,8 +274,8 @@ func (e *Event) spare() int {
 }
 
 // free is scrub to make room. Of a request that goes on the bodies in the store
-// stay: they are still written, and take next to no memory. It keeps HasContent
-// for them, and its next state brings the rest back. h.mu is held.
+// stay: they are still written, and take next to no memory. Its next state
+// brings the rest back; until then it is out as one without. h.mu is held.
 func (h *Hub) free(e *Event) {
 	if e.Done {
 		h.scrub(e)
@@ -285,7 +285,18 @@ func (h *Hub) free(e *Event) {
 	was := *e
 	e.light()
 	e.ReqImage, e.RespImage, e.ReqWhole, e.RespWhole = was.ReqImage, was.RespImage, was.ReqWhole, was.RespWhole
-	e.Compares = false
+	e.Compares, e.freed = false, true
+}
+
+// out is e for those who ask: with all of its content, or none.
+func (e Event) out() Event {
+	if e.freed {
+		news, texts := e.Messages, e.texts
+		e.light()
+		e.Messages, e.texts = news, texts
+		e.HasContent, e.ReqMore, e.RespMore = false, false, false
+	}
+	return e
 }
 
 // has reports whether the hub has an event, and keeps contents of the time gen.
@@ -570,7 +581,7 @@ func (v *Viewer) Events() []Event {
 	for _, e := range v.h.ring {
 		if e.Seq > v.seq {
 			e.since(v.seq)
-			out = append(out, e)
+			out = append(out, e.out())
 		}
 	}
 	v.seq = v.h.seq
@@ -646,6 +657,7 @@ func (h *Hub) since(seq uint64) Live {
 	l.Hold, l.HoldWhat = h.holding()
 	for _, e := range h.ring {
 		if e.Seq > seq {
+			e = e.out()
 			e.light()
 			l.Events = append(l.Events, e)
 		}
@@ -677,7 +689,7 @@ func (h *Hub) event(id uint64) (Event, bool) {
 	defer h.mu.Unlock()
 	for _, e := range h.ring {
 		if e.ID == id {
-			return e, true
+			return e.out(), true
 		}
 	}
 	return Event{}, false

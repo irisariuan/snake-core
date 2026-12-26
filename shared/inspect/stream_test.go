@@ -386,3 +386,30 @@ func TestStreamTypes(t *testing.T) {
 		s.until(t, h, mt, func(e Event) bool { return e.Stream && len(e.RespBody)+len(e.RespData) == 100 && !e.RespMore })
 	}
 }
+
+// A request whose contents made room for others while it waits is shown as one
+// without, and is not sent again without its headers.
+func TestWaitsWithoutContents(t *testing.T) {
+	h := &Hub{}
+	h.SetContent(true)
+	h.After(0)
+	x := Begin(Options{Hub: h, Host: "a.example"})
+	req, _ := http.NewRequest("GET", "https://a.example/x", nil)
+	req.Header.Set("Authorization", "secret")
+	x.Request(req, "a.example")
+	for range contentMax/content.CaptureLimit + 1 {
+		h.publish(Event{ID: h.next(), HasContent: true, Stream: true, RespMore: true, RespBody: strings.Repeat("x", content.CaptureLimit)}, false, h.gen, h.gen)
+	}
+	sizeFits(t, h)
+	e, _ := h.Event(x.ev.ID)
+	if _, err := e.Draft(); err == nil || e.HasContent {
+		t.Errorf("%v %+v", err, e)
+	}
+	if l := h.After(0); l.Events[0].HasContent {
+		t.Error("the list says that it has contents")
+	}
+	x.Finish(nil)
+	if e, _ = h.Event(x.ev.ID); !e.HasContent || len(e.ReqHeaders) != 1 {
+		t.Errorf("%+v", e)
+	}
+}

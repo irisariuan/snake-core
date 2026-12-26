@@ -191,7 +191,7 @@ func (h *Hub) drafted(id uint64) (ev Event, held *Draft, ok bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	for i := range h.ring {
-		if ev = h.ring[i]; ev.ID == id {
+		if ev = h.ring[i].out(); ev.ID == id {
 			h.from(&ev)
 			if w := h.held[id]; w != nil && w.reply == nil {
 				d := w.draft

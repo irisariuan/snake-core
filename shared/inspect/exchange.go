@@ -122,6 +122,7 @@ type Event struct {
 	way any // Origin.Way
 	// The body that was passed on is known to be empty, though one came.
 	reqNone, respNone bool
+	freed             bool // Hub.free
 }
 
 // Before is what came of a message that rules, extensions or a person
