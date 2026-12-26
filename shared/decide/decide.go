@@ -258,7 +258,12 @@ type Share struct {
 }
 
 // New compiles the enabled policies. The configuration must be valid.
-func New(c *config.Config, asn ASNPrefixes) *Engine {
+func New(c *config.Config, asn ASNPrefixes) *Engine { return NewCompiled(c, asn, nil) }
+
+// NewCompiled is New for a program that keeps compiled rules, as long ones take
+// a while on a router. rules returns those of a policy, by its id, which then
+// count in place of its rules and lists in c; nil: compile these.
+func NewCompiled(c *config.Config, asn ASNPrefixes, rules func(policy int) *ruleset.Rules) *Engine {
 	e := &Engine{dot: c.BlockDoT, doh: c.BlockDoH, canary: c.CanaryOn(), dns: c.DNSLists.Matcher(), routerTunnel: map[string]string{}, routerName: map[string]string{}}
 	e.doHNames = e.doh == config.BlockAlways
 	e.cfg = c
@@ -299,7 +304,14 @@ func New(c *config.Config, asn ASNPrefixes) *Engine {
 		}
 		domains, asns, cidrs := c.Rules(p)
 		domains, scoped, _ := config.SplitAppSites(domains)
-		pol.rules = ruleset.Compile("", domains, asns, cidrs, asn)
+		if rules != nil {
+			pol.rules = rules(p.ID)
+		}
+		if pol.rules != nil {
+			scoped = nil
+		} else {
+			pol.rules = ruleset.Compile("", domains, asns, cidrs, asn)
+		}
 		var unknown []string
 		pol.scopes, unknown = newScopes(scoped, tagged, asn)
 		for _, t := range unknown {
