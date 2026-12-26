@@ -91,7 +91,7 @@ func TestStreamShowsWhileItComes(t *testing.T) {
 	}
 	s.say(t, "data: 1\n\n")
 	e = s.until(t, h, "the first", func(e Event) bool { return e.RespBody != "" })
-	if e.RespBody != "data: 1\n\n" || e.Recv != 9 || e.Done || e.RespCut {
+	if e.RespBody != "data: 1\n\n" || e.Recv != 9 || e.Done || !e.RespCut || !e.RespMore {
 		t.Fatalf("%+v", e)
 	}
 	seq := h.After(0).Seq
@@ -103,16 +103,16 @@ func TestStreamShowsWhileItComes(t *testing.T) {
 	s.say(t, "\xa4\n\n")
 	s.site.Close()
 	<-s.over
-	if e, _ = h.Event(s.x.ev.ID); !e.Done || !e.Stream || e.RespBody != "data: 1\n\ndata: ä\n\n" {
+	if e, _ = h.Event(s.x.ev.ID); !e.Done || !e.Stream || e.RespCut || e.RespMore || e.RespBody != "data: 1\n\ndata: ä\n\n" {
 		t.Fatalf("%+v", e)
 	}
 	sizeFits(t, h)
 	// Longer than the start of other texts.
 	s = openStream(t, h, nil, eventStream())
 	s.say(t, strings.Repeat("x", content.CaptureLimit+1))
-	s.until(t, h, "a long one", func(e Event) bool { return len(e.RespBody) == content.CaptureLimit+1 && !e.RespCut })
+	s.until(t, h, "a long one", func(e Event) bool { return len(e.RespBody) == content.CaptureLimit+1 && e.RespMore })
 	s.say(t, strings.Repeat("x", content.StreamLimit))
-	s.until(t, h, "its start", func(e Event) bool { return len(e.RespBody) == content.StreamLimit && e.RespCut })
+	s.until(t, h, "its start", func(e Event) bool { return len(e.RespBody) == content.StreamLimit && e.RespCut && !e.RespMore })
 }
 
 func TestStreamCompressed(t *testing.T) {
@@ -256,4 +256,133 @@ func TestStreamUnseen(t *testing.T) {
 	h.After(0) // now somebody does
 	s.say(t, "data: 3\n\n")
 	s.until(t, h, "opened later", func(e Event) bool { return e.Stream && e.Recv == 27 })
+}
+
+// Room for newer contents is not made by deleting a body that is still written.
+func TestDownloadKeepsItsBody(t *testing.T) {
+	free := uint64(1 << 40)
+	h, files := stored(t, &free)
+	h.KeepUpTo(-1)
+	s := openStream(t, h, nil, http.Header{"Content-Type": {"text/plain"}})
+	long := strings.Repeat("d", 20_000)
+	s.say(t, long)
+	s.until(t, h, "so far", func(e Event) bool { return e.RespWhole != nil && e.RespWhole.Cut && e.RespMore })
+	h.KeepUpTo(0)
+	for range 80 {
+		fetch(h, nil, "text/plain", strings.Repeat("a", content.CaptureLimit), content.CaptureLimit+1)
+	}
+	sizeFits(t, h)
+	s.say(t, "!")
+	s.site.Close()
+	<-s.over
+	s.until(t, h, "all of it", func(e Event) bool {
+		return e.Done && e.RespWhole != nil && e.RespWhole.Size == 20_001 && !e.RespWhole.Cut && e.RespBody == long+"!"
+	})
+	if files() != 1 {
+		t.Errorf("%d files", files())
+	}
+	sizeFits(t, h)
+}
+
+// An upload that ended midway is not taken for a whole one.
+func TestUploadBrokenOff(t *testing.T) {
+	h := &Hub{}
+	h.SetContent(true)
+	h.After(0)
+	x := Begin(Options{Hub: h, Host: "a.example"})
+	r, w := io.Pipe()
+	req, _ := http.NewRequest("POST", "https://a.example/x", r)
+	req.ContentLength = 1000
+	req.Header.Set("Content-Type", "application/json")
+	x.Request(req, "a.example")
+	go io.Copy(io.Discard, req.Body)
+	_, _ = w.Write([]byte(`{"a":1,`))
+	s := stream{x: x}
+	s.until(t, h, "so far", func(e Event) bool { return e.ReqBody != "" && e.ReqMore })
+	x.Finish(io.ErrUnexpectedEOF)
+	e, _ := h.Event(x.ev.ID)
+	d, err := e.Draft()
+	if err != nil || !e.ReqCut || e.ReqMore || d.BodyState != BodyCut {
+		t.Errorf("%+v %q %v", e, d.BodyState, err)
+	}
+	w.Close()
+}
+
+// An upload that is over says so before its answer comes.
+func TestUploadOver(t *testing.T) {
+	h := &Hub{}
+	h.SetContent(true)
+	h.After(0)
+	x := Begin(Options{Hub: h, Host: "a.example"})
+	r, w := io.Pipe()
+	req, _ := http.NewRequest("POST", "https://a.example/x", r)
+	req.Header.Set("Content-Type", "text/plain")
+	x.Request(req, "a.example")
+	go io.Copy(io.Discard, req.Body)
+	_, _ = w.Write([]byte("one "))
+	s := stream{x: x}
+	s.until(t, h, "so far", func(e Event) bool { return e.ReqMore })
+	_, _ = w.Write([]byte("two"))
+	w.Close()
+	s.until(t, h, "over", func(e Event) bool { return e.ReqBody == "one two" && !e.ReqCut && !e.ReqMore })
+	x.Finish(nil)
+}
+
+func TestPictureSoFar(t *testing.T) {
+	free := uint64(1 << 40)
+	h, _ := stored(t, &free)
+	h.KeepUpTo(-1)
+	s := openStream(t, h, nil, http.Header{"Content-Type": {"image/png"}})
+	s.say(t, "\x89PNG\r\n\x1a\n...")
+	if e := s.until(t, h, "so far", func(e Event) bool { return e.RespWhole != nil }); e.RespImage != nil {
+		t.Error("a part of a picture shows")
+	}
+}
+
+// Once nobody watches, or it was cleared, nothing goes on for the viewer.
+func TestStreamLeft(t *testing.T) {
+	h := &Hub{}
+	h.SetContent(true)
+	h.After(0)
+	s := openStream(t, h, nil, eventStream())
+	s.say(t, "data: 1\n\n")
+	s.until(t, h, "so far", func(e Event) bool { return e.RespBody != "" })
+	quiet := func(what string) {
+		t.Helper()
+		s.say(t, "data: 2\n\n")
+		s.say(t, "data: 2\n\n") // the one before was counted
+		s.x.mu.Lock()
+		defer s.x.mu.Unlock()
+		if s.x.tick != nil {
+			t.Error(what)
+		}
+	}
+	h.asked.Store(0)
+	quiet("nobody watches")
+	h.After(0)
+	h.Clear()
+	s.say(t, "data: 3\n\n")
+	for end := time.Now().Add(5 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+		s.x.mu.Lock()
+		lost := s.x.lost
+		s.x.mu.Unlock()
+		if lost {
+			break
+		}
+		if time.Now().After(end) {
+			t.Fatal("it does not know that it was cleared")
+		}
+	}
+	quiet("cleared")
+}
+
+func TestStreamTypes(t *testing.T) {
+	h := &Hub{Streams: 100}
+	h.SetContent(true)
+	h.After(0)
+	for _, mt := range []string{"application/x-ndjson", "application/ndjson", "application/jsonl", "application/json-seq", "application/connect+json", "application/connect+proto"} {
+		s := openStream(t, h, nil, http.Header{"Content-Type": {mt}})
+		s.say(t, strings.Repeat("1", 200))
+		s.until(t, h, mt, func(e Event) bool { return e.Stream && len(e.RespBody)+len(e.RespData) == 100 && !e.RespMore })
+	}
 }

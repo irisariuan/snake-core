@@ -53,6 +53,9 @@ type Hub struct {
 	// Replies is the longest text, in bytes, of an answer that can be edited
 	// while it is held (0: as of a request). It is set before the first use.
 	Replies int
+	// Streams is how much of the text of a stream is kept in memory, in bytes
+	// (0: content.StreamLimit). It is set before the first use.
+	Streams int
 
 	room     content.Room
 	pictures int            // Pictures
@@ -259,6 +262,39 @@ func (e *Event) size() int {
 
 func (e *Event) imageSize() int { return len(e.ReqImage) + len(e.RespImage) }
 
+// spare is how much room free makes.
+func (e *Event) spare() int {
+	n := e.size()
+	for _, w := range []*Whole{e.ReqWhole, e.RespWhole} {
+		if w != nil && !e.Done {
+			n -= w.memory
+		}
+	}
+	return n
+}
+
+// free is scrub to make room. Of a request that goes on the bodies in the store
+// stay: they are still written, and take next to no memory. It keeps HasContent
+// for them, and its next state brings the rest back. h.mu is held.
+func (h *Hub) free(e *Event) {
+	if e.Done {
+		h.scrub(e)
+		return
+	}
+	h.size -= e.spare()
+	was := *e
+	e.light()
+	e.ReqImage, e.RespImage, e.ReqWhole, e.RespWhole = was.ReqImage, was.RespImage, was.ReqWhole, was.RespWhole
+	e.Compares = false
+}
+
+// has reports whether the hub has an event, and keeps contents of the time gen.
+func (h *Hub) has(id, gen uint64) (event, contents bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return slices.ContainsFunc(h.ring, func(e Event) bool { return e.ID == id }), h.keep && gen == h.gen
+}
+
 // scrub drops an event's content. h.mu is held.
 func (h *Hub) scrub(e *Event) {
 	h.size -= e.size()
@@ -334,8 +370,8 @@ func (h *Hub) publish(ev Event, again bool, gen, newsGen uint64) {
 	}
 	if len(h.ring) > hubKeep {
 		// The oldest that is over: the person has to find one that waits, and
-		// a WebSocket or a stream is still in use, but not more than half of the list is
-		// for those.
+		// a WebSocket or a stream is still in use, but not more than half of
+		// the list is for those.
 		open := 0
 		for i := range h.ring {
 			if h.ring[i].open() {
@@ -360,11 +396,11 @@ func (h *Hub) publish(ev Event, again bool, gen, newsGen uint64) {
 func (e *Event) open() bool { return (e.WebSocket || e.Stream) && !e.Done }
 
 // fit makes room for the content of the event id, which goes last: the oldest
-// of what is over goes first, then that of streams that go on, but not all of
-// it for the messages of open WebSockets. h.mu is held.
+// of what is over goes first, then that of what goes on, but not all of it
+// for the messages of open WebSockets. h.mu is held.
 func (h *Hub) fit(id uint64) {
 	for h.size > contentMax {
-		first, last, long, stream, texts := -1, -1, -1, -1, 0
+		first, last, long, going, texts := -1, -1, -1, -1, 0
 		for i := range h.ring {
 			e := &h.ring[i]
 			switch {
@@ -372,10 +408,10 @@ func (h *Hub) fit(id uint64) {
 				if texts += e.texts; long < 0 || e.texts > h.ring[long].texts {
 					long = i
 				}
-			case e.ID == id || e.size() == 0:
-			case e.open():
-				if stream < 0 {
-					stream = i
+			case e.ID == id || e.spare() == 0:
+			case !e.Done:
+				if going < 0 {
+					going = i
 				}
 			case first < 0:
 				first = i
@@ -391,11 +427,11 @@ func (h *Hub) fit(id uint64) {
 			e.trim(messagesKeep, was/2)
 			h.size -= was - e.texts
 		case first >= 0:
-			h.scrub(&h.ring[first])
-		case stream >= 0:
-			h.scrub(&h.ring[stream])
-		case last >= 0:
-			h.scrub(&h.ring[last])
+			h.free(&h.ring[first])
+		case going >= 0:
+			h.free(&h.ring[going])
+		case last >= 0 && h.ring[last].spare() > 0:
+			h.free(&h.ring[last])
 		default:
 			return
 		}
@@ -623,6 +659,7 @@ func (h *Hub) Event(id uint64) (Event, bool) {
 	h.readRequest(&e)
 	if e.RespWhole != nil {
 		e.RespBody, e.RespData, e.RespImage, e.RespCut = h.beginning(e.RespWhole, e.RespHeaders)
+		e.RespMore = e.RespMore && e.RespWhole.Size <= int64(h.start)
 	}
 	return e, ok
 }
@@ -631,6 +668,7 @@ func (h *Hub) Event(id uint64) (Event, bool) {
 func (h *Hub) readRequest(e *Event) {
 	if e.ReqWhole != nil {
 		e.ReqBody, e.ReqData, e.ReqImage, e.ReqCut = h.beginning(e.ReqWhole, e.ReqHeaders)
+		e.ReqMore = e.ReqMore && e.ReqWhole.Size <= int64(h.start)
 	}
 }
 

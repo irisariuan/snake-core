@@ -89,9 +89,12 @@ type Event struct {
 	RespHeaders []string `json:"resp_headers,omitempty"`
 	ReqBody     string   `json:"req_body,omitempty"`
 	RespBody    string   `json:"resp_body,omitempty"`
-	// Cut: the body above is only the start.
-	ReqCut  bool `json:"req_cut,omitempty"`
-	RespCut bool `json:"resp_cut,omitempty"`
+	// Cut: the body above is only the start. More: because it is still coming,
+	// and nothing that came by now is left out.
+	ReqCut   bool `json:"req_cut,omitempty"`
+	RespCut  bool `json:"resp_cut,omitempty"`
+	ReqMore  bool `json:"req_more,omitempty"`
+	RespMore bool `json:"resp_more,omitempty"`
 	// The start of a body that is Protobuf (content.Protobuf), in place of the
 	// text above.
 	ReqData  []byte `json:"req_data,omitempty"`
@@ -253,6 +256,7 @@ type Exchange struct {
 	cameUp     *BeforeBody   // what progress put in ev.Before
 	cameDown   *BeforeBody
 	tick       *time.Timer // progress; nil: nothing new came
+	lost       bool        // the hub has it no more
 	answerAt   time.Time   // when an answer of no known length began
 }
 
@@ -302,9 +306,10 @@ func (x *Exchange) wasBody(b *BeforeBody, sent bool) {
 	}
 }
 
-// coming has progress called soon, when more of a body came. x.mu is held.
+// coming has progress called soon, when more of a body came and somebody
+// watches. x.mu is held.
 func (x *Exchange) coming() {
-	if h := x.o.Hub; x.tick != nil || x.ev.Done || h == nil || !x.told && len(x.ev.Matches) == 0 && !h.Watching() {
+	if x.tick != nil || x.lost || x.ev.Done || !x.o.Hub.Watching() {
 		return
 	}
 	x.tick = time.AfterFunc(progressEvery, x.progress)
@@ -313,8 +318,18 @@ func (x *Exchange) coming() {
 // progress shows what came of the bodies by now.
 func (x *Exchange) progress() {
 	x.mu.Lock()
-	up, down := x.up, x.down
 	x.tick = nil
+	has, keeps := x.o.Hub.has(x.ev.ID, x.gen)
+	if x.lost = x.told && !has; x.lost || x.ev.Done {
+		x.mu.Unlock()
+		return
+	}
+	if !keeps { // contents were switched off: they go here too
+		x.up, x.down, x.cameUp, x.cameDown = nil, nil, nil, nil
+		x.ev.light()
+		x.ev.ReqMore, x.ev.RespMore = false, false
+	}
+	up, down := x.up, x.down
 	x.mu.Unlock()
 	a, b := partOf(up), partOf(down)
 	x.mu.Lock()
@@ -330,18 +345,26 @@ func (x *Exchange) progress() {
 		b = part{}
 	}
 	if a.text != "" {
+		x.ev.ReqCut = true // what came by now is never all of it
 		if up.Protobuf {
-			x.ev.ReqData, x.ev.ReqCut = []byte(a.text), a.cut
+			x.ev.ReqData = []byte(a.text)
 		} else {
-			x.ev.ReqBody, x.ev.ReqCut = wholeLetters(a.text), a.cut
+			x.ev.ReqBody = wholeLetters(a.text)
 		}
 	}
 	if b.text != "" {
+		x.ev.RespCut = true
 		if down.Protobuf {
-			x.ev.RespData, x.ev.RespCut = []byte(b.text), b.cut
+			x.ev.RespData = []byte(b.text)
 		} else {
-			x.ev.RespBody, x.ev.RespCut = wholeLetters(b.text), b.cut
+			x.ev.RespBody = wholeLetters(b.text)
 		}
+	}
+	if a.text != "" || a.whole != nil {
+		x.ev.ReqMore = !a.cut
+	}
+	if b.text != "" || b.whole != nil {
+		x.ev.RespMore = !b.cut
 	}
 	if a.came != nil {
 		if w := x.was(); w.ReqBody == nil || w.ReqBody == x.cameUp {
@@ -371,7 +394,7 @@ func (x *Exchange) progress() {
 // part is what there is of a body that is coming.
 type part struct {
 	text  string
-	cut   bool
+	cut   bool // no more of it is taken
 	whole *Whole
 	came  *BeforeBody
 }
@@ -383,11 +406,11 @@ func partOf(p *content.Plan) (a part) {
 	var k *content.Kept
 	if a.text, a.cut, k = p.SoFar(); k != nil && !k.Gone() {
 		if n, cut := k.Size(); n > 0 {
-			a.whole = &Whole{Size: n, Cut: cut, kept: k}
+			a.cut, a.whole = cut, &Whole{Size: n, Cut: true, kept: k}
 		}
 	}
-	if t, cut, ok := p.CameSoFar(); ok {
-		a.came = &BeforeBody{Text: wholeLetters(t), Cut: cut}
+	if t, ok := p.CameSoFar(); ok {
+		a.came = &BeforeBody{Text: wholeLetters(t), Cut: true}
 	}
 	return a
 }
@@ -842,6 +865,9 @@ func (x *Exchange) plan(rules []*content.Rule, h http.Header) *content.Plan {
 			p.KeepIn(x.o.Hub.store, x.most, x.turn)
 		}
 	}
+	if p != nil && x.o.Hub != nil && x.o.Hub.Streams > 0 {
+		p.LimitStream(x.o.Hub.Streams)
+	}
 	return p
 }
 
@@ -849,9 +875,12 @@ func (x *Exchange) plan(rules []*content.Rule, h http.Header) *content.Plan {
 func (x *Exchange) keep(p *content.Plan, sent bool) {
 	x.mu.Lock()
 	if sent { // progress leaves it alone from here on
-		x.up = nil
+		if x.ev.ReqMore {
+			defer x.publish() // that it is over: the answer may take long
+		}
+		x.up, x.ev.ReqMore = nil, false
 	} else {
-		x.down = nil
+		x.down, x.ev.RespMore = nil, false
 	}
 	x.mu.Unlock()
 	cut := p.Cut() || !p.Whole()
@@ -937,7 +966,7 @@ func (x *Exchange) Finish(err error) {
 		x.mu.Unlock()
 		return
 	}
-	x.ev.Done = true
+	x.ev.Done, x.ev.ReqMore, x.ev.RespMore = true, false, false
 	if x.tick != nil {
 		x.tick.Stop()
 	}

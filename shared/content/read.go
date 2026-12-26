@@ -59,7 +59,7 @@ type Texts struct {
 // may wait for the answer.
 func (t Texts) Read(ctx context.Context, body io.ReadCloser, h http.Header, length int64, upload bool) (text string, ok bool, rest io.ReadCloser, held int, err error) {
 	mt, _, _ := strings.Cut(h.Get("Content-Type"), ";")
-	if !TextLike(mt) || strings.EqualFold(strings.TrimSpace(mt), "text/event-stream") || h.Get("Content-Range") != "" ||
+	if !TextLike(mt) || endless(mt) || h.Get("Content-Range") != "" ||
 		length > int64(t.Most) || upload && length < 0 {
 		return "", false, body, 0, nil
 	}
@@ -150,4 +150,11 @@ func SetText(h http.Header, text string, answer bool) io.ReadCloser {
 		h.Set("Content-Type", mime.FormatMediaType(mt, params))
 	}
 	return io.NopCloser(strings.NewReader(text))
+}
+
+// endless reports whether a body of a media type is not waited for, as it
+// rarely ends soon.
+func endless(mt string) bool {
+	mt = strings.ToLower(strings.TrimSpace(mt))
+	return mt == "text/event-stream" || lines(mt)
 }

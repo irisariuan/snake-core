@@ -34,10 +34,23 @@ func TextLike(contentType string) bool {
 	case strings.HasSuffix(mt, "+json"), strings.HasSuffix(mt, "+xml"):
 		return true
 	}
+	if lines(mt) {
+		return true
+	}
 	switch mt {
 	case "application/json", "application/xml", "application/javascript", "application/x-javascript",
 		"application/ecmascript", "application/x-www-form-urlencoded", "application/graphql",
 		"application/x-ndjson", "application/manifest+json", "image/svg+xml":
+		return true
+	}
+	return false
+}
+
+// lines reports whether a media type is of JSON texts one after the other, by
+// the names that are used beside application/x-ndjson.
+func lines(mt string) bool {
+	switch mt {
+	case "application/ndjson", "application/jsonl", "application/x-jsonlines", "application/json-seq":
 		return true
 	}
 	return false
@@ -237,8 +250,8 @@ func (p *Plan) Most() int64 {
 	if p.room != nil {
 		return int64(p.room.most) + 1
 	}
-	if p.stream {
-		return StreamLimit + 1
+	if p.stream > 0 {
+		return int64(p.stream) + 1
 	}
 	return CaptureLimit + 1
 }
@@ -319,7 +332,7 @@ type Plan struct {
 	whole   bool        // see Whole
 	read    bool        // it was decompressed to its end
 	hit     func(*Rule)
-	stream  bool       // Streams
+	stream  int        // of one that Streams, how much is captured; else 0
 	mu      sync.Mutex // capture, cut and kept, which SoFar reads meanwhile
 }
 
@@ -353,7 +366,7 @@ func NewPlan(rules []*Rule, h http.Header, capture bool, more Decoder, hit func(
 		p.Edits = p.through
 	}
 	if capture {
-		p.capture, p.stream = &bytes.Buffer{}, Streams(h.Get("Content-Type"))
+		p.capture, p.stream = &bytes.Buffer{}, streamLimit(h)
 		if p.Replaces {
 			p.came = &Plan{capture: &bytes.Buffer{}, stream: p.stream}
 		}
@@ -374,7 +387,24 @@ func NewCopy(h http.Header, more Decoder) *Plan {
 	if _, ok := decoder(h.Get("Content-Encoding"), nil, more); !ok {
 		return nil
 	}
-	return &Plan{more: more, hit: func(*Rule) {}, capture: &bytes.Buffer{}, Length: -1}
+	return &Plan{more: more, hit: func(*Rule) {}, capture: &bytes.Buffer{}, Length: -1, stream: streamLimit(h)}
+}
+
+func streamLimit(h http.Header) int {
+	if Streams(h.Get("Content-Type")) {
+		return StreamLimit
+	}
+	return 0
+}
+
+// LimitStream has only so much captured of a body that Streams, in place of
+// StreamLimit. It is called before Wrap.
+func (p *Plan) LimitStream(most int) {
+	for _, q := range []*Plan{p, p.tried, p.came} {
+		if q != nil && q.stream > 0 {
+			q.stream = most
+		}
+	}
 }
 
 // KeepIn has a plan that captures keep up to most bytes (below 0: all) in a
@@ -433,12 +463,12 @@ func (p *Plan) SoFar() (text string, cut bool, kept *Kept) {
 }
 
 // CameSoFar is Came of a body that is still coming.
-func (p *Plan) CameSoFar() (text string, cut, ok bool) {
+func (p *Plan) CameSoFar() (text string, ok bool) {
 	if p.came == nil || !p.changed.Load() {
-		return "", false, false
+		return "", false
 	}
-	text, cut, _ = p.came.SoFar()
-	return text, cut, true
+	text, _, _ = p.came.SoFar()
+	return text, true
 }
 
 // Streams reports whether a Content-Type is of a body that is made to come bit
@@ -446,11 +476,10 @@ func (p *Plan) CameSoFar() (text string, cut, ok bool) {
 func Streams(contentType string) bool {
 	mt, _, _ := strings.Cut(contentType, ";")
 	switch mt = strings.ToLower(strings.TrimSpace(mt)); mt {
-	case "text/event-stream", "application/x-ndjson", "application/ndjson", "application/jsonl", "application/x-jsonlines",
-		"application/json-seq", "application/stream+json", "multipart/x-mixed-replace":
+	case "text/event-stream", "application/x-ndjson", "application/stream+json", "multipart/x-mixed-replace":
 		return true
 	}
-	return strings.HasPrefix(mt, "application/connect+") // unary calls have no "connect+"
+	return lines(mt) || strings.HasPrefix(mt, "application/connect+") // unary calls have no "connect+"
 }
 
 // Came is the start of the body as it came, once it has ended (Wrap's done).
@@ -512,8 +541,8 @@ func (p *Plan) keep(b []byte) {
 		return
 	}
 	most := CaptureLimit
-	if p.stream {
-		most = StreamLimit
+	if p.stream > 0 {
+		most = p.stream
 	}
 	p.cut = p.cut || p.capture != nil && p.capture.Len()+len(b) > most
 	if p.capture != nil && p.capture.Len() < most {
