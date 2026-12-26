@@ -218,6 +218,8 @@ func body(headers []string, text string, picture []byte, cut bool) *Body {
 	switch b.Format = format(mt, text); b.Format {
 	case "JSON":
 		p.json(text)
+	case "SSE":
+		p.events(text)
 	case "HTML", "XML", "SVG":
 		p.markup(text, b.Format == "HTML")
 	case "JavaScript":
@@ -252,6 +254,8 @@ func format(mt, text string) string {
 	switch {
 	case mt == "image/svg+xml":
 		return "SVG"
+	case mt == "text/event-stream":
+		return "SSE"
 	case strings.HasSuffix(mt, "json"), strings.HasSuffix(mt, "json5"), strings.HasSuffix(mt, "json-seq"):
 		return "JSON"
 	// Much JSON is sent as something else.

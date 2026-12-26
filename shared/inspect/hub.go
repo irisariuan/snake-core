@@ -334,7 +334,7 @@ func (h *Hub) publish(ev Event, again bool, gen, newsGen uint64) {
 	}
 	if len(h.ring) > hubKeep {
 		// The oldest that is over: the person has to find one that waits, and
-		// a WebSocket is still in use, but not more than half of the list is
+		// a WebSocket or a stream is still in use, but not more than half of the list is
 		// for those.
 		open := 0
 		for i := range h.ring {
@@ -356,15 +356,15 @@ func (h *Hub) publish(ev Event, again bool, gen, newsGen uint64) {
 	h.wake()
 }
 
-// open reports whether it is a WebSocket that goes on.
-func (e *Event) open() bool { return e.WebSocket && !e.Done }
+// open reports whether it is a WebSocket or a stream that goes on.
+func (e *Event) open() bool { return (e.WebSocket || e.Stream) && !e.Done }
 
 // fit makes room for the content of the event id, which goes last: the oldest
-// of what is over goes first, but not all of it for the messages of open
-// WebSockets. h.mu is held.
+// of what is over goes first, then that of streams that go on, but not all of
+// it for the messages of open WebSockets. h.mu is held.
 func (h *Hub) fit(id uint64) {
 	for h.size > contentMax {
-		first, last, long, texts := -1, -1, -1, 0
+		first, last, long, stream, texts := -1, -1, -1, -1, 0
 		for i := range h.ring {
 			e := &h.ring[i]
 			switch {
@@ -372,7 +372,12 @@ func (h *Hub) fit(id uint64) {
 				if texts += e.texts; long < 0 || e.texts > h.ring[long].texts {
 					long = i
 				}
-			case first < 0 && e.ID != id && e.size() > 0:
+			case e.ID == id || e.size() == 0:
+			case e.open():
+				if stream < 0 {
+					stream = i
+				}
+			case first < 0:
 				first = i
 			}
 			if e.ID == id {
@@ -387,6 +392,8 @@ func (h *Hub) fit(id uint64) {
 			h.size -= was - e.texts
 		case first >= 0:
 			h.scrub(&h.ring[first])
+		case stream >= 0:
+			h.scrub(&h.ring[stream])
 		case last >= 0:
 			h.scrub(&h.ring[last])
 		default:
@@ -434,8 +441,8 @@ func (h *Hub) picture(id, gen uint64, b []byte, sent bool) {
 	h.wake()
 }
 
-// whole adds a body in the store to an event, as picture does. It is deleted
-// if the event is gone.
+// whole adds a body in the store to an event, as picture does, or says how much
+// of it there is by now. It is deleted if the event is gone.
 func (h *Hub) whole(id, gen uint64, w *Whole, sent bool) {
 	w.memory = w.kept.Memory()
 	h.mu.Lock()
@@ -447,11 +454,14 @@ func (h *Hub) whole(id, gen uint64, w *Whole, sent bool) {
 	}
 	h.seq++
 	h.ring[i].Seq = h.seq
+	at := &h.ring[i].RespWhole
 	if sent {
-		h.ring[i].ReqWhole = w
-	} else {
-		h.ring[i].RespWhole = w
+		at = &h.ring[i].ReqWhole
 	}
+	if *at != nil { // what was there of it while it came
+		h.size -= (*at).memory
+	}
+	*at = w
 	h.size += w.memory
 	h.fit(id)
 	h.wake()

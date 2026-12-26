@@ -309,6 +309,55 @@ var scriptWords = func() map[string]bool {
 	return m
 }()
 
+// events colours server-sent events: the names of their fields, and JSON in
+// them, which stays on its line.
+func (p *pieces) events(s string) {
+	for line := range strings.Lines(s) {
+		i := strings.IndexByte(line, ':')
+		switch {
+		case i == 0:
+			p.add("comment", line)
+			continue
+		case i < 0:
+			p.add("", line)
+			continue
+		}
+		p.add("key", line[:i])
+		p.add("", ":")
+		if v := line[i+1:]; strings.HasPrefix(strings.TrimSpace(v), "{") || strings.HasPrefix(strings.TrimSpace(v), "[") {
+			p.jsonLine(v)
+		} else {
+			p.add("", v)
+		}
+	}
+}
+
+// jsonLine colours JSON as it is laid out.
+func (p *pieces) jsonLine(s string) {
+	for i := 0; i < len(s); {
+		c, end, kind := s[i], i+1, ""
+		switch {
+		case c == '"':
+			end, kind = quoted(s, i, false), "string"
+			if n := skipSpace(s, end); n < len(s) && s[n] == ':' {
+				kind = "key"
+			}
+			p.add(kind, letters(s[i:end]))
+			i = end
+			continue
+		case digit(c), c == '-', letter(c):
+			for end < len(s) && (digit(s[end]) || letter(s[end]) || strings.IndexByte("+-.", s[end]) >= 0) {
+				end++
+			}
+			if kind = "word"; digit(c) || c == '-' {
+				kind = "number"
+			}
+		}
+		p.add(kind, s[i:end])
+		i = end
+	}
+}
+
 // code colours JavaScript (script) or CSS: comments, strings, numbers and
 // words, which is what can be told without reading the language.
 func (p *pieces) code(s string, script bool) {

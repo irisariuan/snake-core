@@ -222,6 +222,10 @@ func (p *peekReader) Read(b []byte) (int, error) {
 // CaptureLimit is how much of a body is kept to be shown.
 const CaptureLimit = 64 << 10
 
+// StreamLimit is the same for one that Streams: what comes last is what a
+// person waits for, and much of it is only wrapping.
+const StreamLimit = 256 << 10
+
 // Most is about how much of a blocked body is worth reading for the plan.
 func (p *Plan) Most() int64 {
 	if p.kept != nil {
@@ -232,6 +236,9 @@ func (p *Plan) Most() int64 {
 	}
 	if p.room != nil {
 		return int64(p.room.most) + 1
+	}
+	if p.stream {
+		return StreamLimit + 1
 	}
 	return CaptureLimit + 1
 }
@@ -312,6 +319,8 @@ type Plan struct {
 	whole   bool        // see Whole
 	read    bool        // it was decompressed to its end
 	hit     func(*Rule)
+	stream  bool       // Streams
+	mu      sync.Mutex // capture, cut and kept, which SoFar reads meanwhile
 }
 
 // NewPlan decides how a body with these headers is handled by the picked
@@ -344,13 +353,13 @@ func NewPlan(rules []*Rule, h http.Header, capture bool, more Decoder, hit func(
 		p.Edits = p.through
 	}
 	if capture {
-		p.capture = &bytes.Buffer{}
+		p.capture, p.stream = &bytes.Buffer{}, Streams(h.Get("Content-Type"))
 		if p.Replaces {
-			p.came = &Plan{capture: &bytes.Buffer{}}
+			p.came = &Plan{capture: &bytes.Buffer{}, stream: p.stream}
 		}
 		for _, r := range rules {
 			if r.Action == Block {
-				p.tried = &Plan{capture: &bytes.Buffer{}}
+				p.tried = &Plan{capture: &bytes.Buffer{}, stream: p.stream}
 				break
 			}
 		}
@@ -405,6 +414,45 @@ func (p *Plan) Captured() (_ string, ok bool) {
 	return p.capture.String(), true
 }
 
+// SoFar is what is kept of a body that is still coming: the start of its text
+// (or Protobuf), or the store's part of it. Neither: there is nothing to show
+// yet. It may be called at any time.
+func (p *Plan) SoFar() (text string, cut bool, kept *Kept) {
+	if p.room != nil {
+		return "", false, nil // a part of a picture shows nothing
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	switch {
+	case p.kept != nil:
+		return "", false, p.kept
+	case p.capture == nil:
+		return "", false, nil
+	}
+	return p.capture.String(), p.cut, nil
+}
+
+// CameSoFar is Came of a body that is still coming.
+func (p *Plan) CameSoFar() (text string, cut, ok bool) {
+	if p.came == nil || !p.changed.Load() {
+		return "", false, false
+	}
+	text, cut, _ = p.came.SoFar()
+	return text, cut, true
+}
+
+// Streams reports whether a Content-Type is of a body that is made to come bit
+// by bit, for as long as there is something to say.
+func Streams(contentType string) bool {
+	mt, _, _ := strings.Cut(contentType, ";")
+	switch mt = strings.ToLower(strings.TrimSpace(mt)); mt {
+	case "text/event-stream", "application/x-ndjson", "application/ndjson", "application/jsonl", "application/x-jsonlines",
+		"application/json-seq", "application/stream+json", "multipart/x-mixed-replace":
+		return true
+	}
+	return strings.HasPrefix(mt, "application/connect+") // unary calls have no "connect+"
+}
+
 // Came is the start of the body as it came, once it has ended (Wrap's done).
 // cut: it was longer. ok is false if no rule changed it.
 func (p *Plan) Came() (text string, cut, ok bool) {
@@ -446,9 +494,11 @@ func (p *Plan) drop() {
 
 func (p *Plan) keep(b []byte) {
 	if p.kept != nil {
-		_, _ = p.kept.Write(b)
+		_, _ = p.kept.Write(b) // may wait for the disk
 		return
 	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	if p.room != nil {
 		if p.cut {
 			return
@@ -461,9 +511,13 @@ func (p *Plan) keep(b []byte) {
 		p.capture.Write(b)
 		return
 	}
-	p.cut = p.cut || p.capture != nil && p.capture.Len()+len(b) > CaptureLimit
-	if p.capture != nil && p.capture.Len() < CaptureLimit {
-		p.capture.Write(b[:min(len(b), CaptureLimit-p.capture.Len())])
+	most := CaptureLimit
+	if p.stream {
+		most = StreamLimit
+	}
+	p.cut = p.cut || p.capture != nil && p.capture.Len()+len(b) > most
+	if p.capture != nil && p.capture.Len() < most {
+		p.capture.Write(b[:min(len(b), most-p.capture.Len())])
 	}
 }
 
@@ -683,11 +737,13 @@ func (e *editBody) fail(err error) {
 				t.keep((*bp)[:n])
 			}
 		}
+		e.plan.mu.Lock()
 		if t.kept != nil {
 			e.plan.kept.Remove()
 			e.plan.kept = t.kept
 		}
 		e.plan.capture, e.plan.cut, e.plan.whole = t.capture, t.cut || end != io.EOF, true
+		e.plan.mu.Unlock()
 	}
 }
 
