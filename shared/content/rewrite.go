@@ -77,7 +77,6 @@ func LeadsTo(rules []*Rule, name, to string) bool {
 // another site: what lets the app in at host is left out, and what names host
 // names the other site, which would take its own forms for a stranger's.
 func (r *Rule) Depart(h http.Header, host string) {
-	Unasked(h)
 	for name, values := range h {
 		if strings.EqualFold(name, "Sec-WebSocket-Key") {
 			continue // it lets nobody in
@@ -104,11 +103,12 @@ func (r *Rule) Depart(h http.Header, host string) {
 	}
 }
 
-// Unasked takes out of a request what the app remembers of the site it knows by
-// that name: another site could answer that nothing has changed since.
-func Unasked(h http.Header) {
-	h.Del("If-Modified-Since")
-	if h.Get("If-None-Match") != "*" { // that one asks not to overwrite
+// Unasked takes out of a request, whose headers are h, what the app remembers of
+// the site it knows by that name: another site could answer that nothing has
+// changed since. With other methods it is a guard against overwriting.
+func Unasked(method string, h http.Header) {
+	if method == http.MethodGet || method == http.MethodHead {
+		h.Del("If-Modified-Since")
 		h.Del("If-None-Match")
 	}
 }

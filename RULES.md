@@ -174,9 +174,10 @@ the site:
   interception on, the sites of a policy's `redirect:` rules are opened by
   themselves while “Intercept Sites That Need It” is on in its MITM tab. A
   `!site` there still leaves a site out.
-  With interception on, browsers are told not to keep the new server's answers, so
-  that none of them outlives the rule. What a browser kept before stays until you
-  delete the site's data there.
+  With interception on, browsers are told not to keep the answers of a server that
+  is asked for the new name, so that none of them outlives the rule. A server with a
+  certificate for the old name counts as the old site, and its answers may be kept.
+  What a browser kept before stays until you delete the site's data there.
 
 - `extension:NAME` takes the connection when the extension says yes, and
   `extension:NAME;is:WORD` when it answers with this word. It never chooses the

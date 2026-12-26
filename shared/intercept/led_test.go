@@ -50,7 +50,6 @@ func TestLedSite(t *testing.T) {
 			req.Header.Set("Origin", "https://"+name)
 			req.Header.Set("Referer", "https://"+name+"/form")
 			req.Header.Set("If-None-Match", `"1"`)
-			req.Header.Set("If-Modified-Since", "Fri, 25 Dec 2026 00:00:00 GMT")
 			res, err := c.Do(req)
 			if err != nil {
 				return nil, "", err
@@ -75,8 +74,8 @@ func TestLedSite(t *testing.T) {
 			if s := res.Header["Set-Cookie"]; !slices.Equal(s, []string{"a=1; Path=/; Secure", "b=2; Path=/"}) {
 				t.Errorf("%v: cookies %q", protos, s)
 			}
-			if k := got.Header.Get("If-None-Match") + got.Header.Get("If-Modified-Since"); k != "" {
-				t.Errorf("%v: asked about a copy of the old site: %q", protos, k)
+			if got.Header.Get("If-None-Match") == "" {
+				t.Errorf("%v: a guard against overwriting is gone", protos)
 			}
 			// Kept, a redirect outlives the rule.
 			if k := res.Header.Get("Cache-Control"); k != "no-store" || res.Header.Get("Expires") != "" {
@@ -87,6 +86,15 @@ func TestLedSite(t *testing.T) {
 			}
 			c.CloseIdleConnections()
 		}
+		req, _ := http.NewRequest("GET", "https://old.test/", nil)
+		req.Header.Set("If-None-Match", `"1"`)
+		req.Header.Set("If-Modified-Since", "Fri, 25 Dec 2026 00:00:00 GMT")
+		if res, err := c.Do(req); err != nil {
+			t.Error(err)
+		} else if res.Body.Close(); got.Header.Get("If-None-Match")+got.Header.Get("If-Modified-Since") != "" {
+			t.Errorf("%v: asked about a copy of the old site: %v", protos, got.Header)
+		}
+		c.CloseIdleConnections()
 		// Servers that have both sites are asked for the one that the rule
 		// leads to.
 		set("www.example.com")

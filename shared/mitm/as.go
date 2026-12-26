@@ -28,7 +28,7 @@ func (h relayed) asked(req *http.Request) *http.Request {
 	if sameHost(host, h.Host) {
 		out.Host = hostText(h.As)
 	}
-	content.Unasked(out.Header)
+	content.Unasked(req.Method, out.Header)
 	// Else a site takes its own forms for those of a stranger.
 	for _, k := range []string{"Origin", "Referer"} {
 		moveOrigin(out.Header[k], h.Host, h.As)
