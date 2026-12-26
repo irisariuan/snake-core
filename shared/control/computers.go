@@ -1,8 +1,10 @@
 package control
 
 import (
+	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/tls"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -34,6 +36,56 @@ type Computer struct {
 	Cert  string    `json:"cert,omitempty"`
 	Key   string    `json:"key,omitempty"`
 	Added time.Time `json:"added"`
+	Known
+}
+
+// Known is what a computer said about itself in its state, kept so that
+// apps show it as one device also while it cannot be reached. It is only
+// for showing: a computer may say what it likes.
+type Known struct {
+	// System is its operating system, as Go names it ("darwin"); Router:
+	// it is a router.
+	System string `json:"system,omitempty"`
+	Router bool   `json:"router,omitempty"`
+	// RouterKey is the key by which a router is saved for exits, ServerPin
+	// that of its snakey server, which a tunnel to it has as server_pin.
+	RouterKey string `json:"router_key,omitempty"`
+	ServerPin string `json:"server_pin,omitempty"`
+}
+
+// ReadKnown reads it from the answer to GET /v1/status. What is not valid
+// is left out.
+func ReadKnown(status []byte) (Known, error) {
+	var k Known
+	if err := json.Unmarshal(status, &k); err != nil {
+		return Known{}, err
+	}
+	if len(k.System) > 20 || strings.ContainsFunc(k.System, func(r rune) bool { return r < 'a' || r > 'z' }) {
+		k.System = ""
+	}
+	if key, err := base64.StdEncoding.DecodeString(k.RouterKey); err != nil || len(key) != ed25519.PublicKeySize {
+		k.RouterKey = ""
+	}
+	if !auth.ValidPin(k.ServerPin) {
+		k.ServerPin = ""
+	}
+	return k, nil
+}
+
+// Learn keeps what the computer c said, if that is new.
+func Learn(path string, c Computer, k Known) error {
+	if c.Known == k {
+		return nil
+	}
+	return changeComputers(path, func(all []Computer) ([]Computer, error) {
+		// Not by the id alone: it may be paired again meanwhile.
+		i := slices.IndexFunc(all, func(x Computer) bool { return x.ID == c.ID && x.Pin == c.Pin })
+		if i < 0 {
+			return nil, ErrNoComputer
+		}
+		all[i].Known = k
+		return all, nil
+	})
 }
 
 // Public is the computer without the keys, for apps.
@@ -137,7 +189,7 @@ func AddComputer(path string, c Computer) (Computer, error) {
 	err := changeComputers(path, func(all []Computer) ([]Computer, error) {
 		for i := range all {
 			if auth.PinsEqual(all[i].Pin, c.Pin) {
-				c.ID = all[i].ID
+				c.ID, c.Known = all[i].ID, all[i].Known
 				all[i] = c
 				return all, nil
 			}

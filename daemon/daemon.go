@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"maps"
 	"net/netip"
+	"runtime"
 	"slices"
 	"sort"
 	"sync"
@@ -901,7 +902,13 @@ type Status struct {
 	Running bool `json:"running"`
 	// Build is the SHA-256 of the helper's program file (see Build).
 	Build string `json:"build,omitempty"`
-	Mode  string `json:"mode"`
+	// System is the operating system, as Go names it. ServerPin is the key
+	// of the snakey server here (also while it is off), which a tunnel to
+	// it has as server_pin. By both, a device that manages this one shows
+	// it as one device (control.Known).
+	System    string `json:"system"`
+	ServerPin string `json:"server_pin,omitempty"`
+	Mode      string `json:"mode"`
 	// ConfigRevision names the saved configuration: another one, and
 	// GET /v1/config answers something else than before.
 	ConfigRevision string `json:"config_revision,omitempty"`
@@ -998,7 +1005,7 @@ func (d *Daemon) Status() Status {
 	conf := d.pairServer()
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	s := Status{Version: Version, Features: features, Running: true, Build: Build(), Mode: d.cfg.Mode, Interface: d.sys.Name(), Stats: d.eng.Stats(), Tunnels: []TunnelStatus{}, OpenVPN: ovpn.Available, Snakey: d.snakeyWorks(), Home: d.home, Offline: d.offline, ConfigRevision: d.configRevision(), Follows: d.followViews(d.latestLocked())}
+	s := Status{Version: Version, Features: features, Running: true, Build: Build(), System: runtime.GOOS, ServerPin: serverPin(conf), Mode: d.cfg.Mode, Interface: d.sys.Name(), Stats: d.eng.Stats(), Tunnels: []TunnelStatus{}, OpenVPN: ovpn.Available, Snakey: d.snakeyWorks(), Home: d.home, Offline: d.offline, ConfigRevision: d.configRevision(), Follows: d.followViews(d.latestLocked())}
 	if ds := d.Directs(); len(ds) > 0 {
 		s.Directs = ds
 	}
