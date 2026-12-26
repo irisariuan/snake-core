@@ -149,6 +149,9 @@ func answer(c *Config, own Policy, at string, prof *Profile) string {
 	if pl.Action == ActionDirect {
 		kill = true // it only says what happens while paused
 	}
+	if (pl.Action == PlaceRouterPolicy || pl.Action == PlaceRouterDecides) && p.Action == ActionVia && p.Via == at && p.ViaFallback == FallbackBlock {
+		kill = true // an exit blocks then on the router's network too
+	}
 	return fmt.Sprint(pl, speaks, kill)
 }
 
@@ -250,6 +253,36 @@ func TestMakeExits(t *testing.T) {
 	c = &Config{UseExits: true, Tunnels: c.Tunnels, Policies: []Policy{{ID: 1, Name: "All", Enabled: true, Tunnels: []string{"a"}}, {ID: 2, Name: "None", Action: ActionDirect}}}
 	if err := c.Validate(); err != nil || len(c.Profiles) != 0 || c.Policies[0].Exit != "e1" || c.Policies[1].Exit != ExitDirect {
 		t.Errorf("%v %+v", err, c)
+	}
+}
+
+// "Else blocked" is true on the router's own network as well, where only the
+// kill switch says so.
+func TestElseBlockedAtHome(t *testing.T) {
+	c := &Config{Version: 1, UseExits: true, Routers: []Router{{Key: "R", Name: "Flat"}},
+		Policies: []Policy{{ID: 1, Name: "P", Enabled: true, Action: ActionVia, Via: "R", ViaFallback: FallbackBlock, KillSwitch: Ptr(false),
+			AtRouters: map[string]Place{"R": {Action: PlaceRouterPolicy, RouterPolicy: "Work"}}}}}
+	if err := c.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	p := c.EffectiveIn(c.Policies[0], nil)
+	if pl := c.PlaceOf(p, "R"); pl.Action != PlaceRouterPolicy || !On(p.KillSwitch) || !On(c.Policies[0].KillSwitch) {
+		t.Errorf("%+v, kill switch %v, for older programs %v", pl, On(p.KillSwitch), On(c.Policies[0].KillSwitch))
+	}
+}
+
+// What this device lacks blocks here; the exit made of the policy has no kill
+// switch of its own for it.
+func TestMissingIsNoKillSwitch(t *testing.T) {
+	for _, kill := range []bool{false, true} {
+		c := &Config{Version: 1, UseExits: true, Global: Settings{KillSwitch: Ptr(true)}, Folders: []Folder{{Name: "F", Settings: Settings{KillSwitch: Ptr(kill)}}},
+			Policies: []Policy{{ID: 1, Name: "P", Enabled: true, Folder: "F", Missing: []Missing{{Kind: MissingTunnel, ID: "x", Name: "X"}}}}}
+		if err := c.Validate(); err != nil {
+			t.Fatal(err)
+		}
+		if len(c.Exits) != 1 || c.Exits[0].KillSwitch != kill || !On(c.EffectiveIn(c.Policies[0], nil).KillSwitch) {
+			t.Errorf("%v: %+v", kill, c.Exits)
+		}
 	}
 }
 

@@ -610,19 +610,28 @@ func (c *Config) byLevels(p Policy) Policy {
 			tunnels, missing = base.Tunnels, base.Missing
 		}
 		base = Settings{
-			Tunnels:    tunnels,
-			Missing:    missing,
-			KillSwitch: over(f.KillSwitch, base.KillSwitch),
-			Leak:       c.chosen(f.Leak).Over(base.Leak),
+			Tunnels: tunnels,
+			Missing: missing,
+			Leak:    c.chosen(f.Leak).Over(base.Leak),
 		}
 	}
 	if len(p.Tunnels) == 0 && !lacksTunnel(p.Missing) {
 		p.Tunnels = base.Tunnels
 		p.Missing = slices.Concat(p.Missing, base.Missing)
 	}
-	p.KillSwitch = Ptr(On(over(p.KillSwitch, base.KillSwitch)) || len(p.Missing) > 0)
+	p.KillSwitch = Ptr(c.setKill(p) || len(p.Missing) > 0)
 	p.Leak = c.chosen(p.Leak).Over(base.Leak)
 	return p
+}
+
+// setKill is the kill switch as the policy or a level above it says, without
+// what is missing on this device.
+func (c *Config) setKill(p Policy) bool {
+	kill := p.KillSwitch
+	for _, f := range c.folderChain(p.Folder) {
+		kill = over(kill, f.KillSwitch)
+	}
+	return On(over(kill, c.Global.KillSwitch))
 }
 
 // How a policy chooses among its tunnels (Policy.Selection).
