@@ -132,6 +132,7 @@ func newMITM(path string) *mitm.Proxy {
 		m.Limit(phoneMITMConns)
 		m.Hub.Pictures(phonePicture)
 		m.Hub.Away = phoneAway
+		m.Hub.Streams = content.CaptureLimit
 	} else {
 		m.Hub.Pictures(picture)
 		m.Hub.Replies = heldAnswer

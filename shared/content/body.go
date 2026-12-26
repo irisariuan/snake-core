@@ -34,10 +34,23 @@ func TextLike(contentType string) bool {
 	case strings.HasSuffix(mt, "+json"), strings.HasSuffix(mt, "+xml"):
 		return true
 	}
+	if lines(mt) {
+		return true
+	}
 	switch mt {
 	case "application/json", "application/xml", "application/javascript", "application/x-javascript",
 		"application/ecmascript", "application/x-www-form-urlencoded", "application/graphql",
 		"application/x-ndjson", "application/manifest+json", "image/svg+xml":
+		return true
+	}
+	return false
+}
+
+// lines reports whether a media type is of JSON texts one after the other, by
+// the names that are used beside application/x-ndjson.
+func lines(mt string) bool {
+	switch mt {
+	case "application/ndjson", "application/jsonl", "application/x-jsonlines", "application/json-seq":
 		return true
 	}
 	return false
@@ -222,6 +235,10 @@ func (p *peekReader) Read(b []byte) (int, error) {
 // CaptureLimit is how much of a body is kept to be shown.
 const CaptureLimit = 64 << 10
 
+// StreamLimit is the same for one that Streams: what comes last is what a
+// person waits for, and much of it is only wrapping.
+const StreamLimit = 256 << 10
+
 // Most is about how much of a blocked body is worth reading for the plan.
 func (p *Plan) Most() int64 {
 	if p.kept != nil {
@@ -232,6 +249,9 @@ func (p *Plan) Most() int64 {
 	}
 	if p.room != nil {
 		return int64(p.room.most) + 1
+	}
+	if p.stream > 0 {
+		return int64(p.stream) + 1
 	}
 	return CaptureLimit + 1
 }
@@ -312,6 +332,8 @@ type Plan struct {
 	whole   bool        // see Whole
 	read    bool        // it was decompressed to its end
 	hit     func(*Rule)
+	stream  int        // of one that Streams, how much is captured; else 0
+	mu      sync.Mutex // capture, cut and kept, which SoFar reads meanwhile
 }
 
 // NewPlan decides how a body with these headers is handled by the picked
@@ -344,13 +366,13 @@ func NewPlan(rules []*Rule, h http.Header, capture bool, more Decoder, hit func(
 		p.Edits = p.through
 	}
 	if capture {
-		p.capture = &bytes.Buffer{}
+		p.capture, p.stream = &bytes.Buffer{}, streamLimit(h)
 		if p.Replaces {
-			p.came = &Plan{capture: &bytes.Buffer{}}
+			p.came = &Plan{capture: &bytes.Buffer{}, stream: p.stream}
 		}
 		for _, r := range rules {
 			if r.Action == Block {
-				p.tried = &Plan{capture: &bytes.Buffer{}}
+				p.tried = &Plan{capture: &bytes.Buffer{}, stream: p.stream}
 				break
 			}
 		}
@@ -365,7 +387,24 @@ func NewCopy(h http.Header, more Decoder) *Plan {
 	if _, ok := decoder(h.Get("Content-Encoding"), nil, more); !ok {
 		return nil
 	}
-	return &Plan{more: more, hit: func(*Rule) {}, capture: &bytes.Buffer{}, Length: -1}
+	return &Plan{more: more, hit: func(*Rule) {}, capture: &bytes.Buffer{}, Length: -1, stream: streamLimit(h)}
+}
+
+func streamLimit(h http.Header) int {
+	if Streams(h.Get("Content-Type")) {
+		return StreamLimit
+	}
+	return 0
+}
+
+// LimitStream has only so much captured of a body that Streams, in place of
+// StreamLimit. It is called before Wrap.
+func (p *Plan) LimitStream(most int) {
+	for _, q := range []*Plan{p, p.tried, p.came} {
+		if q != nil && q.stream > 0 {
+			q.stream = most
+		}
+	}
 }
 
 // KeepIn has a plan that captures keep up to most bytes (below 0: all) in a
@@ -403,6 +442,44 @@ func (p *Plan) Captured() (_ string, ok bool) {
 		return "", false
 	}
 	return p.capture.String(), true
+}
+
+// SoFar is what is kept of a body that is still coming: the start of its text
+// (or Protobuf), or the store's part of it. Neither: there is nothing to show
+// yet. It may be called at any time.
+func (p *Plan) SoFar() (text string, cut bool, kept *Kept) {
+	if p.room != nil {
+		return "", false, nil // a part of a picture shows nothing
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	switch {
+	case p.kept != nil:
+		return "", false, p.kept
+	case p.capture == nil:
+		return "", false, nil
+	}
+	return p.capture.String(), p.cut, nil
+}
+
+// CameSoFar is Came of a body that is still coming.
+func (p *Plan) CameSoFar() (text string, ok bool) {
+	if p.came == nil || !p.changed.Load() {
+		return "", false
+	}
+	text, _, _ = p.came.SoFar()
+	return text, true
+}
+
+// Streams reports whether a Content-Type is of a body that is made to come bit
+// by bit, for as long as there is something to say.
+func Streams(contentType string) bool {
+	mt, _, _ := strings.Cut(contentType, ";")
+	switch mt = strings.ToLower(strings.TrimSpace(mt)); mt {
+	case "text/event-stream", "application/x-ndjson", "application/stream+json", "multipart/x-mixed-replace":
+		return true
+	}
+	return lines(mt) || strings.HasPrefix(mt, "application/connect+") // unary calls have no "connect+"
 }
 
 // Came is the start of the body as it came, once it has ended (Wrap's done).
@@ -446,9 +523,11 @@ func (p *Plan) drop() {
 
 func (p *Plan) keep(b []byte) {
 	if p.kept != nil {
-		_, _ = p.kept.Write(b)
+		_, _ = p.kept.Write(b) // may wait for the disk
 		return
 	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	if p.room != nil {
 		if p.cut {
 			return
@@ -461,9 +540,13 @@ func (p *Plan) keep(b []byte) {
 		p.capture.Write(b)
 		return
 	}
-	p.cut = p.cut || p.capture != nil && p.capture.Len()+len(b) > CaptureLimit
-	if p.capture != nil && p.capture.Len() < CaptureLimit {
-		p.capture.Write(b[:min(len(b), CaptureLimit-p.capture.Len())])
+	most := CaptureLimit
+	if p.stream > 0 {
+		most = p.stream
+	}
+	p.cut = p.cut || p.capture != nil && p.capture.Len()+len(b) > most
+	if p.capture != nil && p.capture.Len() < most {
+		p.capture.Write(b[:min(len(b), most-p.capture.Len())])
 	}
 }
 
@@ -683,11 +766,13 @@ func (e *editBody) fail(err error) {
 				t.keep((*bp)[:n])
 			}
 		}
+		e.plan.mu.Lock()
 		if t.kept != nil {
 			e.plan.kept.Remove()
 			e.plan.kept = t.kept
 		}
 		e.plan.capture, e.plan.cut, e.plan.whole = t.capture, t.cut || end != io.EOF, true
+		e.plan.mu.Unlock()
 	}
 }
 

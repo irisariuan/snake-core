@@ -406,6 +406,13 @@ func (k *Kept) Size() (n int64, cut bool) {
 	return k.size, k.cut
 }
 
+// Gone: it was removed.
+func (k *Kept) Gone() bool {
+	k.s.mu.Lock()
+	defer k.s.mu.Unlock()
+	return k.gone
+}
+
 // Memory is how much memory it takes.
 func (k *Kept) Memory() int {
 	k.s.mu.Lock()

@@ -53,6 +53,9 @@ type Hub struct {
 	// Replies is the longest text, in bytes, of an answer that can be edited
 	// while it is held (0: as of a request). It is set before the first use.
 	Replies int
+	// Streams is how much of the text of a stream is kept in memory, in bytes
+	// (0: content.StreamLimit). It is set before the first use.
+	Streams int
 
 	room     content.Room
 	pictures int            // Pictures
@@ -259,6 +262,50 @@ func (e *Event) size() int {
 
 func (e *Event) imageSize() int { return len(e.ReqImage) + len(e.RespImage) }
 
+// spare is how much room free makes.
+func (e *Event) spare() int {
+	n := e.size()
+	for _, w := range []*Whole{e.ReqWhole, e.RespWhole} {
+		if w != nil && !e.Done {
+			n -= w.memory
+		}
+	}
+	return n
+}
+
+// free is scrub to make room. Of a request that goes on the bodies in the store
+// stay: they are still written, and take next to no memory. Its next state
+// brings the rest back; until then it is out as one without. h.mu is held.
+func (h *Hub) free(e *Event) {
+	if e.Done {
+		h.scrub(e)
+		return
+	}
+	h.size -= e.spare()
+	was := *e
+	e.light()
+	e.ReqImage, e.RespImage, e.ReqWhole, e.RespWhole = was.ReqImage, was.RespImage, was.ReqWhole, was.RespWhole
+	e.Compares, e.freed = false, true
+}
+
+// out is e for those who ask: with all of its content, or none.
+func (e Event) out() Event {
+	if e.freed {
+		news, texts := e.Messages, e.texts
+		e.light()
+		e.Messages, e.texts = news, texts
+		e.HasContent, e.ReqMore, e.RespMore = false, false, false
+	}
+	return e
+}
+
+// has reports whether the hub has an event, and keeps contents of the time gen.
+func (h *Hub) has(id, gen uint64) (event, contents bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return slices.ContainsFunc(h.ring, func(e Event) bool { return e.ID == id }), h.keep && gen == h.gen
+}
+
 // scrub drops an event's content. h.mu is held.
 func (h *Hub) scrub(e *Event) {
 	h.size -= e.size()
@@ -334,8 +381,8 @@ func (h *Hub) publish(ev Event, again bool, gen, newsGen uint64) {
 	}
 	if len(h.ring) > hubKeep {
 		// The oldest that is over: the person has to find one that waits, and
-		// a WebSocket is still in use, but not more than half of the list is
-		// for those.
+		// a WebSocket or a stream is still in use, but not more than half of
+		// the list is for those.
 		open := 0
 		for i := range h.ring {
 			if h.ring[i].open() {
@@ -356,15 +403,15 @@ func (h *Hub) publish(ev Event, again bool, gen, newsGen uint64) {
 	h.wake()
 }
 
-// open reports whether it is a WebSocket that goes on.
-func (e *Event) open() bool { return e.WebSocket && !e.Done }
+// open reports whether it is a WebSocket or a stream that goes on.
+func (e *Event) open() bool { return (e.WebSocket || e.Stream) && !e.Done }
 
 // fit makes room for the content of the event id, which goes last: the oldest
-// of what is over goes first, but not all of it for the messages of open
-// WebSockets. h.mu is held.
+// of what is over goes first, then that of what goes on, but not all of it
+// for the messages of open WebSockets. h.mu is held.
 func (h *Hub) fit(id uint64) {
 	for h.size > contentMax {
-		first, last, long, texts := -1, -1, -1, 0
+		first, last, long, going, texts := -1, -1, -1, -1, 0
 		for i := range h.ring {
 			e := &h.ring[i]
 			switch {
@@ -372,7 +419,12 @@ func (h *Hub) fit(id uint64) {
 				if texts += e.texts; long < 0 || e.texts > h.ring[long].texts {
 					long = i
 				}
-			case first < 0 && e.ID != id && e.size() > 0:
+			case e.ID == id || e.spare() == 0:
+			case !e.Done:
+				if going < 0 {
+					going = i
+				}
+			case first < 0:
 				first = i
 			}
 			if e.ID == id {
@@ -386,9 +438,11 @@ func (h *Hub) fit(id uint64) {
 			e.trim(messagesKeep, was/2)
 			h.size -= was - e.texts
 		case first >= 0:
-			h.scrub(&h.ring[first])
-		case last >= 0:
-			h.scrub(&h.ring[last])
+			h.free(&h.ring[first])
+		case going >= 0:
+			h.free(&h.ring[going])
+		case last >= 0 && h.ring[last].spare() > 0:
+			h.free(&h.ring[last])
 		default:
 			return
 		}
@@ -434,8 +488,8 @@ func (h *Hub) picture(id, gen uint64, b []byte, sent bool) {
 	h.wake()
 }
 
-// whole adds a body in the store to an event, as picture does. It is deleted
-// if the event is gone.
+// whole adds a body in the store to an event, as picture does, or says how much
+// of it there is by now. It is deleted if the event is gone.
 func (h *Hub) whole(id, gen uint64, w *Whole, sent bool) {
 	w.memory = w.kept.Memory()
 	h.mu.Lock()
@@ -447,11 +501,14 @@ func (h *Hub) whole(id, gen uint64, w *Whole, sent bool) {
 	}
 	h.seq++
 	h.ring[i].Seq = h.seq
+	at := &h.ring[i].RespWhole
 	if sent {
-		h.ring[i].ReqWhole = w
-	} else {
-		h.ring[i].RespWhole = w
+		at = &h.ring[i].ReqWhole
 	}
+	if *at != nil { // what was there of it while it came
+		h.size -= (*at).memory
+	}
+	*at = w
 	h.size += w.memory
 	h.fit(id)
 	h.wake()
@@ -524,7 +581,7 @@ func (v *Viewer) Events() []Event {
 	for _, e := range v.h.ring {
 		if e.Seq > v.seq {
 			e.since(v.seq)
-			out = append(out, e)
+			out = append(out, e.out())
 		}
 	}
 	v.seq = v.h.seq
@@ -600,6 +657,7 @@ func (h *Hub) since(seq uint64) Live {
 	l.Hold, l.HoldWhat = h.holding()
 	for _, e := range h.ring {
 		if e.Seq > seq {
+			e = e.out()
 			e.light()
 			l.Events = append(l.Events, e)
 		}
@@ -613,6 +671,7 @@ func (h *Hub) Event(id uint64) (Event, bool) {
 	h.readRequest(&e)
 	if e.RespWhole != nil {
 		e.RespBody, e.RespData, e.RespImage, e.RespCut = h.beginning(e.RespWhole, e.RespHeaders)
+		e.RespMore = e.RespMore && e.RespWhole.Size <= int64(h.start)
 	}
 	return e, ok
 }
@@ -621,6 +680,7 @@ func (h *Hub) Event(id uint64) (Event, bool) {
 func (h *Hub) readRequest(e *Event) {
 	if e.ReqWhole != nil {
 		e.ReqBody, e.ReqData, e.ReqImage, e.ReqCut = h.beginning(e.ReqWhole, e.ReqHeaders)
+		e.ReqMore = e.ReqMore && e.ReqWhole.Size <= int64(h.start)
 	}
 }
 
@@ -629,7 +689,7 @@ func (h *Hub) event(id uint64) (Event, bool) {
 	defer h.mu.Unlock()
 	for _, e := range h.ring {
 		if e.ID == id {
-			return e, true
+			return e.out(), true
 		}
 	}
 	return Event{}, false
