@@ -2,6 +2,8 @@ package config
 
 import (
 	"cmp"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -562,10 +564,19 @@ func (c *Config) makeExits() {
 		for _, x := range slices.Concat(c.Profiles, made) {
 			p.ID = max(p.ID, x.ID+1)
 		}
+		var of string
 		if from != nil {
+			of = from.UID
 			if p.Beside = from.Beside; from.From != nil {
 				p.Beside = from.ID
 			}
+		}
+		// The person's other devices make the same profile of the same
+		// settings: it is one, also when they sync.
+		sum := sha256.Sum256([]byte(of + "\x00" + strings.Join(keys[:min(1, len(keys))], "")))
+		p.UID = "exits-" + hex.EncodeToString(sum[:8])
+		if slices.ContainsFunc(slices.Concat(c.Profiles, made), func(x Profile) bool { return x.UID == p.UID }) {
+			p.UID = ""
 		}
 		for _, x := range c.Policies {
 			// A folder that is off stays the folder's word.

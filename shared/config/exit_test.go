@@ -221,6 +221,10 @@ func TestMakeExits(t *testing.T) {
 	if len(c.Profiles) != 2 || c.Profiles[0].Name != "Away" || c.DefaultProfile != c.Profiles[0].ID || c.Profiles[1].Name != "Flat" || !slices.Equal(c.Profiles[1].Routers, []string{"R"}) {
 		t.Errorf("profiles %+v", c.Profiles)
 	}
+	// Another device makes the same ones.
+	if again := exitsConfig(t); c.Profiles[0].UID == "" || c.Profiles[0].UID == c.Profiles[1].UID || again.Profiles[0].UID != c.Profiles[0].UID || again.Profiles[1].UID != c.Profiles[1].UID {
+		t.Errorf("profiles %+v and %+v", c.Profiles, again.Profiles)
+	}
 	if x := c.Profiles[1].Exits; len(x) != 1 || x[1] != "e3" {
 		t.Errorf("exits of the router's profile %v", x)
 	}
