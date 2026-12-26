@@ -332,13 +332,16 @@ func (c *Config) KeepExits(was *Config) {
 	for i := range c.Policies {
 		p := &c.Policies[i]
 		old, ok := before[p.ID]
-		stays[p.ID] = ok && samePolicy(p, &old)
 		if ok && !sent {
 			p.Exit = old.Exit
 		}
 		if !ok || contents(c.olderSettings(*p)) != contents(c.olderSettings(old)) {
 			p.Exit, changed[p.ID] = "", true
 		}
+		// Of one that goes where it went, only another identity says that it
+		// is a new one: its way in a profile is not lost on a guess.
+		other := p.UID != "" && old.UID != "" && p.UID != old.UID
+		stays[p.ID] = ok && !other && (!changed[p.ID] || samePolicy(p, &old))
 	}
 	for i := range c.Profiles {
 		p := &c.Profiles[i]
@@ -406,9 +409,10 @@ func samePolicy(a, b *Policy) bool {
 		return a.UID == b.UID
 	}
 	catches := func(p *Policy) string {
-		return contents(Policy{Apps: p.Apps, ExcludeApps: p.ExcludeApps, Domains: p.Domains, ASNs: p.ASNs, CIDRs: p.CIDRs, Lists: p.Lists, AllTraffic: p.AllTraffic})
+		return contents(Policy{Apps: p.Apps, ExcludeApps: p.ExcludeApps, Domains: p.Domains, ASNs: p.ASNs, CIDRs: p.CIDRs, Lists: p.Lists})
 	}
-	return nameKey(a.Name) == nameKey(b.Name) || catches(a) == catches(b)
+	// Two that catch everything, or nothing yet, need not be the same.
+	return nameKey(a.Name) == nameKey(b.Name) || catches(a) == catches(b) && catches(a) != catches(&Policy{})
 }
 
 // olderSettings are the settings of a policy that an exit replaces. What it
@@ -591,6 +595,8 @@ func (c *Config) makeExits() {
 		c.DefaultProfile = add("Away", base, there, nil)
 	}
 	for _, s := range splits {
+		// In an order that does not depend on when a device saved them.
+		slices.Sort(s.keys)
 		r, _ := c.SavedRouter(s.keys[0])
 		name := strings.TrimSpace(r.Name)
 		if name == "" {

@@ -225,6 +225,24 @@ func TestMakeExits(t *testing.T) {
 	if again := exitsConfig(t); c.Profiles[0].UID == "" || c.Profiles[0].UID == c.Profiles[1].UID || again.Profiles[0].UID != c.Profiles[0].UID || again.Profiles[1].UID != c.Profiles[1].UID {
 		t.Errorf("profiles %+v and %+v", c.Profiles, again.Profiles)
 	}
+	// Also when it saved its routers in another order.
+	var two []*Config
+	for _, keys := range [][]string{{"R", "S"}, {"S", "R"}} {
+		x := &Config{Version: 1, Mode: ModeConnected, UseExits: true, Tunnels: []Tunnel{{ID: "a", Name: "Tokyo", Type: TypeWireGuard}},
+			Policies: []Policy{{ID: 1, Name: "Browsers", Enabled: true, Tunnels: []string{"a"}, OtherRouters: Place{Action: ActionDirect}}}}
+		for _, key := range keys {
+			x.Routers = append(x.Routers, Router{Key: key, Name: "Router " + key})
+		}
+		if err := x.Validate(); err != nil {
+			t.Fatal(err)
+		}
+		two = append(two, x)
+	}
+	if a, b := two[0].Profiles, two[1].Profiles; len(a) != 2 || !slices.EqualFunc(a, b, func(a, b Profile) bool {
+		return a.UID == b.UID && a.Name == b.Name && slices.Equal(a.Routers, b.Routers)
+	}) {
+		t.Errorf("profiles %+v and %+v", a, b)
+	}
 	if x := c.Profiles[1].Exits; len(x) != 1 || x[1] != "e3" {
 		t.Errorf("exits of the router's profile %v", x)
 	}
@@ -482,15 +500,23 @@ func TestOlderKeepsPicked(t *testing.T) {
 		if id := c.Policies[0].ExitIn(prof); id != "kill" {
 			t.Errorf("own %v: %q", own, id)
 		}
-		// One that goes where the old one went, too.
-		c = older(t, was)
-		c.Policies[0].Name, c.Policies[0].Domains = "Another", []string{"example.com"}
-		c.KeepExits(was)
-		if err := c.Validate(); err != nil {
-			t.Fatal(err)
-		}
-		if x := c.Profiles[1].Exits; len(x) != 0 {
-			t.Errorf("own %v: another policy has the exits %v", own, x)
+		// One that goes where it went is a new one only when its identity
+		// says so: else a new name and new rules would lose its kill switch.
+		for _, uid := range []string{"", "new"} {
+			with := copied(t, was)
+			if uid != "" {
+				with.Policies[0].UID = "old"
+			}
+			c = older(t, with)
+			c.Policies[0].Name, c.Policies[0].Domains, c.Policies[0].UID = "Another", []string{"example.com"}, uid
+			c.KeepExits(with)
+			if err := c.Validate(); err != nil {
+				t.Fatal(err)
+			}
+			prof, _ = c.ProfileAt("")
+			if id := c.Policies[0].ExitIn(prof); !own && (id == "kill") != (uid == "") {
+				t.Errorf("uid %q: %q", uid, id)
+			}
 		}
 		c = older(t, was)
 		c.Policies[0] = Policy{ID: 1, Name: "Another", Enabled: true, Action: ActionBlock, Domains: []string{"example.com"}}
@@ -501,6 +527,19 @@ func TestOlderKeepsPicked(t *testing.T) {
 		prof, _ = c.ProfileAt("")
 		if id := c.Policies[0].ExitIn(prof); id != ExitBlock {
 			t.Errorf("own %v: another policy has %q", own, id)
+		}
+		// Two that catch everything are not the same for that.
+		with := copied(t, was)
+		with.Policies[0].AllTraffic, with.Policies[0].Domains = true, nil
+		c = older(t, with)
+		c.Policies[0] = Policy{ID: 1, Name: "Another", Enabled: true, Action: ActionBlock, AllTraffic: true}
+		c.KeepExits(with)
+		if err := c.Validate(); err != nil {
+			t.Fatal(err)
+		}
+		prof, _ = c.ProfileAt("")
+		if id := c.Policies[0].ExitIn(prof); id != ExitBlock {
+			t.Errorf("own %v: another policy for all traffic has %q", own, id)
 		}
 	}
 }
