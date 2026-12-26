@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"errors"
@@ -8,6 +9,7 @@ import (
 	"io"
 	"net"
 	"net/netip"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -18,6 +20,7 @@ import (
 	"github.com/irisariuan/snake-core/shared/config"
 	"github.com/irisariuan/snake-core/shared/decide"
 	"golang.org/x/net/dns/dnsmessage"
+	"golang.zx2c4.com/wireguard/tun"
 	"golang.zx2c4.com/wireguard/tun/netstack"
 )
 
@@ -243,12 +246,55 @@ func newRigWith(t *testing.T, pols []config.Policy, set func(*config.Config)) *r
 	if err != nil {
 		t.Fatal(err)
 	}
-	st, err := capture.New(dev, e, capture.Options{})
+	st, err := capture.New(endless(dev), e, capture.Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { st.Close() })
 	return &rig{w, e, tnet}
+}
+
+// endlessDevice is netstack's device without its Close, which closes a
+// channel that the stack's own goroutines may still send a packet to: a data
+// race, or a panic that ends every test. The device stays, and is read to
+// nowhere, until the test program ends.
+type endlessDevice struct {
+	tun.Device
+	packets chan []byte
+	once    sync.Once
+	closed  chan struct{}
+}
+
+func endless(dev tun.Device) *endlessDevice {
+	d := &endlessDevice{Device: dev, packets: make(chan []byte), closed: make(chan struct{})}
+	go func() {
+		buf, sizes := [][]byte{make([]byte, 2048)}, []int{0}
+		for {
+			if _, err := dev.Read(buf, sizes, 0); err != nil {
+				return
+			}
+			select {
+			case d.packets <- bytes.Clone(buf[0][:sizes[0]]):
+			case <-d.closed:
+			}
+		}
+	}()
+	return d
+}
+
+func (d *endlessDevice) Read(bufs [][]byte, sizes []int, offset int) (int, error) {
+	select {
+	case p := <-d.packets:
+		sizes[0] = copy(bufs[0][offset:], p)
+		return 1, nil
+	case <-d.closed:
+		return 0, os.ErrClosed
+	}
+}
+
+func (d *endlessDevice) Close() error {
+	d.once.Do(func() { close(d.closed) })
+	return nil
 }
 
 // get opens a TCP connection and returns what the far side said.
