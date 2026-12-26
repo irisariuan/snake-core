@@ -820,7 +820,7 @@ func (c *Config) mirrorExits() {
 			if q.Action != ActionDirect {
 				kill = kill || On(q.KillSwitch)
 			}
-			if q.ViaFallback == FallbackBlock {
+			if pl.Action == ActionVia && q.ViaFallback == FallbackBlock {
 				p.ViaFallback = FallbackBlock
 			}
 			if len(p.Tunnels) == 0 && !lacksTunnel(p.Missing) && len(q.Tunnels) > 0 {

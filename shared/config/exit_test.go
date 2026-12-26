@@ -500,3 +500,36 @@ func TestOlderKeepsPicked(t *testing.T) {
 		}
 	}
 }
+
+// What an older program is shown makes exits that show it the same again:
+// devices that sync only the older settings do not change them in turns.
+func TestOlderSettingsStay(t *testing.T) {
+	check := func(c *Config) {
+		t.Helper()
+		if err := c.Validate(); err != nil {
+			t.Fatal(err)
+		}
+		x := older(t, c)
+		x.UseExits = true
+		if err := x.Validate(); err != nil {
+			t.Fatal(err)
+		}
+		for i := range c.Policies {
+			if a, b := contents(c.olderSettings(c.Policies[i])), contents(x.olderSettings(x.Policies[i])); a != b {
+				t.Fatalf("%s\nthen\n%s", a, b)
+			}
+		}
+	}
+	r := rand.New(rand.NewSource(5))
+	for range 1000 {
+		c, _ := randomConfig(t, r)
+		c.UseExits = true
+		check(c)
+	}
+	ids := []string{ExitDirect, ExitBlock, "open", "kill", "bare", "shut", "gone"}
+	for _, away := range ids {
+		for _, there := range ids {
+			check(oneExit(away, there))
+		}
+	}
+}
