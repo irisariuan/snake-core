@@ -311,7 +311,7 @@ func (d *Daemon) homeFor(cfg *config.Config, seen *seenRouter, problem string) (
 	prof, _ := cfg.ProfileAt(saved.Key)
 	for _, p := range cfg.Policies {
 		on := cfg.On(p, prof)
-		p = cfg.Effective(p)
+		p = cfg.EffectiveIn(p, prof)
 		pl := cfg.PlaceOf(p, saved.Key)
 		want, key := pl.RouterPolicy, engine.RouteKey(pl.RouterPolicy, pl.RouterTunnel)
 		if !on || pl.Action != config.PlaceRouterPolicy {

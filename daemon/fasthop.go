@@ -179,8 +179,10 @@ func (d *Daemon) passAddress(a netip.Addr) error {
 		bad = bad || slices.Contains(t.DNS(), a)
 	}
 	for _, p := range cfg.Policies {
-		s, err := netip.ParseAddr(cfg.Effective(p).Leak.DNSServer)
-		bad = bad || err == nil && s.Unmap() == a
+		for _, w := range cfg.Ways(p) {
+			s, err := netip.ParseAddr(w.Leak.DNSServer)
+			bad = bad || err == nil && s.Unmap() == a
+		}
 	}
 	if bad {
 		return fmt.Errorf("%s cannot be a server's address", a)

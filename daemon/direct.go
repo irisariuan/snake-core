@@ -1028,16 +1028,17 @@ func (d *Daemon) awayDirects(ctx context.Context, cfg *config.Config) (out []awa
 		if !cfg.MayRun(p) {
 			continue
 		}
-		p = cfg.Effective(p)
-		pl := cfg.PlaceOf(p, "")
-		if pl.Action != config.ActionVia || pl.Via == "" {
-			continue
+		for _, p := range cfg.Ways(p) {
+			pl := cfg.PlaceOf(p, "")
+			if pl.Action != config.ActionVia || pl.Via == "" {
+				continue
+			}
+			at := cfg.PlaceOf(p, pl.Via)
+			if at.Action != config.PlaceRouterPolicy || at.RouterPolicy == "" {
+				continue
+			}
+			uses = append(uses, use{pl.Via, at.RouterPolicy, at.RouterTunnel, p.ID})
 		}
-		at := cfg.PlaceOf(p, pl.Via)
-		if at.Action != config.PlaceRouterPolicy || at.RouterPolicy == "" {
-			continue
-		}
-		uses = append(uses, use{pl.Via, at.RouterPolicy, at.RouterTunnel, p.ID})
 	}
 	if len(uses) == 0 {
 		return nil

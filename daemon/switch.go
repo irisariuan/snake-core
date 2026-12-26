@@ -368,6 +368,7 @@ func (s *Switch) Handler() http.Handler {
 			if was, err := config.Load(s.path); err == nil {
 				keepMITM(body, was, cfg, false)
 				keepExtensions(body, was, cfg)
+				cfg.KeepExits(was)
 			}
 			if err := check(cfg, nil, s.logf); err != nil {
 				fail(w, refusedCode(err), err.Error())
