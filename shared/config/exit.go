@@ -101,7 +101,9 @@ func (p *Policy) ExitIn(prof *Profile) string {
 func (e Exit) give(p Policy) Policy {
 	p.Tunnels, p.Selection, p.Country = e.Tunnels, e.Selection, e.Country
 	p.Leak, p.Missing = e.Leak, e.Missing
-	p.KillSwitch = Ptr(e.KillSwitch || len(e.Missing) > 0)
+	// "Else blocked" is also about the router's own network, where only the
+	// kill switch counts.
+	p.KillSwitch = Ptr(e.KillSwitch || len(e.Missing) > 0 || e.Kind == ExitRouter && e.Fallback == FallbackBlock)
 	p.Via, p.ViaFallback, p.AtRouters = "", "", nil
 	p.RouterPolicy, p.GroupPolicies = "", nil
 	switch e.Kind {
