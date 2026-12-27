@@ -35,7 +35,7 @@ const (
 
 const (
 	// maxIn bounds a message of the extension. Chrome lets it send 64 MiB.
-	maxIn = 1 << 16
+	maxIn = 1 << 18
 	// maxOut: Chrome takes at most 1 MB from the program.
 	maxOut = 1 << 20
 	// limit: an add waits until the tunnels are open, as a save does.

@@ -544,6 +544,22 @@ func (h *Hub) Remote(ev Event) {
 	h.publish(ev, false, gen, gen)
 }
 
+// toldNear is how far apart the browser and the proxy may note one request.
+const toldNear = 5 * time.Second
+
+// Told keeps a request that only the browser told of (Event.Browser). One that
+// was seen on its way is there already, with more. It is no viewer asking.
+func (h *Hub) Told(ev Event) {
+	h.mu.Lock()
+	seen := slices.ContainsFunc(h.ring, func(e Event) bool {
+		return e.Browser == nil && e.Host == ev.Host && e.Path == ev.Path && e.Time.Sub(ev.Time).Abs() < toldNear
+	})
+	h.mu.Unlock()
+	if !seen {
+		h.Remote(ev)
+	}
+}
+
 // Viewer is told when there are new events.
 type Viewer struct {
 	h    *Hub

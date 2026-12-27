@@ -67,6 +67,9 @@ import (
 //	     /v1/follow…  routers whose policies this device follows (follow.go)
 //	     /v1/computers…, /v1/remote/…  computers this device manages (computers.go)
 //	POST /v1/browser  what Snake's browser extension asks (browser.go)
+//	GET  /v1/browser/pages  what pages loaded, as it told (browserpages.go) -> BrowserPages
+//	GET  /v1/browser/pages/{id}  one of them, with how its servers go -> BrowserPageView
+//	DELETE /v1/browser/pages  forgets them -> BrowserPages
 //	     /v1/control…, /v1/policies  devices that manage this computer (control.go)
 //
 // It has no login of its own: it listens on a unix socket (Windows: a
