@@ -40,8 +40,8 @@ import (
 //
 // and for the apps here only, as it shows what is in the connections:
 //
-//	GET    /v1/mitm/live?after=SEQ  -> inspect.Live. Asking has what goes
-//	                        through looked at, for a few seconds
+//	GET    /v1/mitm/live?after=SEQ  -> inspect.Live. Asking has what
+//	                        is coming shown as it comes, for a few seconds
 //	GET    /v1/mitm/live/{id}  one event with its content -> inspect.Event;
 //	                        with ?parsed=1 also "parsed", what to draw of
 //	                        it (parsed.Exchange)
@@ -53,8 +53,10 @@ import (
 //	PUT    /v1/mitm/live    {"content":true} keeps headers and bodies too -> inspect.Live
 //	DELETE /v1/mitm/live    forgets the events -> inspect.Live
 //
-// With quiet=1 these calls are for the list of all connections: what goes
-// through is looked at only while contents are kept.
+// The requests are kept without headers and bodies unless PUT said so, and also
+// while nobody asks unless config.MITM.OnlyWatched says no. quiet=1 is for
+// helpers before that was so: they looked at what goes through for it only
+// while contents were kept. It makes no difference any more.
 //
 // The authority is made when interception is first switched on. Its key
 // stays in a file of this device and is in no answer.
@@ -96,6 +98,12 @@ type mitmAPI interface {
 // connection takes its buffers and two TLS sessions.
 const phoneMITMConns = 64
 
+// iosWindow is as much of one paused download as an iPhone keeps in memory:
+// iOS ends a VPN that takes about 50 MB. Requests are read all the time, so
+// this counts for every site. A smaller one would slow downloads down through
+// far tunnels: each gets at most this much in a round trip.
+const iosWindow = 512 << 10
+
 // The largest picture the live viewer keeps, in bytes. A few of them are
 // kept at once (Hub.Pictures).
 const (
@@ -130,6 +138,9 @@ func newMITM(path string) *mitm.Proxy {
 	m.Hub.Files(files, bodyStart)
 	if onPhone() {
 		m.Limit(phoneMITMConns)
+		if runtime.GOOS == "ios" {
+			m.Window = iosWindow
+		}
 		m.Hub.Pictures(phonePicture)
 		m.Hub.Away = phoneAway
 		m.Hub.Streams = content.CaptureLimit
@@ -191,6 +202,7 @@ func (d *Daemon) setMITM(cfg *config.Config) {
 	if d.mitm == nil {
 		return
 	}
+	d.mitm.Hub.KeepUnseen(cfg.MITM.On && !cfg.MITM.OnlyWatched)
 	had := d.mitm.CA() != nil
 	if err := d.mitm.Configure(cfg.MITM, cfg.Intercepts()); err != nil {
 		d.logf("HTTPS interception: %v", err)
@@ -207,15 +219,6 @@ func (o *Offline) mitmProxy() *mitm.Proxy {
 	m, cfg := newMITM(o.path), o.Config()
 	m.Configure(cfg.MITM, cfg.Intercepts()) // an error is in its status
 	return m
-}
-
-// look is what is new since after. With quiet=1 it is asked for the list of
-// all connections (inspect.Hub.Look).
-func look(h *inspect.Hub, r *http.Request, after uint64) inspect.Live {
-	if r.URL.Query().Get("quiet") != "" {
-		return h.Look(after)
-	}
-	return h.After(after)
 }
 
 func mitmRoutes(mux *http.ServeMux, d mitmAPI) {
@@ -333,7 +336,7 @@ func mitmRoutes(mux *http.ServeMux, d mitmAPI) {
 				return
 			}
 		}
-		writeJSON(w, look(&d.mitmProxy().Hub, r, after))
+		writeJSON(w, d.mitmProxy().Hub.After(after))
 	})
 	mux.HandleFunc("GET /v1/mitm/live/{id}", func(w http.ResponseWriter, r *http.Request) {
 		id, _ := strconv.ParseUint(r.PathValue("id"), 10, 64)
@@ -388,12 +391,12 @@ func mitmRoutes(mux *http.ServeMux, d mitmAPI) {
 		}
 		h := &d.mitmProxy().Hub
 		h.SetContent(q.Content)
-		writeJSON(w, look(h, r, 0))
+		writeJSON(w, h.After(0))
 	})
 	mux.HandleFunc("DELETE /v1/mitm/live", func(w http.ResponseWriter, r *http.Request) {
 		h := &d.mitmProxy().Hub
 		h.Clear()
-		writeJSON(w, look(h, r, 0))
+		writeJSON(w, h.After(0))
 	})
 }
 
@@ -428,14 +431,14 @@ func policyBefore(was *config.Config, p config.Policy) config.Policy {
 }
 
 // keepMITM puts back what settings sent as body lack because the app does not
-// know it: KeepBodies, the lists that policies share, and
+// know it: KeepBodies, OnlyWatched, the lists that policies share, and
 // the policies' own lines, lists and content rules. One that empties a list
 // sends it empty; far: a computer that manages this one never does. From there
 // what is missing is always what it does not know, as it may change none of this. One that sets KeepBodies
-// back sends 0.
+// or OnlyWatched back sends 0 or false.
 func keepMITM(body []byte, was, now *config.Config, far bool) {
 	lists := slices.ContainsFunc(was.Policies, func(p config.Policy) bool { return p.HasMITM() })
-	if len(was.MITMLists) == 0 && !lists && was.MITM.KeepBodies == 0 && !(far && (was.MITM.ECHAsSent || was.MITM.OpenECH)) {
+	if len(was.MITMLists) == 0 && !lists && was.MITM.KeepBodies == 0 && !was.MITM.OnlyWatched && !(far && (was.MITM.ECHAsSent || was.MITM.OpenECH)) {
 		return
 	}
 	var sent struct {
@@ -451,6 +454,9 @@ func keepMITM(body []byte, was, now *config.Config, far bool) {
 	}
 	if _, there := sent.MITM["keep_bodies"]; !there {
 		now.MITM.KeepBodies = was.MITM.KeepBodies
+	}
+	if _, there := sent.MITM["only_watched"]; !there {
+		now.MITM.OnlyWatched = was.MITM.OnlyWatched
 	}
 	if _, there := sent.MITM["ech_as_sent"]; !there && far {
 		now.MITM.ECHAsSent = was.MITM.ECHAsSent

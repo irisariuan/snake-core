@@ -84,7 +84,7 @@ func (o *others) closeLocked() {
 }
 
 func (h *HTTP) toOthers(alpn ...string) *http.Transport {
-	t := &http.Transport{DisableCompression: true, ForceAttemptHTTP2: len(alpn) > 1, MaxConnsPerHost: othersMax, MaxIdleConnsPerHost: othersMax, IdleConnTimeout: othersFor,
+	t := &http.Transport{DisableCompression: true, ForceAttemptHTTP2: len(alpn) > 1, MaxConnsPerHost: othersMax, MaxIdleConnsPerHost: othersMax, IdleConnTimeout: othersFor, HTTP2: h.Window.config(),
 		DialTLSContext: func(ctx context.Context, _, addr string) (net.Conn, error) {
 			name, _, err := net.SplitHostPort(addr)
 			if err != nil {

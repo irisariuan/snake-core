@@ -107,6 +107,11 @@ Every other call gets 503. On phones nearly all calls still answer then.
 
 What these calls show can hold passwords. It stays in memory, or for large bodies
 in private files that are deleted again, and never goes into the log.
+The newest 200 requests are kept in memory, with their full address and how they
+went, also while no app shows them. With `mitm.only_watched` they are noted only
+while one asks for them, and setting it removes those that no rule matched. Headers
+and bodies are kept only after `PUT /v1/mitm/live` with `{"content":true}`, until
+it is switched off or nobody looked for 10 minutes.
 
 | Call | | What it does |
 |---|---|---|

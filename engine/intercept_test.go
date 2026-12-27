@@ -713,3 +713,26 @@ func (e everywhere) with(own map[int]config.Intercept) (config.MITM, map[int]con
 	}
 	return config.MITM{On: e.On, ECHOnly: e.ECHOnly, ECHAsSent: e.ECHAsSent, OpenECH: e.OpenECH, BlockRefused: e.BlockRefused, KeepBodies: e.KeepBodies}, policies
 }
+
+// A request is there with its connection though nobody looked when it was made.
+func TestInterceptedRequestsUnseen(t *testing.T) {
+	r, m := mitmRig(t)
+	m.Hub.KeepUnseen(true)
+	r.lookup(t, "video.example")
+	since := newest(r.e)
+	c, err := r.tnet.DialTCPAddrPort(netip.MustParseAddrPort(secure))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	c.SetDeadline(time.Now().Add(5 * time.Second))
+	s := tls.Client(c, &tls.Config{ServerName: "video.example", InsecureSkipVerify: true, NextProtos: []string{"http/1.1"}})
+	io.WriteString(s, "GET /watch HTTP/1.1\r\nHost: video.example\r\nConnection: close\r\n\r\n")
+	if b, err := io.ReadAll(s); err != nil || !strings.HasSuffix(string(b), "tokyo") {
+		t.Fatalf("%q, %v", b, err)
+	}
+	rec, l := last(t, r.e, since, secure), m.Hub.After(0)
+	if len(l.Events) != 1 || l.Events[0].Path != "/watch" || l.Events[0].Status != 200 || l.Events[0].Conn != rec.Conn || rec.Conn == 0 || l.Content {
+		t.Fatalf("%+v, record %+v", l, rec)
+	}
+}

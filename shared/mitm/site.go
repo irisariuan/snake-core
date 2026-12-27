@@ -11,8 +11,6 @@ import (
 	"net/http"
 	"sync"
 	"time"
-
-	"golang.org/x/net/http2"
 )
 
 // Site is how to open a connection to a site that is known to be the site: by
@@ -88,11 +86,11 @@ func (s Site) Open(ctx context.Context) (*tls.Conn, error) {
 
 // Once is a RoundTripper for one request on a connection to its site, which
 // it closes at the end of the answer. It does not follow redirects.
-func Once(site AppConn) http.RoundTripper { return &once{site: site} }
+func Once(site AppConn, w Window) http.RoundTripper { return &once{site: site, window: w} }
 
 // OnceAs is Once for a site that was asked for as as (HTTP.As, "": as host).
-func OnceAs(site AppConn, host, as string) http.RoundTripper {
-	return onceAs{relayed{&HTTP{Host: host, As: as}}, Once(site)}
+func OnceAs(site AppConn, host, as string, w Window) http.RoundTripper {
+	return onceAs{relayed{&HTTP{Host: host, As: as}}, Once(site, w)}
 }
 
 type onceAs struct {
@@ -108,12 +106,15 @@ func (o onceAs) RoundTrip(req *http.Request) (*http.Response, error) {
 	return resp, err
 }
 
-type once struct{ site AppConn }
+type once struct {
+	site   AppConn
+	window Window
+}
 
 func (o *once) RoundTrip(req *http.Request) (*http.Response, error) {
 	var up http.RoundTripper
 	if c, ok := o.site.(*tls.Conn); ok && c.ConnectionState().NegotiatedProtocol == "h2" {
-		cc, err := (&http2.Transport{DisableCompression: true}).NewClientConn(o.site)
+		cc, err := o.window.client(o.site)
 		if err != nil {
 			_ = o.site.Close()
 			if req.Body != nil {

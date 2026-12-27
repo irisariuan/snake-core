@@ -56,7 +56,7 @@ func (m *Proxy) InterceptPlain(r Request) (done bool, err error) {
 		app.Close()
 		site.Close()
 	}
-	if as == "" && rules() == nil && !m.Hub.Watching() {
+	if as == "" && rules() == nil && !m.Hub.Looks() {
 		m.begun(o, false, cut)
 		mitm.Relay(app, site, nil)
 		return true, nil
@@ -97,5 +97,5 @@ func (m *Proxy) sendPlain(raw net.Conn, led Led, req *http.Request) (*http.Respo
 	if r := (&Request{To: led.To}); r.toName() && led.To != name && m.WantsPlain(led.Policy, name) {
 		as = led.To
 	}
-	return mitm.OnceAs(mitm.Clear(raw), name, as).RoundTrip(req)
+	return mitm.OnceAs(mitm.Clear(raw), name, as, m.Window).RoundTrip(req)
 }

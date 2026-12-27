@@ -46,7 +46,10 @@ type HTTP struct {
 	// may be nil.
 	Lists func(name string) bool
 	Proto string // "h2" or "http/1.1"
-	Host  string
+	// Window bounds what waits here of messages that the other side does not
+	// take, with HTTP/2.
+	Window Window
+	Host   string
 	// As is the name or address the site was asked for and proved to be,
 	// when that is not Host (see as.go); "": Host.
 	As string
@@ -142,7 +145,7 @@ func (h relayed) sender(ctx context.Context, waited bool) (http.RoundTripper, er
 		return nil, err
 	}
 	h.letGo()
-	return Once(site), nil
+	return Once(site, h.Window), nil
 }
 
 // relayed is HTTP as a RoundTripper.
@@ -466,7 +469,7 @@ func (h *HTTP) Relay() (sent int64, left bool) {
 		},
 		ErrorLog: quiet,
 	}
-	srv := &http.Server{Handler: rp, ReadHeaderTimeout: 60 * time.Second, IdleTimeout: 5 * time.Minute, ErrorLog: quiet}
+	srv := &http.Server{Handler: rp, ReadHeaderTimeout: 60 * time.Second, IdleTimeout: 5 * time.Minute, ErrorLog: quiet, HTTP2: h.Window.config()}
 	// A switched protocol (WebSocket) keeps its handler running after the
 	// server let go of the connection: wait for it too.
 	var handlers sync.WaitGroup
@@ -497,7 +500,7 @@ func (h *HTTP) Relay() (sent int64, left bool) {
 		var cc *http2.ClientConn
 		if site != nil {
 			var err error
-			if cc, err = (&http2.Transport{DisableCompression: true}).NewClientConn(site); err != nil {
+			if cc, err = h.Window.client(site); err != nil {
 				return 0, false
 			}
 			h.up = cc

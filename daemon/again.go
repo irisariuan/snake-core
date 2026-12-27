@@ -83,7 +83,7 @@ func againRoutes(mux *http.ServeMux, d mitmAPI) {
 			bad(w, err)
 			return
 		}
-		writeJSON(w, look(h, r, 0))
+		writeJSON(w, h.After(0))
 	})
 	mux.HandleFunc("POST /v1/mitm/live/{id}/go", func(w http.ResponseWriter, r *http.Request) {
 		var a inspect.Answer
@@ -95,7 +95,7 @@ func againRoutes(mux *http.ServeMux, d mitmAPI) {
 			bad(w, err)
 			return
 		}
-		writeJSON(w, look(h, r, 0))
+		writeJSON(w, h.After(0))
 	})
 	mux.HandleFunc("GET /v1/mitm/live/{id}/answer", func(w http.ResponseWriter, r *http.Request) {
 		a, err := d.mitmProxy().Hub.Reply(id(r))
@@ -115,7 +115,7 @@ func againRoutes(mux *http.ServeMux, d mitmAPI) {
 			bad(w, err)
 			return
 		}
-		writeJSON(w, look(h, r, 0))
+		writeJSON(w, h.After(0))
 	})
 	mux.HandleFunc("GET /v1/mitm/live/{id}/request", func(w http.ResponseWriter, r *http.Request) {
 		dr, err := draft(d, id(r))

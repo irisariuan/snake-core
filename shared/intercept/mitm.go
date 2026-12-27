@@ -121,6 +121,10 @@ type Proxy struct {
 	// all count as failed).
 	Extensions inspect.Extensions
 
+	// Window bounds what waits in memory of an HTTP/2 message. It is set
+	// before the first use.
+	Window mitm.Window
+
 	// Hub keeps what is relayed for the live viewer.
 	Hub inspect.Hub
 
@@ -1116,7 +1120,7 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 		conn = r.Began()
 	}
 	start := m.clock()
-	// With content rules for this app and site, or the viewer open, the
+	// With content rules for this app and site, or requests looked at, the
 	// connection is relayed as HTTP; otherwise as bytes.
 	var sent int64
 	var left bool // the app ended it: the site may also end one nobody used
@@ -1159,7 +1163,7 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 		}
 		m.begun(o, true, nil)
 	}
-	look := site == nil || as != "" || rules() != nil || m.Hub.Watching()
+	look := site == nil || as != "" || rules() != nil || m.Hub.Looks()
 	if (proto == "h2" || proto == "http/1.1") && look {
 		h := m.http(r, o, rules, conn, proto, false)
 		h.App, h.As, h.NoSite, h.Talks = client, as, noSiteText, talks
@@ -1216,7 +1220,7 @@ func (m *Proxy) http(r Request, o *open, rules func() *inspect.Set, conn uint64,
 			r.Exchange(o)
 		}
 	}
-	h := &mitm.HTTP{Host: r.Name, Proto: proto, Plain: plain, Blocked: cmp.Or(m.Blocked, blockedText),
+	h := &mitm.HTTP{Host: r.Name, Proto: proto, Plain: plain, Window: m.Window, Blocked: cmp.Or(m.Blocked, blockedText),
 		Exchange: func() mitm.Exchange { return inspect.Begin(rules, &m.Hub, r.App, conn, r.Name, proto, more) },
 		Switched: func(to string) {
 			m.mu.Lock()

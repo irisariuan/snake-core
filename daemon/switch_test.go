@@ -76,6 +76,18 @@ func TestSwitchStopped(t *testing.T) {
 		}
 	}
 	cfg.MITM.KeepBodies = 0
+	for body, want := range map[string]bool{`{"mitm":{"on":true}}`: true, `{"mitm":{"only_watched":false}}`: false} {
+		cfg.MITM.OnlyWatched = true
+		if err := cfg.Save(path); err != nil {
+			t.Fatal(err)
+		}
+		if w := do("PUT", "/v1/config", body); w.Code != 200 {
+			t.Fatal(w.Body)
+		} else if saved, err := config.Load(path); err != nil || saved.MITM.OnlyWatched != want {
+			t.Fatalf("%s: %v %v", body, saved, err)
+		}
+	}
+	cfg.MITM.OnlyWatched = false
 	if err := cfg.Save(path); err != nil {
 		t.Fatal(err)
 	}
