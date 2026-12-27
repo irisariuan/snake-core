@@ -28,11 +28,14 @@ import (
 // the app for Safari) passes it to this call and to no other, so nothing
 // else can be reached from a browser: not the settings, no key and no
 // activity. A device that manages this one cannot call it either (controlled).
+//
+// What the extension may tell is in browserpages.go.
 
 // BrowserAsk is one message of the extension.
 type BrowserAsk struct {
 	// Do is site (say how Site goes), add (Site to Policy), undo, pause or
-	// resume. Each is answered with the view after it.
+	// resume. Each is answered with the view after it. report (Pages and
+	// Requests) is answered with Live only.
 	Do string `json:"do"`
 	// Site is the name or address of the page's server, "" for a page
 	// without one (a new tab).
@@ -42,6 +45,12 @@ type BrowserAsk struct {
 	Policy  int      `json:"policy"`
 	Undo    string   `json:"undo"`
 	Minutes int      `json:"minutes"` // of pause; 0: until resumed
+	// Pages is what pages loaded since the last report, and Requests the same
+	// one by one, which are only sent and taken while live traffic is open.
+	// Full: the person lets the extension send them.
+	Pages    []BrowserPage    `json:"pages"`
+	Requests []BrowserRequest `json:"requests"`
+	Full     bool             `json:"full"`
 	// App is the browser's program. It is not the extension's to say: the
 	// one that passes the message on fills it in.
 	App string `json:"app"`
@@ -54,6 +63,8 @@ type BrowserView struct {
 	Site    *BrowserSite `json:"site,omitempty"`
 	// Added is what an add did.
 	Added *BrowserAdded `json:"added,omitempty"`
+	// Live answers a report: live traffic is open, Requests are taken.
+	Live bool `json:"live,omitempty"`
 }
 
 // BrowserSite is how the browser's connections to a site go.
@@ -135,7 +146,7 @@ func (b *browserAdds) forget(id string) {
 func browserRoutes(mux *http.ServeMux, d *Daemon) {
 	mux.HandleFunc("POST /v1/browser", func(w http.ResponseWriter, r *http.Request) {
 		var q BrowserAsk
-		if !readUpTo(w, r, 1<<16, &q) {
+		if !readUpTo(w, r, 1<<18, &q) {
 			return
 		}
 		v, err := d.Browser(q)
@@ -148,6 +159,7 @@ func browserRoutes(mux *http.ServeMux, d *Daemon) {
 			writeJSON(w, v)
 		}
 	})
+	browserPageRoutes(mux, d)
 }
 
 // errBrowserGone: what the extension shows is not how it is any more.
@@ -155,6 +167,9 @@ var errBrowserGone = errors.New("this has changed in the meantime")
 
 // Browser does what the extension asks.
 func (d *Daemon) Browser(q BrowserAsk) (BrowserView, error) {
+	if q.Do == "report" {
+		return BrowserView{Live: d.browserReport(q)}, nil
+	}
 	var site siteLine
 	if q.Site != "" {
 		var ok bool
@@ -206,27 +221,37 @@ func placeOf(h HomeStatus) string {
 	return ""
 }
 
-func browserSite(cfg *config.Config, st Status, site siteLine, dec decide.Verdict) *BrowserSite {
+func waysOf(st Status) map[int]PolicyWay {
 	ways := map[int]PolicyWay{}
 	for _, w := range st.Policies {
 		ways[w.ID] = w
 	}
+	return ways
+}
+
+// siteWay is how connections with such a verdict go now. Without a text
+// Snake is paused, or its settings changed just now.
+func siteWay(ways map[int]PolicyWay, dec decide.Verdict) (state, text string) {
+	switch way, known := ways[dec.Policy]; {
+	case dec.Action == config.ActionBlock:
+		return WayBlock, "Blocked"
+	case dec.RouterDecides:
+		return WayRouter, routerText(dec.Place, "")
+	case !dec.Matched || dec.Action == config.ActionDirect:
+		return WayDirect, "Not tunnelled"
+	case known && way.State != WayPaused:
+		return way.State, way.Text
+	}
+	return WayPaused, ""
+}
+
+func browserSite(cfg *config.Config, st Status, site siteLine, dec decide.Verdict) *BrowserSite {
+	ways := waysOf(st)
 	s := &BrowserSite{Name: site.name, Adds: site.whole().name, Add: []BrowserPolicy{}}
 	if dec.Matched {
 		s.Policy, s.Rule = dec.PolicyName, dec.Rule
 	}
-	switch way, known := ways[dec.Policy]; {
-	case dec.Action == config.ActionBlock:
-		s.State, s.Text = WayBlock, "Blocked"
-	case dec.RouterDecides:
-		s.State, s.Text = WayRouter, routerText(dec.Place, "")
-	case !dec.Matched || dec.Action == config.ActionDirect:
-		s.State, s.Text = WayDirect, "Not tunnelled"
-	case known && way.State != WayPaused:
-		s.State, s.Text = way.State, way.Text
-	default: // paused, or the settings changed just now
-		s.State = WayPaused
-	}
+	s.State, s.Text = siteWay(ways, dec)
 	prof, _ := cfg.ProfileAt(placeOf(st.Home))
 	for _, i := range usesOf(cfg, prof, site, dec) {
 		p := cfg.Policies[i]

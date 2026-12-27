@@ -67,6 +67,9 @@ import (
 //	     /v1/follow…  routers whose policies this device follows (follow.go)
 //	     /v1/computers…, /v1/remote/…  computers this device manages (computers.go)
 //	POST /v1/browser  what Snake's browser extension asks (browser.go)
+//	GET  /v1/browser/pages  what pages loaded, as it told (browserpages.go) -> BrowserPages
+//	GET  /v1/browser/pages/{id}  one of them, with how its servers go -> BrowserPageView
+//	DELETE /v1/browser/pages  forgets them -> BrowserPages
 //	     /v1/control…, /v1/policies  devices that manage this computer (control.go)
 //
 // It has no login of its own: it listens on a unix socket (Windows: a
@@ -584,7 +587,13 @@ func handler(d api) http.Handler {
 	if d, ok := d.(*Daemon); ok {
 		browserRoutes(mux, d)
 	}
-	mux.HandleFunc("GET /v1/records", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, d.Records()) })
+	mux.HandleFunc("GET /v1/records", func(w http.ResponseWriter, r *http.Request) {
+		recs := d.Records()
+		if d, ok := d.(*Daemon); ok && !control.FromController(r) {
+			d.pages.name(recs) // for this computer's own app only
+		}
+		writeJSON(w, recs)
+	})
 	mux.HandleFunc("POST /v1/test", func(w http.ResponseWriter, r *http.Request) {
 		var q struct{ App, ID, Name, Dst string }
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&q); err != nil {

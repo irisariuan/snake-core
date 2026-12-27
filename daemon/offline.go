@@ -145,7 +145,7 @@ func (o *Offline) Test(app config.App, name string, dst netip.Addr) (v decide.Ve
 		return decide.Verdict{}, fmt.Errorf("give a name, an address or an app")
 	}
 	o.withExtensions(func(x *keep.Keeper) {
-		v = testFlow(o.Config(), o.asn.prefixes, "", nil, app, name, dst, false, nil, x.Look())
+		v = testFlow(decide.New(o.Config(), o.asn.prefixes), "", nil, app, name, dst, false, nil, x.Look())
 	})
 	return v, nil
 }

@@ -121,10 +121,20 @@ type Event struct {
 	Compares bool    `json:"compares,omitempty"`
 	Before   *Before `json:"-"`
 
+	// Browser: the browser's extension told of it, and nothing was seen on the
+	// way: there are no contents and no sizes.
+	Browser *Browser `json:"browser,omitempty"`
+
 	way any // Origin.Way
 	// The body that was passed on is known to be empty, though one came.
 	reqNone, respNone bool
 	freed             bool // Hub.free
+}
+
+// Browser is what only a browser knows of a request.
+type Browser struct {
+	Page string `json:"page,omitempty"` // the site of the page that asked
+	Kind string `json:"kind,omitempty"` // "script", "image"…, in the browser's words
 }
 
 // Before is what came of a message that rules, extensions or a person
