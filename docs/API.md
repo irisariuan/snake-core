@@ -1,0 +1,146 @@
+# The helper's API
+
+The apps and the `snake` command talk to the helper with HTTP and JSON over a
+local socket. A program of yours can do the same:
+
+```sh
+curl --unix-socket /var/run/snake.sock http://snake/v1/status
+```
+
+The socket is the only lock: whoever may open it may do everything. It belongs to
+one user, see [Files](COMMAND.md#files). On phones there is no socket. The app
+calls the same API inside its own process (`Call` in package `mobile`).
+
+- An error is a status code from 400 up with `{"error": "…"}`.
+- The Go types behind each answer are in `daemon`, `shared/config` and
+  `shared/inspect`. The comments there explain every field.
+- This API is for the apps of the same project. It can change with any version.
+
+Calls marked **C** are also open to a paired device that manages this computer
+(`snake control`). All others work on this computer only.
+
+## Routing
+
+| Call | | What it does |
+|---|---|---|
+| `GET /v1/status` | C | Tunnels, totals, router, what this helper supports |
+| `POST /v1/start`, `POST /v1/stop` | | Starts or stops routing. A stopped helper stays stopped after a restart |
+| `POST /v1/restart` | | Ends the helper, so that the system starts it again |
+| `POST /v1/pause` | C | Lets everything go directly: `{"minutes": N}`, 0 until resumed |
+| `POST /v1/resume` | C | Ends the pause |
+| `GET /v1/config` | C | The settings, with their `revision` |
+| `PUT /v1/config` | C | Replaces all settings. With `?revision=` it answers 409 if they changed since |
+| `GET /v1/policies` | C | The policies' switches |
+| `POST /v1/policies/{id}` | C | Switches one |
+| `POST /v1/tunnels/{id}/restart` | C | Restarts a tunnel |
+| `POST /v1/tunnels/{id}/check` | C | Does it answer, how fast, where does it come out |
+
+On a computer whose routing is stopped, only these answer: start, stop, restart, the
+status, the settings, the log, the DNS lists, extensions and the managed computers.
+Every other call gets 503. On phones nearly all calls still answer then.
+
+## Looking and testing
+
+| Call | | What it does |
+|---|---|---|
+| `GET /v1/records` | C | The recent connections |
+| `GET /v1/logs` | C | The helper's log |
+| `POST /v1/test` | C | Where a connection would go |
+| `POST /v1/lookup` | C | Asks DNS |
+| `GET /v1/path` | C | The way that a policy (`?policy=`) or tunnel (`?tunnel=`) takes |
+| `GET /v1/dns/lists`, `POST /v1/dns/lists` | C | The known encrypted DNS servers |
+
+## Rules
+
+| Call | | What it does |
+|---|---|---|
+| `POST /v1/rules/check` | C | Colors, mistakes and suggestions for a rule editor |
+| `POST /v1/lists/read`, `POST /v1/lists/text` | C | Reads a rule list from text, and writes one |
+
+## Router
+
+| Call | | What it does |
+|---|---|---|
+| `POST /v1/home/check` | C | Looks for the router again now |
+| `GET /v1/home/copies`, `POST /v1/home/copies` | C | The router's policies that can be copied, and those turned into policies of this device. Nothing is saved |
+| `POST /v1/home/copies/icons` | C | The icons that the router asks for first |
+| `GET /v1/follow`, `POST /v1/follow` | C | What is followed, and following a router's policies |
+| `POST /v1/follow/stop` | C | Follows no more |
+| `POST /v1/follow/tunnels` | C | Which tunnel here stands for one of the router's |
+| `POST /v1/follow/edit` | C | Changes a followed policy on the router |
+| `POST /v1/follow/own`, `POST /v1/follow/back` | C | Makes a followed policy one's own, and back |
+
+## Snakey tunnels
+
+| Call | | What it does |
+|---|---|---|
+| `POST /v1/snakey/import` | C | Makes a tunnel's settings from an invite. Nothing is saved |
+| `GET /v1/snakey/pair/nearby` | C | Servers that wait for a device |
+| `POST /v1/snakey/pair/join` | C | Joins one |
+| `POST /v1/snakey/pair/join/{id}/answer` | C | Sends the icons |
+
+## Snake Server
+
+| Call | | What it does |
+|---|---|---|
+| `GET /v1/server`, `PUT /v1/server` | C | Its settings and state |
+| `GET /v1/server/pair`, `POST /v1/server/pair` | C | Waits for a device |
+| `POST /v1/server/pair/{id}/answer`, `POST /v1/server/pair/{id}/cancel` | C | Goes on with it, or stops |
+| `POST /v1/server/openvpn/clients`, `DELETE /v1/server/openvpn/clients/{name}` | C | Adds or removes an OpenVPN device |
+| `POST /v1/server/wireguard/clients`, `DELETE /v1/server/wireguard/clients/{name}` | C | Adds or removes a WireGuard device |
+
+## Managing computers
+
+| Call | | What it does |
+|---|---|---|
+| `GET /v1/control`, `PUT /v1/control` | | May others manage this computer |
+| `DELETE /v1/control/controllers/{name}` | | Lets a device in no more |
+| `GET /v1/control/pair`, `POST /v1/control/pair` | | Waits for a device |
+| `POST /v1/control/pair/{id}/answer`, `POST /v1/control/pair/{id}/cancel` | | Goes on with it, or stops |
+| `GET /v1/computers` | | The computers this one manages |
+| `GET /v1/computers/nearby`, `POST /v1/computers/pair` | | Finds one, and pairs with it |
+| `POST /v1/computers/pair/{id}/answer` | | Sends the icons |
+| `PUT /v1/computers/{id}`, `DELETE /v1/computers/{id}` | | Changes or forgets one |
+| `/v1/remote/{id}/{call...}` | | Sends any call marked C to that computer |
+
+## HTTPS interception
+
+What these calls show can hold passwords. It stays in memory, or for large bodies
+in private files that are deleted again, and never goes into the log.
+
+| Call | | What it does |
+|---|---|---|
+| `GET /v1/mitm` | C | Its state |
+| `GET /v1/mitm/ca` | C | The certificate to trust. Never its private key |
+| `POST /v1/mitm/ca` | | Makes a new certificate |
+| `POST /v1/mitm/needs` | C | Which sites of a policy need interception |
+| `POST /v1/mitm/fake` | | Reads or writes a `fake:` rule for a form |
+| `POST /v1/mitm/lists/read`, `POST /v1/mitm/lists/text` | | Reads a list of sites from text, and writes one |
+| `DELETE /v1/mitm/passed` | | Tries the apps again that refused the certificate |
+| `GET /v1/mitm/live`, `PUT /v1/mitm/live`, `DELETE /v1/mitm/live` | | The live viewer: what is new, its switch, clear |
+| `GET /v1/mitm/live/{id}`, `GET /v1/mitm/live/{id}/body`, `GET /v1/mitm/live/{id}/messages/{n}` | | One request, a body, a WebSocket message |
+| `PUT /v1/mitm/hold` | | Which requests wait for you |
+| `GET /v1/mitm/live/{id}/request`, `POST /v1/mitm/live/{id}/go` | | A request to edit, and letting it go |
+| `GET /v1/mitm/live/{id}/answer`, `POST /v1/mitm/live/{id}/answer` | | The same for the site's answer |
+| `POST /v1/mitm/send` | | Sends a request again |
+| `GET /v1/mitm/live/{id}/curl`, `GET /v1/mitm/har` | | A request as a curl command; requests as a HAR file |
+| `POST /v1/mitm/rule`, `POST /v1/mitm/try` | | Makes a rule from a request, and shows what rules would have done |
+
+## Extensions
+
+| Call | | What it does |
+|---|---|---|
+| `GET /v1/extensions` | | All of them, and whether they may run |
+| `GET /v1/extensions/{name}/lines` | | The code, with what changed since it was allowed |
+| `POST /v1/extensions/{name}/allow`, `DELETE /v1/extensions/{name}/allow` | | Allows exactly this code to run, or no more |
+| `GET /v1/extensions/{name}/log`, `DELETE /v1/extensions/{name}/log` | | What it logged |
+| `GET /v1/extensions/{name}/storage`, `DELETE /v1/extensions/{name}/storage` | | What it stored |
+| `POST /v1/extensions/cloud` | | Brings its storage together with the one in iCloud |
+| `POST /v1/extensions/check`, `POST /v1/extensions/try` | | Checks code, and tries it without any effect |
+
+## Browser
+
+| Call | | What it does |
+|---|---|---|
+| `POST /v1/browser` | | The one call that Snake's browser extension reaches: how a site goes, add it to a policy, pause |
+| `GET /v1/browser/pages`, `DELETE /v1/browser/pages`, `GET /v1/browser/pages/{id}` | | The pages that a browser told about, for the activity list |

@@ -269,6 +269,20 @@ finally:route:help.example
 `ttl=`, `set=`, `onlookup=` and `share=` make a `drop:` rule one that blocks
 only for the device that looked the name up. `type=` and `blockDNS=` do not.
 
+- **What is open stays open.** `if:` and a new `drop:` with `ttl=` count for
+  connections made after them. Only a changed `redirect:` ends the connections it
+  leads elsewhere.
+- **`drop:` with an expression** also looks at the names a site is an alias of.
+- **`blockDNS=`** stops lookups only. An app that still has an old address can
+  connect to it later, once Snake has forgotten that name.
+- **`matchReverseDNS=`** never asks about private addresses, and needs a tunnel
+  of the policy to ask through. For a policy that a router carries, write the
+  rule on the router.
+- **`redirect:`** cannot lead to the device itself. Where it leads is not
+  redirected again, so two sites can be swapped. Only the name the app asked for
+  counts, not what it is an alias of. Both names have the same addresses then,
+  so a connection that says neither name goes by the redirected one.
+
 In the apps, `session:` is the same as the site alone, and its options do
 nothing.
 
@@ -617,7 +631,7 @@ Without `in=` and `part=`:
 |---|---|---|
 | `text:` | `drop`, `record`, `replace`, `remove`, `fake` | the text to look for |
 | `to:` | `replace`, `rewrite` | what to put in its place, or the new path, also [on another site](#rewrite-to-another-site) |
-| `field:` | `replace`, `remove`, `append` | a place in JSON: `user.name`, `items[0].price`, `items.*.price` |
+| `field:` | `replace`, `remove`, `append` | a place in JSON: `user.name`, `items[0].price`, `items.*.price`. A document over 1 MB is not changed |
 | `value:` | `append` with `field:` | what to add there |
 | `body:` | `fake`, `append` | the whole answer, or the text to add |
 | `run:` | `extension` | the name of an extension |
@@ -661,7 +675,7 @@ belong to the expression.
 |---|---|---|---|---|---|
 | Sites, `drop:`, `route:`, `if:` | yes | yes | yes | yes | yes |
 | `session:` | as a plain site | as a plain site | as a plain site | as a plain site | yes |
-| `redirect:`, `drop:` with an expression, `blockDNS=`, `matchReverseDNS=` | yes | yes | yes | yes | experiment |
+| `redirect:`, `drop:` with an expression, `blockDNS=`, `matchReverseDNS=` | yes | yes | yes | yes | yes |
 | Addresses and networks | yes | yes | yes | yes | yes |
 | `!ip:`, `!cidr:` | yes | yes | yes | yes | no |
 | `share=` with a device | Snake Server | no | no | Snake Server | yes |
@@ -670,12 +684,14 @@ belong to the expression.
 | `app:` with a path, `folder:`, `exact:`, `where:` | yes | yes | no | no | no |
 | `app:` with `name:`, `pid:`, `children:` | yes | no | no | no | no |
 | `app:` with `device:` | Snake Server | no | no | Snake Server | no |
-| MITM rules | yes | yes | yes | yes | experiment |
-| `extension:` | yes | yes | yes | yes | no |
+| MITM rules | yes | yes | yes | yes | yes |
+| MITM rules on `http://` pages | yes | yes | yes | yes | not released yet |
+| `extension:` | yes | yes | yes | yes | in MITM rules; in policies with the experiment "Let the apps' engine choose the tunnel"; not in rule lists |
 | `app=` in MITM rules | yes | yes | no | no | no |
 
-"Experiment" is the router's experiment channel. "Snake Server" means that it
-is for the devices connected to this one. An older Snake does not load settings
+The router column is Snake 2.2.0; "not released yet" is in its experimental
+builds only. "Snake Server" means that it is for
+the devices connected to this one. An older Snake does not load settings
 that have a rule it does not know.
 
 ## Easy to mix up
