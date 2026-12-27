@@ -49,7 +49,7 @@ func TestBrowser(t *testing.T) {
 	}
 
 	v := ask(`{"do":"site","site":"www.new.example"}`)
-	if v.Site.State != WayDirect || v.Site.Policy != "" || !slices.Equal(adds(v), []int{1, 5, 6}) {
+	if !v.Pages || v.Site.State != WayDirect || v.Site.Policy != "" || !slices.Equal(adds(v), []int{1, 5, 6}) {
 		t.Errorf("a new site: %+v", v.Site)
 	}
 	// Only policies before the one that takes it are asked; a list's
