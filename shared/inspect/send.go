@@ -26,7 +26,8 @@ func (h *Hub) Send(d Draft, o Options, trip func(*http.Request) (*http.Response,
 		return 0, err
 	}
 	o.Hub, o.Again, o.Rules, o.Host = h, true, nil, req.URL.Hostname()
-	if p := req.URL.Port(); p != "" && p != "443" {
+	o.Plain = req.URL.Scheme == "http"
+	if p := req.URL.Port(); p != "" && p != ports[req.URL.Scheme] {
 		o.Host = req.URL.Host
 	}
 	x := Begin(o)

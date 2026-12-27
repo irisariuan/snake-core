@@ -34,6 +34,9 @@ const failedLife = 5 * time.Second
 // helloWait is how long a program may take to say which site it means.
 const helloWait = 30 * time.Second
 
+// unnamedWait is how long one without TLS may, where that may not matter.
+const unnamedWait = 2 * time.Second
+
 // fakes reports whether some requests, and whether all, of app to a site are
 // answered by the proxy itself, by the lines of a policy.
 func (e *Engine) fakes(app config.App, policy int, name string) (some, all bool) {

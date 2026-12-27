@@ -88,10 +88,10 @@ func (s Site) Open(ctx context.Context) (*tls.Conn, error) {
 
 // Once is a RoundTripper for one request on a connection to its site, which
 // it closes at the end of the answer. It does not follow redirects.
-func Once(site *tls.Conn) http.RoundTripper { return &once{site: site} }
+func Once(site AppConn) http.RoundTripper { return &once{site: site} }
 
 // OnceAs is Once for a site that was asked for as as (HTTP.As, "": as host).
-func OnceAs(site *tls.Conn, host, as string) http.RoundTripper {
+func OnceAs(site AppConn, host, as string) http.RoundTripper {
 	return onceAs{relayed{&HTTP{Host: host, As: as}}, Once(site)}
 }
 
@@ -108,11 +108,11 @@ func (o onceAs) RoundTrip(req *http.Request) (*http.Response, error) {
 	return resp, err
 }
 
-type once struct{ site *tls.Conn }
+type once struct{ site AppConn }
 
 func (o *once) RoundTrip(req *http.Request) (*http.Response, error) {
 	var up http.RoundTripper
-	if o.site.ConnectionState().NegotiatedProtocol == "h2" {
+	if c, ok := o.site.(*tls.Conn); ok && c.ConnectionState().NegotiatedProtocol == "h2" {
 		cc, err := (&http2.Transport{DisableCompression: true}).NewClientConn(o.site)
 		if err != nil {
 			_ = o.site.Close()
@@ -124,15 +124,16 @@ func (o *once) RoundTrip(req *http.Request) (*http.Response, error) {
 		up = cc
 	} else {
 		var took sync.Once
+		dial := func(context.Context, string, string) (net.Conn, error) {
+			var c net.Conn
+			if took.Do(func() { c = o.site }); c == nil {
+				return nil, errors.New("the connection to the site has ended")
+			}
+			return c, nil
+		}
 		up = &http.Transport{DisableCompression: true, DisableKeepAlives: true,
 			TLSNextProto: map[string]func(string, *tls.Conn) http.RoundTripper{},
-			DialTLSContext: func(context.Context, string, string) (net.Conn, error) {
-				var c net.Conn
-				if took.Do(func() { c = o.site }); c == nil {
-					return nil, errors.New("the connection to the site has ended")
-				}
-				return c, nil
-			}}
+			DialContext:  dial, DialTLSContext: dial}
 	}
 	resp, err := up.RoundTrip(req)
 	if err != nil {
@@ -154,7 +155,7 @@ func (o *once) RoundTrip(req *http.Request) (*http.Response, error) {
 // lastConn is lastBody of a connection that goes on in another protocol.
 type lastConn struct {
 	io.ReadWriteCloser
-	site *tls.Conn
+	site AppConn
 }
 
 func (c *lastConn) Close() error {
@@ -166,7 +167,7 @@ func (c *lastConn) Close() error {
 // lastBody closes the connection with the body.
 type lastBody struct {
 	io.ReadCloser
-	site *tls.Conn
+	site AppConn
 }
 
 func (b *lastBody) Close() error {

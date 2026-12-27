@@ -21,13 +21,13 @@ func TestMoveOrigin(t *testing.T) {
 		"https://new.test.evil/":            "https://new.test.evil/",
 		"https://new.test:8443/":            "https://new.test:8443/",
 		"https://user@new.test/":            "https://user@new.test/",
-		"http://new.test/":                  "http://new.test/",
+		"http://new.test:80/":               "http://[2001:db8::1]/",
 		"/new.test":                         "/new.test",
 		"//new.test/x":                      "//[2001:db8::1]/x",
 		"https://x.test/?https://new.test/": "https://x.test/?https://new.test/",
 	} {
 		got := []string{in}
-		if moveOrigin(got, "new.test", "2001:db8::1"); got[0] != want {
+		if moveOrigin(got, "new.test", "2001:db8::1", true); got[0] != want {
 			t.Errorf("%q: %q", in, got[0])
 		}
 	}

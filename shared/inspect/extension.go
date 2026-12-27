@@ -121,7 +121,7 @@ func (x *Exchange) askRequest(req *http.Request, host string) (blocked bool) {
 	if len(rules) == 0 {
 		return false
 	}
-	m := extension.Message{URL: "https://" + host + req.URL.RequestURI(), Method: req.Method, Headers: req.Header}
+	m := extension.Message{URL: x.ev.scheme() + "://" + host + req.URL.RequestURI(), Method: req.Method, Headers: req.Header}
 	none := req.Body == nil || req.Body == http.NoBody || req.ContentLength == 0
 	b := &heldBody{x: x, body: &req.Body, h: req.Header, length: req.ContentLength, sent: true}
 	if none {
@@ -191,7 +191,7 @@ func (x *Exchange) askAnswer(resp *http.Response, host string) (blocked bool) {
 	if len(rules) == 0 {
 		return false
 	}
-	m := extension.Message{URL: "https://" + host + x.target.RequestURI(), Method: x.method, Status: resp.StatusCode, Headers: resp.Header}
+	m := extension.Message{URL: x.ev.scheme() + "://" + host + x.target.RequestURI(), Method: x.method, Status: resp.StatusCode, Headers: resp.Header}
 	head := x.method == http.MethodHead
 	b := &heldBody{x: x, body: &resp.Body, h: resp.Header, length: resp.ContentLength}
 	defer b.pass()

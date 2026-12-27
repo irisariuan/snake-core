@@ -2,6 +2,7 @@ package inspect
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -40,6 +41,7 @@ type Draft struct {
 type Origin struct {
 	App               any
 	Client, Host, Dst string
+	Scheme            string // Event.Scheme
 	To                string // Event.To
 	Remote            bool   // another device handled it
 	// Way is what the program noted of how it went (Options.Way).
@@ -59,7 +61,7 @@ func (h *Hub) from(ev *Event) {
 	if len(h.origins) >= originKeep {
 		h.origins = slices.Delete(h.origins, 0, 1)
 	}
-	h.origins = append(h.origins, origin{ev.ID, Origin{App: ev.App, Client: ev.Client, Host: ev.Host, Dst: ev.Dst, To: ev.To, Remote: ev.ID&remoteIDs != 0, Way: ev.way}})
+	h.origins = append(h.origins, origin{ev.ID, Origin{App: ev.App, Client: ev.Client, Scheme: ev.Scheme, Host: ev.Host, Dst: ev.Dst, To: ev.To, Remote: ev.ID&remoteIDs != 0, Way: ev.way}})
 }
 
 // Origin tells where d was made from. Drafts of the last requests that were
@@ -69,6 +71,9 @@ func (h *Hub) Origin(d Draft) (Origin, error) {
 	defer h.mu.Unlock()
 	for _, o := range h.origins {
 		if o.id == d.From {
+			if u, err := d.Address(); err == nil && u.Scheme == "http" && o.Scheme != "http" {
+				return Origin{}, errNoSite // what was sent with TLS is not sent without
+			}
 			return o.Origin, nil
 		}
 	}
@@ -106,7 +111,7 @@ func (e *Event) Draft() (Draft, error) {
 	}
 	d := Draft{Method: e.Method, URL: e.Address(), Headers: []string{}, Body: e.ReqBody, From: e.ID}
 	if !strings.HasPrefix(e.Path, "/") { // "*", of OPTIONS
-		d.URL = "https://" + e.hostPort() + "/"
+		d.URL = e.site(true) + "/"
 	}
 	switch {
 	case e.ReqCut && len(e.ReqData) == 0:
@@ -127,8 +132,17 @@ func (e *Event) Draft() (Draft, error) {
 
 var errLongPath = errors.New("the address of this request is too long to be kept whole")
 
-// hostPort is the site as it stands in an address.
-func (e *Event) hostPort() string { return hostText(e.Host) }
+// scheme is that of the address which the app asked for.
+func (e *Event) scheme() string { return cmp.Or(e.Scheme, "https") }
+
+// site is how the address of the request begins, as it came or as it was sent
+// on: another site is asked with TLS.
+func (e *Event) site(came bool) string {
+	if e.To != "" && !came {
+		return "https://" + hostText(e.To)
+	}
+	return e.scheme() + "://" + hostText(e.Host)
+}
 
 func hostText(name string) string {
 	if ip, err := netip.ParseAddr(name); err == nil && ip.Is6() {
@@ -243,7 +257,7 @@ func (d *Draft) Address() (*url.URL, error) {
 	if err != nil {
 		return nil, errors.New("the address cannot be read")
 	}
-	if u.Scheme != "https" || u.Hostname() == "" {
+	if u.Scheme != "https" && u.Scheme != "http" || u.Hostname() == "" {
 		return nil, errNoSite
 	}
 	if u.User != nil {

@@ -15,7 +15,8 @@ const halfOpen = 2 * time.Minute
 // that says all of it has arrived. (crypto/tls takes that for an end.)
 type Watched struct {
 	net.Conn
-	cut atomic.Bool
+	clear bool // without TLS: an end is one
+	cut   atomic.Bool
 	// A Read that fails now was only interrupted; a real end comes again.
 	// (Not every connection says which it was in the same way.)
 	interrupted atomic.Bool
@@ -30,13 +31,32 @@ type Watched struct {
 // tell the app when the site ends an idle connection.
 func Watch(c net.Conn) *Watched { return &Watched{Conn: c} }
 
+// Clear returns a connection without TLS as Relay and HTTP take it. It is
+// watched.
+func Clear(c net.Conn) AppConn { return bare{&Watched{Conn: c, clear: true}} }
+
+type bare struct{ *Watched }
+
+func (c bare) NetConn() net.Conn { return c.Watched }
+
+// CloseWrite tells the other side that nothing more comes, where the connection
+// can do that.
+func (c bare) CloseWrite() error {
+	if w, ok := c.Watched.Conn.(interface{ CloseWrite() error }); ok {
+		return w.CloseWrite()
+	}
+	return nil
+}
+
 // Cut reports whether reading ended below TLS.
 func (c *Watched) Cut() bool { return c.cut.Load() }
 
 func (c *Watched) Read(b []byte) (int, error) {
 	n, err := c.Conn.Read(b)
 	if err != nil && !c.interrupted.Load() {
-		c.cut.Store(true)
+		if !c.clear || err != io.EOF {
+			c.cut.Store(true)
+		}
 		c.end()
 	}
 	return n, err

@@ -33,7 +33,7 @@ func TestFakeForLetsGo(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	any, err := (&Rule{Direction: Upload, Where: URL, Pattern: "^https://", Regex: true, Action: Fake, Fake: &Answer{Status: 200, Always: true}}).Compile()
+	any, err := (&Rule{Direction: Upload, Where: URL, Pattern: "^https?://", Regex: true, Action: Fake, Fake: &Answer{Status: 200, Always: true}}).Compile()
 	if err != nil {
 		t.Fatal(err)
 	}

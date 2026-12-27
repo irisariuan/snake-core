@@ -91,7 +91,7 @@ func TestRewriteElsewhere(t *testing.T) {
 		"http://b.test/v2/x": "http://b.test/v2/x",
 	} {
 		h := http.Header{"Location": {loc}, "Set-Cookie": {"a=1"}, "Alt-Svc": {"x"}, "Content-Type": {"text/plain"}}
-		if r.Arrive(h, u, "a.test"); h.Get("Location") != want || h.Get("Cache-Control") != "no-store" || len(h) != 3 {
+		if r.Arrive(h, u, "https", "a.test"); h.Get("Location") != want || h.Get("Cache-Control") != "no-store" || len(h) != 3 {
 			t.Errorf("%s: %v, want %s", loc, h, want)
 		}
 	}

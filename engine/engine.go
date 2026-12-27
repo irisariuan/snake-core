@@ -1387,16 +1387,22 @@ func (e *Engine) carry(app config.App, chain []string, shared bool, own *mitm.Le
 		in, out := in, out
 		defer e.ledOpen(still, f, r.v.Redirect, func() { ours.Store(true); in.Close(); out.Close() })()
 	}
-	if own == nil && e.intercepts(app, opener, dst) {
+	if own == nil && (dst.Port() == 80 || e.intercepts(app, opener, dst)) {
 		var done bool
-		if in, out, done = e.intercept(f, r, known, dst, in, out, seq, ours.Load, func(ctx context.Context) (net.Conn, error) {
+		redial := func(ctx context.Context) (net.Conn, error) {
 			c, via, straight, err := e.dial(ctx, r, "tcp", to)
 			e.change(seq, func(r *Record) { r.Via, r.Straight = via, straight })
 			if err != nil {
 				return nil, err
 			}
 			return watch(c), nil
-		}); done {
+		}
+		if dst.Port() == 80 {
+			in, done = e.interceptPlain(f, r, known, shared, dst, in, out, seq, ours.Load, redial)
+		} else {
+			in, out, done = e.intercept(f, r, known, dst, in, out, seq, ours.Load, redial)
+		}
+		if done {
 			return
 		}
 	}

@@ -65,7 +65,7 @@ func relayFixture(t *testing.T, proto string, rules []config.ContentRule, hub *i
 				if dev.Handshake() != nil {
 					return
 				}
-				open := func(context.Context) (*tls.Conn, error) {
+				open := func(context.Context) (mitm.AppConn, error) {
 					raw, err := net.Dial("tcp", srv.Listener.Addr().String())
 					if err != nil {
 						return nil, err

@@ -54,7 +54,16 @@ func (r *Rule) rewrite(u *url.URL, host string) bool {
 func (r *Rule) leaves(host string) bool { return r.Site != "" && !sameSite(host, r.Site) }
 
 func sameSite(host, name string) bool {
-	return strings.EqualFold(strings.TrimSuffix(strings.TrimSuffix(host, ":443"), "."), hostText(name))
+	return strings.EqualFold(strings.TrimSuffix(strings.TrimSuffix(strings.TrimSuffix(host, ":443"), ":80"), "."), hostText(name))
+}
+
+// begins is how the address u of a request begins: with http:// only where the
+// app came without TLS.
+func begins(u *url.URL) string {
+	if u.Scheme == "http" {
+		return "http://"
+	}
+	return "https://"
 }
 
 // hostText is a name or an address as it stands in a web address.
@@ -128,9 +137,9 @@ var foreign = []string{"Set-Cookie", "Set-Cookie2", "Strict-Transport-Security",
 	"Public-Key-Pins", "Public-Key-Pins-Report-Only", "Expect-Ct", "Nel", "Report-To", "Accept-Ch", "Origin-Agent-Cluster", "Service-Worker-Allowed"}
 
 // Arrive readies the headers of the other site's answer to a request for asked
-// at host. A Location where the rule leads becomes the address that leads
+// at host, which the app reached by scheme. A Location where the rule leads becomes the address that leads
 // there, and any other one there says that it is the other site's.
-func (r *Rule) Arrive(h http.Header, asked *url.URL, host string) {
+func (r *Rule) Arrive(h http.Header, asked *url.URL, scheme, host string) {
 	for _, name := range foreign {
 		h.Del(name)
 	}
@@ -144,7 +153,7 @@ func (r *Rule) Arrive(h http.Header, asked *url.URL, host string) {
 		if u.Scheme == "https" && sameSite(u.Host, r.Site) && !r.Limited() {
 			back := Rule{Path: *r.Into, Into: &r.Path, Site: host}
 			if back.rewrite(u, r.Site) {
-				u.Host = host
+				u.Scheme, u.Host = scheme, host
 			}
 		}
 		h["Location"][i] = u.String()

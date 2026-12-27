@@ -84,6 +84,7 @@ type heldMessage struct {
 	method string // of its request
 	host   string
 	to     string // the site it goes to
+	scheme string // and how
 	size   int
 	answer chan Answer // one place: the first answer counts
 }
@@ -220,7 +221,7 @@ func (h *Hub) LetGo(id uint64, a Answer) error {
 		if err != nil {
 			return err
 		}
-		if !sameSite(r.URL, w.to) {
+		if r.URL.Scheme != w.scheme || !sameSite(r.URL, w.to) {
 			return errHeldSite
 		}
 		if w.draft.BodyState == BodyFixed && d.Body != "" {
@@ -243,8 +244,11 @@ func (w *heldMessage) take(a Answer) bool {
 	}
 }
 
+// ports are the usual ones.
+var ports = map[string]string{"https": "443", "http": "80"}
+
 func sameSite(u *url.URL, host string) bool {
-	return strings.EqualFold(strings.TrimSuffix(u.Hostname(), "."), strings.Trim(host, "[].")) && (u.Port() == "" || u.Port() == "443")
+	return strings.EqualFold(strings.TrimSuffix(u.Hostname(), "."), strings.Trim(host, "[].")) && (u.Port() == "" || u.Port() == ports[u.Scheme])
 }
 
 // holds is the holding that a request to host is for, or its answer (nil:
@@ -326,7 +330,11 @@ func (x *Exchange) Hold(req *http.Request, host string) (stop, waited bool, err 
 	d := &w.draft
 	d.Method, d.Headers = req.Method, []string{}
 	u := *req.URL
-	u.Scheme, u.Host = "https", hostText(w.to)
+	u.Scheme, u.Host = x.ev.scheme(), hostText(w.to)
+	if x.led != nil {
+		u.Scheme = "https"
+	}
+	w.scheme = u.Scheme
 	d.URL = u.String()
 	for _, l := range content.HeaderLines(req.Header) {
 		if name, value, _ := strings.Cut(l, ": "); !notShown(name) && !(name == "user-agent" && value == "") {

@@ -54,21 +54,23 @@ type Event struct {
 	// Held: it waited for a person (Exchange.Hold).
 	Held string `json:"held,omitempty"`
 	// HeldAnswer: its answer did (Exchange.holdReply).
-	HeldAnswer string  `json:"held_answer,omitempty"`
-	Host       string  `json:"host"`
-	Proto      string  `json:"proto"`
-	Method     string  `json:"method"`
-	Path       string  `json:"path"`
-	Status     int     `json:"status,omitempty"`
-	Sent       int64   `json:"sent"`     // body bytes sent
-	Recv       int64   `json:"received"` // body bytes the site answered
-	Millis     int64   `json:"ms"`
-	Done       bool    `json:"done"`
-	Blocked    string  `json:"blocked,omitempty"` // "upload" or "download"
-	Edited     bool    `json:"edited,omitempty"`
-	Faked      bool    `json:"faked,omitempty"` // a rule answered, not the site
-	Matches    []Match `json:"matches,omitempty"`
-	Error      string  `json:"error,omitempty"`
+	HeldAnswer string `json:"held_answer,omitempty"`
+	// Scheme is "http" for a request without TLS ("": https).
+	Scheme  string  `json:"scheme,omitempty"`
+	Host    string  `json:"host"`
+	Proto   string  `json:"proto"`
+	Method  string  `json:"method"`
+	Path    string  `json:"path"`
+	Status  int     `json:"status,omitempty"`
+	Sent    int64   `json:"sent"`     // body bytes sent
+	Recv    int64   `json:"received"` // body bytes the site answered
+	Millis  int64   `json:"ms"`
+	Done    bool    `json:"done"`
+	Blocked string  `json:"blocked,omitempty"` // "upload" or "download"
+	Edited  bool    `json:"edited,omitempty"`
+	Faked   bool    `json:"faked,omitempty"` // a rule answered, not the site
+	Matches []Match `json:"matches,omitempty"`
+	Error   string  `json:"error,omitempty"`
 	// WebSocket: the connection was given to one. Sent and Recv are then the
 	// bytes of its messages, and it is done when the connection ends.
 	WebSocket   bool   `json:"websocket,omitempty"`
@@ -198,6 +200,7 @@ type Options struct {
 	Again       bool   // Event.Again
 	Way         any    // Origin.Way
 	Host, Proto string
+	Plain       bool // the app came without TLS (Event.Scheme)
 
 	// Rules are the content rules for the connection; Policy names whose
 	// they are.
@@ -277,6 +280,9 @@ func Begin(o Options) *Exchange {
 		x.most = o.Hub.most.Load()
 	}
 	x.ev = Event{Time: time.Now(), App: o.App, Client: o.Client, Conn: o.Conn, Dst: o.Dst, Again: o.Again, Host: o.Host, Proto: o.Proto, HasContent: x.content, way: o.Way}
+	if o.Plain {
+		x.ev.Scheme = "http"
+	}
 	if o.Hub != nil {
 		x.ev.ID = o.Hub.next()
 	}
@@ -740,7 +746,7 @@ func (x *Exchange) answered(resp *http.Response, host string) (pace *content.Pac
 	x.status, x.got = resp.StatusCode, resp.Header.Clone()
 	came := x.lines(resp.Header)
 	if x.led != nil && !x.faked {
-		x.led.Arrive(resp.Header, resp.Request.URL, host)
+		x.led.Arrive(resp.Header, resp.Request.URL, x.ev.scheme(), host)
 	}
 	blocked = x.askAnswer(resp, host) || content.Blocks(x.pick(host, content.Download, content.Whole), x.hit) ||
 		content.EditHeaders(x.pick(host, content.Download, content.Headers), resp.Header, x.hit)

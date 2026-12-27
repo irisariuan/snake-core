@@ -589,7 +589,7 @@ func (t cutLine) read() (Line, error) {
 	if whole {
 		// Every request: its address always begins like this.
 		r.Name = where
-		r.Pattern, r.Regex, in, part = "^https://", true, content.Upload, content.URL
+		r.Pattern, r.Regex, in, part = "^https?://", true, content.Upload, content.URL
 		if r.OfAnswer() {
 			r.Pattern, r.Regex, in, part = "", false, content.Download, content.Whole
 			r.Where = part

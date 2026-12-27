@@ -292,7 +292,7 @@ func EditURL(rules []*Rule, u *url.URL, host string, hit func(*Rule)) (led *Rule
 			}
 			continue
 		}
-		full := []byte("https://" + host + u.RequestURI())
+		full := []byte(begins(u) + host + u.RequestURI())
 		locs := r.all(full)
 		if len(locs) == 0 {
 			continue
