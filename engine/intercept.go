@@ -6,12 +6,12 @@ import (
 	"io"
 	"net"
 	"net/netip"
-	"slices"
 	"time"
 
 	"github.com/irisariuan/snake-core/shared/config"
 	"github.com/irisariuan/snake-core/shared/decide"
 	mitm "github.com/irisariuan/snake-core/shared/intercept"
+	sniff "github.com/irisariuan/snake-core/shared/mitm"
 	"github.com/irisariuan/snake-core/shared/sni"
 )
 
@@ -164,30 +164,39 @@ func (e *Engine) request(f decide.Flow, r route, dst netip.AddrPort, name string
 }
 
 // interceptPlain is intercept for a connection without TLS, which says the
-// site in its first request. Only for a listed site is that waited for.
-func (e *Engine) interceptPlain(f decide.Flow, r route, known []string, shared bool, dst netip.AddrPort, in, out net.Conn, seq uint64, ours func() bool, redial func(context.Context) (net.Conn, error)) (_ net.Conn, done bool) {
-	app, policy := f.App, e.opener(r.v)
-	if e.mitm == nil || !e.mitm.On(policy) || !e.reads(app) {
-		return in, false
+// site in its first request.
+func (e *Engine) interceptPlain(f decide.Flow, r route, dst netip.AddrPort, in, out net.Conn, seq uint64, ours func() bool) (_, _ net.Conn, done bool) {
+	if e.mitm == nil || !e.reads(f.App) || !e.mitm.On(e.opener(r.v)) && (r.v.Policy == 0 || !e.mitm.On(config.Led(r.v.Policy))) {
+		return in, out, false
 	}
-	wait := time.Duration(0)
-	if slices.ContainsFunc(known, func(name string) bool { return e.mitm.WantsPlain(policy, name) }) {
-		wait = helloWait // browsers open some before they need them
-	} else if shared || len(known) == 0 {
-		wait = unnamedWait
-	}
-	if wait == 0 {
-		return in, false
-	}
-	req, _, in := sni.HTTP(in, wait)
+	req, ok, in, out := sniff.SniffPlain(in, out)
 	ended := e.mitm.Ended()
-	if !e.reads(app) || !e.mitm.WantsPlain(policy, req.Host) {
-		return in, false
+	if !ok || !e.reads(f.App) {
+		return in, out, false
+	}
+	if r.v.Redirect == "" && r.v.Policy != 0 {
+		// It went by the name of the site that a rule leads this one to.
+		one := f
+		one.Names = []string{req.Host}
+		if v := e.planOr(one, false).v; v.Policy == r.v.Policy && v.Redirect != "" && e.names.wasLed(dst.Addr(), req.Host, v.Redirect) {
+			r.v = v
+		}
+	}
+	if !e.mitm.WantsPlain(e.opener(r.v), req.Host) {
+		return in, out, false
 	}
 	q, seen := e.request(f, r, dst, req.Host, seq)
-	q.Client, q.Up, q.Ended, q.Ours, q.Redial = in, out, ended, ours, redial
+	q.Client, q.Up, q.Ended, q.Ours = in, out, ended, ours
 	seen()
-	return in, e.mitm.InterceptPlain(*q)
+	if req.Absolute && q.To == "" {
+		return in, out, false // the server is asked as a proxy, and has to see that
+	}
+	done, err := e.mitm.InterceptPlain(*q)
+	if err != nil {
+		e.change(seq, func(r *Record) { r.Error = err.Error() }) // before the program sees the end
+		in.Close()
+	}
+	return in, out, done
 }
 
 // ledSite is where the redirect: rule that v names leads the site that a

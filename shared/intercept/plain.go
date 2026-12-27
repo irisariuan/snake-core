@@ -4,6 +4,7 @@ import (
 	"context"
 	"net"
 	"net/http"
+	"strings"
 
 	"github.com/irisariuan/snake-core/shared/mitm"
 )
@@ -19,12 +20,13 @@ func (m *Proxy) WantsPlain(policy int, name string) bool {
 }
 
 // InterceptPlain takes over a connection without TLS, of which Name is the
-// Host of its first request. done: it did, and both connections are closed.
+// Host of its first request. done: it did, and both connections are closed; with
+// an error the app's is not yet, so that the caller can note why first.
 // Otherwise the caller joins the app with r.Up. A redirect: rule to a name has
 // the site asked for as that name; the server of an address is asked for Name.
-func (m *Proxy) InterceptPlain(r Request) (done bool) {
+func (m *Proxy) InterceptPlain(r Request) (done bool, err error) {
 	if r.Up == nil || !m.WantsPlain(r.Policy, r.Name) {
-		return false
+		return false, nil
 	}
 	as := ""
 	if r.toName() && r.To != r.Name {
@@ -33,11 +35,11 @@ func (m *Proxy) InterceptPlain(r Request) (done bool) {
 	defer m.active.Add(-1)
 	if m.active.Add(1) > m.most() {
 		m.busy.Add(1)
-		if as != "" { // see errNotLed
+		if as != "" {
 			r.Up.Close()
-			r.Client.Close()
+			return true, errNotLed
 		}
-		return as != ""
+		return false, nil
 	}
 	m.intercepted.Add(1)
 	conn := uint64(0)
@@ -57,10 +59,11 @@ func (m *Proxy) InterceptPlain(r Request) (done bool) {
 	if as == "" && rules() == nil && !m.Hub.Watching() {
 		m.begun(o, false, cut)
 		mitm.Relay(app, site, nil)
-		return true
+		return true, nil
 	}
 	h := m.http(r, o, rules, conn, "http/1.1", true)
 	h.App, h.Site, h.As = app, site, as
+	h.Lists = func(name string) bool { return m.WantsPlain(r.Policy, strings.ToLower(name)) }
 	h.NoTLS = func() bool {
 		p, ok := m.passes(keyOf(r.App, r.Name), false)
 		return ok && !p.site
@@ -84,7 +87,7 @@ func (m *Proxy) InterceptPlain(r Request) (done bool) {
 		}
 	}
 	h.Relay()
-	return true
+	return true, nil
 }
 
 // sendPlain sends a request without TLS on raw, where led says what the site is

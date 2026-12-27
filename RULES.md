@@ -282,7 +282,9 @@ nothing.
 `COMMAND[option;option]:SITE/path;part:VALUE`. Options are separated by `;`
 only. They work while HTTPS interception is on, also for `http://` pages of the
 same sites. What is looked for in the address (`part=url`) sees those begin with
-`http://`. A `fake:` rule answers there only while the site can be reached.
+`http://`. A `fake:` rule answers there only while the site can be reached. A
+program that asks the server as a proxy (`GET http://example.com/`) is left alone,
+and one that ends its side of the connection before the answer may get none.
 
 ### Commands
 

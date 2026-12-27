@@ -1398,7 +1398,7 @@ func (e *Engine) carry(app config.App, chain []string, shared bool, own *mitm.Le
 			return watch(c), nil
 		}
 		if dst.Port() == 80 {
-			in, done = e.interceptPlain(f, r, known, shared, dst, in, out, seq, ours.Load, redial)
+			in, out, done = e.interceptPlain(f, r, dst, in, out, seq, ours.Load)
 		} else {
 			in, out, done = e.intercept(f, r, known, dst, in, out, seq, ours.Load, redial)
 		}

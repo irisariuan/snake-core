@@ -280,3 +280,20 @@ func TestTryRoom(t *testing.T) {
 		h.SetContent(false)
 	}
 }
+
+func TestTryPlain(t *testing.T) {
+	h := &inspect.Hub{KeepAll: true}
+	h.SetContent(true)
+	defer h.SetContent(false)
+	x := inspect.Begin(inspect.Options{Hub: h, Host: "a.test", Proto: "http/1.1", Plain: true})
+	u, _ := url.Parse("/ads")
+	x.Request(&http.Request{Method: "GET", URL: u, Header: http.Header{}, Body: http.NoBody}, "a.test")
+	x.Finish(nil)
+	id := h.Has(nil)[0]
+	for line, blocked := range map[string]string{`drop[part=url]:a.test;text:"http://a.test/ads"`: "upload", `drop[part=url]:a.test;text:"https://a.test/ads"`: ""} {
+		r, err := Try(h, id, Options{Lines: []string{line}, Most: 1 << 20})
+		if err != nil || r.Blocked != blocked {
+			t.Errorf("%s: %+v %v", line, r, err)
+		}
+	}
+}

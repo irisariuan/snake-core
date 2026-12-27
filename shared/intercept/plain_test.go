@@ -49,8 +49,10 @@ func plainRig(t *testing.T, lines []string, to string, more func(*Request), h ht
 				if more != nil {
 					more(&q)
 				}
-				if r.WantsPlain(1, req.Host) && r.InterceptPlain(q) {
-					return
+				if r.WantsPlain(1, req.Host) {
+					if done, _ := r.InterceptPlain(q); done {
+						return
+					}
 				}
 				go io.Copy(up, in)
 				io.Copy(c, up)
@@ -177,8 +179,10 @@ func TestPlainElsewhere(t *testing.T) {
 // A program that takes the server for a proxy asks for several sites on one
 // connection.
 func TestPlainStrangers(t *testing.T) {
-	for to, want := range map[string]string{"": "200 other.test ", "new.test": "421 This connection is for another site.\n"} {
-		_, c := plainRig(t, []string{"drop:a.test/no", `header:a.test;set:"X-A: 1"`}, to, nil, func(w http.ResponseWriter, req *http.Request) { fmt.Fprint(w, req.Host, " ", req.Header.Get("X-A")) })
+	const no = "421 This connection is for another site.\n"
+	for _, v := range [][3]string{{"", "other.test", "200 other.test "}, {"", "B.test", no}, {"new.test", "other.test", no}} {
+		to, other, want := v[0], v[1], v[2]
+		_, c := plainRig(t, []string{"drop:a.test/no", "drop:b.test", `header:a.test;set:"X-A: 1"`}, to, nil, func(w http.ResponseWriter, req *http.Request) { fmt.Fprint(w, req.Host, " ", req.Header.Get("X-A")) })
 		conn, err := c.Transport.(*http.Transport).DialContext(context.Background(), "", "")
 		if err != nil {
 			t.Fatal(err)
@@ -187,7 +191,7 @@ func TestPlainStrangers(t *testing.T) {
 		conn.SetDeadline(time.Now().Add(5 * time.Second))
 		in := bufio.NewReader(conn)
 		got := ""
-		for _, host := range []string{"a.test:80", "other.test"} {
+		for _, host := range []string{"a.test:80", other} {
 			fmt.Fprintf(conn, "GET /no HTTP/1.1\r\nHost: %s\r\n\r\n", host)
 			res, err := http.ReadResponse(in, nil)
 			if err != nil {

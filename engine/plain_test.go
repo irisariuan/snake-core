@@ -93,7 +93,7 @@ func TestPlainRedirect(t *testing.T) {
 		t.Errorf("%+v", rec)
 	}
 	// A browser may open a connection before it needs it.
-	if got := r.plain(t, at, "old.example", "/", unnamedWait+300*time.Millisecond); got != "tokyo new.example/" {
+	if got := r.plain(t, at, "old.example", "/", 300*time.Millisecond); got != "tokyo new.example/" {
 		t.Errorf("late: %q", got)
 	}
 	// The new site itself, at the same address, is not touched.
@@ -132,5 +132,62 @@ func TestPlainRewrite(t *testing.T) {
 	// Devices that this one serves have their connections left alone.
 	if r.e.reads(config.App{Device: "phone"}) {
 		t.Error("read")
+	}
+}
+
+// The site is the one that the request says, whatever was looked up last at
+// its address.
+func TestPlainSharedAddress(t *testing.T) {
+	r, _ := mitmRig(t, "rewrite:video.example/v1;to:/v2")
+	plainWeb(t, r)
+	r.lookup(t, "video.example")
+	r.e.names.add(netip.MustParseAddrPort(secure).Addr(), []string{"netflix.com"}, time.Hour)
+	at := strings.TrimSuffix(secure, "443") + "80"
+	if got := r.plain(t, at, "video.example", "/v1/x", 0); got != "tokyo video.example/v2/x" {
+		t.Errorf("%q", got)
+	}
+	if got := r.plain(t, at, "netflix.com", "/v1/x", 0); got != "tokyo netflix.com/v1/x" {
+		t.Errorf("%q", got)
+	}
+	// As a proxy is asked: left as it is.
+	if got := r.plain(t, at, "video.example", "http://video.example/v1/x", 0); got != "tokyo video.example/v1/x" {
+		t.Errorf("%q", got)
+	}
+}
+
+// What is no HTTP goes on at once, and so does what the site says or its end.
+func TestPlainOther(t *testing.T) {
+	r, _ := mitmRig(t, "video.example")
+	r.lookup(t, "video.example")
+	at := netip.MustParseAddrPort(strings.TrimSuffix(secure, "443") + "80")
+	for _, first := range []string{"", "\x00\x01hello", "NICK snake\r\n"} {
+		r.w.hold = func(string, string, netip.AddrPort) net.Conn {
+			c, far := net.Pipe()
+			go func() {
+				defer far.Close()
+				if first == "" {
+					io.WriteString(far, "220 hello")
+					return
+				}
+				b := make([]byte, 50)
+				n, _ := far.Read(b)
+				far.Write(b[:n])
+			}()
+			return c
+		}
+		c, err := r.tnet.DialTCPAddrPort(at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.SetDeadline(time.Now().Add(3 * time.Second))
+		io.WriteString(c, first)
+		want := first
+		if first == "" {
+			want = "220 hello"
+		}
+		if b, err := io.ReadAll(c); err != nil || string(b) != want {
+			t.Errorf("%q: %q %v", first, b, err)
+		}
+		c.Close()
 	}
 }

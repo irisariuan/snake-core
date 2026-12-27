@@ -41,6 +41,10 @@ type HTTP struct {
 	// "http/1.1". Requests that are for another name than Host are none of the
 	// Exchange's.
 	Plain bool
+	// Lists reports, with Plain, whether requests for another name are to go
+	// through rules too: they are sent back, for a connection of their own. It
+	// may be nil.
+	Lists func(name string) bool
 	Proto string // "h2" or "http/1.1"
 	Host  string
 	// As is the name or address the site was asked for and proved to be,
@@ -253,18 +257,23 @@ func (h relayed) RoundTrip(req *http.Request) (*http.Response, error) {
 // own reports whether a request is for Host. Over TLS the app said so with
 // the name.
 func (h relayed) own(req *http.Request) bool {
-	host := req.Host
-	if name, _, err := net.SplitHostPort(host); err == nil {
-		host = hostText(name)
-	}
+	host := hostName(req.Host)
 	return host == "" || sameHost(host, h.Host)
+}
+
+// hostName is a Host header without its port.
+func hostName(host string) string {
+	if name, _, err := net.SplitHostPort(host); err == nil {
+		return hostText(name)
+	}
+	return host
 }
 
 // stranger sends on a request for another site than the first one on the
 // connection, as programs send them that take the server for a proxy. A
 // server that a redirect: rule leads Host to does not have it.
 func (h relayed) stranger(req *http.Request) (*http.Response, error) {
-	if h.As == "" {
+	if h.As == "" && (h.Lists == nil || !h.Lists(hostName(req.Host))) {
 		h.used.Store(true)
 		return h.up.RoundTrip(req)
 	}
