@@ -98,9 +98,11 @@ type mitmAPI interface {
 // connection takes its buffers and two TLS sessions.
 const phoneMITMConns = 64
 
-// phoneWindow is as much of one paused download as a phone keeps in memory.
-// Requests are read all the time, so this counts for every site.
-const phoneWindow = 256 << 10
+// iosWindow is as much of one paused download as an iPhone keeps in memory:
+// iOS ends a VPN that takes about 50 MB. Requests are read all the time, so
+// this counts for every site. A smaller one would slow downloads down through
+// far tunnels: each gets at most this much in a round trip.
+const iosWindow = 512 << 10
 
 // The largest picture the live viewer keeps, in bytes. A few of them are
 // kept at once (Hub.Pictures).
@@ -136,7 +138,9 @@ func newMITM(path string) *mitm.Proxy {
 	m.Hub.Files(files, bodyStart)
 	if onPhone() {
 		m.Limit(phoneMITMConns)
-		m.Window = phoneWindow
+		if runtime.GOOS == "ios" {
+			m.Window = iosWindow
+		}
 		m.Hub.Pictures(phonePicture)
 		m.Hub.Away = phoneAway
 		m.Hub.Streams = content.CaptureLimit

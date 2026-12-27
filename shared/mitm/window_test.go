@@ -1,6 +1,7 @@
 package mitm
 
 import (
+	"context"
 	"crypto/tls"
 	"io"
 	"net/http"
@@ -56,6 +57,23 @@ func TestWindow(t *testing.T) {
 			t.Fatalf("%q", b)
 		}
 		other.Body.Close()
+		if w > 0 { // many that stand still leave room for others
+			for range 12 {
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				req, _ := http.NewRequestWithContext(ctx, "GET", "https://site.test/big", nil)
+				resp, err := c.Do(req)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer resp.Body.Close()
+			}
+			time.Sleep(300 * time.Millisecond) // until their windows are full
+			if other, err = c.Get("https://site.test/other"); err != nil {
+				t.Fatal(err)
+			}
+			other.Body.Close()
+		}
 		if all, err := io.Copy(io.Discard, resp.Body); err != nil || all != 16<<20 {
 			t.Fatalf("%d %v", all, err)
 		}

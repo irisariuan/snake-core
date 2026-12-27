@@ -14,7 +14,7 @@ type Window int
 
 // windowsPerConn is how many messages of one connection can stand still
 // before the others on it do too.
-const windowsPerConn = 8
+const windowsPerConn = 16
 
 func (w Window) config() *http.HTTP2Config {
 	if w <= 0 {
