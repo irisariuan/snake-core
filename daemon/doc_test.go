@@ -12,6 +12,7 @@ import (
 var (
 	docCall    = regexp.MustCompile("`((?:[A-Z]+ )?/v1/[^`]*)`")
 	codeCall   = regexp.MustCompile(`Handle(?:Func)?\("((?:[A-Z]+ )?/v1/[^"]*)"`)
+	codePath   = regexp.MustCompile(`r\.URL\.Path(?: == |, )"(/v1/[^"]*)"`)
 	codeSwitch = regexp.MustCompile(`http\.Method(\w+) && r\.URL\.Path == "(/v1/[^"]*)"`)
 	codeOnly   = regexp.MustCompile(`"([A-Z]+ /v1/[^"]*)"`)
 	codeParts  = regexp.MustCompile(`route\("([A-Z]+) ([^"]*)"|HandleFunc\("([A-Z]+) "\+path(?:\+"([^"]*)")?|post\("([^"]*)"`)
@@ -76,6 +77,11 @@ func TestAPIDoc(t *testing.T) {
 			if marked := strings.TrimSpace(cells[2]) == "C"; marked != slices.Contains(remote, m[1]) {
 				t.Errorf("docs/API.md: is %q open to controllers? The code says %v", m[1], !marked)
 			}
+		}
+	}
+	for _, m := range codePath.FindAllStringSubmatch(read("switch.go"), -1) {
+		if !slices.ContainsFunc(calls, func(c string) bool { return strings.Contains(c, m[1]) }) || !strings.Contains(read("../docs/API.md"), m[1]) {
+			t.Errorf("docs/API.md does not describe %q, which switch.go answers", m[1])
 		}
 	}
 	for _, c := range calls {

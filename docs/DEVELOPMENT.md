@@ -34,10 +34,10 @@ ones on a test machine.
 | `sudo sh test/e2e-linux-home.sh` | Linux | the same, with a stand-in for the router |
 | `sudo sh test/e2e-linux-phone.sh` | Linux | the same, as a phone app runs the core |
 | `sudo sh test/e2e-linux-ovpn.sh`, `e2e-linux-ovpn-server.sh` | Linux | the same, with OpenVPN |
-| `sudo sh test/e2e-darwin.sh` | macOS | **routes the whole Mac** for under a minute, changes pf and forwarding while it runs, and **removes an installed Snake helper** |
+| `sudo sh test/e2e-darwin.sh` | macOS | **routes the whole Mac** for a minute or two, with breaks, changes pf and forwarding while it runs, and **removes an installed Snake helper** |
 | `sudo sh test/e2e-darwin-ovpn-server.sh OPENVPN` | macOS | **routes the whole Mac** for some seconds |
 | `pwsh test/e2e-windows.ps1` | Windows, as administrator | **routes the whole computer** for a few minutes; adds firewall rules and test adapters, and switches forwarding on |
-| `pwsh test/e2e-windows-service.ps1` | Windows, as administrator | the same for about a minute, and **deletes the Snake settings and keys of this computer and removes its helper** |
+| `pwsh test/e2e-windows-service.ps1` | Windows, as administrator | **routes the whole computer** for about a minute, makes a user `snaketest` for a while, and **deletes the Snake settings and keys of this computer and removes its helper** |
 | `sh test/e2e-android-ovpn.sh` | an emulator or phone on adb | only the OpenVPN part, no VPN on the device |
 
 `test/bench-linux.sh` measures the speed. What each script needs is in its first

@@ -136,9 +136,11 @@ This is what leaves the device without a program asking for it.
 | RIPEstat | The address ranges of a network number | An `asn:` rule needs them: once a day | as the policies say |
 | `stun.cloudflare.com`, and your meeting point | Finds this device's public address | Krait is in use. The STUN server only when you set none | directly |
 | The network's DNS server | The names of your tunnel servers | A tunnel starts | directly |
-| The policy's DNS server | Whether a site can hide its name (ECH) | The site is intercepted | as the policy says |
+| The DNS server that the site's own lookup goes to | Whether a site can hide its name (ECH) | The site is intercepted | as the policy says |
 | A DNS server | The reverse name of an address | A rule has `matchReverseDNS=true` | through the policy's tunnel only |
-| Your router | Is it there, and did its policies change | *With my router*: every 30 seconds. A router whose policies you follow: every 10 minutes when away | the local network, or the tunnel to it |
+| The router of the network you are on, whoever owns it | Is it one of your routers? | *With my router*, or as soon as a router is saved: every 30 seconds | the local network |
+| Your saved routers | Their policies, and whether they changed | About every 10 minutes when away, if there is a tunnel to it. At home with the look above | the tunnel to it, or the local network |
+| The last Snakey server of a chain | A session of its own, so that traffic skips the servers between | Your router allows it for a policy, or fast hop is on for a tunnel | directly: that server sees this device's own address |
 | What an extension names | Its own requests | You allowed that extension to do so | as you allowed |
 
 Nothing is sent to the makers of Snake.
