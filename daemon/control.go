@@ -159,19 +159,8 @@ func (d *Daemon) Policies() []control.PolicySwitch {
 // by its own switch while none does.
 func (d *Daemon) SetPolicy(id int, on bool) error {
 	_, err := d.changeConfig(func() (*config.Config, error) {
-		d.mu.Lock()
-		cur, at := d.latestLocked(), ""
-		if d.home.State == HomeAt {
-			at = d.home.Key
-		}
-		d.mu.Unlock()
-		// A copy: the running one is read without a lock.
-		b, err := json.Marshal(cur)
+		cfg, at, err := d.editable()
 		if err != nil {
-			return nil, err
-		}
-		cfg := config.Default()
-		if err := json.Unmarshal(b, cfg); err != nil {
 			return nil, err
 		}
 		i := slices.IndexFunc(cfg.Policies, func(p config.Policy) bool { return p.ID == id })

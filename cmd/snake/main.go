@@ -24,6 +24,8 @@
 // -json prints the helper's answer as JSON. -socket or SNAKE_SOCKET
 // names another socket. -on NAME runs the command on a computer this one
 // manages: all but start, stop, control and computers.
+//
+// A browser starts it too, for Snake's extension (package browserlink).
 package main
 
 import (
@@ -50,6 +52,7 @@ import (
 	"unicode"
 	"unicode/utf16"
 
+	"github.com/irisariuan/snake-core/internal/browserlink"
 	"github.com/irisariuan/snake-core/internal/buildversion"
 	"github.com/irisariuan/snake-core/shared/config"
 	"github.com/irisariuan/snake-core/shared/dnslookup"
@@ -70,6 +73,16 @@ func envOr(k, def string) string {
 }
 
 func main() {
+	if browserlink.Started(os.Args[1:]) {
+		err := browserlink.Run(os.Stdin, os.Stdout, browserProgram(), func(ctx context.Context) (net.Conn, error) {
+			return dialHelper(ctx, defaultSocket)
+		})
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "snake:", err)
+			os.Exit(1)
+		}
+		return
+	}
 	flag.Usage = usage
 	flag.Parse()
 	args := flag.Args()

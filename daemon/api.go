@@ -66,6 +66,7 @@ import (
 //	DELETE /v1/server/wireguard/clients/{name}  -> the server view
 //	     /v1/follow…  routers whose policies this device follows (follow.go)
 //	     /v1/computers…, /v1/remote/…  computers this device manages (computers.go)
+//	POST /v1/browser  what Snake's browser extension asks (browser.go)
 //	     /v1/control…, /v1/policies  devices that manage this computer (control.go)
 //
 // It has no login of its own: it listens on a unix socket (Windows: a
@@ -579,6 +580,9 @@ func handler(d api) http.Handler {
 			m.Routes(mux)
 		}
 		control.PolicyRoutes(mux, c.Policies, c.SetPolicy)
+	}
+	if d, ok := d.(*Daemon); ok {
+		browserRoutes(mux, d)
 	}
 	mux.HandleFunc("GET /v1/records", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, d.Records()) })
 	mux.HandleFunc("POST /v1/test", func(w http.ResponseWriter, r *http.Request) {
