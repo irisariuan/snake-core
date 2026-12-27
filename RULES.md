@@ -270,7 +270,8 @@ finally:route:help.example
 only for the device that looked the name up. `type=` and `blockDNS=` do not.
 
 - **What is open stays open.** `if:` and a new `drop:` with `ttl=` count for
-  connections made after them.
+  connections made after them. Only a changed `redirect:` ends the connections it
+  leads elsewhere.
 - **`drop:` with an expression** also looks at the names a site is an alias of.
 - **`blockDNS=`** stops lookups only. An app that still has an old address can
   connect to it later, once Snake has forgotten that name.
