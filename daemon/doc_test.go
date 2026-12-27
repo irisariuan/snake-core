@@ -10,10 +10,11 @@ import (
 )
 
 var (
-	docCall   = regexp.MustCompile("`((?:[A-Z]+ )?/v1/[^`?]*)`")
-	codeCall  = regexp.MustCompile(`HandleFunc\("((?:[A-Z]+ )?/v1/[^"]*)"`)
-	codeOnly  = regexp.MustCompile(`"([A-Z]+ /v1/[^"]*)"`)
-	codeParts = regexp.MustCompile(`route\("([A-Z]+) ([^"]*)"|HandleFunc\("([A-Z]+) "\+path(?:\+"([^"]*)")?|post\("([^"]*)"`)
+	docCall    = regexp.MustCompile("`((?:[A-Z]+ )?/v1/[^`]*)`")
+	codeCall   = regexp.MustCompile(`Handle(?:Func)?\("((?:[A-Z]+ )?/v1/[^"]*)"`)
+	codeSwitch = regexp.MustCompile(`http\.Method(\w+) && r\.URL\.Path == "(/v1/[^"]*)"`)
+	codeOnly   = regexp.MustCompile(`"([A-Z]+ /v1/[^"]*)"`)
+	codeParts  = regexp.MustCompile(`route\("([A-Z]+) ([^"]*)"|HandleFunc\("([A-Z]+) "\+path(?:\+"([^"]*)")?|post\("([^"]*)"`)
 )
 
 // Every call of the API is in docs/API.md, and no other, with the mark C
@@ -27,7 +28,10 @@ func TestAPIDoc(t *testing.T) {
 		return string(b)
 	}
 	files, _ := filepath.Glob("*.go")
-	calls := []string{"POST /v1/start", "POST /v1/stop", "POST /v1/restart"} // Switch.Handler
+	var calls []string
+	for _, m := range codeSwitch.FindAllStringSubmatch(read("switch.go"), -1) {
+		calls = append(calls, strings.ToUpper(m[1])+" "+m[2])
+	}
 	for _, f := range append(files, "../shared/control/api.go") {
 		if strings.HasSuffix(f, "_test.go") {
 			continue

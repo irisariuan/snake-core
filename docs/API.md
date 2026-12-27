@@ -35,8 +35,9 @@ Calls marked **C** are also open to a paired device that manages this computer
 | `POST /v1/tunnels/{id}/restart` | C | Restarts a tunnel |
 | `POST /v1/tunnels/{id}/check` | C | Does it answer, how fast, where does it come out |
 
-While routing is stopped, only the status, the settings, the log, the DNS lists,
-extensions and the managed computers answer. Every other call gets 503.
+On a computer whose routing is stopped, only these answer: start, stop, restart, the
+status, the settings, the log, the DNS lists, extensions and the managed computers.
+Every other call gets 503. On phones nearly all calls still answer then.
 
 ## Looking and testing
 
@@ -61,7 +62,7 @@ extensions and the managed computers answer. Every other call gets 503.
 | Call | | What it does |
 |---|---|---|
 | `POST /v1/home/check` | C | Looks for the router again now |
-| `GET /v1/home/copies`, `POST /v1/home/copies` | C | The router's policies that can be copied, and copying them |
+| `GET /v1/home/copies`, `POST /v1/home/copies` | C | The router's policies that can be copied, and those turned into policies of this device. Nothing is saved |
 | `POST /v1/home/copies/icons` | C | The icons that the router asks for first |
 | `GET /v1/follow`, `POST /v1/follow` | C | What is followed, and following a router's policies |
 | `POST /v1/follow/stop` | C | Follows no more |

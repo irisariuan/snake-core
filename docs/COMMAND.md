@@ -16,7 +16,7 @@ You need Go 1.26.12 or newer, and `ip` from iproute2.
 
 ```sh
 git clone https://github.com/irisariuan/snake-core && cd snake-core
-go build ./cmd/snaked ./cmd/snake
+go build -o . ./cmd/snaked ./cmd/snake
 sudo mkdir -p -m 700 /etc/snake             # the settings are kept here
 sudo ./snaked -socket-owner "$(id -u)"      # runs until you press Ctrl-C
 ```
@@ -46,8 +46,10 @@ In a second terminal:
 | Socket | `/var/run/snake.sock` | `/var/run/snake.sock` | `\\.\pipe\snake` |
 | Log of the installed service | none | `/var/log/snake.log` | `%ProgramData%\Snake\snake.log` |
 
-Beside the settings are `server.json` (the Snake Server) and `control.json` (who
-manages this computer). These files hold private keys: do not share them.
+Beside the settings are `server.json` (the Snake Server), `control.json` and
+`computers.json` (managing computers), and `mitm-ca.pem` (the certificate authority
+of HTTPS interception). **This folder is full of private keys. Share nothing from
+it.**
 
 Another socket is named with `-socket PATH` or `SNAKE_SOCKET`.
 
@@ -104,10 +106,10 @@ can run side by side:
 
 | Part | What the device needs | Default port |
 |---|---|---|
-| `snakey` | The Snake App, or the `snakey` program | 7443 for Mamba (UDP) and Cobra (TCP), 4443 for Viper (UDP) and Boa (TCP) |
+| `snakey` | The Snake App, or the `snakey` program | On at first: Mamba 7443 UDP, Viper 4443 UDP. Off until you set them: Cobra 7443 TCP, Boa 4443 TCP, Krait (no port) |
 | `wireguard` | Any WireGuard app | 51820, UDP |
-| `openvpn` | Any OpenVPN app. This computer needs the `openvpn` program; the Mac app brings it | 1194, UDP |
-| `gateway` | Nothing: a TV or console sets this computer as its router and DNS server | none |
+| `openvpn` | Any OpenVPN app. This computer needs the `openvpn` program; the Mac and Windows apps bring it | 1194, UDP |
+| `gateway` | Nothing: a TV or console sets this computer as its router, and `198.18.0.2` as its DNS server. `snake server` shows both | none |
 
 Whatever a device sends goes through this computer's policies. A rule for one
 device is `app:(device:NAME)`.
@@ -163,8 +165,12 @@ One computer lets another one manage it. Both must be on the same local network.
 ```
 
 A paired device can do nearly everything the app on the computer can: it sees the
-activity and the tunnels' keys, and changes settings. It cannot stop the helper,
-choose who manages the computer, or change HTTPS interception.
+activity and the tunnels' keys, and changes settings. It cannot:
+
+- start or stop the helper, or choose who manages the computer
+- manage other computers through this one
+- change HTTPS interception, or see the contents of intercepted connections
+- allow an extension to run
 
 <!-- help: snake control -->
 ```

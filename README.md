@@ -30,7 +30,8 @@ The Snake App has two modes, and both can be on at once:
 
 - **Snake Client**: routes the traffic of its own device. It works *alone*, with
   its own tunnels, or *with your router*: at home the router does the tunnels, and
-  the client tells it which one a connection should use.
+  the client tells it which one a connection should use. The router never gives its
+  tunnel keys away.
 - **Snake Server** (on computers): other devices connect to this one, and its
   policies route their traffic too.
 

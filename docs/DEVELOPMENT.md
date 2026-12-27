@@ -23,7 +23,10 @@ Some tests read documents. They fail when the document no longer fits the code:
 
 ### End to end
 
-These run the real helper, with a real virtual interface.
+These run the real helper, with a real virtual interface. Run the Mac and Windows
+ones on a test machine.
+
+`sudo` often does not find Go. Then write `sudo env "PATH=$PATH" sh test/…`.
 
 | Script | System | What it does to your machine |
 |---|---|---|
@@ -31,9 +34,10 @@ These run the real helper, with a real virtual interface.
 | `sudo sh test/e2e-linux-home.sh` | Linux | the same, with a stand-in for the router |
 | `sudo sh test/e2e-linux-phone.sh` | Linux | the same, as a phone app runs the core |
 | `sudo sh test/e2e-linux-ovpn.sh`, `e2e-linux-ovpn-server.sh` | Linux | the same, with OpenVPN |
-| `sudo sh test/e2e-darwin.sh` | macOS | **routes the whole Mac** for under a minute |
+| `sudo sh test/e2e-darwin.sh` | macOS | **routes the whole Mac** for under a minute, changes pf and forwarding while it runs, and **removes an installed Snake helper** |
 | `sudo sh test/e2e-darwin-ovpn-server.sh OPENVPN` | macOS | **routes the whole Mac** for some seconds |
-| `pwsh test/e2e-windows.ps1`, `e2e-windows-service.ps1` | Windows, as administrator | **routes the whole computer** for up to a few minutes |
+| `pwsh test/e2e-windows.ps1` | Windows, as administrator | **routes the whole computer** for a few minutes; adds firewall rules and test adapters, and switches forwarding on |
+| `pwsh test/e2e-windows-service.ps1` | Windows, as administrator | the same for about a minute, and **deletes the Snake settings and keys of this computer and removes its helper** |
 | `sh test/e2e-android-ovpn.sh` | an emulator or phone on adb | only the OpenVPN part, no VPN on the device |
 
 `test/bench-linux.sh` measures the speed. What each script needs is in its first
@@ -49,7 +53,7 @@ them alone only to test a change here.
 | `sh scripts/build-mac-helper.sh [OUT]` | The Mac helper with OpenVPN, the `snake` command and the `openvpn` program | Homebrew: asio, fmt, lz4, openssl@3, autoconf, automake, libtool, pkg-config |
 | `.\scripts\build-windows-helper.ps1 [-Out FILE]` | The Windows helper with OpenVPN | MSYS2 |
 | `sh scripts/build-ios-core.sh [DIR]` | `Mobile.xcframework` | A Mac with Xcode; Homebrew: asio, fmt |
-| `sh scripts/build-android.sh [OUT]` | `snakecore.aar` | JDK, Android SDK and NDK, perl, make |
+| `sh scripts/build-android.sh [OUT]` | `snakecore.aar` | JDK, Android SDK (`ANDROID_HOME`) and NDK (`ANDROID_NDK_HOME`), perl, make |
 
 The iPhone and Android builds make OpenSSL and LZ4 first. That takes some minutes,
 once. `SNAKE_NO_OPENVPN=1` (iPhone) and `SNAKE_OPENVPN=0` (Android) leave OpenVPN

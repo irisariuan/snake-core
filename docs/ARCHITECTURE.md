@@ -34,7 +34,9 @@ over [one API](API.md).
 ```
 
 - **Names come from DNS.** The engine answers the device's lookups, so it knows
-  which name an address belongs to.
+  which name an address belongs to. For a program that asks its own DNS server, a
+  setting reads the server name at the start of the connection instead. On the Mac,
+  the network extension can tell the name too.
 - **Tunnels have no interface.** WireGuard, OpenVPN and Snakey each run on a small
   network stack inside the process, so nothing else on the device can use them.
 - **The Snake Server uses the same way.** What other devices send is put into the
@@ -64,7 +66,7 @@ over [one API](API.md).
 | `inbound` | Opens the ports in Windows Firewall |
 | `keepawake` | Keeps the computer from sleeping while it serves |
 
-### Programs and helpers
+### Programs
 
 | Package | What it does |
 |---|---|
@@ -73,7 +75,7 @@ over [one API](API.md).
 | `mobile` | The library for phone apps |
 | `rules` | What the rule editors show: colors, mistakes, suggestions |
 | `mistake` | Turns a crash into an error message |
-| `internal/browserlink` | Snake's browser extension. Chrome and Firefox start `snake` and talk to it over stdin and stdout. It passes messages to `POST /v1/browser` and to no other call |
+| `internal/browserlink` | Snake's browser extension. Chrome and Firefox start `snake` and talk to it over stdin and stdout; Safari goes through the app. It passes messages to `POST /v1/browser` and to no other call |
 | `internal/buildversion`, `internal/e2etool` | The version number; the far side of the end-to-end tests |
 
 ### `shared/`: also used by the router
@@ -100,7 +102,7 @@ One fix here serves the apps and the router. Two things follow:
 | `securedns` | DNS over TLS and over HTTPS |
 | **HTTPS interception** | |
 | `sitelist` | MITM rules: which sites are opened, and what is done there |
-| `intercept`, `mitm` | Opens connections: certificates, hidden names (ECH), HTTP |
+| `intercept`, `mitm` | Opens connections (off until the user switches it on): certificates, hidden names (ECH), HTTP |
 | `content`, `inspect`, `intercept/inspect` | Rules for what is inside, and the live viewer |
 | `websock` | WebSocket messages |
 | `parsed` | Contents ready to be drawn: colored text, forms, pictures, Protobuf |
@@ -114,18 +116,29 @@ One fix here serves the apps and the router. Two things follow:
 | `wgconf`, `snakeyconf` | WireGuard files; the settings of a Snakey tunnel |
 | `snakeyserve`, `snakeypair` | A Snakey server; pairing by icons |
 | **Other devices** | |
-| `control` | Being managed by other devices on the local network |
+| `control` | Being managed by other devices on the local network. Each is known by its key (TLS 1.3, both sides pinned) |
 | `follow` | Taking over a router's policies and keeping up with them |
 
 A program that uses `extension` needs the `replace` line for
 `modernc.org/libquickjs` from `shared/go.mod`: Snake uses a changed copy of that
 JavaScript engine (`third_party/libquickjs`, see `update.py` there).
 
-## What goes to other servers
+## What the core sends by itself
 
-| What | When | Where |
-|---|---|---|
-| The address ranges for `asn:` rules | once a day, if a rule needs them | RIPEstat, by the way that the policies say |
+This is what leaves the device without a program asking for it.
 
-Everything else that leaves the device is the person's own traffic, or was switched
-on by them: speed tests, checks of a tunnel, lookups.
+| To | What | When | By which way |
+|---|---|---|---|
+| `1.1.1.1`, else `8.8.8.8`, else `9.9.9.9`, port 443 | Opens a connection, to see whether a tunnel works | A policy has two or more tunnels, wants a country, or uses encrypted DNS without a kill switch. About every 30 seconds while the tunnel is in use, every 2 minutes to compare tunnels, every minute while one is down | through the tunnel |
+| `ipinfo.io` | Asks in which country a tunnel comes out | A policy names a country: about every 10 minutes while in use. Also when you check a tunnel by hand | through the tunnel |
+| `speed.cloudflare.com` | Downloads 5 MB, to measure a tunnel | A policy chooses its tunnel by speed: about every hour | through the tunnel |
+| `1.1.1.1` (DNS) | Looks up the names above | The tunnel names no DNS server of its own | through the tunnel |
+| RIPEstat | The address ranges of a network number | An `asn:` rule needs them: once a day | as the policies say |
+| `stun.cloudflare.com`, and your meeting point | Finds this device's public address | Krait is in use. The STUN server only when you set none | directly |
+| The network's DNS server | The names of your tunnel servers | A tunnel starts | directly |
+| The policy's DNS server | Whether a site can hide its name (ECH) | The site is intercepted | as the policy says |
+| A DNS server | The reverse name of an address | A rule has `matchReverseDNS=true` | through the policy's tunnel only |
+| Your router | Is it there, and did its policies change | *With my router*: every 30 seconds. A router whose policies you follow: every 10 minutes when away | the local network, or the tunnel to it |
+| What an extension names | Its own requests | You allowed that extension to do so | as you allowed |
+
+Nothing is sent to the makers of Snake.

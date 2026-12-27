@@ -672,7 +672,7 @@ belong to the expression.
 | `app:` with `device:` | Snake Server | no | no | Snake Server | no |
 | MITM rules | yes | yes | yes | yes | yes |
 | MITM rules on `http://` pages | yes | yes | yes | yes | not released yet |
-| `extension:` | yes | yes | yes | yes | yes |
+| `extension:` | yes | yes | yes | yes | in MITM rules; in policies with the experiment "Let the apps' engine choose the tunnel"; not in rule lists |
 | `app=` in MITM rules | yes | yes | no | no | no |
 
 The router column is Snake 2.2.0; "not released yet" is in its experimental
