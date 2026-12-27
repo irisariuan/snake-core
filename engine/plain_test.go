@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"bufio"
 	"fmt"
 	"io"
 	"net"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/irisariuan/snake-core/shared/config"
+	"github.com/irisariuan/snake-core/shared/decide"
 	mitm "github.com/irisariuan/snake-core/shared/intercept"
 )
 
@@ -189,5 +191,41 @@ func TestPlainOther(t *testing.T) {
 			t.Errorf("%q: %q %v", first, b, err)
 		}
 		c.Close()
+	}
+}
+
+// A connection that went by the name of the site that a rule leads to is led
+// as well, and ends with the rule.
+func TestPlainLedByOther(t *testing.T) {
+	r := redirectRig(t, kill, "redirect:old.example;to:new.example", "new.example")
+	plainWeb(t, r)
+	m := &mitm.Proxy{Path: filepath.Join(t.TempDir(), "ca.pem")}
+	lines := config.Intercept{Lines: []string{"old.example"}}
+	if err := m.Configure(config.MITM{On: true}, map[int]config.Intercept{1: lines, config.Led(1): lines}); err != nil {
+		t.Fatal(err)
+	}
+	r.e.SetMITM(m)
+	r.lookup(t, "old.example")
+	r.lookup(t, "new.example")
+	c, err := r.tnet.DialTCPAddrPort(netip.MustParseAddrPort("192.0.2.80:80"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	c.SetDeadline(time.Now().Add(5 * time.Second))
+	fmt.Fprint(c, "GET /a HTTP/1.1\r\nHost: old.example\r\n\r\n")
+	in := bufio.NewReader(c)
+	res, err := http.ReadResponse(in, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := io.ReadAll(res.Body); string(b) != "tokyo new.example/a" {
+		t.Errorf("%q", b)
+	}
+	conf := config.Default()
+	conf.Policies = []config.Policy{{ID: 1, Name: "moved", Enabled: true, KillSwitch: config.Ptr(true), Tunnels: []string{"tokyo"}, Domains: []string{"new.example"}}}
+	r.e.Set(decide.New(conf, nil), r.e.tunnels)
+	if _, err := in.ReadByte(); err == nil || timedOut(err) {
+		t.Errorf("it goes on: %v", err)
 	}
 }

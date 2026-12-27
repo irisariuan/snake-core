@@ -1383,9 +1383,10 @@ func (e *Engine) carry(app config.App, chain []string, shared bool, own *mitm.Le
 	watch := func(out net.Conn) net.Conn { return &watched{Conn: out, onRead: w.answered} }
 	in, out = &watched{Conn: in, onRead: w.asked}, watch(out)
 	var ours atomic.Bool // Snake ended it
+	inside, outside := in, out
+	end := func() { ours.Store(true); inside.Close(); outside.Close() }
 	if own == nil {
-		in, out := in, out
-		defer e.ledOpen(still, f, r.v.Redirect, func() { ours.Store(true); in.Close(); out.Close() })()
+		defer e.ledOpen(still, f, r.v.Redirect, end)()
 	}
 	if own == nil && (dst.Port() == 80 || e.intercepts(app, opener, dst)) {
 		var done bool
@@ -1398,7 +1399,7 @@ func (e *Engine) carry(app config.App, chain []string, shared bool, own *mitm.Le
 			return watch(c), nil
 		}
 		if dst.Port() == 80 {
-			in, out, done = e.interceptPlain(f, r, dst, in, out, seq, ours.Load)
+			in, out, done = e.interceptPlain(f, r, dst, in, out, seq, ours.Load, end)
 		} else {
 			in, out, done = e.intercept(f, r, known, dst, in, out, seq, ours.Load, redial)
 		}

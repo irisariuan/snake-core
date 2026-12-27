@@ -180,7 +180,7 @@ func TestPlainElsewhere(t *testing.T) {
 // connection.
 func TestPlainStrangers(t *testing.T) {
 	const no = "421 This connection is for another site.\n"
-	for _, v := range [][3]string{{"", "other.test", "200 other.test "}, {"", "B.test", no}, {"new.test", "other.test", no}} {
+	for _, v := range [][3]string{{"", "other.test", "200 other.test "}, {"", "B.test.", no}, {"new.test", "other.test", no}} {
 		to, other, want := v[0], v[1], v[2]
 		_, c := plainRig(t, []string{"drop:a.test/no", "drop:b.test", `header:a.test;set:"X-A: 1"`}, to, nil, func(w http.ResponseWriter, req *http.Request) { fmt.Fprint(w, req.Host, " ", req.Header.Get("X-A")) })
 		conn, err := c.Transport.(*http.Transport).DialContext(context.Background(), "", "")

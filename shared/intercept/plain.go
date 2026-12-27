@@ -63,7 +63,7 @@ func (m *Proxy) InterceptPlain(r Request) (done bool, err error) {
 	}
 	h := m.http(r, o, rules, conn, "http/1.1", true)
 	h.App, h.Site, h.As = app, site, as
-	h.Lists = func(name string) bool { return m.WantsPlain(r.Policy, strings.ToLower(name)) }
+	h.Lists = func(name string) bool { return m.WantsPlain(r.Policy, strings.TrimSuffix(strings.ToLower(name), ".")) }
 	h.NoTLS = func() bool {
 		p, ok := m.passes(keyOf(r.App, r.Name), false)
 		return ok && !p.site

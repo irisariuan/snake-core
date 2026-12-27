@@ -164,8 +164,8 @@ func (e *Engine) request(f decide.Flow, r route, dst netip.AddrPort, name string
 }
 
 // interceptPlain is intercept for a connection without TLS, which says the
-// site in its first request.
-func (e *Engine) interceptPlain(f decide.Flow, r route, dst netip.AddrPort, in, out net.Conn, seq uint64, ours func() bool) (_, _ net.Conn, done bool) {
+// site in its first request. end is for ledOpen.
+func (e *Engine) interceptPlain(f decide.Flow, r route, dst netip.AddrPort, in, out net.Conn, seq uint64, ours func() bool, end func()) (_, _ net.Conn, done bool) {
 	if e.mitm == nil || !e.reads(f.App) || !e.mitm.On(e.opener(r.v)) && (r.v.Policy == 0 || !e.mitm.On(config.Led(r.v.Policy))) {
 		return in, out, false
 	}
@@ -178,8 +178,10 @@ func (e *Engine) interceptPlain(f decide.Flow, r route, dst netip.AddrPort, in, 
 		// It went by the name of the site that a rule leads this one to.
 		one := f
 		one.Names = []string{req.Host}
+		still := e.unchanged()
 		if v := e.planOr(one, false).v; v.Policy == r.v.Policy && v.Redirect != "" && e.names.wasLed(dst.Addr(), req.Host, v.Redirect) {
 			r.v = v
+			defer e.ledOpen(still, one, v.Redirect, end)()
 		}
 	}
 	if !e.mitm.WantsPlain(e.opener(r.v), req.Host) {
