@@ -38,7 +38,7 @@ func TestRun(t *testing.T) {
 	code, reply := 200, `{"offline":true}`
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)
-		asked = append(asked, r.Method+" "+r.URL.String()+" "+string(b))
+		asked = append(asked, r.Method+" "+r.URL.String()+" "+strings.TrimSpace(string(b)))
 		w.WriteHeader(code)
 		io.WriteString(w, reply)
 	}))
@@ -54,10 +54,10 @@ func TestRun(t *testing.T) {
 		}
 		return strings.Join(unframed(t, &out), "|")
 	}
-	if got := one(`{"id":7,"ask":{"do":"site","APP":"/evil","app":"/evil"}}`); got != `{"id":7,"view":{"offline":true}}` {
+	if got := one(`{"id":7,"ask":{"do":"site","APP":"/evil","app":"/evil","u":"?a&b"}}`); got != `{"id":7,"view":{"offline":true}}` {
 		t.Error(got)
 	}
-	if want := `POST /v1/browser {"app":"/Applications/B.app","do":"site"}`; len(asked) != 1 || asked[0] != want {
+	if want := `POST /v1/browser {"app":"/Applications/B.app","do":"site","u":"?a&b"}`; len(asked) != 1 || asked[0] != want {
 		t.Errorf("asked %q", asked)
 	}
 	for c, want := range map[int]string{503: `"code":"off"`, 404: `"code":"old"`, 400: `"code":"refused","error":"no such thing"`} {

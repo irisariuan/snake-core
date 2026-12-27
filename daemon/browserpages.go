@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"cmp"
+	"maps"
 	"net/http"
 	"net/netip"
 	"net/url"
@@ -104,7 +105,7 @@ type browserPages struct {
 	mu   sync.Mutex
 	list []*keptPage // the one that loaded last at the end
 	last uint64
-	full time.Time
+	full map[string]time.Time // by app
 	// ids are of the requests put in live traffic.
 	ids atomic.Uint64
 }
@@ -144,10 +145,12 @@ func (b *browserPages) report(app string, pages []BrowserPage, full bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	now := time.Now()
+	maps.DeleteFunc(b.full, func(a string, at time.Time) bool { return a == app || now.Sub(at) >= fullFor })
 	if full {
-		b.full = now
-	} else {
-		b.full = time.Time{}
+		if b.full == nil {
+			b.full = map[string]time.Time{}
+		}
+		b.full[app] = now
 	}
 	for _, q := range pages {
 		site, ok := readSite(q.Page)
@@ -205,7 +208,10 @@ func (p *keptPage) add(s BrowserServer) {
 func (b *browserPages) lines() BrowserPages {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	out := BrowserPages{Pages: make([]BrowserPageLine, 0, len(b.list)), Full: !b.full.IsZero() && time.Since(b.full) < fullFor}
+	out := BrowserPages{Pages: make([]BrowserPageLine, 0, len(b.list))}
+	for _, at := range b.full {
+		out.Full = out.Full || time.Since(at) < fullFor
+	}
 	for _, p := range slices.Backward(b.list) {
 		out.Pages = append(out.Pages, p.line())
 	}
@@ -335,17 +341,17 @@ func (d *Daemon) BrowserPage(id uint64) (BrowserPageView, bool) {
 	}
 	v := BrowserPageView{BrowserPageLine: line, Asked: make([]BrowserAsked, 0, len(servers))}
 	st, recs := d.Status(), d.Records()
+	d.pages.name(recs)
 	ways := waysOf(st)
+	// Not compiled again: apps ask every other second while a page is open.
+	dec, ask := d.eng.Rules(), d.ext.Look()
 	for _, s := range servers {
 		a := BrowserAsked{BrowserServer: s.BrowserServer}
 		site, _ := readSite(s.Name)
-		dec, err := d.Test(line.App, site.asked(), site.addr)
-		if err != nil {
-			continue
-		}
-		a.State, a.Text = siteWay(ways, dec)
-		if dec.Matched {
-			a.PolicyID, a.Policy, a.Rule = dec.Policy, dec.PolicyName, dec.Rule
+		to := d.testWith(dec, line.App, site.asked(), site.addr, ask)
+		a.State, a.Text = siteWay(ways, to)
+		if to.Matched {
+			a.PolicyID, a.Policy, a.Rule = to.Policy, to.PolicyName, to.Rule
 		}
 		if s.Error != "" {
 			a.Why = whyFailed(recs, line.App.Path, s)

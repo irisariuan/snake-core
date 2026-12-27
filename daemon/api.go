@@ -587,7 +587,13 @@ func handler(d api) http.Handler {
 	if d, ok := d.(*Daemon); ok {
 		browserRoutes(mux, d)
 	}
-	mux.HandleFunc("GET /v1/records", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, d.Records()) })
+	mux.HandleFunc("GET /v1/records", func(w http.ResponseWriter, r *http.Request) {
+		recs := d.Records()
+		if d, ok := d.(*Daemon); ok && !control.FromController(r) {
+			d.pages.name(recs) // for this computer's own app only
+		}
+		writeJSON(w, recs)
+	})
 	mux.HandleFunc("POST /v1/test", func(w http.ResponseWriter, r *http.Request) {
 		var q struct{ App, ID, Name, Dst string }
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&q); err != nil {

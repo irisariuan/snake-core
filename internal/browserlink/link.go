@@ -114,11 +114,15 @@ func answer(client *http.Client, msg []byte, app string) []byte {
 		}
 	}
 	q.Ask["app"], _ = json.Marshal(app)
-	body, err := json.Marshal(q.Ask)
-	if err != nil {
+	// As it came: Marshal makes an & six times as long, and the helper takes
+	// no more than maxIn.
+	var body bytes.Buffer
+	enc := json.NewEncoder(&body)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(q.Ask); err != nil {
 		return failed(q.ID, CodeRefused, err.Error())
 	}
-	resp, err := client.Post("http://snake/v1/browser", "application/json", bytes.NewReader(body))
+	resp, err := client.Post("http://snake/v1/browser", "application/json", &body)
 	if timeout := net.Error(nil); errors.As(err, &timeout) && timeout.Timeout() {
 		return failed(q.ID, CodeRefused, "") // it runs, and may have done it
 	}

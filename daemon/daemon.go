@@ -1072,7 +1072,6 @@ func (d *Daemon) Records() []engine.Record {
 	for i := range recs {
 		recs[i].Way = recordWay(cfg, recs[i])
 	}
-	d.pages.name(recs)
 	return recs
 }
 
@@ -1091,17 +1090,20 @@ func (d *Daemon) testAsking(app config.App, name string, dst netip.Addr, ask eng
 	d.mu.Lock()
 	cfg := d.cfg
 	d.mu.Unlock()
-	return testFlow(cfg, d.asn.prefixes, d.eng.At(), d.eng.Sessions(), app, name, dst, d.eng.Near(dst), d.eng.ReverseNames(dst), ask), nil
+	return d.testWith(decide.New(cfg, d.asn.prefixes), app, name, dst, ask), nil
 }
 
-func testFlow(cfg *config.Config, asn decide.ASNPrefixes, at string, s *decide.Sessions, app config.App, name string, dst netip.Addr, near bool, reverse []string, ask engine.AskExtension) decide.Verdict {
+func (d *Daemon) testWith(dec *decide.Engine, app config.App, name string, dst netip.Addr, ask engine.AskExtension) decide.Verdict {
+	return testFlow(dec, d.eng.At(), d.eng.Sessions(), app, name, dst, d.eng.Near(dst), d.eng.ReverseNames(dst), ask)
+}
+
+func testFlow(dec *decide.Engine, at string, s *decide.Sessions, app config.App, name string, dst netip.Addr, near bool, reverse []string, ask engine.AskExtension) decide.Verdict {
 	f := decide.Flow{At: at, App: app, Dst: dst, Sessions: s, Near: near}
 	if name != "" {
 		f.Names = []string{name}
 	} else {
 		f.Reverse = reverse
 	}
-	dec := decide.New(cfg, asn)
 	f.Extensions = engine.Answers(dec, f, ask)
 	v := dec.Decide(f)
 	if !near { // engine: weighLocked

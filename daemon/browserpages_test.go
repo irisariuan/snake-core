@@ -3,6 +3,7 @@ package daemon
 import (
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -12,10 +13,12 @@ import (
 
 	"github.com/irisariuan/snake-core/engine"
 	"github.com/irisariuan/snake-core/shared/config"
+	"github.com/irisariuan/snake-core/shared/decide"
 )
 
 func TestBrowserPages(t *testing.T) {
-	_, call := controlDaemon(t, browserConfig())
+	d, call := controlDaemon(t, browserConfig())
+	d.eng.Set(decide.New(d.Config(), nil), nil)
 	get := func(method, path, body string, to any) {
 		t.Helper()
 		if code, b := call(method, path, body); code != http.StatusOK || json.Unmarshal([]byte(b), to) != nil {
@@ -147,6 +150,19 @@ func TestBrowserNames(t *testing.T) {
 	}
 }
 
+func TestBrowserFullIsPerBrowser(t *testing.T) {
+	var b browserPages
+	b.report("/chrome", nil, true)
+	b.report("/firefox", nil, false)
+	if !b.lines().Full {
+		t.Error("another browser's report switched it off")
+	}
+	b.report("/chrome", nil, false)
+	if b.lines().Full {
+		t.Error("still on")
+	}
+}
+
 func TestBrowserPagesNotForControllers(t *testing.T) {
 	d, _ := controlDaemon(t, config.Default())
 	for _, q := range [][2]string{{"GET", "/v1/browser/pages"}, {"GET", "/v1/browser/pages/1"}, {"DELETE", "/v1/browser/pages"}} {
@@ -154,6 +170,31 @@ func TestBrowserPagesNotForControllers(t *testing.T) {
 		controlled(d.Handler()).ServeHTTP(w, httptest.NewRequest(q[0], q[1], nil))
 		if w.Code != http.StatusForbidden {
 			t.Errorf("%s %s: a controller got %d", q[0], q[1], w.Code)
+		}
+	}
+
+	// Nor do they get a name that only the browser told.
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	go func() {
+		if c, err := l.Accept(); err == nil {
+			c.Close()
+		}
+	}()
+	d.eng.TCP(netip.MustParseAddrPort("198.18.0.1:50000"), netip.MustParseAddrPort(l.Addr().String()), func() (net.Conn, error) {
+		a, b := net.Pipe()
+		b.Close()
+		return a, nil
+	}, func() {})
+	d.pages.report("", []BrowserPage{{Page: "p.example", Servers: []BrowserServer{{Name: "told.example", IP: "127.0.0.1", Count: 1}}}}, false)
+	for who, h := range map[string]http.Handler{"app": d.Handler(), "controller": controlled(d.Handler())} {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest("GET", "/v1/records", nil))
+		if got := strings.Contains(w.Body.String(), "told.example"); w.Code != http.StatusOK || got != (who == "app") {
+			t.Errorf("%s: %d %s", who, w.Code, w.Body)
 		}
 	}
 }
