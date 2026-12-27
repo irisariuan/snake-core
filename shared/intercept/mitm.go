@@ -121,6 +121,10 @@ type Proxy struct {
 	// all count as failed).
 	Extensions inspect.Extensions
 
+	// Window bounds what waits in memory of an HTTP/2 message. It is set
+	// before the first use.
+	Window mitm.Window
+
 	// Hub keeps what is relayed for the live viewer.
 	Hub inspect.Hub
 
@@ -1216,7 +1220,7 @@ func (m *Proxy) http(r Request, o *open, rules func() *inspect.Set, conn uint64,
 			r.Exchange(o)
 		}
 	}
-	h := &mitm.HTTP{Host: r.Name, Proto: proto, Plain: plain, Blocked: cmp.Or(m.Blocked, blockedText),
+	h := &mitm.HTTP{Host: r.Name, Proto: proto, Plain: plain, Window: m.Window, Blocked: cmp.Or(m.Blocked, blockedText),
 		Exchange: func() mitm.Exchange { return inspect.Begin(rules, &m.Hub, r.App, conn, r.Name, proto, more) },
 		Switched: func(to string) {
 			m.mu.Lock()

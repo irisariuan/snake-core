@@ -112,8 +112,18 @@ func (h *Hub) Most() int64 { return h.most.Load() }
 
 // KeepUnseen is whether what goes through is looked at while no viewer is open
 // too, and every request kept. Headers and bodies are kept only as SetContent
-// says, as ever.
-func (h *Hub) KeepUnseen(on bool) { h.unseen.Store(on) }
+// says, as ever. Once it is off, the requests that no rule matched are gone,
+// unless a viewer has their contents kept.
+func (h *Hub) KeepUnseen(on bool) {
+	if was := h.unseen.Swap(on); !was || on || h.KeepAll {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if !h.keep {
+		h.ring = slices.DeleteFunc(h.ring, func(e Event) bool { return len(e.Matches) == 0 && !e.Again })
+	}
+}
 
 var began = time.Now()
 
@@ -353,6 +363,11 @@ func (e *Event) light() {
 func (h *Hub) publish(ev Event, again bool, gen, newsGen uint64) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	h.put(ev, again, gen, newsGen)
+}
+
+// put is publish. h.mu is held.
+func (h *Hub) put(ev Event, again bool, gen, newsGen uint64) {
 	i := len(h.ring) - 1
 	for i >= 0 && h.ring[i].ID != ev.ID {
 		i--
@@ -549,10 +564,14 @@ func (h *Hub) written(id uint64, sent bool) {
 // Remote keeps an event that another machine intercepted. That one has to be
 // told too when contents are switched off (its own SetContent).
 func (h *Hub) Remote(ev Event) {
+	_, gen, _ := h.content()
+	h.publish(remote(ev), false, gen, gen)
+}
+
+func remote(ev Event) Event {
 	ev.ID |= remoteIDs
 	ev.ReqWhole, ev.RespWhole = nil, nil // Body cannot read them here
-	_, gen, _ := h.content()
-	h.publish(ev, false, gen, gen)
+	return ev
 }
 
 // toldNear is how far apart the browser and the proxy may note one request.
@@ -560,14 +579,18 @@ const toldNear = 5 * time.Second
 
 // Told keeps a request that only the browser told of (Event.Browser). One that
 // was seen on its way is there already, with more. It is no viewer asking.
+// Nothing is kept once contents are not.
 func (h *Hub) Told(ev Event) {
 	h.mu.Lock()
+	defer h.mu.Unlock()
+	if !h.keep {
+		return
+	}
 	seen := slices.ContainsFunc(h.ring, func(e Event) bool {
 		return e.Browser == nil && e.Host == ev.Host && e.Path == ev.Path && e.Time.Sub(ev.Time).Abs() < toldNear
 	})
-	h.mu.Unlock()
 	if !seen {
-		h.Remote(ev)
+		h.put(remote(ev), false, h.gen, h.gen)
 	}
 }
 

@@ -7,6 +7,12 @@ import (
 
 func TestTold(t *testing.T) {
 	var h Hub
+	h.Told(Event{ID: 9, Host: "a.example", Path: "/off", Browser: &Browser{}})
+	if n := len(h.ring); n != 0 {
+		t.Errorf("%d events while contents are not kept", n)
+	}
+	h.SetContent(true)
+	h.asked.Store(0)
 	at := time.Now()
 	h.publish(Event{ID: 1, Host: "a.example", Path: "/x", Time: at}, false, 0, 0)
 	h.Told(Event{ID: 1, Host: "a.example", Path: "/x", Time: at.Add(time.Second), Browser: &Browser{}})

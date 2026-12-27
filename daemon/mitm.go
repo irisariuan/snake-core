@@ -98,6 +98,10 @@ type mitmAPI interface {
 // connection takes its buffers and two TLS sessions.
 const phoneMITMConns = 64
 
+// phoneWindow is as much of one paused download as a phone keeps in memory.
+// Requests are read all the time, so this counts for every site.
+const phoneWindow = 256 << 10
+
 // The largest picture the live viewer keeps, in bytes. A few of them are
 // kept at once (Hub.Pictures).
 const (
@@ -132,6 +136,7 @@ func newMITM(path string) *mitm.Proxy {
 	m.Hub.Files(files, bodyStart)
 	if onPhone() {
 		m.Limit(phoneMITMConns)
+		m.Window = phoneWindow
 		m.Hub.Pictures(phonePicture)
 		m.Hub.Away = phoneAway
 		m.Hub.Streams = content.CaptureLimit
@@ -193,7 +198,7 @@ func (d *Daemon) setMITM(cfg *config.Config) {
 	if d.mitm == nil {
 		return
 	}
-	d.mitm.Hub.KeepUnseen(!cfg.MITM.OnlyWatched)
+	d.mitm.Hub.KeepUnseen(cfg.MITM.On && !cfg.MITM.OnlyWatched)
 	had := d.mitm.CA() != nil
 	if err := d.mitm.Configure(cfg.MITM, cfg.Intercepts()); err != nil {
 		d.logf("HTTPS interception: %v", err)

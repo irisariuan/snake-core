@@ -54,14 +54,15 @@ func TestUnseen(t *testing.T) {
 		t.Fatalf("%+v, %d bytes", l, h.size)
 	}
 	bare(l.Events[1].ID)
+	h.publish(Event{ID: 1, Path: "/rule", Matches: []Match{{}}}, false, 0, 0)
 	h.KeepUnseen(false)
 	h.asked.Store(0) // the viewer left
 	ask("/after")
-	if l = h.After(0); len(l.Events) != 2 {
+	if l = h.After(0); len(l.Events) != 1 || l.Events[0].Path != "/rule" {
 		t.Fatalf("%+v", l)
 	}
 	ask("/there")
-	if l = h.After(0); len(l.Events) != 3 || l.Events[2].Path != "/there" || l.Events[2].HasContent {
+	if l = h.After(0); len(l.Events) != 2 || l.Events[1].Path != "/there" || l.Events[1].HasContent {
 		t.Fatalf("%+v", l)
 	}
 }

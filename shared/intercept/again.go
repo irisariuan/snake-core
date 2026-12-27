@@ -166,7 +166,7 @@ func (q quiet) send(m *Proxy, app config.App, name string, req *http.Request) (*
 	if err != nil {
 		return nil, err
 	}
-	return mitm.Once(c).RoundTrip(req)
+	return mitm.Once(c, m.Window).RoundTrip(req)
 }
 
 var errQuietPort = errors.New("the app looked this site up in secret, so the request can only go to the same port again")
@@ -290,7 +290,7 @@ func (m *Proxy) Send(d inspect.Draft, way Way, more func(*inspect.Options)) (id 
 			if len(names) > 1 {
 				m.other(ledAs, n)
 			}
-			return mitm.OnceAs(c, name, as).RoundTrip(req)
+			return mitm.OnceAs(c, name, as, m.Window).RoundTrip(req)
 		}
 		return nil, err
 	})

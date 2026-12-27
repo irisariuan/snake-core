@@ -251,12 +251,15 @@ func TestMITMIsApplied(t *testing.T) {
 	if d.mitm.On(1) {
 		t.Fatal("on by itself")
 	}
-	if !d.mitm.Hub.Looks() || d.mitm.Hub.Watching() {
-		t.Fatal("requests are not noted while nobody looks")
+	if d.mitm.Hub.Looks() {
+		t.Fatal("looks while it is off")
 	}
 	cfg := config.Default()
-	cfg.MITM.OnlyWatched = true
 	cfg.MITM.On, cfg.Policies = true, []config.Policy{{ID: 1, UID: "r", Name: "Rest", Enabled: true, Action: config.ActionDirect, MITM: []string{"*"}}}
+	if err := d.SetConfig(cfg); err != nil || !d.mitm.On(1) || !d.mitm.Hub.Looks() || d.mitm.Hub.Watching() {
+		t.Fatalf("%v %+v", err, d.mitm.Status())
+	}
+	cfg.MITM.OnlyWatched = true
 	if err := d.SetConfig(cfg); err != nil || !d.mitm.On(1) || d.mitm.Hub.Looks() {
 		t.Fatalf("%v %+v", err, d.mitm.Status())
 	}
