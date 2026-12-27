@@ -11,6 +11,7 @@ import (
 	"github.com/irisariuan/snake-core/shared/config"
 	"github.com/irisariuan/snake-core/shared/decide"
 	mitm "github.com/irisariuan/snake-core/shared/intercept"
+	sniff "github.com/irisariuan/snake-core/shared/mitm"
 	"github.com/irisariuan/snake-core/shared/sni"
 )
 
@@ -96,49 +97,19 @@ func (e *Engine) intercept(f decide.Flow, r route, known []string, dst netip.Add
 	if !whole || !e.intercepts(app, policy, dst) {
 		return in, out, false
 	}
-	var q mitm.Request
-	q = mitm.Request{App: app, Policy: policy, Dst: dst.String(), Name: h.ServerName, ALPN: h.ALPN, ECH: h.ECH, Client: in, Up: out, Ended: ended, Ours: ours, Redial: redial,
-		PolicyOf: func(name string) int {
-			by := e.openerOf(app, dst, name)
-			if by < 0 && r.v.Redirect == "" {
-				return config.Led(by) // this connection was not led elsewhere
-			}
-			return by
-		},
-		Later: func(ctx context.Context) (net.Conn, mitm.Ask, error) {
-			names := f.Names
-			if q.Seen && e.sniffs(names, false, dst) {
-				// Its name is known: read again, it could be decided without
-				// one when it is not sent soon, past the name's policy.
-				names = e.namedBy(app, h.ServerName)
-			}
-			c, _, err := e.dialAs(ctx, app, names, false, dst)
-			return c, nil, err // Ask and AskTo go by the policies of now
-		},
-		Began: func() uint64 {
-			e.change(seq, func(r *Record) { r.Intercepted, r.Conn = true, seq })
-			return seq
-		}}
-	other := &elsewhere{e: e, f: f, dst: dst} // kept with the requests: nothing of the connection
-	q.Elsewhere = other
-	// seen is what is known of a name that the app does not hide.
-	seen := func() {
-		q.Seen, q.Ask, other.said = true, e.askFor(app, h.ServerName), h.ServerName
-		if r.v.Redirect != "" {
-			q.To, q.AskTo = e.ledSite(f, r.v, h.ServerName)
-		}
-	}
+	q, seen := e.request(f, r, dst, h.ServerName, seq)
+	q.ALPN, q.ECH, q.Client, q.Up, q.Ended, q.Ours, q.Redial = h.ALPN, h.ECH, in, out, ended, ours, redial
 	var up net.Conn
 	var err error
 	switch {
 	case e.hidesName(app, h, known, dst):
-		in, up, done, err = e.mitm.Hidden(q)
+		in, up, done, err = e.mitm.Hidden(*q)
 	case h.ECH && e.mitm.OwnKeyFor(h.ServerName):
 		seen()
-		in, up, done, err = e.mitm.Hidden(q)
+		in, up, done, err = e.mitm.Hidden(*q)
 	case e.mitm.Wants(app, policy, h.ServerName):
 		seen()
-		up, done, err = e.mitm.Intercept(q)
+		up, done, err = e.mitm.Intercept(*q)
 	case e.mitm.Exposes(app, h.ServerName, h.ECH):
 		out.Close()
 		err = mitm.ErrExposes
@@ -153,6 +124,81 @@ func (e *Engine) intercept(f decide.Flow, r route, known []string, dst netip.Add
 		return nil, nil, true
 	}
 	return in, up, done
+}
+
+// request is what the proxy is told of a connection to the site name. seen adds
+// what is known of a name that the app does not hide.
+func (e *Engine) request(f decide.Flow, r route, dst netip.AddrPort, name string, seq uint64) (q *mitm.Request, seen func()) {
+	app := f.App
+	q = &mitm.Request{App: app, Policy: e.opener(r.v), Dst: dst.String(), Name: name,
+		PolicyOf: func(site string) int {
+			by := e.openerOf(app, dst, site)
+			if by < 0 && r.v.Redirect == "" {
+				return config.Led(by) // this connection was not led elsewhere
+			}
+			return by
+		},
+		Later: func(ctx context.Context) (net.Conn, mitm.Ask, error) {
+			names := f.Names
+			if q.Seen && e.sniffs(names, false, dst) {
+				// Its name is known: read again, it could be decided without
+				// one when it is not sent soon, past the name's policy.
+				names = e.namedBy(app, name)
+			}
+			c, _, err := e.dialAs(ctx, app, names, false, dst)
+			return c, nil, err // Ask and AskTo go by the policies of now
+		},
+		Began: func() uint64 {
+			e.change(seq, func(r *Record) { r.Intercepted, r.Conn = true, seq })
+			return seq
+		}}
+	other := &elsewhere{e: e, f: f, dst: dst} // kept with the requests: nothing of the connection
+	q.Elsewhere = other
+	seen = func() {
+		q.Seen, q.Ask, other.said = true, e.askFor(app, name), name
+		if r.v.Redirect != "" {
+			q.To, q.AskTo = e.ledSite(f, r.v, name)
+		}
+	}
+	return q, seen
+}
+
+// interceptPlain is intercept for a connection without TLS, which says the
+// site in its first request. end is for ledOpen.
+func (e *Engine) interceptPlain(f decide.Flow, r route, dst netip.AddrPort, in, out net.Conn, seq uint64, ours func() bool, end func()) (_, _ net.Conn, done bool) {
+	if e.mitm == nil || !e.reads(f.App) || !e.mitm.On(e.opener(r.v)) && (r.v.Policy == 0 || !e.mitm.On(config.Led(r.v.Policy))) {
+		return in, out, false
+	}
+	req, ok, in, out := sniff.SniffPlain(in, out)
+	ended := e.mitm.Ended()
+	if !ok || !e.reads(f.App) {
+		return in, out, false
+	}
+	if r.v.Redirect == "" && r.v.Policy != 0 {
+		// It went by the name of the site that a rule leads this one to.
+		one := f
+		one.Names = []string{req.Host}
+		still := e.unchanged()
+		if v := e.planOr(one, false).v; v.Policy == r.v.Policy && v.Redirect != "" && e.names.wasLed(dst.Addr(), req.Host, v.Redirect) {
+			r.v = v
+			defer e.ledOpen(still, one, v.Redirect, end)()
+		}
+	}
+	if !e.mitm.WantsPlain(e.opener(r.v), req.Host) {
+		return in, out, false
+	}
+	q, seen := e.request(f, r, dst, req.Host, seq)
+	q.Client, q.Up, q.Ended, q.Ours = in, out, ended, ours
+	seen()
+	if req.Absolute && q.To == "" {
+		return in, out, false // the server is asked as a proxy, and has to see that
+	}
+	done, err := e.mitm.InterceptPlain(*q)
+	if err != nil {
+		e.change(seq, func(r *Record) { r.Error = err.Error() }) // before the program sees the end
+		in.Close()
+	}
+	return in, out, done
 }
 
 // ledSite is where the redirect: rule that v names leads the site that a

@@ -178,6 +178,10 @@ the site:
   is asked for the new name, so that none of them outlives the rule. A server with a
   certificate for the old name counts as the old site, and its answers may be kept.
   What a browser kept before stays until you delete the site's data there.
+  The same goes for `http://` pages, which need no certificate: with interception
+  on for the old name, the new server is asked for the new name. Nothing proves
+  there who the server is. One that knows only the old name needs an address
+  behind `to:`, or a `!site` line in the MITM tab.
 
 - `extension:NAME` takes the connection when the extension says yes, and
   `extension:NAME;is:WORD` when it answers with this word. It never chooses the
@@ -276,7 +280,11 @@ nothing.
 ## MITM rules
 
 `COMMAND[option;option]:SITE/path;part:VALUE`. Options are separated by `;`
-only. They work while HTTPS interception is on.
+only. They work while HTTPS interception is on, also for `http://` pages of the
+same sites. What is looked for in the address (`part=url`) sees those begin with
+`http://`. A `fake:` rule answers there only while the site can be reached. A
+program that asks the server as a proxy (`GET http://example.com/`) is left alone,
+and one that ends its side of the connection before the answer may get none.
 
 ### Commands
 
@@ -360,7 +368,8 @@ site elsewhere, with its cookies.)
   blocked.
 - Lead to the site that is to answer, not to one that a `redirect:` rule of your
   own leads elsewhere: such a request can fail.
-- `example.net` has to prove with its own certificate who it is, on port 443.
+- `example.net` has to prove with its own certificate who it is, on port 443, also
+  when the app asked `example.com` with `http://`.
 - `example.com` has to be reachable too, since the app connects to it first.
 - To the app the answer comes from `example.com`: a page or script from the other
   site can do what one of `example.com` can. Lead only to sites you trust.

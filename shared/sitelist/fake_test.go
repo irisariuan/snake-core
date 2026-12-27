@@ -14,26 +14,26 @@ func TestFake(t *testing.T) {
 		typ, body, path  string
 		dirs, text, warn string
 	}{
-		"fake:a.test":             {200, "", "", "", "u/url", "^https://", wholeFake},
-		`fake:a.test;body:"Hi x"`: {200, "text/plain; charset=utf-8", "Hi x", "", "u/url", "^https://", wholeFake},
-		`Fake [ Status = 404 ] : a.test/api/ ; Body: '{"a;b":"c # d;text:x"}' `:     {404, "application/json", `{"a;b":"c # d;text:x"}`, "/api", "u/url", "^https://", ""},
-		"fake:a.test/x # why;body:no":                                               {200, "", "", "/x", "u/url", "^https://", ""},
-		`fake:a.test/x;body:"yes" # why;body:no`:                                    {200, "text/plain; charset=utf-8", "yes", "/x", "u/url", "^https://", ""},
+		"fake:a.test":             {200, "", "", "", "u/url", "^https?://", wholeFake},
+		`fake:a.test;body:"Hi x"`: {200, "text/plain; charset=utf-8", "Hi x", "", "u/url", "^https?://", wholeFake},
+		`Fake [ Status = 404 ] : a.test/api/ ; Body: '{"a;b":"c # d;text:x"}' `:     {404, "application/json", `{"a;b":"c # d;text:x"}`, "/api", "u/url", "^https?://", ""},
+		"fake:a.test/x # why;body:no":                                               {200, "", "", "/x", "u/url", "^https?://", ""},
+		`fake:a.test/x;body:"yes" # why;body:no`:                                    {200, "text/plain; charset=utf-8", "yes", "/x", "u/url", "^https?://", ""},
 		`fake:a.test;text:id=1;body:"one;body:two"`:                                 {200, "text/plain; charset=utf-8", "one;body:two", "", "u/url u/headers u/body", "id=1", ""},
 		`fake[part=headers]:a.test;text:"x-a: 1"`:                                   {200, "", "", "", "u/headers", "x-a: 1", ""},
 		`fake:a.test;text:"a;status=404";body:b`:                                    {200, "text/plain; charset=utf-8", "b", "", "u/url u/headers u/body", "a;status=404", ""},
 		`fake[regex=true]:a.test;text:"a \"\d";body:"\\d"`:                          {200, "text/plain; charset=utf-8", `\d`, "", "u/url u/headers u/body", `a "\d`, ""},
-		`fake:a.test/;body:"<html>\n\\n"`:                                           {200, "text/html; charset=utf-8", "<html>\n\\n", "", "u/url", "^https://", wholeFake},
-		`fake:a.test/x;body:a\ b\:c`:                                                {200, "text/plain; charset=utf-8", "a b:c", "/x", "u/url", "^https://", ""},
-		`fake:a.test/x;body:""`:                                                     {200, "", "", "/x", "u/url", "^https://", ""},
-		`fake[as=base64]:a.test/x;body:iVBORw0KGgo=`:                                {200, "image/png", "\x89PNG\r\n\x1a\n", "/x", "u/url", "^https://", ""},
-		`fake[status=302]:a.test/x`:                                                 {302, "", "", "/x", "u/url", "^https://", noLocation},
-		`fake[status=302;header="Location: https://b.test/a"]:a.test/x`:             {302, "", "", "/x", "u/url", "^https://", ""},
-		`fake[type=application/json]:a.test/x;body:{a}`:                             {200, "application/json", "{a}", "/x", "u/url", "^https://", noJSON},
-		`fake:a.test/x;body:'{"a":"\n"}'`:                                           {200, "text/plain; charset=utf-8", "{\"a\":\"\n\"}", "/x", "u/url", "^https://", noJSON},
-		`fake[type="text/plain; charset=\"x]\"" ; delay=1.5s]:a.test/x;body:é`:      {200, `text/plain; charset="x]"`, "é", "/x", "u/url", "^https://", ""},
-		`fake[method="get, post";method=PUT;app="name:x"]:a.test/x`:                 {200, "", "", "/x", "u/url", "^https://", oneApp},
-		`fake[header="Set-Cookie: a=1";header='set-cookie: b=[2]']:a.test/x;body:b`: {200, "text/plain; charset=utf-8", "b", "/x", "u/url", "^https://", ""},
+		`fake:a.test/;body:"<html>\n\\n"`:                                           {200, "text/html; charset=utf-8", "<html>\n\\n", "", "u/url", "^https?://", wholeFake},
+		`fake:a.test/x;body:a\ b\:c`:                                                {200, "text/plain; charset=utf-8", "a b:c", "/x", "u/url", "^https?://", ""},
+		`fake:a.test/x;body:""`:                                                     {200, "", "", "/x", "u/url", "^https?://", ""},
+		`fake[as=base64]:a.test/x;body:iVBORw0KGgo=`:                                {200, "image/png", "\x89PNG\r\n\x1a\n", "/x", "u/url", "^https?://", ""},
+		`fake[status=302]:a.test/x`:                                                 {302, "", "", "/x", "u/url", "^https?://", noLocation},
+		`fake[status=302;header="Location: https://b.test/a"]:a.test/x`:             {302, "", "", "/x", "u/url", "^https?://", ""},
+		`fake[type=application/json]:a.test/x;body:{a}`:                             {200, "application/json", "{a}", "/x", "u/url", "^https?://", noJSON},
+		`fake:a.test/x;body:'{"a":"\n"}'`:                                           {200, "text/plain; charset=utf-8", "{\"a\":\"\n\"}", "/x", "u/url", "^https?://", noJSON},
+		`fake[type="text/plain; charset=\"x]\"" ; delay=1.5s]:a.test/x;body:é`:      {200, `text/plain; charset="x]"`, "é", "/x", "u/url", "^https?://", ""},
+		`fake[method="get, post";method=PUT;app="name:x"]:a.test/x`:                 {200, "", "", "/x", "u/url", "^https?://", oneApp},
+		`fake[header="Set-Cookie: a=1";header='set-cookie: b=[2]']:a.test/x;body:b`: {200, "text/plain; charset=utf-8", "b", "/x", "u/url", "^https?://", ""},
 	} {
 		l, err := Read(line)
 		if err != nil {
@@ -42,7 +42,7 @@ func TestFake(t *testing.T) {
 		}
 		r := l.Action.Rules[0]
 		if f := r.Fake; f == nil || r.Action != "fake" || f.Status != want.status || f.Header.Get("Content-Type") != want.typ || string(f.Body) != want.body ||
-			r.Path != want.path || dirs(l.Action) != want.dirs || r.Pattern != want.text || f.Always != (want.text == "^https://") || l.Warning != want.warn {
+			r.Path != want.path || dirs(l.Action) != want.dirs || r.Pattern != want.text || f.Always != (want.text == "^https?://") || l.Warning != want.warn {
 			t.Errorf("%s: %s %q %+v %+v", line, dirs(l.Action), l.Warning, r, r.Fake)
 		}
 	}

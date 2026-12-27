@@ -19,9 +19,9 @@ func dirs(a *Action) string {
 func TestActions(t *testing.T) {
 	const every = "u/url u/headers u/body u/message d/headers d/body d/message"
 	for line, want := range map[string]struct{ verb, dirs, text, with, path string }{
-		"drop:example.com":                                                          {"block", "u/url", "^https://", "", ""},
-		"drop:example.com/ads/ # ads;text:x":                                        {"block", "u/url", "^https://", "", "/ads"},
-		"record:https://example.com/%61b/":                                          {"record", "u/url", "^https://", "", "/ab"},
+		"drop:example.com":                                                          {"block", "u/url", "^https?://", "", ""},
+		"drop:example.com/ads/ # ads;text:x":                                        {"block", "u/url", "^https?://", "", "/ads"},
+		"record:https://example.com/%61b/":                                          {"record", "u/url", "^https?://", "", "/ab"},
 		"DROP : example.com ; Text: secret ":                                        {"block", every, "secret", "", ""},
 		`record:example.com;text:"a;b # c" # why`:                                   {"record", every, "a;b # c", "", ""},
 		`replace:example.com;text:"old text";to:'new;to:"x"'`:                       {"replace", "d/body", "old text", `new;to:"x"`, ""},
@@ -30,10 +30,10 @@ func TestActions(t *testing.T) {
 		`drop [ In = upload ; part="headers";]: example.com ; text : "x-id: 1"`:     {"block", "u/headers", "x-id: 1", "", ""},
 		"replace[in=upload]:example.com;text:old;to:new":                            {"replace", "u/body", "old", "new", ""},
 		`replace[regex=true]:example.com;text:a(\d);to:$1\n\\n\sx`:                  {"replace", "d/body", `a(\d)`, "$1\n\\n x", ""},
-		`drop:/^(www\.)?example\.com$/`:                                             {"block", "u/url", "^https://", "", ""},
-		"drop:~example/ads":                                                         {"block", "u/url", "^https://", "", "/ads"},
-		"drop:**.com/a%2Fb/":                                                        {"block", "u/url", "^https://", "", "/a/b"},
-		`drop[app="id:com.example.app";app="children[depth=1]:name:curl"]:~example`: {"block", "u/url", "^https://", "", ""},
+		`drop:/^(www\.)?example\.com$/`:                                             {"block", "u/url", "^https?://", "", ""},
+		"drop:~example/ads":                                                         {"block", "u/url", "^https?://", "", "/ads"},
+		"drop:**.com/a%2Fb/":                                                        {"block", "u/url", "^https?://", "", "/a/b"},
+		`drop[app="id:com.example.app";app="children[depth=1]:name:curl"]:~example`: {"block", "u/url", "^https?://", "", ""},
 		"replace[part=message]:example.com;text:old;to:new":                         {"replace", "d/message", "old", "new", ""},
 		"drop[part=Message]:example.com/ws;text:x":                                  {"block", "u/message d/message", "x", "", "/ws"},
 	} {

@@ -25,6 +25,7 @@
 package intercept
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"crypto/tls"
@@ -1128,7 +1129,7 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 			}
 		}
 	}
-	rules := func() *inspect.Set { return r.Rules.With(m.cfg.Load().rulesFor(r.Policy, r.App, r.Name)) }
+	rules := m.rulesOf(r)
 	o := &open{app: r.App, policy: r.Policy, name: r.Name, alone: site == nil, fakes: r.Ended, led: as != ""}
 	m.track(o, true)
 	defer m.track(o, false)
@@ -1160,48 +1161,26 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 	}
 	look := site == nil || as != "" || rules() != nil || m.Hub.Watching()
 	if (proto == "h2" || proto == "http/1.1") && look {
-		blocked := m.Blocked
-		if blocked == "" {
-			blocked = blockedText
+		h := m.http(r, o, rules, conn, proto, false)
+		h.App, h.As, h.NoSite, h.Talks = client, as, noSiteText, talks
+		if site != nil {
+			h.Site = site
 		}
-		way := wayOf(r)
-		more := func(o *inspect.Options) {
-			if o.Extensions = m.Extensions; way != nil {
-				o.Way = *way
-			}
-			if r.Exchange != nil {
-				r.Exchange(o)
-			}
-		}
-		var other func(ctx context.Context, name string, alpn []string) (*tls.Conn, error)
-		if r.Elsewhere != nil {
-			other = func(ctx context.Context, name string, alpn []string) (*tls.Conn, error) {
-				return m.elsewhere(ctx, r, name, alpn)
-			}
-		}
-		sent, left = (&mitm.HTTP{App: client, Site: site, Proto: proto, Host: r.Name, As: as, Blocked: blocked, NoSite: noSiteText, Talks: talks,
-			Exchange: func() mitm.Exchange { return inspect.Begin(rules, &m.Hub, r.App, conn, r.Name, proto, more) },
-			Began: func(stop func()) {
-				if as != "" {
-					// At once: a WebSocket would go on to a site that the
-					// person no longer agrees to.
-					end := stop
-					stop = func() {
-						end()
-						app.NetConn().Close()
-						site.NetConn().Close()
-					}
+		h.Began = func(stop func()) {
+			if as != "" {
+				// At once: a WebSocket would go on to a site that the
+				// person no longer agrees to.
+				end := stop
+				stop = func() {
+					end()
+					app.NetConn().Close()
+					site.NetConn().Close()
 				}
-				m.begun(o, true, stop)
-			},
-			Reopen:    func(ctx context.Context) (*tls.Conn, error) { return m.reopen(ctx, r, proto, as, hide) },
-			Elsewhere: other,
-			Switched: func(to string) {
-				m.mu.Lock()
-				o.to = to
-				m.mu.Unlock()
-				m.recheck(o) // the line may be gone by now
-			}}).Relay()
+			}
+			m.begun(o, true, stop)
+		}
+		h.Reopen = func(ctx context.Context) (mitm.AppConn, error) { return m.reopen(ctx, r, proto, as, hide) }
+		sent, left = h.Relay()
 	} else {
 		if proto == "h2" || proto == "http/1.1" || as != "" {
 			m.begun(o, false, cut)
@@ -1218,6 +1197,39 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 		m.strike(k, r)
 	}
 	return nil, true, nil
+}
+
+// rulesOf gives the content rules of now for a connection.
+func (m *Proxy) rulesOf(r Request) func() *inspect.Set {
+	return func() *inspect.Set { return r.Rules.With(m.cfg.Load().rulesFor(r.Policy, r.App, r.Name)) }
+}
+
+// http is what relays the connection r, noted as o, as HTTP. plain: it has no
+// TLS.
+func (m *Proxy) http(r Request, o *open, rules func() *inspect.Set, conn uint64, proto string, plain bool) *mitm.HTTP {
+	way := wayOf(r)
+	more := func(o *inspect.Options) {
+		if o.Extensions, o.Plain = m.Extensions, plain; way != nil {
+			o.Way = *way
+		}
+		if r.Exchange != nil {
+			r.Exchange(o)
+		}
+	}
+	h := &mitm.HTTP{Host: r.Name, Proto: proto, Plain: plain, Blocked: cmp.Or(m.Blocked, blockedText),
+		Exchange: func() mitm.Exchange { return inspect.Begin(rules, &m.Hub, r.App, conn, r.Name, proto, more) },
+		Switched: func(to string) {
+			m.mu.Lock()
+			o.to = to
+			m.mu.Unlock()
+			m.recheck(o) // the line may be gone by now
+		}}
+	if r.Elsewhere != nil {
+		h.Elsewhere = func(ctx context.Context, name string, alpn []string) (*tls.Conn, error) {
+			return m.elsewhere(ctx, r, name, alpn)
+		}
+	}
+	return h
 }
 
 // protoOf is the protocol of HTTP that an app with these speaks when no site

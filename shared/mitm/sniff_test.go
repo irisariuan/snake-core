@@ -150,3 +150,51 @@ func tlsPair(t *testing.T) (client, server *tls.Conn) {
 	}
 	return client, server
 }
+
+func TestSniffPlain(t *testing.T) {
+	const h = "PROPFIND /x HTTP/1.1\r\nHost: a.test\r\n\r\n"
+	for _, c := range []struct {
+		says []string
+		site string
+		host string
+		ok   bool
+	}{
+		{says: []string{h}, host: "a.test", ok: true},
+		{says: []string{"PROP", h[4:20], h[20:], "body"}, host: "a.test", ok: true},
+		{says: []string{"\x16\x03\x01"}},
+		{says: []string{"NICK snake\r\n"}},
+		{says: []string{"GET / HTTP/2.0\r\n"}},
+		{says: []string{"GET / HTTP/1.1\r\n" + strings.Repeat("a", sniffMax+1)}},
+		{says: []string{"GET"}, site: "hello"},
+	} {
+		far, app := net.Pipe()
+		site, there := net.Pipe()
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			for _, s := range c.says {
+				io.WriteString(far, s)
+			}
+			far.Close()
+		}()
+		if c.site != "" {
+			time.AfterFunc(50*time.Millisecond, func() { io.WriteString(there, c.site); there.Close() })
+		}
+		start := time.Now()
+		r, ok, a, s := SniffPlain(tunnelled{app}, tunnelled{site})
+		if ok != c.ok || ok && r.Host != c.host || time.Since(start) > firstLine/2 {
+			t.Errorf("%.40q: %+v %v after %v", c.says, r, ok, time.Since(start))
+		}
+		if b, err := io.ReadAll(a); err != nil || string(b) != strings.Join(c.says, "") {
+			t.Errorf("%.40q: the app's %.40q %v", c.says, b, err)
+		}
+		<-done
+		if c.site == "" {
+			go func() { io.WriteString(there, "later"); there.Close() }()
+			c.site = "later"
+		}
+		if b, err := io.ReadAll(s); err != nil || string(b) != c.site {
+			t.Errorf("%.40q: the site's %q %v", c.says, b, err)
+		}
+	}
+}

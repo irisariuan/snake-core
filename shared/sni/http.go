@@ -18,6 +18,17 @@ type Request struct {
 	Host string
 	// Target is the path and query, as they were written.
 	Target string
+	// Absolute: it was a whole address, as programs ask a proxy.
+	Absolute bool
+}
+
+// Head reads a request's head at the beginning of b. whole: its end is there.
+// ok: it is one.
+func Head(b []byte) (r Request, ok, whole bool) {
+	if whole = bytes.Contains(b, []byte("\r\n\r\n")) || bytes.Contains(b, []byte("\n\n")); whole {
+		r, ok = parseRequest(b)
+	}
+	return r, ok, whole
 }
 
 // HTTP reads the start of a program's connection, for at most wait, up to the
@@ -77,7 +88,7 @@ func parseRequest(head []byte) (r Request, ok bool) {
 		if end < 0 {
 			end = len(rest)
 		}
-		host, r.Target = rest[:end], rest[end:]
+		host, r.Target, r.Absolute = rest[:end], rest[end:], true
 	}
 	if r.Target == "*" || r.Target == "" {
 		r.Target = "/"

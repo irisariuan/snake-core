@@ -39,7 +39,7 @@ func TestHTTPRequest(t *testing.T) {
 			a.Close()
 		}()
 		got, ok, c := HTTP(b, 5*time.Second)
-		if ok != want.ok || got != (Request{want.host, want.target}) {
+		if ok != want.ok || got.Host != want.host || got.Target != want.target || got.Absolute != (want.ok && strings.Contains(strings.ToLower(in), "get http://")) {
 			t.Errorf("%.60q: %+v %v, want %+v", in, got, ok, want)
 		}
 		if all, _ := io.ReadAll(c); string(all) != in {

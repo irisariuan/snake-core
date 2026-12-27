@@ -31,7 +31,7 @@ func (h relayed) asked(req *http.Request) *http.Request {
 	content.Unasked(req.Method, out.Header)
 	// Else a site takes its own forms for those of a stranger.
 	for _, k := range []string{"Origin", "Referer"} {
-		moveOrigin(out.Header[k], h.Host, h.As)
+		moveOrigin(out.Header[k], h.Host, h.As, true)
 	}
 	return &out
 }
@@ -42,7 +42,7 @@ func (h relayed) told(resp *http.Response, req *http.Request) {
 		return
 	}
 	resp.Request = req
-	moveOrigin(resp.Header["Location"], h.As, h.Host)
+	moveOrigin(resp.Header["Location"], h.As, h.Host, h.NoTLS == nil || !h.NoTLS())
 	for i, c := range resp.Header["Set-Cookie"] {
 		resp.Header["Set-Cookie"][i] = ownCookie(c, h.Host, h.As)
 	}
@@ -60,23 +60,25 @@ func hostText(name string) string {
 	return name
 }
 
-// sameHost reports whether host, as in a request, is name on port 443.
+// sameHost reports whether host, as in a request, is name on its usual port.
 func sameHost(host, name string) bool {
-	return strings.EqualFold(strings.TrimSuffix(strings.TrimSuffix(host, ":443"), "."), hostText(name))
+	return strings.EqualFold(strings.TrimSuffix(strings.TrimSuffix(strings.TrimSuffix(host, ":443"), ":80"), "."), hostText(name))
 }
 
-// moveOrigin makes web addresses at from ones at to.
-func moveOrigin(urls []string, from, to string) {
+// moveOrigin makes web addresses at from ones at to, those with https:// only
+// if secure.
+func moveOrigin(urls []string, from, to string, secure bool) {
 	for i, u := range urls {
-		scheme := "https://"
-		if strings.HasPrefix(u, "//") {
-			scheme = "//" // as the request
+		end := strings.Index(u, "//")
+		if end < 0 {
+			continue
 		}
-		if len(u) < len(scheme) || !strings.EqualFold(u[:len(scheme)], scheme) {
+		scheme := strings.ToLower(u[:end+2]) // "//": as the request
+		if scheme != "//" && scheme != "http://" && (scheme != "https://" || !secure) {
 			continue
 		}
 		rest := u[len(scheme):]
-		end := strings.IndexAny(rest, "/?#")
+		end = strings.IndexAny(rest, "/?#")
 		if end < 0 {
 			end = len(rest)
 		}

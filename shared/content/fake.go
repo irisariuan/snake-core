@@ -115,7 +115,7 @@ func FakeFor(rules []*Rule, req *http.Request, q Request, sized bool) (*Rule, er
 		switch {
 		case hit:
 		case r.Where == URL:
-			hit = r.matches([]byte("https://" + q.Host + req.URL.RequestURI()))
+			hit = r.matches([]byte(begins(req.URL) + q.Host + req.URL.RequestURI()))
 		case r.Where == Headers:
 			for k, vs := range req.Header {
 				k = strings.ToLower(k)
@@ -268,5 +268,5 @@ func vars(method, host string, u *url.URL, markup bool) *strings.Replacer {
 	if query != "" {
 		all += "?" + query
 	}
-	return strings.NewReplacer("{url}", "https://"+safe(host)+all, "{host}", safe(host), "{path}", path, "{query}", query, "{method}", safe(method))
+	return strings.NewReplacer("{url}", begins(u)+safe(host)+all, "{host}", safe(host), "{path}", path, "{query}", query, "{method}", safe(method))
 }

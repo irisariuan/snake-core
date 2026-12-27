@@ -216,7 +216,7 @@ func (m *Proxy) Send(d inspect.Draft, way Way, more func(*inspect.Options)) (id 
 			return 0, err
 		}
 		q, name := w.quiet, strings.Trim(u.Hostname(), "[]")
-		if p := u.Port(); w.other != nil && name != "" && (name == from.To || name == w.to) && (p == "" || p == "443") {
+		if p := u.Port(); u.Scheme == "https" && w.other != nil && name != "" && (name == from.To || name == w.to) && (p == "" || p == "443") {
 			// It went there because of a rewrite: line, and goes the same way.
 			way, w.to = w.other, name
 			options.Way = w
@@ -234,7 +234,10 @@ func (m *Proxy) Send(d inspect.Draft, way Way, more func(*inspect.Options)) (id 
 		}
 	}
 	return m.Hub.Send(d, options, func(req *http.Request) (*http.Response, error) {
-		name, port := req.URL.Hostname(), uint16(443)
+		name, port, plain := req.URL.Hostname(), uint16(443), req.URL.Scheme == "http"
+		if plain {
+			port = 80
+		}
 		if p := req.URL.Port(); p != "" {
 			n, err := net.LookupPort("tcp", p)
 			if err != nil {
@@ -247,6 +250,9 @@ func (m *Proxy) Send(d inspect.Draft, way Way, more func(*inspect.Options)) (id 
 		raw, led, err := way.Dial(ctx, app, name, port)
 		if err != nil {
 			return nil, err
+		}
+		if plain {
+			return m.sendPlain(raw, led, req)
 		}
 		dial, unused := firstly(raw, func(ctx context.Context) (net.Conn, error) {
 			c, _, err := way.Dial(ctx, app, name, port)

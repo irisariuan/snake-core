@@ -250,8 +250,8 @@ func (t *try) run(u *url.URL, came, answer inspect.Side, answered bool) error {
 	hub := &inspect.Hub{KeepAll: true}
 	hub.SetContent(true)
 	defer hub.SetContent(false) // its timer
-	x := inspect.Begin(inspect.Options{Hub: hub, Host: t.host, Proto: t.proto, Rules: t.rules, AllEncodings: true, Decoder: undone})
-	req := &http.Request{Method: came.Method, URL: &url.URL{Path: u.Path, RawPath: u.RawPath, RawQuery: u.RawQuery, ForceQuery: u.ForceQuery},
+	x := inspect.Begin(inspect.Options{Hub: hub, Host: t.host, Proto: t.proto, Plain: u.Scheme == "http", Rules: t.rules, AllEncodings: true, Decoder: undone})
+	req := &http.Request{Method: came.Method, URL: &url.URL{Scheme: u.Scheme, Path: u.Path, RawPath: u.RawPath, RawQuery: u.RawQuery, ForceQuery: u.ForceQuery},
 		Host: t.host, Proto: "HTTP/1.1", ProtoMajor: 1, ProtoMinor: 1, Header: headers(came.Headers)}
 	req.Body, req.ContentLength = body(came)
 	defer func() { req.Body.Close() }()

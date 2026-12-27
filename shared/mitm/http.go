@@ -31,28 +31,39 @@ import (
 // HTTP/1.1) is relayed as what the Exchange makes of the answer's body. The proxy does not
 // offer WebSocket over HTTP/2, so browsers open it over HTTP/1.1.
 type HTTP struct {
-	// Site's TLS is to run on a Watched, see Watch. Without one (nil) only
+	// Site is nil or has its TLS, which is to run on a Watched, see Watch. Without one (nil) only
 	// what an Exchange answers itself is answered; any other request gets
 	// the text NoSite, and the app is to connect again.
 	App    AppConn
-	Site   *tls.Conn
+	Site   AppConn
 	NoSite string
-	Proto  string // "h2" or "http/1.1"
-	Host   string
+	// Plain: neither side has TLS (App and Site are of Clear), and Proto is
+	// "http/1.1". Requests that are for another name than Host are none of the
+	// Exchange's.
+	Plain bool
+	// Lists reports, with Plain, whether requests for another name are to go
+	// through rules too: they are sent back, for a connection of their own. It
+	// may be nil.
+	Lists func(name string) bool
+	Proto string // "h2" or "http/1.1"
+	Host  string
 	// As is the name or address the site was asked for and proved to be,
 	// when that is not Host (see as.go); "": Host.
 	As string
 	// Exchange begins one request and its answer.
 	Exchange func() Exchange
-	Blocked  string // the text the app gets for a blocked message
-	Talks    func() // called for the first request; may be nil
+	// NoTLS reports whether the app is known not to get far at Host with TLS:
+	// it is left alone with addresses of As that begin with https://. nil: it is not.
+	NoTLS   func() bool
+	Blocked string // the text the app gets for a blocked message
+	Talks   func() // called for the first request; may be nil
 	// Began gets what ends the connection once the requests under way are
 	// answered, and a WebSocket at once; may be nil.
 	Began func(stop func())
 	// Reopen opens another connection to the site, the same way as Site and
 	// with Proto, for a request that was held (Holder) until Site had ended.
 	// nil: such a request fails.
-	Reopen func(ctx context.Context) (*tls.Conn, error)
+	Reopen func(ctx context.Context) (AppConn, error)
 	// Elsewhere opens a connection to another site, for requests that an
 	// Exchange leads there (Mover), offering these protocols (ALPN). nil: such
 	// a request fails.
@@ -147,6 +158,9 @@ func (h relayed) RoundTrip(req *http.Request) (*http.Response, error) {
 	if req.Body != nil && req.Body != http.NoBody && h.Proto == "http/1.1" {
 		req.Body = &toEnd{ReadCloser: req.Body} // below what the rules put around it
 	}
+	if h.Plain && !h.own(req) {
+		return h.stranger(req)
+	}
 	x := h.Exchange()
 	if x.Request(req, h.Host) {
 		if req.Body != nil {
@@ -238,6 +252,36 @@ func (h relayed) RoundTrip(req *http.Request) (*http.Response, error) {
 		}
 	}
 	return resp, nil
+}
+
+// own reports whether a request is for Host. Over TLS the app said so with
+// the name.
+func (h relayed) own(req *http.Request) bool {
+	host := hostName(req.Host)
+	return host == "" || sameHost(host, h.Host)
+}
+
+// hostName is a Host header without its port.
+func hostName(host string) string {
+	if name, _, err := net.SplitHostPort(host); err == nil {
+		return hostText(name)
+	}
+	return host
+}
+
+// stranger sends on a request for another site than the first one on the
+// connection, as programs send them that take the server for a proxy. A
+// server that a redirect: rule leads Host to does not have it.
+func (h relayed) stranger(req *http.Request) (*http.Response, error) {
+	if h.As == "" && (h.Lists == nil || !h.Lists(hostName(req.Host))) {
+		h.used.Store(true)
+		return h.up.RoundTrip(req)
+	}
+	if req.Body != nil {
+		_ = req.Body.Close()
+	}
+	h.letGo()
+	return says(req, http.StatusMisdirectedRequest, "This connection is for another site.\n"), nil
 }
 
 // hangUp ends the connection if it was switched to another protocol: there
@@ -400,7 +444,9 @@ func (h *HTTP) Relay() (sent int64, left bool) {
 	}
 	rp := &httputil.ReverseProxy{
 		Rewrite: func(pr *httputil.ProxyRequest) {
-			pr.Out.URL.Scheme = "https"
+			if pr.Out.URL.Scheme = "https"; h.Plain {
+				pr.Out.URL.Scheme = "http"
+			}
 			pr.Out.URL.Host = host
 			pr.Out.Host = pr.In.Host
 			// As the app sent them: the reverse proxy leaves these out, and
@@ -507,17 +553,19 @@ func (h *HTTP) Relay() (sent int64, left bool) {
 	}
 	// HTTP/1.1: one connection each way.
 	var once sync.Once
+	dial := func(ctx context.Context, network, addr string) (net.Conn, error) {
+		var c net.Conn
+		once.Do(func() { c = site })
+		if c == nil {
+			return nil, errors.New("the connection to the site has ended")
+		}
+		return c, nil
+	}
 	tr := &http.Transport{
 		DisableCompression: true, MaxConnsPerHost: 1, MaxIdleConnsPerHost: 1,
-		TLSNextProto: map[string]func(string, *tls.Conn) http.RoundTripper{},
-		DialTLSContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-			var c net.Conn
-			once.Do(func() { c = site })
-			if c == nil {
-				return nil, errors.New("the connection to the site has ended")
-			}
-			return c, nil
-		},
+		TLSNextProto:   map[string]func(string, *tls.Conn) http.RoundTripper{},
+		DialContext:    dial,
+		DialTLSContext: dial,
 	}
 	defer tr.CloseIdleConnections()
 	h.up = tr
