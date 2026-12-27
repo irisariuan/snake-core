@@ -38,7 +38,8 @@ const (
 	maxIn = 1 << 16
 	// maxOut: Chrome takes at most 1 MB from the program.
 	maxOut = 1 << 20
-	limit  = 20 * time.Second
+	// limit: an add waits until the tunnels are open, as a save does.
+	limit = 90 * time.Second
 )
 
 // Started reports whether a browser started the program for the extension.
@@ -118,6 +119,9 @@ func answer(client *http.Client, msg []byte, app string) []byte {
 		return failed(q.ID, CodeRefused, err.Error())
 	}
 	resp, err := client.Post("http://snake/v1/browser", "application/json", bytes.NewReader(body))
+	if timeout := net.Error(nil); errors.As(err, &timeout) && timeout.Timeout() {
+		return failed(q.ID, CodeRefused, "") // it runs, and may have done it
+	}
 	if err != nil {
 		return failed(q.ID, CodeNoHelper, "Snake's helper does not answer")
 	}

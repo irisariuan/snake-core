@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"golang.org/x/net/idna"
+	"golang.org/x/net/publicsuffix"
 
 	"github.com/irisariuan/snake-core/shared/config"
 	"github.com/irisariuan/snake-core/shared/decide"
@@ -64,8 +65,9 @@ type BrowserSite struct {
 	// Policy and Rule decided it; absent when none did.
 	Policy string `json:"policy,omitempty"`
 	Rule   string `json:"rule,omitempty"`
-	// Add are the policies that the site can be added to.
-	Add []BrowserPolicy `json:"add"`
+	// Add are the policies that the site can be added to, as Adds.
+	Add  []BrowserPolicy `json:"add"`
+	Adds string          `json:"adds"`
 }
 
 // BrowserPolicy is a policy to choose, with how its connections go now.
@@ -81,8 +83,8 @@ type BrowserAdded struct {
 	Undo   string   `json:"undo"`
 	Policy string   `json:"policy"`
 	Sites  []string `json:"sites"`
-	// Left are the servers of More that were not added: a policy takes them
-	// already, or the chosen one leaves them out.
+	// Left are the servers of More that were not added: they are blocked, or
+	// the chosen policy would not be the one that takes them.
 	Left []string `json:"left,omitempty"`
 }
 
@@ -209,7 +211,7 @@ func browserSite(cfg *config.Config, st Status, site siteLine, dec decide.Verdic
 	for _, w := range st.Policies {
 		ways[w.ID] = w
 	}
-	s := &BrowserSite{Name: site.name, Add: []BrowserPolicy{}}
+	s := &BrowserSite{Name: site.name, Adds: site.whole().name, Add: []BrowserPolicy{}}
 	if dec.Matched {
 		s.Policy, s.Rule = dec.PolicyName, dec.Rule
 	}
@@ -245,20 +247,23 @@ func (d *Daemon) browserAdd(app config.App, id int, site siteLine, more []string
 		return nil, err
 	}
 	out := &BrowserAdded{Undo: rand.Text()}
-	lines := []siteLine{site.whole()}
+	lines, now := []siteLine{site.whole()}, []decide.Verdict{dec}
 	for _, m := range more {
 		l, ok := readSite(m)
 		if !ok || covered(lines, l) {
 			continue
 		}
-		// One that a policy takes stays with it: a server that a policy
-		// blocks must not come back because a page loads from it.
 		v, err := d.Test(app, l.asked(), l.addr)
-		if err != nil || v.Matched || !l.addable() {
+		if err == nil && v.Matched && v.Policy == id {
+			continue // it goes that way already
+		}
+		// A server that a policy blocks must not come back because a page
+		// loads from it.
+		if err != nil || v.Matched && v.Action == config.ActionBlock {
 			out.Left = append(out.Left, l.name)
 			continue
 		}
-		lines = append(lines, l)
+		lines, now = append(lines, l), append(now, v)
 	}
 	_, err = d.changeConfig(func() (*config.Config, error) {
 		cfg, at, err := d.editable()
@@ -274,7 +279,7 @@ func (d *Daemon) browserAdd(app config.App, id int, site siteLine, more []string
 		out.Policy = p.Name
 		kept := lines[:0:0]
 		for n, l := range lines {
-			if n > 0 && leavesOut(cfg, *p, l) {
+			if n > 0 && !slices.Contains(usesOf(cfg, prof, l, now[n]), i) {
 				out.Left = append(out.Left, l.name)
 				continue
 			}
@@ -393,10 +398,13 @@ func (l siteLine) cidr() string { return netip.PrefixFrom(l.addr, l.addr.BitLen(
 // addable: a name without a dot would be a whole top-level domain.
 func (l siteLine) addable() bool { return l.addr.IsValid() || strings.Contains(l.name, ".") }
 
-// whole is the site without "www.", which is the same site to people.
+// whole is the site without "www.", which is the same site to people. Not
+// where the rest is no site but what others have theirs under (www.gov.uk).
 func (l siteLine) whole() siteLine {
 	if rest, ok := strings.CutPrefix(l.name, "www."); ok && strings.Contains(rest, ".") {
-		l.name = rest
+		if suffix, _ := publicsuffix.PublicSuffix(rest); suffix != rest {
+			l.name = rest
+		}
 	}
 	return l
 }
