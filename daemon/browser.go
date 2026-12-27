@@ -63,6 +63,9 @@ type BrowserView struct {
 	Site    *BrowserSite `json:"site,omitempty"`
 	// Added is what an add did.
 	Added *BrowserAdded `json:"added,omitempty"`
+	// Pages: this Snake takes reports. The extension updates on its own, so
+	// it can be newer than Snake, and then does not offer them.
+	Pages bool `json:"pages,omitempty"`
 	// Live answers a report: live traffic is open, Requests are taken.
 	Live bool `json:"live,omitempty"`
 }
@@ -201,7 +204,7 @@ func (d *Daemon) Browser(q BrowserAsk) (BrowserView, error) {
 		return BrowserView{}, errors.New("this Snake does not know what the extension asks")
 	}
 	st := d.Status()
-	v := BrowserView{Paused: st.Paused, Offline: st.Offline, Added: added}
+	v := BrowserView{Paused: st.Paused, Offline: st.Offline, Added: added, Pages: true}
 	if site.name == "" {
 		return v, nil
 	}
