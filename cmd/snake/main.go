@@ -95,8 +95,7 @@ func main() {
 	}
 }
 
-func usage() {
-	fmt.Fprint(os.Stderr, `snake controls the Snake helper.
+const mainUsage = `snake controls the Snake helper.
 
   snake status                       state, mode, tunnels and totals
   snake start | stop                 start or stop routing
@@ -131,8 +130,9 @@ func usage() {
 Options before the command: -json, -socket PATH (or SNAKE_SOCKET), and
 -on NAME, which runs the command on a computer this one manages (all but
 start, stop, control and computers).
-`)
-}
+`
+
+func usage() { fmt.Fprint(os.Stderr, mainUsage) }
 
 func run(cmd string, args []string) error {
 	remote, remoteName = "", ""

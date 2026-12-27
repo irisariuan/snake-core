@@ -661,7 +661,7 @@ belong to the expression.
 |---|---|---|---|---|---|
 | Sites, `drop:`, `route:`, `if:` | yes | yes | yes | yes | yes |
 | `session:` | as a plain site | as a plain site | as a plain site | as a plain site | yes |
-| `redirect:`, `drop:` with an expression, `blockDNS=`, `matchReverseDNS=` | yes | yes | yes | yes | experiment |
+| `redirect:`, `drop:` with an expression, `blockDNS=`, `matchReverseDNS=` | yes | yes | yes | yes | yes |
 | Addresses and networks | yes | yes | yes | yes | yes |
 | `!ip:`, `!cidr:` | yes | yes | yes | yes | no |
 | `share=` with a device | Snake Server | no | no | Snake Server | yes |
@@ -670,12 +670,14 @@ belong to the expression.
 | `app:` with a path, `folder:`, `exact:`, `where:` | yes | yes | no | no | no |
 | `app:` with `name:`, `pid:`, `children:` | yes | no | no | no | no |
 | `app:` with `device:` | Snake Server | no | no | Snake Server | no |
-| MITM rules | yes | yes | yes | yes | experiment |
-| `extension:` | yes | yes | yes | yes | no |
+| MITM rules | yes | yes | yes | yes | yes |
+| MITM rules on `http://` pages | yes | yes | yes | yes | not released yet |
+| `extension:` | yes | yes | yes | yes | yes |
 | `app=` in MITM rules | yes | yes | no | no | no |
 
-"Experiment" is the router's experiment channel. "Snake Server" means that it
-is for the devices connected to this one. An older Snake does not load settings
+The router column is Snake 2.2.0; "not released yet" is in its experimental
+builds only. "Snake Server" means that it is for
+the devices connected to this one. An older Snake does not load settings
 that have a rule it does not know.
 
 ## Easy to mix up

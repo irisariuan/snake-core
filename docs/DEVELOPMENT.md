@@ -1,0 +1,88 @@
+# Build and test
+
+## Before you start
+
+- Go 1.26.12 or newer (`go.mod` says which).
+- For OpenVPN: `git submodule update --init` fetches its source.
+
+## Tests
+
+```sh
+go test ./...                 # the core
+go -C shared test ./...       # the shared packages: a module of their own
+```
+
+Some tests read documents. They fail when the document no longer fits the code:
+
+| Document | Test |
+|---|---|
+| [RULES.md](../RULES.md) | `rules/doc_test.go` runs every example, and wants every command and option described |
+| [COMMAND.md](COMMAND.md) | `cmd/snake/doc_test.go` compares the help texts |
+| [API.md](API.md) | `daemon/doc_test.go` compares the list of calls |
+| Links between documents | `python3 .github/wiki/wiki.py` |
+
+### End to end
+
+These run the real helper, with a real virtual interface.
+
+| Script | System | What it does to your machine |
+|---|---|---|
+| `sudo sh test/e2e-linux.sh` | Linux | nothing: private network namespaces |
+| `sudo sh test/e2e-linux-home.sh` | Linux | the same, with a stand-in for the router |
+| `sudo sh test/e2e-linux-phone.sh` | Linux | the same, as a phone app runs the core |
+| `sudo sh test/e2e-linux-ovpn.sh`, `e2e-linux-ovpn-server.sh` | Linux | the same, with OpenVPN |
+| `sudo sh test/e2e-darwin.sh` | macOS | **routes the whole Mac** for under a minute |
+| `sudo sh test/e2e-darwin-ovpn-server.sh OPENVPN` | macOS | **routes the whole Mac** for some seconds |
+| `pwsh test/e2e-windows.ps1`, `e2e-windows-service.ps1` | Windows, as administrator | **routes the whole computer** for up to a few minutes |
+| `sh test/e2e-android-ovpn.sh` | an emulator or phone on adb | only the OpenVPN part, no VPN on the device |
+
+`test/bench-linux.sh` measures the speed. What each script needs is in its first
+lines.
+
+## Builds for the apps
+
+[snake-app](https://github.com/irisariuan/snake-app) calls these scripts. You need
+them alone only to test a change here.
+
+| Script | Makes | Needs |
+|---|---|---|
+| `sh scripts/build-mac-helper.sh [OUT]` | The Mac helper with OpenVPN, the `snake` command and the `openvpn` program | Homebrew: asio, fmt, lz4, openssl@3, autoconf, automake, libtool, pkg-config |
+| `.\scripts\build-windows-helper.ps1 [-Out FILE]` | The Windows helper with OpenVPN | MSYS2 |
+| `sh scripts/build-ios-core.sh [DIR]` | `Mobile.xcframework` | A Mac with Xcode; Homebrew: asio, fmt |
+| `sh scripts/build-android.sh [OUT]` | `snakecore.aar` | JDK, Android SDK and NDK, perl, make |
+
+The iPhone and Android builds make OpenSSL and LZ4 first. That takes some minutes,
+once. `SNAKE_NO_OPENVPN=1` (iPhone) and `SNAKE_OPENVPN=0` (Android) leave OpenVPN
+out. `SKIP_OPENVPN=1` leaves out only the Mac's `openvpn` program, not the client.
+
+### OpenVPN
+
+A plain `go build` has no OpenVPN client. `snake status` says so then. With it, on
+Debian or Ubuntu:
+
+```sh
+sudo apt-get install libasio-dev libfmt-dev liblz4-dev libssl-dev
+git submodule update --init
+go build -tags openvpn3 ./cmd/snaked
+```
+
+## CI
+
+`ci.yml` tests a pull request by the files it changes: a file for Windows only
+starts the Windows jobs, and documents start none of the app jobs. The Linux jobs
+always run. Whoever adds a folder adds a line there, or everything runs.
+
+`docs.yml` checks the links between the documents. On `main` it also copies them to
+the wiki.
+
+## Pinned versions
+
+| What | Why |
+|---|---|
+| gVisor | It is the version that wireguard-go is built with. Newer ones do not compile with it |
+| `quic-go` (`replace` in both `go.mod` files) | The patched copy from snakey-protocol |
+| `libquickjs` (`replace`) | The changed copy in `third_party/` |
+| gomobile | The version in `go.mod`, so that every build is the same |
+
+After a change in `shared/`, the router's pin has to move before routers get it.
+The apps build with the newest `main` and have no pin.
