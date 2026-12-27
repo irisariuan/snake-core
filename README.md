@@ -40,6 +40,7 @@ What each part of a rule is called, and every command and option, is in
 | `gateway` | Gateway mode (Linux, macOS, Windows): devices without the app use this computer as their gateway and DNS, and go through its policies as `device:NAME`. |
 | `daemon`, `cmd/snaked` | The background helper and its local API |
 | `cmd/snake` | The terminal command: status, tunnels, policies, and `snake server` (this computer as a server for other devices; on Linux, where there is no app yet, the only way to set it up), `snake control` (paired devices on the network may manage this computer) and `snake computers` (those this one manages; `snake -on NAME …` runs almost any command there). `snake help` lists the commands |
+| `internal/browserlink`, `daemon/browser.go` | Snake's extension in Chrome, Firefox and Safari: how a site goes, adding it to a policy, pause. Chrome and Firefox start `snake` for it and talk to it over stdin and stdout; it hands each message to `POST /v1/browser` and to no other call |
 
 `shared/` is a Go module of its own: the packages the router
 ([snake](https://github.com/irisariuan/snake)) uses too, so that one fix
