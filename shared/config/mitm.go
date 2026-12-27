@@ -58,6 +58,10 @@ type MITM struct {
 	// KeepBodies is how much of one body live traffic keeps, in bytes: 0 is
 	// the start of texts and small pictures, KeepAll everything.
 	KeepBodies int64 `json:"keep_bodies,omitempty"`
+	// OnlyWatched has requests noted only while an app shows them. Without it
+	// the newest are noted always. Headers and bodies are kept in neither
+	// case, only while live traffic is on.
+	OnlyWatched bool `json:"only_watched,omitempty"`
 }
 
 // KeepAll is MITM.KeepBodies without a limit.

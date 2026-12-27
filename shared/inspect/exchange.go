@@ -532,7 +532,7 @@ func (x *Exchange) publishLocked(newsGen uint64, news ...Message) {
 		return
 	}
 	ev, again := x.ev, x.told
-	if !again && len(ev.Matches) == 0 && !ev.Again && !h.KeepAll && !h.Watching() {
+	if !again && len(ev.Matches) == 0 && !ev.Again && !h.KeepAll && !h.Looks() {
 		return // nobody asked for it
 	}
 	x.told = true
@@ -629,7 +629,7 @@ func (x *Exchange) Request(req *http.Request, host string) (blocked bool) {
 	if _, ok := req.Header["User-Agent"]; !ok {
 		req.Header["User-Agent"] = []string{""} // or net/http puts its own there
 	}
-	if v := req.Header.Values("Accept-Encoding"); len(v) > 0 && !blocked && !x.o.AllEncodings {
+	if v := req.Header.Values("Accept-Encoding"); len(v) > 0 && !blocked && !x.o.AllEncodings && (x.content || len(x.o.Rules) > 0) {
 		req.Header.Set("Accept-Encoding", AcceptEncoding(v))
 	}
 	x.socket = websock.Offer(req.Header)

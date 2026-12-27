@@ -56,7 +56,7 @@ func (m *Proxy) InterceptPlain(r Request) (done bool, err error) {
 		app.Close()
 		site.Close()
 	}
-	if as == "" && rules() == nil && !m.Hub.Watching() {
+	if as == "" && rules() == nil && !m.Hub.Looks() {
 		m.begun(o, false, cut)
 		mitm.Relay(app, site, nil)
 		return true, nil

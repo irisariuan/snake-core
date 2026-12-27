@@ -95,11 +95,11 @@ func TestBrowserRequests(t *testing.T) {
 		t.Errorf("%d kept while closed", n)
 	}
 	hub.SetContent(true)
-	hub.Look(0)
+	hub.After(0)
 	if _, b := call("POST", "/v1/browser", q); !strings.Contains(b, `"live":true`) {
 		t.Errorf("open: %s", b)
 	}
-	evs := hub.Look(0).Events
+	evs := hub.After(0).Events
 	if len(evs) != 1 {
 		t.Fatalf("events: %+v", evs)
 	}
@@ -109,11 +109,11 @@ func TestBrowserRequests(t *testing.T) {
 	}
 	// Without the second switch nothing is taken.
 	call("POST", "/v1/browser", strings.Replace(q, `"full":true`, `"full":false`, 1))
-	if n := len(hub.Look(0).Events); n != 1 {
+	if n := len(hub.After(0).Events); n != 1 {
 		t.Errorf("%d kept without the switch", n)
 	}
 	hub.SetContent(false)
-	if _, b := call("POST", "/v1/browser", q); strings.Contains(b, "live") || len(hub.Look(0).Events) != 0 {
+	if _, b := call("POST", "/v1/browser", q); strings.Contains(b, "live") || len(hub.After(0).Events) != 0 {
 		t.Errorf("closed again: %s", b)
 	}
 }

@@ -62,6 +62,7 @@ type Hub struct {
 	store    *content.Store // Files
 	start    int            // Files
 	most     atomic.Int64   // KeepUpTo
+	unseen   atomic.Bool    // KeepUnseen
 
 	id                                         atomic.Uint64
 	recorded, blocked, replaced, routed, faked atomic.Uint64
@@ -109,6 +110,11 @@ func (h *Hub) KeepUpTo(most int64) { h.most.Store(most) }
 // Most is what KeepUpTo set.
 func (h *Hub) Most() int64 { return h.most.Load() }
 
+// KeepUnseen is whether what goes through is looked at while no viewer is open
+// too, and every request kept. Headers and bodies are kept only as SetContent
+// says, as ever.
+func (h *Hub) KeepUnseen(on bool) { h.unseen.Store(on) }
+
 var began = time.Now()
 
 // now is a clock that nobody sets, in ns. It begins at a day, so that 0 is
@@ -147,8 +153,11 @@ func (h *Hub) Counters() Counters {
 	return Counters{Recorded: h.recorded.Load(), Blocked: h.blocked.Load(), Replaced: h.replaced.Load(), Routed: h.routed.Load(), Faked: h.faked.Load()}
 }
 
-// Watching reports whether a viewer is open: only then is traffic no rule
-// is for looked at.
+// Looks reports whether traffic that no rule is for is looked at: while a
+// viewer is open, or always (KeepUnseen).
+func (h *Hub) Looks() bool { return h != nil && h.unseen.Load() || h.Watching() }
+
+// Watching reports whether a viewer is open.
 func (h *Hub) Watching() bool {
 	if h == nil {
 		return false
@@ -183,8 +192,9 @@ func (h *Hub) content() (on bool, gen, turn uint64) {
 	return h.keep, h.gen, turn
 }
 
-// SetContent has headers and bodies kept or not. Off also drops what was
-// kept, and so does having no viewer for contentFor.
+// SetContent has headers and bodies kept or not. Off also drops those that were
+// kept, and the requests that only the browser told of: it tells them for this
+// alone. Having no viewer for contentFor is off too.
 func (h *Hub) SetContent(on bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -208,6 +218,7 @@ func (h *Hub) setContent(on bool) {
 	for i := range h.ring {
 		h.scrub(&h.ring[i])
 	}
+	h.ring = slices.DeleteFunc(h.ring, func(e Event) bool { return e.Browser != nil })
 	h.clear()
 }
 
@@ -624,6 +635,9 @@ type Live struct {
 	Events  []Event `json:"events"`
 	Seq     uint64  `json:"seq"`
 	Content bool    `json:"content"`
+	// Stay: requests that no rule was for stay when contents are switched off.
+	// (A helper before this one says nothing, and removes them.)
+	Stay bool `json:"stay"`
 	// Hold are the sites of which something waits, and HoldWhat is what
 	// (Hub.Hold).
 	Hold     []string `json:"hold,omitempty"`
@@ -641,35 +655,12 @@ func (h *Hub) After(seq uint64) Live {
 	return h.since(seq)
 }
 
-// Look is After for a list that shows more than requests: it counts as a
-// viewer only while contents are kept, so that opening it has nothing looked
-// at. Without them only what a rule was for is kept.
-func (h *Hub) Look(seq uint64) Live {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if h.keep {
-		t := now()
-		h.asked.Store(t)
-		h.seen.Store(t)
-		return h.since(seq)
-	}
-	h.asked.Store(0)
-	h.ring = slices.DeleteFunc(h.ring, func(e Event) bool {
-		if len(e.Matches) > 0 {
-			return false
-		}
-		h.scrub(&e)
-		return true
-	})
-	return h.since(seq)
-}
-
 // since is what changed after seq. h.mu is held.
 func (h *Hub) since(seq uint64) Live {
 	if seq > h.seq {
 		seq = 0 // of a helper before this one
 	}
-	l := Live{Events: []Event{}, Seq: h.seq, Content: h.keep, Counters: h.Counters()}
+	l := Live{Events: []Event{}, Seq: h.seq, Content: h.keep, Stay: true, Counters: h.Counters()}
 	l.Hold, l.HoldWhat = h.holding()
 	for _, e := range h.ring {
 		if e.Seq > seq {

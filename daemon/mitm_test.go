@@ -210,15 +210,15 @@ func TestMITMCalls(t *testing.T) {
 	if code, b := call("GET", "/v1/mitm/live/99", ""); code != http.StatusNotFound {
 		t.Fatalf("%d %s", code, b)
 	}
-	// The list of all connections has nothing looked at but while contents are
-	// kept, and shows only what a rule was for after that.
+	// The list of all connections has the requests without contents too.
+	inspect.Begin(inspect.Options{Hub: &d.mitm.Hub, Host: "site.test"}).Request(req, "site.test")
 	if code, b := call("PUT", "/v1/mitm/live?quiet=1", `{"content":true}`); code != http.StatusOK || !d.mitm.Hub.Watching() {
 		t.Fatalf("%d %s", code, b)
 	}
-	if code, b := call("PUT", "/v1/mitm/live?quiet=1", `{"content":false}`); code != http.StatusOK || d.mitm.Hub.Watching() {
+	if code, b := call("PUT", "/v1/mitm/live?quiet=1", `{"content":false}`); code != http.StatusOK || d.mitm.Hub.Content() {
 		t.Fatalf("%d %s", code, b)
 	}
-	if code, b := call("GET", "/v1/mitm/live?quiet=1&after=0", ""); code != http.StatusOK || !strings.Contains(b, `"events":[]`) || d.mitm.Hub.Watching() {
+	if code, b := call("GET", "/v1/mitm/live?quiet=1&after=0", ""); code != http.StatusOK || !strings.Contains(b, `"path":"/video"`) || strings.Contains(b, `"has_content":true`) || !strings.Contains(b, `"stay":true`) {
 		t.Fatalf("%d %s", code, b)
 	}
 	if code, b := call("DELETE", "/v1/mitm/live", ""); code != http.StatusOK || !strings.Contains(b, `"events":[]`) {
@@ -251,9 +251,13 @@ func TestMITMIsApplied(t *testing.T) {
 	if d.mitm.On(1) {
 		t.Fatal("on by itself")
 	}
+	if !d.mitm.Hub.Looks() || d.mitm.Hub.Watching() {
+		t.Fatal("requests are not noted while nobody looks")
+	}
 	cfg := config.Default()
+	cfg.MITM.OnlyWatched = true
 	cfg.MITM.On, cfg.Policies = true, []config.Policy{{ID: 1, UID: "r", Name: "Rest", Enabled: true, Action: config.ActionDirect, MITM: []string{"*"}}}
-	if err := d.SetConfig(cfg); err != nil || !d.mitm.On(1) {
+	if err := d.SetConfig(cfg); err != nil || !d.mitm.On(1) || d.mitm.Hub.Looks() {
 		t.Fatalf("%v %+v", err, d.mitm.Status())
 	}
 	if err := d.SetConfig(config.Default()); err != nil || d.mitm.On(1) {

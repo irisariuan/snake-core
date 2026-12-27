@@ -1116,7 +1116,7 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 		conn = r.Began()
 	}
 	start := m.clock()
-	// With content rules for this app and site, or the viewer open, the
+	// With content rules for this app and site, or requests looked at, the
 	// connection is relayed as HTTP; otherwise as bytes.
 	var sent int64
 	var left bool // the app ended it: the site may also end one nobody used
@@ -1159,7 +1159,7 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 		}
 		m.begun(o, true, nil)
 	}
-	look := site == nil || as != "" || rules() != nil || m.Hub.Watching()
+	look := site == nil || as != "" || rules() != nil || m.Hub.Looks()
 	if (proto == "h2" || proto == "http/1.1") && look {
 		h := m.http(r, o, rules, conn, proto, false)
 		h.App, h.As, h.NoSite, h.Talks = client, as, noSiteText, talks
