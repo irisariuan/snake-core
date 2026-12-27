@@ -269,6 +269,19 @@ finally:route:help.example
 `ttl=`, `set=`, `onlookup=` and `share=` make a `drop:` rule one that blocks
 only for the device that looked the name up. `type=` and `blockDNS=` do not.
 
+- **What is open stays open.** `if:` and a new `drop:` with `ttl=` count for
+  connections made after them.
+- **`drop:` with an expression** also looks at the names a site is an alias of.
+- **`blockDNS=`** stops lookups only. An app that still has an old address can
+  connect to it later, once Snake has forgotten that name.
+- **`matchReverseDNS=`** never asks about private addresses, and needs a tunnel
+  of the policy to ask through. For a policy that a router carries, write the
+  rule on the router.
+- **`redirect:`** cannot lead to the device itself. Where it leads is not
+  redirected again, so two sites can be swapped. Only the name the app asked for
+  counts, not what it is an alias of. Both names have the same addresses then,
+  so a connection that says neither name goes by the redirected one.
+
 In the apps, `session:` is the same as the site alone, and its options do
 nothing.
 
@@ -617,7 +630,7 @@ Without `in=` and `part=`:
 |---|---|---|
 | `text:` | `drop`, `record`, `replace`, `remove`, `fake` | the text to look for |
 | `to:` | `replace`, `rewrite` | what to put in its place, or the new path, also [on another site](#rewrite-to-another-site) |
-| `field:` | `replace`, `remove`, `append` | a place in JSON: `user.name`, `items[0].price`, `items.*.price` |
+| `field:` | `replace`, `remove`, `append` | a place in JSON: `user.name`, `items[0].price`, `items.*.price`. A document over 1 MB is not changed |
 | `value:` | `append` with `field:` | what to add there |
 | `body:` | `fake`, `append` | the whole answer, or the text to add |
 | `run:` | `extension` | the name of an extension |

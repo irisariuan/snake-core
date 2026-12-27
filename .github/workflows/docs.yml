@@ -20,7 +20,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 7
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
       - run: python3 .github/wiki/wiki.py
 
   wiki:
@@ -32,7 +34,9 @@ jobs:
       contents: write # the wiki is a repository of its own with these rights
     concurrency: wiki
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
       - name: Copy the documents to the wiki
         env:
           TOKEN: ${{ github.token }}

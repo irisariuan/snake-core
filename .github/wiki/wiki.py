@@ -4,13 +4,14 @@
     python3 .github/wiki/wiki.py                  check only
     python3 .github/wiki/wiki.py OUT OWNER/REPO   check, then write the wiki into OUT
 
-The pages are README.md (as Home), the other .md files of the root folder, and
+The links of every .md file are checked. The pages are README.md (as Home), the other .md files of the root folder, and
 docs/*.md. Links between them become links between wiki pages; links to other
 files go to the files on main. The same file is in all repositories of Snake.
 """
 
 import os
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -121,9 +122,13 @@ def main():
     names, found, errors, written = pages(), {}, [], {}
     for path, name in names.items():
         written[name] = convert(path, path.read_text("utf-8"), names, found, repo, errors)
+    listed = subprocess.run(["git", "ls-files", "-z", "*.md"], cwd=ROOT, check=True, capture_output=True, text=True).stdout
+    others = {ROOT / f for f in listed.split("\0") if f} - names.keys()
+    for path in sorted(p for p in others if p.exists()):
+        convert(path, path.read_text("utf-8"), names, found, repo, errors)
     if errors:
         sys.exit("\n".join(errors))
-    print(f"{len(names)} documents, all links between them lead somewhere")
+    print(f"{len(names) + len(others)} documents, all links between them lead somewhere")
     if out is None:
         return
     for old in out.glob("*.md"):
