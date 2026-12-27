@@ -254,14 +254,14 @@ func (d *Daemon) browserAdd(app config.App, id int, site siteLine, more []string
 			continue
 		}
 		v, err := d.Test(app, l.asked(), l.addr)
-		if err == nil && v.Matched && v.Policy == id {
-			continue // it goes that way already
-		}
 		// A server that a policy blocks must not come back because a page
 		// loads from it.
 		if err != nil || v.Matched && v.Action == config.ActionBlock {
 			out.Left = append(out.Left, l.name)
 			continue
+		}
+		if v.Matched && v.Policy == id {
+			continue // it goes that way already
 		}
 		lines, now = append(lines, l), append(now, v)
 	}

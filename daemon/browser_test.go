@@ -117,22 +117,6 @@ func TestBrowser(t *testing.T) {
 }
 
 // Nothing that the extension gets names a key or a server.
-// A later policy for everything takes the page's servers until they are added.
-func TestBrowserAddBeforeAllTraffic(t *testing.T) {
-	cfg := browserConfig()
-	cfg.Policies = append(cfg.Policies, config.Policy{ID: 7, Name: "All", Enabled: true, Tunnels: []string{"wg"}, AllTraffic: true})
-	_, call := controlDaemon(t, cfg)
-	code, b := call("POST", "/v1/browser", `{"do":"add","policy":6,"site":"www.gov.uk","more":["cdn.example","ads.example","a.taken.example"]}`)
-	var v BrowserView
-	if err := json.Unmarshal([]byte(b), &v); code != http.StatusOK || err != nil {
-		t.Fatalf("%d %s", code, b)
-	}
-	// gov.uk is what others have their sites under.
-	if !slices.Equal(v.Added.Sites, []string{"www.gov.uk", "cdn.example"}) || !slices.Equal(v.Added.Left, []string{"ads.example"}) {
-		t.Errorf("added: %+v", v.Added)
-	}
-}
-
 func TestBrowserSaysLittle(t *testing.T) {
 	cfg := browserConfig()
 	cfg.Tunnels[0].Conf = "[Interface]\nPrivateKey = SECRET"
@@ -141,6 +125,23 @@ func TestBrowserSaysLittle(t *testing.T) {
 		if _, b := call("POST", "/v1/browser", q); strings.Contains(b, "SECRET") || strings.Contains(b, "conf") {
 			t.Errorf("%s: %s", q, b)
 		}
+	}
+}
+
+// A later policy for everything takes the page's servers until they are added.
+func TestBrowserAddBeforeAllTraffic(t *testing.T) {
+	cfg := browserConfig()
+	cfg.Policies = append(cfg.Policies, config.Policy{ID: 7, Name: "All", Enabled: true, Tunnels: []string{"wg"}, AllTraffic: true})
+	cfg.Policies[5].Domains = append(cfg.Policies[5].Domains, "drop:b.taken.example")
+	_, call := controlDaemon(t, cfg)
+	code, b := call("POST", "/v1/browser", `{"do":"add","policy":6,"site":"www.gov.uk","more":["cdn.example","ads.example","a.taken.example","b.taken.example"]}`)
+	var v BrowserView
+	if err := json.Unmarshal([]byte(b), &v); code != http.StatusOK || err != nil {
+		t.Fatalf("%d %s", code, b)
+	}
+	// gov.uk is what others have their sites under.
+	if !slices.Equal(v.Added.Sites, []string{"www.gov.uk", "cdn.example"}) || !slices.Equal(v.Added.Left, []string{"ads.example", "b.taken.example"}) {
+		t.Errorf("added: %+v", v.Added)
 	}
 }
 
