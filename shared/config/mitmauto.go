@@ -174,7 +174,26 @@ func (c *Config) MITMNeeds(p Policy) ([]NeedSite, error) {
 			read = append(read, r)
 		}
 	}
-	return Needs(lines, read, p.MITMAuto, p.MITMHeld, c.MITM.On), nil
+	out := Needs(lines, read, p.MITMAuto, p.MITMHeld, c.MITM.On)
+	if p.MITMAgreed = p.agreed(); p.MITMAgreed == nil {
+		return out, nil
+	}
+	// The ones agreed to before decide until then.
+	lines = c.agreedLedLines(p)
+	if lines == nil {
+		lines = p.MITMAgreed.Lines
+	}
+	for _, l := range lines {
+		if !spend(l) {
+			return nil, errMITMCost
+		}
+	}
+	for i, s := range Needs(lines, read, false, false, c.MITM.On) {
+		if s.State == NeedListed || s.State == NeedOff || out[i].State != NeedHeld {
+			out[i] = s
+		}
+	}
+	return out, nil
 }
 
 // Needs is MITMNeeds for a policy with these lines and rules. The lines must

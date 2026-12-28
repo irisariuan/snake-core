@@ -83,13 +83,27 @@ func CheckSize(c *config.Config) error {
 		}
 	}
 	for _, p := range c.Policies {
-		names := map[string]bool{} // as validation leaves them
+		names, count := map[string]bool{}, 0 // as validation leaves them
 		for _, name := range p.MITMLists {
 			if name = strings.TrimSpace(name); !names[name] {
 				names[name] = true
-				n += mitm[name]
+				count += mitm[name]
 			}
 		}
+		if a := p.MITMAgreed; a != nil && p.MITMHeld { // used until the lists are
+			agreed := 0
+			own := map[string]bool{} // these do not count above either
+			for _, line := range p.MITM {
+				own[line] = true
+			}
+			for _, line := range a.Lines {
+				if !own[line] {
+					agreed += 1 + sitelist.Cost(line, ruleCost)/10
+				}
+			}
+			count = max(count, agreed)
+		}
+		n += count
 	}
 	if n > phoneMax {
 		return fmt.Errorf("the rule lists have more than %d rules together, too many for a phone (a list counts once for each policy that uses it)", phoneMax)

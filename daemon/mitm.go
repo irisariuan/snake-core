@@ -413,7 +413,7 @@ func setsMITM(was, now *config.Config) bool {
 	// A policy that is gone takes its list along.
 	return slices.ContainsFunc(now.Policies, func(p config.Policy) bool {
 		w := policyBefore(was, p)
-		return !slices.Equal(w.MITM, p.MITM) || !slices.Equal(w.MITMLists, p.MITMLists) || !config.SameContent(w.Content, p.Content) || w.MITMHeld != p.MITMHeld || w.MITMAuto != p.MITMAuto
+		return !slices.Equal(w.MITM, p.MITM) || !slices.Equal(w.MITMLists, p.MITMLists) || !config.SameContent(w.Content, p.Content) || w.MITMHeld != p.MITMHeld || !config.SameAgreed(w.MITMAgreed, p.MITMAgreed) || w.MITMAuto != p.MITMAuto
 	})
 }
 
@@ -467,6 +467,18 @@ func keepMITM(body []byte, was, now *config.Config, far bool) {
 	if len(sent.Policies) != len(now.Policies) {
 		return
 	}
+	defer func() {
+		for i := range now.Policies {
+			p := &now.Policies[i]
+			// Validation takes it away once nothing waits. An app that wants
+			// nothing used meanwhile sends it empty.
+			if _, there := sent.Policies[i]["mitm_agreed"]; !there && p.MITMHeld {
+				if w := policyBefore(was, *p); w.MITMHeld {
+					p.MITMAgreed = w.MITMAgreed
+				}
+			}
+		}
+	}()
 	for i := range now.Policies {
 		p := &now.Policies[i]
 		_, lines := sent.Policies[i]["mitm"]

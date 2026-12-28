@@ -73,6 +73,11 @@ func (c *Config) siteLines() (out []*string) {
 		for i := range p.MITM {
 			out = append(out, &p.MITM[i])
 		}
+		if p.MITMAgreed != nil {
+			for i := range p.MITMAgreed.Lines {
+				out = append(out, &p.MITMAgreed.Lines[i])
+			}
+		}
 	}
 	return out
 }
@@ -105,7 +110,7 @@ func (p *Policy) hasLines() bool { return len(p.MITM)+len(p.MITMLists) > 0 || p.
 
 // Intercept is what a policy says about interception.
 type Intercept struct {
-	Lines   []string      // Config.SiteLines
+	Lines   []string      // Config.LinesInUse
 	Content []ContentRule // Policy.Content
 }
 
@@ -115,14 +120,18 @@ type Intercept struct {
 func (c *Config) Intercepts() map[int]Intercept {
 	out := map[int]Intercept{}
 	for _, p := range c.Policies {
-		if !p.HasMITM() || p.MITMHeld {
+		if !p.HasMITM() || p.MITMHeld && p.MITMAgreed == nil {
 			continue
 		}
-		if lines := c.SiteLines(p); len(lines)+len(p.Content) > 0 {
-			out[p.ID] = Intercept{lines, p.Content}
+		content, led := p.Content, c.ledLines
+		if p.MITMHeld {
+			content, led = p.MITMAgreed.Content, c.agreedLedLines
 		}
-		if lines := c.ledLines(p); lines != nil {
-			out[Led(p.ID)] = Intercept{lines, p.Content}
+		if lines := c.LinesInUse(p); len(lines)+len(content) > 0 {
+			out[p.ID] = Intercept{lines, content}
+		}
+		if lines := led(p); lines != nil {
+			out[Led(p.ID)] = Intercept{lines, content}
 		}
 	}
 	return out

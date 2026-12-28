@@ -1099,11 +1099,22 @@ func TestFollowedPolicyKeepsItsMITM(t *testing.T) {
 	for i := range c.Policies {
 		if n := c.Policies[i].Name; n == "Anime" || n == "Rest" {
 			c.Policies[i].MITM, c.Policies[i].MITMHeld = []string{"!anime.example"}, true
+			c.Policies[i].MITMAgreed = &config.MITMAgreed{Lines: []string{"anime.example"}}
 		}
 	}
 	c, m = fitted(t, c, m)
-	if p := policyNamed(t, c, "Anime"); p.From == nil || len(p.MITM) != 1 || !p.MITMHeld {
+	if p := policyNamed(t, c, "Anime"); p.From == nil || len(p.MITM) != 1 || !p.MITMHeld || p.MITMAgreed == nil {
 		t.Fatalf("%+v", p)
+	}
+	{ // rules agreed to for one policy are not used for another
+		m := cloneFollowed(m)
+		m[testRouter].Policies = routerPolicies()
+		r := &m[testRouter].Policies.Policies[0]
+		r.Name, r.Domains = "Bank", []string{"bank.example"}
+		out, _ := fitted(t, c, m)
+		if p := policyNamed(t, out, "Bank"); !p.MITMHeld || p.MITMAgreed != nil {
+			t.Fatalf("%+v", p)
+		}
 	}
 	// Renamed it is the same one; with other rules too, the id is all there
 	// is, which the router uses again.
