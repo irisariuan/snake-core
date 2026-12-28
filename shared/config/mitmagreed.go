@@ -2,6 +2,7 @@ package config
 
 import (
 	"encoding/json"
+	"maps"
 	"slices"
 
 	"github.com/irisariuan/snake-core/shared/sitelist"
@@ -14,9 +15,10 @@ type MITMAgreed struct {
 	Lines   []string      `json:"lines,omitempty"`
 	Content []ContentRule `json:"content,omitempty"`
 	Auto    bool          `json:"auto,omitempty"` // Policy.MITMAuto
-	// Redirects are the redirect: rules the policy had then, as written. What
-	// another one leads elsewhere is not opened: Snake would show the new site
-	// under the old one's name.
+	// Redirects are the redirect: rules the policy had then, those in its rule
+	// lists too (Config.Redirects), as written. What another one leads
+	// elsewhere is not opened: Snake would show the new site under the old
+	// one's name.
 	Redirects []string `json:"redirects,omitempty"`
 }
 
@@ -49,42 +51,74 @@ func SameAgreed(a, b *MITMAgreed) bool {
 // LinesInUse are the lines for sites that count for a policy now: SiteLines, or
 // those the person agreed to before while these wait.
 func (c *Config) LinesInUse(p Policy) []string {
-	switch {
-	case !p.MITMHeld:
+	if !p.MITMHeld {
 		return c.SiteLines(p)
-	case p.MITMAgreed != nil:
-		return p.MITMAgreed.Lines
 	}
-	return nil
+	own, _ := c.agreedLines(p)
+	return own
 }
 
-// agreedLedLines is ledLines for a policy that goes on with what was agreed
-// to: nil when nothing is different for the connections led elsewhere, empty
-// when none of them may be opened.
-func (c *Config) agreedLedLines(p Policy) []string {
+// agreedLines are the lines that a policy goes on with, and those for its
+// connections led elsewhere (Led); led is nil when they are the same.
+// They leave out the sites of redirect: rules that nobody agreed to: led
+// elsewhere, or by an address, Snake may show another site under the old name.
+// Where such sites cannot be left out by a line, no site is opened.
+func (c *Config) agreedLines(p Policy) (own, led []string) {
 	a := p.MITMAgreed
-	isNew := func(rule string) bool { return !slices.Contains(a.Redirects, rule) }
-	var out []string
-	if a.Auto {
-		out = LedLines(a.Lines, slices.DeleteFunc(c.needRules(p), isNew))
-	} else {
-		out = slices.Clone(a.Lines)
+	if a == nil {
+		return nil, nil
 	}
-	seen := map[string]bool{}
-	for _, rule := range slices.DeleteFunc(c.Redirects(p), func(r string) bool { return !isNew(r) }) {
-		_, line, needs := needLine(rule)
-		if !needs || seen[line] {
-			continue
+	var known []string
+	out, outLed := map[string]bool{}, map[string]bool{}
+	agreed := a.redirects()
+	for _, rule := range c.Redirects(p) {
+		if agreed[rule] {
+			known = append(known, rule)
+		} else if _, line, address, leads := ledLine(rule); leads {
+			outLed[line] = true
+			if address { // such a connection counts as the policy's own
+				out[line] = true
+			}
 		}
-		seen[line] = true
-		not := "!" + line
-		if l, err := sitelist.Read(not); line == "" || err != nil || l.Blank || !l.Pattern.Negate || len(out) >= sitelist.Max {
-			return []string{} // it cannot be told which ones it leads
-		}
-		out = append(out, not)
 	}
-	if len(out) == len(a.Lines) {
-		return nil
+	own, led = a.Lines, a.Lines
+	if a.Auto && len(known) > 0 {
+		led = LedLines(a.Lines, slices.DeleteFunc(c.needRules(p), func(r string) bool { return !agreed[r] }))
+	}
+	if len(led) == len(own) && len(outLed) == len(out) {
+		return without(own, out), nil
+	}
+	return without(own, out), without(led, outLed)
+}
+
+func (a *MITMAgreed) redirects() map[string]bool {
+	out := map[string]bool{}
+	for _, r := range a.Redirects {
+		out[r] = true
 	}
 	return out
+}
+
+// without are lines that leave these sites out too; empty: that cannot be
+// said.
+func without(lines []string, sites map[string]bool) []string {
+	if len(sites) == 0 {
+		return lines
+	}
+	if len(lines)+len(sites) > sitelist.Max {
+		return []string{}
+	}
+	var n sitelist.Limits
+	for _, l := range lines {
+		n.Read(l)
+	}
+	lines = slices.Clone(lines)
+	for _, site := range slices.Sorted(maps.Keys(sites)) {
+		not := "!" + site
+		if l, err := n.Read(not); site == "" || err != nil || l.Blank || !l.Pattern.Negate {
+			return []string{}
+		}
+		lines = append(lines, not)
+	}
+	return lines
 }

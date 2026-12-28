@@ -34,32 +34,42 @@ const (
 // needLine is what a rule of a policy needs intercepted: the line that opens
 // it, "" when none can. ok is false for a rule that needs nothing.
 func needLine(rule string) (site, line string, ok bool) {
+	site, line, address, ok := ledLine(rule)
+	if !ok || address {
+		return "", "", false // the server there is asked for the old name
+	}
+	return site, line, true
+}
+
+// ledLine is what a rule of a policy leads elsewhere, and the line that names
+// it, "" when none can. address: it leads to one. ok is false for a rule that
+// leads nothing.
+func ledLine(rule string) (site, line string, address, ok bool) {
 	s := rule
 	if IsAppSite(s) {
 		at, err := AppSiteRule(s)
 		if err != nil {
-			return "", "", false
+			return "", "", false, false
 		}
 		s = s[at:]
 	}
 	if !match.IsRedirect(s) {
-		return "", "", false
+		return "", "", false, false
 	}
 	p, err := match.Parse(s)
 	if err != nil || p.Browser {
-		return "", "", false // it leads nowhere
+		return "", "", false, false // it leads nowhere
 	}
 	site, to, _ := match.CutRedirect(match.Normalize(s))
-	if _, err := netip.ParseAddr(to); err == nil {
-		return "", "", false // the server there is asked for the old name
-	}
+	_, err = netip.ParseAddr(to)
+	address = err == nil
 	if p.Kind == match.CIDR {
-		return site, "", true
+		return site, "", address, true
 	}
 	if l, err := sitelist.Read(site); err != nil || l.Blank || l.Action != nil || l.Pattern.Negate {
-		return site, "", true
+		return site, "", address, true
 	}
-	return site, site, true
+	return site, site, address, true
 }
 
 // needRules are the redirect: rules of p in use, each once.
@@ -175,23 +185,33 @@ func (c *Config) MITMNeeds(p Policy) ([]NeedSite, error) {
 		}
 	}
 	out := Needs(lines, read, p.MITMAuto, p.MITMHeld, c.MITM.On)
+	if p.MITMAgreed == nil || !p.MITMHeld {
+		return out, nil
+	}
+	for _, l := range p.MITMAgreed.Lines {
+		if !slices.Contains(lines, l) && !spend(l) {
+			return out, nil // too much work: what the new ones say is told
+		}
+	}
 	if p.MITMAgreed = p.agreed(); p.MITMAgreed == nil {
 		return out, nil
 	}
 	// The ones agreed to before decide until then.
-	lines = c.agreedLedLines(p)
-	if lines == nil {
-		lines = p.MITMAgreed.Lines
+	_, led := c.agreedLines(p)
+	if led == nil {
+		led = c.LinesInUse(p)
 	}
-	for _, l := range lines {
-		if !spend(l) {
-			return nil, errMITMCost
-		}
+	now := map[string]string{}
+	for _, s := range Needs(p.MITMAgreed.Lines, read, p.MITMAgreed.Auto, false, c.MITM.On) {
+		now[s.Rule] = s.State
 	}
-	for i, s := range Needs(lines, read, false, false, c.MITM.On) {
-		if s.State == NeedListed || s.State == NeedOff || out[i].State != NeedHeld {
-			out[i] = s
+	used := readNeeds(led)
+	for i, s := range out {
+		l, err := sitelist.Read(s.Site)
+		if err != nil || s.State == NeedAddress || used.of(l.Pattern) != NeedListed {
+			continue
 		}
+		out[i].State = now[s.Rule]
 	}
 	return out, nil
 }

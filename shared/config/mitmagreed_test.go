@@ -60,7 +60,9 @@ func TestMITMAgreedRedirects(t *testing.T) {
 		{[]string{"redirect:a.test;to:b.test", "redirect:c.test;to:d.test", "app:(name:curl):redirect:c.test;to:e.test"}, []string{"x.test"}, true, []string{"x.test"}, []string{"x.test", "a.test", "!c.test"}},
 		{[]string{"redirect:~word;to:b.test"}, []string{"*"}, false, []string{"*"}, []string{"*", "!~word"}},
 		{[]string{"redirect:203.0.113.0/24;to:b.test"}, []string{"*"}, true, []string{"*"}, []string{}},
-		{[]string{"redirect:c.test;to:192.0.2.1"}, []string{"*"}, false, []string{"*"}, nil},
+		{[]string{"redirect:c.test;to:192.0.2.1"}, []string{"*"}, false, []string{"*", "!c.test"}, nil},
+		{[]string{"redirect:203.0.113.0/24;to:192.0.2.1"}, []string{"*"}, false, nil, nil},
+		{[]string{"redirect:c.test;to:192.0.2.1", "redirect:e.test;to:f.test"}, []string{"*"}, false, []string{"*", "!c.test"}, []string{"*", "!c.test", "!e.test"}},
 	} {
 		c.Policies = []Policy{{ID: 1, UID: "u", Name: "A", Action: ActionDirect, Domains: tc.rules, MITM: []string{"new.test"}, MITMAuto: true, MITMHeld: true,
 			MITMAgreed: &MITMAgreed{Lines: tc.lines, Auto: tc.auto, Redirects: []string{"redirect:a.test;to:b.test"}}}}
@@ -69,6 +71,9 @@ func TestMITMAgreedRedirects(t *testing.T) {
 		}
 		got := c.Intercepts()
 		led, there := got[Led(1)]
+		if use := c.LinesInUse(c.Policies[0]); !slices.Equal(use, tc.own) {
+			t.Errorf("%v: in use %v", tc, use)
+		}
 		if !slices.Equal(got[1].Lines, tc.own) || !slices.Equal(led.Lines, tc.led) || there != (tc.led != nil) {
 			t.Errorf("%v: %v", tc, got)
 		}
@@ -90,10 +95,14 @@ func TestMITMNeedsAgreed(t *testing.T) {
 		}
 		return
 	}
-	if got := states(); !slices.Equal(got, []string{NeedListed, NeedHeld, NeedListed}) {
+	if got := states(); !slices.Equal(got, []string{NeedAuto, NeedHeld, NeedAuto}) {
 		t.Error(got)
 	}
-	p.MITMAgreed = nil
+	p.MITMAuto = false
+	if got := states(); !slices.Equal(got, []string{NeedAuto, NeedLines, NeedAuto}) {
+		t.Error(got)
+	}
+	p.MITMAuto, p.MITMAgreed = true, nil
 	if got := states(); !slices.Equal(got, []string{NeedHeld, NeedHeld, NeedLeftOut}) {
 		t.Error(got)
 	}

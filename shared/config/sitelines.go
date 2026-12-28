@@ -111,7 +111,7 @@ func (p *Policy) hasLines() bool { return len(p.MITM)+len(p.MITMLists) > 0 || p.
 // Intercept is what a policy says about interception.
 type Intercept struct {
 	Lines   []string      // Config.LinesInUse
-	Content []ContentRule // Policy.Content
+	Content []ContentRule // Policy.Content, or that of Policy.MITMAgreed
 }
 
 // Intercepts is that of the policies that have some in use here, by the
@@ -123,15 +123,19 @@ func (c *Config) Intercepts() map[int]Intercept {
 		if !p.HasMITM() || p.MITMHeld && p.MITMAgreed == nil {
 			continue
 		}
-		content, led := p.Content, c.ledLines
+		var own, led []string
+		content := p.Content
 		if p.MITMHeld {
-			content, led = p.MITMAgreed.Content, c.agreedLedLines
+			own, led = c.agreedLines(p)
+			content = p.MITMAgreed.Content
+		} else {
+			own, led = c.SiteLines(p), c.ledLines(p)
 		}
-		if lines := c.LinesInUse(p); len(lines)+len(content) > 0 {
-			out[p.ID] = Intercept{lines, content}
+		if len(own)+len(content) > 0 {
+			out[p.ID] = Intercept{own, content}
 		}
-		if lines := led(p); lines != nil {
-			out[Led(p.ID)] = Intercept{lines, content}
+		if led != nil {
+			out[Led(p.ID)] = Intercept{led, content}
 		}
 	}
 	return out
@@ -140,7 +144,8 @@ func (c *Config) Intercepts() map[int]Intercept {
 // Redirects are the redirect: rules of a policy, those in its rule lists too,
 // whether they are used now or not. Such a rule says which site Snake shows,
 // with its own certificate, for one on the policy's list (intercept.Request.To):
-// where another device made one, the list waits for the person's yes.
+// where another device made one, the list waits for the person's yes, and what
+// is used meanwhile leaves that site out (agreedLines).
 func (c *Config) Redirects(p Policy) []string {
 	domains, _, _ := c.SavedRules(p)
 	return slices.DeleteFunc(domains, func(l string) bool { return !redirects.MatchString(l) })

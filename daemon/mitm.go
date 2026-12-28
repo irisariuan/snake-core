@@ -435,7 +435,8 @@ func policyBefore(was *config.Config, p config.Policy) config.Policy {
 // the policies' own lines, lists and content rules. One that empties a list
 // sends it empty; far: a computer that manages this one never does. From there
 // what is missing is always what it does not know, as it may change none of this. One that sets KeepBodies
-// or OnlyWatched back sends 0 or false.
+// or OnlyWatched back sends 0 or false. The rules used while new ones wait
+// (MITMAgreed) stay as well when they are not sent.
 func keepMITM(body []byte, was, now *config.Config, far bool) {
 	lists := slices.ContainsFunc(was.Policies, func(p config.Policy) bool { return p.HasMITM() })
 	if len(was.MITMLists) == 0 && !lists && was.MITM.KeepBodies == 0 && !was.MITM.OnlyWatched && !(far && (was.MITM.ECHAsSent || was.MITM.OpenECH)) {
