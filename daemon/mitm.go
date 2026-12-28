@@ -413,7 +413,7 @@ func setsMITM(was, now *config.Config) bool {
 	// A policy that is gone takes its list along.
 	return slices.ContainsFunc(now.Policies, func(p config.Policy) bool {
 		w := policyBefore(was, p)
-		return !slices.Equal(w.MITM, p.MITM) || !slices.Equal(w.MITMLists, p.MITMLists) || !config.SameContent(w.Content, p.Content) || w.MITMHeld != p.MITMHeld || w.MITMAuto != p.MITMAuto
+		return !slices.Equal(w.MITM, p.MITM) || !slices.Equal(w.MITMLists, p.MITMLists) || !config.SameContent(w.Content, p.Content) || w.MITMHeld != p.MITMHeld || !config.SameAgreed(w.MITMAgreed, p.MITMAgreed) || w.MITMAuto != p.MITMAuto
 	})
 }
 
@@ -435,7 +435,8 @@ func policyBefore(was *config.Config, p config.Policy) config.Policy {
 // the policies' own lines, lists and content rules. One that empties a list
 // sends it empty; far: a computer that manages this one never does. From there
 // what is missing is always what it does not know, as it may change none of this. One that sets KeepBodies
-// or OnlyWatched back sends 0 or false.
+// or OnlyWatched back sends 0 or false. The rules used while new ones wait
+// (MITMAgreed) stay as well when they are not sent.
 func keepMITM(body []byte, was, now *config.Config, far bool) {
 	lists := slices.ContainsFunc(was.Policies, func(p config.Policy) bool { return p.HasMITM() })
 	if len(was.MITMLists) == 0 && !lists && was.MITM.KeepBodies == 0 && !was.MITM.OnlyWatched && !(far && (was.MITM.ECHAsSent || was.MITM.OpenECH)) {
@@ -467,6 +468,18 @@ func keepMITM(body []byte, was, now *config.Config, far bool) {
 	if len(sent.Policies) != len(now.Policies) {
 		return
 	}
+	defer func() {
+		for i := range now.Policies {
+			p := &now.Policies[i]
+			// Validation takes it away once nothing waits. An app that wants
+			// nothing used meanwhile sends it empty.
+			if _, there := sent.Policies[i]["mitm_agreed"]; !there && p.MITMHeld {
+				if w := policyBefore(was, *p); w.MITMHeld {
+					p.MITMAgreed = w.MITMAgreed
+				}
+			}
+		}
+	}()
 	for i := range now.Policies {
 		p := &now.Policies[i]
 		_, lines := sent.Policies[i]["mitm"]

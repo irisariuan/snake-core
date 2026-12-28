@@ -445,6 +445,15 @@ func TestCheckSizeMITMLists(t *testing.T) {
 	if CheckSize(c) == nil {
 		t.Error("two policies: no error")
 	}
+	// What is used while they wait counts instead where it is more.
+	c.Policies = []config.Policy{{ID: 1, MITMLists: []string{"A"}, MITM: []string{"own.example"}, MITMHeld: true, MITMAgreed: &config.MITMAgreed{Lines: []string{"own.example", "a.example"}}}}
+	if err := CheckSize(c); err != nil {
+		t.Error(err)
+	}
+	c.Policies[0].MITMAgreed.Lines = []string{"re:x{100}"}
+	if CheckSize(c) == nil {
+		t.Error("costly rules agreed to: no error")
+	}
 	c.Policies, c.MITMLists[0].Lines = c.Policies[:1], []string{"re:x{100}"}
 	if CheckSize(c) == nil {
 		t.Error("a costly pattern: no error")

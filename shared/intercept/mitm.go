@@ -864,7 +864,8 @@ type Request struct {
 	// with an address the other way round (namesOf).
 	// It counts only for a site on the policy's own list: that waits for the
 	// person's yes when another device changed where a rule leads
-	// (config.Policy.MITMHeld).
+	// (config.Policy.MITMHeld), and the lines used meanwhile leave it out
+	// (config.Policy.MITMAgreed).
 	To    string
 	AskTo Ask
 	// Rules are content rules besides those of the settings, which come

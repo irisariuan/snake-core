@@ -1,0 +1,124 @@
+package config
+
+import (
+	"encoding/json"
+	"maps"
+	"slices"
+
+	"github.com/irisariuan/snake-core/shared/sitelist"
+)
+
+// MITMAgreed are the rules that a policy whose new ones wait goes on with
+// (Policy.MITMAgreed): those the person agreed to on this device before.
+type MITMAgreed struct {
+	// Lines are the policy's lines for sites then, with those of its lists.
+	Lines   []string      `json:"lines,omitempty"`
+	Content []ContentRule `json:"content,omitempty"`
+	Auto    bool          `json:"auto,omitempty"` // Policy.MITMAuto
+	// Redirects are the redirect: rules the policy had then, those in its rule
+	// lists too (Config.Redirects), as written. What another one leads
+	// elsewhere is not opened: Snake would show the new site under the old
+	// one's name.
+	Redirects []string `json:"redirects,omitempty"`
+}
+
+// agreed checks what a policy goes on with; nil: nothing. What cannot be read
+// is not used, and does not make the settings wrong: the person cannot see to
+// it.
+func (p *Policy) agreed() *MITMAgreed {
+	a := p.MITMAgreed
+	if a == nil || !p.MITMHeld || len(a.Lines)+len(a.Content) == 0 && !a.Auto {
+		return nil
+	}
+	lines, err := siteLines(a.Lines)
+	if err != nil {
+		return nil
+	}
+	rules, err := contentRules(a.Content)
+	if err != nil {
+		return nil
+	}
+	return &MITMAgreed{lines, rules, a.Auto, slices.Clone(a.Redirects)}
+}
+
+// SameAgreed reports whether two say the same.
+func SameAgreed(a, b *MITMAgreed) bool {
+	x, _ := json.Marshal(a)
+	y, _ := json.Marshal(b)
+	return string(x) == string(y)
+}
+
+// LinesInUse are the lines for sites that count for a policy now: SiteLines, or
+// those the person agreed to before while these wait.
+func (c *Config) LinesInUse(p Policy) []string {
+	if !p.MITMHeld {
+		return c.SiteLines(p)
+	}
+	own, _ := c.agreedLines(p)
+	return own
+}
+
+// agreedLines are the lines that a policy goes on with, and those for its
+// connections led elsewhere (Led); led is nil when they are the same.
+// They leave out the sites of redirect: rules that nobody agreed to: led
+// elsewhere, or by an address, Snake may show another site under the old name.
+// Where such sites cannot be left out by a line, no site is opened.
+func (c *Config) agreedLines(p Policy) (own, led []string) {
+	a := p.MITMAgreed
+	if a == nil {
+		return nil, nil
+	}
+	var known []string
+	out, outLed := map[string]bool{}, map[string]bool{}
+	agreed := a.redirects()
+	for _, rule := range c.Redirects(p) {
+		if agreed[rule] {
+			known = append(known, rule)
+		} else if _, line, address, leads := ledLine(rule); leads {
+			outLed[line] = true
+			if address { // such a connection counts as the policy's own
+				out[line] = true
+			}
+		}
+	}
+	own, led = a.Lines, a.Lines
+	if a.Auto && len(known) > 0 {
+		led = LedLines(a.Lines, slices.DeleteFunc(c.needRules(p), func(r string) bool { return !agreed[r] }))
+	}
+	if len(led) == len(own) && len(outLed) == len(out) {
+		return without(own, out), nil
+	}
+	return without(own, out), without(led, outLed)
+}
+
+func (a *MITMAgreed) redirects() map[string]bool {
+	out := map[string]bool{}
+	for _, r := range a.Redirects {
+		out[r] = true
+	}
+	return out
+}
+
+// without are lines that leave these sites out too; empty: that cannot be
+// said.
+func without(lines []string, sites map[string]bool) []string {
+	if len(sites) == 0 {
+		return lines
+	}
+	if len(lines)+len(sites) > sitelist.Max {
+		return []string{}
+	}
+	var n sitelist.Limits
+	for _, l := range lines {
+		n.Read(l)
+	}
+	lines = slices.Clone(lines)
+	for _, site := range slices.Sorted(maps.Keys(sites)) {
+		not := "!" + site
+		if l, err := n.Read(not); site == "" || err != nil || l.Blank || !l.Pattern.Negate {
+			return []string{}
+		}
+		lines = append(lines, not)
+	}
+	return lines
+}

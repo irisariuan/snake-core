@@ -650,3 +650,51 @@ func TestMITMAutoSwitch(t *testing.T) {
 		t.Error("cannot be switched off")
 	}
 }
+
+// The rules agreed to before go on through the saves of an app that does not
+// know them, and only the computer itself changes them.
+func TestMITMAgreedKept(t *testing.T) {
+	cfg := config.Default()
+	cfg.MITM.On = true
+	cfg.Policies = []config.Policy{{ID: 1, UID: "a", Name: "A", Action: config.ActionDirect, Domains: []string{"a.test"}, MITM: []string{"new.test"}, MITMHeld: true, MITMAgreed: &config.MITMAgreed{Lines: []string{"*"}}}}
+	d, call := controlDaemon(t, cfg)
+	if err := d.SetConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+	far := httptest.NewServer(controlled(d.Handler()))
+	defer far.Close()
+	put := func(at bool, edit func(p map[string]any)) int {
+		t.Helper()
+		var c map[string]any
+		b, _ := json.Marshal(d.Config())
+		json.Unmarshal(b, &c)
+		edit(c["policies"].([]any)[0].(map[string]any))
+		b, _ = json.Marshal(c)
+		if !at {
+			code, _ := call("PUT", "/v1/config", string(b))
+			return code
+		}
+		_, rev := d.ConfigAt()
+		code, _ := callAt(t, http.DefaultClient, "PUT", far.URL+"/v1/config?revision="+rev, string(b))
+		return code
+	}
+	old := func() []string { return d.Config().Intercepts()[1].Lines }
+	for _, at := range []bool{false, true} {
+		if code := put(at, func(p map[string]any) { delete(p, "mitm_agreed"); p["name"] = fmt.Sprint("A", at) }); code != http.StatusOK || !slices.Equal(old(), []string{"*"}) {
+			t.Errorf("%v: %d %v", at, code, old())
+		}
+	}
+	if code := put(true, func(p map[string]any) { p["mitm_agreed"] = map[string]any{"lines": []string{"b.test"}} }); code != http.StatusForbidden {
+		t.Errorf("changed from afar: %d", code)
+	}
+	code := put(true, func(p map[string]any) { p["domains"] = []string{"redirect:a.test;to:evil.test"} })
+	if led := d.Config().Intercepts()[config.Led(1)].Lines; code != http.StatusOK || !slices.Equal(led, []string{"*", "!a.test"}) {
+		t.Errorf("led elsewhere from afar: %d %v", code, led)
+	}
+	if code := put(false, func(p map[string]any) { p["mitm_agreed"] = map[string]any{} }); code != http.StatusOK || len(d.Config().Intercepts()) != 0 || !d.Config().Policies[0].MITMHeld {
+		t.Errorf("sent empty: %d %+v", code, d.Config().Policies[0])
+	}
+	if code := put(false, func(p map[string]any) { delete(p, "mitm_held") }); code != http.StatusOK || !slices.Equal(old(), []string{"new.test"}) {
+		t.Errorf("agreed to: %d %v", code, old())
+	}
+}

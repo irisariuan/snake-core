@@ -84,6 +84,29 @@ func TestInterceptedRedirect(t *testing.T) {
 			t.Errorf("%s: intercepted %v, by %q", name, ours, via)
 		}
 	}
+	// While new rules wait, those agreed to go on, but for a site that a new
+	// one leads elsewhere, to a name or to an address.
+	for _, to := range []string{"video.example", "203.0.113.10"} {
+		for _, agreed := range []bool{false, true} {
+			c := config.Default()
+			rule := "redirect:=plain.example;to:" + to
+			p := config.Policy{ID: 1, Name: "Moved", Enabled: true, Tunnels: []string{"tokyo"}, Domains: []string{rule, "video.example"}, MITM: []string{"new.example"}, MITMHeld: true, MITMAgreed: &config.MITMAgreed{Lines: []string{"*"}}}
+			if agreed {
+				p.MITMAgreed.Redirects = []string{rule}
+			}
+			c.Policies = []config.Policy{p}
+			r.e.Set(decide.New(c, nil), r.e.tunnels)
+			if err := m.Configure(config.MITM{On: true}, c.Intercepts()); err != nil {
+				t.Fatal(err)
+			}
+			for name, want := range map[string]bool{"plain.example": agreed, "video.example": true} {
+				r.lookup(t, name)
+				if ours, _ := r.browse(t, secure, name); ours != want {
+					t.Errorf("to %s, agreed %v: %s intercepted %v", to, agreed, name, ours)
+				}
+			}
+		}
+	}
 	// By the address.
 	set("redirect:198.51.100.1;to:203.0.113.10")
 	if to, _ := r.e.ledSite(decide.Flow{Dst: netip.MustParseAddr("198.51.100.1")}, decide.Verdict{Policy: 1, Redirect: "203.0.113.10"}, "old.example"); to != "203.0.113.10" {

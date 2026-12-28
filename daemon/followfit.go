@@ -605,6 +605,9 @@ func (f *followed) putPolicies(cfg *config.Config, saved config.Router, x found,
 			same := slices.Contains(was, nameMark(p.Name)) || ruled && slices.Contains(was, rulesMark(p.Domains, p.ASNs, p.CIDRs, p.Lists))
 			p.MITM, p.Content, p.MITMLists, p.MITMAuto = now.MITM, now.Content, now.MITMLists, now.MITMAuto
 			p.MITMHeld = now.MITMHeld || now.HasMITM() && !same
+			if same {
+				p.MITMAgreed = now.MITMAgreed
+			}
 		} else {
 			p.ID, p.Folder = next.policy, f.Folder
 			next.policy++
@@ -901,7 +904,11 @@ func extensionsUsed(cfg *config.Config, but map[int]bool) map[string]bool {
 				used[match.ExtensionKey(n)] = true
 			}
 		}
-		for _, line := range p.MITM {
+		lines := p.MITM
+		if p.MITMAgreed != nil {
+			lines = append(slices.Clone(lines), p.MITMAgreed.Lines...)
+		}
+		for _, line := range lines {
 			if !strings.Contains(strings.ToLower(line), "extension") {
 				continue
 			}

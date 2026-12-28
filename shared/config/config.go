@@ -178,6 +178,9 @@ type Policy struct {
 	// rule leads (HoldRedirects), and the person has not said yet that they
 	// count here too.
 	MITMHeld bool `json:"mitm_held,omitempty"`
+	// MITMAgreed is what is used meanwhile; nil: nothing. The app that
+	// took the new ones says it, and it is only kept while they wait.
+	MITMAgreed *MITMAgreed `json:"mitm_agreed,omitempty"`
 	// MITMLists are the names of lists (Config.MITMLists) whose lines count
 	// as if they stood behind those of MITM.
 	MITMLists []string `json:"mitm_lists,omitempty"`
@@ -1307,6 +1310,7 @@ func (c *Config) validate() error {
 		}
 		c.Policies[i].MITM, c.Policies[i].Content = lines, rules
 		c.Policies[i].MITMHeld = own.MITMHeld && c.Policies[i].HasMITM()
+		c.Policies[i].MITMAgreed = c.Policies[i].agreed()
 		if err := c.checkPlaces(where, own); err != nil {
 			return err
 		}

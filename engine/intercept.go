@@ -63,7 +63,7 @@ func (e *Engine) opensHidden(app config.App) bool {
 	}
 	e.mu.RLock()
 	defer e.mu.RUnlock()
-	return e.dec.AnyOpener(app, e.at, func(policy int) bool { return e.mitm.On(config.Led(policy)) })
+	return e.dec.AnyOpener(app, e.at, func(policy int) bool { return e.mitm.On(policy) || e.mitm.On(config.Led(policy)) })
 }
 
 // reads is the part of intercepts that no site has to be known for.

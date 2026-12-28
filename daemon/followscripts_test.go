@@ -153,3 +153,12 @@ func TestFollowedExtensions(t *testing.T) {
 		t.Errorf("%+v", got.Extensions)
 	}
 }
+
+// An extension of the rules used while new ones wait is in use.
+func TestAgreedExtensionsUsed(t *testing.T) {
+	cfg := config.Default()
+	cfg.Policies = []config.Policy{{ID: 1, MITMHeld: true, MITMAgreed: &config.MITMAgreed{Lines: []string{"extension:site.example;run:guard"}}}}
+	if !extensionsUsed(cfg, nil)["guard"] {
+		t.Error("not in use")
+	}
+}
