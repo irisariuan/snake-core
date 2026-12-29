@@ -66,7 +66,9 @@ func (s *Sync) ShareDNS(ctx context.Context, which string) (asks bool, err error
 
 // shareAgain ends a choice of this device (isOwn), after a round, so that it
 // knows what the others have now. with makes the settings that this device has
-// from then on; nil: the person has to say something first.
+// from then on; nil: the person has to say something first. If only the last step
+// fails (this device's file cannot be written), the settings are changed already
+// and the choice stays: the same call again ends it.
 func (s *Sync) shareAgain(ctx context.Context, isOwn func(kept) bool, with func(*config.Config, policysync.State) (*config.Config, error), end func(*kept)) error {
 	s.mu.Lock()
 	own := isOwn(s.kept)

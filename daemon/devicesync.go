@@ -507,7 +507,8 @@ func (x *DeviceSync) choiceRoutes(view func(http.ResponseWriter, error)) {
 			Own    bool
 			Agreed []policysync.SwitchChange
 		}
-		if !readJSON(w, r, &q) {
+		// Each policy can be there once for each profile.
+		if !readUpTo(w, r, 4<<20, &q) {
 			return
 		}
 		if q.Own {

@@ -235,7 +235,7 @@ func SwitchesThere(c *config.Config, s State) (*config.Config, []SwitchChange) {
 	}
 	for i := range c.Profiles {
 		was, now := &c.Profiles[i], &out.Profiles[i]
-		if was.OnlyHere && was.From == nil {
+		if was.OnlyHere || was.From != nil {
 			now.Policies = slices.Clone(was.Policies)
 			continue
 		}

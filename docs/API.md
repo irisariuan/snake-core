@@ -145,7 +145,7 @@ managing this computer does not work through its tunnels.
 
 A Windows, Linux or Android device can keep its policies the same as those of the
 person's other devices through such a computer. It does nothing until it is paired with
-one, and no app shows it yet. These calls also work while routing is stopped. On iPhone
+one, and no released app shows it yet. These calls also work while routing is stopped. On iPhone
 and iPad they are not there: those sync through iCloud. A Mac does that too, but it can
 be the link between iCloud and the home device: see below.
 
@@ -156,7 +156,7 @@ be the link between iCloud and the home device: see below.
 | `DELETE /v1/sync` | | Ends it on this device. The policies stay, but the key goes: if no other device has it, what is at the home device cannot be opened any more. A computer that is its own home device leaves its list, unless routing is stopped |
 | `POST /v1/sync/now` | | Syncs at once. A problem is in the answer |
 | `POST /v1/sync/anew` | | Puts what is on this device in the place of what it cannot open. The other devices then need this one's key |
-| `PUT /v1/sync/switches` | | `{"own": true}`: which policies are on is up to this device from now on (`own_switches` in the state). `{"own": false}`: it is as on the other devices again. If that changes something here, nothing happens yet, and the answer has the `changes`. Sent back as `agreed`, they are made, unless there are others by then |
+| `PUT /v1/sync/switches` | | `{"own": true}`: which policies are on is up to this device from now on (`own_switches` in the state). `{"own": false}`: it is as on the other devices again. That syncs first, so it fails while the home device cannot be reached or the sync is off. If that changes something here, nothing happens yet, and the answer has the `changes`. Sent back as `agreed`, they are made, unless there are others by then |
 | `PUT /v1/sync/dns` | | The same for the settings for encrypted DNS of the whole device (`own_dns`). Where they are not the same as those of the other devices, the answer to `{"own": false}` has `differs`, and nothing happens before the call says which ones all devices should have: `"which": "here"` or `"there"` |
 | `POST /v1/sync/notes/clear` | | The person has seen the notes |
 | `GET /v1/sync/nearby`, `POST /v1/sync/pair` | | Finds a home device that waits for a device, and pairs with it: `{"where": "address", "name": "this device"}`. With the same one again the key stays. For another one, `DELETE /v1/sync` comes first |

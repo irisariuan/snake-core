@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -191,6 +192,10 @@ func TestDeviceSync(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg.Policies[0].Enabled, cfg.BlockDoT = !cfg.Policies[0].Enabled, "always"
+	const more = 120
+	for i := range more {
+		cfg.Policies = append(cfg.Policies, config.Policy{ID: 100 + i, Name: fmt.Sprint("A policy with a longer name ", i), Enabled: true, Exit: "direct", Domains: []string{fmt.Sprintf("more%d.example", i)}})
+	}
 	if _, err := b.save(cfg, rev); err != nil {
 		t.Fatal(err)
 	}
@@ -199,7 +204,7 @@ func TestDeviceSync(t *testing.T) {
 		Differs bool                      `json:"differs"`
 	}
 	callAPI(t, b.h, "PUT", "/v1/sync/switches", map[string]any{"own": false}, http.StatusOK, &again)
-	if len(again.Changes) != 1 {
+	if len(again.Changes) != 1+more {
 		t.Fatalf("it does not say what changes: %+v", again)
 	}
 	if v := call(b, "PUT", "/v1/sync/switches", map[string]any{"own": false, "agreed": again.Changes}); v.OwnSwitches {
@@ -211,6 +216,13 @@ func TestDeviceSync(t *testing.T) {
 	}
 	if v := call(b, "PUT", "/v1/sync/dns", map[string]any{"own": false, "which": "there"}); v.OwnDNS {
 		t.Error("the DNS settings are not shared again")
+	}
+	if cfg, rev, err = b.read(); err != nil {
+		t.Fatal(err)
+	}
+	cfg.Policies = cfg.Policies[:len(cfg.Policies)-more]
+	if _, err := b.save(cfg, rev); err != nil {
+		t.Fatal(err)
 	}
 	if v := call(b, "PUT", "/v1/sync", map[string]any{"on": false}); v.On || v.Home == "" {
 		t.Errorf("%+v", v)
