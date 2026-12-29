@@ -20,6 +20,8 @@ type Notice struct {
 	Name string     `json:"name,omitempty"`
 	// Copy is the name of the other version.
 	Copy string `json:"copy,omitempty"`
+	// Names are the policies of ArrivedOff.
+	Names []string `json:"names,omitempty"`
 }
 
 type NoticeKind string
@@ -35,6 +37,17 @@ const (
 	DefaultsClash NoticeKind = "defaults"
 	// The other device's order is used.
 	OrderClash NoticeKind = "order"
+	// Another device deleted the default profile of this one.
+	DefaultProfileDeleted NoticeKind = "default_profile_deleted"
+	// The other device's way to connect is used.
+	TunnelClash NoticeKind = "tunnel"
+	// The devices have different ones under this name.
+	TunnelApart NoticeKind = "tunnel_apart"
+	// Another device deleted a policy that had rules of this device: they are
+	// kept as Copy, switched off.
+	RulesKept NoticeKind = "rules_kept"
+	// On elsewhere, but this device does not sync that.
+	ArrivedOff NoticeKind = "arrived_off"
 )
 
 // Merge joins what this device changed and what the others changed since Base.
@@ -103,7 +116,7 @@ func (in Merge) Do() Merged {
 }
 
 func (m *merger) say(k NoticeKind, name, copy string) {
-	m.notices = append(m.notices, Notice{k, name, copy})
+	m.notices = append(m.notices, Notice{Kind: k, Name: name, Copy: copy})
 }
 
 // placeExits writes down which exit a policy has in each profile where it is

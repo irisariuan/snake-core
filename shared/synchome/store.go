@@ -46,8 +46,8 @@ var (
 	ErrNoCopy = errors.New("there is no such copy")
 	// ErrLinked: another device joins these devices with iCloud.
 	ErrLinked = errors.New("another device is the link to iCloud")
-	// ErrDamaged: what is kept here cannot be read. Restore can still put
-	// back a copy.
+	// ErrDamaged: what is kept here is gone or cannot be read. Restore can
+	// still put back a copy, if there is one; else Clear begins anew.
 	ErrDamaged = errors.New("what is kept here is damaged")
 )
 
@@ -57,8 +57,10 @@ type Info struct {
 	Tag string `json:"tag"`
 	// Line is another one when the versions do not follow from those before:
 	// an earlier copy was put back, or the first one was written. A device
-	// that knows another line, or none, was never here: it must merge without
-	// what it remembers, or it deletes what the copy did not have.
+	// saves it with what it remembers of the last round (policysync.State).
+	// Where another line is, it was never here: it must begin with an empty
+	// State, or it deletes what the copy did not have. The document's own ID
+	// and Count do not show this once another device wrote after the copy.
 	Line string    `json:"line,omitempty"`
 	At   time.Time `json:"at"`
 	// By is what the device is called that wrote it.
@@ -79,6 +81,8 @@ type Version struct {
 // (docPath), and index.json, which says what they are. A document is written
 // before the index names it, and removed after the index does not any more.
 type index struct {
+	// Format is indexFormat. Without it the file is damaged, not empty.
+	Format int `json:"format"`
 	// Current is the newest version, Copies are the earlier ones, the newest
 	// first.
 	Current *entry  `json:"current,omitempty"`
@@ -94,7 +98,9 @@ type entry struct {
 }
 
 const (
-	indexName = "index.json"
+	indexName   = "index.json"
+	indexFormat = 1
+
 	docPrefix = "doc-"
 	docSuffix = ".json"
 	tmpPrefix = ".sync-"
@@ -111,13 +117,49 @@ type Store struct {
 	changed chan struct{} // closed at the next change
 }
 
-// Open is the store in the folder dir, which is made when something is
-// written.
+// Open is the store in the folder dir, which Create has made.
 func Open(dir string) *Store {
 	return &Store{dir: dir, now: time.Now, changed: make(chan struct{})}
 }
 
 func (s *Store) docPath(tag string) string { return filepath.Join(s.dir, docPrefix+tag+docSuffix) }
+
+// Create makes the folder with nothing in it, if there is none. It is for when
+// the person switches this on: later a folder that is not there is one that got
+// lost, or on a drive that is not connected.
+func (s *Store) Create() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, err := s.index()
+	if !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	if docs, err := s.docs(); err != nil {
+		return err
+	} else if len(docs) > 0 {
+		return fmt.Errorf("%w: there is no %s", ErrDamaged, indexName)
+	}
+	if err := os.MkdirAll(s.dir, 0o700); err != nil {
+		return err
+	}
+	return s.writeIndex(&index{})
+}
+
+// Clear removes the document and its copies, also damaged ones, and begins
+// anew. The devices keep what they have; the next one leaves it here.
+func (s *Store) Clear() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := os.MkdirAll(s.dir, 0o700); err != nil {
+		return err
+	}
+	x := &index{}
+	if err := s.writeIndex(x); err != nil {
+		return err
+	}
+	s.wrote(x)
+	return nil
+}
 
 // docs are the tags of the documents in the folder.
 func (s *Store) docs() ([]string, error) {
@@ -136,17 +178,13 @@ func (s *Store) docs() ([]string, error) {
 	return out, nil
 }
 
-// index reads the index. s.mu is held. ErrDamaged: it cannot be read, or is
-// gone while there are documents. That is no empty place: the devices would
-// take it for one that was emptied.
+// index reads the index. s.mu is held. ErrDamaged: it cannot be read or is
+// gone. That is no empty place: the devices would take it for one that was
+// emptied.
 func (s *Store) index() (*index, error) {
 	b, err := os.ReadFile(filepath.Join(s.dir, indexName))
 	if errors.Is(err, fs.ErrNotExist) {
-		docs, err := s.docs()
-		if err == nil && len(docs) > 0 {
-			err = fmt.Errorf("%w: there is no %s", ErrDamaged, indexName)
-		}
-		return &index{}, err
+		return nil, fmt.Errorf("%w: %w", ErrDamaged, err)
 	}
 	if err != nil {
 		return nil, err
@@ -154,6 +192,12 @@ func (s *Store) index() (*index, error) {
 	x := &index{}
 	if err := json.Unmarshal(b, x); err != nil {
 		return nil, fmt.Errorf("%w: %s: %v", ErrDamaged, indexName, err)
+	}
+	switch {
+	case x.Format <= 0:
+		return nil, fmt.Errorf("%w: %s says nothing", ErrDamaged, indexName)
+	case x.Format > indexFormat:
+		return nil, fmt.Errorf("%s was written by a newer version of Snake", indexName)
 	}
 	return x, nil
 }
@@ -251,7 +295,7 @@ func (s *Store) Put(over string, doc json.RawMessage, by Device, asLink bool) (I
 		return now, ErrChanged
 	}
 	if s.copyDue(x) {
-		s.keep(x)
+		s.keep(x, "")
 	}
 	return s.write(x, doc, cmp.Or(now.Line, random()), by.Name)
 }
@@ -269,8 +313,9 @@ func (s *Store) copyDue(x *index) bool {
 	return since < 0 || since >= copyEvery
 }
 
-// keep makes the newest version a copy, if it can be read.
-func (s *Store) keep(x *index) {
+// keep makes the newest version a copy, if it can be read. When there are too
+// many the oldest goes, but not the one with the tag spare.
+func (s *Store) keep(x *index, spare string) {
 	if x.Current == nil {
 		return
 	}
@@ -278,23 +323,20 @@ func (s *Store) keep(x *index) {
 		return
 	}
 	x.Copies = slices.Insert(x.Copies, 0, *x.Current)
-	if len(x.Copies) > mostCopies {
-		x.Copies = x.Copies[:mostCopies]
+	x.trim(spare)
+}
+
+func (x *index) trim(spare string) {
+	for i := len(x.Copies) - 1; len(x.Copies) > mostCopies; i-- {
+		if x.Copies[i].Tag != spare {
+			x.Copies = slices.Delete(x.Copies, i, i+1)
+		}
 	}
 }
 
 // write makes doc the newest version of x and saves both. s.mu is held.
 func (s *Store) write(x *index, doc json.RawMessage, line, by string) (Info, error) {
 	e := entry{Info{Tag: random(), Line: line, At: s.now().UTC().Truncate(time.Second), By: by, Size: len(doc)}, sum(doc)}
-	if err := os.MkdirAll(s.dir, 0o700); err != nil {
-		return Info{}, err
-	}
-	if x.Current == nil && len(x.Copies) == 0 {
-		// Documents without an index are damage, so the index comes first.
-		if err := s.writeIndex(x); err != nil {
-			return Info{}, err
-		}
-	}
 	if err := writeFile(s.docPath(e.Tag), doc); err != nil {
 		return Info{}, err
 	}
@@ -302,13 +344,19 @@ func (s *Store) write(x *index, doc json.RawMessage, line, by string) (Info, err
 	if err := s.writeIndex(x); err != nil {
 		return Info{}, err
 	}
-	s.clean(x)
-	close(s.changed)
-	s.changed = make(chan struct{})
+	s.wrote(x)
 	return e.Info, nil
 }
 
+// wrote: x is saved.
+func (s *Store) wrote(x *index) {
+	s.clean(x)
+	close(s.changed)
+	s.changed = make(chan struct{})
+}
+
 func (s *Store) writeIndex(x *index) error {
+	x.Format = indexFormat
 	b, err := json.MarshalIndent(x, "", "  ")
 	if err != nil {
 		return err
@@ -391,9 +439,9 @@ func (s *Store) Restore(tag, by string) (Info, error) {
 	}
 	// One that was itself put back is among the copies already.
 	if x.Current != nil && !slices.ContainsFunc(x.Copies, func(c entry) bool { return c.Sum == x.Current.Sum }) {
-		s.keep(x)
+		s.keep(x, tag)
 	}
-	x.Copies = x.Copies[:min(len(x.Copies), mostCopies)]
+	x.trim(tag) // all that were found, after damage
 	return s.write(x, doc, random(), by)
 }
 
@@ -423,9 +471,6 @@ func (s *Store) SetLink(pin, was string) error {
 	}
 	if pin == was {
 		return nil
-	}
-	if err := os.MkdirAll(s.dir, 0o700); err != nil {
-		return err
 	}
 	x.Link = pin
 	return s.writeIndex(x)

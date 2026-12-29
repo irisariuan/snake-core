@@ -22,6 +22,16 @@ func doc(text string) json.RawMessage {
 	return json.RawMessage(fmt.Sprintf(`{"format":9,"sealed":{"key":"k","data":%q}}`, base64.StdEncoding.EncodeToString([]byte(text))))
 }
 
+// made is a store in dir that is ready.
+func made(t *testing.T, dir string) *Store {
+	t.Helper()
+	s := Open(dir)
+	if err := s.Create(); err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
 var mac, phone = Device{"Mac", "pin-mac"}, Device{"Phone", "pin-phone"}
 
 func put(t *testing.T, s *Store, over, text string) Info {
@@ -35,7 +45,7 @@ func put(t *testing.T, s *Store, over, text string) Info {
 
 func TestPutAndRead(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "sync")
-	s := Open(dir)
+	s := made(t, dir)
 	if v, err := s.Get(); err != nil || v.Tag != "" {
 		t.Fatalf("%v %v", v, err)
 	}
@@ -55,7 +65,7 @@ func TestPutAndRead(t *testing.T) {
 	if err := os.WriteFile(left, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	s = Open(dir)
+	s = made(t, dir)
 	v, err := s.Get()
 	if err != nil || v.Info != two || !bytes.Equal(v.Doc, doc("two")) || v.By != "Mac" {
 		t.Errorf("%+v %v", v, err)
@@ -86,7 +96,7 @@ func TestDamage(t *testing.T) {
 		"no document": func(s *Store, newest string) error { return os.Remove(s.docPath(newest)) },
 	} {
 		t.Run(name, func(t *testing.T) {
-			s := Open(t.TempDir())
+			s := made(t, t.TempDir())
 			one := put(t, s, "", "one")
 			two := put(t, s, one.Tag, "two")
 			if err := damage(s, two.Tag); err != nil {
@@ -110,16 +120,10 @@ func TestDamage(t *testing.T) {
 	}
 }
 
-// A damaged version is not made a copy, and the folder may come later.
+// A damaged version is not made a copy.
 func TestDamagedIsNoCopy(t *testing.T) {
-	s := Open(filepath.Join(t.TempDir(), "drive"))
-	if v, err := s.Get(); err != nil || v.Tag != "" {
-		t.Fatal(v, err)
-	}
-	one := put(t, Open(s.dir), "", "one") // it has come, with a document
-	if _, err := s.Put("", doc("two"), mac, false); !errors.Is(err, ErrChanged) {
-		t.Fatal(err)
-	}
+	s := made(t, t.TempDir())
+	one := put(t, s, "", "one")
 	if err := os.WriteFile(s.docPath(one.Tag), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -129,8 +133,72 @@ func TestDamagedIsNoCopy(t *testing.T) {
 	}
 }
 
+// A folder on a drive that is not there is no empty one, and nothing is made in
+// its place.
+func TestFolderGone(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "drive")
+	s := made(t, dir)
+	one := put(t, s, "", "one")
+	if err := os.Rename(dir, dir+"2"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Get(); !errors.Is(err, ErrDamaged) {
+		t.Error(err)
+	}
+	if _, err := s.Wait(t.Context(), one.Tag); !errors.Is(err, ErrDamaged) {
+		t.Error(err)
+	}
+	if _, err := s.Put("", doc("two"), mac, false); !errors.Is(err, ErrDamaged) {
+		t.Error(err)
+	}
+	if err := s.SetLink(mac.Pin, ""); !errors.Is(err, ErrDamaged) {
+		t.Error(err)
+	}
+	if _, err := os.Stat(dir); err == nil {
+		t.Error("it made the folder")
+	}
+	if err := os.Rename(dir+"2", dir); err != nil {
+		t.Fatal(err)
+	}
+	if v, err := s.Get(); err != nil || v.Info != one {
+		t.Errorf("%v %v", v, err)
+	}
+}
+
+// Without a copy there is still a way to begin anew.
+func TestClear(t *testing.T) {
+	s := made(t, t.TempDir())
+	one := put(t, s, "", "one")
+	for _, index := range []string{"{", "null", "{}"} {
+		if err := os.WriteFile(filepath.Join(s.dir, indexName), []byte(index), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Create(); !errors.Is(err, ErrDamaged) {
+			t.Errorf("%s: %v", index, err)
+		}
+		if _, err := s.Put("", doc("two"), mac, false); !errors.Is(err, ErrDamaged) {
+			t.Errorf("%s: %v", index, err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(s.dir, indexName), []byte(`{"format":2}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Restore(one.Tag, ""); err == nil || errors.Is(err, ErrDamaged) {
+		t.Errorf("a newer version's: %v", err)
+	}
+	if err := s.Clear(); err != nil {
+		t.Fatal(err)
+	}
+	if two := put(t, s, "", "two"); two.Line == one.Line {
+		t.Error("the same line")
+	}
+	if tags, err := s.docs(); err != nil || len(tags) != 1 {
+		t.Errorf("%v %v", tags, err)
+	}
+}
+
 func TestOnlySealed(t *testing.T) {
-	s := Open(t.TempDir())
+	s := made(t, t.TempDir())
 	for _, d := range []string{``, `null`, `{}`, `{"format":9}`, `{"format":9,"policies":[]}`, `{"format":9,"sealed":{"key":"k","data":""}}`,
 		`{"format":9,"sealed":{"key":"k","data":"eA=="},"policies":[]}`, `{"format":9,"sealed":{"key":"k","data":"eA=="}}{}`,
 		`{"format":9,"sealed":{"key":"bank.example","data":"eA=="}}`, `{"format":9,"sealed":{"key":"k","data":"bank.example"}}`,
@@ -152,7 +220,7 @@ func TestOnlySealed(t *testing.T) {
 }
 
 func TestCopies(t *testing.T) {
-	s := Open(t.TempDir())
+	s := made(t, t.TempDir())
 	now := time.Date(2026, 12, 29, 0, 0, 0, 0, time.UTC)
 	s.now = func() time.Time { return now }
 	tag := ""
@@ -186,10 +254,10 @@ func TestCopies(t *testing.T) {
 	}
 	// The one that it replaced is a copy, though it is not an hour newer. What
 	// was put back is not kept twice, so that nothing gets lost by trying.
-	if all, err = s.Copies(); err != nil || len(all) != mostCopies || all[0] != newest.Info {
+	oldest := all[4]
+	if all, err = s.Copies(); err != nil || len(all) != mostCopies || all[0] != newest.Info || all[4] != oldest {
 		t.Errorf("%v %v", all, err)
 	}
-	back := got
 	for range 3 {
 		if got, err = s.Restore(all[1].Tag, "here"); err != nil {
 			t.Fatal(err)
@@ -197,7 +265,7 @@ func TestCopies(t *testing.T) {
 		if got, err = s.Restore(newest.Tag, "here"); err != nil {
 			t.Fatal(err)
 		}
-		if all, err = s.Copies(); err != nil || len(all) != mostCopies || all[0] != back || all[1] != newest.Info {
+		if all, err = s.Copies(); err != nil || len(all) != mostCopies || all[0] != newest.Info || all[4] != oldest {
 			t.Errorf("%v %v", all, err)
 		}
 	}
@@ -219,7 +287,7 @@ func TestCopies(t *testing.T) {
 }
 
 func TestOneIsFaster(t *testing.T) {
-	s := Open(t.TempDir())
+	s := made(t, t.TempDir())
 	first := put(t, s, "", "one")
 	var won int
 	var mu sync.Mutex
@@ -270,7 +338,7 @@ func served(s *Store, names map[string]string) http.Handler {
 }
 
 func TestAPI(t *testing.T) {
-	s := Open(t.TempDir())
+	s := made(t, t.TempDir())
 	names := map[string]string{mac.Pin: mac.Name, phone.Pin: phone.Name}
 	h := served(s, names)
 	if code, got := ask(t, h, mac, "GET", "/v1/sync", ""); code != 200 || got["tag"] != "" || got["doc"] != nil || got["link"] != "" {
@@ -335,7 +403,7 @@ func TestAPI(t *testing.T) {
 }
 
 func TestOneLink(t *testing.T) {
-	s := Open(t.TempDir())
+	s := made(t, t.TempDir())
 	names := map[string]string{mac.Pin: mac.Name, phone.Pin: phone.Name}
 	h := served(s, names)
 	link := func(by Device) string {

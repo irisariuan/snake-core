@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
+	"sync/atomic"
 	"time"
 )
 
@@ -19,8 +20,10 @@ import (
 //	                      -> as GET, without "doc"
 //	DELETE /v1/sync/link  it is not any more -> the same
 //
-// Without a document "tag" is "". "line" is Info.Line, "doc" what the devices
-// sealed. "link" says who the link is: "" (no device), "you" or "other", with
+// Without a document "tag" is "". "doc" is what the devices sealed.
+// A device saves "line" with what it remembers of the last round, and forgets
+// all that where it finds another one (Info.Line), or it deletes what others
+// still have. "link" says who the link is: "" (no device), "you" or "other", with
 // its name here in "link_name". A device that takes its place says that name in
 // "over", so that the person was asked about that one.
 //
@@ -72,6 +75,7 @@ func (s *Store) Routes(mux *http.ServeMux, o Options) {
 			h(w, r, by)
 		})
 	}
+	var logged atomic.Value // the last problem: the devices ask again and again
 	refuse := func(w http.ResponseWriter, err error) {
 		switch {
 		case errors.Is(err, ErrChanged):
@@ -83,7 +87,7 @@ func (s *Store) Routes(mux *http.ServeMux, o Options) {
 		case errors.Is(err, ErrNotSealed):
 			fail(w, http.StatusBadRequest, "", err)
 		default:
-			if o.Logf != nil {
+			if last := logged.Swap(err.Error()); o.Logf != nil && last != err.Error() {
 				o.Logf("sync: %v", err)
 			}
 			fail(w, http.StatusInternalServerError, "", errTrouble)
