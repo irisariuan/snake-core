@@ -1159,6 +1159,21 @@ func TestFollowedPolicyKeepsItsMITM(t *testing.T) {
 		if p := policyNamed(t, out, "My Bank"); !p.MITMHeld {
 			t.Errorf("led by a router's list: %+v %+v", p, out.RuleLists)
 		}
+		// The person takes them all, but not what waits already.
+		c.MITM.AcceptIncoming = true
+		out, _ = fitted(t, &c, m)
+		if p := policyNamed(t, out, "My Bank"); p.MITMHeld || !policyNamed(t, out, "Anime").MITMHeld {
+			t.Errorf("accepted: %+v", out.Policies)
+		}
+		m[testRouter].Policies.Policies[0].Name, m[testRouter].Policies.Policies[0].Domains = "Bank", []string{"bank.example"}
+		c.Policies = slices.Clone(c.Policies)
+		for i := range c.Policies {
+			c.Policies[i].MITMHeld = false
+		}
+		out, _ = fitted(t, &c, m)
+		if p := policyNamed(t, out, "Bank"); !p.MITMHeld {
+			t.Errorf("another policy with the id of one: %+v", p)
+		}
 	}
 	if err := makeOwn(c, m, policyNamed(t, c, "Anime").ID, false); err != nil {
 		t.Fatal(err)

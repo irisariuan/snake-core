@@ -431,15 +431,15 @@ func policyBefore(was *config.Config, p config.Policy) config.Policy {
 }
 
 // keepMITM puts back what settings sent as body lack because the app does not
-// know it: KeepBodies, OnlyWatched, the lists that policies share, and
+// know it: KeepBodies, OnlyWatched, AcceptIncoming, the lists that policies share, and
 // the policies' own lines, lists and content rules. One that empties a list
 // sends it empty; far: a computer that manages this one never does. From there
-// what is missing is always what it does not know, as it may change none of this. One that sets KeepBodies
-// or OnlyWatched back sends 0 or false. The rules used while new ones wait
+// what is missing is always what it does not know, as it may change none of this. One that sets KeepBodies,
+// OnlyWatched or AcceptIncoming back sends 0 or false. The rules used while new ones wait
 // (MITMAgreed) stay as well when they are not sent.
 func keepMITM(body []byte, was, now *config.Config, far bool) {
 	lists := slices.ContainsFunc(was.Policies, func(p config.Policy) bool { return p.HasMITM() })
-	if len(was.MITMLists) == 0 && !lists && was.MITM.KeepBodies == 0 && !was.MITM.OnlyWatched && !(far && (was.MITM.ECHAsSent || was.MITM.OpenECH)) {
+	if len(was.MITMLists) == 0 && !lists && was.MITM.KeepBodies == 0 && !was.MITM.OnlyWatched && !was.MITM.AcceptIncoming && !(far && (was.MITM.ECHAsSent || was.MITM.OpenECH)) {
 		return
 	}
 	var sent struct {
@@ -458,6 +458,9 @@ func keepMITM(body []byte, was, now *config.Config, far bool) {
 	}
 	if _, there := sent.MITM["only_watched"]; !there {
 		now.MITM.OnlyWatched = was.MITM.OnlyWatched
+	}
+	if _, there := sent.MITM["accept_incoming"]; !there {
+		now.MITM.AcceptIncoming = was.MITM.AcceptIncoming
 	}
 	if _, there := sent.MITM["ech_as_sent"]; !there && far {
 		now.MITM.ECHAsSent = was.MITM.ECHAsSent

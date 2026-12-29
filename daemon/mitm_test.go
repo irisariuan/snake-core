@@ -313,6 +313,13 @@ func TestPolicyMITM(t *testing.T) {
 	if code := put(true, func(c *config.Config) { c.Policies[0].MITMHeld = true }); code != http.StatusForbidden {
 		t.Errorf("let go from afar: %d", code)
 	}
+	if code := put(true, func(c *config.Config) { c.MITM.AcceptIncoming = true }); code != http.StatusForbidden {
+		t.Errorf("accepted from afar: %d", code)
+	}
+	put(false, func(c *config.Config) { c.MITM.AcceptIncoming = true })
+	if code := put(true, func(c *config.Config) { c.MITM.AcceptIncoming = false }); code != http.StatusOK || !d.Config().MITM.AcceptIncoming {
+		t.Errorf("an app that does not know it: %d", code) // false is left out
+	}
 	// Where a rule leads a site is another matter: the list waits.
 	lead := func(line string) func(*config.Config) {
 		return func(c *config.Config) { c.Policies[0].Domains = append(c.Policies[0].Domains, line) }

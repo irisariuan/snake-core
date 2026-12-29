@@ -62,6 +62,12 @@ type MITM struct {
 	// the newest are noted always. Headers and bodies are kept in neither
 	// case, only while live traffic is on.
 	OnlyWatched bool `json:"only_watched,omitempty"`
+	// AcceptIncoming has rules that come from elsewhere used at once, where
+	// they would wait for the person's yes: redirect: rules that a followed
+	// router changes, and in the apps new versions of MITMLists and rules
+	// from the person's other devices. What waits already goes on waiting,
+	// and what a computer that manages this one sends waits always.
+	AcceptIncoming bool `json:"accept_incoming,omitempty"`
 }
 
 // KeepAll is MITM.KeepBodies without a limit.
