@@ -500,6 +500,59 @@ func (x *DeviceSync) linkRoutes(view func(http.ResponseWriter, error)) {
 	})
 }
 
+// choiceRoutes are the calls for what is up to this device.
+func (x *DeviceSync) choiceRoutes(view func(http.ResponseWriter, error)) {
+	x.mux.HandleFunc("PUT /v1/sync/switches", func(w http.ResponseWriter, r *http.Request) {
+		var q struct {
+			Own    bool
+			Agreed []policysync.SwitchChange
+		}
+		// Each policy can be there once for each profile.
+		if !readUpTo(w, r, 4<<20, &q) {
+			return
+		}
+		if q.Own {
+			view(w, x.s.KeepSwitches())
+			return
+		}
+		ctx, stop := context.WithTimeout(r.Context(), syncNowWait)
+		defer stop()
+		left, err := x.s.ShareSwitches(ctx, q.Agreed)
+		if err != nil {
+			view(w, err)
+			return
+		}
+		writeJSON(w, struct {
+			deviceView
+			Changes []policysync.SwitchChange `json:"changes,omitempty"`
+		}{x.view(), left})
+	})
+	x.mux.HandleFunc("PUT /v1/sync/dns", func(w http.ResponseWriter, r *http.Request) {
+		var q struct {
+			Own   bool
+			Which string
+		}
+		if !readJSON(w, r, &q) {
+			return
+		}
+		if q.Own {
+			view(w, x.s.KeepDNS())
+			return
+		}
+		ctx, stop := context.WithTimeout(r.Context(), syncNowWait)
+		defer stop()
+		asks, err := x.s.ShareDNS(ctx, q.Which)
+		if err != nil {
+			view(w, err)
+			return
+		}
+		writeJSON(w, struct {
+			deviceView
+			Differs bool `json:"differs,omitempty"`
+		}{x.view(), asks})
+	})
+}
+
 func (x *DeviceSync) routes() {
 	view := func(w http.ResponseWriter, err error) {
 		switch {
@@ -565,6 +618,7 @@ func (x *DeviceSync) routes() {
 	if x.link {
 		x.linkRoutes(view)
 	} else {
+		x.choiceRoutes(view)
 		x.mux.HandleFunc("POST /v1/sync/anew", round(x.s.Anew))
 	}
 	x.mux.HandleFunc("POST /v1/sync/notes/clear", func(w http.ResponseWriter, r *http.Request) { view(w, x.s.ClearNotes()) })

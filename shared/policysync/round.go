@@ -136,7 +136,7 @@ func (in Round) Do() (*Result, error) {
 	kept := c
 	mask := func() {
 		if r.config = kept; in.OwnSwitches {
-			r.config = withSwitches(kept, r.theirs, r.state.Base, r.state.Local)
+			r.config = withSwitches(kept, r.theirs, r.state.Base, r.state.Local, false)
 		}
 	}
 	mask()

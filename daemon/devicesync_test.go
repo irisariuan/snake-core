@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -22,6 +23,7 @@ import (
 	"github.com/irisariuan/snake-core/shared/control"
 	"github.com/irisariuan/snake-core/shared/decide"
 	"github.com/irisariuan/snake-core/shared/homesync"
+	"github.com/irisariuan/snake-core/shared/policysync"
 	"github.com/irisariuan/snake-core/shared/snakeypair"
 	"github.com/irisariuan/snake-core/shared/synchome"
 )
@@ -179,6 +181,49 @@ func TestDeviceSync(t *testing.T) {
 	b.Ended(r)
 	b.has(t, "Two")
 
+	if v := call(b, "PUT", "/v1/sync/switches", map[string]any{"own": true}); !v.OwnSwitches {
+		t.Errorf("own switches: %+v", v)
+	}
+	if v := call(b, "PUT", "/v1/sync/dns", map[string]any{"own": true}); !v.OwnDNS {
+		t.Errorf("own DNS settings: %+v", v)
+	}
+	cfg, rev, err := b.read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Policies[0].Enabled, cfg.BlockDoT = !cfg.Policies[0].Enabled, "always"
+	const more = 120
+	for i := range more {
+		cfg.Policies = append(cfg.Policies, config.Policy{ID: 100 + i, Name: fmt.Sprint("A policy with a longer name ", i), Enabled: true, Exit: "direct", Domains: []string{fmt.Sprintf("more%d.example", i)}})
+	}
+	if _, err := b.save(cfg, rev); err != nil {
+		t.Fatal(err)
+	}
+	var again struct {
+		Changes []policysync.SwitchChange `json:"changes"`
+		Differs bool                      `json:"differs"`
+	}
+	callAPI(t, b.h, "PUT", "/v1/sync/switches", map[string]any{"own": false}, http.StatusOK, &again)
+	if len(again.Changes) != 1+more {
+		t.Fatalf("it does not say what changes: %+v", again)
+	}
+	if v := call(b, "PUT", "/v1/sync/switches", map[string]any{"own": false, "agreed": again.Changes}); v.OwnSwitches {
+		t.Error("the switches are not shared again")
+	}
+	callAPI(t, b.h, "PUT", "/v1/sync/dns", map[string]any{"own": false}, http.StatusOK, &again)
+	if !again.Differs {
+		t.Error("it does not ask which settings count")
+	}
+	if v := call(b, "PUT", "/v1/sync/dns", map[string]any{"own": false, "which": "there"}); v.OwnDNS {
+		t.Error("the DNS settings are not shared again")
+	}
+	if cfg, rev, err = b.read(); err != nil {
+		t.Fatal(err)
+	}
+	cfg.Policies = cfg.Policies[:len(cfg.Policies)-more]
+	if _, err := b.save(cfg, rev); err != nil {
+		t.Fatal(err)
+	}
 	if v := call(b, "PUT", "/v1/sync", map[string]any{"on": false}); v.On || v.Home == "" {
 		t.Errorf("%+v", v)
 	}
