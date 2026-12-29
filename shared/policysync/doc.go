@@ -95,6 +95,10 @@ type Doc struct {
 	Routers map[string]string `json:"routers"`
 	// Vault has the tunnels themselves, where the person chose that.
 	Vault *Sealed `json:"vault,omitempty"`
+	// Elsewhere are the tunnels (their ids) that the devices of Apple save in
+	// iCloud, in the document of the home device: a Link says which. They are
+	// not in Vault, but the exits go on naming them.
+	Elsewhere []string `json:"elsewhere,omitempty"`
 	// Moved are other ids for things in it, by those that they had: a Link found
 	// that both groups of devices have them. A device that knows such a thing by
 	// the old id goes on with the new one. iCloud's document has none.
@@ -138,7 +142,7 @@ func (k kind) field() string {
 // partNames are the parts of a document.
 var partNames = []string{
 	"format", "id", "count", "policies", "profiles", "folders", "lists", "mitm_lists", "extensions", "exits",
-	"global", "dns", "default_profile", "tunnels", "routers", "vault", "moved",
+	"global", "dns", "default_profile", "tunnels", "routers", "vault", "elsewhere", "moved",
 }
 
 // Read reads a document as it is stored, or says why it cannot be used here.
@@ -268,6 +272,7 @@ func (d *Doc) clone() *Doc {
 	}
 	c.Global, c.DNS = maps.Clone(c.Global), maps.Clone(c.DNS)
 	c.Tunnels, c.Routers, c.Moved = maps.Clone(c.Tunnels), maps.Clone(c.Routers), maps.Clone(c.Moved)
+	c.Elsewhere = slices.Clone(c.Elsewhere)
 	return &c
 }
 

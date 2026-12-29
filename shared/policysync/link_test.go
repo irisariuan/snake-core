@@ -3,6 +3,7 @@ package policysync
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"math/rand/v2"
 	"slices"
 	"strings"
@@ -30,7 +31,10 @@ func (g *groups) newID() string { g.ids++; return fmt.Sprintf("id-%020d", g.ids)
 func (g *groups) round(t *testing.T, w *world, d *device) bool {
 	t.Helper()
 	in := Round{Config: d.config, State: stored(d.state), Cloud: asRead(w.cloud), OwnSwitches: d.ownSwitches, OwnDNS: d.ownDNS, NewID: g.newID,
-		Removing: d.removing, Taking: d.taking}
+		Removing: d.removing, Taking: d.taking, Wished: d.wished, Shares: d.shares, Key: "k"}
+	if d.safe != nil {
+		in.Safe = d.safe
+	}
 	in.State.Here = slices.Concat(in.State.Here, d.staying)
 	r, err := in.Do()
 	if err != nil {
@@ -42,6 +46,10 @@ func (g *groups) round(t *testing.T, w *world, d *device) bool {
 		t.Fatal(err)
 	}
 	after, _ := json.Marshal(c)
+	if r.VaultProblem != nil {
+		t.Fatal(r.VaultProblem)
+	}
+	d.wished, d.shares = nil, nil
 	d.config, d.state, d.removing, d.taking, d.staying = c, r.Done, nil, nil, nil
 	if r.Uploads {
 		w.cloud = r.Doc
@@ -58,7 +66,15 @@ func (g *groups) join(t *testing.T, stop int) bool {
 	}
 	cloud, home := asRead(g.apple.cloud), asRead(g.others.cloud)
 	before, _ := json.Marshal([]any{cloud, home, g.link})
-	l, err := Link{State: g.link, Cloud: cloud, Home: home, NewID: g.newID}.Do()
+	saved := []string{}
+	if v := cloud.Vault; v != nil && !v.isRemoved() {
+		there, err := readVault(v.Data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		saved = append(saved, sorted(there.Tunnels)...)
+	}
+	l, err := Link{State: g.link, Cloud: cloud, Home: home, Saved: saved, Safe: openSafe{"k"}, NewID: g.newID}.Do()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -127,10 +143,10 @@ func contents(t *testing.T, d *Doc) string {
 // Whatever happens in the two groups, and wherever the link stops, in the end
 // both share the same.
 func TestLinkSettles(t *testing.T) {
-	for seed := range uint64(25) {
+	for seed := range uint64(50) {
 		t.Run(fmt.Sprint(seed), func(t *testing.T) {
 			t.Parallel()
-			g := newGroups(seed)
+			g, saving := newGroups(seed), seed%2 == 1
 			for step := range 40 {
 				w := g.apple
 				if g.apple.is(50) {
@@ -140,6 +156,9 @@ func TestLinkSettles(t *testing.T) {
 				d := *pick(w.dice, w.devices)
 				for range w.IntN(3) {
 					w.edit(d)
+				}
+				if saving {
+					w.save(d)
 				}
 				if w.cloud != nil {
 					w.old = append(w.old, w.cloud)
@@ -153,7 +172,15 @@ func TestLinkSettles(t *testing.T) {
 				}
 			}
 			g.settle(t)
-			if a, b := contents(t, g.apple.cloud), contents(t, g.others.cloud); a != b {
+			home, only := g.others.cloud, set{}
+			if home.Vault != nil {
+				l := Link{Safe: openSafe{"k"}, Saved: append([]string{}, home.Elsewhere...)}
+				var err error
+				if only, err = l.onlyAtHome(home, nil); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if a, b := contents(t, g.apple.cloud), contents(t, home.without(only).tidied()); a != b {
 				t.Fatalf("the groups differ:\n%s", difference(a, b))
 			}
 			for u := range g.others.cloud.Moved {
@@ -162,6 +189,35 @@ func TestLinkSettles(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// tidied has only the tunnels that something uses.
+func (d *Doc) tidied() *Doc {
+	used := d.usedTunnels()
+	maps.DeleteFunc(d.Tunnels, func(ref string, _ Tunnel) bool { return !used[ref] })
+	return d
+}
+
+// save has the device save some of its tunnels where it syncs, or no longer.
+func (w *world) save(d *device) {
+	if d.safe == nil {
+		if w.is(70) {
+			return
+		}
+		d.saves()
+	}
+	if t := pick(w.dice, d.config.Tunnels); t != nil {
+		if slices.Contains(d.state.Saved, t.ID) {
+			if w.is(20) {
+				d.state.Saved = filter(d.state.Saved, func(id string) bool { return id != t.ID })
+			}
+		} else if w.is(50) {
+			d.state.Saved, d.wished = append(d.state.Saved, t.ID), append(d.wished, t.ID)
+		}
+	}
+	if e := pick(w.dice, d.config.Exits); e != nil && w.is(15) {
+		d.shares = map[string]Share{e.UID: Share(w.of(string(ShareSaved), string(ShareNone), string(ShareAll)))}
 	}
 }
 
@@ -269,42 +325,179 @@ func TestLinkTwins(t *testing.T) {
 	}
 }
 
+// withTunnel has the policy of c use an exit with a tunnel.
+func withTunnel(t *testing.T, c *config.Config, name string, more ...string) *config.Config {
+	t.Helper()
+	c.Exits = []config.Exit{{ID: "e", Name: "Work"}}
+	for _, n := range append([]string{name}, more...) {
+		c.Tunnels = append(c.Tunnels, config.Tunnel{ID: "t-" + n, Name: n, Type: config.TypeWireGuard, Conf: "secret " + n, Enabled: true})
+		c.Exits[0].Tunnels = append(c.Exits[0].Tunnels, "t-"+n)
+	}
+	c.Policies[0].Exit = "e"
+	if err := c.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
+// saves has the device save these tunnels where it syncs.
+func (d *device) saves(names ...string) {
+	d.safe = openSafe{"k"}
+	if d.state.Vault == nil {
+		d.state.Vault = &VaultState{Fresh: true}
+	}
+	for _, n := range names {
+		d.state.Saved = append(d.state.Saved, "t-"+n)
+		d.wished = append(d.wished, "t-"+n)
+	}
+}
+
+func tunnelsIn(t *testing.T, d *Doc) string {
+	t.Helper()
+	if d.Vault == nil {
+		return "none"
+	}
+	if d.Vault.isRemoved() {
+		return "removed"
+	}
+	v, err := readVault(d.Vault.Data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []string
+	for _, f := range v.Tunnels {
+		out = append(out, f.text("name"))
+	}
+	slices.Sort(out)
+	return strings.Join(out, " ")
+}
+
+func namesIn(d *Doc) string {
+	var out []string
+	for _, ref := range d.Exits[0].texts("tunnels") {
+		out = append(out, d.Tunnels[ref].Name)
+	}
+	return strings.Join(out, " ")
+}
+
 // The tunnels that Apple devices save in iCloud do not go to the home device, and
 // the others leave their names in the exits.
 func TestLinkLeavesTheVault(t *testing.T) {
-	g, a, o := two(t, bank("a.example"), settings())
-	a.config.Exits = []config.Exit{{ID: "e", Name: "Work", Tunnels: []string{"t1"}}}
-	a.config.Tunnels = []config.Tunnel{{ID: "t1", Name: "Office", Type: config.TypeWireGuard, Conf: "secret", Enabled: true}}
-	a.config.Policies[0].Exit = "e"
-	if err := a.config.Validate(); err != nil {
-		t.Fatal(err)
-	}
-	r, err := Round{Config: a.config, State: State{Vault: &VaultState{Fresh: true}, Saved: []string{"t1"}}, Wished: []string{"t1"}, Key: "k", Safe: openSafe{"k"}, NewID: g.newID}.Do()
-	if err != nil || r.VaultProblem != nil {
-		t.Fatal(err, r.VaultProblem)
-	}
-	g.apple.cloud, g.apple.devices = r.Doc, nil
-	g.join(t, 0)
-	if v := g.others.cloud.Vault; v == nil || v.isRemoved() || len(v.Data) > 0 {
-		t.Fatalf("the home device has %v", v)
-	}
+	g, a, o := two(t, withTunnel(t, bank("a.example"), "Office"), settings())
+	a.saves("Office")
 	g.settle(t)
+	if got := tunnelsIn(t, g.others.cloud); got != "none" {
+		t.Fatal("the home device has", got)
+	}
+	before := g.apple.cloud.Vault
 	o.config.Policies[0].Domains = []string{"b.example"}
 	g.settle(t)
-	if e := g.apple.cloud.Exits[0]; len(e.texts("tunnels")) != 1 || !g.apple.cloud.Vault.same(r.Doc.Vault) {
-		t.Errorf("the exit lost its tunnel: %v", e)
+	if got := namesIn(g.apple.cloud); got != "Office" || !g.apple.cloud.Vault.same(before) {
+		t.Error("the exit lost its tunnel:", got)
 	}
 	if m := o.config.Exits[0].Missing; len(m) != 1 || m[0].Name != "Office" {
 		t.Errorf("missing: %v", m)
 	}
-	// Taken out of iCloud: the others hear that too.
+	// Taken out of iCloud: that is no word about the tunnels at home.
 	d := g.apple.cloud.clone()
 	d.Vault = removed()
 	d.Count++
 	g.apple.cloud = d
 	g.settle(t)
-	if !g.others.cloud.Vault.isRemoved() {
-		t.Errorf("%v", g.others.cloud.Vault)
+	if got := tunnelsIn(t, g.others.cloud); got != "none" || g.others.cloud.Elsewhere != nil {
+		t.Error(got, g.others.cloud.Elsewhere)
+	}
+}
+
+// Each group saves tunnels of its own: they stay apart, also in an exit that both
+// have, and iCloud does not hear the names of those at home.
+func TestLinkTwoVaults(t *testing.T) {
+	g, a, o := two(t, withTunnel(t, bank("a.example"), "Office"), settings())
+	second := &device{config: settings()}
+	if err := second.config.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	second.saves()
+	g.others.devices = append(g.others.devices, second)
+	a.saves("Office")
+	g.settle(t)
+
+	o.config.Tunnels = []config.Tunnel{{ID: "t-Attic", Name: "Attic", Type: config.TypeWireGuard, Conf: "secret Attic", Enabled: true}}
+	o.config.Exits[0].Tunnels = []string{"t-Attic"}
+	if err := o.config.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	o.saves("Attic")
+	check := func(what, atHome string) {
+		t.Helper()
+		g.settle(t)
+		if c, h := tunnelsIn(t, g.apple.cloud), tunnelsIn(t, g.others.cloud); c != "Office" || h != atHome {
+			t.Errorf("%s: in iCloud %q, at home %q", what, c, h)
+		}
+		if got := contents(t, g.apple.cloud); strings.Contains(got, "Attic") {
+			t.Errorf("%s: iCloud knows of the one at home:\n%s", what, got)
+		}
+		if got := namesIn(g.apple.cloud); got != "Office" {
+			t.Errorf("%s: iCloud's exit has %q", what, got)
+		}
+		if len(a.config.Tunnels) != 1 || len(a.config.Exits[0].Tunnels) != 1 {
+			t.Errorf("%s: the Mac has %v", what, a.config.Exits[0])
+		}
+	}
+	check("saved at home", "Attic")
+	if len(second.config.Tunnels) != 1 || len(second.config.Exits[0].Tunnels) != 1 || len(second.config.Exits[0].Missing) != 1 {
+		t.Errorf("the second device has %+v, %+v", second.config.Tunnels, second.config.Exits)
+	}
+	if got := namesIn(g.others.cloud); !strings.Contains(got, "Attic") || !strings.Contains(got, "Office") {
+		t.Error("the exit at home has", got)
+	}
+	if slices.Contains(g.others.cloud.Exits[0].texts(ownTunnels), atHome) || !slices.Contains(g.apple.cloud.Exits[0].texts(ownTunnels), atHome) {
+		t.Error("the marks:", g.others.cloud.Exits[0], g.apple.cloud.Exits[0])
+	}
+
+	a.config.Exits[0].Name = "Jobs"
+	check("changed in iCloud", "Attic")
+	if second.config.Exits[0].Name != "Jobs" || len(second.config.Exits[0].Tunnels) != 1 {
+		t.Errorf("%+v", second.config.Exits)
+	}
+	second.config.Policies[0].Domains = []string{"c.example"}
+	check("changed at home", "Attic")
+	second.config.Tunnels, second.config.Exits[0].Tunnels = nil, nil
+	if err := second.config.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	check("deleted at home", "")
+	if slices.Contains(g.apple.cloud.Exits[0].texts(ownTunnels), atHome) && len(o.config.Exits[0].Tunnels) == 0 {
+		t.Error("iCloud's exit still waits for a tunnel at home")
+	}
+}
+
+// What both groups saved, each for itself, is one tunnel in the exits.
+func TestLinkSameTunnelInBoth(t *testing.T) {
+	g, a, o := two(t, withTunnel(t, bank("a.example"), "Office"), withTunnel(t, bank("a.example"), "Office"))
+	a.saves("Office")
+	o.saves("Office")
+	g.settle(t)
+	if c, h := tunnelsIn(t, g.apple.cloud), tunnelsIn(t, g.others.cloud); c != "Office" || h != "Office" {
+		t.Errorf("in iCloud %q, at home %q", c, h)
+	}
+	for _, d := range []*Doc{g.apple.cloud, g.others.cloud} {
+		if len(d.Exits) != 1 || namesIn(d) != "Office" || len(d.Tunnels) != 1 {
+			t.Error(contents(t, d))
+		}
+	}
+	for _, d := range []*device{a, o} {
+		if len(d.config.Tunnels) != 1 || len(d.config.Exits[0].Tunnels) != 1 || len(d.config.Exits[0].Missing) != 0 {
+			t.Errorf("%+v", d.config.Exits)
+		}
+	}
+}
+
+// Without a word about iCloud's tunnels the link does nothing.
+func TestLinkNeedsSaved(t *testing.T) {
+	d := &Doc{Format: Format, ID: "a", Vault: &Sealed{Key: "k", Data: []byte("x")}}
+	if _, err := (Link{Cloud: d, NewID: func() string { return "n" }}).Do(); err != ErrNoSaved {
+		t.Error(err)
 	}
 }
 

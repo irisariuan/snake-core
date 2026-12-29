@@ -168,7 +168,7 @@ func (d *Doc) same(o *Doc) bool {
 		}
 	}
 	return d.Format == o.Format && d.ID == o.ID && d.Count == o.Count && d.Global.same(o.Global) && d.DNS.same(o.DNS) &&
-		d.DefaultProfile == o.DefaultProfile && maps.Equal(d.Tunnels, o.Tunnels) && maps.Equal(d.Routers, o.Routers) && maps.Equal(d.Moved, o.Moved) && d.Vault.same(o.Vault)
+		d.DefaultProfile == o.DefaultProfile && maps.Equal(d.Tunnels, o.Tunnels) && maps.Equal(d.Routers, o.Routers) && maps.Equal(d.Moved, o.Moved) && slices.Equal(d.Elsewhere, o.Elsewhere) && d.Vault.same(o.Vault)
 }
 
 func (s *Sealed) same(o *Sealed) bool {
