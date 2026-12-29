@@ -251,8 +251,14 @@ func TestRemoveTunnelsLater(t *testing.T) {
 	}
 }
 
-// What another device saves since is not taken out with it.
+// What another device saves since is not taken out with it, also not when the
+// next answer gets lost as well.
 func TestRemoveTunnelsOnce(t *testing.T) {
+	t.Run("one lost", func(t *testing.T) { removeOnce(t, false) })
+	t.Run("two lost", func(t *testing.T) { removeOnce(t, true) })
+}
+
+func removeOnce(t *testing.T, again bool) {
 	a, b := pairs(t, "Office")
 	ok(t, a.SaveTunnels([]string{"t-Office"}, true))
 	a.goes("Office")
@@ -264,6 +270,10 @@ func TestRemoveTunnelsOnce(t *testing.T) {
 	b.edit(func(c *config.Config) { c.Tunnels = append(c.Tunnels, tunnel("New")) })
 	ok(t, b.SaveTunnels([]string{"t-New"}, true))
 	b.goes("Office")
+	if again {
+		a.edit(func(c *config.Config) { c.Policies[0].Domains = append(c.Policies[0].Domains, "more.example") })
+		a.loses()
+	}
 	a.goes("Office")
 	b.goes("Office")
 	if v := b.View().Tunnels; !a.there() || !v.On || len(v.Saved) != 1 || a.View().Tunnels.On {

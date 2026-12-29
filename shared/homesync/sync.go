@@ -784,10 +784,12 @@ func (s *Sync) try(ctx context.Context) (again bool, err error) {
 		in.State.Vault = nil
 	}
 	removing, removed := k.Tunnel.Removing && in.Cloud.HasTunnels(), ""
+	// They were out already: what is there now is another device's, or nothing.
+	out := k.Tunnel.Removing && in.Cloud != nil && !removing
 	if removing {
 		removed = in.Cloud.VaultID(keys)
-		// Else it was out already, and those are another device's new ones.
 		removing = k.Sent == nil || k.Sent.Removed == "" || k.Sent.Removed == removed
+		out = !removing
 	}
 	if !removing {
 		removed = ""
@@ -838,6 +840,9 @@ func (s *Sync) try(ctx context.Context) (again bool, err error) {
 			k.Paused = nil
 		}
 		k.Tunnel = k.Tunnel.pulled(r)
+		if out {
+			k.Tunnel.Removing = false // Sent, which tells it, may be replaced now
+		}
 		if ended {
 			k.Tunnel.Wishes = nil
 		}
