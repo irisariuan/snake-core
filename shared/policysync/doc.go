@@ -2,8 +2,8 @@
 // document that they share, what becomes of it when several devices changed
 // something (Merge), and what a device does to keep up with it (Round). It is
 // what SnakeKit's Sync folder (snake-app) does through iCloud, for every place
-// where such a document can lie. It has no part in how the document gets there
-// or is sealed.
+// where such a document can lie. Keys seals it as it is sealed in iCloud. How it
+// gets there is up to others.
 //
 // Both must come to the same result: a change here belongs there too, and
 // TestSameAsSwift and TestRoundsAsSwift compare them. Different on purpose:
