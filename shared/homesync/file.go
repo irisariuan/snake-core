@@ -32,7 +32,9 @@ type kept struct {
 	State policysync.State `json:"state"`
 	Tag   string           `json:"tag,omitempty"`
 	Line  string           `json:"line,omitempty"`
-	// Sent is what holds if the last document arrived without an answer.
+	// Sent is what holds if the last document arrived without an answer. Where
+	// another device wrote since, this one cannot tell: then what it changed
+	// meanwhile meets its own document as another device's.
 	Sent *sent `json:"sent,omitempty"`
 	// Tunnels are the servers of the home device, for the way to it from away.
 	Tunnels synchome.Tunnels `json:"tunnels"`

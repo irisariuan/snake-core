@@ -577,6 +577,50 @@ func TestAnswerLost(t *testing.T) {
 	}
 }
 
+// With a connection that stays open: one that fails on the way does not leave it
+// waiting for others, and what passes by itself is tried again.
+func TestStuckAndWatching(t *testing.T) {
+	was := stuckWait
+	stuckWait = 100 * time.Millisecond
+	h := newHome(t)
+	t.Cleanup(func() { stuckWait = was }) // first of all: after the devices end
+	a, b := newDevice(t, "One"), newDevice(t)
+	t.Cleanup(b.Close)
+	a.join(h, "A", nil)
+	a.now("One")
+	b.o.Watch = true
+	var fail atomic.Bool
+	dial := b.o.Dial
+	b.o.Dial = func(ctx context.Context, c control.Computer, t synchome.Tunnels) (net.Conn, error) {
+		if fail.CompareAndSwap(true, false) {
+			return nil, errors.New("no network")
+		}
+		return dial(ctx, c, t)
+	}
+	b.again()
+	b.refuse = errors.New("disk full")
+	b.join(h, "B", a)
+	b.Start()
+	eventually(t, "refused", func() bool { return strings.Contains(b.View().Problem, "disk full") })
+	b.mu.Lock()
+	b.refuse = nil
+	b.mu.Unlock()
+	eventually(t, "tried again", func() bool { return b.has() == "One" })
+	b.mu.Lock()
+	b.refuse = errors.New("disk full")
+	b.mu.Unlock()
+	a.edit(func(c *config.Config) { add(c, "Two") })
+	a.now("One Two")
+	eventually(t, "refused again", func() bool { return strings.Contains(b.View().Problem, "disk full") })
+	b.mu.Lock()
+	b.refuse = nil
+	b.mu.Unlock()
+	fail.Store(true)
+	b.edit(func(c *config.Config) { add(c, "Mine") })
+	b.NetworkChanged()
+	eventually(t, "goes on", func() bool { return b.has() == "Mine One Two" && b.View().Problem == "" })
+}
+
 // A device without the key sees who hands it over, does not read the document
 // again and again, and knows the way from away after a new start.
 func TestWhatItHears(t *testing.T) {

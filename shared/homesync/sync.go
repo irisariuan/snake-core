@@ -150,6 +150,8 @@ type Sync struct {
 		tag, version string
 		err          error
 		until        time.Time
+		// now: it is why the last round failed.
+		now bool
 	}
 	// anew: the next round puts what is here in the place of what it cannot open.
 	anew bool
@@ -249,7 +251,7 @@ func (s *Sync) run() {
 func (s *Sync) isStuck() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.stuck.err != nil
+	return s.stuck.now
 }
 
 // pause waits for a word (true), or d; 0: only for a word.
@@ -272,12 +274,19 @@ func (s *Sync) pause(d time.Duration) bool {
 // watch returns once there is a change on either side, or why it cannot tell.
 func (s *Sync) watch() error {
 	for {
+		wait := watchWait
 		s.mu.Lock()
+		if s.stuck.now {
+			wait = min(wait, time.Until(s.stuck.until))
+		}
 		tag, gen := s.heard.Tag, s.gen
 		c, err := s.reach()
 		s.mu.Unlock()
 		if err != nil {
 			return err
+		}
+		if wait <= 0 {
+			return nil // time for another try
 		}
 		ctx, stop := context.WithCancel(s.ctx)
 		kicked, done := false, make(chan struct{})
@@ -291,7 +300,7 @@ func (s *Sync) watch() error {
 			}
 		}()
 		began := time.Now()
-		a, err := c.Get(ctx, tag, watchWait)
+		a, err := c.Get(ctx, tag, wait)
 		stop()
 		<-done
 		if kicked {
@@ -304,7 +313,7 @@ func (s *Sync) watch() error {
 		if a.Tag != tag {
 			return nil
 		}
-		if time.Since(began) < watchWait/2 {
+		if wait == watchWait && time.Since(began) < watchWait/2 {
 			return errors.New("the home device does not wait for a change")
 		}
 	}
@@ -523,8 +532,8 @@ func (s *Sync) Client() (*synchome.Client, error) {
 	return s.reach()
 }
 
-// Now syncs, also what this device could not use before, and returns once both sides are the
-// same or it failed.
+// Now syncs, also what this device could not use before, and returns once both
+// sides are the same or it failed.
 func (s *Sync) Now(ctx context.Context) error {
 	s.mu.Lock()
 	s.stuck.err, s.settled.tag = nil, ""
@@ -561,6 +570,9 @@ func (s *Sync) round(ctx context.Context) error {
 		return err
 	}
 	asked := ctx
+	s.mu.Lock()
+	s.stuck.now = false
+	s.mu.Unlock()
 	for range tries {
 		var again bool
 		if again, err = s.try(ctx); !again {
@@ -621,7 +633,11 @@ func (s *Sync) try(ctx context.Context) (again bool, err error) {
 			s.hear(gen, a)
 			if stuck.err == nil {
 				s.finished(gen)
+				return false, nil
 			}
+			s.mu.Lock()
+			s.stuck.now = s.gen == gen
+			s.mu.Unlock()
 			return false, stuck.err
 		}
 	} else if a, err = client.Get(ctx, "", 0); err != nil {
@@ -633,6 +649,7 @@ func (s *Sync) try(ctx context.Context) (again bool, err error) {
 		defer s.mu.Unlock()
 		if s.gen == gen {
 			s.stuck.tag, s.stuck.version, s.stuck.err, s.stuck.until = a.Tag, version, err, time.Now().Add(stuckWait)
+			s.stuck.now = true
 		}
 		return err
 	}
