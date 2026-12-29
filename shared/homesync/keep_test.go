@@ -43,6 +43,16 @@ func (d *device) keep(what policysync.Ref, here bool, answer, want string) *poli
 	return ask
 }
 
+// here is what is only on this device.
+func (d *device) here() (items []policysync.KeptItem, waits []policysync.Waiting) {
+	d.t.Helper()
+	got, err := d.Here()
+	if err != nil {
+		d.t.Fatal(err)
+	}
+	return slices.DeleteFunc(got.Items, func(i policysync.KeptItem) bool { return !i.Here }), got.Waits
+}
+
 func site(name, site string) func(*config.Config) {
 	return func(c *config.Config) {
 		for i := range c.Policies {
@@ -100,9 +110,8 @@ func TestKeepHere(t *testing.T) {
 	if !a.hasSite("One", "a.example") || !b.hasSite("One", "b.example") {
 		t.Fatal("a change went over")
 	}
-	got, err := b.Here()
-	if err != nil || len(got.Items) != 1 || got.Items[0].Name != "One" || !got.Items[0].There || len(got.Waits) != 0 {
-		t.Fatal(got, err)
+	if items, waits := b.here(); len(items) != 1 || items[0].Name != "One" || !items[0].There || len(waits) != 0 {
+		t.Fatal(items, waits)
 	}
 
 	// Theirs again.
@@ -214,9 +223,9 @@ func TestKeepFolderAndExit(t *testing.T) {
 	if len(a.policy("Two").Lists) > 0 {
 		t.Fatal("a list that the others do not have")
 	}
-	got, err := b.Here()
-	if err != nil || len(got.Items) != 1 || len(got.Waits) != 1 || got.Waits[0].Name != "Two" || got.Waits[0].Why[0].Kind != policysync.WhyUses || *got.Waits[0].Why[0].Item != (policysync.Ref{Kind: "list", ID: "L"}) {
-		t.Fatalf("%+v %v", got, err)
+	items, waits := b.here()
+	if len(items) != 1 || len(waits) != 1 || waits[0].Name != "Two" || waits[0].Why[0].Kind != policysync.WhyUses || *waits[0].Why[0].Item != (policysync.Ref{Kind: "list", ID: "L"}) {
+		t.Fatalf("%+v %+v", items, waits)
 	}
 	b.keep(policysync.Ref{Kind: "list", ID: "L"}, false, "", "")
 	both("One Three Two", "One Three Two")
@@ -253,8 +262,8 @@ func TestKeepIsSafe(t *testing.T) {
 		}
 		b.keep(b.ref("New"), true, "", policysync.AskKeep)
 		b.keep(b.ref("New"), true, policysync.KeepThere, "")
-		if got, err := b.Here(); err != nil || !got.Items[0].There {
-			t.Error(got, err)
+		if items, _ := b.here(); len(items) != 1 || !items[0].There {
+			t.Error(items)
 		}
 		b.edit(remove("New"))
 		a.now("New One")

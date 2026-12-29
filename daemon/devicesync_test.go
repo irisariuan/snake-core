@@ -240,7 +240,7 @@ func TestDeviceSync(t *testing.T) {
 		call(b, "PUT", "/v1/sync/items", what(here, answer))
 		var got policysync.KeptHere
 		callAPI(t, b.h, "GET", "/v1/sync/items", nil, http.StatusOK, &got)
-		if now, _, err := b.read(); err != nil || now.Policies[0].OnlyHere != here || (len(got.Items) == 1) != here {
+		if now, _, err := b.read(); err != nil || now.Policies[0].OnlyHere != here || !slices.ContainsFunc(got.Items, func(i policysync.KeptItem) bool { return i.Kind == "policy" && i.Here == here }) {
 			t.Errorf("here %v: %+v %v", here, got, err)
 		}
 	}

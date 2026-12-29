@@ -405,16 +405,19 @@ func (k keeper) share(f thing, all []thing, answer string, newID func() string) 
 	return Kept{}, errNoAnswer
 }
 
-// KeptHere is what an app shows of all this.
+// KeptHere is what an app shows of all this: everything that can be kept here,
+// and what waits because something is.
 type KeptHere struct {
 	Items []KeptItem `json:"items"`
 	Waits []Waiting  `json:"waits"`
 }
 
-// KeptItem is something that is only on this device.
+// KeptItem is something that can be only on this device.
 type KeptItem struct {
 	Ref
 	Name string `json:"name"`
+	// Here: it is.
+	Here bool `json:"here,omitempty"`
 	// Folder is the one that keeps it here, "" if it is kept by itself.
 	Folder string `json:"folder,omitempty"`
 	// There: the other devices have a version of their own.
@@ -459,9 +462,10 @@ func WhatIsHere(c *config.Config, known Known) KeptHere {
 		if f.router {
 			continue
 		}
-		if outer := k.keptIn(f.folder); *f.mark || outer != "" {
-			out.Items = append(out.Items, KeptItem{Ref: f.ref, Name: f.name, Folder: outer, There: k.isThere(f.item), Taking: k.isTaking(f.item)})
-		}
+		outer := k.keptIn(f.folder)
+		out.Items = append(out.Items, KeptItem{
+			Ref: f.ref, Name: f.name, Here: *f.mark || outer != "", Folder: outer, There: k.isThere(f.item), Taking: k.isTaking(f.item),
+		})
 	}
 	h := &here{whole: k.c}
 	for _, p := range c.Policies {
