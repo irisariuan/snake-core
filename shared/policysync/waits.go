@@ -40,18 +40,39 @@ func sameContent(a, b []config.ContentRule) bool {
 	return len(a) == 0 && len(b) == 0 || reflect.DeepEqual(a, b)
 }
 
-// opensMore: p may open or change something that old, the same policy, did
-// not: it has other rules, or it is for other traffic and they are not only
-// names (content rules would change that traffic too). Both are given with the
-// lines of their lists.
-func opensMore(p, old config.Policy) bool {
-	if !slices.Equal(p.MITM, old.MITM) || !sameContent(p.Content, old.Content) {
+// opensMore: p of the settings c may open or change something that old, the
+// same policy in the settings was, did not: it has other rules, or it is for
+// other traffic and they are not only names (content rules would change that
+// traffic too).
+func opensMore(c *config.Config, p config.Policy, was *config.Config, old config.Policy) bool {
+	all := withListLines(c, p)
+	if !slices.Equal(all.MITM, withListLines(was, old).MITM) || !sameContent(p.Content, old.Content) {
 		return true
 	}
-	return !takesSame(p, old) && (p.TakesNothing() || len(p.Content) > 0 || !allPlain(p.MITM))
+	return !sameTraffic(c, p, was, old) && (p.TakesNothing() || len(p.Content) > 0 || !allPlain(all.MITM))
 }
 
-// takesSame: they are for the same traffic.
+// sameTraffic: they are for the same traffic, also by what is in their rule
+// lists.
+func sameTraffic(c *config.Config, p config.Policy, was *config.Config, old config.Policy) bool {
+	return takesSame(p, old) && !slices.ContainsFunc(p.Lists, func(n string) bool { return !slices.Equal(listRules(c, n), listRules(was, n)) })
+}
+
+// listRules are the rules in a rule list.
+func listRules(c *config.Config, name string) []string {
+	i := ruleList(c.RuleLists, name)
+	if i < 0 {
+		return nil
+	}
+	l := c.RuleLists[i]
+	all := slices.Concat(l.Domains, l.CIDRs)
+	for _, n := range l.ASNs {
+		all = append(all, strconv.Itoa(n))
+	}
+	return all
+}
+
+// takesSame: they name the same traffic.
 func takesSame(p, old config.Policy) bool {
 	return p.AllTraffic == old.AllTraffic && slices.Equal(p.Apps, old.Apps) && slices.Equal(p.ExcludeApps, old.ExcludeApps) &&
 		slices.Equal(p.Domains, old.Domains) && slices.Equal(p.ASNs, old.ASNs) && slices.Equal(p.CIDRs, old.CIDRs) && slices.Equal(p.Lists, old.Lists)
@@ -82,14 +103,14 @@ func opensMoreHere(c *config.Config, p config.Policy, was *config.Config, old co
 		return true
 	}
 	led := setOf(was.Redirects(old))
-	return slices.ContainsFunc(c.Redirects(p), func(l string) bool { return !led[l] }) || !takesSame(p, old) && (p.TakesNothing() || !allPlain(mine))
+	return slices.ContainsFunc(c.Redirects(p), func(l string) bool { return !led[l] }) || !sameTraffic(c, p, was, old) && (p.TakesNothing() || !allPlain(mine))
 }
 
 // needsYes says whether the person has to agree to the MITM rules of p, which
 // is of the settings c, when it was old in the settings was (nil: it is new).
 func needsYes(c *config.Config, p config.Policy, was *config.Config, old *config.Policy) bool {
 	all := withListLines(c, p)
-	if len(p.MITM)+len(p.Content)+len(p.MITMLists) > 0 && (old == nil || old.MITMHeld || opensMore(all, withListLines(was, *old))) {
+	if len(p.MITM)+len(p.Content)+len(p.MITMLists) > 0 && (old == nil || old.MITMHeld || opensMore(c, p, was, *old)) {
 		return true
 	}
 	// Nor where a redirect: rule leads a site that it opens, or what it opens by
@@ -124,22 +145,7 @@ func goingOn(c *config.Config, p config.Policy, was *config.Config, old *config.
 	} else if old.MITMAgreed != nil {
 		a = *old.MITMAgreed
 	}
-	// What is in its rule lists is traffic too.
-	inLists := func(c *config.Config) (out [][]string) {
-		for _, n := range p.Lists {
-			var all []string
-			if i := ruleList(c.RuleLists, n); i >= 0 {
-				l := c.RuleLists[i]
-				all = slices.Concat(l.Domains, l.CIDRs)
-				for _, n := range l.ASNs {
-					all = append(all, strconv.Itoa(n))
-				}
-			}
-			out = append(out, all)
-		}
-		return out
-	}
-	if !takesSame(p, *old) || !slices.EqualFunc(inLists(c), inLists(was), slices.Equal) {
+	if !sameTraffic(c, p, was, *old) {
 		// Only rules that are names of sites say the same for other traffic.
 		a.Content = nil
 		a.Lines = filter(a.Lines, isPlainName)

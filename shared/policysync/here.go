@@ -36,6 +36,8 @@ type here struct {
 	policies, profiles                           map[int]bool
 	exits, folders, lists, mitmLists, extensions set
 	off                                          map[int]bool // kept policies that are off now
+
+	asked map[string]asksFor // by asks
 }
 
 // hereInput is what a round knows of it.
@@ -538,6 +540,18 @@ func (h *here) holdBack() {
 	s.Policies = slices.DeleteFunc(s.Policies, func(p config.Policy) bool { return h.policies[p.ID] })
 }
 
+func (h *here) asks(name string) asksFor {
+	a, ok := h.asked[name]
+	if !ok {
+		if h.asked == nil {
+			h.asked = map[string]asksFor{}
+		}
+		a = asks(name)
+		h.asked[name] = a
+	}
+	return a
+}
+
 // hasProblem: a policy that is on all devices cannot be shared as it is.
 func (h *here) hasProblem(p config.Policy, there items) bool {
 	c := h.whole
@@ -558,7 +572,7 @@ func (h *here) hasProblem(p config.Policy, there items) bool {
 	}) || slices.ContainsFunc(c.MITMLists, func(l config.MITMList) bool {
 		return l.OnlyHere && slices.Contains(q.MITMLists, l.Name) && !there[item(mitmLists, l.Name)]
 	}) || slices.ContainsFunc(c.Extensions, func(x config.Extension) bool {
-		return x.OnlyHere && x.From == nil && !there[item(extensions, match.ExtensionKey(x.Name))] && asks(x.Name).uses(q)
+		return x.OnlyHere && x.From == nil && !there[item(extensions, match.ExtensionKey(x.Name))] && h.asks(x.Name).uses(q)
 	}) || isBroaderElsewhere(c, p)
 }
 
@@ -864,12 +878,9 @@ func (h *here) askAgain(c *config.Config, moved map[string]string) {
 			open[l.Name] = true
 		}
 	}
-	sites, known := set{}, set{}
-	for _, l := range w.RuleLists {
-		known[strings.Join(l.Domains, "\n")] = true
-	}
+	sites := set{}
 	for _, l := range c.RuleLists {
-		if !known[strings.Join(l.Domains, "\n")] {
+		if !slices.Equal(listRules(c, l.Name), listRules(w, l.Name)) {
 			sites[l.Name] = true
 		}
 	}

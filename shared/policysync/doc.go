@@ -186,6 +186,13 @@ func Read(data []byte) (*Doc, error) {
 	if json.Unmarshal(data, d) != nil {
 		return nil, ErrUnreadable
 	}
+	if d.Count < 0 || d.Count > 1<<53 {
+		return nil, ErrUnreadable
+	}
+	// These two are there without being in it.
+	if slices.ContainsFunc(d.Exits, func(f Fields) bool { return f.text("uid") == directID || f.text("uid") == blockID }) {
+		return nil, ErrUnreadable
+	}
 	for k := range kinds {
 		list, seen := d.list(k), set{}
 		for i, f := range *list {

@@ -5,7 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"maps"
+	"reflect"
 	"slices"
+	"strings"
+	"sync"
 
 	"github.com/irisariuan/snake-core/shared/config"
 	"github.com/irisariuan/snake-core/shared/match"
@@ -223,10 +226,83 @@ func (f Fields) tidied() Fields {
 	return out
 }
 
+var (
+	wordsLock sync.Mutex
+	words     = map[reflect.Type]set{}
+)
+
+// wordsOf are the names of all JSON fields in t, at any depth.
+func wordsOf(t reflect.Type) set {
+	wordsLock.Lock()
+	defer wordsLock.Unlock()
+	if out := words[t]; out != nil {
+		return out
+	}
+	out, seen := set{}, map[reflect.Type]bool{}
+	var walk func(reflect.Type)
+	walk = func(t reflect.Type) {
+		switch t.Kind() {
+		case reflect.Pointer, reflect.Slice, reflect.Array, reflect.Map:
+			walk(t.Elem())
+		case reflect.Struct:
+			if seen[t] {
+				return
+			}
+			seen[t] = true
+			for i := range t.NumField() {
+				f := t.Field(i)
+				n, _, _ := strings.Cut(f.Tag.Get("json"), ",")
+				if n == "" && f.IsExported() && !f.Anonymous {
+					n = f.Name
+				}
+				if n != "" && n != "-" {
+					out[n] = true
+				}
+				walk(f.Type)
+			}
+		}
+	}
+	walk(t)
+	words[t] = out
+	return out
+}
+
+// spelledAs: no field, at any depth, is one of the words but for its case. Go
+// would read it as that word, also where the word itself was taken out because
+// other devices have no say in it.
+func (f Fields) spelledAs(words set) bool {
+	var ok func(any) bool
+	ok = func(v any) bool {
+		switch v := v.(type) {
+		case Fields:
+			return v.spelledAs(words)
+		case []any:
+			return !slices.ContainsFunc(v, func(x any) bool { return !ok(x) })
+		}
+		return true
+	}
+	for k, v := range f {
+		if !words[k] {
+			for w := range words {
+				if strings.EqualFold(k, w) {
+					return false
+				}
+			}
+		}
+		if !ok(v) {
+			return false
+		}
+	}
+	return true
+}
+
 // into reads the fields as a thing of the settings. One left out could send
 // traffic past a policy, so what cannot be read ends the round.
 func into[T any](f Fields) (T, error) {
 	var out T
+	if !f.spelledAs(wordsOf(reflect.TypeFor[T]())) {
+		return out, ErrUnreadable
+	}
 	data, err := json.Marshal(f)
 	if err == nil {
 		err = json.Unmarshal(data, &out)

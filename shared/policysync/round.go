@@ -17,6 +17,9 @@ import (
 //   - A tunnel to save for all devices goes in Saved and Wished, and leaves
 //     both when the person takes that back.
 //   - What stays on this device while the others keep it goes in Here.
+//   - Wished, Shares, Removing and Taking are given again until a round with
+//     them is Done: Pulled says nothing of them (what is left of Shares is in
+//     the result). Wished also while there is a VaultProblem.
 //   - Sharing tunnels begins with a new Vault, with Fresh, and ends with none
 //     and nothing in Saved. It ends too when another device took them all out
 //     (Vault.Seen, not Fresh, and the document's vault is removed).

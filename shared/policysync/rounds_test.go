@@ -165,6 +165,19 @@ type goDevices struct {
 	last   map[int]*Result
 }
 
+// stored is what a device reads that kept s.
+func stored(s State) State {
+	data, err := json.Marshal(s)
+	var out State
+	if err == nil {
+		err = json.Unmarshal(data, &out)
+	}
+	if err != nil {
+		panic(err)
+	}
+	return out
+}
+
 func (g *goDevices) round(q roundQuestion) roundAnswer {
 	if q.First || g.states == nil {
 		g.states, g.last = map[int]State{}, map[int]*Result{}
@@ -172,9 +185,9 @@ func (g *goDevices) round(q roundQuestion) roundAnswer {
 	if r := g.last[q.Device]; r != nil {
 		switch q.Keep {
 		case "pulled":
-			g.states[q.Device] = r.Pulled
+			g.states[q.Device] = stored(r.Pulled)
 		case "done":
-			g.states[q.Device] = r.Done
+			g.states[q.Device] = stored(r.Done)
 		}
 	}
 	s := g.states[q.Device]
@@ -202,9 +215,29 @@ func (g *goDevices) round(q roundQuestion) roundAnswer {
 	if len(q.Staying) > 0 {
 		s.Here = slices.Concat(s.Here, q.Staying)
 	}
+	cloud := q.Cloud
+	if cloud != nil {
+		// As it is stored.
+		data, err := cloud.Data()
+		if err == nil {
+			cloud, err = Read(data)
+		}
+		if err != nil {
+			panic(err)
+		}
+	}
+	before, err := json.Marshal(s)
+	if err != nil {
+		panic(err)
+	}
+	defer func() {
+		if after, _ := json.Marshal(s); !bytes.Equal(before, after) {
+			panic("the round changed the state that it was given")
+		}
+	}()
 	n := 0
 	r, err := Round{
-		Config: q.Config, State: s, Cloud: q.Cloud, Wished: q.Wished, Shares: q.Shares, OwnSwitches: q.OwnSwitches, OwnDNS: q.OwnDNS,
+		Config: q.Config, State: s, Cloud: cloud, Wished: q.Wished, Shares: q.Shares, OwnSwitches: q.OwnSwitches, OwnDNS: q.OwnDNS,
 		Removing: q.Removing, Taking: q.Taking, Key: q.Key, Safe: openSafe(q.Keys),
 		NewID: func() string {
 			n++
@@ -1223,8 +1256,16 @@ func TestRoundsAsSwift(t *testing.T) {
 					w, g := newWorld(rand.New(rand.NewPCG(s, 11))), &goDevices{}
 					for range rounds {
 						k, q := w.next()
+						want := ask(q)
+						asked, err := json.Marshal(q)
+						if err != nil {
+							t.Fatal(err)
+						}
 						got := g.round(q)
-						if want := ask(q); want != nil {
+						if again, _ := json.Marshal(q); !bytes.Equal(asked, again) {
+							t.Fatalf("round %d changed what it was given", q.Step)
+						}
+						if want != nil {
 							if a, b := got.plain(t), want.plain(t); a != b {
 								showRound(q, a, b)
 								t.Fatalf("round %d (%s, %s):\n%s", q.Step, got.Error, want.Error, difference(a, b))

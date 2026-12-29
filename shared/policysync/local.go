@@ -177,8 +177,11 @@ func localOf(c *config.Config, brought fromRouters) *Doc {
 		}
 	}
 	for _, l := range c.MITMLists {
+		// One that stays for a router's policy (apply.mitmLists) is not shared.
 		// What waits for a yes, or got a no, is about this device alone.
-		d.MITMLists = append(d.MITMLists, fieldsFrom(l).without("waiting", "skipped"))
+		if !l.OnlyHere {
+			d.MITMLists = append(d.MITMLists, fieldsFrom(l).without("waiting", "skipped"))
+		}
 	}
 	for _, x := range c.Extensions {
 		if x.From == nil {
@@ -280,6 +283,7 @@ func roomForLists(c *config.Config, names set) {
 			if p.From == nil || p.From.Router != l.From.Router {
 				continue
 			}
+			p.Lists = slices.Clone(p.Lists)
 			for k, n := range p.Lists {
 				if n == old {
 					p.Lists[k] = l.Name

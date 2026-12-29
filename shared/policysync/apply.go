@@ -40,6 +40,9 @@ func (a apply) do() (*config.Config, error) {
 	c := clone(a.config)
 	roomForFolders(c, setOf(keys(a.doc.Folders, "name")))
 	roomForLists(c, setOf(keys(a.doc.Lists, "name")))
+	// was is as before, with these names.
+	was := *a.config
+	was.RuleLists = c.RuleLists
 	brought := routersOf(c)
 	if err := a.doc.DNS.putDNS(c); err != nil {
 		return nil, err
@@ -92,7 +95,7 @@ func (a apply) do() (*config.Config, error) {
 		}
 	}
 	c.RuleLists = ruleLists
-	open, err := a.mitmLists(c, brought)
+	open, err := a.mitmLists(c, &was, brought)
 	if err != nil {
 		return nil, err
 	}
@@ -121,8 +124,8 @@ func (a apply) do() (*config.Config, error) {
 // mitmLists puts in the document's. It returns those with other lines now while
 // a version waited here, or with the version that was turned down here: their
 // policies ask.
-func (a apply) mitmLists(c *config.Config, brought fromRouters) (open set, err error) {
-	was, open := a.config, set{}
+func (a apply) mitmLists(c, was *config.Config, brought fromRouters) (open set, err error) {
+	open = set{}
 	moved := movedLists(was.MITMLists, a.doc)
 	before := map[string]string{}
 	for old, n := range moved {
@@ -162,11 +165,13 @@ func (a apply) mitmLists(c *config.Config, brought fromRouters) (open set, err e
 			if n := moved[name]; n != "" {
 				p.MITMLists[k] = n
 			} else if gone := mitmList(was.MITMLists, name); mitmList(c.MITMLists, name) < 0 && gone >= 0 {
-				// Deleted elsewhere, but in use here: it stays.
-				c.MITMLists = append(c.MITMLists, was.MITMLists[gone])
+				// Deleted elsewhere, but in use here: it stays, for this device.
+				l := was.MITMLists[gone]
+				l.OnlyHere = true
+				c.MITMLists = append(c.MITMLists, l)
 			}
 		}
-		if opensMore(withListLines(c, *p), withListLines(was, old)) {
+		if opensMore(c, *p, was, old) {
 			p.MITMHeld = true
 		}
 		if a.accepts && !old.MITMHeld && !intersects(p.MITMLists, open) {
@@ -223,7 +228,7 @@ func (a apply) policies(c *config.Config, brought fromRouters, exit func(string)
 	// The copies of policies that waited, made of a clash, wait too.
 	waited := set{}
 	for _, p := range was.Policies {
-		if p.MITMHeld {
+		if p.MITMHeld && p.UID != "" { // a router's have none
 			waited[p.UID] = true
 		}
 	}
