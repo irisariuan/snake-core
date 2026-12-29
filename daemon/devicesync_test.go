@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -231,9 +232,25 @@ func TestDeviceSyncHere(t *testing.T) {
 	if v.Here {
 		t.Error("a device that does not sync is its own home device")
 	}
+	callAPI(t, d.Handler(), "PUT", "/v1/sync/home", map[string]any{"on": false}, http.StatusOK, nil)
+	if callAPI(t, s.h, "POST", "/v1/sync/now", nil, http.StatusOK, &v); !strings.Contains(v.Problem, "switched off") {
+		t.Errorf("%q", v.Problem)
+	}
 	callAPI(t, s.h, "DELETE", "/v1/sync", nil, http.StatusOK, nil)
 	devices()
 	s.has(t, "One")
+
+	// Pressed twice.
+	on()
+	callAPI(t, s.h, "POST", "/v1/sync/here", map[string]any{"name": strings.Repeat("long", 40)}, http.StatusBadRequest, nil)
+	var both sync.WaitGroup
+	for range 2 {
+		both.Go(func() {
+			s.h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("POST", "/v1/sync/here", strings.NewReader(`{"name":"Desk"}`)))
+		})
+	}
+	both.Wait()
+	devices("Desk")
 }
 
 // It saves only over what it read.

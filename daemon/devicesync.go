@@ -57,6 +57,7 @@ type DeviceSync struct {
 	// homes and keys are the pairings in progress, with a home device and with
 	// a device that has the key.
 	homes, keys joinStore
+	joining     sync.Mutex // this computer with itself, or it ends that
 
 	mu sync.Mutex
 	d  *Daemon // that routes now, nil: none does
@@ -209,10 +210,43 @@ const syncNowWait = 25 * time.Second
 func (x *DeviceSync) dial(ctx context.Context, home control.Computer) (_ net.Conn, err error) {
 	defer caught(x.off.log.Logf, "connecting to the home device", &err)
 	if c := x.here(home); c != nil {
-		// Never out of this computer, and the port may be another one since.
-		return new(net.Dialer).DialContext(ctx, "tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(c.TCPPort())))
+		return x.dialHere(ctx, c)
 	}
 	return x.dialNear(ctx, home.Addr)
+}
+
+// dialHere connects to this computer's own home device, set up as c. The port that
+// devices use is not for that: on Windows its socket is bound to the network's
+// interface.
+func (x *DeviceSync) dialHere(ctx context.Context, c *control.Config) (net.Conn, error) {
+	d := x.daemon()
+	if d == nil {
+		return nil, errStopped
+	}
+	if !c.On {
+		return nil, errors.New("syncing through this computer is switched off")
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return nil, err
+	}
+	defer ln.Close()
+	mine, err := new(net.Dialer).DialContext(ctx, "tcp", ln.Addr().String())
+	if err != nil {
+		return nil, err
+	}
+	for {
+		theirs, err := ln.Accept()
+		if err != nil {
+			mine.Close()
+			return nil, err
+		}
+		if theirs.RemoteAddr().String() == mine.LocalAddr().String() {
+			go d.sync.Take(theirs)
+			return mine, nil
+		}
+		theirs.Close() // another program's
+	}
 }
 
 // leaveHere takes this computer off the list of its own home device, where it had
@@ -256,6 +290,9 @@ func (x *DeviceSync) here(home control.Computer) *control.Config {
 // joinHere has this computer sync through itself: its own home device lets it in
 // without icons, as both are here.
 func (x *DeviceSync) joinHere(name string) error {
+	if name != "" && !snakeypair.GoodName(strings.TrimSpace(name)) {
+		return snakeypair.ErrBadName
+	}
 	d := x.daemon()
 	if d == nil {
 		return errStopped
@@ -414,6 +451,8 @@ func (x *DeviceSync) routes() {
 	})
 	x.mux.HandleFunc("DELETE /v1/sync", func(w http.ResponseWriter, r *http.Request) {
 		x.waits.Stop(pair.SyncKey)
+		x.joining.Lock()
+		defer x.joining.Unlock()
 		home, had := x.s.Home()
 		err := x.s.Disconnect()
 		if err == nil && had && x.here(home) != nil {
@@ -457,7 +496,12 @@ func (x *DeviceSync) routes() {
 	}
 	x.mux.HandleFunc("POST /v1/sync/here", func(w http.ResponseWriter, r *http.Request) {
 		var q struct{ Name string }
-		if readJSON(w, r, &q) && mayPair(w) {
+		if !readJSON(w, r, &q) {
+			return
+		}
+		x.joining.Lock()
+		defer x.joining.Unlock()
+		if mayPair(w) {
 			view(w, x.joinHere(q.Name))
 		}
 	})
