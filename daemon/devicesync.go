@@ -2,15 +2,11 @@ package daemon
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"io/fs"
 	"net"
 	"net/http"
 	"net/netip"
-	"os"
 	"runtime"
 	"slices"
 	"strconv"
@@ -71,7 +67,7 @@ func SyncsDevices() bool { return runtime.GOOS != "darwin" && runtime.GOOS != "i
 func NewDeviceSync(path string, log *Log) *DeviceSync {
 	x := &DeviceSync{off: &Offline{path: path, asn: asnLists{dir: asnDir(path)}, log: log}, mux: http.NewServeMux()}
 	x.s = homesync.New(homesync.Options{
-		Path: homesync.Path(path), Read: x.read, Save: x.save, Dial: x.dial,
+		Path: homesync.Path(path), Read: x.read, Save: x.save, Dial: x.dial, Away: x.dialAway,
 		// A phone's battery is worth more than hearing of a change at once.
 		Watch: runtime.GOOS != "android",
 		Logf:  log.Logf, Caught: caught,
@@ -141,17 +137,18 @@ func (x *DeviceSync) daemon() *Daemon {
 	return x.d
 }
 
-// Changed says that the settings of this device were saved.
+// Changed says that the settings of this device were saved. Like NetworkChanged it
+// does not wait: the caller may hold the locks of a Daemon, and x may be writing.
 func (x *DeviceSync) Changed() {
 	if x != nil {
-		x.s.Changed()
+		go x.s.Changed()
 	}
 }
 
 // NetworkChanged says that this device is on another network, or has one again.
 func (x *DeviceSync) NetworkChanged() {
 	if x != nil {
-		x.s.NetworkChanged()
+		go x.s.NetworkChanged()
 	}
 }
 
@@ -161,88 +158,66 @@ func (x *DeviceSync) read() (*config.Config, string, error) {
 		cfg, err := copyConfig(now)
 		return cfg, rev, err
 	}
-	settingsMu.Lock()
-	defer settingsMu.Unlock()
-	return x.saved()
+	return x.off.settingsAt()
 }
 
-// saved is the file's settings, named by what is in it. settingsMu is held.
-func (x *DeviceSync) saved() (_ *config.Config, _ string, err error) {
-	defer caught(x.off.log.Logf, "reading the settings", &err)
-	b, err := os.ReadFile(x.off.path)
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return nil, "", err
-	}
-	cfg, err := config.Load(x.off.path)
-	if err != nil {
-		// What is wrong may name what is in them.
-		return nil, "", errors.New("the settings of this device cannot be read")
-	}
-	sum := sha256.Sum256(b)
-	return cfg, hex.EncodeToString(sum[:]), nil
-}
-
-func (x *DeviceSync) save(cfg *config.Config, over string) (string, error) {
-	x.mu.Lock()
-	if d := x.d; d != nil {
-		x.mu.Unlock() // it takes long: tunnels open
-		rev, err := d.SetConfigAt(cfg, over)
+func (x *DeviceSync) save(cfg *config.Config, over string) (rev string, err error) {
+	defer caught(x.off.log.Logf, "saving what was synced", &err)
+	defer func() {
 		if errors.Is(err, errConfigChanged) || errors.Is(err, errStopped) {
 			err = homesync.ErrMoved
 		}
-		return rev, err
+	}()
+	if d := x.daemon(); d != nil {
+		return d.SetConfigAt(cfg, over)
 	}
+	x.mu.Lock()
 	defer x.mu.Unlock() // no Daemon starts with what is there now
-	settingsMu.Lock()
-	defer settingsMu.Unlock()
-	_, now, err := x.saved()
-	if err != nil {
-		return "", err
+	if x.d != nil {
+		return "", errConfigChanged
 	}
-	if now != over {
-		return "", homesync.ErrMoved
-	}
-	s, err := readFollowStore(x.off.path)
-	if err != nil {
-		return "", err
-	}
-	if err := x.off.saveLocked(cfg, s, s.Routers); err != nil {
-		return "", err
-	}
-	_, now, err = x.saved()
-	return now, err
+	return x.off.SetConfigAt(cfg, over)
 }
+
+// Paired says that this device syncs, so its settings may change at any time.
+func (x *DeviceSync) Paired() bool { return x != nil && x.s.View().Home != "" }
 
 // syncNowWait is how long an app waits for a round: it goes on after that.
 const syncNowWait = 25 * time.Second
 
-// homeDialWait is how long the home device has to answer at its address before
-// the tunnel to it is tried.
-const homeDialWait = 3 * time.Second
+// dial connects to the home device at its address, outside the capture.
+func (x *DeviceSync) dial(ctx context.Context, home control.Computer) (_ net.Conn, err error) {
+	defer caught(x.off.log.Logf, "connecting to the home device", &err)
+	return x.dialNear(ctx, home.Addr)
+}
 
-// dial connects to the home device: at its address, else by a tunnel of this
-// device that ends at it.
-func (x *DeviceSync) dial(ctx context.Context, home control.Computer, t synchome.Tunnels) (_ net.Conn, err error) {
+func (x *DeviceSync) dialNear(ctx context.Context, addr string) (net.Conn, error) {
+	if d := x.daemon(); d != nil {
+		return d.localDial(ctx, addr)
+	}
+	return new(net.Dialer).DialContext(ctx, "tcp", addr)
+}
+
+var errNoWay = errors.New("no tunnel of this device leads to the home device")
+
+// dialAway connects by a tunnel of this device that ends at the home device.
+func (x *DeviceSync) dialAway(ctx context.Context, home control.Computer, t synchome.Tunnels) (_ net.Conn, err error) {
 	defer caught(x.off.log.Logf, "connecting to the home device", &err)
 	d := x.daemon()
 	if d == nil {
-		return new(net.Dialer).DialContext(ctx, "tcp", home.Addr)
+		return nil, errNoWay
 	}
 	tun := d.tunnelTo(t)
 	if tun == nil {
-		return d.localDial(ctx, home.Addr)
+		return nil, errNoWay
 	}
-	near, stop := context.WithTimeout(ctx, homeDialWait)
-	c, err := d.localDial(near, home.Addr)
-	stop()
-	if err == nil {
-		return c, nil
-	}
+	err = errNoWay
 	for _, addr := range homeAddrs(home.Addr, tun) {
 		try, stop := context.WithTimeout(ctx, computerDialWait)
-		c, e := tun.DialContext(try, "tcp", addr.String())
+		var c net.Conn
+		c, err = tun.DialContext(try, "tcp", addr.String())
 		stop()
-		if e == nil {
+		if err == nil {
 			return c, nil
 		}
 	}
@@ -301,9 +276,6 @@ func (d *Daemon) tunnelTo(to synchome.Tunnels) running {
 	return nil
 }
 
-// Tests put a stand-in here.
-var findSyncHomes = snakeypair.FindSyncHomes
-
 func (x *DeviceSync) routes() {
 	view := func(w http.ResponseWriter, err error) {
 		switch {
@@ -343,7 +315,7 @@ func (x *DeviceSync) routes() {
 	// What goes wrong in a round is in the View.
 	round := func(do func(context.Context) error) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
-			if x.s.View().Home == "" {
+			if v := x.s.View(); v.Home == "" && v.FileError == "" {
 				view(w, homesync.ErrNoHome)
 				return
 			}
@@ -358,21 +330,21 @@ func (x *DeviceSync) routes() {
 	x.mux.HandleFunc("POST /v1/sync/notes/clear", func(w http.ResponseWriter, r *http.Request) { view(w, x.s.ClearNotes()) })
 
 	x.mux.HandleFunc("GET /v1/sync/nearby", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, findSyncHomes(r.Context(), 2*time.Second))
+		writeJSON(w, snakeypair.FindSyncHomes(r.Context(), 2*time.Second))
 	})
 	x.mux.HandleFunc("POST /v1/sync/pair", func(w http.ResponseWriter, r *http.Request) {
+		v := x.s.View()
+		if v.FileError != "" {
+			fail(w, http.StatusConflict, v.FileError)
+			return
+		}
 		// One that does not let this device in any more may do so again.
-		if v := x.s.View(); v.Home != "" && v.Needs != homesync.NeedsPairing {
+		if v.Home != "" && v.Needs != homesync.NeedsPairing {
 			view(w, homesync.ErrHasHome)
 			return
 		}
 		joinPairing(w, r, &x.homes, func(ctx context.Context, where string, o snakeypair.JoinOptions) (*snakeypair.Joining, error) {
-			o.Dial = func(ctx context.Context, addr string) (net.Conn, error) {
-				if d := x.daemon(); d != nil {
-					return d.localDial(ctx, addr)
-				}
-				return new(net.Dialer).DialContext(ctx, "tcp", addr)
-			}
+			o.Dial = x.dialNear
 			return snakeypair.JoinSync(ctx, where, o)
 		})
 	})

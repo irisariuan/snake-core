@@ -146,8 +146,10 @@ func serverRevision(r *http.Request) (string, error) {
 	return rev, nil
 }
 
-// configAt is a source of the API whose configuration has a revision (a
-// running Daemon: a computer that manages it may change it as well).
+// configAt is a source of the API whose configuration has a revision, as others
+// may change it too: a running Daemon (a computer that manages it), and an
+// Offline once DeviceSync does something. Before that an Offline tells none:
+// apps from before the sync know by it that nothing is routed.
 type configAt interface {
 	ConfigAt() (*config.Config, string)
 	SetConfigAt(cfg *config.Config, revision string) (string, error)
@@ -168,6 +170,14 @@ func readConfig(w http.ResponseWriter, r *http.Request) ([]byte, bool) {
 	return body, err == nil
 }
 
+func revised(d api) configAt {
+	if o, ok := d.(*Offline); ok && !o.Devices.Paired() {
+		return nil
+	}
+	ca, _ := d.(configAt)
+	return ca
+}
+
 func handler(d api) http.Handler {
 	mux := http.NewServeMux()
 	followRoutes(mux, d)
@@ -178,8 +188,8 @@ func handler(d api) http.Handler {
 	// longer the current one, or cannot be told; its answer has the
 	// "revision" it made. (Not the status's config_revision: another
 	// change can have come since.) Not a header: phones' calls have none.
-	ca, _ := d.(configAt)
 	mux.HandleFunc("GET /v1/config", func(w http.ResponseWriter, r *http.Request) {
+		ca := revised(d)
 		if ca == nil {
 			writeJSON(w, d.Config())
 			return
@@ -215,7 +225,7 @@ func handler(d api) http.Handler {
 			fail(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		made := ""
+		made, ca := "", revised(d)
 		if control.FromController(r) && setsMITM(d.Config(), cfg) {
 			fail(w, http.StatusForbidden, onlyHere)
 			return

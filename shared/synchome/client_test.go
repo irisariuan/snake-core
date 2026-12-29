@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"runtime"
 	"strings"
 	"sync"
@@ -399,4 +400,28 @@ func TestHandOverEnds(t *testing.T) {
 	mac.Close()
 	phone.Close()
 	eventually(t, "no goroutine left", func() bool { return runtime.NumGoroutine() <= before })
+}
+
+// Somebody else at the home device's address does not keep it from the next way.
+func TestNextWay(t *testing.T) {
+	all, _ := home(t, "Phone")
+	phone := all["Phone"]
+	there := phone.ways[0]
+	other := httptest.NewTLSServer(http.NotFoundHandler())
+	defer other.Close()
+	portal := func(ctx context.Context) (net.Conn, error) {
+		return new(net.Dialer).DialContext(ctx, "tcp", other.Listener.Addr().String())
+	}
+	nowhere := func(context.Context) (net.Conn, error) { return nil, errors.New("nowhere") }
+	for _, first := range []func(context.Context) (net.Conn, error){portal, nowhere} {
+		phone.ways = []func(context.Context) (net.Conn, error){first, there}
+		if _, err := phone.Get(t.Context(), "", 0); err != nil {
+			t.Error(err)
+		}
+		phone.Close()
+	}
+	phone.ways = []func(context.Context) (net.Conn, error){nowhere, portal}
+	if _, err := phone.Get(t.Context(), "", 0); err == nil || !strings.Contains(err.Error(), "nowhere") {
+		t.Error(err)
+	}
 }

@@ -28,7 +28,7 @@ Calls marked **C** are also open to a paired device that manages this computer
 | `POST /v1/restart` | | Ends the helper, so that the system starts it again |
 | `POST /v1/pause` | C | Lets everything go directly: `{"minutes": N}`, 0 until resumed |
 | `POST /v1/resume` | C | Ends the pause |
-| `GET /v1/config` | C | The settings, with their `revision` |
+| `GET /v1/config` | C | The settings, with their `revision`. While routing is stopped there is one only if this device syncs its policies (see below), as they may change then too |
 | `PUT /v1/config` | C | Replaces all settings. With `?revision=` it answers 409 if they changed since. See "What is only on this device" |
 | `GET /v1/policies` | C | The policies' switches |
 | `POST /v1/policies/{id}` | C | Switches one |
@@ -156,7 +156,7 @@ devices they are not there: those sync through iCloud.
 | `POST /v1/sync/now` | | Syncs at once. A problem is in the answer |
 | `POST /v1/sync/anew` | | Puts what is on this device in the place of what it cannot open. The other devices then need this one's key |
 | `POST /v1/sync/notes/clear` | | The person has seen the notes |
-| `GET /v1/sync/nearby`, `POST /v1/sync/pair` | | Finds a home device that waits for a device, and pairs with it: `{"where": "address", "name": "this device"}` |
+| `GET /v1/sync/nearby`, `POST /v1/sync/pair` | | Finds a home device that waits for a device, and pairs with it: `{"where": "address", "name": "this device"}`. With the same one again the key stays. For another one, `DELETE /v1/sync` comes first |
 | `POST /v1/sync/pair/{id}/answer` | | Sends the icons that the person entered. Wrong ones: `{"error"}` |
 | `GET /v1/sync/key/give`, `POST /v1/sync/key/give` | | Hands this device's key over to another one: the answer has the icons to enter there |
 | `POST /v1/sync/key/give/{id}/answer`, `POST /v1/sync/key/give/{id}/cancel` | | The second stops it. The first is refused: no icons are compared here |
@@ -164,6 +164,10 @@ devices they are not there: those sync through iCloud.
 
 Away from home it goes through a Snakey or WireGuard tunnel of this device that ends at
 the home device, if a policy uses that tunnel and routing runs.
+
+Once a device syncs, its settings can change at any time, also while routing is stopped.
+So an app that saves them names the `revision` that it read. Without it, a save deletes
+what came meanwhile, here and then on the other devices.
 
 ## HTTPS interception
 

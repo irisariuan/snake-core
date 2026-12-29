@@ -8,11 +8,15 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/irisariuan/snake-core/platform"
 	"github.com/irisariuan/snake-core/shared/config"
+	"github.com/irisariuan/snake-core/shared/control"
+	"github.com/irisariuan/snake-core/shared/decide"
 	"github.com/irisariuan/snake-core/shared/homesync"
 	"github.com/irisariuan/snake-core/shared/snakeypair"
 	"github.com/irisariuan/snake-core/shared/synchome"
@@ -253,5 +257,90 @@ func TestDeviceSyncAway(t *testing.T) {
 		if s := "[" + strings.Join(got, " ") + "]"; s != want {
 			t.Errorf("%s: %s", addr, s)
 		}
+	}
+}
+
+// Once this device syncs, its settings have a revision while nothing is routed
+// too: an app that saves over what came from another device is told.
+func TestStoppedRevisions(t *testing.T) {
+	path := saveConfig(t)
+	os.WriteFile(filepath.Join(filepath.Dir(path), "stopped"), nil, 0o600)
+	sw, err := NewSwitch(path, func() (platform.System, error) { return nil, errors.New("no interface in this test") }, t.Logf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(sw.Close)
+	if sw.devices == nil { // Apple's
+		sw.devices = NewDeviceSync(path, sw.log)
+	}
+	off, err := NewOffline(path, sw.log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	off.Devices = sw.devices
+	for _, h := range []http.Handler{sw.Handler(), off.Handler()} {
+		if b := callAPI(t, h, "GET", "/v1/config", nil, http.StatusOK, nil); strings.Contains(b, `"revision"`) {
+			t.Error("a revision that apps from before the sync do not expect")
+		}
+	}
+	if err := sw.devices.s.Connect(control.Computer{Name: "Home", Addr: "127.0.0.1:1", Pin: "x"}); err != nil {
+		t.Fatal(err)
+	}
+	for i, h := range []http.Handler{sw.Handler(), off.Handler()} {
+		cfg := map[string]any{}
+		callAPI(t, h, "GET", "/v1/config", nil, http.StatusOK, &cfg)
+		put := "/v1/config?revision=" + cfg["revision"].(string)
+		came, now, _ := sw.devices.read()
+		came.Policies = append(came.Policies, config.Policy{ID: 50 + i, Name: "Came " + itoa(i), Action: config.ActionDirect, Domains: []string{"came.example"}})
+		if _, err := sw.devices.save(came, now); err != nil {
+			t.Fatal(err)
+		}
+		callAPI(t, h, "PUT", put, cfg, http.StatusConflict, nil)
+		callAPI(t, h, "GET", "/v1/config", nil, http.StatusOK, &cfg)
+		cfg["mode"] = config.ModeConnected
+		callAPI(t, h, "PUT", "/v1/config?revision="+cfg["revision"].(string), cfg, http.StatusOK, nil)
+		if c, _, _ := sw.devices.read(); c.Policies[len(c.Policies)-1].Name != "Came "+itoa(i) || c.Mode != config.ModeConnected {
+			t.Errorf("%+v", c.Policies)
+		}
+	}
+}
+
+// A mistake that a policy from another device leads to is an error here.
+func TestDeviceSyncMistake(t *testing.T) {
+	s := newSharing(t, "One")
+	d, err := s.Starting(func() (*Daemon, error) { return Start(s.path, newWatchSys(), t.Logf) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(d.Close)
+	one := compile
+	defer func() { compile = one }()
+	cfg, now, _ := s.read()
+	cfg.Policies[0].Name = "Two"
+	d.applying.Lock() // the start is done with it
+	compile = func(*config.Config, decide.ASNPrefixes) *decide.Engine { panic("a mistake") }
+	d.applying.Unlock()
+	if _, err := s.save(cfg, now); !errors.Is(err, ErrMistake) {
+		t.Error(err)
+	}
+}
+
+// A file that cannot be read stops a pairing before it begins.
+func TestDeviceSyncDamaged(t *testing.T) {
+	s := newSharing(t)
+	if err := os.WriteFile(homesync.Path(s.path), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	x := NewDeviceSync(s.path, NewLog(t.Logf))
+	t.Cleanup(x.Close)
+	h := x.Over(http.NotFoundHandler())
+	callAPI(t, h, "POST", "/v1/sync/pair", map[string]any{"where": "127.0.0.1"}, http.StatusConflict, nil)
+	var v homesync.View
+	if callAPI(t, h, "POST", "/v1/sync/now", nil, http.StatusOK, &v); v.FileError == "" {
+		t.Errorf("%+v", v)
+	}
+	v = homesync.View{}
+	if callAPI(t, h, "DELETE", "/v1/sync", nil, http.StatusOK, &v); v.FileError != "" {
+		t.Errorf("%+v", v)
 	}
 }

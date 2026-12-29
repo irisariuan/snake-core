@@ -305,10 +305,20 @@ func (s *Switch) status() any {
 }
 
 // saveStopped saves cfg, which an app sent as body, while nothing is routed. It
-// returns the answer's code for an error.
-func (s *Switch) saveStopped(body []byte, cfg *config.Config) (int, error) {
+// returns the answer's code for an error. rev, if there is one, is what the change
+// was made from.
+func (s *Switch) saveStopped(body []byte, cfg *config.Config, rev string) (int, error) {
 	settingsMu.Lock()
 	defer settingsMu.Unlock()
+	if rev != "" {
+		_, now, err := s.devices.off.savedLocked()
+		if err != nil {
+			return http.StatusInternalServerError, err
+		}
+		if now != rev {
+			return http.StatusConflict, errConfigChanged
+		}
+	}
 	if was, err := config.Load(s.path); err == nil {
 		keepMITM(body, was, cfg, false)
 		keepExtensions(body, was, cfg)
@@ -380,9 +390,18 @@ func (s *Switch) Handler() http.Handler {
 				fail(w, http.StatusInternalServerError, err.Error())
 				return
 			}
+			if s.devices.Paired() { // it may change them too
+				cfg, rev := s.devices.off.ConfigAt()
+				writeJSON(w, struct {
+					*config.Config
+					Revision string `json:"revision"`
+				}{cfg, rev})
+				return
+			}
 			writeJSON(w, cfg)
 		case r.Method == http.MethodPut && r.URL.Path == "/v1/config":
-			if r.URL.Query().Has("revision") { // there is none while stopped
+			rev := r.URL.Query().Get("revision")
+			if r.URL.Query().Has("revision") && !s.devices.Paired() { // there is none while stopped
 				fail(w, http.StatusConflict, errConfigChanged.Error())
 				return
 			}
@@ -395,7 +414,7 @@ func (s *Switch) Handler() http.Handler {
 				fail(w, http.StatusBadRequest, err.Error())
 				return
 			}
-			if code, err := s.saveStopped(body, cfg); err != nil {
+			if code, err := s.saveStopped(body, cfg, rev); err != nil {
 				fail(w, code, err.Error())
 				return
 			}

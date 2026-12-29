@@ -28,14 +28,15 @@ const callWait = time.Minute
 // Client is a device's side of the API.
 type Client struct {
 	tls  *tls.Config
-	dial func(context.Context) (net.Conn, error)
+	ways []func(context.Context) (net.Conn, error)
 	http *http.Client
 }
 
 // NewClient makes one. conf has the device's key and that of the home device
-// (control.Computer.TLS), and dial connects to it.
-func NewClient(conf *tls.Config, dial func(context.Context) (net.Conn, error)) *Client {
-	c := &Client{tls: conf, dial: dial}
+// (control.Computer.TLS). ways connect to it: the next one is tried when one leads
+// nowhere, or to somebody else.
+func NewClient(conf *tls.Config, ways ...func(context.Context) (net.Conn, error)) *Client {
+	c := &Client{tls: conf, ways: ways}
 	c.http = &http.Client{Transport: &http.Transport{
 		DialTLSContext:  func(ctx context.Context, _, _ string) (net.Conn, error) { return c.connect(ctx) },
 		IdleConnTimeout: time.Minute,
@@ -50,8 +51,32 @@ func NewClient(conf *tls.Config, dial func(context.Context) (net.Conn, error)) *
 // than new ones would.
 func (c *Client) Close() { c.http.CloseIdleConnections() }
 
+// wayWait is how long a way may take when there is another one.
+const wayWait = 5 * time.Second
+
+// connect returns the error of the first way: that is the usual one.
 func (c *Client) connect(ctx context.Context) (net.Conn, error) {
-	conn, err := c.dial(ctx)
+	var first error
+	for i, way := range c.ways {
+		try, stop := ctx, context.CancelFunc(func() {})
+		if i < len(c.ways)-1 {
+			try, stop = context.WithTimeout(ctx, wayWait)
+		}
+		conn, err := c.connectBy(try, way)
+		stop()
+		if err == nil {
+			return conn, nil
+		}
+		first = cmp.Or(first, err)
+		if ctx.Err() != nil {
+			break
+		}
+	}
+	return nil, first
+}
+
+func (c *Client) connectBy(ctx context.Context, way func(context.Context) (net.Conn, error)) (net.Conn, error) {
+	conn, err := way(ctx)
 	if err != nil {
 		return nil, err
 	}

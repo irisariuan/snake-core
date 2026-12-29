@@ -74,7 +74,7 @@ type Doc struct {
 	ID string `json:"id,omitempty"`
 	// Count goes up each time it is written: one with a lower number is an old
 	// copy.
-	Count int `json:"count,omitempty"`
+	Count int64 `json:"count,omitempty"`
 	// Policies are in the order that decides.
 	Policies   []Fields `json:"policies"`
 	Profiles   []Fields `json:"profiles"`

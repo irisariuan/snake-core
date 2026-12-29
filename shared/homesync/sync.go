@@ -68,9 +68,10 @@ type Options struct {
 	// Save saves settings that were made from the version with this name, and
 	// returns the name of the new one. ErrMoved: there is another one already.
 	Save func(c *config.Config, over string) (string, error)
-	// Dial connects to the home device: at its address, or away from there
-	// through a tunnel that leads to it.
-	Dial func(ctx context.Context, home control.Computer, t synchome.Tunnels) (net.Conn, error)
+	// Dial connects to the home device at its address. Where that does not lead
+	// to it, Away (nil: there is no other way) does it through a tunnel.
+	Dial func(ctx context.Context, home control.Computer) (net.Conn, error)
+	Away func(ctx context.Context, home control.Computer, t synchome.Tunnels) (net.Conn, error)
 	// Watch keeps a connection to the home device, to hear of a change at once.
 	// Not where that costs a battery: then it asks every few minutes.
 	Watch bool
@@ -134,7 +135,7 @@ type Sync struct {
 	kick chan struct{}
 	runs sync.WaitGroup
 
-	one sync.Mutex // held during a round
+	one chan struct{} // full during a round
 
 	mu   sync.Mutex
 	kept kept
@@ -170,7 +171,7 @@ func New(o Options) *Sync {
 	if o.Caught == nil {
 		o.Caught = func(func(string, ...any), string, *error) {}
 	}
-	s := &Sync{o: o, kick: make(chan struct{}, 1)}
+	s := &Sync{o: o, kick: make(chan struct{}, 1), one: make(chan struct{}, 1)}
 	s.ctx, s.stop = context.WithCancel(context.Background())
 	if s.kept, s.bad = load(o.Path); s.bad != nil {
 		o.Logf("sync: %v", s.bad)
@@ -190,8 +191,8 @@ func (s *Sync) Close() {
 	}
 	s.mu.Unlock()
 	s.runs.Wait()
-	s.one.Lock() // one that an app asked for
-	defer s.one.Unlock()
+	s.one <- struct{}{} // one that an app asked for has ended
+	defer func() { <-s.one }()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.hangUp()
@@ -363,12 +364,16 @@ func (s *Sync) reach() (*synchome.Client, error) {
 		if err != nil {
 			return nil, err
 		}
-		s.client = synchome.NewClient(conf, func(ctx context.Context) (net.Conn, error) {
-			s.mu.Lock()
-			t := s.kept.Tunnels
-			s.mu.Unlock()
-			return s.o.Dial(ctx, home, t)
-		})
+		ways := []func(context.Context) (net.Conn, error){func(ctx context.Context) (net.Conn, error) { return s.o.Dial(ctx, home) }}
+		if s.o.Away != nil {
+			ways = append(ways, func(ctx context.Context) (net.Conn, error) {
+				s.mu.Lock()
+				t := s.kept.Tunnels
+				s.mu.Unlock()
+				return s.o.Away(ctx, home, t)
+			})
+		}
+		s.client = synchome.NewClient(conf, ways...)
 	}
 	return s.client, nil
 }
@@ -593,8 +598,12 @@ func (s *Sync) Anew(ctx context.Context) error {
 
 // round makes both sides the same, and says so in the View.
 func (s *Sync) round(ctx context.Context) error {
-	s.one.Lock()
-	defer s.one.Unlock()
+	select {
+	case s.one <- struct{}{}:
+		defer func() { <-s.one }()
+	case <-ctx.Done(): // another round takes long
+		return ctx.Err()
+	}
 	ctx, stop := context.WithCancel(ctx)
 	defer stop()
 	defer context.AfterFunc(s.ctx, stop)()
