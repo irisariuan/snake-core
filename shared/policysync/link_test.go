@@ -103,9 +103,6 @@ func (g *groups) join(t *testing.T, stop int) bool {
 	}
 	if l.CloudChanged {
 		g.apple.cloud = l.Cloud
-		if !g.knownApple {
-			l.Cloud.History = nil
-		}
 	}
 	g.link = linkStored(t, l.Done)
 	g.notices += len(l.Notices)

@@ -16,6 +16,8 @@ type joining struct {
 	name        string
 	cloud, home *Doc // as it read them
 	out         *Linked
+	remembers   bool // it has a memory
+	state       LinkState
 }
 
 // step reads, or joins and writes at home, or writes in iCloud. Whoever finds
@@ -24,9 +26,12 @@ func (l *joining) step(t *testing.T, g *groups) {
 	t.Helper()
 	switch {
 	case l.cloud == nil:
-		l.cloud, l.home = g.apple.cloud, g.others.cloud
+		// After an older app only the last one knows what that did.
+		if h := g.others.cloud; g.apple.cloud.History != nil || h == nil || h.History == nil || h.History.By == "" || h.History.By == l.name {
+			l.cloud, l.home = g.apple.cloud, g.others.cloud
+		}
 	case l.out == nil:
-		out, err := Link{State: LinkState{}, Cloud: asRead(l.cloud), Home: asRead(l.home), Saved: []string{}, Device: l.name, NewID: g.newID}.Do()
+		out, err := Link{State: l.state, Cloud: asRead(l.cloud), Home: asRead(l.home), Saved: []string{}, Device: l.name, NewID: g.newID}.Do()
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -37,22 +42,28 @@ func (l *joining) step(t *testing.T, g *groups) {
 		if out.HomeChanged {
 			g.others.cloud = out.Home
 		}
+		if l.remembers {
+			l.state = linkStored(t, out.Half)
+		}
 		if l.out = out; !out.CloudChanged {
 			l.cloud, l.out = nil, nil
 		}
 	default:
 		if g.apple.cloud == l.cloud {
 			g.apple.cloud = l.out.Cloud
+			if l.remembers {
+				l.state = linkStored(t, l.out.Done)
+			}
 		}
 		l.cloud, l.out = nil, nil
 	}
 }
 
-// Several devices join iCloud and home, each when it likes and with no memory of
-// its own. What one device adds is on all in the end, and what one takes out on
-// none.
+// Several devices join iCloud and home, each when it likes, with no memory of its
+// own or, where a device has an older app that takes the history out, with one.
+// What one device adds is on all in the end, and what one takes out on none.
 func TestLinksTogether(t *testing.T) {
-	for seed := range uint64(12) {
+	for seed := range uint64(24) {
 		t.Run(fmt.Sprint(seed), func(t *testing.T) {
 			t.Parallel()
 			r := rand.New(rand.NewPCG(seed, 9))
@@ -68,7 +79,12 @@ func TestLinksTogether(t *testing.T) {
 				}
 				w.devices = append(w.devices, d)
 			}
-			links := []*joining{{name: "a"}, {name: "b"}, {name: "c"}}
+			older := seed%2 == 1
+			links := []*joining{{name: "a", remembers: older}, {name: "b", remembers: older}, {name: "c", remembers: older}}
+			round := func(w *world, d *device) bool {
+				g.knownApple = !older || d != g.apple.devices[0]
+				return g.round(t, w, d)
+			}
 			want := set{}
 			for i := range 120 {
 				w := []*world{g.apple, g.others}[r.IntN(2)]
@@ -84,19 +100,24 @@ func TestLinksTogether(t *testing.T) {
 						t.Fatal(err)
 					}
 					want[name] = true
-					g.round(t, w, d)
+					round(w, d)
 				case 1:
 					if all := d.config.Policies; len(all) > 0 {
 						j := r.IntN(len(all))
 						delete(want, all[j].Name)
 						d.config.Policies = append(all[:j:j], all[j+1:]...)
-						g.round(t, w, d)
+						round(w, d)
 					}
 				case 2:
-					g.round(t, w, d)
+					round(w, d)
 				default:
 					if l := links[r.IntN(3)]; g.apple.cloud != nil {
 						l.step(t, g)
+						// After an older app a change in between can bring something
+						// back: none of them knows all.
+						for older && l.cloud != nil {
+							l.step(t, g)
+						}
 					}
 				}
 			}
@@ -104,7 +125,7 @@ func TestLinksTogether(t *testing.T) {
 				changed = false
 				for _, w := range []*world{g.apple, g.others} {
 					for _, d := range w.devices {
-						changed = g.round(t, w, d) || changed
+						changed = round(w, d) || changed
 					}
 				}
 				for _, l := range links {

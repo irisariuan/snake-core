@@ -51,7 +51,8 @@ type Round struct {
 	Safe Safe
 	// NewID makes ids that nothing else has.
 	NewID func() string
-	// History: the document says of each part which change it comes from. Line is
+	// History: the document says of each part which change it comes from, unless
+	// Cloud does not (an older app wrote it, and a Link adds that). Line is
 	// that of the home device now (synchome.Info); "": it lies elsewhere.
 	History bool
 	Line    string
@@ -239,7 +240,8 @@ func (in Round) Do() (*Result, error) {
 		doc.History = cloud.History
 	}
 	if out.Uploads {
-		if doc.History = nil; in.History {
+		// Only a link knows what one that an older app wrote goes on from.
+		if doc.History = nil; in.History && (cloud == nil || cloud.History != nil) {
 			doc.History, r.state.Counted = in.history(doc, before.Base, r.state.Device)
 		}
 	}
@@ -337,13 +339,6 @@ func (in Round) history(doc, last *Doc, device string) (*History, int64) {
 	if in.Cloud == nil || doc.ID != in.Cloud.ID || was.History != nil && was.History.Line != "" && was.History.Line != in.Line {
 		// Begun anew, or it goes on from an earlier copy.
 		was = nil
-	} else if was.History == nil {
-		if base.ID != was.ID || base.Count > was.Count {
-			base = nil
-		}
-		// It does not say how far this device had counted.
-		by = in.NewID()
-		was.adopt(base, change{by, 1}, in.NewID)
 	}
 	d, c := doc.clone(), nextOf(by, was.clone().History, base.clone().History)
 	c.n = max(c.n, in.State.Counted+1)

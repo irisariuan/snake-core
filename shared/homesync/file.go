@@ -50,6 +50,8 @@ type kept struct {
 	Due  *due                  `json:"due,omitempty"`
 	// Writer is the name of a link in the documents' histories (Link.Device).
 	Writer string `json:"writer,omitempty"`
+	// Alone: iCloud's document had no history the last time (linked).
+	Alone bool `json:"alone,omitempty"`
 	// Tunnels are the servers of the home device, for the way to it from away.
 	Tunnels synchome.Tunnels `json:"tunnels"`
 	Last    time.Time        `json:"last,omitzero"`

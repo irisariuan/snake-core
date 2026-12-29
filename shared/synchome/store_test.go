@@ -36,7 +36,7 @@ var mac, phone = Device{"Mac", "pin-mac"}, Device{"Phone", "pin-phone"}
 
 func put(t *testing.T, s *Store, over, text string) Info {
 	t.Helper()
-	i, err := s.Put(over, doc(text), mac, false)
+	i, err := s.Put(over, doc(text), mac, AsDevice)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -50,7 +50,7 @@ func TestPutAndRead(t *testing.T) {
 		t.Fatalf("%v %v", v, err)
 	}
 	one := put(t, s, "", "one")
-	if now, err := s.Put("", doc("late"), phone, false); !errors.Is(err, ErrChanged) || now != one {
+	if now, err := s.Put("", doc("late"), phone, AsDevice); !errors.Is(err, ErrChanged) || now != one {
 		t.Errorf("a late one: %v %v", now, err)
 	}
 	two := put(t, s, one.Tag, "two")
@@ -113,7 +113,7 @@ func TestDamage(t *testing.T) {
 			if _, err := s.Check(); !errors.Is(err, ErrDamaged) {
 				t.Errorf("check: %v", err)
 			}
-			if _, err := s.Put("", doc("three"), mac, false); err == nil {
+			if _, err := s.Put("", doc("three"), mac, AsDevice); err == nil {
 				t.Error("it writes as if nothing was there")
 			}
 			got, err := s.Restore(one.Tag, "here")
@@ -156,7 +156,7 @@ func TestFolderGone(t *testing.T) {
 	if _, err := s.Wait(t.Context(), one.Tag); !errors.Is(err, ErrDamaged) {
 		t.Error(err)
 	}
-	if _, err := s.Put("", doc("two"), mac, false); !errors.Is(err, ErrDamaged) {
+	if _, err := s.Put("", doc("two"), mac, AsDevice); !errors.Is(err, ErrDamaged) {
 		t.Error(err)
 	}
 	if err := s.SetLink(mac.Pin, ""); !errors.Is(err, ErrDamaged) {
@@ -190,7 +190,7 @@ func TestClear(t *testing.T) {
 		if err := s.Create(); !errors.Is(err, ErrDamaged) {
 			t.Errorf("%s: %v", index, err)
 		}
-		if _, err := s.Put("", doc("two"), mac, false); !errors.Is(err, ErrDamaged) {
+		if _, err := s.Put("", doc("two"), mac, AsDevice); !errors.Is(err, ErrDamaged) {
 			t.Errorf("%s: %v", index, err)
 		}
 	}
@@ -217,18 +217,18 @@ func TestOnlySealed(t *testing.T) {
 		`{"format":9,"sealed":{"key":"k","data":"eA=="},"policies":[]}`, `{"format":9,"sealed":{"key":"k","data":"eA=="}}{}`,
 		`{"format":9,"sealed":{"key":"bank.example","data":"eA=="}}`, `{"format":9,"sealed":{"key":"k","data":"bank.example"}}`,
 		`{"format":9,"sealed":{"key":"k","data":"eA==\n"}}`, `{"format":9,"sealed":{"key":"` + strings.Repeat("k", 65) + `","data":"eA=="}}`} {
-		if _, err := s.Put("", json.RawMessage(d), mac, false); !errors.Is(err, ErrNotSealed) {
+		if _, err := s.Put("", json.RawMessage(d), mac, AsDevice); !errors.Is(err, ErrNotSealed) {
 			t.Errorf("%s: %v", d, err)
 		}
 	}
 	// Only what counts is kept.
-	if _, err := s.Put("", json.RawMessage(`{ "format":9, "sealed":{"key":"bank.example","KEY":"k","data":"eA=="}}`), mac, false); err != nil {
+	if _, err := s.Put("", json.RawMessage(`{ "format":9, "sealed":{"key":"bank.example","KEY":"k","data":"eA=="}}`), mac, AsDevice); err != nil {
 		t.Error(err)
 	}
 	if v, err := s.Get(); err != nil || !bytes.Equal(v.Doc, doc("x")) || v.Size != len(v.Doc) {
 		t.Errorf("%s %v", v.Doc, err)
 	}
-	if _, err := s.Put("", make(json.RawMessage, MaxData+1), mac, false); !errors.Is(err, ErrTooLarge) {
+	if _, err := s.Put("", make(json.RawMessage, MaxData+1), mac, AsDevice); !errors.Is(err, ErrTooLarge) {
 		t.Error(err)
 	}
 }
@@ -308,7 +308,7 @@ func TestOneIsFaster(t *testing.T) {
 	var all sync.WaitGroup
 	for i := range 8 {
 		all.Go(func() {
-			_, err := s.Put(first.Tag, doc(fmt.Sprint(i)), mac, false)
+			_, err := s.Put(first.Tag, doc(fmt.Sprint(i)), mac, AsDevice)
 			mu.Lock()
 			defer mu.Unlock()
 			if err == nil {
@@ -435,7 +435,7 @@ func TestOneLink(t *testing.T) {
 	}
 	write := func(by Device) int {
 		i, _ := s.Info()
-		code, _ := ask(t, h, by, "PUT", "/v1/sync", `{"link":true,"over":"`+i.Tag+`","doc":`+string(doc("x"))+`}`)
+		code, _ := ask(t, h, by, "PUT", "/v1/sync", `{"as":"only","over":"`+i.Tag+`","doc":`+string(doc("x"))+`}`)
 		return code
 	}
 	if code := write(mac); code != http.StatusConflict {
@@ -521,7 +521,7 @@ func TestSavesRarely(t *testing.T) {
 	if i, err := s.Check(); err != nil || i != four {
 		t.Errorf("%v %v", i, err)
 	}
-	if _, err := s.Put(two.Tag, doc("late"), phone, false); !errors.Is(err, ErrChanged) {
+	if _, err := s.Put(two.Tag, doc("late"), phone, AsDevice); !errors.Is(err, ErrChanged) {
 		t.Error(err)
 	}
 	// The time is up.
@@ -611,11 +611,11 @@ func TestSavesForTheLinkAndTheEnd(t *testing.T) {
 	if v, err := s.Get(); err != nil || v.Tag != "" || s.timer != nil {
 		t.Errorf("%v %v", v, err)
 	}
-	if _, err := s.Put("", append(doc("x"), make([]byte, 1<<10)...), mac, false); errors.Is(err, ErrTooLarge) {
+	if _, err := s.Put("", append(doc("x"), make([]byte, 1<<10)...), mac, AsDevice); errors.Is(err, ErrTooLarge) {
 		t.Error("the usual size")
 	}
 	s.most = 1 << 10
-	if _, err := s.Put("", append(doc("x"), make([]byte, 1<<10)...), mac, false); !errors.Is(err, ErrTooLarge) {
+	if _, err := s.Put("", append(doc("x"), make([]byte, 1<<10)...), mac, AsDevice); !errors.Is(err, ErrTooLarge) {
 		t.Error(err)
 	}
 }
@@ -665,7 +665,7 @@ func TestSavingFails(t *testing.T) {
 	third := put(t, made(t, dir), "", "third")
 	was = files(t, dir)
 	s.saved = time.Time{}
-	if _, err := s.Put(last.Tag, doc("late"), mac, false); !errors.Is(err, errOthers) || files(t, dir) != was {
+	if _, err := s.Put(last.Tag, doc("late"), mac, AsDevice); !errors.Is(err, errOthers) || files(t, dir) != was {
 		t.Error(err)
 	}
 	// A damaged index is mended, and a copy can be put back.

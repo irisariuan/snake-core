@@ -18,7 +18,8 @@ import (
 // of its change, and is new if not. Without it, a removed policy comes back from a
 // copy that is late.
 //
-// A document without one was written by an app that does not know it.
+// A document without one was written by an app that does not know it. Only a Link
+// gives it one again: the devices do not know what the links brought there.
 type History struct {
 	// Seen are the changes that the document knows of: of each writer all up to
 	// this number.

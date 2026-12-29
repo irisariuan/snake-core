@@ -486,14 +486,14 @@ func TestLocked(t *testing.T) {
 	key, _ = a.Key()
 	i, _ := h.store.Info()
 	bad := strings.ReplaceAll(`{"format":9,"sealed":{"key":"K","data":"AAAA"}}`, "K", key.ID)
-	if _, err := h.store.Put(i.Tag, json.RawMessage(bad), synchome.Device{Name: "x", Pin: "x"}, false); err != nil {
+	if _, err := h.store.Put(i.Tag, json.RawMessage(bad), synchome.Device{Name: "x", Pin: "x"}, synchome.AsDevice); err != nil {
 		t.Fatal(err)
 	}
 	if err := a.Now(t.Context()); err == nil || a.View().Needs != NeedsNew {
 		t.Error(err, a.View().Needs)
 	}
 	i, _ = h.store.Info()
-	if _, err := h.store.Put(i.Tag, json.RawMessage(strings.Replace(bad, "9", "10", 1)), synchome.Device{Name: "x", Pin: "x"}, false); err != nil {
+	if _, err := h.store.Put(i.Tag, json.RawMessage(strings.Replace(bad, "9", "10", 1)), synchome.Device{Name: "x", Pin: "x"}, synchome.AsDevice); err != nil {
 		t.Fatal(err)
 	}
 	if err := a.Anew(t.Context()); !errors.Is(err, policysync.ErrNewer) || a.View().Needs != NeedsUpdate {

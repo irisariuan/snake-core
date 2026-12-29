@@ -568,15 +568,19 @@ func TestDeviceSyncLink(t *testing.T) {
 		return v
 	}
 	ask("POST", "/v1/sync/here", map[string]any{"name": "Mac"})
-	if v := ask("POST", "/v1/sync/now", nil); !v.Here || v.Needs != homesync.NeedsLink || v.LinkName != "" || s.Paired() {
+	if v := ask("POST", "/v1/sync/now", nil); !v.Here || v.Needs != "" || !v.Waiting || v.LinkName != "" || s.Paired() {
+		t.Errorf("%+v", v)
+	}
+	doc := json.RawMessage(`{"format":9,"id":"d","count":3,"profiles":[],"folders":[],"lists":[],"exits":[],"global":{},"tunnels":{},"routers":{},
+		"policies":[{"uid":"u","name":"Elsewhere","enabled":true,"exit":"block","domains":["e.example"]}]}`)
+	// An older app wrote that, and nobody is the link yet.
+	if v := ask("POST", "/v1/sync/link/join", map[string]any{"doc": doc}); v.Joined || v.Needs != homesync.NeedsLink || v.Waiting {
 		t.Errorf("%+v", v)
 	}
 	if v := ask("PUT", "/v1/sync/link", map[string]any{"over": ""}); v.Needs != "" || !v.Waiting {
 		t.Errorf("%+v", v)
 	}
-	doc := json.RawMessage(`{"format":9,"id":"d","count":3,"profiles":[],"folders":[],"lists":[],"exits":[],"global":{},"tunnels":{},"routers":{},
-		"policies":[{"uid":"u","name":"Elsewhere","enabled":true,"exit":"block","domains":["e.example"]}]}`)
-	if v := ask("POST", "/v1/sync/link/join", map[string]any{"doc": doc}); !v.Joined || v.Doc != nil || v.Waiting || !v.HasKey {
+	if v := ask("POST", "/v1/sync/link/join", map[string]any{"doc": doc}); !v.Joined || !strings.Contains(string(v.Doc), `"history"`) || !v.HasKey {
 		t.Errorf("%+v", v)
 	}
 	if v := ask("POST", "/v1/sync/link/join", map[string]any{"doc": json.RawMessage(`{"format":10}`)}); v.Joined || v.Needs != homesync.NeedsUpdate {

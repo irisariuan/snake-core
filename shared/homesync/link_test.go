@@ -3,6 +3,7 @@ package homesync
 import (
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -34,7 +35,7 @@ func (p *apple) sync() {
 	if err := p.cfg.Validate(); err != nil {
 		p.t.Fatal(err)
 	}
-	in := policysync.Round{Config: p.cfg, State: p.state, NewID: newID}
+	in := policysync.Round{Config: p.cfg, State: p.state, History: true, NewID: newID}
 	var err error
 	if p.doc != nil {
 		if in.Cloud, err = policysync.Read(p.doc); err != nil {
@@ -82,6 +83,7 @@ func (p *apple) join(l *device, lost string) *Joined {
 func TestLink(t *testing.T) {
 	h := newHome(t)
 	mac, l, pc := newApple(t, "One", "Two"), newLink(t), newDevice(t, "Three")
+	mac.older()
 	if _, err := l.Join(t.Context(), mac.doc, nil, false); !errors.Is(err, ErrNoHome) {
 		t.Fatal(err)
 	}
@@ -94,7 +96,7 @@ func TestLink(t *testing.T) {
 	if err := l.TakeLink(t.Context(), ""); err != nil || !l.View().Waiting || l.View().Problem != "" {
 		t.Fatal(err, l.View())
 	}
-	if j := mac.join(l, ""); j.Doc != nil || l.View().Waiting || !l.View().HasKey {
+	if j := mac.join(l, ""); j.Doc == nil || l.View().Waiting || !l.View().HasKey {
 		t.Fatalf("%s %+v", j.Doc, l.View())
 	}
 	pc.join(h, "PC", l)
@@ -142,17 +144,99 @@ func TestLink(t *testing.T) {
 	}
 }
 
-// Only one device is the link, and another one takes its place by its name.
+// older is the document as an app without history writes it.
+func (p *apple) older() {
+	p.t.Helper()
+	d, err := policysync.Read(p.doc)
+	if err != nil {
+		p.t.Fatal(err)
+	}
+	d.History = nil
+	if p.doc, err = d.Data(); err != nil {
+		p.t.Fatal(err)
+	}
+}
+
+// Several devices join the two places, in turns and with old copies in mind, and
+// nothing that was removed comes back.
+func TestLinkSeveral(t *testing.T) {
+	h := newHome(t)
+	mac, l, other, pc := newApple(t, "One", "Two"), newLink(t), newLink(t), newDevice(t)
+	l.Connect(h.pair("Mac"))
+	l.TakeLink(t.Context(), "")
+	mac.join(l, "")
+	pc.join(h, "PC", l)
+	pc.now("One Two")
+	other.Connect(h.pair("Mini"))
+	if err := other.TakeLink(t.Context(), ""); !errors.Is(err, synchome.ErrLinked) || other.View().Needs != "" {
+		t.Fatal(err, other.View())
+	}
+	key, err := l.Key()
+	if err == nil {
+		err = other.TakeKey(key)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	mac.join(other, "")
+	if v := other.View(); v.Problem != "" || v.Waiting || v.Last.IsZero() {
+		t.Fatalf("%+v", v)
+	}
+	drop := func(c *config.Config, name string) {
+		c.Policies = slices.DeleteFunc(c.Policies, func(p config.Policy) bool { return p.Name == name })
+	}
+	pc.edit(func(c *config.Config) { drop(c, "One") })
+	pc.now("Two")
+	mac.join(other, "") // l does not hear of it
+	mac.sync()
+	add(mac.cfg, "Three")
+	mac.sync()
+	mac.join(l, "")
+	mac.join(other, "")
+	pc.now("Three Two")
+	drop(mac.cfg, "Two")
+	mac.sync()
+	mac.join(l, "")
+	mac.join(other, "")
+	mac.sync()
+	pc.now("Three")
+	if got := mac.has(); got != "Three" {
+		t.Error(got)
+	}
+	// An older app writes to iCloud: just the one that the home device names.
+	mac.older()
+	if _, err := other.Join(t.Context(), mac.doc, nil, false); !errors.Is(err, synchome.ErrLinked) || other.View().Needs != NeedsLink || other.View().LinkName != "Mac" || other.View().Waiting {
+		t.Fatal(err, other.View())
+	}
+	mac.join(l, "") // it gives it a history again
+	mac.join(other, "")
+	if v := other.View(); v.Needs != "" || v.Problem != "" {
+		t.Errorf("%+v", v)
+	}
+	mac.sync()
+	pc.now("Three")
+	if got := mac.has(); got != "Three" || len(pc.View().Notes)+len(l.View().Notes)+len(other.View().Notes) > 0 {
+		t.Error(got)
+	}
+}
+
+// While an older app writes to iCloud, only one device is the link, and another
+// one takes its place by its name.
 func TestLinkTaken(t *testing.T) {
 	h := newHome(t)
 	mac, l, other := newApple(t, "One"), newLink(t), newLink(t)
+	mac.older()
 	l.Connect(h.pair("Mac"))
 	if err := l.TakeLink(t.Context(), ""); err != nil {
 		t.Fatal(err)
 	}
 	mac.join(l, "")
+	mac.older()
 	other.Connect(h.pair("Mini"))
-	if err := other.TakeLink(t.Context(), ""); !errors.Is(err, synchome.ErrLinked) || other.View().LinkName != "Mac" || other.View().Needs != NeedsLink {
+	if err := other.TakeLink(t.Context(), ""); !errors.Is(err, synchome.ErrLinked) {
+		t.Fatal(err)
+	}
+	if _, err := other.Join(t.Context(), mac.doc, nil, false); !errors.Is(err, synchome.ErrLinked) || other.View().LinkName != "Mac" || other.View().Needs != NeedsLink {
 		t.Fatal(err, other.View())
 	}
 	if err := other.TakeLink(t.Context(), "Mac"); err != nil {
@@ -251,13 +335,6 @@ func TestLinkWaits(t *testing.T) {
 	if l.View().Problem != "" {
 		t.Error(l.View())
 	}
-	// Another one takes its place, though nothing else changes.
-	other := newLink(t)
-	other.Connect(h.pair("Mini"))
-	if err := other.TakeLink(t.Context(), "Mac"); err != nil {
-		t.Fatal(err)
-	}
-	eventually(t, "it is the link no more", func() bool { return l.View().Needs == NeedsLink && l.View().LinkName == "Mini" })
 }
 
 // A late word about an earlier document is none about the last one.

@@ -105,8 +105,9 @@ const (
 	NeedsPairing = "pairing"
 	// NeedsUpdate: another device has a newer version of Snake.
 	NeedsUpdate = "update"
-	// NeedsLink: this device is not the link to iCloud, or no more
-	// (View.LinkName is). Only of one with Options.Link.
+	// NeedsLink: an older app wrote what is in iCloud, so that only one device can
+	// be the link, and this one is not (View.LinkName is). Only of one with
+	// Options.Link.
 	NeedsLink = "link"
 )
 
@@ -127,7 +128,7 @@ type View struct {
 	Needs   string    `json:"needs,omitempty"`
 	// KeyFrom is another device that waits to hand over its key.
 	KeyFrom string `json:"key_from,omitempty"`
-	// LinkName is the device that joins these devices with iCloud.
+	// LinkName is another device that the home device names as the link to iCloud.
 	LinkName string `json:"link_name,omitempty"`
 	// OwnSwitches: which policies are on is up to this device, and OwnDNS: so
 	// are the encrypted DNS settings.
@@ -417,7 +418,7 @@ func (s *Sync) View() View {
 		On: k.Home != nil && !k.Off, Busy: s.busy, HasKey: k.Used != "", Last: k.Last, LinkName: s.heard.LinkName, KeyFrom: s.heard.KeyFrom,
 		OwnSwitches: k.OwnSwitches, OwnDNS: k.OwnDNS, Notes: append([]Note{}, k.Notes...),
 	}
-	if s.o.Link && v.On && s.heard.Link == synchome.LinkYou {
+	if s.o.Link && v.On && linked(s.heard, k.Alone) == nil {
 		v.Waiting = (k.Link == nil || k.Due != nil || k.Tag != s.heard.Tag) && (s.stuck.err == nil || s.stuck.tag != s.heard.Tag)
 	}
 	if k.Home != nil {
@@ -869,7 +870,7 @@ func (s *Sync) try(ctx context.Context) (again bool, err error) {
 	}
 	tag := a.Tag
 	if uploads {
-		info, err := client.Put(ctx, a.Tag, doc, false)
+		info, err := client.Put(ctx, a.Tag, doc, synchome.AsDevice)
 		if errors.Is(err, synchome.ErrTooLarge) {
 			return false, cannot(err)
 		}

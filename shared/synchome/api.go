@@ -16,7 +16,7 @@ import (
 //	                      "server_pin","wireguard_key","key_from","doc"}
 //	GET    /v1/sync?after=TAG&wait=SECONDS  the same once there is another
 //	                      version, or without "doc" when the time is up
-//	PUT    /v1/sync       {"over":TAG,"doc":{..},"link":bool} -> {"tag","line",..}
+//	PUT    /v1/sync       {"over":TAG,"doc":{..},"as":As} -> {"tag","line",..}
 //	PUT    /v1/sync/link  {"over":NAME} this device is the link to iCloud now
 //	                      -> as GET, without "doc"
 //	DELETE /v1/sync/link  it is not any more -> the same
@@ -26,9 +26,10 @@ import (
 // Without a document "tag" is "". "doc" is what the devices sealed.
 // A device saves "line" with what it remembers of the last round, and forgets
 // all that where it finds another one (Info.Line), or it deletes what others
-// still have. "link" says who the link is: "" (no device), "you" or "other", with
-// its name here in "link_name". A device that takes its place says that name in
-// "over", so that the person was asked about that one.
+// still have. "link" says who joined with iCloud last (AsLink), or was named
+// since: "" (no device), "you" or "other", with its name here in "link_name". A
+// device that takes its place by a call says that name in "over", so that the
+// person was asked about that one.
 //
 // "server_pin" and "wireguard_key" are of the servers that run here (Tunnels).
 //
@@ -211,12 +212,12 @@ func (s *Store) Routes(mux *http.ServeMux, o Options) {
 		var q struct {
 			Over string          `json:"over"`
 			Doc  json.RawMessage `json:"doc"`
-			Link bool            `json:"link"`
+			As   As              `json:"as"`
 		}
 		if !readJSON(w, r, int64(s.most)+1<<10, &q) {
 			return
 		}
-		info, err := s.Put(q.Over, q.Doc, by, q.Link)
+		info, err := s.Put(q.Over, q.Doc, by, q.As)
 		if err != nil {
 			refuse(w, err)
 			return

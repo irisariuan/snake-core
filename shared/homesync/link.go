@@ -10,23 +10,28 @@ import (
 	"github.com/irisariuan/snake-core/shared/synchome"
 )
 
-// A device with Options.Link is the link between iCloud and the home device: it
+// A device with Options.Link is a link between iCloud and the home device: it
 // joins what the two have (policysync.Link) and leaves its own settings to
-// iCloud. The home device has one link at a time (TakeLink). Only the app reaches
-// iCloud, so the app begins each round (Join) with what is there: after a change
-// in iCloud, and while View.Waiting. In between this only hears whether the home
-// device has something new.
+// iCloud. There can be several, as the history in both documents says what each
+// of them has to know. While iCloud's has none, because an older app wrote it,
+// only what a link remembers tells a removal from something new. The one that
+// joined last remembers enough: the home device names it, and just that one goes
+// on and gives iCloud's document a history again (TakeLink: another one instead).
+// Only the app reaches iCloud, so the app begins each round (Join) with what is
+// there: after a change in iCloud, and while View.Waiting. In between this only
+// hears whether the home device has something new.
 
 // errNoLink: the person has not made this device the link, or the home device
 // forgot who it is.
 var errNoLink = errors.New("no device is the link to iCloud yet")
 
-// linked says why this device cannot join, by what the home device said.
-func linked(a synchome.Answer) error {
-	switch a.Link {
-	case synchome.LinkYou:
+// linked says why this device cannot join, by what the home device said. alone:
+// iCloud's document has no history.
+func linked(a synchome.Answer, alone bool) error {
+	switch {
+	case !alone, a.Link == synchome.LinkYou:
 		return nil
-	case synchome.LinkNone:
+	case a.Link == synchome.LinkNone:
 		return errNoLink
 	}
 	return synchome.ErrLinked
@@ -62,7 +67,7 @@ type Joined struct {
 // look hears of the home device's document.
 func (s *Sync) look(ctx context.Context) (again bool, err error) {
 	s.mu.Lock()
-	gen, tag := s.gen, s.heard.Tag
+	gen, tag, alone := s.gen, s.heard.Tag, s.kept.Alone
 	client, err := s.reach()
 	s.mu.Unlock()
 	if err != nil {
@@ -78,7 +83,7 @@ func (s *Sync) look(ctx context.Context) (again bool, err error) {
 	if s.gen != gen {
 		return true, nil
 	}
-	if err = linked(a); err == nil {
+	if err = linked(a, alone); err == nil {
 		err = s.stuck.err // of the last Join
 	}
 	// Then only a change helps, or the app.
@@ -86,8 +91,9 @@ func (s *Sync) look(ctx context.Context) (again bool, err error) {
 	return false, err
 }
 
-// TakeLink makes this device the link. over is the name of the one that is it
-// now (View.LinkName), as the person was asked; else synchome.ErrLinked.
+// TakeLink makes this device the one that goes on while iCloud's document has no
+// history. over is the name of the one that is it now (View.LinkName), as the
+// person was asked; else synchome.ErrLinked.
 func (s *Sync) TakeLink(ctx context.Context, over string) error {
 	s.mu.Lock()
 	gen := s.gen
@@ -106,7 +112,7 @@ func (s *Sync) TakeLink(ctx context.Context, over string) error {
 	return err
 }
 
-// DropLink says at the home device that this one is the link no more, if it can
+// DropLink says at the home device that this one is not that any more, if it can
 // be reached: another one can take its place in any case.
 func (s *Sync) DropLink(ctx context.Context) {
 	if client, err := s.Client(); err == nil && s.o.Link {
@@ -162,7 +168,14 @@ func (s *Sync) join(ctx context.Context, data []byte, saved []string, anew bool)
 		return nil, false, err
 	}
 	s.hear(gen, a)
-	if err := linked(a); err != nil {
+	alone := in.Cloud.History == nil
+	if err := linked(a, alone); err != nil {
+		if !k.Alone {
+			var bad error
+			if s.keep(gen, func(k *kept) { k.Alone = true }, nil, &bad); bad != nil {
+				err = bad
+			}
+		}
 		return nil, false, err
 	}
 	if k.Link != nil {
@@ -208,7 +221,11 @@ func (s *Sync) join(ctx context.Context, data []byte, saved []string, anew bool)
 		if !s.keep(gen, func(k *kept) { k.Keys, k.Writer, k.Sent = keys, in.Device, &sent{Sum: sumOf(doc), Link: &l.Half} }, l.Notices, &err) {
 			return nil, err == nil, err
 		}
-		info, err := client.Put(ctx, a.Tag, doc, true)
+		as := synchome.AsLink
+		if alone {
+			as = synchome.AsOnlyLink
+		}
+		info, err := client.Put(ctx, a.Tag, doc, as)
 		if errors.Is(err, synchome.ErrTooLarge) {
 			return cannot(err)
 		}
@@ -216,6 +233,7 @@ func (s *Sync) join(ctx context.Context, data []byte, saved []string, anew bool)
 			return nil, errors.Is(err, synchome.ErrChanged), err
 		}
 		tag, line, a.Info = info.Tag, info.Line, info
+		a.Link, a.LinkName = synchome.LinkYou, ""
 	}
 	out := &Joined{}
 	if l.CloudChanged {
@@ -225,6 +243,7 @@ func (s *Sync) join(ctx context.Context, data []byte, saved []string, anew bool)
 		}
 	}
 	if !s.keep(gen, func(k *kept) {
+		k.Alone = alone
 		k.Link, k.Tag, k.Line, k.Used, k.Keys, k.Writer, k.Sent, k.Due = &l.Half, tag, line, used, keys, in.Device, nil, nil
 		if l.CloudChanged {
 			k.Due = &due{out.Version, l.Done}
