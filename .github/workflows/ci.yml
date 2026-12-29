@@ -100,7 +100,19 @@ jobs:
       - run: test -z "$(gofmt -l .)"
       - run: go vet ./...
       - run: go test -race ./...
-      # A module of its own (shared/go.mod), which ./... leaves out.
+
+  # A module of its own (shared/go.mod), which ./... leaves out.
+  test-shared:
+    if: github.event.action != 'closed'
+    runs-on: ubuntu-latest
+    timeout-minutes: 7
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
       - run: go -C shared vet ./...
       - run: go -C shared test -race ./...
       # As root there are more rights to give up.
