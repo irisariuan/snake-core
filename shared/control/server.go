@@ -85,6 +85,7 @@ type Server struct {
 	srv    *http.Server // nil: not listening
 	ln     net.Listener // of srv
 	given  *given       // srv's too: Take
+	stop   func()       // ends the context of srv's requests
 	err    error
 	retry  *time.Timer
 	closed bool
@@ -166,6 +167,7 @@ func (s *Server) halt() {
 		// srv does not know them before its Serve has started.
 		s.ln.Close()
 		s.given.Close()
+		s.stop() // requests that took their connection from srv
 		s.srv, s.ln, s.given = nil, nil, nil
 	}
 	s.err = nil
@@ -210,7 +212,9 @@ func (s *Server) listen() error {
 	l := newLimited(ln, s.o.Allow)
 	in := &given{conns: make(chan net.Conn), done: make(chan struct{})}
 	lin := newLimited(in, nil)
+	ctx, stop := context.WithCancel(context.Background())
 	srv := &http.Server{
+		BaseContext: func(net.Listener) context.Context { return ctx },
 		// A request came in, so the handshake is done: a controller.
 		ConnState: func(c net.Conn, st http.ConnState) {
 			if t, ok := c.(*tls.Conn); ok && st == http.StateActive {
@@ -225,7 +229,7 @@ func (s *Server) listen() error {
 		MaxHeaderBytes:    16 << 10,
 		ErrorLog:          log.New(io.Discard, "", 0), // strangers' handshakes
 	}
-	s.srv, s.ln, s.given = srv, ln, in
+	s.srv, s.ln, s.given, s.stop = srv, ln, in, stop
 	conf := auth.ServerTLS(id, s.allow, ALPN)
 	go srv.Serve(tls.NewListener(lin, conf)) // until srv or in is closed
 	go func() {

@@ -131,7 +131,8 @@ the devices wait. Unlike the Snake Server, this does not keep the computer awake
 
 The devices themselves use other calls, on TCP port 7447 (or the port set). Each is
 known by its key, and these calls are all that it may do. They are described in
-`shared/synchome/api.go`.
+`shared/synchome/api.go`. With two of them a device hands its key over to another one:
+the person enters icons once more, and this computer only passes on what the two say.
 
 A device can make them from the local network. Away from home it can make them through
 a Snakey or WireGuard tunnel to this computer's own server, at the same address as at
