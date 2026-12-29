@@ -18,6 +18,7 @@ import (
 
 	"github.com/irisariuan/snake-core/shared/config"
 	"github.com/irisariuan/snake-core/shared/control"
+	"github.com/irisariuan/snake-core/shared/internal/testport"
 	"github.com/irisariuan/snake-core/shared/policysync"
 	"github.com/irisariuan/snake-core/shared/snakeypair"
 	"github.com/irisariuan/snake-core/shared/synchome"
@@ -44,12 +45,7 @@ func newHome(t *testing.T) *home {
 	if err := errors.Join(h.store.Create(), h.conf.Fill("home")); err != nil {
 		t.Fatal(err)
 	}
-	l, err := net.Listen("tcp4", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	h.conf.Port = l.Addr().(*net.TCPAddr).Port
-	l.Close()
+	h.conf.Port = testport.Free(t, 1)
 	mux := http.NewServeMux()
 	h.store.Routes(mux, synchome.Options{
 		Caller: func(ctx context.Context) (synchome.Device, bool) {

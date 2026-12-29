@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"github.com/irisariuan/snake-core/shared/control"
+	"github.com/irisariuan/snake-core/shared/internal/testport"
 	"github.com/irisariuan/snake-core/shared/snakeypair"
 	"github.com/irisariuan/snakey-protocol/snakey/pair"
 )
@@ -39,12 +41,7 @@ func home(t *testing.T, names ...string) (all map[string]*Client, change func(na
 	s := made(t, t.TempDir())
 	conf, pin := identity(t)
 	conf.On = true
-	l, err := net.Listen("tcp4", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	conf.Port = l.Addr().(*net.TCPAddr).Port
-	l.Close()
+	conf.Port = testport.Free(t, 1)
 	all = map[string]*Client{}
 	pins := map[string]string{}
 	for _, n := range names {
@@ -56,7 +53,7 @@ func home(t *testing.T, names ...string) (all map[string]*Client, change func(na
 		}
 		all[n] = NewClient(tls, func(ctx context.Context) (net.Conn, error) {
 			var d net.Dialer
-			return d.DialContext(ctx, "tcp", l.Addr().String())
+			return d.DialContext(ctx, "tcp", fmt.Sprint("127.0.0.1:", conf.Port))
 		})
 		t.Cleanup(all[n].Close)
 	}

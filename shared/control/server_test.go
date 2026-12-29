@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"testing"
 	"time"
+
+	"github.com/irisariuan/snake-core/shared/internal/testport"
 )
 
 func testConfig(t *testing.T, port int) *Config {
@@ -59,15 +61,9 @@ func TestListensOncePortIsFree(t *testing.T) {
 
 // The port is free at once, also just after listening began.
 func TestRebindsAtOnce(t *testing.T) {
-	ln, err := net.Listen("tcp", ":0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	c := testConfig(t, ln.Addr().(*net.TCPAddr).Port)
-	ln.Close()
 	s := New(Options{Handler: http.NotFoundHandler(), Logf: t.Logf})
 	defer s.Close()
-	if err := s.Apply(c); err != nil {
+	if err := s.Apply(testConfig(t, testport.Free(t, 1))); err != nil {
 		t.Fatal(err)
 	}
 	for range 200 {
@@ -122,12 +118,7 @@ func TestConnectionsPerAddress(t *testing.T) {
 // Strangers that only connect do not keep a controller out, nor do they end
 // its connection.
 func TestStrangersDoNotLockOut(t *testing.T) {
-	ln, err := net.Listen("tcp4", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	c := testConfig(t, ln.Addr().(*net.TCPAddr).Port)
-	ln.Close()
+	c := testConfig(t, testport.Free(t, 1))
 	phone := testConfig(t, 0)
 	pin, err := phone.Pin()
 	if err != nil {
@@ -249,12 +240,7 @@ func TestSaveReplaces(t *testing.T) {
 // A connection that came through a tunnel is served as one on the port, with
 // the same check of who it is; while off it is closed.
 func TestTake(t *testing.T) {
-	ln, err := net.Listen("tcp", ":0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	c, phone, other := testConfig(t, ln.Addr().(*net.TCPAddr).Port), testConfig(t, 0), testConfig(t, 0)
-	ln.Close()
+	c, phone, other := testConfig(t, testport.Free(t, 1)), testConfig(t, 0), testConfig(t, 0)
 	pin, _ := phone.Pin()
 	here, _ := c.Pin()
 	c.Controllers = []Controller{{Name: "Phone", Pin: pin}}
