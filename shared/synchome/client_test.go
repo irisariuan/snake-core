@@ -356,8 +356,12 @@ func TestHandOverEnds(t *testing.T) {
 	g.Close()
 	p.Close()
 	g, p = joined()
-	go g.Write([]byte("last words"))
 	b := make([]byte, 10)
+	p.Write([]byte("x")) // the one that takes the key speaks first
+	if _, err := io.ReadFull(g, b[:1]); err != nil {
+		t.Fatal(err)
+	}
+	go g.Write([]byte("last words"))
 	if _, err := io.ReadFull(p, b); err != nil || string(b) != "last words" {
 		t.Errorf("%q %v", b, err)
 	}
