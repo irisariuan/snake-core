@@ -17,6 +17,19 @@ func (d *Doc) TunnelsRemoved(state State) bool {
 // HasTunnels: there are tunnels in it, for the devices that share them.
 func (d *Doc) HasTunnels() bool { return d != nil && d.Vault != nil && !d.Vault.isRemoved() }
 
+// VaultID tells the vault from one that a device begins later; "": there is none.
+func (d *Doc) VaultID(safe Safe) string {
+	if !d.HasTunnels() {
+		return ""
+	}
+	if data, err := safe.Open(*d.Vault); err == nil {
+		if v, err := readVault(data); err == nil && v.ID != "" {
+			return v.ID
+		}
+	}
+	return "?" // one that cannot be opened
+}
+
 // RemoveTunnels is the document without them, and with a word to the other
 // devices that this ends it. They keep the tunnels that they have.
 func (d *Doc) RemoveTunnels() *Doc {

@@ -101,11 +101,28 @@ const (
 	noChoice  = "no "
 )
 
+// loses has the next round lose the answer to what it sends.
+func (d *device) loses() {
+	d.t.Helper()
+	d.cut.Store(true)
+	if err := d.Now(d.t.Context()); err == nil || d.cut.Load() {
+		d.t.Fatal("nothing got lost: ", err)
+	}
+}
+
+// long makes the document one that cutConn knows.
+func long(c *config.Config) {
+	for i := range 400 {
+		c.Policies[0].Domains = append(c.Policies[0].Domains, sumOf([]byte{byte(i), byte(i >> 8)})[:60]+".example")
+	}
+}
+
 // pairs are two devices, the first with a tunnel in its exit.
 func pairs(t *testing.T, tunnels ...string) (a, b *device) {
 	h := newHome(t)
 	a, b = newDevice(t, "One"), newDevice(t)
 	a.edit(work(tunnels...))
+	a.edit(long)
 	a.join(h, "A", nil)
 	a.now("One")
 	b.join(h, "B", a)
@@ -122,8 +139,7 @@ func TestShareTunnels(t *testing.T) {
 	if v := a.View().Tunnels; !v.On || !slices.Equal(v.Saved, []string{"t-Office"}) {
 		t.Fatal("not at once:", v)
 	}
-	a.cut.Store(true) // the answer gets lost
-	_ = a.Now(t.Context())
+	a.loses()
 	a.again()
 	a.goes("Office, Attic")
 	if v := a.View().Tunnels; !v.On || !slices.Equal(v.Saved, []string{"t-Office"}) || v.Problem != "" {
@@ -176,8 +192,7 @@ func TestRemoveTunnels(t *testing.T) {
 	if v := a.View().Tunnels; v.On || len(v.Saved) > 0 {
 		t.Fatal(v)
 	}
-	a.cut.Store(true)
-	_ = a.Now(t.Context())
+	a.loses()
 	a.goes("Office")
 	b.goes("Office")
 	v := b.View()
@@ -194,6 +209,64 @@ func TestRemoveTunnels(t *testing.T) {
 	a.goes("Office")
 	a.goes("Office")
 	if v := a.View().Tunnels; !v.On || len(v.Saved) != 1 {
+		t.Fatal(v)
+	}
+}
+
+// there says whether the home device has tunnels.
+func (d *device) there() bool {
+	d.t.Helper()
+	client, err := d.Client()
+	ok(d.t, err)
+	a, err := client.Get(d.t.Context(), "", 0)
+	ok(d.t, err)
+	doc, _, err := d.kept.Keys.OpenDoc(a.Doc)
+	ok(d.t, err)
+	return doc.HasTunnels()
+}
+
+// Chosen after an answer got lost, or while it is off here already, it is done all
+// the same.
+func TestRemoveTunnelsLater(t *testing.T) {
+	a, b := pairs(t, "Office")
+	ok(t, a.SaveTunnels([]string{"t-Office"}, true))
+	a.loses()
+	ok(t, a.ShareTunnels(false, true))
+	a.goes("Office")
+	if a.there() {
+		t.Fatal("the tunnel is still there")
+	}
+	b.goes(ofAnother)
+	ok(t, a.SaveTunnels([]string{"t-Office"}, true))
+	a.goes("Office")
+	ok(t, a.ShareTunnels(false, false))
+	a.goes("Office")
+	if !a.there() {
+		t.Fatal("off here took it from the others")
+	}
+	ok(t, a.ShareTunnels(false, true))
+	a.goes("Office")
+	if a.there() {
+		t.Fatal("the tunnel is still there")
+	}
+}
+
+// What another device saves since is not taken out with it.
+func TestRemoveTunnelsOnce(t *testing.T) {
+	a, b := pairs(t, "Office")
+	ok(t, a.SaveTunnels([]string{"t-Office"}, true))
+	a.goes("Office")
+	ok(t, b.ShareTunnels(true, false))
+	b.goes("Office")
+	ok(t, a.ShareTunnels(false, true))
+	a.loses()
+	b.goes("Office")
+	b.edit(func(c *config.Config) { c.Tunnels = append(c.Tunnels, tunnel("New")) })
+	ok(t, b.SaveTunnels([]string{"t-New"}, true))
+	b.goes("Office")
+	a.goes("Office")
+	b.goes("Office")
+	if v := b.View().Tunnels; !a.there() || !v.On || len(v.Saved) != 1 || a.View().Tunnels.On {
 		t.Fatal(v)
 	}
 }

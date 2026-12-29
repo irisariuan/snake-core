@@ -57,6 +57,9 @@ type kept struct {
 type sent struct {
 	Sum   string           `json:"sum"` // of the document as it was sealed
 	State policysync.State `json:"state"`
+	// Removed is the vault (Doc.VaultID) that it took out, by the choice that is
+	// still in kept.Tunnel; "": none.
+	Removed string `json:"removed,omitempty"`
 	// Link is that of a link, in the place of State.
 	Link *policysync.LinkState `json:"link,omitempty"`
 }

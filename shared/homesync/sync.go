@@ -533,7 +533,7 @@ func (s *Sync) Disconnect() error {
 func (s *Sync) forgetHeard() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.heard, s.problem, s.anew = synchome.Answer{}, nil, false
+	s.heard, s.problem, s.tunnels, s.anew = synchome.Answer{}, nil, nil, false
 	s.hangUp()
 }
 
@@ -763,10 +763,14 @@ func (s *Sync) try(ctx context.Context) (again bool, err error) {
 		}
 		if k.Sent != nil && k.Sent.Sum == sumOf(a.Doc) {
 			in.State = k.Sent.State // it had arrived
-			k.Tunnel.Removing = false
+			if k.Sent.Removed != "" {
+				k.Tunnel.Removing = false
+			}
 		} else if a.Line != k.Line {
 			// Not what this device last saw: nothing was deleted from it. What
-			// stands for what, and which tunnels are shared, goes on.
+			// stands for what, and which tunnels are shared, goes on. Tunnels that
+			// were taken out since can be there again: who put the copy back did
+			// that, and they stay sealed.
 			was := in.State
 			in.State = policysync.State{Links: was.Links, Picked: was.Picked, Vault: was.Vault, Saved: was.Saved, Device: was.Device, Own: was.Own}
 		}
@@ -779,8 +783,15 @@ func (s *Sync) try(ctx context.Context) (again bool, err error) {
 	if ended {
 		in.State.Vault = nil
 	}
-	removing := k.Tunnel.Removing && in.Cloud.HasTunnels()
+	removing, removed := k.Tunnel.Removing && in.Cloud.HasTunnels(), ""
 	if removing {
+		removed = in.Cloud.VaultID(keys)
+		// Else it was out already, and those are another device's new ones.
+		removing = k.Sent == nil || k.Sent.Removed == "" || k.Sent.Removed == removed
+	}
+	if !removing {
+		removed = ""
+	} else {
 		in.Cloud = in.Cloud.RemoveTunnels()
 	}
 	in.State.Here = slices.Concat(in.State.Here, k.Said.Staying)
@@ -845,7 +856,7 @@ func (s *Sync) try(ctx context.Context) (again bool, err error) {
 	if !s.keep(gen, func(k *kept) {
 		pulled(k)
 		if uploads {
-			k.Sent = &sent{Sum: sumOf(doc), State: r.Done}
+			k.Sent = &sent{Sum: sumOf(doc), State: r.Done, Removed: removed}
 		}
 	}, r.Notices, &err) {
 		return err == nil, err

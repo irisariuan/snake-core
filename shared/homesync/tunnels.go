@@ -124,7 +124,7 @@ func (s *Sync) ShareTunnels(on, remove bool) error {
 
 func (k *kept) shareTunnels(on, remove bool) {
 	c := &k.Tunnel
-	if k.sharesTunnels() == on {
+	if k.sharesTunnels() == on && !remove || on && k.sharesTunnels() {
 		return
 	}
 	if on {
@@ -135,6 +135,11 @@ func (k *kept) shareTunnels(on, remove bool) {
 		k.Paused = was
 	} else {
 		k.Paused, c.Removing, c.Anew = nil, true, true
+		if k.Sent != nil {
+			// What was sent before is from another choice.
+			sent := *k.Sent
+			sent.Removed, k.Sent = "", &sent
+		}
 	}
 	c.Off, c.Fresh, c.Wishes = true, false, nil
 }
@@ -205,6 +210,9 @@ func (s *Sync) UseFor(tunnel, missing string) error {
 		if !slices.ContainsFunc(cfg.Exits, func(e config.Exit) bool {
 			return slices.ContainsFunc(e.Missing, func(m config.Missing) bool { return m.Kind == config.MissingTunnel && m.ID == missing })
 		}) {
+			if k.Tunnel.with(k.State, k.Paused).Picked[missing] == tunnel {
+				return nil // a round was faster
+			}
 			return errors.New("no exit lacks this tunnel any more")
 		}
 		var now *config.Config
@@ -233,7 +241,12 @@ func (s *Sync) UseFor(tunnel, missing string) error {
 		if _, err = s.o.Save(now, version); errors.Is(err, ErrMoved) {
 			continue
 		} else if err != nil {
-			return refusal{err}
+			_ = s.choose(func(k *kept) {
+				picks := maps.Clone(k.Tunnel.Picks)
+				delete(picks, missing)
+				k.Tunnel.Picks = picks
+			})
+			return err
 		}
 		return nil
 	}
