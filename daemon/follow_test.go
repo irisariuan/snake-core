@@ -1295,6 +1295,25 @@ func TestFollowAcceptsRedirects(t *testing.T) {
 		t.Errorf("a router followed from afar: %+v", p)
 	}
 
+	// Nor when the settings lack it and another router answers.
+	d, _ = start(false)
+	leads(d)
+	c, _ := copyConfig(d.Config())
+	for i := range c.Policies {
+		if p := &c.Policies[i]; p.Name == "Anime" {
+			p.Domains = []string{"anime.example"}
+		}
+	}
+	d.mu.Lock()
+	d.cfg = c
+	d.mu.Unlock()
+	if err := d.takeFollowed(func(*config.Config, map[string]*followed) error { return nil }, func(*config.Config, map[string]*followed) bool { return true }); err != nil {
+		t.Fatal(err)
+	}
+	if p := policyNamed(t, d.Config(), "Anime"); len(p.Domains) != 2 || !p.MITMHeld {
+		t.Errorf("another router's: %+v", p)
+	}
+
 	// A list sent without its redirect, which comes back.
 	d, call = start(false)
 	p := routerPolicies()
@@ -1303,7 +1322,7 @@ func TestFollowAcceptsRedirects(t *testing.T) {
 	if _, err := d.askRouter(context.Background(), key, nil); err != nil {
 		t.Fatal(err)
 	}
-	c, _ := copyConfig(d.Config())
+	c, _ = copyConfig(d.Config())
 	l := slices.IndexFunc(c.RuleLists, func(l config.RuleList) bool { return l.From != nil })
 	c.RuleLists[l].Domains = []string{"films.example"}
 	mine := slices.IndexFunc(c.Policies, func(p config.Policy) bool { return p.Name == "My Bank" })

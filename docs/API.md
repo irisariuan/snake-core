@@ -118,7 +118,10 @@ rules wait for the person's yes. With `mitm.accept_incoming` it is used at once,
 the apps then do with rules from other devices and new versions of lists. What waits
 already goes on waiting. Rules still wait where a managing computer changed the
 `redirect:` rule or the router's policies, or had this device follow the router, and
-where the router now uses a policy's number for another one.
+where the router now uses a policy's number for another one. A router that a managing
+computer had a part in is trusted again once you stop following it and follow it anew
+on the device itself. What such a computer did before this setting existed is not known,
+so do that too if you are not sure.
 
 | Call | | What it does |
 |---|---|---|

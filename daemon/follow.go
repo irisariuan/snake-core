@@ -299,6 +299,10 @@ func (d *Daemon) takeFollowed(change func(*config.Config, map[string]*followed) 
 			return nil, err
 		}
 		next := cloneFollowed(s.Routers)
+		if accepts != nil && cfg.MITM.AcceptIncoming {
+			// What the settings lack of the other routers is not accepted.
+			cfg, next = fit(cfg, next, false, false)
+		}
 		if err := change(cfg, next); err != nil {
 			return nil, err
 		}
@@ -858,15 +862,18 @@ func (d *Daemon) EditFollowed(ctx context.Context, base, want config.Policy) err
 	}
 	if control.ForController(ctx) {
 		// First: the answer may be lost, and the change come with the next.
+		there := false
 		if err := d.changeStore(func(s *followStore) bool {
 			f := s.Routers[now.From.Router]
-			if f == nil || f.Far {
+			if there = f != nil; !there || f.Far {
 				return false
 			}
 			f.Far = true
 			return true
 		}); err != nil {
 			return err
+		} else if !there {
+			return errNotFollowed
 		}
 	}
 	_, err = d.askRouter(ctx, now.From.Router, &e)
