@@ -152,6 +152,9 @@ func (c *Config) Redirects(p Policy) []string {
 	return slices.DeleteFunc(domains, func(l string) bool { return !redirects.MatchString(l) })
 }
 
+// IsRedirect says whether a line is such a rule.
+func IsRedirect(line string) bool { return redirects.MatchString(line) }
+
 // redirects finds every line that match reads as such a rule, for some apps
 // too. One line too many only asks the person once more.
 var redirects = regexp.MustCompile(`(?i)redirect\s*[:\[]`)

@@ -6,6 +6,7 @@ import (
 	"compress/gzip"
 	"encoding/json"
 	"fmt"
+	"iter"
 	"math/rand/v2"
 	"os"
 	"os/exec"
@@ -76,25 +77,12 @@ func TestSameAsSwift(t *testing.T) {
 	}
 	program := os.Getenv("SNAKE_SWIFT_MERGE")
 	if program == "" {
-		f, err := os.Open(kept)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer f.Close()
-		z, err := gzip.NewReader(f)
-		if err != nil {
-			t.Fatal(err)
-		}
-		d := json.NewDecoder(z)
 		n := 0
-		for ; d.More(); n++ {
-			var p pair
-			if err := d.Decode(&p); err != nil {
-				t.Fatal(err)
-			}
+		for p := range readKept[pair](t, kept) {
 			if got, want := p.Q.answer().plain(t), p.A.plain(t); got != want {
 				t.Fatalf("case %d is not as SnakeKit does it:\n%s", n, difference(got, want))
 			}
+			n++
 		}
 		if n < 100 {
 			t.Fatalf("only %d cases", n)
@@ -164,20 +152,48 @@ func TestSameAsSwift(t *testing.T) {
 		})
 	}
 	if keeps && !t.Failed() {
-		var b bytes.Buffer
-		z, _ := gzip.NewWriterLevel(&b, gzip.BestCompression)
-		e := json.NewEncoder(z)
-		for _, p := range keep {
-			if err := e.Encode(p); err != nil {
+		writeKept(t, kept, keep)
+	}
+}
+
+// readKept reads what writeKept kept in testdata.
+func readKept[P any](t *testing.T, name string) iter.Seq[P] {
+	return func(yield func(P) bool) {
+		f, err := os.Open(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		z, err := gzip.NewReader(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for d := json.NewDecoder(z); d.More(); {
+			var p P
+			if err := d.Decode(&p); err != nil {
 				t.Fatal(err)
 			}
+			if !yield(p) {
+				return
+			}
 		}
-		if err := z.Close(); err != nil {
+	}
+}
+
+func writeKept[P any](t *testing.T, name string, all []P) {
+	var b bytes.Buffer
+	z, _ := gzip.NewWriterLevel(&b, gzip.BestCompression)
+	e := json.NewEncoder(z)
+	for _, p := range all {
+		if err := e.Encode(p); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(kept, b.Bytes(), 0o644); err != nil {
-			t.Fatal(err)
-		}
+	}
+	if err := z.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(name, b.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -431,6 +447,21 @@ func (r dice) doc(d *Doc, size int) *Doc {
 	return d
 }
 
+// asRead is the document as a device gets it.
+func asRead(d *Doc) *Doc {
+	if d == nil {
+		return nil
+	}
+	data, err := d.Data()
+	if err == nil {
+		d, err = Read(data)
+	}
+	if err != nil {
+		panic(err)
+	}
+	return d
+}
+
 // randomQuestion: two devices that go on from what they had, or never met.
 func randomQuestion(source *rand.Rand) question {
 	r := dice{source}
@@ -450,5 +481,8 @@ func randomQuestion(source *rand.Rand) question {
 		}
 	}
 	q.Home = r.of("", "f1", "f2")
+	for _, d := range []**Doc{&q.Base, &q.Mine, &q.Theirs} {
+		*d = asRead(*d)
+	}
 	return q
 }
