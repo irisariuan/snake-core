@@ -39,6 +39,9 @@ func NewClient(conf *tls.Config, dial func(context.Context) (net.Conn, error)) *
 	c.http = &http.Client{Transport: &http.Transport{
 		DialTLSContext:  func(ctx context.Context, _, _ string) (net.Conn, error) { return c.connect(ctx) },
 		IdleConnTimeout: time.Minute,
+		// A removed device is refused before it sends a document: while it does,
+		// it would not hear why.
+		ExpectContinueTimeout: 5 * time.Second,
 	}}
 	return c
 }
@@ -118,6 +121,9 @@ func (c *Client) call(ctx context.Context, method, path string, send any, most t
 	req, err := http.NewRequestWithContext(ctx, method, "https://home"+path, body)
 	if err != nil {
 		return err
+	}
+	if body != nil {
+		req.Header.Set("Expect", "100-continue")
 	}
 	resp, err := c.http.Do(req)
 	if notHere(err) {

@@ -157,6 +157,11 @@ func TestClient(t *testing.T) {
 	if _, err := phone.Get(ctx, "", 0); !errors.Is(err, ErrNotHere) { // on a new one
 		t.Error(err)
 	}
+	phone.Close()
+	large := doc(strings.Repeat("x", 2<<20))
+	if _, err := phone.Put(ctx, "", large, false); !errors.Is(err, ErrNotHere) {
+		t.Error(err)
+	}
 	if _, err := phone.over(ctx, givePath); !errors.Is(err, ErrNotHere) {
 		t.Error(err)
 	}
