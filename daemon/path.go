@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"math"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -17,15 +18,15 @@ import (
 	"github.com/irisariuan/snake-core/snakey"
 )
 
-// The path of a policy's connections, or of a tunnel, hop by hop, for the
-// apps: which routers and servers they pass, which of them this device skips
+// The path of a policy's or an exit's connections, or of a tunnel, hop by hop,
+// for the apps: which routers and servers they pass, which of them this device skips
 // now, and why the others cannot be skipped. The routers and servers are
 // asked when an app wants to know (GET /v1/path).
 
 // Path is the answer. The apps show its texts as they are, translated.
 type Path struct {
 	// Text says how connections go now, in one phrase (PolicyWay.Text for
-	// a policy).
+	// a policy and an exit).
 	Text string    `json:"text"`
 	Hops []PathHop `json:"hops"` // in order, this device not among them
 }
@@ -58,61 +59,113 @@ type PathHop struct {
 // pathWait is how long the routers and servers have to answer.
 const pathWait = 10 * time.Second
 
+// pathNow is what the paths of policies and exits are looked up with, as it
+// was at one moment.
+type pathNow struct {
+	cfg     *config.Config
+	prof    *config.Profile // the one that runs
+	at      string          // the saved router whose network this is, "" away
+	ds      []DirectStatus
+	seen    *seenRouter
+	offline bool
+}
+
+// pathNowLocked fills it in; ds are d.Directs(), asked before d.mu is held.
+func (d *Daemon) pathNowLocked(ds []DirectStatus) pathNow {
+	s := pathNow{cfg: d.cfg, ds: ds, seen: d.seen, offline: d.offline}
+	if d.home.State == HomeAt {
+		s.at = d.home.Key
+	}
+	s.prof, _ = s.cfg.ProfileAt(s.at)
+	return s
+}
+
 // Path asks the way of a policy's connections.
 func (d *Daemon) Path(ctx context.Context, policy int) (Path, error) {
-	ctx, cancel := context.WithTimeout(ctx, pathWait)
-	defer cancel()
 	ds := d.Directs()
 	_, paused := d.eng.Paused()
 	d.mu.Lock()
-	cfg, at, offline, seen := d.cfg, "", d.offline, d.seen
-	if d.home.State == HomeAt {
-		at = d.home.Key
-	}
+	s := d.pathNowLocked(ds)
 	var way PolicyWay
-	for _, w := range d.policyWaysLocked(at, paused, ds) {
+	for _, w := range d.policyWaysLocked(s.at, paused, ds) {
 		if w.ID == policy {
 			way = w
 		}
 	}
 	tun := d.tunnels[way.Tunnel]
 	d.mu.Unlock()
-	p, ok := policyByID(cfg, policy)
+	p, ok := policyByID(s.cfg, policy)
 	if !ok {
 		return Path{}, control.ErrNoPolicy
 	}
-	out := Path{Text: way.Text, Hops: []PathHop{}}
+	return Path{Text: way.Text, Hops: d.wayPath(ctx, s, s.cfg.EffectiveIn(p, s.prof), way, tun)}, nil
+}
+
+// ExitPath asks the way that connections through an exit take now: that of the
+// first policy that is on and goes through it. Where the fastest tunnel is
+// chosen, another policy can be on another one for a while (fastest.go). When
+// no policy that is on goes through it, it is the way they would take, as far
+// as it can be used now.
+func (d *Daemon) ExitPath(ctx context.Context, id string) (Path, error) {
+	ds := d.Directs()
+	_, paused := d.eng.Paused()
+	d.mu.Lock()
+	s := d.pathNowLocked(ds)
+	if _, ok := s.cfg.Exit(id); !ok {
+		d.mu.Unlock()
+		return Path{}, errors.New("there is no such exit")
+	}
+	if paused {
+		d.mu.Unlock()
+		return Path{Text: "Paused", Hops: []PathHop{}}, nil
+	}
+	user, prof := config.Policy{Exit: id}, (*config.Profile)(nil)
+	i := slices.IndexFunc(s.cfg.Policies, func(p config.Policy) bool { return p.ExitIn(s.prof) == id && s.cfg.On(p, s.prof) })
+	if i >= 0 {
+		user, prof = s.cfg.Policies[i], s.prof
+	}
+	p := s.cfg.EffectiveIn(user, prof)
+	way := PolicyWay{}
+	d.policyWayLocked(&way, p, s.at, ds, func(string) bool { return false })
+	if i < 0 {
+		way.Text = "No policy that is on goes through this exit now."
+	}
+	tun := d.tunnels[way.Tunnel]
+	d.mu.Unlock()
+	return Path{Text: way.Text, Hops: d.wayPath(ctx, s, p, way, tun)}, nil
+}
+
+// wayPath asks the routers and servers on the way of a policy, as it routes
+// now (config.EffectiveIn). tun is the way's tunnel.
+func (d *Daemon) wayPath(ctx context.Context, s pathNow, p config.Policy, way PolicyWay, tun running) []PathHop {
+	ctx, cancel := context.WithTimeout(ctx, pathWait)
+	defer cancel()
+	none := []PathHop{}
+	if s.offline {
+		return none
+	}
+	cfg := s.cfg
 	switch way.State {
 	case WayTunnel:
-		if offline {
-			break
-		}
 		t, _ := cfg.Tunnel(way.Tunnel)
-		out.Hops = d.tunnelPath(ctx, t, tun)
+		return d.tunnelPath(ctx, t, tun)
 	case WayRouter, WayServer:
-		if offline {
-			break
-		}
-		prof, _ := cfg.ProfileAt(at)
-		p = cfg.EffectiveIn(p, prof)
-		key, away := at, false
-		if pl := cfg.PlaceOf(p, at); pl.Action == config.ActionVia {
+		key, away := s.at, false
+		if pl := cfg.PlaceOf(p, s.at); pl.Action == config.ActionVia {
 			key, away = pl.Via, true
 		}
 		pl := cfg.PlaceOf(p, key)
-		straight, _, _ := raced(ds, key, pl.RouterPolicy, pl.RouterTunnel, away)
+		straight, _, _ := raced(s.ds, key, pl.RouterPolicy, pl.RouterTunnel, away)
 		if st, ok := tun.(snakeyTunnel); ok && !straight && st.fast != nil && st.fast.current() != nil {
 			// Away, through the tunnel to the router, which has gone
 			// past it.
 			t, _ := cfg.Tunnel(way.Tunnel)
-			out.Hops = d.tunnelPath(ctx, t, tun)
-			break
+			return d.tunnelPath(ctx, t, tun)
 		}
 		saved, _ := cfg.SavedRouter(key)
 		if pl.Action != config.PlaceRouterPolicy {
-			out.Hops = []PathHop{{Kind: "router", Name: shownName(saved.Name, "router"), State: HopPassed,
+			return []PathHop{{Kind: "router", Name: shownName(saved.Name, "router"), State: HopPassed,
 				Notes: []string{"This router's own rules decide the way from here."}}}
-			break
 		}
 		var cl *router.Client
 		var info router.Info
@@ -120,12 +173,12 @@ func (d *Daemon) Path(ctx context.Context, policy int) (Path, error) {
 			if c, h, ok := d.askThroughTunnel(ctx, saved); ok {
 				cl, info = c, h.Info
 			}
-		} else if seen != nil && seen.hello.Key == key {
-			cl, info = seen.client, seen.hello.Info
+		} else if s.seen != nil && s.seen.hello.Key == key {
+			cl, info = s.seen.client, s.seen.hello.Info
 		}
-		out.Hops = d.routerPath(ctx, saved, pl, away, cl, info)
+		return d.routerPath(ctx, saved, pl, away, cl, info)
 	}
-	return out, nil
+	return none
 }
 
 // TunnelPath asks the way behind a running tunnel.

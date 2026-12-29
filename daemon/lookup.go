@@ -134,6 +134,9 @@ func (o *Offline) Path(context.Context, int) (Path, error) {
 	return Path{Text: "Routing is stopped.", Hops: []PathHop{}}, nil
 }
 
+// ExitPath is like Path.
+func (o *Offline) ExitPath(ctx context.Context, _ string) (Path, error) { return o.Path(ctx, 0) }
+
 // TunnelPath is like Path.
 func (o *Offline) TunnelPath(ctx context.Context, _ string) (Path, error) { return o.Path(ctx, 0) }
 
