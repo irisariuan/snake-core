@@ -136,14 +136,10 @@ func (s *Sync) Keep(what policysync.Ref, here bool, answer string) (ask *policys
 		if err != nil {
 			return nil, err
 		}
-		var now *config.Config
-		var say func(policysync.Choices) policysync.Choices
-		err = s.caught(func() (err error) {
-			now, say, ask, err = policysync.Keep(cfg, k.State, k.Said, k.OwnSwitches, what, here, answer, newID)
-			return err
-		})
-		if err != nil || say == nil {
-			return ask, err
+		var r policysync.Kept
+		err = s.caught(func() (err error) { r, err = policysync.Keep(cfg, k.known(), what, here, answer, newID); return err })
+		if err != nil || r.Say == nil {
+			return r.Ask, err
 		}
 		s.mu.Lock()
 		moved := s.gen != gen
@@ -151,16 +147,23 @@ func (s *Sync) Keep(what policysync.Ref, here bool, answer string) (ask *policys
 		if moved {
 			continue
 		}
-		// The settings first. A round between the two, or none after them, takes
-		// nothing from the others: they keep their version of what is marked.
-		if now != nil && !same(cfg, now) {
-			if _, err = s.o.Save(now, version); errors.Is(err, ErrMoved) {
+		say := func() error { return s.choose(func(k *kept) { k.Said = r.Say(k.Said) }) }
+		if r.SayFirst {
+			if err := say(); err != nil {
+				return nil, err
+			}
+		}
+		if r.Config != nil && !same(cfg, r.Config) {
+			if _, err = s.o.Save(r.Config, version); errors.Is(err, ErrMoved) {
 				continue
 			} else if err != nil {
 				return nil, refusal{err}
 			}
 		}
-		return nil, s.choose(func(k *kept) { k.Said = say(k.Said) })
+		if r.SayFirst {
+			return nil, nil
+		}
+		return nil, say()
 	}
 	return nil, errBusy
 }
@@ -175,10 +178,20 @@ func (s *Sync) Here() (out policysync.KeptHere, err error) {
 	if err != nil {
 		return out, err
 	}
-	err = s.caught(func() error { out = policysync.WhatIsHere(cfg, k.State, k.Said); return nil })
+	err = s.caught(func() error { out = policysync.WhatIsHere(cfg, k.known()); return nil })
 	return out, err
 }
 
+// known is what policysync asks about the others.
+func (k kept) known() policysync.Known {
+	out := policysync.Known{State: k.State, Said: k.Said, OwnSwitches: k.OwnSwitches}
+	if k.Sent != nil {
+		out.Sent = &k.Sent.State
+	}
+	return out
+}
+
+// chosen is what is kept, for a choice of the person at gen.
 func (s *Sync) chosen() (kept, int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

@@ -116,6 +116,7 @@ type device struct {
 	saves   int
 	refuse  error
 	before  func() // runs once, before the next Save
+	saved   func() // and after it
 }
 
 func newDevice(t *testing.T, policies ...string) *device {
@@ -138,6 +139,15 @@ func newDevice(t *testing.T, policies ...string) *device {
 			if do != nil {
 				do()
 			}
+			defer func() {
+				d.mu.Lock()
+				do := d.saved
+				d.saved = nil
+				d.mu.Unlock()
+				if do != nil {
+					do()
+				}
+			}()
 			d.mu.Lock()
 			defer d.mu.Unlock()
 			if over != fmt.Sprint(d.version) {

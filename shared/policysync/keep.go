@@ -45,16 +45,17 @@ const (
 	KeepThere   = "keep"
 	RemoveThere = "remove"
 	// AskWhich: it is to be on all devices again, and is not the same there.
-	// All get this device's (ShareIt; what only it has in a folder stays here),
-	// or this device TakeTheirs, or, if Ask.Both, both stay (ShareBoth).
+	// All get this device's (ShareIt; what only it has in a folder stays here,
+	// whatever was asked), or this device TakeTheirs, or, if Ask.Both, both stay
+	// (ShareBoth).
 	AskWhich   = "which"
 	ShareIt    = "share"
 	TakeTheirs = "take"
 	ShareBoth  = "both"
 	// AskInside: so is this folder, with things that the others never had: all
-	// of it (ShareIt), or without those (ShareRest).
-	AskInside = "inside"
-	ShareRest = "share_rest"
+	// of it (ShareInside), or without those (ShareIt).
+	AskInside   = "inside"
+	ShareInside = "share_all"
 )
 
 // Ask is what the person has to say first.
@@ -76,20 +77,61 @@ var (
 	errOnlyTwins = errors.New("only a policy or a profile can be there twice")
 )
 
+// Known is what this device knows of the others.
+type Known struct {
+	// State is what the last round kept. Sent is what holds if a document
+	// arrived whose answer did not come (nil: there is none).
+	State State
+	Sent  *State
+	// Said are the choices so far.
+	Said        Choices
+	OwnSwitches bool
+}
+
 // keeper knows what is where.
 type keeper struct {
-	c           *config.Config
-	s           State
-	said        Choices
-	ownSwitches bool
+	Known
+	c *config.Config
 }
 
-// isThere: the other devices have a version of it.
+// theirs is the other devices' version of it; nil: they have none. One that may
+// be there counts.
+func (k keeper) theirs(i Item) Fields {
+	if k.Sent != nil {
+		if f := k.Sent.Local.at(i); f != nil {
+			return f
+		}
+	}
+	return k.State.Local.at(i)
+}
+
+// isThere: they have one, and it is not to go from them.
 func (k keeper) isThere(i Item) bool {
-	return k.s.Local.at(i) != nil && !slices.Contains(k.said.Removing, i)
+	return !slices.Contains(k.Said.Removing, i) && k.theirs(i) != nil
 }
 
-func (k keeper) isTaking(i Item) bool { return slices.Contains(k.said.Taking, i) }
+func (k keeper) isTaking(i Item) bool { return slices.Contains(k.Said.Taking, i) }
+
+// having are those that the others have, also if one was to go from them.
+func (k keeper) having(all []Item) []Item {
+	return slices.DeleteFunc(slices.Clone(all), func(i Item) bool { return k.theirs(i) == nil })
+}
+
+// policies are the others'.
+func (k keeper) policies() (out []Fields) {
+	seen := set{}
+	for _, s := range []*State{k.Sent, &k.State} {
+		if s == nil || s.Local == nil {
+			continue
+		}
+		for _, p := range s.Local.Policies {
+			if seen.insert(p.text("uid")) {
+				out = append(out, p)
+			}
+		}
+	}
+	return out
+}
 
 // thing is one of the settings that can be kept here.
 type thing struct {
@@ -185,7 +227,7 @@ func (k keeper) differs(all []thing) bool {
 	}
 	here := localOf(c, routersOf(c))
 	less := []string{"only_here", "at"} // a place in the list is no version
-	if k.ownSwitches {
+	if k.OwnSwitches {
 		less = append(less, "enabled", "off", "policies")
 	}
 	return slices.ContainsFunc(all, func(f thing) bool {
@@ -193,20 +235,17 @@ func (k keeper) differs(all []thing) bool {
 			return false
 		}
 		mine := here.at(f.item)
-		return mine != nil && !mine.without(less...).same(k.s.Local.at(f.item).without(less...))
+		return mine != nil && !mine.without(less...).same(k.theirs(f.item).without(less...))
 	})
 }
 
 // usedThere are the other devices' policies that use it.
 func (k keeper) usedThere(f thing) (out []string) {
-	if k.s.Local == nil {
-		return nil
-	}
 	n, script := f.item.Name, asksFor{}
 	if f.item.kind() == extensions {
 		script = asks(f.name)
 	}
-	for _, p := range k.s.Local.Policies {
+	for _, p := range k.policies() {
 		uses := false
 		switch f.item.kind() {
 		case exits:
@@ -225,13 +264,23 @@ func (k keeper) usedThere(f thing) (out []string) {
 	return out
 }
 
+// Kept is what comes of a choice.
+type Kept struct {
+	// Ask is what the person has to say first; then nothing else is set.
+	Ask *Ask
+	// Config are the settings to have; nil: as they are.
+	Config *config.Config
+	// Say adds it to the choices, as they are by then; nil: nothing changes.
+	Say func(Choices) Choices
+	// SayFirst: before the settings are saved, else after that. A round between
+	// the two must not take from the others what they keep.
+	SayFirst bool
+}
+
 // Keep has something be only on this device (here), or on all devices again.
-// answer is what the person said to the Ask, "" at first. It returns the
-// settings to have (nil: as they are), and what to do with the Choices as they
-// are by then; or what to ask the person, and then nothing else. s is what the
-// last round kept.
-func Keep(c *config.Config, s State, said Choices, ownSwitches bool, what Ref, here bool, answer string, newID func() string) (*config.Config, func(Choices) Choices, *Ask, error) {
-	k := keeper{c: clone(c), s: s, said: said, ownSwitches: ownSwitches}
+// answer is what the person said to the Ask, "" at first.
+func Keep(c *config.Config, known Known, what Ref, here bool, answer string, newID func() string) (Kept, error) {
+	k := keeper{known, clone(c)}
 	fillUIDs(k.c, newID)
 	var f thing
 	for x := range k.all {
@@ -242,52 +291,46 @@ func Keep(c *config.Config, s State, said Choices, ownSwitches bool, what Ref, h
 	}
 	switch {
 	case f.mark == nil:
-		return nil, nil, nil, errNotThere
+		return Kept{}, errNotThere
 	case f.router:
-		return nil, nil, nil, errOfRouter
+		return Kept{}, errOfRouter
 	}
 	outer, all := k.keptIn(f.folder), k.within(f)
 	kept := *f.mark || outer != ""
-	if here {
+	switch {
+	case here:
 		return k.keepHere(f, all, kept, answer)
-	}
-	if outer != "" {
-		return nil, nil, nil, errInFolder
-	}
-	if !kept {
-		return nil, nil, nil, nil
+	case outer != "":
+		return Kept{}, errInFolder
+	case !kept:
+		return Kept{}, nil
 	}
 	return k.share(f, all, answer, newID)
 }
 
-func (k keeper) keepHere(f thing, all []thing, kept bool, answer string) (*config.Config, func(Choices) Choices, *Ask, error) {
+func (k keeper) keepHere(f thing, all []thing, kept bool, answer string) (Kept, error) {
 	names := itemsIn(all)
-	var there []Item
-	for _, i := range names {
-		if k.isThere(i) {
-			there = append(there, i)
-		}
-	}
 	switch answer {
 	case "":
 		if kept && !k.isTaking(f.item) {
-			return nil, nil, nil, nil
+			return Kept{}, nil
 		}
-		if len(there) > 0 && !kept {
-			return nil, nil, &Ask{Asks: AskKeep, UsedBy: k.usedThere(f)}, nil
+		if !kept && slices.ContainsFunc(names, k.isThere) {
+			return Kept{Ask: &Ask{Asks: AskKeep, UsedBy: k.usedThere(f)}}, nil
 		}
 	case KeepThere:
 	case RemoveThere:
 		if used := k.usedThere(f); len(used) > 0 {
-			return nil, nil, &Ask{Asks: AskKeep, UsedBy: used}, nil
+			return Kept{Ask: &Ask{Asks: AskKeep, UsedBy: used}}, nil
 		}
 	default:
-		return nil, nil, nil, errNoAnswer
+		return Kept{}, errNoAnswer
 	}
 	for _, x := range all {
 		*x.mark = true
 	}
-	return k.c, func(c Choices) Choices {
+	there := k.having(names)
+	return Kept{Config: k.c, Say: func(c Choices) Choices {
 		if c = c.without(names); answer == RemoveThere {
 			c.Removing = append(c.Removing, there...)
 		} else {
@@ -295,53 +338,50 @@ func (k keeper) keepHere(f thing, all []thing, kept bool, answer string) (*confi
 			c.Staying = append(c.Staying, there...)
 		}
 		return c
-	}, nil, nil
+	}}, nil
 }
 
-func (k keeper) share(f thing, all []thing, answer string, newID func() string) (*config.Config, func(Choices) Choices, *Ask, error) {
+func (k keeper) share(f thing, all []thing, answer string, newID func() string) (Kept, error) {
 	names, two := itemsIn(all), f.item.kind() == policies || f.item.kind() == profiles
-	var there []Item
-	var alone []string
-	for _, x := range all {
-		if k.isThere(x.item) {
-			there = append(there, x.item)
-		} else if x.ref != f.ref {
-			alone = append(alone, x.name)
-		}
-	}
-	differs := k.differs(all)
 	if answer == "" {
+		var alone []string
+		for _, x := range all {
+			if x.ref != f.ref && !k.isThere(x.item) {
+				alone = append(alone, x.name)
+			}
+		}
 		switch {
 		case k.isTaking(f.item):
-			return nil, nil, nil, nil // it is on its way
-		case differs:
-			return nil, nil, &Ask{Asks: AskWhich, Alone: alone, Both: two}, nil
+			return Kept{}, nil // it is on its way
+		case k.differs(all):
+			return Kept{Ask: &Ask{Asks: AskWhich, Alone: alone, Both: two}}, nil
 		case len(alone) > 0:
-			return nil, nil, &Ask{Asks: AskInside, Alone: alone}, nil
+			return Kept{Ask: &Ask{Asks: AskInside, Alone: alone}}, nil
 		}
 		answer = ShareIt
 	}
 	switch answer {
-	case ShareIt, ShareRest:
-		rest := answer == ShareRest || differs
+	case ShareIt, ShareInside:
 		for _, x := range all {
-			if !rest || x.ref == f.ref || k.isThere(x.item) {
+			if answer == ShareInside || x.ref == f.ref || k.isThere(x.item) {
 				*x.mark = false
 			}
 		}
+		return Kept{Config: k.c, Say: func(c Choices) Choices { return c.without(names) }}, nil
 	case TakeTheirs:
+		there := slices.DeleteFunc(slices.Clone(names), func(i Item) bool { return !k.isThere(i) })
 		if len(there) == 0 {
-			return nil, nil, nil, errTheirs
+			return Kept{}, errTheirs
 		}
 		// The next round takes the mark away.
-		return nil, func(c Choices) Choices {
+		return Kept{Say: func(c Choices) Choices {
 			c = c.without(names)
 			c.Taking = append(c.Taking, there...)
 			return c
-		}, nil, nil
+		}}, nil
 	case ShareBoth:
 		if !two {
-			return nil, nil, nil, errOnlyTwins
+			return Kept{}, errOnlyTwins
 		}
 		// This one becomes a thing of its own; the others' comes by itself.
 		*f.mark = false
@@ -355,15 +395,14 @@ func (k keeper) share(f thing, all []thing, answer string, newID func() string) 
 				p.UID, p.Name = newID(), other(p.Name)
 			}
 		}
-		return k.c, func(c Choices) Choices {
+		there := k.having(names)
+		return Kept{Config: k.c, SayFirst: true, Say: func(c Choices) Choices {
 			c = c.without(names)
 			c.Staying = append(c.Staying, there...)
 			return c
-		}, nil, nil
-	default:
-		return nil, nil, nil, errNoAnswer
+		}}, nil
 	}
-	return k.c, func(c Choices) Choices { return c.without(names) }, nil, nil
+	return Kept{}, errNoAnswer
 }
 
 // KeptHere is what an app shows of all this.
@@ -412,9 +451,9 @@ const (
 	WhyTag = "tag"
 )
 
-// WhatIsHere lists it. c and s are not changed.
-func WhatIsHere(c *config.Config, s State, said Choices) KeptHere {
-	k := keeper{c: clone(c), s: s, said: said}
+// WhatIsHere lists it. Nothing is changed.
+func WhatIsHere(c *config.Config, known Known) KeptHere {
+	k := keeper{known, clone(c)}
 	out := KeptHere{Items: []KeptItem{}, Waits: []Waiting{}}
 	for f := range k.all {
 		if f.router {

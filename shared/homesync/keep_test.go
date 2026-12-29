@@ -184,7 +184,7 @@ func TestKeepFolderAndExit(t *testing.T) {
 	if ask := b.keep(f, false, "", policysync.AskInside); !slices.Equal(ask.Alone, []string{"Three"}) {
 		t.Fatal(ask)
 	}
-	b.keep(f, false, policysync.ShareRest, "")
+	b.keep(f, false, policysync.ShareIt, "")
 	both("One Two", "One Three Two")
 	b.keep(b.ref("Three"), false, "", "")
 	both("One Three Two", "One Three Two")
@@ -223,4 +223,70 @@ func TestKeepFolderAndExit(t *testing.T) {
 	if !slices.Equal(a.policy("Two").Lists, []string{"L"}) {
 		t.Error("it still waits")
 	}
+}
+
+// Nothing goes from the others without a yes, and nothing to them.
+func TestKeepIsSafe(t *testing.T) {
+	t.Run("a removal taken back", func(t *testing.T) {
+		_, b, both := twoDevices(t, "One", "Two")
+		both("One Two", "One Two")
+		for _, n := range []string{"One", "Two"} {
+			b.keep(b.ref(n), true, policysync.RemoveThere, "")
+		}
+		b.keep(b.ref("One"), true, policysync.KeepThere, "")
+		b.keep(b.ref("Two"), false, policysync.ShareBoth, "")
+		b.edit(remove("One"))
+		both("One Two Two (other version)", "One Two Two (other version)")
+	})
+	t.Run("a lost answer", func(t *testing.T) {
+		a, b, both := twoDevices(t, "One")
+		both("One", "One")
+		b.cut.Store(true)
+		b.edit(func(c *config.Config) {
+			add(c, "New")
+			for i := range 400 {
+				c.Policies[1].Domains = append(c.Policies[1].Domains, sumOf([]byte{byte(i), byte(i >> 8)})[:60]+".example")
+			}
+		})
+		if err := b.Now(t.Context()); err == nil || b.cut.Load() {
+			t.Fatal("nothing got lost", err)
+		}
+		b.keep(b.ref("New"), true, "", policysync.AskKeep)
+		b.keep(b.ref("New"), true, policysync.KeepThere, "")
+		if got, err := b.Here(); err != nil || !got.Items[0].There {
+			t.Error(got, err)
+		}
+		b.edit(remove("New"))
+		a.now("New One")
+		both("New One", "New One")
+	})
+	t.Run("a question that is over", func(t *testing.T) {
+		a, b, both := twoDevices(t, "One")
+		a.edit(func(c *config.Config) { c.Folders, c.Policies[0].Folder = []config.Folder{{Name: "F"}}, "F" })
+		both("One", "One")
+		f := policysync.Ref{Kind: "folder", ID: "F"}
+		b.keep(f, true, policysync.KeepThere, "")
+		b.edit(func(c *config.Config) {
+			add(c, "Private")
+			c.Policies[1].Folder = "F"
+		})
+		b.edit(site("One", "x.example"))
+		both("One", "One Private")
+		b.keep(f, false, "", policysync.AskWhich)
+		a.edit(site("One", "x.example"))
+		both("One", "One Private")
+		b.keep(f, false, policysync.ShareIt, "")
+		both("One", "One Private")
+		b.keep(f, true, policysync.KeepThere, "")
+		b.keep(f, false, policysync.ShareInside, "")
+		both("One Private", "One Private")
+	})
+	t.Run("a round in the middle", func(t *testing.T) {
+		_, b, both := twoDevices(t, "One")
+		both("One", "One")
+		b.edit(func(c *config.Config) { c.Policies[0].OnlyHere = true })
+		b.saved = func() { b.Now(t.Context()) }
+		b.keep(b.ref("One"), false, policysync.ShareBoth, "")
+		both("One One (other version)", "One One (other version)")
+	})
 }
