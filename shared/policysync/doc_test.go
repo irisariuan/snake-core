@@ -28,6 +28,9 @@ func TestRead(t *testing.T) {
 		{`{"format":9,` + strings.Replace(empty, `"profiles":[]`, `"profiles":[{"uid":"f1","name":" "}]`, 1) + `}`, ErrUnreadable},
 		{`nothing`, ErrUnreadable},
 		{`{"format":9,"Policies":[],` + empty + `}`, ErrUnreadable},
+		{`{"format":9,"MITM_LIſTS":[],` + empty + `}`, ErrUnreadable},
+		{`{"format":9,"vault":{"key":""},` + empty + `}`, ErrUnreadable},
+		{`{"format":9,"vault":{"key":"","data":""},` + empty + `}`, nil},
 		{`{"format":9,` + strings.Replace(empty, `"global":{}`, `"global":{"a":[1e999]}`, 1) + `}`, ErrUnreadable},
 		{`{"format":9,` + strings.Replace(empty, `"tunnels":{}`, `"tunnels":{"t":{"name":"A"}}`, 1) + `}`, ErrUnreadable},
 		{`{"format":9,` + strings.Replace(empty, `"routers":{}`, `"routers":{"r":null}`, 1) + `}`, ErrUnreadable},
@@ -112,11 +115,11 @@ func TestUnitsKeepOddFields(t *testing.T) {
 func TestArrangeIsQuick(t *testing.T) {
 	doc := func(id string) *Doc {
 		d := &Doc{Format: Format}
-		for i := range 50 {
+		for i := range 100 {
 			d.Folders = append(d.Folders, Fields{"name": fmt.Sprint("F", i)})
 		}
-		for i := range 100 {
-			f := Fields{"uid": fmt.Sprint(id, i), "name": fmt.Sprint(id, i), "enabled": true, "folder": fmt.Sprint("F", i%50)}
+		for i := range 200 {
+			f := Fields{"uid": fmt.Sprint(id, i), "name": fmt.Sprint(id, i), "enabled": true, "folder": fmt.Sprint("F", i%100)}
 			if id == "b" {
 				f["domains"] = []any{"a.example"}
 			}
@@ -126,9 +129,32 @@ func TestArrangeIsQuick(t *testing.T) {
 	}
 	start := time.Now()
 	Merge{Mine: doc("b"), Theirs: doc("a"), NewID: func() string { return "new" }}.Do()
-	if took := time.Since(start); took > 5*time.Second {
+	if took := time.Since(start); took > 20*time.Second {
 		t.Errorf("it took %v", took)
 	} else {
 		t.Log(took)
+	}
+}
+
+func TestAsks(t *testing.T) {
+	a := asks("sorter")
+	for line, want := range map[string]bool{
+		"extension:Sorter;is:games": true, "extension\u00a0[onfail=block] :\u2003sorter": true, "extension:sorter2": false,
+		"my-extension:sorter": false, "extension:sorter-2": false, "sorter.example": false, "extension:sorter2 extension:sorter": true,
+	} {
+		if got := a.in(&Doc{Policies: []Fields{{"domains": []any{line}}}}); got != want {
+			t.Errorf("%q: %v", line, got)
+		}
+	}
+	if !a.in(&Doc{Policies: []Fields{{"mitm": []any{`x.example; run: "sorter"`}}}}) {
+		t.Error("run: is not found")
+	}
+}
+
+// Apple's apps read no null here.
+func TestAnEmptyVaultHasData(t *testing.T) {
+	b, err := (&Doc{Format: Format, Vault: &Sealed{}}).Data()
+	if err != nil || !strings.Contains(string(b), `"vault":{"key":"","data":""}`) {
+		t.Errorf("%s %v", b, err)
 	}
 }

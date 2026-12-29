@@ -177,7 +177,8 @@ func (t *tree) show(policies []int) shown {
 }
 
 // groupFolders keeps each folder's policies (and folders) next to each other,
-// and places the folders with no policies.
+// and places the folders with no policies. The sync of a device's settings,
+// which comes next, needs it.
 func groupFolders(c *config.Config) {
 	t := treeOf(c.Folders)
 	// Of two policies with one id the second stays at the end.

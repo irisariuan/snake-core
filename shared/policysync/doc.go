@@ -4,7 +4,7 @@
 // through iCloud, for every place where such a document can lie. Both must
 // come to the same result: a change here belongs there too, and
 // TestSameAsSwift compares them. Different on purpose: this reads no document
-// from before exits, writes names in one Unicode form, has a fixed order where
+// from before exits, writes names (but those of extensions) in one Unicode form, has a fixed order where
 // Swift takes that of a dictionary, and adds English words to a name.
 package policysync
 
@@ -123,6 +123,12 @@ func (k kind) field() string {
 	return "lists"
 }
 
+// partNames are the parts of a document.
+var partNames = []string{
+	"format", "id", "count", "policies", "profiles", "folders", "lists", "mitm_lists", "extensions", "exits",
+	"global", "dns", "default_profile", "tunnels", "routers", "vault",
+}
+
 // Read reads a document as it is stored, or says why it cannot be used here.
 func Read(data []byte) (*Doc, error) {
 	var parts map[string]json.RawMessage
@@ -141,7 +147,7 @@ func Read(data []byte) (*Doc, error) {
 	}
 	// Go would take a part for one whose name differs only by case.
 	for k := range parts {
-		if low := strings.ToLower(k); low != k && parts[low] != nil {
+		if slices.ContainsFunc(partNames, func(n string) bool { return k != n && strings.EqualFold(k, n) }) {
 			return nil, ErrUnreadable
 		}
 	}
@@ -154,6 +160,7 @@ func Read(data []byte) (*Doc, error) {
 	var names struct {
 		Tunnels map[string]struct{ Name, Type *string }
 		Routers map[string]*string
+		Vault   *struct{ Key, Data *string }
 	}
 	if json.Unmarshal(data, &names) != nil {
 		return nil, ErrUnreadable
@@ -162,6 +169,9 @@ func Read(data []byte) (*Doc, error) {
 		if t.Name == nil || t.Type == nil {
 			return nil, ErrUnreadable
 		}
+	}
+	if v := names.Vault; v != nil && (v.Key == nil || v.Data == nil) {
+		return nil, ErrUnreadable
 	}
 	for _, n := range names.Routers {
 		if n == nil {
@@ -210,6 +220,9 @@ func (d *Doc) MarshalJSON() ([]byte, error) {
 	}
 	if c.Routers == nil {
 		c.Routers = map[string]string{}
+	}
+	if c.Vault != nil && c.Vault.Data == nil {
+		c.Vault = &Sealed{c.Vault.Key, []byte{}}
 	}
 	return json.Marshal((*plain)(&c))
 }
