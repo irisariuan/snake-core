@@ -880,7 +880,8 @@ func (h *here) askAgain(c *config.Config, moved map[string]string) {
 	}
 	sites := set{}
 	for _, l := range c.RuleLists {
-		if !slices.Equal(listRules(c, l.Name), listRules(w, l.Name)) {
+		now, _ := listRules(c, l.Name)
+		if then, ok := listRules(w, l.Name); !ok || !slices.Equal(now, then) {
 			sites[l.Name] = true
 		}
 	}

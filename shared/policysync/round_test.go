@@ -86,7 +86,10 @@ func TestRouterListGivesWay(t *testing.T) {
 	if after, _ := json.Marshal(c); string(before) != string(after) {
 		t.Errorf("the settings that were given changed:\n%s\n%s", before, after)
 	}
-	domains := func(p config.Policy) string { return strings.Join(listRules(r.Config, p.Lists[0]), " ") }
+	domains := func(p config.Policy) string {
+		all, _ := listRules(r.Config, p.Lists[0])
+		return strings.Join(all, " ")
+	}
 	if got := domains(policyOf(t, r.Config, "u")); got != "own.example" {
 		t.Errorf("the shared policy takes %s", got)
 	}
@@ -112,6 +115,23 @@ func TestListChangeWaits(t *testing.T) {
 	}
 	if policyOf(t, r.Config, "names").MITMHeld {
 		t.Error("rules that are names of sites wait, though they say the same")
+	}
+	// Another name of the list is no other traffic.
+	cloud.Lists[0] = Fields{"name": "L2", "domains": []any{"a.example"}}
+	for _, p := range cloud.Policies {
+		p["lists"] = []any{"L2"}
+	}
+	if p := policyOf(t, roundOf(t, first.Config, first.Done, cloud).Config, "u"); p.MITMHeld || p.Lists[0] != "L2" {
+		t.Errorf("it waits for a new name: %v", p)
+	}
+}
+
+func TestCountBeginsAnew(t *testing.T) {
+	cloud := &Doc{Format: Format, ID: "d", Count: mostCounted}
+	c := settings()
+	c.Policies = []config.Policy{{ID: 1, UID: "u", Name: "P", Exit: directID, Domains: []string{"a.example"}}}
+	if d := roundOf(t, c, State{}, cloud).Doc; d.Count != 1 || d.ID == "d" {
+		t.Errorf("%s %d", d.ID, d.Count)
 	}
 }
 

@@ -53,29 +53,33 @@ func opensMore(c *config.Config, p config.Policy, was *config.Config, old config
 }
 
 // sameTraffic: they are for the same traffic, also by what is in their rule
-// lists.
+// lists, whatever those are called.
 func sameTraffic(c *config.Config, p config.Policy, was *config.Config, old config.Policy) bool {
-	return takesSame(p, old) && !slices.ContainsFunc(p.Lists, func(n string) bool { return !slices.Equal(listRules(c, n), listRules(was, n)) })
+	return takesSame(p, old) && slices.EqualFunc(p.Lists, old.Lists, func(n, before string) bool {
+		now, ok := listRules(c, n)
+		then, had := listRules(was, before)
+		return ok == had && slices.Equal(now, then) && (ok || n == before)
+	})
 }
 
 // listRules are the rules in a rule list.
-func listRules(c *config.Config, name string) []string {
+func listRules(c *config.Config, name string) (all []string, ok bool) {
 	i := ruleList(c.RuleLists, name)
 	if i < 0 {
-		return nil
+		return nil, false
 	}
 	l := c.RuleLists[i]
-	all := slices.Concat(l.Domains, l.CIDRs)
+	all = slices.Concat(l.Domains, l.CIDRs)
 	for _, n := range l.ASNs {
 		all = append(all, strconv.Itoa(n))
 	}
-	return all
+	return all, true
 }
 
-// takesSame: they name the same traffic.
+// takesSame: they name the same traffic, but for their rule lists.
 func takesSame(p, old config.Policy) bool {
 	return p.AllTraffic == old.AllTraffic && slices.Equal(p.Apps, old.Apps) && slices.Equal(p.ExcludeApps, old.ExcludeApps) &&
-		slices.Equal(p.Domains, old.Domains) && slices.Equal(p.ASNs, old.ASNs) && slices.Equal(p.CIDRs, old.CIDRs) && slices.Equal(p.Lists, old.Lists)
+		slices.Equal(p.Domains, old.Domains) && slices.Equal(p.ASNs, old.ASNs) && slices.Equal(p.CIDRs, old.CIDRs)
 }
 
 func allPlain(lines []string) bool {
@@ -113,13 +117,16 @@ func needsYes(c *config.Config, p config.Policy, was *config.Config, old *config
 	if len(p.MITM)+len(p.Content)+len(p.MITMLists) > 0 && (old == nil || old.MITMHeld || opensMore(c, p, was, *old)) {
 		return true
 	}
+	if len(all.MITM) == 0 && !p.MITMAuto {
+		return false
+	}
 	// Nor where a redirect: rule leads a site that it opens, or what it opens by
 	// itself because of such a rule.
 	leads, led := c.Redirects(p), set{}
 	if old != nil {
 		led = setOf(was.Redirects(*old))
 	}
-	if (len(all.MITM) > 0 || p.MITMAuto) && slices.ContainsFunc(leads, func(l string) bool { return !led[l] }) {
+	if slices.ContainsFunc(leads, func(l string) bool { return !led[l] }) {
 		return true
 	}
 	return p.MITMAuto && len(leads) > 0 && (old == nil || !old.MITMAuto || old.MITMHeld)

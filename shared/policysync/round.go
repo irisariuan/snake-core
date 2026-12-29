@@ -214,7 +214,9 @@ func (in Round) Do() (*Result, error) {
 		if before.Base != nil {
 			doc.Count = max(doc.Count, before.Base.Count)
 		}
-		doc.Count++
+		if doc.Count++; doc.Count > mostCounted {
+			doc.ID, doc.Count = in.NewID(), 1
+		}
 	}
 	out.Doc = doc
 

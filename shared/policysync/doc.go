@@ -27,6 +27,9 @@ import (
 // where they came.
 const Format = 9
 
+// mostCounted is the highest count: one more begins a new document.
+const mostCounted = 1 << 53
+
 const (
 	directID = "direct"
 	blockID  = "block"
@@ -186,7 +189,7 @@ func Read(data []byte) (*Doc, error) {
 	if json.Unmarshal(data, d) != nil {
 		return nil, ErrUnreadable
 	}
-	if d.Count < 0 || d.Count > 1<<53 {
+	if d.Count < 0 || d.Count > mostCounted {
 		return nil, ErrUnreadable
 	}
 	// These two are there without being in it.
