@@ -2,14 +2,15 @@
 // document that they share, what becomes of it when several devices changed
 // something (Merge), and what a device does to keep up with it (Round). It is
 // what SnakeKit's Sync folder (snake-app) does through iCloud, for every place
-// where such a document can lie. It has no part in how the document gets there
-// or is sealed.
+// where such a document can lie. Keys seals it as it is sealed in iCloud. How it
+// gets there is up to others.
 //
 // Both must come to the same result: a change here belongs there too, and
 // TestSameAsSwift and TestRoundsAsSwift compare them. Different on purpose:
 // this reads no document from before exits, writes names (but those of
 // extensions) in one Unicode form, has a fixed order where Swift takes that of
-// a dictionary, and adds English words to a name.
+// a dictionary, adds English words to a name, takes no document that is not
+// sealed, and makes no key by itself.
 package policysync
 
 import (
