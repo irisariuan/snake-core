@@ -742,7 +742,7 @@ func (s *Sync) try(ctx context.Context) (again bool, err error) {
 		}
 		return err
 	}
-	in := policysync.Round{Config: cfg, State: k.State, OwnSwitches: k.OwnSwitches, OwnDNS: k.OwnDNS, NewID: newID}
+	in := policysync.Round{Config: cfg, State: k.State, OwnSwitches: k.OwnSwitches, OwnDNS: k.OwnDNS, Removing: k.Said.Removing, Taking: k.Said.Taking, NewID: newID}
 	if a.Doc != nil {
 		in.Cloud, in.Key, err = s.open(k.Keys, a.Doc)
 		if err != nil && (!anew || errors.Is(err, policysync.ErrNewer)) {
@@ -755,6 +755,7 @@ func (s *Sync) try(ctx context.Context) (again bool, err error) {
 			in.State = policysync.State{}
 		}
 	}
+	in.State.Here = slices.Concat(in.State.Here, k.Said.Staying)
 	var r *policysync.Result
 	if err := s.caught(func() (err error) { r, err = in.Do(); return err }); err != nil {
 		return false, cannot(err)
@@ -814,7 +815,7 @@ func (s *Sync) try(ctx context.Context) (again bool, err error) {
 		tag, line, a.Info = info.Tag, info.Line, info
 	}
 	if !s.keep(gen, func(k *kept) {
-		k.State, k.Tag, k.Line, k.Sent = r.Done, tag, line, nil
+		k.State, k.Tag, k.Line, k.Sent, k.Said = r.Done, tag, line, nil, policysync.Choices{}
 		if uploads {
 			k.Used = used
 		}

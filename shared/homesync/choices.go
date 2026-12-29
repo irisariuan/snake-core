@@ -121,3 +121,72 @@ func (s *Sync) shareAgain(ctx context.Context, isOwn func(kept) bool, with func(
 	}
 	return errBusy
 }
+
+// Keep has something of the settings be only on this device from the next round
+// on (here), or on all devices again. If the person has to say something first,
+// it does nothing and returns what; answer is what they said (policysync.Ask).
+// It does not wait for the home device: it goes by what the last round knew.
+func (s *Sync) Keep(what policysync.Ref, here bool, answer string) (ask *policysync.Ask, err error) {
+	for range tries {
+		k, gen, err := s.chosen()
+		if err != nil {
+			return nil, err
+		}
+		cfg, version, err := s.o.Read()
+		if err != nil {
+			return nil, err
+		}
+		var now *config.Config
+		var say func(policysync.Choices) policysync.Choices
+		err = s.caught(func() (err error) {
+			now, say, ask, err = policysync.Keep(cfg, k.State, k.Said, k.OwnSwitches, what, here, answer, newID)
+			return err
+		})
+		if err != nil || say == nil {
+			return ask, err
+		}
+		s.mu.Lock()
+		moved := s.gen != gen
+		s.mu.Unlock()
+		if moved {
+			continue
+		}
+		// The settings first. A round between the two, or none after them, takes
+		// nothing from the others: they keep their version of what is marked.
+		if now != nil && !same(cfg, now) {
+			if _, err = s.o.Save(now, version); errors.Is(err, ErrMoved) {
+				continue
+			} else if err != nil {
+				return nil, refusal{err}
+			}
+		}
+		return nil, s.choose(func(k *kept) { k.Said = say(k.Said) })
+	}
+	return nil, errBusy
+}
+
+// Here is what is kept on this device, and what waits because of it.
+func (s *Sync) Here() (out policysync.KeptHere, err error) {
+	k, _, err := s.chosen()
+	if err != nil {
+		return out, err
+	}
+	cfg, _, err := s.o.Read()
+	if err != nil {
+		return out, err
+	}
+	err = s.caught(func() error { out = policysync.WhatIsHere(cfg, k.State, k.Said); return nil })
+	return out, err
+}
+
+func (s *Sync) chosen() (kept, int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	switch {
+	case s.bad != nil:
+		return kept{}, 0, s.bad
+	case s.kept.Home == nil || s.o.Link:
+		return kept{}, 0, ErrNoHome
+	}
+	return s.kept, s.gen, nil
+}

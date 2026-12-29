@@ -551,6 +551,33 @@ func (x *DeviceSync) choiceRoutes(view func(http.ResponseWriter, error)) {
 			Differs bool `json:"differs,omitempty"`
 		}{x.view(), asks})
 	})
+	x.mux.HandleFunc("GET /v1/sync/items", func(w http.ResponseWriter, r *http.Request) {
+		out, err := x.s.Here()
+		if err != nil {
+			view(w, err)
+			return
+		}
+		writeJSON(w, out)
+	})
+	x.mux.HandleFunc("PUT /v1/sync/items", func(w http.ResponseWriter, r *http.Request) {
+		var q struct {
+			policysync.Ref
+			Here   bool
+			Answer string
+		}
+		if !readJSON(w, r, &q) {
+			return
+		}
+		ask, err := x.s.Keep(q.Ref, q.Here, q.Answer)
+		if err != nil {
+			view(w, err)
+			return
+		}
+		writeJSON(w, struct {
+			deviceView
+			Ask *policysync.Ask `json:"ask,omitempty"`
+		}{x.view(), ask})
+	})
 }
 
 func (x *DeviceSync) routes() {

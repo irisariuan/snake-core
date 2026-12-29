@@ -224,6 +224,26 @@ func TestDeviceSync(t *testing.T) {
 	if _, err := b.save(cfg, rev); err != nil {
 		t.Fatal(err)
 	}
+	what := func(here bool, answer string) map[string]any {
+		return map[string]any{"kind": "policy", "id": fmt.Sprint(cfg.Policies[0].ID), "here": here, "answer": answer}
+	}
+	var asks struct{ Ask *policysync.Ask }
+	callAPI(t, b.h, "PUT", "/v1/sync/items", what(true, ""), http.StatusOK, &asks)
+	if asks.Ask == nil || asks.Ask.Asks != policysync.AskKeep {
+		t.Fatalf("%+v", asks)
+	}
+	for _, here := range []bool{true, false} {
+		answer := ""
+		if here {
+			answer = policysync.KeepThere
+		}
+		call(b, "PUT", "/v1/sync/items", what(here, answer))
+		var got policysync.KeptHere
+		callAPI(t, b.h, "GET", "/v1/sync/items", nil, http.StatusOK, &got)
+		if now, _, err := b.read(); err != nil || now.Policies[0].OnlyHere != here || (len(got.Items) == 1) != here {
+			t.Errorf("here %v: %+v %v", here, got, err)
+		}
+	}
 	if v := call(b, "PUT", "/v1/sync", map[string]any{"on": false}); v.On || v.Home == "" {
 		t.Errorf("%+v", v)
 	}

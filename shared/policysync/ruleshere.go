@@ -158,28 +158,34 @@ func agreeHere(p *config.Policy) {
 	p.MITMAgreed = &a
 }
 
-// isBroaderElsewhere: without its lines of this device the policy would take
+// broaderElsewhere: without its lines of this device the policy would take
 // more (every site of its apps, these sites of every app, MITM rules for what
 // no policy takes), or not work: a rule names an app by a tag that it does not
-// have there. c has the rule lists.
-func isBroaderElsewhere(c *config.Config, p config.Policy) bool {
+// have there. nil: neither. c has the rule lists.
+func broaderElsewhere(c *config.Config, p config.Policy) *Why {
 	if p.RulesHere == nil {
-		return false
+		return nil
 	}
 	q := withoutHere(p)
 	tags, there := appTags(p), appTags(q)
 	for _, l := range q.Domains {
 		if t := siteTag(l); t != "" && !there[t] {
 			if tags[t] {
-				return true
+				return &Why{Kind: WhyTag, Name: t}
 			}
 			break
 		}
 	}
 	covers := coversApps(q)
-	return coversApps(p) && !covers && (p.AllTraffic || hasPlainSites(q)) ||
-		!p.AllTraffic && covers && takesWholeApps(c, q) && !takesWholeApps(c, p) ||
-		q.TakesNothing() && !p.TakesNothing() && len(q.MITM)+len(q.Content)+len(q.MITMLists) > 0
+	switch {
+	case coversApps(p) && !covers && (p.AllTraffic || hasPlainSites(q)):
+		return &Why{Kind: WhyAllApps}
+	case !p.AllTraffic && covers && takesWholeApps(c, q) && !takesWholeApps(c, p):
+		return &Why{Kind: WhyAllSites}
+	case q.TakesNothing() && !p.TakesNothing() && len(q.MITM)+len(q.Content)+len(q.MITMLists) > 0:
+		return &Why{Kind: WhyMITM}
+	}
+	return nil
 }
 
 // ruleOptions are those in front of an app rule: [tag=safari;route=false]:
