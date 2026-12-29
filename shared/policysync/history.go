@@ -405,7 +405,7 @@ type storedHistory struct {
 }
 
 func (h *History) MarshalJSON() ([]byte, error) {
-	s := storedHistory{Writers: sorted(h.Seen), Seen: []int64{}, Line: h.Line, By: h.By, At: map[string]any{}, Gone: map[string]any{}}
+	s := storedHistory{Writers: append([]string{}, sorted(h.Seen)...), Seen: []int64{}, Line: h.Line, By: h.By, At: map[string]any{}, Gone: map[string]any{}}
 	number := map[string]int{}
 	for i, w := range s.Writers {
 		s.Seen, number[w] = append(s.Seen, h.Seen[w]), i

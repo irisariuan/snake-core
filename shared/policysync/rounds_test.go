@@ -238,7 +238,7 @@ func (g *goDevices) round(q roundQuestion) roundAnswer {
 	n := 0
 	r, err := Round{
 		Config: q.Config, State: s, Cloud: cloud, Wished: q.Wished, Shares: q.Shares, OwnSwitches: q.OwnSwitches, OwnDNS: q.OwnDNS,
-		Removing: q.Removing, Taking: q.Taking, Key: q.Key, Safe: openSafe(q.Keys),
+		Removing: q.Removing, Taking: q.Taking, Key: q.Key, Safe: openSafe(q.Keys), History: true,
 		NewID: func() string {
 			n++
 			return fmt.Sprintf("n%d-%d", q.Step, n)
@@ -1153,6 +1153,12 @@ func (w *world) next() (int, roundQuestion) {
 		w.cloud = *pick(w.dice, w.old)
 	case w.is(2):
 		d.keys = map[bool][]string{true: {"k1"}, false: nil}[len(d.keys) == 0]
+	}
+	if w.cloud != nil && w.is(10) {
+		// Written by an app that knows no history.
+		c := *w.cloud
+		c.History = nil
+		w.cloud = &c
 	}
 	key := ""
 	if w.cloud != nil {
