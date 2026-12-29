@@ -1,6 +1,8 @@
 package policysync
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"maps"
 	"slices"
 
@@ -50,6 +52,10 @@ type Round struct {
 	Safe Safe
 	// NewID makes ids that nothing else has.
 	NewID func() string
+	// History: the document says of each part which change it comes from. Line is
+	// that of the home device now (synchome.Info); "": it lies elsewhere.
+	History bool
+	Line    string
 }
 
 // Result is what comes of a round.
@@ -230,6 +236,14 @@ func (in Round) Do() (*Result, error) {
 			doc.ID, doc.Count = in.NewID(), 1
 		}
 	}
+	if doc.History = nil; cloud != nil {
+		doc.History = cloud.History
+	}
+	if out.Uploads {
+		if doc.History = nil; in.History {
+			doc.History = in.history(doc, before.Base, r.state.Device)
+		}
+	}
 	out.Doc = doc
 
 	called := names{folders: doc.renamedFrom(folders, mine), policies: copies}
@@ -313,6 +327,33 @@ func (in *Round) move() (err error) {
 	c, err := renameIDs(choices{in.Shares, in.Removing, in.Taking}, in.Cloud.Moved)
 	in.Shares, in.Removing, in.Taking = c.Shares, c.Removing, c.Taking
 	return err
+}
+
+// history is that of the document that goes in the place of Cloud.
+func (in Round) history(doc, last *Doc, device string) *History {
+	was, base := in.Cloud.clone(), last.clone()
+	// The count of a device begins again in another document or line, so it is
+	// another writer there.
+	sum := sha256.Sum256([]byte(part(device, doc.ID, in.Line)))
+	by := hex.EncodeToString(sum[:10])
+	if in.Cloud == nil || doc.ID != in.Cloud.ID || was.History != nil && was.History.Line != "" && was.History.Line != in.Line {
+		// Begun anew, or it goes on from an earlier copy.
+		was = nil
+	} else if was.History == nil {
+		if base.ID != was.ID || base.Count > was.Count {
+			base = nil
+		}
+		was.adopt(base, nextOf(by, base.clone().History), in.NewID)
+	}
+	d := doc.clone()
+	d.History = nil
+	if was == nil {
+		d.adopt(nil, change{}, in.NewID)
+	} else {
+		d.adopt(was, nextOf(by, was.History, base.clone().History), in.NewID)
+	}
+	d.History.Line = in.Line
+	return d.History
 }
 
 func hasExits(c *config.Config) bool {

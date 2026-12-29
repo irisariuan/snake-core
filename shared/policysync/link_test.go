@@ -19,6 +19,8 @@ type groups struct {
 	link          LinkState
 	ids           int
 	notices       int
+	// known: the devices of each group write the history.
+	knownApple, knownHome bool
 }
 
 func newGroups(seed uint64) *groups {
@@ -31,7 +33,7 @@ func (g *groups) newID() string { g.ids++; return fmt.Sprintf("id-%020d", g.ids)
 // round has the device sync with its group. It says whether anything changed.
 func (g *groups) round(t *testing.T, w *world, d *device) bool {
 	t.Helper()
-	in := Round{Config: d.config, State: stored(d.state), Cloud: asRead(w.cloud), OwnSwitches: d.ownSwitches, OwnDNS: d.ownDNS, NewID: g.newID,
+	in := Round{Config: d.config, State: stored(d.state), Cloud: asRead(w.cloud), OwnSwitches: d.ownSwitches, OwnDNS: d.ownDNS, NewID: g.newID, History: w == g.apple && g.knownApple || w == g.others && g.knownHome,
 		Removing: d.removing, Taking: d.taking, Wished: d.wished, Shares: d.shares, Key: "k"}
 	if d.safe != nil {
 		in.Safe = d.safe
@@ -54,6 +56,9 @@ func (g *groups) round(t *testing.T, w *world, d *device) bool {
 	d.config, d.state, d.removing, d.taking, d.staying = c, r.Done, nil, nil, nil
 	if r.Uploads {
 		w.cloud = r.Doc
+		if w == g.apple && !g.knownApple {
+			w.cloud.History = nil // as an app that does not know it
+		}
 	}
 	return r.Uploads || string(before) != string(after)
 }
@@ -75,7 +80,7 @@ func (g *groups) join(t *testing.T, stop int) bool {
 		}
 		saved = append(saved, sorted(there.Tunnels)...)
 	}
-	l, err := Link{State: g.link, Cloud: cloud, Home: home, Saved: saved, Safe: openSafe{"k"}, NewID: g.newID}.Do()
+	l, err := Link{State: g.link, Cloud: cloud, Home: home, Saved: saved, Safe: openSafe{"k"}, Device: "the link", NewID: g.newID}.Do()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -97,6 +102,9 @@ func (g *groups) join(t *testing.T, stop int) bool {
 	}
 	if l.CloudChanged {
 		g.apple.cloud = l.Cloud
+		if !g.knownApple {
+			l.Cloud.History = nil
+		}
 	}
 	g.link = linkStored(t, l.Done)
 	g.notices += len(l.Notices)
@@ -134,7 +142,9 @@ func (g *groups) settle(t *testing.T) {
 
 func contents(t *testing.T, d *Doc) string {
 	t.Helper()
-	b, err := json.MarshalIndent(d.bare(), "", " ")
+	d = d.bare()
+	d.History = nil
+	b, err := json.MarshalIndent(d, "", " ")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -144,10 +154,11 @@ func contents(t *testing.T, d *Doc) string {
 // Whatever happens in the two groups, and wherever the link stops, in the end
 // both share the same.
 func TestLinkSettles(t *testing.T) {
-	for seed := range uint64(50) {
+	for seed := range uint64(60) {
 		t.Run(fmt.Sprint(seed), func(t *testing.T) {
 			t.Parallel()
 			g, saving := newGroups(seed), seed%2 == 1
+			g.knownApple, g.knownHome = seed%3 == 2, seed%3 > 0
 			for step := range 40 {
 				w := g.apple
 				if g.apple.is(50) {

@@ -48,6 +48,8 @@ type kept struct {
 	// Link and Due are of a link (link.go), in the place of State.
 	Link *policysync.LinkState `json:"link,omitempty"`
 	Due  *due                  `json:"due,omitempty"`
+	// Writer is the name of a link in the documents' histories (Link.Device).
+	Writer string `json:"writer,omitempty"`
 	// Tunnels are the servers of the home device, for the way to it from away.
 	Tunnels synchome.Tunnels `json:"tunnels"`
 	Last    time.Time        `json:"last,omitzero"`

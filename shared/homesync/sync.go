@@ -754,7 +754,7 @@ func (s *Sync) try(ctx context.Context) (again bool, err error) {
 		return err
 	}
 	in := policysync.Round{Config: cfg, State: k.State, OwnSwitches: k.OwnSwitches, OwnDNS: k.OwnDNS, Removing: k.Said.Removing, Taking: k.Said.Taking,
-		Wished: k.Tunnel.wished(), Shares: k.Tunnel.Shares, NewID: newID}
+		Wished: k.Tunnel.wished(), Shares: k.Tunnel.Shares, NewID: newID, History: true, Line: a.Line}
 	opened := ""
 	if a.Doc != nil {
 		in.Cloud, opened, err = s.open(k.Keys, a.Doc)
