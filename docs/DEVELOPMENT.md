@@ -70,6 +70,21 @@ git submodule update --init
 go build -tags openvpn3 ./cmd/snaked
 ```
 
+### The merge of synced policies
+
+`shared/policysync` and `SyncMerge.swift` in snake-app must come to the same result,
+so a change in one belongs in the other too. `go test` compares the package with
+answers of SnakeKit that are kept in `testdata/swift.jsonl.gz`. To compare it with
+SnakeKit itself, on documents made at random, you need Swift 6.2 and a clone of
+snake-app:
+
+```sh
+cd shared/policysync
+export SNAKE_SWIFT_MERGE=$(testdata/swift.sh ~/snake-app /tmp/merge)
+SNAKE_SWIFT_CASES=20000 go test .
+SNAKE_SWIFT_KEEP=1 go test .   # keeps new answers, after a change in both
+```
+
 ## CI
 
 `ci.yml` tests a pull request by the files it changes: a file for Windows only

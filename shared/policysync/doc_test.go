@@ -1,0 +1,94 @@
+package policysync
+
+import (
+	"errors"
+	"math/rand/v2"
+	"strings"
+	"testing"
+
+	"github.com/irisariuan/snake-core/shared/config"
+)
+
+const empty = `"policies":[],"profiles":[],"folders":[],"lists":[],"exits":[],"global":{},"tunnels":{},"routers":{}`
+
+func TestRead(t *testing.T) {
+	for _, c := range []struct {
+		text string
+		want error
+	}{
+		{`{"format":9,` + empty + `}`, nil},
+		{`{"format":10,"policies":3}`, ErrNewer},
+		{`{"format":8,` + empty + `}`, ErrOlder},
+		{`{"format":9}`, ErrUnreadable},
+		{`{` + empty + `}`, ErrUnreadable},
+		{`{"format":9,` + strings.Replace(empty, `"exits":[]`, `"exits":null`, 1) + `}`, ErrUnreadable},
+		{`{"format":9,` + strings.Replace(empty, `"policies":[]`, `"policies":[{"name":"A"}]`, 1) + `}`, ErrUnreadable},
+		{`{"format":9,` + strings.Replace(empty, `"profiles":[]`, `"profiles":[{"uid":"f1","name":" "}]`, 1) + `}`, ErrUnreadable},
+		{`nothing`, ErrUnreadable},
+	} {
+		if _, err := Read([]byte(c.text)); !errors.Is(err, c.want) {
+			t.Errorf("%s: %v, want %v", c.text, err, c.want)
+		}
+	}
+}
+
+func TestReadTidies(t *testing.T) {
+	d, err := Read([]byte(`{"format":9,` + strings.NewReplacer(
+		`"policies":[]`, `"policies":[{"uid":"a","folder":"De\u0301ja\u0300","only_here":true,"rules_here":{"domains":["x"]},"later":null,"number":1.5},{"uid":"a","name":"twice"}]`,
+		`"folders":[]`, `"folders":[{"name":"D\u00e9j\u00e0"}]`).Replace(empty) + `}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := d.Data()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `{"format":9,"policies":[{"folder":"Déjà","number":1.5,"uid":"a"}],"profiles":[],"folders":[{"name":"Déjà"}],"lists":[],"mitm_lists":[],"extensions":[],"exits":[],"global":{},"tunnels":{},"routers":{}}`
+	if string(b) != want {
+		t.Errorf("got  %s\nwant %s", b, want)
+	}
+}
+
+// What a merge is made of stays as it was: a round uses it again.
+func TestMergeChangesNothing(t *testing.T) {
+	for n := range uint64(500) {
+		q := randomQuestion(rand.New(rand.NewPCG(n, 9)))
+		text := func() (out string) {
+			for _, d := range []*Doc{q.Base, q.Mine, q.Theirs} {
+				b, err := d.clone().Data()
+				if err != nil {
+					t.Fatal(err)
+				}
+				out += string(b) + "\n"
+			}
+			return out
+		}
+		before := text()
+		q.answer()
+		if after := text(); after != before {
+			t.Fatalf("case %d:\n%s\n%s", n, before, after)
+		}
+	}
+}
+
+func TestShorter(t *testing.T) {
+	for _, c := range []struct {
+		in, want string
+		n        int
+	}{{"abc", "abc", 3}, {"abc", "ab", 2}, {"ae\u0301", "a", 3}, {"日本", "日", 5}} {
+		if got := shorter(c.in, c.n); got != c.want {
+			t.Errorf("shorter(%q, %d) = %q", c.in, c.n, got)
+		}
+	}
+}
+
+func TestGroupFoldersInALoop(t *testing.T) {
+	c := config.Config{
+		Folders:  []config.Folder{{Name: "A", Parent: "B"}, {Name: "B", Parent: "A"}, {Name: "C", Parent: "none"}},
+		Policies: []config.Policy{{ID: 1, Folder: "A"}, {ID: 2}, {ID: 3, Folder: "B"}, {ID: 2}},
+	}
+	groupFolders(&c)
+	if len(c.Policies) != 4 || c.Policies[2].ID != 2 || c.Policies[3].ID != 2 || len(c.Folders) != 3 {
+		t.Errorf("%+v", c)
+	}
+}

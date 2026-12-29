@@ -1,0 +1,133 @@
+package policysync
+
+import (
+	"maps"
+	"regexp"
+	"slices"
+	"strings"
+)
+
+// units are the parts of a policy (or an exit, folder, list, profile) that
+// change on their own: two devices can change different ones of the same
+// policy, and both changes stay. Fields that mean something only together
+// are one part.
+type units map[string]any
+
+var (
+	way       = []string{"action", "via", "via_fallback"}
+	wayOfExit = []string{"kind", "router", "router_policy", "router_tunnel", "fallback"}
+	leakParts = map[string]string{
+		"dns_server": "dns", "dns_protocol": "dns", "dns_tls_name": "dns", "dns_doh_path": "dns",
+		"block_dot": "dot", "own_dot": "dot", "block_doh": "doh", "own_doh": "doh",
+	}
+	// takes are the parts that say which traffic a policy takes.
+	takes = []string{"all_traffic", "apps", "exclude_apps", "domains", "asns", "cidrs", "lists"}
+	tag   = regexp.MustCompile(`(?i)tag=`)
+)
+
+// nested are the fields whose entries are each a part.
+var nested = []string{"at_routers", "exits"}
+
+func unitsOf(f Fields) units {
+	u := units{}
+	add := func(part, field string, v any) {
+		o, _ := u[part].(Fields)
+		if o == nil {
+			o = Fields{}
+			u[part] = o
+		}
+		o[field] = v
+	}
+	// A policy from before exits has a router_policy of its own.
+	_, isExit := f["kind"]
+	if _, ok := f["router"]; ok {
+		isExit = true
+	}
+	for k, v := range f {
+		switch {
+		case k == "leak":
+			for field, v := range f.fields(k) {
+				part := leakParts[field]
+				if part == "" {
+					part = field
+				}
+				add("leak/"+part, field, v)
+			}
+		case slices.Contains(nested, k):
+			for key, v := range f.fields(k) {
+				u[k+"/"+key] = v
+			}
+		case slices.Contains(way, k), isExit && slices.Contains(wayOfExit, k):
+			add("way", k, v)
+		default:
+			u[k] = v
+		}
+	}
+	return u
+}
+
+func (u units) fields() Fields {
+	out := Fields{}
+	in := func(key string) Fields {
+		o := out.fields(key)
+		if o == nil {
+			o = Fields{}
+			out[key] = o
+		}
+		return o
+	}
+	for _, k := range sorted(u) {
+		v := u[k]
+		o, _ := v.(Fields)
+		group, rest, _ := strings.Cut(k, "/")
+		switch {
+		case k == "way":
+			maps.Copy(out, o)
+		case group == "leak" && rest != "":
+			maps.Copy(in("leak"), o)
+		case slices.Contains(nested, group) && rest != "":
+			in(group)[rest] = v
+		default:
+			out[k] = v
+		}
+	}
+	return out
+}
+
+func (u units) put(part string, v any) {
+	if v == nil {
+		delete(u, part)
+	} else {
+		u[part] = v
+	}
+}
+
+// isPlace says whether the part tells where the traffic goes.
+func isPlace(part string) bool {
+	return part == "way" || part == "other_routers" || part == "exit" || strings.HasPrefix(part, "at_routers/") || strings.HasPrefix(part, "exits/")
+}
+
+// goesDirect says whether the traffic goes out as it is somewhere; exits are
+// those that do so.
+func (u units) goesDirect(exits set) bool {
+	for k, v := range u {
+		if !isPlace(k) {
+			continue
+		}
+		switch v := v.(type) {
+		case string:
+			if exits[v] {
+				return true
+			}
+		case Fields:
+			if a := v.text("action"); a == "direct" || a == "router_decides" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// usesTags: a site line for a tag of the policy's apps means nothing without
+// them.
+func (u units) usesTags() bool { return slices.ContainsFunc(texts(u["domains"]), tag.MatchString) }
