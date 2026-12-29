@@ -128,6 +128,18 @@ func TestSyncHome(t *testing.T) {
 			t.Errorf("%s: %d %s", p, code, b)
 		}
 	}
+	// Through a tunnel only this port, and only while it is on.
+	n := uint16(d.sync.Config().TCPPort())
+	if d.ownPort(n) == nil || d.ownPort(n+1) != nil || d.ownPort(pair.Port) != nil {
+		t.Error("the port for devices that come through a tunnel")
+	}
+	_, wgPort, _ := net.SplitHostPort(freeTCP(t))
+	if code, b := call("PUT", "/v1/server", `{"wireguard":{"on":true,"port":`+wgPort+`}}`); code != http.StatusOK {
+		t.Fatalf("%d %s", code, b)
+	}
+	if _, b := callAt(t, pc, "GET", base+"/v1/sync", ""); !strings.Contains(b, `"wireguard_key":"`) || strings.Contains(b, "server_pin") {
+		t.Errorf("its tunnels: %s", b)
+	}
 	if len(d.ctl.View().Controllers) != 0 {
 		t.Error("it may manage this computer")
 	}
@@ -171,7 +183,7 @@ func TestSyncHome(t *testing.T) {
 	if v = view("POST", "/v1/sync/home/clear", ""); v.Damaged || v.Doc.Tag != "" {
 		t.Errorf("%+v", v)
 	}
-	if v = view("PUT", "/v1/sync/home", `{"on":false}`); v.On || v.Status.Running || len(v.Devices) != 1 {
+	if v = view("PUT", "/v1/sync/home", `{"on":false}`); v.On || v.Status.Running || len(v.Devices) != 1 || d.ownPort(n) != nil {
 		t.Errorf("%+v", v)
 	}
 }

@@ -67,7 +67,7 @@ type ServerView struct {
 func (d *Daemon) newServer() {
 	d.srvID = rand.Text()
 	d.awake = newAwake(d.lostAwake)
-	o := server.Options{Handler: d.eng, Resolver: d.serverResolver, Lookup: d.lookup, Logf: d.logf}
+	o := server.Options{Handler: d.eng, Resolver: d.serverResolver, Lookup: d.lookup, Logf: d.logf, Own: d.ownPort}
 	if lc, ok := d.sys.(platform.ListenControl); ok {
 		o.Control = lc.ListenControl
 	}
