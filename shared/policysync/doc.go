@@ -197,6 +197,11 @@ func Read(data []byte) (*Doc, error) {
 	if d.Count < 0 || d.Count > mostCounted {
 		return nil, ErrUnreadable
 	}
+	for old, id := range d.Moved {
+		if slices.ContainsFunc([]string{old, id}, func(x string) bool { return x == "" || x == directID || x == blockID }) {
+			return nil, ErrUnreadable
+		}
+	}
 	// These two are there without being in it.
 	if slices.ContainsFunc(d.Exits, func(f Fields) bool { return f.text("uid") == directID || f.text("uid") == blockID }) {
 		return nil, ErrUnreadable

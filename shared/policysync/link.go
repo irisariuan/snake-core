@@ -18,13 +18,15 @@ import (
 // keeps Half in between and Done after both.
 type Link struct {
 	State LinkState
-	// Cloud is what iCloud has. Home may be nil: nothing is there.
+	// Cloud is what iCloud has, never nil. Home may be: nothing is there.
 	Cloud, Home *Doc
 	// NewID makes ids that nothing else has.
 	NewID func() string
 }
 
-// LinkState is what the link keeps between two rounds.
+// LinkState is what the link keeps between two rounds. The caller begins with an
+// empty one where the home device put back an earlier copy (synchome.Info.Line):
+// a device may have written on from there, so the count alone does not say it.
 type LinkState struct {
 	// Base is what both had last; nil: they never met.
 	Base *Doc `json:"base,omitempty"`
@@ -45,6 +47,9 @@ func (d *Doc) Version() VersionOf { return VersionOf{d.ID, d.Count} }
 // follows: the document goes on from the version.
 func (d *Doc) follows(v VersionOf) bool { return d != nil && d.ID == v.ID && d.Count >= v.Count }
 
+// isBefore: it is an earlier copy of the document that was at the version.
+func (d *Doc) isBefore(v VersionOf) bool { return d != nil && d.ID == v.ID && d.Count < v.Count }
+
 // Linked is what comes of a Link.
 type Linked struct {
 	// Cloud and Home are what the two should have now.
@@ -60,11 +65,14 @@ type Linked struct {
 // inICloud is the key of a vault that is only in iCloud.
 const inICloud = "icloud"
 
-// closed stands for the vault of iCloud at the home device. The tunnels in it
-// stay in iCloud, also encrypted: the devices only need to know that there are
-// some, so that they leave the names of those in the exits.
-func closed(vault *Sealed) *Sealed {
-	if vault == nil || vault.isRemoved() {
+// closed stands for the vault of iCloud at the home device, which has was. The
+// tunnels in it stay in iCloud, also encrypted: the devices only need to know that
+// there are some, so that they leave the names of those in the exits.
+func closed(vault, was *Sealed) *Sealed {
+	switch {
+	case vault == nil && was.isRemoved():
+		return was // the devices there would say it again and again
+	case vault == nil, vault.isRemoved():
 		return vault
 	}
 	return &Sealed{Key: inICloud, Data: []byte{}}
@@ -87,22 +95,26 @@ func (in Link) Do() (*Linked, error) {
 	if err != nil {
 		return nil, err
 	}
-	m := Merge{Base: base, Mine: home, Theirs: in.Cloud, NewID: in.NewID}.Do()
+	m := Merge{Base: base, Mine: home, Theirs: in.Cloud, Home: home.DefaultProfile, NewID: in.NewID}.Do()
 	if err := checkExtensions(m.Doc); err != nil {
 		return nil, err
 	}
 	out := &Linked{Notices: m.Notices}
 	of := func(was *Doc) *Doc {
 		d := m.Doc.clone()
-		d.Format, d.Vault, d.Moved = Format, closed(in.Cloud.Vault), nil
+		d.Format, d.Moved = Format, nil
 		if was != nil {
 			d.ID, d.Count = was.ID, was.Count
 		}
 		d.ID = cmp.Or(d.ID, in.NewID())
 		return d
 	}
-	next := func(d, was *Doc) bool {
-		if d.same(was) {
+	next := func(d, was *Doc, last VersionOf) bool {
+		if was.isBefore(last) {
+			// Under its id a device that slept would take what the copy lacks for
+			// deleted.
+			d.ID, d.Count = in.NewID(), last.Count
+		} else if d.same(was) {
 			return false
 		}
 		if d.Count++; d.Count > mostCounted {
@@ -111,11 +123,14 @@ func (in Link) Do() (*Linked, error) {
 		return true
 	}
 	out.Cloud, out.Home = of(in.Cloud), of(in.Home)
-	out.Cloud.Vault = in.Cloud.Vault
+	out.Cloud.Vault, out.Home.Vault = in.Cloud.Vault, closed(in.Cloud.Vault, home.Vault)
 	out.Home.Moved = out.Home.stillMoved(moved, moves)
-	out.CloudChanged, out.HomeChanged = next(out.Cloud, in.Cloud), next(out.Home, in.Home)
+	out.CloudChanged, out.HomeChanged = next(out.Cloud, in.Cloud, in.State.CloudAt), next(out.Home, in.Home, in.State.HomeAt)
 	// What is at home now comes from what iCloud had.
 	out.Half = LinkState{Base: in.Cloud.bare(), CloudAt: in.Cloud.Version(), HomeAt: out.Home.Version()}
+	if in.Cloud.isBefore(in.State.CloudAt) {
+		out.Half.CloudAt = in.State.CloudAt // still to be known, if Cloud does not arrive
+	}
 	out.Done = LinkState{Base: out.Cloud.bare(), CloudAt: out.Cloud.Version(), HomeAt: out.Home.Version()}
 	return out, nil
 }

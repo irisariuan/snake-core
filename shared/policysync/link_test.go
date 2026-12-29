@@ -50,7 +50,7 @@ func (g *groups) round(t *testing.T, w *world, d *device) bool {
 }
 
 // join does a round of the link. stop: 1: nothing arrives, 2: only what is for
-// the home device.
+// the home device, 3: and the link does not even know that it did.
 func (g *groups) join(t *testing.T, stop int) bool {
 	t.Helper()
 	if g.apple.cloud == nil {
@@ -70,6 +70,9 @@ func (g *groups) join(t *testing.T, stop int) bool {
 	}
 	if l.HomeChanged {
 		g.others.cloud = l.Home
+	}
+	if stop == 3 {
+		return true
 	}
 	g.link = linkStored(t, l.Half)
 	if stop == 2 {
@@ -146,7 +149,7 @@ func TestLinkSettles(t *testing.T) {
 				}
 				g.round(t, w, d)
 				if w.is(40) {
-					g.join(t, max(0, w.IntN(6)-3))
+					g.join(t, max(0, w.IntN(8)-4))
 				}
 			}
 			g.settle(t)
@@ -325,5 +328,91 @@ func TestLinkOldCopy(t *testing.T) {
 	g.settle(t)
 	if len(g.others.cloud.Policies) != 2 || len(a.config.Policies) != 2 {
 		t.Errorf("%v", g.others.cloud.Policies)
+	}
+}
+
+// The devices at home remember that the tunnels were taken out of iCloud. A
+// document there without a word about it is no reason to go on and on.
+func TestLinkVaultGone(t *testing.T) {
+	g, _, _ := two(t, bank("a.example"), settings())
+	g.settle(t)
+	d := g.apple.cloud.clone()
+	d.Vault = removed()
+	d.Count++
+	g.apple.cloud = d
+	g.settle(t)
+	fresh := g.apple.cloud.clone()
+	fresh.ID, fresh.Count, fresh.Vault = "another", 1, nil
+	g.apple.cloud, g.apple.devices[0].state = fresh, State{}
+	g.settle(t)
+}
+
+// An iPhone that was away does not delete what it had put in iCloud, only because
+// an older copy came back there and the link was first to write on it.
+func TestLinkOldCopySleeper(t *testing.T) {
+	for _, stop := range []int{0, 2} {
+		g, a, _ := two(t, bank("a.example"), settings())
+		g.settle(t)
+		phone := &device{config: settings()}
+		if err := phone.config.Validate(); err != nil {
+			t.Fatal(err)
+		}
+		g.round(t, g.apple, phone)
+		old := g.apple.cloud.clone()
+		old.Count--
+		old.Policies[0]["domains"] = []any{"old.example"}
+		phone.config.Policies = append(phone.config.Policies, config.Policy{ID: 7, Name: "Secret", Exit: blockID, Domains: []string{"s.example"}})
+		if err := phone.config.Validate(); err != nil {
+			t.Fatal(err)
+		}
+		g.round(t, g.apple, phone)
+		g.apple.cloud = old
+		g.join(t, stop)
+		g.join(t, 0)
+		for i := range 5 {
+			a.config.Policies[0].Domains = []string{fmt.Sprint(i, ".example")}
+			g.round(t, g.apple, a)
+		}
+		g.apple.devices = append(g.apple.devices, phone)
+		g.settle(t)
+		if got := policiesOf(phone.config); !strings.Contains(got, "Secret") {
+			t.Errorf("stopped at %d: %s", stop, got)
+		}
+	}
+}
+
+// A policy that runs by the default profile of one group runs in the other
+// group's profiles too, whichever group it is.
+func TestLinkProfiles(t *testing.T) {
+	for _, swapped := range []bool{false, true} {
+		x, y := bank("a.example"), settings()
+		x.Policies[0].Enabled = false
+		x.Profiles = []config.Profile{{ID: 3, Name: "Usual", Policies: []int{1}}}
+		x.DefaultProfile, x.ProfileSwitches, y.ProfileSwitches = 3, true, true
+		y.Profiles = []config.Profile{{ID: 4, Name: "Travel"}}
+		if swapped {
+			x, y = y, x
+		}
+		g, a, _ := two(t, x, y)
+		g.settle(t)
+		for _, p := range a.config.Profiles {
+			if len(p.Policies) != 1 {
+				t.Errorf("swapped %v: %s has %v", swapped, p.Name, p.Policies)
+			}
+		}
+	}
+}
+
+func TestReadMoved(t *testing.T) {
+	d := (&Doc{Format: Format, ID: "d"}).clone()
+	for old, id := range map[string]string{"": "a", "a": "", "b": directID, blockID: "c"} {
+		d.Moved = map[string]string{old: id}
+		data, err := d.Data()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Read(data); err == nil {
+			t.Errorf("%q: %q is taken", old, id)
+		}
 	}
 }
