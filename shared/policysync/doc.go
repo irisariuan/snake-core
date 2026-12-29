@@ -9,7 +9,8 @@
 // TestSameAsSwift and TestRoundsAsSwift compare them. Different on purpose:
 // this reads no document from before exits, writes names (but those of
 // extensions) in one Unicode form, has a fixed order where Swift takes that of
-// a dictionary, and adds English words to a name.
+// a dictionary, adds English words to a name, takes no document that is not
+// sealed, and makes no key by itself.
 package policysync
 
 import (

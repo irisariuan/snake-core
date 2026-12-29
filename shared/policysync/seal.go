@@ -8,8 +8,11 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"log/slog"
 	"slices"
+	"strings"
 
 	"golang.org/x/crypto/chacha20poly1305"
 )
@@ -24,6 +27,8 @@ var (
 	// ErrInTheOpen: the document is not sealed, so no device wrote it that has
 	// the key.
 	ErrInTheOpen = errors.New("what the devices share is not encrypted")
+	// ErrTooLong: no device would open it.
+	ErrTooLong = errors.New("what the devices share has become too large")
 )
 
 // mostOpened is how long a document may be once it is unpacked.
@@ -32,35 +37,70 @@ const mostOpened = 64 << 20
 // KeySize is the length of a Key's Secret.
 const KeySize = chacha20poly1305.KeySize
 
-// Key opens what the devices share. Only they have it.
+// Key opens what the devices share. Only they have it. Its secret is behind a
+// pointer, so that printing something with a Key in it does not show it; only
+// its JSON has it.
 type Key struct {
-	ID     string `json:"id"`
-	Secret []byte `json:"secret"`
+	ID     string
+	secret *[KeySize]byte
 }
 
 // NewKey makes a key.
 func NewKey() Key {
-	id, secret := make([]byte, 16), make([]byte, KeySize)
+	id, secret := make([]byte, 16), new([KeySize]byte)
 	rand.Read(id)
-	rand.Read(secret)
-	return Key{ID: hex.EncodeToString(id), Secret: secret}
+	rand.Read(secret[:])
+	return Key{ID: hex.EncodeToString(id), secret: secret}
 }
 
-// Good: it is as NewKey or an Apple device makes one.
-func (k Key) Good() bool {
-	return len(k.Secret) == KeySize && k.ID != "" && len(k.ID) <= 64 && !slices.ContainsFunc([]byte(k.ID), func(c byte) bool {
+// KeyOf is the key with this id and secret.
+func KeyOf(id string, secret []byte) (Key, error) {
+	if len(secret) != KeySize || id == "" || len(id) > 64 || strings.ContainsFunc(id, func(c rune) bool {
 		return !(c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c == '-')
-	})
+	}) {
+		return Key{}, errors.New("this is not a key")
+	}
+	return Key{ID: id, secret: (*[KeySize]byte)(slices.Clone(secret))}, nil
 }
 
-// String keeps the secret out of logs.
-func (k Key) String() string { return "key " + k.ID }
+type savedKey struct {
+	ID     string `json:"id"`
+	Secret []byte `json:"secret"`
+}
 
-// GoString is String.
-func (k Key) GoString() string { return k.String() }
+// MarshalJSON writes the key with its secret.
+func (k Key) MarshalJSON() ([]byte, error) {
+	if k.secret == nil {
+		return nil, ErrNoKey
+	}
+	return json.Marshal(savedKey{k.ID, k.secret[:]})
+}
 
-// Keys are those that a device has. They are the Safe of a Round.
+// UnmarshalJSON takes a good key only (KeyOf).
+func (k *Key) UnmarshalJSON(data []byte) error {
+	var s savedKey
+	if json.Unmarshal(data, &s) != nil {
+		return errors.New("this is not a key") // without its text
+	}
+	got, err := KeyOf(s.ID, s.Secret)
+	if err == nil {
+		*k = got
+	}
+	return err
+}
+
+// String, GoString and LogValue keep the secret out of logs.
+func (k Key) String() string       { return "key " + k.ID }
+func (k Key) GoString() string     { return k.String() }
+func (k Key) LogValue() slog.Value { return slog.StringValue(k.String()) }
+
+// Keys are those that a device has. They are the Safe of a Round. Without one
+// it seals nothing: whoever has them makes the first (NewKey), and only on the
+// person's first device, or the devices could not read each other.
 type Keys []Key
+
+// LogValue is Key.LogValue.
+func (k Keys) LogValue() slog.Value { return slog.StringValue(fmt.Sprint([]Key(k))) }
 
 // documents is what a document is sealed as: it does not open as tunnels.
 const documents = "document "
@@ -72,7 +112,7 @@ func (k Keys) Open(s Sealed) ([]byte, error) { return k.open(s, "") }
 func (k Keys) Seal(data []byte, key string) (Sealed, error) { return k.seal(data, key, "") }
 
 func (k Keys) find(id string) (Key, bool) {
-	i := slices.IndexFunc(k, func(x Key) bool { return x.ID == id && x.Good() })
+	i := slices.IndexFunc(k, func(x Key) bool { return x.ID == id && x.secret != nil })
 	if i < 0 {
 		return Key{}, false
 	}
@@ -84,7 +124,7 @@ func (k Keys) open(s Sealed, about string) ([]byte, error) {
 	if !ok {
 		return nil, ErrNoKey
 	}
-	a, err := chacha20poly1305.New(key.Secret)
+	a, err := chacha20poly1305.New(key.secret[:])
 	if err != nil || len(s.Data) < a.NonceSize()+a.Overhead() {
 		return nil, ErrUnreadable
 	}
@@ -100,7 +140,7 @@ func (k Keys) open(s Sealed, about string) ([]byte, error) {
 func (k Keys) seal(data []byte, id, about string) (Sealed, error) {
 	if id == "" {
 		for _, x := range k {
-			if x.Good() && (id == "" || cmp.Less(x.ID, id)) {
+			if x.secret != nil && (id == "" || cmp.Less(x.ID, id)) {
 				id = x.ID
 			}
 		}
@@ -109,7 +149,7 @@ func (k Keys) seal(data []byte, id, about string) (Sealed, error) {
 	if !ok {
 		return Sealed{}, ErrNoKey
 	}
-	a, err := chacha20poly1305.New(key.Secret)
+	a, err := chacha20poly1305.New(key.secret[:])
 	if err != nil {
 		return Sealed{}, err
 	}
@@ -159,9 +199,15 @@ func (k Keys) SealDoc(d *Doc, key string) ([]byte, error) {
 			key = d.Vault.Key
 		}
 	}
+	if d.Format != Format {
+		return nil, ErrUnreadable
+	}
 	data, err := json.Marshal(d)
 	if err != nil {
 		return nil, err
+	}
+	if len(data) > mostOpened {
+		return nil, ErrTooLong
 	}
 	// Packed first: afterwards nothing makes it smaller.
 	var b bytes.Buffer

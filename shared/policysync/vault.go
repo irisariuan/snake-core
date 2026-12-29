@@ -52,7 +52,8 @@ func (v *vault) same(o *vault) bool {
 // Safe seals the tunnels in the document and opens them.
 type Safe interface {
 	Open(Sealed) ([]byte, error)
-	// Seal takes the key with this id; "": the one that is there, or a new one.
+	// Seal takes the key with this id; "": one that is there. Where
+	// there is none, it is up to the Safe to make one (Keys does not).
 	Seal(data []byte, key string) (Sealed, error)
 }
 

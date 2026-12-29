@@ -2,9 +2,12 @@ package policysync
 
 import (
 	"bytes"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"testing"
 )
@@ -15,9 +18,13 @@ import (
 const madeElsewhere = `{"format":9,"sealed":{"data":"AAECAwQFBgcICQoLxHfJCms2sQRI5umdOkjwK0L4AhBlWvAE6Spt5Yu7xJOEt0sV1hPw6kM4DerFgZkIcpIAHalvO9aKrisCZp3OccllOly54A924SmcE9u3znl96W86wFQf/lojf5/so/xn8grLsWWnaytYmoHArkoNAT/7aq+GOenC8DbbsOd/eSpSRXoQMbUmr4XwMpw=","key":"0b7a1f8e-5a43-4c7e-9d0e-3f2f6a1c9b55"}}`
 
 func TestOpenDoc(t *testing.T) {
-	k := Key{ID: "0b7a1f8e-5a43-4c7e-9d0e-3f2f6a1c9b55"}
+	var secret []byte
 	for i := range byte(KeySize) {
-		k.Secret = append(k.Secret, i)
+		secret = append(secret, i)
+	}
+	k, err := KeyOf("0b7a1f8e-5a43-4c7e-9d0e-3f2f6a1c9b55", secret)
+	if err != nil {
+		t.Fatal(err)
 	}
 	d, id, err := Keys{NewKey(), k}.OpenDoc([]byte(madeElsewhere))
 	if err != nil || id != k.ID || d.Count != 3 || len(d.Policies) != 1 || d.Policies[0].text("name") != "Work" {
@@ -27,7 +34,7 @@ func TestOpenDoc(t *testing.T) {
 		t.Error("without the key:", err)
 	}
 	other := k
-	other.Secret = NewKey().Secret
+	other.secret = NewKey().secret
 	if _, _, err := (Keys{other}).OpenDoc([]byte(madeElsewhere)); !errors.Is(err, ErrUnreadable) {
 		t.Error("with another key of that name:", err)
 	}
@@ -88,6 +95,12 @@ func TestSealDoc(t *testing.T) {
 			t.Errorf("%s: %+v with %q: %v", c.name, back, id, err)
 		}
 	}
+	if _, err := k.SealDoc(&Doc{Format: 8}, ""); !errors.Is(err, ErrUnreadable) {
+		t.Error("another format:", err)
+	}
+	if _, err := k.SealDoc(&Doc{Format: Format, DefaultProfile: strings.Repeat("a", mostOpened)}, ""); !errors.Is(err, ErrTooLong) {
+		t.Error("one that no device opens:", err)
+	}
 	// What is sealed as one thing does not open as another.
 	doc, _ := k.SealDoc(&Doc{Format: Format}, "a")
 	var o outside
@@ -106,20 +119,35 @@ func TestSealDoc(t *testing.T) {
 
 func TestKey(t *testing.T) {
 	k := NewKey()
-	if !k.Good() || k.ID == NewKey().ID {
-		t.Error("not a good key")
+	if k.ID == NewKey().ID {
+		t.Error("the same id twice")
 	}
-	for _, s := range []string{fmt.Sprintf("%v %+v %#v %s", k, k, k, Keys{k}), fmt.Sprintf("%#v", Keys{k})} {
-		if strings.Contains(s, fmt.Sprintf("%v", k.Secret)) || strings.Contains(s, "Secret") || !strings.Contains(s, k.ID) {
-			t.Error("printed:", s)
+	data, err := json.Marshal(Keys{k})
+	var back Keys
+	if err != nil || json.Unmarshal(data, &back) != nil || len(back) != 1 || back[0].ID != k.ID || *back[0].secret != *k.secret {
+		t.Fatal("saved and read:", back, err)
+	}
+	// Printed and logged in any way it does not show its secret.
+	var log bytes.Buffer
+	l := slog.New(slog.NewJSONHandler(&log, nil))
+	l.Info("x", "key", k, "keys", Keys{k})
+	in := struct{ keys Keys }{Keys{k}}
+	for _, s := range []string{fmt.Sprintf("%v %+v %#v %s %x", k, k, k, Keys{k}, k), fmt.Sprintf("%v %+v", in, &in), log.String()} {
+		for _, secret := range []string{fmt.Sprint(k.secret[:])[1:20], hex.EncodeToString(k.secret[:4]), base64.StdEncoding.EncodeToString(k.secret[:])[:8]} {
+			if strings.Contains(s, secret) {
+				t.Error("printed:", s)
+			}
 		}
 	}
-	for _, bad := range []Key{{}, {ID: "x", Secret: k.Secret[1:]}, {Secret: k.Secret}, {ID: "a b", Secret: k.Secret}, {ID: strings.Repeat("a", 65), Secret: k.Secret}} {
-		if bad.Good() {
-			t.Errorf("%q is good", bad.ID)
+	for id, secret := range map[string][]byte{"": k.secret[:], "x": k.secret[1:], "a b": k.secret[:], strings.Repeat("a", 65): k.secret[:]} {
+		if _, err := KeyOf(id, secret); err == nil {
+			t.Errorf("%q is good", id)
 		}
-		if _, err := (Keys{bad}).Seal(nil, bad.ID); !errors.Is(err, ErrNoKey) {
-			t.Errorf("sealed with %q: %v", bad.ID, err)
+		if data, _ := json.Marshal(savedKey{id, secret}); json.Unmarshal(data, new(Key)) == nil {
+			t.Errorf("read %q", id)
 		}
+	}
+	if _, err := json.Marshal(Key{ID: "x"}); err == nil {
+		t.Error("saved a key without its secret")
 	}
 }
