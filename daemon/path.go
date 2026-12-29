@@ -101,9 +101,11 @@ func (d *Daemon) Path(ctx context.Context, policy int) (Path, error) {
 	return Path{Text: way.Text, Hops: d.wayPath(ctx, s, s.cfg.EffectiveIn(p, s.prof), way, tun)}, nil
 }
 
-// ExitPath asks the way that connections through an exit take now, the same
-// for all policies that go through it. When none that is on does, it is the
-// way they would take, as far as it can be used now.
+// ExitPath asks the way that connections through an exit take now: that of the
+// first policy that is on and goes through it. Where the fastest tunnel is
+// chosen, another policy can be on another one for a while (fastest.go). When
+// no policy that is on goes through it, it is the way they would take, as far
+// as it can be used now.
 func (d *Daemon) ExitPath(ctx context.Context, id string) (Path, error) {
 	ds := d.Directs()
 	_, paused := d.eng.Paused()
