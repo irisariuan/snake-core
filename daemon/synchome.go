@@ -43,9 +43,9 @@ func (d *Daemon) tunnelsHere() synchome.Tunnels {
 
 // newSyncHome makes the place where the person's other devices leave what they
 // share (synchome.Home), off until its Start and until the person switches it
-// on. This computer cannot read it. Devices pair and connect as those do that
-// manage this computer, from its networks only, but with keys, a list and a
-// port of their own. Once paired they may also come through a tunnel (ownPort).
+// on. This computer cannot read it, unless it syncs too. Devices pair and
+// connect as those do that manage this computer, from its networks only, but with
+// keys, a list and a port of their own. Once paired they may also come through a tunnel (ownPort).
 // Who manages this computer has no say in it: its calls are not in controlled.
 func (d *Daemon) newSyncHome() {
 	dir, settings := synchome.Paths(d.path)

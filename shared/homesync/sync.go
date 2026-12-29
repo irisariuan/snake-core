@@ -469,6 +469,16 @@ func (s *Sync) Connect(home control.Computer) error {
 	return nil
 }
 
+// Home is the home device this one is paired with; false: none.
+func (s *Sync) Home() (control.Computer, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.kept.Home == nil {
+		return control.Computer{}, false
+	}
+	return *s.kept.Home, true
+}
+
 // Disconnect ends the sync here. The policies stay, on this device and on the
 // others. The keys go: if no other device has them, what is at the home device
 // cannot be opened any more.

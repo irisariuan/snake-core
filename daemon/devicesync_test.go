@@ -10,7 +10,10 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -178,6 +181,76 @@ func TestDeviceSync(t *testing.T) {
 		t.Errorf("%+v", v)
 	}
 	b.has(t, "Two")
+}
+
+// A home computer syncs its own policies through itself, also after its port
+// changed, and takes itself off its list when that ends.
+func TestDeviceSyncHere(t *testing.T) {
+	s, other := newSharing(t, "One"), newSharing(t)
+	callAPI(t, s.h, "POST", "/v1/sync/here", map[string]any{}, http.StatusBadRequest, nil) // stopped
+	d, err := s.Starting(func() (*Daemon, error) { return Start(s.path, newWatchSys(), t.Logf) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(d.Close)
+	d.sync.Start()
+	callAPI(t, s.h, "POST", "/v1/sync/here", map[string]any{}, http.StatusBadRequest, nil) // off
+	on := func() {
+		t.Helper()
+		_, port, _ := net.SplitHostPort(freeTCP(t))
+		n, _ := strconv.Atoi(port)
+		callAPI(t, d.Handler(), "PUT", "/v1/sync/home", map[string]any{"on": true, "port": n}, http.StatusOK, nil)
+	}
+	devices := func(want ...string) {
+		t.Helper()
+		var v synchome.HomeView
+		callAPI(t, d.Handler(), "GET", "/v1/sync/home", nil, http.StatusOK, &v)
+		var names []string
+		for _, c := range v.Devices {
+			names = append(names, c.Name)
+		}
+		if !slices.Equal(names, want) {
+			t.Errorf("%q sync here, not %q", names, want)
+		}
+	}
+	on()
+	var v struct {
+		homesync.View
+		Here bool
+	}
+	if b := callAPI(t, s.h, "POST", "/v1/sync/here", map[string]any{"name": "Desk"}, http.StatusOK, &v); !v.Here || !v.On || strings.Contains(b, "PRIVATE") {
+		t.Error(b)
+	}
+	devices("Desk")
+	callAPI(t, s.h, "POST", "/v1/sync/here", map[string]any{}, http.StatusConflict, nil)
+	on()
+	if b := callAPI(t, s.h, "POST", "/v1/sync/now", nil, http.StatusOK, &v); v.Problem != "" || !v.HasKey {
+		t.Error(b)
+	}
+	v.Here = false
+	callAPI(t, other.h, "GET", "/v1/sync", nil, http.StatusOK, &v)
+	if v.Here {
+		t.Error("a device that does not sync is its own home device")
+	}
+	callAPI(t, d.Handler(), "PUT", "/v1/sync/home", map[string]any{"on": false}, http.StatusOK, nil)
+	if callAPI(t, s.h, "POST", "/v1/sync/now", nil, http.StatusOK, &v); !strings.Contains(v.Problem, "switched off") {
+		t.Errorf("%q", v.Problem)
+	}
+	callAPI(t, s.h, "DELETE", "/v1/sync", nil, http.StatusOK, nil)
+	devices()
+	s.has(t, "One")
+
+	// Pressed twice.
+	on()
+	callAPI(t, s.h, "POST", "/v1/sync/here", map[string]any{"name": strings.Repeat("long", 40)}, http.StatusBadRequest, nil)
+	var both sync.WaitGroup
+	for range 2 {
+		both.Go(func() {
+			s.h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("POST", "/v1/sync/here", strings.NewReader(`{"name":"Desk"}`)))
+		})
+	}
+	both.Wait()
+	devices("Desk")
 }
 
 // It saves only over what it read.
