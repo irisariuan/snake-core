@@ -81,19 +81,28 @@ func TestKeepOnlyHereAfterEdits(t *testing.T) {
 	}
 }
 
-func TestMarked(t *testing.T) {
+func TestRulesOfSeveralLines(t *testing.T) {
 	drop := func(s string) []string { return []string{"drop:(", s, ")"} }
-	two := slices.Concat(drop("a"), drop("b"))
-	for _, tt := range []struct{ marks, all, was, want []string }{
-		{drop("b"), two, nil, drop("b")},
-		{[]string{"x", "y"}, []string{"y", "z", "x"}, nil, []string{"y", "x"}},
-		{drop("b"), slices.Concat(drop("a"), drop("c")), two, drop("c")},
-		{drop("b"), slices.Concat([]string{"n"}, two), two, drop("b")},
-		{[]string{"x", "x"}, []string{"x"}, nil, []string{"x"}},
-		{[]string{"x"}, []string{"a"}, []string{"a", "x"}, nil},
+	text := func(s string) string { return "drop:(\n" + s + "\n)" }
+	was := []string{"drop:(", "a", ")", "drop:(", "b", ")", "priv"}
+	for name, tt := range map[string]struct{ now, want []string }{
+		"as it was":       {was, []string{text("b"), "priv"}},
+		"deleted":         {slices.Concat(drop("a"), []string{"priv"}), []string{"priv"}},
+		"edited":          {slices.Concat(drop("a"), drop("c"), []string{"priv"}), []string{text("c"), "priv"}},
+		"one more behind": {slices.Concat(was, drop("d")), []string{text("b"), "priv"}},
+		"first":           {slices.Concat(drop("b"), drop("a")), []string{text("b")}},
+		"twice":           {slices.Concat([]string{"priv"}, was), []string{"priv", text("b")}},
+		"in a rule":       {slices.Concat(was, drop("priv")), []string{text("b"), "priv"}},
 	} {
-		if got := marked(tt.marks, tt.all, tt.was, tt.was != nil); !slices.Equal(got, tt.want) {
-			t.Errorf("marked(%q, %q, %q) = %q, want %q", tt.marks, tt.all, tt.was, got, tt.want)
+		old := &Config{Policies: []Policy{{ID: 1, Domains: was, RulesHere: &RulesHere{Domains: []string{text("b"), "priv"}}}}}
+		c := &Config{Policies: []Policy{{ID: 1, Domains: tt.now}, {ID: 2, Domains: []string{"priv", "x"}}}}
+		c.KeepOnlyHere(old)
+		if h := c.Policies[0].RulesHere; h == nil || !slices.Equal(h.Domains, tt.want) {
+			t.Errorf("%s: %+v, want %q", name, h, tt.want)
+		}
+		// A new policy that took one over.
+		if h := c.Policies[1].RulesHere; h == nil || !slices.Equal(h.Domains, []string{"priv"}) {
+			t.Errorf("%s: moved: %+v", name, h)
 		}
 	}
 }

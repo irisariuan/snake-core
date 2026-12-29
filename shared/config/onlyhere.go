@@ -3,6 +3,8 @@ package config
 import (
 	"slices"
 	"strings"
+
+	"github.com/irisariuan/snake-core/shared/match"
 )
 
 // A person can keep things of the settings on one of their devices: the apps
@@ -11,11 +13,9 @@ import (
 // folder). Nothing here changes how connections go. The mark is with the thing
 // itself, so that nothing that loses an app's own files gives it away.
 
-// RulesHere names lines of a policy that are only this device's: each is in
-// the policy's own list of the same name too, which is what counts. They are in
-// the order they have there, and a line that is there twice can be here twice:
-// a rule can have several lines, and lines such as ")" come again. The app puts
-// them behind the others, and those of MITM before them.
+// RulesHere names rules of a policy that are only this device's: each is in
+// the policy's own list of the same name too, which is what counts. A rule for
+// sites that has several lines is one text here, with "\n" between them.
 type RulesHere struct {
 	Domains     []string `json:"domains,omitempty"`
 	ASNs        []int    `json:"asns,omitempty"`
@@ -29,100 +29,88 @@ func (r *RulesHere) empty() bool {
 	return len(r.Domains)+len(r.ASNs)+len(r.CIDRs)+len(r.Apps)+len(r.ExcludeApps)+len(r.MITM) == 0
 }
 
-// tidyHere forgets lines that the policy does not have any more.
+// tidyHere forgets rules that the policy does not have any more.
 func (p *Policy) tidyHere() {
-	p.markHere(p.RulesHere, nil)
+	p.markHere(p.RulesHere, nil, nil)
 }
 
-// markHere marks the lines that were marked as h in the policy was (nil: as it
-// is now). Where one of them is gone, what is new in that list is marked: it
-// can be the same line, edited.
-func (p *Policy) markHere(h *RulesHere, was *Policy) {
+// markHere marks the rules that are in h. With was, the policy as it was before
+// a program that does not know the marks changed it, the new ones count too:
+// all of a list where a marked one is gone, as it can be the same rule, edited,
+// and those that had a mark in any policy (all).
+func (p *Policy) markHere(h *RulesHere, was *Policy, all *RulesHere) {
 	p.RulesHere = nil
-	if h == nil {
+	if h == nil && all == nil {
 		return
 	}
-	old := &Policy{}
-	if was != nil {
-		old = was
+	var none RulesHere
+	if h == nil {
+		h = &none
 	}
-	trim := func(lines []string) []string {
-		out := make([]string, len(lines))
-		for i, l := range lines {
-			out[i] = strings.TrimSpace(l)
-		}
-		return out
+	if all == nil {
+		all = &none
+	}
+	old := was
+	if was == nil {
+		old = p
 	}
 	n := &RulesHere{
-		Domains: marked(h.Domains, p.Domains, old.Domains, was != nil),
-		ASNs:    marked(h.ASNs, p.ASNs, old.ASNs, was != nil), CIDRs: marked(h.CIDRs, p.CIDRs, old.CIDRs, was != nil),
-		Apps: marked(h.Apps, p.Apps, old.Apps, was != nil), ExcludeApps: marked(h.ExcludeApps, p.ExcludeApps, old.ExcludeApps, was != nil),
-		// These come first, and Validate trims them.
-		MITM: backwards(marked(backwards(trim(h.MITM)), backwards(trim(p.MITM)), backwards(trim(old.MITM)), was != nil)),
+		Domains: marked(h.Domains, all.Domains, siteRules(p.Domains), siteRules(old.Domains)),
+		ASNs:    marked(h.ASNs, all.ASNs, p.ASNs, old.ASNs),
+		CIDRs:   marked(h.CIDRs, all.CIDRs, p.CIDRs, old.CIDRs),
+		Apps:    marked(h.Apps, all.Apps, p.Apps, old.Apps), ExcludeApps: marked(h.ExcludeApps, all.ExcludeApps, p.ExcludeApps, old.ExcludeApps),
+		// Validate trims the lines.
+		MITM: marked(trimmed(h.MITM), trimmed(all.MITM), trimmed(p.MITM), trimmed(old.MITM)),
 	}
 	if !n.empty() {
 		p.RulesHere = n
 	}
 }
 
-func backwards[T any](list []T) []T {
-	list = slices.Clone(list)
-	slices.Reverse(list)
-	return list
+func (r *RulesHere) add(o *RulesHere) {
+	r.Domains, r.ASNs, r.CIDRs = append(r.Domains, o.Domains...), append(r.ASNs, o.ASNs...), append(r.CIDRs, o.CIDRs...)
+	r.Apps, r.ExcludeApps, r.MITM = append(r.Apps, o.Apps...), append(r.ExcludeApps, o.ExcludeApps...), append(r.MITM, o.MITM...)
 }
 
-// marked is what of all is marked, in its order.
-func marked[T comparable](marks, all, was []T, edited bool) []T {
-	if len(marks) == 0 {
-		return nil
-	}
-	at := places(marks, all)
-	if edited && len(at) < len(places(marks, was)) {
-		known := map[int]bool{}
-		for _, i := range places(was, all) {
-			known[i] = true
-		}
-		for _, i := range at {
-			known[i] = false
-		}
-		at = at[:0]
-		for i := range all {
-			if !known[i] {
-				at = append(at, i)
-			}
-		}
-	}
-	var out []T
-	for _, i := range at {
-		out = append(out, all[i])
+func trimmed(lines []string) []string {
+	out := make([]string, len(lines))
+	for i, l := range lines {
+		out[i] = strings.TrimSpace(l)
 	}
 	return out
 }
 
-// places are the indexes in all of the lines of list, in order: the last ones
-// that are in list's order, else any.
-func places[T comparable](list, all []T) []int {
-	free := map[T][]int{}
-	for i, v := range all {
-		free[v] = append(free[v], i)
+// siteRules joins the lines of a rule that has several.
+func siteRules(lines []string) []string {
+	var out []string
+	for _, l := range match.Group(lines) {
+		out = append(out, l.Text)
 	}
-	var out []int
-	end := len(all)
-	for _, v := range slices.Backward(list) {
-		at := free[v]
-		if len(at) == 0 {
-			continue
-		}
-		k, _ := slices.BinarySearch(at, end)
-		if k == 0 {
-			k = len(at)
-		} else {
-			end = at[k-1]
-		}
-		out = append(out, at[k-1])
-		free[v] = slices.Delete(at, k-1, k)
+	return out
+}
+
+// marked is which rules of now have a mark, once each.
+func marked[T comparable](marks, anywhere, now, was []T) []T {
+	if len(marks) == 0 && len(anywhere) == 0 {
+		return nil
 	}
-	slices.Sort(out)
+	set := func(list []T) map[T]bool {
+		m := make(map[T]bool, len(list))
+		for _, v := range list {
+			m[v] = true
+		}
+		return m
+	}
+	on, moved, has, had := set(marks), set(anywhere), set(now), set(was)
+	edited := slices.ContainsFunc(marks, func(v T) bool { return had[v] && !has[v] })
+	var out []T
+	for _, v := range now {
+		if on[v] || !had[v] && (edited || moved[v]) {
+			out = append(out, v)
+			// Once is enough.
+			on[v], had[v] = false, true
+		}
+	}
 	return out
 }
 
@@ -163,17 +151,25 @@ func (c *Config) KeepOnlyHere(was *Config) {
 		private[e.ID] = e.OnlyHere
 	}
 	before := make(map[int]*Policy, len(was.Policies))
+	all := &RulesHere{}
 	for i := range was.Policies {
-		before[was.Policies[i].ID] = &was.Policies[i]
+		p := &was.Policies[i]
+		if before[p.ID] = p; p.RulesHere != nil {
+			all.add(p.RulesHere)
+		}
 	}
 	for i := range c.Policies {
 		p := &c.Policies[i]
 		old := before[p.ID]
-		if old == nil || p.From != nil {
+		if p.From != nil {
+			continue
+		}
+		if old == nil {
+			p.markHere(nil, &Policy{}, all)
 			continue
 		}
 		p.OnlyHere = p.OnlyHere || was.isOnlyHere(old)
-		p.markHere(old.RulesHere, old)
+		p.markHere(old.RulesHere, old, all)
 		if p.Exit != "" {
 			continue
 		}

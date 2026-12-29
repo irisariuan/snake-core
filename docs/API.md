@@ -41,11 +41,12 @@ Every other call gets 503. On phones nearly all calls still answer then.
 
 **What is only on this device.** A policy, folder, rule list, MITM list, extension,
 profile or exit with `"only_here": true` stays out of iCloud, as does all that is in such a
-folder. `rules_here` in a policy names lines that stay out, for example
+folder. `rules_here` in a policy names rules that stay out, for example
 `{"domains": ["a.com"]}`: each is also in the policy's own `domains`, `asns`, `cidrs`, `apps`,
-`exclude_apps` or `mitm`, which is what counts. The marks change nothing in how connections
+`exclude_apps` or `mitm`, which is what counts. A rule for sites with several lines is one
+text, with `\n` between them. The marks change nothing in how connections
 go. A PUT of the settings that leaves marks out does not remove them, and what replaces a
-marked thing or line under a new name gets the mark too. To remove a mark, send
+marked thing or rule under a new name gets the mark too. To remove a mark, send
 `"only_here_known": true` with all the marks that stay. It is never in an answer.
 
 ## Looking and testing
