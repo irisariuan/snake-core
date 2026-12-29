@@ -118,7 +118,7 @@ One fix here serves the apps and the router. Two things follow:
 | **Other devices** | |
 | `control` | Being managed by other devices on the local network. Each is known by its key (TLS 1.3, both sides pinned) |
 | `follow` | Taking over a router's policies and keeping up with them |
-| `policysync` | Keeping the policies of a person's devices the same: joining what several devices changed, and what a device takes from it and gives. It also has the keys, and seals the document with them. It does the same as the iCloud sync in snake-app (SnakeKit's `Sync` folder). Only `homesync` uses it |
+| `policysync` | Keeping the policies of a person's devices the same: joining what several devices changed, and what a device takes from it and gives. It also has the keys, and seals the document with them. `Link` joins the documents of two groups of devices, iCloud's and the home device's: one device is to do that for all. The rest does the same as the iCloud sync in snake-app (SnakeKit's `Sync` folder). Only `homesync` uses it, but for `Link`: nothing does yet |
 | `synchome` | Keeping what the devices share on a computer or router that is always on, with its last copies. The devices leave it encrypted, and there is no key for it there. It also joins a device that hands over the key with one that lacks it, and has the calls of a device (`Client`). The helper has it, off by default; no app shows it yet |
 | `homesync` | A device's part in that: it keeps its policies the same as those at the home device. It says when to sync, remembers the key and the last round, and has what the apps show. The helper (`daemon.DeviceSync`) and the Android library have it. It does nothing until a device is paired, and no app shows it yet |
 
