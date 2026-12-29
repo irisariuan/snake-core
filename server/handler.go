@@ -12,6 +12,11 @@ import (
 type handler struct{ s *Server }
 
 func (h handler) TCP(src, dst netip.AddrPort, accept func() (net.Conn, error), reject func()) {
+	if gw, ok := h.s.Gateway(); ok {
+		if _, ok := h.s.Device(src.Addr()); ok && takeOwn(h.s.o, gw, h.s.isLocal, dst, accept) {
+			return
+		}
+	}
 	to, ok := h.s.dest(src, dst)
 	if !ok {
 		reject()
@@ -27,6 +32,25 @@ func (h handler) UDP(src, dst netip.AddrPort, conn net.Conn) {
 		return
 	}
 	h.s.o.Handler.UDP(src, to, conn)
+}
+
+// takeOwn hands a device's connection to this computer itself to who takes that
+// port (Options.Own): to the server's address in the devices' network gw, or to
+// another one of this computer, by which it is known at home. false: it is not
+// such a connection.
+func takeOwn(o Options, gw netip.Prefix, isLocal func(netip.Addr) bool, dst netip.AddrPort, accept func() (net.Conn, error)) bool {
+	if o.Own == nil {
+		return false
+	}
+	take := o.Own(dst.Port())
+	a := dst.Addr().Unmap()
+	if take == nil || a.IsLoopback() || a != gw.Addr() && !isLocal(a) {
+		return false
+	}
+	if c, err := accept(); err == nil {
+		take(c)
+	}
+	return true
 }
 
 // dest says where a device's connection from src to dst may go (reach).

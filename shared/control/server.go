@@ -84,6 +84,7 @@ type Server struct {
 	conf   *Config
 	srv    *http.Server // nil: not listening
 	ln     net.Listener // of srv
+	given  *given       // srv's too: Take
 	err    error
 	retry  *time.Timer
 	closed bool
@@ -162,8 +163,10 @@ func (s *Server) halt() {
 	}
 	if s.srv != nil {
 		s.srv.Close()
-		s.ln.Close() // srv does not know it before its Serve has started
-		s.srv, s.ln = nil, nil
+		// srv does not know them before its Serve has started.
+		s.ln.Close()
+		s.given.Close()
+		s.srv, s.ln, s.given = nil, nil, nil
 	}
 	s.err = nil
 }
@@ -205,11 +208,14 @@ func (s *Server) listen() error {
 		return fmt.Errorf("%s: %w", s.o.Topic, err)
 	}
 	l := newLimited(ln, s.o.Allow)
+	in := &given{conns: make(chan net.Conn), done: make(chan struct{})}
+	lin := newLimited(in, nil)
 	srv := &http.Server{
 		// A request came in, so the handshake is done: a controller.
 		ConnState: func(c net.Conn, st http.ConnState) {
 			if t, ok := c.(*tls.Conn); ok && st == http.StateActive {
 				l.known(t.NetConn())
+				lin.known(t.NetConn())
 			}
 		},
 		Handler:           http.HandlerFunc(s.serve),
@@ -219,9 +225,11 @@ func (s *Server) listen() error {
 		MaxHeaderBytes:    16 << 10,
 		ErrorLog:          log.New(io.Discard, "", 0), // strangers' handshakes
 	}
-	s.srv, s.ln = srv, ln
+	s.srv, s.ln, s.given = srv, ln, in
+	conf := auth.ServerTLS(id, s.allow, ALPN)
+	go srv.Serve(tls.NewListener(lin, conf)) // until srv or in is closed
 	go func() {
-		err := srv.Serve(tls.NewListener(l, auth.ServerTLS(id, s.allow, ALPN)))
+		err := srv.Serve(tls.NewListener(l, conf))
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		if s.srv != srv { // stopped by us
@@ -235,6 +243,48 @@ func (s *Server) listen() error {
 	}()
 	return nil
 }
+
+// Take serves a connection that came by another way than the port: from a
+// device in a tunnel to this computer. Options.Allow is not asked. The device
+// still has to show that it is on the list. While the Server is off it is
+// closed.
+func (s *Server) Take(c net.Conn) {
+	s.mu.Lock()
+	in := s.given
+	s.mu.Unlock()
+	if in == nil {
+		c.Close()
+		return
+	}
+	select {
+	case in.conns <- c:
+	case <-in.done:
+		c.Close()
+	}
+}
+
+// given is a listener for connections that are there already.
+type given struct {
+	conns chan net.Conn
+	done  chan struct{}
+	once  sync.Once
+}
+
+func (g *given) Accept() (net.Conn, error) {
+	select {
+	case c := <-g.conns:
+		return c, nil
+	case <-g.done:
+		return nil, net.ErrClosed
+	}
+}
+
+func (g *given) Close() error {
+	g.once.Do(func() { close(g.done) })
+	return nil
+}
+
+func (g *given) Addr() net.Addr { return &net.TCPAddr{} }
 
 // serve answers a controller that is still one.
 func (s *Server) serve(w http.ResponseWriter, r *http.Request) {

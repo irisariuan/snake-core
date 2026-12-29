@@ -20,6 +20,8 @@ type HomeOptions struct {
 	// Dir is the folder of the document, Path the file with the settings: who
 	// may sync, and this side's key.
 	Dir, Path string
+	// Tunnels says how devices know their tunnels to this side (nil: none).
+	Tunnels func() Tunnels
 	// Manager has what the program gives to it: Name, Waits, Pair, Changed,
 	// This, Restart and in Options all but the Handler. The rest is set here.
 	Manager control.ManagerOptions
@@ -46,8 +48,9 @@ func NewHome(o HomeOptions) *Home {
 			d, ok := control.Caller(ctx)
 			return Device{Name: d.Name, Pin: d.Pin}, ok
 		},
-		Name: h.nameOf,
-		Logf: o.Manager.Logf,
+		Name:    h.nameOf,
+		Tunnels: o.Tunnels,
+		Logf:    o.Manager.Logf,
 	})
 	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) {
 		fail(w, http.StatusNotFound, "", errors.New("no such call"))

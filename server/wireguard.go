@@ -63,6 +63,15 @@ type wgClients struct {
 	byAddr map[netip.Addr]string
 }
 
+// WireGuardPublicKey is the server's key as its clients know it, "" for none.
+func WireGuardPublicKey(c *config.WireGuard) string {
+	k, err := wgKey(c.PrivateKey)
+	if err != nil {
+		return ""
+	}
+	return wgPublic(k)
+}
+
 // WireGuardStatus is the WireGuard server's state.
 type WireGuardStatus struct {
 	On      bool   `json:"on"`
@@ -599,6 +608,11 @@ func (h wgHandler) dest(src, dst netip.AddrPort) (netip.AddrPort, bool) {
 }
 
 func (h wgHandler) TCP(src, dst netip.AddrPort, accept func() (net.Conn, error), reject func()) {
+	if l := h.w.live.Load(); l != nil {
+		if _, ok := l.byAddr[src.Addr().Unmap()]; ok && takeOwn(h.w.o, l.gw, h.w.isLocal, dst, accept) {
+			return
+		}
+	}
 	to, ok := h.dest(src, dst)
 	if !ok {
 		reject()

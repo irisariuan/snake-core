@@ -37,7 +37,8 @@ import (
 // Options are what the server needs from the device around it.
 type Options struct {
 	// Handler takes the devices' connections: the engine. The server
-	// only lets through what a device may reach (see dest).
+	// only lets through what a device may reach (see dest), and none of
+	// what Own takes.
 	Handler capture.Handler
 	// Control keeps each listening socket outside the device's own
 	// capture (platform.ListenControl). nil: this device cannot run a
@@ -47,6 +48,10 @@ type Options struct {
 	// resolver of the real network. ok false: none, the lookup is
 	// refused.
 	Resolver func() (netip.AddrPort, bool)
+	// Own takes a device's TCP connections to this port of this computer
+	// itself, which are refused otherwise; nil for a port that is not for
+	// devices. It never goes through the engine or this computer's sockets.
+	Own func(port uint16) func(net.Conn)
 	// Lookup finds a name's address outside the capture (the meeting
 	// point Krait waits at). nil: the system's resolver.
 	Lookup func(ctx context.Context, host string) (netip.Addr, error)
@@ -74,7 +79,7 @@ type Server struct {
 }
 
 // locals are this computer's own addresses, which devices may not reach
-// (see reach); refreshed at start, by NetworkChanged, by recheck and when
+// (see reach) but for Options.Own; refreshed at start, by NetworkChanged, by recheck and when
 // older than localMaxAge.
 type locals struct {
 	local     atomic.Pointer[ownSet]

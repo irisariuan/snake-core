@@ -245,3 +245,63 @@ func TestSaveReplaces(t *testing.T) {
 		t.Fatal(left)
 	}
 }
+
+// A connection that came through a tunnel is served as one on the port, with
+// the same check of who it is; while off it is closed.
+func TestTake(t *testing.T) {
+	ln, err := net.Listen("tcp", ":0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, phone, other := testConfig(t, ln.Addr().(*net.TCPAddr).Port), testConfig(t, 0), testConfig(t, 0)
+	ln.Close()
+	pin, _ := phone.Pin()
+	here, _ := c.Pin()
+	c.Controllers = []Controller{{Name: "Phone", Pin: pin}}
+	s := New(Options{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusNoContent) }),
+		Allow: func(netip.Addr) bool { return false }, Logf: t.Logf})
+	defer s.Close()
+	get := func(who *Config) error {
+		conf, err := Computer{Pin: here, Cert: who.Cert, Key: who.Key}.TLS()
+		if err != nil {
+			t.Fatal(err)
+		}
+		tr := &http.Transport{TLSClientConfig: conf, DialContext: func(context.Context, string, string) (net.Conn, error) {
+			a, b := net.Pipe()
+			go s.Take(b)
+			return a, nil
+		}}
+		defer tr.CloseIdleConnections()
+		resp, err := (&http.Client{Timeout: 5 * time.Second, Transport: tr}).Get("https://10.9.0.1/")
+		if err != nil {
+			return err
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusNoContent {
+			t.Error(resp.Status)
+		}
+		return nil
+	}
+	if get(phone) == nil {
+		t.Error("answered while off")
+	}
+	if err := s.Apply(c); err != nil {
+		t.Fatal(err)
+	}
+	if err := get(phone); err != nil {
+		t.Error(err)
+	}
+	if get(other) == nil {
+		t.Error("answered a stranger")
+	}
+	if err := s.Rebind(); err != nil {
+		t.Fatal(err)
+	}
+	if err := get(phone); err != nil {
+		t.Error("after listening anew:", err)
+	}
+	s.Close()
+	if get(phone) == nil {
+		t.Error("answered after Close")
+	}
+}

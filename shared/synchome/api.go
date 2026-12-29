@@ -12,7 +12,8 @@ import (
 
 // The API for the devices that sync:
 //
-//	GET    /v1/sync       -> {"tag","line","at","by","size","link","link_name","doc"}
+//	GET    /v1/sync       -> {"tag","line","at","by","size","link","link_name",
+//	                      "server_pin","wireguard_key","doc"}
 //	GET    /v1/sync?after=TAG&wait=SECONDS  the same once there is another
 //	                      version, or without "doc" when the time is up
 //	PUT    /v1/sync       {"over":TAG,"doc":{..},"link":bool} -> {"tag","line",..}
@@ -26,6 +27,8 @@ import (
 // still have. "link" says who the link is: "" (no device), "you" or "other", with
 // its name here in "link_name". A device that takes its place says that name in
 // "over", so that the person was asked about that one.
+//
+// "server_pin" and "wireguard_key" are of the servers that run here (Tunnels).
 //
 // A refusal has "error" and, with status 409, "code": "changed" (another device
 // was faster: read again, merge, write again) or "link" (another device is the
@@ -48,6 +51,16 @@ type answer struct {
 	Info
 	Link     string `json:"link"`
 	LinkName string `json:"link_name,omitempty"`
+	Tunnels
+}
+
+// Tunnels are how a device knows which of its tunnels lead to the home device:
+// away from home it asks it through one of them, at the same address.
+type Tunnels struct {
+	// ServerPin is the key of the Snakey server, as a tunnel has it.
+	ServerPin string `json:"server_pin,omitempty"`
+	// WireGuardKey is the public key of the WireGuard server.
+	WireGuardKey string `json:"wireguard_key,omitempty"`
 }
 
 // Options of Routes.
@@ -57,6 +70,8 @@ type Options struct {
 	// Name is what the device with this pin is called, "" if it does not sync
 	// here any more.
 	Name func(pin string) string
+	// Tunnels is about the servers that run here now (nil: none).
+	Tunnels func() Tunnels
 	// Logf gets what went wrong here; the devices only hear that it did.
 	Logf func(string, ...any)
 }
@@ -119,7 +134,11 @@ func (s *Store) Routes(mux *http.ServeMux, o Options) {
 			refuse(w, err)
 			return
 		}
-		b, err := json.Marshal(answer{v.Info, link, name})
+		a := answer{Info: v.Info, Link: link, LinkName: name}
+		if o.Tunnels != nil {
+			a.Tunnels = o.Tunnels()
+		}
+		b, err := json.Marshal(a)
 		if err != nil {
 			refuse(w, err)
 			return

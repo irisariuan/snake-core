@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
+	"net"
 	"slices"
 	"strings"
 	"sync"
@@ -151,6 +152,9 @@ func (m *Manager) Close() { m.srv.Close() }
 
 // Rebind listens anew: the network changed.
 func (m *Manager) Rebind() { m.srv.Rebind() }
+
+// Take is Server.Take.
+func (m *Manager) Take(c net.Conn) { m.srv.Take(c) }
 
 // Config is the settings as they are now, not to be changed.
 func (m *Manager) Config() *Config {
