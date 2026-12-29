@@ -262,7 +262,15 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		s.seen[pin] = Seen{Name: dev.Name, From: r.RemoteAddr, At: time.Now()}
 	}
 	s.mu.Unlock()
-	s.o.Handler.ServeHTTP(w, r)
+	s.o.Handler.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), callerKey{}, dev)))
+}
+
+type callerKey struct{}
+
+// Caller is the device that sent a request which a Server took.
+func Caller(ctx context.Context) (auth.Device, bool) {
+	dev, ok := ctx.Value(callerKey{}).(auth.Device)
+	return dev, ok
 }
 
 // Status is how it goes.

@@ -1,0 +1,565 @@
+// Package synchome keeps the document that a person's devices share (package
+// policysync) on a computer or router that is always on, their home device. It
+// is sealed: the home device has no key and cannot read it, unless it syncs
+// itself as any other device does. What is in it, and what becomes of two
+// changes, is up to the devices.
+package synchome
+
+import (
+	"bytes"
+	"cmp"
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+)
+
+const (
+	// MaxData is the largest document, sealed. In iCloud it is 1 MB.
+	MaxData = 4 << 20
+	// So many earlier versions are kept as copies. One is made when the
+	// version that is replaced is at least so much newer than the last copy:
+	// many changes in a row leave the older copies there.
+	mostCopies = 5
+	copyEvery  = time.Hour
+)
+
+var (
+	// ErrChanged: another device was faster. Read again, then merge.
+	ErrChanged = errors.New("another device changed it meanwhile")
+	// ErrNotSealed: the devices only leave locked documents here.
+	ErrNotSealed = errors.New("this is not a locked document")
+	ErrTooLarge  = errors.New("the document is too large")
+	// ErrNoCopy: there is no such copy (any more).
+	ErrNoCopy = errors.New("there is no such copy")
+	// ErrLinked: another device joins these devices with iCloud.
+	ErrLinked = errors.New("another device is the link to iCloud")
+	// ErrDamaged: what is kept here is gone or cannot be read. Restore can
+	// still put back a copy, if there is one; else Clear begins anew.
+	ErrDamaged = errors.New("what is kept here is damaged")
+)
+
+// Info is about one version of the document.
+type Info struct {
+	// Tag is another one each time that it is written.
+	Tag string `json:"tag"`
+	// Line is another one when the versions do not follow from those before:
+	// an earlier copy was put back, or the first one was written. A device
+	// saves it with what it remembers of the last round (policysync.State).
+	// Where another line is, it was never here: it must begin with an empty
+	// State, or it deletes what the copy did not have. The document's own ID
+	// and Count do not show this once another device wrote after the copy.
+	Line string    `json:"line,omitempty"`
+	At   time.Time `json:"at"`
+	// By is what the device is called that wrote it.
+	By   string `json:"by,omitempty"`
+	Size int    `json:"size"`
+}
+
+// Device is one that syncs.
+type Device struct{ Name, Pin string }
+
+// Version is the document with what is known about it.
+type Version struct {
+	Info
+	Doc json.RawMessage
+}
+
+// The folder has the documents, each in a file named after its tag
+// (docPath), and index.json, which says what they are. A document is written
+// before the index names it, and removed after the index does not any more.
+type index struct {
+	// Format is indexFormat. Without it the file is damaged, not empty.
+	Format int `json:"format"`
+	// Current is the newest version, Copies are the earlier ones, the newest
+	// first.
+	Current *entry  `json:"current,omitempty"`
+	Copies  []entry `json:"copies,omitempty"`
+	// Link is the pin of the device that is the link to iCloud.
+	Link string `json:"link,omitempty"`
+}
+
+type entry struct {
+	Info
+	// Sum is the document's SHA-256 ("": not known).
+	Sum string `json:"sum"`
+}
+
+const (
+	indexName   = "index.json"
+	indexFormat = 1
+
+	docPrefix = "doc-"
+	docSuffix = ".json"
+	tmpPrefix = ".sync-"
+)
+
+// Store keeps the document in a folder of its own.
+type Store struct {
+	dir string
+	now func() time.Time
+
+	// mu is held while files are used. Nothing of them is kept in memory: the
+	// folder may be on a drive that comes later.
+	mu      sync.Mutex
+	changed chan struct{} // closed at the next change
+}
+
+// Open is the store in the folder dir, which Create has made.
+func Open(dir string) *Store {
+	return &Store{dir: dir, now: time.Now, changed: make(chan struct{})}
+}
+
+func (s *Store) docPath(tag string) string { return filepath.Join(s.dir, docPrefix+tag+docSuffix) }
+
+// Create makes the folder with nothing in it, if there is none. It is for when
+// the person switches this on: later a folder that is not there is one that got
+// lost, or on a drive that is not connected.
+func (s *Store) Create() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, err := s.index()
+	if !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	if docs, err := s.docs(); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	} else if len(docs) > 0 {
+		return fmt.Errorf("%w: there is no %s", ErrDamaged, indexName)
+	}
+	if err := os.MkdirAll(s.dir, 0o700); err != nil {
+		return err
+	}
+	return s.writeIndex(&index{})
+}
+
+// Clear removes the document and its copies, also damaged ones, and begins
+// anew. The devices keep what they have; the next one leaves it here. Nobody is
+// the link to iCloud any more.
+func (s *Store) Clear() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := os.MkdirAll(s.dir, 0o700); err != nil {
+		return err
+	}
+	x := &index{}
+	if err := s.writeIndex(x); err != nil {
+		return err
+	}
+	s.wrote(x)
+	return nil
+}
+
+// docs are the tags of the documents in the folder.
+func (s *Store) docs() ([]string, error) {
+	entries, err := os.ReadDir(s.dir)
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, e := range entries {
+		if tag, ok := strings.CutPrefix(e.Name(), docPrefix); ok {
+			if tag, ok = strings.CutSuffix(tag, docSuffix); ok {
+				out = append(out, tag)
+			}
+		}
+	}
+	return out, nil
+}
+
+// index reads the index. s.mu is held. ErrDamaged: it cannot be read or is
+// gone. That is no empty place: the devices would take it for one that was
+// emptied.
+func (s *Store) index() (*index, error) {
+	b, err := os.ReadFile(filepath.Join(s.dir, indexName))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, fmt.Errorf("%w: %w", ErrDamaged, err)
+	}
+	if err != nil {
+		return nil, err
+	}
+	x := &index{}
+	if err := json.Unmarshal(b, x); err != nil {
+		return nil, fmt.Errorf("%w: %s: %v", ErrDamaged, indexName, err)
+	}
+	switch {
+	case x.Format <= 0:
+		return nil, fmt.Errorf("%w: %s says nothing", ErrDamaged, indexName)
+	case x.Format > indexFormat:
+		return nil, fmt.Errorf("%s was written by a newer version of Snake", indexName)
+	}
+	return x, nil
+}
+
+// readDoc reads the document of e.
+func (s *Store) readDoc(e entry) (json.RawMessage, error) {
+	b, err := os.ReadFile(s.docPath(e.Tag))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, fmt.Errorf("%w: %v", ErrDamaged, err)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if e.Sum != "" && e.Sum != sum(b) {
+		return nil, fmt.Errorf("%w: document %s", ErrDamaged, e.Tag)
+	}
+	return b, nil
+}
+
+func sum(b []byte) string {
+	h := sha256.Sum256(b)
+	return hex.EncodeToString(h[:])
+}
+
+// Get is the newest version; without a Tag there is none.
+func (s *Store) Get() (Version, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	x, err := s.index()
+	if err != nil || x.Current == nil {
+		return Version{}, err
+	}
+	doc, err := s.readDoc(*x.Current)
+	if err != nil {
+		return Version{}, err
+	}
+	return Version{x.Current.Info, doc}, nil
+}
+
+// Info is about the newest version.
+func (s *Store) Info() (Info, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.info()
+}
+
+func (s *Store) info() (Info, error) {
+	x, err := s.index()
+	if err != nil || x.Current == nil {
+		return Info{}, err
+	}
+	return x.Current.Info, nil
+}
+
+// Wait returns once the newest version is another one than tag, or ctx ends.
+func (s *Store) Wait(ctx context.Context, tag string) (Info, error) {
+	for {
+		s.mu.Lock()
+		now, err := s.info()
+		changed := s.changed
+		s.mu.Unlock()
+		if err != nil || now.Tag != tag {
+			return now, err
+		}
+		select {
+		case <-ctx.Done():
+			return now, nil
+		case <-changed:
+		}
+	}
+}
+
+// Put writes doc in the place of the version over ("": there is none).
+// ErrChanged: the newest is another one. asLink: it comes from the link to
+// iCloud, which by may not be any more (ErrLinked).
+func (s *Store) Put(over string, doc json.RawMessage, by Device, asLink bool) (Info, error) {
+	doc, err := sealed(doc)
+	if err != nil {
+		return Info{}, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	x, err := s.index()
+	if err != nil {
+		return Info{}, err
+	}
+	var now Info
+	if x.Current != nil {
+		now = x.Current.Info
+	}
+	if asLink && (by.Pin == "" || x.Link != by.Pin) {
+		return now, ErrLinked
+	}
+	if now.Tag != over {
+		return now, ErrChanged
+	}
+	if s.copyDue(x) {
+		s.keep(x, "")
+	}
+	return s.write(x, doc, cmp.Or(now.Line, random()), by.Name)
+}
+
+// copyDue: the newest version becomes a copy when it is replaced. A last copy
+// from the future (the clock was wrong) counts as an old one.
+func (s *Store) copyDue(x *index) bool {
+	if x.Current == nil {
+		return false
+	}
+	if len(x.Copies) == 0 {
+		return true
+	}
+	since := x.Current.At.Sub(x.Copies[0].At)
+	return since < 0 || since >= copyEvery
+}
+
+// keep makes the newest version a copy, if it can be read. When there are too
+// many the oldest goes, but not the one with the tag spare.
+func (s *Store) keep(x *index, spare string) {
+	if x.Current == nil {
+		return
+	}
+	if _, err := s.readDoc(*x.Current); err != nil {
+		return
+	}
+	x.Copies = slices.Insert(x.Copies, 0, *x.Current)
+	x.trim(spare)
+}
+
+func (x *index) trim(spare string) {
+	for i := len(x.Copies) - 1; len(x.Copies) > mostCopies; i-- {
+		if x.Copies[i].Tag != spare {
+			x.Copies = slices.Delete(x.Copies, i, i+1)
+		}
+	}
+}
+
+// write makes doc the newest version of x and saves both. s.mu is held.
+func (s *Store) write(x *index, doc json.RawMessage, line, by string) (Info, error) {
+	e := entry{Info{Tag: random(), Line: line, At: s.now().UTC().Truncate(time.Second), By: by, Size: len(doc)}, sum(doc)}
+	if err := writeFile(s.docPath(e.Tag), doc); err != nil {
+		return Info{}, err
+	}
+	x.Current = &e
+	if err := s.writeIndex(x); err != nil {
+		return Info{}, err
+	}
+	s.wrote(x)
+	return e.Info, nil
+}
+
+// wrote: x is saved.
+func (s *Store) wrote(x *index) {
+	s.clean(x)
+	close(s.changed)
+	s.changed = make(chan struct{})
+}
+
+func (s *Store) writeIndex(x *index) error {
+	x.Format = indexFormat
+	b, err := json.MarshalIndent(x, "", "  ")
+	if err != nil {
+		return err
+	}
+	return writeFile(filepath.Join(s.dir, indexName), append(b, '\n'))
+}
+
+// clean removes the files that x does not name and what a power cut left. One
+// that cannot be removed now goes the next time.
+func (s *Store) clean(x *index) {
+	entries, _ := os.ReadDir(s.dir)
+	for _, e := range entries {
+		tag, doc := strings.CutPrefix(e.Name(), docPrefix)
+		tag = strings.TrimSuffix(tag, docSuffix)
+		used := x.Current != nil && x.Current.Tag == tag ||
+			slices.ContainsFunc(x.Copies, func(c entry) bool { return c.Tag == tag })
+		if doc && !used || strings.HasPrefix(e.Name(), tmpPrefix) {
+			_ = os.Remove(filepath.Join(s.dir, e.Name()))
+		}
+	}
+}
+
+// Copies are the earlier versions that are still there, the newest first.
+// Where the index is damaged they are all the documents that are there.
+func (s *Store) Copies() ([]Info, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	x, err := s.orFound()
+	if err != nil {
+		return nil, err
+	}
+	out := make([]Info, len(x.Copies))
+	for i, c := range x.Copies {
+		out[i] = c.Info
+	}
+	return out, nil
+}
+
+// orFound is the index, or one of what is in the folder if it is damaged.
+func (s *Store) orFound() (*index, error) {
+	x, err := s.index()
+	if !errors.Is(err, ErrDamaged) {
+		return x, err
+	}
+	tags, derr := s.docs()
+	if errors.Is(derr, fs.ErrNotExist) {
+		return nil, err // the folder is gone, not only the index
+	}
+	if derr != nil {
+		return nil, derr
+	}
+	x = &index{}
+	for _, tag := range tags {
+		if st, err := os.Stat(s.docPath(tag)); err == nil {
+			x.Copies = append(x.Copies, entry{Info: Info{Tag: tag, At: st.ModTime().UTC().Truncate(time.Second), Size: int(st.Size())}})
+		}
+	}
+	slices.SortFunc(x.Copies, func(a, b entry) int { return b.At.Compare(a.At) })
+	return x, nil
+}
+
+// Restore makes an earlier copy the newest version, on a line of its own
+// (Info.Line). The version that it replaces is kept as a copy. After damage to
+// the index nobody is the link to iCloud any more.
+func (s *Store) Restore(tag, by string) (Info, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	x, err := s.orFound()
+	if err != nil {
+		return Info{}, err
+	}
+	// By the list: tag comes from outside.
+	i := slices.IndexFunc(x.Copies, func(c entry) bool { return c.Tag == tag })
+	if i < 0 {
+		return Info{}, ErrNoCopy
+	}
+	doc, err := s.readDoc(x.Copies[i])
+	if err != nil {
+		return Info{}, err
+	}
+	if doc, err = sealed(doc); err != nil {
+		return Info{}, fmt.Errorf("%w: document %s", ErrDamaged, tag)
+	}
+	// One that was itself put back is among the copies already.
+	if x.Current != nil && !slices.ContainsFunc(x.Copies, func(c entry) bool { return c.Sum == x.Current.Sum }) {
+		s.keep(x, tag)
+	}
+	x.trim(tag) // all that were found, after damage
+	return s.write(x, doc, random(), by)
+}
+
+// Link is the pin of the device that joins these devices with iCloud, "" if
+// there is none.
+func (s *Store) Link() (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	x, err := s.index()
+	if err != nil {
+		return "", err
+	}
+	return x.Link, nil
+}
+
+// SetLink makes pin the only link, in the place of was ("": there is none).
+// ErrLinked: another one is. An empty pin ends it.
+func (s *Store) SetLink(pin, was string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	x, err := s.index()
+	if err != nil {
+		return err
+	}
+	if x.Link != was {
+		return ErrLinked
+	}
+	if pin == was {
+		return nil
+	}
+	x.Link = pin
+	return s.writeIndex(x)
+}
+
+func random() string {
+	b := make([]byte, 16)
+	rand.Read(b)
+	return hex.EncodeToString(b)
+}
+
+// envelope is a document as the devices leave it outside.
+type envelope struct {
+	Format int      `json:"format"`
+	Sealed contents `json:"sealed"`
+}
+
+type contents struct {
+	// Key is the id of the key that opens it, Data the encrypted document
+	// (base64).
+	Key  string `json:"key"`
+	Data string `json:"data"`
+}
+
+// sealed is doc written anew, with nothing but what an envelope has.
+// ErrNotSealed: it has something else. That Data is encrypted is up to the
+// devices: nobody here can tell.
+func sealed(doc json.RawMessage) (json.RawMessage, error) {
+	if len(doc) > MaxData {
+		return nil, ErrTooLarge
+	}
+	var e envelope
+	dec := json.NewDecoder(bytes.NewReader(doc))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&e); err != nil {
+		return nil, ErrNotSealed
+	}
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		return nil, ErrNotSealed
+	}
+	if e.Format <= 0 || !goodKey(e.Sealed.Key) || e.Sealed.Data == "" || strings.ContainsAny(e.Sealed.Data, "\r\n") {
+		return nil, ErrNotSealed
+	}
+	if _, err := base64.StdEncoding.DecodeString(e.Sealed.Data); err != nil {
+		return nil, ErrNotSealed
+	}
+	return json.Marshal(e)
+}
+
+// goodKey: an id as the devices make them.
+func goodKey(id string) bool {
+	return id != "" && len(id) <= 64 && strings.IndexFunc(id, func(r rune) bool {
+		return !(r >= '0' && r <= '9' || r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r == '-')
+	}) < 0
+}
+
+// writeFile replaces the file at path, readable by its owner only (on Windows:
+// by whom the folder allows). After a power cut it is the old one or the new
+// one.
+func writeFile(path string, b []byte) error {
+	tmp, err := os.CreateTemp(filepath.Dir(path), tmpPrefix+"*.tmp")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	_, err = tmp.Write(b)
+	if err == nil {
+		err = tmp.Chmod(0o600)
+	}
+	if err == nil {
+		err = tmp.Sync()
+	}
+	if cerr := tmp.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		return err
+	}
+	if err := os.Rename(tmp.Name(), path); err != nil {
+		return err
+	}
+	// The new name too, where a folder can be synced (not on Windows).
+	if d, err := os.Open(filepath.Dir(path)); err == nil {
+		_ = d.Sync()
+		d.Close()
+	}
+	return nil
+}
