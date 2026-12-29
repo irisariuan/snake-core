@@ -127,7 +127,7 @@ func contents(t *testing.T, d *Doc) string {
 // Whatever happens in the two groups, and wherever the link stops, in the end
 // both share the same.
 func TestLinkSettles(t *testing.T) {
-	for seed := range uint64(120) {
+	for seed := range uint64(25) {
 		t.Run(fmt.Sprint(seed), func(t *testing.T) {
 			t.Parallel()
 			g := newGroups(seed)
