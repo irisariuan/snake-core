@@ -36,6 +36,9 @@ type kept struct {
 	// another device wrote since, this one cannot tell: then what it changed
 	// meanwhile meets its own document as another device's.
 	Sent *sent `json:"sent,omitempty"`
+	// OwnSwitches and OwnDNS: see choices.go.
+	OwnSwitches bool `json:"own_switches,omitempty"`
+	OwnDNS      bool `json:"own_dns,omitempty"`
 	// Link and Due are of a link (link.go), in the place of State.
 	Link *policysync.LinkState `json:"link,omitempty"`
 	Due  *due                  `json:"due,omitempty"`

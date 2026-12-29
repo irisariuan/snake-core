@@ -129,6 +129,10 @@ type View struct {
 	KeyFrom string `json:"key_from,omitempty"`
 	// LinkName is the device that joins these devices with iCloud.
 	LinkName string `json:"link_name,omitempty"`
+	// OwnSwitches: which policies are on is up to this device, and OwnDNS: so
+	// are the encrypted DNS settings.
+	OwnSwitches bool `json:"own_switches,omitempty"`
+	OwnDNS      bool `json:"own_dns,omitempty"`
 	// Waiting: this device is the link, and the app is to join what is in
 	// iCloud with what is at the home device.
 	Waiting bool   `json:"waiting,omitempty"`
@@ -407,7 +411,7 @@ func (s *Sync) View() View {
 	k := s.kept
 	v := View{
 		On: k.Home != nil && !k.Off, Busy: s.busy, HasKey: k.Used != "", Last: k.Last, LinkName: s.heard.LinkName, KeyFrom: s.heard.KeyFrom,
-		Notes: append([]Note{}, k.Notes...),
+		OwnSwitches: k.OwnSwitches, OwnDNS: k.OwnDNS, Notes: append([]Note{}, k.Notes...),
 	}
 	if s.o.Link && v.On && s.heard.Link == synchome.LinkYou {
 		v.Waiting = (k.Link == nil || k.Due != nil || k.Tag != s.heard.Tag) && (s.stuck.err == nil || s.stuck.tag != s.heard.Tag)
@@ -738,7 +742,7 @@ func (s *Sync) try(ctx context.Context) (again bool, err error) {
 		}
 		return err
 	}
-	in := policysync.Round{Config: cfg, State: k.State, NewID: newID}
+	in := policysync.Round{Config: cfg, State: k.State, OwnSwitches: k.OwnSwitches, OwnDNS: k.OwnDNS, NewID: newID}
 	if a.Doc != nil {
 		in.Cloud, in.Key, err = s.open(k.Keys, a.Doc)
 		if err != nil && (!anew || errors.Is(err, policysync.ErrNewer)) {

@@ -1,6 +1,7 @@
 package policysync
 
 import (
+	"fmt"
 	"slices"
 
 	"github.com/irisariuan/snake-core/shared/config"
@@ -13,8 +14,9 @@ import (
 // withSwitches is c with the switches as the document has them. What it does
 // not know is off, and a profile that it does not know runs what runs there:
 // the others hear nothing of this device's switches, which it keeps to itself.
-// local is how base looked here.
-func withSwitches(c *config.Config, theirs, base, local *Doc) *config.Config {
+// local is how base looked here. With keeping, what the document does not know
+// stays as it is here.
+func withSwitches(c *config.Config, theirs, base, local *Doc, keeping bool) *config.Config {
 	out := clone(c)
 	brought := routersOf(c)
 	now := localOf(c, brought)
@@ -32,7 +34,11 @@ func withSwitches(c *config.Config, theirs, base, local *Doc) *config.Config {
 	policy, folder, profile := look(policies), look(folders), look(profiles)
 	for i := range out.Policies {
 		if p := &out.Policies[i]; !brought.policies[p.ID] {
-			p.Enabled = p.UID != "" && policy(p.UID)["enabled"] == true
+			if f := policy(p.UID); p.UID != "" && f != nil {
+				p.Enabled = f["enabled"] == true
+			} else if !keeping {
+				p.Enabled = false
+			}
 		}
 	}
 	// What tells of a folder that got another name: not its switch, which can
@@ -57,7 +63,9 @@ func withSwitches(c *config.Config, theirs, base, local *Doc) *config.Config {
 		if have == nil && old[f.Name] != "" {
 			have = folder(old[f.Name])
 		}
-		f.Off = have["off"] == true
+		if have != nil || !keeping {
+			f.Off = have["off"] == true
+		}
 	}
 	isThere, alive := setOf(keys(there.Policies, "uid")), set{}
 	if theirs != nil {
@@ -84,6 +92,9 @@ func withSwitches(c *config.Config, theirs, base, local *Doc) *config.Config {
 			case brought.policies[p.ID]:
 				is = prof.Has(p.ID)
 			case p.UID == "" || policy(p.UID) == nil:
+				is = keeping && prof.Has(p.ID)
+			case have == nil && keeping:
+				is = prof.Has(p.ID)
 			case have == nil:
 				is = alive[p.UID]
 			case isThere[p.UID]:
@@ -186,6 +197,100 @@ func keepingSwitches(c, mine *config.Config, wasFolder map[string]string) *confi
 		}
 	}
 	return out
+}
+
+// SwitchChange is a switch that is not the same here and on the other devices.
+type SwitchChange struct {
+	// Name is that of a policy or a folder.
+	Name   string `json:"name"`
+	Folder bool   `json:"folder,omitempty"`
+	// Profile is where it is switched; "": where none runs, or a folder.
+	Profile string `json:"profile,omitempty"`
+	// On is what it becomes here.
+	On bool `json:"on"`
+	// ID tells it from others with these names.
+	ID string `json:"id"`
+}
+
+// SwitchesThere are the settings c, of a device with switches of its own, as
+// they are with those that the devices share, and what that changes. What the
+// others do not have stays as it is. s is what the last round kept.
+func SwitchesThere(c *config.Config, s State) (*config.Config, []SwitchChange) {
+	if s.Base == nil {
+		return clone(c), nil
+	}
+	out := withSwitches(c, s.Base, nil, s.Local, true)
+	// Nor does what is only on this device follow the others' version of it.
+	mine := map[int]bool{}
+	for i, p := range c.Policies {
+		if policyIsHere(c, p) {
+			mine[p.ID] = true
+			out.Policies[i].Enabled = p.Enabled
+		}
+	}
+	for i, f := range c.Folders {
+		if folderIsHere(c, f) {
+			out.Folders[i].Off = f.Off
+		}
+	}
+	for i := range c.Profiles {
+		was, now := &c.Profiles[i], &out.Profiles[i]
+		if was.OnlyHere && was.From == nil {
+			now.Policies = slices.Clone(was.Policies)
+			continue
+		}
+		var on []int
+		for _, p := range c.Policies {
+			from := now
+			if mine[p.ID] {
+				from = was
+			}
+			if from.Has(p.ID) {
+				on = append(on, p.ID)
+			}
+		}
+		now.Policies = on
+	}
+	return out, switchChanges(c, out)
+}
+
+// switchChanges are the switches of c that are not as in now, which has the
+// same policies, folders and profiles.
+func switchChanges(c, now *config.Config) (out []SwitchChange) {
+	for i, f := range c.Folders {
+		if off := now.Folders[i].Off; off != f.Off {
+			out = append(out, SwitchChange{Name: f.Name, Folder: true, On: !off, ID: "folder/" + f.Name})
+		}
+	}
+	for i, p := range c.Policies {
+		if on := now.Policies[i].Enabled; on != p.Enabled {
+			out = append(out, SwitchChange{Name: p.Name, On: on, ID: fmt.Sprintf("0/%d", p.ID)})
+		}
+	}
+	for k := range c.Profiles {
+		was, is := &c.Profiles[k], &now.Profiles[k]
+		for _, p := range c.Policies {
+			if on := is.Has(p.ID); on != was.Has(p.ID) {
+				out = append(out, SwitchChange{Name: p.Name, Profile: was.Name, On: on, ID: fmt.Sprintf("%d/%d", was.ID, p.ID)})
+			}
+		}
+	}
+	return out
+}
+
+// DNSThere are the settings c, of a device with its own encrypted DNS settings,
+// with those that the devices share, and whether that changes anything. s is
+// what the last round kept.
+func DNSThere(c *config.Config, s State) (out *config.Config, differs bool, err error) {
+	out = clone(c)
+	var there Fields
+	if s.Local != nil {
+		there = s.Local.DNS
+	}
+	if dnsOf(c).same(there) {
+		return out, false, nil
+	}
+	return out, true, there.putDNS(out)
 }
 
 // usualPolicies are those that run where no router has its own profile.
