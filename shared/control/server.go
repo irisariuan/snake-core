@@ -229,7 +229,7 @@ func (s *Server) listen() error {
 		MaxHeaderBytes:    16 << 10,
 		ErrorLog:          log.New(io.Discard, "", 0), // strangers' handshakes
 	}
-	s.srv, s.ln, s.given, s.stop = srv, ln, in, stop
+	s.srv, s.ln, s.given, s.stop = srv, l, in, stop
 	conf := auth.ServerTLS(id, s.allow, ALPN)
 	go srv.Serve(tls.NewListener(lin, conf)) // until srv or in is closed
 	go func() {
@@ -354,7 +354,8 @@ func (s *Server) Status() Status {
 // limited accepts from the allowed addresses only, and so many at once.
 type limited struct {
 	net.Listener
-	allow func(netip.Addr) bool
+	allow   func(netip.Addr) bool
+	closing sync.Once
 
 	mu      sync.Mutex
 	conns   int            // of controllers
@@ -364,6 +365,13 @@ type limited struct {
 
 func newLimited(ln net.Listener, allow func(netip.Addr) bool) *limited {
 	return &limited{Listener: ln, allow: allow, perIP: map[netip.Addr]int{}}
+}
+
+// Close returns once the port is free, also while another call closes it: a
+// second one of net.Listener does not wait for the first.
+func (l *limited) Close() (err error) {
+	l.closing.Do(func() { err = l.Listener.Close() })
+	return err
 }
 
 func (l *limited) Accept() (net.Conn, error) {
