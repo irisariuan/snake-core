@@ -3,6 +3,7 @@ package policysync
 import (
 	"regexp"
 	"slices"
+	"strings"
 	"unicode"
 	"unicode/utf8"
 )
@@ -11,11 +12,14 @@ import (
 // interception lines run it.
 type asksFor struct{ rule, run *regexp.Regexp }
 
+// space is each sign that the core takes for one between words.
+const space = `[\s\v\p{Z}\x{85}]*`
+
 func asks(name string) asksFor {
 	n := regexp.QuoteMeta(name)
 	return asksFor{
-		rule: regexp.MustCompile(`(?i)extension(?:\s*\[[^\]]*\])?\s*:\s*` + n),
-		run:  regexp.MustCompile(`(?i);\s*run:\s*["']?` + n),
+		rule: regexp.MustCompile(`(?i)extension(?:` + space + `\[[^\]]*\])?` + space + `:` + space + n),
+		run:  regexp.MustCompile(`(?i);` + space + `run:` + space + `["']?` + n),
 	}
 }
 
@@ -30,6 +34,10 @@ func (a asksFor) in(d *Doc) bool {
 // found says whether the line has a match that is not a part of a longer
 // word.
 func found(r *regexp.Regexp, line string, front bool) bool {
+	// Most lines are plain names of sites.
+	if !strings.Contains(line, ":") {
+		return false
+	}
 	for at := 0; at < len(line); {
 		m := r.FindStringIndex(line[at:])
 		if m == nil {

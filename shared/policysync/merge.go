@@ -50,7 +50,7 @@ type Merge struct {
 	Runs map[string][]string
 	// Home is this device's default profile (its uid).
 	Home string
-	// NewID makes the uid of another version of a policy.
+	// NewID makes the uid of another version of a policy. It has to be there.
 	NewID func() string
 }
 
@@ -697,19 +697,23 @@ func (m *merger) arrange(d *Doc) {
 		slices.Reverse(up)
 		paths[u] = append(up, "p"+u)
 	}
-	number := ranks(uids)
+	var inOrder []config.Folder
+	for _, f := range d.Folders {
+		inOrder = append(inOrder, config.Folder{Name: f.text("name"), Parent: f.text("parent")})
+	}
+	tree := treeOf(inOrder)
+	in := map[string]int{}
+	for u, p := range fields {
+		in[u] = tree.place(p.text("folder"))
+	}
 	grouped := func(order []string) []string {
-		c := config.Config{}
-		for _, f := range d.Folders {
-			c.Folders = append(c.Folders, config.Folder{Name: f.text("name"), Parent: f.text("parent")})
+		places := make([]int, len(order))
+		for i, u := range order {
+			places[i] = in[u]
 		}
-		for _, u := range order {
-			c.Policies = append(c.Policies, config.Policy{ID: number[u], Folder: fields[u].text("folder")})
-		}
-		groupFolders(&c)
-		out := make([]string, len(c.Policies))
-		for i, p := range c.Policies {
-			out[i] = uids[p.ID]
+		out := make([]string, len(order))
+		for i, p := range tree.show(places).policies {
+			out[i] = order[p]
 		}
 		return out
 	}

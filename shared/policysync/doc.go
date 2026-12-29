@@ -2,8 +2,10 @@
 // document that they share, and what becomes of it when several devices
 // changed something. It is what SnakeKit's Sync folder (snake-app) does
 // through iCloud, for every place where such a document can lie. Both must
-// always come to the same result: a change here belongs there too, and
-// TestSameAsSwift compares them.
+// come to the same result: a change here belongs there too, and
+// TestSameAsSwift compares them. Different on purpose: this reads no document
+// from before exits, writes names in one Unicode form, has a fixed order where
+// Swift takes that of a dictionary, and adds English words to a name.
 package policysync
 
 import (
@@ -11,6 +13,7 @@ import (
 	"errors"
 	"maps"
 	"slices"
+	"strings"
 
 	"github.com/irisariuan/snake-core/shared/match"
 )
@@ -136,9 +139,32 @@ func Read(data []byte) (*Doc, error) {
 	if format < Format {
 		return nil, ErrOlder
 	}
+	// Go would take a part for one whose name differs only by case.
+	for k := range parts {
+		if low := strings.ToLower(k); low != k && parts[low] != nil {
+			return nil, ErrUnreadable
+		}
+	}
 	// One without them would read as a word that all were deleted.
 	for _, k := range []string{"policies", "profiles", "folders", "lists", "exits", "global", "tunnels", "routers"} {
 		if p, ok := parts[k]; !ok || string(p) == "null" {
+			return nil, ErrUnreadable
+		}
+	}
+	var names struct {
+		Tunnels map[string]struct{ Name, Type *string }
+		Routers map[string]*string
+	}
+	if json.Unmarshal(data, &names) != nil {
+		return nil, ErrUnreadable
+	}
+	for _, t := range names.Tunnels {
+		if t.Name == nil || t.Type == nil {
+			return nil, ErrUnreadable
+		}
+	}
+	for _, n := range names.Routers {
+		if n == nil {
 			return nil, ErrUnreadable
 		}
 	}
@@ -152,7 +178,9 @@ func Read(data []byte) (*Doc, error) {
 			if trim(f.text(k.key())) == "" || k == profiles && trim(f.text("name")) == "" {
 				return nil, ErrUnreadable
 			}
-			f.spelled()
+			if k != extensions {
+				f.spelled()
+			}
 			// Marks of a device are its own.
 			delete(f, "only_here")
 			delete(f, "rules_here")
@@ -391,7 +419,8 @@ func (d *Doc) rename(k kind, old, name string) bool {
 			if p.has("folder") && p.text("folder") == old {
 				p["folder"] = name
 			}
-		} else if names := p.texts(k.field()); slices.Contains(names, old) {
+		} else {
+			names := p.texts(k.field())
 			for i := range names {
 				if names[i] == old {
 					names[i] = name

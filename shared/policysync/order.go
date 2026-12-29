@@ -61,121 +61,153 @@ func ranks(order []string) map[string]int {
 	return out
 }
 
-// groupFolders keeps each folder's policies (and folders) next to each other,
-// as the apps show them (SnakeKit's PolicyTree), and places the folders with
-// no policies.
-func groupFolders(c *config.Config) {
-	type row struct {
-		at, policy, n int // the place; 0: a folder, 1: a policy; the order in one place
+// tree is which folder is in which, as the apps show them (SnakeKit's
+// PolicyTree). Folders go by their place in the list; of two with one name the
+// first counts.
+type tree struct {
+	names map[string]int
+	at    []*int  // where one without policies is
+	in    [][]int // each folder and those that it is in, innermost first
+}
+
+func treeOf(folders []config.Folder) *tree {
+	t := &tree{names: map[string]int{}, in: make([][]int, len(folders)), at: make([]*int, len(folders))}
+	for i, f := range folders {
+		if _, ok := t.names[f.Name]; !ok && f.Name != "" {
+			t.names[f.Name] = i
+		}
+		t.at[i] = f.At
 	}
-	first := map[string]int{} // the first folder of a name counts
-	for i, f := range c.Folders {
-		if _, ok := first[f.Name]; !ok && f.Name != "" {
-			first[f.Name] = i
+	up := make([]int, len(folders))
+	for i, f := range folders {
+		if up[i] = t.place(f.Parent); up[i] == i {
+			up[i] = -1
 		}
 	}
-	up := map[string]string{}
-	for n, i := range first {
-		p := c.Folders[i].Parent
-		if _, ok := first[p]; ok && p != n {
-			up[n] = p
-		}
-	}
-	// chain is a folder and those that it is in, innermost first; ok: no loop.
-	chain := func(n string) (out []string, ok bool) {
-		for ; n != ""; n = up[n] {
-			if _, known := first[n]; !known {
-				return out, true
-			}
-			if slices.Contains(out, n) {
+	chain := func(i int) (out []int, ok bool) {
+		for ; i >= 0; i = up[i] {
+			if slices.Contains(out, i) {
 				return out, false
 			}
-			out = append(out, n)
+			out = append(out, i)
 		}
 		return out, true
 	}
 	// A folder in a loop of folders, or below one, shows at the top level.
-	for _, n := range sorted(first) {
-		if _, ok := chain(n); !ok {
-			delete(up, n)
+	for i := range folders {
+		if _, ok := chain(i); !ok {
+			up[i] = -1
 		}
 	}
-	holds := map[string]int{} // each folder's first policy, at any depth
-	rows := map[string][]row{}
-	ids := map[int]bool{}
-	var twice []config.Policy
-	for i, p := range c.Policies {
-		if ids[p.ID] {
-			twice = append(twice, p)
-			continue
-		}
-		ids[p.ID] = true
-		in, _ := chain(p.Folder)
-		for _, n := range in {
-			if _, ok := holds[n]; !ok {
-				holds[n] = i
+	for i := range folders {
+		t.in[i], _ = chain(i)
+	}
+	return t
+}
+
+// place is the folder with the name; -1: there is none.
+func (t *tree) place(name string) int {
+	if i, ok := t.names[name]; ok {
+		return i
+	}
+	return -1
+}
+
+type shown struct {
+	policies, folders []int // from top to bottom
+	first, last       []int // how many policies are above each folder, and with those in it
+}
+
+// show is the list with the policies, each in its folder (-1: none), and with
+// the folders' policies next to each other.
+func (t *tree) show(policies []int) shown {
+	total := len(policies)
+	s := shown{policies: make([]int, 0, total), first: make([]int, len(t.in)), last: make([]int, len(t.in))}
+	place := make([]int, len(t.in))
+	for i := range place {
+		place[i] = -1
+	}
+	for i, f := range policies {
+		if f >= 0 {
+			for _, f := range t.in[f] {
+				if place[f] >= 0 {
+					break
+				}
+				place[f] = i
 			}
 		}
-		if len(in) == 0 {
-			rows[""] = append(rows[""], row{i, 1, i})
-		} else {
-			rows[in[0]] = append(rows[in[0]], row{i, 1, i})
-		}
 	}
-	total := len(c.Policies)
-	for n, i := range first {
-		at, ok := holds[n]
-		if !ok {
-			at = total
-			if a := c.Folders[i].At; a != nil {
-				at = min(max(*a, 0), total)
-			}
+	// A folder goes before a policy at the same place.
+	type row struct{ at, policy, n int }
+	rows := make([][]row, len(t.in)+1)
+	for f, in := range t.in {
+		if at := t.at[f]; place[f] < 0 && at != nil {
+			place[f] = min(max(*at, 0), total)
+		} else if place[f] < 0 {
+			place[f] = total
 		}
-		rows[up[n]] = append(rows[up[n]], row{at, 0, i})
+		up := 0
+		if len(in) > 1 {
+			up = in[1] + 1
+		}
+		rows[up] = append(rows[up], row{place[f], 0, f})
 	}
-	var policies []config.Policy
-	var order []string
-	before, last := map[string]int{}, map[string]int{}
-	var walk func(string)
-	walk = func(folder string) {
-		here := rows[folder]
+	for i, f := range policies {
+		rows[f+1] = append(rows[f+1], row{i, 1, i})
+	}
+	var walk func(int)
+	walk = func(folder int) {
+		here := rows[folder+1]
 		slices.SortFunc(here, func(a, b row) int {
 			return cmp.Or(cmp.Compare(a.at, b.at), cmp.Compare(a.policy, b.policy), cmp.Compare(a.n, b.n))
 		})
 		for _, r := range here {
 			if r.policy == 1 {
-				policies = append(policies, c.Policies[r.n])
+				s.policies = append(s.policies, r.n)
 				continue
 			}
-			n := c.Folders[r.n].Name
-			order = append(order, n)
-			before[n] = len(policies)
-			walk(n)
-			last[n] = len(policies)
+			s.folders = append(s.folders, r.n)
+			s.first[r.n] = len(s.policies)
+			walk(r.n)
+			s.last[r.n] = len(s.policies)
 		}
 	}
-	walk("")
-	c.Policies = append(policies, twice...)
-	rank := ranks(order)
-	for i := range c.Folders {
-		f := &c.Folders[i]
-		if _, ok := rank[f.Name]; !ok {
+	walk(-1)
+	return s
+}
+
+// groupFolders keeps each folder's policies (and folders) next to each other,
+// and places the folders with no policies.
+func groupFolders(c *config.Config) {
+	t := treeOf(c.Folders)
+	// Of two policies with one id the second stays at the end.
+	ids := map[int]bool{}
+	var all, twice []config.Policy
+	var in []int
+	for _, p := range c.Policies {
+		if ids[p.ID] {
+			twice = append(twice, p)
 			continue
 		}
+		ids[p.ID] = true
+		all, in = append(all, p), append(in, t.place(p.Folder))
+	}
+	s := t.show(in)
+	c.Policies = make([]config.Policy, 0, len(c.Policies))
+	for _, i := range s.policies {
+		c.Policies = append(c.Policies, all[i])
+	}
+	c.Policies = append(c.Policies, twice...)
+	folders := make([]config.Folder, 0, len(c.Folders))
+	for _, i := range s.folders {
+		f := c.Folders[i]
 		// Not set: a folder that has policies (they place it), and the end of
 		// the list.
 		f.At = nil
-		if at := before[f.Name]; last[f.Name] == at && at != len(c.Policies) {
+		if at := s.first[i]; s.last[i] == at && at != len(c.Policies) {
 			f.At = &at
 		}
+		folders = append(folders, f)
 	}
-	slices.SortStableFunc(c.Folders, func(a, b config.Folder) int {
-		place := func(f config.Folder) int {
-			if r, ok := rank[f.Name]; ok {
-				return r
-			}
-			return len(order)
-		}
-		return cmp.Compare(place(a), place(b))
-	})
+	c.Folders = folders
 }

@@ -11,9 +11,9 @@ import (
 // there.
 //
 // switches says whether one that is on and one that is off differ, sameList
-// whether this device's exit (its uid) uses just these tunnels of the
-// document.
-func Twins(base, mine, theirs *Doc, switches bool, sameList func(exit string, tunnels []string) bool) map[string]string {
+// whether this device's exit (its uid; also a policy's, where one says what it
+// shares) uses just these tunnels of the document.
+func Twins(base, mine, theirs *Doc, switches bool, sameList func(uid string, tunnels []string) bool) map[string]string {
 	out := map[string]string{}
 	base = base.clone()
 	pair := func(k kind, alike func(m, t Fields) bool) {

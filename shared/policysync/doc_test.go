@@ -2,9 +2,11 @@ package policysync
 
 import (
 	"errors"
+	"fmt"
 	"math/rand/v2"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/irisariuan/snake-core/shared/config"
 )
@@ -25,6 +27,10 @@ func TestRead(t *testing.T) {
 		{`{"format":9,` + strings.Replace(empty, `"policies":[]`, `"policies":[{"name":"A"}]`, 1) + `}`, ErrUnreadable},
 		{`{"format":9,` + strings.Replace(empty, `"profiles":[]`, `"profiles":[{"uid":"f1","name":" "}]`, 1) + `}`, ErrUnreadable},
 		{`nothing`, ErrUnreadable},
+		{`{"format":9,"Policies":[],` + empty + `}`, ErrUnreadable},
+		{`{"format":9,` + strings.Replace(empty, `"global":{}`, `"global":{"a":[1e999]}`, 1) + `}`, ErrUnreadable},
+		{`{"format":9,` + strings.Replace(empty, `"tunnels":{}`, `"tunnels":{"t":{"name":"A"}}`, 1) + `}`, ErrUnreadable},
+		{`{"format":9,` + strings.Replace(empty, `"routers":{}`, `"routers":{"r":null}`, 1) + `}`, ErrUnreadable},
 	} {
 		if _, err := Read([]byte(c.text)); !errors.Is(err, c.want) {
 			t.Errorf("%s: %v, want %v", c.text, err, c.want)
@@ -90,5 +96,39 @@ func TestGroupFoldersInALoop(t *testing.T) {
 	groupFolders(&c)
 	if len(c.Policies) != 4 || c.Policies[2].ID != 2 || c.Policies[3].ID != 2 || len(c.Folders) != 3 {
 		t.Errorf("%+v", c)
+	}
+}
+
+// Fields that are called like the parts of a policy stay what they are.
+func TestUnitsKeepOddFields(t *testing.T) {
+	way := Fields{"a": "b"}
+	f := Fields{"kind": "router", "router": "r", "way": way, "leak/dns": "x", "=": "y", "exits": Fields{"": "e"}, "at_routers": Fields{"": "z"}, "leak": Fields{"": "1", "dns_server": "2"}}
+	if got := unitsOf(f).fields(); !got.same(f) || len(way) != 1 {
+		t.Errorf("%v", got)
+	}
+}
+
+// Two devices that never met, with many policies in the same folders.
+func TestArrangeIsQuick(t *testing.T) {
+	doc := func(id string) *Doc {
+		d := &Doc{Format: Format}
+		for i := range 50 {
+			d.Folders = append(d.Folders, Fields{"name": fmt.Sprint("F", i)})
+		}
+		for i := range 100 {
+			f := Fields{"uid": fmt.Sprint(id, i), "name": fmt.Sprint(id, i), "enabled": true, "folder": fmt.Sprint("F", i%50)}
+			if id == "b" {
+				f["domains"] = []any{"a.example"}
+			}
+			d.Policies = append(d.Policies, f)
+		}
+		return d
+	}
+	start := time.Now()
+	Merge{Mine: doc("b"), Theirs: doc("a"), NewID: func() string { return "new" }}.Do()
+	if took := time.Since(start); took > 5*time.Second {
+		t.Errorf("it took %v", took)
+	} else {
+		t.Log(took)
 	}
 }

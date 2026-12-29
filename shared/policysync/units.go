@@ -60,15 +60,25 @@ func unitsOf(f Fields) units {
 		case slices.Contains(way, k), isExit && slices.Contains(wayOfExit, k):
 			add("way", k, v)
 		default:
-			u[k] = v
+			u[plain(k)] = v
 		}
 	}
 	return u
 }
 
+// plain is the part of a field that is on its own. One that is called like a
+// group of others is told from that by a mark.
+func plain(field string) string {
+	group, _, in := strings.Cut(field, "/")
+	if field == "way" || in && (group == "leak" || slices.Contains(nested, group)) || strings.HasPrefix(field, "=") {
+		return "=" + field
+	}
+	return field
+}
+
 func (u units) fields() Fields {
 	out := Fields{}
-	in := func(key string) Fields {
+	inside := func(key string) Fields {
 		o := out.fields(key)
 		if o == nil {
 			o = Fields{}
@@ -79,16 +89,16 @@ func (u units) fields() Fields {
 	for _, k := range sorted(u) {
 		v := u[k]
 		o, _ := v.(Fields)
-		group, rest, _ := strings.Cut(k, "/")
+		group, rest, in := strings.Cut(k, "/")
 		switch {
 		case k == "way":
 			maps.Copy(out, o)
-		case group == "leak" && rest != "":
-			maps.Copy(in("leak"), o)
-		case slices.Contains(nested, group) && rest != "":
-			in(group)[rest] = v
+		case group == "leak" && in:
+			maps.Copy(inside("leak"), o)
+		case slices.Contains(nested, group) && in:
+			inside(group)[rest] = v
 		default:
-			out[k] = v
+			out[strings.TrimPrefix(k, "=")] = v
 		}
 	}
 	return out

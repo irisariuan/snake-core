@@ -17,8 +17,8 @@ import (
 // document. The sync works on them by name, so what a newer app adds to one
 // survives a device that does not know it.
 //
-// A value is a string, bool, int64, float64, []any or Fields. What is null is
-// not there.
+// A value is a string, bool, int64, float64, []any or Fields. A field that is
+// null is not there; in a list it is nil.
 // Values are shared between documents: put a new one in, never change one.
 type Fields map[string]any
 
@@ -33,7 +33,28 @@ func readFields(data []byte) (Fields, error) {
 	if _, err := d.Token(); err != io.EOF {
 		return nil, ErrUnreadable
 	}
+	if !fits(m) {
+		return nil, ErrUnreadable
+	}
 	return fieldsOf(m), nil
+}
+
+// fits says whether every number in it can be written again.
+func fits(v any) bool {
+	switch v := v.(type) {
+	case json.Number:
+		_, err := v.Float64()
+		return err == nil
+	case map[string]any:
+		for _, x := range v {
+			if !fits(x) {
+				return false
+			}
+		}
+	case []any:
+		return !slices.ContainsFunc(v, func(x any) bool { return !fits(x) })
+	}
+	return true
 }
 
 func (f *Fields) UnmarshalJSON(data []byte) error {
@@ -188,7 +209,8 @@ func trim(s string) string {
 }
 
 // spelled writes the names in it one way: Apple's apps take a name for the
-// same that writes its é in two parts.
+// same that writes its é in two parts. Not those of extensions: rules name
+// them, and the core goes by their bytes.
 func (f Fields) spelled() {
 	for _, k := range []string{"name", "folder", "parent"} {
 		if s, ok := f[k].(string); ok {

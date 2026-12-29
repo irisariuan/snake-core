@@ -40,7 +40,7 @@ func (q question) answer() answer {
 	}}.Do()
 	twins := Twins(q.Base, q.Mine, q.Theirs, q.Switches, func(exit string, tunnels []string) bool {
 		i := find(q.Mine.Exits, "uid", exit)
-		return slices.Equal(q.Mine.Exits[i].texts("tunnels"), tunnels)
+		return i >= 0 && slices.Equal(q.Mine.Exits[i].texts("tunnels"), tunnels)
 	})
 	return answer{m.Doc, m.Notices, m.Copies, twins}
 }
@@ -105,10 +105,13 @@ func TestSameAsSwift(t *testing.T) {
 	cases = max(cases, 200)
 	seed, _ := strconv.ParseUint(os.Getenv("SNAKE_SWIFT_SEED"), 10, 64)
 	var keep []pair
-	workers := 4
+	workers, keeps := 4, os.Getenv("SNAKE_SWIFT_KEEP") != ""
+	if keeps {
+		cases = max(cases, 1200)
+	}
 	for w := range workers {
 		t.Run(fmt.Sprint(w), func(t *testing.T) {
-			if os.Getenv("SNAKE_SWIFT_KEEP") == "" {
+			if !keeps {
 				t.Parallel()
 			}
 			cmd := exec.Command(program)
@@ -124,8 +127,10 @@ func TestSameAsSwift(t *testing.T) {
 			if err := cmd.Start(); err != nil {
 				t.Fatal(err)
 			}
-			defer cmd.Wait()
-			defer in.Close()
+			defer func() {
+				_ = in.Close()
+				_ = cmd.Wait()
+			}()
 			lines := bufio.NewReaderSize(out, 1<<20)
 			bad := 0
 			for i := range cases / workers {
@@ -146,7 +151,7 @@ func TestSameAsSwift(t *testing.T) {
 				if err := json.Unmarshal(line, &want); err != nil {
 					t.Fatal(err)
 				}
-				if len(keep) < 300 && len(b) < 6000 {
+				if keeps && len(keep) < 300 && len(b) < 6000 {
 					keep = append(keep, pair{q, want})
 				}
 				if got, want := q.answer().plain(t), want.plain(t); got != want {
@@ -158,7 +163,7 @@ func TestSameAsSwift(t *testing.T) {
 			}
 		})
 	}
-	if os.Getenv("SNAKE_SWIFT_KEEP") != "" && !t.Failed() {
+	if keeps && !t.Failed() {
 		var b bytes.Buffer
 		z, _ := gzip.NewWriterLevel(&b, gzip.BestCompression)
 		e := json.NewEncoder(z)
@@ -167,7 +172,9 @@ func TestSameAsSwift(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		z.Close()
+		if err := z.Close(); err != nil {
+			t.Fatal(err)
+		}
 		if err := os.WriteFile(kept, b.Bytes(), 0o644); err != nil {
 			t.Fatal(err)
 		}
@@ -207,7 +214,7 @@ var (
 	folderNames = []string{"Fun", "Work", "Kids", "Déjà"}
 	listNames   = []string{"Ads", "Video", "News"}
 	scriptNames = []string{"Sorter", "guard", "aé"}
-	siteLines   = []string{"a.example", "b.example", "!c.example", "app[tag=x]:Safari", "extension:sorter;is:games", "extension[onfail=block]: guard", "extension:guardian", "myextension:guard", "extension:aé"}
+	siteLines   = []string{"a.example", "b.example", "!c.example", "app[tag=x]:Safari", "extension:sorter;is:games", "extension[onfail=block]: guard", "extension:guardian", "extension:\u00a0Sorter", "myextension:guard", "extension:aé"}
 	uids        = []string{"p1", "p2", "p3", "p4", "p5", "p6", "p7"}
 	exitIDs     = []string{"e1", "e2", "e3", "e4"}
 	profileIDs  = []string{"f1", "f2", "f3"}
