@@ -298,7 +298,11 @@ func TestStoppedRevisions(t *testing.T) {
 		callAPI(t, h, "PUT", put, cfg, http.StatusConflict, nil)
 		callAPI(t, h, "GET", "/v1/config", nil, http.StatusOK, &cfg)
 		cfg["mode"] = config.ModeConnected
-		callAPI(t, h, "PUT", "/v1/config?revision="+cfg["revision"].(string), cfg, http.StatusOK, nil)
+		var made struct{ Revision string }
+		callAPI(t, h, "PUT", "/v1/config?revision="+cfg["revision"].(string), cfg, http.StatusOK, &made)
+		if _, now, _ := sw.devices.read(); made.Revision != now {
+			t.Errorf("the save made %q, not %q", made.Revision, now)
+		}
 		if c, _, _ := sw.devices.read(); c.Policies[len(c.Policies)-1].Name != "Came "+itoa(i) || c.Mode != config.ModeConnected {
 			t.Errorf("%+v", c.Policies)
 		}

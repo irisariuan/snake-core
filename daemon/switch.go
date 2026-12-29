@@ -288,7 +288,7 @@ func (s *Switch) stoppedStatus() Status {
 		OpenVPN: ovpn.Available, Snakey: true, Home: HomeStatus{State: HomeOff, Policies: []router.Policy{}}, RouterPolicies: offered, Extensions: ext}
 }
 
-func (s *Switch) status() any {
+func (s *Switch) status() Status {
 	s.mu.Lock()
 	d := s.d
 	s.mu.Unlock()
@@ -306,17 +306,17 @@ func (s *Switch) status() any {
 
 // saveStopped saves cfg, which an app sent as body, while nothing is routed. It
 // returns the answer's code for an error. rev, if there is one, is what the change
-// was made from.
-func (s *Switch) saveStopped(body []byte, cfg *config.Config, rev string) (int, error) {
+// was made from; made is what the save made of it, while there is one.
+func (s *Switch) saveStopped(body []byte, cfg *config.Config, rev string) (made string, code int, _ error) {
 	settingsMu.Lock()
 	defer settingsMu.Unlock()
 	if rev != "" {
 		_, now, err := s.devices.off.savedLocked()
 		if err != nil {
-			return http.StatusInternalServerError, err
+			return "", http.StatusInternalServerError, err
 		}
 		if now != rev {
-			return http.StatusConflict, errConfigChanged
+			return "", http.StatusConflict, errConfigChanged
 		}
 	}
 	if was, err := config.Load(s.path); err == nil {
@@ -326,9 +326,15 @@ func (s *Switch) saveStopped(body []byte, cfg *config.Config, rev string) (int, 
 		cfg.KeepOnlyHere(was)
 	}
 	if err := check(cfg, nil, s.logf); err != nil {
-		return refusedCode(err), err
+		return "", refusedCode(err), err
 	}
-	return http.StatusInternalServerError, cfg.Save(s.path)
+	if err := cfg.Save(s.path); err != nil {
+		return "", http.StatusInternalServerError, err
+	}
+	if s.devices.Paired() {
+		_, made, _ = s.devices.off.savedLocked() // none: the app reads them again
+	}
+	return made, 0, nil
 }
 
 // Handler serves the API: the daemon's while routing, a small one while not.
@@ -414,12 +420,16 @@ func (s *Switch) Handler() http.Handler {
 				fail(w, http.StatusBadRequest, err.Error())
 				return
 			}
-			if code, err := s.saveStopped(body, cfg, rev); err != nil {
+			made, code, err := s.saveStopped(body, cfg, rev)
+			if err != nil {
 				fail(w, code, err.Error())
 				return
 			}
 			s.devices.Changed()
-			writeJSON(w, s.status())
+			writeJSON(w, struct {
+				Status
+				Revision string `json:"revision,omitempty"`
+			}{s.status(), made})
 			go s.startAgain() // if it failed with the settings before
 		default:
 			fail(w, http.StatusServiceUnavailable, "routing is stopped; start it first (POST /v1/start)")
