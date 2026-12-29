@@ -213,7 +213,7 @@ func (s *Store) Routes(mux *http.ServeMux, o Options) {
 			Doc  json.RawMessage `json:"doc"`
 			Link bool            `json:"link"`
 		}
-		if !readJSON(w, r, MaxData+1<<10, &q) {
+		if !readJSON(w, r, int64(s.most)+1<<10, &q) {
 			return
 		}
 		info, err := s.Put(q.Over, q.Doc, by, q.Link)
