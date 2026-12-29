@@ -31,11 +31,15 @@ type Home struct {
 	*control.Manager
 	Store *Store
 	name  func() string
+	logf  func(string, ...any)
 }
 
 // NewHome makes one that is off until Start.
 func NewHome(o HomeOptions) *Home {
-	h := &Home{Store: Open(o.Dir), name: o.Manager.Name}
+	h := &Home{Store: Open(o.Dir), name: o.Manager.Name, logf: o.Manager.Logf}
+	if h.logf == nil {
+		h.logf = func(string, ...any) {}
+	}
 	mux := http.NewServeMux()
 	h.Store.Routes(mux, Options{
 		Caller: func(ctx context.Context) (Device, bool) {
@@ -73,18 +77,35 @@ func (h *Home) nameOf(pin string) string {
 // Set switches it on or off; port 0 is DefaultPort. What is kept stays when it
 // goes off.
 func (h *Home) Set(on bool, port int) error {
-	first := !h.used()
 	if err := h.Manager.Set(on, port); err != nil {
 		return err
 	}
-	if !on || !first {
-		return nil // a folder that is gone now is damage (HomeView)
-	}
-	// No device has paired yet, so none asks before this is there.
-	if err := h.Store.Create(); err != nil && !errors.Is(err, ErrDamaged) {
+	if err := h.create(); err != nil {
 		return errors.Join(err, h.Manager.Set(false, port))
 	}
 	return nil
+}
+
+// Start loads the settings and listens if it is on (control.Manager.Start).
+func (h *Home) Start() {
+	h.Manager.Start()
+	if err := h.create(); err != nil { // switched on by hand
+		h.logf("sync home: %v", err)
+	}
+}
+
+// create makes the folder while it is on and no device is on the list. With
+// one, a folder that is gone is damage (HomeView), which the person has to
+// know of.
+func (h *Home) create() error {
+	c := h.Config()
+	if !c.On || len(c.Controllers) > 0 {
+		return nil
+	}
+	if err := h.Store.Create(); !errors.Is(err, ErrDamaged) {
+		return err
+	}
+	return nil // seen in HomeView too
 }
 
 // used says whether it was ever switched on.

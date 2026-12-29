@@ -17,6 +17,25 @@ import (
 	"github.com/irisariuan/snakey-protocol/snakey/pair"
 )
 
+// Switched on where the folder cannot be made it stays off, and the next time
+// is like the first.
+func TestSyncHomeNoFolder(t *testing.T) {
+	d, call := controlDaemon(t, config.Default())
+	d.sync.Start()
+	dir, _ := synchome.Paths(d.path)
+	if err := os.WriteFile(dir, nil, 0o600); err != nil { // in its place
+		t.Fatal(err)
+	}
+	_, port, _ := net.SplitHostPort(freeTCP(t))
+	if code, _ := call("PUT", "/v1/sync/home", `{"on":true,"port":`+port+`}`); code != http.StatusBadRequest || d.sync.Config().On {
+		t.Errorf("%d, on: %v", code, d.sync.Config().On)
+	}
+	os.Remove(dir)
+	if code, b := call("PUT", "/v1/sync/home", `{"on":true,"port":`+port+`}`); code != http.StatusOK || strings.Contains(b, "damaged") {
+		t.Errorf("%d %s", code, b)
+	}
+}
+
 // Two devices pair for syncing alone, share a document through this computer,
 // and one is let in no more.
 func TestSyncHome(t *testing.T) {
