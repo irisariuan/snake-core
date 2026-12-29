@@ -91,7 +91,8 @@ func (s *Store) Routes(mux *http.ServeMux, o Options) {
 			fail(w, http.StatusBadRequest, "", err)
 		default:
 			now, last := time.Now().Unix(), logged.Load()
-			if o.Logf != nil && now-last >= logEvery && logged.CompareAndSwap(last, now) {
+			since := now - last // below 0: the clock was put right
+			if o.Logf != nil && (since < 0 || since >= logEvery) && logged.CompareAndSwap(last, now) {
 				o.Logf("sync: %v", err)
 			}
 			fail(w, http.StatusInternalServerError, "", errTrouble)
