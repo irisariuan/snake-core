@@ -433,7 +433,7 @@ func needs(err error) string {
 	switch {
 	case errors.Is(err, policysync.ErrNoKey):
 		return NeedsKey
-	case errors.Is(err, policysync.ErrInTheOpen), errors.Is(err, errUnreadable):
+	case errors.Is(err, policysync.ErrInTheOpen), errors.Is(err, errUnreadable), errors.Is(err, policysync.ErrTunnelsClosed):
 		return NeedsNew
 	case errors.Is(err, synchome.ErrNotHere):
 		return NeedsPairing

@@ -702,13 +702,48 @@ func TestLinkHidesNames(t *testing.T) {
 }
 
 func TestLinkVaultClosed(t *testing.T) {
-	d := &Doc{Format: Format, ID: "a", Count: 1, Vault: &Sealed{Key: "other", Data: []byte("x")}}
-	l := Link{Cloud: &Doc{Format: Format, ID: "c", Count: 1}, Home: d, Safe: openSafe{"k"}, NewID: func() string { return "n" }}
-	if _, err := l.Do(); !errors.Is(err, errNoKey) {
+	g, _, o := two(t, settings(), withTunnel(t, bank("a.example"), "Attic"))
+	o.saves("Attic")
+	g.round(t, g.others, o)
+	home := g.others.cloud.clone()
+	home.Vault = &Sealed{Key: "other", Data: []byte("x")}
+	l := Link{Cloud: &Doc{Format: Format, ID: "c", Count: 1}, Home: home, Safe: openSafe{"k"}, NewID: g.newID}
+	if _, err := l.Do(); !errors.Is(err, errNoKey) || !errors.Is(err, ErrTunnelsClosed) {
 		t.Error(err)
 	}
 	l.Anew = true
-	if out, err := l.Do(); err != nil || out.Home.Vault != nil {
-		t.Error(out, err)
+	out, err := l.Do()
+	if err != nil || out.Home.Vault != nil || namesIn(out.Home) != "Attic" || len(out.Cloud.Exits) != 1 {
+		t.Fatal(out, err)
+	}
+	if got := contents(t, out.Cloud); strings.Contains(got, "Attic") {
+		t.Error(got)
+	}
+}
+
+// iCloud no longer shares the whole list of an exit, while the home device got one
+// more in it.
+func TestLinkSharesLess(t *testing.T) {
+	for _, less := range []Share{ShareSaved, ShareNone} {
+		g, a, o := two(t, settings(), withTunnel(t, bank("a.example"), "Office"))
+		o.saves("Office")
+		g.settle(t)
+		uid := o.config.Exits[0].UID
+		o.shares = map[string]Share{uid: ShareAll}
+		g.settle(t)
+		a.shares = map[string]Share{uid: less}
+		g.round(t, g.apple, a)
+		o.config.Tunnels = append(o.config.Tunnels, config.Tunnel{ID: "t-Attic", Name: "Attic", Type: config.TypeWireGuard, Conf: "secret Attic", Enabled: true})
+		o.config.Exits[0].Tunnels = append(o.config.Exits[0].Tunnels, "t-Attic")
+		if err := o.config.Validate(); err != nil {
+			t.Fatal(err)
+		}
+		o.saves("Attic")
+		g.round(t, g.others, o)
+		g.join(t, 0)
+		if got := contents(t, g.apple.cloud); strings.Contains(got, "Attic") {
+			t.Errorf("%s: %s", less, got)
+		}
+		g.settle(t)
 	}
 }

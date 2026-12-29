@@ -28,7 +28,8 @@ type Link struct {
 	// the home device.
 	Saved []string
 	// Safe opens the vault of Home. Anew: if it cannot, the vault goes, and the
-	// devices put what they have in a new one.
+	// devices put their tunnels in a new one. An exit may wait on one of them until
+	// the person chooses its tunnel again.
 	Safe Safe
 	Anew bool
 	// NewID makes ids that nothing else has.
@@ -80,6 +81,9 @@ const atHome = "home"
 // ErrNoSaved: the app does not say which tunnels are in iCloud.
 var ErrNoSaved = errors.New("the app could not say which tunnels are saved in iCloud")
 
+// ErrTunnelsClosed: the vault of the home device cannot be opened (Link.Anew).
+var ErrTunnelsClosed = errors.New("the tunnels at the home device cannot be opened")
+
 // Do changes nothing that it is given.
 func (in Link) Do() (*Linked, error) {
 	base := in.State.Base
@@ -103,9 +107,15 @@ func (in Link) Do() (*Linked, error) {
 	only, names, err := in.onlyAtHome(home, moves)
 	if err != nil {
 		if !in.Anew {
-			return nil, fmt.Errorf("the tunnels at the home device cannot be opened: %w", err)
+			return nil, fmt.Errorf("%w: %w", ErrTunnelsClosed, err)
 		}
+		// The document still says which ones those are.
 		only, names, home.Vault = set{}, nil, nil
+		for _, ref := range sorted(home.Tunnels) {
+			if _, ok := in.Cloud.Tunnels[ref]; !ok && !slices.Contains(in.Saved, ref) {
+				only[ref], names = true, append(names, home.Tunnels[ref].Name)
+			}
+		}
 	}
 	mine := home.without(only)
 	twins := mine.twins(in.Cloud, base)
@@ -266,7 +276,7 @@ func (d *Doc) without(tunnels set) *Doc {
 	for _, e := range out.Exits {
 		had := e.texts("tunnels")
 		left := filter(had, func(ref string) bool { return !tunnels[ref] })
-		if e.share() == ShareSaved && len(left) < len(had) {
+		if e.share() != ShareAll && len(left) < len(had) {
 			e.put("tunnels", list(left))
 			e.put(ownTunnels, list(sorted(setOf(e.texts(ownTunnels), []string{atHome}))))
 		}
