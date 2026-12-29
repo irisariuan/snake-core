@@ -1314,6 +1314,19 @@ func TestFollowAcceptsRedirects(t *testing.T) {
 		t.Errorf("another router's: %+v", p)
 	}
 
+	// Its profile was deleted while routing was stopped: it goes.
+	d, _ = start(false)
+	c, _ = copyConfig(d.Config())
+	c.Profiles = nil
+	d.mu.Lock()
+	d.cfg = c
+	d.mu.Unlock()
+	gone := routerPolicies()
+	gone.Policies[0].Domains = []string{"anime.example", evil}
+	if err := d.heard(key, follow.OK, &follow.Answer{Rev: "new", Policies: &gone}); err != nil || len(d.Status().Follows) != 0 {
+		t.Errorf("a deleted profile: %v %+v", err, d.Status().Follows)
+	}
+
 	// A list sent without its redirect, which comes back.
 	d, call = start(false)
 	p := routerPolicies()

@@ -301,7 +301,12 @@ func (d *Daemon) takeFollowed(change func(*config.Config, map[string]*followed) 
 		next := cloneFollowed(s.Routers)
 		if accepts != nil && cfg.MITM.AcceptIncoming {
 			// What the settings lack of the other routers is not accepted.
-			cfg, next = fit(cfg, next, false, false)
+			// One of them has gone: change finds what there is, as ever.
+			if c, n := fit(cfg, next, false, false); len(n) == len(next) {
+				cfg, next = c, n
+			} else {
+				accepts = nil
+			}
 		}
 		if err := change(cfg, next); err != nil {
 			return nil, err
