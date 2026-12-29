@@ -12,12 +12,14 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/irisariuan/snake-core/shared/config"
 	"github.com/irisariuan/snake-core/shared/control"
 	"github.com/irisariuan/snake-core/shared/policysync"
+	"github.com/irisariuan/snake-core/shared/snakeypair"
 	"github.com/irisariuan/snake-core/shared/synchome"
 )
 
@@ -33,6 +35,8 @@ type home struct {
 	srv   *control.Server
 	mu    sync.Mutex
 	conf  *control.Config
+
+	tunnels synchome.Tunnels
 }
 
 func newHome(t *testing.T) *home {
@@ -62,6 +66,11 @@ func newHome(t *testing.T) *home {
 			}
 			return ""
 		},
+		Tunnels: func() synchome.Tunnels {
+			h.mu.Lock()
+			defer h.mu.Unlock()
+			return h.tunnels
+		},
 	})
 	h.srv = control.New(control.Options{Handler: mux})
 	t.Cleanup(h.srv.Close)
@@ -89,7 +98,9 @@ func (h *home) pair(name string) control.Computer {
 		h.t.Fatal(err)
 	}
 	pin, _ := own.Pin()
-	h.change(func(c *control.Config) { c.Controllers = append(c.Controllers, control.Controller{Name: name, Pin: pin}) })
+	h.change(func(c *control.Config) {
+		c.Controllers = append(c.Controllers, control.Controller{Name: name, Pin: pin})
+	})
 	here, _ := h.conf.Pin()
 	return control.Computer{Name: "Home", Addr: fmt.Sprint("127.0.0.1:", h.conf.Port), Pin: here, Cert: own.Cert, Key: own.Key}
 }
@@ -97,6 +108,8 @@ func (h *home) pair(name string) control.Computer {
 // device has settings and a Sync.
 type device struct {
 	*Sync
+	cut     atomic.Bool // the next answer to a document gets lost
+	tunnels synchome.Tunnels
 	t       *testing.T
 	o       Options
 	mu      sync.Mutex
@@ -143,14 +156,40 @@ func newDevice(t *testing.T, policies ...string) *device {
 			d.version++
 			return fmt.Sprint(d.version), nil
 		},
-		Dial: func(ctx context.Context, home control.Computer, _ synchome.Tunnels) (net.Conn, error) {
+		Dial: func(ctx context.Context, home control.Computer, t synchome.Tunnels) (net.Conn, error) {
+			d.mu.Lock()
+			d.tunnels = t
+			d.mu.Unlock()
 			var n net.Dialer
-			return n.DialContext(ctx, "tcp", home.Addr)
+			c, err := n.DialContext(ctx, "tcp", home.Addr)
+			return &cutConn{Conn: c, d: d}, err
 		},
 		Logf: t.Logf,
 	}
 	d.again()
 	return d
+}
+
+// cutConn loses the answer to what is large enough to be a document.
+type cutConn struct {
+	net.Conn
+	d    *device
+	sent atomic.Int64
+}
+
+func (c *cutConn) Write(b []byte) (int, error) {
+	c.sent.Add(int64(len(b)))
+	return c.Conn.Write(b)
+}
+
+func (c *cutConn) Read(b []byte) (int, error) {
+	n, err := c.Conn.Read(b)
+	if err == nil && c.sent.Swap(0) > 5000 && c.d.cut.Load() {
+		c.d.cut.Store(false)
+		c.Conn.Close()
+		return 0, net.ErrClosed
+	}
+	return n, err
 }
 
 // again starts the program anew.
@@ -344,12 +383,16 @@ func TestSettingsMove(t *testing.T) {
 	a.edit(func(c *config.Config) { add(c, "Three") })
 	a.now("One Three Two")
 	i, _ := h.store.Info()
+	saves := b.saves
 	if err := b.Now(t.Context()); err == nil || !strings.Contains(b.View().Problem, "Secret") || logged(err) != errRefused {
 		t.Error(err)
 	}
 	b.refuse = nil
 	if err := b.round(t.Context()); err == nil {
 		t.Error("tried again at once")
+	}
+	if b.saves != saves {
+		t.Error("saved")
 	}
 	if j, _ := h.store.Info(); i.Tag != j.Tag {
 		t.Error("written")
@@ -400,8 +443,32 @@ func TestLocked(t *testing.T) {
 	}
 	a.now("One Two")
 	b.now("One Two")
+	// A copy from before, with the key of then.
+	copies, err := h.store.Copies()
+	if err != nil {
+		t.Fatal(err)
+	}
+	was := false
+	for _, c := range copies {
+		if c.By == "A" {
+			was = true
+			if _, err := h.store.Restore(c.Tag, "x"); err != nil {
+				t.Fatal(err)
+			}
+			break
+		}
+	}
+	if !was {
+		t.Fatalf("no copy of A: %+v", copies)
+	}
+	a.now("One Two")
+	a.again()
+	if old, err := a.Key(); err != nil || old.ID == key.ID {
+		t.Error("hands over the key that is not in use:", old, err)
+	}
 
 	// What is there is not of these devices.
+	key, _ = a.Key()
 	i, _ := h.store.Info()
 	bad := strings.ReplaceAll(`{"format":9,"sealed":{"key":"K","data":"AAAA"}}`, "K", key.ID)
 	if _, err := h.store.Put(i.Tag, json.RawMessage(bad), synchome.Device{Name: "x", Pin: "x"}, false); err != nil {
@@ -481,4 +548,79 @@ func TestDamagedFile(t *testing.T) {
 	if i, err := os.Stat(a.o.Path); err != nil || i.Mode().Perm()&0o077 != 0 && os.PathSeparator == '/' {
 		t.Error("others can read the file", err)
 	}
+}
+
+// The answer to a document gets lost, and the person changes the same policy.
+func TestAnswerLost(t *testing.T) {
+	h := newHome(t)
+	a := newDevice(t, "One")
+	a.edit(func(c *config.Config) {
+		for i := range 400 {
+			c.Policies[0].Domains = append(c.Policies[0].Domains, sumOf([]byte{byte(i), byte(i >> 8)})[:60]+".example")
+		}
+	})
+	a.join(h, "A", nil)
+	for i := range 2 {
+		a.cut.Store(true)
+		if err := a.Now(t.Context()); err == nil || a.cut.Load() {
+			t.Fatal("nothing got lost", err)
+		}
+		if x, _ := h.store.Info(); x.Tag == "" {
+			t.Fatal("it did not arrive")
+		}
+		a.edit(func(c *config.Config) { c.Policies[0].Domains[0] = fmt.Sprint("new", i, ".example") })
+		a.now("One")
+		if v := a.View(); len(v.Notes) != 0 {
+			t.Errorf("%+v", v.Notes)
+		}
+		a.edit(func(c *config.Config) { c.Policies[0].Domains[1] = fmt.Sprint("other", i, ".example") })
+	}
+}
+
+// A device without the key sees who hands it over, does not read the document
+// again and again, and knows the way from away after a new start.
+func TestWhatItHears(t *testing.T) {
+	h := newHome(t)
+	a, b := newDevice(t, "One"), newDevice(t)
+	a.join(h, "A", nil)
+	a.now("One")
+	h.mu.Lock()
+	h.tunnels.ServerPin = "pin"
+	h.mu.Unlock()
+	a.now("One")
+	a.again()
+	h.change(func(c *control.Config) { c.On = false })
+	h.change(func(c *control.Config) { c.On = true })
+	a.now("One")
+	if a.tunnels.ServerPin != "pin" {
+		t.Error("the way from away was forgotten")
+	}
+	b.o.Watch = true
+	b.again()
+	b.Start()
+	b.Connect(h.pair("B"))
+	eventually(t, "it needs the key", func() bool { return b.View().Needs == NeedsKey })
+	c, err := a.Client()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var waits snakeypair.Waits
+	defer waits.Close(errors.New("over"))
+	st, err := c.GiveKey(t.Context(), &waits, "x")
+	if err != nil || st.Error != "" {
+		t.Fatal(st, err)
+	}
+	b.round(t.Context())
+	if v := b.View(); v.KeyFrom != "A" || v.Needs != NeedsKey {
+		t.Errorf("%+v", v)
+	}
+	b.Sync.mu.Lock()
+	stuck := b.Sync.stuck
+	b.Sync.mu.Unlock()
+	if stuck.tag == "" || stuck.err == nil {
+		t.Error("it would read the document again")
+	}
+	key, _ := a.Key()
+	b.TakeKey(key)
+	eventually(t, "B has One", func() bool { return b.has() == "One" })
 }

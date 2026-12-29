@@ -32,9 +32,9 @@ var (
 	retryWait = 5 * time.Second
 	// watchWait is how long one question for a change waits.
 	watchWait = 25 * time.Second
-	// refusedWait is how long settings that were refused here are not tried
-	// again, unless something changes.
-	refusedWait = 30 * time.Minute
+	// stuckWait is how long what this device could not use is not tried again,
+	// unless something changes.
+	stuckWait = 30 * time.Minute
 )
 
 const (
@@ -58,10 +58,11 @@ var (
 
 // Options of a Sync.
 type Options struct {
-	// Path is its file (Path).
+	// Path is its file (Path), with keys: on Windows only the folder keeps
+	// others from reading it.
 	Path string
 	// Read is the settings as they are saved, and a name for this version of
-	// them.
+	// them. Its error goes to the log, so it says nothing of what is in them.
 	Read func() (*config.Config, string, error)
 	// Save saves settings that were made from the version with this name, and
 	// returns the name of the new one. ErrMoved: there is another one already.
@@ -141,9 +142,11 @@ type Sync struct {
 	busy    bool
 	problem error
 	heard   synchome.Answer // the last one, without its Doc
-	// settled is where both sides are the same; "" for not known.
+	// settled is where both sides are the same; no tag: not known.
 	settled struct{ tag, version string }
-	refused struct {
+	// stuck is what this device cannot use, and why: until one of the two
+	// changes, or the person chooses something, it is not read again.
+	stuck struct {
 		tag, version string
 		err          error
 		until        time.Time
@@ -220,31 +223,37 @@ func (s *Sync) run() {
 	wait := retryWait
 	for s.ctx.Err() == nil {
 		err := s.round(s.ctx)
+		pause := time.Duration(0) // for a word
 		switch {
-		case err == nil && s.o.Watch:
+		case errors.Is(err, ErrNoHome) || errors.Is(err, errOff):
+		case s.o.Watch && (err == nil || s.isStuck()):
 			if s.watch() == nil {
 				wait = retryWait
 				continue
 			}
-			err = s.pause(wait)
-			wait = min(2*wait, idleWait)
+			pause = wait
 		case err == nil:
-			wait = retryWait
-			err = s.pause(idleWait)
-		case errors.Is(err, ErrNoHome) || errors.Is(err, errOff):
-			err = s.pause(0)
+			wait, pause = retryWait, idleWait
 		default:
-			err = s.pause(wait)
-			wait = min(2*wait, idleWait)
+			pause = wait
 		}
-		if err != nil {
-			return
+		if s.pause(pause) {
+			wait = retryWait
+		} else {
+			wait = min(2*wait, idleWait)
 		}
 	}
 }
 
-// pause waits for a word, or d (0: only for a word).
-func (s *Sync) pause(d time.Duration) error {
+// isStuck: only a change on either side helps.
+func (s *Sync) isStuck() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.stuck.err != nil
+}
+
+// pause waits for a word (true), or d; 0: only for a word.
+func (s *Sync) pause(d time.Duration) bool {
 	var late <-chan time.Time
 	if d > 0 {
 		t := time.NewTimer(d)
@@ -253,18 +262,18 @@ func (s *Sync) pause(d time.Duration) error {
 	}
 	select {
 	case <-s.kick:
+		return true
 	case <-late:
 	case <-s.ctx.Done():
-		return errClosed
 	}
-	return nil
+	return false
 }
 
 // watch returns once there is a change on either side, or why it cannot tell.
 func (s *Sync) watch() error {
 	for {
 		s.mu.Lock()
-		tag, gen := s.kept.Tag, s.gen
+		tag, gen := s.heard.Tag, s.gen
 		c, err := s.reach()
 		s.mu.Unlock()
 		if err != nil {
@@ -291,11 +300,7 @@ func (s *Sync) watch() error {
 		if err != nil {
 			return err
 		}
-		s.mu.Lock()
-		if s.gen == gen {
-			s.hear(a)
-		}
-		s.mu.Unlock()
+		s.hear(gen, a)
 		if a.Tag != tag {
 			return nil
 		}
@@ -305,12 +310,21 @@ func (s *Sync) watch() error {
 	}
 }
 
-// hear notes what the home device said. s.mu is held.
-func (s *Sync) hear(a synchome.Answer) {
+// hear notes what the home device said to a call that began at gen.
+func (s *Sync) hear(gen int, a synchome.Answer) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.gen != gen {
+		return
+	}
 	a.Doc = nil
 	s.heard = a
 	if s.kept.Tunnels != a.Tunnels {
-		s.kept.Tunnels = a.Tunnels // saved with the next round
+		k := s.kept
+		k.Tunnels = a.Tunnels
+		if k.save(s.o.Path) == nil { // else with the next answer
+			s.kept = k
+		}
 	}
 }
 
@@ -356,7 +370,7 @@ func (s *Sync) View() View {
 	defer s.mu.Unlock()
 	k := s.kept
 	v := View{
-		On: k.Home != nil && !k.Off, Busy: s.busy, HasKey: k.Key != nil, Last: k.Last, LinkName: s.heard.LinkName, KeyFrom: s.heard.KeyFrom,
+		On: k.Home != nil && !k.Off, Busy: s.busy, HasKey: k.Used != "", Last: k.Last, LinkName: s.heard.LinkName, KeyFrom: s.heard.KeyFrom,
 		Notes: append([]Note{}, k.Notes...),
 	}
 	if k.Home != nil {
@@ -407,7 +421,7 @@ func (s *Sync) change(do func(*kept) error) error {
 	s.kept = k
 	s.gen++
 	s.settled.tag = ""
-	s.refused.err = nil
+	s.stuck.err = nil
 	return nil
 }
 
@@ -430,7 +444,8 @@ func (s *Sync) Connect(home control.Computer) error {
 }
 
 // Disconnect ends the sync here. The policies stay, on this device and on the
-// others. The key goes: what comes after this is not for this device.
+// others. The keys go: if no other device has them, what is at the home device
+// cannot be opened any more.
 func (s *Sync) Disconnect() error {
 	s.mu.Lock()
 	s.bad = nil // it is written anew
@@ -478,22 +493,27 @@ func (s *Sync) ClearNotes() error {
 	})
 }
 
-// Key is the key, to be handed over to another device.
+// Key is the key, to be handed over to another device: only one that opened or
+// sealed what is there.
 func (s *Sync) Key() (policysync.Key, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.kept.Home == nil {
 		return policysync.Key{}, ErrNoHome
 	}
-	if s.kept.Key == nil || errors.Is(s.problem, policysync.ErrNoKey) {
+	i := slices.IndexFunc(s.kept.Keys, func(k policysync.Key) bool { return k.ID == s.kept.Used })
+	if i < 0 || errors.Is(s.problem, policysync.ErrNoKey) {
 		return policysync.Key{}, policysync.ErrNoKey
 	}
-	return *s.kept.Key, nil
+	return s.kept.Keys[i], nil
 }
 
 // TakeKey has this device use the key that another one handed over.
 func (s *Sync) TakeKey(key policysync.Key) error {
-	return s.choose(func(k *kept) { k.Key = &key })
+	return s.choose(func(k *kept) {
+		k.Keys = append(policysync.Keys{key}, slices.DeleteFunc(slices.Clone(k.Keys), func(x policysync.Key) bool { return x.ID == key.ID })...)
+		k.Used = ""
+	})
 }
 
 // Client is the home device's, to hand over a key.
@@ -503,11 +523,11 @@ func (s *Sync) Client() (*synchome.Client, error) {
 	return s.reach()
 }
 
-// Now syncs, also what was refused before, and returns once both sides are the
+// Now syncs, also what this device could not use before, and returns once both sides are the
 // same or it failed.
 func (s *Sync) Now(ctx context.Context) error {
 	s.mu.Lock()
-	s.refused.err, s.settled.tag = nil, ""
+	s.stuck.err, s.settled.tag = nil, ""
 	s.mu.Unlock()
 	return s.round(ctx)
 }
@@ -576,7 +596,7 @@ func (s *Sync) round(ctx context.Context) error {
 // try is one round. again: something changed meanwhile.
 func (s *Sync) try(ctx context.Context) (again bool, err error) {
 	s.mu.Lock()
-	k, gen, settled, anew := s.kept, s.gen, s.settled, s.anew
+	k, gen, settled, stuck, anew := s.kept, s.gen, s.settled, s.stuck, s.anew
 	client, err := s.reach()
 	s.mu.Unlock()
 	if err != nil {
@@ -586,6 +606,11 @@ func (s *Sync) try(ctx context.Context) (again bool, err error) {
 	if err != nil {
 		return false, err
 	}
+	if stuck.err != nil && stuck.version == version && time.Now().Before(stuck.until) {
+		settled.tag, settled.version = stuck.tag, version
+	} else {
+		stuck.err = nil
+	}
 	var a synchome.Answer
 	if settled.tag != "" && settled.version == version {
 		// Only whether there is another one.
@@ -593,61 +618,112 @@ func (s *Sync) try(ctx context.Context) (again bool, err error) {
 			return false, err
 		}
 		if a.Tag == settled.tag {
-			return false, s.finished(gen, a)
+			s.hear(gen, a)
+			if stuck.err == nil {
+				s.finished(gen)
+			}
+			return false, stuck.err
 		}
 	} else if a, err = client.Get(ctx, "", 0); err != nil {
 		return false, err
 	}
+	s.hear(gen, a)
+	cannot := func(err error) error {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if s.gen == gen {
+			s.stuck.tag, s.stuck.version, s.stuck.err, s.stuck.until = a.Tag, version, err, time.Now().Add(stuckWait)
+		}
+		return err
+	}
 	in := policysync.Round{Config: cfg, State: k.State, NewID: newID}
 	if a.Doc != nil {
-		in.Cloud, in.Key, err = k.keys().OpenDoc(a.Doc)
+		in.Cloud, in.Key, err = k.Keys.OpenDoc(a.Doc)
 		if errors.Is(err, policysync.ErrUnreadable) || errors.Is(err, policysync.ErrOlder) {
 			err = errUnreadable
 		}
 		if err != nil && (!anew || errors.Is(err, policysync.ErrNewer)) {
-			return false, err
+			return false, cannot(err)
 		}
-		if a.Line != k.Line {
+		if k.Sent != nil && k.Sent.Sum == sumOf(a.Doc) {
+			in.State = k.Sent.State // it had arrived
+		} else if a.Line != k.Line {
 			// Not what this device last saw: nothing was deleted from it.
 			in.State = policysync.State{}
 		}
 	}
 	r, err := in.Do()
 	if err != nil {
-		return false, err
+		return false, cannot(err)
 	}
-	line := a.Line
 	if !same(cfg, r.Config) {
-		if version, err = s.save(gen, a.Tag, version, r.Config); err != nil {
-			return errors.Is(err, ErrMoved), err
+		s.mu.Lock()
+		moved := s.gen != gen
+		s.mu.Unlock()
+		if moved {
+			return true, nil
+		}
+		now, err := s.o.Save(r.Config, version)
+		if errors.Is(err, ErrMoved) {
+			return true, nil
+		}
+		if err != nil {
+			return false, cannot(refusal{err})
+		}
+		version = now
+	}
+	used := in.Key
+	if used == "" {
+		used = k.Used
+	}
+	uploads := r.Uploads && (a.Doc != nil || !r.Doc.Empty())
+	keys := k.Keys
+	if uploads && used == "" {
+		if len(keys) == 0 {
+			// The first device of the person makes it.
+			keys = policysync.Keys{policysync.NewKey()}
+		}
+		used = keys[0].ID
+	}
+	pulled := func(k *kept) {
+		k.State, k.Tag, k.Line, k.Sent, k.Keys = r.Pulled, a.Tag, a.Line, nil, keys
+		if in.Key != "" {
+			k.Used = in.Key
 		}
 	}
-	if !s.keep(gen, func(k *kept) { k.State, k.Tag, k.Line = r.Pulled, a.Tag, line }, r.Notices, &err) {
+	line := a.Line
+	var doc []byte
+	if uploads {
+		if doc, err = keys.SealDoc(r.Doc, used); err != nil {
+			return false, cannot(err)
+		}
+	}
+	// Before it is sent, also the key that it is sealed with.
+	if !s.keep(gen, func(k *kept) {
+		pulled(k)
+		if uploads {
+			k.Sent = &sent{sumOf(doc), r.Done}
+		}
+	}, r.Notices, &err) {
 		return err == nil, err
 	}
 	tag := a.Tag
-	if r.Uploads && (a.Doc != nil || !r.Doc.Empty()) {
-		if k.Key == nil {
-			// The first device of the person makes it, and has it before
-			// something is sealed with it.
-			key := policysync.NewKey()
-			if !s.keep(gen, func(k *kept) { k.Key = &key }, nil, &err) {
-				return err == nil, err
-			}
-			k.Key = &key
-		}
-		doc, err := k.keys().SealDoc(r.Doc, in.Key)
-		if err != nil {
-			return false, err
-		}
+	if uploads {
 		info, err := client.Put(ctx, a.Tag, doc, false)
+		if errors.Is(err, synchome.ErrTooLarge) {
+			return false, cannot(err)
+		}
 		if err != nil {
 			return errors.Is(err, synchome.ErrChanged), err
 		}
-		tag, line = info.Tag, info.Line
-		a.Info = info
+		tag, line, a.Info = info.Tag, info.Line, info
 	}
-	if !s.keep(gen, func(k *kept) { k.State, k.Tag, k.Line = r.Done, tag, line }, nil, &err) {
+	if !s.keep(gen, func(k *kept) {
+		k.State, k.Tag, k.Line, k.Sent = r.Done, tag, line, nil
+		if uploads {
+			k.Used = used
+		}
+	}, nil, &err) {
 		return err == nil, err
 	}
 	s.mu.Lock()
@@ -655,14 +731,9 @@ func (s *Sync) try(ctx context.Context) (again bool, err error) {
 		s.settled.tag, s.settled.version, s.anew = tag, version, false
 	}
 	s.mu.Unlock()
-	return false, s.finished(gen, a)
-}
-
-func (k kept) keys() policysync.Keys {
-	if k.Key == nil {
-		return nil
-	}
-	return policysync.Keys{*k.Key}
+	s.hear(gen, a)
+	s.finished(gen)
+	return false, nil
 }
 
 // refusal is why this device did not take the policies. It may name them.
@@ -678,29 +749,6 @@ func logged(err error) error {
 		return errRefused
 	}
 	return err
-}
-
-// save saves the settings, unless they were refused a moment ago.
-func (s *Sync) save(gen int, tag, version string, c *config.Config) (string, error) {
-	s.mu.Lock()
-	r := s.refused
-	moved := s.gen != gen
-	s.mu.Unlock()
-	if moved {
-		return "", ErrMoved
-	}
-	if r.err != nil && r.tag == tag && r.version == version && time.Now().Before(r.until) {
-		return "", r.err
-	}
-	now, err := s.o.Save(c, version)
-	if err == nil || errors.Is(err, ErrMoved) {
-		return now, err
-	}
-	err = refusal{err}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.refused.tag, s.refused.version, s.refused.err, s.refused.until = tag, version, err, time.Now().Add(refusedWait)
-	return "", err
 }
 
 // keep saves what is kept with a change of the round that began at gen. false:
@@ -731,14 +779,13 @@ func (s *Sync) keep(gen int, do func(*kept), notices []policysync.Notice, err *e
 }
 
 // finished: both sides are the same.
-func (s *Sync) finished(gen int, a synchome.Answer) error {
+func (s *Sync) finished(gen int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.gen == gen {
-		s.hear(a)
+		s.stuck.err = nil
 		s.kept.Last = time.Now().UTC() // on disk with the next change
 	}
-	return nil
 }
 
 func sameNotice(a, b policysync.Notice) bool {
