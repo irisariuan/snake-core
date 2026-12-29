@@ -288,6 +288,7 @@ func (s *Sync) watch() error {
 		if wait <= 0 {
 			return nil // time for another try
 		}
+		wait = (wait + time.Second - 1).Truncate(time.Second) // it is asked in seconds
 		ctx, stop := context.WithCancel(s.ctx)
 		kicked, done := false, make(chan struct{})
 		go func() {
@@ -313,7 +314,7 @@ func (s *Sync) watch() error {
 		if a.Tag != tag {
 			return nil
 		}
-		if wait == watchWait && time.Since(began) < watchWait/2 {
+		if time.Since(began) < wait/2 {
 			return errors.New("the home device does not wait for a change")
 		}
 	}
@@ -538,7 +539,11 @@ func (s *Sync) Now(ctx context.Context) error {
 	s.mu.Lock()
 	s.stuck.err, s.settled.tag = nil, ""
 	s.mu.Unlock()
-	return s.round(ctx)
+	err := s.round(ctx)
+	if err != nil {
+		s.now() // so that the loop knows, and tries again
+	}
+	return err
 }
 
 // Anew puts what this device has in the place of what it cannot open at the home

@@ -109,6 +109,7 @@ func (h *home) pair(name string) control.Computer {
 type device struct {
 	*Sync
 	cut     atomic.Bool // the next answer to a document gets lost
+	writes  atomic.Int64
 	tunnels synchome.Tunnels
 	t       *testing.T
 	o       Options
@@ -179,6 +180,7 @@ type cutConn struct {
 
 func (c *cutConn) Write(b []byte) (int, error) {
 	c.sent.Add(int64(len(b)))
+	c.d.writes.Add(1)
 	return c.Conn.Write(b)
 }
 
@@ -619,6 +621,61 @@ func TestStuckAndWatching(t *testing.T) {
 	b.edit(func(c *config.Config) { add(c, "Mine") })
 	b.NetworkChanged()
 	eventually(t, "goes on", func() bool { return b.has() == "Mine One Two" && b.View().Problem == "" })
+}
+
+// The button fails for another reason than what is stuck: the loop goes on by
+// itself, though its next try would be far away.
+func TestButtonFails(t *testing.T) {
+	h := newHome(t)
+	a, b := newDevice(t, "One"), newDevice(t)
+	t.Cleanup(b.Close)
+	a.join(h, "A", nil)
+	a.now("One")
+	b.o.Watch = true
+	var fail atomic.Bool
+	dial := b.o.Dial
+	b.o.Dial = func(ctx context.Context, c control.Computer, t synchome.Tunnels) (net.Conn, error) {
+		if fail.CompareAndSwap(true, false) {
+			return nil, errors.New("no network")
+		}
+		return dial(ctx, c, t)
+	}
+	b.again()
+	b.refuse = errors.New("disk full")
+	b.join(h, "B", a)
+	b.Start()
+	eventually(t, "refused", func() bool { return strings.Contains(b.View().Problem, "disk full") })
+	time.Sleep(200 * time.Millisecond) // it waits for others now
+	b.mu.Lock()
+	b.refuse = nil
+	b.mu.Unlock()
+	fail.Store(true)
+	if err := b.Now(t.Context()); err == nil {
+		t.Fatal("the button did not fail")
+	}
+	eventually(t, "goes on after the button", func() bool { return b.has() == "One" })
+}
+
+// What cannot be used is not asked for faster as the next try comes closer.
+func TestStuckIsQuiet(t *testing.T) {
+	was := stuckWait
+	stuckWait = 1500 * time.Millisecond
+	h := newHome(t)
+	t.Cleanup(func() { stuckWait = was })
+	a, b := newDevice(t, "One"), newDevice(t)
+	t.Cleanup(b.Close)
+	a.join(h, "A", nil)
+	a.now("One")
+	b.o.Watch = true
+	b.again()
+	b.Connect(h.pair("B")) // without the key
+	b.Start()
+	eventually(t, "it needs the key", func() bool { return b.View().Needs == NeedsKey })
+	before := b.writes.Load()
+	time.Sleep(3 * time.Second)
+	if n := b.writes.Load() - before; n > 40 {
+		t.Errorf("%d writes in 3 seconds", n)
+	}
 }
 
 // A device without the key sees who hands it over, does not read the document
