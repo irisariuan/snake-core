@@ -1,6 +1,8 @@
 package daemon
 
 import (
+	"fmt"
+
 	"github.com/irisariuan/snake-core/shared/control"
 	"github.com/irisariuan/snake-core/shared/snakeypair"
 	"github.com/irisariuan/snake-core/shared/synchome"
@@ -22,6 +24,12 @@ func (d *Daemon) newSyncHome() {
 			Waits:   &d.waits,
 			Pair:    func() snakeypair.WaitOptions { return d.waitOptions(d.pairServer()) },
 			Changed: d.servesAnew,
+			Taken: func(port int) error {
+				if c := d.ctl.Config(); c.On && c.TCPPort() == port {
+					return fmt.Errorf("port %d is where devices manage this computer: choose another", port)
+				}
+				return nil
+			},
 		},
 	})
 }

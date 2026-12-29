@@ -14,6 +14,7 @@ import (
 	"github.com/irisariuan/snake-core/shared/control"
 	"github.com/irisariuan/snake-core/shared/snakeypair"
 	"github.com/irisariuan/snake-core/shared/synchome"
+	"github.com/irisariuan/snakey-protocol/snakey/pair"
 )
 
 // Two devices pair for syncing alone, share a document through this computer,
@@ -39,7 +40,22 @@ func TestSyncHome(t *testing.T) {
 	if code, b := call("POST", "/v1/sync/home/pair", "{}"); code != http.StatusConflict || !strings.Contains(b, "let devices sync through this computer first") {
 		t.Errorf("pairing while off: %d %s", code, b)
 	}
+	// Refused, or nothing to clear: still no files.
+	if code, b := call("PUT", "/v1/sync/home", `{"on":true,"port":`+itoa(pair.Port)+`}`); code != http.StatusBadRequest {
+		t.Errorf("%d %s", code, b)
+	}
+	view("POST", "/v1/sync/home/clear", "")
+	if entries, err := os.ReadDir(filepath.Dir(d.path)); err != nil || len(entries) != 1 {
+		t.Errorf("files while off: %v %v", entries, err)
+	}
 	_, port, _ := net.SplitHostPort(freeTCP(t))
+	if code, b := call("PUT", "/v1/control", `{"on":true,"port":`+port+`}`); code != http.StatusOK {
+		t.Fatalf("%d %s", code, b)
+	}
+	if code, b := call("PUT", "/v1/sync/home", `{"on":true,"port":`+port+`}`); code != http.StatusBadRequest || !strings.Contains(b, "choose another") {
+		t.Errorf("the port that is taken: %d %s", code, b)
+	}
+	call("PUT", "/v1/control", `{"on":false}`)
 	if v := view("PUT", "/v1/sync/home", `{"on":true,"port":`+port+`}`); !v.On || !v.Status.Running || v.Damaged {
 		t.Fatalf("%+v", v)
 	}
@@ -127,6 +143,10 @@ func TestSyncHome(t *testing.T) {
 		t.Fatal(err)
 	}
 	if v = view("GET", "/v1/sync/home", ""); !v.Damaged || v.Trouble == "" {
+		t.Errorf("%+v", v)
+	}
+	// Saving the settings again is no answer to that.
+	if v = view("PUT", "/v1/sync/home", `{"on":true,"port":`+port+`}`); !v.Damaged {
 		t.Errorf("%+v", v)
 	}
 	if v = view("POST", "/v1/sync/home/clear", ""); v.Damaged || v.Doc.Tag != "" {

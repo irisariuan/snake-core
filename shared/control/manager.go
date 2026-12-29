@@ -41,6 +41,8 @@ type ManagerOptions struct {
 	Kind  *pair.Kind
 	Port  int
 	Words Words
+	// Taken says why a port cannot be used (nil: none is in the way).
+	Taken func(port int) error
 }
 
 // Words are what a Manager says; %s is This.
@@ -88,6 +90,9 @@ func NewManager(o ManagerOptions) *Manager {
 	if o.Logf == nil {
 		o.Logf = func(string, ...any) {}
 	}
+	if o.Topic == "" {
+		o.Topic = "control"
+	}
 	if o.This == "" {
 		o.This = "this computer"
 	}
@@ -113,7 +118,7 @@ func (m *Manager) Start() {
 	defer m.change.Unlock()
 	c, err := Load(m.o.Path)
 	if err != nil {
-		m.o.Logf("control: %v", err)
+		m.o.Logf("%s: %v", m.o.Topic, err)
 		m.mu.Lock()
 		m.bad = err.Error()
 		m.mu.Unlock()
@@ -122,11 +127,11 @@ func (m *Manager) Start() {
 	c.Port = cmp.Or(c.Port, m.o.Port)
 	if c.On && (c.Cert == "" || c.Key == "") { // switched on by hand
 		if err := c.Fill(m.o.Name()); err != nil {
-			m.o.Logf("control: %v", err)
+			m.o.Logf("%s: %v", m.o.Topic, err)
 			return
 		}
 		if err := c.Save(m.o.Path); err != nil {
-			m.o.Logf("control: %v", err)
+			m.o.Logf("%s: %v", m.o.Topic, err)
 		}
 	}
 	m.set(c)
@@ -167,8 +172,13 @@ func (m *Manager) Set(on bool, port int) error {
 	if port == pair.Port {
 		return fmt.Errorf("port %d is where devices pair: choose another", port)
 	}
-	if port = cmp.Or(port, m.o.Port); port == DefaultPort {
+	if port = cmp.Or(port, m.o.Port); port == DefaultPort && m.o.Port == 0 {
 		port = 0
+	}
+	if on && m.o.Taken != nil {
+		if err := m.o.Taken(cmp.Or(port, DefaultPort)); err != nil {
+			return err
+		}
 	}
 	err := m.update(func(c *Config) error {
 		c.On, c.Port = on, port
@@ -318,7 +328,7 @@ func (m *Manager) Add(dev pair.Device, name string) (string, string, func(), err
 			return nil
 		})
 		if err != nil && !errors.Is(err, ErrNoController) {
-			m.o.Logf("control: could not remove %s again: %v", name, err)
+			m.o.Logf("%s: could not remove %s again: %v", m.o.Topic, name, err)
 		}
 	}
 	return name, tk.String(), undo, nil

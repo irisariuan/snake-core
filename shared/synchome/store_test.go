@@ -99,11 +99,19 @@ func TestDamage(t *testing.T) {
 			s := made(t, t.TempDir())
 			one := put(t, s, "", "one")
 			two := put(t, s, one.Tag, "two")
+			for range 2 {
+				if i, err := s.Check(); err != nil || i != two {
+					t.Errorf("%+v %v", i, err)
+				}
+			}
 			if err := damage(s, two.Tag); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := s.Get(); !errors.Is(err, ErrDamaged) {
 				t.Errorf("get: %v", err)
+			}
+			if _, err := s.Check(); !errors.Is(err, ErrDamaged) {
+				t.Errorf("check: %v", err)
 			}
 			if _, err := s.Put("", doc("three"), mac, false); err == nil {
 				t.Error("it writes as if nothing was there")

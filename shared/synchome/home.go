@@ -50,9 +50,7 @@ func NewHome(o HomeOptions) *Home {
 	})
 	m := o.Manager
 	m.Handler, m.Path, m.Kind, m.Port = mux, o.Path, pair.Sync, DefaultPort
-	if logf := m.Logf; logf != nil {
-		m.Logf = func(f string, a ...any) { logf("sync home: "+f, a...) }
-	}
+	m.Topic = "sync home"
 	m.Words = control.Words{
 		First: "let devices sync through %s first",
 		Off:   "syncing through %s was switched off",
@@ -75,13 +73,29 @@ func (h *Home) nameOf(pin string) string {
 // Set switches it on or off; port 0 is DefaultPort. What is kept stays when it
 // goes off.
 func (h *Home) Set(on bool, port int) error {
-	if on {
-		// Damage does not keep it off: the person sees it then (HomeView).
-		if err := h.Store.Create(); err != nil && !errors.Is(err, ErrDamaged) {
-			return err
-		}
+	first := !h.used()
+	if err := h.Manager.Set(on, port); err != nil {
+		return err
 	}
-	return h.Manager.Set(on, port)
+	if !on || !first {
+		return nil // a folder that is gone now is damage (HomeView)
+	}
+	// No device has paired yet, so none asks before this is there.
+	if err := h.Store.Create(); err != nil && !errors.Is(err, ErrDamaged) {
+		return errors.Join(err, h.Manager.Set(false, port))
+	}
+	return nil
+}
+
+// used says whether it was ever switched on.
+func (h *Home) used() bool { return h.Config().Cert != "" }
+
+// clear begins anew (Store.Clear), unless there never was anything.
+func (h *Home) clear() error {
+	if !h.used() && !h.Store.made() {
+		return nil
+	}
+	return h.Store.Clear()
 }
 
 // HomeView is what the apps show of it.
@@ -108,7 +122,7 @@ type HomeView struct {
 func (h *Home) View() HomeView {
 	m := h.Manager.View()
 	v := HomeView{On: m.On, Port: m.Port, Devices: m.Controllers, Status: m.Status, FileError: m.FileError, Copies: []Info{}}
-	if !h.Store.made() && !v.On { // never used
+	if !h.Store.made() && !h.used() {
 		return v
 	}
 	doc, err := h.Store.Check()
@@ -175,7 +189,7 @@ func (h *Home) LocalRoutes(mux *http.ServeMux) {
 		view(w, err)
 	})
 	mux.HandleFunc("POST "+path+"/clear", func(w http.ResponseWriter, r *http.Request) {
-		view(w, h.Store.Clear())
+		view(w, h.clear())
 	})
 	control.PairRoutes(mux, path+"/pair", h.Manager)
 }

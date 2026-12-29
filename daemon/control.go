@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/netip"
 	"os"
@@ -95,6 +96,12 @@ func (d *Daemon) newControl() {
 		Waits:   &d.waits,
 		Pair:    func() snakeypair.WaitOptions { return d.waitOptions(d.pairServer()) },
 		Changed: d.servesAnew,
+		Taken: func(port int) error {
+			if c := d.sync.Config(); c.On && c.TCPPort() == port {
+				return fmt.Errorf("port %d is where devices sync: choose another", port)
+			}
+			return nil
+		},
 	})
 }
 

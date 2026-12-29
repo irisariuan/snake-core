@@ -108,3 +108,31 @@ func TestManager(t *testing.T) {
 		t.Errorf("a file that cannot be read: %v", err)
 	}
 }
+
+// Another list of devices with a port of its own: the port that this package
+// has for managing is one like any other.
+func TestManagerPort(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "sync.json")
+	var waits snakeypair.Waits
+	defer waits.Close(ErrNoController)
+	o := ManagerOptions{Path: path, Name: func() string { return "Mac" }, Waits: &waits, Port: 7447}
+	m := NewManager(o)
+	defer m.Close()
+	for _, c := range []struct{ set, want int }{{DefaultPort, DefaultPort}, {0, 7447}, {7447, 7447}} {
+		if err := m.Set(false, c.set); err != nil {
+			t.Fatal(err)
+		}
+		again := NewManager(o)
+		again.Start()
+		if a, b := m.View().Port, again.View().Port; a != c.want || b != c.want {
+			t.Errorf("%d: %d, then %d", c.set, a, b)
+		}
+		again.Close()
+	}
+	o.Taken = func(port int) error { return ErrNoController }
+	taken := NewManager(o)
+	defer taken.Close()
+	if err := taken.Set(true, 0); !errors.Is(err, ErrNoController) || taken.Config().On {
+		t.Error(err)
+	}
+}

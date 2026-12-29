@@ -111,10 +111,11 @@ type Store struct {
 	dir string
 	now func() time.Time
 
-	// mu is held while files are used. Nothing of them is kept in memory: the
-	// folder may be on a drive that comes later.
+	// mu is held while files are used. Nothing that they say is kept in memory:
+	// the folder may be on a drive that is gone, or another one.
 	mu      sync.Mutex
 	changed chan struct{} // closed at the next change
+	fine    seen          // the last file that Check found in order
 }
 
 // Open is the store in the folder dir, which Create has made.
@@ -244,14 +245,41 @@ func (s *Store) made() bool {
 	return err == nil
 }
 
-// Check is Info, with an error also if the document itself is damaged.
+// Check is Info, with an error also if the document itself is damaged. It reads
+// the document only when its file is another one than the last time.
 func (s *Store) Check() (Info, error) {
-	v, err := s.Get()
-	if err != nil {
-		info, _ := s.Info()
+	info, err := s.Info()
+	if err != nil || info.Tag == "" {
 		return info, err
 	}
-	return v.Info, nil
+	st, err := os.Stat(s.docPath(info.Tag))
+	if err == nil {
+		now := seen{info.Tag, st.ModTime(), st.Size()}
+		s.mu.Lock()
+		same := s.fine == now
+		s.mu.Unlock()
+		if same {
+			return info, nil
+		}
+		v, err := s.Get()
+		if err == nil && v.Tag == info.Tag {
+			s.mu.Lock()
+			s.fine = now
+			s.mu.Unlock()
+		}
+		return cmp.Or(v.Info, info), err
+	}
+	if errors.Is(err, fs.ErrNotExist) {
+		err = fmt.Errorf("%w: %v", ErrDamaged, err)
+	}
+	return info, err
+}
+
+// seen is a document's file as it was.
+type seen struct {
+	tag  string
+	at   time.Time
+	size int64
 }
 
 // Info is about the newest version.
