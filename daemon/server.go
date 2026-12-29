@@ -463,6 +463,9 @@ func (d *Daemon) rebindServer() {
 	if d.ctl != nil {
 		d.ctl.Rebind() // logs trouble and tries again
 	}
+	if d.sync != nil {
+		d.sync.Rebind()
+	}
 	if err := d.srv.Rebind(); err != nil {
 		d.logf("%v", err)
 	}

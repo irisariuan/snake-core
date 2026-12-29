@@ -32,9 +32,27 @@ const Prefix = "snakey-pair:"
 // may manage it (pair.Control).
 const ControlPrefix = "snake-control:"
 
+// SyncPrefix is Prefix of one that waits for a device that may sync through it
+// (pair.Sync).
+const SyncPrefix = "snake-sync:"
+
+// nameOf is what the side that waits is called in messages.
+func nameOf(k *pair.Kind) string {
+	switch k {
+	case pair.Control:
+		return "computer"
+	case pair.Sync:
+		return "home device"
+	}
+	return "server"
+}
+
 func prefixOf(k *pair.Kind) string {
-	if k == pair.Control {
+	switch k {
+	case pair.Control:
 		return ControlPrefix
+	case pair.Sync:
+		return SyncPrefix
 	}
 	return Prefix
 }
@@ -83,6 +101,12 @@ func FindNearby(ctx context.Context, wait time.Duration) []Nearby {
 // them.
 func FindComputers(ctx context.Context, wait time.Duration) []Nearby {
 	return findNearby(ctx, pair.Control, wait)
+}
+
+// FindSyncHomes lists home devices waiting for a device that may sync through
+// them.
+func FindSyncHomes(ctx context.Context, wait time.Duration) []Nearby {
+	return findNearby(ctx, pair.Sync, wait)
 }
 
 // browse is (*pair.Kind).Browse; tests put a stand-in here.
@@ -139,11 +163,11 @@ func Targets(s string) ([]string, error) { return pairTargets(pair.Tunnel, s) }
 
 func pairTargets(kind *pair.Kind, s string) ([]string, error) {
 	s = strings.TrimSpace(s)
-	if kind == pair.Control && strings.HasPrefix(s, Prefix) {
-		return nil, errors.New("this code is for connecting through a server, not for managing a computer")
-	}
-	if kind != pair.Control && strings.HasPrefix(s, ControlPrefix) {
-		return nil, errors.New("this code is for managing a computer, not for connecting through a server")
+	uses := map[*pair.Kind]string{pair.Tunnel: "connecting through a server", pair.Control: "managing a computer", pair.Sync: "syncing through a home device"}
+	for k, use := range uses {
+		if k != kind && strings.HasPrefix(s, prefixOf(k)) {
+			return nil, fmt.Errorf("this code is for %s, not for %s", use, uses[kind])
+		}
 	}
 	s = strings.TrimPrefix(s, prefixOf(kind))
 	var out []string
@@ -156,11 +180,12 @@ func pairTargets(kind *pair.Kind, s string) ([]string, error) {
 		}
 		out = append(out, part)
 	}
-	if len(out) == 0 && kind == pair.Control {
-		return nil, errors.New("enter the computer's address, or scan its QR code")
-	}
-	if len(out) == 0 {
+	switch {
+	case len(out) > 0:
+	case kind == pair.Tunnel:
 		return nil, ErrNoTarget
+	default:
+		return nil, fmt.Errorf("enter the %s's address, or scan its QR code", nameOf(kind))
 	}
 	return out, nil
 }
@@ -208,11 +233,15 @@ func JoinControl(ctx context.Context, where string, o JoinOptions) (*Joining, er
 	return join(ctx, pair.Control, where, o)
 }
 
+// JoinSync is Join with a home device that waits for one that may sync through
+// it; AnswerControl finishes it. Icons are always entered.
+func JoinSync(ctx context.Context, where string, o JoinOptions) (*Joining, error) {
+	o.Enter = true
+	return join(ctx, pair.Sync, where, o)
+}
+
 func join(ctx context.Context, kind *pair.Kind, where string, o JoinOptions) (*Joining, error) {
-	other := "server"
-	if kind == pair.Control {
-		other = "computer"
-	}
+	other := nameOf(kind)
 	targets, err := pairTargets(kind, where)
 	if err != nil {
 		return nil, err
@@ -313,14 +342,14 @@ func (j *Joining) Answer(v Verdict) (Paired, error) {
 	return res, err
 }
 
-// PairedControl is what a finished JoinControl gives: this device's key
-// for that computer, what the computer sent (control.Ticket) and the
+// PairedControl is what a finished JoinControl or JoinSync gives: this
+// device's key for that computer, what the computer sent (control.Ticket) and the
 // host it was reached at.
 type PairedControl struct {
 	Cert, Key, Ticket, Host string
 }
 
-// AnswerControl is Answer for JoinControl.
+// AnswerControl is Answer for JoinControl and JoinSync.
 func (j *Joining) AnswerControl(v Verdict) (PairedControl, error) {
 	var res PairedControl
 	err := j.answer(v, func(m pair.Message) error {

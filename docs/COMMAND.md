@@ -47,8 +47,9 @@ In a second terminal:
 | Log of the installed service | none | `/var/log/snake.log` | `%ProgramData%\Snake\snake.log` |
 
 Beside the settings are `server.json` (the Snake Server), `control.json` and
-`computers.json` (managing computers), and `mitm-ca.pem` (the certificate authority
-of HTTPS interception). **This folder is full of private keys. Share nothing from
+`computers.json` (managing computers), `sync-home.json` and the folder `sync-home`
+(syncing through this computer), and `mitm-ca.pem` (the certificate authority of HTTPS
+interception). **This folder is full of private keys. Share nothing from
 it.**
 
 Another socket is named with `-socket PATH` or `SNAKE_SOCKET`.

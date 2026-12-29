@@ -238,6 +238,22 @@ func (s *Store) Get() (Version, error) {
 	return Version{x.Current.Info, doc}, nil
 }
 
+// made says whether the folder is there.
+func (s *Store) made() bool {
+	_, err := os.Stat(s.dir)
+	return err == nil
+}
+
+// Check is Info, with an error also if the document itself is damaged.
+func (s *Store) Check() (Info, error) {
+	v, err := s.Get()
+	if err != nil {
+		info, _ := s.Info()
+		return info, err
+	}
+	return v.Info, nil
+}
+
 // Info is about the newest version.
 func (s *Store) Info() (Info, error) {
 	s.mu.Lock()

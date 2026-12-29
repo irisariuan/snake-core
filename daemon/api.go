@@ -586,6 +586,9 @@ func handler(d api) http.Handler {
 		}
 		control.PolicyRoutes(mux, c.Policies, c.SetPolicy)
 	}
+	if d, ok := d.(*Daemon); ok && d.sync != nil {
+		d.sync.LocalRoutes(mux)
+	}
 	if d, ok := d.(*Daemon); ok {
 		browserRoutes(mux, d)
 	}

@@ -25,6 +25,7 @@ import (
 	"github.com/irisariuan/snake-core/shared/control"
 	"github.com/irisariuan/snake-core/shared/snakeypair"
 	"github.com/irisariuan/snake-core/shared/snakeyserve"
+	"github.com/irisariuan/snake-core/shared/synchome"
 	"github.com/irisariuan/snakey-protocol/snakey/auth"
 	"github.com/irisariuan/snakey-protocol/snakey/pair"
 )
@@ -66,8 +67,10 @@ func controlDaemon(t *testing.T, cfg *config.Config) (*Daemon, func(method, path
 	d.pairListen = freeTCP(t)
 	d.newServer()
 	d.newControl()
+	d.newSyncHome()
 	t.Cleanup(d.srv.Close)
 	t.Cleanup(d.ctl.Close)
+	t.Cleanup(d.sync.Close)
 	t.Cleanup(func() { d.waits.Close(ErrClosed) })
 	api := httptest.NewServer(d.Handler())
 	t.Cleanup(api.Close)
@@ -191,6 +194,7 @@ func TestControlByPairedDevice(t *testing.T) {
 	// what is in its intercepted traffic.
 	for _, p := range []string{"GET /v1/control", "PUT /v1/control", "POST /v1/control/pair", "GET /v1/control/pair",
 		"DELETE /v1/control/controllers/Phone", "POST /v1/start", "POST /v1/stop", "POST /v1/restart",
+		"GET /v1/sync/home", "PUT /v1/sync/home", "POST /v1/sync/home/pair", "POST /v1/sync/home/clear", "GET /v1/sync",
 		"GET /v1/computers", "POST /v1/computers/pair", "GET /v1/remote/x/status", "GET /v1/server/../control", "GET /v1//control",
 		"GET /v1/mitm/live", "PUT /v1/mitm/live", "PUT /v1/mitm/hold", "GET /v1/mitm/live/1/request", "POST /v1/mitm/live/1/go",
 		"GET /v1/mitm/live/1/answer", "POST /v1/mitm/live/1/answer", "POST /v1/mitm/send", "GET /v1/mitm/har"} {
@@ -783,7 +787,7 @@ func TestFailedPairingAgainKeepsController(t *testing.T) {
 }
 
 func TestControlFirewallRules(t *testing.T) {
-	rules := firewallRules(nil, &control.Config{On: true})
+	rules := firewallRules(nil, &control.Config{On: true}, nil)
 	var ports []int
 	for _, r := range rules {
 		if r.RemoteIP != "LocalSubnet" {
@@ -794,7 +798,10 @@ func TestControlFirewallRules(t *testing.T) {
 	if !slices.Equal(ports, []int{pair.Port, 5353, control.DefaultPort}) {
 		t.Errorf("ports %v", ports)
 	}
-	if n := len(firewallRules(nil, &control.Config{})); n != 0 {
+	if r := firewallRules(nil, nil, &control.Config{On: true, Port: synchome.DefaultPort}); len(r) != 3 || r[2].Ports[0] != synchome.DefaultPort || r[2].RemoteIP != "LocalSubnet" || !slices.Contains(ServingRules, r[2].Name) {
+		t.Errorf("syncing: %+v", r)
+	}
+	if n := len(firewallRules(nil, &control.Config{}, &control.Config{})); n != 0 {
 		t.Errorf("off: %d rules", n)
 	}
 }

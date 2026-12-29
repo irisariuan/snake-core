@@ -142,7 +142,7 @@ type WaitOptions struct {
 	Self string
 	// Enter says that the person sees Status.Enter and can enter the
 	// icons on the device. Without it (an app from before that) every
-	// device compares icons.
+	// device compares icons; for pair.Sync, which is newer, it is always so.
 	Enter bool
 	// Kind is what the pairing is for (nil: pair.Tunnel).
 	Kind *pair.Kind
@@ -154,6 +154,7 @@ func WaitForDevice(o WaitOptions, add AddDevice) (*Waiting, error) {
 	if o.Kind == nil {
 		o.Kind = pair.Tunnel
 	}
+	o.Enter = o.Enter || o.Kind == pair.Sync
 	if o.Listen == "" {
 		o.Listen = ":" + strconv.Itoa(pair.Port)
 	}
