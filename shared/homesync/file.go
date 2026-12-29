@@ -39,6 +39,8 @@ type kept struct {
 	// OwnSwitches and OwnDNS: see choices.go.
 	OwnSwitches bool `json:"own_switches,omitempty"`
 	OwnDNS      bool `json:"own_dns,omitempty"`
+	// Said is what goes with the next round.
+	Said policysync.Choices `json:"said,omitzero"`
 	// Link and Due are of a link (link.go), in the place of State.
 	Link *policysync.LinkState `json:"link,omitempty"`
 	Due  *due                  `json:"due,omitempty"`

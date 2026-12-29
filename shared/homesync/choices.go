@@ -121,3 +121,85 @@ func (s *Sync) shareAgain(ctx context.Context, isOwn func(kept) bool, with func(
 	}
 	return errBusy
 }
+
+// Keep has something of the settings be only on this device from the next round
+// on (here), or on all devices again. If the person has to say something first,
+// it does nothing and returns what; answer is what they said (policysync.Ask).
+// It does not wait for the home device: it goes by what the last round knew.
+func (s *Sync) Keep(what policysync.Ref, here bool, answer string) (ask *policysync.Ask, err error) {
+	for range tries {
+		k, gen, err := s.chosen()
+		if err != nil {
+			return nil, err
+		}
+		cfg, version, err := s.o.Read()
+		if err != nil {
+			return nil, err
+		}
+		var r policysync.Kept
+		err = s.caught(func() (err error) { r, err = policysync.Keep(cfg, k.known(), what, here, answer, newID); return err })
+		if err != nil || r.Say == nil {
+			return r.Ask, err
+		}
+		s.mu.Lock()
+		moved := s.gen != gen
+		s.mu.Unlock()
+		if moved {
+			continue
+		}
+		say := func() error { return s.choose(func(k *kept) { k.Said = r.Say(k.Said) }) }
+		if r.SayFirst {
+			if err := say(); err != nil {
+				return nil, err
+			}
+		}
+		if r.Config != nil && !same(cfg, r.Config) {
+			if _, err = s.o.Save(r.Config, version); errors.Is(err, ErrMoved) {
+				continue
+			} else if err != nil {
+				return nil, refusal{err}
+			}
+		}
+		if r.SayFirst {
+			return nil, nil
+		}
+		return nil, say()
+	}
+	return nil, errBusy
+}
+
+// Here is what is kept on this device, and what waits because of it.
+func (s *Sync) Here() (out policysync.KeptHere, err error) {
+	k, _, err := s.chosen()
+	if err != nil {
+		return out, err
+	}
+	cfg, _, err := s.o.Read()
+	if err != nil {
+		return out, err
+	}
+	err = s.caught(func() error { out = policysync.WhatIsHere(cfg, k.known()); return nil })
+	return out, err
+}
+
+// known is what policysync asks about the others.
+func (k kept) known() policysync.Known {
+	out := policysync.Known{State: k.State, Said: k.Said, OwnSwitches: k.OwnSwitches}
+	if k.Sent != nil {
+		out.Sent = &k.Sent.State
+	}
+	return out
+}
+
+// chosen is what is kept, for a choice of the person at gen.
+func (s *Sync) chosen() (kept, int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	switch {
+	case s.bad != nil:
+		return kept{}, 0, s.bad
+	case s.kept.Home == nil || s.o.Link:
+		return kept{}, 0, ErrNoHome
+	}
+	return s.kept, s.gen, nil
+}

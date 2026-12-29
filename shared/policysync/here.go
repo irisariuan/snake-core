@@ -554,26 +554,51 @@ func (h *here) asks(name string) asksFor {
 
 // hasProblem: a policy that is on all devices cannot be shared as it is.
 func (h *here) hasProblem(p config.Policy, there items) bool {
+	return len(h.problems(p, func(i Item) bool { return there[i] })) > 0
+}
+
+// problems are why. there says what the other devices have.
+func (h *here) problems(p config.Policy, there func(Item) bool) (out []Why) {
 	c := h.whole
 	if !keepsSomething(c) || policyIsHere(c, p) {
-		return false
+		return nil
 	}
 	q := withoutHere(p)
+	uses := func(k kind, uid, id, name string) {
+		if uid != "" && !there(item(k, uid)) {
+			out = append(out, Why{Kind: WhyUses, Item: &Ref{kindNames[k], id}, Name: name})
+		}
+	}
 	ways := set{q.Exit: true}
 	for _, prof := range c.Profiles {
 		if !prof.OnlyHere {
 			ways[prof.Exits[p.ID]] = true
 		}
 	}
-	return slices.ContainsFunc(c.Exits, func(e config.Exit) bool {
-		return e.OnlyHere && e.UID != "" && ways[e.ID] && !there[item(exits, e.UID)]
-	}) || slices.ContainsFunc(c.RuleLists, func(l config.RuleList) bool {
-		return l.OnlyHere && l.From == nil && slices.Contains(q.Lists, l.Name) && !there[item(lists, l.Name)]
-	}) || slices.ContainsFunc(c.MITMLists, func(l config.MITMList) bool {
-		return l.OnlyHere && slices.Contains(q.MITMLists, l.Name) && !there[item(mitmLists, l.Name)]
-	}) || slices.ContainsFunc(c.Extensions, func(x config.Extension) bool {
-		return x.OnlyHere && x.From == nil && !there[item(extensions, match.ExtensionKey(x.Name))] && h.asks(x.Name).uses(q)
-	}) || isBroaderElsewhere(c, p)
+	for _, e := range c.Exits {
+		if e.OnlyHere && ways[e.ID] {
+			uses(exits, e.UID, e.ID, e.Name)
+		}
+	}
+	for _, l := range c.RuleLists {
+		if l.OnlyHere && l.From == nil && slices.Contains(q.Lists, l.Name) {
+			uses(lists, l.Name, l.Name, l.Name)
+		}
+	}
+	for _, l := range c.MITMLists {
+		if l.OnlyHere && slices.Contains(q.MITMLists, l.Name) {
+			uses(mitmLists, l.Name, l.Name, l.Name)
+		}
+	}
+	for _, x := range c.Extensions {
+		if u := match.ExtensionKey(x.Name); x.OnlyHere && x.From == nil && !there(item(extensions, u)) && h.asks(x.Name).uses(q) {
+			uses(extensions, u, x.Name, x.Name)
+		}
+	}
+	if w := broaderElsewhere(c, p); w != nil {
+		out = append(out, *w)
+	}
+	return out
 }
 
 func (h *here) othersPolicies(stands func(Item, bool) bool) error {
