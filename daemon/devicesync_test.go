@@ -354,9 +354,8 @@ func TestStoppedRevisions(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(sw.Close)
-	if sw.devices == nil { // Apple's
-		sw.devices = newDeviceSync(path, sw.log, false)
-	}
+	sw.devices.Close()
+	sw.devices = newDeviceSync(path, sw.log, false) // a Mac's is a link, without revisions
 	off, err := NewOffline(path, sw.log)
 	if err != nil {
 		t.Fatal(err)

@@ -1,9 +1,9 @@
 package homesync
 
 import (
+	"cmp"
 	"context"
 	"errors"
-	"fmt"
 	"time"
 
 	"github.com/irisariuan/snake-core/shared/policysync"
@@ -17,6 +17,21 @@ import (
 // in iCloud, and while View.Waiting. In between this only hears whether the home
 // device has something new.
 
+// errNoLink: the person has not made this device the link, or the home device
+// forgot who it is.
+var errNoLink = errors.New("no device is the link to iCloud yet")
+
+// linked says why this device cannot join, by what the home device said.
+func linked(a synchome.Answer) error {
+	switch a.Link {
+	case synchome.LinkYou:
+		return nil
+	case synchome.LinkNone:
+		return errNoLink
+	}
+	return synchome.ErrLinked
+}
+
 // due is what holds once iCloud has the document that Join returned.
 type due struct {
 	Version string               `json:"version"`
@@ -27,7 +42,8 @@ type due struct {
 type Joined struct {
 	// Doc is what iCloud should have now, not sealed; nil: it has that already.
 	Doc []byte
-	// Version names it, for Arrived.
+	// Version names it, for Arrived. Another Join has another one, also of the
+	// same document in iCloud.
 	Version string
 }
 
@@ -50,9 +66,8 @@ func (s *Sync) look(ctx context.Context) (again bool, err error) {
 	if s.gen != gen {
 		return true, nil
 	}
-	err = s.stuck.err // of the last Join
-	if a.Link != synchome.LinkYou {
-		err = synchome.ErrLinked
+	if err = linked(a); err == nil {
+		err = s.stuck.err // of the last Join
 	}
 	// Then only a change helps, or the app.
 	s.stuck.now, s.stuck.until = err != nil, time.Now().Add(stuckWait)
@@ -122,7 +137,7 @@ func (s *Sync) join(ctx context.Context, data []byte, anew bool) (_ *Joined, aga
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		if s.gen == gen {
-			s.stuck.tag, s.stuck.err = a.Tag, err
+			s.stuck.tag, s.stuck.err = cmp.Or(a.Tag, s.heard.Tag), err
 		}
 		return nil, false, err
 	}
@@ -134,8 +149,8 @@ func (s *Sync) join(ctx context.Context, data []byte, anew bool) (_ *Joined, aga
 		return nil, false, err
 	}
 	s.hear(gen, a)
-	if a.Link != synchome.LinkYou {
-		return nil, false, synchome.ErrLinked
+	if err := linked(a); err != nil {
+		return nil, false, err
 	}
 	if k.Link != nil {
 		in.State = *k.Link
@@ -165,8 +180,9 @@ func (s *Sync) join(ctx context.Context, data []byte, anew bool) (_ *Joined, aga
 		if err := s.caught(func() (err error) { doc, err = keys.SealDoc(l.Home, used); return err }); err != nil {
 			return cannot(err)
 		}
-		// Before it is sent, also the key that it is sealed with.
-		if !s.keep(gen, func(k *kept) { k.Keys, k.Sent = keys, &sent{Sum: sumOf(doc), Link: &l.Half} }, nil, &err) {
+		// Before it is sent, also the key that it is sealed with, and what the
+		// person should know: the answer may get lost.
+		if !s.keep(gen, func(k *kept) { k.Keys, k.Sent = keys, &sent{Sum: sumOf(doc), Link: &l.Half} }, l.Notices, &err) {
 			return nil, err == nil, err
 		}
 		info, err := client.Put(ctx, a.Tag, doc, true)
@@ -180,7 +196,7 @@ func (s *Sync) join(ctx context.Context, data []byte, anew bool) (_ *Joined, aga
 	}
 	out := &Joined{}
 	if l.CloudChanged {
-		out.Version = fmt.Sprintf("%s/%d", l.Cloud.ID, l.Cloud.Count)
+		out.Version = newID()
 		if out.Doc, err = l.Cloud.Data(); err != nil {
 			return nil, false, err
 		}

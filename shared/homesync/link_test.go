@@ -88,7 +88,7 @@ func TestLink(t *testing.T) {
 	if err := l.Connect(h.pair("Mac")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := l.Join(t.Context(), mac.doc, false); !errors.Is(err, synchome.ErrLinked) || l.View().Needs != NeedsLink {
+	if _, err := l.Join(t.Context(), mac.doc, false); !errors.Is(err, errNoLink) || l.View().Needs != NeedsLink {
 		t.Fatal(err, l.View())
 	}
 	if err := l.TakeLink(t.Context(), ""); err != nil || !l.View().Waiting || l.View().Problem != "" {
@@ -240,6 +240,9 @@ func TestLinkWaits(t *testing.T) {
 	if strings.Contains(string(doc.Doc)+string(view), "Private") {
 		t.Error("in the open")
 	}
+	pc.edit(func(c *config.Config) { add(c, "Three") })
+	pc.now("Private Three Two")
+	eventually(t, "a change", func() bool { return l.View().Waiting })
 	// Damaged by the app: said once, and not asked for again and again.
 	if _, err := l.Join(t.Context(), []byte("{}"), false); err == nil || l.View().Waiting || l.View().Problem == "" {
 		t.Errorf("%v %+v", err, l.View())
@@ -247,5 +250,37 @@ func TestLinkWaits(t *testing.T) {
 	mac.join(l, "")
 	if l.View().Problem != "" {
 		t.Error(l.View())
+	}
+	// Another one takes its place, though nothing else changes.
+	other := newLink(t)
+	other.Connect(h.pair("Mini"))
+	if err := other.TakeLink(t.Context(), "Mac"); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "it is the link no more", func() bool { return l.View().Needs == NeedsLink && l.View().LinkName == "Mini" })
+}
+
+// A late word about an earlier document is none about the last one.
+func TestLinkArrivedLate(t *testing.T) {
+	h := newHome(t)
+	mac, l, pc := newApple(t, "One"), newLink(t), newDevice(t, "Two")
+	l.Connect(h.pair("Mac"))
+	l.TakeLink(t.Context(), "")
+	mac.join(l, "")
+	pc.join(h, "PC", l)
+	pc.now("One Two")
+	first := mac.join(l, "document")
+	pc.edit(func(c *config.Config) { add(c, "Three") })
+	pc.now("One Three Two")
+	mac.join(l, "document")
+	mac.doc = first.Doc
+	if err := l.Arrived(first.Version); err != nil {
+		t.Fatal(err)
+	}
+	mac.join(l, "")
+	mac.sync()
+	pc.now("One Three Two")
+	if got := mac.has(); got != "One Three Two" {
+		t.Error(got)
 	}
 }

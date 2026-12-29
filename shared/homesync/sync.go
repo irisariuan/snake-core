@@ -301,7 +301,7 @@ func (s *Sync) watch() error {
 		if s.stuck.now {
 			wait = min(wait, time.Until(s.stuck.until))
 		}
-		tag, gen := s.heard.Tag, s.gen
+		tag, link, gen := s.heard.Tag, s.heard.Link, s.gen
 		c, err := s.reach()
 		s.mu.Unlock()
 		if err != nil {
@@ -333,7 +333,7 @@ func (s *Sync) watch() error {
 			return err
 		}
 		s.hear(gen, a)
-		if a.Tag != tag {
+		if a.Tag != tag || s.o.Link && a.Link != link {
 			return nil
 		}
 		if time.Since(began) < wait/2 {
@@ -435,7 +435,7 @@ func needs(err error) string {
 		return NeedsPairing
 	case errors.Is(err, policysync.ErrNewer):
 		return NeedsUpdate
-	case errors.Is(err, synchome.ErrLinked):
+	case errors.Is(err, synchome.ErrLinked), errors.Is(err, errNoLink):
 		return NeedsLink
 	}
 	return ""
