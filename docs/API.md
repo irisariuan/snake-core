@@ -150,7 +150,7 @@ devices they are not there: those sync through iCloud.
 
 | Call | | What it does |
 |---|---|---|
-| `GET /v1/sync` | | How it goes: `homesync.View` in `shared/homesync`. The calls below answer with it too, unless something else is said |
+| `GET /v1/sync` | | How it goes: `homesync.View` in `shared/homesync`, with the `revision` of this device's settings once it syncs, also while routing is stopped. The calls below answer with it too, unless something else is said |
 | `PUT /v1/sync` | | `{"on": false}` switches it off for now. `{"addr": "…"}` says where the home device is now |
 | `DELETE /v1/sync` | | Ends it on this device. The policies stay, but the key goes: if no other device has it, what is at the home device cannot be opened any more |
 | `POST /v1/sync/now` | | Syncs at once. A problem is in the answer |

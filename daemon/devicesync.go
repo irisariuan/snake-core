@@ -32,7 +32,8 @@ import (
 //
 // Its API is for the apps on this device alone: it is beside the Handlers of
 // Daemon and Offline, so nobody who manages this computer gets to it. An answer
-// is a homesync.View unless something else is said.
+// is a homesync.View unless something else is said, with the "revision" of this
+// device's settings once it syncs: an app sees by it that they changed.
 //
 //	GET    /v1/sync               how it goes
 //	PUT    /v1/sync               {"on":true,"addr":"…"} (either) switches it, and says where the home device is
@@ -182,6 +183,23 @@ func (x *DeviceSync) save(cfg *config.Config, over string) (rev string, err erro
 // Paired says that this device syncs, so its settings may change at any time.
 func (x *DeviceSync) Paired() bool { return x != nil && x.s.View().Home != "" }
 
+// revision names the settings as they are now ("": this device does not sync, or
+// they cannot be read). Apps ask often, so it does not parse them.
+func (x *DeviceSync) revision(v homesync.View) string {
+	if v.Home == "" {
+		return ""
+	}
+	if d := x.daemon(); d != nil {
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		return d.configRevision()
+	}
+	settingsMu.Lock()
+	defer settingsMu.Unlock()
+	rev, _ := fileRevision(x.off.path)
+	return rev
+}
+
 // syncNowWait is how long an app waits for a round: it goes on after that.
 const syncNowWait = 25 * time.Second
 
@@ -284,7 +302,11 @@ func (x *DeviceSync) routes() {
 		case err != nil:
 			fail(w, http.StatusBadRequest, err.Error())
 		default:
-			writeJSON(w, x.s.View())
+			v := x.s.View()
+			writeJSON(w, struct {
+				homesync.View
+				Revision string `json:"revision,omitempty"`
+			}{v, x.revision(v)})
 		}
 	}
 	x.mux.HandleFunc("GET /v1/sync", func(w http.ResponseWriter, r *http.Request) { view(w, nil) })

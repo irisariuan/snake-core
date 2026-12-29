@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/irisariuan/snake-core/platform"
 	"github.com/irisariuan/snake-core/shared/config"
@@ -137,6 +138,11 @@ func TestDeviceSync(t *testing.T) {
 		t.Fatal(err)
 	}
 	call(b, "POST", "/v1/sync/now", nil)
+	var now struct{ Revision string }
+	callAPI(t, b.h, "GET", "/v1/sync", nil, http.StatusOK, &now)
+	if _, rev := r.ConfigAt(); now.Revision != rev {
+		t.Errorf("the sync says revision %q, the settings %q", now.Revision, rev)
+	}
 	call(a, "POST", "/v1/sync/now", nil)
 	a.has(t, "One Two")
 	o, err := NewOffline(a.path, NewLog(t.Logf))
@@ -283,6 +289,14 @@ func TestStoppedRevisions(t *testing.T) {
 			t.Error("a revision that apps from before the sync do not expect")
 		}
 	}
+	revision := func() string {
+		var v struct{ Revision string }
+		callAPI(t, sw.devices.Over(off.Handler()), "GET", "/v1/sync", nil, http.StatusOK, &v)
+		return v.Revision
+	}
+	if rev := revision(); rev != "" {
+		t.Errorf("a revision %q before this device syncs", rev)
+	}
 	if err := sw.devices.s.Connect(control.Computer{Name: "Home", Addr: "127.0.0.1:1", Pin: "x"}); err != nil {
 		t.Fatal(err)
 	}
@@ -290,6 +304,9 @@ func TestStoppedRevisions(t *testing.T) {
 		cfg := map[string]any{}
 		callAPI(t, h, "GET", "/v1/config", nil, http.StatusOK, &cfg)
 		put := "/v1/config?revision=" + cfg["revision"].(string)
+		if rev := revision(); rev != cfg["revision"] {
+			t.Errorf("the sync says revision %q, the settings %q", rev, cfg["revision"])
+		}
 		came, now, _ := sw.devices.read()
 		came.Policies = append(came.Policies, config.Policy{ID: 50 + i, Name: "Came " + itoa(i), Action: config.ActionDirect, Domains: []string{"came.example"}})
 		if _, err := sw.devices.save(came, now); err != nil {
@@ -306,6 +323,26 @@ func TestStoppedRevisions(t *testing.T) {
 		if c, _, _ := sw.devices.read(); c.Policies[len(c.Policies)-1].Name != "Came "+itoa(i) || c.Mode != config.ModeConnected {
 			t.Errorf("%+v", c.Policies)
 		}
+	}
+}
+
+// A change that is undone gives the settings a revision of their own, not the one
+// they had before: apps follow the revisions from save to save.
+func TestStoppedRevisionsDiffer(t *testing.T) {
+	x := NewDeviceSync(saveConfig(t), NewLog(t.Logf))
+	defer x.Close()
+	seen := map[string]bool{}
+	for i := range 6 {
+		cfg, now, err := x.read()
+		if err != nil || seen[now] {
+			t.Fatalf("save %d: revision %q again (%v)", i, now, err)
+		}
+		seen[now] = true
+		cfg.Mode = []string{config.ModeConnected, config.ModeIsolated}[i%2]
+		if _, err := x.save(cfg, now); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(20 * time.Millisecond) // file times are this coarse on some systems
 	}
 }
 
