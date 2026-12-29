@@ -326,7 +326,11 @@ func checkSize(c *config.Config) error {
 	for _, x := range c.Extensions {
 		size += len(x.Code)
 	}
-	if len(c.Extensions) > config.MaxExtensions || size > config.MaxCodes {
+	return extensionsFit(len(c.Extensions), size)
+}
+
+func extensionsFit(count, size int) error {
+	if count > config.MaxExtensions || size > config.MaxCodes {
 		return ErrExtensionsTooLarge
 	}
 	return nil

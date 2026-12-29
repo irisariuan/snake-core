@@ -86,6 +86,9 @@ type round struct {
 
 // Do changes nothing that it is given.
 func (in Round) Do() (*Result, error) {
+	if err := in.move(); err != nil {
+		return nil, err
+	}
 	r := &round{Round: in, state: in.State}
 	settings := clone(in.Config)
 	if !hasExits(settings) {
@@ -206,9 +209,9 @@ func (in Round) Do() (*Result, error) {
 	if doc.ID == "" {
 		doc.ID = in.NewID()
 	}
-	doc.Count = 0
+	doc.Count, doc.Moved = 0, nil
 	if cloud != nil {
-		doc.Count = cloud.Count
+		doc.Count, doc.Moved = cloud.Count, cloud.Moved
 	}
 	if out.Uploads = !doc.same(in.Cloud); out.Uploads {
 		if before.Base != nil {
@@ -271,6 +274,27 @@ func (in Round) Do() (*Result, error) {
 	}
 	out.Shares = r.shares
 	return out, nil
+}
+
+// move has this device go on with the ids that the document has now for what it
+// knows by others (Doc.Moved).
+func (in *Round) move() (err error) {
+	if in.Cloud == nil || len(in.Cloud.Moved) == 0 {
+		return nil
+	}
+	if in.Config, err = renameIDs(in.Config, in.Cloud.Moved); err != nil {
+		return err
+	}
+	if in.State, err = renameIDs(in.State, in.Cloud.Moved); err != nil {
+		return err
+	}
+	type choices struct {
+		Shares           map[string]Share
+		Removing, Taking []Item
+	}
+	c, err := renameIDs(choices{in.Shares, in.Removing, in.Taking}, in.Cloud.Moved)
+	in.Shares, in.Removing, in.Taking = c.Shares, c.Removing, c.Taking
+	return err
 }
 
 func hasExits(c *config.Config) bool {
