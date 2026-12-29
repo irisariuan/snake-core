@@ -34,6 +34,7 @@ import (
 	"github.com/irisariuan/snake-core/shared/extension/reach"
 	mitm "github.com/irisariuan/snake-core/shared/intercept"
 	"github.com/irisariuan/snake-core/shared/snakeypair"
+	"github.com/irisariuan/snake-core/shared/synchome"
 	"github.com/irisariuan/snake-core/snakey"
 	"github.com/irisariuan/snake-core/wg"
 )
@@ -67,6 +68,9 @@ type Daemon struct {
 	// ctl lets controllers in (control.go). Its settings change before
 	// srvMu is taken.
 	ctl *control.Manager
+	// sync is the place where other devices leave what they share, off by
+	// default.
+	sync *synchome.Home
 	// browser is what the browser extension added (browser.go).
 	browser browserAdds
 	// pages is what it told of the pages (browserpages.go).
@@ -206,6 +210,7 @@ func StartLog(path string, sys platform.System, log *Log) (*Daemon, error) {
 	}
 	d.newServer()
 	d.newControl()
+	d.newSyncHome()
 	d.applying.Lock()
 	ids := d.swapConfig(cfg)
 	if d.cap, err = capture.New(sys.Device(), d.eng, capture.Options{}); err != nil {
@@ -227,6 +232,7 @@ func StartLog(path string, sys platform.System, log *Log) (*Daemon, error) {
 		}
 	}()
 	d.ctl.Start()
+	d.sync.Start()
 	d.startServer()
 	started = true
 	go func() {
@@ -250,6 +256,9 @@ func (d *Daemon) Close() {
 	d.waits.Close(ErrClosed)
 	if d.ctl != nil {
 		d.ctl.Close()
+	}
+	if d.sync != nil {
+		d.sync.Close()
 	}
 	if d.srv != nil {
 		d.srv.Close()

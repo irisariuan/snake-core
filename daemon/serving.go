@@ -24,7 +24,7 @@ import (
 var ServingRules = []string{
 	"Snake server (UDP)", "Snake server (TCP)", "Snake OpenVPN server",
 	"Snake pairing (TCP)", "Snake pairing (mDNS)", "Snake WireGuard server",
-	"Snake control (TCP)",
+	"Snake control (TCP)", "Snake sync (TCP)",
 }
 
 // The system's side of serving; tests replace them (setting the real
@@ -66,11 +66,14 @@ func (d *Daemon) serving(c *config.Server) {
 	// Rules change only when they differ from the last ones set (each
 	// change is several netsh runs); the first call clears what a
 	// helper that died left.
-	var ctl *control.Config
+	var ctl, sync *control.Config
 	if d.ctl != nil {
 		ctl = d.ctl.Config()
 	}
-	rules := firewallRules(c, ctl)
+	if d.sync != nil {
+		sync = d.sync.Config()
+	}
+	rules := firewallRules(c, ctl, sync)
 	if !d.rulesSet || !slices.EqualFunc(rules, d.rules, sameRule) {
 		if err := setInbound(ServingRules, rules); err != nil {
 			st.FirewallError = err.Error()
@@ -194,24 +197,27 @@ func sameRule(a, b inbound.Rule) bool {
 	return a.Name == b.Name && a.Program == b.Program && a.TCP == b.TCP && a.Any == b.Any && a.RemoteIP == b.RemoteIP && a.LocalIP == b.LocalIP && slices.Equal(a.Ports, b.Ports)
 }
 
-// firewallRules are the inbound rules c and ctl (either may be nil) need. The server's own ports
-// are meant to be reached from anywhere (devices away from home), on
-// every network profile (Windows puts new networks in Public); pairing
-// and managing this computer only from the local network (localOnly refuses
-// others too).
-func firewallRules(c *config.Server, ctl *control.Config) []inbound.Rule {
+// firewallRules are the inbound rules c, ctl and sync (any may be nil) need.
+// The server's own ports are meant to be reached from anywhere (devices away
+// from home), on every network profile (Windows puts new networks in Public);
+// pairing, managing this computer and syncing through it only from the local
+// network (localOnly refuses others too).
+func firewallRules(c *config.Server, ctl, sync *control.Config) []inbound.Rule {
 	var rules []inbound.Rule
-	controlled := ctl != nil && ctl.On
+	controlled, syncs := ctl != nil && ctl.On, sync != nil && sync.On
 	if c == nil {
 		c = &config.Server{}
 	}
-	if c.On || controlled {
+	if c.On || controlled || syncs {
 		if self, err := os.Executable(); err == nil {
 			rules = append(rules,
 				inbound.Rule{Name: ServingRules[3], Program: self, TCP: true, Ports: []int{pair.Port}, RemoteIP: "LocalSubnet"},
 				inbound.Rule{Name: ServingRules[4], Program: self, Ports: []int{5353}, RemoteIP: "LocalSubnet"})
 			if controlled {
 				rules = append(rules, inbound.Rule{Name: ServingRules[6], Program: self, TCP: true, Ports: []int{ctl.TCPPort()}, RemoteIP: "LocalSubnet"})
+			}
+			if syncs {
+				rules = append(rules, inbound.Rule{Name: ServingRules[7], Program: self, TCP: true, Ports: []int{sync.TCPPort()}, RemoteIP: "LocalSubnet"})
 			}
 		}
 	}

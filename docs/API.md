@@ -113,6 +113,26 @@ marked thing or rule under a new name gets the mark too. To remove a mark, send
 | `PUT /v1/computers/{id}`, `DELETE /v1/computers/{id}` | | Changes or forgets one |
 | `/v1/remote/{id}/{call...}` | | Sends any call marked C to that computer |
 
+## Syncing through this computer
+
+Other devices can leave what they share on a computer that is always on. They leave
+it encrypted, and the computer has no key for it. This is off by default, and no app
+shows it yet. It works while routing runs: when it is stopped or the computer sleeps,
+the devices wait. Unlike the Snake Server, this does not keep the computer awake.
+
+| Call | | What it does |
+|---|---|---|
+| `GET /v1/sync/home`, `PUT /v1/sync/home` | | May devices sync here (`{"on": true, "port": 7447}`, without `port` it is 7447), which ones do, and what is kept |
+| `DELETE /v1/sync/home/devices/{name}` | | Lets a device in no more |
+| `GET /v1/sync/home/pair`, `POST /v1/sync/home/pair` | | Waits for a device. Its icons are always entered, never compared |
+| `POST /v1/sync/home/pair/{id}/answer`, `POST /v1/sync/home/pair/{id}/cancel` | | The second stops waiting. The first is refused: no icons are compared here |
+| `POST /v1/sync/home/restore` | | Puts back an earlier copy: `{"tag": "…"}` |
+| `POST /v1/sync/home/clear` | | Forgets what is kept, with its copies. The devices keep theirs |
+
+The devices themselves use other calls, on TCP port 7447 and only from the local
+network. Each is known by its key, and these calls are all that it may do. They are
+described in `shared/synchome/api.go`.
+
 ## HTTPS interception
 
 What these calls show can hold passwords. It stays in memory, or for large bodies

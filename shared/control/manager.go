@@ -1,6 +1,7 @@
 package control
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"slices"
@@ -34,7 +35,31 @@ type ManagerOptions struct {
 	// This is what the person calls it in messages ("": this computer),
 	// Restart what to do once the file is mended ("": restart the helper).
 	This, Restart string
+	// For another list of devices with a server of its own than those that
+	// manage this computer: Kind is what they pair for (nil: pair.Control),
+	// Port the usual port (0: DefaultPort), and Words what it is called.
+	Kind  *pair.Kind
+	Port  int
+	Words Words
+	// Taken says why a port cannot be used (nil: none is in the way).
+	Taken func(port int) error
 }
+
+// Words are what a Manager says; %s is This.
+type Words struct {
+	// First asks to switch it on ("let devices manage %s first"), Off says
+	// that it went off meanwhile.
+	First, Off string
+	// Those are the devices ("the devices that may manage %s"), None says
+	// that one is not among them.
+	Those, None string
+}
+
+// noDevice is an ErrNoController in other words.
+type noDevice string
+
+func (e noDevice) Error() string        { return string(e) }
+func (e noDevice) Is(target error) bool { return target == ErrNoController }
 
 // Manager says who may manage this computer and lets them in: the settings
 // in their file, the Server, and pairing by icons.
@@ -65,13 +90,25 @@ func NewManager(o ManagerOptions) *Manager {
 	if o.Logf == nil {
 		o.Logf = func(string, ...any) {}
 	}
+	if o.Topic == "" {
+		o.Topic = "control"
+	}
 	if o.This == "" {
 		o.This = "this computer"
 	}
 	if o.Restart == "" {
 		o.Restart = "restart the helper"
 	}
-	return &Manager{o: o, srv: New(o.Options), conf: &Config{}}
+	if o.Kind == nil {
+		o.Kind = pair.Control
+	}
+	if o.Port == DefaultPort {
+		o.Port = 0
+	}
+	if o.Words == (Words{}) {
+		o.Words = Words{"let devices manage %s first", "managing %s was switched off", "the devices that may manage %s", ErrNoController.Error()}
+	}
+	return &Manager{o: o, srv: New(o.Options), conf: &Config{Port: o.Port}}
 }
 
 // Start loads the file and listens if it is on. A problem is logged and in
@@ -81,19 +118,20 @@ func (m *Manager) Start() {
 	defer m.change.Unlock()
 	c, err := Load(m.o.Path)
 	if err != nil {
-		m.o.Logf("control: %v", err)
+		m.o.Logf("%s: %v", m.o.Topic, err)
 		m.mu.Lock()
 		m.bad = err.Error()
 		m.mu.Unlock()
 		return
 	}
+	c.Port = cmp.Or(c.Port, m.o.Port)
 	if c.On && (c.Cert == "" || c.Key == "") { // switched on by hand
 		if err := c.Fill(m.o.Name()); err != nil {
-			m.o.Logf("control: %v", err)
+			m.o.Logf("%s: %v", m.o.Topic, err)
 			return
 		}
 		if err := c.Save(m.o.Path); err != nil {
-			m.o.Logf("control: %v", err)
+			m.o.Logf("%s: %v", m.o.Topic, err)
 		}
 	}
 	m.set(c)
@@ -129,20 +167,25 @@ func (m *Manager) View() View {
 	return View{On: c.On, Port: c.TCPPort(), Controllers: append([]Controller{}, c.Controllers...), Status: m.srv.Status(), FileError: bad}
 }
 
-// Set switches it on or off; port 0 is the default one.
+// Set switches it on or off; port 0 is the usual one.
 func (m *Manager) Set(on bool, port int) error {
 	if port == pair.Port {
 		return fmt.Errorf("port %d is where devices pair: choose another", port)
 	}
-	if port == DefaultPort {
+	if port = cmp.Or(port, m.o.Port); port == DefaultPort && m.o.Port == 0 {
 		port = 0
+	}
+	if on && m.o.Taken != nil {
+		if err := m.o.Taken(cmp.Or(port, DefaultPort)); err != nil {
+			return err
+		}
 	}
 	err := m.update(func(c *Config) error {
 		c.On, c.Port = on, port
 		return nil
 	})
 	if !on && err == nil {
-		m.o.Waits.Stop(pair.Control) // waits for Add, which changes the settings
+		m.o.Waits.Stop(m.o.Kind) // waits for Add, which changes the settings
 	}
 	return err
 }
@@ -153,11 +196,13 @@ func (m *Manager) Remove(name string) error {
 		n := len(c.Controllers)
 		c.Controllers = slices.DeleteFunc(c.Controllers, func(x Controller) bool { return strings.EqualFold(x.Name, name) })
 		if len(c.Controllers) == n {
-			return ErrNoController
+			return noDevice(m.say(m.o.Words.None))
 		}
 		return nil
 	})
 }
+
+func (m *Manager) say(words string) string { return strings.ReplaceAll(words, "%s", m.o.This) }
 
 // update changes a copy of the settings, saves it and applies it.
 func (m *Manager) update(change func(*Config) error) error {
@@ -167,7 +212,7 @@ func (m *Manager) update(change func(*Config) error) error {
 	c, bad := m.conf.Clone(), m.bad
 	m.mu.Unlock()
 	if bad != "" {
-		return fmt.Errorf("the file with the devices that may manage %s could not be read (%s): fix or remove it and %s", m.o.This, bad, m.o.Restart)
+		return fmt.Errorf("the file with %s could not be read (%s): fix or remove it and %s", m.say(m.o.Words.Those), bad, m.o.Restart)
 	}
 	if err := change(c); err != nil {
 		return err
@@ -200,12 +245,12 @@ func (m *Manager) PairWait(name string, enter bool) (snakeypair.Status, error) {
 	}
 	on := func() error {
 		if !m.Config().On {
-			return fmt.Errorf("let devices manage %s first", m.o.This)
+			return errors.New(m.say(m.o.Words.First))
 		}
 		return nil
 	}
 	o := m.o.Pair()
-	o.Kind, o.Enter, o.Allow, o.Control = pair.Control, enter, m.o.Allow, m.o.Control
+	o.Kind, o.Enter, o.Allow, o.Control = m.o.Kind, enter, m.o.Allow, m.o.Control
 	return m.o.Waits.Start(o, on, func(dev pair.Device, _ string) (string, string, func(), error) {
 		return m.Add(dev, name)
 	})
@@ -213,17 +258,17 @@ func (m *Manager) PairWait(name string, enter bool) (snakeypair.Status, error) {
 
 // PairStatus is the pairing in progress, or the last one.
 func (m *Manager) PairStatus(id string) (snakeypair.Status, error) {
-	return m.o.Waits.Status(pair.Control, id)
+	return m.o.Waits.Status(m.o.Kind, id)
 }
 
 // PairAnswer passes the person's verdict on an older device's icons.
 func (m *Manager) PairAnswer(id string, match bool) (snakeypair.Status, error) {
-	return m.o.Waits.Answer(pair.Control, id, match)
+	return m.o.Waits.Answer(m.o.Kind, id, match)
 }
 
 // PairCancel stops waiting.
 func (m *Manager) PairCancel(id string) (snakeypair.Status, error) {
-	return m.o.Waits.Cancel(pair.Control, id)
+	return m.o.Waits.Cancel(m.o.Kind, id)
 }
 
 // Add lets a paired device manage this computer. It returns the name it is
@@ -235,7 +280,7 @@ func (m *Manager) Add(dev pair.Device, name string) (string, string, func(), err
 	same := func(x Controller) bool { return auth.PinsEqual(x.Pin, dev.Pin) }
 	err := m.update(func(c *Config) error {
 		if !c.On {
-			return fmt.Errorf("managing %s was switched off", m.o.This)
+			return errors.New(m.say(m.o.Words.Off))
 		}
 		if !auth.ValidPin(dev.Pin) {
 			return errors.New("the device sent no valid key")
@@ -283,7 +328,7 @@ func (m *Manager) Add(dev pair.Device, name string) (string, string, func(), err
 			return nil
 		})
 		if err != nil && !errors.Is(err, ErrNoController) {
-			m.o.Logf("control: could not remove %s again: %v", name, err)
+			m.o.Logf("%s: could not remove %s again: %v", m.o.Topic, name, err)
 		}
 	}
 	return name, tk.String(), undo, nil

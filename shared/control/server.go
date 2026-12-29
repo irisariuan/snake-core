@@ -53,6 +53,8 @@ type Options struct {
 	// MaxBody).
 	Body int64
 	Logf func(string, ...any)
+	// Topic stands before its errors and lines in the log ("": control).
+	Topic string
 }
 
 // Status is how it goes.
@@ -90,6 +92,9 @@ type Server struct {
 
 // New makes a server that is off.
 func New(o Options) *Server {
+	if o.Topic == "" {
+		o.Topic = "control"
+	}
 	if o.Logf == nil {
 		o.Logf = func(string, ...any) {}
 	}
@@ -106,7 +111,7 @@ func (s *Server) Apply(c *Config) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
-		return errors.New("control: closed")
+		return errors.New(s.o.Topic + ": closed")
 	}
 	devs := make([]auth.Device, 0, len(c.Controllers))
 	for _, x := range c.Controllers {
@@ -192,12 +197,12 @@ func (s *Server) start() error {
 func (s *Server) listen() error {
 	id, err := tls.X509KeyPair([]byte(s.conf.Cert), []byte(s.conf.Key))
 	if err != nil {
-		return errors.New("control: this computer's key is not valid")
+		return errors.New(s.o.Topic + ": this computer's key is not valid")
 	}
 	lc := net.ListenConfig{Control: s.o.Control}
 	ln, err := lc.Listen(context.Background(), "tcp", ":"+strconv.Itoa(s.conf.TCPPort()))
 	if err != nil {
-		return fmt.Errorf("control: %w", err)
+		return fmt.Errorf("%s: %w", s.o.Topic, err)
 	}
 	l := newLimited(ln, s.o.Allow)
 	srv := &http.Server{
@@ -223,7 +228,7 @@ func (s *Server) listen() error {
 			return
 		}
 		s.halt()
-		s.o.Logf("control: %v; listening again", err)
+		s.o.Logf("%s: %v; listening again", s.o.Topic, err)
 		if !s.closed {
 			s.start()
 		}

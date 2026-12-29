@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/netip"
 	"os"
@@ -94,15 +95,24 @@ func (d *Daemon) newControl() {
 		Name:    computerName,
 		Waits:   &d.waits,
 		Pair:    func() snakeypair.WaitOptions { return d.waitOptions(d.pairServer()) },
-		Changed: func() { // the firewall's rules follow
-			d.srvMu.Lock()
-			defer d.srvMu.Unlock()
-			d.mu.Lock()
-			srv := d.srvConf
-			d.mu.Unlock()
-			d.serving(srv)
+		Changed: d.servesAnew,
+		Taken: func(port int) error {
+			if c := d.sync.Config(); c.On && c.TCPPort() == port {
+				return fmt.Errorf("port %d is where devices sync: choose another", port)
+			}
+			return nil
 		},
 	})
+}
+
+// servesAnew makes the firewall's rules follow who may connect.
+func (d *Daemon) servesAnew() {
+	d.srvMu.Lock()
+	defer d.srvMu.Unlock()
+	d.mu.Lock()
+	srv := d.srvConf
+	d.mu.Unlock()
+	d.serving(srv)
 }
 
 // controlAllowed: controllers pair and connect from this computer's
