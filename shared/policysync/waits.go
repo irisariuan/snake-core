@@ -1,0 +1,171 @@
+package policysync
+
+import (
+	"reflect"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/irisariuan/snake-core/shared/config"
+)
+
+// MITM rules that come from another device wait for the person's yes on each
+// device (config.Policy.MITMHeld), and what they agreed to before goes on
+// meanwhile (MITMAgreed).
+
+func useMITM(p *config.Policy) { p.MITMHeld, p.MITMAgreed = false, nil }
+
+// withListLines is the policy with the lines of its MITM lists behind its own.
+func withListLines(c *config.Config, p config.Policy) config.Policy {
+	if len(p.MITMLists) > 0 {
+		p.MITM = slices.Clone(p.MITM)
+		for _, n := range p.MITMLists {
+			if i := mitmList(c.MITMLists, n); i >= 0 {
+				p.MITM = append(p.MITM, c.MITMLists[i].Lines...)
+			}
+		}
+	}
+	return p
+}
+
+func mitmList(all []config.MITMList, name string) int {
+	return slices.IndexFunc(all, func(l config.MITMList) bool { return l.Name == name })
+}
+
+func ruleList(all []config.RuleList, name string) int {
+	return slices.IndexFunc(all, func(l config.RuleList) bool { return l.Name == name })
+}
+
+func sameContent(a, b []config.ContentRule) bool {
+	return len(a) == 0 && len(b) == 0 || reflect.DeepEqual(a, b)
+}
+
+// opensMore: p may open or change something that old, the same policy, did
+// not: it has other rules, or it is for other traffic and they are not only
+// names (content rules would change that traffic too). Both are given with the
+// lines of their lists.
+func opensMore(p, old config.Policy) bool {
+	if !slices.Equal(p.MITM, old.MITM) || !sameContent(p.Content, old.Content) {
+		return true
+	}
+	return !takesSame(p, old) && (p.TakesNothing() || len(p.Content) > 0 || !allPlain(p.MITM))
+}
+
+// takesSame: they are for the same traffic.
+func takesSame(p, old config.Policy) bool {
+	return p.AllTraffic == old.AllTraffic && slices.Equal(p.Apps, old.Apps) && slices.Equal(p.ExcludeApps, old.ExcludeApps) &&
+		slices.Equal(p.Domains, old.Domains) && slices.Equal(p.ASNs, old.ASNs) && slices.Equal(p.CIDRs, old.CIDRs) && slices.Equal(p.Lists, old.Lists)
+}
+
+func allPlain(lines []string) bool {
+	return !slices.ContainsFunc(lines, func(l string) bool { return !isPlainName(l) })
+}
+
+// isPlainName: the line is a name, or opens nothing: it says the same for any
+// traffic.
+func isPlainName(line string) bool {
+	return strings.HasPrefix(line, "!") || strings.HasPrefix(line, "#") || strings.IndexFunc(line, func(r rune) bool {
+		return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-' || r == '.')
+	}) < 0
+}
+
+// opensMoreHere: the MITM lines of p that only this device has now open or
+// change something else because of what came from the other devices: the round
+// did not see these lines. p is of the settings c, and was old in was.
+func opensMoreHere(c *config.Config, p config.Policy, was *config.Config, old config.Policy) bool {
+	mine := rulesHere(p).MITM
+	if len(mine) == 0 {
+		return false
+	}
+	// What waited is asked about again: the round decided without them.
+	if old.MITMHeld {
+		return true
+	}
+	led := setOf(was.Redirects(old))
+	return slices.ContainsFunc(c.Redirects(p), func(l string) bool { return !led[l] }) || !takesSame(p, old) && (p.TakesNothing() || !allPlain(mine))
+}
+
+// needsYes says whether the person has to agree to the MITM rules of p, which
+// is of the settings c, when it was old in the settings was (nil: it is new).
+func needsYes(c *config.Config, p config.Policy, was *config.Config, old *config.Policy) bool {
+	all := withListLines(c, p)
+	if len(p.MITM)+len(p.Content)+len(p.MITMLists) > 0 && (old == nil || old.MITMHeld || opensMore(all, withListLines(was, *old))) {
+		return true
+	}
+	// Nor where a redirect: rule leads a site that it opens, or what it opens by
+	// itself because of such a rule.
+	leads, led := c.Redirects(p), set{}
+	if old != nil {
+		led = setOf(was.Redirects(*old))
+	}
+	if (len(all.MITM) > 0 || p.MITMAuto) && slices.ContainsFunc(leads, func(l string) bool { return !led[l] }) {
+		return true
+	}
+	return p.MITMAuto && len(leads) > 0 && (old == nil || !old.MITMAuto || old.MITMHeld)
+}
+
+// agreedTo is what the MITM tab of a policy whose rules are used says.
+func agreedTo(c *config.Config, p config.Policy) config.MITMAgreed {
+	return config.MITMAgreed{Lines: withListLines(c, p).MITM, Content: p.Content, Auto: p.MITMAuto, Redirects: c.Redirects(p)}
+}
+
+func isEmpty(a config.MITMAgreed) bool { return len(a.Lines)+len(a.Content) == 0 && !a.Auto }
+
+// goingOn is the policy p of the settings c, whose rules wait, with what it
+// goes on with: what it used as old in the settings was. Where that is all it
+// says now, nothing has to wait any more.
+func goingOn(c *config.Config, p config.Policy, was *config.Config, old *config.Policy) config.Policy {
+	if old == nil {
+		return p
+	}
+	var a config.MITMAgreed
+	if !old.MITMHeld {
+		a = agreedTo(was, *old)
+	} else if old.MITMAgreed != nil {
+		a = *old.MITMAgreed
+	}
+	// What is in its rule lists is traffic too.
+	inLists := func(c *config.Config) (out [][]string) {
+		for _, n := range p.Lists {
+			var all []string
+			if i := ruleList(c.RuleLists, n); i >= 0 {
+				l := c.RuleLists[i]
+				all = slices.Concat(l.Domains, l.CIDRs)
+				for _, n := range l.ASNs {
+					all = append(all, strconv.Itoa(n))
+				}
+			}
+			out = append(out, all)
+		}
+		return out
+	}
+	if !takesSame(p, *old) || !slices.EqualFunc(inLists(c), inLists(was), slices.Equal) {
+		// Only rules that are names of sites say the same for other traffic.
+		a.Content = nil
+		a.Lines = filter(a.Lines, isPlainName)
+		if p.TakesNothing() {
+			a = config.MITMAgreed{}
+		}
+	}
+	now, known := agreedTo(c, p), setOf(a.Redirects)
+	if !isEmpty(a) && slices.Equal(now.Lines, a.Lines) && sameContent(now.Content, a.Content) && (a.Auto || !now.Auto) &&
+		!slices.ContainsFunc(now.Redirects, func(r string) bool { return !known[r] }) {
+		useMITM(&p)
+	} else if isEmpty(a) && old.MITMAgreed == nil {
+		p.MITMAgreed = nil
+	} else {
+		p.MITMAgreed = &a
+	}
+	return p
+}
+
+// undecided: the list l came with other lines while a version waited in was, or
+// with the version that was turned down there. Accepting all that comes in is
+// no yes to these.
+func undecided(l, was config.MITMList) bool {
+	return was.Waiting != nil && !slices.Equal(was.Lines, l.Lines) || was.Skipped != "" && was.Skipped == config.LinesMark(l.Lines)
+}
+
+func intersects(names []string, s set) bool {
+	return slices.ContainsFunc(names, func(n string) bool { return s[n] })
+}

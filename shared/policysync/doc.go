@@ -1,11 +1,15 @@
 // Package policysync makes the policies on a person's devices the same: the
-// document that they share, and what becomes of it when several devices
-// changed something. It is what SnakeKit's Sync folder (snake-app) does
-// through iCloud, for every place where such a document can lie. Both must
-// come to the same result: a change here belongs there too, and
-// TestSameAsSwift compares them. Different on purpose: this reads no document
-// from before exits, writes names (but those of extensions) in one Unicode form, has a fixed order where
-// Swift takes that of a dictionary, and adds English words to a name.
+// document that they share, what becomes of it when several devices changed
+// something (Merge), and what a device does to keep up with it (Round). It is
+// what SnakeKit's Sync folder (snake-app) does through iCloud, for every place
+// where such a document can lie. It has no part in how the document gets there
+// or is sealed.
+//
+// Both must come to the same result: a change here belongs there too, and
+// TestSameAsSwift and TestRoundsAsSwift compare them. Different on purpose:
+// this reads no document from before exits, writes names (but those of
+// extensions) in one Unicode form, has a fixed order where Swift takes that of
+// a dictionary, and adds English words to a name.
 package policysync
 
 import (
@@ -184,7 +188,7 @@ func Read(data []byte) (*Doc, error) {
 	}
 	for k := range kinds {
 		list, seen := d.list(k), set{}
-		for _, f := range *list {
+		for i, f := range *list {
 			if trim(f.text(k.key())) == "" || k == profiles && trim(f.text("name")) == "" {
 				return nil, ErrUnreadable
 			}
@@ -194,6 +198,8 @@ func Read(data []byte) (*Doc, error) {
 			// Marks of a device are its own.
 			delete(f, "only_here")
 			delete(f, "rules_here")
+			// What is empty says nothing.
+			(*list)[i] = f.tidied()
 		}
 		*list = slices.DeleteFunc(*list, func(f Fields) bool { return !seen.insert(f.text(k.key())) })
 	}

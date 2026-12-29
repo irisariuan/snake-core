@@ -31,19 +31,20 @@ type Origin struct {
 }
 
 const (
-	maxExtensions = 64
-	// MaxCode is the longest code of one extension and maxCodes that of all,
+	// MaxExtensions is how many there can be.
+	MaxExtensions = 64
+	// MaxCode is the longest code of one extension and MaxCodes that of all,
 	// in bytes.
 	MaxCode  = 256 << 10
-	maxCodes = 1 << 20
+	MaxCodes = 1 << 20
 	// maxCodeLines bounds what it takes to show what changed in it.
 	maxCodeLines = 20000
 )
 
 // CheckExtensions says what is wrong with the extensions of settings.
 func CheckExtensions(all []Extension) error {
-	if len(all) > maxExtensions {
-		return fmt.Errorf("there are %d extensions: %d are the most", len(all), maxExtensions)
+	if len(all) > MaxExtensions {
+		return fmt.Errorf("there are %d extensions: %d are the most", len(all), MaxExtensions)
 	}
 	seen, size := map[string]bool{}, 0
 	for _, x := range all {
@@ -66,8 +67,8 @@ func CheckExtensions(all []Extension) error {
 		}
 		size += len(x.Code)
 	}
-	if size > maxCodes {
-		return fmt.Errorf("the code of all extensions together is too long: %d KB are the most", maxCodes>>10)
+	if size > MaxCodes {
+		return fmt.Errorf("the code of all extensions together is too long: %d KB are the most", MaxCodes>>10)
 	}
 	return nil
 }
