@@ -107,6 +107,21 @@ func TestRulesOfSeveralLines(t *testing.T) {
 	}
 }
 
+// A copy of a policy that is only here, or of one of its rules.
+func TestCopiedFromOnlyHere(t *testing.T) {
+	was := onlyHereConfig()
+	c := unmarked(was)
+	c.Policies = append(c.Policies, Policy{ID: 4, Name: "a copy", Domains: []string{"a.example"}})
+	c.Policies[2].Domains = append(c.Policies[2].Domains, "b.example")
+	c.KeepOnlyHere(was)
+	if h := c.Policies[3].RulesHere; h == nil || !slices.Equal(h.Domains, []string{"a.example"}) {
+		t.Errorf("the copy: %+v", h)
+	}
+	if h := c.Policies[2].RulesHere; h == nil || !slices.Equal(h.Domains, []string{"here.example", "b.example"}) {
+		t.Errorf("the rule: %+v", h)
+	}
+}
+
 // Exits and profiles that are made of what is only here are only here too.
 func TestMadeOnlyHere(t *testing.T) {
 	c := Default()

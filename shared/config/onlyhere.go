@@ -37,7 +37,7 @@ func (p *Policy) tidyHere() {
 // markHere marks the rules that are in h. With was, the policy as it was before
 // a program that does not know the marks changed it, the new ones count too:
 // all of a list where a marked one is gone, as it can be the same rule, edited,
-// and those that had a mark in any policy (all).
+// and those that were only here in any policy (all).
 func (p *Policy) markHere(h *RulesHere, was *Policy, all *RulesHere) {
 	p.RulesHere = nil
 	if h == nil && all == nil {
@@ -154,7 +154,10 @@ func (c *Config) KeepOnlyHere(was *Config) {
 	all := &RulesHere{}
 	for i := range was.Policies {
 		p := &was.Policies[i]
-		if before[p.ID] = p; p.RulesHere != nil {
+		before[p.ID] = p
+		if was.isOnlyHere(p) {
+			all.add(&RulesHere{Domains: siteRules(p.Domains), ASNs: p.ASNs, CIDRs: p.CIDRs, Apps: p.Apps, ExcludeApps: p.ExcludeApps, MITM: p.MITM})
+		} else if p.RulesHere != nil {
 			all.add(p.RulesHere)
 		}
 	}
