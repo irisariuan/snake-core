@@ -21,6 +21,7 @@ type groups struct {
 	notices       int
 	// known: the devices of each group write the history.
 	knownApple, knownHome bool
+	linkName              string
 }
 
 func newGroups(seed uint64) *groups {
@@ -80,7 +81,7 @@ func (g *groups) join(t *testing.T, stop int) bool {
 		}
 		saved = append(saved, sorted(there.Tunnels)...)
 	}
-	l, err := Link{State: g.link, Cloud: cloud, Home: home, Saved: saved, Safe: openSafe{"k"}, Device: "the link", NewID: g.newID}.Do()
+	l, err := Link{State: g.link, Cloud: cloud, Home: home, Saved: saved, Safe: openSafe{"k"}, Device: "the link" + g.linkName, NewID: g.newID}.Do()
 	if err != nil {
 		t.Fatal(err)
 	}

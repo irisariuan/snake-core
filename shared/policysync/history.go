@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"golang.org/x/text/unicode/norm"
 )
 
 // History says of each part of a document which change gave it its value, or took
@@ -236,8 +238,9 @@ func (d *Doc) adopt(was *Doc, c change, newID func() string) {
 // common is what mine and theirs both come from, as far as a Merge has to know:
 // where only one of them changed a part, it has the other one's value, and where
 // both did, one that neither has. Where the histories say that both did, had (nil:
-// there is none) knows better: it is what both came from once. alone: nobody
-// joined the two since, so that holds also for what one of them lacks.
+// there is none) can know better: it is what both came from once. It counts only
+// if it is the last that they had in common (alone: nobody else joined them since),
+// or it would hide that both changed something.
 func common(mine, theirs, had *Doc, alone bool) *Doc {
 	d := &Doc{Format: Format, Tunnels: map[string]Tunnel{}, Routers: map[string]string{}}
 	here, there, before := mine.parts(), theirs.parts(), had.clone().parts()
@@ -250,7 +253,7 @@ func common(mine, theirs, had *Doc, alone bool) *Doc {
 			was[p] = v // or taken out here
 		case both && theirs.History.knows(mine.History.of(p)):
 			was[p] = x
-		case ok && (both || alone):
+		case ok && alone:
 			was[p] = old
 		case !both && mine.History.gone[p].n > 0 && !theirs.History.knows(mine.History.gone[p]):
 			was[p] = neither(v)
@@ -456,6 +459,9 @@ func (h *History) UnmarshalJSON(data []byte) error {
 				if err1 != nil || err2 != nil || i < 0 || i >= len(s.Writers) || c < 1 || c > s.Seen[i] {
 					return false
 				}
+				if slices.Contains([]string{"folders", "lists", "mitm_lists"}, at[0]) && len(at) > 1 {
+					at[1] = norm.NFC.String(at[1]) // as the names are read (spelled)
+				}
 				to[part(at...)] = change{s.Writers[i], c}
 			default:
 				return false
@@ -465,6 +471,13 @@ func (h *History) UnmarshalJSON(data []byte) error {
 	}
 	if !read(h.at, s.At, nil) || !read(h.gone, s.Gone, nil) {
 		return ErrUnreadable
+	}
+	for p := range h.gone {
+		// Only what is in a thing.
+		names := namesOf(p)
+		if len(names) < 3 || names[0] != "global" && names[0] != "dns" && !slices.Contains(partKinds[:], names[0]) {
+			return ErrUnreadable
+		}
 	}
 	return nil
 }

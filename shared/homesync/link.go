@@ -38,6 +38,18 @@ type due struct {
 	State   policysync.LinkState `json:"state"`
 }
 
+// links are all that this link remembers.
+func (k *kept) links() (all []*policysync.LinkState) {
+	all = append(all, k.Link)
+	if k.Sent != nil {
+		all = append(all, k.Sent.Link)
+	}
+	if k.Due != nil {
+		all = append(all, &k.Due.State)
+	}
+	return all
+}
+
 // Joined is what comes of Join.
 type Joined struct {
 	// Doc is what iCloud should have now, not sealed; nil: it has that already.
@@ -174,6 +186,12 @@ func (s *Sync) join(ctx context.Context, data []byte, saved []string, anew bool)
 		}
 	}
 	in.Line = a.Line
+	// Also what was only sent: nobody may count like that twice.
+	for _, was := range k.links() {
+		if was != nil {
+			in.State.Counted = max(in.State.Counted, was.Counted)
+		}
+	}
 	var l *policysync.Linked
 	if err := s.caught(func() (err error) { l, err = in.Do(); return err }); err != nil {
 		return cannot(err)

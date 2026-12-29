@@ -45,6 +45,8 @@ type State struct {
 	Saved []string `json:"saved,omitempty"`
 	// Device is what the document calls this device.
 	Device string `json:"device,omitempty"`
+	// Counted is the highest number that this device gave a change (History).
+	Counted int64 `json:"counted,omitempty"`
 	// Own are the tunnels that an exit (its uid) used for this device alone.
 	Own map[string][]string `json:"own,omitempty"`
 	// Here is what was kept on this device.

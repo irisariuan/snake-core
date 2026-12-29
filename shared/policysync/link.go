@@ -51,6 +51,9 @@ type LinkState struct {
 	// CloudAt and HomeAt are the versions of the two that go with it.
 	CloudAt VersionOf `json:"cloud_at"`
 	HomeAt  VersionOf `json:"home_at"`
+	// Counted is the highest number that this link gave a change. It stays also
+	// where the caller begins with an empty one.
+	Counted int64 `json:"counted,omitempty"`
 }
 
 // VersionOf names one version of a document.
@@ -126,7 +129,11 @@ func (in Link) Do() (*Linked, error) {
 		by = in.NewID() // it does not say how far this link had counted
 	}
 	// Each of the three is a writer: none of them knows what the others did.
-	change := func(by string) change { return nextOf(by, cloud.History, home.History, base.clone().History) }
+	change := func(by string) change {
+		c := nextOf(by, cloud.History, home.History, base.clone().History)
+		c.n = max(c.n, in.State.Counted+1)
+		return c
+	}
 	ofCloud, ofHome, c := change(by+" cloud"), change(by+" home"), change(by)
 	cloud.adopt(base, ofCloud, in.NewID)
 	home.adopt(base, ofHome, in.NewID)
@@ -165,7 +172,12 @@ func (in Link) Do() (*Linked, error) {
 	if err := checkExtensions(m.Doc); err != nil {
 		return nil, err
 	}
-	m.Doc.History = m.Doc.stamped(c, in.Cloud, mine)
+	if told {
+		m.Doc.History = m.Doc.stamped(c, in.Cloud, mine)
+	} else {
+		// iCloud's is only what this link made of it: another one has others.
+		m.Doc.History = m.Doc.stamped(c, mine, in.Cloud)
+	}
 	out := &Linked{Notices: m.Notices}
 	of := func(was *Doc) *Doc {
 		d := m.Doc.clone()
@@ -227,6 +239,8 @@ func (in Link) Do() (*Linked, error) {
 		out.Half.CloudAt = in.State.CloudAt // still to be known, if Cloud does not arrive
 	}
 	out.Done = LinkState{Base: out.Cloud.bare(), CloudAt: out.Cloud.Version(), HomeAt: out.Home.Version()}
+	out.Half.Counted = max(ofCloud.n, ofHome.n, c.n)
+	out.Done.Counted = out.Half.Counted
 	return out, nil
 }
 

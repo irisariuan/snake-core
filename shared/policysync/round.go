@@ -1,10 +1,9 @@
 package policysync
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"maps"
 	"slices"
+	"strings"
 
 	"github.com/irisariuan/snake-core/shared/config"
 )
@@ -241,7 +240,7 @@ func (in Round) Do() (*Result, error) {
 	}
 	if out.Uploads {
 		if doc.History = nil; in.History {
-			doc.History = in.history(doc, before.Base, r.state.Device)
+			doc.History, r.state.Counted = in.history(doc, before.Base, r.state.Device)
 		}
 	}
 	out.Doc = doc
@@ -262,7 +261,7 @@ func (in Round) Do() (*Result, error) {
 		}
 	}
 
-	s := State{Links: links, Picked: map[string]string{}, Vault: r.state.Vault, Saved: r.state.Saved, Device: r.state.Device, Own: r.own.all(final)}
+	s := State{Links: links, Picked: map[string]string{}, Vault: r.state.Vault, Saved: r.state.Saved, Device: r.state.Device, Counted: r.state.Counted, Own: r.own.all(final)}
 	for ref, id := range r.state.Picked {
 		if links[ref] == id {
 			s.Picked[ref] = id
@@ -330,12 +329,11 @@ func (in *Round) move() (err error) {
 }
 
 // history is that of the document that goes in the place of Cloud.
-func (in Round) history(doc, last *Doc, device string) *History {
+func (in Round) history(doc, last *Doc, device string) (*History, int64) {
 	was, base := in.Cloud.clone(), last.clone()
 	// The count of a device begins again in another document or line, so it is
 	// another writer there.
-	sum := sha256.Sum256([]byte(part(device, doc.ID, in.Line)))
-	by := hex.EncodeToString(sum[:10])
+	by := strings.TrimSuffix(device+"@"+doc.ID+"@"+in.Line, "@")
 	if in.Cloud == nil || doc.ID != in.Cloud.ID || was.History != nil && was.History.Line != "" && was.History.Line != in.Line {
 		// Begun anew, or it goes on from an earlier copy.
 		was = nil
@@ -347,15 +345,12 @@ func (in Round) history(doc, last *Doc, device string) *History {
 		by = in.NewID()
 		was.adopt(base, change{by, 1}, in.NewID)
 	}
-	d := doc.clone()
+	d, c := doc.clone(), nextOf(by, was.clone().History, base.clone().History)
+	c.n = max(c.n, in.State.Counted+1)
 	d.History = nil
-	if was == nil {
-		d.adopt(nil, change{}, in.NewID)
-	} else {
-		d.adopt(was, nextOf(by, was.History, base.clone().History), in.NewID)
-	}
+	d.adopt(was, c, in.NewID)
 	d.History.Line = in.Line
-	return d.History
+	return d.History, c.n
 }
 
 func hasExits(c *config.Config) bool {

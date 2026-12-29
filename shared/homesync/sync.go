@@ -772,7 +772,7 @@ func (s *Sync) try(ctx context.Context) (again bool, err error) {
 			// were taken out since can be there again: who put the copy back did
 			// that, and they stay sealed.
 			was := in.State
-			in.State = policysync.State{Links: was.Links, Picked: was.Picked, Vault: was.Vault, Saved: was.Saved, Device: was.Device, Own: was.Own}
+			in.State = policysync.State{Links: was.Links, Picked: was.Picked, Vault: was.Vault, Saved: was.Saved, Device: was.Device, Counted: was.Counted, Own: was.Own}
 		}
 	}
 	in.State = k.Tunnel.with(in.State, k.Paused)

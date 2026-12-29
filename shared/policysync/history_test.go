@@ -196,6 +196,7 @@ func TestHistoryRead(t *testing.T) {
 		`{"writers":["a"],"seen":[1],"at":{"tunnels":{"x":"0.2"}}}`,
 		`{"writers":["a"],"seen":[1],"at":{"tunnels":{"x":"1.1"}}}`,
 		`{"writers":["a"],"seen":[1],"at":{"tunnels":{"x":3}}}`,
+		`{"writers":["a"],"seen":[1],"at":{},"gone":{"tunnels":{"x":"0.1"}}}`,
 	} {
 		if json.Unmarshal([]byte(bad), &History{}) == nil {
 			t.Error("it reads", bad)
@@ -284,26 +285,64 @@ func TestHistoryBegins(t *testing.T) {
 // A device whose answer got lost begins again after an app that knows no
 // history: it counts anew, not as before.
 func TestHistoryCountsOnce(t *testing.T) {
+	for _, begins := range []bool{false, true} {
+		g, a, o := joinedAll(t, bank("a.example"))
+		old, third := &device{config: settings()}, &device{config: settings()}
+		for _, d := range []*device{old, third} {
+			if err := d.config.Validate(); err != nil {
+				t.Fatal(err)
+			}
+			g.others.devices = append(g.others.devices, d)
+		}
+		g.settle(t)
+		before := o.state
+		o.config.Policies = append(o.config.Policies, blocking(8, "First"))
+		g.round(t, g.others, o)
+		// It kept what Pulled says before it sent the document.
+		before.Counted = o.state.Counted
+		o.state = before
+		g.join(t, 0)
+		g.round(t, g.others, old)
+		old.config.Policies = append(old.config.Policies, blocking(20, "Old"))
+		g.round(t, g.others, old)
+		g.others.cloud.History = nil
+		if begins {
+			// It is there again, by one that has not heard of the first change.
+			third.config.Policies = append(third.config.Policies, blocking(30, "Third"))
+			g.round(t, g.others, third)
+		}
+		o.config.Policies = append(o.config.Policies, blocking(9, "Second"))
+		g.settle(t)
+		want := "Bank a.example; First first.example; Old old.example; Second second.example"
+		if begins {
+			want += "; Third third.example"
+		}
+		if got := policiesOf(a.config); got != want {
+			t.Error(got)
+		}
+	}
+}
+
+// What a link remembers does not count once another one joined the two: it would
+// hide that both changed something.
+func TestHistoryOldMemory(t *testing.T) {
 	g, a, o := joinedAll(t, bank("a.example"))
-	old := &device{config: settings()}
-	if err := old.config.Validate(); err != nil {
+	old := g.link
+	g.linkName, g.link = "another", LinkState{}
+	a.config.Policies[0].Exit = directID
+	g.settle(t)
+	a.config.Policies[0].Exit = blockID
+	o.config.Exits = append(o.config.Exits, config.Exit{ID: "q", Name: "Q", Kind: config.ExitDirect})
+	o.config.Policies[0].Exit = "q"
+	if err := o.config.Validate(); err != nil {
 		t.Fatal(err)
 	}
-	g.others.devices = append(g.others.devices, old)
+	g.linkName, g.link = "", old
 	g.settle(t)
-	before := o.state
-	o.config.Policies = append(o.config.Policies, blocking(8, "First"))
-	g.round(t, g.others, o)
-	o.state = before
-	g.join(t, 0)
-	g.round(t, g.others, old)
-	old.config.Policies = append(old.config.Policies, blocking(20, "Old"))
-	g.round(t, g.others, old)
-	g.others.cloud.History = nil
-	o.config.Policies = append(o.config.Policies, blocking(9, "Second"))
-	g.settle(t)
-	if got := policiesOf(a.config); got != "Bank a.example; First first.example; Old old.example; Second second.example" {
-		t.Error(got)
+	for _, d := range []*device{a, o} {
+		if p := d.config.Policies; len(p) != 2 || p[0].Exit != blockID || !p[0].Enabled || p[1].Enabled || g.notices != 1 {
+			t.Errorf("%+v, %d notices", p, g.notices)
+		}
 	}
 }
 
