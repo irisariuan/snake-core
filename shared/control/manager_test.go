@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/irisariuan/snake-core/shared/internal/testport"
 	"github.com/irisariuan/snake-core/shared/snakeypair"
 	"github.com/irisariuan/snakey-protocol/snakey/auth"
 	"github.com/irisariuan/snakey-protocol/snakey/pair"
@@ -53,12 +54,7 @@ func TestManager(t *testing.T) {
 		}
 	}
 	call(mux, "POST", "/v1/control/pair", `{"colors":true}`, http.StatusConflict, "let devices manage this router first")
-	ln, err := net.Listen("tcp", ":0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	ln.Close()
-	if err := m.Set(true, ln.Addr().(*net.TCPAddr).Port); err != nil || changed != 1 {
+	if err := m.Set(true, testport.Free(t, 1)); err != nil || changed != 1 {
 		t.Fatalf("switched on: %v, %d changes", err, changed)
 	}
 	call(mux, "GET", "/v1/control/pair", "", http.StatusNotFound, "no pairing")
