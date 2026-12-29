@@ -108,8 +108,12 @@ func (o *Offline) savedLocked() (_ *config.Config, _ string, err error) {
 		// What is wrong may name what is in them.
 		return nil, "", errors.New("the settings of this device cannot be read")
 	}
+	return cfg, fileRevision(b), nil
+}
+
+func fileRevision(b []byte) string {
 	sum := sha256.Sum256(b)
-	return cfg, hex.EncodeToString(sum[:]), nil
+	return hex.EncodeToString(sum[:])
 }
 
 // ConfigAt is Config and its revision.
