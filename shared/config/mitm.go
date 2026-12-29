@@ -65,8 +65,9 @@ type MITM struct {
 	// AcceptIncoming has rules that come from elsewhere used at once, where
 	// they would wait for the person's yes: redirect: rules that a followed
 	// router changes, and in the apps new versions of MITMLists and rules
-	// from the person's other devices. What waits already goes on waiting,
-	// and what a computer that manages this one sends waits always.
+	// from the person's other devices. What waits already goes on waiting.
+	// What a computer that manages this one had a part in waits always, and
+	// so do the rules of a policy whose id the router used for another one.
 	AcceptIncoming bool `json:"accept_incoming,omitempty"`
 }
 

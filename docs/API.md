@@ -115,8 +115,10 @@ it is switched off or nobody looked for 10 minutes.
 
 A `redirect:` rule that a followed router changes has the policy's interception
 rules wait for the person's yes. With `mitm.accept_incoming` it is used at once, as
-the apps then do with rules from other devices and new versions of lists. Rules that
-a managing computer changes wait in any case.
+the apps then do with rules from other devices and new versions of lists. What waits
+already goes on waiting. Rules still wait where a managing computer changed the
+`redirect:` rule or the router's policies, or had this device follow the router, and
+where the router now uses a policy's number for another one.
 
 | Call | | What it does |
 |---|---|---|

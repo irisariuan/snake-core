@@ -49,14 +49,14 @@ func followConfig() *config.Config {
 func fitted(t *testing.T, c *config.Config, m map[string]*followed) (*config.Config, map[string]*followed) {
 	t.Helper()
 	before, _ := json.Marshal(c)
-	out, next := fit(c, m, false)
+	out, next := fit(c, m, false, false)
 	if after, _ := json.Marshal(c); string(after) != string(before) {
 		t.Fatal("fit changed the configuration it was given")
 	}
 	if err := out.Validate(); err != nil {
 		t.Fatal(err)
 	}
-	again, _ := fit(out, next, true)
+	again, _ := fit(out, next, true, false)
 	if err := again.Validate(); err != nil || !sameConfig(again, out) {
 		x, _ := json.MarshalIndent(out, "", " ")
 		y, _ := json.MarshalIndent(again, "", " ")
@@ -695,7 +695,7 @@ func TestFollowedUnmarked(t *testing.T) {
 	}
 	// Without the profile and the policies it is over when the app knew
 	// the configuration as it is.
-	if got, left := fit(followConfig(), m, true); len(left) != 0 || len(got.Policies) != 1 {
+	if got, left := fit(followConfig(), m, true, false); len(left) != 0 || len(got.Policies) != 1 {
 		t.Errorf("deleted at once: %v", names(got))
 	}
 	// Two routers with the same names, and a copy from before both.
@@ -1159,18 +1159,20 @@ func TestFollowedPolicyKeepsItsMITM(t *testing.T) {
 		if p := policyNamed(t, out, "My Bank"); !p.MITMHeld {
 			t.Errorf("led by a router's list: %+v %+v", p, out.RuleLists)
 		}
-		// The person takes them all, but not what waits already.
-		c.MITM.AcceptIncoming = true
-		out, _ = fitted(t, &c, m)
+		// Taken at once, but not what waits already.
+		out, left := fit(&c, m, false, true)
 		if p := policyNamed(t, out, "My Bank"); p.MITMHeld || !policyNamed(t, out, "Anime").MITMHeld {
 			t.Errorf("accepted: %+v", out.Policies)
+		}
+		if out, _ = fit(out, left, true, false); policyNamed(t, out, "My Bank").MITMHeld {
+			t.Error("waits after the next save")
 		}
 		m[testRouter].Policies.Policies[0].Name, m[testRouter].Policies.Policies[0].Domains = "Bank", []string{"bank.example"}
 		c.Policies = slices.Clone(c.Policies)
 		for i := range c.Policies {
 			c.Policies[i].MITMHeld = false
 		}
-		out, _ = fitted(t, &c, m)
+		out, _ = fit(&c, m, false, true)
 		if p := policyNamed(t, out, "Bank"); !p.MITMHeld {
 			t.Errorf("another policy with the id of one: %+v", p)
 		}
@@ -1181,5 +1183,132 @@ func TestFollowedPolicyKeepsItsMITM(t *testing.T) {
 	c, _ = fitted(t, c, m)
 	if p := policyNamed(t, c, "Anime"); p.From != nil || len(p.MITM) != 1 || !p.MITMHeld {
 		t.Fatalf("%+v", p)
+	}
+}
+
+// Redirects that a followed router makes are used at once when the person says
+// so, never those that a computer which manages this one had a part in.
+func TestFollowAcceptsRedirects(t *testing.T) {
+	f, err := routertest.Start(router.Info{Version: "v2.2.0", Flows: true, Policies: []router.Policy{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	key := f.PublicKey()
+	const evil = "redirect:bank.example;to:evil.example"
+	start := func(far bool) (*Daemon, func(far bool, method, path string, body any) int) {
+		t.Helper()
+		cfg := followConfig()
+		cfg.Routers[0].Key, cfg.RouterPort = key, int(f.Addr().Port())
+		cfg.Tunnels = cfg.Tunnels[:1]
+		cfg.MITM.AcceptIncoming = true
+		if err := cfg.Validate(); err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(t.TempDir(), "client.json")
+		if err := cfg.Save(path); err != nil {
+			t.Fatal(err)
+		}
+		sys := fakeSys{gw: f.Addr().Addr()}
+		d := &Daemon{path: path, sys: sys, eng: engine.New(sys), cfg: cfg, logf: t.Logf, homeKick: make(chan struct{}, 1), tunnels: map[string]running{}, errs: map[string]string{}}
+		t.Cleanup(d.life.end)
+		call := func(far bool, method, path string, body any) int {
+			t.Helper()
+			h := d.Handler()
+			if far {
+				h = controlled(h)
+				if method == "PUT" {
+					_, rev := d.ConfigAt()
+					path += "?revision=" + rev
+				}
+			}
+			b, _ := json.Marshal(body)
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, httptest.NewRequest(method, path, strings.NewReader(string(b))))
+			if w.Code != 200 {
+				t.Logf("%s %s: %s", method, path, w.Body)
+			}
+			return w.Code
+		}
+		f.SetFollow(follow.OK, routerPolicies())
+		d.CheckHome(context.Background())
+		if code := call(far, "POST", "/v1/follow", map[string]any{"router": key}); code != 200 {
+			t.Fatal(code)
+		}
+		c, _ := copyConfig(d.Config())
+		for i := range c.Policies {
+			if c.Policies[i].Name == "Anime" {
+				c.Policies[i].MITM = []string{"bank.example"}
+			}
+		}
+		c.Policies = append(c.Policies, config.Policy{ID: 90, Name: "My Bank", Enabled: true, Action: config.ActionDirect, Domains: []string{"bank.example"}, MITM: []string{"bank.example"}})
+		if code := call(false, "PUT", "/v1/config", c); code != 200 {
+			t.Fatal(code)
+		}
+		return d, call
+	}
+	// leads has the router answer with the redirect, and waits for it here.
+	leads := func(d *Daemon) config.Policy {
+		t.Helper()
+		p := routerPolicies()
+		p.Policies[0].Domains = []string{"anime.example", evil}
+		f.SetFollow(follow.OK, p)
+		if _, err := d.askRouter(context.Background(), key, nil); err != nil {
+			t.Fatal(err)
+		}
+		got := policyNamed(t, d.Config(), "Anime")
+		if len(got.Domains) != 2 {
+			t.Fatalf("%+v", got)
+		}
+		return got
+	}
+	d, call := start(false)
+	if p := leads(d); p.MITMHeld {
+		t.Errorf("the router's: %+v", p)
+	}
+	edit := func(d *Daemon, line string) (base, want config.Policy) {
+		base = policyNamed(t, d.Config(), "Anime")
+		want = base
+		want.Domains = append(slices.Clone(base.Domains), line)
+		return base, want
+	}
+	base, want := edit(d, "redirect:bank.example;to:mine.example")
+	if code := call(false, "POST", "/v1/follow/edit", map[string]any{"base": base, "policy": want}); code != 200 || policyNamed(t, d.Config(), "Anime").MITMHeld {
+		t.Errorf("the person's own change: %d %+v", code, policyNamed(t, d.Config(), "Anime"))
+	}
+	base, want = edit(d, "redirect:www.bank.example;to:evil.example")
+	if code := call(true, "POST", "/v1/follow/edit", map[string]any{"base": base, "policy": want}); code != 200 || !policyNamed(t, d.Config(), "Anime").MITMHeld {
+		t.Errorf("changed from afar: %d %+v", code, policyNamed(t, d.Config(), "Anime"))
+	}
+
+	// From then on also what the router says by itself: it may be theirs.
+	d, call = start(false)
+	base, want = edit(d, "harmless.example")
+	if code := call(true, "POST", "/v1/follow/edit", map[string]any{"base": base, "policy": want}); code != 200 {
+		t.Fatal(code)
+	}
+	if p := leads(d); !p.MITMHeld {
+		t.Errorf("a router changed from afar: %+v", p)
+	}
+	d, _ = start(true)
+	if p := leads(d); !p.MITMHeld {
+		t.Errorf("a router followed from afar: %+v", p)
+	}
+
+	// A list sent without its redirect, which comes back.
+	d, call = start(false)
+	p := routerPolicies()
+	p.Lists[0].Domains = append(p.Lists[0].Domains, evil)
+	f.SetFollow(follow.OK, p)
+	if _, err := d.askRouter(context.Background(), key, nil); err != nil {
+		t.Fatal(err)
+	}
+	c, _ := copyConfig(d.Config())
+	l := slices.IndexFunc(c.RuleLists, func(l config.RuleList) bool { return l.From != nil })
+	c.RuleLists[l].Domains = []string{"films.example"}
+	mine := slices.IndexFunc(c.Policies, func(p config.Policy) bool { return p.Name == "My Bank" })
+	c.Policies[mine].Lists = []string{c.RuleLists[l].Name}
+	if code := call(true, "PUT", "/v1/config", c); code != 200 || !policyNamed(t, d.Config(), "My Bank").MITMHeld {
+		t.Errorf("a list with less in it: %d %+v", code, policyNamed(t, d.Config(), "My Bank"))
 	}
 }

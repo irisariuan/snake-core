@@ -45,7 +45,10 @@ type controllerKey struct{}
 
 // FromController: the request came through Only, so it is a controller's
 // and not an app's here.
-func FromController(r *http.Request) bool { return r.Context().Value(controllerKey{}) != nil }
+func FromController(r *http.Request) bool { return ForController(r.Context()) }
+
+// ForController reports whether ctx is that of a request that Only let through.
+func ForController(ctx context.Context) bool { return ctx.Value(controllerKey{}) != nil }
 
 // Only passes controllers on to h for the patterns (http.ServeMux) that are
 // theirs. Everything else is refused, whatever h has.

@@ -320,35 +320,54 @@ func TestPolicyMITM(t *testing.T) {
 	if code := put(true, func(c *config.Config) { c.MITM.AcceptIncoming = false }); code != http.StatusOK || !d.Config().MITM.AcceptIncoming {
 		t.Errorf("an app that does not know it: %d", code) // false is left out
 	}
-	// Where a rule leads a site is another matter: the list waits.
-	lead := func(line string) func(*config.Config) {
-		return func(c *config.Config) { c.Policies[0].Domains = append(c.Policies[0].Domains, line) }
-	}
-	if code := put(false, lead("redirect:a.test;to:b.test")); code != http.StatusOK || d.Config().Policies[0].MITMHeld {
-		t.Errorf("led here: %d %+v", code, d.Config())
-	}
-	if code := put(true, lead("c.test")); code != http.StatusOK || d.Config().Policies[0].MITMHeld {
-		t.Errorf("no redirect: %d %+v", code, d.Config())
-	}
-	if code := put(true, lead("Redirect:a2.test;to:evil.test")); code != http.StatusOK || !d.Config().Policies[0].MITMHeld || len(d.Config().Policies[0].MITM) != 1 {
-		t.Errorf("led from afar: %d %+v", code, d.Config())
-	}
-	clean := func(c *config.Config) {
-		c.Policies[0].Domains, c.Policies[0].Lists, c.RuleLists, c.Policies[0].MITMHeld = nil, nil, nil, false
-	}
-	put(false, clean)
-	list := func(lines ...string) func(*config.Config) {
-		return func(c *config.Config) {
-			c.RuleLists, c.Policies[0].Lists = []config.RuleList{{Name: "L", Domains: lines}}, []string{"L"}
+	{
+		var c map[string]any
+		b, _ := json.Marshal(d.Config())
+		json.Unmarshal(b, &c)
+		c["mitm"] = map[string]any{"accept_incoming": false}
+		b, _ = json.Marshal(c)
+		_, rev := d.ConfigAt()
+		if code, _ := callAt(t, http.DefaultClient, "PUT", far.URL+"/v1/config?revision="+rev, string(b)); code != http.StatusForbidden {
+			t.Errorf("switched off from afar: %d", code)
 		}
 	}
-	if code := put(true, list("c.test")); code != http.StatusOK || d.Config().Policies[0].MITMHeld {
-		t.Errorf("a list without one: %d %+v", code, d.Config())
+	// Where a rule leads a site is another matter: the list waits. Also
+	// where the person takes what comes in.
+	for _, all := range []bool{true, false} {
+		c, _ := copyConfig(d.Config())
+		c.MITM.AcceptIncoming = all
+		if err := d.SetConfig(c); err != nil {
+			t.Fatal(err)
+		}
+		lead := func(line string) func(*config.Config) {
+			return func(c *config.Config) { c.Policies[0].Domains = append(c.Policies[0].Domains, line) }
+		}
+		if code := put(false, lead("redirect:a.test;to:b.test")); code != http.StatusOK || d.Config().Policies[0].MITMHeld {
+			t.Errorf("led here: %d %+v", code, d.Config())
+		}
+		if code := put(true, lead("c.test")); code != http.StatusOK || d.Config().Policies[0].MITMHeld {
+			t.Errorf("no redirect: %d %+v", code, d.Config())
+		}
+		if code := put(true, lead("Redirect:a2.test;to:evil.test")); code != http.StatusOK || !d.Config().Policies[0].MITMHeld || len(d.Config().Policies[0].MITM) != 1 {
+			t.Errorf("led from afar: %d %+v", code, d.Config())
+		}
+		clean := func(c *config.Config) {
+			c.Policies[0].Domains, c.Policies[0].Lists, c.RuleLists, c.Policies[0].MITMHeld = nil, nil, nil, false
+		}
+		put(false, clean)
+		list := func(lines ...string) func(*config.Config) {
+			return func(c *config.Config) {
+				c.RuleLists, c.Policies[0].Lists = []config.RuleList{{Name: "L", Domains: lines}}, []string{"L"}
+			}
+		}
+		if code := put(true, list("c.test")); code != http.StatusOK || d.Config().Policies[0].MITMHeld {
+			t.Errorf("a list without one: %d %+v", code, d.Config())
+		}
+		if code := put(true, list("c.test", "redirect:a.test;to:evil.test")); code != http.StatusOK || !d.Config().Policies[0].MITMHeld {
+			t.Errorf("led in a list: %d %+v", code, d.Config())
+		}
+		put(false, clean)
 	}
-	if code := put(true, list("c.test", "redirect:a.test;to:evil.test")); code != http.StatusOK || !d.Config().Policies[0].MITMHeld {
-		t.Errorf("led in a list: %d %+v", code, d.Config())
-	}
-	put(false, clean)
 	// Nor does a list start to count because its policy looks like another.
 	for _, edit := range []func(*config.Config){
 		func(c *config.Config) { c.Policies[1].UID = "" },

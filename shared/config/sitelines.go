@@ -144,8 +144,9 @@ func (c *Config) Intercepts() map[int]Intercept {
 // Redirects are the redirect: rules of a policy, those in its rule lists too,
 // whether they are used now or not. Such a rule says which site Snake shows,
 // with its own certificate, for one on the policy's list (intercept.Request.To):
-// where another device made one, the list waits for the person's yes, and what
-// is used meanwhile leaves that site out (agreedLines).
+// where another device made one, the list waits for the person's yes, unless
+// they said yes to all (MITM.AcceptIncoming), and what is used meanwhile
+// leaves that site out (agreedLines).
 func (c *Config) Redirects(p Policy) []string {
 	domains, _, _ := c.SavedRules(p)
 	return slices.DeleteFunc(domains, func(l string) bool { return !redirects.MatchString(l) })
