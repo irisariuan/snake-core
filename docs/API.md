@@ -157,6 +157,7 @@ devices they are not there: those sync through iCloud.
 | `POST /v1/sync/anew` | | Puts what is on this device in the place of what it cannot open. The other devices then need this one's key |
 | `POST /v1/sync/notes/clear` | | The person has seen the notes |
 | `GET /v1/sync/nearby`, `POST /v1/sync/pair` | | Finds a home device that waits for a device, and pairs with it: `{"where": "address", "name": "this device"}`. With the same one again the key stays. For another one, `DELETE /v1/sync` comes first |
+| `POST /v1/sync/here` | | This computer is the home device itself: it lets itself in, without icons. `{"name": "this device"}`. The state then has `here`. Routing has to run |
 | `POST /v1/sync/pair/{id}/answer` | | Sends the icons that the person entered. Wrong ones: `{"error"}` |
 | `GET /v1/sync/key/give`, `POST /v1/sync/key/give` | | Hands this device's key over to another one: the answer has the icons to enter there |
 | `POST /v1/sync/key/give/{id}/answer`, `POST /v1/sync/key/give/{id}/cancel` | | The second stops it. The first is refused: no icons are compared here |

@@ -22,6 +22,7 @@ import (
 	"github.com/irisariuan/snake-core/shared/snakeypair"
 	"github.com/irisariuan/snake-core/shared/synchome"
 	"github.com/irisariuan/snake-core/shared/wgconf"
+	"github.com/irisariuan/snakey-protocol/snakey/auth"
 	"github.com/irisariuan/snakey-protocol/snakey/pair"
 )
 
@@ -42,6 +43,7 @@ import (
 //	POST   /v1/sync/anew          puts what is here in the place of what cannot be opened
 //	POST   /v1/sync/notes/clear   the person has seen the notes
 //	GET    /v1/sync/nearby        home devices that wait for a device -> [{"name","addr"}]
+//	POST   /v1/sync/here          {"name":"this device"}: this computer is the home device itself
 //	POST   /v1/sync/pair          {"where":"address","name":"this device"} -> {"id","enter"}
 //	POST   /v1/sync/pair/{id}/answer      {"entered":[…]} -> the View, or {"error"}
 //	*      /v1/sync/key/give      hands the key over: control.PairRoutes
@@ -206,7 +208,84 @@ const syncNowWait = 25 * time.Second
 // dial connects to the home device at its address, outside the capture.
 func (x *DeviceSync) dial(ctx context.Context, home control.Computer) (_ net.Conn, err error) {
 	defer caught(x.off.log.Logf, "connecting to the home device", &err)
+	if c := x.here(home); c != nil {
+		// Never out of this computer, and the port may be another one since.
+		return new(net.Dialer).DialContext(ctx, "tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(c.TCPPort())))
+	}
 	return x.dialNear(ctx, home.Addr)
+}
+
+// leaveHere takes this computer off the list of its own home device, where it had
+// the key of home. While routing is stopped it stays there, for the person to
+// remove: nobody has the key any more.
+func (x *DeviceSync) leaveHere(home control.Computer) {
+	d := x.daemon()
+	pin, err := (&control.Config{Cert: home.Cert, Key: home.Key}).Pin()
+	if d == nil || err != nil {
+		return
+	}
+	for _, c := range d.sync.Config().Controllers {
+		if auth.PinsEqual(c.Pin, pin) {
+			if err := d.sync.Remove(c.Name); err != nil {
+				x.off.log.Logf("sync home: could not remove %s: %v", c.Name, err)
+			}
+			return
+		}
+	}
+}
+
+// here is what this computer has set up as a home device, if home is this
+// computer itself; else nil.
+func (x *DeviceSync) here(home control.Computer) *control.Config {
+	var c *control.Config
+	if d := x.daemon(); d != nil {
+		c = d.sync.Config()
+	} else {
+		_, settings := synchome.Paths(x.off.path)
+		c, _ = control.Load(settings)
+	}
+	if c == nil || c.Cert == "" {
+		return nil
+	}
+	if pin, err := c.Pin(); err != nil || !auth.PinsEqual(pin, home.Pin) {
+		return nil
+	}
+	return c
+}
+
+// joinHere has this computer sync through itself: its own home device lets it in
+// without icons, as both are here.
+func (x *DeviceSync) joinHere(name string) error {
+	d := x.daemon()
+	if d == nil {
+		return errStopped
+	}
+	if name = strings.TrimSpace(name); name == "" {
+		name = computerName()
+	}
+	if !d.sync.Config().On {
+		return errors.New("let devices sync through this computer first")
+	}
+	var own control.Config
+	if err := own.Fill(name); err != nil {
+		return err
+	}
+	pin, err := own.Pin()
+	if err != nil {
+		return err
+	}
+	_, ticket, undo, err := d.sync.Add(pair.Device{Name: name, Pin: pin}, "")
+	if err != nil {
+		return err
+	}
+	t, err := control.ParseTicket(ticket)
+	if err == nil {
+		err = x.s.Connect(control.NewComputer(t, "127.0.0.1", own.Cert, own.Key))
+	}
+	if err != nil {
+		undo()
+	}
+	return err
 }
 
 func (x *DeviceSync) dialNear(ctx context.Context, addr string) (net.Conn, error) {
@@ -303,10 +382,13 @@ func (x *DeviceSync) routes() {
 			fail(w, http.StatusBadRequest, err.Error())
 		default:
 			v := x.s.View()
+			home, had := x.s.Home()
 			writeJSON(w, struct {
 				homesync.View
 				Revision string `json:"revision,omitempty"`
-			}{v, x.revision(v)})
+				// Here: the home device is this computer itself.
+				Here bool `json:"here,omitempty"`
+			}{v, x.revision(v), had && x.here(home) != nil})
 		}
 	}
 	x.mux.HandleFunc("GET /v1/sync", func(w http.ResponseWriter, r *http.Request) { view(w, nil) })
@@ -332,7 +414,12 @@ func (x *DeviceSync) routes() {
 	})
 	x.mux.HandleFunc("DELETE /v1/sync", func(w http.ResponseWriter, r *http.Request) {
 		x.waits.Stop(pair.SyncKey)
-		view(w, x.s.Disconnect())
+		home, had := x.s.Home()
+		err := x.s.Disconnect()
+		if err == nil && had && x.here(home) != nil {
+			x.leaveHere(home)
+		}
+		view(w, err)
 	})
 	// What goes wrong in a round is in the View.
 	round := func(do func(context.Context) error) http.HandlerFunc {
@@ -354,15 +441,28 @@ func (x *DeviceSync) routes() {
 	x.mux.HandleFunc("GET /v1/sync/nearby", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, snakeypair.FindSyncHomes(r.Context(), 2*time.Second))
 	})
-	x.mux.HandleFunc("POST /v1/sync/pair", func(w http.ResponseWriter, r *http.Request) {
+	// mayPair answers when this device cannot pair with a home device.
+	mayPair := func(w http.ResponseWriter) bool {
 		v := x.s.View()
 		if v.FileError != "" {
 			fail(w, http.StatusConflict, v.FileError)
-			return
+			return false
 		}
 		// One that does not let this device in any more may do so again.
 		if v.Home != "" && v.Needs != homesync.NeedsPairing {
 			view(w, homesync.ErrHasHome)
+			return false
+		}
+		return true
+	}
+	x.mux.HandleFunc("POST /v1/sync/here", func(w http.ResponseWriter, r *http.Request) {
+		var q struct{ Name string }
+		if readJSON(w, r, &q) && mayPair(w) {
+			view(w, x.joinHere(q.Name))
+		}
+	})
+	x.mux.HandleFunc("POST /v1/sync/pair", func(w http.ResponseWriter, r *http.Request) {
+		if !mayPair(w) {
 			return
 		}
 		joinPairing(w, r, &x.homes, func(ctx context.Context, where string, o snakeypair.JoinOptions) (*snakeypair.Joining, error) {
