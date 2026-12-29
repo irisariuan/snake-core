@@ -382,7 +382,7 @@ func (x *index) trim(spare string) {
 // write makes doc the newest version of x and saves both. s.mu is held.
 func (s *Store) write(x *index, doc json.RawMessage, line, by string) (Info, error) {
 	e := entry{Info{Tag: random(), Line: line, At: s.now().UTC().Truncate(time.Second), By: by, Size: len(doc)}, sum(doc)}
-	if err := writeFile(s.docPath(e.Tag), doc); err != nil {
+	if err := WriteFile(s.docPath(e.Tag), doc); err != nil {
 		return Info{}, err
 	}
 	x.Current = &e
@@ -406,7 +406,7 @@ func (s *Store) writeIndex(x *index) error {
 	if err != nil {
 		return err
 	}
-	return writeFile(filepath.Join(s.dir, indexName), append(b, '\n'))
+	return WriteFile(filepath.Join(s.dir, indexName), append(b, '\n'))
 }
 
 // clean removes the files that x does not name and what a power cut left. One
@@ -575,10 +575,10 @@ func goodKey(id string) bool {
 	}) < 0
 }
 
-// writeFile replaces the file at path, readable by its owner only (on Windows:
+// WriteFile replaces the file at path, readable by its owner only (on Windows:
 // by whom the folder allows). After a power cut it is the old one or the new
 // one.
-func writeFile(path string, b []byte) error {
+func WriteFile(path string, b []byte) error {
 	tmp, err := os.CreateTemp(filepath.Dir(path), tmpPrefix+"*.tmp")
 	if err != nil {
 		return err

@@ -478,3 +478,13 @@ func extensionNames(d *Doc) map[string]string {
 	}
 	return out
 }
+
+// Empty: nothing is in it that a device could take.
+func (d *Doc) Empty() bool {
+	for k := range kinds {
+		if len(*d.list(k)) > 0 {
+			return false
+		}
+	}
+	return len(d.Global) == 0 && d.DNS == nil && d.Vault == nil
+}
