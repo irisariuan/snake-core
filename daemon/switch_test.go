@@ -88,6 +88,18 @@ func TestSwitchStopped(t *testing.T) {
 		}
 	}
 	cfg.MITM.OnlyWatched = false
+	for body, want := range map[string]bool{`{"mitm":{"on":true}}`: true, `{}`: true, `{"mitm":{"accept_incoming":false}}`: false} {
+		cfg.MITM.AcceptIncoming = true
+		if err := cfg.Save(path); err != nil {
+			t.Fatal(err)
+		}
+		if w := do("PUT", "/v1/config", body); w.Code != 200 {
+			t.Fatal(w.Body)
+		} else if saved, err := config.Load(path); err != nil || saved.MITM.AcceptIncoming != want {
+			t.Fatalf("%s: %v %v", body, saved, err)
+		}
+	}
+	cfg.MITM.AcceptIncoming = false
 	if err := cfg.Save(path); err != nil {
 		t.Fatal(err)
 	}

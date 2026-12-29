@@ -90,6 +90,10 @@ type followed struct {
 	Problem string    `json:"problem,omitempty"`
 	Checked time.Time `json:"checked,omitzero"`
 	Changed time.Time `json:"changed,omitzero"`
+	// Far: a computer that manages this one had it follow the router, or
+	// changed its policies, so what it says may be theirs: no
+	// config.MITM.AcceptIncoming for it, until it is followed anew.
+	Far bool `json:"far,omitempty"`
 }
 
 // clone copies what fit and the callers change; the router's policies are
@@ -379,7 +383,12 @@ func listMark(l config.RuleList) string {
 // current: cfg was made from the configuration as it is. Without that, one
 // that has neither the profile nor any of its policies is an old copy, from
 // before there were any, and they come back.
-func fit(cfg *config.Config, states map[string]*followed, current bool) (*config.Config, map[string]*followed) {
+//
+// accept: a redirect: rule that is new does not have interception rules wait
+// (config.MITM.AcceptIncoming). Only for what a router said by itself: what
+// comes back into settings that someone sent may be new because they left it
+// out (Daemon.heard).
+func fit(cfg *config.Config, states map[string]*followed, current, accept bool) (*config.Config, map[string]*followed) {
 	out := *cfg
 	out.Policies, out.Profiles, out.RuleLists = slices.Clone(cfg.Policies), slices.Clone(cfg.Profiles), slices.Clone(cfg.RuleLists)
 	out.Folders, out.Extensions = slices.Clone(cfg.Folders), slices.Clone(cfg.Extensions)
@@ -451,12 +460,14 @@ func fit(cfg *config.Config, states map[string]*followed, current bool) (*config
 		}
 		f.put(&out, saved, x, &next)
 	}
-	out.HoldRedirects(cfg, func(p config.Policy) config.Policy {
-		if i := slices.IndexFunc(cfg.Policies, func(w config.Policy) bool { return w.ID == p.ID }); i >= 0 {
-			return cfg.Policies[i]
-		}
-		return config.Policy{}
-	})
+	if !accept {
+		out.HoldRedirects(cfg, func(p config.Policy) config.Policy {
+			if i := slices.IndexFunc(cfg.Policies, func(w config.Policy) bool { return w.ID == p.ID }); i >= 0 {
+				return cfg.Policies[i]
+			}
+			return config.Policy{}
+		})
+	}
 	return &out, states
 }
 

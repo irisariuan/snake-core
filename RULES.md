@@ -395,8 +395,9 @@ stood behind the policy's own, and `!` in one of them leaves a site alone
 whatever the others say. A list is a text with one rule per line; `@name`,
 `@description` and `@source` at the start of a line describe it. It can come
 from a web address. When that has something else later, the new rules wait for
-your OK. `extension:` is refused in a list, and a list from elsewhere is not
-used at all when a line that leaves a site alone cannot be read.
+your OK, unless **Accept Incoming MITM Rules** is on in the settings of the Snake
+app. `extension:` is refused in a list, and a list from elsewhere is not used at all
+when a line that leaves a site alone cannot be read.
 
 ### Extensions
 

@@ -123,6 +123,16 @@ while one asks for them, and setting it removes those that no rule matched. Head
 and bodies are kept only after `PUT /v1/mitm/live` with `{"content":true}`, until
 it is switched off or nobody looked for 10 minutes.
 
+A `redirect:` rule that a followed router changes has the policy's interception
+rules wait for the person's yes. With `mitm.accept_incoming` it is used at once, as
+the apps then do with rules from other devices and new versions of lists. What waits
+already goes on waiting. Rules still wait where a managing computer changed the
+`redirect:` rule or the router's policies, or had this device follow the router, and
+where the router now uses a policy's number for another one. A router that a managing
+computer had a part in is trusted again once you stop following it and follow it anew
+on the device itself. What such a computer did before this setting existed is not known,
+so do that too if you are not sure.
+
 | Call | | What it does |
 |---|---|---|
 | `GET /v1/mitm` | C | Its state |

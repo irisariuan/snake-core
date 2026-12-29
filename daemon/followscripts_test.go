@@ -144,12 +144,12 @@ func TestFollowedExtensions(t *testing.T) {
 	// No longer followed: they go with the profile, or stay as the person's.
 	bare, _ := copyConfig(c)
 	bare.Profiles = nil
-	if got, left := fit(bare, m, true); len(got.Extensions) != 2 || len(left) != 0 {
+	if got, left := fit(bare, m, true, false); len(got.Extensions) != 2 || len(left) != 0 {
 		t.Errorf("%+v", got.Extensions)
 	}
 	bare, _ = copyConfig(c)
 	bare.Routers = nil
-	if got, left := fit(bare, m, true); len(got.Extensions) != 3 || got.Extensions[2].From != nil || len(left) != 0 {
+	if got, left := fit(bare, m, true, false); len(got.Extensions) != 3 || got.Extensions[2].From != nil || len(left) != 0 {
 		t.Errorf("%+v", got.Extensions)
 	}
 }
