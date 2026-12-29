@@ -154,6 +154,12 @@ func TestFolderGone(t *testing.T) {
 	if err := s.SetLink(mac.Pin, ""); !errors.Is(err, ErrDamaged) {
 		t.Error(err)
 	}
+	if _, err := s.Copies(); !errors.Is(err, ErrDamaged) {
+		t.Error(err)
+	}
+	if _, err := s.Restore(one.Tag, ""); !errors.Is(err, ErrDamaged) {
+		t.Error(err)
+	}
 	if _, err := os.Stat(dir); err == nil {
 		t.Error("it made the folder")
 	}
@@ -312,6 +318,8 @@ func TestOneIsFaster(t *testing.T) {
 
 type callerKey struct{}
 
+var logged []string // of the last served
+
 // ask sends a request of by.
 func ask(t *testing.T, h http.Handler, by Device, method, path, body string) (int, map[string]any) {
 	t.Helper()
@@ -327,12 +335,14 @@ func ask(t *testing.T, h http.Handler, by Device, method, path, body string) (in
 
 func served(s *Store, names map[string]string) http.Handler {
 	mux := http.NewServeMux()
+	logged = nil
 	s.Routes(mux, Options{
 		Caller: func(ctx context.Context) (Device, bool) {
 			d, ok := ctx.Value(callerKey{}).(Device)
 			return d, ok
 		},
 		Name: func(pin string) string { return names[pin] },
+		Logf: func(f string, a ...any) { logged = append(logged, fmt.Sprintf(f, a...)) },
 	})
 	return mux
 }
@@ -397,8 +407,13 @@ func TestAPI(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(s.dir, indexName), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if code, got := ask(t, h, mac, "GET", "/v1/sync", ""); code != http.StatusInternalServerError || got["error"] != errTrouble.Error() {
-		t.Errorf("%d %v", code, got)
+	for range 3 {
+		if code, got := ask(t, h, mac, "GET", "/v1/sync", ""); code != http.StatusInternalServerError || got["error"] != errTrouble.Error() {
+			t.Errorf("%d %v", code, got)
+		}
+	}
+	if len(logged) != 1 {
+		t.Errorf("logged %q", logged)
 	}
 }
 

@@ -35,6 +35,9 @@ import (
 // ReadTimeout of control.Server, which ends the request's context.
 const longestWait = 25 * time.Second
 
+// logEvery is how many seconds are at least between two problems in the log.
+const logEvery = 60
+
 const (
 	linkNone  = ""
 	linkYou   = "you"
@@ -75,7 +78,7 @@ func (s *Store) Routes(mux *http.ServeMux, o Options) {
 			h(w, r, by)
 		})
 	}
-	var logged atomic.Value // the last problem: the devices ask again and again
+	var logged atomic.Int64 // when: the devices ask again and again
 	refuse := func(w http.ResponseWriter, err error) {
 		switch {
 		case errors.Is(err, ErrChanged):
@@ -87,7 +90,8 @@ func (s *Store) Routes(mux *http.ServeMux, o Options) {
 		case errors.Is(err, ErrNotSealed):
 			fail(w, http.StatusBadRequest, "", err)
 		default:
-			if last := logged.Swap(err.Error()); o.Logf != nil && last != err.Error() {
+			now, last := time.Now().Unix(), logged.Load()
+			if o.Logf != nil && now-last >= logEvery && logged.CompareAndSwap(last, now) {
 				o.Logf("sync: %v", err)
 			}
 			fail(w, http.StatusInternalServerError, "", errTrouble)

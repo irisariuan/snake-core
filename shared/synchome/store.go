@@ -134,7 +134,7 @@ func (s *Store) Create() error {
 	if !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
-	if docs, err := s.docs(); err != nil {
+	if docs, err := s.docs(); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	} else if len(docs) > 0 {
 		return fmt.Errorf("%w: there is no %s", ErrDamaged, indexName)
@@ -146,7 +146,8 @@ func (s *Store) Create() error {
 }
 
 // Clear removes the document and its copies, also damaged ones, and begins
-// anew. The devices keep what they have; the next one leaves it here.
+// anew. The devices keep what they have; the next one leaves it here. Nobody is
+// the link to iCloud any more.
 func (s *Store) Clear() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -164,7 +165,7 @@ func (s *Store) Clear() error {
 // docs are the tags of the documents in the folder.
 func (s *Store) docs() ([]string, error) {
 	entries, err := os.ReadDir(s.dir)
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+	if err != nil {
 		return nil, err
 	}
 	var out []string
@@ -401,9 +402,12 @@ func (s *Store) orFound() (*index, error) {
 	if !errors.Is(err, ErrDamaged) {
 		return x, err
 	}
-	tags, err := s.docs()
-	if err != nil {
-		return nil, err
+	tags, derr := s.docs()
+	if errors.Is(derr, fs.ErrNotExist) {
+		return nil, err // the folder is gone, not only the index
+	}
+	if derr != nil {
+		return nil, derr
 	}
 	x = &index{}
 	for _, tag := range tags {
