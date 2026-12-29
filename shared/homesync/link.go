@@ -107,15 +107,16 @@ func (s *Sync) DropLink(ctx context.Context) {
 // Join makes the home device's document and cloud, that of iCloud (not sealed),
 // the same. The home device has it when this returns; the app puts Doc in iCloud,
 // on top of the one that it gave, and says so (Arrived). If that did not work, or
-// something changed there meanwhile, it joins again with what is there then. anew:
+// something changed there meanwhile, it joins again with what is there then. saved
+// are the ids of the tunnels in its vault, which only the app can open. anew:
 // what this device cannot open at the home device is replaced.
-func (s *Sync) Join(ctx context.Context, cloud []byte, anew bool) (*Joined, error) {
+func (s *Sync) Join(ctx context.Context, cloud []byte, saved []string, anew bool) (*Joined, error) {
 	if !s.o.Link {
 		return nil, errors.New("this device is not a link to iCloud")
 	}
 	var out *Joined
 	err := s.rounds(ctx, func(ctx context.Context) (again bool, err error) {
-		out, again, err = s.join(ctx, cloud, anew)
+		out, again, err = s.join(ctx, cloud, saved, anew)
 		return again, err
 	})
 	if err != nil {
@@ -124,7 +125,7 @@ func (s *Sync) Join(ctx context.Context, cloud []byte, anew bool) (*Joined, erro
 	return out, nil
 }
 
-func (s *Sync) join(ctx context.Context, data []byte, anew bool) (_ *Joined, again bool, err error) {
+func (s *Sync) join(ctx context.Context, data []byte, saved []string, anew bool) (_ *Joined, again bool, err error) {
 	s.mu.Lock()
 	k, gen := s.kept, s.gen
 	client, err := s.reach()
@@ -141,7 +142,7 @@ func (s *Sync) join(ctx context.Context, data []byte, anew bool) (_ *Joined, aga
 		}
 		return nil, false, err
 	}
-	in := policysync.Link{NewID: newID}
+	in := policysync.Link{Saved: saved, Safe: k.Keys, Anew: anew, NewID: newID}
 	if err := s.caught(func() (err error) { in.Cloud, err = policysync.Read(data); return err }); err != nil {
 		return cannot(err)
 	}

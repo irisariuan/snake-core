@@ -79,7 +79,8 @@ type round struct {
 	own    *own
 	taken  takenIDs
 	shares map[string]Share
-	// open are the document's tunnels in the vault; nil: they are closed here.
+	// open are the document's tunnels in the vault and Elsewhere; nil: they are
+	// closed here.
 	open  set
 	vault *vaultRound
 }
@@ -132,6 +133,11 @@ func (in Round) Do() (*Result, error) {
 		r.open = setOf(sorted(r.vault.vault.Tunnels))
 	} else if r.theirs == nil || r.theirs.Vault == nil || r.theirs.Vault.isRemoved() {
 		r.open = set{}
+	}
+	if r.theirs != nil && r.open != nil {
+		for _, ref := range r.theirs.Elsewhere {
+			r.open[ref] = true
+		}
 	}
 	kept := c
 	mask := func() {
@@ -199,6 +205,9 @@ func (in Round) Do() (*Result, error) {
 		out.Notices = append(out.Notices, r.vault.notices...)
 	}
 	doc.Vault, doc.Format = sealed, Format
+	if r.theirs != nil {
+		doc.Elsewhere = r.theirs.Elsewhere
+	}
 	// A new one where nothing or an old copy is: the others may know of more
 	// than this device, and what is not in it was not deleted.
 	if replaced := cloud != nil && before.Base != nil && cloud.ID == before.Base.ID && r.state.Base == nil; cloud != nil && !replaced {
@@ -285,8 +294,17 @@ func (in *Round) move() (err error) {
 	if in.Config, err = renameIDs(in.Config, in.Cloud.Moved); err != nil {
 		return err
 	}
+	// Elsewhere can have the new ids already, though nothing uses them.
+	var elsewhere []string
+	if b := in.State.Base; b != nil {
+		c := *b
+		elsewhere, c.Elsewhere, in.State.Base = c.Elsewhere, nil, &c
+	}
 	if in.State, err = renameIDs(in.State, in.Cloud.Moved); err != nil {
 		return err
+	}
+	if b := in.State.Base; b != nil {
+		b.Elsewhere = elsewhere
 	}
 	type choices struct {
 		Shares           map[string]Share

@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"cmp"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"maps"
 	"slices"
 )
@@ -20,6 +22,16 @@ type Link struct {
 	State LinkState
 	// Cloud is what iCloud has, never nil. Home may be: nothing is there.
 	Cloud, Home *Doc
+	// Saved are the tunnels (their ids) in the vault of Cloud; nil: nobody
+	// looked. Each group has a vault of its own, and no tunnel goes from one to
+	// the other: the exits of iCloud do not even name those that are only at
+	// the home device.
+	Saved []string
+	// Safe opens the vault of Home. Anew: if it cannot, the vault goes, and the
+	// devices put their tunnels in a new one. An exit may wait on one of them until
+	// the person chooses its tunnel again.
+	Safe Safe
+	Anew bool
 	// NewID makes ids that nothing else has.
 	NewID func() string
 }
@@ -62,21 +74,15 @@ type Linked struct {
 	Half, Done LinkState
 }
 
-// inICloud is the key of a vault that is only in iCloud.
-const inICloud = "icloud"
+// atHome is, in the exits of iCloud's document, for all devices of the home
+// device (ownTunnels): they have a tunnel there that is not in iCloud.
+const atHome = "home"
 
-// closed stands for the vault of iCloud at the home device, which has was. The
-// tunnels in it stay in iCloud, also encrypted: the devices only need to know that
-// there are some, so that they leave the names of those in the exits.
-func closed(vault, was *Sealed) *Sealed {
-	switch {
-	case vault == nil && was.isRemoved():
-		return was // the devices there would say it again and again
-	case vault == nil, vault.isRemoved():
-		return vault
-	}
-	return &Sealed{Key: inICloud, Data: []byte{}}
-}
+// ErrNoSaved: the app does not say which tunnels are in iCloud.
+var ErrNoSaved = errors.New("the app could not say which tunnels are saved in iCloud")
+
+// ErrTunnelsClosed: the vault of the home device cannot be opened (Link.Anew).
+var ErrTunnelsClosed = errors.New("the tunnels at the home device cannot be opened")
 
 // Do changes nothing that it is given.
 func (in Link) Do() (*Linked, error) {
@@ -90,12 +96,38 @@ func (in Link) Do() (*Linked, error) {
 	if home == nil {
 		home = &Doc{Format: Format}
 	}
+	if v := in.Cloud.Vault; v != nil && !v.isRemoved() && in.Saved == nil {
+		return nil, ErrNoSaved
+	}
 	moved := home.Moved
-	home, moves, err := home.like(in.Cloud, base)
+	home, moves, err := home.withTunnelsOf(in.Cloud, base)
 	if err != nil {
 		return nil, err
 	}
-	m := Merge{Base: base, Mine: home, Theirs: in.Cloud, Home: home.DefaultProfile, NewID: in.NewID}.Do()
+	only, names, err := in.onlyAtHome(home, moves)
+	if err != nil {
+		if !in.Anew {
+			return nil, fmt.Errorf("%w: %w", ErrTunnelsClosed, err)
+		}
+		// The document still says which ones those are.
+		only, names, home.Vault = set{}, nil, nil
+		for _, ref := range sorted(home.Tunnels) {
+			if _, ok := in.Cloud.Tunnels[ref]; !ok && !slices.Contains(in.Saved, ref) {
+				only[ref], names = true, append(names, home.Tunnels[ref].Name)
+			}
+		}
+	}
+	mine := home.without(only)
+	twins := mine.twins(in.Cloud, base)
+	if home, err = renameIDs(home, twins); err != nil {
+		return nil, err
+	}
+	if mine, err = renameIDs(mine, twins); err != nil {
+		return nil, err
+	}
+	maps.Copy(moves, twins)
+	hidden := mine.hideNames(names, in.Cloud, base)
+	m := Merge{Base: base, Mine: mine, Theirs: in.Cloud, Home: home.DefaultProfile, NewID: in.NewID}.Do()
 	if err := checkExtensions(m.Doc); err != nil {
 		return nil, err
 	}
@@ -123,7 +155,21 @@ func (in Link) Do() (*Linked, error) {
 		return true
 	}
 	out.Cloud, out.Home = of(in.Cloud), of(in.Home)
-	out.Cloud.Vault, out.Home.Vault = in.Cloud.Vault, closed(in.Cloud.Vault, home.Vault)
+	// The two may have changed at once what an exit shares.
+	out.Cloud = out.Cloud.without(only)
+	used := out.Cloud.usedTunnels()
+	maps.DeleteFunc(out.Cloud.Tunnels, func(ref string, _ Tunnel) bool { return only[ref] && !used[ref] })
+	out.Home.with(only, home)
+	for _, e := range out.Home.Exits {
+		if name, ok := hidden[e.text("uid")]; ok {
+			e["name"] = name
+		}
+	}
+	out.Cloud.Vault, out.Home.Vault = in.Cloud.Vault, home.Vault
+	out.Cloud.Elsewhere, out.Home.Elsewhere = nil, nil
+	if v := in.Cloud.Vault; v != nil && !v.isRemoved() && len(in.Saved) > 0 {
+		out.Home.Elsewhere = sorted(setOf(in.Saved))
+	}
 	out.Home.Moved = out.Home.stillMoved(moved, moves)
 	out.CloudChanged, out.HomeChanged = next(out.Cloud, in.Cloud, in.State.CloudAt), next(out.Home, in.Home, in.State.HomeAt)
 	// What is at home now comes from what iCloud had.
@@ -138,7 +184,7 @@ func (in Link) Do() (*Linked, error) {
 // bare is the document with only what a merge needs.
 func (d *Doc) bare() *Doc {
 	c := *d
-	c.ID, c.Count, c.Vault, c.Moved = "", 0, nil, nil
+	c.ID, c.Count, c.Vault, c.Elsewhere, c.Moved = "", 0, nil, nil, nil
 	return &c
 }
 
@@ -151,10 +197,119 @@ func checkExtensions(d *Doc) error {
 	return extensionsFit(len(d.Extensions), size)
 }
 
-// like is the document of the home device with the ids that the other one has
-// for the same things, and which ids those were: what both groups made, each for
-// itself, is there once.
-func (d *Doc) like(cloud, base *Doc) (*Doc, map[string]string, error) {
+// onlyAtHome are the tunnels in the home device's vault that are not in
+// iCloud's, and their names. The vault gets the new ids too.
+func (in Link) onlyAtHome(home *Doc, moves map[string]string) (refs set, names []string, err error) {
+	if home.Vault == nil || home.Vault.isRemoved() {
+		return set{}, nil, nil
+	}
+	if in.Safe == nil {
+		return nil, nil, ErrNoKey
+	}
+	data, err := in.Safe.Open(*home.Vault)
+	if err != nil {
+		return nil, nil, err
+	}
+	v, err := readVault(data)
+	if err != nil {
+		return nil, nil, err
+	}
+	now, err := renameIDs(*v, moves)
+	if err != nil {
+		return nil, nil, err
+	}
+	if !now.same(v) {
+		s, err := in.Safe.Seal(now.data(), home.Vault.Key)
+		if err != nil {
+			return nil, nil, err
+		}
+		home.Vault = &s
+	}
+	refs = setOf(sorted(now.Tunnels))
+	for _, ref := range in.Saved {
+		delete(refs, ref)
+	}
+	for ref := range refs {
+		names = append(names, now.Tunnels[ref].text("name"))
+	}
+	return refs, names, nil
+}
+
+// hideNames: an exit is called after its tunnels until the person names it. Where
+// that would say to iCloud what a tunnel at home is called, the exit has the name
+// from there, or none. It returns the names (by uid) that the home device keeps:
+// not those that iCloud has another one for since.
+func (d *Doc) hideNames(names []string, cloud, base *Doc) map[string]string {
+	known := set{}
+	for _, t := range cloud.Tunnels {
+		known[nameKey(t.Name)] = true
+	}
+	secret := filter(names, func(n string) bool { return !known[nameKey(n)] })
+	if len(secret) == 0 {
+		return nil
+	}
+	hidden := map[string]string{}
+	there, was := byKey(cloud.Exits, "uid"), byKey(base.clone().Exits, "uid")
+	for _, e := range d.Exits {
+		uid, name := e.text("uid"), e.text("name")
+		theirs := there[uid].text("name")
+		if e.share() == ShareAll || name == "" || name == theirs || !isNamed(name, secret, false) {
+			continue
+		}
+		if theirs == "" || theirs == was[uid].text("name") {
+			hidden[uid] = name
+		}
+		if theirs == "" {
+			delete(e, "name")
+		} else {
+			e["name"] = theirs
+		}
+	}
+	return hidden
+}
+
+// without is the document for iCloud: the exits do not name the tunnels, but say
+// that somebody uses one of their own. An exit that shares its whole list goes on
+// naming them.
+func (d *Doc) without(tunnels set) *Doc {
+	out := d.clone()
+	for _, e := range out.Exits {
+		had := e.texts("tunnels")
+		left := filter(had, func(ref string) bool { return !tunnels[ref] })
+		if e.share() != ShareAll && len(left) < len(had) {
+			e.put("tunnels", list(left))
+			e.put(ownTunnels, list(sorted(setOf(e.texts(ownTunnels), []string{atHome}))))
+		}
+	}
+	return out
+}
+
+// with undoes without: each tunnel is where home had it.
+func (d *Doc) with(tunnels set, home *Doc) {
+	was := byKey(home.Exits, "uid")
+	for _, e := range d.Exits {
+		if own := e.texts(ownTunnels); slices.Contains(own, atHome) {
+			left := filter(own, func(x string) bool { return x != atHome })
+			if len(left) == 0 && e.share() != ShareSaved && len(e.texts("tunnels")) == 0 {
+				left = []string{someone} // so that it goes on blocking without one
+			}
+			e.put(ownTunnels, list(left))
+		}
+		if e.share() == ShareSaved && was[e.text("uid")].share() == ShareSaved {
+			e.put("tunnels", list(joinedTunnels(e.texts("tunnels"), was[e.text("uid")].texts("tunnels"), func(ref string) bool { return tunnels[ref] })))
+		}
+	}
+	for ref := range d.usedTunnels() {
+		if t, ok := home.Tunnels[ref]; ok && tunnels[ref] {
+			d.Tunnels[ref] = t
+		}
+	}
+}
+
+// withTunnelsOf is the document of the home device with the ids that the other
+// one has for the same tunnels, and which ids those were: what both groups have,
+// each for itself, is there once.
+func (d *Doc) withTunnelsOf(cloud, base *Doc) (*Doc, map[string]string, error) {
 	moves := map[string]string{}
 	type thing struct{ kind, name string }
 	places := func(d *Doc) map[thing][]string {
@@ -181,20 +336,18 @@ func (d *Doc) like(cloud, base *Doc) (*Doc, map[string]string, error) {
 		}
 	}
 	bare := *d
-	bare.Moved = nil // what those say is no thing
+	bare.Moved, bare.Elsewhere = nil, nil // what those say is no thing
 	d, err := renameIDs(&bare, moves)
-	if err != nil {
-		return nil, nil, err
-	}
+	return d, moves, err
+}
+
+// twins are the ids of the other one for the policies, profiles and exits that
+// both groups made.
+func (d *Doc) twins(cloud, base *Doc) map[string]string {
 	exits := byKey(d.Exits, "uid")
-	twins := Twins(base, d, cloud, true, func(uid string, tunnels []string) bool {
+	return Twins(base, d, cloud, true, func(uid string, tunnels []string) bool {
 		return slices.Equal(exits[uid].texts("tunnels"), tunnels)
 	})
-	if d, err = renameIDs(d, twins); err != nil {
-		return nil, nil, err
-	}
-	maps.Copy(moves, twins)
-	return d, moves, nil
 }
 
 // stillMoved is Moved with more moves, but only to what is in the document.

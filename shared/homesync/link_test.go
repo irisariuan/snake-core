@@ -64,7 +64,7 @@ func newLink(t *testing.T) *device {
 // join is what the app does. lost: iCloud does not get it, or not the word of it.
 func (p *apple) join(l *device, lost string) *Joined {
 	p.t.Helper()
-	j, err := l.Join(p.t.Context(), p.doc, false)
+	j, err := l.Join(p.t.Context(), p.doc, nil, false)
 	if err != nil {
 		p.t.Fatal(err)
 	}
@@ -82,13 +82,13 @@ func (p *apple) join(l *device, lost string) *Joined {
 func TestLink(t *testing.T) {
 	h := newHome(t)
 	mac, l, pc := newApple(t, "One", "Two"), newLink(t), newDevice(t, "Three")
-	if _, err := l.Join(t.Context(), mac.doc, false); !errors.Is(err, ErrNoHome) {
+	if _, err := l.Join(t.Context(), mac.doc, nil, false); !errors.Is(err, ErrNoHome) {
 		t.Fatal(err)
 	}
 	if err := l.Connect(h.pair("Mac")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := l.Join(t.Context(), mac.doc, false); !errors.Is(err, errNoLink) || l.View().Needs != NeedsLink {
+	if _, err := l.Join(t.Context(), mac.doc, nil, false); !errors.Is(err, errNoLink) || l.View().Needs != NeedsLink {
 		t.Fatal(err, l.View())
 	}
 	if err := l.TakeLink(t.Context(), ""); err != nil || !l.View().Waiting || l.View().Problem != "" {
@@ -120,7 +120,7 @@ func TestLink(t *testing.T) {
 		pc.Now(t.Context())
 		if i == 1 {
 			l.cut.Store(true) // the home device has it, but the link does not hear so
-			if _, err := l.Join(t.Context(), mac.doc, false); err == nil || l.cut.Load() {
+			if _, err := l.Join(t.Context(), mac.doc, nil, false); err == nil || l.cut.Load() {
 				t.Error("nothing was cut")
 			}
 			l.again()
@@ -158,17 +158,17 @@ func TestLinkTaken(t *testing.T) {
 	if err := other.TakeLink(t.Context(), "Mac"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := l.Join(t.Context(), mac.doc, false); !errors.Is(err, synchome.ErrLinked) || l.View().LinkName != "Mini" || l.View().Waiting {
+	if _, err := l.Join(t.Context(), mac.doc, nil, false); !errors.Is(err, synchome.ErrLinked) || l.View().LinkName != "Mini" || l.View().Waiting {
 		t.Fatal(err, l.View())
 	}
 	// It lacks the key: it takes it over, or begins anew.
-	if _, err := other.Join(t.Context(), mac.doc, false); !errors.Is(err, policysync.ErrNoKey) || other.View().Needs != NeedsKey || other.View().Waiting {
+	if _, err := other.Join(t.Context(), mac.doc, nil, false); !errors.Is(err, policysync.ErrNoKey) || other.View().Needs != NeedsKey || other.View().Waiting {
 		t.Fatal(err, other.View())
 	}
 	if err := other.Now(t.Context()); !errors.Is(err, policysync.ErrNoKey) {
 		t.Error("forgotten:", err)
 	}
-	if _, err := other.Join(t.Context(), mac.doc, true); err != nil || !other.View().HasKey {
+	if _, err := other.Join(t.Context(), mac.doc, nil, true); err != nil || !other.View().HasKey {
 		t.Fatal(err)
 	}
 	other.DropLink(t.Context())
@@ -244,7 +244,7 @@ func TestLinkWaits(t *testing.T) {
 	pc.now("Private Three Two")
 	eventually(t, "a change", func() bool { return l.View().Waiting })
 	// Damaged by the app: said once, and not asked for again and again.
-	if _, err := l.Join(t.Context(), []byte("{}"), false); err == nil || l.View().Waiting || l.View().Problem == "" {
+	if _, err := l.Join(t.Context(), []byte("{}"), nil, false); err == nil || l.View().Waiting || l.View().Problem == "" {
 		t.Errorf("%v %+v", err, l.View())
 	}
 	mac.join(l, "")

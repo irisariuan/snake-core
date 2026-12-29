@@ -56,7 +56,8 @@ import (
 // /v1/sync/now only asks how the home device's document is. It has besides:
 //
 //	PUT    /v1/sync/link          {"over":"name"}: this Mac is the link now, in the place of that one ("": of none)
-//	POST   /v1/sync/link/join     {"doc":{…},"anew":bool}: what is in iCloud, not encrypted
+//	POST   /v1/sync/link/join     {"doc":{…},"saved":["…"],"anew":bool}: what is in iCloud, not encrypted,
+//	                             and the ids of the tunnels saved there
 //	                              -> the View, with "joined" if it went through, and "doc" and "version" for iCloud if that lacks something
 //	POST   /v1/sync/link/arrived  {"version":"…"}: iCloud has it
 type DeviceSync struct {
@@ -467,15 +468,16 @@ func (x *DeviceSync) linkRoutes(view func(http.ResponseWriter, error)) {
 	})
 	x.mux.HandleFunc("POST /v1/sync/link/join", func(w http.ResponseWriter, r *http.Request) {
 		var q struct {
-			Doc  json.RawMessage
-			Anew bool
+			Doc   json.RawMessage
+			Saved []string
+			Anew  bool
 		}
 		if !readUpTo(w, r, mostJoined, &q) {
 			return
 		}
 		ctx, stop := context.WithTimeout(r.Context(), syncNowWait)
 		defer stop()
-		j, err := x.s.Join(ctx, q.Doc, q.Anew)
+		j, err := x.s.Join(ctx, q.Doc, q.Saved, q.Anew)
 		if errors.Is(err, homesync.ErrNoHome) {
 			view(w, err)
 			return

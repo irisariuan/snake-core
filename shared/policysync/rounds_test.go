@@ -343,6 +343,7 @@ type device struct {
 	ownSwitches bool
 	ownDNS      bool
 	keys        []string
+	safe        Safe // in link_test
 	vault       bool
 	vaultWord   string
 	wished      []string
