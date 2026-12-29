@@ -133,6 +133,8 @@ type View struct {
 	// are the encrypted DNS settings.
 	OwnSwitches bool `json:"own_switches,omitempty"`
 	OwnDNS      bool `json:"own_dns,omitempty"`
+	// Tunnels are the ones that the devices share. Not of one with Options.Link.
+	Tunnels *Tunnels `json:"tunnels,omitempty"`
 	// Waiting: this device is the link, and the app is to join what is in
 	// iCloud with what is at the home device.
 	Waiting bool   `json:"waiting,omitempty"`
@@ -160,6 +162,8 @@ type Sync struct {
 	client  *synchome.Client
 	busy    bool
 	problem error
+	// tunnels is why the last round left the tunnels out.
+	tunnels error
 	heard   synchome.Answer // the last one, without its Doc
 	// settled is where both sides are the same; no tag: not known.
 	settled struct{ tag, version string }
@@ -419,6 +423,13 @@ func (s *Sync) View() View {
 	if k.Home != nil {
 		v.Home, v.Addr = k.Home.Name, k.Home.Addr
 	}
+	if k.Home != nil && !s.o.Link {
+		t := k.tunnels()
+		if s.tunnels != nil && t.On {
+			t.Problem = s.tunnels.Error()
+		}
+		v.Tunnels = &t
+	}
 	if s.bad != nil {
 		v.FileError = s.bad.Error()
 	}
@@ -522,7 +533,7 @@ func (s *Sync) Disconnect() error {
 func (s *Sync) forgetHeard() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.heard, s.problem, s.anew = synchome.Answer{}, nil, false
+	s.heard, s.problem, s.tunnels, s.anew = synchome.Answer{}, nil, nil, false
 	s.hangUp()
 }
 
@@ -742,23 +753,67 @@ func (s *Sync) try(ctx context.Context) (again bool, err error) {
 		}
 		return err
 	}
-	in := policysync.Round{Config: cfg, State: k.State, OwnSwitches: k.OwnSwitches, OwnDNS: k.OwnDNS, Removing: k.Said.Removing, Taking: k.Said.Taking, NewID: newID}
+	in := policysync.Round{Config: cfg, State: k.State, OwnSwitches: k.OwnSwitches, OwnDNS: k.OwnDNS, Removing: k.Said.Removing, Taking: k.Said.Taking,
+		Wished: k.Tunnel.wished(), Shares: k.Tunnel.Shares, NewID: newID}
+	opened := ""
 	if a.Doc != nil {
-		in.Cloud, in.Key, err = s.open(k.Keys, a.Doc)
+		in.Cloud, opened, err = s.open(k.Keys, a.Doc)
 		if err != nil && (!anew || errors.Is(err, policysync.ErrNewer)) {
 			return false, cannot(err)
 		}
 		if k.Sent != nil && k.Sent.Sum == sumOf(a.Doc) {
 			in.State = k.Sent.State // it had arrived
+			if k.Sent.Removed != "" {
+				k.Tunnel.Removing = false
+			}
 		} else if a.Line != k.Line {
-			// Not what this device last saw: nothing was deleted from it.
-			in.State = policysync.State{}
+			// Not what this device last saw: nothing was deleted from it. What
+			// stands for what, and which tunnels are shared, goes on. Tunnels that
+			// were taken out since can be there again: who put the copy back did
+			// that, and they stay sealed.
+			was := in.State
+			in.State = policysync.State{Links: was.Links, Picked: was.Picked, Vault: was.Vault, Saved: was.Saved, Device: was.Device, Own: was.Own}
 		}
+	}
+	in.State = k.Tunnel.with(in.State, k.Paused)
+	// The tunnels are sealed with the same key as all.
+	used, keys := k.sealWith(opened)
+	in.Key, in.Safe = used, keys
+	ended := in.Cloud.TunnelsRemoved(in.State)
+	if ended {
+		in.State.Vault = nil
+	}
+	removing, removed := k.Tunnel.Removing && in.Cloud.HasTunnels(), ""
+	// None are to be taken out, or they were out already: what is there now is
+	// another device's, or nothing.
+	out := in.Cloud != nil && !removing
+	if removing {
+		removed = in.Cloud.VaultID(keys)
+		removing = k.Sent == nil || k.Sent.Removed == "" || k.Sent.Removed == removed
+		out = !removing
+	}
+	if !removing {
+		removed = ""
+	} else {
+		in.Cloud = in.Cloud.RemoveTunnels()
 	}
 	in.State.Here = slices.Concat(in.State.Here, k.Said.Staying)
 	var r *policysync.Result
 	if err := s.caught(func() (err error) { r, err = in.Do(); return err }); err != nil {
 		return false, cannot(err)
+	}
+	switch {
+	case removing && !r.Uploads:
+		// The round knew no difference.
+		r.Uploads = true
+		r.Doc.Count++
+	case k.Tunnel.Removing && a.Doc != nil && in.Cloud == nil && !r.Doc.HasTunnels():
+		// What is there could not be opened, and is replaced.
+		r.Doc = r.Doc.RemoveTunnels()
+	}
+	if ended {
+		r.Notices = append(r.Notices, policysync.Notice{Kind: policysync.TunnelsRemoved})
+		r.Pulled.Saved, r.Done.Saved = nil, nil
 	}
 	if !same(cfg, r.Config) {
 		s.mu.Lock()
@@ -777,14 +832,23 @@ func (s *Sync) try(ctx context.Context) (again bool, err error) {
 		version = now
 	}
 	uploads := r.Uploads && (a.Doc != nil || !r.Doc.Empty())
-	used, keys := in.Key, k.Keys
-	if uploads {
-		used, keys = k.sealWith(in.Key)
+	if !uploads {
+		keys = k.Keys // one made now is for nothing
 	}
 	pulled := func(k *kept) {
 		k.State, k.Tag, k.Line, k.Sent, k.Keys = r.Pulled, a.Tag, a.Line, nil, keys
-		if in.Key != "" {
-			k.Used = in.Key
+		if k.Tunnel.Fresh {
+			k.Paused = nil
+		}
+		k.Tunnel = k.Tunnel.pulled(r)
+		if out {
+			k.Tunnel.Removing = false // Sent, which tells it, may be replaced now
+		}
+		if ended {
+			k.Tunnel.Wishes = nil
+		}
+		if opened != "" {
+			k.Used = opened
 		}
 	}
 	line := a.Line
@@ -798,7 +862,7 @@ func (s *Sync) try(ctx context.Context) (again bool, err error) {
 	if !s.keep(gen, func(k *kept) {
 		pulled(k)
 		if uploads {
-			k.Sent = &sent{Sum: sumOf(doc), State: r.Done}
+			k.Sent = &sent{Sum: sumOf(doc), State: r.Done, Removed: removed}
 		}
 	}, r.Notices, &err) {
 		return err == nil, err
@@ -816,6 +880,7 @@ func (s *Sync) try(ctx context.Context) (again bool, err error) {
 	}
 	if !s.keep(gen, func(k *kept) {
 		k.State, k.Tag, k.Line, k.Sent, k.Said = r.Done, tag, line, nil, policysync.Choices{}
+		k.Tunnel = k.Tunnel.done(r)
 		if uploads {
 			k.Used = used
 		}
@@ -824,7 +889,7 @@ func (s *Sync) try(ctx context.Context) (again bool, err error) {
 	}
 	s.mu.Lock()
 	if s.gen == gen {
-		s.settled.tag, s.settled.version, s.anew = tag, version, false
+		s.settled.tag, s.settled.version, s.anew, s.tunnels = tag, version, false, r.VaultProblem
 	}
 	s.mu.Unlock()
 	s.hear(gen, a)

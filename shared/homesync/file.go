@@ -41,6 +41,10 @@ type kept struct {
 	OwnDNS      bool `json:"own_dns,omitempty"`
 	// Said is what goes with the next round.
 	Said policysync.Choices `json:"said,omitzero"`
+	// Tunnel is the same about tunnels (tunnels.go), and Paused what was known of
+	// them when they were switched off here: they go on from there.
+	Tunnel tunnelChoices          `json:"tunnel,omitzero"`
+	Paused *policysync.VaultState `json:"paused,omitempty"`
 	// Link and Due are of a link (link.go), in the place of State.
 	Link *policysync.LinkState `json:"link,omitempty"`
 	Due  *due                  `json:"due,omitempty"`
@@ -53,6 +57,9 @@ type kept struct {
 type sent struct {
 	Sum   string           `json:"sum"` // of the document as it was sealed
 	State policysync.State `json:"state"`
+	// Removed is the vault (Doc.VaultID) that it took out, by the choice that is
+	// still in kept.Tunnel; "": none.
+	Removed string `json:"removed,omitempty"`
 	// Link is that of a link, in the place of State.
 	Link *policysync.LinkState `json:"link,omitempty"`
 }

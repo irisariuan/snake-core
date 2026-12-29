@@ -43,6 +43,9 @@ const (
 	TunnelClash NoticeKind = "tunnel"
 	// The devices have different ones under this name.
 	TunnelApart NoticeKind = "tunnel_apart"
+	// Another device took all tunnels out, so this one shares none any more. A
+	// Round does not say it, but who sees it (Doc.TunnelsRemoved).
+	TunnelsRemoved NoticeKind = "tunnels_removed"
 	// Another device deleted a policy that had rules of this device: they are
 	// kept as Copy, switched off.
 	RulesKept NoticeKind = "rules_kept"
