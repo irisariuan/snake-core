@@ -54,12 +54,12 @@ import (
 //	POST   /v1/sync/key/take      {"name":"this device"} -> {"id","enter"}
 //	POST   /v1/sync/key/take/{id}/answer  {"entered":[…]} -> the View, or {"error"}
 //
-// A Mac syncs through iCloud. There it is the link between iCloud and the home
+// A Mac syncs through iCloud. There it is a link between iCloud and the home
 // device (homesync.Options.Link): it joins the two documents and leaves the
 // settings alone, so there is no "revision", no /v1/sync/anew, and
 // /v1/sync/now only asks how the home device's document is. It has besides:
 //
-//	PUT    /v1/sync/link          {"over":"name"}: this Mac is the link now, in the place of that one ("": of none)
+//	PUT    /v1/sync/link          {"over":"name"}: the home device names this Mac as the link, in the place of that one ("": of none)
 //	POST   /v1/sync/link/join     {"doc":{…},"saved":["…"],"anew":bool}: what is in iCloud, not encrypted,
 //	                             and the ids of the tunnels saved there
 //	                              -> the View, with "joined" if it went through, and "doc" and "version" for iCloud if that lacks something
@@ -80,7 +80,7 @@ type DeviceSync struct {
 }
 
 // SyncsDevices says whether devices of this system have to do with a home device.
-// Those of Apple sync through iCloud, and only a Mac can be the link: an iPhone's
+// Those of Apple sync through iCloud, and only a Mac can be a link: an iPhone's
 // apps sleep most of the time.
 func SyncsDevices() bool { return runtime.GOOS != "ios" }
 
@@ -463,7 +463,8 @@ func (x *DeviceSync) linkRoutes(view func(http.ResponseWriter, error)) {
 		}
 		ctx, stop := context.WithTimeout(r.Context(), syncNowWait)
 		defer stop()
-		// That another one is the link by now is in the View.
+		// That another one is it matters only where there can be just one, and is
+		// in the View then.
 		if err := x.s.TakeLink(ctx, q.Over); err != nil && !errors.Is(err, synchome.ErrLinked) {
 			view(w, err)
 			return

@@ -11,11 +11,13 @@ import (
 )
 
 // A Link makes what two groups of the person's devices share the same: those of
-// Apple through iCloud (Cloud), the others through their home device (Home). One
-// device does it for all. It joins the two documents, not its own settings: each
-// change has only one way to a device, so nothing comes back that was deleted. The
-// documents' histories say that too, without State: where both have one, another
-// device may go on with the work at any time (TestLinksTogether).
+// Apple through iCloud (Cloud), the others through their home device (Home). It
+// joins the two documents, not the settings of the device that does it. Where both
+// have a history, any device may do it at any time, also without State. Where an
+// older app took out the one of Cloud, only the device that did it last
+// (History.By) may: from its State it gives Cloud a new one. Two that join in the
+// very same moment can then still bring back what was removed, but lose nothing
+// (TestLinksTogether).
 //
 // The caller puts Result.Home in its place first, if HomeChanged, then
 // Result.Cloud, if CloudChanged, each only on top of what the link was given. It
@@ -108,7 +110,7 @@ func (in Link) Do() (*Linked, error) {
 	if v := in.Cloud.Vault; v != nil && !v.isRemoved() && in.Saved == nil {
 		return nil, ErrNoSaved
 	}
-	// An app that knows no history takes it out again: no reason to write.
+	// iCloud's gets one again after an older app took it out: other links wait for it.
 	told := in.Cloud.History != nil
 	cloud, moved := in.Cloud.clone(), home.Moved
 	in.Cloud, home = cloud, home.clone()
@@ -189,12 +191,12 @@ func (in Link) Do() (*Linked, error) {
 		return d
 	}
 	out.Cloud, out.Home = of(in.Cloud), of(in.Home)
-	next := func(d, was *Doc, last VersionOf, told, always bool) bool {
+	next := func(d, was *Doc, last VersionOf, always bool) bool {
 		if was.isBefore(last) {
 			// Under its id a device that slept would take what the copy lacks for
 			// deleted.
 			d.ID, d.Count = in.NewID(), last.Count
-		} else if !always && d.same(was) && (!told || d.History.same(was.History)) {
+		} else if !always && d.same(was) && d.History.same(was.History) {
 			return false
 		}
 		if d.Count++; d.Count > mostCounted {
@@ -229,10 +231,10 @@ func (in Link) Do() (*Linked, error) {
 		h.Line = ""
 	}
 	out.Home.History.Line, out.Home.History.By, out.Cloud.History.By = in.Line, name, ""
-	out.CloudChanged = next(out.Cloud, in.Cloud, in.State.CloudAt, told, false)
+	out.CloudChanged = next(out.Cloud, in.Cloud, in.State.CloudAt, !told)
 	// Who joins next should know that what it remembers is older.
 	other := out.CloudChanged && in.Home != nil && in.Home.History != nil && in.Home.History.By != name
-	out.HomeChanged = next(out.Home, in.Home, in.State.HomeAt, true, other)
+	out.HomeChanged = next(out.Home, in.Home, in.State.HomeAt, other)
 	// What is at home now comes from what iCloud had.
 	out.Half = LinkState{Base: in.Cloud.bare(), CloudAt: in.Cloud.Version(), HomeAt: out.Home.Version()}
 	if in.Cloud.isBefore(in.State.CloudAt) {

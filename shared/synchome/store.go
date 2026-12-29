@@ -88,7 +88,7 @@ type index struct {
 	// first.
 	Current *entry  `json:"current,omitempty"`
 	Copies  []entry `json:"copies,omitempty"`
-	// Link is the pin of the device that is the link to iCloud.
+	// Link is the pin of the link to iCloud that joined last, or was named since.
 	Link string `json:"link,omitempty"`
 	// More: the devices left newer versions, which were not saved yet
 	// (Store.hold).
@@ -372,10 +372,23 @@ func (s *Store) Wait(ctx context.Context, tag string) (Info, error) {
 	}
 }
 
+// As says for whom a device writes.
+type As string
+
+const (
+	AsDevice As = "" // for itself
+	// AsLink: it joined with iCloud, as any device may that can tell from the
+	// histories what the others did (homesync/link.go). From now on it is the one
+	// that Store.Link names.
+	AsLink As = "link"
+	// AsOnlyLink: the same, but only while it is named: only the one that joined
+	// last knows enough. Else ErrLinked.
+	AsOnlyLink As = "only"
+)
+
 // Put writes doc in the place of the version over ("": there is none).
-// ErrChanged: the newest is another one. asLink: it comes from the link to
-// iCloud, which by may not be any more (ErrLinked).
-func (s *Store) Put(over string, doc json.RawMessage, by Device, asLink bool) (Info, error) {
+// ErrChanged: the newest is another one.
+func (s *Store) Put(over string, doc json.RawMessage, by Device, as As) (Info, error) {
 	if len(doc) > s.most {
 		return Info{}, ErrTooLarge
 	}
@@ -393,7 +406,7 @@ func (s *Store) Put(over string, doc json.RawMessage, by Device, asLink bool) (I
 	if x.Current != nil {
 		now = x.Current.Info
 	}
-	if asLink && (by.Pin == "" || x.Link != by.Pin) {
+	if as == AsOnlyLink && (by.Pin == "" || x.Link != by.Pin) {
 		return now, ErrLinked
 	}
 	if now.Tag != over {
@@ -404,6 +417,9 @@ func (s *Store) Put(over string, doc json.RawMessage, by Device, asLink bool) (I
 			return Info{}, err
 		}
 		s.keep(x, "")
+	}
+	if as == AsLink && by.Pin != "" {
+		x.Link = by.Pin
 	}
 	e := newEntry(doc, cmp.Or(now.Line, random()), by.Name, s.now())
 	if since := s.now().Sub(s.saved); !s.saved.IsZero() && since >= 0 && since < s.every {
@@ -693,7 +709,7 @@ func (s *Store) Link() (string, error) {
 	return x.Link, nil
 }
 
-// SetLink makes pin the only link, in the place of was ("": there is none).
+// SetLink names pin as the link, in the place of was ("": there is none).
 // ErrLinked: another one is. An empty pin ends it.
 func (s *Store) SetLink(pin, was string) error {
 	s.mu.Lock()

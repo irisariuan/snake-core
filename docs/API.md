@@ -147,7 +147,7 @@ A Windows, Linux or Android device can keep its policies the same as those of th
 person's other devices through such a computer. It does nothing until it is paired with
 one, and no released app shows it yet. These calls also work while routing is stopped. On iPhone
 and iPad they are not there: those sync through iCloud. A Mac does that too, but it can
-be the link between iCloud and the home device: see below.
+be a link between iCloud and the home device: see below.
 
 | Call | | What it does |
 |---|---|---|
@@ -179,17 +179,24 @@ Once a device syncs, its settings can change at any time, also while routing is 
 So an app that saves them names the `revision` that it read. Without it, a save deletes
 what came meanwhile, here and then on the other devices.
 
-### A Mac as the link to iCloud
+### A Mac as a link to iCloud
 
-One Mac can join what is in iCloud with what is at the home device, so that all of the
+A Mac can join what is in iCloud with what is at the home device, so that all of the
 person's devices share the same. Its helper has the calls above, but leaves the Mac's
 settings to iCloud: there is no `revision` and no `POST /v1/sync/anew`, and
 `POST /v1/sync/now` only asks how the home device's document is. Only the app reaches
 iCloud, so it begins each round.
 
+Several Macs can do this side by side: both documents have a history that says which
+change each part comes from. An older app that writes to iCloud takes that history out.
+Then only the Mac that joined last goes on, which gives it a history again. For another
+Mac `needs` is `link`, with the `link_name` of the one that goes on, until it joins once
+the history is back. Without a `link_name` there is no such Mac, for example because it was
+disconnected, and nothing goes on until the person chooses one.
+
 | Call | | What it does |
 |---|---|---|
-| `PUT /v1/sync/link` | | This Mac is the link now. `{"over": "name"}` names the one whose place it takes, `""` if there is none. While this Mac is not the link, `needs` is `link`, with the `link_name` of another one that is it |
+| `PUT /v1/sync/link` | | This Mac is the one that goes on in that case, and the first one if there was none yet. `{"over": "name"}` names the one whose place it takes (`link_name`), `""` if there is none. Policies that were removed lately can then come back |
 | `POST /v1/sync/link/join` | | `{"doc": {…}, "saved": ["id"]}` is the document in iCloud, not encrypted, and the ids of the tunnels that are saved there. The app has to say these, also when there are none, as it alone can open them. The answer is the state, with `joined` if it went through. The home device then has the result. If iCloud lacks something, `doc` is what it should have, and `version` names that. `"anew": true` also replaces what this Mac cannot open at the home device |
 | `POST /v1/sync/link/arrived` | | `{"version": "…"}`: iCloud has that document now |
 

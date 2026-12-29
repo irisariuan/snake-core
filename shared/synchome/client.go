@@ -104,16 +104,16 @@ func (c *Client) Get(ctx context.Context, after string, wait time.Duration) (Ans
 }
 
 // Put puts doc in the place of the version with the tag over. ErrChanged:
-// another device was faster. asLink: only while this device is the link.
-func (c *Client) Put(ctx context.Context, over string, doc json.RawMessage, asLink bool) (Info, error) {
+// another device was faster.
+func (c *Client) Put(ctx context.Context, over string, doc json.RawMessage, as As) (Info, error) {
 	if len(doc) > MaxData {
 		return Info{}, ErrTooLarge
 	}
 	var i Info
-	return i, c.call(ctx, "PUT", "/v1/sync", map[string]any{"over": over, "doc": doc, "link": asLink}, callWait, &i)
+	return i, c.call(ctx, "PUT", "/v1/sync", map[string]any{"over": over, "doc": doc, "as": as}, callWait, &i)
 }
 
-// SetLink makes this device the link to iCloud. over is the name of the one
+// SetLink has the home device name this one as the link to iCloud. over is the name of the one
 // that is it now, as the person was asked.
 func (c *Client) SetLink(ctx context.Context, over string) (Answer, error) {
 	var a Answer

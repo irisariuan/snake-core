@@ -107,11 +107,11 @@ func TestClient(t *testing.T) {
 	if err != nil || a.Tag != "" || a.Doc != nil {
 		t.Fatalf("%+v %v", a, err)
 	}
-	first, err := mac.Put(ctx, "", doc("one"), false)
+	first, err := mac.Put(ctx, "", doc("one"), AsDevice)
 	if err != nil || first.Tag == "" {
 		t.Fatal(first, err)
 	}
-	if _, err := phone.Put(ctx, "", doc("two"), false); !errors.Is(err, ErrChanged) {
+	if _, err := phone.Put(ctx, "", doc("two"), AsDevice); !errors.Is(err, ErrChanged) {
 		t.Error(err)
 	}
 	if a, err = phone.Get(ctx, "", 0); err != nil || !bytes.Equal(a.Doc, doc("one")) || a.Tag != first.Tag || a.Line == "" || a.By != "Mac" {
@@ -123,13 +123,13 @@ func TestClient(t *testing.T) {
 	got := make(chan Answer, 1)
 	go func() { a, _ := phone.Get(ctx, first.Tag, 20*time.Second); got <- a }()
 	time.Sleep(50 * time.Millisecond)
-	if _, err := mac.Put(ctx, first.Tag, doc("three"), false); err != nil {
+	if _, err := mac.Put(ctx, first.Tag, doc("three"), AsDevice); err != nil {
 		t.Fatal(err)
 	}
 	if a := <-got; !bytes.Equal(a.Doc, doc("three")) {
 		t.Errorf("%+v", a)
 	}
-	if _, err := mac.Put(ctx, "", make([]byte, MaxData+1), false); !errors.Is(err, ErrTooLarge) {
+	if _, err := mac.Put(ctx, "", make([]byte, MaxData+1), AsDevice); !errors.Is(err, ErrTooLarge) {
 		t.Error(err)
 	}
 	if a, err := mac.SetLink(ctx, ""); err != nil || a.Link != LinkYou {
@@ -141,8 +141,17 @@ func TestClient(t *testing.T) {
 	if a, err := phone.SetLink(ctx, "Mac"); err != nil || a.Link != LinkYou {
 		t.Errorf("%+v %v", a, err)
 	}
-	if _, err := mac.Put(ctx, "", doc("four"), true); !errors.Is(err, ErrLinked) {
+	if _, err := mac.Put(ctx, "", doc("four"), AsOnlyLink); !errors.Is(err, ErrLinked) {
 		t.Error(err)
+	}
+	if a, err := mac.Get(ctx, "", 0); err != nil || a.Link != LinkOther {
+		t.Errorf("%+v %v", a, err)
+	} else if _, err := mac.Put(ctx, a.Tag, doc("four"), AsLink); err != nil {
+		t.Error(err)
+	} else if _, err := phone.Put(ctx, a.Tag, doc("five"), AsOnlyLink); !errors.Is(err, ErrLinked) {
+		t.Error(err)
+	} else if a, err := mac.Get(ctx, "", 0); err != nil || a.Link != LinkYou {
+		t.Errorf("%+v %v", a, err)
 	}
 	if err := phone.DropLink(ctx); err != nil {
 		t.Error(err)
@@ -157,7 +166,7 @@ func TestClient(t *testing.T) {
 	}
 	phone.Close()
 	large := doc(strings.Repeat("x", 2<<20))
-	if _, err := phone.Put(ctx, "", large, false); !errors.Is(err, ErrNotHere) {
+	if _, err := phone.Put(ctx, "", large, AsDevice); !errors.Is(err, ErrNotHere) {
 		t.Error(err)
 	}
 	if _, err := phone.over(ctx, givePath); !errors.Is(err, ErrNotHere) {

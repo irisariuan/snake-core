@@ -151,7 +151,7 @@ type HomeView struct {
 	Doc Info `json:"doc"`
 	// Copies are its earlier versions, the newest first.
 	Copies []Info `json:"copies"`
-	// Link is the name of the device that is the link to iCloud.
+	// Link is the name of the link to iCloud that joined last, or was named since.
 	Link string `json:"link,omitempty"`
 	// Damaged: what is kept cannot be read. The person can put back a copy, if
 	// there is one, or begin anew. Trouble says more.
