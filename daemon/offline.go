@@ -2,10 +2,14 @@ package daemon
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net/http"
 	"net/netip"
+	"os"
 	"runtime"
 	"sync"
 	"time"
@@ -24,12 +28,17 @@ import (
 // look at and change.
 type Offline struct {
 	path string
-	mu   sync.Mutex
 	asn  asnLists // what a running helper downloaded (asn.go)
 	log  *Log
 	// ext guards which extensions may run (extensions.go).
 	ext *keep.File
+	// Devices hears of what is saved (nil: nobody does).
+	Devices *DeviceSync
 }
+
+// settingsMu orders the changes of the settings while nothing is routed: each
+// comes from what the one before saved.
+var settingsMu sync.Mutex
 
 // NewOffline checks that the configuration at path can be read. log is
 // what it shows as the log.
@@ -59,8 +68,8 @@ func (o *Offline) Handler() http.Handler { return handler(o) }
 
 // Config returns the saved configuration.
 func (o *Offline) Config() *config.Config {
-	o.mu.Lock()
-	defer o.mu.Unlock()
+	settingsMu.Lock()
+	defer settingsMu.Unlock()
 	cfg, err := config.Load(o.path)
 	if err != nil {
 		return config.Default()
@@ -70,13 +79,69 @@ func (o *Offline) Config() *config.Config {
 
 // SetConfig validates and saves a configuration.
 func (o *Offline) SetConfig(cfg *config.Config) error {
-	o.mu.Lock()
-	defer o.mu.Unlock()
+	settingsMu.Lock()
+	defer settingsMu.Unlock()
 	s, err := readFollowStore(o.path)
 	if err != nil {
 		return err
 	}
 	return o.saveLocked(cfg, s, s.Routers)
+}
+
+// settingsAt is the saved settings, named by what is in the file: something else
+// may change them too (DeviceSync).
+func (o *Offline) settingsAt() (*config.Config, string, error) {
+	settingsMu.Lock()
+	defer settingsMu.Unlock()
+	return o.savedLocked()
+}
+
+// savedLocked is settingsAt with settingsMu held.
+func (o *Offline) savedLocked() (_ *config.Config, _ string, err error) {
+	defer caught(o.log.Logf, "reading the settings", &err)
+	b, err := os.ReadFile(o.path)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, "", err
+	}
+	cfg, err := config.Load(o.path)
+	if err != nil {
+		// What is wrong may name what is in them.
+		return nil, "", errors.New("the settings of this device cannot be read")
+	}
+	sum := sha256.Sum256(b)
+	return cfg, hex.EncodeToString(sum[:]), nil
+}
+
+// ConfigAt is Config and its revision.
+func (o *Offline) ConfigAt() (*config.Config, string) {
+	cfg, rev, err := o.settingsAt()
+	if err != nil {
+		return config.Default(), ""
+	}
+	return cfg, rev
+}
+
+// SetConfigAt is SetConfig for settings made from the given revision (see
+// Daemon.SetConfigAt).
+func (o *Offline) SetConfigAt(cfg *config.Config, revision string) (string, error) {
+	settingsMu.Lock()
+	defer settingsMu.Unlock()
+	_, now, err := o.savedLocked()
+	if err != nil {
+		return "", err
+	}
+	if now != revision {
+		return "", errConfigChanged
+	}
+	s, err := readFollowStore(o.path)
+	if err != nil {
+		return "", err
+	}
+	if err := o.saveLocked(cfg, s, s.Routers); err != nil {
+		return "", err
+	}
+	_, now, err = o.savedLocked()
+	return now, err
 }
 
 // Status lists the tunnels, none running.

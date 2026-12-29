@@ -233,7 +233,7 @@ func ChangeComputer(path, id, name, addr string) (Computer, error) {
 		}
 		if addr != "" {
 			_, port, _ := net.SplitHostPort(all[i].Addr)
-			a, err := address(addr, port)
+			a, err := Address(addr, port)
 			if err != nil {
 				return nil, err
 			}
@@ -245,8 +245,8 @@ func ChangeComputer(path, id, name, addr string) (Computer, error) {
 	return out, err
 }
 
-// address is s as host:port; port is used if s has none.
-func address(s, port string) (string, error) {
+// Address is s as host:port; port is used if s has none.
+func Address(s, port string) (string, error) {
 	host, p, err := net.SplitHostPort(s)
 	if err != nil {
 		host, p = strings.Trim(s, "[]"), port

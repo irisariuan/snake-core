@@ -110,6 +110,7 @@ type device struct {
 	*Sync
 	cut     atomic.Bool // the next answer to a document gets lost
 	writes  atomic.Int64
+	away    atomic.Bool
 	tunnels synchome.Tunnels
 	t       *testing.T
 	o       Options
@@ -157,10 +158,16 @@ func newDevice(t *testing.T, policies ...string) *device {
 			d.version++
 			return fmt.Sprint(d.version), nil
 		},
-		Dial: func(ctx context.Context, home control.Computer, t synchome.Tunnels) (net.Conn, error) {
+		Away: func(_ context.Context, _ control.Computer, t synchome.Tunnels) (net.Conn, error) {
 			d.mu.Lock()
 			d.tunnels = t
 			d.mu.Unlock()
+			return nil, errors.New("no tunnel")
+		},
+		Dial: func(ctx context.Context, home control.Computer) (net.Conn, error) {
+			if d.away.Load() {
+				return nil, errors.New("not at home")
+			}
 			var n net.Dialer
 			c, err := n.DialContext(ctx, "tcp", home.Addr)
 			return &cutConn{Conn: c, d: d}, err
@@ -301,7 +308,7 @@ func TestTwoDevices(t *testing.T) {
 	b.join(h, "B", a)
 	b.now("One Three Two")
 	a.now("One Three Two")
-	if err := a.Connect(h.pair("again")); !errors.Is(err, ErrHasHome) {
+	if err := a.Connect(newHome(t).pair("A")); !errors.Is(err, ErrHasHome) {
 		t.Error(err)
 	}
 	// Both ways, and also what was deleted.
@@ -490,6 +497,38 @@ func TestLocked(t *testing.T) {
 	if err := a.Now(t.Context()); !errors.Is(err, synchome.ErrNotHere) || a.View().Needs != NeedsPairing {
 		t.Error(err, a.View().Needs)
 	}
+	// Paired again it still has its key.
+	if err := a.Connect(h.pair("A")); err != nil || !a.View().HasKey {
+		t.Error(err, a.View())
+	}
+	if err := a.Now(t.Context()); a.View().Needs == NeedsPairing {
+		t.Error(err)
+	}
+}
+
+// The home device has another address.
+func TestMoved(t *testing.T) {
+	h := newHome(t)
+	a := newDevice(t, "One")
+	if err := a.SetAddr("127.0.0.1"); !errors.Is(err, ErrNoHome) {
+		t.Error(err)
+	}
+	a.join(h, "A", nil)
+	a.now("One")
+	was := a.View().Addr
+	if err := a.SetAddr("127.0.0.2:1"); err != nil || a.View().Addr != "127.0.0.2:1" {
+		t.Error(err, a.View().Addr)
+	}
+	if err := a.Now(t.Context()); err == nil {
+		t.Error("it is still at the old address")
+	}
+	if err := a.SetAddr("no address/"); err == nil {
+		t.Error(a.View().Addr)
+	}
+	if err := a.SetAddr(was); err != nil {
+		t.Error(err)
+	}
+	a.now("One")
 }
 
 // By themselves the devices hear of each other's changes.
@@ -593,11 +632,11 @@ func TestStuckAndWatching(t *testing.T) {
 	b.o.Watch = true
 	var fail atomic.Bool
 	dial := b.o.Dial
-	b.o.Dial = func(ctx context.Context, c control.Computer, t synchome.Tunnels) (net.Conn, error) {
+	b.o.Dial = func(ctx context.Context, c control.Computer) (net.Conn, error) {
 		if fail.CompareAndSwap(true, false) {
 			return nil, errors.New("no network")
 		}
-		return dial(ctx, c, t)
+		return dial(ctx, c)
 	}
 	b.again()
 	b.refuse = errors.New("disk full")
@@ -634,11 +673,11 @@ func TestButtonFails(t *testing.T) {
 	b.o.Watch = true
 	var fail atomic.Bool
 	dial := b.o.Dial
-	b.o.Dial = func(ctx context.Context, c control.Computer, t synchome.Tunnels) (net.Conn, error) {
+	b.o.Dial = func(ctx context.Context, c control.Computer) (net.Conn, error) {
 		if fail.CompareAndSwap(true, false) {
 			return nil, errors.New("no network")
 		}
-		return dial(ctx, c, t)
+		return dial(ctx, c)
 	}
 	b.again()
 	b.refuse = errors.New("disk full")
@@ -693,6 +732,12 @@ func TestWhatItHears(t *testing.T) {
 	h.change(func(c *control.Config) { c.On = false })
 	h.change(func(c *control.Config) { c.On = true })
 	a.now("One")
+	a.away.Store(true)
+	a.NetworkChanged()
+	if err := a.Now(t.Context()); err == nil || !strings.Contains(err.Error(), "not at home") {
+		t.Error(err)
+	}
+	a.away.Store(false)
 	if a.tunnels.ServerPin != "pin" {
 		t.Error("the way from away was forgotten")
 	}
@@ -724,4 +769,19 @@ func TestWhatItHears(t *testing.T) {
 	key, _ := a.Key()
 	b.TakeKey(key)
 	eventually(t, "B has One", func() bool { return b.has() == "One" })
+}
+
+// A round that takes long does not keep an app waiting.
+func TestNowEnds(t *testing.T) {
+	h := newHome(t)
+	a := newDevice(t, "One")
+	a.join(h, "A", nil)
+	a.one <- struct{}{}
+	ctx, stop := context.WithTimeout(t.Context(), 20*time.Millisecond)
+	defer stop()
+	if err := a.Now(ctx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Error(err)
+	}
+	<-a.one
+	a.now("One")
 }

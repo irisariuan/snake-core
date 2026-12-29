@@ -19,6 +19,7 @@ import (
 	"github.com/irisariuan/snake-core/shared/control"
 	"github.com/irisariuan/snake-core/shared/policysync"
 	"github.com/irisariuan/snake-core/shared/synchome"
+	"github.com/irisariuan/snakey-protocol/snakey/auth"
 )
 
 // Shorter in tests.
@@ -67,14 +68,18 @@ type Options struct {
 	// Save saves settings that were made from the version with this name, and
 	// returns the name of the new one. ErrMoved: there is another one already.
 	Save func(c *config.Config, over string) (string, error)
-	// Dial connects to the home device: at its address, or away from there
-	// through a tunnel that leads to it.
-	Dial func(ctx context.Context, home control.Computer, t synchome.Tunnels) (net.Conn, error)
+	// Dial connects to the home device at its address. Where that does not lead
+	// to it, Away (nil: there is no other way) does it through a tunnel.
+	Dial func(ctx context.Context, home control.Computer) (net.Conn, error)
+	Away func(ctx context.Context, home control.Computer, t synchome.Tunnels) (net.Conn, error)
 	// Watch keeps a connection to the home device, to hear of a change at once.
 	// Not where that costs a battery: then it asks every few minutes.
 	Watch bool
 	// Logf must not get what the policies are about: it does not.
 	Logf func(string, ...any)
+	// Caught is deferred where policies are read and joined, and makes a panic
+	// there an error (nil: it stays one): on a phone the process has the VPN.
+	Caught func(logf func(string, ...any), what string, err *error)
 }
 
 // Note is something that the person should know (policysync.Notice).
@@ -130,7 +135,7 @@ type Sync struct {
 	kick chan struct{}
 	runs sync.WaitGroup
 
-	one sync.Mutex // held during a round
+	one chan struct{} // full during a round
 
 	mu   sync.Mutex
 	kept kept
@@ -163,7 +168,10 @@ func New(o Options) *Sync {
 	if o.Logf == nil {
 		o.Logf = func(string, ...any) {}
 	}
-	s := &Sync{o: o, kick: make(chan struct{}, 1)}
+	if o.Caught == nil {
+		o.Caught = func(func(string, ...any), string, *error) {}
+	}
+	s := &Sync{o: o, kick: make(chan struct{}, 1), one: make(chan struct{}, 1)}
 	s.ctx, s.stop = context.WithCancel(context.Background())
 	if s.kept, s.bad = load(o.Path); s.bad != nil {
 		o.Logf("sync: %v", s.bad)
@@ -183,8 +191,8 @@ func (s *Sync) Close() {
 	}
 	s.mu.Unlock()
 	s.runs.Wait()
-	s.one.Lock() // one that an app asked for
-	defer s.one.Unlock()
+	s.one <- struct{}{} // one that an app asked for has ended
+	defer func() { <-s.one }()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.hangUp()
@@ -356,12 +364,16 @@ func (s *Sync) reach() (*synchome.Client, error) {
 		if err != nil {
 			return nil, err
 		}
-		s.client = synchome.NewClient(conf, func(ctx context.Context) (net.Conn, error) {
-			s.mu.Lock()
-			t := s.kept.Tunnels
-			s.mu.Unlock()
-			return s.o.Dial(ctx, home, t)
-		})
+		ways := []func(context.Context) (net.Conn, error){func(ctx context.Context) (net.Conn, error) { return s.o.Dial(ctx, home) }}
+		if s.o.Away != nil {
+			ways = append(ways, func(ctx context.Context) (net.Conn, error) {
+				s.mu.Lock()
+				t := s.kept.Tunnels
+				s.mu.Unlock()
+				return s.o.Away(ctx, home, t)
+			})
+		}
+		s.client = synchome.NewClient(conf, ways...)
 	}
 	return s.client, nil
 }
@@ -436,13 +448,17 @@ func (s *Sync) change(do func(*kept) error) error {
 }
 
 // Connect begins to sync through the home device that this one paired with
-// (synchome.Client, snakeypair.JoinSync).
+// (synchome.Client, snakeypair.JoinSync). If it is the one that this device has,
+// which let it in no more, the sync goes on with what is kept here.
 func (s *Sync) Connect(home control.Computer) error {
 	err := s.change(func(k *kept) error {
-		if k.Home != nil {
+		if k.Home != nil && !auth.PinsEqual(k.Home.Pin, home.Pin) {
 			return ErrHasHome
 		}
-		*k = kept{Home: &home}
+		if k.Home == nil {
+			*k = kept{}
+		}
+		k.Home, k.Off = &home, false
 		return nil
 	})
 	if err != nil {
@@ -480,6 +496,27 @@ func (s *Sync) forgetHeard() {
 // Set switches the sync on or off. What this device knows stays, so it goes on
 // from there.
 func (s *Sync) Set(on bool) error { return s.choose(func(k *kept) { k.Off = !on }) }
+
+// SetAddr says where the home device is now, with or without the port.
+func (s *Sync) SetAddr(addr string) error {
+	s.mu.Lock()
+	home := s.kept.Home
+	s.mu.Unlock()
+	if home == nil {
+		return ErrNoHome
+	}
+	_, port, _ := net.SplitHostPort(home.Addr)
+	at, err := control.Address(addr, port)
+	if err != nil {
+		return err
+	}
+	return s.choose(func(k *kept) {
+		h := *k.Home
+		h.Addr = at
+		k.Home = &h
+		s.hangUp()
+	})
+}
 
 func (s *Sync) choose(do func(*kept)) error {
 	err := s.change(func(k *kept) error {
@@ -561,8 +598,12 @@ func (s *Sync) Anew(ctx context.Context) error {
 
 // round makes both sides the same, and says so in the View.
 func (s *Sync) round(ctx context.Context) error {
-	s.one.Lock()
-	defer s.one.Unlock()
+	select {
+	case s.one <- struct{}{}:
+		defer func() { <-s.one }()
+	case <-ctx.Done(): // another round takes long
+		return ctx.Err()
+	}
 	ctx, stop := context.WithCancel(ctx)
 	defer stop()
 	defer context.AfterFunc(s.ctx, stop)()
@@ -660,7 +701,7 @@ func (s *Sync) try(ctx context.Context) (again bool, err error) {
 	}
 	in := policysync.Round{Config: cfg, State: k.State, NewID: newID}
 	if a.Doc != nil {
-		in.Cloud, in.Key, err = k.Keys.OpenDoc(a.Doc)
+		err = s.caught(func() (err error) { in.Cloud, in.Key, err = k.Keys.OpenDoc(a.Doc); return err })
 		if errors.Is(err, policysync.ErrUnreadable) || errors.Is(err, policysync.ErrOlder) {
 			err = errUnreadable
 		}
@@ -674,8 +715,8 @@ func (s *Sync) try(ctx context.Context) (again bool, err error) {
 			in.State = policysync.State{}
 		}
 	}
-	r, err := in.Do()
-	if err != nil {
+	var r *policysync.Result
+	if err := s.caught(func() (err error) { r, err = in.Do(); return err }); err != nil {
 		return false, cannot(err)
 	}
 	if !same(cfg, r.Config) {
@@ -716,7 +757,7 @@ func (s *Sync) try(ctx context.Context) (again bool, err error) {
 	line := a.Line
 	var doc []byte
 	if uploads {
-		if doc, err = keys.SealDoc(r.Doc, used); err != nil {
+		if err := s.caught(func() (err error) { doc, err = keys.SealDoc(r.Doc, used); return err }); err != nil {
 			return false, cannot(err)
 		}
 	}
@@ -756,6 +797,11 @@ func (s *Sync) try(ctx context.Context) (again bool, err error) {
 	s.hear(gen, a)
 	s.finished(gen)
 	return false, nil
+}
+
+func (s *Sync) caught(do func() error) (err error) {
+	defer s.o.Caught(s.o.Logf, "sync", &err)
+	return do()
 }
 
 // refusal is why this device did not take the policies. It may name them.

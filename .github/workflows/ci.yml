@@ -125,6 +125,8 @@ jobs:
           GOOS=windows GOARCH=arm64 go build ./...
           GOOS=android GOARCH=arm64 CGO_ENABLED=0 go vet ./...
           GOOS=ios GOARCH=arm64 CGO_ENABLED=0 go build ./mobile ./daemon ./platform
+          # Numbers that only 64-bit systems can hold stop the 32-bit phones' build.
+          GOOS=linux GOARCH=arm CGO_ENABLED=0 go build ./mobile ./daemon ./cmd/snaked
 
   openvpn-linux:
     if: github.event.action != 'closed'

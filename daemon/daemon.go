@@ -71,6 +71,9 @@ type Daemon struct {
 	// sync is the place where other devices leave what they share, off by
 	// default.
 	sync *synchome.Home
+	// devices keeps this device's policies the same as those of others, for
+	// longer than this Daemon (nil: nothing does).
+	devices atomic.Pointer[DeviceSync]
 	// browser is what the browser extension added (browser.go).
 	browser browserAdds
 	// pages is what it told of the pages (browserpages.go).
@@ -423,6 +426,7 @@ func (d *Daemon) withInvite(id, from, to string) *config.Config {
 	}
 	d.invites[id] = takenInvite{from: from, to: to}
 	d.cfgRev++
+	d.devices.Load().Changed()
 	return d.latestLocked()
 }
 
@@ -500,6 +504,7 @@ func (d *Daemon) saveConfig(cfg *config.Config) (string, error) {
 	d.next = cfg
 	d.savedLocked(follows)
 	d.cfgRev++
+	d.devices.Load().Changed()
 	rev := d.configRevision()
 	if cfg != sent {
 		// Not as the app sent it: it has to read it again.
@@ -1380,6 +1385,7 @@ func (d *Daemon) Woke(slept time.Duration) {
 	// to sleep.
 	go d.renewAwake()
 	d.mu.Lock()
+	d.devices.Load().NetworkChanged()
 	d.logf("awake after %v asleep: refreshing %d tunnel(s)", slept.Round(time.Second), len(d.tunnels))
 	d.renewLocked(changed)
 	d.mu.Unlock()
@@ -1440,6 +1446,7 @@ func (d *Daemon) setOffline(off bool) bool {
 		d.logf("no network: %d tunnel(s) wait for one", len(d.tunnels))
 	} else {
 		d.logf("network is back")
+		d.devices.Load().NetworkChanged()
 		d.asn.again()
 	}
 	for _, t := range d.tunnels {
@@ -1588,5 +1595,6 @@ func (d *Daemon) NetworkChanged() {
 	// setOffline.
 	d.queueReopen()
 	d.mu.Unlock()
+	d.devices.Load().NetworkChanged()
 	d.rebindServer()
 }

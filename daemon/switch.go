@@ -40,7 +40,8 @@ import (
 //
 // While stopped, GET /v1/status answers with "stopped": true, and
 // GET/PUT /v1/config read and save the file, GET /v1/logs,
-// /v1/dns/lists, /v1/computers and /v1/remote work as ever; the rest answers 503.
+// /v1/dns/lists, /v1/computers, /v1/remote and what DeviceSync answers work as
+// ever; the rest answers 503.
 type Switch struct {
 	path string // configuration file
 	open func() (platform.System, error)
@@ -56,6 +57,8 @@ type Switch struct {
 	cancel  context.CancelFunc // the running daemon's watchers
 	failed  chan error
 	restart chan struct{}
+	// devices goes on while nothing is routed (nil: not on this system).
+	devices *DeviceSync
 	flows   *flows.Server // see UseFlows; nil without one
 	problem string        // why the helper is stopped without having been asked to
 }
@@ -65,6 +68,10 @@ func NewSwitch(path string, open func() (platform.System, error), logf func(stri
 	log := NewLog(logf)
 	logf = log.Logf
 	s := &Switch{path: path, open: open, log: log, logf: logf, failed: make(chan error, 1), restart: make(chan struct{}, 1)}
+	if SyncsDevices() {
+		s.devices = NewDeviceSync(path, log)
+		s.devices.Start()
+	}
 	// Whatever an earlier helper that did not stop cleanly left behind.
 	platform.Cleanup()
 	clearBodies(path)
@@ -76,6 +83,9 @@ func NewSwitch(path string, open func() (platform.System, error), logf func(stri
 		return s, nil
 	}
 	if err := s.Start(); !errors.Is(err, ErrMistake) {
+		if err != nil {
+			s.devices.Close()
+		}
 		return s, err
 	}
 	// Ending would have the system start the helper again, over and over,
@@ -224,7 +234,7 @@ func (s *Switch) startLocked() (err error) {
 // the routes do not stay.
 func (s *Switch) startOn(sys platform.System) (_ *Daemon, err error) {
 	defer caught(s.logf, "starting", &err)
-	return StartLog(s.path, sys, s.log)
+	return s.devices.Starting(func() (*Daemon, error) { return StartLog(s.path, sys, s.log) })
 }
 
 // Stop stops routing and remembers that, until Start.
@@ -246,6 +256,7 @@ func (s *Switch) Close() {
 	defer s.mu.Unlock()
 	s.problem = ""
 	s.closeLocked()
+	s.devices.Close()
 }
 
 func (s *Switch) closeLocked() {
@@ -257,6 +268,7 @@ func (s *Switch) closeLocked() {
 		s.flows.Route(nil)
 	}
 	s.d.Close()
+	s.devices.Ended(s.d)
 	s.d, s.handler, s.cancel = nil, nil, nil
 	s.ext.HandOver(false, nil)
 	s.logf("routing stopped")
@@ -276,7 +288,7 @@ func (s *Switch) stoppedStatus() Status {
 		OpenVPN: ovpn.Available, Snakey: true, Home: HomeStatus{State: HomeOff, Policies: []router.Policy{}}, RouterPolicies: offered, Extensions: ext}
 }
 
-func (s *Switch) status() any {
+func (s *Switch) status() Status {
 	s.mu.Lock()
 	d := s.d
 	s.mu.Unlock()
@@ -292,9 +304,42 @@ func (s *Switch) status() any {
 	return st
 }
 
+// saveStopped saves cfg, which an app sent as body, while nothing is routed. It
+// returns the answer's code for an error. rev, if there is one, is what the change
+// was made from; made is what the save made of it, while there is one.
+func (s *Switch) saveStopped(body []byte, cfg *config.Config, rev string) (made string, code int, _ error) {
+	settingsMu.Lock()
+	defer settingsMu.Unlock()
+	if rev != "" {
+		_, now, err := s.devices.off.savedLocked()
+		if err != nil {
+			return "", http.StatusInternalServerError, err
+		}
+		if now != rev {
+			return "", http.StatusConflict, errConfigChanged
+		}
+	}
+	if was, err := config.Load(s.path); err == nil {
+		keepMITM(body, was, cfg, false)
+		keepExtensions(body, was, cfg)
+		cfg.KeepExits(was)
+		cfg.KeepOnlyHere(was)
+	}
+	if err := check(cfg, nil, s.logf); err != nil {
+		return "", refusedCode(err), err
+	}
+	if err := cfg.Save(s.path); err != nil {
+		return "", http.StatusInternalServerError, err
+	}
+	if s.devices.Paired() {
+		_, made, _ = s.devices.off.savedLocked() // none: the app reads them again
+	}
+	return made, 0, nil
+}
+
 // Handler serves the API: the daemon's while routing, a small one while not.
 func (s *Switch) Handler() http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return s.devices.Over(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/start":
 			if err := s.Start(); err != nil {
@@ -337,7 +382,7 @@ func (s *Switch) Handler() http.Handler {
 				fail(w, http.StatusInternalServerError, err.Error())
 				return
 			}
-			o.ext = &s.ext // o is new for each call
+			o.ext, o.Devices = &s.ext, s.devices // o is new for each call
 			o.Handler().ServeHTTP(w, r)
 		case r.URL.Path == "/v1/dns/lists":
 			mux := http.NewServeMux()
@@ -351,9 +396,18 @@ func (s *Switch) Handler() http.Handler {
 				fail(w, http.StatusInternalServerError, err.Error())
 				return
 			}
+			if s.devices.Paired() { // it may change them too
+				cfg, rev := s.devices.off.ConfigAt()
+				writeJSON(w, struct {
+					*config.Config
+					Revision string `json:"revision"`
+				}{cfg, rev})
+				return
+			}
 			writeJSON(w, cfg)
 		case r.Method == http.MethodPut && r.URL.Path == "/v1/config":
-			if r.URL.Query().Has("revision") { // there is none while stopped
+			rev := r.URL.Query().Get("revision")
+			if r.URL.Query().Has("revision") && !s.devices.Paired() { // there is none while stopped
 				fail(w, http.StatusConflict, errConfigChanged.Error())
 				return
 			}
@@ -366,24 +420,19 @@ func (s *Switch) Handler() http.Handler {
 				fail(w, http.StatusBadRequest, err.Error())
 				return
 			}
-			if was, err := config.Load(s.path); err == nil {
-				keepMITM(body, was, cfg, false)
-				keepExtensions(body, was, cfg)
-				cfg.KeepExits(was)
-				cfg.KeepOnlyHere(was)
-			}
-			if err := check(cfg, nil, s.logf); err != nil {
-				fail(w, refusedCode(err), err.Error())
+			made, code, err := s.saveStopped(body, cfg, rev)
+			if err != nil {
+				fail(w, code, err.Error())
 				return
 			}
-			if err := cfg.Save(s.path); err != nil {
-				fail(w, http.StatusInternalServerError, err.Error())
-				return
-			}
-			writeJSON(w, s.status())
+			s.devices.Changed()
+			writeJSON(w, struct {
+				Status
+				Revision string `json:"revision,omitempty"`
+			}{s.status(), made})
 			go s.startAgain() // if it failed with the settings before
 		default:
 			fail(w, http.StatusServiceUnavailable, "routing is stopped; start it first (POST /v1/start)")
 		}
-	})
+	}))
 }

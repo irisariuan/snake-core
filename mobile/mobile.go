@@ -66,6 +66,7 @@ type Core struct {
 	log  *daemon.Log
 	nets atomic.Pointer[[]netip.Prefix] // SetNetworks
 	free atomic.Bool                    // SetMetered(false)
+	sync *daemon.DeviceSync             // nil: not on this system
 
 	mu   sync.Mutex
 	d    *daemon.Daemon
@@ -87,7 +88,13 @@ func Open(dir string, host Host) (*Core, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Core{path: path, host: host, off: off, log: log}, nil
+	c := &Core{path: path, host: host, off: off, log: log}
+	if daemon.SyncsDevices() {
+		c.sync = daemon.NewDeviceSync(path, log)
+		off.Devices = c.sync
+		c.sync.Start()
+	}
+	return c, nil
 }
 
 // TunSetup is what the app must give the virtual interface before it
@@ -118,7 +125,7 @@ func (c *Core) Call(method, path string, body []byte) *Response {
 		h = c.d.Handler()
 	}
 	c.mu.Unlock()
-	return c.serve(h, method, path, body)
+	return c.serve(c.sync.Over(h), method, path, body)
 }
 
 // serve answers one request. A handler that panics fails that request
@@ -169,13 +176,14 @@ func (c *Core) start(sys platform.System, started func()) (err error) {
 			c.off.HandOver(nil)
 			stop()
 			d.Close()
+			c.sync.Ended(d)
 		} else {
 			sys.Close()
 			sys.Device().Close()
 		}
 		err = daemon.ErrMistake
 	}()
-	d, err := daemon.StartLog(c.path, sys, c.log)
+	d, err := c.sync.Starting(func() (*daemon.Daemon, error) { return daemon.StartLog(c.path, sys, c.log) })
 	if err != nil {
 		sys.Close()
 		sys.Device().Close()
@@ -215,6 +223,7 @@ func (c *Core) Stop() {
 	}
 	stop()
 	d.Close()
+	c.sync.Ended(d)
 }
 
 // NetworkChanged tells the core that the device moved to another real
@@ -227,6 +236,8 @@ func (c *Core) NetworkChanged() {
 	c.mu.Unlock()
 	if d != nil {
 		d.NetworkChanged()
+	} else {
+		c.sync.NetworkChanged()
 	}
 }
 
