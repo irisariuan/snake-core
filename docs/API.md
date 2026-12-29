@@ -145,8 +145,9 @@ managing this computer does not work through its tunnels.
 
 A Windows, Linux or Android device can keep its policies the same as those of the
 person's other devices through such a computer. It does nothing until it is paired with
-one, and no app shows it yet. These calls also work while routing is stopped. On Apple
-devices they are not there: those sync through iCloud.
+one, and no app shows it yet. These calls also work while routing is stopped. On iPhone
+and iPad they are not there: those sync through iCloud. A Mac does that too, but it can
+be the link between iCloud and the home device: see below.
 
 | Call | | What it does |
 |---|---|---|
@@ -169,6 +170,25 @@ the home device, if a policy uses that tunnel and routing runs.
 Once a device syncs, its settings can change at any time, also while routing is stopped.
 So an app that saves them names the `revision` that it read. Without it, a save deletes
 what came meanwhile, here and then on the other devices.
+
+### A Mac as the link to iCloud
+
+One Mac can join what is in iCloud with what is at the home device, so that all of the
+person's devices share the same. Its helper has the calls above, but leaves the Mac's
+settings to iCloud: there is no `revision` and no `POST /v1/sync/anew`, and
+`POST /v1/sync/now` only asks how the home device's document is. Only the app reaches
+iCloud, so it begins each round.
+
+| Call | | What it does |
+|---|---|---|
+| `PUT /v1/sync/link` | | This Mac is the link now. `{"over": "name"}` names the one whose place it takes, `""` if there is none. While this Mac is not the link, `needs` is `link`, with the `link_name` of another one that is it |
+| `POST /v1/sync/link/join` | | `{"doc": {…}}` is the document in iCloud, not encrypted. The answer is the state, with `joined` if it went through. The home device then has the result. If iCloud lacks something, `doc` is what it should have, and `version` names that. `"anew": true` also replaces what this Mac cannot open at the home device |
+| `POST /v1/sync/link/arrived` | | `{"version": "…"}`: iCloud has that document now |
+
+The app joins once something is in iCloud, after each change there, and while the state has `waiting`. If iCloud
+changed before the app could write there, it joins again with what is there then.
+Tunnels that are saved in iCloud do not go to the home device.
+`DELETE /v1/sync` also ends the link at the home device, if that can be reached.
 
 ## HTTPS interception
 
