@@ -370,6 +370,7 @@ func (s *Switch) Handler() http.Handler {
 				keepMITM(body, was, cfg, false)
 				keepExtensions(body, was, cfg)
 				cfg.KeepExits(was)
+				cfg.KeepOnlyHere(was)
 			}
 			if err := check(cfg, nil, s.logf); err != nil {
 				fail(w, refusedCode(err), err.Error())

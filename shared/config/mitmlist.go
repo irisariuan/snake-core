@@ -29,6 +29,8 @@ type MITMList struct {
 	// Skipped is the MITMUpdate.Mark of what the person did not want: it is
 	// not offered again.
 	Skipped string `json:"skipped,omitempty"`
+	// OnlyHere keeps it on this device (onlyhere.go).
+	OnlyHere bool `json:"only_here,omitempty"`
 }
 
 // MITMUpdate are lines for a MITMList that wait for the person's yes.

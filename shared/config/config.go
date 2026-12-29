@@ -156,6 +156,10 @@ type Policy struct {
 	// apps that keep them the same (ID is a number of this device, used
 	// again after a delete). "": it has none yet.
 	UID string `json:"uid,omitempty"`
+	// OnlyHere keeps the policy on this device, and RulesHere some of its
+	// lines (onlyhere.go).
+	OnlyHere  bool       `json:"only_here,omitempty"`
+	RulesHere *RulesHere `json:"rules_here,omitempty"`
 	// Missing is what the policy uses on another device and this one does
 	// not have.
 	Missing []Missing `json:"missing,omitempty"`
@@ -551,6 +555,8 @@ type Folder struct {
 	// are empty: the policies say everything themselves. Its switch, its
 	// name and its place are the person's.
 	From *Origin `json:"from,omitempty"`
+	// OnlyHere keeps it, and what is in it, on this device (onlyhere.go).
+	OnlyHere bool `json:"only_here,omitempty"`
 	Settings
 }
 
@@ -668,6 +674,8 @@ type RuleList struct {
 	ASNs        []int    `json:"asns,omitempty"`
 	CIDRs       []string `json:"cidrs,omitempty"`
 	From        *Origin  `json:"from,omitempty"`
+	// OnlyHere keeps it on this device (onlyhere.go).
+	OnlyHere bool `json:"only_here,omitempty"`
 }
 
 // Router is a saved router of connected mode. The device works with a
@@ -871,6 +879,9 @@ type Config struct {
 	// ExitsKnown is sent by a program that shows and changes exits, with
 	// the settings it changed (KeepExits). It is never saved.
 	ExitsKnown bool `json:"exits_known,omitempty"`
+	// OnlyHereKnown is sent the same way by one that knows what is only on
+	// this device (KeepOnlyHere).
+	OnlyHereKnown bool `json:"only_here_known,omitempty"`
 	// Folders organise the policy list and carry settings for their
 	// policies.
 	Folders []Folder `json:"folders,omitempty"`
@@ -1192,7 +1203,10 @@ func (c *Config) validate() error {
 	if err := c.validateProfiles(); err != nil {
 		return err
 	}
-	c.ExitsKnown = false
+	c.ExitsKnown, c.OnlyHereKnown = false, false
+	for i := range c.Policies {
+		c.Policies[i].tidyHere()
+	}
 	c.dropExits()
 	c.makeExits()
 	if err := c.checkExits(ids); err != nil {

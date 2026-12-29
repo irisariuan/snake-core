@@ -34,6 +34,8 @@ type Profile struct {
 	// was made from (makeExits): what the router adds or switches changes in
 	// both. 0: none.
 	Beside int `json:"beside,omitempty"`
+	// OnlyHere keeps it on this device (onlyhere.go).
+	OnlyHere bool `json:"only_here,omitempty"`
 }
 
 // Has reports whether the profile uses the policy.

@@ -50,6 +50,8 @@ type Exit struct {
 	Missing []Missing `json:"missing,omitempty"`
 	// UID is the exit's identity on all of the person's devices.
 	UID string `json:"uid,omitempty"`
+	// OnlyHere keeps it on this device (onlyhere.go).
+	OnlyHere bool `json:"only_here,omitempty"`
 }
 
 // Exit.Kind values.
