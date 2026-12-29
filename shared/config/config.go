@@ -882,6 +882,8 @@ type Config struct {
 	// OnlyHereKnown is sent the same way by one that knows what is only on
 	// this device (KeepOnlyHere).
 	OnlyHereKnown bool `json:"only_here_known,omitempty"`
+	// exitsHere are policies whose exit was only here and is made anew.
+	exitsHere map[int]bool
 	// Folders organise the policy list and carry settings for their
 	// policies.
 	Folders []Folder `json:"folders,omitempty"`
@@ -1204,9 +1206,6 @@ func (c *Config) validate() error {
 		return err
 	}
 	c.ExitsKnown, c.OnlyHereKnown = false, false
-	for i := range c.Policies {
-		c.Policies[i].tidyHere()
-	}
 	c.dropExits()
 	c.makeExits()
 	if err := c.checkExits(ids); err != nil {
@@ -1325,6 +1324,7 @@ func (c *Config) validate() error {
 		c.Policies[i].MITM, c.Policies[i].Content = lines, rules
 		c.Policies[i].MITMHeld = own.MITMHeld && c.Policies[i].HasMITM()
 		c.Policies[i].MITMAgreed = c.Policies[i].agreed()
+		c.Policies[i].tidyHere()
 		if err := c.checkPlaces(where, own); err != nil {
 			return err
 		}

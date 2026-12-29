@@ -471,6 +471,12 @@ func (c *Config) makeExits() {
 		return
 	}
 	c.Exits = slices.Clone(c.Exits)
+	here, old := map[int]bool{}, len(c.Exits)
+	for i := range c.Policies {
+		p := &c.Policies[i]
+		here[p.ID] = c.exitsHere[p.ID] || c.isOnlyHere(p)
+	}
+	c.exitsHere = nil
 	// at gives the policies' exits at a place, by the policies' ids. Those
 	// that have one keep what prof says.
 	at := func(key string, prof *Profile) map[int]string {
@@ -479,7 +485,7 @@ func (c *Config) makeExits() {
 			if prof != nil && p.From == nil && prof.Exits[p.ID] != "" {
 				out[p.ID] = prof.Exits[p.ID]
 			} else if todo[p.ID] {
-				out[p.ID] = c.takeExit(c.exitAt(p, key))
+				out[p.ID] = c.takeExit(c.exitAt(p, key), here[p.ID], old)
 			} else if id := p.ExitIn(prof); id != "" {
 				out[p.ID] = id
 			}
@@ -574,7 +580,7 @@ func (c *Config) makeExits() {
 		}
 		var of string
 		if from != nil {
-			of = from.UID
+			of, p.OnlyHere = from.UID, from.OnlyHere
 			if p.Beside = from.Beside; from.From != nil {
 				p.Beside = from.ID
 			}
@@ -728,10 +734,11 @@ func (l Leak) plain() Leak {
 }
 
 // takeExit is the id of the exit that is as e, which is added when there is
-// none yet.
-func (c *Config) takeExit(e Exit) string {
+// none yet. Is it for a policy that is only here, then so is the new exit,
+// unless another policy takes it too: those from index made on are new.
+func (c *Config) takeExit(e Exit, here bool, made int) string {
 	same := func(a Exit) string {
-		a.ID, a.Name, a.UID, a.Leak = "", "", "", a.Leak.plain()
+		a.ID, a.Name, a.UID, a.OnlyHere, a.Leak = "", "", "", false, a.Leak.plain()
 		if a.Kind == ExitTunnels {
 			a.Kind = ""
 		}
@@ -741,11 +748,26 @@ func (c *Config) takeExit(e Exit) string {
 		return contents(a)
 	}
 	want := same(e)
-	for _, x := range append([]Exit{directExit, blockExit}, c.Exits...) {
+	for _, x := range []Exit{directExit, blockExit} {
 		if same(x) == want {
 			return x.ID
 		}
 	}
+	found := -1
+	for i, x := range c.Exits {
+		if (found < 0 || !x.OnlyHere) && same(x) == want {
+			if found = i; !x.OnlyHere {
+				break
+			}
+		}
+	}
+	if found >= 0 {
+		if !here && found >= made {
+			c.Exits[found].OnlyHere = false
+		}
+		return c.Exits[found].ID
+	}
+	e.OnlyHere = here
 	for n := 1; ; n++ {
 		id := "e" + strconv.Itoa(n)
 		if _, taken := c.Exit(id); !taken {

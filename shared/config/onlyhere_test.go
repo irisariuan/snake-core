@@ -2,6 +2,7 @@ package config
 
 import (
 	"reflect"
+	"slices"
 	"testing"
 )
 
@@ -36,7 +37,10 @@ func TestKeepOnlyHere(t *testing.T) {
 	was := onlyHereConfig()
 	c := unmarked(was)
 	c.KeepOnlyHere(was)
-	if !reflect.DeepEqual(c, was) {
+	kept := onlyHereConfig()
+	// Its folder's mark, and without the lines that it does not have.
+	kept.Policies[1].OnlyHere, kept.Policies[2].RulesHere = true, &RulesHere{Domains: []string{"here.example"}}
+	if !reflect.DeepEqual(c, kept) {
 		t.Errorf("an older program took the marks away: %+v", c)
 	}
 	c = unmarked(was)
@@ -52,6 +56,90 @@ func TestKeepOnlyHere(t *testing.T) {
 	c.KeepOnlyHere(was)
 	if !c.Policies[1].OnlyHere || c.Policies[2].OnlyHere {
 		t.Errorf("a policy of the folder was given away: %+v", c.Policies)
+	}
+}
+
+// What an older program edits, renames or takes apart stays here.
+func TestKeepOnlyHereAfterEdits(t *testing.T) {
+	was := onlyHereConfig()
+	was.Folders = append(was.Folders, Folder{Name: "Sub", Parent: "Here"})
+	was.Policies[1].Folder = "Sub"
+	c := unmarked(was)
+	c.Folders = []Folder{{Name: "New"}, {Name: "All"}, {Name: "Sub", Parent: "New"}}
+	c.Policies[1].Folder = "Sub"
+	c.RuleLists[0].Name, c.MITMLists[0].Name, c.Extensions[0].Name = "l2", "l2", "x2"
+	c.Policies[2].Domains = []string{"c.example", "edited.example"}
+	c.KeepOnlyHere(was)
+	if !c.Folders[0].OnlyHere || c.Folders[1].OnlyHere || !c.Folders[2].OnlyHere || !c.Policies[1].OnlyHere {
+		t.Errorf("folders: %+v, policy %+v", c.Folders, c.Policies[1])
+	}
+	if !c.RuleLists[0].OnlyHere || c.RuleLists[1].OnlyHere || !c.MITMLists[0].OnlyHere || !c.Extensions[0].OnlyHere {
+		t.Errorf("lists: %+v %+v %+v", c.RuleLists, c.MITMLists, c.Extensions)
+	}
+	if h := c.Policies[2].RulesHere; h == nil || !slices.Equal(h.Domains, []string{"edited.example"}) {
+		t.Errorf("an edited line was given away: %+v", h)
+	}
+}
+
+func TestMarked(t *testing.T) {
+	drop := func(s string) []string { return []string{"drop:(", s, ")"} }
+	two := slices.Concat(drop("a"), drop("b"))
+	for _, tt := range []struct{ marks, all, was, want []string }{
+		{drop("b"), two, nil, drop("b")},
+		{[]string{"x", "y"}, []string{"y", "z", "x"}, nil, []string{"y", "x"}},
+		{drop("b"), slices.Concat(drop("a"), drop("c")), two, drop("c")},
+		{drop("b"), slices.Concat([]string{"n"}, two), two, drop("b")},
+		{[]string{"x", "x"}, []string{"x"}, nil, []string{"x"}},
+		{[]string{"x"}, []string{"a"}, []string{"a", "x"}, nil},
+	} {
+		if got := marked(tt.marks, tt.all, tt.was, tt.was != nil); !slices.Equal(got, tt.want) {
+			t.Errorf("marked(%q, %q, %q) = %q, want %q", tt.marks, tt.all, tt.was, got, tt.want)
+		}
+	}
+}
+
+// Exits and profiles that are made of what is only here are only here too.
+func TestMadeOnlyHere(t *testing.T) {
+	c := Default()
+	c.UseExits = true
+	c.Tunnels = []Tunnel{{ID: "t1", Name: "One", Type: TypeWireGuard}}
+	c.Exits = []Exit{{ID: "e1", Name: "Private", Tunnels: []string{"t1"}, OnlyHere: true}}
+	c.Policies = []Policy{
+		{ID: 1, Name: "a", Enabled: true, OnlyHere: true, Exit: "e1", Action: ActionTunnel, Tunnels: []string{"t1"}, Domains: []string{"a.example"}},
+		{ID: 2, Name: "b", Enabled: true, Action: ActionTunnel, Tunnels: []string{"t1"}, Domains: []string{"b.example"}},
+	}
+	was := *c
+	if err := c.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if len(c.Exits) != 1 || c.Policies[1].Exit != "e1" {
+		t.Errorf("a second exit was made: %+v", c.Exits)
+	}
+	n := was
+	n.UseExits, n.Exits = false, nil
+	n.Policies = slices.Clone(was.Policies)
+	n.Policies[0].Exit, n.Policies[0].OnlyHere = "", false
+	n.Policies[0].Leak.DNSServer = "10.9.8.7"
+	n.KeepExits(c)
+	n.KeepOnlyHere(c)
+	if err := n.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if e, ok := n.Exit(n.Policies[0].Exit); !ok || e.ID == "e1" || !e.OnlyHere {
+		t.Errorf("the exit of a policy that is only here: %+v", e)
+	}
+}
+
+func TestRulesHereSpaces(t *testing.T) {
+	c := onlyHereConfig()
+	c.Policies[2].MITM, c.Policies[2].RulesHere = []string{"secret.example "}, &RulesHere{MITM: []string{"secret.example "}}
+	for range 2 {
+		if err := c.Validate(); err != nil {
+			t.Fatal(err)
+		}
+		if h := c.Policies[2].RulesHere; h == nil || !slices.Equal(h.MITM, c.Policies[2].MITM) {
+			t.Errorf("got %+v", h)
+		}
 	}
 }
 
