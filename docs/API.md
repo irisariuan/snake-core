@@ -57,7 +57,7 @@ marked thing or rule under a new name gets the mark too. To remove a mark, send
 | `GET /v1/logs` | C | The helper's log |
 | `POST /v1/test` | C | Where a connection would go |
 | `POST /v1/lookup` | C | Asks DNS |
-| `GET /v1/path` | C | The way that a policy (`?policy=`) or tunnel (`?tunnel=`) takes |
+| `GET /v1/path` | C | The way that a policy (`?policy=`), exit (`?exit=`) or tunnel (`?tunnel=`) takes |
 | `GET /v1/dns/lists`, `POST /v1/dns/lists` | C | The known encrypted DNS servers |
 
 ## Rules

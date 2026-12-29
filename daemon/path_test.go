@@ -143,7 +143,9 @@ func TestFastHop(t *testing.T) {
 	c.a.AllowMamba(conf.Pin, conf.MambaPub())
 	cfg := config.Default()
 	cfg.Tunnels = []config.Tunnel{{ID: "snk", Name: "To home", Type: config.TypeSnakey, Enabled: true, Conf: conf.Text()}}
-	cfg.Policies = []config.Policy{{ID: 1, Name: "all", Enabled: true, Tunnels: []string{"snk"}, CIDRs: []string{"10.99.0.0/24"}}}
+	cfg.UseExits, cfg.ExitsKnown = true, true
+	cfg.Exits = []config.Exit{{ID: "out", Name: "Out", Tunnels: []string{"snk"}}, {ID: "spare", Name: "Spare", Tunnels: []string{"snk"}}, {ID: "home", Name: "Home", Tunnels: []string{"snk"}, KillSwitch: true}}
+	cfg.Policies = []config.Policy{{ID: 1, Name: "all", Enabled: true, Exit: "out", CIDRs: []string{"10.99.0.0/24"}}}
 	d := &Daemon{sys: fakeSys{}, eng: engine.New(fakeSys{}), cfg: config.Default(), logf: t.Logf, homeKick: make(chan struct{}, 1), path: t.TempDir() + "/config.json"}
 	set := func(fast bool) snakeyTunnel {
 		t.Helper()
@@ -167,6 +169,9 @@ func TestFastHop(t *testing.T) {
 		if same, err := d.TunnelPath(t.Context(), "snk"); err != nil || len(same.Hops) != 2 || same.Hops[1].State != p.Hops[1].State {
 			t.Errorf("of the tunnel: %v %+v", err, same)
 		}
+		if same, err := d.ExitPath(t.Context(), "out"); err != nil || same.Text != p.Text || len(same.Hops) != 2 || same.Hops[1].State != p.Hops[1].State {
+			t.Errorf("of the exit: %v %+v", err, same)
+		}
 		return p
 	}
 
@@ -181,6 +186,11 @@ func TestFastHop(t *testing.T) {
 	}
 	if h := p.Hops[1]; h.Kind != "server" || h.Name != "Tokyo" || h.State != HopPassed || h.CanSkip || h.Notes != nil {
 		t.Errorf("%+v", h)
+	}
+
+	// No policy goes through this one, but its tunnel runs for another.
+	if p, err := d.ExitPath(t.Context(), "spare"); err != nil || !strings.HasPrefix(p.Text, "No policy that is on") || len(p.Hops) != 2 {
+		t.Errorf("an exit that is not used: %v %+v", err, p)
 	}
 
 	// On: new connections go straight to b.
@@ -240,6 +250,9 @@ func TestFastHop(t *testing.T) {
 	})
 	if p, err := d.TunnelPath(t.Context(), "snk"); err != nil || len(p.Hops) != 0 || p.Text != snakey.OfflineProblem {
 		t.Errorf("offline: %v %+v", err, p)
+	}
+	if p, err := d.ExitPath(t.Context(), "out"); err != nil || len(p.Hops) != 0 {
+		t.Errorf("the exit, offline: %v %+v", err, p)
 	}
 	c.mu.Lock()
 	c.off = false
@@ -402,12 +415,48 @@ func TestPassAddress(t *testing.T) {
 	}
 }
 
+// The exit of the profile that runs counts, not the policy's own.
+func TestExitPath(t *testing.T) {
+	cfg := config.Default()
+	cfg.UseExits = true
+	cfg.Tunnels = []config.Tunnel{{ID: "a", Name: "A", Type: config.TypeWireGuard, Enabled: true}}
+	cfg.Routers = []config.Router{{Key: "k", Name: "Flat", Tunnel: "a"}}
+	cfg.Exits = []config.Exit{{ID: "x", Name: "X", Tunnels: []string{"a"}, KillSwitch: true}, {ID: "y", Name: "Y", Tunnels: []string{"a"}},
+		{ID: "r", Name: "R", Kind: config.ExitRouter, Router: "k", Fallback: config.FallbackBlock}}
+	cfg.Policies = []config.Policy{{ID: 1, Name: "p", Enabled: true, Exit: "x"}, {ID: 2, Name: "q", Enabled: true, Exit: config.ExitDirect}, {ID: 3, Name: "r", Enabled: true, Exit: "r"}}
+	cfg.Profiles = []config.Profile{{ID: 1, Name: "Out", Policies: []int{1, 3}, Exits: map[int]string{1: "y"}}}
+	d := &Daemon{cfg: cfg, eng: engine.New(fakeSys{}), logf: t.Logf}
+	const unused = "No policy that is on goes through this exit now."
+	check := func(id, text string, hops int) {
+		t.Helper()
+		if p, err := d.ExitPath(t.Context(), id); err != nil || p.Text != text || p.Hops == nil || len(p.Hops) != hops {
+			t.Errorf("%s: %v %+v", id, err, p)
+		}
+	}
+	check("x", "Blocked: no tunnel is up", 0) // without a profile picked, the default one
+	cfg.ProfilePick = 1
+	check("x", unused, 0)
+	check("y", "Not tunnelled: no tunnel is up", 0)
+	check(config.ExitDirect, unused, 0)
+	check("r", "Blocked: no tunnel is up", 0)
+	d.tunnels = map[string]running{"a": deafTunnel{}}
+	check("y", "Connected to tunnel “A”", 1)
+	check("x", unused, 1)
+	// The router's own rules go on from there.
+	check("r", "Connected through router “Flat”", 1)
+	if _, err := d.ExitPath(t.Context(), "gone"); err == nil {
+		t.Error("the path of no exit")
+	}
+	d.eng.SetPause(engine.Pause{On: true})
+	check("y", "Paused", 0)
+}
+
 func TestPathAPI(t *testing.T) {
 	cfg := config.Default()
 	cfg.Tunnels = []config.Tunnel{{ID: "t", Name: "T", Type: config.TypeWireGuard}}
 	cfg.Policies = []config.Policy{{ID: 1, Name: "p", Enabled: true, Tunnels: []string{"t"}, CIDRs: []string{"10.0.0.0/8"}}}
 	_, call := controlDaemon(t, cfg)
-	for q, want := range map[string]int{"policy=1": 200, "policy=2": 404, "policy=x": 404, "": 404, "tunnel=t": 200, "tunnel=u": 404} {
+	for q, want := range map[string]int{"policy=1": 200, "policy=2": 404, "policy=x": 404, "": 404, "tunnel=t": 200, "tunnel=u": 404, "exit=direct": 200, "exit=x": 404} {
 		if code, body := call("GET", "/v1/path?"+q, ""); code != want {
 			t.Errorf("%q: %d %s", q, code, body)
 		}

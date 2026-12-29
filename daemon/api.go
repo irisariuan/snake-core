@@ -49,7 +49,7 @@ import (
 //	GET  /v1/dns/lists  the built-in lists of config.DNSLists -> the same three lists
 //	POST /v1/dns/lists  the lists as typed -> as the settings keep them, without
 //	                    those that are the built-in ones; nothing is saved
-//	GET  /v1/path?policy=ID or ?tunnel=ID  the routers and servers on the way, asked now -> Path (path.go)
+//	GET  /v1/path?policy=ID, ?exit=ID or ?tunnel=ID  the routers and servers on the way, asked now -> Path (path.go)
 //	     /v1/mitm…  HTTPS interception (mitm.go)
 //	     /v1/extensions…  scripts that rules call (extensions.go)
 //	GET  /v1/logs?after=SEQ  what the helper reported lately -> [{"seq","time","text"}]
@@ -104,6 +104,7 @@ type api interface {
 	Test(app config.App, name string, dst netip.Addr) (decide.Verdict, error)
 	Lookup(context.Context, Lookup) (dnslookup.Result, error)
 	Path(ctx context.Context, policy int) (Path, error)
+	ExitPath(ctx context.Context, id string) (Path, error)
 	TunnelPath(ctx context.Context, id string) (Path, error)
 	Logs() *Log
 	// withExtensions calls f with the extensions, which are not kept.
@@ -643,6 +644,8 @@ func handler(d api) http.Handler {
 		var err error
 		if q.Has("tunnel") {
 			p, err = d.TunnelPath(r.Context(), q.Get("tunnel"))
+		} else if q.Has("exit") {
+			p, err = d.ExitPath(r.Context(), q.Get("exit"))
 		} else if id, bad := strconv.Atoi(q.Get("policy")); bad != nil {
 			err = control.ErrNoPolicy
 		} else {
