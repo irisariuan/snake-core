@@ -244,6 +244,17 @@ func TestDeviceSync(t *testing.T) {
 			t.Errorf("here %v: %+v %v", here, got, err)
 		}
 	}
+	if v := call(b, "PUT", "/v1/sync/tunnels", map[string]any{"on": true}); v.Tunnels == nil || !v.Tunnels.On {
+		t.Errorf("%+v", v.Tunnels)
+	}
+	if v := call(b, "POST", "/v1/sync/tunnels/save", map[string]any{"tunnels": []string{"x"}, "on": true}); !slices.Contains(v.Tunnels.Saved, "x") {
+		t.Errorf("%+v", v.Tunnels)
+	}
+	if v := call(b, "PUT", "/v1/sync/tunnels/share", map[string]any{"exit": "u", "share": "all"}); v.Tunnels.Shares["u"] != policysync.ShareAll {
+		t.Errorf("%+v", v.Tunnels)
+	}
+	callAPI(t, b.h, "PUT", "/v1/sync/tunnels/share", map[string]any{"exit": "u", "share": "?"}, http.StatusBadRequest, nil)
+	callAPI(t, b.h, "POST", "/v1/sync/tunnels/use", map[string]any{"tunnel": "x", "missing": "y"}, http.StatusBadRequest, nil)
 	if v := call(b, "PUT", "/v1/sync", map[string]any{"on": false}); v.On || v.Home == "" {
 		t.Errorf("%+v", v)
 	}

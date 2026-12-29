@@ -41,6 +41,10 @@ import (
 //	DELETE /v1/sync               ends it here: the policies stay, the keys go
 //	POST   /v1/sync/now           syncs, also what could not be used before
 //	POST   /v1/sync/anew          puts what is here in the place of what cannot be opened
+//	PUT    /v1/sync/tunnels       {"on":true}: this device shares tunnels; {"on":false,"remove":bool}: no more, or no device does
+//	POST   /v1/sync/tunnels/save  {"tunnels":["id"],"on":bool}: with their keys for all devices, or no more
+//	PUT    /v1/sync/tunnels/share {"exit":"uid","share":"saved|own|all","save":["id"]}
+//	POST   /v1/sync/tunnels/use   {"tunnel":"id","missing":"id"}: in the place of one that this device lacks
 //	POST   /v1/sync/notes/clear   the person has seen the notes
 //	GET    /v1/sync/nearby        home devices that wait for a device -> [{"name","addr"}]
 //	POST   /v1/sync/here          {"name":"this device"}: this computer is the home device itself
@@ -552,6 +556,37 @@ func (x *DeviceSync) choiceRoutes(view func(http.ResponseWriter, error)) {
 			deviceView
 			Differs bool `json:"differs,omitempty"`
 		}{x.view(), asks})
+	})
+	x.mux.HandleFunc("PUT /v1/sync/tunnels", func(w http.ResponseWriter, r *http.Request) {
+		var q struct{ On, Remove bool }
+		if readJSON(w, r, &q) {
+			view(w, x.s.ShareTunnels(q.On, q.Remove))
+		}
+	})
+	x.mux.HandleFunc("POST /v1/sync/tunnels/save", func(w http.ResponseWriter, r *http.Request) {
+		var q struct {
+			Tunnels []string
+			On      bool
+		}
+		if readJSON(w, r, &q) {
+			view(w, x.s.SaveTunnels(q.Tunnels, q.On))
+		}
+	})
+	x.mux.HandleFunc("PUT /v1/sync/tunnels/share", func(w http.ResponseWriter, r *http.Request) {
+		var q struct {
+			Exit  string
+			Share policysync.Share
+			Save  []string
+		}
+		if readJSON(w, r, &q) {
+			view(w, x.s.SetShare(q.Exit, q.Share, q.Save))
+		}
+	})
+	x.mux.HandleFunc("POST /v1/sync/tunnels/use", func(w http.ResponseWriter, r *http.Request) {
+		var q struct{ Tunnel, Missing string }
+		if readJSON(w, r, &q) {
+			view(w, x.s.UseFor(q.Tunnel, q.Missing))
+		}
 	})
 	x.mux.HandleFunc("GET /v1/sync/items", func(w http.ResponseWriter, r *http.Request) {
 		out, err := x.s.Here()
