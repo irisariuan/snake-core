@@ -784,8 +784,9 @@ func (s *Sync) try(ctx context.Context) (again bool, err error) {
 		in.State.Vault = nil
 	}
 	removing, removed := k.Tunnel.Removing && in.Cloud.HasTunnels(), ""
-	// They were out already: what is there now is another device's, or nothing.
-	out := k.Tunnel.Removing && in.Cloud != nil && !removing
+	// None are to be taken out, or they were out already: what is there now is
+	// another device's, or nothing.
+	out := in.Cloud != nil && !removing
 	if removing {
 		removed = in.Cloud.VaultID(keys)
 		removing = k.Sent == nil || k.Sent.Removed == "" || k.Sent.Removed == removed
