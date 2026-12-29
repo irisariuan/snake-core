@@ -47,46 +47,104 @@ func TestPutAndRead(t *testing.T) {
 	if two.Tag == one.Tag {
 		t.Error("the same tag again")
 	}
+	if two.Line != one.Line || one.Line == "" {
+		t.Errorf("lines %q, %q", one.Line, two.Line)
+	}
 	// As it is after a restart, with what a power cut left.
-	left := filepath.Join(dir, ".sync-1.tmp")
+	left := filepath.Join(dir, tmpPrefix+"1.tmp")
 	if err := os.WriteFile(left, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	v, err := Open(dir).Get()
+	s = Open(dir)
+	v, err := s.Get()
 	if err != nil || v.Info != two || !bytes.Equal(v.Doc, doc("two")) || v.By != "Mac" {
 		t.Errorf("%+v %v", v, err)
 	}
+	put(t, s, two.Tag, "three")
 	if _, err := os.Stat(left); err == nil {
 		t.Error("a file that was not finished is still there")
 	}
-	if info, err := os.Stat(s.path()); err != nil || runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
-		t.Errorf("%v %v", info, err)
+	if tags, err := s.docs(); err != nil || len(tags) != 2 { // it and a copy
+		t.Errorf("%v %v", tags, err)
+	}
+	for _, name := range []string{indexName, docPrefix + one.Tag + docSuffix} {
+		if info, err := os.Stat(filepath.Join(dir, name)); err != nil || runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
+			t.Errorf("%s: %v %v", name, info, err)
+		}
 	}
 }
 
-// A broken file does not look like an empty place, and nothing takes its place.
-func TestBrokenFile(t *testing.T) {
-	s := Open(t.TempDir())
-	put(t, s, "", "one")
-	if err := os.WriteFile(s.path(), []byte("{"), 0o600); err != nil {
+// What is damaged does not look like an empty place, nothing takes its place,
+// and a copy can be put back.
+func TestDamage(t *testing.T) {
+	for name, damage := range map[string]func(s *Store, newest string) error{
+		"index": func(s *Store, _ string) error {
+			return os.WriteFile(filepath.Join(s.dir, indexName), []byte("{"), 0o600)
+		},
+		"no index":    func(s *Store, _ string) error { return os.Remove(filepath.Join(s.dir, indexName)) },
+		"document":    func(s *Store, newest string) error { return os.WriteFile(s.docPath(newest), doc("other"), 0o600) },
+		"no document": func(s *Store, newest string) error { return os.Remove(s.docPath(newest)) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := Open(t.TempDir())
+			one := put(t, s, "", "one")
+			two := put(t, s, one.Tag, "two")
+			if err := damage(s, two.Tag); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := s.Get(); !errors.Is(err, ErrDamaged) {
+				t.Errorf("get: %v", err)
+			}
+			if _, err := s.Put("", doc("three"), mac, false); err == nil {
+				t.Error("it writes as if nothing was there")
+			}
+			got, err := s.Restore(one.Tag, "here")
+			if err != nil || got.Line == one.Line {
+				t.Fatalf("%+v %v", got, err)
+			}
+			if v, err := s.Get(); err != nil || !bytes.Equal(v.Doc, doc("one")) {
+				t.Errorf("%s %v", v.Doc, err)
+			}
+			put(t, s, got.Tag, "three")
+		})
+	}
+}
+
+// A damaged version is not made a copy, and the folder may come later.
+func TestDamagedIsNoCopy(t *testing.T) {
+	s := Open(filepath.Join(t.TempDir(), "drive"))
+	if v, err := s.Get(); err != nil || v.Tag != "" {
+		t.Fatal(v, err)
+	}
+	one := put(t, Open(s.dir), "", "one") // it has come, with a document
+	if _, err := s.Put("", doc("two"), mac, false); !errors.Is(err, ErrChanged) {
 		t.Fatal(err)
 	}
-	s = Open(s.dir)
-	if _, err := s.Get(); err == nil {
-		t.Error("it reads a broken file")
+	if err := os.WriteFile(s.docPath(one.Tag), nil, 0o600); err != nil {
+		t.Fatal(err)
 	}
-	if _, err := s.Put("", doc("two"), mac, false); err == nil {
-		t.Error("it writes over a broken file")
+	put(t, s, one.Tag, "two")
+	if all, err := s.Copies(); err != nil || len(all) != 0 {
+		t.Errorf("%v %v", all, err)
 	}
 }
 
 func TestOnlySealed(t *testing.T) {
 	s := Open(t.TempDir())
 	for _, d := range []string{``, `null`, `{}`, `{"format":9}`, `{"format":9,"policies":[]}`, `{"format":9,"sealed":{"key":"k","data":""}}`,
-		`{"format":9,"sealed":{"key":"k","data":"eA=="},"policies":[]}`, `{"format":9,"sealed":{"key":"k","data":"eA=="}}{}`} {
+		`{"format":9,"sealed":{"key":"k","data":"eA=="},"policies":[]}`, `{"format":9,"sealed":{"key":"k","data":"eA=="}}{}`,
+		`{"format":9,"sealed":{"key":"bank.example","data":"eA=="}}`, `{"format":9,"sealed":{"key":"k","data":"bank.example"}}`,
+		`{"format":9,"sealed":{"key":"k","data":"eA==\n"}}`, `{"format":9,"sealed":{"key":"` + strings.Repeat("k", 65) + `","data":"eA=="}}`} {
 		if _, err := s.Put("", json.RawMessage(d), mac, false); !errors.Is(err, ErrNotSealed) {
 			t.Errorf("%s: %v", d, err)
 		}
+	}
+	// Only what counts is kept.
+	if _, err := s.Put("", json.RawMessage(`{ "format":9, "sealed":{"key":"bank.example","KEY":"k","data":"eA=="}}`), mac, false); err != nil {
+		t.Error(err)
+	}
+	if v, err := s.Get(); err != nil || !bytes.Equal(v.Doc, doc("x")) || v.Size != len(v.Doc) {
+		t.Errorf("%s %v", v.Doc, err)
 	}
 	if _, err := s.Put("", make(json.RawMessage, MaxData+1), mac, false); !errors.Is(err, ErrTooLarge) {
 		t.Error(err)
@@ -111,16 +169,37 @@ func TestCopies(t *testing.T) {
 			t.Errorf("copies are %v apart", d)
 		}
 	}
-	old, err := readFile(s.copyPath(all[4].Tag))
+	newest, err := s.Get()
+	if err != nil {
+		t.Fatal(err)
+	}
+	old, err := os.ReadFile(s.docPath(all[4].Tag))
 	if err != nil {
 		t.Fatal(err)
 	}
 	got, err := s.Restore(all[4].Tag, "here")
-	if err != nil || got.Tag == all[4].Tag || got.Tag == tag {
+	if err != nil || got.Tag == all[4].Tag || got.Tag == tag || got.Line == newest.Line {
 		t.Errorf("%v %v", got, err)
 	}
-	if v, err := s.Get(); err != nil || !bytes.Equal(v.Doc, old.Doc) {
+	if v, err := s.Get(); err != nil || !bytes.Equal(v.Doc, old) {
 		t.Errorf("another document is there: %v", err)
+	}
+	// The one that it replaced is a copy, though it is not an hour newer. What
+	// was put back is not kept twice, so that nothing gets lost by trying.
+	if all, err = s.Copies(); err != nil || len(all) != mostCopies || all[0] != newest.Info {
+		t.Errorf("%v %v", all, err)
+	}
+	back := got
+	for range 3 {
+		if got, err = s.Restore(all[1].Tag, "here"); err != nil {
+			t.Fatal(err)
+		}
+		if got, err = s.Restore(newest.Tag, "here"); err != nil {
+			t.Fatal(err)
+		}
+		if all, err = s.Copies(); err != nil || len(all) != mostCopies || all[0] != back || all[1] != newest.Info {
+			t.Errorf("%v %v", all, err)
+		}
 	}
 	for _, bad := range []string{"", "nope", "../current", got.Tag} {
 		if _, err := s.Restore(bad, ""); !errors.Is(err, ErrNoCopy) {
@@ -128,12 +207,14 @@ func TestCopies(t *testing.T) {
 		}
 	}
 	// The clock went back.
+	before := all
 	now = now.Add(-1000 * time.Hour)
-	for i := range 3 {
+	for i := range 30 {
 		got = put(t, s, got.Tag, fmt.Sprint("back", i))
+		now = now.Add(time.Minute)
 	}
-	if all, err = s.Copies(); err != nil || len(all) > mostCopies {
-		t.Errorf("%d copies, %v", len(all), err)
+	if all, err = s.Copies(); err != nil || len(all) != mostCopies || all[1] != before[0] {
+		t.Errorf("%v, not after %v, %v", all, before, err)
 	}
 }
 
@@ -200,7 +281,7 @@ func TestAPI(t *testing.T) {
 	if code != 200 || tag == "" {
 		t.Fatalf("%d %v", code, got)
 	}
-	if code, got := ask(t, h, phone, "PUT", "/v1/sync", `{"over":"","doc":`+string(doc("two"))+`}`); code != http.StatusConflict || got["tag"] != tag {
+	if code, got := ask(t, h, phone, "PUT", "/v1/sync", `{"over":"","doc":`+string(doc("two"))+`}`); code != http.StatusConflict || got["code"] != "changed" {
 		t.Errorf("%d %v", code, got)
 	}
 	if code, got := ask(t, h, phone, "GET", "/v1/sync", ""); code != 200 || got["tag"] != tag || got["by"] != "Mac" || got["doc"] == nil {
@@ -229,10 +310,27 @@ func TestAPI(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("it does not hear of the change")
 	}
+	// A number that is too large is no reason to answer at once.
+	ctx, stop := context.WithTimeout(context.WithValue(t.Context(), callerKey{}, phone), 50*time.Millisecond)
+	defer stop()
+	began := time.Now()
+	h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/v1/sync?wait=99999999999999999999&after="+next["tag"].(string), nil).WithContext(ctx))
+	if d := time.Since(began); d < 40*time.Millisecond {
+		t.Errorf("it waited %v", d)
+	}
 	// One that was removed while it waited gets nothing.
 	delete(names, phone.Pin)
-	if code, _ := ask(t, h, phone, "GET", "/v1/sync?after="+tag, ""); code != http.StatusForbidden {
-		t.Error(code)
+	for _, after := range []any{tag, next["tag"]} {
+		if code, _ := ask(t, h, phone, "GET", fmt.Sprint("/v1/sync?after=", after), ""); code != http.StatusForbidden {
+			t.Error(code)
+		}
+	}
+	// Where the files are stays here.
+	if err := os.WriteFile(filepath.Join(s.dir, indexName), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if code, got := ask(t, h, mac, "GET", "/v1/sync", ""); code != http.StatusInternalServerError || got["error"] != errTrouble.Error() {
+		t.Errorf("%d %v", code, got)
 	}
 }
 

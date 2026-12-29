@@ -119,7 +119,7 @@ One fix here serves the apps and the router. Two things follow:
 | `control` | Being managed by other devices on the local network. Each is known by its key (TLS 1.3, both sides pinned) |
 | `follow` | Taking over a router's policies and keeping up with them |
 | `policysync` | Joining what several devices changed in the policies that they share. It does the same as `SyncMerge` in snake-app's SnakeKit, which the iCloud sync uses. No program uses this package yet |
-| `synchome` | Keeping what the devices share on a computer that is always on, with its last copies. Only the devices can read it. No program uses this package yet |
+| `synchome` | Keeping what the devices share on a computer or router that is always on, with its last copies. The devices leave it encrypted, so that nobody can read it there. No program uses this package yet |
 
 A program that uses `extension` needs the `replace` line for
 `modernc.org/libquickjs` from `shared/go.mod`: Snake uses a changed copy of that

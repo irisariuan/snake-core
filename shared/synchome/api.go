@@ -11,17 +11,22 @@ import (
 
 // The API for the devices that sync:
 //
-//	GET    /v1/sync                 -> {"tag","at","by","size","doc","link"}
+//	GET    /v1/sync       -> {"tag","line","at","by","size","link","link_name","doc"}
 //	GET    /v1/sync?after=TAG&wait=SECONDS  the same once there is another
-//	                                version, or without "doc" when the time is up
-//	PUT    /v1/sync  {"over":TAG,"doc":{..},"link":bool} -> {"tag",..}
-//	PUT    /v1/sync/link  {"over":LINK} this device is the link to iCloud now
-//	DELETE /v1/sync/link            it is not any more
+//	                      version, or without "doc" when the time is up
+//	PUT    /v1/sync       {"over":TAG,"doc":{..},"link":bool} -> {"tag","line",..}
+//	PUT    /v1/sync/link  {"over":NAME} this device is the link to iCloud now
+//	                      -> as GET, without "doc"
+//	DELETE /v1/sync/link  it is not any more -> the same
 //
-// Without a document "tag" is "". 409 answers a device that was too late, with
-// what is there now; it has "error" and, for the document, "tag". "link" says
-// who the link is: "" (no device), "you" or "other". The one that takes its
-// place says what it was told, so that the person was asked about that one.
+// Without a document "tag" is "". "line" is Info.Line, "doc" what the devices
+// sealed. "link" says who the link is: "" (no device), "you" or "other", with
+// its name here in "link_name". A device that takes its place says that name in
+// "over", so that the person was asked about that one.
+//
+// A refusal has "error" and, with status 409, "code": "changed" (another device
+// was faster: read again, merge, write again) or "link" (another device is the
+// link: ask the person).
 
 // longestWait is how long a request waits for a change at most: less than the
 // ReadTimeout of control.Server, which ends the request's context.
@@ -34,9 +39,8 @@ const (
 )
 
 type answer struct {
-	Version
-	Link string `json:"link"`
-	// LinkName is what the link is called here, if it is another device.
+	Info
+	Link     string `json:"link"`
 	LinkName string `json:"link_name,omitempty"`
 }
 
@@ -47,7 +51,14 @@ type Options struct {
 	// Name is what the device with this pin is called, "" if it does not sync
 	// here any more.
 	Name func(pin string) string
+	// Logf gets what went wrong here; the devices only hear that it did.
+	Logf func(string, ...any)
 }
+
+var (
+	errNotHere = errors.New("this device does not sync here")
+	errTrouble = errors.New("the home device could not read or save what is synced")
+)
 
 // Routes adds the calls of the devices.
 func (s *Store) Routes(mux *http.ServeMux, o Options) {
@@ -55,11 +66,28 @@ func (s *Store) Routes(mux *http.ServeMux, o Options) {
 		mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
 			by, ok := o.Caller(r.Context())
 			if !ok || by.Pin == "" {
-				fail(w, http.StatusForbidden, errors.New("this is for devices that sync here"), "")
+				fail(w, http.StatusForbidden, "", errNotHere)
 				return
 			}
 			h(w, r, by)
 		})
+	}
+	refuse := func(w http.ResponseWriter, err error) {
+		switch {
+		case errors.Is(err, ErrChanged):
+			fail(w, http.StatusConflict, "changed", err)
+		case errors.Is(err, ErrLinked):
+			fail(w, http.StatusConflict, "link", err)
+		case errors.Is(err, ErrTooLarge):
+			fail(w, http.StatusRequestEntityTooLarge, "", err)
+		case errors.Is(err, ErrNotSealed):
+			fail(w, http.StatusBadRequest, "", err)
+		default:
+			if o.Logf != nil {
+				o.Logf("sync: %v", err)
+			}
+			fail(w, http.StatusInternalServerError, "", errTrouble)
+		}
 	}
 	// linkOf is the link as the device by hears of it. One that does not sync
 	// here any more is none.
@@ -79,35 +107,55 @@ func (s *Store) Routes(mux *http.ServeMux, o Options) {
 	send := func(w http.ResponseWriter, by Device, v Version) {
 		_, link, name, err := linkOf(by)
 		if err != nil {
-			fail(w, http.StatusInternalServerError, err, "")
+			refuse(w, err)
 			return
 		}
-		writeJSON(w, http.StatusOK, answer{Version: v, Link: link, LinkName: name})
+		b, err := json.Marshal(answer{v.Info, link, name})
+		if err != nil {
+			refuse(w, err)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if v.Doc != nil { // as it is, without a copy in memory
+			w.Write(append(b[:len(b)-1], `,"doc":`...))
+			w.Write(v.Doc)
+			b = []byte("}")
+		}
+		w.Write(b)
+	}
+	// about sends what is there now without the document.
+	about := func(w http.ResponseWriter, by Device) {
+		info, err := s.Info()
+		if err != nil {
+			refuse(w, err)
+			return
+		}
+		send(w, by, Version{Info: info})
 	}
 	handle("GET /v1/sync", func(w http.ResponseWriter, r *http.Request, by Device) {
-		q := r.URL.Query()
-		if q.Has("after") {
-			seconds, _ := strconv.Atoi(q.Get("wait"))
-			ctx, stop := context.WithTimeout(r.Context(), min(max(time.Duration(seconds), 0)*time.Second, longestWait))
+		if q := r.URL.Query(); q.Has("after") {
+			seconds, _ := strconv.Atoi(q.Get("wait")) // too large a number is the largest
+			most := int(longestWait / time.Second)
+			ctx, stop := context.WithTimeout(r.Context(), time.Duration(min(max(seconds, 0), most))*time.Second)
 			now, err := s.Wait(ctx, q.Get("after"))
 			stop()
 			if err != nil {
-				fail(w, http.StatusInternalServerError, err, "")
+				refuse(w, err)
+				return
+			}
+			// It may have been removed while it waited.
+			if o.Name(by.Pin) == "" {
+				fail(w, http.StatusForbidden, "", errNotHere)
 				return
 			}
 			if now.Tag == q.Get("after") {
 				send(w, by, Version{Info: now})
 				return
 			}
-			// It may have been removed while it waited.
-			if name := o.Name(by.Pin); name == "" {
-				fail(w, http.StatusForbidden, errors.New("this device does not sync here any more"), "")
-				return
-			}
 		}
 		v, err := s.Get()
 		if err != nil {
-			fail(w, http.StatusInternalServerError, err, "")
+			refuse(w, err)
 			return
 		}
 		send(w, by, v)
@@ -121,32 +169,14 @@ func (s *Store) Routes(mux *http.ServeMux, o Options) {
 		if !readJSON(w, r, MaxData+1<<10, &q) {
 			return
 		}
-		switch info, err := s.Put(q.Over, q.Doc, by, q.Link); {
-		case errors.Is(err, ErrChanged), errors.Is(err, ErrLinked):
-			fail(w, http.StatusConflict, err, info.Tag)
-		case errors.Is(err, ErrTooLarge):
-			fail(w, http.StatusRequestEntityTooLarge, err, "")
-		case errors.Is(err, ErrNotSealed):
-			fail(w, http.StatusBadRequest, err, "")
-		case err != nil:
-			fail(w, http.StatusInternalServerError, err, "")
-		default:
-			writeJSON(w, http.StatusOK, info)
+		info, err := s.Put(q.Over, q.Doc, by, q.Link)
+		if err != nil {
+			refuse(w, err)
+			return
 		}
+		writeJSON(w, http.StatusOK, info)
 	})
-	setLink := func(w http.ResponseWriter, by Device, pin, was string) {
-		switch err := s.SetLink(pin, was); {
-		case errors.Is(err, ErrLinked):
-			fail(w, http.StatusConflict, err, "")
-		case err != nil:
-			fail(w, http.StatusInternalServerError, err, "")
-		default:
-			info, _ := s.Info()
-			send(w, by, Version{Info: info})
-		}
-	}
 	handle("PUT /v1/sync/link", func(w http.ResponseWriter, r *http.Request, by Device) {
-		// Over is the name of the link that the person agreed to replace.
 		var q struct {
 			Over string `json:"over"`
 		}
@@ -154,36 +184,33 @@ func (s *Store) Routes(mux *http.ServeMux, o Options) {
 			return
 		}
 		pin, link, name, err := linkOf(by)
+		if err == nil && link == linkOther && q.Over != name {
+			err = ErrLinked
+		}
+		if err == nil {
+			err = s.SetLink(by.Pin, pin)
+		}
 		if err != nil {
-			fail(w, http.StatusInternalServerError, err, "")
+			refuse(w, err)
 			return
 		}
-		if link == linkOther && q.Over != name {
-			fail(w, http.StatusConflict, ErrLinked, "")
-			return
-		}
-		setLink(w, by, by.Pin, pin)
+		about(w, by)
 	})
 	handle("DELETE /v1/sync/link", func(w http.ResponseWriter, r *http.Request, by Device) {
-		pin, _, _, err := linkOf(by)
-		if err != nil {
-			fail(w, http.StatusInternalServerError, err, "")
+		// ErrLinked: it is not the link, as asked.
+		if err := s.SetLink("", by.Pin); err != nil && !errors.Is(err, ErrLinked) {
+			refuse(w, err)
 			return
 		}
-		if pin != by.Pin { // it is not, already
-			info, _ := s.Info()
-			send(w, by, Version{Info: info})
-			return
-		}
-		setLink(w, by, "", pin)
+		about(w, by)
 	})
 }
 
-func fail(w http.ResponseWriter, code int, err error, tag string) {
-	writeJSON(w, code, struct {
+func fail(w http.ResponseWriter, status int, code string, err error) {
+	writeJSON(w, status, struct {
 		Error string `json:"error"`
-		Tag   string `json:"tag,omitempty"`
-	}{err.Error(), tag})
+		Code  string `json:"code,omitempty"`
+	}{err.Error(), code})
 }
 
 func writeJSON(w http.ResponseWriter, code int, v any) {
@@ -200,9 +227,9 @@ func readJSON(w http.ResponseWriter, r *http.Request, most int64, to any) bool {
 	var large *http.MaxBytesError
 	switch {
 	case errors.As(err, &large):
-		fail(w, http.StatusRequestEntityTooLarge, ErrTooLarge, "")
+		fail(w, http.StatusRequestEntityTooLarge, "", ErrTooLarge)
 	case err != nil:
-		fail(w, http.StatusBadRequest, err, "")
+		fail(w, http.StatusBadRequest, "", err)
 	}
 	return err == nil
 }
