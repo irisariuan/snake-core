@@ -5,6 +5,7 @@
 package homesync
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -75,6 +76,9 @@ type Options struct {
 	// Watch keeps a connection to the home device, to hear of a change at once.
 	// Not where that costs a battery: then it asks every few minutes.
 	Watch bool
+	// Link: this device joins the home device's document with that of iCloud,
+	// and leaves its settings alone: without Read and Save. See link.go.
+	Link bool
 	// Logf must not get what the policies are about: it does not.
 	Logf func(string, ...any)
 	// Caught is deferred where policies are read and joined, and makes a panic
@@ -101,6 +105,9 @@ const (
 	NeedsPairing = "pairing"
 	// NeedsUpdate: another device has a newer version of Snake.
 	NeedsUpdate = "update"
+	// NeedsLink: this device is not the link to iCloud, or no more
+	// (View.LinkName is). Only of one with Options.Link.
+	NeedsLink = "link"
 )
 
 // View is what the apps show.
@@ -122,7 +129,10 @@ type View struct {
 	KeyFrom string `json:"key_from,omitempty"`
 	// LinkName is the device that joins these devices with iCloud.
 	LinkName string `json:"link_name,omitempty"`
-	Notes    []Note `json:"notes"`
+	// Waiting: this device is the link, and the app is to join what is in
+	// iCloud with what is at the home device.
+	Waiting bool   `json:"waiting,omitempty"`
+	Notes   []Note `json:"notes"`
 	// FileError: the file could not be read; nothing is synced or changed.
 	FileError string `json:"file_error,omitempty"`
 }
@@ -199,7 +209,11 @@ func (s *Sync) Close() {
 }
 
 // Changed says that the settings of this device changed.
-func (s *Sync) Changed() { s.after(changeWait) }
+func (s *Sync) Changed() {
+	if !s.o.Link {
+		s.after(changeWait)
+	}
+}
 
 // NetworkChanged says that the home device may be reached another way now.
 func (s *Sync) NetworkChanged() {
@@ -395,6 +409,9 @@ func (s *Sync) View() View {
 		On: k.Home != nil && !k.Off, Busy: s.busy, HasKey: k.Used != "", Last: k.Last, LinkName: s.heard.LinkName, KeyFrom: s.heard.KeyFrom,
 		Notes: append([]Note{}, k.Notes...),
 	}
+	if s.o.Link && v.On && s.heard.Link == synchome.LinkYou {
+		v.Waiting = (k.Link == nil || k.Due != nil || k.Tag != s.heard.Tag) && (s.stuck.err == nil || s.stuck.tag != s.heard.Tag)
+	}
 	if k.Home != nil {
 		v.Home, v.Addr = k.Home.Name, k.Home.Addr
 	}
@@ -418,6 +435,8 @@ func needs(err error) string {
 		return NeedsPairing
 	case errors.Is(err, policysync.ErrNewer):
 		return NeedsUpdate
+	case errors.Is(err, synchome.ErrLinked):
+		return NeedsLink
 	}
 	return ""
 }
@@ -584,7 +603,9 @@ func (s *Sync) Client() (*synchome.Client, error) {
 // sides are the same or it failed.
 func (s *Sync) Now(ctx context.Context) error {
 	s.mu.Lock()
-	s.stuck.err, s.settled.tag = nil, ""
+	if !s.o.Link { // that has nothing to try again by itself
+		s.stuck.err, s.settled.tag = nil, ""
+	}
 	s.mu.Unlock()
 	err := s.round(ctx)
 	if err != nil {
@@ -606,8 +627,16 @@ func (s *Sync) Anew(ctx context.Context) error {
 	return err
 }
 
-// round makes both sides the same, and says so in the View.
+// round makes both sides the same, and says so in the View. For a link it only
+// looks.
 func (s *Sync) round(ctx context.Context) error {
+	if s.o.Link {
+		return s.rounds(ctx, s.look)
+	}
+	return s.rounds(ctx, s.try)
+}
+
+func (s *Sync) rounds(ctx context.Context, try func(context.Context) (again bool, err error)) error {
 	select {
 	case s.one <- struct{}{}:
 		defer func() { <-s.one }()
@@ -631,7 +660,7 @@ func (s *Sync) round(ctx context.Context) error {
 	s.mu.Unlock()
 	for range tries {
 		var again bool
-		if again, err = s.try(ctx); !again {
+		if again, err = try(ctx); !again {
 			break
 		}
 		err = errBusy
@@ -711,10 +740,7 @@ func (s *Sync) try(ctx context.Context) (again bool, err error) {
 	}
 	in := policysync.Round{Config: cfg, State: k.State, NewID: newID}
 	if a.Doc != nil {
-		err = s.caught(func() (err error) { in.Cloud, in.Key, err = k.Keys.OpenDoc(a.Doc); return err })
-		if errors.Is(err, policysync.ErrUnreadable) || errors.Is(err, policysync.ErrOlder) {
-			err = errUnreadable
-		}
+		in.Cloud, in.Key, err = s.open(k.Keys, a.Doc)
 		if err != nil && (!anew || errors.Is(err, policysync.ErrNewer)) {
 			return false, cannot(err)
 		}
@@ -745,18 +771,10 @@ func (s *Sync) try(ctx context.Context) (again bool, err error) {
 		}
 		version = now
 	}
-	used := in.Key
-	if used == "" {
-		used = k.Used
-	}
 	uploads := r.Uploads && (a.Doc != nil || !r.Doc.Empty())
-	keys := k.Keys
-	if uploads && used == "" {
-		if len(keys) == 0 {
-			// The first device of the person makes it.
-			keys = policysync.Keys{policysync.NewKey()}
-		}
-		used = keys[0].ID
+	used, keys := in.Key, k.Keys
+	if uploads {
+		used, keys = k.sealWith(in.Key)
 	}
 	pulled := func(k *kept) {
 		k.State, k.Tag, k.Line, k.Sent, k.Keys = r.Pulled, a.Tag, a.Line, nil, keys
@@ -775,7 +793,7 @@ func (s *Sync) try(ctx context.Context) (again bool, err error) {
 	if !s.keep(gen, func(k *kept) {
 		pulled(k)
 		if uploads {
-			k.Sent = &sent{sumOf(doc), r.Done}
+			k.Sent = &sent{Sum: sumOf(doc), State: r.Done}
 		}
 	}, r.Notices, &err) {
 		return err == nil, err
@@ -807,6 +825,29 @@ func (s *Sync) try(ctx context.Context) (again bool, err error) {
 	s.hear(gen, a)
 	s.finished(gen)
 	return false, nil
+}
+
+// open opens the home device's document, and says with which key.
+func (s *Sync) open(keys policysync.Keys, doc []byte) (d *policysync.Doc, key string, err error) {
+	err = s.caught(func() (err error) { d, key, err = keys.OpenDoc(doc); return err })
+	if errors.Is(err, policysync.ErrUnreadable) || errors.Is(err, policysync.ErrOlder) {
+		err = errUnreadable
+	}
+	return d, key, err
+}
+
+// sealWith is the key (its id) for a document that was sealed with key ("":
+// there is none), and all keys to keep with it.
+func (k kept) sealWith(key string) (string, policysync.Keys) {
+	keys := k.Keys
+	if key = cmp.Or(key, k.Used); key == "" {
+		if len(keys) == 0 {
+			// The first device of the person makes it.
+			keys = policysync.Keys{policysync.NewKey()}
+		}
+		key = keys[0].ID
+	}
+	return key, keys
 }
 
 func (s *Sync) caught(do func() error) (err error) {

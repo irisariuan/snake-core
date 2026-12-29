@@ -49,8 +49,19 @@ import (
 //	*      /v1/sync/key/give      hands the key over: control.PairRoutes
 //	POST   /v1/sync/key/take      {"name":"this device"} -> {"id","enter"}
 //	POST   /v1/sync/key/take/{id}/answer  {"entered":[…]} -> the View, or {"error"}
+//
+// A Mac syncs through iCloud. There it is the link between iCloud and the home
+// device (homesync.Options.Link): it joins the two documents and leaves the
+// settings alone, so there is no "revision", no /v1/sync/anew, and
+// /v1/sync/now only asks how the home device's document is. It has besides:
+//
+//	PUT    /v1/sync/link          {"over":"name"}: this Mac is the link now, in the place of that one ("": of none)
+//	POST   /v1/sync/link/join     {"doc":{…},"anew":bool}: what is in iCloud, not encrypted
+//	                              -> the View, with "joined" if it went through, and "doc" and "version" for iCloud if that lacks something
+//	POST   /v1/sync/link/arrived  {"version":"…"}: iCloud has it
 type DeviceSync struct {
 	s     *homesync.Sync
+	link  bool
 	off   *Offline
 	mux   *http.ServeMux
 	waits snakeypair.Waits // this device hands over its key
@@ -63,17 +74,23 @@ type DeviceSync struct {
 	d  *Daemon // that routes now, nil: none does
 }
 
-// SyncsDevices says whether devices of this system sync through a home device.
-// Those of Apple sync through iCloud.
-func SyncsDevices() bool { return runtime.GOOS != "darwin" && runtime.GOOS != "ios" }
+// SyncsDevices says whether devices of this system have to do with a home device.
+// Those of Apple sync through iCloud, and only a Mac can be the link: an iPhone's
+// apps sleep most of the time.
+func SyncsDevices() bool { return runtime.GOOS != "ios" }
 
 // NewDeviceSync makes the one for the settings at path. It begins with Start.
 func NewDeviceSync(path string, log *Log) *DeviceSync {
-	x := &DeviceSync{off: &Offline{path: path, asn: asnLists{dir: asnDir(path)}, log: log}, mux: http.NewServeMux()}
+	return newDeviceSync(path, log, runtime.GOOS == "darwin")
+}
+
+func newDeviceSync(path string, log *Log, link bool) *DeviceSync {
+	x := &DeviceSync{link: link, off: &Offline{path: path, asn: asnLists{dir: asnDir(path)}, log: log}, mux: http.NewServeMux()}
 	x.s = homesync.New(homesync.Options{
 		Path: homesync.Path(path), Read: x.read, Save: x.save, Dial: x.dial, Away: x.dialAway,
 		// A phone's battery is worth more than hearing of a change at once.
 		Watch: runtime.GOOS != "android",
+		Link:  link,
 		Logf:  log.Logf, Caught: caught,
 	})
 	x.routes()
@@ -184,12 +201,12 @@ func (x *DeviceSync) save(cfg *config.Config, over string) (rev string, err erro
 }
 
 // Paired says that this device syncs, so its settings may change at any time.
-func (x *DeviceSync) Paired() bool { return x != nil && x.s.View().Home != "" }
+func (x *DeviceSync) Paired() bool { return x != nil && !x.link && x.s.View().Home != "" }
 
 // revision names the settings as they are now ("": this device does not sync, or
 // they cannot be read). Apps ask often, so it does not parse them.
 func (x *DeviceSync) revision(v homesync.View) string {
-	if v.Home == "" {
+	if v.Home == "" || x.link {
 		return ""
 	}
 	if d := x.daemon(); d != nil {
@@ -411,6 +428,78 @@ func (d *Daemon) tunnelTo(to synchome.Tunnels) running {
 	return nil
 }
 
+// deviceView is homesync.View with what only the program knows.
+type deviceView struct {
+	homesync.View
+	Revision string `json:"revision,omitempty"`
+	// Here: the home device is this computer itself.
+	Here bool `json:"here,omitempty"`
+}
+
+func (x *DeviceSync) view() deviceView {
+	v := x.s.View()
+	home, had := x.s.Home()
+	return deviceView{v, x.revision(v), had && x.here(home) != nil}
+}
+
+const (
+	// dropLinkWait is how long the end of the sync waits for the home device.
+	dropLinkWait = 5 * time.Second
+	// mostJoined is how long iCloud's document may be: that has 1 MB for it,
+	// compressed.
+	mostJoined = 64 << 20
+)
+
+func (x *DeviceSync) linkRoutes(view func(http.ResponseWriter, error)) {
+	x.mux.HandleFunc("PUT /v1/sync/link", func(w http.ResponseWriter, r *http.Request) {
+		var q struct{ Over string }
+		if !readJSON(w, r, &q) {
+			return
+		}
+		ctx, stop := context.WithTimeout(r.Context(), syncNowWait)
+		defer stop()
+		// That another one is the link by now is in the View.
+		if err := x.s.TakeLink(ctx, q.Over); err != nil && !errors.Is(err, synchome.ErrLinked) {
+			view(w, err)
+			return
+		}
+		view(w, nil)
+	})
+	x.mux.HandleFunc("POST /v1/sync/link/join", func(w http.ResponseWriter, r *http.Request) {
+		var q struct {
+			Doc  json.RawMessage
+			Anew bool
+		}
+		if !readUpTo(w, r, mostJoined, &q) {
+			return
+		}
+		ctx, stop := context.WithTimeout(r.Context(), syncNowWait)
+		defer stop()
+		j, err := x.s.Join(ctx, q.Doc, q.Anew)
+		if errors.Is(err, homesync.ErrNoHome) {
+			view(w, err)
+			return
+		}
+		// What else went wrong is in the View.
+		out := struct {
+			deviceView
+			Joined  bool            `json:"joined"`
+			Doc     json.RawMessage `json:"doc,omitempty"`
+			Version string          `json:"version,omitempty"`
+		}{deviceView: x.view(), Joined: err == nil}
+		if err == nil {
+			out.Doc, out.Version = j.Doc, j.Version
+		}
+		writeJSON(w, out)
+	})
+	x.mux.HandleFunc("POST /v1/sync/link/arrived", func(w http.ResponseWriter, r *http.Request) {
+		var q struct{ Version string }
+		if readJSON(w, r, &q) {
+			view(w, x.s.Arrived(q.Version))
+		}
+	})
+}
+
 func (x *DeviceSync) routes() {
 	view := func(w http.ResponseWriter, err error) {
 		switch {
@@ -419,14 +508,7 @@ func (x *DeviceSync) routes() {
 		case err != nil:
 			fail(w, http.StatusBadRequest, err.Error())
 		default:
-			v := x.s.View()
-			home, had := x.s.Home()
-			writeJSON(w, struct {
-				homesync.View
-				Revision string `json:"revision,omitempty"`
-				// Here: the home device is this computer itself.
-				Here bool `json:"here,omitempty"`
-			}{v, x.revision(v), had && x.here(home) != nil})
+			writeJSON(w, x.view())
 		}
 	}
 	x.mux.HandleFunc("GET /v1/sync", func(w http.ResponseWriter, r *http.Request) { view(w, nil) })
@@ -455,6 +537,11 @@ func (x *DeviceSync) routes() {
 		x.joining.Lock()
 		defer x.joining.Unlock()
 		home, had := x.s.Home()
+		if x.link && had {
+			ctx, stop := context.WithTimeout(r.Context(), dropLinkWait)
+			x.s.DropLink(ctx)
+			stop()
+		}
 		err := x.s.Disconnect()
 		if err == nil && had && x.here(home) != nil {
 			x.leaveHere(home)
@@ -475,7 +562,11 @@ func (x *DeviceSync) routes() {
 		}
 	}
 	x.mux.HandleFunc("POST /v1/sync/now", round(x.s.Now))
-	x.mux.HandleFunc("POST /v1/sync/anew", round(x.s.Anew))
+	if x.link {
+		x.linkRoutes(view)
+	} else {
+		x.mux.HandleFunc("POST /v1/sync/anew", round(x.s.Anew))
+	}
 	x.mux.HandleFunc("POST /v1/sync/notes/clear", func(w http.ResponseWriter, r *http.Request) { view(w, x.s.ClearNotes()) })
 
 	x.mux.HandleFunc("GET /v1/sync/nearby", func(w http.ResponseWriter, r *http.Request) {

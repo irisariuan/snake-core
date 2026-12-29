@@ -1,0 +1,220 @@
+package homesync
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/irisariuan/snake-core/shared/policysync"
+	"github.com/irisariuan/snake-core/shared/synchome"
+)
+
+// A device with Options.Link is the link between iCloud and the home device: it
+// joins what the two have (policysync.Link) and leaves its own settings to
+// iCloud. The home device has one link at a time (TakeLink). Only the app reaches
+// iCloud, so the app begins each round (Join) with what is there: after a change
+// in iCloud, and while View.Waiting. In between this only hears whether the home
+// device has something new.
+
+// due is what holds once iCloud has the document that Join returned.
+type due struct {
+	Version string               `json:"version"`
+	State   policysync.LinkState `json:"state"`
+}
+
+// Joined is what comes of Join.
+type Joined struct {
+	// Doc is what iCloud should have now, not sealed; nil: it has that already.
+	Doc []byte
+	// Version names it, for Arrived.
+	Version string
+}
+
+// look hears of the home device's document.
+func (s *Sync) look(ctx context.Context) (again bool, err error) {
+	s.mu.Lock()
+	gen, tag := s.gen, s.heard.Tag
+	client, err := s.reach()
+	s.mu.Unlock()
+	if err != nil {
+		return false, err
+	}
+	a, err := client.Get(ctx, tag, 0)
+	if err != nil {
+		return false, err
+	}
+	s.hear(gen, a)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.gen != gen {
+		return true, nil
+	}
+	err = s.stuck.err // of the last Join
+	if a.Link != synchome.LinkYou {
+		err = synchome.ErrLinked
+	}
+	// Then only a change helps, or the app.
+	s.stuck.now, s.stuck.until = err != nil, time.Now().Add(stuckWait)
+	return false, err
+}
+
+// TakeLink makes this device the link. over is the name of the one that is it
+// now (View.LinkName), as the person was asked; else synchome.ErrLinked.
+func (s *Sync) TakeLink(ctx context.Context, over string) error {
+	s.mu.Lock()
+	gen := s.gen
+	client, err := s.reach()
+	s.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	a, err := client.SetLink(ctx, over)
+	if err == nil {
+		s.hear(gen, a)
+	}
+	if err == nil || errors.Is(err, synchome.ErrLinked) {
+		s.round(ctx) // for the View
+	}
+	return err
+}
+
+// DropLink says at the home device that this one is the link no more, if it can
+// be reached: another one can take its place in any case.
+func (s *Sync) DropLink(ctx context.Context) {
+	if client, err := s.Client(); err == nil && s.o.Link {
+		if err := client.DropLink(ctx); err != nil {
+			s.o.Logf("sync: %v", err)
+		}
+	}
+}
+
+// Join makes the home device's document and cloud, that of iCloud (not sealed),
+// the same. The home device has it when this returns; the app puts Doc in iCloud,
+// on top of the one that it gave, and says so (Arrived). If that did not work, or
+// something changed there meanwhile, it joins again with what is there then. anew:
+// what this device cannot open at the home device is replaced.
+func (s *Sync) Join(ctx context.Context, cloud []byte, anew bool) (*Joined, error) {
+	if !s.o.Link {
+		return nil, errors.New("this device is not a link to iCloud")
+	}
+	var out *Joined
+	err := s.rounds(ctx, func(ctx context.Context) (again bool, err error) {
+		out, again, err = s.join(ctx, cloud, anew)
+		return again, err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (s *Sync) join(ctx context.Context, data []byte, anew bool) (_ *Joined, again bool, err error) {
+	s.mu.Lock()
+	k, gen := s.kept, s.gen
+	client, err := s.reach()
+	s.mu.Unlock()
+	if err != nil {
+		return nil, false, err
+	}
+	var a synchome.Answer
+	cannot := func(err error) (*Joined, bool, error) {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if s.gen == gen {
+			s.stuck.tag, s.stuck.err = a.Tag, err
+		}
+		return nil, false, err
+	}
+	in := policysync.Link{NewID: newID}
+	if err := s.caught(func() (err error) { in.Cloud, err = policysync.Read(data); return err }); err != nil {
+		return cannot(err)
+	}
+	if a, err = client.Get(ctx, "", 0); err != nil {
+		return nil, false, err
+	}
+	s.hear(gen, a)
+	if a.Link != synchome.LinkYou {
+		return nil, false, synchome.ErrLinked
+	}
+	if k.Link != nil {
+		in.State = *k.Link
+	}
+	if k.Due != nil && k.Due.State.IsFor(in.Cloud) {
+		in.State = k.Due.State // it had arrived
+	}
+	key := ""
+	if a.Doc != nil {
+		if in.Home, key, err = s.open(k.Keys, a.Doc); err != nil && (!anew || errors.Is(err, policysync.ErrNewer)) {
+			return cannot(err)
+		}
+		if k.Sent != nil && k.Sent.Link != nil && k.Sent.Sum == sumOf(a.Doc) {
+			in.State = *k.Sent.Link
+		} else if a.Line != k.Line {
+			in.State = policysync.LinkState{}
+		}
+	}
+	var l *policysync.Linked
+	if err := s.caught(func() (err error) { l, err = in.Do(); return err }); err != nil {
+		return cannot(err)
+	}
+	tag, line, used, keys := a.Tag, a.Line, key, k.Keys
+	if l.HomeChanged {
+		used, keys = k.sealWith(key)
+		var doc []byte
+		if err := s.caught(func() (err error) { doc, err = keys.SealDoc(l.Home, used); return err }); err != nil {
+			return cannot(err)
+		}
+		// Before it is sent, also the key that it is sealed with.
+		if !s.keep(gen, func(k *kept) { k.Keys, k.Sent = keys, &sent{Sum: sumOf(doc), Link: &l.Half} }, nil, &err) {
+			return nil, err == nil, err
+		}
+		info, err := client.Put(ctx, a.Tag, doc, true)
+		if errors.Is(err, synchome.ErrTooLarge) {
+			return cannot(err)
+		}
+		if err != nil {
+			return nil, errors.Is(err, synchome.ErrChanged), err
+		}
+		tag, line, a.Info = info.Tag, info.Line, info
+	}
+	out := &Joined{}
+	if l.CloudChanged {
+		out.Version = fmt.Sprintf("%s/%d", l.Cloud.ID, l.Cloud.Count)
+		if out.Doc, err = l.Cloud.Data(); err != nil {
+			return nil, false, err
+		}
+	}
+	if !s.keep(gen, func(k *kept) {
+		k.Link, k.Tag, k.Line, k.Used, k.Keys, k.Sent, k.Due = &l.Half, tag, line, used, keys, nil, nil
+		if l.CloudChanged {
+			k.Due = &due{out.Version, l.Done}
+		} else {
+			k.Link = &l.Done
+		}
+	}, l.Notices, &err) {
+		return nil, err == nil, err
+	}
+	s.hear(gen, a)
+	s.finished(gen)
+	return out, false, nil
+}
+
+// Arrived says that iCloud has the document that Join returned with this version.
+func (s *Sync) Arrived(version string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.bad != nil {
+		return s.bad
+	}
+	k := s.kept
+	if k.Due == nil || k.Due.Version != version {
+		return nil // another round knows better
+	}
+	k.Link, k.Due = &k.Due.State, nil
+	if err := k.save(s.o.Path); err != nil {
+		return err
+	}
+	s.kept = k
+	return nil
+}

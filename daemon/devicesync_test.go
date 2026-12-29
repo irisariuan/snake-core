@@ -34,6 +34,11 @@ type sharing struct {
 
 func newSharing(t *testing.T, policies ...string) *sharing {
 	t.Helper()
+	return newSharingAs(t, false, policies...)
+}
+
+func newSharingAs(t *testing.T, link bool, policies ...string) *sharing {
+	t.Helper()
 	cfg := config.Default()
 	cfg.UseExits = true
 	for i, n := range policies {
@@ -43,7 +48,7 @@ func newSharing(t *testing.T, policies ...string) *sharing {
 	if err := cfg.Save(s.path); err != nil {
 		t.Fatal(err)
 	}
-	s.DeviceSync = NewDeviceSync(s.path, NewLog(t.Logf))
+	s.DeviceSync = newDeviceSync(s.path, NewLog(t.Logf), link)
 	t.Cleanup(s.Close)
 	s.h = s.Over(http.NotFoundHandler())
 	return s
@@ -350,7 +355,7 @@ func TestStoppedRevisions(t *testing.T) {
 	}
 	t.Cleanup(sw.Close)
 	if sw.devices == nil { // Apple's
-		sw.devices = NewDeviceSync(path, sw.log)
+		sw.devices = newDeviceSync(path, sw.log, false)
 	}
 	off, err := NewOffline(path, sw.log)
 	if err != nil {
@@ -402,7 +407,7 @@ func TestStoppedRevisions(t *testing.T) {
 // A change that is undone gives the settings a revision of their own, not the one
 // they had before: apps follow the revisions from save to save.
 func TestStoppedRevisionsDiffer(t *testing.T) {
-	x := NewDeviceSync(saveConfig(t), NewLog(t.Logf))
+	x := newDeviceSync(saveConfig(t), NewLog(t.Logf), false)
 	defer x.Close()
 	seen := map[string]bool{}
 	for i := range 6 {
@@ -445,7 +450,7 @@ func TestDeviceSyncDamaged(t *testing.T) {
 	if err := os.WriteFile(homesync.Path(s.path), []byte("{"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	x := NewDeviceSync(s.path, NewLog(t.Logf))
+	x := newDeviceSync(s.path, NewLog(t.Logf), false)
 	t.Cleanup(x.Close)
 	h := x.Over(http.NotFoundHandler())
 	callAPI(t, h, "POST", "/v1/sync/pair", map[string]any{"where": "127.0.0.1"}, http.StatusConflict, nil)
@@ -457,4 +462,60 @@ func TestDeviceSyncDamaged(t *testing.T) {
 	if callAPI(t, h, "DELETE", "/v1/sync", nil, http.StatusOK, &v); v.FileError != "" {
 		t.Errorf("%+v", v)
 	}
+}
+
+// A Mac that is its own home device is the link: the app hands in what is in
+// iCloud, and the Mac's settings stay as they are.
+func TestDeviceSyncLink(t *testing.T) {
+	s := newSharingAs(t, true, "One")
+	callAPI(t, s.h, "POST", "/v1/sync/link/join", map[string]any{"doc": map[string]any{}}, http.StatusConflict, nil)
+	d, err := s.Starting(func() (*Daemon, error) { return Start(s.path, newWatchSys(), t.Logf) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(d.Close)
+	d.sync.Start()
+	_, port, _ := net.SplitHostPort(freeTCP(t))
+	n, _ := strconv.Atoi(port)
+	callAPI(t, d.Handler(), "PUT", "/v1/sync/home", map[string]any{"on": true, "port": n}, http.StatusOK, nil)
+	type answer struct {
+		deviceView
+		Joined  bool
+		Doc     json.RawMessage
+		Version string
+	}
+	ask := func(method, path string, body any) answer {
+		t.Helper()
+		var v answer
+		if b := callAPI(t, s.h, method, path, body, http.StatusOK, &v); strings.Contains(b, "PRIVATE") || strings.Contains(b, "secret") || v.Revision != "" {
+			t.Error(b)
+		}
+		return v
+	}
+	ask("POST", "/v1/sync/here", map[string]any{"name": "Mac"})
+	if v := ask("POST", "/v1/sync/now", nil); !v.Here || v.Needs != homesync.NeedsLink || v.LinkName != "" || s.Paired() {
+		t.Errorf("%+v", v)
+	}
+	if v := ask("PUT", "/v1/sync/link", map[string]any{"over": ""}); v.Needs != "" || !v.Waiting {
+		t.Errorf("%+v", v)
+	}
+	doc := json.RawMessage(`{"format":9,"id":"d","count":3,"profiles":[],"folders":[],"lists":[],"exits":[],"global":{},"tunnels":{},"routers":{},
+		"policies":[{"uid":"u","name":"Elsewhere","enabled":true,"exit":"block","domains":["e.example"]}]}`)
+	if v := ask("POST", "/v1/sync/link/join", map[string]any{"doc": doc}); !v.Joined || v.Doc != nil || v.Waiting || !v.HasKey {
+		t.Errorf("%+v", v)
+	}
+	if v := ask("POST", "/v1/sync/link/join", map[string]any{"doc": json.RawMessage(`{"format":10}`)}); v.Joined || v.Needs != homesync.NeedsUpdate {
+		t.Errorf("%+v", v)
+	}
+	ask("POST", "/v1/sync/link/arrived", map[string]any{"version": "none"})
+	callAPI(t, s.h, "POST", "/v1/sync/anew", nil, http.StatusNotFound, nil)
+	s.has(t, "One")
+	if link, err := d.sync.Store.Link(); err != nil || link == "" {
+		t.Error(link, err)
+	}
+	callAPI(t, s.h, "DELETE", "/v1/sync", nil, http.StatusOK, nil)
+	if link, err := d.sync.Store.Link(); err != nil || link != "" {
+		t.Error(link, err)
+	}
+	callAPI(t, newSharing(t).h, "PUT", "/v1/sync/link", map[string]any{"over": ""}, http.StatusNotFound, nil)
 }

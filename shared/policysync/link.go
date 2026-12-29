@@ -248,3 +248,8 @@ func renameIDs[T any](v T, moves map[string]string) (T, error) {
 	}
 	return out, nil
 }
+
+// IsFor: cloud is the document that s was made with, so it arrived.
+func (s LinkState) IsFor(cloud *Doc) bool {
+	return s.Base != nil && cloud.Version() == s.CloudAt && cloud.bare().same(s.Base)
+}

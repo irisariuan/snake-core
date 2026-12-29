@@ -36,6 +36,9 @@ type kept struct {
 	// another device wrote since, this one cannot tell: then what it changed
 	// meanwhile meets its own document as another device's.
 	Sent *sent `json:"sent,omitempty"`
+	// Link and Due are of a link (link.go), in the place of State.
+	Link *policysync.LinkState `json:"link,omitempty"`
+	Due  *due                  `json:"due,omitempty"`
 	// Tunnels are the servers of the home device, for the way to it from away.
 	Tunnels synchome.Tunnels `json:"tunnels"`
 	Last    time.Time        `json:"last,omitzero"`
@@ -45,6 +48,8 @@ type kept struct {
 type sent struct {
 	Sum   string           `json:"sum"` // of the document as it was sealed
 	State policysync.State `json:"state"`
+	// Link is that of a link, in the place of State.
+	Link *policysync.LinkState `json:"link,omitempty"`
 }
 
 func sumOf(doc []byte) string {
