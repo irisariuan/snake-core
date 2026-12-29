@@ -127,6 +127,9 @@ type WaitOptions struct {
 	// Name is what nearby devices list the server as; "" announces
 	// nothing (mDNS).
 	Name string
+	// Listener is where devices come from, if it is not the network; closed when
+	// the wait ends. Listen, Addrs and Control are not used then.
+	Listener net.Listener
 	// Listen is the TCP address to wait on ("" : any address, pair.Port).
 	Listen string
 	// Addrs are the addresses to show (and put into the QR code),
@@ -142,7 +145,7 @@ type WaitOptions struct {
 	Self string
 	// Enter says that the person sees Status.Enter and can enter the
 	// icons on the device. Without it (an app from before that) every
-	// device compares icons; for pair.Sync, which is newer, it is always so.
+	// device compares icons; for pair.Sync and pair.SyncKey, which are newer, it is always so.
 	Enter bool
 	// Kind is what the pairing is for (nil: pair.Tunnel).
 	Kind *pair.Kind
@@ -154,19 +157,22 @@ func WaitForDevice(o WaitOptions, add AddDevice) (*Waiting, error) {
 	if o.Kind == nil {
 		o.Kind = pair.Tunnel
 	}
-	o.Enter = o.Enter || o.Kind == pair.Sync
+	o.Enter = o.Enter || o.Kind == pair.Sync || o.Kind == pair.SyncKey
 	if o.Listen == "" {
 		o.Listen = ":" + strconv.Itoa(pair.Port)
 	}
-	lc := net.ListenConfig{Control: o.Control}
-	ln, err := lc.Listen(context.Background(), "tcp", o.Listen)
-	if err != nil {
-		return nil, fmt.Errorf("cannot wait for a device on %s: %w", o.Listen, err)
-	}
-	port := strconv.Itoa(ln.Addr().(*net.TCPAddr).Port)
-	shown := make([]string, 0, len(o.Addrs))
-	for _, a := range o.Addrs {
-		shown = append(shown, net.JoinHostPort(a, port))
+	ln := o.Listener
+	var shown []string
+	if ln == nil {
+		lc := net.ListenConfig{Control: o.Control}
+		var err error
+		if ln, err = lc.Listen(context.Background(), "tcp", o.Listen); err != nil {
+			return nil, fmt.Errorf("cannot wait for a device on %s: %w", o.Listen, err)
+		}
+		port := strconv.Itoa(ln.Addr().(*net.TCPAddr).Port)
+		for _, a := range o.Addrs {
+			shown = append(shown, net.JoinHostPort(a, port))
+		}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), MaxWait)
 	id := make([]byte, 8)
@@ -176,7 +182,7 @@ func WaitForDevice(o WaitOptions, add AddDevice) (*Waiting, error) {
 	if len(shown) > 0 {
 		w.st.QR = prefixOf(o.Kind) + strings.Join(shown, ",")
 	}
-	if o.Name != "" {
+	if o.Name != "" && o.Listener == nil {
 		if a, err := o.Kind.Announce(o.Name, ln.Addr().(*net.TCPAddr).Port); err == nil {
 			w.ann, w.st.Nearby = a, true
 		}

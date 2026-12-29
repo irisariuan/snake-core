@@ -43,6 +43,8 @@ func nameOf(k *pair.Kind) string {
 		return "computer"
 	case pair.Sync:
 		return "home device"
+	case pair.SyncKey:
+		return "other device"
 	}
 	return "server"
 }
@@ -240,12 +242,24 @@ func JoinSync(ctx context.Context, where string, o JoinOptions) (*Joining, error
 	return join(ctx, pair.Sync, where, o)
 }
 
+// JoinSyncKey is Join with a device that hands over the key of the sync, by
+// o.Dial (the home device joins the two); AnswerControl finishes it, and its
+// Ticket is the key. Icons are always entered.
+func JoinSyncKey(ctx context.Context, o JoinOptions) (*Joining, error) {
+	o.Enter = true
+	return joinAt(ctx, pair.SyncKey, []string{""}, o)
+}
+
 func join(ctx context.Context, kind *pair.Kind, where string, o JoinOptions) (*Joining, error) {
-	other := nameOf(kind)
 	targets, err := pairTargets(kind, where)
 	if err != nil {
 		return nil, err
 	}
+	return joinAt(ctx, kind, targets, o)
+}
+
+func joinAt(ctx context.Context, kind *pair.Kind, targets []string, o JoinOptions) (*Joining, error) {
+	other := nameOf(kind)
 	name, dial := strings.TrimSpace(o.Name), o.Dial
 	if name == "" {
 		return nil, errors.New("the device needs a name")

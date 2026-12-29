@@ -441,7 +441,7 @@ func TestOneLink(t *testing.T) {
 	if code := write(mac); code != http.StatusConflict {
 		t.Errorf("a link that is none writes: %d", code)
 	}
-	if code, got := ask(t, h, mac, "PUT", "/v1/sync/link", `{}`); code != 200 || got["link"] != linkYou {
+	if code, got := ask(t, h, mac, "PUT", "/v1/sync/link", `{}`); code != 200 || got["link"] != LinkYou {
 		t.Fatalf("%d %v", code, got)
 	}
 	if code := write(mac); code != 200 {
