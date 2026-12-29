@@ -138,7 +138,12 @@ func TestStrangersDoNotLockOut(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := New(Options{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusNoContent) }), Logf: t.Logf})
+	s := New(Options{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if by, ok := Caller(r.Context()); !ok || by.Name != "Phone" || by.Pin != pin {
+			t.Errorf("caller %+v, %v", by, ok)
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}), Logf: t.Logf})
 	defer s.Close()
 	if err := s.Apply(c); err != nil {
 		t.Fatal(err)

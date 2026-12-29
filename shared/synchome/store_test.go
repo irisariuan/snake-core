@@ -1,0 +1,290 @@
+package synchome
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+func doc(text string) json.RawMessage {
+	return json.RawMessage(fmt.Sprintf(`{"format":9,"sealed":{"key":"k","data":%q}}`, base64.StdEncoding.EncodeToString([]byte(text))))
+}
+
+var mac, phone = Device{"Mac", "pin-mac"}, Device{"Phone", "pin-phone"}
+
+func put(t *testing.T, s *Store, over, text string) Info {
+	t.Helper()
+	i, err := s.Put(over, doc(text), mac, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return i
+}
+
+func TestPutAndRead(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "sync")
+	s := Open(dir)
+	if v, err := s.Get(); err != nil || v.Tag != "" {
+		t.Fatalf("%v %v", v, err)
+	}
+	one := put(t, s, "", "one")
+	if now, err := s.Put("", doc("late"), phone, false); !errors.Is(err, ErrChanged) || now != one {
+		t.Errorf("a late one: %v %v", now, err)
+	}
+	two := put(t, s, one.Tag, "two")
+	if two.Tag == one.Tag {
+		t.Error("the same tag again")
+	}
+	// As it is after a restart, with what a power cut left.
+	left := filepath.Join(dir, ".sync-1.tmp")
+	if err := os.WriteFile(left, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	v, err := Open(dir).Get()
+	if err != nil || v.Info != two || !bytes.Equal(v.Doc, doc("two")) || v.By != "Mac" {
+		t.Errorf("%+v %v", v, err)
+	}
+	if _, err := os.Stat(left); err == nil {
+		t.Error("a file that was not finished is still there")
+	}
+	if info, err := os.Stat(s.path()); err != nil || runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
+		t.Errorf("%v %v", info, err)
+	}
+}
+
+// A broken file does not look like an empty place, and nothing takes its place.
+func TestBrokenFile(t *testing.T) {
+	s := Open(t.TempDir())
+	put(t, s, "", "one")
+	if err := os.WriteFile(s.path(), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s = Open(s.dir)
+	if _, err := s.Get(); err == nil {
+		t.Error("it reads a broken file")
+	}
+	if _, err := s.Put("", doc("two"), mac, false); err == nil {
+		t.Error("it writes over a broken file")
+	}
+}
+
+func TestOnlySealed(t *testing.T) {
+	s := Open(t.TempDir())
+	for _, d := range []string{``, `null`, `{}`, `{"format":9}`, `{"format":9,"policies":[]}`, `{"format":9,"sealed":{"key":"k","data":""}}`,
+		`{"format":9,"sealed":{"key":"k","data":"eA=="},"policies":[]}`, `{"format":9,"sealed":{"key":"k","data":"eA=="}}{}`} {
+		if _, err := s.Put("", json.RawMessage(d), mac, false); !errors.Is(err, ErrNotSealed) {
+			t.Errorf("%s: %v", d, err)
+		}
+	}
+	if _, err := s.Put("", make(json.RawMessage, MaxData+1), mac, false); !errors.Is(err, ErrTooLarge) {
+		t.Error(err)
+	}
+}
+
+func TestCopies(t *testing.T) {
+	s := Open(t.TempDir())
+	now := time.Date(2026, 12, 29, 0, 0, 0, 0, time.UTC)
+	s.now = func() time.Time { return now }
+	tag := ""
+	for i := range 40 { // every 20 minutes
+		tag = put(t, s, tag, fmt.Sprint(i)).Tag
+		now = now.Add(20 * time.Minute)
+	}
+	all, err := s.Copies()
+	if err != nil || len(all) != mostCopies {
+		t.Fatalf("%d copies, %v", len(all), err)
+	}
+	for i := range all[1:] {
+		if d := all[i].At.Sub(all[i+1].At); d != copyEvery {
+			t.Errorf("copies are %v apart", d)
+		}
+	}
+	old, err := readFile(s.copyPath(all[4].Tag))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.Restore(all[4].Tag, "here")
+	if err != nil || got.Tag == all[4].Tag || got.Tag == tag {
+		t.Errorf("%v %v", got, err)
+	}
+	if v, err := s.Get(); err != nil || !bytes.Equal(v.Doc, old.Doc) {
+		t.Errorf("another document is there: %v", err)
+	}
+	for _, bad := range []string{"", "nope", "../current", got.Tag} {
+		if _, err := s.Restore(bad, ""); !errors.Is(err, ErrNoCopy) {
+			t.Errorf("%q: %v", bad, err)
+		}
+	}
+	// The clock went back.
+	now = now.Add(-1000 * time.Hour)
+	for i := range 3 {
+		got = put(t, s, got.Tag, fmt.Sprint("back", i))
+	}
+	if all, err = s.Copies(); err != nil || len(all) > mostCopies {
+		t.Errorf("%d copies, %v", len(all), err)
+	}
+}
+
+func TestOneIsFaster(t *testing.T) {
+	s := Open(t.TempDir())
+	first := put(t, s, "", "one")
+	var won int
+	var mu sync.Mutex
+	var all sync.WaitGroup
+	for i := range 8 {
+		all.Go(func() {
+			_, err := s.Put(first.Tag, doc(fmt.Sprint(i)), mac, false)
+			mu.Lock()
+			defer mu.Unlock()
+			if err == nil {
+				won++
+			} else if !errors.Is(err, ErrChanged) {
+				t.Error(err)
+			}
+		})
+	}
+	all.Wait()
+	if won != 1 {
+		t.Errorf("%d were first", won)
+	}
+}
+
+type callerKey struct{}
+
+// ask sends a request of by.
+func ask(t *testing.T, h http.Handler, by Device, method, path, body string) (int, map[string]any) {
+	t.Helper()
+	r := httptest.NewRequest(method, path, strings.NewReader(body))
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), callerKey{}, by)))
+	var out map[string]any
+	if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
+		t.Fatalf("%s %s: %d %s", method, path, w.Code, w.Body)
+	}
+	return w.Code, out
+}
+
+func served(s *Store, names map[string]string) http.Handler {
+	mux := http.NewServeMux()
+	s.Routes(mux, Options{
+		Caller: func(ctx context.Context) (Device, bool) {
+			d, ok := ctx.Value(callerKey{}).(Device)
+			return d, ok
+		},
+		Name: func(pin string) string { return names[pin] },
+	})
+	return mux
+}
+
+func TestAPI(t *testing.T) {
+	s := Open(t.TempDir())
+	names := map[string]string{mac.Pin: mac.Name, phone.Pin: phone.Name}
+	h := served(s, names)
+	if code, got := ask(t, h, mac, "GET", "/v1/sync", ""); code != 200 || got["tag"] != "" || got["doc"] != nil || got["link"] != "" {
+		t.Fatalf("%d %v", code, got)
+	}
+	code, got := ask(t, h, mac, "PUT", "/v1/sync", `{"over":"","doc":`+string(doc("one"))+`}`)
+	tag, _ := got["tag"].(string)
+	if code != 200 || tag == "" {
+		t.Fatalf("%d %v", code, got)
+	}
+	if code, got := ask(t, h, phone, "PUT", "/v1/sync", `{"over":"","doc":`+string(doc("two"))+`}`); code != http.StatusConflict || got["tag"] != tag {
+		t.Errorf("%d %v", code, got)
+	}
+	if code, got := ask(t, h, phone, "GET", "/v1/sync", ""); code != 200 || got["tag"] != tag || got["by"] != "Mac" || got["doc"] == nil {
+		t.Errorf("%d %v", code, got)
+	}
+	if code, got := ask(t, h, phone, "GET", "/v1/sync?after="+tag, ""); code != 200 || got["tag"] != tag || got["doc"] != nil {
+		t.Errorf("%d %v", code, got)
+	}
+	if code, _ := ask(t, h, Device{}, "GET", "/v1/sync", ""); code != http.StatusForbidden {
+		t.Error(code)
+	}
+
+	// It waits for the next one.
+	done := make(chan map[string]any)
+	go func() {
+		_, got := ask(t, h, phone, "GET", "/v1/sync?wait=20&after="+tag, "")
+		done <- got
+	}()
+	time.Sleep(20 * time.Millisecond)
+	_, next := ask(t, h, mac, "PUT", "/v1/sync", `{"over":"`+tag+`","doc":`+string(doc("three"))+`}`)
+	select {
+	case got := <-done:
+		if got["tag"] != next["tag"] || got["doc"] == nil {
+			t.Errorf("%v, not %v", got, next)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("it does not hear of the change")
+	}
+	// One that was removed while it waited gets nothing.
+	delete(names, phone.Pin)
+	if code, _ := ask(t, h, phone, "GET", "/v1/sync?after="+tag, ""); code != http.StatusForbidden {
+		t.Error(code)
+	}
+}
+
+func TestOneLink(t *testing.T) {
+	s := Open(t.TempDir())
+	names := map[string]string{mac.Pin: mac.Name, phone.Pin: phone.Name}
+	h := served(s, names)
+	link := func(by Device) string {
+		_, got := ask(t, h, by, "GET", "/v1/sync", "")
+		return fmt.Sprint(got["link"], got["link_name"])
+	}
+	write := func(by Device) int {
+		i, _ := s.Info()
+		code, _ := ask(t, h, by, "PUT", "/v1/sync", `{"link":true,"over":"`+i.Tag+`","doc":`+string(doc("x"))+`}`)
+		return code
+	}
+	if code := write(mac); code != http.StatusConflict {
+		t.Errorf("a link that is none writes: %d", code)
+	}
+	if code, got := ask(t, h, mac, "PUT", "/v1/sync/link", `{}`); code != 200 || got["link"] != linkYou {
+		t.Fatalf("%d %v", code, got)
+	}
+	if code := write(mac); code != 200 {
+		t.Error(code)
+	}
+	if got := link(phone); got != "otherMac" {
+		t.Error(got)
+	}
+	if code, _ := ask(t, h, phone, "PUT", "/v1/sync/link", `{}`); code != http.StatusConflict {
+		t.Errorf("it takes the place without a word: %d", code)
+	}
+	if code, _ := ask(t, h, phone, "DELETE", "/v1/sync/link", ``); code != 200 || link(mac) != "you<nil>" {
+		t.Errorf("another device ends it: %d %s", code, link(mac))
+	}
+	if code, _ := ask(t, h, phone, "PUT", "/v1/sync/link", `{"over":"Mac"}`); code != 200 || link(mac) != "otherPhone" {
+		t.Errorf("%d %s", code, link(mac))
+	}
+	if code := write(mac); code != http.StatusConflict {
+		t.Errorf("the old link still writes: %d", code)
+	}
+	if got, err := Open(s.dir).Link(); err != nil || got != phone.Pin {
+		t.Errorf("after a restart: %q %v", got, err)
+	}
+	// A link that was removed here is none.
+	delete(names, phone.Pin)
+	if got := link(mac); got != "<nil>" {
+		t.Error(got)
+	}
+	if code, _ := ask(t, h, mac, "PUT", "/v1/sync/link", `{}`); code != 200 || link(mac) != "you<nil>" {
+		t.Errorf("%d %s", code, link(mac))
+	}
+	if code, _ := ask(t, h, mac, "DELETE", "/v1/sync/link", ``); code != 200 || link(mac) != "<nil>" {
+		t.Errorf("%d %s", code, link(mac))
+	}
+}
