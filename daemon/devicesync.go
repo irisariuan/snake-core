@@ -231,6 +231,7 @@ func (x *DeviceSync) dialHere(ctx context.Context, c *control.Config) (net.Conn,
 		return nil, err
 	}
 	defer ln.Close()
+	defer context.AfterFunc(ctx, func() { ln.Close() })()
 	mine, err := new(net.Dialer).DialContext(ctx, "tcp", ln.Addr().String())
 	if err != nil {
 		return nil, err
