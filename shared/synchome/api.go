@@ -107,7 +107,7 @@ func (s *Store) Routes(mux *http.ServeMux, o Options) {
 			h(w, r, by)
 		})
 	}
-	keys := &handover{}
+	keys := &handover{known: func(d Device) bool { return o.Name(d.Pin) != "" }}
 	var logged atomic.Int64 // when: the devices ask again and again
 	refuse := func(w http.ResponseWriter, err error) {
 		switch {

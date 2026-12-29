@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -58,6 +59,8 @@ func home(t *testing.T, names ...string) (all map[string]*Client, change func(na
 		})
 		t.Cleanup(all[n].Close)
 	}
+	var mu sync.Mutex
+	in := map[string]bool{}
 	mux := http.NewServeMux()
 	s.Routes(mux, Options{
 		Caller: func(ctx context.Context) (Device, bool) {
@@ -65,8 +68,10 @@ func home(t *testing.T, names ...string) (all map[string]*Client, change func(na
 			return Device{d.Name, d.Pin}, ok
 		},
 		Name: func(pin string) string {
+			mu.Lock()
+			defer mu.Unlock()
 			for n, p := range pins {
-				if p == pin {
+				if p == pin && in[n] {
 					return n
 				}
 			}
@@ -78,6 +83,12 @@ func home(t *testing.T, names ...string) (all map[string]*Client, change func(na
 	change = func(names ...string) {
 		t.Helper()
 		c := conf.Clone()
+		mu.Lock()
+		clear(in)
+		for _, n := range names {
+			in[n] = true
+		}
+		mu.Unlock()
 		for _, n := range names {
 			c.Controllers = append(c.Controllers, control.Controller{Name: n, Pin: pins[n]})
 		}
@@ -142,8 +153,15 @@ func TestClient(t *testing.T) {
 	if _, err := phone.Get(ctx, "", 0); !errors.Is(err, ErrNotHere) { // on the open connection
 		t.Error(err)
 	}
+	phone.Close()
+	if _, err := phone.Get(ctx, "", 0); !errors.Is(err, ErrNotHere) { // on a new one
+		t.Error(err)
+	}
+	if _, err := phone.over(ctx, givePath); !errors.Is(err, ErrNotHere) {
+		t.Error(err)
+	}
 	change()
-	if _, err := mac.Get(ctx, "", 0); err == nil || strings.Contains(err.Error(), "https://") {
+	if _, err := mac.Get(ctx, "", 0); err == nil || errors.Is(err, ErrNotHere) || strings.Contains(err.Error(), "https://") {
 		t.Error(err)
 	}
 }
@@ -178,7 +196,7 @@ func TestKeyHandOver(t *testing.T) {
 	}
 	start := func() snakeypair.Status {
 		t.Helper()
-		st, err := mac.GiveKey(&waits, key)
+		st, err := mac.GiveKey(ctx, &waits, key)
 		if err != nil || len(st.Enter) != snakeypair.EntryCount {
 			t.Fatal(st, err)
 		}
@@ -214,10 +232,9 @@ func TestKeyHandOver(t *testing.T) {
 		t.Error("a device takes its own key")
 	}
 	var other snakeypair.Waits
-	if _, err := pc.GiveKey(&other, key); err != nil {
-		t.Fatal(err)
+	if st, err := pc.GiveKey(ctx, &other, key); !errors.Is(err, ErrBusy) || len(st.Enter) > 0 {
+		t.Error("two at once:", st, err)
 	}
-	offered(phone, "Mac") // the first stays
 	other.Close(errors.New("closed"))
 	if got, err := take(phone, "Phone", st, false); err != nil || got != key {
 		t.Fatalf("%q %v", got, err)
@@ -247,6 +264,66 @@ func TestKeyHandOver(t *testing.T) {
 	change()
 	if _, err := j.AnswerControl(snakeypair.Verdict{Entered: st.Enter}); err == nil {
 		t.Error("the key went through a home device that is off")
+	}
+}
+
+// A device that says nothing, or may not sync here any more, holds nobody up.
+func TestHandOverHeldUp(t *testing.T) {
+	was, wasEvery := takerSpeaks, checkEvery
+	t.Cleanup(func() { takerSpeaks, checkEvery = was, wasEvery }) // after the servers end
+	takerSpeaks, checkEvery = 100*time.Millisecond, 50*time.Millisecond
+	all, change := home(t, "Mac", "Phone", "PC")
+	mac, phone, pc := all["Mac"], all["Phone"], all["PC"]
+	from := func(want string) {
+		t.Helper()
+		eventually(t, "key_from "+want, func() bool { a, err := phone.Get(t.Context(), "", 0); return err == nil && a.KeyFrom == want })
+	}
+	var waits snakeypair.Waits
+	defer waits.Close(errors.New("closed"))
+	st, err := mac.GiveKey(t.Context(), &waits, "key")
+	if err != nil {
+		t.Fatal(err)
+	}
+	silent, err := pc.over(t.Context(), "/v1/sync/key/take")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer silent.Close()
+	from("Mac") // again
+	j, err := phone.TakeKey(t.Context(), "Phone")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p, err := j.AnswerControl(snakeypair.Verdict{Entered: st.Enter}); err != nil || p.Ticket != "key" {
+		t.Fatal(p.Ticket, err)
+	}
+
+	if st, err = mac.GiveKey(t.Context(), &waits, "key"); err != nil {
+		t.Fatal(err)
+	}
+	from("Mac")
+	if j, err = phone.TakeKey(t.Context(), "Phone"); err != nil {
+		t.Fatal(err)
+	}
+	change("Phone", "PC") // no Mac
+	eventually(t, "the Mac hears that it is refused", func() bool {
+		now, _ := waits.Status(pair.SyncKey, st.ID)
+		return now.State == snakeypair.StateFailed
+	})
+	if _, err := j.AnswerControl(snakeypair.Verdict{Entered: st.Enter}); err == nil {
+		t.Error("joined with a removed device")
+	}
+	change("Mac", "Phone", "PC")
+	g, err := mac.over(t.Context(), givePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer g.Close()
+	from("Mac")
+	change("Phone", "PC")
+	from("")
+	if _, err := g.Read(make([]byte, 1)); err == nil {
+		t.Error("a removed device still waits")
 	}
 }
 

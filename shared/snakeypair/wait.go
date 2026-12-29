@@ -145,7 +145,8 @@ type WaitOptions struct {
 	Self string
 	// Enter says that the person sees Status.Enter and can enter the
 	// icons on the device. Without it (an app from before that) every
-	// device compares icons; for pair.Sync and pair.SyncKey, which are newer, it is always so.
+	// device compares icons; for pair.Sync and pair.SyncKey, which are
+	// newer, it is always so.
 	Enter bool
 	// Kind is what the pairing is for (nil: pair.Tunnel).
 	Kind *pair.Kind

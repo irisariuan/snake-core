@@ -30,6 +30,16 @@ const (
 	mostJoined = 4
 )
 
+// Shorter in tests.
+var (
+	// takerSpeaks is how long the device that takes the key may say nothing at
+	// first: it holds the place of others meanwhile.
+	takerSpeaks = 10 * time.Second
+	// checkEvery is how soon two devices are parted when one of them may not
+	// sync here any more.
+	checkEvery = 5 * time.Second
+)
+
 var (
 	// ErrNobody: no device waits to hand over the key.
 	ErrNobody = errors.New("no device is waiting to hand over its key: start it there first")
@@ -39,6 +49,8 @@ var (
 
 // handover has the one device that waits.
 type handover struct {
+	// known: the device may still sync here.
+	known  func(Device) bool
 	mu     sync.Mutex
 	wait   *giving
 	joined int
@@ -50,13 +62,27 @@ type giving struct {
 	claimed bool // handover.mu
 	// taker gets the other device once someone claimed this: nil if it is gone
 	// again.
-	taker chan net.Conn
+	taker chan *taker
+}
+
+type taker struct {
+	net.Conn
+	by Device
+}
+
+// look forgets who waits if it may not sync here any more. h.mu is held.
+func (h *handover) look() {
+	if h.wait != nil && !h.known(h.wait.by) {
+		h.wait.stop()
+		h.wait = nil
+	}
 }
 
 // from is who waits, "" if it is nobody or the device that asks.
 func (h *handover) from(by Device) string {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	h.look()
 	if h.wait == nil || h.wait.by.Pin == by.Pin {
 		return ""
 	}
@@ -68,6 +94,7 @@ func (h *handover) from(by Device) string {
 func (h *handover) offer(g *giving) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	h.look()
 	if h.wait != nil {
 		if h.wait.by.Pin != g.by.Pin {
 			return ErrBusy
@@ -95,6 +122,7 @@ func (h *handover) withdraw(g *giving) bool {
 func (h *handover) claim(by Device) (*giving, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	h.look()
 	switch {
 	case h.wait == nil || h.wait.by.Pin == by.Pin:
 		return nil, ErrNobody
@@ -118,7 +146,7 @@ func (h *handover) done() {
 func (h *handover) give(w http.ResponseWriter, r *http.Request, by Device, refuse func(http.ResponseWriter, error)) {
 	ctx, stop := context.WithTimeout(r.Context(), giveWait)
 	defer stop()
-	g := &giving{by: by, stop: stop, taker: make(chan net.Conn, 1)}
+	g := &giving{by: by, stop: stop, taker: make(chan *taker, 1)}
 	if err := h.offer(g); err != nil {
 		refuse(w, err)
 		return
@@ -135,10 +163,10 @@ func (h *handover) give(w http.ResponseWriter, r *http.Request, by Device, refus
 			first <- b[:n]
 		}()
 		select {
-		case taker := <-g.taker:
+		case t := <-g.taker:
 			defer h.done()
-			if taker != nil {
-				join(ctx, conn, taker, first)
+			if t != nil {
+				h.join(ctx, &taker{conn, by}, t, first)
 			}
 			return
 		case <-first:
@@ -146,8 +174,8 @@ func (h *handover) give(w http.ResponseWriter, r *http.Request, by Device, refus
 		}
 	}
 	if !h.withdraw(g) {
-		if taker := <-g.taker; taker != nil {
-			taker.Close()
+		if t := <-g.taker; t != nil {
+			t.Close()
 		}
 		h.done()
 	}
@@ -165,7 +193,7 @@ func (h *handover) take(w http.ResponseWriter, by Device, refuse func(http.Respo
 		g.taker <- nil
 		return
 	}
-	g.taker <- conn
+	g.taker <- &taker{conn, by}
 }
 
 // goOver takes the connection from the server and tells the device; nil: it is
@@ -191,23 +219,48 @@ type buffered struct {
 
 func (b buffered) Read(p []byte) (int, error) { return b.r.Read(p) }
 
-// join passes on what the two say until one of them ends or ctx does. first is
-// what giver says first.
-func join(ctx context.Context, giver, taker net.Conn, first <-chan []byte) {
+// join passes on what the two say until one of them ends, ctx does or one may
+// not sync here any more. first is what giver says first.
+func (h *handover) join(ctx context.Context, giver, taker *taker, first <-chan []byte) {
 	var once sync.Once
-	end := func() { once.Do(func() { giver.Close(); taker.Close() }) }
-	defer context.AfterFunc(ctx, end)()
-	back := make(chan struct{})
-	go func() {
-		defer close(back)
+	over := make(chan struct{})
+	end := func() { once.Do(func() { close(over); giver.Close(); taker.Close() }) }
+	var all sync.WaitGroup
+	all.Go(func() {
 		defer end()
-		io.Copy(giver, io.LimitReader(taker, mostSaid))
-	}()
+		b := make([]byte, 4<<10)
+		taker.SetReadDeadline(time.Now().Add(takerSpeaks))
+		n, err := taker.Read(b)
+		if err != nil {
+			return
+		}
+		taker.SetReadDeadline(time.Now().Add(giveWait))
+		if _, err := giver.Write(b[:n]); err == nil {
+			io.Copy(giver, io.LimitReader(taker, int64(mostSaid-n)))
+		}
+	})
+	all.Go(func() {
+		defer end()
+		t := time.NewTicker(checkEvery)
+		defer t.Stop()
+		for {
+			select {
+			case <-over:
+				return
+			case <-ctx.Done():
+				return
+			case <-t.C:
+				if !h.known(giver.by) || !h.known(taker.by) {
+					return
+				}
+			}
+		}
+	})
 	if b := <-first; len(b) > 0 {
 		if _, err := taker.Write(b); err == nil {
 			io.Copy(taker, io.LimitReader(giver, mostSaid))
 		}
 	}
 	end()
-	<-back
+	all.Wait()
 }

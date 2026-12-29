@@ -358,12 +358,12 @@ func (j *Joining) Answer(v Verdict) (Paired, error) {
 
 // PairedControl is what a finished JoinControl or JoinSync gives: this
 // device's key for that computer, what the computer sent (control.Ticket) and the
-// host it was reached at.
+// host it was reached at. Of JoinSyncKey only the Ticket means anything.
 type PairedControl struct {
 	Cert, Key, Ticket, Host string
 }
 
-// AnswerControl is Answer for JoinControl and JoinSync.
+// AnswerControl is Answer for JoinControl, JoinSync and JoinSyncKey.
 func (j *Joining) AnswerControl(v Verdict) (PairedControl, error) {
 	var res PairedControl
 	err := j.answer(v, func(m pair.Message) error {

@@ -55,7 +55,9 @@ func (c *Client) connect(ctx context.Context) (net.Conn, error) {
 	t := tls.Client(conn, c.tls)
 	if err := t.HandshakeContext(ctx); err != nil {
 		conn.Close()
-		return nil, err
+		// Without what it is made of: until here anyone may have answered, so
+		// it is no word of the home device (notHere).
+		return nil, errors.New(err.Error())
 	}
 	return t, nil
 }
@@ -95,6 +97,13 @@ func (c *Client) DropLink(ctx context.Context) error {
 	return c.call(ctx, "DELETE", "/v1/sync/link", nil, callWait, &Answer{})
 }
 
+// notHere: the home device itself refused this device's key. It does that right
+// after the handshake, in which it showed its own.
+func notHere(err error) bool {
+	var op *net.OpError // of crypto/tls
+	return errors.As(err, &op) && op.Op == "remote error"
+}
+
 func (c *Client) call(ctx context.Context, method, path string, send any, most time.Duration, to any) error {
 	ctx, stop := context.WithTimeout(ctx, most)
 	defer stop()
@@ -111,6 +120,9 @@ func (c *Client) call(ctx context.Context, method, path string, send any, most t
 		return err
 	}
 	resp, err := c.http.Do(req)
+	if notHere(err) {
+		return ErrNotHere
+	}
 	if err != nil {
 		var u *url.Error // its address means nothing to a person
 		if errors.As(err, &u) {
@@ -163,6 +175,9 @@ func (c *Client) over(ctx context.Context, path string) (net.Conn, error) {
 	cut := context.AfterFunc(ctx, func() { conn.Close() })
 	r := bufio.NewReader(conn)
 	resp, err := askOver(ctx, conn, r, path)
+	if notHere(err) {
+		err = ErrNotHere
+	}
 	if !cut() || err != nil {
 		conn.Close()
 		return nil, cmp.Or(err, context.Cause(ctx))
@@ -195,8 +210,13 @@ func askOver(ctx context.Context, conn net.Conn, r *bufio.Reader, path string) (
 // GiveKey hands key over to another device that syncs at this home device, once
 // the person entered there the icons that the status shows. The home device
 // passes on what the two say, and cannot read it.
-func (c *Client) GiveKey(waits *snakeypair.Waits, key string) (snakeypair.Status, error) {
-	ln := &takers{c: c}
+func (c *Client) GiveKey(ctx context.Context, waits *snakeypair.Waits, key string) (snakeypair.Status, error) {
+	// Before any icons are there to see.
+	first, err := c.over(ctx, givePath)
+	if err != nil {
+		return snakeypair.Status{}, err
+	}
+	ln := &takers{c: c, waiting: first}
 	ln.ctx, ln.stop = context.WithCancel(context.Background())
 	o := snakeypair.WaitOptions{Listener: ln, Kind: pair.SyncKey, Self: "device"}
 	st, err := waits.Start(o, func() error { return nil }, func(d pair.Device, _ string) (string, string, func(), error) {
@@ -237,20 +257,18 @@ type takers struct {
 // connection before another device came.
 const againAfter = time.Second
 
+const givePath = "/v1/sync/key/give"
+
+// refused is an error that trying again does not help: it ends the wait.
+type refused struct{ error }
+
+func (refused) Is(target error) bool { return target == net.ErrClosed }
+
 func (t *takers) Accept() (net.Conn, error) {
 	for {
-		if t.ctx.Err() != nil {
-			return nil, net.ErrClosed
-		}
-		conn, err := t.c.over(t.ctx, "/v1/sync/key/give")
+		conn, err := t.next()
 		if err != nil {
 			return nil, err
-		}
-		t.mu.Lock()
-		t.waiting = conn
-		t.mu.Unlock()
-		if t.ctx.Err() != nil { // closed before it was set
-			conn.Close()
 		}
 		// The other device speaks first.
 		_, err = conn.(buffered).r.(*bufio.Reader).Peek(1)
@@ -266,6 +284,34 @@ func (t *takers) Accept() (net.Conn, error) {
 		case <-t.ctx.Done():
 		}
 	}
+}
+
+// next is a connection that waits at the home device.
+func (t *takers) next() (net.Conn, error) {
+	t.mu.Lock()
+	conn := t.waiting // GiveKey's
+	t.mu.Unlock()
+	if conn != nil {
+		return conn, nil
+	}
+	if t.ctx.Err() != nil {
+		return nil, net.ErrClosed
+	}
+	conn, err := t.c.over(t.ctx, givePath)
+	if errors.Is(err, ErrBusy) || errors.Is(err, ErrNotHere) {
+		return nil, refused{err}
+	}
+	if err != nil {
+		return nil, err
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.ctx.Err() != nil {
+		conn.Close()
+		return nil, net.ErrClosed
+	}
+	t.waiting = conn
+	return conn, nil
 }
 
 func (t *takers) Close() error {
