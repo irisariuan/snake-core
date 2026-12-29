@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/irisariuan/snake-core/platform"
 	"github.com/irisariuan/snake-core/shared/config"
@@ -341,6 +342,7 @@ func TestStoppedRevisionsDiffer(t *testing.T) {
 		if _, err := x.save(cfg, now); err != nil {
 			t.Fatal(err)
 		}
+		time.Sleep(20 * time.Millisecond) // file times are this coarse on some systems
 	}
 }
 
