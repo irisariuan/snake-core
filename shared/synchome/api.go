@@ -17,7 +17,7 @@ import (
 //	GET    /v1/sync?after=TAG&wait=SECONDS  the same once there is another
 //	                      version, or without "doc" when the time is up
 //	PUT    /v1/sync       {"over":TAG,"doc":{..},"as":As} -> {"tag","line",..}
-//	PUT    /v1/sync/link  {"over":NAME} this device is the link to iCloud now
+//	PUT    /v1/sync/link  {"over":NAME} names this device as the link to iCloud
 //	                      -> as GET, without "doc"
 //	DELETE /v1/sync/link  it is not any more -> the same
 //	POST   /v1/sync/key/give  waits to hand over the key to another device

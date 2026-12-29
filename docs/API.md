@@ -147,7 +147,7 @@ A Windows, Linux or Android device can keep its policies the same as those of th
 person's other devices through such a computer. It does nothing until it is paired with
 one, and no released app shows it yet. These calls also work while routing is stopped. On iPhone
 and iPad they are not there: those sync through iCloud. A Mac does that too, but it can
-be the link between iCloud and the home device: see below.
+be a link between iCloud and the home device: see below.
 
 | Call | | What it does |
 |---|---|---|
@@ -189,12 +189,14 @@ iCloud, so it begins each round.
 
 Several Macs can do this side by side: both documents have a history that says which
 change each part comes from. An older app that writes to iCloud takes that history out.
-Then only the Mac that joined last goes on, which gives it a history again. For the
-other Macs `needs` is `link` until then.
+Then only the Mac that joined last goes on, which gives it a history again. For another
+Mac `needs` is `link`, with the `link_name` of the one that goes on, until it joins once
+the history is back. Without a `link_name` there is no such Mac, for example because it was
+disconnected, and nothing goes on until the person chooses one.
 
 | Call | | What it does |
 |---|---|---|
-| `PUT /v1/sync/link` | | This Mac is the one that goes on in that case, and the first one if there was none yet. `{"over": "name"}` names the one whose place it takes (`link_name`), `""` if there is none |
+| `PUT /v1/sync/link` | | This Mac is the one that goes on in that case, and the first one if there was none yet. `{"over": "name"}` names the one whose place it takes (`link_name`), `""` if there is none. Policies that were removed lately can then come back |
 | `POST /v1/sync/link/join` | | `{"doc": {…}, "saved": ["id"]}` is the document in iCloud, not encrypted, and the ids of the tunnels that are saved there. The app has to say these, also when there are none, as it alone can open them. The answer is the state, with `joined` if it went through. The home device then has the result. If iCloud lacks something, `doc` is what it should have, and `version` names that. `"anew": true` also replaces what this Mac cannot open at the home device |
 | `POST /v1/sync/link/arrived` | | `{"version": "…"}`: iCloud has that document now |
 

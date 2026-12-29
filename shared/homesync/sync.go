@@ -136,7 +136,7 @@ type View struct {
 	OwnDNS      bool `json:"own_dns,omitempty"`
 	// Tunnels are the ones that the devices share. Not of one with Options.Link.
 	Tunnels *Tunnels `json:"tunnels,omitempty"`
-	// Waiting: this device is the link, and the app is to join what is in
+	// Waiting: this device is a link that may go on, and the app is to join what is in
 	// iCloud with what is at the home device.
 	Waiting bool   `json:"waiting,omitempty"`
 	Notes   []Note `json:"notes"`

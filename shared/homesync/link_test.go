@@ -220,6 +220,60 @@ func TestLinkSeveral(t *testing.T) {
 	}
 }
 
+// A link that gave iCloud's document a history goes on as one of several, also
+// where the next one's document does not arrive there.
+func TestLinkSeveralAgain(t *testing.T) {
+	h := newHome(t)
+	mac, l, other, pc := newApple(t, "One"), newLink(t), newLink(t), newDevice(t)
+	mac.older()
+	l.Connect(h.pair("Mac"))
+	l.TakeLink(t.Context(), "")
+	mac.join(l, "")
+	pc.join(h, "PC", l)
+	pc.now("One")
+	other.Connect(h.pair("Mini"))
+	key, _ := l.Key()
+	other.TakeKey(key)
+	pc.edit(func(c *config.Config) { add(c, "Two") })
+	pc.now("One Two")
+	mac.join(other, "document")
+	if err := l.Now(t.Context()); err != nil || l.View().Needs != "" || !l.View().Waiting || l.View().LinkName != "Mini" {
+		t.Fatalf("%v %+v", err, l.View())
+	}
+	mac.join(l, "")
+	mac.sync()
+	if got := mac.has(); got != "One Two" {
+		t.Error(got)
+	}
+}
+
+// What a link needs is not hidden by what it needed before.
+func TestLinkSeveralWithoutKey(t *testing.T) {
+	h := newHome(t)
+	mac, l, other := newApple(t, "One"), newLink(t), newLink(t)
+	l.Connect(h.pair("Mac"))
+	l.TakeLink(t.Context(), "")
+	mac.join(l, "")
+	mac.older()
+	other.Connect(h.pair("Mini"))
+	if _, err := other.Join(t.Context(), mac.doc, nil, false); !errors.Is(err, synchome.ErrLinked) {
+		t.Fatal(err)
+	}
+	mac.join(l, "")
+	if _, err := other.Join(t.Context(), mac.doc, nil, false); !errors.Is(err, policysync.ErrNoKey) {
+		t.Fatal(err)
+	}
+	if other.Now(t.Context()); other.View().Needs != NeedsKey {
+		t.Errorf("%+v", other.View())
+	}
+	key, _ := l.Key()
+	other.TakeKey(key)
+	if other.Now(t.Context()); other.View().Needs != "" || !other.View().Waiting {
+		t.Errorf("%+v", other.View())
+	}
+	mac.join(other, "")
+}
+
 // While an older app writes to iCloud, only one device is the link, and another
 // one takes its place by its name.
 func TestLinkTaken(t *testing.T) {

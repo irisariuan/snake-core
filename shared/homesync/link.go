@@ -169,13 +169,10 @@ func (s *Sync) join(ctx context.Context, data []byte, saved []string, anew bool)
 	}
 	s.hear(gen, a)
 	alone := in.Cloud.History == nil
+	if k.Alone != alone && !s.keep(gen, func(k *kept) { k.Alone = alone }, nil, &err) {
+		return nil, err == nil, err
+	}
 	if err := linked(a, alone); err != nil {
-		if !k.Alone {
-			var bad error
-			if s.keep(gen, func(k *kept) { k.Alone = true }, nil, &bad); bad != nil {
-				err = bad
-			}
-		}
 		return nil, false, err
 	}
 	if k.Link != nil {
@@ -243,7 +240,6 @@ func (s *Sync) join(ctx context.Context, data []byte, saved []string, anew bool)
 		}
 	}
 	if !s.keep(gen, func(k *kept) {
-		k.Alone = alone
 		k.Link, k.Tag, k.Line, k.Used, k.Keys, k.Writer, k.Sent, k.Due = &l.Half, tag, line, used, keys, in.Device, nil, nil
 		if l.CloudChanged {
 			k.Due = &due{out.Version, l.Done}
@@ -269,7 +265,7 @@ func (s *Sync) Arrived(version string) error {
 	if k.Due == nil || k.Due.Version != version {
 		return nil // another round knows better
 	}
-	k.Link, k.Due = &k.Due.State, nil
+	k.Link, k.Due, k.Alone = &k.Due.State, nil, false // a link always gives it a history
 	if err := k.save(s.o.Path); err != nil {
 		return err
 	}

@@ -88,7 +88,7 @@ type index struct {
 	// first.
 	Current *entry  `json:"current,omitempty"`
 	Copies  []entry `json:"copies,omitempty"`
-	// Link is the pin of the device that is the link to iCloud.
+	// Link is the pin of the link to iCloud that joined last, or was named since.
 	Link string `json:"link,omitempty"`
 	// More: the devices left newer versions, which were not saved yet
 	// (Store.hold).
