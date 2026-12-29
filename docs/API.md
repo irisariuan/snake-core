@@ -186,12 +186,14 @@ iCloud, so it begins each round.
 | Call | | What it does |
 |---|---|---|
 | `PUT /v1/sync/link` | | This Mac is the link now. `{"over": "name"}` names the one whose place it takes, `""` if there is none. While this Mac is not the link, `needs` is `link`, with the `link_name` of another one that is it |
-| `POST /v1/sync/link/join` | | `{"doc": {…}}` is the document in iCloud, not encrypted. The answer is the state, with `joined` if it went through. The home device then has the result. If iCloud lacks something, `doc` is what it should have, and `version` names that. `"anew": true` also replaces what this Mac cannot open at the home device |
+| `POST /v1/sync/link/join` | | `{"doc": {…}, "saved": ["id"]}` is the document in iCloud, not encrypted, and the ids of the tunnels that are saved there. The app has to say these, also when there are none, as it alone can open them. The answer is the state, with `joined` if it went through. The home device then has the result. If iCloud lacks something, `doc` is what it should have, and `version` names that. `"anew": true` also replaces what this Mac cannot open at the home device |
 | `POST /v1/sync/link/arrived` | | `{"version": "…"}`: iCloud has that document now |
 
 The app joins once something is in iCloud, after each change there, and while the state has `waiting`. If iCloud
 changed before the app could write there, it joins again with what is there then.
-Tunnels that are saved in iCloud do not go to the home device.
+Tunnels that are saved in iCloud do not go to the home device, and those that the other
+devices save there do not go to iCloud. An exit names the ones in iCloud on both sides. In iCloud it only
+says that another device has tunnels of its own there.
 `DELETE /v1/sync` also ends the link at the home device, if that can be reached.
 
 ## HTTPS interception
