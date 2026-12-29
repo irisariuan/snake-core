@@ -2,6 +2,7 @@ package policysync
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"math/rand/v2"
@@ -172,15 +173,22 @@ func TestLinkSettles(t *testing.T) {
 				}
 			}
 			g.settle(t)
-			home, only := g.others.cloud, set{}
+			home, only, names := g.others.cloud, set{}, []string(nil)
 			if home.Vault != nil {
 				l := Link{Safe: openSafe{"k"}, Saved: append([]string{}, home.Elsewhere...)}
 				var err error
-				if only, err = l.onlyAtHome(home, nil); err != nil {
+				if only, names, err = l.onlyAtHome(home, nil); err != nil {
 					t.Fatal(err)
 				}
 			}
-			if a, b := contents(t, g.apple.cloud), contents(t, home.without(only).tidied()); a != b {
+			for _, e := range g.apple.cloud.Exits {
+				if e.share() != ShareAll && slices.ContainsFunc(e.texts("tunnels"), func(ref string) bool { return only[ref] }) {
+					t.Errorf("iCloud names a tunnel that is only at home: %v", e)
+				}
+			}
+			home = home.without(only).tidied()
+			home.hideNames(names, g.apple.cloud, g.apple.cloud)
+			if a, b := contents(t, g.apple.cloud), contents(t, home); a != b {
 				t.Fatalf("the groups differ:\n%s", difference(a, b))
 			}
 			for u := range g.others.cloud.Moved {
@@ -607,5 +615,100 @@ func TestReadMoved(t *testing.T) {
 		if _, err := Read(data); err == nil {
 			t.Errorf("%q: %q is taken", old, id)
 		}
+	}
+}
+
+// Both saved the tunnel, and each uses it in an exit of its own: the exits have it
+// on all devices, also where another one stands for it.
+func TestLinkSameTunnelTwoExits(t *testing.T) {
+	g, a, o := two(t, settings(), settings())
+	second := &device{config: settings()}
+	if err := second.config.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	g.others.devices = append(g.others.devices, second)
+	use := func(d *device, exit string) {
+		t.Helper()
+		id := d.config.Tunnels[0].ID
+		d.config.Exits = append(d.config.Exits, config.Exit{ID: "x-" + exit, Name: exit, Tunnels: []string{id}})
+		d.config.Policies = append(d.config.Policies, config.Policy{ID: 50 + len(exit), Name: exit, Enabled: true, Exit: "x-" + exit, Domains: []string{exit + ".example"}})
+		if err := d.config.Validate(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	office := config.Tunnel{ID: "t-Office", Name: "Office", Type: config.TypeWireGuard, Conf: "secret", Enabled: true}
+	a.config.Tunnels = []config.Tunnel{office}
+	a.saves("Office")
+	g.settle(t)
+	o.config.Tunnels = []config.Tunnel{office}
+	o.saves("Office")
+	use(o, "Pc")
+	g.round(t, g.others, o)
+	// It has its own under another name in the place of that one.
+	g.round(t, g.others, second)
+	second.config.Tunnels = []config.Tunnel{{ID: "mine", Name: "My own", Type: config.TypeWireGuard, Conf: "mine", Enabled: true}}
+	if err := second.config.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	for ref := range g.others.cloud.Tunnels {
+		second.config.Exits[0].Tunnels, second.config.Exits[0].Missing = []string{"mine"}, nil
+		second.state.Links, second.state.Picked = map[string]string{ref: "mine"}, map[string]string{ref: "mine"}
+	}
+	g.round(t, g.others, second)
+	use(a, "Mac")
+	g.settle(t)
+	for i, d := range []*device{a, o, second} {
+		if len(d.config.Exits) != 2 {
+			t.Fatal(i, d.config.Exits)
+		}
+		for _, e := range d.config.Exits {
+			if len(e.Tunnels) != 1 || len(e.Missing) != 0 {
+				t.Errorf("device %d: %+v", i, e)
+			}
+		}
+	}
+}
+
+// An exit that is called after a tunnel at home has no name in iCloud, and keeps
+// the one that it has there.
+func TestLinkHidesNames(t *testing.T) {
+	c := withTunnel(t, bank("a.example"), "Attic")
+	c.Exits[0].Name = "Attic"
+	g, a, o := two(t, settings(), c)
+	o.saves("Attic")
+	g.settle(t)
+	hidden := func(what, home string) {
+		t.Helper()
+		if got := contents(t, g.apple.cloud); strings.Contains(got, "Attic") {
+			t.Errorf("%s: iCloud knows of it:\n%s", what, got)
+		}
+		if got := g.others.cloud.Exits[0].text("name"); got != home || o.config.Exits[0].Name != home {
+			t.Errorf("%s: it is called %q at home and %q", what, got, o.config.Exits[0].Name)
+		}
+	}
+	hidden("new", "Attic")
+	a.config.Policies[0].Domains = []string{"b.example"}
+	g.settle(t)
+	hidden("another change", "Attic")
+	a.config.Exits[0].Name = "Work"
+	g.settle(t)
+	hidden("named", "Work")
+	o.config.Exits[0].Name = "Attic 2"
+	g.settle(t)
+	hidden("back", "Attic 2")
+	if got := a.config.Exits[0].Name; got != "Work" {
+		t.Error(got)
+	}
+}
+
+func TestLinkVaultClosed(t *testing.T) {
+	d := &Doc{Format: Format, ID: "a", Count: 1, Vault: &Sealed{Key: "other", Data: []byte("x")}}
+	l := Link{Cloud: &Doc{Format: Format, ID: "c", Count: 1}, Home: d, Safe: openSafe{"k"}, NewID: func() string { return "n" }}
+	if _, err := l.Do(); !errors.Is(err, errNoKey) {
+		t.Error(err)
+	}
+	l.Anew = true
+	if out, err := l.Do(); err != nil || out.Home.Vault != nil {
+		t.Error(out, err)
 	}
 }

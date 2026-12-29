@@ -294,8 +294,17 @@ func (in *Round) move() (err error) {
 	if in.Config, err = renameIDs(in.Config, in.Cloud.Moved); err != nil {
 		return err
 	}
+	// Elsewhere can have the new ids already, though nothing uses them.
+	var elsewhere []string
+	if b := in.State.Base; b != nil {
+		c := *b
+		elsewhere, c.Elsewhere, in.State.Base = c.Elsewhere, nil, &c
+	}
 	if in.State, err = renameIDs(in.State, in.Cloud.Moved); err != nil {
 		return err
+	}
+	if b := in.State.Base; b != nil {
+		b.Elsewhere = elsewhere
 	}
 	type choices struct {
 		Shares           map[string]Share

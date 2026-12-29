@@ -142,7 +142,7 @@ func (s *Sync) join(ctx context.Context, data []byte, saved []string, anew bool)
 		}
 		return nil, false, err
 	}
-	in := policysync.Link{Saved: saved, Safe: k.Keys, NewID: newID}
+	in := policysync.Link{Saved: saved, Safe: k.Keys, Anew: anew, NewID: newID}
 	if err := s.caught(func() (err error) { in.Cloud, err = policysync.Read(data); return err }); err != nil {
 		return cannot(err)
 	}

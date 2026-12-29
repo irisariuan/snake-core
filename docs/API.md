@@ -193,7 +193,8 @@ The app joins once something is in iCloud, after each change there, and while th
 changed before the app could write there, it joins again with what is there then.
 Tunnels that are saved in iCloud do not go to the home device, and those that the other
 devices save there do not go to iCloud. An exit names the ones in iCloud on both sides. In iCloud it only
-says that another device has tunnels of its own there.
+says that another device has tunnels of its own there, unless the person chose that all devices share the
+whole list of that exit.
 `DELETE /v1/sync` also ends the link at the home device, if that can be reached.
 
 ## HTTPS interception
