@@ -1,11 +1,13 @@
 package synchome
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"net/http"
 	"path/filepath"
 	"slices"
+	"time"
 
 	"github.com/irisariuan/snake-core/shared/control"
 	"github.com/irisariuan/snakey-protocol/snakey/auth"
@@ -22,6 +24,12 @@ type HomeOptions struct {
 	Dir, Path string
 	// Tunnels says how devices know their tunnels to this side (nil: none).
 	Tunnels func() Tunnels
+	// SaveEvery is how far apart what the devices leave here is saved at least
+	// (0: each time at once), for a router, whose memory wears with each write.
+	// If the power goes meanwhile, the devices bring it again. Most is the
+	// largest document (0: MaxData).
+	SaveEvery time.Duration
+	Most      int
 	// Manager has what the program gives to it: Name, Waits, Pair, Changed,
 	// This, Restart and in Options all but the Handler. The rest is set here.
 	Manager control.ManagerOptions
@@ -42,6 +50,7 @@ func NewHome(o HomeOptions) *Home {
 	if h.logf == nil {
 		h.logf = func(string, ...any) {}
 	}
+	h.Store.every, h.Store.most, h.Store.logf = o.SaveEvery, cmp.Or(o.Most, MaxData), h.logf
 	mux := http.NewServeMux()
 	h.Store.Routes(mux, Options{
 		Caller: func(ctx context.Context) (Device, bool) {
@@ -93,6 +102,14 @@ func (h *Home) Set(on bool, port int) error {
 func (h *Home) Start() {
 	h.Manager.Start()
 	if err := h.create(); err != nil { // switched on by hand
+		h.logf("sync home: %v", err)
+	}
+}
+
+// Close ends every connection and saves what is not saved yet.
+func (h *Home) Close() {
+	h.Manager.Close()
+	if err := h.Store.Close(); err != nil {
 		h.logf("sync home: %v", err)
 	}
 }

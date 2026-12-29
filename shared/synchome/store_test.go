@@ -477,3 +477,145 @@ func TestOneLink(t *testing.T) {
 		t.Errorf("%d %s", code, link(mac))
 	}
 }
+
+// rarely is a store that saves at most every five minutes, with its clock.
+func rarely(t *testing.T, dir string) (*Store, *time.Time) {
+	s, now := made(t, dir), time.Now()
+	s.now = func() time.Time { return now }
+	s.every = 5 * time.Minute
+	return s, &now
+}
+
+func files(t *testing.T, dir string) string {
+	t.Helper()
+	all, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := ""
+	for _, e := range all {
+		st, err := e.Info()
+		if err != nil {
+			t.Fatal(err)
+		}
+		out += fmt.Sprintln(e.Name(), st.Size(), st.ModTime().UnixNano())
+	}
+	return out
+}
+
+func TestSavesRarely(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "sync")
+	s, now := rarely(t, dir)
+	one := put(t, s, "", "one")
+	two := put(t, s, one.Tag, "two") // one becomes the first copy
+	was := files(t, dir)
+	three := put(t, s, two.Tag, "three")
+	four := put(t, s, three.Tag, "four")
+	if files(t, dir) != was {
+		t.Error("each version is saved")
+	}
+	// The devices see all of it.
+	if v, err := s.Get(); err != nil || v.Info != four || !bytes.Equal(v.Doc, doc("four")) {
+		t.Errorf("%v %v", v, err)
+	}
+	if i, err := s.Check(); err != nil || i != four {
+		t.Errorf("%v %v", i, err)
+	}
+	if _, err := s.Put(two.Tag, doc("late"), phone, false); !errors.Is(err, ErrChanged) {
+		t.Error(err)
+	}
+	// The time is up.
+	*now = now.Add(5 * time.Minute)
+	s.timer.Stop()
+	s.saveLater()
+	if v, err := Open(dir).Get(); err != nil || v.Info != four || !bytes.Equal(v.Doc, doc("four")) {
+		t.Errorf("saved: %v %v", v, err)
+	}
+	// One that is only in memory becomes a copy like the others.
+	*now = now.Add(53 * time.Minute)
+	last := put(t, s, four.Tag, "saved")
+	*now = now.Add(3 * time.Minute)
+	five := put(t, s, last.Tag, "five")
+	if s.held == nil {
+		t.Error("saved at once")
+	}
+	put(t, s, five.Tag, "six")
+	if all, err := s.Copies(); err != nil || len(all) != 2 || all[0].Tag != five.Tag {
+		t.Errorf("%v %v", all, err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s = Open(dir)
+	if v, err := s.Get(); err != nil || v.Line != one.Line || !bytes.Equal(v.Doc, doc("six")) {
+		t.Errorf("closed: %v %v", v, err)
+	}
+	if _, err := s.Restore(five.Tag, "Router"); err != nil {
+		t.Error(err)
+	}
+}
+
+// The power goes before the newest versions are saved: what is there does not
+// follow from what the devices saw, or they would delete what is missing.
+func TestLosesWhatIsNotSaved(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "sync")
+	s, _ := rarely(t, dir)
+	one := put(t, s, "", "one")
+	two := put(t, s, one.Tag, "two")
+	put(t, s, two.Tag, "three")
+	defer s.drop()
+	s2 := Open(dir)
+	v, err := s2.Get()
+	if err != nil || v.Tag != one.Tag || v.Line == one.Line || v.Line == "" {
+		t.Fatalf("%v %v", v, err)
+	}
+	if again, err := Open(dir).Get(); err != nil || again.Info != v.Info {
+		t.Errorf("another line each time: %v %v", again, err)
+	}
+	if next := put(t, s2, one.Tag, "next"); next.Line != v.Line {
+		t.Errorf("%v", next)
+	}
+}
+
+func TestSavesForTheLinkAndTheEnd(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "sync")
+	s, _ := rarely(t, dir)
+	held := func(n int) Info {
+		v, err := s.Get()
+		if err != nil {
+			t.Fatal(err)
+		}
+		i := put(t, s, v.Tag, fmt.Sprint(n))
+		if n > 1 && s.held == nil {
+			t.Fatal("saved at once")
+		}
+		return i
+	}
+	held(0)
+	held(1)
+	now := held(2)
+	if err := s.SetLink(mac.Pin, ""); err != nil {
+		t.Fatal(err)
+	}
+	o := Open(dir)
+	if i, err := o.Info(); err != nil || i != now {
+		t.Errorf("%v %v", i, err)
+	}
+	if pin, err := o.Link(); err != nil || pin != mac.Pin {
+		t.Errorf("%q %v", pin, err)
+	}
+	held(3)
+	if err := s.Clear(); err != nil {
+		t.Fatal(err)
+	}
+	if v, err := s.Get(); err != nil || v.Tag != "" || s.timer != nil {
+		t.Errorf("%v %v", v, err)
+	}
+	if _, err := s.Put("", append(doc("x"), make([]byte, 1<<10)...), mac, false); errors.Is(err, ErrTooLarge) {
+		t.Error("the usual size")
+	}
+	s.most = 1 << 10
+	if _, err := s.Put("", append(doc("x"), make([]byte, 1<<10)...), mac, false); !errors.Is(err, ErrTooLarge) {
+		t.Error(err)
+	}
+}

@@ -89,6 +89,9 @@ type index struct {
 	Copies  []entry `json:"copies,omitempty"`
 	// Link is the pin of the device that is the link to iCloud.
 	Link string `json:"link,omitempty"`
+	// More: the devices left newer versions, which were not saved yet
+	// (Store.hold).
+	More bool `json:"more,omitempty"`
 }
 
 type entry struct {
@@ -116,11 +119,28 @@ type Store struct {
 	mu      sync.Mutex
 	changed chan struct{} // closed at the next change
 	fine    seen          // the last file that Check found in order
+
+	// For a router, whose memory wears with each write. most is the largest
+	// document. every is how far apart the versions of the devices are saved at
+	// least: those in between are only in held, and the last one is saved by
+	// timer. saved is when that was done last.
+	most  int
+	every time.Duration
+	logf  func(string, ...any)
+	saved time.Time
+	held  *held
+	timer *time.Timer
+}
+
+// held is the newest version while it is not saved, with the index that names it.
+type held struct {
+	x   index
+	doc json.RawMessage
 }
 
 // Open is the store in the folder dir, which Create has made.
 func Open(dir string) *Store {
-	return &Store{dir: dir, now: time.Now, changed: make(chan struct{})}
+	return &Store{dir: dir, now: time.Now, changed: make(chan struct{}), most: MaxData, logf: func(string, ...any) {}}
 }
 
 func (s *Store) docPath(tag string) string { return filepath.Join(s.dir, docPrefix+tag+docSuffix) }
@@ -159,7 +179,9 @@ func (s *Store) Clear() error {
 	if err := s.writeIndex(x); err != nil {
 		return err
 	}
-	s.wrote(x)
+	s.drop()
+	s.clean(x)
+	s.tell()
 	return nil
 }
 
@@ -180,10 +202,29 @@ func (s *Store) docs() ([]string, error) {
 	return out, nil
 }
 
-// index reads the index. s.mu is held. ErrDamaged: it cannot be read or is
+// index is what is there now. s.mu is held. ErrDamaged: it cannot be read or is
 // gone. That is no empty place: the devices would take it for one that was
 // emptied.
 func (s *Store) index() (*index, error) {
+	if s.held != nil {
+		x := s.held.x
+		x.Copies = slices.Clone(x.Copies)
+		return &x, nil
+	}
+	x, err := s.readIndex()
+	if err != nil || !x.More {
+		return x, err
+	}
+	// Snake or the power went off before the newer versions were saved. The
+	// devices that saw them must not take what is missing now for deleted.
+	x.More = false
+	if x.Current != nil {
+		x.Current.Line = random()
+	}
+	return x, s.writeIndex(x)
+}
+
+func (s *Store) readIndex() (*index, error) {
 	b, err := os.ReadFile(filepath.Join(s.dir, indexName))
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, fmt.Errorf("%w: %w", ErrDamaged, err)
@@ -206,6 +247,9 @@ func (s *Store) index() (*index, error) {
 
 // readDoc reads the document of e.
 func (s *Store) readDoc(e entry) (json.RawMessage, error) {
+	if s.isHeld(e.Tag) {
+		return s.held.doc, nil
+	}
 	b, err := os.ReadFile(s.docPath(e.Tag))
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, fmt.Errorf("%w: %v", ErrDamaged, err)
@@ -218,6 +262,8 @@ func (s *Store) readDoc(e entry) (json.RawMessage, error) {
 	}
 	return b, nil
 }
+
+func (s *Store) isHeld(tag string) bool { return s.held != nil && s.held.x.Current.Tag == tag }
 
 func sum(b []byte) string {
 	h := sha256.Sum256(b)
@@ -248,8 +294,11 @@ func (s *Store) made() bool {
 // Check is Info, with an error also if the document itself is damaged. It reads
 // the document only when its file is another one than the last time.
 func (s *Store) Check() (Info, error) {
-	info, err := s.Info()
-	if err != nil || info.Tag == "" {
+	s.mu.Lock()
+	info, err := s.info()
+	unsaved := s.isHeld(info.Tag)
+	s.mu.Unlock()
+	if err != nil || info.Tag == "" || unsaved {
 		return info, err
 	}
 	st, err := os.Stat(s.docPath(info.Tag))
@@ -319,6 +368,9 @@ func (s *Store) Wait(ctx context.Context, tag string) (Info, error) {
 // ErrChanged: the newest is another one. asLink: it comes from the link to
 // iCloud, which by may not be any more (ErrLinked).
 func (s *Store) Put(over string, doc json.RawMessage, by Device, asLink bool) (Info, error) {
+	if len(doc) > s.most {
+		return Info{}, ErrTooLarge
+	}
 	doc, err := sealed(doc)
 	if err != nil {
 		return Info{}, err
@@ -340,9 +392,74 @@ func (s *Store) Put(over string, doc json.RawMessage, by Device, asLink bool) (I
 		return now, ErrChanged
 	}
 	if s.copyDue(x) {
+		if err := s.save(); err != nil { // the copy is a file
+			return Info{}, err
+		}
 		s.keep(x, "")
 	}
-	return s.write(x, doc, cmp.Or(now.Line, random()), by.Name)
+	e := newEntry(doc, cmp.Or(now.Line, random()), by.Name, s.now())
+	if since := s.now().Sub(s.saved); !s.saved.IsZero() && since >= 0 && since < s.every {
+		return e.Info, s.hold(x, e, doc, s.every-since)
+	}
+	return e.Info, s.write(x, e, doc)
+}
+
+// hold makes doc the newest version of x in memory only, and has it saved after
+// that time. s.mu is held.
+func (s *Store) hold(x *index, e entry, doc json.RawMessage, after time.Duration) error {
+	if s.held == nil {
+		last, err := s.readIndex()
+		if err != nil {
+			return err
+		}
+		last.More = true
+		if err := s.writeIndex(last); err != nil {
+			return err
+		}
+	}
+	x.Current = &e
+	s.held = &held{*x, doc}
+	if s.timer == nil {
+		s.timer = time.AfterFunc(after, s.saveLater)
+	}
+	s.tell()
+	return nil
+}
+
+func (s *Store) saveLater() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.timer = nil
+	if err := s.save(); err != nil {
+		s.logf("sync: %v", err)
+		s.timer = time.AfterFunc(s.every, s.saveLater)
+	}
+}
+
+// save saves the version that is only in memory, if there is one. s.mu is held.
+func (s *Store) save() error {
+	if s.held == nil {
+		return nil
+	}
+	x := s.held.x
+	return s.store(&x, s.held.doc)
+}
+
+// Close saves what is only in memory. What comes later is saved at once.
+func (s *Store) Close() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.every = 0
+	return s.save()
+}
+
+// drop forgets the version in memory. s.mu is held.
+func (s *Store) drop() {
+	s.held = nil
+	if s.timer != nil {
+		s.timer.Stop()
+		s.timer = nil
+	}
 }
 
 // copyDue: the newest version becomes a copy when it is replaced. A last copy
@@ -379,23 +496,37 @@ func (x *index) trim(spare string) {
 	}
 }
 
-// write makes doc the newest version of x and saves both. s.mu is held.
-func (s *Store) write(x *index, doc json.RawMessage, line, by string) (Info, error) {
-	e := entry{Info{Tag: random(), Line: line, At: s.now().UTC().Truncate(time.Second), By: by, Size: len(doc)}, sum(doc)}
-	if err := WriteFile(s.docPath(e.Tag), doc); err != nil {
-		return Info{}, err
-	}
-	x.Current = &e
-	if err := s.writeIndex(x); err != nil {
-		return Info{}, err
-	}
-	s.wrote(x)
-	return e.Info, nil
+func newEntry(doc json.RawMessage, line, by string, at time.Time) entry {
+	return entry{Info{Tag: random(), Line: line, At: at.UTC().Truncate(time.Second), By: by, Size: len(doc)}, sum(doc)}
 }
 
-// wrote: x is saved.
-func (s *Store) wrote(x *index) {
+// write makes doc the newest version of x and saves both. s.mu is held.
+func (s *Store) write(x *index, e entry, doc json.RawMessage) error {
+	x.Current = &e
+	if err := s.store(x, doc); err != nil {
+		return err
+	}
+	s.tell()
+	return nil
+}
+
+// store saves x and its newest version. s.mu is held.
+func (s *Store) store(x *index, doc json.RawMessage) error {
+	if err := WriteFile(s.docPath(x.Current.Tag), doc); err != nil {
+		return err
+	}
+	x.More = false
+	if err := s.writeIndex(x); err != nil {
+		return err
+	}
+	s.drop()
+	s.saved = s.now()
 	s.clean(x)
+	return nil
+}
+
+// tell wakes who waits for a change. s.mu is held.
+func (s *Store) tell() {
 	close(s.changed)
 	s.changed = make(chan struct{})
 }
@@ -469,6 +600,9 @@ func (s *Store) orFound() (*index, error) {
 func (s *Store) Restore(tag, by string) (Info, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if err := s.save(); err != nil {
+		return Info{}, err
+	}
 	x, err := s.orFound()
 	if err != nil {
 		return Info{}, err
@@ -490,7 +624,8 @@ func (s *Store) Restore(tag, by string) (Info, error) {
 		s.keep(x, tag)
 	}
 	x.trim(tag) // all that were found, after damage
-	return s.write(x, doc, random(), by)
+	e := newEntry(doc, random(), by, s.now())
+	return e.Info, s.write(x, e, doc)
 }
 
 // Link is the pin of the device that joins these devices with iCloud, "" if
@@ -519,6 +654,9 @@ func (s *Store) SetLink(pin, was string) error {
 	}
 	if pin == was {
 		return nil
+	}
+	if err := s.save(); err != nil {
+		return err
 	}
 	x.Link = pin
 	return s.writeIndex(x)
