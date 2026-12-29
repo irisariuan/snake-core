@@ -16,6 +16,8 @@ type Extension struct {
 	Code string `json:"code"`
 	// From is set on one that is kept as a followed router has it.
 	From *Origin `json:"from,omitempty"`
+	// OnlyHere keeps it on this device (onlyhere.go).
+	OnlyHere bool `json:"only_here,omitempty"`
 }
 
 // Origin says that a policy, a profile, a rule list or an extension is kept as

@@ -29,7 +29,7 @@ Calls marked **C** are also open to a paired device that manages this computer
 | `POST /v1/pause` | C | Lets everything go directly: `{"minutes": N}`, 0 until resumed |
 | `POST /v1/resume` | C | Ends the pause |
 | `GET /v1/config` | C | The settings, with their `revision` |
-| `PUT /v1/config` | C | Replaces all settings. With `?revision=` it answers 409 if they changed since |
+| `PUT /v1/config` | C | Replaces all settings. With `?revision=` it answers 409 if they changed since. See "What is only on this device" |
 | `GET /v1/policies` | C | The policies' switches |
 | `POST /v1/policies/{id}` | C | Switches one |
 | `POST /v1/tunnels/{id}/restart` | C | Restarts a tunnel |
@@ -38,6 +38,16 @@ Calls marked **C** are also open to a paired device that manages this computer
 On a computer whose routing is stopped, only these answer: start, stop, restart, the
 status, the settings, the log, the DNS lists, extensions and the managed computers.
 Every other call gets 503. On phones nearly all calls still answer then.
+
+**What is only on this device.** A policy, folder, rule list, MITM list, extension,
+profile or exit with `"only_here": true` stays out of iCloud, as does all that is in such a
+folder. `rules_here` in a policy names rules that stay out, for example
+`{"domains": ["a.com"]}`: each is also in the policy's own `domains`, `asns`, `cidrs`, `apps`,
+`exclude_apps` or `mitm`, which is what counts. A rule for sites with several lines is one
+text, with `\n` between them. The marks change nothing in how connections
+go. A PUT of the settings that leaves marks out does not remove them, and what replaces a
+marked thing or rule under a new name gets the mark too. To remove a mark, send
+`"only_here_known": true` with all the marks that stay. It is never in an answer.
 
 ## Looking and testing
 
