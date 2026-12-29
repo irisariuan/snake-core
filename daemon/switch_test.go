@@ -96,6 +96,24 @@ func TestSwitchStopped(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// An older program does not take away what is only here (KeepOnlyHere).
+	for name, h := range map[string]http.Handler{"stopped": h, "offline": off.Handler()} {
+		put := func(body string) bool {
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, httptest.NewRequest("PUT", "/v1/config", strings.NewReader(body)))
+			saved, err := config.Load(path)
+			if w.Code != 200 || err != nil || len(saved.Folders) != 1 {
+				t.Fatal(name, w.Code, w.Body, err)
+			}
+			return saved.Folders[0].OnlyHere
+		}
+		if !put(`{"mode":"connected","only_here_known":true,"folders":[{"name":"f","only_here":true}]}`) || !put(`{"mode":"connected","folders":[{"name":"f"}]}`) {
+			t.Error(name, "the mark is gone")
+		}
+		if put(`{"mode":"connected","only_here_known":true,"folders":[{"name":"f"}]}`) {
+			t.Error(name, "the mark cannot be taken away")
+		}
+	}
 	old := httptest.NewRecorder()
 	off.Handler().ServeHTTP(old, httptest.NewRequest("PUT", "/v1/config?revision=a-1", strings.NewReader("{}")))
 	if w := do("PUT", "/v1/config?revision=a-1", "{}"); w.Code != 409 || old.Code != 409 {
