@@ -38,6 +38,18 @@ type due struct {
 	State   policysync.LinkState `json:"state"`
 }
 
+// links are all that this link remembers.
+func (k *kept) links() (all []*policysync.LinkState) {
+	all = append(all, k.Link)
+	if k.Sent != nil {
+		all = append(all, k.Sent.Link)
+	}
+	if k.Due != nil {
+		all = append(all, &k.Due.State)
+	}
+	return all
+}
+
 // Joined is what comes of Join.
 type Joined struct {
 	// Doc is what iCloud should have now, not sealed; nil: it has that already.
@@ -142,7 +154,7 @@ func (s *Sync) join(ctx context.Context, data []byte, saved []string, anew bool)
 		}
 		return nil, false, err
 	}
-	in := policysync.Link{Saved: saved, Safe: k.Keys, Anew: anew, NewID: newID}
+	in := policysync.Link{Saved: saved, Safe: k.Keys, Anew: anew, Device: cmp.Or(k.Writer, newID()), NewID: newID}
 	if err := s.caught(func() (err error) { in.Cloud, err = policysync.Read(data); return err }); err != nil {
 		return cannot(err)
 	}
@@ -168,6 +180,16 @@ func (s *Sync) join(ctx context.Context, data []byte, saved []string, anew bool)
 			in.State = *k.Sent.Link
 		} else if a.Line != k.Line {
 			in.State = policysync.LinkState{}
+			if in.Home != nil && k.Line != "" {
+				in.Home.History = nil // an earlier copy was put back
+			}
+		}
+	}
+	in.Line = a.Line
+	// Also what was only sent: nobody may count like that twice.
+	for _, was := range k.links() {
+		if was != nil {
+			in.State.Counted = max(in.State.Counted, was.Counted)
 		}
 	}
 	var l *policysync.Linked
@@ -183,7 +205,7 @@ func (s *Sync) join(ctx context.Context, data []byte, saved []string, anew bool)
 		}
 		// Before it is sent, also the key that it is sealed with, and what the
 		// person should know: the answer may get lost.
-		if !s.keep(gen, func(k *kept) { k.Keys, k.Sent = keys, &sent{Sum: sumOf(doc), Link: &l.Half} }, l.Notices, &err) {
+		if !s.keep(gen, func(k *kept) { k.Keys, k.Writer, k.Sent = keys, in.Device, &sent{Sum: sumOf(doc), Link: &l.Half} }, l.Notices, &err) {
 			return nil, err == nil, err
 		}
 		info, err := client.Put(ctx, a.Tag, doc, true)
@@ -203,7 +225,7 @@ func (s *Sync) join(ctx context.Context, data []byte, saved []string, anew bool)
 		}
 	}
 	if !s.keep(gen, func(k *kept) {
-		k.Link, k.Tag, k.Line, k.Used, k.Keys, k.Sent, k.Due = &l.Half, tag, line, used, keys, nil, nil
+		k.Link, k.Tag, k.Line, k.Used, k.Keys, k.Writer, k.Sent, k.Due = &l.Half, tag, line, used, keys, in.Device, nil, nil
 		if l.CloudChanged {
 			k.Due = &due{out.Version, l.Done}
 		} else {

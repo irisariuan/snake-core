@@ -3,6 +3,7 @@ package policysync
 import (
 	"maps"
 	"slices"
+	"strings"
 
 	"github.com/irisariuan/snake-core/shared/config"
 )
@@ -50,6 +51,10 @@ type Round struct {
 	Safe Safe
 	// NewID makes ids that nothing else has.
 	NewID func() string
+	// History: the document says of each part which change it comes from. Line is
+	// that of the home device now (synchome.Info); "": it lies elsewhere.
+	History bool
+	Line    string
 }
 
 // Result is what comes of a round.
@@ -230,6 +235,14 @@ func (in Round) Do() (*Result, error) {
 			doc.ID, doc.Count = in.NewID(), 1
 		}
 	}
+	if doc.History = nil; cloud != nil {
+		doc.History = cloud.History
+	}
+	if out.Uploads {
+		if doc.History = nil; in.History {
+			doc.History, r.state.Counted = in.history(doc, before.Base, r.state.Device)
+		}
+	}
 	out.Doc = doc
 
 	called := names{folders: doc.renamedFrom(folders, mine), policies: copies}
@@ -248,7 +261,7 @@ func (in Round) Do() (*Result, error) {
 		}
 	}
 
-	s := State{Links: links, Picked: map[string]string{}, Vault: r.state.Vault, Saved: r.state.Saved, Device: r.state.Device, Own: r.own.all(final)}
+	s := State{Links: links, Picked: map[string]string{}, Vault: r.state.Vault, Saved: r.state.Saved, Device: r.state.Device, Counted: r.state.Counted, Own: r.own.all(final)}
 	for ref, id := range r.state.Picked {
 		if links[ref] == id {
 			s.Picked[ref] = id
@@ -313,6 +326,31 @@ func (in *Round) move() (err error) {
 	c, err := renameIDs(choices{in.Shares, in.Removing, in.Taking}, in.Cloud.Moved)
 	in.Shares, in.Removing, in.Taking = c.Shares, c.Removing, c.Taking
 	return err
+}
+
+// history is that of the document that goes in the place of Cloud.
+func (in Round) history(doc, last *Doc, device string) (*History, int64) {
+	was, base := in.Cloud.clone(), last.clone()
+	// The count of a device begins again in another document or line, so it is
+	// another writer there.
+	by := strings.TrimSuffix(device+"@"+doc.ID+"@"+in.Line, "@")
+	if in.Cloud == nil || doc.ID != in.Cloud.ID || was.History != nil && was.History.Line != "" && was.History.Line != in.Line {
+		// Begun anew, or it goes on from an earlier copy.
+		was = nil
+	} else if was.History == nil {
+		if base.ID != was.ID || base.Count > was.Count {
+			base = nil
+		}
+		// It does not say how far this device had counted.
+		by = in.NewID()
+		was.adopt(base, change{by, 1}, in.NewID)
+	}
+	d, c := doc.clone(), nextOf(by, was.clone().History, base.clone().History)
+	c.n = max(c.n, in.State.Counted+1)
+	d.History = nil
+	d.adopt(was, c, in.NewID)
+	d.History.Line = in.Line
+	return d.History, c.n
 }
 
 func hasExits(c *config.Config) bool {

@@ -103,6 +103,8 @@ type Doc struct {
 	// that both groups of devices have them. A device that knows such a thing by
 	// the old id goes on with the new one. iCloud's document has none.
 	Moved map[string]string `json:"moved,omitempty"`
+	// History is what a Link goes by. Read as unchangeable.
+	History *History `json:"history,omitempty"`
 }
 
 // A kind is one of the lists of a document.
@@ -142,7 +144,7 @@ func (k kind) field() string {
 // partNames are the parts of a document.
 var partNames = []string{
 	"format", "id", "count", "policies", "profiles", "folders", "lists", "mitm_lists", "extensions", "exits",
-	"global", "dns", "default_profile", "tunnels", "routers", "vault", "elsewhere", "moved",
+	"global", "dns", "default_profile", "tunnels", "routers", "vault", "elsewhere", "moved", "history",
 }
 
 // Read reads a document as it is stored, or says why it cannot be used here.

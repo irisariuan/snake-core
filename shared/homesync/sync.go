@@ -754,7 +754,7 @@ func (s *Sync) try(ctx context.Context) (again bool, err error) {
 		return err
 	}
 	in := policysync.Round{Config: cfg, State: k.State, OwnSwitches: k.OwnSwitches, OwnDNS: k.OwnDNS, Removing: k.Said.Removing, Taking: k.Said.Taking,
-		Wished: k.Tunnel.wished(), Shares: k.Tunnel.Shares, NewID: newID}
+		Wished: k.Tunnel.wished(), Shares: k.Tunnel.Shares, NewID: newID, History: true, Line: a.Line}
 	opened := ""
 	if a.Doc != nil {
 		in.Cloud, opened, err = s.open(k.Keys, a.Doc)
@@ -772,7 +772,7 @@ func (s *Sync) try(ctx context.Context) (again bool, err error) {
 			// were taken out since can be there again: who put the copy back did
 			// that, and they stay sealed.
 			was := in.State
-			in.State = policysync.State{Links: was.Links, Picked: was.Picked, Vault: was.Vault, Saved: was.Saved, Device: was.Device, Own: was.Own}
+			in.State = policysync.State{Links: was.Links, Picked: was.Picked, Vault: was.Vault, Saved: was.Saved, Device: was.Device, Counted: was.Counted, Own: was.Own}
 		}
 	}
 	in.State = k.Tunnel.with(in.State, k.Paused)
