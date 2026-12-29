@@ -609,7 +609,7 @@ func (h wgHandler) dest(src, dst netip.AddrPort) (netip.AddrPort, bool) {
 
 func (h wgHandler) TCP(src, dst netip.AddrPort, accept func() (net.Conn, error), reject func()) {
 	if l := h.w.live.Load(); l != nil {
-		if _, ok := l.byAddr[src.Addr().Unmap()]; ok && takeOwn(h.w.o, l.gw, h.w.isLocal, dst, accept) {
+		if _, ok := l.byAddr[src.Addr().Unmap()]; ok && takeOwn(h.w.o, l.gw, h.w.isKnownLocal, dst, accept) {
 			return
 		}
 	}

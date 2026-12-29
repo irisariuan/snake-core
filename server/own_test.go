@@ -67,9 +67,15 @@ func TestOwnPort(t *testing.T) {
 	taken := false
 	accept := func() (net.Conn, error) { taken = true; return nil, net.ErrClosed }
 	for _, dst := range []string{"192.0.2.8:7447", "127.0.0.1:7447"} {
-		if takeOwn(w.srv.o, gw, w.srv.isLocal, netip.MustParseAddrPort(dst), accept) || taken {
+		if takeOwn(w.srv.o, gw, w.srv.isKnownLocal, netip.MustParseAddrPort(dst), accept) || taken {
 			t.Errorf("%s counts as this computer's", dst)
 		}
+	}
+	// While the list of addresses cannot be read, only the server's own counts.
+	var unread locals
+	interfaceAddrs = func() ([]net.Addr, error) { return nil, net.ErrClosed }
+	if a := netip.MustParseAddr("93.184.216.34"); !unread.isLocal(a) || unread.isKnownLocal(a) {
+		t.Error("an unreadable list makes another host this computer")
 	}
 	refused := false
 	stranger := netip.AddrPortFrom(gw.Addr().Next().Next().Next().Next(), 9)

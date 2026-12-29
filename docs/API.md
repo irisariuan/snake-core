@@ -135,7 +135,8 @@ known by its key, and these calls are all that it may do. They are described in
 
 A device can make them from the local network. Away from home it can make them through
 a Snakey or WireGuard tunnel to this computer's own server, at the same address as at
-home. The device needs both: to be let in by that server, and to be paired for syncing.
+home if the tunnel carries that address, or at the server's own address in the tunnel.
+The device needs both: to be let in by that server, and to be paired for syncing.
 An OpenVPN tunnel does not work for this. Pairing is only done on the local network, and
 managing this computer does not work through its tunnels.
 

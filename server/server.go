@@ -268,6 +268,16 @@ func (s *locals) refreshLocal() {
 	s.local.Store(&ownSet{at: now, addrs: m, ok: true})
 }
 
+// isKnownLocal is isLocal for what is let in rather than refused: an unreadable
+// list makes no address this computer's.
+func (s *locals) isKnownLocal(a netip.Addr) bool {
+	if !s.isLocal(a) {
+		return false
+	}
+	own := s.local.Load()
+	return own != nil && own.ok && own.addrs[a.Unmap()]
+}
+
 // isLocal tells whether a belongs to this computer. It fails closed: an
 // unknown list counts every address as this computer's.
 func (s *locals) isLocal(a netip.Addr) bool {
