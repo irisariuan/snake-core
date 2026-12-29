@@ -658,9 +658,29 @@ func TestSavingFails(t *testing.T) {
 	if v, err := s.Get(); err != nil || v.Info != other || files(t, dir) != was || s.timer != nil {
 		t.Errorf("%v %v", v, err)
 	}
-	// At the end of the program it is tried once.
+	// Also when a device is faster than the timer.
 	s.saved = s.now()
-	put(t, s, other.Tag, "last")
+	last := put(t, s, other.Tag, "last")
+	os.Rename(dir, filepath.Join(base, "second"))
+	third := put(t, made(t, dir), "", "third")
+	was = files(t, dir)
+	s.saved = time.Time{}
+	if _, err := s.Put(last.Tag, doc("late"), mac, false); !errors.Is(err, errOthers) || files(t, dir) != was {
+		t.Error(err)
+	}
+	// A damaged index is mended, and a copy can be put back.
+	s.saved = s.now()
+	four := put(t, s, third.Tag, "four")
+	os.WriteFile(filepath.Join(dir, indexName), nil, 0o600)
+	if _, err := s.Restore(third.Tag, "Router"); err != nil {
+		t.Error(err)
+	}
+	if all, err := Open(dir).Copies(); err != nil || len(all) != 2 || all[0] != four {
+		t.Errorf("%v %v", all, err)
+	}
+	// At the end of the program it is tried once.
+	now, _ := s.Get()
+	put(t, s, now.Tag, "last")
 	os.RemoveAll(dir)
 	if err := s.Close(); err == nil || s.timer != nil {
 		t.Error(err)

@@ -409,15 +409,18 @@ func (s *Store) Put(over string, doc json.RawMessage, by Device, asLink bool) (I
 	if since := s.now().Sub(s.saved); !s.saved.IsZero() && since >= 0 && since < s.every {
 		return e.Info, s.hold(x, e, doc, s.every-since)
 	}
+	if err := s.ours(); err != nil {
+		return Info{}, err
+	}
 	return e.Info, s.write(x, e, doc)
 }
 
 // hold makes doc the newest version of x in memory only, and has it saved after
 // that time. s.mu is held.
 func (s *Store) hold(x *index, e entry, doc json.RawMessage, after time.Duration) error {
-	on := ""
+	h := &held{doc: doc}
 	if s.held != nil {
-		on = s.held.on
+		h.on, h.trouble = s.held.on, s.held.trouble
 	} else {
 		last, err := s.readIndex()
 		if err != nil {
@@ -428,11 +431,12 @@ func (s *Store) hold(x *index, e entry, doc json.RawMessage, after time.Duration
 			return err
 		}
 		if last.Current != nil {
-			on = last.Current.Tag
+			h.on = last.Current.Tag
 		}
 	}
 	x.Current = &e
-	s.held = &held{x: *x, doc: doc, on: on}
+	h.x = *x
+	s.held = h
 	if s.timer == nil {
 		s.timer = time.AfterFunc(after, s.saveLater)
 	}
@@ -457,22 +461,37 @@ func (s *Store) save() error {
 	if s.held == nil {
 		return nil
 	}
-	last, err := s.readIndex()
-	if err == nil && (!last.More || last.Current != nil && last.Current.Tag != s.held.on) {
-		// The files are others now, on another drive for example. What is
-		// there counts.
-		s.drop()
-		s.tell()
-		return errOthers
-	}
+	err := s.ours()
 	if err == nil {
 		x := s.held.x
 		err = s.store(&x, s.held.doc)
 	}
-	if err != nil {
+	if err != nil && s.held != nil {
 		s.held.trouble = err
 	}
 	return err
+}
+
+// ours says why the version in memory does not belong to the files that are
+// there. If they are others, on another drive for example, they count and it is
+// forgotten. s.mu is held.
+func (s *Store) ours() error {
+	if s.held == nil {
+		return nil
+	}
+	last, err := s.readIndex()
+	if errors.Is(err, ErrDamaged) {
+		// Only the index: saving mends it.
+		if _, serr := os.Stat(s.docPath(s.held.on)); serr == nil {
+			return nil
+		}
+	}
+	if err != nil || last.More && (last.Current == nil || last.Current.Tag == s.held.on) {
+		return err
+	}
+	s.drop()
+	s.tell()
+	return errOthers
 }
 
 // Close saves what is only in memory. What comes later is saved at once.
