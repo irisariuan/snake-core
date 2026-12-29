@@ -619,3 +619,50 @@ func TestSavesForTheLinkAndTheEnd(t *testing.T) {
 		t.Error(err)
 	}
 }
+
+// The drive with the folder goes while a version is only in memory.
+func TestSavingFails(t *testing.T) {
+	base := t.TempDir()
+	dir, away := filepath.Join(base, "sync"), filepath.Join(base, "away")
+	s, _ := rarely(t, dir)
+	logged := 0
+	s.logf = func(string, ...any) { logged++ }
+	one := put(t, s, "", "one")
+	two := put(t, s, one.Tag, "two")
+	later := func() {
+		s.mu.Lock()
+		s.timer.Stop()
+		s.mu.Unlock()
+		s.saveLater()
+	}
+	os.Rename(dir, away)
+	later()
+	if i, err := s.Check(); err == nil || i != two || logged != 1 || s.timer == nil {
+		t.Errorf("%v %v, logged %d", i, err, logged)
+	}
+	// It comes back.
+	os.Rename(away, dir)
+	later()
+	if i, err := s.Check(); err != nil || i != two || s.held != nil {
+		t.Errorf("%v %v", i, err)
+	}
+	if i, err := Open(dir).Info(); err != nil || i != two {
+		t.Errorf("%v %v", i, err)
+	}
+	// Another one is there instead: nothing of it is replaced.
+	put(t, s, two.Tag, "three")
+	os.Rename(dir, away)
+	other := put(t, made(t, dir), "", "other")
+	was := files(t, dir)
+	later()
+	if v, err := s.Get(); err != nil || v.Info != other || files(t, dir) != was || s.timer != nil {
+		t.Errorf("%v %v", v, err)
+	}
+	// At the end of the program it is tried once.
+	s.saved = s.now()
+	put(t, s, other.Tag, "last")
+	os.RemoveAll(dir)
+	if err := s.Close(); err == nil || s.timer != nil {
+		t.Error(err)
+	}
+}

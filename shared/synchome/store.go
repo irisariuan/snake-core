@@ -49,6 +49,7 @@ var (
 	// ErrDamaged: what is kept here is gone or cannot be read. Restore can
 	// still put back a copy, if there is one; else Clear begins anew.
 	ErrDamaged = errors.New("what is kept here is damaged")
+	errOthers  = errors.New("the files of what is synced were replaced, so the newest version was not saved")
 )
 
 // Info is about one version of the document.
@@ -114,8 +115,8 @@ type Store struct {
 	dir string
 	now func() time.Time
 
-	// mu is held while files are used. Nothing that they say is kept in memory:
-	// the folder may be on a drive that is gone, or another one.
+	// mu is held while files are used. Nothing that they say is kept in memory,
+	// but for held: the folder may be on a drive that is gone, or another one.
 	mu      sync.Mutex
 	changed chan struct{} // closed at the next change
 	fine    seen          // the last file that Check found in order
@@ -136,6 +137,10 @@ type Store struct {
 type held struct {
 	x   index
 	doc json.RawMessage
+	// on is the tag of the last version that was saved, trouble why this one
+	// could not be.
+	on      string
+	trouble error
 }
 
 // Open is the store in the folder dir, which Create has made.
@@ -297,6 +302,9 @@ func (s *Store) Check() (Info, error) {
 	s.mu.Lock()
 	info, err := s.info()
 	unsaved := s.isHeld(info.Tag)
+	if unsaved {
+		err = s.held.trouble
+	}
 	s.mu.Unlock()
 	if err != nil || info.Tag == "" || unsaved {
 		return info, err
@@ -407,7 +415,10 @@ func (s *Store) Put(over string, doc json.RawMessage, by Device, asLink bool) (I
 // hold makes doc the newest version of x in memory only, and has it saved after
 // that time. s.mu is held.
 func (s *Store) hold(x *index, e entry, doc json.RawMessage, after time.Duration) error {
-	if s.held == nil {
+	on := ""
+	if s.held != nil {
+		on = s.held.on
+	} else {
 		last, err := s.readIndex()
 		if err != nil {
 			return err
@@ -416,9 +427,12 @@ func (s *Store) hold(x *index, e entry, doc json.RawMessage, after time.Duration
 		if err := s.writeIndex(last); err != nil {
 			return err
 		}
+		if last.Current != nil {
+			on = last.Current.Tag
+		}
 	}
 	x.Current = &e
-	s.held = &held{*x, doc}
+	s.held = &held{x: *x, doc: doc, on: on}
 	if s.timer == nil {
 		s.timer = time.AfterFunc(after, s.saveLater)
 	}
@@ -432,6 +446,8 @@ func (s *Store) saveLater() {
 	s.timer = nil
 	if err := s.save(); err != nil {
 		s.logf("sync: %v", err)
+	}
+	if s.held != nil && s.every > 0 {
 		s.timer = time.AfterFunc(s.every, s.saveLater)
 	}
 }
@@ -441,8 +457,22 @@ func (s *Store) save() error {
 	if s.held == nil {
 		return nil
 	}
-	x := s.held.x
-	return s.store(&x, s.held.doc)
+	last, err := s.readIndex()
+	if err == nil && (!last.More || last.Current != nil && last.Current.Tag != s.held.on) {
+		// The files are others now, on another drive for example. What is
+		// there counts.
+		s.drop()
+		s.tell()
+		return errOthers
+	}
+	if err == nil {
+		x := s.held.x
+		err = s.store(&x, s.held.doc)
+	}
+	if err != nil {
+		s.held.trouble = err
+	}
+	return err
 }
 
 // Close saves what is only in memory. What comes later is saved at once.
@@ -450,6 +480,10 @@ func (s *Store) Close() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.every = 0
+	if s.timer != nil {
+		s.timer.Stop()
+		s.timer = nil
+	}
 	return s.save()
 }
 

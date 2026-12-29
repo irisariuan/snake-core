@@ -27,7 +27,7 @@ type HomeOptions struct {
 	// SaveEvery is how far apart what the devices leave here is saved at least
 	// (0: each time at once), for a router, whose memory wears with each write.
 	// If the power goes meanwhile, the devices bring it again. Most is the
-	// largest document (0: MaxData).
+	// largest document (0: MaxData, which is the most).
 	SaveEvery time.Duration
 	Most      int
 	// Manager has what the program gives to it: Name, Waits, Pair, Changed,
@@ -50,7 +50,7 @@ func NewHome(o HomeOptions) *Home {
 	if h.logf == nil {
 		h.logf = func(string, ...any) {}
 	}
-	h.Store.every, h.Store.most, h.Store.logf = o.SaveEvery, cmp.Or(o.Most, MaxData), h.logf
+	h.Store.every, h.Store.most, h.Store.logf = o.SaveEvery, min(cmp.Or(o.Most, MaxData), MaxData), h.logf
 	mux := http.NewServeMux()
 	h.Store.Routes(mux, Options{
 		Caller: func(ctx context.Context) (Device, bool) {
