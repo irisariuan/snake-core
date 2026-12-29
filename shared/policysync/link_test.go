@@ -1,0 +1,329 @@
+package policysync
+
+import (
+	"encoding/json"
+	"fmt"
+	"math/rand/v2"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/irisariuan/snake-core/shared/config"
+)
+
+// groups are two groups of devices and the link between them.
+type groups struct {
+	apple, others *world
+	link          LinkState
+	ids           int
+	notices       int
+}
+
+func newGroups(seed uint64) *groups {
+	r := rand.New(rand.NewPCG(seed, 5))
+	return &groups{apple: newWorld(r), others: newWorld(r)}
+}
+
+func (g *groups) newID() string { g.ids++; return fmt.Sprintf("id-%020d", g.ids) }
+
+// round has the device sync with its group. It says whether anything changed.
+func (g *groups) round(t *testing.T, w *world, d *device) bool {
+	t.Helper()
+	in := Round{Config: d.config, State: stored(d.state), Cloud: asRead(w.cloud), OwnSwitches: d.ownSwitches, OwnDNS: d.ownDNS, NewID: g.newID,
+		Removing: d.removing, Taking: d.taking}
+	in.State.Here = slices.Concat(in.State.Here, d.staying)
+	r, err := in.Do()
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, _ := json.Marshal(d.config)
+	c := clone(r.Config)
+	if err := c.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	after, _ := json.Marshal(c)
+	d.config, d.state, d.removing, d.taking, d.staying = c, r.Done, nil, nil, nil
+	if r.Uploads {
+		w.cloud = r.Doc
+	}
+	return r.Uploads || string(before) != string(after)
+}
+
+// join does a round of the link. stop: 1: nothing arrives, 2: only what is for
+// the home device.
+func (g *groups) join(t *testing.T, stop int) bool {
+	t.Helper()
+	if g.apple.cloud == nil {
+		return false
+	}
+	cloud, home := asRead(g.apple.cloud), asRead(g.others.cloud)
+	before, _ := json.Marshal([]any{cloud, home, g.link})
+	l, err := Link{State: g.link, Cloud: cloud, Home: home, NewID: g.newID}.Do()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after, _ := json.Marshal([]any{cloud, home, g.link}); string(before) != string(after) {
+		t.Fatal("the link changed what it was given")
+	}
+	if stop == 1 {
+		return true
+	}
+	if l.HomeChanged {
+		g.others.cloud = l.Home
+	}
+	g.link = linkStored(t, l.Half)
+	if stop == 2 {
+		return true
+	}
+	if l.CloudChanged {
+		g.apple.cloud = l.Cloud
+	}
+	g.link = linkStored(t, l.Done)
+	g.notices += len(l.Notices)
+	return l.CloudChanged || l.HomeChanged
+}
+
+func linkStored(t *testing.T, s LinkState) (out LinkState) {
+	t.Helper()
+	data, err := json.Marshal(s)
+	if err == nil {
+		err = json.Unmarshal(data, &out)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+// settle syncs until nothing changes any more.
+func (g *groups) settle(t *testing.T) {
+	t.Helper()
+	for range 12 {
+		changed := false
+		for _, w := range []*world{g.apple, g.others} {
+			for _, d := range w.devices {
+				changed = g.round(t, w, d) || changed
+			}
+		}
+		if !g.join(t, 0) && !changed {
+			return
+		}
+	}
+	t.Fatal("it never settles")
+}
+
+func contents(t *testing.T, d *Doc) string {
+	t.Helper()
+	b, err := json.MarshalIndent(d.bare(), "", " ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+// Whatever happens in the two groups, and wherever the link stops, in the end
+// both share the same.
+func TestLinkSettles(t *testing.T) {
+	for seed := range uint64(120) {
+		t.Run(fmt.Sprint(seed), func(t *testing.T) {
+			t.Parallel()
+			g := newGroups(seed)
+			for step := range 40 {
+				w := g.apple
+				if g.apple.is(50) {
+					w = g.others
+				}
+				w.step = step + 1
+				d := *pick(w.dice, w.devices)
+				for range w.IntN(3) {
+					w.edit(d)
+				}
+				if w.cloud != nil {
+					w.old = append(w.old, w.cloud)
+				}
+				if w.is(3) && len(w.old) > 0 {
+					w.cloud = *pick(w.dice, w.old)
+				}
+				g.round(t, w, d)
+				if w.is(40) {
+					g.join(t, max(0, w.IntN(6)-3))
+				}
+			}
+			g.settle(t)
+			if a, b := contents(t, g.apple.cloud), contents(t, g.others.cloud); a != b {
+				t.Fatalf("the groups differ:\n%s", difference(a, b))
+			}
+			for u := range g.others.cloud.Moved {
+				if strings.Contains(contents(t, g.others.cloud), `"`+u+`"`) {
+					t.Errorf("the old id %s is still there", u)
+				}
+			}
+		})
+	}
+}
+
+// two are groups of one device each, with these policies.
+func two(t *testing.T, apple, other *config.Config) (g *groups, a, o *device) {
+	t.Helper()
+	g = &groups{apple: &world{}, others: &world{}}
+	a, o = &device{config: apple}, &device{config: other}
+	for _, d := range []*device{a, o} {
+		if err := d.config.Validate(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	g.apple.devices, g.others.devices = []*device{a}, []*device{o}
+	return g, a, o
+}
+
+func policiesOf(c *config.Config) string {
+	var out []string
+	for _, p := range c.Policies {
+		out = append(out, p.Name+" "+strings.Join(p.Domains, ","))
+	}
+	slices.Sort(out)
+	return strings.Join(out, "; ")
+}
+
+func bank(domains ...string) *config.Config {
+	c := settings()
+	c.Policies = []config.Policy{{ID: 1, Name: "Bank", Enabled: true, Exit: blockID, Domains: domains}}
+	return c
+}
+
+// What one group takes out stays out, also when the link stops halfway and the
+// others change something meanwhile.
+func TestLinkBringsNothingBack(t *testing.T) {
+	for stop := range 3 {
+		g, a, o := two(t, bank("a.example", "b.example"), settings())
+		g.settle(t)
+		if got := policiesOf(o.config); got != "Bank a.example,b.example" {
+			t.Fatal(got)
+		}
+		a.config.Policies[0].Domains = []string{"a.example"}
+		g.round(t, g.apple, a)
+		o.config.Policies = append(o.config.Policies, config.Policy{ID: 9, Name: "Video", Exit: directID, Domains: []string{"v.example"}})
+		if err := o.config.Validate(); err != nil {
+			t.Fatal(err)
+		}
+		g.round(t, g.others, o)
+		g.join(t, stop)
+		// Twice the same field, and one that is only at home so far is deleted.
+		a.config.Policies[0].Domains = []string{"c.example"}
+		g.round(t, g.apple, a)
+		g.settle(t)
+		for _, d := range []*device{a, o} {
+			if got := policiesOf(d.config); got != "Bank c.example; Video v.example" {
+				t.Errorf("stopped at %d: %s", stop, got)
+			}
+		}
+		if g.notices > 0 {
+			t.Errorf("stopped at %d: a clash of its own changes", stop)
+		}
+		o.config.Policies = nil
+		g.settle(t)
+		if got := policiesOf(a.config); got != "" {
+			t.Errorf("stopped at %d: still there: %s", stop, got)
+		}
+	}
+}
+
+// What both groups made is there once, and what only one device has for it
+// stays with it.
+func TestLinkTwins(t *testing.T) {
+	make := func(tunnel string) *config.Config {
+		c := bank("a.example")
+		c.Tunnels = []config.Tunnel{{ID: tunnel, Name: "Office", Type: config.TypeWireGuard, Conf: "x", Enabled: true}}
+		c.Exits = []config.Exit{{ID: "e", Name: "Work", Tunnels: []string{tunnel}}}
+		c.Policies[0].Exit = "e"
+		c.Profiles = []config.Profile{{ID: 3, Name: "Home", Policies: []int{1}}}
+		return c
+	}
+	g, a, o := two(t, make("t1"), make("t2"))
+	o.config.Policies[0].Domains = append(o.config.Policies[0].Domains, "mine.example")
+	o.config.Policies[0].RulesHere = &config.RulesHere{Domains: []string{"mine.example"}}
+	// Each group syncs before they meet.
+	g.round(t, g.apple, a)
+	g.round(t, g.others, o)
+	id := o.config.Policies[0].ID
+	g.settle(t)
+	for _, d := range []*device{a, o} {
+		c := d.config
+		if len(c.Policies) != 1 || len(c.Exits) != 1 || len(c.Profiles) != 1 || len(c.Exits[0].Tunnels) != 1 || len(c.Exits[0].Missing) > 0 {
+			b, _ := json.MarshalIndent(c, "", " ")
+			t.Fatalf("%s", b)
+		}
+	}
+	if p := o.config.Policies[0]; p.ID != id || p.UID != a.config.Policies[0].UID || policiesOf(o.config) != "Bank a.example,mine.example" {
+		t.Errorf("%+v", p)
+	}
+	if o.config.Exits[0].Tunnels[0] != "t2" || policiesOf(a.config) != "Bank a.example" {
+		t.Errorf("%+v %s", o.config.Exits[0], policiesOf(a.config))
+	}
+	// One that slept through it, too.
+	if len(g.others.cloud.Moved) == 0 || g.apple.cloud.Moved != nil {
+		t.Error("only the home device's document says what moved")
+	}
+}
+
+// The tunnels that Apple devices save in iCloud do not go to the home device, and
+// the others leave their names in the exits.
+func TestLinkLeavesTheVault(t *testing.T) {
+	g, a, o := two(t, bank("a.example"), settings())
+	a.config.Exits = []config.Exit{{ID: "e", Name: "Work", Tunnels: []string{"t1"}}}
+	a.config.Tunnels = []config.Tunnel{{ID: "t1", Name: "Office", Type: config.TypeWireGuard, Conf: "secret", Enabled: true}}
+	a.config.Policies[0].Exit = "e"
+	if err := a.config.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	r, err := Round{Config: a.config, State: State{Vault: &VaultState{Fresh: true}, Saved: []string{"t1"}}, Wished: []string{"t1"}, Key: "k", Safe: openSafe{"k"}, NewID: g.newID}.Do()
+	if err != nil || r.VaultProblem != nil {
+		t.Fatal(err, r.VaultProblem)
+	}
+	g.apple.cloud, g.apple.devices = r.Doc, nil
+	g.join(t, 0)
+	if v := g.others.cloud.Vault; v == nil || v.isRemoved() || len(v.Data) > 0 {
+		t.Fatalf("the home device has %v", v)
+	}
+	g.settle(t)
+	o.config.Policies[0].Domains = []string{"b.example"}
+	g.settle(t)
+	if e := g.apple.cloud.Exits[0]; len(e.texts("tunnels")) != 1 || !g.apple.cloud.Vault.same(r.Doc.Vault) {
+		t.Errorf("the exit lost its tunnel: %v", e)
+	}
+	if m := o.config.Exits[0].Missing; len(m) != 1 || m[0].Name != "Office" {
+		t.Errorf("missing: %v", m)
+	}
+	// Taken out of iCloud: the others hear that too.
+	d := g.apple.cloud.clone()
+	d.Vault = removed()
+	d.Count++
+	g.apple.cloud = d
+	g.settle(t)
+	if !g.others.cloud.Vault.isRemoved() {
+		t.Errorf("%v", g.others.cloud.Vault)
+	}
+}
+
+// An older copy on one side, or a document begun anew, deletes nothing.
+func TestLinkOldCopy(t *testing.T) {
+	g, a, o := two(t, bank("a.example"), settings())
+	g.settle(t)
+	old := g.others.cloud
+	a.config.Policies = append(a.config.Policies, config.Policy{ID: 8, Name: "Video", Exit: directID, Domains: []string{"v.example"}})
+	if err := a.config.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	g.settle(t)
+	g.others.cloud = old
+	g.settle(t)
+	if got := policiesOf(o.config); got != "Bank a.example; Video v.example" {
+		t.Error(got)
+	}
+	g.others.cloud = nil
+	g.others.devices = nil
+	g.settle(t)
+	if len(g.others.cloud.Policies) != 2 || len(a.config.Policies) != 2 {
+		t.Errorf("%v", g.others.cloud.Policies)
+	}
+}
