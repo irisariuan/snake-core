@@ -343,7 +343,9 @@ func (in Round) history(doc, last *Doc, device string) *History {
 		if base.ID != was.ID || base.Count > was.Count {
 			base = nil
 		}
-		was.adopt(base, nextOf(by, base.clone().History), in.NewID)
+		// It does not say how far this device had counted.
+		by = in.NewID()
+		was.adopt(base, change{by, 1}, in.NewID)
 	}
 	d := doc.clone()
 	d.History = nil

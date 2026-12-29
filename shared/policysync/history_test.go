@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"math/rand/v2"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/irisariuan/snake-core/shared/config"
@@ -198,5 +200,149 @@ func TestHistoryRead(t *testing.T) {
 		if json.Unmarshal([]byte(bad), &History{}) == nil {
 			t.Error("it reads", bad)
 		}
+	}
+}
+
+// joinedAll are two groups that share these policies, with histories.
+func joinedAll(t *testing.T, c *config.Config) (g *groups, a, o *device) {
+	t.Helper()
+	g, a, o = two(t, c, settings())
+	g.knownApple, g.knownHome = true, true
+	g.settle(t)
+	return g, a, o
+}
+
+func blocking(id int, name string) config.Policy {
+	return config.Policy{ID: id, Name: name, Enabled: true, Exit: blockID, Domains: []string{strings.ToLower(name) + ".example"}}
+}
+
+// One device blocks for all apps from now on, the other lets the policy's apps
+// out: a field that was taken out is a change like any other, so it is a clash.
+func TestHistoryFieldTakenOut(t *testing.T) {
+	for _, atHome := range []bool{false, true} {
+		c := bank("a.example")
+		c.Policies[0].Apps = []string{"A"}
+		g, a, o := joinedAll(t, c)
+		all, direct := a, o
+		if atHome {
+			all, direct = o, a
+		}
+		all.config.Policies[0].Apps = nil
+		direct.config.Policies[0].Apps, direct.config.Policies[0].Exit = []string{"A", "B"}, directID
+		g.settle(t)
+		for _, d := range []*device{a, o} {
+			var got []string
+			for _, p := range d.config.Policies {
+				got = append(got, fmt.Sprintf("%s %t %s %v", p.Name, p.Enabled, p.Exit, p.Apps))
+			}
+			// iCloud's version is the one that is used.
+			want := []string{"Bank true block []", "Bank (other version) false direct [A B]"}
+			if atHome {
+				want = []string{"Bank true direct [A B]", "Bank (other version) false block []"}
+			}
+			if !slices.Equal(got, want) || g.notices != 1 {
+				t.Errorf("%q, want %q; %d notices", got, want, g.notices)
+			}
+		}
+	}
+}
+
+// What was changed and changed back is no clash with what the others did.
+func TestHistoryThereAndBack(t *testing.T) {
+	g, a, o := joinedAll(t, bank("a.example"))
+	for _, d := range []string{"x.example", "a.example"} {
+		o.config.Policies[0].Domains = []string{d}
+		g.round(t, g.others, o)
+	}
+	a.config.Policies[0].Domains = []string{"b.example"}
+	g.settle(t)
+	if got := policiesOf(o.config); got != "Bank b.example" || g.notices > 0 {
+		t.Error(got, g.notices)
+	}
+}
+
+// Both had the same before anything had a history: the link still knows it.
+func TestHistoryBegins(t *testing.T) {
+	c := bank("a.example")
+	c.Policies = append(c.Policies, blocking(2, "Gone"))
+	g, a, o := two(t, c, settings())
+	g.settle(t)
+	for _, d := range []*Doc{g.apple.cloud, g.others.cloud, g.link.Base, a.state.Base, o.state.Base} {
+		d.History = nil
+	}
+	g.knownHome = true
+	a.config.Policies = a.config.Policies[:1]
+	o.config.Policies[0].Domains = []string{"new.example"}
+	g.settle(t)
+	for _, d := range []*device{a, o} {
+		if got := policiesOf(d.config); got != "Bank new.example" {
+			t.Error(got)
+		}
+	}
+}
+
+// A device whose answer got lost begins again after an app that knows no
+// history: it counts anew, not as before.
+func TestHistoryCountsOnce(t *testing.T) {
+	g, a, o := joinedAll(t, bank("a.example"))
+	old := &device{config: settings()}
+	if err := old.config.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	g.others.devices = append(g.others.devices, old)
+	g.settle(t)
+	before := o.state
+	o.config.Policies = append(o.config.Policies, blocking(8, "First"))
+	g.round(t, g.others, o)
+	o.state = before
+	g.join(t, 0)
+	g.round(t, g.others, old)
+	old.config.Policies = append(old.config.Policies, blocking(20, "Old"))
+	g.round(t, g.others, old)
+	g.others.cloud.History = nil
+	o.config.Policies = append(o.config.Policies, blocking(9, "Second"))
+	g.settle(t)
+	if got := policiesOf(a.config); got != "Bank a.example; First first.example; Old old.example; Second second.example" {
+		t.Error(got)
+	}
+}
+
+// A tunnel that was saved at home first is the same one when iCloud gets it.
+func TestHistoryTunnelLater(t *testing.T) {
+	g, a, o := two(t, settings(), withTunnel(t, bank("a.example"), "Office"))
+	g.knownApple, g.knownHome = true, true
+	o.saves("Office")
+	g.settle(t)
+	a.config.Tunnels = append(a.config.Tunnels, config.Tunnel{ID: "t-Office", Name: "Office", Type: config.TypeWireGuard, Conf: "secret", Enabled: true})
+	a.config.Exits = append(a.config.Exits, config.Exit{ID: "n", Name: "New", Tunnels: []string{"t-Office"}})
+	a.config.Policies = append(a.config.Policies, config.Policy{ID: 77, Name: "N", Enabled: true, Exit: "n", Domains: []string{"n.example"}})
+	if err := a.config.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	a.saves("Office")
+	g.settle(t)
+	if n := len(g.others.cloud.Tunnels); n != 1 {
+		t.Errorf("%d tunnels", n)
+	}
+	for _, d := range []*device{a, o} {
+		for _, e := range d.config.Exits {
+			if !slices.Equal(e.Tunnels, []string{"t-Office"}) {
+				t.Errorf("%s uses %v", e.Name, e.Tunnels)
+			}
+		}
+	}
+}
+
+func TestHistoryOddName(t *testing.T) {
+	c := bank("a.example")
+	c.Folders = []config.Folder{{Name: "a" + apartBy + "b"}, {Name: "a\x1e1b"}}
+	g, a, o := joinedAll(t, c)
+	if len(o.config.Folders) != 2 {
+		t.Fatal(o.config.Folders)
+	}
+	a.config.Folders = nil
+	g.settle(t)
+	if len(o.config.Folders) != 0 {
+		t.Error(o.config.Folders)
 	}
 }

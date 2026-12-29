@@ -116,14 +116,23 @@ func (in Link) Do() (*Linked, error) {
 	if in.Cloud.isBefore(in.State.CloudAt) {
 		cloud.History = nil
 	}
-	by := cmp.Or(in.Device, in.NewID())
+	if base != nil && base.History == nil {
+		base = base.clone()
+		base.adopt(nil, change{}, in.NewID)
+	}
+	name := cmp.Or(in.Device, in.NewID())
+	by, alone := name, home.History == nil || home.History.By == "" || home.History.By == name
+	if home.History == nil {
+		by = in.NewID() // it does not say how far this link had counted
+	}
 	// Each of the three is a writer: none of them knows what the others did.
 	change := func(by string) change { return nextOf(by, cloud.History, home.History, base.clone().History) }
 	ofCloud, ofHome, c := change(by+" cloud"), change(by+" home"), change(by)
 	cloud.adopt(base, ofCloud, in.NewID)
 	home.adopt(base, ofHome, in.NewID)
 	ofHome.n++
-	base = common(home, cloud)
+	had := base
+	base = common(home, cloud, had, alone)
 	home, moves, err := home.withTunnelsOf(in.Cloud, base)
 	if err != nil {
 		return nil, err
@@ -150,7 +159,7 @@ func (in Link) Do() (*Linked, error) {
 		return nil, err
 	}
 	maps.Copy(moves, twins)
-	base = common(mine, in.Cloud)
+	base = common(mine, in.Cloud, had, alone)
 	hidden := mine.hideNames(names, in.Cloud, base)
 	m := Merge{Base: base, Mine: mine, Theirs: in.Cloud, Home: home.DefaultProfile, NewID: in.NewID}.Do()
 	if err := checkExtensions(m.Doc); err != nil {
@@ -168,12 +177,12 @@ func (in Link) Do() (*Linked, error) {
 		return d
 	}
 	out.Cloud, out.Home = of(in.Cloud), of(in.Home)
-	next := func(d, was *Doc, last VersionOf, told bool) bool {
+	next := func(d, was *Doc, last VersionOf, told, always bool) bool {
 		if was.isBefore(last) {
 			// Under its id a device that slept would take what the copy lacks for
 			// deleted.
 			d.ID, d.Count = in.NewID(), last.Count
-		} else if d.same(was) && (!told || d.History.same(was.History)) {
+		} else if !always && d.same(was) && (!told || d.History.same(was.History)) {
 			return false
 		}
 		if d.Count++; d.Count > mostCounted {
@@ -207,9 +216,11 @@ func (in Link) Do() (*Linked, error) {
 		}
 		h.Line = ""
 	}
-	out.Home.History.Line = in.Line
-	out.CloudChanged = next(out.Cloud, in.Cloud, in.State.CloudAt, told)
-	out.HomeChanged = next(out.Home, in.Home, in.State.HomeAt, true)
+	out.Home.History.Line, out.Home.History.By, out.Cloud.History.By = in.Line, name, ""
+	out.CloudChanged = next(out.Cloud, in.Cloud, in.State.CloudAt, told, false)
+	// Who joins next should know that what it remembers is older.
+	other := out.CloudChanged && in.Home != nil && in.Home.History != nil && in.Home.History.By != name
+	out.HomeChanged = next(out.Home, in.Home, in.State.HomeAt, true, other)
 	// What is at home now comes from what iCloud had.
 	out.Half = LinkState{Base: in.Cloud.bare(), CloudAt: in.Cloud.Version(), HomeAt: out.Home.Version()}
 	if in.Cloud.isBefore(in.State.CloudAt) {
@@ -322,22 +333,35 @@ func (d *Doc) without(tunnels set) *Doc {
 	return out
 }
 
-// withView is without, with a history that says since when somebody uses a tunnel
-// of its own: since the exit has it. Where iCloud does not say so, though the exit
-// shares as before, that is the change c.
+// withView is without, with a history for what iCloud is told of the exits: which
+// of their tunnels it hears of changes also when nobody changed the exit, such as
+// when a tunnel is saved in iCloud too. Where iCloud says something else and the
+// home device knows of that word already, it is the change c.
 func (d *Doc) withView(tunnels set, cloud *Doc, c change) *Doc {
-	out, had, there := d.without(tunnels), d.parts(), byKey(cloud.Exits, "uid")
+	out, there := d.without(tunnels), byKey(cloud.Exits, "uid")
 	h := d.History.clone()
+	news := func(p string) { h.at[p], h.Seen[c.by] = c, c.n }
 	for _, e := range out.Exits {
 		uid := e.text("uid")
-		at := func(names ...string) string { return part(append([]string{partKinds[exits], uid}, names...)...) }
-		p := at(ownTunnels, atHome)
-		if had[p] != nil || !slices.Contains(e.texts(ownTunnels), atHome) {
-			continue
+		t := there[uid]
+		list := part(partKinds[exits], uid, "tunnels")
+		if t != nil && e["tunnels"] != nil && !same(e["tunnels"], t["tunnels"]) {
+			word := cloud.History.gone[list]
+			if t["tunnels"] != nil {
+				word = cloud.History.of(list)
+			}
+			if word.n == 0 || h.knows(word) {
+				news(list)
+			}
 		}
-		h.at[p] = h.of(at("tunnels"))
-		if t := there[uid]; t != nil && t.share() == ShareSaved && !slices.Contains(t.texts(ownTunnels), atHome) {
-			h.at[p], h.Seen[c.by] = c, c.n
+		if slices.Contains(e.texts(ownTunnels), atHome) {
+			// Since the exit has them, or iCloud lost the word though the exit
+			// shares as before.
+			p := part(partKinds[exits], uid, ownTunnels, atHome)
+			h.at[p] = d.History.of(list)
+			if t != nil && t.share() == ShareSaved && !slices.Contains(t.texts(ownTunnels), atHome) {
+				news(p)
+			}
 		}
 	}
 	out.History = h

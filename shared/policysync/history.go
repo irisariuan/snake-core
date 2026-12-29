@@ -9,11 +9,12 @@ import (
 	"strings"
 )
 
-// History says of each part of a document which change gave it its value, and
-// which changes the document knows of. By it two copies can be joined that did
-// not come straight from one another (Doc.since): where one lacks a part, it was
-// taken out there if that copy knows of the change that the other one has, and is
-// new if not. Without it, a removed rule comes back from a copy that is late.
+// History says of each part of a document which change gave it its value, or took
+// it out of a thing that is still there, and which changes the document knows of.
+// By it two copies can be joined that did not come straight from one another
+// (common): a thing that only one has was taken out in the other if that one knows
+// of its change, and is new if not. Without it, a removed policy comes back from a
+// copy that is late.
 //
 // A document without one was written by an app that does not know it.
 type History struct {
@@ -21,12 +22,20 @@ type History struct {
 	// this number.
 	Seen map[string]int64
 	// Line is that of the home device (synchome.Info) when it was written: in
-	// another one the document was put back from an earlier copy, on purpose.
+	// another one the document was put back from an earlier copy, on purpose. The
+	// first document of a home device has none, so a new link does not see that
+	// just that one was put back.
 	Line string
-	at   map[string]change // see of
+	// By is the link that wrote last: its State is what both had then. "": none
+	// did since the history began.
+	By string
+	at map[string]change // see of
+	// gone are the parts that were taken out of what is still there.
+	gone map[string]change
 }
 
-// change is one round of one writer. No writer uses a number twice.
+// change is one round of one writer. No writer uses a number twice, or a part would
+// be known where it never was, and so be taken out.
 type change struct {
 	by string
 	n  int64
@@ -40,13 +49,24 @@ func (h *History) of(p string) change {
 	if c, ok := h.at[p]; ok {
 		return c
 	}
-	return h.at[part(thingOf(p), "")]
+	return h.at[usual(thingOf(p))]
 }
 
 // thingOf is the policy, or whatever else, that the part is of.
 func thingOf(p string) string {
 	names := strings.SplitN(p, apartBy, 3)
-	return part(names[:min(2, len(names))]...)
+	return strings.Join(names[:min(2, len(names))], apartBy)
+}
+
+// usual is where the change of most parts of a thing is.
+func usual(thing string) string { return thing + apartBy }
+
+// isSet: the part is an entry of a set. One that is not in it was never there, or
+// is out by the thing's other word.
+func isSet(p string) bool {
+	names := strings.SplitN(p, apartBy, 4)
+	k := slices.Index(partKinds[:], names[0])
+	return len(names) == 4 && k >= 0 && slices.Contains(sets[kind(k)], names[2])
 }
 
 // nextOf is the number of the writer's next change; the histories are all that it
@@ -64,7 +84,27 @@ func nextOf(by string, all ...*History) change {
 // apartBy is between the names of a part: its kind, its key, and its unit.
 const apartBy = "\x1f"
 
-func part(names ...string) string { return strings.Join(names, apartBy) }
+var (
+	escaped   = strings.NewReplacer("\x1e", "\x1e0", apartBy, "\x1e1")
+	unescaped = strings.NewReplacer("\x1e0", "\x1e", "\x1e1", apartBy)
+)
+
+func part(names ...string) string {
+	out := make([]string, len(names))
+	for i, n := range names {
+		out[i] = escaped.Replace(n)
+	}
+	return strings.Join(out, apartBy)
+}
+
+// namesOf undoes part.
+func namesOf(p string) []string {
+	out := strings.Split(p, apartBy)
+	for i, n := range out {
+		out[i] = unescaped.Replace(n)
+	}
+	return out
+}
 
 // sets are the fields that are sets: each entry is a part.
 var sets = map[kind][]string{profiles: {"policies", "routers"}, exits: {ownTunnels}}
@@ -124,16 +164,17 @@ func samePart(a, b any) bool {
 // stamped is the history of d, which came from these documents by the change c:
 // a part goes on with the first of them that has the same.
 func (d *Doc) stamped(c change, from ...*Doc) *History {
-	h := &History{Seen: map[string]int64{}, at: map[string]change{}}
+	h := &History{Seen: map[string]int64{}, at: map[string]change{}, gone: map[string]change{}}
 	var had []map[string]any
 	for _, o := range from {
 		had = append(had, o.parts())
 		for by, n := range o.History.Seen {
 			h.Seen[by] = max(h.Seen[by], n)
 		}
-		h.Line = cmp.Or(h.Line, o.History.Line)
+		h.Line, h.By = cmp.Or(h.Line, o.History.Line), cmp.Or(h.By, o.History.By)
 	}
-	for p, v := range d.parts() {
+	now := d.parts()
+	for p, v := range now {
 		at := c
 		for i, o := range from {
 			if old, ok := had[i][p]; ok && samePart(old, v) {
@@ -148,6 +189,27 @@ func (d *Doc) stamped(c change, from ...*Doc) *History {
 		}
 	}
 	h.at = compact(h.at)
+	things := set{}
+	for p := range h.at {
+		things[thingOf(p)] = true
+	}
+	for i, o := range from {
+		for p := range had[i] {
+			if _, ok := now[p]; !ok && things[thingOf(p)] && h.gone[p].n == 0 && !isSet(p) {
+				h.gone[p] = c
+			}
+		}
+		for p, was := range o.History.gone {
+			if _, ok := now[p]; !ok && things[thingOf(p)] && (h.gone[p].n == 0 || h.gone[p] == c) {
+				h.gone[p] = was
+			}
+		}
+	}
+	for _, at := range h.gone {
+		if at == c {
+			h.Seen[c.by] = c.n
+		}
+	}
 	return h
 }
 
@@ -173,23 +235,48 @@ func (d *Doc) adopt(was *Doc, c change, newID func() string) {
 
 // common is what mine and theirs both come from, as far as a Merge has to know:
 // where only one of them changed a part, it has the other one's value, and where
-// both did, none.
-func common(mine, theirs *Doc) *Doc {
+// both did, one that neither has. Where the histories say that both did, had (nil:
+// there is none) knows better: it is what both came from once. alone: nobody
+// joined the two since, so that holds also for what one of them lacks.
+func common(mine, theirs, had *Doc, alone bool) *Doc {
 	d := &Doc{Format: Format, Tunnels: map[string]Tunnel{}, Routers: map[string]string{}}
-	here, there := mine.parts(), theirs.parts()
+	here, there, before := mine.parts(), theirs.parts(), had.clone().parts()
 	was := map[string]any{}
 	for p, v := range there {
-		if _, both := here[p]; mine.History.knows(theirs.History.of(p)) {
+		x, both := here[p]
+		old, ok := before[p]
+		switch at := theirs.History.of(p); {
+		case mine.History.knows(at):
 			was[p] = v // or taken out here
-		} else if both && theirs.History.knows(mine.History.of(p)) {
-			was[p] = here[p]
+		case both && theirs.History.knows(mine.History.of(p)):
+			was[p] = x
+		case ok && (both || alone):
+			was[p] = old
+		case !both && mine.History.gone[p].n > 0 && !theirs.History.knows(mine.History.gone[p]):
+			was[p] = neither(v)
 		}
 	}
 	for p, v := range here {
-		if _, both := there[p]; !both && theirs.History.knows(mine.History.of(p)) {
+		if _, both := there[p]; both {
+			continue
+		}
+		old, ok := before[p]
+		switch {
+		case theirs.History.knows(mine.History.of(p)):
 			was[p] = v
+		case ok && alone:
+			was[p] = old
+		case theirs.History.gone[p].n > 0 && !mine.History.knows(theirs.History.gone[p]):
+			was[p] = neither(v)
 		}
 	}
+	// One that only the home device's document has, iCloud was never told of. It
+	// had it if the two had it once.
+	maps.DeleteFunc(was, func(p string, _ any) bool {
+		_, there := there[p]
+		_, once := before[p]
+		return !there && !once && strings.HasPrefix(p, part("tunnels", ""))
+	})
 	type thing struct {
 		kind int
 		name string
@@ -204,7 +291,7 @@ func common(mine, theirs *Doc) *Doc {
 	}
 	var global, dns units
 	for _, p := range sorted(was) {
-		v, names := was[p], strings.Split(p, apartBy)
+		v, names := was[p], namesOf(p)
 		switch k := slices.Index(partKinds[:], names[0]); {
 		case names[0] == "default_profile":
 			d.DefaultProfile = v.(string)
@@ -249,15 +336,28 @@ func common(mine, theirs *Doc) *Doc {
 	return d
 }
 
+// neither is a value of a part that no document has.
+func neither(v any) any {
+	if f, ok := v.(Fields); ok {
+		out := Fields{}
+		for k := range f {
+			out[k] = apartBy
+		}
+		return out
+	}
+	return apartBy
+}
+
+// same leaves out who wrote it.
 func (h *History) same(o *History) bool {
 	if h == nil || o == nil {
 		return h == o
 	}
-	return h.Line == o.Line && maps.Equal(h.Seen, o.Seen) && maps.Equal(h.at, o.at)
+	return h.Line == o.Line && maps.Equal(h.Seen, o.Seen) && maps.Equal(h.at, o.at) && maps.Equal(h.gone, o.gone)
 }
 
 func (h *History) clone() *History {
-	return &History{maps.Clone(h.Seen), h.Line, maps.Clone(h.at)}
+	return &History{maps.Clone(h.Seen), h.Line, h.By, maps.Clone(h.at), maps.Clone(h.gone)}
 }
 
 // compact says once what most parts of a thing have.
@@ -280,7 +380,7 @@ func compact(at map[string]change) map[string]change {
 				most = c
 			}
 		}
-		out[part(t, "")] = most
+		out[usual(t)] = most
 		for _, p := range parts {
 			if at[p] != most {
 				out[p] = at[p]
@@ -296,27 +396,33 @@ type storedHistory struct {
 	Writers []string       `json:"writers"`
 	Seen    []int64        `json:"seen"`
 	Line    string         `json:"line,omitempty"`
+	By      string         `json:"by,omitempty"`
 	At      map[string]any `json:"at"`
+	Gone    map[string]any `json:"gone,omitempty"`
 }
 
 func (h *History) MarshalJSON() ([]byte, error) {
-	s := storedHistory{Writers: sorted(h.Seen), Seen: []int64{}, Line: h.Line, At: map[string]any{}}
+	s := storedHistory{Writers: sorted(h.Seen), Seen: []int64{}, Line: h.Line, By: h.By, At: map[string]any{}, Gone: map[string]any{}}
 	number := map[string]int{}
 	for i, w := range s.Writers {
 		s.Seen, number[w] = append(s.Seen, h.Seen[w]), i
 	}
-	for p, c := range h.at {
-		names, m := strings.Split(p, apartBy), s.At
-		for _, n := range names[:len(names)-1] {
-			o, _ := m[n].(map[string]any)
-			if o == nil {
-				o = map[string]any{}
-				m[n] = o
+	write := func(all map[string]change, to map[string]any) {
+		for p, c := range all {
+			names, m := namesOf(p), to
+			for _, n := range names[:len(names)-1] {
+				o, _ := m[n].(map[string]any)
+				if o == nil {
+					o = map[string]any{}
+					m[n] = o
+				}
+				m = o
 			}
-			m = o
+			m[names[len(names)-1]] = strconv.Itoa(number[c.by]) + "." + strconv.FormatInt(c.n, 10)
 		}
-		m[names[len(names)-1]] = strconv.Itoa(number[c.by]) + "." + strconv.FormatInt(c.n, 10)
 	}
+	write(h.at, s.At)
+	write(h.gone, s.Gone)
 	return json.Marshal(s)
 }
 
@@ -325,20 +431,20 @@ func (h *History) UnmarshalJSON(data []byte) error {
 	if json.Unmarshal(data, &s) != nil || len(s.Writers) != len(s.Seen) {
 		return ErrUnreadable
 	}
-	*h = History{Seen: map[string]int64{}, Line: s.Line, at: map[string]change{}}
+	*h = History{Seen: map[string]int64{}, Line: s.Line, By: s.By, at: map[string]change{}, gone: map[string]change{}}
 	for i, w := range s.Writers {
 		if s.Seen[i] < 1 || s.Seen[i] > mostCounted || h.Seen[w] != 0 {
 			return ErrUnreadable
 		}
 		h.Seen[w] = s.Seen[i]
 	}
-	var read func(m map[string]any, names []string) bool
-	read = func(m map[string]any, names []string) bool {
+	var read func(to map[string]change, m map[string]any, names []string) bool
+	read = func(to map[string]change, m map[string]any, names []string) bool {
 		for k, v := range m {
 			at := append(slices.Clone(names), k)
 			switch v := v.(type) {
 			case map[string]any:
-				if !read(v, at) {
+				if !read(to, v, at) {
 					return false
 				}
 			case string:
@@ -350,14 +456,14 @@ func (h *History) UnmarshalJSON(data []byte) error {
 				if err1 != nil || err2 != nil || i < 0 || i >= len(s.Writers) || c < 1 || c > s.Seen[i] {
 					return false
 				}
-				h.at[part(at...)] = change{s.Writers[i], c}
+				to[part(at...)] = change{s.Writers[i], c}
 			default:
 				return false
 			}
 		}
 		return true
 	}
-	if !read(s.At, nil) {
+	if !read(h.at, s.At, nil) || !read(h.gone, s.Gone, nil) {
 		return ErrUnreadable
 	}
 	return nil
