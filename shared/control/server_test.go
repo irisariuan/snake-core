@@ -2,6 +2,7 @@ package control
 
 import (
 	"context"
+	"math/rand/v2"
 	"net"
 	"net/http"
 	"net/netip"
@@ -59,15 +60,17 @@ func TestListensOncePortIsFree(t *testing.T) {
 
 // The port is free at once, also just after listening began.
 func TestRebindsAtOnce(t *testing.T) {
-	ln, err := net.Listen("tcp", ":0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	c := testConfig(t, ln.Addr().(*net.TCPAddr).Port)
-	ln.Close()
 	s := New(Options{Handler: http.NotFoundHandler(), Logf: t.Logf})
 	defer s.Close()
-	if err := s.Apply(c); err != nil {
+	// Not a port that the system gives out by itself: a test of another package
+	// could get it between two times.
+	var err error
+	for range 20 {
+		if err = s.Apply(testConfig(t, 20000+rand.IntN(10000))); err == nil {
+			break
+		}
+	}
+	if err != nil {
 		t.Fatal(err)
 	}
 	for range 200 {
