@@ -301,7 +301,7 @@ func TestTwoDevices(t *testing.T) {
 	b.join(h, "B", a)
 	b.now("One Three Two")
 	a.now("One Three Two")
-	if err := a.Connect(h.pair("again")); !errors.Is(err, ErrHasHome) {
+	if err := a.Connect(newHome(t).pair("A")); !errors.Is(err, ErrHasHome) {
 		t.Error(err)
 	}
 	// Both ways, and also what was deleted.
@@ -490,6 +490,38 @@ func TestLocked(t *testing.T) {
 	if err := a.Now(t.Context()); !errors.Is(err, synchome.ErrNotHere) || a.View().Needs != NeedsPairing {
 		t.Error(err, a.View().Needs)
 	}
+	// Paired again it still has its key.
+	if err := a.Connect(h.pair("A")); err != nil || !a.View().HasKey {
+		t.Error(err, a.View())
+	}
+	if err := a.Now(t.Context()); a.View().Needs == NeedsPairing {
+		t.Error(err)
+	}
+}
+
+// The home device has another address.
+func TestMoved(t *testing.T) {
+	h := newHome(t)
+	a := newDevice(t, "One")
+	if err := a.SetAddr("127.0.0.1"); !errors.Is(err, ErrNoHome) {
+		t.Error(err)
+	}
+	a.join(h, "A", nil)
+	a.now("One")
+	was := a.View().Addr
+	if err := a.SetAddr("127.0.0.2:1"); err != nil || a.View().Addr != "127.0.0.2:1" {
+		t.Error(err, a.View().Addr)
+	}
+	if err := a.Now(t.Context()); err == nil {
+		t.Error("it is still at the old address")
+	}
+	if err := a.SetAddr("no address/"); err == nil {
+		t.Error(a.View().Addr)
+	}
+	if err := a.SetAddr(was); err != nil {
+		t.Error(err)
+	}
+	a.now("One")
 }
 
 // By themselves the devices hear of each other's changes.

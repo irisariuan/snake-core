@@ -46,7 +46,7 @@ func TestAPIDoc(t *testing.T) {
 		calls = append(calls, m[1]+" /v1/extensions"+m[2])
 	}
 	for _, m := range codeParts.FindAllStringSubmatch(read("../shared/control/api.go"), -1) {
-		calls = append(calls, m[3]+" /v1/server/pair"+m[4], m[3]+" /v1/control/pair"+m[4], m[3]+" /v1/sync/home/pair"+m[4])
+		calls = append(calls, m[3]+" /v1/server/pair"+m[4], m[3]+" /v1/control/pair"+m[4], m[3]+" /v1/sync/home/pair"+m[4], m[3]+" /v1/sync/key/give"+m[4])
 	}
 	for _, m := range codeParts.FindAllStringSubmatch(read("../shared/synchome/home.go"), -1) {
 		calls = append(calls, m[3]+" /v1/sync/home"+m[4])

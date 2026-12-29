@@ -141,6 +141,30 @@ The device needs both: to be let in by that server, and to be paired for syncing
 An OpenVPN tunnel does not work for this. Pairing is only done on the local network, and
 managing this computer does not work through its tunnels.
 
+## Syncing this device's policies
+
+A Windows, Linux or Android device can keep its policies the same as those of the
+person's other devices through such a computer. It does nothing until it is paired with
+one, and no app shows it yet. These calls also work while routing is stopped. On Apple
+devices they are not there: those sync through iCloud.
+
+| Call | | What it does |
+|---|---|---|
+| `GET /v1/sync` | | How it goes: `homesync.View` in `shared/homesync`. The calls below answer with it too, unless something else is said |
+| `PUT /v1/sync` | | `{"on": false}` switches it off for now. `{"addr": "…"}` says where the home device is now |
+| `DELETE /v1/sync` | | Ends it on this device. The policies stay, but the key goes: if no other device has it, what is at the home device cannot be opened any more |
+| `POST /v1/sync/now` | | Syncs at once. A problem is in the answer |
+| `POST /v1/sync/anew` | | Puts what is on this device in the place of what it cannot open. The other devices then need this one's key |
+| `POST /v1/sync/notes/clear` | | The person has seen the notes |
+| `GET /v1/sync/nearby`, `POST /v1/sync/pair` | | Finds a home device that waits for a device, and pairs with it: `{"where": "address", "name": "this device"}` |
+| `POST /v1/sync/pair/{id}/answer` | | Sends the icons that the person entered. Wrong ones: `{"error"}` |
+| `GET /v1/sync/key/give`, `POST /v1/sync/key/give` | | Hands this device's key over to another one: the answer has the icons to enter there |
+| `POST /v1/sync/key/give/{id}/answer`, `POST /v1/sync/key/give/{id}/cancel` | | The second stops it. The first is refused: no icons are compared here |
+| `POST /v1/sync/key/take`, `POST /v1/sync/key/take/{id}/answer` | | Takes the key from the device that hands it over (`key_from` in the state), with its icons |
+
+Away from home it goes through a Snakey or WireGuard tunnel of this device that ends at
+the home device, if a policy uses that tunnel and routing runs.
+
 ## HTTPS interception
 
 What these calls show can hold passwords. It stays in memory, or for large bodies

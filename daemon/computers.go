@@ -203,6 +203,15 @@ func pairedComputer(path string, j *snakeypair.Joining, v snakeypair.Verdict) (c
 	if err != nil {
 		return control.Computer{}, err
 	}
+	c, err := computerOf(p)
+	if err != nil {
+		return c, err
+	}
+	return control.AddComputer(path, c)
+}
+
+// computerOf is the computer that this device paired with.
+func computerOf(p snakeypair.PairedControl) (control.Computer, error) {
 	t, err := control.ParseTicket(p.Ticket)
 	if err != nil {
 		return control.Computer{}, err
@@ -210,7 +219,7 @@ func pairedComputer(path string, j *snakeypair.Joining, v snakeypair.Verdict) (c
 	if !snakeypair.GoodName(strings.TrimSpace(t.Name)) {
 		t.Name = "" // its address then
 	}
-	return control.AddComputer(path, control.NewComputer(t, p.Host, p.Cert, p.Key))
+	return control.NewComputer(t, p.Host, p.Cert, p.Key), nil
 }
 
 // passOn makes the call r names on c and answers what c did. Each call

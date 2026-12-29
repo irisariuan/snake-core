@@ -1081,8 +1081,8 @@ func (o *Offline) MakeOwn(id int, keep bool) error {
 func (o *Offline) BringBack(key string, id int) error { return o.changeFollowed(bringBack(key, id)) }
 
 func (o *Offline) changeFollowed(change func(*config.Config, map[string]*followed) error) error {
-	o.mu.Lock()
-	defer o.mu.Unlock()
+	settingsMu.Lock()
+	defer settingsMu.Unlock()
 	cfg, err := config.Load(o.path)
 	if err != nil {
 		return err
@@ -1098,7 +1098,7 @@ func (o *Offline) changeFollowed(change func(*config.Config, map[string]*followe
 	return o.saveLocked(cfg, s, next)
 }
 
-// saveLocked checks and saves cfg with what is followed. o.mu is held.
+// saveLocked checks and saves cfg with what is followed. settingsMu is held.
 func (o *Offline) saveLocked(cfg *config.Config, s *followStore, next map[string]*followed) error {
 	cfg, next = fit(cfg, next, false, false)
 	_, err := s.saved(o.path, next, func() error {
@@ -1107,6 +1107,9 @@ func (o *Offline) saveLocked(cfg *config.Config, s *followStore, next map[string
 		}
 		return cfg.Save(o.path)
 	})
+	if err == nil {
+		o.Devices.Changed()
+	}
 	return err
 }
 

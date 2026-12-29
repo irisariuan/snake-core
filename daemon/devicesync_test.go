@@ -1,0 +1,257 @@
+package daemon
+
+import (
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/netip"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/irisariuan/snake-core/shared/config"
+	"github.com/irisariuan/snake-core/shared/homesync"
+	"github.com/irisariuan/snake-core/shared/snakeypair"
+	"github.com/irisariuan/snake-core/shared/synchome"
+)
+
+type sharing struct {
+	*DeviceSync
+	path string
+	h    http.Handler
+}
+
+func newSharing(t *testing.T, policies ...string) *sharing {
+	t.Helper()
+	cfg := config.Default()
+	cfg.UseExits = true
+	for i, n := range policies {
+		cfg.Policies = append(cfg.Policies, config.Policy{ID: i + 1, Name: n, Enabled: true, Action: config.ActionDirect, Domains: []string{strings.ToLower(n) + ".example"}})
+	}
+	s := &sharing{path: filepath.Join(t.TempDir(), "client.json")}
+	if err := cfg.Save(s.path); err != nil {
+		t.Fatal(err)
+	}
+	s.DeviceSync = NewDeviceSync(s.path, NewLog(t.Logf))
+	t.Cleanup(s.Close)
+	s.h = s.Over(http.NotFoundHandler())
+	return s
+}
+
+func (s *sharing) has(t *testing.T, want string) {
+	t.Helper()
+	cfg, _, err := s.read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, p := range cfg.Policies {
+		names = append(names, p.Name)
+	}
+	if got := strings.Join(names, " "); got != want {
+		t.Errorf("it has %q, not %q", got, want)
+	}
+}
+
+// Two devices pair with a home device, one hands its key to the other, and
+// their policies become the same, while routing runs and while it does not.
+func TestDeviceSync(t *testing.T) {
+	d, home := controlDaemon(t, config.Default())
+	d.sync.Start()
+	_, port, _ := net.SplitHostPort(freeTCP(t))
+	if code, b := home("PUT", "/v1/sync/home", `{"on":true,"port":`+port+`}`); code != http.StatusOK {
+		t.Fatalf("%d %s", code, b)
+	}
+	call := func(s *sharing, method, path string, body any) homesync.View {
+		t.Helper()
+		var v homesync.View
+		if b := callAPI(t, s.h, method, path, body, http.StatusOK, &v); strings.Contains(b, "PRIVATE") || strings.Contains(b, "secret") || strings.Contains(b, `"error"`) {
+			t.Fatal(b)
+		}
+		return v
+	}
+	join := func(s *sharing, name string) homesync.View {
+		t.Helper()
+		_, b := home("POST", "/v1/sync/home/pair", "{}")
+		var st snakeypair.Status
+		json.Unmarshal([]byte(b), &st)
+		var j struct {
+			ID    string
+			Enter bool
+		}
+		callAPI(t, s.h, "POST", "/v1/sync/pair", map[string]any{"where": d.pairListen, "name": name}, http.StatusOK, &j)
+		return call(s, "POST", "/v1/sync/pair/"+j.ID+"/answer", snakeypair.Verdict{Entered: st.Enter})
+	}
+	a, b := newSharing(t, "One"), newSharing(t)
+	if v := call(a, "GET", "/v1/sync", nil); v.On || v.Home != "" {
+		t.Errorf("%+v", v)
+	}
+	for _, c := range []string{"POST /v1/sync/now", "POST /v1/sync/key/give", "PUT /v1/sync"} {
+		m, p, _ := strings.Cut(c, " ")
+		callAPI(t, a.h, m, p, map[string]any{"on": true}, http.StatusConflict, nil)
+	}
+	if v := join(a, "A"); !v.On || v.Home == "" || !strings.HasSuffix(v.Addr, ":"+port) {
+		t.Errorf("%+v", v)
+	}
+	callAPI(t, a.h, "POST", "/v1/sync/pair", map[string]any{"where": d.pairListen}, http.StatusConflict, nil)
+	if v := call(a, "POST", "/v1/sync/now", nil); !v.HasKey || v.Problem != "" {
+		t.Errorf("%+v", v)
+	}
+	join(b, "B")
+	if v := call(b, "POST", "/v1/sync/now", nil); v.HasKey || v.Needs != homesync.NeedsKey {
+		t.Errorf("%+v", v)
+	}
+	callAPI(t, b.h, "POST", "/v1/sync/key/give", nil, http.StatusConflict, nil)
+
+	var st snakeypair.Status
+	callAPI(t, a.h, "POST", "/v1/sync/key/give", nil, http.StatusOK, &st)
+	if v := call(b, "POST", "/v1/sync/now", nil); v.KeyFrom != "A" {
+		t.Errorf("%+v", v)
+	}
+	var j struct{ ID string }
+	callAPI(t, b.h, "POST", "/v1/sync/key/take", map[string]any{"name": "B"}, http.StatusOK, &j)
+	if x := callAPI(t, b.h, "POST", "/v1/sync/key/take/"+j.ID+"/answer", snakeypair.Verdict{Entered: st.Enter}, http.StatusOK, nil); strings.Contains(x, "secret") || strings.Contains(x, `"error"`) {
+		t.Error(x)
+	}
+	if v := call(b, "POST", "/v1/sync/now", nil); !v.HasKey || v.Problem != "" {
+		t.Errorf("%+v", v)
+	}
+	b.has(t, "One")
+
+	// B routes now.
+	r, err := b.Starting(func() (*Daemon, error) { return Start(b.path, newWatchSys(), t.Logf) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(r.Close)
+	cfg, _, _ := b.read()
+	cfg.Policies = append(cfg.Policies, config.Policy{ID: 9, Name: "Two", Enabled: true, Action: config.ActionDirect, Domains: []string{"two.example"}})
+	if err := r.SetConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+	call(b, "POST", "/v1/sync/now", nil)
+	call(a, "POST", "/v1/sync/now", nil)
+	a.has(t, "One Two")
+	o, err := NewOffline(a.path, NewLog(t.Logf))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg = o.Config()
+	cfg.Policies = cfg.Policies[1:]
+	if err := o.SetConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+	call(a, "POST", "/v1/sync/now", nil)
+	call(b, "POST", "/v1/sync/now", nil)
+	b.has(t, "Two")
+	if p := r.Config().Policies; len(p) != 1 {
+		t.Errorf("%+v", p)
+	}
+
+	// Who manages this computer has no say in it.
+	w := httptest.NewRecorder()
+	controlled(r.Handler()).ServeHTTP(w, httptest.NewRequest("GET", "/v1/sync", nil))
+	if w.Code != http.StatusForbidden && w.Code != http.StatusNotFound {
+		t.Errorf("%d %s", w.Code, w.Body)
+	}
+	r.Close()
+	b.Ended(r)
+	b.has(t, "Two")
+
+	if v := call(b, "PUT", "/v1/sync", map[string]any{"on": false}); v.On || v.Home == "" {
+		t.Errorf("%+v", v)
+	}
+	if v := call(b, "DELETE", "/v1/sync", nil); v.On || v.Home != "" || v.HasKey {
+		t.Errorf("%+v", v)
+	}
+	b.has(t, "Two")
+}
+
+// It saves only over what it read.
+func TestDeviceSyncSavesOver(t *testing.T) {
+	s := newSharing(t, "One")
+	try := func(change func(*config.Config) error) {
+		t.Helper()
+		cfg, was, err := s.read()
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg.Policies[0].Name = "Newer"
+		if err := change(cfg); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.save(cfg, was); !errors.Is(err, homesync.ErrMoved) {
+			t.Error(err)
+		}
+		_, now, _ := s.read()
+		rev, err := s.save(cfg, now)
+		if err != nil {
+			t.Error(err)
+		}
+		if _, now, _ := s.read(); now != rev {
+			t.Error("the name of what it saved")
+		}
+	}
+	o, _ := NewOffline(s.path, NewLog(t.Logf))
+	try(o.SetConfig)
+	_, was, _ := s.read()
+	d, err := s.Starting(func() (*Daemon, error) { return Start(s.path, newWatchSys(), t.Logf) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(d.Close)
+	cfg, _, _ := s.read()
+	if _, err := s.save(cfg, was); !errors.Is(err, homesync.ErrMoved) {
+		t.Error("routing began meanwhile:", err)
+	}
+	try(d.SetConfig)
+	_, was, _ = s.read()
+	d.Close()
+	if _, err := s.save(cfg, was); !errors.Is(err, homesync.ErrMoved) {
+		t.Error("routing ended meanwhile:", err)
+	}
+	s.Ended(d)
+	if _, err := s.save(cfg, was); !errors.Is(err, homesync.ErrMoved) {
+		t.Error(err)
+	}
+}
+
+func TestDeviceSyncPaths(t *testing.T) {
+	s := newSharing(t)
+	h := s.Over(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusTeapot) }))
+	for path, ours := range map[string]bool{"/v1/sync": true, "/v1/sync/nothing": true, "/v1/sync/homes": true, "/v1/sync/home": false, "/v1/sync/home/pair": false, "/v1/syncs": false, "/v1/status": false} {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest("GET", path, nil))
+		if (w.Code != http.StatusTeapot) != ours {
+			t.Errorf("%s: %d", path, w.Code)
+		}
+	}
+}
+
+// Away from home the way is the tunnel to the home device, and no other.
+func TestDeviceSyncAway(t *testing.T) {
+	key := base64.StdEncoding.EncodeToString([]byte(strings.Repeat("k", 32)))
+	other := base64.StdEncoding.EncodeToString([]byte(strings.Repeat("o", 32)))
+	conf := func(peer string) string {
+		return "[Interface]\nPrivateKey = " + key + "\nAddress = 10.9.0.2/32\n[Peer]\nPublicKey = " + peer + "\nAllowedIPs = 0.0.0.0/0\nEndpoint = 127.0.0.1:1\n"
+	}
+	home, work := &tunnelTo{dns: []netip.Addr{netip.MustParseAddr("10.9.0.1"), netip.MustParseAddr("1.1.1.1"), netip.MustParseAddr("fd00::1")}}, &tunnelTo{}
+	d := &Daemon{tunnels: map[string]running{"home": home, "work": work}, cfg: &config.Config{Tunnels: []config.Tunnel{
+		{ID: "off", Type: config.TypeWireGuard, Conf: conf(key)}, {ID: "work", Type: config.TypeWireGuard, Conf: conf(other)}, {ID: "home", Type: config.TypeWireGuard, Conf: conf(key)}}}}
+	if d.tunnelTo(synchome.Tunnels{WireGuardKey: key}) != running(home) || d.tunnelTo(synchome.Tunnels{}) != nil || d.tunnelTo(synchome.Tunnels{ServerPin: key}) != nil {
+		t.Error("the tunnel to the home device")
+	}
+	for addr, want := range map[string]string{
+		"192.168.1.5:7447": "[192.168.1.5:7447 10.9.0.1:7447]", "pc.local:7448": "[10.9.0.1:7448]", "10.9.0.1:7447": "[10.9.0.1:7447]", "nothing": "[]"} {
+		var got []string
+		for _, a := range homeAddrs(addr, home) {
+			got = append(got, a.String())
+		}
+		if s := "[" + strings.Join(got, " ") + "]"; s != want {
+			t.Errorf("%s: %s", addr, s)
+		}
+	}
+}

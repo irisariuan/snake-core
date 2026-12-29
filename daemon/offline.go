@@ -24,12 +24,17 @@ import (
 // look at and change.
 type Offline struct {
 	path string
-	mu   sync.Mutex
 	asn  asnLists // what a running helper downloaded (asn.go)
 	log  *Log
 	// ext guards which extensions may run (extensions.go).
 	ext *keep.File
+	// Devices hears of what is saved (nil: nobody does).
+	Devices *DeviceSync
 }
+
+// settingsMu orders the changes of the settings while nothing is routed: each
+// comes from what the one before saved.
+var settingsMu sync.Mutex
 
 // NewOffline checks that the configuration at path can be read. log is
 // what it shows as the log.
@@ -59,8 +64,8 @@ func (o *Offline) Handler() http.Handler { return handler(o) }
 
 // Config returns the saved configuration.
 func (o *Offline) Config() *config.Config {
-	o.mu.Lock()
-	defer o.mu.Unlock()
+	settingsMu.Lock()
+	defer settingsMu.Unlock()
 	cfg, err := config.Load(o.path)
 	if err != nil {
 		return config.Default()
@@ -70,8 +75,8 @@ func (o *Offline) Config() *config.Config {
 
 // SetConfig validates and saves a configuration.
 func (o *Offline) SetConfig(cfg *config.Config) error {
-	o.mu.Lock()
-	defer o.mu.Unlock()
+	settingsMu.Lock()
+	defer settingsMu.Unlock()
 	s, err := readFollowStore(o.path)
 	if err != nil {
 		return err

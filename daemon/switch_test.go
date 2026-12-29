@@ -50,6 +50,9 @@ func TestSwitchStopped(t *testing.T) {
 	if w := do("GET", "/v1/dns/lists", ""); w.Code != 200 {
 		t.Fatalf("the built-in DNS lists while stopped: %d", w.Code)
 	}
+	if w := do("GET", "/v1/sync", ""); SyncsDevices() != (w.Code == 200) {
+		t.Fatalf("the sync while stopped: %d %s", w.Code, w.Body)
+	}
 	if w := do("GET", "/v1/records", ""); w.Code != http.StatusServiceUnavailable {
 		t.Fatalf("records while stopped: %d", w.Code)
 	}
