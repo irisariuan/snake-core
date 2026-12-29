@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"net/http"
 	"net/netip"
@@ -88,7 +89,7 @@ func (o *Offline) SetConfig(cfg *config.Config) error {
 	return o.saveLocked(cfg, s, s.Routers)
 }
 
-// settingsAt is the saved settings, named by what is in the file: something else
+// settingsAt is the saved settings, named by the file (fileRevision): something else
 // may change them too (DeviceSync).
 func (o *Offline) settingsAt() (*config.Config, string, error) {
 	settingsMu.Lock()
@@ -99,8 +100,8 @@ func (o *Offline) settingsAt() (*config.Config, string, error) {
 // savedLocked is settingsAt with settingsMu held.
 func (o *Offline) savedLocked() (_ *config.Config, _ string, err error) {
 	defer caught(o.log.Logf, "reading the settings", &err)
-	b, err := os.ReadFile(o.path)
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+	rev, err := fileRevision(o.path)
+	if err != nil {
 		return nil, "", err
 	}
 	cfg, err := config.Load(o.path)
@@ -108,12 +109,27 @@ func (o *Offline) savedLocked() (_ *config.Config, _ string, err error) {
 		// What is wrong may name what is in them.
 		return nil, "", errors.New("the settings of this device cannot be read")
 	}
-	return cfg, fileRevision(b), nil
+	return cfg, rev, nil
 }
 
-func fileRevision(b []byte) string {
-	sum := sha256.Sum256(b)
-	return hex.EncodeToString(sum[:])
+// fileRevision names what is in the file at path, which may be missing. With the
+// time of the save: apps follow their saves from one revision to the next, so none
+// may come back when a change is undone. settingsMu is held.
+func fileRevision(path string) (string, error) {
+	h := sha256.New()
+	f, err := os.Open(path)
+	if err == nil {
+		defer f.Close()
+		var i fs.FileInfo
+		if i, err = f.Stat(); err == nil {
+			fmt.Fprintln(h, i.ModTime().UnixNano())
+			_, err = io.Copy(h, f)
+		}
+	}
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
 // ConfigAt is Config and its revision.

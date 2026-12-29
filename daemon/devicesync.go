@@ -4,11 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"io/fs"
 	"net"
 	"net/http"
 	"net/netip"
-	"os"
 	"runtime"
 	"slices"
 	"strconv"
@@ -198,11 +196,8 @@ func (x *DeviceSync) revision(v homesync.View) string {
 	}
 	settingsMu.Lock()
 	defer settingsMu.Unlock()
-	b, err := os.ReadFile(x.off.path)
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return ""
-	}
-	return fileRevision(b)
+	rev, _ := fileRevision(x.off.path)
+	return rev
 }
 
 // syncNowWait is how long an app waits for a round: it goes on after that.

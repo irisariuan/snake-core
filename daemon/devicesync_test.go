@@ -325,6 +325,25 @@ func TestStoppedRevisions(t *testing.T) {
 	}
 }
 
+// A change that is undone gives the settings a revision of their own, not the one
+// they had before: apps follow the revisions from save to save.
+func TestStoppedRevisionsDiffer(t *testing.T) {
+	x := NewDeviceSync(saveConfig(t), NewLog(t.Logf))
+	defer x.Close()
+	seen := map[string]bool{}
+	for i := range 6 {
+		cfg, now, err := x.read()
+		if err != nil || seen[now] {
+			t.Fatalf("save %d: revision %q again (%v)", i, now, err)
+		}
+		seen[now] = true
+		cfg.Mode = []string{config.ModeConnected, config.ModeIsolated}[i%2]
+		if _, err := x.save(cfg, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 // A mistake that a policy from another device leads to is an error here.
 func TestDeviceSyncMistake(t *testing.T) {
 	s := newSharing(t, "One")
