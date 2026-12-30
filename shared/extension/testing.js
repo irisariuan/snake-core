@@ -10,6 +10,7 @@
   const has = Object.hasOwn;
   const same = Object.is;
   const define = Object.defineProperty;
+  const protoOf = Object.getPrototypeOf, plain = Object.prototype;
 
   function snake_ask(what, ...values) {
     let r;
@@ -28,10 +29,18 @@
     return s.length > 200 ? s.substring(0, 200) + "..." : s;
   }
 
+  // What a Map or a Date holds is not in its names.
+  function snake_plain(v) {
+    const p = protoOf(v);
+    if (!list(v) && p !== null && p !== plain) throw new TypeError("only values, lists and plain objects can be compared");
+  }
+
   // The same values, whatever the order of the names. One that is undefined is
   // as good as none.
   function snake_alike(a, b) {
     if (same(a, b) || a === b) return true;
+    if (typeof a === "object" && a !== null) snake_plain(a);
+    if (typeof b === "object" && b !== null) snake_plain(b);
     if (typeof a !== "object" || typeof b !== "object" || a === null || b === null || list(a) !== list(b)) return false;
     if (list(a)) {
       if (a.length !== b.length) return false;
@@ -51,13 +60,15 @@
     if (!v) throw new Error(because(note) + "expected something true, got " + snake_show(v));
   }
   function snake_throws(f, part) {
-    let e;
+    if (typeof f !== "function") throw new TypeError("write it as in throws(() => x.request({ ... }))");
+    let e, threw = false;
     try {
       f();
     } catch (x) {
       e = x;
+      threw = true;
     }
-    if (e === undefined) throw new Error("expected an error, got none");
+    if (!threw) throw new Error("expected an error, got none");
     const m = text(e && e.message !== undefined ? e.message : e);
     if (part !== undefined && !m.includes(text(part))) throw new Error("expected an error with " + snake_show(text(part)) + ", got " + snake_show(m));
   }
@@ -66,19 +77,23 @@
   }
 
   // Headers as Snake has them, and as a script gets them.
-  function several(h) {
+  function snake_several(h) {
     const out = { __proto__: null };
-    for (const k of keys(h ?? {})) out[k] = (list(h[k]) ? h[k] : [h[k]]).map(text);
+    for (const k of keys(h ?? {})) {
+      if (h[k] !== undefined && h[k] !== null) out[k] = (list(h[k]) ? h[k] : [h[k]]).map(text);
+    }
     return out;
   }
-  function single(m) {
+  function snake_single(m) {
     if (m === "block") return m;
     const h = { __proto__: null };
     for (const k of keys(m.headers)) h[k] = m.headers[k].length === 1 ? m.headers[k][0] : m.headers[k];
     m.headers = h;
     return m;
   }
-  const headed = (m) => stringify({ ...m, headers: several(m && m.headers) });
+  function snake_headed(m) {
+    return stringify({ ...m, headers: snake_several(m && m.headers) });
+  }
 
   const storage = (area) => Object.freeze({
     get: function snake_get(name) { return snake_ask("get", area, text(name)); },
@@ -88,15 +103,18 @@
   const own = storage("");
   const x = Object.freeze({
     connection: function snake_connection(c) { return snake_ask("connection", stringify(c ?? {})); },
-    request: function snake_request(r) { return single(snake_ask("request", headed(r))); },
-    answer: function snake_answer(a) { return single(snake_ask("answer", headed(a))); },
+    request: function snake_request(r) { return snake_single(snake_ask("request", snake_headed(r))); },
+    answer: function snake_answer(a) { return snake_single(snake_ask("answer", snake_headed(a))); },
     message: function snake_message(m) { snake_ask("message", stringify(m ?? {})); },
-    arrived: function snake_arrived(a) { snake_ask("arrived", headed(a)); },
+    arrived: function snake_arrived(a) {
+      if (a && a.body === null) throw new TypeError("an answer that is not text comes as an error: give it error, not a body");
+      snake_ask("arrived", snake_headed(a));
+    },
     downloaded: function snake_downloaded(d) { snake_ask("downloaded", stringify(d ?? {})); },
     close: function snake_close(door) { snake_ask("close", text(door)); },
     shared: function snake_shared(name) { return storage(text(name)); },
     storage: own,
-    get requests() { return snake_ask("requests").map(single); },
+    get requests() { return snake_ask("requests").map(snake_single); },
     get sent() { return snake_ask("sent"); },
     get log() { return snake_ask("logged"); },
   });
@@ -116,7 +134,7 @@
   give("throws", snake_throws);
   give("log", snake_log);
 
-  return (what, i) => {
+  return function snake_run(what, i) {
     begun = true;
     if (what === "names") return stringify(tests.map((t) => t.name));
     const v = tests[i].f(x);

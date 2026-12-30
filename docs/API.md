@@ -262,7 +262,8 @@ so do that too if you are not sure.
 ### Test an extension
 
 The tests are a script too: [RULES.md](../RULES.md#test-an-extension) says how to write
-it. The call takes 13 seconds at most, and one runs at a time.
+it. The call takes 13 seconds at most. One runs at a time: another gets an `error` of the
+kind `busy` at once.
 
 ```json
 {"tests": [

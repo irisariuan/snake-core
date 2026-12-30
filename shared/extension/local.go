@@ -145,11 +145,17 @@ func (l *Local) begin(j job) func() reply {
 			room, do := l.once, l.look
 			if j.Function == onTests {
 				room, do = l.tests, func(j job) reply { return runTests(j.Code, *j.Body, l.limits) }
-			}
-			select {
-			case room <- struct{}{}:
-			case <-timer.C:
-				return late()
+				select {
+				case room <- struct{}{}:
+				default: // they take too long to wait for
+					return reply{Err: &Error{Kind: Busy, Message: "other tests are running: try again when they are done"}}
+				}
+			} else {
+				select {
+				case room <- struct{}{}:
+				case <-timer.C:
+					return late()
+				}
 			}
 			go func() {
 				defer func() { <-room }()

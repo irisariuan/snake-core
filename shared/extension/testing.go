@@ -42,12 +42,16 @@ const (
 	// testTime is for one test with all that it asks, runTime for all.
 	testTime = 2 * time.Second
 	runTime  = 10 * time.Second
-	// testName and testTexts are the most bytes of a name, and of all
+	// testName and testTexts are the most bytes of a name, and of all names,
 	// messages and logs together. In JSON each can become six, and all has to
-	// fit in a frame.
+	// fit in a frame: one that is too long ends the process.
 	testName  = 100
 	testTexts = 48 << 10
 	testLogs  = 200 // lines of a test
+	// aLine is what a line takes of testTexts besides its own bytes, and aCall
+	// what a request or a message takes of bench.room besides its texts.
+	aLine = 4
+	aCall = 200
 )
 
 // TestResult is what came of one test.
@@ -113,6 +117,9 @@ func runTests(code, tests string, limits Limits) reply {
 	run := testRun{code: code, tests: tests, limits: limits, left: testTexts}
 	t := run.all()
 	b := string(encode(t))
+	if len(b) > 2*limits.Body { // see live.read. testTexts keeps it from that
+		return reply{Err: &Error{Kind: Answer, Message: "what the tests wrote is too long"}}
+	}
 	return reply{Body: &b}
 }
 
@@ -134,9 +141,10 @@ func (r *testRun) cut(s string) string {
 
 func (r *testRun) lines(all []string) (out []string) {
 	for _, l := range all {
-		if r.left == 0 {
+		if r.left <= aLine {
 			break
 		}
+		r.left -= aLine
 		out = append(out, r.cut(l))
 	}
 	return out
@@ -181,11 +189,11 @@ func (r *testRun) all() (out Tested) {
 		if len(name) > testName {
 			name = strings.ToValidUTF8(name[:testName], "") + "..."
 		}
-		one := TestResult{Name: name}
+		one := TestResult{Name: r.cut(name)}
 		var err *Error
 		limit := min(testTime, runTime-time.Since(began))
 		if s == nil && limit > 0 {
-			// The one before ended its engine.
+			// The one before failed.
 			var now []string
 			if s, now, err = r.load(); err == nil && len(now) != len(names) {
 				err = &Error{Kind: Code, Message: "the tests are others each time they are read"}
@@ -202,7 +210,9 @@ func (r *testRun) all() (out Tested) {
 		}
 		if one.Passed = err == nil; err != nil {
 			one.Message, one.Line, one.Column = r.cut(err.Message), err.Line, err.Column
-			if err.Kind != Code && s != nil {
+			// Also after an error of its own: what it left in promises would
+			// run in the next one.
+			if s != nil {
 				s.close()
 				s = nil
 			}
@@ -253,13 +263,26 @@ func (s *script) test(limit time.Duration, i int) *Error {
 		start := time.Now()
 		_, err := s.call(limit, start, "test", i)
 		if err == nil {
-			err = s.jobs(limit, start)
+			err = s.promises(limit, start)
 		}
 		if err != nil {
 			err.Message = strings.TrimPrefix(err.Message, "Error: ") // one that testing.js made
 		}
 		return err
 	})
+}
+
+// promises runs what a test left to promises, to say that it does not count.
+func (s *script) promises(limit time.Duration, start time.Time) *Error {
+	s.vm.SetEvalTimeout(max(limit-time.Since(start), time.Nanosecond))
+	n, err := s.vm.ExecutePendingJobs()
+	if e := s.failed(err, start, limit); e != nil {
+		return e
+	}
+	if n > 0 {
+		return &Error{Kind: Code, Message: "promises cannot be used: nothing in a test waits for them"}
+	}
+	return nil
 }
 
 // bench is what stands around the extension in one test.
@@ -272,7 +295,7 @@ type bench struct {
 	run    [2]*script // as in loaded
 	calls  []call
 	sent   []send
-	heavy  int      // bytes in these two
+	heavy  int      // of room, by these two
 	logged []string // by the extension
 	lines  []string // by both
 }
@@ -280,6 +303,10 @@ type bench struct {
 func newBench(code string, limits Limits, wishes []Wish) *bench {
 	return &bench{code: code, limits: limits, wishes: wishes, closed: map[string]bool{}, stores: newStores(limits)}
 }
+
+// room is for what the extension wants to send, in bytes. A test gets all of it
+// at once, as a copy.
+func (b *bench) room() int { return b.limits.Store + TextLimit }
 
 // end leaves the lines.
 func (b *bench) end() {
@@ -346,15 +373,20 @@ func (b *bench) ask(q question) (reply, error) {
 		b.write([]string{notSaved}, true)
 	}
 	for _, c := range r.did.Calls {
-		b.heavy += len(c.URL) + len(c.Note)
+		b.heavy += aCall + len(c.URL) + len(c.Note)
+		for name, values := range c.Headers {
+			for _, v := range values {
+				b.heavy += aLine + len(name) + len(v)
+			}
+		}
 		if c.Body != nil {
 			b.heavy += len(*c.Body)
 		}
 	}
 	for _, m := range r.did.Sends {
-		b.heavy += len(m.Text)
+		b.heavy += aCall + len(m.Text)
 	}
-	if b.heavy > b.limits.Stores || len(b.calls)+len(b.sent) > valuesMost {
+	if b.heavy > b.room() {
 		return r, errors.New("the extension sends too much for one test")
 	}
 	b.calls, b.sent = append(b.calls, r.did.Calls...), append(b.sent, r.did.Sends...)
@@ -401,7 +433,11 @@ func (b *bench) call(args []any) (any, error) {
 		if err != nil {
 			return nil, err
 		}
-		return string(encode(v)), nil
+		var out strings.Builder
+		e := json.NewEncoder(&out)
+		e.SetEscapeHTML(false) // six bytes for one
+		err = e.Encode(v)
+		return out.String(), err
 	}
 	if text(0) == "log" {
 		l := text(1)
@@ -610,7 +646,7 @@ func (b *bench) arrives(text string) error {
 			return err
 		}
 	}
-	_, err := b.ask(arrivedQuestion(a.Note, Arrival{a.URL, a.Status, a.Headers, a.Body}, a.Error))
+	_, err := b.ask(arrivedQuestion(a.Note, Arrival{a.URL, a.Status, Clean(Message{Headers: a.Headers}).Headers, a.Body}, a.Error))
 	return err
 }
 
@@ -656,14 +692,14 @@ func (b *bench) area(name string) (string, error) {
 // shut closes doors: one, as in "shared ads", or all of a kind. As on a
 // device, the code then runs anew.
 func (b *bench) shut(door string) error {
-	door = strings.Join(strings.Fields(door), " ")
+	door = match.ExtensionKey(strings.Join(strings.Fields(door), " "))
 	found := false
 	for _, w := range b.wishes {
 		names := []string{w.Door, w.Kind, w.Kind + " " + w.Name}
 		if w.Kind == WishTo || w.Kind == WishFrom {
 			names = append(names, "message", "message "+w.Kind+" "+w.Name)
 		}
-		if w.Kind != WishExcept && slices.Contains(names, door) {
+		if w.Kind != WishExcept && slices.ContainsFunc(names, func(n string) bool { return match.ExtensionKey(n) == door }) {
 			b.closed[w.Door], found = true, true
 		}
 	}

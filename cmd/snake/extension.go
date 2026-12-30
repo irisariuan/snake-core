@@ -74,9 +74,9 @@ func extensionCmd(args []string) error {
 		for _, t := range out.Tests {
 			if t.Passed {
 				fmt.Println("ok    " + line(t.Name))
-				continue
+			} else {
+				fmt.Printf("FAIL  %s\n      %s\n", line(t.Name), where(t.problem))
 			}
-			fmt.Printf("FAIL  %s\n      %s\n", line(t.Name), where(t.problem))
 			for _, l := range t.Log {
 				fmt.Println("      | " + line(l))
 			}

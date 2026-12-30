@@ -20,7 +20,11 @@ func TestMain(m *testing.M) {
 	case "":
 		os.Exit(m.Run())
 	case "serve":
-		if Serve(os.Stdin, os.Stdout, roomy) != nil {
+		limits := roomy
+		if os.Getenv("SNAKE_TEST_LIMITS") == "phone" {
+			limits = Phone
+		}
+		if Serve(os.Stdin, os.Stdout, limits) != nil {
 			os.Exit(1)
 		}
 	case "hang":

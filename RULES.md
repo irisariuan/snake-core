@@ -242,63 +242,6 @@ finally:route:help.example
 | `else:` | what to do while it does not (can be left out) |
 | `finally:` | what to do either way, for sites the branch before it does not have (can be left out) |
 
-### Test an extension
-
-Tests are a second script, which asks the extension made-up questions and looks at what
-it answers. Run them with `snake extension test work-hours.js`
-([COMMAND.md](docs/COMMAND.md#test-an-extension)) or by the
-[API](docs/API.md#test-an-extension). The apps have no page for them yet.
-
-```
- tests ── x.connection({…}) ──▶ your extension ──▶ true, "block", …
-   │                                 │
-   └── x.storage, x.requests ◀── stand-ins for storage, network and messages
-```
-
-```js
-test("takes the site in working hours", (x) => {
-  equal(x.connection({ names: ["example.com"], hour: 10 }), true);
-  equal(x.connection({ names: ["example.com"], hour: 20 }), false);
-});
-test("removes the header", (x) => {
-  const r = x.request({ url: "https://example.com/", headers: { "x-tracking": "1" } });
-  equal(r.headers["x-tracking"], undefined);
-});
-test("reads the list", (x) => {        // code with @storage and @download
-  x.downloaded({ name: "list", body: "a.example" });
-  equal(x.storage.get("list"), "a.example");
-});
-test("counts", (x) => {                // code with @network and @message
-  x.message({ from: "reader", text: "hi" });
-  equal(x.requests[0].body, "hi");
-  x.arrived({ note: "count", body: "ok" });
-  equal(x.sent, [{ to: "sorter", text: "ok" }]);
-});
-```
-
-`x` is the extension, new for each test: nothing is left of the one before.
-
-| In a test | What it does |
-|---|---|
-| `x.connection({names, address, port, protocol, app, apps, device, network, lookup, hour, minute, weekday})` | gives back `true`, `false`, `"block"` or the word. What you leave out is port 443, `"tcp"`, Monday 12:00, else empty |
-| `x.request({url, method, headers, body})`, `x.answer({url, method, status, headers, body})` | gives back the message as it goes on, or `"block"`. One from `reply(...)` has `replied: true`. `body: null` stands for one that the script does not get |
-| `x.message({from, text})`, `x.downloaded({name, body})`, `x.arrived({note, status, headers, body, error})` | tells the extension something. An answer is for the last request with that `note`, unless it has a `url` |
-| `x.storage`, `x.shared("ads")` | its storages, with `get`, `set` and `names`. They begin empty |
-| `x.requests`, `x.sent`, `x.log` | what it wanted to request and send, and the lines it logged, so far |
-| `x.close("network")` | closes a door: `"storage"`, `"shared ads"`, `"message to sorter"`, ... All are open at first |
-| `equal(got, want)`, `ok(value)`, `throws(() => ..., "part of the error")` | fails the test if it is not so. A note for the message can stand last in the first two |
-| `log(...)` | writes a line under the test |
-
-An error of the extension fails the test, unless `throws` expects it. Its limits, doors
-and the checks of its answers are the real ones of this device. Not so in a test:
-
-- nothing waits for the network, and requests go nowhere: a test gives the answers itself
-- the limits by the minute, and the network that closes when an extension could know more
-  than you were told
-- `new Date()` in the code is the real time; `hour`, `minute` and `weekday` are the test's
-
-One test has 2 seconds, all together 10, and there are 200 at most.
-
 ### Options
 
 | Option | Goes with | Values | What it says |
@@ -611,6 +554,67 @@ name. No extension is asked about it. Snake adds nothing that says who you are.
 | an answer or a download | 256 KB of text | 1 MB of text |
 | requests | 30 a minute, 4 at once, each with an address of 8 KB, 16 KB of headers and 1 KB of `note` at most | the same |
 | messages | 60 a minute, 64 KB each | the same |
+
+### Test an extension
+
+Tests are a second script, which asks the extension made-up questions and looks at what
+it answers. Run them with `snake extension test work-hours.js`
+([COMMAND.md](docs/COMMAND.md#test-an-extension)) or by the
+[API](docs/API.md#test-an-extension). The apps have no page for them yet.
+
+```
+ tests ── x.connection({…}) ──▶ your extension ──▶ true, "block", …
+   │                                 │
+   └── x.storage, x.requests ◀── stand-ins for storage, network and messages
+```
+
+```js
+test("takes the site in working hours", (x) => {
+  equal(x.connection({ names: ["example.com"], hour: 10 }), true);
+  equal(x.connection({ names: ["example.com"], hour: 20 }), false);
+});
+test("removes the header", (x) => {
+  const r = x.request({ url: "https://example.com/", headers: { "x-tracking": "1" } });
+  equal(r.headers["x-tracking"], undefined);
+});
+test("reads the list", (x) => {        // code with @storage and @download
+  x.downloaded({ name: "list", body: "a.example" });
+  equal(x.storage.get("list"), "a.example");
+});
+test("counts", (x) => {                // code with @network and @message
+  x.message({ from: "reader", text: "hi" });
+  equal(x.requests[0].body, "hi");
+  x.arrived({ note: "count", body: "ok" });
+  equal(x.sent, [{ to: "sorter", text: "ok" }]);
+});
+```
+
+`x` is the extension, new for each test: nothing is left of the one before.
+
+| In a test | What it does |
+|---|---|
+| `x.connection({names, address, port, protocol, app, apps, device, network, lookup, hour, minute, weekday})` | gives back `true`, `false`, `"block"` or the word. What you leave out is port 443, `"tcp"`, Monday 12:00, else empty |
+| `x.request({url, method, headers, body})`, `x.answer({url, method, status, headers, body})` | gives back the message as it goes on, or `"block"`. One from `reply(...)` has `replied: true`. `body: null` stands for one that the script does not get |
+| `x.message({from, text})`, `x.downloaded({name, body})`, `x.arrived({note, status, headers, body, error})` | tells the extension something. An answer is for the last request with that `note`, unless it has a `url` |
+| `x.storage`, `x.shared("ads")` | its storages, with `get`, `set` and `names`. They begin empty |
+| `x.requests`, `x.sent`, `x.log` | what it wanted to request and send, and the lines it logged, so far |
+| `x.close("network")` | closes a door: `"storage"`, `"shared ads"`, `"message to sorter"`, ... All are open at first |
+| `equal(got, want)`, `ok(value)`, `throws(() => ..., "part of the error")` | fails the test if it is not so. A note for the message can stand last in the first two |
+| `log(...)` | writes a line under the test |
+
+An error of the extension fails the test, unless `throws` expects it. Its limits, doors
+and the checks of its answers are the real ones of this device. Not so in a test:
+
+- requests go nowhere: a test gives the answers itself
+- the limits by the minute, and the network that closes when an extension could know more
+  than you were told
+- a request or answer for which the code has no function: here that is an error, in real
+  use it passes as it is
+- `new Date()` in the code is the real time; `hour`, `minute` and `weekday` are the test's
+
+One test has 2 seconds, all together 10, and there are 200 at most. Promises and `async`
+cannot be used in tests. What an extension sends in one test can take as much room as one
+storage.
 
 ### Options
 

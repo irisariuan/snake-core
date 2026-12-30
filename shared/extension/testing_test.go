@@ -130,14 +130,15 @@ test("requests and messages", (x) => {
   throws(() => x.message({ from: "other", text: "" }), "does not ask");
 });
 test("closed doors", (x) => {
-  x.close("storage");
+  x.close("STORAGE");
   x.downloaded({ name: "list", body: "a.example" });
   equal(x.connection({ names: ["a.example"] }), false);
   equal(x.shared("ads").names(), ["from"]);
   x.close("network");
   x.message({ from: "reader", text: "hi" });
   equal(x.requests, []);
-  x.close("message from reader");
+  x.close("message from Reader");
+  x.close("shared ads");
   throws(() => x.message({ from: "reader", text: "" }), "closed");
 });`, 4)
 }
@@ -246,4 +247,88 @@ func TestTestTime(t *testing.T) {
 	if n.Load() != 1 {
 		t.Error("the process was ended")
 	}
+}
+
+func TestTestMistakes(t *testing.T) {
+	tested(t, `
+// @network a.example
+function request(r) { r.headers["x-seen"] = Object.keys(r.headers).join() }
+function arrived(a) { log(a.headers["content-type"]) }`, `
+test("no function", () => { throws(5) });
+test("no Map", () => { equal(new Map([[1, 2]]), new Map()) });
+test("no Date", () => { equal([new Date(1)], [new Date(2)]) });
+test("promise", () => { Promise.resolve().then(() => equal(1, 2)) });
+test("left behind", async (x) => { await 0; for (;;); });
+test("after it", () => {});
+test("big", (x) => {
+  x.request({ url: "https://a.example/", body: 1n });
+});
+test("headers", (x) => {
+  equal(x.request({ url: "https://a.example/", headers: { a: undefined, b: null, c: 1 } }).headers["x-seen"], "c");
+  x.arrived({ url: "https://a.example/", headers: { "Content-Type": "text/plain" } });
+  equal(x.log, ["text/plain"]);
+  throws(() => x.arrived({ url: "https://a.example/", body: null }), "error");
+  equal({ __proto__: null, a: [1] }, { a: [1], b: undefined });
+});`, func(t *testing.T, out Tested) {
+		if out.Err != nil || len(out.Tests) != 8 {
+			t.Fatalf("%+v %v", out, out.Err)
+		}
+		for i, w := range []struct {
+			line int
+			part string
+		}{{2, "write it as"}, {3, "plain"}, {4, "plain"}, {0, "promises"}, {0, "async"}, {}, {9, ""}, {}} {
+			one := out.Tests[i]
+			if one.Passed != (w == struct {
+				line int
+				part string
+			}{}) || !strings.Contains(one.Message, w.part) || one.Line != w.line {
+				t.Errorf("%+v, want %+v", one, w)
+			}
+		}
+	})
+}
+
+// What an extension sends and tests write has an end, so that the process that
+// real extensions share goes on.
+func TestTestMuch(t *testing.T) {
+	var n atomic.Int32
+	e := NewProcess(Phone, func() (Worker, error) {
+		t.Setenv("SNAKE_TEST_LIMITS", "phone")
+		return worker(t, "serve", &n)()
+	})
+	defer e.Close()
+	h := NewHost(e, Phone, nil)
+	out := h.Test(`
+// @network a.example
+// @message from a
+function message() { for (let i = 0; i < 8; i++) network.send({ url: "https://a.example/", headers: { a: "<".repeat(16000) } }) }`,
+		`test("much", (x) => { for (;;) { x.message({ from: "a", text: "" }); x.requests; } })`)
+	if out.Err != nil || !strings.Contains(out.Tests[0].Message, "too much for one test") {
+		t.Errorf("%+v %v", out, out.Err)
+	}
+	out = h.Test("", `for (let i = 0; i < 200; i++) test("\u0001".repeat(100), () => {
+  if (i === 0) for (let j = 0; j < 9; j++) log("\u0001".repeat(1999));
+  for (let j = 0; j < 200; j++) log("");
+})`)
+	if out.Err != nil || len(out.Tests) != 200 {
+		t.Errorf("%d %v", len(out.Tests), out.Err)
+	}
+	if n.Load() != 1 {
+		t.Error("the process was ended")
+	}
+}
+
+func TestTestBusy(t *testing.T) {
+	both(t, func(t *testing.T, e Engine) {
+		h := NewHost(e, roomy, nil)
+		done := make(chan Tested)
+		go func() { done <- h.Test("", `test("a", () => { for (;;); })`) }()
+		time.Sleep(700 * time.Millisecond)
+		if out := h.Test("", `test("a", () => {})`); KindOf(out.Err) != Busy {
+			t.Errorf("%+v", out)
+		}
+		if out := <-done; out.Err != nil {
+			t.Error(out.Err)
+		}
+	})
 }
