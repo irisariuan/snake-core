@@ -12,7 +12,7 @@ func TestExtensionCommand(t *testing.T) {
 	code, tests := filepath.Join(dir, "a.js"), filepath.Join(dir, "a.test.js")
 	os.WriteFile(code, []byte("CODE"), 0o600)
 	try := func(answer string, args ...string) (out string, err error, all []string) {
-		t.Run("", func(t *testing.T) { // Windows takes the name of the pipe once at a time
+		t.Run("", func(t *testing.T) {
 			calls := startLog(t, map[string]string{"POST /v1/extensions/test": answer})
 			out, err = snake(t, append([]string{"extension", "test"}, args...)...)
 			all = calls()
