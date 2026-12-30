@@ -436,3 +436,22 @@ func BenchmarkConnection(b *testing.B) {
 		askConn(s, Connection{Names: []string{"a.corp.example"}, Address: "192.0.2.1", Port: 443, Protocol: "tcp", Hour: 10})
 	}
 }
+
+// Where there is no room even for what Snake puts around the code, that is an
+// error and no more.
+func TestNoRoomToStart(t *testing.T) {
+	for _, memory := range []int{1 << 10, 50 << 10, 100 << 10, 150 << 10} {
+		l := roomy
+		l.Memory = memory
+		s, _, err := load("function connection() {}", l, nothing{}, access{})
+		if err == nil {
+			s.close()
+		}
+		if out := runTests("", `test("a", () => {})`, l); out.Body == nil {
+			t.Errorf("%d: %+v", memory, out)
+		}
+		if memory == 1<<10 && KindOf(err) != Stopped {
+			t.Errorf("%d: %v", memory, err)
+		}
+	}
+}

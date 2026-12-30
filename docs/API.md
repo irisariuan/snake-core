@@ -257,6 +257,25 @@ so do that too if you are not sure.
 | `GET /v1/extensions/{name}/storage`, `DELETE /v1/extensions/{name}/storage` | | What it stored |
 | `POST /v1/extensions/cloud` | | Brings its storage together with the one in iCloud |
 | `POST /v1/extensions/check`, `POST /v1/extensions/try` | | Checks code, and tries it without any effect |
+| `POST /v1/extensions/test` | | `{"code", "tests"}`: runs tests of the code without any effect, see [below](#test-an-extension) |
+
+### Test an extension
+
+The tests are a script too: [RULES.md](../RULES.md#test-an-extension) says how to write
+it. The call takes 13 seconds at most. One runs at a time: another gets an `error` of the
+kind `busy` at once.
+
+```json
+{"tests": [
+  {"name": "blocks ads", "passed": true},
+  {"name": "leaves pages alone", "passed": false, "message": "expected \"a\", got \"b\"",
+   "line": 7, "column": 3, "log": ["what the test and the extension wrote"]}
+]}
+```
+
+If nothing could run, `tests` is empty and `error` says why: `{"kind", "message", "line",
+"column"}`. With `"in_code": true` the error is in the extension's code, else in the
+tests. The answer has status 200 in each of these cases, also when tests fail.
 
 ## Browser
 

@@ -38,6 +38,9 @@ type job struct {
 // one, for the first run of the code, and for the answer. Several questions
 // come at once when a page opens; most take microseconds.
 func (j job) wait(l Limits) time.Duration {
+	if j.Function == onTests {
+		return runTime + 3*time.Second
+	}
 	if j.Once {
 		return 2 * (l.Start + l.time(j.Function))
 	}
@@ -53,6 +56,7 @@ type Local struct {
 	closed bool
 	all    map[uint64]*loaded
 	once   chan struct{} // holds one for each look that runs
+	tests  chan struct{} // the same for tests: they take long, and looks go on
 }
 
 // loaded is an extension with its two running scripts. Questions about
@@ -66,7 +70,7 @@ type loaded struct {
 
 // NewLocal makes an engine with these limits for each extension.
 func NewLocal(limits Limits) *Local {
-	return &Local{limits: limits, all: map[uint64]*loaded{}, once: make(chan struct{}, 2)}
+	return &Local{limits: limits, all: map[uint64]*loaded{}, once: make(chan struct{}, 2), tests: make(chan struct{}, 1)}
 }
 
 // runner is the goroutine of one script.
@@ -138,14 +142,24 @@ func (l *Local) begin(j job) func() reply {
 		timer := time.NewTimer(wait)
 		defer timer.Stop()
 		if j.Once {
-			select {
-			case l.once <- struct{}{}:
-			case <-timer.C:
-				return late()
+			room, do := l.once, l.look
+			if j.Function == onTests {
+				room, do = l.tests, func(j job) reply { return runTests(j.Code, *j.Body, l.limits) }
+				select {
+				case room <- struct{}{}:
+				default: // they take too long to wait for
+					return reply{Err: &Error{Kind: Busy, Message: "other tests are running: try again when they are done"}}
+				}
+			} else {
+				select {
+				case room <- struct{}{}:
+				case <-timer.C:
+					return late()
+				}
 			}
 			go func() {
-				defer func() { <-l.once }()
-				out <- l.look(j)
+				defer func() { <-room }()
+				out <- do(j)
 			}()
 		}
 		select {

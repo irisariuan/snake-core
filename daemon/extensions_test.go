@@ -261,7 +261,7 @@ func TestExtensionController(t *testing.T) {
 		t.Errorf("the status here: %+v", s)
 	}
 	for _, c := range [][2]string{{"GET", ""}, {"POST", "/My-Work/allow"}, {"DELETE", "/My-Work/allow"}, {"GET", "/My-Work/log"}, {"GET", "/My-Work/lines"},
-		{"DELETE", "/My-Work/log"}, {"POST", "/check"}, {"POST", "/try"}} {
+		{"DELETE", "/My-Work/log"}, {"POST", "/check"}, {"POST", "/try"}, {"POST", "/test"}} {
 		callAPI(t, h, c[0], "/v1/extensions"+c[1], map[string]string{"code": workOnly}, 403, nil)
 	}
 }

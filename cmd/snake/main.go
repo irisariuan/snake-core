@@ -16,6 +16,7 @@
 //	snake test [-app P] [-name N] [-dst A]   where a connection would go
 //	snake lookup <name> [type] [-via W] [-server A]   ask DNS about a name
 //	snake logs [-f]                  what the helper reported; -f keeps following
+//	snake extension test <code.js> [<tests.js>]   run the tests of an extension
 //	snake server …                   be a server for other devices (snake server help)
 //	snake control …                  let paired devices manage this computer (snake control help)
 //	snake computers …                computers this one manages (snake computers help)
@@ -23,7 +24,7 @@
 //
 // -json prints the helper's answer as JSON. -socket or SNAKE_SOCKET
 // names another socket. -on NAME runs the command on a computer this one
-// manages: all but start, stop, control and computers.
+// manages: all but start, stop, extension, control and computers.
 //
 // A browser starts it too, for Snake's extension (package browserlink).
 package main
@@ -118,6 +119,9 @@ const mainUsage = `snake controls the Snake helper.
                                      ask DNS about a name or an address, where
                                      the policies send it unless -via says so
   snake logs [-f]                    what the helper reported lately
+  snake extension test <code.js> [<tests.js>]
+                                     run the tests of an extension; without a name
+                                     they are in code.test.js
   snake server ...                   be a server for other devices
                                      (snake server help lists its commands)
   snake pause [minutes] | resume     let everything go directly for a while
@@ -129,7 +133,7 @@ const mainUsage = `snake controls the Snake helper.
 
 Options before the command: -json, -socket PATH (or SNAKE_SOCKET), and
 -on NAME, which runs the command on a computer this one manages (all but
-start, stop, control and computers).
+start, stop, extension, control and computers).
 `
 
 func usage() { fmt.Fprint(os.Stderr, mainUsage) }
@@ -191,6 +195,8 @@ func run(cmd string, args []string) error {
 		return logs(args)
 	case "pause", "resume":
 		return pause(cmd, args)
+	case "extension":
+		return extensionCmd(args)
 	case "server":
 		return serverCmd(args)
 	case "control":

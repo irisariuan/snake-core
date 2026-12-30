@@ -258,7 +258,7 @@ func healthOf(function string) int {
 func (h *Host) Bodies() (most int, room *Room) { return h.limits.Body, h.bodies }
 
 func (h *Host) message(name, function string, m Message) (Change, error) {
-	m = h.fit(m)
+	m = h.limits.fit(m)
 	var c Change
 	err := h.ask(name, 0, messageQuestion(function, m), true, func(r reply) (e *Error) {
 		if c, e = readChange(function, m, r); e == nil {
@@ -334,7 +334,7 @@ func (h *Host) TryConnection(code string, c Connection) Trial {
 
 // TryMessage asks function request or answer of code that is not in use.
 func (h *Host) TryMessage(code, function string, m Message) Trial {
-	m = h.fit(m)
+	m = h.limits.fit(m)
 	r := h.try(code, messageQuestion(function, m))
 	t := Trial{Log: r.Log}
 	if r.Err != nil {
@@ -532,9 +532,9 @@ func Clean(m Message) Message {
 }
 
 // fit makes m what a script gets, without a body that it does not get.
-func (h *Host) fit(m Message) Message {
+func (l Limits) fit(m Message) Message {
 	m = Clean(m)
-	if m.Body != nil && (len(*m.Body) > h.limits.Body || !utf8.ValidString(*m.Body)) {
+	if m.Body != nil && (len(*m.Body) > l.Body || !utf8.ValidString(*m.Body)) {
 		m.Body = nil
 	}
 	return m

@@ -224,6 +224,8 @@ func (h *Host) commit(id uint64, d deeds) {
 	}
 }
 
+const notSaved = "a value was not saved: the storages are full"
+
 func (h *Host) write(k *known, all []Write) (changed bool) {
 	var good []Write
 	marked, last, grew := map[string]bool{}, map[string]int64{}, map[string]bool{}
@@ -253,7 +255,7 @@ func (h *Host) write(k *known, all []Write) (changed bool) {
 	}
 	for area := range full {
 		h.engine.changed(area)
-		k.lose(h.now(), "a value was not saved: the storages are full")
+		k.lose(h.now(), notSaved)
 		for _, m := range h.marks {
 			k.knows.add(m) // that they are full says something about the others
 		}
@@ -330,9 +332,14 @@ func (h *Host) pass(k *known, s send) {
 		return
 	}
 	to.knows.add(k.knows)
-	h.post(to, question{Function: OnMessage, Body: &s.Text, Head: encode(struct {
+	h.post(to, sentQuestion(k.Name, s.Text), nil)
+}
+
+// sentQuestion tells an extension what another one sent.
+func sentQuestion(from, text string) question {
+	return question{Function: OnMessage, Body: &text, Head: encode(struct {
 		From string `json:"from"`
-	}{k.Name})}, nil)
+	}{from})}
 }
 
 func (q question) size() int {

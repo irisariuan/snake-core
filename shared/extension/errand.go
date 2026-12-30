@@ -185,25 +185,40 @@ func (h *Host) fetch(k *known, c call) {
 
 // arrived tells k what became of a request. h.mu is held.
 func (h *Host) arrived(k *known, note string, a Arrival, err error) {
+	why := ""
+	if err != nil {
+		why, a.Body = short(strings.ToValidUTF8(err.Error(), "\uFFFD")), nil
+	}
+	h.post(k, arrivedQuestion(note, a, why), nil)
+}
+
+// arrivedQuestion tells an extension what came for a request of it, or why
+// nothing did.
+func arrivedQuestion(note string, a Arrival, why string) question {
 	head := struct {
 		URL     string              `json:"url"`
 		Status  int                 `json:"status"`
 		Headers map[string][]string `json:"headers"`
 		Note    string              `json:"note"`
 		Error   string              `json:"error,omitempty"`
-	}{a.URL, a.Status, a.Headers, note, ""}
+	}{a.URL, a.Status, a.Headers, note, why}
 	if head.Headers == nil {
 		head.Headers = map[string][]string{}
-	}
-	if err != nil {
-		head.Error, a.Body = short(strings.ToValidUTF8(err.Error(), "\uFFFD")), nil
 	}
 	b := encode(head)
 	if len(b) > headLimit/2 {
 		head.Headers = map[string][]string{} // it would not take them at all
 		b = encode(head)
 	}
-	h.post(k, question{Function: OnArrived, Head: b, Body: a.Body}, nil)
+	return question{Function: OnArrived, Head: b, Body: a.Body}
+}
+
+// downloadedQuestion tells an extension what a download of it brought.
+func downloadedQuestion(w Wish, body *string) question {
+	return question{Function: OnDownloaded, Body: body, Head: encode(struct {
+		Name string `json:"name"`
+		URL  string `json:"url"`
+	}{w.Name, w.URL})}
 }
 
 // download is a download of an extension and how it goes.
@@ -290,10 +305,7 @@ func (h *Host) bring(k *known, id uint64, d *download, carry Carrier, life conte
 		h.again(d)
 		return
 	}
-	h.post(k, question{Function: OnDownloaded, Body: a.Body, Head: encode(struct {
-		Name string `json:"name"`
-		URL  string `json:"url"`
-	}{d.Name, d.URL})}, func(told error) { // h.mu is not held
+	h.post(k, downloadedQuestion(d.Wish, a.Body), func(told error) { // h.mu is not held
 		h.mu.Lock()
 		defer h.mu.Unlock()
 		if k.id != id {
