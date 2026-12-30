@@ -108,9 +108,9 @@ func wouldChange(function string, m Message, c Change) string {
 	case c.Reply:
 		return fmt.Sprintf("answer %s itself, with status %d", what, after.Status)
 	}
-	var parts []string
+	var parts []string // as the script calls them: they are not translated
 	if after.URL != m.URL {
-		parts = append(parts, "address "+after.URL)
+		parts = append(parts, "url "+after.URL)
 	}
 	if after.Method != m.Method {
 		parts = append(parts, "method "+after.Method)
@@ -129,7 +129,7 @@ func wouldChange(function string, m Message, c Change) string {
 	}
 	for _, name := range slices.Sorted(maps.Keys(names)) {
 		if names[name] {
-			parts = append(parts, "header "+name)
+			parts = append(parts, "headers."+name)
 		}
 	}
 	if after.Body != nil {

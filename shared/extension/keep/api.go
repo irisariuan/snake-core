@@ -68,6 +68,7 @@ type API struct {
 //	GET    PREFIX                -> [View]
 //	GET    PREFIX/{name}/lines   -> {"code","lines"} the code as a person reads it who
 //	                             is asked to allow it, with what changed since "before"
+//	                             "watch": it only watches;
 //	                             "wishes" is what it asks for, "knows" and "say" what it
 //	                             could know then and so send to the network
 //	POST   PREFIX/{name}/allow   {"code","open","told","watch"} the code the person saw and

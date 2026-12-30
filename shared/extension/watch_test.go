@@ -65,7 +65,7 @@ func TestWatch(t *testing.T) {
 		body := "text"
 		for path, want := range map[string]string{
 			"block": "would block the request GET https://b.example/block", "reply": "would answer the request GET https://b.example/reply itself, with status 200",
-			"same": "", "bad": "line 19: Error: no", "x": "would change header a, header b, body of the request GET https://b.example/x",
+			"same": "", "bad": "line 19: Error: no", "x": "would change headers.a, headers.b, body of the request GET https://b.example/x",
 		} {
 			m := Message{URL: "https://b.example/" + path, Method: "GET", Headers: map[string][]string{"a": {"1"}}, Body: &body}
 			c, err := h.Request("w", m)
