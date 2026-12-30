@@ -6,11 +6,13 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/irisariuan/snake-core/shared/content"
 	"github.com/irisariuan/snake-core/shared/extension"
+	"github.com/irisariuan/snake-core/shared/protobuf"
 )
 
 // Protobuf is kept apart from texts, passes unchanged, and no rule is for it.
@@ -353,9 +355,9 @@ func TestProtobufOfExtensions(t *testing.T) {
 	defer host.Close()
 	host.Set([]extension.Source{{Name: "a", Allowed: true, Code: `
 		function change(s) { return s === null ? s : s.replace("snake", "bird").replace("wrong", "\"\nwrong"); }
-		function request(r) { if (r.format) r.body = change(r.body); }
-		function answer(a) { if (a.format) a.body = change(a.body); }
-		function websocket(m) { if (m.format) m.text = change(m.text); }`}})
+		function request(r) { if (r.protobuf) r.protobuf = change(r.protobuf); }
+		function answer(a) { if (a.protobuf) a.protobuf = change(a.protobuf); }
+		function websocket(m) { if (m.protobuf) m.protobuf = change(m.protobuf); }`}})
 	rule := func(dir, where string) content.Rule {
 		return content.Rule{Direction: dir, Where: where, Action: content.Extension, Run: &content.Run{Name: "a"}}
 	}
@@ -397,7 +399,7 @@ func TestProtobufOfExtensions(t *testing.T) {
 		if problem := len(e.Matches) == 2 && strings.Contains(e.Matches[0].Problem, "of the Protobuf body cannot be read"); problem != c.problem {
 			t.Errorf("%q: %+v", c.body, e.Matches)
 		}
-		if m, _, err := e.Message(false); c.body == snake && (err != nil || m.Body == nil || *m.Body != "1: \"bird\"\n") {
+		if m, _, err := e.Message(false); c.body == snake && (err != nil || m.Body == nil || *m.Body != "1: \"bird\"\n" || m.Format != protobuf.Message) {
 			t.Errorf("%+v %v", m, err)
 		}
 	}
@@ -420,12 +422,83 @@ func TestProtobufOfExtensions(t *testing.T) {
 	req, _ = http.NewRequest("GET", "https://a.test/ws", nil)
 	req.Header = http.Header{"Upgrade": {"websocket"}}
 	x.Request(req, "a.test")
-	r := &http.Response{StatusCode: 101, Header: http.Header{"Upgrade": {"websocket"}}, Body: &fakeSite{Reader: strings.NewReader("\x82\x07" + snake + "\x82\x07\x0a\x05wrong\x82\x05snake\x82\x03\xff\xff\xff\x81\x05snake")}}
+	r := &http.Response{StatusCode: 101, Header: http.Header{"Upgrade": {"websocket"}}, Body: &fakeSite{Reader: strings.NewReader("\x82\x07" + snake + "\x82\x26\x0a\x24snake" + strings.Repeat("k", 31) + "\x82\x07\x0a\x05wrong\x82\x05snake\x82\x03\xff\xff\xff\x81\x05snake")}}
 	x.Response(r, "a.test")
-	if b, err := io.ReadAll(r.Body); err != nil || string(b) != "\x82\x06"+bird+"\x82\x07\x0a\x05wrong\x82\x05snake\x82\x03\xff\xff\xff\x81\x05snake" {
+	if b, err := io.ReadAll(r.Body); err != nil || string(b) != "\x82\x06"+bird+"\x82\x25\x0a\x23bird"+strings.Repeat("k", 31)+"\x82\x07\x0a\x05wrong\x82\x05snake\x82\x03\xff\xff\xff\x81\x05snake" {
 		t.Errorf("%q %v", b, err)
 	}
 	if most, room := host.Bodies(); room.Take(t.Context(), extension.Phone.Bodies-most) != nil {
 		t.Error("the room is not given back")
+	}
+}
+
+// What a script does not know of does it no harm, and extensions that come one
+// after the other have the same body.
+func TestProtobufOfOldExtensions(t *testing.T) {
+	h := &Hub{KeepAll: true}
+	h.SetContent(true)
+	defer h.SetContent(false)
+	host := extension.NewHost(extension.NewLocal(extension.Phone), extension.Phone, nil)
+	defer host.Close()
+	host.Set([]extension.Source{
+		{Name: "old", Allowed: true, Code: `
+			function answer(a) { if (a.body !== null) a.body = JSON.stringify(JSON.parse(a.body)); }
+			function websocket(m) { if (m.text !== null) JSON.parse(m.text); }`},
+		{Name: "type", Allowed: true, Code: `function answer(a) { a.headers["content-type"] = "application/octet-stream"; }`},
+		{Name: "new", Allowed: true, Code: `function answer(a) { a.protobuf = a.protobuf.replace("snake", "bird"); }`},
+	})
+	var rules []content.Rule
+	for _, name := range []string{"old", "type", "new"} {
+		rules = append(rules, content.Rule{Direction: "download", Where: content.Whole, Action: content.Extension, Run: &content.Run{Name: name, Block: true}})
+	}
+	rules = append(rules, content.Rule{Direction: "download", Where: content.InMessage, Action: content.Extension, Run: &content.Run{Name: "old", Block: true}})
+	x := Begin(Options{Hub: h, Host: "a.test", Proto: "http/1.1", Rules: compile(rules), Extensions: host})
+	req, _ := http.NewRequest("GET", "https://a.test/x", nil)
+	x.Request(req, "a.test")
+	resp := &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/x-protobuf"}}, Body: io.NopCloser(strings.NewReader("\x0a\x05snake")), ContentLength: 7}
+	if x.Response(resp, "a.test") {
+		t.Fatalf("blocked: %+v", x.ev.Matches)
+	}
+	if b, err := io.ReadAll(resp.Body); err != nil || string(b) != "\x0a\x04bird" {
+		t.Errorf("%q %v", b, err)
+	}
+	x = Begin(Options{Hub: h, Host: "a.test", Proto: "http/1.1", Rules: compile(rules), Extensions: host})
+	req.Header = http.Header{"Upgrade": {"websocket"}}
+	x.Request(req, "a.test")
+	r := &http.Response{StatusCode: 101, Header: http.Header{"Upgrade": {"websocket"}}, Body: &fakeSite{Reader: strings.NewReader("\x82\x02\x08\x05")}}
+	x.Response(r, "a.test")
+	if b, err := io.ReadAll(r.Body); err != nil || string(b) != "\x82\x02\x08\x05" {
+		t.Errorf("%q %v", b, err)
+	}
+}
+
+// Large ones that come at once wait for each other, but not all for all.
+func TestProtobufRoomOfExtensions(t *testing.T) {
+	h := &Hub{KeepAll: true}
+	h.SetContent(true)
+	defer h.SetContent(false)
+	host := extension.NewHost(extension.NewLocal(extension.Phone), extension.Phone, nil)
+	defer host.Close()
+	host.Set([]extension.Source{{Name: "a", Allowed: true, Code: `function answer(a) { if (a.protobuf) a.headers["x-seen"] = "1"; }`}})
+	rules := compile([]content.Rule{{Direction: "download", Where: content.Whole, Action: content.Extension, Run: &content.Run{Name: "a"}}})
+	body := "\x0a\x80\xc0\x0f" + strings.Repeat("a", 0x0f<<14|0x40<<7)
+	var all sync.WaitGroup
+	start := time.Now()
+	for range 8 {
+		all.Go(func() {
+			x := Begin(Options{Hub: h, Host: "a.test", Rules: rules, Extensions: host})
+			req, _ := http.NewRequest("GET", "https://a.test/x", nil)
+			x.Request(req, "a.test")
+			resp := &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/x-protobuf"}}, Body: io.NopCloser(strings.NewReader(body)), ContentLength: int64(len(body))}
+			x.Response(resp, "a.test")
+			if b, err := io.ReadAll(resp.Body); err != nil || string(b) != body || resp.Header.Get("X-Seen") == "" {
+				t.Errorf("%d bytes %v %v %+v", len(b), err, resp.Header, x.ev.Matches)
+			}
+			x.Finish(nil)
+		})
+	}
+	all.Wait()
+	if d := time.Since(start); d > 900*time.Millisecond {
+		t.Errorf("after %v", d)
 	}
 }

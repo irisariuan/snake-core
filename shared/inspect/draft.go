@@ -205,7 +205,7 @@ func (e *Event) Message(answer bool) (m extension.Message, body string, err erro
 		data = e.RespData
 	}
 	if t, f := protoText(lines, data, cut); f != protobuf.None {
-		text = t
+		text, m.Format = t, f
 	}
 	switch {
 	case text == "" && missing:

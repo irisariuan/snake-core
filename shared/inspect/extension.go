@@ -100,6 +100,9 @@ func (x *Exchange) ask(r *content.Rule, m *extension.Message, b *heldBody) (c ex
 	if err == nil {
 		if m.Body == nil {
 			m.Body, err = b.read()
+			if m.Body != nil {
+				m.Format = b.proto
+			}
 		}
 		switch {
 		case err != nil:
@@ -243,7 +246,7 @@ func (x *Exchange) askAnswer(resp *http.Response, host string) (blocked bool) {
 				resp.Header.Del("Content-Length")
 			}
 			resp.TransferEncoding, resp.Uncompressed = nil, false
-			if protobuf.FormatOf(resp.Header.Get("Content-Type")).Framed() && content.HasBody(now.Status) {
+			if now.Format.Framed() && content.HasBody(now.Status) {
 				// gRPC says in the trailers how it went: a length would leave them out.
 				resp.Header.Del("Content-Length")
 				resp.ContentLength = -1
@@ -304,20 +307,14 @@ func (b *heldBody) read() (*string, error) {
 	}
 	b.done = true
 	most, room := b.x.o.Extensions.Bodies()
-	b.proto = protobuf.FormatOf(b.h.Get("Content-Type"))
-	is := b.proto != protobuf.None
-	text, ok, rest, held, err := content.Texts{Most: most, Space: room, More: b.x.o.Decoder, Data: is, Soon: b.proto.Framed()}.Read(b.x.ctx, *b.body, b.h, b.length, b.sent)
-	if is && ok {
-		if text, ok = protoFor(b.proto, []byte(text), b.h.Get(b.proto.EncodingHeader()), most); ok {
-			ctx, end := context.WithTimeout(b.x.ctx, socketWait)
-			if room.Take(ctx, len(text)) == nil {
-				held += len(text)
-			} else {
-				ok, err = false, content.ErrSpace
-			}
-			end()
+	t := content.Texts{Most: most, Space: room, More: b.x.o.Decoder}
+	if b.proto = protobuf.FormatOf(b.h.Get("Content-Type")); b.proto != protobuf.None {
+		t.Data, t.Soon = true, b.proto.Framed()
+		t.Make = func(raw []byte) (string, bool) {
+			return protoFor(b.proto, raw, b.h.Get(b.proto.EncodingHeader()), most)
 		}
 	}
+	text, ok, rest, held, err := t.Read(b.x.ctx, *b.body, b.h, b.length, b.sent)
 	if *b.body, b.err = rest, err; held > 0 {
 		b.held, b.free = held, sync.OnceFunc(func() { room.Give(held) })
 		context.AfterFunc(b.x.ctx, b.free)
@@ -394,6 +391,9 @@ func setHeaders(h http.Header, was, now map[string][]string) (changed bool) {
 func answerOf(c extension.Change) *content.Answer {
 	a := &content.Answer{Status: c.Message.Status, Header: http.Header{}, Body: []byte(c.Data)}
 	setHeaders(a.Header, nil, c.Message.Headers)
+	if a.Header.Get("Content-Type") == "" && c.Message.Format != protobuf.None {
+		a.Header.Set("Content-Type", "application/x-protobuf")
+	}
 	if a.Header.Get("Content-Type") == "" && len(a.Body) > 0 {
 		a.Header.Set("Content-Type", content.GuessType(a.Body, false))
 	}

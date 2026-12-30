@@ -2,6 +2,7 @@ package extension
 
 import (
 	"bytes"
+	"cmp"
 	_ "embed"
 	"encoding/json"
 	"errors"
@@ -557,6 +558,8 @@ func (b *bench) connection(text string) (any, error) {
 type testMessage struct {
 	Message
 	Body *string `json:"body"`
+	// Protobuf is there in place of Body if that stands for it.
+	Protobuf *string `json:"protobuf,omitempty"`
 	// Replied: the extension answered the request itself.
 	Replied bool `json:"replied,omitempty"`
 }
@@ -574,6 +577,9 @@ func (b *bench) message(function, text string) (any, error) {
 		return nil, errors.New("give it a url")
 	}
 	m.Message.Body = m.Body
+	if m.Protobuf != nil {
+		m.Message.Body, m.Format = m.Protobuf, cmp.Or(formatOf(m.Message), protobuf.Message)
+	}
 	in := b.limits.fit(m.Message)
 	r, err := b.ask(messageQuestion(function, in))
 	if err != nil {
@@ -590,8 +596,8 @@ func (b *bench) message(function, text string) (any, error) {
 	if out.Body == nil && !c.Reply {
 		out.Body = in.Body
 	}
-	if out.Body != nil && formatOf(out.Message) != protobuf.None {
-		out.Format = Protobuf
+	if out.Format != protobuf.None {
+		out.Body, out.Protobuf = nil, out.Body
 	}
 	return out, nil
 }
@@ -599,7 +605,8 @@ func (b *bench) message(function, text string) (any, error) {
 func (b *bench) socket(text string) (any, error) {
 	type message struct {
 		SocketMessage
-		Text *string `json:"text"`
+		Text     *string `json:"text"`
+		Protobuf *string `json:"protobuf,omitempty"`
 	}
 	m := message{Text: new(string)} // null: the script does not get it
 	if err := strict(text, &m); err != nil {
@@ -608,10 +615,10 @@ func (b *bench) socket(text string) (any, error) {
 	if m.URL == "" {
 		return nil, errors.New("give it a url")
 	}
-	if m.Format != "" && m.Format != Protobuf {
-		return nil, errors.New("format can only be \"protobuf\"")
+	m.SocketMessage.Text, m.SocketMessage.Protobuf = m.Text, m.Protobuf
+	if m.Protobuf != nil {
+		m.SocketMessage.Text = nil
 	}
-	m.SocketMessage.Text = m.Text
 	in := b.limits.fitSocket(m.SocketMessage)
 	r, err := b.ask(socketQuestion(in))
 	if err != nil {
@@ -624,9 +631,11 @@ func (b *bench) socket(text string) (any, error) {
 	case c.Block:
 		return "block", nil
 	case c.Text != nil:
-		in.Text = c.Text
+		if in.Text = c.Text; c.Protobuf {
+			in.Text, in.Protobuf = nil, c.Text
+		}
 	}
-	return message{in, in.Text}, nil
+	return message{in, in.Text, in.Protobuf}, nil
 }
 
 // asksFor is the error of a door that the code does not have or a test closed.

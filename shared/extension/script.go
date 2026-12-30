@@ -68,6 +68,8 @@ type given struct {
 	Same    bool    `json:"same,omitempty"` // the body is as it was
 	Wrong   string  `json:"wrong,omitempty"`
 	Message Message `json:"message"`
+	// Protobuf: what is now the body of a message of a WebSocket is that.
+	Protobuf bool `json:"protobuf,omitempty"`
 }
 
 func tooLong(code string) *Error {

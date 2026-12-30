@@ -386,29 +386,40 @@ func TestWebSocketKnows(t *testing.T) {
 	}
 }
 
-// A body of Protobuf is a text that stands for it.
+// Protobuf is a text that stands for it, beside the body or text that a script
+// always had.
 func TestTestProtobuf(t *testing.T) {
 	passes(t, `
 function request(r) {
-	if (r.format !== "protobuf") return reply({ body: "plain" });
-	if (r.body === "") return reply({ headers: { "content-type": "application/x-protobuf" }, body: "1: 5" });
-	r.body = r.body.replace("snake", "bird");
+	if (r.url.endsWith("old")) { if (r.body === null) return; r.body = JSON.parse(r.body).a; return; }
+	if (r.url.endsWith("body")) { r.body = "a"; return; }
+	if (r.protobuf === undefined) return reply({ protobuf: "1: 5" });
+	r.protobuf = r.protobuf.replace("snake", "bird");
 }
-function answer(a) { a.body = "no such text"; }
-function websocket(m) { if (m.format) m.text += "2: 6"; }`, `
+function answer(a) { a.protobuf = a.url.endsWith("number") ? 5 : "no such text"; }
+function websocket(m) {
+	if (m.text === "old") m.text = "new";
+	if (m.protobuf !== undefined) m.protobuf += "2: 6";
+	if (m.text === "none") m.protobuf = "1: 5";
+}`, `
 const headers = { "content-type": "application/grpc" }, url = "https://a.test/";
 test("body", (x) => {
-	const r = x.request({ url, headers, body: "1: \"snake\"\n" });
-	equal([r.body, r.format], ["1: \"bird\"\n", "protobuf"]);
-	equal(x.request({ url, headers: {}, body: "1: 5" }).format, undefined);
-	equal(x.request({ url, headers, body: "" }).format, "protobuf");
-	equal(x.answer({ url, headers: {}, body: "a" }).body, "no such text");
-	throws(() => x.answer({ url, headers, body: "1: 5" }), "line 1 of the Protobuf body");
+	const r = x.request({ url, headers, protobuf: "1: \"snake\"\n" });
+	equal([r.body, r.protobuf], [null, "1: \"bird\"\n"]);
+	equal(x.request({ url: url + "old", headers, protobuf: "1: 5" }).protobuf, "1: 5");
+	equal(x.request({ url: url + "old", body: "{\"a\":\"b\"}" }).body, "b");
+	const made = x.request({ url });
+	equal([made.replied, made.body, made.protobuf], [true, null, "1: 5"]);
+	throws(() => x.request({ url: url + "body", headers, protobuf: "1: 5" }), "this body cannot be changed");
+	throws(() => x.answer({ url, headers, protobuf: "1: 5" }), "line 1 of the Protobuf body");
+	throws(() => x.answer({ url: url + "number", headers, protobuf: "1: 5" }), "protobuf must be text");
+	throws(() => x.answer({ url, body: "a" }), "there is no Protobuf to change here");
 });
 test("message", (x) => {
-	equal(x.websocket({ url, text: "1: 5\n", format: "protobuf" }).text, "1: 5\n2: 6");
-	equal(x.websocket({ url, text: "a" }).text, "a");
-	throws(() => x.websocket({ url, text: "a", format: "protobuf" }), "line 1 of the Protobuf body");
-	throws(() => x.websocket({ url, text: "a", format: "b" }), "format can only be");
+	const m = x.websocket({ url, protobuf: "1: 5\n" });
+	equal([m.text, m.protobuf], [null, "1: 5\n2: 6"]);
+	equal(x.websocket({ url, text: "old" }).text, "new");
+	throws(() => x.websocket({ url, text: "none" }), "there is no Protobuf to change here");
+	throws(() => x.websocket({ url, protobuf: "a" }), "line 1 of the Protobuf body");
 });`, 2)
 }

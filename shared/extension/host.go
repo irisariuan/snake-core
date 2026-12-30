@@ -1,6 +1,7 @@
 package extension
 
 import (
+	"cmp"
 	"encoding/json"
 	"net/url"
 	"slices"
@@ -324,11 +325,30 @@ func (l Limits) fitSocket(m SocketMessage) SocketMessage {
 	if m.Text != nil && (len(*m.Text) > l.Body || !utf8.ValidString(*m.Text)) {
 		m.Text = nil
 	}
+	if m.Protobuf != nil && len(*m.Protobuf) > l.Body {
+		m.Protobuf = nil
+	}
 	return m
 }
 
+// alsoMost is the longest Protobuf that a script gets besides a text.
+const alsoMost = 64 << 10
+
 func socketQuestion(m SocketMessage) question {
-	return question{Function: OnWebSocket, Head: encode(m), Body: m.Text}
+	head := struct {
+		SocketMessage
+		Protobuf bool    `json:"protobuf,omitempty"` // it is the body
+		Also     *string `json:"also,omitempty"`
+	}{SocketMessage: m}
+	body := m.Text
+	switch p := m.Protobuf; {
+	case p == nil:
+	case body == nil:
+		head.Protobuf, body = true, p
+	case len(*p) <= alsoMost:
+		head.Also = p
+	}
+	return question{Function: OnWebSocket, Head: encode(head), Body: body}
 }
 
 func readSocket(m SocketMessage, r reply) (SocketChange, *Error) {
@@ -340,12 +360,16 @@ func readSocket(m SocketMessage, r reply) (SocketChange, *Error) {
 		return SocketChange{Block: true}, nil
 	case g.Same:
 		return SocketChange{}, nil
-	case r.Body == nil || m.Text == nil:
+	case r.Body == nil || m.Text == nil && m.Protobuf == nil:
 		return SocketChange{}, crashed() // prelude.js and script.go never say this
 	}
 	text := strings.ToValidUTF8(*r.Body, "\uFFFD")
-	b, err := packed(protobuf.Message, m.Format == Protobuf, text)
-	return SocketChange{Text: &text, Data: b}, err
+	f := protobuf.None
+	if g.Protobuf {
+		f = protobuf.Message
+	}
+	b, err := packed(f, text)
+	return SocketChange{Text: &text, Data: b, Protobuf: g.Protobuf}, err
 }
 
 // Trial is what came of a look at code that is not in use.
@@ -615,15 +639,12 @@ func (l Limits) fit(m Message) Message {
 	if m.Body != nil && (len(*m.Body) > l.Body || !utf8.ValidString(*m.Body)) {
 		m.Body = nil
 	}
-	if m.Format = ""; m.Body != nil && formatOf(m) != protobuf.None {
-		m.Format = Protobuf
+	if m.Body == nil {
+		m.Format = protobuf.None
 	}
+	m.Protobuf = m.Format != protobuf.None
 	return m
 }
-
-// Protobuf is the format of a text that stands for a message of Protobuf, or
-// for the messages of a body of gRPC.
-const Protobuf = "protobuf"
 
 // formatOf is what the headers of a message say of its body.
 func formatOf(m Message) protobuf.Format {
@@ -635,9 +656,9 @@ func formatOf(m Message) protobuf.Format {
 	return protobuf.None
 }
 
-// packed is what a text of an extension stands for: for itself, unless is.
-func packed(f protobuf.Format, is bool, text string) (string, *Error) {
-	if !is || text == "" {
+// packed is what a text of an extension stands for (protobuf.None: for itself).
+func packed(f protobuf.Format, text string) (string, *Error) {
+	if f == protobuf.None || text == "" {
 		return text, nil
 	}
 	b, err := f.Bytes(text)
@@ -671,10 +692,15 @@ func readChange(function string, m Message, r reply) (Change, *Error) {
 	if err != nil {
 		return Change{}, err
 	}
-	c.Message.Headers, c.Message.Format = headers, ""
+	c.Message.Headers, c.Message.Format = headers, m.Format
 	if body := c.Message.Body; body != nil {
-		f := formatOf(c.Message)
-		if c.Data, err = packed(f, f != protobuf.None, *body); err != nil {
+		f := protobuf.None
+		if c.Message.Protobuf {
+			// The type can be another one now.
+			f = cmp.Or(formatOf(c.Message), m.Format, protobuf.Message)
+		}
+		c.Message.Format = f
+		if c.Data, err = packed(f, *body); err != nil {
 			return Change{}, err
 		}
 	}

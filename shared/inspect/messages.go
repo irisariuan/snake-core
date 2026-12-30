@@ -290,7 +290,7 @@ func (s *side) ask(kind byte, p []byte, cut, gone bool) (out []byte, drop bool) 
 	out = p
 	var full error
 	proto := !cut && isProtobuf(kind, p)
-	text := !cut && (proto || kind == websock.Text || content.IsText(p, false))
+	text := !cut && (kind == websock.Text || content.IsText(p, false))
 	most, need := 0, len(p)
 	if s.x.o.Extensions != nil {
 		most, _ = s.x.o.Extensions.Bodies()
@@ -298,7 +298,7 @@ func (s *side) ask(kind byte, p []byte, cut, gone bool) (out []byte, drop bool) 
 	if proto {
 		need += min(protoMost*len(p), most)
 	}
-	if text && need > socketSmall && s.x.o.Extensions != nil {
+	if (text || proto) && need > socketSmall && s.x.o.Extensions != nil {
 		_, room := s.x.o.Extensions.Bodies()
 		ctx, end := context.WithTimeout(s.x.ctx, socketWait)
 		if gone || !s.waits {
@@ -327,9 +327,10 @@ func (s *side) ask(kind byte, p []byte, cut, gone bool) (out []byte, drop bool) 
 			m := extension.SocketMessage{URL: s.at, Sent: s.dir == content.Upload}
 			if proto {
 				if t, ok := protoFor(protobuf.Message, out, "", min(protoMost*max(len(out), protoShort), most)); ok {
-					m.Text, m.Format = &t, extension.Protobuf
+					m.Protobuf = &t
 				}
-			} else if text {
+			}
+			if text {
 				t := string(out)
 				m.Text = &t
 			}
@@ -343,6 +344,7 @@ func (s *side) ask(kind byte, p []byte, cut, gone bool) (out []byte, drop bool) 
 		case err == nil && c.Text != nil:
 			s.x.ran(r, content.Replace, nil)
 			out = []byte(c.Data)
+			text, proto = kind == websock.Text || content.IsText(out, false), isProtobuf(kind, out)
 		case err == nil, watches:
 		case r.Run.Block:
 			s.x.ran(r, content.Block, err)
