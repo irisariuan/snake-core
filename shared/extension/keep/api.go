@@ -87,8 +87,10 @@ type API struct {
 //	                             "function":"request" or "answer" and "live": the id of a request
 //	                             whose contents are kept; or, typed by hand,
 //	                             "connection", or "function","message","body"
+//	POST   PREFIX/test          {"code","tests"} runs tests of the code, a script of their
+//	                             own (extension.Host.Test) -> extension.Tested
 //
-// The calls that change something answer with the list. The last two run code
+// The calls that change something answer with the list. The last three run code
 // that is not saved and may not run yet, for the person who writes it: what it
 // answers has no effect.
 //
@@ -197,6 +199,13 @@ func Routes(mux *http.ServeMux, prefix string, wrap func(http.HandlerFunc) http.
 			x.Warm()
 			t := x.Host.Check(q.Code)
 			writeJSON(w, trialOf(t, func(o *Trial) { o.Info = &t.Info }))
+		}
+	})
+	route("POST /test", func(w http.ResponseWriter, r *http.Request, x *Keeper) {
+		var q struct{ Code, Tests string }
+		if read(w, r, &q) {
+			x.Warm()
+			writeJSON(w, x.Host.Test(q.Code, q.Tests))
 		}
 	})
 	route("POST /try", func(w http.ResponseWriter, r *http.Request, x *Keeper) {

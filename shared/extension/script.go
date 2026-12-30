@@ -29,10 +29,12 @@ const headLimit = 256 << 10
 type script struct {
 	limits Limits
 	vm     *quickjs.VM
-	run    quickjs.Value // what prelude.js gives back
-	has    map[string]bool
-	desk   *desk
-	wishes []Wish
+	run    quickjs.Value // what prelude.js gives back, once wrapped
+	// wrapped: there is a run to free.
+	wrapped bool
+	has     map[string]bool
+	desk    *desk
+	wishes  []Wish
 }
 
 // question is one call of a function.
@@ -89,41 +91,30 @@ func load(code string, limits Limits, on backing, a access) (s *script, log []st
 	if err != nil {
 		return nil, nil, err
 	}
-	// A fault in the engine, which is C code in Go's clothes, ends this
-	// script and not the program.
-	defer debug.SetPanicOnFault(debug.SetPanicOnFault(true))
-	defer func() {
-		if p := recover(); p != nil {
-			s, err = nil, crashed()
+	if s, err = newScript(limits); err != nil {
+		return nil, nil, err
+	}
+	s.wishes, s.desk = wishes, &desk{on: on, limits: limits, access: a}
+	err = s.guard(func() *Error {
+		if e := s.around(); e != nil {
+			return &Error{Kind: Stopped, Message: e.Error()}
 		}
-	}()
-	vm, e := quickjs.NewVM()
-	if e != nil {
-		return nil, nil, &Error{Kind: Stopped, Message: e.Error()}
-	}
-	s = &script{limits: limits, vm: vm, has: map[string]bool{}, wishes: wishes,
-		desk: &desk{on: on, limits: limits, access: a}}
-	vm.SetMemoryLimit(uintptr(limits.Memory))
-	vm.SetMaxStackSize(uintptr(limits.Depth))
-	vm.SetCanBlock(false)
-	if e = s.around(); e != nil {
-		vm.Close()
-		return nil, nil, &Error{Kind: Stopped, Message: e.Error()}
-	}
-	vm.SetEvalTimeout(limits.Start)
-	start := time.Now()
-	v, e := vm.EvalValue(code, quickjs.EvalGlobal)
-	if e == nil {
-		v.Free()
-	}
-	err = s.failed(e, start, limits.Start)
-	if err == nil {
-		err = s.look(start)
-	}
-	log, e2 := s.log(limits.Start, start)
-	if err == nil {
-		err = e2
-	}
+		s.vm.SetEvalTimeout(limits.Start)
+		start := time.Now()
+		v, e := s.vm.EvalValue(code, quickjs.EvalGlobal)
+		if e == nil {
+			v.Free()
+		}
+		err := s.failed(e, start, limits.Start)
+		if err == nil {
+			err = s.look(start)
+		}
+		var bad *Error
+		if log, bad = s.log(limits.Start, start); err == nil {
+			err = bad
+		}
+		return err
+	})
 	if err != nil {
 		s.close()
 		return nil, log, err
@@ -131,24 +122,43 @@ func load(code string, limits Limits, on backing, a access) (s *script, log []st
 	return s, log, nil
 }
 
+// newScript makes an engine with these limits and nothing in it.
+func newScript(limits Limits) (s *script, err *Error) {
+	s = &script{limits: limits, has: map[string]bool{}}
+	err = s.guard(func() *Error {
+		vm, e := quickjs.NewVM()
+		if e != nil {
+			return &Error{Kind: Stopped, Message: e.Error()}
+		}
+		s.vm = vm
+		vm.SetMemoryLimit(uintptr(limits.Memory))
+		vm.SetMaxStackSize(uintptr(limits.Depth))
+		vm.SetCanBlock(false)
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return s, nil
+}
+
+// guard has a fault in the engine, which is C code in Go's clothes, end this
+// script and not the program.
+func (s *script) guard(f func() *Error) (err *Error) {
+	defer debug.SetPanicOnFault(debug.SetPanicOnFault(true))
+	defer func() {
+		if p := recover(); p != nil {
+			// What the engine holds may be damaged: it is left as it is.
+			s.vm = nil
+			err = crashed()
+		}
+	}()
+	return f()
+}
+
 // around puts prelude.js around the code that is to come.
 func (s *script) around() error {
-	// The name is gone before the code runs.
-	const name = "snake_call"
-	if err := s.vm.RegisterHostFunc(name, s.desk.call); err != nil {
-		return err
-	}
-	maker, err := s.vm.EvalValue(prelude, quickjs.EvalGlobal)
-	if err != nil {
-		return err
-	}
-	defer maker.Free()
-	call, err := s.vm.EvalValue("(() => { const c = "+name+"; delete globalThis."+name+"; return c; })()", quickjs.EvalGlobal)
-	if err != nil {
-		return err
-	}
-	defer call.Free()
-	if s.run, err = maker.CallValue(quickjs.UndefinedValue, call); err != nil {
+	if err := s.wrap(prelude, s.desk.call); err != nil {
 		return err
 	}
 	var d struct {
@@ -170,8 +180,32 @@ func (s *script) around() error {
 			d.Net = true
 		}
 	}
-	_, err = s.run.Call(quickjs.UndefinedValue, "doors", string(encode(d)))
+	_, err := s.run.Call(quickjs.UndefinedValue, "doors", string(encode(d)))
 	return err
+}
+
+// wrap evaluates code like prelude.js, which gets host and gives back s.run.
+func (s *script) wrap(code string, host quickjs.HostFunc) error {
+	// The name is gone before any other code runs.
+	const name = "snake_call"
+	if err := s.vm.RegisterHostFunc(name, host); err != nil {
+		return err
+	}
+	maker, err := s.vm.EvalValue(code, quickjs.EvalGlobal)
+	if err != nil {
+		return err
+	}
+	defer maker.Free()
+	call, err := s.vm.EvalValue("(() => { const c = "+name+"; delete globalThis."+name+"; return c; })()", quickjs.EvalGlobal)
+	if err != nil {
+		return err
+	}
+	defer call.Free()
+	if s.run, err = maker.CallValue(quickjs.UndefinedValue, call); err != nil {
+		return err
+	}
+	s.wrapped = true
+	return nil
 }
 
 // look finds the functions of the code.
@@ -202,7 +236,9 @@ func (s *script) info() Info {
 
 func (s *script) close() {
 	if s.vm != nil {
-		s.run.Free() // or it would hold everything the script has
+		if s.wrapped {
+			s.run.Free() // or it would hold everything the script has
+		}
 		s.vm.Close()
 		s.vm = nil
 	}

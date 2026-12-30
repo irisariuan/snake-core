@@ -140,6 +140,11 @@ func TestRoutes(t *testing.T) {
 		t.Fatalf("%+v", tried)
 	}
 	call("POST", "/try", map[string]any{"code": yes, "function": "request", "live": 7}, 400)
+	var tested extension.Tested
+	json.Unmarshal(call("POST", "/test", map[string]string{"code": yes, "tests": `test("a", (x) => equal(x.connection({ names: ["a.example"] }), true)); test("b", (x) => equal(x.connection({ names: ["a.example"] }), false))`}, 200), &tested)
+	if tested.Err != nil || len(tested.Tests) != 2 || !tested.Tests[0].Passed || tested.Tests[1].Passed || tested.Tests[1].Line != 1 {
+		t.Fatalf("%+v", tested)
+	}
 	open = false
 	call("GET", "", nil, 403)
 	call("POST", "/check", map[string]string{"code": yes}, 403)

@@ -46,7 +46,7 @@ const computersUsage = `snake computers: computers on your network that this one
   snake computers remove <computer>  forget one
 
   snake -on <computer> status        run a command there: all but start, stop,
-                                     control and computers
+                                     extension, control and computers
 `
 
 // onOthers are the commands -on is for.

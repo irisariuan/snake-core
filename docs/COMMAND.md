@@ -83,6 +83,9 @@ snake controls the Snake helper.
                                      ask DNS about a name or an address, where
                                      the policies send it unless -via says so
   snake logs [-f]                    what the helper reported lately
+  snake extension test <code.js> [<tests.js>]
+                                     run the tests of an extension; without a name
+                                     they are in code.test.js
   snake server ...                   be a server for other devices
                                      (snake server help lists its commands)
   snake pause [minutes] | resume     let everything go directly for a while
@@ -94,11 +97,29 @@ snake controls the Snake helper.
 
 Options before the command: -json, -socket PATH (or SNAKE_SOCKET), and
 -on NAME, which runs the command on a computer this one manages (all but
-start, stop, control and computers).
+start, stop, extension, control and computers).
 ```
 
 `-json` prints the helper's own answer, for scripts. The forms are described in
 [API.md](API.md).
+
+## Test an extension
+
+```sh
+snake extension test work-hours.js     # with the tests in work-hours.test.js
+```
+
+```
+ok    takes the site in working hours
+FAIL  leaves the evening alone
+      line 6: expected false, got true
+
+snake: 1 of 2 tests failed
+```
+
+The helper runs both files, without any effect and without saving them. The command ends
+with an error when a test fails, so a script can go by it. How to write tests is in
+[RULES.md](../RULES.md#test-an-extension).
 
 ## Be a server for other devices
 
@@ -199,7 +220,7 @@ snake computers: computers on your network that this one manages.
   snake computers remove <computer>  forget one
 
   snake -on <computer> status        run a command there: all but start, stop,
-                                     control and computers
+                                     extension, control and computers
 ```
 
 ## The helper itself
