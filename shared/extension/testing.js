@@ -107,7 +107,7 @@
     answer: function snake_answer(a) { return snake_single(snake_ask("answer", snake_headed(a))); },
     message: function snake_message(m) { snake_ask("message", stringify(m ?? {})); },
     arrived: function snake_arrived(a) {
-      if (a && a.body === null) throw new TypeError("an answer that is not text comes as an error: give it error, not a body");
+      if (a && a.body === null && !a.error) throw new TypeError("an answer that is not text comes as an error: give it error, not a body");
       snake_ask("arrived", snake_headed(a));
     },
     downloaded: function snake_downloaded(d) { snake_ask("downloaded", stringify(d ?? {})); },

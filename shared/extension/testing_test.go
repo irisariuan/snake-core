@@ -122,7 +122,7 @@ test("requests and messages", (x) => {
   equal(x.requests, [{ url: "https://api.example.com/count", method: "POST", headers: { "x-from": "Reader" }, body: "hi", note: "count" }]);
   x.arrived({ note: "count", body: "ok" });
   equal(x.sent, [{ to: "sorter", text: "https://api.example.com/count 200 ok" }]);
-  x.arrived({ note: "count", error: "gone" });
+  x.arrived({ note: "count", error: "gone", body: null });
   equal(x.log, ["count gone"]);
   throws(() => x.arrived({ note: "other" }), "no request");
   throws(() => x.message({ from: "reader", text: "twice" }), "no");
@@ -309,9 +309,15 @@ function message() { for (let i = 0; i < 8; i++) network.send({ url: "https://a.
 	out = h.Test("", `for (let i = 0; i < 200; i++) test("\u0001".repeat(100), () => {
   if (i === 0) for (let j = 0; j < 9; j++) log("\u0001".repeat(1999));
   for (let j = 0; j < 200; j++) log("");
+  throw new Error("\u0001".repeat(300));
 })`)
 	if out.Err != nil || len(out.Tests) != 200 {
 		t.Errorf("%d %v", len(out.Tests), out.Err)
+	}
+	out = h.Test("", `test("chatty", () => { for (let i = 0; i < 200; i++) log("a".repeat(400)) });
+test("second", () => { throw new Error("why") })`)
+	if out.Err != nil || out.Tests[1].Name != "second" || out.Tests[1].Message != "why" {
+		t.Errorf("logs took the room of names and messages: %+v %v", out.Tests, out.Err)
 	}
 	if n.Load() != 1 {
 		t.Error("the process was ended")

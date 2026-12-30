@@ -608,8 +608,8 @@ and the checks of its answers are the real ones of this device. Not so in a test
 - requests go nowhere: a test gives the answers itself
 - the limits by the minute, and the network that closes when an extension could know more
   than you were told
-- a request or answer for which the code has no function: here that is an error, in real
-  use it passes as it is
+- something for which the code has no function: here that is an error. In real use a
+  request or answer passes as it is, and a message, a download or an arrival is ignored
 - `new Date()` in the code is the real time; `hour`, `minute` and `weekday` are the test's
 
 One test has 2 seconds, all together 10, and there are 200 at most. Promises and `async`

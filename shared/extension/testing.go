@@ -42,13 +42,14 @@ const (
 	// testTime is for one test with all that it asks, runTime for all.
 	testTime = 2 * time.Second
 	runTime  = 10 * time.Second
-	// testName and testTexts are the most bytes of a name, and of all names,
-	// messages and logs together. In JSON each can become six, and all has to
+	// testName is the most bytes of a name, testTexts of all messages, and
+	// testLog of all logs together. In JSON each can become six, and all has to
 	// fit in a frame: one that is too long ends the process.
 	testName  = 100
-	testTexts = 48 << 10
+	testTexts = 16 << 10
+	testLog   = 32 << 10
 	testLogs  = 200 // lines of a test
-	// aLine is what a line takes of testTexts besides its own bytes, and aCall
+	// aLine is what a line takes of testLog besides its own bytes, and aCall
 	// what a request or a message takes of bench.room besides its texts.
 	aLine = 4
 	aCall = 200
@@ -114,10 +115,10 @@ func (h *Host) Test(code, tests string) Tested {
 
 // runTests is Test in the place where scripts run.
 func runTests(code, tests string, limits Limits) reply {
-	run := testRun{code: code, tests: tests, limits: limits, left: testTexts}
+	run := testRun{code: code, tests: tests, limits: limits, texts: testTexts, log: testLog}
 	t := run.all()
 	b := string(encode(t))
-	if len(b) > 2*limits.Body { // see live.read. testTexts keeps it from that
+	if len(b) > 2*limits.Body { // see live.read. testTexts and testLog keep it from that
 		return reply{Err: &Error{Kind: Answer, Message: "what the tests wrote is too long"}}
 	}
 	return reply{Body: &b}
@@ -126,26 +127,26 @@ func runTests(code, tests string, limits Limits) reply {
 type testRun struct {
 	code, tests string
 	limits      Limits
-	left        int // of testTexts
+	texts, log  int // left of testTexts and testLog
 	bench       *bench
 }
 
-// cut is s as far as there is room for it.
-func (r *testRun) cut(s string) string {
-	if len(s) > r.left {
-		s = strings.ToValidUTF8(s[:r.left], "")
+// within is s as far as there is room for it.
+func within(s string, left *int) string {
+	if len(s) > *left {
+		s = strings.ToValidUTF8(s[:*left], "")
 	}
-	r.left -= len(s)
+	*left -= len(s)
 	return s
 }
 
 func (r *testRun) lines(all []string) (out []string) {
 	for _, l := range all {
-		if r.left <= aLine {
+		if r.log <= aLine {
 			break
 		}
-		r.left -= aLine
-		out = append(out, r.cut(l))
+		r.log -= aLine
+		out = append(out, within(l, &r.log))
 	}
 	return out
 }
@@ -189,7 +190,7 @@ func (r *testRun) all() (out Tested) {
 		if len(name) > testName {
 			name = strings.ToValidUTF8(name[:testName], "") + "..."
 		}
-		one := TestResult{Name: r.cut(name)}
+		one := TestResult{Name: name}
 		var err *Error
 		limit := min(testTime, runTime-time.Since(began))
 		if s == nil && limit > 0 {
@@ -209,7 +210,7 @@ func (r *testRun) all() (out Tested) {
 			one.Log = r.lines(r.bench.lines)
 		}
 		if one.Passed = err == nil; err != nil {
-			one.Message, one.Line, one.Column = r.cut(err.Message), err.Line, err.Column
+			one.Message, one.Line, one.Column = within(err.Message, &r.texts), err.Line, err.Column
 			// Also after an error of its own: what it left in promises would
 			// run in the next one.
 			if s != nil {

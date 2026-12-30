@@ -11,10 +11,13 @@ func TestExtensionCommand(t *testing.T) {
 	dir := t.TempDir()
 	code, tests := filepath.Join(dir, "a.js"), filepath.Join(dir, "a.test.js")
 	os.WriteFile(code, []byte("CODE"), 0o600)
-	try := func(answer string, args ...string) (string, error, []string) {
-		calls := startLog(t, map[string]string{"POST /v1/extensions/test": answer})
-		out, err := snake(t, append([]string{"extension", "test"}, args...)...)
-		return out, err, calls()
+	try := func(answer string, args ...string) (out string, err error, all []string) {
+		t.Run("", func(t *testing.T) { // Windows takes the name of the pipe once at a time
+			calls := startLog(t, map[string]string{"POST /v1/extensions/test": answer})
+			out, err = snake(t, append([]string{"extension", "test"}, args...)...)
+			all = calls()
+		})
+		return out, err, all
 	}
 	if _, err, calls := try("{}", code); err == nil || len(calls) != 0 {
 		t.Errorf("without tests: %v %q", err, calls)
