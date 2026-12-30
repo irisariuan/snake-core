@@ -138,6 +138,7 @@ func (h *Host) reopen(k *known) {
 		}
 	}
 	k.access = accessOf(k.Name, open)
+	k.access.Watch = k.Watch
 	k.sites = match.MustCompile(k.access.Sites)
 	k.life, k.end = context.WithCancel(context.Background())
 	k.knows, k.wait, k.heavy = Marks{}, nil, 0
@@ -201,7 +202,7 @@ func (h *Host) commit(id uint64, d deeds) {
 		// others may have read them in the engine's copy.
 		if g := h.gone[id]; g != nil {
 			for _, w := range d.Writes {
-				if g.access.reads(w.Area) {
+				if g.access.reads(w.Area) && !(g.access.Watch && w.aside && !onlyHere(w.Area)) {
 					h.told(w.Area, g.knows)
 					h.engine.changed(w.Area)
 				}
@@ -231,6 +232,14 @@ func (h *Host) write(k *known, all []Write) (changed bool) {
 	marked, last, grew := map[string]bool{}, map[string]int64{}, map[string]bool{}
 	for _, w := range all {
 		if !k.access.reads(w.Area) || w.Name == "" || len(w.Name) > valueName || !legal(w.Name) || w.Value != nil && !legal(*w.Value) {
+			continue
+		}
+		if k.Watch && !onlyHere(w.Area) {
+			k.would(h, "set the value "+w.Name+" in a storage that others read")
+			if !w.aside { // only a process that was taken over
+				h.told(w.Area, k.knows)
+				h.engine.changed(w.Area)
+			}
 			continue
 		}
 		good = append(good, w)
@@ -322,6 +331,10 @@ func (h *Host) pass(k *known, s send) {
 		lose(fmt.Sprintf("it sent more than %d messages in a minute: the others are lost", aMinute))
 		return
 	}
+	if k.Watch {
+		k.would(h, "send a message to "+s.To)
+		return
+	}
 	to := h.have[s.To]
 	if to == nil || to.id == 0 || !to.from[match.ExtensionKey(k.Name)] {
 		lose("the extension " + s.To + " takes no messages from this one: they are lost")
@@ -397,7 +410,7 @@ func (h *Host) work(k *known) {
 		k.wait, k.heavy = k.wait[1:], k.heavy-q.size()
 		name := k.Name
 		h.mu.Unlock()
-		err := h.ask(name, q.id, q.question, true, func(reply) *Error { return nil })
+		_, err := h.ask(name, q.id, q.question, true, func(reply, bool) *Error { return nil })
 		if q.done != nil {
 			q.done(err)
 		} else if kind := KindOf(err); kind == Busy || kind == Large {
@@ -575,7 +588,7 @@ func (h *Host) Shut(name string) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	k := h.have[match.ExtensionKey(name)]
-	if k == nil || k.id == 0 || k.opened() {
+	if k == nil || k.id == 0 || k.Watch || k.opened() {
 		return false
 	}
 	return len(k.access.Sites) > 0 || !k.passes() && (k.Functions == nil || changes(k.Functions))

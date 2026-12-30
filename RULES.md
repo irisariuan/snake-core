@@ -445,6 +445,27 @@ changes nothing; with `onfail=block` the request or answer is blocked. In a
 policy the connection then takes the more protected of the two ways it could
 have gone: a tunnel rather than none.
 
+To try one on your real traffic first, allow it with **watch only**. It is asked about
+everything, but nothing comes of what it answers:
+
+```
+                    ┌─ allowed ────▶ the rule does what the extension says
+ connection, page ──┤
+                    └─ watch only ─▶ goes on as if the rule were not there,
+                                     and the log says "would block …"
+```
+
+- Requests, answers and connections wait for it as they would for one that counts, so a
+  page can come a moment later. It is also shown answers that are only a part of a page,
+  or say that nothing changed (status 304).
+- An extension that watches and fails changes nothing either, also with `onfail=block`.
+- It keeps its own values (`@storage`, on this device) and gets its downloads. What would
+  reach others is only in the log: requests, messages, and values in shared storages or
+  in iCloud.
+- What the log says is only on this device and only until Snake ends, as all of an
+  extension's log.
+- The setting goes with the permission: each device has its own.
+
 A router knows the device but not its app: there `c.device` is the device's name
 or address, and `c.app` is empty. For the own connections of a computer or phone
 it is the other way round, also with the extensions of a router that it follows.

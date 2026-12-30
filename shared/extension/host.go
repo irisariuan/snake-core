@@ -31,6 +31,8 @@ type Source struct {
 	Code string
 	// Allowed: the user of this device has said yes to this very code.
 	Allowed bool
+	// Watch: it runs, but nothing comes of what it answers (watch.go).
+	Watch bool
 	// Open are the doors (Wish.Door) that the user opened for this code. Those
 	// that the code does not ask for count for nothing.
 	Open []string
@@ -127,7 +129,7 @@ func (h *Host) Set(all []Source) {
 		if h.have[key] != nil && opens(k.Open, s.Open) {
 			h.refetch(k)
 		}
-		if k.id != 0 && (!s.Allowed || !slices.Equal(k.Open, s.Open)) {
+		if k.id != 0 && (!s.Allowed || k.Watch != s.Watch || !slices.Equal(k.Open, s.Open)) {
 			h.shut(k)
 		}
 		k.Source = s
@@ -216,10 +218,18 @@ func (h *Host) connection(name string, c Connection, counts bool) (Verdict, erro
 	var v Verdict
 	q := connectionQuestion(c)
 	q.Dry = !counts
-	err := h.ask(name, 0, q, counts, func(r reply) (e *Error) {
+	watched, err := h.ask(name, 0, q, counts, func(r reply, _ bool) (e *Error) {
 		v, e = readVerdict(r)
 		return e
 	})
+	if watched {
+		if err == nil && counts {
+			if what := wouldDecide(c, v); what != "" {
+				h.would(name, what)
+			}
+		}
+		return Verdict{}, nil // also if it failed: else that would change something
+	}
 	return v, err
 }
 
@@ -260,12 +270,21 @@ func (h *Host) Bodies() (most int, room *Room) { return h.limits.Body, h.bodies 
 func (h *Host) message(name, function string, m Message) (Change, error) {
 	m = h.limits.fit(m)
 	var c Change
-	err := h.ask(name, 0, messageQuestion(function, m), true, func(r reply) (e *Error) {
-		if c, e = readChange(function, m, r); e == nil {
+	watched, err := h.ask(name, 0, messageQuestion(function, m), true, func(r reply, watches bool) (e *Error) {
+		if c, e = readChange(function, m, r); e == nil && !watches {
 			e = h.changed(name, m, c)
 		}
 		return e
 	})
+	if watched {
+		if err == nil {
+			if what := wouldChange(function, m, c); what != "" {
+				h.would(name, what)
+			}
+		}
+		m.Body = nil // it stays
+		return Change{Message: m}, nil
+	}
 	if err != nil {
 		c = Change{}
 	}
@@ -346,23 +365,25 @@ func (h *Host) TryMessage(code, function string, m Message) Trial {
 }
 
 // ask asks an extension of the settings and keeps count of its failures, if it
-// counts. only is the known.id it is for, 0 for any.
-func (h *Host) ask(name string, only uint64, q question, counts bool, read func(reply) *Error) error {
+// counts. only is the known.id it is for, 0 for any. watched: it only watched
+// when it was asked, which read gets too.
+func (h *Host) ask(name string, only uint64, q question, counts bool, read func(r reply, watched bool) *Error) (watched bool, _ error) {
 	h.mu.Lock()
 	k := h.have[match.ExtensionKey(name)]
+	watched = k != nil && k.watching()
 	if err := h.asks(k, q.Function); err != nil {
 		h.mu.Unlock()
-		return err
+		return watched, err
 	}
 	id := k.id
 	if only != 0 && id != only {
 		h.mu.Unlock()
-		return missing().Err
+		return watched, missing().Err
 	}
 	h.tells(k, q.Function)
 	h.mu.Unlock()
 	if err := tooLarge(q); err != nil {
-		return err
+		return watched, err
 	}
 
 	r := h.engine.ask(job{ID: id, question: q})
@@ -370,13 +391,13 @@ func (h *Host) ask(name string, only uint64, q question, counts bool, read func(
 	if err != nil {
 		err = clean(err)
 	} else {
-		err = read(r)
+		err = read(r, watched)
 	}
 
 	h.mu.Lock()
 	if h.have[match.ExtensionKey(name)] != k || k.id != id {
 		h.mu.Unlock()
-		return missing().Err // taken away meanwhile
+		return watched, missing().Err // taken away meanwhile
 	}
 	tell := counts && h.count(k, q.Function, &k.of[healthOf(q.Function)], r, err)
 	h.mu.Unlock()
@@ -384,9 +405,9 @@ func (h *Host) ask(name string, only uint64, q question, counts bool, read func(
 		h.paused(name, err)
 	}
 	if err != nil {
-		return err
+		return watched, err
 	}
-	return nil
+	return watched, nil
 }
 
 // tooLarge: the headers are more than a script is given. Half of headLimit
@@ -409,7 +430,7 @@ func (h *Host) asks(k *known, function string) *Error {
 		return &Error{Kind: Paused, Message: "it is paused, as it failed several times"}
 	case k.lacks[function], changes([]string{function}) && len(k.Functions) > 0 && !slices.Contains(k.Functions, function):
 		return noFunction(function)
-	case changes([]string{function}) && !k.passes():
+	case changes([]string{function}) && !k.Watch && !k.passes():
 		return tooKnowing()
 	}
 	return nil

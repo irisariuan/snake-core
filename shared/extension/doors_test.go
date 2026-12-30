@@ -295,11 +295,11 @@ func TestTakenOverDoors(t *testing.T) {
 	for id := uint64(0); id < 5; id++ {
 		for _, area := range []string{"", "own/b", "own/c", "shared/x", "icloud/own/a"} {
 			if id != 3 || area != "own/c" {
-				h.commit(id, deeds{Writes: []Write{{area, "n", &v, 0}}, Sends: []send{{"c", "x"}, {"", "x"}}, Calls: []call{{URL: "https://a.example/"}}})
+				h.commit(id, deeds{Writes: []Write{{Area: area, Name: "n", Value: &v}}, Sends: []send{{"c", "x"}, {"", "x"}}, Calls: []call{{URL: "https://a.example/"}}})
 			}
 		}
 	}
-	h.commit(1, deeds{Writes: []Write{{"own/a", "", &v, 0}, {"own/a", "n", &bad, 0}, {"own/a", bad, &v, 0}, {"own/a", "n", &big, 0}, {"own/a", "n", &v, 9}, {"own/a", strings.Repeat("n", 257), &v, 0}}})
+	h.commit(1, deeds{Writes: []Write{{Area: "own/a", Name: "", Value: &v}, {Area: "own/a", Name: "n", Value: &bad}, {Area: "own/a", Name: bad, Value: &v, gen: 0}, {Area: "own/a", Name: "n", Value: &big}, {Area: "own/a", Name: "n", Value: &v, gen: 9}, {Area: "own/a", Name: strings.Repeat("n", 257), Value: &v, gen: 0}}})
 	time.Sleep(50 * time.Millisecond)
 	for _, s := range h.Keep().Stores {
 		if len(s.Values) > 0 {
@@ -311,7 +311,7 @@ func TestTakenOverDoors(t *testing.T) {
 	}
 
 	for _, p := range []packedDeeds{
-		{Writes: []packedWrite{{"own/a", 0, 5, -1}}}, {Writes: []packedWrite{{"own/a", 0, 1, -2}}}, {Writes: []packedWrite{{"own/a", 0, -1, 1}}},
+		{Writes: []packedWrite{{"own/a", 0, 5, -1, false}}}, {Writes: []packedWrite{{"own/a", 0, 1, -2, false}}}, {Writes: []packedWrite{{"own/a", 0, -1, 1, false}}},
 		{Sends: []packedSend{{"c", 1 << 40}}}, {Sends: make([]packedSend, sendsMost+1)},
 	} {
 		body := "abc"

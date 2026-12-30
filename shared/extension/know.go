@@ -12,6 +12,7 @@ type Party struct {
 	Name      string
 	Functions []string
 	Open      []Wish // that are open, or would be
+	Watch     bool   // it only watches: nothing of it gets to others
 }
 
 // Learn says what each of several extensions could come to know, by
@@ -30,10 +31,10 @@ func Learn(all []Party, stored map[string]Marks) map[string]Marks {
 	// Whoever changes pages can put into them what it knows, and whoever reads
 	// pages finds that there. But the script for connections shares nothing
 	// with the one for pages, unless they have a storage or messages.
-	apart := map[string]bool{}
+	apart, silent := map[string]bool{}, map[string]bool{}
 	for _, p := range all {
 		me := match.ExtensionKey(p.Name)
-		know[me] = Marks{}
+		know[me], silent[me] = Marks{}, p.Watch
 		if slices.Contains(p.Functions, OnConnection) {
 			know[me][Mark{KnowsSites, me}] = true
 		}
@@ -45,7 +46,7 @@ func Learn(all []Party, stored map[string]Marks) map[string]Marks {
 		for _, w := range p.Open {
 			switch w.Kind {
 			case WishTo:
-				sends[way{me, match.ExtensionKey(w.Name)}] = true
+				sends[way{me, match.ExtensionKey(w.Name)}] = !p.Watch
 			case WishFrom:
 				takes[way{match.ExtensionKey(w.Name), me}] = true
 			case WishStorage, WishShared:
@@ -66,12 +67,14 @@ func Learn(all []Party, stored map[string]Marks) map[string]Marks {
 				if a == pages && apart[me] {
 					k = without(k, Mark{KnowsSites, me})
 				}
-				grew = areas[a].add(k) || grew
+				if !silent[me] {
+					grew = areas[a].add(k) || grew
+				}
 				grew = know[me].add(areas[a]) || grew
 			}
 		}
-		for w := range sends {
-			if takes[w] && know[w.to] != nil && know[w.from] != nil {
+		for w, does := range sends {
+			if does && takes[w] && know[w.to] != nil && know[w.from] != nil {
 				grew = know[w.to].add(know[w.from]) || grew
 			}
 		}
@@ -131,7 +134,7 @@ func (h *Host) foresee(have map[string]*known) {
 	var all []Party
 	for _, k := range have {
 		if k.id != 0 {
-			all = append(all, Party{k.Name, k.Functions, k.openWishes()})
+			all = append(all, Party{k.Name, k.Functions, k.openWishes(), k.Watch})
 		}
 	}
 	know := Learn(all, h.marks)

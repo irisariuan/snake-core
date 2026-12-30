@@ -109,7 +109,7 @@ func TestThroughPages(t *testing.T) {
 
 		// Known beforehand, when the functions are.
 		writer.Functions, reader.Functions = []string{OnConnection, OnRequest}, []string{OnRequest}
-		know := Learn([]Party{{"writer", writer.Functions, []Wish{{Kind: WishStorage}}}, {"reader", reader.Functions, nil}, {"apart", writer.Functions, nil}}, nil)
+		know := Learn([]Party{{Name: "writer", Functions: writer.Functions, Open: []Wish{{Kind: WishStorage}}}, {Name: "reader", Functions: reader.Functions}, {Name: "apart", Functions: writer.Functions}}, nil)
 		if m := know["reader"]; !m[Mark{KnowsSites, "writer"}] || m[Mark{KnowsSites, "apart"}] || !m[Mark{KnowsContents, "apart"}] {
 			t.Error(m)
 		}
@@ -160,7 +160,7 @@ func TestLateWrite(t *testing.T) {
 	a.Open = nil
 	h.Set([]Source{a, b})
 	v := "1"
-	h.commit(id, deeds{Writes: []Write{{"shared/x", "n", &v, 0}, {"own/b", "n", &v, 0}}})
+	h.commit(id, deeds{Writes: []Write{{Area: "shared/x", Name: "n", Value: &v}, {Area: "own/b", Name: "n", Value: &v}}})
 	if m := h.Knows("b"); len(m) != 1 || m[0] != (Mark{KnowsSites, "a"}) {
 		t.Error(m)
 	}

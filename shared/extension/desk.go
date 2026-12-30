@@ -23,6 +23,8 @@ type access struct {
 	To []string `json:"to,omitempty"`
 	// Sites are the rules for the sites it reaches.
 	Sites []string `json:"sites,omitempty"`
+	// Watch: what others read stays as it is (Write.aside).
+	Watch bool `json:"watch,omitempty"`
 }
 
 func accessOf(name string, open []Wish) (a access) {
@@ -124,7 +126,7 @@ func (d *desk) begin() {
 func (d *desk) end() (out deeds) {
 	for area, l := range d.layers {
 		for name, v := range l.values {
-			out.Writes = append(out.Writes, Write{area, name, v, l.gen})
+			out.Writes = append(out.Writes, Write{area, name, v, l.gen, d.access.Watch && !onlyHere(area)})
 		}
 	}
 	// What is taken out makes room for what is put in, so that comes first.

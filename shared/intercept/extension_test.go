@@ -359,3 +359,57 @@ func TestExtensionTurns(t *testing.T) {
 		t.Errorf("%d %q", s, b)
 	}
 }
+
+// One that only watches changes and blocks nothing, also when it fails.
+func TestExtensionLinesWatch(t *testing.T) {
+	lines := []string{"extension[onfail=block]:example.com;run:Both", "extension[onfail=block]:example.com/bad;run:Bad"}
+	r, c := rulesRig(t, []string{"h2"}, everywhere{Sites: lines}, func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		_, _ = io.WriteString(w, "site "+r.Method+" "+r.URL.RequestURI()+" "+r.Header.Get("X-New")+r.Header.Get("If-None-Match")+" "+string(b))
+	})
+	h := extension.NewHost(extension.NewLocal(extension.Phone), extension.Phone, nil)
+	t.Cleanup(h.Close)
+	h.Set([]extension.Source{
+		{Name: "Both", Allowed: true, Watch: true, Code: `
+			function request(r) { if (r.url.endsWith("/stop")) return "block"; r.url += "?a"; r.headers["x-new"] = "yes"; r.body += "!"; }
+			function answer(a) { return "block"; }`},
+		{Name: "Bad", Allowed: true, Watch: true, Code: `function request(r) { null.x; }`},
+	})
+	r.Extensions = h
+	r.Hub.After(0)
+	if err := r.Configure(everywhere{On: true, Sites: lines}.with(nil)); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"/x", "/stop", "/bad", "/bad", "/bad", "/bad"} { // from the third on it rests
+		req, _ := http.NewRequest("POST", "https://example.com"+path, strings.NewReader("abc"))
+		req.Header.Set("If-None-Match", "tag")
+		res, err := c.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, _ := io.ReadAll(res.Body)
+		res.Body.Close()
+		if want := "site POST " + path + " tag abc"; res.StatusCode != 200 || string(b) != want {
+			t.Errorf("%s: %d %q, want %q", path, res.StatusCode, b, want)
+		}
+	}
+	// Those that change an answer need it whole: then this would be missing.
+	req, _ := http.NewRequest("GET", "https://example.com/y", nil)
+	req.Header.Set("If-None-Match", "tag")
+	res, err := c.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := io.ReadAll(res.Body)
+	res.Body.Close()
+	if string(b) != "site GET /y tag " {
+		t.Errorf("%q", b)
+	}
+	var log []string
+	for _, l := range h.Log("both") {
+		log = append(log, l.Text)
+	}
+	if got := strings.Join(log, "\n"); !strings.Contains(got, "would block the answer to POST https://example.com/x") || !strings.Contains(got, "would block the request POST https://example.com/stop") {
+		t.Error(got)
+	}
+}
