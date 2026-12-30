@@ -247,6 +247,9 @@ else
 	check "helper started" "no" "yes"
 fi
 
+# The helper waits for scutil to tell of other resolvers.
+check "a change of the resolvers is told" "$(go test -count=1 -v -run 'TestScutilTellsOfDNS' ./platform 2>&1 | tee /dev/stderr | grep -c '^--- PASS')" "1"
+
 # Gateway mode on the real interface (no device to forward for here:
 # the system's side is checked).
 REAL=$(route -n get default | awk '/interface:/{print $2}')

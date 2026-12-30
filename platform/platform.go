@@ -69,6 +69,14 @@ type NetworkWatcher interface {
 	Changes() <-chan struct{}
 }
 
+// ChangeTeller is a NetworkWatcher that can say whether Changes tells of
+// every change Refresh looks for. Then looking now and then is enough.
+type ChangeTeller interface {
+	// TellsChanges: false when the system could not be asked to tell, or
+	// stopped telling.
+	TellsChanges() bool
+}
+
 // Locals is a System whose capture may get other computers' packets
 // without gateway mode, and that can tell this computer's addresses.
 type Locals interface {

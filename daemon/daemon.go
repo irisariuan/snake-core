@@ -1522,8 +1522,31 @@ func (d *Daemon) refreshNetwork() (bool, error) {
 // addresses in several steps.
 var settle = 300 * time.Millisecond
 
+// How long WatchNetwork waits for its next look. Each look costs work (on
+// macOS it starts three programs), so it is seldom done where the system
+// tells of changes, and then only in case a signal went missing.
+var (
+	lookCalm    = time.Minute      // nothing to expect
+	lookOffline = 15 * time.Second // no network: one that comes is wanted soon
+)
+
+// lookPause is the time to the next look. every: the pause where the system
+// does not tell of all changes. told: it does. again: a signal just came or
+// the look failed, so one more is due soon: a new network brings its
+// addresses, routes and resolvers one after the other.
+func lookPause(every time.Duration, told, offline, again bool) time.Duration {
+	switch {
+	case !told || again:
+		return every
+	case offline:
+		return max(every, lookOffline)
+	}
+	return max(every, lookCalm)
+}
+
 // WatchNetwork follows the real network: at once when the system says
-// that routes or addresses changed, and every interval in any case.
+// that routes or addresses changed, and after a pause in any case: every,
+// or longer where the system tells of all changes (see lookPause).
 // When the device moved to another network, the routes were moved by
 // the platform; the tunnels then get new sessions at once, as after
 // sleep, instead of waiting for their old ones to time out. With no
@@ -1533,15 +1556,20 @@ func (d *Daemon) WatchNetwork(ctx context.Context, every time.Duration) {
 	if !ok {
 		return
 	}
-	tick := time.NewTicker(every)
-	defer tick.Stop()
-	failing := false
+	teller, _ := d.sys.(platform.ChangeTeller)
+	failing, again := false, true
 	for {
+		told := teller != nil && teller.TellsChanges()
+		next := time.NewTimer(lookPause(every, told, w.Offline(), again))
+		again = false
 		select {
 		case <-ctx.Done():
+			next.Stop()
 			return
-		case <-tick.C:
+		case <-next.C:
 		case <-w.Changes():
+			next.Stop()
+			again = true
 			select {
 			case <-ctx.Done():
 				return
@@ -1563,7 +1591,7 @@ func (d *Daemon) WatchNetwork(ctx context.Context, every time.Duration) {
 			if !failing {
 				d.logf("network: %v", err)
 			}
-			failing = true
+			failing, again = true, true
 		} else {
 			failing = false
 		}

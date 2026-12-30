@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 
 	"github.com/irisariuan/snake-core/procinfo"
@@ -59,6 +60,9 @@ type darwin struct {
 	dns       map[netip.Addr]bool // resolvers routed into the utun
 	nets      nets
 	links     map[netip.Addr]string // resolvers on the local network: the interface of their link route
+
+	tellsRoutes atomic.Bool // the routing socket is read (watchRoutes)
+	dnsWatch    *dnsWatch   // nil until Open is done
 
 	fwMu sync.Mutex
 	fw   *forwarding  // gateway mode (forward_darwin.go), nil when off
@@ -126,6 +130,7 @@ func Open(name string) (System, error) {
 	// If it cannot be set, lookups stay as the system had them.
 	d.resolverSet = setSystemResolver() == nil
 	d.watchRoutes()
+	d.dnsWatch = watchDNS(d.signal)
 	return d, nil
 }
 
@@ -140,7 +145,9 @@ func (d *darwin) watchRoutes() {
 		return // the interval check still runs
 	}
 	d.rtsock = fd
+	d.tellsRoutes.Store(true)
 	go func() {
+		defer d.tellsRoutes.Store(false)
 		buf := make([]byte, 2048)
 		for {
 			n, err := unix.Read(fd, buf)
@@ -166,7 +173,10 @@ func (d *darwin) signal() {
 	}
 }
 
-// Changes signals soon after the routes or addresses changed.
+// TellsChanges: the routing socket and the watch of the resolvers both run.
+func (d *darwin) TellsChanges() bool { return d.tellsRoutes.Load() && d.dnsWatch.tells() }
+
+// Changes signals soon after the routes, addresses or resolvers changed.
 func (d *darwin) Changes() <-chan struct{} { return d.changes }
 
 // Offline: there was no default route at the last look.
@@ -615,6 +625,7 @@ func (d *darwin) Close() error {
 		Cleanup()
 		d.resolverSet = false
 	}
+	d.dnsWatch.close()
 	if d.rtsock >= 0 {
 		unix.Close(d.rtsock)
 		d.rtsock = -1

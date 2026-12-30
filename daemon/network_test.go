@@ -521,3 +521,67 @@ func TestFailedOpenBeforeReopenWaits(t *testing.T) {
 	d.applying.Unlock()
 	waitFor(t, 3*time.Second, "it failed again", func() bool { return !waits("snk") && tunnelState(d, "snk").Error != "starting" })
 }
+
+// Where the system tells of every change it is looked at seldom, else at
+// every interval; soon again after a change, or when a look failed.
+func TestLookPause(t *testing.T) {
+	const every = 3 * time.Second
+	for _, c := range []struct {
+		told, offline, again bool
+		want                 time.Duration
+	}{
+		{false, false, false, every},
+		{false, true, false, every},
+		{true, false, true, every},
+		{true, true, true, every},
+		{true, true, false, lookOffline},
+		{true, false, false, lookCalm},
+	} {
+		if got := lookPause(every, c.told, c.offline, c.again); got != c.want {
+			t.Errorf("told %v, offline %v, again %v: %v, want %v", c.told, c.offline, c.again, got, c.want)
+		}
+	}
+	if got := lookPause(time.Hour, true, false, false); got != time.Hour {
+		t.Errorf("a longer interval became %v", got)
+	}
+}
+
+// tellSys is a watchSys whose system tells of every change, until it stops.
+type tellSys struct {
+	*watchSys
+	tells atomic.Bool
+}
+
+func (s *tellSys) TellsChanges() bool { return s.tells.Load() }
+
+func TestTellingSystemIsLeftAlone(t *testing.T) {
+	path := saveConfig(t)
+	sys := &tellSys{watchSys: newWatchSys()}
+	sys.tells.Store(true)
+	d, err := Start(path, sys, t.Logf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	const every = 20 * time.Millisecond
+	go d.WatchNetwork(ctx, every)
+	// The first look comes soon, then none for a long while.
+	waitFor(t, 2*time.Second, "the first look", func() bool { return sys.looks.Load() == 1 })
+	time.Sleep(15 * every)
+	if n := sys.looks.Load(); n != 1 {
+		t.Fatalf("%d looks while nothing changed, want 1", n)
+	}
+	// A change is looked at at once, and once more.
+	sys.set(false, 5)
+	waitFor(t, 2*time.Second, "two looks after a change", func() bool { return sys.looks.Load() == 3 })
+	time.Sleep(15 * every)
+	if n := sys.looks.Load(); n != 3 {
+		t.Fatalf("%d looks, want 3", n)
+	}
+	// It stopped telling: back to every interval.
+	sys.tells.Store(false)
+	sys.set(false, 6)
+	waitFor(t, 2*time.Second, "looks at every interval", func() bool { return sys.looks.Load() > 8 })
+}
