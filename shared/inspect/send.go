@@ -5,6 +5,8 @@ import (
 	"io"
 	"net/http"
 	"time"
+
+	"github.com/irisariuan/snake-core/shared/protobuf"
 )
 
 // sendFor is how long sending a request again may take, with its answer.
@@ -19,8 +21,12 @@ func (h *Hub) Send(d Draft, o Options, trip func(*http.Request) (*http.Response,
 	if !h.Content() {
 		return 0, errNotOn
 	}
+	f := h.protoOf(d.From)
+	if d.BodyFormat == BodyProtobuf && f == protobuf.None {
+		return 0, errNoOrigin // its text is not to be sent as it is
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), sendFor)
-	req, err := d.request(ctx)
+	req, err := d.request(ctx, f)
 	if err != nil {
 		cancel()
 		return 0, err
@@ -33,7 +39,7 @@ func (h *Hub) Send(d Draft, o Options, trip func(*http.Request) (*http.Response,
 	x := Begin(o)
 	x.Request(req, o.Host)
 	x.mu.Lock()
-	x.wrote(d.Body, true)
+	x.wrote(d.Body, f, true)
 	x.publishLocked(x.gen)
 	x.mu.Unlock()
 	go func() {
@@ -47,7 +53,7 @@ func (h *Hub) Send(d Draft, o Options, trip func(*http.Request) (*http.Response,
 		resp, err := trip(req)
 		_ = req.Body.Close() // it may not have got as far as being sent
 		x.mu.Lock()
-		x.wrote(d.Body, true) // all of it, also when little was read
+		x.wrote(d.Body, f, true) // all of it, also when little was read
 		x.mu.Unlock()
 		if err != nil {
 			x.Finish(err)

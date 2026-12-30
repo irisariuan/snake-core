@@ -154,6 +154,8 @@ type BeforeBody struct {
 	Cut  bool // it was longer
 	// Missing: there was one, but nobody read it.
 	Missing bool
+	// Protobuf: Text stands for it, as Draft.Body does.
+	Protobuf bool
 }
 
 func beforeBody(text string) *BeforeBody {

@@ -66,7 +66,7 @@ func TestProtobuf(t *testing.T) {
 		"cut":         {in: (num(1, 1) + length(2, length(1, "abc")+length(2, "defghi")))[:12], cut: true, want: "1: 1\n2: {\n  1: \"abc\"\n  2: \"d\"\n}"},
 		"cut in 你":    {in: length(1, "ab你")[:6], cut: true, want: `1: "ab"`},
 		"cut number":  {in: num(1, 1) + "\x10", cut: true, want: "1: 1"},
-		"long number": {in: num(fieldMax, 1), want: "536870911: 1"},
+		"long number": {in: num(1<<29-1, 1), want: "536870911: 1"},
 	} {
 		if b := answer("application/x-protobuf", c.in, c.cut); shown(b) != c.want || b.Format != "Protobuf" || b.Kind != Text || b.Cut != c.cut || !strings.HasPrefix(b.Raw[0], "00000000  ") {
 			t.Errorf("%s: %s\n%s\nnot\n%s", name, b.Format, shown(b), c.want)
@@ -133,7 +133,7 @@ func TestProtobufBounds(t *testing.T) {
 	}
 	for name, b := range map[string]*Body{
 		"deep":       answer("application/protobuf", deep, false),
-		"groups":     answer("application/protobuf", strings.Repeat("\x0b", deepCheck)+strings.Repeat("\x0c", deepCheck), false),
+		"groups":     answer("application/protobuf", strings.Repeat("\x0b", 100)+strings.Repeat("\x0c", 100), false),
 		"many":       answer("application/protobuf", strings.Repeat("\x08\x01", 128<<10), false),
 		"frames":     answer("application/grpc", strings.Repeat(framed(0, ""), 50<<10), false),
 		"at the end": answer("application/grpc", framed(1, zipped(length(1, strings.Repeat("a", 300<<10))))+framed(0, num(1, 1)), false, "grpc-encoding: gzip"),

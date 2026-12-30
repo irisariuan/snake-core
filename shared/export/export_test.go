@@ -138,3 +138,10 @@ func TestHARProtobuf(t *testing.T) {
 		t.Fatalf("%v %s", err, b.String())
 	}
 }
+
+func TestCurlProtobuf(t *testing.T) {
+	d := inspect.Draft{Method: "POST", URL: "https://a.example/", Body: "1: 5\n", BodyFormat: inspect.BodyProtobuf}
+	if c := Curl(d, false); strings.Contains(c, "1: 5") || !strings.Contains(c, "-X 'POST'") || !CurlLoses(d, false) {
+		t.Fatal(c)
+	}
+}

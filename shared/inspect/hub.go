@@ -83,7 +83,8 @@ type Hub struct {
 	hold   *holding    // nil: nothing waits
 	paused atomic.Bool // hold is set
 	held   map[uint64]*heldMessage
-	bodies int // bytes of the bodies in held
+	bodies int        // bytes of the bodies in held
+	texts  sync.Mutex // one text for Protobuf is made at a time
 
 	origins []origin // the oldest first
 }
@@ -776,9 +777,11 @@ func (h *Hub) beginning(w *Whole, headers []string) (text string, data, picture 
 	return string(b), nil, nil, cut
 }
 
-func contentType(headers []string) string {
-	for _, l := range headers {
-		if name, v, _ := strings.Cut(l, ":"); strings.EqualFold(name, "content-type") {
+func contentType(headers []string) string { return header(headers, "content-type") }
+
+func header(lines []string, name string) string {
+	for _, l := range lines {
+		if n, v, _ := strings.Cut(l, ":"); strings.EqualFold(n, name) {
 			return strings.TrimSpace(v)
 		}
 	}

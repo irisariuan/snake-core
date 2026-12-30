@@ -17,6 +17,8 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+
+	"github.com/irisariuan/snake-core/shared/protobuf"
 )
 
 // TextLike reports whether a Content-Type is text a rule can sensibly
@@ -61,15 +63,7 @@ func lines(mt string) bool {
 // in the frames of gRPC, gRPC-Web or Connect. No rule matches such a body: it
 // is only kept for the viewer. What says that it is JSON is TextLike.
 func Protobuf(contentType string) bool {
-	mt, _, _ := strings.Cut(contentType, ";")
-	mt = strings.ToLower(strings.TrimSpace(mt))
-	switch mt {
-	case "application/protobuf", "application/x-protobuf", "application/x-protobuffer",
-		"application/vnd.google.protobuf", "application/proto", "application/connect+proto",
-		"application/grpc", "application/grpc-web", "application/grpc-web-text":
-		return true
-	}
-	return strings.HasPrefix(mt, "application/") && (strings.HasSuffix(mt, "+proto") || strings.HasSuffix(mt, "+protobuf"))
+	return protobuf.FormatOf(contentType) != protobuf.None
 }
 
 // Decoder decompresses one more encoding (in lower case), besides gzip and

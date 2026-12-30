@@ -14,8 +14,13 @@ import (
 
 // Curl is the command that sends the request once more. cmd: for the Windows
 // command prompt; otherwise for the shells of the other systems. What sites
-// and apps put in a request is quoted, so that none of it is a command.
+// and apps put in a request is quoted, so that none of it is a command. A body
+// that the draft has a text for (BodyFormat) is left out: a command cannot hold
+// its bytes.
 func Curl(d inspect.Draft, cmd bool) string {
+	if d.BodyFormat != "" {
+		d.Body = ""
+	}
 	quote, next := posix, " \\\n  "
 	if cmd {
 		quote, next = windows, " ^\n  "
@@ -136,8 +141,9 @@ func windows(s string) string {
 }
 
 // CurlLoses reports whether Curl cannot say all of the request: letters that
-// the command prompt has no safe way to write, or an end of text.
+// the command prompt has no safe way to write, an end of text, or a body that
+// is no text.
 func CurlLoses(d inspect.Draft, cmd bool) bool {
 	all := d.URL + strings.Join(d.Headers, "") + d.Body
-	return strings.Contains(all, "\x00") || cmd && oddCmd.MatchString(all)
+	return d.BodyFormat != "" || strings.Contains(all, "\x00") || cmd && oddCmd.MatchString(all)
 }

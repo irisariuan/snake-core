@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/irisariuan/snake-core/shared/content"
 )
@@ -59,7 +60,7 @@ func TestProtobufKept(t *testing.T) {
 	if string(e.ReqData) != msg || e.ReqBody != "" {
 		t.Fatalf("%+v", e)
 	}
-	if d, err := e.Draft(); err != nil || d.BodyState != BodyMissing {
+	if d, err := e.Draft(); err != nil || d.BodyState != "" || d.BodyFormat != BodyProtobuf || d.Body != "1: \"snake\"\n" {
 		t.Fatalf("%+v %v", d, err)
 	}
 	e.ReqCut = true
@@ -69,5 +70,219 @@ func TestProtobufKept(t *testing.T) {
 	h.SetContent(false)
 	if e, _ = h.Event(x.ev.ID); e.ReqData != nil || h.size != 0 {
 		t.Fatalf("still there: %d", h.size)
+	}
+}
+
+func zip(s string) string {
+	var b bytes.Buffer
+	w := gzip.NewWriter(&b)
+	_, _ = w.Write([]byte(s))
+	_ = w.Close()
+	return b.String()
+}
+
+// A person edits Protobuf as a text; what they leave goes as it came.
+func TestProtobufEdited(t *testing.T) {
+	const msg = "\x0a\x05snake\x10\x07"
+	for _, zipped := range []bool{false, true} {
+		h := holdingHub(t)
+		sent := msg
+		start := func() (*Exchange, *http.Request, uint64, chan outcome) {
+			x := Begin(Options{Hub: h, Host: "site.test"})
+			req, _ := http.NewRequest("POST", "https://site.test/x", strings.NewReader(sent))
+			req.Header.Set("Content-Type", "application/x-protobuf")
+			if zipped {
+				req.Header.Set("Content-Encoding", "gzip")
+			}
+			if x.Request(req, "site.test") {
+				t.Fatal("blocked")
+			}
+			id, out := hold(t, h, x, req)
+			return x, req, id, out
+		}
+		if zipped {
+			sent = zip(msg)
+		}
+		_, req, id, out := start()
+		d, err := h.Draft(id)
+		if err != nil || d.Body != "1: \"snake\"\n2: 7\n" || d.BodyState != "" || d.BodyFormat != BodyProtobuf || len(d.Headers) != 1 {
+			t.Fatalf("%+v %v", d, err)
+		}
+		// Only a header.
+		d.Headers = append(d.Headers, "x-a: 1")
+		if err := h.LetGo(id, Answer{Draft: &d}); err != nil {
+			t.Fatal(err)
+		}
+		ended(t, out)
+		if b, _ := io.ReadAll(req.Body); string(b) != sent || (req.Header.Get("Content-Encoding") != "") != zipped || req.Header.Get("X-A") != "1" || req.ContentLength != int64(len(sent)) {
+			t.Fatalf("%q %v", b, req.Header)
+		}
+
+		x, req, id, out := start()
+		d, _ = h.Draft(id)
+		d.Body, d.BodyFormat = "1: \"bird\"\n2: x", "" // an app may leave out what it does not know
+		if err := h.LetGo(id, Answer{Draft: &d}); err == nil || !strings.HasPrefix(err.Error(), "line 2 ") {
+			t.Fatal(err)
+		}
+		d.Body = "1: \"bird\"\n2: 8"
+		if err := h.LetGo(id, Answer{Draft: &d}); err != nil {
+			t.Fatal(err)
+		}
+		ended(t, out)
+		const want = "\x0a\x04bird\x10\x08"
+		if b, _ := io.ReadAll(req.Body); string(b) != want || req.Header.Get("Content-Encoding") != "" || req.ContentLength != int64(len(want)) {
+			t.Fatalf("%q %v", b, req.Header)
+		}
+		x.Finish(nil)
+		e, _ := h.Event(id)
+		if string(e.ReqData) != want || e.ReqBody != "" || e.Sent != int64(len(want)) {
+			t.Fatalf("%+v", e)
+		}
+		if came, went := e.Request(true), e.Request(false); came.Body != "1: \"snake\"\n2: 7\n" || went.Body != "1: \"bird\"\n2: 8\n" {
+			t.Fatalf("%+v %+v", came, went)
+		}
+		h.mu.Lock()
+		if h.bodies != 0 {
+			t.Fatalf("%d bytes of room are gone", h.bodies)
+		}
+		h.mu.Unlock()
+
+		// Sent again.
+		if d, err = h.Draft(id); err != nil || d.Body != "1: \"bird\"\n2: 8\n" {
+			t.Fatalf("%+v %v", d, err)
+		}
+		d.Body, d.BodyFormat = "1: \"fish\"", ""
+		d.Headers = []string{"content-type: application/octet-stream"} // it stands for the same all the same
+		got := make(chan string, 1)
+		again, err := h.Send(d, Options{}, func(r *http.Request) (*http.Response, error) {
+			b, _ := io.ReadAll(r.Body)
+			got <- string(b)
+			return &http.Response{StatusCode: 204, Header: http.Header{}, Body: http.NoBody}, nil
+		})
+		if err != nil || <-got != "\x0a\x04fish" {
+			t.Fatal(err)
+		}
+		if e, _ = h.Event(again); string(e.ReqData) != "\x0a\x04fish" {
+			t.Fatalf("%+v", e)
+		}
+		if d.Body = "1: "; true {
+			if _, err := h.Send(d, Options{}, nil); err == nil {
+				t.Fatal("sent")
+			}
+		}
+	}
+}
+
+func TestProtobufReply(t *testing.T) {
+	h := holdingHub(t)
+	if err := h.Hold([]string{"site.test"}, HoldAnswers); err != nil {
+		t.Fatal(err)
+	}
+	for _, change := range []bool{false, true} {
+		x, _ := held(h, "one", t.Context())
+		sent := zip("\x08\x05")
+		resp := answer(200, sent, "Content-Type", "application/protobuf", "Content-Encoding", "gzip")
+		id, out := holdAnswer(t, h, x, resp)
+		r, err := h.Reply(id)
+		if err != nil || r.Body != "1: 5\n" || r.BodyFormat != BodyProtobuf || r.BodyState != "" {
+			t.Fatalf("%+v %v", r, err)
+		}
+		want := sent
+		if r.Headers = append(r.Headers, "x-a: 1"); change {
+			r.Body, want = "1: y", "\x08\x06"
+			if err := h.LetReplyGo(id, ReplyAnswer{Reply: &r}); err == nil {
+				t.Fatal("passed on")
+			}
+			r.Body = "1: 6"
+		}
+		if err := h.LetReplyGo(id, ReplyAnswer{Reply: &r}); err != nil {
+			t.Fatal(err)
+		}
+		if resp, b, blocked := got(t, out); blocked || b != want || (resp.Header.Get("Content-Encoding") == "") != change || resp.ContentLength != int64(len(want)) {
+			t.Fatalf("%q %v", b, resp.Header)
+		}
+		if e, _ := h.Event(id); change && string(e.RespData) != want {
+			t.Fatalf("%+v", e)
+		} else if s, _ := e.Answer(false); change && s.Body != "1: 6\n" {
+			t.Fatalf("%+v", s)
+		}
+		h.mu.Lock()
+		if h.bodies != 0 {
+			t.Fatalf("%d bytes of room are gone", h.bodies)
+		}
+		h.mu.Unlock()
+	}
+}
+
+// A draft that was opened while it waited is still Protobuf afterwards, and no
+// rule or fake answer gets the text that stands for a body.
+func TestProtobufLater(t *testing.T) {
+	h := holdingHub(t)
+	x := Begin(Options{Hub: h, Host: "site.test"})
+	req, _ := http.NewRequest("POST", "https://site.test/x", strings.NewReader("\x08\x05"))
+	req.Header.Set("Content-Type", "application/x-protobuf")
+	x.Request(req, "site.test")
+	id, out := hold(t, h, x, req)
+	d, _ := h.Draft(id)
+	changed := d
+	changed.Body = "1: 6"
+	if err := h.LetGo(id, Answer{Draft: &changed}); err != nil {
+		t.Fatal(err)
+	}
+	ended(t, out)
+	x.Finish(nil)
+	got := make(chan string, 1)
+	if _, err := h.Send(d, Options{}, func(r *http.Request) (*http.Response, error) {
+		b, _ := io.ReadAll(r.Body)
+		got <- string(b)
+		return &http.Response{StatusCode: 204, Header: http.Header{}, Body: http.NoBody}, nil
+	}); err != nil || <-got != "\x08\x05" {
+		t.Fatal(err)
+	}
+	if _, came, _, _, err := h.Came(id, 1000); err != nil || came.Body != "" || came.State != BodyMissing {
+		t.Fatalf("%+v %v", came, err)
+	}
+	if d.From = 999; true {
+		if _, err := h.Send(d, Options{}, nil); err == nil {
+			t.Fatal("the text was sent")
+		}
+	}
+}
+
+// Small bodies that come at once can all be edited.
+func TestProtobufTogether(t *testing.T) {
+	h := holdingHub(t)
+	if err := h.Hold([]string{"site.test"}, HoldAnswers); err != nil {
+		t.Fatal(err)
+	}
+	const n = 20
+	var ids []uint64
+	out := make(chan passed, n)
+	for range n {
+		x, _ := held(h, "one", t.Context())
+		ids = append(ids, x.ev.ID)
+		go func() {
+			resp := answer(200, "\x0a\xb8\x17"+strings.Repeat("a", 3000), "Content-Type", "application/protobuf")
+			out <- passed{resp, x.Response(resp, "site.test")}
+		}()
+	}
+	for _, id := range ids {
+		var r Reply
+		err := errReplyNotHeld
+		for end := time.Now().Add(5 * time.Second); err != nil && time.Now().Before(end); time.Sleep(time.Millisecond) {
+			r, err = h.Reply(id)
+		}
+		if err != nil || r.BodyFormat != BodyProtobuf {
+			t.Errorf("%q %v", r.BodyState, err)
+		}
+		_ = h.LetReplyGo(id, ReplyAnswer{})
+	}
+	for range n {
+		got(t, out)
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.bodies != 0 {
+		t.Errorf("%d bytes of room are gone", h.bodies)
 	}
 }

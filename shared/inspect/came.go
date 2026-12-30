@@ -18,6 +18,8 @@ type Side struct {
 	// Body is without its encoding. State says what it is, as
 	// Draft.BodyState does.
 	Body, State string
+	// Protobuf: Body stands for it, as Draft.Body does. It is only to be shown.
+	Protobuf bool
 }
 
 // Header is the value of a header; "": there is none.
@@ -46,11 +48,17 @@ func (e *Event) Request(came bool) Side {
 			}
 			if b.ReqBody != nil {
 				s.body(b.ReqBody.Text, b.ReqBody.Cut, b.ReqBody.Missing)
+				s.Protobuf = b.ReqBody.Protobuf
 				return s
 			}
 		}
 	}
-	s.body(e.ReqBody, e.ReqCut, e.hadBody() && (came || !e.reqNone))
+	text := e.ReqBody
+	if b := e.Before; b != nil && b.ReqBody != nil && b.ReqBody.Protobuf { // to compare it with
+		s.Protobuf = true
+		text, _ = protoText(e.ReqHeaders, e.ReqData, e.ReqCut)
+	}
+	s.body(text, e.ReqCut, e.hadBody() && (came || !e.reqNone))
 	return s
 }
 
@@ -67,10 +75,16 @@ func (e *Event) Answer(came bool) (s Side, ok bool) {
 		}
 		if b.RespBody != nil {
 			s.body(b.RespBody.Text, b.RespBody.Cut, b.RespBody.Missing)
+			s.Protobuf = b.RespBody.Protobuf
 			return s, true
 		}
 	}
-	s.body(e.RespBody, e.RespCut, (came || !e.respNone) && (e.Recv > 0 && !e.WebSocket || len(e.RespData) > 0 || len(e.RespImage) > 0))
+	text := e.RespBody
+	if b := e.Before; b != nil && b.RespBody != nil && b.RespBody.Protobuf {
+		s.Protobuf = true
+		text, _ = protoText(e.RespHeaders, e.RespData, e.RespCut)
+	}
+	s.body(text, e.RespCut, (came || !e.respNone) && (e.Recv > 0 && !e.WebSocket || len(e.RespData) > 0 || len(e.RespImage) > 0))
 	return s, true
 }
 
@@ -123,6 +137,11 @@ func (h *Hub) Came(id uint64, most int) (e Event, request, answer Side, answered
 	}
 	if b := e.Before; answered && e.RespWhole != nil && (b == nil || b.RespBody == nil) {
 		h.more(id, false, most, &answer)
+	}
+	for _, s := range []*Side{&request, &answer} {
+		if s.Protobuf { // no rule gets it as this text
+			s.Body, s.State, s.Protobuf = "", BodyMissing, false
+		}
 	}
 	return e, request, answer, answered, nil
 }

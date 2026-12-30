@@ -41,6 +41,8 @@ type Texts struct {
 	Most  int // the longest one, in bytes, as it is sent and unpacked
 	Space Space
 	More  Decoder // as for NewPlan
+	// Data: the body is to be read whatever it is, and not only as a text.
+	Data bool
 }
 
 // Read reads a body with these headers as one text, decompressed. ok is
@@ -56,11 +58,11 @@ type Texts struct {
 // beginning of rest (or what is sent in its place) has been read.
 //
 // upload: the body is of a request. One of no known length is not read, as it
-// may wait for the answer.
+// may wait for the answer; with Data it is given a moment to end.
 func (t Texts) Read(ctx context.Context, body io.ReadCloser, h http.Header, length int64, upload bool) (text string, ok bool, rest io.ReadCloser, held int, err error) {
 	mt, _, _ := strings.Cut(h.Get("Content-Type"), ";")
-	if !TextLike(mt) || endless(mt) || h.Get("Content-Range") != "" ||
-		length > int64(t.Most) || upload && length < 0 {
+	open := upload && length < 0
+	if !t.Data && (!TextLike(mt) || endless(mt) || open) || h.Get("Content-Range") != "" || length > int64(t.Most) {
 		return "", false, body, 0, nil
 	}
 	enc := strings.ToLower(strings.TrimSpace(h.Get("Content-Encoding")))
@@ -87,8 +89,12 @@ func (t Texts) Read(ctx context.Context, body io.ReadCloser, h http.Header, leng
 		}
 	}
 	a := readAhead(ctx, body)
-	end := time.Now().Add(textWait)
-	b, err := a.peek(min(textStart, t.Most+1), textWait)
+	most := textWait
+	if open {
+		most = peekWait
+	}
+	end := time.Now().Add(most)
+	b, err := a.peek(min(textStart, t.Most+1), most)
 	if err == nil && time.Now().Before(end) {
 		n := t.Most + 1
 		if plain && length >= 0 {
@@ -104,7 +110,7 @@ func (t Texts) Read(ctx context.Context, body io.ReadCloser, h http.Header, leng
 	}
 	if err != io.EOF || len(b) > t.Most {
 		keep(len(b))
-		if upload && err == nil && len(b) <= t.Most {
+		if upload && !open && err == nil && len(b) <= t.Most {
 			return "", false, a, held, ErrLate
 		}
 		return "", false, a, held, nil
@@ -112,7 +118,7 @@ func (t Texts) Read(ctx context.Context, body io.ReadCloser, h http.Header, leng
 	rest = io.NopCloser(bytes.NewReader(b))
 	if plain {
 		keep(len(b))
-		if !utf8.Valid(b) {
+		if !t.Data && !utf8.Valid(b) {
 			return "", false, rest, held, nil
 		}
 		return string(b), true, rest, held, nil
@@ -125,7 +131,7 @@ func (t Texts) Read(ctx context.Context, body io.ReadCloser, h http.Header, leng
 	dec, _ := decoder(enc, bytes.NewReader(b), t.More)
 	defer dec.Close()
 	out, err := io.ReadAll(io.LimitReader(dec, int64(t.Most)+1))
-	if err != nil || len(out) > t.Most || !utf8.Valid(out) {
+	if err != nil || len(out) > t.Most || !t.Data && !utf8.Valid(out) {
 		keep(len(b))
 		return "", false, rest, held, nil
 	}
