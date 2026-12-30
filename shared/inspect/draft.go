@@ -18,6 +18,7 @@ import (
 	"golang.org/x/net/idna"
 
 	"github.com/irisariuan/snake-core/shared/extension"
+	"github.com/irisariuan/snake-core/shared/protobuf"
 )
 
 // Draft is a request as a person edits it: one that is to be sent again
@@ -31,6 +32,9 @@ type Draft struct {
 	Body    string   `json:"body"`
 	// BodyState says what Body is, unless it is the whole body.
 	BodyState string `json:"body_state,omitempty"`
+	// BodyFormat is BodyProtobuf if Body is not what is sent, but a text that
+	// stands for it. The hub remembers that itself.
+	BodyFormat string `json:"body_format,omitempty"`
 	// From is the event it was made from (Hub.Origin).
 	From uint64 `json:"from"`
 }
@@ -53,6 +57,7 @@ const originKeep = 32
 type origin struct {
 	id uint64
 	Origin
+	proto protobuf.Format // of the body of the draft, if it was shown as a text
 }
 
 // from remembers where the draft of an event comes from. h.mu is held.
@@ -61,7 +66,7 @@ func (h *Hub) from(ev *Event) {
 	if len(h.origins) >= originKeep {
 		h.origins = slices.Delete(h.origins, 0, 1)
 	}
-	h.origins = append(h.origins, origin{ev.ID, Origin{App: ev.App, Client: ev.Client, Scheme: ev.Scheme, Host: ev.Host, Dst: ev.Dst, To: ev.To, Remote: ev.ID&remoteIDs != 0, Way: ev.way}})
+	h.origins = append(h.origins, origin{id: ev.ID, Origin: Origin{App: ev.App, Client: ev.Client, Scheme: ev.Scheme, Host: ev.Host, Dst: ev.Dst, To: ev.To, Remote: ev.ID&remoteIDs != 0, Way: ev.way}})
 }
 
 // Origin tells where d was made from. Drafts of the last requests that were
@@ -113,7 +118,10 @@ func (e *Event) Draft() (Draft, error) {
 	if !strings.HasPrefix(e.Path, "/") { // "*", of OPTIONS
 		d.URL = e.site(true) + "/"
 	}
+	text, f := protoText(e.ReqHeaders, e.ReqData, e.ReqCut)
 	switch {
+	case f != protobuf.None:
+		d.Body, d.BodyFormat = text, BodyProtobuf
 	case e.ReqCut && len(e.ReqData) == 0:
 		d.BodyState = BodyCut
 	case !utf8.ValidString(e.ReqBody):
@@ -312,8 +320,9 @@ func (d *Draft) method() (string, error) {
 	return m, nil
 }
 
-// request is what the draft says to send.
-func (d *Draft) request(ctx context.Context) (*http.Request, error) {
+// request is what the draft says to send. f is what its body stands for
+// (protobuf.None: for itself).
+func (d *Draft) request(ctx context.Context, f protobuf.Format) (*http.Request, error) {
 	m, err := d.method()
 	if err != nil {
 		return nil, err
@@ -327,17 +336,21 @@ func (d *Draft) request(ctx context.Context) (*http.Request, error) {
 		return nil, err
 	}
 	r := (&http.Request{Method: m, URL: u, Host: u.Host, Header: h, Proto: "HTTP/1.1", ProtoMajor: 1, ProtoMinor: 1}).WithContext(ctx)
-	setBody(r, d.Body)
+	body, err := bodyOf(d.Body, f)
+	if err != nil {
+		return nil, err
+	}
+	setBody(r, body)
 	return r, nil
 }
 
-func setBody(r *http.Request, body string) {
+func setBody(r *http.Request, body []byte) {
 	r.Header.Del("Content-Length")
 	r.TransferEncoding = nil
 	r.GetBody = nil
 	r.ContentLength = int64(len(body))
 	r.Body = http.NoBody
-	if body != "" {
-		r.Body = io.NopCloser(bytes.NewReader([]byte(body)))
+	if len(body) > 0 {
+		r.Body = io.NopCloser(bytes.NewReader(body))
 	}
 }

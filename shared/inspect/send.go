@@ -20,7 +20,8 @@ func (h *Hub) Send(d Draft, o Options, trip func(*http.Request) (*http.Response,
 		return 0, errNotOn
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), sendFor)
-	req, err := d.request(ctx)
+	f := h.protoOf(d.From)
+	req, err := d.request(ctx, f)
 	if err != nil {
 		cancel()
 		return 0, err
@@ -33,7 +34,7 @@ func (h *Hub) Send(d Draft, o Options, trip func(*http.Request) (*http.Response,
 	x := Begin(o)
 	x.Request(req, o.Host)
 	x.mu.Lock()
-	x.wrote(d.Body, true)
+	x.wrote(d.Body, f, true)
 	x.publishLocked(x.gen)
 	x.mu.Unlock()
 	go func() {
@@ -47,7 +48,7 @@ func (h *Hub) Send(d Draft, o Options, trip func(*http.Request) (*http.Response,
 		resp, err := trip(req)
 		_ = req.Body.Close() // it may not have got as far as being sent
 		x.mu.Lock()
-		x.wrote(d.Body, true) // all of it, also when little was read
+		x.wrote(d.Body, f, true) // all of it, also when little was read
 		x.mu.Unlock()
 		if err != nil {
 			x.Finish(err)

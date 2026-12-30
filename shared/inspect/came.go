@@ -50,7 +50,11 @@ func (e *Event) Request(came bool) Side {
 			}
 		}
 	}
-	s.body(e.ReqBody, e.ReqCut, e.hadBody() && (came || !e.reqNone))
+	text := e.ReqBody
+	if b := e.Before; b != nil && b.ReqBody != nil && b.ReqBody.Protobuf { // to compare it with
+		text, _ = protoText(e.ReqHeaders, e.ReqData, e.ReqCut)
+	}
+	s.body(text, e.ReqCut, e.hadBody() && (came || !e.reqNone))
 	return s
 }
 
@@ -70,7 +74,11 @@ func (e *Event) Answer(came bool) (s Side, ok bool) {
 			return s, true
 		}
 	}
-	s.body(e.RespBody, e.RespCut, (came || !e.respNone) && (e.Recv > 0 && !e.WebSocket || len(e.RespData) > 0 || len(e.RespImage) > 0))
+	text := e.RespBody
+	if b := e.Before; b != nil && b.RespBody != nil && b.RespBody.Protobuf {
+		text, _ = protoText(e.RespHeaders, e.RespData, e.RespCut)
+	}
+	s.body(text, e.RespCut, (came || !e.respNone) && (e.Recv > 0 && !e.WebSocket || len(e.RespData) > 0 || len(e.RespImage) > 0))
 	return s, true
 }
 

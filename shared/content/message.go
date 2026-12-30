@@ -1,6 +1,6 @@
 package content
 
-import "unicode/utf8"
+import "github.com/irisariuan/snake-core/shared/protobuf"
 
 // InMessage is Rule.Where for the messages of a WebSocket, Upload those that
 // the app sends.
@@ -30,21 +30,4 @@ func EditMessage(rules []*Rule, b []byte, cut bool, hit func(*Rule)) (out []byte
 
 // IsText reports whether a message sent as binary is a text all the same, as
 // many programs send theirs. With cut it is the start of one.
-func IsText(b []byte, cut bool) bool {
-	for i := 0; i < len(b); {
-		c := b[i]
-		if c < ' ' && c != '\n' && c != '\r' && c != '\t' || c == 0x7f {
-			return false
-		}
-		if c < utf8.RuneSelf {
-			i++
-			continue
-		}
-		r, n := utf8.DecodeRune(b[i:])
-		if r == utf8.RuneError && n == 1 {
-			return cut && !utf8.FullRune(b[i:])
-		}
-		i += n
-	}
-	return len(b) > 0
-}
+func IsText(b []byte, cut bool) bool { return protobuf.IsText(b, cut) }

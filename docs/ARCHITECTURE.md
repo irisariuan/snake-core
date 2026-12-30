@@ -105,6 +105,7 @@ One fix here serves the apps and the router. Two things follow:
 | `intercept`, `mitm` | Opens connections (off until the user switches it on): certificates, hidden names (ECH), HTTP |
 | `content`, `inspect`, `intercept/inspect` | Rules for what is inside, and the live viewer |
 | `websock` | WebSocket messages |
+| `protobuf` | Reads Protobuf and gRPC without their .proto files, and as a text that can be edited |
 | `parsed` | Contents ready to be drawn: colored text, forms, pictures, Protobuf |
 | `export`, `tryrule` | Requests as curl or HAR; rules made from a request, and tried on it |
 | **Extensions** | |

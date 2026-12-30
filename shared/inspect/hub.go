@@ -776,9 +776,11 @@ func (h *Hub) beginning(w *Whole, headers []string) (text string, data, picture 
 	return string(b), nil, nil, cut
 }
 
-func contentType(headers []string) string {
-	for _, l := range headers {
-		if name, v, _ := strings.Cut(l, ":"); strings.EqualFold(name, "content-type") {
+func contentType(headers []string) string { return header(headers, "content-type") }
+
+func header(lines []string, name string) string {
+	for _, l := range lines {
+		if n, v, _ := strings.Cut(l, ":"); strings.EqualFold(n, name) {
 			return strings.TrimSpace(v)
 		}
 	}

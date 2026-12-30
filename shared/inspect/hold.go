@@ -15,6 +15,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/irisariuan/snake-core/shared/content"
+	"github.com/irisariuan/snake-core/shared/protobuf"
 	"github.com/irisariuan/snake-core/shared/sitelist"
 )
 
@@ -86,7 +87,8 @@ type heldMessage struct {
 	to     string // the site it goes to
 	scheme string // and how
 	size   int
-	answer chan Answer // one place: the first answer counts
+	proto  protobuf.Format // of the body, if it is shown as a text
+	answer chan Answer     // one place: the first answer counts
 }
 
 var (
@@ -184,7 +186,11 @@ func (h *Hub) Draft(id uint64) (Draft, error) {
 		return *held, nil
 	}
 	h.readRequest(&ev)
-	return ev.Draft()
+	d, err := ev.Draft()
+	if d.BodyFormat == BodyProtobuf {
+		h.isProto(id, protobuf.FormatOf(contentType(ev.ReqHeaders)))
+	}
+	return d, err
 }
 
 // drafted remembers the event for Origin. held is what waits of it.
@@ -217,7 +223,7 @@ func (h *Hub) LetGo(id uint64, a Answer) error {
 		return errNotHeld
 	}
 	if d := a.Draft; d != nil && !a.Stop {
-		r, err := d.request(context.Background())
+		r, err := d.request(context.Background(), w.proto)
 		if err != nil {
 			return err
 		}
@@ -344,6 +350,13 @@ func (x *Exchange) Hold(req *http.Request, host string) (stop, waited bool, err 
 	d.From = x.ev.ID
 	if req.Body != nil && req.Body != http.NoBody && req.ContentLength != 0 {
 		d.BodyState = BodyFixed
+		if protobuf.FormatOf(req.Header.Get("Content-Type")) != protobuf.None {
+			if d.Body, w.proto, w.size = x.readProto(req.Context(), &req.Body, req.Header, req.ContentLength, true); w.proto != protobuf.None {
+				d.BodyState, d.BodyFormat = "", BodyProtobuf
+				// The text is without it.
+				d.Headers = slices.DeleteFunc(d.Headers, func(l string) bool { return strings.HasPrefix(l, "content-encoding: ") })
+			}
+		}
 		// A length that is not known may be a stream, which waits for the
 		// answer itself. (After a rule edited it, x.length is what it was.)
 		if n := x.length; n > 0 && n <= holdBody && content.Text(req.Header) && h.roomFor(holdBody) {
@@ -382,7 +395,7 @@ func (x *Exchange) Hold(req *http.Request, host string) (stop, waited bool, err 
 		x.heldAs(HeldSent, long)
 		return false, true, nil
 	}
-	if err := x.edit(req, a.Draft, d); err != nil {
+	if err := x.edit(req, a.Draft, d, w.proto); err != nil {
 		x.heldAs("", long)
 		return false, true, err // LetGo has checked it
 	}
@@ -465,8 +478,8 @@ func (d *Draft) differs(from *Draft) bool {
 }
 
 // edit makes req what the person wrote. was is what they were shown.
-func (x *Exchange) edit(req *http.Request, d, was *Draft) error {
-	n, err := d.request(req.Context())
+func (x *Exchange) edit(req *http.Request, d, was *Draft, f protobuf.Format) error {
+	n, err := d.request(req.Context(), f)
 	if err != nil {
 		return err
 	}
@@ -475,9 +488,19 @@ func (x *Exchange) edit(req *http.Request, d, was *Draft) error {
 			n.Header[k] = v
 		}
 	}
+	// Protobuf that nobody changed goes as it came, compressed as it was.
+	whole := was.BodyState != BodyFixed && (f == protobuf.None || d.Body != was.Body)
+	if v := req.Header["Content-Encoding"]; f != protobuf.None && !whole && v != nil {
+		n.Header["Content-Encoding"] = v
+	}
 	req.Method, req.Header = n.Method, n.Header
 	req.URL.Path, req.URL.RawPath, req.URL.RawQuery, req.URL.ForceQuery = n.URL.Path, n.URL.RawPath, n.URL.RawQuery, n.URL.ForceQuery
-	if was.BodyState != BodyFixed {
+	if whole {
+		if f != protobuf.None {
+			_ = req.Body.Close()
+			req.Trailer = nil // its length is known now
+			req.Header.Del("Content-Encoding")
+		}
 		req.Body, req.ContentLength = n.Body, n.ContentLength
 		req.TransferEncoding, req.GetBody = nil, nil
 	}
@@ -518,10 +541,11 @@ func (x *Exchange) edit(req *http.Request, d, was *Draft) error {
 	x.ev.ReqHeaders = content.HeaderLines(req.Header)
 	if b.ReqBody == nil && was.BodyState != BodyFixed && d.Body != was.Body {
 		b.ReqBody = beforeBody(was.Body)
+		b.ReqBody.Protobuf = f != protobuf.None
 	}
-	if was.BodyState != BodyFixed {
-		x.wrote(d.Body, true)
-		x.ev.Sent = int64(len(d.Body))
+	if whole {
+		x.wrote(d.Body, f, true)
+		x.ev.Sent = req.ContentLength
 	}
 	return nil
 }
@@ -538,7 +562,8 @@ func byName(lines []string) http.Header {
 
 // wrote keeps the body of the request (sent) or of the answer that the person
 // wrote, whatever its headers call it. x.mu is held.
-func (x *Exchange) wrote(body string, sent bool) {
+func (x *Exchange) wrote(text string, f protobuf.Format, sent bool) {
+	body, _ := bodyOf(text, f) // it was sent
 	most := content.CaptureLimit
 	if x.most != 0 {
 		most = max(most, x.o.Hub.start)
@@ -547,14 +572,19 @@ func (x *Exchange) wrote(body string, sent bool) {
 	if cut {
 		body = body[:most]
 	}
-	body = strings.Clone(strings.ToValidUTF8(body, ""))
+	var data []byte
+	if text = ""; f != protobuf.None {
+		data = bytes.Clone(body)
+	} else {
+		text = strings.ToValidUTF8(string(body), "")
+	}
 	// What the store gets of the one before does not count.
 	if sent {
-		x.wroteBody, x.ev.ReqBody, x.ev.ReqData, x.ev.ReqCut = true, body, nil, cut
+		x.wroteBody, x.ev.ReqBody, x.ev.ReqData, x.ev.ReqCut = true, text, data, cut
 	} else {
-		x.wroteReply, x.ev.RespBody, x.ev.RespData, x.ev.RespCut = true, body, nil, cut
+		x.wroteReply, x.ev.RespBody, x.ev.RespData, x.ev.RespCut = true, text, data, cut
 	}
-	x.none(body == "", sent)
+	x.none(len(body) == 0, sent)
 	x.o.Hub.written(x.ev.ID, sent)
 }
 

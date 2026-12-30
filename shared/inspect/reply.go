@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/irisariuan/snake-core/shared/content"
+	"github.com/irisariuan/snake-core/shared/protobuf"
 )
 
 // Reply is the answer of a site as a person edits it while it is held
@@ -23,6 +24,8 @@ type Reply struct {
 	// BodyState is BodyFixed if the body goes as it is: it is no text, too
 	// long, or not at its end yet.
 	BodyState string `json:"body_state,omitempty"`
+	// BodyFormat is as Draft's.
+	BodyFormat string `json:"body_format,omitempty"`
 }
 
 // ReplyAnswer is what the person decided about a held answer.
@@ -89,7 +92,8 @@ func (r *Reply) check(w *heldMessage) error {
 	case !content.HasBody(r.Status):
 		return fmt.Errorf("an answer with the status %d has no body: leave the body empty", r.Status)
 	}
-	return nil
+	_, err := bodyOf(r.Body, w.proto)
+	return err
 }
 
 func (r *Reply) header() (http.Header, error) { return headerOf(r.Headers, ofBody) }
@@ -135,6 +139,12 @@ func (x *Exchange) holdReply(resp *http.Response, host string, on *holding) (sto
 	case x.method == http.MethodHead:
 		r.BodyState = BodyFixed
 	case resp.Body == nil || resp.Body == http.NoBody || !content.HasBody(resp.StatusCode) || resp.ContentLength == 0:
+	case protobuf.FormatOf(resp.Header.Get("Content-Type")) != protobuf.None:
+		if r.Body, w.proto, w.size = x.readProto(x.ctx, &resp.Body, resp.Header, resp.ContentLength, false); w.proto != protobuf.None {
+			r.BodyFormat = BodyProtobuf
+		} else {
+			r.BodyState = BodyFixed
+		}
 	default:
 		texts := content.Texts{Most: max(h.Replies, holdBody), Space: replyRoom{h}, More: x.o.Decoder}
 		text, ok, rest, held, _ := texts.Read(x.ctx, resp.Body, resp.Header, resp.ContentLength, false)
@@ -142,13 +152,13 @@ func (x *Exchange) holdReply(resp *http.Response, host string, on *holding) (sto
 		if r.Body = text; !ok {
 			r.BodyState = BodyFixed
 		}
-		x.mu.Lock()
-		blocked := x.ev.Blocked == content.Download // by a rule, on the way
-		x.mu.Unlock()
-		if blocked {
-			h.giveRoom(held)
-			return true
-		}
+	}
+	x.mu.Lock()
+	blocked := x.ev.Blocked == content.Download // by a rule, on the way
+	x.mu.Unlock()
+	if blocked {
+		h.giveRoom(w.size)
+		return true
 	}
 	if !h.wait(on, x.ev.ID, w) {
 		h.giveRoom(w.size)
@@ -174,7 +184,7 @@ func (x *Exchange) holdReply(resp *http.Response, host string, on *holding) (sto
 		x.replyAs(HeldSent)
 		return false
 	}
-	x.editReply(resp, a.reply, r)
+	x.editReply(resp, a.reply, r, w.proto)
 	x.replyAs(HeldChanged)
 	return false
 }
@@ -185,7 +195,8 @@ func asText(s string) string { return string([]rune(s)) }
 
 // editReply makes resp what the person wrote, which LetReplyGo has checked.
 // was is what they were shown.
-func (x *Exchange) editReply(resp *http.Response, r, was *Reply) {
+func (x *Exchange) editReply(resp *http.Response, r, was *Reply, f protobuf.Format) {
+	body, _ := bodyOf(r.Body, f)
 	h, _ := r.header()
 	// The app is not to keep the changed answer for later, unless the person
 	// wrote what it may do.
@@ -214,8 +225,14 @@ func (x *Exchange) editReply(resp *http.Response, r, was *Reply) {
 		if resp.Body != nil {
 			_ = resp.Body.Close()
 		}
-		resp.Body, resp.ContentLength = content.SetText(h, r.Body, true), int64(len(r.Body))
-		resp.TransferEncoding, resp.Trailer, resp.Uncompressed = nil, nil, false
+		resp.Body, resp.ContentLength = content.SetText(h, string(body), true), int64(len(body))
+		resp.TransferEncoding, resp.Uncompressed = nil, false
+		if f.Framed() { // gRPC says in the trailers how it went: a length would leave them out
+			h.Del("Content-Length")
+			resp.ContentLength = -1
+		} else {
+			resp.Trailer = nil
+		}
 	}
 	if !has {
 		resp.Body, resp.ContentLength = http.NoBody, 0
@@ -232,7 +249,9 @@ func (x *Exchange) editReply(resp *http.Response, r, was *Reply) {
 	}
 	resp.Header = h
 	if r.Body != was.Body {
-		x.wasBody(beforeBody(was.Body), false)
+		b := beforeBody(was.Body)
+		b.Protobuf = f != protobuf.None
+		x.wasBody(b, false)
 	}
 	x.mu.Lock()
 	defer x.mu.Unlock()
@@ -246,7 +265,7 @@ func (x *Exchange) editReply(resp *http.Response, r, was *Reply) {
 	x.ev.Status = r.Status
 	x.ev.RespHeaders = content.HeaderLines(h)
 	if r.Body != was.Body {
-		x.wrote(r.Body, false)
+		x.wrote(r.Body, f, false)
 	}
 }
 
