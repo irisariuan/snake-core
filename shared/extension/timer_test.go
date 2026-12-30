@@ -84,16 +84,30 @@ func TestTimer(t *testing.T) {
 			t.Errorf("%v, saved %d times", kept, saves)
 		}
 
+		h.mu.Lock()
+		now = now.Add(-300 * time.Hour) // the clock is set
+		h.plan()
+		for _, d := range h.have["a"].loads {
+			if d.next.Sub(now) > time.Duration(d.Every)*time.Minute {
+				t.Errorf("%s comes in %v", d.Name, d.next.Sub(now))
+			}
+		}
+		now = now.Add(300 * time.Hour)
+		h.mu.Unlock()
+		calls("set back again", 3, 2)
+		set(now)
+		calls("and looked at", 4, 3)
+
 		// The door is closed, and opened again: the long one keeps its pace.
 		s.Open = nil
 		h.Set([]Source{s})
 		set(now.Add(30 * time.Minute))
-		if count("short") != 3 {
+		if count("short") != 4 {
 			t.Error("called behind a closed door")
 		}
 		s.Open = []string{"timer short 10", "timer long 60"}
 		h.Set([]Source{s})
-		calls("open again", 4, 2)
+		calls("open again", 5, 3)
 		h.Tidy([]Source{s})
 		if len(h.Keep().Fetched) != 1 {
 			t.Error("its time is forgotten")
@@ -119,4 +133,20 @@ test("a", (x) => {
 	if out.Err != nil || !out.Tests[0].Passed {
 		t.Errorf("%+v %v", out.Tests, out.Err)
 	}
+}
+
+// The time that counts goes on while the device sleeps: none that is kept is
+// one of Go's own clock, which stands still then.
+func TestTimerSleep(t *testing.T) {
+	h := NewHost(NewLocal(roomy), roomy, nil)
+	defer h.Close()
+	h.Carry(func(context.Context, Order) (Arrival, error) { return Arrival{}, nil })
+	h.Set([]Source{open("a", "// @timer a every 1d\nfunction timer() { log('x') }")})
+	until(t, "the first", logged(h, "a", "x"))
+	until(t, "the next one", func() bool {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		d := h.have["a"].loads[0]
+		return !d.flying && !d.next.IsZero() && d.next == d.next.Round(0)
+	})
 }

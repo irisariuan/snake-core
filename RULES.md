@@ -542,8 +542,8 @@ Snake routes:
  allowed ─▶ timer ── 10 min ─▶ timer ── device sleeps ── awake ─▶ timer ── 10 min ─▶ …
 ```
 
-It never wakes a sleeping phone or computer: a call that was due comes once, some time
-after it is awake. One of an hour or more goes on after a restart of Snake where it was,
+It never wakes a sleeping phone or computer: a call that was due comes once, within about
+five minutes after it is awake. One of an hour or more goes on after a restart of Snake where it was,
 a shorter one begins anew.
 
 **Who could send what.** Snake keeps track of what each extension is told: the

@@ -133,7 +133,7 @@ func (h *Host) reopen(k *known) {
 			k.from[match.ExtensionKey(w.Name)] = true
 		case WishDownload, WishTimer:
 			d := &download{Wish: w}
-			d.due(h.fetched[fetchedKey(k.Name, w)], h.now())
+			d.due(h.fetched[fetchedKey(k.Name, w)], h.wall())
 			k.loads = append(k.loads, d)
 		}
 	}
@@ -480,7 +480,7 @@ func (h *Host) Load(all Kept, saved func()) {
 	maps.Copy(h.fetched, all.Fetched)
 	for _, k := range h.have {
 		for _, d := range k.loads {
-			d.due(h.fetched[fetchedKey(k.Name, d.Wish)], h.now())
+			d.due(h.fetched[fetchedKey(k.Name, d.Wish)], h.wall())
 		}
 	}
 	h.plan()

@@ -63,7 +63,13 @@ const (
 	// soon is how long after a download that failed the next try is, at
 	// first; each time twice as long.
 	soon = 5 * time.Minute
+	// look is how often the time is looked at at least: a timer of Go stands
+	// still while the device sleeps, and does not see that its clock is set.
+	look = 5 * time.Minute
 )
+
+// wall is now by the clock on the wall, which goes on while the device sleeps.
+func (h *Host) wall() time.Time { return h.now().Round(0) }
 
 // read checks a request that a script wants, in the script's place and again
 // in the Host.
@@ -255,7 +261,7 @@ func (d *download) due(last, now time.Time) {
 func fetchedKey(name string, w Wish) string { return match.ExtensionKey(name) + " " + w.Door }
 
 // plan sets the clock for the next download or timer. h.mu is held. The clock
-// does not wake a device that sleeps: what was due comes once it is awake.
+// does not wake a device that sleeps: what was due comes soon after it is awake.
 func (h *Host) plan() {
 	if h.clock != nil {
 		h.clock.Stop()
@@ -271,13 +277,16 @@ func (h *Host) plan() {
 			continue
 		}
 		for _, d := range k.loads {
+			if every := time.Duration(d.Every) * time.Minute; d.next.Sub(h.wall()) > every {
+				d.next = h.wall().Add(every) // the clock was set back
+			}
 			if !d.flying && (!any || d.next.Before(next)) {
 				next, any = d.next, true
 			}
 		}
 	}
 	if any {
-		h.clock = time.AfterFunc(max(next.Sub(h.now()), 0), h.download)
+		h.clock = time.AfterFunc(min(max(next.Sub(h.wall()), 0), look), h.download)
 	}
 }
 
@@ -289,7 +298,7 @@ func (h *Host) download() {
 	if h.carrier == nil {
 		return
 	}
-	now := h.now()
+	now := h.wall()
 	for _, k := range h.have {
 		if k.id == 0 {
 			continue
@@ -339,7 +348,7 @@ func (h *Host) done(k *known, id uint64, d *download) func(error) {
 			h.again(d) // it did not get it
 			return
 		}
-		now := h.now()
+		now := h.wall()
 		d.flying, d.wait, d.next = false, 0, now.Add(time.Duration(d.Every)*time.Minute)
 		h.plan()
 		if d.Every < 60 {
@@ -354,7 +363,7 @@ func (h *Host) done(k *known, id uint64, d *download) func(error) {
 
 func (h *Host) again(d *download) {
 	d.wait = min(max(2*d.wait, soon), time.Duration(d.Every)*time.Minute)
-	d.flying, d.next = false, h.now().Add(d.wait)
+	d.flying, d.next = false, h.wall().Add(d.wait)
 	h.plan()
 }
 
