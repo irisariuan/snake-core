@@ -49,17 +49,14 @@ func (x *Exchange) readProto(ctx context.Context, body *io.ReadCloser, h http.He
 	most := max(hub.Replies, holdBody)
 	raw, ok, rest, held, _ := content.Texts{Most: most, Space: replyRoom{hub}, More: x.o.Decoder, Data: true}.Read(ctx, *body, h, length, upload)
 	*body = rest
-	// Before the text is made, as it takes a multiple of the room meanwhile:
-	// of several bodies one after the other.
-	if !ok || !hub.roomFor(protoMost*most) {
+	if !ok {
 		return "", protobuf.None, held
 	}
+	// One after the other: making a text takes a multiple of its room meanwhile.
 	hub.texts.Lock()
+	defer hub.texts.Unlock()
 	text, ok = f.Text([]byte(raw), h.Get(f.EncodingHeader()), protoMost*most)
-	hub.texts.Unlock()
-	hub.giveRoom(protoMost*most - len(text))
-	if !ok {
-		hub.giveRoom(len(text))
+	if !ok || !hub.roomFor(len(text)) {
 		return "", protobuf.None, held
 	}
 	return text, f, held + len(text)

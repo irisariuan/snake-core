@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/irisariuan/snake-core/shared/content"
 )
@@ -245,5 +246,43 @@ func TestProtobufLater(t *testing.T) {
 		if _, err := h.Send(d, Options{}, nil); err == nil {
 			t.Fatal("the text was sent")
 		}
+	}
+}
+
+// Small bodies that come at once can all be edited.
+func TestProtobufTogether(t *testing.T) {
+	h := holdingHub(t)
+	if err := h.Hold([]string{"site.test"}, HoldAnswers); err != nil {
+		t.Fatal(err)
+	}
+	const n = 20
+	var ids []uint64
+	out := make(chan passed, n)
+	for range n {
+		x, _ := held(h, "one", t.Context())
+		ids = append(ids, x.ev.ID)
+		go func() {
+			resp := answer(200, "\x0a\xb8\x17"+strings.Repeat("a", 3000), "Content-Type", "application/protobuf")
+			out <- passed{resp, x.Response(resp, "site.test")}
+		}()
+	}
+	for _, id := range ids {
+		var r Reply
+		err := errReplyNotHeld
+		for end := time.Now().Add(5 * time.Second); err != nil && time.Now().Before(end); time.Sleep(time.Millisecond) {
+			r, err = h.Reply(id)
+		}
+		if err != nil || r.BodyFormat != BodyProtobuf {
+			t.Errorf("%q %v", r.BodyState, err)
+		}
+		_ = h.LetReplyGo(id, ReplyAnswer{})
+	}
+	for range n {
+		got(t, out)
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.bodies != 0 {
+		t.Errorf("%d bytes of room are gone", h.bodies)
 	}
 }
