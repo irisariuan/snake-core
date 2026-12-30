@@ -342,14 +342,9 @@ func (m *messages) write(p []byte, eof bool) error {
 	return m.end()
 }
 
-// count has the shared room know what is held.
-func (m *messages) count() bool {
-	n := cap(m.buf)
-	if m.last {
-		n += m.given
-	}
-	return m.reserve(n)
-}
+// count has the shared room know what is held, and what waits to be read of
+// what this stage changed: a later one may not hold it.
+func (m *messages) count() bool { return m.reserve(cap(m.buf) + m.given) }
 
 func (m *messages) refuse() error {
 	m.done = true

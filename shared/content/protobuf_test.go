@@ -243,7 +243,9 @@ func TestProtobufRoom(t *testing.T) {
 	start := func(dir string) *editBody {
 		r := *fieldRule(t, Replace, "1", "6", false)
 		r.Direction = dir
-		return NewPlan([]*Rule{&r}, h, false, nil, func(*Rule) { n++ }).Wrap(io.NopCloser(bytes.NewReader(in)), "", func() {}).(*editBody)
+		none := *fieldRule(t, Replace, "9", "6", false) // which matches nothing
+		none.Direction = dir
+		return NewPlan([]*Rule{&r, &none}, h, false, nil, func(*Rule) { n++ }).Wrap(io.NopCloser(bytes.NewReader(in)), "", func() {}).(*editBody)
 	}
 	b := start(Download)
 	if _, err := b.Read(make([]byte, 1)); err != nil || b.out.Len() > 2<<20 || jsonKept[Download].Load() < int64(len(msg)) {
