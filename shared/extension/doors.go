@@ -177,7 +177,7 @@ func (h *Host) tells(k *known, function string) {
 	switch function {
 	case OnConnection:
 		m.What = KnowsSites
-	case OnRequest, OnAnswer:
+	case OnRequest, OnAnswer, OnWebSocket:
 		m.What = KnowsContents
 	default:
 		return
@@ -298,6 +298,11 @@ func (h *Host) changed(name string, before Message, c Change) *Error {
 		after.Status == before.Status && maps.EqualFunc(after.Headers, before.Headers, slices.Equal[[]string]) {
 		return nil
 	}
+	return h.wrote(name)
+}
+
+// wrote is changed for what is known to be a change.
+func (h *Host) wrote(name string) *Error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	k := h.have[match.ExtensionKey(name)]

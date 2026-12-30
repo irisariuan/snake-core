@@ -113,8 +113,12 @@ func (p *putsPicture) Request(_ string, m extension.Message) (extension.Change, 
 func (p *putsPicture) Answer(_ string, m extension.Message) (extension.Change, error) {
 	return p.put(m)
 }
-func (p *putsPicture) Ready(string, string) error     { return nil }
+func (p *putsPicture) Ready(string, string) error { return nil }
+func (p *putsPicture) WebSocket(string, extension.SocketMessage) (c extension.SocketChange, err error) {
+	return
+}
 func (p *putsPicture) Watches(string) bool            { return false }
+func (p *putsPicture) Missed(string)                  {}
 func (p *putsPicture) Bodies() (int, *extension.Room) { return 1 << 20, &p.room }
 
 // A body that was put in place and not kept is not known. One that was taken

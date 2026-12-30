@@ -206,6 +206,23 @@
       });
     },
 
+    websocket(head, given) {
+      const m = parse(head);
+      m.text = given;
+      let v = functions.websocket(m);
+      if (v === undefined) v = m;
+      if (v === "block") return '{"block":true}';
+      if (typeof v !== "object" || v === null) return wrong("websocket must return the message, \"block\" or nothing");
+      if (typeof v.then === "function") return wrong("async functions cannot be used");
+      let after = v.text;
+      if (after === undefined) after = null;
+      if (after !== null && typeof after !== "string") return wrong("text must be text; JSON.stringify makes text of an object");
+      if (after === null && given !== null) after = "";
+      const same = after === given;
+      body = same ? null : after;
+      return stringify({ same });
+    },
+
     // What nobody waits for: the answer does not count.
     event(head, given, name) {
       const m = parse(head);

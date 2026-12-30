@@ -460,6 +460,8 @@ func (b *bench) call(args []any) (any, error) {
 		return give(b.connection(text(1)))
 	case OnRequest, OnAnswer:
 		return give(b.message(what, text(1)))
+	case OnWebSocket:
+		return give(b.socket(text(1)))
 	case OnMessage:
 		return nil, b.sends(text(1))
 	case OnArrived:
@@ -588,6 +590,36 @@ func (b *bench) message(function, text string) (any, error) {
 		out.Body = in.Body
 	}
 	return out, nil
+}
+
+func (b *bench) socket(text string) (any, error) {
+	type message struct {
+		SocketMessage
+		Text *string `json:"text"`
+	}
+	m := message{Text: new(string)} // null: the script does not get it
+	if err := strict(text, &m); err != nil {
+		return nil, err
+	}
+	if m.URL == "" {
+		return nil, errors.New("give it a url")
+	}
+	m.SocketMessage.Text = m.Text
+	in := b.limits.fitSocket(m.SocketMessage)
+	r, err := b.ask(socketQuestion(in))
+	if err != nil {
+		return nil, err
+	}
+	c, bad := readSocket(in, r)
+	switch {
+	case bad != nil:
+		return nil, inCode(bad)
+	case c.Block:
+		return "block", nil
+	case c.Text != nil:
+		in.Text = c.Text
+	}
+	return message{in, in.Text}, nil
 }
 
 // asksFor is the error of a door that the code does not have or a test closed.

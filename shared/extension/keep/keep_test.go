@@ -175,6 +175,9 @@ func TestWatch(t *testing.T) {
 	if v := x.Views()[0]; v.Allowed || !v.Watch || v.Before == nil {
 		t.Errorf("%+v", v)
 	}
+	if c, err := x.Lines("my-work"); err != nil || !c.Watch {
+		t.Errorf("%+v %v", c, err)
+	}
 	x.Set(one(yes))
 	if err := x.Allow("my-work", &code); err != nil {
 		t.Fatal(err)

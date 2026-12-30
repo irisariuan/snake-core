@@ -257,11 +257,11 @@ func (s *script) ask(q question) (r reply) {
 	}()
 	if !s.has[q.Function] {
 		r.Err = &Error{Kind: Code, Message: "the code has no function " + q.Function}
-		if event(q.Function) {
+		if event(q.Function) || q.Function == OnWebSocket {
 			r.Err = noFunction(q.Function)
 		} else if q.Function != OnConnection {
 			r.Err = &Error{Kind: Code, Message: "the code has neither a function request nor a function answer"}
-			if s.has[OnRequest] || s.has[OnAnswer] {
+			if s.has[OnRequest] || s.has[OnAnswer] || s.has[OnWebSocket] {
 				r.Err = noFunction(q.Function)
 			}
 		}
@@ -283,6 +283,8 @@ func (s *script) ask(q question) (r reply) {
 		what := "message"
 		if event(q.Function) {
 			what = "event"
+		} else if q.Function == OnWebSocket {
+			what = "websocket"
 		}
 		out, err = s.call(limit, start, what, string(q.Head), body, q.Function)
 	}

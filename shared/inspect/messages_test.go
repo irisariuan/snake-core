@@ -7,8 +7,10 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/irisariuan/snake-core/shared/content"
+	"github.com/irisariuan/snake-core/shared/extension"
 	"github.com/irisariuan/snake-core/shared/websock"
 )
 
@@ -173,6 +175,153 @@ func TestWatchedRoom(t *testing.T) {
 	}
 	if held > 12<<20 || held < 6<<20 {
 		t.Errorf("%d KB held", held>>10)
+	}
+}
+
+// Extensions see messages before all other rules, and only with part=message.
+func TestMessagesOfExtensions(t *testing.T) {
+	h := &Hub{KeepAll: true}
+	h.SetContent(true)
+	host := extension.NewHost(extension.NewLocal(extension.Phone), extension.Phone, nil)
+	defer host.Close()
+	sources := []extension.Source{
+		{Name: "a", Allowed: true, Code: `function websocket(m) {
+			if (m.text === null) return;
+			if (m.text === "bad") throw new Error("no");
+			if (m.text === "stop") return "block";
+			m.text = m.text.replace("one", m.sent + " " + m.url);
+		}`},
+		{Name: "none", Allowed: true, Code: `function request() {}`},
+	}
+	host.Set(sources)
+	run := func(name, dir string, block bool) content.Rule {
+		return content.Rule{Direction: dir, Where: content.InMessage, Action: content.Extension, Run: &content.Run{Name: name, Block: block, Only: true}}
+	}
+	says := func(rules []content.Rule, says ...string) (string, Event) {
+		t.Helper()
+		var in []byte
+		for _, s := range says {
+			in = append(append(in, 0x81, 126, byte(len(s)>>8), byte(len(s))), s...)
+		}
+		x := Begin(Options{Hub: h, Host: "a.test", Proto: "http/1.1", Rules: compile(rules), Extensions: host})
+		req, _ := http.NewRequest("GET", "https://a.test/ws?b=1", nil)
+		req.Header = http.Header{"Upgrade": {"websocket"}}
+		x.Request(req, "a.test")
+		r := &http.Response{StatusCode: 101, Header: http.Header{"Upgrade": {"websocket"}}, Body: &fakeSite{Reader: bytes.NewReader(in)}}
+		x.Response(r, "a.test")
+		b, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		e, _ := h.Event(x.ev.ID)
+		var out []string
+		for len(b) > 1 {
+			n, at := int(b[1]), 2
+			if n == 126 {
+				n, at = int(b[2])<<8|int(b[3]), 4
+			}
+			out = append(out, string(b[at:at+n]))
+			b = b[at+n:]
+		}
+		return strings.Join(out, "|"), e
+	}
+	got, e := says([]content.Rule{{Direction: "download", Where: "message", Action: "replace", Pattern: "wss", Replace: "WSS"}, run("a", "download", false)}, "one", "stop", "bad", "", "\xff", "two")
+	if want := "false WSS://a.test/ws?b=1|bad||\xff|two"; got != want {
+		t.Errorf("%q, want %q", got, want)
+	}
+	if e.MsgsBlocked != 1 || !e.Edited || e.Blocked != "" || !e.Messages[1].Blocked || len(e.Matches) != 2 {
+		t.Errorf("%+v", e)
+	}
+	for _, m := range e.Matches {
+		if m.Action == content.Extension && (m.Count != 3 || !strings.Contains(m.Problem, "no")) {
+			t.Errorf("%+v", m)
+		}
+	}
+	if got, _ := says([]content.Rule{run("a", "download", true)}, "bad", "two"); got != "two" {
+		t.Errorf("onfail=block: %q", got)
+	}
+	if got, e := says([]content.Rule{run("none", "download", false)}, "one"); got != "one" || len(e.Matches) != 1 || !strings.Contains(e.Matches[0].Problem, "no function websocket") {
+		t.Errorf("without the function: %q %+v", got, e.Matches)
+	}
+	if got, _ := says([]content.Rule{run("a", "upload", true)}, "stop"); got != "stop" {
+		t.Errorf("only what is sent: %q", got)
+	}
+	host.ClearLog("a")
+	sources[0].Watch = true
+	host.Set(sources)
+	if got, _ := says([]content.Rule{run("a", "download", true)}, "one", "stop", "bad"); got != "one|stop|bad" {
+		t.Errorf("only watching: %q", got)
+	}
+	if l := host.Log("a"); len(l) != 3 || !l[0].Would || l[0].Text != "would change a WebSocket message from wss://a.test/ws?b=1" || l[1].Text != "would block a WebSocket message from wss://a.test/ws?b=1" {
+		t.Errorf("%+v", l)
+	}
+	// A side that speaks another protocol is left alone by one that changes
+	// nothing.
+	odd := "\xf1\x02ab rest"
+	through := func(rule content.Rule) (string, error) {
+		x := Begin(Options{Hub: h, Host: "a.test", Proto: "http/1.1", Rules: compile([]content.Rule{rule}), Extensions: host})
+		req, _ := http.NewRequest("GET", "https://a.test/ws", nil)
+		req.Header = http.Header{"Upgrade": {"websocket"}}
+		x.Request(req, "a.test")
+		r := &http.Response{StatusCode: 101, Header: http.Header{"Upgrade": {"websocket"}}, Body: &fakeSite{Reader: strings.NewReader(odd)}}
+		x.Response(r, "a.test")
+		b, err := io.ReadAll(r.Body)
+		return string(b), err
+	}
+	for name, rule := range map[string]content.Rule{"watches": run("a", "download", true), "has no such function": run("gone", "download", false)} {
+		if got, err := through(rule); got != odd || err != nil {
+			t.Errorf("%s: %q %v", name, got, err)
+		}
+	}
+	if _, err := through(run("gone", "download", true)); err == nil {
+		t.Error("onfail=block lets through what cannot be read")
+	}
+	// Each that cannot be asked is noted.
+	second := run("gone", "download", false)
+	second.Index = 1
+	if _, e := says([]content.Rule{run("none", "download", false), second}, "one", "two"); len(e.Matches) != 2 || e.Matches[0].Count != 1 {
+		t.Errorf("%+v", e.Matches)
+	}
+	// While there is no room, nothing long is shown to it, and one that
+	// watches does not hold it up.
+	long := "one" + strings.Repeat(" ", socketSmall)
+	_, room := host.Bodies()
+	room.Take(t.Context(), extension.Phone.Bodies)
+	host.ClearLog("a")
+	start := time.Now()
+	if got, _ := says([]content.Rule{run("a", "download", false)}, long, long, "one"); got != long+"|"+long+"|one" || time.Since(start) > socketWait/2 {
+		t.Errorf("%d bytes after %v", len(got), time.Since(start))
+	}
+	// Nor if another line holds it.
+	other := content.Rule{Direction: "download", Where: "message", Action: "replace", Pattern: "one", Replace: "two", Index: 1}
+	start = time.Now()
+	if got, _ := says([]content.Rule{run("a", "download", false), other}, long); !strings.HasPrefix(got, "two") || time.Since(start) > socketWait/2 {
+		t.Errorf("%.9q after %v", got, time.Since(start))
+	}
+	if l := host.Log("a"); len(l) != 2 || !strings.Contains(l[0].Text, "not asked about some") || !strings.Contains(l[1].Text, "would change") {
+		t.Errorf("%+v", l)
+	}
+	// Allowed to change things while a message was on its way.
+	w := &side{x: Begin(Options{Hub: h, Host: "a.test", Rules: compile([]content.Rule{run("a", "download", false)}), Extensions: host}), host: "a.test", dir: "download"}
+	w.Mode(websock.Text)
+	sources[0].Watch = false
+	host.Set(sources)
+	w.Piece(websock.Text, []byte("stop"), true)
+	if e := w.x.ev; len(e.Matches) != 0 || e.Edited {
+		t.Errorf("%+v", e)
+	}
+	if got, e := says([]content.Rule{run("a", "download", false)}, long); got != long || !strings.Contains(e.Matches[0].Problem, "too many messages") {
+		t.Errorf("%q %+v", got, e.Matches)
+	}
+	room.Give(extension.Phone.Bodies)
+	// Too long for it: it is told so, and what it says of it counts.
+	host.Set([]extension.Source{{Name: "a", Allowed: true, Code: `function websocket(m) { if (m.text === null) return "block" }`}})
+	s := &side{x: Begin(Options{Hub: h, Host: "a.test", Rules: compile([]content.Rule{run("a", "download", false)}), Extensions: host}), host: "a.test", dir: "download"}
+	if s.Mode(websock.Text) != websock.Hold {
+		t.Fatal("it does not wait")
+	}
+	if _, drop := s.Edit(websock.Text, []byte("the start"), true); !drop {
+		t.Error("the start of a long one is shown as if it were all")
 	}
 }
 

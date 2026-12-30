@@ -105,6 +105,7 @@
     connection: function snake_connection(c) { return snake_ask("connection", stringify(c ?? {})); },
     request: function snake_request(r) { return snake_single(snake_ask("request", snake_headed(r))); },
     answer: function snake_answer(a) { return snake_single(snake_ask("answer", snake_headed(a))); },
+    websocket: function snake_websocket(m) { return snake_ask("websocket", stringify(m ?? {})); },
     message: function snake_message(m) { snake_ask("message", stringify(m ?? {})); },
     arrived: function snake_arrived(a) {
       if (a && a.body === null && !a.error) throw new TypeError("an answer that is not text comes as an error: give it error, not a body");

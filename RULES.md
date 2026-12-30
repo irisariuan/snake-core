@@ -403,7 +403,7 @@ when a line that leaves a site alone cannot be read.
 
 An extension is a small JavaScript file that you write in Snake. A policy rule
 asks its function `connection`, a MITM rule its functions `request` and
-`answer`. It has little time and memory, no files, and nothing else that it does
+`answer`, or `websocket`. It has little time and memory, no files, and nothing else that it does
 not [ask for](#what-an-extension-can-ask-for).
 
 <!-- check: mitm -->
@@ -412,6 +412,7 @@ not [ask for](#what-an-extension-can-ask-for).
 |---|---|
 | `extension:example.com;run:clean-up` | the extension `clean-up` looks at each request and answer |
 | `extension[in=download]:example.com/api;run:clean-up` | only at answers from this path |
+| `extension[part=message]:example.com;run:chat` | at the messages of its WebSockets, and at nothing else |
 | `extension[onfail=block]:example.com;run:guard` | what the extension gives no answer for is blocked |
 
 ```js
@@ -426,6 +427,11 @@ function request(r) {              // r: url, method, headers, body
 function answer(a) {               // a: url, method, status, headers, body
   if (a.body !== null) a.body = a.body.replace("old", "new");
 }
+function websocket(m) {            // m: url, sent (true: by the app), text
+  if (m.text === null) return;     // not text, or too long
+  if (!m.sent && m.text.includes("\"ad\"")) return "block";
+  m.text = m.text.replace("old", "new");
+}
 ```
 
 A function returns nothing (what it changed counts), `"block"`, or for a
@@ -435,8 +441,20 @@ then apply to what they made of it. `body` is null, and cannot be changed, when
 it is no text, is longer than 1 MB (256 KB on phones and routers), or does not
 come to its end within 5 seconds; also when an app sends it without saying how
 long it is. A request whose body does not arrive in time counts as no answer. They see the request that opens a WebSocket, but not the answer to
-it nor the messages. An extension without one of the two functions lets those
-messages pass, unless `in=`, `status=` or `respheader=` asks for just them.
+it, and its messages only with `part=message`. An extension without one of the two functions lets those
+messages pass, unless `in=`, `status=`, `respheader=` or `part=message` asks for just them.
+
+A **WebSocket** stays open, and both sides send messages on it:
+
+```
+ app ── {"say":"hi"} ──▶ websocket(m), m.sent = true  ──▶ site
+ app ◀── {"ad":1} ─✕──── websocket(m), m.sent = false ◀── site
+```
+
+Each message waits for the answer of the script, and those behind it too. `text` is null,
+and cannot be changed, when it is no text or is longer than 256 KB, or than 16 KB while
+long messages of other connections fill the memory for them. `"block"` drops the
+one message, the connection stays open. For both kinds, write two lines.
 
 An extension runs only after you have allowed its code on this device, and
 again after each change. A phone or Mac that you set up from the backup of
@@ -455,8 +473,9 @@ everything, but nothing comes of what it answers:
                                      and the log says "would block …"
 ```
 
-- Requests, answers and connections wait for it as they would for one that counts, so a
-  page can come a moment later. It is also shown answers that are only a part of a page,
+- Requests, answers, messages and connections wait for it as they would for one that counts, so a
+  page can come a moment later. A long WebSocket message does not wait while many are being
+  looked at: then one that watches misses it, and its log says so. It is also shown answers that are only a part of a page,
   or say that nothing changed (status 304).
 - An extension that watches and fails changes nothing either, also with `onfail=block`.
 - It keeps its own values (`@storage`, on this device), and its downloads and timers go on. What would
@@ -547,15 +566,15 @@ five minutes after it is awake. One of an hour or more goes on after a restart o
 a shorter one begins anew.
 
 **Who could send what.** Snake keeps track of what each extension is told: the
-sites you visit (`connection`) and the contents of pages (`request` and
-`answer`). That goes on to whoever reads a storage that it writes, or gets its
+sites you visit (`connection`) and the contents of pages (`request`,
+`answer` and `websocket`). That goes on to whoever reads a storage that it writes, or gets its
 messages, and on from there. The question for the network names all of it. If an
 extension could know more than you were told, its network closes until you allow
 it again; what it wants to send then comes back to `arrived` with an error. A
 storage keeps the mark until you empty it.
 
-**Changed pages are a way out too.** An extension with `request` or `answer`
-writes into requests and pages, and the sites you visit see those. So one that
+**Changed pages are a way out too.** An extension with `request`, `answer` or
+`websocket` writes into requests and pages, and the sites you visit see those. So one that
 also has a storage, gets messages or reaches the network is asked about in the
 same way, and does not run on pages while it could know more than you were told. What it writes there
 counts as told to every other extension that reads pages.
@@ -632,6 +651,7 @@ test("counts", (x) => {                // code with @network and @message
 |---|---|
 | `x.connection({names, address, port, protocol, app, apps, device, network, lookup, hour, minute, weekday})` | gives back `true`, `false`, `"block"` or the word. What you leave out is port 443, `"tcp"`, Monday 12:00, else empty |
 | `x.request({url, method, headers, body})`, `x.answer({url, method, status, headers, body})` | gives back the message as it goes on, or `"block"`. One from `reply(...)` has `replied: true`. `body: null` stands for one that the script does not get |
+| `x.websocket({url, sent, text})` | gives back the message as it goes on, or `"block"`. `text: null` stands for one that the script does not get |
 | `x.message({from, text})`, `x.downloaded({name, body})`, `x.timer({name, hour, minute, weekday})`, `x.arrived({note, status, headers, body, error})` | tells the extension something. An answer is for the last request with that `note`, unless it has a `url`. A timer rings Monday 12:00 if you leave that out |
 | `x.storage`, `x.shared("ads")` | its storages, with `get`, `set` and `names`. They begin empty |
 | `x.requests`, `x.sent`, `x.log` | what it wanted to request and send, and the lines it logged, so far |
@@ -646,7 +666,7 @@ and the checks of its answers are the real ones of this device. Not so in a test
 - the limits by the minute, and the network that closes when an extension could know more
   than you were told
 - something for which the code has no function: here that is an error. In real use a
-  request or answer passes as it is, and a message, a download, a timer or an arrival is ignored
+  request, an answer or a WebSocket message passes as it is, and a message, a download, a timer or an arrival is ignored
 - `new Date()` in the code is the real time; `hour`, `minute` and `weekday` are the test's
 
 One test has 2 seconds, all together 10, and there are 200 at most. Promises and `async`
@@ -659,7 +679,7 @@ storage.
 |---|---|---|---|
 | `onfail=` | `extension` | `block` | an extension that gives no answer blocks |
 | `in=` | all but `fake` and `rewrite` | `upload`, `download` | what the device sends, or what the site answers |
-| `part=` | `drop`, `record`, `replace`, `remove`, `fake`, `append` | `url`, `headers`, `body`, `message` | where to look. `message` is for WebSockets, not for `fake`; `append` takes only `body` and `message` |
+| `part=` | `drop`, `record`, `replace`, `remove`, `fake`, `append`, `extension` | `url`, `headers`, `body`, `message` | where to look. `message` is for WebSockets, not for `fake`; `append` takes only `body` and `message`, `extension` only `message` |
 | `regex=` | `drop`, `record`, `replace`, `remove`, `fake` | `true`, `false` | the text is a regular expression. `$1` in `to:` is its first group |
 | `app=` | all | an app rule without `app:` | only for this app |
 | `method=` | `fake`, all others | `GET`, `POST`, … | only requests of this kind |

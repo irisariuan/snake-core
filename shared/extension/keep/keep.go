@@ -626,6 +626,8 @@ func (x *Keeper) Views() []View {
 type CodeView struct {
 	Code  string            `json:"code"` // what to allow
 	Lines []extension.Shown `json:"lines"`
+	// Watch is Status.Watch: for changed code, a proposal.
+	Watch bool `json:"watch,omitempty"`
 	// Wishes are what it asks for. For one with new code those are open that
 	// were before, as a proposal.
 	Wishes []WishView `json:"wishes,omitempty"`
@@ -642,7 +644,7 @@ type CodeView struct {
 func (x *Keeper) Lines(name string) (CodeView, error) {
 	for _, v := range x.Views() { // not under x.mu: it can take a while
 		if match.ExtensionKey(v.Name) == match.ExtensionKey(name) {
-			c := CodeView{Code: v.Code, Lines: extension.CodeLines(v.Code, v.Before), Wishes: v.Wishes}
+			c := CodeView{Code: v.Code, Lines: extension.CodeLines(v.Code, v.Before), Watch: v.Watch, Wishes: v.Wishes}
 			if v.Before != nil {
 				x.propose(name, c.Wishes, *v.Before)
 			}

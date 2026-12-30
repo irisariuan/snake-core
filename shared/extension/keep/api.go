@@ -68,6 +68,7 @@ type API struct {
 //	GET    PREFIX                -> [View]
 //	GET    PREFIX/{name}/lines   -> {"code","lines"} the code as a person reads it who
 //	                             is asked to allow it, with what changed since "before"
+//	                             "watch": it only watches;
 //	                             "wishes" is what it asks for, "knows" and "say" what it
 //	                             could know then and so send to the network
 //	POST   PREFIX/{name}/allow   {"code","open","told","watch"} the code the person saw and
@@ -76,7 +77,8 @@ type API struct {
 //	                             told is "knows" as they saw it. "watch": it runs, but only
 //	                             its log says what it would have done
 //	DELETE PREFIX/{name}/allow   it runs no more
-//	GET    PREFIX/{name}/log     -> [{"time","text","problem"}]
+//	GET    PREFIX/{name}/log     -> [{"time","text","problem","would"}]: would is what
+//	                             one that watches would have done
 //	DELETE PREFIX/{name}/log     forgets it
 //	GET    PREFIX/{name}/storage -> [StorageView]
 //	DELETE PREFIX/{name}/storage?area=  empties one of them

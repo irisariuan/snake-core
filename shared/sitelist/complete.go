@@ -167,6 +167,9 @@ func Complete(text string, cursor int, names []string, apps bool, extensions []s
 			if p.Verb == appendTo && o.Name == "part" {
 				values = partItems[2:]
 			}
+			if p.Verb == extension && o.Name == "part" {
+				values = partItems[3:]
+			}
 			if !slices.Contains(optionsOf(p.Verb), o.Name) {
 				values = nil
 			}

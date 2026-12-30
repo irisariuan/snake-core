@@ -37,7 +37,18 @@ func (h *Host) would(name, what string) {
 }
 
 func (k *known) would(h *Host, what string) {
-	k.write(Line{Time: h.now(), Text: short("would " + what)})
+	k.write(Line{Time: h.now(), Text: short("would " + what), Would: true})
+}
+
+// Missed notes that an extension that watches was not asked about a message, as
+// there was no room to show it. It is written once in a minute.
+func (h *Host) Missed(name string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if k := h.have[match.ExtensionKey(name)]; k != nil {
+		h.minute(k)
+		k.lose(h.now(), "too many messages at once: it was not asked about some")
+	}
 }
 
 // onlyHere says whether nobody but the extension reads an area.
@@ -68,6 +79,21 @@ func wouldDecide(c Connection, v Verdict) string {
 	return ""
 }
 
+// wouldTouch is what a change would have done to m, "" for nothing.
+func wouldTouch(m SocketMessage, c SocketChange) string {
+	what := " a WebSocket message from " + m.URL
+	if m.Sent {
+		what = " a WebSocket message to " + m.URL
+	}
+	switch {
+	case c.Block:
+		return "block" + what
+	case c.Text != nil:
+		return "change" + what
+	}
+	return ""
+}
+
 // wouldChange is what a change would have done to m, "" for nothing.
 func wouldChange(function string, m Message, c Change) string {
 	what := "the request "
@@ -82,9 +108,9 @@ func wouldChange(function string, m Message, c Change) string {
 	case c.Reply:
 		return fmt.Sprintf("answer %s itself, with status %d", what, after.Status)
 	}
-	var parts []string
+	var parts []string // as the script calls them: they are not translated
 	if after.URL != m.URL {
-		parts = append(parts, "address "+after.URL)
+		parts = append(parts, "url "+after.URL)
 	}
 	if after.Method != m.Method {
 		parts = append(parts, "method "+after.Method)
@@ -103,7 +129,7 @@ func wouldChange(function string, m Message, c Change) string {
 	}
 	for _, name := range slices.Sorted(maps.Keys(names)) {
 		if names[name] {
-			parts = append(parts, "header "+name)
+			parts = append(parts, "headers."+name)
 		}
 	}
 	if after.Body != nil {
