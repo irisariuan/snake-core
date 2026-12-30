@@ -319,6 +319,10 @@ test("second", () => { throw new Error("why") })`)
 	if out.Err != nil || out.Tests[1].Name != "second" || out.Tests[1].Message != "why" {
 		t.Errorf("logs took the room of names and messages: %+v %v", out.Tests, out.Err)
 	}
+	out = h.Test("", `for (let i = 0; i < 200; i++) test("a", () => equal("a".repeat(300), "b".repeat(300)))`)
+	if out.Err != nil || len(out.Tests) != 200 || out.Tests[199].Message == "" {
+		t.Errorf("earlier messages took the room of the last one: %+v %v", out.Tests, out.Err)
+	}
 	if n.Load() != 1 {
 		t.Error("the process was ended")
 	}

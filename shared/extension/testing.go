@@ -47,6 +47,7 @@ const (
 	// fit in a frame: one that is too long ends the process.
 	testName  = 100
 	testTexts = 16 << 10
+	testLeast = testTexts / testsMost // stays for the message of each later test
 	testLog   = 32 << 10
 	testLogs  = 200 // lines of a test
 	// aLine is what a line takes of testLog besides its own bytes, and aCall
@@ -210,7 +211,10 @@ func (r *testRun) all() (out Tested) {
 			one.Log = r.lines(r.bench.lines)
 		}
 		if one.Passed = err == nil; err != nil {
-			one.Message, one.Line, one.Column = within(err.Message, &r.texts), err.Line, err.Column
+			room := r.texts - testLeast*(len(names)-i-1)
+			r.texts -= room
+			one.Message, one.Line, one.Column = within(err.Message, &room), err.Line, err.Column
+			r.texts += room
 			// Also after an error of its own: what it left in promises would
 			// run in the next one.
 			if s != nil {
