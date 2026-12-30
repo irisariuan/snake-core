@@ -37,7 +37,7 @@ func (h *Host) would(name, what string) {
 }
 
 func (k *known) would(h *Host, what string) {
-	k.write(Line{Time: h.now(), Text: short("would " + what)})
+	k.write(Line{Time: h.now(), Text: short("would " + what), Would: true})
 }
 
 // Missed notes that an extension that watches was not asked about a message, as

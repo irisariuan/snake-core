@@ -76,7 +76,8 @@ type API struct {
 //	                             told is "knows" as they saw it. "watch": it runs, but only
 //	                             its log says what it would have done
 //	DELETE PREFIX/{name}/allow   it runs no more
-//	GET    PREFIX/{name}/log     -> [{"time","text","problem"}]
+//	GET    PREFIX/{name}/log     -> [{"time","text","problem","would"}]: would is what
+//	                             one that watches would have done
 //	DELETE PREFIX/{name}/log     forgets it
 //	GET    PREFIX/{name}/storage -> [StorageView]
 //	DELETE PREFIX/{name}/storage?area=  empties one of them

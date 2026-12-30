@@ -48,6 +48,8 @@ type Line struct {
 	Time    time.Time `json:"time"`
 	Text    string    `json:"text"`
 	Problem bool      `json:"problem,omitempty"` // why it gave no answer
+	// Would: what one that watches would have done, in Snake's words.
+	Would bool `json:"would,omitempty"`
 }
 
 // State is how an extension does.

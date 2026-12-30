@@ -252,7 +252,7 @@ func TestMessagesOfExtensions(t *testing.T) {
 	if got, _ := says([]content.Rule{run("a", "download", true)}, "one", "stop", "bad"); got != "one|stop|bad" {
 		t.Errorf("only watching: %q", got)
 	}
-	if l := host.Log("a"); len(l) != 3 || l[0].Text != "would change a WebSocket message from wss://a.test/ws?b=1" || l[1].Text != "would block a WebSocket message from wss://a.test/ws?b=1" {
+	if l := host.Log("a"); len(l) != 3 || !l[0].Would || l[0].Text != "would change a WebSocket message from wss://a.test/ws?b=1" || l[1].Text != "would block a WebSocket message from wss://a.test/ws?b=1" {
 		t.Errorf("%+v", l)
 	}
 	// A side that speaks another protocol is left alone by one that changes
