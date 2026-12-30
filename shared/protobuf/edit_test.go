@@ -144,3 +144,12 @@ func FuzzText(f *testing.F) {
 		_, _ = GRPC.Bytes(string(b))
 	})
 }
+
+func TestFormatOfJSON(t *testing.T) {
+	if f := FormatOf("application/json+protobuf; charset=UTF-8"); f != None {
+		t.Error(f)
+	}
+	if f := FormatOf("application/vnd.a+protobuf"); f != Message {
+		t.Error(f)
+	}
+}

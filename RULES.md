@@ -355,6 +355,32 @@ the path that the app asked for: a rule for `example.com/v2` is not for a reques
 that came from `/v1`. Only a text that is looked for in the address (`;text:`)
 is compared with the new one, by rules below the `rewrite:` rule and by `fake:`.
 
+#### Protobuf and gRPC
+
+Protobuf holds numbers in place of names, so `field:` takes the numbers that the
+Activity page shows for such a body. It works in Protobuf bodies, in every
+message of a gRPC, gRPC-Web or Connect stream, and with `part=message` in
+WebSocket messages that hold Protobuf.
+
+<!-- check: mitm -->
+
+| Example | What it does |
+|---|---|
+| `replace:example.com;field:1.2;to:Bob` | changes field 2 inside every field 1 |
+| `replace:example.com;field:1[0].2;to:Bob` | the same, only in the first field 1 |
+| `remove:example.com;field:4` | takes every field 4 out |
+| `append:example.com;field:3;value:new` | adds one more field 3 |
+
+- `to:` and `value:` take a text, a number, `true` or `false`. A field keeps its
+  kind: a text cannot be put where a number is, nor a number where bytes are, and
+  an inner message cannot be replaced as a whole. Such a rule changes nothing.
+- A list of numbers that is packed into one field cannot be changed by a rule.
+  Change it by hand in a paused request.
+- `text:` never looks into Protobuf. A message over 1 MB is not changed, nor is
+  one in a stream that is compressed with anything but gzip or deflate.
+- What is a text, a number or an inner message is a guess, as Protobuf does not
+  say it. A rule goes by the same guess as the Activity page.
+
 #### Rewrite to another site
 
 With a site in front of the new path, the request goes to that site instead:
@@ -750,7 +776,7 @@ Without `in=` and `part=`:
 |---|---|---|
 | `text:` | `drop`, `record`, `replace`, `remove`, `fake` | the text to look for |
 | `to:` | `replace`, `rewrite` | what to put in its place, or the new path, also [on another site](#rewrite-to-another-site) |
-| `field:` | `replace`, `remove`, `append` | a place in JSON: `user.name`, `items[0].price`, `items.*.price`. A document over 1 MB is not changed |
+| `field:` | `replace`, `remove`, `append` | a place in JSON: `user.name`, `items[0].price`, `items.*.price`. A document over 1 MB is not changed. In Protobuf and gRPC a place goes by [field numbers](#protobuf-and-grpc) |
 | `value:` | `append` with `field:` | what to add there |
 | `body:` | `fake`, `append` | the whole answer, or the text to add |
 | `run:` | `extension` | the name of an extension |

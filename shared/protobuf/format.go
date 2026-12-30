@@ -30,6 +30,9 @@ func FormatOf(contentType string) Format {
 	case "application/grpc-web-text":
 		return GRPCWebText
 	}
+	if mt == "application/json+protobuf" { // that is JSON
+		return None
+	}
 	if !strings.HasPrefix(mt, "application/") || !strings.HasSuffix(mt, "+proto") && !strings.HasSuffix(mt, "+protobuf") {
 		return None
 	}

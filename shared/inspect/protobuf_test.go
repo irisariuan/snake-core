@@ -239,7 +239,7 @@ func TestProtobufLater(t *testing.T) {
 	}); err != nil || <-got != "\x08\x05" {
 		t.Fatal(err)
 	}
-	if _, came, _, _, err := h.Came(id, 1000); err != nil || came.Body != "" || came.State != BodyMissing {
+	if _, came, _, _, err := h.Came(id, 1000); err != nil || came.Body != "\x08\x05" || came.State != "" || !came.Data {
 		t.Fatalf("%+v %v", came, err)
 	}
 	if d.From = 999; true {
@@ -284,5 +284,61 @@ func TestProtobufTogether(t *testing.T) {
 	defer h.mu.Unlock()
 	if h.bodies != 0 {
 		t.Errorf("%d bytes of room are gone", h.bodies)
+	}
+}
+
+// Rules with a field change it, and what it was is kept as a text.
+func TestProtobufRules(t *testing.T) {
+	h := &Hub{KeepAll: true}
+	h.SetContent(true)
+	defer h.SetContent(false)
+	f, _ := content.ParseField("1")
+	rule := func(dir, where string) []*content.Rule {
+		return compile([]content.Rule{{Direction: dir, Where: where, Action: content.Replace, Replace: `"bird"`, Field: &f}})
+	}
+	x := Begin(Options{Hub: h, Host: "a.example", Rules: rule(content.Upload, content.Body)})
+	req, _ := http.NewRequest("POST", "https://a.example/x", strings.NewReader("\x00\x00\x00\x00\x07\x0a\x05snake"))
+	req.Header.Set("Content-Type", "application/grpc")
+	if x.Request(req, "a.example") {
+		t.Fatal("blocked")
+	}
+	const now = "\x00\x00\x00\x00\x06\x0a\x04bird"
+	if b, err := io.ReadAll(req.Body); err != nil || string(b) != now {
+		t.Fatalf("%q %v", b, err)
+	}
+	x.Finish(nil)
+	e, _ := h.Event(x.ev.ID)
+	if e.ReqBody != "" || string(e.ReqData) != now || e.Before == nil || e.Before.ReqBody == nil || *e.Before.ReqBody != (BeforeBody{Text: "1: \"snake\"\n", Protobuf: true}) {
+		t.Fatalf("%+v %+v", e, e.Before)
+	}
+	_, came, _, _, err := h.Came(e.ID, 1<<20)
+	if err != nil || !came.Data || came.State != "" || came.Body != "\x00\x00\x00\x00\x07\x0a\x05snake" || came.Shown().Body != "1: \"snake\"\n" {
+		t.Fatalf("%+v %v", came, err)
+	}
+
+	x = Begin(Options{Hub: h, Host: "a.test", Proto: "http/1.1", Rules: rule(content.Download, content.InMessage)})
+	req, _ = http.NewRequest("GET", "https://a.test/ws", nil)
+	req.Header = http.Header{"Upgrade": {"websocket"}}
+	x.Request(req, "a.test")
+	r := &http.Response{StatusCode: 101, Header: http.Header{"Upgrade": {"websocket"}}, Body: &fakeSite{Reader: strings.NewReader("\x82\x07\x0a\x05snake\x82\x26\x0a\x24" + strings.Repeat("k", 36) + "\x82\x03\xff\xff\xff")}}
+	x.Response(r, "a.test")
+	if b, err := io.ReadAll(r.Body); err != nil || string(b) != "\x82\x06\x0a\x04bird\x82\x06\x0a\x04bird\x82\x03\xff\xff\xff" {
+		t.Fatalf("%q %v", b, err)
+	}
+	x.Finish(nil)
+}
+
+// More of it than its start is in the store.
+func TestProtobufCame(t *testing.T) {
+	free := uint64(1 << 40)
+	h, _ := stored(t, &free)
+	h.KeepUpTo(-1)
+	body := "\x08\x05" + strings.Repeat("\x12\x05snake", 20000)
+	e := fetch(h, nil, "application/x-protobuf", body, int64(len(body))+1)
+	if _, _, a, _, err := h.Came(e.ID, 1<<20); err != nil || a.Body != body || a.State != "" || !a.Data {
+		t.Errorf("%d bytes %q %v", len(a.Body), a.State, err)
+	}
+	if _, _, a, _, err := h.Came(e.ID, 100<<10); err != nil || !strings.HasPrefix(body, a.Body) || a.State != BodyCut || !a.Data {
+		t.Errorf("%d bytes %q %v", len(a.Body), a.State, err)
 	}
 }

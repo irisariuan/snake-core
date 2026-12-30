@@ -152,9 +152,9 @@ func Try(h *inspect.Hub, id uint64, o Options) (Result, error) {
 		}
 	}
 	if out.Blocked == "" {
-		out.Changes = parsed.Compare("request", req, t.request)
+		out.Changes = parsed.Compare("request", req.Shown(), t.request.Shown())
 		if t.answered {
-			out.Changes = append(out.Changes, parsed.Compare("answer", answer, t.answer)...)
+			out.Changes = append(out.Changes, parsed.Compare("answer", answer.Shown(), t.answer.Shown())...)
 		}
 	}
 	return out, nil

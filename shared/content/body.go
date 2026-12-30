@@ -60,8 +60,8 @@ func lines(mt string) bool {
 
 // Protobuf reports whether a Content-Type is of Protocol Buffers, as a message
 // by itself (RFC 9996 and its older names, and application/proto of Connect) or
-// in the frames of gRPC, gRPC-Web or Connect. No rule matches such a body: it
-// is only kept for the viewer. What says that it is JSON is TextLike.
+// in the frames of gRPC, gRPC-Web or Connect. Only rules with a Field change
+// such a body, no rule looks for a text in it. What says that it is JSON is TextLike.
 func Protobuf(contentType string) bool {
 	return protobuf.FormatOf(contentType) != protobuf.None
 }
@@ -307,8 +307,10 @@ type Plan struct {
 	// Length is the message's, or -1. The caller sets it.
 	Length int64
 	// Protobuf: what is Captured is that (see Protobuf) and no text. The caller
-	// sets it.
+	// sets it, unless rules change it.
 	Protobuf bool
+	format   protobuf.Format // of what rules change; else None
+	frames   string          // what its frames are compressed with
 	rules    []*Rule
 	more     Decoder
 	capture  *bytes.Buffer
@@ -336,13 +338,21 @@ type Plan struct {
 // further encodings, and may be nil.
 func NewPlan(rules []*Rule, h http.Header, capture bool, more Decoder, hit func(*Rule)) *Plan {
 	rules = fitting(rules, h)
-	if (len(rules) == 0 && !capture) || !TextLike(h.Get("Content-Type")) {
+	format := protobuf.FormatOf(h.Get("Content-Type"))
+	if format != protobuf.None {
+		if rules = forProtobuf(rules); len(rules) == 0 {
+			return nil
+		}
+	} else if (len(rules) == 0 && !capture) || !TextLike(h.Get("Content-Type")) {
 		return nil
 	}
 	if _, ok := decoder(h.Get("Content-Encoding"), nil, more); !ok {
 		return nil
 	}
-	p := &Plan{rules: rules, more: more, Length: -1}
+	p := &Plan{rules: rules, more: more, Length: -1, format: format, Protobuf: format != protobuf.None}
+	if format.Framed() {
+		p.frames = strings.ToLower(strings.TrimSpace(h.Get(format.EncodingHeader())))
+	}
 	p.hit = func(r *Rule) {
 		if r.edits() {
 			p.changed.Store(true)
@@ -612,7 +622,7 @@ func (p *Plan) Wrap(body io.ReadCloser, encoding string, done func()) io.ReadClo
 		in := &counter{r: body}
 		dec, _ := decoder(encoding, in, p.more)
 		e := &editBody{plan: p, src: body, in: in, dec: dec, done: done}
-		e.chain = newChain(p.rules, p.hit, func(b []byte) error {
+		e.chain = chainOf(p.rules, p.format, p.frames, p.hit, func(b []byte) error {
 			p.keep(b)
 			e.out.Write(b)
 			return nil
@@ -678,6 +688,8 @@ type editBody struct {
 	dec   io.ReadCloser
 	chain *chain
 	out   bytes.Buffer
+	rest  []byte       // of a body in frames, not in the chain yet
+	last  error        // what comes behind rest
 	given atomic.Int64 // by Read
 	err   error
 	done  func()
@@ -703,12 +715,23 @@ func (e *editBody) read(p []byte) (int, error) {
 	defer bufs.Put(bp)
 	buf := *bp
 	for e.out.Len() == 0 && e.err == nil {
-		n, err := e.dec.Read(buf)
+		if len(e.rest) > 0 {
+			e.step()
+			continue
+		}
+		n, err := 0, e.last
+		if err == nil {
+			n, err = e.dec.Read(buf)
+		}
 		if n > 0 {
 			for _, q := range []*Plan{e.plan.tried, e.plan.came} {
 				if q != nil {
 					q.keep(buf[:n])
 				}
+			}
+			if e.plan.format.Framed() {
+				e.rest, e.last = append(e.rest[:0], buf[:n]...), err
+				continue
 			}
 			if werr := e.chain.write(buf[:n]); werr != nil {
 				e.fail(werr)
@@ -732,6 +755,18 @@ func (e *editBody) read(p []byte) (int, error) {
 		return e.out.Read(p)
 	}
 	return 0, e.err
+}
+
+// step has a part of rest go through the chain.
+func (e *editBody) step() {
+	for len(e.rest) > 0 && e.out.Len() < 16<<10 {
+		n := min(len(e.rest), framedStep)
+		if err := e.chain.write(e.rest[:n]); err != nil {
+			e.fail(err)
+			return
+		}
+		e.rest = e.rest[n:]
+	}
 }
 
 func (e *editBody) end() {

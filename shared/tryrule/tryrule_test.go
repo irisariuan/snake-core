@@ -297,3 +297,35 @@ func TestTryPlain(t *testing.T) {
 		}
 	}
 }
+
+func TestTryProtobuf(t *testing.T) {
+	h := &inspect.Hub{KeepAll: true}
+	h.SetContent(true)
+	defer h.SetContent(false)
+	x := inspect.Begin(inspect.Options{Hub: h, Host: "www.example.com", Proto: "h2"})
+	u, _ := url.Parse("/a")
+	head := http.Header{"Content-Type": {"application/grpc"}}
+	const body = "\x00\x00\x00\x00\x07\x0a\x05snake"
+	req := &http.Request{Method: "POST", URL: u, Header: head.Clone(), Body: io.NopCloser(strings.NewReader(body)), ContentLength: -1}
+	x.Request(req, "www.example.com")
+	_, _ = io.Copy(io.Discard, req.Body)
+	resp := &http.Response{StatusCode: 200, Header: head.Clone(), Body: io.NopCloser(strings.NewReader(body)), ContentLength: -1}
+	x.Response(resp, "www.example.com")
+	_, _ = io.Copy(io.Discard, resp.Body)
+	_ = resp.Body.Close()
+	x.Finish(nil)
+	for _, c := range []struct{ line, state, want string }{
+		{"replace[in=upload]:example.com;field:1;to:bird", Matched, "request body: -1: \"snake\" +1: \"bird\"\n"},
+		{"remove[in=download]:example.com;field:1", Matched, "answer body: -1: \"snake\" -\n"},
+		{"replace:example.com;field:2;to:bird", None, ""},
+		{"replace:example.com;text:snake;to:bird", None, ""},
+	} {
+		r, err := Try(h, h.Has(nil)[0], Options{Lines: []string{c.line}, Most: 1 << 20})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := draw(r.Changes); r.Lines[0].State != c.state || got != c.want {
+			t.Errorf("%s: %+v\n%s", c.line, r.Lines, got)
+		}
+	}
+}
