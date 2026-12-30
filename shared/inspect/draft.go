@@ -62,11 +62,15 @@ type origin struct {
 
 // from remembers where the draft of an event comes from. h.mu is held.
 func (h *Hub) from(ev *Event) {
+	f := h.protoIs(ev.ID) // a draft that is open already keeps it
+	if w := h.held[ev.ID]; w != nil && w.reply == nil {
+		f = w.proto
+	}
 	h.origins = slices.DeleteFunc(h.origins, func(o origin) bool { return o.id == ev.ID })
 	if len(h.origins) >= originKeep {
 		h.origins = slices.Delete(h.origins, 0, 1)
 	}
-	h.origins = append(h.origins, origin{id: ev.ID, Origin: Origin{App: ev.App, Client: ev.Client, Scheme: ev.Scheme, Host: ev.Host, Dst: ev.Dst, To: ev.To, Remote: ev.ID&remoteIDs != 0, Way: ev.way}})
+	h.origins = append(h.origins, origin{id: ev.ID, proto: f, Origin: Origin{App: ev.App, Client: ev.Client, Scheme: ev.Scheme, Host: ev.Host, Dst: ev.Dst, To: ev.To, Remote: ev.ID&remoteIDs != 0, Way: ev.way}})
 }
 
 // Origin tells where d was made from. Drafts of the last requests that were

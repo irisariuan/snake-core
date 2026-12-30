@@ -83,7 +83,8 @@ type Hub struct {
 	hold   *holding    // nil: nothing waits
 	paused atomic.Bool // hold is set
 	held   map[uint64]*heldMessage
-	bodies int // bytes of the bodies in held
+	bodies int        // bytes of the bodies in held
+	texts  sync.Mutex // one text for Protobuf is made at a time
 
 	origins []origin // the oldest first
 }

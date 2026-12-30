@@ -49,10 +49,17 @@ func (x *Exchange) readProto(ctx context.Context, body *io.ReadCloser, h http.He
 	most := max(hub.Replies, holdBody)
 	raw, ok, rest, held, _ := content.Texts{Most: most, Space: replyRoom{hub}, More: x.o.Decoder, Data: true}.Read(ctx, *body, h, length, upload)
 	*body = rest
-	if ok {
-		text, ok = f.Text([]byte(raw), h.Get(f.EncodingHeader()), protoMost*most)
+	// Before the text is made, as it takes a multiple of the room meanwhile:
+	// of several bodies one after the other.
+	if !ok || !hub.roomFor(protoMost*most) {
+		return "", protobuf.None, held
 	}
-	if !ok || !hub.roomFor(len(text)) {
+	hub.texts.Lock()
+	text, ok = f.Text([]byte(raw), h.Get(f.EncodingHeader()), protoMost*most)
+	hub.texts.Unlock()
+	hub.giveRoom(protoMost*most - len(text))
+	if !ok {
+		hub.giveRoom(len(text))
 		return "", protobuf.None, held
 	}
 	return text, f, held + len(text)
@@ -73,6 +80,11 @@ func (h *Hub) isProto(id uint64, f protobuf.Format) {
 func (h *Hub) protoOf(id uint64) protobuf.Format {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	return h.protoIs(id)
+}
+
+// protoIs is protoOf with h.mu held.
+func (h *Hub) protoIs(id uint64) protobuf.Format {
 	for _, o := range h.origins {
 		if o.id == id {
 			return o.proto

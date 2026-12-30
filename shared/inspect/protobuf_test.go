@@ -212,3 +212,38 @@ func TestProtobufReply(t *testing.T) {
 		h.mu.Unlock()
 	}
 }
+
+// A draft that was opened while it waited is still Protobuf afterwards, and no
+// rule or fake answer gets the text that stands for a body.
+func TestProtobufLater(t *testing.T) {
+	h := holdingHub(t)
+	x := Begin(Options{Hub: h, Host: "site.test"})
+	req, _ := http.NewRequest("POST", "https://site.test/x", strings.NewReader("\x08\x05"))
+	req.Header.Set("Content-Type", "application/x-protobuf")
+	x.Request(req, "site.test")
+	id, out := hold(t, h, x, req)
+	d, _ := h.Draft(id)
+	changed := d
+	changed.Body = "1: 6"
+	if err := h.LetGo(id, Answer{Draft: &changed}); err != nil {
+		t.Fatal(err)
+	}
+	ended(t, out)
+	x.Finish(nil)
+	got := make(chan string, 1)
+	if _, err := h.Send(d, Options{}, func(r *http.Request) (*http.Response, error) {
+		b, _ := io.ReadAll(r.Body)
+		got <- string(b)
+		return &http.Response{StatusCode: 204, Header: http.Header{}, Body: http.NoBody}, nil
+	}); err != nil || <-got != "\x08\x05" {
+		t.Fatal(err)
+	}
+	if _, came, _, _, err := h.Came(id, 1000); err != nil || came.Body != "" || came.State != BodyMissing {
+		t.Fatalf("%+v %v", came, err)
+	}
+	if d.From = 999; true {
+		if _, err := h.Send(d, Options{}, nil); err == nil {
+			t.Fatal("the text was sent")
+		}
+	}
+}

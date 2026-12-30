@@ -5,6 +5,8 @@ import (
 	"io"
 	"net/http"
 	"time"
+
+	"github.com/irisariuan/snake-core/shared/protobuf"
 )
 
 // sendFor is how long sending a request again may take, with its answer.
@@ -19,8 +21,11 @@ func (h *Hub) Send(d Draft, o Options, trip func(*http.Request) (*http.Response,
 	if !h.Content() {
 		return 0, errNotOn
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), sendFor)
 	f := h.protoOf(d.From)
+	if d.BodyFormat == BodyProtobuf && f == protobuf.None {
+		return 0, errNoOrigin // its text is not to be sent as it is
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), sendFor)
 	req, err := d.request(ctx, f)
 	if err != nil {
 		cancel()
