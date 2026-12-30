@@ -13,6 +13,7 @@ import (
 
 	"github.com/irisariuan/snake-core/shared/content"
 	"github.com/irisariuan/snake-core/shared/extension"
+	"github.com/irisariuan/snake-core/shared/protobuf"
 )
 
 // Extensions asks the extensions of the settings (extension.Host).
@@ -149,7 +150,7 @@ func (x *Exchange) askRequest(req *http.Request, host string) (blocked bool) {
 		case !ok:
 			continue
 		case c.Reply:
-			x.reply = answerOf(c.Message)
+			x.reply = answerOf(c)
 			x.ran(r, content.Fake, nil)
 			return false
 		}
@@ -177,11 +178,11 @@ func (x *Exchange) askRequest(req *http.Request, host string) (blocked bool) {
 			if req.Body != nil {
 				_ = req.Body.Close()
 			}
-			x.wasBody(bodyBefore(m.Body), true)
-			req.Body, req.ContentLength = content.SetText(req.Header, *now.Body, false), int64(len(*now.Body))
+			x.wasBody(b.before(m.Body), true)
+			req.Body, req.ContentLength = content.SetText(req.Header, c.Data, false), int64(len(c.Data))
 			req.TransferEncoding, req.GetBody, req.Trailer = nil, nil, nil
 			now.Headers = headersOf(req.Header)
-			if *now.Body == "" {
+			if len(c.Data) == 0 {
 				req.Body = http.NoBody
 			}
 			changed = true
@@ -235,13 +236,20 @@ func (x *Exchange) askAnswer(resp *http.Response, host string) (blocked bool) {
 			if resp.Body != nil {
 				_ = resp.Body.Close()
 			}
-			x.wasBody(bodyBefore(m.Body), false)
-			resp.Body, resp.ContentLength = content.SetText(resp.Header, *body, true), int64(len(*body))
+			x.wasBody(b.before(m.Body), false)
+			resp.Body, resp.ContentLength = content.SetText(resp.Header, c.Data, true), int64(len(c.Data))
 			if !content.HasBody(now.Status) {
 				resp.Body, resp.ContentLength = http.NoBody, 0
 				resp.Header.Del("Content-Length")
 			}
-			resp.TransferEncoding, resp.Trailer, resp.Uncompressed = nil, nil, false
+			resp.TransferEncoding, resp.Uncompressed = nil, false
+			if protobuf.FormatOf(resp.Header.Get("Content-Type")).Framed() && content.HasBody(now.Status) {
+				// gRPC says in the trailers how it went: a length would leave them out.
+				resp.Header.Del("Content-Length")
+				resp.ContentLength = -1
+			} else {
+				resp.Trailer = nil
+			}
 			now.Headers = headersOf(resp.Header)
 			changed = true
 		}
@@ -265,6 +273,27 @@ type heldBody struct {
 	err  error
 	held int
 	free func() // gives the room back
+
+	proto protobuf.Format // the text stands for this
+}
+
+// making has one text for Protobuf made at a time, as that takes a multiple of
+// its room meanwhile.
+var making sync.Mutex
+
+// protoFor is the text for a body or a message that is Protobuf, for
+// extensions. false: they do not get it.
+func protoFor(f protobuf.Format, b []byte, encoding string, most int) (string, bool) {
+	making.Lock()
+	defer making.Unlock()
+	return f.Text(b, encoding, most)
+}
+
+// before is what is kept of the body that extensions got.
+func (b *heldBody) before(text *string) *BeforeBody {
+	was := bodyBefore(text)
+	was.Protobuf = b.proto != protobuf.None
+	return was
 }
 
 // read gives the text; nil: the extensions do not get it. An error: there was
@@ -275,7 +304,20 @@ func (b *heldBody) read() (*string, error) {
 	}
 	b.done = true
 	most, room := b.x.o.Extensions.Bodies()
-	text, ok, rest, held, err := content.Texts{Most: most, Space: room, More: b.x.o.Decoder}.Read(b.x.ctx, *b.body, b.h, b.length, b.sent)
+	b.proto = protobuf.FormatOf(b.h.Get("Content-Type"))
+	is := b.proto != protobuf.None
+	text, ok, rest, held, err := content.Texts{Most: most, Space: room, More: b.x.o.Decoder, Data: is, Soon: b.proto.Framed()}.Read(b.x.ctx, *b.body, b.h, b.length, b.sent)
+	if is && ok {
+		if text, ok = protoFor(b.proto, []byte(text), b.h.Get(b.proto.EncodingHeader()), most); ok {
+			ctx, end := context.WithTimeout(b.x.ctx, socketWait)
+			if room.Take(ctx, len(text)) == nil {
+				held += len(text)
+			} else {
+				ok, err = false, content.ErrSpace
+			}
+			end()
+		}
+	}
 	if *b.body, b.err = rest, err; held > 0 {
 		b.held, b.free = held, sync.OnceFunc(func() { room.Give(held) })
 		context.AfterFunc(b.x.ctx, b.free)
@@ -349,12 +391,9 @@ func setHeaders(h http.Header, was, now map[string][]string) (changed bool) {
 }
 
 // answerOf is what an extension answers in the site's place.
-func answerOf(m extension.Message) *content.Answer {
-	a := &content.Answer{Status: m.Status, Header: http.Header{}}
-	if m.Body != nil {
-		a.Body = []byte(*m.Body)
-	}
-	setHeaders(a.Header, nil, m.Headers)
+func answerOf(c extension.Change) *content.Answer {
+	a := &content.Answer{Status: c.Message.Status, Header: http.Header{}, Body: []byte(c.Data)}
+	setHeaders(a.Header, nil, c.Message.Headers)
 	if a.Header.Get("Content-Type") == "" && len(a.Body) > 0 {
 		a.Header.Set("Content-Type", content.GuessType(a.Body, false))
 	}

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/irisariuan/snake-core/shared/content"
+	"github.com/irisariuan/snake-core/shared/extension"
 )
 
 // Protobuf is kept apart from texts, passes unchanged, and no rule is for it.
@@ -340,5 +341,91 @@ func TestProtobufCame(t *testing.T) {
 	}
 	if _, _, a, _, err := h.Came(e.ID, 100<<10); err != nil || !strings.HasPrefix(body, a.Body) || a.State != BodyCut || !a.Data {
 		t.Errorf("%d bytes %q %v", len(a.Body), a.State, err)
+	}
+}
+
+// Extensions get a text for it, and what they make of that goes on as bytes.
+func TestProtobufOfExtensions(t *testing.T) {
+	h := &Hub{KeepAll: true}
+	h.SetContent(true)
+	defer h.SetContent(false)
+	host := extension.NewHost(extension.NewLocal(extension.Phone), extension.Phone, nil)
+	defer host.Close()
+	host.Set([]extension.Source{{Name: "a", Allowed: true, Code: `
+		function change(s) { return s === null ? s : s.replace("snake", "bird").replace("wrong", "\"\nwrong"); }
+		function request(r) { if (r.format) r.body = change(r.body); }
+		function answer(a) { if (a.format) a.body = change(a.body); }
+		function websocket(m) { if (m.format) m.text = change(m.text); }`}})
+	rule := func(dir, where string) content.Rule {
+		return content.Rule{Direction: dir, Where: where, Action: content.Extension, Run: &content.Run{Name: "a"}}
+	}
+	rules := compile([]content.Rule{rule("upload", content.Whole), rule("download", content.Whole), rule("download", content.InMessage)})
+	const snake, bird = "\x0a\x05snake", "\x0a\x04bird"
+	const frames, changed = "\x00\x00\x00\x00\x07" + snake, "\x00\x00\x00\x00\x06" + bird
+	for _, c := range []struct {
+		kind, body, want string
+		problem          bool
+	}{
+		{"application/x-protobuf", snake, bird, false},
+		{"application/x-protobuf", "\x0a\x05wrong", "\x0a\x05wrong", true},
+		{"application/x-protobuf", "snake", "snake", false}, // it is none
+		{"application/grpc", frames, changed, false},
+		{"application/grpc", frames + frames, changed + frames, false},
+	} {
+		x := Begin(Options{Hub: h, Host: "a.test", Rules: rules, Extensions: host})
+		req, _ := http.NewRequest("POST", "https://a.test/x", strings.NewReader(c.body))
+		req.Header.Set("Content-Type", c.kind)
+		if x.Request(req, "a.test") {
+			t.Fatal("blocked")
+		}
+		if b, err := io.ReadAll(req.Body); err != nil || string(b) != c.want || req.ContentLength != int64(len(c.want)) {
+			t.Errorf("%q: %q %v", c.body, b, err)
+		}
+		resp := &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {c.kind}}, Body: io.NopCloser(strings.NewReader(c.body)), ContentLength: int64(len(c.body)), Trailer: http.Header{"Grpc-Status": {"0"}}}
+		if x.Response(resp, "a.test") {
+			t.Fatal("blocked")
+		}
+		if b, err := io.ReadAll(resp.Body); err != nil || string(b) != c.want || strings.HasSuffix(c.kind, "grpc") && (resp.Trailer == nil || resp.ContentLength >= 0) {
+			t.Errorf("%q: %q %v %+v", c.body, b, err, resp)
+		}
+		_ = resp.Body.Close()
+		x.Finish(nil)
+		e, _ := h.Event(x.ev.ID)
+		if c.want != c.body && (e.Before == nil || e.Before.ReqBody == nil || !e.Before.ReqBody.Protobuf || !e.Before.RespBody.Protobuf || !strings.Contains(e.Before.ReqBody.Text, "snake")) {
+			t.Errorf("%q: %+v", c.body, e.Before)
+		}
+		if problem := len(e.Matches) == 2 && strings.Contains(e.Matches[0].Problem, "of the Protobuf body cannot be read"); problem != c.problem {
+			t.Errorf("%q: %+v", c.body, e.Matches)
+		}
+		if m, _, err := e.Message(false); c.body == snake && (err != nil || m.Body == nil || *m.Body != "1: \"bird\"\n") {
+			t.Errorf("%+v %v", m, err)
+		}
+	}
+	// An answer that goes on is not waited for long.
+	x := Begin(Options{Hub: h, Host: "a.test", Rules: rules, Extensions: host})
+	req, _ := http.NewRequest("GET", "https://a.test/x", nil)
+	x.Request(req, "a.test")
+	body, w := io.Pipe()
+	defer w.Close()
+	go func() { _, _ = io.WriteString(w, frames) }()
+	resp := &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/grpc"}}, Body: body, ContentLength: -1}
+	start := time.Now()
+	x.Response(resp, "a.test")
+	b := make([]byte, len(frames))
+	if _, err := io.ReadFull(resp.Body, b); err != nil || string(b) != frames || time.Since(start) > 3*time.Second {
+		t.Errorf("%q %v after %v", b, err, time.Since(start))
+	}
+
+	x = Begin(Options{Hub: h, Host: "a.test", Proto: "http/1.1", Rules: rules, Extensions: host})
+	req, _ = http.NewRequest("GET", "https://a.test/ws", nil)
+	req.Header = http.Header{"Upgrade": {"websocket"}}
+	x.Request(req, "a.test")
+	r := &http.Response{StatusCode: 101, Header: http.Header{"Upgrade": {"websocket"}}, Body: &fakeSite{Reader: strings.NewReader("\x82\x07" + snake + "\x82\x07\x0a\x05wrong\x82\x05snake\x82\x03\xff\xff\xff\x81\x05snake")}}
+	x.Response(r, "a.test")
+	if b, err := io.ReadAll(r.Body); err != nil || string(b) != "\x82\x06"+bird+"\x82\x07\x0a\x05wrong\x82\x05snake\x82\x03\xff\xff\xff\x81\x05snake" {
+		t.Errorf("%q %v", b, err)
+	}
+	if most, room := host.Bodies(); room.Take(t.Context(), extension.Phone.Bodies-most) != nil {
+		t.Error("the room is not given back")
 	}
 }

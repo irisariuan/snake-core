@@ -11,6 +11,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/irisariuan/snake-core/shared/match"
+	"github.com/irisariuan/snake-core/shared/protobuf"
 )
 
 const (
@@ -299,7 +300,7 @@ func (h *Host) WebSocket(name string, m SocketMessage) (SocketChange, error) {
 	m = h.limits.fitSocket(m)
 	var c SocketChange
 	watched, err := h.ask(name, 0, socketQuestion(m), true, func(r reply, watches bool) (e *Error) {
-		if c, e = readSocket(m, r); e == nil && c != (SocketChange{}) && !watches {
+		if c, e = readSocket(m, r); e == nil && (c.Block || c.Text != nil) && !watches {
 			e = h.wrote(name)
 		}
 		return e
@@ -343,7 +344,8 @@ func readSocket(m SocketMessage, r reply) (SocketChange, *Error) {
 		return SocketChange{}, crashed() // prelude.js and script.go never say this
 	}
 	text := strings.ToValidUTF8(*r.Body, "\uFFFD")
-	return SocketChange{Text: &text}, nil
+	b, err := packed(protobuf.Message, m.Format == Protobuf, text)
+	return SocketChange{Text: &text, Data: b}, err
 }
 
 // Trial is what came of a look at code that is not in use.
@@ -613,7 +615,36 @@ func (l Limits) fit(m Message) Message {
 	if m.Body != nil && (len(*m.Body) > l.Body || !utf8.ValidString(*m.Body)) {
 		m.Body = nil
 	}
+	if m.Format = ""; m.Body != nil && formatOf(m) != protobuf.None {
+		m.Format = Protobuf
+	}
 	return m
+}
+
+// Protobuf is the format of a text that stands for a message of Protobuf, or
+// for the messages of a body of gRPC.
+const Protobuf = "protobuf"
+
+// formatOf is what the headers of a message say of its body.
+func formatOf(m Message) protobuf.Format {
+	for name, v := range m.Headers {
+		if len(v) > 0 && strings.EqualFold(name, "content-type") {
+			return protobuf.FormatOf(v[0])
+		}
+	}
+	return protobuf.None
+}
+
+// packed is what a text of an extension stands for: for itself, unless is.
+func packed(f protobuf.Format, is bool, text string) (string, *Error) {
+	if !is || text == "" {
+		return text, nil
+	}
+	b, err := f.Bytes(text)
+	if err != nil {
+		return "", &Error{Kind: Answer, Message: err.Error()}
+	}
+	return string(b), nil
 }
 
 func messageQuestion(function string, m Message) question {
@@ -640,7 +671,13 @@ func readChange(function string, m Message, r reply) (Change, *Error) {
 	if err != nil {
 		return Change{}, err
 	}
-	c.Message.Headers = headers
+	c.Message.Headers, c.Message.Format = headers, ""
+	if body := c.Message.Body; body != nil {
+		f := formatOf(c.Message)
+		if c.Data, err = packed(f, f != protobuf.None, *body); err != nil {
+			return Change{}, err
+		}
+	}
 	if g.Reply || function == OnAnswer {
 		if (g.Reply || c.Message.Status != m.Status) && (c.Message.Status < 200 || c.Message.Status > 599) {
 			return bad("status must be a number from 200 to 599")

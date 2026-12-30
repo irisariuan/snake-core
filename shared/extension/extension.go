@@ -204,6 +204,9 @@ type Message struct {
 	// Body is nil if the script does not get it: it is too long, or not
 	// text. Then the script cannot change it either.
 	Body *string `json:"-"`
+	// Format is Protobuf if Body stands for that (package protobuf), and else
+	// empty. It goes by the headers.
+	Format string `json:"format,omitempty"`
 }
 
 // Change is what function request or answer decided.
@@ -216,6 +219,8 @@ type Change struct {
 	// Message is the message as it goes on, unless Block is set. Its body
 	// is nil if it stays as it was.
 	Message Message
+	// Data is what the body of Message stands for, if there is one.
+	Data string
 }
 
 // SocketMessage is a message of a WebSocket, as the script gets it.
@@ -224,13 +229,17 @@ type SocketMessage struct {
 	Sent bool   `json:"sent"` // by the app, else by the site
 	// Text is nil if the script does not get it, as Message.Body.
 	Text *string `json:"-"`
+	// Format is that of Text, as Message.Format.
+	Format string `json:"format,omitempty"`
 }
 
 // SocketChange is what function websocket decided.
 type SocketChange struct {
 	Block bool
-	// Text goes on in place of what came; nil: that stays.
+	// Text goes on in place of what came; nil: that stays. Data is what it
+	// stands for.
 	Text *string
+	Data string
 }
 
 // Info is what a look at the code of an extension tells.

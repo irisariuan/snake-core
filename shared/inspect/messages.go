@@ -13,6 +13,7 @@ import (
 
 	"github.com/irisariuan/snake-core/shared/content"
 	"github.com/irisariuan/snake-core/shared/extension"
+	"github.com/irisariuan/snake-core/shared/protobuf"
 	"github.com/irisariuan/snake-core/shared/websock"
 )
 
@@ -210,7 +211,7 @@ func (s *side) Piece(kind byte, p []byte, last bool) {
 	}
 	text := kind == websock.Text || content.IsText(s.buf, s.cut)
 	if len(s.asks) > 0 {
-		s.ask(s.buf, text && !s.cut, true) // they only watch
+		s.ask(kind, s.buf, s.cut, true) // they only watch
 	}
 	if text && len(s.rules) > 0 {
 		content.EditMessage(s.rules, s.buf, s.cut, s.hit) // they only count
@@ -227,9 +228,9 @@ func (s *side) Edit(kind byte, p []byte, cut bool) (out []byte, drop bool) {
 	out = p
 	text := kind == websock.Text || content.IsText(p, cut)
 	if len(s.asks) > 0 {
-		out, drop = s.ask(p, text && !cut, false)
+		out, drop = s.ask(kind, p, cut, false)
 	}
-	if text && !drop {
+	if !drop && (kind == websock.Text || content.IsText(out, cut)) {
 		out, drop = content.EditMessage(s.rules, out, cut, s.hit)
 	}
 	if kind != websock.Text && !drop && !cut {
@@ -285,17 +286,26 @@ const (
 // ask has the extensions look at a message, before all other rules, and at its
 // text if there is one to see. gone: the message has gone on, so only those
 // that watch are asked, and it waits for no room.
-func (s *side) ask(p []byte, text, gone bool) (out []byte, drop bool) {
+func (s *side) ask(kind byte, p []byte, cut, gone bool) (out []byte, drop bool) {
 	out = p
 	var full error
-	if text && len(p) > socketSmall && s.x.o.Extensions != nil {
+	proto := !cut && isProtobuf(kind, p)
+	text := !cut && (proto || kind == websock.Text || content.IsText(p, false))
+	most, need := 0, len(p)
+	if s.x.o.Extensions != nil {
+		most, _ = s.x.o.Extensions.Bodies()
+	}
+	if proto {
+		need += min(protoMost*len(p), most)
+	}
+	if text && need > socketSmall && s.x.o.Extensions != nil {
 		_, room := s.x.o.Extensions.Bodies()
 		ctx, end := context.WithTimeout(s.x.ctx, socketWait)
 		if gone || !s.waits {
 			end() // now or not
 		}
-		if full = room.Take(ctx, len(p)); full == nil {
-			defer room.Give(len(p))
+		if full = room.Take(ctx, need); full == nil {
+			defer room.Give(need)
 		} else {
 			full = &extension.Error{Kind: extension.Busy, Message: "too many messages wait for extensions at once"}
 		}
@@ -315,7 +325,11 @@ func (s *side) ask(p []byte, text, gone bool) (out []byte, drop bool) {
 		var c extension.SocketChange
 		if err == nil {
 			m := extension.SocketMessage{URL: s.at, Sent: s.dir == content.Upload}
-			if text {
+			if proto {
+				if t, ok := protoFor(protobuf.Message, out, "", min(protoMost*max(len(out), protoShort), most)); ok {
+					m.Text, m.Format = &t, extension.Protobuf
+				}
+			} else if text {
 				t := string(out)
 				m.Text = &t
 			}
@@ -328,7 +342,7 @@ func (s *side) ask(p []byte, text, gone bool) (out []byte, drop bool) {
 			return p, true
 		case err == nil && c.Text != nil:
 			s.x.ran(r, content.Replace, nil)
-			out = []byte(*c.Text)
+			out = []byte(c.Data)
 		case err == nil, watches:
 		case r.Run.Block:
 			s.x.ran(r, content.Block, err)
@@ -338,6 +352,15 @@ func (s *side) ask(p []byte, text, gone bool) (out []byte, drop bool) {
 		}
 	}
 	return out, false
+}
+
+// protoShort: of a message as short as that the text may be longer than
+// protoMost says.
+const protoShort = 4 << 10
+
+// isProtobuf is a guess: nothing says what a binary message holds.
+func isProtobuf(kind byte, b []byte) bool {
+	return kind != websock.Text && !protobuf.IsMessageText(b, false) && protobuf.Fits(b, false)
 }
 
 func (s *side) message(text bool, b []byte, cut bool) *Message {

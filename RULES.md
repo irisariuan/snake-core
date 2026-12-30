@@ -464,7 +464,7 @@ A function returns nothing (what it changed counts), `"block"`, or for a
 request `reply(...)`, which answers in the site's place. It cannot lead a
 request to another site. Extensions come before all other MITM rules, which
 then apply to what they made of it. `body` is null, and cannot be changed, when
-it is no text, is longer than 1 MB (256 KB on phones and routers), or does not
+it is no text and no [Protobuf](#protobuf-and-grpc), is longer than 1 MB (256 KB on phones and routers), or does not
 come to its end within 5 seconds; also when an app sends it without saying how
 long it is. A request whose body does not arrive in time counts as no answer. They see the request that opens a WebSocket, but not the answer to
 it, and its messages only with `part=message`. An extension without one of the two functions lets those
@@ -481,6 +481,27 @@ Each message waits for the answer of the script, and those behind it too. `text`
 and cannot be changed, when it is no text or is longer than 256 KB, or than 16 KB while
 long messages of other connections fill the memory for them. `"block"` drops the
 one message, the connection stays open. For both kinds, write two lines.
+
+**Protobuf and gRPC** come as a text with the numbers of the fields, the same that you
+edit in a paused request. `format` is then `"protobuf"`, else it is not there. What the
+script leaves in `body` or `text` goes on as Protobuf again:
+
+```js
+function answer(a) {   // a.body is a text such as  1: "Ann"
+  if (a.format === "protobuf") {
+    a.body = a.body.replace('1: "Ann"', '1: "Bob"');
+  }
+}
+```
+
+- The messages of a gRPC body stand one below the other, with a line `--- message`
+  between them. A body that has not ended after 1 second is a stream: then `body`
+  is null, and it goes on as it is. For a stream use a [`field:` rule](#protobuf-and-grpc).
+- A binary WebSocket message comes this way if it can be read as Protobuf, which is a guess.
+  Any other one that is no text has a `text` of null.
+- A text that cannot be read as Protobuf counts as a failure of the extension: nothing is
+  changed, or with `onfail=block` it is blocked.
+- `reply(...)` with a Protobuf `content-type` takes such a text too.
 
 An extension runs only after you have allowed its code on this device, and
 again after each change. A phone or Mac that you set up from the backup of
@@ -676,8 +697,8 @@ test("counts", (x) => {                // code with @network and @message
 | In a test | What it does |
 |---|---|
 | `x.connection({names, address, port, protocol, app, apps, device, network, lookup, hour, minute, weekday})` | gives back `true`, `false`, `"block"` or the word. What you leave out is port 443, `"tcp"`, Monday 12:00, else empty |
-| `x.request({url, method, headers, body})`, `x.answer({url, method, status, headers, body})` | gives back the message as it goes on, or `"block"`. One from `reply(...)` has `replied: true`. `body: null` stands for one that the script does not get |
-| `x.websocket({url, sent, text})` | gives back the message as it goes on, or `"block"`. `text: null` stands for one that the script does not get |
+| `x.request({url, method, headers, body})`, `x.answer({url, method, status, headers, body})` | gives back the message as it goes on, or `"block"`. One from `reply(...)` has `replied: true`. `body: null` stands for one that the script does not get. With a Protobuf `content-type` the body is [such a text](#extensions) |
+| `x.websocket({url, sent, text, format})` | gives back the message as it goes on, or `"block"`. `text: null` stands for one that the script does not get. `format: "protobuf"` says that the text stands for Protobuf |
 | `x.message({from, text})`, `x.downloaded({name, body})`, `x.timer({name, hour, minute, weekday})`, `x.arrived({note, status, headers, body, error})` | tells the extension something. An answer is for the last request with that `note`, unless it has a `url`. A timer rings Monday 12:00 if you leave that out |
 | `x.storage`, `x.shared("ads")` | its storages, with `get`, `set` and `names`. They begin empty |
 | `x.requests`, `x.sent`, `x.log` | what it wanted to request and send, and the lines it logged, so far |

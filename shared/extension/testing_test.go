@@ -385,3 +385,30 @@ func TestWebSocketKnows(t *testing.T) {
 		t.Errorf("%+v %v %v", c, err, h.Marks())
 	}
 }
+
+// A body of Protobuf is a text that stands for it.
+func TestTestProtobuf(t *testing.T) {
+	passes(t, `
+function request(r) {
+	if (r.format !== "protobuf") return reply({ body: "plain" });
+	if (r.body === "") return reply({ headers: { "content-type": "application/x-protobuf" }, body: "1: 5" });
+	r.body = r.body.replace("snake", "bird");
+}
+function answer(a) { a.body = "no such text"; }
+function websocket(m) { if (m.format) m.text += "2: 6"; }`, `
+const headers = { "content-type": "application/grpc" }, url = "https://a.test/";
+test("body", (x) => {
+	const r = x.request({ url, headers, body: "1: \"snake\"\n" });
+	equal([r.body, r.format], ["1: \"bird\"\n", "protobuf"]);
+	equal(x.request({ url, headers: {}, body: "1: 5" }).format, undefined);
+	equal(x.request({ url, headers, body: "" }).format, "protobuf");
+	equal(x.answer({ url, headers: {}, body: "a" }).body, "no such text");
+	throws(() => x.answer({ url, headers, body: "1: 5" }), "line 1 of the Protobuf body");
+});
+test("message", (x) => {
+	equal(x.websocket({ url, text: "1: 5\n", format: "protobuf" }).text, "1: 5\n2: 6");
+	equal(x.websocket({ url, text: "a" }).text, "a");
+	throws(() => x.websocket({ url, text: "a", format: "protobuf" }), "line 1 of the Protobuf body");
+	throws(() => x.websocket({ url, text: "a", format: "b" }), "format can only be");
+});`, 2)
+}

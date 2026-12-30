@@ -43,6 +43,8 @@ type Texts struct {
 	More  Decoder // as for NewPlan
 	// Data: the body is to be read whatever it is, and not only as a text.
 	Data bool
+	// Soon: an answer is given only a moment to end, as it can go on for long.
+	Soon bool
 }
 
 // Read reads a body with these headers as one text, decompressed. ok is
@@ -90,7 +92,7 @@ func (t Texts) Read(ctx context.Context, body io.ReadCloser, h http.Header, leng
 	}
 	a := readAhead(ctx, body)
 	most := textWait
-	if open {
+	if open || t.Soon && !upload {
 		most = peekWait
 	}
 	end := time.Now().Add(most)

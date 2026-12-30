@@ -14,6 +14,7 @@ import (
 	"modernc.org/quickjs"
 
 	"github.com/irisariuan/snake-core/shared/match"
+	"github.com/irisariuan/snake-core/shared/protobuf"
 )
 
 // Tests of an extension: a second script, by the one who writes the extension,
@@ -589,6 +590,9 @@ func (b *bench) message(function, text string) (any, error) {
 	if out.Body == nil && !c.Reply {
 		out.Body = in.Body
 	}
+	if out.Body != nil && formatOf(out.Message) != protobuf.None {
+		out.Format = Protobuf
+	}
 	return out, nil
 }
 
@@ -603,6 +607,9 @@ func (b *bench) socket(text string) (any, error) {
 	}
 	if m.URL == "" {
 		return nil, errors.New("give it a url")
+	}
+	if m.Format != "" && m.Format != Protobuf {
+		return nil, errors.New("format can only be \"protobuf\"")
 	}
 	m.SocketMessage.Text = m.Text
 	in := b.limits.fitSocket(m.SocketMessage)
