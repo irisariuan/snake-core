@@ -1,8 +1,8 @@
 // Package extension runs extensions: small JavaScript files of the user that
 // a rule calls. An extension only answers a question. In a policy
 // (function connection) it says whether the policy takes a connection, in
-// HTTPS interception (functions request and answer) it gets a message of a
-// site that the rule names and says how that goes on. It never chooses a
+// HTTPS interception (functions request, answer and websocket) it gets a
+// message of a site that the rule names and says how that goes on. It never chooses a
 // tunnel or a site.
 //
 // It can also ask for more (Wish): to keep values, alone or together with other

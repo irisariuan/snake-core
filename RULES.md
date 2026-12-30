@@ -442,7 +442,7 @@ it is no text, is longer than 1 MB (256 KB on phones and routers), or does not
 come to its end within 5 seconds; also when an app sends it without saying how
 long it is. A request whose body does not arrive in time counts as no answer. They see the request that opens a WebSocket, but not the answer to
 it, and its messages only with `part=message`. An extension without one of the two functions lets those
-messages pass, unless `in=`, `status=` or `respheader=` asks for just them.
+messages pass, unless `in=`, `status=`, `respheader=` or `part=message` asks for just them.
 
 A **WebSocket** stays open, and both sides send messages on it:
 
@@ -452,7 +452,8 @@ A **WebSocket** stays open, and both sides send messages on it:
 ```
 
 Each message waits for the answer of the script, and those behind it too. `text` is null,
-and cannot be changed, when it is no text or is longer than 256 KB. `"block"` drops the
+and cannot be changed, when it is no text or is longer than 256 KB, or than 16 KB while
+long messages of other connections fill the memory for them. `"block"` drops the
 one message, the connection stays open. For both kinds, write two lines.
 
 An extension runs only after you have allowed its code on this device, and
@@ -472,7 +473,7 @@ everything, but nothing comes of what it answers:
                                      and the log says "would block …"
 ```
 
-- Requests, answers and connections wait for it as they would for one that counts, so a
+- Requests, answers, messages and connections wait for it as they would for one that counts, so a
   page can come a moment later. It is also shown answers that are only a part of a page,
   or say that nothing changed (status 304).
 - An extension that watches and fails changes nothing either, also with `onfail=block`.

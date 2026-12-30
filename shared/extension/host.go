@@ -296,13 +296,13 @@ func (h *Host) message(name, function string, m Message) (Change, error) {
 func (h *Host) WebSocket(name string, m SocketMessage) (SocketChange, error) {
 	m = h.limits.fitSocket(m)
 	var c SocketChange
-	err := h.ask(name, 0, socketQuestion(m), true, func(r reply) (e *Error) {
-		if c, e = readSocket(m, r); e == nil && c != (SocketChange{}) && !h.Watches(name) {
+	watched, err := h.ask(name, 0, socketQuestion(m), true, func(r reply, watches bool) (e *Error) {
+		if c, e = readSocket(m, r); e == nil && c != (SocketChange{}) && !watches {
 			e = h.wrote(name)
 		}
 		return e
 	})
-	if h.Watches(name) {
+	if watched {
 		if err == nil {
 			if what := wouldTouch(m, c); what != "" {
 				h.would(name, what)

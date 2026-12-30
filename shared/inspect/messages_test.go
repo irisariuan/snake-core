@@ -254,6 +254,36 @@ func TestMessagesOfExtensions(t *testing.T) {
 	if l := host.Log("a"); len(l) != 3 || l[0].Text != "would change a WebSocket message from wss://a.test/ws?b=1" || l[1].Text != "would block a WebSocket message from wss://a.test/ws?b=1" {
 		t.Errorf("%+v", l)
 	}
+	// A side that speaks another protocol is left alone by one that changes
+	// nothing.
+	odd := "\xf1\x02ab rest"
+	through := func(rule content.Rule) (string, error) {
+		x := Begin(Options{Hub: h, Host: "a.test", Proto: "http/1.1", Rules: compile([]content.Rule{rule}), Extensions: host})
+		req, _ := http.NewRequest("GET", "https://a.test/ws", nil)
+		req.Header = http.Header{"Upgrade": {"websocket"}}
+		x.Request(req, "a.test")
+		r := &http.Response{StatusCode: 101, Header: http.Header{"Upgrade": {"websocket"}}, Body: &fakeSite{Reader: strings.NewReader(odd)}}
+		x.Response(r, "a.test")
+		b, err := io.ReadAll(r.Body)
+		return string(b), err
+	}
+	for name, rule := range map[string]content.Rule{"watches": run("a", "download", true), "has no such function": run("gone", "download", false)} {
+		if got, err := through(rule); got != odd || err != nil {
+			t.Errorf("%s: %q %v", name, got, err)
+		}
+	}
+	if _, err := through(run("gone", "download", true)); err == nil {
+		t.Error("onfail=block lets through what cannot be read")
+	}
+	// While there is no room, nothing is shown to it.
+	_, room := host.Bodies()
+	room.Take(t.Context(), extension.Phone.Bodies)
+	sources[0].Watch = false
+	host.Set(sources)
+	if got, e := says([]content.Rule{run("a", "download", false)}, "one"); got != "one" || !strings.Contains(e.Matches[0].Problem, "too many messages") {
+		t.Errorf("%q %+v", got, e.Matches)
+	}
+	room.Give(extension.Phone.Bodies)
 	// Too long for it: it is told so, and what it says of it counts.
 	host.Set([]extension.Source{{Name: "a", Allowed: true, Code: `function websocket(m) { if (m.text === null) return "block" }`}})
 	s := &side{x: Begin(Options{Hub: h, Host: "a.test", Rules: compile([]content.Rule{run("a", "download", false)}), Extensions: host}), host: "a.test", dir: "download"}

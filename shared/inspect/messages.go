@@ -2,6 +2,7 @@ package inspect
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"io"
 	"slices"
@@ -112,6 +113,7 @@ type side struct {
 	x         *Exchange
 	host, dir string
 	at        string // the address, for extensions
+	noted     bool   // that one of them cannot be asked
 	mode      websock.Mode
 
 	// The message that is on its way.
@@ -130,14 +132,17 @@ type side struct {
 
 // Mode picks the rules of now: the connection can be open for hours.
 func (s *side) Mode(byte) websock.Mode {
-	s.asks, s.rules = nil, nil
+	s.rules = nil
+	var asks []*content.Rule
 	for _, r := range s.x.pickNow(s.host, s.dir, content.InMessage) {
 		if r.Action == content.Extension {
-			s.asks = append(s.asks, r)
+			asks = append(asks, r)
 		} else {
 			s.rules = append(s.rules, r)
 		}
 	}
+	var holds bool
+	s.asks, holds = s.asking(asks)
 	s.keep, s.gen = s.x.keeps()
 	s.most = textMax
 	if s.keep {
@@ -146,9 +151,9 @@ func (s *side) Mode(byte) websock.Mode {
 	s.buf, s.cut, s.size, s.ended, s.long = nil, false, 0, false, nil
 	s.held.Set(0)
 	switch {
-	case len(s.asks) > 0 || content.Changes(s.rules):
+	case holds || content.Changes(s.rules):
 		s.mode = websock.Hold
-	case s.keep || len(s.rules) > 0:
+	case s.keep || len(s.rules)+len(s.asks) > 0:
 		s.mode = websock.Watch
 	default:
 		s.mode = websock.Pass
@@ -189,7 +194,7 @@ func (s *side) Piece(kind byte, p []byte, last bool) {
 		return
 	}
 	most := s.most
-	if len(s.rules) > 0 {
+	if len(s.rules)+len(s.asks) > 0 {
 		most = heldMax
 	}
 	n := 0
@@ -203,6 +208,9 @@ func (s *side) Piece(kind byte, p []byte, last bool) {
 		return
 	}
 	text := kind == websock.Text || content.IsText(s.buf, s.cut)
+	if len(s.asks) > 0 {
+		s.ask(s.buf, text && !s.cut) // they only watch
+	}
 	if text && len(s.rules) > 0 {
 		content.EditMessage(s.rules, s.buf, s.cut, s.hit) // they only count
 	}
@@ -234,12 +242,52 @@ func (s *side) Edit(kind byte, p []byte, cut bool) (out []byte, drop bool) {
 	return out, drop
 }
 
+// asking are those of the lines with an extension that ask now, and whether one
+// of them could change something: else messages need not wait. One that cannot
+// be asked and blocks nothing is noted once.
+func (s *side) asking(rules []*content.Rule) (asks []*content.Rule, holds bool) {
+	for _, r := range rules {
+		err := s.x.unready(r)
+		watches := s.x.o.Extensions != nil && s.x.o.Extensions.Watches(r.Run.Name)
+		switch {
+		case err != nil && (watches || !r.Run.Block):
+			if !watches && !s.noted {
+				s.noted = true
+				s.x.ran(r, "", err)
+			}
+			continue
+		case !watches:
+			holds = true
+		}
+		asks = append(asks, r)
+	}
+	return asks, holds
+}
+
+// socketWait is how long a message waits for room for its copies, which it
+// shares with the bodies that extensions look at.
+const socketWait = time.Second
+
 // ask has the extensions look at a message, before all other rules, and at its
 // text if there is one to see.
 func (s *side) ask(p []byte, text bool) (out []byte, drop bool) {
 	out = p
+	var full error
+	if text && s.x.o.Extensions != nil {
+		_, room := s.x.o.Extensions.Bodies()
+		ctx, end := context.WithTimeout(s.x.ctx, socketWait)
+		if full = room.Take(ctx, len(p)); full == nil {
+			defer room.Give(len(p))
+		} else {
+			full = &extension.Error{Kind: extension.Busy, Message: "too many messages wait for extensions at once"}
+		}
+		end()
+	}
 	for _, r := range s.asks {
 		err := s.x.unready(r)
+		if err == nil {
+			err = full
+		}
 		var c extension.SocketChange
 		if err == nil {
 			m := extension.SocketMessage{URL: s.at, Sent: s.dir == content.Upload}
