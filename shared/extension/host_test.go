@@ -20,7 +20,7 @@ func TestMain(m *testing.M) {
 	case "":
 		os.Exit(m.Run())
 	case "serve":
-		limits := roomy
+		limits := patient
 		if os.Getenv("SNAKE_TEST_LIMITS") == "phone" {
 			limits = Phone
 		}
