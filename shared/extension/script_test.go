@@ -18,6 +18,14 @@ var roomy = func() Limits {
 	return l
 }()
 
+// patient is roomy where a test is not about time and does much at once: with
+// the race detector that took over 500 ms on GitHub.
+var patient = func() Limits {
+	l := roomy
+	l.Connection, l.Message, l.Start = time.Second, 2*time.Second, 2*time.Second
+	return l
+}()
+
 func mustLoad(t *testing.T, code string, l Limits) *script {
 	t.Helper()
 	s, _, err := load(code, l, nothing{}, access{})

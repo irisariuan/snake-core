@@ -11,7 +11,7 @@ import (
 func tested(t *testing.T, code, tests string, look func(t *testing.T, out Tested)) {
 	t.Helper()
 	both(t, func(t *testing.T, e Engine) {
-		look(t, NewHost(e, roomy, nil).Test(code, tests))
+		look(t, NewHost(e, patient, nil).Test(code, tests))
 	})
 }
 
