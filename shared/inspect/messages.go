@@ -119,6 +119,7 @@ type side struct {
 
 	// The message that is on its way.
 	asks  []*content.Rule // those with an extension
+	waits bool            // one of asks can change something
 	rules []*content.Rule // the others
 	keep  bool
 	gen   uint64
@@ -142,8 +143,7 @@ func (s *side) Mode(byte) websock.Mode {
 			s.rules = append(s.rules, r)
 		}
 	}
-	var holds bool
-	s.asks, holds = s.asking(asks)
+	s.asks, s.waits = s.asking(asks)
 	s.keep, s.gen = s.x.keeps()
 	s.most = textMax
 	if s.keep {
@@ -152,7 +152,7 @@ func (s *side) Mode(byte) websock.Mode {
 	s.buf, s.cut, s.size, s.ended, s.long = nil, false, 0, false, nil
 	s.held.Set(0)
 	switch {
-	case holds || content.Changes(s.rules):
+	case s.waits || content.Changes(s.rules):
 		s.mode = websock.Hold
 	case s.keep || len(s.rules)+len(s.asks) > 0:
 		s.mode = websock.Watch
@@ -285,7 +285,7 @@ func (s *side) ask(p []byte, text, gone bool) (out []byte, drop bool) {
 	if text && len(p) > socketSmall && s.x.o.Extensions != nil {
 		_, room := s.x.o.Extensions.Bodies()
 		ctx, end := context.WithTimeout(s.x.ctx, socketWait)
-		if gone {
+		if gone || !s.waits {
 			end() // now or not
 		}
 		if full = room.Take(ctx, len(p)); full == nil {

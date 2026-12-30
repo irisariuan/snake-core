@@ -292,6 +292,12 @@ func TestMessagesOfExtensions(t *testing.T) {
 	if got, _ := says([]content.Rule{run("a", "download", false)}, long, long, "one"); got != long+"|"+long+"|one" || time.Since(start) > socketWait/2 {
 		t.Errorf("%d bytes after %v", len(got), time.Since(start))
 	}
+	// Nor if another line holds it.
+	other := content.Rule{Direction: "download", Where: "message", Action: "replace", Pattern: "one", Replace: "two", Index: 1}
+	start = time.Now()
+	if got, _ := says([]content.Rule{run("a", "download", false), other}, long); !strings.HasPrefix(got, "two") || time.Since(start) > socketWait/2 {
+		t.Errorf("%.9q after %v", got, time.Since(start))
+	}
 	if l := host.Log("a"); len(l) != 2 || !strings.Contains(l[0].Text, "not asked about some") || !strings.Contains(l[1].Text, "would change") {
 		t.Errorf("%+v", l)
 	}
