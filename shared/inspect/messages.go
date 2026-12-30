@@ -214,7 +214,8 @@ func (s *side) Piece(kind byte, p []byte, last bool) {
 	}
 	if text && len(s.rules) > 0 {
 		content.EditMessage(s.rules, s.buf, s.cut, s.hit) // they only count
-	} else if !text && !s.cut {
+	}
+	if kind != websock.Text && !s.cut {
 		content.EditBinary(s.rules, s.buf, s.hit)
 	}
 	s.tell(s.message(text, s.buf, s.cut))
@@ -230,12 +231,13 @@ func (s *side) Edit(kind byte, p []byte, cut bool) (out []byte, drop bool) {
 	}
 	if text && !drop {
 		out, drop = content.EditMessage(s.rules, out, cut, s.hit)
-	} else if !drop && !cut {
+	}
+	if kind != websock.Text && !drop && !cut {
 		out = content.EditBinary(s.rules, out, s.hit)
 	}
 	m := s.message(text, p, cut)
 	if !drop && !bytes.Equal(out, p) {
-		m = s.message(text, out, cut)
+		m = s.message(kind == websock.Text || content.IsText(out, cut), out, cut)
 		m.Edited = true
 	}
 	m.Blocked = drop

@@ -167,6 +167,8 @@ func protoBytes(s *Side, data []byte, cut bool) {
 			return
 		}
 		data, cut = b, false
+	case len(s.Body) > len(data): // from the store
+		data, cut = []byte(s.Body), s.State == BodyCut
 	}
 	s.Body, s.State, s.Protobuf, s.Data = string(data), "", false, true
 	if cut {

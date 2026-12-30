@@ -372,13 +372,14 @@ WebSocket messages that hold Protobuf.
 | `append:example.com;field:3;value:new` | adds one more field 3 |
 
 - `to:` and `value:` take a text, a number, `true` or `false`. A field keeps its
-  kind: a text cannot be put where a number is, and a number cannot be put where
-  bytes or an inner message are. Such a rule changes nothing.
+  kind: a text cannot be put where a number is, nor a number where bytes are, and
+  an inner message cannot be replaced as a whole. Such a rule changes nothing.
 - A list of numbers that is packed into one field cannot be changed by a rule.
   Change it by hand in a paused request.
-- `text:` never looks into Protobuf. A message over 1 MB is not changed.
+- `text:` never looks into Protobuf. A message over 1 MB is not changed, nor is
+  one in a stream that is compressed with anything but gzip or deflate.
 - What is a text, a number or an inner message is a guess, as Protobuf does not
-  say it.
+  say it. A rule goes by the same guess as the Activity page.
 
 #### Rewrite to another site
 

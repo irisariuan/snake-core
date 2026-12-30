@@ -320,10 +320,25 @@ func TestProtobufRules(t *testing.T) {
 	req, _ = http.NewRequest("GET", "https://a.test/ws", nil)
 	req.Header = http.Header{"Upgrade": {"websocket"}}
 	x.Request(req, "a.test")
-	r := &http.Response{StatusCode: 101, Header: http.Header{"Upgrade": {"websocket"}}, Body: &fakeSite{Reader: strings.NewReader("\x82\x07\x0a\x05snake\x82\x03\xff\xff\xff")}}
+	r := &http.Response{StatusCode: 101, Header: http.Header{"Upgrade": {"websocket"}}, Body: &fakeSite{Reader: strings.NewReader("\x82\x07\x0a\x05snake\x82\x26\x0a\x24" + strings.Repeat("k", 36) + "\x82\x03\xff\xff\xff")}}
 	x.Response(r, "a.test")
-	if b, err := io.ReadAll(r.Body); err != nil || string(b) != "\x82\x06\x0a\x04bird\x82\x03\xff\xff\xff" {
+	if b, err := io.ReadAll(r.Body); err != nil || string(b) != "\x82\x06\x0a\x04bird\x82\x06\x0a\x04bird\x82\x03\xff\xff\xff" {
 		t.Fatalf("%q %v", b, err)
 	}
 	x.Finish(nil)
+}
+
+// More of it than its start is in the store.
+func TestProtobufCame(t *testing.T) {
+	free := uint64(1 << 40)
+	h, _ := stored(t, &free)
+	h.KeepUpTo(-1)
+	body := "\x08\x05" + strings.Repeat("\x12\x05snake", 20000)
+	e := fetch(h, nil, "application/x-protobuf", body, int64(len(body))+1)
+	if _, _, a, _, err := h.Came(e.ID, 1<<20); err != nil || a.Body != body || a.State != "" || !a.Data {
+		t.Errorf("%d bytes %q %v", len(a.Body), a.State, err)
+	}
+	if _, _, a, _, err := h.Came(e.ID, 100<<10); err != nil || !strings.HasPrefix(body, a.Body) || a.State != BodyCut || !a.Data {
+		t.Errorf("%d bytes %q %v", len(a.Body), a.State, err)
+	}
 }

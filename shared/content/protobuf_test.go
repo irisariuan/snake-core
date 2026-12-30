@@ -25,7 +25,7 @@ func proto(t testing.TB, text string) []byte {
 }
 
 func TestEditProtobuf(t *testing.T) {
-	const doc = `1: { 1: "Al" 2: 5 }
+	const doc = `1: { 1: "85" 2: 5 }
 1: { 1: "Bo" 2: 6 }
 2: double 1.5
 3: fixed32 7
@@ -36,7 +36,7 @@ func TestEditProtobuf(t *testing.T) {
 	for _, c := range []struct{ action, field, value, from, to string }{
 		{Replace, "1.1", "Cy", "", `1: { 1: "Cy" 2: 5 } 1: { 1: "Cy" 2: 6 }`},
 		{Replace, "1[1].1", "Cy", `"Bo"`, `"Cy"`},
-		{Replace, "1[0].*", "7", `1: "Al" 2: 5`, `1: "7" 2: 7`},
+		{Replace, "1[0].*", "7", `1: "85" 2: 5`, `1: "7" 2: 7`},
 		{Replace, "1[0].2", "-1", `2: 5`, `2: -1`},
 		{Replace, "1[0].2", "true", `2: 5`, `2: 1`},
 		{Replace, "1[0].2", "x", "", ""},
@@ -50,6 +50,11 @@ func TestEditProtobuf(t *testing.T) {
 		{Replace, "5", "1", "", ""},
 		{Replace, "5", "x", `hex 08ff`, `"x"`},
 		{Replace, "5", `{"a":1}`, "", ""},
+		{Replace, "1[0]", "x", "", ""},
+		{Replace, "1.1.*", "1", "", ""},
+		{Append, "2", "3", `fixed64 9`, "fixed64 9\n2: double 3"},
+		{Append, "6", "3", `fixed64 9`, "fixed64 9\n6: float 3"},
+		{Append, "4.1", "7", `"in"`, `"in" 1: "7"`},
 		{Replace, "9", "1", "", ""},
 		{Replace, "name", "1", "", ""},
 		{Replace, "0", "1", "", ""},
@@ -58,8 +63,8 @@ func TestEditProtobuf(t *testing.T) {
 		{Append, "8", "3", `fixed64 9`, `fixed64 9 8: 3`},
 		{Append, "3", "3", `fixed64 9`, `fixed64 9 3: fixed32 3`},
 		{Append, "1[0]", "3", "", ""},
-		{"remove", "1", "", "1: { 1: \"Al\" 2: 5 }\n1: { 1: \"Bo\" 2: 6 }", ""},
-		{"remove", "1[0]", "", "1: { 1: \"Al\" 2: 5 }", ""},
+		{"remove", "1", "", "1: { 1: \"85\" 2: 5 }\n1: { 1: \"Bo\" 2: 6 }", ""},
+		{"remove", "1[0]", "", "1: { 1: \"85\" 2: 5 }", ""},
 		{"remove", "4", "", `4: group { 1: "in" }`, ""},
 	} {
 		remove := c.action == "remove"
@@ -134,6 +139,7 @@ func TestProtobufBodies(t *testing.T) {
 	const five, six = "\x08\x05", "\x08\x06"
 	r := fieldRule(t, Replace, "1", "6", false)
 	end := frame(0x80, "grpc-status: 0\r\n")
+	big := "\x00\x00\x20\x00\x05\x12\x80\x80\x80\x01" + strings.Repeat("a", 2<<20)
 	for name, c := range map[string]struct {
 		kind, encoding, frames, in, out string
 		n                               int
@@ -149,6 +155,7 @@ func TestProtobufBodies(t *testing.T) {
 		"no frames": {"application/grpc", "", "", "\x09\x00\x00\x00\x00\x05", "\x09\x00\x00\x00\x00\x05", 0},
 		"rest":      {"application/grpc", "", "", frame(0, five) + "\x00\x00", frame(0, six) + "\x00\x00", 1},
 		"huge":      {"application/grpc", "", "", "\x00\xff\x00\x00\x00" + five, "\x00\xff\x00\x00\x00" + five, 0},
+		"after big": {"application/grpc", "", "", big + frame(0, five), big + frame(0, six), 1},
 		"connect":   {"application/connect+proto", "", "", frame(0, five) + frame(2, "{}"), frame(0, six) + frame(2, "{}"), 1},
 	} {
 		h := http.Header{"Content-Type": {c.kind}}
@@ -209,5 +216,55 @@ func TestEditBinary(t *testing.T) {
 	rules := []*Rule{{Action: Replace, Pattern: "a"}, fieldRule(t, Replace, "1", "6", false), fieldRule(t, Append, "2", "x", false)}
 	if b := EditBinary(rules, []byte("\x08\x05"), func(*Rule) { n++ }); string(b) != "\x08\x06\x12\x01x" || n != 2 {
 		t.Errorf("%q %d", b, n)
+	}
+	id := "\x0a\x24" + strings.Repeat("k", 36) // it looks like a text
+	if b := EditBinary(rules[:2], []byte(id), func(*Rule) {}); string(b) != "\x0a\x016" {
+		t.Errorf("%q", b)
+	}
+	if b := EditBinary(rules, []byte("85"), func(*Rule) {}); string(b) != "85" {
+		t.Errorf("%q", b)
+	}
+}
+
+// Many small messages can be large when they are unzipped.
+func TestProtobufRoom(t *testing.T) {
+	msg := append([]byte("\x08\x05\x12\x80\x80\x3c"), make([]byte, 960<<10)...)
+	if !protobuf.Fits(msg, false) {
+		t.Fatal("a wrong test")
+	}
+	var zipped bytes.Buffer
+	w := gzip.NewWriter(&zipped)
+	_, _ = w.Write(msg)
+	_ = w.Close()
+	one := append([]byte{1, 0, 0, byte(zipped.Len() >> 8), byte(zipped.Len())}, zipped.Bytes()...)
+	in := bytes.Repeat(one, 16)
+	h := http.Header{"Content-Type": {"application/grpc"}, "Grpc-Encoding": {"gzip"}}
+	n := 0
+	start := func(dir string) *editBody {
+		r := *fieldRule(t, Replace, "1", "6", false)
+		r.Direction = dir
+		return NewPlan([]*Rule{&r}, h, false, nil, func(*Rule) { n++ }).Wrap(io.NopCloser(bytes.NewReader(in)), "", func() {}).(*editBody)
+	}
+	b := start(Download)
+	if _, err := b.Read(make([]byte, 1)); err != nil || b.out.Len() > 2<<20 || jsonKept[Download].Load() < int64(len(msg)) {
+		t.Errorf("%d bytes wait, %d are counted: %v", b.out.Len(), jsonKept[Download].Load(), err)
+	}
+	if rest, err := io.ReadAll(b); err != nil || len(rest)+1 != 16*(5+len(msg)) || n != 16 {
+		t.Errorf("%d bytes, %d hits, %v", len(rest), n, err)
+	}
+	for _, dir := range []string{Download, Upload} {
+		if v := jsonKept[dir].Load(); v != 0 {
+			t.Errorf("%d are counted", v)
+		}
+		jsonKept[dir].Add(jsonRoom)
+		b, n = start(dir), 0
+		got, err := io.ReadAll(b)
+		if dir == Upload && err == nil || dir == Download && (err != nil || !bytes.Equal(got, in)) || n != 0 {
+			t.Errorf("%s without room: %d bytes, %d hits, %v", dir, len(got), n, err)
+		}
+		jsonKept[dir].Add(-jsonRoom)
+		if v := jsonKept[dir].Load(); v != 0 {
+			t.Errorf("%d are counted", v)
+		}
 	}
 }

@@ -7,6 +7,7 @@ import (
 	"math"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/irisariuan/snake-core/shared/protobuf"
 )
@@ -44,7 +45,7 @@ func (f Field) protoPath() []protoStep {
 
 // EditProtobuf is EditJSON for a message of Protobuf. A number keeps its kind
 // (whole, or a fraction of a fixed size), and what is a text or bytes gets a
-// text; a number does not replace bytes that are no text. n is 0 also when b is
+// text; an inner message is not replaced, nor are other bytes by a number. n is 0 also when b is
 // no message.
 func (r *Rule) EditProtobuf(b []byte) (out []byte, n int) {
 	path := r.Field.protoPath()
@@ -89,7 +90,8 @@ func (e *protoEdit) message(b []byte, path []protoStep) []byte {
 	step, last := path[0], len(path) == 1
 	var out []byte
 	at, from := 0, 0 // of b; what is before from is in out
-	seen, wire := 0, -1
+	seen := 0
+	like := protobuf.Field{Number: step.number, Wire: -1} // the last such field
 	for at < len(b) && !e.over() {
 		f := protobuf.Next(b[at:])
 		begin, end := at, at+f.Size
@@ -101,7 +103,7 @@ func (e *protoEdit) message(b []byte, path []protoStep) []byte {
 		if step.number != 0 && step.number != f.Number {
 			continue
 		}
-		wire = f.Wire
+		like = f
 		seen++
 		if step.index >= 0 && step.index != seen-1 || last && e.r.Action == Append {
 			continue
@@ -117,7 +119,8 @@ func (e *protoEdit) message(b []byte, path []protoStep) []byte {
 			with = append(with, b[begin:begin+f.Size]...)
 			with = append(with, e.message(b[begin+f.Size:inner], path[1:])...)
 			with = append(with, b[inner:end]...)
-		case f.Wire == protobuf.Len && protobuf.Fits(f.Data, false):
+		case f.Wire == protobuf.Len && (len(f.Data) == 0 || !protobuf.IsMessageText(f.Data, false)) && protobuf.Fits(f.Data, false):
+			// What is shown as a text is not looked into.
 			with = bytesField(f.Number, e.message(f.Data, path[1:]))
 		}
 		if e.n == was {
@@ -127,7 +130,7 @@ func (e *protoEdit) message(b []byte, path []protoStep) []byte {
 		from = end
 	}
 	if last && e.r.Action == Append && step.number != 0 && step.index < 0 {
-		if with := e.field(protobuf.Field{Number: step.number, Wire: wire}); with != nil {
+		if with := e.field(like); with != nil {
 			return append(append(out, b...), with...)
 		}
 	}
@@ -190,7 +193,7 @@ func (e *protoEdit) make(was protobuf.Field) []byte {
 		}
 	}
 	if was.Wire == protobuf.Len {
-		if !isText && !protobuf.IsText(was.Data, false) {
+		if !protobuf.IsMessageText(was.Data, false) && (!isText || protobuf.Fits(was.Data, false)) {
 			return nil // a message, or a list of numbers
 		}
 		return bytesField(was.Number, []byte(text))
@@ -242,45 +245,69 @@ type messages struct {
 	format protobuf.Format
 	unzip  protobuf.Unzipper // of the frames
 	coded  []byte            // base64 whose bytes are not known yet
+	skip   int               // that much more is of a frame that stays
+	given  int               // of changed frames, which wait to be read
 }
+
+// framedStep is how much of a body in frames goes through at once. That much
+// can hold many small messages, which can be large when they are unzipped.
+const framedStep = 512
+
+// unzipping has one message at a time take a multiple of its room.
+var unzipping sync.Mutex
 
 func (m *messages) write(p []byte, eof bool) error {
 	if m.done {
 		return m.pass(p)
 	}
+	m.given = 0 // it has been read, or more would not come
 	if m.format == protobuf.GRPCWebText {
 		m.coded = append(m.coded, p...)
 		whole := m.coded[:len(m.coded)/4*4]
 		b, ok := protobuf.Base64(whole, false)
 		if !ok {
-			b, rest := m.buf, m.coded
-			m.buf, m.coded = nil, nil
-			m.done = true
-			m.free()
-			if err := m.give(b); err != nil {
-				return err
-			}
-			return m.pass(rest)
+			return m.end()
 		}
 		p, m.coded = b, append([]byte(nil), m.coded[len(whole):]...)
+	}
+	if n := min(m.skip, len(p)); n > 0 {
+		if err := m.give(p[:n]); err != nil {
+			return err
+		}
+		m.skip -= n
+		p = p[n:]
 	}
 	m.buf = append(m.buf, p...)
 	at := 0 // before that it has gone on
 	for m.format.Framed() && len(m.buf)-at >= 5 {
 		list, ok := protobuf.Frames(m.buf[at:at+5], m.format == protobuf.Connect, true)
-		size := int64(binary.BigEndian.Uint32(m.buf[at+1:]))
-		if !ok || size > ScanLimit {
+		if !ok {
 			m.buf = m.buf[at:]
 			return m.end()
 		}
-		end := at + 5 + int(size)
-		if end > len(m.buf) {
+		size := int64(binary.BigEndian.Uint32(m.buf[at+1:]))
+		left := int64(at) + 5 + size - int64(len(m.buf))
+		if size > ScanLimit && left > 0 {
+			if left > math.MaxInt {
+				m.buf = m.buf[at:]
+				return m.end()
+			}
+			if err := m.leave(at, int(left)); err != nil {
+				return err
+			}
+			at = 0
 			break
 		}
-		one := m.buf[at:end]
-		at = end
-		if f := list[0]; !f.Trailer && !f.End {
-			one = m.frame(one, f.Compressed)
+		if left > 0 {
+			break
+		}
+		one := m.buf[at : at+5+int(size)]
+		at += len(one)
+		if f := list[0]; !f.Trailer && !f.End && size <= ScanLimit {
+			var err error
+			if one, err = m.frame(one, f.Compressed); err != nil {
+				return err
+			}
 		}
 		if err := m.give(one); err != nil {
 			return err
@@ -305,15 +332,38 @@ func (m *messages) write(p []byte, eof bool) error {
 		return err
 	case eof, len(m.buf) > ScanLimit+5:
 		return m.end()
-	case !m.reserve(cap(m.buf)):
-		if m.r.Direction == Upload {
-			m.done = true
-			m.free()
-			return errNoRoom
-		}
-		return m.end()
+	case m.count():
+		return nil
+	case m.r.Direction == Upload:
+		return m.refuse()
+	case m.format.Framed() && len(m.buf) >= 5: // the next one may find room
+		return m.leave(0, 5+int(binary.BigEndian.Uint32(m.buf[1:]))-len(m.buf))
 	}
-	return nil
+	return m.end()
+}
+
+// count has the shared room know what is held.
+func (m *messages) count() bool {
+	n := cap(m.buf)
+	if m.last {
+		n += m.given
+	}
+	return m.reserve(n)
+}
+
+func (m *messages) refuse() error {
+	m.done = true
+	m.free()
+	return errNoRoom
+}
+
+// leave passes on what is held from there on, as the start of a frame that
+// stays as it is. left is how much of that is still to come.
+func (m *messages) leave(at, left int) error {
+	b := m.buf[at:]
+	m.buf, m.skip = nil, left
+	m.count()
+	return m.give(b)
 }
 
 // end passes on what is held, and everything from now on.
@@ -348,34 +398,45 @@ func (m *messages) edit(b []byte) []byte {
 }
 
 // frame edits one with its five bytes before it.
-func (m *messages) frame(b []byte, compressed bool) []byte {
+func (m *messages) frame(b []byte, compressed bool) ([]byte, error) {
 	was := b[5:]
 	if compressed && len(was) > 0 {
+		unzipping.Lock()
+		defer unzipping.Unlock()
 		m.unzip.Left = ScanLimit
 		var short, ok bool
 		if was, short, ok = m.unzip.Unzip(was, false); short || !ok {
-			return b
+			return b, nil
 		}
 	}
 	now, n := m.r.EditProtobuf(was)
 	if n == 0 {
-		return b
+		return b, nil
+	}
+	m.given += len(now)
+	if !m.count() {
+		if m.r.Direction == Upload {
+			return nil, m.refuse()
+		}
+		m.given -= len(now)
+		return b, nil
 	}
 	for range n {
 		m.hit(m.r)
 	}
 	out := make([]byte, 5, 5+len(now))
 	binary.BigEndian.PutUint32(out[1:], uint32(len(now)))
-	return append(out, now...)
+	return append(out, now...), nil
 }
 
 // EditBinary is EditMessage for a message that is no text: rules with a Field
-// change it if it is Protobuf.
+// change it if it is Protobuf. That can look like a text, but not like JSON.
 func EditBinary(rules []*Rule, b []byte, hit func(*Rule)) []byte {
+	rules = forProtobuf(rules)
+	if len(rules) == 0 || json.Valid(b) {
+		return b
+	}
 	for _, r := range rules {
-		if r.Field == nil {
-			continue
-		}
 		var n int
 		b, n = r.EditProtobuf(b)
 		for range n {

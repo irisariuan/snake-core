@@ -688,6 +688,8 @@ type editBody struct {
 	dec   io.ReadCloser
 	chain *chain
 	out   bytes.Buffer
+	rest  []byte       // of a body in frames, not in the chain yet
+	last  error        // what comes behind rest
 	given atomic.Int64 // by Read
 	err   error
 	done  func()
@@ -713,12 +715,23 @@ func (e *editBody) read(p []byte) (int, error) {
 	defer bufs.Put(bp)
 	buf := *bp
 	for e.out.Len() == 0 && e.err == nil {
-		n, err := e.dec.Read(buf)
+		if len(e.rest) > 0 {
+			e.step()
+			continue
+		}
+		n, err := 0, e.last
+		if err == nil {
+			n, err = e.dec.Read(buf)
+		}
 		if n > 0 {
 			for _, q := range []*Plan{e.plan.tried, e.plan.came} {
 				if q != nil {
 					q.keep(buf[:n])
 				}
+			}
+			if e.plan.format.Framed() {
+				e.rest, e.last = append(e.rest[:0], buf[:n]...), err
+				continue
 			}
 			if werr := e.chain.write(buf[:n]); werr != nil {
 				e.fail(werr)
@@ -742,6 +755,18 @@ func (e *editBody) read(p []byte) (int, error) {
 		return e.out.Read(p)
 	}
 	return 0, e.err
+}
+
+// step has a part of rest go through the chain.
+func (e *editBody) step() {
+	for len(e.rest) > 0 && e.out.Len() < 16<<10 {
+		n := min(len(e.rest), framedStep)
+		if err := e.chain.write(e.rest[:n]); err != nil {
+			e.fail(err)
+			return
+		}
+		e.rest = e.rest[n:]
+	}
 }
 
 func (e *editBody) end() {
