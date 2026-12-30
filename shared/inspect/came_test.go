@@ -118,6 +118,7 @@ func (p *putsPicture) WebSocket(string, extension.SocketMessage) (c extension.So
 	return
 }
 func (p *putsPicture) Watches(string) bool            { return false }
+func (p *putsPicture) Missed(string)                  {}
 func (p *putsPicture) Bodies() (int, *extension.Room) { return 1 << 20, &p.room }
 
 // A body that was put in place and not kept is not known. One that was taken

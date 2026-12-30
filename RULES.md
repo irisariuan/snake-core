@@ -474,7 +474,8 @@ everything, but nothing comes of what it answers:
 ```
 
 - Requests, answers, messages and connections wait for it as they would for one that counts, so a
-  page can come a moment later. It is also shown answers that are only a part of a page,
+  page can come a moment later. A long WebSocket message does not wait while many are being
+  looked at: then one that watches misses it, and its log says so. It is also shown answers that are only a part of a page,
   or say that nothing changed (status 304).
 - An extension that watches and fails changes nothing either, also with `onfail=block`.
 - It keeps its own values (`@storage`, on this device), and its downloads and timers go on. What would

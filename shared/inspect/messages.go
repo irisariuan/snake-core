@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"io"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -112,8 +113,8 @@ func (s *socket) Close() error {
 type side struct {
 	x         *Exchange
 	host, dir string
-	at        string // the address, for extensions
-	noted     bool   // that one of them cannot be asked
+	at        string            // the address, for extensions
+	noted     map[string]string // why a line cannot be asked, by its label
 	mode      websock.Mode
 
 	// The message that is on its way.
@@ -209,7 +210,7 @@ func (s *side) Piece(kind byte, p []byte, last bool) {
 	}
 	text := kind == websock.Text || content.IsText(s.buf, s.cut)
 	if len(s.asks) > 0 {
-		s.ask(s.buf, text && !s.cut) // they only watch
+		s.ask(s.buf, text && !s.cut, true) // they only watch
 	}
 	if text && len(s.rules) > 0 {
 		content.EditMessage(s.rules, s.buf, s.cut, s.hit) // they only count
@@ -223,7 +224,7 @@ func (s *side) Edit(kind byte, p []byte, cut bool) (out []byte, drop bool) {
 	out = p
 	text := kind == websock.Text || content.IsText(p, cut)
 	if len(s.asks) > 0 {
-		out, drop = s.ask(p, text && !cut)
+		out, drop = s.ask(p, text && !cut, false)
 	}
 	if text && !drop {
 		out, drop = content.EditMessage(s.rules, out, cut, s.hit)
@@ -244,15 +245,18 @@ func (s *side) Edit(kind byte, p []byte, cut bool) (out []byte, drop bool) {
 
 // asking are those of the lines with an extension that ask now, and whether one
 // of them could change something: else messages need not wait. One that cannot
-// be asked and blocks nothing is noted once.
+// be asked and blocks nothing is noted once for each reason.
 func (s *side) asking(rules []*content.Rule) (asks []*content.Rule, holds bool) {
 	for _, r := range rules {
 		err := s.x.unready(r)
 		watches := s.x.o.Extensions != nil && s.x.o.Extensions.Watches(r.Run.Name)
 		switch {
 		case err != nil && (watches || !r.Run.Block):
-			if !watches && !s.noted {
-				s.noted = true
+			if at := strconv.Itoa(r.Index) + r.Label(); !watches && s.noted[at] != err.Error() {
+				if s.noted == nil {
+					s.noted = map[string]string{}
+				}
+				s.noted[at] = err.Error()
 				s.x.ran(r, "", err)
 			}
 			continue
@@ -264,18 +268,26 @@ func (s *side) asking(rules []*content.Rule) (asks []*content.Rule, holds bool) 
 	return asks, holds
 }
 
-// socketWait is how long a message waits for room for its copies, which it
-// shares with the bodies that extensions look at.
-const socketWait = time.Second
+const (
+	// socketWait is how long a message waits for room for its copies, which it
+	// shares with the bodies that extensions look at.
+	socketWait = time.Second
+	// socketSmall is the longest message that takes no room, as most are.
+	socketSmall = 16 << 10
+)
 
 // ask has the extensions look at a message, before all other rules, and at its
-// text if there is one to see.
-func (s *side) ask(p []byte, text bool) (out []byte, drop bool) {
+// text if there is one to see. gone: the message has gone on, so only those
+// that watch are asked, and it waits for no room.
+func (s *side) ask(p []byte, text, gone bool) (out []byte, drop bool) {
 	out = p
 	var full error
-	if text && s.x.o.Extensions != nil {
+	if text && len(p) > socketSmall && s.x.o.Extensions != nil {
 		_, room := s.x.o.Extensions.Bodies()
 		ctx, end := context.WithTimeout(s.x.ctx, socketWait)
+		if gone {
+			end() // now or not
+		}
 		if full = room.Take(ctx, len(p)); full == nil {
 			defer room.Give(len(p))
 		} else {
@@ -284,9 +296,15 @@ func (s *side) ask(p []byte, text bool) (out []byte, drop bool) {
 		end()
 	}
 	for _, r := range s.asks {
+		watches := s.x.o.Extensions != nil && s.x.o.Extensions.Watches(r.Run.Name)
+		if gone && !watches {
+			continue // allowed to change something since: from the next one on
+		}
 		err := s.x.unready(r)
 		if err == nil {
-			err = full
+			if err = full; err != nil && watches {
+				s.x.o.Extensions.Missed(r.Run.Name)
+			}
 		}
 		var c extension.SocketChange
 		if err == nil {
@@ -298,13 +316,14 @@ func (s *side) ask(p []byte, text bool) (out []byte, drop bool) {
 			c, err = s.x.o.Extensions.WebSocket(r.Run.Name, m)
 		}
 		switch {
+		case gone:
 		case err == nil && c.Block:
 			s.x.ran(r, content.Block, nil)
 			return p, true
 		case err == nil && c.Text != nil:
 			s.x.ran(r, content.Replace, nil)
 			out = []byte(*c.Text)
-		case err == nil, s.x.o.Extensions != nil && s.x.o.Extensions.Watches(r.Run.Name):
+		case err == nil, watches:
 		case r.Run.Block:
 			s.x.ran(r, content.Block, err)
 			return p, true

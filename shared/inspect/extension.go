@@ -25,6 +25,9 @@ type Extensions interface {
 	// Watches says whether it changes nothing: then it also blocks nothing
 	// when it fails.
 	Watches(name string) bool
+	// Missed notes in the log of one that watches that it was not asked about
+	// a message, as there was no room for it.
+	Missed(name string)
 	Bodies() (most int, room *extension.Room)
 }
 

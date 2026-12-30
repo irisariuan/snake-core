@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/irisariuan/snake-core/shared/content"
 	"github.com/irisariuan/snake-core/shared/extension"
@@ -275,12 +276,35 @@ func TestMessagesOfExtensions(t *testing.T) {
 	if _, err := through(run("gone", "download", true)); err == nil {
 		t.Error("onfail=block lets through what cannot be read")
 	}
-	// While there is no room, nothing is shown to it.
+	// Each that cannot be asked is noted.
+	second := run("gone", "download", false)
+	second.Index = 1
+	if _, e := says([]content.Rule{run("none", "download", false), second}, "one", "two"); len(e.Matches) != 2 || e.Matches[0].Count != 1 {
+		t.Errorf("%+v", e.Matches)
+	}
+	// While there is no room, nothing long is shown to it, and one that
+	// watches does not hold it up.
+	long := "one" + strings.Repeat(" ", socketSmall)
 	_, room := host.Bodies()
 	room.Take(t.Context(), extension.Phone.Bodies)
+	host.ClearLog("a")
+	start := time.Now()
+	if got, _ := says([]content.Rule{run("a", "download", false)}, long, long, "one"); got != long+"|"+long+"|one" || time.Since(start) > socketWait/2 {
+		t.Errorf("%d bytes after %v", len(got), time.Since(start))
+	}
+	if l := host.Log("a"); len(l) != 2 || !strings.Contains(l[0].Text, "not asked about some") || !strings.Contains(l[1].Text, "would change") {
+		t.Errorf("%+v", l)
+	}
+	// Allowed to change things while a message was on its way.
+	w := &side{x: Begin(Options{Hub: h, Host: "a.test", Rules: compile([]content.Rule{run("a", "download", false)}), Extensions: host}), host: "a.test", dir: "download"}
+	w.Mode(websock.Text)
 	sources[0].Watch = false
 	host.Set(sources)
-	if got, e := says([]content.Rule{run("a", "download", false)}, "one"); got != "one" || !strings.Contains(e.Matches[0].Problem, "too many messages") {
+	w.Piece(websock.Text, []byte("stop"), true)
+	if e := w.x.ev; len(e.Matches) != 0 || e.Edited {
+		t.Errorf("%+v", e)
+	}
+	if got, e := says([]content.Rule{run("a", "download", false)}, long); got != long || !strings.Contains(e.Matches[0].Problem, "too many messages") {
 		t.Errorf("%q %+v", got, e.Matches)
 	}
 	room.Give(extension.Phone.Bodies)

@@ -40,6 +40,17 @@ func (k *known) would(h *Host, what string) {
 	k.write(Line{Time: h.now(), Text: short("would " + what)})
 }
 
+// Missed notes that an extension that watches was not asked about a message, as
+// there was no room to show it. It is written once in a minute.
+func (h *Host) Missed(name string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if k := h.have[match.ExtensionKey(name)]; k != nil {
+		h.minute(k)
+		k.lose(h.now(), "too many messages at once: it was not asked about some")
+	}
+}
+
 // onlyHere says whether nobody but the extension reads an area.
 func onlyHere(area string) bool { return strings.HasPrefix(area, "own/") }
 
