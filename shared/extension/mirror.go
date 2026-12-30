@@ -18,7 +18,7 @@ type mirror struct {
 func (m *mirror) commit(id uint64, d deeds) {
 	m.order.Lock()
 	defer m.order.Unlock()
-	m.apply(d.Writes)
+	m.apply(slices.DeleteFunc(slices.Clone(d.Writes), func(w Write) bool { return w.aside }))
 	m.tell(id, d)
 }
 
@@ -42,6 +42,7 @@ type packedWrite struct {
 	Gen   uint64 `json:"gen"`
 	Name  int    `json:"name"`
 	Value int    `json:"value"` // -1: it is taken out
+	Aside bool   `json:"aside,omitempty"`
 }
 
 type packedSend struct {
@@ -110,7 +111,7 @@ func packDeeds(d deeds) (*packedDeeds, *string) {
 	var b strings.Builder
 	for _, w := range d.Writes {
 		b.WriteString(w.Name)
-		one := packedWrite{w.Area, w.gen, len(w.Name), -1}
+		one := packedWrite{w.Area, w.gen, len(w.Name), -1, w.aside}
 		if w.Value != nil {
 			b.WriteString(*w.Value)
 			one.Value = len(*w.Value)
@@ -141,7 +142,7 @@ func (p *packedDeeds) unpack(body *string) (d deeds, err error) {
 	}
 	c := newCutter(body)
 	for _, w := range p.Writes {
-		one := Write{Area: w.Area, Name: c.take(w.Name), gen: w.Gen}
+		one := Write{Area: w.Area, Name: c.take(w.Name), gen: w.Gen, aside: w.Aside}
 		if w.Value != -1 {
 			v := c.take(w.Value)
 			one.Value = &v

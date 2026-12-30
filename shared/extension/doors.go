@@ -138,6 +138,7 @@ func (h *Host) reopen(k *known) {
 		}
 	}
 	k.access = accessOf(k.Name, open)
+	k.access.Watch = k.Watch
 	k.sites = match.MustCompile(k.access.Sites)
 	k.life, k.end = context.WithCancel(context.Background())
 	k.knows, k.wait, k.heavy = Marks{}, nil, 0
@@ -228,14 +229,17 @@ const notSaved = "a value was not saved: the storages are full"
 
 func (h *Host) write(k *known, all []Write) (changed bool) {
 	var good []Write
-	marked, last, grew, away := map[string]bool{}, map[string]int64{}, map[string]bool{}, map[string]bool{}
+	marked, last, grew := map[string]bool{}, map[string]int64{}, map[string]bool{}
 	for _, w := range all {
 		if !k.access.reads(w.Area) || w.Name == "" || len(w.Name) > valueName || !legal(w.Name) || w.Value != nil && !legal(*w.Value) {
 			continue
 		}
 		if k.Watch && !onlyHere(w.Area) {
 			k.would(h, "set the value "+w.Name+" in a storage that others read")
-			away[w.Area] = true
+			if !w.aside { // only a process that was taken over
+				h.told(w.Area, k.knows)
+				h.engine.changed(w.Area)
+			}
 			continue
 		}
 		good = append(good, w)
@@ -251,9 +255,6 @@ func (h *Host) write(k *known, all []Write) (changed bool) {
 			changed, grew[w.Area] = true, true
 			h.told(w.Area, h.marks[w.Area])
 		}
-	}
-	for area := range away {
-		h.engine.changed(area) // back to what it was, in the engine's copy
 	}
 	did, full := h.stores.apply(good)
 	for area := range marked {
@@ -409,7 +410,7 @@ func (h *Host) work(k *known) {
 		k.wait, k.heavy = k.wait[1:], k.heavy-q.size()
 		name := k.Name
 		h.mu.Unlock()
-		err := h.ask(name, q.id, q.question, true, func(reply) *Error { return nil })
+		_, err := h.ask(name, q.id, q.question, true, func(reply, bool) *Error { return nil })
 		if q.done != nil {
 			q.done(err)
 		} else if kind := KindOf(err); kind == Busy || kind == Large {

@@ -360,7 +360,7 @@ func TestExtensionLinesWatch(t *testing.T) {
 	lines := []string{"extension[onfail=block]:example.com;run:Both", "extension[onfail=block]:example.com/bad;run:Bad"}
 	r, c := rulesRig(t, []string{"h2"}, everywhere{Sites: lines}, func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)
-		_, _ = io.WriteString(w, "site "+r.Method+" "+r.URL.RequestURI()+" "+r.Header.Get("X-New")+" "+string(b))
+		_, _ = io.WriteString(w, "site "+r.Method+" "+r.URL.RequestURI()+" "+r.Header.Get("X-New")+r.Header.Get("If-None-Match")+" "+string(b))
 	})
 	h := extension.NewHost(extension.NewLocal(extension.Phone), extension.Phone, nil)
 	t.Cleanup(h.Close)
@@ -376,13 +376,15 @@ func TestExtensionLinesWatch(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, path := range []string{"/x", "/stop", "/bad", "/bad", "/bad", "/bad"} { // from the third on it rests
-		res, err := c.Post("https://example.com"+path, "text/plain", strings.NewReader("abc"))
+		req, _ := http.NewRequest("POST", "https://example.com"+path, strings.NewReader("abc"))
+		req.Header.Set("If-None-Match", "tag")
+		res, err := c.Do(req)
 		if err != nil {
 			t.Fatal(err)
 		}
 		b, _ := io.ReadAll(res.Body)
 		res.Body.Close()
-		if want := "site POST " + path + "  abc"; res.StatusCode != 200 || string(b) != want {
+		if want := "site POST " + path + " tag abc"; res.StatusCode != 200 || string(b) != want {
 			t.Errorf("%s: %d %q, want %q", path, res.StatusCode, b, want)
 		}
 	}

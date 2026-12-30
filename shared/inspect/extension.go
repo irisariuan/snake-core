@@ -46,9 +46,10 @@ func (x *Exchange) asks(host, direction string, status int) (out []*content.Rule
 	return out
 }
 
-// ready are the lines whose extensions are likely to look at the answer.
+// ready are the lines whose extensions are likely to change the answer: for
+// one that only watches the request stays as it is.
 func (x *Exchange) ready(host string) []*content.Rule {
-	return slices.DeleteFunc(x.asks(host, content.Download, content.AnyStatus), func(r *content.Rule) bool { return x.unready(r) != nil })
+	return slices.DeleteFunc(x.asks(host, content.Download, content.AnyStatus), func(r *content.Rule) bool { return x.unready(r) != nil || x.o.Extensions.Watches(r.Run.Name) })
 }
 
 // unready says why the extension of a line cannot be asked.

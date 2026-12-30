@@ -62,6 +62,8 @@ type Write struct {
 	Value *string
 	// gen is what Stores.gens had for the area when the script looked.
 	gen uint64
+	// aside: it was not done, as the extension only watches (watch.go).
+	aside bool
 }
 
 func (s *Stores) get(area, name string) (value string, ok bool) {

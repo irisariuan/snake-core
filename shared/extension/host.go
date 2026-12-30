@@ -218,11 +218,11 @@ func (h *Host) connection(name string, c Connection, counts bool) (Verdict, erro
 	var v Verdict
 	q := connectionQuestion(c)
 	q.Dry = !counts
-	err := h.ask(name, 0, q, counts, func(r reply) (e *Error) {
+	watched, err := h.ask(name, 0, q, counts, func(r reply, _ bool) (e *Error) {
 		v, e = readVerdict(r)
 		return e
 	})
-	if h.Watches(name) {
+	if watched {
 		if err == nil && counts {
 			if what := wouldDecide(c, v); what != "" {
 				h.would(name, what)
@@ -270,13 +270,13 @@ func (h *Host) Bodies() (most int, room *Room) { return h.limits.Body, h.bodies 
 func (h *Host) message(name, function string, m Message) (Change, error) {
 	m = h.limits.fit(m)
 	var c Change
-	err := h.ask(name, 0, messageQuestion(function, m), true, func(r reply) (e *Error) {
-		if c, e = readChange(function, m, r); e == nil && !h.Watches(name) {
+	watched, err := h.ask(name, 0, messageQuestion(function, m), true, func(r reply, watches bool) (e *Error) {
+		if c, e = readChange(function, m, r); e == nil && !watches {
 			e = h.changed(name, m, c)
 		}
 		return e
 	})
-	if h.Watches(name) {
+	if watched {
 		if err == nil {
 			if what := wouldChange(function, m, c); what != "" {
 				h.would(name, what)
@@ -365,23 +365,25 @@ func (h *Host) TryMessage(code, function string, m Message) Trial {
 }
 
 // ask asks an extension of the settings and keeps count of its failures, if it
-// counts. only is the known.id it is for, 0 for any.
-func (h *Host) ask(name string, only uint64, q question, counts bool, read func(reply) *Error) error {
+// counts. only is the known.id it is for, 0 for any. watched: it only watched
+// when it was asked, which read gets too.
+func (h *Host) ask(name string, only uint64, q question, counts bool, read func(r reply, watched bool) *Error) (watched bool, _ error) {
 	h.mu.Lock()
 	k := h.have[match.ExtensionKey(name)]
+	watched = k != nil && k.watching()
 	if err := h.asks(k, q.Function); err != nil {
 		h.mu.Unlock()
-		return err
+		return watched, err
 	}
 	id := k.id
 	if only != 0 && id != only {
 		h.mu.Unlock()
-		return missing().Err
+		return watched, missing().Err
 	}
 	h.tells(k, q.Function)
 	h.mu.Unlock()
 	if err := tooLarge(q); err != nil {
-		return err
+		return watched, err
 	}
 
 	r := h.engine.ask(job{ID: id, question: q})
@@ -389,13 +391,13 @@ func (h *Host) ask(name string, only uint64, q question, counts bool, read func(
 	if err != nil {
 		err = clean(err)
 	} else {
-		err = read(r)
+		err = read(r, watched)
 	}
 
 	h.mu.Lock()
 	if h.have[match.ExtensionKey(name)] != k || k.id != id {
 		h.mu.Unlock()
-		return missing().Err // taken away meanwhile
+		return watched, missing().Err // taken away meanwhile
 	}
 	tell := counts && h.count(k, q.Function, &k.of[healthOf(q.Function)], r, err)
 	h.mu.Unlock()
@@ -403,9 +405,9 @@ func (h *Host) ask(name string, only uint64, q question, counts bool, read func(
 		h.paused(name, err)
 	}
 	if err != nil {
-		return err
+		return watched, err
 	}
-	return nil
+	return watched, nil
 }
 
 // tooLarge: the headers are more than a script is given. Half of headLimit

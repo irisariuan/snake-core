@@ -94,3 +94,32 @@ func TestWatch(t *testing.T) {
 		}
 	})
 }
+
+// Others that use a shared storage at the same time see nothing of one that
+// watches, and lose nothing.
+func TestWatchShared(t *testing.T) {
+	onBoth(t, func(t *testing.T, h *Host) {
+		w := open("w", "// @shared ads\nfunction connection() { shared('ads').set('secret', '1'); shared('ads').set('n', '-1') }")
+		w.Watch = true
+		b := open("b", "// @shared ads\nfunction request() { const s = shared('ads'); if (s.get('secret')) throw new Error('seen'); s.set('n', String(+(s.get('n') ?? 0) + 1)) }")
+		b.Told = []Mark{{KnowsContents, "b"}}
+		h.Set([]Source{w, b})
+		done := make(chan bool)
+		go func() {
+			defer close(done)
+			for range 200 {
+				h.Connection("w", Connection{})
+			}
+		}()
+		for range 200 {
+			if _, err := h.Request("b", Message{URL: "https://a.example/"}); err != nil {
+				t.Error(err)
+				break
+			}
+		}
+		<-done
+		if got := h.Storage("shared/ads").Values; got["n"] != "200" || len(got) != 1 {
+			t.Errorf("%v", got)
+		}
+	})
+}

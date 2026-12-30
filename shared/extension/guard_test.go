@@ -160,7 +160,7 @@ func TestLateWrite(t *testing.T) {
 	a.Open = nil
 	h.Set([]Source{a, b})
 	v := "1"
-	h.commit(id, deeds{Writes: []Write{{"shared/x", "n", &v, 0}, {"own/b", "n", &v, 0}}})
+	h.commit(id, deeds{Writes: []Write{{Area: "shared/x", Name: "n", Value: &v}, {Area: "own/b", Name: "n", Value: &v}}})
 	if m := h.Knows("b"); len(m) != 1 || m[0] != (Mark{KnowsSites, "a"}) {
 		t.Error(m)
 	}
