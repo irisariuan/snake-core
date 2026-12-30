@@ -11,13 +11,13 @@ import (
 // onBoth runs a test here and with a process of its own.
 func onBoth(t *testing.T, test func(t *testing.T, h *Host)) {
 	t.Run("local", func(t *testing.T) {
-		h := NewHost(NewLocal(roomy), roomy, nil)
+		h := NewHost(NewLocal(patient), patient, nil)
 		defer h.Close()
 		test(t, h)
 	})
 	t.Run("process", func(t *testing.T) {
 		var n atomic.Int32
-		h := NewHost(NewProcess(roomy, worker(t, "serve", &n)), roomy, nil)
+		h := NewHost(NewProcess(patient, worker(t, "serve", &n)), patient, nil)
 		defer h.Close()
 		test(t, h)
 	})
