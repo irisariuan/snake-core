@@ -111,6 +111,7 @@
       snake_ask("arrived", snake_headed(a));
     },
     downloaded: function snake_downloaded(d) { snake_ask("downloaded", stringify(d ?? {})); },
+    timer: function snake_timer(t) { snake_ask("timer", stringify(t ?? {})); },
     close: function snake_close(door) { snake_ask("close", text(door)); },
     shared: function snake_shared(name) { return storage(text(name)); },
     storage: own,

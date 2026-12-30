@@ -225,7 +225,17 @@ func downloadedQuestion(w Wish, body *string) question {
 	}{w.Name, w.URL})}
 }
 
-// download is a download of an extension and how it goes.
+// timerQuestion tells an extension that a timer of it is due.
+func timerQuestion(name string, hour, minute, weekday int) question {
+	return question{Function: OnTimer, Head: encode(struct {
+		Name    string `json:"name"`
+		Hour    int    `json:"hour"`
+		Minute  int    `json:"minute"`
+		Weekday int    `json:"weekday"`
+	}{name, hour, minute, weekday})}
+}
+
+// download is a download or a timer of an extension and how it goes.
 type download struct {
 	Wish
 	next   time.Time
@@ -244,7 +254,8 @@ func (d *download) due(last, now time.Time) {
 // fetchedKey is what the time of a download is kept by.
 func fetchedKey(name string, w Wish) string { return match.ExtensionKey(name) + " " + w.Door }
 
-// plan sets the clock for the next download. h.mu is held.
+// plan sets the clock for the next download or timer. h.mu is held. The clock
+// does not wake a device that sleeps: what was due comes once it is awake.
 func (h *Host) plan() {
 	if h.clock != nil {
 		h.clock.Stop()
@@ -270,7 +281,7 @@ func (h *Host) plan() {
 	}
 }
 
-// download begins all that are due.
+// download begins all downloads and timers that are due.
 func (h *Host) download() {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -286,6 +297,10 @@ func (h *Host) download() {
 		for _, d := range k.loads {
 			if !d.flying && !d.next.After(now) {
 				d.flying = true
+				if d.Kind == WishTimer {
+					h.post(k, timerQuestion(d.Name, now.Hour(), now.Minute(), int(now.Weekday())), h.done(k, k.id, d))
+					continue
+				}
 				go h.bring(k, k.id, d, h.carrier, k.life, k.Name)
 			}
 		}
@@ -309,7 +324,12 @@ func (h *Host) bring(k *known, id uint64, d *download, carry Carrier, life conte
 		h.again(d)
 		return
 	}
-	h.post(k, downloadedQuestion(d.Wish, a.Body), func(told error) { // h.mu is not held
+	h.post(k, downloadedQuestion(d.Wish, a.Body), h.done(k, id, d))
+}
+
+// done gives what to call, without h.mu, once k was told of d.
+func (h *Host) done(k *known, id uint64, d *download) func(error) {
+	return func(told error) {
 		h.mu.Lock()
 		defer h.mu.Unlock()
 		if k.id != id {
@@ -320,13 +340,16 @@ func (h *Host) bring(k *known, id uint64, d *download, carry Carrier, life conte
 			return
 		}
 		now := h.now()
-		h.fetched[fetchedKey(k.Name, d.Wish)] = now
 		d.flying, d.wait, d.next = false, 0, now.Add(time.Duration(d.Every)*time.Minute)
 		h.plan()
+		if d.Every < 60 {
+			return // not kept: a router would write its flash memory each time
+		}
+		h.fetched[fetchedKey(k.Name, d.Wish)] = now
 		if h.saved != nil {
 			h.saved()
 		}
-	})
+	}
 }
 
 func (h *Host) again(d *download) {
@@ -335,7 +358,8 @@ func (h *Host) again(d *download) {
 	h.plan()
 }
 
-// Anew has the downloads of an extension fetched now, as its code is new.
+// Anew has the downloads of an extension fetched and its timers begin now, as
+// its code is new.
 func (h *Host) Anew(name string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -345,6 +369,9 @@ func (h *Host) Anew(name string) {
 		}
 	}
 	if k := h.have[match.ExtensionKey(name)]; k != nil {
+		for _, d := range k.loads {
+			d.next, d.wait = time.Time{}, 0
+		}
 		h.refetch(k)
 	} else if h.saved != nil {
 		h.saved()
@@ -368,7 +395,9 @@ func (h *Host) refetch(k *known) {
 		}
 	}
 	for _, d := range k.loads {
-		d.next, d.wait = time.Time{}, 0
+		if d.Kind == WishDownload {
+			d.next, d.wait = time.Time{}, 0
+		}
 	}
 	h.plan()
 	if h.saved != nil {

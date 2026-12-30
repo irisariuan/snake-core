@@ -485,6 +485,7 @@ code does not ask for is not there for it.
 | `// @shared ads` | reads and writes the storage `ads`, together with every other extension that you allow there |
 | `// @storage icloud`, `// @shared ads icloud` | the same in your iCloud, on Mac and iPhone, while “Sync Policies with iCloud” is on. Elsewhere the values stay on the device |
 | `// @download list https://example.com/list.txt every 6h` | Snake fetches this one address, every 1 to 24 hours (`6h`) or up to 30 days (`7d`). The script has no say in it, so nothing can be sent this way |
+| `// @timer tidy every 10m` | calls the function `timer` every 5 minutes (`5m`) up to 30 days (`30d`), 4 timers at most |
 | `// @network example.com` | sends requests to the sites of this rule and gets the answers |
 | `// @network !my.example.com` | leaves these sites out, whatever else is open |
 | `// @message to sorter` | sends messages to the extension `sorter` |
@@ -497,6 +498,7 @@ and so on, one a line. A command cannot stand there.
 ```js
 // @storage
 // @download list https://example.com/list.txt every 6h
+// @timer tidy every 1d
 // @network api.example.com
 // @message to sorter
 // @message from reader
@@ -509,6 +511,9 @@ function connection(c) {
   const now = storage.get("list") ?? "";
   if (now !== text) { text = now; list = now.split("\n"); }
   return c.names.some(n => list.includes(n));
+}
+function timer(t) {               // t: name, hour, minute, weekday
+  storage.set("today", "");
 }
 function message(m) {             // m: from, text
   network.send({ url: "https://api.example.com/count", method: "POST", body: m.text, note: "count" });
@@ -529,6 +534,17 @@ function arrived(a) {             // a: url, status, headers, body, note, error
 Behind a closed door a storage is empty, and `set` and `send` give back `false`
 and do nothing. Nothing waits for the network: a script asks and goes on. What a
 call of a function sets and sends counts only if that call ends without an error.
+
+**A timer** begins right after you allow the extension, and then keeps its pace while
+Snake routes:
+
+```
+ allowed ─▶ timer ── 10 min ─▶ timer ── device sleeps ── awake ─▶ timer ── 10 min ─▶ …
+```
+
+It never wakes a sleeping phone or computer: a call that was due comes once, some time
+after it is awake. One of an hour or more goes on after a restart of Snake where it was,
+a shorter one begins anew.
 
 **Who could send what.** Snake keeps track of what each extension is told: the
 sites you visit (`connection`) and the contents of pages (`request` and
@@ -616,7 +632,7 @@ test("counts", (x) => {                // code with @network and @message
 |---|---|
 | `x.connection({names, address, port, protocol, app, apps, device, network, lookup, hour, minute, weekday})` | gives back `true`, `false`, `"block"` or the word. What you leave out is port 443, `"tcp"`, Monday 12:00, else empty |
 | `x.request({url, method, headers, body})`, `x.answer({url, method, status, headers, body})` | gives back the message as it goes on, or `"block"`. One from `reply(...)` has `replied: true`. `body: null` stands for one that the script does not get |
-| `x.message({from, text})`, `x.downloaded({name, body})`, `x.arrived({note, status, headers, body, error})` | tells the extension something. An answer is for the last request with that `note`, unless it has a `url` |
+| `x.message({from, text})`, `x.downloaded({name, body})`, `x.timer({name, hour, minute, weekday})`, `x.arrived({note, status, headers, body, error})` | tells the extension something. An answer is for the last request with that `note`, unless it has a `url`. A timer rings Monday 12:00 if you leave that out |
 | `x.storage`, `x.shared("ads")` | its storages, with `get`, `set` and `names`. They begin empty |
 | `x.requests`, `x.sent`, `x.log` | what it wanted to request and send, and the lines it logged, so far |
 | `x.close("network")` | closes a door: `"storage"`, `"shared ads"`, `"message to sorter"`, ... All are open at first |
@@ -630,7 +646,7 @@ and the checks of its answers are the real ones of this device. Not so in a test
 - the limits by the minute, and the network that closes when an extension could know more
   than you were told
 - something for which the code has no function: here that is an error. In real use a
-  request or answer passes as it is, and a message, a download or an arrival is ignored
+  request or answer passes as it is, and a message, a download, a timer or an arrival is ignored
 - `new Date()` in the code is the real time; `hour`, `minute` and `weekday` are the test's
 
 One test has 2 seconds, all together 10, and there are 200 at most. Promises and `async`

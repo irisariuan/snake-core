@@ -910,13 +910,14 @@ type TunnelStatus struct {
 // "extensions" config.Config.Extensions, the rules and the lines of
 // interception that name them, and the calls under /v1/extensions,
 // "extensions_cloud" POST /v1/extensions/cloud, "extensions_test" the call
-// of that name, "extensions_watch" "watch" in .../allow, "mitm_try" the calls of try.go,
+// of that name, "extensions_watch" "watch" in .../allow,
+// "extensions_timer" the line @timer, "mitm_try" the calls of try.go,
 // "exits" config.Config.Exits and UseExits,
 // "browser" POST /v1/browser, "browser_pages" its reports and
 // GET /v1/browser/pages,
 // "only_here" config.Policy.OnlyHere, RulesHere and the marks of the same name,
 // and "changes" in "parsed" of /v1/mitm/live/{id}.
-var features = []string{"country", "selection", "selection_speed", "dns_protocol", "own_dns", "dns_lists", "sniff_sni", "drop_mode", "webrtc", "mitm", "all_private", "missing", "follow_router", "follow_own", "path", "problems", "mitm_rules", "mitm_activity", "mitm_requests", "policy_mitm", "mitm_ech", "open_ech", "fake", "mitm_edit", "mitm_where", "mitm_rewrite", "mitm_rewrite_site", "keep_bodies", "mitm_messages", "mitm_again", "mitm_answers", "extensions", "policy_content", "mitm_lists", "mitm_try", "extensions_cloud", "mitm_auto", "exits", "browser", "browser_pages", "only_here", "mitm_accept", "extensions_test", "extensions_watch"}
+var features = []string{"country", "selection", "selection_speed", "dns_protocol", "own_dns", "dns_lists", "sniff_sni", "drop_mode", "webrtc", "mitm", "all_private", "missing", "follow_router", "follow_own", "path", "problems", "mitm_rules", "mitm_activity", "mitm_requests", "policy_mitm", "mitm_ech", "open_ech", "fake", "mitm_edit", "mitm_where", "mitm_rewrite", "mitm_rewrite_site", "keep_bodies", "mitm_messages", "mitm_again", "mitm_answers", "extensions", "policy_content", "mitm_lists", "mitm_try", "extensions_cloud", "mitm_auto", "exits", "browser", "browser_pages", "only_here", "mitm_accept", "extensions_test", "extensions_watch", "extensions_timer"}
 
 // Status is the daemon's state.
 type Status struct {

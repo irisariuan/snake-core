@@ -466,6 +466,8 @@ func (b *bench) call(args []any) (any, error) {
 		return nil, b.arrives(text(1))
 	case OnDownloaded:
 		return nil, b.downloads(text(1))
+	case OnTimer:
+		return nil, b.rings(text(1))
 	case "close":
 		return nil, b.shut(text(1))
 	case "requests":
@@ -671,6 +673,23 @@ func (b *bench) downloads(text string) error {
 	}
 	w := b.wishes[slices.IndexFunc(b.wishes, is)]
 	_, err := b.ask(downloadedQuestion(w, &d.Body))
+	return err
+}
+
+func (b *bench) rings(text string) error {
+	t := struct {
+		Name                  string
+		Hour, Minute, Weekday int
+	}{Hour: 12, Weekday: 1}
+	if err := strict(text, &t); err != nil {
+		return err
+	}
+	if err := b.asksFor("timer "+short(t.Name), func(w Wish) bool {
+		return w.Kind == WishTimer && match.ExtensionKey(w.Name) == match.ExtensionKey(t.Name)
+	}); err != nil {
+		return err
+	}
+	_, err := b.ask(timerQuestion(t.Name, t.Hour, t.Minute, t.Weekday))
 	return err
 }
 

@@ -131,7 +131,7 @@ func (h *Host) reopen(k *known) {
 		switch w.Kind {
 		case WishFrom:
 			k.from[match.ExtensionKey(w.Name)] = true
-		case WishDownload:
+		case WishDownload, WishTimer:
 			d := &download{Wish: w}
 			d.due(h.fetched[fetchedKey(k.Name, w)], h.now())
 			k.loads = append(k.loads, d)
@@ -433,7 +433,7 @@ type Saved struct {
 // Kept is what is to outlast the program.
 type Kept struct {
 	Stores []Saved `json:"stores"`
-	// Fetched is when each download came last.
+	// Fetched is when each download came last, and each timer of an hour or more.
 	Fetched map[string]time.Time `json:"fetched,omitempty"`
 	// Newest is the latest time seen in iCloud.
 	Newest int64 `json:"newest,omitempty"`
@@ -523,7 +523,7 @@ func (h *Host) Tidy(sources []Source) {
 	for _, s := range sources {
 		wishes, _ := Wishes(s.Code)
 		for _, w := range wishes {
-			if w.Kind == WishDownload {
+			if w.Kind == WishDownload || w.Kind == WishTimer {
 				loads[fetchedKey(s.Name, w)] = true
 			} else if a := w.Area(s.Name); a != "" {
 				areas[a] = true

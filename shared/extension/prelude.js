@@ -210,7 +210,7 @@
     event(head, given, name) {
       const m = parse(head);
       if (m.headers !== undefined) m.headers = single(m.headers);
-      m[name === "message" ? "text" : "body"] = given;
+      if (name !== "timer") m[name === "message" ? "text" : "body"] = given;
       return refused(functions[name](m));
     },
 
