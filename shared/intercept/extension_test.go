@@ -267,6 +267,11 @@ func TestExtensionGuards(t *testing.T) {
 			req, _ := http.NewRequest("GET", "https://example.com"+path, nil)
 			return statusOf(t, c, req)
 		}
+		// With no connection yet, h2 opens many and hangs up all but one, which
+		// can look as if the app refuses Snake's certificate.
+		if s, _ := get("/"); s != 403 {
+			t.Errorf("%s: %d for the first", proto, s)
+		}
 		var past atomic.Int64
 		var all sync.WaitGroup
 		for i := range 200 {
