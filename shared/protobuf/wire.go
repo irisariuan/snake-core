@@ -18,7 +18,7 @@ import (
 
 const (
 	lastMost  = 64 << 10  // unzipped of the trailers
-	fieldMax  = 1<<29 - 1 // the largest field number
+	FieldMax  = 1<<29 - 1 // the largest field number
 	deepCheck = 100       // groups in groups, as many as the usual parsers take
 )
 
@@ -152,7 +152,7 @@ func Next(b []byte) (f Field) {
 		return Field{Short: n == 0}
 	}
 	f.Number, f.Wire = tag>>3, int(tag&7)
-	if f.Number == 0 || f.Number > fieldMax {
+	if f.Number == 0 || f.Number > FieldMax {
 		return Field{}
 	}
 	rest := b[n:]

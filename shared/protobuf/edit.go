@@ -422,7 +422,7 @@ func (r *reader) fields(out []byte, depth int) ([]byte, error) {
 			return out, nil
 		}
 		number, err := strconv.ParseUint(r.word(), 10, 32)
-		if err != nil || number == 0 || number > fieldMax || !r.eat(':') {
+		if err != nil || number == 0 || number > FieldMax || !r.eat(':') {
 			return nil, r.bad(at)
 		}
 		if out, err = r.value(out, number<<3, depth); err != nil {

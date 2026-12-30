@@ -123,3 +123,43 @@ func TestGRPCEdited(t *testing.T) {
 		t.Fatalf("%+v", r)
 	}
 }
+
+// A ;field: line changes each message of a stream as it comes, and the trailers
+// stay.
+func TestGRPCRules(t *testing.T) {
+	c := relayFixture(t, "h2", nil, &inspect.Hub{}, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/grpc")
+		w.Header().Set(http.TrailerPrefix+"Grpc-Status", "0")
+		for b := make([]byte, 7); ; {
+			if _, err := io.ReadFull(r.Body, b); err != nil {
+				return
+			}
+			_, _ = w.Write(append(b, b...))
+			w.(http.Flusher).Flush()
+		}
+	}), "replace[in=upload]:site.test;field:1;to:6", "append[in=download]:site.test;field:2;value:1")
+	in, w := io.Pipe()
+	defer w.Close()
+	req, _ := http.NewRequest("POST", "https://site.test/stream", in)
+	req.Header.Set("Content-Type", "application/grpc")
+	go func() { _, _ = io.WriteString(w, "\x00\x00\x00\x00\x02\x08\x05") }()
+	res, err := c.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	const want = "\x00\x00\x00\x00\x04\x08\x06\x10\x01"
+	for range 2 { // the second is asked for after the first came back
+		b := make([]byte, 2*len(want))
+		if _, err := io.ReadFull(res.Body, b); err != nil || string(b) != want+want {
+			t.Fatalf("%q %v", b, err)
+		}
+		go func() { _, _ = io.WriteString(w, "\x00\x00\x00\x00\x02\x08\x07") }()
+	}
+	b := make([]byte, 2*len(want))
+	_, _ = io.ReadFull(res.Body, b)
+	_ = w.Close()
+	if rest, err := io.ReadAll(res.Body); err != nil || len(rest) != 0 || res.Trailer.Get("Grpc-Status") != "0" {
+		t.Fatalf("%q %v %v", rest, err, res.Trailer)
+	}
+}

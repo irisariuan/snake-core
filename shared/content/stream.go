@@ -5,6 +5,8 @@ import (
 	"errors"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/irisariuan/snake-core/shared/protobuf"
 )
 
 // ErrBlocked ends a message a block rule matched.
@@ -108,6 +110,12 @@ type chain struct {
 
 // newChain builds the stages for rules; sink receives the result.
 func newChain(rules []*Rule, hit func(*Rule), sink func([]byte) error) *chain {
+	return chainOf(rules, protobuf.None, "", hit, sink)
+}
+
+// chainOf is newChain for a body that is Protobuf in this format, whose frames
+// are compressed with encoding.
+func chainOf(rules []*Rule, format protobuf.Format, encoding string, hit func(*Rule), sink func([]byte) error) *chain {
 	// Built from the last stage to the first: each one's output is the
 	// next one's input.
 	c := &chain{}
@@ -118,7 +126,10 @@ func newChain(rules []*Rule, hit func(*Rule), sink func([]byte) error) *chain {
 		stages[i] = st.write
 		if r := rules[i]; r.Field != nil {
 			d := &documents{r: r, hit: hit, cut: &c.cut, out: next, last: len(c.frees) == 0}
-			stages[i] = d.write
+			if stages[i] = d.write; format != protobuf.None {
+				m := &messages{documents: *d, format: format, unzip: protobuf.Unzipper{Encoding: encoding}}
+				d, stages[i] = &m.documents, m.write
+			}
 			c.frees = append(c.frees, d.free)
 		} else if r.Action == Append {
 			stages[i] = behind(r, hit, &c.cut, next)

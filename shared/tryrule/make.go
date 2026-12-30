@@ -53,7 +53,7 @@ func Make(h *inspect.Hub, id uint64, m sitelist.Make) (Made, error) {
 			if t := answer.Header("content-type"); content.CheckHeader("Content-Type", t) == nil {
 				f.Type = t
 			}
-			if answer.State == "" && content.HasBody(answer.Status) && utf8.ValidString(answer.Body) {
+			if answer.State == "" && !answer.Data && content.HasBody(answer.Status) && utf8.ValidString(answer.Body) {
 				f.Body = answer.Body
 			}
 		}

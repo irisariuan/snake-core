@@ -62,6 +62,26 @@ func (x *Exchange) readProto(ctx context.Context, body *io.ReadCloser, h http.He
 	return text, f, held + len(text)
 }
 
+// protoCame is what is kept of a body that rules changed.
+func (x *Exchange) protoCame(b []byte, cut, sent bool) *BeforeBody {
+	x.mu.Lock()
+	lines := x.ev.RespHeaders
+	if sent {
+		lines = x.ev.ReqHeaders
+	}
+	x.mu.Unlock()
+	hub := x.o.Hub
+	hub.texts.Lock()
+	defer hub.texts.Unlock()
+	text, f := protoText(lines, b, cut)
+	if f == protobuf.None {
+		return &BeforeBody{Missing: true, Protobuf: true}
+	}
+	was := beforeBody(text)
+	was.Protobuf = true
+	return was
+}
+
 // isProto notes that the draft of an event has a text in place of its body.
 func (h *Hub) isProto(id uint64, f protobuf.Format) {
 	h.mu.Lock()

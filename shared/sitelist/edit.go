@@ -86,6 +86,12 @@ import (
 // empty body stays empty, also with append:. Nor is it changed if more than
 // 2 MB would come in.
 //
+// In a body or a WebSocket message of Protobuf, with gRPC, ;field: goes by the
+// numbers of the fields: ;field:1.2 is field 2 in every field 1, 1[0].2 that in
+// the first field 1 only, and * is any field. It takes a text, a number or true
+// and false, not an object or a list, and does not change a field to another
+// kind. append: adds one more such field. ;text: does not look into Protobuf.
+//
 // A request whose app gives up during the delay is not sent, but over HTTP/1.1
 // one with more than 64 KB of body still is, or one that a ;field: line is for.
 

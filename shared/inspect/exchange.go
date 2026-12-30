@@ -428,7 +428,7 @@ func partOf(p *content.Plan) (a part) {
 			a.cut, a.whole = cut, &Whole{Size: n, Cut: true, kept: k}
 		}
 	}
-	if t, ok := p.CameSoFar(); ok {
+	if t, ok := p.CameSoFar(); ok && !p.Protobuf {
 		a.came = &BeforeBody{Text: wholeLetters(t), Cut: true}
 	}
 	return a
@@ -905,7 +905,11 @@ func (x *Exchange) keep(p *content.Plan, sent bool) {
 	x.mu.Unlock()
 	cut := p.Cut() || !p.Whole()
 	if b, cut, ok := p.Came(); ok {
-		x.wasBody(&BeforeBody{Text: b, Cut: cut}, sent)
+		was := &BeforeBody{Text: b, Cut: cut}
+		if p.Protobuf {
+			was = x.protoCame([]byte(b), cut, sent)
+		}
+		x.wasBody(was, sent)
 	}
 	if k := p.Kept(); k != nil {
 		x.tell()

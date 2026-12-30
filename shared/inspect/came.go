@@ -5,6 +5,8 @@ import (
 	"io"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/irisariuan/snake-core/shared/protobuf"
 )
 
 // Side is a request or an answer as it was at one end: as it came, or as it
@@ -20,6 +22,8 @@ type Side struct {
 	Body, State string
 	// Protobuf: Body stands for it, as Draft.Body does. It is only to be shown.
 	Protobuf bool
+	// Data: Body is the bytes of Protobuf, for rules. Shown gives the text.
+	Data bool
 }
 
 // Header is the value of a header; "": there is none.
@@ -138,12 +142,52 @@ func (h *Hub) Came(id uint64, most int) (e Event, request, answer Side, answered
 	if b := e.Before; answered && e.RespWhole != nil && (b == nil || b.RespBody == nil) {
 		h.more(id, false, most, &answer)
 	}
-	for _, s := range []*Side{&request, &answer} {
-		if s.Protobuf { // no rule gets it as this text
-			s.Body, s.State, s.Protobuf = "", BodyMissing, false
-		}
+	if b := e.Before; b != nil && b.ReqBody != nil { // that is not what came
+		e.ReqData = nil
 	}
+	if b := e.Before; b != nil && b.RespBody != nil {
+		e.RespData = nil
+	}
+	protoBytes(&request, e.ReqData, e.ReqCut)
+	protoBytes(&answer, e.RespData, e.RespCut)
 	return e, request, answer, answered, nil
+}
+
+// protoBytes gives a side its Protobuf as the bytes that rules get. data is what
+// was passed on, if that is what came.
+func protoBytes(s *Side, data []byte, cut bool) {
+	f := protobuf.FormatOf(s.Header("content-type"))
+	switch {
+	case f == protobuf.None || !s.Protobuf && len(data) == 0:
+		return
+	case s.Protobuf: // it was another one
+		b, err := f.Bytes(s.Body)
+		if s.State != "" || err != nil {
+			s.Body, s.State, s.Protobuf = "", BodyMissing, false
+			return
+		}
+		data, cut = b, false
+	}
+	s.Body, s.State, s.Protobuf, s.Data = string(data), "", false, true
+	if cut {
+		s.State = BodyCut
+	}
+}
+
+// Shown is a side with Data as it can be shown and compared.
+func (s Side) Shown() Side {
+	if !s.Data {
+		return s
+	}
+	s.Data = false
+	if s.Body == "" {
+		return s // nothing was left of it
+	}
+	text, f := protoText(s.Headers, []byte(s.Body), s.State == BodyCut)
+	if s.Body, s.Protobuf = text, true; f == protobuf.None {
+		s.State = BodyMissing
+	}
+	return s
 }
 
 func (h *Hub) more(id uint64, sent bool, most int, s *Side) {

@@ -11,13 +11,14 @@ import (
 
 // A Field is a place in a JSON document: user.name, items[0].price,
 // items.*.price (every item, or every field of an object), "a.b".c for names
-// with a dot, and $ for the document itself.
+// with a dot, and $ for the document itself. For Protobuf see protoPath.
 type Field []step
 
 type step struct {
-	name  string
-	index int // of an array; -1: name is no number
-	any   bool
+	name    string
+	index   int // of an array; -1: name is no number
+	any     bool
+	bracket bool // it stood in [ ]
 }
 
 const (
@@ -55,7 +56,7 @@ func ParseField(s string) (Field, error) {
 		case !first:
 			s = s[1:]
 		}
-		st := step{index: -1}
+		st := step{index: -1, bracket: bracket}
 		if strings.HasPrefix(s, `"`) {
 			n := stringEnd([]byte(s), 0)
 			if n < 0 || json.Unmarshal([]byte(s[:n]), &st.name) != nil {

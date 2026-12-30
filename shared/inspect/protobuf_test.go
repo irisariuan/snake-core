@@ -239,7 +239,7 @@ func TestProtobufLater(t *testing.T) {
 	}); err != nil || <-got != "\x08\x05" {
 		t.Fatal(err)
 	}
-	if _, came, _, _, err := h.Came(id, 1000); err != nil || came.Body != "" || came.State != BodyMissing {
+	if _, came, _, _, err := h.Came(id, 1000); err != nil || came.Body != "\x08\x05" || came.State != "" || !came.Data {
 		t.Fatalf("%+v %v", came, err)
 	}
 	if d.From = 999; true {
@@ -285,4 +285,45 @@ func TestProtobufTogether(t *testing.T) {
 	if h.bodies != 0 {
 		t.Errorf("%d bytes of room are gone", h.bodies)
 	}
+}
+
+// Rules with a field change it, and what it was is kept as a text.
+func TestProtobufRules(t *testing.T) {
+	h := &Hub{KeepAll: true}
+	h.SetContent(true)
+	defer h.SetContent(false)
+	f, _ := content.ParseField("1")
+	rule := func(dir, where string) []*content.Rule {
+		return compile([]content.Rule{{Direction: dir, Where: where, Action: content.Replace, Replace: `"bird"`, Field: &f}})
+	}
+	x := Begin(Options{Hub: h, Host: "a.example", Rules: rule(content.Upload, content.Body)})
+	req, _ := http.NewRequest("POST", "https://a.example/x", strings.NewReader("\x00\x00\x00\x00\x07\x0a\x05snake"))
+	req.Header.Set("Content-Type", "application/grpc")
+	if x.Request(req, "a.example") {
+		t.Fatal("blocked")
+	}
+	const now = "\x00\x00\x00\x00\x06\x0a\x04bird"
+	if b, err := io.ReadAll(req.Body); err != nil || string(b) != now {
+		t.Fatalf("%q %v", b, err)
+	}
+	x.Finish(nil)
+	e, _ := h.Event(x.ev.ID)
+	if e.ReqBody != "" || string(e.ReqData) != now || e.Before == nil || e.Before.ReqBody == nil || *e.Before.ReqBody != (BeforeBody{Text: "1: \"snake\"\n", Protobuf: true}) {
+		t.Fatalf("%+v %+v", e, e.Before)
+	}
+	_, came, _, _, err := h.Came(e.ID, 1<<20)
+	if err != nil || !came.Data || came.State != "" || came.Body != "\x00\x00\x00\x00\x07\x0a\x05snake" || came.Shown().Body != "1: \"snake\"\n" {
+		t.Fatalf("%+v %v", came, err)
+	}
+
+	x = Begin(Options{Hub: h, Host: "a.test", Proto: "http/1.1", Rules: rule(content.Download, content.InMessage)})
+	req, _ = http.NewRequest("GET", "https://a.test/ws", nil)
+	req.Header = http.Header{"Upgrade": {"websocket"}}
+	x.Request(req, "a.test")
+	r := &http.Response{StatusCode: 101, Header: http.Header{"Upgrade": {"websocket"}}, Body: &fakeSite{Reader: strings.NewReader("\x82\x07\x0a\x05snake\x82\x03\xff\xff\xff")}}
+	x.Response(r, "a.test")
+	if b, err := io.ReadAll(r.Body); err != nil || string(b) != "\x82\x06\x0a\x04bird\x82\x03\xff\xff\xff" {
+		t.Fatalf("%q %v", b, err)
+	}
+	x.Finish(nil)
 }
