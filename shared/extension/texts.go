@@ -33,6 +33,14 @@ func (w Wish) Text(cloud bool) string {
 			return fmt.Sprintf("Have Snake fetch %s every hour", w.URL)
 		}
 		return fmt.Sprintf("Have Snake fetch %s every %d hours", w.URL, w.Every/60)
+	case WishTimer:
+		switch {
+		case w.Every%60 != 0:
+			return fmt.Sprintf("Run by itself every %d minutes", w.Every)
+		case w.Every == 60:
+			return "Run by itself every hour"
+		}
+		return fmt.Sprintf("Run by itself every %d hours", w.Every/60)
 	case WishNetwork:
 		return "Send anything it knows to " + sitesText(w.Sites)
 	case WishExcept:

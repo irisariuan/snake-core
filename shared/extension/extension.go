@@ -38,10 +38,12 @@ const (
 	// what Snake fetched for it. Nothing waits for them either.
 	OnArrived    = "arrived"
 	OnDownloaded = "downloaded"
+	// OnTimer is called every so often (WishTimer).
+	OnTimer = "timer"
 )
 
 // functions are all of them.
-var functions = []string{OnConnection, OnRequest, OnAnswer, OnMessage, OnArrived, OnDownloaded}
+var functions = []string{OnConnection, OnRequest, OnAnswer, OnMessage, OnArrived, OnDownloaded, OnTimer}
 
 // CodeLimit is the most bytes the code of an extension has.
 const CodeLimit = 256 << 10
@@ -79,7 +81,7 @@ func (l Limits) time(function string) time.Duration {
 	switch function {
 	case OnConnection:
 		return l.Connection
-	case OnRequest, OnAnswer, OnMessage, OnArrived, OnDownloaded:
+	case OnRequest, OnAnswer, OnMessage, OnArrived, OnDownloaded, OnTimer:
 		return l.Message
 	}
 	return l.Start
@@ -140,7 +142,7 @@ func KindOf(err error) Kind {
 
 // event says whether a function gets something that nobody waits for.
 func event(function string) bool {
-	return function == OnMessage || function == OnArrived || function == OnDownloaded
+	return function == OnMessage || function == OnArrived || function == OnDownloaded || function == OnTimer
 }
 
 func noFunction(name string) *Error {

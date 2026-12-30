@@ -24,6 +24,7 @@ import (
 //	// @shared ads              values it shares with the extensions that ask
 //	// @shared ads icloud       for the same name
 //	// @download list https://example.com/list.txt every 6h
+//	// @timer tidy every 10m     a call of function timer every 10 minutes
 //	// @network example.com      requests to the sites of this rule, written as
 //	// @network !my.example.com  those of a policy, here with one left out
 //	// @message to sorter       messages to an extension, which has to ask for
@@ -38,13 +39,13 @@ type Wish struct {
 	// Door names it: two wishes with one name are the same.
 	Door string `json:"door"`
 	Kind string `json:"kind"` // see the constants
-	// Name is that of the shared storage, the download, or the other
+	// Name is that of the shared storage, the download, the timer, or the other
 	// extension.
 	Name string `json:"name,omitempty"`
 	// ICloud: the storage is meant for all devices of the person.
 	ICloud bool   `json:"icloud,omitempty"`
 	URL    string `json:"url,omitempty"`   // of a download
-	Every  int    `json:"every,omitempty"` // of a download, in minutes
+	Every  int    `json:"every,omitempty"` // of a download or a timer, in minutes
 	Host   string `json:"host,omitempty"`  // of a download
 	// Sites is the rule for the sites of the network, as policies have them.
 	Sites string `json:"sites,omitempty"`
@@ -54,6 +55,7 @@ const (
 	WishStorage  = "storage"
 	WishShared   = "shared"
 	WishDownload = "download"
+	WishTimer    = "timer"
 	WishNetwork  = "network"
 	WishTo       = "to"
 	WishFrom     = "from"
@@ -65,18 +67,20 @@ const (
 const (
 	wishesMost   = 32
 	downloadsMax = 8
+	timersMax    = 4
 	everyLeast   = time.Hour
+	timerLeast   = 5 * time.Minute
 	everyMost    = 30 * 24 * time.Hour
 )
 
-var wishLine = regexp.MustCompile(`^//[ \t]*@(storage|shared|download|network|message)(?:[ \t]+(.*))?$`)
+var wishLine = regexp.MustCompile(`^//[ \t]*@(storage|shared|download|timer|network|message)(?:[ \t]+(.*))?$`)
 
 // Wishes reads what code asks for. The error is the first line that asks for
 // something that there is not; the others are given all the same.
 func Wishes(code string) (out []Wish, err *Error) {
 	had := map[string]bool{}
 	places := map[string]string{} // a storage is here or in iCloud, not both
-	downloads := 0
+	downloads, timers := 0, 0
 	for i, l := range head(code) {
 		m := wishLine.FindStringSubmatch(l)
 		if m == nil {
@@ -96,7 +100,9 @@ func Wishes(code string) (out []Wish, err *Error) {
 				bad = fmt.Errorf("an extension can ask for %d things at most", wishesMost)
 			case w.Kind == WishDownload && downloads == downloadsMax:
 				bad = fmt.Errorf("an extension can have %d downloads at most", downloadsMax)
-			case w.Kind == WishStorage, w.Kind == WishShared, w.Kind == WishDownload:
+			case w.Kind == WishTimer && timers == timersMax:
+				bad = fmt.Errorf("an extension can have %d timers at most", timersMax)
+			case w.Kind == WishStorage, w.Kind == WishShared, w.Kind == WishDownload, w.Kind == WishTimer:
 				place := w.Kind + " " + match.ExtensionKey(w.Name)
 				if places[place] != "" {
 					bad = errors.New("this name is there twice with different words behind it")
@@ -110,8 +116,11 @@ func Wishes(code string) (out []Wish, err *Error) {
 			}
 			continue
 		}
-		if w.Kind == WishDownload {
+		switch w.Kind {
+		case WishDownload:
 			downloads++
+		case WishTimer:
+			timers++
 		}
 		had[w.Door] = true
 		out = append(out, w)
@@ -198,7 +207,16 @@ func wishOf(word, rest string) (w Wish, err error) {
 			return w, err
 		}
 		w.URL, w.Host = u.String(), u.Hostname()
-		w.Every, err = minutes(args[3])
+		w.Every, err = minutes(args[3], everyLeast, "say how often in hours or days, from 1h to 30d, as in every 6h")
+	case "timer":
+		w.Kind = WishTimer
+		if len(args) != 3 || args[1] != "every" {
+			return w, errors.New("write it as in @timer tidy every 10m")
+		}
+		if err = name(args[0]); err != nil {
+			return w, err
+		}
+		w.Every, err = minutes(args[2], timerLeast, "say how often in minutes, hours or days, from 5m to 30d, as in every 10m")
 	case "message":
 		if len(args) != 2 || args[0] != "to" && args[0] != "from" {
 			return w, errors.New("write it as in @message to sorter, or @message from reader")
@@ -215,6 +233,8 @@ func (w Wish) door() string {
 	switch w.Kind {
 	case WishDownload:
 		parts = append(parts, match.ExtensionKey(w.Name), w.URL, strconv.Itoa(w.Every))
+	case WishTimer:
+		parts = append(parts, match.ExtensionKey(w.Name), strconv.Itoa(w.Every))
 	case WishNetwork, WishExcept:
 		parts = append(parts, w.Sites)
 	case WishShared, WishTo, WishFrom:
@@ -226,22 +246,19 @@ func (w Wish) door() string {
 	return strings.Join(parts, " ")
 }
 
-func minutes(s string) (int, error) {
-	bad := errors.New("say how often in hours or days, from 1h to 30d, as in every 6h")
-	unit := time.Hour
-	n, ok := strings.CutSuffix(s, "h")
-	if !ok {
-		if n, ok = strings.CutSuffix(s, "d"); !ok {
-			return 0, bad
-		}
-		unit = 24 * time.Hour
+// minutes reads how often something is to be; why is what is wrong else.
+func minutes(s string, least time.Duration, why string) (int, error) {
+	bad := errors.New(why)
+	if s == "" {
+		return 0, bad
 	}
-	i, err := strconv.Atoi(n)
-	if err != nil || i < 1 || i > 1000 {
+	unit := map[byte]time.Duration{'m': time.Minute, 'h': time.Hour, 'd': 24 * time.Hour}[s[len(s)-1]]
+	i, err := strconv.Atoi(s[:len(s)-1])
+	if err != nil || unit == 0 || unit < time.Hour && least >= time.Hour || i < 1 || i > 1000 {
 		return 0, bad
 	}
 	d := time.Duration(i) * unit
-	if d < everyLeast || d > everyMost {
+	if d < least || d > everyMost {
 		return 0, bad
 	}
 	return int(d / time.Minute), nil
