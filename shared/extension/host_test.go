@@ -20,7 +20,7 @@ func TestMain(m *testing.M) {
 	case "":
 		os.Exit(m.Run())
 	case "serve":
-		limits := roomy
+		limits := patient
 		if os.Getenv("SNAKE_TEST_LIMITS") == "phone" {
 			limits = Phone
 		}
@@ -66,13 +66,13 @@ func worker(t *testing.T, how string, started *atomic.Int32) func() (Worker, err
 // both runs a test with each engine.
 func both(t *testing.T, f func(t *testing.T, e Engine)) {
 	t.Run("local", func(t *testing.T) {
-		e := NewLocal(roomy)
+		e := NewLocal(patient)
 		defer e.Close()
 		f(t, e)
 	})
 	t.Run("process", func(t *testing.T) {
 		var n atomic.Int32
-		e := NewProcess(roomy, worker(t, "serve", &n))
+		e := NewProcess(patient, worker(t, "serve", &n))
 		defer e.Close()
 		f(t, e)
 	})
