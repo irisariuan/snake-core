@@ -342,3 +342,46 @@ func TestTestBusy(t *testing.T) {
 		}
 	})
 }
+
+func TestTestWebSocket(t *testing.T) {
+	h := NewHost(NewLocal(roomy), roomy, nil)
+	defer h.Close()
+	out := h.Test(`function websocket(m) {
+  if (m.text === null) return m.sent ? undefined : "block";
+  if (m.text === "number") m.text = 1; else if (m.text === "gone") delete m.text; else if (m.text === "word") return "x"; else m.text += "!";
+}`, `
+const url = "wss://a.example/";
+test("a", (x) => {
+  equal(x.websocket({ url, text: "a" }), { url, sent: false, text: "a!" });
+  equal(x.websocket({ url, text: "gone" }).text, "");
+  equal(x.websocket({ url, text: null, sent: true }).text, null);
+  equal(x.websocket({ url, text: null }), "block");
+  throws(() => x.websocket({ url, text: "number" }), "text must be text");
+  throws(() => x.websocket({ url, text: "word" }), "websocket must return");
+  throws(() => x.websocket({ text: "a" }), "url");
+});`)
+	if out.Err != nil || !out.Tests[0].Passed {
+		t.Errorf("%+v %v", out.Tests, out.Err)
+	}
+	out = h.Test(`function websocket(m) { m.text = "new"; }`, `test("a", (x) => { throws(() => x.websocket({ url: "wss://a.example/", text: null }), "cannot be changed") })`)
+	if !out.Tests[0].Passed {
+		t.Errorf("%+v", out.Tests)
+	}
+}
+
+// One that changes messages of WebSockets is one that changes pages.
+func TestWebSocketKnows(t *testing.T) {
+	h := NewHost(NewLocal(roomy), roomy, nil)
+	defer h.Close()
+	text := "a"
+	s := open("a", "// @storage\nfunction websocket(m) { m.text += storage.get('x') }")
+	h.Set([]Source{s})
+	if _, err := h.WebSocket("a", SocketMessage{Text: &text}); KindOf(err) != NotAllowed {
+		t.Errorf("it writes what the person was not told of: %v", err)
+	}
+	s.Told = h.Knows("a")
+	h.Set([]Source{s})
+	if c, err := h.WebSocket("a", SocketMessage{Text: &text}); err != nil || c.Text == nil || !h.Marks()[pages][Mark{KnowsContents, "a"}] {
+		t.Errorf("%+v %v %v", c, err, h.Marks())
+	}
+}

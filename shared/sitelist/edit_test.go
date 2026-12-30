@@ -153,7 +153,7 @@ func TestExtensionLine(t *testing.T) {
 		"extension:example.com;run:a;run:b":               "nothing goes behind",
 		"extension:example.com;text:a":                    ";run:",
 		"extension[onfail=pass]:a.example;run:a":          "onfail must be block",
-		"extension[part=body]:a.example;run:a":            "unknown option",
+		"extension[part=body]:a.example;run:a":            "only part=message",
 		"drop[onfail=block]:a.example":                    "unknown option",
 		"extension[in=upload;status=404]:a.example;run:a": "status=",
 		"!extension:a.example;run:a":                      "!",

@@ -40,10 +40,12 @@ const (
 	OnDownloaded = "downloaded"
 	// OnTimer is called every so often (WishTimer).
 	OnTimer = "timer"
+	// OnWebSocket gets a message of a WebSocket.
+	OnWebSocket = "websocket"
 )
 
 // functions are all of them.
-var functions = []string{OnConnection, OnRequest, OnAnswer, OnMessage, OnArrived, OnDownloaded, OnTimer}
+var functions = []string{OnConnection, OnRequest, OnAnswer, OnMessage, OnArrived, OnDownloaded, OnTimer, OnWebSocket}
 
 // CodeLimit is the most bytes the code of an extension has.
 const CodeLimit = 256 << 10
@@ -81,7 +83,7 @@ func (l Limits) time(function string) time.Duration {
 	switch function {
 	case OnConnection:
 		return l.Connection
-	case OnRequest, OnAnswer, OnMessage, OnArrived, OnDownloaded, OnTimer:
+	case OnRequest, OnAnswer, OnMessage, OnArrived, OnDownloaded, OnTimer, OnWebSocket:
 		return l.Message
 	}
 	return l.Start
@@ -214,6 +216,21 @@ type Change struct {
 	// Message is the message as it goes on, unless Block is set. Its body
 	// is nil if it stays as it was.
 	Message Message
+}
+
+// SocketMessage is a message of a WebSocket, as the script gets it.
+type SocketMessage struct {
+	URL  string `json:"url"`  // of the WebSocket, with wss: or ws:
+	Sent bool   `json:"sent"` // by the app, else by the site
+	// Text is nil if the script does not get it, as Message.Body.
+	Text *string `json:"-"`
+}
+
+// SocketChange is what function websocket decided.
+type SocketChange struct {
+	Block bool
+	// Text goes on in place of what came; nil: that stays.
+	Text *string
 }
 
 // Info is what a look at the code of an extension tells.

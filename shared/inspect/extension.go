@@ -19,6 +19,7 @@ import (
 type Extensions interface {
 	Request(name string, m extension.Message) (extension.Change, error)
 	Answer(name string, m extension.Message) (extension.Change, error)
+	WebSocket(name string, m extension.SocketMessage) (extension.SocketChange, error)
 	// Ready says why such a question would not be asked now.
 	Ready(name, function string) error
 	// Watches says whether it changes nothing: then it also blocks nothing
@@ -57,6 +58,8 @@ func (x *Exchange) unready(r *content.Rule) error {
 	switch {
 	case x.o.Extensions == nil:
 		return errNoExtensions
+	case r.Where == content.InMessage:
+		return x.o.Extensions.Ready(r.Run.Name, extension.OnWebSocket)
 	case r.Direction == content.Upload:
 		return x.o.Extensions.Ready(r.Run.Name, extension.OnRequest)
 	}
@@ -74,7 +77,7 @@ func (x *Exchange) ran(r *content.Rule, did string, problem error) {
 		x.ev.Edited = true
 	}
 	i := slices.IndexFunc(x.ev.Matches, func(m Match) bool {
-		return m.Index == r.Index && m.Direction == r.Direction && m.Action == r.Action
+		return m.Index == r.Index && m.Direction == r.Direction && m.Action == r.Action && m.Rule == r.Label() // see count
 	})
 	if i < 0 {
 		i = len(x.ev.Matches)

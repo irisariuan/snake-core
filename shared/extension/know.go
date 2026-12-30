@@ -88,7 +88,7 @@ const pages = "pages"
 
 // changes reports whether one with these functions sees and changes pages.
 func changes(functions []string) bool {
-	return slices.Contains(functions, OnRequest) || slices.Contains(functions, OnAnswer)
+	return slices.Contains(functions, OnRequest) || slices.Contains(functions, OnAnswer) || slices.Contains(functions, OnWebSocket)
 }
 
 // joined reports whether what one script of an extension is told can get to the

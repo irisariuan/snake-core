@@ -291,6 +291,59 @@ func (h *Host) message(name, function string, m Message) (Change, error) {
 	return c, err
 }
 
+// WebSocket asks function websocket about a message of a WebSocket, before it
+// goes on.
+func (h *Host) WebSocket(name string, m SocketMessage) (SocketChange, error) {
+	m = h.limits.fitSocket(m)
+	var c SocketChange
+	err := h.ask(name, 0, socketQuestion(m), true, func(r reply) (e *Error) {
+		if c, e = readSocket(m, r); e == nil && c != (SocketChange{}) && !h.Watches(name) {
+			e = h.wrote(name)
+		}
+		return e
+	})
+	if h.Watches(name) {
+		if err == nil {
+			if what := wouldTouch(m, c); what != "" {
+				h.would(name, what)
+			}
+		}
+		return SocketChange{}, nil
+	}
+	if err != nil {
+		c = SocketChange{}
+	}
+	return c, err
+}
+
+func (l Limits) fitSocket(m SocketMessage) SocketMessage {
+	m.URL = strings.ToValidUTF8(m.URL, "\uFFFD")
+	if m.Text != nil && (len(*m.Text) > l.Body || !utf8.ValidString(*m.Text)) {
+		m.Text = nil
+	}
+	return m
+}
+
+func socketQuestion(m SocketMessage) question {
+	return question{Function: OnWebSocket, Head: encode(m), Body: m.Text}
+}
+
+func readSocket(m SocketMessage, r reply) (SocketChange, *Error) {
+	var g given
+	switch {
+	case len(r.Head) > headLimit || json.Unmarshal(r.Head, &g) != nil:
+		return SocketChange{}, crashed()
+	case g.Block:
+		return SocketChange{Block: true}, nil
+	case g.Same:
+		return SocketChange{}, nil
+	case r.Body == nil || m.Text == nil:
+		return SocketChange{}, crashed() // prelude.js and script.go never say this
+	}
+	text := strings.ToValidUTF8(*r.Body, "\uFFFD")
+	return SocketChange{Text: &text}, nil
+}
+
 // Trial is what came of a look at code that is not in use.
 type Trial struct {
 	Info       Info

@@ -157,7 +157,7 @@ func optionsOf(verb string) []string {
 	case rewrite:
 		return []string{"method", "param", "reqheader", "app"}
 	case extension:
-		return slices.Concat([]string{"onfail", "in"}, conditions, []string{"app"})
+		return slices.Concat([]string{"onfail", "in", "part"}, conditions, []string{"app"})
 	case slow:
 		return slices.Concat([]string{"delay", "speed", "in"}, conditions, []string{"app"})
 	}
@@ -172,6 +172,7 @@ var (
 	errToSite      = errors.New("behind ;to: goes a path, as in ;to:/v2, or another site with its path, as in ;to:example.net/v2, without a port")
 	errToStar      = errors.New("end both paths in the same way, with * or without, as in rewrite:example.com/v1*;to:/v2*")
 	errToSame      = errors.New("the new path is the same as the old one")
+	errRunPart     = errors.New("an extension gets whole requests and answers: only part=message can stand here, for the messages of a WebSocket")
 	errPartSlow    = errors.New("nothing goes behind the site: the options say how slow, as in slow[delay=2s;speed=50KB]:example.com")
 	errPartRun     = errors.New("behind the site goes ;run: with the name of an extension, as in extension:example.com;run:NAME")
 	errNoAdd       = errors.New("write the text to add, as in append:example.com;body:text")
@@ -389,6 +390,19 @@ func (t cutLine) edit(r content.Rule, o options, text, with string) (rules []con
 		}
 		r.Action, r.Where, r.Name = content.Extension, content.Whole, text
 		r.Run = &content.Run{Name: text, Block: o.block, Only: in != "" || r.OfAnswer()}
+		switch o.part {
+		case "":
+		case content.InMessage:
+			r.Where, r.Run.Only = content.InMessage, true
+			if in != "" {
+				break
+			}
+			up := r
+			up.Direction, r.Direction = content.Upload, content.Download
+			return []content.Rule{up, r}, "", nil
+		default:
+			return nil, "", errRunPart
+		}
 		if r.Run.Only {
 			break
 		}

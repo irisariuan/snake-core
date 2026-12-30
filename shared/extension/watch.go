@@ -68,6 +68,21 @@ func wouldDecide(c Connection, v Verdict) string {
 	return ""
 }
 
+// wouldTouch is what a change would have done to m, "" for nothing.
+func wouldTouch(m SocketMessage, c SocketChange) string {
+	what := " a WebSocket message from " + m.URL
+	if m.Sent {
+		what = " a WebSocket message to " + m.URL
+	}
+	switch {
+	case c.Block:
+		return "block" + what
+	case c.Text != nil:
+		return "change" + what
+	}
+	return ""
+}
+
 // wouldChange is what a change would have done to m, "" for nothing.
 func wouldChange(function string, m Message, c Change) string {
 	what := "the request "
