@@ -123,3 +123,22 @@ func TestWatchShared(t *testing.T) {
 		}
 	})
 }
+
+// What one that watched did not store is not known to others when it is
+// switched off meanwhile.
+func TestWatchSharedGone(t *testing.T) {
+	onBoth(t, func(t *testing.T, h *Host) {
+		w := open("w", "// @shared ads\nfunction connection() { }")
+		w.Watch = true
+		h.Set([]Source{w, open("b", "// @shared ads\nfunction connection() { }")})
+		id, one := h.have["w"].id, "1"
+		h.tells(h.have["w"], OnConnection)
+		h.Set([]Source{open("b", "// @shared ads\nfunction connection() { }")})
+		for _, aside := range []bool{true, false} {
+			h.commit(id, deeds{Writes: []Write{{Area: "shared/ads", Name: "n", Value: &one, aside: aside}}})
+			if knows := len(h.have["b"].knows) > 0; knows == aside {
+				t.Errorf("aside %v: %v", aside, h.have["b"].knows)
+			}
+		}
+	})
+}

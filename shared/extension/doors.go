@@ -202,7 +202,7 @@ func (h *Host) commit(id uint64, d deeds) {
 		// others may have read them in the engine's copy.
 		if g := h.gone[id]; g != nil {
 			for _, w := range d.Writes {
-				if g.access.reads(w.Area) {
+				if g.access.reads(w.Area) && !(g.access.Watch && w.aside && !onlyHere(w.Area)) {
 					h.told(w.Area, g.knows)
 					h.engine.changed(w.Area)
 				}

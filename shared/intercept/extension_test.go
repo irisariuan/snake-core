@@ -388,6 +388,18 @@ func TestExtensionLinesWatch(t *testing.T) {
 			t.Errorf("%s: %d %q, want %q", path, res.StatusCode, b, want)
 		}
 	}
+	// Those that change an answer need it whole: then this would be missing.
+	req, _ := http.NewRequest("GET", "https://example.com/y", nil)
+	req.Header.Set("If-None-Match", "tag")
+	res, err := c.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := io.ReadAll(res.Body)
+	res.Body.Close()
+	if string(b) != "site GET /y tag " {
+		t.Errorf("%q", b)
+	}
 	var log []string
 	for _, l := range h.Log("both") {
 		log = append(log, l.Text)
