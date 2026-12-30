@@ -345,7 +345,7 @@ func socketQuestion(m SocketMessage) question {
 	case p == nil:
 	case body == nil:
 		head.Protobuf, body = true, p
-	case len(*p) <= alsoMost:
+	case len(encode(p)) <= alsoMost: // a sign can take six bytes there
 		head.Also = p
 	}
 	return question{Function: OnWebSocket, Head: encode(head), Body: body}
@@ -697,7 +697,10 @@ func readChange(function string, m Message, r reply) (Change, *Error) {
 		f := protobuf.None
 		if c.Message.Protobuf {
 			// The type can be another one now.
-			f = cmp.Or(formatOf(c.Message), m.Format, protobuf.Message)
+			if f = formatOf(c.Message); f == protobuf.None && !g.Reply {
+				f = m.Format
+			}
+			f = cmp.Or(f, protobuf.Message)
 		}
 		c.Message.Format = f
 		if c.Data, err = packed(f, *body); err != nil {

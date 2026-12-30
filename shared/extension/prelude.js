@@ -204,7 +204,10 @@
       const out = headers(v.headers);
       if (out === null) return wrong("headers must be an object");
       let after = v.body, packed = false;
-      const fields = v.protobuf === undefined ? null : v.protobuf;
+      // Left out of a new object it stays; only null or "" empties it.
+      let fields = v.protobuf === undefined ? (proto && !reply ? given : null) : v.protobuf;
+      // { ...r, body: "…" }: r is the request.
+      if (reply && proto && fields === given && after !== undefined && after !== null) fields = null;
       if (fields !== null && typeof fields !== "string") return wrong(NUMBERS);
       if (reply && fields !== null) {
         after = fields;
@@ -241,7 +244,7 @@
       if (typeof v !== "object" || v === null) return wrong("websocket must return the message, \"block\" or nothing");
       if (typeof v.then === "function") return wrong("async functions cannot be used");
       let after = v.text, fields = v.protobuf;
-      if (fields === undefined) fields = null;
+      if (fields === undefined) fields = was; // as in message
       if (fields !== null && typeof fields !== "string") return wrong(NUMBERS);
       if (was === null && fields !== null) return wrong(NONE);
       if (was !== null && fields === null) fields = "";

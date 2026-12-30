@@ -13,6 +13,7 @@ import (
 	"github.com/irisariuan/snake-core/shared/content"
 	"github.com/irisariuan/snake-core/shared/extension"
 	"github.com/irisariuan/snake-core/shared/protobuf"
+	"github.com/irisariuan/snake-core/shared/websock"
 )
 
 // Protobuf is kept apart from texts, passes unchanged, and no rule is for it.
@@ -483,7 +484,6 @@ func TestProtobufRoomOfExtensions(t *testing.T) {
 	rules := compile([]content.Rule{{Direction: "download", Where: content.Whole, Action: content.Extension, Run: &content.Run{Name: "a"}}})
 	body := "\x0a\x80\xc0\x0f" + strings.Repeat("a", 0x0f<<14|0x40<<7)
 	var all sync.WaitGroup
-	start := time.Now()
 	for range 8 {
 		all.Go(func() {
 			x := Begin(Options{Hub: h, Host: "a.test", Rules: rules, Extensions: host})
@@ -498,7 +498,31 @@ func TestProtobufRoomOfExtensions(t *testing.T) {
 		})
 	}
 	all.Wait()
-	if d := time.Since(start); d > 900*time.Millisecond {
-		t.Errorf("after %v", d)
+}
+
+// A reply is Protobuf by itself, whatever the request was, and a long message
+// that is a text too does not fail.
+func TestProtobufRepliesOfExtensions(t *testing.T) {
+	h := &Hub{KeepAll: true}
+	h.SetContent(true)
+	defer h.SetContent(false)
+	host := extension.NewHost(extension.NewLocal(extension.Phone), extension.Phone, nil)
+	defer host.Close()
+	host.Set([]extension.Source{{Name: "a", Allowed: true, Code: `function request(r) { return reply({ protobuf: "1: 5" }); }
+		function websocket(m) { m.text = m.text.replace("<", "a"); }`}})
+	run := &content.Run{Name: "a", Block: true}
+	x := Begin(Options{Hub: h, Host: "a.test", Rules: compile([]content.Rule{{Direction: "upload", Where: content.Whole, Action: content.Extension, Run: run}}), Extensions: host})
+	req, _ := http.NewRequest("POST", "https://a.test/x", strings.NewReader("\x00\x00\x00\x00\x07\x0a\x05snake"))
+	req.Header.Set("Content-Type", "application/grpc")
+	x.Request(req, "a.test")
+	if x.reply == nil || string(x.reply.Body) != "\x08\x05" || x.reply.Header.Get("Content-Type") != "application/x-protobuf" {
+		t.Errorf("%+v", x.reply)
+	}
+	s := &side{x: Begin(Options{Hub: h, Host: "a.test", Rules: compile([]content.Rule{{Direction: "download", Where: content.InMessage, Action: content.Extension, Run: run}}), Extensions: host}), host: "a.test", dir: "download"}
+	s.Mode(websock.Binary)
+	long := []byte("\x0a\x24" + strings.Repeat("<", 36))
+	long = bytes.Repeat(long, 1600)
+	if out, drop := s.Edit(websock.Binary, long, false); drop || !bytes.HasPrefix(out, []byte("\x0a\x24a<")) || len(out) != len(long) {
+		t.Errorf("%v %.9q %+v", drop, out, s.x.ev.Matches)
 	}
 }

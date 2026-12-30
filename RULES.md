@@ -497,7 +497,7 @@ function answer(a) {                // a.protobuf is a text such as  1: "Ann"
   without `protobuf`. For a stream use a [`field:` rule](#protobuf-and-grpc).
 - A binary WebSocket message has `protobuf` if it can be read as that, which is a guess. A
   short one can look like a text as well: then it has both, and you change one of them.
-- `protobuf` is not there for anything else, nor for a body that is empty or too long.
+- `protobuf` set to `null` or `""` empties the body. It is not there for anything else, nor for a body that is empty or too long.
 - A text that cannot be read as Protobuf counts as a failure of the extension: nothing is
   changed, or with `onfail=block` it is blocked.
 - `reply({ protobuf: "1: 5" })` answers with Protobuf.
