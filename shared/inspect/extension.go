@@ -21,6 +21,9 @@ type Extensions interface {
 	Answer(name string, m extension.Message) (extension.Change, error)
 	// Ready says why such a question would not be asked now.
 	Ready(name, function string) error
+	// Watches says whether it changes nothing: then it also blocks nothing
+	// when it fails.
+	Watches(name string) bool
 	Bodies() (most int, room *extension.Room)
 }
 
@@ -107,6 +110,8 @@ func (x *Exchange) ask(r *content.Rule, m *extension.Message, b *heldBody) (c ex
 		return c, true, false
 	case extension.KindOf(err) == extension.NoFunction && !r.Run.Only:
 		return c, false, false
+	case x.o.Extensions != nil && x.o.Extensions.Watches(r.Run.Name):
+		return c, false, false // its log says why
 	case r.Run.Block:
 		x.ran(r, content.Block, err)
 		return c, false, true

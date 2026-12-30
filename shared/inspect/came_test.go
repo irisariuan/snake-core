@@ -114,6 +114,7 @@ func (p *putsPicture) Answer(_ string, m extension.Message) (extension.Change, e
 	return p.put(m)
 }
 func (p *putsPicture) Ready(string, string) error     { return nil }
+func (p *putsPicture) Watches(string) bool            { return false }
 func (p *putsPicture) Bodies() (int, *extension.Room) { return 1 << 20, &p.room }
 
 // A body that was put in place and not kept is not known. One that was taken

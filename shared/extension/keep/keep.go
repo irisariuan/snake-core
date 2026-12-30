@@ -36,6 +36,9 @@ const AllowedFile = "extensions-allowed.json"
 type Status struct {
 	Name    string `json:"name"`
 	Allowed bool   `json:"allowed"`
+	// Watch: it only watches (extension.Source.Watch), or did with the code
+	// that was allowed last.
+	Watch bool `json:"watch,omitempty"`
 	// Paused is until when it rests, as it failed several times in a row.
 	Paused *time.Time `json:"paused,omitempty"`
 }
@@ -78,6 +81,8 @@ type Grant struct {
 	Open []string `json:"open,omitempty"`
 	// Told is what they were told that it could know (CodeView.Knows).
 	Told []extension.Mark `json:"told,omitempty"`
+	// Watch: it runs, but nothing comes of what it answers.
+	Watch bool `json:"watch,omitempty"`
 }
 
 // allowedFile is what AllowedFile holds. Those before marks were only the list.
@@ -85,6 +90,9 @@ type allowedFile struct {
 	// Mark is the file's own number on the disk, where marked: 0 elsewhere.
 	Mark    uint64        `json:"mark,omitempty"`
 	Allowed []allowedCode `json:"allowed"`
+	// Watched are those that only watch. Not among the others: a version of
+	// Snake before that would have them do what they say.
+	Watched []allowedCode `json:"watched,omitempty"`
 }
 
 // marked: a backup or a move to a new device takes the files of apps along
@@ -263,7 +271,10 @@ func (x *Keeper) load() error {
 		return err
 	}
 	if f.Mark == markOf(st) { // else it was made on another device
-		for _, a := range f.Allowed {
+		for i := range f.Watched {
+			f.Watched[i].Watch = true
+		}
+		for _, a := range slices.Concat(f.Watched, f.Allowed) {
 			x.allowed[match.ExtensionKey(a.Name)] = a
 		}
 	}
@@ -275,10 +286,12 @@ func (x *Keeper) load() error {
 
 // save writes what is allowed. x.mu is held.
 func (x *Keeper) save(allowed map[string]allowedCode) error {
-	all := []allowedCode{}
+	f := allowedFile{Allowed: []allowedCode{}}
 	for _, e := range x.all { // in their order
-		if a, ok := allowed[match.ExtensionKey(e.Name)]; ok {
-			all = append(all, a)
+		if a, ok := allowed[match.ExtensionKey(e.Name)]; ok && a.Watch {
+			f.Watched = append(f.Watched, a)
+		} else if ok {
+			f.Allowed = append(f.Allowed, a)
 		}
 	}
 	tmp, err := os.CreateTemp(filepath.Dir(x.path), ".extensions-*.json") // 0600
@@ -289,7 +302,8 @@ func (x *Keeper) save(allowed map[string]allowedCode) error {
 	st, err := tmp.Stat() // the number stays when it is renamed
 	var b []byte
 	if err == nil {
-		b, err = json.Marshal(allowedFile{markOf(st), all})
+		f.Mark = markOf(st)
+		b, err = json.Marshal(f)
 	}
 	if err == nil {
 		_, err = tmp.Write(b)
@@ -379,7 +393,7 @@ func (x *Keeper) sources() []extension.Source {
 		s := extension.Source{Name: e.Name, Code: e.Code}
 		if s.Allowed = x.mayRun(e); s.Allowed {
 			a := x.allowed[match.ExtensionKey(e.Name)]
-			s.Open, s.Told, s.Functions = a.Open, a.Told, a.Functions
+			s.Open, s.Told, s.Functions, s.Watch = a.Open, a.Told, a.Functions, a.Watch
 		}
 		list = append(list, s)
 	}
@@ -545,7 +559,7 @@ func (x *Keeper) AllowWith(name string, code *string, g Grant) error {
 // of is g with the doors that code asks for only.
 func (g Grant) of(code string) (Grant, error) {
 	wishes, _ := extension.Wishes(code)
-	out := Grant{}
+	out := Grant{Watch: g.Watch}
 	for _, door := range g.Open {
 		if !slices.ContainsFunc(wishes, func(w extension.Wish) bool { return w.Door == door && w.Kind != extension.WishExcept }) {
 			return out, fmt.Errorf("%w: the code does not ask for %q", errDoor, door)
@@ -559,7 +573,7 @@ func (g Grant) of(code string) (Grant, error) {
 }
 
 func (x *Keeper) statusOf(e config.Extension) (Status, string) {
-	s := Status{Name: e.Name, Allowed: x.mayRun(e)}
+	s := Status{Name: e.Name, Allowed: x.mayRun(e), Watch: x.allowed[match.ExtensionKey(e.Name)].Watch}
 	if x.Host == nil { // only read
 		return s, ""
 	}
@@ -676,7 +690,7 @@ func (x *Keeper) couldKnow(v View, c *CodeView) {
 		if !ok || a.Code != e.Code || match.ExtensionKey(e.Name) == match.ExtensionKey(v.Name) {
 			continue
 		}
-		p := extension.Party{Name: e.Name, Functions: a.Functions}
+		p := extension.Party{Name: e.Name, Functions: a.Functions, Watch: a.Watch}
 		if len(a.Open) > 0 {
 			wishes, _ := extension.Wishes(e.Code)
 			for _, w := range wishes {

@@ -70,10 +70,11 @@ type API struct {
 //	                             is asked to allow it, with what changed since "before"
 //	                             "wishes" is what it asks for, "knows" and "say" what it
 //	                             could know then and so send to the network
-//	POST   PREFIX/{name}/allow   {"code","open","told"} the code the person saw and
+//	POST   PREFIX/{name}/allow   {"code","open","told","watch"} the code the person saw and
 //	                             allows; 409 when it is another by now. open are the
 //	                             "door"s of the wishes they allow, all others are closed;
-//	                             told is "knows" as they saw it
+//	                             told is "knows" as they saw it. "watch": it runs, but only
+//	                             its log says what it would have done
 //	DELETE PREFIX/{name}/allow   it runs no more
 //	GET    PREFIX/{name}/log     -> [{"time","text","problem"}]
 //	DELETE PREFIX/{name}/log     forgets it

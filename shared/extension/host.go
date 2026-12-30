@@ -31,6 +31,8 @@ type Source struct {
 	Code string
 	// Allowed: the user of this device has said yes to this very code.
 	Allowed bool
+	// Watch: it runs, but nothing comes of what it answers (watch.go).
+	Watch bool
 	// Open are the doors (Wish.Door) that the user opened for this code. Those
 	// that the code does not ask for count for nothing.
 	Open []string
@@ -127,7 +129,7 @@ func (h *Host) Set(all []Source) {
 		if h.have[key] != nil && opens(k.Open, s.Open) {
 			h.refetch(k)
 		}
-		if k.id != 0 && (!s.Allowed || !slices.Equal(k.Open, s.Open)) {
+		if k.id != 0 && (!s.Allowed || k.Watch != s.Watch || !slices.Equal(k.Open, s.Open)) {
 			h.shut(k)
 		}
 		k.Source = s
@@ -220,6 +222,14 @@ func (h *Host) connection(name string, c Connection, counts bool) (Verdict, erro
 		v, e = readVerdict(r)
 		return e
 	})
+	if h.Watches(name) {
+		if err == nil && counts {
+			if what := wouldDecide(c, v); what != "" {
+				h.would(name, what)
+			}
+		}
+		return Verdict{}, nil // also if it failed: else that would change something
+	}
 	return v, err
 }
 
@@ -261,11 +271,20 @@ func (h *Host) message(name, function string, m Message) (Change, error) {
 	m = h.limits.fit(m)
 	var c Change
 	err := h.ask(name, 0, messageQuestion(function, m), true, func(r reply) (e *Error) {
-		if c, e = readChange(function, m, r); e == nil {
+		if c, e = readChange(function, m, r); e == nil && !h.Watches(name) {
 			e = h.changed(name, m, c)
 		}
 		return e
 	})
+	if h.Watches(name) {
+		if err == nil {
+			if what := wouldChange(function, m, c); what != "" {
+				h.would(name, what)
+			}
+		}
+		m.Body = nil // it stays
+		return Change{Message: m}, nil
+	}
 	if err != nil {
 		c = Change{}
 	}
@@ -409,7 +428,7 @@ func (h *Host) asks(k *known, function string) *Error {
 		return &Error{Kind: Paused, Message: "it is paused, as it failed several times"}
 	case k.lacks[function], changes([]string{function}) && len(k.Functions) > 0 && !slices.Contains(k.Functions, function):
 		return noFunction(function)
-	case changes([]string{function}) && !k.passes():
+	case changes([]string{function}) && !k.Watch && !k.passes():
 		return tooKnowing()
 	}
 	return nil

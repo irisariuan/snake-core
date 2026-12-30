@@ -149,6 +149,10 @@ func (h *Host) fetch(k *known, c call) {
 		k.lose(h.now(), fmt.Sprintf("it made more than %d requests in a minute: the others are lost", callsMinute))
 		return
 	}
+	if k.Watch {
+		k.would(h, "ask "+c.Method+" "+c.URL)
+		return
+	}
 	answer := func(a Arrival, err error) { h.arrived(k, c.Note, a, err) }
 	a := Arrival{URL: c.URL}
 	switch {

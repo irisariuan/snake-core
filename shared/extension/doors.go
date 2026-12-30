@@ -228,9 +228,14 @@ const notSaved = "a value was not saved: the storages are full"
 
 func (h *Host) write(k *known, all []Write) (changed bool) {
 	var good []Write
-	marked, last, grew := map[string]bool{}, map[string]int64{}, map[string]bool{}
+	marked, last, grew, away := map[string]bool{}, map[string]int64{}, map[string]bool{}, map[string]bool{}
 	for _, w := range all {
 		if !k.access.reads(w.Area) || w.Name == "" || len(w.Name) > valueName || !legal(w.Name) || w.Value != nil && !legal(*w.Value) {
+			continue
+		}
+		if k.Watch && !onlyHere(w.Area) {
+			k.would(h, "set the value "+w.Name+" in a storage that others read")
+			away[w.Area] = true
 			continue
 		}
 		good = append(good, w)
@@ -246,6 +251,9 @@ func (h *Host) write(k *known, all []Write) (changed bool) {
 			changed, grew[w.Area] = true, true
 			h.told(w.Area, h.marks[w.Area])
 		}
+	}
+	for area := range away {
+		h.engine.changed(area) // back to what it was, in the engine's copy
 	}
 	did, full := h.stores.apply(good)
 	for area := range marked {
@@ -320,6 +328,10 @@ func (h *Host) pass(k *known, s send) {
 	lose := func(why string) { k.lose(h.now(), why) }
 	if k.sent++; k.sent > aMinute {
 		lose(fmt.Sprintf("it sent more than %d messages in a minute: the others are lost", aMinute))
+		return
+	}
+	if k.Watch {
+		k.would(h, "send a message to "+s.To)
 		return
 	}
 	to := h.have[s.To]
@@ -575,7 +587,7 @@ func (h *Host) Shut(name string) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	k := h.have[match.ExtensionKey(name)]
-	if k == nil || k.id == 0 || k.opened() {
+	if k == nil || k.id == 0 || k.Watch || k.opened() {
 		return false
 	}
 	return len(k.access.Sites) > 0 || !k.passes() && (k.Functions == nil || changes(k.Functions))

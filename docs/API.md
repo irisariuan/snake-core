@@ -252,7 +252,7 @@ so do that too if you are not sure.
 |---|---|---|
 | `GET /v1/extensions` | | All of them, and whether they may run |
 | `GET /v1/extensions/{name}/lines` | | The code, with what changed since it was allowed |
-| `POST /v1/extensions/{name}/allow`, `DELETE /v1/extensions/{name}/allow` | | Allows exactly this code to run, or no more |
+| `POST /v1/extensions/{name}/allow`, `DELETE /v1/extensions/{name}/allow` | | Allows exactly this code to run, or no more. With `"watch": true` it only [watches](../RULES.md#extensions): its log says what it would have done |
 | `GET /v1/extensions/{name}/log`, `DELETE /v1/extensions/{name}/log` | | What it logged |
 | `GET /v1/extensions/{name}/storage`, `DELETE /v1/extensions/{name}/storage` | | What it stored |
 | `POST /v1/extensions/cloud` | | Brings its storage together with the one in iCloud |

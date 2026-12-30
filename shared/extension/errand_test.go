@@ -168,7 +168,7 @@ func TestLearn(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return Party{name, functions, w}
+		return Party{Name: name, Functions: functions, Open: w}
 	}
 	know := Learn([]Party{
 		party("A", "// @shared x\n// @message to C", OnConnection),

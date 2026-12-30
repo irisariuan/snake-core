@@ -149,3 +149,37 @@ func TestRoutes(t *testing.T) {
 	call("GET", "", nil, 403)
 	call("POST", "/check", map[string]string{"code": yes}, 403)
 }
+
+func TestWatch(t *testing.T) {
+	dir := t.TempDir()
+	x := New(dir, true, t.Logf)
+	defer x.Close()
+	x.Set(one(yes))
+	code := yes
+	if err := x.AllowWith("my-work", &code, Grant{Watch: true}); err != nil {
+		t.Fatal(err)
+	}
+	if v := x.Views()[0]; !v.Allowed || !v.Watch || !x.Host.Watches("My-Work") {
+		t.Errorf("%+v", v)
+	}
+	// A version of Snake before this must not run it for real.
+	b, _ := os.ReadFile(filepath.Join(dir, AllowedFile))
+	var before struct{ Allowed []struct{ Name string } }
+	if err := json.Unmarshal(b, &before); err != nil || len(before.Allowed) != 0 {
+		t.Errorf("%v %s", err, b)
+	}
+	if v := Read(dir, one(yes), t.Logf).Views()[0]; !v.Allowed || !v.Watch {
+		t.Errorf("read again: %+v", v)
+	}
+	x.Set(one(yes + " ")) // the app proposes the same for new code
+	if v := x.Views()[0]; v.Allowed || !v.Watch || v.Before == nil {
+		t.Errorf("%+v", v)
+	}
+	x.Set(one(yes))
+	if err := x.Allow("my-work", &code); err != nil {
+		t.Fatal(err)
+	}
+	if v := x.Views()[0]; !v.Allowed || v.Watch || x.Host.Watches("my-work") {
+		t.Errorf("%+v", v)
+	}
+}

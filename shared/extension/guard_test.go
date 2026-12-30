@@ -109,7 +109,7 @@ func TestThroughPages(t *testing.T) {
 
 		// Known beforehand, when the functions are.
 		writer.Functions, reader.Functions = []string{OnConnection, OnRequest}, []string{OnRequest}
-		know := Learn([]Party{{"writer", writer.Functions, []Wish{{Kind: WishStorage}}}, {"reader", reader.Functions, nil}, {"apart", writer.Functions, nil}}, nil)
+		know := Learn([]Party{{Name: "writer", Functions: writer.Functions, Open: []Wish{{Kind: WishStorage}}}, {Name: "reader", Functions: reader.Functions}, {Name: "apart", Functions: writer.Functions}}, nil)
 		if m := know["reader"]; !m[Mark{KnowsSites, "writer"}] || m[Mark{KnowsSites, "apart"}] || !m[Mark{KnowsContents, "apart"}] {
 			t.Error(m)
 		}
