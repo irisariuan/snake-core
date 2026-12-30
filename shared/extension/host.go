@@ -1,6 +1,7 @@
 package extension
 
 import (
+	"cmp"
 	"encoding/json"
 	"net/url"
 	"slices"
@@ -11,6 +12,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/irisariuan/snake-core/shared/match"
+	"github.com/irisariuan/snake-core/shared/protobuf"
 )
 
 const (
@@ -299,7 +301,7 @@ func (h *Host) WebSocket(name string, m SocketMessage) (SocketChange, error) {
 	m = h.limits.fitSocket(m)
 	var c SocketChange
 	watched, err := h.ask(name, 0, socketQuestion(m), true, func(r reply, watches bool) (e *Error) {
-		if c, e = readSocket(m, r); e == nil && c != (SocketChange{}) && !watches {
+		if c, e = readSocket(m, r); e == nil && (c.Block || c.Text != nil) && !watches {
 			e = h.wrote(name)
 		}
 		return e
@@ -323,11 +325,30 @@ func (l Limits) fitSocket(m SocketMessage) SocketMessage {
 	if m.Text != nil && (len(*m.Text) > l.Body || !utf8.ValidString(*m.Text)) {
 		m.Text = nil
 	}
+	if m.Protobuf != nil && len(*m.Protobuf) > l.Body {
+		m.Protobuf = nil
+	}
 	return m
 }
 
+// alsoMost is the longest Protobuf that a script gets besides a text.
+const alsoMost = 64 << 10
+
 func socketQuestion(m SocketMessage) question {
-	return question{Function: OnWebSocket, Head: encode(m), Body: m.Text}
+	head := struct {
+		SocketMessage
+		Protobuf bool    `json:"protobuf,omitempty"` // it is the body
+		Also     *string `json:"also,omitempty"`
+	}{SocketMessage: m}
+	body := m.Text
+	switch p := m.Protobuf; {
+	case p == nil:
+	case body == nil:
+		head.Protobuf, body = true, p
+	case len(encode(p)) <= alsoMost: // a sign can take six bytes there
+		head.Also = p
+	}
+	return question{Function: OnWebSocket, Head: encode(head), Body: body}
 }
 
 func readSocket(m SocketMessage, r reply) (SocketChange, *Error) {
@@ -339,11 +360,16 @@ func readSocket(m SocketMessage, r reply) (SocketChange, *Error) {
 		return SocketChange{Block: true}, nil
 	case g.Same:
 		return SocketChange{}, nil
-	case r.Body == nil || m.Text == nil:
+	case r.Body == nil || m.Text == nil && m.Protobuf == nil:
 		return SocketChange{}, crashed() // prelude.js and script.go never say this
 	}
 	text := strings.ToValidUTF8(*r.Body, "\uFFFD")
-	return SocketChange{Text: &text}, nil
+	f := protobuf.None
+	if g.Protobuf {
+		f = protobuf.Message
+	}
+	b, err := packed(f, text)
+	return SocketChange{Text: &text, Data: b, Protobuf: g.Protobuf}, err
 }
 
 // Trial is what came of a look at code that is not in use.
@@ -613,7 +639,33 @@ func (l Limits) fit(m Message) Message {
 	if m.Body != nil && (len(*m.Body) > l.Body || !utf8.ValidString(*m.Body)) {
 		m.Body = nil
 	}
+	if m.Body == nil {
+		m.Format = protobuf.None
+	}
+	m.Protobuf = m.Format != protobuf.None
 	return m
+}
+
+// formatOf is what the headers of a message say of its body.
+func formatOf(m Message) protobuf.Format {
+	for name, v := range m.Headers {
+		if len(v) > 0 && strings.EqualFold(name, "content-type") {
+			return protobuf.FormatOf(v[0])
+		}
+	}
+	return protobuf.None
+}
+
+// packed is what a text of an extension stands for (protobuf.None: for itself).
+func packed(f protobuf.Format, text string) (string, *Error) {
+	if f == protobuf.None || text == "" {
+		return text, nil
+	}
+	b, err := f.Bytes(text)
+	if err != nil {
+		return "", &Error{Kind: Answer, Message: err.Error()}
+	}
+	return string(b), nil
 }
 
 func messageQuestion(function string, m Message) question {
@@ -640,7 +692,21 @@ func readChange(function string, m Message, r reply) (Change, *Error) {
 	if err != nil {
 		return Change{}, err
 	}
-	c.Message.Headers = headers
+	c.Message.Headers, c.Message.Format = headers, m.Format
+	if body := c.Message.Body; body != nil {
+		f := protobuf.None
+		if c.Message.Protobuf {
+			// The type can be another one now.
+			if f = formatOf(c.Message); f == protobuf.None && !g.Reply {
+				f = m.Format
+			}
+			f = cmp.Or(f, protobuf.Message)
+		}
+		c.Message.Format = f
+		if c.Data, err = packed(f, *body); err != nil {
+			return Change{}, err
+		}
+	}
 	if g.Reply || function == OnAnswer {
 		if (g.Reply || c.Message.Status != m.Status) && (c.Message.Status < 200 || c.Message.Status > 599) {
 			return bad("status must be a number from 200 to 599")

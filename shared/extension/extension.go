@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/irisariuan/snake-core/shared/match"
+	"github.com/irisariuan/snake-core/shared/protobuf"
 )
 
 // The functions that an extension can have. Snake calls no others.
@@ -204,6 +205,12 @@ type Message struct {
 	// Body is nil if the script does not get it: it is too long, or not
 	// text. Then the script cannot change it either.
 	Body *string `json:"-"`
+	// Format: Body stands for Protobuf (package protobuf). A script has it as
+	// protobuf then, and not as body: one that knows nothing of it is to find
+	// no text, as for all that is none.
+	Format protobuf.Format `json:"-"`
+	// Protobuf says so to the script, and the script of what it gives back.
+	Protobuf bool `json:"protobuf,omitempty"`
 }
 
 // Change is what function request or answer decided.
@@ -216,6 +223,8 @@ type Change struct {
 	// Message is the message as it goes on, unless Block is set. Its body
 	// is nil if it stays as it was.
 	Message Message
+	// Data is what the body of Message stands for, if there is one.
+	Data string
 }
 
 // SocketMessage is a message of a WebSocket, as the script gets it.
@@ -224,13 +233,19 @@ type SocketMessage struct {
 	Sent bool   `json:"sent"` // by the app, else by the site
 	// Text is nil if the script does not get it, as Message.Body.
 	Text *string `json:"-"`
+	// Protobuf is the text that stands for it, if it can be read as that. It
+	// can have a Text too, as short ones often look like one.
+	Protobuf *string `json:"-"`
 }
 
 // SocketChange is what function websocket decided.
 type SocketChange struct {
 	Block bool
-	// Text goes on in place of what came; nil: that stays.
-	Text *string
+	// Text goes on in place of what came; nil: that stays. Data is what it
+	// stands for: itself, unless it is Protobuf.
+	Text     *string
+	Data     string
+	Protobuf bool
 }
 
 // Info is what a look at the code of an extension tells.

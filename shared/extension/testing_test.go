@@ -385,3 +385,50 @@ func TestWebSocketKnows(t *testing.T) {
 		t.Errorf("%+v %v %v", c, err, h.Marks())
 	}
 }
+
+// Protobuf is a text that stands for it, beside the body or text that a script
+// always had.
+func TestTestProtobuf(t *testing.T) {
+	passes(t, `
+function request(r) {
+	if (r.url.endsWith("old")) { if (r.body === null) return; r.body = JSON.parse(r.body).a; return; }
+	if (r.url.endsWith("new")) return { url: r.url, method: r.method, headers: r.headers, body: r.body };
+	if (r.url.endsWith("copy")) return reply({ ...r, status: 200, headers: {}, body: "{}" });
+	if (r.url.endsWith("reply")) return reply({ protobuf: "1: 5" });
+	if (r.url.endsWith("empty")) { r.protobuf = null; return; }
+	if (r.url.endsWith("body")) { r.body = "a"; return; }
+	if (r.protobuf === undefined) return reply({ protobuf: "1: 5" });
+	r.protobuf = r.protobuf.replace("snake", "bird");
+}
+function answer(a) { a.protobuf = a.url.endsWith("number") ? 5 : "no such text"; }
+function websocket(m) {
+	if (m.sent) return { text: m.text };
+	if (m.text === "old") m.text = "new";
+	if (m.protobuf !== undefined) m.protobuf += "2: 6";
+	if (m.text === "none") m.protobuf = "1: 5";
+}`, `
+const headers = { "content-type": "application/grpc" }, url = "https://a.test/";
+test("body", (x) => {
+	const r = x.request({ url, headers, protobuf: "1: \"snake\"\n" });
+	equal([r.body, r.protobuf], [null, "1: \"bird\"\n"]);
+	equal(x.request({ url: url + "old", headers, protobuf: "1: 5" }).protobuf, "1: 5");
+	equal(x.request({ url: url + "old", body: "{\"a\":\"b\"}" }).body, "b");
+	equal(x.request({ url: url + "new", headers, protobuf: "1: 5" }).protobuf, "1: 5");
+	equal(x.request({ url: url + "copy", headers, protobuf: "1: 5" }).body, "{}");
+	equal(x.request({ url: url + "empty", headers, protobuf: "1: 5" }).protobuf, "");
+	const made = x.request({ url });
+	equal([made.replied, made.body, made.protobuf], [true, null, "1: 5"]);
+	throws(() => x.request({ url: url + "body", headers, protobuf: "1: 5" }), "this body cannot be changed");
+	throws(() => x.answer({ url, headers, protobuf: "1: 5" }), "line 1 of the Protobuf body");
+	throws(() => x.answer({ url: url + "number", headers, protobuf: "1: 5" }), "protobuf must be text");
+	throws(() => x.answer({ url, body: "a" }), "there is no Protobuf to change here");
+});
+test("message", (x) => {
+	const m = x.websocket({ url, protobuf: "1: 5\n" });
+	equal([m.text, m.protobuf], [null, "1: 5\n2: 6"]);
+	equal(x.websocket({ url, text: "old" }).text, "new");
+	equal(x.websocket({ url, sent: true, protobuf: "1: 5" }).protobuf, "1: 5");
+	throws(() => x.websocket({ url, text: "none" }), "there is no Protobuf to change here");
+	throws(() => x.websocket({ url, protobuf: "a" }), "line 1 of the Protobuf body");
+});`, 2)
+}

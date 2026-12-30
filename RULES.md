@@ -482,6 +482,26 @@ and cannot be changed, when it is no text or is longer than 256 KB, or than 16 K
 long messages of other connections fill the memory for them. `"block"` drops the
 one message, the connection stays open. For both kinds, write two lines.
 
+**Protobuf and gRPC** come as `protobuf`, a text with the numbers of the fields, the same
+that you edit in a paused request. `body` or `text` stays null. What the script leaves in
+`protobuf` goes on as Protobuf again:
+
+```js
+function answer(a) {                // a.protobuf is a text such as  1: "Ann"
+  if (a.protobuf) a.protobuf = a.protobuf.replace('1: "Ann"', '1: "Bob"');
+}
+```
+
+- The messages of a gRPC body stand one below the other, with a line `--- message`
+  between them. A body that has not ended after 1 second is a stream: it goes on as it is,
+  without `protobuf`. For a stream use a [`field:` rule](#protobuf-and-grpc).
+- A binary WebSocket message has `protobuf` if it can be read as that, which is a guess. A
+  short one can look like a text as well: then it has both, and you change one of them.
+- `protobuf` set to `null` or `""` empties the body. It is not there for anything else, nor for a body that is empty or too long.
+- A text that cannot be read as Protobuf counts as a failure of the extension: nothing is
+  changed, or with `onfail=block` it is blocked.
+- `reply({ protobuf: "1: 5" })` answers with Protobuf.
+
 An extension runs only after you have allowed its code on this device, and
 again after each change. A phone or Mac that you set up from the backup of
 another one asks again too. One that fails, takes too long or is not allowed
@@ -676,8 +696,8 @@ test("counts", (x) => {                // code with @network and @message
 | In a test | What it does |
 |---|---|
 | `x.connection({names, address, port, protocol, app, apps, device, network, lookup, hour, minute, weekday})` | gives back `true`, `false`, `"block"` or the word. What you leave out is port 443, `"tcp"`, Monday 12:00, else empty |
-| `x.request({url, method, headers, body})`, `x.answer({url, method, status, headers, body})` | gives back the message as it goes on, or `"block"`. One from `reply(...)` has `replied: true`. `body: null` stands for one that the script does not get |
-| `x.websocket({url, sent, text})` | gives back the message as it goes on, or `"block"`. `text: null` stands for one that the script does not get |
+| `x.request({url, method, headers, body})`, `x.answer({url, method, status, headers, body})` | gives back the message as it goes on, or `"block"`. One from `reply(...)` has `replied: true`. `body: null` stands for one that the script does not get. `protobuf` in place of `body` stands for [Protobuf](#extensions) |
+| `x.websocket({url, sent, text})` | gives back the message as it goes on, or `"block"`. `text: null` stands for one that the script does not get. `protobuf` in place of `text` stands for [Protobuf](#extensions) |
 | `x.message({from, text})`, `x.downloaded({name, body})`, `x.timer({name, hour, minute, weekday})`, `x.arrived({note, status, headers, body, error})` | tells the extension something. An answer is for the last request with that `note`, unless it has a `url`. A timer rings Monday 12:00 if you leave that out |
 | `x.storage`, `x.shared("ads")` | its storages, with `get`, `set` and `names`. They begin empty |
 | `x.requests`, `x.sent`, `x.log` | what it wanted to request and send, and the lines it logged, so far |

@@ -43,6 +43,11 @@ type Texts struct {
 	More  Decoder // as for NewPlan
 	// Data: the body is to be read whatever it is, and not only as a text.
 	Data bool
+	// Soon: an answer is given only a moment to end, as it can go on for long.
+	Soon bool
+	// Make, with Data, is what makes the text of the body, no longer than Most.
+	// Its room is taken together with that of the body.
+	Make func(b []byte) (string, bool)
 }
 
 // Read reads a body with these headers as one text, decompressed. ok is
@@ -73,6 +78,9 @@ func (t Texts) Read(ctx context.Context, body io.ReadCloser, h http.Header, leng
 	// It is taken once and all at once: who waits for more while holding some
 	// can wait for others that do the same.
 	take := func(n int) error {
+		if t.Make != nil {
+			n += min(madeMost*n, t.Most)
+		}
 		in, cancel := context.WithTimeout(ctx, textWait)
 		defer cancel()
 		if t.Space.Take(in, n) != nil {
@@ -88,9 +96,22 @@ func (t Texts) Read(ctx context.Context, body io.ReadCloser, h http.Header, leng
 			held = n
 		}
 	}
+	made := func(sent, b []byte) (string, bool, io.ReadCloser, int, error) {
+		text, ok := "", true
+		if t.Make == nil {
+			text = string(b)
+		} else if text, ok = t.Make(b); ok {
+			keep(len(sent) + len(text))
+			return text, true, rest, held, nil
+		}
+		if keep(max(len(sent), len(b))); !ok {
+			keep(len(sent))
+		}
+		return text, ok, rest, held, nil
+	}
 	a := readAhead(ctx, body)
 	most := textWait
-	if open {
+	if open || t.Soon && !upload {
 		most = peekWait
 	}
 	end := time.Now().Add(most)
@@ -121,7 +142,7 @@ func (t Texts) Read(ctx context.Context, body io.ReadCloser, h http.Header, leng
 		if !t.Data && !utf8.Valid(b) {
 			return "", false, rest, held, nil
 		}
-		return string(b), true, rest, held, nil
+		return made(b, b)
 	}
 	if held == 0 {
 		if err := take(t.Most + 1); err != nil {
@@ -135,9 +156,11 @@ func (t Texts) Read(ctx context.Context, body io.ReadCloser, h http.Header, leng
 		keep(len(b))
 		return "", false, rest, held, nil
 	}
-	keep(max(len(b), len(out)))
-	return string(out), true, rest, held, nil
+	return made(b, out)
 }
+
+// madeMost is how long what Make gives is thought to be, for each byte.
+const madeMost = 4
 
 // SetText puts a text in the place of a body: it changes the headers that no
 // longer hold. answer: they are those of an answer.

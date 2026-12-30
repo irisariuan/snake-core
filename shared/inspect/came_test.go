@@ -104,7 +104,7 @@ func (p *putsPicture) put(m extension.Message) (extension.Change, error) {
 	new := "new"
 	m.Headers = map[string][]string{"content-type": {"application/octet-stream"}}
 	m.Body = &new
-	return extension.Change{Message: m}, nil
+	return extension.Change{Message: m, Data: new}, nil
 }
 
 func (p *putsPicture) Request(_ string, m extension.Message) (extension.Change, error) {

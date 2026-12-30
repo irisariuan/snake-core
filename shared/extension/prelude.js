@@ -152,6 +152,11 @@
     return out;
   }
 
+  // The texts are those of the helper: they are translated.
+  const FIXED = "this body cannot be changed: it is too long or not text";
+  const NUMBERS = "protobuf must be text with the numbers of the fields, as in 1: \"Ann\"";
+  const NONE = "there is no Protobuf to change here";
+
   let body = null;
   const functions = { __proto__: null };
   const work = {
@@ -184,7 +189,11 @@
     message(head, given, name) {
       const m = parse(head);
       m.headers = single(m.headers);
-      m.body = given;
+      // What stands for Protobuf is not in body: a script that does not know of
+      // it is to find no text there.
+      const proto = m.protobuf === true;
+      m.body = proto ? null : given;
+      if (proto) m.protobuf = given;
       let v = functions[name](m);
       if (v === undefined) v = m;
       if (v === "block") return '{"block":true}';
@@ -194,7 +203,22 @@
       if (reply && name !== "request") return wrong("reply can only be used for a request");
       const out = headers(v.headers);
       if (out === null) return wrong("headers must be an object");
-      let after = v.body;
+      let after = v.body, packed = false;
+      // Left out of a new object it stays; only null or "" empties it.
+      let fields = v.protobuf === undefined ? (proto && !reply ? given : null) : v.protobuf;
+      // { ...r, body: "…" }: r is the request.
+      if (reply && proto && fields === given && after !== undefined && after !== null) fields = null;
+      if (fields !== null && typeof fields !== "string") return wrong(NUMBERS);
+      if (reply && fields !== null) {
+        after = fields;
+        packed = true;
+      } else if (!reply && proto) {
+        if (after !== undefined && after !== null) return wrong(FIXED);
+        after = fields;
+        packed = true;
+      } else if (fields !== null) {
+        return wrong(NONE);
+      }
       if (after === undefined) after = reply ? "" : null;
       if (after !== null && typeof after !== "string") return wrong("body must be text; JSON.stringify makes text of an object");
       if (!reply && after === null && given !== null) after = "";
@@ -202,23 +226,37 @@
       body = same ? null : after;
       return stringify({
         reply, same,
-        message: { url: text(v.url), method: text(v.method), status: +v.status || 0, headers: out },
+        message: { url: text(v.url), method: text(v.method), status: +v.status || 0, headers: out, protobuf: packed },
       });
     },
 
     websocket(head, given) {
       const m = parse(head);
-      m.text = given;
+      // The body is Protobuf, or text; also is the same message as Protobuf.
+      const was = m.protobuf === true ? given : m.also === undefined ? null : m.also;
+      const texts = m.protobuf === true ? null : given;
+      delete m.also;
+      m.text = texts;
+      if (was !== null) m.protobuf = was;
       let v = functions.websocket(m);
       if (v === undefined) v = m;
       if (v === "block") return '{"block":true}';
       if (typeof v !== "object" || v === null) return wrong("websocket must return the message, \"block\" or nothing");
       if (typeof v.then === "function") return wrong("async functions cannot be used");
-      let after = v.text;
+      let after = v.text, fields = v.protobuf;
+      if (fields === undefined) fields = was; // as in message
+      if (fields !== null && typeof fields !== "string") return wrong(NUMBERS);
+      if (was === null && fields !== null) return wrong(NONE);
+      if (was !== null && fields === null) fields = "";
+      if (fields !== was) {
+        body = fields;
+        return stringify({ same: false, protobuf: true });
+      }
       if (after === undefined) after = null;
+      if (texts === null && was !== null && after !== null) return wrong(FIXED);
       if (after !== null && typeof after !== "string") return wrong("text must be text; JSON.stringify makes text of an object");
-      if (after === null && given !== null) after = "";
-      const same = after === given;
+      if (after === null && texts !== null) after = "";
+      const same = after === texts;
       body = same ? null : after;
       return stringify({ same });
     },
