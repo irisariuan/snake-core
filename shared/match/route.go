@@ -820,7 +820,29 @@ func Patterns(rule string) int {
 const plainNames = 5
 
 // commandRe is a command in front of a rule, with its options.
-var commandRe = regexp.MustCompile(`^[A-Za-z]+(:?\([^)]*\))?(\[[^\]]*\])?:`)
+var commandRe = regexp.MustCompile(`^[A-Za-z]+(\([^)]*\))?(\[[^\]]*\])?:`)
+
+// cutCommand cuts the command off a rule, or the app a rule is for, which can
+// have parentheses within its own.
+func cutCommand(rule string) (string, bool) {
+	head := commandRe.FindString(rule)
+	rest := rule[len(head):]
+	if app := strings.TrimLeft(rest, " \t"); strings.EqualFold(head, "app:") && strings.HasPrefix(app, "(") {
+		depth := 0
+		for i := 0; i < len(app); i++ {
+			switch app[i] {
+			case '(':
+				depth++
+			case ')':
+				if depth--; depth == 0 {
+					return strings.CutPrefix(app[i+1:], ":")
+				}
+			}
+		}
+		return rule, false
+	}
+	return rest, head != ""
+}
 
 // Size is how many rules a line of a policy or list counts for: with groups it
 // is kept as the names that these stand for.
@@ -833,11 +855,14 @@ func Size(rule string) int {
 		if strings.HasPrefix(rest, "/") || len(rest) > 3 && strings.EqualFold(rest[:3], "re:") {
 			return 1
 		}
-		head := commandRe.FindString(rest)
-		if head == "" || IsRoute(rest) {
+		if IsRoute(rest) {
 			break
 		}
-		rest = rest[len(head):]
+		cut, ok := cutCommand(rest)
+		if !ok {
+			break
+		}
+		rest = cut
 	}
 	_, patterns, names, _, _ := scan(joinLines(rule))
 	if names == 0 && !HasGroup(rule) {

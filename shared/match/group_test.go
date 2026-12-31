@@ -126,7 +126,7 @@ func TestGroupSizes(t *testing.T) {
 	for rule, want := range map[string]int{
 		"a.com": 1, "(a.com|b.com)": 2, "*.(a.com|b.com)": 2, "re:(a|b)": 1, "drop:or:(" + ten + ".x.com, " + ten + ten + ".y.com)": 110,
 		"route:or:(*.a.com, b.com)": 1, "drop:/(a|b)/": 1, "/(a|b)/": 1, "drop:(a.com|b.com)": 2,
-		"app:(name:curl):re:(a|b)": 1, "app:(name:curl):drop:/(a|b)/": 1, "app:(name:curl):(a.com|b.com)": 2, "if:/x/;then:route:(a.com|b.com)": 3, "if:/(x|y)/;then:route:a.com": 1,
+		"app:(name:curl):re:(a|b)": 1, "app:(or:(name:a, name:b)):re:(a|b)": 1, "app: (path:/Program Files (x86)/a.exe):re:(a|b)": 1, "drop(pretend):re:(a|b)": 1, "app:(name:curl):drop:/(a|b)/": 1, "app:(name:curl):(a.com|b.com)": 2, "if:/x/;then:route:(a.com|b.com)": 3, "if:/(x|y)/;then:route:a.com": 1,
 		"!/(a|b)/": 1, "!re:(a|b)": 1, "drop:re:(a|b)": 1, "drop[blockdns=1]:re:(a|b)": 1, "session:/(a|b)/": 1, "drop[blockdns=1]:(a.com|b.com)": 2,
 	} {
 		if n := Size(rule); n != want {
