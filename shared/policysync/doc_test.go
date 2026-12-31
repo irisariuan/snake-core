@@ -159,6 +159,40 @@ func TestAnEmptyVaultHasData(t *testing.T) {
 	}
 }
 
+// A MITM tab in Hiss names an extension, and a line kept here does not come before
+// its first line.
+func TestHissTab(t *testing.T) {
+	tab := []string{"@rules 2", `a.example -> run("guard")`}
+	if p := (config.Policy{MITM: tab}); !asks("guard").uses(p) || asks("guar").uses(p) {
+		t.Error("the extension")
+	}
+	was := config.Policy{MITM: []string{"mine.example", "b.example"}, RulesHere: &config.RulesHere{MITM: []string{"mine.example"}}}
+	if p := addingHere(config.Policy{MITM: tab}, was); !config.IsHiss(p.MITM) || p.RulesHere == nil {
+		t.Errorf("%+v", p)
+	}
+}
+
+// A tab in Hiss that ends as the policy takes other traffic ends as a whole, also
+// what it opened by itself but for its lines with !.
+func TestHissTabEnds(t *testing.T) {
+	of := func(rules ...string) *config.Config {
+		c := config.Default()
+		c.Policies = []config.Policy{{ID: 1, Domains: append([]string{"@rules 2", "old.example -> redirect(new.example)"}, rules...), MITMAuto: true, MITM: []string{"@rules 2", "!old.example", "b.example"}}}
+		return c
+	}
+	was, now := of(), of("c.example")
+	p := now.Policies[0]
+	p.MITMHeld = true
+	if p = goingOn(now, p, was, &was.Policies[0]); p.MITMAgreed != nil || !p.MITMHeld {
+		t.Errorf("%+v", p.MITMAgreed)
+	}
+	p = was.Policies[0]
+	p.MITMHeld = true
+	if p = goingOn(was, p, was, &was.Policies[0]); p.MITMHeld {
+		t.Error("the same waits")
+	}
+}
+
 // Rules that begin to count beside all traffic give "*" in the MITM tab their sites.
 func TestRulesBeginToCount(t *testing.T) {
 	c := config.Default()

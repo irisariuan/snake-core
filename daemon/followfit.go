@@ -17,7 +17,6 @@ import (
 	"github.com/irisariuan/snake-core/shared/config"
 	"github.com/irisariuan/snake-core/shared/follow"
 	"github.com/irisariuan/snake-hiss/match"
-	"github.com/irisariuan/snake-hiss/sitelist"
 )
 
 // What a followed router's policies are on this device. They are made again
@@ -919,17 +918,12 @@ func extensionsUsed(cfg *config.Config, but map[int]bool) map[string]bool {
 				used[match.ExtensionKey(n)] = true
 			}
 		}
-		lines := p.MITM
+		names := config.TabExtensions(p.MITM)
 		if p.MITMAgreed != nil {
-			lines = append(slices.Clone(lines), p.MITMAgreed.Lines...)
+			names = append(names, config.TabExtensions(p.MITMAgreed.Lines)...)
 		}
-		for _, line := range lines {
-			if !strings.Contains(strings.ToLower(line), "extension") {
-				continue
-			}
-			if l, err := sitelist.Read(line); err == nil && l.Action != nil && len(l.Action.Rules) > 0 && l.Action.Rules[0].Run != nil {
-				used[match.ExtensionKey(l.Action.Rules[0].Run.Name)] = true
-			}
+		for _, n := range names {
+			used[match.ExtensionKey(n)] = true
 		}
 	}
 	return used

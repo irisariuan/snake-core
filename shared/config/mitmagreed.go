@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"maps"
 	"slices"
+	"strings"
 
 	"github.com/irisariuan/snake-hiss/sitelist"
 )
@@ -30,7 +31,7 @@ func (p *Policy) agreed() *MITMAgreed {
 	if a == nil || !p.MITMHeld || len(a.Lines)+len(a.Content) == 0 && !a.Auto {
 		return nil
 	}
-	lines, err := siteLines(a.Lines)
+	lines, err := tabLines(a.Lines)
 	if err != nil {
 		return nil
 	}
@@ -54,6 +55,12 @@ func (c *Config) LinesInUse(p Policy) []string {
 	if !p.MITMHeld {
 		return c.SiteLines(p)
 	}
+	if p.inHiss() {
+		if x, ok := c.interceptHiss(p); p.MITMAgreed != nil && ok {
+			return strings.Split(x.Hiss, "\n")
+		}
+		return nil
+	}
 	own, _ := c.agreedLines(p)
 	return own
 }
@@ -65,7 +72,7 @@ func (c *Config) LinesInUse(p Policy) []string {
 // Where such sites cannot be left out by a line, no site is opened.
 func (c *Config) agreedLines(p Policy) (own, led []string) {
 	a := p.MITMAgreed
-	if a == nil {
+	if a == nil || IsHiss(a.Lines) { // from when the policy was in version 2
 		return nil, nil
 	}
 	var known []string

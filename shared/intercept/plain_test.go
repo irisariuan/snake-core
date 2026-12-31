@@ -49,7 +49,7 @@ func plainRig(t *testing.T, lines []string, to string, more func(*Request), h ht
 				if more != nil {
 					more(&q)
 				}
-				if r.WantsPlain(1, req.Host) {
+				if r.WantsPlain(config.App{}, 1, req.Host) {
 					if done, _ := r.InterceptPlain(q); done {
 						return
 					}

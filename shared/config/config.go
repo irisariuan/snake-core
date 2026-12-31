@@ -1324,7 +1324,7 @@ func (c *Config) validate() error {
 		if err := checkMissing(where, own.Missing, true); err != nil {
 			return err
 		}
-		lines, err := siteLines(own.MITM)
+		lines, err := tabLines(own.MITM)
 		if err != nil {
 			return fmt.Errorf("%s: HTTPS interception: %w", where, err)
 		}
@@ -1371,6 +1371,9 @@ func (c *Config) validate() error {
 			if err := CheckLeftOut(a); err != nil {
 				return fmt.Errorf("%s: %w", where, err)
 			}
+		}
+		if err := c.checkMITMVersion(p); err != nil {
+			return fmt.Errorf("%s: %w", where, err)
 		}
 		if IsHiss(p.Domains) {
 			if err := c.checkHiss(p); err != nil {

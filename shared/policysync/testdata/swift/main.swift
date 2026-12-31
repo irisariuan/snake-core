@@ -40,6 +40,8 @@ func said(_ n: SyncNotice) -> Said {
     case .tunnel(let name): Said(kind: "tunnel", name: name)
     case .tunnelApart(let name): Said(kind: "tunnel_apart", name: name)
     case .rulesKept(let name, let copy): Said(kind: "rules_kept", name: name, copy: copy)
+    case .rulesApart(let name, let copy): Said(kind: "rules_apart", name: name, copy: copy)
+    case .listKept(let name, let copy): Said(kind: "list_kept", name: name, copy: copy)
     case .arrivedOff(let names): Said(kind: "arrived_off", names: names)
     case .tunnelsRemoved: Said(kind: "other")
     }

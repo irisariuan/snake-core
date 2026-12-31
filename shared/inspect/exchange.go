@@ -247,6 +247,7 @@ type Exchange struct {
 	length  int64  // of its body, as the app said
 	held    time.Duration
 	target  url.URL
+	done    content.Done    // what is done once for the request
 	ctx     context.Context // the request's
 	method  string
 	status  int             // the answer's (0: there is none)
@@ -452,7 +453,7 @@ func (x *Exchange) pick(host, direction, where string) []*content.Rule {
 // asked is what rules go by: the request as the app sent it, or a person who
 // changed it, and the answer as it came to Response.
 func (x *Exchange) asked(host string, status int) content.Request {
-	return content.Request{Host: host, Path: x.path, Method: x.method, Query: x.query, Header: x.sent, Status: status, Answer: x.got}
+	return content.Request{Host: host, URL: &x.target, Done: &x.done, Path: x.path, Method: x.method, Query: x.query, Header: x.sent, Status: status, Answer: x.got}
 }
 
 func (x *Exchange) pickAt(host, direction, where string, status int) []*content.Rule {
@@ -461,11 +462,11 @@ func (x *Exchange) pickAt(host, direction, where string, status int) []*content.
 
 // byAnswer are the other rules that go by a header of the answer.
 func (x *Exchange) byAnswer(host string) []*content.Rule {
-	if !slices.ContainsFunc(x.o.Rules, func(r *content.Rule) bool { return len(r.Answered) > 0 }) {
+	if !slices.ContainsFunc(x.o.Rules, func(r *content.Rule) bool { return r.AsksHeaders() }) {
 		return nil
 	}
 	return slices.DeleteFunc(slices.Concat(x.pickAt(host, content.Download, content.Headers, content.AnyStatus), x.pickAt(host, content.Download, content.Whole, content.AnyStatus)),
-		func(r *content.Rule) bool { return len(r.Answered) == 0 || r.Action == content.Extension })
+		func(r *content.Rule) bool { return !r.AsksHeaders() || r.Action == content.Extension })
 }
 
 // hold waits as a slow: rule says, before a message is passed on, and returns
@@ -494,6 +495,9 @@ func (x *Exchange) hit(r *content.Rule) {
 
 // count is hit without saying that the request was blocked.
 func (x *Exchange) count(r *content.Rule) {
+	if r.Did != nil {
+		r.Did()
+	}
 	if x.o.Hub != nil {
 		x.o.Hub.count(r.Action)
 	}

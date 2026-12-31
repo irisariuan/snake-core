@@ -252,7 +252,7 @@ func (m *Proxy) Send(d inspect.Draft, way Way, more func(*inspect.Options)) (id 
 			return nil, err
 		}
 		if plain {
-			return m.sendPlain(raw, led, req)
+			return m.sendPlain(raw, app, led, req)
 		}
 		dial, unused := firstly(raw, func(ctx context.Context) (net.Conn, error) {
 			c, _, err := way.Dial(ctx, app, name, port)
@@ -261,7 +261,7 @@ func (m *Proxy) Send(d inspect.Draft, way Way, more func(*inspect.Options)) (id 
 		defer unused()
 		// As in Intercept and connect.
 		names, ledAs := []string{name}, Request{Name: name, To: led.To}
-		if led.To != "" && led.To != name && port == 443 && conf.covers(led.Policy, name) {
+		if led.To != "" && led.To != name && port == 443 && conf.covers(led.Policy, app, name) {
 			names = m.namesOf(ledAs)
 		}
 		hide := m.Bare(app, name)

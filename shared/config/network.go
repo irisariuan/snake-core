@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/irisariuan/snake-hiss/interception"
 	"github.com/irisariuan/snake-hiss/ruleset"
 	"github.com/irisariuan/snake-hiss/sitelist"
 )
@@ -237,6 +238,17 @@ func (c *Config) checkDevices() error {
 		rules, err := r.AppRules()
 		if err := check("HTTPS interception", rules, err); err != nil {
 			return err
+		}
+	}
+	for _, p := range c.Policies {
+		if !IsHiss(p.MITM) {
+			continue
+		}
+		d, _ := interception.Compile(strings.Join(p.MITM, "\n"), nil)
+		for _, all := range HissApps(d.Set()) {
+			if err := check("HTTPS interception", all, nil); err != nil {
+				return err
+			}
 		}
 	}
 	lines := c.siteLines()
