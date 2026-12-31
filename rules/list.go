@@ -14,8 +14,10 @@ import (
 	"unicode"
 
 	"github.com/irisariuan/snake-core/shared/config"
+	hiss "github.com/irisariuan/snake-hiss"
 	"github.com/irisariuan/snake-hiss/match"
 	"github.com/irisariuan/snake-hiss/rulefile"
+	"github.com/irisariuan/snake-hiss/ruleset"
 	"github.com/irisariuan/snake-hiss/sitelist"
 )
 
@@ -150,7 +152,7 @@ func ReadList(text string) (Imported, error) {
 	}, strings.ToValidUTF8(strings.TrimPrefix(text, "\uFEFF"), "\uFFFD"))
 	lines := strings.Split(text, "\n")
 	if config.IsHiss(lines) {
-		return Imported{LeftOut: []Skipped{}}, errors.New("this list is in version 2 of the rules, which cannot be read from a file or an address yet")
+		return readHiss(lines)
 	}
 	for i := 0; i < len(lines); {
 		i += r.line(lines, i)
@@ -172,6 +174,41 @@ func ReadList(text string) (Imported, error) {
 		return r.got, errors.New("this does not look like a rule list: most of its lines are no rules")
 	}
 	return r.got, config.CheckList(*l)
+}
+
+// readHiss is ReadList for a list in version 2. All of it counts or nothing: a
+// line that is left out could be what makes another one safe.
+func readHiss(lines []string) (Imported, error) {
+	none := Imported{LeftOut: []Skipped{}}
+	for len(lines) > 0 && strings.TrimSpace(lines[len(lines)-1]) == "" {
+		lines = lines[:len(lines)-1]
+	}
+	rules := 0
+	for i, l := range lines {
+		lines[i] = strings.TrimRight(l, " \t\r")
+		if t := strings.TrimSpace(l); t != "" && !strings.HasPrefix(t, "#") {
+			rules++
+		}
+	}
+	switch {
+	case rules < 2: // the first says that it is version 2
+		return none, errors.New("there is no rule in it")
+	case phoneMax > 0 && rules > phoneMax:
+		return none, fmt.Errorf("the list has more than %d rules, too many for a phone", phoneMax)
+	}
+	got := none
+	got.List.Domains = lines
+	if err := config.CheckList(got.List); err != nil {
+		return none, err
+	}
+	d, _ := ruleset.CompileHiss(strings.Join(lines, "\n"), nil)
+	if len(d.Extensions()) > 0 {
+		return none, errors.New(rulefile.ErrExtension)
+	}
+	if slices.ContainsFunc(d.Set().Rules, func(r *hiss.Rule) bool { return r.Does("redirect") != nil }) {
+		return none, errors.New(rulefile.ErrRedirect)
+	}
+	return got, nil
 }
 
 type listReader struct {

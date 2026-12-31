@@ -334,7 +334,8 @@ func handler(d api) http.Handler {
 		}
 		writeJSON(w, map[string]any{"policies": CopyPolicies(d.Config(), c.Key, pick)})
 	})
-	// Checks rule text for the apps' rule editors (package rules):
+	// Checks rule text for the apps' rule editors (package rules), in version 1 or,
+	// if it begins with "@rules 2", in version 2:
 	// {"text", "mode": ""|"apps"|"sites", "cursor": UTF-16 offset or -1,
 	// "apps": the Apps box's text, for the tags the Sites box uses}.
 	// Answers the parts of every line to colour, what is wrong with a
@@ -352,7 +353,10 @@ func handler(d api) http.Handler {
 			return
 		}
 		o := rules.Options{Mode: q.Mode, Cursor: -1, Apps: q.Apps, Stat: runtime.GOOS != "ios" && runtime.GOOS != "android" && !control.FromController(r),
-			Extensions: d.Config().ExtensionNames()}
+			Extensions: d.Config().ExtensionNames(), Networks: []string{}, NoApps: decide.NoApps}
+		for _, x := range d.Config().Routers {
+			o.Networks = append(o.Networks, x.Name)
+		}
 		if runtime.GOOS != "ios" && runtime.GOOS != "android" {
 			conf := d.pairServer()
 			o.Knows, o.Devices = conf.Knows, conf.DeviceNames()
@@ -367,6 +371,31 @@ func handler(d api) http.Handler {
 			})
 		}
 		writeJSON(w, rules.Check(q.Text, o))
+	})
+	// Rules in version 2: {"text"} -> the same rules in the usual form.
+	mux.HandleFunc("POST /v1/rules/format", func(w http.ResponseWriter, r *http.Request) {
+		var q struct{ Text string }
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, configMax)).Decode(&q); err != nil {
+			fail(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		writeJSON(w, map[string]string{"text": rules.Format(q.Text)})
+	})
+	// Rules of version 1 in version 2, for the person to look at: {"apps": the
+	// policy's apps, "text", "mode": "" or "intercept", "all_traffic", "lists": it
+	// uses rule lists}. Nothing is saved.
+	mux.HandleFunc("POST /v1/rules/convert", func(w http.ResponseWriter, r *http.Request) {
+		var q rules.ToConvert
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, configMax)).Decode(&q); err != nil {
+			fail(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		got, err := rules.Convert(q)
+		if err != nil {
+			fail(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		writeJSON(w, got)
 	})
 	// Reads the text of a rule list and writes one as text. Nothing is
 	// saved: the app adds the list through PUT /v1/config. The app also

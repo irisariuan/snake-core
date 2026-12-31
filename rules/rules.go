@@ -136,6 +136,11 @@ type Options struct {
 	// address. nil: this device can have none.
 	Devices []string
 	Knows   func(string) bool
+	// Networks are the names of the saved routers, for network("...") in version
+	// 2. nil: not known.
+	Networks []string
+	// NoApps: this device cannot tell which app connects.
+	NoApps bool
 }
 
 // hasExtension reports whether the extension that rule t asks is there.
@@ -204,8 +209,12 @@ func (o Options) known(text string) (map[string]bool, []string) {
 	return tags(text, o.Mode)
 }
 
-// Check reads the text.
+// Check reads the text. It may be in either version of the rules: one that begins
+// with "@rules 2" is in Hiss (hiss.go).
 func Check(text string, o Options) Result {
+	if o.Mode != ModeApps && config.IsHiss(strings.Split(text, "\n")) {
+		return checkHiss(text, o)
+	}
 	if o.Mode == ModeIntercept {
 		return checkIntercepted(text, o)
 	}
