@@ -278,7 +278,7 @@ func sites(rule string) (match.Pattern, error) {
 		return p, errors.New(m)
 	}
 	switch p.Kind {
-	case match.Suffix, match.Subdomains, match.Exact, match.Glob, match.Keyword:
+	case match.Suffix, match.Subdomains, match.Exact, match.Glob, match.Keyword, match.Expression:
 		if strings.Contains(match.StripComment(rule), "/") {
 			return p, errors.New("name only the site, without https:// and a path")
 		}

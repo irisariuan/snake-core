@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/irisariuan/snake-core/shared/content"
 )
@@ -25,7 +26,11 @@ import (
 //	append:, header:, rewrite:, slow:, extension:, ;field: and conditions (see edit.go)
 //
 // Such a line opens its site too. "*" behind a command is every site that
-// other lines open, and opens none itself.
+// other lines open, and opens none itself; "**" is every site there is, and
+// opens them all.
+//
+// In a path "*" is any text up to the next slash and "**" any text; at the end
+// both are any text: example.com/a/*/b, example.com/new*.
 //
 // Without a text, drop: and record: are for every request. With one they are
 // for those that have it in the address, the headers, the body or a message of
@@ -69,7 +74,7 @@ var (
 	errBrackets      = errors.New("write options as in drop[in=upload;part=body]:example.com;text:secret")
 	errNotDo         = errors.New("a site behind ! is never opened, so nothing can be done with its traffic")
 	errNotFirst      = errors.New("write ! in front of the line, as in !example.com")
-	errNoSite        = errors.New("write a site, as in drop:example.com, or * for every site that is opened")
+	errNoSite        = errors.New("write a site, as in drop:example.com, * for every site that other lines open, or ** for every site")
 	errNoText        = errors.New("write the text to look for, as in " + textExample)
 	errTo            = errors.New("say what to put in its place, as in replace:example.com;text:old;to:new, or use remove:")
 	errPart          = errors.New("behind the site goes ;text: with the text to look for, as in " + textExample)
@@ -77,7 +82,9 @@ var (
 	errNoVerb        = errors.New("say in front what to do, as in " + textExample)
 	errColon         = errors.New("a site stands alone, or behind drop:, record:, replace:, remove:, append:, header:, rewrite:, slow:, extension: or fake:, as in drop:example.com")
 	errWord          = errors.New("this is not a whole site name: write one such as block.example, or =block for a device with that name")
-	errPath          = errors.New("a path starts with /, has no spaces, and * only at its end")
+	errPath          = errors.New("a path starts with / and has no spaces, as in drop:example.com/a/*/b: * is any text up to the next /, ** any text")
+	errPathStars     = fmt.Errorf("a path has at most %d times * or **", pathStars)
+	errGroupPath     = errors.New("the path goes behind the parentheses, as in drop:(a.example|b.example)/shop")
 	errQuery         = errors.New("a path ends before ? and #: for a parameter behind them write drop[param=\"id=1\"]:example.com")
 	errEmpty         = errors.New("the regular expression matches the empty text")
 	errURLDown       = errors.New("part=url goes with in=upload: an answer has no address")
@@ -126,7 +133,8 @@ type Parts struct {
 	// that the line ends in, and Nested says that it has open brackets itself.
 	Open, Nested bool
 	Last         int
-	// Where is the site. Global: it is *, with a path or without.
+	// Where is the site. Global: it is *, with a path or without: the sites
+	// that other lines open.
 	Where  Span
 	Global bool
 	// Key is ;text: and Text what is behind it, To ;to: and With what is
@@ -197,7 +205,7 @@ func cutAs(line string, old bool) (p Parts, ok bool, err error) {
 	p.Where = trim(line, at, end)
 	if p.Verb != "" {
 		site, _ := splitPath(p.Where.in(line))
-		p.Global = site == All || site == "**"
+		p.Global = site == All
 	}
 	for end < all.To && line[end] == ';' {
 		ok = true
@@ -401,6 +409,9 @@ func (t cutLine) options() (o options, err error) {
 }
 
 // cleanPath checks a path and writes it as it is compared.
+// Each request to the site is compared with the path: more stars take longer.
+const pathStars = 8
+
 func cleanPath(path string) (string, error) {
 	if strings.ContainsAny(path, "?#") {
 		return "", errQuery
@@ -413,7 +424,16 @@ func cleanPath(path string) (string, error) {
 	for len(path) > 1 && strings.HasSuffix(path, "/") {
 		path = path[:len(path)-1]
 	}
-	if err != nil || path == "" || path[0] != '/' || len(path) > 512 || strings.ContainsAny(path, " \t\r\n\x00") || strings.Contains(path[:len(path)-1], "*") {
+	if strings.Contains(path, "***") || strings.Contains(path, "*") && !utf8.ValidString(path) {
+		return "", errPath
+	}
+	if strings.Count(strings.ReplaceAll(path, "**", "*"), "*") > pathStars {
+		return "", errPathStars
+	}
+	if strings.HasSuffix(path, "**") {
+		path = path[:len(path)-1] // at the end they mean the same
+	}
+	if err != nil || path == "" || path[0] != '/' || len(path) > 512 || strings.ContainsAny(path, " \t\r\n\x00") {
 		return "", errPath
 	}
 	if path == "/" || path == "/*" {
@@ -445,6 +465,12 @@ func splitPath(s string) (site, path string) {
 	return exact + s, ""
 }
 
+// cutGroup reports whether a site was cut off from its path inside a group:
+// (a.example/shop|b.example).
+func cutGroup(site string) bool {
+	return !strings.HasPrefix(site, "/") && !strings.HasPrefix(site, "re:") && strings.LastIndexByte(site, '(') > strings.LastIndexByte(site, ')')
+}
+
 // values are the text to look for and the one to put there.
 func (t cutLine) values(regex bool) (text, with string, err error) {
 	last := t.Text
@@ -472,6 +498,9 @@ func (t cutLine) read() (Line, error) {
 	if t.Verb != "" && site[0] == '!' {
 		return Line{}, errNotDo
 	}
+	if cutGroup(site) {
+		return Line{}, errGroupPath
+	}
 	if t.Verb == extension && !t.HasText && len(t.Params) == 0 {
 		return Line{}, errPartRun // maybe a policy's rule, with a name for the site
 	}
@@ -481,7 +510,7 @@ func (t cutLine) read() (Line, error) {
 		if l, err = readSite(site); err != nil {
 			return Line{}, err
 		}
-		if l.Blank || l.Pattern.Raw == "**" { // that would be Global
+		if l.Blank {
 			return Line{}, errNoSite
 		}
 	}

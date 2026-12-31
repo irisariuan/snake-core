@@ -3,7 +3,7 @@
 // The client core and the router keep and read the list the same way.
 //
 // A line is any rule for names: example.com with its subdomains,
-// =example.com, *.example.com, ~word, a regular expression, and ! in front
+// =example.com, *.example.com, ~word, (a.example|b.example), a regular expression, and ! in front
 // to leave out what the rule matches, whatever else is listed. "*" and "**"
 // are every site. What else that format has makes no sense here and is
 // refused: rules that redirect or remember, and addresses, as a site is
@@ -109,6 +109,9 @@ func readSite(line string) (Line, error) {
 	if strings.HasPrefix(site, "!") {
 		return Line{}, errNotFirst
 	}
+	if cutGroup(site) {
+		return Line{}, errGroupPath
+	}
 	if strings.Contains(site, "*.") && strings.Trim(site, "*.") == "" {
 		return Line{}, errNoName // the parser reads **. as every site
 	}
@@ -133,17 +136,19 @@ func readSite(line string) (Line, error) {
 	if m := p.Mistake(); m != "" {
 		return Line{}, errors.New(m) // it could open every site
 	}
-	switch bad := false; p.Kind {
-	case match.Keyword, match.Glob:
-		bad = notName.MatchString(strings.NewReplacer("*", "", "?", "").Replace(p.Value)) || p.Kind == match.Keyword && strings.ContainsAny(p.Value, "*?")
-		fallthrough
-	case match.Regex:
-		if bad || strings.ContainsAny(p.Value, " \t") || p.Kind == match.Regex && neverMatches(p.Value) {
-			return Line{}, errNever // above all, nothing would be left out
-		}
-	default:
-		if address(p.Value) {
-			return Line{}, errAddress
+	for _, a := range p.Alternatives() {
+		switch bad := false; a.Kind {
+		case match.Keyword, match.Glob:
+			bad = notName.MatchString(strings.NewReplacer("*", "", "?", "").Replace(a.Value)) || a.Kind == match.Keyword && strings.ContainsAny(a.Value, "*?")
+			fallthrough
+		case match.Regex:
+			if bad || strings.ContainsAny(a.Value, " \t") || a.Kind == match.Regex && neverMatches(a.Value) {
+				return Line{}, errNever // above all, nothing would be left out
+			}
+		default:
+			if address(a.Value) {
+				return Line{}, errAddress
+			}
 		}
 	}
 	l := Line{Pattern: p}
@@ -153,7 +158,9 @@ func readSite(line string) (Line, error) {
 	if path != "" && path != "/" {
 		l.Warning = onlyPath
 	}
-	if p.Kind == match.Glob && !strings.Contains(p.Value, ".") && !strings.Contains(p.Value, "**") {
+	if slices.ContainsFunc(p.Alternatives(), func(a match.Pattern) bool {
+		return a.Kind == match.Glob && !strings.Contains(a.Value, ".") && !strings.Contains(a.Value, "**")
+	}) {
 		l.Warning = oneWord
 	}
 	switch n := wide(p); {
@@ -254,11 +261,13 @@ func (n *Limits) Read(line string) (Line, error) {
 	if err != nil || l.Blank || l.Action != nil {
 		return l, err
 	}
-	switch l.Pattern.Kind {
-	case match.Suffix, match.Exact, match.Subdomains:
-	default:
-		if n.patterns++; n.patterns > maxPatterns {
-			return Line{}, fmt.Errorf("more than %d rules with a pattern", maxPatterns)
+	for _, p := range l.Pattern.Alternatives() {
+		switch p.Kind {
+		case match.Suffix, match.Exact, match.Subdomains:
+		default:
+			if n.patterns++; n.patterns > maxPatterns {
+				return Line{}, fmt.Errorf("more than %d rules with a pattern", maxPatterns)
+			}
 		}
 	}
 	return l, nil
@@ -312,8 +321,23 @@ var (
 
 const rangeCost = 1000
 
+// plainCost is that of one name of a group without a pattern.
+const plainCost = 20
+
 func patternCost(expr string, most int) int {
 	c := 100 + len(expr)
+	if n := match.Names(expr); n > 1 && !written.MatchString(strings.TrimPrefix(expr, "!")) {
+		// Of the site alone: the path is compared once.
+		site := expr
+		if i := strings.IndexByte(strings.Replace(site, "://", "...", 1), '/'); i > 0 {
+			site = site[:i]
+		}
+		if strings.ContainsAny(site, "*?~") {
+			c = (100+len(site))*n + len(expr) - len(site)
+		} else {
+			c += plainCost * n // names, each found without a search
+		}
+	}
 	if c > most {
 		return most + 1
 	}

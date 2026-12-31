@@ -70,7 +70,7 @@ func CheckSize(c *config.Config) error {
 		one := len(l.CIDRs) + len(l.ASNs)
 		for _, d := range l.Domains {
 			if !strings.HasPrefix(d, "#") {
-				one++
+				one += match.Size(d)
 			}
 		}
 		n += one * max(uses[l.Name], 1)
@@ -147,7 +147,7 @@ func ReadList(text string) (Imported, error) {
 	lines := strings.Split(text, "\n")
 	for i := 0; i < len(lines); {
 		i += r.line(lines, i)
-		if phoneMax > 0 && len(r.seen) > phoneMax {
+		if phoneMax > 0 && len(r.seen)+r.more > phoneMax {
 			return Imported{LeftOut: []Skipped{}}, fmt.Errorf("the list has more than %d rules, too many for a phone", phoneMax)
 		}
 	}
@@ -170,6 +170,7 @@ func ReadList(text string) (Imported, error) {
 type listReader struct {
 	got    Imported
 	seen   map[string]bool // the rules taken
+	more   int             // how much more they count for (match.Size)
 	budget int             // see listCost
 	// patterns counts the rules left out for what they cost.
 	patterns int
@@ -379,6 +380,12 @@ func (r *listReader) line(lines []string, i int) int {
 				c = 100 + len(d)
 			case match.Keyword:
 				c = 10
+			case match.Expression: // several names in parentheses
+				for _, a := range p.Alternatives() {
+					if c += 10; a.Kind == match.Glob {
+						c += 100 + len(a.Value)
+					}
+				}
 			}
 			if !r.spend(func() int { return c }) {
 				r.leave(i, t, errPatterns)
@@ -478,6 +485,7 @@ func (r *listReader) site(d string) {
 			return
 		}
 		r.seen[d] = true
+		r.more += match.Size(d) - 1
 	}
 	r.got.List.Domains = append(r.got.List.Domains, d)
 }

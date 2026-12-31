@@ -176,7 +176,7 @@ func (x *Expr) matchIn(name string, a *Answer, neg bool) bool {
 	return slices.ContainsFunc(x.Kids, in)
 }
 
-// Alternatives splits a rule with an or: into its parts. The rule matches
+// Alternatives splits a rule with an or: or a group into its parts. The rule matches
 // a name when one of them does.
 func (p Pattern) Alternatives() []Pattern {
 	if p.Kind != Expression {
@@ -200,9 +200,9 @@ func (p Pattern) Alternatives() []Pattern {
 	return out
 }
 
-// dropSuffixes lists the plain names whose block is part of the rule, and
-// whether they are the whole rule: those dnsmasq can add to a set.
-func (p Pattern) dropSuffixes() (names []string, all bool) {
+// suffixes lists the plain names that are part of the rule, and whether they
+// are the whole rule: those dnsmasq can add to a set.
+func (p Pattern) suffixes() (names []string, all bool) {
 	all = true
 	for _, q := range p.Alternatives() {
 		if q.Kind == Suffix {

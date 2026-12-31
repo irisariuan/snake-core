@@ -2,6 +2,7 @@ package extension
 
 import (
 	"fmt"
+	"slices"
 
 	"github.com/irisariuan/snake-core/shared/match"
 )
@@ -56,8 +57,8 @@ func (w Wish) Text(cloud bool) string {
 func sitesText(rule string) string {
 	p, err := match.Parse(rule)
 	if err == nil {
-		switch {
-		case p.Value == "**":
+		all := p.Alternatives()
+		if slices.ContainsFunc(all, func(a match.Pattern) bool { return a.Value == "**" }) {
 			return "every site"
 		}
 		switch p.Kind {

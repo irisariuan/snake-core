@@ -1,6 +1,7 @@
 package sitelist
 
 import (
+	"fmt"
 	"net/url"
 	"strings"
 	"testing"
@@ -60,7 +61,8 @@ func TestActions(t *testing.T) {
 		"drop:a.test;": errPart, "drop:a.test;text": errPart, "drop:a.test;secret": errPart, "drop:a.test;in:upload;text:x": errPart, "drop:a.test;drop": errPart, "remove:a.test;to:x;text:y": errPart, "drop:a.test;text#x": errPart,
 		"drop[in=upload]:a.test": errWholeOpt, "record[regex=true]:*": errWholeOpt, "drop[part=url;in=download]:a.test;text:x": errURLDown,
 		"drop[regex=true]:a.test;text:x*": errEmpty,
-		"drop:a.test/a b":                 errPath, "drop:a.test/a%20b": errPath, "drop:a.test/*.js": errPath, "drop:*/*.js": errPath, "drop:a.test/%2A": errPath, "drop:a.test/x%2a": errPath,
+		"drop:a.test/a b":                 errPath, "drop:a.test/a%20b": errPath, "drop:a.test/***/b": errPath, "drop:a.test/%FF/*/b": errPath, "drop:a.test/%2A": errPath, "drop:a.test/x%2a": errPath,
+		"drop:(a.test/x|b.test)": errGroupPath, "(a.test/x|b.test)": errGroupPath, "drop:(https://a.test|b.test)/x": errGroupPath,
 		"drop:https://a.test/?id=1": errQuery, "drop:a.test/#/x": errQuery, "drop:a.test?x": errQuery,
 		"a.test:block": errColon, "a.test:": errColon, "site:a.test": errColon, "block:a.test": errColon, "!=wss://b.test": errColon, "!=ftp://b.test/": errColon, "!**.wss://b.test": errColon, "!=https:/b.test": errColon,
 		"!=https://https://b.test": errColon, "drop:=wss://b.test": errColon, "!=https:": errColon, "drop:a.test:block": errColon, "!a.test:block": errColon,
@@ -84,7 +86,7 @@ func TestActions(t *testing.T) {
 	}
 	for line, want := range map[string]string{"replace:a.test;text:x;to:#y": "", `drop:a.test;text:"x" # y`: "",
 		"drop:a.test:8443;text:x": noPort, "=https://a.test": "", "!=https://a.test/x": onlyPath, "=http://a.test:443": noPort, "a.test:*": noPort, "a.test:443": noPort,
-		"=nas": "", "record:=nas/x": "", "drop:*/x": "", "drop:*": "", "drop:* /ads": "", "record:*\t/;text:x": "", "replace:**\u00a0/;text:a;to:b": "", "drop:https:// */x": "", `re:^(?:[^/:]+\.)?a\.test$`: "", `re:^[[:alpha:]]+\.a\.test$`: "", "drop:\u00a0*": "", "drop:https://*/x": "", "drop:**;text:x": "", "drop:**.com": Wide,
+		"=nas": "", "record:=nas/x": "", "drop:*/x": "", "drop:*": "", "drop:* /ads": "", "record:*\t/;text:x": "", "replace:**\u00a0/;text:a;to:b": Wide, "drop:https:// */x": "", `re:^(?:[^/:]+\.)?a\.test$`: "", `re:^[[:alpha:]]+\.a\.test$`: "", "drop:\u00a0*": "", "drop:https://*/x": "", "drop:**;text:x": Wide, "drop:**/a/b": Wide, "drop:(a.test|b.test)/abc": "", "(*a*|b.test)": oneWord, "(a.test|b.test)": "", "drop:**.com": Wide,
 		"a.test/x": onlyPath, "!a.test/x": onlyPath, "https://a.test/": "", "drop:a.test": wholeSite, "record:a.test": "", "drop:a.test/x": "", `drop[app="name:x"]:a.test`: oneApp, `drop[app="name:x"]:*`: "", "*": Wide,
 	} {
 		if l, err := Read(line); err != nil || l.Warning != want {
@@ -124,7 +126,7 @@ func TestActionsOfAList(t *testing.T) {
 	if l := Compile(nil, lines[1:3]); l.Any() || l.Covers("a.test") {
 		t.Error("* behind a command opened a site")
 	}
-	for _, line := range []string{"drop:* /ads", "record:*\t/;text:x", "drop:https:// *", "drop:**\u00a0/x", "record[in=upload]:* /x;text:y", "drop:*"} {
+	for _, line := range []string{"drop:* /ads", "record:*\t/;text:x", "drop:https:// *", "record[in=upload]:* /x;text:y", "drop:*"} {
 		if l := Compile(nil, []string{line}); l.Any() || len(l.Actions) != 1 {
 			t.Errorf("%q opened a site", line)
 		}
@@ -162,8 +164,8 @@ func TestActionsOfAList(t *testing.T) {
 func TestComplete(t *testing.T) {
 	for line, want := range map[string]string{
 		"":                               "drop: record: replace: remove: append: header: rewrite: slow: extension: fake: **. = ~ re: ! seen.test",
-		"drop:":                          "**. = ~ re: * seen.test",
-		"drop[in=upload]:":               "**. = ~ re: * seen.test",
+		"drop:":                          "**. = ~ re: * ** seen.test",
+		"drop[in=upload]:":               "**. = ~ re: * ** seen.test",
 		"!drop:":                         "-",
 		"re":                             "record: replace: remove: rewrite: re:",
 		"drop:!":                         "-",
@@ -242,5 +244,30 @@ func TestComplete(t *testing.T) {
 		if got != want {
 			t.Errorf("%q: %q, want %q", line, got, want)
 		}
+	}
+}
+
+func TestPathStarsMost(t *testing.T) {
+	if _, err := Read("drop:example.com" + strings.Repeat("/**/a", pathStars)); err != nil {
+		t.Error(err)
+	}
+	if _, err := Read("drop:example.com" + strings.Repeat("/*/a", pathStars+1)); err != errPathStars {
+		t.Error(err)
+	}
+}
+
+func TestGroupCost(t *testing.T) {
+	names := make([]string, 100)
+	for i := range names {
+		names[i] = fmt.Sprintf("site%03d.example.com", i)
+	}
+	if c := Cost("drop:("+strings.Join(names, "|")+")/ads", 1e6); c > 5000 {
+		t.Error("100 plain names cost", c)
+	}
+	if c := Cost("drop:("+strings.Join(names, "|")+")/a/*/b", 1e6); c > 5000 {
+		t.Error("100 plain names with a path cost", c)
+	}
+	if c := Cost("(*."+strings.Join(names, "|*.")+")", 1e6); c < 10_000 {
+		t.Error("100 patterns cost only", c)
 	}
 }

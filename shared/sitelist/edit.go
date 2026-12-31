@@ -177,6 +177,7 @@ var (
 	errToPath      = errors.New("write the new path as in rewrite:example.com/v1;to:/v2: what is behind ? stays the same, and it has no spaces, no // and no ..")
 	errToSite      = errors.New("behind ;to: goes a path, as in ;to:/v2, or another site with its path, as in ;to:example.net/v2, without a port")
 	errToStar      = errors.New("end both paths in the same way, with * or without, as in rewrite:example.com/v1*;to:/v2*")
+	errToStars     = errors.New("the new path has the same * and ** as the old one, in the same order, or none, as in rewrite:example.com/a/*/b;to:/c/*/d")
 	errToSame      = errors.New("the new path is the same as the old one")
 	errRunPart     = errors.New("an extension gets whole requests and answers: only part=message can stand here, for the messages of a WebSocket")
 	errPartSlow    = errors.New("nothing goes behind the site: the options say how slow, as in slow[delay=2s;speed=50KB]:example.com")
@@ -374,10 +375,14 @@ func (t cutLine) edit(r content.Rule, o options, text, with string) (rules []con
 		if err != nil || unclearPath(text, into) {
 			return nil, "", errToPath
 		}
+		old, end := oneStar(old), oneStar(text)
+		inner, to := stars(old), stars(end)
 		// Of /v1* and /v2/* the names behind would run into each other.
-		if star := strings.HasSuffix(old, "*"); star != strings.HasSuffix(text, "*") || strings.HasSuffix(old, "/*") != strings.HasSuffix(text, "/*") ||
-			strings.Contains(old, "*/") || strings.Contains(text, "*/") || star && strings.Contains(strings.ToLower(old), "%2f") {
+		if star := strings.HasSuffix(old, "*"); star != strings.HasSuffix(end, "*") || strings.HasSuffix(old, "/*") != strings.HasSuffix(end, "/*") ||
+			slashStar(old) || slashStar(end) || (star || len(inner) > 0) && strings.Contains(strings.ToLower(old), "%2f") {
 			return nil, "", errToStar
+		} else if len(to) > 0 && !slices.Equal(inner, to) {
+			return nil, "", errToStars
 		} else if star { // cleanPath leaves out /*
 			r.Path, into = cmp.Or(r.Path, "/*"), cmp.Or(into, "/*")
 		}
@@ -480,6 +485,29 @@ func (t cutLine) edit(r content.Rule, o options, text, with string) (rules []con
 		r.Direction = either
 	}
 	return []content.Rule{r}, warning, nil
+}
+
+// oneStar writes ** at the end of a path as *: it means the same there.
+func oneStar(path string) string {
+	if strings.HasSuffix(path, "**") {
+		return path[:len(path)-1]
+	}
+	return path
+}
+
+// slashStar: a * at the end with a slash behind it, which would get lost.
+func slashStar(path string) bool {
+	return strings.HasSuffix(path, "/") && strings.HasSuffix(strings.TrimRight(path, "/"), "*")
+}
+
+// stars are those of a path, but for one at its end.
+func stars(path string) (out []string) {
+	for i, s := range content.StarParts(strings.TrimRight(path, "*")) {
+		if i%2 == 1 {
+			out = append(out, s)
+		}
+	}
+	return out
 }
 
 // cutSite cuts another site off what stands behind ;to:. "": there is none.

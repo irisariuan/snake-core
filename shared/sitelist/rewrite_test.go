@@ -14,6 +14,9 @@ func TestRewriteLines(t *testing.T) {
 		"rewrite:a.test;to:/new":                                {"", "/new"},
 		"rewrite:*/v1;to:/":                                     {"/v1", ""},
 		"rewrite:a.test/v1;to:/%C3%A9":                          {"/v1", "/é"},
+		"rewrite:a.test/a/*/b;to:/c/*/d":                        {"/a/*/b", "/c/*/d"},
+		"rewrite:a.test/a/**/b/**;to:/c/**/*":                   {"/a/**/b/*", "/c/**/*"},
+		"rewrite:a.test/a/*/b;to:/c":                            {"/a/*/b", "/c"},
 	} {
 		l, err := Read(line)
 		if err != nil {
@@ -51,7 +54,8 @@ func TestRewriteLines(t *testing.T) {
 		"rewrite:a.test/v1*/;to:/v2": errToStar, "rewrite:a.test/v1;to:/v2*/": errToStar, "rewrite:a.test/v1*;to:/*": errToStar, "rewrite:a.test/v1/*;to:/v2*": errToStar,
 		"rewrite:a.test/v1;to:/a%2Fb": errToPath, "rewrite:a.test/v1;to://b.test": errToPath, "rewrite:a.test/v1;to:/../x": errToPath, "rewrite:a.test/v1;to:/a/%2e%2e/x": errToPath,
 		"rewrite:a.test/v1*;to:/x/..*": errToPath, "rewrite:a.test/v1*;to:/.*": errToPath, "rewrite:a.test/v1;to:/a//": errToPath, "rewrite:a.test/v1%2F*;to:/v2*": errToStar,
-		"rewrite:;to:/v2": errNoSite,
+		"rewrite:;to:/v2": errNoSite, "rewrite:a.test/a/*/b;to:/**/b": errToStars, "rewrite:a.test/a/b;to:/*/b": errToStars, "rewrite:a.test/*/*/b;to:/*/b": errToStars,
+		"rewrite:a.test/a%2F/*/b;to:/b": errToStar,
 	} {
 		if _, err := Read(line); !errors.Is(err, want) {
 			t.Errorf("%s: %v", line, err)

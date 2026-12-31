@@ -59,7 +59,8 @@ type Rule struct {
 	// Sites it is for, see CoversPath. Empty: every site.
 	Sites []string
 	// Host, if set, says which sites it is for in place of Sites, and Path
-	// is the path on them ("": every one), written as in an entry of Sites.
+	// is the path on them ("": every one), written as in an entry of Sites, and
+	// with * and ** also in front of its end (see path.go).
 	Host      func(name string) bool
 	Path      string
 	Direction string // Upload or Download
@@ -87,7 +88,8 @@ type Rule struct {
 	// Remove: the action Replace takes the Field out.
 	Remove bool
 	// Into, if set, is the path that the action Replace puts in place of Path
-	// in the address, written as Path is: both end in "*", or neither. Site, if
+	// in the address, written as Path is: both end in "*", or neither. It has
+	// the same stars in front of that, which keep their texts, or none. Site, if
 	// set, is another site that gets the request in place of its own: a name in
 	// small letters, or an address.
 	Into   *string
@@ -99,8 +101,10 @@ type Rule struct {
 	// texts it found; those after that stay as they are, and it is below 0.
 	Spare *atomic.Int64
 
-	re   *regexp.Regexp
-	hold int
+	re    *regexp.Regexp
+	parts []string       // of Path, if it has a * in front of its end
+	path  *regexp.Regexp // the same, to find what the stars stand for
+	hold  int
 	// plain is the pattern in lower case when it is plain ASCII text: a
 	// stream is then searched without the regular expression engine.
 	plain []byte
@@ -117,6 +121,13 @@ func Regexp(pattern string, regex bool) (*regexp.Regexp, error) {
 // Compile returns the rule ready for use: the functions of this package
 // take no other. A pattern that matches the empty text is an error.
 func (r Rule) Compile() (*Rule, error) {
+	var err error
+	if innerStar(r.Path) {
+		r.parts = StarParts(strings.TrimRight(r.Path, "*"))
+	}
+	if r.path, err = pathRegexp(r.Path); err != nil {
+		return nil, err
+	}
 	if r.Pattern == "" && (r.Where == Whole || r.Field != nil || r.Into != nil || r.Action == Append || r.Action == Header || r.Action == Extension) {
 		return &r, nil // it looks for no text
 	}
@@ -150,7 +161,7 @@ func (r *Rule) Covers(name string) bool {
 // this path (as in the request, without the query).
 func (r *Rule) CoversPath(name, path string) bool {
 	if r.Host != nil {
-		return r.Host(name) && (r.Path == "" || pathUnder(r.Path, path))
+		return r.Host(name) && r.under(path)
 	}
 	return CoversPath(r.Sites, name, path)
 }

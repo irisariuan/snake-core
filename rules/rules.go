@@ -401,9 +401,9 @@ func Check(text string, o Options) Result {
 		}
 	}
 	for _, g := range groups {
-		if strings.ContainsAny(g.Text, "*?") && !suggest.Spans(g.Text) {
-			if p, err := match.Parse(g.Text); err == nil && p.Mistake() != "" {
-				res.Lines[siteLine[g.First]].Warning = p.Mistake()
+		if strings.ContainsAny(g.Text, "*?~|") && (!suggest.Spans(g.Text) || strings.Contains(g.Text, "|")) {
+			if m := match.MistakeIn(g.Text); m != "" {
+				res.Lines[siteLine[g.First]].Warning = m
 			}
 		}
 		if lines := linesOf(g); len(lines) > 1 {

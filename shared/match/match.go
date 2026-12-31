@@ -9,6 +9,7 @@
 //	**.example.com       glob: ** matches across labels   -> a.example.com, a.b.example.com
 //	api-?.example.com    glob: ? matches one character (not a dot)
 //	~nflx                keyword: name contains "nflx"
+//	(a.com|b.com)        group: each of these names, see group.go
 //	/^ipv4-c\d+-.*\.oca\.nflxvideo\.net$/   regular expression (RE2, case-insensitive)
 //	re:^ipv4-c\d+\.example\.com$            same, alternative syntax
 //	!ads.example.com     exclusion: any rule above prefixed with ! removes matches
@@ -57,7 +58,7 @@ const (
 	Regex      Kind = "regex"      // /re/ or re:re
 	ASN        Kind = "asn"        // drop:asn:1234 (addresses, not names)
 	CIDR       Kind = "cidr"       // drop:cidr:1.2.3.0/24
-	Expression Kind = "expression" // drop:or:(a.example, b.example)
+	Expression Kind = "expression" // drop:or:(a.example, b.example), (a.example|b.example)
 )
 
 // DropPrefix marks a rule whose matches are blocked instead of routed.
@@ -91,8 +92,9 @@ type Pattern struct {
 	Is          string `json:"is,omitempty"`
 	OnFailBlock bool   `json:"onfail_block,omitempty"`
 	re          *regexp.Regexp
-	expr        *Expr // of an Expression
-	cut         bool  // see cutToStars
+	expr        *Expr  // of an Expression
+	wrong       string // what is wrong with its groups, see Mistake
+	cut         bool   // see cutToStars
 }
 
 var labelRe = regexp.MustCompile(`^([a-z0-9_]([a-z0-9_\-]{0,61}[a-z0-9_])?)$`)
@@ -185,6 +187,9 @@ func Normalize(s string) string {
 		return neg + s // an expression here is an error: Parse says so
 	}
 	s = strings.ToLower(s)
+	if HasGroup(s) {
+		return neg + normalizeGroups(s)
+	}
 	if strings.HasPrefix(s, "~") {
 		return neg + s
 	}
@@ -287,6 +292,19 @@ func parse(raw string) (Pattern, error) {
 	if startsExpr(s) {
 		return p, fmt.Errorf("and:, or: and not: go after drop: or route:, e.g. route:or:(a.com, b.com)")
 	}
+	if HasGroup(s) {
+		x, err := parseGroups(s)
+		if err == nil {
+			p.Kind, p.Value, p.expr = Expression, s, x
+			return p, nil
+		}
+		// Before there were groups these were read as a pattern that no name
+		// has, and saved ones must still load.
+		if !strings.ContainsAny(s, "*?") && !strings.HasPrefix(s, "~") {
+			return p, err
+		}
+		p.wrong = err.Error()
+	}
 	switch {
 	case strings.HasPrefix(s, "re:") || strings.HasPrefix(s, "/"):
 		expr := strings.TrimPrefix(s, "re:")
@@ -359,6 +377,12 @@ func parse(raw string) (Pattern, error) {
 func (p Pattern) Mistake() string {
 	if p.cut {
 		return ErrStars
+	}
+	if p.wrong != "" {
+		return p.wrong
+	}
+	if p.Kind == Expression {
+		return p.expr.mistake()
 	}
 	if p.Kind != Glob || !strings.ContainsAny(p.Value, ",;() \t") {
 		return ""
@@ -576,9 +600,6 @@ func (p Pattern) Match(name string) bool {
 	}
 	return false // ASN, CIDR: addresses, not names
 }
-
-// Native reports whether dnsmasq's ipset= can implement the rule exactly.
-func (p Pattern) Native() bool { return p.Kind == Suffix && !p.Negate }
 
 // Set is a compiled rule list. Do not modify Include/Exclude after the
 // first MatchAny: the lookup index is built once.
@@ -1048,7 +1069,7 @@ func (s *Set) DropSuffixes(degraded, pretend, def bool) []string {
 	var out []string
 	for _, p := range s.Drop {
 		if p.Opts.Plain() && Pretends(p.Opts.Type, def) == pretend { // drop sessions are per device
-			names, _ := p.dropSuffixes()
+			names, _ := p.suffixes()
 			out = append(out, names...)
 		}
 	}
@@ -1145,9 +1166,8 @@ func (s *Set) NativeSuffixes() []string {
 	}
 	var out []string
 	for _, p := range s.Include {
-		if p.Native() {
-			out = append(out, p.Value)
-		}
+		names, _ := p.suffixes()
+		out = append(out, names...)
 	}
 	return out
 }
@@ -1157,9 +1177,8 @@ func (s *Set) NativeSuffixes() []string {
 func (s *Set) PlainSuffixes() []string {
 	var out []string
 	for _, p := range s.Include {
-		if p.Native() {
-			out = append(out, p.Value)
-		}
+		names, _ := p.suffixes()
+		out = append(out, names...)
 	}
 	return out
 }
@@ -1174,12 +1193,12 @@ func (s *Set) NeedsInspector() bool {
 		return len(s.Include)+len(s.Drop) > 0
 	}
 	for _, p := range s.Include {
-		if !p.Native() {
+		if _, all := p.suffixes(); !all {
 			return true
 		}
 	}
 	for _, p := range s.Drop {
-		if _, all := p.dropSuffixes(); !all || !p.Opts.Plain() {
+		if _, all := p.suffixes(); !all || !p.Opts.Plain() {
 			return true
 		}
 	}
@@ -1208,10 +1227,12 @@ func (s *Set) Bases() []string {
 			}
 		}
 	}
-	for _, p := range pats {
-		if p.Base != "" && !seen[p.Base] {
-			seen[p.Base] = true
-			out = append(out, p.Base)
+	for _, r := range pats {
+		for _, p := range r.Alternatives() {
+			if p.Base != "" && !seen[p.Base] {
+				seen[p.Base] = true
+				out = append(out, p.Base)
+			}
 		}
 	}
 	return out

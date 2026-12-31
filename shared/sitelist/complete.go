@@ -213,7 +213,7 @@ func Complete(text string, cursor int, names []string, apps bool, extensions []s
 		r.Start = slices.DeleteFunc(slices.Clone(Start), func(it suggest.Item) bool {
 			return it.Text == "!" || strings.HasSuffix(it.Text, ":") && it.Text != "re:"
 		})
-		r.Start = append(r.Start, word(All, "every site that other lines open"))
+		r.Start = append(r.Start, word(All, "every site that other lines open"), word("**", "every site there is, except those behind !"))
 		r.Base = max(p.Head.To, p.Tail.To) - lead
 	}
 	return r.Complete(text, cursor)

@@ -226,24 +226,26 @@ func parseRedirect(s string) (Pattern, error) {
 	if wrongNet(from) {
 		return p, fmt.Errorf("%q is not an address or address range", from)
 	}
-	if IsRoute(from) || IsRedirect(from) || IsExtension(from) || startsExpr(from) || strings.HasPrefix(from, "(") {
+	if IsRoute(from) || IsRedirect(from) || IsExtension(from) || startsExpr(from) || strings.HasPrefix(from, "(") && !HasGroup(from) {
 		return p, errors.New("redirect: takes one site or address; write a line for each")
 	}
 	q, err := Parse(from)
 	if err != nil {
 		return p, err
 	}
-	if m := q.Mistake(); m != "" {
+	if m := q.Mistake(); m != "" && q.wrong == "" { // an old pattern with | still loads
 		return p, errors.New(m)
 	}
 	if q.Negate || q.Drop || q.Session {
 		return p, errors.New("redirect: must be followed by a site or an address")
 	}
-	if numeric(q.Value) && (q.Kind == Suffix || q.Kind == Exact) {
-		return p, fmt.Errorf("%q is not an address or address range", from)
-	}
-	if q.Kind == Exact && q.Value == to {
-		return p, errors.New("the redirect leads to where it starts")
+	for _, a := range q.Alternatives() {
+		if numeric(a.Value) && (a.Kind == Suffix || a.Kind == Exact) {
+			return p, fmt.Errorf("%q is not an address or address range", from)
+		}
+		if a.Kind == Exact && a.Value == to {
+			return p, errors.New("the redirect leads to where it starts")
+		}
 	}
 	q.Raw, q.To, q.Browser = s, to, browser
 	return q, nil

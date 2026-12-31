@@ -106,6 +106,10 @@ func Parse(text string, convert bool) Result {
 				r.Errors = append(r.Errors, Issue{Line: n, Text: raw, Message: err.Error()})
 				continue
 			}
+			if m := rt.Mistake(); m != "" {
+				r.Errors = append(r.Errors, Issue{Line: n, Text: raw, Message: m})
+				continue
+			}
 			if rt.Glued != "" { // no error: a saved policy with it can still be edited
 				r.Warnings = append(r.Warnings, Issue{Line: n, Text: raw, Message: rt.Glued})
 			}
