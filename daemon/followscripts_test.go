@@ -166,3 +166,68 @@ func TestAgreedExtensionsUsed(t *testing.T) {
 		}
 	}
 }
+
+// The same for a policy in version 2 of the rules.
+func TestFollowedExtensionsInHiss(t *testing.T) {
+	const code, mine = "function connection(c) { return 'work' }", "function connection(c) { return 'home' }"
+	ps := routerPolicies()
+	ps.Policies[0].Domains = []string{"@rules 2", "anime.example", `extension(on_fail: drop, "Guard") == "work" -> route`}
+	ps.Policies[1].Domains = []string{"@rules 2", "fn is(n: text) = extension($n) == 'work'", "is('guard') and x.example", "extension('gone') == 'x' -> route"}
+	ps.Extensions = []follow.Extension{{Name: "Guard", Code: code}}
+	start := followConfig()
+	start.Extensions = []config.Extension{{Name: "guard", Code: mine}, {Name: "Gone", Code: mine}}
+	c, m := fitted(t, start, map[string]*followed{testRouter: {Policies: ps}})
+	anime, both := policyNamed(t, c, "Anime"), policyNamed(t, c, "Both")
+	if want := []string{"@rules 2", "anime.example", `extension(on_fail: drop, "Guard-2") == "work" -> route`}; !slices.Equal(anime.Domains, want) {
+		t.Errorf("rules %q", anime.Domains)
+	}
+	if got := config.ExtensionsIn(both.Domains); !slices.Equal(got, []string{noExtension, "gone-2"}) {
+		t.Errorf("asks %q: %q", got, both.Domains)
+	}
+	want := anime
+	want.Domains = append(slices.Clone(anime.Domains), "b.example")
+	if e, err := m[testRouter].edit(c, anime, want); err != nil || !slices.Equal(e.New.Domains, append(slices.Clone(ps.Policies[0].Domains), "b.example")) {
+		t.Errorf("%q %v", e.New.Domains, err)
+	}
+	want.Domains = []string{"@rules 2", `extension("guard") == "work" -> route`}
+	if _, err := m[testRouter].edit(c, anime, want); err == nil {
+		t.Error("an extension of the device's own went to the router")
+	}
+	want = both
+	want.Domains = append(slices.Clone(both.Domains), "b.example")
+	if _, err := m[testRouter].edit(c, both, want); err == nil {
+		t.Error("the router lost a name")
+	}
+	x, _ := copyConfig(c)
+	if err := makeOwn(x, cloneFollowed(m), both.ID, false); err == nil {
+		t.Error("made the person's own without its extension")
+	}
+	free, _ := fitted(t, followConfig(), map[string]*followed{testRouter: {Policies: ps}})
+	if p := policyNamed(t, free, "Both"); !slices.Equal(p.Domains, ps.Policies[1].Domains) {
+		t.Errorf("no name is taken: %q", p.Domains)
+	}
+	same := ps
+	same.Policies = slices.Clone(ps.Policies)
+	same.Policies[1].Domains = []string{"@rules 2", "fn is(n: text) = extension($n) == 'work'", "is('Guard') -> route", "is('Other') -> drop"}
+	before, follows := fitted(t, start, map[string]*followed{testRouter: {Policies: ps}})
+	follows[testRouter].Policies = same
+	mixed, _ := fit(before, cloneFollowed(follows), false, false)
+	if err := followable(mixed, before); err == nil || !strings.Contains(err.Error(), "rename that one") {
+		t.Errorf("two names became one: %v", err)
+	}
+	before.Extensions[0].Name = "mine"
+	renamed, _ := fit(before, follows, false, false)
+	if err := followable(renamed, before); err != nil {
+		t.Errorf("renamed: %v", err)
+	}
+	if p := policyNamed(t, renamed, "Both"); !slices.Equal(p.Domains, same.Policies[1].Domains) {
+		t.Errorf("its name is free again: %q", p.Domains)
+	}
+	if err := makeOwn(c, m, anime.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	c, _ = fitted(t, c, m)
+	if p := policyNamed(t, c, "Anime"); p.Domains[2] != `extension(on_fail: drop, "Guard-3") == "work" -> route` {
+		t.Errorf("%q", p.Domains)
+	}
+}

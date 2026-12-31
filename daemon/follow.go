@@ -247,7 +247,7 @@ func (d *Daemon) saveFollowed(cfg *config.Config) (*config.Config, *followStore,
 	}
 	s, err = s.saved(d.path, next, func() error {
 		if err := check(out, d.asn.prefixes, d.logf); err != nil {
-			return err
+			return clashes(out, err)
 		}
 		return out.Save(d.path)
 	})
@@ -337,7 +337,7 @@ func (d *Daemon) takeFollowed(change func(*config.Config, map[string]*followed) 
 // an app can send back, or it could not be changed any more.
 func followable(cfg, now *config.Config) error {
 	if err := errors.Join(cfg.Validate(), rules.CheckSize(cfg)); err != nil {
-		return err
+		return clashes(cfg, err)
 	}
 	b, err := json.Marshal(cfg)
 	if err != nil || len(b) <= configMax*3/4 {

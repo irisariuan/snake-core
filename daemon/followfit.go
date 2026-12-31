@@ -16,7 +16,9 @@ import (
 
 	"github.com/irisariuan/snake-core/shared/config"
 	"github.com/irisariuan/snake-core/shared/follow"
+	hiss "github.com/irisariuan/snake-hiss"
 	"github.com/irisariuan/snake-hiss/match"
+	"github.com/irisariuan/snake-hiss/ruleset"
 )
 
 // What a followed router's policies are on this device. They are made again
@@ -757,6 +759,9 @@ func makeOwn(cfg *config.Config, states map[string]*followed, id int, keep bool)
 	}
 	on := !offWithin(cfg, folder, p.Folder)
 	p.Lists, p.Domains = ownLists(cfg, p.Lists), ownExtensions(cfg, p.Domains)
+	if config.IsHiss(p.Domains) && slices.Contains(config.ExtensionsIn(p.Domains), noExtension) {
+		return errors.New("its rules ask for an extension by a name that is put together or a parameter, so they cannot ask your copy of it: write the name itself into extension(...) on the router first")
+	}
 	if keep {
 		p.ID = 1
 		for _, x := range cfg.Policies {
@@ -965,6 +970,9 @@ func (f *followed) putExtensions(cfg *config.Config, saved config.Router, x foun
 		if i < 0 && (len(f.KnownExtensions[key]) == 0 || extensionAt(cfg, here) >= 0) {
 			here = freeExtension(cfg, used, e.Name)
 		}
+		if now := match.ExtensionKey(here); i >= 0 && now != key && !used[now] && !used[key] && !x.kept[key] && extensionAt(cfg, e.Name) < 0 {
+			here = e.Name // what had its name is gone
+		}
 		names[key] = here
 		made := config.Extension{Name: here, Code: e.Code, From: &config.Origin{Router: saved.Key, Name: e.Name}}
 		if f.KnownExtensions == nil {
@@ -1022,27 +1030,60 @@ func (f *followed) dropExtensions(cfg *config.Config, x found) {
 	}
 }
 
+// noExtension is a name that no extension can have (match.CheckExtensionName): one
+// that a rule in Hiss asks for by it gives no answer.
+const noExtension = "not known"
+
+// clashes is err, or what the person can do about it: rules in Hiss that are right
+// on the router can be wrong here once a name in them became noExtension.
+func clashes(cfg *config.Config, err error) error {
+	for _, p := range cfg.Policies {
+		if text := strings.Join(p.Domains, "\n"); p.From == nil || !config.IsHiss(p.Domains) || !strings.Contains(text, noExtension) {
+			continue
+		} else if _, errs := ruleset.CompileHiss(text, nil); len(errs) > 0 {
+			return fmt.Errorf("the policy %q of the router asks for an extension by a name that is put together or a parameter, and another extension on this device has the same name as one of the router's: rename that one", p.Name)
+		}
+	}
+	return err
+}
+
+// renamed are rules with the names that to has for the extensions they ask.
+func renamed(rules []string, to func(name string) string) []string {
+	if config.IsHiss(rules) {
+		return strings.Split(hiss.RenameExtensions(strings.Join(rules, "\n"), func(name string) string {
+			if name == "" || name == noExtension {
+				return noExtension
+			}
+			if now := to(name); match.ExtensionKey(now) != match.ExtensionKey(name) {
+				return now
+			}
+			return name // it is the same one: what cannot be told stays as it is
+		}), "\n")
+	}
+	out := slices.Clone(rules)
+	for i := range out {
+		out[i] = match.RenameExtension(out[i], to)
+	}
+	return out
+}
+
 // ownExtensions are the rules with extensions of the person's that have the
 // same code: the router's change with the router. The device asks about them
 // again.
 func ownExtensions(cfg *config.Config, rules []string) []string {
-	out := slices.Clone(rules)
-	for i := range out {
-		out[i] = match.RenameExtension(out[i], func(name string) string {
-			at := extensionAt(cfg, name)
-			if at < 0 || cfg.Extensions[at].From == nil {
-				return name
-			}
-			code := cfg.Extensions[at].Code
-			same := slices.IndexFunc(cfg.Extensions, func(e config.Extension) bool { return e.From == nil && e.Code == code })
-			if same < 0 {
-				same = len(cfg.Extensions)
-				cfg.Extensions = append(cfg.Extensions, config.Extension{Name: freeExtension(cfg, extensionsUsed(cfg, nil), cfg.Extensions[at].From.Name), Code: code})
-			}
-			return cfg.Extensions[same].Name
-		})
-	}
-	return out
+	return renamed(rules, func(name string) string {
+		at := extensionAt(cfg, name)
+		if at < 0 || cfg.Extensions[at].From == nil {
+			return name
+		}
+		code := cfg.Extensions[at].Code
+		same := slices.IndexFunc(cfg.Extensions, func(e config.Extension) bool { return e.From == nil && e.Code == code })
+		if same < 0 {
+			same = len(cfg.Extensions)
+			cfg.Extensions = append(cfg.Extensions, config.Extension{Name: freeExtension(cfg, extensionsUsed(cfg, nil), cfg.Extensions[at].From.Name), Code: code})
+		}
+		return cfg.Extensions[same].Name
+	})
 }
 
 // rulesHere are rules of the router with the names that its extensions have
@@ -1051,11 +1092,7 @@ func (f *followed) rulesHere(rules []string) []string {
 	if len(f.Extensions) == 0 {
 		return rules
 	}
-	out := slices.Clone(rules)
-	for i := range out {
-		out[i] = match.RenameExtension(out[i], func(name string) string { return cmp.Or(f.Extensions[match.ExtensionKey(name)], name) })
-	}
-	return out
+	return renamed(rules, func(name string) string { return cmp.Or(f.Extensions[match.ExtensionKey(name)], name) })
 }
 
 // rulesThere are rules of here with the names of the router's extensions.
@@ -1064,14 +1101,15 @@ func (f *followed) rulesThere(rules []string) (out []string, err error) {
 	for _, theirs := range scriptsOf(f.shown().Policies) {
 		names[match.ExtensionKey(f.Extensions[match.ExtensionKey(theirs)])] = theirs
 	}
-	for _, r := range rules {
-		out = append(out, match.RenameExtension(r, func(name string) string {
-			if theirs := names[match.ExtensionKey(name)]; theirs != "" {
-				return theirs
-			}
-			err = fmt.Errorf("the extension %q is not on the router: use one of the router's extensions", name)
-			return name
-		}))
+	out = renamed(rules, func(name string) string {
+		if theirs := names[match.ExtensionKey(name)]; theirs != "" {
+			return theirs
+		}
+		err = fmt.Errorf("the extension %q is not on the router: use one of the router's extensions", name)
+		return name
+	})
+	if err == nil && config.IsHiss(out) && slices.Contains(config.ExtensionsIn(out), noExtension) {
+		err = errors.New("an extension of the router has another name here, so the text of the rules is not the router's: change it on the router's page")
 	}
 	return out, err
 }
