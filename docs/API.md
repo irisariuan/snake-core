@@ -65,6 +65,8 @@ marked thing or rule under a new name gets the mark too. To remove a mark, send
 | Call | | What it does |
 |---|---|---|
 | `POST /v1/rules/check` | C | Colors, mistakes and suggestions for a rule editor |
+| `POST /v1/rules/format` | C | Rules in version 2 in the usual form |
+| `POST /v1/rules/convert` | C | Rules of version 1 in version 2, with notes on what differs. Nothing is saved |
 | `POST /v1/lists/read`, `POST /v1/lists/text` | C | Reads a rule list from text, and writes one |
 
 ## Router

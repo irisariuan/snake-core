@@ -14,8 +14,10 @@ import (
 	"unicode"
 
 	"github.com/irisariuan/snake-core/shared/config"
+	hiss "github.com/irisariuan/snake-hiss"
 	"github.com/irisariuan/snake-hiss/match"
 	"github.com/irisariuan/snake-hiss/rulefile"
+	"github.com/irisariuan/snake-hiss/ruleset"
 	"github.com/irisariuan/snake-hiss/sitelist"
 )
 
@@ -198,6 +200,13 @@ func readHiss(lines []string) (Imported, error) {
 	got.List.Domains = lines
 	if err := config.CheckList(got.List); err != nil {
 		return none, err
+	}
+	d, _ := ruleset.CompileHiss(strings.Join(lines, "\n"), nil)
+	if len(d.Extensions()) > 0 {
+		return none, errors.New(rulefile.ErrExtension)
+	}
+	if slices.ContainsFunc(d.Set().Rules, func(r *hiss.Rule) bool { return r.Does("redirect") != nil }) {
+		return none, errors.New(rulefile.ErrRedirect)
 	}
 	return got, nil
 }

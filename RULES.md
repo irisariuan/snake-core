@@ -953,7 +953,8 @@ Rules are in version 2 if their first line is `@rules 2`. All others are in vers
   Then the rules, those for single apps too, count for these apps only.
 - HTTPS interception does not work yet for a policy in version 2.
 - A list in version 2 that is read from a file or an address counts as a whole: with
-  a mistake in it, it is not used, and nothing is left out.
+  a mistake in it, a `redirect` or an `extension(...)`, it is not used, and nothing
+  is left out.
 - The apps can convert rules from version 1 (`POST /v1/rules/convert`). A rule that
   has no form in version 2 then is only a comment, and the answer names it.
 - Single rules in version 2 cannot be kept on one device; a whole policy can.

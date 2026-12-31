@@ -75,6 +75,8 @@ func checkHiss(text string, o Options) Result {
 			f(&res.Lines[i], l, min(max(from-starts[i], 0), len(l)), min(to-starts[i], len(l)))
 		}
 	}
+	var on *Line // how far the units of this line are counted
+	var seen, units int
 	for _, s := range hiss.Spans(text, place) {
 		kind, ok := hissKinds[s.Kind]
 		if !ok {
@@ -84,9 +86,15 @@ func checkHiss(text string, o Options) Result {
 			if kind == Domain && strings.Trim(l[a:b], "*") == "" {
 				kind = Wildcard
 			}
-			if b > a {
-				ln.Parts = append(ln.Parts, part(l, a, b, kind))
+			if b <= a {
+				return
 			}
+			if on != ln {
+				on, seen, units = ln, 0, 0
+			}
+			from := units + u16(l[seen:a])
+			seen, units = b, from+u16(l[a:b])
+			ln.Parts = append(ln.Parts, Part{Start: from, Len: units - from, Kind: kind})
 		})
 	}
 	// tell puts what is wrong on the first line that it is about.
@@ -220,10 +228,23 @@ type ConvertedNote struct {
 	Lost bool   `json:"lost,omitempty"`
 }
 
-// Convert writes the rules of a policy in version 2: apps are those of its Apps
-// box, allTraffic is its switch. With ModeIntercept text is that of its MITM tab.
-func Convert(apps []string, text, mode string, allTraffic bool) (Converted, error) {
+// ToConvert is what Convert writes in version 2.
+type ToConvert struct {
+	Apps []string `json:"apps"` // of the policy
+	Text string   `json:"text"` // its rules or, with ModeIntercept, its MITM tab
+	Mode string   `json:"mode"`
+	// AllTraffic is the policy's switch, and Lists says that it uses rule lists.
+	AllTraffic bool `json:"all_traffic"`
+	Lists      bool `json:"lists"`
+}
+
+// Convert writes the rules of a policy in version 2.
+func Convert(q ToConvert) (Converted, error) {
+	apps, text, mode := q.Apps, q.Text, q.Mode
 	out := Converted{Apps: apps, Notes: []ConvertedNote{}}
+	if mode == ModeApps {
+		return out, errors.New("the apps of a policy are the same in both versions")
+	}
 	if out.Apps == nil {
 		out.Apps = []string{}
 	}
@@ -239,15 +260,29 @@ func Convert(apps []string, text, mode string, allTraffic bool) (Converted, erro
 	if mode == ModeIntercept {
 		r = convert.Interception(lines, convert.Options{Session: ruleset.SessionTTL})
 	} else {
-		// The apps stay in their box, but for names (tag=) and apps that are only
-		// named (route=false): the rules say that now.
-		if slices.ContainsFunc(apps, func(a string) bool {
+		// The apps stay in their box, where they are for all rules. They go into
+		// the rules when some have a name (tag=) or are only named (route=false),
+		// or when a rule is for an app of its own.
+		named := slices.ContainsFunc(lines, func(l string) bool {
+			l = strings.TrimSpace(l)
+			return config.IsAppSite(l) || isAppLine(l, ModeAny)
+		})
+		moves := named || slices.ContainsFunc(apps, func(a string) bool {
 			p, err := config.ParseApp(a)
 			return err == nil && (p.Tag != "" || p.Limited)
-		}) {
-			if allTraffic {
-				return out, errors.New("this policy takes all traffic and has apps with options (app[...]): take one of them out, then convert it")
+		})
+		inside := len(apps) > 0 || slices.ContainsFunc(lines, func(l string) bool { return isAppLine(strings.TrimSpace(l), ModeAny) })
+		if moves && inside {
+			// What is not in the rules would then count for every app.
+			if q.AllTraffic {
+				return out, errors.New("this policy takes all traffic of some apps, and some of its rules are for single apps: version 2 cannot say both yet")
 			}
+			if q.Lists {
+				return out, errors.New("this policy has apps, rules for single apps and rule lists. In version 2 its lists would count for every app: take the lists out, then convert it")
+			}
+		}
+		if moves {
+			out.Notes = append(out.Notes, ConvertedNote{Text: "the rules name the apps now: a rule that blocks for one app also blocks when it is not known which app connects, and leak protection is for the apps that the rules name"})
 			all := make([]string, 0, len(apps)+len(lines))
 			for _, a := range apps {
 				all = append(all, appLine(a))

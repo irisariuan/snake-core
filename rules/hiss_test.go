@@ -74,27 +74,36 @@ func TestCheckHiss(t *testing.T) {
 }
 
 func TestConvert(t *testing.T) {
-	c, err := Convert([]string{"name:curl"}, "example.com\ndrop:ads.example\nasn:13335\n# note", ModeAny, true)
+	c, err := Convert(ToConvert{Apps: []string{"name:curl"}, Text: "example.com\ndrop:ads.example\nasn:13335\n# note", Mode: ModeAny, AllTraffic: true})
 	if err != nil || !slices.Equal(c.Apps, []string{"name:curl"}) || c.Lost != 0 || !config.IsHiss(strings.Split(c.Text, "\n")) || strings.Contains(c.Text, "curl") {
 		t.Errorf("%+v %v", c, err)
 	}
-	if again, _ := Convert(nil, c.Text, ModeAny, false); again.Text != c.Text {
+	if again, _ := Convert(ToConvert{Apps: nil, Text: c.Text, Mode: ModeAny, AllTraffic: false}); again.Text != c.Text {
 		t.Error("converted twice")
 	}
 	if r := Check(c.Text, Options{Cursor: -1}); r.Errors != 0 {
 		t.Errorf("%s: %+v", c.Text, r)
 	}
 	apps := []string{"[tag=web]:/bin/a", "[tag=x,route=false]:name:b"}
-	if c, err = Convert(apps, "app[tag=x]:drop:ads.example", ModeAny, false); err != nil || len(c.Apps) != 0 || !strings.Contains(c.Text, "/bin/a") || c.Lost != 0 {
+	if c, err = Convert(ToConvert{Apps: apps, Text: "app[tag=x]:drop:ads.example", Mode: ModeAny, AllTraffic: false}); err != nil || len(c.Apps) != 0 || !strings.Contains(c.Text, "/bin/a") || c.Lost != 0 {
 		t.Errorf("%+v %v", c, err)
 	}
-	if _, err = Convert(apps, "", ModeAny, true); err == nil {
+	if _, err = Convert(ToConvert{Apps: apps, Text: "", Mode: ModeAny, AllTraffic: true}); err == nil {
 		t.Error("all traffic of apps with options")
 	}
-	if c, _ = Convert(nil, "app[tag=none]:a.example", ModeAny, false); c.Lost != 1 || c.Notes[0].Rule != "app[tag=none]:a.example" {
+	if _, err = Convert(ToConvert{Apps: apps, Lists: true}); err == nil {
+		t.Error("the lists of a policy with apps would count for all")
+	}
+	if c, err = Convert(ToConvert{Apps: []string{"name:safari"}, Text: "app:(name:curl):drop:a.example"}); err != nil || len(c.Apps) != 0 || !strings.Contains(c.Text, "safari") {
+		t.Errorf("a rule for another app: %+v %v", c, err)
+	}
+	if c, err = Convert(ToConvert{Text: "app:(name:curl):drop:a.example", Lists: true, AllTraffic: true}); err != nil || c.Lost != 0 {
+		t.Errorf("a policy without apps: %+v %v", c, err)
+	}
+	if c, _ = Convert(ToConvert{Apps: nil, Text: "app[tag=none]:a.example", Mode: ModeAny, AllTraffic: false}); c.Lost != 1 || c.Notes[len(c.Notes)-1].Rule != "app[tag=none]:a.example" {
 		t.Errorf("%+v", c)
 	}
-	if c, _ = Convert(nil, "drop:a.example/x", ModeIntercept, false); c.Lost != 0 || Check(c.Text, Options{Mode: ModeIntercept, Cursor: -1}).Errors != 0 {
+	if c, _ = Convert(ToConvert{Apps: nil, Text: "drop:a.example/x", Mode: ModeIntercept, AllTraffic: false}); c.Lost != 0 || Check(c.Text, Options{Mode: ModeIntercept, Cursor: -1}).Errors != 0 {
 		t.Errorf("%+v", c)
 	}
 }
@@ -108,7 +117,7 @@ func TestReadHiss(t *testing.T) {
 	if again, err := ReadList(ListText(got.List)); err != nil || !slices.Equal(again.List.Domains, got.List.Domains) {
 		t.Error(again, err)
 	}
-	for _, bad := range []string{"@rules 2\n", "@rules 2\na.example -> dorp"} {
+	for _, bad := range []string{"@rules 2\n", "@rules 2\na.example -> dorp", "@rules 2\n** -> redirect(192.0.2.1)", "@rules 2\nif a.example {\n  extension(\"e\") == \"y\"\n}"} {
 		if got, err := ReadList(bad); err == nil || len(got.List.Domains) > 0 {
 			t.Errorf("%q is read", bad)
 		}

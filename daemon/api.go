@@ -382,19 +382,15 @@ func handler(d api) http.Handler {
 		writeJSON(w, map[string]string{"text": rules.Format(q.Text)})
 	})
 	// Rules of version 1 in version 2, for the person to look at: {"apps": the
-	// policy's apps, "text", "mode": as above, "all_traffic"}. Nothing is saved.
+	// policy's apps, "text", "mode": "" or "intercept", "all_traffic", "lists": it
+	// uses rule lists}. Nothing is saved.
 	mux.HandleFunc("POST /v1/rules/convert", func(w http.ResponseWriter, r *http.Request) {
-		var q struct {
-			Apps       []string `json:"apps"`
-			Text       string   `json:"text"`
-			Mode       string   `json:"mode"`
-			AllTraffic bool     `json:"all_traffic"`
-		}
+		var q rules.ToConvert
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, configMax)).Decode(&q); err != nil {
 			fail(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		got, err := rules.Convert(q.Apps, q.Text, q.Mode, q.AllTraffic)
+		got, err := rules.Convert(q)
 		if err != nil {
 			fail(w, http.StatusBadRequest, err.Error())
 			return
