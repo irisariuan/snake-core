@@ -852,13 +852,11 @@ func (e *Engine) RefusesLookup(f Flow) (Verdict, bool) {
 				return Verdict{}, false
 			}
 		case ruleset.None:
-			// In Hiss a rule can start with the lookup (on lookup), and so take
-			// the connections that follow.
-			if look := f; p.rules.Hiss() && pl.Action != config.ActionBlock {
-				look.Lookup, look.Dst, look.Network, look.Port = true, netip.Addr{}, "", 0
-				if p.takes(dests, plain, look).What == ruleset.Route {
-					return Verdict{}, false
-				}
+			// A rule in Hiss can start with the lookup (on lookup), and so take the
+			// connections that follow.
+			look := Flow{App: f.App, At: f.At, Unplaced: f.Unplaced, Names: f.Names, Lookup: true, Sessions: f.Sessions}
+			if pl.Action != config.ActionBlock && p.rules.RoutesByLookup(p.p.ID, p.flow(look)) {
+				return Verdict{}, false
 			}
 		case ruleset.Drop:
 			for _, d := range dests {

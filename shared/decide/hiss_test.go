@@ -162,6 +162,13 @@ func TestHissRemembers(t *testing.T) {
 	if _, no := New(c, nil).RefusesLookup(Flow{Names: []string{"b.example"}, Sessions: NewSessions()}); no {
 		t.Error("the lookup that the first policy waits for is refused")
 	}
+	// What nobody knows yet does not answer it.
+	first := c.Policies[0]
+	c.Policies[0].Domains = []string{"@rules 2", `b.example and network("Home")`}
+	if _, no := New(c, nil).RefusesLookup(Flow{Names: []string{"b.example"}, Unplaced: true, Sessions: NewSessions()}); !no {
+		t.Error("the lookup is answered for a rule that may not fit")
+	}
+	c.Policies[0] = first
 	c.Policies[0].Domains = slices.Delete(slices.Clone(c.Policies[0].Domains), 5, 6)
 	Prune(s, c)
 	is("b.example", "direct")

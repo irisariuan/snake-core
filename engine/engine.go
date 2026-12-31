@@ -520,10 +520,14 @@ func (e *Engine) SetAwayDirect(m map[int]Tunnel) {
 // what it says for that place.
 func (e *Engine) SetHome(at string, routes map[string]RouterRoute) {
 	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.setHomeLocked(at, routes)
+}
+
+func (e *Engine) setHomeLocked(at string, routes map[string]RouterRoute) {
 	e.at, e.home = at, routes
 	e.homeBy = time.Time{}
 	e.notifyLocked()
-	e.mu.Unlock()
 }
 
 // At is the key of the saved router whose network the device is on, "" for
@@ -566,15 +570,16 @@ func (e *Engine) LookingHome() {
 	e.mu.Unlock()
 }
 
-// HomeKnown says that the network was looked at, and at is what SetHome was told.
-// Rules in Hiss that start when the device comes to a network or leaves it go by
-// this: SetHome also has "" while nobody knows yet.
-func (e *Engine) HomeKnown(at string) {
+// HomeKnown is SetHome once the network was looked at. Rules in Hiss that start
+// when the device comes to a network or leaves it go by this: SetHome also has ""
+// while nobody knows yet. What they set is there before any connection is decided
+// by the new place.
+func (e *Engine) HomeKnown(at string, routes map[string]RouterRoute) {
 	e.mu.Lock()
-	was, dec := e.placed, e.dec
+	defer e.mu.Unlock()
+	e.dec.Joined(e.sessions, e.placed, at)
 	e.placed, e.looking = at, false
-	e.mu.Unlock()
-	dec.Joined(e.sessions, was, at)
+	e.setHomeLocked(at, routes)
 }
 
 // Pause is a pause of routing: until Until (zero: until resumed), every
