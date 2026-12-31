@@ -280,6 +280,49 @@ a.example, b.example`, Connections)
 	}
 }
 
+func TestTexts(t *testing.T) {
+	s := must(t, `
+const who  = "Ann"
+const hi   = "Hello $who"
+const cost = '$who\n'
+var n = 1
+fn both(a: text, b: text) = -> replace("$a", "$b")
+a.example -> replace("$hi, ${who}!", "\$who \\ \"x\" $5 $")
+b.example -> replace('C:\new\$who "x"', "$cost")
+c.example -> both("$path", '$path')
+d.example -> replace("$n of $url", "a\tb")
+site("e.example/$who(1)") -> replace('', '')
+f.example and request_url contains '/a*b' -> replace("\$path", "$path$cost")`, Interception)
+	c := &Case{Var: func(string) (Value, bool) { return Value{Kind: Number, Num: 7}, true }}
+	for i, want := range [][2]string{{"Hello Ann, Ann!", `$who \ "x" $5 $`}, {`C:\new\$who "x"`, `$who\n`}, {"/p", "$path"}, {"7 of /p", "a\tb"}, {"", ""}, {"$path", `/p$who\n`}} {
+		for k := range want {
+			got, ok := s.Text(s.Rules[i].Do[0].Args[k].Value, c, func(string) (string, bool) { return "/p", true })
+			if got != want[k] || !ok {
+				t.Errorf("%d %d: %q, not %q", i, k, got, want[k])
+			}
+		}
+	}
+	if _, ok := s.Text(s.Rules[2].Do[0].Args[0].Value, c, func(string) (string, bool) { return "", false }); ok {
+		t.Error("an unknown path is taken as known")
+	}
+	for _, bad := range []string{`a.example -> fake("$nope")`, `a.example -> fake("$Nope")`, `a.example -> fake("\q")`, `a.example -> fake('it's')`, `a.example -> fake('a)`,
+		"const a = \"$b\"\nconst b = \"$a\"\na.example -> fake(\"$a\")", `a.example and request_url == "$path" -> drop`, `const path = "x"`,
+		`fn f(host: text) = -> fake("$host")`, "fn f(n: number) = -> fake(\"x\", status: $n)\na.example -> f(\"$path\")", `site("$path") -> drop`, `var v = "$path"`} {
+		if s, errs := Compile(bad, Interception); len(errs) == 0 {
+			t.Errorf("%q is taken: %d rules", bad, len(s.Rules))
+		} else {
+			t.Logf("%-60q %v", bad, errs[0])
+		}
+	}
+	big := "const a = \"" + strings.Repeat("x", 100) + "\"\n"
+	for i := 'b'; i < 'l'; i++ {
+		big += fmt.Sprintf("const %c = \"%s\"\n", i, strings.Repeat("$"+string(i-1), 1)+strings.Repeat("${"+string(i-1)+"}", 20))
+	}
+	if _, errs := Compile(big+"a.example -> fake(\"$k\")", Interception); len(errs) == 0 {
+		t.Error("a text without end is taken")
+	}
+}
+
 func TestStars(t *testing.T) {
 	policy := must(t, "video.example\n!bank.video.example\n~cdn and not ok.example -> drop\n**.net -> drop\n** -> route", Connections)
 	mitm := must(t, "const mine = *\nfn only(s: site) = $s\nshop.example\nonly(*) -> record\n$mine and method == POST -> drop\n*/ads -> fake(\"\")\n!safe.shop.example", Interception)

@@ -197,6 +197,44 @@ if $guests {
 }
 ```
 
+## Texts
+
+| Text | What it is |
+|---|---|
+| `'...'` | taken exactly as it stands: for Windows paths and other plain text |
+| `"..."` | puts in what `$name` or `${name}` stands for, and knows the signs below |
+
+| In `"..."` | It gives |
+|---|---|
+| `\"` `\'` | a quotation mark |
+| `\\` | a backslash |
+| `\$` | a dollar sign; one that no letter follows, as in `"$5"`, needs no `\` |
+| `\n` `\t` `\r` | a new line, a tab, a return |
+
+Anything else behind `\`, and a `$name` that does not exist, is refused. A text
+with `'` in it goes in `"..."`. Sites, paths and conditions need no escapes.
+
+<!-- check: interception -->
+
+```
+const who = "Ann"
+var visits = 0
+
+shop.example -> replace('C:\old\$name', "Hello $who")
+shop.example/hello -> fake("$path was asked for, $visits times before")
+```
+
+In what an action writes, `$url`, `$host`, `$path`, `$query` and `$method` are the
+parts of the request (`vars=true` in version 1), and a `var` is what it is at that moment.
+
+In a path `*` is a wildcard. For the sign itself ask for the address as a text:
+
+<!-- check: interception -->
+
+```
+shop.example and request_url contains '/a*b' -> record
+```
+
 ## Conditions
 
 <!-- check: connections -->

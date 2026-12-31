@@ -22,6 +22,10 @@ var connectionFacts = []Fact{
 	{Name: "connected", Kind: Bool, Params: []Param{{Name: "to", Kind: Site, Must: true}}},
 }
 
+// parts of the request that "..." can have in it. No text gives these names to
+// something else.
+var parts = []string{"url", "host", "path", "query", "method"}
+
 var set = Action{Name: "set", All: true, Params: []Param{
 	{Name: "var", Kind: Var, Must: true}, {Name: "to", Kind: Any, Must: true}, {Name: "for", Kind: Long, Named: true}}}
 
@@ -56,6 +60,7 @@ func where(must Kind, words []string, name string) Param {
 // Interception are the rules for what is inside of a site's traffic.
 var Interception = &Place{
 	Name: "interception", Default: "inspect",
+	Parts: parts,
 	// What the site answers starts nothing of its own: status, response_body
 	// and the like say that a rule waits for it.
 	Triggers: []Trigger{{Name: "request", Of: Target}},

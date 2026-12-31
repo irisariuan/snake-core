@@ -13,7 +13,7 @@ const (
 	tEOF     kind = iota
 	tNewline      // the end of a line that ends a rule
 	tWord         // a site, an address, a number, a name
-	tString       // "..." or '...'
+	tString       // "..." with \ and $name, or '...' as it stands
 	tRegex        // /.../ or /.../i
 	tPunct        // -> ( ) { } , | ! = and the comparisons
 )
@@ -25,6 +25,7 @@ type token struct {
 	end   int
 	glued bool // nothing stands between it and the token before
 	fold  bool // /.../i
+	fills bool // a text with $name in it; a $ that is only that is $$ then
 }
 
 // Error is what is wrong, and where: bytes Pos to End of the text.
@@ -156,11 +157,39 @@ func wordEnd(s string, i int) int {
 
 func lexString(s string, i int) (token, int, error) {
 	q, from := s[i], i
+	if q == '\'' { // as it stands: no \, no $name
+		n := strings.IndexAny(s[i+1:], "'\n")
+		if n < 0 {
+			n = len(s) - i - 1
+		}
+		if i+1+n == len(s) || s[i+1+n] == '\n' {
+			return token{}, 0, &Error{from, i + 1 + n, `the last quotation mark is missing; a text with ' in it goes in "..."`}
+		}
+		i += 1 + n
+		return token{kind: tString, text: s[from+1 : i], pos: from, end: i + 1}, i + 1, nil
+	}
 	var b strings.Builder
+	fills := false
+	dollars := 0
 	for i++; i < len(s) && s[i] != '\n'; i++ {
 		switch s[i] {
 		case q:
-			return token{kind: tString, text: b.String(), pos: from, end: i + 1}, i + 1, nil
+			t := token{kind: tString, text: b.String(), pos: from, end: i + 1, fills: fills}
+			if !fills && dollars > 0 {
+				t.text = strings.ReplaceAll(t.text, "$$", "$")
+			}
+			return t, i + 1, nil
+		case '$':
+			switch m := insideRe.FindStringIndex(s[i:]); {
+			case m != nil && m[0] == 0 && !strings.HasPrefix(s[i:], "$$"):
+				fills = true
+				b.WriteByte('$')
+			case i+1 < len(s) && (s[i+1] == '{' || s[i+1] >= 'A' && s[i+1] <= 'Z' || s[i+1] >= 'a' && s[i+1] <= 'z'):
+				return token{}, 0, &Error{i, i + 2, `$ puts in what a name stands for, as in "Hello $name": write \$ for the sign, or the text in '...'`}
+			default:
+				dollars++
+				b.WriteString("$$")
+			}
 		case '\\':
 			i++
 			if i == len(s) {
@@ -173,10 +202,13 @@ func lexString(s string, i int) (token, int, error) {
 				b.WriteByte('\r')
 			case 't':
 				b.WriteByte('\t')
-			case '\\', '"', '\'', '$':
+			case '$':
+				dollars++
+				b.WriteString("$$")
+			case '\\', '"', '\'':
 				b.WriteByte(s[i])
 			default:
-				return token{}, 0, &Error{i - 1, i + 1, fmt.Sprintf(`\%c means nothing in a text: write \\ for a backslash`, s[i])}
+				return token{}, 0, &Error{i - 1, i + 1, fmt.Sprintf(`\%c means nothing in a text: write \\ for a backslash, or the text in '...'`, s[i])}
 			}
 		default:
 			b.WriteByte(s[i])

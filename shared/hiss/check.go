@@ -73,7 +73,9 @@ type Trigger struct {
 
 // Place is where rules stand, with what there is to ask for and to do.
 type Place struct {
-	Name    string
+	Name string
+	// Parts of the request that "..." can have in it, as $path.
+	Parts   []string
 	Default string // the action of a line that has none
 	// Triggers: the first is meant when a line names none.
 	Triggers []Trigger
@@ -85,6 +87,7 @@ type Place struct {
 const (
 	maxDepth = 16
 	maxNodes = 1 << 20
+	maxText  = 1 << 20
 )
 
 // matcher is what a node was compiled to.
@@ -147,6 +150,7 @@ type checker struct {
 	nodes  int
 	src    string
 	seen   map[string]*Rule
+	late   bool // the arguments of an action: a text can wait for the request
 }
 
 // Compile reads a text. Lines with mistakes are left out and told of.
@@ -185,8 +189,10 @@ func (c *checker) names(list []*stmt, outside bool) {
 			c.fail(errAt(at, "%s stands outside of { }: it counts for the whole text", st.what))
 		case c.known(st.name):
 			c.fail(errAt(at, "there is already something called %s", st.name))
-		case c.fact(st.name) != nil || c.action(st.name) != nil || st.name == "site" || st.name == "format":
+		case c.fact(st.name) != nil || c.action(st.name) != nil || st.name == "site" || slices.Contains(parts, st.name):
 			c.fail(errAt(at, "%s means something already: choose another name", st.name))
+		case slices.ContainsFunc(st.params, func(p param) bool { return slices.Contains(parts, p.name) }):
+			c.fail(errAt(at, "%s are parts of the request: choose another name", strings.Join(parts, ", ")))
 		case st.what == "const":
 			c.consts.vals[st.name] = st.target
 		case st.what == "fn":
@@ -231,6 +237,10 @@ func (c *checker) typed(n *Node, p param) error {
 	case "condition":
 		ok = n.m != nil && n.Op != OpText && n.Op != OpWord
 	default:
+		if n.Fills {
+			ok = p.typ == "text"
+			break
+		}
 		v, err := c.value(n, nil)
 		ok = err == nil && v.Kind == valueKinds[p.typ] && v.List == nil && !v.Range && v.re == nil
 	}
@@ -558,7 +568,9 @@ func (c *checker) actions(r *Rule, do []*Do) error {
 		if a == nil {
 			return errAt(d.tok, "%q is nothing that can be done here (%s)", d.Name, join(c.place.Actions, func(a Action) string { return a.Name }))
 		}
+		c.late = true
 		args, err := c.args(d.Name, a.Params, d.Args, d.tok)
+		c.late = false
 		if err != nil {
 			return err
 		}
@@ -664,6 +676,9 @@ func (c *checker) fits(n *Node, q Param) (*Node, error) {
 		}
 		return nil, bad()
 	}
+	if n.Fills && c.late && (q.Kind == Text || q.Kind == Any) {
+		return &Node{Op: OpText, Text: n.Text, Fills: true, late: true, tok: n.tok, m: &matcher{value: Value{Kind: Text}}}, nil
+	}
 	v, err := c.value(n, q.Words)
 	if err != nil {
 		return nil, err
@@ -712,40 +727,111 @@ func (c *checker) bind(fn *stmt, args []Arg, from *scope, t token, depth int) (*
 	return in, nil
 }
 
-var insideRe = regexp.MustCompile(`\$(?:\{([a-z][a-z0-9_]*)\}|([a-z][a-z0-9_]*))`)
+var insideRe = regexp.MustCompile(`\$\$|\$(?:\{([a-z][a-z0-9_]*)\}|([a-z][a-z0-9_]*))`)
 
-// fill puts the values in place of $name in a pattern or a text.
-func (c *checker) fill(text string, in *scope, t token, keep bool) (string, error) {
+// inside puts the values in place of $name in a site.
+func (c *checker) inside(text string, in *scope, t token, depth int) (string, error) {
 	var err error
 	out := insideRe.ReplaceAllStringFunc(text, func(m string) string {
-		name := strings.Trim(m, "${}")
-		n, _, ok := in.get(name)
-		switch {
-		case !ok && keep:
-			return m // format: one of the request's own
-		case !ok:
-			err = errAt(t, "there is no $%s", name)
-		case n.Op == OpText || n.Op == OpWord || n.Op == OpSite || n.Op == OpFact && len(n.Args) == 0:
-			return n.Text
-		default:
-			err = errAt(t, "$%s cannot stand inside a name: only one name or word can", name)
+		if err != nil || m == "$$" {
+			return m
 		}
-		return ""
+		n, e := c.named(strings.Trim(m, "${}"), in, t, depth)
+		if err = e; err == nil && n == nil {
+			err = errAt(t, "$%s changes while Snake runs: it cannot stand inside a name", strings.Trim(m, "${}"))
+		}
+		if err != nil {
+			return ""
+		}
+		return n.Text
 	})
 	return out, err
+}
+
+// text does so for a text in "...". What is only known when the rule is used
+// stays: a var, or a part of the request.
+func (c *checker) filled(n *Node, in *scope, depth int) (*Node, error) {
+	var err error
+	late, size := false, 0
+	out := insideRe.ReplaceAllStringFunc(n.Text, func(m string) string {
+		if err != nil || m == "$$" {
+			return m
+		}
+		v, e := c.named(strings.Trim(m, "${}"), in, n.tok, depth)
+		switch {
+		case e != nil:
+			err = e
+			return ""
+		case v == nil:
+			late = true
+			return "${" + strings.Trim(m, "${}") + "}"
+		}
+		s := v.Text
+		if late = late || v.Fills; !v.Fills {
+			s = strings.ReplaceAll(s, "$", "$$")
+		}
+		if size += len(s); size > maxText {
+			err = errAt(n.tok, "this text is too long once its names are filled in")
+			return ""
+		}
+		return s
+	})
+	if err != nil {
+		return nil, err
+	}
+	if !late {
+		out = strings.ReplaceAll(out, "$$", "$")
+	}
+	return &Node{Op: OpText, Text: out, Fills: late, late: late, tok: n.tok}, nil
+}
+
+// named is the one name, word or text that $name stands for; nil: that is only
+// known when the rule is used.
+func (c *checker) named(name string, in *scope, t token, depth int) (*Node, error) {
+	if c.nodes++; c.nodes > maxNodes {
+		return nil, errAt(t, "the rules are too large once their names are filled in")
+	}
+	n, at, ok := in.get(name)
+	if !ok {
+		if _, isVar := c.set.Vars[name]; isVar || slices.Contains(c.place.Parts, name) {
+			return nil, nil
+		}
+		return nil, errAt(t, `there is no $%s; for the sign itself write \$, or the text in '...'`, name)
+	}
+	if depth > maxDepth {
+		return nil, errAt(t, "$%s stands for itself", name)
+	}
+	switch {
+	case n.Op == OpText && n.Fills && !n.late:
+		return c.filled(n, at, depth+1)
+	case n.Op == OpRef:
+		return c.named(n.Text, at, t, depth+1)
+	case n.Op == OpText || n.Op == OpWord || n.Op == OpSite || n.Op == OpAddr || n.Op == OpFact && len(n.Args) == 0:
+		return n, nil
+	}
+	return nil, errAt(t, "$%s cannot stand inside a text or a name: only one name, word or text can", name)
 }
 
 // expandValue is expand for an argument: a text or a word stays one.
 func (c *checker) expandValue(n *Node, in *scope, depth int) (*Node, error) {
 	switch {
-	case n.Op == OpText || n.Op == OpWord || n.Op == OpRegex || n.Op == OpList:
+	case n.Op == OpText && n.Fills && !n.late:
+		return c.filled(n, in, depth)
+	case n.Op == OpText || n.Op == OpWord || n.Op == OpRegex:
 		return n, nil
-	case n.Op == OpFact && n.Text == "format":
-		if len(n.Args) != 1 || n.Args[0].Value.Op != OpText {
-			return nil, errAt(n.tok, `format takes a text, as in format("Hello $name")`)
+	case n.Op == OpList:
+		out := *n
+		out.Kids = slices.Clone(n.Kids)
+		for i, k := range n.Kids {
+			if k.Op != OpText && k.Op != OpRef {
+				continue
+			}
+			var err error
+			if out.Kids[i], err = c.expandValue(k, in, depth); err != nil {
+				return nil, err
+			}
 		}
-		s, err := c.fill(n.Args[0].Value.Text, in, n.tok, true)
-		return &Node{Op: OpText, Text: s, tok: n.tok}, err
+		return &out, nil
 	case n.Op == OpFact && len(n.Args) == 0 && c.fact(n.Text) == nil:
 		return n, nil // a word
 	case n.Op == OpRef:
@@ -787,7 +873,7 @@ func (c *checker) expand(n *Node, in *scope, depth int) (*Node, error) {
 		}
 		return nil, errAt(n.tok, "there is no $%s", n.Text)
 	case OpSite:
-		text, err := c.fill(n.Text, in, n.tok, false)
+		text, err := c.inside(n.Text, in, n.tok, depth)
 		if err != nil {
 			return nil, err
 		}
@@ -820,7 +906,14 @@ func (c *checker) call(n *Node, in *scope, depth int) (*Node, error) {
 	}
 	if n.Text == "site" { // for a path with signs of the language in it
 		if len(n.Args) == 1 && n.Args[0].Value.Op == OpText {
-			return c.site(n.Args[0].Value.Text, n.tok)
+			v, err := c.expandValue(n.Args[0].Value, in, depth)
+			if err != nil {
+				return nil, err
+			}
+			if v.Fills || v.Text == "" {
+				return nil, errAt(n.tok, "what site( ) names has to be known when saving")
+			}
+			return c.site(v.Text, n.tok)
 		}
 		return nil, errAt(n.tok, `site takes a text, as in site("example.com/a(b)")`)
 	}
@@ -973,6 +1066,9 @@ var (
 func (c *checker) value(n *Node, words []string) (Value, error) {
 	switch n.Op {
 	case OpText:
+		if n.Fills {
+			return Value{}, errAt(n.tok, "this has to be known when saving: a var or a part of the request goes only in what an action writes")
+		}
 		return Value{Kind: Text, Text: n.Text}, nil
 	case OpRegex:
 		flags := ""

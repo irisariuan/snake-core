@@ -29,9 +29,13 @@ type Node struct {
 	Op   Op
 	Text string
 	Fold bool // of a regex: capital letters make no difference
-	Kids []*Node
-	Args []Arg
-	tok  token
+	// Fills: a text that still has $name in it, for what is only known when the
+	// rule is used (see Set.Text). A $ that is only that is $$ then.
+	Fills bool
+	Kids  []*Node
+	Args  []Arg
+	tok   token
+	late  bool // Fills, and all else is filled in
 
 	m *matcher // made by the check
 }
@@ -457,7 +461,7 @@ func (p *parser) primary() (*Node, error) {
 	t := p.next()
 	switch t.kind {
 	case tString:
-		return &Node{Op: OpText, Text: t.text, tok: t}, nil
+		return &Node{Op: OpText, Text: t.text, Fills: t.fills, tok: t}, nil
 	case tRegex:
 		return &Node{Op: OpRegex, Text: t.text, Fold: t.fold, tok: t}, nil
 	case tNewline, tEOF:

@@ -1,8 +1,10 @@
 package hiss
 
 import (
+	"fmt"
 	"net/netip"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/irisariuan/snake-core/shared/match"
@@ -40,6 +42,47 @@ func (n *Node) Site(name string) bool { return n.m != nil && n.m.site.Match(name
 
 // Value of an argument.
 func (n *Node) Value() Value { return n.m.value }
+
+// Text of an argument, with what "$name" stands for now. part tells the parts
+// of the request (Place.Parts), made safe for where they go. ok false: not
+// known yet.
+func (s *Set) Text(n *Node, c *Case, part func(name string) (string, bool)) (out string, ok bool) {
+	if !n.Fills {
+		return n.Text, true
+	}
+	ok = true
+	return insideRe.ReplaceAllStringFunc(n.Text, func(m string) string {
+		if m == "$$" {
+			return "$"
+		}
+		name := strings.Trim(m, "${}")
+		v, isVar := s.Vars[name]
+		if !isVar {
+			t, known := part(name)
+			ok = ok && known
+			return t
+		}
+		if c.Var != nil {
+			if now, set := c.Var(name); set {
+				v = now
+			}
+		}
+		return v.String()
+	}), ok
+}
+
+// String is the value as it stands in a text.
+func (v Value) String() string {
+	switch v.Kind {
+	case Text, Word:
+		return v.Text
+	case Bool:
+		return strconv.FormatBool(v.Num != 0)
+	case Time:
+		return fmt.Sprintf("%02d:%02d", int(v.Num)/60, int(v.Num)%60)
+	}
+	return strconv.FormatFloat(v.Num, 'f', -1, 64)
+}
 
 func not(s Sure) Sure { return YesSure - s }
 
