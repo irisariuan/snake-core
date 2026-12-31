@@ -347,6 +347,13 @@ func NewCompiled(c *config.Config, asn ASNPrefixes, rules func(policy int) *rule
 			for _, n := range e.networks(pol.rules.Set()) {
 				e.Unsupported = append(e.Unsupported, p.Name+": network("+strconv.Quote(n)+"): no saved router has this name, and other networks are not known yet. What it blocks is blocked on all of them")
 			}
+			for _, n := range ruleset.Turns(pol.rules.Set()) {
+				if _, k := policyNamed(c, n); k == 0 {
+					e.Unsupported = append(e.Unsupported, p.Name+": turn_on or turn_off "+strconv.Quote(n)+": no policy has this name")
+				} else if k > 1 {
+					e.Unsupported = append(e.Unsupported, p.Name+": turn_on or turn_off "+strconv.Quote(n)+": several policies have this name, so none is turned on or off")
+				}
+			}
 		}
 		var unknown []string
 		pol.scopes, unknown = newScopes(scoped, tagged, asn)

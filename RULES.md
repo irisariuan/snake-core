@@ -975,6 +975,15 @@ Rules are in version 2 if their first line is `@rules 2`. All others are in vers
   counts when Snake starts there, but not for a rule that you save while you are
   there. Other networks are not known yet: a rule that blocks on one of them blocks
   everywhere, and what one routes may go through the policy everywhere.
+- Rules can start by the clock: `on time(22:00) -> turn_on("Work")`. It does what the
+  switch of the policy does, in the profile that is in use. Only a policy's own rules
+  can turn policies on and off: not a rule list, and not the rules of a policy from a
+  router. If no policy has the name, or several do, nothing happens, and Snake says
+  so.
+- After sleep Snake waits up to a minute until it knows the network, then does what
+  was due meanwhile. On a phone this goes on only while the VPN is on.
+- Rules that ask for the time go by the time zone of the device. A new one counts
+  within a minute on macOS and Linux, and after a restart of Snake on Windows.
 - On Linux and the iPhone, which app connects is never known: `app("curl")` fits
   nothing there. Elsewhere, if it is not known for a connection, a rule for an app
   that blocks does block. For a lookup it counts as another app.

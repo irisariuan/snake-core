@@ -206,6 +206,7 @@ func (s *Switch) startLocked() (err error) {
 	ctx, cancel := context.WithCancel(context.Background())
 	go WatchSleep(ctx, 2*time.Second, 10*time.Second, d.Woke)
 	go d.WatchHome(ctx)
+	go d.WatchClock(ctx)
 	go d.WatchASN(ctx)
 	go d.WatchHealth(ctx)
 	go d.WatchNetwork(ctx, 3*time.Second)

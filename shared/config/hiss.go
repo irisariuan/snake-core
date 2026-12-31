@@ -150,6 +150,17 @@ func checkHissText(text string) error {
 	return CheckHissApps(d.Set())
 }
 
+// noTurns refuses rules that turn policies on or off where others write them.
+func noTurns(text, why string) error {
+	if !strings.Contains(text, "turn_o") {
+		return nil
+	}
+	if d, _ := ruleset.CompileHiss(text, nil); len(ruleset.Turns(d.Set())) > 0 {
+		return errors.New(why)
+	}
+	return nil
+}
+
 var errInHiss = errors.New("in version 2 addresses and networks stand among the rules, as 10.0.0.0/8 or AS13335: move them there")
 
 // checkHiss checks a policy in Hiss with its lists.
@@ -167,6 +178,11 @@ func (c *Config) checkHiss(p Policy) error {
 	}
 	if err := checkHissText(strings.Join(p.Domains, "\n")); err != nil {
 		return err
+	}
+	if p.From != nil {
+		if err := noTurns(strings.Join(p.Domains, "\n"), "the rules of a policy from a router cannot turn policies of this device on or off"); err != nil {
+			return err
+		}
 	}
 	texts, err := c.HissTexts(p)
 	if err != nil || len(texts) == 1 {

@@ -132,3 +132,10 @@ func TestFormat(t *testing.T) {
 		t.Errorf("version 1: %q", got)
 	}
 }
+
+func TestHissTurns(t *testing.T) {
+	r := Check("@rules 2\non time(22:00) -> turn_on(\"Work\"), turn_off(\"Gone\")", Options{Mode: ModeSites, Cursor: -1, Policies: []string{"Work"}})
+	if r.Errors != 0 || r.Warnings != 1 || !strings.Contains(r.Lines[1].Warning, `no policy "Gone"`) {
+		t.Errorf("%+v", r)
+	}
+}

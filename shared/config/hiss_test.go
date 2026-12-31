@@ -35,6 +35,9 @@ func TestChecksHiss(t *testing.T) {
 	}{
 		{inHiss(Policy{Domains: v2("a.example -> route", `app("curl", children: 2) and b.example -> drop`)}), ""},
 		{inHiss(Policy{Domains: v2()}), ""},
+		{inHiss(Policy{Domains: v2("on time(22:00) -> turn_on('p')")}), ""},
+		{inHiss(Policy{From: &Origin{}, Domains: v2("on time(22:00) -> turn_on('p')")}), "from a router"},
+		{inHiss(Policy{Domains: v2("a.example")}, RuleList{Name: "l", Domains: v2("on time(22:00) -> turn_off('p')")}), "a rule list cannot"},
 		{inHiss(Policy{Domains: v2("a.example -> route"), Apps: []string{"name:curl"}}, old), ""},
 		{inHiss(Policy{Domains: v2("a.example"), AllTraffic: true}), ""},
 		{inHiss(Policy{Domains: v2("a.example", "", "a.example -> dorp")}), "line 4"},

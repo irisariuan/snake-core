@@ -2,6 +2,7 @@ package decide
 
 import (
 	"slices"
+	"time"
 
 	"github.com/irisariuan/snake-core/shared/config"
 	hiss "github.com/irisariuan/snake-hiss"
@@ -101,6 +102,71 @@ func (e *Engine) Joined(s *Sessions, from, to string) {
 		}
 	}
 	s.Changed()
+}
+
+// Turn is a policy that rules with on time(...) turn on or off.
+type Turn struct {
+	ID int
+	On bool
+}
+
+// Timed: rules start by the clock.
+func (e *Engine) Timed() bool {
+	return slices.ContainsFunc(e.pols, func(p policy) bool { return p.rules.Timed() })
+}
+
+// Clock tells rules in Hiss that the clock went from one moment to another, for
+// on time(...). It gives back which policies are to be on or off then, each once.
+// at and unplaced are as in Flow. The times of all policies are taken in order;
+// of two rules for the same moment the one that turns a policy on wins.
+func (e *Engine) Clock(s *Sessions, from, to time.Time, at string, unplaced bool) (out []Turn) {
+	type due struct {
+		p  *policy
+		at ruleset.Moment
+	}
+	prof, _ := e.cfg.ProfileAt(at)
+	var all []due
+	for i := range e.pols {
+		if p := &e.pols[i]; p.runs(prof) {
+			for _, m := range p.rules.Due(from, to) {
+				all = append(all, due{p, m})
+			}
+		}
+	}
+	if len(all) == 0 {
+		return nil
+	}
+	slices.SortStableFunc(all, func(a, b due) int { return a.at.Compare(b.at) })
+	last := map[int]ruleset.Moment{}
+	for _, d := range all {
+		for _, t := range d.p.rules.Clock(s, d.p.p.ID, d.at, d.p.facts(Flow{At: at, Unplaced: unplaced})) {
+			id, n := policyNamed(e.cfg, t.Policy)
+			if n != 1 {
+				continue // Unsupported tells it
+			}
+			was, had := last[id]
+			last[id] = d.at
+			if !had {
+				out = append(out, Turn{id, t.On})
+				continue
+			}
+			i := slices.IndexFunc(out, func(o Turn) bool { return o.ID == id })
+			out[i].On = t.On || out[i].On && was.Compare(d.at) == 0
+		}
+	}
+	s.Changed()
+	return out
+}
+
+// policyNamed is the policy with this name, and how many have it.
+func policyNamed(c *config.Config, name string) (id, n int) {
+	for _, p := range c.Policies {
+		if p.Name == name {
+			id = p.ID
+			n++
+		}
+	}
+	return id, n
 }
 
 // facts tells rules in Hiss about a flow. ok false: that is not known, and then

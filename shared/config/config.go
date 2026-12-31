@@ -1456,7 +1456,11 @@ func CheckList(l RuleList) error {
 	if len(l.ASNs)+len(l.CIDRs) > 0 {
 		return errInHiss
 	}
-	return checkHissText(strings.Join(l.Domains, "\n"))
+	text := strings.Join(l.Domains, "\n")
+	if err := checkHissText(text); err != nil {
+		return err
+	}
+	return noTurns(text, "a rule list cannot turn policies on or off: put this rule into a policy")
 }
 
 // checkRules checks rule lines. tags are the policy's app tags; nil for a
