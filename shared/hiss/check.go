@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/irisariuan/snake-core/shared/match"
@@ -74,6 +75,7 @@ const (
 type matcher struct {
 	site  match.Pattern
 	path  *regexp.Regexp
+	named bool // it is *: the sites that the policy names
 	net   netip.Prefix
 	re    *regexp.Regexp
 	value Value
@@ -97,6 +99,12 @@ type Set struct {
 	Vars  map[string]Value
 	place *Place
 	index index
+	// Also are the policy's other rules, those of its other places: * has the
+	// sites that they name too. Set it before the first Decide.
+	Also  []*Set
+	once  sync.Once
+	sites index
+	named []*Rule
 }
 
 type scope struct {
@@ -788,11 +796,8 @@ func (c *checker) site(text string, t token) (*Node, error) {
 		if i := strings.IndexByte(text, '/'); i >= 0 {
 			host, path = text[:i], text[i:]
 		}
-		if host == "*" { // the sites named in the policy's own rules: the place knows
-			n.m.fact = c.fact("named_here")
-			if n.m.fact == nil {
-				return nil, errAt(t, "* stands for the sites of the policy's own rules, which there are none of here: write ** for every site")
-			}
+		if n.m.named = host == "*"; n.m.named {
+			host = "**" // the pattern is not asked: Set.named is
 		}
 		if strings.Contains(host, ":") || strings.ContainsAny(path, "?#") {
 			return nil, errAt(t, `no port and no ? here: write port == 8443, or param("id") == "1"`)

@@ -226,6 +226,29 @@ func TestStages(t *testing.T) {
 	}
 }
 
+func TestStars(t *testing.T) {
+	policy := must(t, "video.example\n!bank.video.example\n~cdn and not ok.example -> drop\n**.net -> drop\n** -> route", Connections)
+	mitm := must(t, "const mine = *\nfn on(s: site) = $s\nshop.example\non(*) -> record\n$mine and method == POST -> drop\n*/ads -> fake(\"\")\n!safe.shop.example", Interception)
+	mitm.Also = []*Set{policy}
+	for name, want := range map[string]int{"a.video.example": 1, "shop.example": 2, "my-cdn.org": 1, "a.net": 1, "other.example": 0, "ok.example": 0, "safe.shop.example": 0} {
+		if d := mitm.Decide(&Case{Names: []string{name}, Path: "/"}); len(d.All) != want {
+			t.Errorf("%s: %d rules, not %d", name, len(d.All), want)
+		}
+	}
+	if says(mitm.Decide(&Case{Names: []string{"video.example"}, Path: "/ads/1"})) != "fake" {
+		t.Error("*/ads")
+	}
+	every := must(t, "** -> drop", Connections)
+	if says(every.Decide(&Case{Names: []string{"any.example"}})) != "drop" {
+		t.Error("**")
+	}
+	for _, src := range []string{"const * = a.example", "var ** = true", "fn *() = a.example"} {
+		if _, errs := Compile(src, Connections); len(errs) == 0 {
+			t.Errorf("%q is taken", src)
+		}
+	}
+}
+
 func TestMistakes(t *testing.T) {
 	for _, src := range []string{
 		"block", "com", "ads.example ->", "ads.example -> blok", "a.example b.example", "!a.example -> drop", "a.example and !b.example -> drop",

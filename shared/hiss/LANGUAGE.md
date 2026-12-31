@@ -83,6 +83,28 @@ example.com                  # the name and everything below it
 example.(com|org)            # new
 ```
 
+### The two stars
+
+Alone, `*` and `**` are constants of the language. They go wherever a site goes
+and cannot be defined anew. Inside a name or a path a star is a wildcard.
+
+| Constant | It stands for |
+|---|---|
+| `**` | every website |
+| `*` | every site that this policy names, in its rules or in its MITM tab |
+
+`*` has this one value everywhere. What `!` leaves out stays left out, and `**`
+in another rule names nothing. It differs from version 1 behind a command: there
+`*` is only what other MITM lines open.
+
+<!-- check: interception -->
+
+```
+*                                   # open every site that this policy names
+* and method == POST -> record
+**/ads -> drop                      # on every website
+```
+
 ## Constants, functions and variables
 
 <!-- check: connections -->

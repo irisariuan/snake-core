@@ -52,7 +52,6 @@ func where(must Kind, words []string, name string) Param {
 var Interception = &Place{
 	Name: "interception", Default: "inspect",
 	Facts: append([]Fact{
-		{Name: "named_here", Kind: Bool},
 		{Name: "method", Kind: Word},
 		{Name: "status", Kind: Number},
 		{Name: "param", Kind: Text, Params: []Param{{Name: "name", Kind: Text, Must: true}}},

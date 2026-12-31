@@ -66,15 +66,10 @@ func (s *Set) is(n *Node, c *Case, name string, neg bool) Sure {
 	case OpSite:
 		ok := false
 		switch {
-		case n.m.fact != nil: // *
-			if c.Ask == nil {
-				return Maybe
-			}
-			v, known := c.Ask(n.m.fact.Name, nil)
-			if !known {
-				return Maybe
-			}
-			ok = v.Num != 0
+		case n.m.named && neg:
+			ok = slices.ContainsFunc(c.Names, s.names)
+		case n.m.named:
+			ok = name != "" && s.names(name)
 		case neg:
 			ok = slices.ContainsFunc(c.Names, n.m.site.Match)
 		default:
@@ -113,6 +108,42 @@ func (s *Set) is(n *Node, c *Case, name string, neg bool) Sure {
 		return sure(compare(v, n.Text, n.m.value))
 	}
 	return No
+}
+
+// names: a rule of the policy names the site. That is what * stands for,
+// wherever it is: neither "*" and "**" nor what "!" and "not" leave out are names.
+func (s *Set) names(site string) bool {
+	return s.name(site) || slices.ContainsFunc(s.Also, func(o *Set) bool { return o.name(site) })
+}
+
+func (s *Set) name(site string) bool {
+	s.once.Do(func() {
+		var list []*Rule
+		var walk func(n *Node)
+		walk = func(n *Node) {
+			switch {
+			case n.Op == OpSite && !n.m.named && strings.Trim(n.m.site.Value, "*.") != "":
+				list = append(list, &Rule{Target: &Node{Op: OpSite, m: &matcher{site: n.m.site}}})
+			case n.Op == OpAnd || n.Op == OpOr:
+				for _, k := range n.Kids {
+					walk(k)
+				}
+			}
+		}
+		for _, r := range s.Rules {
+			if !r.Out {
+				walk(r.Target)
+			}
+		}
+		s.sites = newIndex(list)
+		s.named = list
+	})
+	for _, i := range s.sites.near([]string{site}) {
+		if s.named[i].Target.m.site.Match(site) {
+			return true
+		}
+	}
+	return false
 }
 
 func sure(b bool) Sure {
@@ -272,7 +303,7 @@ func anchors(n *Node) ([]*Node, bool) {
 	switch n.Op {
 	case OpSite:
 		k := n.m.site.Kind
-		return []*Node{n}, n.m.fact == nil && (k == match.Suffix || k == match.Exact || k == match.Subdomains)
+		return []*Node{n}, !n.m.named && (k == match.Suffix || k == match.Exact || k == match.Subdomains)
 	case OpAnd:
 		for _, k := range n.Kids {
 			if a, ok := anchors(k); ok {
