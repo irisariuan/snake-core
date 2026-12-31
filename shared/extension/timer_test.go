@@ -119,6 +119,21 @@ func TestTimer(t *testing.T) {
 	})
 }
 
+// Extensions are told the time of the device's zone, once it is known.
+func TestZone(t *testing.T) {
+	onBoth(t, func(t *testing.T, h *Host) {
+		h.now = func() time.Time { return time.Date(2026, 12, 30, 20, 5, 0, 0, time.UTC) }
+		h.SetZone(time.FixedZone("x", 5*3600+1800))
+		h.Load(Kept{}, func() {})
+		h.Set([]Source{open("a", "// @timer t every 10m\nfunction timer(t) { log(JSON.stringify(t)) }\nfunction connection(c) { return c.hour == 1 && c.minute == 35 && c.weekday == 4 }")})
+		h.Carry(func(context.Context, Order) (Arrival, error) { return Arrival{}, nil })
+		until(t, "the timer", logged(h, "a", `{"name":"t","hour":1,"minute":35,"weekday":4}`))
+		if v, err := h.Connection("a", Connection{Hour: 20}); err != nil || !v.Yes {
+			t.Error(v, err)
+		}
+	})
+}
+
 func TestTestTimer(t *testing.T) {
 	h := NewHost(NewLocal(roomy), roomy, nil)
 	defer h.Close()

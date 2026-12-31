@@ -238,7 +238,7 @@ type trialQuestion struct {
 
 func (q *trialQuestion) try(d API, x *Keeper) (Trial, error) {
 	c, m, state, edited := q.Connection, q.Message, "", false
-	at := time.Now()
+	at := x.Host.Here(time.Now())
 	switch {
 	case len(q.Record) > 0 && string(q.Record) != "null":
 		var when struct{ Time time.Time }
@@ -250,7 +250,7 @@ func (q *trialQuestion) try(d API, x *Keeper) (Trial, error) {
 			return Trial{}, err
 		}
 		if !when.Time.IsZero() {
-			at = when.Time.Local()
+			at = x.Host.Here(when.Time)
 		}
 		c = &known
 	case c == nil && q.Function != extension.OnRequest && q.Function != extension.OnAnswer:

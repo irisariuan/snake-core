@@ -40,7 +40,7 @@ func (d *Daemon) WatchClock(ctx context.Context) {
 		if now := time.Now(); now.Sub(looked) >= zoneEvery || w.woke {
 			looked = now
 			if z := zone.read(); z != nil {
-				d.eng.SetZone(z)
+				d.SetZone(z)
 			}
 		}
 		select {
@@ -94,7 +94,10 @@ func (d *Daemon) turnPolicies(turns []decide.Turn, profile int) error {
 }
 
 // SetZone says in which time zone the device is (mobile).
-func (d *Daemon) SetZone(z *time.Location) { d.eng.SetZone(z) }
+func (d *Daemon) SetZone(z *time.Location) {
+	d.eng.SetZone(z)
+	d.ext.Host.SetZone(z)
+}
 
 // clockWatch is how far the clock was followed.
 type clockWatch struct {
