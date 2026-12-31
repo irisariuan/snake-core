@@ -55,6 +55,19 @@ func Compile(rules []config.ContentRule, actions []sitelist.Action) *Set {
 	return s
 }
 
+// And is s with rules behind it that are chosen for a connection already; nil:
+// there are none.
+func (s *Set) And(rules []*content.Rule) *Set {
+	if len(rules) == 0 {
+		return s
+	}
+	out := &Set{Rules: rules, apps: make([][]config.AppRule, len(rules))}
+	if s != nil {
+		out.Rules, out.apps = slices.Concat(s.Rules, rules), slices.Concat(s.apps, out.apps)
+	}
+	return out
+}
+
 // For is the rules for an app's connections to a site; nil: there are none.
 func (s *Set) For(app config.App, site string) *Set {
 	if s == nil {

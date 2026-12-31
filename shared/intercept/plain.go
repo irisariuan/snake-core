@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/irisariuan/snake-core/shared/config"
 	"github.com/irisariuan/snake-core/shared/mitm"
 )
 
@@ -15,8 +16,8 @@ import (
 
 // WantsPlain reports whether a connection without TLS to a site, which the
 // policy took (0: none), is to be given to InterceptPlain.
-func (m *Proxy) WantsPlain(policy int, name string) bool {
-	return name != "" && m.On(policy) && m.cfg.Load().covers(policy, name)
+func (m *Proxy) WantsPlain(app config.App, policy int, name string) bool {
+	return name != "" && m.On(policy) && m.cfg.Load().covers(policy, app, name)
 }
 
 // InterceptPlain takes over a connection without TLS, of which Name is the
@@ -25,7 +26,7 @@ func (m *Proxy) WantsPlain(policy int, name string) bool {
 // Otherwise the caller joins the app with r.Up. A redirect: rule to a name has
 // the site asked for as that name; the server of an address is asked for Name.
 func (m *Proxy) InterceptPlain(r Request) (done bool, err error) {
-	if r.Up == nil || !m.WantsPlain(r.Policy, r.Name) {
+	if r.Up == nil || !m.WantsPlain(r.App, r.Policy, r.Name) {
 		return false, nil
 	}
 	as := ""
@@ -63,7 +64,9 @@ func (m *Proxy) InterceptPlain(r Request) (done bool, err error) {
 	}
 	h := m.http(r, o, rules, conn, "http/1.1", true)
 	h.App, h.Site, h.As = app, site, as
-	h.Lists = func(name string) bool { return m.WantsPlain(r.Policy, strings.TrimSuffix(strings.ToLower(name), ".")) }
+	h.Lists = func(name string) bool {
+		return m.WantsPlain(r.App, r.Policy, strings.TrimSuffix(strings.ToLower(name), "."))
+	}
 	h.NoTLS = func() bool {
 		p, ok := m.passes(keyOf(r.App, r.Name), false)
 		return ok && !p.site
@@ -92,9 +95,9 @@ func (m *Proxy) InterceptPlain(r Request) (done bool, err error) {
 
 // sendPlain sends a request without TLS on raw, where led says what the site is
 // asked for as.
-func (m *Proxy) sendPlain(raw net.Conn, led Led, req *http.Request) (*http.Response, error) {
+func (m *Proxy) sendPlain(raw net.Conn, app config.App, led Led, req *http.Request) (*http.Response, error) {
 	name, as := req.URL.Hostname(), ""
-	if r := (&Request{To: led.To}); r.toName() && led.To != name && m.WantsPlain(led.Policy, name) {
+	if r := (&Request{To: led.To}); r.toName() && led.To != name && m.WantsPlain(app, led.Policy, name) {
 		as = led.To
 	}
 	return mitm.OnceAs(mitm.Clear(raw), name, as, m.Window).RoundTrip(req)

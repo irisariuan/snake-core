@@ -119,7 +119,7 @@ func addingHere(p, was config.Policy) config.Policy {
 	n.CIDRs, p.CIDRs = added(h.CIDRs, p.CIDRs, old.CIDRs, was.CIDRs, false, nil, nil)
 	n.Apps, p.Apps = added(h.Apps, p.Apps, old.Apps, was.Apps, false, nil, nil)
 	n.ExcludeApps, p.ExcludeApps = added(h.ExcludeApps, p.ExcludeApps, old.ExcludeApps, was.ExcludeApps, false, nil, nil)
-	n.MITM, p.MITM = added(h.MITM, p.MITM, old.MITM, was.MITM, true, nil, nil)
+	n.MITM, p.MITM = added(h.MITM, p.MITM, old.MITM, was.MITM, !config.IsHiss(p.MITM), nil, nil) // in Hiss the first line says that it is
 	p.RulesHere = nil
 	if !isNoRule(n) {
 		p.RulesHere = &n

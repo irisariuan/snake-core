@@ -140,6 +140,9 @@ const needsMax = 1000
 // they are intercepted. p need not be saved: an error is a line of it that could
 // not be, or lines that are too much work.
 func (c *Config) MITMNeeds(p Policy) ([]NeedSite, error) {
+	if p.inHiss() {
+		return c.hissNeeds(p)
+	}
 	cost := 0
 	spend := func(line string) bool { // before it is compiled
 		n := sitelist.Cost(line, mitmListCost)

@@ -46,7 +46,9 @@ import (
 	"github.com/irisariuan/snake-core/shared/config"
 	"github.com/irisariuan/snake-core/shared/intercept/inspect"
 	"github.com/irisariuan/snake-core/shared/mitm"
+	hiss "github.com/irisariuan/snake-hiss"
 	"github.com/irisariuan/snake-hiss/match"
+	"github.com/irisariuan/snake-hiss/ruleset"
 	"github.com/irisariuan/snake-hiss/sitelist"
 )
 
@@ -122,6 +124,12 @@ type Proxy struct {
 	// all count as failed).
 	Extensions inspect.Extensions
 
+	// Sessions has the variables of rules in version 2, and which sites a device
+	// is connected with; Network answers their network(...) (known false: it is
+	// not known now). Both are set before the first use (nil: neither is known).
+	Sessions *ruleset.Sessions
+	Network  func(name string) (v hiss.Value, known bool)
+
 	// Window bounds what waits in memory of an HTTP/2 message. It is set
 	// before the first use.
 	Window mitm.Window
@@ -196,6 +204,7 @@ type settings struct {
 type list struct {
 	sites *sitelist.List
 	rules *inspect.Set
+	hiss  *hissList // in place of sites, for a policy in version 2
 }
 
 // of is a policy's list. One without a list of its own for the connections
@@ -208,18 +217,30 @@ func (s *settings) of(policy int) list {
 }
 
 // any reports whether some site is opened for a policy's connections.
-func (s *settings) any(policy int) bool { return s.of(policy).sites.Any() }
+func (s *settings) any(policy int) bool {
+	l := s.of(policy)
+	return l.sites.Any() || l.hiss.any(policy)
+}
 
-// covers reports whether a site is opened for a policy's connections (0: no
-// policy took them).
-func (s *settings) covers(policy int, name string) bool {
-	own := s.of(policy).sites
+// covers reports whether a site is opened for an app's connections that a policy
+// takes (0: no policy took them).
+func (s *settings) covers(policy int, app config.App, name string) bool {
+	l := s.of(policy)
+	if l.hiss != nil {
+		return l.hiss.covers(policy, app, name)
+	}
+	own := l.sites
 	return own.Covers(name) && !own.Excludes(name)
 }
 
 // rulesFor is what is done with an app's connections to a site; nil: nothing.
 func (s *settings) rulesFor(policy int, app config.App, name string) *inspect.Set {
-	return s.of(policy).rules.For(app, name)
+	l := s.of(policy)
+	set := l.rules.For(app, name)
+	if l.hiss != nil && l.hiss.covers(policy, app, name) {
+		return set.And(l.hiss.rulesFor(policy, app, name))
+	}
+	return set
 }
 
 // key is one app's connections to one site. way is only set for what is noted
@@ -347,12 +368,18 @@ func (m *Proxy) Configure(c config.MITM, policies map[int]config.Intercept) erro
 	now := &settings{MITM: c, policies: map[int]list{}}
 	named := map[int]*match.Set{} // by the policy: both its lists have the same
 	for id, p := range policies {
+		if p.Hiss != "" {
+			h := m.compileHiss(p)
+			now.policies[id] = list{hiss: h, rules: inspect.Compile(p.Content, nil)}
+			now.anywhere = now.anywhere || h.any(-id)
+			continue
+		}
 		own := max(id, -id)
 		if named[own] == nil && sitelist.HasNamed(p.Lines) {
 			named[own] = sitelist.Named(p.Sites)
 		}
 		l := sitelist.CompileWith(p.Lines, named[own])
-		now.policies[id] = list{l, inspect.Compile(p.Content, l.Actions)}
+		now.policies[id] = list{sites: l, rules: inspect.Compile(p.Content, l.Actions)}
 		now.anywhere = now.anywhere || l.Any()
 	}
 	m.cfg.Store(now)
@@ -454,7 +481,7 @@ func (m *Proxy) Fakes(app config.App, policy int, name string) (some, all bool) 
 		return false, false
 	}
 	c := m.cfg.Load()
-	if !c.covers(policy, name) {
+	if !c.covers(policy, app, name) {
 		return false, false
 	}
 	if some, all = c.rulesFor(policy, app, name).Fakes(name); !some {
@@ -473,7 +500,7 @@ func (m *Proxy) Wants(app config.App, policy int, name string) bool {
 		return false
 	}
 	c := m.cfg.Load()
-	if !c.covers(policy, name) {
+	if !c.covers(policy, app, name) {
 		return false
 	}
 	if m.letsThrough(c, app, policy, name) {
@@ -659,7 +686,7 @@ func (m *Proxy) StripECH(app config.App, policy int, name string, answer []byte)
 		m.mu.Unlock()
 		return answer
 	}
-	if !m.On(policy) || !c.covers(policy, name) || m.active.Load() >= m.most() {
+	if !m.On(policy) || !c.covers(policy, app, name) || m.active.Load() >= m.most() {
 		return answer
 	}
 	// One that is let through untouched hides the name itself.
@@ -1016,7 +1043,7 @@ func (m *Proxy) Intercept(r Request) (up net.Conn, done bool, err error) {
 		r.Client.Close()
 		return nil, true, errBlocked
 	}
-	if r.To == r.Name || !c.covers(r.Policy, r.Name) {
+	if r.To == r.Name || !c.covers(r.Policy, r.App, r.Name) {
 		r.To = ""
 	}
 	// not has the app get no connection: see namesOf.
@@ -1609,7 +1636,7 @@ func (o *open) answers(c *settings) bool {
 // that it is HTTP: rules do not end it.)
 func (m *Proxy) recheck(o *open) {
 	c := m.cfg.Load()
-	wanted := c != nil && c.On && c.covers(o.policy, o.name)
+	wanted := c != nil && c.On && c.covers(o.policy, o.app, o.name)
 	ruled := wanted && c.rulesFor(o.policy, o.app, o.name) != nil
 	if o.alone && wanted {
 		wanted, _ = c.rulesFor(o.policy, o.app, o.name).Fakes(o.name)
