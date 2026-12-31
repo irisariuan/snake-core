@@ -1,4 +1,4 @@
-// Package rulelang is version 2 of the rule language: one grammar for every
+// Package hiss reads Hiss, version 2 of the rule language: one grammar for every
 // place that has rules (a policy's connections, HTTPS interception, lists).
 //
 //	TARGET                    the place's own action: route, or inspect
@@ -13,4 +13,4 @@
 // This package only reads and decides. What the facts are, and what an action
 // does, is for the place (Place) to say: it lists them, and an editor's
 // suggestions, the checks and the documentation all come from that list.
-package rulelang
+package hiss

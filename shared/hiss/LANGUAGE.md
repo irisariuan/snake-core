@@ -1,4 +1,4 @@
-# Rule language, version 2 (proposal)
+# Hiss, version 2 of the rule language (proposal)
 
 The language of today stays as version 1. Every example here is read by
 `doc_test.go`, so it is a rule that works.

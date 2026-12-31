@@ -1,4 +1,4 @@
-package rulelang
+package hiss
 
 import (
 	"fmt"
@@ -19,13 +19,12 @@ const (
 )
 
 type token struct {
-	kind   kind
-	text   string // of a string: what it says; of a regex: between the slashes
-	pos    int
-	end    int
-	glued  bool // nothing stands between it and the token before
-	quoted string
-	fold   bool // /.../i
+	kind  kind
+	text  string // of a string: what it says; of a regex: between the slashes
+	pos   int
+	end   int
+	glued bool // nothing stands between it and the token before
+	fold  bool // /.../i
 }
 
 // Error is what is wrong, and where: bytes Pos to End of the text.
@@ -50,7 +49,7 @@ func lex(s string) ([]token, error) {
 	if !utf8.ValidString(s) {
 		return nil, &Error{0, 0, "this is no text: it has bytes that are no characters"}
 	}
-	var out []token
+	out := make([]token, 0, len(s)/8+8)
 	depth := 0
 	for i := 0; i < len(s); {
 		c := s[i]
@@ -161,7 +160,7 @@ func lexString(s string, i int) (token, int, error) {
 	for i++; i < len(s) && s[i] != '\n'; i++ {
 		switch s[i] {
 		case q:
-			return token{kind: tString, text: b.String(), pos: from, end: i + 1, quoted: s[from : i+1]}, i + 1, nil
+			return token{kind: tString, text: b.String(), pos: from, end: i + 1}, i + 1, nil
 		case '\\':
 			i++
 			if i == len(s) {
@@ -217,7 +216,7 @@ func joinLines(in []token) []token {
 	goesOn := func(t token) bool {
 		return t.kind == tPunct && (t.text == "->" || t.text == ",") || t.kind == tWord && (t.text == "and" || t.text == "or")
 	}
-	var out []token
+	out := in[:0] // never ahead of what is read
 	for i, t := range in {
 		if t.kind == tNewline {
 			if len(out) == 0 || out[len(out)-1].kind == tNewline || goesOn(out[len(out)-1]) || out[len(out)-1].kind == tWord && out[len(out)-1].text == "not" {

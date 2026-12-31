@@ -1,4 +1,4 @@
-package rulelang
+package hiss
 
 import (
 	"regexp"

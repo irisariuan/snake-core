@@ -1,4 +1,4 @@
-# Standards of the rule language
+# Standards of Hiss, the rule language
 
 Every new or changed rule is checked against this list before it is built. The
 answer to a request says for each number that matters whether it fits, and when

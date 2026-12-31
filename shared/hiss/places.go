@@ -1,4 +1,4 @@
-package rulelang
+package hiss
 
 // The two places that have rules today. A new command or condition is a line
 // here, and what carries it out.
