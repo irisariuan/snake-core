@@ -836,7 +836,9 @@ func (h *here) joined(round *config.Config, moved map[kind]map[string]string, ne
 			c.Policies[i] = addingHere(p, old)
 		}
 	}
+	h.setApart(c, newID)
 	h.place(kept, c)
+	h.keepLists(c, now)
 
 	h.joinProfiles(c, keptIDs)
 	if h.profiles[w.DefaultProfile] {
@@ -1099,22 +1101,91 @@ func (h *here) deleted(c *config.Config, newID func() string) []config.Policy {
 		if isNoRule(r) || h.policies[p.ID] || there[p.ID] {
 			continue
 		}
-		q := p
-		q.UID, q.OnlyHere, q.RulesHere, q.Enabled = newID(), true, nil, false
-		q.Name = p.Name + " (only here)"
-		q.Domains, q.ASNs, q.CIDRs, q.ExcludeApps, q.MITM = linesOf(r.Domains), r.ASNs, r.CIDRs, r.ExcludeApps, r.MITM
-		// Its sites were for these apps.
-		if len(r.Domains)+len(r.ASNs)+len(r.CIDRs) == 0 {
-			q.Apps = r.Apps
-		}
-		q.Lists, q.MITMLists, q.Content, q.MITMAuto, q.AllTraffic, q.AllTrafficRules = nil, nil, nil, false, false, false
-		useMITM(&q)
+		q := h.onlyHere(p, r, p, newID)
 		h.off[q.ID] = true
-		h.items[item(policies, q.UID)] = true
 		h.notices = append(h.notices, Notice{Kind: RulesKept, Name: p.Name, Copy: q.Name})
 		out = append(out, q)
 	}
 	return out
+}
+
+// onlyHere makes q a policy of this device alone, with only the lines r that p had
+// here.
+func (h *here) onlyHere(q config.Policy, r config.RulesHere, p config.Policy, newID func() string) config.Policy {
+	q.UID, q.OnlyHere, q.RulesHere, q.Enabled = newID(), true, nil, false
+	q.Name = p.Name + " (only here)"
+	q.Domains, q.ASNs, q.CIDRs, q.ExcludeApps, q.MITM = linesOf(r.Domains), r.ASNs, r.CIDRs, r.ExcludeApps, r.MITM
+	// Its sites were for these apps.
+	q.Apps = p.Apps
+	if len(r.Domains)+len(r.ASNs)+len(r.CIDRs) == 0 {
+		q.Apps = r.Apps
+	}
+	q.Lists, q.MITMLists, q.Content, q.MITMAuto, q.AllTraffic, q.AllTrafficRules = nil, nil, nil, false, false, false
+	useMITM(&q)
+	h.items[item(policies, q.UID)] = true
+	return q
+}
+
+// setApart: where another device changed a policy's rules to version 2, the lines
+// of this device have no place among them. They go in a policy behind it, switched
+// off.
+func (h *here) setApart(c *config.Config, newID func() string) {
+	next := 1
+	for _, p := range slices.Concat(h.whole.Policies, c.Policies) {
+		next = max(next, p.ID+1)
+	}
+	for _, p := range h.whole.Policies {
+		r := rulesHere(p)
+		i := slices.IndexFunc(c.Policies, func(q config.Policy) bool { return q.ID == p.ID })
+		if fitsHiss(r) || i < 0 || !config.IsHiss(c.Policies[i].Domains) {
+			continue
+		}
+		q := h.onlyHere(c.Policies[i], r, p, newID)
+		q.ID = next
+		next++
+		h.notices = append(h.notices, Notice{Kind: RulesApart, Name: p.Name, Copy: q.Name})
+		c.Policies = slices.Insert(c.Policies, i+1, q)
+	}
+}
+
+// keepLists: a policy that is only here and in version 1 goes on with a rule list
+// as it was, when another device changed that to version 2.
+func (h *here) keepLists(c *config.Config, now func(k kind, name string) string) {
+	kept := map[string]string{}
+	taken := set{}
+	for _, l := range c.RuleLists {
+		taken[l.Name] = true
+	}
+	old := func(name string) string {
+		if i := ruleList(c.RuleLists, name); i < 0 || !config.IsHiss(c.RuleLists[i].Domains) {
+			return name
+		}
+		i := slices.IndexFunc(h.whole.RuleLists, func(l config.RuleList) bool {
+			return l.From == nil && now(lists, l.Name) == name && !config.IsHiss(l.Domains)
+		})
+		if i < 0 {
+			return name
+		}
+		l := h.whole.RuleLists[i]
+		l.Name, l.OnlyHere = freeName(name+" (only here)", taken, func(s string) string { return s }), true
+		c.RuleLists = append(c.RuleLists, l)
+		h.items[item(lists, l.Name)] = true
+		h.notices = append(h.notices, Notice{Kind: ListKept, Name: name, Copy: l.Name})
+		return l.Name
+	}
+	for i := range c.Policies {
+		p := &c.Policies[i]
+		if !h.policies[p.ID] || config.IsHiss(p.Domains) {
+			continue
+		}
+		p.Lists = slices.Clone(p.Lists)
+		for k, n := range p.Lists {
+			if _, ok := kept[n]; !ok {
+				kept[n] = old(n)
+			}
+			p.Lists[k] = kept[n]
+		}
+	}
 }
 
 // stay: what a policy of this device uses stays here when another device

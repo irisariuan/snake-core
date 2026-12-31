@@ -49,6 +49,12 @@ const (
 	// Another device deleted a policy that had rules of this device: they are
 	// kept as Copy, switched off.
 	RulesKept NoticeKind = "rules_kept"
+	// Another device changed the rules of a policy to version 2 (Hiss). Those that
+	// this device had added to them are kept as Copy, switched off.
+	RulesApart NoticeKind = "rules_apart"
+	// Another device changed a rule list to version 2, and a policy in version 1
+	// uses it: that one goes on with the list as it was, kept as Copy.
+	ListKept NoticeKind = "list_kept"
 	// On elsewhere, but this device does not sync that.
 	ArrivedOff NoticeKind = "arrived_off"
 )
@@ -277,6 +283,7 @@ func (m *merger) doc() *Doc {
 		d.DefaultProfile = ""
 	}
 	m.revive(d)
+	m.settleVersions(d)
 	m.settleExits(d)
 	m.arrange(d)
 	tunnels, routers := d.usedTunnels(), d.usedRouters()
@@ -293,6 +300,53 @@ func (m *merger) doc() *Doc {
 		}
 	}
 	return d
+}
+
+// settleVersions: a policy in version 1 cannot read a list that another device
+// changed to version 2, so it goes on with the list as it was.
+func (m *merger) settleVersions(d *Doc) {
+	kept := map[string]string{}
+	taken := setOf(keys(d.Lists, "name"))
+	for i := range d.Policies {
+		p := &d.Policies[i]
+		if config.IsHiss(p.texts("domains")) {
+			continue
+		}
+		used := p.texts("lists")
+		for k, name := range used {
+			if _, ok := kept[name]; !ok {
+				kept[name] = m.oldList(d, name, taken)
+			}
+			used[k] = kept[name]
+		}
+		p.put("lists", list(used))
+	}
+}
+
+// oldList is the name of the list `name` in version 1, which is added where there
+// is none. The same name: it is in version 1, or never was.
+func (m *merger) oldList(d *Doc, name string, taken set) string {
+	i := find(d.Lists, "name", name)
+	if i < 0 || !config.IsHiss(d.Lists[i].texts("domains")) {
+		return name
+	}
+	for _, from := range []*Doc{m.theirs, m.mine, m.base} {
+		k := find(from.Lists, "name", name)
+		if k < 0 || config.IsHiss(from.Lists[k].texts("domains")) {
+			continue
+		}
+		old := maps.Clone(from.Lists[k])
+		for _, l := range d.Lists {
+			if l.without("name").same(old.without("name")) {
+				return l.text("name")
+			}
+		}
+		old["name"] = freeName(name+" (version 1)", taken, func(s string) string { return s })
+		d.Lists = append(d.Lists, old)
+		m.say(ListKept, name, old.text("name"))
+		return old.text("name")
+	}
+	return name
 }
 
 // saferDNS: where both devices changed what is blocked, "always" holds.
@@ -355,10 +409,22 @@ func (m *merger) item(base, mine, theirs Fields) mergedItem {
 			about = append(about, k)
 		}
 	}
-	apart := func(x, y units) bool {
-		return slices.ContainsFunc(about, func(k string) bool { return !same(x[k], b[k]) && !same(x[k], y[k]) })
+	apart := func(parts []string, x, y units) bool {
+		return slices.ContainsFunc(parts, func(k string) bool { return !same(x[k], b[k]) && !same(x[k], y[k]) })
 	}
-	if apart(n, t) && apart(t, n) && (out.goesDirect(m.direct) || out.usesTags()) {
+	// Nor do the rules of one version fit what the other device added in the
+	// other one, such as an address or a MITM rule.
+	if rules := slices.Concat(takes, opens); n.inHiss() != t.inHiss() && apart(rules, n, t) && apart(rules, t, n) {
+		for _, k := range rules {
+			put(k, t[k], n[k])
+		}
+		clash = true
+	}
+	// The MITM tab goes with the version of the rules that is taken.
+	if n.inHiss() != t.inHiss() {
+		about = append(about, opens...)
+	}
+	if apart(about, n, t) && apart(about, t, n) && (out.goesDirect(m.direct) || out.usesTags()) {
 		for _, k := range about {
 			// An exit given to it here in a profile that says nothing of one
 			// there stays, unless that is what lets the traffic out.
