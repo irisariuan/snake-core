@@ -379,6 +379,12 @@ func (r *listReader) line(lines []string, i int) int {
 				c = 100 + len(d)
 			case match.Keyword:
 				c = 10
+			case match.Expression: // several names in parentheses
+				for _, a := range p.Alternatives() {
+					if c += 10; a.Kind == match.Glob {
+						c += 100 + len(a.Value)
+					}
+				}
 			}
 			if !r.spend(func() int { return c }) {
 				r.leave(i, t, errPatterns)

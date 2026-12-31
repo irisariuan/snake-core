@@ -13,29 +13,27 @@ import (
 // address is another one by now, or stays the same. host is the site that was
 // asked.
 func (r *Rule) rewrite(u *url.URL, host string) bool {
-	from, below := strings.CutSuffix(r.Path, "*")
 	path := u.Path
 	if path == "" {
 		path = "/"
 	}
-	if path[0] != '/' || !strings.HasPrefix(path, from) || !below && len(path) > len(from) && path[len(from)] != '/' {
+	end, stars, ok := r.cut(path)
+	if path[0] != '/' || !ok {
 		return false
 	}
-	rest := u.EscapedPath()
-	if rest == "" {
-		rest = "/"
+	written := u.EscapedPath()
+	if written == "" {
+		written = "/"
 	}
-	for range len(from) { // each byte of it may be written as %2F
-		if rest[0] == '%' {
-			rest = rest[2:]
-		}
-		rest = rest[1:]
+	var texts []string
+	for _, s := range stars {
+		texts = append(texts, written[escapedAt(written, s[0]):escapedAt(written, s[1])])
 	}
-	if !below && len(rest) >= 3 && strings.EqualFold(rest[:3], "%2F") {
+	rest := written[escapedAt(written, end):]
+	if !strings.HasSuffix(r.Path, "*") && len(rest) >= 3 && strings.EqualFold(rest[:3], "%2F") {
 		rest = "/" + rest[3:] // the slash behind the old path
 	}
-	into := strings.TrimSuffix(*r.Into, "*")
-	raw := (&url.URL{Path: into}).EscapedPath() + rest
+	raw := fill(*r.Into, texts) + rest
 	if raw == "" {
 		raw = "/"
 	}
@@ -151,8 +149,9 @@ func (r *Rule) Arrive(h http.Header, asked *url.URL, scheme, host string) {
 			continue
 		}
 		if u.Scheme == "https" && sameSite(u.Host, r.Site) && !r.Limited() {
-			back := Rule{Path: *r.Into, Into: &r.Path, Site: host}
-			if back.rewrite(u, r.Site) {
+			// Texts that the new path does not have cannot be put back.
+			back, err := Rule{Path: *r.Into, Into: &r.Path, Site: host}.Compile()
+			if err == nil && innerStar(*r.Into) == innerStar(r.Path) && back.rewrite(u, r.Site) {
 				u.Scheme, u.Host = scheme, host
 			}
 		}

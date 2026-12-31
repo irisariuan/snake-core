@@ -271,19 +271,33 @@ func readNeeds(lines []string) needs {
 		if err != nil || l.Blank || l.Action != nil && l.Action.Global {
 			continue
 		}
-		k := needKey{l.Pattern.Kind, l.Pattern.Value}
-		if l.Pattern.Negate {
-			n.out[k] = true
-			continue
+		for _, p := range l.Pattern.Alternatives() {
+			k := needKey{p.Kind, p.Value}
+			if l.Pattern.Negate {
+				n.out[k] = true
+				continue
+			}
+			n.in[k] = true
+			n.all = n.all || k.kind == match.Glob && strings.Trim(k.value, "*") == ""
 		}
-		n.in[k] = true
-		n.all = n.all || k.kind == match.Glob && strings.Trim(k.value, "*") == ""
 	}
 	return n
 }
 
 // of is what they say about a pattern as a whole.
 func (n needs) of(p match.Pattern) string {
+	if all := p.Alternatives(); len(all) > 1 { // as the one that lacks most
+		states := map[string]bool{}
+		for _, a := range all {
+			states[n.of(a)] = true
+		}
+		for _, s := range []string{NeedLeftOut, NeedLines} {
+			if states[s] {
+				return s
+			}
+		}
+		return NeedListed
+	}
 	var names []string
 	switch p.Kind {
 	case match.Exact:

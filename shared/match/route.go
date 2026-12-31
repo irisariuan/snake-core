@@ -30,7 +30,8 @@ import (
 //
 // EXPR and COND are a domain rule (suffix, .sub, =exact, glob, ~keyword,
 // /regex/), or a modifier: not:EXPR, and:(EXPR, EXPR, ...),
-// or:(EXPR, EXPR, ...), or (EXPR) / (EXPR, EXPR, ...) for and:. A rule may
+// or:(EXPR, EXPR, ...), or (EXPR) / (EXPR, EXPR, ...) for and:. (a.com|b.com)
+// is a group (see group.go). A rule may
 // span lines: it continues after a line ending in ";", before a line
 // starting with ";" or then:/else:/finally:, and while parentheses are open.
 
@@ -306,7 +307,7 @@ func join(text string, commas bool) string {
 			if last != ';' {
 				b.WriteByte(';')
 			}
-		case commas && depth > 0 && !strings.ContainsRune("(,;:", rune(last)) && !strings.ContainsRune("),;:", rune(l[0])):
+		case commas && depth > 0 && !strings.ContainsRune("(,;:|", rune(last)) && !strings.ContainsRune("),;:|", rune(l[0])):
 			b.WriteByte(',')
 		}
 		b.WriteString(l)
@@ -527,6 +528,9 @@ func (p *exprParser) eat(tok string) bool {
 }
 
 func (p *exprParser) expr() (*Expr, error) {
+	if p.skip(); p.i < len(p.s) && groupEnd(p.s, p.i) > 0 {
+		return p.atom()
+	}
 	switch {
 	case p.eat("not:"):
 		k, err := p.expr()
@@ -604,7 +608,14 @@ func (p *exprParser) atom() (*Expr, error) {
 		}
 		p.i++
 	} else {
-		for p.i < len(p.s) && !strings.ContainsRune(",();", rune(p.s[p.i])) && p.s[p.i] != ' ' && p.s[p.i] != '\t' {
+		for p.i < len(p.s) {
+			if end := groupEnd(p.s, p.i); end > 0 {
+				p.i = end
+				continue
+			}
+			if strings.IndexByte(",(); \t", p.s[p.i]) >= 0 {
+				break
+			}
 			p.i++
 		}
 	}
@@ -633,6 +644,12 @@ func (p *exprParser) atom() (*Expr, error) {
 			return nil, addressErr(text)
 		}
 		return nil, fmt.Errorf("%q: %v", text, err)
+	}
+	if pat.wrong != "" {
+		return nil, fmt.Errorf("%q: %s", text, pat.wrong)
+	}
+	if pat.Kind == Expression {
+		return pat.expr, nil // each name is an atom, as in or:( )
 	}
 	return &Expr{Op: "atom", Atom: &pat}, nil
 }
@@ -745,10 +762,21 @@ func startsPart(word string) bool {
 // The line's own spaces around it do not count.
 func scan(line string) (depth, patterns, end int, inRe bool) {
 	line = strings.TrimSpace(line)
-	glob := false                          // whether the word has a * or ?
+	glob, names := false, 1                // whether the word has a * or ?, and how many names its groups stand for
 	prev, word, colon := byte(0), 0, false // where the word began, and whether not: or the like came last
 	for k := 0; k < len(line); k++ {
 		c := line[k]
+		if n := groupEnd(line, k); n > 0 && !inRe {
+			if glob {
+				patterns -= names
+			}
+			names = min(names*Names(line[k:n]), maxNames)
+			if glob = glob || strings.ContainsAny(line[k:n], "*?"); glob {
+				patterns += names
+			}
+			k, prev = n-1, ')'
+			continue
+		}
 		switch {
 		case inRe:
 			switch c {
@@ -762,7 +790,7 @@ func scan(line string) (depth, patterns, end int, inRe bool) {
 			patterns++
 		case (c == '*' || c == '?') && !glob:
 			glob = true
-			patterns++
+			patterns += names
 		case c == '#' && (k == 0 || line[k-1] == ' '):
 			return depth, patterns, k, false
 		case c == '(':
@@ -776,7 +804,7 @@ func scan(line string) (depth, patterns, end int, inRe bool) {
 			prev = c
 		}
 		if strings.IndexByte("(),;: \t", c) >= 0 {
-			word, glob = k+1, false
+			word, glob, names = k+1, false, 1
 		}
 	}
 	return depth, patterns, len(line), inRe

@@ -41,7 +41,10 @@ func docExamples(doc string) (out []docExample) {
 		}
 		col := 1
 		for n := 0; i < len(lines) && strings.HasPrefix(lines[i], "|"); i, n = i+1, n+1 {
-			cells := strings.Split(lines[i], "|")
+			cells := strings.Split(strings.ReplaceAll(lines[i], `\|`, "\x00"), "|") // \| is a | in a table
+			for k := range cells {
+				cells[k] = strings.ReplaceAll(cells[k], "\x00", "|")
+			}
 			if n == 0 {
 				for k, c := range cells {
 					if strings.TrimSpace(c) == "Example" {

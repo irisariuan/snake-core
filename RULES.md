@@ -74,9 +74,16 @@ behind a command, in an expression and in MITM rules.
 | `**.example.com` | wildcard | `**` is any text, dots too |
 | `cdn-?.example.com` | wildcard | `?` is one character, not a dot |
 | `~ads` | keyword | every name that contains "ads" |
+| `(a.example\|b.example)` | group | each of these names, as if it stood alone |
+| `=(www\|api).example.com` | group | the same for a part of a name: `=www.example.com` and `=api.example.com` |
 | `/^cdn\d+\./` | regular expression | every name that it matches |
 | `re:^cdn\d+\.` | regular expression | the same, but not inside an expression |
 | `!example.com` | exclusion | leave it out; works with every form above |
+
+**Groups.** `(` `|` `)` can stand anywhere in a name, several times too, and
+with every form above but regular expressions. One rule can stand for up to 100
+names. Between the names stands `|`, never a comma: `(a.example, b.example)` is
+an [expression](#expressions) in which both have to hold.
 
 Capital letters make no difference. A single word such as `com` is refused
 because it would take everything that ends in it.
@@ -223,6 +230,7 @@ They go behind `drop:`, `route:`, `if:` and in branches. Only sites go in them.
 | `drop:and:(~ads, not:ok.example)` | all of these hold |
 | `drop:not:ok.example` | everything but this |
 | `route:(~cdn, not:ok.example)` | the same as `and:( )` |
+| `drop:(a.example\|b.example)` | a [group](#sites): the same as `or:( )` with these names |
 
 ### If, then, else
 
@@ -314,12 +322,30 @@ and one that ends its side of the connection before the answer may get none.
 | `replace:example.com;text:old;to:new` | puts another text in its place |
 | `remove:example.com;text:old` | takes the text out |
 | `fake[status=404]:example.com/api;body:"not here"` | Snake answers, the site gets nothing |
+| `drop:(a.example\|b.example)/ads` | for several sites; the path goes behind the parentheses |
 | `replace:*;text:old;to:new` | `*` behind a command: every site that other rules open |
+| `drop:**/ads` | `**` behind a command: every site there is |
 
-A command that names a site also opens it. `drop:`, `record:` and `fake:`
+A command that names a site also opens it, and one with `**` opens every site: apps
+that do not accept Snake's certificate may then fail to connect. `!` still leaves
+sites out. One with `*` opens none. `drop:`, `record:` and `fake:`
 without `;text:` are for every request. A `drop:` rule comes before a `fake:`
 one, and of several `fake:` rules the first that fits counts. On a router the
 name of a faked site must have an address; the site may be down.
+
+**Paths.** Every command takes a path behind the site:
+
+<!-- check: mitm -->
+
+| Example | Paths it is for |
+|---|---|
+| `drop:example.com/ads` | `/ads` and all below it, not `/adsense` |
+| `drop:example.com/ads*` | all that begin like this, `/adsense` too |
+| `drop:example.com/a/*/b` | `/a/x/b` and all below it. `*` is any text up to the next `/`, so not `/a/x/y/b` |
+| `drop:example.com/a/**/b` | `/a/x/b` and `/a/x/y/b` too: `**` is any text, with `/` in it. Not `/a/b` |
+| `drop:example.com/**.js` | every path with a part that ends in `.js` |
+
+At the end of a path `*` and `**` mean the same: any text.
 
 More commands:
 
@@ -347,8 +373,14 @@ links and cookies in the answer can name the new path.
 |---|---|---|
 | `rewrite:example.com/v1;to:/v2` | `/v1`, `/v1/a` (not `/v10`) | `/v2`, `/v2/a` |
 | `rewrite:example.com/old*;to:/new*` | `/old`, `/old-a`, `/old/a` | `/new`, `/new-a`, `/new/a` |
+| `rewrite:example.com/a/*/b;to:/c/*/d` | `/a/x/b`, `/a/x/b/1` | `/c/x/d`, `/c/x/d/1` |
+| `rewrite:example.com/a/*/b;to:/c` | `/a/x/b/1` | `/c/1` |
 | `rewrite:example.com;to:/test` | `/a` | `/test/a` |
 | `rewrite:example.com/app;to:/` | `/app/a` | `/a` |
+
+The new path has the same `*` and `**` as the old one, in the same order, and each
+keeps its text; or it has none of those in front of the end. A `*` at the end goes
+with a `*` at the end.
 
 Of several `rewrite:` rules the first that fits counts. All rules are chosen by
 the path that the app asked for: a rule for `example.com/v2` is not for a request
@@ -864,7 +896,9 @@ that have a rule it does not know.
 | Word | Here | There |
 |---|---|---|
 | `drop:` | policy: no connection to the site at all | MITM: single requests, or what contains a text. An app that does not accept Snake's certificate still gets through. |
-| `*` | in a name: any text up to the next dot | alone: every site that other MITM rules open (behind a command), or every site at all (without one, MITM only) |
+| `*` | in a name: any text up to the next dot; in a path: up to the next `/`, or any text at its end | alone: every site that other MITM rules open (behind a command), or every site at all (without one, MITM only) |
+| `**` | in a name or a path: any text | alone: every site |
+| `(` `)` | with `\|`: a group, any of the names | with commas: an expression, all of them hold |
 | `to:` | `redirect`: the site or address to connect to | `replace`: the text to put there, `rewrite`: the new path, or another site with it |
 | `part=` and part | the option `part=`: where in the traffic to look | a part of the rule, such as `;text:` |
 | `route` | the command `route:` | the option `app[route=false]`: this line only gives the tag |
