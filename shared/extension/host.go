@@ -11,8 +11,8 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/irisariuan/snake-core/shared/match"
-	"github.com/irisariuan/snake-core/shared/protobuf"
+	"github.com/irisariuan/snake-hiss/match"
+	"github.com/irisariuan/snake-hiss/protobuf"
 )
 
 const (

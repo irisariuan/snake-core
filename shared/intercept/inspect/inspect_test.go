@@ -7,7 +7,7 @@ import (
 	"testing"
 
 	"github.com/irisariuan/snake-core/shared/config"
-	"github.com/irisariuan/snake-core/shared/sitelist"
+	"github.com/irisariuan/snake-hiss/sitelist"
 )
 
 func rule(dir, where, pat, action, repl string, regex bool) config.ContentRule {

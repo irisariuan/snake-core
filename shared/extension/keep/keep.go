@@ -26,7 +26,7 @@ import (
 	"github.com/irisariuan/snake-core/shared/extension"
 	"github.com/irisariuan/snake-core/shared/extension/ask"
 	"github.com/irisariuan/snake-core/shared/extension/worker"
-	"github.com/irisariuan/snake-core/shared/match"
+	"github.com/irisariuan/snake-hiss/match"
 )
 
 // AllowedFile is next to the settings.

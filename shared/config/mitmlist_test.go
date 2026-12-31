@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/irisariuan/snake-core/shared/sitelist"
+	"github.com/irisariuan/snake-hiss/sitelist"
 )
 
 func TestReadMITMList(t *testing.T) {

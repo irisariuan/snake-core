@@ -6,7 +6,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/irisariuan/snake-core/shared/sitelist"
+	"github.com/irisariuan/snake-hiss/sitelist"
 )
 
 // MITM is HTTPS interception: Snake answers this device's connections to
@@ -25,7 +25,7 @@ type MITM struct {
 	// order means nothing.
 	Domains []string `json:"domains,omitempty"`
 	// SiteRules are the sites when the list needs more than Domains can
-	// say: lines of the rule format, as package shared/sitelist reads them.
+	// say: lines of the rule format, as package snake-hiss/sitelist reads them.
 	// A line can also say what is done with the site's traffic.
 	// Validation moves the whole list to the one of the two that it fits.
 	SiteRules []string `json:"site_rules,omitempty"`

@@ -5,7 +5,7 @@ import (
 	"slices"
 
 	"github.com/irisariuan/snake-core/shared/config"
-	"github.com/irisariuan/snake-core/shared/ruleset"
+	"github.com/irisariuan/snake-hiss/ruleset"
 )
 
 // What the rules of one policy do is in package ruleset, which is

@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/irisariuan/snake-core/shared/match"
+	"github.com/irisariuan/snake-hiss/match"
 )
 
 // What extensions get from the network. A script asks and goes on; what

@@ -12,8 +12,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/irisariuan/snake-core/shared/content"
 	"github.com/irisariuan/snake-core/shared/inspect"
+	"github.com/irisariuan/snake-hiss/content"
 )
 
 // HAR 1.2: https://github.com/ahmadnassri/har-spec/blob/master/versions/1.2.md

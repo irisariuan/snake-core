@@ -9,9 +9,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/irisariuan/snake-core/shared/content"
 	"github.com/irisariuan/snake-core/shared/extension"
 	"github.com/irisariuan/snake-core/shared/websock"
+	"github.com/irisariuan/snake-hiss/content"
 )
 
 type fakeSite struct {

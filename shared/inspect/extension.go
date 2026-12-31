@@ -11,9 +11,9 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/irisariuan/snake-core/shared/content"
 	"github.com/irisariuan/snake-core/shared/extension"
-	"github.com/irisariuan/snake-core/shared/protobuf"
+	"github.com/irisariuan/snake-hiss/content"
+	"github.com/irisariuan/snake-hiss/protobuf"
 )
 
 // Extensions asks the extensions of the settings (extension.Host).

@@ -16,7 +16,7 @@ import (
 	"testing"
 
 	"github.com/irisariuan/snake-core/shared/config"
-	"github.com/irisariuan/snake-core/shared/match"
+	"github.com/irisariuan/snake-hiss/match"
 )
 
 // A roundQuestion is one round of a made-up device, as testdata/swift/main.swift

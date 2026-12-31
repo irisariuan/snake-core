@@ -14,7 +14,7 @@ import (
 
 	"modernc.org/quickjs"
 
-	"github.com/irisariuan/snake-core/shared/match"
+	"github.com/irisariuan/snake-hiss/match"
 )
 
 //go:embed prelude.js

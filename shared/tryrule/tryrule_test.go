@@ -9,10 +9,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/irisariuan/snake-core/shared/content"
 	"github.com/irisariuan/snake-core/shared/inspect"
 	"github.com/irisariuan/snake-core/shared/parsed"
-	"github.com/irisariuan/snake-core/shared/sitelist"
+	"github.com/irisariuan/snake-hiss/content"
+	"github.com/irisariuan/snake-hiss/sitelist"
 )
 
 // kept is a hub with one request in it, which went through rules.

@@ -5,8 +5,8 @@ import (
 	"io"
 	"net/http"
 
-	"github.com/irisariuan/snake-core/shared/content"
-	"github.com/irisariuan/snake-core/shared/protobuf"
+	"github.com/irisariuan/snake-hiss/content"
+	"github.com/irisariuan/snake-hiss/protobuf"
 )
 
 // A body that is Protobuf is edited as a text that stands for it (package

@@ -7,7 +7,7 @@ import (
 	"github.com/irisariuan/snake-core/shared/decide"
 	"github.com/irisariuan/snake-core/shared/extension"
 	"github.com/irisariuan/snake-core/shared/extension/ask"
-	"github.com/irisariuan/snake-core/shared/ruleset"
+	"github.com/irisariuan/snake-hiss/ruleset"
 )
 
 // AskExtension asks an extension about a connection (extension.Host.Connection).

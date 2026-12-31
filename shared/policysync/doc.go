@@ -20,7 +20,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/irisariuan/snake-core/shared/match"
+	"github.com/irisariuan/snake-hiss/match"
 )
 
 // Format is raised when an older app would misread the document; such an app

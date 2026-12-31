@@ -10,10 +10,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/irisariuan/snake-core/shared/content"
 	"github.com/irisariuan/snake-core/shared/extension"
-	"github.com/irisariuan/snake-core/shared/protobuf"
 	"github.com/irisariuan/snake-core/shared/websock"
+	"github.com/irisariuan/snake-hiss/content"
+	"github.com/irisariuan/snake-hiss/protobuf"
 )
 
 // Protobuf is kept apart from texts, passes unchanged, and no rule is for it.

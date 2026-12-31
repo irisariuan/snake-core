@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/irisariuan/snake-core/shared/content"
+	"github.com/irisariuan/snake-hiss/content"
 )
 
 func stored(t *testing.T, free *uint64) (*Hub, func() int) {

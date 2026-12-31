@@ -18,11 +18,11 @@ import (
 	"time"
 
 	"github.com/irisariuan/snake-core/shared/config"
-	"github.com/irisariuan/snake-core/shared/content"
 	"github.com/irisariuan/snake-core/shared/inspect"
 	mitm "github.com/irisariuan/snake-core/shared/intercept"
 	"github.com/irisariuan/snake-core/shared/parsed"
-	"github.com/irisariuan/snake-core/shared/sitelist"
+	"github.com/irisariuan/snake-hiss/content"
+	"github.com/irisariuan/snake-hiss/sitelist"
 )
 
 // HTTPS interception (config.MITM, package shared/intercept).
@@ -248,7 +248,7 @@ func mitmRoutes(mux *http.ServeMux, d mitmAPI) {
 		}
 		authority(w, ca)
 	})
-	// For the apps' form of a fake: line (shared/sitelist, fake.go): {"line"}
+	// For the apps' form of a fake: line (snake-hiss/sitelist, fake.go): {"line"}
 	// gives its parts, {"fake"} the line, or in "error" why there is none.
 	mux.HandleFunc("POST /v1/mitm/fake", func(w http.ResponseWriter, r *http.Request) {
 		var q struct {

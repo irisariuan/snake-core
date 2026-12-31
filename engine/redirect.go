@@ -16,7 +16,7 @@ import (
 
 	"github.com/irisariuan/snake-core/shared/config"
 	"github.com/irisariuan/snake-core/shared/decide"
-	"github.com/irisariuan/snake-core/shared/match"
+	"github.com/irisariuan/snake-hiss/match"
 )
 
 // Redirect: rules (decide.Verdict.Redirect): the lookup of the name in front

@@ -24,8 +24,8 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/irisariuan/snake-core/shared/match"
-	"github.com/irisariuan/snake-core/shared/protobuf"
+	"github.com/irisariuan/snake-hiss/match"
+	"github.com/irisariuan/snake-hiss/protobuf"
 )
 
 // The functions that an extension can have. Snake calls no others.

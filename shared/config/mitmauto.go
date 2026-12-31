@@ -5,8 +5,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/irisariuan/snake-core/shared/match"
-	"github.com/irisariuan/snake-core/shared/sitelist"
+	"github.com/irisariuan/snake-hiss/match"
+	"github.com/irisariuan/snake-hiss/sitelist"
 )
 
 // Sites that need interception (Policy.MITMAuto): a redirect: rule shows

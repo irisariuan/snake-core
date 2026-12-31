@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/irisariuan/snake-core/shared/content"
+	"github.com/irisariuan/snake-hiss/content"
 )
 
 // stream is an exchange whose answer the test writes, while an app reads it.

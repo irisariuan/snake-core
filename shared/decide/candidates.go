@@ -2,7 +2,7 @@ package decide
 
 import (
 	"github.com/irisariuan/snake-core/shared/config"
-	"github.com/irisariuan/snake-core/shared/ruleset"
+	"github.com/irisariuan/snake-hiss/ruleset"
 )
 
 // Candidate is a policy that counts for an app's (or on a router, a device's)

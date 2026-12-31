@@ -16,7 +16,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/irisariuan/snake-core/shared/extension"
-	"github.com/irisariuan/snake-core/shared/match"
+	"github.com/irisariuan/snake-hiss/match"
 )
 
 // StorageFile, next to the settings, has the storages of extensions.

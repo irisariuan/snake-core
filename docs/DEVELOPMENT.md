@@ -111,3 +111,11 @@ the wiki.
 
 After a change in `shared/`, the router's pin has to move before routers get it.
 The apps build with the newest `main` and have no pin.
+
+A change in [snake-hiss](https://github.com/irisariuan/snake-hiss) (rules and
+matching sites) gets here when both `go.mod` files name its commit:
+
+```sh
+go get github.com/irisariuan/snake-hiss@main && go mod tidy
+go -C shared get github.com/irisariuan/snake-hiss@main && go -C shared mod tidy
+```

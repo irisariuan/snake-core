@@ -15,9 +15,9 @@ import (
 	"strings"
 
 	"github.com/irisariuan/snake-core/shared/config"
-	"github.com/irisariuan/snake-core/shared/match"
-	"github.com/irisariuan/snake-core/shared/ruleset"
-	"github.com/irisariuan/snake-core/shared/sitelist"
+	"github.com/irisariuan/snake-hiss/match"
+	"github.com/irisariuan/snake-hiss/ruleset"
+	"github.com/irisariuan/snake-hiss/sitelist"
 )
 
 // Flow is a new connection.

@@ -29,8 +29,8 @@ import (
 
 	"github.com/irisariuan/snake-core/shared/config"
 	"github.com/irisariuan/snake-core/shared/mitm"
-	"github.com/irisariuan/snake-core/shared/sitelist"
 	"github.com/irisariuan/snake-core/shared/sni"
+	"github.com/irisariuan/snake-hiss/sitelist"
 )
 
 // echKey makes an ECH key pair and its ECHConfig (draft-ietf-tls-esni /

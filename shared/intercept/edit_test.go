@@ -14,7 +14,7 @@ import (
 	"github.com/irisariuan/snake-core/shared/intercept/inspect"
 )
 
-// The lines of shared/sitelist/edit.go on real connections.
+// The lines of snake-hiss/sitelist/edit.go on real connections.
 func TestEditLines(t *testing.T) {
 	site := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)

@@ -29,8 +29,8 @@ import (
 	"github.com/irisariuan/snake-core/shared/config"
 	"github.com/irisariuan/snake-core/shared/decide"
 	mitm "github.com/irisariuan/snake-core/shared/intercept"
-	"github.com/irisariuan/snake-core/shared/sitelist"
 	"github.com/irisariuan/snake-core/shared/sni"
+	"github.com/irisariuan/snake-hiss/sitelist"
 )
 
 const secure = "203.0.113.10:443" // video.example

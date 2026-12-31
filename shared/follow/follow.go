@@ -47,7 +47,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/irisariuan/snake-core/shared/match"
+	"github.com/irisariuan/snake-hiss/match"
 )
 
 // Path is where the router answers.

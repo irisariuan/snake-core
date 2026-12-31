@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/irisariuan/snake-core/shared/content"
 	"github.com/irisariuan/snake-core/shared/extension"
+	"github.com/irisariuan/snake-hiss/content"
 )
 
 // What came is kept beside what was passed on, only where it was changed, and
