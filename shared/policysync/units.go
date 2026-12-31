@@ -5,6 +5,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/irisariuan/snake-core/shared/config"
 )
 
 // units are the parts of a policy (or an exit, folder, list, profile) that
@@ -22,6 +24,8 @@ var (
 	}
 	// takes are the parts that say which traffic a policy takes.
 	takes = []string{"all_traffic", "apps", "exclude_apps", "domains", "asns", "cidrs", "lists"}
+	// opens are those that say what it opens of that.
+	opens = []string{"mitm", "mitm_lists", "mitm_auto", "content"}
 	tag   = regexp.MustCompile(`(?i)tag=`)
 )
 
@@ -137,6 +141,9 @@ func (u units) goesDirect(exits set) bool {
 	}
 	return false
 }
+
+// inHiss: the rules are in version 2.
+func (u units) inHiss() bool { return config.IsHiss(texts(u["domains"])) }
 
 // usesTags: a site line for a tag of the policy's apps means nothing without
 // them.

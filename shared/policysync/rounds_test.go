@@ -379,8 +379,27 @@ var ruleLines = []string{
 	"a.example", "b.example", "!c.example", "drop:d.example", "redirect:a.example;to:b.example", "app[tag=x]:e.example", "extension:sorter", "extension:guard;is:x",
 	"if:f.example;", "then:route:g.example",
 }
+
+// hissLines are lines of version 2.
+var hissLines = []string{"a.example # a note", "", "b.example -> drop", "!c.example", `extension("sorter") == "x" -> route`, "203.0.113.0/24"}
 var openLines = []string{"x.example", "!y.example", "extension:z.example;run:sorter", "drop:a.example/ads", "*", "**", "drop:**/x"}
 var appRules = []string{"[tag=x]:Safari", "Mail", "[route=false;tag=x]:Chrome", "[tag=y]:Notes"}
+
+// tidyHiss takes out of the policies in version 2 what the core refuses there, as
+// an editor does.
+func tidyHiss(c *config.Config) {
+	for i := range c.Policies {
+		p := &c.Policies[i]
+		if !config.IsHiss(p.Domains) {
+			continue
+		}
+		p.ASNs, p.CIDRs, p.MITM, p.MITMLists, p.MITMAuto, p.Content, p.MITMHeld, p.MITMAgreed = nil, nil, nil, nil, false, nil, false, nil
+		p.Apps = filter(p.Apps, func(a string) bool { return !strings.HasPrefix(a, "[") })
+		if h := p.RulesHere; h != nil {
+			p.RulesHere = &config.RulesHere{Apps: filter(h.Apps, func(a string) bool { return !strings.HasPrefix(a, "[") }), ExcludeApps: h.ExcludeApps}
+		}
+	}
+}
 
 // some of the lines, in their order: some belong together.
 func (r dice) lines(most int, all []string) []string {
@@ -409,6 +428,7 @@ func (w *world) edit(d *device) {
 	if kind == "" {
 		return
 	}
+	tidyHiss(c)
 	if err := c.Validate(); err != nil {
 		w.refused[kind]++
 		*d = was
@@ -480,6 +500,9 @@ func (w *world) do(d *device, c *config.Config) string {
 			p.Enabled = !p.Enabled
 		case 2, 3:
 			p.Domains = w.lines(4, ruleLines)
+			if w.is(30) {
+				p.Domains = append([]string{"@rules 2", ""}, w.some(hissLines...)...)
+			}
 		case 4:
 			p.Apps = w.lines(2, appRules)
 		case 5:

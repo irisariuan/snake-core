@@ -60,6 +60,15 @@ func isNoRule(h config.RulesHere) bool {
 	return len(h.Domains)+len(h.ASNs)+len(h.CIDRs)+len(h.Apps)+len(h.ExcludeApps)+len(h.MITM) == 0
 }
 
+// fitting are those that a policy in version 2 can have.
+func fitting(h config.RulesHere) config.RulesHere {
+	return config.RulesHere{Apps: filter(h.Apps, func(a string) bool { return !strings.HasPrefix(trim(a), "[") }), ExcludeApps: h.ExcludeApps}
+}
+
+func fitsHiss(h config.RulesHere) bool {
+	return len(h.Domains)+len(h.ASNs)+len(h.CIDRs)+len(h.MITM) == 0 && len(fitting(h).Apps) == len(h.Apps)
+}
+
 // partedPolicy is what the policy has here, and the policy as the other devices
 // have it.
 func partedPolicy(p config.Policy) (h config.RulesHere, rest config.Policy) {
@@ -91,12 +100,16 @@ func withoutHere(p config.Policy) config.Policy { _, rest := partedPolicy(p); re
 // addingHere is p, as it came from the other devices, with the lines that was
 // has here. In a MITM tab the first line that fits counts, and of the rules for
 // sites the last one that does, so this device's win. A line that they have by
-// now is everyone's.
+// now is everyone's. In version 2 the rules count together, so of this device's
+// lines only its apps are added there.
 func addingHere(p, was config.Policy) config.Policy {
 	if was.RulesHere == nil {
 		return p
 	}
 	h, old := partedPolicy(was)
+	if config.IsHiss(p.Domains) {
+		h = fitting(h)
+	}
 	var n config.RulesHere
 	n.Domains, p.Domains = added(h.Domains, p.Domains, old.Domains, was.Domains, false, rulesOf, linesOf)
 	n.ASNs, p.ASNs = added(h.ASNs, p.ASNs, old.ASNs, was.ASNs, false, nil, nil)

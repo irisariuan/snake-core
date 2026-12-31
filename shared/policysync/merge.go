@@ -49,6 +49,9 @@ const (
 	// Another device deleted a policy that had rules of this device: they are
 	// kept as Copy, switched off.
 	RulesKept NoticeKind = "rules_kept"
+	// Another device changed the rules of a policy to version 2 (Hiss). Those that
+	// this device had added to them are kept as Copy, switched off.
+	RulesApart NoticeKind = "rules_apart"
 	// On elsewhere, but this device does not sync that.
 	ArrivedOff NoticeKind = "arrived_off"
 )
@@ -348,17 +351,20 @@ func (m *merger) item(base, mine, theirs Fields) mergedItem {
 	// sent out directly must not take what the other added to it. Not by what
 	// only placeExits wrote down.
 	wrote := m.wrote[mine.text("uid")]
+	// Nor do the rules of one version fit what the other device added in the
+	// other one, such as an address or a MITM rule.
+	versions := n.inHiss() != t.inHiss()
 	var about []string
 	for k := range parts {
 		profile, inProfile := strings.CutPrefix(k, "exits/")
-		if slices.Contains(takes, k) || isPlace(k) && (!inProfile || wrote[profile]) {
+		if slices.Contains(takes, k) || versions && slices.Contains(opens, k) || isPlace(k) && (!inProfile || wrote[profile]) {
 			about = append(about, k)
 		}
 	}
 	apart := func(x, y units) bool {
 		return slices.ContainsFunc(about, func(k string) bool { return !same(x[k], b[k]) && !same(x[k], y[k]) })
 	}
-	if apart(n, t) && apart(t, n) && (out.goesDirect(m.direct) || out.usesTags()) {
+	if apart(n, t) && apart(t, n) && (versions || out.goesDirect(m.direct) || out.usesTags()) {
 		for _, k := range about {
 			// An exit given to it here in a profile that says nothing of one
 			// there stays, unless that is what lets the traffic out.
