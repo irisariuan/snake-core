@@ -311,7 +311,7 @@ func (a apply) extensions(c *config.Config) error {
 				continue
 			}
 			if config.IsHiss(p.Domains) {
-				if old.uses(*p) {
+				if old.any(p.Domains, nil) { // a name in its MITM tab is this device's own
 					return fmt.Errorf("the policy %q asks the router's extension %q, and one of this device has the same name: give that one another name", p.Name, x.From.Name)
 				}
 				continue

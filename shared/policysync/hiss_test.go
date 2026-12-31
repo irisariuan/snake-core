@@ -218,3 +218,23 @@ func TestAppHereDoesNotLimitMovedOnes(t *testing.T) {
 		t.Error(r.Notices)
 	}
 }
+
+// A policy without other rules has only its MITM tab in version 2. Rules in version
+// 1 that another device adds do not join it.
+func TestTabInHissDoesNotMix(t *testing.T) {
+	policy := func(key string, lines ...string) *Doc {
+		return &Doc{Policies: []Fields{{"uid": "p", "name": "P", "enabled": true, key: list(lines)}}}
+	}
+	base, tab, rules := policy("mitm", "a.example"), policy("mitm", hissText("a.example")...), policy("domains", "b.example")
+	for _, d := range [][2]*Doc{{tab, rules}, {rules, tab}} {
+		got := Merge{Base: base, Mine: d[0], Theirs: d[1], NewID: func() string { return "new" }}.Do()
+		if len(got.Doc.Policies) != 2 {
+			t.Fatal(got.Doc.Policies)
+		}
+		for _, p := range got.Doc.Policies {
+			if config.IsHiss(p.texts("mitm")) == (p["domains"] != nil) {
+				t.Errorf("a mix: %v", p)
+			}
+		}
+	}
+}

@@ -515,6 +515,9 @@ func (w *world) do(d *device, c *config.Config) string {
 			p.MITMLists = w.some(names(len(c.MITMLists), func(i int) string { return c.MITMLists[i].Name })...)
 		case 9, 10:
 			p.MITM = w.lines(3, openLines)
+			if w.is(30) {
+				p.MITM = append([]string{"@rules 2"}, w.some("a.example -> drop", "!b.example", "c.example", "* -> drop")...)
+			}
 		case 11, 12:
 			p.Exit = w.of(exitIDs()...)
 		case 13:

@@ -62,6 +62,10 @@ func countHere(h config.RulesHere) int {
 	return len(h.Domains) + len(h.ASNs) + len(h.CIDRs) + len(h.Apps) + len(h.ExcludeApps) + len(h.MITM)
 }
 
+// inHiss: the policy's rules are in version 2, or its MITM tab, where it has no
+// other rules.
+func inHiss(p config.Policy) bool { return config.IsHiss(p.Domains) || config.IsHiss(p.MITM) }
+
 // fitting are those that a policy in version 2 can have.
 func fitting(h config.RulesHere) config.RulesHere {
 	return config.RulesHere{Apps: filter(h.Apps, covers), ExcludeApps: h.ExcludeApps}
@@ -72,7 +76,7 @@ func fitting(h config.RulesHere) config.RulesHere {
 // alone would limit all of them to itself.
 func fittingNew(p, was config.Policy) config.RulesHere {
 	h := fitting(rulesHere(was))
-	if !config.IsHiss(was.Domains) && !coversApps(p) {
+	if !inHiss(was) && !coversApps(p) {
 		h.Apps = nil
 	}
 	return h
@@ -116,7 +120,7 @@ func addingHere(p, was config.Policy) config.Policy {
 		return p
 	}
 	h, old := partedPolicy(was)
-	if config.IsHiss(p.Domains) {
+	if inHiss(p) {
 		on := setOf(h.Apps)
 		h = fittingNew(p, was)
 		fits := setOf(h.Apps)
