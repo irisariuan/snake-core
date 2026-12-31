@@ -53,7 +53,8 @@ type Do struct {
 type stmt struct {
 	what   string // rule, if, const, var, fn
 	target *Node
-	out    bool // !TARGET
+	on     *trigger // nil: the one that goes without saying
+	out    bool     // !TARGET
 	do     []*Do
 	name   string
 	params []param
@@ -163,8 +164,9 @@ func (p *parser) stmt(errs *[]error) (*stmt, error) {
 		case "if":
 			p.next()
 			return p.ifs(errs)
-		case "on": // on TRIGGER [TARGET] -> ACTION; without it: on connect
-			return nil, errAt(t, "on, for what starts a rule, is not there yet")
+		case "on":
+			p.next()
+			return p.on()
 		case "const", "var", "fn":
 			p.next()
 			return p.define(t.text)
@@ -184,6 +186,37 @@ func (p *parser) stmt(errs *[]error) (*stmt, error) {
 		}
 		st.do, err = p.actions()
 	}
+	return st, err
+}
+
+// trigger is what starts a rule: on NAME(OF).
+type trigger struct {
+	name string
+	of   *Node // nil: any
+	tok  token
+}
+
+func (p *parser) on() (*stmt, error) {
+	t := p.next()
+	if t.kind != tWord || !nameRe.MatchString(t.text) {
+		return nil, errAt(t, "what starts the rule goes behind on, as in on lookup(example.com) -> ...")
+	}
+	st := &stmt{what: "rule", on: &trigger{name: t.text, tok: t}}
+	var err error
+	if p.is("(") && p.cur().glued {
+		if st.on.of, err = p.group(p.next(), ""); err != nil {
+			return nil, err
+		}
+	}
+	if p.eat("and") {
+		if st.target, err = p.expr(); err != nil {
+			return nil, err
+		}
+	}
+	if !p.eat("->") {
+		return nil, errAt(p.cur(), "behind what starts the rule goes and with a condition, or -> with what to do")
+	}
+	st.do, err = p.actions()
 	return st, err
 }
 

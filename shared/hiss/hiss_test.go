@@ -226,6 +226,42 @@ func TestStages(t *testing.T) {
 	}
 }
 
+func TestTriggers(t *testing.T) {
+	s := must(t, `
+var home = false
+on connect(ads.example) and port == 443 -> drop
+on connect(a.example|b.example) -> drop
+on lookup(switch.example) -> set($home, not $home)
+on lookup(cdn.example) -> route(for: 10m)
+on join("Home") -> set($home, true)
+on leave -> set($home, false)
+!ok.cdn.example
+video.example`, Connections)
+	ask := func(f string, in map[string]*Node) (Value, bool) {
+		if f == "network" {
+			return Yes(in["name"].Value().Text == "Home"), true
+		}
+		return Value{Kind: Number, Num: 443}, true
+	}
+	for _, x := range [][3]string{{"", "ads.example", "drop"}, {"connect", "ads.example", "drop"}, {"lookup", "ads.example", "none"}, {"", "b.example", "drop"},
+		{"", "switch.example", "none"}, {"lookup", "switch.example", "set"}, {"lookup", "a.cdn.example", "route"}, {"lookup", "ok.cdn.example", "out"}, {"", "cdn.example", "none"},
+		{"join", "", "set"}, {"leave", "", "set"}, {"lookup", "video.example", "none"}, {"", "video.example", "route"}} {
+		c := &Case{Trigger: x[0], Ask: ask}
+		if x[1] != "" {
+			c.Names = []string{x[1]}
+		}
+		d := s.Decide(c)
+		got := says(d)
+		if len(d.All) > 0 {
+			got = d.All[0].Do[0].Name
+		}
+		if got != x[2] {
+			t.Errorf("%v: %s", x, got)
+		}
+	}
+	must(t, `on request(shop.example/api) and method == POST -> record`, Interception)
+}
+
 func TestStars(t *testing.T) {
 	policy := must(t, "video.example\n!bank.video.example\n~cdn and not ok.example -> drop\n**.net -> drop\n** -> route", Connections)
 	mitm := must(t, "const mine = *\nfn only(s: site) = $s\nshop.example\nonly(*) -> record\n$mine and method == POST -> drop\n*/ads -> fake(\"\")\n!safe.shop.example", Interception)
@@ -254,7 +290,8 @@ func TestMistakes(t *testing.T) {
 		"block", "com", "ads.example ->", "ads.example -> blok", "a.example b.example", "!a.example -> drop", "a.example and !b.example -> drop",
 		"method == POST -> drop(reply: maybe)", "/news -> drop", `a.example -> drop(reply: "pretend")`, "port == abc -> drop", "a.example -> drop(for: 10)",
 		"const a = $b\nconst b = $a\n$a -> drop", "fn f(x: site) = f($x)\nf(a.example) -> drop", "$nope", "(a.example|port == 1) -> drop", "if a.example {\nb.example",
-		"a.example -> replace(\"a\", \"b\")", `a.example:8080`, "a.example -> set($x, true)", "const drop = a.example", "const on = a.example", "on lookup a.example -> drop", `a.example and port = 1 -> drop`, "not a.example", "}",
+		"a.example -> replace(\"a\", \"b\")", `a.example:8080`, "a.example -> set($x, true)", "const drop = a.example", "const on = a.example", "on lookup a.example -> drop", "on lookup(a.example) -> drop", "on lookup(a.example)", "on nothing(a.example) -> drop", "on join(\"Home\") -> drop",
+		"on lookup(192.0.2.1) -> drop(for: 1m)", "on connect(port == 1) -> drop", "on connect(a.example) or b.example -> drop", "on join(a.example) -> drop", "on connect(a.example) -> drop\na.example -> route", "on every(5m) -> drop", `a.example and port = 1 -> drop`, "not a.example", "}",
 		"a.example or b.example and port == 443 -> drop", "a.example and b.example -> drop", "a.example and not a.example -> drop", "port == 1 and port == 2 -> drop",
 		"a.example -> drop\na.example -> route", "a.example -> drop, route", "fn f(x) = $x", "fn f(x: site) = $x\nf(\"text\") -> drop", "fn f(x: number) = **.$x and method == $x",
 		"var v = false\na.example -> set($v, \"yes\")", "fn unused(x: text) = -> drop(for: $x)", "time == 5 -> drop",

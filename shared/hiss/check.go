@@ -57,12 +57,28 @@ type Action struct {
 	All  bool
 }
 
+// Trigger is what starts a rule. The first of a place goes without saying:
+// example.com -> drop is on connect(example.com) -> drop.
+type Trigger struct {
+	Name string
+	// Of is what it takes in its parentheses: Target, Site, or Text for the
+	// value of the fact Fact.
+	Of   Kind
+	Fact string
+	// Actions that make sense then; nil: all. Lasting: they need for:, as
+	// there is no connection yet that they could be about.
+	Actions []string
+	Lasting []string
+}
+
 // Place is where rules stand, with what there is to ask for and to do.
 type Place struct {
 	Name    string
 	Default string // the action of a line that has none
-	Facts   []Fact
-	Actions []Action
+	// Triggers: the first is meant when a line names none.
+	Triggers []Trigger
+	Facts    []Fact
+	Actions  []Action
 }
 
 // Limits of what a text can grow to.
@@ -84,9 +100,10 @@ type matcher struct {
 
 // Rule is a rule ready for use.
 type Rule struct {
-	Target *Node
-	Out    bool
-	Do     []*Do
+	Trigger string
+	Target  *Node
+	Out     bool
+	Do      []*Do
 	// Pos and End are where it stands in the text.
 	Pos, End int
 	rank     int
@@ -284,9 +301,15 @@ func (c *checker) rules(list []*stmt, cond *Node) {
 			c.rules(st.body, both(cond, n))
 			c.rules(st.other, both(cond, &Node{Op: OpNot, Kids: []*Node{n}, tok: n.tok}))
 		case "rule":
-			r := &Rule{Out: st.out, Pos: st.pos, End: st.end}
-			n, err := c.expand(st.target, c.consts, 0)
-			if err == nil && len(st.do) == 0 && !st.out && asks(n) {
+			r := &Rule{Out: st.out, Pos: st.pos, End: st.end, Trigger: c.place.Triggers[0].Name}
+			n := &Node{Op: OpAnd, m: &matcher{}} // always
+			var err error
+			if st.target != nil {
+				n, err = c.expand(st.target, c.consts, 0)
+			}
+			if err == nil && st.on != nil {
+				n, err = c.trigger(r, st, n)
+			} else if err == nil && len(st.do) == 0 && !st.out && asks(n) {
 				err = errAt(st.target.tok, "say what to do, as in ... -> %s", c.place.Default)
 			}
 			if err == nil {
@@ -313,7 +336,7 @@ func (c *checker) same(r *Rule) {
 	if r.Out || r.rank == 1<<30 {
 		return
 	}
-	k := key(r.Target)
+	k := r.Trigger + " " + key(r.Target)
 	if o := c.seen[k]; o == nil {
 		c.seen[k] = r
 	} else if c.text(o.Do) != c.text(r.Do) {
@@ -397,6 +420,66 @@ func apart(a, b *Node) bool {
 	return p != q && !strings.HasSuffix(p, "."+q) && !strings.HasSuffix(q, "."+p)
 }
 
+// trigger adds what starts the rule to its condition n.
+func (c *checker) trigger(r *Rule, st *stmt, n *Node) (*Node, error) {
+	on := st.on
+	i := slices.IndexFunc(c.place.Triggers, func(t Trigger) bool { return t.Name == on.name })
+	if i < 0 {
+		return nil, errAt(on.tok, "nothing here starts with %q (%s)", on.name, join(c.place.Triggers, func(t Trigger) string { return t.Name }))
+	}
+	t := c.place.Triggers[i]
+	r.Trigger = t.Name
+	for _, d := range c.done(st.do) {
+		if t.Actions != nil && !slices.Contains(t.Actions, d.Name) && c.action(d.Name) != nil {
+			return nil, errAt(d.tok, "on %s there is nothing to %s (%s)", t.Name, d.Name, strings.Join(t.Actions, ", "))
+		}
+		if slices.Contains(t.Lasting, d.Name) && !slices.ContainsFunc(d.Args, func(a Arg) bool { return a.Name == "for" }) {
+			return nil, errAt(d.tok, "on %s there is no connection yet: say how long, as in %s(for: 10m)", t.Name, d.Name)
+		}
+	}
+	if on.of == nil {
+		return n, nil
+	}
+	if t.Of == Text {
+		of, err := c.expand(&Node{Op: OpFact, Text: t.Fact, Args: []Arg{{"", on.of}}, tok: on.of.tok}, c.consts, 0)
+		if err != nil {
+			return nil, err
+		}
+		return both(of, n), nil
+	}
+	of, err := c.expand(on.of, c.consts, 0)
+	if err != nil {
+		return nil, err
+	}
+	if !only(of, t.Of == Target) {
+		return nil, errAt(on.of.tok, "in the parentheses of %s go only sites: conditions go behind it with and", t.Name)
+	}
+	return both(of, n), nil
+}
+
+// done are the actions with those in functions.
+func (c *checker) done(do []*Do) (out []*Do) {
+	for _, d := range do {
+		if fn := c.fns[d.Name]; fn != nil {
+			out = append(out, fn.do...)
+			continue
+		}
+		out = append(out, d)
+	}
+	return out
+}
+
+// only: there are only sites in it, or addresses too.
+func only(n *Node, addrs bool) bool {
+	switch n.Op {
+	case OpAnd, OpOr, OpNot:
+		return !slices.ContainsFunc(n.Kids, func(k *Node) bool { return !only(k, addrs) })
+	case OpAddr, OpNet:
+		return addrs
+	}
+	return n.Op == OpSite
+}
+
 // asks: there is no site, address or app in it, only a question: method == POST
 // alone on a line is rather a line that is not finished.
 func asks(n *Node) bool {
@@ -414,6 +497,9 @@ func asks(n *Node) bool {
 func both(a, b *Node) *Node {
 	if a == nil {
 		return b
+	}
+	if b.Op == OpAnd && len(b.Kids) == 0 { // always
+		return a
 	}
 	return &Node{Op: OpAnd, Kids: []*Node{a, b}, tok: b.tok}
 }

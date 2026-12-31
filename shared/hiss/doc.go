@@ -2,6 +2,7 @@
 // place that has rules (a policy's connections, HTTPS interception, lists).
 //
 //	TARGET                    the place's own action: route, or inspect
+//	on TRIGGER(TARGET) -> ACTION(...)   the same, started by something else
 //	!TARGET                   leave it out, whatever else says
 //	TARGET -> ACTION(...)     do this with it
 //	if CONDITION { ... } else { ... }

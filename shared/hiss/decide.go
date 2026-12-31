@@ -20,6 +20,8 @@ const (
 
 // Case is what the rules are asked about.
 type Case struct {
+	// Trigger is what happened; "": what the place's rules mean without one.
+	Trigger string
 	// Names of the destination: the one asked for, then those it is an alias of.
 	Names []string
 	Addr  netip.Addr
@@ -249,8 +251,15 @@ func (d *Decision) Sure() bool {
 
 // Decide asks the rules.
 func (s *Set) Decide(c *Case) (d Decision) {
+	what := c.Trigger
+	if what == "" {
+		what = s.place.Triggers[0].Name
+	}
 	for _, i := range s.index.near(c.Names) {
 		r := s.Rules[i]
+		if r.Trigger != what && !(r.Out && r.Trigger == s.place.Triggers[0].Name) { // ! counts for all of them
+			continue
+		}
 		switch s.fits(r, c) {
 		case No:
 		case Maybe:

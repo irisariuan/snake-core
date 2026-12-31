@@ -3,17 +3,49 @@
 The language of today stays as version 1. Every example here is read by
 `doc_test.go`, so it is a rule that works.
 
-## One shape
+## One shape: trigger -> action
 
 ```
- TARGET                          ->  ACTION
- example.com and port == 443     ->  drop(reply: pretend)
- ─────┬───── ─┬─ ─────┬─────         ─┬── ───────┬──────
-     site    and    condition       action    argument
+ on connect(example.com) and port == 443  ->  drop(reply: pretend)
+ ───────────┬─────────── ───────┬───────      ─┬── ───────┬──────
+         trigger            condition        action    argument
+```
+
+Most rules start when an app connects, so that goes without saying: a site alone
+is short for `on connect(...)`, or for `on request(...)` in the MITM tab.
+
+<!-- check: connections -->
+
+```
+example.com and port == 443 -> drop        # the same rule, short
 ```
 
 Without `->` a line does what its place is for: a policy routes the site, the
-MITM tab opens it. `!` in front of a line leaves the site out.
+MITM tab opens it. `!` in front of a line leaves the site out, for every trigger.
+
+### Triggers
+
+| Trigger | It starts when | What can be done |
+|---|---|---|
+| `on connect(SITE)` | an app connects; meant when a policy rule names none | everything |
+| `on lookup(SITE)` | an app looks the name up | `set`; `route` and `drop` with `for:` |
+| `on join("NAME")`, `on leave("NAME")` | the device changes its network; without a name: any network | `set` |
+| `on request(SITE)` | a request is sent; meant when a MITM rule names none | everything in the MITM tab |
+
+An answer has no trigger of its own: a rule that asks for `status` or
+`response_body` waits for it. A trigger by the clock is not decided yet.
+
+<!-- check: connections -->
+
+```
+var home = false
+
+on join("Home")  -> set($home, true)
+on leave("Home") -> set($home, false)
+
+on lookup(cdn.example) -> route(for: 10m)
+on connect(nas.example) and not $home -> drop
+```
 
 ## Version 1 and 2 side by side
 
@@ -33,6 +65,7 @@ MITM tab opens it. `!` in front of a line leaves the site out.
 | `redirect:old.example;to:new.example` | `old.example -> redirect(new.example)` |
 | `route[ttl=10m]:cdn.example` | `cdn.example -> route(for: 10m)` |
 | `route[matchReverseDNS=true]:**.example.com` | `**.example.com -> route(reverse_dns: true)` |
+| `route[ttl=10m;onlookup=true]:cdn.example` | `on lookup(cdn.example) -> route(for: 10m)` |
 | `cidr:203.0.113.0/24` | `203.0.113.0/24` |
 | `drop:asn:13335` | `AS13335 -> drop` |
 | `app:name:curl` | `app("curl")` |
@@ -130,8 +163,8 @@ changes while Snake runs, for each device, and stays of the type it began with:
 ```
 var guests = false
 
-switch.example -> set($guests, not $guests)    # each lookup switches it
-door.example   -> set($guests, true, for: 2h)
+on lookup(switch.example) -> set($guests, not $guests)    # each lookup switches it
+door.example -> set($guests, true, for: 2h)
 
 if $guests {
   bank.example -> drop

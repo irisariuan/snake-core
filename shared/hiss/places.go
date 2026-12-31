@@ -28,13 +28,18 @@ var set = Action{Name: "set", All: true, Params: []Param{
 func lasting(more ...Param) []Param {
 	return append(more,
 		Param{Name: "for", Kind: Long, Named: true},
-		Param{Name: "from", Kind: Word, Named: true, Words: []string{"lookup", "last_use"}},
 		Param{Name: "share", Kind: Any, Named: true})
 }
 
 // Connections are the rules of a policy.
 var Connections = &Place{
 	Name: "connections", Default: "route",
+	Triggers: []Trigger{
+		{Name: "connect", Of: Target},
+		{Name: "lookup", Of: Site, Actions: []string{"route", "drop", "set"}, Lasting: []string{"route", "drop"}},
+		{Name: "join", Of: Text, Fact: "network", Actions: []string{"set"}},
+		{Name: "leave", Of: Text, Fact: "network", Actions: []string{"set"}},
+	},
 	Facts: append([]Fact{{Name: "extension", Kind: Text, Params: []Param{{Name: "name", Kind: Text, Must: true}, {Name: "on_fail", Kind: Word, Words: []string{"drop"}, Named: true}}}}, connectionFacts...),
 	Actions: []Action{
 		{Name: "drop", Rank: 1, Params: lasting(Param{Name: "reply", Kind: Word, Named: true, Words: []string{"refuse", "pretend"}}, Param{Name: "dns", Kind: Bool, Named: true})},
@@ -51,6 +56,9 @@ func where(must Kind, words []string, name string) Param {
 // Interception are the rules for what is inside of a site's traffic.
 var Interception = &Place{
 	Name: "interception", Default: "inspect",
+	// What the site answers starts nothing of its own: status, response_body
+	// and the like say that a rule waits for it.
+	Triggers: []Trigger{{Name: "request", Of: Target}},
 	Facts: append([]Fact{
 		{Name: "method", Kind: Word},
 		{Name: "status", Kind: Number},
