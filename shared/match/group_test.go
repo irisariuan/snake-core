@@ -104,6 +104,12 @@ func TestOldPatternsInExpressions(t *testing.T) {
 			t.Errorf("%s matches", rule)
 		}
 	}
+	for rule, name := range map[string]string{"drop:(a.com/*|b)": "a.com", "drop:(a.com/x|b)": "a.com", "drop:(a.com:80|b)": "a.com", "drop:and:(~cdn, not:(a.com/*|b))": "cdn.b.com"} {
+		p, err := Parse(rule)
+		if err != nil || p.Mistake() == "" || !p.Match(name) || p.Match("cdn.a.com") != !strings.Contains(rule, "not:") {
+			t.Errorf("%s: %v, mistake %q", rule, err, p.Mistake())
+		}
+	}
 	rule := "if:(~a|b);then:route:c.com"
 	if r, err := ParseRoute(rule); err != nil || r.Mistake() == "" || MistakeIn(rule) == "" {
 		t.Error(r, err)
@@ -120,6 +126,7 @@ func TestGroupSizes(t *testing.T) {
 	for rule, want := range map[string]int{
 		"a.com": 1, "(a.com|b.com)": 2, "*.(a.com|b.com)": 2, "re:(a|b)": 1, "drop:or:(" + ten + ".x.com, " + ten + ten + ".y.com)": 110,
 		"route:or:(*.a.com, b.com)": 1, "drop:/(a|b)/": 1, "/(a|b)/": 1, "drop:(a.com|b.com)": 2,
+		"!/(a|b)/": 1, "!re:(a|b)": 1, "drop:re:(a|b)": 1, "drop[blockdns=1]:re:(a|b)": 1, "session:/(a|b)/": 1, "drop[blockdns=1]:(a.com|b.com)": 2,
 	} {
 		if n := Size(rule); n != want {
 			t.Errorf("%s: %d, want %d", rule, n, want)

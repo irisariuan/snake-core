@@ -101,9 +101,10 @@ type Rule struct {
 	// texts it found; those after that stay as they are, and it is below 0.
 	Spare *atomic.Int64
 
-	re   *regexp.Regexp
-	path *regexp.Regexp // Path, if it has a * in front of its end
-	hold int
+	re    *regexp.Regexp
+	parts []string       // of Path, if it has a * in front of its end
+	path  *regexp.Regexp // the same, to find what the stars stand for
+	hold  int
 	// plain is the pattern in lower case when it is plain ASCII text: a
 	// stream is then searched without the regular expression engine.
 	plain []byte
@@ -121,6 +122,9 @@ func Regexp(pattern string, regex bool) (*regexp.Regexp, error) {
 // take no other. A pattern that matches the empty text is an error.
 func (r Rule) Compile() (*Rule, error) {
 	var err error
+	if innerStar(r.Path) {
+		r.parts = StarParts(strings.TrimRight(r.Path, "*"))
+	}
 	if r.path, err = pathRegexp(r.Path); err != nil {
 		return nil, err
 	}

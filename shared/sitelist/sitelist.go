@@ -327,8 +327,13 @@ const plainCost = 20
 func patternCost(expr string, most int) int {
 	c := 100 + len(expr)
 	if n := match.Names(expr); n > 1 && !written.MatchString(strings.TrimPrefix(expr, "!")) {
-		if strings.ContainsAny(expr, "*?~") {
-			c *= n
+		// Of the site alone: the path is compared once.
+		site := expr
+		if i := strings.IndexByte(strings.Replace(site, "://", "...", 1), '/'); i > 0 {
+			site = site[:i]
+		}
+		if strings.ContainsAny(site, "*?~") {
+			c = (100+len(site))*n + len(expr) - len(site)
 		} else {
 			c += plainCost * n // names, each found without a search
 		}

@@ -233,7 +233,7 @@ func parseRedirect(s string) (Pattern, error) {
 	if err != nil {
 		return p, err
 	}
-	if m := q.Mistake(); m != "" {
+	if m := q.Mistake(); m != "" && q.wrong == "" { // an old pattern with | still loads
 		return p, errors.New(m)
 	}
 	if q.Negate || q.Drop || q.Session {

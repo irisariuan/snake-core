@@ -162,7 +162,7 @@ func TestUnderscoreNames(t *testing.T) {
 // Lines that loaded before there were groups in them still do.
 func TestLoadOldPatterns(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.json")
-	b, _ := json.Marshal(map[string]any{"version": 1, "mode": "isolated", "policies": []any{map[string]any{"id": 1, "name": "p",
+	b, _ := json.Marshal(map[string]any{"version": 1, "mode": "isolated", "policies": []any{map[string]any{"id": 1, "name": "p", "action": "direct",
 		"domains": []string{"drop:(~ads|tracker)", "drop:(*.a.com|b)", "if:(~a|b);then:route:c.com"}}}})
 	if err := os.WriteFile(path, b, 0o600); err != nil {
 		t.Fatal(err)

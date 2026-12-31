@@ -264,6 +264,9 @@ func TestGroupCost(t *testing.T) {
 	if c := Cost("drop:("+strings.Join(names, "|")+")/ads", 1e6); c > 5000 {
 		t.Error("100 plain names cost", c)
 	}
+	if c := Cost("drop:("+strings.Join(names, "|")+")/a/*/b", 1e6); c > 5000 {
+		t.Error("100 plain names with a path cost", c)
+	}
 	if c := Cost("(*."+strings.Join(names, "|*.")+")", 1e6); c < 10_000 {
 		t.Error("100 patterns cost only", c)
 	}

@@ -1,8 +1,10 @@
 package match
 
 import (
+	"errors"
 	"fmt"
 	"net"
+	"regexp"
 	"slices"
 	"strings"
 )
@@ -592,6 +594,22 @@ func (p *exprParser) list(op string) (*Expr, error) {
 	return x, nil
 }
 
+// beforeGroups reads what stands in parentheses as it was read before there
+// were groups: a | was part of the name, or of what is cut off behind a / or :.
+// Saved rules must still load, and do what they did. wrong is said of it; nil:
+// it was refused.
+func beforeGroups(in, wrong string) *Expr {
+	p := &exprParser{s: in}
+	x, err := p.expr()
+	if p.skip(); err != nil || p.i < len(p.s) {
+		return nil
+	}
+	for _, a := range x.All() {
+		a.Atom.wrong = wrong
+	}
+	return x
+}
+
 // Mistake says what is wrong with a rule that parses, as Pattern.Mistake.
 func (r *Route) Mistake() string {
 	all := []*Expr{r.If}
@@ -680,10 +698,13 @@ func (p *exprParser) atom() (*Expr, error) {
 		}
 	}
 	pat, err := Parse(text)
-	if err != nil && HasGroup(text) && strings.ContainsAny(text, "*?~") {
-		// Before there were groups this was read as a pattern that no name has,
-		// and saved ones must still load.
-		return &Expr{Op: "atom", Atom: &Pattern{Raw: text, Kind: Keyword, Value: text, wrong: fmt.Sprintf("%q: %v", text, err)}}, nil
+	if err == nil && pat.wrong != "" {
+		err = errors.New(pat.wrong)
+	}
+	if err != nil && groupEnd(text, 0) == len(text) {
+		if x := beforeGroups(text[1:len(text)-1], fmt.Sprintf("%q: %v", text, err)); x != nil {
+			return x, nil
+		}
 	}
 	if err != nil {
 		addr, _, _ := strings.Cut(text, "/")
@@ -798,11 +819,25 @@ func Patterns(rule string) int {
 // plainNames of a group are about as much as one pattern.
 const plainNames = 5
 
+// commandRe is a command in front of a rule, with its options.
+var commandRe = regexp.MustCompile(`^[A-Za-z]+(\[[^\]]*\])?:`)
+
 // Size is how many rules a line of a policy or list counts for: with groups it
 // is kept as the names that these stand for.
 func Size(rule string) int {
-	if !strings.Contains(rule, "|") || strings.HasPrefix(rule, "/") || strings.HasPrefix(rule, "re:") {
+	if !strings.Contains(rule, "|") {
 		return 1
+	}
+	for rest := rule; ; {
+		rest = strings.TrimSpace(strings.TrimPrefix(rest, "!"))
+		if strings.HasPrefix(rest, "/") || len(rest) > 3 && strings.EqualFold(rest[:3], "re:") {
+			return 1
+		}
+		head := commandRe.FindString(rest)
+		if head == "" {
+			break
+		}
+		rest = rest[len(head):]
 	}
 	_, patterns, names, _, _ := scan(joinLines(rule))
 	if names == 0 && !HasGroup(rule) {

@@ -1,10 +1,12 @@
 package content
 
 import (
+	"math/rand/v2"
 	"net/http"
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestPaths(t *testing.T) {
@@ -83,4 +85,59 @@ func TestArriveSamePage(t *testing.T) {
 			t.Errorf("%s: %s", at, got)
 		}
 	}
+}
+
+// The fast way says the same as the regular expression.
+func TestHasParts(t *testing.T) {
+	rnd := rand.New(rand.NewPCG(1, 2))
+	text := func(from string, n int) string {
+		var b strings.Builder
+		for range rnd.IntN(n) {
+			b.WriteByte(from[rnd.IntN(len(from))])
+		}
+		return b.String()
+	}
+	yes := 0
+	for range 200_000 {
+		pattern := "/" + text("ab/**", 9)
+		if strings.Contains(pattern, "***") || !innerStar(pattern) {
+			continue
+		}
+		r, err := Rule{Action: Replace, Into: new(string), Path: pattern}.Compile()
+		if err != nil {
+			t.Fatal(err)
+		}
+		path := "/" + text("ab/", 12)
+		want := r.path.MatchString(path)
+		if got := r.under(path); got != want {
+			t.Fatalf("%s has %s: %v, want %v", pattern, path, got, want)
+		}
+		if want {
+			yes++
+		}
+	}
+	if yes < 1000 {
+		t.Error("only", yes, "matched")
+	}
+	r, _ := Rule{Action: Replace, Into: new(string), Path: "/" + strings.Repeat("**"+strings.Repeat("a", 60), 8) + "b"}.Compile()
+	long, start := "/"+strings.Repeat("a", 60_000), time.Now()
+	if r.under(long); time.Since(start) > 2*time.Second {
+		t.Error("a long path takes", time.Since(start))
+	}
+}
+
+func BenchmarkHasParts(b *testing.B) {
+	r, _ := Rule{Action: Replace, Into: new(string), Path: "/**" + strings.Repeat("a", 500) + "b"}.Compile()
+	e, _ := Rule{Action: Replace, Into: new(string), Path: "/" + strings.Repeat("**"+strings.Repeat("a", 40), 8) + "b"}.Compile()
+	path := "/" + strings.Repeat("a", 8000)
+	b.Run("one", func(b *testing.B) {
+		for b.Loop() {
+			r.under(path)
+		}
+	})
+	b.Run("eight", func(b *testing.B) {
+		for b.Loop() {
+			e.under(path)
+		}
+	})
 }

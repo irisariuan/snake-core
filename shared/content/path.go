@@ -3,6 +3,7 @@ package content
 import (
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -57,10 +58,51 @@ func StarParts(path string) (out []string) {
 	}
 }
 
+// hasParts reports whether path begins with these parts (StarParts), and has a
+// slash or nothing behind them, or anything if open. It looks at each part once
+// for a path: a list from elsewhere must not be able to make this slow.
+func hasParts(parts []string, path string, open bool) bool {
+	if !strings.HasPrefix(path, parts[0]) {
+		return false
+	}
+	ends := []int{len(parts[0])} // where the parts so far can end, in order
+	for i := 1; i < len(parts); i += 2 {
+		text := parts[i+1]
+		var next []int
+		q := 0 // no place for text between those found and this one
+	from:
+		for _, p := range ends {
+			last := len(path)
+			if parts[i] == "*" {
+				if n := strings.IndexByte(path[p:], '/'); n >= 0 {
+					last = p + n
+				}
+			}
+			for q = max(q, p); q <= last; q++ {
+				n := strings.Index(path[q:], text)
+				if n < 0 {
+					break from
+				}
+				if q += n; q > last {
+					break
+				}
+				next = append(next, q+len(text))
+			}
+			if parts[i] == "**" {
+				break // the first place has all the others
+			}
+		}
+		if ends = next; len(ends) == 0 {
+			return false
+		}
+	}
+	return open || slices.ContainsFunc(ends, func(p int) bool { return p == len(path) || path[p] == '/' })
+}
+
 // under reports whether the rule's path has this one.
 func (r *Rule) under(path string) bool {
-	if r.path != nil {
-		return r.path.MatchString(path)
+	if r.parts != nil {
+		return hasParts(r.parts, path, strings.HasSuffix(r.Path, "*"))
 	}
 	return r.Path == "" || pathUnder(r.Path, path)
 }
@@ -71,6 +113,9 @@ func (r *Rule) cut(path string) (end int, stars [][2]int, ok bool) {
 	if r.path == nil {
 		from, below := strings.CutSuffix(r.Path, "*")
 		return len(from), nil, strings.HasPrefix(path, from) && (below || len(path) == len(from) || path[len(from)] == '/')
+	}
+	if !r.under(path) { // much faster to tell
+		return 0, nil, false
 	}
 	m := r.path.FindStringSubmatchIndex(path)
 	if m == nil {
