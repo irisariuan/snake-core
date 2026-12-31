@@ -193,3 +193,28 @@ func TestDirectKeepsMITMWithItsVersion(t *testing.T) {
 		}
 	}
 }
+
+// A change to version 2 can move the apps into the rules. An app that is only
+// here would then limit them all to itself.
+func TestAppHereDoesNotLimitMovedOnes(t *testing.T) {
+	c := settings()
+	c.Policies = []config.Policy{{ID: 1, UID: "p", Name: "P", Enabled: true, Exit: directID, Apps: []string{"[tag=web]:/Web"}, Domains: []string{"app[tag=web]:a.example"}}}
+	r := roundOf(t, c, State{}, nil)
+	c = clone(r.Config)
+	c.Policies[0].Apps = append(c.Policies[0].Apps, "/Other")
+	c.Policies[0].RulesHere = &config.RulesHere{Apps: []string{"/Other"}}
+	cloud := r.Doc.clone()
+	cloud.Policies[0]["domains"] = list(hissText("app('/Web') and a.example"))
+	delete(cloud.Policies[0], "apps")
+	for range 2 {
+		r = roundOf(t, c, r.Done, cloud)
+		p := r.Config.Policies
+		if len(p) != 2 || len(p[0].Apps) != 0 || p[0].RulesHere != nil || !slices.Equal(p[1].Apps, []string{"/Other"}) || p[1].Enabled || !p[1].OnlyHere {
+			t.Fatalf("%+v", p)
+		}
+		c, cloud = r.Config, r.Doc
+	}
+	if len(r.Notices) != 0 {
+		t.Error(r.Notices)
+	}
+}
