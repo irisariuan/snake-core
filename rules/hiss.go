@@ -3,6 +3,7 @@ package rules
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -155,6 +156,13 @@ func checkHiss(text string, o Options) Result {
 		if run := r.Does("run"); run != nil && run.Arg("extension") != nil && !o.knows(run.Arg("extension").Text) {
 			tell(r.Pos, r.End, noExtension(run.Arg("extension").Text), true)
 		}
+		for _, name := range ruleset.Turns(one) {
+			if n := o.Policies[name]; o.Policies != nil && n == 0 {
+				tell(r.Pos, r.End, fmt.Sprintf("there is no policy %q, so nothing is turned on or off", name), true)
+			} else if n > 1 {
+				tell(r.Pos, r.End, fmt.Sprintf("several policies are called %q, so none of them is turned on or off", name), true)
+			}
+		}
 		one.Walk(func(n *hiss.Node) {
 			if n.Op != hiss.OpFact {
 				return
@@ -177,7 +185,7 @@ func checkHiss(text string, o Options) Result {
 	}
 	if o.Cursor >= 0 {
 		res.Completion = hiss.Complete(text, bytesAt(text, o.Cursor), place,
-			hiss.Known{Sites: o.Recent.Names, Extensions: o.Extensions, Networks: o.Networks, Devices: o.Devices})
+			hiss.Known{Sites: o.Recent.Names, Extensions: o.Extensions, Networks: o.Networks, Policies: slices.Sorted(maps.Keys(o.Policies)), Devices: o.Devices})
 	}
 	return res
 }

@@ -66,6 +66,7 @@ type Core struct {
 	log  *daemon.Log
 	nets atomic.Pointer[[]netip.Prefix] // SetNetworks
 	free atomic.Bool                    // SetMetered(false)
+	zone atomic.Pointer[time.Location]  // SetZone
 	sync *daemon.DeviceSync             // nil: not on this system
 
 	mu   sync.Mutex
@@ -190,9 +191,13 @@ func (c *Core) start(sys platform.System, started func()) (err error) {
 		return err
 	}
 	d.Metered = func() bool { return !c.free.Load() }
+	if z := c.zone.Load(); z != nil {
+		d.SetZone(z)
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	go daemon.WatchSleep(ctx, 2*time.Second, 10*time.Second, d.Woke)
 	go d.WatchHome(ctx)
+	go d.WatchClock(ctx)
 	go d.WatchASN(ctx)
 	go d.WatchHealth(ctx)
 	c.d, c.stop = d, cancel
@@ -251,6 +256,26 @@ func (c *Core) SetOnline(online bool) {
 	c.mu.Unlock()
 	if d != nil {
 		d.SetOnline(online)
+	}
+}
+
+// SetZone tells the core the device's time zone, for rules that go by the time of
+// day: its name (Android: ZoneId.systemDefault().getId(), iPhone:
+// TimeZone.current.identifier) and how many seconds it is ahead of UTC now, for a
+// name that is not known here. Call it before Start, and when the system says that
+// the zone changed. Without it the core goes by UTC, as Go does not know the zone
+// of a phone. It is only kept in memory.
+func (c *Core) SetZone(name string, ahead int32) {
+	z, err := time.LoadLocation(name)
+	if err != nil || name == "" || name == "Local" {
+		z = time.FixedZone(name, int(ahead))
+	}
+	c.zone.Store(z)
+	c.mu.Lock()
+	d := c.d
+	c.mu.Unlock()
+	if d != nil {
+		d.SetZone(z)
 	}
 }
 

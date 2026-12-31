@@ -184,6 +184,7 @@ type Engine struct {
 	// sessions is what the policies' if:, route: and drop[...]: rules
 	// remember between connections.
 	sessions *decide.Sessions
+	zone     atomic.Pointer[time.Location] // SetZone
 	// devNames are names learned from lookups of the snakey server's
 	// devices, one cache per device. They are kept apart so that a
 	// device (which may ask any resolver it likes) cannot change how
@@ -249,7 +250,7 @@ func New(p Platform) *Engine {
 	// share= names a device of this computer's server as device: rules do
 	// (SetDevices). On a phone there are none.
 	sessions.Member = strings.EqualFold
-	return &Engine{
+	e := &Engine{
 		plat:     p,
 		dec:      decide.New(config.Default(), nil),
 		tunnels:  map[string]Tunnel{},
@@ -265,6 +266,39 @@ func New(p Platform) *Engine {
 		udpBuffer:   udpBuffer(runtime.GOOS),
 		setCh:       make(chan struct{}),
 	}
+	sessions.Now = e.Now
+	return e
+}
+
+// SetZone says in which time zone the device is, for rules that go by the time of
+// day. Before that it is what Go found at the start: on phones that is UTC.
+func (e *Engine) SetZone(z *time.Location) { e.zone.Store(z) }
+
+// Now is the time in the device's zone.
+func (e *Engine) Now() time.Time {
+	now := time.Now()
+	if z := e.zone.Load(); z != nil {
+		now = now.In(z)
+	}
+	return now
+}
+
+// Clock lets rules with on time(...) do what is due after from and until to, and
+// gives back which policies they turn on or off, and in which profile.
+func (e *Engine) Clock(from, to time.Time) (turns []decide.Turn, profile int) {
+	e.mu.RLock()
+	dec, at, looking := e.dec, e.placed, e.looking
+	e.mu.RUnlock()
+	return dec.Clock(e.sessions, from, to, at, looking)
+}
+
+// Timed: there are such rules. looking: it is not known yet on which network the
+// device is.
+func (e *Engine) Timed() (some, looking bool) {
+	e.mu.RLock()
+	dec, looking := e.dec, e.looking
+	e.mu.RUnlock()
+	return dec.Timed(), looking
 }
 
 // Sessions is what the policies' rules remember between connections.
