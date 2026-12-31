@@ -299,6 +299,10 @@ func (h *Host) download() {
 		return
 	}
 	now := h.wall()
+	clock := now
+	if h.zone.Load() != nil {
+		clock = h.Here(now)
+	}
 	for _, k := range h.have {
 		if k.id == 0 {
 			continue
@@ -307,7 +311,7 @@ func (h *Host) download() {
 			if !d.flying && !d.next.After(now) {
 				d.flying = true
 				if d.Kind == WishTimer {
-					h.post(k, timerQuestion(d.Name, now.Hour(), now.Minute(), int(now.Weekday())), h.done(k, k.id, d))
+					h.post(k, timerQuestion(d.Name, clock.Hour(), clock.Minute(), int(clock.Weekday())), h.done(k, k.id, d))
 					continue
 				}
 				go h.bring(k, k.id, d, h.carrier, k.life, k.Name)

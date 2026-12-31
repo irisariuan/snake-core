@@ -134,9 +134,15 @@ func (e *Engine) Clock(s *Sessions, from, to time.Time, at string, unplaced bool
 		profile = prof.ID
 	}
 	var all []due
+	seen := map[int]bool{} // one is there once for each of its exits, with the same rules
 	for i := range e.pols {
-		for _, m := range e.pols[i].rules.Due(from, to) {
-			all = append(all, due{&e.pols[i], m})
+		p := &e.pols[i]
+		if seen[p.p.ID] {
+			continue
+		}
+		seen[p.p.ID] = true
+		for _, m := range p.rules.Due(from, to) {
+			all = append(all, due{p, m})
 		}
 	}
 	if len(all) == 0 {
@@ -146,9 +152,12 @@ func (e *Engine) Clock(s *Sessions, from, to time.Time, at string, unplaced bool
 	on, late := map[int]bool{}, map[int]bool{} // late: see offBefore
 	runs := func(p *policy) bool {
 		if v, ok := on[p.p.ID]; ok {
-			return v && p.exitIn(prof)
+			return v
 		}
-		return p.runs(prof)
+		if prof != nil {
+			return prof.Has(p.p.ID)
+		}
+		return p.own
 	}
 	for len(all) > 0 {
 		n := 1

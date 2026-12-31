@@ -224,3 +224,23 @@ func TestClock(t *testing.T) {
 		t.Error(said)
 	}
 }
+
+// A policy that is turned on goes on by the clock, whichever exit it has in the
+// profile.
+func TestClockExits(t *testing.T) {
+	c := config.Default()
+	c.Exits = []config.Exit{{ID: "x"}, {ID: "y"}, {ID: "z"}}
+	for id, line := range []string{`on time(08:00) -> turn_on("b")`, `on time(09:00) -> turn_on("c")`, "a.example -> drop"} {
+		c.Policies = append(c.Policies, config.Policy{ID: id + 1, Name: string(rune('a' + id)), Exit: "x", Domains: []string{"@rules 2", line}})
+	}
+	c.Profiles = []config.Profile{
+		{ID: 1, Name: "p", Policies: []int{1}, Exits: map[int]string{2: "z"}},
+		{ID: 2, Name: "q", Policies: []int{2}, Exits: map[int]string{2: "x"}},
+		{ID: 3, Name: "r", Policies: []int{2}, Exits: map[int]string{2: "y"}},
+	}
+	c.DefaultProfile, c.ProfileSwitches = 1, true
+	day := time.Date(2026, 3, 5, 0, 0, 0, 0, time.UTC)
+	if got, prof := New(c, nil).Clock(NewSessions(), day, day.Add(12*time.Hour), "", false); prof != 1 || !slices.Equal(got, []Turn{{2, true}, {3, true}}) {
+		t.Error(got, prof)
+	}
+}

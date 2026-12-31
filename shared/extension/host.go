@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -75,6 +76,7 @@ type Host struct {
 	// answers again.
 	paused func(name string, problem error)
 	now    func() time.Time
+	zone   atomic.Pointer[time.Location] // SetZone
 
 	bodies *Room
 
@@ -111,6 +113,18 @@ func NewHost(engine Engine, limits Limits, paused func(name string, problem erro
 	h.stores.now = func() time.Time { return h.now() }
 	engine.from(behind{h.stores, h})
 	return h
+}
+
+// SetZone says in which time zone the device is, for the time that extensions are
+// told. Before that it is what Go found at the start: on phones that is UTC.
+func (h *Host) SetZone(z *time.Location) { h.zone.Store(z) }
+
+// Here is a time on the device's clock.
+func (h *Host) Here(t time.Time) time.Time {
+	if z := h.zone.Load(); z != nil {
+		return t.In(z)
+	}
+	return t.Local()
 }
 
 // Set takes the extensions of the settings. One whose code and doors are as
@@ -220,6 +234,9 @@ func (h *Host) Look(name string, c Connection) (Verdict, error) { return h.conne
 
 func (h *Host) connection(name string, c Connection, counts bool) (Verdict, error) {
 	var v Verdict
+	if h.zone.Load() != nil {
+		c.At(h.Here(h.now()))
+	}
 	q := connectionQuestion(c)
 	q.Dry = !counts
 	watched, err := h.ask(name, 0, q, counts, func(r reply, _ bool) (e *Error) {

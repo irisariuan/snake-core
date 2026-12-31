@@ -13,6 +13,7 @@ import (
 	"os"
 	"runtime"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/irisariuan/snake-core/engine"
@@ -35,7 +36,11 @@ type Offline struct {
 	ext *keep.File
 	// Devices hears of what is saved (nil: nobody does).
 	Devices *DeviceSync
+	zone    atomic.Pointer[time.Location] // SetZone
 }
+
+// SetZone says in which time zone the device is, as Daemon.SetZone.
+func (o *Offline) SetZone(z *time.Location) { o.zone.Store(z) }
 
 // settingsMu orders the changes of the settings while nothing is routed: each
 // comes from what the one before saved.
@@ -229,8 +234,13 @@ func (o *Offline) Test(app config.App, name string, dst netip.Addr) (v decide.Ve
 	if name == "" && !dst.IsValid() && !app.Known() {
 		return decide.Verdict{}, fmt.Errorf("give a name, an address or an app")
 	}
+	var s *decide.Sessions
+	if z := o.zone.Load(); z != nil { // for rules in Hiss that ask for the time
+		s = decide.NewSessions()
+		s.Now = func() time.Time { return time.Now().In(z) }
+	}
 	o.withExtensions(func(x *keep.Keeper) {
-		v = testFlow(decide.New(o.Config(), o.asn.prefixes), "", nil, app, name, dst, false, nil, x.Look())
+		v = testFlow(decide.New(o.Config(), o.asn.prefixes), "", s, app, name, dst, false, nil, x.Look())
 	})
 	return v, nil
 }

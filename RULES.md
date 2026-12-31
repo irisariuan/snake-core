@@ -987,10 +987,11 @@ Rules are in version 2 if their first line is `@rules 2`. All others are in vers
 - A policy from a router is meant only if none of your own has the name.
 - If your devices sync the switches of policies too, a rule that turns one off on one
   device does so on all. The clock of each device counts, in its own time zone.
-- Rules that ask for the time go by the time zone of the device. A new one counts
-  within a minute on macOS and Linux, and after a restart of Snake on Windows. On
-  phones it is UTC until the app tells the zone (`SetZone`), which needs its next
-  version.
+- Rules that ask for the time, and extensions that are told it, go by the time zone
+  of the device. A new one counts within a minute on macOS and Linux, and after a
+  restart of Snake on Windows. On phones it is UTC until the app tells the zone
+  (`SetZone`), which needs its next version. `new Date()` in an extension stays UTC
+  there: use the `hour`, `minute` and `weekday` that it is given.
 - On Linux and the iPhone, which app connects is never known: `app("curl")` fits
   nothing there. Elsewhere, if it is not known for a connection, a rule for an app
   that blocks does block. For a lookup it counts as another app.
