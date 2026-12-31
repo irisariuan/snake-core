@@ -42,6 +42,9 @@ type Flow struct {
 	// At is the key of the saved router whose network the device is on,
 	// "" away: each policy's action for that place applies.
 	At string
+	// Unplaced: At is not known yet, as the network was not looked at since it
+	// changed. Only rules in Hiss that ask for the network go by it.
+	Unplaced bool
 	// Lead is the address a redirect: rule leads the flow to, once it is
 	// known: what refuses addresses (leak protection, drop: rules) goes by
 	// it then, not by Dst.
@@ -112,7 +115,8 @@ type Verdict struct {
 	Rule    string `json:"rule,omitempty"`
 	Matched bool   `json:"matched"` // false: no policy matched, the flow goes out directly
 	// Unanswered is the first extension: rule whose extension failed and could
-	// have changed the way ("": none). The flow goes as if it had said no, or
+	// have changed the way ("": none), or a rule in Hiss that asks something that
+	// is not known. The flow goes as if it had said no, or
 	// the more protected way (Perhaps).
 	Unanswered string `json:"unanswered,omitempty"`
 	// Perhaps are the ways into a tunnel or to the router that the extensions
@@ -846,6 +850,15 @@ func (e *Engine) RefusesLookup(f Flow) (Verdict, bool) {
 		case ruleset.Route:
 			if pl.Action != config.ActionBlock {
 				return Verdict{}, false
+			}
+		case ruleset.None:
+			// In Hiss a rule can start with the lookup (on lookup), and so take
+			// the connections that follow.
+			if look := f; p.rules.Hiss() && pl.Action != config.ActionBlock {
+				look.Lookup, look.Dst, look.Network, look.Port = true, netip.Addr{}, "", 0
+				if p.takes(dests, plain, look).What == ruleset.Route {
+					return Verdict{}, false
+				}
 			}
 		case ruleset.Drop:
 			for _, d := range dests {

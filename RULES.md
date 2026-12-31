@@ -955,8 +955,10 @@ Rules are in version 2 if their first line is `@rules 2`. All others are in vers
   version 2 cannot be read from a file or an address.
 - Single rules in version 2 cannot be kept on one device; a whole policy can.
 - `network("Home")` is the network of the saved router with the name Home, and
-  `on join` and `on leave` tell when the device comes there or goes. Other networks
-  are not known yet, so a rule that blocks on one of them blocks everywhere.
+  `on join` and `on leave` tell when the device comes there or goes. `on join` also
+  counts when Snake starts there, but not for a rule that you save while you are
+  there. Other networks are not known yet: a rule that blocks on one of them blocks
+  everywhere, and what one routes may go through the policy everywhere.
 - On Linux and the iPhone, which app connects is never known: `app("curl")` fits
   nothing there. Elsewhere, if it is not known for a connection, a rule for an app
-  that blocks does block.
+  that blocks does block. For a lookup it counts as another app.

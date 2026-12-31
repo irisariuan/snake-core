@@ -162,6 +162,7 @@ func (d *Daemon) CheckHome(ctx context.Context) HomeStatus {
 			at = st.Key
 		}
 		d.eng.SetHome(at, routes)
+		d.eng.HomeKnown(at)
 		d.sendHealthLocked() // another profile's exits may have another fastest tunnel
 		d.setLocalLocked(cfg, home)
 		if was != st.State {
@@ -212,6 +213,9 @@ func (d *Daemon) applyHomeLocked(cfg *config.Config) {
 	}
 	d.home = st
 	d.eng.SetHome(at, routes)
+	if !looked && cfg.RouterMatters() {
+		d.eng.LookingHome()
+	}
 	d.keepAwayLocked(cfg)
 }
 

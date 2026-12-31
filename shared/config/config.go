@@ -345,6 +345,9 @@ func (c *Config) RouterMatters() bool {
 			return true
 		}
 	}
+	if c.asksNetwork() {
+		return true
+	}
 	for _, p := range c.Policies {
 		if p.Exit != "" {
 			continue // its older settings say the same, for every place

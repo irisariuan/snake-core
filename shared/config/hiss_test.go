@@ -90,6 +90,41 @@ func TestHissTexts(t *testing.T) {
 	}
 }
 
+// A list in version 1 does the same for a policy in Hiss, for as long.
+func TestListsKeepSessions(t *testing.T) {
+	c := inHiss(Policy{Domains: []string{"@rules 2", "a.example"}}, RuleList{Name: "l", Domains: []string{"route:b.example", "drop:cidr:2001:db8::/32"}})
+	texts, err := c.HissTexts(c.Policies[0])
+	if err != nil || !strings.Contains(texts[1], "for: 10m") || !strings.Contains(texts[1], "2001:db8::/32 -> drop") {
+		t.Error(texts, err)
+	}
+}
+
+func TestRouterMattersForNetworks(t *testing.T) {
+	for rule, want := range map[string]bool{`a.example and network("Home") -> drop`: true, `on leave("Home") -> set($x, true)`: true, "a.example": false} {
+		c := inHiss(Policy{Domains: []string{"@rules 2", "var x = false", rule}})
+		if c.RouterMatters() != want {
+			t.Errorf("%s: %v", rule, !want)
+		}
+	}
+}
+
+func TestOnlyHereInHiss(t *testing.T) {
+	was := inHiss(Policy{Domains: []string{"@rules 2", "a.example"}, OnlyHere: true})
+	c := inHiss(Policy{Domains: []string{"@rules 2", "a.example"}, OnlyHere: true})
+	c.Policies = append(c.Policies, Policy{ID: 2, Name: "new", Tunnels: []string{"t"}, Domains: []string{"@rules 2", "b.example"}})
+	c.KeepOnlyHere(was)
+	if err := c.Validate(); err != nil || c.Policies[1].RulesHere != nil || !c.Policies[0].OnlyHere {
+		t.Error(err, c.Policies[1].RulesHere)
+	}
+	// Rules that were only here are not told to other devices by a change of version.
+	was = inHiss(Policy{Domains: []string{"a.example", "b.example"}, RulesHere: &RulesHere{Domains: []string{"b.example"}}})
+	c = inHiss(Policy{Domains: []string{"@rules 2", "a.example", "b.example"}})
+	c.KeepOnlyHere(was)
+	if err := c.Validate(); err == nil {
+		t.Error("the mark is gone")
+	}
+}
+
 func TestExtensionsIn(t *testing.T) {
 	for _, lines := range [][]string{{"extension:guard"}, {"@rules 2", `const x = "guard"`, `a.example and extension($x) == "yes" -> route`}} {
 		if got := ExtensionsIn(lines); len(got) != 1 || got[0] != "guard" {

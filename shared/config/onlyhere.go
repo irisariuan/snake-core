@@ -62,6 +62,9 @@ func (p *Policy) markHere(h *RulesHere, was *Policy, all *RulesHere) {
 		// Validate trims the lines.
 		MITM: marked(trimmed(h.MITM), trimmed(all.MITM), trimmed(p.MITM), trimmed(old.MITM)),
 	}
+	if IsHiss(p.Domains) {
+		n.Domains = h.Domains // checkHiss says what to do about them
+	}
 	if !n.empty() {
 		p.RulesHere = n
 	}
@@ -82,6 +85,9 @@ func trimmed(lines []string) []string {
 
 // siteRules joins the lines of a rule that has several.
 func siteRules(lines []string) []string {
+	if IsHiss(lines) {
+		return nil // they count together (checkHiss)
+	}
 	var out []string
 	for _, l := range match.Group(lines) {
 		out = append(out, l.Text)

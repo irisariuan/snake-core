@@ -60,6 +60,7 @@ func TestHissFacts(t *testing.T) {
 		{`a.example and network("Home")`, to(curl, "a.example"), "direct"},
 		{`a.example and not network("Home")`, to(curl, "a.example"), "tunnel"},
 		{`a.example and not network("Home")`, with(to(curl, "a.example"), home), "direct"},
+		{`a.example and network("Home") -> drop`, with(to(curl, "a.example"), func(f *Flow) { f.Unplaced = true }), "block"},
 		{`a.example and network("Office") -> drop`, to(curl, "a.example"), "block"},
 		{`AS64500`, with(to(curl, "a.example"), func(f *Flow) { f.Dst = netip.MustParseAddr("192.0.2.9") }), "tunnel"},
 		// A lookup goes where the connections may, and is of the app that asks.
@@ -110,6 +111,8 @@ func TestHissPolicy(t *testing.T) {
 		{"b.example", "a.example", dot, "block", "leak:dot"},
 		{`app("curl") and b.example`, "a.example", dot, "block", "leak:dot"},
 		{`app("ssh") and b.example`, "a.example", dot, "direct", ""},
+		{"", "a.example", dot, "block", "leak:dot"},
+		{"!b.example", "a.example", dot, "block", "leak:dot"},
 	} {
 		v := hissEngine(t, x.change, strings.Split(x.rules, "\n")...).Decide(flow(x.name))
 		if v.Action != x.want || v.Rule != x.rule {
@@ -147,12 +150,17 @@ func TestHissRemembers(t *testing.T) {
 	e.Joined(s, "", "k")
 	is("a.example", "direct")
 	is("b.example", "direct")
-	e.Looked(s, config.App{}, "", []string{"b.example"}, []netip.Addr{netip.MustParseAddr("203.0.113.1")}, false)
+	e.Looked(s, config.App{}, "", false, []string{"b.example"}, []netip.Addr{netip.MustParseAddr("203.0.113.1")}, false)
 	is("b.example", "tunnel")
 	Prune(s, c)
 	is("b.example", "tunnel")
 	if _, no := e.RefusesLookup(Flow{Names: []string{"c.example"}, Sessions: s}); !no {
 		t.Error("dns: true answers the lookup")
+	}
+	// Its rule for the lookup comes before what another policy says of the name.
+	c.Policies = append(c.Policies, config.Policy{ID: 2, Name: "two", Enabled: true, Tunnels: []string{"tokyo"}, Domains: []string{"@rules 2", "b.example -> drop(dns: true)"}})
+	if _, no := New(c, nil).RefusesLookup(Flow{Names: []string{"b.example"}, Sessions: NewSessions()}); no {
+		t.Error("the lookup that the first policy waits for is refused")
 	}
 	c.Policies[0].Domains = slices.Delete(slices.Clone(c.Policies[0].Domains), 5, 6)
 	Prune(s, c)

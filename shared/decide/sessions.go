@@ -79,9 +79,8 @@ var checkSteps = stepTexts // replaced in tests
 // Flow.At. Which app of this computer asked does not matter: on most
 // systems a service asks for all of them. A device of its server is its
 // own app, and policies that are not for the one who asked stay out.
-// killOnly: as Flow.KillOnly (the other policies are
-// paused).
-func (e *Engine) Looked(s *Sessions, app config.App, at string, names []string, addrs []netip.Addr, killOnly bool) {
+// unplaced and killOnly: as in Flow.
+func (e *Engine) Looked(s *Sessions, app config.App, at string, unplaced bool, names []string, addrs []netip.Addr, killOnly bool) {
 	if len(addrs) == 0 {
 		return
 	}
@@ -100,7 +99,7 @@ func (e *Engine) Looked(s *Sessions, app config.App, at string, names []string, 
 				continue
 			}
 		}
-		p.rules.Looked(p.p.ID, p.flow(Flow{App: app, At: at, Names: names, Lookup: true, Sessions: s}), addrs)
+		p.rules.Looked(p.p.ID, p.flow(Flow{App: app, At: at, Unplaced: unplaced, Names: names, Lookup: true, Sessions: s}), addrs)
 	}
 	s.Changed()
 }

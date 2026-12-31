@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -107,10 +108,22 @@ func converted(lines, taken []string) *convert.Result {
 			return r
 		}
 	}
-	r := convert.Policy(lines, convert.Options{Taken: taken})
+	r := convert.Policy(lines, convert.Options{Taken: taken, Session: ruleset.SessionTTL})
 	kept.keys[kept.next], kept.made[kept.next] = key, &r
 	kept.next = (kept.next + 1) % len(kept.made)
 	return &r
+}
+
+// asksNetwork: rules in Hiss may ask on which network the device is. One rule too
+// many only waits for the answer after a change of the network.
+func (c *Config) asksNetwork() bool {
+	asks := func(lines []string) bool {
+		return IsHiss(lines) && slices.ContainsFunc(lines, func(l string) bool {
+			return strings.Contains(l, "network") || strings.Contains(l, "join") || strings.Contains(l, "leave")
+		})
+	}
+	return slices.ContainsFunc(c.Policies, func(p Policy) bool { return asks(p.Domains) }) ||
+		slices.ContainsFunc(c.RuleLists, func(l RuleList) bool { return asks(l.Domains) })
 }
 
 // ExtensionsIn are the names of the extensions that rules ask, in either version.

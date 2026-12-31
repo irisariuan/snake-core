@@ -36,7 +36,8 @@ func (p *policy) about(f Flow) (some, names bool) {
 		return true, len(p.apps) > 0
 	}
 	some, names = p.rules.About(ruleset.Flow{Facts: p.facts(f)})
-	return some || p.p.AllTraffic, names
+	// Rules that name nobody are for all, also when none of them does anything.
+	return some || p.p.AllTraffic || len(p.known) == 0, names
 }
 
 func (p *policy) isAbout(f Flow) bool { some, _ := p.about(f); return some }
@@ -107,6 +108,9 @@ func (p *policy) facts(f Flow) func(fact string, in map[string]*hiss.Node) (hiss
 		case "network":
 			// On the network of a saved router it has that name. Of others only
 			// this is known: they are none of those.
+			if f.Unplaced {
+				return v, false
+			}
 			name := in["name"].Value().Text
 			if f.At != "" && p.e.routerName[f.At] == name {
 				return hiss.Yes(true), true
