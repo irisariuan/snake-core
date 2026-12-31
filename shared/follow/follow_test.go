@@ -251,6 +251,10 @@ func TestExtensionsOnTheWay(t *testing.T) {
 	if s := plain.Sent(); len(s.Policies) != 1 || s.Scripted != nil || s.Order != nil || s.Extensions != nil {
 		t.Errorf("%+v", s)
 	}
+	inHiss := Policies{Policies: []Policy{{ID: 4, Domains: []string{"@rules 2", `extension("x") -> route`}}}, Extensions: []Extension{{"x", "code"}}}
+	if s := inHiss.Sent(); !reflect.DeepEqual(s, inHiss) || !reflect.DeepEqual(s.Whole(), inHiss) {
+		t.Error(s)
+	}
 	p := Policies{Others: 1, Extensions: []Extension{{"x", "code"}}, Policies: []Policy{
 		{ID: 9, Domains: []string{"!b.example", "extension:x"}},
 		{ID: 2, Domains: []string{"a.example"}},
