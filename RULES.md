@@ -951,8 +951,11 @@ Rules are in version 2 if their first line is `@rules 2`. All others are in vers
 - In version 2, addresses and network numbers stand among the rules (`10.0.0.0/8`,
   `AS13335`). The apps that a policy is for can still be chosen beside its rules.
   Then the rules, those for single apps too, count for these apps only.
-- HTTPS interception does not work yet for a policy in version 2, and a list in
-  version 2 cannot be read from a file or an address.
+- HTTPS interception does not work yet for a policy in version 2.
+- A list in version 2 that is read from a file or an address counts as a whole: with
+  a mistake in it, it is not used, and nothing is left out.
+- The apps can convert rules from version 1 (`POST /v1/rules/convert`). A rule that
+  has no form in version 2 then is only a comment, and the answer names it.
 - Single rules in version 2 cannot be kept on one device; a whole policy can.
 - `network("Home")` is the network of the saved router with the name Home, and
   `on join` and `on leave` tell when the device comes there or goes. `on join` also

@@ -145,7 +145,7 @@ func checkHissText(text string) error {
 		}
 		return errs[0]
 	}
-	return hissApps(d.Set(), func(string, []AppRule) {})
+	return CheckHissApps(d.Set())
 }
 
 var errInHiss = errors.New("in version 2 addresses and networks stand among the rules, as 10.0.0.0/8 or AS13335: move them there")
@@ -195,6 +195,9 @@ func hissApps(s *hiss.Set, f func(key string, all []AppRule)) (err error) {
 	})
 	return err
 }
+
+// CheckHissApps says what is wrong with an app(...), device(...) or group(...).
+func CheckHissApps(s *hiss.Set) error { return hissApps(s, func(string, []AppRule) {}) }
 
 // HissApps are the apps, devices and groups that rules in Hiss name, by AppKey.
 func HissApps(s *hiss.Set) map[string][]AppRule {

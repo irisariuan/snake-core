@@ -86,9 +86,9 @@ func (e *Engine) Joined(s *Sessions, from, to string) {
 	s.Changed()
 }
 
-// noApps: here it is never known which app of this device connects (RULES.md,
+// NoApps: here it is never known which app of this device connects (RULES.md,
 // "Where each rule works").
-var noApps = runtime.GOOS == "ios" || runtime.GOOS == "linux"
+var NoApps = runtime.GOOS == "ios" || runtime.GOOS == "linux"
 
 // facts tells rules in Hiss about a flow. ok false: that is not known, and then
 // what blocks does and nothing else is opened. What can never be known here is a
@@ -99,7 +99,7 @@ func (p *policy) facts(f Flow) func(fact string, in map[string]*hiss.Node) (hiss
 		case "app":
 			// As for the apps of a policy, a lookup is of the app that asks, if
 			// that is known.
-			if !f.App.Known() && !f.Lookup && !noApps {
+			if !f.App.Known() && !f.Lookup && !NoApps {
 				return v, false
 			}
 			return hiss.Yes(f.App.Device == "" && p.is(fact, in, f.App)), true
