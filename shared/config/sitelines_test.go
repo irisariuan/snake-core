@@ -175,7 +175,7 @@ func TestLoadOldPatterns(t *testing.T) {
 // A file from before "*" and "**" differed keeps its meaning, once.
 func TestLoadStars(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "c.json")
-	b := `{"quoted_sites":true,"policies":[{"id":1,"name":"p","action":"direct","domains":["a.test"],"mitm":["*","drop:**/x"],"mitm_lists":["L"],"mitm_held":true,"mitm_agreed":{"lines":["*"]}}],"mitm_lists":[{"name":"L","lines":["* # all"]}]}`
+	b := `{"quoted_sites":true,"policies":[{"id":1,"name":"p","action":"direct","domains":["a.test"],"mitm":["*","drop:**/x"],"mitm_lists":["L"],"mitm_held":true,"mitm_agreed":{"lines":["*"]},"rules_here":{"mitm":["*","drop:**/x"]}}],"mitm_lists":[{"name":"L","lines":["* # all"]}]}`
 	if err := os.WriteFile(path, []byte(b), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -184,7 +184,7 @@ func TestLoadStars(t *testing.T) {
 		t.Fatal(err)
 	}
 	p := c.Policies[0]
-	if !slices.Equal(p.MITM, []string{"**", "drop:*/x"}) || !slices.Equal(p.MITMAgreed.Lines, []string{"**"}) || c.MITMLists[0].Lines[0] != "** # all" || c.NamedStars {
+	if !slices.Equal(p.MITM, []string{"**", "drop:*/x"}) || !slices.Equal(p.MITMAgreed.Lines, []string{"**"}) || c.MITMLists[0].Lines[0] != "** # all" || c.NamedStars || p.RulesHere == nil || len(p.RulesHere.MITM) != 2 {
 		t.Fatalf("%+v %+v", p, c.MITMLists)
 	}
 	c.Policies[0].MITM = []string{"*", "drop:**/x"}

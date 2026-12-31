@@ -45,6 +45,7 @@ import (
 
 	"github.com/irisariuan/snake-core/shared/config"
 	"github.com/irisariuan/snake-core/shared/intercept/inspect"
+	"github.com/irisariuan/snake-core/shared/match"
 	"github.com/irisariuan/snake-core/shared/mitm"
 	"github.com/irisariuan/snake-core/shared/sitelist"
 )
@@ -344,8 +345,13 @@ func (m *Proxy) Configure(c config.MITM, policies map[int]config.Intercept) erro
 		m.mu.Unlock()
 	}
 	now := &settings{MITM: c, policies: map[int]list{}}
+	named := map[int]*match.Set{} // by the policy: both its lists have the same
 	for id, p := range policies {
-		l := sitelist.CompileFor(p.Lines, p.Sites)
+		own := max(id, -id)
+		if named[own] == nil && sitelist.HasNamed(p.Lines) {
+			named[own] = sitelist.Named(p.Sites)
+		}
+		l := sitelist.CompileWith(p.Lines, named[own])
 		now.policies[id] = list{l, inspect.Compile(p.Content, l.Actions)}
 		now.anywhere = now.anywhere || l.Any()
 	}

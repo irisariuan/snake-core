@@ -74,6 +74,13 @@ func (c *Config) upgradeStars() {
 			lines = append(lines, &l.Lines[k])
 		}
 	}
+	for _, p := range c.Policies {
+		if p.RulesHere != nil { // which names lines by their text
+			for i := range p.RulesHere.MITM {
+				lines = append(lines, &p.RulesHere.MITM[i])
+			}
+		}
+	}
 	for _, l := range lines {
 		*l = sitelist.UpgradeStars(*l)
 	}

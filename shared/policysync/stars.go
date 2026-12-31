@@ -1,6 +1,7 @@
 package policysync
 
 import (
+	"maps"
 	"slices"
 
 	"github.com/irisariuan/snake-core/shared/sitelist"
@@ -52,19 +53,35 @@ func (d *Doc) upgraded() *Doc {
 // upgraded is the state with the same done to what the devices shared last, or
 // it would look as if the person had changed these rules here.
 func (s State) upgraded() State {
-	if s.Base == nil || s.Base.Format != Format || s.Local == nil {
+	if s.Base == nil || s.Base.Format != Format {
 		return s
 	}
-	base, local := s.Base.clone(), s.Local.clone()
-	base.starred(func(k kind, x Fields, key string, lines []string) {
-		upgradeStars(x, key, lines)
-		if i := find(*local.list(k), k.key(), x.text(k.key())); i >= 0 {
-			mine := (*local.list(k))[i]
-			if l := mine.texts(key); len(l) > 0 {
-				upgradeStars(mine, key, l)
+	base := s.Base.upgraded()
+	if s.Local != nil {
+		local := s.Local.clone()
+		s.Base.starred(func(k kind, x Fields, key string, _ []string) {
+			if i := find(*local.list(k), k.key(), x.text(k.key())); i >= 0 {
+				mine := (*local.list(k))[i]
+				if l := mine.texts(key); len(l) > 0 {
+					upgradeStars(mine, key, l)
+				}
 			}
+		})
+		s.Local = local
+	}
+	s.Base = base
+	if s.Held != nil {
+		held := make(map[string]Held, len(s.Held))
+		for u, h := range s.Held {
+			for _, f := range []*Fields{&h.Doc, &h.Local} {
+				if l := f.texts("mitm"); slices.ContainsFunc(l, sitelist.NewStars) {
+					*f = maps.Clone(*f)
+					upgradeStars(*f, "mitm", l)
+				}
+			}
+			held[u] = h
 		}
-	})
-	s.Base, s.Local = base, local
+		s.Held = held
+	}
 	return s
 }

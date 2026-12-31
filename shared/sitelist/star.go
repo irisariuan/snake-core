@@ -1,7 +1,6 @@
 package sitelist
 
 import (
-	"regexp"
 	"slices"
 	"strings"
 
@@ -16,24 +15,27 @@ import (
 // everywhere is the line for every site there is.
 const everywhere = "**"
 
-var (
-	loneStar = regexp.MustCompile(`^(\s*)\*(\s*|\s+#.*)$`)
-	// The site of a command, behind its options, which can have values in
-	// quotation marks. SnakeKit has the same expression (SyncStars.swift).
-	starsBehind = regexp.MustCompile(`(?i)^(\s*[a-z]+(?:\[(?:[^\]"'\\]|\\.|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')*\])?\s*:\s*(?:https?://)?)\*\*(\s*(?:[/;].*)?|\s+#.*)$`)
-)
+// isLone reports whether a line is only s, but for a comment.
+func isLone(line, s string) bool { return match.StripComment(line) == s }
 
 // UpgradeStars writes a line from before "*" and "**" differed as it is written
 // now. A line that is not from then would change its meaning: only the caller
-// knows. Any other line stays the same.
+// knows. Any other line stays the same. SnakeKit has it too (SyncStars.swift).
 func UpgradeStars(line string) string {
 	if !strings.Contains(line, "*") {
 		return line
 	}
-	if m := loneStar.FindStringSubmatch(line); m != nil {
-		return m[1] + everywhere + m[2]
+	if isLone(line, All) {
+		return strings.Replace(line, All, everywhere, 1)
 	}
-	return starsBehind.ReplaceAllString(line, "${1}*${2}")
+	p, ok, err := Cut(line)
+	if !ok || err != nil || p.Verb == "" {
+		return line
+	}
+	if site, _ := splitPath(p.Where.in(line)); site != everywhere {
+		return line
+	}
+	return line[:p.Where.From] + strings.Replace(p.Where.in(line), everywhere, All, 1) + line[p.Where.To:]
 }
 
 // NewStars reports whether a line means something else to an older version,
@@ -43,12 +45,12 @@ func NewStars(line string) bool { return UpgradeStars(line) != line }
 // Everywhere are the lines for a place that no policy's rules belong to: there
 // "*" is every site too.
 func Everywhere(lines []string) []string {
-	if !slices.ContainsFunc(lines, loneStar.MatchString) {
+	if !HasNamed(lines) {
 		return lines
 	}
 	out := slices.Clone(lines)
 	for i, l := range out {
-		if loneStar.MatchString(l) {
+		if isLone(l, All) {
 			out[i] = UpgradeStars(l)
 		}
 	}
@@ -56,21 +58,31 @@ func Everywhere(lines []string) []string {
 }
 
 // HasNamed reports whether one of the lines is "*".
-func HasNamed(lines []string) bool { return slices.ContainsFunc(lines, loneStar.MatchString) }
+func HasNamed(lines []string) bool {
+	return slices.ContainsFunc(lines, func(l string) bool { return isLone(l, All) })
+}
 
 // CompileFor is Compile for the lines of a policy whose rules for sites are
 // sites (config.Config.NamedSites).
 func CompileFor(lines, sites []string) *List {
+	if !HasNamed(lines) {
+		return Compile(nil, lines)
+	}
+	return CompileWith(lines, Named(sites))
+}
+
+// CompileWith is CompileFor with the rules compiled: several lists can share them.
+func CompileWith(lines []string, sites *match.Set) *List {
 	l := Compile(nil, lines)
 	if !l.shut && HasNamed(lines) {
-		l.named = named(sites)
+		l.named = sites
 	}
 	return l
 }
 
-// named are the sites that a policy's rules name to take them, or to lead them
+// Named are the sites that a policy's rules name to take them, or to lead them
 // elsewhere: not those they block, leave out, or only ask about (if:).
-func named(rules []string) *match.Set {
+func Named(rules []string) *match.Set {
 	s := &match.Set{}
 	for _, rule := range match.Lines(rules) {
 		if match.IsRoute(rule) {

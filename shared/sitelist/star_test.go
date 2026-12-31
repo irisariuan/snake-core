@@ -8,7 +8,12 @@ func TestUpgradeStars(t *testing.T) {
 		"drop:**": "drop:*", "drop:**/x": "drop:*/x", "drop: ** ;text:x": "drop: * ;text:x", "Record:**": "Record:*", "drop:https://**/x": "drop:https://*/x",
 		`replace[in=upload;part=body]:**/a;text:"**";to:b`: `replace[in=upload;part=body]:*/a;text:"**";to:b`, `drop[param="a]:**"]:**/x`: `drop[param="a]:**"]:*/x`,
 		`drop[param="a]:**/"]:a.test`: `drop[param="a]:**/"]:a.test`, "drop:** # x": "drop:* # x", "drop:*": "drop:*", "drop:*/a/**/b": "drop:*/a/**/b", "drop:**.com": "drop:**.com", "drop:!**": "drop:!**",
+		"drop[param=a'b]:**/x": "drop[param=a'b]:*/x", "drop:https:// **/x": "drop:https:// */x", "drop:\u00a0**\u00a0;text:x": "drop:\u00a0*\u00a0;text:x", "\u00a0*": "\u00a0**", "drop:/**/": "drop:/**/",
+		"drop[param=a[b]]:**/x": "drop[param=a[b]]:*/x", "route:**": "route:**",
 	} {
+		if l, err := Read(want); err == nil && l.Action != nil && want != line && !l.Action.Global {
+			t.Errorf("%q still opens every site", want)
+		}
 		if got := UpgradeStars(line); got != want || NewStars(line) != (got != line) {
 			t.Errorf("%q: %q, want %q", line, got, want)
 		}

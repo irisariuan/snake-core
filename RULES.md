@@ -332,7 +332,9 @@ and one that ends its side of the connection before the answer may get none.
 lists too, so that you need not list them again. These are the sites it takes,
 also by `route:`, `session:` and `redirect:`. It leaves out what the policy
 blocks (`drop:`), what stands behind `!` or only behind `if:`, and addresses and
-networks. Where the policy has no rule for a site, `*` opens nothing. A line with
+networks. Where the policy has no rule for a site, or takes all traffic without looking at
+its rules, `*` opens nothing. When its rules change, or a rule list is
+updated, `*` changes with them. A line with
 `!` wins, and so does one that names a site. In the list of a router for what no
 policy takes, there are no such rules: `*` is every site there.
 

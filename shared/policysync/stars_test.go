@@ -34,9 +34,9 @@ func TestStarsInDocuments(t *testing.T) {
 
 func TestStarsInState(t *testing.T) {
 	doc := func(lines ...any) *Doc { return &Doc{Format: Format, Policies: []Fields{{"uid": "u", "mitm": lines}}} }
-	was := State{Base: doc("*"), Local: doc("*")}
+	was := State{Base: doc("*"), Local: doc("*"), Held: map[string]Held{"u": {doc("*").Policies[0], doc("*").Policies[0]}}}
 	s := was.upgraded()
-	for _, d := range []*Doc{s.Base, s.Local} {
+	for _, d := range []*Doc{s.Base, s.Local, {Policies: []Fields{s.Held["u"].Doc}}, {Policies: []Fields{s.Held["u"].Local}}} {
 		if l := d.Policies[0].texts("mitm"); !slices.Equal(l, []string{"**"}) {
 			t.Error(l)
 		}
