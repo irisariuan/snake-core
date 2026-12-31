@@ -271,6 +271,7 @@ func (c *Core) SetZone(name string, ahead int32) {
 		z = time.FixedZone(name, int(ahead))
 	}
 	c.zone.Store(z)
+	c.off.SetZone(z)
 	c.mu.Lock()
 	d := c.d
 	c.mu.Unlock()

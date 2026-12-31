@@ -64,6 +64,9 @@ func (o *Offline) withExtensions(f func(*keep.Keeper)) {
 	x := newExtensions(o.path, func(string, ...any) {}) // the app asks often
 	defer x.Close()
 	x.File = o.ext
+	if z := o.zone.Load(); z != nil {
+		x.Host.SetZone(z)
+	}
 	x.Set(o.Config().Extensions)
 	f(x)
 }

@@ -1,6 +1,9 @@
 package daemon
 
 import (
+	"fmt"
+	"net/netip"
+	"path/filepath"
 	"slices"
 	"testing"
 	"time"
@@ -112,5 +115,31 @@ func TestClockKeepsProfile(t *testing.T) {
 	}
 	if w.wait([]decide.Turn{{ID: 3, On: true}}, 2); len(w.turns) != 1 || w.profile != 2 {
 		t.Error(w.turns)
+	}
+}
+
+// Trying a site while nothing is routed goes by the zone too.
+func TestOfflineZone(t *testing.T) {
+	z := time.FixedZone("x", 11*3600)
+	now := time.Now()
+	if h := now.In(z).Hour(); h == now.Hour() || h != now.Add(time.Minute).In(z).Hour() {
+		t.Skip("not now")
+	}
+	c := config.Default()
+	c.Policies = []config.Policy{{ID: 1, Name: "a", Enabled: true, Action: config.ActionBlock, Domains: []string{"@rules 2",
+		fmt.Sprintf("a.example and time in %02d:00..%02d:59", now.In(z).Hour(), now.In(z).Hour())}}}
+	path := filepath.Join(t.TempDir(), "client.json")
+	if err := c.Save(path); err != nil {
+		t.Fatal(err)
+	}
+	o, err := NewOffline(path, NewLog(t.Logf))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []bool{false, true} {
+		if v, _ := o.Test(config.App{}, "a.example", netip.Addr{}); (v.Action == config.ActionBlock) != want {
+			t.Errorf("%v: %+v", want, v)
+		}
+		o.SetZone(z)
 	}
 }
