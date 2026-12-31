@@ -167,3 +167,29 @@ func TestListsInTwoVersions(t *testing.T) {
 		t.Errorf("%+v %v", r.Config.RuleLists, r.Notices)
 	}
 }
+
+// A policy that one device sends out directly keeps the MITM tab of its version.
+func TestDirectKeepsMITMWithItsVersion(t *testing.T) {
+	doc := func(exit string, lines []string, mitm ...string) *Doc {
+		p := Fields{"uid": "p", "name": "P", "enabled": true, "exit": exit, "domains": list(lines)}
+		p.put("mitm", list(mitm))
+		return &Doc{Policies: []Fields{p}}
+	}
+	v1, v2, line := []string{"a.example"}, hissText("a.example"), "drop:a.example/ads"
+	for _, q := range [][3]*Doc{
+		{doc(blockID, v2), doc(blockID, v1, line), doc(directID, v2)},
+		{doc(blockID, v1, line), doc(blockID, v2), doc(directID, v1, line)},
+	} {
+		for _, o := range [][2]*Doc{{q[1], q[2]}, {q[2], q[1]}} {
+			got := Merge{Base: q[0], Mine: o[0], Theirs: o[1], NewID: func() string { return "new" }}.Do()
+			if len(got.Doc.Policies) != 2 {
+				t.Fatal(got.Doc.Policies)
+			}
+			for _, p := range got.Doc.Policies {
+				if config.IsHiss(p.texts("domains")) == (len(p.texts("mitm")) > 0) {
+					t.Errorf("%v", p)
+				}
+			}
+		}
+	}
+}

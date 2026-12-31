@@ -420,6 +420,10 @@ func (m *merger) item(base, mine, theirs Fields) mergedItem {
 		}
 		clash = true
 	}
+	// The MITM tab goes with the version of the rules that is taken.
+	if n.inHiss() != t.inHiss() {
+		about = append(about, opens...)
+	}
 	if apart(about, n, t) && apart(about, t, n) && (out.goesDirect(m.direct) || out.usesTags()) {
 		for _, k := range about {
 			// An exit given to it here in a profile that says nothing of one
