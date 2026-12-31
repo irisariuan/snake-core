@@ -228,7 +228,7 @@ func TestStages(t *testing.T) {
 
 func TestStars(t *testing.T) {
 	policy := must(t, "video.example\n!bank.video.example\n~cdn and not ok.example -> drop\n**.net -> drop\n** -> route", Connections)
-	mitm := must(t, "const mine = *\nfn on(s: site) = $s\nshop.example\non(*) -> record\n$mine and method == POST -> drop\n*/ads -> fake(\"\")\n!safe.shop.example", Interception)
+	mitm := must(t, "const mine = *\nfn only(s: site) = $s\nshop.example\nonly(*) -> record\n$mine and method == POST -> drop\n*/ads -> fake(\"\")\n!safe.shop.example", Interception)
 	mitm.Also = []*Set{policy}
 	for name, want := range map[string]int{"a.video.example": 1, "shop.example": 2, "my-cdn.org": 1, "a.net": 1, "other.example": 0, "ok.example": 0, "safe.shop.example": 0} {
 		if d := mitm.Decide(&Case{Names: []string{name}, Path: "/"}); len(d.All) != want {
@@ -254,7 +254,7 @@ func TestMistakes(t *testing.T) {
 		"block", "com", "ads.example ->", "ads.example -> blok", "a.example b.example", "!a.example -> drop", "a.example and !b.example -> drop",
 		"method == POST -> drop(reply: maybe)", "/news -> drop", `a.example -> drop(reply: "pretend")`, "port == abc -> drop", "a.example -> drop(for: 10)",
 		"const a = $b\nconst b = $a\n$a -> drop", "fn f(x: site) = f($x)\nf(a.example) -> drop", "$nope", "(a.example|port == 1) -> drop", "if a.example {\nb.example",
-		"a.example -> replace(\"a\", \"b\")", `a.example:8080`, "a.example -> set($x, true)", "const drop = a.example", `a.example and port = 1 -> drop`, "not a.example", "}",
+		"a.example -> replace(\"a\", \"b\")", `a.example:8080`, "a.example -> set($x, true)", "const drop = a.example", "const on = a.example", "on lookup a.example -> drop", `a.example and port = 1 -> drop`, "not a.example", "}",
 		"a.example or b.example and port == 443 -> drop", "a.example and b.example -> drop", "a.example and not a.example -> drop", "port == 1 and port == 2 -> drop",
 		"a.example -> drop\na.example -> route", "a.example -> drop, route", "fn f(x) = $x", "fn f(x: site) = $x\nf(\"text\") -> drop", "fn f(x: number) = **.$x and method == $x",
 		"var v = false\na.example -> set($v, \"yes\")", "fn unused(x: text) = -> drop(for: $x)", "time == 5 -> drop",

@@ -81,7 +81,7 @@ var (
 	wordRe = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.:+-]*$`)
 )
 
-var reserved = map[string]bool{"and": true, "or": true, "not": true, "if": true, "else": true, "const": true, "var": true, "fn": true, "contains": true, "matches": true, "in": true, "true": true, "false": true}
+var reserved = map[string]bool{"and": true, "or": true, "not": true, "if": true, "else": true, "const": true, "var": true, "fn": true, "on": true, "contains": true, "matches": true, "in": true, "true": true, "false": true}
 
 func (p *parser) cur() token { return p.toks[p.i] }
 func (p *parser) next() token {
@@ -163,6 +163,8 @@ func (p *parser) stmt(errs *[]error) (*stmt, error) {
 		case "if":
 			p.next()
 			return p.ifs(errs)
+		case "on": // on TRIGGER [TARGET] -> ACTION; without it: on connect
+			return nil, errAt(t, "on, for what starts a rule, is not there yet")
 		case "const", "var", "fn":
 			p.next()
 			return p.define(t.text)
