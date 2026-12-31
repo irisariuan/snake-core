@@ -74,7 +74,7 @@ behind a command, in an expression and in MITM rules.
 | `**.example.com` | wildcard | `**` is any text, dots too |
 | `cdn-?.example.com` | wildcard | `?` is one character, not a dot |
 | `~ads` | keyword | every name that contains "ads" |
-| `(a.example\|b.example)` | group | each of these names, as if it stood alone |
+| `(a.example\|b.example)` | group | each of these names. In MITM rules a name without a dot cannot be one of them |
 | `=(www\|api).example.com` | group | the same for a part of a name: `=www.example.com` and `=api.example.com` |
 | `/^cdn\d+\./` | regular expression | every name that it matches |
 | `re:^cdn\d+\.` | regular expression | the same, but not inside an expression |
@@ -82,7 +82,7 @@ behind a command, in an expression and in MITM rules.
 
 **Groups.** `(` `|` `)` can stand anywhere in a name, several times too, and
 with every form above but regular expressions. One rule can stand for up to 100
-names. Between the names stands `|`, never a comma: `(a.example, b.example)` is
+names, and an expression for 1000. Between the names stands `|`, never a comma: `(a.example, b.example)` is
 an [expression](#expressions) in which both have to hold.
 
 Capital letters make no difference. A single word such as `com` is refused
@@ -345,7 +345,8 @@ name of a faked site must have an address; the site may be down.
 | `drop:example.com/a/**/b` | `/a/x/b` and `/a/x/y/b` too: `**` is any text, with `/` in it. Not `/a/b` |
 | `drop:example.com/**.js` | every path with a part that ends in `.js` |
 
-At the end of a path `*` and `**` mean the same: any text.
+At the end of a path `*` and `**` mean the same: any text. A path has at most 8
+of them.
 
 More commands:
 
@@ -432,7 +433,8 @@ site elsewhere, with its cookies.)
   rule can add what the other site needs.
 - **Not taken from the answer:** cookies, and what else would count for all of
   `example.com`. A redirect in the answer that stays below `/v2` leads to `/v1`
-  again; any other one names `example.net`. The app is told not to keep the answer.
+  again, unless the old path has a `*` in the middle that the new one leaves out;
+  any other one names `example.net`. The app is told not to keep the answer.
 - **The way:** the tunnel, kill switch and DNS of the policy that has the
   connection to `example.com`. If that goes out without a tunnel, or if the
   tunnel does not work and there is no kill switch, the request goes as the

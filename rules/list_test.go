@@ -254,6 +254,14 @@ func TestPhoneLimit(t *testing.T) {
 	if _, err := ReadList(text + "d.example"); err == nil {
 		t.Error("a list over the limit was read")
 	}
+	if _, err := ReadList("(a|b|c|d).example"); err == nil {
+		t.Error("a group over the limit was read")
+	}
+	c.RuleLists = []config.RuleList{{Name: "3", Domains: []string{"drop:(a|b|c|d).example"}}}
+	c.Policies = []config.Policy{{Lists: []string{"3"}}}
+	if CheckSize(c) == nil {
+		t.Error("a group over the limit was taken")
+	}
 }
 
 // A list keeps blockdns=1, spelled as the router saves it or not.

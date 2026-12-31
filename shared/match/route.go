@@ -508,8 +508,9 @@ func number(x *Expr) {
 }
 
 type exprParser struct {
-	s string
-	i int
+	s     string
+	i     int
+	names int // of its groups
 }
 
 func (p *exprParser) skip() {
@@ -591,6 +592,47 @@ func (p *exprParser) list(op string) (*Expr, error) {
 	return x, nil
 }
 
+// Mistake says what is wrong with a rule that parses, as Pattern.Mistake.
+func (r *Route) Mistake() string {
+	all := []*Expr{r.If}
+	for _, a := range r.Branches() {
+		all = append(all, a.Expr)
+	}
+	for _, x := range all {
+		if m := x.mistake(); m != "" {
+			return m
+		}
+	}
+	return ""
+}
+
+func (x *Expr) mistake() string {
+	if x == nil {
+		return ""
+	}
+	for _, a := range x.All() {
+		if a.Atom != nil && a.Atom.wrong != "" {
+			return a.Atom.wrong
+		}
+	}
+	return ""
+}
+
+// MistakeIn is the Mistake of a rule, whatever kind it is. "" too: it cannot
+// be read.
+func MistakeIn(rule string) string {
+	if IsRoute(rule) {
+		if r, err := ParseRoute(rule); err == nil {
+			return r.Mistake()
+		}
+		return ""
+	}
+	if p, err := Parse(rule); err == nil {
+		return p.Mistake()
+	}
+	return ""
+}
+
 func (p *exprParser) atom() (*Expr, error) {
 	p.skip()
 	start := p.i
@@ -638,6 +680,11 @@ func (p *exprParser) atom() (*Expr, error) {
 		}
 	}
 	pat, err := Parse(text)
+	if err != nil && HasGroup(text) && strings.ContainsAny(text, "*?~") {
+		// Before there were groups this was read as a pattern that no name has,
+		// and saved ones must still load.
+		return &Expr{Op: "atom", Atom: &Pattern{Raw: text, Kind: Keyword, Value: text, wrong: fmt.Sprintf("%q: %v", text, err)}}, nil
+	}
 	if err != nil {
 		addr, _, _ := strings.Cut(text, "/")
 		if net.ParseIP(addr) != nil {
@@ -645,10 +692,10 @@ func (p *exprParser) atom() (*Expr, error) {
 		}
 		return nil, fmt.Errorf("%q: %v", text, err)
 	}
-	if pat.wrong != "" {
-		return nil, fmt.Errorf("%q: %s", text, pat.wrong)
-	}
 	if pat.Kind == Expression {
+		if p.names += len(pat.expr.Kids); p.names > maxRuleNames {
+			return nil, errGroupTotal
+		}
 		return pat.expr, nil // each name is an atom, as in or:( )
 	}
 	return &Expr{Op: "atom", Atom: &pat}, nil
@@ -725,7 +772,7 @@ func stripPart(line string) string {
 	if strings.HasPrefix(line, "#") {
 		return ""
 	}
-	_, _, end, open := scan(line)
+	_, _, _, end, open := scan(line)
 	if open {
 		return StripComment(line)
 	}
@@ -735,7 +782,7 @@ func stripPart(line string) string {
 // Parens counts the parentheses line opens, less those it closes, outside
 // /regexes/ and its comment.
 func Parens(line string) int {
-	depth, _, _, _ := scan(line)
+	depth, _, _, _, _ := scan(line)
 	return depth
 }
 
@@ -743,9 +790,25 @@ func Parens(line string) int {
 // expression: each is tried and kept like a rule of its own. It reads the
 // lines joined, both ways ParseRoute may.
 func Patterns(rule string) int {
-	_, n, _, _ := scan(joinLines(rule))
-	_, old, _, _ := scan(glueLines(rule))
-	return max(n, old)
+	_, n, names, _, _ := scan(joinLines(rule))
+	_, old, _, _, _ := scan(glueLines(rule))
+	return max(n+names/plainNames, old)
+}
+
+// plainNames of a group are about as much as one pattern.
+const plainNames = 5
+
+// Size is how many rules a line of a policy or list counts for: with groups it
+// is kept as the names that these stand for.
+func Size(rule string) int {
+	if !strings.Contains(rule, "|") || strings.HasPrefix(rule, "/") || strings.HasPrefix(rule, "re:") {
+		return 1
+	}
+	_, patterns, names, _, _ := scan(joinLines(rule))
+	if names == 0 && !HasGroup(rule) {
+		return 1
+	}
+	return max(1, patterns+names)
 }
 
 // startsPart reports whether a rule can follow word and a colon; after
@@ -758,22 +821,25 @@ func startsPart(word string) bool {
 }
 
 // scan reads a line of an expression: the parentheses it opens, less those
-// it closes, its patterns (see Patterns), where its comment starts, and whether a /regex/ has no end.
+// it closes, its patterns (see Patterns), the names that its other groups stand
+// for, where its comment starts, and whether a /regex/ has no end.
 // The line's own spaces around it do not count.
-func scan(line string) (depth, patterns, end int, inRe bool) {
+func scan(line string) (depth, patterns, plain, end int, inRe bool) {
 	line = strings.TrimSpace(line)
-	glob, names := false, 1                // whether the word has a * or ?, and how many names its groups stand for
+	glob, names := false, 1 // whether the word has a * or ?, and how many names its groups stand for
+	done := func() {
+		if glob {
+			patterns += names
+		} else if names > 1 {
+			plain += names
+		}
+	}
 	prev, word, colon := byte(0), 0, false // where the word began, and whether not: or the like came last
 	for k := 0; k < len(line); k++ {
 		c := line[k]
 		if n := groupEnd(line, k); n > 0 && !inRe {
-			if glob {
-				patterns -= names
-			}
 			names = min(names*Names(line[k:n]), maxNames)
-			if glob = glob || strings.ContainsAny(line[k:n], "*?"); glob {
-				patterns += names
-			}
+			glob = glob || strings.ContainsAny(line[k:n], "*?")
 			k, prev = n-1, ')'
 			continue
 		}
@@ -790,9 +856,9 @@ func scan(line string) (depth, patterns, end int, inRe bool) {
 			patterns++
 		case (c == '*' || c == '?') && !glob:
 			glob = true
-			patterns += names
 		case c == '#' && (k == 0 || line[k-1] == ' '):
-			return depth, patterns, k, false
+			done()
+			return depth, patterns, plain, k, false
 		case c == '(':
 			depth++
 		case c == ')':
@@ -804,10 +870,12 @@ func scan(line string) (depth, patterns, end int, inRe bool) {
 			prev = c
 		}
 		if strings.IndexByte("(),;: \t", c) >= 0 {
+			done()
 			word, glob, names = k+1, false, 1
 		}
 	}
-	return depth, patterns, len(line), inRe
+	done()
+	return depth, patterns, plain, len(line), inRe
 }
 
 // Lines groups lines and returns the logical rules' text.

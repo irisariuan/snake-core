@@ -321,10 +321,17 @@ var (
 
 const rangeCost = 1000
 
+// plainCost is that of one name of a group without a pattern.
+const plainCost = 20
+
 func patternCost(expr string, most int) int {
 	c := 100 + len(expr)
-	if !written.MatchString(strings.TrimPrefix(expr, "!")) {
-		c *= match.Names(expr)
+	if n := match.Names(expr); n > 1 && !written.MatchString(strings.TrimPrefix(expr, "!")) {
+		if strings.ContainsAny(expr, "*?~") {
+			c *= n
+		} else {
+			c += plainCost * n // names, each found without a search
+		}
 	}
 	if c > most {
 		return most + 1

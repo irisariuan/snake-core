@@ -1,6 +1,7 @@
 package sitelist
 
 import (
+	"fmt"
 	"net/url"
 	"strings"
 	"testing"
@@ -243,5 +244,27 @@ func TestComplete(t *testing.T) {
 		if got != want {
 			t.Errorf("%q: %q, want %q", line, got, want)
 		}
+	}
+}
+
+func TestPathStarsMost(t *testing.T) {
+	if _, err := Read("drop:example.com" + strings.Repeat("/**/a", pathStars)); err != nil {
+		t.Error(err)
+	}
+	if _, err := Read("drop:example.com" + strings.Repeat("/*/a", pathStars+1)); err != errPathStars {
+		t.Error(err)
+	}
+}
+
+func TestGroupCost(t *testing.T) {
+	names := make([]string, 100)
+	for i := range names {
+		names[i] = fmt.Sprintf("site%03d.example.com", i)
+	}
+	if c := Cost("drop:("+strings.Join(names, "|")+")/ads", 1e6); c > 5000 {
+		t.Error("100 plain names cost", c)
+	}
+	if c := Cost("(*."+strings.Join(names, "|*.")+")", 1e6); c < 10_000 {
+		t.Error("100 patterns cost only", c)
 	}
 }

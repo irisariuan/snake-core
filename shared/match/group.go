@@ -21,8 +21,12 @@ import (
 // maxNames is how many names one rule may stand for.
 const maxNames = 100
 
+// maxRuleNames is how many the groups of one expression may stand for together.
+const maxRuleNames = 1000
+
 var (
 	errGroupMany  = fmt.Errorf("the parentheses stand for more than %d names: write several lines", maxNames)
+	errGroupTotal = fmt.Errorf("the parentheses stand for more than %d names together: write several rules", maxRuleNames)
 	errGroupEmpty = errors.New("a name is missing in the parentheses, as in (a.com|b.com)")
 	errGroupIn    = errors.New("parentheses with | have only names in them, as in (a.com|b.com), and no other parentheses")
 	errGroupIP    = errors.New("only names go in parentheses with |: write a line for each address")

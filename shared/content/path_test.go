@@ -43,6 +43,8 @@ func TestRewriteStars(t *testing.T) {
 		{"/é/*/b", "/ü/*/x", "/%C3%A9/%C3%A9/b", "/%C3%BC/%C3%A9/x"},
 		{"/a/*/b", "/*/b", "/a//b", "/b"},
 		{"/a/*/b", "/c/*", "/a/b", ""},
+		{"/a*/b", "/c/*/d", "/a../b/s", ""},
+		{"/a*/b", "/c/*/d", "/a%2e%2E/b/s", ""},
 	} {
 		r, err := Rule{Path: c[0], Into: &c[1], Action: Replace}.Compile()
 		if err != nil {
@@ -63,6 +65,22 @@ func TestRewriteStars(t *testing.T) {
 		r.Arrive(h, &url.URL{Path: "/c/x/d"}, "https", "a.test")
 		if got := h.Get("Location"); got != want {
 			t.Errorf("%s: the answer leads to %s", into, got)
+		}
+	}
+}
+
+// What would not lead to the same page again keeps the other site's address.
+func TestArriveSamePage(t *testing.T) {
+	into := "/c/**/d"
+	r, err := Rule{Path: "/a/**/b", Into: &into, Site: "b.test", Action: Replace}.Compile()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for at, want := range map[string]string{"/c/p/q/d": "https://a.test/a/p/q/b", "/c/p/b/q/d": "https://b.test/c/p/b/q/d"} {
+		h := http.Header{"Location": {at}}
+		r.Arrive(h, &url.URL{Path: "/c/x/d"}, "https", "a.test")
+		if got := h.Get("Location"); got != want {
+			t.Errorf("%s: %s", at, got)
 		}
 	}
 }

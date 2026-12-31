@@ -381,6 +381,9 @@ func (p Pattern) Mistake() string {
 	if p.wrong != "" {
 		return p.wrong
 	}
+	if p.Kind == Expression {
+		return p.expr.mistake()
+	}
 	if p.Kind != Glob || !strings.ContainsAny(p.Value, ",;() \t") {
 		return ""
 	}

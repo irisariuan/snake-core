@@ -44,7 +44,7 @@ func TestGroups(t *testing.T) {
 	}
 	for _, rule := range []string{"(a.com|)", "(|a.com)", "(a.com|b)", "((a.com|b.com)|c.com)", "(a.com|1.2.3.4)", "(a.com|!b.com)", "(a.com|drop:b.com)", "(a.com|/x/)", "(a.com|b.com", "a.com|b.com",
 		"drop:(a.com|b.com", "or:(a.com|b.com)", "drop:or:(a.com|b.com)", "redirect:(a.com|=c.com);to:c.com", "drop:or:(*.(a|).com, b.com)", "=" + strings.Repeat("(a|b)", 7) + ".com"} {
-		if p, err := Parse(rule); err == nil {
+		if p, err := Parse(rule); err == nil && p.Mistake() == "" {
 			t.Errorf("%s was taken: %+v", rule, p)
 		}
 	}
@@ -90,5 +90,49 @@ func TestGroupsInASet(t *testing.T) {
 		if n := Patterns(rule); n != want {
 			t.Errorf("%s: %d patterns, want %d", rule, n, want)
 		}
+	}
+}
+
+// Such lines loaded before there were groups, and matched nothing.
+func TestOldPatternsInExpressions(t *testing.T) {
+	for _, rule := range []string{"drop:(~ads|tracker)", "drop:(*.a.com|b)", "drop:or:(x.test, (*.a.com|b))"} {
+		p, err := Parse(rule)
+		if err != nil || p.Mistake() == "" {
+			t.Errorf("%s: %v, mistake %q", rule, err, p.Mistake())
+		}
+		if p.Match("tracker") || p.Match("ads.test") || p.Match("b.a.com") {
+			t.Errorf("%s matches", rule)
+		}
+	}
+	rule := "if:(~a|b);then:route:c.com"
+	if r, err := ParseRoute(rule); err != nil || r.Mistake() == "" || MistakeIn(rule) == "" {
+		t.Error(r, err)
+	}
+	for _, rule := range []string{"drop:(~ads|b.com)", "if:(~a|b.com);then:route:c.com", "a.com"} {
+		if m := MistakeIn(rule); m != "" {
+			t.Errorf("%s: %s", rule, m)
+		}
+	}
+}
+
+func TestGroupSizes(t *testing.T) {
+	ten := "(a|b|c|d|e|f|g|h|i|j)"
+	for rule, want := range map[string]int{
+		"a.com": 1, "(a.com|b.com)": 2, "*.(a.com|b.com)": 2, "re:(a|b)": 1, "drop:or:(" + ten + ".x.com, " + ten + ten + ".y.com)": 110,
+		"route:or:(*.a.com, b.com)": 1, "drop:/(a|b)/": 1, "/(a|b)/": 1, "drop:(a.com|b.com)": 2,
+	} {
+		if n := Size(rule); n != want {
+			t.Errorf("%s: %d, want %d", rule, n, want)
+		}
+	}
+	many := make([]string, 11)
+	for i := range many {
+		many[i] = ten + ten + ".x.com"
+	}
+	if _, err := Parse("drop:or:(" + strings.Join(many[:10], ",") + ")"); err != nil {
+		t.Error(err)
+	}
+	if _, err := Parse("drop:or:(" + strings.Join(many, ",") + ")"); err == nil {
+		t.Error("too many names were taken")
 	}
 }

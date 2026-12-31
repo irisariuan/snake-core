@@ -44,8 +44,22 @@ func (r *Rule) rewrite(u *url.URL, host string) bool {
 	if err != nil || now == path && !r.leaves(host) {
 		return false
 	}
+	if len(stars) > 0 && dots(now) > dots(path) {
+		return false // ".." made of parts would lead out of the new path
+	}
 	u.Path, u.RawPath = now, raw
 	return true
+}
+
+// dots counts the parts of a path that are "." or "..", also as other systems
+// write them.
+func dots(path string) (n int) {
+	for _, s := range strings.FieldsFunc(path, func(c rune) bool { return c == '/' || c == '\\' }) {
+		if s, _, _ = strings.Cut(s, ";"); s == "." || s == ".." {
+			n++
+		}
+	}
+	return n
 }
 
 // leaves reports whether the rule leads a request to host to another site.
@@ -151,8 +165,13 @@ func (r *Rule) Arrive(h http.Header, asked *url.URL, scheme, host string) {
 		if u.Scheme == "https" && sameSite(u.Host, r.Site) && !r.Limited() {
 			// Texts that the new path does not have cannot be put back.
 			back, err := Rule{Path: *r.Into, Into: &r.Path, Site: host}.Compile()
-			if err == nil && innerStar(*r.Into) == innerStar(r.Path) && back.rewrite(u, r.Site) {
-				u.Scheme, u.Host = scheme, host
+			old := *u
+			if err == nil && innerStar(*r.Into) == innerStar(r.Path) && back.rewrite(&old, r.Site) {
+				// "**" can end in another place on the way back.
+				if there := old; !innerStar(r.Path) || r.rewrite(&there, host) && there.EscapedPath() == u.EscapedPath() {
+					old.Scheme, old.Host = scheme, host
+					u = &old
+				}
 			}
 		}
 		h["Location"][i] = u.String()

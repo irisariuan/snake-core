@@ -83,6 +83,7 @@ var (
 	errColon         = errors.New("a site stands alone, or behind drop:, record:, replace:, remove:, append:, header:, rewrite:, slow:, extension: or fake:, as in drop:example.com")
 	errWord          = errors.New("this is not a whole site name: write one such as block.example, or =block for a device with that name")
 	errPath          = errors.New("a path starts with / and has no spaces, as in drop:example.com/a/*/b: * is any text up to the next /, ** any text")
+	errPathStars     = fmt.Errorf("a path has at most %d times * or **", pathStars)
 	errGroupPath     = errors.New("the path goes behind the parentheses, as in drop:(a.example|b.example)/shop")
 	errQuery         = errors.New("a path ends before ? and #: for a parameter behind them write drop[param=\"id=1\"]:example.com")
 	errEmpty         = errors.New("the regular expression matches the empty text")
@@ -408,6 +409,9 @@ func (t cutLine) options() (o options, err error) {
 }
 
 // cleanPath checks a path and writes it as it is compared.
+// Each request to the site is compared with the path: more stars take longer.
+const pathStars = 8
+
 func cleanPath(path string) (string, error) {
 	if strings.ContainsAny(path, "?#") {
 		return "", errQuery
@@ -422,6 +426,9 @@ func cleanPath(path string) (string, error) {
 	}
 	if strings.Contains(path, "***") || strings.Contains(path, "*") && !utf8.ValidString(path) {
 		return "", errPath
+	}
+	if strings.Count(strings.ReplaceAll(path, "**", "*"), "*") > pathStars {
+		return "", errPathStars
 	}
 	if strings.HasSuffix(path, "**") {
 		path = path[:len(path)-1] // at the end they mean the same
