@@ -820,7 +820,7 @@ func Patterns(rule string) int {
 const plainNames = 5
 
 // commandRe is a command in front of a rule, with its options.
-var commandRe = regexp.MustCompile(`^[A-Za-z]+(\([^)]*\))?(\[[^\]]*\])?:`)
+var commandRe = regexp.MustCompile(`^[A-Za-z]+(:?\([^)]*\))?(\[[^\]]*\])?:`)
 
 // Size is how many rules a line of a policy or list counts for: with groups it
 // is kept as the names that these stand for.
