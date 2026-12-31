@@ -209,9 +209,19 @@ func TestFollowedExtensionsInHiss(t *testing.T) {
 	same := ps
 	same.Policies = slices.Clone(ps.Policies)
 	same.Policies[1].Domains = []string{"@rules 2", "fn is(n: text) = extension($n) == 'work'", "is('Guard') -> route", "is('Other') -> drop"}
-	mixed, _ := fit(start, map[string]*followed{testRouter: {Policies: same}}, false, false)
-	if err := followable(mixed, start); err == nil || !strings.Contains(err.Error(), "rename yours") {
+	before, follows := fitted(t, start, map[string]*followed{testRouter: {Policies: ps}})
+	follows[testRouter].Policies = same
+	mixed, _ := fit(before, cloneFollowed(follows), false, false)
+	if err := followable(mixed, before); err == nil || !strings.Contains(err.Error(), "rename that one") {
 		t.Errorf("two names became one: %v", err)
+	}
+	before.Extensions[0].Name = "mine"
+	renamed, _ := fit(before, follows, false, false)
+	if err := followable(renamed, before); err != nil {
+		t.Errorf("renamed: %v", err)
+	}
+	if p := policyNamed(t, renamed, "Both"); !slices.Equal(p.Domains, same.Policies[1].Domains) {
+		t.Errorf("its name is free again: %q", p.Domains)
 	}
 	if err := makeOwn(c, m, anime.ID, false); err != nil {
 		t.Fatal(err)

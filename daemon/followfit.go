@@ -970,6 +970,9 @@ func (f *followed) putExtensions(cfg *config.Config, saved config.Router, x foun
 		if i < 0 && (len(f.KnownExtensions[key]) == 0 || extensionAt(cfg, here) >= 0) {
 			here = freeExtension(cfg, used, e.Name)
 		}
+		if now := match.ExtensionKey(here); i >= 0 && now != key && !used[now] && !used[key] && !x.kept[key] && extensionAt(cfg, e.Name) < 0 {
+			here = e.Name // what had its name is gone
+		}
 		names[key] = here
 		made := config.Extension{Name: here, Code: e.Code, From: &config.Origin{Router: saved.Key, Name: e.Name}}
 		if f.KnownExtensions == nil {
@@ -1038,7 +1041,7 @@ func clashes(cfg *config.Config, err error) error {
 		if text := strings.Join(p.Domains, "\n"); p.From == nil || !config.IsHiss(p.Domains) || !strings.Contains(text, noExtension) {
 			continue
 		} else if _, errs := ruleset.CompileHiss(text, nil); len(errs) > 0 {
-			return fmt.Errorf("the policy %q of the router asks for an extension by a name that is put together or a parameter, and an extension of yours has the same name as one of the router's: rename yours", p.Name)
+			return fmt.Errorf("the policy %q of the router asks for an extension by a name that is put together or a parameter, and another extension on this device has the same name as one of the router's: rename that one", p.Name)
 		}
 	}
 	return err
