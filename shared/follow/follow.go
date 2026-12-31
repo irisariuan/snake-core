@@ -47,6 +47,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	hiss "github.com/irisariuan/snake-hiss"
 	"github.com/irisariuan/snake-hiss/match"
 )
 
@@ -166,7 +167,11 @@ type Extension struct {
 // Whole puts them together again.
 func (p Policies) Sent() Policies {
 	if !slices.ContainsFunc(p.Policies, Policy.scripted) {
-		p.Extensions = nil
+		// Rules in Hiss stay whole: a device that does not know extensions does not
+		// know Hiss either.
+		if !slices.ContainsFunc(p.Policies, func(x Policy) bool { return hiss.Headed(strings.Join(x.Domains, "\n")) }) {
+			p.Extensions = nil
+		}
 		return p
 	}
 	all := p.Policies
