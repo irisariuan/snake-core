@@ -119,6 +119,10 @@ var (
 	}
 )
 
+// InPolicy says what "*" alone on a line is. A list of no policy leaves the
+// suggestion out.
+const InPolicy = "every site in this policy's rules"
+
 // Complete suggests how a line goes on at cursor, an offset into text in
 // UTF-16 code units. names are the sites seen lately. apps says whether the
 // caller has rules for apps, and extensions are the names of the person's.
@@ -215,6 +219,11 @@ func Complete(text string, cursor int, names []string, apps bool, extensions []s
 		})
 		r.Start = append(r.Start, word(All, "every site that other lines open"), word("**", "every site there is, except those behind !"))
 		r.Base = max(p.Head.To, p.Tail.To) - lead
+	}
+	if site == "" || strings.Trim(site, "*") == "" {
+		if p.Verb == "" {
+			r.Start = append(slices.Clone(r.Start), word(All, InPolicy), word("**", "every site there is, except those behind !"))
+		}
 	}
 	return r.Complete(text, cursor)
 }

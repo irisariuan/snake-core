@@ -63,6 +63,8 @@ type State struct {
 type Held struct {
 	Doc   Fields `json:"doc"`
 	Local Fields `json:"local"`
+	// Stars: its MITM rules are written as since format 10 (stars.go).
+	Stars bool `json:"stars,omitempty"`
 }
 
 // release has policies that wait no more go on from where that began, so that
@@ -95,7 +97,7 @@ func (s *State) holding(held set) map[string]Held {
 		if h, ok := s.Held[u]; ok {
 			out[u] = h
 		} else if doc[u] != nil && here[u] != nil {
-			out[u] = Held{doc[u], here[u]}
+			out[u] = Held{doc[u], here[u], true}
 		}
 	}
 	return out

@@ -109,7 +109,7 @@ func TestLedLines(t *testing.T) {
 	p := Policy{ID: 1, MITMAuto: true, MITM: []string{"own.test"}, Domains: []string{"app:(name:curl):redirect:*;to:b.test", "bank.test"}}
 	c.Policies = []Policy{p}
 	got := c.Intercepts()
-	if !slices.Equal(got[1].Lines, []string{"own.test"}) || !slices.Equal(got[Led(1)].Lines, []string{"own.test", "*"}) {
+	if !slices.Equal(got[1].Lines, []string{"own.test"}) || !slices.Equal(got[Led(1)].Lines, []string{"own.test", "**"}) {
 		t.Errorf("%v", got)
 	}
 	p.Domains = nil

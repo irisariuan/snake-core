@@ -860,6 +860,10 @@ type Config struct {
 	// it is from before: Load writes its lines the new way. Validate sets it
 	// when there are any.
 	QuotedSites bool `json:"quoted_sites,omitempty"`
+	// NamedStars is the same for "*" and "**" in such lines, those of MITMLists
+	// too, which meant one thing before (sitelist.UpgradeStars). Validate sets
+	// it when a line has one.
+	NamedStars bool `json:"named_stars,omitempty"`
 	// Extensions are the scripts that extension: rules call.
 	Extensions []Extension `json:"extensions,omitempty"`
 	// OtherDNS is the tunnel (id) that asks the name lookups no policy
@@ -939,6 +943,7 @@ func Load(path string) (*Config, error) {
 	// A file from before names had to differ keeps working.
 	c.RenameDuplicateTunnels()
 	c.upgradeSiteLines()
+	c.upgradeStars()
 	if err := c.Validate(); err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
@@ -1372,6 +1377,7 @@ func (c *Config) validate() error {
 		return err
 	}
 	c.QuotedSites = len(c.siteLines()) > 0
+	c.NamedStars = c.hasStars()
 	return nil
 }
 

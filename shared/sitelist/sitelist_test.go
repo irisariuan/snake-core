@@ -41,7 +41,7 @@ func TestOldListsMatchAsBefore(t *testing.T) {
 		}
 		// What an older version kept is kept the same way.
 		if d, r, err := Fold(list); err == nil {
-			l := Compile(d, r)
+			l := Compile(d, Everywhere(r))
 			for _, n := range names {
 				if l.Covers(n) != before(list, n) {
 					t.Errorf("%q saved as %q %q: %s changed", list, d, r, n)
@@ -114,7 +114,7 @@ func TestRead(t *testing.T) {
 		}
 	}
 	for line, wide := range map[string]bool{
-		"*": true, "**": true, "**.com": true, "re:.": true, `/\.org$/`: true, "*.com": true, "~.": true,
+		"*": false, "**": true, "**.com": true, "re:.": true, `/\.org$/`: true, "*.com": true, "~.": true,
 		"example.com": false, "~nflx": false, "**.example.com": false, "=nas": false, `re:(google|gstatic)`: false, "dropbox.com": false, "application.test": false, "!~bank": false,
 	} {
 		if l, err := Read(line); err != nil || (l.Warning == Wide) != wide {
@@ -132,7 +132,7 @@ func TestOneWord(t *testing.T) {
 }
 
 func TestUnreadExclusionOpensNothing(t *testing.T) {
-	if l := Compile(nil, []string{"*", "! re:("}); l.Any() || l.Covers("a.test") {
+	if l := Compile(nil, []string{"**", "! re:("}); l.Any() || l.Covers("a.test") {
 		t.Error("a list whose exclusion is lost is in use")
 	}
 }

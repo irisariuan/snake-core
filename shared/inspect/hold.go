@@ -125,7 +125,7 @@ func (h *Hub) Hold(lines []string, what string) error {
 	}
 	var on *holding
 	if len(kept) > 0 {
-		if on = (&holding{what: what, lines: kept, sites: sitelist.Compile(nil, kept), over: make(chan struct{})}); !on.sites.Any() {
+		if on = (&holding{what: what, lines: kept, sites: sitelist.Compile(nil, sitelist.Everywhere(kept)), over: make(chan struct{})}); !on.sites.Any() {
 			return errors.New("name at least one site to pause")
 		}
 	}

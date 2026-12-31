@@ -34,6 +34,10 @@ type Options struct {
 	// Lines are those of a list of sites, all of them: together they say
 	// whether the site is opened.
 	Lines []string
+	// Sites are the rules for sites of the policy that they are of
+	// (config.Config.NamedSites). nil: not known, and "*" has the site, as a
+	// policy took the request.
+	Sites []string
 	// Covers reports whether app= of a line is for the app that made the
 	// request.
 	Covers func(apps []string) bool
@@ -95,8 +99,10 @@ func Try(h *inspect.Hub, id uint64, o Options) (Result, error) {
 		return Result{}, errAddress
 	}
 	host := strings.ToLower(strings.TrimSuffix(ev.Host, "."))
-	list := sitelist.Compile(nil, o.Lines)
-	out := Result{Lines: make([]Line, len(o.Lines)), Content: make([]Line, o.Count), Opened: list.Covers(host), Request: req.State}
+	list := sitelist.CompileFor(o.Lines, o.Sites)
+	star := o.Sites == nil || sitelist.CompileFor([]string{sitelist.All}, o.Sites).Covers(host)
+	opened := list.Covers(host) || star && sitelist.HasNamed(o.Lines) && !list.Excludes(host)
+	out := Result{Lines: make([]Line, len(o.Lines)), Content: make([]Line, o.Count), Opened: opened, Request: req.State}
 	if out.NoAnswer = !answered; answered {
 		out.Answer = answer.State
 	}
@@ -123,7 +129,7 @@ func Try(h *inspect.Hub, id uint64, o Options) (Result, error) {
 		rules = append(rules, r)
 	}
 	for i, l := range o.Lines {
-		out.Lines[i] = read(l, host, q, answered, o.Covers, &rules, o.Count+i+1)
+		out.Lines[i] = read(l, host, star, q, answered, o.Covers, &rules, o.Count+i+1)
 	}
 	if !out.Opened || len(rules) == 0 {
 		return out, nil
@@ -162,14 +168,18 @@ func Try(h *inspect.Hub, id uint64, o Options) (Result, error) {
 
 var errAddress = errors.New("the address of this request cannot be read")
 
-// read says what a line is for, and adds its rules to those to try.
-func read(line, host string, q content.Request, answered bool, covers func([]string) bool, rules *[]*content.Rule, index int) Line {
+// read says what a line is for (star: "*" has the site), and adds its rules to those to try.
+func read(line, host string, star bool, q content.Request, answered bool, covers func([]string) bool, rules *[]*content.Rule, index int) Line {
 	l, err := sitelist.Read(line)
 	switch {
 	case err != nil:
 		return Line{State: Wrong, Error: err.Error()}
 	case l.Blank:
 		return Line{State: Blank}
+	case l.Named && star:
+		return Line{State: Opens}
+	case l.Named:
+		return Line{State: Other}
 	case l.Action == nil:
 		p := l.Pattern
 		not := p.Negate

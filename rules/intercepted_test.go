@@ -8,11 +8,11 @@ import (
 func TestIntercepted(t *testing.T) {
 	text := "example.com\n# why\n\n!~bank\nsession:a.test\n asn:13335\n*\nEXAMPLE.com\napp:/x\n=nas"
 	r := Check(text, Options{Mode: ModeIntercept, Cursor: -1})
-	if r.Errors != 3 || r.Warnings != 2 || r.Completion != nil || len(r.Lines) != 10 {
+	if r.Errors != 3 || r.Warnings != 1 || r.Completion != nil || len(r.Lines) != 10 {
 		t.Fatalf("%+v", r)
 	}
 	for i, l := range r.Lines {
-		bad, warn := i == 4 || i == 5 || i == 8, i == 6 || i == 7
+		bad, warn := i == 4 || i == 5 || i == 8, i == 7
 		if (l.Error != "") != bad || (l.Warning != "") != warn || (l.Mark != nil) != (bad || warn) {
 			t.Errorf("%+v", l)
 		}
@@ -25,7 +25,7 @@ func TestIntercepted(t *testing.T) {
 	for _, it := range r.Completion.Items {
 		got = append(got, it.Text)
 	}
-	if want := "drop: record: replace: remove: append: header: rewrite: slow: extension: fake: **. = ~ re: ! seen.test"; strings.Join(got, " ") != want {
+	if want := "drop: record: replace: remove: append: header: rewrite: slow: extension: fake: **. = ~ re: ! * ** seen.test"; strings.Join(got, " ") != want {
 		t.Errorf("%q", got)
 	}
 }

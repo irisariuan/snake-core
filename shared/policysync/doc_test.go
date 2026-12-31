@@ -19,7 +19,7 @@ func TestRead(t *testing.T) {
 		want error
 	}{
 		{`{"format":9,` + empty + `}`, nil},
-		{`{"format":10,"policies":3}`, ErrNewer},
+		{`{"format":11,"policies":3}`, ErrNewer},
 		{`{"format":8,` + empty + `}`, ErrOlder},
 		{`{"format":9}`, ErrUnreadable},
 		{`{` + empty + `}`, ErrUnreadable},

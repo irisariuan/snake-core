@@ -96,7 +96,7 @@ func (in Round) Do() (*Result, error) {
 	if err := in.move(); err != nil {
 		return nil, err
 	}
-	r := &round{Round: in, state: in.State}
+	r := &round{Round: in, state: in.State.upgraded()}
 	settings := clone(in.Config)
 	if !hasExits(settings) {
 		return nil, ErrNoExits
@@ -210,7 +210,8 @@ func (in Round) Do() (*Result, error) {
 	if r.vault != nil {
 		out.Notices = append(out.Notices, r.vault.notices...)
 	}
-	doc.Vault, doc.Format = sealed, Format
+	doc.Vault = sealed
+	doc.settle()
 	if r.theirs != nil {
 		doc.Elsewhere = r.theirs.Elsewhere
 	}

@@ -78,7 +78,9 @@ const KeepAll = -1
 const MITMAll = "*"
 
 // Sites is the list of the sites, ready for use.
-func (m *MITM) Sites() *sitelist.List { return sitelist.Compile(m.Domains, m.SiteRules) }
+func (m *MITM) Sites() *sitelist.List {
+	return sitelist.Compile(m.Domains, sitelist.Everywhere(m.SiteRules))
+}
 
 // Validate checks the settings and writes the names as they are compared.
 func (m *MITM) Validate() error {
