@@ -1,6 +1,7 @@
 package config
 
 import (
+	"maps"
 	"strings"
 	"testing"
 )
@@ -42,8 +43,14 @@ func TestChecksHiss(t *testing.T) {
 		{inHiss(Policy{Domains: v2("a.example"), CIDRs: []string{"10.0.0.0/8"}}), "among the rules"},
 		{inHiss(Policy{Domains: v2("a.example"), RulesHere: &RulesHere{Domains: []string{"a.example"}}}), "on this device only"},
 		{inHiss(Policy{Domains: v2("a.example"), Apps: []string{"[tag=x;route=false]:curl"}}), "only names an app"},
-		{inHiss(Policy{Domains: v2("a.example"), MITM: []string{"a.example"}}), "interception"},
-		{inHiss(Policy{Domains: v2("a.example"), MITMAuto: true}), "interception"},
+		{inHiss(Policy{Domains: v2("a.example"), MITM: []string{"a.example"}}), "MITM tab is in version 1"},
+		{inHiss(Policy{Domains: v2("a.example"), MITMAuto: true}), ""},
+		{inHiss(Policy{Domains: v2("a.example"), MITM: v2("*", "a.example/ads -> drop")}), ""},
+		{inHiss(Policy{MITM: v2("a.example")}), ""},
+		{inHiss(Policy{Domains: []string{"a.example"}, MITM: v2("a.example")}), "MITM tab is in version 2"},
+		{inHiss(Policy{Domains: v2("a.example"), MITM: v2("a.example", "a.example -> route")}), "line 3"},
+		{inHiss(Policy{Domains: v2("a.example"), MITM: v2(`app("/a[") and a.example -> drop`)}), "bad pattern"},
+		{inHiss(Policy{Domains: v2("a.example"), MITM: v2("a.example"), RulesHere: &RulesHere{MITM: []string{"a.example"}}}), "on this device only"},
 		{inHiss(Policy{Domains: v2(`app("/a[") -> route`)}), "bad pattern"},
 		{inHiss(Policy{Domains: v2(`app("device:x") -> route`)}), "device(...)"},
 		{inHiss(Policy{Domains: v2(`app() -> route`)}), "needs the name"},
@@ -130,5 +137,63 @@ func TestExtensionsIn(t *testing.T) {
 		if got := ExtensionsIn(lines); len(got) != 1 || got[0] != "guard" {
 			t.Errorf("%q: %q", lines, got)
 		}
+	}
+}
+
+// Which MITM tab in Hiss is in use, and what it is while it waits for a yes.
+func TestInterceptsHiss(t *testing.T) {
+	v2 := func(lines ...string) []string { return append([]string{"@rules 2"}, lines...) }
+	text := func(lines ...string) string { return strings.Join(v2(lines...), "\n") }
+	redirect := "old.example -> redirect(new.example)"
+	for name, x := range map[string]struct {
+		p    Policy
+		want string // "": nothing is opened
+		star bool
+		auto bool
+	}{
+		"plain":     {Policy{Domains: v2("a.example"), MITM: v2("b.example")}, text("b.example"), false, false},
+		"star":      {Policy{Domains: v2("a.example"), MITM: v2("*")}, text("*"), true, false},
+		"auto":      {Policy{Domains: v2(redirect), MITMAuto: true}, text(), false, true},
+		"none":      {Policy{Domains: v2("a.example")}, "", false, false},
+		"held":      {Policy{Domains: v2("a.example"), MITM: v2("b.example"), MITMHeld: true}, "", false, false},
+		"agreed":    {Policy{Domains: v2("a.example"), MITM: v2("b.example"), MITMHeld: true, MITMAgreed: &MITMAgreed{Lines: v2("c.example")}}, text("c.example"), false, false},
+		"agreed v1": {Policy{Domains: v2("a.example"), MITM: v2("b.example"), MITMHeld: true, MITMAgreed: &MITMAgreed{Lines: []string{"c.example"}}}, "", false, false},
+		"new redirect": {Policy{Domains: v2("a.example", redirect), MITM: v2("b.example"), MITMHeld: true,
+			MITMAgreed: &MITMAgreed{Lines: v2("c.example")}}, "", false, false},
+		"known redirect": {Policy{Domains: v2("a.example", redirect), MITM: v2("b.example"), MITMHeld: true,
+			MITMAgreed: &MITMAgreed{Lines: v2("c.example"), Redirects: redirectsIn(v2("# moved", redirect))}}, text("c.example"), false, false},
+		"changed redirect": {Policy{Domains: v2("a.example", "old.example -> redirect(evil.example)"), MITM: v2("b.example"), MITMHeld: true,
+			MITMAgreed: &MITMAgreed{Lines: v2("c.example"), Redirects: redirectsIn(v2(redirect))}}, "", false, false},
+	} {
+		c := inHiss(x.p)
+		if err := c.Validate(); err != nil {
+			t.Errorf("%s: %v", name, err)
+			continue
+		}
+		got := c.Intercepts()[1]
+		if got.Hiss != x.want || (got.Rules != nil) != x.star || got.Auto != x.auto || len(got.Lines) > 0 {
+			t.Errorf("%s: %+v", name, got)
+		}
+		if x.want != "" && !x.auto && strings.Join(c.LinesInUse(c.Policies[0]), "\n") != x.want {
+			t.Errorf("%s: in use %q", name, c.LinesInUse(c.Policies[0]))
+		}
+	}
+}
+
+func TestNeedsHiss(t *testing.T) {
+	v2 := func(lines ...string) []string { return append([]string{"@rules 2"}, lines...) }
+	p := Policy{MITMAuto: true, MITM: v2("*.b.example", "!c.example"),
+		Domains: v2("(a.example|x.b.example|c.example) and port == 443", "  -> redirect(new.example)", "d.example -> redirect(10.0.0.1)")}
+	c := inHiss(p)
+	c.MITM.On = true
+	needs, err := c.MITMNeeds(c.Policies[0])
+	got := map[string]string{}
+	for _, n := range needs {
+		if got[n.Site] = n.State; n.Rule != "(a.example|x.b.example|c.example) and port == 443 -> redirect(new.example)" {
+			t.Error(n.Rule)
+		}
+	}
+	if want := map[string]string{"a.example": NeedAuto, "x.b.example": NeedListed, "c.example": NeedLeftOut}; err != nil || !maps.Equal(got, want) {
+		t.Errorf("%v, %v", got, err)
 	}
 }

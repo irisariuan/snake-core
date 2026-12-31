@@ -13,6 +13,7 @@ import (
 	mitm "github.com/irisariuan/snake-core/shared/intercept"
 	sniff "github.com/irisariuan/snake-core/shared/mitm"
 	"github.com/irisariuan/snake-core/shared/sni"
+	hiss "github.com/irisariuan/snake-hiss"
 )
 
 // HTTPS interception (config.MITM, package shared/intercept): after a connection was
@@ -22,7 +23,18 @@ import (
 
 // SetMITM gives the engine what intercepts HTTPS. It is called before the
 // engine is used.
-func (e *Engine) SetMITM(m *mitm.Proxy) { e.mitm = m }
+func (e *Engine) SetMITM(m *mitm.Proxy) {
+	if e.mitm = m; m == nil {
+		return
+	}
+	m.Sessions = e.sessions
+	m.Network = func(name string) (hiss.Value, bool) {
+		e.mu.RLock()
+		dec, at, looking := e.dec, e.at, e.looking
+		e.mu.RUnlock()
+		return dec.OnNetwork(at, looking, name)
+	}
+}
 
 // opener is the policy whose lines interception goes by: the one that takes
 // the connection, else the one for what none takes (0: none). It is
@@ -184,7 +196,7 @@ func (e *Engine) interceptPlain(f decide.Flow, r route, dst netip.AddrPort, in, 
 			defer e.ledOpen(still, one, v.Redirect, end)()
 		}
 	}
-	if !e.mitm.WantsPlain(e.opener(r.v), req.Host) {
+	if !e.mitm.WantsPlain(f.App, e.opener(r.v), req.Host) {
 		return in, out, false
 	}
 	q, seen := e.request(f, r, dst, req.Host, seq)

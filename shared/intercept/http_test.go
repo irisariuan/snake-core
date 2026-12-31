@@ -24,6 +24,7 @@ import (
 	"github.com/irisariuan/snake-core/shared/config"
 	"github.com/irisariuan/snake-core/shared/intercept/inspect"
 	"github.com/irisariuan/snake-core/shared/mitm"
+	"github.com/irisariuan/snake-hiss/ruleset"
 	"github.com/irisariuan/snake-hiss/sitelist"
 )
 
@@ -46,6 +47,13 @@ func relayFixture(t *testing.T, proto string, rules []config.ContentRule, hub *i
 	}
 	t.Cleanup(func() { _ = ln.Close() })
 	set := inspect.Compile(rules, sitelist.Compile(nil, lines).Actions)
+	if config.IsHiss(lines) {
+		p := &Proxy{Path: filepath.Join(t.TempDir(), "ca.pem"), Sessions: ruleset.NewSessions()}
+		if err := p.Configure(config.MITM{On: true}, map[int]config.Intercept{1: {Hiss: strings.Join(lines, "\n"), Content: rules}}); err != nil {
+			t.Fatal(err)
+		}
+		set = p.cfg.Load().rulesFor(1, browser, "site.test")
+	}
 	if hub == nil {
 		hub = &inspect.Hub{}
 	}

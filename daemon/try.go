@@ -96,6 +96,12 @@ func tryRoutes(mux *http.ServeMux, d mitmAPI) {
 		if q.Policy != nil && sitelist.HasNamed(q.Lines) {
 			o.Sites = append([]string{}, d.Config().NamedSites(*q.Policy)...)
 		}
+		if config.IsHiss(q.Lines) {
+			o.App = app
+			if q.Policy != nil {
+				o.Rules, _ = d.Config().HissSet(*q.Policy) // nil: "*" has the site
+			}
+		}
 		if set := rules.Compile(q.Content, nil).For(app, ev.Host); set != nil {
 			o.Content = set.Rules
 		}

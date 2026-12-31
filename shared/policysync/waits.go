@@ -155,6 +155,9 @@ func goingOn(c *config.Config, p config.Policy, was *config.Config, old *config.
 	if !sameTraffic(c, p, was, *old) {
 		// Only rules that are names of sites say the same for other traffic.
 		a.Content = nil
+		if config.IsHiss(a.Lines) { // which say nothing by themselves
+			a.Lines = nil
+		}
 		a.Lines = filter(a.Lines, isPlainName)
 		if p.TakesNothing() {
 			a = config.MITMAgreed{}

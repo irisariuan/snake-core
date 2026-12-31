@@ -18,8 +18,10 @@ import (
 	"strings"
 	"sync/atomic"
 
+	"github.com/irisariuan/snake-core/shared/config"
 	"github.com/irisariuan/snake-core/shared/inspect"
 	"github.com/irisariuan/snake-core/shared/parsed"
+	hiss "github.com/irisariuan/snake-hiss"
 	"github.com/irisariuan/snake-hiss/content"
 	"github.com/irisariuan/snake-hiss/sitelist"
 )
@@ -43,6 +45,11 @@ type Options struct {
 	Covers func(apps []string) bool
 	// Most is how much of a body is used.
 	Most int
+
+	// For Lines in version 2: Rules are the policy's rules for connections (nil:
+	// not known), and App made the request.
+	Rules *hiss.Set
+	App   config.App
 }
 
 // What became of a line.
@@ -99,9 +106,16 @@ func Try(h *inspect.Hub, id uint64, o Options) (Result, error) {
 		return Result{}, errAddress
 	}
 	host := strings.ToLower(strings.TrimSuffix(ev.Host, "."))
+	var in *hissTab
+	if config.IsHiss(o.Lines) {
+		in = readHiss(o, host)
+	}
 	list := sitelist.CompileFor(o.Lines, o.Sites)
 	star := o.Sites == nil || sitelist.CompileFor([]string{sitelist.All}, o.Sites).Covers(host)
 	opened := list.Covers(host) || star && sitelist.HasNamed(o.Lines) && !list.Excludes(host)
+	if in != nil {
+		opened = in.opens()
+	}
 	out := Result{Lines: make([]Line, len(o.Lines)), Content: make([]Line, o.Count), Opened: opened, Request: req.State}
 	if out.NoAnswer = !answered; answered {
 		out.Answer = answer.State
@@ -128,8 +142,13 @@ func Try(h *inspect.Hub, id uint64, o Options) (Result, error) {
 		}
 		rules = append(rules, r)
 	}
-	for i, l := range o.Lines {
-		out.Lines[i] = read(l, host, star, q, answered, o.Covers, &rules, o.Count+i+1)
+	if in != nil {
+		q.URL = u
+		in.lines(out.Lines, q, answered, &rules, o.Count)
+	} else {
+		for i, l := range o.Lines {
+			out.Lines[i] = read(l, host, star, q, answered, o.Covers, &rules, o.Count+i+1)
+		}
 	}
 	if !out.Opened || len(rules) == 0 {
 		return out, nil
@@ -144,6 +163,9 @@ func Try(h *inspect.Hub, id uint64, o Options) (Result, error) {
 		i := m.Index - 1
 		if i >= o.Count {
 			at, i = out.Lines, i-o.Count
+		}
+		if i >= len(at) {
+			continue
 		}
 		at[i].State = Matched
 		at[i].Count += m.Count
@@ -250,6 +272,15 @@ func (t *try) run(u *url.URL, came, answer inspect.Side, answered bool) error {
 	for i, r := range t.rules {
 		c := *r
 		c.Spare = spare
+		if make := c.Make; make != nil {
+			c.Make = func(q content.Request) *content.Rule {
+				r := make(q)
+				if r != nil {
+					r.Spare = spare
+				}
+				return r
+			}
+		}
 		t.rules[i] = &c
 	}
 	short := func(s *inspect.Side) {
