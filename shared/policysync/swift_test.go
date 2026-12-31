@@ -13,6 +13,8 @@ import (
 	"slices"
 	"strconv"
 	"testing"
+
+	"github.com/irisariuan/snake-core/shared/config"
 )
 
 // A question is one merge, as testdata/swift/main.swift reads it.
@@ -317,6 +319,12 @@ func (r dice) edit(d *Doc, k kind, f Fields) {
 			f.put("mitm_lists", list(r.some(listNames...)))
 		case 8:
 			f.put("mitm", list(r.some("x.example; run: sorter", "y.example;run:'guard'", "z.example")))
+			if r.is(25) {
+				f.put("mitm", list(append([]string{"@rules 2"}, r.some(`x.example -> run("sorter")`, "!z.example", "z.example", "* -> drop")...)))
+				if !config.IsHiss(f.texts("domains")) {
+					f.put("domains", nil)
+				}
+			}
 		case 9, 10, 11:
 			f["exit"] = exit()
 		case 12, 13:

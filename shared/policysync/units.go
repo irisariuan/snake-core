@@ -143,7 +143,10 @@ func (u units) goesDirect(exits set) bool {
 }
 
 // inHiss: the rules are in version 2.
-func (u units) inHiss() bool { return config.IsHiss(texts(u["domains"])) }
+// A policy without rules of its own can have only its MITM tab in version 2.
+func (u units) inHiss() bool {
+	return config.IsHiss(texts(u["domains"])) || config.IsHiss(texts(u["mitm"]))
+}
 
 // usesTags: a site line for a tag of the policy's apps means nothing without
 // them.
