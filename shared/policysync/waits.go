@@ -78,7 +78,7 @@ func listRules(c *config.Config, name string) (all []string, ok bool) {
 
 // takesSame: they name the same traffic, but for their rule lists.
 func takesSame(p, old config.Policy) bool {
-	return p.AllTraffic == old.AllTraffic && slices.Equal(p.Apps, old.Apps) && slices.Equal(p.ExcludeApps, old.ExcludeApps) &&
+	return p.AllTraffic == old.AllTraffic && p.AllTrafficRules == old.AllTrafficRules && slices.Equal(p.Apps, old.Apps) && slices.Equal(p.ExcludeApps, old.ExcludeApps) &&
 		slices.Equal(p.Domains, old.Domains) && slices.Equal(p.ASNs, old.ASNs) && slices.Equal(p.CIDRs, old.CIDRs)
 }
 

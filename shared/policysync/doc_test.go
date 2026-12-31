@@ -192,3 +192,13 @@ func TestHissTabEnds(t *testing.T) {
 		t.Error("the same waits")
 	}
 }
+
+// Rules that begin to count beside all traffic give "*" in the MITM tab their sites.
+func TestRulesBeginToCount(t *testing.T) {
+	c := config.Default()
+	old := config.Policy{ID: 1, AllTraffic: true, Domains: []string{"bank.example"}}
+	p := old
+	if p.AllTrafficRules = true; sameTraffic(c, p, c, old) || !sameTraffic(c, old, c, old) {
+		t.Error("it asks nobody")
+	}
+}
