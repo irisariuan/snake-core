@@ -467,6 +467,9 @@ func usesOf(cfg *config.Config, prof *config.Profile, site siteLine, now decide.
 		if !cfg.On(p, prof) {
 			continue
 		}
+		if config.IsHiss(p.Domains) {
+			continue // a site is not added to such rules from here yet
+		}
 		left := leavesOut(cfg, p, site) || leavesOut(cfg, p, line)
 		plain := len(p.Apps) == 0 && len(p.ExcludeApps) == 0
 		if plain && !left && takes(p, line) {

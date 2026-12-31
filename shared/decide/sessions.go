@@ -50,7 +50,11 @@ func Prune(s *Sessions, c *config.Config) {
 // stepTexts are the texts of a policy's if:, route: and drop[...]:
 // rules. Site rules for single apps cannot be of these kinds.
 func stepTexts(c *config.Config, p config.Policy) map[string]bool {
-	domains, _, _ := c.SavedRules(c.Effective(p))
+	if p = c.Effective(p); config.IsHiss(p.Domains) {
+		rules, _ := compileHiss(c, p, nil)
+		return rules.Texts()
+	}
+	domains, _, _ := c.SavedRules(p)
 	domains, _, _ = config.SplitAppSites(domains)
 	return ruleset.Compile("", domains, nil, nil, nil).Texts()
 }
@@ -75,9 +79,8 @@ var checkSteps = stepTexts // replaced in tests
 // Flow.At. Which app of this computer asked does not matter: on most
 // systems a service asks for all of them. A device of its server is its
 // own app, and policies that are not for the one who asked stay out.
-// killOnly: as Flow.KillOnly (the other policies are
-// paused).
-func (e *Engine) Looked(s *Sessions, app config.App, at string, names []string, addrs []netip.Addr, killOnly bool) {
+// unplaced and killOnly: as in Flow.
+func (e *Engine) Looked(s *Sessions, app config.App, at string, unplaced bool, names []string, addrs []netip.Addr, killOnly bool) {
 	if len(addrs) == 0 {
 		return
 	}
@@ -96,7 +99,7 @@ func (e *Engine) Looked(s *Sessions, app config.App, at string, names []string, 
 				continue
 			}
 		}
-		p.rules.Looked(s, p.p.ID, device, names, addrs)
+		p.rules.Looked(p.p.ID, p.flow(Flow{App: app, At: at, Unplaced: unplaced, Names: names, Lookup: true, Sessions: s}), addrs)
 	}
 	s.Changed()
 }

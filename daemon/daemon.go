@@ -1427,6 +1427,9 @@ func (d *Daemon) renewLocked(moved bool) {
 	d.forgetRouterLocked()
 	d.askAgain()
 	d.eng.NetworkChanged()
+	if d.cfg.RouterMatters() {
+		d.eng.LookingHome() // first: the device has not left
+	}
 	d.eng.SetHome("", nil)
 	if d.cfg.RouterMatters() {
 		d.eng.AwaitHome()

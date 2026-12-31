@@ -146,6 +146,10 @@ type Engine struct {
 	awayDirect map[int]Tunnel
 	races      raceStats
 	at         string
+	// placed is the last known place (HomeKnown), and looking says that it is not
+	// known whether at is right.
+	placed  string
+	looking bool
 	// homeBy: see AwaitHome (zero: not waiting).
 	homeBy time.Time
 
@@ -516,10 +520,14 @@ func (e *Engine) SetAwayDirect(m map[int]Tunnel) {
 // what it says for that place.
 func (e *Engine) SetHome(at string, routes map[string]RouterRoute) {
 	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.setHomeLocked(at, routes)
+}
+
+func (e *Engine) setHomeLocked(at string, routes map[string]RouterRoute) {
 	e.at, e.home = at, routes
 	e.homeBy = time.Time{}
 	e.notifyLocked()
-	e.mu.Unlock()
 }
 
 // At is the key of the saved router whose network the device is on, "" for
@@ -550,7 +558,28 @@ func (e *Engine) NetworkChanged() {
 func (e *Engine) AwaitHome() {
 	e.mu.Lock()
 	e.homeBy = time.Now().Add(HomeWait)
+	e.looking = true
 	e.mu.Unlock()
+}
+
+// LookingHome says that it is not known yet on which network the device is, and
+// HomeKnown will follow, but nothing waits: as when a router was just saved.
+func (e *Engine) LookingHome() {
+	e.mu.Lock()
+	e.looking = true
+	e.mu.Unlock()
+}
+
+// HomeKnown is SetHome once the network was looked at. Rules in Hiss that start
+// when the device comes to a network or leaves it go by this: SetHome also has ""
+// while nobody knows yet. What they set is there before any connection is decided
+// by the new place.
+func (e *Engine) HomeKnown(at string, routes map[string]RouterRoute) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.dec.Joined(e.sessions, e.placed, at)
+	e.placed, e.looking = at, false
+	e.setHomeLocked(at, routes)
 }
 
 // Pause is a pause of routing: until Until (zero: until resumed), every
@@ -776,7 +805,7 @@ func (e *Engine) planNow(f decide.Flow, opening bool) route {
 
 func (e *Engine) planLocked(f decide.Flow, opening bool) route {
 	f.Near = e.Near(f.Dst)
-	f.At = e.at
+	f.At, f.Unplaced = e.at, e.looking
 	paused := e.pause.Active(time.Now())
 	f.Sessions, f.Opening, f.KillOnly = e.sessions, opening, paused
 	// A connection to a device on the network this one is connected to
@@ -1910,7 +1939,7 @@ func (e *Engine) noSuchName(app config.App, name string) (v decide.Verdict, no b
 	look := func(f decide.Flow) {
 		e.mu.RLock()
 		defer e.mu.RUnlock()
-		f.At, f.Sessions = e.at, e.sessions
+		f.At, f.Unplaced, f.Sessions = e.at, e.looking, e.sessions
 		paused := e.pause.Active(time.Now())
 		v, no = decide.Verdict{}, false
 		if !paused {
@@ -2207,10 +2236,10 @@ func (e *Engine) learn(app config.App, known *names, server netip.AddrPort, a an
 		rec.Answers = append(rec.Answers, addr.String())
 	}
 	e.mu.RLock()
-	dec, at, pause := e.dec, e.at, e.pause
+	dec, at, looking, pause := e.dec, e.at, e.looking, e.pause
 	e.mu.RUnlock()
 	if paused := pause.Active(time.Now()); !paused || pause.KeepKill {
-		dec.Looked(e.sessions, app, at, a.chain, a.addrs, paused)
+		dec.Looked(e.sessions, app, at, looking, a.chain, a.addrs, paused)
 	}
 }
 

@@ -310,6 +310,12 @@ func (a apply) extensions(c *config.Config) error {
 			if p.From == nil || p.From.Router != x.From.Router {
 				continue
 			}
+			if config.IsHiss(p.Domains) {
+				if old.uses(*p) {
+					return fmt.Errorf("the policy %q asks the router's extension %q, and one of this device has the same name: give that one another name", p.Name, x.From.Name)
+				}
+				continue
+			}
 			lines := slices.Clone(p.Domains)
 			for k := range lines {
 				lines[k] = old.renamed(lines[k], x.Name)

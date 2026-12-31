@@ -345,6 +345,9 @@ func (c *Config) RouterMatters() bool {
 			return true
 		}
 	}
+	if c.asksNetwork() {
+		return true
+	}
 	for _, p := range c.Policies {
 		if p.Exit != "" {
 			continue // its older settings say the same, for every place
@@ -1046,7 +1049,7 @@ func (c *Config) List(name string) (RuleList, bool) {
 
 // Rules returns a policy's own rules merged with its lists': the ones it
 // goes by. None while it takes all traffic (but for AllTrafficRules): they
-// are saved, not used.
+// are saved, not used. A policy in Hiss has none of these: see HissTexts.
 func (c *Config) Rules(p Policy) (domains []string, asns []int, cidrs []string) {
 	if p.AllTraffic && !p.AllTrafficRules {
 		return nil, nil, nil
@@ -1056,6 +1059,9 @@ func (c *Config) Rules(p Policy) (domains []string, asns []int, cidrs []string) 
 
 // SavedRules are Rules whether they are used now or not.
 func (c *Config) SavedRules(p Policy) (domains []string, asns []int, cidrs []string) {
+	if IsHiss(p.Domains) {
+		return
+	}
 	domains = append(domains, p.Domains...)
 	asns = append(asns, p.ASNs...)
 	cidrs = append(cidrs, p.CIDRs...)
@@ -1366,6 +1372,17 @@ func (c *Config) validate() error {
 				return fmt.Errorf("%s: %w", where, err)
 			}
 		}
+		if IsHiss(p.Domains) {
+			if err := c.checkHiss(p); err != nil {
+				return fmt.Errorf("%s: %w", where, err)
+			}
+			continue
+		}
+		for _, n := range p.Lists {
+			if l, _ := c.List(n); IsHiss(l.Domains) {
+				return fmt.Errorf("%s: the rule list %q is in version 2 of the rules and the policy is in version 1: change the policy to version 2 first", where, n)
+			}
+		}
 		if err := checkRules(p.Domains, p.CIDRs, tags); err != nil {
 			return fmt.Errorf("%s: %w", where, err)
 		}
@@ -1429,7 +1446,15 @@ func (c *Config) checkPlaces(where string, p Policy) error {
 }
 
 // CheckList reports what keeps the rules of a list from being saved.
-func CheckList(l RuleList) error { return checkRules(l.Domains, l.CIDRs, nil) }
+func CheckList(l RuleList) error {
+	if !IsHiss(l.Domains) {
+		return checkRules(l.Domains, l.CIDRs, nil)
+	}
+	if len(l.ASNs)+len(l.CIDRs) > 0 {
+		return errInHiss
+	}
+	return checkHissText(strings.Join(l.Domains, "\n"))
+}
 
 // checkRules checks rule lines. tags are the policy's app tags; nil for a
 // rule list, which policies with different tags may use.

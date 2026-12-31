@@ -1,0 +1,268 @@
+package config
+
+import (
+	"crypto/sha256"
+	"errors"
+	"fmt"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+
+	hiss "github.com/irisariuan/snake-hiss"
+	"github.com/irisariuan/snake-hiss/convert"
+	"github.com/irisariuan/snake-hiss/match"
+	"github.com/irisariuan/snake-hiss/ruleset"
+)
+
+// The rules of a policy, and those of a rule list, are in one of two versions of
+// the rule language. The person chooses which: rules that begin with the line
+// "@rules 2" are in Hiss (github.com/irisariuan/snake-hiss), all others in version
+// 1. It stands in the rules and not in a setting beside them, so that a program
+// that does not know Hiss refuses them and never takes a policy for one without
+// rules.
+//
+//	Policy.Domains, "@rules 2" first --> Hiss --+
+//	its lists in Hiss ------------------------- +--> one set of rules
+//	its lists in version 1 --> converted -------+
+
+// IsHiss reports whether rules are in Hiss.
+func IsHiss(lines []string) bool {
+	for _, l := range lines {
+		if l = strings.TrimSpace(strings.TrimPrefix(l, "\ufeff")); l != "" {
+			return hiss.Headed(l)
+		}
+	}
+	return false
+}
+
+// HissTexts are the texts that a policy in Hiss goes by, for
+// ruleset.CompileHissAll: its own, then those of its lists. The lists in version 1
+// are one text, converted. The error is about a rule that has no form in Hiss: such
+// a text is not to be used, as the rule may be what blocks a site.
+func (c *Config) HissTexts(p Policy) ([]string, error) {
+	texts := []string{strings.Join(p.Domains, "\n")}
+	var old []string
+	var names []string // of the list that each of old is from
+	for _, n := range p.Lists {
+		l, ok := c.List(n)
+		switch {
+		case !ok:
+		case IsHiss(l.Domains):
+			texts = append(texts, strings.Join(l.Domains, "\n"))
+		default:
+			old = append(old, l.Domains...)
+			for _, r := range l.CIDRs {
+				old = append(old, "cidr:"+r)
+			}
+			for _, a := range l.ASNs {
+				old = append(old, "asn:"+strconv.Itoa(a))
+			}
+			for len(names) < len(old) {
+				names = append(names, n)
+			}
+		}
+	}
+	if len(old) == 0 {
+		return texts, nil
+	}
+	var taken []string
+	for _, t := range texts {
+		for _, d := range hiss.Definitions(t) {
+			taken = append(taken, d.Name)
+		}
+	}
+	r := converted(old, taken)
+	for _, n := range r.Notes {
+		if n.Lost {
+			i := min(max(n.Line, 1), len(old)) - 1
+			return nil, fmt.Errorf("rule list %q: %q has no form in version 2 of the rules: %s", names[i], strings.TrimSpace(old[i]), n.Text)
+		}
+	}
+	return append(texts, r.Text), nil
+}
+
+// kept are the last conversions: the same lists are converted when settings are
+// checked, when they are used and when old sessions are ended, and a long one takes
+// a second.
+var kept struct {
+	sync.Mutex
+	keys [4][sha256.Size]byte
+	made [4]*convert.Result
+	next int
+}
+
+func converted(lines, taken []string) *convert.Result {
+	h := sha256.New()
+	for _, list := range [][]string{lines, taken} {
+		fmt.Fprintf(h, "%d\n", len(list))
+		for _, l := range list {
+			fmt.Fprintf(h, "%d %s", len(l), l)
+		}
+	}
+	key := [sha256.Size]byte(h.Sum(nil))
+	kept.Lock()
+	defer kept.Unlock()
+	for i, r := range kept.made {
+		if r != nil && kept.keys[i] == key {
+			return r
+		}
+	}
+	r := convert.Policy(lines, convert.Options{Taken: taken, Session: ruleset.SessionTTL})
+	kept.keys[kept.next], kept.made[kept.next] = key, &r
+	kept.next = (kept.next + 1) % len(kept.made)
+	return &r
+}
+
+// asksNetwork: rules in Hiss may ask on which network the device is. One rule too
+// many only waits for the answer after a change of the network.
+func (c *Config) asksNetwork() bool {
+	asks := func(lines []string) bool {
+		return IsHiss(lines) && slices.ContainsFunc(lines, func(l string) bool {
+			return strings.Contains(l, "network") || strings.Contains(l, "join") || strings.Contains(l, "leave")
+		})
+	}
+	return slices.ContainsFunc(c.Policies, func(p Policy) bool { return asks(p.Domains) }) ||
+		slices.ContainsFunc(c.RuleLists, func(l RuleList) bool { return asks(l.Domains) })
+}
+
+// ExtensionsIn are the names of the extensions that rules ask, in either version.
+func ExtensionsIn(lines []string) []string {
+	if !IsHiss(lines) {
+		return match.Extensions(lines)
+	}
+	d, _ := ruleset.CompileHiss(strings.Join(lines, "\n"), nil)
+	return d.Extensions()
+}
+
+// checkHissText checks rules in Hiss by themselves.
+func checkHissText(text string) error {
+	d, errs := ruleset.CompileHiss(text, nil)
+	if len(errs) > 0 {
+		var e *hiss.Error
+		if errors.As(errs[0], &e) {
+			return fmt.Errorf("line %d: %w", 1+strings.Count(text[:min(e.Pos, len(text))], "\n"), errs[0])
+		}
+		return errs[0]
+	}
+	return hissApps(d.Set(), func(string, []AppRule) {})
+}
+
+var errInHiss = errors.New("in version 2 addresses and networks stand among the rules, as 10.0.0.0/8 or AS13335: move them there")
+
+// checkHiss checks a policy in Hiss with its lists.
+func (c *Config) checkHiss(p Policy) error {
+	switch {
+	case len(p.ASNs)+len(p.CIDRs) > 0:
+		return errInHiss
+	case p.RulesHere != nil && len(p.RulesHere.Domains) > 0:
+		return errors.New("rules in version 2 count together, so single ones cannot be kept on this device only: keep the whole policy here, or none of its rules")
+	case p.hasLines() || len(p.Content) > 0:
+		return errors.New("HTTPS interception does not work yet for a policy whose rules are in version 2")
+	}
+	for _, a := range p.Apps {
+		if r, err := ParseApp(a); err == nil && r.Limited {
+			return fmt.Errorf("%q only names an app (route=false): in version 2 the rules do that, as app(\"curl\") and example.com", a)
+		}
+	}
+	if err := checkHissText(strings.Join(p.Domains, "\n")); err != nil {
+		return err
+	}
+	texts, err := c.HissTexts(p)
+	if err != nil || len(texts) == 1 {
+		return err
+	}
+	_, errs := ruleset.CompileHissAll(texts, nil)
+	return errors.Join(errs...)
+}
+
+// hissApps tells of each app(...), device(...) and group(...) in rules what it
+// means: all of these rules have to match. key is AppKey.
+func hissApps(s *hiss.Set, f func(key string, all []AppRule)) (err error) {
+	s.Walk(func(n *hiss.Node) {
+		if n.Op != hiss.OpFact || n.Text != "app" && n.Text != "device" && n.Text != "group" {
+			return
+		}
+		in := make(map[string]*hiss.Node, len(n.Args))
+		for _, a := range n.Args {
+			in[a.Name] = a.Value
+		}
+		all, bad := appRules(n.Text, in)
+		if bad != nil && err == nil {
+			err = bad
+		}
+		f(AppKey(n.Text, in), all)
+	})
+	return err
+}
+
+// HissApps are the apps, devices and groups that rules in Hiss name, by AppKey.
+func HissApps(s *hiss.Set) map[string][]AppRule {
+	out := map[string][]AppRule{}
+	_ = hissApps(s, func(key string, all []AppRule) { out[key] = all })
+	return out
+}
+
+var appArgs = []string{"name", "id", "folder", "exact", "where", "pid", "children"}
+
+// AppKey is the same for facts that say the same: fact is app, device or group.
+func AppKey(fact string, in map[string]*hiss.Node) string {
+	if len(in) == 1 && in["name"] != nil {
+		return fact + "\x00" + in["name"].Value().Text
+	}
+	var b strings.Builder
+	b.WriteString(fact)
+	for _, a := range appArgs {
+		if n := in[a]; n != nil {
+			b.WriteString("\x01" + a + "\x00" + n.Value().String())
+		}
+	}
+	return b.String()
+}
+
+func appRules(fact string, in map[string]*hiss.Node) (all []AppRule, err error) {
+	add := func(rule string) {
+		r, e := parseAppRule(rule)
+		if e != nil && err == nil {
+			err = e
+		}
+		all = append(all, r)
+	}
+	if fact != "app" {
+		add(fact + ":" + in["name"].Value().Text)
+		return all, err
+	}
+	children := ""
+	if n := in["children"]; n != nil {
+		switch v := n.Value(); {
+		case v.Kind == hiss.Bool && v.Num != 0:
+			children = "children:"
+		case v.Kind == hiss.Number && v.Num >= 1 && v.Num == float64(int(v.Num)) && !v.Range:
+			children = fmt.Sprintf("children[depth=%d]:", int(v.Num))
+		case v.Kind != hiss.Bool:
+			return nil, errors.New("children: true, or how many steps down, as children: 2")
+		}
+	}
+	for _, a := range appArgs[:len(appArgs)-1] {
+		n := in[a]
+		if n == nil {
+			continue
+		}
+		v := strings.TrimSpace(n.Value().String())
+		if v == "" {
+			return nil, fmt.Errorf("app(...): %s is empty", a)
+		}
+		if a != "name" {
+			v = a + ":" + v
+		}
+		if add(children + v); err == nil && a == "name" {
+			if k := all[len(all)-1].Kind; k == AppDevice || k == AppGroup {
+				return nil, fmt.Errorf("write %s(...) for %q", k, v)
+			}
+		}
+	}
+	if len(all) == 0 && err == nil {
+		err = errors.New("app(...) needs the name of an app")
+	}
+	return all, err
+}
