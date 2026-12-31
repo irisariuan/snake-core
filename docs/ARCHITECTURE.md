@@ -124,9 +124,9 @@ JavaScript engine (`third_party/libquickjs`, see `update.py` there).
 
 ### snake-hiss: the rule language
 
-Everything that reads rules or matches sites is in a repository of its own,
+The format of rules and the matching of sites are in a repository of their own,
 [snake-hiss](https://github.com/irisariuan/snake-hiss). `go.mod` and
-`shared/go.mod` name the same commit of it. A new kind of rule goes there first.
+`shared/go.mod` must name the same commit of it, which CI checks. A new kind of rule goes there first.
 
 | Package | What it does |
 |---|---|
@@ -136,7 +136,7 @@ Everything that reads rules or matches sites is in a repository of its own,
 | `content` | Rules for what is inside a request or an answer |
 | `protobuf` | Reads Protobuf and gRPC without their .proto files, and as a text that can be edited |
 | `suggest` | What can come next at the cursor of an editor |
-| `hiss`, `convert` | Hiss, the new rule language, and the way from today's rules to it. Nothing here uses them yet |
+| the root package `hiss`, and `convert` | Hiss, the new rule language, and the way from today's rules to it. Nothing here uses them yet |
 
 ## What the core sends by itself
 

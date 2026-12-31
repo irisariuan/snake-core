@@ -20,6 +20,7 @@ straight to the internet, through a VPN tunnel, or nowhere.
 | [snake-app](https://github.com/irisariuan/snake-app) | The apps that people see |
 | [snake](https://github.com/irisariuan/snake) | Snake for Asuswrt-Merlin routers. It uses the packages in `shared/` |
 | [snakey-protocol](https://github.com/irisariuan/snakey-protocol) | Snakey, the VPN protocols |
+| [snake-hiss](https://github.com/irisariuan/snake-hiss) | The rule language: reading rules and matching sites |
 
 If you only want to use Snake, start at
 [snake-app](https://github.com/irisariuan/snake-app).
