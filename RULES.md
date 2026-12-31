@@ -954,10 +954,13 @@ Rules are in version 2 if their first line is `@rules 2`. All others are in vers
 - A policy's MITM tab has the same version as its rules, and its own first line
   `@rules 2`. If one of the two is empty, the other can be in either version.
 - Lists of MITM rules stay in version 1. A policy in version 2 cannot use them.
-- A MITM tab in version 2 counts as a whole. If rules come from another device, the
-  router or a list and wait for your yes, the tab that you agreed to before goes on,
-  all of it. There is one exception: if a `redirect` came with them that you have not
-  agreed to, nothing is opened for the policy until you say yes.
+- The MITM tab of a policy from a followed router stays in version 1 as long as the
+  router's rules are.
+- A MITM tab in version 2 counts as a whole. If rules come from another device and
+  wait for your yes, the tab that you agreed to before goes on, all of it, as long as
+  the policy still takes the same traffic. If its other rules, apps or lists changed
+  too, or a `redirect` came that you have not agreed to, nothing is opened for the
+  policy until you say yes. Then the tab blocks nothing either.
 - In the MITM tab, `port` is not known, and `protocol` is always `tcp`, as QUIC is
   not intercepted. Content rules that are kept apart from the tab
   (`Policy.content`) are done before those of the tab.

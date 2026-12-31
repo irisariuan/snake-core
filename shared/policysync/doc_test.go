@@ -158,3 +158,16 @@ func TestAnEmptyVaultHasData(t *testing.T) {
 		t.Errorf("%s %v", b, err)
 	}
 }
+
+// A MITM tab in Hiss names an extension, and a line kept here does not come before
+// its first line.
+func TestHissTab(t *testing.T) {
+	tab := []string{"@rules 2", `a.example -> run("guard")`}
+	if p := (config.Policy{MITM: tab}); !asks("guard").uses(p) || asks("guar").uses(p) {
+		t.Error("the extension")
+	}
+	was := config.Policy{MITM: []string{"mine.example", "b.example"}, RulesHere: &config.RulesHere{MITM: []string{"mine.example"}}}
+	if p := addingHere(config.Policy{MITM: tab}, was); !config.IsHiss(p.MITM) || p.RulesHere == nil {
+		t.Errorf("%+v", p)
+	}
+}

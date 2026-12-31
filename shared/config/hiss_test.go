@@ -48,6 +48,7 @@ func TestChecksHiss(t *testing.T) {
 		{inHiss(Policy{Domains: v2("a.example"), MITM: v2("*", "a.example/ads -> drop")}), ""},
 		{inHiss(Policy{MITM: v2("a.example")}), ""},
 		{inHiss(Policy{Domains: []string{"a.example"}, MITM: v2("a.example")}), "MITM tab is in version 2"},
+		{inHiss(Policy{From: &Origin{}, MITM: v2("a.example")}), "from a router"},
 		{inHiss(Policy{Domains: v2("a.example"), MITM: v2("a.example", "a.example -> route")}), "line 3"},
 		{inHiss(Policy{Domains: v2("a.example"), MITM: v2(`app("/a[") and a.example -> drop`)}), "bad pattern"},
 		{inHiss(Policy{Domains: v2("a.example"), MITM: v2("a.example"), RulesHere: &RulesHere{MITM: []string{"a.example"}}}), "on this device only"},
@@ -151,13 +152,14 @@ func TestInterceptsHiss(t *testing.T) {
 		star bool
 		auto bool
 	}{
-		"plain":     {Policy{Domains: v2("a.example"), MITM: v2("b.example")}, text("b.example"), false, false},
-		"star":      {Policy{Domains: v2("a.example"), MITM: v2("*")}, text("*"), true, false},
-		"auto":      {Policy{Domains: v2(redirect), MITMAuto: true}, text(), false, true},
-		"none":      {Policy{Domains: v2("a.example")}, "", false, false},
-		"held":      {Policy{Domains: v2("a.example"), MITM: v2("b.example"), MITMHeld: true}, "", false, false},
-		"agreed":    {Policy{Domains: v2("a.example"), MITM: v2("b.example"), MITMHeld: true, MITMAgreed: &MITMAgreed{Lines: v2("c.example")}}, text("c.example"), false, false},
-		"agreed v1": {Policy{Domains: v2("a.example"), MITM: v2("b.example"), MITMHeld: true, MITMAgreed: &MITMAgreed{Lines: []string{"c.example"}}}, "", false, false},
+		"plain":        {Policy{Domains: v2("a.example"), MITM: v2("b.example")}, text("b.example"), false, false},
+		"star":         {Policy{Domains: v2("a.example"), MITM: v2("*")}, text("*"), true, false},
+		"auto":         {Policy{Domains: v2(redirect), MITMAuto: true}, text(), false, true},
+		"unused rules": {Policy{Domains: v2("a.example"), AllTraffic: true, MITM: v2("*")}, text("*"), true, false},
+		"none":         {Policy{Domains: v2("a.example")}, "", false, false},
+		"held":         {Policy{Domains: v2("a.example"), MITM: v2("b.example"), MITMHeld: true}, "", false, false},
+		"agreed":       {Policy{Domains: v2("a.example"), MITM: v2("b.example"), MITMHeld: true, MITMAgreed: &MITMAgreed{Lines: v2("c.example")}}, text("c.example"), false, false},
+		"agreed v1":    {Policy{Domains: v2("a.example"), MITM: v2("b.example"), MITMHeld: true, MITMAgreed: &MITMAgreed{Lines: []string{"c.example"}}}, "", false, false},
 		"new redirect": {Policy{Domains: v2("a.example", redirect), MITM: v2("b.example"), MITMHeld: true,
 			MITMAgreed: &MITMAgreed{Lines: v2("c.example")}}, "", false, false},
 		"known redirect": {Policy{Domains: v2("a.example", redirect), MITM: v2("b.example"), MITMHeld: true,
@@ -173,6 +175,9 @@ func TestInterceptsHiss(t *testing.T) {
 		got := c.Intercepts()[1]
 		if got.Hiss != x.want || (got.Rules != nil) != x.star || got.Auto != x.auto || len(got.Lines) > 0 {
 			t.Errorf("%s: %+v", name, got)
+		}
+		if name == "unused rules" && len(got.Rules.Rules) > 0 {
+			t.Error("* has the sites of rules that are not used")
 		}
 		if x.want != "" && !x.auto && strings.Join(c.LinesInUse(c.Policies[0]), "\n") != x.want {
 			t.Errorf("%s: in use %q", name, c.LinesInUse(c.Policies[0]))
@@ -195,5 +200,26 @@ func TestNeedsHiss(t *testing.T) {
 	}
 	if want := map[string]string{"a.example": NeedAuto, "x.b.example": NeedListed, "c.example": NeedLeftOut}; err != nil || !maps.Equal(got, want) {
 		t.Errorf("%v, %v", got, err)
+	}
+}
+
+func TestTabExtensions(t *testing.T) {
+	for _, lines := range [][]string{
+		{"@rules 2", "# x", "fn f(a: text) = -> run($a, on_fail: drop)", "a.example -> f(\"guard\")"},
+		{"a.example", "extension:a.example;run:guard"},
+	} {
+		if got := TabExtensions(lines); len(got) != 1 || got[0] != "guard" {
+			t.Errorf("%q: %q", lines, got)
+		}
+	}
+}
+
+// A tab that asks for the network has the device look where it is.
+func TestTabAsksNetwork(t *testing.T) {
+	tab := []string{"@rules 2", `network("Home") and a.example -> drop`}
+	for _, p := range []Policy{{MITM: tab}, {MITMHeld: true, MITMAgreed: &MITMAgreed{Lines: tab}}} {
+		if !inHiss(p).asksNetwork() {
+			t.Errorf("%+v", p)
+		}
 	}
 }

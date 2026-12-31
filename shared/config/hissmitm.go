@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"regexp"
 	"runtime"
 	"slices"
 	"strings"
@@ -14,6 +15,7 @@ import (
 	"github.com/irisariuan/snake-hiss/interception"
 	"github.com/irisariuan/snake-hiss/match"
 	"github.com/irisariuan/snake-hiss/ruleset"
+	"github.com/irisariuan/snake-hiss/sitelist"
 )
 
 // A policy's MITM tab (Policy.MITM) is in Hiss like its other rules: if it begins
@@ -49,6 +51,9 @@ func (c *Config) checkMITMVersion(p Policy) error {
 		return errors.New("the MITM tab is in version 2 of the rules and the policy's rules are in version 1: change them to version 2 too")
 	case rules && !tab && len(p.MITM) > 0:
 		return errors.New("the policy's rules are in version 2 and its MITM tab is in version 1: change that to version 2 too")
+	case tab && !rules && p.From != nil:
+		// The router may add rules in version 1 any time, and nobody could change them.
+		return errors.New("the policy is from a router whose rules are in version 1, so its MITM tab has to be in version 1 too")
 	case (rules || tab) && len(p.MITMLists) > 0:
 		return errors.New("lists of MITM rules are in version 1 and cannot be used by a policy in version 2 yet: copy their rules into the MITM tab")
 	case tab && p.RulesHere != nil && len(p.RulesHere.MITM) > 0:
@@ -62,8 +67,12 @@ var errOnlyWhole = errors.New("rules in version 2 count together, so single ones
 // inHiss: the policy's rules or its MITM tab are.
 func (p *Policy) inHiss() bool { return IsHiss(p.Domains) || IsHiss(p.MITM) }
 
-// hissSet are the rules for connections of a policy, with those of its lists.
+// hissSet are the rules for connections that a policy goes by, with those of its
+// lists: none while it takes all traffic without them (Rules).
 func (c *Config) hissSet(p Policy) (*hiss.Set, []string, error) {
+	if p.AllTraffic && !p.AllTrafficRules {
+		p.Domains, p.Lists = []string{hissHead}, nil
+	}
 	texts, err := c.HissTexts(p)
 	if err != nil {
 		return nil, nil, err
@@ -78,6 +87,36 @@ func (c *Config) HissSet(p Policy) (*hiss.Set, error) {
 	set, _, err := c.hissSet(p)
 	return set, err
 }
+
+// TabExtensions are the names of the extensions that a MITM tab runs, in either
+// version.
+func TabExtensions(lines []string) (out []string) {
+	if !slices.ContainsFunc(lines, func(l string) bool { return tabRuns.MatchString(l) }) {
+		return nil
+	}
+	if IsHiss(lines) {
+		d, _ := interception.Compile(strings.Join(lines, "\n"), nil)
+		for _, r := range d.Set().Rules {
+			for _, do := range r.Do {
+				if do.Name == "run" {
+					out = append(out, do.Arg("extension").Text)
+				}
+			}
+		}
+		return out
+	}
+	for _, line := range lines {
+		if !tabRuns.MatchString(line) {
+			continue
+		}
+		if l, err := sitelist.Read(line); err == nil && l.Action != nil && len(l.Action.Rules) > 0 && l.Action.Rules[0].Run != nil {
+			out = append(out, l.Action.Rules[0].Run.Name)
+		}
+	}
+	return out
+}
+
+var tabRuns = regexp.MustCompile(`(?i)extension|run`)
 
 // interceptHiss is Intercepts for a policy in Hiss; ok false: nothing is opened.
 // While its tab waits for a yes it goes on with what was agreed to before, unless

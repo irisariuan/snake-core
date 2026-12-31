@@ -80,8 +80,7 @@ func TestHissRules(t *testing.T) {
 			"site.test/page and method == POST",
 			"  -> set_header(\"X-New\", \"yes\"), append(\"&more=1\", in: request_body)",
 			"site.test/last -> set($over, true)",
-			"site.test/x and $over -> drop",
-			"site.test and status == 404 -> drop",
+			"site.test and ($over or status == 404) -> drop",
 			"site.test and request_url contains \"secret\" -> drop",
 		)
 		do := func(method, path, text string) string {
@@ -98,6 +97,9 @@ func TestHissRules(t *testing.T) {
 				t.Fatalf("%s %s: %v", proto, path, err)
 			}
 			if resp.StatusCode == http.StatusForbidden {
+				// The connection to the site may have ended with it, and this one
+				// after it: a POST just then would fail.
+				c.CloseIdleConnections()
 				return "blocked"
 			}
 			return string(b)

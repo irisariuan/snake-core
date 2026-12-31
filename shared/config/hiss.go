@@ -122,7 +122,9 @@ func (c *Config) asksNetwork() bool {
 			return strings.Contains(l, "network") || strings.Contains(l, "join") || strings.Contains(l, "leave")
 		})
 	}
-	return slices.ContainsFunc(c.Policies, func(p Policy) bool { return asks(p.Domains) }) ||
+	return slices.ContainsFunc(c.Policies, func(p Policy) bool {
+		return asks(p.Domains) || asks(p.MITM) || p.MITMAgreed != nil && asks(p.MITMAgreed.Lines)
+	}) ||
 		slices.ContainsFunc(c.RuleLists, func(l RuleList) bool { return asks(l.Domains) })
 }
 
