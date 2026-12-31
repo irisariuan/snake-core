@@ -87,7 +87,7 @@ func TestActions(t *testing.T) {
 	for line, want := range map[string]string{"replace:a.test;text:x;to:#y": "", `drop:a.test;text:"x" # y`: "",
 		"drop:a.test:8443;text:x": noPort, "=https://a.test": "", "!=https://a.test/x": onlyPath, "=http://a.test:443": noPort, "a.test:*": noPort, "a.test:443": noPort,
 		"=nas": "", "record:=nas/x": "", "drop:*/x": "", "drop:*": "", "drop:* /ads": "", "record:*\t/;text:x": "", "replace:**\u00a0/;text:a;to:b": Wide, "drop:https:// */x": "", `re:^(?:[^/:]+\.)?a\.test$`: "", `re:^[[:alpha:]]+\.a\.test$`: "", "drop:\u00a0*": "", "drop:https://*/x": "", "drop:**;text:x": Wide, "drop:**/a/b": Wide, "drop:(a.test|b.test)/abc": "", "(*a*|b.test)": oneWord, "(a.test|b.test)": "", "drop:**.com": Wide,
-		"a.test/x": onlyPath, "!a.test/x": onlyPath, "https://a.test/": "", "drop:a.test": wholeSite, "record:a.test": "", "drop:a.test/x": "", `drop[app="name:x"]:a.test`: oneApp, `drop[app="name:x"]:*`: "", "*": Wide,
+		"a.test/x": onlyPath, "!a.test/x": onlyPath, "https://a.test/": "", "drop:a.test": wholeSite, "record:a.test": "", "drop:a.test/x": "", `drop[app="name:x"]:a.test`: oneApp, `drop[app="name:x"]:*`: "", "*": "",
 	} {
 		if l, err := Read(line); err != nil || l.Warning != want {
 			t.Errorf("%s: %+v %v", line, l, err)
@@ -132,7 +132,7 @@ func TestActionsOfAList(t *testing.T) {
 		}
 	}
 	for _, line := range []string{"drop:https://!b.test;blok", "https://!b.test;x", "https://!b..test", "https://!re:(", "drop:=!b.test", "drop:https://!b.test"} {
-		if Compile(nil, []string{"*", line}).Any() {
+		if Compile(nil, []string{"**", line}).Any() {
 			t.Errorf("%q: the exclusion was lost", line)
 		}
 	}
@@ -146,7 +146,7 @@ func TestActionsOfAList(t *testing.T) {
 			t.Errorf("%s: blocked %v", path, got)
 		}
 	}
-	if l := Compile(nil, []string{"*", "drop:\u00a0!b.test;blok"}); l.Any() || Compile(nil, []string{"*", "drop:!b.test"}).Any() {
+	if l := Compile(nil, []string{"**", "drop:\u00a0!b.test;blok"}); l.Any() || Compile(nil, []string{"**", "drop:!b.test"}).Any() {
 		t.Error("an exclusion was lost")
 	}
 	if d, r, err := Fold([]string{"drop:a.test/ads;blok"}); err == nil {
@@ -163,7 +163,7 @@ func TestActionsOfAList(t *testing.T) {
 
 func TestComplete(t *testing.T) {
 	for line, want := range map[string]string{
-		"":                               "drop: record: replace: remove: append: header: rewrite: slow: extension: fake: **. = ~ re: ! seen.test",
+		"":                               "drop: record: replace: remove: append: header: rewrite: slow: extension: fake: **. = ~ re: ! * ** seen.test",
 		"drop:":                          "**. = ~ re: * ** seen.test",
 		"drop[in=upload]:":               "**. = ~ re: * ** seen.test",
 		"!drop:":                         "-",

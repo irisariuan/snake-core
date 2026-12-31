@@ -323,8 +323,22 @@ and one that ends its side of the connection before the answer may get none.
 | `remove:example.com;text:old` | takes the text out |
 | `fake[status=404]:example.com/api;body:"not here"` | Snake answers, the site gets nothing |
 | `drop:(a.example\|b.example)/ads` | for several sites; the path goes behind the parentheses |
+| `*` | opens every site that this policy's own rules name (see below) |
+| `**` | opens every site there is |
 | `replace:*;text:old;to:new` | `*` behind a command: every site that other rules open |
 | `drop:**/ads` | `**` behind a command: every site there is |
+
+**`*` alone on a line** opens the sites in the policy's rules, those of its rule
+lists too, so that you need not list them again. These are the sites it takes,
+also by `route:`, `session:` and `redirect:`. It leaves out what the policy
+blocks (`drop:`), what stands behind `!` or only behind `if:`, and addresses and
+networks. Where the policy has no rule for a site, `*` opens nothing. A line with
+`!` wins, and so does one that names a site. In the list of a router for what no
+policy takes, there are no such rules: `*` is every site there.
+
+Before, `*` and `**` were both every site. When Snake is updated it writes `**`
+for each `*` that was saved, so that nothing changes; a list from an address is
+read as it is written there.
 
 A command that names a site also opens it, and one with `**` opens every site: apps
 that do not accept Snake's certificate may then fail to connect. `!` still leaves
@@ -898,7 +912,7 @@ that have a rule it does not know.
 | Word | Here | There |
 |---|---|---|
 | `drop:` | policy: no connection to the site at all | MITM: single requests, or what contains a text. An app that does not accept Snake's certificate still gets through. |
-| `*` | in a name: any text up to the next dot; in a path: up to the next `/`, or any text at its end | alone: every site that other MITM rules open (behind a command), or every site at all (without one, MITM only) |
+| `*` | in a name: any text up to the next dot; in a path: up to the next `/`, or any text at its end | alone: every site that other MITM rules open (behind a command), or every site in this policy's rules (without one, MITM only) |
 | `**` | in a name or a path: any text | alone: every site |
 | `(` `)` | with `\|`: a group, any of the names | with commas: an expression, all of them hold |
 | `to:` | `redirect`: the site or address to connect to | `replace`: the text to put there, `rewrite`: the new path, or another site with it |

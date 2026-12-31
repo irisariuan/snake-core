@@ -255,7 +255,7 @@ func TestMITMIsApplied(t *testing.T) {
 		t.Fatal("looks while it is off")
 	}
 	cfg := config.Default()
-	cfg.MITM.On, cfg.Policies = true, []config.Policy{{ID: 1, UID: "r", Name: "Rest", Enabled: true, Action: config.ActionDirect, MITM: []string{"*"}}}
+	cfg.MITM.On, cfg.Policies = true, []config.Policy{{ID: 1, UID: "r", Name: "Rest", Enabled: true, Action: config.ActionDirect, MITM: []string{"**"}}}
 	if err := d.SetConfig(cfg); err != nil || !d.mitm.On(1) || !d.mitm.Hub.Looks() || d.mitm.Hub.Watching() {
 		t.Fatalf("%v %+v", err, d.mitm.Status())
 	}

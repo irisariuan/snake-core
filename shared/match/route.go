@@ -135,6 +135,14 @@ type Action struct {
 // Match reports whether the branch has the name.
 func (a *Action) Match(name string) bool { return a != nil && a.Expr.MatchName(name) }
 
+// Pattern is the names of the branch as a rule.
+func (a *Action) Pattern() Pattern { return Pattern{Raw: a.Kind, Kind: Expression, expr: a.Expr} }
+
+// Plain is the rule for the same names without what it does with them.
+func (p Pattern) Plain() Pattern {
+	return Pattern{Raw: p.Raw, Kind: p.Kind, Negate: p.Negate, Value: p.Value, Base: p.Base, re: p.re, expr: p.expr}
+}
+
 // Route is a parsed conditional rule (or a plain route: rule: no If, the
 // action in Then).
 type Route struct {

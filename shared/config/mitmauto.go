@@ -69,6 +69,9 @@ func ledLine(rule string) (site, line string, address, ok bool) {
 	if l, err := sitelist.Read(site); err != nil || l.Blank || l.Action != nil || l.Pattern.Negate {
 		return site, "", address, true
 	}
+	if site == sitelist.All {
+		return site, "**", address, true
+	}
 	return site, site, address, true
 }
 
@@ -205,7 +208,7 @@ func (c *Config) MITMNeeds(p Policy) ([]NeedSite, error) {
 	for _, s := range Needs(p.MITMAgreed.Lines, read, p.MITMAgreed.Auto, false, c.MITM.On) {
 		now[s.Rule] = s.State
 	}
-	used := readNeeds(led)
+	used := readNeeds(led, read)
 	for i, s := range out {
 		l, err := sitelist.Read(s.Site)
 		if err != nil || s.State == NeedAddress || used.of(l.Pattern) != NeedListed {
@@ -221,7 +224,7 @@ func (c *Config) MITMNeeds(p Policy) ([]NeedSite, error) {
 // before the person agrees; on: interception is.
 func Needs(lines, rules []string, auto, held, on bool) []NeedSite {
 	out := []NeedSite{}
-	said := readNeeds(lines)
+	said := readNeeds(lines, rules)
 	made := map[string]bool{}
 	if auto {
 		for _, l := range LedLines(lines, rules)[len(lines):] {
@@ -257,6 +260,7 @@ type needs struct {
 	list    *sitelist.List
 	in, out map[needKey]bool // each pattern of its lines
 	all     bool             // a line is every site
+	named   bool             // a line is every site of the rules
 }
 
 type needKey struct {
@@ -264,11 +268,17 @@ type needKey struct {
 	value string
 }
 
-func readNeeds(lines []string) needs {
-	n := needs{list: sitelist.Compile(nil, lines), in: map[needKey]bool{}, out: map[needKey]bool{}}
+// readNeeds reads the lines. rules are those asked about: "*" opens the sites of
+// them all.
+func readNeeds(lines, rules []string) needs {
+	n := needs{list: sitelist.CompileFor(lines, rules), in: map[needKey]bool{}, out: map[needKey]bool{}}
 	for _, line := range lines {
 		l, err := sitelist.Read(line)
 		if err != nil || l.Blank || l.Action != nil && l.Action.Global {
+			continue
+		}
+		if l.Named {
+			n.named = true
 			continue
 		}
 		for _, p := range l.Pattern.Alternatives() {
@@ -312,7 +322,7 @@ func (n needs) of(p match.Pattern) string {
 		switch k := (needKey{p.Kind, p.Value}); {
 		case n.out[k]:
 			return NeedLeftOut
-		case n.all || n.in[k]:
+		case n.all || n.named || n.in[k]:
 			return NeedListed
 		}
 		return NeedLines

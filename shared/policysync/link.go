@@ -97,7 +97,7 @@ var ErrTunnelsClosed = errors.New("the tunnels at the home device cannot be open
 
 // Do changes nothing that it is given.
 func (in Link) Do() (*Linked, error) {
-	base := in.State.Base
+	base := in.State.Base.upgraded()
 	if !in.Cloud.follows(in.State.CloudAt) || !in.Home.follows(in.State.HomeAt) {
 		// Begun anew, or an old copy put back: they never met, so nothing that
 		// is not there was deleted.
@@ -183,7 +183,8 @@ func (in Link) Do() (*Linked, error) {
 	out := &Linked{Notices: m.Notices}
 	of := func(was *Doc) *Doc {
 		d := m.Doc.clone()
-		d.Format, d.Moved = Format, nil
+		d.Moved = nil
+		d.settle()
 		if was != nil {
 			d.ID, d.Count = was.ID, was.Count
 		}

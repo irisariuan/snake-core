@@ -29,6 +29,7 @@ import (
 	"github.com/irisariuan/snake-core/shared/config"
 	"github.com/irisariuan/snake-core/shared/decide"
 	mitm "github.com/irisariuan/snake-core/shared/intercept"
+	"github.com/irisariuan/snake-core/shared/sitelist"
 	"github.com/irisariuan/snake-core/shared/sni"
 )
 
@@ -413,9 +414,9 @@ func TestPolicyOpensItsOwn(t *testing.T) {
 	}
 	r.lookup(t, "video.example")
 	r.lookup(t, "plain.example")
-	set(nil, map[int]config.Intercept{1: {Lines: []string{"*"}}})
+	set(nil, map[int]config.Intercept{1: {Lines: []string{"**"}}})
 	try(true, false)
-	set(nil, map[int]config.Intercept{2: {Lines: []string{"*"}}})
+	set(nil, map[int]config.Intercept{2: {Lines: []string{"**"}}})
 	try(false, false)
 	set([]string{"*"}, map[int]config.Intercept{1: {Lines: []string{"!video.example"}}})
 	try(false, true)
@@ -709,7 +710,7 @@ func (e everywhere) with(own map[int]config.Intercept) (config.MITM, map[int]con
 	policies := map[int]config.Intercept{}
 	maps.Copy(policies, own)
 	for id := range 5 {
-		policies[id] = config.Intercept{Lines: slices.Concat(e.Sites, own[id].Lines), Content: own[id].Content}
+		policies[id] = config.Intercept{Lines: sitelist.Everywhere(slices.Concat(e.Sites, own[id].Lines)), Content: own[id].Content}
 	}
 	return config.MITM{On: e.On, ECHOnly: e.ECHOnly, ECHAsSent: e.ECHAsSent, OpenECH: e.OpenECH, BlockRefused: e.BlockRefused, KeepBodies: e.KeepBodies}, policies
 }

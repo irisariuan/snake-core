@@ -62,6 +62,33 @@ func (c *Config) upgradeSiteLines() {
 	}
 }
 
+// upgradeStars: a file from before "*" and "**" differed keeps working.
+func (c *Config) upgradeStars() {
+	if c.NamedStars {
+		return
+	}
+	lines := c.siteLines()
+	for i := range c.MITMLists {
+		l := &c.MITMLists[i]
+		for k := range l.Lines {
+			lines = append(lines, &l.Lines[k])
+		}
+	}
+	for _, l := range lines {
+		*l = sitelist.UpgradeStars(*l)
+	}
+	// What waits from an address stays as it is there: it is read as it is
+	// written now, and the person still has to say yes.
+}
+
+// hasStars reports whether a line would mean something else in a file without
+// NamedStars.
+func (c *Config) hasStars() bool {
+	has := func(lines []string) bool { return slices.ContainsFunc(lines, sitelist.NewStars) }
+	return slices.ContainsFunc(c.siteLines(), func(l *string) bool { return sitelist.NewStars(*l) }) ||
+		slices.ContainsFunc(c.MITMLists, func(l MITMList) bool { return has(l.Lines) })
+}
+
 // siteLines are all lines that can have values.
 func (c *Config) siteLines() (out []*string) {
 	if c.Network != nil { // a device does not use them
@@ -83,20 +110,43 @@ func (c *Config) siteLines() (out []*string) {
 }
 
 // OldSiteLines is an error when settings from a file, such as a backup, may
-// have a line from before its values had quotation marks. It means something
-// else now, and nobody but the person can tell which is meant.
+// have a line from before its values had quotation marks, or before "*" and "**"
+// differed. It means something else now, and nobody but the person can tell which
+// is meant.
 func (c *Config) OldSiteLines() error {
-	if c.QuotedSites {
-		return nil
+	lines := c.siteLines()
+	own := len(lines)
+	for i := range c.MITMLists {
+		for k := range c.MITMLists[i].Lines {
+			lines = append(lines, &c.MITMLists[i].Lines[k])
+		}
 	}
 	var out strings.Builder
-	for _, l := range c.siteLines() {
-		if now := sitelist.Upgrade(*l); now != *l {
+	var marks []string
+	mark := func(m string) {
+		if !slices.Contains(marks, m) {
+			marks = append(marks, m)
+		}
+	}
+	for i, l := range lines {
+		now := *l
+		if !c.QuotedSites && i < own {
+			if n := sitelist.Upgrade(now); n != now {
+				mark(`"quoted_sites": true`)
+				now = n
+			}
+		}
+		if !c.NamedStars && sitelist.NewStars(now) {
+			mark(`"named_stars": true`)
+			now = sitelist.UpgradeStars(now)
+		}
+		if now != *l {
 			fmt.Fprintf(&out, "\n  %s\n    from an older version: %s", *l, now)
 		}
 	}
-	if out.Len() > 0 {
-		return fmt.Errorf("the settings do not say \"quoted_sites\": true, and these lines can be read in two ways. If the file is from an older version, write each one as shown. Then add \"quoted_sites\": true:%s", out.String())
+	if len(marks) > 0 {
+		all := strings.Join(marks, " and ")
+		return fmt.Errorf("the settings do not say %s, and these lines can be read in two ways. If the file is from an older version, write each one as shown. Then add %s:%s", all, all, out.String())
 	}
 	return nil
 }
@@ -112,6 +162,7 @@ func (p *Policy) hasLines() bool { return len(p.MITM)+len(p.MITMLists) > 0 || p.
 type Intercept struct {
 	Lines   []string      // Config.LinesInUse
 	Content []ContentRule // Policy.Content, or that of Policy.MITMAgreed
+	Sites   []string      // Config.NamedSites, if a line is "*"
 }
 
 // Intercepts is that of the policies that have some in use here, by the
@@ -131,12 +182,34 @@ func (c *Config) Intercepts() map[int]Intercept {
 		} else {
 			own, led = c.SiteLines(p), c.ledLines(p)
 		}
+		var sites []string
+		if sitelist.HasNamed(own) {
+			sites = c.NamedSites(p)
+		}
 		if len(own)+len(content) > 0 {
-			out[p.ID] = Intercept{own, content}
+			out[p.ID] = Intercept{own, content, sites}
 		}
 		if led != nil {
-			out[Led(p.ID)] = Intercept{led, content}
+			out[Led(p.ID)] = Intercept{led, content, sites}
 		}
+	}
+	return out
+}
+
+// NamedSites are the rules for sites that p goes by, its own and those in its
+// lists: the sites that "*" stands for in its MITM tab.
+func (c *Config) NamedSites(p Policy) []string {
+	domains, _, _ := c.Rules(p)
+	var out []string
+	for _, l := range domains {
+		if IsAppSite(l) {
+			at, err := AppSiteRule(l)
+			if err != nil {
+				continue
+			}
+			l = l[at:]
+		}
+		out = append(out, l)
 	}
 	return out
 }

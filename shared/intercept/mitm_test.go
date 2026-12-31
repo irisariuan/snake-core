@@ -29,6 +29,7 @@ import (
 
 	"github.com/irisariuan/snake-core/shared/config"
 	"github.com/irisariuan/snake-core/shared/mitm"
+	"github.com/irisariuan/snake-core/shared/sitelist"
 	"github.com/irisariuan/snake-core/shared/sni"
 )
 
@@ -1217,7 +1218,7 @@ func (e everywhere) with(own map[int]config.Intercept) (config.MITM, map[int]con
 	policies := map[int]config.Intercept{}
 	maps.Copy(policies, own)
 	for id := range 5 {
-		policies[id] = config.Intercept{Lines: slices.Concat(e.Sites, own[id].Lines), Content: slices.Concat(e.Rules, own[id].Content)}
+		policies[id] = config.Intercept{Lines: sitelist.Everywhere(slices.Concat(e.Sites, own[id].Lines)), Content: slices.Concat(e.Rules, own[id].Content)}
 	}
 	return config.MITM{On: e.On, ECHOnly: e.ECHOnly, ECHAsSent: e.ECHAsSent, OpenECH: e.OpenECH, BlockRefused: e.BlockRefused, KeepBodies: e.KeepBodies}, policies
 }

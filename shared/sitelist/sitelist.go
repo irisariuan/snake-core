@@ -4,8 +4,8 @@
 //
 // A line is any rule for names: example.com with its subdomains,
 // =example.com, *.example.com, ~word, (a.example|b.example), a regular expression, and ! in front
-// to leave out what the rule matches, whatever else is listed. "*" and "**"
-// are every site. What else that format has makes no sense here and is
+// to leave out what the rule matches, whatever else is listed. "*" is every site
+// that the policy's own rules name, "**" every site there is. What else that format has makes no sense here and is
 // refused: rules that redirect or remember, and addresses, as a site is
 // opened by its name.
 //
@@ -31,7 +31,8 @@ import (
 	"github.com/irisariuan/snake-core/shared/match"
 )
 
-// All is the line for every site.
+// All is the line for every site that the policy's own rules name; in the older
+// field of a list (Fold), and where there is no policy, for every site.
 const All = "*"
 
 // Max is how many lines a list may have.
@@ -62,6 +63,9 @@ type Line struct {
 	Pattern match.Pattern
 	// Blank: an empty line or a comment.
 	Blank bool
+	// Named: "*", every site that the policy's own rules name (CompileFor).
+	// Pattern is every site.
+	Named bool
 	// Warning: the line works, but maybe not as meant.
 	Warning string
 	// Action is what the line does with the traffic; nil: it only says
@@ -97,6 +101,9 @@ func readSite(line string) (Line, error) {
 			return Line{}, errAll
 		}
 		p, err := match.Parse("**")
+		if rest == All {
+			return Line{Pattern: p, Named: true}, err
+		}
 		return Line{Pattern: p, Warning: Wide}, err
 	case appLine.MatchString(s):
 		return Line{}, errApp
@@ -404,6 +411,8 @@ func Fold(lines []string) (domains, rules []string, err error) {
 // List is a list ready for use. nil has no site.
 type List struct {
 	set *match.Set
+	// named are the sites that "*" stands for; nil: it is not in the list.
+	named *match.Set
 	// Actions are what its lines do with the traffic, in their order.
 	Actions []Action
 	// shut: it cannot be told what it leaves out.
@@ -414,6 +423,8 @@ type List struct {
 // them, "*" and "!name", as they always were. Lines of rules that cannot be
 // read are left out (validation refuses them at save), but when one of them
 // says what to leave out, the list has no site at all.
+// A line "*" opens nothing here: it needs the policy's rules (CompileFor), or
+// Everywhere.
 func Compile(domains, rules []string) *List {
 	s, out := &match.Set{}, &List{}
 	add := func(p match.Pattern) {
@@ -439,7 +450,7 @@ func Compile(domains, rules []string) *List {
 		case err != nil || l.Blank:
 			continue
 		}
-		if l.Action == nil || !l.Action.Global {
+		if !l.Named && (l.Action == nil || !l.Action.Global) {
 			add(l.Pattern)
 		}
 		if l.Action != nil {
@@ -467,7 +478,9 @@ func Says(lines []string) bool {
 }
 
 // Any reports whether the list has any site: something that is not left out.
-func (l *List) Any() bool { return l != nil && len(l.set.Include) > 0 }
+func (l *List) Any() bool {
+	return l != nil && (len(l.set.Include) > 0 || l.named != nil && len(l.named.Include) > 0)
+}
 
 // Covers reports whether a site (a lower case name) is in the list.
 func (l *List) Covers(site string) bool { return l.Match(site).Matched }
@@ -481,5 +494,11 @@ func (l *List) Match(site string) match.Result {
 	if !l.Any() || site == "" {
 		return match.Result{}
 	}
-	return l.set.MatchAny(site)
+	r := l.set.MatchAny(site)
+	if !r.Matched && r.Excluded == "" && l.named != nil {
+		if r := l.named.MatchAny(site); r.Matched {
+			return match.Result{Matched: true, Name: site, Rule: All}
+		}
+	}
+	return r
 }

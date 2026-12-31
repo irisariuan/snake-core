@@ -128,7 +128,7 @@ func TestLedSite(t *testing.T) {
 			t.Errorf("%v: by address: %q %v", protos, body, err)
 		}
 		// No site is opened whose name has to stay hidden and cannot.
-		r.Configure(config.MITM{On: true, ECHOnly: true}, lists(map[int][]string{1: {"*"}}))
+		r.Configure(config.MITM{On: true, ECHOnly: true}, lists(map[int][]string{1: {"**"}}))
 		c.CloseIdleConnections()
 		if _, _, err := ask("old.test"); err == nil || r.Status().NoECH == 0 {
 			t.Errorf("%v: no ECH: %v", protos, err)

@@ -345,7 +345,7 @@ func (m *Proxy) Configure(c config.MITM, policies map[int]config.Intercept) erro
 	}
 	now := &settings{MITM: c, policies: map[int]list{}}
 	for id, p := range policies {
-		l := sitelist.Compile(nil, p.Lines)
+		l := sitelist.CompileFor(p.Lines, p.Sites)
 		now.policies[id] = list{l, inspect.Compile(p.Content, l.Actions)}
 		now.anywhere = now.anywhere || l.Any()
 	}

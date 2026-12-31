@@ -379,7 +379,7 @@ var ruleLines = []string{
 	"a.example", "b.example", "!c.example", "drop:d.example", "redirect:a.example;to:b.example", "app[tag=x]:e.example", "extension:sorter", "extension:guard;is:x",
 	"if:f.example;", "then:route:g.example",
 }
-var openLines = []string{"x.example", "!y.example", "extension:z.example;run:sorter", "drop:a.example/ads", "*"}
+var openLines = []string{"x.example", "!y.example", "extension:z.example;run:sorter", "drop:a.example/ads", "*", "**", "drop:**/x"}
 var appRules = []string{"[tag=x]:Safari", "Mail", "[route=false;tag=x]:Chrome", "[tag=y]:Notes"}
 
 // some of the lines, in their order: some belong together.

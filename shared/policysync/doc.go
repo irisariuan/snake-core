@@ -25,7 +25,7 @@ import (
 
 // Format is raised when an older app would misread the document; such an app
 // leaves it alone. This package reads no document from before exits: 9 is
-// where they came.
+// where they came. A document that needs it has starsFormat.
 const Format = 9
 
 // mostCounted is the highest count: one more begins a new document.
@@ -157,7 +157,7 @@ func Read(data []byte) (*Doc, error) {
 	if json.Unmarshal(parts["format"], &format) != nil {
 		return nil, ErrUnreadable
 	}
-	if format > Format {
+	if format > starsFormat {
 		return nil, ErrNewer
 	}
 	if format < Format {
@@ -229,7 +229,7 @@ func Read(data []byte) (*Doc, error) {
 		}
 		*list = slices.DeleteFunc(*list, func(f Fields) bool { return !seen.insert(f.text(k.key())) })
 	}
-	return d, nil
+	return d.upgraded(), nil
 }
 
 // Data is the document as it is stored.

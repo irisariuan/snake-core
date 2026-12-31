@@ -17,7 +17,7 @@ import (
 //
 //	POST /v1/mitm/rule  {"id":5,"make":sitelist.Make} -> tryrule.Made, the
 //	                    line for a policy's list. Nothing is saved
-//	POST /v1/mitm/try   {"id":5,"lines":[…],"content":[…]}, a policy's list
+//	POST /v1/mitm/try   {"id":5,"lines":[…],"content":[…],"policy":{…}}, a policy's list
 //	                    and content rules -> tryrule.Result, what they would
 //	                    have done. Nothing is sent, saved or counted
 
@@ -66,6 +66,9 @@ func tryRoutes(mux *http.ServeMux, d mitmAPI) {
 			ID      uint64
 			Lines   []string
 			Content []config.ContentRule
+			// Policy is the one they are of, as it is edited: "*" stands for
+			// its sites. An older app leaves it out.
+			Policy *config.Policy
 		}
 		if !readUpTo(w, r, most, &q) {
 			return
@@ -90,6 +93,9 @@ func tryRoutes(mux *http.ServeMux, d mitmAPI) {
 			}
 			return err == nil && len(all) == 0
 		}}
+		if q.Policy != nil && sitelist.HasNamed(q.Lines) {
+			o.Sites = append([]string{}, d.Config().NamedSites(*q.Policy)...)
+		}
 		if set := rules.Compile(q.Content, nil).For(app, ev.Host); set != nil {
 			o.Content = set.Rules
 		}

@@ -171,3 +171,40 @@ func TestLoadOldPatterns(t *testing.T) {
 		t.Error(err)
 	}
 }
+
+// A file from before "*" and "**" differed keeps its meaning, once.
+func TestLoadStars(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "c.json")
+	b := `{"quoted_sites":true,"policies":[{"id":1,"name":"p","action":"direct","domains":["a.test"],"mitm":["*","drop:**/x"],"mitm_lists":["L"],"mitm_held":true,"mitm_agreed":{"lines":["*"]}}],"mitm_lists":[{"name":"L","lines":["* # all"]}]}`
+	if err := os.WriteFile(path, []byte(b), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := c.Policies[0]
+	if !slices.Equal(p.MITM, []string{"**", "drop:*/x"}) || !slices.Equal(p.MITMAgreed.Lines, []string{"**"}) || c.MITMLists[0].Lines[0] != "** # all" || c.NamedStars {
+		t.Fatalf("%+v %+v", p, c.MITMLists)
+	}
+	c.Policies[0].MITM = []string{"*", "drop:**/x"}
+	c.Policies[0].MITMHeld, c.Policies[0].MITMLists = false, nil
+	if err := c.Validate(); err != nil || !c.NamedStars {
+		t.Fatal(err)
+	}
+	if err := c.Save(path); err != nil {
+		t.Fatal(err)
+	}
+	if c, err = Load(path); err != nil || !slices.Equal(c.Policies[0].MITM, []string{"*", "drop:**/x"}) {
+		t.Fatalf("%v %+v", err, c.Policies)
+	}
+	if in := c.Intercepts()[1]; !slices.Equal(in.Sites, []string{"a.test"}) {
+		t.Errorf("%+v", in)
+	}
+	if c.OldSiteLines() != nil {
+		t.Error("a backup of this version is refused")
+	}
+	if c.NamedStars = false; c.OldSiteLines() == nil {
+		t.Error("a backup of an older version is taken as it is")
+	}
+}

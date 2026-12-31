@@ -61,8 +61,12 @@ func CheckSize(c *config.Config) error {
 	}
 	uses := map[string]int{}
 	for _, p := range c.Policies {
+		times := 1
+		if sitelist.HasNamed(c.LinesInUse(p)) {
+			times = 2 // its MITM tab has them too
+		}
 		for _, name := range p.Lists {
-			uses[name]++
+			uses[name] += times
 		}
 	}
 	n := 0
