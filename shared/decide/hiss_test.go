@@ -25,8 +25,8 @@ func hissEngine(t *testing.T, change func(c *config.Config), rules ...string) *E
 }
 
 func TestHissFacts(t *testing.T) {
-	defer func(was bool) { NoApps = was }(NoApps)
-	NoApps = false
+	defer func(was bool) { config.NoApps = was }(config.NoApps)
+	config.NoApps = false
 	curl, ssh, phone := config.App{Path: "/usr/bin/curl"}, config.App{Path: "/usr/bin/ssh"}, config.App{Device: "phone", Groups: []string{"Kids"}}
 	at := netip.MustParseAddr("203.0.113.1")
 	to := func(a config.App, name string) Flow {
@@ -74,7 +74,7 @@ func TestHissFacts(t *testing.T) {
 		}
 	}
 	// Where nothing ever tells the app, a rule for one is for no connection.
-	NoApps = true
+	config.NoApps = true
 	if v := hissEngine(t, nil, `app("curl") -> drop`).Decide(to(config.App{}, "a.example")); v.Action != "direct" {
 		t.Error("unknown app:", v)
 	}

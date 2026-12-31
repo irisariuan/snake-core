@@ -44,6 +44,12 @@ func (a asksFor) any(sites, lines []string) bool {
 		}
 		sites = nil
 	}
+	if config.IsHiss(lines) {
+		if slices.ContainsFunc(config.TabExtensions(lines), func(n string) bool { return match.ExtensionKey(n) == a.name }) {
+			return true
+		}
+		lines = nil
+	}
 	return slices.ContainsFunc(sites, func(l string) bool { return found(a.rule, l, true) }) ||
 		slices.ContainsFunc(lines, func(l string) bool { return found(a.run, l, false) })
 }

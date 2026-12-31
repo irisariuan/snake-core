@@ -65,6 +65,9 @@ func (p *Policy) markHere(h *RulesHere, was *Policy, all *RulesHere) {
 	if IsHiss(p.Domains) {
 		n.Domains = h.Domains // checkHiss says what to do about them
 	}
+	if IsHiss(p.MITM) {
+		n.MITM = h.MITM // checkMITMVersion does
+	}
 	if !n.empty() {
 		p.RulesHere = n
 	}

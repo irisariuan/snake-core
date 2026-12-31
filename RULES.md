@@ -941,9 +941,9 @@ side with version 1, is in
 Rules are in version 2 if their first line is `@rules 2`. All others are in version
 1, which stays as it is.
 
-- **Not in the apps yet.** They still colour and check all rules as version 1. The
-  router does not know version 2 at all. An older Snake does not load settings with
-  such rules.
+- **Not in all apps yet.** An app that does not know version 2 colours and checks
+  all rules as version 1. The router does not know version 2 at all. An older Snake
+  does not load settings with such rules.
 - Each policy and each rule list has its own version. A policy in version 2 can use
   lists in version 1: they are converted each time, and stay as they are. If a rule
   of the list has no form in version 2, the policy is not saved, and the message
@@ -951,7 +951,19 @@ Rules are in version 2 if their first line is `@rules 2`. All others are in vers
 - In version 2, addresses and network numbers stand among the rules (`10.0.0.0/8`,
   `AS13335`). The apps that a policy is for can still be chosen beside its rules.
   Then the rules, those for single apps too, count for these apps only.
-- HTTPS interception does not work yet for a policy in version 2.
+- A policy's MITM tab has the same version as its rules, and its own first line
+  `@rules 2`. If one of the two is empty, the other can be in either version.
+- Lists of MITM rules stay in version 1. A policy in version 2 cannot use them.
+- The MITM tab of a policy from a followed router stays in version 1 as long as the
+  router's rules are.
+- A MITM tab in version 2 counts as a whole. If rules come from another device and
+  wait for your yes, the tab that you agreed to before goes on, all of it, as long as
+  the policy still takes the same traffic. If its other rules, apps or lists changed
+  too, or a `redirect` came that you have not agreed to, nothing is opened for the
+  policy until you say yes. Then the tab blocks nothing either.
+- In the MITM tab, `port` is not known, and `protocol` is always `tcp`, as QUIC is
+  not intercepted. Content rules that are kept apart from the tab
+  (`Policy.content`) are done before those of the tab.
 - A list in version 2 that is read from a file or an address counts as a whole: with
   a mistake in it, a `redirect` or an `extension(...)`, it is not used, and nothing
   is left out.

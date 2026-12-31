@@ -329,3 +329,39 @@ func TestTryProtobuf(t *testing.T) {
 		}
 	}
 }
+
+func TestTryHiss(t *testing.T) {
+	h, id := kept(t)
+	for _, c := range []struct {
+		lines  string // below "@rules 2"
+		states string
+		want   string
+	}{
+		{"example.com\nother.com\n\n# x", "opens other blank blank", ""},
+		{"example.com\n!www.example.com", "opens leaves", "not opened"},
+		{"*", "opens", ""},
+		{"example.com/api -> drop", "matched", "blocked upload"},
+		{"example.com and method == GET -> drop", "other", ""},
+		{"example.com and response_body contains \"Ann\" -> drop", "matched", "blocked download"},
+		{"example.com -> set_field(\"name\", \"Bob\")", "matched", "answer body: -  \"name\": \"Ann\", +  \"name\": \"Bob\",\n"},
+		{"example.com -> dorp", "wrong", "not opened"},
+	} {
+		r, err := Try(h, id, Options{Lines: strings.Split("@rules 2\n"+c.lines, "\n"), Most: 1 << 20, Covers: func([]string) bool { return true }})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var states []string
+		for _, l := range r.Lines[1:] {
+			states = append(states, l.State)
+		}
+		got := draw(r.Changes)
+		if !r.Opened {
+			got = "not opened"
+		} else if r.Blocked != "" {
+			got = "blocked " + r.Blocked
+		}
+		if s := strings.Join(states, " "); s != c.states || got != c.want {
+			t.Errorf("%s:\n%s\n%s", c.lines, s, got)
+		}
+	}
+}

@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 
+	hiss "github.com/irisariuan/snake-hiss"
 	"github.com/irisariuan/snake-hiss/sitelist"
 )
 
@@ -96,7 +97,7 @@ func (c *Config) hasStars() bool {
 		slices.ContainsFunc(c.MITMLists, func(l MITMList) bool { return has(l.Lines) })
 }
 
-// siteLines are all lines that can have values.
+// siteLines are all lines of version 1 that can have values.
 func (c *Config) siteLines() (out []*string) {
 	if c.Network != nil { // a device does not use them
 		for i := range c.MITM.SiteRules {
@@ -105,9 +106,12 @@ func (c *Config) siteLines() (out []*string) {
 	}
 	for _, p := range c.Policies {
 		for i := range p.MITM {
+			if IsHiss(p.MITM) {
+				break
+			}
 			out = append(out, &p.MITM[i])
 		}
-		if p.MITMAgreed != nil {
+		if p.MITMAgreed != nil && !IsHiss(p.MITMAgreed.Lines) {
 			for i := range p.MITMAgreed.Lines {
 				out = append(out, &p.MITMAgreed.Lines[i])
 			}
@@ -170,6 +174,13 @@ type Intercept struct {
 	Lines   []string      // Config.LinesInUse
 	Content []ContentRule // Policy.Content, or that of Policy.MITMAgreed
 	Sites   []string      // Config.NamedSites, if a line is "*"
+
+	// Hiss is the MITM tab of a policy in version 2, in place of Lines, and Rules
+	// what its other rules are, if the tab has a "*". Auto: the sites that a rule
+	// leads elsewhere are opened too (Policy.MITMAuto).
+	Hiss  string
+	Rules *hiss.Set
+	Auto  bool
 }
 
 // Intercepts is that of the policies that have some in use here, by the
@@ -179,6 +190,12 @@ func (c *Config) Intercepts() map[int]Intercept {
 	out := map[int]Intercept{}
 	for _, p := range c.Policies {
 		if !p.HasMITM() || p.MITMHeld && p.MITMAgreed == nil {
+			continue
+		}
+		if p.inHiss() {
+			if x, ok := c.interceptHiss(p); ok {
+				out[p.ID] = x
+			}
 			continue
 		}
 		var own, led []string
@@ -194,10 +211,10 @@ func (c *Config) Intercepts() map[int]Intercept {
 			sites = c.NamedSites(p)
 		}
 		if len(own)+len(content) > 0 {
-			out[p.ID] = Intercept{own, content, sites}
+			out[p.ID] = Intercept{Lines: own, Content: content, Sites: sites}
 		}
 		if led != nil {
-			out[Led(p.ID)] = Intercept{led, content, sites}
+			out[Led(p.ID)] = Intercept{Lines: led, Content: content, Sites: sites}
 		}
 	}
 	return out
@@ -228,6 +245,9 @@ func (c *Config) NamedSites(p Policy) []string {
 // they said yes to all (MITM.AcceptIncoming), and what is used meanwhile
 // leaves that site out (agreedLines).
 func (c *Config) Redirects(p Policy) []string {
+	if IsHiss(p.Domains) {
+		return c.hissRedirects(p)
+	}
 	domains, _, _ := c.SavedRules(p)
 	return slices.DeleteFunc(domains, func(l string) bool { return !redirects.MatchString(l) })
 }

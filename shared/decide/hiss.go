@@ -1,7 +1,6 @@
 package decide
 
 import (
-	"runtime"
 	"slices"
 
 	"github.com/irisariuan/snake-core/shared/config"
@@ -55,6 +54,24 @@ func (e *Engine) networks(s *hiss.Set) (out []string) {
 	return out
 }
 
+// onNetwork reports whether the device, at the place as Flow.At, is on the network
+// of this name. On that of a saved router it has the router's name. Of others only
+// this is known: they are none of those.
+func (e *Engine) onNetwork(at, name string) (v hiss.Value, ok bool) {
+	if at != "" && e.routerName[at] == name {
+		return hiss.Yes(true), true
+	}
+	return hiss.Yes(false), e.hasNetwork(name)
+}
+
+// OnNetwork is what network(name) is at a place, as Flow.At and Unplaced.
+func (e *Engine) OnNetwork(at string, unplaced bool, name string) (v hiss.Value, ok bool) {
+	if unplaced {
+		return v, false
+	}
+	return e.onNetwork(at, name)
+}
+
 func (e *Engine) hasNetwork(name string) bool {
 	for _, n := range e.routerName {
 		if n == name {
@@ -86,36 +103,24 @@ func (e *Engine) Joined(s *Sessions, from, to string) {
 	s.Changed()
 }
 
-// NoApps: here it is never known which app of this device connects (RULES.md,
-// "Where each rule works").
-var NoApps = runtime.GOOS == "ios" || runtime.GOOS == "linux"
-
 // facts tells rules in Hiss about a flow. ok false: that is not known, and then
 // what blocks does and nothing else is opened. What can never be known here is a
 // no instead: it would block for ever.
 func (p *policy) facts(f Flow) func(fact string, in map[string]*hiss.Node) (hiss.Value, bool) {
 	return func(fact string, in map[string]*hiss.Node) (v hiss.Value, ok bool) {
 		switch fact {
-		case "app":
+		case "app", "device", "group":
 			// As for the apps of a policy, a lookup is of the app that asks, if
 			// that is known.
-			if !f.App.Known() && !f.Lookup && !NoApps {
-				return v, false
+			if v, ok = config.WhoFact(fact, in, f.App, p.known); !ok && f.Lookup {
+				return hiss.Yes(false), true
 			}
-			return hiss.Yes(f.App.Device == "" && p.is(fact, in, f.App)), true
-		case "device", "group":
-			return hiss.Yes(p.is(fact, in, f.App)), true
+			return v, ok
 		case "network":
-			// On the network of a saved router it has that name. Of others only
-			// this is known: they are none of those.
 			if f.Unplaced {
 				return v, false
 			}
-			name := in["name"].Value().Text
-			if f.At != "" && p.e.routerName[f.At] == name {
-				return hiss.Yes(true), true
-			}
-			return hiss.Yes(false), p.e.hasNetwork(name)
+			return p.e.onNetwork(f.At, in["name"].Value().Text)
 		case "port":
 			return hiss.Value{Kind: hiss.Number, Num: float64(f.Port)}, f.Port != 0
 		case "protocol":
@@ -130,10 +135,4 @@ func (p *policy) facts(f Flow) func(fact string, in map[string]*hiss.Node) (hiss
 		}
 		return v, false
 	}
-}
-
-// is: all that app(...), device(...) or group(...) says is so.
-func (p *policy) is(fact string, in map[string]*hiss.Node, a config.App) bool {
-	all := p.known[config.AppKey(fact, in)]
-	return len(all) > 0 && !slices.ContainsFunc(all, func(r config.AppRule) bool { return !r.Match(a) })
 }

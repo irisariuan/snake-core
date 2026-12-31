@@ -122,7 +122,9 @@ func (c *Config) asksNetwork() bool {
 			return strings.Contains(l, "network") || strings.Contains(l, "join") || strings.Contains(l, "leave")
 		})
 	}
-	return slices.ContainsFunc(c.Policies, func(p Policy) bool { return asks(p.Domains) }) ||
+	return slices.ContainsFunc(c.Policies, func(p Policy) bool {
+		return asks(p.Domains) || asks(p.MITM) || p.MITMAgreed != nil && asks(p.MITMAgreed.Lines)
+	}) ||
 		slices.ContainsFunc(c.RuleLists, func(l RuleList) bool { return asks(l.Domains) })
 }
 
@@ -156,9 +158,7 @@ func (c *Config) checkHiss(p Policy) error {
 	case len(p.ASNs)+len(p.CIDRs) > 0:
 		return errInHiss
 	case p.RulesHere != nil && len(p.RulesHere.Domains) > 0:
-		return errors.New("rules in version 2 count together, so single ones cannot be kept on this device only: keep the whole policy here, or none of its rules")
-	case p.hasLines() || len(p.Content) > 0:
-		return errors.New("HTTPS interception does not work yet for a policy whose rules are in version 2")
+		return errOnlyWhole
 	}
 	for _, a := range p.Apps {
 		if r, err := ParseApp(a); err == nil && r.Limited {
