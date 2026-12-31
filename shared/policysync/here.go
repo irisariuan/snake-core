@@ -1137,7 +1137,7 @@ func (h *here) setApart(c *config.Config, newID func() string) {
 	for _, p := range h.whole.Policies {
 		r := rulesHere(p)
 		i := slices.IndexFunc(c.Policies, func(q config.Policy) bool { return q.ID == p.ID })
-		if fitsHiss(r) || i < 0 || !config.IsHiss(c.Policies[i].Domains) {
+		if i < 0 || !config.IsHiss(c.Policies[i].Domains) || countHere(fittingNew(c.Policies[i], p)) == countHere(r) {
 			continue
 		}
 		q := h.onlyHere(c.Policies[i], r, p, newID)

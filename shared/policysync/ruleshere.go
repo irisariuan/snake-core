@@ -56,8 +56,10 @@ func partedRules(marks, lines []string) (here, rest []string) {
 	return here, linesOf(rest)
 }
 
-func isNoRule(h config.RulesHere) bool {
-	return len(h.Domains)+len(h.ASNs)+len(h.CIDRs)+len(h.Apps)+len(h.ExcludeApps)+len(h.MITM) == 0
+func isNoRule(h config.RulesHere) bool { return countHere(h) == 0 }
+
+func countHere(h config.RulesHere) int {
+	return len(h.Domains) + len(h.ASNs) + len(h.CIDRs) + len(h.Apps) + len(h.ExcludeApps) + len(h.MITM)
 }
 
 // fitting are those that a policy in version 2 can have.
@@ -65,8 +67,15 @@ func fitting(h config.RulesHere) config.RulesHere {
 	return config.RulesHere{Apps: filter(h.Apps, covers), ExcludeApps: h.ExcludeApps}
 }
 
-func fitsHiss(h config.RulesHere) bool {
-	return len(h.Domains)+len(h.ASNs)+len(h.CIDRs)+len(h.MITM) == 0 && len(fitting(h).Apps) == len(h.Apps)
+// fittingNew are those of was that p can have, which came in version 2. A change
+// of the version can move the apps into the rules. Then an app of this device
+// alone would limit all of them to itself.
+func fittingNew(p, was config.Policy) config.RulesHere {
+	h := fitting(rulesHere(was))
+	if !config.IsHiss(was.Domains) && !coversApps(p) {
+		h.Apps = nil
+	}
+	return h
 }
 
 // partedPolicy is what the policy has here, and the policy as the other devices
@@ -101,7 +110,7 @@ func withoutHere(p config.Policy) config.Policy { _, rest := partedPolicy(p); re
 // has here. In a MITM tab the first line that fits counts, and of the rules for
 // sites the last one that does, so this device's win. A line that they have by
 // now is everyone's. In version 2 the rules count together, so of this device's
-// lines only the apps that it covers are added there.
+// lines only the apps that it covers are added there (fittingNew).
 func addingHere(p, was config.Policy) config.Policy {
 	if was.RulesHere == nil {
 		return p
@@ -109,9 +118,10 @@ func addingHere(p, was config.Policy) config.Policy {
 	h, old := partedPolicy(was)
 	if config.IsHiss(p.Domains) {
 		on := setOf(h.Apps)
-		h = fitting(h)
+		h = fittingNew(p, was)
+		fits := setOf(h.Apps)
 		// Without their mark they would go to all devices.
-		was.Apps = filter(was.Apps, func(a string) bool { return !on[a] || covers(a) })
+		was.Apps = filter(was.Apps, func(a string) bool { return !on[a] || fits[a] })
 	}
 	var n config.RulesHere
 	n.Domains, p.Domains = added(h.Domains, p.Domains, old.Domains, was.Domains, false, rulesOf, linesOf)
