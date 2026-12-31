@@ -47,6 +47,29 @@ on lookup(cdn.example) -> route(for: 10m)
 on connect(nas.example) and not $home -> drop
 ```
 
+### Several triggers, several actions
+
+A comma stands between triggers and between actions. Any of the triggers starts
+the line, and each of the actions is done.
+
+<!-- check: connections -->
+
+```
+var seen = false
+
+ads.example, track.example and port == 443, on lookup(cdn.example)
+  -> drop(for: 10m), set($seen, true)
+```
+
+- A condition belongs to its own trigger: port 443 counts for `track.example` only.
+- Triggers of different kinds may share a line. Each action must make sense for
+  every one of them, or the line is refused.
+- The actions are done from left to right. Two that cannot both be done, such as
+  `drop` and `route`, are refused when saving.
+- When two triggers of a line fit the same connection, the line is done once.
+- When another line decides the connection instead, the line's `set` is still done.
+- `!` takes one site or group: `!(a.example|b.example)`.
+
 ## Version 1 and 2 side by side
 
 ### Policy rules

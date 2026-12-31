@@ -53,8 +53,8 @@ type Do struct {
 type stmt struct {
 	what   string // rule, if, const, var, fn
 	target *Node
-	on     *trigger // nil: the one that goes without saying
-	out    bool     // !TARGET
+	parts  []part // of a rule: each starts it
+	out    bool   // !TARGET
 	do     []*Do
 	name   string
 	params []param
@@ -164,9 +164,6 @@ func (p *parser) stmt(errs *[]error) (*stmt, error) {
 		case "if":
 			p.next()
 			return p.ifs(errs)
-		case "on":
-			p.next()
-			return p.on()
 		case "const", "var", "fn":
 			p.next()
 			return p.define(t.text)
@@ -176,16 +173,28 @@ func (p *parser) stmt(errs *[]error) (*stmt, error) {
 	if p.eat("!") {
 		st.out = true
 	}
-	var err error
-	if st.target, err = p.expr(); err != nil {
-		return nil, err
-	}
-	if a := p.cur(); p.eat("->") {
-		if st.out {
-			return nil, errAt(t, "! leaves a site out and stands alone; for \"all but\" write not, as in not %s -> ...", strings.TrimSpace(p.src[t.end:a.pos]))
+	for {
+		q, err := p.trigger()
+		if err != nil {
+			return nil, err
 		}
-		st.do, err = p.actions()
+		if st.parts = append(st.parts, q); !p.is(",") {
+			break
+		}
+		if st.out {
+			return nil, errAt(p.cur(), "! leaves out one site or group: write a line for each, or !(a.example|b.example)")
+		}
+		p.next()
 	}
+	a := p.cur()
+	if !p.eat("->") {
+		return st, nil
+	}
+	if st.out {
+		return nil, errAt(t, "! leaves a site out and stands alone; for \"all but\" write not, as in not %s -> ...", strings.TrimSpace(p.src[t.end:a.pos]))
+	}
+	var err error
+	st.do, err = p.actions()
 	return st, err
 }
 
@@ -196,28 +205,39 @@ type trigger struct {
 	tok  token
 }
 
-func (p *parser) on() (*stmt, error) {
+// part is one of the triggers of a line, with its condition.
+type part struct {
+	on   *trigger // nil: the one that goes without saying
+	cond *Node    // nil: always
+	tok  token
+}
+
+func (p *parser) trigger() (part, error) {
+	q := part{tok: p.cur()}
+	var err error
+	if !p.eat("on") {
+		q.cond, err = p.expr()
+		return q, err
+	}
 	t := p.next()
 	if t.kind != tWord || !nameRe.MatchString(t.text) {
-		return nil, errAt(t, "what starts the rule goes behind on, as in on lookup(example.com) -> ...")
+		return q, errAt(t, "what starts the rule goes behind on, as in on lookup(example.com) -> ...")
 	}
-	st := &stmt{what: "rule", on: &trigger{name: t.text, tok: t}}
-	var err error
+	q.on = &trigger{name: t.text, tok: t}
 	if p.is("(") && p.cur().glued {
-		if st.on.of, err = p.group(p.next(), ""); err != nil {
-			return nil, err
+		if q.on.of, err = p.group(p.next(), ""); err != nil {
+			return q, err
 		}
 	}
 	if p.eat("and") {
-		if st.target, err = p.expr(); err != nil {
-			return nil, err
+		if q.cond, err = p.expr(); err != nil {
+			return q, err
 		}
 	}
-	if !p.eat("->") {
-		return nil, errAt(p.cur(), "behind what starts the rule goes and with a condition, or -> with what to do")
+	if !p.is("->") && !p.is(",") {
+		return q, errAt(p.cur(), "behind what starts the rule goes and with a condition, or -> with what to do")
 	}
-	st.do, err = p.actions()
-	return st, err
+	return q, nil
 }
 
 func (p *parser) ifs(errs *[]error) (*stmt, error) {

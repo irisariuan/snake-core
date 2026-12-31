@@ -6,7 +6,7 @@ it does not, names the form that would.
 
 | # | Standard | It fits when | It does not |
 |---|---|---|---|
-| 1 | **One shape.** `TRIGGER -> ACTION(arguments)`; a site alone is short for `on connect(SITE)`. | it is a new trigger, a new fact, a new action or a new argument | it needs a new sign, a new separator, or its own grammar |
+| 1 | **One shape.** `TRIGGER -> ACTION(arguments)`; a site alone is short for `on connect(SITE)`. Commas join several triggers or several actions. | it is a new trigger, a new fact, a new action or a new argument | it needs a new sign, a new separator, or its own grammar |
 | 2 | **One meaning.** A text can be read in one way only, in every place. | the same words mean the same in a policy and in the MITM tab | the reader has to know the place or the order to understand it |
 | 3 | **One way to say it.** | nothing that exists can say it | it is a second spelling, unless the first is clearly longer for something used daily |
 | 4 | **Reads as a sentence.** Facts are nouns, actions are verbs, triggers go behind `on`, whole words in small letters with `_`. | someone who never saw it can say what it does | abbreviations, `true` or a number without a name beside it |

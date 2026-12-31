@@ -301,33 +301,50 @@ func (c *checker) rules(list []*stmt, cond *Node) {
 			c.rules(st.body, both(cond, n))
 			c.rules(st.other, both(cond, &Node{Op: OpNot, Kids: []*Node{n}, tok: n.tok}))
 		case "rule":
-			r := &Rule{Out: st.out, Pos: st.pos, End: st.end, Trigger: c.place.Triggers[0].Name}
-			n := &Node{Op: OpAnd, m: &matcher{}} // always
-			var err error
-			if st.target != nil {
-				n, err = c.expand(st.target, c.consts, 0)
+			var made []*Rule
+			for _, q := range st.parts {
+				r, err := c.rule(st, q, cond)
+				if err != nil {
+					c.fail(err)
+					made = nil
+					break
+				}
+				made = append(made, r)
 			}
-			if err == nil && st.on != nil {
-				n, err = c.trigger(r, st, n)
-			} else if err == nil && len(st.do) == 0 && !st.out && asks(n) {
-				err = errAt(st.target.tok, "say what to do, as in ... -> %s", c.place.Default)
+			for _, r := range made {
+				c.same(r)
 			}
-			if err == nil {
-				r.Target = both(cond, n)
-				err = c.actions(r, st.do)
-			}
-			if err != nil {
-				c.fail(err)
-				continue
-			}
-			if never(r.Target) {
-				c.fail(errAt(st.target.tok, "this can never be: no site fits all of it"))
-				continue
-			}
-			c.same(r)
-			c.set.Rules = append(c.set.Rules, r)
+			c.set.Rules = append(c.set.Rules, made...)
 		}
 	}
+}
+
+// rule makes the rule for one of the triggers of a line.
+func (c *checker) rule(st *stmt, q part, cond *Node) (*Rule, error) {
+	r := &Rule{Out: st.out, Pos: st.pos, End: st.end, Trigger: c.place.Triggers[0].Name}
+	n := &Node{Op: OpAnd, m: &matcher{}} // always
+	var err error
+	if q.cond != nil {
+		if n, err = c.expand(q.cond, c.consts, 0); err != nil {
+			return nil, err
+		}
+	}
+	switch {
+	case len(st.do) == 0 && !st.out && (q.on != nil || asks(n)):
+		return nil, errAt(q.tok, "say what to do, as in ... -> %s", c.place.Default)
+	case q.on != nil:
+		if n, err = c.trigger(r, q.on, st.do, n); err != nil {
+			return nil, err
+		}
+	}
+	r.Target = both(cond, n)
+	if err := c.actions(r, st.do); err != nil {
+		return nil, err
+	}
+	if never(r.Target) {
+		return nil, errAt(q.tok, "this can never be: no site fits all of it")
+	}
+	return r, nil
 }
 
 // same finds the line that says something else about the same target: one of
@@ -421,15 +438,14 @@ func apart(a, b *Node) bool {
 }
 
 // trigger adds what starts the rule to its condition n.
-func (c *checker) trigger(r *Rule, st *stmt, n *Node) (*Node, error) {
-	on := st.on
+func (c *checker) trigger(r *Rule, on *trigger, do []*Do, n *Node) (*Node, error) {
 	i := slices.IndexFunc(c.place.Triggers, func(t Trigger) bool { return t.Name == on.name })
 	if i < 0 {
 		return nil, errAt(on.tok, "nothing here starts with %q (%s)", on.name, join(c.place.Triggers, func(t Trigger) string { return t.Name }))
 	}
 	t := c.place.Triggers[i]
 	r.Trigger = t.Name
-	for _, d := range c.done(st.do) {
+	for _, d := range c.done(do) {
 		if t.Actions != nil && !slices.Contains(t.Actions, d.Name) && c.action(d.Name) != nil {
 			return nil, errAt(d.tok, "on %s there is nothing to %s (%s)", t.Name, d.Name, strings.Join(t.Actions, ", "))
 		}

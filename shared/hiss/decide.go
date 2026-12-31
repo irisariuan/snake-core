@@ -268,7 +268,8 @@ func (s *Set) Decide(c *Case) (d Decision) {
 			if r.Out {
 				return Decision{Left: r}
 			}
-			if r.all {
+			// A line with several triggers is done once, however many fit.
+			if k := len(d.All); r.all && (k == 0 || d.All[k-1].Pos != r.Pos) {
 				d.All = append(d.All, r)
 			}
 			if r.rank < 1<<30 && (d.One == nil || r.rank < d.One.rank) {
