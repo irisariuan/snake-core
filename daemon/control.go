@@ -179,24 +179,31 @@ func (d *Daemon) SetPolicy(id int, on bool) error {
 		if i < 0 {
 			return nil, control.ErrNoPolicy
 		}
-		if prof, _ := cfg.ProfileAt(at); prof != nil {
-			if prof.Has(id) == on {
-				return nil, nil
-			}
-			if on {
-				prof.Policies = append(prof.Policies, id)
-			} else {
-				prof.Policies = slices.DeleteFunc(prof.Policies, func(x int) bool { return x == id })
-			}
-			return cfg, nil
-		}
-		if cfg.Policies[i].Enabled == on {
+		prof, _ := cfg.ProfileAt(at)
+		if !turnPolicy(&cfg.Policies[i], prof, on) {
 			return nil, nil
 		}
-		cfg.Policies[i].Enabled = on
 		return cfg, nil
 	})
 	return err
+}
+
+// turnPolicy switches a policy on or off in a profile, or by its own switch (nil).
+// false: it is so already.
+func turnPolicy(p *config.Policy, prof *config.Profile, on bool) bool {
+	switch {
+	case prof == nil:
+		was := p.Enabled
+		p.Enabled = on
+		return was != on
+	case prof.Has(p.ID) == on:
+		return false
+	case on:
+		prof.Policies = append(prof.Policies, p.ID)
+	default:
+		prof.Policies = slices.DeleteFunc(prof.Policies, func(x int) bool { return x == p.ID })
+	}
+	return true
 }
 
 // readJSON reads a small request; false: it has answered already.

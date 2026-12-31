@@ -134,8 +134,8 @@ func TestFormat(t *testing.T) {
 }
 
 func TestHissTurns(t *testing.T) {
-	r := Check("@rules 2\non time(22:00) -> turn_on(\"Work\"), turn_off(\"Gone\")", Options{Mode: ModeSites, Cursor: -1, Policies: []string{"Work"}})
-	if r.Errors != 0 || r.Warnings != 1 || !strings.Contains(r.Lines[1].Warning, `no policy "Gone"`) {
+	r := Check("@rules 2\non time(22:00) -> turn_on(\"Work\"), turn_off(\"Gone\")\non time(23:00) -> turn_on(\"Two\")", Options{Mode: ModeSites, Cursor: -1, Policies: map[string]int{"Work": 1, "Two": 2}})
+	if r.Errors != 0 || r.Warnings != 2 || !strings.Contains(r.Lines[2].Warning, "several policies") || !strings.Contains(r.Lines[1].Warning, `no policy "Gone"`) {
 		t.Errorf("%+v", r)
 	}
 }

@@ -198,9 +198,12 @@ func TestClock(t *testing.T) {
 	}
 	v2(1, "one", true, `on time(08:00) -> turn_off("a")`, `on time(09:00) -> turn_off("b")`, `on time(09:00) -> turn_on("two")`)
 	v2(2, "a", true, `on time(08:00) and not network("Home") -> turn_on("a")`, `on time(07:00) -> turn_on("b"), turn_on("nobody")`)
-	v2(3, "b", false, `on time(08:30) -> turn_off("a")`)
+	v2(3, "b", false, `on time(08:30) -> turn_off("own")`, `on time(09:30) -> turn_on("own")`)
 	v2(4, "two", false)
 	v2(5, "two", false)
+	v2(6, "own", true)
+	v2(7, "own", true)
+	c.Policies[6].From = &config.Origin{}
 	c.Routers = []config.Router{{Key: "k", Name: "Home"}}
 	e := New(c, nil)
 	day := time.Date(2026, 3, 5, 0, 0, 0, 0, time.UTC)
@@ -209,11 +212,11 @@ func TestClock(t *testing.T) {
 		unplaced bool
 		want     []Turn
 	}{
-		{"", false, []Turn{{3, false}, {2, true}}},
-		{"k", false, []Turn{{3, false}, {2, false}}},
-		{"", true, []Turn{{3, false}, {2, false}}}, // where it is is not known
+		{"", false, []Turn{{2, true}, {3, false}, {6, false}}},
+		{"k", false, []Turn{{2, false}, {3, false}, {6, false}}},
+		{"", true, []Turn{{2, false}, {3, false}, {6, false}}}, // where it is is not known
 	} {
-		if got := e.Clock(NewSessions(), day, day.Add(12*time.Hour), x.at, x.unplaced); !slices.Equal(got, x.want) {
+		if got, _ := e.Clock(NewSessions(), day, day.Add(12*time.Hour), x.at, x.unplaced); !slices.Equal(got, x.want) {
 			t.Errorf("%+v: %v", x, got)
 		}
 	}

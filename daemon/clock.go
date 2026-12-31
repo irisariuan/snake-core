@@ -4,7 +4,11 @@ import (
 	"context"
 	"os"
 	"runtime"
+	"slices"
 	"time"
+
+	"github.com/irisariuan/snake-core/shared/config"
+	"github.com/irisariuan/snake-core/shared/decide"
 )
 
 // Rules that start by the clock (on time(22:00) in version 2 of the rules).
@@ -13,10 +17,13 @@ const (
 	clockEvery = 2 * time.Second
 	// clockSlept: so long between two looks, the device slept. Rules may ask on
 	// which network it woke, so they wait for clockSettles, and up to clockWaits
-	// while the device looks for that.
+	// while the device looks for that. A clock that is put back by less than
+	// clockBack waits until it is where it was.
 	clockSlept   = 10 * time.Second
 	clockSettles = 10 * time.Second
 	clockWaits   = time.Minute
+	clockBack    = 10 * time.Minute
+	clockAgain   = 30 * time.Second
 	zoneEvery    = time.Minute
 )
 
@@ -42,16 +49,48 @@ func (d *Daemon) WatchClock(ctx context.Context) {
 		case <-tick.C:
 		}
 		some, looking := d.eng.Timed()
-		from, to, ok := w.look(d.eng.Now(), looking)
-		if !ok || !some {
+		if from, to, ok := w.look(d.eng.Now(), looking); ok && some {
+			turns, profile := d.eng.Clock(from, to)
+			w.wait(turns, profile)
+		}
+		if len(w.turns) == 0 || time.Now().Before(w.again) {
 			continue
 		}
-		for _, t := range d.eng.Clock(from, to) {
-			if err := d.SetPolicy(t.ID, t.On); err != nil {
-				d.logf("a rule that starts by the clock could not turn policy %d on or off: %v", t.ID, err)
+		if err := d.turnPolicies(w.turns, w.profile); err != nil {
+			d.logf("rules that start by the clock could not turn policies on or off, and try again: %v", err)
+			w.again = time.Now().Add(clockAgain)
+			continue
+		}
+		w.turns = nil
+	}
+}
+
+// turnPolicies does all of them at once, in the profile (0: by their own
+// switches): they count together, and tunnels that take long to open hold up none.
+func (d *Daemon) turnPolicies(turns []decide.Turn, profile int) error {
+	_, err := d.changeConfig(func() (*config.Config, error) {
+		cfg, _, err := d.editable()
+		if err != nil {
+			return nil, err
+		}
+		var prof *config.Profile
+		if profile != 0 {
+			if prof, _ = cfg.Profile(profile); prof == nil {
+				return nil, nil // it is gone, and with it what was on in it
 			}
 		}
-	}
+		changed := false
+		for _, t := range turns {
+			if i := slices.IndexFunc(cfg.Policies, func(p config.Policy) bool { return p.ID == t.ID }); i >= 0 {
+				changed = turnPolicy(&cfg.Policies[i], prof, t.On) || changed
+			}
+		}
+		if !changed {
+			return nil, nil
+		}
+		return cfg, nil
+	})
+	return err
 }
 
 // SetZone says in which time zone the device is (mobile).
@@ -63,6 +102,26 @@ type clockWatch struct {
 	last  time.Time // the last look
 	since time.Time // it slept until then; zero: it did not
 	woke  bool
+
+	// turns could not be saved yet: they are tried again.
+	turns   []decide.Turn
+	profile int
+	again   time.Time
+}
+
+// wait adds turns to those that are not done. The newer one counts.
+func (w *clockWatch) wait(turns []decide.Turn, profile int) {
+	if len(turns) == 0 {
+		return
+	}
+	if profile == w.profile {
+		w.turns = slices.DeleteFunc(w.turns, func(o decide.Turn) bool {
+			return slices.ContainsFunc(turns, func(t decide.Turn) bool { return t.ID == o.ID })
+		})
+	} else {
+		w.turns = nil // of a profile that does not run any more
+	}
+	w.turns, w.profile, w.again = append(w.turns, turns...), profile, time.Time{}
 }
 
 // look says what time went by, once it can be told what it means. All times are of
@@ -79,6 +138,9 @@ func (w *clockWatch) look(now time.Time, looking bool) (from, to time.Time, ok b
 			return from, to, false
 		}
 		w.since = time.Time{}
+	}
+	if back := w.from.Sub(now); back > 0 && back < clockBack {
+		return from, to, false // the clock was corrected: what was done is not done again
 	}
 	from, w.from = w.from, now
 	return from, now, true

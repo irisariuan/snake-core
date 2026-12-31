@@ -23,7 +23,8 @@ func TestClockWatch(t *testing.T) {
 		{2, 2, false, 2, 0}, {4, 4, true, 4, 2}, // no sleep: it does not wait
 		{1000, 1008, false, -1, 0}, {1010, 1010, false, 1010, 4}, {1012, 1012, false, 1012, 1010},
 		{5000, 5058, true, -1, 0}, {5060, 5060, true, 5060, 1012},
-		{4000, 4000, false, 4000, 5060}, {4002, 4002, false, 4002, 4000}, // it was put back
+		{5050, 5058, false, -1, 0}, {5062, 5062, false, 5062, 5060}, // it was corrected
+		{4000, 4000, false, 4000, 5062}, {4002, 4002, false, 4002, 4000}, // it was put back
 	} {
 		got, since := -1, 0
 		for now := x.from; now <= x.to && got < 0; now += 2 {
@@ -64,10 +65,9 @@ func TestClockTurnsPolicies(t *testing.T) {
 	day := time.Date(2026, 3, 5, 0, 0, 0, 0, zone)
 	turn := func(from, to time.Duration) {
 		t.Helper()
-		for _, x := range d.eng.Clock(day.Add(from), day.Add(to)) {
-			if err := d.SetPolicy(x.ID, x.On); err != nil {
-				t.Fatal(err)
-			}
+		turns, profile := d.eng.Clock(day.Add(from), day.Add(to))
+		if err := d.turnPolicies(turns, profile); err != nil {
+			t.Fatal(err)
 		}
 	}
 	on := func() (out []int) {
@@ -86,5 +86,31 @@ func TestClockTurnsPolicies(t *testing.T) {
 	}
 	if some, _ := d.eng.Timed(); some {
 		t.Error("a policy that is off has no times")
+	}
+}
+
+// They go to the profile that ran, also when another one does by now.
+func TestClockKeepsProfile(t *testing.T) {
+	cfg := config.Default()
+	cfg.Tunnels = []config.Tunnel{{ID: "t", Type: config.TypeWireGuard}}
+	for id := range 3 {
+		cfg.Policies = append(cfg.Policies, config.Policy{ID: id + 1, Name: string(rune('a' + id)), Domains: []string{"a.example"}, Tunnels: []string{"t"}})
+	}
+	cfg.Profiles = []config.Profile{{ID: 1, Name: "x", Policies: []int{1}}, {ID: 2, Name: "y", Policies: []int{1}}}
+	cfg.DefaultProfile, cfg.ProfileSwitches = 2, true
+	d, _ := controlDaemon(t, cfg)
+	if err := d.turnPolicies([]decide.Turn{{ID: 1}, {ID: 2, On: true}, {ID: 9, On: true}}, 1); err != nil {
+		t.Fatal(err)
+	}
+	if c := d.Config(); !slices.Equal(c.Profiles[0].Policies, []int{2}) || !slices.Equal(c.Profiles[1].Policies, []int{1}) {
+		t.Errorf("%+v", c.Profiles)
+	}
+	var w clockWatch
+	w.wait([]decide.Turn{{ID: 1}, {ID: 2, On: true}}, 1)
+	if w.wait([]decide.Turn{{ID: 1, On: true}}, 1); !slices.Equal(w.turns, []decide.Turn{{ID: 2, On: true}, {ID: 1, On: true}}) {
+		t.Error(w.turns)
+	}
+	if w.wait([]decide.Turn{{ID: 3, On: true}}, 2); len(w.turns) != 1 || w.profile != 2 {
+		t.Error(w.turns)
 	}
 }

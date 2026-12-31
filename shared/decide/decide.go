@@ -348,7 +348,7 @@ func NewCompiled(c *config.Config, asn ASNPrefixes, rules func(policy int) *rule
 				e.Unsupported = append(e.Unsupported, p.Name+": network("+strconv.Quote(n)+"): no saved router has this name, and other networks are not known yet. What it blocks is blocked on all of them")
 			}
 			for _, n := range ruleset.Turns(pol.rules.Set()) {
-				if _, k := policyNamed(c, n); k == 0 {
+				if _, k := c.PolicyNamed(n); k == 0 {
 					e.Unsupported = append(e.Unsupported, p.Name+": turn_on or turn_off "+strconv.Quote(n)+": no policy has this name")
 				} else if k > 1 {
 					e.Unsupported = append(e.Unsupported, p.Name+": turn_on or turn_off "+strconv.Quote(n)+": several policies have this name, so none is turned on or off")
@@ -397,9 +397,14 @@ func NewCompiled(c *config.Config, asn ASNPrefixes, rules func(policy int) *rule
 	return e
 }
 
+// exitIn: it is the one of the policy's exits that counts in the profile.
+func (p *policy) exitIn(prof *config.Profile) bool {
+	return !p.exits || p.p.ExitIn(prof) == p.exit
+}
+
 // runs: the policy is on, by the profile that runs or its own switch.
 func (p *policy) runs(prof *config.Profile) bool {
-	if p.exits && p.p.ExitIn(prof) != p.exit {
+	if !p.exitIn(prof) {
 		return false
 	}
 	if prof != nil {

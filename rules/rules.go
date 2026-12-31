@@ -137,8 +137,8 @@ type Options struct {
 	Devices []string
 	Knows   func(string) bool
 	// Policies are the names of the policies, for turn_on and turn_off in version
-	// 2; nil: not known.
-	Policies []string
+	// 2, with how many are meant by each (config.PolicyNamed); nil: not known.
+	Policies map[string]int
 	// Networks are the names of the saved routers, for network("...") in version
 	// 2. nil: not known.
 	Networks []string

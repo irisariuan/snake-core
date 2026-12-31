@@ -150,6 +150,24 @@ func checkHissText(text string) error {
 	return CheckHissApps(d.Set())
 }
 
+// PolicyNamed is the policy that turn_on and turn_off mean, and how many have this
+// name. One from a router counts only if none of the person's own has it, as its
+// name is the router's to choose.
+func (c *Config) PolicyNamed(name string) (id, n int) {
+	for _, own := range []bool{true, false} {
+		for _, p := range c.Policies {
+			if p.Name == name && (p.From == nil) == own {
+				id = p.ID
+				n++
+			}
+		}
+		if n > 0 {
+			break
+		}
+	}
+	return id, n
+}
+
 // noTurns refuses rules that turn policies on or off where others write them.
 func noTurns(text, why string) error {
 	if !strings.Contains(text, "turn_o") {

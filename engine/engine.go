@@ -284,8 +284,8 @@ func (e *Engine) Now() time.Time {
 }
 
 // Clock lets rules with on time(...) do what is due after from and until to, and
-// gives back which policies they turn on or off.
-func (e *Engine) Clock(from, to time.Time) []decide.Turn {
+// gives back which policies they turn on or off, and in which profile.
+func (e *Engine) Clock(from, to time.Time) (turns []decide.Turn, profile int) {
 	e.mu.RLock()
 	dec, at, looking := e.dec, e.placed, e.looking
 	e.mu.RUnlock()

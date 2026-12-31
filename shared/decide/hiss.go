@@ -1,6 +1,7 @@
 package decide
 
 import (
+	"maps"
 	"slices"
 	"time"
 
@@ -116,57 +117,88 @@ func (e *Engine) Timed() bool {
 }
 
 // Clock tells rules in Hiss that the clock went from one moment to another, for
-// on time(...). It gives back which policies are to be on or off then, each once.
-// at and unplaced are as in Flow. The times of all policies are taken in order;
-// of two rules for the same moment the one that turns a policy on wins.
-func (e *Engine) Clock(s *Sessions, from, to time.Time, at string, unplaced bool) (out []Turn) {
+// on time(...). It gives back which policies are to be on or off then, each once,
+// and in which profile (its id; 0: by their own switch). at and unplaced are as in
+// Flow.
+//
+// The times of all policies are taken in order, and a policy that was turned on or
+// off by one is so for the next: it comes out as if the clock had been watched all
+// the time. Of two rules for the same moment the one that turns a policy on wins.
+func (e *Engine) Clock(s *Sessions, from, to time.Time, at string, unplaced bool) (out []Turn, profile int) {
 	type due struct {
 		p  *policy
 		at ruleset.Moment
 	}
 	prof, _ := e.cfg.ProfileAt(at)
+	if prof != nil {
+		profile = prof.ID
+	}
 	var all []due
 	for i := range e.pols {
-		if p := &e.pols[i]; p.runs(prof) {
-			for _, m := range p.rules.Due(from, to) {
-				all = append(all, due{p, m})
-			}
+		for _, m := range e.pols[i].rules.Due(from, to) {
+			all = append(all, due{&e.pols[i], m})
 		}
 	}
 	if len(all) == 0 {
-		return nil
+		return nil, profile
 	}
 	slices.SortStableFunc(all, func(a, b due) int { return a.at.Compare(b.at) })
-	last := map[int]ruleset.Moment{}
-	for _, d := range all {
-		for _, t := range d.p.rules.Clock(s, d.p.p.ID, d.at, d.p.facts(Flow{At: at, Unplaced: unplaced})) {
-			id, n := policyNamed(e.cfg, t.Policy)
-			if n != 1 {
-				continue // Unsupported tells it
-			}
-			was, had := last[id]
-			last[id] = d.at
-			if !had {
-				out = append(out, Turn{id, t.On})
-				continue
-			}
-			i := slices.IndexFunc(out, func(o Turn) bool { return o.ID == id })
-			out[i].On = t.On || out[i].On && was.Compare(d.at) == 0
+	on, late := map[int]bool{}, map[int]bool{} // late: see offBefore
+	runs := func(p *policy) bool {
+		if v, ok := on[p.p.ID]; ok {
+			return v && p.exitIn(prof)
 		}
+		return p.runs(prof)
 	}
-	s.Changed()
-	return out
-}
-
-// policyNamed is the policy with this name, and how many have it.
-func policyNamed(c *config.Config, name string) (id, n int) {
-	for _, p := range c.Policies {
-		if p.Name == name {
-			id = p.ID
+	for len(all) > 0 {
+		n := 1
+		for n < len(all) && all[n].at.Compare(all[0].at) == 0 {
 			n++
 		}
+		now := map[int]bool{}
+		for _, d := range all[:n] {
+			if !runs(d.p) {
+				continue
+			}
+			for _, t := range d.p.rules.Clock(s, d.p.p.ID, d.at, d.p.facts(Flow{At: at, Unplaced: unplaced})) {
+				// With another number of them Unsupported tells it.
+				if id, k := e.cfg.PolicyNamed(t.Policy); k == 1 {
+					now[id] = now[id] || t.On
+				}
+			}
+		}
+		maps.Copy(on, now)
+		at := all[0].at
+		all = all[n:]
+		for id, v := range now {
+			if p := e.offBefore(id); v && p != nil && !late[id] {
+				late[id] = true
+				for _, m := range p.rules.Due(at.At, to) {
+					all = append(all, due{p, m})
+				}
+				slices.SortStableFunc(all, func(a, b due) int { return a.at.Compare(b.at) })
+			}
+		}
 	}
-	return id, n
+	for _, id := range slices.Sorted(maps.Keys(on)) {
+		out = append(out, Turn{id, on[id]})
+	}
+	s.Changed()
+	return out, profile
+}
+
+// offBefore is a policy that was off, so that its rules are not compiled, with what
+// it does by the clock; nil: it was not, or it does nothing.
+func (e *Engine) offBefore(id int) *policy {
+	for _, p := range e.cfg.Policies {
+		if p.ID != id || e.cfg.MayRun(p) || !e.cfg.FolderOn(p) || !config.IsHiss(p.Domains) || p.AllTraffic && !p.AllTrafficRules {
+			continue
+		}
+		if d, bad := compileHiss(e.cfg, p, nil); bad == "" && d.Timed() {
+			return &policy{p: p, e: e, rules: d, known: config.HissApps(d.Set())}
+		}
+	}
+	return nil
 }
 
 // facts tells rules in Hiss about a flow. ok false: that is not known, and then
