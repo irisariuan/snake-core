@@ -10,7 +10,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/irisariuan/snake-core/shared/config"
-	"github.com/irisariuan/snake-core/shared/match"
+	"github.com/irisariuan/snake-hiss/match"
 )
 
 // Notice is something the person should know: two devices changed the same

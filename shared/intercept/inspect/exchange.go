@@ -2,8 +2,8 @@ package inspect
 
 import (
 	"github.com/irisariuan/snake-core/shared/config"
-	"github.com/irisariuan/snake-core/shared/content"
 	"github.com/irisariuan/snake-core/shared/inspect"
+	"github.com/irisariuan/snake-hiss/content"
 )
 
 // The viewer's parts, which the router uses too.

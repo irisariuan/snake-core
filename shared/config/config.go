@@ -20,8 +20,8 @@ import (
 	"strings"
 
 	"github.com/irisariuan/snake-core/shared/choose"
-	"github.com/irisariuan/snake-core/shared/match"
-	"github.com/irisariuan/snake-core/shared/ruleset"
+	"github.com/irisariuan/snake-hiss/match"
+	"github.com/irisariuan/snake-hiss/ruleset"
 )
 
 // Modes.
@@ -165,7 +165,7 @@ type Policy struct {
 	Missing []Missing `json:"missing,omitempty"`
 	// MITM is what HTTPS interception does with the connections this policy
 	// takes: lines of the rule format, as package
-	// shared/sitelist reads them, which count for them only. The
+	// snake-hiss/sitelist reads them, which count for them only. The
 	// policy's own sites are not opened by themselves. Those of a policy that
 	// takes nothing (TakesNothing) count for what no policy takes. Like those settings
 	// they are only set on the device itself; which connections the policy

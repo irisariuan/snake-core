@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/irisariuan/snake-core/shared/rulefile"
+	"github.com/irisariuan/snake-hiss/rulefile"
 )
 
 func TestExtensionRules(t *testing.T) {

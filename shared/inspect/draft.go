@@ -18,7 +18,7 @@ import (
 	"golang.org/x/net/idna"
 
 	"github.com/irisariuan/snake-core/shared/extension"
-	"github.com/irisariuan/snake-core/shared/protobuf"
+	"github.com/irisariuan/snake-hiss/protobuf"
 )
 
 // Draft is a request as a person edits it: one that is to be sent again

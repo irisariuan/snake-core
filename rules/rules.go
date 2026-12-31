@@ -33,8 +33,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/irisariuan/snake-core/shared/config"
-	"github.com/irisariuan/snake-core/shared/match"
-	"github.com/irisariuan/snake-core/shared/suggest"
+	"github.com/irisariuan/snake-hiss/match"
+	"github.com/irisariuan/snake-hiss/suggest"
 )
 
 // Part kinds, for colours.
@@ -67,7 +67,7 @@ const (
 	ModeAny   = ""
 	ModeApps  = "apps"  // only app: and !app: lines (the Apps box)
 	ModeSites = "sites" // sites, networks, addresses (the Sites box)
-	// ModeIntercept: the sites of HTTPS interception (shared/sitelist).
+	// ModeIntercept: the sites of HTTPS interception (snake-hiss/sitelist).
 	ModeIntercept = "intercept"
 )
 

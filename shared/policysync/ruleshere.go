@@ -6,7 +6,7 @@ import (
 	"strings"
 
 	"github.com/irisariuan/snake-core/shared/config"
-	"github.com/irisariuan/snake-core/shared/match"
+	"github.com/irisariuan/snake-hiss/match"
 )
 
 // Rules of a policy that are only this device's (config.RulesHere).

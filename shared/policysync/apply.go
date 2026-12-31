@@ -9,7 +9,7 @@ import (
 	"slices"
 
 	"github.com/irisariuan/snake-core/shared/config"
-	"github.com/irisariuan/snake-core/shared/match"
+	"github.com/irisariuan/snake-hiss/match"
 )
 
 // takenIDs are numbers and ids that a round must not give to something new.

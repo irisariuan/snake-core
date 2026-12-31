@@ -113,6 +113,12 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
+      # The apps build with go.mod, the router with shared/go.mod.
+      - name: both modules use the same snake-hiss
+        run: |
+          pin() { awk '$1 == "github.com/irisariuan/snake-hiss" { print $2 }' "$1"; }
+          echo "$(pin go.mod) $(pin shared/go.mod)"
+          test -n "$(pin go.mod)" && test "$(pin go.mod)" = "$(pin shared/go.mod)"
       - run: go -C shared vet ./...
       - run: go -C shared test -race ./...
       # As root there are more rights to give up.

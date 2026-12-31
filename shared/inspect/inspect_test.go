@@ -12,7 +12,7 @@ import (
 	"testing"
 	"testing/iotest"
 
-	"github.com/irisariuan/snake-core/shared/content"
+	"github.com/irisariuan/snake-hiss/content"
 )
 
 func rule(dir, where, pat, action, repl string, regex bool) content.Rule {

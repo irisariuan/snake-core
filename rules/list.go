@@ -14,9 +14,9 @@ import (
 	"unicode"
 
 	"github.com/irisariuan/snake-core/shared/config"
-	"github.com/irisariuan/snake-core/shared/match"
-	"github.com/irisariuan/snake-core/shared/rulefile"
-	"github.com/irisariuan/snake-core/shared/sitelist"
+	"github.com/irisariuan/snake-hiss/match"
+	"github.com/irisariuan/snake-hiss/rulefile"
+	"github.com/irisariuan/snake-hiss/sitelist"
 )
 
 // LeftOutMax is how many of the lines left out ReadList tells about.

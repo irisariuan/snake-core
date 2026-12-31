@@ -8,7 +8,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/irisariuan/snake-core/shared/match"
+	"github.com/irisariuan/snake-hiss/match"
 )
 
 // An extension that only watches (Source.Watch) is asked about all that it

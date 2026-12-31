@@ -9,8 +9,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/irisariuan/snake-core/shared/content"
-	"github.com/irisariuan/snake-core/shared/protobuf"
+	"github.com/irisariuan/snake-hiss/content"
+	"github.com/irisariuan/snake-hiss/protobuf"
 )
 
 // Reply is the answer of a site as a person edits it while it is held

@@ -14,8 +14,8 @@ import (
 
 	"modernc.org/quickjs"
 
-	"github.com/irisariuan/snake-core/shared/match"
-	"github.com/irisariuan/snake-core/shared/protobuf"
+	"github.com/irisariuan/snake-hiss/match"
+	"github.com/irisariuan/snake-hiss/protobuf"
 )
 
 // Tests of an extension: a second script, by the one who writes the extension,

@@ -6,7 +6,7 @@ import (
 	"strings"
 
 	"github.com/irisariuan/snake-core/shared/config"
-	"github.com/irisariuan/snake-core/shared/sitelist"
+	"github.com/irisariuan/snake-hiss/sitelist"
 )
 
 // checkIntercepted is Check for the sites of HTTPS interception.

@@ -15,8 +15,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/irisariuan/snake-core/shared/content"
 	"github.com/irisariuan/snake-core/shared/websock"
+	"github.com/irisariuan/snake-hiss/content"
 )
 
 // ErrBlocked ends a message a rule blocked.

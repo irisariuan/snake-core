@@ -4,7 +4,7 @@ import (
 	"maps"
 	"slices"
 
-	"github.com/irisariuan/snake-core/shared/match"
+	"github.com/irisariuan/snake-hiss/match"
 )
 
 // Party is an extension as Learn sees it.

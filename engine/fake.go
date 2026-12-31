@@ -15,7 +15,7 @@ import (
 	"github.com/irisariuan/snake-core/shared/sni"
 )
 
-// Fake responses (fake: lines of interception, package shared/sitelist): the
+// Fake responses (fake: lines of interception, package snake-hiss/sitelist): the
 // proxy answers requests itself. Where it answers every request to a site,
 // nothing is opened to the site. Where it answers some, the site is needed for
 // the others only: a site that cannot be reached, or whose name does not

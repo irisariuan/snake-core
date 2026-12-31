@@ -9,7 +9,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/irisariuan/snake-core/shared/sitelist"
+	"github.com/irisariuan/snake-hiss/sitelist"
 )
 
 // Network is what the settings of a router have and those of a phone or

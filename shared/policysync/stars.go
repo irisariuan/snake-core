@@ -4,7 +4,7 @@ import (
 	"maps"
 	"slices"
 
-	"github.com/irisariuan/snake-core/shared/sitelist"
+	"github.com/irisariuan/snake-hiss/sitelist"
 )
 
 // Where a "*" or a "**" in the MITM rules of a document means something else to

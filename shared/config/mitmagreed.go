@@ -5,7 +5,7 @@ import (
 	"maps"
 	"slices"
 
-	"github.com/irisariuan/snake-core/shared/sitelist"
+	"github.com/irisariuan/snake-hiss/sitelist"
 )
 
 // MITMAgreed are the rules that a policy whose new ones wait goes on with

@@ -24,7 +24,7 @@ import (
 	"github.com/irisariuan/snake-core/shared/config"
 	"github.com/irisariuan/snake-core/shared/intercept/inspect"
 	"github.com/irisariuan/snake-core/shared/mitm"
-	"github.com/irisariuan/snake-core/shared/sitelist"
+	"github.com/irisariuan/snake-hiss/sitelist"
 )
 
 // relayFixture is a site, the relay in front of it and a device's client.

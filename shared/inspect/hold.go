@@ -14,9 +14,9 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/irisariuan/snake-core/shared/content"
-	"github.com/irisariuan/snake-core/shared/protobuf"
-	"github.com/irisariuan/snake-core/shared/sitelist"
+	"github.com/irisariuan/snake-hiss/content"
+	"github.com/irisariuan/snake-hiss/protobuf"
+	"github.com/irisariuan/snake-hiss/sitelist"
 )
 
 // Holding requests and answers (reply.go): those of the sites a viewer names

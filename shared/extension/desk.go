@@ -7,7 +7,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/irisariuan/snake-core/shared/match"
+	"github.com/irisariuan/snake-hiss/match"
 )
 
 // The functions that a script has beyond its answers. Whatever a call of it

@@ -11,8 +11,8 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/irisariuan/snake-core/shared/content"
-	"github.com/irisariuan/snake-core/shared/sitelist"
+	"github.com/irisariuan/snake-hiss/content"
+	"github.com/irisariuan/snake-hiss/sitelist"
 )
 
 // MITMList is a named list of lines for sites, as in Policy.MITM, that

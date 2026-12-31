@@ -8,8 +8,8 @@ import (
 	"github.com/irisariuan/snake-core/shared/config"
 	"github.com/irisariuan/snake-core/shared/inspect"
 	rules "github.com/irisariuan/snake-core/shared/intercept/inspect"
-	"github.com/irisariuan/snake-core/shared/sitelist"
 	"github.com/irisariuan/snake-core/shared/tryrule"
+	"github.com/irisariuan/snake-hiss/sitelist"
 )
 
 // Rules made from requests that the live viewer kept, and tried on them. For

@@ -5,7 +5,7 @@ import (
 	"testing"
 
 	"github.com/irisariuan/snake-core/shared/config"
-	"github.com/irisariuan/snake-core/shared/ruleset"
+	"github.com/irisariuan/snake-hiss/ruleset"
 )
 
 func TestCandidates(t *testing.T) {

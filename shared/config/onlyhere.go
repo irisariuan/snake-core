@@ -4,7 +4,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/irisariuan/snake-core/shared/match"
+	"github.com/irisariuan/snake-hiss/match"
 )
 
 // A person can keep things of the settings on one of their devices: the apps

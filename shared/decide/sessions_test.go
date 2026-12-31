@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/irisariuan/snake-core/shared/config"
-	"github.com/irisariuan/snake-core/shared/ruleset"
+	"github.com/irisariuan/snake-hiss/ruleset"
 )
 
 // sim is a device with one policy, a clock and an address for each name.

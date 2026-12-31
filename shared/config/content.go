@@ -7,7 +7,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/irisariuan/snake-core/shared/content"
+	"github.com/irisariuan/snake-hiss/content"
 )
 
 // Content rule vocabulary, the router's (its policies' "content").

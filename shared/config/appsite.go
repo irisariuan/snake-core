@@ -7,8 +7,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/irisariuan/snake-core/shared/match"
-	"github.com/irisariuan/snake-core/shared/ruleset"
+	"github.com/irisariuan/snake-hiss/match"
+	"github.com/irisariuan/snake-hiss/ruleset"
 )
 
 // AppSite is a site rule for one app only, a line among a policy's

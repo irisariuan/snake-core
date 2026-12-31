@@ -87,11 +87,8 @@ One fix here serves the apps and the router. Two things follow:
 
 | Package | What it does |
 |---|---|
-| **Rules** | |
-| `match`, `rulefile` | One rule, and the format of rule files |
-| `ruleset` | What one policy's rules say about a connection, with the memory for `route:`, `if:` and `drop[…]:` |
+| **Rules** (more in snake-hiss, below) | |
 | `decide` | Which policy takes a connection |
-| `suggest` | What can come next at the cursor of an editor |
 | `config` | The settings |
 | `asn` | The address ranges of a network number, for `asn:` |
 | `rdns` | Reverse DNS names, for `matchReverseDNS=` |
@@ -101,11 +98,9 @@ One fix here serves the apps and the router. Two things follow:
 | `dnslists` | The known encrypted DNS servers |
 | `securedns` | DNS over TLS and over HTTPS |
 | **HTTPS interception** | |
-| `sitelist` | MITM rules: which sites are opened, and what is done there |
 | `intercept`, `mitm` | Opens connections (off until the user switches it on): certificates, hidden names (ECH), HTTP |
-| `content`, `inspect`, `intercept/inspect` | Rules for what is inside, and the live viewer |
+| `inspect`, `intercept/inspect` | What is inside: the rules carried out, and the live viewer |
 | `websock` | WebSocket messages |
-| `protobuf` | Reads Protobuf and gRPC without their .proto files, and as a text that can be edited |
 | `parsed` | Contents ready to be drawn: colored text, forms, pictures, Protobuf |
 | `export`, `tryrule` | Requests as curl or HAR; rules made from a request, and tried on it |
 | **Extensions** | |
@@ -126,6 +121,22 @@ One fix here serves the apps and the router. Two things follow:
 A program that uses `extension` needs the `replace` line for
 `modernc.org/libquickjs` from `shared/go.mod`: Snake uses a changed copy of that
 JavaScript engine (`third_party/libquickjs`, see `update.py` there).
+
+### snake-hiss: the rule language
+
+The format of rules and the matching of sites are in a repository of their own,
+[snake-hiss](https://github.com/irisariuan/snake-hiss). `go.mod` and
+`shared/go.mod` must name the same commit of it, which CI checks. A new kind of rule goes there first.
+
+| Package | What it does |
+|---|---|
+| `match`, `rulefile` | One rule, and the format of rule files |
+| `ruleset` | What one policy's rules say about a connection, with the memory for `route:`, `if:` and `drop[…]:` |
+| `sitelist` | MITM rules: which sites are opened, and what is done there |
+| `content` | Rules for what is inside a request or an answer |
+| `protobuf` | Reads Protobuf and gRPC without their .proto files, and as a text that can be edited |
+| `suggest` | What can come next at the cursor of an editor |
+| the root package `hiss`, and `convert` | Hiss, the new rule language, and the way from today's rules to it. Nothing here uses them yet |
 
 ## What the core sends by itself
 

@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/irisariuan/snake-core/shared/content"
+	"github.com/irisariuan/snake-hiss/content"
 )
 
 func answer(status int, body string, header ...string) *http.Response {

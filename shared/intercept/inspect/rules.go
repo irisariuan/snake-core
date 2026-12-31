@@ -1,15 +1,15 @@
 // Package inspect applies the content rules (config.Policy.Content) to the HTTP
 // messages of intercepted connections (package intercept) and keeps the traffic
 // for the live viewer. The matching, the editing and the viewer are those of
-// packages shared/content and shared/inspect, which the router uses too.
+// packages snake-hiss/content and shared/inspect, which the router uses too.
 package inspect
 
 import (
 	"slices"
 
 	"github.com/irisariuan/snake-core/shared/config"
-	"github.com/irisariuan/snake-core/shared/content"
-	"github.com/irisariuan/snake-core/shared/sitelist"
+	"github.com/irisariuan/snake-hiss/content"
+	"github.com/irisariuan/snake-hiss/sitelist"
 )
 
 // Set is the content rules that are on.

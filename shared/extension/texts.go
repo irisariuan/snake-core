@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"slices"
 
-	"github.com/irisariuan/snake-core/shared/match"
+	"github.com/irisariuan/snake-hiss/match"
 )
 
 // The questions that the person is asked, in words. The apps and the router's

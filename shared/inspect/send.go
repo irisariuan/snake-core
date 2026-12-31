@@ -6,7 +6,7 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/irisariuan/snake-core/shared/protobuf"
+	"github.com/irisariuan/snake-hiss/protobuf"
 )
 
 // sendFor is how long sending a request again may take, with its answer.

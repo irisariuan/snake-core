@@ -6,7 +6,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/irisariuan/snake-core/shared/sitelist"
+	"github.com/irisariuan/snake-hiss/sitelist"
 )
 
 // TakesNothing reports whether a policy names no traffic at all: no app, no
