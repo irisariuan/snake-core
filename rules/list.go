@@ -149,6 +149,9 @@ func ReadList(text string) (Imported, error) {
 		return c
 	}, strings.ToValidUTF8(strings.TrimPrefix(text, "\uFEFF"), "\uFFFD"))
 	lines := strings.Split(text, "\n")
+	if config.IsHiss(lines) {
+		return Imported{LeftOut: []Skipped{}}, errors.New("this list is in version 2 of the rules, which cannot be read from a file or an address yet")
+	}
 	for i := 0; i < len(lines); {
 		i += r.line(lines, i)
 		if phoneMax > 0 && len(r.seen)+r.more > phoneMax {
@@ -710,6 +713,9 @@ func clean(s string, most int) string {
 // ListText is a rule list as the text of a .rules file, which the router
 // reads as well.
 func ListText(l config.RuleList) string {
+	if config.IsHiss(l.Domains) { // it begins with the line that says so
+		return strings.TrimSuffix(strings.Join(l.Domains, "\n"), "\n") + "\n"
+	}
 	return rulefile.Format(rulefile.File{Name: l.Name, Description: l.Description, Source: l.Source,
 		Domains: l.Domains, ASNs: l.ASNs, CIDRs: l.CIDRs})
 }

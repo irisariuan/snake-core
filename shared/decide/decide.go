@@ -15,6 +15,7 @@ import (
 	"strings"
 
 	"github.com/irisariuan/snake-core/shared/config"
+	hiss "github.com/irisariuan/snake-hiss"
 	"github.com/irisariuan/snake-hiss/match"
 	"github.com/irisariuan/snake-hiss/ruleset"
 	"github.com/irisariuan/snake-hiss/sitelist"
@@ -77,9 +78,14 @@ type Flow struct {
 	Extensions *ruleset.Said
 }
 
-// rules is the flow as the rules of a policy look at it.
-func (f Flow) rules() ruleset.Flow {
+// flow is the flow as the rules of the policy look at it.
+func (p *policy) flow(f Flow) ruleset.Flow {
+	var facts func(string, map[string]*hiss.Node) (hiss.Value, bool)
+	if p.rules.Hiss() {
+		facts = p.facts(f)
+	}
 	return ruleset.Flow{
+		Facts:  facts,
 		Device: f.App.Device, Names: f.Names, Reverse: f.Reverse, Dst: f.Dst, Lead: f.Lead, Sessions: f.Sessions,
 		Opening: f.Opening, Lookup: f.Lookup, PastDrops: f.pastDrops, NoSteps: f.NoSteps, Extensions: f.Extensions,
 	}
@@ -172,6 +178,10 @@ type policy struct {
 	base bool
 	// scopes are the site rules for single apps, by app.
 	scopes []scope
+	// known are the apps that rules in Hiss name, by config.AppKey, and e tells
+	// the names of the networks.
+	known map[string][]config.AppRule
+	e     *Engine
 }
 
 // scope is the site rules one app (or tag) has of its own.
@@ -286,7 +296,7 @@ func NewCompiled(c *config.Config, asn ASNPrefixes, rules func(policy int) *rule
 		}
 		exits, ways := c.ExitsOn(p), c.Ways(p)
 		p = ways[0]
-		pol := policy{p: p, own: own, exit: exits[0]}
+		pol := policy{p: p, own: own, exit: exits[0], e: e}
 		limited := false
 		tagged := map[string][]config.AppRule{}
 		for _, a := range p.Apps {
@@ -308,15 +318,31 @@ func NewCompiled(c *config.Config, asn ASNPrefixes, rules func(policy int) *rule
 				pol.noApps = append(pol.noApps, r)
 			}
 		}
+		inHiss := config.IsHiss(p.Domains)
 		domains, asns, cidrs := c.Rules(p)
 		domains, scoped, _ := config.SplitAppSites(domains)
 		if rules != nil {
 			pol.rules = rules(p.ID)
 		}
-		if pol.rules != nil {
+		switch {
+		case pol.rules != nil:
 			scoped = nil
-		} else {
+		case inHiss:
+			var bad string
+			if p.AllTraffic && !p.AllTrafficRules { // saved, not used
+				p.Domains, p.Lists = []string{"@rules 2"}, nil
+			}
+			if pol.rules, bad = compileHiss(c, p, asn); bad != "" {
+				e.Unsupported = append(e.Unsupported, p.Name+": its rules have a mistake, so it blocks all that it is for: "+bad)
+			}
+		default:
 			pol.rules = ruleset.Compile("", domains, asns, cidrs, asn)
+		}
+		if pol.rules.Hiss() {
+			pol.known = config.HissApps(pol.rules.Set())
+			for _, n := range e.networks(pol.rules.Set()) {
+				e.Unsupported = append(e.Unsupported, p.Name+": network("+strconv.Quote(n)+"): no saved router has this name, and other networks are not known yet. What it blocks is blocked on all of them")
+			}
 		}
 		var unknown []string
 		pol.scopes, unknown = newScopes(scoped, tagged, asn)
@@ -543,7 +569,8 @@ func (e *Engine) walk(f Flow, wide *string, y *asked) Verdict {
 			f.Reverse = nil // see ReverseWays
 		}
 		own := p.choice(*wide)
-		if own != nil && plain && len(p.apps) > 0 {
+		some, names := p.about(f)
+		if own != nil && plain && names {
 			if *own {
 				// No later policy allows it, also when this one does
 				// not use a tunnel and so has no leak protection.
@@ -551,7 +578,7 @@ func (e *Engine) walk(f Flow, wide *string, y *asked) Verdict {
 			}
 			*wide = ""
 		}
-		if rule := p.leak(e.dns, f, tunnelled); rule != "" {
+		if rule := p.leak(e.dns, f, tunnelled); rule != "" && some {
 			return e.refuse(p, f, rule)
 		}
 		r := p.takes(dests, plain, f)
@@ -653,7 +680,7 @@ func (e *Engine) refuse(p *policy, f Flow, rule string) Verdict {
 // takes says whether the policy takes the flow, and by which rule, as
 // ruleset.Match. dests and plain are what p.dests gave for its app.
 func (p *policy) takes(dests []*ruleset.Rules, plain bool, f Flow) ruleset.Answer {
-	r := ruleset.Match(p.p.ID, dests, f.rules())
+	r := ruleset.Match(p.p.ID, dests, p.flow(f))
 	if r.What != ruleset.None || !plain {
 		return r
 	}
@@ -737,7 +764,7 @@ func (e *Engine) AnyOpener(app config.App, at string, on func(policy int) bool) 
 			continue
 		}
 		var buf [4]*ruleset.Rules
-		if dests, _ := p.dests(app, buf[:0]); len(dests) > 0 {
+		if dests, _ := p.dests(app, buf[:0]); len(dests) > 0 && p.isAbout(Flow{App: app, At: at}) {
 			return true
 		}
 	}
@@ -822,7 +849,7 @@ func (e *Engine) RefusesLookup(f Flow) (Verdict, bool) {
 			}
 		case ruleset.Drop:
 			for _, d := range dests {
-				if rule, ok := d.RefusesLookup(f.rules()); ok {
+				if rule, ok := d.RefusesLookup(p.p.ID, p.flow(f)); ok {
 					return e.verdict(p, f, config.Place{Action: config.ActionBlock}, rule), true
 				}
 			}
@@ -861,7 +888,7 @@ func (e *Engine) ReverseWays(f Flow) []Verdict {
 		if f.KillOnly && !p.keeps(pl) {
 			continue
 		}
-		if p.leak(e.dns, f, pl.Action == config.ActionTunnel || pl.Action == config.ActionVia) != "" {
+		if p.leak(e.dns, f, pl.Action == config.ActionTunnel || pl.Action == config.ActionVia) != "" && p.isAbout(f) {
 			break
 		}
 		r := p.takes(dests, plain, f)
@@ -891,7 +918,7 @@ func (e *Engine) chooser(f Flow, rule string) (*policy, bool) {
 			continue
 		}
 		own := p.choice(rule)
-		if own != nil && plain && len(p.apps) > 0 {
+		if _, names := p.about(f); own != nil && plain && names {
 			return p, *own
 		}
 		if what := p.takes(dests, plain, f).What; what == ruleset.Route || what == ruleset.Drop {

@@ -4,12 +4,16 @@ What each part of a rule is called, and every command, option and pattern
 there is. The names of the product itself (Snake Client, Snake Server, Snakey)
 are in the [glossary of snake-app](https://github.com/irisariuan/snake-app/blob/main/GLOSSARY.md).
 
+This is version 1 of the rules. A policy can use version 2 instead: see
+[Two versions](#two-versions).
+
 1. [The parts of a rule](#the-parts-of-a-rule)
 2. [Sites, addresses and apps](#sites-addresses-and-apps)
 3. [Policy rules](#policy-rules)
 4. [MITM rules](#mitm-rules)
 5. [Where each rule works](#where-each-rule-works)
 6. [Easy to mix up](#easy-to-mix-up)
+7. [Two versions](#two-versions)
 
 ## The parts of a rule
 
@@ -928,3 +932,31 @@ that have a rule it does not know.
 | Separators | policy options: `;` or `,` | MITM options: `;` only |
 | Regular expressions | a site: `/…/`, capital letters make no difference | a MITM text: `regex=true`, capital letters count |
 | Quotation marks | MITM values need them for spaces and colons | policy rules have none |
+
+## Two versions
+
+Version 2 of the rules is a language of its own, Hiss. How it is written, side by
+side with version 1, is in
+[LANGUAGE.md of snake-hiss](https://github.com/irisariuan/snake-hiss/blob/main/LANGUAGE.md).
+Rules are in version 2 if their first line is `@rules 2`. All others are in version
+1, which stays as it is.
+
+- **Not in the apps yet.** They still colour and check all rules as version 1. The
+  router does not know version 2 at all. An older Snake does not load settings with
+  such rules.
+- Each policy and each rule list has its own version. A policy in version 2 can use
+  lists in version 1: they are converted each time, and stay as they are. If a rule
+  of the list has no form in version 2, the policy is not saved, and the message
+  names the rule. A policy in version 1 cannot use a list in version 2.
+- In version 2, addresses and network numbers stand among the rules (`10.0.0.0/8`,
+  `AS13335`). The apps that a policy is for can still be chosen beside its rules.
+  Then the rules, those for single apps too, count for these apps only.
+- HTTPS interception does not work yet for a policy in version 2, and a list in
+  version 2 cannot be read from a file or an address.
+- Single rules in version 2 cannot be kept on one device; a whole policy can.
+- `network("Home")` is the network of the saved router with the name Home, and
+  `on join` and `on leave` tell when the device comes there or goes. Other networks
+  are not known yet, so a rule that blocks on one of them blocks everywhere.
+- On Linux and the iPhone, which app connects is never known: `app("curl")` fits
+  nothing there. Elsewhere, if it is not known for a connection, a rule for an app
+  that blocks does block.

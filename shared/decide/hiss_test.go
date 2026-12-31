@@ -1,0 +1,175 @@
+package decide
+
+import (
+	"net/netip"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/irisariuan/snake-core/shared/config"
+)
+
+func hissEngine(t *testing.T, change func(c *config.Config), rules ...string) *Engine {
+	t.Helper()
+	c := cfg()
+	c.Policies = []config.Policy{{ID: 1, Name: "hiss", Enabled: true, Tunnels: []string{"tokyo"}, Domains: append([]string{"@rules 2"}, rules...)}}
+	c.Routers = []config.Router{{Key: "k", Name: "Home"}}
+	if change != nil {
+		change(c)
+	}
+	if err := c.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	Check(c, nil)
+	return New(c, func(n int) *Prefixes { return NewPrefixes([]netip.Prefix{netip.MustParsePrefix("192.0.2.0/24")}) })
+}
+
+func TestHissFacts(t *testing.T) {
+	defer func(was bool) { noApps = was }(noApps)
+	noApps = false
+	curl, ssh, phone := config.App{Path: "/usr/bin/curl"}, config.App{Path: "/usr/bin/ssh"}, config.App{Device: "phone", Groups: []string{"Kids"}}
+	at := netip.MustParseAddr("203.0.113.1")
+	to := func(a config.App, name string) Flow {
+		return Flow{App: a, Names: []string{name}, Dst: at, Network: "tcp", Port: 443}
+	}
+	with := func(f Flow, change func(*Flow)) Flow { change(&f); return f }
+	quic := func(f *Flow) { f.Network = "udp" }
+	home := func(f *Flow) { f.At = "k" }
+	lookup := func(f *Flow) { f.Dst, f.Network, f.Port, f.Lookup = netip.Addr{}, "", 0, true }
+	for _, x := range []struct {
+		rules string
+		f     Flow
+		want  string
+	}{
+		{`app("curl") and a.example`, to(curl, "a.example"), "tunnel"},
+		{`app("curl") and a.example`, to(ssh, "a.example"), "direct"},
+		{`app(folder: "/usr/bin", name: "ssh")`, to(ssh, "a.example"), "tunnel"},
+		{`app(folder: "/usr/bin", name: "ssh")`, to(curl, "a.example"), "direct"},
+		{`app("curl") -> drop`, to(config.App{}, "a.example"), "block"}, // it could be curl
+		{`app("curl") -> drop`, to(phone, "a.example"), "direct"},
+		{`device("phone")`, to(phone, "a.example"), "tunnel"},
+		{`device("phone")`, to(curl, "a.example"), "direct"},
+		{`group("Kids") and a.example -> drop`, to(phone, "a.example"), "block"},
+		{`a.example and protocol == quic -> drop`, with(to(curl, "a.example"), quic), "block"},
+		{`a.example and protocol == udp -> drop`, with(to(curl, "a.example"), quic), "block"},
+		{`a.example and protocol != quic -> drop`, with(to(curl, "a.example"), quic), "direct"},
+		{`a.example and protocol == quic -> drop`, to(curl, "a.example"), "direct"},
+		{`a.example and port == 443`, to(curl, "a.example"), "tunnel"},
+		{`a.example and port in 1..80`, to(curl, "a.example"), "direct"},
+		{`a.example and network("Home")`, with(to(curl, "a.example"), home), "tunnel"},
+		{`a.example and network("Home")`, to(curl, "a.example"), "direct"},
+		{`a.example and not network("Home")`, to(curl, "a.example"), "tunnel"},
+		{`a.example and not network("Home")`, with(to(curl, "a.example"), home), "direct"},
+		{`a.example and network("Office") -> drop`, to(curl, "a.example"), "block"},
+		{`AS64500`, with(to(curl, "a.example"), func(f *Flow) { f.Dst = netip.MustParseAddr("192.0.2.9") }), "tunnel"},
+		// A lookup goes where the connections may, and is of the app that asks.
+		{`a.example and port == 443`, with(to(curl, "a.example"), lookup), "tunnel"},
+		{`app("curl")`, with(to(ssh, "a.example"), lookup), "direct"},
+		{`app("curl")`, with(to(config.App{}, "a.example"), lookup), "direct"},
+	} {
+		e := hissEngine(t, nil, x.rules)
+		if v := e.Decide(x.f); v.Action != x.want {
+			t.Errorf("%s: %s by %q, want %s", x.rules, v.Action, v.Rule, x.want)
+		}
+	}
+	// Where nothing ever tells the app, a rule for one is for no connection.
+	noApps = true
+	if v := hissEngine(t, nil, `app("curl") -> drop`).Decide(to(config.App{}, "a.example")); v.Action != "direct" {
+		t.Error("unknown app:", v)
+	}
+}
+
+// Rules, lists and the policy's settings together.
+func TestHissPolicy(t *testing.T) {
+	flow := func(name string) Flow {
+		return Flow{App: config.App{Path: "/usr/bin/curl"}, Names: []string{name}, Dst: netip.MustParseAddr("203.0.113.1"), Network: "tcp", Port: 853}
+	}
+	list := func(c *config.Config) {
+		c.RuleLists = []config.RuleList{{Name: "old", Domains: []string{"drop:ads.example", "!bank.example", "listed.example"}}}
+		c.Policies[0].Lists = []string{"old"}
+	}
+	apps := func(c *config.Config) { c.Policies[0].Apps = []string{"name:ssh"} }
+	mine := func(c *config.Config) { c.Policies[0].Apps = []string{"name:curl"} }
+	dot := func(c *config.Config) { c.Policies[0].Leak = config.Leak{BlockDoT: config.Ptr(true), OwnDoT: true} }
+	for _, x := range []struct {
+		rules, name string
+		change      func(*config.Config)
+		want, rule  string
+	}{
+		{"a.example\n**.example -> route", "ads.example", list, "block", "ads.example -> drop"},
+		{"**", "bank.example", list, "direct", ""},
+		{"a.example", "listed.example", list, "tunnel", "listed.example"},
+		{"**", "a.example", apps, "direct", ""},
+		{"b.example -> drop", "a.example", mine, "tunnel", "app"},
+		{"b.example -> drop", "b.example", mine, "block", "b.example -> drop"},
+		{"b.example", "a.example", mine, "direct", ""},
+		{"", "a.example", mine, "tunnel", "app"},
+		{"b.example -> drop", "a.example", func(c *config.Config) { c.Policies[0].AllTraffic, c.Policies[0].AllTrafficRules = true, true }, "tunnel", RuleAll},
+		{"b.example -> drop", "b.example", func(c *config.Config) { c.Policies[0].AllTraffic = true }, "tunnel", RuleAll},
+		// Leak protection is for those that the policy is about.
+		{"b.example", "a.example", dot, "block", "leak:dot"},
+		{`app("curl") and b.example`, "a.example", dot, "block", "leak:dot"},
+		{`app("ssh") and b.example`, "a.example", dot, "direct", ""},
+	} {
+		v := hissEngine(t, x.change, strings.Split(x.rules, "\n")...).Decide(flow(x.name))
+		if v.Action != x.want || v.Rule != x.rule {
+			t.Errorf("%q %s: %s by %q, want %s by %q", x.rules, x.name, v.Action, v.Rule, x.want, x.rule)
+		}
+	}
+	if on := hissEngine(t, nil, `app("ssh") and b.example`).Candidates(config.App{Path: "/usr/bin/curl"}, ""); len(on) != 0 {
+		t.Error("a candidate for another app:", on)
+	}
+}
+
+func TestHissRemembers(t *testing.T) {
+	flow := func(name string) Flow {
+		return Flow{App: config.App{Path: "/usr/bin/curl"}, Names: []string{name}, Dst: netip.MustParseAddr("203.0.113.1"), Network: "tcp", Port: 443, Opening: true}
+	}
+	c := cfg()
+	c.Policies = []config.Policy{{ID: 1, Name: "hiss", Enabled: true, Tunnels: []string{"tokyo"}, Domains: []string{"@rules 2", "var out = false", `on leave("Home") -> set($out, true)`, `on join("Home") -> set($out, false)`,
+		"a.example and $out", "on lookup(b.example) -> route(for: 10m)", "c.example -> drop(dns: true)"}}}
+	c.Routers = []config.Router{{Key: "k", Name: "Home"}}
+	if err := c.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	e, s := New(c, nil), NewSessions()
+	is := func(name, want string) {
+		t.Helper()
+		f := flow(name)
+		f.Sessions = s
+		if v := e.Decide(f); v.Action != want {
+			t.Errorf("%s: %s, want %s", name, v.Action, want)
+		}
+	}
+	is("a.example", "direct")
+	e.Joined(s, "k", "")
+	is("a.example", "tunnel")
+	e.Joined(s, "", "k")
+	is("a.example", "direct")
+	is("b.example", "direct")
+	e.Looked(s, config.App{}, "", []string{"b.example"}, []netip.Addr{netip.MustParseAddr("203.0.113.1")}, false)
+	is("b.example", "tunnel")
+	Prune(s, c)
+	is("b.example", "tunnel")
+	if _, no := e.RefusesLookup(Flow{Names: []string{"c.example"}, Sessions: s}); !no {
+		t.Error("dns: true answers the lookup")
+	}
+	c.Policies[0].Domains = slices.Delete(slices.Clone(c.Policies[0].Domains), 5, 6)
+	Prune(s, c)
+	is("b.example", "direct")
+}
+
+// With a mistake that got past the check nothing goes past the policy.
+func TestHissMistake(t *testing.T) {
+	c := cfg()
+	c.Policies = []config.Policy{{ID: 1, Name: "hiss", Enabled: true, Tunnels: []string{"tokyo"}, Domains: []string{"@rules 2", "a.example -> dorp"}}}
+	e := New(c, nil)
+	for _, f := range []Flow{{Names: []string{"b.example"}, Dst: netip.MustParseAddr("203.0.113.1")}, {Dst: netip.MustParseAddr("2001:db8::1")}} {
+		if v := e.Decide(f); v.Action != "block" {
+			t.Error(v)
+		}
+	}
+	if len(e.Unsupported) != 1 || !strings.Contains(e.Unsupported[0], "mistake") {
+		t.Error(e.Unsupported)
+	}
+}

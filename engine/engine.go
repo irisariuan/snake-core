@@ -516,10 +516,14 @@ func (e *Engine) SetAwayDirect(m map[int]Tunnel) {
 // what it says for that place.
 func (e *Engine) SetHome(at string, routes map[string]RouterRoute) {
 	e.mu.Lock()
+	was, dec := e.at, e.dec
 	e.at, e.home = at, routes
 	e.homeBy = time.Time{}
 	e.notifyLocked()
 	e.mu.Unlock()
+	if dec != nil {
+		dec.Joined(e.sessions, was, at)
+	}
 }
 
 // At is the key of the saved router whose network the device is on, "" for

@@ -50,7 +50,11 @@ func Prune(s *Sessions, c *config.Config) {
 // stepTexts are the texts of a policy's if:, route: and drop[...]:
 // rules. Site rules for single apps cannot be of these kinds.
 func stepTexts(c *config.Config, p config.Policy) map[string]bool {
-	domains, _, _ := c.SavedRules(c.Effective(p))
+	if p = c.Effective(p); config.IsHiss(p.Domains) {
+		rules, _ := compileHiss(c, p, nil)
+		return rules.Texts()
+	}
+	domains, _, _ := c.SavedRules(p)
 	domains, _, _ = config.SplitAppSites(domains)
 	return ruleset.Compile("", domains, nil, nil, nil).Texts()
 }
@@ -96,7 +100,7 @@ func (e *Engine) Looked(s *Sessions, app config.App, at string, names []string, 
 				continue
 			}
 		}
-		p.rules.Looked(s, p.p.ID, device, names, addrs)
+		p.rules.Looked(p.p.ID, p.flow(Flow{App: app, At: at, Names: names, Lookup: true, Sessions: s}), addrs)
 	}
 	s.Changed()
 }

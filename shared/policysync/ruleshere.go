@@ -7,6 +7,7 @@ import (
 
 	"github.com/irisariuan/snake-core/shared/config"
 	"github.com/irisariuan/snake-hiss/match"
+	"github.com/irisariuan/snake-hiss/ruleset"
 )
 
 // Rules of a policy that are only this device's (config.RulesHere).
@@ -251,6 +252,10 @@ func takesWholeApps(c *config.Config, p config.Policy) bool {
 var routing = regexp.MustCompile(`[;\n]\s*\w+:\s*route\s*[:\[]`)
 
 func routesSites(lines []string) bool {
+	if config.IsHiss(lines) {
+		d, _ := ruleset.CompileHiss(strings.Join(lines, "\n"), nil)
+		return d.Routes()
+	}
 	// Long lists mostly begin with a site.
 	for _, l := range lines {
 		if t := trim(l); t != "" && t[0] != '#' {

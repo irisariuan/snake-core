@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/irisariuan/snake-hiss/ruleset"
 	"github.com/irisariuan/snake-hiss/sitelist"
 )
 
@@ -200,6 +201,13 @@ func (c *Config) checkDevices() error {
 		return nil
 	}
 	inSites := func(lines []string) (rules []AppRule, err error) {
+		if IsHiss(lines) {
+			d, _ := ruleset.CompileHiss(strings.Join(lines, "\n"), nil)
+			for _, all := range HissApps(d.Set()) {
+				rules = append(rules, all...)
+			}
+			return rules, nil
+		}
 		_, scoped, err := SplitAppSites(lines)
 		for _, s := range scoped {
 			if s.Tag == "" { // else it is one of the policy's

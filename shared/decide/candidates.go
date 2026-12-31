@@ -27,7 +27,7 @@ func (e *Engine) Candidates(app config.App, at string) (out []Candidate) {
 		if !p.runs(prof) {
 			continue
 		}
-		if dests, plain := p.dests(app, nil); len(dests) > 0 {
+		if dests, plain := p.dests(app, nil); len(dests) > 0 && p.isAbout(Flow{App: app, At: at}) {
 			out = append(out, Candidate{p.p.ID, p, dests, plain})
 		}
 	}

@@ -155,11 +155,15 @@ func (f *followed) shown() follow.Policies {
 
 // scriptsOf are the extensions that the policies' rules name.
 func scriptsOf(all []follow.Policy) []string {
-	var rules []string
+	var names []string
 	for _, p := range all {
-		rules = append(rules, p.Domains...)
+		for _, n := range config.ExtensionsIn(p.Domains) {
+			if !slices.ContainsFunc(names, func(had string) bool { return match.ExtensionKey(had) == match.ExtensionKey(n) }) {
+				names = append(names, n)
+			}
+		}
 	}
-	return match.Extensions(rules)
+	return names
 }
 
 func cloneFollowed(m map[string]*followed) map[string]*followed {
@@ -911,7 +915,7 @@ func extensionsUsed(cfg *config.Config, but map[int]bool) map[string]bool {
 	used := map[string]bool{}
 	for _, p := range cfg.Policies {
 		if !but[p.ID] {
-			for _, n := range match.Extensions(p.Domains) {
+			for _, n := range config.ExtensionsIn(p.Domains) {
 				used[match.ExtensionKey(n)] = true
 			}
 		}
@@ -1267,7 +1271,7 @@ func (f *followed) notes(cfg *config.Config, saved config.Router, rp follow.Poli
 	case len(lacks) > 0:
 		out = append(out, fmt.Sprintf("Not on this device: %s. While its other tunnels are down, its connections are blocked.", strings.Join(lacks, ", ")))
 	}
-	if names := match.Extensions(p.Domains); len(names) > 0 {
+	if names := config.ExtensionsIn(p.Domains); len(names) > 0 {
 		out = append(out, fmt.Sprintf("Its rules ask extensions of the router: %s. Each runs on this device only after you have allowed its code here.", strings.Join(names, ", ")))
 		if slices.ContainsFunc(cfg.Extensions, func(x config.Extension) bool {
 			return strings.Contains(x.Code, "device") && goesByDevice.MatchString(x.Code) && slices.ContainsFunc(names, func(n string) bool { return match.ExtensionKey(n) == match.ExtensionKey(x.Name) })

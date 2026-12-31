@@ -8,11 +8,15 @@ import (
 	"unicode/utf8"
 
 	"github.com/irisariuan/snake-core/shared/config"
+	"github.com/irisariuan/snake-hiss/match"
 )
 
 // asksFor finds the rules that name an extension: site rules ask it, and
 // interception lines run it.
-type asksFor struct{ rule, run *regexp.Regexp }
+type asksFor struct {
+	name      string
+	rule, run *regexp.Regexp
+}
 
 // space is each sign that the core takes for one between words.
 const space = `[\s\v\p{Z}\x{85}]*`
@@ -20,6 +24,7 @@ const space = `[\s\v\p{Z}\x{85}]*`
 func asks(name string) asksFor {
 	n := regexp.QuoteMeta(name)
 	return asksFor{
+		name: match.ExtensionKey(name),
 		rule: regexp.MustCompile(`(?i)extension(?:` + space + `\[[^\]]*\])?` + space + `:` + space + `(` + n + `)`),
 		run:  regexp.MustCompile(`(?i);` + space + `run:` + space + `["']?` + n),
 	}
@@ -33,6 +38,12 @@ func (a asksFor) in(d *Doc) bool {
 func (a asksFor) uses(p config.Policy) bool { return a.any(p.Domains, p.MITM) }
 
 func (a asksFor) any(sites, lines []string) bool {
+	if config.IsHiss(sites) {
+		if slices.ContainsFunc(config.ExtensionsIn(sites), func(n string) bool { return match.ExtensionKey(n) == a.name }) {
+			return true
+		}
+		sites = nil
+	}
 	return slices.ContainsFunc(sites, func(l string) bool { return found(a.rule, l, true) }) ||
 		slices.ContainsFunc(lines, func(l string) bool { return found(a.run, l, false) })
 }
