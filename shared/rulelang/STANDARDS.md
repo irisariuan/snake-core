@@ -20,10 +20,13 @@ it does not, names the form that would.
 | 12 | **Same everywhere.** | it works on every platform, or is refused with the reason where it cannot | it is accepted and does nothing there |
 | 13 | **Never changes under a saved rule.** | what is saved means the same after an update | it does not: then it goes in the next version of the language |
 | 14 | **In the table.** Facts and actions are lines in `places.go`. | suggestions, colours, checks and documentation come from there | an app has its own list or its own parser |
+| 15 | **Passive.** A rule describes; Snake applies it when traffic comes by. A function only works out an answer. | it depends only on the traffic, the time and what Snake remembers | it starts by itself, repeats, fetches or stores something: that is for an extension, which a rule can ask |
 
-A request that breaks 2, 5, 6, 8, 9 or 13 is not built in that form. For the
+A request that breaks 2, 5, 6, 8, 9, 13 or 15 is not built in that form. For the
 others the person can decide on an exception, which is written down here.
 
 ## Exceptions
 
-None yet.
+- To 15: simple memory. A `var` and `for: 10m` remember something about a device
+  after its traffic matched. All rules see the values from before the match; the
+  new ones count from the next connection on.
