@@ -53,6 +53,24 @@ func (d *Doc) upgraded() *Doc {
 // upgraded is the state with the same done to what the devices shared last, or
 // it would look as if the person had changed these rules here.
 func (s State) upgraded() State {
+	if s.Held != nil {
+		held := make(map[string]Held, len(s.Held))
+		for u, h := range s.Held {
+			if h.Stars {
+				held[u] = h
+				continue
+			}
+			h.Stars = true
+			for _, f := range []*Fields{&h.Doc, &h.Local} {
+				if l := f.texts("mitm"); slices.ContainsFunc(l, sitelist.NewStars) {
+					*f = maps.Clone(*f)
+					upgradeStars(*f, "mitm", l)
+				}
+			}
+			held[u] = h
+		}
+		s.Held = held
+	}
 	if s.Base == nil || s.Base.Format != Format {
 		return s
 	}
@@ -70,18 +88,5 @@ func (s State) upgraded() State {
 		s.Local = local
 	}
 	s.Base = base
-	if s.Held != nil {
-		held := make(map[string]Held, len(s.Held))
-		for u, h := range s.Held {
-			for _, f := range []*Fields{&h.Doc, &h.Local} {
-				if l := f.texts("mitm"); slices.ContainsFunc(l, sitelist.NewStars) {
-					*f = maps.Clone(*f)
-					upgradeStars(*f, "mitm", l)
-				}
-			}
-			held[u] = h
-		}
-		s.Held = held
-	}
 	return s
 }
