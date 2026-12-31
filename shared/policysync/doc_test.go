@@ -171,3 +171,24 @@ func TestHissTab(t *testing.T) {
 		t.Errorf("%+v", p)
 	}
 }
+
+// A tab in Hiss that ends as the policy takes other traffic ends as a whole, also
+// what it opened by itself but for its lines with !.
+func TestHissTabEnds(t *testing.T) {
+	of := func(rules ...string) *config.Config {
+		c := config.Default()
+		c.Policies = []config.Policy{{ID: 1, Domains: append([]string{"@rules 2", "old.example -> redirect(new.example)"}, rules...), MITMAuto: true, MITM: []string{"@rules 2", "!old.example", "b.example"}}}
+		return c
+	}
+	was, now := of(), of("c.example")
+	p := now.Policies[0]
+	p.MITMHeld = true
+	if p = goingOn(now, p, was, &was.Policies[0]); p.MITMAgreed != nil || !p.MITMHeld {
+		t.Errorf("%+v", p.MITMAgreed)
+	}
+	p = was.Policies[0]
+	p.MITMHeld = true
+	if p = goingOn(was, p, was, &was.Policies[0]); p.MITMHeld {
+		t.Error("the same waits")
+	}
+}
